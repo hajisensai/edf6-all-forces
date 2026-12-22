@@ -74,6 +74,8 @@ namespace crew {
 // swallowed and counted, up +; the count since the last call), and the first XInput pad's buttons now (false: none).
 int TakeScopeWheel(bool hold) noexcept;
 bool MapPadButtons(std::uint16_t* buttons) noexcept;
+// ...with the left stick past halfway as its D-pad: a menu's buttons.
+bool MapPadMenuButtons(std::uint16_t* buttons) noexcept;
 // The same pad with its analog triggers (0..255), for the controlled enemy's attack keys.
 bool MapPadState(std::uint16_t* buttons,std::uint8_t* leftTrigger,std::uint8_t* rightTrigger) noexcept;
 }  // namespace crew

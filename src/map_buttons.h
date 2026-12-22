@@ -496,4 +496,9 @@ inline ComposeLayout ComposePanel(float x0,float top,float ceiling,float bottom,
     L.hint=Rect{x0+in,y,x0+w-in,y+M.hintH};
     return L;
 }
+// The pad's focus going up / down from a row of the support list with no row next that way: the rows its window moves
+// (0: the focus moves as anywhere else).
+constexpr int ScrollStep(bool row,bool nextRow,bool down,int top,int rows,int fit) noexcept {
+    return !row || nextRow ? 0 : down ? (top+fit<rows ? 1 : 0) : top>0 ? -1 : 0;
+}
 }  // namespace mapbtn

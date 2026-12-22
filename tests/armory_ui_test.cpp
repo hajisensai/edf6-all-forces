@@ -58,7 +58,6 @@ void Rows() {
     const ar::skin::Rect r{100,0,580,44};
     const ar::skin::Rect prev=ui::StepAt(r,false),next=ui::StepAt(r,true);
     Check(prev.x0>r.x0 && prev.x1<next.x0 && next.x1==r.x1,"the stepper's arrows on either side of its value");
-    for(int i=0;i<4;++i)Check(Near(ui::SegmentAt(r,i,5).x1,ui::SegmentAt(r,i+1,5).x0),"segments side by side");
 }
 }  // namespace
 

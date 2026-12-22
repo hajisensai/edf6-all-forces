@@ -24,9 +24,6 @@ using hudtext::Tx;
 using crew::SupportWeapon;using crew::VehicleBody;using crew::kMechFields;
 
 const skin::Rect kView{600,100,1560,640};   // a drawer's 3D panel
-skin::Rect CamButton(int k,const skin::Rect& view) noexcept {
-    return ar::ui::SegmentAt(sp::Viewport::CameraBar(view),k,rp::kCameraPresetCount);
-}
 
 int failures=0;
 void Expect(bool ok,const char* what) {
@@ -381,11 +378,11 @@ void Rules() {
 
 // The viewport's view buttons and the schematic callout boxes' places.
 void ViewportParts() {
-    sp::Viewport v;v.area=kView;
+    sp::Viewport v;v.Place(kView);
     Expect(v.CameraIndex()==0,"the free view first");
     for(int k=0;k<rp::kCameraPresetCount;++k){
-        const skin::Rect b=CamButton(k,kView);
-        Expect(b.x0>=kView.x0 && b.x1<=kView.x1 && b.y0>=kView.y0 && b.y1<=kView.y1,"a view button inside the viewport");
+        const skin::Rect b=v.CameraAt(k);
+        Expect(b.x0>=kView.x0 && b.x1<=kView.x1 && b.y0>=v.area.y1 && b.y1<=kView.y1,"a view button in the frame, under the model: nothing over anything");
     }
     v.SetCamera(3);
     Expect(v.CameraIndex()==3,"a view button picks its view");
@@ -395,10 +392,10 @@ void ViewportParts() {
     v.Cycle(-1);
     Expect(v.CameraIndex()==rp::kCameraPresetCount-1,"cycling back wraps");
     const rp::ViewRect r=v.AreaRect();
-    Expect(r.x==kView.x0 && r.y==kView.y0 && r.w==kView.W() && r.h==kView.H(),"the area as the runtime places the model");
+    Expect(r.x==v.area.x0 && r.y==v.area.y0 && r.w==v.area.W() && r.h==v.area.H(),"the area as the runtime places the model");
     for(int k=0;k<sp::kMechCallouts;++k){
-        const skin::Rect c=sp::SchematicCallout(k,kView);
-        Expect(c.x0>=kView.x0 && c.x1<=kView.x1 && c.y1<CamButton(0,kView).y0,"a callout inside the viewport, over the buttons");
+        const skin::Rect c=sp::SchematicCallout(k,v.area);
+        Expect(c.x0>=v.area.x0 && c.x1<=v.area.x1 && c.y0>=v.area.y0 && c.y1<=v.area.y1,"a callout inside the viewport");
     }
 }
 
@@ -420,7 +417,7 @@ bool FakeCallouts(const wchar_t* file,mc::Callouts* out) noexcept {
     return true;
 }
 void Set(int tag,float x,float y,float z) { fakeCallouts.p[tag][0]=x;fakeCallouts.p[tag][1]=y;fakeCallouts.p[tag][2]=z;fakeCallouts.have[tag]=true; }
-// `n` spots: inside the viewport, the right column over the view buttons, no two of a column overlapping, each box on
+// `n` spots: inside the viewport, no two of a column overlapping, each box on
 // its point's side, its point where the matrix projects it.
 void ExpectPlaced(const sp::CalloutSpot* s,int n,const int* tags,const char* what) {
     rp::Matrix4 m;float aspect=0;
@@ -430,7 +427,6 @@ void ExpectPlaced(const sp::CalloutSpot* s,int n,const int* tags,const char* wha
         const skin::Rect& b=s[k].box;
         Expect(s[k].anchored,what);
         Expect(b.x0>=kView.x0 && b.x1<=kView.x1 && b.y0>=kView.y0 && b.y1<=kView.y1,what);
-        if(b.x0>=mid)Expect(b.y1<=CamButton(0,kView).y0,what);
         Expect(((b.x0+b.x1)/2<mid)==(s[k].ax<mid),what);
         float xy[2];
         rp::ScreenOf(m,fakeCallouts.p[tags[k]],aspect,xy);
@@ -573,15 +569,16 @@ void SquadSideBySide() {
     Expect(squads.SquadOf(ar::Pos{0,s,2,0},nullptr)==4,"only counted");
 }
 
-// 自由 by hand: a drag from inside the viewport turns it, the wheel over it zooms (and is taken), the stick turns it (and
-// is taken); not on another preset, not without a model, not from the view's buttons; back on 自由 the view as left.
+// 自由 by hand: a drag from inside the viewport turns it, the wheel over it zooms the stick turns it; not without a model, not
+// from something of the page's on it; back on 自由 the view as left.
 void LookRound() {
     sp::Viewport v;v.area=kView;
     const float stand=0.5f;   // where the view drew the model
     Expect(v.Camera().followStand,"untouched: the free preset");
     ar::Input in;
     in.pointer=true;in.x=900;in.y=300;
-    Expect(v.Look(in,true,stand)==0,"hovering: nothing taken");
+    v.Look(in,true,stand);
+    Expect(v.Camera().followStand,"hovering turns nothing");
     in.held[ar::kMouseLeft]=true;
     v.Look(in,true,stand);   // pressed inside the view
     in.x=950;in.y=290;
@@ -594,24 +591,31 @@ void LookRound() {
     in.x=1000;
     v.Look(in,true,stand);
     Expect(std::fabs(v.Camera().yaw-c.yaw)<1e-6f,"released: no more turning");
-    // a press on a view button does not drag
-    const skin::Rect b=CamButton(2,kView);
-    in.x=(b.x0+b.x1)/2;in.y=(b.y0+b.y1)/2;in.held[ar::kMouseLeft]=true;
-    v.Look(in,true,stand);
+    Expect(!v.tapped,"a drag is no tap");
+    // a press on something drawn over the view does not drag
+    in.x=900;in.held[ar::kMouseLeft]=true;
+    v.Look(in,true,stand,false);
     in.x-=60;
-    v.Look(in,true,stand);
+    v.Look(in,true,stand,false);
     in.held[ar::kMouseLeft]=false;v.Look(in,true,stand);
-    Expect(std::fabs(v.Camera().yaw-c.yaw)<1e-6f,"from a view button: no drag");
-    // the wheel over the view: zoom, taken; outside: left to the list
+    Expect(std::fabs(v.Camera().yaw-c.yaw)<1e-6f && !v.tapped,"from a button: no drag");
+    in.held[ar::kMouseLeft]=true;v.Look(in,true,stand);
+    in.held[ar::kMouseLeft]=false;v.Look(in,true,stand);
+    Expect(v.tapped && std::fabs(v.Camera().yaw-c.yaw)<1e-6f,"pressed and let go in place: a tap");
+    // the wheel over the view: zoom; outside: the list's
     in.x=900;in.y=300;in.wheel=1;
-    Expect(v.Look(in,true,stand)==ar::kLookWheel && v.Camera().distance<c.distance,"the wheel over the view zooms");
+    v.Look(in,true,stand);
+    const float zoomed=v.Camera().distance;
+    Expect(zoomed<c.distance,"the wheel over the view zooms");
     in.x=200;
-    Expect(v.Look(in,true,stand)==0,"the wheel elsewhere: the list's");
+    v.Look(in,true,stand);
+    Expect(v.Camera().distance==zoomed,"the wheel elsewhere: the list's");
     in.wheel=0;
-    // the stick: turns, taken
+    // the stick: turns
     in.lookX=1.f;in.dt=0.05f;
     const float before=v.Camera().yaw;
-    Expect(v.Look(in,true,stand)==ar::kLookStick && std::fabs(v.Camera().yaw-(before+rp::kLookStickRad*0.05f))<1e-3f,
+    v.Look(in,true,stand);
+    Expect(std::fabs(v.Camera().yaw-(before+rp::kLookStickRad*0.05f))<1e-3f,
            "the stick turns it");
     in.lookX=0;
     const rp::ViewCamera left=v.Camera();
@@ -624,14 +628,18 @@ void LookRound() {
            "back on 自由: the view left");
     v.SetCamera(2);
     in.wheel=1;
-    Expect(v.Look(in,true,stand)==0,"the wheel off the view: the list's");
+    v.Look(in,true,stand);
+    Expect(v.CameraIndex()==2,"the wheel off the view: the list's");
     in.x=900;
-    Expect(v.Look(in,true,stand)==ar::kLookWheel && v.CameraIndex()==0 && v.Camera().yaw==rp::kCameraPresets[2].yaw &&
+    v.Look(in,true,stand);
+    Expect(v.CameraIndex()==0 && v.Camera().yaw==rp::kCameraPresets[2].yaw &&
            v.Camera().distance<rp::kCameraPresets[2].distance,"侧面 zoomed by hand: 自由 from the side view");
     in.wheel=0;
-    // no model shown: nothing taken
+    // no model shown: nothing turns
+    const float still=v.Camera().yaw;
     in.lookX=1.f;
-    Expect(v.Look(in,false,stand)==0,"no model: the stick left alone");
+    v.Look(in,false,stand);
+    Expect(v.Camera().yaw==still,"no model: the stick turns nothing");
 }
 
 // StandYaw: the yaw the view drew the model with, 0 when it cannot say.

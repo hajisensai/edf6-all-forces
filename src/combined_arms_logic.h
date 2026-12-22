@@ -166,7 +166,7 @@ inline MinimapLayout ComputeLayout(float screenW, float screenH, float s, bool f
 
     const float readyH = 48.0f * s;
     L.readyBtn = {rx0, L.panel.y1 - pad - readyH, rx1, L.panel.y1 - pad};
-    L.forceBtn = {rx0, L.readyBtn.y0 - gap - 36.0f * s, rx1, L.readyBtn.y0 - gap};
+    L.forceBtn = {rx0, L.readyBtn.y0 - gap - 40.0f * s, rx1, L.readyBtn.y0 - gap};
 
     L.pinRadius = 18.0f * s;
     for (int i = 0; i < static_cast<int>(Role::count); ++i) {
@@ -182,29 +182,51 @@ inline MinimapLayout ComputeLayout(float screenW, float screenH, float s, bool f
     return L;
 }
 
+// A map pin's box, drawn and clicked alike.
+inline Rect PinRect(const MinimapLayout& L, int i) noexcept {
+    return {L.pinX[i] - 1.2f * L.pinRadius, L.pinY[i] - 1.12f * L.pinRadius,
+            L.pinX[i] + 1.2f * L.pinRadius, L.pinY[i] + 1.12f * L.pinRadius};
+}
+
 // Returns role index [0..count-1] if (mx, my) hits a map pin or side role card, else -1.
 inline int HitRole(const MinimapLayout& L, float mx, float my) noexcept {
     for (int i = 0; i < static_cast<int>(Role::count); ++i) {
         if (InRect(L.roleBtn[i], mx, my)) return i;
     }
-    int best = -1;
-    float bestD2 = L.pinRadius * L.pinRadius * 1.44f;
     for (int i = 0; i < static_cast<int>(Role::count); ++i) {
-        const float dx = mx - L.pinX[i], dy = my - L.pinY[i];
-        const float d2 = dx * dx + dy * dy;
-        if (d2 <= bestD2) { bestD2 = d2; best = i; }
+        if (InRect(PinRect(L, i), mx, my)) return i;
     }
-    return best;
+    return -1;
 }
 
+// What can be picked on the panel: a role (its index), the ready button, the host's force button.
+constexpr int kTargetReady = static_cast<int>(Role::count), kTargetForce = kTargetReady + 1;
+inline int HitTarget(const MinimapLayout& L, bool host, float mx, float my) noexcept {
+    if (InRect(L.readyBtn, mx, my)) return kTargetReady;
+    if (host && InRect(L.forceBtn, mx, my)) return kTargetForce;
+    return HitRole(L, mx, my);
+}
+// The pad's focus a step down (dir 1) or up (-1) the right-hand column: roles, force (the host's), ready.
+inline int StepFocus(int focus, int dir, bool host) noexcept {
+    const int last = host ? kTargetReady + 1 : kTargetReady;
+    int row = focus == kTargetForce ? (host ? kTargetReady : last) : focus == kTargetReady ? last : focus;
+    row += dir;
+    row = row < 0 ? 0 : row > last ? last : row;
+    return row < kTargetReady ? row : row == last ? kTargetReady : kTargetForce;
+}
+// A shortcut key counts only alone: Alt+Tab, Alt+Enter, Ctrl+1 are not this panel's.
+inline bool ShortcutKeys(bool front, bool ctrl, bool alt) noexcept { return front && !ctrl && !alt; }
+
 // The game captures and recentres the system cursor. Use its own relative
-// movement in HUD pixels, just like the command map. Initial press and
-// focus regain cannot accidentally select a role.
+// movement in HUD pixels, just like the command map. A click is a press and
+// its release on the same target, begun with the window already in front.
 struct DeployPointer {
     float x=-1.f,y=-1.f,w=0.f,h=0.f;
     bool held=false,focused=false;
-    bool Move(const MinimapLayout& layout,float width,float height,bool front,float dx,float dy,bool left) noexcept {
-        if(!front || width<=100.f || height<=100.f) { focused=false;held=false;return false; }
+    int hot=-1,pressed=-1;   // the target under the pointer; the one the button went down on, until it is let go
+    // The target clicked this frame, -1 none.
+    int Move(const MinimapLayout& layout,bool host,float width,float height,bool front,float dx,float dy,bool left) noexcept {
+        if(!front || width<=100.f || height<=100.f) { focused=false;held=false;hot=pressed=-1;return -1; }
         if(!w || !h) {
             x=(layout.readyBtn.x0+layout.readyBtn.x1)*.5f;
             y=(layout.readyBtn.y0+layout.readyBtn.y1)*.5f;
@@ -217,7 +239,10 @@ struct DeployPointer {
             x=std::fmax(0.f,std::fmin(w-1.f,x+gain*dx));
             y=std::fmax(0.f,std::fmin(h-1.f,y+gain*dy));
         }
-        const bool clicked=focused && left && !held;
+        hot=HitTarget(layout,host,x,y);
+        if(focused && left && !held)pressed=hot;
+        int clicked=-1;
+        if(!left) { if(held && hot==pressed)clicked=pressed;pressed=-1; }
         held=left;focused=true;
         return clicked;
     }

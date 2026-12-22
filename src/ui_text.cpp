@@ -13,6 +13,7 @@
 #include <wrl/client.h>
 
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <new>
 #include <string>
@@ -110,6 +111,50 @@ struct Labels::Impl {
         ring.Reset();
         for(int i=0;i<uiskin::kPieces*uiskin::kSets;++i){skin[i].Reset();skinTried[i]=false;}
         device=d;
+    }
+
+    // Whether the font GDI selected is the asked one and not a stand-in: the name is among those of its own `name` table
+    // (UTF-16BE). GetTextFace answers with the name in Windows' language, and a font loaded from memory is not enumerable.
+    static bool IsFace(HDC dc,const wchar_t* name) {
+        constexpr DWORD kNameTable=0x656D616Eu;   // "name"
+        const DWORD bytes=GetFontData(dc,kNameTable,0,nullptr,0);
+        if(bytes==GDI_ERROR || !bytes)return false;
+        std::string table(bytes,'\0'),want;
+        if(GetFontData(dc,kNameTable,0,table.data(),bytes)==GDI_ERROR)return false;
+        for(const wchar_t* p=name;*p;++p){want+=static_cast<char>(*p>>8);want+=static_cast<char>(*p&0xFF);}
+        return table.find(want)!=std::string::npos;
+    }
+    // The characters a face has (none when it is not installed), read once.
+    struct Cover { bool read=false; std::vector<std::uint8_t> has; };
+    Cover cover[4];
+    bool Has(hudtext::Lang lang,const wchar_t* text) noexcept {
+        Cover& c=cover[static_cast<int>(lang)];
+        if(!c.read) {
+            c.read=true;
+            HDC dc=CreateCompatibleDC(nullptr);
+            HFONT font=dc ? CreateFontW(-16,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_TT_PRECIS,CLIP_DEFAULT_PRECIS,
+                                        ANTIALIASED_QUALITY,DEFAULT_PITCH|FF_DONTCARE,FaceFor(lang)) : nullptr;
+            if(font) {
+                HGDIOBJ was=SelectObject(dc,font);
+                try {
+                    const DWORD bytes=IsFace(dc,FaceFor(lang)) ? GetFontUnicodeRanges(dc,nullptr) : 0;
+                    std::vector<std::uint32_t> raw(bytes/4+1);
+                    auto* const set=reinterpret_cast<GLYPHSET*>(raw.data());
+                    if(bytes && GetFontUnicodeRanges(dc,set)) {
+                        c.has.assign(0x10000,0);
+                        for(DWORD i=0;i<set->cRanges;++i)
+                            for(unsigned k=0;k<set->ranges[i].cGlyphs;++k)c.has[(set->ranges[i].wcLow+k)&0xFFFFu]=1;
+                    }
+                } catch(...) { c.has.clear(); }
+                SelectObject(dc,was);
+                DeleteObject(font);
+            }
+            if(dc)DeleteDC(dc);
+        }
+        if(c.has.empty())return false;
+        for(const wchar_t* p=text;*p;++p)
+            if(*p>=0x3040 && *p<0xFE00 && !(*p>=0xD800 && *p<0xF900) && !c.has[static_cast<std::uint16_t>(*p)])return false;   // signs and marks do not decide it
+        return true;
     }
 
     // The partial extents of text[0, n) in a font `px` target pixels tall, in pixels; false when GDI fails.
@@ -226,9 +271,22 @@ struct Labels::Impl {
 Labels::Labels() noexcept : impl_(new(std::nothrow) Impl()) {}
 Labels::~Labels() noexcept=default;
 
+hudtext::Lang Labels::LangFor(const wchar_t* text,hudtext::Lang lang) noexcept {
+    using L=hudtext::Lang;
+    if(!impl_ || !text)return lang;
+    bool cjk=false;
+    for(const wchar_t* p=text;*p && !cjk;++p)cjk=*p>=0x3040;
+    if(!cjk || impl_->Has(lang,text))return lang;
+    static constexpr L kNext[3][2]={{L::zhTW,L::zhCN},{L::zhTW,L::ja},{L::zhCN,L::ja}};
+    for(const L next:kNext[lang==L::zhCN ? 1 : lang==L::zhTW ? 2 : 0])
+        if(impl_->Has(next,text))return next;
+    return lang;
+}
+
 Label Labels::Get(uigpu::Painter& paint,const wchar_t* text,float size,bool bold,hudtext::Lang lang,unsigned frame) noexcept {
     ID3D11Device* const device=paint.Device();
     if(!impl_ || !device || !text || !*text)return Label{};
+    lang=LangFor(text,lang);
     Impl& s=*impl_;
     s.Bind(device);
     const float scale=paint.Scale();
@@ -292,11 +350,13 @@ Label Labels::Draw(uigpu::Painter& paint,const wchar_t* text,float x,float y,flo
 
 namespace {
 // One row: `l` drawn with its anchor at (x, y), cut at `maxW` (0: not) from the anchor's side; its width as drawn.
+// The texture's 2-pixel margins are not text: a row inside but for them keeps its last letter.
 float Row(uigpu::Painter& paint,const Label& l,float x,float y,std::uint32_t argb,Align align,float maxW,bool shadow) noexcept {
     if(!l.view || !(l.w>0.f))return 0.f;
     float x0=align==Align::left ? x : align==Align::centre ? x-l.w*0.5f : x-l.w;
     float cx0=-1e9f,cx1=1e9f;
-    if(maxW>0.f && l.w>maxW) {
+    const bool cut=maxW>0.f && l.w-4.f/(paint.Scale()>0.f ? paint.Scale() : 1.f)>maxW;
+    if(cut) {
         if(align==Align::left)cx1=x+maxW;
         else if(align==Align::right)cx0=x-maxW;
         else{cx0=x-maxW*0.5f;cx1=x+maxW*0.5f;x0=x-l.w*0.5f;}
@@ -304,13 +364,14 @@ float Row(uigpu::Painter& paint,const Label& l,float x,float y,std::uint32_t arg
     if(shadow)paint.ImageClipped(l.view,x0+1.5f,y+1.5f,x0+1.5f+l.w,y+1.5f+l.h,0.f,0.f,1.f,1.f,
                                  ((argb>>24)*3/4)<<24,cx0+1.5f,-1e9f,cx1+1.5f,1e9f);
     paint.ImageClipped(l.view,x0,y,x0+l.w,y+l.h,0.f,0.f,1.f,1.f,argb,cx0,-1e9f,cx1,1e9f);
-    return maxW>0.f && l.w>maxW ? maxW : l.w;
+    return cut ? maxW : l.w;
 }
 }  // namespace
 
 Label Labels::DrawFit(uigpu::Painter& paint,const wchar_t* text,float x,float y,float size,std::uint32_t argb,Align align,
                       bool bold,hudtext::Lang lang,unsigned frame,const Fit& fit,bool shadow) noexcept {
     if(!impl_ || !text || !*text)return Label{};
+    lang=LangFor(text,lang);
     const Label whole=Get(paint,text,size,bold,lang,frame);
     // no width asked, or it fits as it is (the texture's 2-pixel margins aside): the line as it is
     const float scale=paint.Scale()>0.f ? paint.Scale() : 1.f;
@@ -332,9 +393,16 @@ Label Labels::DrawFit(uigpu::Painter& paint,const wchar_t* text,float x,float y,
         if(row.ellipsis)line[n++]=textfit::kEllipsis;
         line[n]=0;
         if(!n)continue;
-        const Label l=Get(paint,line,laid->size,bold,lang,frame);
+        // The shrunk size is a fraction of a pixel and the glyphs are whole ones: rounded up they were wider than the
+        // room and lost their end (960x540, where a pixel is two units). One pixel smaller, until the row is inside.
+        float at=laid->size;
+        Label l=Get(paint,line,at,bold,lang,frame);
+        for(int px=Impl::PixelsOf(at,scale)-1;l.view && l.w-4.f/scale>fit.maxW && px>=6;--px){
+            at=static_cast<float>(px)/scale;
+            l=Get(paint,line,at,bold,lang,frame);
+        }
         // one row shrunk stays centred on the line it was given; two rows at the tops asked
-        const float top=laid->rows==2 ? fit.rowY[k] : y+(size-laid->size)*0.5f;
+        const float top=laid->rows==2 ? fit.rowY[k] : y+(size-at)*0.5f;
         const float w=Row(paint,l,x,top,argb,align,fit.maxW,shadow);
         if(!out.view)out.view=l.view;
         if(w>out.w)out.w=w;

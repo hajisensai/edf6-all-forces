@@ -225,6 +225,7 @@ struct MapCommandReadout {
     float point[3];            // where G sends them (the pointer's ground point; the screen centre's with a pad)
     bool pointer;              // the mouse pointer shown at (px, py)
     float px,py;
+    bool pressed=false,padUi=false;float focus[4]{};   // the button under the pointer held down; the pointer is the pad's focus among the buttons (its button: `focus`)
     bool boxing;               // a box being dragged from (bx, by) to the pointer
     float bx,by;
     int count;
@@ -316,5 +317,8 @@ void MapCommandPvpButtons(const float* rects,const int* codes,int n,const PvpSta
 int MapPvpPadSelection() noexcept; // selected code, -1 when R3 has not focused the panel
 // map.cpp ReadToggles: the 「摆放」 panel takes the pad's A and B (placing, shutting it) while it is open, and until both
 // are let go after it shut: the map's own A (centre on the player) and B (close the map) wait. Any thread.
+bool MapCommandEscape() noexcept;   // Esc: one layer shut (an open menu, a point armed, the pad's button focus); false: none was
+bool MapPadOnButtons() noexcept;     // the pad's focus is among the map's buttons (its key line)
+bool MapPadArmed() noexcept;         // the pad's A gives the armed point, its B leaves it
 bool MapPlaceHoldsPad() noexcept;
 }  // namespace crew

@@ -1,5 +1,5 @@
-// 整备 › 房间（src/room_workspace_logic.h）离线测试：没进房时粘贴房间码加入；在房间里的成员（真名）、踢人要按两次、
-// 房间码、任务 / 设置 / 资源包、对战与关系表、规则、方案分享、聊天输入；只有能按的才在光标路径上，互不重叠。
+// 整备 › 房间（src/room_workspace_logic.h）离线测试：没进房时粘贴房间码加入；在房间里的成员（真名）、移出先问、人换了行也不误踢、
+// 房间码、任务 / 设置 / 资源包、对战与关系表、规则、方案分享、聊天输入；客人改不了规则。每个控件的位置、焦点：armory_walk_test。
 #include "../src/room_workspace_logic.h"
 #include <cstdio>
 #include <cstdlib>
@@ -21,15 +21,17 @@ bool SaidSub(const Layer& l,const wchar_t* sub) {
     return false;
 }
 
-rw::Action ClickAt(rw::RoomWorkspaceView& v,const skin::Rect& r) {
-    Input in{};
-    in.pointer=true;in.x=(r.x0+r.x1)*0.5f;in.y=(r.y0+r.y1)*0.5f;
-    nav::DrawerKeys k{};k.in=&in;k.press[kMouseLeft]=true;
-    v.Frame(k);
+using V=rw::RoomWorkspaceView;
+// One of the page's controls used (not there, or not usable: nothing).
+rw::Action Use(V& v,int id) {
+    focus::Spots all;
+    v.Spots(&all);
+    if(all.Usable(id))v.Use(id,-1.f,-1.f);
     rw::Action a{};
     v.TakeAction(&a);
     return a;
 }
+bool There(const V& v,int id) { focus::Spots all;v.Spots(&all);return all.Find(id)!=nullptr; }
 
 void OfflineJoinCard() {
     rw::RoomWorkspaceView v;
@@ -38,9 +40,9 @@ void OfflineJoinCard() {
     v.SetData(&d);
     v.Open(0,0);
     Layer b;
-    v.Build(&b);
+    v.Build(&b,focus::Focus{});
     Check(SaidSub(b,L"\x7C98\x8D34") && b.droppedTexts==0,"offline card renders join button cleanly");
-    const rw::Action a=ClickAt(v,rw::geo::kJoin);
+    const rw::Action a=Use(v,V::kJoinId);
     Check(a.kind==rw::ActionKind::pasteInvite,"offline paste button emits pasteInvite");
 }
 
@@ -49,20 +51,21 @@ void OnlineRoomAndPvpAndChat() {
     rv::Words w{};
     w.membersHead=L"Members %d";w.member=L"Member %d";w.you=L" (you)";w.hostMark=L"* ";
     w.armed=L"Ready";w.notArmed=L"Prep";w.hostPicks=L"Host";w.startHead=L"Start";
-    w.startRule=L"All ready";w.startGo=L"GO";w.rulesHead=L"Rules";w.rulesLine=L"x%ls off:%ls";
-    w.rulesNone=L"none";w.rulesWaiting=L"wait";w.rulesNote=L"guest";w.rulesHost=L"host";
+    w.startGo=L"GO";w.rulesHead=L"Rules";w.rulesPrice=L"Price";w.rulesOff=L"off:%ls";
+    w.rulesNone=L"none";w.rulesWaiting=L"wait";
 
     rv::Member m[12]{};
     for(int i=0;i<12;++i){
         m[i].ordinal=i;m[i].host=(i==0);m[i].self=(i==0);m[i].armed=(i%2==0);m[i].files=rv::Files::ready;
+        _snprintf_s(m[i].id,_TRUNCATE,"id%d",i);
         _snwprintf_s(m[i].displayName,64,_TRUNCATE,L"Soldier_%d",i+1);
     }
     rv::Panel panel{};
     rv::Compose(m,12,nullptr,0,nullptr,nullptr,0,true,w,&panel);
-    rv::ComposeRules(true,true,1.5f,L"Alpha, Beta, Gamma, Delta, Epsilon, Zeta, Eta, Theta, Iota, Kappa",w,&panel);
+    rv::ComposeRules(true,1.5f,L"Alpha, Beta, Gamma, Delta, Epsilon, Zeta, Eta, Theta, Iota, Kappa",w,&panel);
 
     rw::Data d{};
-    d.online=true;d.host=true;d.protocol=42;
+    d.online=true;d.host=true;
     CopyText(d.roomName,128,L"EDF6 All Forces HQ");
     CopyText(d.missionTitle,kTextMost,L"M001 \x5F00\x59CB");
     CopyText(d.missionDifficulty,64,L"INFERNO");
@@ -70,7 +73,7 @@ void OnlineRoomAndPvpAndChat() {
     d.pvp.host=true;d.pvp.online=true;
     d.pvp.settings.enabled=true;
     d.pvp.settings.relations.preset=static_cast<std::uint8_t>(pm::Preset::custom);
-    d.pvp.settings.relations.rel[0][1]=pm::kFriend;
+    d.pvp.settings.relations.rel[0][1]=d.pvp.settings.relations.rel[1][0]=pm::kFriend;
     d.hasRoomOffer=true;
     d.chatReady=true;d.kickReady=true;
     d.chatCount=1;
@@ -80,7 +83,7 @@ void OnlineRoomAndPvpAndChat() {
     v.SetData(&d);
     v.Open(0,0);
     Layer b;
-    v.Build(&b);
+    v.Build(&b,focus::Focus{});
     Check(SaidSub(b,L"EDF6 All Forces HQ"),"real room title shown");
     Check(SaidSub(b,L"Soldier_1") && SaidSub(b,L"Soldier_2"),"real member names shown");
     Check(SaidSub(b,L"Ready to roll!"),"native chat log shown");
@@ -89,91 +92,98 @@ void OnlineRoomAndPvpAndChat() {
     Check(b.droppedTexts==0,"no dropped texts");
 
     // Copy / Paste / Map / Settings / Pack / Kick / Leave
-    Check(ClickAt(v,rw::geo::kCopy).kind==rw::ActionKind::copyInvite,"copy invite button");
-    Check(ClickAt(v,rw::geo::kPaste).kind==rw::ActionKind::pasteInvite,"paste invite button");
-    Check(ClickAt(v,rw::geo::kMap).kind==rw::ActionKind::gotoMap,"goto map button");
-    Check(ClickAt(v,rw::geo::kSettings).kind==rw::ActionKind::openSettings,"room settings button");
-    Check(ClickAt(v,rw::geo::kPack).kind==rw::ActionKind::openPack,"room pack button");
-    Check(ClickAt(v,rw::geo::kAccept).kind==rw::ActionKind::acceptPreset,"accept room preset");
-    Check(ClickAt(v,rw::geo::kShare).kind==rw::ActionKind::sharePreset,"share preset");
-    Check(ClickAt(v,rw::geo::kLeave).kind==rw::ActionKind::leaveRoom,"native leave room");
+    Check(Use(v,V::kCopyId).kind==rw::ActionKind::copyInvite,"copy invite button");
+    Check(Use(v,V::kPasteId).kind==rw::ActionKind::pasteInvite,"paste invite button");
+    Check(Use(v,V::kMapId).kind==rw::ActionKind::gotoMap,"goto map button");
+    Check(Use(v,V::kSettingsId).kind==rw::ActionKind::openSettings,"room settings button");
+    Check(Use(v,V::kPackId).kind==rw::ActionKind::openPack,"room pack button");
+    Check(Use(v,V::kAcceptId).kind==rw::ActionKind::acceptPreset,"accept room preset");
+    Check(Use(v,V::kShareId).kind==rw::ActionKind::sharePreset,"share preset");
+    Check(Use(v,V::kLeaveId).kind==rw::ActionKind::leaveRoom,"native leave room");
 
-    // Host Kick on member 1 (row 1)
-    Check(ClickAt(v,rw::geo::Kick(1)).kind==rw::ActionKind::none,"踢出 asks first");
-    const rw::Action kick=ClickAt(v,rw::geo::Kick(1));
-    Check(kick.kind==rw::ActionKind::kickMember && kick.memberIndex==1,"host kick targets member 1");
-    // asked about member 1, who leaves before the second press: the next member moved into his row is asked about anew
-    ClickAt(v,rw::geo::Kick(1));
-    const rv::Row left=panel.row[1];
-    panel.row[1]=panel.row[2];
-    Check(ClickAt(v,rw::geo::Kick(1)).kind==rw::ActionKind::none,"another member in the row asked about: not put out by the second press");
-    panel.row[1]=left;
-    ClickAt(v,rw::geo::kCopy);
+    // the host puts a member out: asked by name first (nav's question), then done
+    Check(!There(v,V::kKickId) && There(v,V::kKickId+1),"nobody puts himself out");
+    wchar_t text[kTextMost]{};
+    const wchar_t* verb=L"";
+    v.Ask(V::kKickId+1,text,kTextMost,&verb);
+    Check(std::wcsstr(text,L"Soldier_2") && *verb,"the question says whom");
+    rw::Action kick=Use(v,V::kKickId+1);
+    Check(kick.kind==rw::ActionKind::kickMember && !std::strcmp(kick.memberId,"id1"),"移出 targets him");
+    // asked about member 1, who moves to another row before the answer, or leaves
+    v.Ask(V::kKickId+1,text,kTextMost,&verb);
+    const rv::Row him=panel.row[1];
+    panel.row[1]=panel.row[2];panel.row[2]=him;
+    kick=Use(v,V::kKickId+1);
+    Check(kick.kind==rw::ActionKind::kickMember && !std::strcmp(kick.memberId,"id1") && v.AskStands(V::kKickId+1),"his row moved: still him");
+    // another of the same name is not him
+    std::memcpy(panel.row[3].name,him.name,sizeof(him.name));
+    panel.row[2]=panel.row[3];
+    Check(!v.AskStands(V::kKickId+1),"gone: the question goes too");
+    Check(Use(v,V::kKickId+1).kind==rw::ActionKind::none,"gone: nobody else is put out");
+    panel.row[2]=panel.row[1];panel.row[1]=him;
+    // the price, on the page itself
+    v.Arrow(V::kPriceId,1,0);
+    rw::Action price{};
+    Check(v.TakeAction(&price) && price.kind==rw::ActionKind::priceScale && price.scale==2.f,"right on the price: the next step");
+    Check(rw::PriceStep(5.f,1)==5.f && rw::PriceStep(0.f,-1)==0.f && rw::PriceStep(1.1f,1)==1.25f,"the steps' ends, a value between two");
 
-    // Inline PvP 7x7 custom relation matrix click flips ally -> enemy
-    const rw::Action rel=ClickAt(v,rw::geo::Relation(0,1));
+    // One cell a pair; a press goes on: ally -> neutral -> enemy -> ally
+    const int pair=V::kRelationId+pm::kFactionCount;
+    Check(!There(v,V::kRelationId+1),"the pair's other half is not there twice");
+    const rw::Action rel=Use(v,pair);
     Check(rel.kind==rw::ActionKind::pvpChange && rel.pvp.change==crew::roompvp::Change::relation &&
-          rel.pvp.fA==0 && rel.pvp.fB==1 && rel.pvp.rel==static_cast<int>(pm::kEnemy),"7x7 PvP matrix flips relation");
+          rel.pvp.fA==1 && rel.pvp.fB==0 && rel.pvp.rel==static_cast<int>(pm::kNeutral),"ally to neutral");
+    auto& table=d.pvp.settings.relations.rel;
+    table[0][1]=table[1][0]=pm::kNeutral;
+    Check(Use(v,pair).pvp.rel==static_cast<int>(pm::kEnemy),"neutral to enemy");
+    table[0][1]=table[1][0]=pm::kEnemy;
+    Check(Use(v,pair).pvp.rel==static_cast<int>(pm::kFriend),"enemy to ally");
+    d.pvp.settings.relations.preset=0;
+    Check(!There(v,pair),"a ready-made preset: no table");
+    d.pvp.settings.enabled=false;
+    Check(!There(v,V::kPresetId) && !There(v,V::kFactionId),"no versus: none of its rows");
+    d.pvp.settings.enabled=true;
 
-    // Native chat typing + Enter sends directly
-    ClickAt(v,rw::geo::kChatInput);
-    Check(v.Typing(),"clicking chat input enters typing mode");
-    {
-        Input in{};
-        in.typed[0]=L'G';in.typed[1]=L'o';in.typed[2]=L'!';in.ntyped=3;
-        nav::DrawerKeys k{};k.in=&in;k.press[kConfirm]=true;
-        v.Frame(k);
-        rw::Action sent{};
-        Check(v.TakeAction(&sent) && sent.kind==rw::ActionKind::sendChat && !std::wcscmp(sent.chatText,L"Go!"),
-              "typing + Enter emits native sendChat");
-        Check(!v.Typing(),"Enter leaves chat typing mode");
-    }
+    Check(!There(v,V::kSendId) || Use(v,V::kSendId).kind==rw::ActionKind::none,"nothing typed: nothing to send");
+    Use(v,V::kChatId);
+    Check(v.Typing(),"the chat box takes the typing");
+    v.Type(L"Go!!",4,false);
+    v.Type(L"",0,true);
+    v.EndTyping(false);
+    Check(!v.Typing() && !std::wcscmp(v.ChatText(),L"Go!"),"Esc leaves the box, the text stays");
+    Use(v,V::kChatId);
+    v.EndTyping(true);
+    rw::Action sent{};
+    Check(v.TakeAction(&sent) && sent.kind==rw::ActionKind::sendChat && !std::wcscmp(sent.chatText,L"Go!") && !v.ChatText()[0],"Enter sends it");
 }
 
-// Everything that can be pressed, for a host and a guest: on the page, nothing over another, reached by the arrows.
-void SpotsAndCursor() {
-    for(const bool host:{true,false}){
-        rw::RoomWorkspaceView v;
-        rv::Words w{};
-        w.membersHead=L"Members %d";w.member=L"Member %d";
-        rv::Member m[14]{};
-        for(int i=0;i<14;++i){m[i].ordinal=i;m[i].host=i==0;m[i].self=i==(host ? 0 : 1);}
-        rv::Panel panel{};
-        rv::Compose(m,14,nullptr,0,nullptr,nullptr,0,true,w,&panel);
-        rw::Data d{};
-        d.online=true;d.host=host;d.panel=&panel;d.kickReady=d.chatReady=true;d.hasRoomOffer=true;
-        d.pvp.host=host;d.pvp.online=true;d.pvp.settings.enabled=true;
-        d.pvp.settings.relations.preset=static_cast<std::uint8_t>(pm::Preset::custom);
-        v.SetData(&d);v.Open(0,0);
-        static rw::Spot s[rw::RoomWorkspaceView::kSpotsMost];
-        const int n=v.Spots(s);
-        Check(n>8 && n<rw::RoomWorkspaceView::kSpotsMost,"the page's buttons");
-        for(int i=0;i<n;++i){
-            const skin::Rect& a=s[i].r;
-            Check(host || (s[i].what!=rw::Do::kick && s[i].what!=rw::Do::settings && s[i].what!=rw::Do::relation),"a guest changes no rule");
-            Check(a.x0>=ui::kX0 && a.x1<=ui::kX1+0.5f && a.y0>=ui::kY0 && a.y1<=ui::kY1+0.5f,"inside the page");
-            for(int k=0;k<i;++k){
-                const skin::Rect& b=s[k].r;
-                Check(a.x0>=b.x1 || a.x1<=b.x0 || a.y0>=b.y1 || a.y1<=b.y0,"apart");
-            }
-        }
-        const int keys[]={kDown,kRight,kUp,kLeft};
-        unsigned x=7;
-        for(int i=0;i<400;++i){
-            Input in{};
-            nav::DrawerKeys k{};k.in=&in;
-            x=x*1103515245u+12345u;
-            k.press[keys[(x>>16)&3]]=true;
-            v.Frame(k);
-            bool on=false;
-            const int now=v.Spots(s);
-            for(int q=0;q<now;++q)on=on || (s[q].what==v.Cursor().what && s[q].arg==v.Cursor().arg);
-            Check(on,"the cursor on something that can be pressed");
-        }
-        Layer b;
-        v.Build(&b);
-        Check(b.droppedTexts==0,"no dropped texts");
-    }
+// A guest changes no rule and puts nobody out; a long member list turns by pages.
+void Guest() {
+    V v;
+    rv::Words w{};
+    w.membersHead=L"Members %d";w.member=L"Member %d";
+    rv::Member m[14]{};
+    for(int i=0;i<14;++i){_snprintf_s(m[i].id,_TRUNCATE,"id%d",i);m[i].ordinal=i;m[i].host=i==0;m[i].self=i==1;}
+    rv::Panel panel{};
+    rv::Compose(m,14,nullptr,0,nullptr,nullptr,0,true,w,&panel);
+    rv::ComposeRules(true,1.f,L"",w,&panel);
+    rw::Data d{};
+    d.online=true;d.host=false;d.panel=&panel;d.kickReady=d.chatReady=true;d.hasRoomOffer=true;
+    d.pvp.host=false;d.pvp.online=true;d.pvp.settings.enabled=true;
+    d.pvp.settings.relations.preset=static_cast<std::uint8_t>(pm::Preset::custom);
+    v.SetData(&d);v.Open(0,0);
+    const int hosts[]={V::kSettingsId,V::kPackId,V::kVersusId,V::kPriceId,V::kPresetId,V::kRelationId+pm::kFactionCount,V::kKickId+2};
+    for(const int id:hosts)Check(!There(v,id),"not a guest's to press");
+    Check(There(v,V::kFactionId) && There(v,V::kMapId) && There(v,V::kAcceptId),"his own side is");
+    static Layer b;
+    v.Build(&b,focus::Focus{});
+    Check(!SaidSub(b,L"Member 12") && !b.droppedTexts,"the first page of members");
+    Input in{};
+    nav::DrawerKeys k{};k.in=&in;k.press[kSubNext]=true;
+    v.Frame(k);
+    b=Layer{};
+    v.Build(&b,focus::Focus{});
+    Check(SaidSub(b,L"Member 12"),"RT: the next");
 }
 }  // namespace
 
@@ -181,7 +191,7 @@ int main() {
     i18n::Use(i18n::kSource);   // the checks read the source (Chinese) texts
     OfflineJoinCard();
     OnlineRoomAndPvpAndChat();
-    SpotsAndCursor();
+    Guest();
     std::printf("room_workspace_logic_test: %d checks passed\n",checks);
     return 0;
 }

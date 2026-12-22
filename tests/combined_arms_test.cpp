@@ -106,18 +106,30 @@ void TestDeployLink() {
 void TestMinimapLayout() {
     DeployPointer p{};
     const auto field=ComputeLayout(3840.f,2160.f,2.f,true);
-    CHECK(!p.Move(field,3840,2160,true,0,0,true));
+    const auto move=[&](bool front,float dx,float dy,bool left){return p.Move(field,true,3840,2160,front,dx,dy,left);};
+    // Held since before the panel: neither its press nor its release is a click.
+    CHECK(move(true,0,0,true)==-1);
     CHECK(InRect(field.readyBtn,p.x,p.y));
-    CHECK(!p.Move(field,3840,2160,true,0,0,false));
+    CHECK(move(true,0,0,false)==-1);
     for(int i=0;i<6;++i) {
-        CHECK(p.Move(field,3840,2160,true,(field.pinX[i]-p.x)/2,(field.pinY[i]-p.y)/2,true));
-        CHECK(HitRole(field,p.x,p.y)==i);
-        CHECK(!p.Move(field,3840,2160,true,0,0,true));
-        CHECK(!p.Move(field,3840,2160,true,0,0,false));
+        CHECK(move(true,(field.pinX[i]-p.x)/2,(field.pinY[i]-p.y)/2,true)==-1);
+        CHECK(p.hot==i && p.pressed==i);
+        CHECK(move(true,0,0,true)==-1);
+        CHECK(move(true,0,0,false)==i);
+        CHECK(p.pressed==-1);
+        CHECK(move(true,0,0,false)==-1);
     }
-    CHECK(!p.Move(field,3840,2160,false,0,0,true));
-    CHECK(!p.Move(field,3840,2160,true,0,0,true));
-    CHECK(!p.Move(field,3840,2160,true,5000,-5000,false));
+    // Pressed on a pin, let go off it: nothing; pressed off it, let go on it: nothing.
+    CHECK(move(true,0,0,true)==-1);
+    CHECK(move(true,-60,0,false)==-1);
+    CHECK(move(true,0,0,true)==-1);
+    CHECK(move(true,60,0,false)==-1);
+    // The window lost while pressed: the press is gone.
+    CHECK(move(true,0,0,true)==-1);
+    CHECK(move(false,0,0,true)==-1);
+    CHECK(move(true,0,0,true)==-1);
+    CHECK(move(true,0,0,false)==-1);
+    CHECK(move(true,5000,-5000,false)==-1);
     CHECK(p.x==3839.f && p.y==0.f);
     const MinimapLayout L = ComputeLayout(1920.0f, 1080.0f, 1.0f);
     for (int i = 0; i < static_cast<int>(Role::count); ++i) {
@@ -130,6 +142,25 @@ void TestMinimapLayout() {
         CHECK(pinHit >= 0 && pinHit < static_cast<int>(Role::count));
     }
     CHECK(HitRole(L, 0.0f, 0.0f) == -1);
+    // Every target at least 40 px high at 1080p, none over another; a pin is hit on exactly its drawn box.
+    const auto high = [](const Rect& r) { return r.y1 - r.y0 >= 40.0f; };
+    CHECK(high(L.readyBtn) && high(L.forceBtn) && L.forceBtn.y0 > L.roleBtn[5].y1 && L.forceBtn.y1 < L.readyBtn.y0);
+    for (int i = 0; i < 6; ++i) {
+        const auto pin = PinRect(L, i);
+        CHECK(high(L.roleBtn[i]) && high(pin));
+        CHECK(HitRole(L, pin.x0 + 1.0f, pin.y0 + 1.0f) == i && HitRole(L, pin.x1 - 1.0f, pin.y1 - 1.0f) == i);
+        CHECK(HitRole(L, L.pinX[i], pin.y0 - 1.0f) == -1);
+    }
+    // The force button is a target of the host's only.
+    CHECK(HitTarget(L, true, L.forceBtn.x0 + 5.0f, L.forceBtn.y0 + 5.0f) == kTargetForce);
+    CHECK(HitTarget(L, false, L.forceBtn.x0 + 5.0f, L.forceBtn.y0 + 5.0f) == -1);
+    // The pad's focus: down the column as drawn, stopping at its ends, never on a button that is not there.
+    CHECK(StepFocus(0, -1, true) == 0 && StepFocus(0, 1, true) == 1);
+    CHECK(StepFocus(5, 1, true) == kTargetForce && StepFocus(kTargetForce, 1, true) == kTargetReady);
+    CHECK(StepFocus(5, 1, false) == kTargetReady && StepFocus(kTargetReady, -1, false) == 5);
+    CHECK(StepFocus(kTargetReady, -1, true) == kTargetForce && StepFocus(kTargetForce, -1, true) == 5);
+    CHECK(StepFocus(kTargetReady, 1, true) == kTargetReady && StepFocus(kTargetForce, 0, false) == kTargetReady);
+    CHECK(ShortcutKeys(true, false, false) && !ShortcutKeys(true, true, false) && !ShortcutKeys(true, false, true) && !ShortcutKeys(false, false, false));
     CHECK(InRect(L.readyBtn, (L.readyBtn.x0 + L.readyBtn.x1) * 0.5f, (L.readyBtn.y0 + L.readyBtn.y1) * 0.5f));
 }
 

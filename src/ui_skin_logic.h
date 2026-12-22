@@ -66,6 +66,23 @@ constexpr std::uint32_t ScreenBase(int bg) noexcept {
     return bg==1 ? 0xFF1A1A12u : bg==2 ? 0xFF0A140Cu : bg==3 ? 0xFF14141Au : 0xFF0E1620u;
 }
 
+// The set's accent as the plugin pages use it: `Bright` fills the one primary action (dark words on it) and edges what is
+// picked, `Picked` fills what is picked (light words). Told apart at a glance and both at least 4.5:1 with their words
+// (tests/armory_walk_test.cpp).
+constexpr std::uint32_t Bright(int set) noexcept {
+    const std::uint32_t c=PaletteOf(set).accent;
+    const std::uint32_t r=(c>>16)&0xFF,g=(c>>8)&0xFF,b=c&0xFF;
+    const std::uint32_t top=r>g ? (r>b ? r : b) : (g>b ? g : b);
+    constexpr std::uint32_t kTop=0xC4;
+    return top>=kTop || !top ? c : 0xFF000000u|(r*kTop/top)<<16|(g*kTop/top)<<8|(b*kTop/top);
+}
+constexpr std::uint32_t Picked(int set,int bg) noexcept {
+    const std::uint32_t a=PaletteOf(set).accent,b=ScreenBase(bg);
+    std::uint32_t out=0xFF000000u;
+    for(int s=0;s<24;s+=8)out|=((((a>>s)&0xFF)*42+((b>>s)&0xFF)*58)/100)<<s;
+    return out;
+}
+
 // ---- the stock textures ----------------------------------------------------------------------------------------------
 enum class Piece : std::uint8_t { none, window, button, cursor, cell };
 constexpr int kPieces=4;   // window .. cell

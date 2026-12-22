@@ -323,6 +323,7 @@ int DamageStatsUiAt(float x,float y) noexcept {
 }
 void DamageStatsClick(int code) noexcept { ++statsClicks;statsLastCode=code; }
 bool DamageStatsShown() noexcept { return statsShown; }
+bool DamageStatsTab(float*) noexcept { return false; }
 namespace {
 // A map command state is large (its groups' and selection's UnitRefs): the tests' own are static, reset from this one
 // (no copy of it on the stack).
@@ -667,6 +668,74 @@ void CameraIsolation() noexcept {
     Check(!maphud::Hides(r,&first,2),"old mission hold cannot hide new mission gauge");
     maphud::Step(r,&first,1,false,&shown);
     Check(!maphud::Hides(r,&first,1),"closing map restores owning camera follower gauge");
+}
+// The pad among the map's buttons: X held takes the focus there, the D-pad goes by where they stand, A presses the one in
+// focus and no other, B and Esc leave it alone; an armed point hands A back to the map.
+void PadButtons() noexcept {
+    ResetMapCommands();view=View{};config=Config{};supportCalls=0;
+    std::memset(inputstub::keys,0,sizeof(inputstub::keys));
+    const float vp[16]={1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+    MapCommandView(vp,1280,720);
+    MapCmdInput in{};in.front=true;in.usingPad=true;in.pad=true;in.eye[1]=100.0f;in.look[0]=80;in.look[2]=120;
+    float centre[3]{};
+    const float rects[8]={10,100,110,140, 10,150,110,190};const int entries[2]={1,0};
+    const auto frame=[&](WORD b){in.buttons=b;MapCommandView(vp,1280,720);MapCommandFrame(in,centre);};
+    const auto pad=[&](WORD b){frame(b);frame(0);};
+    frame(0);frame(0);
+    MapCommandSupportButtons(rects,entries,2);
+    frame(XINPUT_GAMEPAD_X);
+    Check(!game.padUi,"X just down: the map still has the pad");
+    game.padX.since-=700;frame(XINPUT_GAMEPAD_X);frame(0);
+    MapCommandReadout r{};
+    Check(game.padUi && MapPadOnButtons() && MapPlaceHoldsPad() && PlayerMapCommands(&r) && r.padUi && r.pointer,"X held: the focus among the buttons");
+    const float first=r.focus[1];
+    pad(first<120.0f ? XINPUT_GAMEPAD_DPAD_DOWN : XINPUT_GAMEPAD_DPAD_UP);
+    Check(PlayerMapCommands(&r) && r.padUi && r.focus[1]!=first && !supportCalls && game.armedSupport<0,"the D-pad moves it, nothing pressed");
+    if(r.focus[1]<120.0f)pad(XINPUT_GAMEPAD_DPAD_DOWN);
+    pad(XINPUT_GAMEPAD_DPAD_DOWN);
+    Check(PlayerMapCommands(&r) && r.focus[1]==150.0f,"down at the lowest button: it stays there");
+    pad(XINPUT_GAMEPAD_A);
+    Check(game.armedSupport==0 && !supportCalls && !MapPadOnButtons() && MapPadArmed(),"A presses that button alone: its support armed, the pad back on the map");
+    pad(XINPUT_GAMEPAD_B);
+    Check(game.armedSupport<0 && !supportCalls,"B leaves the arming");
+    frame(XINPUT_GAMEPAD_X);game.padX.since-=700;frame(XINPUT_GAMEPAD_X);frame(0);
+    Check(game.padUi,"X held again: among the buttons");
+    pad(XINPUT_GAMEPAD_B);
+    Check(!game.padUi && !MapPlaceHoldsPad(),"B leaves them");
+    frame(XINPUT_GAMEPAD_X);game.padX.since-=700;frame(XINPUT_GAMEPAD_X);frame(0);
+    Check(MapCommandEscape() && !MapCommandEscape(),"Esc leaves them once, then it is the map's");
+    // X held is the way out as well as in, once a hold; tapped among the buttons it chooses no unit and leaves nothing.
+    const auto hold=[&]{frame(XINPUT_GAMEPAD_X);game.padX.since-=700;frame(XINPUT_GAMEPAD_X);const bool on=game.padUi;frame(XINPUT_GAMEPAD_X);
+        Check(game.padUi==on,"X still held: it does not turn back");frame(0);Check(game.padUi==on,"let go: as the hold left it");};
+    hold();Check(game.padUi,"X held: in");
+    const int picked=game.supportPick;
+    pad(XINPUT_GAMEPAD_X);Check(game.padUi && game.supportPick==picked,"X tapped among the buttons: nothing");
+    hold();Check(!game.padUi && !MapPlaceHoldsPad(),"X held again: out, the pad the map's");
+    // A on a support arms it; still down, let go, and the frames after place nothing: only a new press does.
+    hold();
+    frame(XINPUT_GAMEPAD_A);
+    Check(game.armedSupport>=0 && !game.padUi && !supportCalls,"A down: armed, not placed");
+    for(int i=0;i<5;++i)frame(XINPUT_GAMEPAD_A);
+    Check(!supportCalls && game.armedSupport>=0,"A still down: not placed");
+    frame(0);frame(0);
+    Check(!supportCalls && game.armedSupport>=0,"A let go: not placed");
+    pad(XINPUT_GAMEPAD_A);
+    Check(supportCalls==1 && game.armedSupport<0,"A pressed again: placed, once");
+    supportCalls=0;
+    // One layer a press, by B and by Esc: the menu, the armed point, the focus, then the map's own.
+    for(const bool esc:{false,true}) {
+        const auto back=[&]{ if(esc)return MapCommandEscape();pad(XINPUT_GAMEPAD_B);return true; };
+        hold();
+        game.dismountMenu=true;frame(0);
+        Check(back() && !game.dismountMenu && game.padUi,"the menu first, the focus stays");
+        Check(back() && !game.padUi,"then the focus");
+        hold();pad(XINPUT_GAMEPAD_A);
+        Check(game.armedSupport>=0,"armed");
+        Check(back() && game.armedSupport<0 && !game.padUi && !supportCalls,"the armed point, nothing placed");
+        if(esc)Check(!MapCommandEscape(),"then Esc is the map's");
+        else Check(!MapPlaceHoldsPad() && !MapPadOnButtons(),"then B is the map's");
+    }
+    MapCommandSupportButtons(nullptr,nullptr,0);ResetMapCommands();
 }
 void SupportInput() noexcept {
     ResetMapCommands();view=View{};config=Config{};supportCalls=0;supportChosen=-1;
@@ -1691,6 +1760,7 @@ int main() {
     crew::UnitLifetime();crew::PointerAndInput();crew::CameraIsolation();crew::FormationKey();crew::ButtonClicks();crew::StatsPage();
     crew::FocusButtonPreservesMark();crew::MarkFromMap();crew::MarkLifetimeAndConfig();
     crew::SupportInput();
+    crew::PadButtons();
     crew::UiCaptureAndSnapshots();crew::RtsClicks();crew::PickOnlyCommandable();crew::FormationMenu();
     crew::RemoteCommandResults();crew::SelectionCapabilityMask();crew::BoardCarriers();crew::PlacePanel();crew::PvpUiActions();
     crew::RtsGroups();crew::RosterAndCards();crew::AuthorityQueue();crew::PacedMarch();

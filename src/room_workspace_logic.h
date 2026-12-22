@@ -1,10 +1,10 @@
 #pragma once
 // 整备 › 房间, pure: no game memory, no Windows, no D3D (docs/design-2026-12-22-armory-ui.md).
 //   left   the room, its invite code, the members (the host may put one out), leaving;
-//   middle the mission, the versus settings, the host's rules;
-//   right  what the start waits for, a preset passed between members, the room's chat.
+//   middle the mission, the versus settings (its table only for the custom relations);
+//   right  what the start waits for, the room's chat.
+// The host's rules and a preset passed between members are in the middle, or, the versus settings open, on the right.
 // Not in a room: the one button that joins by a code.
-// Every control is a Spot (Spots()): the pointer, the keys and the picture read the same list.
 #include "armory_nav.h"
 #include "room_pvp_dialog.h"
 #include "room_view_logic.h"
@@ -31,7 +31,6 @@ struct ChatMsg {
 struct Data {
     bool online=false;
     bool host=true;
-    int protocol=42;
     wchar_t roomName[128]{};
     wchar_t packName[64]{};
     wchar_t missionTitle[kTextMost]{};
@@ -41,6 +40,7 @@ struct Data {
     bool hasPassword=false;
     const rv::Panel* panel=nullptr;      // members (up to 64), start conditions, host rules
     roompvp::View pvp{};
+    bool canShare=true;                  // a preset is in force
     bool hasRoomOffer=false;
     wchar_t roomOfferName[kTextMost]{};
     int chatCount=0;
@@ -52,58 +52,72 @@ struct Data {
 // Actions emitted by RoomWorkspaceView for armory.cpp / room_ui.cpp to execute natively.
 enum class ActionKind : std::uint8_t {
     none, copyInvite, pasteInvite, gotoMap, openSettings, openPack, leaveRoom,
-    kickMember, sendChat, pvpChange, acceptPreset, sharePreset
+    kickMember, sendChat, pvpChange, acceptPreset, sharePreset, priceScale
 };
 struct Action {
     ActionKind kind=ActionKind::none;
-    int memberIndex=-1;
+    char memberId[roomview::kIdMost]{};   // kickMember: whom
     wchar_t chatText[kTextMost]{};
     roompvp::Action pvp{};
+    float scale=1.f;   // priceScale
 };
 
-// What can be pressed on the page.
-enum class Do : std::uint8_t {
-    copy, paste, kick, leave, map, settings, pack, versus, preset, faction, role, unit, relation, accept, share, chat, send, join
-};
-struct Spot { Do what=Do::copy; int arg=0; skin::Rect r{}; };   // arg: a member, a preset, a faction, a role, row * 7 + column
+// The host's price scale steps through these.
+inline constexpr float kPriceSteps[]={0.f,0.25f,0.5f,0.75f,1.f,1.25f,1.5f,2.f,3.f,5.f};
+// The next step from `now` that way (an ini's own value between two steps goes to its neighbour); the ends stay.
+constexpr float PriceStep(float now,int d) noexcept {
+    constexpr int n=static_cast<int>(sizeof(kPriceSteps)/sizeof(kPriceSteps[0]));
+    if(d>0){for(int i=0;i<n;++i)if(kPriceSteps[i]>now+0.001f)return kPriceSteps[i];}
+    else if(d<0)for(int i=n-1;i>=0;--i)if(kPriceSteps[i]<now-0.001f)return kPriceSteps[i];
+    return now;
+}
 
 namespace geo {
+inline constexpr float kTop=100.f;   // no page tabs over it
 // Left: ui::kList.
 inline constexpr float kLx=ui::kList.x0,kHalf=274.f;
-inline constexpr skin::Rect kCopy{kLx,216,kLx+kHalf,260};
-inline constexpr skin::Rect kPaste{ui::kList.x1-kHalf,216,ui::kList.x1,260};
-inline constexpr float kMembersY=284.f,kMemberY0=kMembersY+ui::kHeadH,kMemberH=58.f;
+inline constexpr skin::Rect kCopy{kLx,172,kLx+kHalf,216};
+inline constexpr skin::Rect kPaste{ui::kList.x1-kHalf,172,ui::kList.x1,216};
+inline constexpr float kMembersY=236.f,kMemberY0=kMembersY+ui::kHeadH,kMemberH=62.f;
 constexpr skin::Rect Member(int v) noexcept { return ui::RowAt(skin::Rect{kLx,0,ui::kList.x1-10.f,0},kMemberY0,v,kMemberH); }
 constexpr skin::Rect Kick(int v) noexcept { const skin::Rect r=Member(v);return skin::Rect{r.x1-108.f,r.y0+10.f,r.x1-8.f,r.y1-10.f}; }
-inline constexpr skin::Rect kLeave{kLx,ui::kY1-44.f,kLx+kHalf,ui::kY1};
+inline constexpr skin::Rect kLeave{kLx,ui::kY1-48.f,kLx+kHalf,ui::kY1};
 // Middle: ui::kStage.
 inline constexpr float kMx=ui::kStage.x0,kMx1=ui::kStage.x1;
-constexpr skin::Rect Third(int i,float y,float h) noexcept {
-    const float w=232.f,x=kMx+(w+12.f)*static_cast<float>(i);
+constexpr skin::Rect Across(int i,int n,float y,float h,float gap=8.f) noexcept {
+    const float w=(kMx1-kMx-gap*static_cast<float>(n-1))/static_cast<float>(n),x=kMx+(w+gap)*static_cast<float>(i);
     return skin::Rect{x,y,x+w,y+h};
 }
-inline constexpr skin::Rect kMap=Third(0,248,44),kSettings=Third(1,248,44),kPack=Third(2,248,44);
-inline constexpr float kPvpY=320.f;
-inline constexpr skin::Rect kVersus{kMx1-140.f,kPvpY-4.f,kMx1,kPvpY+32.f};
-constexpr skin::Rect Across(int i,int n,float y,float h) noexcept {
-    const float gap=8.f,w=(kMx1-kMx-gap*static_cast<float>(n-1))/static_cast<float>(n),x=kMx+(w+gap)*static_cast<float>(i);
-    return skin::Rect{x,y,x+w,y+h};
-}
-constexpr skin::Rect Preset(int i) noexcept { return Across(i,pm::kPresetCount,372,38); }
-constexpr skin::Rect Faction(int i) noexcept { return Across(i,pm::kFactionCount,450,38); }
-constexpr skin::Rect Role(int i) noexcept { return Across(i,pm::kRoleCount,528,38); }
-inline constexpr skin::Rect kUnit{Role(pm::kRoleCount-1).x0,494,kMx1,524};
-inline constexpr float kRelationY=584.f;
+inline constexpr skin::Rect kMap=Across(0,3,212,48,12),kSettings=Across(1,3,212,48,12),kPack=Across(2,3,212,48,12);
+inline constexpr float kPvpY=292.f;
+inline constexpr skin::Rect kVersus{kMx1-160.f,kPvpY-10.f,kMx1,kPvpY+30.f};
+constexpr skin::Rect Preset(int i) noexcept { return Across(i,pm::kPresetCount,340,ui::kHit); }
+constexpr skin::Rect Faction(int i) noexcept { return Across(i,pm::kFactionCount,416,ui::kHit); }
+constexpr skin::Rect Role(int i) noexcept { return Across(i,pm::kRoleCount,492,ui::kHit); }
+inline constexpr skin::Rect kUnit{kMx,540,kMx1,584};
+inline constexpr float kRelationY=600.f;
+inline constexpr std::uint32_t kAllyFill=0xFF1F4E82u,kFoeFill=0xFF6B2522u;   // blue, red; neither the picked green nor a danger button's edge
+// A pair of factions has one relation, both ways (pvp_match.h Relations::Valid): one cell a pair, `c` < `r`.
 constexpr skin::Rect Relation(int r,int c) noexcept {
-    const float w=84.f,h=24.f,x=kMx+110.f+(w+3.f)*static_cast<float>(c),y=kRelationY+48.f+(h+3.f)*static_cast<float>(r);
-    return skin::Rect{x,y,x+w,y+h};
+    const float h=ui::kRow,x=kMx+104.f,w=(kMx1-x-4.f*static_cast<float>(pm::kFactionCount-2))/static_cast<float>(pm::kFactionCount-1);
+    const float x0=x+(w+4.f)*static_cast<float>(c),y0=kRelationY+48.f+(h+4.f)*static_cast<float>(r-1);
+    return skin::Rect{x0,y0,x0+w,y0+h};
 }
-constexpr float RulesY(bool versus) noexcept { return versus ? 836.f : 392.f; }
+// The rules and 方案互传: one panel, in the middle under the versus switch or, with that open, on the right.
+struct Side { float x0,x1,rules,share; int lines; };
+constexpr Side SideOf(bool versus) noexcept {
+    return versus ? Side{ui::kDetail.x0,ui::kDetail.x1,336.f,484.f,1} : Side{kMx,kMx1,360.f,640.f,6};
+}
+constexpr skin::Rect Price(const Side& s) noexcept { return skin::Rect{s.x0,s.rules+ui::kHeadH+2.f,s.x1,s.rules+ui::kHeadH+46.f}; }
+constexpr skin::Rect Share(const Side& s,int i) noexcept {
+    const float w=(s.x1-s.x0-12.f)*0.5f,x=s.x0+(w+12.f)*static_cast<float>(i);
+    return skin::Rect{x,s.share+ui::kHeadH+4.f,x+w,s.share+ui::kHeadH+48.f};
+}
 // Right: ui::kDetail.
 inline constexpr float kRx=ui::kDetail.x0,kRx1=ui::kDetail.x1,kRw=kRx1-kRx;
-inline constexpr float kShareY=400.f;
-inline constexpr skin::Rect kShare{kRx,kShareY+52.f,kRx+242.f,kShareY+96.f},kAccept{kRx1-242.f,kShareY+52.f,kRx1,kShareY+96.f};
-inline constexpr float kChatY=548.f,kChatTop=kChatY+48.f,kChatEnd=ui::kY1-56.f;
+constexpr float ChatY(bool versus) noexcept { return versus ? 616.f : 448.f; }
+constexpr float NeedsEnd(bool versus) noexcept { return versus ? 320.f : 430.f; }
+inline constexpr float kChatEnd=ui::kY1-56.f;
 inline constexpr skin::Rect kChatInput{kRx,ui::kY1-44.f,kRx1-108.f,ui::kY1},kSend{kRx1-96.f,ui::kY1-44.f,kRx1,ui::kY1};
 // Not in a room.
 inline constexpr skin::Rect kJoin{720,520,1200,576};
@@ -111,7 +125,10 @@ inline constexpr skin::Rect kJoin{720,520,1200,576};
 
 class RoomWorkspaceView final : public nav::DrawerView {
 public:
-    static constexpr int kSpotsMost=128;
+    enum Id : int { kJoinId=0,kCopyId,kPasteId,kLeaveId,kMapId,kSettingsId,kPackId,kVersusId,kUnitId,kPriceId,kShareId,kAcceptId,kChatId,kSendId,
+                    kPresetId=20,kFactionId=30,kRoleId=40,kKickId=100,kRelationId=200 };
+    enum Zone : unsigned char { kZoneRoom,kZoneMission,kZoneStart };
+
     void SetData(const Data* d) noexcept { data_=d; }
     bool TakeAction(Action* out) noexcept {
         if(pending_.kind==ActionKind::none)return false;
@@ -119,342 +136,335 @@ public:
         pending_=Action{};
         return true;
     }
-    void Open(int,int) noexcept override {
-        memTop_=chatBack_=0;typing_=false;chatBuf_[0]=0;pending_=Action{};kickAsk_=-1;
-        cursor_=Spot{};keys_=false;at_=ui::Pointer{};
-    }
-    bool Typing() const noexcept override { return typing_; }
-    bool Takes(int key) const noexcept override { return typing_ && key!=kToggle; }
-    const Spot& Cursor() const noexcept { return cursor_; }
+    const wchar_t* ChatText() const noexcept { return chatBuf_; }
 
-    // Everything that can be pressed now, in reading order.
-    int Spots(Spot* out) const noexcept {
-        int n=0;
-        const auto add=[&](Do w,const skin::Rect& r,int arg=0) noexcept { if(n<kSpotsMost)out[n++]=Spot{w,arg,r}; };
-        if(!data_ || !data_->online){add(Do::join,geo::kJoin);return n;}
-        const Data& d=*data_;
-        add(Do::copy,geo::kCopy);add(Do::paste,geo::kPaste);
-        for(int v=0;d.host && d.kickReady && v<kMembersShown && memTop_+v<Members();++v)
-            if(!d.panel->row[memTop_+v].self)add(Do::kick,geo::Kick(v),memTop_+v);
-        add(Do::leave,geo::kLeave);
-        add(Do::map,geo::kMap);
-        if(d.host){add(Do::settings,geo::kSettings);add(Do::pack,geo::kPack);add(Do::versus,geo::kVersus);}
-        if(d.pvp.settings.enabled){
-            if(d.host)for(int i=0;i<pm::kPresetCount;++i)add(Do::preset,geo::Preset(i),i);
-            for(int i=0;i<pm::kFactionCount;++i)add(Do::faction,geo::Faction(i),i);
-            for(int i=0;i<pm::kRoleCount;++i)if(pm::RoleAllowed(d.pvp.mine.faction,i))add(Do::role,geo::Role(i),i);
-            if(PlaysUnit())add(Do::unit,geo::kUnit);
-            for(int c=0;d.host && Custom() && c<pm::kFactionCount*pm::kFactionCount;++c)
-                if(c/pm::kFactionCount!=c%pm::kFactionCount)add(Do::relation,geo::Relation(c/pm::kFactionCount,c%pm::kFactionCount),c);
-        }
-        add(Do::share,geo::kShare);
-        if(d.hasRoomOffer)add(Do::accept,geo::kAccept);
-        if(d.chatReady){add(Do::chat,geo::kChatInput);add(Do::send,geo::kSend);}
-        return n;
-    }
-
-    bool Frame(const nav::DrawerKeys& k) noexcept override {
-        if(!data_)return false;
-        const Input& in=*k.in;
-        const bool* press=k.press;
-        at_.See(in);
-        // someone left or joined since the first press: the row is another member's now
-        if(kickAsk_>=0 && (kickAsk_>=Members() || std::wcscmp(data_->panel->row[kickAsk_].name,kickName_)))kickAsk_=-1;
-        if(typing_)return TypingFrame(in,press);
-        Spot all[kSpotsMost];
-        const int n=Spots(all);
-        const int most=Members()>kMembersShown ? Members()-kMembersShown : 0;
-        if(in.wheel && in.pointer && ui::kList.Contains(in.x,in.y))memTop_-=in.wheel;
-        memTop_+=(press[kSubNext] ? kMembersShown : 0)-(press[kSubPrev] ? kMembersShown : 0);
-        memTop_=detail::Clamp(memTop_,0,most);
-        if(in.wheel && in.pointer && ui::kDetail.Contains(in.x,in.y) && in.y>=geo::kChatY)chatBack_+=in.wheel;
+    void Open(int,int) noexcept override { memTop_=chatBack_=0;typing_=false;chatBuf_[0]=0;pending_=Action{}; }
+    void Frame(const nav::DrawerKeys& k) noexcept override {
+        if(!data_)return;
+        if(!data_->chatReady)typing_=false;
+        const bool next=k.press[kSubNext] || k.press[kJumpNext],prev=k.press[kSubPrev] || k.press[kJumpPrev];
+        Scroll((next ? kMembersShown : 0)-(prev ? kMembersShown : 0));
         chatBack_=detail::Clamp(chatBack_,0,data_->chatCount>1 ? data_->chatCount-1 : 0);
-        const int dy=(press[kDown] || press[kKeyS] ? 1 : 0)-(press[kUp] || press[kKeyW] ? 1 : 0);
-        const int dx=(press[kRight] ? 1 : 0)-(press[kLeft] ? 1 : 0);
-        if(dx || dy){Move(all,n,dx,dy);kickAsk_=-1;}
-        else if(at_.moved)
-            for(int i=0;i<n;++i)if(all[i].r.Contains(in.x,in.y)){cursor_=all[i];keys_=false;}
-        if(press[kConfirm]){
-            if(!data_->online){Use(all[0]);return true;}
-            const int i=Find(all,n,cursor_);
-            if(i>=0 && keys_){Use(all[i]);return true;}
-            keys_=true;
-            if(i<0)cursor_=all[0];
-        }
-        if(press[kMouseLeft] && in.pointer){
-            for(int i=0;i<n;++i)if(all[i].r.Contains(in.x,in.y)){cursor_=all[i];keys_=false;Use(all[i]);return true;}
-            kickAsk_=-1;
-        }
-        return false;
     }
+    void Spots(focus::Spots* out) const noexcept override {
+        if(!data_ || !data_->online){out->Add(kJoinId,geo::kJoin,kZoneMission);return;}
+        const Data& d=*data_;
+        const bool versus=d.pvp.settings.enabled;
+        out->Add(kCopyId,geo::kCopy,kZoneRoom);out->Add(kPasteId,geo::kPaste,kZoneRoom);
+        for(int v=0;v<kMembersShown && memTop_+v<Members();++v)
+            if(CanKick(memTop_+v))out->Add(kKickId+memTop_+v,geo::Kick(v),kZoneRoom,true,true);
+        out->Add(kLeaveId,geo::kLeave,kZoneRoom);   // the game's own dialog asks
+        out->Add(kMapId,geo::kMap,kZoneMission);
+        if(d.host){
+            out->Add(kSettingsId,geo::kSettings,kZoneMission);
+            out->Add(kPackId,geo::kPack,kZoneMission);
+            out->Add(kVersusId,geo::kVersus,kZoneMission);
+        }
+        if(versus){
+            if(d.host)for(int i=0;i<pm::kPresetCount;++i)out->Add(kPresetId+i,geo::Preset(i),kZoneMission);
+            for(int i=0;i<pm::kFactionCount;++i)out->Add(kFactionId+i,geo::Faction(i),kZoneMission);
+            for(int i=0;i<pm::kRoleCount;++i)out->Add(kRoleId+i,geo::Role(i),kZoneMission,pm::RoleAllowed(d.pvp.mine.faction,i));
+            if(PlaysUnit())out->Add(kUnitId,geo::kUnit,kZoneMission);
+            for(int c=0;d.host && Custom() && c<pm::kFactionCount*pm::kFactionCount;++c)
+                if(c%pm::kFactionCount<c/pm::kFactionCount)out->Add(kRelationId+c,geo::Relation(c/pm::kFactionCount,c%pm::kFactionCount),kZoneMission);
+        }
+        const geo::Side side=geo::SideOf(versus);
+        const unsigned char zone=versus ? kZoneStart : kZoneMission;
+        if(d.host && d.panel)out->Add(kPriceId,geo::Price(side),zone);
+        out->Add(kShareId,geo::Share(side,0),zone,d.canShare);
+        out->Add(kAcceptId,geo::Share(side,1),zone,d.hasRoomOffer);
+        if(d.chatReady){
+            out->Add(kChatId,geo::kChatInput,kZoneStart);
+            out->Add(kSendId,geo::kSend,kZoneStart,chatBuf_[0]!=0);
+        }
+    }
+    int Home(int zone) const noexcept override {
+        return !data_ || !data_->online ? kJoinId : zone==-1 || zone==kZoneMission ? kMapId : focus::kNone;
+    }
+    void Use(int id,float x,float) noexcept override {
+        const Data& d=*data_;
+        if(id>=kRelationId){
+            const int r=(id-kRelationId)/pm::kFactionCount,c=(id-kRelationId)%pm::kFactionCount;
+            Versus(roompvp::Change::relation);
+            pending_.pvp.fA=r;pending_.pvp.fB=c;
+            pending_.pvp.rel=static_cast<int>(NextRelation(d.pvp.settings.relations.rel[r][c]));
+        }
+        else if(id>=kKickId)Kick();
+        else if(id>=kRoleId){Versus(roompvp::Change::pick);pending_.pvp.pick=roompvp::WithRole(d.pvp.mine,id-kRoleId);}
+        else if(id>=kFactionId){Versus(roompvp::Change::pick);pending_.pvp.pick=roompvp::WithFaction(d.pvp.mine,id-kFactionId);}
+        else if(id>=kPresetId){Versus(roompvp::Change::preset);pending_.pvp.preset=id-kPresetId;}
+        else switch(id){
+        case kCopyId:pending_.kind=ActionKind::copyInvite;break;
+        case kJoinId:
+        case kPasteId:pending_.kind=ActionKind::pasteInvite;break;
+        case kLeaveId:pending_.kind=ActionKind::leaveRoom;break;
+        case kMapId:pending_.kind=ActionKind::gotoMap;break;
+        case kSettingsId:pending_.kind=ActionKind::openSettings;break;
+        case kPackId:pending_.kind=ActionKind::openPack;break;
+        case kVersusId:Versus(roompvp::Change::mode);pending_.pvp.enabled=!d.pvp.settings.enabled;break;
+        case kUnitId:StepUnit(ui::StepOf(geo::kUnit,x));break;
+        case kPriceId:StepPrice(ui::StepOf(geo::Price(geo::SideOf(d.pvp.settings.enabled)),x));break;
+        case kShareId:pending_.kind=ActionKind::sharePreset;break;
+        case kAcceptId:pending_.kind=ActionKind::acceptPreset;break;
+        case kChatId:typing_=true;break;
+        case kSendId:Send();break;
+        default:break;
+        }
+    }
+    int Arrow(int id,int dx,int dy) noexcept override {
+        if(dx && id==kUnitId){StepUnit(dx);return nav::kStay;}
+        if(dx && id==kPriceId){StepPrice(dx);return nav::kStay;}
+        if(dy && id>=kKickId && id<kRelationId)   // on past the members shown
+            for(int i=id-kKickId+dy;i>=0 && i<Members();i+=dy)
+                if(CanKick(i)){memTop_=ui::Scrolled(memTop_,i,kMembersShown,Members());return kKickId+i;}
+        return focus::kNone;
+    }
+    void Ask(int id,wchar_t* text,std::size_t cap,const wchar_t** verb) const noexcept override {
+        const int i=id-kKickId;
+        if(i<0 || i>=Members())return;
+        std::memcpy(kickId_,data_->panel->row[i].id,sizeof(kickId_));
+        _snwprintf_s(text,cap,_TRUNCATE,EDF_TR(L"把「%ls」移出房间？"),data_->panel->row[i].name);
+        *verb=EDF_TR(L"移出");
+    }
+    bool AskStands(int id) const noexcept override { return id<kKickId || id>=kRelationId || Asked()>=0; }
+    int DeleteKey(int id) const noexcept override { return id>=kKickId && id<kRelationId ? id : focus::kNone; }
+    void Wheel(float x,float y,int n) noexcept override {
+        if(ui::kList.Contains(x,y))Scroll(-n);
+        else if(data_ && x>=geo::kRx && y>=geo::ChatY(data_->pvp.settings.enabled))
+            chatBack_=detail::Clamp(chatBack_+n,0,data_->chatCount>1 ? data_->chatCount-1 : 0);
+    }
+    int SearchBox() const noexcept override { return data_ && data_->online && data_->chatReady ? kChatId : focus::kNone; }
+    bool Typing() const noexcept override { return typing_; }
+    void Type(const wchar_t* chars,int n,bool erase) noexcept override {
+        for(int i=0;i<n;++i)if(chars[i]>=0x20 && chars[i]!=0x7F)armory::detail::AppendChar(chatBuf_,chars[i]);
+        if(erase)armory::detail::PopChar(chatBuf_);
+    }
+    void EndTyping(bool enter) noexcept override { typing_=false;if(enter)Send(); }   // left otherwise: the text stays
+    const wchar_t* Verb(int id) const noexcept override {
+        if(id==kChatId)return typing_ ? EDF_TR(L"发送") : EDF_TR(L"输入");
+        if(id==kVersusId)return EDF_TR(L"开关");
+        if(id==kUnitId || id==kPriceId)return nullptr;   // left / right say it (Steps)
+        if(id==kPresetId+data_->pvp.settings.relations.preset || id==kFactionId+data_->pvp.mine.faction || id==kRoleId+data_->pvp.mine.role)return nullptr;
+        if(id>=kKickId && id<kRelationId)return EDF_TR(L"移出");
+        return id==kJoinId ? EDF_TR(L"粘贴房间码") : id==kSendId ? EDF_TR(L"发送") : id>=kRelationId ? EDF_TR(L"改关系") : EDF_TR(L"选择");
+    }
+    bool Steps(int id) const noexcept override { return id==kUnitId || id==kPriceId; }
     int Hints(uichrome::Key* out,int most) const noexcept override {
         using uichrome::Caps;
-        const bool online=data_ && data_->online;
-        const uichrome::Key keys[4]={
-            Caps(typing_ ? EDF_TR(L"发送") : online ? EDF_TR(L"选择") : EDF_TR(L"粘贴房间码加入"),L"A",nullptr,L"Enter",nullptr),
-            Caps(typing_ ? EDF_TR(L"取消") : nullptr,L"B",nullptr,L"Esc",nullptr),
-            Caps(online && Members()>kMembersShown ? EDF_TR(L"翻成员") : nullptr,L"LT",L"RT",L"Z",L"C"),
-            Caps(online && !typing_ ? EDF_TR(L"复制 / 粘贴房间码") : nullptr,nullptr,nullptr,L"Ctrl+Shift+C",L"V")};
         int n=0;
-        for(const uichrome::Key& k:keys)if(n<most && k.label)out[n++]=k;
+        if(!data_ || !data_->online)return 0;
+        if(n<most && Members()>kMembersShown)out[n++]=Caps(EDF_TR(L"翻成员"),L"LT",L"RT",L"PgUp",L"PgDn");
+        if(n<most && data_->chatReady)out[n++]=Caps(EDF_TR(L"聊天"),nullptr,nullptr,L"/",nullptr);
+        if(n<most)out[n++]=Caps(EDF_TR(L"复制 / 粘贴房间码"),nullptr,nullptr,L"Ctrl+Shift+C",L"V");
         return n;
     }
 
-    void Build(Layer* base) const noexcept override {
+    void Build(Layer* base,const focus::Focus& f) const noexcept override {
         Layer& b=*base;
         if(!data_ || !data_->online){
             ui::Say(b,EDF_TR(L"加入联机房间"),skin::kWidth*0.5f,430,ui::kTitle,skin::kText,Align::centre,900);
             ui::Say(b,EDF_TR(L"支持房间邀请码、直连码和 Steam 邀请链接"),skin::kWidth*0.5f,474,ui::kLabel,skin::kTextDim,Align::centre,900);
-            ui::Button(b,geo::kJoin,EDF_TR(L"粘贴房间码"),ui::Kind::primary,true,at_.Over(geo::kJoin));
+            ui::Button(b,geo::kJoin,EDF_TR(L"粘贴房间码"),ui::Kind::primary,f.Of(kJoinId));
             return;
         }
-        DrawRoom(b);
-        DrawMission(b);
-        DrawVersus(b);
-        DrawRules(b);
+        DrawRoom(b,f);
+        DrawMission(b,f);
+        DrawVersus(b,f);
+        DrawSide(b,f);
         DrawStart(b);
-        DrawShare(b);
-        DrawChat(b);
+        DrawChat(b,f);
     }
 
 private:
+    // 敌 -> 友 -> 中立 -> 敌.
+    static std::uint8_t NextRelation(std::uint8_t v) noexcept {
+        return static_cast<std::uint8_t>(v==pm::kEnemy ? pm::kFriend : v==pm::kFriend ? pm::kNeutral : pm::kEnemy);
+    }
+    // Seven side by side: an EDF army by its number alone.
+    static const wchar_t* FactionName(int f) noexcept {
+        const wchar_t* name=hudtext::Tr(roompvp::FactionText(f));
+        return std::wcsncmp(name,L"EDF ",4) ? name : name+4;
+    }
     const Data* data_=nullptr;
     int memTop_=0,chatBack_=0;   // chatBack_: how many of the newest lines are scrolled away
-    int kickAsk_=-1;             // the member asked about once: a second press puts him out
-    wchar_t kickName_[kTextMost]{};   // his row's name then
-    bool typing_=false,keys_=false;   // keys_: the cursor was moved by the keys (drawn)
-    Spot cursor_{};
-    ui::Pointer at_;
+    mutable char kickId_[roomview::kIdMost]{};   // who was asked about: his row may be another's when it is answered
+    bool typing_=false;
     wchar_t chatBuf_[kTextMost]{};
     Action pending_{};
 
     int Members() const noexcept { return data_ && data_->panel ? data_->panel->shown : 0; }
+    bool CanKick(int i) const noexcept { return data_->host && data_->kickReady && !data_->panel->row[i].self && data_->panel->row[i].id[0]; }
+    void Scroll(int d) noexcept { memTop_=detail::Clamp(memTop_+d,0,Members()>kMembersShown ? Members()-kMembersShown : 0); }
     bool Custom() const noexcept { return data_->pvp.settings.relations.preset==static_cast<std::uint8_t>(pm::Preset::custom); }
     bool PlaysUnit() const noexcept { return data_->pvp.mine.role==static_cast<std::uint8_t>(pm::Role::unit); }
-    static int Find(const Spot* s,int n,const Spot& want) noexcept {
-        for(int i=0;i<n;++i)if(s[i].what==want.what && s[i].arg==want.arg)return i;
-        return -1;
-    }
-    bool At(Do what,int arg=0) const noexcept { return keys_ && cursor_.what==what && cursor_.arg==arg; }
-    // The nearest control that way, one straight ahead before one aside.
-    void Move(const Spot* s,int n,int dx,int dy) noexcept {
-        const int from=Find(s,n,cursor_);
-        if(from<0 || !keys_){
-            keys_=true;
-            if(from<0 && n>0)cursor_=s[0];
-            return;
-        }
-        const skin::Rect& a=s[from].r;
-        int best=-1;
-        float least=0;
-        for(int i=0;i<n;++i){
-            const skin::Rect& r=s[i].r;
-            const float ahead=dx ? static_cast<float>(dx)*(ui::MidX(r)-ui::MidX(a)) : static_cast<float>(dy)*(ui::MidY(r)-ui::MidY(a));
-            if(i==from || ahead<4.f)continue;
-            const float lo=dx ? (r.y0>a.y0 ? r.y0 : a.y0)-(r.y1<a.y1 ? r.y1 : a.y1) : (r.x0>a.x0 ? r.x0 : a.x0)-(r.x1<a.x1 ? r.x1 : a.x1);
-            const float aside=lo>0 ? lo+40.f : 0.f,off=dx ? std::fabs(ui::MidY(r)-ui::MidY(a)) : std::fabs(ui::MidX(r)-ui::MidX(a));
-            const float cost=ahead+aside*3.f+off*0.1f;
-            if(best<0 || cost<least){best=i;least=cost;}
-        }
-        if(best>=0)cursor_=s[best];
-        // the members run on past the rows shown
-        else if(cursor_.what==Do::kick && dy)memTop_=detail::Clamp(memTop_+dy,0,Members()>kMembersShown ? Members()-kMembersShown : 0);
-    }
     void Send() noexcept {
-        if(chatBuf_[0]){
-            pending_.kind=ActionKind::sendChat;
-            CopyText(pending_.chatText,kTextMost,chatBuf_);
-            chatBuf_[0]=0;
-        }
-        typing_=false;
-    }
-    bool TypingFrame(const Input& in,const bool* press) noexcept {
-        for(int i=0;i<in.ntyped && i<8;++i){
-            const wchar_t ch=in.typed[i];
-            if(ch>=0x20 && ch!=0x7F)armory::detail::AppendChar(chatBuf_,ch);
-        }
-        if(press[kBackspace])armory::detail::PopChar(chatBuf_);
-        if(press[kConfirm])Send();
-        else if(press[kCancel])typing_=false;
-        else if(press[kMouseLeft] && in.pointer){
-            if(geo::kSend.Contains(in.x,in.y))Send();
-            else if(!geo::kChatInput.Contains(in.x,in.y))typing_=false;
-        }
-        return true;
+        if(!chatBuf_[0])return;
+        pending_.kind=ActionKind::sendChat;
+        CopyText(pending_.chatText,kTextMost,chatBuf_);
+        chatBuf_[0]=0;
     }
     void Versus(roompvp::Change c) noexcept { pending_.kind=ActionKind::pvpChange;pending_.pvp=roompvp::Action{};pending_.pvp.change=c; }
-    void Use(const Spot& s) noexcept {
-        const Data& d=*data_;
-        const int asked=kickAsk_;
-        kickAsk_=-1;
-        switch(s.what){
-        case Do::copy:pending_.kind=ActionKind::copyInvite;break;
-        case Do::join:
-        case Do::paste:pending_.kind=ActionKind::pasteInvite;break;
-        case Do::kick:
-            if(asked!=s.arg){kickAsk_=s.arg;CopyText(kickName_,kTextMost,d.panel->row[s.arg].name);break;}
-            pending_.kind=ActionKind::kickMember;pending_.memberIndex=s.arg;
-            break;
-        case Do::leave:pending_.kind=ActionKind::leaveRoom;break;
-        case Do::map:pending_.kind=ActionKind::gotoMap;break;
-        case Do::settings:pending_.kind=ActionKind::openSettings;break;
-        case Do::pack:pending_.kind=ActionKind::openPack;break;
-        case Do::accept:pending_.kind=ActionKind::acceptPreset;break;
-        case Do::share:pending_.kind=ActionKind::sharePreset;break;
-        case Do::chat:typing_=true;break;
-        case Do::send:if(chatBuf_[0])Send();else typing_=true;break;
-        case Do::versus:Versus(roompvp::Change::mode);pending_.pvp.enabled=!d.pvp.settings.enabled;break;
-        case Do::preset:Versus(roompvp::Change::preset);pending_.pvp.preset=s.arg;break;
-        case Do::faction:Versus(roompvp::Change::pick);pending_.pvp.pick=roompvp::WithFaction(d.pvp.mine,s.arg);break;
-        case Do::role:Versus(roompvp::Change::pick);pending_.pvp.pick=roompvp::WithRole(d.pvp.mine,s.arg);break;
-        case Do::unit:{
-            const auto side=pm::kFactions[d.pvp.mine.faction].side;
+    // The member asked about, wherever his row is now; gone: nobody.
+    int Asked() const noexcept {
+        for(int i=0;i<Members();++i)if(CanKick(i) && !std::strcmp(data_->panel->row[i].id,kickId_))return i;
+        return -1;
+    }
+    void Kick() noexcept {
+        if(Asked()<0)return;
+        pending_.kind=ActionKind::kickMember;std::memcpy(pending_.memberId,kickId_,sizeof(pending_.memberId));
+    }
+    void StepUnit(int d) noexcept {
+        if(!d)return;
+        const auto side=pm::kFactions[data_->pvp.mine.faction].side;
+        constexpr int n=debugspawn::kEntryCount;
+        for(int step=1;step<=n;++step){
+            const int to=((data_->pvp.mine.unit+d*step)%n+n)%n;
+            if(!pvp_units::Playable(to,side))continue;
             Versus(roompvp::Change::pick);
-            pending_.pvp.pick=d.pvp.mine;
-            for(int step=1;step<=debugspawn::kEntryCount;++step){
-                const int to=(d.pvp.mine.unit+step)%debugspawn::kEntryCount;
-                if(pvp_units::Playable(to,side)){pending_.pvp.pick.unit=static_cast<std::uint16_t>(to);break;}
-            }
-            break;
+            pending_.pvp.pick=data_->pvp.mine;
+            pending_.pvp.pick.unit=static_cast<std::uint16_t>(to);
+            return;
         }
-        case Do::relation:{
-            const int r=s.arg/pm::kFactionCount,c=s.arg%pm::kFactionCount;
-            Versus(roompvp::Change::relation);
-            pending_.pvp.fA=r;pending_.pvp.fB=c;
-            pending_.pvp.rel=static_cast<int>(d.pvp.settings.relations.rel[r][c]==pm::kFriend ? pm::kEnemy : pm::kFriend);
-            break;
-        }
-        }
+    }
+    void StepPrice(int d) noexcept {
+        const float now=data_->panel->ptScale,to=PriceStep(now,d);
+        if(to==now)return;
+        pending_.kind=ActionKind::priceScale;pending_.scale=to;
     }
 
-    void Press(Layer& b,Do what,const skin::Rect& r,const wchar_t* text,ui::Kind k=ui::Kind::ghost,bool usable=true,int arg=0) const noexcept {
-        ui::Button(b,r,text,k,usable,usable && at_.Over(r),At(what,arg),ui::kLabel);
+    static void Press(Layer& b,const focus::Focus& f,int id,const skin::Rect& r,const wchar_t* text,ui::Kind k=ui::Kind::ghost,bool usable=true) noexcept {
+        ui::Button(b,r,text,k,f.Of(id),usable);
     }
-    void DrawRoom(Layer& b) const noexcept {
+    void DrawRoom(Layer& b,const focus::Focus& f) const noexcept {
         const Data& d=*data_;
         const float w=ui::kList.W();
-        ui::Say(b,d.roomName[0] ? d.roomName : EDF_TR(L"联机作战房间"),geo::kLx,170,ui::kHead,skin::kText,Align::left,w);
+        ui::Say(b,d.roomName[0] ? d.roomName : EDF_TR(L"联机作战房间"),geo::kLx,geo::kTop+18.f,ui::kTitle,skin::kText,Align::left,w);
         wchar_t meta[kTextMost]{};
-        _snwprintf_s(meta,_TRUNCATE,EDF_TR(L"协议 AF v%d · %ls%ls"),d.protocol,d.packName[0] ? d.packName : L"EDF6",
-                     d.hasPassword ? EDF_TR(L" · 有密码") : L"");
-        ui::Say(b,meta,geo::kLx,200,ui::kSmall,skin::kTextDim,Align::left,w);
-        Press(b,Do::copy,geo::kCopy,EDF_TR(L"复制邀请码"));
-        Press(b,Do::paste,geo::kPaste,EDF_TR(L"加入其他房间"));
+        _snwprintf_s(meta,_TRUNCATE,L"%ls%ls",d.packName[0] ? d.packName : L"EDF6",d.hasPassword ? EDF_TR(L" · 有密码") : L"");
+        ui::Say(b,meta,geo::kLx,geo::kTop+52.f,ui::kLabel,skin::kTextDim,Align::left,w);
+        Press(b,f,kCopyId,geo::kCopy,EDF_TR(L"复制邀请码"));
+        Press(b,f,kPasteId,geo::kPaste,EDF_TR(L"加入其他房间"));
         const int n=Members();
         if(d.panel)ui::Section(b,geo::kLx,ui::kList.x1,geo::kMembersY,d.panel->membersHead);
         for(int v=0;v<kMembersShown && memTop_+v<n;++v){
             const int i=memTop_+v;
             const rv::Row& m=d.panel->row[i];
             const skin::Rect r=geo::Member(v);
-            ui::RowLook look;
-            look.picked=m.self;look.hover=at_.Over(r);
-            ui::RowFill(b,r,look);
+            ui::RowFill(b,r,{},m.self);
             ui::Mark(b,r.x0+20.f,ui::MidY(r),rv::DotColour(m.dot),7.f);
-            const bool kick=d.host && d.kickReady && !m.self;
+            const bool kick=CanKick(i);
             const float x=r.x0+44.f,room=r.x1-x-(kick ? 124.f : 14.f);
             ui::Say(b,m.name,x,r.y0+20.f,ui::kBody,skin::kText,Align::left,room);
-            ui::Say(b,m.detail,x,r.y0+43.f,ui::kSmall,m.dot==rv::Dot::warn ? ui::kBad : skin::kTextDim,Align::left,room);
-            if(kick)Press(b,Do::kick,geo::Kick(v),kickAsk_==i ? EDF_TR(L"确认移出") : EDF_TR(L"移出"),kickAsk_==i ? ui::Kind::danger : ui::Kind::ghost,true,i);
+            const std::uint32_t ink=m.dot==rv::Dot::warn ? ui::kBad : m.dot==rv::Dot::ready ? ui::kGood : m.dot==rv::Dot::busy ? ui::kAmber : skin::kTextDim;
+            ui::Say(b,m.detail,x,r.y0+45.f,ui::kSmall,ink,Align::left,room);
+            if(kick)Press(b,f,kKickId+i,geo::Kick(v),EDF_TR(L"移出"),ui::Kind::danger);
         }
         ui::ScrollBar(b,skin::Rect{ui::kList.x1-4.f,geo::kMemberY0,ui::kList.x1,geo::kMemberY0+geo::kMemberH*kMembersShown},memTop_,kMembersShown,n);
-        Press(b,Do::leave,geo::kLeave,EDF_TR(L"离开房间"),ui::Kind::danger);
+        Press(b,f,kLeaveId,geo::kLeave,EDF_TR(L"离开房间"),ui::Kind::danger);
     }
-    void DrawMission(Layer& b) const noexcept {
+    void DrawMission(Layer& b,const focus::Focus& f) const noexcept {
         const Data& d=*data_;
         const float w=geo::kMx1-geo::kMx;
-        ui::Say(b,EDF_TR(L"当前任务"),geo::kMx,162,ui::kLabel,skin::kTextDim);
-        ui::Say(b,d.missionTitle[0] ? d.missionTitle : EDF_TR(L"（未选择任务）"),geo::kMx,192,ui::kHead,skin::kText,Align::left,w);
+        ui::Say(b,EDF_TR(L"当前任务"),geo::kMx,geo::kTop+12.f,ui::kLabel,skin::kTextDim);
+        ui::Say(b,d.missionTitle[0] ? d.missionTitle : EDF_TR(L"（未选择任务）"),geo::kMx,geo::kTop+48.f,ui::kTitle,skin::kText,Align::left,w);
         wchar_t sub[kTextMost]{};
         _snwprintf_s(sub,_TRUNCATE,L"%ls%ls%ls",d.missionDifficulty,d.armorLimit ? EDF_TR(L" · 护甲限制") : L"",
                      d.weaponLimit ? EDF_TR(L" · 武器限制") : L"");
-        ui::Say(b,sub,geo::kMx,222,ui::kLabel,skin::kTextDim,Align::left,w);
-        Press(b,Do::map,geo::kMap,d.host ? EDF_TR(L"选择任务") : EDF_TR(L"在地图上查看"));
+        ui::Say(b,sub,geo::kMx,geo::kTop+84.f,ui::kBody,skin::kTextDim,Align::left,w);
+        Press(b,f,kMapId,geo::kMap,d.host ? EDF_TR(L"选择任务") : EDF_TR(L"在地图上查看"));
         if(!d.host)return;
-        Press(b,Do::settings,geo::kSettings,EDF_TR(L"房间设置"));
-        Press(b,Do::pack,geo::kPack,EDF_TR(L"切换任务包"));
+        Press(b,f,kSettingsId,geo::kSettings,EDF_TR(L"房间设置"));
+        Press(b,f,kPackId,geo::kPack,EDF_TR(L"切换任务包"));
     }
-    void DrawVersus(Layer& b) const noexcept {
+    void DrawVersus(Layer& b,const focus::Focus& f) const noexcept {
         const Data& d=*data_;
         const bool on=d.pvp.settings.enabled;
-        ui::Section(b,geo::kMx,geo::kMx1,geo::kPvpY,EDF_TR(L"对战"),d.host ? nullptr : on ? EDF_TR(L"已开启") : EDF_TR(L"未开启"));
-        if(d.host)ui::Chip(b,geo::kVersus,on ? EDF_TR(L"已开启") : EDF_TR(L"未开启"),on,at_.Over(geo::kVersus),At(Do::versus));
+        const wchar_t* state=on ? EDF_TR(L"已开启") : EDF_TR(L"未开启");
+        ui::Section(b,geo::kMx,geo::kMx1,geo::kPvpY,EDF_TR(L"对战"),d.host ? nullptr : state);
+        if(d.host)ui::Toggle(b,geo::kVersus,state,on,f.Of(kVersusId));
         if(!on)return;
-        const auto chip=[&](Do what,int arg,const skin::Rect& r,const wchar_t* text,bool picked,bool can) noexcept {
-            ui::Chip(b,r,text,picked,can && at_.Over(r),At(what,arg),ui::kLabel);
+        const auto chip=[&](int id,const skin::Rect& r,const wchar_t* text,bool picked,bool can,float size=ui::kLabel) noexcept {
+            ui::Chip(b,r,text,picked,f.Of(id),size,can);
         };
-        for(int i=0;i<pm::kPresetCount;++i)
-            chip(Do::preset,i,geo::Preset(i),hudtext::Tr(roompvp::PresetText(i)),d.pvp.settings.relations.preset==static_cast<std::uint8_t>(i),d.host);
-        ui::Say(b,EDF_TR(L"我的阵营"),geo::kMx,432,ui::kLabel,skin::kTextDim);
-        for(int f=0;f<pm::kFactionCount;++f){
-            const skin::Rect r=geo::Faction(f);
-            chip(Do::faction,f,r,hudtext::Tr(roompvp::FactionText(f)),d.pvp.mine.faction==f,true);
-            b.quads.Box(skin::Rect{r.x0,r.y0,r.x1,r.y0+3.f},pm::kFactions[f].color);
+        if(d.host)for(int i=0;i<pm::kPresetCount;++i)
+            chip(kPresetId+i,geo::Preset(i),hudtext::Tr(roompvp::PresetText(i)),d.pvp.settings.relations.preset==static_cast<std::uint8_t>(i),true);
+        else ui::Pair(b,skin::Rect{geo::kMx,geo::Preset(0).y0,geo::kMx1,geo::Preset(0).y1},EDF_TR(L"规则"),
+                      hudtext::Tr(roompvp::PresetText(d.pvp.settings.relations.preset)),ui::kLabel);
+        ui::Say(b,EDF_TR(L"我的阵营"),geo::kMx,geo::Faction(0).y0-15.f,ui::kLabel,skin::kTextDim);
+        for(int k=0;k<pm::kFactionCount;++k){
+            const skin::Rect r=geo::Faction(k);
+            chip(kFactionId+k,r,FactionName(k),d.pvp.mine.faction==k,true,ui::kSmall);
+            b.quads.Box(skin::Rect{r.x0,r.y1-3.f,r.x1,r.y1},pm::kFactions[k].color);
         }
-        ui::Say(b,EDF_TR(L"我的身份"),geo::kMx,510,ui::kLabel,skin::kTextDim);
-        for(int i=0;i<pm::kRoleCount;++i){
-            const skin::Rect r=geo::Role(i);
-            if(pm::RoleAllowed(d.pvp.mine.faction,i))chip(Do::role,i,r,hudtext::Tr(roompvp::RoleText(i)),d.pvp.mine.role==i,true);
-            else ui::Button(b,r,hudtext::Tr(roompvp::RoleText(i)),ui::Kind::ghost,false,false,false,ui::kLabel);
-        }
-        if(PlaysUnit())Press(b,Do::unit,geo::kUnit,roompvp::UnitText(d.pvp.mine));
+        ui::Say(b,EDF_TR(L"我的身份"),geo::kMx,geo::Role(0).y0-15.f,ui::kLabel,skin::kTextDim);
+        for(int i=0;i<pm::kRoleCount;++i)
+            chip(kRoleId+i,geo::Role(i),hudtext::Tr(roompvp::RoleText(i)),d.pvp.mine.role==i,pm::RoleAllowed(d.pvp.mine.faction,i));
+        if(PlaysUnit())ui::Stepper(b,geo::kUnit,EDF_TR(L"扮演的单位"),roompvp::UnitText(d.pvp.mine),f.Of(kUnitId));
         if(!Custom()){
-            ui::Section(b,geo::kMx,geo::kMx1,geo::kRelationY,EDF_TR(L"全员编排"));
-            for(int i=0;i<d.pvp.count && i<6;++i){
+            if(d.pvp.count>0)ui::Section(b,geo::kMx,geo::kMx1,geo::kRelationY,EDF_TR(L"全员编排"));
+            for(int i=0;i<d.pvp.count && i<10;++i){
                 wchar_t line[kTextMost]{};
                 roompvp::MemberLine(d.pvp.lines[i],line,kTextMost);
-                ui::Say(b,line,geo::kMx,geo::kRelationY+60.f+30.f*static_cast<float>(i),ui::kLabel,skin::kText,Align::left,geo::kMx1-geo::kMx);
+                ui::Say(b,line,geo::kMx,geo::kRelationY+60.f+32.f*static_cast<float>(i),ui::kLabel,skin::kText,Align::left,geo::kMx1-geo::kMx);
             }
             return;
         }
-        ui::Say(b,EDF_TR(L"阵营关系"),geo::kMx,geo::kRelationY+10.f,ui::kLabel,skin::kTextDim);
-        for(int r=0;r<pm::kFactionCount;++r){
-            const skin::Rect head=geo::Relation(0,r),row=geo::Relation(r,0);
-            ui::Say(b,hudtext::Tr(roompvp::FactionText(r)),ui::MidX(head),head.y0-12.f,14.f,skin::kTextDim,Align::centre,head.W()-4.f);
-            ui::Say(b,hudtext::Tr(roompvp::FactionText(r)),geo::kMx,ui::MidY(row),ui::kSmall,skin::kTextDim,Align::left,104.f);
-            for(int c=0;c<pm::kFactionCount;++c){
+        ui::Say(b,EDF_TR(L"阵营关系"),geo::kMx,geo::kRelationY+14.f,ui::kLabel,skin::kText,Align::left,400.f);
+        for(int r=1;r<pm::kFactionCount;++r){
+            const skin::Rect head=geo::Relation(1,r-1),row=geo::Relation(r,0);
+            ui::Say(b,FactionName(r-1),ui::MidX(head),head.y0-12.f,ui::kSmall,skin::kTextDim,Align::centre,head.W());
+            ui::Say(b,FactionName(r),geo::kMx,ui::MidY(row),ui::kSmall,skin::kTextDim,Align::left,100.f);
+            for(int c=0;c<r;++c){
                 const skin::Rect q=geo::Relation(r,c);
-                if(r==c){b.quads.Box(q,0x0CFFFFFFu);continue;}
-                const bool ally=d.pvp.settings.relations.rel[r][c]==pm::kFriend;
-                b.quads.Box(q,ally ? 0x803A8A50u : d.host && at_.Over(q) ? 0x34FFFFFFu : 0x1CFFFFFFu);
-                if(At(Do::relation,r*pm::kFactionCount+c))b.quads.Box(skin::Rect{q.x0,q.y1-3.f,q.x1,q.y1},skin::kCursor);
-                ui::Say(b,ally ? EDF_TR(L"盟") : EDF_TR(L"敌"),ui::MidX(q),ui::MidY(q),ui::kSmall,ally ? skin::kText : skin::kTextDim,Align::centre,q.W()-4.f);
+                const std::uint8_t v=d.pvp.settings.relations.rel[r][c];
+                b.quads.Box(q,v==pm::kFriend ? geo::kAllyFill : v==pm::kEnemy ? geo::kFoeFill : 0x16FFFFFFu);
+                if(d.host){ui::Frame(b,q,0x4CFFFFFFu);ui::Hot(b,q,f.Of(kRelationId+r*pm::kFactionCount+c));}
+                ui::Say(b,v==pm::kFriend ? EDF_TR(L"友") : v==pm::kEnemy ? EDF_TR(L"敌") : EDF_TR(L"中立"),ui::MidX(q),ui::MidY(q),ui::kLabel,
+                        v==pm::kNeutral ? skin::kTextDim : skin::kText,Align::centre,q.W()-8.f);
             }
         }
     }
-    void DrawRules(Layer& b) const noexcept {
+    void DrawSide(Layer& b,const focus::Focus& f) const noexcept {
         const Data& d=*data_;
-        if(!d.panel)return;
-        const float y=geo::RulesY(d.pvp.settings.enabled),w=geo::kMx1-geo::kMx;
-        ui::Section(b,geo::kMx,geo::kMx1,y,d.panel->rulesHead);
-        const int rows=b.SayWrapped(d.panel->rules,geo::kMx,y+50.f,ui::kLabel,skin::kText,w,26.f,d.pvp.settings.enabled ? 3 : 12);
-        if(d.host)ui::Say(b,d.panel->rulesNote,geo::kMx,y+62.f+26.f*static_cast<float>(rows),ui::kSmall,skin::kTextDim,Align::left,w);
+        const geo::Side s=geo::SideOf(d.pvp.settings.enabled);
+        if(d.panel){
+            const rv::Panel& p=*d.panel;
+            const skin::Rect r=geo::Price(s);
+            ui::Section(b,s.x0,s.x1,s.rules,p.rulesHead);
+            if(d.host)ui::Stepper(b,r,p.priceLabel,p.price,f.Of(kPriceId));
+            else if(p.rulesKnown)ui::Pair(b,r,p.priceLabel,p.price,ui::kLabel,skin::kText,skin::kText);
+            const float y=p.rulesKnown || d.host ? r.y1+8.f : r.y0+8.f;
+            b.SayWrapped(p.rules,s.x0,y,ui::kLabel,skin::kTextDim,s.x1-s.x0,26.f,s.lines);
+        }
+        wchar_t offer[kTextMost]{};
+        if(d.hasRoomOffer)_snwprintf_s(offer,_TRUNCATE,EDF_TR(L"队友分享了方案：%ls"),d.roomOfferName[0] ? d.roomOfferName : EDF_TR(L"（未命名）"));
+        ui::Section(b,s.x0,s.x1,s.share,EDF_TR(L"方案互传"));
+        Press(b,f,kShareId,geo::Share(s,0),EDF_TR(L"分享当前方案"),ui::Kind::ghost,d.canShare);
+        Press(b,f,kAcceptId,geo::Share(s,1),EDF_TR(L"收下队友的方案"),ui::Kind::ghost,d.hasRoomOffer);
+        ui::Say(b,offer,s.x0,geo::Share(s,0).y1+18.f,ui::kSmall,ui::kGood,Align::left,s.x1-s.x0);
     }
     void DrawStart(Layer& b) const noexcept {
         const Data& d=*data_;
         if(!d.panel)return;
         const rv::Panel& p=*d.panel;
-        ui::Section(b,geo::kRx,geo::kRx1,ui::kY0-4.f,p.startHead);
-        float y=ui::kY0+48.f;
-        for(int i=0;i<p.needs && y<geo::kShareY-40.f;++i){
+        ui::Say(b,p.startHead,geo::kRx,geo::kTop+18.f,ui::kHead,skin::kText,Align::left,geo::kRw);
+        ui::Divider(b,geo::kRx,geo::kRx1,geo::kTop+40.f);
+        float y=geo::kTop+54.f;
+        for(int i=0;i<p.needs;++i){
             const bool go=p.go && i==0;
             const std::uint32_t c=go ? ui::kGood : p.needWarn[i] ? ui::kBad : skin::kText;
-            ui::Mark(b,geo::kRx+6.f,y+11.f,c,5.f);
-            const int rows=b.SayWrapped(p.need[i],geo::kRx+24.f,y,ui::kLabel,c,geo::kRw-24.f,26.f,2);
-            y+=26.f*static_cast<float>(rows>0 ? rows : 1)+10.f;
+            const int rows=Layer::WrappedRows(p.need[i],ui::kBody,geo::kRw-26.f,2);
+            const float h=28.f*static_cast<float>(rows>0 ? rows : 1);
+            if(y+h>geo::NeedsEnd(d.pvp.settings.enabled))break;
+            ui::Mark(b,geo::kRx+8.f,y+13.f,c,6.f);
+            b.SayWrapped(p.need[i],geo::kRx+26.f,y,ui::kBody,c,geo::kRw-26.f,28.f,2);
+            y+=h+8.f;
         }
     }
-    void DrawShare(Layer& b) const noexcept {
+    void DrawChat(Layer& b,const focus::Focus& f) const noexcept {
         const Data& d=*data_;
-        wchar_t offer[kTextMost]{};
-        if(d.hasRoomOffer)_snwprintf_s(offer,_TRUNCATE,EDF_TR(L"队友分享了方案：%ls"),d.roomOfferName[0] ? d.roomOfferName : EDF_TR(L"（未命名）"));
-        ui::Section(b,geo::kRx,geo::kRx1,geo::kShareY,EDF_TR(L"方案互传"));
-        Press(b,Do::share,geo::kShare,EDF_TR(L"分享当前方案"));
-        Press(b,Do::accept,geo::kAccept,EDF_TR(L"收下队友的方案"),ui::Kind::ghost,d.hasRoomOffer);
-        ui::Say(b,offer,geo::kRx,geo::kShareY+116.f,ui::kSmall,ui::kGood,Align::left,geo::kRw);
-    }
-    void DrawChat(Layer& b) const noexcept {
-        const Data& d=*data_;
-        ui::Section(b,geo::kRx,geo::kRx1,geo::kChatY,EDF_TR(L"聊天"));
+        const float top=geo::ChatY(d.pvp.settings.enabled);
+        ui::Section(b,geo::kRx,geo::kRx1,top,EDF_TR(L"聊天"));
         // the newest at the bottom, up from there while whole lines fit
         constexpr float kStep=24.f,kGap=12.f;
         float y=geo::kChatEnd;
@@ -462,16 +472,15 @@ private:
             const ChatMsg& m=d.chat[i];
             const int rows=Layer::WrappedRows(m.text,ui::kLabel,geo::kRw,4);
             const float h=kStep*static_cast<float>(rows)+(m.sender[0] ? kStep : 0.f)+kGap;
-            if(y-h<geo::kChatTop)break;
+            if(y-h<top+ui::kHeadH+4.f)break;
             y-=h;
             float at=y;
             if(m.sender[0]){ui::Say(b,m.sender,geo::kRx,at+10.f,ui::kSmall,skin::kTextDim,Align::left,geo::kRw);at+=kStep;}
             b.SayWrapped(m.text,geo::kRx,at,ui::kLabel,skin::kText,geo::kRw,kStep,4);
         }
         if(!d.chatReady)return;
-        ui::Field(b,geo::kChatInput,chatBuf_,EDF_TR(L"说点什么"),typing_,at_.Over(geo::kChatInput));
-        if(At(Do::chat))b.quads.Box(skin::Rect{geo::kChatInput.x0,geo::kChatInput.y0,geo::kChatInput.x0+4.f,geo::kChatInput.y1},skin::kCursor);
-        Press(b,Do::send,geo::kSend,EDF_TR(L"发送"));
+        ui::Field(b,geo::kChatInput,chatBuf_,EDF_TR(L"说点什么"),typing_,f.Of(kChatId));
+        Press(b,f,kSendId,geo::kSend,EDF_TR(L"发送"),ui::Kind::ghost,chatBuf_[0]!=0);
     }
 };
 

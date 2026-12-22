@@ -60,6 +60,12 @@ void Paint(uigpu::Painter& paint,uitext::Labels& labels,const View& view,hudtext
         PaintQuads(paint,labels,layer,from,layer.quads.n);
         // the texts that yield last: what the others drew first (their drawn edges, Text::yieldTo)
         static Edge drawn[Layer::kTextMost];   // render thread only
+        static hudtext::Lang font[Layer::kTextMost];
+        for(int i=0,n;i<layer.nt;i=n) {   // a text and the rows it goes on in: one font
+            hudtext::Lang one=lang;
+            for(n=i;n==i || (n<layer.nt && layer.texts[n].goesOn);++n)one=labels.LangFor(layer.texts[n].s,one);
+            for(int k=i;k<n;++k)font[k]=one;
+        }
         for(int pass=0;pass<2;++pass)
             for(int i=0;i<layer.nt;++i) {
                 const Text& t=layer.texts[i];
@@ -71,8 +77,8 @@ void Paint(uigpu::Painter& paint,uitext::Labels& labels,const View& view,hudtext
                 fit.maxW=yields ? RoomBeside(t,drawn[t.yieldTo]) : t.maxW;
                 if(yields && drawn[t.yieldTo].on && !(fit.maxW>0.f))continue;   // no room left beside it
                 fit.size2=t.size2;fit.rowY[0]=t.rowY[0];fit.rowY[1]=t.rowY[1];
-                const float y=t.mid ? t.y-labels.Get(paint,t.s,t.size,t.bold,lang,frame).h*0.5f : t.y;
-                const uitext::Label l=labels.DrawFit(paint,t.s,t.x,y,t.size,t.argb,ToText(t.align),t.bold,lang,frame,fit);
+                const float y=t.mid ? t.y-labels.Get(paint,t.s,t.size,t.bold,font[i],frame).h*0.5f : t.y;
+                const uitext::Label l=labels.DrawFit(paint,t.s,t.x,y,t.size,t.argb,ToText(t.align),t.bold,font[i],frame,fit);
                 drawn[i]=EdgeOf(t,l.w);
             }
     }

@@ -1,10 +1,11 @@
 // 整备 screen's shared pieces (src/armory_logic.h), offline: keys fire on the frame they go down (the opening key held
-// does nothing), the preset popup's flows (store, undo, new / copy / rename with typed or suggested names, delete
-// asking again, mouse and wheel, a book changed under it), the popup drawn on its own layer, the room beside a drawn
-// text, the world map handoff and arrival, and a long random walk over the popup keeping every index in range and
-// every effect well formed. The hub and its drawers are armory_nav_test / *_view_logic_test.
+// does nothing), the menus over a page (src/armory_popup.h: store, undo, new / copy / rename with typed or suggested
+// names, delete asking first, a book changed under it), drawn on their own layer, the room beside a drawn
+// text, the world map handoff and arrival, and a long random walk over the menus keeping every
+// effect well formed. Their keys and mouse: armory_nav_test, armory_walk_test.
+#include "../src/i18n_lang.h"
 #include "../src/armory_logic.h"
-#include "../src/armory_ui.h"
+#include "../src/armory_popup.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cwchar>
@@ -25,9 +26,7 @@ Words MakeWords() {
     w.actions[kActStore]=L"更新";w.actions[kActNew]=L"新建";w.actions[kActUndo]=L"撤销";
     w.actions[kActCopy]=L"复制";w.actions[kActRename]=L"改名";w.actions[kActDelete]=L"删除";
     w.actions[kActShare]=L"分享";w.actions[kActImport]=L"导入";w.actions[kActTakeRoom]=L"收下";
-    w.confirmDelete=L"再按确认删除";
     w.renameTitle=L"名称";
-    w.renameHint=L"rename keys";
     w.suggest[0]=L"空战";w.suggest[1]=L"地面";w.nsuggest=2;
     return w;
 }
@@ -41,41 +40,32 @@ Presets MakePresets(int count,int current) {
 // A layer emptied (a static blank: a Layer is too big for the stack).
 void Reset(Layer& l) { static const Layer blank{}; l=blank; }
 
-// The popup driven one UI frame at a time the way the hub does (armory_nav.h): PopupStep, then the keys latched.
+// A menu's rows used by what they are (nav's MenuFrame fires the same).
 struct Rig {
     State s;
     Presets ps=MakePresets(3,1);
     Words w=MakeWords();
-    Input in;
-    Rig() { Open(s,in); }
-    Effects Frame() {
+    popup::Result r;
+    Rig() { Open(s,Input{}); }
+    // One pressed (one that cannot be used, or is not there, does nothing).
+    Effects Use(int id) {
         Effects fx;
-        detail::PopupStep(s,in,ps,w,&fx);
-        Latch(s,in);
+        r=popup::Result{};
+        popup::Check(s,ps);
+        focus::Spots all;
+        popup::Spots(s,ps,2,&all);
+        if(all.Usable(id))popup::Use(s,id,ps,w,&fx,&r);
         return fx;
     }
-    // Press `k` for one frame then release it; the effects of the press.
-    Effects Tap(int k) {
-        in.held[k]=true;
-        const Effects fx=Frame();
-        in.held[k]=false;
-        Frame();
-        return fx;
+    Effects Act(int act) { return Use(popup::kAct+act); }
+    Effects Yes() { return Use(popup::kYes); }
+    void Type(const wchar_t* t) {
+        Input in;
+        for(;*t && in.ntyped<crew::ime::kTypedMost;++t)in.typed[in.ntyped++]=*t;
+        popup::Type(s,in,false);
     }
-    Effects Click(float x,float y) {
-        in.pointer=true;in.x=x;in.y=y;
-        return Tap(kMouseLeft);
-    }
-    Effects Type(const wchar_t* t) {
-        in.ntyped=0;
-        for(;*t && in.ntyped<8;++t)in.typed[in.ntyped++]=*t;
-        const Effects fx=Frame();
-        in.ntyped=0;
-        return fx;
-    }
-    void Ask(int target,int cursor=kActStore) {
-        s.popup=Popup::actions;s.popupTarget=target;s.popupCursor=cursor;
-    }
+    void Erase() { popup::Type(s,Input{},true); }
+    void Menu(int current) { ps.current=current;s.popup=Popup::actions;popup::Check(s,ps); }
 };
 
 void Opening() {
@@ -97,159 +87,102 @@ void Opening() {
 }
 
 void Popups() {
-    // store, delete asks again, copy with a typed name, rename with a suggestion, new
     {
         Rig r;
-        r.Ask(1);
-        Effects fx=r.Tap(kConfirm);
-        Check(fx.op==Op::store && fx.index==1 && r.s.popup==Popup::none,"popup store");
-        r.Ask(1);
-        r.Tap(kUp);
-        Check(r.s.popupCursor==kActDelete,"popup cursor up wraps");
-        fx=r.Tap(kConfirm);
-        Check(fx.op==Op::none && r.s.popup==Popup::confirmDelete,"delete asks again");
-        r.Tap(kCancel);
-        Check(r.s.popup==Popup::actions,"cancel back to the actions");
-        r.Tap(kConfirm);
-        fx=r.Tap(kConfirm);
-        Check(fx.op==Op::remove && fx.index==1 && r.s.popup==Popup::none,"delete confirmed");
-        r.Ask(1,kActCopy);
-        r.Tap(kConfirm);
-        Check(r.s.popup==Popup::rename && r.s.renameAction==kActCopy && std::wcscmp(r.s.renameText,L"方案2")==0,
-              "copy starts from the name");
+        r.Menu(1);
+        Check(popup::Home(r.s,r.ps)==popup::kAct+kActStore,"opens on 更新");
+        Effects fx=r.Act(kActStore);
+        Check(fx.op==Op::store && fx.index==1 && r.s.popup==Popup::none,"store");
+        r.Menu(1);
+        fx=r.Act(kActDelete);
+        Check(fx.op==Op::none && r.s.popup==Popup::ask && popup::Home(r.s,r.ps)==popup::kNo && std::wcsstr(r.s.askTitle,L"方案2"),
+              "delete asks first, by its name, on 取消");
+        r.Use(popup::kNo);
+        Check(r.s.popup==Popup::actions,"no: back to the actions");
+        r.Act(kActDelete);
+        fx=r.Yes();
+        Check(fx.op==Op::remove && fx.index==1 && r.s.popup==Popup::none && r.r.confirmed<0,"yes: deleted");
+        r.Menu(1);
+        r.Act(kActCopy);
+        Check(r.s.popup==Popup::rename && r.s.renameAction==kActCopy && std::wcscmp(r.s.renameText,L"方案2")==0,"copy starts from the name");
         r.Type(L"x");
-        r.Tap(kBackspace);r.Tap(kBackspace);
+        r.Erase();r.Erase();
         r.Type(L"B");
-        fx=r.Tap(kConfirm);
+        fx=r.Yes();
         Check(fx.op==Op::copy && fx.index==1 && std::wcscmp(fx.name,L"方案B")==0,"copy with a typed name");
-        r.Ask(1,kActRename);
-        r.Tap(kConfirm);
-        r.Tap(kDown);
-        Check(!std::wcscmp(r.s.renameText,L"空战"),"pad picks a suggested name");
-        r.Tap(kDown);
+        r.Menu(1);
+        r.Act(kActRename);
+        popup::Suggest(r.s,r.w,1);
+        Check(!std::wcscmp(r.s.renameText,L"空战"),"a pad picks a suggested name");
+        popup::Suggest(r.s,r.w,1);
         Check(!std::wcscmp(r.s.renameText,L"地面"),"the next suggestion");
-        r.Tap(kDown);
+        popup::Suggest(r.s,r.w,1);
         Check(!std::wcscmp(r.s.renameText,L"空战"),"suggestions wrap");
-        fx=r.Tap(kConfirm);
-        Check(fx.op==Op::rename && fx.index==1 && std::wcscmp(fx.name,L"空战")==0,"rename with a suggestion");
-        r.Ask(1,kActNew);
-        r.Tap(kConfirm);
+        fx=r.Use(popup::kName);
+        Check(fx.op==Op::rename && fx.index==1 && std::wcscmp(fx.name,L"空战")==0,"Enter in the box: renamed");
+        r.Menu(1);
+        r.Act(kActNew);
         Check(r.s.popup==Popup::rename && r.s.renameAction==kActNew && !r.s.renameText[0],"new starts empty");
-        fx=r.Tap(kConfirm);
-        Check(fx.op==Op::none && r.s.popup==Popup::rename,"an empty name is not taken");
+        Check(r.Yes().op==Op::none && r.Use(popup::kName).op==Op::none && r.s.popup==Popup::rename,"an empty name is not taken");
         r.Type(L"N\x01");
-        fx=r.Tap(kConfirm);
+        fx=r.Yes();
         Check(fx.op==Op::add && std::wcscmp(fx.name,L"N")==0,"new preset, control characters dropped");
-        r.Ask(1,kActRename);
-        r.Tap(kConfirm);
-        r.Tap(kCancel);
-        Check(r.s.popup==Popup::none,"cancel the name");
-        // full book: no new / copy
+        r.Menu(1);
+        r.Act(kActRename);
+        popup::Back(r.s);
+        Check(r.s.popup==Popup::actions,"back from the name: one level, to the actions");
+        popup::Back(r.s);
+        Check(r.s.popup==Popup::none,"and then the page");
+        r.Menu(0);
+        fx=r.Use(popup::kBook+2);
+        Check(fx.op==Op::switchTo && fx.index==2 && r.s.popup==Popup::actions,"another preset: switched, the menu stays");
+        Check(r.Use(popup::kBook).op==Op::none,"the one in force: nothing to press");
         r.ps=MakePresets(kPresetMost,0);
-        r.Ask(0,kActNew);
-        r.Tap(kConfirm);
-        Check(r.s.popup==Popup::actions,"no new preset past the most");
-        r.s.popupCursor=kActCopy;
-        r.Tap(kConfirm);
-        Check(r.s.popup==Popup::actions,"no copy past the most");
-        r.Tap(kCancel);
-        Check(r.s.popup==Popup::none,"cancel closes the popup");
-        r.Ask(0);
-        r.Tap(kPresetMenu);
-        Check(r.s.popup==Popup::none,"the popup key closes it again");
+        r.Menu(0);
+        r.Act(kActNew);r.Act(kActCopy);r.Act(kActImport);
+        Check(r.s.popup==Popup::actions,"a full book: no new, copy or import");
     }
-    // undo: dim and inert with nothing to undo
-    {
+    {   // what there is nothing for
         Rig r;
-        r.Ask(1,kActUndo);
-        Effects fx=r.Tap(kConfirm);
-        Check(fx.op==Op::none && r.s.popup==Popup::actions,"撤销 with nothing to undo: inert");
-        r.ps.canUndo=true;
-        fx=r.Tap(kConfirm);
-        Check(fx.op==Op::undo && r.s.popup==Popup::none,"the popup's 撤销");
+        r.Menu(1);
+        Check(r.Act(kActUndo).op==Op::none && r.Act(kActTakeRoom).op==Op::none && r.s.popup==Popup::actions,"nothing to undo, no offer: inert");
+        r.ps.canUndo=r.ps.roomOffer=true;
+        Check(r.Act(kActUndo).op==Op::undo && r.s.popup==Popup::none,"撤回");
+        r.Menu(1);
+        Check(r.Act(kActTakeRoom).op==Op::takeRoom && r.s.popup==Popup::none,"收下");
+        r.Menu(2);
+        const Effects fx=r.Act(kActShare);
+        Check(fx.op==Op::share && fx.index==2 && r.s.popup==Popup::none,"分享");
+        r.Menu(-1);
+        Check(popup::Home(r.s,r.ps)==popup::kAct+kActNew,"no preset in force: opens on 新建");
+        for(const int a:{kActStore,kActShare,kActDelete,kActRename,kActCopy})Check(r.Act(a).op==Op::none && r.s.popup==Popup::actions,"no preset in force: inert");
+        Check(r.Act(kActImport).op==Op::import,"导入 all the same");
     }
-    // 分享 / 导入 / 收下 (src/preset_share.h): share acts on the target, import always asks the runtime (a full book is its
-    // note), 收下 dim and inert without a room offer
-    {
+    {   // the book changed under the menu
         Rig r;
-        r.Ask(2,kActShare);
-        Effects fx=r.Tap(kConfirm);
-        Check(fx.op==Op::share && fx.index==2 && r.s.popup==Popup::none,"the popup's 分享 on its preset");
-        r.Ask(-1,kActShare);
-        fx=r.Tap(kConfirm);
-        Check(fx.op==Op::none && r.s.popup==Popup::actions,"no target: nothing to share");
-        r.s.popupCursor=kActImport;
-        fx=r.Tap(kConfirm);
-        Check(fx.op==Op::import && r.s.popup==Popup::none,"导入 with no target");
-        r.ps=MakePresets(kPresetMost,0);
-        r.Ask(0,kActImport);
-        fx=r.Tap(kConfirm);
-        Check(fx.op==Op::import,"导入 into a full book: the runtime refuses it with a note");
-        r.Ask(0,kActTakeRoom);
-        fx=r.Tap(kConfirm);
-        Check(fx.op==Op::none && r.s.popup==Popup::actions,"收下 with no offer: inert");
-        r.ps.roomOffer=true;
-        fx=r.Tap(kConfirm);
-        Check(fx.op==Op::takeRoom && r.s.popup==Popup::none,"the popup's 收下");
-    }
-    // no target (the hub's ＋ chip): only new and undo do something
-    {
-        Rig r;
-        r.Ask(-1,kActStore);
-        Effects fx=r.Tap(kConfirm);
-        Check(fx.op==Op::none && r.s.popup==Popup::actions,"no target: no store");
-        r.s.popupCursor=kActDelete;
-        r.Tap(kConfirm);
-        Check(r.s.popup==Popup::actions,"no target: no delete");
-        r.s.popupCursor=kActNew;
-        r.Tap(kConfirm);
-        Check(r.s.popup==Popup::rename && r.s.renameAction==kActNew,"no target: new asks a name");
-        r.Type(L"Z");
-        fx=r.Tap(kConfirm);
-        Check(fx.op==Op::add && !std::wcscmp(fx.name,L"Z"),"no target: new preset");
-    }
-    // the book changed under the popup: its target gone closes it; a new preset with the book full closes the name box
-    {
-        Rig r;
-        r.Ask(2,kActRename);
-        r.Tap(kConfirm);
-        Check(r.s.popup==Popup::rename,"renaming 3");
+        r.Menu(2);
+        r.Act(kActRename);
         r.ps=MakePresets(2,0);
-        r.Frame();
+        popup::Check(r.s,r.ps);
         Check(r.s.popup==Popup::none,"its preset gone: closed");
-        r.Ask(2);
-        r.Frame();
-        Check(r.s.popup==Popup::actions && r.s.popupTarget==-1,"actions stay, their target dropped");
-        r.Ask(0,kActNew);
-        r.Tap(kConfirm);
+        r.Menu(0);
+        r.Act(kActNew);
         r.ps=MakePresets(kPresetMost,0);
-        r.Frame();
+        popup::Check(r.s,r.ps);
         Check(r.s.popup==Popup::none,"the book filled under the name box: closed");
-        r.ps=MakePresets(3,0);
-        r.s.popup=Popup::confirmDelete;r.s.popupTarget=5;
-        r.Frame();
+        r.ps=MakePresets(3,2);
+        r.Menu(2);
+        r.Act(kActDelete);
+        r.ps=MakePresets(1,0);
+        popup::Check(r.s,r.ps);
         Check(r.s.popup==Popup::none,"deleting a preset gone: closed");
-    }
-    // mouse and wheel
-    {
-        Rig r;
-        r.Ask(0);
-        const skin::Rect line=detail::PopupLine(kActRename);
-        r.Click(line.x0+5,line.y0+5);
-        Check(r.s.popup==Popup::rename && r.s.renameAction==kActRename && r.s.popupCursor==kActRename,
-              "click an action");
-        r.Tap(kCancel);
-        r.Ask(0);
-        const skin::Rect box=detail::PopupBox();
-        r.Click(box.x0+2,box.y0+2);
-        Check(r.s.popup==Popup::actions,"a click in the box off the lines: nothing");
-        r.Click(box.x0-20,box.y0-20);
-        Check(r.s.popup==Popup::none,"a click outside the box closes it");
-        r.Ask(0,kActStore);
-        r.in.wheel=-1;
-        r.Frame();
-        r.in.wheel=0;
-        Check(r.s.popupCursor==kActNew,"the wheel moves the cursor");
+        popup::Ask(r.s,42,L"T",L"V");
+        popup::Check(r.s,r.ps);
+        r.Yes();
+        Check(r.r.confirmed==42 && r.s.popup==Popup::none,"a page's question: its control said yes to");
+        r.s.popup=Popup::system;
+        r.Use(popup::kSystem+1);
+        Check(r.r.system==1 && r.s.popup==Popup::none,"a system row");
     }
 }
 
@@ -257,29 +190,32 @@ bool Has(const Layer& l,const wchar_t* s) {
     for(int i=0;i<l.nt;++i)if(!std::wcscmp(l.texts[i].s,s))return true;
     return false;
 }
-// The popup on its own layer: the target, the actions, a dead action grey; the question; the name box with its caret.
 void Drawing() {
     Rig r;
     static Layer layer;
-    BuildPopup(r.s,r.ps,r.w,&layer);
-    Check(layer.quads.n==0 && layer.nt==0,"no popup: nothing");
-    r.Ask(1);
-    BuildPopup(r.s,r.ps,r.w,&layer);
-    Check(layer.quads.n>0 && layer.nt==1+kActCount+1+2*r.ps.count && !std::wcscmp(layer.texts[0].s,L"方案2"),"the popup's preset and its actions");
-    Check(layer.texts[1+kActUndo].argb!=layer.texts[1+kActStore].argb,"nothing to undo: that line is off");
-    for(int i=0;i<kActCount;++i)Check(detail::PopupBox().Contains(layer.texts[1+i].x,layer.texts[1+i].y),"every line inside the box");
-    for(int i=0;i<r.ps.count;++i)Check(Has(layer,r.ps.names[i]) && detail::BookBox().Contains(detail::BookLine(i).x0+1,detail::BookLine(i).y1-1),
-                                       "every preset listed beside them");
-    Check(layer.quads.dropped==0 && layer.droppedTexts==0,"within capacity");
-    Reset(layer);
-    r.s.popup=Popup::confirmDelete;
-    BuildPopup(r.s,r.ps,r.w,&layer);
-    Check(Has(layer,L"方案2") && Has(layer,r.w.confirmDelete),"the delete question");
-    Reset(layer);
-    r.s.popup=Popup::rename;
+    const focus::Focus f;
+    const wchar_t* const system[2]={L"SYS0",L"SYS1"};
+    const auto draw=[&]{ Reset(layer);popup::Build(r.s,f,r.ps,r.w,system,2,&layer);Check(!layer.quads.dropped && !layer.droppedTexts,"within capacity"); };
+    draw();
+    Check(layer.quads.n==0 && layer.nt==0,"no menu: nothing");
+    r.Menu(1);
+    draw();
+    Check(Has(layer,L"方案2"),"the menu's preset");
+    for(int i=0;i<kActCount;++i)Check(Has(layer,r.w.actions[i]),"its actions");
+    for(int i=0;i<r.ps.count;++i)Check(Has(layer,r.ps.names[i]),"every preset listed beside them");
+    r.Act(kActDelete);
+    draw();
+    Check(Has(layer,r.w.actions[kActDelete]) && Has(layer,L"删除方案「方案2」？"),"the delete question");
+    popup::Back(r.s);
+    r.Act(kActRename);
     CopyText(r.s.renameText,kTextMost,L"ab");
-    BuildPopup(r.s,r.ps,r.w,&layer);
-    Check(Has(layer,r.w.renameTitle) && Has(layer,r.w.renameHint) && Has(layer,L"ab_"),"the name box with its caret");
+    draw();
+    bool typed=false;
+    for(int i=0;i<layer.nt;++i)typed=typed || !std::wcsncmp(layer.texts[i].s,L"ab",2);
+    Check(Has(layer,r.w.renameTitle) && typed,"the name box");
+    r.s.popup=Popup::system;
+    draw();
+    Check(Has(layer,L"SYS0") && Has(layer,L"SYS1"),"the system rows");
     layer.nt=Layer::kTextMost-1;
     wchar_t longHint[128];
     for(auto& ch:longHint)ch=L'x';
@@ -306,39 +242,33 @@ void Fitting() {
     Check(RoomBeside(keys,Edge{true,900,1000})==900-20-160,"no width of its own: up to the other");
 }
 
-// A long random walk over the popup: indexes in range, every effect well formed.
+// A long random walk over the menus: every effect well formed.
 void RandomWalk() {
     std::mt19937 rng(1234);
-    const int keys[]={kUp,kDown,kConfirm,kCancel,kBackspace,kPresetMenu,kMouseLeft};
     for(int round=0;round<20;++round){
         Rig r;
         r.ps=MakePresets(1+static_cast<int>(rng()%kPresetMost),0);
         r.ps.canUndo=rng()%2!=0;
         r.ps.roomOffer=rng()%2!=0;
         for(int step=0;step<3000;++step){
-            if(r.s.popup==Popup::none)r.Ask(static_cast<int>(rng()%(r.ps.count+1))-1,static_cast<int>(rng()%kActCount));
-            const int k=keys[rng()%std::size(keys)];
-            r.in.pointer=true;r.in.x=static_cast<float>(rng()%1920);r.in.y=static_cast<float>(rng()%1080);
+            if(r.s.popup==Popup::none)r.Menu(static_cast<int>(rng()%(r.ps.count+1))-1);
             Effects fx;
             if(rng()%5==0){
                 const wchar_t c=static_cast<wchar_t>(rng()%2 ? L'a'+rng()%26 : rng()%32);
-                fx=r.Type(std::wstring(1,c).c_str());
-            }else{
-                fx=r.Tap(k);
+                if(r.s.popup==Popup::rename)r.Type(std::wstring(1,c).c_str());
+            }else if(rng()%6==0)popup::Back(r.s);
+            else{
+                focus::Spots all;
+                popup::Spots(r.s,r.ps,2,&all);
+                fx=r.Use(all.s[rng()%static_cast<unsigned>(all.n)].id);
             }
-            Check(r.s.popupCursor>=0 && r.s.popupCursor<kActCount,"cursor in range");
             Check(std::wcslen(r.s.renameText)<kTextMost,"name within its buffer");
-            if(fx.op==Op::store || fx.op==Op::remove || fx.op==Op::copy || fx.op==Op::rename)
+            if(fx.op==Op::store || fx.op==Op::remove || fx.op==Op::copy || fx.op==Op::rename || fx.op==Op::share || fx.op==Op::switchTo)
                 Check(fx.index>=0 && fx.index<r.ps.count,"an operation on a preset there");
             if(fx.op==Op::add || fx.op==Op::copy || fx.op==Op::rename)Check(fx.name[0]!=0,"a named operation has a name");
             if(fx.op==Op::add || fx.op==Op::copy)Check(r.ps.count<kPresetMost,"adds only with room");
             if(fx.op==Op::undo)Check(r.ps.canUndo,"undo only with something to undo");
-            if(fx.op==Op::share)Check(fx.index>=0 && fx.index<r.ps.count,"a share of a preset there");
             if(fx.op==Op::takeRoom)Check(r.ps.roomOffer,"收下 only with an offer");
-            static Layer layer;
-            Reset(layer);
-            BuildPopup(r.s,r.ps,r.w,&layer);
-            Check(layer.quads.dropped==0 && layer.droppedTexts==0,"popup within capacity");
         }
     }
 }
@@ -390,6 +320,7 @@ void Arriving() {
 }  // namespace
 
 int main() {
+    i18n::Use(i18n::kSource);   // the tests assert the source (zh-CN) texts
     Opening();
     Popups();
     Drawing();

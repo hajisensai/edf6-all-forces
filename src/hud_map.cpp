@@ -488,6 +488,13 @@ void MapRosterBar(void* drawer,void* ctx,float x0,float x1,float y,float h,float
     Rect(drawer,ctx,x0,y-h*0.5f,x1,y+h*0.5f,kRosterBarBack);
     if(f>0.0f)Rect(drawer,ctx,x0,y-h*0.5f,x0+(x1-x0)*f,y+h*0.5f,f<0.3f ? kRed : f<0.6f ? kAmber : kGreen);
 }
+// A map button's fill (`idle`: with no pointer on it, null none): the pointer's or the pad's focus on it, held down.
+alignas(16) const float kBtnOver[4]={0.08f,0.27f,0.33f,0.94f},kBtnDown[4]={0.12f,0.39f,0.46f,0.96f},kBtnLitOver[4]={0.13f,0.50f,0.60f,0.95f};
+const float* BtnFillOf(const MapCommandReadout& c,bool hover,const float* idle) noexcept {
+    if(!hover)return idle;
+    if(idle==kBtnLit)return c.pressed ? kBtnOver : kBtnLitOver;
+    return c.pressed ? kBtnDown : kBtnOver;
+}
 constexpr float kRosterBarW=56.0f;   // px at 1080 lines
 // Its bottom (px), for what goes under it; `top` none.
 float MapSquadPanel(void* drawer,void* ctx,Text* text,float width,float s,float top,bool pad,const MapCommandReadout& c,Line* lines,int* at) noexcept {
@@ -535,7 +542,7 @@ float MapSquadPanel(void* drawer,void* ctx,Text* text,float width,float s,float 
     const float arrowRight=x0+14.0f*s,headText=x0+34.0f*s,rowText=x0+40.0f*s,t=1.6f*s;
     const auto rowTop=[&](int line){ return top+padY+rowH*static_cast<float>(line); };
     const auto lit=[&](float a,float b,float y0,float y1){
-        if(c.pointer && c.px>=a && c.px<b && c.py>=y0 && c.py<y1)Rect(drawer,ctx,a,y0,b,y1,kMapBoxFill);
+        if(c.pointer && c.px>=a && c.px<b && c.py>=y0 && c.py<y1)Rect(drawer,ctx,a,y0,b,y1,BtnFillOf(c,true,nullptr));
     };
     Label(text,lines,at,x0,rowTop(0)+rowH*0.5f,0,scale,kMapOrder,L"%ls",titleStr);
     if(*at>0)FitLine(text,lines[*at-1],x0,right-padX);
@@ -578,8 +585,8 @@ float MapSquadPanel(void* drawer,void* ctx,Text* text,float width,float s,float 
         Label(text,lines,at,rowText,y,0,scale,kMapLocked,L"%ls",scriptBuf);
         if(*at>0)FitLine(text,lines[*at-1],rowText,right-padX);
     }
-    MapCommandSquadButtons(pad ? nullptr : rowRects,pad ? nullptr : identities,pad ? 0 : rows);
-    MapCommandRosterButtons(pad ? nullptr : headRects,pad ? nullptr : codes,pad ? 0 : heads);
+    MapCommandSquadButtons(rowRects,identities,rows);
+    MapCommandRosterButtons(headRects,codes,heads);
     return bottom;
 }
 
@@ -592,8 +599,10 @@ MapDock MapDockAt(float width,float s) noexcept {
     const float x1=width-12.0f*s;
     return {x1-std::fmin(420.0f*s,width*0.32f),x1};
 }
+// The least height (px at 1080) of the dock's rows and titles to press: lower while the test range's list is open over them.
+float DockRowPx(const MapCommandReadout& c) noexcept { return c.placeOn && c.placeOpen ? 24.0f : 40.0f; }
 // A map-only interactive loadout keeps left-click firing and camera aim untouched outside M. Its bottom (px), 0 none.
-float MapPayloadPanel(void* drawer,void* ctx,Text* text,float width,float s,float top,bool pad,
+float MapPayloadPanel(void* drawer,void* ctx,Text* text,float width,float s,float top,
                       const MapCommandReadout& commands,Line* lines,int* at) noexcept {
     PayloadReadout r{};
     if(!PlayerSelectablePayload(&r) || r.count<=0){MapCommandPayloadButtons(nullptr,0,0,nullptr,0);return 0.0f;}
@@ -601,7 +610,7 @@ float MapPayloadPanel(void* drawer,void* ctx,Text* text,float width,float s,floa
     const MapDock dock=MapDockAt(width,s);   // the dock's width, as every panel under it
     const float padX=8.0f*s,padY=6.0f*s,left=dock.x0+padX,right=dock.x1-padX;
     const float titleH=AdaptiveRowH(text,kLineScale*0.75f,s,8.0f,22.0f);
-    const float rowH=AdaptiveRowH(text,kLineScale*0.70f,s,8.0f,24.0f);
+    const float rowH=AdaptiveRowH(text,kLineScale*0.70f,s,8.0f,DockRowPx(commands));
     const float bottom=top+padY+titleH+rowH*static_cast<float>(count)+padY;
     MapUiBox(drawer,ctx,dock.x0,top,dock.x1,bottom,lines,*at);
     Label(text,lines,at,left,top+padY+titleH*0.5f,0,kLineScale*0.75f,kWhite,L"%ls",Tr(Tx::mapPayloadTitle));
@@ -610,12 +619,12 @@ float MapPayloadPanel(void* drawer,void* ctx,Text* text,float width,float s,floa
     for(int i=0;i<count;++i) {
         const auto& e=r.entry[i];
         const float y0=top+padY+titleH+rowH*static_cast<float>(i),y1=y0+rowH,mid=(y0+y1)*0.5f;
-        const bool hover=!pad && commands.pointer && commands.px>=left && commands.px<right && commands.py>=y0 && commands.py<y1;
-        if(e.picked || (e.selectable && hover))Rect(drawer,ctx,left-3.0f*s,y0+1.0f*s,right+3.0f*s,y1-1.0f*s,kMapBoxFill);
+        const bool hover=commands.pointer && commands.px>=left && commands.px<right && commands.py>=y0 && commands.py<y1;
+        if(const float* fill=BtnFillOf(commands,e.selectable && hover,e.picked ? kMapBoxFill : nullptr))Rect(drawer,ctx,left,y0,right,y1,fill);
         Label(text,lines,at,left+10.0f*s,mid,0,kLineScale*0.70f,e.selectable ? kWhite : kMapLocked,L"%ls  %d/%d",e.name,e.rounds,e.capacity);
         if(*at)FitLine(text,lines[*at-1],left+10.0f*s,right);
         if(e.picked)Rect(drawer,ctx,left,y0+4.0f*s,left+3.0f*s,y1-4.0f*s,kCyan);
-        if(!pad && e.selectable && r.selectionToken) {
+        if(e.selectable && r.selectionToken) {
             auto* hit=rects+4*hits;hit[0]=left;hit[1]=y0;hit[2]=right;hit[3]=y1;entries[hits++]=i;
         }
     }
@@ -812,7 +821,7 @@ void MapVariantIcon(void* d,void* c,SupportVariant variant,float x,float y,float
     case SupportVariant::none: Rect(d,c,x-h*0.12f,y-h*0.12f,x+h*0.12f,y+h*0.12f,rgba);break;
     }
 }
-constexpr float kBtnRowH=30.0f,kBtnGap=6.0f,kBtnPad=8.0f,kBtnIcon=18.0f,kBtnMargin=16.0f,kBtnBottom=142.0f;   // px at 1080 lines
+constexpr float kBtnRowH=40.0f,kBtnGap=6.0f,kBtnPad=8.0f,kBtnIcon=18.0f,kBtnMargin=16.0f,kBtnBottom=142.0f;   // px at 1080 lines
 // Broken Arrow's action panel (map_buttons.h Grid): its cells' width (the widest word's, within these; narrower, the
 // words shrunk, so that every order fits in kGridRows rows: the band no taller than the old one, the 「摆放」 panel and
 // the legend above it keep their room); a narrow screen, where the cells would be narrower than kCellRead, a row more.
@@ -838,7 +847,7 @@ void MapDismountMenu(void* drawer,void* ctx,Text* text,float width,float height,
     if(mapbtn::TakesAny(c.card,Order::dismountAll))for(const std::uint32_t p:mapbtn::kDismountMenu)entries[count++]=mapbtn::DismountEntry(p);
     if(mapbtn::TakesAny(c.card,Order::unloadAt))entries[count++]=mapbtn::kMenuUnloadAt;
     if(count<=0){MapCommandFormationButtons(nullptr,nullptr,0);return;}
-    const float scale=kLineScale*0.7f,pad=kBtnPad*s,rowH=AdaptiveRowH(text,scale,s,8.0f,24.0f),gap=2.0f*s;
+    const float scale=kLineScale*0.7f,pad=kBtnPad*s,rowH=AdaptiveRowH(text,scale,s,8.0f,40.0f),gap=2.0f*s;
     wchar_t word[kRows][64];float rowW=120.0f*s;
     for(int i=0;i<count;++i) {
         const std::uint32_t p=mapbtn::MenuDismountParam(entries[i]);
@@ -868,7 +877,7 @@ void MapDismountMenu(void* drawer,void* ctx,Text* text,float width,float height,
     for(int i=0;i<placed;++i) {
         const mapbtn::Rect& q=row[i];
         const bool hover=c.pointer && c.px>=q.x0 && c.px<q.x1 && c.py>=q.y0 && c.py<q.y1;
-        Rect(drawer,ctx,q.x0,q.y0,q.x1,q.y1,hover ? kMapBoxFill : kBtnFill);
+        Rect(drawer,ctx,q.x0,q.y0,q.x1,q.y1,BtnFillOf(c,hover,kBtnFill));
         Label(text,lines,at,q.x0+pad,(q.y0+q.y1)*0.5f,0,scale,kMapOrder,L"%ls",word[i]);
         if(*at>0)FitLine(text,lines[*at-1],q.x0+pad,q.x1-pad);
         rects[i*4]=q.x0;rects[i*4+1]=q.y0;rects[i*4+2]=q.x1;rects[i*4+3]=q.y1;
@@ -889,7 +898,7 @@ void MapFormationMenu(void* drawer,void* ctx,Text* text,float width,float height
     if(c.formationMarch)for(const auto shape:npc::formation::kMarch)if(count<kMapFormationEntries)entries[count++]=mapbtn::MenuEntry(false,static_cast<int>(shape));
     // Its last rows the squads' switches (the card trimmed, 2026-11-27): the paced march, the health boxes.
     for(const int sw:{mapbtn::kMenuPace,mapbtn::kMenuHealth})if(count<kMapFormationEntries)entries[count++]=sw;
-    const float scale=kLineScale*0.7f,pad=kBtnPad*s,rowH=AdaptiveRowH(text,scale,s,8.0f,24.0f),gap=2.0f*s;
+    const float scale=kLineScale*0.7f,pad=kBtnPad*s,rowH=AdaptiveRowH(text,scale,s,8.0f,40.0f),gap=2.0f*s;
     wchar_t word[kMapFormationEntries][64];float rowW=120.0f*s;
     for(int i=0;i<count;++i) {
         if(entries[i]==mapbtn::kMenuPace)_snwprintf_s(word[i],_countof(word[i]),_TRUNCATE,Tr(c.paced ? Tx::menuSwitchOn : Tx::menuSwitchOff),Tr(Tx::btnPace));
@@ -917,7 +926,7 @@ void MapFormationMenu(void* drawer,void* ctx,Text* text,float width,float height
         const bool lit=entries[i]==mapbtn::kMenuPace ? c.paced : entries[i]==mapbtn::kMenuHealth ? c.healthOn :
                        mapbtn::MenuGuard(entries[i]) ? shape==c.formationGuardShape : shape==c.march;
         const bool hover=c.pointer && c.px>=q.x0 && c.px<q.x1 && c.py>=q.y0 && c.py<q.y1;
-        Rect(drawer,ctx,q.x0,q.y0,q.x1,q.y1,lit ? kBtnLit : hover ? kMapBoxFill : kBtnFill);
+        Rect(drawer,ctx,q.x0,q.y0,q.x1,q.y1,BtnFillOf(c,hover,lit ? kBtnLit : kBtnFill));
         Label(text,lines,at,q.x0+pad,(q.y0+q.y1)*0.5f,0,scale,lit ? kWhite : kMapOrder,L"%ls",word[i]);
         if(*at>0)FitLine(text,lines[*at-1],q.x0+pad,q.x1-pad);
         rects[i*4]=q.x0;rects[i*4+1]=q.y0;rects[i*4+2]=q.x1;rects[i*4+3]=q.y1;
@@ -988,9 +997,9 @@ void MapSelectionCards(void* drawer,void* ctx,Text* text,float s,float rowH,cons
         const CmdMark& u=c.unit[index[group[g].first]];
         const bool sub=c.subKind[0] && mapcmd::SameKind(u.name,c.subKind),dim=c.subKind[0] && !sub;
         const bool more=compact && over>0 && g==placed-1;   // the "+N" card: the kinds left over, no button
-        Rect(drawer,ctx,q.x0,q.y0,q.x1,q.y1,sub ? kBtnLit : kBtnFill);
-        if(!more && c.pointer && buttons<kMapCards) {
-            if(c.px>=q.x0 && c.px<q.x1 && c.py>=q.y0 && c.py<q.y1)Rect(drawer,ctx,q.x0,q.y0,q.x1,q.y1,kMapBoxFill);
+        const bool hover=!more && c.pointer && c.px>=q.x0 && c.px<q.x1 && c.py>=q.y0 && c.py<q.y1;
+        Rect(drawer,ctx,q.x0,q.y0,q.x1,q.y1,BtnFillOf(c,hover,sub ? kBtnLit : kBtnFill));
+        if(!more && buttons<kMapCards) {
             float* h=hits+buttons*4;h[0]=q.x0;h[1]=q.y0;h[2]=q.x1;h[3]=q.y1;of[buttons++]=u.of;
         }
         const float t=1.5f*s;const float* edge=dim ? kMapOrderDim : kMapOrder;
@@ -1094,12 +1103,11 @@ float MapButtons(void* drawer,void* ctx,Text* text,float width,float cmdBandTop,
                  int* at) noexcept {
     using mapbtn::Id;
     mapCardCount=0;
-    if(pad){MapCommandButtons(nullptr,nullptr,0);MapCommandFormationButtons(nullptr,nullptr,0);return cmdBandTop;}
     constexpr int n=mapbtn::kCount;
     // Each button's key in its tooltip: the configured one (map_keys.h, the ini's Map*Key), "-" for a button alone.
     wchar_t kKey[n][32];
     for(auto& k:kKey)wcscpy_s(k,L"-");
-    const auto keyOf=[&](Id b,mapkeys::Key key){ControlKeyName(mapkeys::Of(Cfg()).vk[key],kKey[static_cast<int>(b)],32);};
+    const auto keyOf=[&](Id b,mapkeys::Key key){if(!pad)ControlKeyName(mapkeys::Of(Cfg()).vk[key],kKey[static_cast<int>(b)],32);};
     keyOf(Id::attackMove,mapkeys::attackMove);keyOf(Id::release,mapkeys::stop);keyOf(Id::withdraw,mapkeys::back);
     keyOf(Id::reverseMove,mapkeys::reverse);keyOf(Id::dismount,mapkeys::unload);   // DISMOUNT: U (UNLOAD AT, its menu's row)
     keyOf(Id::holdFire,mapkeys::holdFire);keyOf(Id::altitude,mapkeys::altitude);keyOf(Id::sprint,mapkeys::sprint);
@@ -1108,7 +1116,7 @@ float MapButtons(void* drawer,void* ctx,Text* text,float width,float cmdBandTop,
     // cannot be used now (its click and key refused: mapcmd.cpp Refuse). Off line (the NPC orders not allowed): none.
     const mapbtn::CardSelection card=c.allowed ? c.card : mapbtn::CardSelection{};
     const float scale=kLineScale*0.7f;
-    const float rowH=AdaptiveRowH(text,scale,s,10.0f,26.0f);
+    const float rowH=AdaptiveRowH(text,scale,s,10.0f,kBtnRowH);
     int shownIds[n];float w[n];int shown=0;
     const wchar_t* word[n]{};
     for(const Id b:mapbtn::kCardOrder) {
@@ -1160,7 +1168,7 @@ float MapButtons(void* drawer,void* ctx,Text* text,float width,float cmdBandTop,
         const mapbtn::Why why=mapbtn::StateOf(b,card);
         const bool available=why==mapbtn::Why::none;
         const bool hover=c.pointer && c.px>=q.x0 && c.px<q.x1 && c.py>=q.y0 && c.py<q.y1;
-        Rect(drawer,ctx,q.x0,q.y0,q.x1,q.y1,lit ? kBtnLit : hover ? kMapBoxFill : kBtnFill);
+        Rect(drawer,ctx,q.x0,q.y0,q.x1,q.y1,BtnFillOf(c,hover,lit ? kBtnLit : kBtnFill));
         const float t=1.5f*s;
         Seg(drawer,ctx,q.x0,q.y0,q.x1,q.y0,t,kMapOrder);Seg(drawer,ctx,q.x1,q.y0,q.x1,q.y1,t,kMapOrder);
         Seg(drawer,ctx,q.x1,q.y1,q.x0,q.y1,t,kMapOrder);Seg(drawer,ctx,q.x0,q.y1,q.x0,q.y0,t,kMapOrder);
@@ -1198,9 +1206,9 @@ float MapButtons(void* drawer,void* ctx,Text* text,float width,float cmdBandTop,
 // 点击操作吧"): the map's left edge under the squad panel, a row a kind of support (its icon and name), its variants as
 // chips at the row's right; over them its title and whether the dispatcher takes a call now (dim when it does not). A
 // click on a row or chip arms that call (lit), the next left click on the map is its point; its tooltip the full name.
-constexpr float kSupRowH=26.0f,kSupGap=3.0f,kSupW=250.0f,kSupIcon=18.0f;   // px at 1080 lines
+constexpr float kSupRowH=40.0f,kSupGap=3.0f,kSupW=250.0f,kSupIcon=18.0f;   // px at 1080 lines
 constexpr float kSupPriceW=44.0f;   // px at 1080 lines: a row's price (up to five digits) at the right of its name
-constexpr float kSupTabH=22.0f;     // px at 1080 lines: the tabs' row (support_call.h SupportTab)
+constexpr float kSupTabH=40.0f;     // px at 1080 lines: the tabs' row (support_call.h SupportTab)
 // The composition panel's words (map_buttons.h ComposePanel): a soldier kind's short name (SupportWeapon order), a class's.
 constexpr Tx kKindText[kSupportWeaponCount]={Tx::kindRifle,Tx::kindFlame,Tx::kindRocket,Tx::kindShotgun,Tx::kindSniper,
     Tx::kindLance,Tx::kindLaser,Tx::kindMonster,Tx::kindIzuna,Tx::kindThunderBow,
@@ -1221,8 +1229,10 @@ float MapComposePanel(void* drawer,void* ctx,Text* text,float s,const MapCommand
     if(c.composeEntry<0 || c.composeSeats<=0){MapCommandComposeButtons(nullptr,nullptr,0);return x0;}
     mapbtn::ComposeMetrics M=mapbtn::DefaultComposeMetrics(s);
     M.titleH=AdaptiveRowH(text,kLineScale*0.7f,s,6.0f,20.0f);
-    M.squadH=AdaptiveRowH(text,kLineScale*0.6f,s,6.0f,20.0f);
-    M.kindH=AdaptiveRowH(text,kLineScale*0.6f,s,6.0f,20.0f);
+    // On a narrow screen the legend's list needs the room beside it: lower rows while it is open.
+    const float rowPx=MapLegendOpen() && maxRight<1100.0f*s ? 24.0f : 40.0f;
+    M.squadH=AdaptiveRowH(text,kLineScale*0.6f,s,6.0f,rowPx);
+    M.kindH=AdaptiveRowH(text,kLineScale*0.6f,s,6.0f,rowPx);
     M.hintH=AdaptiveRowH(text,kLineScale*0.55f,s,4.0f,16.0f);
     for(int k=0;k<mapbtn::kComposeClasses;++k)
         M.labelW=std::fmax(M.labelW,MeasureTextW(text,kLineScale*0.6f,s,Tr(kClassText[k]))+8.0f*s);
@@ -1251,7 +1261,7 @@ float MapComposePanel(void* drawer,void* ctx,Text* text,float s,const MapCommand
         const mapbtn::Rect& q=L.slot[j];
         const bool taken=j<squads;
         const bool hover=taken && c.pointer && c.px>=q.x0 && c.px<q.x1 && c.py>=q.y0 && c.py<q.y1;
-        Rect(drawer,ctx,q.x0,q.y0,q.x1,q.y1,hover ? kBtnLit : taken ? kBtnFill : kMapBoxFill);
+        Rect(drawer,ctx,q.x0,q.y0,q.x1,q.y1,BtnFillOf(c,hover,taken ? kBtnFill : kMapBoxFill));
         frame(q,taken ? kMapOrder : kMapOrderDim);
         if(!taken)continue;
         const int members=load.count-j*mapbtn::kSquad<mapbtn::kSquad ? load.count-j*mapbtn::kSquad : mapbtn::kSquad;
@@ -1269,7 +1279,7 @@ float MapComposePanel(void* drawer,void* ctx,Text* text,float s,const MapCommand
         const mapbtn::Rect& q=L.kind[k];
         const auto kind=static_cast<SupportWeapon>(L.kindCode[k]);
         const bool hover=room && c.pointer && c.px>=q.x0 && c.px<q.x1 && c.py>=q.y0 && c.py<q.y1;
-        Rect(drawer,ctx,q.x0,q.y0,q.x1,q.y1,hover ? kBtnLit : kBtnFill);
+        Rect(drawer,ctx,q.x0,q.y0,q.x1,q.y1,BtnFillOf(c,hover,kBtnFill));
         frame(q,room ? kMapOrder : kMapOrderDim);
         Label(text,lines,at,(q.x0+q.x1)*0.5f,(q.y0+q.y1)*0.5f,1,kLineScale*0.6f,room ? kWhite : kMapOrderDim,L"%ls",KindText(kind));
         if(*at>0)FitLine(text,lines[*at-1],q.x0+2.0f*s,q.x1-2.0f*s);
@@ -1292,7 +1302,7 @@ void MapLoadoutPanel(void* drawer,void* ctx,Text* text,float s,const MapCommandR
     const int rows=L.rows<maploadout::kRowsMost ? L.rows : maploadout::kRowsMost;
     const float pad=6.0f*s,gap=3.0f*s;
     const float titleH=AdaptiveRowH(text,kLineScale*0.7f,s,6.0f,22.0f);
-    const float rowH=AdaptiveRowH(text,kLineScale*0.55f,s,8.0f,24.0f);
+    const float rowH=AdaptiveRowH(text,kLineScale*0.55f,s,8.0f,40.0f);
     const float hintH=AdaptiveRowH(text,kLineScale*0.55f,s,4.0f,16.0f);
     wchar_t titleBuf[96]{};
     _snwprintf_s(titleBuf,_countof(titleBuf),_TRUNCATE,Tr(Tx::loadoutTitle),name);
@@ -1322,7 +1332,7 @@ void MapLoadoutPanel(void* drawer,void* ctx,Text* text,float s,const MapCommandR
         const maploadout::Row& r=L.row[i];
         const float qx0=x0+pad,qx1=x1-pad,qy0=y,qy1=y+rowH,mid=(qy0+qy1)*0.5f;
         const bool hover=!r.current && c.pointer && c.px>=qx0 && c.px<qx1 && c.py>=qy0 && c.py<qy1;
-        Rect(drawer,ctx,qx0,qy0,qx1,qy1,hover ? kBtnLit : r.current ? kBtnFill : kMapBoxFill);
+        Rect(drawer,ctx,qx0,qy0,qx1,qy1,BtnFillOf(c,hover,kBtnFill));
         const float* edge=r.current ? kMapOrder : kMapOrderDim;
         const float w=r.current ? 2.0f*t : t;
         Seg(drawer,ctx,qx0,qy0,qx1,qy0,w,edge);Seg(drawer,ctx,qx1,qy0,qx1,qy1,w,edge);
@@ -1353,9 +1363,9 @@ void MapLoadoutPanel(void* drawer,void* ctx,Text* text,float s,const MapCommandR
     if(*at>0)FitLine(text,lines[*at-1],x0+pad,x1-pad);
     MapCommandLoadoutButtons(rects,codes,hits);
 }
-void MapSupportBar(void* drawer,void* ctx,Text* text,float width,float s,float top,float bottom,bool pad,const MapCommandReadout& c,
+void MapSupportBar(void* drawer,void* ctx,Text* text,float width,float s,float top,float bottom,const MapCommandReadout& c,
                    Line* lines,int* at) noexcept {
-    if(pad || c.supports<=0){MapCommandSupportButtons(nullptr,nullptr,0);return;}
+    if(c.supports<=0){MapCommandSupportButtons(nullptr,nullptr,0);return;}
     // The tab shown (support_call.h SupportTab): its entries, in catalog order (`idx`: an entry's catalog index).
     const int tab=c.supportTab>=0 && c.supportTab<kSupportTabs ? c.supportTab : 0;
     const wchar_t* names[kMapSupports];int idx[kMapSupports];int n=0;
@@ -1365,8 +1375,8 @@ void MapSupportBar(void* drawer,void* ctx,Text* text,float width,float s,float t
     const float x0=8.0f*s;
     const float titleH=AdaptiveRowH(text,kLineScale*0.75f,s,6.0f,22.0f);
     const float poolH=AdaptiveRowH(text,kLineScale*0.6f,s,4.0f,18.0f);
-    const float tabH=AdaptiveRowH(text,kLineScale*0.6f,s,6.0f,20.0f);
-    const float rowH=AdaptiveRowH(text,kLineScale*0.7f,s,8.0f,24.0f);
+    const float tabH=AdaptiveRowH(text,kLineScale*0.6f,s,6.0f,kSupTabH);
+    const float rowH=AdaptiveRowH(text,kLineScale*0.7f,s,8.0f,kSupRowH);
     float needW=kSupW*s;
     for(int k=0;k<allRows;++k) {
         wchar_t base[40]{};
@@ -1416,7 +1426,7 @@ void MapSupportBar(void* drawer,void* ctx,Text* text,float width,float s,float t
         const float tx0=x0+4.0f*s+static_cast<float>(t)*(tabW+kSupGap*s);
         const mapbtn::Rect q{tx0,tabsTop,tx0+tabW,tabsTop+tabH};
         const bool lit=t==tab,hover=c.pointer && c.px>=q.x0 && c.px<q.x1 && c.py>=q.y0 && c.py<q.y1;
-        Rect(drawer,ctx,q.x0,q.y0,q.x1,q.y1,lit ? kBtnLit : hover ? kMapBoxFill : kBtnFill);
+        Rect(drawer,ctx,q.x0,q.y0,q.x1,q.y1,BtnFillOf(c,hover,lit ? kBtnLit : kBtnFill));
         {const float w=1.2f*s;const float* edge=lit ? kWhite : kMapOrderDim;
          Seg(drawer,ctx,q.x0,q.y0,q.x1,q.y0,w,edge);Seg(drawer,ctx,q.x1,q.y0,q.x1,q.y1,w,edge);
          Seg(drawer,ctx,q.x1,q.y1,q.x0,q.y1,w,edge);Seg(drawer,ctx,q.x0,q.y1,q.x0,q.y0,w,edge);}
@@ -1435,7 +1445,12 @@ void MapSupportBar(void* drawer,void* ctx,Text* text,float width,float s,float t
         bool lit=false;
         for(int e=g.first;e<g.first+g.count;++e)lit=lit || c.supportArmed==idx[e];
         const bool hover=c.pointer && c.px>=q.x0 && c.px<q.x1 && c.py>=q.y0 && c.py<q.y1;
-        if(lit || hover)Rect(drawer,ctx,q.x0,q.y0,q.x1,q.y1,lit ? kBtnLit : kMapBoxFill);
+        if(const float* fill=BtnFillOf(c,hover,lit ? kBtnFill : nullptr))Rect(drawer,ctx,q.x0,q.y0,q.x1,q.y1,fill);
+        if(lit) {   // armed: a white frame, its price's colour still read on the dark fill
+            const float t=1.6f*s;
+            Seg(drawer,ctx,q.x0,q.y0,q.x1,q.y0,t,kWhite);Seg(drawer,ctx,q.x1,q.y0,q.x1,q.y1,t,kWhite);
+            Seg(drawer,ctx,q.x1,q.y1,q.x0,q.y1,t,kWhite);Seg(drawer,ctx,q.x0,q.y1,q.x0,q.y0,t,kWhite);
+        }
         const float mid=(q.y0+q.y1)*0.5f;
         // The row itself (left of its chips): its first variant, or the one [ ] picked last within it.
         pickOf[k]=idx[g.first];
@@ -1461,8 +1476,8 @@ void MapSupportBar(void* drawer,void* ctx,Text* text,float width,float s,float t
         for(int e=g.first;e<g.first+g.count;++e) {
             const mapbtn::Rect& q=chip[e];
             const int entry=idx[e];
-            const bool lit=c.supportArmed==entry;
-            Rect(drawer,ctx,q.x0,q.y0,q.x1,q.y1,lit ? kBtnLit : kBtnFill);
+            const bool lit=c.supportArmed==entry,hover=c.pointer && c.px>=q.x0 && c.px<q.x1 && c.py>=q.y0 && c.py<q.y1;
+            Rect(drawer,ctx,q.x0,q.y0,q.x1,q.y1,BtnFillOf(c,hover,lit ? kBtnLit : kBtnFill));
             const float t=1.2f*s;const float* edge=lit ? kWhite : kMapOrderDim;
             Seg(drawer,ctx,q.x0,q.y0,q.x1,q.y0,t,edge);Seg(drawer,ctx,q.x1,q.y0,q.x1,q.y1,t,edge);
             Seg(drawer,ctx,q.x1,q.y1,q.x0,q.y1,t,edge);Seg(drawer,ctx,q.x0,q.y1,q.x0,q.y0,t,edge);
@@ -1546,10 +1561,11 @@ float MapEnemyPanel(void* drawer,void* ctx,Text* text,float width,float s,float 
     const bool open=engaged || read.focused || read.expanded;
     const int rows=active ? read.count : 0;
     // Compute exact height from measured text line heights instead of hardcoded pixel constants.
+    float buttonPx=40.0f;   // a button's height at the least: less when the card would not fit the screen
     const auto enemyHeight=[&](Text* t,float sc,float& outTitleH,float& outInfoH,float& outRowH,float& outFootH) noexcept {
-        outTitleH=AdaptiveRowH(t,kLineScale*0.68f,sc,8.0f,24.0f);
+        outTitleH=AdaptiveRowH(t,kLineScale*0.68f,sc,8.0f,buttonPx);
         outInfoH=AdaptiveRowH(t,kLineScale*0.6f,sc,6.0f,20.0f);
-        outRowH=AdaptiveRowH(t,kLineScale*0.6f,sc,8.0f,22.0f);
+        outRowH=AdaptiveRowH(t,kLineScale*0.6f,sc,8.0f,buttonPx);
         outFootH=AdaptiveRowH(t,kLineScale*0.5f,sc,4.0f,16.0f);
         if(!open)return outTitleH+2.0f*sc;
         float h=outTitleH+outInfoH;   // title + target name
@@ -1569,8 +1585,9 @@ float MapEnemyPanel(void* drawer,void* ctx,Text* text,float width,float s,float 
         return h;
     };
     float titleH=0.0f,infoH=0.0f,rowH=0.0f,footH=0.0f;
-    const float naturalH=enemyHeight(text,s,titleH,infoH,rowH,footH);
     const float ceilY=MapTopBandH(text,s)+8.0f*s;
+    float naturalH=enemyHeight(text,s,titleH,infoH,rowH,footH);
+    if(naturalH>bottom-(engaged ? ceilY : top)){buttonPx=24.0f;naturalH=enemyHeight(text,s,titleH,infoH,rowH,footH);}
     if(bottom-(engaged ? ceilY : top)<(open ? 72.0f : 22.0f)*s) {
         MapCommandEnemyButtons(nullptr,nullptr,0,nullptr);return top;
     }
@@ -1590,7 +1607,7 @@ float MapEnemyPanel(void* drawer,void* ctx,Text* text,float width,float s,float 
     // The title folds/unfolds the card while nothing is controlled (engaged cards stay open).
     if(!engaged) {
         const bool overTitle=!pad && c.pointer && c.px>=x0 && c.px<x1 && c.py>=top && c.py<top+titleH;
-        if(overTitle)Rect(drawer,ctx,x0,top,x1,top+titleH,kMapBoxFill);
+        if(overTitle)Rect(drawer,ctx,x0,top,x1,top+titleH,BtnFillOf(c,true,nullptr));
         hitbox(x0,top,x1,top+titleH,enemyui::kFold);
     }
     Label(text,lines,at,left,top+titleH*0.5f,0,kLineScale*0.68f,kCyan,L"%ls",Tr(Tx::enemyControlTitle));
@@ -1609,7 +1626,7 @@ float MapEnemyPanel(void* drawer,void* ctx,Text* text,float width,float s,float 
         for(int direction:{-1,1}) {
             const float a=direction<0 ? left : right-arrow,b=a+arrow;
             const bool over=!pad && c.pointer && c.px>=a && c.px<b && c.py>=y && c.py<y+btnH;
-            Rect(drawer,ctx,a,y,b,y+btnH,over ? kBtnLit : kBtnFill);
+            Rect(drawer,ctx,a,y,b,y+btnH,BtnFillOf(c,over,kBtnFill));
             Label(text,lines,at,(a+b)*0.5f,y+btnH*0.5f,1,kLineScale*0.55f,kWhite,L"%ls",direction<0 ? L"<" : L">");
             hitbox(a,y,b,y+btnH,direction<0 ? enemyui::kTargetPrev : enemyui::kTargetNext);
             MapTipSet(c,a,y,b,y+btnH,L"%ls",Tr(Tx::enemyControlCycleTip));
@@ -1634,7 +1651,7 @@ float MapEnemyPanel(void* drawer,void* ctx,Text* text,float width,float s,float 
         const float btnH=rowH-2.0f*z;
         const bool hover=!pad && c.pointer && c.px>=left && c.px<right && c.py>=y && c.py<y+btnH;
         const bool focus=pad && read.focused && read.padRow==row;
-        Rect(drawer,ctx,left,y,right,y+btnH,focus || (hover && allowed) ? kBtnLit : kBtnFill);
+        Rect(drawer,ctx,left,y,right,y+btnH,BtnFillOf(c,hover && allowed,focus ? kBtnLit : kBtnFill));
         if(selected)Rect(drawer,ctx,left,y+4.0f*z,left+3.0f*z,y+btnH-4.0f*z,kMapOrder);
         Label(text,lines,at,left+8.0f*z,y+btnH*0.5f,0,kLineScale*0.6f,allowed ? kWhite : kMapOrderDim,L"%ls",label);
         if(*at>0)FitLine(text,lines[*at-1],left+8.0f*z,right-4.0f*z);
@@ -1734,9 +1751,13 @@ float MapPvpPanel(void* drawer,void* ctx,Text* text,float width,float s,float to
     PvpStatus status{};ReadPvpStatus(&status);
     // The host's two rows full width, then the factions two to a row (the dock's panels below keep their room).
     constexpr int kButtons=pvpmenu::kItems,kFactionRows=(pvp_match::kFactionCount+1)/2,kRows=pvpmenu::kFaction0+kFactionRows;
-    const float titleH=AdaptiveRowH(text,kLineScale*0.7f,s,8.0f,24.0f);
-    const float rowH=AdaptiveRowH(text,kLineScale*0.64f,s,8.0f,22.0f);
+    const float titleH=AdaptiveRowH(text,kLineScale*0.7f,s,8.0f,DockRowPx(c));
     const float footH=AdaptiveRowH(text,kLineScale*0.56f,s,4.0f,16.0f);
+    // Rows as high as the dock has room for, up to the 43 px that make a 40 px button; the 「摆放」 panel under them keeps its
+    // own (folded: its title; open: its list, these at their text's height).
+    const float under=c.placeOn ? 56.0f*s : 0.0f,textRowH=AdaptiveRowH(text,kLineScale*0.64f,s,8.0f,22.0f);
+    const float rowH=c.placeOn && c.placeOpen ? textRowH :
+        std::fmax(textRowH,std::fmin(43.0f*s,(bottom-under-top-titleH-2.0f*footH-8.0f*s)/static_cast<float>(kRows)));
     if(!LineSink{lines,at}.Room(kButtons+4,__func__) || top+titleH>bottom){MapCommandPvpButtons(nullptr,nullptr,0,nullptr);return top;}
     const float x1=width-12.0f*s,x0=x1-std::fmin(420.0f*s,width*0.32f);
     const float expandedBottom=top+titleH+static_cast<float>(kRows)*rowH+2.0f*footH+8.0f*s;
@@ -1745,10 +1766,10 @@ float MapPvpPanel(void* drawer,void* ctx,Text* text,float width,float s,float to
     const bool overTitle=pointer && c.px>=x0 && c.px<x1 && c.py>=top && c.py<top+titleH;
     // Opened and folded by a click on its title (kPvpFold) or R3's focus, never by the pointer passing over it: the
     // panels under it in the dock stay where they are while the pointer moves (MapDock).
-    const bool open=(MapPvpOpen() || padPick>=0) && expandedBottom<=bottom;
+    const bool open=(MapPvpOpen() || padPick>=0) && expandedBottom<=bottom+0.5f;   // rowH may fill the room exactly
     const float panelBottom=open ? expandedBottom : top+titleH;
     MapUiBox(drawer,ctx,x0,top,x1,panelBottom,lines,*at);
-    Rect(drawer,ctx,x0,top,x1,top+titleH,overTitle ? kBtnLit : kBtnFill);
+    Rect(drawer,ctx,x0,top,x1,top+titleH,BtnFillOf(c,overTitle,kBtnFill));
     const float* stateTint=!status.ready || status.pending ? kAmber : status.enabled ? kWhite : kMapOrderDim;
     Label(text,lines,at,x0+8.0f*s,top+titleH*0.5f,0,kLineScale*0.7f,stateTint,
           Tr(Tx::pvpTitleState),Tr(status.enabled ? Tx::pvpOn : Tx::pvpOff),Tr(PvpFactionName(status.local.faction)));
@@ -1776,7 +1797,7 @@ float MapPvpPanel(void* drawer,void* ctx,Text* text,float width,float s,float to
         const bool selected=code==kPvpModeToggle ? status.enabled : faction>=0 && status.local.faction==faction;
         const bool hover=pointer && c.px>=cellLeft && c.px<cellRight && c.py>=y && c.py<y+rowH-3.0f*s;
         const bool focus=padPick==code;
-        Rect(drawer,ctx,cellLeft,y,cellRight,y+rowH-3.0f*s,(allowed && hover) || focus ? kBtnLit : kBtnFill);
+        Rect(drawer,ctx,cellLeft,y,cellRight,y+rowH-3.0f*s,BtnFillOf(c,allowed && hover,focus ? kBtnLit : kBtnFill));
         if(selected)Rect(drawer,ctx,cellLeft,y+4.0f*s,cellLeft+3.0f*s,y+rowH-7.0f*s,kMapOrder);
         const float* tint=allowed ? kWhite : kMapOrderDim;
         if(code==kPvpModeToggle)
@@ -1819,7 +1840,7 @@ void MapFrame(void* drawer,void* ctx,float x0,float y0,float x1,float y1,float s
 // legend in three columns while open (the order paths' rows with it, no taller than the two columns it had before:
 // its top stays under the map scale's box, drawn after it), beside the dock over the map (its bottom level with the title's), so opening it
 // neither covers nor squeezes the dock's controls. The title's top: the dock's other panels end above it.
-float MapLegend(void* drawer,void* ctx,Text* text,float width,float s,float bottom,bool pad,const MapCommandReadout& c,
+float MapLegend(void* drawer,void* ctx,Text* text,float width,float s,float bottom,const MapCommandReadout& c,
                 Line* lines,int* at) noexcept {
     struct Entry { MapKind kind; std::uint8_t flags; Tx name; };
     static const Entry kLegend[]={{MapKind::squad,0,Tx::legendSquad},{MapKind::ally,0,Tx::legendFriendly},{MapKind::vehicle,0,Tx::legendVehicle},
@@ -1833,7 +1854,7 @@ float MapLegend(void* drawer,void* ctx,Text* text,float width,float s,float bott
     constexpr int kItems=static_cast<int>(sizeof(kLegend)/sizeof(kLegend[0]))+5+kPathRows;   // the player, the dots, the brackets, the paths
     constexpr int kCols=3,kRows=(kItems+kCols-1)/kCols;
     const MapDock dock=MapDockAt(width,s);
-    const float titleH=AdaptiveRowH(text,kLineScale*0.7f,s,8.0f,24.0f);
+    const float titleH=AdaptiveRowH(text,kLineScale*0.7f,s,8.0f,DockRowPx(c));
     const float rowH=AdaptiveRowH(text,kLineScale*0.65f,s,6.0f,20.0f);
     const float ceilY=MapTopBandH(text,s)+8.0f*s;
     const float y1=bottom,y0=y1-titleH;
@@ -1868,17 +1889,17 @@ float MapLegend(void* drawer,void* ctx,Text* text,float width,float s,float bott
     const float listTop=listBottom-listH;
     const bool shown=open && listTop>=ceilY && listW>200.0f*s;
     MapUiBox(drawer,ctx,dock.x0,y0,dock.x1,y1,lines,*at);
-    const float split=pad ? dock.x1 : dock.x1-(dock.x1-dock.x0)*.48f;
-    const bool hover=!pad && c.pointer && c.px>=dock.x0 && c.px<dock.x1 && c.py>=y0 && c.py<y1;
-    Rect(drawer,ctx,dock.x0,y0,split,y1,hover && c.px<split ? kBtnLit : kBtnFill);
+    const float split=dock.x1-(dock.x1-dock.x0)*.48f;
+    const bool hover=c.pointer && c.px>=dock.x0 && c.px<dock.x1 && c.py>=y0 && c.py<y1;
+    Rect(drawer,ctx,dock.x0,y0,split,y1,BtnFillOf(c,hover && c.px<split,kBtnFill));
     MapFrame(drawer,ctx,dock.x0,y0,split,y1,s,kMapOrderDim);
     const float mid=(y0+y1)*0.5f;
     Label(text,lines,at,dock.x0+10.0f*s,mid,0,kLineScale*0.7f,open ? kWhite : kMapOrder,L"%ls",Tr(Tx::legendTitle));
     if(*at>0)FitLine(text,lines[*at-1],dock.x0+10.0f*s,split-26.0f*s);
     Tri(drawer,ctx,split-15.0f*s,mid+(open ? 3.0f : -3.0f)*s,split-15.0f*s,mid+(open ? -4.0f : 4.0f)*s,4.5f*s,open ? kWhite : kMapOrder);
-    if(!pad) {
+    {
         const bool enabled=MapEnemyMarks();
-        Rect(drawer,ctx,split,y0,dock.x1,y1,hover && c.px>=split ? kBtnLit : kBtnFill);
+        Rect(drawer,ctx,split,y0,dock.x1,y1,BtnFillOf(c,hover && c.px>=split,kBtnFill));
         MapFrame(drawer,ctx,split,y0,dock.x1,y1,s,enabled ? kMapEnemy : kMapOrderDim);
         const int before=*at;
         Label(text,lines,at,split+10.f*s,mid,0,kLineScale*.68f,enabled ? kWhite : kMapOrder,
@@ -1886,7 +1907,7 @@ float MapLegend(void* drawer,void* ctx,Text* text,float width,float s,float bott
         if(*at>before)FitLine(text,lines[before],split+10.f*s,dock.x1-6.f*s);
         const float hit[4]={dock.x0,y0,dock.x1,y1};
         MapCommandLegendButton(hit,split);
-    } else MapCommandLegendButton(nullptr);
+    }
     if(!shown)return y0;
     MapUiBox(drawer,ctx,lx0,listTop,lx1,listBottom,lines,*at);
     MapFrame(drawer,ctx,lx0,listTop,lx1,listBottom,s,kMapOrderDim);
@@ -1934,7 +1955,7 @@ void MapPlacePanel(void* drawer,void* ctx,Text* text,float width,float s,float t
     if(!c.placeOn || !LineSink{lines,at}.Room(2*rangeplace::kWindow+16,__func__)){MapCommandPlaceButtons(nullptr,nullptr,0,0);return;}
     const MapDock dock=MapDockAt(width,s);
     const float x0=dock.x0,x1=dock.x1,pad6=6.0f*s;
-    const float titleH=AdaptiveRowH(text,kLineScale*0.78f,s,10.0f,28.0f);
+    const float titleH=AdaptiveRowH(text,kLineScale*0.78f,s,10.0f,c.placeOpen ? 28.0f : 40.0f);
     const float tabH=AdaptiveRowH(text,kLineScale*0.6f,s,10.0f,26.0f);
     const float rowH=AdaptiveRowH(text,kLineScale*0.68f,s,8.0f,24.0f);
     const float arrowH=AdaptiveRowH(text,kLineScale*0.6f,s,8.0f,24.0f);
@@ -1953,7 +1974,7 @@ void MapPlacePanel(void* drawer,void* ctx,Text* text,float width,float s,float t
     const int pick=c.placePick>=0 && c.placePick<count ? c.placePick : 0;
     // The title row: 「摆放」, the category and the pick (shut: how to open it), the fold arrow. The whole row is the click.
     auto title=[&](bool open) {
-        Rect(drawer,ctx,x0,top,x1,top+titleH,over(x0,top,x1,top+titleH) ? kBtnLit : kBtnFill);
+        Rect(drawer,ctx,x0,top,x1,top+titleH,BtnFillOf(c,over(x0,top,x1,top+titleH),kBtnFill));
         MapFrame(drawer,ctx,x0,top,x1,top+titleH,s,kMapOrder);
         const float mid=top+titleH*0.5f;
         Label(text,lines,at,x0+10.0f*s,mid,0,kLineScale*0.78f,kWhite,L"%ls",Tr(Tx::placeTitle));
@@ -1997,7 +2018,7 @@ void MapPlacePanel(void* drawer,void* ctx,Text* text,float width,float s,float t
     for(int k=0;k<debugspawn::kCategoryCount;++k) {
         const float a=x0+4.0f*s+tabW*static_cast<float>(k%3),b=y+3.0f*s+tabH*static_cast<float>(k/3),r=a+tabW-4.0f*s,d=b+tabH-4.0f*s;
         const bool lit=k==cat;
-        Rect(drawer,ctx,a,b,r,d,lit ? kBtnLit : over(a,b,r,d) ? kMapBoxFill : kBtnFill);
+        Rect(drawer,ctx,a,b,r,d,BtnFillOf(c,over(a,b,r,d),lit ? kBtnLit : kBtnFill));
         MapFrame(drawer,ctx,a,b,r,d,s,lit ? kWhite : kMapOrderDim);
         Label(text,lines,at,(a+r)*0.5f,(b+d)*0.5f,1,kLineScale*0.6f,lit ? kWhite : kMapOrder,L"%ls %d",Tr(words[k]),
               debugspawn::CountIn(static_cast<debugspawn::Category>(k)));
@@ -2037,9 +2058,9 @@ void MapPlacePanel(void* drawer,void* ctx,Text* text,float width,float s,float t
     const float aw=std::fmin(110.0f*s,(x1-x0)*0.3f);
     const float ua=x0+4.0f*s,ur=ua+aw,da=x1-4.0f*s-aw,dr=x1-4.0f*s,ab=y+2.0f*s,ad=y+arrowH-2.0f*s,amid=(ab+ad)*0.5f;
     const bool up=first>0,down=first+shown<count;
-    Rect(drawer,ctx,ua,ab,ur,ad,up && over(ua,ab,ur,ad) ? kBtnLit : kBtnFill);MapFrame(drawer,ctx,ua,ab,ur,ad,s,up ? kMapOrder : kMapOrderDim);
+    Rect(drawer,ctx,ua,ab,ur,ad,BtnFillOf(c,up && over(ua,ab,ur,ad),kBtnFill));MapFrame(drawer,ctx,ua,ab,ur,ad,s,up ? kMapOrder : kMapOrderDim);
     Tri(drawer,ctx,(ua+ur)*0.5f,amid+5.0f*s,(ua+ur)*0.5f,amid-5.0f*s,7.0f*s,up ? kWhite : kMapOrderDim);
-    Rect(drawer,ctx,da,ab,dr,ad,down && over(da,ab,dr,ad) ? kBtnLit : kBtnFill);MapFrame(drawer,ctx,da,ab,dr,ad,s,down ? kMapOrder : kMapOrderDim);
+    Rect(drawer,ctx,da,ab,dr,ad,BtnFillOf(c,down && over(da,ab,dr,ad),kBtnFill));MapFrame(drawer,ctx,da,ab,dr,ad,s,down ? kMapOrder : kMapOrderDim);
     Tri(drawer,ctx,(da+dr)*0.5f,amid-5.0f*s,(da+dr)*0.5f,amid+5.0f*s,7.0f*s,down ? kWhite : kMapOrderDim);
     Label(text,lines,at,(x0+x1)*0.5f,amid,1,kLineScale*0.6f,kMapOrder,Tr(Tx::placePage),page,pages);
     if(*at>0)FitLine(text,lines[*at-1],ur+4.0f*s,da-4.0f*s);
@@ -2073,7 +2094,7 @@ void MapCommands(void* drawer,void* ctx,Text* text,const float* vp,float width,f
         MapCommandPayloadButtons(nullptr,0,0,nullptr,0);MapCommandSupportButtons(nullptr,nullptr,0);MapCommandPlaceButtons(nullptr,nullptr,0,0);
         MapCommandPvpButtons(nullptr,nullptr,0,nullptr);MapCommandEnemyButtons(nullptr,nullptr,0,nullptr);
         if(stats)StatsMapTab(drawer,ctx,text,MapDockAt(width,s).x0-8.0f*s,defaultCmdTop-8.0f*s,s,lines,at);
-        MapLegend(drawer,ctx,text,width,s,defaultCmdTop-8.0f*s,m.pad,c,lines,at);return;
+        MapLegend(drawer,ctx,text,width,s,defaultCmdTop-8.0f*s,c,lines,at);return;
     }
     const float* tint=c.allowed && c.pickable ? kMapOrder : kMapOrderDim;
     // Where a point order goes: the pointer (a ring and a cross), or with a pad the crosshair at the centre; an armed
@@ -2231,7 +2252,7 @@ void MapCommands(void* drawer,void* ctx,Text* text,const float* vp,float width,f
          enemyState.snapshot.phase==enemy_control::Phase::restoring);
     float payloadBottom=0.0f;
     if(controlling)MapCommandPayloadButtons(nullptr,0,0,nullptr,0);
-    else payloadBottom=MapPayloadPanel(drawer,ctx,text,width,s,compassBottom+8.0f*s,m.pad,c,lines,at);
+    else payloadBottom=MapPayloadPanel(drawer,ctx,text,width,s,compassBottom+8.0f*s,c,lines,at);
     // Compute the bottom command-keys band height from measured line height first so action buttons, support bar,
     // legend and stats tab stack tightly above it without fixed pixel gaps.
     const bool twoCmdRows=c.allowed && c.pickable && c.selected>0 && !m.pad;
@@ -2243,16 +2264,20 @@ void MapCommands(void* drawer,void* ctx,Text* text,const float* vp,float width,f
     // The support bar under the squad panel (its rows and the gap under them), down to the command card.
     const float barTop=c.squads>0 ? panelBottom+10.0f*s : panelBottom;
     const float barBottom=buttonsTop-noteReserve-8.0f*s;
-    MapSupportBar(drawer,ctx,text,width,s,barTop,barBottom,m.pad,c,lines,at);
+    MapSupportBar(drawer,ctx,text,width,s,barTop,barBottom,c,lines,at);
     if(stats)StatsMapTab(drawer,ctx,text,MapDockAt(width,s).x0-8.0f*s,barBottom,s,lines,at);
     const float dockTop=std::fmax(compassBottom+8.0f*s,payloadBottom>0.0f ? payloadBottom+8.0f*s : 0.0f);
-    const float dockBottom=MapLegend(drawer,ctx,text,width,s,barBottom,m.pad,c,lines,at)-8.0f*s;
+    const float dockBottom=MapLegend(drawer,ctx,text,width,s,barBottom,c,lines,at)-8.0f*s;
     const float enemyBottom=MapEnemyPanel(drawer,ctx,text,width,s,dockTop,dockBottom,m.pad,c,lines,at);
     const float pvpBottom=MapPvpPanel(drawer,ctx,text,width,s,enemyBottom+8.0f*s,dockBottom,m.pad,c,lines,at);
     MapPlacePanel(drawer,ctx,text,width,s,pvpBottom+8.0f*s,dockBottom,m.pad,c,lines,at);
     // The formation button's menu over all of them (its box empties the text under it; its rows take the clicks first).
-    if(m.pad)MapCommandFormationButtons(nullptr,nullptr,0);
-    else MapFormationMenu(drawer,ctx,text,width,height,s,c,mapCardRects,mapCardIds,mapCardCount,lines,at);
+    MapFormationMenu(drawer,ctx,text,width,height,s,c,mapCardRects,mapCardIds,mapCardCount,lines,at);
+    if(c.padUi) {   // the pad's focus: a white frame round its button
+        const float* q=c.focus;const float t=3.0f*s;
+        Seg(drawer,ctx,q[0],q[1],q[2],q[1],t,kWhite);Seg(drawer,ctx,q[2],q[1],q[2],q[3],t,kWhite);
+        Seg(drawer,ctx,q[2],q[3],q[0],q[3],t,kWhite);Seg(drawer,ctx,q[0],q[3],q[0],q[1],t,kWhite);
+    }
     // The band over the map's keys: what is selected and what to do with it (registered via MapUiBox so world labels clear).
     MapUiBox(drawer,ctx,0.0f,cmdBandTop,width,cmdBandBottom,lines,*at);
     const float y=(cmdBandTop+cmdBandBottom)*0.5f;
@@ -2264,7 +2289,7 @@ void MapCommands(void* drawer,void* ctx,Text* text,const float* vp,float width,f
     if(!c.allowed)Label(text,lines,at,width*0.5f,y,1,kLineScale*0.75f,kAmber,L"%ls",Tr(Tx::npcOfflineOnly));
     else if(!c.pickable)Label(text,lines,at,width*0.5f,y,1,kLineScale*0.75f,kWhite,L"%ls",Tr(Tx::npcNone));
     else if(!c.selected && !m.pad)Label(text,lines,at,width*0.5f,y,1,kLineScale*0.75f,kWhite,L"%ls",Tr(Tx::cmdHintSelect));
-    else if(m.pad)Label(text,lines,at,width*0.5f,y,1,kLineScale*0.75f,kWhite,Tr(Tx::npcPadKeys),sel);
+    else if(m.pad)Label(text,lines,at,width*0.5f,y,1,kLineScale*0.75f,kWhite,c.padUi ? L"%ls" : Tr(Tx::npcPadKeys),sel);
     else {
         wchar_t key[6][24];
         const mapkeys::Key shown[6]={mapkeys::attackMove,mapkeys::back,mapkeys::reverse,mapkeys::stop,mapkeys::holdFire,mapkeys::subgroup};
@@ -2306,7 +2331,7 @@ void MapText(void* drawer,void* ctx,Text* text,const float* vp,float width,float
         else if(m.mapButton==0x20)wcscpy_s(key,Tr(Tx::padBack));   // XInput's default map button
         else std::swprintf(key,32,Tr(Tx::padButton),m.mapButton);
         Label(text,lines,at,width*0.5f,botMid,1,kLineScale*0.8f,kWhite,Tr(Tx::mapCommanderSwitch),key);
-    } else if(m.pad)Label(text,lines,at,width*0.5f,botMid,1,kLineScale*0.8f,kWhite,L"%ls",Tr(Tx::mapPadKeys));
+    } else if(m.pad)Label(text,lines,at,width*0.5f,botMid,1,kLineScale*0.8f,kWhite,L"%ls",Tr(MapPadOnButtons() ? Tx::mapPadUiKeys : MapPadArmed() ? Tx::mapPadArmedKeys : Tx::mapPadKeys));
     else {
         wchar_t key[32];KeyName(m.mapKey,key,32);
         Label(text,lines,at,width*0.5f,botMid,1,kLineScale*0.8f,kWhite,Tr(Tx::mapMouseKeys),key);
@@ -2369,7 +2394,7 @@ bool MapScreen(void* drawer,void* ctx,Text* text,const float* vp,float width,flo
     }
     MapText(drawer,ctx,text,vp,width,height,s,topBandH,botBandH,m,lines,at);
     if(!stats)DamageStatsUi(nullptr,nullptr,0,0,0);
-    if(!m.pad)MapTipDraw(drawer,ctx,text,width,height,s,lines,at);   // over everything: drawn last
+    MapTipDraw(drawer,ctx,text,width,height,s,lines,at);   // over everything: drawn last
     MapCommandUiPanels(mapUiPanels,mapUiPanelCount);
     MapCommandReadout pointer{};
     if(PlayerMapCommands(&pointer) && pointer.pointer && !m.pad) {

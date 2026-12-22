@@ -210,6 +210,9 @@ void Support() {
           "a column's rows that fit");
     Check(ColumnWindow(20,6,-3,-1)==0 && ColumnWindow(20,6,99,-1)==14 && ColumnWindow(4,6,2,-1)==0,"the window inside the rows");
     Check(ColumnWindow(20,6,0,9)==4 && ColumnWindow(20,6,12,9)==9 && ColumnWindow(20,6,5,7)==5,"the window moved the least to show a pick");
+    Check(ScrollStep(true,false,true,0,20,6)==1 && ScrollStep(true,false,true,14,20,6)==0 && ScrollStep(true,false,false,3,20,6)==-1 &&
+          ScrollStep(true,false,false,0,20,6)==0 && ScrollStep(true,true,true,0,20,6)==0 && ScrollStep(false,false,true,0,20,6)==0,
+          "the pad's focus at the list's edge scrolls it, else moves on");
     // The bar's tabs in its hit list: codes below every entry and below -1 (none), each tab back from its code.
     Check(SupportTabHit(0)<-1 && SupportTabOfHit(SupportTabHit(3))==3 && SupportTabOfHit(-1)<0 && SupportTabOfHit(5)<0,
           "a tab's hit code, never an entry's or none");

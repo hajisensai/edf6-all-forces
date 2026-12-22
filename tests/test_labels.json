@@ -407,6 +407,18 @@
    ],
    "scripts": []
   },
+  "armory_walk": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
   "arsenal_bay": {
    "labels": [
     "autoturret-tools",
@@ -5657,6 +5669,13 @@
     "tests/ifc_model_native_audit.py"
    ]
   },
+  "ime_window": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "infantry_scope_pip": {
    "labels": [
     "plugin-air",
@@ -9100,6 +9119,14 @@
    ],
    "scripts": []
   },
+  "room_native": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
   "room_native_entry_runtime": {
    "labels": [
     "plugin-air",
@@ -9284,6 +9311,7 @@
   },
   "room_view_logic": {
    "labels": [
+    "plugin-core",
     "plugin-hud",
     "plugin-native",
     "plugin-net"

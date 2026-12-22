@@ -43,6 +43,10 @@ public:
     // `text` `size` design units tall (the font's em), bold or not, in `lang`'s font, for `paint`'s device and scale;
     // marked drawn in `frame`.
     Label Get(uigpu::Painter& paint,const wchar_t* text,float size,bool bold,hudtext::Lang lang,unsigned frame) noexcept;
+    // The language whose stock font `text` is drawn in whole: `lang`'s, or, when that one lacks one of its Chinese /
+    // Japanese characters, the next of the game's (its own order, docs/hud-re.md 11.2) that has them all. One font for the
+    // whole text: GDI's own fallback goes character by character and mixes two weights in a word.
+    hudtext::Lang LangFor(const wchar_t* text,hudtext::Lang lang) noexcept;
     // White, alpha the shape, 64 x 64: a disc filling it, a ring 6 / 64 thick at its edge.
     ID3D11ShaderResourceView* Disc(uigpu::Painter& paint) noexcept;
     ID3D11ShaderResourceView* Ring(uigpu::Painter& paint) noexcept;

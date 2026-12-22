@@ -20,9 +20,8 @@ rv::Words TestWords() {
     w.membersHead=L"Members %d";w.member=L"M%d";w.you=L" (you)";w.hostMark=L"* ";
     w.armed=L"ready";w.notArmed=L"setting up";w.hostPicks=L"host picks";w.checking=L"checking";
     w.generating=L"making %d";w.failed=L"failed";w.old=L"old";
-    w.startHead=L"To start";w.startRule=L"everyone ready";w.startGo=L"GO";
-    w.rulesHead=L"Rules";w.rulesLine=L"x%ls off:%ls";w.rulesNone=L"none";w.rulesWaiting=L"waiting";
-    w.rulesNote=L"read only";w.rulesHost=L"you host";
+    w.startHead=L"To start";w.startGo=L"GO";
+    w.rulesHead=L"Rules";w.rulesPrice=L"price";w.rulesOff=L"off:%ls";w.rulesNone=L"none";w.rulesWaiting=L"waiting";
     return w;
 }
 const wchar_t* const kClasses[]={L"Ranger",L"Wing",L"Air",L"Fencer"};
@@ -85,14 +84,16 @@ void Compose() {
 void Rules() {
     const rv::Words w=TestWords();
     rv::Panel p;
-    rv::ComposeRules(true,false,1.5f,L"Jets、Tanks",w,&p);
-    Check(!std::wcscmp(p.rules,L"x1.5 off:Jets、Tanks") && !std::wcscmp(p.rulesNote,L"read only"),"a guest: the host's scale and the disabled");
-    rv::ComposeRules(true,true,2.0f,L"",w,&p);
-    Check(!std::wcscmp(p.rules,L"x2 off:none") && !std::wcscmp(p.rulesNote,L"you host"),"the host: none disabled, where it changes them");
-    rv::ComposeRules(true,false,0.25f,nullptr,w,&p);
-    Check(!std::wcscmp(p.rules,L"x0.3 off:none"),"one decimal");
-    rv::ComposeRules(false,false,1.0f,L"Jets",w,&p);
-    Check(!std::wcscmp(p.rules,L"waiting"),"before the host's word: waits");
+    rv::ComposeRules(true,1.5f,L"Jets、Tanks",w,&p);
+    Check(p.rulesKnown && !std::wcscmp(p.price,L"\x00D7\x31.5") && !std::wcscmp(p.rules,L"off:Jets、Tanks"),"the host's scale and the disabled");
+    rv::ComposeRules(true,2.0f,L"",w,&p);
+    Check(!std::wcscmp(p.price,L"\x00D7\x32") && !std::wcscmp(p.rules,L"off:none"),"none disabled; no zeros after the point");
+    rv::ComposeRules(true,0.25f,nullptr,w,&p);
+    Check(!std::wcscmp(p.price,L"\x00D7\x30.25"),"two decimals where there are");
+    rv::ComposeRules(true,10.f,nullptr,w,&p);
+    Check(!std::wcscmp(p.price,L"\x00D7\x31\x30"),"a whole ten stays ten");
+    rv::ComposeRules(false,1.0f,L"Jets",w,&p);
+    Check(!p.rulesKnown && !std::wcscmp(p.rules,L"waiting"),"before the host's word: waits");
 }
 
 }  // namespace

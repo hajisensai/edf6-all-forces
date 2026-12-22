@@ -518,6 +518,8 @@ int main() {
               StepHeld(h,false,2100,600)==TapHold::none,"held: its hold once, no tap after it");
         Held swallowed{};swallowed.down=swallowed.fired=true;
         Check(StepHeld(swallowed,false,10,600)==TapHold::none,"a press a side panel took: its release is no tap");
+        Check(PlainPress(true,false,false,false) && !PlainPress(true,true,false,false) && !PlainPress(false,true,false,false) &&
+              !PlainPress(true,false,true,false) && !PlainPress(true,false,false,true),"a key's press: not with Ctrl or Alt, not held on");
         Check(PadGroup(0)==0 && PadGroup(3)==3 && PadGroup(4)==-1,"the D-pad: groups 1-4");
         Check(SameKind("RANGER x4","RANGER x2") && !SameKind("RANGER x4","FENCER x4") && SameKind("TANK","TANK") &&
               !SameKind("TANK","TANKS"),"a kind: the name up to its count");

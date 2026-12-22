@@ -285,10 +285,10 @@ HUDTEXT(selectedSome,L"SELECTED %d / %d",L"已选 %d / %d",L"已選 %d / %d",L"�
 HUDTEXT(npcOfflineOnly,L"NPC COMMANDS: OFFLINE ONLY",L"NPC 指挥：仅限离线",L"NPC 指揮：僅限離線",L"NPC 指揮：オフライン専用")
 HUDTEXT(npcNone,L"NPC COMMANDS: no NPC unit (squads, helis, jets, crawlers, tanks)",L"NPC 指挥：没有 NPC 单位（小队、直升机、喷气机、爬行者、坦克）",
         L"NPC 指揮：沒有 NPC 單位（小隊、直升機、噴射機、爬行者、坦克）",L"NPC 指揮：ユニットなし（分隊・ヘリ・ジェット・クロウラー・戦車）")
-HUDTEXT(npcPadKeys,L"%ls   X select   Y attack-move (hold: HOLD)   RB follow me   LB stop   D-pad groups 1-4 (hold: keep)",
-        L"%ls   X 选择   Y 攻击移动（按住：原地坚守）   RB 跟随我   LB 停止   十字键 编队 1-4（按住：编入）",
-        L"%ls   X 選擇   Y 攻擊移動（按住：原地堅守）   RB 跟隨我   LB 停止   十字鍵 編隊 1-4（按住：編入）",
-        L"%ls   X 選択   Y 攻撃移動（長押し：その場で死守）   RB 自分に追従   LB 停止   十字キー グループ 1-4（長押し：登録）")
+HUDTEXT(npcPadKeys,L"%ls   X next (hold: buttons)   Y attack-move (hold: HOLD)   RB follow   LB stop   D-pad group (hold: set)",
+        L"%ls   X 选择（按住：选按钮）   Y 攻击移动（按住：原地坚守）   RB 跟随我   LB 停止   十字键 编队 1-4（按住：编入）",
+        L"%ls   X 選擇（按住：選按鈕）   Y 攻擊移動（按住：原地堅守）   RB 跟隨我   LB 停止   十字鍵 編隊 1-4（按住：編入）",
+        L"%ls   X 選択（長押し：ボタン選択）   Y 攻撃移動（長押し：その場で死守）   RB 自分に追従   LB 停止   十字キー グループ 1-4（長押し：登録）")
 // The mouse's two rows (hud_map.cpp MapScreen's band: one line could not hold them, a HUD line is 127 characters).
 HUDTEXT(npcMouseKeys,L"%ls   RIGHT-CLICK move / attack / board (drag: line; Shift: queue)",
         L"%ls   右键 移动 / 攻击 / 上车（拖动：横队；Shift 排队）",
@@ -304,6 +304,11 @@ HUDTEXT(mapCommanderSwitch,L"%ls  Switch view",L"%ls 切换视角",L"%ls 切換�
 HUDTEXT(mapPadKeys,L"L stick pan   R stick turn / tilt   RT / LT zoom   A centre   B / map button close",
         L"左摇杆 平移   右摇杆 旋转 / 俯仰   RT / LT 缩放   A 居中   B / 地图键 关闭",L"左搖桿 平移   右搖桿 旋轉 / 俯仰   RT / LT 縮放   A 置中   B / 地圖鍵 關閉",
         L"左スティック 移動   右スティック 回転 / 傾き   RT / LT ズーム   A 中央へ   B / マップボタン 閉じる")
+HUDTEXT(mapPadUiKeys,L"D-pad choose   A press   B back   L stick pan",L"十字键 选择   A 确认   B 返回   左摇杆 平移",
+        L"十字鍵 選擇   A 確認   B 返回   左搖桿 平移",L"十字キー 選択   A 決定   B 戻る   左スティック 移動")
+HUDTEXT(mapPadArmedKeys,L"L stick aim   R stick turn / tilt   RT / LT zoom   A here   B cancel",
+        L"左摇杆 瞄准   右摇杆 旋转 / 俯仰   RT / LT 缩放   A 落点   B 取消",L"左搖桿 瞄準   右搖桿 旋轉 / 俯仰   RT / LT 縮放   A 落點   B 取消",
+        L"左スティック 照準   右スティック 回転 / 傾き   RT / LT ズーム   A ここに   B 取消")
 HUDTEXT(mapMouseKeys,L"WASD pan   middle drag turn / tilt   wheel / + - zoom   Space centre   F1-F4 ping   %ls / Esc close",
         L"WASD 平移   中键拖动 旋转 / 俯仰   滚轮 / + - 缩放   空格 居中   F1-F4 信号   %ls / Esc 关闭",
         L"WASD 平移   中鍵拖曳 旋轉 / 俯仰   滾輪 / + - 縮放   空白鍵 置中   F1-F4 信號   %ls / Esc 關閉",
@@ -900,6 +905,7 @@ HUDTEXT(statsSideTeammate,L"Other players",L"其他玩家",L"其他玩家",L"他
 HUDTEXT(statsSideAlly,L"Other allies",L"其他友军",L"其他友軍",L"その他の味方")
 HUDTEXT(statsSideEnemy,L"Enemy",L"敌人",L"敵人",L"敵")
 HUDTEXT(statsSideWorld,L"Mission / world",L"任务 / 环境",L"任務 / 環境",L"ミッション / 環境")
+HUDTEXT(deployPadHint,L"D-pad: choose   A: confirm",L"十字键 选择   A 确认",L"十字鍵 選擇   A 確認",L"十字キー 選択   A 決定")
 HUDTEXT(statsPadHint,L"LB / RB: tab   D-pad: scroll   Y: scope   B: close",L"LB / RB 切换页签   十字键 翻页   Y 切换范围   B 关闭",
         L"LB / RB 切換頁籤   十字鍵 翻頁   Y 切換範圍   B 關閉",L"LB / RB タブ切替   十字キー スクロール   Y 範囲切替   B 閉じる")
 HUDTEXT(statsGroupMe,L"Me",L"我",L"我",L"自分")
@@ -1042,7 +1048,7 @@ HUDTEXT(roomTitle,L"ARMORY",L"整备",L"整備",L"整備")
 HUDTEXT(roomTitleUnsaved,L"ARMORY  (not saved)",L"整备（未保存）",L"整備（未儲存）",L"整備（未保存）")
 HUDTEXT(roomUnitEdited,L"%ls  (edited)",L"%ls（已改）",L"%ls（已改）",L"%ls（変更あり）")
 HUDTEXT(roomUnitRefused,L"%ls  (ini value invalid)",L"%ls（ini 值无效）",L"%ls（ini 值無效）",L"%ls（ini の値が無効）")
-HUDTEXT(roomOwnLoad,L"The unit's own soldiers (confirm: add one)",L"本单位原配（确认 = 添加士兵）",L"本單位原配（確認 = 新增士兵）",L"既定の編成（決定で隊員を追加）")
+HUDTEXT(roomOwnLoad,L"Not customised: the call sends its default squad",L"还没自定义：呼叫时派默认小队",L"還沒自訂：呼叫時派預設小隊",L"未カスタム：要請すると標準の分隊が来る")
 HUDTEXT(roomGunHe,L"Main gun: HE",L"主炮：HE 榴弹",L"主砲：HE 榴彈",L"主砲：HE 榴弾")
 HUDTEXT(roomGunAp,L"Main gun: AP",L"主炮：AP 穿甲弹",L"主砲：AP 穿甲彈",L"主砲：AP 徹甲弾")
 HUDTEXT(roomNumberedLeader,L"%d. [Leader] %ls",L"%d. [队长] %ls",L"%d. [隊長] %ls",L"%d. [隊長] %ls")
@@ -1241,10 +1247,8 @@ HUDTEXT(armoryShareRoom,L"Share code copied and sent to the room",L"分享码已
 HUDTEXT(armoryImported,L"Imported as a new preset: %ls",L"已导入为新方案「%ls」",L"已匯入為新方案「%ls」",L"新規プリセットとして読み込み：%ls")
 HUDTEXT(armoryImportedLeft,L"Imported \"%ls\": %d weapon slots, %d support entries not here left empty",L"已导入新方案「%ls」：本机没有的 %d 格武器、%d 项支援配置已留空",L"已匯入新方案「%ls」：本機沒有的 %d 格武器、%d 項支援配置已留空",L"「%ls」を読み込み：この環境にない武器 %d 枠・支援設定 %d 件は空欄")
 HUDTEXT(armoryShareOffer,L"A teammate shared \"%ls\": take it from a preset's menu",L"队友分享了方案「%ls」：在方案菜单里选「收下房间分享的方案」",L"隊友分享了方案「%ls」：在方案選單裡選「收下房間分享的方案」",L"仲間が「%ls」を共有：プリセットメニューで受け取れます")
-HUDTEXT(armoryConfirmDelete,L"Delete this preset?",L"删除这个方案？",L"刪除這個方案？",L"このプリセットを削除しますか？")
 HUDTEXT(armoryRenameTitle,L"Preset name",L"方案名称",L"方案名稱",L"プリセット名")
 HUDTEXT(armoryHintLobbyBack,L"Lobby",L"返回房间",L"返回房間",L"ルームへ")
-HUDTEXT(armoryHintRename,L"Type a name   Left/Right: suggestions   Enter/A: done   Esc/B: cancel",L"输入名称   ←→：候选   Enter/A：完成   Esc/B：取消",L"輸入名稱   ←→：候選   Enter/A：完成   Esc/B：取消",L"名前を入力   左右：候補   Enter/A：決定   Esc/B：キャンセル")
 HUDTEXT(armorySuggest1,L"Main",L"主力",L"主力",L"主力")
 HUDTEXT(armorySuggest2,L"Anti-air",L"对空",L"對空",L"対空")
 HUDTEXT(armorySuggest3,L"Defence",L"据守",L"據守",L"防衛")
@@ -1259,7 +1263,7 @@ HUDTEXT(armoryUndone,L"Undone",L"已撤回",L"已復原",L"元に戻しました
 HUDTEXT(armoryGenWaiting,L"Making the support models in the background - the sortie waits for it",L"后台生成支援模型 · 出击时自动等它完成",L"背景產生支援模型 · 出擊時自動等它完成",L"支援モデルをバックグラウンド生成中・出撃時は完了を待ちます")
 HUDTEXT(armoryWpNone,L"No weapons here (filters?)",L"没有符合的武器（看看筛选）",L"沒有符合的武器（看看篩選）",L"該当する武器なし（絞り込みを確認）")
 HUDTEXT(armoryWpAll,L"All",L"全部",L"全部",L"すべて")
-HUDTEXT(armoryWpSearch,L"Search (Tab)",L"搜索（Tab）",L"搜尋（Tab）",L"検索（Tab）")
+HUDTEXT(armoryWpSearch,L"Search",L"搜索",L"搜尋",L"検索")
 HUDTEXT(armoryWpOwned,L"owned",L"持有",L"持有",L"所持")
 HUDTEXT(armoryWpExpand,L"Expand series",L"展开系列",L"展開系列",L"シリーズを展開")
 HUDTEXT(armoryWpCollapse,L"Fold series",L"折叠系列",L"摺疊系列",L"シリーズを畳む")
@@ -1272,40 +1276,23 @@ HUDTEXT(armoryWpCapped,L"Over the level cap",L"超过等级上限",L"超過等�
 HUDTEXT(armoryWpWrongSlot,L"This slot does not take it",L"这个槽装不了",L"這個槽裝不了",L"このスロットには装備不可")
 HUDTEXT(armoryWpDuplicate,L"Already in another slot",L"已装在别的槽",L"已裝在別的槽",L"別のスロットに装備済み")
 HUDTEXT(armoryWpAbsent,L"Not in the weapon table",L"武器表里没有",L"武器表裡沒有",L"武器テーブルにない")
-HUDTEXT(armoryWpHintTyping,L"Type to search   Backspace: delete   Enter: keep   Esc: clear",L"直接打字搜索   Backspace：删字   Enter：保留   Esc：清空",L"直接打字搜尋   Backspace：刪字   Enter：保留   Esc：清空",L"入力で検索   Backspace：削除   Enter：確定   Esc：クリア")
 HUDTEXT(armoryWvOwnedOnly,L"Owned only",L"只看持有",L"只看持有",L"所持のみ")
 HUDTEXT(armoryWvFavourites,L"Favourites",L"收藏",L"收藏",L"お気に入り")
 HUDTEXT(armoryWvVersus,L"vs current: %ls",L"对比当前：%ls",L"對比目前：%ls",L"現在と比較：%ls")
 HUDTEXT(armoryWvEquipTo,L"Equip to %ls",L"装备到%ls",L"裝備到%ls",L"%lsに装備")
 HUDTEXT(armoryWvEquipped,L"Equipped",L"已装备",L"已裝備",L"装備中")
 HUDTEXT(armoryWvNoSpec,L"Stats not readable",L"属性读不到",L"屬性讀不到",L"性能を読めません")
-HUDTEXT(armoryWvHintAct,L"Equip / open series",L"装备 / 展开系列",L"裝備 / 展開系列",L"装備 / シリーズ展開")
 HUDTEXT(armoryWvHintFav,L"Favourite",L"收藏",L"收藏",L"お気に入り")
 HUDTEXT(armoryWvHintCat,L"Category",L"换类别",L"換類別",L"カテゴリ")
 HUDTEXT(armoryWvHintSlot,L"Slot",L"换槽位",L"換槽位",L"スロット")
-HUDTEXT(armoryWvHintSearch,L"Search (or just type)",L"搜索（或直接打字）",L"搜尋（或直接打字）",L"検索（入力でも）")
-HUDTEXT(armoryWvHintClose,L"Close",L"关闭抽屉",L"關閉抽屜",L"閉じる")
-HUDTEXT(armoryWvHintFilter,L"Toggle",L"切换此项",L"切換此項",L"切替")
-HUDTEXT(armorySqTitle,L"Squads",L"小队编队",L"小隊編隊",L"分隊編成")
+HUDTEXT(armoryWvHintSearch,L"Search",L"搜索",L"搜尋",L"検索")
 HUDTEXT(armorySqLeader,L"Leader",L"队长",L"隊長",L"リーダー")
 HUDTEXT(armorySqNoSoldier,L"No soldiers set yet: add one to see him here",L"还没编士兵：添加后显示在这里",L"還沒編士兵：新增後顯示在這裡",L"隊員未設定：追加するとここに表示")
 HUDTEXT(armoryUnitDisabled,L"Disabled in this room",L"本房间禁用",L"本房間停用",L"この部屋では無効")
 HUDTEXT(armorySqNone,L"No squad calls",L"没有小队呼叫",L"沒有小隊呼叫",L"分隊要請なし")
-HUDTEXT(armorySqPick,L"Pick a soldier to edit him",L"选一名士兵来编辑",L"選一名士兵來編輯",L"隊員を選んで編集")
-HUDTEXT(armorySqHintEdit,L"Edit / do",L"编辑 / 执行",L"編輯 / 執行",L"編集 / 実行")
-HUDTEXT(armoryUnitHintStep,L"Change",L"修改",L"修改",L"変更")
-HUDTEXT(armorySqHintUnit,L"Squad call",L"换小队呼叫",L"換小隊呼叫",L"分隊要請")
 HUDTEXT(armoryUnitHintCam,L"Camera",L"换镜头",L"換鏡頭",L"カメラ")
-HUDTEXT(armoryUnitHintBack,L"Back / close",L"返回 / 关闭",L"返回 / 關閉",L"戻る / 閉じる")
-HUDTEXT(armoryHpTitle,L"Vehicles / Mech",L"载具 / 机甲",L"載具 / 機甲",L"ビークル / メカ")
-HUDTEXT(armoryHpGroupMech,L"Custom builds",L"自定义载具",L"自訂載具",L"カスタム機体")
-HUDTEXT(armoryHpGroupOwn,L"My summons",L"我召唤的",L"我召喚的",L"自分の要請")
-HUDTEXT(armoryHpGroupJets,L"Jets",L"战机",L"戰機",L"航空機")
-HUDTEXT(armoryHpGroupGround,L"Ground",L"地面载具",L"地面載具",L"地上車両")
-HUDTEXT(armoryHpGroupCrew,L"Crews",L"乘员",L"乘員",L"乗員")
 HUDTEXT(armoryHpLoad,L"Payload %d / %d kg",L"载重 %d / %d kg",L"載重 %d / %d kg",L"搭載量 %d / %d kg")
 HUDTEXT(armoryHpNoModel,L"This one has no model to show",L"这一项没有可显示的模型",L"這一項沒有可顯示的模型",L"表示できるモデルがありません")
-HUDTEXT(armoryHpHintGroup,L"Group",L"换分组",L"換分組",L"グループ")
 HUDTEXT(armoryTabLook,L"Look",L"外观",L"外觀",L"外見")
 HUDTEXT(armoryTabRoom,L"Room",L"房间",L"房間",L"ルーム")
 HUDTEXT(armoryLookOutfit,L"Outfit",L"外观",L"外觀",L"外見")
@@ -1319,7 +1306,6 @@ HUDTEXT(discIdle,L"SHARED DISC  /  %ls",L"共享唱片  /  %ls",L"分享唱片  
 HUDTEXT(discLive,L"SHARED DISC  /  ON AIR  /  %ls",L"共享唱片  /  共享中  /  %ls",L"分享唱片  /  分享中  /  %ls",L"共有 CD  /  配信中  /  %ls")
 HUDTEXT(armoryLookDisc,L"Shared disc",L"共享唱片",L"分享唱片",L"共有 CD")
 HUDTEXT(armoryLookBadge,L"HUD badge",L"HUD 徽章",L"HUD 徽章",L"HUD バッジ")
-HUDTEXT(armoryLookShareSource,L"Pick an app that is sounding: all its sound (child processes too) is shared.",L"选择一个正在发声的应用，共享它（含子进程）播放的全部声音。",L"選擇一個正在發聲的應用程式，分享它（含子處理程序）播放的所有聲音。",L"音を出しているアプリを選ぶと、その再生音（子プロセスを含む）をすべて共有します。")
 HUDTEXT(armoryLookShareRange,L"Only online listeners within 40 m can hear it. Unequip to stop sharing.",L"仅限 40 米内开启接收的联机玩家收听。卸下唱片即停止共享。",L"僅限 40 公尺內開啟接收的連線玩家收聽。卸下唱片即停止分享。",L"オンラインで 40 m 以内の受信者に届きます。外すと共有を停止します。")
 HUDTEXT(discSourceNow,L"Source: %ls. Pick the disc again to change it.",L"来源：%ls。再选一次“共享唱片”可更换。",L"來源：%ls。再選一次「分享唱片」可更換。",L"ソース：%ls。「共有 CD」をもう一度選ぶと変更できます。")
 HUDTEXT(discPickTitle,L"Share the sound of which app?",L"共享哪个应用的声音",L"分享哪個應用程式的聲音",L"どのアプリの音を共有しますか")
@@ -1336,7 +1322,6 @@ HUDTEXT(armoryLookColour,L"Colour %d",L"颜色 %d",L"顏色 %d",L"カラー %d")
 HUDTEXT(armoryLookLocked,L"Outfit change not unlocked yet",L"外观切换尚未解锁",L"外觀切換尚未解鎖",L"外見変更はまだ解放されていません")
 HUDTEXT(armoryLookFailed,L"Could not be written",L"没写成",L"沒寫成",L"書き込めませんでした")
 HUDTEXT(armoryLookNotReady,L"The outfit data cannot be read now",L"外观数据现在读不到",L"外觀資料現在讀不到",L"外見データを読み込めません")
-HUDTEXT(armoryLookHintRow,L"Select row",L"选择栏位",L"選擇欄位",L"項目選択")
 HUDTEXT(armoryLookHintPick,L"Choose",L"选择",L"選擇",L"選択")
 HUDTEXT(armoryLookHintUse,L"Apply",L"应用",L"套用",L"変更")
 HUDTEXT(armoryLookHintClass,L"Class",L"换兵种",L"換兵種",L"兵科")
@@ -1360,14 +1345,12 @@ HUDTEXT(armoryRoomGenerating,L"Making models, %d to go",L"模型生成中，还�
 HUDTEXT(armoryRoomFailed,L"Model generation failed",L"模型生成失败",L"模型生成失敗",L"モデル生成に失敗")
 HUDTEXT(armoryRoomOld,L"No pre-sync (older All Forces)",L"没有预同步（旧版全军出击）",L"沒有預同步（舊版全軍出擊）",L"事前同期なし（古い全軍出撃）")
 HUDTEXT(armoryRoomStart,L"To start",L"开始条件",L"開始條件",L"開始条件")
-HUDTEXT(armoryRoomStartRule,L"Everyone ready, every member's support models made",L"全员完成出击准备，且每人的支援模型生成完",L"全員完成出擊準備，且每人的支援模型生成完",L"全員出撃準備完了、全員の支援モデル生成済み")
 HUDTEXT(armoryRoomStartGo,L"Ready to go: the host picks the mission",L"可以出击：开房者选择任务",L"可以出擊：開房者選擇任務",L"出撃できます：ホストがミッションを選ぶ")
 HUDTEXT(armoryRoomRules,L"Host's rules",L"开房者规则",L"開房者規則",L"ホストのルール")
-HUDTEXT(armoryRoomRulesLine,L"Support price x%ls - Disabled: %ls",L"支援价格倍率 ×%ls · 禁用：%ls",L"支援價格倍率 ×%ls · 禁用：%ls",L"支援価格 ×%ls · 無効：%ls")
+HUDTEXT(armoryRoomRulesPrice,L"Support price",L"支援价格",L"支援價格",L"支援価格")
+HUDTEXT(armoryRoomRulesOff,L"Disabled: %ls",L"禁用：%ls",L"禁用：%ls",L"無効：%ls")
 HUDTEXT(armoryRoomRulesNone,L"none",L"无",L"無",L"なし")
 HUDTEXT(armoryRoomRulesWaiting,L"Waiting for the host's rules...",L"等开房者的规则…",L"等開房者的規則…",L"ホストのルール待ち…")
-HUDTEXT(armoryRoomRulesNote,L"The host's rules apply; you can only view them here",L"规则跟着开房者走，你这里只看不改",L"規則跟著開房者走，你這裡只看不改",L"ルールはホストに従う。ここでは見るだけ")
-HUDTEXT(armoryRoomRulesHost,L"You host: edit in installer or EDF6VehicleCrew.ini",L"你是开房者：在安装器或 EDF6VehicleCrew.ini 里修改",L"你是開房者：在安裝器或 EDF6VehicleCrew.ini 裡修改",L"ホスト：インストーラーまたは EDF6VehicleCrew.ini で変更")
 
 // 整备's support squad / vehicle pages (src/support_edit_logic.h)
 HUDTEXT(spAddSoldier,L"+ Add soldier",L"＋ 添加士兵",L"＋ 新增士兵",L"＋ 隊員を追加")
@@ -1423,6 +1406,9 @@ HUDTEXT(mapKeyPack,L"Mission pack",L"换任务包",L"換任務包",L"パック�
 HUDTEXT(mapKeyView,L"Drag / wheel: view the map",L"拖动·滚轮 看地图",L"拖動·滾輪 看地圖",L"ドラッグ・ホイール 地図")
 HUDTEXT(mapKeyBack,L"HQ menu",L"返回总部菜单",L"返回總部選單",L"本部メニューへ")
 HUDTEXT(mapKeyMedal,L"Change medal",L"变换勋章",L"變換勳章",L"勲章切替")
+HUDTEXT(mapKeyButtons,L"Buttons",L"选按钮",L"選按鈕",L"ボタン選択")
+HUDTEXT(mapKeyConfirm,L"Confirm",L"确认",L"確認",L"決定")
+HUDTEXT(mapKeyLayerBack,L"Back",L"返回",L"返回",L"戻る")
 HUDTEXT(mapKeyStack,L"Missions here",L"同点任务",L"同點任務",L"同地点の任務")
 HUDTEXT(mapStackHead,L"%ls: %d missions",L"%ls：%d 个任务",L"%ls：%d 個任務",L"%ls：任務 %d 件")
 HUDTEXT(mapLaunchNone,L"As equipped (no presets: make them in the armory)",L"当前装备（还没有方案：在整备里新建）",L"目前裝備（還沒有方案：在整備裡新建）",L"現在の装備（プリセットなし：整備で作成）")

@@ -54,8 +54,8 @@ inline constexpr std::uint32_t kRuleOffColour=0xFFE05A3Cu;     // the host refus
 inline constexpr int kMechCallouts=6;
 inline constexpr int kCalloutRow[kMechCallouts]={rm::kMechRowWeapon+3,rm::kMechRowWeapon+2,rm::kMechRowWeapon+1,
                                                  rm::kMechRowWeapon,rm::kMechRowFrame,rm::kMechRowCore};
-inline constexpr float kCalloutW=220,kCalloutH=36,kPylonCalloutW=200,kPylonCalloutH=30,kCalloutGap=6,kCalloutInset=12;
-inline constexpr float kCalloutTop=100;   // under the view's title (armory_ui.h StageTitle)
+inline constexpr float kCalloutW=220,kCalloutH=40,kPylonCalloutW=200,kPylonCalloutH=40,kCalloutGap=6,kCalloutInset=12;
+inline constexpr float kCalloutTop=12;
 inline skin::Rect SchematicCallout(int k,const skin::Rect& v) noexcept {   // 左肩 右肩 / 左臂 右臂 / 机体 核心
     const float x=k%2==0 ? v.x0+kCalloutInset : v.x1-kCalloutInset-kCalloutW;
     const float y=v.y0+kCalloutTop+static_cast<float>(k/2)*(kCalloutH+60);
@@ -169,6 +169,35 @@ using Viewport=ar::ui::Viewport;
 constexpr std::uint32_t Argb(std::int32_t colour) noexcept {
     return colour==kStockColour ? 0u : 0xFF000000u|static_cast<std::uint32_t>(colour&0xFFFFFF);
 }
+
+// A colour's palette on the right of 载具 / 小队: its name, what is in force, the stock colour and the HQ's.
+struct Palettes {
+    static constexpr int kColumns=10,kStockPlaces=3,kMost=rm::kPaletteMost+1;
+    static constexpr float kGap=6.f,kSwatchH=ar::ui::kHit;
+    // The stock colour is a word: kStockPlaces wide.
+    static skin::Rect Swatch(float y,int i) noexcept {
+        const int at=i ? i+kStockPlaces-1 : 0;
+        const skin::Rect& p=ar::ui::kDetail;
+        const float w=(p.W()-kGap*static_cast<float>(kColumns-1))/static_cast<float>(kColumns);
+        const float x=p.x0+static_cast<float>(at%kColumns)*(w+kGap),y0=y+ar::ui::kHeadH+4.f+static_cast<float>(at/kColumns)*(kSwatchH+kGap);
+        return skin::Rect{x,y0,x+(i ? w : (w+kGap)*static_cast<float>(kStockPlaces)-kGap),y0+kSwatchH};
+    }
+    static int Count(const rm::Menu* m) noexcept { return m ? (m->palette.count<kMost ? m->palette.count+1 : kMost) : 0; }
+    static std::int32_t Colour(const rm::Menu& m,int i) noexcept { return i==0 ? kStockColour : m.palette.rgb[i-1]; }
+    // From a palette's top to the next one's.
+    static float Height(int n) noexcept { return Swatch(0.f,n-1).y1+14.f; }
+    static void Spots(ar::focus::Spots* out,float y,int n,int id,unsigned char zone) noexcept {
+        for(int i=0;i<n;++i)out->Add(id+i,Swatch(y,i),zone);
+    }
+    static void Draw(ar::Layer& b,float y,const rm::Menu& m,const wchar_t* name,const wchar_t* value,std::int32_t now,
+                     const ar::focus::Focus& f,int id) noexcept {
+        ar::ui::Section(b,ar::ui::kDetail.x0,ar::ui::kDetail.x1,y,name,value);
+        for(int i=0;i<Count(&m);++i){
+            const std::int32_t c=Colour(m,i);
+            ar::ui::Swatch(b,Swatch(y,i),Argb(c),hudtext::Tr(Tx::roomStockColour),c==now,f.Of(id+i));
+        }
+    }
+};
 
 // ---- the units ---------------------------------------------------------------------------------------------------------
 // A vehicle unit's model as its loadout makes it (the unified file the battle spawns: its loaded variant EDF6VC_LO_*,
@@ -391,7 +420,7 @@ inline constexpr int kCalloutSpotsMost=kMechCallouts>crew::menucallouts::kPylonC
 // Unit `u`'s callouts (`shown`: its model drawn in viewport `view`): a mech's six (item = its row), a jet's pylons
 // (item 1+i: after the gun row). Placed by the model (the view's matrix, Env::placed, and every point of its callouts
 // file, Env::callouts): each box in the column on its point's side, stacked near the point's height (menu_callouts.h
-// Stack; the right column above the view buttons). Else a mech's in their schematic places, none for a jet (its pylons
+// Stack). Else a mech's in their schematic places, none for a jet (its pylons
 // listed). None for a tank (its rounds leave from the main gun: nothing hangs on it) or a stock vehicle. Returns the
 // count written to `out` (kCalloutSpotsMost).
 inline int CalloutSpots(const Env& e,const rm::Unit& u,bool shown,CalloutSpot* out,const skin::Rect& view) noexcept {
@@ -429,8 +458,7 @@ inline int CalloutSpots(const Env& e,const rm::Unit& u,bool shown,CalloutSpot* o
         int idx[kCalloutSpotsMost]{},k2=0;
         float want[kCalloutSpotsMost]{},y0[kCalloutSpotsMost]{};
         for(int k=0;k<n;++k)if((out[k].ax<mid)==(side==0)){idx[k2]=k;want[k2]=out[k].ay;++k2;}
-        const float bottom=side==0 ? view.y1-kCalloutInset : Viewport::CameraBar(view).y0-kCalloutGap;
-        mc::Stack(want,k2,h,kCalloutGap,view.y0+kCalloutTop,bottom,y0);
+        mc::Stack(want,k2,h,kCalloutGap,view.y0+kCalloutTop,view.y1-kCalloutInset,y0);
         const float x0=side==0 ? view.x0+kCalloutInset : view.x1-kCalloutInset-w;
         for(int j=0;j<k2;++j) {
             CalloutSpot& s=out[idx[j]];
@@ -495,7 +523,7 @@ public:
         }
         case It::mech:
             ar::CopyText(out->label,ar::kTextMost,roomdialog::PartsRowName(u->body,it.row));
-            ar::CopyText(out->value,ar::kTextMost,roomdialog::PartsValueName(u->vehicle,it.row));
+            ar::CopyShown(out->value,ar::kTextMost,roomdialog::PartsValueName(u->vehicle,it.row));
             break;
         case It::crew:{
             wchar_t name[ar::kTextMost];
@@ -507,7 +535,7 @@ public:
         }
         case It::addPylon:
             if(rm::IsTank(*u))detail::Say(out,Tx::spAddRounds);
-            else ar::CopyText(out->label,ar::kTextMost,EDF_TR(L"添加挂架"));
+            else ar::CopyText(out->label,ar::kTextMost,EDF_TR(L"＋ 添加挂架"));
             out->acts=true;out->dim=!rm::CanAddPylon(*u);
             break;
         case It::reset:detail::Say(out,Tx::spReset);out->acts=true;out->dim=!CanReset(*u);break;
@@ -545,7 +573,7 @@ public:
         }
         case It::mech:
             ar::CopyText(out->label,ar::kTextMost,roomdialog::PartsRowName(u->body,it.row));out->steps=true;
-            ar::CopyText(out->value,ar::kTextMost,roomdialog::PartsValueName(u->vehicle,it.row));
+            ar::CopyShown(out->value,ar::kTextMost,roomdialog::PartsValueName(u->vehicle,it.row));
             break;
         case It::crew:
             out->steps=true;
@@ -556,7 +584,8 @@ public:
             } else {
                 ar::CopyText(out->label,ar::kTextMost,EDF_TR(L"副色"));
                 const std::int32_t c=u->crew.set ? u->crew.look.secondary : kStockColour;
-                roomdialog::ColourName(model->menu.palette,c,out->value,ar::kTextMost);
+                if(u->crew.set)roomdialog::ColourName(model->menu.palette,c,out->value,ar::kTextMost);
+                else roomdialog::CrewPrimaryName(model->menu.palette,u->crew,roomdialog::OwnDefault(*u),out->value,ar::kTextMost);   // the default's too
                 out->chip=Argb(c);
             }
             break;
@@ -641,7 +670,7 @@ public:
                     c.usable=c.current || Has(u->body,c.value);
                     if(!c.usable)ar::CopyText(c.note,ar::kTextMost,EDF_TR(L"未持有"));
                 }else if(c.value<0){
-                    ar::CopyText(c.name,ar::kTextMost,roomdialog::PartsValueName(own,it.row));
+                    ar::CopyShown(c.name,ar::kTextMost,roomdialog::PartsValueName(own,it.row));
                     if(comes>=0)ar::CopyText(c.note,ar::kTextMost,EDF_TR(L"原装"));
                 }
                 else{
@@ -742,7 +771,7 @@ private:
     bool Has(VehicleBody body,int request) const noexcept { return !model->env.hasRequest || model->env.hasRequest(body,request); }
     static void CopyLabel(wchar_t* out,VehicleBody body,int row,int value) noexcept {
         const wchar_t* s=rm::PartsValueLabel(body,row,value,static_cast<int>(hudtext::InUse()));
-        ar::CopyText(out,ar::kTextMost,s ? s : L"?");
+        ar::CopyShown(out,ar::kTextMost,s ? s : L"?");
     }
 };
 
