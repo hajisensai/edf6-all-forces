@@ -11,7 +11,11 @@
 //    fieldshare's CopyChunk formula, placed by 0x11B30C0(L+0x30, box) once umbra has it (*(L+0x30+0x10) != 0, the test
 //    of 0x11B2870); the leaf's vertices drawn from a copy G of the chunk with a vertex buffer of its own (VbBuild
 //    0x115F970 on the device FieldRender's build ran with), L+0xF8 -> G, the old G freed kRetireFrames later (the render
-//    thread may hold it); the index buffers are the chunk's own (the grid's triangles never change).
+//    thread may hold it); the ground's index buffer is the chunk's own (the grid's triangles never change);
+//  - what covers it (streamworld_surface.h; docs/streamworld-re.md section 12): G's meshes are ours: the ground with a splat of
+//    the block's own, then its water, its roads and their paint, each with an index buffer of its own over G's vertices.
+// The pool's last surface::kFarTiles blocks are never planned: their leaves draw the ground past the others on coarse cells
+// (FarTick), their bodies stay parked.
 // A map with the pool has no ground of its own (the installer takes the test range's plain, its rims, its rocks and its far
 // pieces out: pylib/streamworld.py): the pool's blocks are its only ground.
 // The work: a worker thread builds a block's samples and vertices (streamworld::BuildBlock: base ground plus the edits,
@@ -21,6 +25,7 @@
 #include "streamworld.h"
 #include "streamworld_logic.h"
 #include "streamworld_site.h"
+#include "streamworld_surface.h"
 #include "streamworld_net.h"
 #include "streamworld_props.h"
 #include "config.h"
@@ -97,6 +102,23 @@ constexpr std::size_t kFmexMatrix=0x1200,kHavokBody=0x1240,kFirstInfo=0x18,kBody
                       kFieldRender=0x10D8;
 constexpr std::size_t kChunkSize=0x190,kChunkBox=0x10,kChunkRender=0x30,kRenderLive=0x10,kChunkObb=0xB0,kChunkSelf=0xF8,
                       kChunkWorld=0x100,kChunkVb=0x140;
+// A chunk's meshes: a vector at +0x168 (its elements +0x170, their count +0x180) of kMeshSize each: the index buffer's wrapper,
+// the splat grid's cell size, cells a side and corner (model x, z), two flag bytes and the shader's index by the layers a cell
+// blends, the splat's and the layer lists' wrappers (0x10D8A0 makes them out of the FMB; docs/streamworld-re.md section 12).
+constexpr std::size_t kChunkMeshes=0x170,kChunkMeshCount=0x180,kMeshSize=0xA0,kMeshIb=0x08,kMeshCell=0x30,kMeshCells=0x38,
+                      kMeshCorner=0x40,kMeshFlags=0x48,kMeshShader=0x4C,kMeshSplat=0x50,kMeshLists=0x78,kWrapper=0x28,kBuffer=0x20;
+constexpr std::uint32_t kFlags4=0x404,kFlags8=0x808,kShader4=3,kShader8=4;   // four / eight layers a cell
+constexpr float kRoadCell=1.0e5f;         // pylib/streamworld_layers.py ROAD_CELL: a cell of one material as wide as any block
+constexpr std::size_t kRenderDevice=0x2136FF0;                               // what 0x10D8A0 hands the structured buffers
+constexpr unsigned kStructuredBuild=0x1116820,kStructuredInit=0x1116740,kIbBuild=0x115FDC0,kIbInit=0x115FCE0,kVbInit=0x115F850;
+const unsigned char kStructuredBuildSig[]={0x40,0x53,0x55,0x56,0x57,0x41,0x56,0x48,0x83,0xEC,0x60};
+const unsigned char kStructuredInitSig[]={0x40,0x53,0x48,0x83,0xEC,0x20,0x48,0x8B,0xD9,0xE8,0xA2,0x99,0x04,0x00,0x48,0x8D,0x05};
+const unsigned char kIbBuildSig[]={0x4C,0x8B,0xDC,0x48,0x83,0xEC,0x68};
+const unsigned char kIbInitSig[]={0x40,0x53,0x48,0x83,0xEC,0x20,0x48,0x8B,0xD9,0xE8,0x72,0xF4,0xFD,0xFF,0x48,0x8D,0x05};
+const unsigned char kVbInitSig[]={0x40,0x53,0x48,0x83,0xEC,0x20,0x48,0x8B,0xD9,0xE8,0x02,0xF9,0xFD,0xFF,0x48,0x8D,0x05};
+using WrapperInitFn=void*(__fastcall*)(void*);
+using IbBuildFn=void(__fastcall*)(void*,void*,int,const void*);
+using StructuredBuildFn=void(__fastcall*)(void*,void*,int,int,const void*);
 constexpr unsigned kVbBuild=0x115F970,kWrapperFree=0x113F4B0,kUmbraPlace=0x11B30C0,kObbW=0x1765B90;
 const unsigned char kVbBuildSig[]={0x40,0x53,0x55,0x56,0x57,0x41,0x54,0x41,0x55};
 const unsigned char kWrapperFreeSig[]={0x40,0x53,0x48,0x83,0xEC,0x20,0x48,0x83,0x79,0x18,0x00,0x48,0x8B,0xD9,0x74,0x1A,0x48,0x8B,0x01};
@@ -142,10 +164,37 @@ constexpr ULONGLONG kRetireFrames=3;
 constexpr ULONGLONG kLayWaitMs=30000;     // the pool's blocks must all be attached by then
 constexpr int kMostLogs=48;
 
+// A leaf's drawn picture: G and its meshes. Its buffers are made on whichever thread built the block (the device's calls are
+// free-threaded: the game's own loaders make them so) and released on the game thread only.
+namespace surface=sw::surface;
+struct SplatBuffer {             // one a block, shared by its leaves
+    alignas(8) unsigned char wrapper[kWrapper];
+    ~SplatBuffer();
+};
+struct Image {
+    alignas(16) unsigned char chunk[kChunkSize];   // G: L's bytes and our vertex buffer once it is bound (Bind)
+    alignas(16) unsigned char mesh[(1+surface::kMeshKinds)*kMeshSize];
+    alignas(8) unsigned char vb[kWrapper];
+    alignas(8) unsigned char ib[surface::kMeshKinds][kWrapper];
+    bool has[surface::kMeshKinds]={};
+    bool mixed=false;
+    float cell=0;
+    std::uint32_t cells=0;
+    std::shared_ptr<SplatBuffer> splat;
+    ~Image();
+};
+// A block's or a far tile's build with its buffers. Destroyed on the game thread only.
+struct Built {
+    sw::BlockBuild ground;
+    surface::FarTile tile;       // a far one's
+    bool ok=false;
+    double ms=0;                 // what the build took
+    std::unique_ptr<Image> image[sw::kLeaves];
+};
 struct Leaf {
     unsigned char* chunk=nullptr;
     float box0[8]={},world0[16]={},obb0[16]={};   // as the game made them (parked)
-    unsigned char* pub=nullptr;                   // our G drawn through L+0xF8, null: its own
+    std::unique_ptr<Image> pub;                   // drawn through L+0xF8, null: L itself
 };
 struct Block {
     unsigned char* fmex=nullptr;
@@ -158,13 +207,13 @@ struct Block {
     bool live=false;                // shows `at` (else parked)
     sw::BlockKey at,target;         // where it is / where it is to be
     std::uint32_t gen=0,pubGen=0;   // build asked / published
-    std::unique_ptr<sw::BlockBuild> ready;
+    std::unique_ptr<Built> ready;
     std::uint32_t readyGen=0;
     unsigned assigned=0;            // times moved to a new key (the probe's recycling count)
     unsigned publishes=0;           // Publish calls that took (Lay's first block counts one): 0 = its first is to come
     double pubAt=0;                 // NowMs() of the last one (the drop checks pick the newest)
 };
-struct Retired { unsigned char* image; ULONGLONG at; };
+struct Retired { std::unique_ptr<Image> image; ULONGLONG at; };
 
 enum class Phase : std::uint8_t { kOff,kWaiting,kLive,kRefused };
 
@@ -176,13 +225,15 @@ int poolCount=0;   // installed STREAM count, protected by lock
 // A real place's ground (streamworld_site.h), read by a thread of its own from the map's preload on; Lay waits for it.
 enum class PlaceData : std::uint8_t { kNone,kReading,kReady,kFailed };
 PlaceData placeData=PlaceData::kNone;    // kNone: the test range's ground
-std::shared_ptr<const sw::Terrain> placeGround;
+std::shared_ptr<const sw::Terrain> placeGround;               // the water's bed taken out of it (SurfaceTerrain)
+std::shared_ptr<const surface::Surface> placeSurface;         // what covers it; null: the test range
 std::string placeWhy;                    // kFailed's reason
 unsigned mapLoads=0;                     // the map the reading thread was started for is still the one loaded
 double mapOriginY=sw::kRangeOriginY;     // the world height of the scene's y = 0: one for every machine of the room
 unsigned char* poolFmex[sw::kPoolSlots]={};
-std::vector<Retired> retired;
-Block blocks[sw::kPoolSlots];
+// These hold the game's render buffers: on the heap for good, so that the process's end runs no release into a gone renderer.
+std::vector<Retired>& retired=*new std::vector<Retired>;
+std::array<Block,sw::kPoolSlots>& blocks=*new std::array<Block,sw::kPoolSlots>;
 Phase phase=Phase::kOff;
 std::atomic<int> livePhase{0};   // 0 off, 1 waiting, 2 live (StreamWorldPlayArea / TakesBlasts read it lock-free)
 char refusedWhy[512]="";         // the last refusal's reason (the probe's stop line says it)
@@ -245,12 +296,37 @@ unsigned movedCount=0,rebuiltCount=0;
 double worstMs=0.0;
 
 // --- the worker --------------------------------------------------------------------------------------------------------
-struct Job { int slot; std::uint32_t gen; sw::BlockKey key; double originY; std::shared_ptr<const sw::Edits> edits; };
-struct Done { int slot; std::uint32_t gen; std::unique_ptr<sw::BlockBuild> build; };
+struct Job {
+    int slot; std::uint32_t gen; sw::BlockKey key; double originY; std::shared_ptr<const sw::Edits> edits;
+    std::shared_ptr<const surface::Surface> cover;
+    bool isFar=false; surface::FarTile tile{};
+};
+struct Done { int slot; std::uint32_t gen; std::unique_ptr<Built> build; };
 SRWLOCK jobLock=SRWLOCK_INIT;
 CONDITION_VARIABLE jobWake=CONDITION_VARIABLE_INIT;
 std::deque<Job> jobs;
-std::vector<Done> done;
+std::vector<Done>& done=*new std::vector<Done>;   // as `blocks`
+
+void BuildBuffers(Built& b,const surface::Dressing& d);
+// A block's (or a far tile's) ground, what covers it and its buffers; `ok` when all of it is there. Any thread.
+void BuildAll(const Job& j,Built& b) noexcept {
+    LARGE_INTEGER f,t0,t1;
+    QueryPerformanceFrequency(&f);QueryPerformanceCounter(&t0);
+    try {
+        auto d=std::make_unique<surface::Dressing>();
+        if(j.isFar) {
+            b.tile=j.tile;
+            surface::BuildFar(*j.edits,j.cover.get(),j.tile,j.originY,b.ground,*d);
+        } else {
+            sw::BuildBlock(*j.edits,j.key,j.originY,b.ground);
+            surface::Dress(*j.edits,j.cover.get(),j.key,j.originY,b.ground,*d);
+            surface::Cover3(b.ground,*d);
+        }
+        BuildBuffers(b,*d);
+    } catch(...) { b.ok=false; }
+    QueryPerformanceCounter(&t1);
+    b.ms=static_cast<double>(t1.QuadPart-t0.QuadPart)*1000.0/static_cast<double>(f.QuadPart);
+}
 
 DWORD WINAPI Worker(void*) {
     for(;;) {
@@ -259,8 +335,8 @@ DWORD WINAPI Worker(void*) {
         Job j=std::move(jobs.front());
         jobs.pop_front();
         ReleaseSRWLockExclusive(&jobLock);
-        auto b=std::make_unique<sw::BlockBuild>();
-        try { sw::BuildBlock(*j.edits,j.key,j.originY,*b); } catch(...) { b.reset(); }
+        auto b=std::make_unique<Built>();
+        BuildAll(j,*b);   // a failed one goes back too: its buffers are the game thread's to release
         AcquireSRWLockExclusive(&jobLock);
         done.push_back(Done{j.slot,j.gen,std::move(b)});
         ReleaseSRWLockExclusive(&jobLock);
@@ -273,15 +349,27 @@ void Enqueue(int slot,const sw::BlockKey& key,bool urgent=false) {
     AcquireSRWLockExclusive(&jobLock);
     // an older build of the slot still queued is of no use
     jobs.erase(std::remove_if(jobs.begin(),jobs.end(),[slot](const Job& j){ return j.slot==slot; }),jobs.end());
-    if(urgent)jobs.push_front(Job{slot,b.gen,key,origin.y,edits});
-    else jobs.push_back(Job{slot,b.gen,key,origin.y,edits});
+    if(urgent)jobs.push_front(Job{slot,b.gen,key,origin.y,edits,placeSurface});
+    else jobs.push_back(Job{slot,b.gen,key,origin.y,edits,placeSurface});
     ReleaseSRWLockExclusive(&jobLock);
     WakeConditionVariable(&jobWake);
 }
+void EnqueueFar(int slot,const surface::FarTile& tile) {
+    Block& b=blocks[slot];
+    ++b.gen;
+    AcquireSRWLockExclusive(&jobLock);
+    jobs.erase(std::remove_if(jobs.begin(),jobs.end(),[slot](const Job& j){ return j.slot==slot; }),jobs.end());
+    jobs.push_back(Job{slot,b.gen,{},origin.y,edits,placeSurface,true,tile});
+    ReleaseSRWLockExclusive(&jobLock);
+    WakeConditionVariable(&jobWake);
+}
+// The pool's slots the planner has; the far tiles have the rest.
+int GroundSlots() noexcept { return (std::max)(poolCount-surface::kFarTiles,0); }
 void DropJobs() {
     AcquireSRWLockExclusive(&jobLock);
     jobs.clear();
-    done.clear();
+    std::vector<Done> gone;
+    gone.swap(done);
     ReleaseSRWLockExclusive(&jobLock);
 }
 
@@ -428,30 +516,85 @@ void ReleaseWrapper(unsigned char* w) noexcept {   // terrain_destruct.cpp's
         if(InterlockedDecrement(reinterpret_cast<volatile LONG*>(cb+0xC))==0)reinterpret_cast<void(__fastcall*)(void*)>(vt[1])(cb);
     }
 }
-void FreeImage(unsigned char* g) noexcept {
-    if(!g)return;
-    ReleaseWrapper(g+kChunkVb);
-    _aligned_free(g);
+SplatBuffer::~SplatBuffer() { ReleaseWrapper(wrapper); }
+Image::~Image() {
+    ReleaseWrapper(vb);
+    for(int k=0;k<surface::kMeshKinds;++k)if(has[k])ReleaseWrapper(ib[k]);
 }
+bool HasBuffer(const unsigned char* wrapper) noexcept { return At<const void*>(wrapper,kBuffer)!=nullptr; }
+// Every leaf's vertex buffer, its own meshes' index buffers and the block's splat.
+void BuildBuffers(Built& b,const surface::Dressing& d) {
+    void* const dev=device.load(std::memory_order_acquire);
+    if(!dev)return;
+    auto splat=std::make_shared<SplatBuffer>();
+    reinterpret_cast<WrapperInitFn>(image+kStructuredInit)(splat->wrapper);
+    reinterpret_cast<StructuredBuildFn>(image+kStructuredBuild)(splat->wrapper,image+kRenderDevice,static_cast<int>(surface::kSplatRecord),
+                                                                d.cells*d.cells,d.splat.data());
+    bool ok=HasBuffer(splat->wrapper);
+    std::vector<terraindig::Vertex> verts;
+    for(int k=0;k<sw::kLeaves && ok;++k) {
+        auto im=std::make_unique<Image>();
+        reinterpret_cast<WrapperInitFn>(image+kVbInit)(im->vb);
+        im->splat=splat;im->mixed=d.mixed[k];im->cell=static_cast<float>(d.cell);im->cells=static_cast<std::uint32_t>(d.cells);
+        const surface::LeafMesh& m=d.leaf[k];
+        const terraindig::Vertex* v=b.ground.verts.data()+static_cast<std::size_t>(k)*sw::kLeafVerts;
+        std::size_t n=sw::kLeafVerts;
+        if(!m.verts.empty()) {
+            verts.assign(v,v+sw::kLeafVerts);
+            verts.insert(verts.end(),m.verts.begin(),m.verts.end());
+            v=verts.data();n=verts.size();
+        }
+        reinterpret_cast<VbBuildFn>(image+kVbBuild)(im->vb,dev,static_cast<int>(n),static_cast<int>(sizeof(terraindig::Vertex)),v);
+        ok=HasBuffer(im->vb);
+        for(int q=0;q<surface::kMeshKinds && ok;++q) {
+            const std::vector<std::uint16_t>& ix=m.index[q];
+            if(ix.empty())continue;
+            reinterpret_cast<WrapperInitFn>(image+kIbInit)(im->ib[q]);
+            im->has[q]=true;
+            reinterpret_cast<IbBuildFn>(image+kIbBuild)(im->ib[q],dev,static_cast<int>(ix.size()),ix.data());
+            ok=HasBuffer(im->ib[q]);
+        }
+        b.image[k]=std::move(im);
+    }
+    b.ok=ok;
+}
+// The leaf's picture made of its chunk: L's bytes with our vertex buffer, meshes after L's own first (Resolve: its only one).
+void Bind(Image& im,const unsigned char* chunk) noexcept {
+    std::memcpy(im.chunk,chunk,kChunkSize);
+    unsigned char* const g=im.chunk;
+    const unsigned char* const own=At<const unsigned char*>(chunk,kChunkMeshes);
+    const auto put=[](unsigned char* at,const auto& v) { std::memcpy(at,&v,sizeof v); };
+    put(g+kChunkSelf,g);
+    std::memcpy(g+kChunkVb,im.vb,kWrapper);
+    std::uint64_t n=0;
+    const auto add=[&]() { unsigned char* const m=im.mesh+n++*kMeshSize;std::memcpy(m,own,kMeshSize);return m; };
+    const auto splat=[&](unsigned char* m) {
+        const float cell[2]={im.cell,im.cell},corner[2]={};
+        const std::uint32_t cells[2]={im.cells,im.cells};
+        put(m+kMeshCell,cell);put(m+kMeshCells,cells);put(m+kMeshCorner,corner);
+        put(m+kMeshFlags,im.mixed ? kFlags8 : kFlags4);put(m+kMeshShader,im.mixed ? kShader8 : kShader4);
+        std::memcpy(m+kMeshSplat,im.splat->wrapper,kWrapper);
+    };
+    splat(add());
+    for(int q=0;q<surface::kMeshKinds;++q) {
+        if(!im.has[q])continue;
+        unsigned char* const m=add();
+        std::memcpy(m+kMeshIb,im.ib[q],kWrapper);
+        if(q==surface::kMeshSplat){splat(m);continue;}
+        // the FMB's own splat: a row of one-material cells, asphalt, paint, dirt (streamworld_layers.py ROAD_LOOK); the corner
+        // puts the whole block in the one wanted
+        const int at=q==surface::kMeshAsphalt ? 0 : q==surface::kMeshPaint ? 1 : 2;
+        const float corner[2]={(-0.5f-static_cast<float>(at))*kRoadCell,-0.5f*kRoadCell};
+        put(m+kMeshCorner,corner);
+    }
+    put(g+kChunkMeshes,&im.mesh[0]);put(g+kChunkMeshCount,n);
+}
+void Retire(std::unique_ptr<Image>& im) noexcept { if(im)retired.push_back(Retired{std::move(im),GameFrame()}); }
 // L drawn from itself again; our G retired.
 void Unpublish(Leaf& l) noexcept {
     if(!l.pub)return;
     InterlockedExchangePointer(reinterpret_cast<void* volatile*>(l.chunk+kChunkSelf),l.chunk);
-    retired.push_back(Retired{l.pub,GameFrame()});
-    l.pub=nullptr;
-}
-// A copy of the chunk drawing `verts` (its index buffers the chunk's own: G's mesh vector still points at L's meshes).
-unsigned char* BuildImage(unsigned char* chunk,const terraindig::Vertex* verts) noexcept {
-    void* const dev=device.load(std::memory_order_acquire);
-    if(!dev)return nullptr;
-    auto* g=static_cast<unsigned char*>(_aligned_malloc(kChunkSize,16));
-    if(!g)return nullptr;
-    std::memcpy(g,chunk,kChunkSize);
-    *reinterpret_cast<unsigned char**>(g+kChunkSelf)=g;
-    std::memset(g+kChunkVb+8,0,0x20);   // our own wrapper (its vtable kept, the rest empty as 0x115F850 leaves it)
-    reinterpret_cast<VbBuildFn>(image+kVbBuild)(g+kChunkVb,dev,sw::kLeafVerts,static_cast<int>(sizeof(terraindig::Vertex)),verts);
-    if(!*reinterpret_cast<void**>(g+kChunkVb+0x20)){_aligned_free(g);return nullptr;}
-    return g;
+    Retire(l.pub);
 }
 
 // --- resolving the pool and the map's own ground ----------------------------------------------------------------------
@@ -506,6 +649,10 @@ bool Resolve(int slot,const sw::StreamSlot& s,const char** why) noexcept {
         if(k<0)continue;
         if(leaves[k].chunk)return fail("two chunks on one leaf");
         if(At<const unsigned char*>(c,kChunkSelf)!=c)return fail("a leaf drawn from another's geometry (TerrainShare?)");
+        const auto* const mesh=At<const unsigned char*>(c,kChunkMeshes);
+        if(At<std::uint64_t>(c,kChunkMeshCount)!=1 || !mesh || !Readable(mesh,kMeshSize) || At<float>(mesh,kMeshCell)!=kRoadCell ||
+           At<std::uint32_t>(mesh,kMeshFlags)!=kFlags4 || At<std::uint32_t>(mesh,kMeshShader)!=kShader4)
+            return fail("a leaf's mesh has not this version's materials (install the test range again)");
         Leaf& l=leaves[k];
         l.chunk=c;
         std::memcpy(l.box0,c+kChunkBox,sizeof l.box0);std::memcpy(l.world0,c+kChunkWorld,sizeof l.world0);
@@ -535,7 +682,9 @@ sw::Window CurrentWindow() noexcept {
     return w;
 }
 // The block at `key` with `build`'s ground: the field written and moved, each leaf moved and drawn from its new vertices.
-bool Publish(int slot,const sw::BlockBuild& build) noexcept {
+// Takes `built`'s pictures.
+bool Publish(int slot,Built& built) noexcept {
+    const sw::BlockBuild& build=built.ground;
     Block& b=blocks[slot];
     unsigned char* const h=Holder();
     std::uint32_t id=0;
@@ -560,15 +709,6 @@ bool Publish(int slot,const sw::BlockBuild& build) noexcept {
             return false;
         }
     }
-    unsigned char* images[sw::kLeaves]={};
-    for(int k=0;k<sw::kLeaves;++k) {
-        images[k]=BuildImage(b.leaves[k].chunk,build.verts.data()+static_cast<std::size_t>(k)*sw::kLeafVerts);
-        if(!images[k]) {
-            for(int j=0;j<k;++j)FreeImage(images[j]);
-            if(logs++<kMostLogs)Log("STREAMWORLD block (%d,%d): a vertex buffer could not be made (device %p)",build.key.x,build.key.z,device.load());
-            return false;
-        }
-    }
     // Collision: the samples, the field's tree over them, then the body to its place.
     Flush();
     std::memcpy(b.storage,build.q.data(),build.q.size()*sizeof(std::uint16_t));
@@ -582,10 +722,10 @@ bool Publish(int slot,const sw::BlockBuild& build) noexcept {
         std::memcpy(l.chunk+kChunkWorld,worlds[k],sizeof worlds[k]);
         std::memcpy(l.chunk+kChunkObb,obbs[k],sizeof obbs[k]);
         PlaceUmbra(l.chunk);
-        unsigned char* const old=l.pub;
-        InterlockedExchangePointer(reinterpret_cast<void* volatile*>(l.chunk+kChunkSelf),images[k]);
-        l.pub=images[k];
-        if(old)retired.push_back(Retired{old,GameFrame()});
+        Bind(*built.image[k],l.chunk);
+        InterlockedExchangePointer(reinterpret_cast<void* volatile*>(l.chunk+kChunkSelf),built.image[k]->chunk);
+        Retire(l.pub);
+        l.pub=std::move(built.image[k]);
     }
     if(!b.live || b.at!=build.key) {
         ++movedCount;
@@ -623,10 +763,134 @@ void Park(int slot) noexcept {
 void FreeRetired(bool all) noexcept {
     const ULONGLONG now=GameFrame();
     retired.erase(std::remove_if(retired.begin(),retired.end(),[&](const Retired& r) {
-        if(!all && r.at+kRetireFrames>now)return false;
-        FreeImage(r.image);
-        return true;
+        return all || r.at+kRetireFrames<=now;
     }),retired.end());
+}
+
+// --- the ground past the blocks -----------------------------------------------------------------------------------------
+// Far tile n in slot GroundSlots()+n: its leaves placed like a block's, on the tile's coarse cells, each hidden (at its parking
+// place, drawn from itself) while finer ground lies over it. No collision.
+struct FarSlot {
+    bool asked=false,have=false;
+    surface::FarTile want,at;                      // asked for / shown
+    float box[sw::kLeaves][8],world[sw::kLeaves][16],obb[sw::kLeaves][16];
+    bool shown[sw::kLeaves]={};
+    unsigned builds=0;
+};
+FarSlot farSlots[surface::kFarTiles];
+bool farCentred=false;
+double farX=0,farZ=0;                              // where the tiles were last asked for round
+constexpr double kFarDrift=0.75*surface::kFarSnap; // m the player may go from their centre: half a step and as much again to spare
+void PlaceLeaf(Leaf& l,const float* box,const float* world,const float* obb) noexcept {
+    std::memcpy(l.chunk+kChunkBox,box,sizeof l.box0);
+    std::memcpy(l.chunk+kChunkWorld,world,sizeof l.world0);
+    std::memcpy(l.chunk+kChunkObb,obb,sizeof l.obb0);
+    PlaceUmbra(l.chunk);
+}
+void ShowFar(int n,int k,bool show) noexcept {
+    FarSlot& f=farSlots[n];
+    Leaf& l=blocks[GroundSlots()+n].leaves[static_cast<std::size_t>(k)];
+    if(f.shown[k]==show || !l.pub)return;
+    f.shown[k]=show;
+    if(show) {
+        PlaceLeaf(l,f.box[k],f.world[k],f.obb[k]);
+        InterlockedExchangePointer(reinterpret_cast<void* volatile*>(l.chunk+kChunkSelf),l.pub->chunk);
+    } else {
+        InterlockedExchangePointer(reinterpret_cast<void* volatile*>(l.chunk+kChunkSelf),l.chunk);
+        PlaceLeaf(l,l.box0,l.world0,l.obb0);
+    }
+}
+bool PublishFar(int n,Built& built) noexcept {
+    FarSlot& f=farSlots[n];
+    Block& b=blocks[GroundSlots()+n];
+    if(!b.resolved)return false;
+    const float at[3]={static_cast<float>(built.tile.x*sw::kBlock-origin.x),static_cast<float>(sw::kBodyY),static_cast<float>(built.tile.z*sw::kBlock-origin.z)};
+    const auto leaf=static_cast<float>(built.tile.cell*sw::kLeafCells);
+    float box[sw::kLeaves][8],world[sw::kLeaves][16],obb[sw::kLeaves][16];
+    for(int k=0;k<sw::kLeaves;++k) {
+        const Leaf& l=b.leaves[static_cast<std::size_t>(k)];
+        std::memcpy(box[k],l.box0,sizeof box[k]);
+        const float lo=built.ground.lo[k],hi=built.ground.hi[k];
+        box[k][0]=(static_cast<float>(k%sw::kLeavesPerSide)+0.5f)*leaf;box[k][1]=0.5f*(lo+hi);box[k][2]=(static_cast<float>(k/sw::kLeavesPerSide)+0.5f)*leaf;
+        box[k][4]=box[k][6]=0.5f*leaf;box[k][5]=(std::max)(0.5f*(hi-lo),0.05f);
+        std::memcpy(world[k],l.world0,sizeof world[k]);
+        for(int a=0;a<3;++a)world[k][12+a]=at[a];
+        if(!sw::ObbOf(box[k],box[k]+4,world[k],ObbW(),obb[k])) {
+            if(logs++<kMostLogs)Log("STREAMWORLD far tile %d (%d,%d): leaf %d's umbra box is not finite",n,built.tile.x,built.tile.z,k);
+            return false;
+        }
+    }
+    for(int k=0;k<sw::kLeaves;++k)ShowFar(n,k,false);
+    std::memcpy(f.box,box,sizeof box);std::memcpy(f.world,world,sizeof world);std::memcpy(f.obb,obb,sizeof obb);
+    for(int k=0;k<sw::kLeaves;++k) {
+        Leaf& l=b.leaves[static_cast<std::size_t>(k)];
+        Bind(*built.image[k],l.chunk);
+        Retire(l.pub);
+        l.pub=std::move(built.image[k]);
+    }
+    f.at=built.tile;f.have=true;++f.builds;
+    return true;
+}
+bool KeyLive(const sw::BlockKey& k) noexcept;
+// The far tiles round the player: asked for when it has gone far enough, taken when built, each leaf shown where no finer
+// ground is. `px`, `pz` world.
+void FarTick(double px,double pz) noexcept {
+    const int first=GroundSlots();
+    if(poolCount<=surface::kFarTiles)return;
+    if(!farCentred || std::fabs(px-farX)>kFarDrift || std::fabs(pz-farZ)>kFarDrift) {
+        farCentred=true;
+        const surface::FarTile t=surface::FarAt(0,px,pz);
+        farX=(t.x+8)*sw::kBlock;farZ=(t.z+8)*sw::kBlock;
+        for(int n=0;n<surface::kFarTiles;++n) {
+            FarSlot& f=farSlots[n];
+            const surface::FarTile want=surface::FarAt(n,px,pz);
+            if(f.asked && f.want==want)continue;
+            f.asked=true;f.want=want;
+            EnqueueFar(first+n,want);
+        }
+    }
+    for(int n=0;n<surface::kFarTiles;++n) {   // one a frame
+        Block& b=blocks[first+n];
+        if(!b.ready)continue;
+        if(b.ready->tile==farSlots[n].want && PublishFar(n,*b.ready)) {
+            b.pubGen=b.readyGen;++b.publishes;b.pubAt=NowMs();
+            if(logs<kMostLogs) {
+                ++logs;
+                Log("STREAMWORLD far tile %d: corner (%d,%d), %d m cells, built in %.1f ms",n,farSlots[n].at.x,farSlots[n].at.z,farSlots[n].at.cell,b.ready->ms);
+            }
+        }
+        b.ready.reset();
+        break;
+    }
+    // the blocks a 32 m tile shows (its leaves, a block each), whatever covers them in turn
+    const auto finer=[&](const sw::BlockKey& k) {
+        for(int n=0;n<surface::kFarMid;++n) {
+            const FarSlot& f=farSlots[n];
+            if(f.have && k.x>=f.at.x && k.z>=f.at.z && k.x<f.at.x+sw::kLeavesPerSide && k.z<f.at.z+sw::kLeavesPerSide)return true;
+        }
+        return false;
+    };
+    std::set<sw::BlockKey> live;
+    for(const Block& b:blocks)if(b.live)live.insert(b.at);
+    for(int n=0;n<surface::kFarTiles;++n) {
+        const FarSlot& f=farSlots[n];
+        if(!f.have)continue;
+        const int side=f.at.LeafBlocks();
+        for(int k=0;k<sw::kLeaves;++k) {
+            const sw::BlockKey a=f.at.Leaf(k);
+            bool covered=true;
+            for(int j=0;j<side && covered;++j)
+                for(int i=0;i<side && covered;++i) {
+                    const sw::BlockKey q{a.x+i,a.z+j};
+                    covered=live.count(q) || (n>=surface::kFarMid && finer(q));
+                }
+            ShowFar(n,k,!covered);
+        }
+    }
+}
+void FarForget() noexcept {
+    for(FarSlot& f:farSlots)f=FarSlot{};
+    farCentred=false;
 }
 
 // Everything back as the map made it: blocks parked, the plan and the builds dropped.
@@ -636,6 +900,7 @@ void PutBackAll(const char* why) noexcept {
         if(blocks[s].resolved && (blocks[s].live || blocks[s].leaves[0].pub)){Park(s);++parked;}
     DropJobs();
     for(Block& b:blocks){b.ready.reset();b.live=false;}
+    FarForget();
     for(sw::Slot& s:planSlots)s=sw::Slot{};
     if(parked || phase==Phase::kLive)Log("STREAMWORLD %s: %d blocks parked",why,parked);
 }
@@ -649,15 +914,15 @@ bool ApplyEvent(const sw::Event& e) noexcept {
     if(!next->Apply(e))return false;
     edits=std::move(next);
     for(int s=0;s<poolCount;++s) {
-        const Block& b=blocks[s];
         if(!planSlots[static_cast<std::size_t>(s)].used)continue;
         const sw::BlockKey& k=planSlots[static_cast<std::size_t>(s)].key;
         const double x0=sw::BlockOriginX(k),z0=sw::BlockOriginZ(k);
         if(e.x+e.radius<x0-sw::kCell || e.x-e.radius>x0+sw::kBlock+sw::kCell || e.z+e.radius<z0-sw::kCell ||
            e.z-e.radius>z0+sw::kBlock+sw::kCell)continue;   // the normals read one sample past the edge
-        (void)b;
         Enqueue(s,k);
     }
+    for(int n=0;n<surface::kFarTiles;++n)
+        if(farSlots[n].asked && surface::FarTouched(farSlots[n].want,e))EnqueueFar(GroundSlots()+n,farSlots[n].want);
     return true;
 }
 // The whole table replaced (a guest's table from its host, a new run): every planned block rebuilt.
@@ -667,6 +932,7 @@ void ReplaceEdits(const sw::Edits& all) noexcept {
     edits=std::move(next);
     for(int s=0;s<poolCount;++s)
         if(planSlots[static_cast<std::size_t>(s)].used)Enqueue(s,planSlots[static_cast<std::size_t>(s)].key);
+    for(int n=0;n<surface::kFarTiles;++n)if(farSlots[n].asked)EnqueueFar(GroundSlots()+n,farSlots[n].want);
 }
 // The block state events' handlers (StreamWorldRegisterState) and what the room handed over under `lock`, delivered after it
 // (DeliverStates: a handler may post again).
@@ -1206,7 +1472,7 @@ void ProbeStop(const char* why) noexcept {
     DropsGone();
     probe.run=Run::kIdle;
     activeSlots.clear();
-    for(int s=0;s<poolCount;++s)activeSlots.push_back(s);
+    for(int s=0;s<GroundSlots();++s)activeSlots.push_back(s);
     playerRadius=kPlayerRadius;
 }
 void Status() noexcept {
@@ -1269,7 +1535,7 @@ void Begin(const sw::ProbeRequest& r) noexcept {
         Log("SWBATTLE offline departure armed");
         return;
     }
-    if(r.slots>poolCount){Log("SWRUN refused: %d slots requested, installed %d",r.slots,poolCount);return;}
+    if(r.slots>GroundSlots()){Log("SWRUN refused: %d slots requested, %d of the installed %d are the ground's",r.slots,GroundSlots(),poolCount);return;}
     if(r.tow) {
         unsigned char* const h=PlayerHuman();
         if(!h || PlayerVehicle(h) || (At<std::uint32_t>(h,kHumanFlags)&kRiding)){Log("SWRUN refused: tow wants the player on foot");return;}
@@ -1285,10 +1551,10 @@ void Begin(const sw::ProbeRequest& r) noexcept {
         keep.insert(sw::BlockOf(p[0]+origin.x,p[2]+origin.z));
     }
     activeSlots.clear();
-    for(int s=0;s<poolCount;++s)if(blocks[s].live && keep.count(blocks[s].at))activeSlots.push_back(s);
-    for(int s=0;s<poolCount && static_cast<int>(activeSlots.size())<r.slots;++s)
+    for(int s=0;s<GroundSlots();++s)if(blocks[s].live && keep.count(blocks[s].at))activeSlots.push_back(s);
+    for(int s=0;s<GroundSlots() && static_cast<int>(activeSlots.size())<r.slots;++s)
         if(std::find(activeSlots.begin(),activeSlots.end(),s)==activeSlots.end())activeSlots.push_back(s);
-    for(int s=0;s<poolCount;++s)
+    for(int s=0;s<GroundSlots();++s)
         if(std::find(activeSlots.begin(),activeSlots.end(),s)==activeSlots.end()) {
             Park(s);
             planSlots[static_cast<std::size_t>(s)]=sw::Slot{};
@@ -1878,11 +2144,11 @@ bool Lay() noexcept {
     const sw::BlockKey under=sw::BlockOf(p[0],p[2]);
     const double t0=NowMs();
     {
-        sw::BlockBuild b;
-        sw::BuildBlock(*edits,under,origin.y,b);
+        Built b;
+        BuildAll(Job{0,0,under,origin.y,edits,placeSurface},b);
         Block& k=blocks[0];
         ++k.gen;
-        if(!Publish(0,b)) {
+        if(!b.ok || !Publish(0,b)) {
             PutBackAll("refused");
             Refuse("the player's block (%d,%d) could not be laid",under.x,under.z);
             return false;
@@ -1909,7 +2175,7 @@ bool Lay() noexcept {
     float nowLo[3],nowHi[3];
     if(!MoveAreaBox(nowLo,nowHi)){PutBackAll("refused");Refuse("the move area cannot be read");return false;}
     activeSlots.clear();
-    for(int k=0;k<poolCount;++k)activeSlots.push_back(k);
+    for(int k=0;k<GroundSlots();++k)activeSlots.push_back(k);
     phase=Phase::kLive;livePhase=2;
     layAt=NowMs();filled=false;
     Log("STREAMWORLD live on %ls: the player's block (%d,%d) laid in %.1f ms under (%.1f, %.1f), origin y %.3f; the window x %.0f..%.0f "
@@ -1935,12 +2201,13 @@ void LayStanding() noexcept {
         }
         Block& b=blocks[slot];
         const double t0=NowMs();
-        std::unique_ptr<sw::BlockBuild> own;
-        const sw::BlockBuild* build=nullptr;
-        if(b.ready && b.readyGen==b.gen && b.ready->key==k)build=b.ready.get();
+        std::unique_ptr<Built> own;
+        Built* build=nullptr;
+        if(b.ready && b.readyGen==b.gen && b.ready->ground.key==k)build=b.ready.get();
         else {
-            try { own=std::make_unique<sw::BlockBuild>();sw::BuildBlock(*edits,k,origin.y,*own); } catch(...) { own.reset(); }
-            if(!own){Log("STREAMWORLD the block (%d,%d) under the player could not be built",k.x,k.z);continue;}
+            own=std::make_unique<Built>();
+            BuildAll(Job{slot,b.gen,k,origin.y,edits,placeSurface},*own);
+            if(!own->ok){Log("STREAMWORLD the block (%d,%d) under the player could not be built",k.x,k.z);continue;}
             build=own.get();
             AcquireSRWLockExclusive(&jobLock);   // the worker's build of it is of no use now
             jobs.erase(std::remove_if(jobs.begin(),jobs.end(),[slot](const Job& j){ return j.slot==slot; }),jobs.end());
@@ -2044,20 +2311,26 @@ void LiveTick() noexcept {
     ReleaseSRWLockExclusive(&jobLock);
     for(Done& d:got) {
         Block& b=blocks[d.slot];
-        if(!d.build || d.gen!=b.gen)continue;
-        if(b.pubGen==d.gen && b.live && b.at==d.build->key)continue;   // laid already (LayStanding)
+        if(!d.build->ok) {
+            if(logs++<kMostLogs)Log("STREAMWORLD slot %d: a build failed (out of memory, or the device %p made no buffer)",d.slot,device.load());
+            continue;
+        }
+        // a far tile's older build is still the better one while its rebuild waits (a crater after another)
+        if(d.slot>=GroundSlots()){b.ready=std::move(d.build);b.readyGen=d.gen;continue;}
+        if(d.gen!=b.gen)continue;
+        if(b.pubGen==d.gen && b.live && b.at==d.build->ground.key)continue;   // laid already (LayStanding)
         b.ready=std::move(d.build);b.readyGen=d.gen;
     }
     LayStanding();
     // Publish: the block under a focus first (the player's, then the rest by the plan's order), kPublishPerFrame a frame.
     int published=0;
     for(int pass=0;pass<2 && published<kPublishPerFrame;++pass)
-        for(int s=0;s<poolCount && published<kPublishPerFrame;++s) {
+        for(int s=0;s<GroundSlots() && published<kPublishPerFrame;++s) {
             Block& b=blocks[s];
             if(!b.ready || b.readyGen!=b.gen)continue;
-            if(pass==0 && !pinned.count(b.ready->key))continue;
+            if(pass==0 && !pinned.count(b.ready->ground.key))continue;
             const double t0=NowMs();
-            const sw::BlockKey from=b.at;
+            const sw::BlockKey from=b.at,to=b.ready->ground.key;
             const bool was=b.live,first=b.publishes==0;
             const double m0=probe.run!=Run::kIdle ? CommittedMb() : 0.0;
             if(Publish(s,*b.ready)) {
@@ -2071,11 +2344,12 @@ void LiveTick() noexcept {
                     // slot's first publish since the map loaded, its one-time cost)
                     const double m1=probe.run!=Run::kIdle ? CommittedMb() : 0.0;
                     Log("SWPUB slot=%d from=%s(%d,%d) to=(%d,%d) ms=%.3f first=%d commit=%.1f grew=%.2f",s,was ? "" : "parked",from.x,from.z,
-                        b.ready->key.x,b.ready->key.z,ms,first ? 1 : 0,m1,m1-m0);
+                        to.x,to.z,ms,first ? 1 : 0,m1,m1-m0);
                 }
             }
             b.ready.reset();
         }
+    if(playerMotion.have)FarTick(playerMotion.x,playerMotion.z);
     // A focus's own block: how long from the frame it was first under a focus, not live, to the frame it is (the planner and
     // the worker put it first; the racetrack's verdict bounds this).
     const double now=NowMs();
@@ -2191,6 +2465,7 @@ constexpr std::size_t kMostStreamBytes=1u<<20;
 constexpr wchar_t kPlacePrefix[]=L"AF_PLACE_";   // pylib/streamworld.py PLACE_PREFIX
 std::wstring StreamPath(const std::wstring& dir,const std::wstring& name) { return dir+L"\\Mods\\MAP\\"+name+L".STREAM"; }
 std::wstring PackPath(const std::wstring& dir) { return dir+L"\\Mods\\Plugins\\EDF6VehicleCrew.worldhires.bin"; }
+std::wstring SurfacePath(const std::wstring& dir) { return dir+L"\\Mods\\Plugins\\EDF6VehicleCrew.worldsurface.bin"; }
 // A small file whole, empty when missing, unreadable or past kMostStreamBytes.
 std::vector<unsigned char> ReadSmall(const std::wstring& file) {
     std::vector<unsigned char> bytes;
@@ -2229,28 +2504,38 @@ private:
     HANDLE h_;
     std::uint64_t size_=0;
 };
-struct PlaceJob { unsigned load; std::wstring pack; sw::PlaceBinding place; };
+struct PlaceJob { unsigned load; std::wstring pack,cover; sw::PlaceBinding place; };
 DWORD WINAPI PlaceReader(void* p) {
     const std::unique_ptr<PlaceJob> job(static_cast<PlaceJob*>(p));
     sw::site::Loaded got;
+    surface::Loaded cover;
+    std::shared_ptr<const sw::Terrain> ground;
     const double t0=NowMs();
     try {
         const PackFile f(job->pack);
         if(!f.Open())got.why="the real places' heights (Mods\\Plugins\\EDF6VehicleCrew.worldhires.bin) are not installed";
         else got=sw::site::LoadSite([&f](std::uint64_t off,std::size_t n,unsigned char* out) { return f.Read(off,n,out); },f.Size(),job->place);
-    } catch(...) { got=sw::site::Loaded{};got.why="out of memory reading its heights"; }
+        if(got.terrain) {
+            const PackFile c(job->cover);
+            if(!c.Open())cover.why="the real places' cover (Mods\\Plugins\\EDF6VehicleCrew.worldsurface.bin) is not installed";
+            else cover=surface::Load([&c](std::uint64_t off,std::size_t n,unsigned char* out) { return c.Read(off,n,out); },c.Size(),
+                                     job->place.place,job->place.e0,job->place.n0);
+            if(cover.surface)ground=std::make_shared<surface::SurfaceTerrain>(got.terrain,cover.surface);
+            else got.why=cover.why;
+        }
+    } catch(...) { ground.reset();got.why="out of memory reading its ground"; }
     const double ms=NowMs()-t0;
-    const bool ok=got.terrain!=nullptr;
+    const bool ok=ground!=nullptr;
     bool mine=false;
     AcquireSRWLockExclusive(&lock);
     if(job->load==mapLoads) {
         mine=true;
-        placeGround=got.terrain;placeWhy=got.why;
+        placeGround=ground;placeSurface=ok ? cover.surface : nullptr;placeWhy=got.why;
         placeData=ok ? PlaceData::kReady : PlaceData::kFailed;
     }
     ReleaseSRWLockExclusive(&lock);
-    if(ok)Log("STREAMWORLD place %s: site %s's heights read in %.0f ms (%.1f MB of the pack)%s",job->place.place,job->place.site,ms,
-              static_cast<double>(got.bytes)/1048576.0,mine ? "" : ", another map is loaded by now: dropped");
+    if(ok)Log("STREAMWORLD place %s: site %s's heights and cover read in %.0f ms (%.1f MB + %.1f MB of the packs)%s",job->place.place,job->place.site,ms,
+              static_cast<double>(got.bytes)/1048576.0,static_cast<double>(cover.bytes)/1048576.0,mine ? "" : ", another map is loaded by now: dropped");
     else Log("STREAMWORLD place %s: %s",job->place.place,got.why.c_str());
     return 0;
 }
@@ -2365,13 +2650,20 @@ std::uint64_t StreamWorldDataFingerprint(const wchar_t* dir) {
         pack=1;
         Log("STREAMWORLD the real places' height pack cannot be read: no place's ground loads");
     }
-    if(files.empty() && !f.Open())return 0;
+    std::uint64_t cover=0;
+    const PackFile c(SurfacePath(dir));
+    if(c.Open() && !surface::PackFingerprint([&c](std::uint64_t off,std::size_t n,unsigned char* out) { return c.Read(off,n,out); },c.Size(),&cover)) {
+        cover=1;
+        Log("STREAMWORLD the real places' cover pack cannot be read: no place's ground loads");
+    }
+    if(files.empty() && !f.Open() && !c.Open())return 0;
     std::uint64_t v=1469598103934665603ull;
     for(const auto& e:files) {
         v=sw::site::Fnv(v,e.first.data(),e.first.size()*sizeof(wchar_t));
         v=sw::site::Fnv(v,&e.second,8);
     }
     v=sw::site::Fnv(v,&pack,8);
+    v=sw::site::Fnv(v,&cover,8);
     return v ? v : 1;
 }
 
@@ -2401,14 +2693,14 @@ void StreamWorldMapLoading(const wchar_t* dir,const wchar_t* name) noexcept {
             if(ok)next=std::move(parsed);
         }
         std::unique_ptr<PlaceJob> job;
-        if(next && isPlace)job=std::make_unique<PlaceJob>(PlaceJob{0,PackPath(dir),place});
+        if(next && isPlace)job=std::make_unique<PlaceJob>(PlaceJob{0,PackPath(dir),SurfacePath(dir),place});
         AcquireSRWLockExclusive(&lock);
         stream=next;
         poolCount=next ? static_cast<int>(next->count) : 0;
         streamHash=next ? hash : 0;
         mapName=name;
         mapOriginY=next && isPlace ? place.originY : sw::kRangeOriginY;
-        placeGround.reset();placeWhy.clear();
+        placeGround.reset();placeSurface.reset();placeWhy.clear();
         placeData=job ? PlaceData::kReading : PlaceData::kNone;
         const unsigned load=++mapLoads;
         for(auto& p:poolFmex)p=nullptr;
@@ -2467,6 +2759,7 @@ void StreamWorldFmexGone(unsigned char* fmex) noexcept {
         b=Block{};
         b.gen=gen;
         planSlots[static_cast<std::size_t>(k)]=sw::Slot{};
+        if(k>=GroundSlots()){farSlots[k-GroundSlots()]=FarSlot{};farCentred=false;}
         if(phase==Phase::kLive){phase=Phase::kWaiting;livePhase=1;waitingSince=0;}
     }
     ReleaseSRWLockExclusive(&lock);
@@ -2635,7 +2928,9 @@ bool InstallStreamWorld() noexcept {
     const bool sigs=Matches(kSetPosition,kSetPositionSig,sizeof kSetPositionSig) && Matches(kBodyActive,kBodyActiveSig,sizeof kBodyActiveSig) &&
                     Matches(kRebuildBody,kRebuildBodySig,sizeof kRebuildBodySig) && Matches(kUpdateRegion,kUpdateRegionSig,sizeof kUpdateRegionSig) &&
                     Matches(kVbBuild,kVbBuildSig,sizeof kVbBuildSig) && Matches(kWrapperFree,kWrapperFreeSig,sizeof kWrapperFreeSig) &&
-                    Matches(kUmbraPlace,kUmbraPlaceSig,sizeof kUmbraPlaceSig) &&
+                    Matches(kUmbraPlace,kUmbraPlaceSig,sizeof kUmbraPlaceSig) && Matches(kStructuredBuild,kStructuredBuildSig,sizeof kStructuredBuildSig) &&
+                    Matches(kStructuredInit,kStructuredInitSig,sizeof kStructuredInitSig) && Matches(kIbBuild,kIbBuildSig,sizeof kIbBuildSig) &&
+                    Matches(kIbInit,kIbInitSig,sizeof kIbInitSig) && Matches(kVbInit,kVbInitSig,sizeof kVbInitSig) &&
                     Readable(image+kWriteVtbl+47*8,8) && At<const void*>(image,kWriteVtbl+47*8)==image+kRebuildBody;
     if(!sigs){Log("HOOK stream world NOT installed: unexpected EDF.dll code");return false;}
     // Before each physics step (BeforeStep): both or none (a half-patched pair only calls a no-op while not installed).
@@ -2657,7 +2952,7 @@ bool InstallStreamWorld() noexcept {
     SetThreadPriority(t,THREAD_PRIORITY_BELOW_NORMAL);
     CloseHandle(t);
     installed=true;
-    for(int s=0;s<poolCount;++s)activeSlots.push_back(s);
+    for(int s=0;s<GroundSlots();++s)activeSlots.push_back(s);
     Log("HOOK stream world=1 (enabled=%d; the physics steps %#x %#x hooked)",Cfg().enabled ? 1 : 0,kStepCalls[0],kStepCalls[1]);
     return true;
 }
@@ -2683,7 +2978,7 @@ void ResetStreamWorld() noexcept {
     unmetTicks=0;unmetSaidAt=0;lastUnits=0;
     playerMotion=vehicleMotion=Motion{};
     activeSlots.clear();
-    for(int s=0;s<poolCount;++s)activeSlots.push_back(s);
+    for(int s=0;s<GroundSlots();++s)activeSlots.push_back(s);
     waitingSince=0;guestSaid=false;logs=0;
     summaryAt=0;movedCount=rebuiltCount=0;worstMs=0.0;
     const bool on=installed && stream && Cfg().enabled;
