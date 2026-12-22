@@ -10,8 +10,8 @@
 //   0xDA7C0 / 0x11A57D0). Then 0x18F170 (the map load's "map::async::CreateStaticResource"): each model of the RAB
 //   asked of the pack's cache once, so the builds that follow find them made.
 // Find (any thread): the 40 calls of 0x18DD30 come here. The cache asked first; on a miss (out null) each open pack's
-// cache (+0x60) with the same call. Packs published / withdrawn under an SRW lock held only around the list (the close
-// itself runs outside it: the dtor takes the game's own locks).
+// cache (+0x60) with the same call. A first hit loads the model, so the packs' own lookups run outside
+// the list's lock, counted per pack (map_packs_logic.h LiveList); the close runs outside it too, once none is inside.
 // Close (game thread, its own router): the MapResource's shared_ptr let go -> 0x123F30 -> dtor 0x116460 (0x101100 lets
 // the RAB's archive go, the collision table and the cached models freed) -> 0x123D40 frees the block. Only once no user
 // holds the pack and nothing outside it holds any of its resources (Referencers: the cache entries' shared_ptr counts
@@ -36,6 +36,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include "map_packs_logic.h"   // after streamworld_packs.h: Windows.h defines far / near
 
 namespace crew::mappacks {
 namespace {
@@ -124,12 +125,8 @@ struct Pack {
 };
 Pack packs[kSlots];
 
-// The packs Find / TerrainLookup fall back on (an open pack's cache, MapResource +0x60, and its MapResource), written
-// only under listLock.
-SRWLOCK listLock=SRWLOCK_INIT;
-void* liveCache[kSlots]{};
-unsigned char* liveResource[kSlots]{};
-std::atomic<int> liveCount{0};
+// The packs Find / TerrainLookup fall back on (an open pack's cache, MapResource +0x60, and its MapResource).
+LiveList<kSlots> live;
 bool hooked=false;
 
 // The packs' indexes (<name>.IDX beside each, read once at install): per kind, a name -> the pack answering it.
@@ -321,26 +318,12 @@ DWORD WINAPI OpenThread(void* arg) {
 }
 
 void Publish(Pack& p) noexcept {
-    AcquireSRWLockExclusive(&listLock);
-    const int id=static_cast<int>(&p-packs);
-    if(!liveCache[id]) {
-        liveCache[id]=p.block+kObject+kCache;
-        liveResource[id]=p.block+kObject;
-        liveCount.fetch_add(1,std::memory_order_release);
-    }
-    ReleaseSRWLockExclusive(&listLock);
+    live.Add(static_cast<int>(&p-packs),p.block+kObject+kCache,p.block+kObject);
     p.published=true;
 }
-// Out of Find: once the exclusive lock is had, no lookup is inside the pack any more and none starts in it.
+// Out of Find: no lookup starts in it any more (one inside may still be loading from it: live.Idle).
 void Withdraw(Pack& p) noexcept {
-    AcquireSRWLockExclusive(&listLock);
-    const int id=static_cast<int>(&p-packs);
-    if(liveCache[id]) {
-        liveCache[id]=nullptr;
-        liveResource[id]=nullptr;
-        liveCount.fetch_sub(1,std::memory_order_release);
-    }
-    ReleaseSRWLockExclusive(&listLock);
+    live.Remove(static_cast<int>(&p-packs));
     p.published=false;
 }
 
@@ -369,16 +352,17 @@ void Close(Pack& p,int refs) noexcept {
 
 // A pack no user holds (game thread): closed when nothing outside it holds any of its resources. Counted while it is
 // still found; at the base count it goes out of Find and is counted again (a lookup that took a reference in between
-// puts it back), so no lookup can find it once it is let go. True when it was closed.
-bool TryClose(Pack& p) noexcept {
+// puts it back, as does one still loading from it), so no lookup can find it once it is let go. `atOnce` false: counted at most
+// every kCountEveryMs. True when it was closed.
+bool TryClose(Pack& p,bool atOnce) noexcept {
     const ULONGLONG now=GetTickCount64();
-    if(now-p.lastCount<kCountEveryMs)return false;
+    if(!atOnce && now-p.lastCount<kCountEveryMs)return false;
     p.lastCount=now;
     unsigned char* const cache=p.block+kObject+kCache;
     int refs=Referencers(cache);
     if(refs>=0 && refs<=p.cost.baseRefs) {
         Withdraw(p);
-        refs=Referencers(cache);
+        refs=live.Idle(static_cast<int>(&p-packs)) ? Referencers(cache) : -1;
         if(refs>=0 && refs<=p.cost.baseRefs){Close(p,refs);return true;}
         Publish(p);
     }
@@ -447,13 +431,11 @@ const unsigned char* MemberData(const unsigned char* mac,const wchar_t* name) no
     if(!e || !e[kMemberData/4])return nullptr;
     return mac+e[kMemberData/4];
 }
-// An open pack's MAC member `name` (listLock held shared), or null.
+// An open pack's MAC member `name`, or null.
 const unsigned char* PackMember(const wchar_t* name) noexcept {
-    for(unsigned char* res:liveResource) {
-        if(!res)continue;
-        if(const unsigned char* d=MemberData(At<const unsigned char*>(res,kMacData),name))return d;
-    }
-    return nullptr;
+    const unsigned char* d=nullptr;
+    live.Any([&](const unsigned char* res){d=MemberData(At<const unsigned char*>(res,kMacData),name);return d!=nullptr;});
+    return d;
 }
 // The entry handed back for a pack's member: 0x11708E reads its +8 at once on the same thread.
 struct Entry { const void* unused; const unsigned char* data; };
@@ -461,12 +443,10 @@ thread_local Entry packEntry;
 
 const void* __fastcall TerrainLookup(unsigned char* res,const void* name) noexcept {
     const void* const hit=reinterpret_cast<TerrainFindFn>(image+kTerrainFind)(res,name);
-    if(hit || liveCount.load(std::memory_order_acquire)==0)return hit;
+    if(hit || !live.Count())return hit;
     const wchar_t* const text=TextOf(name);
     if(MemberData(At<const unsigned char*>(res,kMacData),text))return nullptr;   // the stock path's 0x1198D0 finds it next
-    AcquireSRWLockShared(&listLock);
     const unsigned char* const data=PackMember(text);
-    ReleaseSRWLockShared(&listLock);
     if(!data) {
         // The caller reads the miss unchecked (0x1170B7): what died is said first. Missing is the gate that keeps it away.
         Log("MAPPACK terrain miss name=%ls: neither the map nor an open pack has it (0x1170B7 reads it unchecked)",text);
@@ -655,16 +635,14 @@ void RouterDown(unsigned char* router) noexcept {
 Ref* Find(void* cache,Ref* out,const wchar_t* name,const wchar_t* type,bool flag) noexcept {
     const auto lookup=reinterpret_cast<LookupFn>(image+kLookup);
     Ref* const r=lookup(cache,out,name,type,flag);
-    if(out->ptr || liveCount.load(std::memory_order_acquire)==0)return r;
-    AcquireSRWLockShared(&listLock);
-    bool own=false;
-    for(void* c:liveCache)own=own || c==cache;   // a pack's own lookups stay in the pack
-    for(int i=0;i<kSlots && !own && !out->ptr;++i) {
-        if(!liveCache[i])continue;
+    if(out->ptr || !live.Count())return r;
+    LiveList<kSlots>::Pass in;
+    if(!live.Enter(cache,in))return r;   // a pack's own lookups stay in the pack
+    for(int k=0;k<in.n && !out->ptr;++k) {
         out->ptr=nullptr;out->ctrl=nullptr;
-        lookup(liveCache[i],out,name,type,flag);
+        lookup(in.caches[k],out,name,type,flag);
     }
-    ReleaseSRWLockShared(&listLock);
+    live.Leave(in);
     return r;
 }
 
@@ -735,13 +713,11 @@ int Request(const char* name) noexcept {
     for(const wchar_t* ext:{L"MAC",L"RAB",L"MAD"}) {
         if(!FileThere(name,ext)){Log("MAPPACK request %s: Mods\\MAP\\%s.%ls is not there (not opened)",name,name,ext);return -1;}
     }
-    Pack* slot=nullptr;
-    for(Pack& p:packs) {
-        Finish(p);
-        if(!slot && (p.state==State::kNone || p.state==State::kFailed))slot=&p;
-    }
-    if(!slot){Log("MAPPACK request %s: all %d pack slots taken",name,kSlots);return -1;}
-    Pack& p=*slot;
+    for(Pack& p:packs)Finish(p);
+    const int slot=SlotFor(kSlots,[](int i){return packs[i].state==State::kNone || packs[i].state==State::kFailed;},
+                           [](int i){return packs[i].state==State::kClosing && TryClose(packs[i],true);});
+    if(slot<0){Log("MAPPACK request %s: all %d pack slots taken",name,kSlots);return -1;}
+    Pack& p=packs[slot];
     std::snprintf(p.name,sizeof p.name,"%s",name);
     p.cost=Cost{};
     const Memory before=MemoryNow();
@@ -770,7 +746,7 @@ int Request(const char* name) noexcept {
 State Poll(int id) noexcept {
     if(id<0 || id>=kSlots)return State::kNone;
     Finish(packs[id]);
-    if(packs[id].state==State::kClosing)TryClose(packs[id]);
+    if(packs[id].state==State::kClosing)TryClose(packs[id],false);
     return packs[id].state;
 }
 
@@ -792,8 +768,19 @@ void Tick() noexcept {
     bool closed=false;
     for(Pack& p:packs) {
         Finish(p);
-        if(!closed && p.state==State::kClosing)closed=TryClose(p);
+        if(!closed && p.state==State::kClosing)closed=TryClose(p,false);
     }
+}
+
+void SceneOver() noexcept {
+    int closed=0,left=0;
+    for(Pack& p:packs) {
+        if(p.state==State::kOpening && p.users<=0 && p.worker)WaitForSingleObject(p.worker,INFINITE);
+        Finish(p);
+        if(p.state==State::kClosing && TryClose(p,true))++closed;
+        if(p.state!=State::kNone && p.state!=State::kFailed)++left;
+    }
+    if(closed || left)Log("MAPPACK scene over: closed=%d still_open=%d of %d slots",closed,left,kSlots);
 }
 
 void MeasureHeap(bool on) noexcept { measureHeap=on; }
@@ -891,11 +878,7 @@ const wchar_t* Missing(void* cache,unsigned char* resource,const Name* names,int
             const WStr w=WStrOf(n.name);
             found=reinterpret_cast<TerrainFindFn>(image+kTerrainFind)(resource,&w)!=nullptr ||
                   MemberData(At<const unsigned char*>(resource,kMacData),n.name)!=nullptr;
-            if(!found && liveCount.load(std::memory_order_acquire)) {
-                AcquireSRWLockShared(&listLock);
-                found=PackMember(n.name)!=nullptr;
-                ReleaseSRWLockShared(&listLock);
-            }
+            if(!found && live.Count())found=PackMember(n.name)!=nullptr;
             break;
         }
         case Kind::kTexture:

@@ -31,6 +31,9 @@ bool Installed() noexcept;
 void PlacePacks(const std::vector<std::string>& packNames) noexcept;
 // TP::kAfterHudPublish (game thread): packs no user holds closed once nothing holds their resources any more.
 void Tick() noexcept;
+// The mission's scene going (game thread, its users' resources let go before): every pack no user holds closed now. Tick does
+// one a tick of a mission; the next place's packs, asked as its map loads, would find the slots still taken by the last one's.
+void SceneOver() noexcept;
 
 // Game thread. Pack `name` ([A-Za-z0-9_], Mods\MAP\<name>.MAC / .RAB / .MAD) asked for by one more user: opened on a
 // worker when it is not open yet (taken back when it was closing). The id, or -1 (logged: the hooks are not in, a file

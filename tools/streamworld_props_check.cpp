@@ -8,8 +8,10 @@
 #include "streamworld_packs.h"
 #include "streamworld_walk_logic.h"
 #include "ai_ground_logic.h"
+#include "map_packs_logic.h"
 #include <cstdio>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -762,6 +764,34 @@ void RetireChecks() {
     Check(drained==cap && f.Size()==0,"drained at the map's end");
 }
 
+// The open packs' list (src/map_packs_logic.h): a lookup loading a model out of one must not hold up the game thread putting
+// another in or taking one out, and none may be closed under it.
+void PackSlotChecks() {
+    using List=crew::mappacks::LiveList<4>;
+    static List list;
+    int caches[4]{};
+    unsigned char resources[4]{};
+    for(int i=0;i<2;++i)list.Add(i,&caches[i],&resources[i]);
+    List::Pass in;
+    Check(!list.Enter(&caches[1],in) && in.n==0 && list.Idle(0),"packs: a pack's own lookup goes to no other");
+    Check(list.Enter(nullptr,in) && in.n==2 && in.caches[1]==&caches[1],"packs: a lookup sees the open packs");
+    // This thread is now inside a slow load; the game thread's list changes go through meanwhile.
+    const HANDLE through=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+    std::thread game([&]{list.Add(2,&caches[2],&resources[2]);list.Remove(0);SetEvent(through);});
+    const bool went=WaitForSingleObject(through,5000)==WAIT_OBJECT_0;   // only a hang waits it out
+    Check(went,"packs: the list changes while a lookup loads");
+    const bool busy=!list.Idle(0);
+    list.Leave(in);
+    game.join();
+    CloseHandle(through);
+    Check(busy && list.Idle(0),"packs: one taken out is not closed until the lookup in it is over");
+    Check(list.Enter(nullptr,in) && in.n==2 && in.ids[0]==1 && in.ids[1]==2 && list.Count()==2,"packs: no new lookup in the one taken out");
+    list.Leave(in);
+    int seen=0;
+    Check(list.Any([&](unsigned char* r){++seen;return r==&resources[1];}) && seen==1,"packs: a read stops at its hit");
+    Check(!list.Any([](unsigned char*){return false;}),"packs: a read with no hit");
+}
+
 int FileMode(const char* path) {
     std::FILE* f=nullptr;
     if(fopen_s(&f,path,"rb") || !f){std::printf("cannot open %s\n",path);return 2;}
@@ -929,6 +959,7 @@ int main(int argc,char** argv) {
     TierChecks();
     CornerChecks();
     RetireChecks();
+    PackSlotChecks();
     StructureChecks();
     PackListChecks();
     WatchChecks();
