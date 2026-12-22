@@ -308,8 +308,8 @@ HECTOR_PLASMA_COLOR: tuple[float, float, float, float] = (0.8, 0.2, 3.0, 1.0)
 # for the clip's end, 0x227D75) and then its charge state 0x227DD0 waits 5.0 s (0x227E2E) = 360 frames; 401 launcher: `open`
 # (120 frames, 0x229B00) and it fires. The gatlings and 301's launcher fire at once (their first state is the firing one,
 # 0x2265A0 / 0x228F70 / 0x2270E0: those waits, 10 / 10 / 4 s, are how long they fire). EDF6's battery charges for
-# charge.time frames (+0x140 -> +0x2E8, counted down to the first shot, 0x6D5474..0x6D556A) and plays the class's charge
-# sound meanwhile (no effect: HECTOR_FX).
+# charge.time frames (+0x140 -> +0x2E8, counted down to the first shot, 0x6D5474..0x6D556A) and plays no sound or
+# effect of its own meanwhile (HECTOR_SE, HECTOR_FX).
 HECTOR_CHARGE: dict[str, float] = {'Hector301_Cannon': 180.0, 'Hector401_Cannon': 360.0, 'Hector401_Launcher': 120.0}
 
 # The weapons' look when they charge and fire, drawn by the plugin (src/edf41ai.cpp Effects), not by the battery: the battery's
@@ -328,6 +328,36 @@ HECTOR_FX: dict[str, tuple[int, float]] = {
     'Hector301_Launcher': (2, 0.0), 'Hector401_Launcher': (2, 0.0),
     'Hector301_Gatling': (3, 0.0), 'Hector401_Gatling': (3, 0.0),
     'Hector401_Shield': (0, 0.0),
+}
+
+# The weapons' sounds, 4.1's SEPRESET names as EDF41.exe's weapon constructors give them (301 cannon 0x225882 / 0x22589C, gatling
+# 0x2260A5, launcher 0x226B4B; 401 cannon 0x2277C0 / 0x2277DD, gatling 0x22869B / 0x2286B8, launcher 0x22964B), every cue in the
+# Hector's bank (tikyuu4_en_Hector.acb, HECTOR_COMMON's game_sound):
+#   fire    played with each shot (301 / 401 cannon 0x225C7E, 0x227EAA, 301 launcher 0x227291; 401's launcher fires at 0x229C70 with the
+#           same code but for the sound: its constructor loads the same preset and nothing plays it, a slip of 4.1's that the port
+#           does not copy); the gatlings' is an unbounded cue, started when the weapon starts
+#           firing and stopped when it ends (0x2265A0, 0x228F70): `loops`
+#   charge  the cannons', once as their charge state begins (0x2259EE, 0x227DE1)
+#   spin    the 401 gatling's drive, an unbounded cue: silent until its barrels are spun up by its first attack, then for good
+#           (0x228CC9..0x228DB4)
+# EDF6's SEPRESET has no entry for these cues, so no fire.se / charge.se can name them: src/edf41ai.cpp puts 4.1's entry
+# (edf41_se) into the battery's own fire sound and plays the other two itself (edf41_hector se).
+@dataclass(frozen=True)
+class HectorSound:
+    fire: str = ''
+    loops: bool = False
+    charge: str = ''
+    spin: str = ''
+
+
+HECTOR_SE: dict[str, HectorSound] = {
+    'Hector301_Cannon': HectorSound('ヘクトルキャノン発射', charge='ヘクトルキャノンチャージ'),
+    'Hector401_Cannon': HectorSound('ヘクトルカノン発射', charge='ヘクトルキャノンチャージ'),
+    'Hector301_Launcher': HectorSound('ヘクトルビーム発射'),
+    'Hector401_Launcher': HectorSound('ヘクトルビーム発射'),
+    'Hector301_Gatling': HectorSound('ヘクトルマシンガン', loops=True),
+    'Hector401_Gatling': HectorSound('ヘクトルガトリング発射', loops=True, spin='ヘクトルガトリング駆動'),
+    'Hector401_Shield': HectorSound(),
 }
 
 # The Hector variants 4.1's missions name (root SGO -> (generation, left arm, right arm, missions)). The letters are
@@ -3667,7 +3697,8 @@ def hector_fire(games: 'Games', files: dict[str, bytes], mine: dict, out: dsgo.N
     """gun_control's entries made to fire what 4.1's arms hold, and the AI's gun range their longest: each entry
     gets the bullet of its HectorWeapon, fire.count / interval / accuracy, and 4.1's time to the first shot as its
     charge (HECTOR_CHARGE; one frame for the weapons that fire at once). No battery effect (no effect_arc, no
-    charge / fire effect; the charge sound only on a cannon): the plugin draws 4.1's look (HECTOR_FX) at the muzzle,
+    charge / fire effect) and no sound of the template's: the plugin gives it 4.1's look (HECTOR_FX) at the muzzle and 4.1's
+    sounds (HECTOR_SE),
     `muzzles` (each gun's locator z on its arm bone).
     The weapon SGOs (in `files`: the closure holds them until prune) are checked against the table and give
     hector_weapon_range and bullet_custom_param. Damage is scaled to this object's HP / 4.1's HP. Node V11 in
@@ -3680,6 +3711,7 @@ def hector_fire(games: 'Games', files: dict[str, bytes], mine: dict, out: dsgo.N
     reach = 0.0
     ranges: list[float] = []
     fx: list[list[float]] = []
+    sounds: list[HectorSound] = []
     for gun, arm, entry, z in zip(a.guns, arms, entries, muzzles, strict=True):
         w = gun.fire
         if rel_of(arm[3]) != 'OBJECT/' + w.sgo:
@@ -3695,9 +3727,10 @@ def hector_fire(games: 'Games', files: dict[str, bytes], mine: dict, out: dsgo.N
         kind, glow = HECTOR_FX[w.cls]
         remove_key(battery, 'effect_arc')
         remove_key(battery.get('charge'), 'effect')
-        if kind != 1:
-            remove_key(battery.get('charge'), 'se')     # 4.1's launcher opens and its gatling spins up silently
+        remove_key(battery.get('charge'), 'se')         # the template's beam sounds; the plugin plays 4.1's
+        remove_key(battery.get('fire'), 'se')
         remove_key(battery.get('fire'), 'effect')
+        sounds.append(HECTOR_SE[w.cls])
         if kind:
             flash = weapon['muzzle_flash_param']
             if weapon.get('muzzle_flash_class') != 'MuzzleFlash01' or len(flash) < 9 or len(flash[8]) != 4:
@@ -3715,14 +3748,22 @@ def hector_fire(games: 'Games', files: dict[str, bytes], mine: dict, out: dsgo.N
         reach = max(reach, weapon_range)
     set_path(out, 'AiSettings/gun_attack/range', reach)
     # What Berserker's keys cannot say, for the plugin (src/edf41ai.cpp reads this key through the game's SGO accessors;
-    # the class never looks it up): each arm's own range (4.1 starts only the arms that reach the target), whether the
+    # the class never looks it up): each arm's sounds ([fire, loops, charge, spin], HECTOR_SE; '' none), its own
+    # range (4.1 starts only the arms that reach the target), whether the
     # two arms hold the same weapon class (4.1 then always fires both), 4.1's hector_ai_setting (back-off cycle), and each
     # arm's charge and fire look (HECTOR_FX).
     ai = [num(x) for x in mine['hector_ai_setting']]
     if len(ai) != 7:
         raise ValueError(f'hector_ai_setting has {len(ai)} numbers, not 7')
     out.set('edf41_hector', dsgo_value({'ranges': ranges, 'same_weapon': float(a.guns[0].fire.cls == a.guns[1].fire.cls),
-                                        'ai': ai, 'fx': fx}))
+                                        'ai': ai, 'fx': fx,
+                                        'se': [[s.fire, float(s.loops), s.charge, s.spin] for s in sounds]}))
+    played = sorted({n for s in sounds for n in (s.fire, s.charge, s.spin) if n})
+    if played:
+        table = [e for e in se41_table(games, tuple(played)) if e[0] in played]
+        if [e[0] for e in table] != played:
+            raise ValueError(f'4.1 SEPRESET: {[e[0] for e in table]}, not {played}')
+        out.set('edf41_se', dsgo_value(table))
 
 
 # The 4.1 Hector's weapons as the objects 4.1 makes of them (EDF41.exe, H; docs/edf41-hector-shield-re.md,

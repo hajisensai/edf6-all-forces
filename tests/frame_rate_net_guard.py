@@ -184,6 +184,8 @@ NATIVE_SENDERS = {'andryusha.cpp', 'dreadnought_turrets.inc', 'drill_net.cpp', '
                   'mech_jump.cpp',        # MechJumpFrame (vehicle stage kAfterStockInput): one MCJP on a press's rising edge
                   'aura.cpp',             # DomeFrame (the Tortuga's dome total, from AuraVehicleFrame): paced by vshield::DomeSendDue
                   'vehicle_shield.cpp',   # VehicleShieldFrame (vehicle stage kFrame): paced by vshield::SendDue (kSendMinMs, kHeartbeatMs)
+                  'edf41ai.cpp',          # BaseUpdateHook (the Hector's own update, a logic frame): one SWHY a kSwaySendEvery
+                                          # updates at most, only while this machine's hits added something
                   'ammo_ballistics.cpp'}  # SendVehicleFuze, only from payload.cpp PayloadFrame (vehicle stage kFrame): one AMFZ
                                           # a fuze key press (AmmoCycleWeapon*Fuze), else paced by ammo_net::Due (kRefreshMs)
 # the rest: vehicle input / object update hooks

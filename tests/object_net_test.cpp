@@ -12,6 +12,7 @@
 #include "../src/dreadnought_net.h"
 #include "../src/seat_turret_net.h"
 #include "../src/vehicle_shield_logic.h"
+#include "../src/hector_sway.h"
 #include <cstdio>
 #include <cstdlib>
 
@@ -66,7 +67,7 @@ int main() {
     }
     // Every kind the plugin registers has its own magic, and they fit the registry.
     const std::uint32_t magics[]={drill_net::kMagic,proteus_net::kMagic,sazabi_net::kMagic,seat_net::kPickMagic,edf41net::kMagic,
-        andryusha_net::kMagic,dreadnought_net::kMagic,seat_turret_net::kMagic,vshield::kMagic,vshield::kDomeMagic};
+        andryusha_net::kMagic,dreadnought_net::kMagic,seat_turret_net::kMagic,vshield::kMagic,vshield::kDomeMagic,hector::kSwayMagic};
     constexpr std::size_t kinds=sizeof(magics)/sizeof(magics[0]);
     for(std::size_t i=0;i<kinds;++i) {
         Check(magics[i]!=0,"a kind's magic is never 0");
@@ -75,7 +76,7 @@ int main() {
     Check(kinds<=object_net::kMostKinds,"the plugin's kinds fit the registry");
 
     // ---- the class table ----
-    Check(object_net::kClassCount==5,"five classes chained by name");
+    Check(object_net::kClassCount==6,"six classes chained by name");
     for(std::size_t i=0;i<object_net::kClassCount;++i) {
         const auto& c=object_net::kClasses[i];
         Check(object_net::ClassOf(c.id)==&c && c.name && *c.name,"each class once, named");
@@ -88,7 +89,8 @@ int main() {
     Check(object_net::SlotRva(*object_net::ClassOf(object_net::Class::bigBegaruta),object_net::kReceiveSlot)==0x17DEE98,"BigBegaruta slot 17");
     Check(object_net::SlotRva(*object_net::ClassOf(object_net::Class::v506),object_net::kReceiveSlot)==0x17DB4C8,"506 slot 17");
     Check(object_net::ClassOf(object_net::Class::eventAnimationObject)->table==0x17D4E90 &&
-          object_net::ClassOf(object_net::Class::ufoCarrier508)->table==0x17C9F50,"the EDF4.1 classes' tables");
+          object_net::ClassOf(object_net::Class::ufoCarrier508)->table==0x17C9F50 &&
+          object_net::ClassOf(object_net::Class::berserkerLarge)->table==0x17ADCF8,"the EDF4.1 classes' tables");
     Check(object_net::ClassOf(object_net::Class::eventAnimationObject)->stockReceive==0x54D770 &&
           object_net::ClassOf(object_net::Class::drill505)->stockReceive==0x6325B0,"GameObjectBase's and the vehicles' receivers");
 

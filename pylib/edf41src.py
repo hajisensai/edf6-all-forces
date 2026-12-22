@@ -1,8 +1,9 @@
 """Where the tools read EDF4.1 from at install time: the player's own EDF4.1, or an EDF4.1 asset pack.
 
-Two parts of the install convert EDF4.1's files into EDF6's Mods (tools/edf41_maps.py: the 16 mission maps,
-tools/edf41_sounds.py: the weapon sounds, the voices and their subtitle table). A player without EDF4.1 can have them
-from an asset pack instead: a folder holding exactly the EDF4.1 files those two read, as EDF4.1 lays them out, and a
+Parts of the install convert EDF4.1's files into EDF6's Mods (tools/edf41_maps.py: the 16 mission maps,
+tools/edf41_sounds.py: the weapon sounds, the voices and their subtitle table, pylib/edf41online.py: the nine missions
+4.1 has only online). A player without EDF4.1 can have them
+from an asset pack instead: a folder holding exactly the EDF4.1 files those read, as EDF4.1 lays them out, and a
 manifest (MANIFEST) with each one's size and SHA-256. tools/export_edf41_assets.py makes it from an EDF4.1 install
 (the share package carries it next to the installer, 2026-10-17 user: players without 4.1 get its maps and sounds too).
 
@@ -11,6 +12,7 @@ manifest (MANIFEST) with each one's size and SHA-256. tools/export_edf41_assets.
     <pack>/SOUND/PC/...                4.1's loose sound files, as they are
     <pack>/mods/Plugins/subtitles*.txt the subtitle plugin's text, when the exporting 4.1 had it
     <pack>/MENU/MENU_BG01.SGO|RAB|CAS  the HQ background (tools/edf41_menu_bg.py), unpacked from 4.1's Root.cpk
+    <pack>/MISSION/...                 the nine online missions (pylib/edf41online.py), unpacked from 4.1's Root.cpk
 
 `source` is what the converters fingerprint the file by in EDF4.1 itself (a MAP file: the archive's [unpacked size,
 CRC]; a loose file: [size, mtime ns]): a map or sound group converted from EDF4.1 is current from the pack made of the
@@ -40,7 +42,7 @@ KIND = 'edf41-assets'
 FORMAT = 1
 ENV = 'EDF41_ASSETS'
 FOLDER = 'edf41'          # next to the installer
-TOP = ('MAP', 'SOUND', 'mods', 'MENU')   # the folders a pack's files are in
+TOP = ('MAP', 'SOUND', 'mods', 'MENU', 'MISSION')   # the folders a pack's files are in
 
 
 def is_pack(path: str | None) -> bool:
