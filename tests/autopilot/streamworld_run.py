@@ -9,7 +9,7 @@ blocks were recycled, then a tank is parked by the first crater and left to sett
 the game is quit, everything put back, and tests/autopilot/streamworld_analyze.py prints the verdict.
 
   python tests/autopilot/streamworld_run.py [--dist 50000] [--speed 400] [--slots 9] [--digs 3] [--tow] [--mission range]
-                                             [--place PLACE]
+                                             [--place PLACE | --battle PLACE]
 
 --tow flies the player's own soldier round the track (put on the track point every frame by the stock warp, its velocity
 set along it; the velocity alone tops out at ~212 m/s) instead of a virtual focus: the blocks follow the game's own foci (the player and its 3 s look-ahead), the camera and the move area a
@@ -20,6 +20,11 @@ script names AF_PLACE_PRAGUE instead of the range's map, its points are moved to
 hi-res pack come from the model pack's worldmap_hires folder (tools/worldhires_pack.py); all put back after. The verdict then
 also wants the place's own rows (streamworld_analyze.place_problems): the name redirected, the heights read, the physics world at
 +-6000 with the ini off, live on the place.
+
+--battle sakae runs that place's own mission (tools/bigworld_mission.py) as the installer put it in, nothing of it replaced: no
+racetrack, `probe streamworld away` instead (after 14 s the player is put in the window's corner, 30 s later back at the start).
+The verdict (streamworld_analyze.battle_problems) wants the place's rows, both navigation files under the place's name, and the
+fight going on with nobody there and after the return.
 
 Needs build.cmd's build/Mods/Plugins/EDF6VehicleCrew.dll and `cmake --build build --target EDF6Autopilot`'s
 build/tools/EDF6Autopilot.dll. Waits for the game queue (pylib/gamelease.py; already held under EDF6_GAME_LEASE: no
@@ -39,15 +44,17 @@ import gamedir  # noqa: E402
 import gamelease  # noqa: E402
 import launch_log  # noqa: E402
 import make_bigmap  # noqa: E402
+import make_edf5_campaign  # noqa: E402
 import streamworld  # noqa: E402
 import streamworld_analyze as analyze  # noqa: E402
 import streamworld_place  # noqa: E402
+import worldmap  # noqa: E402
 
 ENDED = ('SWRUN done', 'SWRUN stop', 'SWRUN request refused', 'SWRUN refused')
 
 
 def options(argv: list[str]) -> dict:
-    o = {'dist': 50000, 'speed': 400, 'slots': 9, 'digs': 3, 'mission': 'range', 'tow': 0, 'place': ''}
+    o = {'dist': 50000, 'speed': 400, 'slots': 9, 'digs': 3, 'mission': 'range', 'tow': 0, 'place': '', 'battle': ''}
     rest = list(argv)
     while rest:
         a = rest.pop(0)
@@ -59,10 +66,18 @@ def options(argv: list[str]) -> dict:
             o['mission'] = rest.pop(0)
         elif a == '--place':
             o['place'] = rest.pop(0).lower()
+        elif a == '--battle':
+            o['battle'] = rest.pop(0).lower()
         else:
             raise SystemExit(f'unknown option {a}\n{__doc__}')
     if o['place'] and o['mission'] != 'range':
         raise SystemExit('--place is the test range\'s ground: not with --mission')
+    if o['battle']:
+        keys = make_edf5_campaign.definition_keys(make_edf5_campaign.RANGE)
+        key = worldmap.place_key(o['battle'])
+        if o['place'] or o['mission'] != 'range' or key not in keys:
+            raise SystemExit(f'--battle takes a real place alone (got {o["battle"]})')
+        o['mission'] = f'range:{keys.index(key)}'
     return o
 
 
@@ -72,6 +87,9 @@ def until_ended(log: str, start: int):
     def watch() -> None:
         while True:
             rows = analyze.this_run(analyze.rows_since(log, start))
+            if any('SWBATTLE return' in r for r in rows):
+                time.sleep(10)    # some of the fight after it
+                return
             if any(part in r for r in rows for part in ENDED):
                 return
             time.sleep(1)
@@ -102,6 +120,8 @@ def main(argv: list[str]) -> int:
         print('the game is running: close it first (this run never touches a running game)')
         return 1
     probe = (f'probe streamworld racetrack dist={o["dist"]} speed={o["speed"]} slots={o["slots"]} digs={o["digs"]} tow={o["tow"]}')
+    if o['battle']:
+        probe = 'probe streamworld away'
     # the scene, the first ring, the memory's settling (at most 180 s, src/streamworld.cpp kMostSettleMs), the far shot, the
     # flight, the tank's 30 s to appear and 12 s to settle, with room to spare
     seconds = 400 + o['dist'] // max(1, o['speed'])   # 40 s of it the far shot's (src/streamworld.cpp kFarMostMs)
@@ -126,7 +146,7 @@ def main(argv: list[str]) -> int:
                 start = analyze.log_size(log)
                 try:
                     rc = drive.run(game, o['mission'], 1, seconds, None, place=tuple(files),
-                                   ini=('RangePlace=1', 'TerrainDestruction=1'),
+                                   ini=('RangePlace=1', 'TerrainDestruction=1', *(('Debug=1',) if o['battle'] else ())),
                                    extra=(probe,), during=until_ended(log, start))
                 finally:
                     with open(kept, 'w', encoding='utf-8', newline='\n') as f:
@@ -154,6 +174,10 @@ def main(argv: list[str]) -> int:
         print('\n'.join([f'no SWRUN run in this launch\'s log ({kept}; drive.py rc {rc})', *(analyze.crash(launch) or [
             'the probe never got the request: see PROBE streamworld in the autopilot log'])]))
         return 1
+    if o['battle']:
+        why = analyze.battle_problems(launch, o['battle'])
+        print('\n'.join([f'battle of {o["battle"]} (drive.py rc {rc})', *('  ' + w for w in why), 'FAIL' if why else 'PASS']))
+        return 1 if why else 0
     lines, ok = analyze.table(analyze.analyze(rows, dist=float(o['dist'])), f'racetrack (drive.py rc {rc})')
     print('\n'.join(lines))
     for why in analyze.place_problems(launch, o['place']) if o['place'] else ():

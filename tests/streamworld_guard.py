@@ -85,4 +85,13 @@ check(m and float(m.group(1)) == layers.ROAD_CELL, 'the road material\'s cell')
 m = re.search(r'kFarTiles=(\d+)', header)
 check(m and streamworld.POOL - int(m.group(1)) >= streamworld.RING, 'the far tiles leave the ring its slots')
 check(ws.SLOPE_STEP / 2 * max(abs(x) for c in ws.CLUMPS for x, _, _ in c) < ws.FOOT_MISS, 'a clump\'s slope step keeps its trunks in the ground')
+# the ground that stays under a place's mission: the core's blocks, the navigation mesh, the points
+import placenav  # noqa: E402
+
+with open(os.path.join(ROOT, 'src', 'streamworld_logic.h'), encoding='utf-8') as f:
+    logic = f.read()
+m = re.search(r'kCoreLo=(-?\d+),kCoreHi=(-?\d+)', logic)
+check(m and (-int(m.group(1)) * streamworld.BLOCK, (int(m.group(2)) + 1) * streamworld.BLOCK) == (placenav.HALF, placenav.HALF),
+      'the core is the navigation mesh\'s square')
+check(all(call in runtime for call in ('AppendCore(', 'PlaceNavigationPath(')), 'the core is laid and the navigation files are the place\'s')
 print(f'streamworld_guard: {checks} checks')

@@ -243,6 +243,13 @@ check(all(len(sa.place_problems(place[:i] + place[i + 1:], 'prague')) == 1 for i
 check(len(sa.place_problems(place, 'sakae')) == 6, 'another place\'s rows do not count')
 check(sa.place_problems(place + ['7 STREAMWORLD refused: x'], 'prague') == ['STREAMWORLD refused: x'], 'a refusal is said')
 check(len(sa.place_problems(place + ['9 SWPROP ready block=(1,0) props=2 singles=1 fars=0 skipped=0 failed=1 ms=4'], 'prague')) == 1, 'a tree that failed is said')
+fight = '12 SWBATTLE complete=1 players=1 blocks=9 player=({0},{0}) allies={1} hp=900.0 enemies={2} hp=5000.0'
+battle = [*place, '10 STREAMWORLD navigation (small agents): app:/Map/AF_PLACE_PRAGUE', '10 STREAMWORLD navigation (big agents): app:/Map/AF_PLACE_PRAGUE',
+          fight.format(0, 13, 30), '13 SWBATTLE departure to (4720.0,3.0,4720.0)', fight.format(4720, 13, 30),
+          '14 SWBATTLE return to (0.0,3.0,0.0)', fight.format(0, 12, 21)]
+check(sa.battle_problems(battle, 'prague') == [], 'a battle fought on: nothing to say')
+check(all(sa.battle_problems(battle[:i] + battle[i + 1:], 'prague') for i in range(len(place), len(battle))), 'each missing row of a battle is said')
+check(len(sa.battle_problems([*battle[:-1], fight.format(0, 12, 0)], 'prague')) == 1, 'enemies gone while nobody was there is said')
 import streamworld_place
 import streamworld
 src = f'\tPreloadMap("{streamworld.RANGE_PATH}", "fine", -1);\n\tMap("{streamworld.RANGE_PATH}", "fine");\n'.encode()

@@ -116,7 +116,7 @@
 
 | 系统 | 原版怎么取建筑 | 插件物件 | 处理 |
 |---|---|---|---|
-| 寻路 / navmesh 障碍 | 地图加载时读离线烘好的导航资源（`0xEF180`：`World+0x28` = 资源 +0x50，头 `DMVN` 版本 0x130，+0x14 障碍数，开关字节初值 1）；`0xEC160` 只排一条命令（`0xEB8B0`），执行时对两个 ai::World 调 `0xF39A0` 按记录号翻 `World+0x38[idx]` 的开关。运行时只能开关已有障碍（H） | 不在烘好的表里 | **已实现**（`src/ai_obstacle.h`）：挂上时对 world 0 / 1 各调 `0xEBCE0(aiMgr [0x20B2AB8], &shared_ptr, world, cinfo)` 登记模板轮廓（模板坐标系的点 + 物件矩阵，cinfo +8 vec4 点、+0x18 点数、+0x20 行矩阵、+0x60 过滤器空＝全层）。构造 `0xEA500` 当场把点抄进点云轮廓生成器 `0xD57EC0`，命令 `0xEB780` → `0xF27C0` 把第二份引用放进 `World+0x2110`；`0xF3AA0` 每步摘掉 use_count 为 1 的（H）。所以撤销＝放掉自己那份：被毁（每台机器各自看 +0x188）、块开始拆除时放。任务结束时与物件同规则：属于旧地图的不放（留在 stuck 里）。点的 w 原版从 SGO 记录取，生成器不读（M），填 0。原点平移：导航网格不随平移（`streamworld_shift.cpp` 跳过 navmesh），障碍按挂上时的游戏坐标登记，块按新原点重挂时重新登记。流式块本身没有导航网格（`docs/streamworld-re.md` §8），那里的地面单位走插件自己的栅格寻路（`ground_navigation.cpp`，按地图射线取地面与净空）：挂上、被毁、拆除时都调 `navchanges::Changed(占地盒)`，让经过这片的路线重搜，射线自然碰到新楼的碰撞体。日志：`SWPROP ready ... obstacles=`（本块登记数）、`teardown ... obstacles_released=`、`obstacle gone id= (destroyed)`、summary 的 `obstacles_live / obstacles_in / obstacles_out` |
+| 寻路 / navmesh 障碍 | 地图加载时读离线烘好的导航资源（`0xEF180`：`World+0x28` = 资源 +0x50，头 `DMVN` 版本 0x130，+0x14 障碍数，开关字节初值 1）；`0xEC160` 只排一条命令（`0xEB8B0`），执行时对两个 ai::World 调 `0xF39A0` 按记录号翻 `World+0x38[idx]` 的开关。运行时只能开关已有障碍（H） | 不在烘好的表里 | **已实现**（`src/ai_obstacle.h`）：挂上时对 world 0 / 1 各调 `0xEBCE0(aiMgr [0x20B2AB8], &shared_ptr, world, cinfo)` 登记模板轮廓（模板坐标系的点 + 物件矩阵，cinfo +8 vec4 点、+0x18 点数、+0x20 行矩阵、+0x60 过滤器空＝全层）。构造 `0xEA500` 当场把点抄进点云轮廓生成器 `0xD57EC0`，命令 `0xEB780` → `0xF27C0` 把第二份引用放进 `World+0x2110`；`0xF3AA0` 每步摘掉 use_count 为 1 的（H）。所以撤销＝放掉自己那份：被毁（每台机器各自看 +0x188）、块开始拆除时放。任务结束时与物件同规则：属于旧地图的不放（留在 stuck 里）。点的 w 原版从 SGO 记录取，生成器不读（M），填 0。原点平移：导航网格不随平移（`streamworld_shift.cpp` 跳过 navmesh），障碍按挂上时的游戏坐标登记，块按新原点重挂时重新登记。真实地点的中央 ±2048 m 有自己的导航网格（`docs/streamworld-data.md` §11），障碍就登记在它上面；测试场和中央以外的流式块没有，那里的地面单位走插件自己的栅格寻路（`ground_navigation.cpp`，按地图射线取地面与净空）：挂上、被毁、拆除时都调 `navchanges::Changed(占地盒)`，让经过这片的路线重搜，射线自然碰到新楼的碰撞体。日志：`SWPROP ready ... obstacles=`（本块登记数）、`teardown ... obstacles_released=`、`obstacle gone id= (destroyed)`、summary 的 `obstacles_live / obstacles_in / obstacles_out` |
 | 雷达 / 小地图 | `0x82B4D0`（HUiHudRader 槽 2）只画阵营单位、道具箱、标记和地图边界，不引用 MapMgr（H） | 原版建筑也不画 | 无需处理 |
 | AI 视线 / 射击遮挡 | 物理射线（`0x62DE60` → `0x11A7EE0`），命中 body 经 `0x108260` 找回对象（H） | 刚体由原版槽 0 `0x159310` 建，层同原版建筑，会挡（M）；前提是登记了 MapMgr+0xD8（探针已做） | 无需处理 |
 | 支援空投 / 炮击 | 落点即标记弹的物理命中点（层 22 射线 `0x233BD0`），集装箱刚体直落（`0x5E8C00`），无避让搜索（M） | 会被打中 / 压到，与原版建筑相同 | 无需处理 |
@@ -152,7 +152,7 @@ python tools/streamworld_props_buildings.py --json DIR/prague.buildings.json --m
 一条命令（父会话排队跑，子代理不排）：
 
 ```
-python tests/autopilot/streamworld_props_run.py [--dist 100000] [--speed 200] [--destroy 6] [--break 4] [--settle 60] [--place PLACE]
+python tests/autopilot/streamworld_props_run.py [--dist 100000] [--speed 200] [--destroy 6] [--break 4] [--settle 60] [--walk 3] [--place PLACE]
 ```
 
 `--place sakae` 在那个真实地点上跑同一套（`tests/autopilot/streamworld_place.py` 现场生成它的楼和树，跑完还原），不用测试生成器的物件；另外判地点自己的那些行。
@@ -176,9 +176,10 @@ python tests/autopilot/streamworld_props_run.py [--dist 100000] [--speed 200] [-
 | 破坏重放 | 被毁 id 有 `SWPROP fell`（槽 14 当场记到）和 destroyed 事件；它的块在破坏之后有 `SWPROP teardown`（探针只挑回收过的块），且之后的 replay 为 destroyed=1、flag=1（槽 15 拒绝，不再播倒塌）——没有远景组的物件只在近处出现（§8.1），回收后只有 watch 行显示它又进了近处（want=1 或 dist ≤ 近处半径）才要求重放，没再进近处的记一条 note 不判；有组的回收后一律要重放；watch 行没有 want= 或 dist 为负（没量到，旧日志里块记录不在时就是 -1）的不当作「没再进近处」，判失败；有 `_gr` 时 render ≠ 0（地面模型已登记绘制；游戏线程当 tick 重建的废墟（Succeed / Relay）其 replay 行在下一 tick 记：Preload 构造只把 umbra 注册入队，`0x11D9C0` 在下一步 `OnWorldStepBegin 0x705A60` 才冲刷，当 tick 读必为 0），无 `_gr` 时 none=1；没有 `SWPROP let go ... fell=0`（没倒的对象被原版放掉） |
 | 部件 | 被打掉的部件在之后的 replay 的 omit 里 |
 | 内存 | racetrack 的 `SWMEM phase=lap` commit：第 2 圈起逐圈差的中位数 ≤ 1 MB，至少 6 个差；最大单步只报告不判（测试场自己有一次性约 62 MB 台阶） |
+| 走位 | `SWPTEST path` 的 walkers > 0、arrived = walkers、inside = 0（下文） |
 | 卡住 | 最后一条 summary 的 stuck = 0 |
 
-「敌人 / NPC 寻路不穿楼」：全自动的走位判据没做。能量化的是上表的登记 / 撤销 / 被 world 收下三组计数，加上离线可核：原版 AI 只认导航网格与动态障碍，障碍登记且被 world 收下（`in_world`）就进了它的剪切；插件自己的地面寻路按地图射线判净空，挂上 / 拆除时 `navchanges::Changed` 让经过的路线重搜。要做走位判据，下一步是让探针在一栋带轮廓的物件两侧各放一个地面单位、命令它走向另一侧，判它的路径点不进入轮廓（`SWPTEST path inside=0`）。
+走位判据（`probe swprops walk=N`，跑法默认 3；`src/streamworld_walk.cpp`，纯逻辑 `src/streamworld_walk_logic.h`）：跑道开始前，等近处物件挂齐，在离玩家最近的 N 栋独立物件（轮廓短边 ≥ 6 m、长边 ≤ 60 m，四周 5 m 内没有别的物件）两侧各造一名支援兵，用地图面板的移动命令让他走到对面。直线必然穿过轮廓。每帧判他跟着的路径（原版导航网格的拐点，或插件栅格寻路的路点，取当时在用的那个）每一段和他的站位；深入轮廓超过 1 m 算 inside（轮廓是可见部件的外盒，屋檐和招牌会伸到人行道上方）。最多 90 s，走完撤掉士兵，跑道才开始。日志是每人一行 `SWPTEST walker id= arrived= left= points= inside= deepest= navmesh= grid=`（后两项是各走法的帧数）和汇总 `SWPTEST path asked= walkers= arrived= lost= points= inside=`。这条只判士兵；敌人没有单独造来走：它们用同一套原版寻路代理和同两个 ai::World，障碍是否进了 world 由上表 `in_world` 判。
 
 ## 8. 分级：近处单栋 + 远景合并低模（SWPR v3）
 

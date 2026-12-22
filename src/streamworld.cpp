@@ -2276,7 +2276,11 @@ void LiveTick() noexcept {
     AddHolds(foci);
     if(!placeBase.empty()) {
         sw::AppendCore(foci,held,coreDue ? &standing : nullptr);
-        coreDue=false;
+        // Due until every one of it is laid: the player's own ring goes first in a frame's slot changes.
+        if(coreDue) {
+            coreDue=false;
+            for(const auto& k:standing)coreDue=coreDue || !KeyLive(k);
+        }
     }
     for(const sw::Focus& f:extraFoci)foci.push_back(f);
     extraFoci.clear();
@@ -3092,8 +3096,9 @@ void StreamWorldTick() noexcept {
     flushed=false;
     FreeRetired(false);
     if(phase==Phase::kWaiting)Lay();
-    // A request waits while the ground does (not consumed: the next tick sees it again).
-    if(phase!=Phase::kWaiting && pending.exchange(false,std::memory_order_acq_rel)) {
+    // A request waits while the ground does, and while the props probe's soldiers walk (not consumed: the next tick sees
+    // it again).
+    if(phase!=Phase::kWaiting && !StreamWorldPropsWalking() && pending.exchange(false,std::memory_order_acq_rel)) {
         AcquireSRWLockExclusive(&requestLock);
         const sw::ProbeRequest r=queued;
         ReleaseSRWLockExclusive(&requestLock);

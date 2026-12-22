@@ -324,7 +324,7 @@ public:
         if(env_.Host())return HostDig(e);
         e.seq=1;
         if(!ValidEvent(e) || !env_.Online() || !key_.run)return 0;
-        env_.SendHost(EncodeDig(key_,e));
+        env_.SendHost(EncodeDig(Mine(),e));
         return 0;
     }
     // A block state event made here (a channel's; `data` at most kMostStateBytes). The host (offline too): numbered in the
@@ -337,7 +337,7 @@ public:
         if(!ValidState(st))return 0;
         if(env_.Host())return HostState(std::move(st));
         if(!env_.Online() || !key_.run)return 0;
-        env_.SendHost(EncodeState(key_,st,Kind::report));
+        env_.SendHost(EncodeState(Mine(),st,Kind::report));
         return 0;
     }
     // The host, every hash period: the table's count, head and hash to every peer; the answered asks forgotten.
@@ -421,6 +421,8 @@ public:
         }
     }
 private:
+    // What a guest asks for is asked over the ground it has itself: the host refuses it when that is not the room's.
+    RunKey Mine() const { return RunKey{env_.Data(),key_.run}; }
     void HostKey() { if(env_.Host())key_=RunKey{env_.Data(),run_}; }
     void Clear() {
         if(!states_.empty()){states_.clear();byBlock_.clear();env_.ClearStates();}

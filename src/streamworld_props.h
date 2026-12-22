@@ -22,6 +22,9 @@ void StreamWorldPropsTick() noexcept;
 // RP::kMissionState after ResetStreamWorld: the run's props let go (their objects are the ended map's scene's), the
 // state table cleared, the new map's table taken.
 void ResetStreamWorldProps() noexcept;
+// Whether the probe's walk (streamworld_walk.h) was asked for and is not over: the racetrack waits for it (the player
+// and the props near them stay where they are meanwhile). Any thread.
+bool StreamWorldPropsWalking() noexcept;
 // The room's block state events of StateChannel::objects (streamworld_net.h): every machine's, in the room's order.
 void StreamWorldPropsState(std::uint32_t seq,double x,double z,const unsigned char* data,std::size_t size) noexcept;
 void StreamWorldPropsStatesClear() noexcept;

@@ -13,6 +13,8 @@ docs/streamworld-props.md §7): the SWRUN racetrack (src/streamworld.cpp) recycl
                printed;
   - jump       each SWPTEST jump (the player warped: SWPROP jump; no prefetch sees one coming): its near singles all
                standing within MOST_JUMP_SETTLE_MS of it (missing_ms); one cut by the next jump sooner is a note;
+  - walk       asked for (`probe swprops walk=N`, the runner's default): soldiers were sent across standing props, all of them
+               got to the other side, and no point of a path they followed, nor they, came inside an outline (inside=0);
   - far        with far groups in the table, some far model attached (SWPROP far in); none of a group attached after a
                member's destroyed event (a marked group keeps its singles in their end state: docs §8.3);
   - frames     each SWPTEST frames window's p99 after the first at most MOST_FRAME_P99_MS, or, when over, not the props':
@@ -93,6 +95,27 @@ def analyze(rows: list[str]) -> dict:
         why.append('the probe never armed (SWPTEST armed)')
     elif not armed[-1].get('destroyed') or armed[-1].get('destroyed') != armed[-1].get('asked_destroy'):
         why.append(f'the probe destroyed {armed[-1].get("destroyed")} of {armed[-1].get("asked_destroy")} asked')
+
+    # --- the walk ---
+    if any(p.get('walk') for p in _rows(rows, 'SWPTEST start')):
+        walked = _rows(rows, 'SWPTEST path')
+        if not walked:
+            why.append('the walk asked for never ended (no SWPTEST path)')
+        else:
+            p = walked[-1]
+            n = p.get('walkers', 0)
+            if not n:
+                why.append('no soldier was sent across a prop: ' + next((r for r in rows if 'SWPTEST walk start' in r), 'no SWPTEST walk start'))
+            if p.get('inside', 0):
+                why.append(f'{p["inside"]} of {p.get("points")} path points inside an outline: ' + '; '.join(
+                    f'id {w.get("id")} {w.get("inside")} up to {w.get("deepest")} m deep' for w in _rows(rows, 'SWPTEST walker') if w.get('inside')))
+            if p.get('arrived', 0) != n:
+                why.append(f'{p.get("arrived")} of {n} walkers got round their prop: ' + '; '.join(
+                    f'id {w.get("id")} lost={w.get("lost")} ordered={w.get("ordered")} left={w.get("left")} m'
+                    for w in _rows(rows, 'SWPTEST walker') if not w.get('arrived')))
+            if n and not p.get('points', 0) > n:
+                why.append(f'{p.get("points")} path points judged for {n} walkers')
+            notes.append(f'{p.get("arrived")} of {n} walkers got round a prop, {p.get("inside")} of {p.get("points")} path points in an outline')
 
     # Rows in order with their index, to pair what came after what.
     indexed = list(enumerate(rows))

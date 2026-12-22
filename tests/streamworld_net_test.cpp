@@ -284,6 +284,61 @@ int main() {
         CHECK(host.states.empty() && host.cleared>=1 && host.room.States().empty());
         all.pop_back();
     }
+    // A big-world mission (tools/bigworld_mission.py): the host's script makes its enemies at a site while the players are
+    // spread over the place, one of them joining late, and a machine whose place data is another build's.
+    {
+        Machine h(11,true),a(12,false),b(13,false),other(14,false);
+        a.hostPeer=b.hostPeer=other.hostPeer=11;
+        other.data=kData^0xFF;
+        all={&h,&a,&b,&other};
+        h.peers={12};
+        h.room.Start(500);a.room.Start(0);
+        h.room.HashRound();
+        Deliver();
+        // The players and the sites of a battle: the host at the start, a guest at site a, the other at site d.
+        const double at[3][2]={{-8,32},{-60,-764},{1408,-896}},site[2]={-1148,356};
+        // craters under the site and across a block seam, before the second guest is there
+        for(int i=0;i<6;++i)h.room.Dig(0,site[0]+9.0*i,site[1]-7.0*i,8.0,2.0);
+        a.room.Dig(1,-1024.0,356.0,12.0,3.0);   // a guest's, on a seam
+        const unsigned char fell[]={1};
+        h.room.PostState(StateChannel::objects,site[0],site[1],fell,1);   // a house of the site gone
+        Deliver();
+        h.peers={12,13,14};
+        b.room.Start(0);other.room.Start(0);
+        h.room.Joined(13);h.room.Joined(14);
+        Deliver();
+        CHECK(Agree(h,a) && Agree(h,b) && b.game.Count()==7 && b.states.size()==1 && a.states.size()==1);
+        // A machine with other data never gets this far (mod_room.h refuses it at the door, tests/mod_room_test.cpp);
+        // what it asks for all the same is over its own ground, and refused.
+        const std::uint32_t refused=h.room.Counts().dropped;
+        CHECK(other.room.Dig(1,site[0],site[1],30.0,9.0)==0 && other.room.PostState(StateChannel::objects,site[0],site[1],fell,1)==0);
+        Deliver();
+        CHECK(h.room.Counts().dropped==refused+2 && h.game.Count()==7 && h.states.size()==1 && Agree(h,a) && Agree(h,b));
+        // Every machine has the whole core laid at once, wherever its own player is, and keeps it: the enemies the host
+        // makes at the far site have the same ground under them everywhere.
+        const Machine* const three[3]={&h,&a,&b};
+        for(int m=0;m<3;++m) {
+            std::vector<Slot> slots(kPoolSlots);
+            for(const int who:{m,(m+1)%3}) {   // at its place, and once it walked to another's
+                std::vector<Focus> f{{at[who][0],at[who][1],1536.0,kPlayer}};
+                std::set<BlockKey> keep;
+                std::vector<BlockKey> urgent;
+                AppendCore(f,keep,&urgent);
+                Occupancy occupied;
+                Window window;window.half=6000;
+                occupied.Add(window,static_cast<float>(site[0]),static_cast<float>(site[1]),false);
+                occupied.Append(f,keep,urgent);
+                const std::size_t core=static_cast<std::size_t>((kCoreHi-kCoreLo+1)*(kCoreHi-kCoreLo+1));
+                CHECK(urgent.size()==core);   // the site's block is one of them
+                for(int frame=0;frame<3;++frame)   // the player's own ring goes first: the core is due until it is all laid
+                    ApplyOps(slots,Plan(f,slots,keep,PlanParams{static_cast<int>(core),512.0},&window).ops);
+                for(const BlockKey& k:urgent)CHECK(std::any_of(slots.begin(),slots.end(),[&k](const Slot& s){return s.used && s.key==k;}));
+            }
+            CHECK(SurfaceY(three[m]->game,kRangeOriginY,site[0],site[1])==SurfaceY(h.game,kRangeOriginY,site[0],site[1]));
+            CHECK(three[m]->room.StatesIn(BlockOf(site[0],site[1])).size()==1);
+        }
+        all.clear();
+    }
     std::printf("%s (%d failures)\n",g_fail ? "FAIL" : "ok",g_fail);
     return g_fail ? 1 : 0;
 }

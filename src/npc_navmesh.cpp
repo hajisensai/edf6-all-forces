@@ -325,4 +325,16 @@ bool Slide(unsigned char* h,const float* pos,float* dir,bool* jump) noexcept {
     npc::navmesh::ApplySlide(pos,turned,result[4]!=0,dir,jump,Changed);
     return true;
 }
+
+int PathAhead(const unsigned char* h,const float* pos,float* out,int most) noexcept {
+    unsigned char* agent=nullptr;
+    if(!ready || !ReadAgent(h,&agent))return 0;
+    const int n=ReadCorners(agent);
+    if(n<2)return 0;
+    int k=0;
+    for(int i=npc::navmesh::NextCorner(corners,n,pos);i<n && k<most;++i,++k) {
+        out[k*3]=corners[i].x;out[k*3+1]=corners[i].y;out[k*3+2]=corners[i].z;
+    }
+    return k;
+}
 }  // namespace crew::navmesh

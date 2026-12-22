@@ -6,14 +6,15 @@ background and asks two probes:
 
   probe streamworld racetrack ... tow=1 digs=0   the player towed round the track (the props' prefetch follows the player),
                                                  blocks recycled every lap, SWMEM by lap;
-  probe swprops destroy=N break=M settle=S       after S s, N props destroyed the stock's forced way and M with a part
+  probe swprops walk=W destroy=N break=M settle=S   first, a soldier on each side of W outlined props sent to the other
+                                                 side: no point of their paths in the outline (the track waits); after S s, N props destroyed the stock's forced way and M with a part
                                                  hidden; the frames and the obstacles every 10 s.
 
 Once SWRUN done (or a stop) is logged the game is quit, everything put back, and
 tests/autopilot/streamworld_props_analyze.py prints the verdict. Only this launch's rows are kept, in
 build/streamworld_props_run.log; a crash is reported as its CRASH row.
 
-  python tests/autopilot/streamworld_props_run.py [--dist 100000] [--speed 200] [--destroy 6] [--break 4] [--settle 60] [--place PLACE]
+  python tests/autopilot/streamworld_props_run.py [--dist 100000] [--speed 200] [--destroy 6] [--break 4] [--settle 60] [--walk 3] [--place PLACE]
 
 --place prague: the same on that real place (tests/autopilot/streamworld_place.py): its ground, its real buildings and woods, made
 here as the installer makes them, instead of the generator's props; the place's own rows are judged too
@@ -47,7 +48,7 @@ ENDED = ('SWRUN done', 'SWRUN stop', 'SWRUN request refused', 'SWRUN refused')
 
 def options(argv: list[str]) -> dict:
     # dist: a lap is 10.8 km; the memory rule wants 6 lap-to-lap steps from lap 2 on (8 laps: 86.4 km; run 2's 80 km gave 5)
-    o = {'dist': 100000, 'speed': 200, 'destroy': 6, 'break': 4, 'settle': 60, 'place': ''}
+    o = {'dist': 100000, 'speed': 200, 'destroy': 6, 'break': 4, 'settle': 60, 'walk': 3, 'place': ''}
     rest = list(argv)
     while rest:
         a = rest.pop(0)
@@ -92,8 +93,8 @@ def main(argv: list[str]) -> int:
         print('the game is running: close it first (this run never touches a running game)')
         return 1
     track = f'probe streamworld racetrack dist={o["dist"]} speed={o["speed"]} slots=9 digs=0 tow=1'
-    props = f'probe swprops destroy={o["destroy"]} break={o["break"]} settle={o["settle"]}'
-    seconds = 400 + o['dist'] // max(1, o['speed'])
+    props = f'probe swprops destroy={o["destroy"]} break={o["break"]} settle={o["settle"]} walk={o["walk"]}'
+    seconds = 560 + o['dist'] // max(1, o['speed'])
     kept = os.path.join(drive.ROOT, 'build', 'streamworld_props_run.log')
     files = {} if o['place'] else gen.build(game)
     bad = gen.verify(files) if files else []
@@ -126,7 +127,7 @@ def main(argv: list[str]) -> int:
                     rc = drive.run(game, 'range', 1, seconds, None, place=tuple(mine),
                                    ini=('RangePlace=1', 'TerrainDestruction=1',
                                         'StreamWorldProps=1'),
-                                   extra=(track, props), during=until_ended(log, start))
+                                   extra=(props, track), during=until_ended(log, start))
                 finally:
                     with open(kept, 'w', encoding='utf-8', newline='\n') as f:
                         f.write('\n'.join(analyze.launch_rows(log, start)) + '\n')

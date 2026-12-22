@@ -4974,6 +4974,19 @@ int NpcSquadMembers(const void* top,ObjRef* out,int most) noexcept {
         return k;
     } __except(EXCEPTION_EXECUTE_HANDLER){return 0;}
 }
+int NpcPathPoints(const void* human,float* out,int most,bool* onNavmesh) noexcept {
+    const Soldier* const s=FindSoldier(human);
+    if(!s || !out || !onNavmesh || most<=0)return 0;
+    *onNavmesh=s->navmeshWalk.usedLast;
+    const auto h=static_cast<const unsigned char*>(human);
+    if(*onNavmesh)return navmesh::PathAhead(h,Pos(h),out,most);
+    const npc::navigation::State& r=s->navigation;
+    int k=0;
+    for(int i=(std::max)(r.cursor,0);i<r.length && k<most;++i,++k) {
+        out[k*3]=r.path[i].x;out[k*3+1]=r.path[i].y;out[k*3+2]=r.path[i].z;
+    }
+    return k;
+}
 // The top of a living member's squad now (the native follow tree, which a guest replicates: the host's hand-over seen
 // there too). False when `member` is dead, gone or another object at its address.
 bool NpcSquadTopOf(const ObjRef& member,ObjRef* top) noexcept {

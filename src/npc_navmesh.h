@@ -37,4 +37,7 @@ Outcome Walk(unsigned char* h,npc::navmesh::Track& t,const float* pos,const floa
 // plugin holds (Walk claimed it, so the stock's own call was skipped): `dir` turned along the wall while it slides,
 // `jump` true the frame it jumps a low wall or a step. False: not the plugin's (nothing done).
 bool Slide(unsigned char* h,const float* pos,float* dir,bool* jump) noexcept;
+// The corners of the path the soldier's agent has now, from the one `pos` heads for on: at most `most` (x, y, z) into
+// `out`, how many; 0 with none. Read only (the props probe's walk, streamworld_walk.cpp). Game thread.
+int PathAhead(const unsigned char* h,const float* pos,float* out,int most) noexcept;
 }  // namespace crew::navmesh

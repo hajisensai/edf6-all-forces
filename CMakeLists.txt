@@ -173,7 +173,7 @@ target_sources(EDF6VehicleCrew PRIVATE src/streamworld.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/streamworld_objects.cpp)
 # The streamed world's site props (src/streamworld_props.cpp; the pure part src/streamworld_props_logic.h, the format
 # pylib/streamworld_props.py, docs/streamworld-props.md).
-target_sources(EDF6VehicleCrew PRIVATE src/streamworld_props.cpp)
+target_sources(EDF6VehicleCrew PRIVATE src/streamworld_props.cpp src/streamworld_walk.cpp)
 # Extra map resource packs mounted mid-mission (src/map_packs.h; docs/streamworld-objects-re.md §5.6).
 target_sources(EDF6VehicleCrew PRIVATE src/map_packs.cpp)
 # Exhaust plume heat (src/plume_heat.cpp; the physics src/plume_logic.h, src/plume_material.h; tests/plume_logic_test.cpp; docs/plume-heat.md).
@@ -1545,6 +1545,10 @@ add_test(NAME worldhires_pack COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DI
 # The real places' buildings made at install (tools/worldbuildings_pack.py): installed, installed again, mended, taken out,
 # never over another mod's file; the shipped plan read back; a small place made whole where the game is.
 add_test(NAME worldbuildings_pack COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_worldbuildings_pack.py")
+# The navigation mesh of a real place's ground (pylib/placenav.py), and the real places' missions (tools/bigworld_mission.py): their
+# rows and pins, the script's files and points, each point on dry open ground at its height where the model packs are.
+add_test(NAME placenav COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_placenav.py")
+add_test(NAME bigworld_mission COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_bigworld_mission.py")
 # A map's resource list derived from its records (pylib/map_resources.py): each rule, Marc.build completing externals.sgo,
 # every stock map resolving whole and building back byte for byte where the game is.
 add_test(NAME map_resources COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_map_resources.py")

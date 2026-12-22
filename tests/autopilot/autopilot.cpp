@@ -1214,7 +1214,7 @@ void RunCommand(const char* text) noexcept {
                 StreamWorldObjectsForward();
             }
         }
-        else if(named && !std::strcmp(what,"swprops")) {   // "probe swprops [destroy=6] [break=4] [settle=60]"
+        else if(named && !std::strcmp(what,"swprops")) {   // "probe swprops [destroy=6] [break=4] [settle=60] [walk=0]"
             const char* args=std::strstr(text,"swprops")+7;
             while(*args==' ')++args;
             strncpy_s(swpropsArgs,args,_TRUNCATE);
@@ -1305,9 +1305,9 @@ DWORD WINAPI Loop(void*) {
         if(!padIn)InstallPad();
         PluginInputTick();
         StreamWorldShiftForward();
+        StreamWorldPropsForward();   // first: its walk holds a racetrack asked with it
         StreamWorldForward();
         StreamWorldObjectsForward();
-        StreamWorldPropsForward();
         autopilot::AirdropProbeTick();
         autopilot::WdEnergyProbeTick();
         autopilot::HectorProbeTick();

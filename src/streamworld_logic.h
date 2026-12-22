@@ -331,7 +331,7 @@ struct Occupancy {
     }
 };
 // A real place's core: the 4 x 4 blocks round its origin (+-2048 m), where a mission's points and its navigation mesh are
-// (pylib/placenav.py HALF, pylib/bigworld_mission.py). Laid with the player's block and never recycled, so what a script
+// (pylib/placenav.py HALF, tools/bigworld_mission.py). Laid with the player's block and never recycled, so what a script
 // creates there has ground under it from its first physics step, whoever's machine it is and wherever the players are.
 constexpr std::int32_t kCoreLo=-2,kCoreHi=1;
 inline void AppendCore(std::vector<Focus>& foci,std::set<BlockKey>& held,std::vector<BlockKey>* standing) {

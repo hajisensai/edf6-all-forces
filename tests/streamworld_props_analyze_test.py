@@ -20,7 +20,13 @@ def good() -> list[str]:
     rows = ['[00:00:01] old run SWPROP gone block=(9,9) own_bodies=5',
             '[00:00:02] SWRUN request queued: racetrack',
             '[00:00:03] SWPROP table IG_HEIGEN601 templates=13 buckets=20 props=360 fars=120 (on=1 near=500 frame_us=3000)',
-            '[00:00:04] SWPTEST start destroy=2 break=1 settle=60']
+            '[00:00:04] SWPTEST start destroy=2 break=1 settle=60 walk=2',
+            '[00:00:05] SWPTEST walk start props=90 free=12 walkers=4',
+            '[00:00:30] SWPTEST walker id=11 arrived=1 lost=0 ordered=1 ms=21000 left=3.9 points=900 inside=0 deepest=0.30 navmesh=700 grid=20',
+            '[00:00:30] SWPTEST walker id=11 arrived=1 lost=0 ordered=1 ms=22000 left=3.9 points=900 inside=0 deepest=-0.60 navmesh=0 grid=700',
+            '[00:00:30] SWPTEST walker id=12 arrived=1 lost=0 ordered=1 ms=24000 left=3.8 points=900 inside=0 deepest=-0.70 navmesh=700 grid=0',
+            '[00:00:30] SWPTEST walker id=12 arrived=1 lost=0 ordered=1 ms=25000 left=3.9 points=900 inside=0 deepest=-0.70 navmesh=700 grid=0',
+            '[00:00:30] SWPTEST path asked=2 walkers=4 arrived=4 lost=0 points=3600 inside=0']
     commit = 4000.0
     for lap in range(1, 10):
         commit += 62.0 if lap == 3 else 0.2   # the one-time step
@@ -116,6 +122,13 @@ def replace(old, new):
 
 broken('no SWRUN done', lambda rows: [x for x in rows if 'SWRUN done' not in x])
 broken('a crash', lambda rows: rows + ['[00:03:00] CRASH 0xC0000005 at EDF.dll+0x1234'])
+broken('a path through a prop', lambda rows: [
+    x.replace('points=3600 inside=0', 'points=3600 inside=7').replace('ms=24000 left=3.8 points=900 inside=0 deepest=-0.70', 'ms=24000 left=3.8 points=900 inside=7 deepest=4.10')
+    for x in rows])
+broken('a walker that never got round', lambda rows: [x.replace('walkers=4 arrived=4', 'walkers=4 arrived=3').replace(
+    'arrived=1 lost=0 ordered=1 ms=25000', 'arrived=0 lost=0 ordered=1 ms=90000') for x in rows])
+broken('nobody to walk', replace('walkers=4 arrived=4 lost=0 points=3600', 'walkers=0 arrived=0 lost=0 points=0'))
+broken('a walk that never ended', lambda rows: [x for x in rows if 'SWPTEST path' not in x])
 broken('a slow pop-in (no ticks)', replace('ms=300 attach_us=900 prefetched=1 own_bodies=40 obstacles=12 ticks=20 jump=0',
                                              'ms=1600 attach_us=900 prefetched=1 own_bodies=40 obstacles=12'))
 broken('a failed place', replace('singles=10 fars=0 skipped=0 failed=0', 'singles=9 fars=0 skipped=0 failed=1'))

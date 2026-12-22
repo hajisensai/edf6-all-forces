@@ -454,6 +454,31 @@ def place_problems(launch: list[str], place: str) -> list[str]:
     return out + [r.partition(' ')[2] for r in launch if any(b in r for b in bad)] + [r.partition(' ')[2] for r in lost]
 
 
+FIGHT = re.compile(r'SWBATTLE complete=(\d) players=(\d+) blocks=\d+ player=\((-?\d+),(-?\d+)\) allies=(\d+) hp=[\d.]+ enemies=(\d+)')
+
+
+def battle_problems(launch: list[str], place: str) -> list[str]:
+    """What this launch's rows do not show of a real place's own mission with `probe streamworld away`: the place's load, its
+    navigation, and both sides there before the player left, while it was away and after it came back."""
+    name = 'AF_PLACE_' + place.upper()
+    out = crash(launch) + place_problems(launch, place)
+    out += [f'{name}: the {size} agents\' navigation was not taken from the place\'s file' for size in ('small', 'big')
+            if not any(f'STREAMWORLD navigation ({size} agents): ' in r and name.lower() in r.lower() for r in launch)]
+    out += [r.partition(' ')[2] for r in launch if 'SWRUN refused' in r or 'SWRUN stop' in r]
+    marks = [next((i for i, r in enumerate(launch) if f'SWBATTLE {w} to (' in r), None) for w in ('departure', 'return')]
+    if None in marks:
+        return [*out, 'the player never left and came back (SWBATTLE departure / return)']
+    legs = (('before the player left', launch[:marks[0]]), ('while it was away', launch[marks[0]:marks[1]]), ('after it came back', launch[marks[1]:]))
+    for when, rows in legs:
+        seen = [FIGHT.search(r) for r in rows]
+        seen = [m for m in seen if m and m[1] == '1']
+        if not seen:
+            out.append(f'no whole count of the fight {when}')
+        elif not int(seen[-1][5]) or not int(seen[-1][6]):
+            out.append(f'the fight {when}: {seen[-1][5]} allies, {seen[-1][6]} enemies')
+    return out
+
+
 def table(result: dict, label: str = '') -> tuple[list[str], bool]:
     if result.get('crash'):     # nothing measured to the end: the crash and how far it got, not a row of nan
         return [f'STREAMWORLD {label}'.rstrip(), 'FAIL   the game crashed', *result['why']], False

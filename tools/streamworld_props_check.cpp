@@ -6,6 +6,7 @@
 //                                                       (tests/streamworld_props_test.py compares it with Python's)
 #include "streamworld_props_logic.h"
 #include "streamworld_packs.h"
+#include "streamworld_walk_logic.h"
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -772,6 +773,28 @@ void PackListChecks() {
                        "EDF6 place packs 1\nB\t1\t00000000\nA\t1\t00000000\n","EDF6 place packs 1\nA\t1\t00000000\nA\t1\t00000000\n"})
         Check(!parse(s),"list: not one written whole");
 }
+// The probe's walk (streamworld_walk_logic.h): the outline, a path's depth in it, the props crossed and the ends.
+void WalkChecks() {
+    namespace w=crew::swwalk;
+    const auto box=[](double x0,double z0,double x1,double z1) {   // a cube's eight points from above, unordered
+        return w::OutlineOf({{x0,z0},{x1,z1},{x0,z1},{x1,z0},{x1,z1},{x0,z0},{x1,z0},{x0,z1}});
+    };
+    const w::Outline a=box(100,0,120,10);
+    Check(a.hull.size()==4 && a.box[0]==100 && a.box[3]==10,"walk: a cube's outline is its four corners");
+    Check(std::fabs(w::Depth(a,{110,5})-5.0)<1e-9 && w::Depth(a,{110,-3})<0.0 && w::Depth(a,{121,5})<0.0,"walk: the depth in the outline");
+    Check(w::LegDepth(a,{110,-4},{110,14})>4.7,"walk: a leg through the prop is as deep as its middle");
+    Check(w::LegDepth(a,{98,-4},{98,14})<0.0 && w::LegDepth(a,{100.5,-4},{100.5,14})<=w::kInset,"walk: a leg past it, or under its eaves, is not in it");
+    Check(w::OutlineOf({{0,0},{1,1}}).hull.empty() && w::Depth(w::OutlineOf({}),{0,0})<0.0,"walk: no outline, nothing inside");
+    const w::Outline turned=w::OutlineOf({{50,0},{60,10},{50,20},{40,10}});
+    Check(turned.hull.size()==4 && w::Depth(turned,{41,2})<0.0 && w::Depth(turned,{50,10})>7.0,"walk: a turned prop by its own sides, not its box");
+    // The nearest first; a trunk, a mall, a row and one by the player are not crossed.
+    const std::vector<w::Outline> all={box(200,0,220,10),a,box(40,40,41,41),box(-300,0,-200,80),box(0,200,20,220),box(22,200,40,220),box(-6,-12,6,0),w::Outline{}};
+    const auto plan=w::Plan(all,{0,0},8);
+    Check(plan.size()==2 && plan[0].prop==1 && plan[1].prop==0,"walk: the free props, the nearest first");
+    Check(plan[0].a.x==110 && plan[0].a.z==-4 && plan[0].b.z==14,"walk: across the shorter way, clear of the outline");
+    for(const auto& c:plan)Check(w::Depth(all[c.prop],c.a)<0.0 && w::LegDepth(all[c.prop],c.a,c.b)>w::kInset,"walk: straight across is through it");
+    Check(w::Plan(all,{0,0},1).size()==1 && w::Plan({},{0,0},3).empty(),"walk: at most as many as asked");
+}
 }  // namespace
 
 int main(int argc,char** argv) {
@@ -790,6 +813,7 @@ int main(int argc,char** argv) {
     RetireChecks();
     StructureChecks();
     PackListChecks();
+    WalkChecks();
     std::printf("streamworld_props_check: %d checks, %d failed\n",checks,failures);
     return failures ? 1 : 0;
 }

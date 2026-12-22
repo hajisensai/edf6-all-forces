@@ -33,6 +33,7 @@
 #include "scene.h"
 #include "scene_object.h"
 #include "streamworld.h"
+#include "streamworld_walk.h"
 #include <Windows.h>
 #include <malloc.h>
 #include <algorithm>
@@ -1412,6 +1413,8 @@ void StreamWorldPropsStatesClear() noexcept { states.Clear();++statesGen; }
 // (slot 15 0x125A30 with the GDI flags 4, as terrain_props.cpp), and M others with a part hidden (its render item's draw
 // bit cleared: what slot 3 0x143680 does to a part broken off), each logged once. The racetrack recycles their blocks;
 // the analyzer then reads what came back (SWPROP replay) and that a marked group's far model stayed away.
+// walk=N: before all of that, soldiers sent across N standing props (streamworld_walk.h, SWPTEST path); the settle time
+// and a racetrack asked with it start once they are done.
 namespace {
 constexpr ULONGLONG kProbeEveryMs=10000;
 constexpr double kSlowFrameMs=50.0,kStallMs=200.0,kOwnTickUs=4000.0;
@@ -1419,12 +1422,16 @@ constexpr int kStallsMost=400;
 constexpr ULONGLONG kProbeWaitMs=180000;   // past `settle`: how long the probe waits for enough props in recycled blocks
 constexpr std::size_t kForcedSlot=15,kForced=0x125A30,kObjDurability=0x19C;
 const unsigned char kForcedHead[]={0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83,0xEC,0x20,0x80,0xB9,0x88,0x01,0x00,0x00,0x00};
-struct ProbeReq { int destroy=6,breaks=4,settle=60; };
+struct ProbeReq { int destroy=6,breaks=4,settle=60,walk=0; };
 SRWLOCK probeLock=SRWLOCK_INIT;
 ProbeReq probeQueued;
 std::atomic<bool> probeAsked{false};
+std::atomic<bool> walking{false};   // a walk asked for, not over
+constexpr ULONGLONG kWalkCalmMs=3000,kWalkWaitMs=60000;   // the near props all standing this long; at most waited for
 struct ProbeRun {
     bool on=false,acted=false;
+    bool walks=false;          // the walk's soldiers are out
+    ULONGLONG calmAt=0;        // since when no near prop is missing
     ProbeReq req;
     ULONGLONG began=0,reportAt=0,tryAt=0;
     LARGE_INTEGER last{};
@@ -1456,10 +1463,11 @@ bool ParseProbe(const char* args,ProbeReq& r) noexcept {
         if(!std::strcmp(key,"destroy"))r.destroy=value;
         else if(!std::strcmp(key,"break"))r.breaks=value;
         else if(!std::strcmp(key,"settle"))r.settle=value;
+        else if(!std::strcmp(key,"walk"))r.walk=value;
         else return false;
         at+=used;
     }
-    return r.destroy>=0 && r.destroy<=64 && r.breaks>=0 && r.breaks<=64 && r.settle>=0 && r.settle<=3600;
+    return r.destroy>=0 && r.destroy<=64 && r.breaks>=0 && r.breaks<=64 && r.settle>=0 && r.settle<=3600 && r.walk>=0 && r.walk<=8;
 }
 
 // The destroyed's GDI (terrain_props.cpp Impact: centre +0x30, direction +0x40, damage +0x50, radius +0x58, flags +0x60,
@@ -1654,12 +1662,53 @@ void JumpClose(bool cut) noexcept {
         static_cast<unsigned long long>(lastAt ? lastAt-probe.jumpFrom : 0),cut && probe.missNow ? 1 : 0);
     probe.jumpOpen=false;
 }
-void ProbeTick() noexcept {
+// The standing props with an obstacle in the AI's worlds, their outlines where they stand.
+std::vector<swwalk::Prop> WalkProps() {
+    std::vector<swwalk::Prop> out;
+    for(const auto& kv:blocks)
+        for(const Item& it:kv.second->items) {
+            if(it.isFar || it.st!=St::kPlaced || it.build.destroyed || it.fell || !ms::Alive(it.object.ctrl) || !aiobstacle::Held(it.obstacle))continue;
+            float pts[sp::kMostHull*3],box[4];
+            const std::uint32_t n=HullOf(it,pts,box);
+            swwalk::Prop p;
+            p.id=table->PropAt(it.index).id;
+            p.top=p.foot=it.pos[1];
+            std::vector<swwalk::Point> flat;
+            for(std::uint32_t i=0;i<n;++i) {
+                flat.push_back({pts[i*3],pts[i*3+2]});
+                p.top=(std::max)(p.top,static_cast<double>(pts[i*3+1]));p.foot=(std::min)(p.foot,static_cast<double>(pts[i*3+1]));
+            }
+            p.outline=swwalk::OutlineOf(std::move(flat));
+            out.push_back(std::move(p));
+        }
+    return out;
+}
+// The walk, before anything else of the probe. True while it goes on.
+bool WalkStep() {
+    if(!walking.load(std::memory_order_acquire))return false;
+    const ULONGLONG now=GameMs();
+    bool over=false;
+    if(probe.walks)over=swwalk::Tick();
+    else {
+        if(nearMissing || !lead.have)probe.calmAt=0;
+        else if(!probe.calmAt)probe.calmAt=now;
+        if(!(probe.calmAt && now-probe.calmAt>=kWalkCalmMs) && now-probe.began<kWalkWaitMs)return true;
+        probe.walks=swwalk::Start(WalkProps(),probe.req.walk);
+        over=!probe.walks;
+    }
+    if(!over)return true;
+    probe.walks=false;
+    probe.began=now;probe.reportAt=now+kProbeEveryMs;   // the settle time from here
+    walking.store(false,std::memory_order_release);
+    return false;
+}
+void ProbeTick() {
     if(probeAsked.exchange(false,std::memory_order_acq_rel)) {
         AcquireSRWLockShared(&probeLock);
         probe.req=probeQueued;
         ReleaseSRWLockShared(&probeLock);
         probe.on=true;probe.acted=false;probe.began=GameMs();probe.reportAt=probe.began+kProbeEveryMs;probe.tryAt=0;
+        probe.walks=false;probe.calmAt=0;
         probe.frames.clear();
         ProbeWindowClear();
         probe.stalls=0;
@@ -1668,12 +1717,13 @@ void ProbeTick() noexcept {
         probe.watched.clear();
         probe.jumpOpen=false;probe.jumpSeen=jumpAt;probe.jumpFrames=0;
         QueryPerformanceCounter(&probe.last);
-        Log("SWPTEST start destroy=%d break=%d settle=%d",probe.req.destroy,probe.req.breaks,probe.req.settle);
+        Log("SWPTEST start destroy=%d break=%d settle=%d walk=%d",probe.req.destroy,probe.req.breaks,probe.req.settle,probe.req.walk);
         return;
     }
     if(!probe.on)return;
     LARGE_INTEGER now,f;
     QueryPerformanceCounter(&now);
+    if(WalkStep()){probe.last=now;return;}
     QueryPerformanceFrequency(&f);
     const double frameMs=static_cast<double>(now.QuadPart-probe.last.QuadPart)*1000.0/static_cast<double>(f.QuadPart);
     const double tickUs=ClockTotal();
@@ -1723,24 +1773,31 @@ void ProbeTick() noexcept {
 bool StreamWorldPropsProbe(const char* args) noexcept {
     ProbeReq r;
     if(!ParseProbe(args,r)) {
-        Log("SWPTEST request refused: \"%s\" (destroy=0..64 break=0..64 settle=0..3600)",args ? args : "");
+        Log("SWPTEST request refused: \"%s\" (destroy=0..64 break=0..64 settle=0..3600 walk=0..8)",args ? args : "");
         return false;
     }
     AcquireSRWLockExclusive(&probeLock);
     probeQueued=r;
     ReleaseSRWLockExclusive(&probeLock);
+    walking.store(r.walk>0,std::memory_order_release);
     probeAsked.store(true,std::memory_order_release);
     return true;
 }
+
+bool StreamWorldPropsWalking() noexcept { return walking.load(std::memory_order_acquire); }
 
 void StreamWorldPropsTick() noexcept {
     ClockStart(worker!=nullptr);
     ++tickNo;
     if(pendingFresh.load(std::memory_order_acquire))TakeTable();
     ReleaseRetired();   // first: what was let go is freed even with the props refused or turned off since
-    if(!table || refused)return;
+    if(!table || refused || !Cfg().streamWorldProps) {
+        // No props here: a walk asked for has nothing to cross (the racetrack must not wait for it for ever).
+        if(PlayerHuman() && walking.exchange(false,std::memory_order_acq_rel))
+            Log("SWPTEST path asked=%d walkers=0 arrived=0 lost=0 points=0 inside=0 why: no props on this map",probeQueued.walk);
+        return;
+    }
     try {
-        if(!Cfg().streamWorldProps)return;
         const ms::Map map=ms::MapNow();
         TakeHooks(map);
         if(!originKnown || !map.mgr)return;
@@ -1897,6 +1954,7 @@ void StreamPropProbeDrop(std::uint32_t record) noexcept {
 
 void ResetStreamWorldProps() noexcept {
     LetGoAll("mission start");
+    swwalk::Reset();probe.walks=false;probe.calmAt=0;   // a walk asked for starts over on the new map
     AcquireSRWLockExclusive(&hookLock);
     hooks.clear();
     ReleaseSRWLockExclusive(&hookLock);
