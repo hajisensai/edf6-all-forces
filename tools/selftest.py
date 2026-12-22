@@ -5887,6 +5887,8 @@ def pack_install_upgrade_uninstall() -> None:
             mmu = importlib.import_module('make_map_underlay')
             enter(patched(mmu, Maps=_mods_only_maps(mmu)))
             enter(patched(importlib.import_module('make_destruct_data'), plan=lambda game: ([], [])))
+            for places in ('worldhires_pack', 'worldbuildings_pack'):   # nor the real places' shells in a Root.cpk
+                enter(patched(importlib.import_module(places), install=lambda game: ([], [])))
             # the out-of-game loadouts' files (tools/support_loadout.py): written after the plugin's ini, gone with uninstall 1
             loadout = {'OBJECT/EDF6VC_LO_TANK_4000000000000C81.SGO': b'loaded tank'}
             built_from: list[str] = []

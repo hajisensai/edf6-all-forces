@@ -599,9 +599,28 @@
   },
   "bigworld_mission": {
    "labels": [
-    "test-data"
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
    ],
-   "scripts": []
+   "scripts": [
+    "tests/test_bigworld_mission.py",
+    "tools/terrain_check.py"
+   ]
   },
   "bigworld_window": {
    "labels": [
