@@ -225,7 +225,7 @@ void SeedMapAlphabet(float s) noexcept {
     struct LabelSeed { float scale; Tx text; };
     static constexpr LabelSeed labels[]={
         {kTitleScale,Tx::mapTitle},{kTitleScale,Tx::orderFollow},
-        {kLineScale*.8f,Tx::mapMouseKeys},{kLineScale*.8f,Tx::mapPadKeys},{kLineScale*.8f,Tx::compassN},
+        {kLineScale*.8f,Tx::mapMouseKeys},{kLineScale*.8f,Tx::mapPadKeys},{kLineScale*.8f,Tx::mapPadUiKeys},{kLineScale*.8f,Tx::mapPadArmedKeys},{kLineScale*.8f,Tx::compassN},
         {kLineScale*.75f,Tx::cmdHintSelect},{kLineScale*.75f,Tx::npcNone},{kLineScale*.75f,Tx::supportTitle},
         {kLineScale*.7f,Tx::legendTitle},{kLineScale*.7f,Tx::statsMapTab},{kLineScale*.7f,Tx::pvpTitleState},
         {kLineScale*.7f,Tx::pvpOff},{kLineScale*.7f,Tx::pvpFactionEdf},

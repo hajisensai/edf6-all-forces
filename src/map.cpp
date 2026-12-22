@@ -169,10 +169,10 @@ std::atomic<int> wheel{0};   // WM_MOUSEWHEEL's delta since the game thread last
 mapcam::PauseClose pauseClose;   // the camera step saw the pause menu over the open map: Frame closes it
 
 // --- The game thread's own ---
-struct Keys { bool map,esc,centre,padMap,padClose,padCentre,stats; };
+struct Keys { bool map,esc,centre,padMap,padClose,padCentre,stats,mod; };   // mod: Ctrl or Alt held
 struct Game {
     ObjRef human;               // the player the map is for
-    bool open,follow,pad,watchCommander;
+    bool open,follow,pad,watchCommander,statsOnly;
     bool draining;              // closed by a key still down: the input held until every closing key is let go
     mapcam::View view;
     Keys was;                   // the toggles as last read (a press is the edge)
@@ -681,7 +681,7 @@ void Steer(const unsigned char* human,float dt,bool front,const XINPUT_STATE* pa
 Keys ReadToggles(bool front,const XINPUT_STATE* pad) noexcept {
     const Config& c=Cfg();
     Keys k{};
-    if(front){k.map=Down(c.mapKey);k.esc=Down(VK_ESCAPE);k.centre=Down(VK_SPACE) || Down(VK_HOME);k.stats=c.damageStats && Down(c.damageStatsKey);}
+    if(front){k.map=Down(c.mapKey);k.esc=Down(VK_ESCAPE);k.centre=Down(VK_SPACE) || Down(VK_HOME);k.mod=Down(VK_MENU) || Down(VK_CONTROL);k.stats=c.damageStats && Down(c.damageStatsKey);}
     if(pad) {
         const WORD b=pad->Gamepad.wButtons;
         k.padMap=c.mapButton>0 && (b&static_cast<WORD>(c.mapButton))==static_cast<WORD>(c.mapButton);
@@ -701,7 +701,7 @@ bool Frame(unsigned char* human) noexcept {
     // One player (a second local player is never held: the map is the first one's while its frames come; the old one
     // is not read, it may be gone).
     if(game.human.obj && game.human.obj!=human && stepfresh::Fresh(game.frameAt))return false;
-    if(!game.human.Is(human)){Close("another player");game.human=ObjRef::Of(human);game.was=Keys{true,true,true,true,true,true,true};}
+    if(!game.human.Is(human)){Close("another player");game.human=ObjRef::Of(human);game.was=Keys{true,true,true,true,true,true,true,true};}
     LARGE_INTEGER t,hz;QueryPerformanceCounter(&t);QueryPerformanceFrequency(&hz);
     float dt=game.last.QuadPart ? static_cast<float>(t.QuadPart-game.last.QuadPart)/static_cast<float>(hz.QuadPart) : 0.0f;
     game.last=t;
@@ -715,8 +715,8 @@ bool Frame(unsigned char* human) noexcept {
     const bool pad=c.mapButton>0 && PadState(&padState);
     const Keys k=ReadToggles(front,pad ? &padState : nullptr);
     const bool toggle=(k.map && !game.was.map) || (k.padMap && !game.was.padMap);
-    const bool close=(k.esc && !game.was.esc) || (k.padClose && !game.was.padClose);
-    const bool centre=(k.centre && !game.was.centre) || (k.padCentre && !game.was.padCentre);
+    const bool escape=k.esc && !game.was.esc && !k.mod,close=escape || (k.padClose && !game.was.padClose);
+    const bool centre=(k.centre && !game.was.centre && !k.mod) || (k.padCentre && !game.was.padCentre);
     // The stats key: the map opened on the damage statistics' page, the page shown over an open map, again: both shut.
     const bool stats=k.stats && !game.was.stats;
     // Debug=1: which key's edge moved the map (keyboard M / I / Esc, the pad's map / close button), for input reports.
@@ -732,7 +732,12 @@ bool Frame(unsigned char* human) noexcept {
         game.watchCommander=!game.watchCommander;
         Log("COMMANDER view: %s",game.watchCommander ? "its NPC" : "the map");
     }
-    if(game.open && stats && !DamageStatsShown())DamageStatsShow(true);
+    // Esc / B one layer at a time: the statistics' page over the map, then what the map has open or armed, then the map.
+    const bool inner=game.open && close && !stats && !toggle;
+    if(!DamageStatsShown())game.statsOnly=false;
+    if(inner && DamageStatsShown() && (!game.statsOnly || keepOpen))DamageStatsShow(false);
+    else if(inner && escape && !DamageStatsShown() && MapCommandEscape()){}
+    else if(game.open && stats && !DamageStatsShown())DamageStatsShow(true);
     else if(game.open && (stats || (!keepOpen && (toggle || close)))) {
         Close(close ? "Esc / B" : stats ? "the stats key" : "the map key");
         // The key that closed it is still down: let through now, the stock pad read would take this frame's B as the
@@ -748,6 +753,7 @@ bool Frame(unsigned char* human) noexcept {
         if(!toggle && !stats && !keepOpen)return false;
         Open(human);
         DamageStatsShow(stats);
+        game.statsOnly=stats;   // the map there only for the page: Esc shuts both
         game.pad=k.padMap && !k.map && !stats;
     }
     if(centre)game.follow=true;

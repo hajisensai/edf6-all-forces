@@ -543,6 +543,8 @@ inline bool DoubleTap(Tap& t,int key,unsigned long long ms,unsigned long long wi
     else{t.key=key;t.at=ms;}
     return again;
 }
+// A key's press this frame: not with Alt (Alt+Tab, Alt+Enter) nor Ctrl (Ctrl+Z), and none when they are let go first.
+constexpr bool PlainPress(bool down,bool was,bool ctrl,bool alt) noexcept { return down && !was && !ctrl && !alt; }
 // A pad button that does one thing tapped and another held (`holdMs`): tap on its release before then, hold once.
 enum class TapHold : std::uint8_t { none, tap, hold };
 struct Held { bool down=false,fired=false; unsigned long long since=0; };

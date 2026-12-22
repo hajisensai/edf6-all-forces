@@ -285,10 +285,10 @@ HUDTEXT(selectedSome,L"SELECTED %d / %d",L"已选 %d / %d",L"已選 %d / %d",L"�
 HUDTEXT(npcOfflineOnly,L"NPC COMMANDS: OFFLINE ONLY",L"NPC 指挥：仅限离线",L"NPC 指揮：僅限離線",L"NPC 指揮：オフライン専用")
 HUDTEXT(npcNone,L"NPC COMMANDS: no NPC unit (squads, helis, jets, crawlers, tanks)",L"NPC 指挥：没有 NPC 单位（小队、直升机、喷气机、爬行者、坦克）",
         L"NPC 指揮：沒有 NPC 單位（小隊、直升機、噴射機、爬行者、坦克）",L"NPC 指揮：ユニットなし（分隊・ヘリ・ジェット・クロウラー・戦車）")
-HUDTEXT(npcPadKeys,L"%ls   X select   Y attack-move (hold: HOLD)   RB follow me   LB stop   D-pad groups 1-4 (hold: keep)",
-        L"%ls   X 选择   Y 攻击移动（按住：原地坚守）   RB 跟随我   LB 停止   十字键 编队 1-4（按住：编入）",
-        L"%ls   X 選擇   Y 攻擊移動（按住：原地堅守）   RB 跟隨我   LB 停止   十字鍵 編隊 1-4（按住：編入）",
-        L"%ls   X 選択   Y 攻撃移動（長押し：その場で死守）   RB 自分に追従   LB 停止   十字キー グループ 1-4（長押し：登録）")
+HUDTEXT(npcPadKeys,L"%ls   X next (hold: buttons)   Y attack-move (hold: HOLD)   RB follow   LB stop   D-pad group (hold: set)",
+        L"%ls   X 选择（按住：选按钮）   Y 攻击移动（按住：原地坚守）   RB 跟随我   LB 停止   十字键 编队 1-4（按住：编入）",
+        L"%ls   X 選擇（按住：選按鈕）   Y 攻擊移動（按住：原地堅守）   RB 跟隨我   LB 停止   十字鍵 編隊 1-4（按住：編入）",
+        L"%ls   X 選択（長押し：ボタン選択）   Y 攻撃移動（長押し：その場で死守）   RB 自分に追従   LB 停止   十字キー グループ 1-4（長押し：登録）")
 // The mouse's two rows (hud_map.cpp MapScreen's band: one line could not hold them, a HUD line is 127 characters).
 HUDTEXT(npcMouseKeys,L"%ls   RIGHT-CLICK move / attack / board (drag: line; Shift: queue)",
         L"%ls   右键 移动 / 攻击 / 上车（拖动：横队；Shift 排队）",
@@ -304,6 +304,12 @@ HUDTEXT(mapCommanderSwitch,L"%ls  Switch view",L"%ls 切换视角",L"%ls 切換�
 HUDTEXT(mapPadKeys,L"L stick pan   R stick turn / tilt   RT / LT zoom   A centre   B / map button close",
         L"左摇杆 平移   右摇杆 旋转 / 俯仰   RT / LT 缩放   A 居中   B / 地图键 关闭",L"左搖桿 平移   右搖桿 旋轉 / 俯仰   RT / LT 縮放   A 置中   B / 地圖鍵 關閉",
         L"左スティック 移動   右スティック 回転 / 傾き   RT / LT ズーム   A 中央へ   B / マップボタン 閉じる")
+HUDTEXT(mapPadUiKeys,L"D-pad choose   A press   B back   L stick pan",L"十字键 选择   A 确认   B 返回   左摇杆 平移",
+        L"十字鍵 選擇   A 確認   B 返回   左搖桿 平移",L"十字キー 選択   A 決定   B 戻る   左スティック 移動")
+HUDTEXT(mapPadArmedKeys,L"L stick aim   R stick turn / tilt   RT / LT zoom   A here   B cancel",
+        L"左摇杆 瞄准   右摇杆 旋转 / 俯仰   RT / LT 缩放   A 落点   B 取消",L"左搖桿 瞄準   右搖桿 旋轉 / 俯仰   RT / LT 縮放   A 落點   B 取消",
+        L"左スティック 照準   右スティック 回転 / 傾き   RT / LT ズーム   A ここに   B 取消")
+HUDTEXT(mapPadSelection,L"%ls",L"%ls",L"%ls",L"%ls")
 HUDTEXT(mapMouseKeys,L"WASD pan   middle drag turn / tilt   wheel / + - zoom   Space centre   F1-F4 ping   %ls / Esc close",
         L"WASD 平移   中键拖动 旋转 / 俯仰   滚轮 / + - 缩放   空格 居中   F1-F4 信号   %ls / Esc 关闭",
         L"WASD 平移   中鍵拖曳 旋轉 / 俯仰   滾輪 / + - 縮放   空白鍵 置中   F1-F4 信號   %ls / Esc 關閉",

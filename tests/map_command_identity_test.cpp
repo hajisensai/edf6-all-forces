@@ -148,6 +148,7 @@ const Config& Cfg() noexcept { static const Config c{};return c; }
 int DamageStatsUiAt(float,float) noexcept { return 0; }
 void DamageStatsClick(int) noexcept {}
 bool DamageStatsShown() noexcept { return false; }
+bool DamageStatsTab(float*) noexcept { return false; }
 float MapRay(const float*,const float*,float*) noexcept { return -1; }
 float MapFloorRay(const float*,const float*,float*) noexcept { return -1; }
 bool MapGroundNear(float,float,float,float*,bool) noexcept { return false; }

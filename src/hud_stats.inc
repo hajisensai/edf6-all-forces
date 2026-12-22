@@ -472,13 +472,13 @@ void StatsMapTab(void* drawer,void* ctx,Text* text,float rightX,float bottomY,fl
     MapCommandReadout c{};
     const bool pointer=PlayerMapCommands(&c) && c.pointer;
     const float scale=kLineScale*0.7f;
-    const float tabH=AdaptiveRowH(text,scale,s,8.0f,24.0f);
+    const float tabH=AdaptiveRowH(text,scale,s,8.0f,40.0f);
     const float textW=MeasureTextW(text,scale,s,Tr(Tx::statsMapTab));
     const float tabW=std::fmax(88.0f*s,34.0f*s+textW+12.0f*s);
     const float x1=rightX,x0=x1-tabW,y1=bottomY,y0=y1-tabH;
     const bool over=pointer && c.px>=x0 && c.px<x1 && c.py>=y0 && c.py<y1;
     MapUiBox(drawer,ctx,x0,y0,x1,y1,lines,*at);
-    if(over)Rect(drawer,ctx,x0,y0,x1,y1,kStatsHover);
+    if(over)Rect(drawer,ctx,x0,y0,x1,y1,c.pressed ? kBtnDown : kBtnOver);
     Rect(drawer,ctx,x0+8.0f*s,y1-8.0f*s,x0+12.0f*s,y1-4.0f*s,kStatsSide[0]);   // a small bar chart for its icon
     Rect(drawer,ctx,x0+14.0f*s,y1-14.0f*s,x0+18.0f*s,y1-4.0f*s,kStatsSide[2]);
     Rect(drawer,ctx,x0+20.0f*s,y1-19.0f*s,x0+24.0f*s,y1-4.0f*s,kAmber);
