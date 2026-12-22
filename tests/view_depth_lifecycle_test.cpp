@@ -29,6 +29,7 @@ namespace crew {
 unsigned char* image=nullptr;
 Config testConfig{};
 const Config& Cfg() noexcept { return testConfig; }
+float HavokHalf() noexcept { return 3000.0f; }
 void Log(const char*,...) noexcept {}
 namespace renderrecord {
 bool Install() noexcept { return true; }
@@ -96,7 +97,7 @@ struct Fixture {
     void Reset() {
         decalDepthPending.store(false,std::memory_order_release);
         decalDepthReady.store(false,std::memory_order_release);ViewMapClip(false,0,0);ViewTick();
-        testConfig=Config{};testConfig.viewDistance=-1;testConfig.bigWorld=3000;
+        testConfig=Config{};testConfig.viewDistance=-1;
         std::memset(env,0,sizeof(env));std::memset(replacementEnv,0,sizeof(replacementEnv));
         std::memset(holder,0,sizeof(holder));std::memset(manager,0,sizeof(manager));std::memset(cameras,0,sizeof(cameras));
         Put<void*>(allocation,kEnvHolder,holder);Put<void*>(holder,kEnv,env);Put<void*>(allocation,kCameraMgr,manager);

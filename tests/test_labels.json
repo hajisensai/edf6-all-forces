@@ -597,6 +597,13 @@
     "tests/begaruta_family_native_profile_test.py"
    ]
   },
+  "bigworld_window": {
+   "labels": [
+    "plugin-native",
+    "plugin-ports"
+   ],
+   "scripts": []
+  },
   "blackhole_plan": {
    "labels": [
     "plugin-core",
@@ -10093,16 +10100,29 @@
   },
   "streamworld_analyze": {
    "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-native",
+    "plugin-support",
     "pylib-model",
+    "sim",
     "test-data",
+    "testhub",
     "testrange",
-    "tools-misc"
+    "tools-misc",
+    "worldmap"
    ],
    "scripts": [
     "tests/autopilot/_paths_autopilot.py",
     "tests/autopilot/launch_log.py",
     "tests/autopilot/streamworld_analyze.py",
-    "tests/streamworld_analyze_test.py"
+    "tests/streamworld_analyze_test.py",
+    "tools/terrain_check.py"
    ]
   },
   "streamworld_check": {
@@ -10266,6 +10286,31 @@
     "plugin-native"
    ],
    "scripts": []
+  },
+  "streamworld_site": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-core",
+    "plugin-native",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_streamworld_site.py",
+    "tools/terrain_check.py"
+   ]
   },
   "strike_path": {
    "labels": [
@@ -11895,6 +11940,30 @@
     "plugin-native"
    ],
    "scripts": []
+  },
+  "worldhires_pack": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-native",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_worldhires_pack.py",
+    "tools/terrain_check.py"
+   ]
   },
   "worldmap": {
    "labels": [

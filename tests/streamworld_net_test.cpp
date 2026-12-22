@@ -187,6 +187,15 @@ int main() {
         const std::size_t before=host.game.Count();
         host.room.Receive(2,dig.data(),dig.size());
         CHECK(host.game.Count()==before);
+        // the host's run over other ground (another place, or its data of another build): refused, a block's report too
+        const RunKey other{kData^1,host.room.Key().run};
+        const Bytes far1=EncodeDig(other,e);
+        State st;st.channel=1;st.x=1.0;st.z=1.0;
+        const Bytes far2=EncodeState(other,st,Kind::report);
+        const std::uint32_t refused=host.room.Counts().dropped;
+        host.room.Receive(2,far1.data(),far1.size());
+        host.room.Receive(2,far2.data(),far2.size());
+        CHECK(host.game.Count()==before && host.states.empty() && host.room.Counts().dropped==refused+2);
     }
     // a new mission: the host's next run, the guests cleared
     host.room.Start(100);   // the same origin drawn: the next run, never the last

@@ -848,7 +848,7 @@ BarrageResult Start(int kind,const unsigned char* caller,std::int32_t team,const
     std::memcpy(setup.heading,heading,12);
     setup.steel=steel;
     setup.seed=barrage::Seed(at,heading,kind);
-    setup.worldHalf=HavokHalf()<WorldHalf() ? HavokHalf() : WorldHalf();
+    setup.worldHalf=HavokHalf();
     // What the plan is made from (online every machine plans its own copy from the call it heard: these must agree from
     // machine to machine for the rounds to). The guided rockets' aims are each machine's own view of the enemies: each is
     // logged below, and the round count in the line after the plan.

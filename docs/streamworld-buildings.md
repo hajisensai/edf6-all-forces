@@ -34,7 +34,7 @@
   - 每层 `{lo, hi, centre, mass}`：包围盒（模板坐标系：x = a、z = −b、y 向上，原点在楼底，顶层 `hi.y` 含坡顶高）、足迹面积形心（层中点高度）、质量 = 足迹面积 × 层高 × `MASS_PER_M3`（1，只有比值有意义）。部件 0 接地（`anchored` 位，由 `storey_structure` 规定）。
   - 每个接触 `{spot, poly, area}`（层 k 托层 k+1）：上层足迹全部落在下层上，所以接触面 = 足迹，spot 取形心、y = 层界高度，poly = 外环凸包（运行时自己再做凸包），area = 足迹面积（扣内院）。
   - 部件的 kind 取 donor 部件的 kind（须是 type-0 壳，`kind & 0xFF == 0`；转换器检查）。
-- 物件 id 最高位必须为 0（联机里 `2^63 | id` 表示流式楼）：`stable_id` 按 63 位掩码，`DATA_VERSION` 因此升到 2。
+- 物件 id 最高位必须为 0（联机里 `2^63 | id` 表示流式楼）：`stable_id` 按 63 位掩码，`DATA_VERSION` 因此升到 2（朝向与原点改为地点坐标后为 3）。
 
 ### 破坏：v2 预碎裂碎块（方案 B 的数据一半）
 
@@ -123,10 +123,10 @@
 
 ### 物件表 `<site>.buildings.json`（v3）
 
-- 字段：`format`、`version`（3）、`data_version`（2）、`site`、`frame`、`block_m` = 1024、`packs`、`models`。建筑的模型行：`pack`、`lod`（恒为 `''`）、`parts[{mdb, hkt, hk_mdb, hk_hkt, y0, y1}]`（每层一个，y 范围首尾相接、从 0 起）、`structure`（`{storeys[{lo, hi, centre, mass}], contacts[{spot, poly, area}]}`，1 层的楼为 `null`）、尺寸 / 顶点数 / 屋顶 / 风格。远景低模的行不变（`pack / mdb / lod / hkt`，无 `parts`）。v2 加了 `hk_mdb` / `hk_hkt`；v3 把整栋的一套文件改成每部件一套。
+- 字段：`format`、`version`（3）、`data_version`（3）、`site`、`frame`、`block_m` = 1024、`packs`、`models`。建筑的模型行：`pack`、`lod`（恒为 `''`）、`parts[{mdb, hkt, hk_mdb, hk_hkt, y0, y1}]`（每层一个，y 范围首尾相接、从 0 起）、`structure`（`{storeys[{lo, hi, centre, mass}], contacts[{spot, poly, area}]}`，1 层的楼为 `null`）、尺寸 / 顶点数 / 屋顶 / 风格。远景低模的行不变（`pack / mdb / lod / hkt`，无 `parts`）。v2 加了 `hk_mdb` / `hk_hkt`；v3 把整栋的一套文件改成每部件一套。
 - 物件按块存：`blocks[{cx, cz, objects[{id, model, pack, pos, yaw_deg, durability, source}]}]`。
 - `id` 按 §3.6 计算：FNV-1a64(数据版本, cx, cz, 块内序号)。
-- 坐标约定集中在 `Placed.pos()` / `yaw_deg()` 两处：EDF x = 东，y = 上，z = −北；yaw 从上方看逆时针，对应右手 R_y。
+- 坐标约定集中在 `Placed.pos()` / `yaw_deg()` 两处：EDF x = −东，y = 上，z = 北，原点是地点原点（`docs/streamworld-data.md` §3，与地面同一条；`frame` 里记 e0 / n0）；yaw = 轮廓角 + 180°，从上方看逆时针，对应右手 R_y。
   - 与原版记录一致（实，静态）：mapb 记录 +0x10 / +0x14 / +0x18 是三个 float 角度（不是 int），`0x1169B0`（0x116B63..0x116C4D）各乘 π/180 后合成矩阵；x、z 为 0 时行向量为 (cos, 0, −sin)、(0, 1, 0)、(sin, 0, cos)，即 yaw 把 +x 转向 −z。所以 `yaw_deg` 直接写进记录 +0x14，工厂矩阵用同一式子（`streamworld_objects_logic.h` `PlaceMatrix`）。
   - 渲染与碰撞是否真按这个落地，由 §4.1 的定向截图在实机判定。
 - 正式的站点物件表是 SWPR（`docs/streamworld-props.md`），由 `tools/streamworld_props_buildings.py` 从本 JSON 转换。

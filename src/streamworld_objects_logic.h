@@ -245,7 +245,7 @@ inline float RowOffset(int i,int n,float spacing) noexcept {
 // The object's matrix (row vectors, translation in the last row) for a turn of `yawDeg` about +y and a position: what the
 // stock pass makes of a record's rotation (+0x10 / +0x14 / +0x18 floats, degrees: 0x1169B0 at 0x116B63..0x116C4D
 // scales each by pi / 180 and composes them) with x and z 0: rows (cos, 0, -sin), (0, 1, 0), (sin, 0, cos). So a yaw
-// turns +x towards -z (counter-clockwise seen from above with z = -north: pylib/building_gen.py's frame).
+// turns +x towards -z (counter-clockwise seen from above with x = -east, z = north: pylib/building_gen.py's frame).
 inline void PlaceMatrix(float yawDeg,const float* pos,float* m) noexcept {
     const float a=yawDeg*3.14159265358979f/180.0f,c=std::cos(a),s=std::sin(a);
     const float rows[16]={c,0.0f,-s,0.0f, 0.0f,1.0f,0.0f,0.0f, s,0.0f,c,0.0f, pos[0],pos[1],pos[2],1.0f};

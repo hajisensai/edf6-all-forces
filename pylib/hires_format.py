@@ -550,7 +550,12 @@ class SiteGround:
         return d + (1.0 - fx) * (c - d) + (1.0 - fz) * (b - d)
 
 
+def grid_origin(east: float, north: float) -> tuple[int, int]:
+    """A place's world origin (e0, n0): its position in the site plane rounded to the 4 m grid."""
+    return 4 * math.floor(east / 4 + 0.5), 4 * math.floor(north / 4 + 0.5)
+
+
 def place_origin(pack: Pack, place: str) -> tuple[int, int, int]:
     """(site index, e0, n0): the place's world origin, its position rounded to the 4 m grid of its site."""
     p = pack.places[place]
-    return p['site'], 4 * math.floor(p['east'] / 4 + 0.5), 4 * math.floor(p['north'] / 4 + 0.5)
+    return (p['site'], *grid_origin(p['east'], p['north']))

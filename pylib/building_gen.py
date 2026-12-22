@@ -14,9 +14,10 @@ Footprints of the same shape (rings quantised in their own rectangle frame, heig
 model inside a pack. Packs are cut by the 1024 m stream blocks (pylib/streamworld.py BLOCK), every pack its own textures
 (they bind inside the RAB that opens) and its own name prefix (a name two packs' indexes have is the first pack's).
 
-Frame (the one place the axes are chosen; docs/streamworld-data.md leaves them to the runtime): EDF x = east,
-y = up, z = -north (right-handed, y up); yaw degrees counter-clockwise seen from above (from +x towards -z), the mapb
-rotation's right-handed R_y; model local (a, b) (east-like, north-like in the rectangle frame) -> (x, z) = (a, -b).
+Frame (docs/streamworld-data.md §3, the ground's: pylib/hires_format.py SiteGround): EDF x = -east (west), y = up,
+z = north, of the place's origin (right-handed, y up); yaw degrees counter-clockwise seen from above (from +x towards
+-z), the mapb rotation's right-handed R_y; model local (a, b) (east-like, north-like in the rectangle frame) -> (x, z) =
+(a, -b), so a model unturned in the rectangle frame is turned half round in the world: yaw = angle + 180.
 
     Generator(...).add(footprint) ... .build() -> Result      the packs' files, the object table, the stats
     validate(result) -> list[str]                               problems (empty: every object resolves in its pack)
@@ -47,7 +48,7 @@ import texfile_accel
 
 FORMAT = 'EDF6 building objects'
 VERSION = 3                       # 2: the models' `_hk` debris pair; 3: a model is a part a storey slab (+ its structure)
-DATA_VERSION = 2                  # in every stable id: bump when the same input would place different objects
+DATA_VERSION = 3                  # in every stable id: bump when the same input would place different objects
 BLOCK = 1024.0                    # the stream block (pylib/streamworld.py BLOCK)
 QUANT = 0.25                      # m: ring vertices in their rectangle frame
 BOX_QUANT = 0.5                   # m: rectangles' sides (more sharing)
@@ -586,18 +587,18 @@ def style_of(fp: bf.Footprint, region: str) -> str:
 class Placed:
     source: str                   # the footprint's key
     shape: Shape
-    centre: np.ndarray            # (e, n) site frame
+    centre: np.ndarray            # (e, n) of the frame's origin
     angle: float                  # rad, CCW (east towards north)
     ground: float                 # the model origin's height (the highest ground under the footprint)
     area: float
     height: float                 # walls + roof (the real top above the origin)
 
     def pos(self) -> tuple[float, float, float]:
-        """EDF position (x = east, y = up, z = -north)."""
-        return float(self.centre[0]), float(self.ground), float(-self.centre[1])
+        """EDF position (x = -east, y = up, z = north)."""
+        return float(-self.centre[0]), float(self.ground), float(self.centre[1])
 
     def yaw_deg(self) -> float:
-        return math.degrees(self.angle)
+        return math.degrees(math.remainder(self.angle + math.pi, 2 * math.pi))
 
 
 def place(fp: bf.Footprint, region: str, ground, merge: float | None = None) -> Placed:  # noqa: ANN001 - ground(e, n) -> heights
@@ -922,7 +923,7 @@ class Generator:
                                 'style': s.style}
         far_rows, far_diag = self._far(packs, models, oid) if self.far else ([], [])
         table = {'format': FORMAT, 'version': VERSION, 'data_version': DATA_VERSION, 'site': self.site,
-                 'frame': dict(self.frame, axes='x=east y=up z=-north; yaw_deg CCW from above (R_y right-handed)'),
+                 'frame': dict(self.frame, axes='x=-east y=up z=north; yaw_deg CCW from above (R_y right-handed)'),
                  'block_m': BLOCK, 'packs': [p.name for p in packs], 'models': models,
                  'blocks': [{'cx': cx, 'cz': cz, 'objects': objs} for (cx, cz), objs in sorted(blocks.items())]}
         if self.far:

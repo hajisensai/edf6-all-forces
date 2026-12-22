@@ -373,11 +373,11 @@ public:
                 SendTable(peer);
                 return;
             case Kind::dig:
-                if(m.key.run!=key_.run){++stats_.dropped;return;}   // asked under another run of this host's
+                if(m.key!=key_){++stats_.dropped;return;}   // asked under another run of this host's, or over other ground (a place's data hash)
                 if(HostDig(m.event))++stats_.digs;
                 return;
             case Kind::report:
-                if(m.key.run!=key_.run){++stats_.dropped;return;}
+                if(m.key!=key_){++stats_.dropped;return;}
                 if(HostState(std::move(m.state)))++stats_.reports;
                 return;
             default:

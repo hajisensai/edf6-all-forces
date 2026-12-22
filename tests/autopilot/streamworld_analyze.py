@@ -436,6 +436,18 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST) -> dict:
             'laps': [(m.get('n'), m.get('grew'), m.get('pubs')) for m in fly_mem]}
 
 
+def place_problems(launch: list[str], place: str) -> list[str]:
+    """What this launch's rows (the whole launch's: the load comes before the run) do not show of a real place's load."""
+    name = 'AF_PLACE_' + place.upper()
+    wants = ((f"STREAMWORLD place {name}: the script's PreloadMap is given ", 'the script\'s PreloadMap was not redirected to its base map'),
+             (f"STREAMWORLD place {name}: the script's Map is given ", 'the script\'s Map was not redirected to its base map'),
+             (f'STREAMWORLD place {place}: site ', 'its heights were not read'),
+             ('BIGWORLD the physics world built again at +-6000 m', 'the physics world was not built again at +-6000 m'),
+             (f'STREAMWORLD live on {name}:', 'the streamed ground never went live on it'))
+    out = [f'{name}: {why}' for text, why in wants if not any(text in r for r in launch)]
+    return out + [r[r.find('STREAMWORLD refused'):] for r in launch if 'STREAMWORLD refused' in r]
+
+
 def table(result: dict, label: str = '') -> tuple[list[str], bool]:
     if result.get('crash'):     # nothing measured to the end: the crash and how far it got, not a row of nan
         return [f'STREAMWORLD {label}'.rstrip(), 'FAIL   the game crashed', *result['why']], False

@@ -9,11 +9,23 @@
 #include "playarea.h"
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 namespace crew {
 // terrain_destruct.cpp's hooks hand these on (one chain for the map's pieces):
 // the map's preload (any thread): `name` the map's upper-case name, `dir` the game's folder.
 void StreamWorldMapLoading(const wchar_t* dir,const wchar_t* name) noexcept;
+// A real place (docs/streamworld-data.md §4.10): a script names AF_PLACE_<ID>, a map with no files of its own but its STREAM;
+// the script's PreloadMap and Map are given its base map (AF_STREAM_RANGE: one pool on disk for every place) instead
+// (streamworld.cpp StreamWorldRedirect). While that PreloadMap runs this is the place's map name, else empty.
+std::wstring StreamWorldPlaceLoading();
+// Whether the map last loaded is streamed (its STREAM read): what the physics world's size goes by (world.h BigWorldForMap).
+bool StreamWorldStreams() noexcept;
+// The base ground under the edit table at a world point, m: a real place's own, or the test range's. Game thread.
+double StreamWorldBaseGround(double x,double z) noexcept;
+// The real places' data installed, one number for the room (terrain_destruct.cpp's fingerprint): every Mods\MAP\*.STREAM file
+// and the hi-res pack's tables (streamworld_site.h PackFingerprint; the pack's payloads are checked when a place loads). 0: none.
+std::uint64_t StreamWorldDataFingerprint(const wchar_t* dir);
 // A Preload_Fmex attached (slot 0, loader threads): true when it is one of the pool's blocks (the dig leaves it alone).
 bool StreamWorldFmexAttached(unsigned char* fmex) noexcept;
 // A Preload_Fmex destroyed (slot 2): its chunks drawn from themselves again, forgotten.

@@ -160,14 +160,15 @@ class Geometry(unittest.TestCase):
         self.assertAlmostEqual(math.degrees(b.angle - a.angle) % 90.0, 25.0, places=3)
         x, y, z = b.pos()
         want_c = a.centre @ rot + (500.0, -300.0)
-        self.assertAlmostEqual(x, want_c[0], delta=0.2)
-        self.assertAlmostEqual(z, -want_c[1], delta=0.2, msg='z = -north')
+        self.assertAlmostEqual(x, -want_c[0], delta=0.2, msg='x = -east')
+        self.assertAlmostEqual(z, want_c[1], delta=0.2, msg='z = north')
         # the model's corners, turned by the yaw about +Y (right-handed) and moved, land on the footprint's corners
-        c, s = math.cos(b.angle), math.sin(b.angle)
+        yaw = math.radians(b.yaw_deg())
+        c, s = math.cos(yaw), math.sin(yaw)
         world = []
         for q in b.shape.outer():
             mx, mz = q[0], -q[1]
-            world.append((mx * c + mz * s + x, -(-mx * s + mz * c + z)))
+            world.append((-(mx * c + mz * s + x), -mx * s + mz * c + z))
         got = np.array(world)
         want = bf.normalise(bf.Footprint('k', base @ rot + (500.0, -300.0), [], 12.0), bf.Stats()).outer
         for w in want:
@@ -189,7 +190,7 @@ class Geometry(unittest.TestCase):
         # the top bit of an object id marks a streamed building online (pylib/streamworld_props.py ID_TOP): never set
         ids = [bg.stable_id(cx, cz, k) for cx in range(-20, 20) for cz in range(-20, 20) for k in (0, 1, bg.FAR_ID_BASE)]
         self.assertTrue(all(i < 1 << 63 for i in ids))
-        self.assertEqual(bg.DATA_VERSION, 2)
+        self.assertEqual(bg.DATA_VERSION, 3)
         cut = bg.texture_pixels(bg.cut_tex('old_eu_1')).astype(np.float64)
         self.assertAlmostEqual(cut.mean() / bg.texture_pixels('old_eu_1').mean(), bg.CUT_SHADE, delta=0.02)
         a = bg.texture_pixels('old_eu_1')
@@ -235,7 +236,7 @@ class Far(unittest.TestCase):
 
     def test_merged_model_lands_on_the_members(self) -> None:
         import building_far
-        ps = [bg.place(_row_fp(k, 30.0 * k, 20.0 + 3 * k, 17.0 * k), 'eu', lambda e, n: 5.0 + 0.0 * np.asarray(e))
+        ps = [bg.place(_row_fp(k, 70.0 + 30.0 * k, 20.0 + 3 * k, 17.0 * k), 'eu', lambda e, n: 5.0 + 0.0 * np.asarray(e))
               for k in range(4)]
         gs = building_far.groups(ps, bg.block_of, lambda e, n: np.full(len(np.atleast_1d(e)), 4.0))
         self.assertEqual(len(gs), 1)
@@ -250,7 +251,8 @@ class Far(unittest.TestCase):
                                msg='members at y 5 over a group ground of 4: bottoms at 1 - FAR_SKIRT')
         for p in ps:                     # every member's footprint corner is a vertex of the low model (world - group)
             x, _, z = p.pos()
-            c, s = math.cos(p.angle), math.sin(p.angle)
+            yaw = math.radians(p.yaw_deg())
+            c, s = math.cos(yaw), math.sin(yaw)
             for a, b in p.shape.outer():
                 wx, wz = x + a * c - b * s, z - (a * s + b * c)
                 d = np.hypot(pos[:, 0] - (wx - g.pos[0]), pos[:, 2] - (wz - g.pos[2]))
@@ -267,7 +269,7 @@ class Far(unittest.TestCase):
         self.assertTrue(all(len(g.members) <= building_far.FAR_MOST for g in gs))
         for g in gs:
             self.assertEqual(len({bg.block_of(m) for m in g.members}), 1, 'a group never crosses a stream block')
-        self.assertGreater(len({g.block for g in gs}), 1, 'the row straddles x = 1024')
+        self.assertGreater(len({g.block for g in gs}), 1, 'the row straddles x = -1024')
         wide = [bg.place(_row_fp(k, 20.0 + 6.0 * k, 20.0, w=150.0), 'eu', None) for k in range(3)]   # long sheds
         for g in building_far.groups(wide, bg.block_of):
             self.assertTrue(len(g.members) == 1 or building_far.diagonal(g) <= building_far.FAR_DIAG_MAX)
@@ -435,7 +437,7 @@ class Shots(unittest.TestCase):
     def test_survey_catches_a_mirror_and_a_yaw_sign(self) -> None:
         bs = self.bs
         tris = self.tris['sample:l']
-        sv, pos = self.survey(tris, np.array([[1.0, 0.0], [0.0, -1.0]]))          # local z not turned to -north
+        sv, pos = self.survey(tris, np.array([[1.0, 0.0], [0.0, -1.0]]))          # local z mirrored
         v = bs.verdict(bs.survey_scores(tris, sv, pos, 0.0))
         self.assertEqual((v[0], v[1]), ('wrong', 'flip_z/+yaw'))
         sv, pos = self.survey(tris, bs.yaw_matrix(-90.0))                          # the yaw the other way

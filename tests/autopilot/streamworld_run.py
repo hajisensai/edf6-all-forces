@@ -9,10 +9,17 @@ blocks were recycled, then a tank is parked by the first crater and left to sett
 the game is quit, everything put back, and tests/autopilot/streamworld_analyze.py prints the verdict.
 
   python tests/autopilot/streamworld_run.py [--dist 50000] [--speed 400] [--slots 9] [--digs 3] [--tow] [--mission range]
+                                             [--place PLACE]
 
 --tow flies the player's own soldier round the track (put on the track point every frame by the stock warp, its velocity
 set along it; the velocity alone tops out at ~212 m/s) instead of a virtual focus: the blocks follow the game's own foci (the player and its 3 s look-ahead), the camera and the move area a
 real object.
+
+--place prague puts the test range on that real place's ground for the run (docs/streamworld-data.md §4.10): the range mission's
+script names AF_PLACE_PRAGUE instead of the range's map, its points are moved to the place's ground, and the place's STREAM and the
+hi-res pack come from the model pack's worldmap_hires folder (tools/worldhires_pack.py); all put back after. The verdict then
+also wants the place's own rows (streamworld_analyze.place_problems): the name redirected, the heights read, the physics world at
++-6000 with the ini off, live on the place.
 
 Needs build.cmd's build/Mods/Plugins/EDF6VehicleCrew.dll and `cmake --build build --target EDF6Autopilot`'s
 build/tools/EDF6Autopilot.dll. Waits for the game queue (pylib/gamelease.py; already held under EDF6_GAME_LEASE: no
@@ -34,12 +41,13 @@ import launch_log  # noqa: E402
 import make_bigmap  # noqa: E402
 import streamworld  # noqa: E402
 import streamworld_analyze as analyze  # noqa: E402
+import streamworld_place  # noqa: E402
 
 ENDED = ('SWRUN done', 'SWRUN stop', 'SWRUN request refused', 'SWRUN refused')
 
 
 def options(argv: list[str]) -> dict:
-    o = {'dist': 50000, 'speed': 400, 'slots': 9, 'digs': 3, 'mission': 'range', 'tow': 0}
+    o = {'dist': 50000, 'speed': 400, 'slots': 9, 'digs': 3, 'mission': 'range', 'tow': 0, 'place': ''}
     rest = list(argv)
     while rest:
         a = rest.pop(0)
@@ -49,8 +57,12 @@ def options(argv: list[str]) -> dict:
             o['tow'] = 1
         elif a == '--mission':
             o['mission'] = rest.pop(0)
+        elif a == '--place':
+            o['place'] = rest.pop(0).lower()
         else:
             raise SystemExit(f'unknown option {a}\n{__doc__}')
+    if o['place'] and o['mission'] != 'range':
+        raise SystemExit('--place is the test range\'s ground: not with --mission')
     return o
 
 
@@ -104,14 +116,17 @@ def main(argv: list[str]) -> int:
             if why:
                 print(why)
                 return 1
+            files = [f'{crew}=Plugins/EDF6VehicleCrew.dll']
+            if o['place']:
+                files += streamworld_place.scenario(game, o['place'], os.path.join(drive.ROOT, 'build', 'streamworld_place'))
             try:
                 # The log of the mounted All Forces; only this launch's rows are kept (the log is appended across
                 # launches: an earlier launch's rows must not be judged).
                 log = os.path.join(drive.plugins(game), 'EDF6VehicleCrew.log')
                 start = analyze.log_size(log)
                 try:
-                    rc = drive.run(game, o['mission'], 1, seconds, None, place=(f'{crew}=Plugins/EDF6VehicleCrew.dll',),
-                                   ini=('BigWorld=6000', 'RangePlace=1', 'TerrainDestruction=1'),
+                    rc = drive.run(game, o['mission'], 1, seconds, None, place=tuple(files),
+                                   ini=('RangePlace=1', 'TerrainDestruction=1'),
                                    extra=(probe,), during=until_ended(log, start))
                 finally:
                     with open(kept, 'w', encoding='utf-8', newline='\n') as f:
@@ -141,6 +156,9 @@ def main(argv: list[str]) -> int:
         return 1
     lines, ok = analyze.table(analyze.analyze(rows, dist=float(o['dist'])), f'racetrack (drive.py rc {rc})')
     print('\n'.join(lines))
+    for why in analyze.place_problems(launch, o['place']) if o['place'] else ():
+        print('  ' + why)
+        ok = False
     print('PASS' if ok else 'FAIL')
     return 0 if ok else 1
 

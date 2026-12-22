@@ -40,8 +40,8 @@ def plan(res: bg.Result, fps: list[bf.Footprint], path: str) -> str:
         dr.polygon(px(f.outer), fill=_ramp(top.get(f.key, f.height)), outline=(10, 10, 10))
         for hole in f.holes:
             dr.polygon(px(hole), fill=(24, 24, 28))
-    for blk in res.table['blocks']:       # the stream blocks (EDF x = east, z = -north)
-        e0, n1 = blk['cx'] * bg.BLOCK, -blk['cz'] * bg.BLOCK
+    for blk in res.table['blocks']:       # the stream blocks (EDF x = -east, z = north)
+        e0, n1 = -(blk['cx'] + 1) * bg.BLOCK, (blk['cz'] + 1) * bg.BLOCK
         box = px(np.array([[e0, n1], [e0 + bg.BLOCK, n1 - bg.BLOCK]]))
         dr.rectangle([min(box[0][0], box[1][0]), min(box[0][1], box[1][1]), max(box[0][0], box[1][0]),
                       max(box[0][1], box[1][1])], outline=(255, 255, 255), width=2)
@@ -69,20 +69,21 @@ def view(res: bg.Result, path: str, centre: tuple[float, float] | None = None, r
         xy = np.array([p.centre for p in placed])
         k = int(np.argmax([np.sum(np.hypot(*(xy - c).T) < radius) for c in xy]))
         centre = (float(xy[k, 0]), float(xy[k, 1]))
-    cx, cz = centre[0], -centre[1]
+    cx, cz = -centre[0], centre[1]
     near = [p for p in placed if math.hypot(p.centre[0] - centre[0], p.centre[1] - centre[1]) < radius]
     gy = float(np.median([p.ground for p in near])) if near else 0.0
     at = np.array([cx, gy + 10.0, cz])
-    eye = at + np.array([radius * 0.9, radius * 0.75, radius * 1.1])
+    eye = at + np.array([-radius * 0.9, radius * 0.75, -radius * 1.1])
     m = _look(eye, at)
-    light = np.array([0.4, 0.8, 0.45])
+    light = np.array([-0.4, 0.8, -0.45])
     light /= np.linalg.norm(light)
     W, H = size
     fpx = W * 0.9
     colour = {}
     faces = []
     for p in near:
-        c, s = math.cos(p.angle), math.sin(p.angle)
+        yaw = math.radians(p.yaw_deg())
+        c, s = math.cos(yaw), math.sin(yaw)
         x0, y0, z0 = p.pos()
         for part in bg.model_parts(p.shape):
             if part.tex not in colour:

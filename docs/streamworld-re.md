@@ -302,7 +302,7 @@ EDF.dll TimeDateStamp 0x678CCB46，地址都是 RVA。只做了静态分析（`v
 - 游戏侧实际平移：update 列表（`g+0x448`）里能 RTTI 转成 GameObject 的对象 +0x90；4 台相机眼睛 +0x250，CharacterGhostCamera 另加 +0x630 / +0x640；MoveArea 用 `0x5AA5C0` 平移中心。**跳过并在日志记 `SWSHIFT skip`**：任务点、地图件渲染 chunk / umbra 盒、飞行中弹体、声音 / 粒子 / 雾、导航网格、相机 +0x3B0、列表对象的子对象。
 - 签名：`0xDAF740` / `0xE84BD0` / `0xE4F1D0` / `0x5AA5C0` 开头字节，以及 vtable `0x18BC740` 的 slot 76 / 47 指向；holder 的 +0x18 / +0x20 vtable。不符就记一行，不运行。
 - 日志：每次搬移记一行 `SWSHIFT tag=shift`（off、us / us_havok / us_game / us_rebuild、各世界 before / after / final 边界、平移计数），以及 `pre` / `post0` / `post1` / `post60`（1 s）/ `post600`（wait 结束）各一行 `SWSHIFT tag=...`（tank / player / cam 坐标和 `_h` 离地高、坦克 body 的 vy / bflags / aabbi / `aabb=(min..max)`、各世界边界、`w%dlive` 活 body 数、`w%dout` 出界数（扩展 AABB 不在边界内）与第一个出界的 `w%dfirstout`、`w%df10` 带 0x10 脏标记的个数（只记不判）、+0x58 按位或、+0x540 起 0x40 字节）。第一版（实机第一轮用的）记的是 `w0oob`（0x10 计数，误当越界）和 `aabbf`（原始浮点 0/1/2/4/5/6，末项是形状指针）。
-- 一条命令实测：`python tests/autopilot/streamworld_shift_run.py`（BigWorld 3000、10000 各开一次，因为 BigWorld 只在插件加载时读），只把本次启动追加的日志行存进 `build/streamworld_shift_<world>.log` 并分析这份；分析 `tests/autopilot/streamworld_shift_analyze.py`，单测 `tests/streamworld_shift_analyze_test.py`（夹具是第一轮两份实机日志的 SWSHIFT 行，`tests/data/streamworld_shift/`）。
+- 一条命令实测：`python tests/autopilot/streamworld_shift_run.py`（当时 BigWorld 3000、10000 各开一次；测试场改成流式后固定 ±6000，别的尺寸要用 `--mission` 换非流式地图；因为 BigWorld 只在插件加载时读），只把本次启动追加的日志行存进 `build/streamworld_shift_<world>.log` 并分析这份；分析 `tests/autopilot/streamworld_shift_analyze.py`，单测 `tests/streamworld_shift_analyze_test.py`（夹具是第一轮两份实机日志的 SWSHIFT 行，`tests/data/streamworld_shift/`）。
   - 第一轮脚本报「no SWSHIFT run」的原因：它在 `allforces_launch.unmount` **之后**用 `drive.crew_rows` 读 `<game>/Mods/Plugins/EDF6VehicleCrew.log`，那时 `Mods` 已换回玩家自己的目录，日志不是这次的；`until_ended` 也读整份日志，上一次启动留下的 `SWSHIFT done` 会让它提前结束。现在挂载期间记下日志起始字节，只读之后追加的行。
 
 **第一轮实机结果（2026-12-14，测试场、坦克停在出生点旁、d=2000、n=6、wait=10 s；按改正后的判据重判，日志只有坦克 AABB 可判出界）**：
@@ -953,11 +953,11 @@ M045 的 48 个点位（x、z 取整；原 y、`Height`、差，单位 m）：
 
 ### 12.2 运行范围
 
-地形按坐标生成，地块离开后可以回收再用。运行中的可达范围仍受 Havok 物理窗口限制。半宽为 6000 米时，完整地块覆盖两轴各 −5120 到 +5120 米，移动范围还留有边缘余量。此版本没有在行进中重置物理原点。地面改动按块回放，网络协议为 TDIG 9，房间协议 62（流式楼的坍塌标识，`src/mod_room.h`）。
+地形按坐标生成，地块离开后可以回收再用。运行中的可达范围仍受 Havok 物理窗口限制。半宽为 6000 米时，完整地块覆盖两轴各 −5120 到 +5120 米，移动范围还留有边缘余量。流式地图载入时插件自动把物理世界建成 ±6000 米，与 ini BigWorld 无关（`src/bigworld_logic.h`），其它地图仍是 ±3000 米。真实地点见 `docs/streamworld-data.md` §4.10。此版本没有在行进中重置物理原点。地面改动按块回放，网络协议为 TDIG 9，房间协议 63（62 = 流式楼的坍塌标识；63 = 真实地点数据进房间指纹，`src/mod_room.h`）。
 
 ### 12.3 多人分散与留守战斗
 
-在联机试炼场选 M045 平原。各端使用同版插件、同一份试炼场地图和相同的 BigWorld 设置。重新生成试炼场后有 100 个地块槽位，能同时容纳半宽 6000 米物理窗口内的 10 × 10 个完整地块。旧的 30 槽地图仍可读，分散作战受原容量限制。两种地图的 STREAM 文件哈希不同，不要混装。
+在联机试炼场选 M045 平原。各端使用同版插件、同一份试炼场地图。重新生成试炼场后有 100 个地块槽位，能同时容纳半宽 6000 米物理窗口内的 10 × 10 个完整地块。STREAM 文件不同的机器进不了同一个房间。
 
 各端从任务阵营表读取角色脚下的位置，额外收集玩家所乘的载具和大型单位的锁定点。已占用地块优先于视野与预加载。同一块上的多个角色共用一个槽位。远端玩家换乘或传送后，在物理步前补铺地面。所有机器以试炼场固定出生高度计算地形原点，避免晚加入或出生点已被炸出坑时出现垂直偏移。
 

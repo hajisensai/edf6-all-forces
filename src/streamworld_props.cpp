@@ -455,7 +455,7 @@ void LocalPos(const Item& it,float pos[3]) noexcept {
     float yaw;
     ItemPlace(it,x,dy,z,yaw);
     pos[0]=static_cast<float>(x-origin[0]);
-    pos[1]=static_cast<float>(sw::Ground(x,z)+dy-origin[1]);
+    pos[1]=static_cast<float>(StreamWorldBaseGround(x,z)+dy-origin[1]);
     pos[2]=static_cast<float>(z-origin[2]);
 }
 // A single's state: the room's, destroyed too when it fell here (the stock plays the fall on every machine; a guest's

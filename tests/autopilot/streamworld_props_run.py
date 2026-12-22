@@ -115,7 +115,7 @@ def main(argv: list[str]) -> int:
                 start = analyze.log_size(log)
                 try:
                     rc = drive.run(game, 'range', 1, seconds, None, place=(f'{crew}=Plugins/EDF6VehicleCrew.dll',),
-                                   ini=('BigWorld=6000', 'RangePlace=1', 'TerrainDestruction=1',
+                                   ini=('RangePlace=1', 'TerrainDestruction=1',
                                         'StreamWorldProps=1'),
                                    extra=(track, props), during=until_ended(log, start))
                 finally:

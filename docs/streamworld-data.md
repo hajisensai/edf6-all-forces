@@ -38,7 +38,15 @@
 每个站点一个本地横轴墨卡托（WGS84，k0 = 1，中央经线 = 站点中心经度，Krüger n^6 级数），东 / 北向米。
 `pylib/geoproj.py`：`tm_forward / tm_inverse`（经纬度 ↔ 本地米）、`utm_zone / utm_forward`（读 Sentinel UTM 瓦片用）、`site_to_geo / geo_to_site`。
 站点内距离与游戏单位 1:1（比例尺因子 1，离中央经线 50 km 处与真实距离差约 0.01 %，可忽略）。
-格式只规定「东、北、行 0 = 最北」。游戏的 z 轴是朝北还是朝南、x 是否朝东，由运行时映射，**数据里不假设**（要对 `pylib/worldmap.py` 已有的底图方向核一次，见 8 节）。
+数据里只有「东、北、行 0 = 最北」。游戏世界的朝向定死为 **x = −(东 − e0)、z = 北 − n0、y = 海拔 − origin_y**（(e0, n0) 是地点位置取整到 4 m 的点，origin_y 是地点的整米海拔）：
+依据是插件里已有的方位约定（`src/hud_map.cpp`、`src/combined_arms_logic.h`：+z 为北、−x 为东；世界是 y 向上的右手系，面朝 +z 时右手边正是 −x）。地面（`SiteGround`、`src/streamworld_site.h`）、真实建筑（`Placed.pos()`）都按这一条；`tests/test_streamworld_site.py` 的 Frame 用例拿 `pylib/worldmap.py` 的投影核对东西南北。
+
+### 3.4 从 DSM 到地面
+
+Copernicus DEM 是 DSM（含树和楼顶）。安装侧数据生成时（`tools/worldmap_hires.py ground`）用 `pylib/dsm_filter.py` 的渐进形态学滤波得到地面高度再打包；坡地按周围坡度放宽，山脊不被削平。
+
+实测滤波前后的局部起伏（标准差，米）：sakae 3.11 → 1.49，新宿 12.3 → 4.5，千代田 13.8 → 8.6，品川 12.3 → 4.8，台场 11.1 → 2.2，池袋 10.2 → 5.0；山地 kamikochi 平均只削 0.04 m（p99 0.9 m）。
+剩余误差：密集城区 30 m 像元里几乎没有露出的街面，整片仍约高 4 m（均匀偏高，不影响楼与地面的相对高度）。
 
 ## 4. 文件格式 EDWH v1（`EF6VehicleCrew.worldhires.bin`，小端）
 
@@ -111,9 +119,23 @@ w( 2) = k^3 - 8k^2                 (四个权重之和 = 1024；k = 4 → [-64, 
   `rim_bias_q`（i32，q 单位）= 矩形边缘一圈 `高清 - 粗层` 的平均偏差：高清层是 DSM（含楼和树）、粗层是地面，运行时可把粗层加上这个偏差后再混，免得边缘出台阶。
   （样本，q 单位：sakae 26 即 +6.5 m、prague 22 即 +5.5 m、sendai 66 即 +16.5 m——仙台一边是海，粗层在海岸附近偏离大。）
 
+海底：粗层保留海底深度，游戏的地面取海面，负值按 0。
+
 ### 4.9 署名文本
 
 头部 `credit_off/credit_len` 指向一段 UTF-8 文本（`worldmap_hires.CREDIT`），打包时写入；内容见第 6 节。
+
+### 4.10 地图与地点绑定：`AF_PLACE_<ID>.STREAM`
+
+STREAM v2 在 v1 头后加 `kind`：0 = 地块池（`AF_STREAM_RANGE`），1 = 真实地点（400 字节，`pylib/streamworld.py` `Place`）：基础地图名、站点 id、地点 id、e0、n0、origin_y、数据哈希、粗层坐标的两条 4 次多项式。
+
+- **共用一份池**：一份池的 100 个 FMB 是 159.8 MB，连同地图共 289.0 MB；每个地点各装一份要约 5.8 GB。所以全部地点共用 `AF_STREAM_RANGE`，每个地点只装 400 字节。
+- 任务脚本照常写 `PreloadMap("app:/Map/AF_PLACE_PRAGUE.mac", ...)` / `Map(...)`；插件在这两个原生函数入口把名字换成基础地图（`src/streamworld.cpp` `StreamWorldRedirect`）。
+- 高度由后台线程按块从包里读（单地点约 0.85–1.2 MB、25 ms），不整份载入；读完才铺地。数据哈希覆盖该站点的全部高度块和用到的粗块，对不上就拒绝，不出地面，日志写原因。
+- 粗层经纬度换算在安装侧拟合成多项式（最大误差 2.3e-7 格，约 0.4 mm），运行时只用加乘，各机结果相同。
+- 联机：TDIG 的房间数据哈希 = 地点 STREAM + 基础 STREAM；房间指纹 `AF_TERRAIN` 覆盖全部 `*.STREAM` 和包的各表，不同就进不了房（房间协议 63）。
+- 物理世界：流式地图载入时自动按 ±6000 m 重建（`src/bigworld.cpp` `BigWorldForMap`），其它地图回到原版 ±3000 m。
+- 安装：`tools/worldhires_pack.py`，数据来自模型包的 `worldmap_hires` 目录（不在仓库里）。
 
 ## 5. 体量与时间
 
@@ -154,7 +176,8 @@ python -B tools/worldmap_hires.py plan                        # 站点与块数
 python -B tools/worldmap_hires.py coarse                      # 下载 ETOPO 并切出粗层（465 MB，一次）
 python -B tools/worldmap_hires.py build sakae prague sendai   # 站点或地点 id，按站点下载并生成
 python -B tools/worldmap_hires.py rim sakae                   # 粗层重做后重算 rim_bias_q
-python -B tools/worldmap_hires.py pack [OUT]                  # 所有已建站点 + 粗层 -> .worldhires.bin
+python -B tools/worldmap_hires.py ground all                  # DSM 滤成地面高度（3.4 节）
+python -B tools/worldmap_hires.py pack [OUT]                  # 所有已建站点 + 粗层 -> 包、各地点的 STREAM 和索引
 python -B tools/worldmap_hires.py preview sakae [DIR]         # 影像 + 等高线 PNG
 python -B tools/worldmap_bldg_sample.py plateau sakae         # 9 节的真实建筑小样（PLATEAU）
 python -B tools/worldmap_bldg_sample.py osm prague            # 同上（OSM, Overpass）
@@ -169,13 +192,13 @@ python -B tools/worldmap_bldg_sample.py osm prague            # 同上（OSM, Ov
 
 1. **10 m/px 近地面是糊的**（见实际截图 `hires-preview\sakae.png`：道路、建筑只有几个像素）。作为远景和地面底色可以，贴近地面看不清。建议近地用「细节层」叠加：按地表类别（9.3 节 WorldCover）选重复的草 / 土 / 沙 / 雪细节贴图，与 10 m 底色相乘（色调取自卫星图）；道路、建筑用矢量数据（第 9 节）生成真实形状，而不是指望卫星图；近处加微噪声法线。
 2. **云和阴影**：中值合成压掉大部分云，仍可能残留薄云和云影（sendai 预览里可见零星白斑）；合成时 SCL 把云阴影类（3）排除了，薄雾（卷云，10）也排除，仍有漏判。选景偏冬季时太阳低、阴影长（sakae 选了 11 月一景）；没有加季节约束。
-3. **影像与高度对不齐**：影像是 UTM 10 m 配准，DEM 是经纬度；两者的配准误差各自约 10 m 量级，大建筑 / 山脊处肉眼会有错位。DEM 是 DSM：含树和楼（森林地区高 10–30 m，城区楼顶），不是地面。
+3. **影像与高度对不齐**：影像是 UTM 10 m 配准，DEM 是经纬度；两者的配准误差各自约 10 m 量级，大建筑 / 山脊处肉眼会有错位。DEM 是 DSM，安装侧已滤成地面（3.4 节），密集城区仍约高 4 m。
 4. **海**：DEM 在开阔海面缺块，按 0 m；海岸的粗层与高清层接缝处偏差大（sendai rim_bias 66 q，约 16.5 m）。
 5. **极地 / 高纬**：投影、UTM 区在 ±84° 以外失效；45 处里没有。高纬 DEM 的东西向分辨率下降，同样不涉及。
 6. **瓦片接缝**：Sentinel 景之间不同日期的色差、UTM 区交界处两景拼接会留下细缝；DEM 1° 瓦片边界各复制 1 像素，边缘节点会有 ≤1 个 30 m 像元的平移。
 7. **ETOPO 的海岸**：粗层 1.85 km 一格，海岸线、狭长湾和岛会被抹掉，只用于远处和过渡带，不用于近景。
 8. **粗层许可、Copernicus DEM 许可原文**：未取到原文，**发正式版前要有人读原文核实**。
-9. **z 轴朝向**：见第 3 节，运行时要对着已有底图核一次。
+9. z 轴朝向：已定死并有测试，见第 3 节。
 10. 站点合并导致的巨站（chiyoda 19×20 = 380 块）一次 `build` 时间长；`build` 对已存在的块可续跑，但没做并发多站点。
 
 ## 9. 真实建模数据源（用户 2026-12-14：不一定要卫星图，可以部分换成真的建模）

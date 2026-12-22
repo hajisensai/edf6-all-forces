@@ -163,7 +163,7 @@ NW_DANTI01 与 NW_KOUSOUBLD601 实测（`tests/test_destruct_data.py` 的 `Stock
   加 mapo +0x10 mdb；都没有则 def 同名 `.mdb`）在地图 RAB 里，合并 AABB；高 ≥ 1 m，且不是「占地 < 25 m² 且高 < 3 m」的小物件（车、箱子）；
   占地 > 1e6 m² 的丢弃（计数）；xz 投影外扩 1 m；只保留与挖掘矩形相交的。模型解析不到的记录计数为 unresolved（试算输出里列出）。
 - 联机：数据只由安装后的地图文件决定，同版本安装的成员字节相同。运行时把全部 `Mods\MAP\*.DESTRUCT` 的（大写文件名, 头部哈希）
-  排序后算 FNV-1a 64 作为指纹（`TerrainDestructFingerprint`），写进房间设置字 v7 的 `g=`；客人的指纹与房主不同就退出房间并弹窗说明（`src/room_pack.cpp`）。
+  排序后算 FNV-1a 64 ，再混入全部 `Mods\MAP\*.STREAM` 和真实地点高度包的各表（`StreamWorldDataFingerprint`），作为指纹（`TerrainDestructFingerprint`），写进房间设置字 v7 的 `g=`；客人的指纹与房主不同就退出房间并弹窗说明（`src/room_pack.cpp`）。
 
 ## 建议的 C++ 读取接口
 

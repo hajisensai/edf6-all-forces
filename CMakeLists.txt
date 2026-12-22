@@ -1540,6 +1540,7 @@ add_test(NAME mapcache COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test
 # The streamed terrain's install side (pylib/streamworld.py install_range): the STREAM file, the parking, the
 # fold, the ledger; the pool built from the stock map where the game is. The guard compares the grid with src/streamworld_logic.h.
 add_test(NAME streamworld_install COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_streamworld.py")
+add_test(NAME worldhires_pack COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_worldhires_pack.py")
 # A map's resource list derived from its records (pylib/map_resources.py): each rule, Marc.build completing externals.sgo,
 # every stock map resolving whole and building back byte for byte where the game is.
 add_test(NAME map_resources COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_map_resources.py")
@@ -1961,6 +1962,19 @@ target_compile_options(streamworld_check PRIVATE /W4 /WX /utf-8 /permissive-)
 set_target_properties(streamworld_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_dependencies(offline_checks streamworld_check)
 add_test(NAME streamworld_check COMMAND streamworld_check)
+add_executable(bigworld_window_test EXCLUDE_FROM_ALL tests/bigworld_window_test.cpp)
+target_compile_options(bigworld_window_test PRIVATE /W4 /WX /utf-8 /permissive-)
+set_target_properties(bigworld_window_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_dependencies(offline_checks bigworld_window_test)
+add_test(NAME bigworld_window COMMAND bigworld_window_test)
+# The real places' ground (src/streamworld_site.h) against its Python reference, bit for bit, on a small made-up pack and, where
+# the developer's hi-res pack is, on three real places (tests/test_streamworld_site.py, tools/streamworld_site_check.cpp).
+add_executable(streamworld_site_check EXCLUDE_FROM_ALL tools/streamworld_site_check.cpp)
+target_include_directories(streamworld_site_check PRIVATE src)
+target_compile_options(streamworld_site_check PRIVATE /W4 /WX /utf-8 /permissive-)
+set_target_properties(streamworld_site_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_dependencies(offline_checks streamworld_site_check)
+add_test(NAME streamworld_site COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_streamworld_site.py" "$<TARGET_FILE:streamworld_site_check>")
 # The streamed blocks' racetrack verdict (tests/autopilot/streamworld_analyze.py, src/streamworld.cpp) on made-up logs.
 add_test(NAME streamworld_analyze COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/streamworld_analyze_test.py")
 add_dependencies(offline_checks pjet_turn_sim)

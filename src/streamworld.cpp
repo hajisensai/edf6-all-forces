@@ -20,6 +20,7 @@
 // take it too: they may run on the loader's threads).
 #include "streamworld.h"
 #include "streamworld_logic.h"
+#include "streamworld_site.h"
 #include "streamworld_net.h"
 #include "streamworld_props.h"
 #include "config.h"
@@ -34,6 +35,8 @@
 #include "map.h"
 #include "mapbounds.h"
 #include "memory.h"
+#include "edf/patch.h"
+#include "edf/wstr.h"
 #include "netprobe.h"
 #include "object_update_mt.h"
 #include "online_authority.h"
@@ -55,6 +58,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <cwctype>
 #include <deque>
 #include <iterator>
 #include <map>
@@ -169,6 +173,13 @@ SRWLOCK lock=SRWLOCK_INIT;
 std::shared_ptr<const sw::StreamFile> stream;   // this map's STREAM, null: not streamed
 std::wstring mapName;
 int poolCount=0;   // installed STREAM count, protected by lock
+// A real place's ground (streamworld_site.h), read by a thread of its own from the map's preload on; Lay waits for it.
+enum class PlaceData : std::uint8_t { kNone,kReading,kReady,kFailed };
+PlaceData placeData=PlaceData::kNone;    // kNone: the test range's ground
+std::shared_ptr<const sw::Terrain> placeGround;
+std::string placeWhy;                    // kFailed's reason
+unsigned mapLoads=0;                     // the map the reading thread was started for is still the one loaded
+double mapOriginY=sw::kRangeOriginY;     // the world height of the scene's y = 0: one for every machine of the room
 unsigned char* poolFmex[sw::kPoolSlots]={};
 std::vector<Retired> retired;
 Block blocks[sw::kPoolSlots];
@@ -651,7 +662,9 @@ bool ApplyEvent(const sw::Event& e) noexcept {
 }
 // The whole table replaced (a guest's table from its host, a new run): every planned block rebuilt.
 void ReplaceEdits(const sw::Edits& all) noexcept {
-    edits=std::make_shared<sw::Edits>(all);
+    auto next=std::make_shared<sw::Edits>(all);
+    next->SetBase(edits->BaseTerrain());   // the ground is the map's, the table the room's
+    edits=std::move(next);
     for(int s=0;s<poolCount;++s)
         if(planSlots[static_cast<std::size_t>(s)].used)Enqueue(s,planSlots[static_cast<std::size_t>(s)].key);
 }
@@ -1703,7 +1716,7 @@ void FlyStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexce
             bool pool=false;
             const float ray=GroundY(d.x,d.z,&pool);
             Log("SWREVISIT seq=%u visit=%d x=%.2f z=%.2f ray=%.4f surf=%.4f height=%.4f pool=%d recycled=%d",d.seq,d.visits,d.x,d.z,
-                static_cast<double>(ray),sw::SurfaceY(*edits,origin.y,d.x,d.z),sw::Ground(d.x,d.z),pool ? 1 : 0,d.gone ? 1 : 0);
+                static_cast<double>(ray),sw::SurfaceY(*edits,origin.y,d.x,d.z),edits->Base(d.x,d.z),pool ? 1 : 0,d.gone ? 1 : 0);
             d.gone=false;
         }
     }
@@ -1733,7 +1746,7 @@ void FlyStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexce
         }
         Log("SWPROBE t=%.2f s=%.1f x=%.2f z=%.2f y=%.2f ray=%.4f surf=%.4f height=%.4f sample=%.4f pool=%d live=%d ms=%.3f pubs=%d "
             "player_y=%.4f player_surf=%.4f commit=%.1f tow_lag=%.1f lead=%.1f cam=%.1f tick_ms=%llu",static_cast<double>(ms-probe.since)*0.001,probe.s,probe.fx,probe.fz,surf+probe.req.alt,
-            static_cast<double>(ray),surf,sw::Ground(probe.fx,probe.fz),edits->Sample(probe.fx,probe.fz),pool ? 1 : 0,live,windowMaxMs,
+            static_cast<double>(ray),surf,edits->Base(probe.fx,probe.fz),edits->Sample(probe.fx,probe.fz),pool ? 1 : 0,live,windowMaxMs,
             windowPublishes,py,psurf,CommittedMb(),lag,lead,cam,static_cast<unsigned long long>(tick));
         windowMaxMs=0.0;windowPublishes=0;
         ++probe.samples;
@@ -1821,6 +1834,16 @@ bool Lay() noexcept {
     unsigned char* const human=PlayerHuman();
     if(!human){waitingSince=0;return false;}   // loading: the wait counts from the player's first frame
     if(!waitingSince)waitingSince=GameMs();
+    if(placeData==PlaceData::kFailed){Refuse("%ls: %s",mapName.c_str(),placeWhy.c_str());return false;}
+    if(placeData==PlaceData::kReading) {
+        if(GameMs()-waitingSince>kLayWaitMs)Refuse("%ls: its heights were not read within %llu s",mapName.c_str(),kLayWaitMs/1000);
+        return false;
+    }
+    if(edits->BaseTerrain()!=placeGround) {   // the table is new each mission start, the ground each map
+        auto next=std::make_shared<sw::Edits>(*edits);
+        next->SetBase(placeGround);
+        edits=std::move(next);
+    }
     int attached=0;
     for(int k=0;k<poolCount;++k)attached+=poolFmex[k]!=nullptr;
     if(attached<poolCount || !human || !MapRayReady() || !device.load()) {
@@ -1846,10 +1869,10 @@ bool Lay() noexcept {
     double lo[2],hi[2];
     if(!sw::WindowRect(w,lo,hi)){Refuse("the physics world (half %.0f m) holds no block",w.half);return false;}
     // Do not derive the vertical origin from a peer's current position, or an
-    // edited spawn crater. The range defines its spawn at y=.8 on the level apron.
+    // edited spawn crater. The range defines its spawn at y=.8 on the level apron, a place its STREAM's origin height.
     const float* p=reinterpret_cast<const float*>(human+kPosition);
     origin=sw::Origin{0.0,0.0,0.0};
-    origin.y=sw::kRangeOriginY;
+    origin.y=mapOriginY;
     // The player's block, built and laid here and now (the player must not fall); the rest of the ring follows from the
     // worker a block a frame (LiveTick), the player's first.
     const sw::BlockKey under=sw::BlockOf(p[0],p[2]);
@@ -1873,8 +1896,8 @@ bool Lay() noexcept {
     float areaLo[3],areaHi[3];
     if(!MoveAreaBox(areaLo,areaHi)){PutBackAll("refused");Refuse("the move area cannot be read");return false;}
     {
-        const float wantLo[3]={static_cast<float>(lo[0]),static_cast<float>(sw::kHeightMin-origin.y-kAreaRoom),static_cast<float>(lo[1])};
-        const float wantHi[3]={static_cast<float>(hi[0]),(std::max)(areaHi[1],static_cast<float>(sw::kHeightMax-origin.y+kAreaRoom)),
+        const float wantLo[3]={static_cast<float>(lo[0]),static_cast<float>(sw::kBodyY+static_cast<double>(sw::kHeightOffset)-kAreaRoom),static_cast<float>(lo[1])};
+        const float wantHi[3]={static_cast<float>(hi[0]),(std::max)(areaHi[1],static_cast<float>(sw::StoredLocal(65535)+kAreaRoom)),
                                static_cast<float>(hi[1])};
         if(!CoverMoveArea(wantLo,wantHi)) {
             Refuse("the move area (x %.0f..%.0f z %.0f..%.0f) could not be grown to the window (x %.0f..%.0f z %.0f..%.0f)",areaLo[0],
@@ -2163,45 +2186,257 @@ template<int I> void __fastcall StepHook(void* context,void* services,void* queu
 }  // namespace
 
 // ------------------------------------------------------------------------------------------------------------ the hooks
-void StreamWorldMapLoading(const wchar_t* dir,const wchar_t* name) noexcept {
-    if(!dir || !name)return;
-    const std::wstring file=std::wstring(dir)+L"\\Mods\\MAP\\"+name+L".STREAM";
+namespace {
+constexpr std::size_t kMostStreamBytes=1u<<20;
+constexpr wchar_t kPlacePrefix[]=L"AF_PLACE_";   // pylib/streamworld.py PLACE_PREFIX
+std::wstring StreamPath(const std::wstring& dir,const std::wstring& name) { return dir+L"\\Mods\\MAP\\"+name+L".STREAM"; }
+std::wstring PackPath(const std::wstring& dir) { return dir+L"\\Mods\\Plugins\\EDF6VehicleCrew.worldhires.bin"; }
+// A small file whole, empty when missing, unreadable or past kMostStreamBytes.
+std::vector<unsigned char> ReadSmall(const std::wstring& file) {
     std::vector<unsigned char> bytes;
     if(FILE* f=nullptr;!_wfopen_s(&f,file.c_str(),L"rb") && f) {
         if(fseek(f,0,SEEK_END)==0) {
             const long size=ftell(f);
-            if(size>0 && size<(1l<<20) && fseek(f,0,SEEK_SET)==0) {
+            if(size>0 && static_cast<std::size_t>(size)<kMostStreamBytes && fseek(f,0,SEEK_SET)==0) {
                 bytes.resize(static_cast<std::size_t>(size));
                 if(fread(bytes.data(),1,bytes.size(),f)!=bytes.size())bytes.clear();
             }
         }
         fclose(f);
     }
-    std::shared_ptr<const sw::StreamFile> next;
-    const char* why="";
-    if(!bytes.empty()) {
-        auto parsed=std::make_shared<sw::StreamFile>();
-        if(sw::ParseStream(bytes.data(),bytes.size(),*parsed,&why))next=std::move(parsed);
+    return bytes;
+}
+// The hi-res pack open for reads by offset; ReadFile with an offset: no shared cursor, never the file whole.
+class PackFile {
+public:
+    explicit PackFile(const std::wstring& path) noexcept
+        : h_(CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL|FILE_FLAG_RANDOM_ACCESS,nullptr)) {
+        LARGE_INTEGER n{};
+        if(h_!=INVALID_HANDLE_VALUE && GetFileSizeEx(h_,&n))size_=static_cast<std::uint64_t>(n.QuadPart);
     }
+    ~PackFile() { if(h_!=INVALID_HANDLE_VALUE)CloseHandle(h_); }
+    PackFile(const PackFile&)=delete;
+    PackFile& operator=(const PackFile&)=delete;
+    bool Open() const noexcept { return h_!=INVALID_HANDLE_VALUE; }
+    std::uint64_t Size() const noexcept { return size_; }
+    bool Read(std::uint64_t off,std::size_t n,unsigned char* out) const noexcept {
+        OVERLAPPED at{};
+        at.Offset=static_cast<DWORD>(off);at.OffsetHigh=static_cast<DWORD>(off>>32);
+        DWORD got=0;
+        return n<=MAXDWORD && ReadFile(h_,out,static_cast<DWORD>(n),&got,&at) && got==n;
+    }
+private:
+    HANDLE h_;
+    std::uint64_t size_=0;
+};
+struct PlaceJob { unsigned load; std::wstring pack; sw::PlaceBinding place; };
+DWORD WINAPI PlaceReader(void* p) {
+    const std::unique_ptr<PlaceJob> job(static_cast<PlaceJob*>(p));
+    sw::site::Loaded got;
+    const double t0=NowMs();
+    try {
+        const PackFile f(job->pack);
+        if(!f.Open())got.why="the real places' heights (Mods\\Plugins\\EDF6VehicleCrew.worldhires.bin) are not installed";
+        else got=sw::site::LoadSite([&f](std::uint64_t off,std::size_t n,unsigned char* out) { return f.Read(off,n,out); },f.Size(),job->place);
+    } catch(...) { got=sw::site::Loaded{};got.why="out of memory reading its heights"; }
+    const double ms=NowMs()-t0;
+    const bool ok=got.terrain!=nullptr;
+    bool mine=false;
     AcquireSRWLockExclusive(&lock);
-    stream=next;
-    poolCount=next ? static_cast<int>(next->count) : 0;
-    streamHash=next ? terraindig::Fnv1a64(bytes.data(),bytes.size()) : 0;
-    mapName=name;
-    for(auto& p:poolFmex)p=nullptr;
-    // The mission's reset may run before or after the preload: either one arms the lay (the previous scene's blocks were
-    // parked by StreamWorldSceneOver before its pieces went).
-    if(phase!=Phase::kLive) {
-        const bool on=installed && next && Cfg().enabled;
-        phase=on ? Phase::kWaiting : Phase::kOff;
-        livePhase=on ? 1 : 0;
-        waitingSince=0;
+    if(job->load==mapLoads) {
+        mine=true;
+        placeGround=got.terrain;placeWhy=got.why;
+        placeData=ok ? PlaceData::kReady : PlaceData::kFailed;
     }
     ReleaseSRWLockExclusive(&lock);
-    if(next)Log("STREAMWORLD map %ls: %ls, %u blocks (%u in the ring)%s",name,file.c_str(),next->count,next->ring,
-                Cfg().enabled ? "" : "; plugin disabled: not streamed");
-    else if(!bytes.empty())Log("STREAMWORLD map %ls: %ls unusable (%s): not streamed",name,file.c_str(),why);
-    else Log("STREAMWORLD map %ls: no %ls.STREAM: not streamed",name,name);
+    if(ok)Log("STREAMWORLD place %s: site %s's heights read in %.0f ms (%.1f MB of the pack)%s",job->place.place,job->place.site,ms,
+              static_cast<double>(got.bytes)/1048576.0,mine ? "" : ", another map is loaded by now: dropped");
+    else Log("STREAMWORLD place %s: %s",job->place.place,got.why.c_str());
+    return 0;
+}
+
+// --- the scripts' map names (a place's -> its base map's) -----------------------------------------------------------------
+// AngelScript `void PreloadMap(const string& in map,const string& in weather,int)` 0x1B8800 and `void Map(const string& in map,
+// const string& in weather)` 0x1B62A0 (rcx the script's owner, rdx the map's std::wstring, r8 the weather's): both only read it.
+constexpr unsigned kAsPreloadMap=0x1B8800,kAsMap=0x1B62A0;
+constexpr std::size_t kStolen=5;   // whole instructions of each head, none of them relative
+const unsigned char kAsPreloadMapSig[]={0x40,0x55,0x53,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57,0x48,0x8D,0x6C,0x24,0xE1};
+const unsigned char kAsMapSig[]={0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83,0xEC,0x60};
+using AsMapFn=void(__fastcall*)(void*,const void*,const void*,int);
+AsMapFn stockPreloadMap=nullptr,stockMap=nullptr;
+std::wstring placeLoading;         // game thread: the place whose PreloadMap runs (StreamWorldPlaceLoading)
+
+std::wstring GameFolder() {
+    wchar_t path[MAX_PATH]={};
+    const DWORD n=GetModuleFileNameW(nullptr,path,MAX_PATH);
+    const std::wstring s(path,n<MAX_PATH ? n : 0);
+    const std::size_t cut=s.find_last_of(L"\\/");
+    return cut==std::wstring::npos ? std::wstring{} : s.substr(0,cut);
+}
+// `path` "<folder>/AF_PLACE_X.mac": its base map's path, `place` its upper-case name. Empty: not a place's (or its STREAM is not
+// usable, logged: the script's own name goes on, a map that is not there).
+std::wstring StreamWorldRedirect(const std::wstring& path,std::wstring& place) {
+    const std::size_t cut=path.find_last_of(L"\\/:"),at=cut==std::wstring::npos ? 0 : cut+1,dot=path.find_last_of(L'.');
+    if(dot==std::wstring::npos || dot<at)return {};
+    std::wstring name=path.substr(at,dot-at);
+    for(wchar_t& c:name)c=static_cast<wchar_t>(std::towupper(c));
+    if(name.compare(0,std::size(kPlacePrefix)-1,kPlacePrefix)!=0)return {};
+    const std::vector<unsigned char> bytes=ReadSmall(StreamPath(GameFolder(),name));
+    sw::StreamFile f;
+    const char* why="missing or unreadable";
+    if(bytes.empty() || !sw::ParseStream(bytes.data(),bytes.size(),f,&why) || f.kind!=sw::kStreamPlace) {
+        Log("STREAMWORLD place %ls: its STREAM is %s: the map cannot load",name.c_str(),why);
+        return {};
+    }
+    place=name;
+    return path.substr(0,at)+std::wstring(f.place.base,f.place.base+std::strlen(f.place.base))+path.substr(dot);
+}
+// The stock function with `map` or, a place's, its base map's name in a string of our own (read only by the callee).
+void CallWithMap(AsMapFn stock,void* self,const void* map,const void* weather,int arg,bool preload) {
+    std::wstring place,base;
+    if(Readable(map,edf::wstr::kBytes)) {
+        const auto s=static_cast<const unsigned char*>(map);
+        const wchar_t* const text=edf::wstr::Data(s);
+        const std::uint64_t n=edf::wstr::Size(s);
+        if(n && n<1024 && Readable(text,(static_cast<std::size_t>(n)+1)*sizeof(wchar_t)))
+            base=StreamWorldRedirect(std::wstring(text,static_cast<std::size_t>(n)),place);
+    }
+    if(base.empty()){stock(self,map,weather,arg);return;}
+    alignas(8) unsigned char mine[edf::wstr::kBytes];
+    edf::wstr::Init(mine);
+    const wchar_t* const text=base.c_str();
+    const std::uint64_t n=base.size(),cap=base.size();   // always past the 7 in place: "app:/Map/..."
+    std::memcpy(mine,&text,sizeof text);std::memcpy(mine+edf::wstr::kSize,&n,sizeof n);std::memcpy(mine+edf::wstr::kCapacity,&cap,sizeof cap);
+    struct Loading {
+        explicit Loading(const std::wstring& p) { placeLoading=p; }
+        ~Loading() { placeLoading.clear(); }
+    } const loading(preload ? place : std::wstring{});
+    Log("STREAMWORLD place %ls: the script's %s is given %ls",place.c_str(),preload ? "PreloadMap" : "Map",base.c_str());
+    stock(self,mine,weather,arg);
+}
+void __fastcall PreloadMapHook(void* self,const void* map,const void* weather,int arg) { CallWithMap(stockPreloadMap,self,map,weather,arg,true); }
+void __fastcall MapHook(void* self,const void* map,const void* weather,int arg) { CallWithMap(stockMap,self,map,weather,arg,false); }
+
+// `rva`'s first kStolen bytes run in a page of ours that jumps back past them (*stock), the head jumps to `hook`.
+bool HookHead(unsigned rva,const unsigned char* sig,std::size_t size,void* hook,AsMapFn* stock) noexcept {
+    if(!Matches(rva,sig,size))return false;
+    unsigned char code[kStolen+14];
+    std::memcpy(code,sig,kStolen);
+    code[kStolen]=0xFF;code[kStolen+1]=0x25;std::memset(code+kStolen+2,0,4);   // jmp [rip]
+    const auto back=reinterpret_cast<std::uint64_t>(image+rva+kStolen);
+    std::memcpy(code+kStolen+6,&back,8);
+    void* const run=edf::AllocateNearCode(image+rva,code,sizeof code);
+    void* const thunk=run ? edf::AllocateNearThunk(image+rva,hook) : nullptr;
+    if(!thunk)return false;
+    *stock=reinterpret_cast<AsMapFn>(run);
+    return edf::RedirectToThunk(image+rva,sig,kStolen,thunk,edf::Branch::kJump);
+}
+}  // namespace
+
+std::wstring StreamWorldPlaceLoading() { return placeLoading; }
+
+bool StreamWorldStreams() noexcept {
+    AcquireSRWLockShared(&lock);
+    const bool on=stream && installed && Cfg().enabled;
+    ReleaseSRWLockShared(&lock);
+    return on;
+}
+
+double StreamWorldBaseGround(double x,double z) noexcept { return edits->Base(x,z); }
+
+std::uint64_t StreamWorldDataFingerprint(const wchar_t* dir) {
+    std::map<std::wstring,std::uint64_t> files;
+    WIN32_FIND_DATAW fd{};
+    const std::wstring folder=std::wstring(dir)+L"\\Mods\\MAP\\";
+    const HANDLE h=FindFirstFileW((folder+L"*.STREAM").c_str(),&fd);
+    if(h!=INVALID_HANDLE_VALUE) {
+        do {
+            if(fd.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)continue;
+            std::wstring name=fd.cFileName;
+            for(wchar_t& c:name)c=static_cast<wchar_t>(std::towupper(c));
+            const std::vector<unsigned char> bytes=ReadSmall(folder+fd.cFileName);
+            files[name]=terraindig::Fnv1a64(bytes.data(),bytes.size());
+        } while(FindNextFileW(h,&fd));
+        FindClose(h);
+    }
+    std::uint64_t pack=0;
+    const PackFile f(PackPath(dir));
+    if(f.Open() && !sw::site::PackFingerprint([&f](std::uint64_t off,std::size_t n,unsigned char* out) { return f.Read(off,n,out); },f.Size(),&pack)) {
+        pack=1;
+        Log("STREAMWORLD the real places' height pack cannot be read: no place's ground loads");
+    }
+    if(files.empty() && !f.Open())return 0;
+    std::uint64_t v=1469598103934665603ull;
+    for(const auto& e:files) {
+        v=sw::site::Fnv(v,e.first.data(),e.first.size()*sizeof(wchar_t));
+        v=sw::site::Fnv(v,&e.second,8);
+    }
+    v=sw::site::Fnv(v,&pack,8);
+    return v ? v : 1;
+}
+
+void StreamWorldMapLoading(const wchar_t* dir,const wchar_t* name) noexcept {
+    if(!dir || !name)return;
+    try {
+        const std::wstring file=StreamPath(dir,name);
+        std::vector<unsigned char> bytes=ReadSmall(file);
+        std::shared_ptr<const sw::StreamFile> next;
+        sw::PlaceBinding place;
+        bool isPlace=false;
+        std::uint64_t hash=0;
+        const char* why="";
+        if(!bytes.empty()) {
+            auto parsed=std::make_shared<sw::StreamFile>();
+            bool ok=sw::ParseStream(bytes.data(),bytes.size(),*parsed,&why);
+            hash=terraindig::Fnv1a64(bytes.data(),bytes.size());
+            if(ok && parsed->kind==sw::kStreamPlace) {   // its pool is its base map's; the room's hash is both files'
+                isPlace=true;place=parsed->place;
+                const std::wstring base(place.base,place.base+std::strlen(place.base));
+                const std::vector<unsigned char> pool=ReadSmall(StreamPath(dir,base));
+                *parsed=sw::StreamFile{};
+                why="its base map's STREAM is missing";
+                ok=!pool.empty() && sw::ParseStream(pool.data(),pool.size(),*parsed,&why) && parsed->kind==sw::kStreamPool;
+                hash=sw::site::Fnv(hash,pool.data(),pool.size());
+            }
+            if(ok)next=std::move(parsed);
+        }
+        std::unique_ptr<PlaceJob> job;
+        if(next && isPlace)job=std::make_unique<PlaceJob>(PlaceJob{0,PackPath(dir),place});
+        AcquireSRWLockExclusive(&lock);
+        stream=next;
+        poolCount=next ? static_cast<int>(next->count) : 0;
+        streamHash=next ? hash : 0;
+        mapName=name;
+        mapOriginY=next && isPlace ? place.originY : sw::kRangeOriginY;
+        placeGround.reset();placeWhy.clear();
+        placeData=job ? PlaceData::kReading : PlaceData::kNone;
+        const unsigned load=++mapLoads;
+        for(auto& p:poolFmex)p=nullptr;
+        // The mission's reset may run before or after the preload: either one arms the lay (the previous scene's blocks were
+        // parked by StreamWorldSceneOver before its pieces went).
+        if(phase!=Phase::kLive) {
+            const bool on=installed && next && Cfg().enabled;
+            phase=on ? Phase::kWaiting : Phase::kOff;
+            livePhase=on ? 1 : 0;
+            waitingSince=0;
+        }
+        ReleaseSRWLockExclusive(&lock);
+        if(job) {
+            job->load=load;
+            const HANDLE t=CreateThread(nullptr,0,&PlaceReader,job.get(),0,nullptr);
+            if(t){job.release();CloseHandle(t);}
+            else {
+                AcquireSRWLockExclusive(&lock);
+                if(load==mapLoads){placeData=PlaceData::kFailed;placeWhy="no thread to read its heights";}
+                ReleaseSRWLockExclusive(&lock);
+            }
+        }
+        if(next)Log("STREAMWORLD map %ls: %ls, %u blocks (%u in the ring)%s%s, room data %016llX%s",name,file.c_str(),next->count,next->ring,
+                    isPlace ? ", a real place on site " : "",isPlace ? place.site : "",static_cast<unsigned long long>(hash),
+                    Cfg().enabled ? "" : "; plugin disabled: not streamed");
+        else if(!bytes.empty())Log("STREAMWORLD map %ls: %ls unusable (%s): not streamed",name,file.c_str(),why);
+        else Log("STREAMWORLD map %ls: no %ls.STREAM: not streamed",name,name);
+    } catch(...) { Log("STREAMWORLD map %ls: out of memory reading its STREAM",name); }
 }
 
 bool StreamWorldFmexAttached(unsigned char* fmex) noexcept {
@@ -2411,6 +2646,11 @@ bool InstallStreamWorld() noexcept {
             Log("HOOK stream world NOT installed: the physics step call at %#x could not be redirected%s",kStepCalls[i],changed ? " (half patched)" : "");
             return false;
         }
+    }
+    if(!HookHead(kAsPreloadMap,kAsPreloadMapSig,sizeof kAsPreloadMapSig,reinterpret_cast<void*>(&PreloadMapHook),&stockPreloadMap) ||
+       !HookHead(kAsMap,kAsMapSig,sizeof kAsMapSig,reinterpret_cast<void*>(&MapHook),&stockMap)) {
+        Log("HOOK stream world NOT installed: the scripts' PreloadMap / Map are not the supported build's");
+        return false;
     }
     const HANDLE t=CreateThread(nullptr,0,&Worker,nullptr,0,nullptr);
     if(!t){Log("HOOK stream world NOT installed: no worker thread");return false;}

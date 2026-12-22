@@ -1,14 +1,17 @@
-// A bigger physics world (docs/bigworld-re.md), step 1 of the user's "a bigger map, real physics all over":
+// The physics world's size, by map (docs/bigworld-re.md, docs/streamworld-data.md §7):
 //  - the Havok world's broadphase box, hard coded +-3000 m (0x11AD340 loads it from the constant at 0x17BE0E0 at
-//    0x11AD395, for both worlds of every scene reset), is pointed at the plugin's own {BigWorld x4} (the disp32 of that
-//    movaps, 0x11AD398): the next world built (the next mission load) is +-BigWorld m. At +-10000 a parked vehicle
-//    fell through the terrain (2026-10-04); suspected: hknp's 16-bit AABB grid (0.09 m a step at 3000, 0.31 at 10000).
-//    The ini value is the experiment's: the largest that keeps parked vehicles on the ground is the one to keep.
+//    0x11AD395, for both worlds of every scene reset), is pointed at the plugin's own four floats (the disp32 of that
+//    movaps, 0x11AD398). They hold the stock 3000, or ini BigWorld's; +-6000 for a streamed map (bigworld_logic.h). At
+//    +-10000 a parked vehicle fell through the terrain (2026-10-04); suspected: hknp's 16-bit AABB grid (0.09 m a step
+//    at 3000, 0.31 at 10000).
+//  - the scene's reset 0x1193400 builds both worlds before the mission's script names its map (PreloadMap): when that map
+//    wants another half than they were built with, the box is changed and both are built again the same way
+//    (0x11AD340 releases the one before), while no body is in them yet (BigWorldForMap). A retry's reset builds
+//    them with the box the map left.
 //  - the map's collision pieces (Preload_Fmex, vtable 0x176BF88; slot 0 attaches their havok_Body at +0x1240,
-//    0x17DD40) are logged as they attach: where each is and how many bodies it adds, to find the ground pieces
-//    the next step copies around the map.
-// ini BigWorld (default off: with the bounds raised, a parked vehicle (the player jet waiting on the ground)
-// fell through the terrain and was put back by the game again and again, 2026-10-04 test range; under study). All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
+//    0x17DD40) are logged as they attach: where each is and how many bodies it adds.
+// All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
+#include "bigworld_logic.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
 #include "scene.h"
@@ -17,6 +20,7 @@
 #include "body506.h"
 #include "heli.h"
 #include "memory.h"
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -39,7 +43,31 @@ constexpr int kMostLogged=96;            // a mission's pieces logged at most
 using AttachFn=void(__fastcall*)(void*);
 AttachFn nextAttach=nullptr;
 int logged=0;
-float boundsHalf=3000.0f;   // the Havok world's half size the patch put in (HavokHalf)
+std::atomic<float> boundsHalf{bigworld::kStockHalf};   // the Havok world's half size as built (HavokHalf)
+float* boundsPage=nullptr;      // the four floats 0x11AD395 loads, null: the stock constant's (not patched)
+// The two worlds of a scene: System = *(image+0x20B2958), their owners at +0x10 / +0x130, each owner's hknpWorld at +0x58 (its
+// bodies +0x38, 0xB0 bytes each, flags +0x54 bits 0..1 a body in use; the count +0x40), made by 0x11AD340(owner, *0x20B30A0).
+constexpr std::size_t kSystem=0x20B2958,kMakeWorld=0x11AD340,kMakeArg=0x20B30A0,kOwners[2]={0x10,0x130},kOwnerWorld=0x58;
+constexpr std::size_t kWorldBodies=0x38,kWorldCount=0x40,kWorldBodySize=0xB0,kWorldBodyFlags=0x54;
+const unsigned char kMakeWorldSig[]={0x48,0x89,0x5C,0x24,0x18,0x55,0x56,0x57,0x41,0x56,0x41,0x57,0x48,0x8D,0x6C,0x24,0x90,
+                                     0x48,0x81,0xEC,0x70,0x01,0x00,0x00};
+using MakeWorldFn=bool(__fastcall*)(void*,void*);
+
+// The bodies in use in a world (its own body 0 left out), -1: unreadable.
+int Bodies(const unsigned char* world) noexcept {
+    if(!Readable(world,kWorldCount+4))return -1;
+    const auto bodies=At<const unsigned char*>(world,kWorldBodies);
+    const std::uint32_t n=At<std::uint32_t>(world,kWorldCount);
+    if(n>(1u<<20))return -1;
+    int used=0;
+    for(std::uint32_t i=1;i<n;++i) {
+        const unsigned char* b=bodies+std::size_t{i}*kWorldBodySize;
+        if(!Readable(b,kWorldBodySize))return -1;
+        used+=(At<std::uint32_t>(b,kWorldBodyFlags)&3u)!=0;
+    }
+    return used;
+}
+void SetBox(float half) noexcept { for(int i=0;i<4;++i)boundsPage[i]=half; }
 
 bool BoundsFour(std::size_t rva,float value) noexcept {
     const float* v=reinterpret_cast<const float*>(image+rva);
@@ -64,15 +92,17 @@ void __fastcall AttachHook(void* fmex) noexcept {
 bool InstallBigWorld() noexcept {
     __try {
         bool bounds=false;
-        const float want=Cfg().bigWorld;
-        if(!(want>3000.0f))Log("BIGWORLD off (ini BigWorld=0): the physics world stays +-3000 m");
-        else if(!Matches(kBoundsAt,kBoundsSig,sizeof(kBoundsSig)) || !BoundsFour(kStockBounds,3000.0f))
+        const float want=bigworld::HalfFor(false,Cfg().bigWorld);
+        if(!Matches(kBoundsAt,kBoundsSig,sizeof(kBoundsSig)) || !BoundsFour(kStockBounds,bigworld::kStockHalf) ||
+           !Matches(kMakeWorld,kMakeWorldSig,sizeof(kMakeWorldSig)))
             Log("BIGWORLD: unexpected EDF.dll code: the physics world stays +-3000 m");
         else {
             alignas(16) const float four[4]={want,want,want,want};
             void* const at=edf::AllocateNearCode(image+kBoundsNext,reinterpret_cast<const unsigned char*>(four),sizeof(four));
             const std::int64_t rel=at ? static_cast<unsigned char*>(at)-(image+kBoundsNext) : 0;
-            if(!at || (reinterpret_cast<std::uintptr_t>(at)&15) || rel<INT32_MIN || rel>INT32_MAX)
+            DWORD was=0;
+            if(!at || (reinterpret_cast<std::uintptr_t>(at)&15) || rel<INT32_MIN || rel>INT32_MAX ||
+               !VirtualProtect(at,sizeof(four),PAGE_READWRITE,&was))   // data: written again by BigWorldForMap
                 Log("BIGWORLD: no aligned page within reach: the physics world stays +-3000 m");
             else {
                 const auto disp=static_cast<std::int32_t>(rel);
@@ -80,6 +110,7 @@ bool InstallBigWorld() noexcept {
                 bounds=edf::PatchCode(image+kBoundsDisp,kStockDisp,bytes,sizeof(bytes));
             }
             if(!bounds && at)VirtualFree(at,0,MEM_RELEASE);
+            if(bounds)boundsPage=static_cast<float*>(at);
         }
         bool pieces=false;
         if(Matches(kFmexAttach,kFmexAttachSig,sizeof(kFmexAttachSig))) {
@@ -88,13 +119,49 @@ bool InstallBigWorld() noexcept {
             nextAttach=reinterpret_cast<AttachFn>(current);
             pieces=PatchVtableSlot(slot,current,reinterpret_cast<void*>(&AttachHook));
         }
-        boundsHalf=bounds ? want : 3000.0f;
-        Log("HOOK bigworld bounds=%d (+-%.0f m from the next mission load) pieces=%d",bounds,boundsHalf,pieces);
+        boundsHalf=bounds ? want : bigworld::kStockHalf;
+        Log("HOOK bigworld bounds=%d (+-%.0f m from the next mission load, +-%.0f m on a streamed map) pieces=%d",bounds,HavokHalf(),
+            bounds ? bigworld::kStreamHalf : HavokHalf(),pieces);
         return bounds;
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 
-float HavokHalf() noexcept { return boundsHalf; }
+float HavokHalf() noexcept { return boundsHalf.load(std::memory_order_relaxed); }
+
+void BigWorldForMap(bool streamed) noexcept {
+    __try {
+        const float built=HavokHalf(),want=bigworld::HalfFor(streamed,Cfg().bigWorld);
+        if(!boundsPage) {
+            if(want!=built)Log("BIGWORLD this map's physics world stays +-%.0f m, not +-%.0f: its box was not patched",built,want);
+            return;
+        }
+        const auto system=At<unsigned char*>(image,kSystem);
+        unsigned char* worlds[2]={};
+        int bodies=0;
+        if(want!=built && system && Readable(system,kOwners[1]+kOwnerWorld+8))
+            for(int k=0;k<2;++k) {
+                worlds[k]=At<unsigned char*>(system,kOwners[k]+kOwnerWorld);
+                const int n=worlds[k] ? Bodies(worlds[k]) : 0;
+                if(n)bodies=n<0 || bodies<0 ? -1 : bodies+n;
+            }
+        switch(bigworld::StepFor(built,want,worlds[0] && worlds[1],bodies)) {
+        case bigworld::Step::kNothing: return;
+        case bigworld::Step::kInUse:
+            Log("BIGWORLD the physics world stays +-%.0f m, not +-%.0f: %d bodies are in it already",built,want,bodies);
+            return;
+        case bigworld::Step::kNextWorld:
+            SetBox(want);boundsHalf=want;
+            Log("BIGWORLD the next physics world is +-%.0f m (was +-%.0f)",want,built);
+            return;
+        case bigworld::Step::kRebuild: break;
+        }
+        SetBox(want);
+        void* const arg=At<void*>(image,kMakeArg);
+        for(const std::size_t owner:kOwners)reinterpret_cast<MakeWorldFn>(image+kMakeWorld)(system+owner,arg);
+        boundsHalf=want;
+        Log("BIGWORLD the physics world built again at +-%.0f m (was +-%.0f): %s",want,built,streamed ? "a streamed map" : "not a streamed map");
+    } __except(EXCEPTION_EXECUTE_HANDLER){Log("BIGWORLD fault while changing the physics world's size");}
+}
 
 namespace {
 // The map's ground as the physics sees it (the user, 2026-10-05: the big map; the far ground pieces reach about
@@ -110,7 +177,7 @@ int probeRow=0;   // the grid row the probe casts next
 }  // namespace
 
 // The move area (docs/map-edge-re.md §1): the map's own move_limit box (the test range +-999 m) clamps players, NPCs
-// and vehicles; with the world raised (ini BigWorld) it is widened, once a mission when the probe runs, to the
+// and vehicles; with the world raised (a streamed map, ini BigWorld) it is widened, once a mission when the probe runs, to the
 // world's bounds less kMoveMargin, its centre and height as the map set them (0x5AA5C0(manager, {centre, half})).
 constexpr std::size_t kMoveArea=0x20B2998,kMoveMin=0x10,kMoveMax=0x20;
 constexpr unsigned kSetMoveBox=0x5AA5C0;
@@ -164,8 +231,8 @@ bool CoverMoveArea(const float* wantLo,const float* wantHi) noexcept {
 }
 
 void WidenMoveArea() noexcept {
-    const float want=Cfg().bigWorld-kMoveMargin;
-    if(!(want>1000.0f) || !Matches(kSetMoveBox,kSetMoveBoxSig,sizeof(kSetMoveBoxSig)))return;
+    const float want=HavokHalf()-kMoveMargin;
+    if(!(HavokHalf()>bigworld::kStockHalf) || !Matches(kSetMoveBox,kSetMoveBoxSig,sizeof(kSetMoveBoxSig)))return;
     const auto p=At<unsigned char*>(image,kMoveArea);
     unsigned char* const m=p ? p-8 : nullptr;
     if(!m || !Readable(m,kMoveMax+16))return;

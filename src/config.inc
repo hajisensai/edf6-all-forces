@@ -407,8 +407,8 @@
     int mechJumpButton=0x01;        // ...and pad button (the seat's button bits: 0x01 A; 0 none)
     bool npcMechJump=true;          // ...NPC drivers jump a ledge, a drop or an obstacle they are held up by (mech_jump_logic.h NpcStep)
     float viewDistance=-1.0f;       // the near camera's far clip, m (view.cpp; stock 1000; 0: as the mission has it; -1: unlimited)
-    float bigWorld=0.0f;            // the physics world +-this many m instead of +-3000 (bigworld.cpp), from the game's start;
-                                    // 0: stock. At 10000 parked vehicles fell through the ground (2026-10-04): an experiment
+    float bigWorld=0.0f;            // the physics world +-this many m instead of +-3000 on the maps that are not streamed (bigworld.cpp; a
+                                    // streamed one is +-6000 by itself); 0: stock. At 10000 parked vehicles fell through the ground (2026-10-04): an experiment
     // The mission packs' content ids are fixed (mission_packs.h kEdf5 / kRange / kEdf41, tools/make_edf5_campaign.py
     // CONTENT); the ini says which are installed. Any other value is an older installer's (an id that depended on the
     // mods installed, 2026-10-15): logged and taken as 0 until the installer runs again (plugin.cpp LoadConfig).

@@ -48,7 +48,7 @@ def groups(placed: list, block_of, ground=None) -> list[SimpleNamespace]:  # noq
             xs = np.array([m.pos() for m in ms])
             cx, cz = float(xs[:, 0].mean()), float(xs[:, 2].mean())
             if ground is not None:
-                y = float(np.asarray(ground(np.array([cx]), np.array([-cz])), np.float64)[0])
+                y = float(np.asarray(ground(np.array([-cx]), np.array([cz])), np.float64)[0])
             else:
                 y = float(xs[:, 1].min())
             out.append(SimpleNamespace(block=key[:2], members=ms, pos=(cx, y, cz)))
@@ -75,7 +75,7 @@ def merged_parts(group: SimpleNamespace, parts_of) -> list[SimpleNamespace]:  # 
     g = np.array(group.pos)
     for m in group.members:
         off = np.array(m.pos()) - g
-        for pt in _turned(parts_of(m.shape), m.angle, off):
+        for pt in _turned(parts_of(m.shape), math.radians(m.yaw_deg()), off):
             by_tex.setdefault(pt.tex, []).append(pt)
     out = []
     for tex in sorted(by_tex):
@@ -90,7 +90,7 @@ def merged_parts(group: SimpleNamespace, parts_of) -> list[SimpleNamespace]:  # 
 def layout_key(group: SimpleNamespace) -> str:
     """Equal for groups whose low models are equal (the same shapes at the same offsets and yaws, to 1 cm / 0.01 deg)."""
     g = np.array(group.pos)
-    items = sorted((m.shape.key(), tuple(np.round(np.array(m.pos()) - g, 2)), round(math.degrees(m.angle), 2))
+    items = sorted((m.shape.key(), tuple(np.round(np.array(m.pos()) - g, 2)), round(m.yaw_deg(), 2))
                    for m in group.members)
     return hashlib.sha1(repr(items).encode()).hexdigest()[:16]
 

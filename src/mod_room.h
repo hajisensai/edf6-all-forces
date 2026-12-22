@@ -214,7 +214,9 @@ namespace crew {
 // 62 (2026-12-22): BULD v3 (building_sync_logic.h), the building as the room's u64 id (a map record + 1, or 2^63 | a
 //     streamed prop's id): the streamed props' storey collapse online (their records are each machine's own); PROPS v4. A
 //     build of 61 names a building by this machine's record.
-constexpr std::int64_t kAllForcesRoomProtocol=62;
+// 63 (2026-12-22): real places on the streamed ground: STREAM v2, AF_TERRAIN (and g=) also over every STREAM file and the hi-res
+//     pack's tables, a streamed map's physics world +-6000 on every machine. A build of 62 fingerprints *.DESTRUCT alone.
+constexpr std::int64_t kAllForcesRoomProtocol=63;
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

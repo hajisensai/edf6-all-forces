@@ -72,6 +72,7 @@ ULONGLONG nowMs=0;
 std::FILE* logFile=nullptr;
 }  // namespace
 const Config& Cfg() noexcept { return config; }
+float HavokHalf() noexcept { return config.bigWorld>3000.0f ? config.bigWorld : 3000.0f; }   // bigworld.cpp's
 // The play area (playarea.cpp measures the map's ground in the game): here the physics square.
 PlayArea MapPlayArea() noexcept { const float e=PlayEdge(); return PlayArea{{-e,-e},{e,e},false,0.0f,false}; }
 ULONGLONG GameMs() noexcept { return nowMs; }

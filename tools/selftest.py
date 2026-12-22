@@ -8026,7 +8026,7 @@ def support_arrives_from_off_the_map() -> None:
     assert 'at[0]<area.lo[0]' not in plan, 'no slot is held to the map any more'
     assert 'SupportPassTurn(spec)' in plan
     crewh = src('src/world.h') + src('src/view.h') + src('src/config.h')
-    assert srcscan.has(crewh, 'inline float ArrivalHalf() noexcept { const float h=HavokHalf(),w=WorldHalf();return (h<w ? h : w)-kArrivalRoom; }')
+    assert srcscan.has(crewh, 'inline float ArrivalHalf() noexcept { return HavokHalf()-kArrivalRoom; }')
     assert srcscan.has(crewh, 'const float v=ViewDistanceWanted();return v>kStockFarClip ? v : kStockFarClip;')
     # 2026-10-10 "改成无限": ViewDistance -1 (the default) reaches past the world's diagonal and the stock far pass end.
     assert srcscan.has(crewh, 'float viewDistance=-1.0f;') and re.search(r'^ViewDistance=-1', src('EDF6VehicleCrew.ini'), re.M)

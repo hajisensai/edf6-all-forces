@@ -229,6 +229,20 @@ before = ['18:38:53.834 STREAMWORLD map IG_HEIGEN601: 30 blocks (25 in the ring)
 c = sa.crash(before)
 check(len(c) == 2 and 'EDF.dll+0x1170B7' in c[0] and 'STREAMWORLD map IG_HEIGEN601' in c[1] and sa.crash(run()) == [],
       'crash(): the CRASH row and the last STREAMWORLD / SWRUN row before it; none without a crash')
+place = ["1 STREAMWORLD place AF_PLACE_PRAGUE: the script's PreloadMap is given app:/Map/AF_STREAM_RANGE.mac",
+         '2 STREAMWORLD map AF_PLACE_PRAGUE: x.STREAM, 100 blocks', '3 BIGWORLD the physics world built again at +-6000 m (was +-3000): a streamed map',
+         "4 STREAMWORLD place prague: site prague's heights read in 25 ms (0.9 MB of the pack)",
+         "5 STREAMWORLD place AF_PLACE_PRAGUE: the script's Map is given app:/Map/AF_STREAM_RANGE.mac",
+         "6 STREAMWORLD live on AF_PLACE_PRAGUE: the player's block (0,0) laid"]
+check(sa.place_problems(place, 'prague') == [], 'a place loaded: nothing missing')
+check(all(len(sa.place_problems(place[:i] + place[i + 1:], 'prague')) == 1 for i in (0, 2, 3, 4, 5)), 'each missing row is said')
+check(len(sa.place_problems(place, 'sakae')) == 4, 'another place\'s rows do not count')
+check(sa.place_problems(place + ['7 STREAMWORLD refused: x'], 'prague') == ['STREAMWORLD refused: x'], 'a refusal is said')
+import streamworld_place
+import streamworld
+src = f'\tPreloadMap("{streamworld.RANGE_PATH}", "fine", -1);\n\tMap("{streamworld.RANGE_PATH}", "fine");\n'.encode()
+check(streamworld_place.on_place(src, 'prague').count(b'"app:/Map/AF_PLACE_PRAGUE.mac"') == 2, 'the script names the place in both calls')
+
 import os, tempfile
 with tempfile.TemporaryDirectory() as d:
     log = os.path.join(d, 'x.log')

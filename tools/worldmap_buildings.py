@@ -189,39 +189,17 @@ def plateau_footprints(root: str, place: str, plan: hf.SitePlan, stats: bf.Stats
 
 
 class HiresGround:
-    """Terrain heights in the site frame from the hi-res pack (tools/worldmap_hires.py): bilinear on its 32 m nodes."""
+    """The ground the game shows around a place (pylib/hires_format.py SiteGround), at metres (east, north) of its origin."""
 
-    def __init__(self, path: str, plan: hf.SitePlan):
+    def __init__(self, path: str, place: str, origin: tuple[int, int]):
         self.pack = hf.Pack(path)
-        ids = [s['id'] for s in self.pack.sites]
-        if plan.id not in ids:
-            raise SystemExit(f'{path}: no site {plan.id}')
-        self.site = ids.index(plan.id)
-        self.s = self.pack.sites[self.site]
-        self.cache: dict[tuple[int, int], np.ndarray | None] = {}
-
-    def _node(self, gc: int, gr: int) -> float:
-        bx, by = gc // hf.BLOCK_CELLS, gr // hf.BLOCK_CELLS
-        if (bx, by) not in self.cache:
-            ok = 0 <= bx < self.s['nx'] and 0 <= by < self.s['ny']
-            q = self.pack.heights(self.site, bx, by) if ok else None
-            self.cache[(bx, by)] = None if q is None else hf.dequantize_height(q)
-        h = self.cache[(bx, by)]
-        if h is None:
-            raise ValueError('no hi-res heights there')
-        return float(h[gr - by * hf.BLOCK_CELLS + 1, gc - bx * hf.BLOCK_CELLS + 1])
+        site, e0, n0 = hf.place_origin(self.pack, place)
+        if (e0, n0) != origin:
+            raise SystemExit(f'{path}: {place} has its origin at {(e0, n0)}, not {origin}: built from another place table')
+        self.ground = hf.SiteGround(self.pack, site, e0, n0)
 
     def __call__(self, e, n):  # noqa: ANN001, ANN204
-        out = []
-        n_max = self.s['n_min'] + self.s['ny'] * hf.BLOCK_M
-        for x, y in zip(np.atleast_1d(e), np.atleast_1d(n)):
-            gx, gy = (float(x) - self.s['e_min']) / hf.CELL_M, (n_max - float(y)) / hf.CELL_M
-            c, r = int(math.floor(gx)), int(math.floor(gy))
-            fx, fy = gx - c, gy - r
-            h00, h10 = self._node(c, r), self._node(c + 1, r)
-            h01, h11 = self._node(c, r + 1), self._node(c + 1, r + 1)
-            out.append((h00 * (1 - fx) + h10 * fx) * (1 - fy) + (h01 * (1 - fx) + h11 * fx) * fy)
-        return np.array(out)
+        return np.array([self.ground.height(-float(x), float(y)) for x, y in zip(np.atleast_1d(e), np.atleast_1d(n))])
 
 
 # ------------------------------------------------------------------------------------------------ commands
@@ -272,8 +250,13 @@ def cmd_build(a: argparse.Namespace) -> int:
         fps = plateau_footprints(a.root, a.place, plan, stats)
     fps = [f for f in fps if abs(f.outer[:, 0].mean() - ce) <= a.half and abs(f.outer[:, 1].mean() - cn) <= a.half]
     print(f'{a.place}: {len(fps)} footprints in the {2 * a.half:.0f} m box; {stats.line()}')
-    ground = HiresGround(a.hires, plan) if a.hires else None
-    frame = {'site': plan.id, 'lat0': plan.lat0, 'lon0': plan.lon0, 'projection': 'geoproj local TM'}
+    e0, n0 = hf.grid_origin(ce, cn)
+    for f in fps:                                    # 地点坐标：流式地面的世界原点（docs/streamworld-data.md §3）
+        f.outer = f.outer - (e0, n0)
+        f.holes = [h - (e0, n0) for h in f.holes]
+    ground = HiresGround(a.hires, a.place, (e0, n0)) if a.hires else None
+    frame = {'site': plan.id, 'place': a.place, 'lat0': plan.lat0, 'lon0': plan.lon0, 'projection': 'geoproj local TM',
+             'e0': e0, 'n0': n0}
     region = 'jp' if a.source == 'plateau' else 'eu'
     gen = bg.Generator(plan.id, f'EDF6BLD_{a.place.upper()}', region, frame, ground, donor(a.game), log=print,
                        far=a.far, merge=a.merge)
