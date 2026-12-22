@@ -76,24 +76,72 @@ class Scene:
     uvs: np.ndarray | None = None    # (n, 2) float64 TEXCOORD_0 (origin top left), None when no primitive had them
 
 
+def mul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """a @ b, `b` a matrix, in plain IEEE steps. `@` goes to OpenBLAS, whose kernel (and last bits) are the CPU's: maps
+    built on the players' machines are compared by hash in a room (tools/make_edf5_campaign.py pack_digest)."""
+    out = a[..., 0, None] * b[0]
+    for k in range(1, len(b)):
+        out = out + a[..., k, None] * b[k]
+    return out
+
+
+def dot(a: np.ndarray, v: np.ndarray) -> np.ndarray:
+    """a @ v, `v` a vector, without OpenBLAS (mul)."""
+    out = a[..., 0] * v[0]
+    for k in range(1, len(v)):
+        out = out + a[..., k] * v[k]
+    return out
+
+
+def norm(v: np.ndarray) -> float:
+    """A vector's length without OpenBLAS (np.linalg.norm of one vector is its ddot)."""
+    return float(np.sqrt(dot(v, v)))
+
+
+def inverse(m: np.ndarray) -> np.ndarray:
+    """np.linalg.inv without LAPACK (mul): Gauss-Jordan with partial pivoting."""
+    n = len(m)
+    w = np.hstack((np.asarray(m, dtype=np.float64), np.eye(n)))
+    for c in range(n):
+        p = c + int(np.argmax(np.abs(w[c:, c])))
+        if w[p, c] == 0.0:
+            raise ValueError('singular matrix')
+        w[[c, p]] = w[[p, c]]
+        w[c] = w[c] / w[c, c]
+        for r in range(n):
+            if r != c:
+                w[r] = w[r] - w[r, c] * w[c]
+    return w[:, n:]
+
+
+def normal_matrix(world: np.ndarray) -> np.ndarray:
+    """The inverse transpose of `world`'s 3x3 part (its cofactors over the determinant), without LAPACK (mul)."""
+    x, y, z = world[:3, :3]
+    cof = np.array([np.cross(y, z), np.cross(z, x), np.cross(x, y)])
+    det = x[0] * cof[0, 0] + x[1] * cof[0, 1] + x[2] * cof[0, 2]
+    if det == 0.0:
+        raise GltfError('a node flattens its mesh (zero scale)')
+    return cof / det
+
+
 def node_matrix(node: dict) -> np.ndarray:
     """A node's local transform (column vectors: p' = M @ p)."""
     if 'matrix' in node:
         return np.array(node['matrix'], dtype=np.float64).reshape(4, 4).T
     m = np.eye(4)
     if 'scale' in node:
-        m = np.diag(list(node['scale']) + [1.0]) @ m
+        m = mul(np.diag(list(node['scale']) + [1.0]), m)
     if 'rotation' in node:
         x, y, z, w = node['rotation']
         r = np.eye(4)
         r[:3, :3] = [[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
                      [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
                      [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]]
-        m = r @ m
+        m = mul(r, m)
     if 'translation' in node:
         t = np.eye(4)
         t[:3, 3] = node['translation']
-        m = t @ m
+        m = mul(t, m)
     return m
 
 
@@ -232,17 +280,16 @@ def read(path: str) -> Scene:
         node = g['nodes'][i]
         if 'skin' in node:
             raise GltfError('skinned meshes are not read')
-        world = parent @ node_matrix(node)
+        world = mul(parent, node_matrix(node))
         if 'mesh' in node:
             for p in g['meshes'][node['mesh']]['primitives']:
                 if p.get('mode', TRIANGLES) != TRIANGLES:
                     raise GltfError('only triangle primitives are read')
                 v = accessor(p['attributes']['POSITION']).astype(np.float64)
-                pos.append((world @ np.c_[v, np.ones(len(v))].T).T[:, :3])
+                pos.append(mul(np.c_[v, np.ones(len(v))], world.T)[:, :3])
                 if 'NORMAL' in p['attributes']:
                     nm = accessor(p['attributes']['NORMAL']).astype(np.float64)
-                    inv_t = np.linalg.inv(world[:3, :3]).T
-                    nm = nm @ inv_t.T
+                    nm = mul(nm, normal_matrix(world).T)
                     nrm.append(nm / np.maximum(np.linalg.norm(nm, axis=1, keepdims=True), 1e-12))
                 else:
                     has_normals = False

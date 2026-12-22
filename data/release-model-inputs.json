@@ -1569,6 +1569,8 @@
     {"path":"models/sazabi/sazabi_rifle.json","size_bytes":47,"sha256":"4f6203bd527738b7dab7d0207554bbd2170cf4d084b72b0577e24866dbc304d4","source":"shared","archive":0,"entry":"models/sazabi/sazabi_rifle.json"},
     {"path":"models/sazabi/sazabi_rifle.obj","size_bytes":2397514,"sha256":"bfd208e1fb5c1d0a5f7d9060bce36bd9ee8eb46a1a63ef5c60c025bbb0756a97","source":"shared","archive":0,"entry":"models/sazabi/sazabi_rifle.obj"},
     {"path":"models/sazabi/sazabi_skeleton.json","size_bytes":3109,"sha256":"eaa4439af4929185bfb7abb955a1bcc220e5bc38d71f4498a7f2d9282e41a850","source":"shared","archive":0,"entry":"models/sazabi/sazabi_skeleton.json"},
+    {"path":"models/tide_reef/mission.dds","size_bytes":65088,"sha256":"8bebb7befd1d2532c73f5f493dabc2cfa749d464561e0e91aa13532db96ff115","source":"repo"},
+    {"path":"models/tide_reef/reef.glb","size_bytes":3265192,"sha256":"c16ccb46da0244c7eba909968ad3f3bae275dc7ff3b088e7494fad847ee4605a","source":"repo"},
     {"path":"models/twin_tank/Vehicle504_tankdf02.dds","size_bytes":1398248,"sha256":"f64cc8491888f467ac3021b7067fa3ffa4e6be98493e75cb770a27739c6ababa","source":"shared","archive":0,"entry":"models/twin_tank/Vehicle504_tankdf02.dds"},
     {"path":"models/twin_tank/Vehicle504_tankdf03.dds","size_bytes":174904,"sha256":"76487172d5af8b3458ba1a22a2ddff4b71212b009495bfcc69974334b90572bd","source":"shared","archive":0,"entry":"models/twin_tank/Vehicle504_tankdf03.dds"},
     {"path":"models/twin_tank/fortressx_02df.dds","size_bytes":2796344,"sha256":"1db082c8a3159ea86dc319e33b30301574869b31a32b55dbba45af86a155e55e","source":"shared","archive":0,"entry":"models/twin_tank/fortressx_02df.dds"},
