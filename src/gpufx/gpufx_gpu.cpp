@@ -565,7 +565,8 @@ float4 HazeVs(uint id : SV_VertexID) : SV_Position {
     float2 c = float2((id << 1) & 2u, id & 2u);
     return float4(c * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
 }
-// Match gpufx_world.h's xz field. Height and erosion live in world space so
+)hlsl"
+R"hlsl(// Match gpufx_world.h's xz field. Height and erosion live in world space so
 // ground, cockpit and tactical views cross the same banks from either side.
 float CloudHash(int2 cell, uint salt) {
     uint h = uint(cell.x)*0x8DA6B343u ^ uint(cell.y)*0xD8163841u ^ salt*0xCB1AB31Fu;
@@ -584,7 +585,8 @@ float Billow(float3 p) {
     float t = frac(p.y);
     return lerp(CloudNoise(p.xz,slice),CloudNoise(p.xz,slice+1u),t*t*(3.0-2.0*t));
 }
-float CloudMass(float3 p, bool detail) {
+// `detail` 0..1: how much of the fine erosion (three more noises); a distant bank keeps its broad shape only.
+float CloudMass(float3 p, float detail) {
     float y = (p.y-Clouds.x)/Clouds.y;
     float2 q = p.xz/Clouds.w;
     float n = .68*CloudNoise(q,0xC10D5u)+.32*CloudNoise(q*2.7+float2(17.3,-5.1),0xC10D6u);
@@ -592,10 +594,10 @@ float CloudMass(float3 p, bool detail) {
     float bank = smoothstep(edge-.08,edge+.12,n);
     if (bank<=0.0 || y>=1.0) return 0.0;
     float b = Billow(p/203.0);
-    if (detail) {
+    [branch] if (detail > 0.0) {
         // Vary the cap on several scales without disturbing the large CPU field.
         float3 q3 = p+float3(51,32,-43)*(b-.5);
-        b = .46*b+.27*Billow(q3/77.0)+.18*Billow(q3/31.0)+.09*Billow(q3/13.0);
+        b = lerp(b,.46*b+.27*Billow(q3/77.0)+.18*Billow(q3/31.0)+.09*Billow(q3/13.0),detail);
     }
     float cap = .35+.65*bank + .78*(b-.60);
     float shape = min(bank+.95*(b-.60), (cap-y)*2.9);
@@ -609,6 +611,15 @@ float2 CloudSpan(float eyeY, float dy, float limit) {
     float2 hit = (Clouds.x+float2(0,Clouds.y)-eyeY)/(abs(dy)<1e-5 ? 1e-5 : dy);
     return float2(max(0.0,min(hit.x,hit.y)),min(limit,max(hit.x,hit.y)));
 }
+// The layer stays whole over everything the game draws (its far camera ends at 20 km) and dissolves into the air past
+// that. A pixel nothing was drawn on (the depth at the far plane) is open sky: the near camera's far clip is not a wall.
+static const float kCloudSolid = 20000.0, kCloudEnd = 36000.0;
+float CloudReach(float2 px, float scale) {
+    float d = Depth.Load(int3(int2(px), 0));
+    bool sky = Proj._33/Proj._34 > .5 ? d >= 1.0 : d <= 0.0;
+    float scene = SceneDistance(px)*scale;
+    return !sky && scene < kCloudEnd ? scene : kCloudEnd;
+}
 float4 PsCloud(float4 pos : SV_Position) : SV_Target0 {
     float2 uv = pos.xy*HeatTime.yz;
     float3 ray = SkyRay(uv);
@@ -616,12 +627,12 @@ float4 PsCloud(float4 pos : SV_Position) : SV_Target0 {
     float3 eye = mul(-View[3].xyz,invR);
     float3 dir = mul(normalize(ray),invR);
     float3 sun = mul(SunView.xyz,invR);
-    float scene = SceneDistance(ViewPort.xy+uv*ViewPort.zw)*length(ray);
-    float2 span = CloudSpan(eye.y,dir.y,scene<16000.0 ? scene : 16000.0);
+    float2 span = CloudSpan(eye.y,dir.y,CloudReach(ViewPort.xy+uv*ViewPort.zw,length(ray)));
     if (span.y<=span.x) return 0;
     // Bounded work even when looking along the layer. Stop in the opaque core.
-    int steps = abs(dir.y)<.24 ? 32 : 20;
-    float stepLen = (span.y-span.x)/steps;
+    // Steps grow with the distance: fine round the eye, a few hundred metres towards the horizon.
+    float grow = log((span.y+300.0)/(span.x+300.0));
+    int steps = clamp(int(grow*14.0),abs(dir.y)<.24 ? 32 : 20,56);
     // A fixed interleaved offset breaks up distant horizontal slices without
     // temporal shimmer when stationary or a history buffer for each camera.
     float jitter = frac(52.982*frac(dot(pos.xy,float2(.06711056,.00583715))));
@@ -629,18 +640,23 @@ float4 PsCloud(float4 pos : SV_Position) : SV_Target0 {
     float rim = pow(saturate(dot(dir,sun)),8.0);
     float3 sky = HazeLight(normalize(ray));
     [loop] for (int i=0; i<steps && sum.a<.992; ++i) {
-        float d = span.x+(i+.15+.7*jitter)*stepLen;
+        float d = (span.x+300.0)*exp(grow*(i+.15+.7*jitter)/steps)-300.0;
+        float stepLen = (d+300.0)*grow/steps;
+        float plain = saturate((d-7000.0)/2000.0);   // the cheap far look
         float3 p = eye+d*dir;
-        float mass = CloudMass(p,true);
+        float mass = CloudMass(p,1.0-plain);
         if (mass<=0) continue;
-        float light = exp(-1.45*CloudMass(p+sun*85.0,false)-.95*CloudMass(p+sun*185.0,false));
+        float shade = CloudMass(p+sun*85.0,0.0), deep = shade;
+        [branch] if (plain < 1.0) deep = lerp(CloudMass(p+sun*185.0,0.0),shade,plain);
+        float light = exp(-1.45*shade-.95*deep);
         float height = saturate((p.y-Clouds.x)/Clouds.y);
         float3 radiance = (Ambient.rgb*float3(.80,.88,1.0)*(.63+.65*height)
                         + SunColor.rgb*(.13+light*(.55+.20*rim)))*SunColor.w;
-        float a = (1.0-sum.a)*(1.0-exp(-mass*.023*min(stepLen,220.0)));
+        float a = (1.0-sum.a)*(1.0-exp(-mass*.023*min(stepLen,220.0)))
+                * (1.0-smoothstep(kCloudSolid,kCloudEnd,d));
         sum += a*float4(lerp(radiance,sky,1.0-exp(-d*Haze.x*.52)),1.0);
     }
-    return sum*(1.0-smoothstep(10500.0,16000.0,span.x));
+    return sum;
 }
 float4 PsHaze(float4 pos : SV_Position) : SV_Target0 {
     float2 uv = (pos.xy-ViewPort.xy)/ViewPort.zw;
@@ -651,7 +667,7 @@ float4 PsHaze(float4 pos : SV_Position) : SV_Target0 {
     if (Clouds.z<=0.0) return air;
     // Recheck the full-resolution depth along silhouettes before upsampling.
     float3 up = View[1].xyz;
-    float2 hit = CloudSpan(-dot(View[3].xyz,up),dot(ray,up),d<16000.0 ? d : 16000.0);
+    float2 hit = CloudSpan(-dot(View[3].xyz,up),dot(ray,up),CloudReach(pos.xy,1.0));
     if (hit.y<=hit.x) return air;
     float4 cloud = Tex.SampleLevel(Linear,uv,0);
     return cloud + (1.0-cloud.a)*air;

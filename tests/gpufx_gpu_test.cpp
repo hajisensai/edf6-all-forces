@@ -225,6 +225,25 @@ int main() {
             CHECK(std::fabs(centre(pixels)[3]-.25f)<1e-3f);
         }
     }
+    // Open sky (nothing drawn: the depth at the far plane) shows a bank 18 km off, whatever the camera's far clip,
+    // and nothing past the end of the layer.
+    {
+        auto brightness=[&](float base){
+            ViewParams v=vp;
+            v.cloud[0]=base;v.cloud[1]=300.f;v.cloud[2]=1.f;v.cloud[3]=1950.f;
+            v.view[5]=0.f;v.view[10]=0.f;v.view[6]=-1.f;v.view[9]=1.f;v.view[14]=0.f;
+            rig.context->ClearRenderTargetView(rig.rtv.Get(),clear);
+            rig.context->ClearDepthStencilView(rig.dsv.Get(),D3D11_CLEAR_DEPTH,1.f,0);
+            bindNative();
+            Stats stats{};
+            CHECK(r.Draw(rig.context.Get(),rig.depth.Get(),DXGI_FORMAT_D24_UNORM_S8_UINT,v,nullptr,0,&stats));
+            const auto pixels=rig.Read();
+            return centre(pixels)[0];
+        };
+        const float nearBank=brightness(100.f),farBank=brightness(18000.f),gone=brightness(40000.f);
+        std::printf("clouds: near %.3f, 18 km %.3f, 40 km %.3f\n",nearBank,farBank,gone);
+        CHECK(nearBank>.05f && farBank>.05f && gone==0.f);
+    }
     // 1. Far scene: the card shows in the centre, not in the corner; the alpha channel is untouched.
     rig.context->ClearRenderTargetView(rig.rtv.Get(),clear);
     rig.context->ClearDepthStencilView(rig.dsv.Get(),D3D11_CLEAR_DEPTH,1.0f,0);
