@@ -13,10 +13,10 @@ using look::LookEdit;
 namespace geo {
 inline constexpr skin::Rect kList=ui::kList;
 inline constexpr skin::Rect kView{ui::kStage.x0,ui::kY0,ui::kX1,ui::kY1};
-inline constexpr float kTileH=44.f,kSwatchH=40.f,kTileGap=8.f,kSectionGap=16.f,kNoteH=52.f;
+inline constexpr float kTileH=44.f,kSwatchH=40.f,kTileGap=8.f,kSectionGap=10.f,kNoteH=52.f;
 constexpr bool Swatches(int section) noexcept { return section==look::kRowPrimary || section==look::kRowSecondary; }
 constexpr int Columns(int section) noexcept {
-    return Swatches(section) ? 6 : section==look::kRowReceive ? 2 : 3;
+    return Swatches(section) || section==look::kRowArmor ? 6 : section==look::kRowReceive ? 2 : 3;
 }
 constexpr float TileH(int section) noexcept { return Swatches(section) ? kSwatchH : kTileH; }
 }  // namespace geo

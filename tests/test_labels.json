@@ -6063,6 +6063,44 @@
    ],
    "scripts": []
   },
+  "landship_guns_test": {
+   "labels": [
+    "native-codec",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "landship_pack": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_landship_pack.py",
+    "tools/terrain_check.py"
+   ]
+  },
   "launcher_owner": {
    "labels": [
     "plugin-air",
@@ -11585,6 +11623,7 @@
    "labels": [
     "plugin-core",
     "plugin-native",
+    "plugin-net",
     "plugin-support"
    ],
    "scripts": []

@@ -13,6 +13,7 @@
 #include "edf_layout.h"
 #include "plugin_log.h"
 #include "view.h"
+#include "combined_arms.h"
 #include "memory.h"
 #include "view_clip.h"
 #include "decal_depth.h"
@@ -31,6 +32,7 @@ constexpr unsigned kEnvHolder=0x20B2990,kCameraMgr=0x20B2958;
 constexpr std::size_t kEnv=0x258,kFarClip=0x1A0,kDistantNear=0x1A4,kDistantFar=0x1A8;
 constexpr std::size_t kCameras=0x4D8,kCameraStride=0x188,kCamFar=0x2C,kCamDistantFar=0x34,kCamNear=0x28;
 constexpr int kCameraCount=4;
+constexpr float kSteelTideView=12000.0f;
 const void* loggedEnv=nullptr;
 const void* loggedCam[kCameraCount]{};
 struct Saved { unsigned char* at;float values[4]; };
@@ -132,6 +134,7 @@ void ViewMapClip(bool on,float farClip,float nearClip) noexcept {
         if(mapClip.on){RestoreMap();Log("VIEW map closed: the clip planes as they were");}
         return;
     }
+    if(SteelTideActive() && farClip>0.f && farClip<kSteelTideView)farClip=kSteelTideView;
     if(!mapClip.on) {
         mapClip.on=true;
         if(auto env=EnvNow())SaveClip(mapClip.env,env,kFarClip,false);
@@ -155,6 +158,7 @@ void ViewTick() noexcept {
     if(!decalDepthPending.load(std::memory_order_acquire) && !ViewDepthReady()){RestoreAllClips();return;}
     float want=ViewDistanceWanted();
     if(want<=0.0f)return;
+    if(SteelTideActive() && want<kSteelTideView)want=kSteelTideView;
     auto env=EnvNow();
     if(Cfg().viewDistance<0.0f && env && At<float>(env,kDistantFar)>want)want=At<float>(env,kDistantFar);
     for(int i=0;i<kCameraCount;++i)if(auto cam=CameraNow(i)) {
@@ -236,6 +240,8 @@ using FovScaleFn=void(__fastcall*)(void*,const float*,float);
 float BuildingWantDistance() noexcept {
     if(!Cfg().enabled)return 0.0f;
     float want=ViewDistanceWanted();
+    // The mission's near clip reaches 12 km once the player is out (ViewTick); its map loads before that.
+    if(want>0.0f && want<kSteelTideView && IsCombinedArmsMission())want=kSteelTideView;
     if(Cfg().viewDistance<0.0f) {
         if(auto env=EnvNow()) {
             const float df=At<float>(env,kDistantFar);
@@ -273,13 +279,45 @@ void __fastcall BuildingCullWithDistHook(void* list,unsigned char* renderObj,flo
     ExtendBuildingCull(list,renderObj,minDist,maxDist,true);
 }
 
+// MapTreeMgr::TreeBlock slot 2 (0x176C80), run once per block when the map has grown its trees, registers the block with
+// the culling list at 0x176E6C (1050 m). The block's trees are the weak references of the list at block+0x80 (sentinel;
+// node: next, prev, +0x10 TreeRenderer, +0x18 control). TreeRenderer_Billboard::Init (0x178BE0) left the squared far
+// distance at +0x20 (what 0x17A020 / 0x17A170 test), the card's texture at +0x28 and its height at +0x34.
+constexpr unsigned kTreeBlockCullCall=0x176E6C;
+constexpr std::size_t kBlockTrees=0x80,kBlockTreeCount=0x88,kTreeFarSq=0x20,kTreeCard=0x28,kTreeCardHeight=0x34;
+constexpr std::uint64_t kMaxBlockTrees=1u<<20;
+const unsigned char kTreeBlockCullSig[]={0xE8,0xFF,0x34,0xF9,0xFF};
+void __fastcall TreeBlockCullHook(void* list,unsigned char* block,float minDist,float maxDist) noexcept {
+    float reach=maxDist;
+    __try {
+        const float want=BuildingWantDistance();
+        if(want>maxDist && block && Readable(block+kBlockTrees,0x10)) {
+            auto* const head=At<unsigned char*>(block,kBlockTrees);
+            const std::uint64_t count=At<std::uint64_t>(block,kBlockTreeCount);
+            if(head && count<=kMaxBlockTrees && Readable(head,0x10)) {
+                auto* node=At<unsigned char*>(head,0);
+                for(std::uint64_t i=0;i<count && node && node!=head && Readable(node,0x20);++i,node=At<unsigned char*>(node,0)) {
+                    auto* const tree=At<unsigned char*>(node,0x10);
+                    if(!tree || !Readable(tree+kTreeFarSq,0x18,true) || !At<const void*>(tree,kTreeCard))continue;
+                    const float stockSq=At<float>(tree,kTreeFarSq);
+                    if(!(stockSq>0.0f))continue;
+                    const float treeFar=viewclip::TreeCullFar(std::sqrt(stockSq),At<float>(tree,kTreeCardHeight),want);
+                    Put<float>(tree,kTreeFarSq,viewclip::UnitCullSq(stockSq,treeFar));
+                    if(treeFar+viewclip::kTreeBlockSlack>reach)reach=treeFar+viewclip::kTreeBlockSlack;
+                }
+            }
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) { reach=maxDist; }
+    reinterpret_cast<SetCullDistFn>(image+kSetCullDistFn)(list,block,minDist,reach);
+}
+
 void __fastcall FovScaleHook(void* renderObj,const float* relPos,float fovScale) noexcept {
     const float adjusted=Cfg().enabled ? viewclip::FovCullScale(fovScale,ViewDistanceWanted()) : fovScale;
     reinterpret_cast<FovScaleFn>(image+kFovScaleFn)(renderObj,relPos,adjusted);
 }
 
 void InstallBuildingCullHooks() noexcept {
-    bool noDistOk=false,withDistOk=false,fovOk=false;
+    bool noDistOk=false,withDistOk=false,fovOk=false,treeOk=false;
     if(Matches(kCullNoDistCall,kCullNoDistSig,sizeof(kCullNoDistSig))) {
         bool changed=false;
         noDistOk=RedirectCall(image+kCullNoDistCall,image+kSetCullDistFn,reinterpret_cast<void*>(&BuildingCullNoDistHook),changed);
@@ -292,7 +330,11 @@ void InstallBuildingCullHooks() noexcept {
         bool changed=false;
         fovOk=RedirectCall(image+kFovScaleCall,image+kFovScaleFn,reinterpret_cast<void*>(&FovScaleHook),changed);
     }
-    Log("HOOK building cull extend: noDist=%d withDist=%d fovClamp=%d",noDistOk,withDistOk,fovOk);
+    if(Matches(kTreeBlockCullCall,kTreeBlockCullSig,sizeof(kTreeBlockCullSig))) {
+        bool changed=false;
+        treeOk=RedirectCall(image+kTreeBlockCullCall,image+kSetCullDistFn,reinterpret_cast<void*>(&TreeBlockCullHook),changed);
+    }
+    Log("HOOK building cull extend: noDist=%d withDist=%d fovClamp=%d trees=%d",noDistOk,withDistOk,fovOk,treeOk);
 }
 } // namespace
 

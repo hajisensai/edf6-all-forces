@@ -40,6 +40,7 @@
 #include "damagestats.h"
 #include "mapcmd.h"
 #include "npcai.h"
+#include "fleet_escort.h"
 #include "qmark.h"
 #include "playarea.h"
 #include "scopereticle.h"
@@ -90,6 +91,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <unordered_map>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -1671,6 +1673,9 @@ constexpr ULONGLONG kOrderSeenMs=kSquadSeenMs; // same freshness interval as vis
 constexpr std::size_t kAutoFollow=0x540;
 struct Squad {
     ObjRef top;
+    fleetescort::Slot formation{};
+    float fleetGoal[3]{};
+    bool screening=false,wasRouted=false;
     ULONGLONG seen,frame;
     int alive,counting,cls;
     // Its members' health summed as `alive` is counted (the map roster's bars): the last frame's, and this frame's so far.
@@ -1714,9 +1719,9 @@ std::deque<Squad> squads;
 // support call's, a dismissal's guard) while it has one, else its goal's; on a support route neither (the route's).
 // An arrival's change (Pursue: a move become a guard) lands on whichever it is. A goal made under another lead (the
 // squad recruited, dismissed or taken by a script since its last goal frame: GoalFrame resets the base on its next) is
-// none of its own now: the squad's order.
+// none of its own now: the squad's order. Escorting a landship (screening) its moving station stands in for the goal.
 bool GoalRuns(const Squad& q) noexcept {
-    return q.cmd.order==Order::none && !q.routeActive && q.goalLeadSet && q.goalLead==npc::LeadOf(q.control);
+    return q.cmd.order==Order::none && !q.routeActive && !q.screening && q.goalLeadSet && q.goalLead==npc::LeadOf(q.control);
 }
 Command& Exec(Squad& q) noexcept { return GoalRuns(q) ? q.goalCmd : q.cmd; }
 const Command& Exec(const Squad& q) noexcept { return GoalRuns(q) ? q.goalCmd : q.cmd; }
@@ -1885,6 +1890,17 @@ Squad* SeeSquad(unsigned char* top,const unsigned char* h,int cls,npc::Control c
         // The script let it go (its route ended, it was unfollowed, its position freed) and has not taken it back
         // within ScriptNpcSettleSec: a squad of the plugin's now; with ScriptNpcRecruit the player may recruit it.
         const bool held=Routed(top) || (root && !IsAnyPlayer(root) && Routed(root)) || (At<std::uint32_t>(top,kObjectFlags)&kFixPosition);
+        if(fleetescort::enabled && !held && q->wasRouted && !root) {
+            q->formation=fleetescort::Station(Pos(top),true);
+            if(Cfg().debug && q->formation.lane>=0)
+                Log("STEEL squad %p lane=%d offset=(%.0f,%.0f)",top,q->formation.lane,q->formation.across,q->formation.along);
+        }
+        q->wasRouted=held;
+        q->screening=false;
+        if(fleetescort::enabled && !held && !root && !q->dismissed && !q->routeActive && q->cmd.order==Order::none) {
+            q->fleetGoal[1]=Pos(top)[1];
+            q->screening=fleetescort::Goal(q->formation,q->fleetGoal);
+        }
         if(npc::Step(q->script,held,ms,static_cast<std::uint64_t>(Cfg().scriptNpcSettleSec*1000.0f))) {
             const bool open=!InSession() && IsOnlineAuthority(top) &&
                             Cfg().scriptNpcRecruit && !q->dismissed && !top[kAutoFollow];
@@ -1907,6 +1923,7 @@ Orders OrdersOf(const Squad* q,const float* anchor) noexcept {
     Orders o{anchor,Cfg().npcLeash,false};
     if(!q)return o;
     if(q->routeActive){o.anchor=Pos(static_cast<const unsigned char*>(q->top.obj));return o;}
+    if(q->screening && Exec(*q).order==Order::none)return {q->fleetGoal,28.f,true};
     const Command& c=Exec(*q);   // the player's order, else its goal's
     if(mapcmd::PointOrder(c.order)){o.anchor=c.at;o.leash=Cfg().npcGuardRadius;o.hold=true;}
     else if(c.order==Order::engage || c.order==Order::focus){o.anchor=c.at;o.leash=Cfg().npcFreeRange;}

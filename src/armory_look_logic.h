@@ -9,6 +9,9 @@
 //   外观行的选项：随任务、外观 1..4（未解锁时原版不让换，只剩随任务，Locked 说明）、EDF4.1 外观（outfit41 装了且本兵种
 //   有）；主色 / 副色行：12 个色块（原版配色界面的同一组，GameStatus 里每兵种每外观一块）。◆ 现在的选择，Activate
 //   立即写（像原版一样没有「保存」一步），写完 3D 预览重建（只能显示当前兵种：CanPreview）。
+// 最后一行护甲：原版选兵种界面「变更护甲值」（Button07_ChangeArmorValue -> HUiHQArmorLimit）写的同两格。那个界面随
+// 原版兵种选择去掉后，出击生命值就没有地方调了（用户 2026-12-21：「菜单没办法调整血量」）。最大＝跟着拾取数涨，
+// 其余几档写死拾取点数；联机由各人的装备记录带给房间，房间的护甲上限照旧再截一次。
 // 外观是每个玩家一格（不分兵种）；配色改的是本兵种「现在穿的外观」（随任务时按任务解析，0xD8700）那一块。
 #include "armory_logic.h"
 #include "look_source.h"
@@ -27,6 +30,8 @@ inline constexpr int kSwatches=12, kChannels=2;     // 原版配色界面：主�
 inline constexpr std::uintptr_t kPlayerStride=0x3E60;
 inline constexpr std::uintptr_t kGsClass=0x6E90, kGsOutfit=0x6E94;
 inline constexpr std::uintptr_t kGsColours=0x6FB0, kChannelStride=0xC4, kSelected=0xC0, kSwatchStride=0x10;
+// 出击用的护甲拾取点数（int，每兵种）与「自己定了值」标志（字节，每玩家 10 格；0 = 最大，结算捡到护甲时跟着涨）、总拾取数。
+inline constexpr std::uintptr_t kGsArmorUsed=0x6F88, kGsArmorFixed=0x6E44, kArmorFixedStride=10, kGsArmorOwned=0x6E68;
 inline constexpr int kColourClasses=10;   // GameStatus 留了 10 个兵种 × 4 外观的块（每玩家 0x6FB0 起 0x3D40）
 
 constexpr bool ValidClass(int cls) noexcept { return cls>=0 && cls<kClasses; }
@@ -87,6 +92,24 @@ struct Palette {
     int selected[kChannels]{-1,-1};
 };
 
+// 一个兵种的护甲（点数＝拾取数，生命值＝base+gain*点数，0xDE250）。
+struct Armor { int owned=0,used=0;bool fixed=false;float base=0,gain=0; };
+inline constexpr int kArmorItems=6;   // 最大、最大生命值的 80 / 60 / 40 / 20%、最低
+inline int ArmorHp(const Armor& a,int points) noexcept { return static_cast<int>(a.base+a.gain*static_cast<float>(points)); }
+inline int ArmorPoints(const Armor& a,int item) noexcept {
+    if(item<=0)return a.owned;
+    if(item>=kArmorItems-1 || !(a.gain>0.0f))return 0;
+    const float want=(a.base+a.gain*static_cast<float>(a.owned))*static_cast<float>(kArmorItems-1-item)/static_cast<float>(kArmorItems-1);
+    const int points=static_cast<int>((want-a.base)/a.gain+0.5f);
+    return points<0 ? 0 : points>a.owned ? a.owned : points;
+}
+inline int ArmorItem(const Armor& a) noexcept {
+    if(!a.fixed)return 0;
+    for(int i=1;i<kArmorItems;++i)
+        if(ArmorPoints(a,i)==a.used)return i;
+    return -1;   // 原版滑条留下的别的值
+}
+
 // 游戏侧。只在 UI 线程调。
 class Game {
 public:
@@ -101,6 +124,8 @@ public:
     virtual bool PickOutfit(const Option& o) noexcept=0;       // 写外观（4.1 走 outfit41），false 没写成
     virtual bool ReadColours(int cls,int outfit,Palette* out) noexcept=0;
     virtual bool PickColour(int cls,int outfit,int ch,int idx) noexcept=0;
+    virtual bool ReadArmor(int cls,Armor* out) const noexcept=0;
+    virtual bool PickArmor(int cls,int points,bool fixed) noexcept=0;
     virtual int Accessory() const noexcept=0;                 // -1 when editing 2P
     virtual bool Listening() const noexcept=0;
     virtual void Equip(int item) noexcept=0;
@@ -123,6 +148,8 @@ struct Texts {
     const wchar_t* shareRange=L"";
     const wchar_t* receive=L"Nearby discs";
     const wchar_t* reception[2]{L"Off",L"On"};
+    const wchar_t* armor=L"Armor";
+    const wchar_t* armorMost=L"Max %d";        // 一个 %d：生命值
     const wchar_t* mission=L"By mission";
     const wchar_t* numbered=L"Outfit %d";      // 一个 %d：外观号（1 起）
     const wchar_t* colour=L"Colour %d";        // 一个 %d：色号（1 起）
@@ -141,7 +168,7 @@ struct Texts {
     const wchar_t* hintBack=L"";               // B：关闭
 };
 
-inline constexpr int kRowOutfit=0, kRowPrimary=1, kRowSecondary=2, kRowAccessory=3, kRowReceive=4;
+inline constexpr int kRowOutfit=0, kRowPrimary=1, kRowSecondary=2, kRowAccessory=3, kRowReceive=4, kRowArmor=5;
 
 class LookEdit {
 public:
@@ -164,6 +191,7 @@ public:
         for(int c=0;c<kClasses;++c){
             offered41_[c]=ready_ && c<shown_ && game_->Edf41Offered(c);
             havePalette_[c]=ready_ && c<shown_ && ValidOutfit(worn_) && game_->ReadColours(c,worn_,&palette_[c]);
+            haveArmor_[c]=ready_ && c<shown_ && game_->ReadArmor(c,&armor_[c]);
         }
     }
     bool Ready() const noexcept { return ready_; }
@@ -180,16 +208,22 @@ public:
     }
     int Rows(int cls) const noexcept {
         const int n=OutfitRows(cls);
-        return n>0 && accessory_>=0 ? n+2 : n;
+        return n>0 ? n+(accessory_>=0 ? 2 : 0)+(haveArmor_[cls] ? 1 : 0) : 0;
     }
     // Keep the local options reachable even when the current outfit has no palette.
     int Section(int cls,int row) const noexcept {
         const int n=OutfitRows(cls);
-        return row<n ? row : kRowAccessory+(row-n);
+        if(row<n)return row;
+        return haveArmor_[cls] && row==Rows(cls)-1 ? kRowArmor : kRowAccessory+(row-n);
     }
     void RowLine(int cls,int row,Line* out) const noexcept {
         if(Rows(cls)<=row || row<0)return;
         const int section=Section(cls,row);
+        if(section==kRowArmor){
+            CopyText(out->label,kTextMost,texts_->armor);
+            std::swprintf(out->value,kTextMost,L"%d / %d",ArmorHp(armor_[cls],armor_[cls].used),ArmorHp(armor_[cls],armor_[cls].owned));
+            return;
+        }
         if(section>=kRowAccessory){
             CopyText(out->label,kTextMost,section==kRowAccessory ? texts_->accessory : texts_->receive);
             CopyText(out->value,kTextMost,LocalName(section,Current(cls,row)));
@@ -218,6 +252,7 @@ public:
         const int section=Section(cls,row);
         if(section==kRowAccessory)return 3;
         if(section==kRowReceive)return 2;
+        if(section==kRowArmor)return kArmorItems;
         if(row==kRowOutfit){
             Option opts[kOptionMost];
             return OptionsOf(cls,opts);
@@ -229,6 +264,13 @@ public:
     void ItemLine(int cls,int row,int item,Line* out) const noexcept {
         if(item<0 || item>=Items(cls,row))return;
         const int section=Section(cls,row);
+        if(section==kRowArmor){
+            wchar_t name[kTextMost];
+            std::swprintf(name,kTextMost,item==0 ? texts_->armorMost : L"%d",ArmorHp(armor_[cls],ArmorPoints(armor_[cls],item)));
+            Mark(out->label,item==Current(cls,row),name);
+            out->acts=true;
+            return;
+        }
         if(section>=kRowAccessory){
             CopyText(out->label,kTextMost,LocalName(section,item));
             out->acts=true;
@@ -256,6 +298,7 @@ public:
         const int section=Section(cls,row);
         if(section==kRowAccessory)return accessory_;
         if(section==kRowReceive)return listening_ ? 1 : 0;
+        if(section==kRowArmor)return ArmorItem(armor_[cls]);
         if(row==kRowOutfit){
             Option opts[kOptionMost];
             const int n=OptionsOf(cls,opts);
@@ -268,6 +311,13 @@ public:
     bool Activate(int cls,int row,int item) noexcept {
         if(item<0 || item>=Items(cls,row))return false;
         const int section=Section(cls,row);
+        if(section==kRowArmor){
+            if(item==Current(cls,row))return false;
+            const bool written=game_->PickArmor(cls,ArmorPoints(armor_[cls],item),item!=0);
+            if(!written)note_=texts_->failed;
+            Refresh();
+            return written;
+        }
         if(section>=kRowAccessory){
             if(item==Current(cls,row))return false;
             if(section==kRowAccessory)game_->Equip(item);
@@ -337,6 +387,8 @@ private:
     bool offered41_[kClasses]{};
     bool havePalette_[kClasses]{};
     Palette palette_[kClasses]{};
+    bool haveArmor_[kClasses]{};
+    Armor armor_[kClasses]{};
     const wchar_t* note_=nullptr;
 };
 

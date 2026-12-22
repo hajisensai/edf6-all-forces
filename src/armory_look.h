@@ -15,4 +15,7 @@ bool ReadColours(int who,int cls,int outfit,armory::look::Palette* out) noexcept
 bool WriteOutfit(int who,int outfit) noexcept;
 // 原版配色界面的写法（0x882790：选中号）。
 bool WriteColour(int who,int cls,int outfit,int ch,int idx) noexcept;
+// 原版护甲界面（HUiHQArmorLimit 0x87AF40 / 0x87B050）写的两格：点数与「自己定了值」。points 不超过总拾取数。
+bool ReadArmor(int who,int cls,armory::look::Armor* out) noexcept;
+bool WriteArmor(int who,int cls,int points,bool fixed) noexcept;
 }  // namespace crew::armorylook

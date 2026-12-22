@@ -26,6 +26,8 @@ def prepare(game, mods):
         files.update(steel_tide.private_map(game, mods / 'MAP'))
         if not steel_airfield.aligned(files[mac]):
             raise ValueError('Steel Tide runway does not match the mission')
+    else:
+        files.update(steel_tide.mission_units(game))
     steel_tide.verify_resources(game, mods, files[steel_tide.ca.SCRIPT], files)
     for src, dst in zip(mission.FLEET, (steel_tide.ca.SCRIPT, steel_tide.ca.POINTS)):
         if (mods / src).read_bytes() != (mods / dst).read_bytes():

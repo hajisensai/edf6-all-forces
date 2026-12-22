@@ -296,6 +296,14 @@ int main() {
                      std::fabs(an-wn)>0.1f;
     std::printf("%-30s normal %.3f (solver %.3f), spin about it %.3f (plugin 0.500)  %s\n","the contract",ln,sn,wn,split ? "ok" : "WRONG");
     bad+=split ? 0 : 1;
+    for(float pitch:{-80.f,-5.f,0.f,9.8f,70.f}) {
+        if(crew::handling::MouseBank(0.f,pitch,90.f)!=0.f)++bad;
+        const float bank=crew::handling::MouseBank(100.f,pitch,90.f);
+        if(bank>1.16f || bank<=0.f || crew::handling::MouseBank(-100.f,pitch,90.f)!=-bank)++bad;
+    }
+    float spinSmall[]={.001f,0.f,0.f},spinHit[]={.5f,.1f,.1f};
+    crew::handling::RestingSpin(spinSmall);crew::handling::RestingSpin(spinHit);
+    if(spinSmall[0]>.00001f || spinHit[0]!=.5f)++bad;
     std::printf("%s\n",bad ? "SOME CHECKS FAILED" : "ground_contact_check: all passed");
     return bad ? 1 : 0;
 }

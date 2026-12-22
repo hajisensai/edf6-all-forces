@@ -1858,15 +1858,25 @@ float MapLegend(void* drawer,void* ctx,Text* text,float width,float s,float bott
     const float listTop=listBottom-listH;
     const bool shown=open && listTop>=ceilY && listW>200.0f*s;
     MapUiBox(drawer,ctx,dock.x0,y0,dock.x1,y1,lines,*at);
+    const float split=pad ? dock.x1 : dock.x1-(dock.x1-dock.x0)*.48f;
     const bool hover=!pad && c.pointer && c.px>=dock.x0 && c.px<dock.x1 && c.py>=y0 && c.py<y1;
-    Rect(drawer,ctx,dock.x0,y0,dock.x1,y1,hover ? kBtnLit : kBtnFill);
-    MapFrame(drawer,ctx,dock.x0,y0,dock.x1,y1,s,kMapOrderDim);
+    Rect(drawer,ctx,dock.x0,y0,split,y1,hover && c.px<split ? kBtnLit : kBtnFill);
+    MapFrame(drawer,ctx,dock.x0,y0,split,y1,s,kMapOrderDim);
     const float mid=(y0+y1)*0.5f;
     Label(text,lines,at,dock.x0+10.0f*s,mid,0,kLineScale*0.7f,open ? kWhite : kMapOrder,L"%ls",Tr(Tx::legendTitle));
-    if(*at>0)FitLine(text,lines[*at-1],dock.x0+10.0f*s,dock.x1-26.0f*s);
-    Tri(drawer,ctx,dock.x1-15.0f*s,mid+(open ? 3.0f : -3.0f)*s,dock.x1-15.0f*s,mid+(open ? -4.0f : 4.0f)*s,4.5f*s,open ? kWhite : kMapOrder);
-    if(!pad){const float hit[4]={dock.x0,y0,dock.x1,y1};MapCommandLegendButton(hit);}
-    else MapCommandLegendButton(nullptr);
+    if(*at>0)FitLine(text,lines[*at-1],dock.x0+10.0f*s,split-26.0f*s);
+    Tri(drawer,ctx,split-15.0f*s,mid+(open ? 3.0f : -3.0f)*s,split-15.0f*s,mid+(open ? -4.0f : 4.0f)*s,4.5f*s,open ? kWhite : kMapOrder);
+    if(!pad) {
+        const bool enabled=MapEnemyMarks();
+        Rect(drawer,ctx,split,y0,dock.x1,y1,hover && c.px>=split ? kBtnLit : kBtnFill);
+        MapFrame(drawer,ctx,split,y0,dock.x1,y1,s,enabled ? kMapEnemy : kMapOrderDim);
+        const int before=*at;
+        Label(text,lines,at,split+10.f*s,mid,0,kLineScale*.68f,enabled ? kWhite : kMapOrder,
+              L"%ls",Tr(enabled ? Tx::enemyMarksOn : Tx::enemyMarksOff));
+        if(*at>before)FitLine(text,lines[before],split+10.f*s,dock.x1-6.f*s);
+        const float hit[4]={dock.x0,y0,dock.x1,y1};
+        MapCommandLegendButton(hit,split);
+    } else MapCommandLegendButton(nullptr);
     if(!shown)return y0;
     MapUiBox(drawer,ctx,lx0,listTop,lx1,listBottom,lines,*at);
     MapFrame(drawer,ctx,lx0,listTop,lx1,listBottom,s,kMapOrderDim);

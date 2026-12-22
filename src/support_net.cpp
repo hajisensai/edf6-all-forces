@@ -718,6 +718,7 @@ void ReportSupportFailure(std::uint64_t transaction) noexcept {
     }
 }
 bool SupportTransactionActive(std::uint64_t transaction) noexcept { return session.IsActive(transaction); }
+bool SupportNetShut() noexcept { return blockedUntilMission; }
 bool SupportRequestsOpen() noexcept { return !blockedUntilMission && running && session.Ready(); }
 bool SupportPeersHaveVariantFile(std::uint64_t hash) noexcept {
     return !running || session.PeersHaveVariant(support_net::kExtVariants,hash);

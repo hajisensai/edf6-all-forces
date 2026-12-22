@@ -3,7 +3,7 @@
 // namespace i18n; the source language has none: its text is the msgid).
 static_assert(HashLiteral(L"\u652F\u63F4 \u00E9 \U0001F600")==0x9114CF2914036772ull,
               "src/i18n.h HashOf is not tools/gen_i18n.py text_hash");
-inline constexpr Entry kPack_en[]={   // en: 1109
+inline constexpr Entry kPack_en[]={   // en: 1111
     {0x0004CEA07C81668Aull,L"Light Truck 512 (BGP)"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"Deroy"},   // 迪洛伊
     {0x001848E784C383FEull,L"Online channel error: the member list or the host's identity does not match; online features are off this mission"},   // 联机通道异常：成员列表或房主身份对不上，本局联机功能不可用
@@ -45,6 +45,7 @@ inline constexpr Entry kPack_en[]={   // en: 1109
     {0x082F1207B4E87194ull,L", "},   // 、
     {0x0887C907B5341E5Full,L"; "},   // ；
     {0x08B3DFCF8228861Full,L"4.1 Vegalta VEHICLE406_BEGARUTA_GOLD"},   // 4.1 步行机 Begaruta VEHICLE406_BEGARUTA_GOLD
+    {0x0901DB19A9F43D0Eull,L"The land battleship pack does not match this plugin, so the mission cannot start. Rebuild and install it with the commands in EDF6VehicleCrew.log."},   // 陆地战舰资源包与插件版本不一致，任务无法开始：请按 EDF6VehicleCrew.log 里的命令重新生成并安装
     {0x09194307B5AF28CAull,L"Foe"},   // 敌
     {0x095B457FB9D3901Eull,L"Too many soldiers for this unit"},   // 人数超过该单位的座位数
     {0x095F17C9697F9647ull,L"Doll Drone Carrier (Support)"},   // 人偶无人机母舰（支援呼叫）
@@ -110,7 +111,6 @@ inline constexpr Entry kPack_en[]={   // en: 1109
     {0x15FA22DAE1C94D6Full,L"Remove Mount"},   // 移除挂架
     {0x164EBFF726844DFFull,L"Grab / Shake Prey"},   // 抓取／咬甩
     {0x16517591A1F8F6F9ull,L"PzH 2000 Howitzer"},   // PzH 2000 自行榴弹炮
-    {0x165E9153234BA96Bull,L"Host: deploy everyone"},   // 房主：立即全员出击
     {0x166987E8922FAE8Aull,L"Flying Giant Bee"},   // 巨蜂（飞）
     {0x1670A83B81F1AC9Full,L"Enable crew piloting and boarding for air transport"},   // 真实机组驾驶或登乘功能未启用，无法空运
     {0x16B0C84A623967E1ull,L"Your \"%ls\" mission pack has %d missions with missing assets (mission %d and others), and the host can pick those missions.\n\nPlease complete the assets and rerun the installer (EDF4.1 packs need EDF4.1 or the EDF4.1 asset pack)."},   // 本机的「%ls」任务包有 %d 关缺资源（第 %d 关等），开房者可以选这些关。\n\n请补齐资源后重新运行安装器（ED...
@@ -290,6 +290,7 @@ inline constexpr Entry kPack_en[]={   // en: 1109
     {0x43C3379FE4145F26ull,L"Ant Egg"},   // 蚁卵
     {0x43EE9B04CEB8F690ull,L"Custom"},   // 自定义
     {0x44015CC39B2288E4ull,L"Balam 515 (Green)"},   // 巨型机甲 Balam 515（绿）
+    {0x44E3A48D5B2F4795ull,L"Ready up [Enter]"},   // 确认就绪 [Enter]
     {0x45505A6E7ABE2075ull,L"Native control available"},   // 可使用该单位的原生操控
     {0x455E91CA11A7EB8Bull,L"Heavy Cosmonaut (Machine Gun)"},   // 重装航天员（重机枪）
     {0x45E1571A82950C23ull,L"Annihilation Cannon"},   // 歼灭炮
@@ -432,6 +433,7 @@ inline constexpr Entry kPack_en[]={   // en: 1109
     {0x6760EAB91CA4836Full,L"Rescue APC 507"},   // 救援装甲车 507
     {0x678E270D6FAC3A37ull,L"Generator missing. Rerun the installer."},   // 找不到生成器（请用安装器重新安装）
     {0x67BF0245A6EDF192ull,L"Another generator is running"},   // 另一个生成器正在运行
+    {0x67DD6BABD5562C5Eull,L"Armor & Look"},   // 护甲与外观
     {0x67DE8DA530020588ull,L"Golden UFO"},   // 金色 UFO（飞）
     {0x67F88F601C4E32DCull,L"4.1 DLC Yellow Dragon YERROWSMALLDRAGON_HS"},   // 4.1 DLC 小龙（黄，飞） YERROWSMALLDRAGON_HS
     {0x6858A4E66213DC7Bull,L"Wing Diver (Sniper)"},   // 飞翼潜行兵（狙击）
@@ -469,7 +471,6 @@ inline constexpr Entry kPack_en[]={   // en: 1109
     {0x70D630FCAA627933ull,L"Could not send chat. Check that you are in an online room."},   // 聊天发送失败（请确认已在联机房间内）
     {0x70E5B1AD47FE60C5ull,L"TOS-1 Rocket Launcher"},   // TOS-1 喷火兵火箭炮
     {0x710E8E6B2FD43111ull,L"Summon Mission-Configured Enemies"},   // 召唤任务配置的敌人
-    {0x7155D0F5AEF0A2ADull,L"Appearance"},   // 外观
     {0x71EA7FD9DF0FAE7Aull,L"Preset slots full. Delete a preset first."},   // 方案已满，先删掉一个再导入
     {0x7225314792E700E3ull,L"Fly Left"},   // 向左飞步
     {0x727351F61EF2FC5Dull,L"GDF-005 Twin AA Gun"},   // GDF-005 双联高炮
@@ -637,7 +638,6 @@ inline constexpr Entry kPack_en[]={   // en: 1109
     {0x95CCDAF198A3588Full,L"Copy a preset code before importing."},   // 剪贴板里没有文字：先复制好友发来的方案码
     {0x9681A51F9ECCBB8Bull,L" · Armor limit"},   //  · 护甲限制
     {0x96EAA384DD859D31ull,L"Thermobaric Salvo"},   // 温压齐射
-    {0x970598929812EBB3ull,L"Ready up"},   // 确认就绪
     {0x97112AD36902161Full,L"Mothership (EDF5)"},   // 母舰（EDF5，飞）
     {0x971F3429DA4BB7CEull,L"Pick a unit on the map, on the right, or with keys 1-6. Click Deploy or press Enter."},   // 点击地图节点或右侧卡片选择编队（1-6 键），按 Enter / 点击确认出击
     {0x97575FE648F049A8ull,L"Cannot read EDF6VehicleCrew.ini"},   // 读不到 EDF6VehicleCrew.ini
@@ -843,6 +843,7 @@ inline constexpr Entry kPack_en[]={   // en: 1109
     {0xC140F02D2B7CF2C3ull,L"Repair Vehicle"},   // 维修车
     {0xC1855E48E57058A3ull,L"Extra-Large Teleportation Anchor"},   // 传送锚塔（超大）
     {0xC1B47DFE222E9E12ull,L"Aggressor Alpha (Acid)"},   // 侵略生物α（酸）
+    {0xC1C2C4CE8CC82B81ull,L"Ready. Waiting for the network sync..."},   // 已就绪，等待联机同步…
     {0xC1E3E4233E13B4CAull,L"Eros 506 (Follow)"},   // 直升机 Eros 506（支援呼叫·跟随）
     {0xC1F4762C6ADF2C0Eull,L"2P · To 1P"},   // 2P · 换 1P
     {0xC29F49264EBB2A4Eull,L"Spiked Roll 2 (Giant Target)"},   // 刺弹翻滚二（巨型目标）
@@ -931,6 +932,7 @@ inline constexpr Entry kPack_en[]={   // en: 1109
     {0xD64017C9F6B577D2ull,L"Head Beam"},   // 头部光束
     {0xD66B4A3FC5159EB1ull,L" · Weapon limit"},   //  · 武器限制
     {0xD728BDCDA394AD20ull,L"Request declined: deployment busy, rate limit or mission quota reached"},   // 支援请求未受理：已有部署、调用过快或本关支援额度已满
+    {0xD72C129FE69FE396ull,L"Host deploy [Shift+Enter]"},   // 房主立即出击 [Shift+Enter]
     {0xD72CE7D828663D33ull,L"Shoulder Missiles / Ship Medium Barrage"},   // 肩部导弹 / 飞船中型齐射
     {0xD72DB820CD873DAFull,L"The room's \"%ls\" mission pack differs from this copy (host %hs / %d missions, you %hs / %d missions): the same mission number would be a different mission on each side.\n\nPlease both use the same version of All Forces and rerun the installer."},   // 房间的「%ls」任务包与本机的版本不同（开房者 %hs / %d 关，本机 %hs / %d 关）：同一个关号在两边会是...
     {0xD7940D5788BA96D6ull,L"4.1 Hector HECTOR401SS"},   // 4.1 赫克托 HECTOR401SS
@@ -1114,7 +1116,7 @@ inline constexpr Entry kPack_en[]={   // en: 1109
     {0xFF8AD709FE861DE1ull,L"Unknown mech request: "},   // 未知的机甲请求：
     {0xFFF0C6F32D8A9C63ull,L"Special 4"},   // 特殊动作四
 };
-inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1109
+inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1111
     {0x0004CEA07C81668Aull,L"輕卡車 512（BGP）"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"迪洛伊"},   // 迪洛伊
     {0x001848E784C383FEull,L"連線通道異常：成員列表或房主身分對不上，本局連線功能無法使用"},   // 联机通道异常：成员列表或房主身份对不上，本局联机功能不可用
@@ -1156,6 +1158,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1109
     {0x082F1207B4E87194ull,L"、"},   // 、
     {0x0887C907B5341E5Full,L"；"},   // ；
     {0x08B3DFCF8228861Full,L"4.1 步行機 Begaruta VEHICLE406_BEGARUTA_GOLD"},   // 4.1 步行机 Begaruta VEHICLE406_BEGARUTA_GOLD
+    {0x0901DB19A9F43D0Eull,L"陸地戰艦資源包與外掛版本不一致，任務無法開始：請依 EDF6VehicleCrew.log 裡的指令重新產生並安裝"},   // 陆地战舰资源包与插件版本不一致，任务无法开始：请按 EDF6VehicleCrew.log 里的命令重新生成并安装
     {0x09194307B5AF28CAull,L"敵"},   // 敌
     {0x095B457FB9D3901Eull,L"人數超過該單位的座位數"},   // 人数超过该单位的座位数
     {0x095F17C9697F9647ull,L"人偶無人機母艦（支援呼叫）"},   // 人偶无人机母舰（支援呼叫）
@@ -1221,7 +1224,6 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1109
     {0x15FA22DAE1C94D6Full,L"移除掛架"},   // 移除挂架
     {0x164EBFF726844DFFull,L"抓取／咬甩"},   // 抓取／咬甩
     {0x16517591A1F8F6F9ull,L"PzH 2000 自行榴彈炮"},   // PzH 2000 自行榴弹炮
-    {0x165E9153234BA96Bull,L"房主：立即全員出擊"},   // 房主：立即全员出击
     {0x166987E8922FAE8Aull,L"巨蜂（飛）"},   // 巨蜂（飞）
     {0x1670A83B81F1AC9Full,L"真實機組駕駛或登乘功能未啟用，無法空運"},   // 真实机组驾驶或登乘功能未启用，无法空运
     {0x16B0C84A623967E1ull,L"本機的「%ls」任務包有 %d 關缺資源（第 %d 關等），開房者可以選這些關。\n\n請補齊資源後重新執行安裝器（EDF4.1 的任務包需要 EDF4.1 或 EDF4.1 素材包）。"},   // 本机的「%ls」任务包有 %d 关缺资源（第 %d 关等），开房者可以选这些关。\n\n请补齐资源后重新运行安装器（ED...
@@ -1401,6 +1403,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1109
     {0x43C3379FE4145F26ull,L"蟻卵"},   // 蚁卵
     {0x43EE9B04CEB8F690ull,L"自訂"},   // 自定义
     {0x44015CC39B2288E4ull,L"巨型機甲 Balam 515（綠）"},   // 巨型机甲 Balam 515（绿）
+    {0x44E3A48D5B2F4795ull,L"確認就緒 [Enter]"},   // 确认就绪 [Enter]
     {0x45505A6E7ABE2075ull,L"可使用該單位的原生操控"},   // 可使用该单位的原生操控
     {0x455E91CA11A7EB8Bull,L"重灌航天員（重機槍）"},   // 重装航天员（重机枪）
     {0x45E1571A82950C23ull,L"殲滅炮"},   // 歼灭炮
@@ -1543,6 +1546,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1109
     {0x6760EAB91CA4836Full,L"救援裝甲車 507"},   // 救援装甲车 507
     {0x678E270D6FAC3A37ull,L"找不到生成器（請用安裝器重新安裝）"},   // 找不到生成器（请用安装器重新安装）
     {0x67BF0245A6EDF192ull,L"另一個生成器正在執行"},   // 另一个生成器正在运行
+    {0x67DD6BABD5562C5Eull,L"護甲與外觀"},   // 护甲与外观
     {0x67DE8DA530020588ull,L"金色 UFO（飛）"},   // 金色 UFO（飞）
     {0x67F88F601C4E32DCull,L"4.1 DLC 小龍（黃，飛） YERROWSMALLDRAGON_HS"},   // 4.1 DLC 小龙（黄，飞） YERROWSMALLDRAGON_HS
     {0x6858A4E66213DC7Bull,L"飛翼潛行兵（狙擊）"},   // 飞翼潜行兵（狙击）
@@ -1580,7 +1584,6 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1109
     {0x70D630FCAA627933ull,L"聊天傳送失敗（請確認已在聯機房間內）"},   // 聊天发送失败（请确认已在联机房间内）
     {0x70E5B1AD47FE60C5ull,L"TOS-1 噴火兵火箭炮"},   // TOS-1 喷火兵火箭炮
     {0x710E8E6B2FD43111ull,L"召喚任務配置的敵人"},   // 召唤任务配置的敌人
-    {0x7155D0F5AEF0A2ADull,L"外觀"},   // 外观
     {0x71EA7FD9DF0FAE7Aull,L"方案已滿，先刪掉一個再匯入"},   // 方案已满，先删掉一个再导入
     {0x7225314792E700E3ull,L"向左飛步"},   // 向左飞步
     {0x727351F61EF2FC5Dull,L"GDF-005 雙聯高炮"},   // GDF-005 双联高炮
@@ -1748,7 +1751,6 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1109
     {0x95CCDAF198A3588Full,L"剪貼簿裡沒有文字：先複製好友發來的方案碼"},   // 剪贴板里没有文字：先复制好友发来的方案码
     {0x9681A51F9ECCBB8Bull,L" · 護甲限制"},   //  · 护甲限制
     {0x96EAA384DD859D31ull,L"溫壓齊射"},   // 温压齐射
-    {0x970598929812EBB3ull,L"確認就緒"},   // 确认就绪
     {0x97112AD36902161Full,L"母艦（EDF5，飛）"},   // 母舰（EDF5，飞）
     {0x971F3429DA4BB7CEull,L"點選地圖節點或右側卡片選擇編隊（1-6 鍵），按 Enter / 點選確認出擊"},   // 点击地图节点或右侧卡片选择编队（1-6 键），按 Enter / 点击确认出击
     {0x97575FE648F049A8ull,L"讀不到 EDF6VehicleCrew.ini"},   // 读不到 EDF6VehicleCrew.ini
@@ -1954,6 +1956,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1109
     {0xC140F02D2B7CF2C3ull,L"維修車"},   // 维修车
     {0xC1855E48E57058A3ull,L"傳送錨塔（超大）"},   // 传送锚塔（超大）
     {0xC1B47DFE222E9E12ull,L"侵略生物α（酸）"},   // 侵略生物α（酸）
+    {0xC1C2C4CE8CC82B81ull,L"已就緒，等待連線同步…"},   // 已就绪，等待联机同步…
     {0xC1E3E4233E13B4CAull,L"直升機 Eros 506（支援呼叫·跟隨）"},   // 直升机 Eros 506（支援呼叫·跟随）
     {0xC1F4762C6ADF2C0Eull,L"2P · 換 1P"},   // 2P · 换 1P
     {0xC29F49264EBB2A4Eull,L"刺彈翻滾二（巨型目標）"},   // 刺弹翻滚二（巨型目标）
@@ -2042,6 +2045,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1109
     {0xD64017C9F6B577D2ull,L"頭部光束"},   // 头部光束
     {0xD66B4A3FC5159EB1ull,L" · 武器限制"},   //  · 武器限制
     {0xD728BDCDA394AD20ull,L"支援請求未受理：已有部署、呼叫過快或本關支援額度已滿"},   // 支援请求未受理：已有部署、调用过快或本关支援额度已满
+    {0xD72C129FE69FE396ull,L"房主立即出擊 [Shift+Enter]"},   // 房主立即出击 [Shift+Enter]
     {0xD72CE7D828663D33ull,L"肩部導彈 / 飛船中型齊射"},   // 肩部导弹 / 飞船中型齐射
     {0xD72DB820CD873DAFull,L"房間的「%ls」任務包與本機的版本不同（開房者 %hs / %d 關，本機 %hs / %d 關）：同一個關號在兩邊會是不同的關。\n\n請雙方使用同一版本的全軍出擊，並重新執行安裝器。"},   // 房间的「%ls」任务包与本机的版本不同（开房者 %hs / %d 关，本机 %hs / %d 关）：同一个关号在两边会是...
     {0xD7940D5788BA96D6ull,L"4.1 赫克託 HECTOR401SS"},   // 4.1 赫克托 HECTOR401SS
@@ -2225,7 +2229,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1109
     {0xFF8AD709FE861DE1ull,L"未知的機甲請求："},   // 未知的机甲请求：
     {0xFFF0C6F32D8A9C63ull,L"特殊動作四"},   // 特殊动作四
 };
-inline constexpr Entry kPack_ja[]={   // ja: 1109
+inline constexpr Entry kPack_ja[]={   // ja: 1111
     {0x0004CEA07C81668Aull,L"軽トラック 512（BGP）"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"デロイ"},   // 迪洛伊
     {0x001848E784C383FEull,L"オンラインチャネル異常：メンバー一覧またはホストの識別情報が一致しません。このミッションではオンライン機能を使えません"},   // 联机通道异常：成员列表或房主身份对不上，本局联机功能不可用
@@ -2267,6 +2271,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1109
     {0x082F1207B4E87194ull,L"、"},   // 、
     {0x0887C907B5341E5Full,L"；"},   // ；
     {0x08B3DFCF8228861Full,L"4.1 歩行メカ ベガルタ VEHICLE406_BEGARUTA_GOLD"},   // 4.1 步行机 Begaruta VEHICLE406_BEGARUTA_GOLD
+    {0x0901DB19A9F43D0Eull,L"陸上戦艦データとプラグインのバージョンが一致しないため、任務を開始できません。EDF6VehicleCrew.log のコマンドで作り直してインストールしてください。"},   // 陆地战舰资源包与插件版本不一致，任务无法开始：请按 EDF6VehicleCrew.log 里的命令重新生成并安装
     {0x09194307B5AF28CAull,L"敵"},   // 敌
     {0x095B457FB9D3901Eull,L"人数がこのユニットの座席数を超えています"},   // 人数超过该单位的座位数
     {0x095F17C9697F9647ull,L"ドール型ドローン母艦（支援要請）"},   // 人偶无人机母舰（支援呼叫）
@@ -2332,7 +2337,6 @@ inline constexpr Entry kPack_ja[]={   // ja: 1109
     {0x15FA22DAE1C94D6Full,L"パイロンを外す"},   // 移除挂架
     {0x164EBFF726844DFFull,L"つかむ／噛んで振り回す"},   // 抓取／咬甩
     {0x16517591A1F8F6F9ull,L"PzH 2000 自走榴弾砲"},   // PzH 2000 自行榴弹炮
-    {0x165E9153234BA96Bull,L"ホスト：全員を今すぐ出撃させる"},   // 房主：立即全员出击
     {0x166987E8922FAE8Aull,L"巨大蜂（飛行）"},   // 巨蜂（飞）
     {0x1670A83B81F1AC9Full,L"実クルーの操縦または搭乗の機能が有効でないため、空輸できません"},   // 真实机组驾驶或登乘功能未启用，无法空运
     {0x16B0C84A623967E1ull,L"このPCの「%ls」ミッションパックには、リソースが不足しているステージが %d 個あります（第 %d ステージなど）。ホストはそれらのステージを選べます。\n\nリソースを補ってからインストーラーを再実行してください（EDF4.1 のミッションパックには EDF4.1 または EDF4.1 素材パックが必要です）。"},   // 本机的「%ls」任务包有 %d 关缺资源（第 %d 关等），开房者可以选这些关。\n\n请补齐资源后重新运行安装器（ED...
@@ -2512,6 +2516,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1109
     {0x43C3379FE4145F26ull,L"アリの卵"},   // 蚁卵
     {0x43EE9B04CEB8F690ull,L"カスタム"},   // 自定义
     {0x44015CC39B2288E4ull,L"巨大メカ バラム 515（緑）"},   // 巨型机甲 Balam 515（绿）
+    {0x44E3A48D5B2F4795ull,L"準備完了 [Enter]"},   // 确认就绪 [Enter]
     {0x45505A6E7ABE2075ull,L"このユニットのネイティブ操作が使用できます"},   // 可使用该单位的原生操控
     {0x455E91CA11A7EB8Bull,L"重装コスモノーツ（重機関銃）"},   // 重装航天员（重机枪）
     {0x45E1571A82950C23ull,L"殲滅砲"},   // 歼灭炮
@@ -2654,6 +2659,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1109
     {0x6760EAB91CA4836Full,L"救援装甲車 507"},   // 救援装甲车 507
     {0x678E270D6FAC3A37ull,L"ジェネレーターが見つかりません（インストーラーで再インストールしてください）"},   // 找不到生成器（请用安装器重新安装）
     {0x67BF0245A6EDF192ull,L"別のジェネレーターが実行中です"},   // 另一个生成器正在运行
+    {0x67DD6BABD5562C5Eull,L"アーマーと外観"},   // 护甲与外观
     {0x67DE8DA530020588ull,L"金色UFO（飛行）"},   // 金色 UFO（飞）
     {0x67F88F601C4E32DCull,L"4.1 DLC 小型ドラゴン（黄、飛行） YERROWSMALLDRAGON_HS"},   // 4.1 DLC 小龙（黄，飞） YERROWSMALLDRAGON_HS
     {0x6858A4E66213DC7Bull,L"ウイングダイバー（スナイパー）"},   // 飞翼潜行兵（狙击）
@@ -2691,7 +2697,6 @@ inline constexpr Entry kPack_ja[]={   // ja: 1109
     {0x70D630FCAA627933ull,L"チャットを送信できませんでした（オンラインルームに入っているか確認してください）"},   // 聊天发送失败（请确认已在联机房间内）
     {0x70E5B1AD47FE60C5ull,L"TOS-1 ロケット砲"},   // TOS-1 喷火兵火箭炮
     {0x710E8E6B2FD43111ull,L"ミッション設定の敵を召喚"},   // 召唤任务配置的敌人
-    {0x7155D0F5AEF0A2ADull,L"外見"},   // 外观
     {0x71EA7FD9DF0FAE7Aull,L"プリセットがいっぱいです。先に1つ削除してからインポートしてください"},   // 方案已满，先删掉一个再导入
     {0x7225314792E700E3ull,L"左へ飛行ステップ"},   // 向左飞步
     {0x727351F61EF2FC5Dull,L"GDF-005 連装高射砲"},   // GDF-005 双联高炮
@@ -2859,7 +2864,6 @@ inline constexpr Entry kPack_ja[]={   // ja: 1109
     {0x95CCDAF198A3588Full,L"クリップボードにテキストがありません：先にフレンドから届いたプリセットコードをコピーしてください"},   // 剪贴板里没有文字：先复制好友发来的方案码
     {0x9681A51F9ECCBB8Bull,L" · アーマー制限"},   //  · 护甲限制
     {0x96EAA384DD859D31ull,L"サーモバリック一斉射撃"},   // 温压齐射
-    {0x970598929812EBB3ull,L"準備完了にする"},   // 确认就绪
     {0x97112AD36902161Full,L"母艦（EDF5、飛行）"},   // 母舰（EDF5，飞）
     {0x971F3429DA4BB7CEull,L"マップのノードか右側のカードで編隊を選択（1-6キー）。Enter / クリックで出撃を確定します"},   // 点击地图节点或右侧卡片选择编队（1-6 键），按 Enter / 点击确认出击
     {0x97575FE648F049A8ull,L"EDF6VehicleCrew.ini を読み込めません"},   // 读不到 EDF6VehicleCrew.ini
@@ -3065,6 +3069,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1109
     {0xC140F02D2B7CF2C3ull,L"整備車"},   // 维修车
     {0xC1855E48E57058A3ull,L"転送アンカー塔（特大）"},   // 传送锚塔（超大）
     {0xC1B47DFE222E9E12ull,L"巨大生物α（酸）"},   // 侵略生物α（酸）
+    {0xC1C2C4CE8CC82B81ull,L"準備完了。オンライン同期を待っています…"},   // 已就绪，等待联机同步…
     {0xC1E3E4233E13B4CAull,L"ヘリコプター エロス506（支援要請·追従）"},   // 直升机 Eros 506（支援呼叫·跟随）
     {0xC1F4762C6ADF2C0Eull,L"2P · 1Pへ"},   // 2P · 换 1P
     {0xC29F49264EBB2A4Eull,L"棘弾ローリング2（巨大目標）"},   // 刺弹翻滚二（巨型目标）
@@ -3153,6 +3158,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1109
     {0xD64017C9F6B577D2ull,L"頭部ビーム"},   // 头部光束
     {0xD66B4A3FC5159EB1ull,L" · 武器制限"},   //  · 武器限制
     {0xD728BDCDA394AD20ull,L"支援要請は受理されませんでした：すでに展開中、呼び出しが速すぎる、またはこのステージの支援枠が上限に達しています"},   // 支援请求未受理：已有部署、调用过快或本关支援额度已满
+    {0xD72C129FE69FE396ull,L"全員出撃 [Shift+Enter]"},   // 房主立即出击 [Shift+Enter]
     {0xD72CE7D828663D33ull,L"肩部ミサイル / 飛行船中型一斉射撃"},   // 肩部导弹 / 飞船中型齐射
     {0xD72DB820CD873DAFull,L"ルームの「%ls」ミッションパックはこのPCのバージョンと異なります（ホスト %hs / %d ステージ、このPC %hs / %d ステージ）：同じステージ番号でも双方で別のステージになります。\n\n双方とも同じバージョンの全軍出撃を使用し、インストーラーを再実行してください。"},   // 房间的「%ls」任务包与本机的版本不同（开房者 %hs / %d 关，本机 %hs / %d 关）：同一个关号在两边会是...
     {0xD7940D5788BA96D6ull,L"4.1 ヘクトル HECTOR401SS"},   // 4.1 赫克托 HECTOR401SS
@@ -3336,4 +3342,4 @@ inline constexpr Entry kPack_ja[]={   // ja: 1109
     {0xFF8AD709FE861DE1ull,L"不明なメカ要請："},   // 未知的机甲请求：
     {0xFFF0C6F32D8A9C63ull,L"特殊アクション4"},   // 特殊动作四
 };
-inline constexpr Table kTables[kLanguageCount]={{nullptr,0},{kPack_en,1109},{kPack_zh_TW,1109},{kPack_ja,1109}};
+inline constexpr Table kTables[kLanguageCount]={{nullptr,0},{kPack_en,1111},{kPack_zh_TW,1111},{kPack_ja,1111}};

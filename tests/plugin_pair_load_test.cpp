@@ -32,6 +32,7 @@ const char* const kCrewExports[]={
     "EML6_Load",
     "EDF6VehicleCrew_SetInputSourceV1","EDF6VehicleCrew_SetInputSourceV2",      // src/plugin.cpp
     "EDF6VehicleCrew_LandshipGroundV1",                                         // src/havok_mt.cpp
+    "EDF6VehicleCrew_LandshipLogV1",                                            // src/plugin.cpp: the land battleship plugin's log line
     "EDF6VehicleCrew_InputHeldV1",                                              // src/map.cpp
     "EDF6VehicleCrew_KeyConfigPagesV1",                                         // src/keyconfig.cpp
     "EDF6AF_DecodeRoomType","EDF6AF_RoomPackCompatible","EDF6AF_RoomTerrainCompatible","EDF6AF_RoomIsolationReady",   // src/mod_room.cpp

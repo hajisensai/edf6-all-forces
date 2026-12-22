@@ -68,6 +68,7 @@ void disc_source::Name(wchar_t (&out)[kNameChars]) noexcept { wcscpy_s(out,L"Med
 namespace crew {
 namespace combined_arms { void PublishHudGeometry(float, float, float) noexcept {} }
 bool CombinedArmsHudState(CombinedArmsHudSnapshot*) noexcept { return false; }
+bool CombinedArmsHoldsKeys() noexcept { return false; }
 bool VehicleLookHint(bool*) noexcept { return false; }
 unsigned char* image=nullptr;
 PlayerFix player{};
@@ -464,7 +465,8 @@ bool MapPvpOpen() noexcept { return scenePvpOpen; }
 // The legend at the dock's foot (hud.cpp MapLegend): unfolded or not, its title row as drawn.
 bool sceneLegendOpen=false,sceneLegendOn=false;float sceneLegendRow[4]{};
 bool MapLegendOpen() noexcept { return sceneLegendOpen; }
-void MapCommandLegendButton(const float* r) noexcept { sceneLegendOn=r!=nullptr;if(r)std::memcpy(sceneLegendRow,r,16); }
+bool MapEnemyMarks() noexcept { return true; }
+void MapCommandLegendButton(const float* r,float) noexcept { sceneLegendOn=r!=nullptr;if(r)std::memcpy(sceneLegendRow,r,16); }
 thermal::Status sceneThermal{};
 namespace thermal { Status GetStatus(const void*) noexcept { return sceneThermal; } }
 VehicleSensorReadout sceneSensor{};bool sceneSensorOn=false;

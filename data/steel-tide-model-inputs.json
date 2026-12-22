@@ -1,0 +1,246 @@
+{
+  "sha256": "8ab4f47160ca1ec6d97baa6aac7d5b3b4b9aedbf53facbe39b27c944d1f7a906",
+  "size": 684984743,
+  "files": [
+    "models/steel_tide/ac8/anims/Live/Content/Animation/A_Boss/GR036_ldbs1/A_GR0036_ldbs1_Destroy.psa",
+    "models/steel_tide/ac8/anims/Live/Content/Animation/A_Boss/GR036_ldbs1/A_GR0036_ldbs1_Gongza_rush1_lp.psa",
+    "models/steel_tide/ac8/anims/Live/Content/Animation/A_Boss/GR036_ldbs1/A_GR0036_ldbs1_Gongza_rush2_lp.psa",
+    "models/steel_tide/ac8/anims/Live/Content/Animation/A_Boss/GR036_ldbs1/A_GR0036_ldbs1_Gongza_start.psa",
+    "models/steel_tide/ac8/anims/Live/Content/Vehicles/Ground/GR036_ldbs1/Animation/A_GR036_ldb1.psa",
+    "models/steel_tide/ac8/anims/Live/Content/Vehicles/Ground/GR036_ldbs1/Animation/A_GR036_ldbs_swdct_hatch_Close.psa",
+    "models/steel_tide/ac8/anims/Live/Content/Vehicles/Ground/GR036_ldbs1/Animation/A_GR036_ldbs_swdct_hatch_Idle.psa",
+    "models/steel_tide/ac8/anims/Live/Content/Vehicles/Ground/GR036_ldbs1/Animation/A_GR036_ldbs_swdct_hatch_OPEN.psa",
+    "models/steel_tide/ac8/anims/Live/Content/Vehicles/Ground/GR036_ldbs1/Animation/A_GR036_ldbs_uav_hatch_Close.psa",
+    "models/steel_tide/ac8/anims/Live/Content/Vehicles/Ground/GR036_ldbs1/Animation/A_GR036_ldbs_uav_hatch_Idle.psa",
+    "models/steel_tide/ac8/anims/Live/Content/Vehicles/Ground/GR036_ldbs1/Animation/A_GR036_ldbs_uav_hatch_OPEN.psa",
+    "models/steel_tide/ac8/static/Live/Content/Vehicles/Ground/GR036_ldbs1/Model/SM_GR036_ldb1_Body_All.glb",
+    "models/steel_tide/ac8/static/Live/Content/Vehicles/Ground/GR036_ldbs1/Model/Thruster/Model/SM_GR036_ldbs1_Thruster_L1_01.glb",
+    "models/steel_tide/ac8/static/Live/Content/Vehicles/Ground/GR036_ldbs1/Model/Thruster/Model/SM_GR036_ldbs1_Thruster_L1_02.glb",
+    "models/steel_tide/ac8/static/Live/Content/Vehicles/Ground/GR036_ldbs1/Model/Thruster/Model/SM_GR036_ldbs1_Thruster_L1_03.glb",
+    "models/steel_tide/ac8/static/Live/Content/Vehicles/Ground/GR036_ldbs1/Model/Thruster/Model/SM_GR036_ldbs1_Thruster_L1_Cover.glb",
+    "models/steel_tide/ac8/static/Live/Content/Vehicles/Ground/GR036_ldbs1/Model/Thruster/Model/SM_GR036_ldbs1_Thruster_L1_Unit.glb",
+    "models/steel_tide/ac8/static/Live/Content/Vehicles/Ground/GR036_ldbs1/Model/Thruster/Model/SM_GR036_ldbs1_Thruster_L2_01.glb",
+    "models/steel_tide/ac8/static/Live/Content/Vehicles/Ground/GR036_ldbs1/Model/Thruster/Model/SM_GR036_ldbs1_Thruster_L2_02.glb",
+    "models/steel_tide/ac8/static/Live/Content/Vehicles/Ground/GR036_ldbs1/Model/Thruster/Model/SM_GR036_ldbs1_Thruster_L2_03.glb",
+    "models/steel_tide/ac8/static/Live/Content/Vehicles/Ground/GR036_ldbs1/Model/Thruster/Model/SM_GR036_ldbs1_Thruster_L2_Cover.glb",
+    "models/steel_tide/ac8/static/Live/Content/Vehicles/Ground/GR036_ldbs1/Model/Thruster/Model/SM_GR036_ldbs1_Thruster_L2_Unit.glb",
+    "models/steel_tide/ac8/static/Live/Content/Vehicles/Ground/GR036_ldbs1/Model/Thruster/Model/SM_GR036_ldbs1_Thruster_R1_01.glb",
+    "models/steel_tide/ac8/static/Live/Content/Vehicles/Ground/GR036_ldbs1/Model/Thruster/Model/SM_GR036_ldbs1_Thruster_R1_02.glb",
+    "models/steel_tide/ac8/static/Live/Content/Vehicles/Ground/GR036_ldbs1/Model/Thruster/Model/SM_GR036_ldbs1_Thruster_R1_03.glb",
+    "models/steel_tide/ac8/static/Live/Content/Vehicles/Ground/GR036_ldbs1/Model/Thruster/Model/SM_GR036_ldbs1_Thruster_R1_Cover.glb",
+    "models/steel_tide/ac8/static/Live/Content/Vehicles/Ground/GR036_ldbs1/Model/Thruster/Model/SM_GR036_ldbs1_Thruster_R1_Unit.glb",
+    "models/steel_tide/ac8/static/Live/Content/Vehicles/Ground/GR036_ldbs1/Model/Thruster/Model/SM_GR036_ldbs1_Thruster_R2_01.glb",
+    "models/steel_tide/ac8/static/Live/Content/Vehicles/Ground/GR036_ldbs1/Model/Thruster/Model/SM_GR036_ldbs1_Thruster_R2_02.glb",
+    "models/steel_tide/ac8/static/Live/Content/Vehicles/Ground/GR036_ldbs1/Model/Thruster/Model/SM_GR036_ldbs1_Thruster_R2_03.glb",
+    "models/steel_tide/ac8/static/Live/Content/Vehicles/Ground/GR036_ldbs1/Model/Thruster/Model/SM_GR036_ldbs1_Thruster_R2_Cover.glb",
+    "models/steel_tide/ac8/static/Live/Content/Vehicles/Ground/GR036_ldbs1/Model/Thruster/Model/SM_GR036_ldbs1_Thruster_R2_Unit.glb",
+    "models/steel_tide/land-battleship.glb"
+  ],
+  "parts": [
+    {
+      "index": 0,
+      "sha256": "05c90e5be5420c61ddd708be8ad9523e88c0b1b96576962eab5de005518a16e3",
+      "size": 16777216
+    },
+    {
+      "index": 1,
+      "sha256": "b0179485858546c489e3245c6b2a64c8914ad4b26d013265ebc778d9597aad09",
+      "size": 16777216
+    },
+    {
+      "index": 2,
+      "sha256": "1b28ce34fa584ef593c7b40566bd19acda6f6c3d6610563e219eeec4789d3c66",
+      "size": 16777216
+    },
+    {
+      "index": 3,
+      "sha256": "e6abe5700286d8b747782cb5333a39dc55e46c614289282f8fd308be3bce555b",
+      "size": 16777216
+    },
+    {
+      "index": 4,
+      "sha256": "b4b2a97e0b6d7d498cfa5beeff2e72bb87be8bf72add7ac37baecc530b08777f",
+      "size": 16777216
+    },
+    {
+      "index": 5,
+      "sha256": "12aaba99e394234339e78deb63660cacedcb9997ce35347b685f602af142023a",
+      "size": 16777216
+    },
+    {
+      "index": 6,
+      "sha256": "73be7bd41cbebaabb9270da5ee5c3e640954ff6bd7fc6711a73646fcb37801aa",
+      "size": 16777216
+    },
+    {
+      "index": 7,
+      "sha256": "3b69bafb25c997c62b33885890380f2974e23c9e67dc920a198e18f8995c1560",
+      "size": 16777216
+    },
+    {
+      "index": 8,
+      "sha256": "1fccbb545ac70499fc85525c26a918f67362429733c5a7a921109453281f2dc8",
+      "size": 16777216
+    },
+    {
+      "index": 9,
+      "sha256": "2eee4294fdd6acf93cc944ef70224355ffd5103c601da6d2875f82e101f5d2ff",
+      "size": 16777216
+    },
+    {
+      "index": 10,
+      "sha256": "05118a2d6e37807dc5b91e530fd59a68a30f5ddb16f8d27d0e3052f95e01e61e",
+      "size": 16777216
+    },
+    {
+      "index": 11,
+      "sha256": "8c3332d568085c4e86f0c4644ea6e226cc83ce72a00c4ee833cff79b25cde494",
+      "size": 16777216
+    },
+    {
+      "index": 12,
+      "sha256": "ab229538323d9d5afa69fe26bfdc8afabe21b12f08fbb8fb1203ee1b3d2e4e91",
+      "size": 16777216
+    },
+    {
+      "index": 13,
+      "sha256": "a12b7a76538f0d0ce3f221ce5323e39db5a878342dbd45edcee3cf3c84ac4b4a",
+      "size": 16777216
+    },
+    {
+      "index": 14,
+      "sha256": "0ad166c47a099584211809808a26f5541f481bb2ce37bc0c7652d2efc91c4916",
+      "size": 16777216
+    },
+    {
+      "index": 15,
+      "sha256": "b4ef2cf79e60eba5f92de49d046d37834100b6009568481e6da001d73d7896bc",
+      "size": 16777216
+    },
+    {
+      "index": 16,
+      "sha256": "fa4f6d832feee57f2a1fd0ea6aee70a5a04e228673b52892ad8af6bec13e7d9b",
+      "size": 16777216
+    },
+    {
+      "index": 17,
+      "sha256": "0421df2547d9fdc2e8a71d26e54e328a30e9348d9b270e1d275ffc5c9ca2fd4b",
+      "size": 16777216
+    },
+    {
+      "index": 18,
+      "sha256": "e8eae394e08205c8977b7c4f672a66d569f199134e3a931da8d087f9b9b338af",
+      "size": 16777216
+    },
+    {
+      "index": 19,
+      "sha256": "45f0f48f90320d9ea0391ef90e8d32cee6f36a18cdb9b588f679b97f1958ea77",
+      "size": 16777216
+    },
+    {
+      "index": 20,
+      "sha256": "2d887e3f6417fde1499a13482ab98c095bf4904e0f636bacc0a0642b8010642e",
+      "size": 16777216
+    },
+    {
+      "index": 21,
+      "sha256": "9ca22e4a4ff21ed429df162b5df20d51fe099c6afad28844cdf61810b51964af",
+      "size": 16777216
+    },
+    {
+      "index": 22,
+      "sha256": "e4f714cafd4a619035eac1fa654f7fbe57295b95d18fba029ddf429eba8f56b5",
+      "size": 16777216
+    },
+    {
+      "index": 23,
+      "sha256": "602f26c044231ddfe7f7b3b3ab3270fe072e0ff9d4478fd3bae62a8bee30a4c8",
+      "size": 16777216
+    },
+    {
+      "index": 24,
+      "sha256": "76e3c3e1c5d760298bcc327932d5c7440b94aa1c00818a31342ee586495d69c1",
+      "size": 16777216
+    },
+    {
+      "index": 25,
+      "sha256": "54f5889371d470368b02fb546867420f2610e32158595bfe47f226da5f376021",
+      "size": 16777216
+    },
+    {
+      "index": 26,
+      "sha256": "c789c3c2026c7bf56d1950a4b71b8c591ac73c9f331ff2f55bfb2856e670fac6",
+      "size": 16777216
+    },
+    {
+      "index": 27,
+      "sha256": "09b50c28918698d7c8372c51d9889955d029bd7fdffa4e1d9dfbbdfc54f0ebb7",
+      "size": 16777216
+    },
+    {
+      "index": 28,
+      "sha256": "61090a515496a8c920e8818d93ccccfadedd3db57895f07d4c7be66194c55290",
+      "size": 16777216
+    },
+    {
+      "index": 29,
+      "sha256": "0ef3275fcfa1cf4886cc686c62646b06fcf9750cfd228265cb8c91b63b744668",
+      "size": 16777216
+    },
+    {
+      "index": 30,
+      "sha256": "afe3f8d4701c3946b5fbf6fd669f3703a827b181013e264b23973368588cd200",
+      "size": 16777216
+    },
+    {
+      "index": 31,
+      "sha256": "8861a090eda0dc89899f0f775cb62c82540221c64308c773dae58bc0034ac415",
+      "size": 16777216
+    },
+    {
+      "index": 32,
+      "sha256": "f4e1b2f036f867dc8763c4122071b06a82b4f20056c56140f129a921d2b3b73c",
+      "size": 16777216
+    },
+    {
+      "index": 33,
+      "sha256": "e1b3ae13aa4e6bea15c2c16a4f2712852ef1c2d728274deb977014ac17d9147b",
+      "size": 16777216
+    },
+    {
+      "index": 34,
+      "sha256": "a13dc71246aa0999035147083edd6f7568787e3437c14325973e46322fed9261",
+      "size": 16777216
+    },
+    {
+      "index": 35,
+      "sha256": "a4fb3ffcd25d14693c5d2a8337e28ee6258c064347a53928fdf1164e7c8c8596",
+      "size": 16777216
+    },
+    {
+      "index": 36,
+      "sha256": "255cf0da4d065dcc8bcfb5db7be39a6154a6464852d782cb76ca01a95016d972",
+      "size": 16777216
+    },
+    {
+      "index": 37,
+      "sha256": "d21817a500ee13074d343577827a6829c9c4c1b1eec439c0a892a5f9a81de27d",
+      "size": 16777216
+    },
+    {
+      "index": 38,
+      "sha256": "445a3a38643477604d71fe66ced4cba54b1e05e1c49940851fc22c5c2edf9ec7",
+      "size": 16777216
+    },
+    {
+      "index": 39,
+      "sha256": "1c1ca364b009d61e4e009a2d24ee0a0efce885929bc71c1a539153f5eede20ad",
+      "size": 16777216
+    },
+    {
+      "index": 40,
+      "sha256": "4d578eba414b87388ea5ab0075b7c1a418818846ff5685562c46c1ee95e2e124",
+      "size": 13896103
+    }
+  ]
+}

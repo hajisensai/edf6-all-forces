@@ -231,6 +231,8 @@ def main():
         if rebuild:
             print('Installed airfield does not match the current mission. Building a temporary map with both navigation meshes.', flush=True)
             files.update(steel_tide.private_map(stock, mods/'MAP'))
+        else:
+            files.update(steel_tide.mission_units(stock))
         mission_map = files.get(map_name, installed_map)
         if not steel_airfield.aligned(mission_map):
             raise RuntimeError('aborting before launch: airfield and aircraft placement differ')

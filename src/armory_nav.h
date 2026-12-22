@@ -393,7 +393,7 @@ inline void DrawTopBar(Layer& b,const HubState& h,const Hub& hub,const Presets& 
 inline void DrawSubBar(Layer& b,const HubState& h,const Hub& hub) noexcept {
     if(h.drawer==kRoom)return;
     const bool own=OwnPage(h.drawer);
-    const wchar_t* const pair[2]={own ? EDF_TR(L"武器") : EDF_TR(L"载具"),own ? EDF_TR(L"外观") : EDF_TR(L"小队")};
+    const wchar_t* const pair[2]={own ? EDF_TR(L"武器") : EDF_TR(L"载具"),own ? EDF_TR(L"护甲与外观") : EDF_TR(L"小队")};
     const int second=own ? kLook : kSquads;
     for(int i=0;i<2;++i)ui::Tab(b,geo::PairTab(i),pair[i],(h.drawer==second)==(i==1),h.at.Over(geo::PairTab(i)));
     if(!own)return;

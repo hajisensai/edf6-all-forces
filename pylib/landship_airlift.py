@@ -2,11 +2,7 @@
 from dataclasses import replace
 from pathlib import Path
 import numpy as np
-from scipy.spatial import cKDTree
-from scipy.sparse import coo_matrix
-from scipy.sparse.csgraph import connected_components
 import c130_model as cargo
-import gltf
 import mdb
 import obj_model as om
 import texfile
@@ -16,16 +12,17 @@ CARRIERS = [(x, z) for z in (-146., 0., 146.) for x in (-38., 38.)]
 LIFTS = tuple(f'lift_{i}' for i in range(6))
 
 
-def sockets(shift):
-    for bank, side in [('L', 1), ('R', -1)]:
-        for row, direction in [('1', 1), ('2', -1)]:
-            for part, x, y, z in [('01',17.5,22,57.5), ('02',17.5,22,66.5), ('03',22,22,61.5),
-                                   ('Cover',14.5,17.5,63), ('Unit',19.5,24,62.5)]:
-                yield f'{bank}{row}_{part}', shift + (side*x, y, direction*z + (.5 if row=='2' else 0))
+def sockets(layout):
+    """Every moving thruster part and the pin it turns on, measured in the hull mesh (landship_layout)."""
+    for nozzle in layout.nozzles:
+        yield nozzle.key, nozzle.trunnion + layout.shift, nozzle.faces
+    for bay in layout.bays:
+        yield bay.key, bay.hinge + layout.shift, bay.cover
 
 
-def validate(md, lifts=False):
-    names = ['flight', 'sling', 'flame', *(key for key, _ in sockets(np.zeros(3))),
+def validate(md, lifts=False, detail=True):
+    """`detail`: false for a distance model, which has dropped the 0.7 m launch covers."""
+    names = ['flight', 'sling', 'flame', *(f'{side}{row}_{part}' for side in 'LR' for row in '12' for part in ('01', '02', '03', 'Cover')),
              *(f'prop_{i}_{j}' for i in range(len(CARRIERS)) for j in range(1, 5))]
     expected = {mdb.bone_named(md, 'ls_' + name) for name in names}
     if lifts:
@@ -41,12 +38,42 @@ def validate(md, lifts=False):
     if not expected <= used:
         missing = [md.name_of(md.bones[i].name) for i in expected-used]
         raise ValueError(f'Missing weighted airlift parts: {missing}')
+    check_reach(md, detail)
 
 
-def bind(md, parent, shift):
+# How far (m) the vertices a bone carries may be from it. A part skinned to a wrong bone lands where that bone goes:
+# the 247 launch covers once hung on the transports' propellers and flew round them as black slivers.
+REACH = {'ls_prop_': 2.6, 'ls_row_': 8.6, 'ls_lift_': 12., 'ls_flight': 175.}
+
+
+def check_reach(md, detail=True):
+    from landship_motion import DECK_Z
+    bind = mdb.bind_world(md)
+    seen = {}
+    for obj in md.objects:
+        for mesh in obj.meshes:
+            joint = next(e for e in mesh.elems if e.name.lower() == 'blendindices')
+            bones = np.frombuffer(mesh.vdata, 'u1').reshape(-1, mesh.vsize)[:mesh.nverts, joint.offset]
+            place = next(e for e in mesh.elems if e.name.lower() == 'position')
+            points = np.array(mdb.read_elem(mesh, place.name, place.channel))[:, :3]
+            for index in np.unique(bones):
+                away = np.linalg.norm(points[bones == index] - bind[index][12:15], axis=1).max()
+                seen[index] = max(seen.get(index, 0.), float(away))
+    names = {md.name_of(md.bones[i].name): d for i, d in seen.items()}
+    for name, away in names.items():
+        limit = next((v for k, v in REACH.items() if name.startswith(k)), None)
+        if limit is not None and away > limit:
+            raise ValueError(f'{name}: carries a vertex {away:.1f} m away, at most {limit} m expected')
+    missing = [row for row in range(len(DECK_Z)) if f'ls_row_{row}' not in names]
+    if missing and detail:
+        raise ValueError(f'Launch cover rows without geometry: {missing}')
+    return names
+
+
+def bind(md, parent, layout):
     origin = np.array(mdb.bind_world(md)[mdb.bone_named(md,parent)][12:15])
-    pivots = dict(sockets(shift))
-    pivots.update(flight=(0,96,0), sling=(0,96,0), flame=(0,15.55,0))
+    pivots = {key: pivot for key, pivot, _ in sockets(layout)}
+    pivots.update(flight=(0,96,0), sling=(0,96,0), flame=(0, exit_height(layout), 0))
     for plane, (across, along) in enumerate(CARRIERS):
         for j, hub in enumerate((9.82105, 4.92605, -4.92595, -9.82095), 1):
             pivots[f'prop_{plane}_{j}'] = (across + hub, 100.095, along + 5.64318)
@@ -59,38 +86,27 @@ def bind(md, parent, shift):
         b.kind, b.bounded = 3, 1
 
 
-def skin_thrusters(part, skins, md, folder, shift):
-    # Weld UV seams for membership only. Match complete HD shells against the
-    # independent AC8 parts using both the original UV sheet and position.
-    pos, uv = np.array(part.positions()), np.array([v.uv for v in part.verts])
-    tri = np.array(part.tris)
-    _, inv = np.unique(np.round(pos,3),axis=0,return_inverse=True)
-    t = inv[tri]
-    graph = coo_matrix((np.ones(t.size,bool),(t.ravel(),t[:,[1,2,0]].ravel())),shape=(inv.max()+1,)*2)
-    n,islands = connected_components(graph,directed=False)
-    labels = islands[inv]
-    sizes = np.bincount(labels,minlength=n)
-    claimed = np.zeros(n,bool)
-    base = Path(folder)/'static/Live/Content/Vehicles/Ground/GR036_ldbs1/Model/Thruster/Model'
-    for key,pivot in sockets(shift):
-        src = gltf.read(str(base/f'SM_GR036_ldbs1_Thruster_{key}.glb'))
-        ref = src.positions[:,[2,1,0]]*[-1,1,1]+pivot
-        near = np.flatnonzero(((pos>=ref.min(0)-.8)&(pos<=ref.max(0)+.8)).all(1))
-        d,_ = cKDTree(np.c_[ref,src.uvs*24]).query(np.c_[pos[near],uv[near]*24])
-        votes = np.bincount(labels[near[d<.65]],minlength=n)
-        accepted = votes>.55*sizes
-        if key.endswith('_Unit'):
-            # The unit export repeats the three nozzle collars.
-            accepted &= ~claimed
-        if not accepted.any() or np.any(accepted & claimed):
-            raise ValueError(f'{key}: missing or shared GR036 mesh')
-        claimed |= accepted
-        ids = np.flatnonzero(accepted[labels])
-        b = md.bones[mdb.bone_named(md,'ls_'+key)]
-        lo,hi = pos[ids].min(0)-pivot,pos[ids].max(0)-pivot
-        b.centre,b.half = [*((hi+lo)/2),1.],[*((hi-lo)/2),1.]
-        for i in ids:
-            skins[i] = ((b.index,1.),)
+def exit_height(layout):
+    heights = [n.exit[1] + layout.shift[1] for n in layout.nozzles]
+    if np.ptp(heights) > .05:
+        raise ValueError('The twelve nozzles do not end at one height')
+    return float(np.mean(heights))
+
+
+def skin_thrusters(part, ids, skins, md, layout):
+    """Hang the measured nozzles and bay covers on their own pins. Their housings stay on the hull."""
+    pos = np.array(part.positions())
+    vertex = layout.scene.triangles
+    for key, pivot, faces in sockets(layout):
+        own = np.unique(vertex[faces])
+        at = np.minimum(np.searchsorted(ids, own), len(ids) - 1)
+        if not np.array_equal(ids[at], own):
+            raise ValueError(f'{key}: not on the fittings sheet')
+        b = md.bones[mdb.bone_named(md, 'ls_' + key)]
+        lo, hi = pos[at].min(0) - pivot, pos[at].max(0) - pivot
+        b.centre, b.half = [*((hi + lo) / 2), 1.], [*((hi - lo) / 2), 1.]
+        for i in at:
+            skins[i] = ((b.index, 1.),)
     return skins
 
 
@@ -140,7 +156,7 @@ def deck_drones(game, md, textures, meshes):
     return md
 
 
-def transports(game,md,host,host_mesh,textures,shift):
+def transports(game,md,host,host_mesh,textures,layout):
     import wt_tracked
     from dreadnought_model import LIGHT_SLOTS
     folder=cargo.model_dir()
@@ -187,15 +203,13 @@ def transports(game,md,host,host_mesh,textures,shift):
         side = np.sign(x)
         for fore in (-1,1):
             add('sling',tube('sling',(side*17.,30.,z+fore*14.),(x,97.5,z+fore*4.),[(0,.36),(1,.36)]))
-    for key,p in sockets(shift):
-        if key[-2:] in ('01','02','03'):
-            x,y,z=p
-            x+=11 if x>0 else -11
-            length = 21. + 2.2*int(key[-1])
-            add('flame',tube('flame',(x,15.55,z),(x,15.55-length,z),
-                             [(0,2.2),(.15,1.8),(.3,2.1),(.51,1.1),(.65,1.35),(.84,.6),(1,.04)]))
-            add('flame',tube('glow',(x,15.55,z),(x,15.55-length*1.45,z),
-                             [(0,2.46),(.18,3.6),(.42,3.1),(.66,3.9),(1,4.7)]))
+    for nozzle in layout.nozzles:
+        x, y, z = nozzle.exit + layout.shift
+        length = 21. + 2.2*int(nozzle.key[-1])
+        add('flame',tube('flame',(x,y,z),(x,y-length,z),
+                         [(0,2.2),(.15,1.8),(.3,2.1),(.51,1.1),(.65,1.35),(.84,.6),(1,.04)]))
+        add('flame',tube('glow',(x,y,z),(x,y-length*1.45,z),
+                         [(0,2.46),(.18,3.6),(.42,3.1),(.66,3.9),(1,4.7)]))
     meshes=list(md.objects[0].meshes)
     md = deck_drones(game, md, textures, meshes)
     for (key,mat),pieces in batches.items():
