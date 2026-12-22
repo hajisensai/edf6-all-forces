@@ -35,6 +35,15 @@ struct FakeGame final : Game {
     bool Listening() const noexcept override { return listening; }
     void Equip(int item) noexcept override { accessory=item; }
     void Listen(bool on) noexcept override { listening=on; }
+    struct Discs final : Sources {
+        FakeGame* game=nullptr;
+        void Watch(disc_source::List* out) noexcept override {
+            *out={};out->serial=1;out->count=1;wcscpy_s(out->apps[0].name,L"Fushi");out->apps[0].live=true;
+        }
+        bool Share(unsigned,int) noexcept override { game->accessory=1;return true; }
+        void Name(wchar_t (&out)[disc_source::kNameChars]) const noexcept override { wcscpy_s(out,L"Fushi"); }
+    } discs;
+    Sources* DiscSources() noexcept override { discs.game=this;return accessory>=0 ? &discs : nullptr; }
     int current=0, classes=6, outfit=kMission, mission=1;
     bool unlocked=true, chosen41=false, fail=false;
     bool offered41[kClasses]{true,true,true,true,false,false};
@@ -367,7 +376,7 @@ void Accessories() {
     Rig r;
     Check(!r.edit.Activate(0,kRowAccessory,1),"no local slot for player two");
     r.game.accessory=0;
-    r.texts.shareSource=L"Fushi source";
+    r.texts.shareSource=L"pick a source";
     r.texts.shareRange=L"40 m online";
     r.Frame();
     Check(r.edit.Rows(0)==5 && r.cards.Count(0)==3,"two local rows outside the outfit card");
@@ -377,7 +386,18 @@ void Accessories() {
     r.view.Build(&b);
     Check(Said(b,r.texts.shareSource) && Said(b,r.texts.shareRange),"sharing scope visible before equipping");
     r.Tap(kConfirm);
-    Check(r.game.accessory==1 && r.edit.Current(5,kRowAccessory)==1,"the CD spans classes");
+    r.Frame();
+    b=Layer{};
+    r.view.Build(&b);
+    Check(r.game.accessory==0 && Said(b,L"Fushi") && !Said(b,r.texts.shareSource),"the disc asks for its source first");
+    Check(r.Tap(kCancel) && r.game.accessory==0 && r.view.Row()==kRowAccessory,"back leaves the list, not the page, unequipped");
+    r.Tap(kConfirm);r.Tap(kConfirm);
+    Check(r.game.accessory==1 && r.edit.Current(5,kRowAccessory)==1,"the disc spans classes");
+    b=Layer{};
+    r.view.Build(&b);
+    wchar_t from[kTextMost];
+    swprintf_s(from,hudtext::Tr(hudtext::Tx::discSourceNow),L"Fushi");
+    Check(Said(b,from),"the page names the source");
     r.Tap(kDown);r.Tap(kRight);r.Tap(kConfirm);
     Check(r.game.listening && r.game.accessory==1,"independent reception");
     const auto badge=lv::geo::Tile(kRowAccessory,2);
@@ -386,7 +406,7 @@ void Accessories() {
     r.in.pointer=true;
     r.in.x=(badge.x0+badge.x1)/2;r.in.y=(badge.y0+badge.y1)/2;
     r.Tap(kMouseLeft);
-    Check(r.game.accessory==2 && r.game.listening,"clicking the badge replaces the CD");
+    Check(r.game.accessory==2 && r.game.listening,"clicking the badge replaces the disc");
     r.game.mission=-1;
     r.Frame();
     Check(r.edit.Rows(0)==3 && r.edit.Section(0,1)==kRowAccessory,"local options independent of palette");

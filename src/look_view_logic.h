@@ -66,7 +66,7 @@ public:
 
     void Open(int,int cls) noexcept override {
         cls_=cls;row_=0;item_=0;hoverKnown_=false;
-        reqSwitch_=-1;reqClass_=-1;dragging_=false;
+        reqSwitch_=-1;reqClass_=-1;dragging_=false;picker_.Close();
         if(edit_)edit_->Refresh();
         Place();
     }
@@ -99,6 +99,13 @@ public:
             }
         }
         const int rows=edit_->Rows(cls_);
+        if(picker_.Up()){   // 共享唱片的来源列表：盖在右侧面板上，返回键先关它
+            const bool sub=in.pointer && press[kMouseLeft] && ClickSubBar(in.x,in.y);
+            if(rows<=0 || sub || !edit_->DiscSources())picker_.Close();
+            else picker_.Frame(in,k.press,geo::kList);
+            edit_->Refresh();
+            return true;
+        }
         if(rows<=0){
             if(in.pointer && press[kMouseLeft])return ClickSubBar(in.x,in.y);
             return false;
@@ -150,6 +157,7 @@ public:
         using uichrome::Caps;
         const look::Texts* t=Texts();
         if(!t)return 0;
+        if(picker_.Up())return picker_.Hints(t->hintPick,t->hintUse,t->hintBack,out,most);
         const bool live=edit_->Rows(cls_)>0;
         const uichrome::Key keys[5]={
             Caps(t->hintRow,L"\x271A",nullptr,L"\x2191\x2193",nullptr),
@@ -211,6 +219,7 @@ public:
                 b.Say(hudtext::Tr(kCamNames[c]),(r.x0+r.x1)*0.5f,r.y0+7,16,skin::TextOn(on),Align::centre,on,r.W()-8);
             }
         }
+        if(picker_.Up()){picker_.Build(b,geo::kList);return;}
         for(int r=0;r<edit_->Rows(cls_);++r)DrawSection(b,*t,r);
     }
 
@@ -225,6 +234,7 @@ private:
     rp::FreeLook freeLook_{};
     bool dragging_=false;
     float dragX_=0, dragY_=0;
+    look::SourcePicker picker_;
 
     const look::Texts* Texts() const noexcept { return edit_ ? edit_->Words() : nullptr; }
     void Place() noexcept {
@@ -237,7 +247,10 @@ private:
         if(n>0)item_=detail::Wrap(item_+d,n);
     }
     void Use() noexcept {
-        if(item_>=0 && item_<edit_->Items(cls_,row_))edit_->Activate(cls_,row_,item_);
+        if(item_<0 || item_>=edit_->Items(cls_,row_))return;
+        look::Sources* const sources=edit_->DiscSources();
+        if(sources && item_==1 && edit_->Section(cls_,row_)==look::kRowAccessory)picker_.Open(sources);
+        else edit_->Activate(cls_,row_,item_);
     }
     bool ClickSubBar(float x,float y) noexcept {
         const int classes=edit_->Classes();
@@ -285,7 +298,15 @@ private:
         if(section==look::kRowAccessory){
             const float y=geo::Tile(section,0).y1+8;
             const bool sharing=edit_->Current(cls_,r)==1;
-            b.Say(t.shareSource,geo::kX0,y,19,sharing ? skin::kCursor : skin::kText,Align::left,sharing,geo::kX1-geo::kX0);
+            wchar_t from[kTextMost];
+            CopyText(from,kTextMost,t.shareSource);
+            const look::Sources* const sources=edit_->DiscSources();
+            if(sharing && sources){
+                wchar_t name[disc_source::kNameChars];
+                sources->Name(name);
+                _snwprintf_s(from,_TRUNCATE,hudtext::Tr(hudtext::Tx::discSourceNow),name);
+            }
+            b.Say(from,geo::kX0,y,19,sharing ? skin::kCursor : skin::kText,Align::left,sharing,geo::kX1-geo::kX0);
             b.Say(t.shareRange,geo::kX0,y+24,19,skin::kTextDim,Align::left,false,geo::kX1-geo::kX0);
         }
         if(r==look::kRowOutfit && edit_->Locked()){
