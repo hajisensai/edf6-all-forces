@@ -770,7 +770,6 @@
  "涅加": "Naker",
  "深渊爬行战车": "Depth Crawler",
  "添加": "Add",
- "添加挂架": "Add Mount",
  "清空搜索": "Clear search",
  "温压齐射": "Thermobaric Salvo",
  "游戏设置、操作说明书": "Game settings, manual",
@@ -1127,6 +1126,7 @@
  "（未命名）": "(Untitled)",
  "（未知任务包）": "(Unknown Mission Pack)",
  "（未选择任务）": "(No mission selected)",
+ "＋ 添加挂架": "+ Add mount",
  "：本机未安装": ": missing locally",
  "：本机没有装": ": local data missing",
  "；": "; "

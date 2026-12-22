@@ -484,7 +484,7 @@ private:
     void DrawButtons(ar::Layer& b,const rm::Unit& u,const ar::focus::Focus& f) const noexcept {
         const int rows=Rows(u);
         const bool adds=VehicleEdit::ItemOf(u,rows).kind==It::addPylon;
-        if(adds)ui::Button(b,geo::Button(0),rm::IsTank(u) ? hudtext::Tr(Tx::spAddRounds) : EDF_TR(L"添加挂架"),ui::Kind::ghost,f.Of(kItemId+rows),rm::CanAddPylon(u));
+        if(adds)ui::Button(b,geo::Button(0),rm::IsTank(u) ? hudtext::Tr(Tx::spAddRounds) : EDF_TR(L"＋ 添加挂架"),ui::Kind::ghost,f.Of(kItemId+rows),rm::CanAddPylon(u));
         ui::Button(b,geo::Button(1),hudtext::Tr(Tx::spReset),ui::Kind::danger,f.Of(kItemId+rows+(adds ? 1 : 0)),VehicleEdit::CanReset(u));
     }
     void DrawItems(ar::Layer& b,const rm::Unit& u,const ar::focus::Focus& f) const noexcept {

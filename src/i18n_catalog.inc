@@ -919,6 +919,7 @@ inline constexpr Entry kPack_en[]={   // en: 1130
     {0xCEF5636FA86713CBull,L"Eros 506·Sortie"},   // Eros 506·出击
     {0xCF3A775F8F4D22E1ull,L"EDF4.1 Mothership Combat Part"},   // EDF4.1 母舰战斗部件
     {0xCFFDA0D8DF99C7BEull,L"Brute 410 (Hold)"},   // 直升机 Brute 410（支援呼叫·守点）
+    {0xD03A0D1B4FCC5E25ull,L"+ Add mount"},   // ＋ 添加挂架
     {0xD069F789A48D7BA4ull,L"Release Hatch Override"},   // 解除强制打开舱门
     {0xD078EFF02AE3C6EEull,L"Transform into Robot"},   // 变形为机器人
     {0xD082FA5939482A22ull,L"Crewed APC (Passengers)"},   // 装甲运兵车·有人（乘客）
@@ -1044,7 +1045,6 @@ inline constexpr Entry kPack_en[]={   // en: 1130
     {0xEBA7EA6C0A05A5BAull,L"Wing Diver (Lance)"},   // 飞翼潜行兵（长矛）
     {0xEBD54811149FC8ACull,L"%ls%ls=%ls is invalid. Using %ls"},   // %ls%ls=%ls 无效，改用 %ls
     {0xECBF6D482809A751ull,L"Vegalta 504 FW"},   // 机甲 Begaruta 504（FW）
-    {0xED8660F0806C6453ull,L"Add Mount"},   // 添加挂架
     {0xED9C5A096818B27Aull,L"Support dispatched"},   // 支援已出动
     {0xEDAEB4B4DBE3D885ull,L"Grenadier"},   // 掷弹兵
     {0xEE0F6AAE12EA2D71ull,L"Rescue helicopter, crew or seat allocation failed"},   // 救援直升机、真实机组或席位分配失败
@@ -2051,6 +2051,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1130
     {0xCEF5636FA86713CBull,L"Eros 506·出擊"},   // Eros 506·出击
     {0xCF3A775F8F4D22E1ull,L"EDF4.1 母艦戰鬥部件"},   // EDF4.1 母舰战斗部件
     {0xCFFDA0D8DF99C7BEull,L"直升機 Brute 410（支援呼叫·守點）"},   // 直升机 Brute 410（支援呼叫·守点）
+    {0xD03A0D1B4FCC5E25ull,L"＋ 新增掛架"},   // ＋ 添加挂架
     {0xD069F789A48D7BA4ull,L"解除強制開啟艙門"},   // 解除强制打开舱门
     {0xD078EFF02AE3C6EEull,L"變形為機器人"},   // 变形为机器人
     {0xD082FA5939482A22ull,L"裝甲運兵車·有人（乘客）"},   // 装甲运兵车·有人（乘客）
@@ -2176,7 +2177,6 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1130
     {0xEBA7EA6C0A05A5BAull,L"飛翼潛行兵（長矛）"},   // 飞翼潜行兵（长矛）
     {0xEBD54811149FC8ACull,L"%ls%ls=%ls 無效，改用 %ls"},   // %ls%ls=%ls 无效，改用 %ls
     {0xECBF6D482809A751ull,L"機甲 Begaruta 504（FW）"},   // 机甲 Begaruta 504（FW）
-    {0xED8660F0806C6453ull,L"新增掛架"},   // 添加挂架
     {0xED9C5A096818B27Aull,L"支援已出動"},   // 支援已出动
     {0xEDAEB4B4DBE3D885ull,L"擲彈兵"},   // 掷弹兵
     {0xEE0F6AAE12EA2D71ull,L"救援直升機、真實機組或席位分配失敗"},   // 救援直升机、真实机组或席位分配失败
@@ -3183,6 +3183,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1130
     {0xCEF5636FA86713CBull,L"エロス506·出撃"},   // Eros 506·出击
     {0xCF3A775F8F4D22E1ull,L"EDF4.1 母艦戦闘パーツ"},   // EDF4.1 母舰战斗部件
     {0xCFFDA0D8DF99C7BEull,L"ヘリコプター ブルート410（支援要請·防衛）"},   // 直升机 Brute 410（支援呼叫·守点）
+    {0xD03A0D1B4FCC5E25ull,L"＋ パイロンを追加"},   // ＋ 添加挂架
     {0xD069F789A48D7BA4ull,L"ハッチの強制開放を解除"},   // 解除强制打开舱门
     {0xD078EFF02AE3C6EEull,L"ロボットに変形"},   // 变形为机器人
     {0xD082FA5939482A22ull,L"装甲兵員輸送車·有人（乗客）"},   // 装甲运兵车·有人（乘客）
@@ -3308,7 +3309,6 @@ inline constexpr Entry kPack_ja[]={   // ja: 1130
     {0xEBA7EA6C0A05A5BAull,L"ウイングダイバー（ランス）"},   // 飞翼潜行兵（长矛）
     {0xEBD54811149FC8ACull,L"%ls%ls=%ls は無効なため、%ls を使用します"},   // %ls%ls=%ls 无效，改用 %ls
     {0xECBF6D482809A751ull,L"メカ ベガルタ 504（FW）"},   // 机甲 Begaruta 504（FW）
-    {0xED8660F0806C6453ull,L"パイロン追加"},   // 添加挂架
     {0xED9C5A096818B27Aull,L"支援が出動しました"},   // 支援已出动
     {0xEDAEB4B4DBE3D885ull,L"擲弾兵"},   // 掷弹兵
     {0xEE0F6AAE12EA2D71ull,L"救援ヘリ、実クルー、または座席の割り当てに失敗しました"},   // 救援直升机、真实机组或席位分配失败

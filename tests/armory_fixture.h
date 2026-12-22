@@ -216,6 +216,12 @@ struct Page {
         room.weaponLimit=true;room.panel=&panel;room.hasRoomOffer=true;room.chatReady=room.kickReady=true;
         room.pvp.host=room.pvp.online=true;room.pvp.settings.enabled=true;
         room.pvp.settings.relations.preset=static_cast<std::uint8_t>(pm::Preset::custom);
+        room.pvp.count=7;
+        for(int i=0;i<7;++i){
+            auto& l=room.pvp.lines[i];
+            l.ordinal=i;l.host=l.self=i==0;l.hasPick=i!=1;l.acked=i%3==0;
+            l.pick.faction=static_cast<std::uint8_t>(i%4);
+        }
         static const wchar_t* chat[][2]={{L"StormOne",L"等我换个狙击"},{L"moko",L"支援文件还在生成，再等一下"},{L"第八小队队长",L"这关建议至少两个人带防空，上次地面全被飞的带走了，别都拿火箭筒"},{L"rin",L"好"}};
         room.chatCount=4;
         for(int i=0;i<4;++i){ar::CopyText(room.chat[i].sender,64,chat[i][0]);ar::CopyText(room.chat[i].text,ar::kTextMost,chat[i][1]);}

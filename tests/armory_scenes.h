@@ -119,7 +119,7 @@ inline const std::vector<Scene>& Scenes() {
         {"room-guest",[]{Fresh(true,nav::kRoom);page.room.host=page.room.pvp.host=false;page.room.canShare=true;Idle();}},
         {"room-offline",[]{Fresh(false,nav::kRoom);}},
         {"split-screen",[]{Fresh(false,nav::kWeapons);page.hub.localPlayer=0;Idle();}},
-        {"no-undo",[]{Fresh(false,nav::kSquads);page.ps.canUndo=false;Idle();}},
+        {"no-undo",[]{Fresh(false,nav::kWeapons);page.ps.canUndo=false;Idle();}},
         {"presets",[]{Fresh(false,nav::kWeapons);Kbd({'F'});}},
         {"presets-new",[]{Fresh(false,nav::kWeapons);page.ps.current=-1;Kbd({'F'});}},
         {"rename",[]{Fresh(false,nav::kWeapons);Kbd({'F'});UseSpot(popup::kAct+ar::kActRename);}},

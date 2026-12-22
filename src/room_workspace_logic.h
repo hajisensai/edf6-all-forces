@@ -391,7 +391,7 @@ private:
             chip(kRoleId+i,geo::Role(i),hudtext::Tr(roompvp::RoleText(i)),d.pvp.mine.role==i,pm::RoleAllowed(d.pvp.mine.faction,i));
         if(PlaysUnit())ui::Stepper(b,geo::kUnit,EDF_TR(L"扮演的单位"),roompvp::UnitText(d.pvp.mine),f.Of(kUnitId));
         if(!Custom()){
-            ui::Section(b,geo::kMx,geo::kMx1,geo::kRelationY,EDF_TR(L"全员编排"));
+            if(d.pvp.count>0)ui::Section(b,geo::kMx,geo::kMx1,geo::kRelationY,EDF_TR(L"全员编排"));
             for(int i=0;i<d.pvp.count && i<10;++i){
                 wchar_t line[kTextMost]{};
                 roompvp::MemberLine(d.pvp.lines[i],line,kTextMost);

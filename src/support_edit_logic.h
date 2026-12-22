@@ -535,7 +535,7 @@ public:
         }
         case It::addPylon:
             if(rm::IsTank(*u))detail::Say(out,Tx::spAddRounds);
-            else ar::CopyText(out->label,ar::kTextMost,EDF_TR(L"添加挂架"));
+            else ar::CopyText(out->label,ar::kTextMost,EDF_TR(L"＋ 添加挂架"));
             out->acts=true;out->dim=!rm::CanAddPylon(*u);
             break;
         case It::reset:detail::Say(out,Tx::spReset);out->acts=true;out->dim=!CanReset(*u);break;
