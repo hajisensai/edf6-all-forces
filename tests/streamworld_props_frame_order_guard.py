@@ -89,6 +89,16 @@ check(srcscan.calls(srcscan.function(src, 'Marks'), 'NothingOf'), 'Marks asks sp
 check(srcscan.order(settle_ := srcscan.function(src, 'Settle'), 'FreeItem', 'BackToIdle') and srcscan.order(settle_, 'Expire', 'BackToIdle') and
       srcscan.calls(succeed, 'BackToIdle'), 'a single let go is marked none once it is gone')
 
+# --- the ground of a destroyed prop, whatever block is loaded here ---
+# The soldiers' AI is the host's: opened only with the block's items, a building felled beside a far guest was gone round for good.
+apply = srcscan.code(srcscan.function(src, 'StreamWorldPropsState') or '')
+check('groundAsk.push_back(' in apply, 'a state event asks for its ground by the prop id')
+check('groundWhole=true' in srcscan.code(srcscan.function(src, 'StreamWorldPropsStatesClear') or '').replace(' ', '') and
+      'groundWhole=true' in srcscan.code(srcscan.function(src, 'TakeTable') or '').replace(' ', ''), 'the whole table told again at a map and after a clear')
+ground = srcscan.function(src, 'GroundStep')
+check(ground and srcscan.calls(ground, 'PropNamed') and srcscan.calls(ground, 'Each'), 'GroundStep goes by the table, not the blocks loaded')
+check(srcscan.order(tick, 'TakeFalls', 'GroundStep'), 'GroundStep runs in the tick')
+
 # --- built ahead (sp::PrepNow): the singles within near + prep of the player made ready whatever the lead ---
 # swprops6: after the racetrack's corner the eased lead pointed the old way; a unit on the new way was first wanted the
 # step it came near and missed the frame its batch took.

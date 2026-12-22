@@ -171,7 +171,7 @@ Result RemoveRock(const Request& r) noexcept {
     Impact impact(r.centre,r.anchor,4,0xFFFFFFFFu);   // flags | 4: the forced destruction 0x11E8C1 sets
     reinterpret_cast<ForcedFn>(At<void**>(s.object,0)[kForcedSlot])(s.object,static_cast<int>(r.record),impact.gdi);
     Put<float>(s.object,kDurability,0.0f);
-    aiobstacle::Open(r.record);
+    aiobstacle::Open(r.record,true);
     return {At<Byte>(s.object,kDestroyed) ? Outcome::removed : Outcome::refused,0.0f,"model"};
 }
 

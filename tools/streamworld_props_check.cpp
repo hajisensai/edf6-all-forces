@@ -860,10 +860,33 @@ void GroundChecks() {
     meta[4]^=1;
     Check(!g::Links(meta,1),"ground: another version is not read");
     // Standing on a graph that has it: nothing said, or every path past every building is the grid router's (the live run's).
-    Check(!g::ChangeOf(true,true).open && !g::ChangeOf(true,true).recheck,"ground: a baked prop standing changes nothing");
-    Check(g::ChangeOf(true,false).open && g::ChangeOf(true,false).recheck,"ground: a baked prop fallen opens its ground, the rubble looked at");
-    Check(!g::ChangeOf(false,true).open && g::ChangeOf(false,true).recheck && !g::ChangeOf(false,false).open && g::ChangeOf(false,false).recheck,
+    Check(!g::ChangeOf({true,true},true).open && !g::ChangeOf({true,true},true).recheck,"ground: a baked prop standing changes nothing");
+    Check(g::ChangeOf({true,true},false).open && g::ChangeOf({true,true},false).recheck,"ground: a baked prop fallen opens its ground, the rubble looked at");
+    Check(!g::ChangeOf({},true).open && g::ChangeOf({},true).recheck && !g::ChangeOf({},false).open && g::ChangeOf({},false).recheck,
           "ground: one the graph does not know is always looked at");
+    // Two graphs, the big agents' without record 1's group.
+    meta[4]^=1;
+    unsigned char big[64];
+    std::memcpy(big,meta,sizeof big);
+    const std::uint16_t none=0xFFFF;
+    std::memcpy(big+0x30+2,&none,2);
+    const unsigned char* const both[2]={meta,big};
+    const g::Baked one=g::BakedIn(both,2,1),two=g::BakedIn(both,2,3),no=g::BakedIn(both,2,0);
+    Check(two.any && two.all && !no.any && !no.all && !g::BakedIn(both,0,1).any,"ground: in both graphs, in none, no graph up");
+    Check(one.any && !one.all && g::ChangeOf(one,false).open && g::ChangeOf(one,true).recheck,"ground: in one graph only: opened there when it falls");
+    g::Ledger l;
+    l.Reset(4);
+    Check(l.Set(2,true) && !l.Set(2,true) && l.IsOpen(2) && !l.IsOpen(1) && !l.Set(4,true),"ground: a record opened once, none past the table");
+    Check(l.Set(2,false) && !l.IsOpen(2) && !l.Set(1,false),"ground: closed again, one never opened left alone");
+    sp::States room;
+    sp::StateEvent e;
+    e.id=9;e.seq=1;e.kind=sp::EventKind::kDestroyed;
+    room.Apply(e);
+    e.id=4;e.seq=2;e.kind=sp::EventKind::kHp;e.hp=5.0f;
+    room.Apply(e);
+    std::vector<std::uint64_t> seen;
+    room.Each([&](std::uint64_t id,const sp::State& s){if(s.destroyed)seen.push_back(id);});
+    Check(seen.size()==1 && seen[0]==9,"the room's states gone through whole");
 }
 
 void WalkChecks() {

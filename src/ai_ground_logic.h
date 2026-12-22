@@ -2,8 +2,10 @@
 // each object's outline is cut out of the mesh as faces of a group of its own, and a path pays the group's toll to enter them
 // (0xF1440) until the object's destruction opens the group (0xEC160 -> 0xF39A0). Pure: tools/streamworld_props_check.cpp.
 #pragma once
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <vector>
 
 namespace crew::aiground {
 constexpr std::uint32_t kMagic=0x4E564D44,kVersion=0x130;   // "DMVN"
@@ -24,7 +26,32 @@ struct Change {
     bool open=false;      // its group opened: the graph's paths may cross
     bool recheck=false;   // the graph is not to be trusted there: the plugin's walkers take the grid router (nav_changes.h)
 };
-inline constexpr Change ChangeOf(bool baked,bool standing) noexcept {
-    return {baked && !standing,!baked || !standing};
+// Which of the graphs (one an agent size: a small prop, or one off the big agents' mesh, is in one only) have the prop's group.
+// Opening it opens each graph that has it, the others left as they are (0xF39A0); it is trusted only where all have it.
+struct Baked { bool any=false,all=false; };
+inline Baked BakedIn(const unsigned char* const* nvmd,int n,std::uint32_t record) noexcept {
+    int in=0;
+    for(int i=0;i<n;++i)in+=Links(nvmd[i],record) ? 1 : 0;
+    return {in>0,in>0 && in==n};
 }
+inline constexpr Change ChangeOf(const Baked& baked,bool standing) noexcept {
+    return {baked.any && !standing,!baked.all || !standing};
+}
+// The records whose ground is opened, for the whole table: a prop felled where no block is loaded here (the host runs the
+// soldiers' AI, the building fell beside a guest far away) is opened by its record too, and all of the room's once a map's
+// graphs are up; a new run's empty states close them again.
+class Ledger {
+public:
+    void Reset(std::size_t records) { open_.assign(records,0); }   // new graphs: every group shut
+    std::size_t Records() const noexcept { return open_.size(); }
+    bool IsOpen(std::uint32_t record) const noexcept { return record<open_.size() && open_[record]; }
+    // True: it was not so yet (the graphs to be told).
+    bool Set(std::uint32_t record,bool open) noexcept {
+        if(record>=open_.size() || (open_[record]!=0)==open)return false;
+        open_[record]=open ? 1 : 0;
+        return true;
+    }
+private:
+    std::vector<std::uint8_t> open_;
+};
 }  // namespace crew::aiground

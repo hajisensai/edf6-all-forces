@@ -204,6 +204,9 @@ std::vector<std::vector<int>> packsOf;              // per template: the packs i
 int startLease=-1;                                 // the start's packs' (LeaseStart)
 sp::States states;
 std::uint32_t statesGen=1;                         // bumped with every state applied or cleared (the marks redone)
+aiground::Ledger ground;                           // the props whose ground the AI's graphs have opened
+bool groundWhole=false;                            // the graphs are to be told of the whole table (a map's start, the states cleared)
+std::vector<std::uint64_t> groundAsk;              // the ids whose state changed since the graphs were last told (GroundStep)
 bool registered=false;                             // the objects channel taken (StreamWorldRegisterState, once)
 bool originKnown=false;
 double origin[3]{};
@@ -604,13 +607,44 @@ std::uint32_t HullOf(const Item& it,float* pts,float box[4]) noexcept {
 // The ground under the single as the AI's paths take it: a place's graph has every prop's outline in it, its record the prop's
 // place in the table (pylib/placenav.py buildings), so one standing needs nothing said and one destroyed has its ground opened;
 // on a map whose graph does not know it the walkers are told to look for themselves.
-void GroundUnder(const Item& it,bool standing) noexcept {
+const aiobstacle::Graphs& GraphsOf() noexcept {   // this tick's
     static aiobstacle::Graphs graphs;
     static std::uint64_t at=~0ull;
     if(at!=GameFrame()){at=GameFrame();graphs=aiobstacle::GraphsNow();}
-    const aiground::Change c=aiground::ChangeOf(onPlace && graphs.Have(it.index),standing);
-    if(c.open && aiobstacle::Open(it.index))++groundOpened;
+    return graphs;
+}
+// One record's ground as the graphs that have it are to take it; `again` said even when it was said before (graphs new since).
+void TellGround(std::uint32_t record,bool open,bool again) noexcept {
+    if(!GraphsOf().Have(record).any)return;
+    const bool changed=ground.Set(record,open);
+    if(!changed && !(open && again))return;
+    if(aiobstacle::Open(record,open) && open)++groundOpened;
+}
+void GroundUnder(const Item& it,bool standing) noexcept {
+    const aiground::Change c=aiground::ChangeOf(onPlace ? GraphsOf().Have(it.index) : aiground::Baked{},standing);
+    if(c.open)TellGround(it.index,true,false);
     if(c.recheck)navchanges::Changed(it.box[0],it.box[1],it.box[2],it.box[3]);
+}
+// The room's destroyed props to the graphs, by their records, whatever block is loaded here: the soldiers' AI is the host's, and
+// the building may have fallen beside a guest far from it. The whole table once a map's graphs are up and after the states
+// were cleared (a retry's buildings stand again), then what changed.
+void GroundStep() {
+    if(!onPlace || (!groundWhole && groundAsk.empty()) || !GraphsOf().n)return;
+    const auto felled=[](std::int64_t i,const sp::State& s){return sp::BuildFor(table->Template(table->PropAt(static_cast<std::size_t>(i)).tpl),s).destroyed;};
+    if(groundWhole) {
+        std::vector<std::uint8_t> open(table->Props(),0);
+        states.Each([&](std::uint64_t id,const sp::State& s) {
+            const std::int64_t i=table->PropNamed(id);
+            if(i>=0 && felled(i,s))open[static_cast<std::size_t>(i)]=1;
+        });
+        for(const auto& kv:blocks)for(const Item& it:kv.second->items)if(!it.isFar && it.fell)open[it.index]=1;   // a guest's own, the room's event on its way
+        for(std::uint32_t i=0;i<open.size();++i)TellGround(i,open[i]!=0,true);
+        groundWhole=false;
+    } else for(const std::uint64_t id:groundAsk) {
+        const std::int64_t i=table->PropNamed(id);
+        if(i>=0 && felled(i,states.Of(id)))TellGround(static_cast<std::uint32_t>(i),true,false);
+    }
+    groundAsk.clear();
 }
 // The obstacle let go: the building was taken down with its block, or fell.
 void ObstacleGone(Item& it,bool standing) noexcept {
@@ -1459,11 +1493,14 @@ void TakeTable() noexcept {
     ReleaseSRWLockExclusive(&pendingLock);
     mappacks::PlacePacks(packs);
     needs.clear();
+    groundAsk.clear();
+    groundWhole=true;
     originKnown=false;
     refused=false;
     if(!table)return;
     try {
         needs.resize(table->Templates());
+        ground.Reset(table->Props());
         packsOf.assign(table->Templates(),{});
         for(std::size_t i=0;i<table->Templates();++i) {
             sp::TemplateNeeds(table->Template(i),needs[i]);
@@ -1528,10 +1565,12 @@ void StreamWorldPropsState(std::uint32_t seq,double x,double z,const unsigned ch
         Log("SWPROP state seq=%u at (%.0f, %.0f) refused: not a version 1 prop event",seq,x,z);
         return;
     }
-    try { states.Apply(e); } catch(...) { Log("SWPROP state seq=%u: out of memory",seq); }
+    try {
+        if(states.Apply(e) && e.kind!=sp::EventKind::kHp)groundAsk.push_back(e.id);
+    } catch(...) { Log("SWPROP state seq=%u: out of memory",seq); }
     ++statesGen;
 }
-void StreamWorldPropsStatesClear() noexcept { states.Clear();++statesGen; }
+void StreamWorldPropsStatesClear() noexcept { states.Clear();++statesGen;groundAsk.clear();groundWhole=true; }
 
 // ------------------------------------------------------------------------------------------------------------ the probe
 // The autopilot's `probe swprops destroy=N break=M settle=S` (tests/autopilot/streamworld_props_run.py, docs §7): from the
@@ -1988,6 +2027,7 @@ void StreamWorldPropsTick() noexcept {
         }
         if(retired.Capacity()<2*static_cast<std::size_t>(kMostLive))retired.Reserve(2*static_cast<std::size_t>(kMostLive));
         TakeFalls();
+        GroundStep();
         Lap(kPhSetup);
         Prefetch(map);
         Lap(kPhPrefetch);
@@ -2131,6 +2171,7 @@ void ResetStreamWorldProps() noexcept {
     hooks.clear();
     ReleaseSRWLockExclusive(&hookLock);
     // The states are the room's: a new run clears them through the channel (StreamWorldPropsStatesClear), not the reset.
+    groundWhole=true;   // a retry on the same map: what the last run opened is told again or closed
     originKnown=false;
     refused=false;
     motion=sp::Motion{};

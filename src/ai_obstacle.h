@@ -44,11 +44,7 @@ constexpr std::size_t kWorldList=0x28,kNodeWorld=0x18,kWorldMeta=0x28;
 struct Graphs {
     const unsigned char* meta[kWorlds]{};
     int n=0;
-    // Whether every world's graph has a group for `record`.
-    bool Have(std::uint32_t record) const noexcept {
-        for(int i=0;i<n;++i)if(!aiground::Links(meta[i],record))return false;
-        return n>0;
-    }
+    aiground::Baked Have(std::uint32_t record) const noexcept { return aiground::BakedIn(meta,n,record); }
 };
 inline Graphs GraphsNow() noexcept {
     Graphs g;
@@ -66,14 +62,15 @@ inline Graphs GraphsNow() noexcept {
     }
     return g;
 }
-// The record's object is destroyed: queued as the stock's own destruction queues it, for every world's next step.
+// The record's object is destroyed (or, `open` false, stands again: 0xF39A0 writes the group's byte either way): queued as the
+// stock's own destruction queues it, for every world's next step.
 constexpr unsigned kMarkDestroyed=0xEC160;
 inline constexpr unsigned char kMarkDestroyedHead[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x6C,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x57};
-inline bool Open(std::uint32_t record) noexcept {
+inline bool Open(std::uint32_t record,bool open) noexcept {
     static const bool code=Matches(kMarkDestroyed,kMarkDestroyedHead,sizeof kMarkDestroyedHead);
     unsigned char* const mgr=At<unsigned char*>(image,kAiMgr);
     if(!code || !mgr)return false;
-    reinterpret_cast<void(__fastcall*)(unsigned char*,int,bool)>(image+kMarkDestroyed)(mgr,static_cast<int>(record),true);
+    reinterpret_cast<void(__fastcall*)(unsigned char*,int,bool)>(image+kMarkDestroyed)(mgr,static_cast<int>(record),open);
     return true;
 }
 

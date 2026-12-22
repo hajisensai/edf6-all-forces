@@ -616,6 +616,8 @@ public:
         const auto it=byId_.find(id);
         return it==byId_.end() ? State{} : it->second;
     }
+    // f(id, state) for every prop an event named, by id.
+    template<class F> void Each(F&& f) const { for(const auto& kv:byId_)f(kv.first,kv.second); }
     std::size_t Count() const noexcept { return all_.size(); }
     std::uint32_t LastSeq() const noexcept { return all_.empty() ? 0u : all_.rbegin()->first; }
     void Clear() { all_.clear();byId_.clear(); }
