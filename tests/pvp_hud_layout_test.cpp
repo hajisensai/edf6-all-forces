@@ -43,7 +43,7 @@ void PvpCase(int width,int height,bool payload,int kind) {
         titleH=AdaptiveRowH(text,kLineScale*0.7f,scale,8.0f,24.0f);
         rowH=AdaptiveRowH(text,kLineScale*0.64f,scale,8.0f,22.0f);
         footH=AdaptiveRowH(text,kLineScale*0.56f,scale,4.0f,16.0f);
-        const float payloadBottom=MapPayloadPanel(image,nullptr,text,w,scale,216.0f*scale,pad,command,lines,at);
+        const float payloadBottom=MapPayloadPanel(image,nullptr,text,w,scale,216.0f*scale,command,lines,at);
         pvpTop=std::fmax(pvpTop,payloadBottom+10.0f*scale);
         command.px=w-200.0f*scale;command.py=pvpTop+12.0f*scale;
         pvpBottom=MapPvpPanel(image,nullptr,text,w,scale,pvpTop,bottom,pad,command,lines,at);

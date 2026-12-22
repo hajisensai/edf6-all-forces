@@ -6,12 +6,13 @@
 #include "../src/armory_draw.h"
 #include "../src/config.h"
 #include "../src/ui_chrome.h"
-#include "../tests/armory_fixture.h"
+#include "../tests/armory_scenes.h"
 #include <d3d11.h>
 #include <wrl/client.h>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 
 using Microsoft::WRL::ComPtr;
@@ -27,9 +28,8 @@ const wchar_t* ConfigPath() noexcept { return iniPath; }
 }
 
 namespace {
-using namespace armoryfix;
+using namespace armoryscene;
 [[noreturn]] void Die(const char* what) { std::printf("FAIL %s\n",what);std::exit(1); }
-Page page;   // 大：静态
 
 struct Target {
     ComPtr<ID3D11Device> device;ComPtr<ID3D11DeviceContext> context;
@@ -94,30 +94,14 @@ int wmain(int argc,wchar_t** argv) {
     page.Setup();
     crew::uigpu::Renderer r;r.SetFit(true);crew::uitext::Labels labels;
     const crew::uigpu::Viewport vp{0,0,static_cast<float>(w),static_cast<float>(h)};
-    struct Shot { const wchar_t* name;void (*set)();bool machine; };
-    static const Shot shots[]={
-        {L"weapons",[]{page.Go(nav::kWeapons);page.Tap(ar::kDown,2);},false},
-        {L"popup",[]{page.Room(false);page.Go(nav::kWeapons);page.Tap(ar::kPresetMenu);},false},
-        {L"system",[]{page.Go(nav::kWeapons);page.Tap(ar::kCancel);},false},
-        {L"weapons-search",[]{page.Go(nav::kWeapons);page.Tap(ar::kSearch);page.Type(L"雷");},false},
-        {L"look",[]{page.Go(nav::kLook);page.Tap(ar::kDown,1);},false},
-        {L"squads",[]{page.Go(nav::kSquads);},false},
-        {L"vehicles-jet",[]{page.Go(nav::kVehicles);page.Unit(L"STRIKE");},true},
-        {L"vehicles-crawler",[]{page.Go(nav::kVehicles);page.Unit(L"OWN_CRAWLER");},true},
-        {L"vehicles-parts",[]{page.Go(nav::kVehicles);page.Unit(L"OWN_CRAWLER");page.Tap(ar::kConfirm);page.Tap(ar::kDown,2);page.Tap(ar::kConfirm);},true},
-        {L"vehicles-pylon",[]{page.Go(nav::kVehicles);page.Unit(L"STRIKE");page.Tap(ar::kConfirm);page.Tap(ar::kDown,2);page.Tap(ar::kConfirm);},true},
-        {L"vehicles-crew",[]{page.Go(nav::kVehicles);page.Unit(L"TANK_CREWED");for(int i=0;i<40 && !rm::IsCrewUnit(*page.vehicle.UnitOfRow(page.hardView.At().row));++i)page.Tap(ar::kDown);page.Tap(ar::kConfirm);page.Tap(ar::kConfirm);},true},
-        {L"squads-edit",[]{page.Go(nav::kSquads);page.Tap(ar::kDown,2);for(int i=0;i<6;++i)page.Click(sp::squadview::geo::kAdd);page.Tap(ar::kConfirm);page.Tap(ar::kDown);},false},
-        {L"weapons-empty",[]{page.Go(nav::kWeapons);page.Tap(ar::kSearch);page.Type(L"zzzz");},false},
-        {L"room-offline",[]{page.Room(false);page.Go(nav::kRoom);},false},
-        {L"room",[]{page.Room(true);page.Go(nav::kRoom);},false},
-    };
     unsigned frame=0;
-    for(const Shot& s:shots) {
+    for(const Scene& s:Scenes()) {
         bool want=argc<=5;
-        for(int i=5;i<argc;++i)want=want || !_wcsicmp(argv[i],s.name);
+        for(int i=5;i<argc;++i)want=want || ck::Utf8(argv[i])==s.name;
         if(!want)continue;
         s.set();
+        Idle();
+        if(!sceneBad.empty())Die(sceneBad.c_str());
         nav::Build(page.h,page.hub,page.ps,page.w,page.hw,&page.status,&page.view);
         const float clear[4]{0.06f,0.09f,0.11f,1};
         ID3D11RenderTargetView* const rt=t.rtv.Get();
@@ -125,11 +109,11 @@ int wmain(int argc,wchar_t** argv) {
         t.context->OMSetRenderTargets(1,&rt,nullptr);
         if(r.Begin(t.context.Get(),vp)!=crew::uigpu::Renderer::Begun::ok)Die(r.Why());
         const ar::Layer& base=page.view.layer[0];
-        if(base.hole.W()>0)Stage(r,base.hole,s.machine);
+        if(base.hole.W()>0)Stage(r,base.hole,!std::strncmp(s.name,"vehicles",8));
         ar::Paint(r,labels,page.view,hudtext::InUse(),++frame);
         r.End();
-        t.Save(out+L"/"+s.name+L".bmp");
-        std::printf("%ls quads %d (dropped %d) texts %d (dropped %d)\n",s.name,base.quads.n,base.quads.dropped,base.nt,base.droppedTexts);
+        t.Save(out+L"/"+std::wstring(s.name,s.name+std::strlen(s.name))+L".bmp");
+        std::printf("%s quads %d (dropped %d) texts %d (dropped %d)\n",s.name,base.quads.n,base.quads.dropped,base.nt,base.droppedTexts);
         if(base.quads.dropped || base.droppedTexts || page.view.layer[1].droppedTexts)return 1;
     }
     return 0;

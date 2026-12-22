@@ -407,6 +407,18 @@
    ],
    "scripts": []
   },
+  "armory_walk": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
   "arsenal_bay": {
    "labels": [
     "autoturret-tools",

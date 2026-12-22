@@ -135,7 +135,6 @@ wpage::Texts MakeTexts() {
     t.verdict[static_cast<int>(wlist::Verdict::capped)]=L"超过等级上限";
     t.verdict[static_cast<int>(wlist::Verdict::duplicate)]=L"别的槽已装";
     t.verdict[static_cast<int>(wlist::Verdict::notOwned)]=L"未持有";
-    t.typingHint=L"typing";
     t.lang=1;
     return t;
 }

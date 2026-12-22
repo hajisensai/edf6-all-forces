@@ -97,7 +97,7 @@ constexpr skin::Rect Role(int i) noexcept { return Across(i,pm::kRoleCount,492,u
 inline constexpr skin::Rect kUnit{kMx,540,kMx1,584};
 inline constexpr float kRelationY=600.f;
 constexpr skin::Rect Relation(int r,int c) noexcept {
-    const float w=82.f,h=ui::kHit,x=kMx+122.f+(w+4.f)*static_cast<float>(c),y=kRelationY+48.f+(h+4.f)*static_cast<float>(r);
+    const float w=84.5f,h=ui::kHit,x=kMx+104.f+(w+4.f)*static_cast<float>(c),y=kRelationY+48.f+(h+4.f)*static_cast<float>(r);
     return skin::Rect{x,y,x+w,y+h};
 }
 // The rules and 方案互传: one panel, in the middle under the versus switch or, with that open, on the right.
@@ -272,6 +272,11 @@ public:
     }
 
 private:
+    // Seven side by side: an EDF army by its number alone.
+    static const wchar_t* FactionName(int f) noexcept {
+        const wchar_t* name=hudtext::Tr(roompvp::FactionText(f));
+        return std::wcsncmp(name,L"EDF ",4) ? name : name+4;
+    }
     const Data* data_=nullptr;
     int memTop_=0,chatBack_=0;   // chatBack_: how many of the newest lines are scrolled away
     mutable wchar_t kickName_[kTextMost]{};   // who was asked about: his row may be another's when it is answered
@@ -378,7 +383,7 @@ private:
         ui::Say(b,EDF_TR(L"我的阵营"),geo::kMx,geo::Faction(0).y0-15.f,ui::kLabel,skin::kTextDim);
         for(int k=0;k<pm::kFactionCount;++k){
             const skin::Rect r=geo::Faction(k);
-            chip(kFactionId+k,r,hudtext::Tr(roompvp::FactionText(k)),d.pvp.mine.faction==k,true,ui::kSmall);
+            chip(kFactionId+k,r,FactionName(k),d.pvp.mine.faction==k,true,ui::kSmall);
             b.quads.Box(skin::Rect{r.x0,r.y1-3.f,r.x1,r.y1},pm::kFactions[k].color);
         }
         ui::Say(b,EDF_TR(L"我的身份"),geo::kMx,geo::Role(0).y0-15.f,ui::kLabel,skin::kTextDim);
@@ -397,8 +402,8 @@ private:
         ui::Say(b,EDF_TR(L"阵营关系"),geo::kMx,geo::kRelationY+14.f,ui::kLabel,skin::kText,Align::left,400.f);
         for(int r=0;r<pm::kFactionCount;++r){
             const skin::Rect head=geo::Relation(0,r),row=geo::Relation(r,0);
-            ui::Say(b,hudtext::Tr(roompvp::FactionText(r)),ui::MidX(head),head.y0-12.f,ui::kSmall,skin::kTextDim,Align::centre,head.W());
-            ui::Say(b,hudtext::Tr(roompvp::FactionText(r)),geo::kMx,ui::MidY(row),ui::kSmall,skin::kTextDim,Align::left,116.f);
+            ui::Say(b,FactionName(r),ui::MidX(head),head.y0-12.f,ui::kSmall,skin::kTextDim,Align::centre,head.W());
+            ui::Say(b,FactionName(r),geo::kMx,ui::MidY(row),ui::kSmall,skin::kTextDim,Align::left,100.f);
             for(int c=0;c<pm::kFactionCount;++c){
                 const skin::Rect q=geo::Relation(r,c);
                 if(r==c)continue;

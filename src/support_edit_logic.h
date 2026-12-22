@@ -584,7 +584,8 @@ public:
             } else {
                 ar::CopyText(out->label,ar::kTextMost,EDF_TR(L"副色"));
                 const std::int32_t c=u->crew.set ? u->crew.look.secondary : kStockColour;
-                roomdialog::ColourName(model->menu.palette,c,out->value,ar::kTextMost);
+                if(u->crew.set)roomdialog::ColourName(model->menu.palette,c,out->value,ar::kTextMost);
+                else roomdialog::CrewPrimaryName(model->menu.palette,u->crew,roomdialog::OwnDefault(*u),out->value,ar::kTextMost);   // the default's too
                 out->chip=Argb(c);
             }
             break;

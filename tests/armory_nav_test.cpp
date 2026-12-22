@@ -1,6 +1,6 @@
 // 整备外壳（src/armory_nav.h）离线测试：假的页面（记下 Open / Frame / Commit / Search，可拒绝写入）、假的兵种。
 // 覆盖：开在哪一页、Q E 与页签换页（先写入改动，拒绝就留下并说原因）、整备就是画面时没有关闭（Esc 只到系统菜单）、
-// 在大厅 / 房间 / 本部各有哪些页和主按钮、准备 / 取消准备、兵种、方案键、撤回、打字搜索、分屏换人、按键栏只写当前设备的键，
+// 在大厅 / 房间 / 本部各有哪些页和主按钮、准备 / 取消准备、兵种、方案键、撤回、搜索框、分屏换人、按键栏只写当前设备的键，
 // 以及随机操作下的不变式与 View 容量。
 #include "../src/armory_nav.h"
 #include <cstdio>
@@ -20,17 +20,31 @@ namespace nv=crew::armory::nav;
 
 class FakeView final : public nv::DrawerView {
 public:
-    int opens=0,openCls=-2,frames=0,commits=0,searches=0,lastCls=-2,lastNtyped=-1;
-    bool failCommit=false,typing=false,stepsClass=false,took=false,pending=false;
+    enum : int { kRow,kDanger,kBox };
+    int opens=0,openCls=-2,frames=0,commits=0,lastCls=-2,used=-1,backs=0;
+    bool failCommit=false,typing=false,stepsClass=false,back=false,pending=false;
     bool takes[kKeyCount]{},saw[kKeyCount]{};
-    wchar_t lastSearch[8]{},note[32]{};
+    wchar_t text[16]{},note[32]{};
     void Open(int row,int cls) noexcept override { Check(row==0,"a page opens at its top");++opens;openCls=cls; }
-    bool Frame(const nv::DrawerKeys& k) noexcept override {
-        ++frames;lastCls=k.cls;lastNtyped=k.in->ntyped;
+    void Frame(const nv::DrawerKeys& k) noexcept override {
+        ++frames;lastCls=k.cls;
         for(int i=0;i<kKeyCount;++i)if(k.press[i])saw[i]=true;
-        return took;
     }
-    void Build(Layer* base) const noexcept override { base->Say(L"PAGE",100,300,20,skin::kText,Align::left,false,300); }
+    void Spots(focus::Spots* out) const noexcept override {
+        out->Add(kRow,skin::Rect{100,300,500,344},0);
+        out->Add(kDanger,skin::Rect{100,360,500,404},0,true,true);
+        out->Add(kBox,skin::Rect{100,420,500,464},0);
+    }
+    int Home(int) const noexcept override { return kRow; }
+    void Use(int id,float,float) noexcept override { used=id;if(id==kBox)typing=true; }
+    int Back(int) noexcept override { if(!back)return nv::kNoBack;back=false;++backs;return nv::kStay; }
+    void Ask(int,wchar_t* out,std::size_t cap,const wchar_t** verb) const noexcept override { CopyText(out,cap,L"REALLY?");*verb=L"DROP"; }
+    int DeleteKey(int id) const noexcept override { return id==kRow ? kDanger : focus::kNone; }
+    int SearchBox() const noexcept override { return kBox; }
+    void Type(const wchar_t* c,int n,bool erase) noexcept override { for(int i=0;i<n;++i)crew::armory::detail::AppendChar(text,c[i]);if(erase)crew::armory::detail::PopChar(text); }
+    void EndTyping(bool) noexcept override { typing=false; }
+    const wchar_t* Verb(int) const noexcept override { return L"VERB"; }
+    void Build(Layer* base,const focus::Focus&) const noexcept override { base->Say(L"PAGE",100,300,20,skin::kText,Align::left,false,300); }
     int Hints(crew::uichrome::Key* out,int most) const noexcept override {
         int n=0;
         for(;n<most && n<4;++n)out[n]=crew::uichrome::Caps(L"HINT",L"A",nullptr,L"Enter",nullptr);
@@ -45,10 +59,6 @@ public:
     bool HasPendingEdits() const noexcept override { return pending; }
     bool Typing() const noexcept override { return typing; }
     bool Takes(int key) const noexcept override { return takes[key]; }
-    void Search(const wchar_t* chars,int n) noexcept override {
-        ++searches;
-        for(int i=0;i<8;++i)lastSearch[i]=i<n ? chars[i] : 0;
-    }
     bool TakeNote(wchar_t* out,std::size_t cap) noexcept override {
         if(!note[0])return false;
         CopyText(out,cap,note);note[0]=0;
@@ -101,10 +111,10 @@ struct Rig {
         Input in;in.pointer=true;in.x=(r.x0+r.x1)/2;in.y=(r.y0+r.y1)/2;
         Frame(in);
         in.held[kMouseLeft]=true;
-        const nv::HubEffects e=Frame(in);
+        const nv::HubEffects down=Frame(in);
+        Check(down.fx.op==Op::none && !down.sortie && !down.ready && !down.classChanged && !down.nextPlayer && down.system<0,"nothing on the press itself");
         in.held[kMouseLeft]=false;
-        Frame(in);
-        return e;
+        return Frame(in);
     }
     const View& Built(const StatusLines* st=nullptr) {
         static View v;
@@ -139,15 +149,15 @@ void Pages() {
     Rig b;
     b.Tap(kTabPrev);
     Check(b.h.drawer==nv::kRoom,"Q: back to the room");
-    // the tabs: [装备] and [装配] open the page of the pair used last
-    b.Click(nv::geo::TopTab(2));
-    Check(b.h.drawer==nv::kVehicles,"[装配]: the vehicles first");
+    // the tabs: [武器与外观] and [支援] open the page of the pair used last
+    b.Click(nv::geo::kTopTab[2]);
+    Check(b.h.drawer==nv::kVehicles,"[支援]: the vehicles first");
     b.Click(nv::geo::PairTab(1));
     Check(b.h.drawer==nv::kSquads,"[小队]");
-    b.Click(nv::geo::TopTab(1));
-    Check(b.h.drawer==nv::kWeapons,"[装备]");
-    b.Click(nv::geo::TopTab(2));
-    Check(b.h.drawer==nv::kSquads,"[装配] again: the squads, as left");
+    b.Click(nv::geo::kTopTab[1]);
+    Check(b.h.drawer==nv::kWeapons,"[武器与外观]");
+    b.Click(nv::geo::kTopTab[2]);
+    Check(b.h.drawer==nv::kSquads,"[支援] again: the squads, as left");
     // a page's edits are written before it is left; refused, it stays and says why
     b.On().failCommit=true;
     b.Tap(kTabPrev);
@@ -167,15 +177,17 @@ void HomeAndSystem() {
     Check(r.h.screen.popup==Popup::none && r.h.screen.open,"Esc again: back on the page");
     r.Tap(kCancel);
     r.Tap(kDown);
+    const int used=r.On().used;
     const nv::HubEffects e=r.Tap(kConfirm);
+    Check(r.On().used==used,"the page behind hears nothing");
     Check(e.system==1 && r.h.screen.popup==Popup::none && r.h.screen.open,"a row chosen: said once, the menu closed");
     r.Click(nv::geo::kSystem);
     Check(r.h.screen.popup==Popup::system,"its button in the top bar");
     r.Tap(kToggle);
     Check(r.h.screen.popup==Popup::none && r.h.screen.open,"the toggle key closes the menu, not the home screen");
-    r.On().took=true;
+    r.On().back=true;
     r.Tap(kCancel);
-    Check(r.h.screen.popup==Popup::none,"a page that used the Cancel keeps it");
+    Check(r.h.screen.popup==Popup::none && r.On().backs==1,"a level open on the page: Esc closes that one alone");
     // not home (the stock menu kept by the player): Esc closes, writing first
     Rig n(nv::kSquads,false);
     n.On().failCommit=true;
@@ -249,12 +261,15 @@ void PresetsAndUndo() {
     e=r.Click(skin::Rect{beta.x0+4,beta.y0+4,beta.x1,beta.y1-4});
     Check(e.fx.op==Op::switchTo && e.fx.index==1 && r.h.screen.popup==Popup::actions,"a click on another preset in the menu: switched, the menu stays");
     r.ps.current=1;
-    e=r.Tap(kRight);
-    Check(e.fx.op==Op::switchTo && e.fx.index==0,"right: the next preset (a pad's way), round");
+    r.h.menu.id=popup::kAct+kActNew;
+    r.Tap(kLeft);
+    Check(r.h.menu.id==popup::kBook,"left: into the presets (a pad's way), past the one in force");
+    e=r.Tap(kConfirm);
+    Check(e.fx.op==Op::switchTo && e.fx.index==0,"and one is switched to");
     Check(r.Tap(kDigit1+1).fx.op==Op::none && r.Tap(kDigit1).fx.index==0,"its number, not the one in force");
     r.ps.current=0;
-    r.h.screen.popupCursor=kActStore;
-    r.Tap(kDown);r.Tap(kUp);
+    r.Frame(Input{});
+    r.h.menu.id=popup::kAct+kActStore;
     e=r.Tap(kConfirm);
     Check(e.fx.op==Op::store && e.fx.index==0,"the actions act on the preset in force");
     r.Tap(kPresetMenu);
@@ -268,17 +283,46 @@ void Typing() {
     Rig r;
     Input in;in.typed[0]=L'g';in.typed[1]=L'o';in.ntyped=2;
     r.Frame(in);
-    Check(r.On().searches==1 && !std::wcscmp(r.On().lastSearch,L"go") && r.On().lastNtyped==0,"a letter no key uses starts the search, typed once");
-    in.typed[0]=L'q';in.ntyped=1;
+    Check(!r.On().typing && !r.On().text[0],"characters with no box open go nowhere");
+    in=Input{};in.held[kSearch]=true;in.typed[0]=L'/';in.ntyped=1;
     r.Frame(in);
-    Check(r.On().searches==1,"a key's letter does not");
-    r.On().typing=true;
+    Check(r.On().typing && !r.On().text[0] && nv::Typing(r.h,r.hub),"/: the box is open, the / not in it");
+    in=Input{};in.typed[0]=L'q';in.typed[1]=L'1';in.ntyped=2;
+    r.Frame(in);
+    Check(!std::wcscmp(r.On().text,L"q1") && r.h.drawer==nv::kWeapons,"typed into it");
     const nv::HubEffects e=r.Tap(kSortie);
-    Check(!e.sortie && r.On().saw[kSortie] && r.h.screen.open,"typing: the shell's keys are off");
+    Check(!e.sortie && !r.On().saw[kSortie] && r.h.screen.open,"typing: the shell's keys are off");
     r.Tap(kTabNext);
     Check(r.h.drawer==nv::kWeapons,"typing: no page change");
     r.Tap(kCancel);
-    Check(r.h.screen.popup==Popup::none,"typing: Esc is the box's");
+    Check(!r.On().typing && r.h.screen.popup==Popup::none,"typing: Esc closes the box, nothing more");
+    r.Tap(kCancel);
+    Check(r.h.screen.popup==Popup::system,"the next Esc is the page's");
+}
+
+// The danger ones ask; a press let go elsewhere is none; what was asked comes back to where it was.
+void Presses() {
+    Rig r;
+    r.Click(skin::Rect{100,360,500,404});
+    Check(r.On().used<0 && r.h.screen.popup==Popup::ask && Said(r.Built(),L"REALLY?") && Said(r.Built(),L"DROP"),"a danger button asks");
+    r.Tap(kConfirm);
+    Check(r.On().used<0 && r.h.screen.popup==Popup::none,"Enter at once: not done");
+    r.h.focus.id=FakeView::kRow;
+    r.Tap(kDelete);
+    Check(r.h.screen.popup==Popup::ask,"Del asks too");
+    r.Click(crew::armory::detail::AskButton(true));
+    Check(r.On().used==FakeView::kDanger && r.h.screen.popup==Popup::none,"yes: done");
+    r.On().used=-1;
+    Input in;in.pointer=true;in.x=300;in.y=320;in.held[kMouseLeft]=true;
+    r.Frame(in);
+    in.y=440;
+    r.Frame(in);
+    in.held[kMouseLeft]=false;
+    r.Frame(in);
+    Check(r.On().used<0,"pressed here, let go there: nothing");
+    in.held[kMouseLeft]=true;r.Frame(in);
+    in.x=1900;in.y=1000;in.held[kMouseLeft]=false;r.Frame(in);
+    Check(r.On().used<0,"let go outside: nothing");
 }
 
 void LocalPlayer() {
@@ -305,7 +349,7 @@ void Bars() {
     const View& p=r.Built();
     for(int i=0;i<p.chrome.keys;++i)Check(crew::uichrome::Present(p.chrome.key[i].pad[0]) && !crew::uichrome::Present(p.chrome.key[i].kbd[0]),"pad in use: its buttons alone");
     // the bars never overlap each other
-    const skin::Rect top[]={nv::geo::TopTab(0),nv::geo::TopTab(1),nv::geo::TopTab(2),nv::geo::TopTab(3),nv::geo::kPreset,
+    const skin::Rect top[]={nv::geo::kTopTab[0],nv::geo::kTopTab[1],nv::geo::kTopTab[2],nv::geo::kTopTab[3],nv::geo::kPreset,
                             nv::geo::kUndo,nv::geo::kOffer,nv::geo::kMission,nv::geo::kPrimary,nv::geo::kSystem};
     for(std::size_t i=1;i<std::size(top);++i)Check(top[i].x0>=top[i-1].x1 && top[i].x1<=skin::kWidth-ui::kX0,"the top bar's parts in a row");
     Check(nv::geo::ClassTab(0,6).x0>nv::geo::PairTab(1).x1 && nv::geo::ClassTab(5,6).x1<=ui::kX1+0.5f,"the sub-bar's too");
@@ -339,7 +383,7 @@ void RandomWalk() {
 
 int main() {
     i18n::Use(i18n::kSource);
-    Opening();Pages();HomeAndSystem();RoomAndLobby();PlayerClass();PresetsAndUndo();Typing();LocalPlayer();Bars();RandomWalk();
+    Opening();Pages();HomeAndSystem();RoomAndLobby();PlayerClass();PresetsAndUndo();Typing();Presses();LocalPlayer();Bars();RandomWalk();
     std::printf("armory_nav: %d checks passed\n",checks);
     return 0;
 }

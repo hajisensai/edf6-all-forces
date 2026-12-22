@@ -178,11 +178,6 @@ inline void Toggle(Layer& b,const skin::Rect& r,const wchar_t* text,bool on,Look
     Hot(b,r,k);
     Say(b,text,r.x0+31.f,MidY(r),size,on ? skin::kText : skin::kTextDim,Align::left,r.W()-36.f);
 }
-// Choices side by side in one strip.
-inline skin::Rect SegmentAt(const skin::Rect& r,int i,int n) noexcept {
-    const float w=r.W()/static_cast<float>(n);
-    return skin::Rect{r.x0+w*static_cast<float>(i),r.y0,r.x0+w*static_cast<float>(i+1),r.y1};
-}
 // A colour to pick: `argb`, or (0) the stock one, by name. A mark on the one in force.
 inline void Swatch(Layer& b,const skin::Rect& r,std::uint32_t argb,const wchar_t* stock,bool on,Look k={}) noexcept {
     if(argb){

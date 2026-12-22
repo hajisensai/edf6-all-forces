@@ -3,7 +3,7 @@
 // namespace i18n; the source language has none: its text is the msgid).
 static_assert(HashLiteral(L"\u652F\u63F4 \u00E9 \U0001F600")==0x9114CF2914036772ull,
               "src/i18n.h HashOf is not tools/gen_i18n.py text_hash");
-inline constexpr Entry kPack_en[]={   // en: 1133
+inline constexpr Entry kPack_en[]={   // en: 1130
     {0x0004CEA07C81668Aull,L"Light Truck 512 (BGP)"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"Deroy"},   // 迪洛伊
     {0x001848E784C383FEull,L"Online channel error: the member list or the host's identity does not match; online features are off this mission"},   // 联机通道异常：成员列表或房主身份对不上，本局联机功能不可用
@@ -59,7 +59,6 @@ inline constexpr Entry kPack_en[]={   // en: 1133
     {0x0A9C0902C948BDABull,L"Forward airfield repairs and rearming complete."},   // 前线机场装填与维修完成！
     {0x0AF471CBB53C40D3ull,L"Target or abilities changed. Select again."},   // 目标或技能列表已变化，请重新选择
     {0x0B065007B7524BA8ull,L"Ally"},   // 盟
-    {0x0B271D755D44D8E5ull,L"Use this call's own soldiers"},   // 用这个呼叫自带的兵员
     {0x0B5877330542916Aull,L"Step Forward"},   // 向前踏步
     {0x0B5F4B332C850A95ull,L"Support preload failed. Restart the game."},   // 本进程因支援资源预载异常已停止生成，请重启游戏
     {0x0C0336F11EE2BC6Eull,L"Light Truck·Crewed"},   // 民用轻卡·有人
@@ -124,7 +123,6 @@ inline constexpr Entry kPack_en[]={   // en: 1133
     {0x17C7727DCD024AA8ull,L"On / Off"},   // 开关
     {0x184B9B95CAB68771ull,L"Brute 410 Sea Rescue"},   // Brute 410 海上救援型
     {0x18D3965B50C78E2Aull,L"Stock"},   // 原装
-    {0x18EB5594498D3DFAull,L"Loadout"},   // 装配
     {0x18FA7D3D4A2510C9ull,L"Warp Out / Reappear"},   // 跃迁消失／再现
     {0x1958A9270B2C746Cull,L"4.1 Shield Bearer ALIENTRAILER401_XL"},   // 4.1 护盾运载者 ALIENTRAILER401_XL
     {0x19966ED468FEB129ull,L"This EDF6Coop build (version unreadable)"},   // 这个 EDF6Coop（读不出版本）
@@ -671,7 +669,6 @@ inline constexpr Entry kPack_en[]={   // en: 1133
     {0x9B2F2FC6CB5922FCull,L"Turret Panel: Disable"},   // 停用炮台面板
     {0x9B4E67443F8C597Aull,L"Heavy Mech 407"},   // 大型机甲 407
     {0x9B5C5E2EDAC6BAF4ull,L"Vehicle assets or delivery unavailable"},   // 该车辆的资源或交付能力不可用
-    {0x9B83FEF705B9EC9Full,L"Join Room"},   // 加入房间
     {0x9C1332414CCD3EC8ull,L"Requires %ls"},   // 需要持有 %ls
     {0x9C31F7137E005CD4ull,L"Helicarrier (Parked)"},   // 空中航母·停放
     {0x9C3F63CE99E932DCull,L"Support soldier setup failed"},   // 支援士兵配置失败
@@ -1138,7 +1135,7 @@ inline constexpr Entry kPack_en[]={   // en: 1133
     {0xFFC35BDEA71D655Dull,L"Support Aircraft"},   // 支援飞机
     {0xFFF0C6F32D8A9C63ull,L"Special 4"},   // 特殊动作四
 };
-inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1133
+inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1130
     {0x0004CEA07C81668Aull,L"輕卡車 512（BGP）"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"迪洛伊"},   // 迪洛伊
     {0x001848E784C383FEull,L"連線通道異常：成員列表或房主身分對不上，本局連線功能無法使用"},   // 联机通道异常：成员列表或房主身份对不上，本局联机功能不可用
@@ -1194,7 +1191,6 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1133
     {0x0A9C0902C948BDABull,L"前線機場裝填與維修完成！"},   // 前线机场装填与维修完成！
     {0x0AF471CBB53C40D3ull,L"目標或技能列表已變化，請重新選擇"},   // 目标或技能列表已变化，请重新选择
     {0x0B065007B7524BA8ull,L"盟"},   // 盟
-    {0x0B271D755D44D8E5ull,L"用這個呼叫自帶的兵員"},   // 用这个呼叫自带的兵员
     {0x0B5877330542916Aull,L"向前踏步"},   // 向前踏步
     {0x0B5F4B332C850A95ull,L"本程序因支援資源預載異常已停止生成，請重啟遊戲"},   // 本进程因支援资源预载异常已停止生成，请重启游戏
     {0x0C0336F11EE2BC6Eull,L"民用輕卡·有人"},   // 民用轻卡·有人
@@ -1259,7 +1255,6 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1133
     {0x17C7727DCD024AA8ull,L"開關"},   // 开关
     {0x184B9B95CAB68771ull,L"Brute 410 海上救援型"},   // Brute 410 海上救援型
     {0x18D3965B50C78E2Aull,L"原裝"},   // 原装
-    {0x18EB5594498D3DFAull,L"裝配"},   // 装配
     {0x18FA7D3D4A2510C9ull,L"躍遷消失／再現"},   // 跃迁消失／再现
     {0x1958A9270B2C746Cull,L"4.1 護盾運載者 ALIENTRAILER401_XL"},   // 4.1 护盾运载者 ALIENTRAILER401_XL
     {0x19966ED468FEB129ull,L"這個 EDF6Coop（讀不出版本）"},   // 这个 EDF6Coop（读不出版本）
@@ -1806,7 +1801,6 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1133
     {0x9B2F2FC6CB5922FCull,L"停用炮臺面板"},   // 停用炮台面板
     {0x9B4E67443F8C597Aull,L"大型機甲 407"},   // 大型机甲 407
     {0x9B5C5E2EDAC6BAF4ull,L"該車輛的資源或交付能力不可用"},   // 该车辆的资源或交付能力不可用
-    {0x9B83FEF705B9EC9Full,L"加入房間"},   // 加入房间
     {0x9C1332414CCD3EC8ull,L"需要持有 %ls"},   // 需要持有 %ls
     {0x9C31F7137E005CD4ull,L"空中航母·停放"},   // 空中航母·停放
     {0x9C3F63CE99E932DCull,L"支援士兵配置失敗"},   // 支援士兵配置失败
@@ -2273,7 +2267,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1133
     {0xFFC35BDEA71D655Dull,L"支援飛機"},   // 支援飞机
     {0xFFF0C6F32D8A9C63ull,L"特殊動作四"},   // 特殊动作四
 };
-inline constexpr Entry kPack_ja[]={   // ja: 1133
+inline constexpr Entry kPack_ja[]={   // ja: 1130
     {0x0004CEA07C81668Aull,L"軽トラック 512（BGP）"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"デロイ"},   // 迪洛伊
     {0x001848E784C383FEull,L"オンラインチャネル異常：メンバー一覧またはホストの識別情報が一致しません。このミッションではオンライン機能を使えません"},   // 联机通道异常：成员列表或房主身份对不上，本局联机功能不可用
@@ -2329,7 +2323,6 @@ inline constexpr Entry kPack_ja[]={   // ja: 1133
     {0x0A9C0902C948BDABull,L"前線飛行場の装填と整備が完了しました！"},   // 前线机场装填与维修完成！
     {0x0AF471CBB53C40D3ull,L"目標またはスキル一覧が変化しました。選び直してください"},   // 目标或技能列表已变化，请重新选择
     {0x0B065007B7524BA8ull,L"同盟"},   // 盟
-    {0x0B271D755D44D8E5ull,L"この要請の標準兵員を使う"},   // 用这个呼叫自带的兵员
     {0x0B5877330542916Aull,L"前へ踏み込み"},   // 向前踏步
     {0x0B5F4B332C850A95ull,L"支援リソースの事前読み込みで異常が発生したため、このプロセスでは生成を停止しました。ゲームを再起動してください"},   // 本进程因支援资源预载异常已停止生成，请重启游戏
     {0x0C0336F11EE2BC6Eull,L"民間軽トラック·有人"},   // 民用轻卡·有人
@@ -2394,7 +2387,6 @@ inline constexpr Entry kPack_ja[]={   // ja: 1133
     {0x17C7727DCD024AA8ull,L"オン / オフ"},   // 开关
     {0x184B9B95CAB68771ull,L"ブルート410 海上救援型"},   // Brute 410 海上救援型
     {0x18D3965B50C78E2Aull,L"標準"},   // 原装
-    {0x18EB5594498D3DFAull,L"装備構成"},   // 装配
     {0x18FA7D3D4A2510C9ull,L"ワープ消失／再出現"},   // 跃迁消失／再现
     {0x1958A9270B2C746Cull,L"4.1 シールドベアラー ALIENTRAILER401_XL"},   // 4.1 护盾运载者 ALIENTRAILER401_XL
     {0x19966ED468FEB129ull,L"この EDF6Coop（バージョンを読み取れません）"},   // 这个 EDF6Coop（读不出版本）
@@ -2941,7 +2933,6 @@ inline constexpr Entry kPack_ja[]={   // ja: 1133
     {0x9B2F2FC6CB5922FCull,L"砲台パネルを停止"},   // 停用炮台面板
     {0x9B4E67443F8C597Aull,L"大型メカ 407"},   // 大型机甲 407
     {0x9B5C5E2EDAC6BAF4ull,L"この車両のリソースまたは引き渡し能力が利用できません"},   // 该车辆的资源或交付能力不可用
-    {0x9B83FEF705B9EC9Full,L"ルームに参加"},   // 加入房间
     {0x9C1332414CCD3EC8ull,L"%ls の所持が必要"},   // 需要持有 %ls
     {0x9C31F7137E005CD4ull,L"ヘリキャリア（空中母艦）·駐機"},   // 空中航母·停放
     {0x9C3F63CE99E932DCull,L"支援兵士の設定に失敗しました"},   // 支援士兵配置失败
@@ -3408,4 +3399,4 @@ inline constexpr Entry kPack_ja[]={   // ja: 1133
     {0xFFC35BDEA71D655Dull,L"支援航空機"},   // 支援飞机
     {0xFFF0C6F32D8A9C63ull,L"特殊アクション4"},   // 特殊动作四
 };
-inline constexpr Table kTables[kLanguageCount]={{nullptr,0},{kPack_en,1133},{kPack_zh_TW,1133},{kPack_ja,1133}};
+inline constexpr Table kTables[kLanguageCount]={{nullptr,0},{kPack_en,1130},{kPack_zh_TW,1130},{kPack_ja,1130}};

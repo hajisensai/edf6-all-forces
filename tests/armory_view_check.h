@@ -1,6 +1,7 @@
 #pragma once
 // 一帧整备画面（armory_logic.h View）的可读性检查：每段文字的底色按画的次序合成出来算对比度，字宽按「全角一个字高、
 // 半角 0.56 个字高」估，查越界、截断和互相压住。不依赖字体文件，结果每台机器一样。tests/armory_walk_test.cpp 用。
+#include "../src/text_fit.h"
 #include "../src/armory_logic.h"
 #include <algorithm>
 #include <cmath>
@@ -58,6 +59,8 @@ inline double WidthOf(const wchar_t* s,double size) noexcept {
     for(;*s;++s)w+=*s>=0x2E80 ? 1.0 : 0.56;
     return w*size;
 }
+// 一行字最多缩到多少（src/text_fit.h：比例和最小字号都不能破），再长就被截断。
+inline double Least(float size) noexcept { return crew::textfit::MinSizeOf(size)/size; }
 struct Laid { skin::Rect r{}; double scale=1; bool on=false; };   // 画出来的框、缩到多少
 inline std::vector<Laid> LayOut(const ar::Layer& l) {
     std::vector<Laid> out(static_cast<std::size_t>(l.nt));
@@ -75,7 +78,7 @@ inline std::vector<Laid> LayOut(const ar::Layer& l) {
             }
             Laid& me=out[static_cast<std::size_t>(i)];
             me.scale=room>0 && natural>room ? room/natural : 1;
-            const float w=static_cast<float>(natural*me.scale),h=t.size*static_cast<float>(me.scale<0.72 ? 0.72 : me.scale);
+            const float w=static_cast<float>(natural*me.scale),h=t.size*static_cast<float>(me.scale<Least(t.size) ? Least(t.size) : me.scale);
             const ar::Edge e=ar::EdgeOf(t,w);
             const float y=t.mid ? t.y-h*0.5f : t.y;
             me.r=skin::Rect{e.x0,y,e.x1,y+h};
@@ -94,7 +97,7 @@ inline std::string Utf8(const wchar_t* s) {
     return o;
 }
 // 玩家起的名字、武器和模型的长名可以截断，界面自己的词不行。
-struct Rules { double contrast=4.5,scale=0.72; bool (*mayCut)(const wchar_t*)=nullptr; std::uint32_t off=0; };
+struct Rules { double contrast=4.5; bool (*mayCut)(const wchar_t*)=nullptr; std::uint32_t off=0; };
 // 一层画面的毛病，一条一句。
 inline void Check(const ar::Layer& l,const Rgb& base,const Rules& k,std::vector<std::string>* bad) {
     char line[512];
@@ -106,7 +109,7 @@ inline void Check(const ar::Layer& l,const Rgb& base,const Rules& k,std::vector<
         if(!t.s[0])continue;
         const std::string s=Utf8(t.s);
         const bool cut=k.mayCut && k.mayCut(t.s);
-        if(a.scale<k.scale-1e-3 && !cut){std::snprintf(line,sizeof(line),"cut: \"%s\" needs %.0f%% of its width",s.c_str(),a.scale*100);bad->push_back(line);}
+        if(a.scale<Least(t.size)-1e-3 && !cut){std::snprintf(line,sizeof(line),"cut: \"%s\" needs %.0f%% of its width",s.c_str(),a.scale*100);bad->push_back(line);}
         if(!a.on)continue;
         if(a.r.x0<0 || a.r.y0<0 || a.r.x1>skin::kWidth || a.r.y1>crew::uichrome::kFootTop+2.f){
             std::snprintf(line,sizeof(line),"outside: \"%s\" %.0f,%.0f..%.0f,%.0f",s.c_str(),a.r.x0,a.r.y0,a.r.x1,a.r.y1);bad->push_back(line);

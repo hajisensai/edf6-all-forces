@@ -1,5 +1,5 @@
 // 「共享唱片」的来源列表（src/look_source.h 的 SourcePicker）离线测试：假的来源。列表没好 / 为空 / 选中 / 已停止发声 /
-// 换了一份列表 / 返回，以及按键和鼠标。
+// 换了一份列表 / 返回。按键和鼠标：armory_walk_test 的 look-source。
 #include "../src/look_source.h"
 #include "../src/i18n_lang.h"
 #include <cstdio>
@@ -23,16 +23,16 @@ struct Fake final : look::Sources {
     }
     void Name(wchar_t (&out)[disc_source::kNameChars]) const noexcept override { wcscpy_s(out,shared<0 ? L"" : list.apps[shared].name); }
 };
-constexpr skin::Rect kArea{1016,136,1872,996};
+constexpr skin::Rect kArea=ui::kDetail;
+enum { kId=10,kBackId=99 };
 struct Rig {
     Fake fake;
     SourcePicker picker;
-    Input in;
-    void Tap(int key=-1) { bool press[kKeyCount]{};if(key>=0)press[key]=true;picker.Frame(in,press,kArea); }
+    focus::Spots Spots() { focus::Spots s;picker.Spots(&s,kArea,kId,kBackId,0);return s; }
     bool Says(const wchar_t* s) {
         static Layer b;
         b=Layer{};
-        picker.Build(b,kArea);
+        picker.Build(b,kArea,focus::Focus{},kId,kBackId);
         for(int i=0;i<b.nt;++i)if(!std::wcscmp(b.texts[i].s,s))return true;
         return false;
     }
@@ -40,35 +40,29 @@ struct Rig {
 }  // namespace
 
 int main() {
+    i18n::Use(i18n::kSource);
     using hudtext::Tr;
     using hudtext::Tx;
     {
         Rig r;
         r.picker.Open(&r.fake);
-        r.Tap(kConfirm);
-        Check(r.picker.Up() && r.fake.shared<0 && r.Says(Tr(Tx::discPickWait)),"the list is on its way: nothing to pick");
+        Check(r.picker.Follow()<0 && r.picker.Up() && r.Says(Tr(Tx::discPickWait)) && r.Spots().n==1,"the list is on its way: only the way back");
         r.fake.list.serial=1;
-        r.Tap(kConfirm);
-        Check(r.picker.Up() && r.fake.shared<0 && r.Says(Tr(Tx::discPickNone)),"nothing sounds");
-        uichrome::Key keys[4];
-        Check(r.picker.Hints(L"a",L"b",L"c",keys,4)==1,"only back in an empty list");
+        Check(r.picker.Follow()<0 && r.Says(Tr(Tx::discPickNone)) && r.Spots().n==1,"nothing sounds");
         r.fake.Add(L"Fushi");r.fake.Add(L"Spotify");r.fake.Add(L"Chrome");
-        r.Tap();
-        Check(r.Says(L"Fushi") && r.Says(L"Chrome") && r.fake.shared<0,"shown, not shared by being shown");
-        Check(r.picker.Hints(L"a",L"b",L"c",keys,4)==3,"hints");
-        r.Tap(kDown);
-        Check(r.picker.At()==2,"down a row");
-        r.Tap(kRight);
-        Check(r.picker.At()==2,"stays inside");
+        Check(r.picker.Follow()==0 && r.picker.Follow()<0,"it came: the focus to its first, once");
+        Check(r.Says(L"Fushi") && r.Says(L"Chrome") && r.fake.shared<0 && r.Spots().n==4,"shown, not shared by being shown");
         r.fake.list.apps[2].live=false;
-        r.Tap(kConfirm);
-        Check(r.picker.Up() && r.fake.shared<0 && r.Says(Tr(Tx::discPickSilent)),"one that stopped is not picked");
-        r.Tap(kUp);r.Tap(kRight);r.Tap(kConfirm);
-        Check(!r.picker.Up() && r.fake.shared==1,"picked");
+        r.picker.Follow();
+        Check(!r.picker.Use(2) && r.picker.Up() && r.fake.shared<0 && r.Says(Tr(Tx::discPickSilent)),"one that stopped is not picked");
+        Check(!r.picker.Use(3) && !r.picker.Use(-1),"nor one that is not there");
+        r.fake.list.serial=2;
+        Check(!r.picker.Use(1) && r.fake.shared<0,"nor one of an older list");
+        r.picker.Follow();
+        Check(r.picker.Use(1) && !r.picker.Up() && r.fake.shared==1,"picked: closed");
         r.picker.Open(&r.fake);
-        r.Tap();
-        Check(r.picker.At()==1,"opens on the current source");
-        r.Tap(kCancel);
+        Check(r.picker.Follow()==1,"opens on the current source");
+        r.picker.Close();
         Check(!r.picker.Up() && r.fake.shared==1,"back changes nothing");
     }
     {
@@ -76,19 +70,13 @@ int main() {
         r.fake.list.serial=4;
         for(int i=0;i<disc_source::kMostApps;++i){wchar_t name[16];swprintf_s(name,L"app %d",i);r.fake.Add(name);}
         r.picker.Open(&r.fake);
-        const skin::Rect last=SourcePicker::Tile(kArea,disc_source::kMostApps-1);
-        Check(last.x1<=kArea.x1 && last.y1<=kArea.y1,"a full list fits the panel");
-        r.in.pointer=true;r.in.x=(last.x0+last.x1)/2;r.in.y=(last.y0+last.y1)/2;
-        r.Tap();
-        Check(r.picker.At()==15 && r.fake.shared<0,"the pointer moves the cursor only");
-        r.Tap(kMouseLeft);
-        Check(!r.picker.Up() && r.fake.shared==15,"a click picks");
-        r.picker.Open(&r.fake);
-        r.in.x=100;r.in.y=300;
-        r.Tap(kMouseLeft);
-        Check(r.picker.Up() && r.fake.shared==15,"a click beside it does nothing");
-        r.Tap(kMouseRight);
-        Check(!r.picker.Up(),"the right button goes back");
+        r.picker.Follow();
+        const focus::Spots all=r.Spots();
+        for(int i=0;i<all.n;++i){
+            const skin::Rect& a=all.s[i].r;
+            Check(a.x1<=kArea.x1 && a.y1<=kArea.y1+0.5f && a.H()>=ui::kHit,"a full list fits the panel");
+            for(int k=0;k<i;++k)Check(a.x0>=all.s[k].r.x1 || a.x1<=all.s[k].r.x0 || a.y0>=all.s[k].r.y1 || a.y1<=all.s[k].r.y0,"apart");
+        }
     }
     std::printf("look_source: %d failures\n",failures);
     return failures ? 1 : 0;

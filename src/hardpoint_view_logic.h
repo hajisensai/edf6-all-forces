@@ -78,6 +78,7 @@ public:
         pos_=ar::Pos{0,row,0,0};
         top_=itemTop_=pickTop_=0;open_=crews_=false;
         BuildList();
+        if(LineOf(pos_.row)<0)for(const ListLine& l:lines_)if(l.row>=0){pos_.row=l.row;break;}   // a crew, folded: the first vehicle
         Settle();
         Show(LineOf(pos_.row));
     }

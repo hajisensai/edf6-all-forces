@@ -5,29 +5,14 @@
 //   - 操作：键盘方向键和手柄十字键都走得到；Enter、A、鼠标点击结果相同；按下后移开再松开什么都不发生；危险动作先问；
 //     弹窗开着时背后的页面收不到输入；滚轮不改值；拖模型不误点；Esc / B 一次一层；底栏写着的键都有用。
 //   - 乱按几万帧，焦点始终在一个看得见、能用的东西上。
-#include "armory_fixture.h"
-#include "armory_view_check.h"
-#include "../src/armory_keys.h"
+#include "armory_scenes.h"
 #include "../src/ui_fit.h"
 #include <cstring>
 #include <deque>
-#include <functional>
 #include <memory>
 
 namespace {
-using namespace armoryfix;
-namespace ck=armorycheck;
-namespace focus=crew::armory::focus;
-namespace popup=crew::armory::popup;
-namespace vk=crew::armory::keys::vk;
-namespace pad=crew::armory::keys::pad;
-namespace skin=crew::armory::skin;
-namespace ui=crew::armory::ui;
-using ar::keys::PadDir;
-using rwv=rw::RoomWorkspaceView;
-using hpv=sp::hardpointview::HardpointView;
-using sqv=sp::squadview::SquadView;
-constexpr int kDisc=3*ar::lookview::LookView::kRowStep+1;   // 共享唱片那一格
+using namespace armoryscene;
 int failures=0,checks=0;
 std::map<std::string,int> tally;
 void Check(bool ok,const char* kind,const std::string& what) {
@@ -36,7 +21,6 @@ void Check(bool ok,const char* kind,const std::string& what) {
     ++failures;
     if(tally[kind]++<12)std::printf("FAIL [%s] %s\n",kind,what.c_str());
 }
-Page page;
 
 // ---- 存下来、放回去的一页（指针都指在 page 里，放回同一个对象仍然有效；大的武器表不动） ----
 struct Snap {
@@ -44,67 +28,19 @@ struct Snap {
     sp::SquadEdit squad;sp::VehicleEdit vehicle;ar::wview::WeaponView weaponView;sqv squadView;hpv hardView;ar::lookview::LookView lookView;
     rwv roomView;rw::Data room;rv::Panel panel;
     void Take() {
-        h=::page.h;ps=::page.ps;weapons=::page.weapons;look=::page.lookGame;page=::page.page;lookEdit=::page.lookEdit;menu=::page.menu;model=::page.model;
-        squad=::page.squad;vehicle=::page.vehicle;weaponView=::page.weaponView;squadView=::page.squadView;hardView=::page.hardView;
-        lookView=::page.lookView;roomView=::page.roomView;room=::page.room;panel=::page.panel;
+        h=armoryscene::page.h;ps=armoryscene::page.ps;weapons=armoryscene::page.weapons;look=armoryscene::page.lookGame;page=armoryscene::page.page;lookEdit=armoryscene::page.lookEdit;menu=armoryscene::page.menu;model=armoryscene::page.model;
+        squad=armoryscene::page.squad;vehicle=armoryscene::page.vehicle;weaponView=armoryscene::page.weaponView;squadView=armoryscene::page.squadView;hardView=armoryscene::page.hardView;
+        lookView=armoryscene::page.lookView;roomView=armoryscene::page.roomView;room=armoryscene::page.room;panel=armoryscene::page.panel;
     }
     void Put() const {
-        ::page.h=h;::page.ps=ps;::page.weapons=weapons;::page.lookGame=look;::page.page=page;::page.lookEdit=lookEdit;::page.menu=menu;::page.model=model;
-        ::page.squad=squad;::page.vehicle=vehicle;::page.weaponView=weaponView;::page.squadView=squadView;::page.hardView=hardView;
-        ::page.lookView=lookView;::page.roomView=roomView;::page.room=room;::page.panel=panel;
+        armoryscene::page.h=h;armoryscene::page.ps=ps;armoryscene::page.weapons=weapons;armoryscene::page.lookGame=look;armoryscene::page.page=page;armoryscene::page.lookEdit=lookEdit;armoryscene::page.menu=menu;armoryscene::page.model=model;
+        armoryscene::page.squad=squad;armoryscene::page.vehicle=vehicle;armoryscene::page.weaponView=weaponView;armoryscene::page.squadView=squadView;armoryscene::page.hardView=hardView;
+        armoryscene::page.lookView=lookView;armoryscene::page.roomView=roomView;armoryscene::page.room=room;armoryscene::page.panel=panel;
     }
 };
 std::unique_ptr<Snap> Now() { auto s=std::make_unique<Snap>();s->Take();return s; }
 
-// ---- 一帧输入 ----
-nav::HubEffects last;       // 最近几帧里做了什么（Clear 清）
-rw::Action act;             // 房间页递出去的动作
-void Clear() { last=nav::HubEffects{};act=rw::Action{}; }
-void Frame(const ar::Input& in) {
-    const nav::HubEffects e=nav::Step(page.h,page.hub,page.ps,page.w,page.hw,in);
-    if(e.fx.op!=ar::Op::none || e.fx.close)last.fx=e.fx;
-    last.sortie|=e.sortie;last.ready|=e.ready;last.classChanged|=e.classChanged;last.nextPlayer|=e.nextPlayer;
-    last.roomCopy|=e.roomCopy;last.roomPaste|=e.roomPaste;if(e.system>=0)last.system=e.system;
-    rw::Action a;
-    if(page.roomView.TakeAction(&a))act=a;
-}
-std::string Effects() {
-    char b[256];
-    std::snprintf(b,sizeof(b),"op%d#%d close%d sortie%d ready%d class%d next%d copy%d paste%d sys%d room%d/%d/%d.%d.%d.%d.%d.%d.%d/%.2f",static_cast<int>(last.fx.op),
-        last.fx.index,last.fx.close,last.sortie,last.ready,last.classChanged,last.nextPlayer,last.roomCopy,last.roomPaste,last.system,
-        static_cast<int>(act.kind),act.memberIndex,static_cast<int>(act.pvp.change),act.pvp.fA,act.pvp.fB,act.pvp.rel,act.pvp.preset,act.pvp.pick.faction,act.pvp.pick.role,
-        static_cast<double>(act.scale));
-    return b;
-}
-const std::string kNothing=[]{ Clear();return Effects(); }();
-bool Did() { return Effects()!=kNothing; }
-// 键盘：按下的虚拟键（-1 结尾）；下一帧松开。
-ar::Input Keys(std::initializer_list<int> down) {
-    ar::Input in;
-    ar::keys::Keyboard([&](int k){ for(const int d:down)if(d==k)return true;return false; },nav::Typing(page.h,page.hub),&in);
-    return in;
-}
-void Kbd(std::initializer_list<int> down) { Frame(Keys(down));Frame(ar::Input{}); }
-void PadTap(unsigned buttons,PadDir d=PadDir::none,bool lt=false,bool rt=false) {
-    ar::Input in;in.pad=true;
-    ar::keys::Pad(buttons,d,lt,rt,&in);
-    Frame(in);
-    ar::Input up;up.pad=true;
-    Frame(up);
-}
-ar::Input At(float x,float y,bool down=false,int wheel=0) { ar::Input in;in.pointer=true;in.x=x;in.y=y;in.held[ar::kMouseLeft]=down;in.wheel=wheel;return in; }
-void ClickAt(float x,float y) { Frame(At(x,y));Frame(At(x,y,true));Frame(At(x,y)); }
-
 // ---- 看 ----
-focus::Spots Spots() {
-    focus::Spots s;
-    if(page.h.screen.popup==ar::Popup::none)nav::detail::AllSpots(page.h,page.hub,page.ps,&s);
-    else popup::Spots(page.h.screen,page.ps,page.hub.systems,&s);
-    return s;
-}
-focus::Focus& F() { return page.h.screen.popup==ar::Popup::none ? page.h.focus : page.h.menu; }
-void Draw() { nav::Build(page.h,page.hub,page.ps,page.w,page.hw,&page.status,&page.view); }
-const ar::Layer& Shown() { return page.view.layer[page.h.screen.popup==ar::Popup::none ? 0 : 1]; }
 std::string Texts() {   // 画出来的字
     Draw();
     std::string s=std::to_string(page.h.drawer)+"/"+std::to_string(static_cast<int>(page.h.screen.popup));
@@ -131,62 +67,6 @@ int Level() {   // 弹窗开着、页里又打开了一层、在打字
 }
 std::string Place() { return std::to_string(page.h.drawer)+"."+std::to_string(static_cast<int>(page.h.screen.popup))+"."+std::to_string(page.hardView.At().row)+"."+
                              std::to_string(page.hardView.Opened())+"."+std::to_string(page.weapons.cls); }
-void Idle() { ar::Input in;in.pad=page.h.pad;Frame(in); }
-
-// ---- 每一页 ----
-struct Scene { const char* name; std::function<void()> set; };
-void Fresh(bool online,int drawer) {
-    page.ps.current=0;page.ps.canUndo=true;page.ps.roomOffer=false;page.hub.localPlayer=-1;page.hub.ready=false;page.weapons.cls=0;page.page.ClearSearch();
-    page.Room(online);page.Go(drawer);Idle();
-}
-void OnUnit(const wchar_t* key) { Fresh(false,nav::kVehicles);page.Unit(key);Idle(); }
-void UseSpot(int id) {
-    const focus::Spots s=Spots();
-    const focus::Spot* p=s.Find(id);
-    if(!p){Check(false,"scene","no spot "+std::to_string(id));return;}
-    ClickAt((p->r.x0+p->r.x1)/2,(p->r.y0+p->r.y1)/2);
-}
-int LineOf(const wchar_t* key) {
-    const auto& l=page.hardView.List();
-    for(std::size_t i=0;i<l.size();++i)if(key ? l[i].row>=0 && !_wcsicmp(page.vehicle.UnitOfRow(l[i].row)->key,key) : l[i].row<0 && l[i].group==sp::hardpointview::kGroupCrew)
-        return hpv::kLineId+static_cast<int>(i);
-    return -1;
-}
-void Unfold() { OnUnit(L"STRIKE");UseSpot(LineOf(nullptr)); }
-const std::vector<Scene>& Scenes() {
-    static const std::vector<Scene> k={
-        {"weapons",[]{Fresh(false,nav::kWeapons);}},
-        {"weapons-series",[]{Fresh(false,nav::kWeapons);Kbd({vk::kDown});Kbd({vk::kReturn});Kbd({vk::kDown});}},
-        {"weapons-search",[]{Fresh(false,nav::kWeapons);Kbd({vk::kSlash});page.Type(L"雷");Kbd({vk::kReturn});}},
-        {"weapons-empty",[]{Fresh(false,nav::kWeapons);Kbd({vk::kSlash});page.Type(L"zzzz");Kbd({vk::kReturn});}},
-        {"look",[]{Fresh(false,nav::kLook);}},
-        {"look-source",[]{Fresh(false,nav::kLook);UseSpot(kDisc);Idle();}},
-        {"squads",[]{Fresh(false,nav::kSquads);}},
-        {"squads-seven",[]{Fresh(false,nav::kSquads);for(int i=0;i<6;++i)UseSpot(sqv::kAddId);Idle();}},
-        {"vehicles-jet",[]{OnUnit(L"STRIKE");}},
-        {"vehicles-pylon",[]{OnUnit(L"STRIKE");UseSpot(hpv::kItemId+2);}},
-        {"vehicles-tank",[]{OnUnit(L"TANK_CREWED");}},
-        {"vehicles-crawler",[]{OnUnit(L"OWN_CRAWLER");}},
-        {"vehicles-part",[]{OnUnit(L"OWN_CRAWLER");UseSpot(hpv::kItemId+2);}},
-        {"vehicles-crews",[]{Unfold();}},
-        {"vehicles-crew",[]{Unfold();UseSpot(LineOf(nullptr)+1);}},
-        {"room",[]{Fresh(true,nav::kRoom);}},
-        {"room-preset",[]{Fresh(true,nav::kRoom);page.room.pvp.settings.relations.preset=0;Idle();}},
-        {"room-peace",[]{Fresh(true,nav::kRoom);page.room.pvp.settings.enabled=false;page.room.canShare=true;Idle();}},
-        {"room-guest",[]{Fresh(true,nav::kRoom);page.room.host=page.room.pvp.host=false;page.room.canShare=true;Idle();}},
-        {"room-offline",[]{Fresh(false,nav::kRoom);}},
-        {"split-screen",[]{Fresh(false,nav::kWeapons);page.hub.localPlayer=0;Idle();}},
-        {"no-undo",[]{Fresh(false,nav::kSquads);page.ps.canUndo=false;Idle();}},
-        {"presets",[]{Fresh(false,nav::kWeapons);Kbd({'F'});}},
-        {"presets-new",[]{Fresh(false,nav::kWeapons);page.ps.current=-1;Kbd({'F'});}},
-        {"rename",[]{Fresh(false,nav::kWeapons);Kbd({'F'});UseSpot(popup::kAct+ar::kActRename);}},
-        {"ask-delete",[]{Fresh(false,nav::kWeapons);Kbd({'F'});UseSpot(popup::kAct+ar::kActDelete);}},
-        {"ask-kick",[]{Fresh(true,nav::kRoom);UseSpot(rwv::kKickId+3);}},
-        {"system",[]{Fresh(false,nav::kWeapons);Kbd({vk::kEscape});}},
-    };
-    return k;
-}
-
 // 名字、武器和模型的长名可以截断，界面自己的词不行。
 bool Named(const wchar_t* s) {
     for(const wchar_t* n:{L"Commander-Of-The-Fourth-Fleet"})if(std::wcsstr(s,n))return true;
@@ -654,7 +534,7 @@ void NoUndo() {
 int main(int argc,char** argv) {
     page.Setup();
     const std::string only=argc>1 ? argv[1] : "";
-    const auto each=[&](const auto& run){ for(const Scene& s:Scenes())if(only.empty() || only==s.name){s.set();run(s);} };
+    const auto each=[&](const auto& run){ for(const Scene& s:Scenes())if(only.empty() || only==s.name){s.set();Check(sceneBad.empty(),"scene",std::string(s.name)+sceneBad);sceneBad.clear();run(s);} };
     for(int l=0;l<4;++l){
         i18n::Use(l);page.Words();
         each([&](const Scene& s){ Readable(s,l);HitAreas(s,l);KeyBar(s,l,false);KeyBar(s,l,true); });

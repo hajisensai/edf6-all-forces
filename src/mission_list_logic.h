@@ -209,18 +209,18 @@ struct Box { float x0,y0,x1,y1; };
 inline bool InBox(Box b,float x,float y) noexcept { return x>=b.x0 && x<b.x1 && y>=b.y0 && y<b.y1; }
 // the bars: src/ui_chrome_logic.h (the same on every plugin page)
 inline constexpr Box kTopBar{0.f,0.f,crew::uichrome::kWidth,crew::uichrome::Top(crew::uichrome::TopKind::map).height};
-// Unified 4-Workspace Top Shell Tabs matching Armory: [房间] [装备] [装配] [地图]
+// The shell's tabs, where the loadout screen has them (armory_nav.h geo::kTopTab): 房间, 武器与外观, 支援, 地图.
 inline constexpr int kShellTabs=4;
 inline constexpr Box ShellTab(int i) noexcept {
-    const float w=120.f, gap=8.f, x=48.f+static_cast<float>(i)*(w+gap);
-    return Box{x,14.f,x+w,66.f};
+    constexpr float x[kShellTabs][2]={{48.f,184.f},{188.f,404.f},{408.f,544.f},{548.f,664.f}};
+    return Box{x[i][0],14.f,x[i][1],66.f};
 }
 inline int ShellTabAt(float x,float y) noexcept {
     for(int i=0;i<kShellTabs;++i)if(InBox(ShellTab(i),x,y))return i;
     return -1;
 }
 // Completion % + Class/All-Class medal scope badge (clickable mirror of Y key)
-inline constexpr Box kMedalToggle{576.f,19.f,896.f,61.f};
+inline constexpr Box kMedalToggle{680.f,19.f,990.f,61.f};
 inline constexpr Box kListPanel{48.f,112.f,568.f,944.f};
 inline constexpr Box kChapterPrev{kListPanel.x1-104.f,kListPanel.y0+12.f,kListPanel.x1-60.f,kListPanel.y0+52.f};
 inline constexpr Box kChapterNext{kListPanel.x1-56.f,kListPanel.y0+12.f,kListPanel.x1-12.f,kListPanel.y0+52.f};

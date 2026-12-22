@@ -2652,12 +2652,11 @@ uichrome::Canvas ChromeCanvas() noexcept {
     return c;
 }
 
-// The top bar: Unified 4-Workspace Tabs ([房间] [装备] [装配] [地图]), Completion % + Medal Scope (Y), Pack chip, Filters, Search + ×.
+// The top bar: Unified 4-Workspace Tabs (房间, 武器与外观, 支援, 地图), Completion % + Medal Scope (Y), Pack chip, Filters, Search + ×.
 void DrawTopBar() noexcept {
     const Shot& d=drawn;
     uichrome::DrawTopBar(ChromeCanvas(),nullptr,nullptr,nullptr,uichrome::TopKind::map);
-    const wchar_t* const wsLabels[ml::kShellTabs]={d.online ? EDF_TR(L"房间") : EDF_TR(L"加入房间"),
-                                                   EDF_TR(L"装备"),EDF_TR(L"装配"),EDF_TR(L"地图")};
+    const wchar_t* const wsLabels[ml::kShellTabs]={EDF_TR(L"房间"),EDF_TR(L"武器与外观"),EDF_TR(L"支援"),EDF_TR(L"地图")};
     for(int i=0;i<ml::kShellTabs;++i){
         const ml::Box tb=ml::ShellTab(i);
         const bool active=i==3;

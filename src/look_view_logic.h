@@ -15,7 +15,7 @@ inline constexpr float kTileH=44.f,kSwatchH=ui::kHit,kTileGap=8.f,kSectionGap=20
 constexpr bool Swatches(int section) noexcept { return section==look::kRowPrimary || section==look::kRowSecondary; }
 constexpr bool Left(int section) noexcept { return section==look::kRowOutfit || Swatches(section); }
 constexpr const skin::Rect& ColumnOf(int section) noexcept { return Left(section) ? ui::kList : ui::kDetail; }
-constexpr int Columns(int section) noexcept { return Swatches(section) ? 6 : section==look::kRowReceive ? 2 : 3; }
+constexpr int Columns(int section) noexcept { return Swatches(section) ? 6 : section==look::kRowReceive || section==look::kRowOutfit ? 2 : 3; }
 constexpr float TileH(int section) noexcept { return Swatches(section) ? kSwatchH : kTileH; }
 }  // namespace geo
 

@@ -177,7 +177,6 @@ public:
         DrawStage(b,*u,shown,f);
         DrawList(b,*u,f);
         if(OnSoldier())DrawSoldier(b,*u,f);
-        else ui::Say(b,EDF_TR(L"用这个呼叫自带的兵员"),ui::kDetail.x0,ui::kY0+20.f,ui::kBody,skin::kTextDim,ar::Align::left,ui::kDetail.W());
     }
 
 private:
@@ -273,7 +272,7 @@ private:
             }
             ui::Say(b,name,ui::MidX(r),ui::MidY(r),ui::kBody,ink,ar::Align::centre,r.W()-96.f);
         }
-        if(u.squad.count<=0)ui::Say(b,hudtext::Tr(Tx::roomOwnLoad),ui::kList.x0+ui::kPad,ui::MidY(geo::Soldier(0)),ui::kBody,skin::kText,ar::Align::left,ui::kList.W()-2*ui::kPad);
+        if(u.squad.count<=0)ui::Say(b,hudtext::Tr(Tx::roomOwnLoad),ui::kList.x0+ui::kPad,ui::MidY(geo::Soldier(0)),ui::kBody,skin::kTextDim,ar::Align::left,ui::kList.W()-2*ui::kPad);
         for(int k=0;k*rp::kSquadMost<u.squad.count;++k){
             wchar_t title[ar::kTextMost]{};
             detail::Put(title,hudtext::Tr(Tx::spSquadTab),k+1);
