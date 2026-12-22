@@ -23,6 +23,7 @@ import combined_arms_mission
 import ledger
 import make_edf5_campaign as campaign
 import make_mushroom_district
+import gltf
 import make_tide_reef
 import map_import
 import mushroom_mission
@@ -119,6 +120,17 @@ class SceneTests(unittest.TestCase):
                     gap = min(math.hypot(a-pl.pos[0], b-pl.pos[2]) for a, b in body) - reach
                     self.assertGreater(gap, 0., f'{name}: {pl.node}')
 
+
+    def test_plain_matrix_steps_agree_with_numpy(self):
+        rng = np.random.default_rng(7)
+        a, b, v = rng.normal(size=(5, 4)), rng.normal(size=(4, 4)), rng.normal(size=4)
+        np.testing.assert_allclose(gltf.mul(a, b), a @ b, atol=1e-12)
+        np.testing.assert_allclose(gltf.dot(a, v), a @ v, atol=1e-12)
+        np.testing.assert_allclose(gltf.inverse(b), np.linalg.inv(b), atol=1e-10)
+        np.testing.assert_allclose(gltf.normal_matrix(b), np.linalg.inv(b[:3, :3]).T, atol=1e-10)
+        np.testing.assert_allclose(gltf.norm(v), np.linalg.norm(v), atol=1e-12)
+        with self.assertRaises(ValueError):
+            gltf.inverse(np.zeros((4, 4)))
 
     def test_geometry_does_not_depend_on_the_cpu(self):
         """The installed files' hashes are part of the definition a room compares, and each member builds its own:

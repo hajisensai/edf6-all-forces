@@ -85,6 +85,35 @@ def mul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return out
 
 
+def dot(a: np.ndarray, v: np.ndarray) -> np.ndarray:
+    """a @ v, `v` a vector, without OpenBLAS (mul)."""
+    out = a[..., 0] * v[0]
+    for k in range(1, len(v)):
+        out = out + a[..., k] * v[k]
+    return out
+
+
+def norm(v: np.ndarray) -> float:
+    """A vector's length without OpenBLAS (np.linalg.norm of one vector is its ddot)."""
+    return float(np.sqrt(dot(v, v)))
+
+
+def inverse(m: np.ndarray) -> np.ndarray:
+    """np.linalg.inv without LAPACK (mul): Gauss-Jordan with partial pivoting."""
+    n = len(m)
+    w = np.hstack((np.asarray(m, dtype=np.float64), np.eye(n)))
+    for c in range(n):
+        p = c + int(np.argmax(np.abs(w[c:, c])))
+        if w[p, c] == 0.0:
+            raise ValueError('singular matrix')
+        w[[c, p]] = w[[p, c]]
+        w[c] = w[c] / w[c, c]
+        for r in range(n):
+            if r != c:
+                w[r] = w[r] - w[r, c] * w[c]
+    return w[:, n:]
+
+
 def normal_matrix(world: np.ndarray) -> np.ndarray:
     """The inverse transpose of `world`'s 3x3 part (its cofactors over the determinant), without LAPACK (mul)."""
     x, y, z = world[:3, :3]

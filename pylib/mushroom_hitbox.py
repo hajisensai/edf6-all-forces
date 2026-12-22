@@ -5,6 +5,7 @@ import math
 
 import numpy as np
 
+import gltf
 import hkshape
 import mab_legacy
 import mdb
@@ -48,8 +49,8 @@ def _hull(tf, points, frame):
     # one-byte hull-index limit. Preserve the silhouette in side, top and oblique views.
     directions = [(math.cos(a), y, math.sin(a)) for a in np.arange(16)*math.tau/16
                   for y in (-1., -.3, 0., .3, 1.)] + [(0., -1., 0.), (0., 1., 0.)]
-    points = points[np.unique((points @ np.asarray(directions).T).argmax(axis=0))]
-    local = (points - frame.t) @ np.asarray(rf.axes(frame.q)).T
+    points = points[np.unique(gltf.mul(points, np.asarray(directions).T).argmax(axis=0))]
+    local = gltf.mul(points - np.asarray(frame.t), np.asarray(rf.axes(frame.q)).T)
     return hkshape.write_convex(tf, hkshape.convex_data(local.tolist(), .025))
 
 

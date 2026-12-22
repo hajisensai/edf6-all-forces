@@ -115,13 +115,13 @@ def _leg_frame(i):
 def _move_segment(points, start, end, new_start, new_end):
     """Move both ends of a tapered link onto the actual CAS-driven pivots."""
     axis, target = end - start, new_end - new_start
-    a, b = axis / np.linalg.norm(axis), target / np.linalg.norm(target)
+    a, b = axis / gltf.norm(axis), target / gltf.norm(target)
     cross = np.cross(a, b)
     skew = np.array([[0, -cross[2], cross[1]], [cross[2], 0, -cross[0]], [-cross[1], cross[0], 0]])
-    rotation = np.eye(3) + skew + skew @ skew / (1 + np.dot(a, b))
-    t = (points - start) @ a
+    rotation = np.eye(3) + skew + gltf.mul(skew, skew) / (1 + gltf.dot(a, b))
+    t = gltf.dot(points - start, a)
     radial = points - start - t[:, None] * a
-    return new_start + radial @ rotation.T * SCALE + t[:, None] * target / np.linalg.norm(axis)
+    return new_start + gltf.mul(radial, rotation.T) * SCALE + t[:, None] * target / gltf.norm(axis)
 
 
 def _foot_placements(scene, names, donor, world):
@@ -160,19 +160,19 @@ def _leg(name, points, md, world, feet):
     sole = mdb.bone_named(md, f'ms_sole_{i}')
     p1 = np.array(world[bones[1]][12:15])
     origin, target, rotation = feet[i]
-    leaf_base = (ankle - origin) @ rotation * SCALE + target
+    leaf_base = gltf.mul(ankle - origin, rotation) * SCALE + target
     if kind not in ('Coxa', 'Tibia'):
-        return (points - origin) @ rotation * SCALE + target, [[(sole, 1.)] for _ in points]
+        return gltf.mul(points - origin, rotation) * SCALE + target, [[(sole, 1.)] for _ in points]
 
     if kind == 'Coxa':
         body_attach = hip * SCALE
         pos = _move_segment(points, hip, elbow, body_attach, p1)
-        weight = np.clip((points - hip) @ (elbow - hip) / np.dot(elbow - hip, elbow - hip), 0, 1)
+        weight = np.clip(gltf.dot(points - hip, elbow - hip) / gltf.dot(elbow - hip, elbow - hip), 0, 1)
         near, far = mdb.bone_named(md, 'kosi'), bones[0]
         # At the donor knee either parent or child has the same position.
     else:
         pos = _move_segment(points, elbow, ankle, p1, leaf_base)
-        weight = np.clip((points - elbow) @ (ankle - elbow) / np.dot(ankle - elbow, ankle - elbow), 0, 1)
+        weight = np.clip(gltf.dot(points - elbow, ankle - elbow) / gltf.dot(ankle - elbow, ankle - elbow), 0, 1)
         near, far = bones[1], sole
     weight = weight * weight * (3 - 2 * weight)
     skins = [[(bone, float(w)) for bone, w in ((near, 1-t), (far, t)) if w > 0] for t in weight]
@@ -333,7 +333,7 @@ def _sole_tracks(template, original, md, pieces):
         tips = np.vstack([part.positions() for part, _ in pieces if part.name.startswith(f'Claw {i} ')])
         def local(points):
             points = np.unique(points, axis=0)
-            return np.column_stack((points, np.ones(len(points)))) @ matrix
+            return gltf.mul(np.column_stack((points, np.ones(len(points)))), matrix)
         donor = local(original_points[mdb.bone_named(original, name)])
         feet.append((parent, local(tips), donor))
 
@@ -351,7 +351,7 @@ def _sole_tracks(template, original, md, pieces):
         channels = {}
         for i,(parent, tips, stock) in enumerate(feet):
             up = world[:,parent,:,1]
-            donor = (up @ stock.T).min(axis=1)
+            donor = gltf.mul(up, stock.T).min(axis=1)
             if clip.name in ('stand', 'gisan'):
                 clearance = np.zeros(frames)
             else:
@@ -369,12 +369,12 @@ def _sole_tracks(template, original, md, pieces):
             for frame, angle in enumerate(yaw):
                 c, s = math.cos(angle), math.sin(angle)
                 yaw_matrix = np.array([[c,0.,s],[0.,1.,0.],[-s,0.,c]])
-                rotation = bind[parent,:3,:3] @ yaw_matrix @ world[frame,parent,:3,:3].T
+                rotation = gltf.mul(gltf.mul(bind[parent,:3,:3], yaw_matrix), world[frame,parent,:3,:3].T)
                 quat = ragdoll_fit._bone_q(rotation)
-                if quaternions and np.dot(quaternions[-1], quat) < 0.:
+                if quaternions and sum(a * b for a, b in zip(quaternions[-1], quat)) < 0.:
                     quat = tuple(-v for v in quat)
                 quaternions.append(quat)
-            shown = (tips[:,:3] @ bind[parent,:3,1]).min() + world[:,parent,3,1]
+            shown = gltf.dot(tips[:,:3], bind[parent,:3,1]).min() + world[:,parent,3,1]
             correction = (clearance - shown)[:,None] * up[:,:3]
             channels[f'ms_sole_{i}'] = quaternions
             channels[f'ms_sole_{i}_translation'] = [tuple(row) for row in correction]
@@ -393,8 +393,8 @@ def _fold_tracks(template, md, pieces):
     pelvis = mdb.bone_named(md, 'kosi')
     bulb = next(part for part,_ in pieces if part.name == 'Rounded underside of bulb')
     underside = np.asarray(bulb.positions())
-    skin = np.asarray(md.bones[pelvis].inv_bind).reshape(4,4) @ opened[pelvis]
-    settle = (underside @ skin[:3,1] + skin[3,1]).min() - .08
+    skin = gltf.mul(np.asarray(md.bones[pelvis].inv_bind).reshape(4,4), opened[pelvis])
+    settle = (gltf.dot(underside, skin[:3,1]) + skin[3,1]).min() - .08
     legs = [[mdb.bone_named(md, f'{family}{j}_{side}') for j in (1,2,3)]
             for family, side in LEG_PAIRS]
 
@@ -403,7 +403,7 @@ def _fold_tracks(template, md, pieces):
         axis = np.cross(source, target)
         x,y,z = axis
         skew = np.array([[0.,-z,y],[z,0.,-x],[-y,x,0.]])
-        return (np.eye(3) + skew + skew @ skew / (1.+np.dot(source, target))).T
+        return (np.eye(3) + skew + gltf.mul(skew, skew) / (1.+gltf.dot(source, target))).T
 
     def smooth(t):
         t = np.clip(t, 0., 1.)
@@ -418,7 +418,7 @@ def _fold_tracks(template, md, pieces):
         def emit(name, matrix):
             rotation = ragdoll_fit._bone_q(matrix[:3,:3])
             keys = channels.setdefault(name, [])
-            if keys and np.dot(keys[-1], rotation) < 0.:
+            if keys and sum(a * b for a, b in zip(keys[-1], rotation)) < 0.:
                 rotation = tuple(-v for v in rotation)
             keys.append(rotation)
             channels.setdefault(name+'_translation', []).append(tuple(matrix[3,:3]))
@@ -426,8 +426,8 @@ def _fold_tracks(template, md, pieces):
         # In EDF's row-vector convention, nativeLocal @ control @ desiredParent
         # yields desiredWorld. A unit control therefore restores any running main clip.
         def control(child, desired, parent, desired_parent):
-            native_local = opened[child] @ np.linalg.inv(opened[parent])
-            delta = np.linalg.inv(native_local) @ desired @ np.linalg.inv(desired_parent)
+            native_local = gltf.mul(opened[child], gltf.inverse(opened[parent]))
+            delta = gltf.mul(gltf.mul(gltf.inverse(native_local), desired), gltf.inverse(desired_parent))
             emit('ms_fold_'+md.name_of(md.bones[child].name), delta)
 
         body_parent = md.bones[md.bones[pelvis].parent].parent
@@ -439,24 +439,24 @@ def _fold_tracks(template, md, pieces):
             H, K, A = (opened[j,3,:3] for j in (hip, knee, ankle))
             radial = A.copy()
             radial[1] = 0.
-            radial /= np.linalg.norm(radial)
+            radial /= gltf.norm(radial)
             tangent = np.array([-radial[2], 0., radial[0]])
             foot = A*t + (radial*1.25 + np.array([0., A[1], 0.]))*(1.-t)
             foot[1] += .22*math.sin(math.pi*t)**2
             updated = []
             for segment, horizontal in ((K-H, .50*radial+.22*tangent), (K-A, .20*radial+.38*tangent)):
-                length = np.linalg.norm(segment)
+                length = gltf.norm(segment)
                 folded = horizontal.copy()
-                folded[1] = math.sqrt(length*length - np.dot(horizontal,horizontal))
+                folded[1] = math.sqrt(length*length - gltf.dot(horizontal,horizontal))
                 direction = folded*(1.-t) + segment*t
-                direction /= np.linalg.norm(direction)
+                direction /= gltf.norm(direction)
                 updated.append((direction*length, align(segment/length, direction)))
             thigh, shin = updated
             middle = foot + shin[0]
             root = middle - thigh[0]
             def placed(j, point, rotation):
                 out = opened[j].copy()
-                out[:3,:3] = opened[j,:3,:3] @ rotation
+                out[:3,:3] = gltf.mul(opened[j,:3,:3], rotation)
                 out[3,:3] = point
                 return out
             first = placed(hip,root,thigh[1])
@@ -467,7 +467,7 @@ def _fold_tracks(template, md, pieces):
             # Only the leaf/claws counter-rotate to stay upright on the attachment surface.
             ankle_pose = placed(ankle,foot,shin[1])
             foot_pose = placed(ankle,foot,np.eye(3))
-            emit(f'ms_fold_ms_sole_{i}', foot_pose @ np.linalg.inv(ankle_pose))
+            emit(f'ms_fold_ms_sole_{i}', gltf.mul(foot_pose, gltf.inverse(ankle_pose)))
     return {'ms_sleep': {n:[v[0]]*16 for n,v in channels.items()}, 'ms_wake': channels}
 
 
