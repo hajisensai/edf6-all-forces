@@ -11034,7 +11034,8 @@ def edf41_objects_shipped() -> None:
         assert hashlib.sha256(data).hexdigest() == reg['files'][rel], rel
         if rel.endswith('.SGO'):
             assert not legacy_sgo.mab_blocks(data), f'{rel}: a MAB block still in 4.1\'s form'
-            assert sgo.load(data=data).get('xgs_scene_object_class'), rel
+            # a soldier's talk file is a table of lines, not an object
+            assert ('合流' if rel.endswith('_TALK.SGO') else 'xgs_scene_object_class') in sgo.load(data=data), rel
         elif rel.endswith(('.RAB', '.MRAB')):
             models = [f for f in mdb.rab_read(data).files if f.name.lower().endswith('.mdb')]
             assert models and all(f.data[4:8] == (0x20).to_bytes(4, 'little') for f in models), rel
@@ -13134,11 +13135,12 @@ def _rotation_degrees(rot: list) -> float:
 
 # The EDF4.1 friends' shipped-file contracts live in tools/edf41_friend_checks.py: the edf41 ctest tests call them
 # without importing this whole suite (pr438-e14ec079).
-from edf41_friend_checks import (edf41_friend_climb_shipped, edf41_friend_grip_matches_weapons,  # noqa: E402
-                                 edf41_friend_grip_shipped)
+from edf41_friend_checks import (edf41_friend_climb_shipped, edf41_friend_gestures_shipped,  # noqa: E402
+                                 edf41_friend_grip_matches_weapons, edf41_friend_grip_shipped)
 
 test(edf41_friend_grip_shipped)
 test(edf41_friend_climb_shipped)
+test(edf41_friend_gestures_shipped)
 test(edf41_friend_grip_matches_weapons)
 
 
@@ -15046,6 +15048,25 @@ def edf41_shipped_textures_load_before_models() -> None:
 
 
 @test
+def edf41_hector_bleeds_nothing_shipped() -> None:
+    """No shipped Hector keeps the android template's green blood, hit sparks or tinted death explosion (test site report
+    #47); its own death explosion stays (make_edf41_objects, the DamageEffectScale .. DeadExplosionColor keys)."""
+    import edf41_objects as eo
+    import sgo
+    hectors = 0
+    for rel in sorted(r for r in eo.registry()['files'] if r.endswith('.SGO') and r.startswith('OBJECT/')):
+        d = sgo.load(data=eo.read(rel))
+        if d.get('xgs_scene_object_class') != 'EDF6_Berserker_Large':
+            continue
+        b = d['BerserkerSettings']
+        assert (b['DamageEffectScale'], b['DeadBloodScale']) == (0.0, 0.0), (rel, b)
+        assert b['DamageBloodColor'] == b['DeadBloodColor'] == [0.0] * 4 and b['DeadExplosionColor'] == [1.0] * 3, (rel, b)
+        assert b['DeadExplosionScale'] > 0.0, (rel, b)
+        hectors += 1
+    assert hectors >= 20, hectors
+
+
+@test
 def edf41_hector_alias() -> None:
     """HECTOR301CC under EDF6_Berserker_Large, built from the games (tools/make_edf41_objects.py build, only that
     root): not skipped; and every name the class looks up that is unchecked in EDF.dll (jobs/4bf89026/tmp/hector41
@@ -15243,7 +15264,8 @@ def edf41_hector_gait() -> None:
     assert moves == [0x34D8D8, 0x34D955, 0x34DA65] and faces == [0x34D8FD, 0x34D96A, 0x34DA7A], (moves, faces)
     assert 'walks==3 && faces==3' in install
     steer = head.split('inline Walk Steer(', 1)[1].split('\n}\n', 1)[0]
-    assert steer.index('w.takeover=true;') < steer.index('if(dist>=c.closeIn)return w;'), 'far away too: 4.1 has no route'
+    assert steer.index('w.takeover=true;') < steer.index('w.go=reach>y.stopRadius;') and 'closeIn' not in steer, \
+        'far away too: 4.1 has no route'
     face = code.split('void __fastcall FaceHook(', 1)[1].split('\n}\n', 1)[0]
     assert 'e->haveTarget' in face and 'aim[0]=e->target[0]' in face
     move = code.split('bool __fastcall MoveToHook(', 1)[1].split('\n}\n', 1)[0]
