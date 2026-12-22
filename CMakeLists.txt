@@ -3493,6 +3493,7 @@ add_test(NAME navmesh_3d COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/te
 add_test(NAME city_overlay COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_city_overlay.py")
 add_test(NAME mushroom_rig COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_mushroom_rig.py")
 add_test(NAME mushroom_enemy COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_mushroom_enemy.py")
+add_test(NAME tide_reef COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_tide_reef.py")
 # Separate the five full stock-map builds. The synthetic cases run even on CI without a game.
 set(DESTRUCT_DATA_SHARDS 5)
 math(EXPR _destruct_last "${DESTRUCT_DATA_SHARDS} - 1")

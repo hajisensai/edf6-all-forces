@@ -191,7 +191,7 @@ def _each(function, *arrays):
     return np.fromiter(map(function, *(np.ravel(a).tolist() for a in arrays)), float).reshape(np.shape(arrays[0]))
 
 
-def _normals(points, tris):
+def vertex_normals(points, tris):
     face = np.cross(points[tris[:,1]] - points[tris[:,0]], points[tris[:,2]] - points[tris[:,0]])
     norms = np.zeros_like(points)
     for k in range(3):
@@ -211,7 +211,7 @@ def _ribbed_interior(points, uvs, tris, plate, side):
     inwards = points - plate
     inwards = inwards / np.maximum(np.sqrt((inwards*inwards).sum(axis=1))[:,None], 1e-10)
     raised = points + inwards * height[:,None]
-    norms = _normals(raised, tris)
+    norms = vertex_normals(raised, tris)
     if (norms * inwards).sum() < 0.:
         raise ValueError('the ribbed arm interior does not face inwards')
     out_points, out_norms, out_uvs, out_tris = [raised], [norms], [uvs], [tris]
@@ -278,7 +278,7 @@ def _part(scene, i, name, md, world, feet, names):
             tris = tris[:, ::-1]    # authored facing into the head
     # The source has no vertex normals. Recompute after fitting its legs to the native joints.
     if norms is None:
-        norms = _normals(pos, tris)
+        norms = vertex_normals(pos, tris)
     mat, = np.unique(scene.material[mask])
     part = obj_model.Part(name, scene.materials[mat].name, [
         obj_model.Vertex(tuple(p), tuple(n), tuple(uv)) for p,n,uv in zip(pos, norms, uvs)],

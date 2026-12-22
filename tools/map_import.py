@@ -170,6 +170,7 @@ class Model:
     collision: object               # (n, 3, 3) model space, empty: none
     from_render: bool               # the collision is the model's own triangles
     hardness: int
+    ground: bool = False            # an overlay's walkable floor: terrain, not scenery (pylib/city_overlay.py)
 
 
 @dataclass
@@ -211,17 +212,19 @@ class Scene:
 
     def placed_obstacles(self):
         """World collision triangles used by navigating agents, including independent COL_ geometry."""
+        import gltf
         for _, tri in self.ground_bodies:
             if len(tri):
                 yield tri
         for placement in self.placements:
             tri = self.models[placement.model].collision
             if len(tri):
-                yield tri @ yaw_matrix(placement.yaw).T + placement.pos
+                yield gltf.mul(tri, yaw_matrix(placement.yaw).T) + placement.pos
 
     @property
     def bounds(self) -> tuple[list[float], list[float]]:
         import numpy as np
+        import gltf
         g = self.ground
         rows, cols = g.heights.shape
         lo = [g.x0, float(g.heights.min()), g.z0]
@@ -229,7 +232,7 @@ class Scene:
         for pl in self.placements:
             rot = yaw_matrix(pl.yaw)
             for p in self.models[pl.model].parts:
-                w = np.asarray(p.pos) @ rot.T + np.asarray(pl.pos)
+                w = gltf.mul(np.asarray(p.pos), rot.T) + np.asarray(pl.pos)
                 lo = [min(a, float(b)) for a, b in zip(lo, w.min(0))]
                 hi = [max(a, float(b)) for a, b in zip(hi, w.max(0))]
         return lo, hi
@@ -314,7 +317,7 @@ def walk_nodes(g: dict, ground_names: set[str]) -> tuple[list[NodeInfo], list[tu
     def walk(i: int, parent: np.ndarray, inherited: str | None, owner: int | None) -> None:
         node = g['nodes'][i]
         name = node.get('name', f'node{i}')
-        world = parent @ gltf.node_matrix(node)
+        world = gltf.mul(parent, gltf.node_matrix(node))
         own = classify(name, ground_names)
         if own in ('spawn', 'route'):
             points.append((own, name, world))
@@ -605,13 +608,13 @@ def scene_of(gltf_path: str, spec: MapSpec, say: Callable[[str], None] = say_def
             t = gs.triangles[sel[gs.material[sel] == m]]
             used_v, local = np.unique(t, return_inverse=True)
             local = local.reshape(-1, 3)
-            pos = (gs.positions[used_v] - origin) @ rot
-            nrm = (normals[used_v] @ rot) if normals is not None else _normals(pos, local)
+            pos = gltf.mul(gs.positions[used_v] - origin, rot)
+            nrm = gltf.mul(normals[used_v], rot) if normals is not None else _normals(pos, local)
             parts.append(Part(texture(m), pos, nrm, uvs[used_v], local))
             p = pos[local]
             area[m] = float(np.linalg.norm(np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]), axis=1).sum())
         dominant = max(area, key=area.get)
-        col = (gs.positions[gs.triangles[sel]] - origin) @ rot if info.cls == 'render' else np.zeros((0, 3, 3))
+        col = gltf.mul(gs.positions[gs.triangles[sel]] - origin, rot) if info.cls == 'render' else np.zeros((0, 3, 3))
         inst.append((Model(name, info.name, parts, col, info.cls == 'render',
                            hardness_of(spec, gs.materials[dominant].name)[0]), origin, yaw, rot))
         model_of[info.index] = len(inst) - 1
@@ -628,7 +631,7 @@ def scene_of(gltf_path: str, spec: MapSpec, say: Callable[[str], None] = say_def
             if m.name not in replaced:
                 m.collision, m.from_render = np.zeros((0, 3, 3)), False
                 replaced.add(m.name)
-            m.collision = np.concatenate([m.collision, (tris - origin) @ rot])
+            m.collision = np.concatenate([m.collision, gltf.mul(tris - origin, rot)])
         else:
             body = f'{spec.piece}.{_ident(info.name)}'
             extra.setdefault(body, []).append(tris)
@@ -652,7 +655,7 @@ def scene_of(gltf_path: str, spec: MapSpec, say: Callable[[str], None] = say_def
             key = _clean(name)[6:]
             if not key or key in sc.spawns:
                 raise ImportError_(f'SPAWN 节点「{name}」：名字为空或重名')
-            f = world[:3, :3] @ np.array([0.0, 0.0, 1.0])
+            f = world[:3, 2]
             f = np.array([f[0], 0.0, f[2]])
             f = f / np.linalg.norm(f) if np.linalg.norm(f) > 1e-6 else np.array([0.0, 0.0, 1.0])
             sc.spawns[key] = (pos, tuple(float(a + 10.0 * b) for a, b in zip(pos, f)))

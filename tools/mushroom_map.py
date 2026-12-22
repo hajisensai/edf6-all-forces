@@ -96,11 +96,17 @@ def build(game, model_root):
     if source is None:
         raise FileNotFoundError('模型包缺少 mushroom_district')
     sc = load_scene(Path(source))
+    return build_overlay(game, model_root, sc, scenery_rab)
+
+
+def build_overlay(game, model_root, sc, make_rab, transform=None):
+    """Append scenery, then derive both navigation sizes from the finished map."""
+    name = sc.spec.name
     archives = edf41_maps.Archives(str(game))
     read = archives.read
     donor = sc.spec.donor
-    if f'{NAME}.MAC' in archives.at:
-        raise ValueError(f'{NAME} would replace a stock map')
+    if f'{name}.MAC' in archives.at:
+        raise ValueError(f'{name} would replace a stock map')
     for w in sc.spec.weathers:
         for ext in ('MAE', 'RAB'):
             archives.fingerprint(f'{donor}_{w}.{ext}')
@@ -111,16 +117,18 @@ def build(game, model_root):
     files = {}
 
     def save(ext, data):
-        file = f'{NAME}.{ext}'
+        file = f'{name}.{ext}'
         (out / file).write_bytes(data)
         files[file] = hashlib.sha256(data).hexdigest()
 
     tmpl = bigmap.Marc.parse(read(map_build.TEMPLATE_MAC)).get('map.mapb')
     mac_bytes = city_overlay.mac(read(f'{donor}.MAC'), sc, map_import._template_sgo(bigmap.MapB(tmpl)))
+    if transform:
+        mac_bytes = transform(mac_bytes)
     mad_bytes = city_overlay.mad(read(f'{donor}.MAD'), sc)
     save('MAC', mac_bytes)
     save('MAD', mad_bytes)
-    save('RAB', city_overlay.rab(read(f'{donor}.RAB'), scenery_rab(sc)))
+    save('RAB', city_overlay.rab(read(f'{donor}.RAB'), make_rab(sc)))
     import edf6native
     import import_navmesh
     import nvmd
@@ -134,14 +142,14 @@ def build(game, model_root):
             nvmd.validate(nvmd_blob, expected_sections=len(nav.sections))
             save(f'{suffix}.HKT', hkt_blob)
             save(f'{suffix}.NVMD', nvmd_blob)
-    points = f'{NAME}.MISSION.RMPA'
+    points = f'{name}.MISSION.RMPA'
     (out / points).write_bytes(map_import.mission_rmpa(sc))
     entry = {'donor': donor, 'weathers': sc.spec.weathers, 'label': sc.spec.label,
              'layout': 'stock-city-overlay', 'overlay_models': sorted(sc.models),
              'files': files, 'player_spawn': 'player', 'spawns': {n: p for n, (p, _) in sc.spawns.items()},
              'mission_rmpa': points, 'render_collision': [m.name for m in sc.models.values() if m.from_render]}
     entries = map_import._index(str(out))
-    entries[NAME] = entry
+    entries[name] = entry
     (out / map_import.INDEX).write_text(json.dumps({'version': map_import.VERSION, 'maps': entries},
                                                    indent=1, ensure_ascii=False), encoding='utf-8')
     return entry
