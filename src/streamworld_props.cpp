@@ -834,6 +834,12 @@ Block& NewBlock(const sw::BlockKey& key,bool published) {
     return r;
 }
 
+// A single let go while its block lives: one its state now builds nothing of is marked so (Marks passed it over while it
+// was here).
+void BackToIdle(Item& it) noexcept {
+    if(!it.isFar && !it.none && it.st==St::kIdle && BuildNow(it).none)NothingStands(it);
+}
+
 // The marks (a far group's member destroyed or broken: §8.3) and the singles that build nothing, from the states.
 void Marks(Block& b) {
     if(b.statesSeen==statesGen)return;
@@ -844,9 +850,9 @@ void Marks(Block& b) {
             Item& it=b.items[b.members[m]];
             const sp::State s=StateOf(it);
             u.marked=u.marked || sp::Marked(s);
-            const bool none=sp::BuildFor(ItemTemplate(it),s).none;
-            if(none && !it.none && !it.isFar && it.st==St::kIdle)NothingStands(it);
-            it.none=none;
+            const bool none=sp::NothingOf(sp::BuildFor(ItemTemplate(it),s).none,it.st==St::kIdle,it.none);
+            if(none && !it.none)NothingStands(it);
+            it.none=none;   // one still here: the room's fall is played on it first (FollowStep), then BackToIdle
         }
     }
 }
@@ -897,9 +903,9 @@ void CountNearMissing(const Block& b,const sp::NearParams& np) noexcept {
 void Settle(Block& b,const ms::Map& map) noexcept {
     for(Item& it:b.items) {
         switch(it.st) {
-        case St::kReady: if(!it.want && !it.prep)FreeItem(it,map);break;
+        case St::kReady: if(!it.want && !it.prep){FreeItem(it,map);BackToIdle(it);}break;
         case St::kPlaced: if(!it.want)TakeDown(it);break;
-        case St::kGoing: Expire(b,it,map);break;
+        case St::kGoing: if(Expire(b,it,map))BackToIdle(it);break;
         default: break;
         }
     }
@@ -1187,9 +1193,9 @@ void Succeed(Block& b,Item& it,const ms::Map& map) {
     ObstacleGone(it,false);
     leakedBodies+=ms::OwnBodies(it.preload.ptr);   // as Expire: its own bodies still in the world (the dtor detached them: 0)
     FreeItem(it,map);
+    BackToIdle(it);
     if(!it.want)return;
-    if(BuildNow(it).none) {
-        NothingStands(it);
+    if(it.none) {
         Log("SWPROP replay id=%llu block=(%d,%d) destroyed=1 none=1",static_cast<unsigned long long>(ItemId(it)),b.key.x,b.key.z);
         return;
     }
@@ -1223,11 +1229,12 @@ void FollowStep(Block& b) noexcept {
     static const bool code=Matches(kForced,kForcedHead,sizeof kForcedHead);
     bool wait=false;
     for(Item& it:b.items) {
-        if(it.isFar || it.fell || it.build.destroyed || it.none)continue;
-        if(it.st!=St::kPlaced && it.st!=St::kReady && it.st!=St::kQueued)continue;
+        if(it.isFar)continue;
         const sp::Prop& tp=table->PropAt(it.index);
-        if(!sp::FollowsFall(states.Of(tp.id),Managed(it)))continue;
-        if(it.st!=St::kPlaced){wait=true;continue;}
+        const sp::Standing here{it.none,it.fell,it.build.destroyed,it.st==St::kReady || it.st==St::kQueued,it.st==St::kPlaced};
+        const sp::Fall fall=sp::FallOf(states.Of(tp.id),Managed(it),here);
+        if(fall==sp::Fall::kWait)wait=true;
+        if(fall!=sp::Fall::kNow)continue;
         if(!ms::Alive(it.object.ctrl))continue;
         auto o=static_cast<unsigned char*>(it.object.ptr);
         if(!Readable(o,ms::kObjSpan) || At<unsigned char>(o,ms::kObjDestroyed))continue;

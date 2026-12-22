@@ -81,6 +81,14 @@ check(srcscan.order(tick, 'ReplayStep', 'FallStep'), 'ReplayStep runs next tick,
 free = srcscan.function(src, 'FreeItem')
 check(free and srcscan.mentions(free, 'replayDue'), 'FreeItem drops a deferred replay (nothing placed to say)')
 
+# --- a fall another machine reports (docs/streamworld-props.md §5): played on the one standing here ---
+# Marks once set `none` on it as well, which FollowStep passes over: a tree or a one-storey house felled elsewhere stood here on.
+follow = srcscan.function(src, 'FollowStep')
+check(follow and srcscan.calls(follow, 'FallOf') and srcscan.calls(follow, 'ForceDestroy'), 'FollowStep asks sp::FallOf (the one rule, checked offline)')
+check(srcscan.calls(srcscan.function(src, 'Marks'), 'NothingOf'), 'Marks asks sp::NothingOf: none of a single that is still here')
+check(srcscan.order(settle_ := srcscan.function(src, 'Settle'), 'FreeItem', 'BackToIdle') and srcscan.order(settle_, 'Expire', 'BackToIdle') and
+      srcscan.calls(succeed, 'BackToIdle'), 'a single let go is marked none once it is gone')
+
 # --- built ahead (sp::PrepNow): the singles within near + prep of the player made ready whatever the lead ---
 # swprops6: after the racetrack's corner the eased lead pointed the old way; a unit on the new way was first wanted the
 # step it came near and missed the frame its batch took.

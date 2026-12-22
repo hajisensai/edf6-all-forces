@@ -523,6 +523,23 @@ void EventDataChecks() {
         Check(sp::FollowsFall(room.Of(77),false) && !sp::FollowsFall(room.Of(77),true) && !sp::FollowsFall(room.Of(78),false),
               "the event taken: a standing one falls, a managed or another one does not");
         Check(sp::NewEvents(room.Of(77),{true,0.0f},300.0f,0.05f,fall)==0,"its own fall then: no event again");
+        // The same for a prop with no `_gr` ground and no storeys (a tree, a one-storey house): destroyed it builds nothing,
+        // yet the one standing here has to fall all the same.
+        sp::Table t;
+        t.Parse(TableBytes(Sample(),SampleProps()),nullptr);
+        const sp::TemplateView& tree=t.Template(1);
+        Check(!tree.structureBytes && sp::BuildFor(tree,room.Of(77)).none && !sp::BuildFor(tree,room.Of(78)).none,"a tree felled builds nothing");
+        sp::Standing here;
+        here.placed=true;
+        here.nothing=sp::NothingOf(sp::BuildFor(tree,room.Of(77)).none,false,false);
+        Check(sp::FallOf(room.Of(77),false,here)==sp::Fall::kNow,"a tree standing here that another machine felled falls here");
+        Check(sp::FallOf(room.Of(77),true,here)==sp::Fall::kNone && sp::FallOf(room.Of(78),false,here)==sp::Fall::kNone,"not a managed one, nor one that stands");
+        here.placed=false;here.building=true;
+        Check(sp::FallOf(room.Of(77),false,here)==sp::Fall::kWait,"still being built: asked again once it stands");
+        here.building=false;here.placed=true;here.fell=true;
+        Check(sp::FallOf(room.Of(77),false,here)==sp::Fall::kNone,"fallen here already: not again");
+        Check(sp::NothingOf(true,true,false) && sp::NothingOf(true,false,true) && !sp::NothingOf(false,true,true),
+              "nothing of it: gone or never here; the room's states cleared bring it back");
     }
     Check(sp::NewEvents(known,{false,290.0f},300.0f,0.05f,out)==0,"down 10 of 300 (< 5 %): no event");
     Check(sp::NewEvents(known,{false,200.0f},300.0f,0.05f,out)==1 && out[0].kind==sp::EventKind::kHp && out[0].hp==200.0f,"down 100: an hp event");

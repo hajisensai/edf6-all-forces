@@ -704,6 +704,17 @@ inline int NewEvents(const State& known,const Seen& now,float durability,float h
 // A standing single another machine felled falls here too: the room has it destroyed, and nothing else plays its fall
 // (`managed`: the storey collapse's, whose falls BULD plays).
 inline bool FollowsFall(const State& room,bool managed) noexcept { return room.destroyed && !managed; }
+// Whether a single is marked as one there is nothing of (never built, nothing to follow): its state builds nothing (Build::none)
+// and nothing of it is here (`idle`). One still being built or standing is not: a fall another machine reports has to be played
+// on it first (Fall), and it is asked again once it is gone. `was`: marked already.
+inline bool NothingOf(bool buildsNothing,bool idle,bool was) noexcept { return buildsNothing && (idle || was); }
+// What a single makes of the room's fall of it.
+enum class Fall : std::uint8_t { kNone,kWait,kNow };   // nothing to do; asked again (not standing yet); falls now
+struct Standing { bool nothing=false,fell=false,ruin=false,building=false,placed=false; };   // NothingOf's; fell here; built destroyed; queued or ready
+inline Fall FallOf(const State& room,bool managed,const Standing& s) noexcept {
+    if(s.nothing || s.fell || s.ruin || !(s.building || s.placed) || !FollowsFall(room,managed))return Fall::kNone;
+    return s.placed ? Fall::kNow : Fall::kWait;
+}
 // The template part a built Preload's part `j` is: the j-th part `omit` kept (-1: none, j past them).
 inline int TemplatePart(std::uint32_t parts,std::uint64_t omit,std::uint32_t j) noexcept {
     std::uint32_t seen=0;
