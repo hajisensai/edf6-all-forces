@@ -17,7 +17,9 @@ struct Outline { std::vector<Point> hull; double box[4]{}; };   // box: x0, z0, 
 constexpr double kInset=1.0;
 constexpr double kShortest=6.0,kLongest=60.0;   // m: the footprints crossed (a trunk is no detour, a mall no short one)
 constexpr double kRoom=5.0;                     // m of open ground asked all round it (else it is a row of houses)
-constexpr double kStandOff=4.0;                 // m from the outline to where a walker starts and ends
+constexpr double kStandOff=3.0;                 // m past the order's reach (NpcOrderReach) from the outline to where a walker starts
+                                                // and ends: one that stopped in front of the prop has not arrived
+constexpr double kEndRoom=1.0;                  // m such an end keeps from every other prop
 constexpr double kPlayerRoom=15.0;              // m: nearer the player a soldier joins their squad
 
 inline double Cross(Point o,Point a,Point b) noexcept { return (a.x-o.x)*(b.z-o.z)-(a.z-o.z)*(b.x-o.x); }
@@ -62,8 +64,15 @@ inline double LegDepth(const Outline& o,Point a,Point b) noexcept {
 }
 struct Crossing { std::size_t prop=0; Point a,b; };
 // Up to `most` props to cross, the nearest to the player first, their two ends on either side of the outline's middle
-// across its shorter way. None beside another prop: there the way round is another prop's too.
-inline std::vector<Crossing> Plan(const std::vector<Outline>& all,Point from,int most) {
+// across its shorter way, `reach` m and kStandOff off it. None beside another prop: there the way round is another prop's too.
+inline std::vector<Crossing> Plan(const std::vector<Outline>& all,Point from,int most,double reach) {
+    const double off=reach+kStandOff;
+    const auto clear=[&all](Point p) {
+        for(const Outline& o:all)
+            if(o.hull.size()>=3 && p.x>o.box[0]-kEndRoom && p.x<o.box[2]+kEndRoom && p.z>o.box[1]-kEndRoom && p.z<o.box[3]+kEndRoom)
+                return false;
+        return true;
+    };
     std::vector<std::pair<double,Crossing>> found;
     for(std::size_t i=0;i<all.size();++i) {
         const Outline& o=all[i];
@@ -78,8 +87,9 @@ inline std::vector<Crossing> Plan(const std::vector<Outline>& all,Point from,int
         const Point m{(o.box[0]+o.box[2])*0.5,(o.box[1]+o.box[3])*0.5};
         Crossing c;
         c.prop=i;
-        if(w<=d){c.a={o.box[0]-kStandOff,m.z};c.b={o.box[2]+kStandOff,m.z};}
-        else {c.a={m.x,o.box[1]-kStandOff};c.b={m.x,o.box[3]+kStandOff};}
+        if(w<=d){c.a={o.box[0]-off,m.z};c.b={o.box[2]+off,m.z};}
+        else {c.a={m.x,o.box[1]-off};c.b={m.x,o.box[3]+off};}
+        if(!clear(c.a) || !clear(c.b))continue;
         const auto away=[&from](Point p){return std::hypot(p.x-from.x,p.z-from.z);};
         if(away(c.a)<kPlayerRoom || away(c.b)<kPlayerRoom)continue;
         found.push_back({away(m),c});

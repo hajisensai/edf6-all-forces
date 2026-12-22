@@ -148,7 +148,8 @@ constexpr int kLeases=64;
 struct Lease { bool used=false; int n=0; int ids[kSlots]{}; };
 Lease leases[kLeases];
 
-struct Memory { double ws=0.0,priv=0.0,heap=0.0; };
+struct Memory { double ws=0.0,priv=0.0,heap=-1.0; };
+bool measureHeap=false;     // MeasureHeap
 Memory MemoryNow() noexcept {
     PROCESS_MEMORY_COUNTERS_EX m{};
     Memory r;
@@ -158,6 +159,9 @@ Memory MemoryNow() noexcept {
     }
     // The game's allocator (0x12D85B0 -> the CRT's malloc) is the process heap: what is allocated in it now, apart from
     // what the heap keeps committed (a freed block is not given back at once: private alone does not tell the two apart).
+    // HeapSummary walks every block under the heap's lock: 80 ms over 2.6 GB on an idle machine, 400 ms in the live run,
+    // every thread's malloc waiting. Only for the probe that measures leaks (MeasureHeap), never in play.
+    if(!measureHeap)return r;
     HEAP_SUMMARY hs{};
     hs.cb=sizeof hs;
     if(HeapSummary(GetProcessHeap(),0,&hs))r.heap=static_cast<double>(hs.cbAllocated)/(1024.0*1024.0);
@@ -365,17 +369,17 @@ void Close(Pack& p,int refs) noexcept {
 
 // A pack no user holds (game thread): closed when nothing outside it holds any of its resources. Counted while it is
 // still found; at the base count it goes out of Find and is counted again (a lookup that took a reference in between
-// puts it back), so no lookup can find it once it is let go.
-void TryClose(Pack& p) noexcept {
+// puts it back), so no lookup can find it once it is let go. True when it was closed.
+bool TryClose(Pack& p) noexcept {
     const ULONGLONG now=GetTickCount64();
-    if(now-p.lastCount<kCountEveryMs)return;
+    if(now-p.lastCount<kCountEveryMs)return false;
     p.lastCount=now;
     unsigned char* const cache=p.block+kObject+kCache;
     int refs=Referencers(cache);
     if(refs>=0 && refs<=p.cost.baseRefs) {
         Withdraw(p);
         refs=Referencers(cache);
-        if(refs>=0 && refs<=p.cost.baseRefs){Close(p,refs);return;}
+        if(refs>=0 && refs<=p.cost.baseRefs){Close(p,refs);return true;}
         Publish(p);
     }
     if(now-p.lastNote>=kNoteEveryMs) {
@@ -383,6 +387,7 @@ void TryClose(Pack& p) noexcept {
         Log("MAPPACK closing name=%s waiting_ms=%llu referencers=%d base=%d archive_refs=%d (its resources still held: kept open)",p.name,
             static_cast<unsigned long long>(now-p.closingSince),refs,p.cost.baseRefs,ArchiveRefs(p.block+kObject));
     }
+    return false;
 }
 
 // The worker's end taken (game thread): published, failed, or closed at once when every user went meanwhile (nothing
@@ -780,24 +785,24 @@ void Release(int id) noexcept {
     p.closingSince=GetTickCount64();
     p.lastCount=0;
     p.lastNote=p.closingSince;
-    TryClose(p);
 }
 
 void Tick() noexcept {
+    // One close a tick: a MapResource's dtor takes milliseconds, and a jump lets go every pack of the place left at once.
+    bool closed=false;
     for(Pack& p:packs) {
         Finish(p);
-        if(p.state==State::kClosing)TryClose(p);
+        if(!closed && p.state==State::kClosing)closed=TryClose(p);
     }
 }
 
+void MeasureHeap(bool on) noexcept { measureHeap=on; }
+
 Cost CostOf(int id) noexcept { return id>=0 && id<kSlots ? packs[id].cost : Cost{}; }
 
+int PackNumber(Kind kind,const wchar_t* name) noexcept { return PackIndexOf(kind,name); }
+
 int Ensure(const Name* names,int count) noexcept {
-    int lease=-1;
-    for(int i=0;i<kLeases && lease<0;++i)if(!leases[i].used)lease=i;
-    if(lease<0){Log("MAPPACK ensure refused: all %d leases taken",kLeases);return -1;}
-    Lease& l=leases[lease];
-    l=Lease{};
     int want[kSlots];   // the known packs asked (an index's position)
     int wanted=0;
     for(int k=0;k<count;++k) {
@@ -808,7 +813,23 @@ int Ensure(const Name* names,int count) noexcept {
         if(wanted==kSlots){Log("MAPPACK ensure refused: the names are in more than %d packs",kSlots);return -1;}
         want[wanted++]=i;
     }
+    return EnsurePacks(want,wanted);
+}
+
+int EnsurePacks(const int* want,int wanted) noexcept {
+    int lease=-1;
+    for(int i=0;i<kLeases && lease<0;++i)if(!leases[i].used)lease=i;
+    if(lease<0){Log("MAPPACK ensure refused: all %d leases taken",kLeases);return -1;}
+    if(wanted>kSlots){Log("MAPPACK ensure refused: %d packs asked, more than %d",wanted,kSlots);return -1;}
+    Lease& l=leases[lease];
+    l=Lease{};
     for(int j=0;j<wanted;++j) {
+        if(want[j]<0 || static_cast<std::size_t>(want[j])>=known.size()) {
+            Log("MAPPACK ensure: pack number %d is not an index read (the lease's others let go)",want[j]);
+            for(int k=0;k<l.n;++k)Release(l.ids[k]);
+            l=Lease{};
+            return -1;
+        }
         const char* const pack=known[static_cast<std::size_t>(want[j])].name;
         const int id=Request(pack);
         if(id<0) {
@@ -820,7 +841,7 @@ int Ensure(const Name* names,int count) noexcept {
         l.ids[l.n++]=id;
     }
     l.used=true;
-    Log("MAPPACK ensure lease=%d names=%d packs=%d",lease,count,l.n);
+    Log("MAPPACK ensure lease=%d packs=%d",lease,l.n);
     return lease;
 }
 

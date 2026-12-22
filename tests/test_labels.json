@@ -10629,6 +10629,7 @@
   "streamworld_props_frame_order_guard": {
    "labels": [
     "plugin-core",
+    "plugin-support",
     "pylib-model",
     "test-data"
    ],

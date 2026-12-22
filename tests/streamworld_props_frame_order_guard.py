@@ -104,4 +104,25 @@ loop = report[report.rfind('probe.watched)', 0, watch_at):watch_at]
 check('PropBox(' in loop and 'SegmentBoxDistance(' in loop, 'the watch measures dist= from the table prop\'s footprint to the lead segment')
 check('hit->dist' not in report[watch_at:watch_at + 1200], 'the watch does not print the item\'s dist (none with its block gone)')
 
+# --- what the game thread does not do (the live run of 2026-12-22: 2443 ms, ten frames over 200 ms) ---
+# HeapSummary walks every block of the process heap under its lock: twice for each pack opened and closed, 400 ms a walk.
+packs = open(os.path.join(ROOT, 'src', 'map_packs.cpp'), encoding='utf-8').read()
+memory = srcscan.code(srcscan.function(packs, 'MemoryNow') or '')
+check(srcscan.masked(packs).count('HeapSummary(') == 1 and re.search(r'if\s*\(\s*!measureHeap\s*\)\s*return[^;]*;.*HeapSummary\(', memory, re.S),
+      'map_packs walks the process heap only where the leak probe asked (measureHeap)')
+check(re.search(r'\bbool\s+measureHeap\s*=\s*false', srcscan.code(packs)), 'measureHeap is off until asked')
+check(not re.search(r'HeapSummary|HeapWalk|MeasureHeap', srcscan.code(src)), 'the props never ask for the heap walk')
+pack_tick = srcscan.code(srcscan.function(packs, 'Tick') or '')
+check(re.search(r'!closed\b.*closed\s*=\s*TryClose\(', pack_tick, re.S), 'at most one pack is closed a tick (its dtor is milliseconds)')
+check('TryClose(' not in srcscan.code(srcscan.function(packs, 'Release') or 'TryClose('), 'a lease let go closes nothing in the props\' own tick')
+# A name's first hit loads its model or collision: the build worker's, not StartBatch's.
+check(srcscan.order(srcscan.function(src, 'BuildThread') or '', 'RouterUp', 'Gate', 'MakePreload', 'RouterDown'),
+      'the build worker finds the batch\'s names (Gate) under its router, before the Preloads')
+check(not srcscan.calls(srcscan.function(src, 'StartBatch'), 'Gate'), 'StartBatch loads nothing on the game thread')
+check(srcscan.calls(watch, 'WatchShare'), 'WatchStep reads a share of the block a tick, not all of it in one')
+# The packs of the start are asked as the mission loads, and let go only once the blocks hold their own.
+check(srcscan.calls(srcscan.function(src, 'TakeTable'), 'LeaseStart'), 'the start\'s packs are asked with the table')
+check(srcscan.order(srcscan.function(src, 'Prefetch'), 'NewBlock', 'DropStart'), 'the start\'s lease goes after the blocks have theirs')
+check(srcscan.calls(srcscan.function(src, 'LetGoAll'), 'DropStart'), 'a map left before its first tick lets the start\'s lease go')
+
 print(f'OK {checks} checks')

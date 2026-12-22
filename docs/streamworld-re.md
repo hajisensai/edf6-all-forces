@@ -430,6 +430,8 @@ EDF.dll TimeDateStamp 0x678CCB46，地址都是 RVA。只做了静态分析（`v
   - 叶块的 `L+0xF8` 指回自身，释放插件建的缓冲。
 - **块被析构**（slot 2）：只做指针复位，Havok 的收尾交给 tick 或场景结束。
 
+**退役 3 步为什么够**（2026-12-22 核对）：`kRetireFrames` 数的是逻辑步（`GameFrame()`），一帧最多跑 3 步（`0x11A2F76`），第 3 步过后至少已跨过一帧末的渲染栅栏 `0x111CC20`；远景块、地表粗块和地形破坏换下的顶点缓冲都是先换指针再退役，不涉及 Umbra 登记的增删。物件 Preload 不同，要先退出剔除（`docs/streamworld-objects-re.md` §3.4）。
+
 ### 9.9 第 3 步的实现（`src/streamworld.cpp`，2026-12-14，未实机）
 
 实现时补的结论（地址都是 EDF.dll RVA，汇编核过的标「核」）：

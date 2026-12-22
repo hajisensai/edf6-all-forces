@@ -114,7 +114,8 @@ struct StreamObj {
 
 1. 块进入范围：工作线程逐件 `0x1169B0`，每件结果写回槽，`st = Ready`。
 2. 游戏线程每帧（物理步之外，`streamworld-re.md` §9.7 的位置）取至多 K 件 Ready：cinfo → 工厂 → slot 0 → 按改动表回放破坏（3.5）→ `st = Live`。
-3. 块离开范围：游戏线程逐件 Delete（每帧至多 K 件）→ 下一帧起检查 weak_ptr 过期 → 放 Preload。
+3. 块离开范围：游戏线程逐件 Delete（每帧至多 K 件）→ 下一帧起检查 weak_ptr 过期 → 退出剔除 → 两次渲染栅栏之后放 Preload。
+   - **剔除登记的次序（H，2026-12-22）**：Preload ctor `0x157580` 把渲染对象（+0xC0 / +0x180 / +0x240）的登记排进 `MapMgr+0x1E8`（`0x10A230`，存裸指针）；下一步开头 `0x705A60` → `0x11D9C0`（自旋锁 +0x198，+0x19C 非 0 时不跑）→ `0x10AAD0` 执行、`0x10AB70` 清空，`0x11B27D0` 建 umbra Object。退出是 `0x11B2880(渲染对象)`（可重复调），原版只经 Preload vtable 槽 1 `0x159370`，而那只在 MapObject 析构时走到。所以没挂过对象的 Preload 不会自己退出剔除，直接释放会让剔除线程的 `OcclusionQueryResultData::setResult` 打到析构后的单元。
 4. 退关 / 换图（`0x119290` 之前，接 `streamworld-re.md` §9.8 的退关钩子）：先同步删完自己的全部对象并放掉 Preload，再让原版清 MapResource。MapResource 被清后还持有 Preload 会悬垂。
 5. 工作线程上的 Preload 任务在退关时必须先 join，不能被丢弃。
 

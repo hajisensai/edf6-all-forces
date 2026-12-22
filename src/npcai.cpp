@@ -2168,6 +2168,9 @@ bool PickUp(Soldier& s,unsigned char* h,const float* pos,ULONGLONG ms) noexcept;
 // the point once it is near.
 constexpr float kPointArrive=6.0f;   // m: the top this near its place has reached the order's point
 constexpr float kPointFollow=30.0f,kTopKeep=5.0f;
+float PointArrive(npc::formation::Shape s) noexcept {
+    return kPointArrive+(s==npc::formation::Shape::stock ? Cfg().npcGuardRadius*0.5f : 0.0f);
+}
 bool Pursue(Soldier& s,unsigned char* h,const float* pos,Squad* q,const unsigned char* root,ULONGLONG ms,const char** move) noexcept {
     float left=0.0f;
     const auto* top=static_cast<const unsigned char*>(q->top.obj);
@@ -2184,7 +2187,7 @@ bool Pursue(Soldier& s,unsigned char* h,const float* pos,Squad* q,const unsigned
     *move=c.order==Order::move ? "move order" : "attack-move";
     if(q->top.Is(h)) {
         const Order was=c.order;
-        c.order=mapcmd::Arrive(c.order,left,kPointArrive+(q->guardShape==npc::formation::Shape::stock ? Cfg().npcGuardRadius*0.5f : 0.0f));
+        c.order=mapcmd::Arrive(c.order,left,PointArrive(q->guardShape));
         if(c.order!=was)Log("NPCAI squad %p: at its %s point (%.0f,%.0f,%.0f): guarding it%s",h,was==Order::move ? "move" : "attack-move",
                             c.at[0],c.at[1],c.at[2],&c==&q->goalCmd ? " (its own goal)" : "");
     }
@@ -5001,6 +5004,7 @@ int NpcSquadMembers(const void* top,ObjRef* out,int most) noexcept {
         return k;
     } __except(EXCEPTION_EXECUTE_HANDLER){return 0;}
 }
+float NpcOrderReach() noexcept { return PointArrive(npc::formation::Shape::stock); }
 int NpcPathPoints(const void* human,float* out,int most,bool* onNavmesh) noexcept {
     const Soldier* const s=FindSoldier(human);
     if(!s || !out || !onNavmesh || most<=0)return 0;

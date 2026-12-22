@@ -1,4 +1,11 @@
-// A dynamic obstacle in the stock AI's navmesh worlds (docs/streamworld-props.md §5; the stock caller is the vehicles'
+// A prop in the stock AI's worlds: what the agents steer round (Register) and what their paths go round (Graphs / Open).
+//
+// The paths: hkaiPathfindingUtil over the baked graph, whose faces under an object carry its group (ai_ground_logic.h). The
+// obstacles below are not part of it.
+//
+// A dynamic obstacle of the local avoidance (the world's +0x20D0, hkaiCollisionAvoidance::System: 0xF27C0 -> 0xEA7C0 ->
+// 0xD57780; the silhouettes that cut the graph are another system's): an agent whose path leads into one is pushed aside
+// within a few metres of it, no path is searched round it (docs/streamworld-props.md §5; the stock caller is the vehicles'
 // ai_obstacle, 0x62C990 -> 0x62D066):
 //   0xEBCE0(aiMgr [image+0x20B2AB8], std::shared_ptr<Obstacle>* out, int world, const Cinfo*) looks the world up
 //   (0xEC8C0; none: out null), makes the obstacle (0xF2630: 0x70 bytes, ctor 0xEA500 copies the transform and adds every
@@ -11,6 +18,7 @@
 // optional filter whose u16 +0x40 is the layer (null: 0xFFFF, every layer).
 // Game thread (the Havok allocator's thread-local router; the stock calls it from an object's update). No fault handler.
 #pragma once
+#include "ai_ground_logic.h"
 #include "edf_layout.h"
 #include "memory.h"
 #include "plugin_log.h"
@@ -28,6 +36,46 @@ inline constexpr unsigned char kRegisterSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x8
                                                0x4C,0x8B,0xF1,0x41,0x8B,0xD0,0xE8,0xB5,0x0B,0x00,0x00};
 constexpr int kWorlds=2;            // the stock's two AI worlds (0 and 1: the character sizes)
 constexpr std::uint32_t kMostPoints=16;
+
+// The worlds: a list at the manager's +0x28 (a node: next +0, key +0x10, ai::World* +0x18: 0xEB8B0's walk of it), each with its
+// graph's metadata at +0x28.
+constexpr std::size_t kWorldList=0x28,kNodeWorld=0x18,kWorldMeta=0x28;
+// The graphs' metadata, whole or none. Game thread, for this tick (a map's end takes the worlds down).
+struct Graphs {
+    const unsigned char* meta[kWorlds]{};
+    int n=0;
+    // Whether every world's graph has a group for `record`.
+    bool Have(std::uint32_t record) const noexcept {
+        for(int i=0;i<n;++i)if(!aiground::Links(meta[i],record))return false;
+        return n>0;
+    }
+};
+inline Graphs GraphsNow() noexcept {
+    Graphs g;
+    const unsigned char* const mgr=At<unsigned char*>(image,kAiMgr);
+    if(!mgr || !Readable(mgr,0x80))return {};
+    const unsigned char* const head=At<unsigned char*>(mgr,kWorldList);
+    if(!head || !Readable(head,8))return {};
+    for(const unsigned char* node=At<unsigned char*>(head,0);node && node!=head;node=At<unsigned char*>(node,0)) {
+        if(g.n==kWorlds || !Readable(node,kNodeWorld+8))return {};
+        const unsigned char* const world=At<unsigned char*>(node,kNodeWorld);
+        if(!world || !Readable(world,kWorldMeta+8))return {};
+        const unsigned char* const meta=At<unsigned char*>(world,kWorldMeta);
+        if(!meta || !Readable(meta,0x14))return {};
+        g.meta[g.n++]=meta;
+    }
+    return g;
+}
+// The record's object is destroyed: queued as the stock's own destruction queues it, for every world's next step.
+constexpr unsigned kMarkDestroyed=0xEC160;
+inline constexpr unsigned char kMarkDestroyedHead[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x6C,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x57};
+inline bool Open(std::uint32_t record) noexcept {
+    static const bool code=Matches(kMarkDestroyed,kMarkDestroyedHead,sizeof kMarkDestroyedHead);
+    unsigned char* const mgr=At<unsigned char*>(image,kAiMgr);
+    if(!code || !mgr)return false;
+    reinterpret_cast<void(__fastcall*)(unsigned char*,int,bool)>(image+kMarkDestroyed)(mgr,static_cast<int>(record),true);
+    return true;
+}
 
 struct alignas(16) Cinfo {
     std::uint64_t head=0;
