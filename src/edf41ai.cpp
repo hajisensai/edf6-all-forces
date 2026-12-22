@@ -160,6 +160,7 @@ struct Entry {
     unsigned pickMask=0;
     bool haveTarget=false;
     float dist=0.0f;                 // horizontal distance to the target at the last tick
+    float reach=0.0f;                // its distance in 3D (4.1's stop radius)
     float target[3]{};
     // the arms' aim (arms_l, arms_r): bone, the bones below it, the eased angles, the animation's local of the arm
     // bone and what this file last wrote there (the CAS may or may not write it again before the next build)
@@ -302,6 +303,10 @@ float FlatDistance(void* self,const float* target) noexcept {
     const float dx=target[0]-me[0],dz=target[2]-me[2];
     return std::sqrt(dx*dx+dz*dz);
 }
+float Reach(void* self,const float* target,float flat) noexcept {
+    const float dy=target[1]-reinterpret_cast<const float*>(static_cast<char*>(self)+kPosAt)[1];
+    return std::sqrt(flat*flat+dy*dy);
+}
 
 void DropWeapons(Entry& e) noexcept;
 void EraseEntry(const void* self) noexcept {
@@ -370,7 +375,8 @@ void Tick(void* self) noexcept {
     if(have) {
         e->target[0]=target[0]; e->target[1]=target[1]; e->target[2]=target[2];
         e->dist=FlatDistance(self,target);
-        const hector::Event ev=controlled ? hector::Event::None : hector::Step(e->cycle,e->cfg,e->rng,e->dist);
+        e->reach=Reach(self,target,e->dist);
+        const hector::Event ev=controlled ? hector::Event::None : hector::Step(e->cycle,e->cfg,e->rng,e->dist,e->reach);
         if(ev==hector::Event::BackoffStart)
             Log("EDF41AI backoff start %p dist %.1f stop radius %.1f walks backward for %d frames",self,e->dist,e->cycle.stopRadius,e->cycle.retreatLeft);
         else if(ev==hector::Event::BackoffEnd)
@@ -856,7 +862,7 @@ bool __fastcall MoveToHook(void* self,const float* goal,float a,float b,float sp
         const Entry* e=Find(self);
         if(e && EnemyControlTargetActive(self))return false;
         if(e) {
-            const hector::Walk walk=hector::Steer(e->cycle,e->cfg,e->dist,e->haveTarget);
+            const hector::Walk walk=hector::Steer(e->cycle,e->reach,e->haveTarget);
             speed=walk.speed;
             if(walk.takeover) {
                 // along the body's own facing (its matrix's z row, flattened), forward or backward: 4.1's walk command
