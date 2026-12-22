@@ -28,6 +28,10 @@ python autoturret\tools\build.py uninstall    （按安装清单恢复，别的 
 它写 `Mods/WEAPON/`（防空车、玻尔斯的呼叫和炮）、`Mods/OBJECT/`（关卡防空车 `V603_FLAK_*`、NPC 泰坦 `VEHICLE404_BIGTANK_AI` 和其它关卡坦克，见 `autoturret/tools/npc_recoil.py`）以及 `WEAPONTEXT` 里这几辆车的说明行，只改自己的行；
 做了什么记在 `Mods/.edf6at_data.json`（含备份），卸载照它恢复。这些数据不依赖插件也能用：插件被停用或删掉时，这些炮照原版方式开火，只是没有自瞄和近炸引信。
 
+## Shader SGO 编辑工具
+
+`tools/shader_edit.py` 能读取散装 SGO 或直接从 `DX11.cpk` 导出模型和地形着色器，支持 DXBC、汇编和 HLSL 工作流。按 technique、pass 和阶段选择要编辑的槽位，再生成独立的 SGO。命令和依赖见 [Shader SGO 编辑说明](docs/shader-sgo.md)。
+
 ## 功能
 
 2026-10-11 支援入场不再受视野或视距限制：只检查物理地形和安全移动通道，先部署再由 AI 继续导航。网络确认是自动对象同步，不是人工审批；见 [实时支援说明](docs/feedback-2026-10-11-live-support.md)。

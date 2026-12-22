@@ -9596,6 +9596,15 @@
     "tools/terrain_check.py"
    ]
   },
+  "shader_sgo": {
+   "labels": [
+    "pylib-model",
+    "test-data"
+   ],
+   "scripts": [
+    "tests/test_shader_sgo.py"
+   ]
+  },
   "shkt_check": {
    "labels": [
     "autoturret-tools",
@@ -10545,7 +10554,6 @@
     "worldmap"
    ],
    "scripts": [
-    "tests/edf41_material_shader_contract_audit.py",
     "tests/terrain_shader_native_audit.py",
     "tools/terrain_check.py"
    ]
