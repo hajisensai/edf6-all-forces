@@ -114,6 +114,14 @@ void Runs() {
 void Above() {
     unsigned char* const base=static_cast<unsigned char*>(VirtualAlloc(nullptr,0x10000,MEM_RESERVE,PAGE_NOACCESS));
     const unsigned char code[]={0xC3};
+    {
+        alignas(16) const float four[4]={1,2,3,4};
+        auto* const data=static_cast<float*>(edf::AllocateNearData(base,four,sizeof(four)));
+        const auto away=reinterpret_cast<unsigned char*>(data)-reinterpret_cast<const unsigned char*>(base);
+        Check(data && data[3]==4.0f && away==static_cast<std::int32_t>(away) && Protection(reinterpret_cast<unsigned char*>(data))==PAGE_READWRITE,
+              "AllocateNearData: the data within a rel32, writable, not executable");
+        if(data) { data[3]=5.0f; Check(data[3]==5.0f,"AllocateNearData: written again"); }
+    }
     auto* const page=static_cast<unsigned char*>(edf::AllocateCodeAbove(base,base+0x40000000,code,sizeof(code)));
     Check(page && page>=base+0x10000 && page+0x1000<=base+0x40000000 && page[0]==0xC3 &&
           Protection(page)==PAGE_EXECUTE_READ,"AllocateCodeAbove: past the reserved range, before the limit, executable");

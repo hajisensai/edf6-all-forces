@@ -100,11 +100,9 @@ bool InstallBigWorld() noexcept {
             Log("BIGWORLD: unexpected EDF.dll code: the physics world stays +-3000 m");
         else {
             alignas(16) const float four[4]={want,want,want,want};
-            void* const at=edf::AllocateNearCode(image+kBoundsNext,reinterpret_cast<const unsigned char*>(four),sizeof(four));
+            void* const at=edf::AllocateNearData(image+kBoundsNext,four,sizeof(four));   // written again by BigWorldForMap
             const std::int64_t rel=at ? static_cast<unsigned char*>(at)-(image+kBoundsNext) : 0;
-            DWORD was=0;
-            if(!at || (reinterpret_cast<std::uintptr_t>(at)&15) || rel<INT32_MIN || rel>INT32_MAX ||
-               !VirtualProtect(at,sizeof(four),PAGE_READWRITE,&was))   // data: written again by BigWorldForMap
+            if(!at || (reinterpret_cast<std::uintptr_t>(at)&15) || rel<INT32_MIN || rel>INT32_MAX)
                 Log("BIGWORLD: no aligned page within reach: the physics world stays +-3000 m");
             else {
                 const auto disp=static_cast<std::int32_t>(rel);
