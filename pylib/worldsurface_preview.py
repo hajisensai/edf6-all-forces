@@ -175,7 +175,7 @@ class Scene:
     def run(self, *args) -> None:
         r = subprocess.run([self.check, *map(str, args)], capture_output=True, text=True, check=False)
         if r.returncode:
-            raise ValueError(f'{args[0]}: {r.stdout}{r.stderr}')
+            raise ValueError(f'{args[0]}: exit {r.returncode:#x} {r.stdout}{r.stderr}')
 
     def built(self, *what) -> Built:
         out = os.path.join(self.tmp, 'dump.bin')

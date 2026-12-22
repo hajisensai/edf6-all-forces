@@ -60,6 +60,11 @@ def _is_pack(name: str) -> bool:
     return name.startswith(PACK_PREFIXES) and name.endswith(PACK_KINDS)
 
 
+def is_pack_of(name: str, place: str) -> bool:
+    """A map pack `place`'s objects are in: its own woods and buildings, and the trees every place shares."""
+    return _is_pack(name) and any(name[:-4] == p + 'TREES' or name.startswith(f'{p}{place.upper()}_') for p in PACK_PREFIXES)
+
+
 def is_woods(name: str) -> bool:
     """A file tools/worldmap_surface.py pack writes a place's woods in."""
     return _is_place(name, '.PROPS') or (name.startswith('EDF6WOOD_') and name.endswith(PACK_KINDS))

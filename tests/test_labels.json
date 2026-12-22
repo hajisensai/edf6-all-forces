@@ -10182,6 +10182,30 @@
     "tools/terrain_check.py"
    ]
   },
+  "streamworld_layers": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-native",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_streamworld_layers.py",
+    "tools/terrain_check.py"
+   ]
+  },
   "streamworld_net": {
    "labels": [
     "plugin-core",

@@ -443,9 +443,14 @@ def place_problems(launch: list[str], place: str) -> list[str]:
              (f"STREAMWORLD place {name}: the script's Map is given ", 'the script\'s Map was not redirected to its base map'),
              (f'STREAMWORLD place {place}: site ', 'its heights were not read'),
              ('BIGWORLD the physics world built again at +-6000 m', 'the physics world was not built again at +-6000 m'),
-             (f'STREAMWORLD live on {name}:', 'the streamed ground never went live on it'))
+             (f'STREAMWORLD live on {name}:', 'the streamed ground never went live on it'),
+             *((f'STREAMWORLD far tile {n}: corner (', f'far tile {n} was never drawn') for n in range(5)),
+             (f'SWPROP table {name} templates=', 'its woods were not read'),
+             ('SWPROP ready block=', 'no block of its woods was ever laid out'))
     out = [f'{name}: {why}' for text, why in wants if not any(text in r for r in launch)]
-    return out + [r[r.find('STREAMWORLD refused'):] for r in launch if 'STREAMWORLD refused' in r]
+    bad = ('STREAMWORLD refused', 'umbra box is not finite', 'is in no open pack nor the map')
+    lost = [r for r in launch if 'SWPROP ready block=' in r and ' failed=0 ' not in r]
+    return out + [r.partition(' ')[2] for r in launch if any(b in r for b in bad)] + [r.partition(' ')[2] for r in lost]
 
 
 def table(result: dict, label: str = '') -> tuple[list[str], bool]:

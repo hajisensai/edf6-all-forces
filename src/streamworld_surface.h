@@ -1,4 +1,4 @@
-// What covers the streamed ground, pure part (docs/streamworld-data.md section 10, docs/streamworld-re.md section 12): no Windows,
+// What covers the streamed ground, pure part (docs/streamworld-data.md section 10, docs/streamworld-re.md section 13): no Windows,
 // no game, so tools/streamworld_surface_check.cpp drives all of it.
 //  - Surface: a real place's cover (EDF6VehicleCrew.worldsurface.bin, pylib/worldsurface.py): class, water depth, imagery
 //    colour, roads; the test range has none (RangeCorner stands in);
@@ -539,7 +539,7 @@ inline void Cover3(BlockBuild& b,const Dressing& d) noexcept {
 }
 
 // ---------------------------------------------------------------------------------------------------- the far ground
-// Five of the pool's pieces, drawn by the near camera (the far camera's pass draws no FMB: docs/streamworld-re.md section 12):
+// Five of the pool's pieces, drawn by the near camera (the far camera's pass draws no FMB: docs/streamworld-re.md section 13):
 // four of 8192 m on 32 m cells round the player, one of 32768 m on 128 m cells. A tile's leaf is hidden where finer ground
 // lies over it: a 32 m tile's leaf is one near block, the 128 m tile's leaf 4 x 4 of the 32 m tiles' leaves.
 constexpr int kFarTiles=5,kFarMid=4;

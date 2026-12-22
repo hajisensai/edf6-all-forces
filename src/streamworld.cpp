@@ -12,7 +12,7 @@
 //    of 0x11B2870); the leaf's vertices drawn from a copy G of the chunk with a vertex buffer of its own (VbBuild
 //    0x115F970 on the device FieldRender's build ran with), L+0xF8 -> G, the old G freed kRetireFrames later (the render
 //    thread may hold it); the ground's index buffer is the chunk's own (the grid's triangles never change);
-//  - what covers it (streamworld_surface.h; docs/streamworld-re.md section 12): G's meshes are ours: the ground with a splat of
+//  - what covers it (streamworld_surface.h; docs/streamworld-re.md section 13): G's meshes are ours: the ground with a splat of
 //    the block's own, then its water, its roads and their paint, each with an index buffer of its own over G's vertices.
 // The pool's last surface::kFarTiles blocks are never planned: their leaves draw the ground past the others on coarse cells
 // (FarTick), their bodies stay parked.
@@ -104,7 +104,7 @@ constexpr std::size_t kChunkSize=0x190,kChunkBox=0x10,kChunkRender=0x30,kRenderL
                       kChunkWorld=0x100,kChunkVb=0x140;
 // A chunk's meshes: a vector at +0x168 (its elements +0x170, their count +0x180) of kMeshSize each: the index buffer's wrapper,
 // the splat grid's cell size, cells a side and corner (model x, z), two flag bytes and the shader's index by the layers a cell
-// blends, the splat's and the layer lists' wrappers (0x10D8A0 makes them out of the FMB; docs/streamworld-re.md section 12).
+// blends, the splat's and the layer lists' wrappers (0x10D8A0 makes them out of the FMB; docs/streamworld-re.md section 13).
 constexpr std::size_t kChunkMeshes=0x170,kChunkMeshCount=0x180,kMeshSize=0xA0,kMeshIb=0x08,kMeshCell=0x30,kMeshCells=0x38,
                       kMeshCorner=0x40,kMeshFlags=0x48,kMeshShader=0x4C,kMeshSplat=0x50,kMeshLists=0x78,kWrapper=0x28,kBuffer=0x20;
 constexpr std::uint32_t kFlags4=0x404,kFlags8=0x808,kShader4=3,kShader8=4;   // four / eight layers a cell

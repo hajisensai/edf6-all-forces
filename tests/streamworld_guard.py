@@ -58,4 +58,31 @@ for h in (-499.0, 0.0, 1.5, 1234.567, 3499.9):
     q = streamworld.quantize(h)
     check(streamworld.dequantize(q) <= np.float32(h) and (q == 65535 or streamworld.dequantize(q + 1) > np.float32(h)),
           f'{h} rounds down to its sample')
+
+# The surface's numbers (src/streamworld_surface.h, src/streamworld.cpp) and the generators' (pylib/worldsurface.py, streamworld_layers.py)
+import streamworld_layers as layers  # noqa: E402
+import worldsurface as ws  # noqa: E402
+
+with open(os.path.join(ROOT, 'src', 'streamworld_surface.h'), encoding='utf-8') as f:
+    header = f.read()
+with open(os.path.join(ROOT, 'src', 'streamworld.cpp'), encoding='utf-8') as f:
+    runtime = f.read()
+
+
+def tint(name: str) -> tuple[int, ...]:
+    m = re.search(rf'\b{name}\{{([^}}]+)\}}', header)
+    check(m, f'src/streamworld_surface.h defines {name}')
+    return tuple(round(255 * eval(v, {'__builtins__': {}})) for v in m.group(1).split(','))  # noqa: S307 - our own source's numbers
+
+
+check((tint('kOrange'), tint('kGreen'), tint('kBlue')) == (layers.ORANGE, layers.GREEN, layers.BLUE), 'the tints')
+m = re.search(r'kDetailMean=([\d.]+),kGroundLit=([\d.]+)', header)
+check(m and float(m.group(2)) == layers.GROUND_LIT and abs(float(m.group(1)) * 255 - layers.DETAIL_MEAN) < 0.5, 'the detail mean and the ground\'s gain')
+m = re.search(r'kNearFirst=(-?\d+),kNearBlocks=(\d+)', header)
+check(m and (int(m.group(1)), int(m.group(2))) == (ws.NEAR_FIRST, ws.NEAR_BLOCKS), 'the near blocks')
+m = re.search(r'kRoadCell=([\d.e+]+)f', runtime)
+check(m and float(m.group(1)) == layers.ROAD_CELL, 'the road material\'s cell')
+m = re.search(r'kFarTiles=(\d+)', header)
+check(m and streamworld.POOL - int(m.group(1)) >= streamworld.RING, 'the far tiles leave the ring its slots')
+check(ws.SLOPE_STEP / 2 * max(abs(x) for c in ws.CLUMPS for x, _, _ in c) < ws.FOOT_MISS, 'a clump\'s slope step keeps its trunks in the ground')
 print(f'streamworld_guard: {checks} checks')
