@@ -114,6 +114,7 @@ namespace { std::int32_t Kind(const void* v,int i) noexcept{std::int32_t k[4]{};
 PluginBody BodyOf(const void* v) noexcept{return static_cast<PluginBody>(Kind(v,0));}
 bool ZwRingGunWeapon(const unsigned char*,const unsigned char*) noexcept{return false;}   // no V9 here
 bool IsHelicopter(const void* v) noexcept{return Kind(v,1)!=0;}
+bool IsPrimerVehicle(const void*) noexcept{return false;}
 bool IsPlayerJet(const void* v) noexcept{return Kind(v,2)!=0;}
 bool IsSub(const void* v) noexcept{return Kind(v,3)!=0;}
 bool ReadRound(const unsigned char* w,RoundModel* out) noexcept{

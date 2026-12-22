@@ -42,9 +42,7 @@ class Game:
     def read(self, folder: str, name: str) -> bytes:
         """The file folder/name (case-insensitive), decompressed."""
         e = self.cpk.index[self._key(folder, name)]
-        with open(self.cpk.path, 'rb') as h:
-            h.seek(self.cpk.base + int(e['FileOffset']))
-            data = h.read(int(e['FileSize']))
+        data = self.cpk.stored(e)
         return crilayla.decompress(data) if int(e['ExtractSize']) != int(e['FileSize']) else data
 
 

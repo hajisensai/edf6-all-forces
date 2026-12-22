@@ -8,14 +8,13 @@ Run with ``python -B tests/edf41_material_shader_contract_audit.py`` on Windows.
 from __future__ import annotations
 
 import argparse
-import ctypes
 import hashlib
-import os
 from pathlib import Path
 import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+from dxbc import disassemble  # noqa: E402
 import gamedir  # noqa: E402
 import legacy_assets  # noqa: E402
 import mdb  # noqa: E402
@@ -25,30 +24,6 @@ import sgo  # noqa: E402
 
 SHADERS = ('SND_MECH.SGO', 'SND_CHARA_2COLORCHANGE.SGO')
 SAMPLES = ('OBJECT/VEHICLE301_TANK.RAB', 'OBJECT/ARMYANDENGINEER.MRAB', 'OBJECT/HECTOR.MRAB')
-
-
-def disassemble(data: bytes) -> str:
-    """Use Microsoft's shipped disassembler; release its ID3DBlob on every path."""
-    if os.name != 'nt':
-        raise RuntimeError('shader audit requires Windows d3dcompiler_47.dll')
-    library = ctypes.WinDLL('d3dcompiler_47.dll')
-    call = library.D3DDisassemble
-    call.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint,
-                     ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p)]
-    call.restype = ctypes.c_long
-    raw = ctypes.create_string_buffer(data)
-    blob = ctypes.c_void_p()
-    result = call(raw, len(data), 0, None, ctypes.byref(blob))
-    if result < 0 or not blob.value:
-        raise ValueError(f'D3DDisassemble failed: HRESULT {result & 0xFFFFFFFF:#x}')
-    table = ctypes.cast(blob, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
-    release = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(table[2])
-    try:
-        get_pointer = ctypes.WINFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p)(table[3])
-        get_size = ctypes.WINFUNCTYPE(ctypes.c_size_t, ctypes.c_void_p)(table[4])
-        return ctypes.string_at(get_pointer(blob), get_size(blob)).decode('utf-8').rstrip('\0')
-    finally:
-        release(blob)
 
 
 def archives(root: str) -> dict[str, rootcpk.Game]:

@@ -98,9 +98,7 @@ class Maps:
         if got is None:
             return None
         c, e = got
-        with open(c.path, 'rb') as h:
-            h.seek(c.base + int(e['FileOffset']))
-            data = h.read(int(e['FileSize']))
+        data = c.stored(e)
         return crilayla.decompress(data) if int(e['ExtractSize']) != int(e['FileSize']) else data
 
     def read(self, name: str, stock: bool = False) -> bytes | None:

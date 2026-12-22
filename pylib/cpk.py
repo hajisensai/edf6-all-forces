@@ -9,6 +9,7 @@ The @UTF tables are stored under CRI's standard byte mask, which is a fixed
 keystream rather than a secret, so the reader unmasks and parses them directly
 instead of shelling out to a tool that would have to be downloaded and trusted.
 """
+import os
 import struct
 
 _KEYSTREAM = bytearray()
@@ -102,6 +103,47 @@ def _read_block(path, offset):
         return head[:4], handle.read(struct.unpack_from('<Q', head, 8)[0])
 
 
+def _exact(f, at, n):
+    f.seek(at)
+    b = f.read(n)
+    if len(b) != n:
+        raise ValueError(f'short read at {at}')
+    return b
+
+
+def rab(e):
+    return e['FileName'].upper().endswith(('.RAB', '.MRAB')) and e['FileSize'] == e['ExtractSize']
+
+
+def members(header):
+    if header[:4] != b'SSA\0':
+        raise ValueError('not SSA')
+    count, table = struct.unpack_from('<II', header, 20)
+    for i in range(count):
+        p = table + 32 * i
+        size, flag, off = struct.unpack_from('<I4xI8xQ', header, p + 4)
+        yield p + 24, size, flag, off
+
+
+def read_shared(f, entry):
+    at = HEADER_SECTOR + entry['FileOffset']
+    limit = entry['FileSize']
+    if not rab(entry):
+        return _exact(f, at, limit)
+    first = struct.unpack_from('<I', _exact(f, at, 12), 8)[0]
+    if not 40 <= first <= min(limit, 16 << 20):
+        raise ValueError('bad header')
+    data = bytearray(_exact(f, at, first))
+    hd = False
+    for field, n, flag, off in members(data):
+        if len(data) + n >= (1900 << 20) or off + n > limit or off < first or (not flag and (hd or off != len(data))):
+            raise ValueError('invalid member span')
+        hd |= bool(flag)
+        struct.pack_into('<Q', data, field, len(data))
+        data.extend(_exact(f, at + off, n))
+    return bytes(data)
+
+
 class Cpk:
     """One archive, its table of contents read once."""
 
@@ -109,6 +151,9 @@ class Cpk:
         self.path = path
         _, header_block = _read_block(path, 0)
         self.header = next(parse_utf(header_block)[3]())
+        # compact_cpk keeps HD spans in the CPK. Installer consumers need canonical contiguous RABs.
+        self.shared = (self.header.get('EnableFileCrc') == 0 and
+                       os.path.isfile(os.fspath(path) + '.recovery'))
         toc_at = int(self.header['TocOffset'])
         # File offsets in the table count from the end of the 0x800-byte header
         # sector, not from TocOffset or ContentOffset. EDF6's Root.cpk puts its
@@ -133,11 +178,15 @@ class Cpk:
                 continue
             yield entry['DirName'], entry['FileName']
 
+    def stored(self, entry):
+        with open(self.path, 'rb') as handle:
+            if self.shared and rab(entry):
+                return read_shared(handle, entry)
+            return _exact(handle, self.base + int(entry['FileOffset']), int(entry['FileSize']))
+
     def read(self, directory, name):
         entry = self.index[(directory, name)]
-        with open(self.path, 'rb') as handle:
-            handle.seek(self.base + int(entry['FileOffset']))
-            data = handle.read(int(entry['FileSize']))
+        data = self.stored(entry)
         if int(entry['ExtractSize']) != int(entry['FileSize']):
             raise NotImplementedError('%s/%s is CRILAYLA compressed' % (directory, name))
         return data

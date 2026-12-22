@@ -984,13 +984,48 @@ class ApiTests(unittest.TestCase):
         self.assertEqual((out['running'], out['code']), (False, 3))
         self.assertTrue(api._on_closing())
 
+    def test_optimization_only_on_explicit_toggle(self):
+        with tempfile.TemporaryDirectory() as game:
+            api = installer_ui.Api()
+            api._game = game
+            start = threading.Event()
+            finish = threading.Event()
+
+            def optimize(folder, enabled, idle, progress):
+                progress(1, 3, 'Root.cpk', False)
+                start.set()
+                finish.wait(5)
+
+            with patch.object(installer_ui.compact_cpk, 'optimize', side_effect=optimize) as run, \
+                    patch.object(installer_ui.allforces_launch, 'is_installed', return_value=True):
+                api.info()
+                run.assert_not_called()
+                self.assertIn('error', api.optimize_archives(True, game + '-other'))
+                run.assert_not_called()
+                try:
+                    self.assertEqual(api.optimize_archives(True, game), {'state': 'packing'})
+                    self.assertTrue(start.wait(2))
+                    self.assertIn('Root.cpk', api.launch_status()['progress'])
+                    self.assertFalse(api._on_closing())
+                    self.assertIn('error', api.optimize_archives(False, game))
+                    self.assertIn('error', api.start_task('install'))
+                    run.assert_called_once()
+                finally:
+                    finish.set()
+                for _ in range(100):
+                    if api.launch_status()['state'] == 'idle':
+                        break
+                    time.sleep(0.01)
+                self.assertTrue(api._on_closing())
+                self.assertFalse(api.launch_status()['error'])
+
     def test_exposed_names(self) -> None:
         public = {n for n in dir(installer_ui.Api) if not n.startswith('_')}
         self.assertEqual(public, {'info', 'set_language', 'workshop', 'pick_game', 'start_task', 'task_output', 'task_input',
                                   'task_end_input', 'task_cancel', 'feedback_prepare', 'feedback_add_screenshots',
                               'feedback_check_screenshots', 'feedback_show_logs', 'feedback_send', 'account_login',
                               'installer_update_check', 'installer_update_download', 'dismiss_crash',
-                              'launch_allforces', 'launch_status',
+                              'launch_allforces', 'launch_status', 'optimize_archives',
                               'window_minimize', 'window_toggle_maximize', 'window_close'})
         api = installer_ui.Api(env={})
         self.assertFalse([n for n in vars(api) if not n.startswith('_')], 'state stays out of the page')
