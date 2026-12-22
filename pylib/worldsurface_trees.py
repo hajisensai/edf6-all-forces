@@ -341,6 +341,13 @@ def place_woods(place: str, trees: list[ws.Tree], height, donor_mad: bytes,  # n
     return packs, table
 
 
+def trunks(table: dict) -> list[tuple[float, float]]:
+    """Every trunk's world (x, z) of a place's table: a clump's stand up to several metres off the clump's own middle."""
+    of = {stem_of(kind, slope): (kind, slope) for kind, slope in variants()}
+    return [(x, z) for b in table['blocks'] for o in b['objects']
+            for x, z, _ in ws.trees_of(ws.Tree(o['pos'][0], o['pos'][2], of[o['model']][0], int(o['yaw_deg']), (0, 0), of[o['model']][1]))]
+
+
 def merged(a: dict, b: dict) -> dict:
     """Two tables of one place (its buildings, its trees) as one."""
     for f in ('format', 'version', 'data_version', 'block_m'):

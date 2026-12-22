@@ -34,11 +34,12 @@ import worldmap
 import worldmap_surface as tool
 import worldsurface as ws
 import worldsurface_preview as wv
+import worldsurface_trees
 
 BUILDINGS = r'D:\APP\edf6-models\worldmap_buildings'
 REACH = 1500                     # m from the origin, either axis: well inside the ground that stays (placenav.HALF)
-WALL, TREE = 2.0, 3.0            # m of ground a wall and a trunk keep for themselves: the 1 m drawing of the walls (1.5 m off at most) and
-FINE = 4                         # the 4 m one of the trunks are inside it; wall pixels a grid cell
+WALL, TREE = 2.0, 3.0            # m of ground a wall and a trunk keep for themselves: the 1 m drawing of the walls (1.5 m off at most) is
+FINE = 4                         # inside the first; wall pixels a grid cell
 SITE_SPREAD = 140                # m: a site's points round its middle
 GROUPS_APART = 50.0
 FLAT = 0.35                      # a vehicle's or a squad's place: the ground's slope over 8 m
@@ -58,6 +59,7 @@ class Ground:
             self.woods = building_plan.load_woods(f.read())
         from PIL import Image, ImageDraw
         from scipy import ndimage
+        from scipy.spatial import cKDTree
         n = pn.CELLS + 1
         fine = pn.CELLS * FINE + 1      # drawn at 1 m: the drawing drops a corner's fraction
         walls = Image.new('1', (fine, fine))
@@ -69,12 +71,12 @@ class Ground:
         # m from each node to a wall; a node is a wall's when one is in its cell
         wall = (ndimage.distance_transform_edt(~drawn)[::FINE, ::FINE] * (pn.CELL / FINE)).astype(np.float64) if drawn.any() else np.full((n, n), 1e6)
         self.walls = wall < pn.CELL / 2
-        trunks = np.zeros((n, n), bool)
-        for b in self.woods['blocks']:
-            for o in b['objects']:
-                i, j = round(o['pos'][0] / pn.CELL) + g.half, round(o['pos'][2] / pn.CELL) + g.half
-                if 0 <= i < n and 0 <= j < n:
-                    trunks[max(j - 1, 0):j + 2, max(i - 1, 0):i + 2] = True
+        # m from each node to a trunk, itself and not its cell: in a wood the few metres of a cell are the room there is
+        trunks = worldsurface_trees.trunks(self.woods)
+        trunk = np.full((n, n), 1e6)
+        if trunks:
+            line = (np.arange(n) - g.half) * pn.CELL
+            trunk = cKDTree(np.array(trunks)).query(np.stack(np.meshgrid(line, line), -1).reshape(-1, 2))[0].reshape(n, n)
         steep = pn.steep(g.y)
         ledge = np.zeros((n, n), bool)
         for dj, di in ((0, 0), (0, 1), (1, 0), (1, 1)):
@@ -84,7 +86,7 @@ class Ground:
         slope = np.hypot(gx, gz)
         edt = lambda m: ndimage.distance_transform_edt(~m) * pn.CELL if m.any() else np.full(m.shape, 1e6)  # noqa: E731
         # the open ground round each node
-        self.clear = np.minimum.reduce([wall - WALL, edt(trunks) - TREE, edt(wet), edt(ledge), edt(slope > FLAT)])
+        self.clear = np.minimum.reduce([wall - WALL, trunk - TREE, edt(wet), edt(ledge), edt(slope > FLAT)])
         parts, count = ndimage.label(~self.walls & ~ledge)
         sizes = np.bincount(parts.ravel())
         sizes[0] = 0

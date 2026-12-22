@@ -391,6 +391,9 @@ class Place(unittest.TestCase):
         self.assertEqual(set(far), {g['model'] for g in table['far']})
         ids = [o['id'] for blk in table['blocks'] for o in blk['objects']]
         self.assertEqual(len(set(ids)), len(self.trees()))
+        # every trunk read back of the table (what a mission's points keep clear of), a clump's not one at its middle
+        self.assertEqual(sorted(wt.trunks(table)), sorted((x, z) for t in self.trees() for x, z, _ in ws.trees_of(t)))
+        self.assertGreater(len(wt.trunks(table)), len(ids))
         self.assertEqual(sorted(m for g in table['far'] for m in g['members']), sorted(ids))
         self.assertTrue(all(len(g['members']) <= 64 for g in table['far']))
         for g in table['far']:
