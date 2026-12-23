@@ -131,8 +131,8 @@ void SayFit() noexcept {
             });
         bigworld::Box box{-1.0f,-1.0f};
         Standing(worlds,box);
-        Log("BIGWORLD world filter=%d events=%d modifiers=%d layers=%d half=%.0f top=%.0f kind=%s want=%.0f want_top=%.0f ini=%.0f%s",f.filter,
-            f.events,f.modifiers,f.layers,box.half,box.top,mapKind,mapWants.half,mapWants.top,Cfg().bigWorld,f.Whole() ? "" : ": NOT as the game leaves it: what meets what is wrong on this map");
+        Log("BIGWORLD world filter=%d events=%d modifiers=%d layers=%d half=%.0f top=%.0f kind=%s want=%.0f want_top=%.0f ini=%.0f whole=%d%s",f.filter,
+            f.events,f.modifiers,f.layers,box.half,box.top,mapKind,mapWants.half,mapWants.top,Cfg().bigWorld,f.Whole() ? 1 : 0,f.Whole() ? "" : " NOT as the game leaves it: what meets what is wrong on this map");
     } __except(EXCEPTION_EXECUTE_HANDLER){Log("BIGWORLD world filter=-1 events=-1 modifiers=-1 layers=-1: fault while reading the worlds");}
 }
 

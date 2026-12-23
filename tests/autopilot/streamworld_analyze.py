@@ -82,7 +82,7 @@ DROPS_BEFORE = 3           # blocks dropped on before the flight (src/streamworl
 MOST_LATE_MS = 500.0       # ms from a focus wanting its block to the block being live
 DEFAULT_DIST = 50000.0
 
-_FIELD = re.compile(r'(\w+)=(\S+)')
+_FIELD = re.compile(r'(\w+)=(\S*[^\s:])')   # a colon behind a value is the sentence's, not the value's
 _POOL = re.compile(r'STREAMWORLD map \S+: .*, (\d+) blocks \(\d+ in the ring\)')   # the pool's slots
 _MEMORY = re.compile(r'MEMORY (.+?): the game (\d+) MB committed \(peak (\d+)\), (\d+) MB in RAM')
 _STAMP = re.compile(r'^\[?(\d+):(\d+):(\d+(?:\.\d+)?)\]?\s+(\S+)')

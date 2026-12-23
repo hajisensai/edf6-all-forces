@@ -43,6 +43,13 @@ for key, was, now in (('the filter', 'filter=1', 'filter=0'), ('the event', 'eve
     check(len(wf.worlds([STANDING, WORLD.replace(was, now)])) == 1, f'{key} lost')
 check(len(wf.worlds([STANDING])) == 1 and len(wf.worlds([STANDING, WORLD, STANDING, START, FRAME])) == 1 and len(wf.worlds([STANDING, STANDING, WORLD])) == 1, 'a map whose worlds were not looked at')
 check(len(wf.worlds([])) == 1, 'no word at all')
+# The eighth run's own row (2026-12-23): what is not whole is said behind the numbers, and must not spoil the last of them.
+SAID = ('[13:40:38.614] BIGWORLD world filter=1 events=0 modifiers=3 layers=32 half=6000 top=6000 kind=stock want=6000 want_top=6000 '
+        'ini=6000: NOT as the game leaves it: what meets what is wrong on this map')
+check(all(wf.worlds([r], 6000.0) == [f'{wf.WHAT["events"]}: {r.partition(" ")[2]}'] for r in (SAID, SAID.replace('ini=6000:', 'ini=6000 whole=0'))) and
+      wf.worlds([SAID.replace('ini=6000: NOT as the game leaves it: what meets what is wrong on this map', 'ini=6000 whole=1').replace('events=0', 'events=1')], 6000.0) == [],
+      'the numbers of a row that is not whole')
+check(len(wf.worlds([WORLD.replace('events=1', 'events=-1')])) == 1, 'a dispatcher that could not be read')
 # The size: by the kind of map, a stock one's by the run's own ini.
 check(all(wf.worlds([standing(k, ini=i), START, world(k, ini=i)], i) == [] for k in SIZE for i in (0, 3000, 8000)), 'each kind of map its size')
 check(all(wf.worlds([standing(k, half=h, top=t), START, world(k)]) and wf.worlds([standing(k), START, world(k, half=h, top=t)])
