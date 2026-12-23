@@ -92,7 +92,7 @@ addHit `0xD93980`：若 `hit.fraction < this->earlyOut`，就把 `0x70` 字节�
 构造函数先禁用 1–29 层之间的所有碰撞（`0xD92A90`），再用 `0xD92E50(a, b)` 逐对开启，一共 141 对。与 **layer 22** 碰撞的层：`{15, 16, 17, 18, 19, 20, 26}`。
 
 - 15/16/17/18/20 层只在地图对象 / 建筑的创建代码里使用：`Preload_Structure 0x157580`、`Preload_Model 0x1555A0`、`Preload_AnimationModel 0x14EC50`、`MapObject_AnyObject 0x145060`、`MapObject_FixedCrashModel 0x13E260`（18）、`BuildingObject 0x7C7C20`（15/17）。所以射线**会打到建筑**（H）。
-- 地形：GetGroundPosition 用 layer 22 找地面放置对象，直升机用 layer 22 做 5 m 离地检测（第 57 槽 `0x6519A0`）。所以**地形也会被打到**（H）。地形具体在哪一层没有单独确认（19 或 26，L）。
+- 地形：GetGroundPosition 用 layer 22 找地面放置对象，直升机用 layer 22 做 5 m 离地检测（第 57 槽 `0x6519A0`）。所以**地形也会被打到**（H）。地形在**层 17**：`Preload_Fmex` 在 `0x152EA7` 用 `0x106120` 取过滤信息（H，2026-12-23 更正；原写「19 或 26」不对）。所以层 17 的射线结果不等于「打到建筑」。
 - 角色、载具所在的层（1–14 一带）与 22 不碰撞。所以这条射线**不会打到自己的直升机、友军或普通敌人**（M）。代价是巨大敌人、敌方载具同样检测不到。要躲这些，得另用 `layer 25`（与 1,2,3,6,7 碰撞）再查一次，这部分没有展开分析（L）。
 
 layer 22 的使用者有 66 处（`calls(0x106100)`），包括 `0x6519A0 / 0x6545D0 / 0x6563B0`（直升机）、`0x62DE60`（载具）、`0x208860`（GetGroundPosition）、`0x1D7490`（`MissionContext::internal_CastRayCreatePosition`）。它就是游戏的“打地图”专用层。
@@ -210,5 +210,5 @@ inline bool CastRayMap(uintptr_t image, const float a[3], const float b[3], RayH
 
 1. 任务中 `g` 和 `*(g+0x68)` 非空；回到菜单后是否置空（L）。
 2. 对一栋已知建筑打水平射线，确认命中点、法线和比例的含义（比例应在 [0,1]，M）。
-3. 26 层是什么（地形还是别的），以及 `+0x9C & 2` 的含义（L）。
+3. 26 层是什么（不是地形，地形是 17），以及 `+0x9C & 2` 的含义（L）。
 4. 已经倒塌的建筑是否还会挡射线（预期不会，因为 body 已移除，L）。
