@@ -665,6 +665,7 @@
     "tests/autopilot/streamworld_place.py",
     "tests/autopilot/streamworld_props_analyze.py",
     "tests/autopilot/streamworld_shift_analyze.py",
+    "tests/autopilot/world_fit.py",
     "tests/bigworld_analyze_test.py",
     "tests/streamworld_analyze_test.py",
     "tests/streamworld_objects_analyze_test.py",
@@ -6299,20 +6300,9 @@
   },
   "layer_check": {
    "labels": [
-    "misc",
-    "native-codec",
-    "plugin-air",
     "plugin-core",
-    "plugin-enemy",
-    "plugin-hud",
     "plugin-native",
-    "plugin-net",
-    "plugin-ports",
-    "plugin-sound",
-    "plugin-support",
-    "sim",
-    "test-data",
-    "tools-misc"
+    "plugin-ports"
    ],
    "scripts": []
   },
@@ -10672,6 +10662,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-ports",
     "pylib-model",
     "test-data",
     "testrange",
@@ -10683,6 +10674,7 @@
     "tests/autopilot/launch_log.py",
     "tests/autopilot/streamworld_analyze.py",
     "tests/autopilot/streamworld_props_analyze.py",
+    "tests/autopilot/world_fit.py",
     "tests/streamworld_props_analyze_test.py"
    ]
   },
@@ -12440,28 +12432,27 @@
   },
   "world_fit": {
    "labels": [
-    "misc",
-    "native-codec",
-    "plugin-air",
     "plugin-core",
-    "plugin-enemy",
-    "plugin-hud",
     "plugin-native",
-    "plugin-net",
-    "plugin-ports",
-    "plugin-sound",
-    "plugin-support",
-    "sim",
-    "test-data",
-    "tools-misc"
+    "plugin-ports"
    ],
    "scripts": []
   },
   "world_fit_analyze": {
    "labels": [
-    "test-data"
+    "plugin-ports",
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc"
    ],
-   "scripts": []
+   "scripts": [
+    "tests/autopilot/_paths_autopilot.py",
+    "tests/autopilot/launch_log.py",
+    "tests/autopilot/streamworld_analyze.py",
+    "tests/autopilot/world_fit.py",
+    "tests/world_fit_analyze_test.py"
+   ]
   },
   "world_text_check": {
    "labels": [
