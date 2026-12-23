@@ -310,8 +310,11 @@ scene = ['7 STREAMWORLD map AF_PLACE_SAKAE: d:/x.MAC', ask, ask]
 check(sa.packs_unsaid([]) == [] == sa.packs_unsaid([*scene, over.format(0), '8 STREAMWORLD scene over: 40 blocks parked', *scene, '9 MAPPACK game over: asked_in_scene=1 open=10']),
       'packs asked for: each scene says its end, the last the game\'s')
 check(all(len(sa.packs_unsaid(rows)) == 1 for rows in (
-    [*scene, '8 STREAMWORLD scene over: 40 blocks parked'], [*scene, *scene, over.format(0)], scene, [*scene, over.format(0), ask, '9 STREAMWORLD map AF_PLACE_TAMA: d:/y.MAC'])),
+    [*scene, '8 STREAMWORLD scene over: 40 blocks parked'], [*scene, '8 STREAMWORLD map AF_PLACE_TAMA: d:/y.MAC', ask, over.format(0)], scene, [*scene, over.format(0), ask, '9 STREAMWORLD map AF_PLACE_TAMA: d:/y.MAC'])),
     'packs asked for and the scene over / another map / the rows\' end with no word of them')
+# Begun again: no resource group is released, the script loads its map anew; the scene's one end speaks for both.
+check(sa.packs_unsaid([*scene, *scene, over.format(0)]) == [] and len(sa.packs_unsaid([*scene, *scene])) == 1 and
+      len(sa.packs_unsaid([*scene, *scene, '8 STREAMWORLD scene over: 40 blocks parked'])) == 1, 'the same map loaded again is the same scene')
 fight = '12 SWBATTLE complete=1 players=1 blocks=9 player=({0},{0}) allies={1} hp=900.0 enemies={2} hp=5000.0'
 battle = [*place, '10 STREAMWORLD navigation (small agents): app:/Map/AF_PLACE_PRAGUE', '10 STREAMWORLD navigation (big agents): app:/Map/AF_PLACE_PRAGUE',
           fight.format(0, 13, 30), '13 SWBATTLE departure to (4720.0,3.0,4720.0)', fight.format(4720, 13, 30),

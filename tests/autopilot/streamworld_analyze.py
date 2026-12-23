@@ -493,14 +493,15 @@ def packs_left(rows: list[str]) -> list[str]:
 
 def packs_unsaid(launch: list[str]) -> list[str]:
     """The scenes of a whole launch that asked for map packs and ended without a word of them (map_packs.cpp SceneOver says one for every
-    scene that asked, closed or not): what was left open in them nobody knows. The scene the game was shut down in has no end of its own: map_packs.cpp GameOver says that."""
+    scene that asked, closed or not): what was left open in them nobody knows. A mission begun again releases no resource group and may
+    load its map anew: the same map named again with no scene over between is the same scene. The scene the game was shut down in has no end of its own: map_packs.cpp GameOver says that."""
     out, asked, scene = [], 0, 'the launch'
     for r in launch:
         if 'MAPPACK request name=' in r:
             asked += 1
         elif re.search(r'MAPPACK scene over: closed=\d+ still_open=\d+', r):
             asked = 0
-        elif 'STREAMWORLD scene over:' in r or 'STREAMWORLD map ' in r:
+        elif 'STREAMWORLD scene over:' in r or ((m := re.search(r'STREAMWORLD map (\w+):', r)) and m[1] != scene):
             if asked:
                 out.append(f'{scene}: {asked} map packs asked for and no word of them at its end (no MAPPACK scene over: closed= still_open=)')
             asked = 0
