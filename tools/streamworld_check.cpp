@@ -337,7 +337,7 @@ void PutF32(std::vector<unsigned char>& b,float f) { std::uint32_t v;std::memcpy
 // pylib/streamworld.py pack_stream's layout, written here by hand.
 std::vector<unsigned char> StreamBytes() {
     std::vector<unsigned char> b={'E','D','S','W'};
-    PutU32(b,kStreamVersion);PutU32(b,kPoolSlots);PutU32(b,25);PutF32(b,1024.0f);PutF32(b,4.0f);PutU32(b,kSamples);
+    PutU32(b,kPoolVersion);PutU32(b,kPoolSlots);PutU32(b,25);PutF32(b,1024.0f);PutF32(b,4.0f);PutU32(b,kSamples);
     PutF32(b,kHeightOffset);PutF32(b,kHeightScale);b.push_back(0xFF);b.push_back(0x1F);b.push_back(0);b.push_back(0);
     for(int k=0;k<kPoolSlots;++k) {
         char model[32]={},body[64]={};
@@ -357,9 +357,8 @@ std::vector<unsigned char> StreamBytes() {
 std::vector<unsigned char> PlaceBytes(std::uint32_t slots=0) {
     std::vector<unsigned char> b=StreamBytes();
     b.resize(kStreamHeader);
-    b[4]=2;   // the model pack's (pylib/streamworld.py PLACE_VERSION)
     for(int s=0;s<4;++s){b[8+s]=static_cast<unsigned char>(slots>>(8*s));b[12+s]=0;}
-    b[38]=1;
+    b[38]=1;b[4]=static_cast<unsigned char>(kPlaceVersion);
     for(const char* name:{"AF_STREAM_RANGE","chiyoda","shinjuku"}){char f[32]={};std::snprintf(f,sizeof f,"%s",name);b.insert(b.end(),f,f+32);}
     PutU32(b,static_cast<std::uint32_t>(-4096));PutU32(b,128);
     const auto f64=[&](double d) { std::uint64_t v;std::memcpy(&v,&d,8);PutU32(b,static_cast<std::uint32_t>(v));PutU32(b,static_cast<std::uint32_t>(v>>32)); };
@@ -378,8 +377,7 @@ void PlaceFile() {
     refused(PlaceBytes(30),"a place's file with slots is refused");
     std::vector<unsigned char> b=s;b.push_back(0);refused(b,"another size is refused");
     b=s;b[4]=1;refused(b,"version 1 is refused");
-    b=s;b[4]=static_cast<unsigned char>(kStreamVersion);refused(b,"the pool's version is not a place's");
-    b=StreamBytes();b[4]=2;refused(b,"a pool of version 2, parked at y -600, is refused");
+    b=s;b[4]=3;refused(b,"a pool's version is not a place's");
     b=s;b[38]=2;refused(b,"an unknown kind is refused");
     b=s;std::memset(b.data()+40,0,32);refused(b,"no base map is refused");
     b=s;b[40]='.';refused(b,"a base map that is a path is refused");
@@ -475,6 +473,7 @@ void Runtime() {
           f.slots[27].park[1]==-2000.0f,"its slots: names and parking places");
     std::vector<unsigned char> bad=s;bad[0]='X';
     Check(!ParseStream(bad.data(),bad.size(),f,&why),"a wrong magic is refused");
+    bad=s;bad[4]=2;Check(!ParseStream(bad.data(),bad.size(),f,&why) && std::strstr(why,"install again"),"a pool of version 2, parked at y -600, is refused as an old install");
     bad=s;bad.pop_back();
     Check(!ParseStream(bad.data(),bad.size(),f,&why),"a short file is refused");
     bad=s;bad[16+3]^=0x40;   // block size changed

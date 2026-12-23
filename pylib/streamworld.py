@@ -87,8 +87,8 @@ BODY_FMT = '{m}.{m}' + map_underlay.TAG + '0'
 
 # IG_HEIGEN601.STREAM (docs/streamworld-re.md "安装数据格式"), little-endian
 MAGIC = b'EDSW'
-VERSION = 3                                 # the pool's, src/streamworld_logic.h kStreamVersion (2: parked at y -600, over the spawn ray's end)
-PLACE_VERSION = 2                           # a place's, kPlaceVersion: it has no slots. Another number needs a new model pack
+VERSION = 3                                 # a pool's, src/streamworld_logic.h kPoolVersion (2: parked at y -600, over the spawn ray's end)
+PLACE_VERSION = 2                           # a place's, kPlaceVersion: published in the packs, unchanged
 HEAD = struct.Struct('<4sIIIffIffHH')     # magic, version, count, ring, block, cell, samples, offset, scale, flat q, kind
 ENTRY = struct.Struct('<32s64s3fI')       # model, body, park x y z, 0
 KIND_POOL, KIND_PLACE = 0, 1
