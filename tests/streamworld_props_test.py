@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 
+import bigmap
 import map_pack_index
 import sgo
 import streamworld_props as swp
@@ -128,12 +129,12 @@ refused(lambda: swp.write([template('h17', ['x'], hull=BOX * 3)], []), 'write re
 refused(lambda: swp.write([template('hfar', ['x'], hull=((0.0, 0.0, 0.0), (2000.0, 0.0, 0.0), (0.0, 0.0, 1.0)))], []),
         'write refuses a hull point past 1000 m')
 check(swp.read(swp.write([template('h16', ['x'], hull=BOX * 2)], [])).templates[0].hull == BOX * 2, '16 hull points read back')
-check(struct.unpack_from('<I', data, swp.HEAD.size + 24)[0] == 8 and struct.unpack_from('<I', data, 4)[0] == 4,
-      'version 4; the hull count at the template header +24')
-for old in (2, 3):
+check(struct.unpack_from('<I', data, swp.HEAD.size + 24)[0] == 8 and struct.unpack_from('<I', data, 4)[0] == 5,
+      'version 5; the hull count at the template header +24')
+for old in (2, 3, 4):
     v2 = bytearray(data)
     v2[4:8] = struct.pack('<I', old)
-    check(swp.problems(bytes(v2)) != [], f'read refuses version {old} (v3: no structure, v2: no far groups)')
+    check(swp.problems(bytes(v2)) != [], f'read refuses version {old} (v4: the parts\' offsets misread, v3: no structure, v2: no far groups)')
 refused(lambda: swp.write(TEMPLATES, [swp.Prop(1 << 63 | 5, 0.0, 0.0, 0.0, 0.0, 0)]), 'write refuses an id with its top bit set')
 
 # --- a storey structure (§9) ---
@@ -263,6 +264,29 @@ check(gen._stems(TEMPLATES[0]) == ['tw_gr', 'tw_main', 'tw_main_lod', 'tw_top', 
 check(map_pack_index.fold('ktg_yy_TVTower.mdb') == 'ktg_yy_tvtower.mdb' and
       map_pack_index.answers([('mb', 'ktg_yy_TVTower.mdb')], 'mb', 'ktg_yy_tvtower.mdb'), 'index names match case-folded')
 
+# --- a part's vec3 (its offset in the building's frame) and vec4 out of a stock map: their offsets count from the part's
+# start, as its names' do (the Preload's constructor 0x157580: +0x10 at the part's base, +0xC the same) ---
+def stock_map(vec3, vec4) -> bigmap.Marc:
+    """A map of one `.mosb` record of one part, its two vectors one after the other with others' behind them."""
+    mapb = bytearray(0x100)
+    mapb[:4] = b'MAPB'
+    for at, v in ((4, 2), (0x18, 0x30), (0x1C, 1), (0x20, 0x80), (0x24, 1), (0x30, 1), (0x3C, 0xD0 - 0x3C), (0x80, 0x30 - 0x80)):
+        struct.pack_into('<i', mapb, at, v)
+    mapb[0xD0:0xD0 + 14] = 'a.mosb\0'.encode('utf-16le')
+    entry, ref, p, near = 0x60, 0x80, 0x90, 0xD0
+    mapo = bytearray(0x140)
+    mapo[:4] = b'MAPO'
+    struct.pack_into('<2i', mapo, 8, entry, 1)
+    struct.pack_into('<2i', mapo, entry + 4, ref - entry, 1)
+    struct.pack_into('<i', mapo, ref, p - ref)
+    struct.pack_into('<2i', mapo, p + 0xC, near - p, near + 12 - p)
+    struct.pack_into('<11f', mapo, near, *vec3, *vec4, 16.0, 17.0, 18.0, 19.0)
+    return bigmap.Marc(1, [('map.mapb', bytes(mapb)), ('map.mapo', bytes(mapo))])
+
+
+got = swp.template_of(stock_map((1.0, 2.0, 3.0), (4.0, 5.0, 6.0, 7.0)), 0, 'one').parts[0]
+check(got.v3 == (1.0, 2.0, 3.0) and got.v4 == (4.0, 5.0, 6.0, 7.0), f'a stock part\'s vec3 / vec4 are at the part\'s start plus their offsets: {got.v3} {got.v4}')
+
 # --- the real buildings' table (tools/worldmap_buildings.py) as props ---
 donor_t = template('donor', ['dn_main'], 'dn_gr', hull=())
 donor_t = swp.Template(**{**donor_t.__dict__, 'parts': (swp.Part(**{**donor_t.parts[0].__dict__, 'kind': 0}),)})   # the stock donor's kind: a type-0 shell
@@ -302,8 +326,8 @@ check(all(t.entry_names == ('', '', '') and t.sgo == donor_t.sgo and t.record ==
 check([len(t.parts) for t in bts] == [3, 1, 3, 2], 'a part a slab')
 check([bool(t.structure) for t in bts] == [True, False, True, True], 'a structure from two slabs, none for one')
 check(all(swp.structure_problems(t.structure, t.parts) == [] for t in bts if t.structure), 'the structures are valid')
-check(all(p.v3 == donor_t.parts[0].v3 and p.v4 == donor_t.parts[0].v4 and not p.names[swp.P_LOD1] and not p.names[swp.P_LOD2] for t in bts for p in t.parts),
-      'the donor\'s v3 / v4 kept, no LOD')
+check(all(p.v3 == (0.0, 0.0, 0.0) and p.v4 == donor_t.parts[0].v4 and not p.names[swp.P_LOD1] and not p.names[swp.P_LOD2] for t in bts for p in t.parts),
+      'every slab stands where its mesh has it, whatever the donor\'s offset; the donor\'s v4 kept, no LOD')
 check(swp.resources(bts[0]) == {'mb': [f'bm_0_s{k}{h}.mdb' for k in range(3) for h in ('', '_hk')],
                                 'hkt': [f'bm_0_s{k}{h}.hkt' for k in range(3) for h in ('', '_hk')]}
       or sorted(swp.resources(bts[0])['mb']) == sorted(f'bm_0_s{k}{h}.mdb' for k in range(3) for h in ('', '_hk')),

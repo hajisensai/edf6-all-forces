@@ -117,14 +117,14 @@ def hull(t: swp.Template, extent) -> tuple[tuple[float, float, float], ...]:  # 
     boxes = []
     if t.entry_names[0]:
         boxes.append((extent(t.entry_names[0]), (0.0, 0.0, 0.0)))
-    for i, p in enumerate(t.parts):
+    for p in t.parts:
         if p.names[swp.P_MDB]:
-            boxes.append((extent(p.names[swp.P_MDB]), p.v3 if i and p.v3 else (0.0, 0.0, 0.0)))
+            boxes.append((extent(p.names[swp.P_MDB]), p.v3 or (0.0, 0.0, 0.0)))
     boxes = [(e, o) for e, o in boxes if e is not None]
     if not boxes:
         return ()
     # A storey whose model is not readable still stands at its offset: the top at least STOREY over the highest part.
-    top = max([e[1][1] + o[1] for e, o in boxes] + [p.v3[1] + STOREY for i, p in enumerate(t.parts) if i and p.v3])
+    top = max([e[1][1] + o[1] for e, o in boxes] + [p.v3[1] + STOREY for p in t.parts[1:] if p.v3])
     return _box(min(e[0][0] + o[0] for e, o in boxes), max(e[0][1] + o[0] for e, o in boxes), top,
                 min(e[2][0] + o[2] for e, o in boxes), max(e[2][1] + o[2] for e, o in boxes))
 

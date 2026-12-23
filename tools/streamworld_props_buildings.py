@@ -5,7 +5,7 @@
              = the slab's model + collision key `<stem>_sK.hkt`, and its debris pair `<stem>_sK_hk.mdb` / `.hkt`,
              pylib/building_hk.py: what the stock destruction breaks that slab into; no LOD: the far groups stand in
              far away), no `_gr` ground (the generator makes none); a model of several slabs carries the
-             SWPR v4 `structure` (the storeys' boxes / masses and the contacts, swp.storey_structure) for the plugin's
+             SWPR `structure` (the storeys' boxes / masses and the contacts, swp.storey_structure) for the plugin's
              storey-by-storey collapse; the def type, SGO, record and the part's other fields are the DONOR's
              (the first building of DONOR_MAP; a model row marked `small`, the trees': its first small object); the hull the model's `size` box (origin at the footprint's
              centre on the ground: x +-w/2, z +-d/2, y 0..h);
@@ -89,8 +89,8 @@ def _hull(size) -> tuple[tuple[float, float, float], ...]:  # noqa: ANN001
 
 
 def _parts(stem: str, m: dict, base: swp.Part) -> tuple[swp.Part, ...]:
-    """A model row's `parts` as template parts: names `<stem>_sK...`, no LOD, the donor's other fields (v3 / v4 too: whole,
-    the geometry is already at its height in the building's frame)."""
+    """A model row's `parts` as template parts: names `<stem>_sK...`, no LOD, no offset (v3 0: the geometry is already
+    at its place in the building's frame; the game moves the drawn model and the body by it alike), the donor's other fields."""
     rows = m.get('parts')
     if not rows or m.get('lod'):
         raise ValueError(f'model {stem}: no parts, or a LOD (it would draw the whole building again)')
@@ -102,7 +102,7 @@ def _parts(stem: str, m: dict, base: swp.Part) -> tuple[swp.Part, ...]:
         names = [''] * 6
         names[swp.P_HKT], names[swp.P_MDB] = r['hkt'], r['mdb']
         names[swp.P_HK_MDB], names[swp.P_HK_HKT] = r['hk_mdb'], r['hk_hkt']
-        out.append(swp.Part(**{**base.__dict__, 'names': tuple(names)}))
+        out.append(swp.Part(**{**base.__dict__, 'names': tuple(names), 'v3': (0.0, 0.0, 0.0)}))
     return tuple(out)
 
 

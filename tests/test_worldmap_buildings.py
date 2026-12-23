@@ -491,7 +491,7 @@ class Packs(unittest.TestCase):
         tpls, props, _ = bld.convert(t, bld.donor(GAME))
         self.assertEqual(sorted(len(x.parts) for x in tpls), sorted(len(m['parts']) for m in t['models'].values()))
         for x in tpls:
-            self.assertTrue(all(pt.v3 == bld.donor(GAME).building.parts[0].v3 and not pt.names[swp.P_LOD1] for pt in x.parts))
+            self.assertTrue(all(pt.v3 == (0.0, 0.0, 0.0) and not pt.names[swp.P_LOD1] for pt in x.parts))
             self.assertEqual(bool(x.structure), len(x.parts) > 1)
             if x.structure:
                 self.assertEqual(swp.structure_problems(x.structure, x.parts), [])

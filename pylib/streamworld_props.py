@@ -11,7 +11,7 @@ its block is published and takes it out when the block goes.
 
 Fixed little-endian; offsets are from the file's start:
 
-  header     32 bytes  magic b'SWPR', u32 version (4), u32 templates, u32 buckets, u32 props, u32 template bytes
+  header     32 bytes  magic b'SWPR', u32 version (5), u32 templates, u32 buckets, u32 props, u32 template bytes
                        (the template section's size), u32 far groups, u32 reserved (0)
   templates  back to back from byte 32, each 16-aligned in size:
              u32 size, u32 parts (1..kMostParts), u32 SGO bytes, i32 def type (the stock def +0), f32 durability (def
@@ -53,7 +53,7 @@ import struct
 from dataclasses import dataclass, field
 
 MAGIC = b'SWPR'
-VERSION = 4
+VERSION = 5                     # 5: the parts' v3 / v4 are the stock's (4's were read 12 / 16 bytes on: every object 16 m off its place)
 BLOCK = 1024.0
 NAME_BYTES = 48
 WIDE = 64                       # UTF-16 units a name field, the terminator included
@@ -231,8 +231,8 @@ def template_of(mac, record: int, name: str) -> Template:
             f1c=struct.unpack_from('<f', ent, p + 0x1C)[0],
             f24=struct.unpack_from('<f', ent, p + 0x24)[0],
             f2c=struct.unpack_from('<f', ent, p + 0x2C)[0],
-            v3=struct.unpack_from('<3f', ent, p + 0xC + v3r) if v3r else None,
-            v4=struct.unpack_from('<4f', ent, p + 0x10 + v4r) if v4r else None))
+            v3=struct.unpack_from('<3f', ent, p + v3r) if v3r else None,       # from the part's start, as its names
+            v4=struct.unpack_from('<4f', ent, p + v4r) if v4r else None))      # (0x157E19), not from the field
     return Template(name=name, def_name=mb.def_name(k), def_type=mb.def_type(k),
                     durability=struct.unpack_from('<f', raw, d + 0x18)[0], record=bytes(rec),
                     entry_names=(wstr_at(o, 0x10), wstr_at(o, 0x14), wstr_at(o, 0x18)),
