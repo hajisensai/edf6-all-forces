@@ -628,12 +628,13 @@ private:
 };
 // ---------------------------------------------------------------------------------------------------- the STREAM file
 // pylib/streamworld.py (docs/streamworld-re.md §11, docs/streamworld-data.md §4.10), two kinds behind one 40-byte header
-// '<4sIIIffIffHH' (version kStreamVersion, the last word the kind):
+// '<4sIIIffIffHH' (the version the kind's own, the last word the kind):
 //  - kPool, a map's own: 112 bytes a slot '<32s64s3fI', the ground the test range's;
 //  - kPlace, a real place: no slots; the base map whose pool and files it uses, the hi-res pack's site, the place's world origin
 //    in the site's frame, the origin's height, the hash of the site's data, the coarse grid's polynomials.
-// 3 (2026-12-24): the pool parks under y -1000, where no spawn ray reaches (kSpawnRayEnd); a file of 2 parks at -600 and is an old install.
-constexpr std::uint32_t kStreamVersion=3;
+// The version is the kind's own. A pool's is 3 (2026-12-24): parked under y -1000, where no spawn ray reaches (kSpawnRayEnd); one of 2 parks
+// at -600 and is an old install. A place's file comes with the published packs and has not changed: 2.
+constexpr std::uint32_t kPoolVersion=3,kPlaceVersion=2;
 constexpr std::uint16_t kStreamPool=0,kStreamPlace=1;
 constexpr int kGeoTerms=15;
 constexpr std::size_t kStreamHeader=40,kStreamSlotBytes=112,kPlaceBindingBytes=360;
@@ -686,8 +687,8 @@ inline bool ParseStream(const unsigned char* p,std::size_t n,StreamFile& out,con
     f.offset=detail::GetF32(p+28);f.scale=detail::GetF32(p+32);
     f.flatQ=static_cast<std::uint16_t>(p[36]|p[37]<<8);
     f.kind=static_cast<std::uint16_t>(p[38]|p[39]<<8);
-    if(f.version!=kStreamVersion)return fail("version is not the runtime's: an old install, install again");
     if(f.kind>kStreamPlace)return fail("neither a pool's nor a place's");
+    if(f.version!=(f.kind==kStreamPool ? kPoolVersion : kPlaceVersion))return fail("version is not the runtime's: an old install, install again");
     if(f.kind==kStreamPool && ((f.count!=kPoolSlots && f.count!=kSmallPoolSlots) || f.ring>f.count))return fail("slot count is not the runtime's");
     if(f.block!=static_cast<float>(kBlock) || f.cell!=static_cast<float>(kCell) || f.samples!=static_cast<std::uint32_t>(kSamples))
         return fail("block / cell / samples are not the runtime's");
