@@ -813,12 +813,15 @@ src/streamworld_props.cpp	Landed	x,z	world	玩家落点、前瞻段、步行者�
 src/streamworld_props.cpp	Lead	x,z,ax,az	world	玩家落点、前瞻段、步行者和离开点都按世界坐标（double）存
 src/streamworld_props.cpp	OnFoot	x,y,z	world	玩家落点、前瞻段、步行者和离开点都按世界坐标（double）存
 src/streamworld_props.cpp	Leaving	x,z	world	玩家落点、前瞻段、步行者和离开点都按世界坐标（double）存
+src/streamworld_props.cpp	RoomRun	x,y,z	world	room 探针选中的楼占地中心，世界坐标（double）；放人时减当时的原点
+src/streamworld_props.cpp	RoomRun	wx,wz	world	放开楼那一刻人站的世界坐标，只和 StreamBody 的世界坐标比
 src/streamworld_props_logic.h	Prop	x,dy,z	world	建筑表里的静态世界坐标，用时减当前原点
 src/streamworld_props_logic.h	Far	x,dy,z	world	建筑表里的静态世界坐标，用时减当前原点
 src/streamworld_props_logic.h	Place	pos	scratch	拼片段的入参，写进片段后即弃；片段记录里那份由 streamworld_props.cpp 钩子平移
 src/streamworld_props_logic.h	Motion	x,z,vx,vz	world	玩家世界坐标轨迹；vx/vz 是速度
 src/streamworld_props_logic.h	Footprint	x,z,yaw,lo,hi,foot,top	world	建筑外形在世界坐标里的矩形，现算后与世界坐标的步行者比较
 src/streamworld_props_logic.h	Spot	x,y,z	world	让路点的世界坐标结果
+src/streamworld_props_logic.h	Inside	x,z	world	WhoIsIn 当帧的结果，取自 StreamBody 的世界坐标，用完即弃
 src/streamworld_shift.cpp	Run	place	mission	shift 探针用它找坦克和量首位置：place 只在第一次搬移前的 FindStep 用，firstPre 是特意留的搬移前基准
 src/streamworld_shift.cpp	Run	firstPre	mission	shift 探针用它找坦克和量首位置：place 只在第一次搬移前的 FindStep 用，firstPre 是特意留的搬移前基准
 src/streamworld_shift.cpp	Bounds	lo,hi	scratch	一次搬移里读出并写回的世界盒与越界统计
