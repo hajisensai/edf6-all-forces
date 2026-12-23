@@ -215,7 +215,9 @@ broken('no destroyed event', lambda rows: [x for x in rows if 'SWPROP state id=7
 broken('a destroyed prop never back', lambda rows: [x for x in rows if 'SWPROP replay id=7' not in x])
 broken('the collapse hook missed a fall', lambda rows: [x for x in rows if 'SWPROP fell id=7' not in x])
 broken('an object let go that never fell', replace('id=7 block=(1,0) fell=1', 'id=7 block=(1,0) fell=0'))
-broken('a destroyed prop\'s block never recycled', lambda rows: [x for x in rows if 'teardown block=(1,0)' not in x])
+broken('a destroyed prop\'s block never recycled', lambda rows: [x for x in rows if 'SWPROP gone block=(1,0)' not in x])
+broken('a destroyed prop\'s block let go but wanted again before it was gone (never built anew)', lambda rows: [
+    '[00:01:31] SWPROP back block=(1,0) after_ms=40 stand=12 built=0 going=3 other_origin=0 leased=1' if 'SWPROP gone block=(1,0)' in x else x for x in rows])
 def _replay_early(rows):
     rep = [r for r in rows if 'SWPROP replay id=7' in r][0]
     out = []

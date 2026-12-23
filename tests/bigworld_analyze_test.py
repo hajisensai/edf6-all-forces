@@ -131,7 +131,9 @@ PLACE = [r.replace('PRAGUE', 'SAKAE').replace('prague', 'sakae') for r in
           '1 SWPROP ready block=(0,0) props=90 singles=90 fars=20 skipped=0 failed=0 ms=40']]
 FIGHT = '2 SWBATTLE complete=1 players=1 blocks=9 player=({0},{0}) allies={1} hp=900.0 enemies={2} hp=5000.0'
 BATTLE = ['2 SWRUN request queued: away', *(f'2 STREAMWORLD navigation ({s} agents): app:/Map/AF_PLACE_SAKAE' for s in ('small', 'big')),
-          FIGHT.format(0, 13, 30), '2 SWBATTLE departure to (1.0,3.0,1.0)', FIGHT.format(9, 13, 30), '2 SWBATTLE return to (0.0,3.0,0.0)', FIGHT.format(0, 12, 21)]
+          FIGHT.format(0, 13, 30), '2 SWBATTLE departure to (1.0,3.0,1.0)', FIGHT.format(9, 13, 30), '2 SWBATTLE return to (0.0,3.0,0.0)',
+          '2 SWBATTLE quick out to (1.0,3.0,1.0)', '2 SWBATTLE quick back to (0.0,3.0,0.0)',
+          '2 SWPROP return away_ms=1010 d=6669 near=1340 missing=3 missing_ms=60 bodies_ms=76 whole=1', FIGHT.format(0, 12, 21)]
 
 
 def props_and_track(**bad):
@@ -401,6 +403,11 @@ lines, ok = ba.judge(*launch(place=loaded(PLACE + props_and_track()), win=WIN[:4
 check(not ok and failed(lines) == ['win'] and ba.last_line(lines, ok) == 'FAIL', 'beside a failure the run failed')
 lines, ok = ba.judge(*launch(place=loaded(PLACE + props_and_track(hole=True))))
 check(failed(lines) == ['place'], 'and one that fails otherwise too is a failure')
+rows, stages = launch()
+for what, end in (('unsaid', False), ('said', True)):
+    more = ['3 STREAMWORLD map AF_PLACE_SAKAE: x.MAC', '3 MAPPACK request name=X opening', *(['4 MAPPACK game over: asked_in_scene=1 open=1'] if end else [])]
+    lines, ok = ba.judge([*rows, *more], stages)
+    check(ok == end and any('map packs asked for' in x for x in lines) != end, f'a scene\'s packs asked for, its end {what}: {[x for x in lines if "FAIL" in x]}')
 OWN = {'before': machine_load.between(a, b, 2), 'over': machine_load.between(a, b, 2)}
 for text, says in (('SWRUN stop: a tick p99 9.1 ms > 4.0', True), ('SWRUN stop: the player is gone', False)):
     lines, ok = ba.judge([QUEUED, 'x ' + text], {'straight': {'rows': [0, 2], 'why': None, 'machine': OWN, 'secs': 12.0}}, ('straight',))

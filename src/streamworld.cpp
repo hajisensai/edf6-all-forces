@@ -2481,13 +2481,17 @@ void LayStanding() noexcept {
 }
 
 // Offline autopilot only. Use the native warp and the normal immediate floor
-// path. Never move a soldier in a room, and never intervene in the fight.
+// path. Never move a soldier in a room, and never intervene in the fight. The long way out and back, then, all standing again
+// round home, out and back within a second: what stood there must still stand (streamworld_props.cpp `SWPROP return`).
+constexpr ULONGLONG kAwayLegMs[]={14000,30000,20000,1000};   // before each leg
+constexpr const char* kAwayLeg[]={"departure","return","quick out","quick back"};
 void AwayStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexcept {
     auto* h=PlayerHuman();
     if(!h || InSession() || PlayerVehicle(h) || h[kDead]){ProbeStop("away: player unavailable");return;}
     const auto now=GameMs();
-    const bool back=probe.samples!=0;
-    if(now-probe.since<(back ? 30000ull : 14000ull))return;
+    const auto leg=static_cast<std::size_t>(probe.samples);
+    const bool back=leg%2!=0;
+    if(now-probe.since<kAwayLegMs[leg])return;
     float dst[3]{};
     if(!back) {
         std::memcpy(probe.home,h+kPosition,12);
@@ -2501,9 +2505,9 @@ void AwayStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexc
     if(!WarpHuman(h,dst)){ProbeStop("away: warp failed");return;}
     auto* vel=reinterpret_cast<float*>(h+kHumanVel);
     vel[0]=vel[1]=vel[2]=0;
-    Log("SWBATTLE %s to (%.1f,%.1f,%.1f)",back ? "return" : "departure",dst[0],dst[1],dst[2]);
-    if(back)ProbeStop(nullptr);
-    else {probe.samples=1;probe.since=now;}
+    Log("SWBATTLE %s to (%.1f,%.1f,%.1f)",kAwayLeg[leg],dst[0],dst[1],dst[2]);
+    if(leg+1==std::size(kAwayLeg))ProbeStop(nullptr);
+    else {probe.samples=static_cast<decltype(probe.samples)>(leg+1);probe.since=now;}
 }
 
 // Offline autopilot only (tests/autopilot/bigworld_run.py): the place's mission played to its end by its own script. Each

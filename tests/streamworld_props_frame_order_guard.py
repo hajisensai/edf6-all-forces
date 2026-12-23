@@ -72,6 +72,22 @@ check(srcscan.calls(succeed, 'BuildHere') and relay and srcscan.calls(relay, 'Bu
       'Succeed and Relay build through BuildHere, which runs its registrations')
 check(len(re.findall(r'\bMakePreload\s*\(', srcscan.masked(src))) == 2, 'MakePreload only in BuildHere and on the build thread, each with its own queue')
 
+# --- a block let go and wanted again: live at once with what it still has, not built anew when the teardown is through ---
+hooks = srcscan.function(src, 'TakeHooks')
+fetch = srcscan.function(src, 'Prefetch')
+bring = srcscan.function(src, 'BringBack')
+check(bring and srcscan.calls(hooks, 'BringBack') and srcscan.calls(fetch, 'BringBack'), 'a block being let go, published or in the prefetch\'s reach, is brought back')
+check(not re.search(r'\bagain\s*=\s*(?:true|false)|\bb\.again\b', srcscan.masked(src)), 'nothing waits for the teardown\'s end to begin again')
+check(srcscan.calls(bring, 'BackSt') and re.search(r'statesSeen\s*=\s*b\.followed\s*=\s*0', srcscan.masked(bring)),
+      'BringBack: every item by BackSt, and the falls recorded meanwhile gone through again')
+check(not srcscan.calls(bring, 'TakeDown') and not srcscan.calls(bring, 'FreeItem'), 'BringBack takes nothing down')
+down = srcscan.function(src, 'TeardownStep')
+check(re.search(r'tear\s*\.\s*Step\s*\(', srcscan.masked(down)), 'TeardownStep lets go by TearWalk (checked offline)')
+settle = srcscan.function(src, 'Settle')
+check(srcscan.calls(settle, 'OtherOrigin') and srcscan.calls(settle, 'LetGoMore'), 'what stands for another room origin is laid anew, by the tick\'s share')
+check(srcscan.calls(fetch, 'HoldNear'), 'what stood near when the player jumped away is held')
+check(srcscan.order(tick, 'AttachStep', 'BackStep'), 'the quick return is measured after the frame\'s attaches')
+
 # --- the scene's end: every Preload freed before its map is, or its pack's slot is lost for good ---
 over = srcscan.function(src, 'LetGoAll')
 check(over and srcscan.order(over, 'LeaveBehind', 'LeftStep', 'Settle'), 'LetGoAll frees what has no object any more')

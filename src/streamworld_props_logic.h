@@ -914,9 +914,11 @@ inline bool Marked(const State& s) noexcept { return s.destroyed || s.broken; }
 // (near to far or back) the outgoing side stays until the incoming one is in: `singlesIn` every member that can be
 // built placed, `farIn` the far model placed.
 // `keep`: the singles already placed stay (the far model not in yet), none more is built for it.
+// `held`: the player jumped away from it moments ago (kHoldMs): whole, it stands as it is, no far model made for it.
 struct Show { bool singles=false,farModel=false,keep=false; };
-inline Show UnitShow(bool hasFar,bool isNear,bool marked,bool singlesIn,bool farIn) noexcept {
+inline Show UnitShow(bool hasFar,bool isNear,bool marked,bool singlesIn,bool farIn,bool held=false) noexcept {
     Show s;
+    if(held && singlesIn && !isNear){s.keep=true;return s;}
     const bool wantSingles=isNear || (hasFar && marked);
     const bool wantFar=hasFar && !wantSingles;
     s.singles=wantSingles;
@@ -929,6 +931,47 @@ inline bool ItemWant(bool singles,bool keep,bool placed) noexcept { return singl
 inline bool BuildFirst(bool want,double dist,bool otherWant,double otherDist) noexcept {
     return want!=otherWant ? want : dist<otherDist;
 }
+
+// ---------------------------------------------------------------------------------------------------- let go and back
+// An item's life: idle (nothing laid out) -> queued (laid out, in the worker's batch) -> ready (its Preload built) ->
+// placed (its object attached) -> going (Delete asked, waited for to expire) -> idle. failed: not tried again until its
+// block is published anew; stuck: its object would not expire (what it holds waits for that among the leftovers).
+enum class ItemSt : std::uint8_t { kIdle,kQueued,kReady,kPlaced,kGoing,kFailed,kStuck };
+// What stood round the player when it jumped is held this long: neither handed to its far model nor let go with its block. A whole
+// city block takes some 50 ticks to build again (a worker batch of 32 a tick), and one who comes right back stood in it without walls.
+inline constexpr std::uint64_t kHoldMs=3000;
+// A block's items let go, a share a tick: `take(i)` for each placed or ready one while `more()`, those held passed over until the hold
+// ends (`holding`). True: none left to take (the going ones may still be about).
+struct TearWalk {
+    std::size_t to=0;
+    bool passed=false;   // a held one was passed over
+    template<class StOf,class HeldOf,class More,class Take>
+    bool Step(std::size_t n,bool holding,StOf stOf,HeldOf heldOf,More more,Take take) {
+        if(passed && !holding){to=0;passed=false;}
+        for(;to<n && more();++to) {
+            const ItemSt st=stOf(to);
+            if(st!=ItemSt::kPlaced && st!=ItemSt::kReady)continue;
+            if(holding && heldOf(to)){passed=true;continue;}
+            take(to);
+        }
+        return to>=n && !passed;
+    }
+};
+// An item of a block wanted again while it was being let go: what still stands or is built stays, what is going goes on (then it is
+// idle: built again like any other), one given up on is tried anew, as a new record would.
+inline ItemSt BackSt(ItemSt s) noexcept { return s==ItemSt::kFailed || s==ItemSt::kStuck ? ItemSt::kIdle : s; }
+
+// The parts of a template a single still has, `gone` the bits of those broken off or left out.
+inline std::uint32_t PartsLeft(std::uint32_t parts,std::uint64_t gone) noexcept {
+    std::uint32_t n=0;
+    for(std::uint32_t i=0;i<parts && i<64;++i)n+=gone>>i&1u ? 0u : 1u;
+    return n;
+}
+// % of all the machine's processors that the others took: busy without this process's own time.
+inline double OthersShare(std::uint64_t idle,std::uint64_t busy,std::uint64_t own) noexcept {
+    return idle+busy ? static_cast<double>(busy>own ? busy-own : 0)*100.0/static_cast<double>(idle+busy) : 0.0;
+}
+
 // Whether a step of the tick takes its next item: `done` so far, `least` whatever the time (it always gets on), else while the
 // tick, all its steps together, is within the frame's budget.
 inline bool StepMore(std::size_t done,std::size_t least,double tickUs,double budgetUs) noexcept { return done<least || tickUs<budgetUs; }

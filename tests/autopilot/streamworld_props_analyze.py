@@ -36,7 +36,7 @@ docs/streamworld-props.md §7): the SWRUN racetrack (src/streamworld.cpp) recycl
                row (after the first) with in_world >= LEAST_IN_WORLD of held (the AI worlds took them: their own
                reference beside ours);
   - destroyed  each SWPTEST destroyed id: the collapse hook saw it fall (SWPROP fell: slot 14 with +0x188 set), its
-               destroyed event posted (SWPROP state kind=3) and, after its block was recycled (a SWPROP teardown of it
+               destroyed event posted (SWPROP state kind=3) and, after its block was recycled (a SWPROP gone of it
                past the destroy), a replay built destroyed: flag=1 (slot 15 refuses it: no collapse played again), and
                with a `_gr` its ground drawn (render != 0), without one nothing built (none=1); no object let go by the
                stock that had not fallen (SWPROP let go fell=0);
@@ -324,7 +324,8 @@ def analyze(rows: list[str]) -> dict:
                 g = d['group']
                 if any(j > posted[0] and p.get('group') == g for j, p in far_in):
                     why.append(f'destroyed id {pid}: its group {g}\'s far model attached again after the event (a whole block shown)')
-            torn = [j for j, rr in indexed[i + 1:] for t in [parse(rr, 'SWPROP teardown')] if t and t.get('block') == d.get('block')]
+            # Gone whole: one wanted again while it was let go (SWPROP back) kept what still stood, this one with it.
+            torn = [j for j, rr in indexed[i + 1:] for t in [parse(rr, 'SWPROP gone')] if t and t.get('block') == d.get('block')]
             later = [p for j, rr in indexed[i + 1:] for p in [parse(rr, 'SWPROP replay')] if p and p.get('id') == pid]
             if not torn:
                 why.append(f'destroyed id {pid}: its block {d.get("block")} never recycled after the destroy')

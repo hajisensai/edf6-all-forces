@@ -540,6 +540,28 @@ def place_problems(launch: list[str], place: str) -> list[str]:
 FIGHT = re.compile(r'SWBATTLE complete=(\d) players=(\d+) blocks=\d+ player=\((-?\d+),(-?\d+)\) allies=(\d+) hp=[\d.]+ enemies=(\d+)')
 
 
+# Back within a second, what stood round the player stands: 200 ms are 12 frames at 60 a second, in which the build worker (32 a frame)
+# makes some 380 singles again, a quarter of a city's within 500 m; all of it anew took 46 frames (750 ms, the run of 2026-12-23).
+MOST_RETURN_MS = 200
+
+
+def return_problems(rows: list[str]) -> list[str]:
+    """After `SWBATTLE quick back`: how long the player stood without a building, or a building's collision, within the near radius."""
+    at = next((i for i, r in enumerate(rows) if 'SWBATTLE quick back to (' in r), None)
+    if at is None or not any('SWBATTLE quick out to (' in r for r in rows[:at]):
+        return ['the player never went out and right back (SWBATTLE quick out / quick back)']
+    seen = [p for p in (parse(r, 'SWPROP return') for r in rows[at:]) if p]
+    if not seen:
+        return ['after the quick return nothing said of what stands round the player (no SWPROP return)']
+    p = seen[0]
+    if not p.get('near', 0):
+        return ['the quick return came to a place with no building near (near=0)']
+    if not p.get('whole'):
+        return [f'{p.get("away_ms")} ms away and back: the buildings round the player never all stood again ({p.get("missing")} of {p["near"]} missing)']
+    return [f'{p.get("away_ms")} ms away and back: {what} within the near radius missing for {p.get(k)} ms > {MOST_RETURN_MS} ({p.get("missing")} of {p["near"]} at first)'
+            for k, what in (('missing_ms', 'buildings'), ('bodies_ms', 'collision')) if not p.get(k, MOST_RETURN_MS + 1) <= MOST_RETURN_MS]
+
+
 def battle_problems(launch: list[str], place: str) -> list[str]:
     """What this launch's rows do not show of a real place's own mission with `probe streamworld away`: the place's load, its
     navigation, and both sides there before the player left, while it was away and after it came back."""
@@ -551,6 +573,7 @@ def battle_problems(launch: list[str], place: str) -> list[str]:
     marks = [next((i for i, r in enumerate(launch) if f'SWBATTLE {w} to (' in r), None) for w in ('departure', 'return')]
     if None in marks:
         return [*out, 'the player never left and came back (SWBATTLE departure / return)']
+    out += return_problems(launch[marks[1]:])
     legs = (('before the player left', launch[:marks[0]]), ('while it was away', launch[marks[0]:marks[1]]), ('after it came back', launch[marks[1]:]))
     for when, rows in legs:
         seen = [FIGHT.search(r) for r in rows]

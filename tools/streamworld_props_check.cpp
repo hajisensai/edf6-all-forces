@@ -801,6 +801,118 @@ void RetireChecks() {
 }
 
 // The thread's own processor time (src/thread_cpu.h): what it stood waiting is not in it.
+// A block let go and wanted again, as src/streamworld_props.cpp runs it: TeardownStep (TearWalk), BringBack (BackSt), the build
+// (kIdle -> kPlaced, `most` a tick) and what each item holds in the world, an object and an obstacle that go in and out with it.
+struct Torn {
+    struct One { sp::ItemSt st=sp::ItemSt::kPlaced; bool held=false,destroyed=false,standing=true; int going=0; };
+    std::vector<One> items;
+    sp::TearWalk tear;
+    bool tearing=false,gone=false;
+    int obstacles=0,put=0,taken=0,rose=0,doubled=0;
+    explicit Torn(std::size_t n) { items.resize(n);obstacles=put=static_cast<int>(n); }
+    void Down(One& it) {
+        if(it.st==sp::ItemSt::kPlaced){--obstacles;++taken;it.st=sp::ItemSt::kGoing;it.going=2;}else it.st=sp::ItemSt::kIdle;
+    }
+    void Tick(std::size_t most,bool holding=false) {
+        for(One& it:items)if(it.st==sp::ItemSt::kGoing && !--it.going){it.st=sp::ItemSt::kIdle;it.standing=false;}
+        std::size_t done=0;
+        if(tearing) {
+            const bool all=tear.Step(items.size(),holding,[&](std::size_t i){return items[i].st;},[&](std::size_t i){return items[i].held;},
+                                     [&]{return done<most;},[&](std::size_t i){Down(items[i]);++done;});
+            bool about=false;
+            for(const One& it:items)about=about || it.st==sp::ItemSt::kGoing;
+            if(all && !about){gone=true;tearing=false;items.clear();}
+            return;
+        }
+        for(One& it:items) {
+            if(done>=most)break;
+            if(it.st!=sp::ItemSt::kIdle || it.destroyed)continue;
+            if(it.standing)++doubled;
+            it.st=sp::ItemSt::kPlaced;it.standing=true;++obstacles;++put;++done;
+            if(it.destroyed)++rose;
+        }
+    }
+    void LetGo() { tearing=true;tear=sp::TearWalk{}; }
+    void Back() { tearing=false;for(One& it:items)it.st=sp::BackSt(it.st); }
+    int Missing() const { int n=0;for(const One& it:items)n+=it.st!=sp::ItemSt::kPlaced && !it.destroyed ? 1 : 0;return n; }
+};
+void TearChecks() {
+    using sp::ItemSt;
+    {   // half let go, then wanted again: the other half never left, what went is built at once
+        Torn b(2000);
+        b.LetGo();
+        for(int t=0;t<62;++t)b.Tick(16);
+        const int missing=b.Missing();
+        b.Back();
+        Check(missing==992 && b.Missing()==992,"back half way down: what still stood is kept, nothing more taken");
+        int ticks=0;
+        while(b.Missing() && ticks<500){b.Tick(32);++ticks;}
+        Check(ticks<=33 && b.taken==992,"back half way down: whole again as soon as the budget builds what went");
+        Check(b.obstacles==2000 && b.put-b.taken==2000 && !b.doubled,"back half way down: one object and one obstacle each");
+    }
+    {   // over and over: nothing counted twice, nothing left behind
+        Torn b(300);
+        for(int k=0;k<40;++k) {
+            b.LetGo();
+            for(int t=0;t<k%7;++t)b.Tick(16);
+            b.Back();
+            for(int t=0;t<k%5;++t)b.Tick(32);
+        }
+        for(int t=0;t<40;++t)b.Tick(32);
+        Check(!b.Missing() && b.obstacles==300 && b.put-b.taken==300 && !b.doubled,"in and out 40 times: 300 stand, 300 obstacles, none doubled");
+        b.LetGo();
+        for(int t=0;t<40;++t)b.Tick(16);
+        Check(b.gone && !b.obstacles && b.put==b.taken,"then let go for good: none left, the counts even");
+    }
+    {   // felled while it was away: what stood falls by its event, what went does not rise
+        Torn b(100);
+        b.LetGo();
+        b.Tick(16);b.Tick(16);
+        b.items[3].destroyed=true;   // went already
+        b.Back();
+        for(int t=0;t<20;++t)b.Tick(32);
+        Check(b.items[3].st==ItemSt::kIdle && b.Missing()==0 && b.obstacles==99 && !b.rose,"one felled while its block went does not rise with it");
+    }
+    {   // the held ones: passed over while the hold lasts, taken after it, the rest not kept waiting for them
+        Torn b(100);
+        for(std::size_t i=0;i<40;++i)b.items[i].held=true;
+        b.LetGo();
+        for(int t=0;t<10;++t)b.Tick(16,true);
+        Check(!b.gone && b.taken==60 && b.obstacles==40,"held: the rest let go, the held stand");
+        b.Back();
+        Check(b.Missing()==60,"back within the hold: what stood near the player never went");
+        b.LetGo();
+        for(int t=0;t<10 && !b.gone;++t)b.Tick(16,false);
+        Check(b.gone && !b.obstacles,"the hold over: they go too");
+    }
+    {   // the hold ends in the middle of the walk
+        Torn b(50);
+        b.items[0].held=b.items[49].held=true;
+        b.LetGo();
+        b.Tick(16,true);
+        for(int t=0;t<10 && !b.gone;++t)b.Tick(16,false);
+        Check(b.gone,"the hold over half way: the first held one is gone back to");
+    }
+    // The map changed or loaded anew: every record is dropped (Reset), a walk starts from its first item.
+    sp::TearWalk w;
+    Check(w.to==0 && !w.passed,"a new block's walk begins at its first item");
+    Check(sp::BackSt(ItemSt::kFailed)==ItemSt::kIdle && sp::BackSt(ItemSt::kStuck)==ItemSt::kIdle && sp::BackSt(ItemSt::kGoing)==ItemSt::kGoing &&
+          sp::BackSt(ItemSt::kPlaced)==ItemSt::kPlaced && sp::BackSt(ItemSt::kReady)==ItemSt::kReady && sp::BackSt(ItemSt::kQueued)==ItemSt::kQueued,
+          "back: what is there stays, what goes goes on, what was given up is tried anew");
+    // Near when the player jumped away: neither its far model nor its going, unless it was not whole; near again: as ever.
+    const sp::Show held=sp::UnitShow(true,false,false,true,false,true),part=sp::UnitShow(true,false,false,false,false,true),back=sp::UnitShow(true,true,false,true,false,true);
+    Check(held.keep && !held.farModel && !held.singles,"held: the whole group stands as it is");
+    Check(part.farModel,"held but not whole: the far model as ever");
+    Check(back.singles && !back.farModel,"near again: the singles");
+}
+
+// Whose the machine's work is, and how many bodies a building owes.
+void MeasureChecks() {
+    Check(sp::OthersShare(20,80,80)==0.0 && sp::OthersShare(20,80,30)==50.0 && sp::OthersShare(20,80,0)==80.0,"the others' share: busy without the game's own");
+    Check(sp::OthersShare(0,0,5)==0.0 && sp::OthersShare(50,50,60)==0.0,"no time passed, or the game's clock ahead of the machine's: none");
+    Check(sp::PartsLeft(5,0)==5 && sp::PartsLeft(5,0b10010)==3 && sp::PartsLeft(5,~std::uint64_t{0})==0 && sp::PartsLeft(64,1ull<<63)==63,"the parts a building still has");
+}
+
 void ThreadCpuChecks() {
     double few[]={3000.0,2100.0,2990.0},apart[]={3000.0,2100.0,2500.0},none[]={0.0,0.0};
     Check(crew::threadcpu::Agreed(few,3)==3000.0 && crew::threadcpu::Agreed(apart,3)==0.0 && crew::threadcpu::Agreed(none,2)==0.0,
@@ -1173,6 +1285,8 @@ int main(int argc,char** argv) {
     TierChecks();
     CornerChecks();
     RetireChecks();
+    TearChecks();
+    MeasureChecks();
     ThreadCpuChecks();
     PackSlotChecks();
     SceneEndChecks();

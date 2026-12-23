@@ -315,9 +315,15 @@ check(all(len(sa.packs_unsaid(rows)) == 1 for rows in (
 fight = '12 SWBATTLE complete=1 players=1 blocks=9 player=({0},{0}) allies={1} hp=900.0 enemies={2} hp=5000.0'
 battle = [*place, '10 STREAMWORLD navigation (small agents): app:/Map/AF_PLACE_PRAGUE', '10 STREAMWORLD navigation (big agents): app:/Map/AF_PLACE_PRAGUE',
           fight.format(0, 13, 30), '13 SWBATTLE departure to (4720.0,3.0,4720.0)', fight.format(4720, 13, 30),
-          '14 SWBATTLE return to (0.0,3.0,0.0)', fight.format(0, 12, 21)]
+          '14 SWBATTLE return to (0.0,3.0,0.0)', 
+          '15 SWBATTLE quick out to (4720.0,3.0,4720.0)', '16 SWBATTLE quick back to (0.0,3.0,0.0)',
+          '17 SWPROP return away_ms=1010 d=6669 near=1340 missing=3 missing_ms=60 bodies_ms=76 whole=1', fight.format(0, 12, 21)]
 check(sa.battle_problems(battle, 'prague') == [], 'a battle fought on: nothing to say')
 check(all(sa.battle_problems(battle[:i] + battle[i + 1:], 'prague') for i in range(len(place), len(battle))), 'each missing row of a battle is said')
+for what, old, new in (('no building near', 'near=1340', 'near=0'), ('never whole again', 'whole=1', 'whole=0'), ('the buildings missing for 750 ms', 'missing_ms=60', 'missing_ms=750'),
+                       ('the collision for 210', 'bodies_ms=76', 'bodies_ms=210'), ('its time not said', ' bodies_ms=76', '')):
+    got = sa.battle_problems([x.replace(old, new) for x in battle], 'prague')
+    check(len(got) == 1, f'right back: {what}: {got}')
 check(len(sa.battle_problems([*battle[:-1], fight.format(0, 12, 0)], 'prague')) == 1, 'enemies gone while nobody was there is said')
 import streamworld_place
 import streamworld
