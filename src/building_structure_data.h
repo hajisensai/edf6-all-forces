@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <unordered_map>
 #include <iterator>
 #include <utility>
 #include <vector>
@@ -473,10 +474,26 @@ inline std::vector<Fragment> SplitByHeight(const Model& model,const Fragment& fr
     return out;
 }
 
-// How long after the lowest band band `b` of `bands` comes loose: 150 ms apart, all of them within 600 ms (what is left
-// of a tall block does not hang longer), closer together when there are more: no two at once.
+// How long after the lowest band band `b` of `bands` comes loose: 150 ms apart; more than 5, closer, all of them within
+// 600 ms (what is left of a tall block does not hang longer), but never under kBandFrameMs, a frame at 60 fps: from 37
+// bands on the last comes after them (64 bands: 1.07 s). A longer frame finds several due: ReleaseBands takes them in turn.
+constexpr std::uint64_t kBandFrameMs=17;
 constexpr std::uint64_t BandDelayMs(std::size_t b,std::size_t bands) noexcept {
-    return bands<=5 ? 150u*std::uint64_t{b} : 600u*std::uint64_t{b}/(std::uint64_t{bands}-1);
+    return bands<=5 ? 150u*std::uint64_t{b} :
+        (std::max)(600u*std::uint64_t{b}/(std::uint64_t{bands}-1),kBandFrameMs*std::uint64_t{b});
+}
+// The queued bands that come loose in this frame, into `out` (their places in `queued`): of each fall the lowest one still
+// queued, once it is due. So a fall lets go of one band a frame, lowest first, whatever the frame's length, and one that had
+// to wait (no room for its debris) keeps those above it waiting.
+struct QueuedBand { std::uint64_t fall=0,dueMs=0; std::size_t band=0; };
+inline void ReleaseBands(const std::vector<QueuedBand>& queued,std::uint64_t now,std::vector<std::size_t>& out) {
+    out.clear();
+    std::unordered_map<std::uint64_t,std::size_t> lowest;
+    for(std::size_t k=0;k<queued.size();++k) {
+        const auto [it,first]=lowest.emplace(queued[k].fall,k);
+        if(!first && queued[k].band<queued[it->second].band)it->second=k;
+    }
+    for(std::size_t k=0;k<queued.size();++k)if(lowest[queued[k].fall]==k && queued[k].dueMs<=now)out.push_back(k);
 }
 
 // ---- Impact load ----

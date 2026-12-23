@@ -364,7 +364,10 @@ struct Pending {
     buildingdata::Fragment fragment;
     ULONGLONG dueMs=0,sinceMs=0;
     Vec3 velocity{};
+    std::uint64_t fall=0;   // the bands of one Schedule, `band` from the lowest (buildingdata::ReleaseBands)
+    std::size_t band=0;
 };
+std::uint64_t falls=0;
 std::unordered_map<unsigned,Collapse> collapses;
 std::vector<Pending> pending;
 Collapse& CollapseOf(unsigned record,const buildingdata::Model& model) {
@@ -602,8 +605,9 @@ struct Event {
         const std::uint32_t seed=(Record()*2654435761u)^(fragment.parts.front()*40503u);
         const float height=(std::max)(0.f,fragment.centre[1]);
         const ULONGLONG crack=impact ? ULONGLONG{150} : (std::min)(ULONGLONG{400},150+seed%151+static_cast<ULONGLONG>((std::min)(100.f,height*4.f)));
+        ++falls;
         for(std::size_t b=0;b<bands.size();++b) {
-            Pending p;p.record=Record();p.owner=ObjRef::Of(object);p.fragment=std::move(bands[b]);p.velocity=velocity;
+            Pending p;p.fall=falls;p.band=b;p.record=Record();p.owner=ObjRef::Of(object);p.fragment=std::move(bands[b]);p.velocity=velocity;
             p.dueMs=now+crack+buildingdata::BandDelayMs(b,bands.size());p.sinceMs=p.dueMs;
             for(auto k:p.fragment.parts)state.reserved[k]=1;
             Fx(0,p.fragment,0);
@@ -1253,8 +1257,16 @@ void BuildingCollapseTick() noexcept {
         return;
     }
     const auto now=GameMs();
+    std::vector<buildingdata::QueuedBand> queued;
+    for(const auto& p:pending)queued.push_back({p.fall,p.dueMs,p.band});
+    std::vector<std::size_t> release;
+    buildingdata::ReleaseBands(queued,now,release);
     std::vector<Pending> due,later;
-    for(auto& p:pending)(p.dueMs<=now ? due : later).push_back(std::move(p));
+    for(std::size_t k=0,next=0;k<pending.size();++k) {
+        const bool mine=next<release.size() && release[next]==k;
+        next+=mine ? 1 : 0;
+        (mine ? due : later).push_back(std::move(pending[k]));
+    }
     pending.clear();
     std::stable_sort(due.begin(),due.end(),[](const Pending& a,const Pending& b){return a.record<b.record;});
     for(std::size_t at=0;at<due.size();) {
