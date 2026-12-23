@@ -58,6 +58,7 @@ STAGED = 'Mods-AllForces.acceptance-new'     # the run's profile before it is wh
 TRASH = 'Mods-AllForces.acceptance-trash'    # the run's profile being deleted
 LEFT = 'Mods-AllForces.acceptance-left-'     # a profile in its place that is not the run's: never deleted
 MARKER = 'edf6-install-acceptance.txt'       # in the run's profile: the run's id
+THEIRS = 'edf6-install-acceptance.json'      # in a profile --keep copied: what in it is not All Forces' (Theirs)
 ROOT_FILES = (vanilla_launch.LAUNCHER, allforces_launch.INI_FILE)
 BIG = 256 << 20
 THREADS = 4
@@ -199,8 +200,8 @@ SEPARATE = {'land-battleship'}               # tools/land_battleship_mission.py:
 POOL_RECORDS = ('.edf6vc_mappool.json', '.edf6vc_mappool_memo.json')   # of every map in the profile, whoever's
 
 
-def owners(profile: str) -> dict[str, set[str]]:
-    """{file (upper case): its owners} by the ledger of a profile that need not be mounted: it is read as <root>/Mods."""
+def owners(profile: str) -> dict[str, tuple[set[str], str]]:
+    """{file (upper case): (its owners, the sha256 last written)} by the ledger of a profile that need not be mounted: it is read as <root>/Mods."""
     import ledger
     with tempfile.TemporaryDirectory(prefix='edf6-acceptance-') as root:
         os.mkdir(os.path.join(root, 'Mods'))
@@ -208,7 +209,7 @@ def owners(profile: str) -> dict[str, set[str]]:
             if name.startswith(ledger.JOURNAL_PREFIX) and os.path.isfile(os.path.join(profile, name)):
                 shutil.copyfile(os.path.join(profile, name), os.path.join(root, 'Mods', name))
         led = ledger.Ledger(root)
-        return {rel.upper(): set(led.owners(rel)) for rel in led.files}
+        return {rel.upper(): (set(led.owners(rel)), led.files[rel].get('sha', '')) for rel in led.files}
 
 
 def recorded(profile: str, files: dict[str, Entry]) -> set[str]:
@@ -237,7 +238,7 @@ def recorded(profile: str, files: dict[str, Entry]) -> set[str]:
         if name.lower().endswith('.json') and name not in POOL_RECORDS:
             names(modfiles.load_json(os.path.join(profile, name), None))
     plugins = tuple(f'PLUGINS/{name}{end}'.upper() for name, _ in installer.PLUGINS for end in ('.', '_'))
-    theirs = {rel for rel, who in owned.items() if who <= SEPARATE} | {rel.upper() for rel in installer.KEPT_CHOICES} | {
+    theirs = {rel for rel, (who, _) in owned.items() if who <= SEPARATE} | {rel.upper() for rel in installer.KEPT_CHOICES} | {
         f.upper() for f in files if re.fullmatch(rf'Plugins/{installer.PLUGIN}_(ult|veh)_\w+\.wav', f, re.I)}
     ranges = tuple(f.upper().rpartition('/')[0] + '/' for f in files if f.endswith('/' + gen.MARKER))
     return {f for f in files if not f.endswith('/') and f.upper() not in theirs and (f in records or f.upper() in named or f.upper().startswith(
@@ -257,9 +258,10 @@ def residue(profile: str, other: dict[str, str], stock_ids: list[str], ours: set
     kept, wrong = [], []
     now = listing(profile)
     by_name = {rel.upper(): entry for rel, entry in now.items()}
+    owned = owners(profile)
     for rel, sha in other.items():
         there = by_name.get(rel.upper())
-        if there is None or there[2] != sha:
+        if there is None or (there[2] != sha if sha else there[2] != owned.get(rel.upper(), (set(), ''))[1]):
             wrong.append(f'{"gone" if there is None else "changed"}, another mod\'s: {rel}')
     design = {*call_weapons.SHARED, call_weapons.MANIFEST, make_edf5_campaign.LEGACY_FILE}
     mine = {rel.upper() for rel in other}
@@ -269,8 +271,7 @@ def residue(profile: str, other: dict[str, str], stock_ids: list[str], ours: set
         held = {'/'.join(f.upper().split('/')[:n]) for f in ours for n in range(1, f.count('/') + 1)}
         folders |= {f.rstrip('/').upper() for f in folders_before} - held
     old = {rel.upper() for rel in ours or ()}
-    owned = owners(profile)
-    if owned and all(who <= SEPARATE for who in owned.values()):      # the ledger stays for the separate tool's files
+    if owned and all(who <= SEPARATE for who, _ in owned.values()):      # the ledger stays for the separate tool's files
         design |= {f for f in now if f.startswith(ledger.JOURNAL_PREFIX) and '/' not in f}
     for rel in sorted(now):
         if rel.endswith('/'):
@@ -444,35 +445,50 @@ def begin(game: str) -> dict:
 
 
 class Theirs:
-    """What of the run's profile is not All Forces' ({file: sha256}) and, of an older version's, what was its."""
-    def __init__(self, files: dict[str, str], ours: set[str] | None = None, folders: set[str] | None = None) -> None:
-        self.files, self.ours, self.folders = files, ours, folders
+    """What of the run's profile is not All Forces' ({file: sha256}) and, of an older version's, what was its. `separate`: those of
+    a SEPARATE tool ("": no hash): an install lays its underlay and texture pool into every map and an uninstall takes them out
+    of every map (make_map_underlay.remove), those the tool had shipped in it too, each under that tool's name in the ledger. So
+    they must be there and be what the ledger says of them: then that tool can still replace and remove them."""
+    def __init__(self, files: dict[str, str], ours: Iterable[str] | None = None, folders: Iterable[str] | None = None,
+                 separate: Iterable[str] = ()) -> None:
+        self.files, self.separate = files, set(separate)
+        self.ours, self.folders = None if ours is None else set(ours), None if folders is None else set(folders)
+
+    def save(self, path: str) -> None:
+        modfiles.save_json(path, {'files': self.files, 'separate': sorted(self.separate), **{
+            k: sorted(v) for k, v in (('ours', self.ours), ('folders', self.folders)) if v is not None}})
 
 
 def adopt(game: str, run: str, profile: str | None) -> tuple[dict[str, bytes], Theirs]:
-    """(what is to be written into the run's profile, what must be in it as it is to the end). `profile`: one a run kept has the
-    other mod of that run in it, made again here to know its files; an older version's gets this run's, but not over a file it has
-    (the mode and text tables: both have layers in them), and what its records do not name is the player's."""
+    """(what is to be written into the run's profile, what must be in it as it is to the end). `profile`: one a run kept tells (THEIRS); an
+    older version's gets this run's other mod, but not over a file it has (the mode and text tables: both have layers in them),
+    and what its records do not name is the player's."""
     def shas(files: dict[str, bytes]) -> dict[str, str]:
         return {rel: modfiles.sha256(data) for rel, data in files.items()}
-    was = modfiles.read(os.path.join(profile, MARKER)) if profile else None
-    if profile is None or was is not None:
-        other = others(game, run if was is None else was.decode('ascii'))
-        other[MARKER] = run.encode('ascii')
-        return ({MARKER: other[MARKER]} if profile else other), Theirs(shas(other))
+    if profile is None:
+        other = others(game, run)
+        return other, Theirs(shas(other))
+    told = modfiles.load_json(os.path.join(profile, THEIRS), None)
+    if told is not None:
+        mark = {MARKER: run.encode('ascii')}
+        return mark, Theirs(**{**told, 'files': {**told['files'], **shas(mark)}})
     files = listing(profile)
     ours, there = recorded(profile, files), {f.upper() for f in files}
     new = {rel: data for rel, data in others(game, run).items() if rel.upper() not in there}
     players = {f: e[2] for f, e in files.items() if not f.endswith('/') and f not in ours}
+    owned = owners(profile)
+    separate = dict.fromkeys((f for f in players if f.upper() in owned), '')
     print(f'  旧版的登记里有 {len(ours)} 个文件；没有登记的 {len(players)} 个按玩家自己的核对：')
     print('\n'.join('    ' + f for f in sorted(players)))
-    return new, Theirs({**players, **shas(new)}, ours, {f for f in files if f.endswith('/')})
+    return new, Theirs({**players, **separate, **shas(new)}, ours, {f for f in files if f.endswith('/')}, separate)
 
 
 def swap(game: str, state: dict, profile: str | None = None) -> Theirs:
     write, theirs = adopt(game, state['run'], profile)
     if profile:
         os.rename(profile, _at(game, STAGED))
+        if os.path.isfile(os.path.join(_at(game, STAGED), THEIRS)):
+            os.remove(os.path.join(_at(game, STAGED), THEIRS))
     for rel, data in write.items():
         modfiles.atomic_write(os.path.join(_at(game, STAGED), *rel.split('/')), data)
     if state['had_profile']:
@@ -504,10 +520,11 @@ def stages(game: str, state: dict, theirs: Theirs, warm: bool, keep: str | None 
     if rc:
         bad.append(f'installer.py check: exit code {rc}, see check.log')
     bad += [f'changed or gone while installed, another mod\'s: {rel}' for rel, sha in theirs.files.items()
-            if rel not in _layered() and modfiles.sha256(modfiles.read(os.path.join(profile, *rel.split('/'))) or b'') != sha]
+            if rel not in _layered() and rel not in theirs.separate and modfiles.sha256(modfiles.read(os.path.join(profile, *rel.split('/'))) or b'') != sha]
     if keep:
         began = time.monotonic()
         shutil.copytree(profile, keep)
+        theirs.save(os.path.join(keep, THEIRS))
         print(f'  装好的 profile 已复制到 {keep}，{time.monotonic() - began:.0f} 秒')
     idle()
     rc, seconds = _child('uninstall', game, state, '1\ny\n', warm)

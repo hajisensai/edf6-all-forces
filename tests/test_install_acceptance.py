@@ -216,8 +216,8 @@ class Update(StandIn):
             if not (profile / '.edf6vc_files.json').is_file():
                 modfiles.atomic_write(str(profile / '.edf6vc_files.json'), b'{}')
         elif mode == 'uninstall':
-            led = ledger.Ledger(game)
             with ia.allforces_launch.mounted(game):
+                led = ledger.Ledger(game)
                 for rel in self.OURS - self.stay - {'.edf6vc_files.json'}:
                     Path(game, 'Mods', rel).unlink(missing_ok=True)
                 if 'MAP/OLD.MAC' in led.files and 'MAP/OLD.MAC' not in self.stay:
@@ -242,13 +242,36 @@ class Update(StandIn):
 
     def test_a_kept_profile_is_run_again(self) -> None:
         kept = os.path.join(os.path.dirname(self.game), 'kept')
-        self.assertEqual(self.run_it('run', '--keep', kept)[0], 0)
+        rc, out = self.run_it('run', '--profile', self.old, '--keep', kept)     # with a player's files in it
+        self.assertEqual(rc, 0, out)
         was = Path(kept, ia.MARKER).read_bytes()
         rc, out = self.run_it('run', '--profile', kept)
         self.assertEqual(rc, 0, out)
         self.assertNotIn(was.decode(), out)                # it is this run's now, and cleared as such
         self.assertFalse(os.path.exists(kept))
         self.assert_as_before()
+
+    def test_a_separate_tools_map_stays_and_stays_that_tools(self) -> None:
+        """Its maps get and lose our layers, each under its name in the ledger; other bytes than the ledger's, or none, fail."""
+        rel = 'OBJECT/LANDSHIP.SGO'
+
+        def layers(mode: str) -> None:
+            ledger.Ledger(self.game).put('land-battleship', rel, mode.encode())
+
+        def behind_its_back(mode: str) -> None:
+            Path(self.game, 'Mods', rel).write_bytes(mode.encode())
+
+        def gone(mode: str) -> None:
+            Path(self.game, 'Mods', rel).unlink(missing_ok=True)
+        for during, want in ((layers, None), (behind_its_back, 'changed'), (gone, 'gone')):
+            spare = self.old + during.__name__
+            ia.shutil.copytree(self.old, spare)
+            self.during = lambda mode, during=during: during(mode) if mode != 'install' else None
+            rc, out = self.run_it('run', '--profile', spare)
+            self.assertEqual([line for line in out.splitlines() if line.startswith('FAIL ')],
+                             [] if want is None else [f"FAIL {want}, another mod's: {rel}"], out)
+            self.assertEqual(rc, int(want is not None))
+            self.assert_as_before()
 
     def test_an_old_file_left_and_a_players_file_gone_fail(self) -> None:
         self.stay = {'MAP/OLD.MAC', 'MISSION/OURS/MISSION.BVM'}
