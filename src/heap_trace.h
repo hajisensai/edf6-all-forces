@@ -3,6 +3,7 @@
 // it is on: the game, its CRT, D3D and the driver alike), and a walk of the heap laps later says which stacks' blocks are still there.
 // For a probe's run, never in play: on, every allocation of the process passes one compare more.
 #pragma once
+#include "edf/patch.h"
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -139,13 +140,8 @@ private:
             const IMAGE_DATA_DIRECTORY& dir=nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
             if(!dir.VirtualAddress || !dir.Size)return 0;
             for(auto d=reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base+dir.VirtualAddress);d->Name;++d)
-                for(auto s=reinterpret_cast<void**>(base+d->FirstThunk);*s;++s) {
-                    DWORD was=0;
-                    if(*s!=from || !VirtualProtect(s,sizeof *s,PAGE_READWRITE,&was))continue;
-                    InterlockedExchangePointer(s,to);
-                    VirtualProtect(s,sizeof *s,was,&was);
-                    ++n;
-                }
+                for(auto s=reinterpret_cast<void**>(base+d->FirstThunk);*s;++s)
+                    if(*s==from && edf::PatchVtableSlot(s,from,to))++n;   // a slot of an import table is one like any other: claimed, and let go when put back
         } __except(EXCEPTION_EXECUTE_HANDLER) {}
         return n;
     }

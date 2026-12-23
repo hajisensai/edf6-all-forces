@@ -2574,6 +2574,7 @@ add_test(NAME map_pack_index COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR
 # same parser (tests/streamworld_props_test.py runs the check in --file mode).
 add_executable(streamworld_props_check EXCLUDE_FROM_ALL tools/streamworld_props_check.cpp)
 target_include_directories(streamworld_props_check PRIVATE src)
+target_link_libraries(streamworld_props_check PRIVATE edf6common)
 target_compile_options(streamworld_props_check PRIVATE /W4 /WX /utf-8 /permissive-)
 set_target_properties(streamworld_props_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_dependencies(offline_checks streamworld_props_check)

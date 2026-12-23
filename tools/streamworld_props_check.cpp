@@ -1265,8 +1265,12 @@ void WorkerLevelChecks() {
     };
     const DWORD self=GetCurrentThreadId();
     std::memcpy(renderer+tw::kGameThread,&self,sizeof self);
-    JOBOBJECT_BASIC_LIMIT_INFORMATION job{};
-    const bool held=QueryInformationJobObject(nullptr,JobObjectBasicLimitInformation,&job,sizeof job,nullptr) && (job.LimitFlags&JOB_OBJECT_LIMIT_PRIORITY_CLASS);
+    // Whether a job holds this process's class: asked by asking for another. (Not of the job itself: only the innermost can be asked, and
+    // ctest puts its own round each test, inside the one tools/gentle.py holds.)
+    const DWORD was=GetPriorityClass(GetCurrentProcess()),other=was==NORMAL_PRIORITY_CLASS ? BELOW_NORMAL_PRIORITY_CLASS : NORMAL_PRIORITY_CLASS;
+    SetPriorityClass(GetCurrentProcess(),other);
+    const bool held=GetPriorityClass(GetCurrentProcess())!=other;
+    SetPriorityClass(GetCurrentProcess(),was);
     HANDLE plain=CreateThread(nullptr,0,[](void*)->DWORD{return 0;},nullptr,CREATE_SUSPENDED,nullptr);
     SetThreadPriority(plain,THREAD_PRIORITY_HIGHEST);
     const int most=GetThreadPriority(plain);

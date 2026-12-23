@@ -171,6 +171,7 @@ PLACE = [r.replace('PRAGUE', 'SAKAE').replace('prague', 'sakae') for r in
          ["1 STREAMWORLD place AF_PLACE_PRAGUE: the script's PreloadMap is given app:/Map/AF_STREAM_RANGE.mac",
           "1 STREAMWORLD place AF_PLACE_PRAGUE: the script's Map is given app:/Map/AF_STREAM_RANGE.mac",
           '1 STREAMWORLD map AF_PLACE_PRAGUE: x.STREAM, 100 blocks (25 in the ring), a real place on site prague', '1 BIGWORLD standing half=20580 top=32768 kind=place want=20580 want_top=32768 ini=0 resized=0 why=none bodies=0', fit('place', 20580, 32768),
+          "1 STREAMWORLD place AF_PLACE_PRAGUE: its base map's own plants are left out",
           '1 STREAMWORLD place prague: site prague\'s heights and cover read in 25 ms', "1 STREAMWORLD live on AF_PLACE_PRAGUE: the player's block (0,0) laid",
           *(f'1 STREAMWORLD far tile {n}: corner (-8,-8), 32 m cells, built in 8.0 ms' for n in range(5)),
           '1 SWPROP place AF_PLACE_PRAGUE: 93 files, 120.4 MB checked in 400 ms',
@@ -392,15 +393,18 @@ finally:
 
 
 def job_class() -> int:
-    """The priority class the job this process is in holds every process of it at, whatever they ask for (tools/gentle.py's: idle); 0: none."""
+    """The priority class a job holds this process at, whatever it asks for (tools/gentle.py's: idle); 0: none. Asked by asking for
+    another: only the innermost job can be asked itself, and ctest puts its own round each test."""
     import ctypes
-    class Limits(ctypes.Structure):   # JOBOBJECT_BASIC_LIMIT_INFORMATION
-        _fields_ = [('times', ctypes.c_int64 * 2), ('flags', ctypes.c_uint32), ('least', ctypes.c_size_t), ('most', ctypes.c_size_t),
-                    ('active', ctypes.c_uint32), ('affinity', ctypes.c_size_t), ('priority', ctypes.c_uint32), ('scheduling', ctypes.c_uint32)]
-    got = Limits()
-    if not ctypes.windll.kernel32.QueryInformationJobObject(None, 2, ctypes.byref(got), ctypes.sizeof(got), None):
-        return 0
-    return got.priority if got.flags & 0x20 else 0
+    k = ctypes.windll.kernel32
+    k.GetCurrentProcess.restype = ctypes.c_void_p
+    me = ctypes.c_void_p(k.GetCurrentProcess())
+    was = k.GetPriorityClass(me)
+    other = 0x4000 if was == 0x20 else 0x20   # below normal, normal
+    k.SetPriorityClass(me, other)
+    got = k.GetPriorityClass(me)
+    k.SetPriorityClass(me, was)
+    return 0 if got == other else got
 
 
 held = job_class()
