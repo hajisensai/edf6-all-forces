@@ -967,6 +967,44 @@ inline ItemSt BackSt(ItemSt s) noexcept { return s==ItemSt::kFailed || s==ItemSt
 // it, no collapse played for one who comes back to it.
 inline bool RuinAtOnce(ItemSt s,Fall room) noexcept { return s==ItemSt::kPlaced && room==Fall::kNow; }
 
+// ---------------------------------------------------------------------------------------------------- at the player's feet
+// What is wanted within this of the player is built and attached in the very tick, whatever it takes (the ground under it is laid the
+// same way): nobody walks into a building's place before the building. Only a landing has any; walking, it was built 500 m ahead.
+inline constexpr double kFootReach=10.0,kCloseReach=60.0;   // the second: what the probe reads apart (`SWPROP return close_ms`)
+// A prop's hull as a rectangle on the ground under its yaw (YawMatrix's rows: x (c, 0, -s), z (s, 0, c)), and its height over the prop's place.
+struct Footprint {
+    double x=0,z=0,yaw=0,lo[2]{1,1},hi[2]{-1,-1},foot=0,top=0;   // lo > hi: none
+    bool Holds(double wx,double wz,double margin) const noexcept {
+        const double c=std::cos(yaw),s=std::sin(yaw),dx=wx-x,dz=wz-z,u=dx*c-dz*s,v=dx*s+dz*c;
+        return lo[0]<=hi[0] && u>=lo[0]-margin && u<=hi[0]+margin && v>=lo[1]-margin && v<=hi[1]+margin;
+    }
+};
+inline Footprint FootprintOf(const TemplateView& t,const Prop& p) noexcept {
+    Footprint f;
+    f.x=p.x;f.z=p.z;f.yaw=p.yaw;
+    const std::uint32_t n=(std::min)(t.hull,kMostHull);
+    for(std::uint32_t i=0;i<n;++i) {
+        float v[3];
+        t.HullPoint(i,v);
+        if(!i){f.lo[0]=f.hi[0]=v[0];f.lo[1]=f.hi[1]=v[2];f.foot=f.top=v[1];}
+        f.lo[0]=(std::min)(f.lo[0],double{v[0]});f.hi[0]=(std::max)(f.hi[0],double{v[0]});
+        f.lo[1]=(std::min)(f.lo[1],double{v[2]});f.hi[1]=(std::max)(f.hi[1],double{v[2]});
+        f.foot=(std::min)(f.foot,double{v[1]});f.top=(std::max)(f.top,double{v[1]});
+    }
+    return f;
+}
+// One who walked into a building's place while its packs were still opening: put back towards where it landed (from there it walked in),
+// to the first point outside every one of `stand`. One that holds the landing itself is no wall to it (an arch, a deck overhead).
+inline constexpr double kBodyRadius=0.6;
+inline void WayOut(double landX,double landZ,double& x,double& z,const std::vector<Footprint>& stand) noexcept {
+    const double fromX=x,fromZ=z,d=std::hypot(landX-x,landZ-z);
+    for(double at=0.0;at<d;at+=0.25) {
+        x=fromX+(landX-fromX)*at/d;z=fromZ+(landZ-fromZ)*at/d;
+        if(std::none_of(stand.begin(),stand.end(),[&](const Footprint& f){return f.Holds(x,z,kBodyRadius) && !f.Holds(landX,landZ,0.0);}))return;
+    }
+    x=landX;z=landZ;
+}
+
 // The parts of a template a single still has, `gone` the bits of those broken off or left out.
 inline std::uint32_t PartsLeft(std::uint32_t parts,std::uint64_t gone) noexcept {
     std::uint32_t n=0;

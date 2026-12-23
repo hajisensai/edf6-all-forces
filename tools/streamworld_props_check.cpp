@@ -934,6 +934,31 @@ void TearChecks() {
     Check(back.singles && !back.farModel,"near again: the singles");
 }
 
+// The player put out of a building that came up where it had walked to.
+void WayOutChecks() {
+    const auto at=[](double x,double z,double yaw,double w,double d){sp::Footprint f;f.x=x;f.z=z;f.yaw=yaw;f.lo[0]=-w/2;f.hi[0]=w/2;f.lo[1]=-d/2;f.hi[1]=d/2;return f;};
+    constexpr double kRight=1.5707963267948966;
+    Check(at(0,0,0,20,4).Holds(9,1,0) && !at(0,0,0,20,4).Holds(1,9,0) && at(0,0,kRight,20,4).Holds(1,9,0) && !at(0,0,kRight,20,4).Holds(9,1,0),"a footprint turns with its yaw");
+    {   // the same frame as PropBox: a corner of the turned hull is in, a point past it is not
+        const double yaw=0.6,c=std::cos(yaw),s=std::sin(yaw);
+        const double cx=9.9*c+1.9*s,cz=-9.9*s+1.9*c;
+        Check(at(0,0,yaw,20,4).Holds(cx,cz,0) && !at(0,0,yaw,20,4).Holds(cx*1.05,cz*1.05,0) && !at(0,0,-yaw,20,4).Holds(cx,cz,0),"turned as the hull's points are");
+    }
+    Check(!sp::Footprint{}.Holds(0,0,5),"no hull holds nobody");
+    double x=5,z=0;
+    sp::WayOut(-10,0,x,z,{at(10,0,0,12,12)});   // walked 1 m into it
+    Check(x<=4-sp::kBodyRadius && x>4-sp::kBodyRadius-0.3 && z==0.0,"put just outside, on the way it came");
+    x=5;z=0;
+    sp::WayOut(-10,0,x,z,{at(10,0,0,12,12),at(0,0,0,9,9)});   // another stands on the way
+    Check(x<=-4.5-sp::kBodyRadius && x>-4.5-sp::kBodyRadius-0.3,"past the other one that stands there");
+    x=5;z=0;
+    sp::WayOut(-10,0,x,z,{at(10,0,0,12,12),at(-10,0,0,40,40)});   // a deck over the landing and all the way
+    Check(x<=4-sp::kBodyRadius && x>3.0,"what holds the landing itself is no wall");
+    x=5;z=0;
+    sp::WayOut(-10,0,x,z,{at(-2,0,0,15,3)});   // no free point but the landing
+    Check(x==-10 && z==0,"at worst where it landed");
+}
+
 // Whose the machine's work is, and how many bodies a building owes.
 void MeasureChecks() {
     Check(sp::OthersShare(20,80,80)==0.0 && sp::OthersShare(20,80,30)==50.0 && sp::OthersShare(20,80,0)==80.0,"the others' share: busy without the game's own");
@@ -1314,6 +1339,7 @@ int main(int argc,char** argv) {
     CornerChecks();
     RetireChecks();
     TearChecks();
+    WayOutChecks();
     MeasureChecks();
     ThreadCpuChecks();
     PackSlotChecks();

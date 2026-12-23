@@ -91,6 +91,15 @@ check(srcscan.order(tick, 'AttachStep', 'BackStep'), 'the return is measured aft
 held = srcscan.function(src, 'HoldNear')
 check(srcscan.calls(held, 'HoldAnew') and srcscan.calls(held, 'OtherOrigin'), 'HoldNear: by HoldAnew, nothing that stands under another origin')
 check(re.search(r'memcpy\s*\(\s*origin\s*,[^;]*;[^}]*heldUntil\s*=\s*0', srcscan.masked(hooks)), 'the room\'s origin moved: no block is held on')
+for name in ('BackStep', 'BackBegin'):
+    check(srcscan.calls(srcscan.function(src, name), 'Measured'), f'{name}: only in debug runs or with the probe on')
+measured = srcscan.masked(re.search(r'bool Measured\(\) noexcept \{[^}]*\}', src)[0])
+check('Cfg().debug' in measured and 'probe.on' in measured, 'Measured: Debug or the probe')
+check(srcscan.order(tick, 'Wants', 'FeetStep', 'StartBatch', 'AttachStep', 'StepOut'), 'what is at the player\'s feet stands in the tick, before the rest')
+feet = srcscan.function(src, 'FeetStep')
+check(srcscan.calls(feet, 'BeginBatch') and srcscan.calls(feet, 'BatchDone') and srcscan.calls(feet, 'Attach'), 'FeetStep: built on the worker, waited for, attached')
+for name in ('StartBatch', 'AttachStep'):
+    check(srcscan.calls(srcscan.function(src, name), 'OwnDist'), f'{name}: by each building\'s own distance, not its group\'s')
 
 # --- the scene's end: every Preload freed before its map is, or its pack's slot is lost for good ---
 over = srcscan.function(src, 'LetGoAll')
@@ -183,8 +192,8 @@ check(re.search(r'p\.kept=false;.*TryClose\(', over, re.S) and 'NextToClose(' in
 for name in ('Gate', 'BuildThread'):
     body = srcscan.masked(srcscan.function(src, name) or 'std::vector')
     check(not re.search(r'std::(vector|string|wstring|map|make_)|\bnew\b|\breserve\(|\bresize\(', body), name + ' allocates on the worker')
-start = srcscan.code(srcscan.function(src, 'StartBatch') or '')
-check(0 < start.find('job.held.reserve(job.needs.size())') < start.find('LayOut('), 'StartBatch makes the room the worker fills, before anything is laid out')
+start = srcscan.code(srcscan.function(src, 'BeginBatch') or '')
+check(0 < start.find('job.held.reserve(job.needs.size())') < start.find('LayOut('), 'BeginBatch makes the room the worker fills, before anything is laid out')
 
 pack_tick = srcscan.code(srcscan.function(packs, 'Tick') or '')
 check(pack_tick.count('TryClose(') == 1 and re.search(r'if\(next>=0\)TryClose\(', pack_tick), 'at most one pack is closed a tick (its dtor is milliseconds)')
@@ -210,12 +219,12 @@ check(not srcscan.calls(srcscan.function(src, 'BeginTeardown') or 'TakeDown()', 
 check(srcscan.calls(srcscan.function(src, 'LetGoMore'), 'StepMore') and all(srcscan.calls(srcscan.function(src, f), 'LetGoMore') for f in ('TeardownStep', 'Settle')) and srcscan.calls(srcscan.function(src, 'AttachStep'), 'StepMore'),
       'the teardown and the attaching stop at the tick\'s budget')
 # 1900 let go by a warp were freed in one tick: 11.7 ms (2026-12-22). What nobody sees waits: after the attaches, a share a tick.
-check(srcscan.calls(srcscan.function(src, 'ReleaseRetired'), 'StepMore') and srcscan.calls(srcscan.function(src, 'StartBatch'), 'StepMore'),
+check(srcscan.calls(srcscan.function(src, 'ReleaseRetired'), 'StepMore') and srcscan.calls(srcscan.function(src, 'BeginBatch'), 'StepMore'),
       'the freeing and the laying out stop at the tick\'s budget')
 check(srcscan.order(tick, 'AttachStep', 'TeardownStep', 'ReleaseRetired', 'Summary'), 'what was let go is freed with what the attaches left of the tick')
 check(srcscan.before(srcscan.code(srcscan.function(src, 'StreamWorldPropsTick') or ''), 'cullqueue::Installed()', 'StartBatch('),
       'nothing is built on the worker without its own queue')
-check(not srcscan.calls(srcscan.function(src, 'StartBatch'), 'Gate'), 'StartBatch loads nothing on the game thread')
+check(not any(srcscan.calls(srcscan.function(src, f), 'Gate') for f in ('StartBatch', 'BeginBatch', 'FeetStep')), 'StartBatch loads nothing on the game thread')
 check(srcscan.calls(watch, 'WatchShare'), 'WatchStep reads a share of the block a tick, not all of it in one')
 # The packs of the start are asked as the mission loads, and let go only once the blocks hold their own.
 check(srcscan.calls(srcscan.function(src, 'TakeTable'), 'LeaseStart'), 'the start\'s packs are asked with the table')

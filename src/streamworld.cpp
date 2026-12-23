@@ -1407,6 +1407,9 @@ struct Probe {
     bool tankSaid=false;        // its first sample checked against where it was placed
     int samples=0;
     bool win=false;             // WinStep due this tick
+    ULONGLONG nudge=0;          // AwayStep: which push after the return, from 1 (kNudges + 1: said)
+    float nudgeFrom[3]{};
+    double nudged=0;            // m, the farthest any of them got it
     sw::WinWaves<WeakRef> waves;
     double waveHp=0;            // of the foes coming
     // memory: committed MB when the ring was filled, at the hold's end, at each lap's end; publishes since the start; the
@@ -2487,12 +2490,27 @@ void LayStanding() noexcept {
 // round home, out and back within a second: what stood there must still stand (streamworld_props.cpp `SWPROP return`).
 constexpr ULONGLONG kAwayLegMs[]={14000,30000,20000,1000};   // before each leg
 constexpr const char* kAwayLeg[]={"departure","return","quick out","quick back"};
+// The first second after the long way back: pushed each way in turn by its walk controller's velocity (as TowStep lets it down), it
+// must get somewhere: no building was put up round it.
+constexpr ULONGLONG kNudgeMs=250,kNudges=4;
+constexpr float kNudgeSpeed=5.0f;
+void NudgeStep(unsigned char* h,ULONGLONG ms) noexcept {
+    const float* const p=reinterpret_cast<const float*>(h+kPosition);
+    if(probe.nudge)probe.nudged=(std::max)(probe.nudged,std::hypot(static_cast<double>(p[0]-probe.nudgeFrom[0]),static_cast<double>(p[2]-probe.nudgeFrom[2])));
+    const ULONGLONG k=ms/kNudgeMs+1;
+    if(k!=probe.nudge){probe.nudge=k;std::memcpy(probe.nudgeFrom,p,12);}
+    float* const vel=reinterpret_cast<float*>(h+kHumanVel);
+    vel[0]=vel[2]=0.0f;
+    if(k>kNudges){probe.nudge=kNudges+1;Log("SWBATTLE nudge moved=%.2f ms=%llu",probe.nudged,ms);return;}
+    vel[k%2 ? 0 : 2]=k>2 ? -kNudgeSpeed : kNudgeSpeed;
+}
 void AwayStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexcept {
     auto* h=PlayerHuman();
     if(!h || InSession() || PlayerVehicle(h) || h[kDead]){ProbeStop("away: player unavailable");return;}
     const auto now=GameMs();
     const auto leg=static_cast<std::size_t>(probe.samples);
     const bool back=leg%2!=0;
+    if(leg==2 && probe.nudge<=kNudges)NudgeStep(h,now-probe.since);
     if(now-probe.since<kAwayLegMs[leg])return;
     float dst[3]{};
     if(!back) {

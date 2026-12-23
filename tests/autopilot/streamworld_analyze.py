@@ -546,21 +546,41 @@ FIGHT = re.compile(r'SWBATTLE complete=(\d) players=(\d+) blocks=\d+ player=\((-
 MOST_RETURN_MS = 200
 
 
+HELD_MS = 3000   # streamworld_props_logic.h kHoldMs: what stood round a player back within it never went
+LEAST_NUDGE_M = 0.5
+
+
 def return_problems(rows: list[str]) -> list[str]:
-    """After `SWBATTLE quick back`: how long the player stood without a building, or a building's collision, within the near radius."""
-    at = next((i for i, r in enumerate(rows) if 'SWBATTLE quick back to (' in r), None)
-    if at is None or not any('SWBATTLE quick out to (' in r for r in rows[:at]):
-        return ['the player never went out and right back (SWBATTLE quick out / quick back)']
-    seen = [p for p in (parse(r, 'SWPROP return') for r in rows[at:]) if p]
-    if not seen:
-        return ['after the quick return nothing said of what stands round the player (no SWPROP return)']
-    p = seen[0]
+    """How long the player stood without a building, or a building's collision: after `SWBATTLE return`, long enough away that all of it
+    had gone, within 60 m, and whether it could move in the first second; after `SWBATTLE quick back`, within the near radius."""
+    where = [next((i for i, r in enumerate(rows) if f'SWBATTLE {w} to (' in r), None) for w in ('return', 'quick out', 'quick back')]
+    if where[0] is None or None in where[1:]:
+        return ['the player never went out and right back (SWBATTLE return / quick out / quick back)']
+    seen = [(i, p) for i, r in enumerate(rows) if (p := parse(r, 'SWPROP return'))]
+    long = next((p for i, p in seen if where[0] <= i < where[1] and p.get('away_ms', 0) > HELD_MS), None)
+    quick = next((p for i, p in seen if i > where[2] and p.get('away_ms', HELD_MS + 1) <= HELD_MS), None)
+    out = []
+    if long is None:
+        out.append('after the long way back nothing said of what stands round the player (no SWPROP return)')
+    elif not long.get('close', 0):
+        out.append('the long way back came to a place with no building within 60 m (close=0)')
+    elif not long.get('whole') or not long.get('close_ms', MOST_RETURN_MS + 1) <= MOST_RETURN_MS:
+        out.append(f'{long.get("away_ms")} ms away and back: of the {long["close"]} buildings within 60 m some had no collision for {long.get("close_ms")} ms > '
+                   f'{MOST_RETURN_MS}' + ('' if long.get('whole') else ', and not all stood again'))
+    nudge = next((p for r in rows[where[0]:where[1]] if (p := parse(r, 'SWBATTLE nudge'))), None)
+    if nudge is None:
+        out.append('whether the player could move after it is not said (no SWBATTLE nudge)')
+    elif not nudge.get('moved', 0.0) >= LEAST_NUDGE_M:
+        out.append(f'back, the player was stuck: pushed four ways in {nudge.get("ms")} ms it got {nudge.get("moved")} m')
+    if quick is None:
+        return [*out, 'after the quick return nothing said of what stands round the player (no SWPROP return)']
+    p = quick
     if not p.get('near', 0):
-        return ['the quick return came to a place with no building near (near=0)']
+        return [*out, 'the quick return came to a place with no building near (near=0)']
     if not p.get('whole'):
-        return [f'{p.get("away_ms")} ms away and back: the buildings round the player never all stood again ({p.get("missing")} of {p["near"]} missing)']
-    return [f'{p.get("away_ms")} ms away and back: {what} within the near radius missing for {p.get(k)} ms > {MOST_RETURN_MS} ({p.get("missing")} of {p["near"]} at first)'
-            for k, what in (('missing_ms', 'buildings'), ('bodies_ms', 'collision')) if not p.get(k, MOST_RETURN_MS + 1) <= MOST_RETURN_MS]
+        return [*out, f'{p.get("away_ms")} ms away and back: the buildings round the player never all stood again ({p.get("missing")} of {p["near"]} missing)']
+    return out + [f'{p.get("away_ms")} ms away and back: {what} within the near radius missing for {p.get(k)} ms > {MOST_RETURN_MS} ({p.get("missing")} of {p["near"]} at first)'
+                  for k, what in (('missing_ms', 'buildings'), ('bodies_ms', 'collision')) if not p.get(k, MOST_RETURN_MS + 1) <= MOST_RETURN_MS]
 
 
 def battle_problems(launch: list[str], place: str) -> list[str]:

@@ -38,6 +38,7 @@
 #include "plugin_net.h"
 #include "scene.h"
 #include "scene_object.h"
+#include "sidecar.h"
 #include "streamworld.h"
 #include "streamworld_walk.h"
 #include "streamworld_fall_logic.h"
@@ -74,6 +75,9 @@ constexpr std::size_t kJobs=2;                     // batches out at once: one b
 constexpr std::size_t kTakeDownLeast=16;           // items let go a tick at least, whatever the time, all blocks together (about 10 us each)
 constexpr std::size_t kLayLeast=4;                 // items a batch lays out at least
 constexpr double kFarAway=1.0e30;
+constexpr double kTall=1.8;                         // m, the soldier (StepOut)
+constexpr std::size_t kHumanFlags=0x380;             // streamworld.cpp: kRiding aboard something
+constexpr std::uint32_t kRiding=0x80;
 constexpr std::size_t kObjRecord=0x1A8;              // MapObject +0x1A8: cinfo +0x58, the record (ours 0x40000000 | slot)
 constexpr std::uint32_t kOurRecord=0x40000000u,kRecordTag=0xC0000000u;
 
@@ -99,7 +103,8 @@ struct Item {
     bool prep=false;                  // this frame's: built ahead though not wanted (its unit's prep), kept ready
     bool fell=false;                  // the stock destroyed it here (CollapseHook): built destroyed again on this machine
                                       // even before the room's event comes (a guest's), while the block's record lives
-    double dist=kFarAway;            // its unit's to the lead segment (the build / attach order)
+    double dist=kFarAway;            // its unit's to the lead segment
+    double foot[4]{};                 // a single's own footprint, world x0 z0 x1 z1 (the build / attach order)
     std::uint32_t slot=0;             // 0: none (kSlotBase + k)
     unsigned char* frag=nullptr;      // the fragment, then the cinfo after it
     std::size_t fragBytes=0;
@@ -113,7 +118,8 @@ struct Item {
     aiobstacle::Handle obstacle;      // a single's hull in the stock AI's worlds while it stands
     float box[4]{};                   // a single's footprint, game x0 z0 x1 z1 (navchanges): set when placed
     double buildUs=0.0;
-    ULONGLONG goneAt=0;
+    ULONGLONG goneAt=0;               // GameMs it was last taken down
+    std::uint64_t placedTick=0;       // tickNo it was attached at
 };
 // A far group with its members, or a prop with none (§8).
 struct Unit {
@@ -244,6 +250,7 @@ std::size_t jobFront=0,jobsOn=0;
 bool workerSlowSaid=false;
 bool refused=false;
 ULONGLONG summaryAt=0;
+struct Landed { double x=0.0,z=0.0; ULONGLONG at=0; } landed;   // where the player last jumped to (or first stood), world
 sp::Motion motion;                                 // the player's (TrackMotion: eased, jumps cut out)
 ULONGLONG jumpAt=0;                                // GameMs of the player's last jump (or the first sample); 0: none yet
 double jumpD=0.0;
@@ -758,6 +765,7 @@ bool PlaceOne(Item& it,const ms::Map& map) noexcept {
                             sgo,kOurRecord|it.slot,m,it.object,it.node);
     if(!it.object.ptr)return false;
     it.st=St::kPlaced;
+    it.placedTick=tickNo;
     if(it.isFar)return ok;
     RegObject(it);
     auto o=static_cast<unsigned char*>(it.object.ptr);
@@ -916,7 +924,7 @@ void Populate(Block& b) {
     for(std::uint32_t i=0;i<k.count;++i) {
         Item& it=b.items[i];
         const sp::Prop& p=table->PropAt(it.index);
-        double box[4];
+        double (&box)[4]=it.foot;
         sp::PropBox(table->Template(p.tpl),p,box);
         if(p.group) {
             const std::uint32_t g=p.group-1-f.first;
@@ -1079,39 +1087,32 @@ DWORD WINAPI BuildThread(void* arg) {
     return 0;
 }
 
-// The next batch: the wanted idle items of the leased blocks, then those to be ready ahead, the nearest first, laid out,
-// built on the worker once the batch before it is over.
-void StartBatch(const ms::Map& map) {
-    if(jobsOn==kJobs)return;
+// One to build or attach, by its own distance to the lead segment (a group's members stand up to its whole breadth apart).
+struct Want { double dist; Block* block; Item* item; };
+double OwnDist(const Item& it) noexcept {
+    return it.isFar || !lead.have ? it.dist : sp::SegmentBoxDistance(lead.x,lead.z,lead.ax,lead.az,it.foot);
+}
+// The next batch laid out and built on the worker once the batch before it is over: of the `n` first of `want`, what the tick's budget
+// has left (`all`: every one).
+void BeginBatch(const ms::Map& map,const Want* want,std::size_t n,bool all) {
     Job& job=jobs[(jobFront+jobsOn)%kJobs];
-    std::vector<std::pair<Block*,Item*>> want;
-    for(auto& kv:blocks) {
-        Block& b=*kv.second;
-        if(b.stage!=Stage::kActive)continue;
-        for(Item& it:b.items)
-            if(it.st==St::kIdle && (it.want || it.prep) && !it.none)want.push_back({&b,&it});
-    }
-    if(want.empty())return;
-    const std::size_t n=(std::min)(want.size(),kJobMost);
-    std::partial_sort(want.begin(),want.begin()+static_cast<std::ptrdiff_t>(n),want.end(),
-                      [](const auto& a,const auto& c){return sp::BuildFirst(a.second->want,a.second->dist,c.second->want,c.second->dist);});
     job.items.clear();job.owners.clear();job.held.clear();job.needs.clear();
     job.items.reserve(n);job.owners.reserve(n);
     std::vector<std::uint16_t> asked;
     asked.reserve(n);
-    for(std::size_t i=0;i<n;++i)asked.push_back(TemplateOf(*want[i].second));
+    for(std::size_t i=0;i<n;++i)asked.push_back(TemplateOf(*want[i].item));
     std::sort(asked.begin(),asked.end());
     asked.erase(std::unique(asked.begin(),asked.end()),asked.end());
     for(const std::uint16_t t:asked)for(const sp::NeedName& need:needs[t])job.needs.push_back({&need,t});
     job.held.reserve(job.needs.size());
     const double budget=TickBudget();
-    for(std::size_t i=0;i<n && sp::StepMore(i,kLayLeast,TickUs(),budget);++i) {
-        Item& it=*want[i].second;
+    for(std::size_t i=0;i<n && (all || sp::StepMore(i,kLayLeast,TickUs(),budget));++i) {
+        Item& it=*want[i].item;
         const Laid laid=LayOut(it,map);
         if(laid==Laid::kNoSlot)break;   // none for the rest either
         if(laid==Laid::kBroken){it.st=St::kFailed;continue;}
         job.items.push_back(&it);
-        job.owners.push_back(want[i].first);
+        job.owners.push_back(want[i].block);
     }
     if(job.items.empty())return;
     job.map=map;
@@ -1131,6 +1132,22 @@ void StartBatch(const ms::Map& map) {
     }
     if(!jobsOn++)workerSlowSaid=false;
     for(std::size_t i=0;i<job.items.size();++i){job.items[i]->st=St::kQueued;++job.owners[i]->inJob;}
+}
+// The wanted idle items of the leased blocks, then those to be ready ahead, the nearest first.
+void StartBatch(const ms::Map& map) {
+    if(jobsOn==kJobs)return;
+    std::vector<Want> want;
+    for(auto& kv:blocks) {
+        Block& b=*kv.second;
+        if(b.stage!=Stage::kActive)continue;
+        for(Item& it:b.items)
+            if(it.st==St::kIdle && (it.want || it.prep) && !it.none)want.push_back({OwnDist(it),&b,&it});
+    }
+    if(want.empty())return;
+    const std::size_t n=(std::min)(want.size(),kJobMost);
+    std::partial_sort(want.begin(),want.begin()+static_cast<std::ptrdiff_t>(n),want.end(),
+                      [](const Want& a,const Want& c){return sp::BuildFirst(a.item->want,a.dist,c.item->want,c.dist);});
+    BeginBatch(map,want.data(),n,false);
 }
 
 // The front batch off the ring, its thread over.
@@ -1164,14 +1181,14 @@ double TickBudget() noexcept { return static_cast<double>(Cfg().streamWorldProps
 double TickUs() noexcept { return UsSince(tickClock.start); }
 // The wanted ready items of the published blocks attached, the nearest first, in what the frame has left (one at least).
 void AttachStep(const ms::Map& map) noexcept {
-    std::vector<std::pair<double,std::pair<Block*,Item*>>> want;
+    std::vector<Want> want;
     for(auto& kv:blocks) {
         Block& b=*kv.second;
         if(b.stage!=Stage::kActive || !b.published)continue;
-        for(Item& it:b.items)if(it.st==St::kReady && it.want)want.push_back({it.dist,{&b,&it}});
+        for(Item& it:b.items)if(it.st==St::kReady && it.want)want.push_back({OwnDist(it),&b,&it});
     }
     if(want.empty())return;
-    std::sort(want.begin(),want.end(),[](const auto& a,const auto& c){return a.first<c.first;});
+    std::sort(want.begin(),want.end(),[](const Want& a,const Want& c){return a.dist<c.dist;});
     const double budget=TickBudget();
     LARGE_INTEGER t0;
     QueryPerformanceCounter(&t0);
@@ -1179,14 +1196,87 @@ void AttachStep(const ms::Map& map) noexcept {
         LARGE_INTEGER t1;
         QueryPerformanceCounter(&t1);
         const std::uint64_t c1=tickClock.rate>0.0 ? crew::threadcpu::Cycles() : 0;
-        const Item& it=*want[i].second.second;
-        Attach(*want[i].second.first,*want[i].second.second,map);
+        const Item& it=*want[i].item;
+        Attach(*want[i].block,*want[i].item,map);
         const double us=UsSince(t1);
-        if(!want[i].second.first->readySaid)want[i].second.first->attachUs+=us;
+        if(!want[i].block->readySaid)want[i].block->attachUs+=us;
         if(tickClock.rate>0.0 && us>worstAttach.us)
             worstAttach={us,static_cast<double>(crew::threadcpu::Cycles()-c1)/tickClock.rate,TemplateOf(it),it.isFar};
     }
     sumWorstFrameUs=(std::max)(sumWorstFrameUs,UsSince(t0));
+}
+
+// What the player landed beside (sp::kFootReach) built and attached in this tick: the batches out waited for, then its own.
+void FeetStep(const ms::Map& map) {
+    const unsigned char* const human=PlayerHuman();
+    if(!lead.have || !human)return;
+    const double y=reinterpret_cast<const float*>(human+kPosition)[1]+origin[1];
+    std::vector<Want> feet;
+    bool queued=false;
+    for(auto& kv:blocks) {
+        Block& b=*kv.second;
+        if(b.stage!=Stage::kActive || !b.published)continue;
+        for(const Unit& u:b.units) {
+            if(u.distNow>sp::kFootReach)continue;
+            for(std::uint32_t m=u.first;m<u.first+u.count;++m) {
+                Item& it=b.items[b.members[m]];
+                if(!it.want || it.none || (it.st!=St::kIdle && it.st!=St::kQueued && it.st!=St::kReady))continue;
+                const double d=sp::PointBoxDistance(lead.x,lead.z,it.foot);
+                if(d>sp::kFootReach)continue;
+                const sp::Prop& p=table->PropAt(it.index);
+                if(y>StreamWorldBaseGround(p.x,p.z)+p.dy+sp::FootprintOf(ItemTemplate(it),p).top+sp::kFootReach)continue;   // flown over
+                feet.push_back({d,&b,&it});
+                queued=queued || it.st!=St::kReady;
+            }
+        }
+    }
+    if(feet.empty())return;
+    LARGE_INTEGER t0;
+    QueryPerformanceCounter(&t0);
+    if(queued) {
+        while(jobsOn)BatchDone(map);
+        std::vector<Want> idle;
+        for(const Want& w:feet)if(w.item->st==St::kIdle)idle.push_back(w);
+        for(std::size_t i=0;i<idle.size();i+=kJobMost) {
+            BeginBatch(map,idle.data()+i,(std::min)(kJobMost,idle.size()-i),true);
+            while(jobsOn)BatchDone(map);
+        }
+    }
+    std::size_t in=0;
+    for(const Want& w:feet)if(w.item->st==St::kReady){Attach(*w.block,*w.item,map);++in;}
+    if(in)Log("SWPROP feet n=%zu us=%.0f after_ms=%llu",in,UsSince(t0),static_cast<unsigned long long>(GameMs()-landed.at));
+}
+// The player walked, since it landed, into the place of one attached only now (its packs were opening): put outside (sp::WayOut).
+void StepOut() {
+    unsigned char* const human=PlayerHuman();
+    if(!lead.have || !human || (At<std::uint32_t>(human,kHumanFlags)&kRiding))return;
+    const double y=reinterpret_cast<const float*>(human+kPosition)[1];
+    const Item* in=nullptr;
+    for(const auto& kv:blocks)for(const Unit& u:kv.second->units) {
+        if(u.distNow>0.0)continue;
+        for(std::uint32_t m=u.first;m<u.first+u.count;++m) {
+            const Item& it=kv.second->items[kv.second->members[m]];
+            if(it.placedTick!=tickNo || it.st!=St::kPlaced || it.build.destroyed || it.goneAt>landed.at)continue;   // it stood since the landing: not walked into
+            const sp::Footprint f=sp::FootprintOf(ItemTemplate(it),table->PropAt(it.index));
+            if(y<it.pos[1]+f.top && y+kTall>it.pos[1]+f.foot && f.Holds(lead.x,lead.z,0.0) && !f.Holds(landed.x,landed.z,0.0))in=&it;
+        }
+    }
+    if(!in)return;
+    std::vector<sp::Footprint> stand;
+    const double reach=std::hypot(lead.x-landed.x,lead.z-landed.z)+sp::kBodyRadius;
+    for(const auto& kv:blocks)for(const Unit& u:kv.second->units) {
+        if(u.distNow>reach)continue;
+        for(std::uint32_t m=u.first;m<u.first+u.count;++m) {
+            const Item& it=kv.second->items[kv.second->members[m]];
+            if(it.st==St::kPlaced && !it.build.destroyed && !it.fell)stand.push_back(sp::FootprintOf(ItemTemplate(it),table->PropAt(it.index)));
+        }
+    }
+    double x=lead.x,z=lead.z;
+    sp::WayOut(landed.x,landed.z,x,z,stand);
+    const float at[3]={static_cast<float>(x-origin[0]),static_cast<float>(StreamWorldBaseGround(x,z)-origin[1]+0.1),static_cast<float>(z-origin[2])};
+    const bool put=WarpHuman(human,at);
+    Log("SWPROP out id=%llu from=(%.1f,%.1f) to=(%.1f,%.1f) after_ms=%llu ok=%d",static_cast<unsigned long long>(ItemId(*in)),lead.x,lead.z,x,z,
+        static_cast<unsigned long long>(GameMs()-landed.at),put ? 1 : 0);
 }
 
 // `SWPROP ready` once every item the published block wants is placed (or cannot be): the ms from the publish.
@@ -1542,20 +1632,23 @@ void HoldNear(ULONGLONG now) noexcept {
         b.heldUntil=now+sp::kHoldMs;
     }
 }
-// The player back where it jumped away from within kHoldMs: how long what is within `near` of it stands without its building or its
-// collision (BackStep, `SWPROP return`).
+// The player back where it last jumped away from: how long what is within `near` of it, and within kCloseReach, stands without its
+// building or its collision (BackStep, `SWPROP return`). Only measured in debug runs or with the probe on.
+bool Measured() noexcept;
 struct Leaving { double x=0.0,z=0.0; ULONGLONG at=0; } leaving;
-struct Return { bool on=false; ULONGLONG at=0,away=0,buildingAt=0,bodyAt=0; double d=0.0; int first=-1,nearby=0; } returned;
+struct Return { bool on=false; ULONGLONG at=0,away=0,buildingAt=0,bodyAt=0,closeAt=0; double d=0.0; int first=-1,nearby=0,close=0; } returned;
 void BackSay(bool whole) noexcept {
     const auto ms=[](ULONGLONG t){return static_cast<unsigned long long>(t ? t-returned.at : 0);};
-    Log("SWPROP return away_ms=%llu d=%.0f near=%d missing=%d missing_ms=%llu bodies_ms=%llu whole=%d",static_cast<unsigned long long>(returned.away),
-        returned.d,returned.nearby,returned.first,ms(returned.buildingAt),ms(returned.bodyAt),whole ? 1 : 0);
+    Log("SWPROP return away_ms=%llu d=%.0f near=%d missing=%d missing_ms=%llu bodies_ms=%llu close=%d close_ms=%llu whole=%d",
+        static_cast<unsigned long long>(returned.away),returned.d,returned.nearby,returned.first,ms(returned.buildingAt),ms(returned.bodyAt),
+        returned.close,ms(returned.closeAt),whole ? 1 : 0);
     returned.on=false;
 }
 void BackBegin(double fromX,double fromZ,double x,double z,ULONGLONG now) noexcept {
+    if(!Measured())return;
     if(returned.on)BackSay(false);
     const double radius=static_cast<double>(Cfg().streamWorldPropsNear);
-    if(leaving.at && now-leaving.at<=sp::kHoldMs && std::hypot(x-leaving.x,z-leaving.z)<=radius) {
+    if(leaving.at && std::hypot(x-leaving.x,z-leaving.z)<=radius) {
         returned=Return{};
         returned.on=true;returned.at=now;returned.away=now-leaving.at;returned.d=std::hypot(x-fromX,z-fromZ);
     }
@@ -1577,6 +1670,7 @@ void Prefetch() noexcept {
     if(moved==sp::Moved::kJump || moved==sp::Moved::kStart) {
         jumpAt=now;
         jumpD=jumped;
+        landed=Landed{wx,wz,now};
         Log("SWPROP jump d=%.0f to=(%.0f,%.0f) why=%s",jumped,wx,wz,moved==sp::Moved::kStart ? "start" : "moved");
         if(moved==sp::Moved::kJump){HoldNear(now);BackBegin(was.x,was.z,wx,wz,now);}
     }
@@ -2131,40 +2225,44 @@ Stand StandOf(const Item& it,bool each) {
     });
     return s;
 }
-// After a quick return (BackBegin): the singles within `near` of the player without an object, or with a body of theirs not in the
+bool Measured() noexcept { return Cfg().debug || probe.on; }
+// After a return (BackBegin): the singles within `near` of the player without an object, or with a body of theirs not in the
 // world yet, whatever their block is at (no record: none of its props stands). Said at the first tick with none.
 void BackStep() {
-    if(!returned.on || !lead.have)return;
+    if(!returned.on || !Measured() || !lead.have)return;
     const double radius=static_cast<double>(Cfg().streamWorldPropsNear);
     const ULONGLONG now=GameMs();
-    int buildings=0,bodies=0,nearby=0;
+    int buildings=0,bodies=0,nearby=0,close=0,closeMissing=0;
     sp::LeadParams reach;
     reach.reach=radius;
     std::vector<sw::BlockKey> keys;
     sp::PrefetchBlocks(lead.x,lead.z,0.0,0.0,reach,keys);
-    const auto within=[radius](const sp::Prop& p) {
+    const auto away=[](const sp::Prop& p) {
         double box[4];
         sp::PropBox(table->Template(p.tpl),p,box);
-        return sp::PointBoxDistance(lead.x,lead.z,box)<=radius;
+        return sp::PointBoxDistance(lead.x,lead.z,box);
     };
     for(const sw::BlockKey& k:keys) {
         const sp::Bucket in=table->Find(k);
         const auto had=blocks.find(k);
         for(std::uint32_t i=0;i<in.count;++i) {
             const sp::Prop& p=table->PropAt(in.first+i);
-            if(!within(p))continue;
+            const double d=away(p);
+            if(d>radius)continue;
             const Item* const it=had==blocks.end() ? nullptr : &had->second->items[i];   // the singles in the bucket's order (Populate)
             if(it ? it->none || it->st==St::kFailed || it->st==St::kStuck : sp::BuildFor(table->Template(p.tpl),states.Of(p.id)).none)continue;
-            ++nearby;
-            if(!it || it->st!=St::kPlaced){++buildings;continue;}
+            const bool isClose=d<=sp::kCloseReach;
+            ++nearby;close+=isClose ? 1 : 0;
+            if(!it || it->st!=St::kPlaced){++buildings;closeMissing+=isClose ? 1 : 0;continue;}
             if(it->build.destroyed || it->fell)continue;
             const Stand s=StandOf(*it,false);
-            if(s.added<s.bodies)++bodies;
+            if(s.added<s.bodies){++bodies;closeMissing+=isClose ? 1 : 0;}
         }
     }
-    if(returned.first<0){returned.first=buildings;returned.nearby=nearby;}
+    if(returned.first<0){returned.first=buildings;returned.nearby=nearby;returned.close=close;}
     if(buildings)returned.buildingAt=now;
     if(buildings || bodies)returned.bodyAt=now;
+    if(closeMissing)returned.closeAt=now;
     if(!buildings && !bodies)BackSay(true);
     else if(now-returned.at>=kJumpWindowMs)BackSay(false);
 }
@@ -2522,9 +2620,11 @@ void StreamWorldPropsTick() noexcept {
             Settle(b,map);
         }
         Lap(kPhLeases);
+        FeetStep(map);
         StartBatch(map);
         Lap(kPhBatch);
         AttachStep(map);
+        StepOut();
         for(auto& kv:blocks)if(kv.second->stage==Stage::kActive && kv.second->published)CountNearMissing(*kv.second,np);
         BackStep();
         if(nearMissing){++sumNearMissFrames;sumNearMissMost=(std::max)(sumNearMissMost,nearMissing);}
@@ -2646,7 +2746,7 @@ void ResetStreamWorldProps() noexcept {
     refused=false;
     motion=sp::Motion{};
     lead=Lead{};
-    jumpAt=0;jumpD=0.0;
+    jumpAt=0;jumpD=0.0;landed=Landed{};
     leaving=Leaving{};returned=Return{};
     nearMissing=0;
     summaryAt=0;

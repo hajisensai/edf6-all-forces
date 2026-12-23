@@ -318,15 +318,24 @@ check(sa.packs_unsaid([*scene, *scene, over.format(0)]) == [] and len(sa.packs_u
 fight = '12 SWBATTLE complete=1 players=1 blocks=9 player=({0},{0}) allies={1} hp=900.0 enemies={2} hp=5000.0'
 battle = [*place, '10 STREAMWORLD navigation (small agents): app:/Map/AF_PLACE_PRAGUE', '10 STREAMWORLD navigation (big agents): app:/Map/AF_PLACE_PRAGUE',
           fight.format(0, 13, 30), '13 SWBATTLE departure to (4720.0,3.0,4720.0)', fight.format(4720, 13, 30),
-          '14 SWBATTLE return to (0.0,3.0,0.0)', 
+          '14 SWBATTLE return to (0.0,3.0,0.0)', '14 SWPROP return away_ms=30000 d=6669 near=1340 missing=1340 missing_ms=750 bodies_ms=766 close=38 close_ms=50 whole=1', '14 SWBATTLE nudge moved=1.21 ms=1010',
           '15 SWBATTLE quick out to (4720.0,3.0,4720.0)', '16 SWBATTLE quick back to (0.0,3.0,0.0)',
           '17 SWPROP return away_ms=1010 d=6669 near=1340 missing=3 missing_ms=60 bodies_ms=76 whole=1', fight.format(0, 12, 21)]
 check(sa.battle_problems(battle, 'prague') == [], 'a battle fought on: nothing to say')
 check(all(sa.battle_problems(battle[:i] + battle[i + 1:], 'prague') for i in range(len(place), len(battle))), 'each missing row of a battle is said')
-for what, old, new in (('no building near', 'near=1340', 'near=0'), ('never whole again', 'whole=1', 'whole=0'), ('the buildings missing for 750 ms', 'missing_ms=60', 'missing_ms=750'),
+for what, old, new in (('no building near', 'near=1340', 'near=0'), ('never whole again', 'bodies_ms=76 whole=1', 'bodies_ms=76 whole=0'), ('the buildings missing for 750 ms', 'missing_ms=60', 'missing_ms=750'),
                        ('the collision for 210', 'bodies_ms=76', 'bodies_ms=210'), ('its time not said', ' bodies_ms=76', '')):
     got = sa.battle_problems([x.replace(old, new) for x in battle], 'prague')
     check(len(got) == 1, f'right back: {what}: {got}')
+for what, old, new in (('60 m round for 216 ms', 'close_ms=50', 'close_ms=216'), ('nothing within 60 m', 'close=38', 'close=0'), ('its time not said', ' close_ms=50', ''),
+                       ('never whole', 'close_ms=50 whole=1', 'close_ms=50 whole=0'), ('stuck', 'moved=1.21', 'moved=0.12')):
+    got = sa.battle_problems([x.replace(old, new) for x in battle], 'prague')
+    check(len(got) == 1, f'back after 30 s: {what}: {got}')
+# The far corner's own return (20 s after it was left) is broken off by the way back: not the quick one's.
+corner = '16 SWPROP return away_ms=20000 d=6669 near=12 missing=9 missing_ms=980 bodies_ms=980 close=3 close_ms=980 whole=0'
+quick = next(i for i, r in enumerate(battle) if 'quick back' in r) + 1
+check(sa.battle_problems([*battle[:quick], corner, *battle[quick:]], 'prague') == [] and sa.battle_problems([*battle[:quick], corner, battle[-1]], 'prague') != [],
+      'the return the way back broke off is not judged for the quick one')
 check(len(sa.battle_problems([*battle[:-1], fight.format(0, 12, 0)], 'prague')) == 1, 'enemies gone while nobody was there is said')
 import streamworld_place
 import streamworld
