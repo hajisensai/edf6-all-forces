@@ -154,13 +154,12 @@ def convex(shape) -> tuple[np.ndarray, ...]:  # noqa: ANN001 - shapely.Polygon
     todo = [shape] if whole(shape) else list(shapely.constrained_delaunay_triangles(shape).geoms)
     while todo:
         at = todo.pop(0)
-        k = 0
-        while k < len(todo):
-            if shapely.intersection(at, todo[k]).length > 1e-6 and whole(both := shapely.union(at, todo[k])):
-                del todo[k]
-                at, k = both, 0
-            else:
-                k += 1
+        while todo:
+            beside = np.flatnonzero(shapely.length(shapely.intersection(at, np.array(todo))) > 1e-6)
+            k = next((int(k) for k in beside if whole(shapely.union(at, todo[k]))), None)
+            if k is None:
+                break
+            at = shapely.union(at, todo.pop(k))
         out.append(np.asarray(shapely.orient_polygons(at).exterior.coords)[:-1])
     return tuple(sorted(out, key=lambda r: -shapely.Polygon(r).area))
 

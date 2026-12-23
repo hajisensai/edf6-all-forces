@@ -24,6 +24,7 @@ z = north, of the place's origin (right-handed, y up); yaw degrees counter-clock
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import math
@@ -190,7 +191,9 @@ def texture_pixels(name: str) -> np.ndarray:
     return np.clip(img * ALBEDO_GAIN, 0, 255).astype(np.uint8)
 
 
+@functools.cache
 def texture_dds(name: str) -> bytes:
+    """One of a few, in every pack of every place."""
     rgb = texture_pixels(name)
     rgba = np.concatenate([rgb, np.full((TEX, TEX, 1), 255, np.uint8)], axis=2)
     return texfile_accel.bc7_dds(texfile.Image(TEX, TEX, bytearray(rgba.tobytes())))
@@ -811,6 +814,13 @@ def _prefix(pack: str) -> str:
     return p
 
 
+@functools.lru_cache(64)
+def _texture_members(dds: bytes) -> tuple[bytes, bytes, int]:
+    """A texture's two members as stored (HD, lod) and their size in memory."""
+    hd, lod = texfile.texture_pair(dds)
+    return mdb.cmpl_compress(hd), mdb.cmpl_compress(lod), len(hd) + len(lod)
+
+
 def pack_files(name: str, meshes: list[tuple[str, list[SimpleNamespace]]], bodies: list, debris: list, donor_mad: bytes,
                texture) -> tuple[dict[str, bytes], list[str], int]:  # noqa: ANN001 - texture(name) -> DDS bytes
     """A map pack's four files ({file name: bytes}) out of its models, collision bodies and debris; and the textures' names
@@ -822,10 +832,10 @@ def pack_files(name: str, meshes: list[tuple[str, list[SimpleNamespace]]], bodie
 
     def add_texture(fname: str, dds: bytes) -> None:
         nonlocal resident
-        hd, lod = texfile.texture_pair(dds)
-        mdb.insert_member(rab, mdb.RabFile(f'{fname[:-4]}.lod.dds', 0, 0, mdb.cmpl_compress(lod)))
-        mdb.insert_member(rab, mdb.RabFile(fname, 2, 1, mdb.cmpl_compress(hd)))
-        resident += len(hd) + len(lod)
+        hd, lod, size = _texture_members(dds)
+        mdb.insert_member(rab, mdb.RabFile(f'{fname[:-4]}.lod.dds', 0, 0, lod))
+        mdb.insert_member(rab, mdb.RabFile(fname, 2, 1, hd))
+        resident += size
 
     add_texture(files.normal, texfile.solid_bc5())
     add_texture(files.rmo, texfile.solid_dxt1(map_build.FLAT_RMO, 16))

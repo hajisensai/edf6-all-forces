@@ -8,10 +8,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 from unittest import mock
 
 import install_acceptance as ia
+import installer
+import ledger
 import modfiles
 
 RUN = '0' * 32
@@ -21,7 +24,7 @@ class Cut(BaseException):
     """The process is gone here."""
 
 
-class Acceptance(unittest.TestCase):
+class StandIn(unittest.TestCase):
     def setUp(self) -> None:
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -77,6 +80,8 @@ class Acceptance(unittest.TestCase):
         times = [k for k in self.was if not k.endswith('/') and self.was[k][1] != now[k][1]]
         self.assertEqual(times, [])                       # renamed and put back with its time, nothing written again
 
+
+class Acceptance(StandIn):
     def test_a_clean_run_passes_and_leaves_the_folder_as_it_was(self) -> None:
         rc, out = self.run_it('run')
         self.assertEqual(rc, 0, out)
@@ -176,6 +181,180 @@ class Acceptance(unittest.TestCase):
             self.assertEqual(self.run_it('run', '--dry')[0], 0)
         self.assert_as_before()
         self.assertFalse(os.path.exists(ia.run_root()))
+
+
+class Update(StandIn):
+    """--profile: an older version's profile, a player's files in it, updated, uninstalled."""
+    OLD = {'.edf5campaign.json': b'{"files": {"MISSION/OURS/MISSION.BVM": "x"}}',
+           '.edf6vc_mappool.json': b'{"MAP/PLAYER.MAC": 1}', 'Plugins/EDF6VehicleCrew.dll': b'old', 'Plugins/EDF6VehicleCrew.log': b'log',
+           'MAP/OLD.MAC': b'old map', 'MISSION/OURS/MISSION.BVM': b'old mission', 'MAP/PLAYER.MAC': b'the player\'s map',
+           'OBJECT/LANDSHIP.SGO': b'a separate tool\'s', 'Plugins/EDF6VehicleCrew_ult_beam.wav': b'a recording',
+           'Plugins/EDF6VehicleCrew.outfit41.ini': b'chosen', 'Plugins/EDF6VehicleCrew.hang.dmp': b'dump',
+           'Plugins/EDF6Coop.dll': b'coop', 'Plugins/EDF6Coop.ini.bak-ip': b'coop ini'}
+    OURS = {'.edf6vc_files.json', '.edf5campaign.json', '.edf6vc_mappool.json', 'Plugins/EDF6VehicleCrew.dll',
+            'Plugins/EDF6VehicleCrew.log', 'Plugins/EDF6VehicleCrew.hang.dmp', 'MAP/OLD.MAC', 'MISSION/OURS/MISSION.BVM'}
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.old = os.path.join(os.path.dirname(self.game), 'old')
+        self.stay: set[str] = set()
+        for rel, data in self.OLD.items():
+            modfiles.atomic_write(os.path.join(self.old, rel), data)
+        with tempfile.TemporaryDirectory() as root:        # a ledger as the old version kept it
+            led = ledger.Ledger(root)
+            led.put('worldmap', 'MAP/OLD.MAC', b'old map')
+            led.put('land-battleship', 'OBJECT/LANDSHIP.SGO', b'a separate tool\'s')
+            led.compact()
+            for path in Path(root, 'Mods').glob('.edf6vc_files.*'):
+                modfiles.atomic_write(os.path.join(self.old, path.name), path.read_bytes())
+        os.makedirs(os.path.join(self.old, 'UI', 'PLAYERS_EMPTY'))
+
+    def child(self, mode: str, game: str, state: dict, answers: str, warm: bool) -> tuple[int, float]:
+        rc = super().child(mode, game, state, answers, warm)
+        profile = Path(game, 'Mods-AllForces')
+        if mode == 'install':
+            if not (profile / '.edf6vc_files.json').is_file():
+                modfiles.atomic_write(str(profile / '.edf6vc_files.json'), b'{}')
+        elif mode == 'uninstall':
+            with ia.allforces_launch.mounted(game):
+                led = ledger.Ledger(game)
+                for rel in self.OURS - self.stay - {'.edf6vc_files.json'}:
+                    Path(game, 'Mods', rel).unlink(missing_ok=True)
+                if 'MAP/OLD.MAC' in led.files and 'MAP/OLD.MAC' not in self.stay:
+                    led.release('worldmap')
+                if not led.files:
+                    for path in Path(game, 'Mods').glob('.edf6vc_files.*'):
+                        path.unlink()
+            installer.remove_empty(str(profile), {'MISSION/OURS'})
+        return rc
+
+    def test_an_update_that_leaves_nothing_and_touches_nobody_passes(self) -> None:
+        kept = os.path.join(os.path.dirname(self.game), 'kept')
+        rc, out = self.run_it('run', '--profile', self.old, '--keep', kept)
+        self.assertEqual(rc, 0, out)
+        self.assertIn('没有登记的 6 个', out)
+        self.assertFalse(os.path.exists(self.old))         # used up
+        self.assertEqual(Path(kept, 'Plugins/EDF6VehicleCrew.dll').read_bytes(), b'this build')
+        self.assert_as_before()
+        rc, out = self.run_it('run', '--profile', self.old, '--keep', kept)
+        self.assertEqual(rc, 1)                            # no such profile, and the copy is there already
+        self.assert_as_before()
+
+    def test_a_kept_profile_is_run_again(self) -> None:
+        kept = os.path.join(os.path.dirname(self.game), 'kept')
+        rc, out = self.run_it('run', '--profile', self.old, '--keep', kept)     # with a player's files in it
+        self.assertEqual(rc, 0, out)
+        was = Path(kept, ia.MARKER).read_bytes()
+        rc, out = self.run_it('run', '--profile', kept)
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn(was.decode(), out)                # it is this run's now, and cleared as such
+        self.assertFalse(os.path.exists(kept))
+        self.assert_as_before()
+
+    def test_a_profile_whose_install_fails_goes_back_where_it_was(self) -> None:
+        """Hours of generated files are in it. Cut off too, at any rename; from the uninstall on it is used up."""
+        def fails(mode: str) -> None:
+            if mode == 'install':
+                raise KeyboardInterrupt
+        self.during = fails
+        rc, out = self.run_it('run', '--profile', self.old)
+        self.assertEqual(rc, 1, out)
+        self.assert_as_before()
+        self.assertEqual(Path(self.old, 'MAP/OLD.MAC').read_bytes(), b'old map')
+        real = os.rename
+        for at in range(1, 4):                             # killed at each of the way in's
+            count = [0]
+
+            def cut(src: str, dst: str) -> None:
+                count[0] += 1
+                if count[0] == at:
+                    raise Cut
+                real(src, dst)
+            with self.subTest(at=at), contextlib.redirect_stdout(io.StringIO()):
+                with mock.patch.object(os, 'rename', cut), contextlib.suppress(Cut):
+                    ia.swap(self.game, ia.begin(self.game), self.old)
+                self.assertEqual(ia.restore(self.game), [])
+                self.assert_as_before()
+                self.assertEqual(Path(self.old, 'MAP/OLD.MAC').read_bytes(), b'old map')
+        self.during = lambda mode: None
+        rc, out = self.run_it('run', '--profile', self.old)     # and it still tells whose is what
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(os.path.exists(self.old))
+        self.assert_as_before()
+
+    def test_a_separate_tools_map_stays_and_stays_that_tools(self) -> None:
+        """Its maps get and lose our layers, each under its name in the ledger; other bytes than the ledger's, or none, fail."""
+        rel = 'OBJECT/LANDSHIP.SGO'
+
+        def layers(mode: str) -> None:
+            ledger.Ledger(self.game).put('land-battleship', rel, mode.encode())
+
+        def behind_its_back(mode: str) -> None:
+            Path(self.game, 'Mods', rel).write_bytes(mode.encode())
+
+        def gone(mode: str) -> None:
+            Path(self.game, 'Mods', rel).unlink(missing_ok=True)
+        for during, want in ((layers, None), (behind_its_back, 'changed'), (gone, 'gone')):
+            spare = self.old + during.__name__
+            ia.shutil.copytree(self.old, spare)
+            self.during = lambda mode, during=during: during(mode) if mode != 'install' else None
+            rc, out = self.run_it('run', '--profile', spare)
+            self.assertEqual([line for line in out.splitlines() if line.startswith('FAIL ')],
+                             [] if want is None else [f"FAIL {want}, another mod's: {rel}"], out)
+            self.assertEqual(rc, int(want is not None))
+            self.assert_as_before()
+
+    def test_an_old_file_left_and_a_players_file_gone_fail(self) -> None:
+        self.stay = {'MAP/OLD.MAC', 'MISSION/OURS/MISSION.BVM'}
+        self.during = lambda mode: Path(self.game, 'Mods/Plugins/EDF6Coop.dll').unlink() if mode == 'uninstall' else None
+        rc, out = self.run_it('run', '--profile', self.old)
+        self.assertEqual(rc, 1)
+        for line in ("FAIL gone, another mod's: Plugins/EDF6Coop.dll", "FAIL left, the old version's: MAP/OLD.MAC",
+                     "FAIL left, the old version's: MISSION/OURS/MISSION.BVM"):
+            self.assertIn(line, out)
+        self.assert_as_before()
+
+    def test_the_machines_own_profile_is_not_used_up(self) -> None:
+        modfiles.atomic_write(os.path.join(self.game, 'Mods-AllForces', '.edf6vc_files.json'), b'{}')
+        self.was = ia.listing(self.game)
+        rc, out = self.run_it('run', '--profile', os.path.join(self.game, 'Mods-AllForces'))
+        self.assertEqual(rc, 1)
+        self.assertIn('在游戏目录里', out)
+        self.assert_as_before()
+
+
+class Verify(unittest.TestCase):
+    def test_a_pack_that_is_not_what_its_list_says_is_reported(self) -> None:
+        """One byte of a pack of objects turned over, its size kept; the pack beside it whole."""
+        import worldbuildings_pack as wb
+        with tempfile.TemporaryDirectory() as root:
+            maps, packs = Path(root, 'Mods', 'MAP'), {'EDF6BLD_SAKAE_0000.RAB': b'the first pack', 'EDF6BLD_SAKAE_0001.RAB': b'the second pack'}
+            for name, data in packs.items():
+                modfiles.atomic_write(str(maps / name), data)
+            modfiles.atomic_write(str(maps / 'AF_PLACE_SAKAE.PACKS'), wb.pack_list({n: (len(d), zlib.crc32(d)) for n, d in packs.items()}))
+
+            def said() -> list[str]:
+                with mock.patch.object(wb, 'installed', lambda _root: {'SAKAE': ''}), contextlib.redirect_stdout(io.StringIO()):
+                    return [w for w in ia.verify(root) if 'is not what its PACKS lists' in w]
+            self.assertEqual(said(), [])
+            modfiles.atomic_write(str(maps / 'EDF6BLD_SAKAE_0001.RAB'), b'the Second pack')
+            self.assertEqual(said(), ['SAKAE: EDF6BLD_SAKAE_0001.RAB is not what its PACKS lists'])
+
+
+    def test_a_block_pool_of_an_old_install_is_reported(self) -> None:
+        """The plugin refuses a STREAM of another version, and one whose blocks the MAC and MAD of another install put elsewhere."""
+        import streamworld
+        with tempfile.TemporaryDirectory() as root:
+            self.assertIn('AF_STREAM_RANGE.STREAM', ia.pool_problems(root)[0])
+            stream = streamworld.pack_stream()
+            for kind, data in (('STREAM', stream[:4] + b'\2' + stream[5:]), ('MAC', b'mac'), ('MAD', b'mad')):
+                modfiles.atomic_write(os.path.join(root, 'Mods', 'MAP', f'AF_STREAM_RANGE.{kind}'), data)
+            for k in range(streamworld.POOL):
+                modfiles.atomic_write(os.path.join(root, 'Mods', 'MAP', streamworld.file_name(k)), b'fmb')
+            self.assertIn('version 2', ia.pool_problems(root)[0])
+            modfiles.atomic_write(os.path.join(root, 'Mods', 'MAP', 'AF_STREAM_RANGE.STREAM'), stream)
+            with mock.patch.object(streamworld, 'problems', side_effect=lambda files: [f'{n} {files[n]!r}' for n in ('IG_HEIGEN601.MAC', 'IG_HEIGEN601.MAD')]):
+                self.assertEqual(ia.pool_problems(root), ["the block pool: IG_HEIGEN601.MAC b'mac'", "the block pool: IG_HEIGEN601.MAD b'mad'"])
 
 
 class Gentle(unittest.TestCase):

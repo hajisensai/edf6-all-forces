@@ -1116,10 +1116,11 @@ def boarding_gun_range_unlimited() -> None:
     plugin, crew_h = src('src/plugin.cpp'), src('src/view.h')
     most = re.search(r'Fix\("BigWorld",n\.bigWorld,([\d.]+)f,([\d.]+)f\)', plugin)
     assert most, 'BigWorld clamp not found in src/plugin.cpp'
-    diag = re.search(r'UnlimitedViewDistance\(\) noexcept \{ const float d=([\d.]+)f\*WorldHalf\(\)', crew_h)
+    diag = re.search(r'UnlimitedViewDistance\(\) noexcept \{ const float d=([\d.]+)f\*DrawHalf\(\)', crew_h)
     far = re.search(r'kStockDistantFar=([\d.]+)f', crew_h)
-    assert diag and far, 'src/view.h UnlimitedViewDistance changed'
-    farthest = max(float(diag.group(1)) * float(most.group(2)), float(far.group(1)))
+    wide = re.search(r'kWideDraw=([\d.]+)f;\s*inline float DrawHalf\(\) noexcept \{ return WideWorld\(\) \? kWideDraw : HavokHalf\(\); \}', src('src/world.h'))
+    assert diag and far and wide, 'src/view.h UnlimitedViewDistance or src/world.h DrawHalf changed'
+    farthest = max(float(diag.group(1)) * max(float(most.group(2)), float(wide.group(1))), float(far.group(1)))
     speed, life = cw.GUN_CURVES['AmmoSpeed'], cw.GUN_SCALARS['AmmoAlive']
     assert life == cw.GUN_LIFE and life == int(life), life
     assert speed * life >= 1.5 * farthest, (speed * life, farthest)
@@ -3031,7 +3032,7 @@ def turret_aim_wired() -> None:
     names = dict(re.findall(r'constexpr char (k\w+)\[\]="(\w+)";', link))
     assert set(names) == {'kViewRay', 'kMapRay', 'kTurretReadout', 'kCameraTurret', 'kSteers', 'kStabilizer', 'kPriorityZone',
                           'kInputHeld', 'kTurretObserver', 'kPlayerAim', 'kAimsTurret', 'kPayloadAim', 'kTurretLock', 'kMissionReset',
-                          'kTeamPull', 'kTeamStake'}, names   # kPriorityZone: proteus_wired; kInputHeld: map_wired
+                          'kTeamPull', 'kTeamStake', 'kOriginShifted', 'kGunnersOff'}, names   # kPriorityZone: proteus_wired; kInputHeld: map_wired
     # The side's tactical layer (src/tactical.h): EDF6VehicleCrew exports it, EDF6AutoTurret's AI guns pick in it.
     assert f'extern "C" __declspec(dllexport) float __cdecl {names["kTeamPull"]}(' in src('src/vehicle_target.cpp')
     assert f'extern "C" __declspec(dllexport) void __cdecl {names["kTeamStake"]}(' in src('src/vehicle_target.cpp')
@@ -5802,7 +5803,8 @@ def pack_install_upgrade_uninstall() -> None:
         for name, data in (('Root.cpk', b'root'), ('Chunk02.cpk', b'map'), ('EDF6.exe', b'exe')):
             modfiles.atomic_write(os.path.join(game, name), data)
         foreign = {'Mods/Plugins/EDF6ClearLoot.dll': b'another mod', 'Mods/WEAPON/OTHER.SGO': b'another mod',
-                   'Mods/WEAPON/AT_C.SGO': b'another mod at a path AutoTurret writes'}
+                   'Mods/WEAPON/AT_C.SGO': b'another mod at a path AutoTurret writes',
+                   'Mods/Plugins/EDF6VehicleCrew.outfit41.ini': b'chosen in the game', 'Mods/Plugins/EDF6VehicleCrew.presets.ini': b'too'}
         for rel, data in foreign.items():
             modfiles.atomic_write(os.path.join(game, *rel.split('/')), data)
         at_ini = _cmake_plugins()['EDF6AutoTurret']
@@ -5814,6 +5816,7 @@ def pack_install_upgrade_uninstall() -> None:
         modfiles.atomic_write(os.path.join(plugins, 'EDF6AutoTurret.dll'), b'old autoturret, EML6_Load only')
         modfiles.atomic_write(os.path.join(plugins, 'EDF6AutoTurret.ini'), old_ini.encode())
         modfiles.atomic_write(os.path.join(plugins, 'EDF6VehicleCrew.log.1'), b'rotated log')
+        modfiles.atomic_write(os.path.join(plugins, 'EDF6VehicleCrew.hang.dmp'), b'a dump')
         mods = os.path.join(game, 'Mods')
         old_data = {rel: b'old ' + data for rel, data in AT_FILES.items() if rel != 'WEAPON/AT_C.SGO'}
         texts = describe.Texts({}, {})
@@ -5863,6 +5866,8 @@ def pack_install_upgrade_uninstall() -> None:
                     modfiles.atomic_write(os.path.join(out, 'MISSION.RMPA'), b'points')
                     modfiles.atomic_write(os.path.join(out, 'MISSION.JSON'), b'{}')
                 ledger.Ledger(game).put(gen.OWNER, 'OBJECT/EDF6TR_FAKE.SGO', b'range object')
+                ledger.Ledger(game).put(gen.OWNER, 'SOUND/PC/EDF6TR_FAKE.ACB', b'in folders nobody else has files in')
+                ledger.Ledger(game).need(gen.OWNER, 'OBJECT/EDF6VC_FAKE_PROTEUS.SGO')   # the range raises the Proteus's shield too
                 return []
             enter(patched(gen, install=mission, grand_battle=lambda plan: plan))
             enter(patched(e5c, build=lambda game, campaign=True, test_range=True, root41=None, skip41=(), underlaid=None: _e5c_stub()))   # its own install / remove / check run for real
@@ -5951,6 +5956,8 @@ def pack_install_upgrade_uninstall() -> None:
         left = _tree(game)
         assert left == foreign, f'uninstall left {sorted(set(left) - set(foreign))}, changed ' \
             f'{sorted(r for r in foreign if left.get(r) != foreign[r])}'
+        empty = [top for top, dirs, names in os.walk(mods) if not dirs and not names]
+        assert not empty, f'uninstall left the empty folders {empty}'
     finally:
         shutil.rmtree(game, ignore_errors=True)
 
@@ -8058,9 +8065,9 @@ def support_arrives_from_off_the_map() -> None:
     assert srcscan.has(spawn, 'if(!At<const void*>(node,kNodeUmbra))return Far::later;'), 'no Umbra object yet: setBitmask would get a null this'
     # The planner's body (PlanAirSupport and the map's preview, PreviewAirRoute, both call it).
     plan = src('src/airstrike.cpp').split('support::Refusal AirRouteFor(', 1)[1].split('\n}\n', 1)[0]
-    assert 'const support::Reach reach{ArrivalHalf(),NearDrawDistance(),speed*arrival::kEntryMostSec};' in plan, \
+    assert 'const ArrivalFrame frame=FrameFor(target,NearDrawDistance(),speed*arrival::kEntryMostSec);' in plan, \
         'the entry pushed past the draw distance, at most kEntryMostSec of flight (support_arrival_logic.h)'
-    assert 'std::fabs(at[0])>reach.half || std::fabs(at[2])>reach.half' in plan, 'each formation slot inside the physical square'
+    assert 'std::fabs(at[0]-reach.cx)>reach.half || std::fabs(at[2]-reach.cz)>reach.half' in plan, 'each formation slot inside the physical square'
     assert 'at[0]<area.lo[0]' not in plan, 'no slot is held to the map any more'
     assert 'SupportPassTurn(spec)' in plan
     crewh = src('src/world.h') + src('src/view.h') + src('src/config.h')

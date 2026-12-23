@@ -238,6 +238,30 @@
 
 同时挂载的包上限由 8 提到 32（`src/map_packs.cpp` `kSlots`），开局索引不再扫所有地点的包，进哪个地点才读哪个地点的（`PlacePacks`）。
 
+### 4.3 装卸验收（`tools/install_acceptance.py`）
+
+在游戏目录里真装、真卸一次，证明别的文件没动、我们的文件不留。装前给整个游戏目录列清单（`EDF6.exe` 旁 256 MB 以上的归档只看大小和时间），本机的 `Mods-AllForces` 只改名放到一边，结束或中断都改回来再逐文件核对。自己排 `gamequeue`，游戏开着就退出。
+
+```
+python tools/install_acceptance.py dry                                         # 只读：会做什么、能不能开始
+EDF6_GENTLE_CORES=4 python tools/gentle.py python tools/install_acceptance.py run --warm --profile DIR [--keep DIR2]
+python tools/install_acceptance.py restore                                     # 被强行中断后还原
+```
+
+- `--profile DIR`：从一份装好的 `Mods` 开始，**改名放进去并用掉**，要和游戏同盘；卸载开始前失败或中断就放回原处，可以再用。旧版的 = 测升级：旧版登记过的文件卸载后一个都不许剩；没登记的按玩家自己的核对，逐字节不变。上次 `--keep` 留下的 = 热装。
+- 装完还核对块池（`pool_problems`）：`AF_STREAM_RANGE` 的 STREAM 是当前版本，MAC、MAD 里每一块的位置与它一致，即三者出自同一次安装。旧块池（STREAM 版本 2）的插件日志是 `unusable (version is not the runtime's …)`。
+- 冷装不占游戏目录：先在替身目录（大归档用符号链接指向真实文件，`--game` 指过去，`LOCALAPPDATA`、`EDF6_QUEUE_DIR` 另设）跑，用 `--keep` 留下 profile，再拿它在真目录热跑。`EDF6_INSTALL_CACHE` 指向替身那份每图缓存。
+- 卸载按设计留下：武器表和五份武器文本（占位行，防止装备着的存档闪退）、首次备份、`.edf6vc_calls.json`、`.edf5campaign-legacy.json`；玩家在游戏里选的外观和预设（`.outfit41.ini`、`.presets.ini`）、自己放的录音、单独安装的陆舰包（`land-battleship`）和还记着它的台账。陆舰包的地图不要求等于装前字节：装卸会给所有地图加减托底层，只要求仍在、仍归它、与台账一致。
+- 实测（2026-12-23 / 24，替身目录，4 核低优先级，机器同时有别的重活）：
+
+| 跑法 | 安装 | 整次 | CPU |
+|---|---|---|---|
+| 空 profile 冷装（提速前） | 26978 s | 约 7.6 h | 约 13000 s |
+| 12-21 版升级，托底大半命中每图缓存 | 7129 s | 7309 s | 8615 s |
+| 热 profile 重装 | 182–448 s | 392–858 s | 199–254 s |
+
+装完 21.2 GB。真目录另加前后两次全目录哈希。脚本跳过 EDF6Coop 联网同步。
+
 ## 5. 统计
 
 ### 5.0 45 处（2026-12-22，正式数据）
