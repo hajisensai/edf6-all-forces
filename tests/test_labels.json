@@ -9221,6 +9221,30 @@
    ],
    "scripts": []
   },
+  "render_arrays_check": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "render_arrays_sigs": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "test-data"
+   ],
+   "scripts": [
+    "tests/render_arrays_sig_audit.py"
+   ]
+  },
   "render_record": {
    "labels": [
     "plugin-core",

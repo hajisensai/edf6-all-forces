@@ -273,7 +273,7 @@ target_sources(EDF6VehicleCrew PRIVATE src/runeblade.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/runeblade_melee.cpp)
 # 整备界面武器页的游戏侧（src/weapon_equip.h，docs/weapon-select-re.md）：读表 / 持有 / 上限，写一个槽。
 target_sources(EDF6VehicleCrew PRIVATE src/weapon_equip.cpp src/mission_armor_floor.cpp)
-target_sources(EDF6VehicleCrew PRIVATE src/frame_pacing.cpp)
+target_sources(EDF6VehicleCrew PRIVATE src/frame_pacing.cpp src/render_arrays.cpp)
 # The measurement probes (src/perf_probe.h: frame anchor, SLOW FRAME, the frame split, Present, the online channels).
 target_sources(EDF6VehicleCrew PRIVATE src/perf_probe.cpp src/perf_census.cpp src/perf_hud.cpp src/nan_watch.cpp src/cling_hit.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/frame_rate.cpp src/frame_rate_view.cpp src/frame_rate_objects.cpp src/frame_rate_tick_pose.cpp src/render_record.cpp src/swap_flip.cpp)
@@ -2587,6 +2587,14 @@ target_compile_options(streamworld_props_check PRIVATE /W4 /WX /utf-8 /permissiv
 set_target_properties(streamworld_props_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_dependencies(offline_checks streamworld_props_check)
 add_test(NAME streamworld_props_check COMMAND streamworld_props_check)
+# The map model renderer's arrays grown under a running draw (src/render_arrays.cpp, docs/streamworld-objects-re.md).
+add_executable(render_arrays_check EXCLUDE_FROM_ALL tools/render_arrays_check.cpp)
+target_compile_options(render_arrays_check PRIVATE /W4 /WX /utf-8 /permissive-)
+set_target_properties(render_arrays_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_dependencies(offline_checks render_arrays_check)
+add_test(NAME render_arrays_check COMMAND render_arrays_check)
+add_test(NAME render_arrays_sigs COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/render_arrays_sig_audit.py" "${EDF6_NATIVE_DLL}")
+set_tests_properties(render_arrays_sigs PROPERTIES SKIP_RETURN_CODE 77)
 add_test(NAME streamworld_props COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/streamworld_props_test.py"
          "$<TARGET_FILE:streamworld_props_check>")
 # Its live run's analyzer (tests/autopilot/streamworld_props_analyze.py) on made-up logs.
