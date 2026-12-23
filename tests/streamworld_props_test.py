@@ -355,6 +355,7 @@ far_site = {**site, 'models': {**site['models'], 'fm_0': {'pack': 'P', 'mdb': 'f
 fts, fps, ffs = bld.convert(far_site, donors)
 check(len(fts) == len(bts) + 1 and fts[-1].name == 'fm_0' and swp.resources(fts[-1]) == {'mb': ['fm_0.mdb'], 'hkt': []}
       and fts[-1].hull == () and fts[-1].entry_names == ('', '', ''), 'a far model: a template of the model alone')
+check([p.v3 for p in fts[-1].parts] == [(0.0, 0.0, 0.0)], 'a far model stands at its group\'s place, whatever the donor part\'s offset')
 check([p.far for p in fps] == [0, 0, 0, -1, -1] and ffs == [swp.Far(40.0, 0.0, -50.0, 0.0, len(bts))], 'the group and its members')
 fdata2 = swp.write(fts, fps, ffs)
 check(swp.problems(fdata2) == [], 'the converted far table is valid')

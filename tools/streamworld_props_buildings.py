@@ -1,10 +1,11 @@
 """The real buildings (tools/worldmap_buildings.py: packs + its object table JSON) as a site's props table
 (pylib/streamworld_props.py, docs/streamworld-props.md §6), so the props runtime places them.
 
-  templates  one per (model, durability): def `<stem>.mosb`, one part a storey slab (JSON v3 `parts`: `<stem>_sK.mdb`
+  templates  one per (model, durability): def `<stem>.mosb`, one part a storey slab (the JSON's `parts`: `<stem>_sK.mdb`
              = the slab's model + collision key `<stem>_sK.hkt`, and its debris pair `<stem>_sK_hk.mdb` / `.hkt`,
              pylib/building_hk.py: what the stock destruction breaks that slab into; no LOD: the far groups stand in
-             far away), no `_gr` ground (the generator makes none); a model of several slabs carries the
+             far away), no `_gr` ground (the generator makes none), no offset (v3 0, a
+             far model's part too: the geometry is where it belongs); a model of several slabs carries the
              SWPR `structure` (the storeys' boxes / masses and the contacts, swp.storey_structure) for the plugin's
              storey-by-storey collapse; the def type, SGO, record and the part's other fields are the DONOR's
              (the first building of DONOR_MAP; a model row marked `small`, the trees': its first small object); the hull the model's `size` box (origin at the footprint's
@@ -88,9 +89,14 @@ def _hull(size) -> tuple[tuple[float, float, float], ...]:  # noqa: ANN001
     return tuple((x, y, z) for y in (0.0, h) for x, z in ((-w / 2, -d / 2), (w / 2, -d / 2), (w / 2, d / 2), (-w / 2, d / 2)))
 
 
+def _own(base: swp.Part, names: list[str]) -> swp.Part:
+    """A part of our own model: the donor's fields, but not where the donor's part stood in its building (v3 0: our geometry, a
+    slab's or a far model's, is already at its place in the object's frame; the game moves the drawn model and the body by it)."""
+    return swp.Part(**{**base.__dict__, 'names': tuple(names), 'v3': (0.0, 0.0, 0.0)})
+
+
 def _parts(stem: str, m: dict, base: swp.Part) -> tuple[swp.Part, ...]:
-    """A model row's `parts` as template parts: names `<stem>_sK...`, no LOD, no offset (v3 0: the geometry is already
-    at its place in the building's frame; the game moves the drawn model and the body by it alike), the donor's other fields."""
+    """A model row's `parts` as template parts: names `<stem>_sK...`, no LOD, each _own's."""
     rows = m.get('parts')
     if not rows or m.get('lod'):
         raise ValueError(f'model {stem}: no parts, or a LOD (it would draw the whole building again)')
@@ -102,7 +108,7 @@ def _parts(stem: str, m: dict, base: swp.Part) -> tuple[swp.Part, ...]:
         names = [''] * 6
         names[swp.P_HKT], names[swp.P_MDB] = r['hkt'], r['mdb']
         names[swp.P_HK_MDB], names[swp.P_HK_HKT] = r['hk_mdb'], r['hk_hkt']
-        out.append(swp.Part(**{**base.__dict__, 'names': tuple(names), 'v3': (0.0, 0.0, 0.0)}))
+        out.append(_own(base, names))
     return tuple(out)
 
 
@@ -172,7 +178,7 @@ def _far_groups(table: dict, base: swp.Part, donor_t: swp.Template, templates: l
         if stem not in far_tpl:
             names = [''] * 6
             names[swp.P_MDB], names[swp.P_LOD1] = m['mdb'], m.get('lod', '')
-            part = swp.Part(**{**base.__dict__, 'names': tuple(names)})
+            part = _own(base, names)
             far_tpl[stem] = len(templates)
             templates.append(swp.Template(name=stem, def_name=f'{stem}.mosb', def_type=donor_t.def_type,
                                           durability=donor_t.durability, record=donor_t.record, entry_names=('', '', ''),
