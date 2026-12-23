@@ -940,6 +940,45 @@ inline Show UnitShow(bool hasFar,bool isNear,bool marked,bool singlesIn,bool far
     return s;
 }
 inline bool ItemWant(bool singles,bool keep,bool placed) noexcept { return singles || (keep && placed); }
+// The buildings round every living unit stand as those round the player do, wherever the player is: a unit fighting kilometres off walks
+// round them, not into the place of one that then cannot come up when the player returns (run 21 of 2026-12-24: five buildings kept
+// back for 0.4 to 15 s, one never up again). A unit of props with walls (Hollow) is warded while a body is within kWardNear of one of
+// them, kept to kWardLeave more. 48 m: a vehicle at 40 m/s is over a second away, a batch is built and attached in 2 to 5 frames. One
+// flying is as far as it is over the roof. Measured over the real tables (56 units): one fight 40 to 250 props more, eight of them 220
+// to 530, every unit on its own 730 to 1140; within 500 m of a player in a city stand 680 to 1450. So kWardMost is past what a fight takes; the
+// nearest first when it is not. Asked every kWardTicks (a unit covers 5 m in it) and whenever a block comes live.
+inline constexpr double kWardNear=48.0,kWardLeave=16.0;
+inline constexpr std::size_t kWardMost=2048;
+inline constexpr std::uint64_t kWardTicks=8;
+// From a body to a building: `flat` to its footprint, and up over its roof.
+inline double WardGap(double flat,double y,double roof) noexcept { return std::hypot(flat,(std::max)(0.0,y-roof)); }
+inline bool WardNow(bool was,double gap) noexcept { return gap<=kWardNear+(was ? kWardLeave : 0.0); }
+// One to be warded: `cost` the singles it adds (0: the player's near has them standing anyway).
+struct WardAsk { double gap=0.0; std::size_t cost=0; bool was=false; void* of=nullptr; bool on=false; };
+// Which of them are, the nearest first while they come to kWardMost singles (one standing counts as kWardLeave nearer: no swapping back
+// and forth). How many are not.
+inline std::size_t GrantWards(std::vector<WardAsk>& asks,std::size_t most=kWardMost) {
+    const auto turn=[](const WardAsk& a){return a.gap-(a.was ? kWardLeave : 0.0);};
+    std::sort(asks.begin(),asks.end(),[&](const WardAsk& a,const WardAsk& b){return turn(a)<turn(b);});
+    std::size_t sum=0,refused=0;
+    for(WardAsk& a:asks) {
+        a.on=a.cost==0 || sum+a.cost<=most;
+        if(a.on)sum+=a.cost;else ++refused;
+    }
+    return refused;
+}
+// How far a single is for the build's and the attach's order: its own way to the player's lead, one warded (`gap`>=0) no farther than
+// just past the player's near radius: after what stands round the player, before what is only on its way.
+inline double TurnDist(double lead,double gap,double radius) noexcept { return gap<0.0 ? lead : (std::min)(lead,radius+gap); }
+
+// The stock AI's command ring (docs/npc-navmesh-re.md §7): 0x2800 bytes of 16 less 0x400 kept, so 576 cells, handed on and handed back 256 at
+// a time. The AI's thread takes nothing from it while it works out a step, and a push into a full one waits for it on the game's
+// thread (0x51D00): run 21, 1448 obstacles of 6 cells told at 64 a tick, each tick waiting 1 to 4.6 s. An obstacle is only told while
+// the ring has the room and kRingKeep besides for the game's own commands of the frame; the rest stay owed, and nobody waits.
+inline constexpr int kRingCells=576,kRingBatch=256,kObstacleCells=6,kRingKeep=128;
+static_assert(kRingCells-(kRingBatch-1)>kObstacleCells+kRingKeep,"an idle AI holds back up to 255 cells it has read: there must still be room");
+inline bool RingTakes(int room) noexcept { return room>=kObstacleCells+kRingKeep; }
+
 // The worker's order: the wanted before what is only built ahead (PrepNow), the nearest first.
 inline bool BuildFirst(bool want,double dist,bool otherWant,double otherDist) noexcept {
     return want!=otherWant ? want : dist<otherDist;
@@ -1095,6 +1134,29 @@ template<class Floor> Spot WayOut(double landX,double landZ,double x,double y,do
         if(at>=d || at>=kWayMost)return {};
     }
 }
+
+// One the player's way in is not known for (a soldier, an enemy), or the player with none back along it: out by the nearest side, eight of
+// them tried. The way along each is walked flat first, so the ground is only asked where it is shortest.
+template<class Floor> Spot WayOutRound(double x,double y,double z,const std::vector<Solid>& solid,Floor floor) {
+    struct Side { double c=0,s=0,at=0; } side[8];
+    for(int i=0;i<8;++i) {
+        Side& d=side[i];
+        d.c=std::cos(i*kPi/4.0);d.s=std::sin(i*kPi/4.0);
+        for(;d.at<kWayMost;d.at+=kWayStep)
+            if(std::none_of(solid.begin(),solid.end(),[&](const Solid& s){return s.at.Holds(x+d.c*d.at,z+d.s*d.at,kBodyRadius);}))break;
+    }
+    std::sort(std::begin(side),std::end(side),[](const Side& a,const Side& b){return a.at<b.at;});
+    for(const Side& d:side) {
+        if(d.at>=kWayMost)break;
+        const Spot to=WayOut(x+d.c*kWayMost,z+d.s*kWayMost,x,y,z,solid,floor);
+        if(to.ok)return to;
+    }
+    return {};
+}
+// A building kept back for units (RoomFor) this long comes up all the same: whoever is still there is one nothing here can move (a
+// vehicle, another machine's), and its walls can be shot down from within. The player is never shut in so.
+inline constexpr std::uint64_t kRoomMostMs=10000;
+inline bool ComesUp(bool unit,bool player,std::uint64_t waitedMs) noexcept { return !player && (!unit || waitedMs>=kRoomMostMs); }
 
 // The parts of a template a single still has, `gone` the bits of those broken off or left out.
 inline std::uint32_t PartsLeft(std::uint32_t parts,std::uint64_t gone) noexcept {

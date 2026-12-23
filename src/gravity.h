@@ -89,6 +89,9 @@ constexpr unsigned kHoldFollowed=1,kHoldCarried=2,kHoldPending=4;
 unsigned Holding(const void* object) noexcept;
 bool Landed(const Target& t) noexcept;                  // a character on the ground (a body: never)
 
+// A live character put at `feet` by its own controller, its turn kept (streamworld_props.cpp: out of a building coming up). False: not one
+// (a body, a ragdoll, a vehicle), or the code differs.
+bool PutAt(const Target& t,const float* feet) noexcept;
 bool SetVelocity(const Target& t,const float* vel) noexcept;
 // SetVelocity now, or (a dying character, `settling`) once its corpse's ragdoll is on, within kSettleMs. False: gone.
 bool Launch(const Target& t,const float* vel) noexcept;

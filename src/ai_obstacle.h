@@ -99,10 +99,29 @@ static_assert(offsetof(Cinfo,points)==8 && offsetof(Cinfo,count)==0x18 && offset
 struct Handle { unsigned char* ptr[kWorlds]{}; unsigned char* ctrl[kWorlds]{}; };
 inline bool Held(const Handle& h) noexcept { for(int w=0;w<kWorlds;++w)if(h.ctrl[w])return true; return false; }
 
+// The ring the commands go through, the manager's +0x70 (streamworld_props_logic.h kRingCells): cells the AI's thread handed back and nobody
+// took yet +0x40 (0x51F00 adds, 0x51D00 takes them all), cells left to the writer +0x48.
+constexpr std::size_t kRing=0x70,kRingBack=0x40,kRingLeft=0x48;
+constexpr unsigned kRingTake=0x51D00;
+inline constexpr unsigned char kRingTakeSig[]={0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83,0xEC,0x20,0x8B,0x41,0x48,0x8B,0xFA,0x48,0x8B,0xD9,0x3B,0xC2,0x7D,0x28};
+// How long (s of the game's) the AI's thread has been at its step: 0xEC1F0 adds each frame's time and clears it with the next step's command.
+constexpr std::size_t kStepSince=0x68;
+
 inline bool PrintsOk() noexcept {
     static aiground::Print print;
-    return print.Ok([]{return Matches(kRegister,kRegisterSig,sizeof kRegisterSig);},
+    return print.Ok([]{return Matches(kRegister,kRegisterSig,sizeof kRegisterSig) && Matches(kRingTake,kRingTakeSig,sizeof kRingTakeSig);},
                     []{Log("AIOBSTACLE refused: EDF.dll's obstacle registration (0xEBCE0) is not what this was written for");});
+}
+
+// Cells of the ring a command may take now without the game's thread waiting for the AI's; -1: no AI here. Game thread (the ring's writer).
+inline int RingRoom() noexcept {
+    const unsigned char* const mgr=At<unsigned char*>(image,kAiMgr);
+    if(!mgr || !PrintsOk() || !Readable(mgr,0xE8))return -1;
+    return At<int>(mgr,kRing+kRingLeft)+*reinterpret_cast<const volatile long*>(mgr+kRing+kRingBack);
+}
+inline double StepBehindMs() noexcept {
+    const unsigned char* const mgr=At<unsigned char*>(image,kAiMgr);
+    return mgr && Readable(mgr,0xE8) ? static_cast<double>(At<float>(mgr,kStepSince))*1000.0 : 0.0;
 }
 
 // Registers the hull `pts` (n x xyz, the object's own frame) under `matrix` in every world there is. The worlds it went

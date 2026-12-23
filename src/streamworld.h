@@ -31,7 +31,8 @@ double StreamWorldBaseGround(double x,double z) noexcept;
 bool StreamWorldAboard(const unsigned char* human) noexcept;
 // The living units and players the last tick saw (world, their feet) and what players ride, but not this machine's own player while on
 // foot. Game thread.
-struct StreamBody { double x=0,y=0,z=0; };
+// `object`: the one it is, this tick's (null: the last whole look's place only).
+struct StreamBody { double x=0,y=0,z=0; unsigned char* object=nullptr; };
 const std::vector<StreamBody>& StreamWorldBodies() noexcept;
 // Whether `name` (upper case) is a real place's map.
 bool StreamWorldIsPlace(const wchar_t* name) noexcept;

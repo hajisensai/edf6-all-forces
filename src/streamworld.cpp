@@ -1286,7 +1286,7 @@ void BattlePoint(BattleScan& scan,const unsigned char* o,bool playerActor) {
     scan.ground.Add(scan.window,p[0]+origin.x,p[2]+origin.z,playerActor);
     if(playerActor)scan.where.Add(p[0]+origin.x,p[2]+origin.z);
     if(scan.bodies && std::isfinite(p[0]+p[1]+p[2]) && (o!=scan.local || PlayerVehicle(o)))
-        scan.bodies->push_back({p[0]+origin.x,p[1]+origin.y,p[2]+origin.z});
+        scan.bodies->push_back({p[0]+origin.x,p[1]+origin.y,p[2]+origin.z,const_cast<unsigned char*>(o)});
 }
 void __fastcall BattleVisit(BattleVisitor* visitor,const unsigned char* o) noexcept {
     if(!o)return;
@@ -1336,7 +1336,8 @@ void AddUnits(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& held) {
     scan.bodies=&bodies;
     scan.window=CurrentWindow();
     const bool complete=ScanBattle(scan);
-    if(complete)bodiesNow=std::move(bodies);   // else the last ones
+    if(complete)bodiesNow=std::move(bodies);
+    else for(StreamBody& u:bodiesNow)u.object=nullptr;   // the last ones' places: what they were may be gone
     VisitLockPoints(&SeeUnit,&scan); // multi-part targets may span a block edge
     if(!complete) {
         scan.ground.actors.insert(lastGround.actors.begin(),lastGround.actors.end());

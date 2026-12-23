@@ -143,8 +143,17 @@ check(re.search(r'StepMore\([^\n]*&& BatchDone\(', srcscan.function(src, 'Stream
 for name in ('FeetStep', 'AttachStep'):
     check(srcscan.order(srcscan.function(src, name), 'RoomFor', 'Attach'), f'{name}: no building attached before RoomFor')
 room = srcscan.function(src, 'RoomFor')
-check(room and all(srcscan.calls(room, f) for f in ('ShutsIn', 'WayOut', 'MapGroundNear', 'WarpHuman', 'StreamWorldBodies')) and not srcscan.calls(room, 'StreamWorldBaseGround'),
-      'RoomFor: the player put out on real ground (craters, bridges), anyone else waited for')
+check(room and all(srcscan.calls(room, f) for f in ('ShutsIn', 'WayOut', 'WayOutRound', 'WarpHuman', 'StreamWorldBodies', 'PutOut', 'ComesUp')) and room.count('FloorAt') >= 2 and
+      srcscan.calls(srcscan.function(src, 'FloorAt'), 'MapGroundNear') and not srcscan.calls(room, 'StreamWorldBaseGround'),
+      'RoomFor: the player and the units put out on real ground (craters, bridges), one that cannot be waited for, not for ever')
+out = srcscan.function(src, 'PutOut')
+check(out and srcscan.before(srcscan.code(out), 'OnlineRunsHere(', 'PutAt(') and 'u.object' in out, 'PutOut moves only what this machine runs, by this tick\'s object')
+check(srcscan.order(tick, 'UnseenStep', 'WardStep', 'Wants') and re.search(r'UnitShow\([^;]*u\.isNear \|\| u\.warded', srcscan.function(src, 'Wants')),
+      'the buildings by the living units are wanted as those by the player')
+# The AI's ring (run 21 of 2026-12-24: the game's thread waited 1 to 4.6 s a tick for the AI's to take the obstacles told).
+owed = srcscan.function(src, 'ObstacleStep')
+check(src.count('aiobstacle::Register(') == 1 and owed and srcscan.before(srcscan.code(owed), 'RingTakes(', 'Register('), 'an obstacle is told only while the AI\'s ring has room')
+check(srcscan.order(tick, 'AttachStep', 'ObstacleStep') and 'it.owed' in srcscan.function(src, 'ObstacleGone'), 'told after the attaches; one gone before is not told')
 look = srcscan.function(src, 'LookAtPlayer')
 check(look and srcscan.calls(look, 'StreamWorldAboard') and 'kDead' in srcscan.masked(look) and '0x380' not in src,
       'aboard by the vehicle itself, not the flag the command view sets on foot too; the dead are not moved')

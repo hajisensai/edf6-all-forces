@@ -92,6 +92,11 @@ constexpr std::uint32_t kNoBody=0xFFFFFFu;
 // A live HumanBase knocked down: its ragdoll drives it (+0x1180 byte; the blow handler 0x5717D0 adds its push to the
 // ragdoll 0x6E6110(obj+0xD90) while it is set, 0x57231D).
 constexpr std::size_t kHumanDowned=0x1180;
+// The characters' own setters of their place: the cling's 0x6DB060(ctrl, point), the walk's transform read and written (sidecar.cpp Warp).
+constexpr unsigned kClingPlace=0x6DB060,kWalkRead=0x11AF6F0,kWalkPlace=0x11B9870;
+const unsigned char kClingPlaceSig[]={0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83,0xEC,0x40,0x0F,0x28,0x05,0xBF,0xAA,0x08,0x01,0x48,0x8B,0xDA,0x48,0x8D,0x51,0x40};
+const unsigned char kWalkReadSig[]={0x40,0x53,0x48,0x83,0xEC,0x20,0x48,0x8B,0xDA,0x48,0x8B,0x11,0x48,0x8B,0x4A,0x28};
+const unsigned char kWalkPlaceSig[]={0x48,0x8B,0x09,0xE9,0xF8,0x6B,0x02,0x00};
 constexpr float kSameMass=0.01f;        // an ownerless body's mass within this share of its own: still the same body
 constexpr float kMostJump=5.0f;         // m an ownerless body may be off its last place beyond its speed...
 constexpr float kMostBodySpeed=300.0f;  // ...m/s at most (a throw is at most 90 m/s, a blast's debris less)
@@ -564,6 +569,24 @@ bool Landed(const Target& t) noexcept {
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 
+bool PutAt(const Target& t,const float* feet) noexcept {
+    if(!Ready() || !t.obj.obj || !std::isfinite(feet[0]+feet[1]+feet[2]) || !Live(t))return false;
+    auto* const ctrl=static_cast<unsigned char*>(const_cast<void*>(t.obj.obj))+t.ctrl;
+    if(t.kind==Kind::cling) {
+        // from a surface's point: the centre comes the sphere's radius off it along its own up
+        if(!Matches(kClingPlace,kClingPlaceSig,sizeof(kClingPlaceSig)) || !Readable(ctrl,kClingRadius+4,true) || !At<void*>(ctrl,kClingBody))return false;
+        const float at[4]={feet[0],feet[1],feet[2],0.0f};
+        reinterpret_cast<BodySetFn>(image+kClingPlace)(ctrl,at);
+        return true;
+    }
+    if(t.kind!=Kind::walk || !Matches(kWalkPlace,kWalkPlaceSig,sizeof(kWalkPlaceSig)) || !Matches(kWalkRead,kWalkReadSig,sizeof(kWalkReadSig)) ||
+       !Readable(ctrl,8) || !At<void*>(ctrl,0))return false;
+    alignas(16) float m[16]{};
+    reinterpret_cast<void(__fastcall*)(void*,float*)>(image+kWalkRead)(ctrl,m);
+    m[12]=feet[0];m[13]=feet[1];m[14]=feet[2];m[15]=1.0f;
+    reinterpret_cast<BodySetFn>(image+kWalkPlace)(ctrl,m);
+    return true;
+}
 bool SetVelocity(const Target& t,const float* vel) noexcept {
     if(!vel || !std::isfinite(vel[0]+vel[1]+vel[2]) || !Live(t))return false;
     alignas(16) const float v[4]={vel[0],vel[1],vel[2],0.0f};
