@@ -2290,13 +2290,17 @@ void ProbeReport() noexcept {
             BusyShare(idle-probe.idle0,busy-probe.busy0),probe.cpuPeak,probe.commitFree,probe.commitGrew,PageFaults()-probe.faults,
             others,probe.othersPeak,probe.ownCommit-probe.ownCommit0,probe.slowMs,probe.slowHeld,at(without,0.99),probe.slowSeen.unseen,probe.tickHeld,probe.feet);
         // The same slow frames by what the game thread was at (on a processor, ready without one, in a wait for a page, a lock, anything
-        // else: for what is not known), the workers of ours over them (as one: worker_unknown is the time their state could not be told,
+        // else; SWPTEST waits: the render thread's the same, both threads' waits by the kernel's reason number, the three longest as
+        // reason:ms, and beside=: the game thread's with a worker at work and neither thread at a lock), the workers of ours over them (as one: worker_unknown is the time their state could not be told,
         // not time off; at_*: each, which may overlap), and all the build worker's turns of the window.
         if(probe.slow) {
             const threadwatch::Frame& s=probe.slowSeen;
             LARGE_INTEGER hz;
             QueryPerformanceFrequency(&hz);
             const double rate=tickClock.rate;
+            char why[64],drawnWhy[64];
+            threadwatch::Reasons(s.why,why,sizeof why);
+            threadwatch::Reasons(s.renderWhy,drawnWhy,sizeof drawnWhy);
             Log("SWPTEST slow frames=%d ms=%.0f game_run=%.0f game_ready=%.0f game_page=%.0f game_lock=%.0f game_wait=%.0f unseen=%.0f worker_at=%.0f "
                 "worker_run=%.0f worker_ready=%.0f worker_page=%.0f worker_lock=%.0f worker_wait=%.0f worker_unknown=%.0f at_props=%.0f at_ground=%.0f at_place=%.0f at_pack=%.0f at_objects=%.0f held=%.0f window_worker_turns=%llu "
                 "window_worker_ms=%.1f window_worker_cpu_ms=%.1f game_priority=%ld worker_priority=%ld",
@@ -2306,7 +2310,11 @@ void ProbeReport() noexcept {
                 static_cast<unsigned long long>(workerSum.turns.load(std::memory_order_relaxed)-probe.turns0),
                 static_cast<double>(workerSum.ticks.load(std::memory_order_relaxed)-probe.workedTicks0)*1000.0/static_cast<double>(hz.QuadPart),
                 rate>0.0 ? static_cast<double>(workerSum.cycles.load(std::memory_order_relaxed)-probe.worked0)/rate/1000.0 : -1.0,
-                watch.GamePriority(),watch.WorkerPriority());
+                watch.game.now.load(),watch.worker.now.load());
+            Log("SWPTEST waits frames=%d ms=%.0f game_why=%s render_run=%.0f render_ready=%.0f render_page=%.0f render_lock=%.0f render_wait=%.0f "
+                "render_unknown=%.0f render_why=%s beside=%.0f render_priority=%ld game_base=%ld render_base=%ld worker_base=%ld",
+                probe.slow,probe.slowMs,why,s.render.run,s.render.ready,s.render.page,s.render.lock,s.render.wait,s.render.unknown,drawnWhy,s.beside,
+                watch.render.now.load(),watch.game.base.load(),watch.render.base.load(),watch.worker.base.load());
         }
         if(probe.worstTick>kOwnTickUs)LogTick("worst",probe.worstTick,probe.worstUs,probe.worstCpu);
         if(SumOf(probe.dearCpu)>kDearTickUs && probe.dearTick!=probe.worstTick)LogTick("dearest",probe.dearTick,probe.dearUs,probe.dearCpu);
@@ -2722,12 +2730,16 @@ void ProbeFrame(double frameMs,double tickUs,double cpuUs,const threadwatch::Fra
         ++probe.stalls;
         int top=0;
         for(int i=1;i<kPhases;++i)if(tickClock.us[i]>tickClock.us[top])top=i;
+        char why[64],drawnWhy[64];
+        threadwatch::Reasons(seen.why,why,sizeof why);
+        threadwatch::Reasons(seen.renderWhy,drawnWhy,sizeof drawnWhy);
         Log("SWPTEST stall ms=%.0f tick_us=%.0f worker=%d top=%s:%.0f game_run=%.0f game_ready=%.0f game_page=%.0f game_lock=%.0f game_wait=%.0f "
             "unseen=%.0f tick_run=%.0f tick_ready=%.0f tick_page=%.0f tick_lock=%.0f tick_wait=%.0f worker_at=%.0f worker_run=%.0f worker_ready=%.0f "
-            "worker_page=%.0f worker_lock=%.0f worker_wait=%.0f worker_unknown=%.0f held=%.0f tick_held=%.0f feet_ms=%.1f",
+            "worker_page=%.0f worker_lock=%.0f worker_wait=%.0f worker_unknown=%.0f held=%.0f tick_held=%.0f feet_ms=%.1f render_run=%.0f render_ready=%.0f render_lock=%.0f render_wait=%.0f beside=%.0f game_why=%s render_why=%s",
             frameMs,tickUs,tickClock.worker ? 1 : 0,kPhaseName[top],tickClock.us[top],seen.game.run,seen.game.ready,seen.game.page,seen.game.lock,
             seen.game.wait,seen.unseen,seen.tick.run,seen.tick.ready,seen.tick.page,seen.tick.lock,seen.tick.wait,seen.at,seen.worker.run,
-            seen.worker.ready,seen.worker.page,seen.worker.lock,seen.worker.wait,seen.worker.unknown,seen.held,seen.tickHeld,feetMs);
+            seen.worker.ready,seen.worker.page,seen.worker.lock,seen.worker.wait,seen.worker.unknown,seen.held,seen.tickHeld,feetMs,
+            seen.render.run,seen.render.ready,seen.render.lock,seen.render.wait,seen.beside,why,drawnWhy);
     }
 }
 void ProbeTick() {

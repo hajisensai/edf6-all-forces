@@ -7,6 +7,7 @@
 #include "streamworld_props_logic.h"
 #include "thread_cpu.h"
 #include "thread_watch.h"
+#include "heap_census.h"
 #include "worker_end.h"
 #include "streamworld_packs.h"
 #include "streamworld_walk_logic.h"
@@ -1146,9 +1147,16 @@ void ThreadWatchChecks() {
     Check(tw::Of(2,0)==Is::kRun && tw::Of(1,0)==Is::kReady && tw::Of(3,0)==Is::kReady && tw::Of(7,0)==Is::kReady && tw::Of(5,37)==Is::kLock &&
           tw::Of(5,28)==Is::kLock && tw::Of(5,6)==Is::kWait && tw::Of(5,9)==Is::kPage && tw::Of(5,32)==Is::kReady && tw::Of(4,0)==Is::kUnknown,
           "the kernel's states and wait reasons read");
-    Check(!tw::Holds(false,Is::kLock,Is::kUnknown) && tw::Holds(true,Is::kLock,Is::kReady) && tw::Holds(true,Is::kWait,Is::kRun) &&
-          !tw::Holds(true,Is::kReady,Is::kReady) && tw::Holds(true,Is::kReady,Is::kRun) && !tw::Holds(true,Is::kRun,Is::kRun) &&
-          tw::Holds(true,Is::kReady,Is::kUnknown) && tw::Together(Is::kWait,Is::kRun)==Is::kRun && tw::Together(Is::kReady,Is::kUnknown)==Is::kUnknown &&
+    Check(tw::Of(5,4)==Is::kLock,"a sleep: the renderer's spin lock backs off so");
+    const auto owes=[](bool at,Is game,Is worker,Is render,bool inTick=false){return tw::Holds(at,inTick,game,worker,render);};
+    Check(!owes(false,Is::kLock,Is::kUnknown,Is::kUnknown,true) && owes(true,Is::kLock,Is::kReady,Is::kWait) && owes(true,Is::kPage,Is::kReady,Is::kWait) &&
+          !owes(true,Is::kReady,Is::kReady,Is::kWait) && owes(true,Is::kReady,Is::kRun,Is::kWait) && !owes(true,Is::kRun,Is::kRun,Is::kLock) &&
+          owes(true,Is::kReady,Is::kUnknown,Is::kWait),"the game thread at a lock, or a worker on the processor it lacks: the worker's");
+    // Its fence wait on the render thread (run 13 of 2026-12-23: game_wait=262 game_lock=0).
+    Check(owes(true,Is::kWait,Is::kReady,Is::kLock) && owes(true,Is::kWait,Is::kReady,Is::kUnknown) && owes(true,Is::kWait,Is::kRun,Is::kReady) &&
+          !owes(true,Is::kWait,Is::kReady,Is::kReady) && !owes(true,Is::kWait,Is::kReady,Is::kWait) && !owes(true,Is::kWait,Is::kRun,Is::kRun) &&
+          owes(true,Is::kWait,Is::kReady,Is::kWait,true),"in another wait: the worker's when the render thread is at a lock or not seen, or in the props' tick");
+    Check(tw::Together(Is::kWait,Is::kRun)==Is::kRun && tw::Together(Is::kReady,Is::kUnknown)==Is::kUnknown &&
           tw::Together(Is::kLock,Is::kWait)==Is::kLock,
           "the worker's: a wait while it builds, or a processor it has");
     // A 1913 ms frame, the batch done after 40 ms of it: the rest is not the worker's whatever the game thread stood in.
@@ -1193,7 +1201,7 @@ void ThreadWatchChecks() {
     watch.Close();
     Sleep(300);
     const tw::Frame slept=watch.Close();
-    Check(slept.held==0.0 && slept.at==0.0 && slept.game.wait+slept.game.ready+slept.unseen>250.0,"asleep with no build out: not the worker's");
+    Check(slept.held==0.0 && slept.at==0.0 && slept.game.lock+slept.game.ready+slept.unseen>250.0 && slept.why[4]+slept.unseen>250.0,"asleep with no build out: not the worker's");
     LARGE_INTEGER hz,a,b;
     QueryPerformanceFrequency(&hz);
     QueryPerformanceCounter(&a);
@@ -1222,6 +1230,115 @@ void ThreadWatchChecks() {
     Check(blind.game.run==0.0 && blind.unseen>=0.0,"no watch: nothing told");
     CloseHandle(holds);
     DeleteCriticalSection(&cs);
+}
+// The workers' level, and the chain a frame can stand in: a worker holds a lock, the render thread comes to it, the game thread waits for
+// the render thread's event. Neither the game thread's own state nor both being about at once says whose that is.
+void WorkerLevelChecks() {
+    namespace tw=crew::threadwatch;
+    constexpr int kNone=THREAD_PRIORITY_ERROR_RETURN;
+    Check(tw::Level(0,0,1)==1 && tw::Level(1,0,1)==2 && tw::Level(0,1,0)==1 && tw::Level(2,0,1)==2 && tw::Level(15,0,1)==15 && tw::Level(-1,-2,0)==-1 &&
+          tw::Level(0,kNone,1)==1 && tw::Level(kNone,1,0)==1 && tw::Level(kNone,kNone,1)==1,"a worker's level: over both of the game's threads' own");
+    Check(tw::Takes(tw::kProps)==1 && tw::Takes(tw::kPack)==1 && tw::Takes(tw::kObjects)==1 && tw::Takes(tw::kGround)==0 && tw::Takes(tw::kPlace)==0,
+          "above them only what takes the renderer's or the resources' locks");
+    // The renderer as the game keeps it: the ids of the two threads. The "render" thread runs above the calling one.
+    static unsigned char renderer[0x2A00]{};
+    struct Draw { HANDLE up=CreateEventW(nullptr,TRUE,FALSE,nullptr),go=CreateEventW(nullptr,TRUE,FALSE,nullptr),fence=CreateEventW(nullptr,TRUE,FALSE,nullptr),
+                  held=CreateEventW(nullptr,TRUE,FALSE,nullptr);CRITICAL_SECTION own{};bool takes=true; };
+    static Draw d;
+    InitializeCriticalSection(&d.own);
+    DWORD id=0;
+    const auto draw=[](void*)->DWORD {
+        SetEvent(d.up);
+        WaitForSingleObject(d.go,INFINITE);
+        if(d.takes){EnterCriticalSection(&d.own);LeaveCriticalSection(&d.own);}
+        else WaitForSingleObject(d.fence,300);   // at something that is no lock
+        SetEvent(d.fence);
+        return 0;
+    };
+    const auto works=[](void*)->DWORD {
+        EnterCriticalSection(&d.own);
+        SetEvent(d.held);
+        Sleep(300);
+        LeaveCriticalSection(&d.own);
+        return 0;
+    };
+    const DWORD self=GetCurrentThreadId();
+    std::memcpy(renderer+tw::kGameThread,&self,sizeof self);
+    static tw::Watch watch;
+    tw::Frame frame[2];
+    for(int k=0;k<2;++k) {
+        d.takes=!k;
+        for(const HANDLE e:{d.up,d.go,d.fence,d.held})ResetEvent(e);
+        HANDLE render=CreateThread(nullptr,0,draw,nullptr,0,&id);
+        SetThreadPriority(render,THREAD_PRIORITY_ABOVE_NORMAL);
+        std::memcpy(renderer+tw::kRenderThread,&id,sizeof id);
+        tw::renderer.store(renderer);
+        WaitForSingleObject(d.up,INFINITE);
+        Check(watch.Start(),"watched with a render thread");
+        HANDLE worker=tw::MakeWorker(watch,tw::kProps,works,nullptr);
+        Check(worker && GetThreadPriority(worker)==THREAD_PRIORITY_HIGHEST,"made above the render thread, itself above the game's");
+        WaitForSingleObject(d.held,INFINITE);
+        watch.Close();
+        SetEvent(d.go);
+        WaitForSingleObject(d.fence,INFINITE);
+        frame[k]=watch.Close();
+        crew::workerend::WaitOver(worker);
+        crew::workerend::WaitOver(render);
+        watch.Stop();
+    }
+    Check(frame[0].held>150.0 && frame[0].game.lock==0.0 && frame[0].render.lock+frame[0].unseen>150.0 && frame[0].beside<50.0,
+          "the render thread at the worker's lock, the game thread in its fence wait: the worker's");
+    Check(frame[1].at>150.0 && frame[1].beside+frame[1].unseen>150.0 && frame[1].held-frame[1].unseen<50.0 && frame[1].render.lock==0.0,
+          "the same with the render thread at something else: said beside, not the worker's");
+    char why[64];
+    tw::Reasons(frame[1].why,why,sizeof why);
+    Check(std::strncmp(why,"6:",2)==0 || frame[1].unseen>150.0,"the reason of the game thread's wait said");
+    double at[tw::kReasons]{};
+    tw::Reasons(at,why,sizeof why);
+    Check(!std::strcmp(why,"-"),"no wait: said so");
+    at[6]=120.0;at[37]=30.0;at[4]=30.0;at[15]=2.0;
+    tw::Reasons(at,why,sizeof why);
+    Check(!std::strcmp(why,"6:120,4:30,37:30"),"the three longest, equal ones each once");
+    tw::renderer.store(nullptr);
+    DeleteCriticalSection(&d.own);
+    for(const HANDLE e:{d.up,d.go,d.fence,d.held})CloseHandle(e);
+}
+// A heap whose one kind grows among others that come and go: the census names it by size and vtable.
+void HeapCensusChecks() {
+    namespace hc=crew::heapcensus;
+    Check(hc::SizeOf(24)==24 && hc::SizeOf(4096)==4096 && hc::SizeOf(4097)==8192 && hc::SizeOf(70000)==131072,"a block's size class");
+    Check(hc::BandOf(0)==0 && hc::BandOf(32)==0 && hc::BandOf(33)==1 && hc::BandOf(1048576)==7 && hc::BandOf(1048577)==8,"its band");
+    const HANDLE heap=HeapCreate(0,0,0);
+    static const unsigned char vtables[256]{};
+    const hc::Module modules[2]={{vtables,sizeof vtables},{}};
+    const auto make=[&](std::size_t bytes,const void* first){void* const p=HeapAlloc(heap,HEAP_ZERO_MEMORY,bytes);std::memcpy(p,&first,sizeof first);return p;};
+    std::vector<void*> come;
+    for(int i=0;i<2000;++i)come.push_back(make(static_cast<std::size_t>(16+i%900),nullptr));
+    for(int i=0;i<100;++i)make(24,vtables+0x40);
+    static hc::Census since,now;
+    Check(since.Take(heap,modules) && since.Of(24,0x40)==100 && since.Lost()==0,"a heap walked to its end, a kind's blocks counted");
+    for(void* p:come)HeapFree(heap,0,p);
+    come.clear();
+    for(int i=0;i<2000;++i)come.push_back(make(static_cast<std::size_t>(16+i%900),nullptr));
+    for(int i=0;i<4500;++i)make(24,vtables+0x40);
+    for(int i=0;i<3;++i)make(20000,nullptr);
+    Check(now.Take(heap,modules) && now.At(0).busyN>=4600,"walked again");
+    hc::Kind top[2];
+    Check(now.Grown(since,top,2)==2 && top[0].bytes==24 && top[0].tag==0x40 && top[0].n==4500 && top[1].bytes==32768 && top[1].n==3,
+          "the kind that grew named, the ones that came and went not");
+    now.Swap(since);
+    Check(since.Of(24,0x40)==4600 && now.Of(24,0x40)==100,"the later walk kept to compare with");
+    HeapDestroy(heap);
+    // What a lap pays for it.
+    const HANDLE big=HeapCreate(0,0,0);
+    for(int i=0;i<400000;++i)HeapAlloc(big,0,static_cast<std::size_t>(16+i%600));
+    LARGE_INTEGER hz,a,b;
+    QueryPerformanceFrequency(&hz);QueryPerformanceCounter(&a);
+    const bool walked=now.Take(big,modules);
+    QueryPerformanceCounter(&b);
+    std::printf("heap census: 400000 blocks in %.0f ms\n",static_cast<double>(b.QuadPart-a.QuadPart)*1000.0/static_cast<double>(hz.QuadPart));
+    Check(walked,"a heap of 400000 blocks walked");
+    HeapDestroy(big);
 }
 // Run 12 of 2026-12-23, bigworld_run.log 9044: the game thread 139 ms in a wait for a build thread that had said it was done and had not
 // come to its end. Here it says so and stays 2 s at most, until let go: the game thread's take must come back while it is still there.
@@ -1642,6 +1759,8 @@ int main(int argc,char** argv) {
     MeasureChecks();
     ThreadCpuChecks();
     ThreadWatchChecks();
+    WorkerLevelChecks();
+    HeapCensusChecks();
     WorkerEndChecks();
     FlownFromChecks();
     LandingChecks();

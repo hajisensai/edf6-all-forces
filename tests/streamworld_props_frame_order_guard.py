@@ -54,6 +54,14 @@ check(made == {'streamworld_props.cpp': ['kProps'], 'streamworld_objects.cpp': [
 bare = {n: re.findall(r'CreateThread\(nullptr,0,&(\w+)', s) for n, s in SOURCES.items()}
 check([x for v in bare.values() for x in v] == ['Worker'] and 'watch.Standing(threadwatch::kGround' in srcscan.function(SOURCES['streamworld.cpp'], 'Worker'),
       f'the ground\'s standing worker alone made otherwise, and it says so itself: {bare}')
+watch = srcscan.code(open(os.path.join(ROOT, 'src', 'thread_watch.h'), encoding='utf-8').read())
+check(re.search(r'SetThreadPriority\(t,LevelOf\(who\)\);.*?ResumeThread\(t\)', srcscan.function(watch, 'MakeWorker'), re.S),
+      'a worker at its level before its first instruction (it takes the renderer\'s lock: never below the threads that wait for it)')
+ground = srcscan.function(SOURCES['streamworld.cpp'], 'Worker')
+check('LevelOf(threadwatch::kGround)' in ground and ground.index('LevelOf') < ground.index('jobs.empty'), 'the ground\'s worker at its level before each block')
+check(not any('BELOW_NORMAL' in s or 'THREAD_PRIORITY_LOWEST' in s for s in SOURCES.values()), 'no worker of the subsystem is put below the game\'s threads')
+check(re.search(r'kRenderThreadSaysSig.*kAsksGameThreadSig.*threadwatch::renderer\.store', srcscan.function(SOURCES['streamworld.cpp'], 'InstallStreamWorld'), re.S),
+      'the renderer\'s thread ids read only from the supported build')
 build = srcscan.function(src, 'BuildThread')
 check(build and 'WorkerTurn' in srcscan.masked(build) and srcscan.masked(build).find('WorkerTurn') > srcscan.masked(build).find('WaitForSingleObject'),
       'the worker\'s turn begins once the batch before it is over')

@@ -62,6 +62,7 @@
 #include "soldier_identity.h"
 #include "team_walk.h"
 #include "thread_watch.h"
+#include "heap_census.h"
 #include "world.h"
 #include <Windows.h>
 #include <malloc.h>
@@ -353,6 +354,8 @@ std::atomic<bool> workerBusy{false};   // from a block asked for to nothing left
 DWORD WINAPI Worker(void*) {
     threadwatch::watch.Standing(threadwatch::kGround,workerBusy);
     for(;;) {
+        // Not below the game's threads: a block's arrays are large, and the heap's lock is held over each (thread_watch.h Level).
+        SetThreadPriority(GetCurrentThread(),threadwatch::LevelOf(threadwatch::kGround));
         AcquireSRWLockExclusive(&jobLock);
         while(jobs.empty()) {
             workerBusy.store(false,std::memory_order_release);
@@ -2023,12 +2026,49 @@ void HoldStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexc
     QueueRefDrop();   // first: the ride height the others are judged by
     QueueDrops(kDropsBefore,0);
 }
+// The heap's blocks by size, and which kinds have grown since the lap kCensusFrom (the laps before still fill caches): a kind is a size
+// and, for one that begins with a vtable, that vtable (EDF+ / plugin+ its offset).
+constexpr int kCensusFrom=4;
+void LapCensus(HANDLE heap) noexcept {
+    static heapcensus::Census now,since;
+    static int sinceLap=0;
+    static const auto of=[](const unsigned char* at) noexcept {
+        const auto* const dos=reinterpret_cast<const IMAGE_DOS_HEADER*>(at);
+        return heapcensus::Module{at,reinterpret_cast<const IMAGE_NT_HEADERS*>(at+dos->e_lfanew)->OptionalHeader.SizeOfImage};
+    };
+    HMODULE own=nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,reinterpret_cast<LPCWSTR>(&LapCensus),&own);
+    const heapcensus::Module modules[2]={of(image),own ? of(reinterpret_cast<const unsigned char*>(own)) : heapcensus::Module{}};
+    if(!now.Take(heap,modules)){Log("SWMEM sizes n=%d not walked to its end",probe.lap);return;}
+    char busy[320]{},free[320]{};
+    int b=0,f=0;
+    for(int i=0;i<heapcensus::kBands;++i) {
+        const heapcensus::Band& at=now.At(i);
+        const auto put=[&](char (&to)[320],int& n,std::uint64_t count,std::uint64_t bytes) {
+            const int k=std::snprintf(to+n,sizeof to-static_cast<std::size_t>(n),"%s%s:%llu/%.2f",i ? "," : "",heapcensus::kBandName[i],
+                                      static_cast<unsigned long long>(count),static_cast<double>(bytes)/1048576.0);
+            if(k>0 && n+k<static_cast<int>(sizeof to))n+=k;
+        };
+        put(busy,b,at.busyN,at.busyBytes);
+        put(free,f,at.freeN,at.freeBytes);
+    }
+    Log("SWMEM sizes n=%d busy=%s free=%s lost=%u",probe.lap,busy,free,now.Lost());
+    if(probe.lap<kCensusFrom)return;
+    if(probe.lap==kCensusFrom || !since.Whole() || sinceLap>=probe.lap){now.Swap(since);sinceLap=probe.lap;return;}
+    heapcensus::Kind top[12];
+    const int n=now.Grown(since,top,12);
+    for(int i=0;i<n;++i) {
+        const std::uint32_t rva=top[i].tag&0x7FFFFFFFu;
+        Log("SWMEM grown n=%d since=%d bytes=%u begins=%s%X blocks=%u kb=%.1f",probe.lap,sinceLap,top[i].bytes,
+            top[i].tag&0x80000000u ? "plugin+" : top[i].tag ? "EDF+" : "",rva,top[i].n,static_cast<double>(top[i].bytes)*top[i].n/1024.0);
+    }
+}
 // One SWMEM row: the memory committed since the last (a lap, or what was flown of the last one).
 void LapMemory(const char* what,ULONGLONG ms) noexcept {
     const double m=CommittedMb();
     // On a run with the props' probe, once a lap: what is allocated in the game's malloc heap apart from what the heap keeps committed. A
     // block freed is not given back to the system: a growth of the second alone is room to spare, of the first something kept. The walk
-    // holds the heap's lock (80-400 ms), so never in play nor on a run whose frames alone are asked about.
+    // (and LapCensus's, of every block) holds the heap's lock for some hundred ms, so never in play nor on a run whose frames alone are asked about.
     char heap[96]="";
     if(StreamWorldPropsProbed()) {
         HEAP_SUMMARY hs{};
@@ -2037,6 +2077,7 @@ void LapMemory(const char* what,ULONGLONG ms) noexcept {
         QueryPerformanceFrequency(&f);
         QueryPerformanceCounter(&a);
         const bool told=HeapSummary(GetProcessHeap(),0,&hs)!=FALSE;
+        LapCensus(GetProcessHeap());
         QueryPerformanceCounter(&b);
         StreamWorldPropsWalked(static_cast<double>(b.QuadPart-a.QuadPart)*1000.0/static_cast<double>(f.QuadPart));
         if(told) {
@@ -3122,6 +3163,11 @@ void __fastcall MapHook(void* self,const void* map,const void* weather,int arg) 
 // files (".navmesh.hkt" / ".navmesh_h.hkt" and their .nvmd). Its only callers: the preload worker (0x190770) and the map's
 // placement (0x121470), for the two agent sizes each. On a place they get the place's path (pylib/placenav.py makes the files).
 constexpr unsigned kNavNames=0x18F9A0,kNavNameCalls[4]={0x190DFC,0x190EB3,0x122A3D,0x122A90};
+// Where the renderer keeps its two threads' ids (threadwatch::kGameThread, kRenderThread): the render thread writes its own as it begins,
+// a deferred release asks for the game's.
+constexpr unsigned kRenderThreadSays=0x111B8F8,kAsksGameThread=0x111F931;
+const unsigned char kRenderThreadSaysSig[]={0x89,0x83,0x28,0x29,0x00,0x00};
+const unsigned char kAsksGameThreadSig[]={0x39,0x43,0x28,0x0F,0x85};
 const unsigned char kNavNamesSig[]={0x48,0x89,0x5C,0x24,0x20,0x55,0x56,0x57,0x48,0x8D,0x6C,0x24,0xB9};
 using NavNamesFn=void*(__fastcall*)(const void*,void*,void*,bool);
 void* __fastcall NavNames(const void* path,void* hkt,void* nvmd,bool small_) {
@@ -3523,9 +3569,13 @@ bool InstallStreamWorld() noexcept {
         Log("HOOK stream world NOT installed: the navigation files' names (%#x) are not the supported build's",kNavNames);
         return false;
     }
+    if(!Matches(kRenderThreadSays,kRenderThreadSaysSig,sizeof kRenderThreadSaysSig) || !Matches(kAsksGameThread,kAsksGameThreadSig,sizeof kAsksGameThreadSig)) {
+        Log("HOOK stream world NOT installed: the renderer's thread ids (%#x %#x) are not the supported build's",kRenderThreadSays,kAsksGameThread);
+        return false;
+    }
+    threadwatch::renderer.store(image+kRenderDevice,std::memory_order_release);
     const HANDLE t=CreateThread(nullptr,0,&Worker,nullptr,0,nullptr);
     if(!t){Log("HOOK stream world NOT installed: no worker thread");return false;}
-    SetThreadPriority(t,THREAD_PRIORITY_BELOW_NORMAL);
     CloseHandle(t);
     installed=true;
     for(int s=0;s<GroundSlots();++s)activeSlots.push_back(s);
