@@ -113,6 +113,11 @@ check(len(wf.sides([row(), side('none', wall=-1, fixed=-1.0, k=1, sides=2)])) ==
 check(len(wf.sides([row().replace('sides=1', 'sides=2')])) == 1 and '1 were not looked at' in wf.sides([row().replace('sides=1', 'sides=2')])[0], 'a side never looked at')
 GROUPS = '[1] SWPTEST groups body=000123 layer=6 filter=00038006 other=1 own=0 forced=1 tried=1'
 check(wf.groups([GROUPS]) == [], 'a group\'s body as the rules say')
+# None of the game's own bodies could be met (run 8 of 2026-12-23: 18 tried): the probe's own box.
+BOX = '[1] SWPTEST groups body=0 layer=24 filter=00810438 other=1 own=0 forced=1 tried=18 out=40 box=1'
+check(wf.groups([BOX]) == [], 'the box as the rules say')
+check(len(wf.groups(['[13:41:18.758] SWPTEST groups body=0 layer=0 filter=0 other=0 own=0 forced=0 tried=18'])) == 1, 'run 8: nothing met')
+check(len(wf.groups([BOX.replace('own=0', 'own=1')])) == 1 and len(wf.groups([BOX.replace('other=1 own=0 forced=1', 'other=0 own=0 forced=0').replace('box=1', 'box=0')])) == 1, 'the box met wrongly, or not there')
 for was, now in (('own=0', 'own=1'), ('forced=1', 'forced=0'), ('other=1', 'other=0'), ('groups', 'none')):
     check(len(wf.groups([GROUPS.replace(was, now)])) == 1, f'groups: {now}')
 

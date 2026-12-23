@@ -318,6 +318,7 @@ namespace hudi {
 SRWLOCK viewLock=SRWLOCK_INIT;
 float lastViewProj[16];
 bool hasViewProj=false;
+std::atomic<std::uint32_t> viewSerial{0};
 // The view the primary player's pass last drew, whoever set it (the map's, the TV's, the camcorder's included):
 // LastShownViewProj. lastViewProj keeps the game's own (the aim's) while one of those holds the camera.
 float shownViewProj[16];
@@ -327,6 +328,7 @@ void KeepViewProj(const float* viewProj) noexcept {
     AcquireSRWLockExclusive(&viewLock);
     std::memcpy(lastViewProj,viewProj,sizeof(lastViewProj));hasViewProj=true;
     ReleaseSRWLockExclusive(&viewLock);
+    viewSerial.fetch_add(1,std::memory_order_acq_rel);
 }
 void KeepShownViewProj(const float* viewProj) noexcept {
     AcquireSRWLockExclusive(&viewLock);
@@ -358,6 +360,7 @@ bool LastViewProj(float* out) noexcept {
     ReleaseSRWLockShared(&viewLock);
     return ok;
 }
+std::uint32_t ViewSerial() noexcept { return viewSerial.load(std::memory_order_acquire); }
 bool LastShownViewProj(float* out) noexcept {
     AcquireSRWLockShared(&viewLock);
     const bool ok=hasShownViewProj;

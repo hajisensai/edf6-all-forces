@@ -637,6 +637,7 @@ void Runtime() {
     WinWaveChecks();
     ProbeRequest q;
     Check(ParseProbe("status",q,&why) && q.kind==ProbeRequest::kStatus,"probe status");
+    Check(ParseProbe("stop",q,&why) && q.kind==ProbeRequest::kStop,"probe stop");
     Check(ParseProbe(" dig 100.5 -2000",q,&why) && q.kind==ProbeRequest::kDig && q.x==100.5 && q.z==-2000.0 && q.radius==20.0 &&
           q.depth==6.0,"probe dig with defaults");
     Check(ParseProbe("dig 1 2 30 9",q,&why) && q.radius==30.0 && q.depth==9.0,"probe dig with radius and depth");

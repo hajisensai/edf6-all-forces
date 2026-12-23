@@ -386,6 +386,8 @@ def _judge(name: str, rows: list[str], plan: dict) -> tuple[list[str], list[str]
         fall = plan.get('shots')
         if fall is None:
             why.append('the photos and building 0\'s fall were not judged')
+        elif isinstance(fall, str):
+            why.append(f'{pa.INVALID} {fall}')
         elif not fall:
             why.append('the photos or building 0\'s fall storey by storey are not right (the shots rows)')
         if any(re.match(r'u\d\s+SKIP', x) for x in lines):

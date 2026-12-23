@@ -77,6 +77,8 @@ float AircraftObstacleRay(const float* a,const float* b,const void* aircraft,con
 // place, "fixed" / "moving". False: no live body of that id, or the world is not as read.
 struct HavokBody { std::uint32_t id=0,filter=0; float at[3]{}; const char* kind="none"; };
 bool HavokBodyAt(std::uint32_t id,HavokBody* out) noexcept;
+// Whether the world has let that body in (its interface's slot 0x70, as map_spawn.h BodyAdded): one made and not let in stops no ray.
+bool HavokBodyAdded(std::uint32_t id) noexcept;
 // How many body slots that world has (its ids run under it), 0: not as read.
 std::uint32_t HavokBodyCount() noexcept;
 // gravity.cpp: the same on another collision layer's filter (`filter`: the layer number, docs/raycast-re.md §3; layer 15 meets

@@ -117,6 +117,7 @@ EDF.dll TimeDateStamp 0x678CCB46，RVA。置信度：H 读代码确认，M 推�
 ### 5.4 自检
 
 - 每个任务第一帧（所有地图）读回一行 `BIGWORLD world filter=1 events=1 modifiers=3 layers=32 half= top= kind=stock|place|stream want= want_top= ini=`（`src/world_fit_logic.h`）。`layers` 是过滤器层表与 EDF.dll 构造函数一致的行数。
+- `events` 按派发器**现在的**布局读。事件号 → 监听者的表原版用 16 位索引（表头 `+0x60`），`src/havok_props.cpp` 在装载时把它加宽到 32 位（表头 `+0x64`、`next` `+4`、哨兵 `0xFFFFFFFF`）。`FitOf` 看 `0xE76126` 的 4 字节认出是哪一种，两种都不是时记 `events=-1`（不知道，判失败），不猜。第 8 轮三种世界都报 `events=0`，就是自检按原版布局读了加宽后的表；监听者一直在，期望值仍是 1。
 - 每次载入地图写一行 `BIGWORLD standing half= top= kind= want= want_top= ini= resized= why= bodies=`，边界从世界里读回。没改成时 `why` 写原因：`in_use`（世界里已有刚体）、`no_world`（世界还没建）、`unwritable`、`unread`、`unpatched`、`fault`；正常是 `none`。
 - `tests/autopilot/world_fit.py` 判：装的东西任何一项不齐；`half` / `top` 与地图类型不符（普通图按该次运行 ini 的 `BigWorld` 算）；`why` 不是 `none`；出现 `the physics world stays`、`fault while changing` 或 `built again`；某个任务跑起来却没有自己的 `BIGWORLD world` 行。任何一条都不通过。
 - `bigworld_run.py` 的 `swap` 阶段在流式测试图之后进一次普通平原，再进流式地点，核对 65636 → ini 的尺寸 → 20580。

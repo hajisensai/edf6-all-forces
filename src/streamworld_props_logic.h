@@ -956,6 +956,12 @@ inline constexpr std::uint64_t kHoldMs=3000;
 // Whether a block is held when the player jumps: one live a tick ago (`tornNow`: let go in this very tick, before the jump was seen),
 // however often it was held before. One let go earlier was not near the player any more: its units' near is of then.
 inline bool HoldAnew(bool active,bool tearing,bool tornNow) noexcept { return active || (tearing && tornNow); }
+// Whether a block whose record went (every item of it let go since `tornAt`) was flown away from, so the same way round takes it down
+// again: it had props standing, and the player had not jumped within `windowMs` before (`jumpAt`; 0: never). A block that only left the
+// stream's window and stayed within the prefetch's reach never comes here: it is brought back with all that stood in it.
+inline bool FlownFrom(bool placed,std::uint64_t jumpAt,std::uint64_t tornAt,std::uint64_t windowMs) noexcept {
+    return placed && !(jumpAt && tornAt<jumpAt+windowMs);
+}
 // A block's items let go, a share a tick: `take(i)` for each placed or ready one while `more()`, those held passed over until the hold
 // ends (`holding`). True: none left to take (the going ones may still be about).
 struct TearWalk {

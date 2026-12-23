@@ -4429,6 +4429,14 @@ bool HavokBodyAt(std::uint32_t id,HavokBody* out) noexcept {
     out->kind=kind==mapfloor::Body::fixed ? "fixed" : "moving";
     return true;
 }
+bool HavokBodyAdded(std::uint32_t id) noexcept {
+    const unsigned char* const b=FindBody(id);
+    if(!b)return false;
+    __try {
+        void* const world=At<unsigned char*>(At<unsigned char*>(image,kHavokGlobal),0x68)+0x20;   // read by FindBody
+        return reinterpret_cast<int(__fastcall*)(void*,std::uint32_t)>(At<void* const*>(world,0)[0x70/8])(world,At<std::uint32_t>(b,kBodyId))!=0;
+    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
 std::uint32_t HavokBodyCount() noexcept {
     const auto g=bodyOk ? At<unsigned char*>(image,kHavokGlobal) : nullptr;
     const auto holder=g && Readable(g,0x70) ? At<unsigned char*>(g,0x68) : nullptr;

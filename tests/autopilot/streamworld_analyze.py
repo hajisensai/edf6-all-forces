@@ -76,6 +76,7 @@ LEAST_HOLD_SECS = 30.0     # s held before the flight at least (src/streamworld.
 STEP_NEAR_SECS = 1.0       # s round the largest memory step a publish / another module's row counts as there
 RIDE_LO, RIDE_HI = 0.12, 0.17   # m: the reference tank's ride height on flat streamed ground (src/streamworld.cpp)
 MOST_TOW_SLIP = 10.0       # m the towed soldier may trail the track point past the probe's lead (p99)
+MOST_VIEW_WAIT = 5     # samples at the track's start without a camera: two views have to be drawn after the warp there
 MOST_CAM = 30.0            # m the camera's eye may be off the towed soldier, horizontally, past a tick's travel
 JUMPS = 4                  # warps checked before the flight (src/streamworld.cpp kJumps)
 DROPS_BEFORE = 3           # blocks dropped on before the flight (src/streamworld.cpp kDropsBefore)
@@ -404,9 +405,15 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST, place: bool = False) ->
         if len(slips) < len(probes) or not (p99(slips) <= MOST_TOW_SLIP):
             why.append(f'towed: the soldier {p99(slips):.1f} m behind the track point past the probe\'s lead (p99; '
                        f'{len(slips)} of {len(probes)} samples with both) > {MOST_TOW_SLIP:.0f} m')
-        if len(cam_over) < len(probes) or max(cam_over, default=math.inf) > MOST_CAM:
-            why.append(f'towed: the camera {max(cam_over, default=math.nan):.1f} m off the soldier past a tick\'s travel '
-                       f'({len(cam_over)} of {len(probes)} samples with a camera and a tick) > {MOST_CAM:.0f} m')
+        # The first samples may come before a view was drawn at the track's start (the plugin says no camera then: nothing to compare).
+        waited = next((i for i, p in enumerate(probes) if _finite(p.get('cam'))), len(probes))
+        without = sum(1 for p in probes[waited:] if not (_finite(p.get('cam')) and _finite(p.get('tick_ms'))))
+        far_off = sum(1 for c in cam_over if c > MOST_CAM)
+        if not cam_over or waited > MOST_VIEW_WAIT or without:
+            why.append(f'towed: no camera to compare in the first {waited} samples (at most {MOST_VIEW_WAIT}) and in {without} of the {len(probes) - waited} after')
+        if far_off:
+            why.append(f'towed: the camera off the soldier past a tick\'s travel by over {MOST_CAM:.0f} m in {far_off} of {len(cam_over)} samples, '
+                       f'{max(cam_over):.1f} m at the most')
     before = [x for x in drops if x.get('lap') == 0]
     lap_drops = {x.get('lap') for x in drops if isinstance(x.get('lap'), int) and x['lap'] >= 1}
     laps_flown = len(fly_mem)
@@ -555,12 +562,13 @@ def return_problems(rows: list[str]) -> list[str]:
     """How long the player stood without a building, or a building's collision: after `SWBATTLE return`, long enough away that all of it
     had gone, within 60 m, and whether it could move in the first second; after `SWBATTLE quick back`, within the near radius."""
     where = [next((i for i, r in enumerate(rows) if f'SWBATTLE {w} to (' in r), None) for w in ('return', 'quick out', 'quick back')]
+    over = next((i for i, r in enumerate(rows) if 'SWBATTLE over' in r), None)
     if where[0] is None or None in where[1:]:
         return ['the player never went out and right back (SWBATTLE return / quick out / quick back)']
     seen = [(i, p) for i, r in enumerate(rows) if (p := parse(r, 'SWPROP return'))]
     long = next((p for i, p in seen if where[0] <= i < where[1] and p.get('away_ms', 0) > HELD_MS), None)
     quick = next((p for i, p in seen if i > where[2] and p.get('away_ms', HELD_MS + 1) <= HELD_MS), None)
-    out = []
+    out = [] if over is not None and over > where[2] else ['the probe did not go all its ways (no SWBATTLE over): the run was taken away before its end']
     if long is None:
         out.append('after the long way back nothing said of what stands round the player (no SWPROP return)')
     elif not long.get('close', 0):
@@ -571,8 +579,11 @@ def return_problems(rows: list[str]) -> list[str]:
     nudge = next((p for r in rows[where[0]:where[1]] if (p := parse(r, 'SWBATTLE nudge'))), None)
     if nudge is None:
         out.append('whether the player could move after it is not said (no SWBATTLE nudge)')
+    elif not nudge.get('walked'):
+        out.append(f'whether the player could move after it is not known: the probe\'s walk never reached the soldier ({nudge.get("walked")} of {nudge.get("ticks")} ticks)')
     elif not nudge.get('moved', 0.0) >= LEAST_NUDGE_M:
-        out.append(f'back, the player was stuck: pushed four ways in {nudge.get("ms")} ms it got {nudge.get("moved")} m')
+        out.append(f'back, the player was stuck: walked four ways in {nudge.get("ms")} ms ({nudge["walked"]} of {nudge.get("ticks")} ticks, on the ground in '
+                   f'{nudge.get("ground")}) it got {nudge.get("moved")} m')
     if quick is None:
         return [*out, 'after the quick return nothing said of what stands round the player (no SWPROP return)']
     p = quick
@@ -581,7 +592,7 @@ def return_problems(rows: list[str]) -> list[str]:
     if not p.get('whole'):
         return [*out, f'{p.get("away_ms")} ms away and back: the buildings round the player never all stood again ({p.get("missing")} of {p["near"]} missing)']
     return out + [f'{p.get("away_ms")} ms away and back: {what} within the near radius missing for {p.get(k)} ms > {MOST_RETURN_MS} ({p.get("missing")} of {p["near"]} at first)'
-                  for k, what in (('missing_ms', 'buildings'), ('bodies_ms', 'collision')) if not p.get(k, MOST_RETURN_MS + 1) <= MOST_RETURN_MS]
+                  for k, what in (('missing_ms', 'buildings'), ('bodies_ms', 'collision'), ('held_ms', 'buildings kept back for somebody in their place')) if not p.get(k, MOST_RETURN_MS + 1) <= MOST_RETURN_MS]
 
 
 def battle_problems(launch: list[str], place: str) -> list[str]:

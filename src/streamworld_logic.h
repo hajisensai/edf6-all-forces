@@ -804,10 +804,11 @@ inline void TrackAt(double xh,double zh,double s,double* x,double* z) noexcept {
 //                                the soldier warped along +x from where it stands for dist m, the room's origin moved each
 //                                time it is shiftat m from it (the players' own rule, streamworld_origin.h, with a nearer
 //                                threshold), a parked tank left at the start; then it comes down and lands
+//   stop                         whatever runs is over (SWRUN stop: asked), or nothing does (SWRUN idle)
 //   far [DIST]                   a shell lobbed from over the player to DIST m along +x, or past the window if that is farther:
 //                                taken over, its crater in the edit table when it lands, and in its block's build
 struct ProbeRequest {
-    enum Kind : int { kNone,kStatus,kDig,kTrack,kFar,kAway,kStraight,kWin } kind=kNone;
+    enum Kind : int { kNone,kStatus,kDig,kTrack,kFar,kAway,kStraight,kWin,kStop } kind=kNone;
     double x=0,z=0,radius=20.0,depth=6.0;
     double dist=50000.0,speed=400.0,alt=150.0,xh=1700.0,zh=1000.0,r=600.0;
     int slots=9,digs=3;
@@ -896,6 +897,8 @@ inline bool ParseProbe(const char* args,ProbeRequest& out,const char** why) {
         if(number(&r.dist) && !(r.dist>=100.0 && r.dist<=100000.0))return fail("far: DIST out of range (100..100000)");
     } else if(word("away")) {
         r.kind=ProbeRequest::kAway;
+    } else if(word("stop")) {
+        r.kind=ProbeRequest::kStop;
     } else if(word("win")) {
         r.kind=ProbeRequest::kWin;
     } else if(word("straight")) {

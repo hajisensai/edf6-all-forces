@@ -38,6 +38,8 @@ constexpr std::size_t kWorldInSystem=0x10;
 
 struct Corner { float x,z; ms::Shared body[3]; std::uint32_t info; };   // the slab, the box that lands, the one that passes; the second's filter info
 Corner corners[op::kCorners]{};
+ms::Shared groupBox{};
+std::uint32_t groupInfo=0;
 int ticks=-1;     // since they were put in; -1: none are
 
 bool CodeOk() noexcept {
@@ -64,6 +66,21 @@ ms::Shared MakeBox(unsigned char* world,const op::Half& half,float x,float y,flo
     reinterpret_cast<void(__fastcall*)(void*)>(image+kCinfoDtor)(desc+kBodyInfo);
     return body;
 }
+// The group's rays (other, own, forced) at a body with filter info `info`: false when it is not there or not of that info.
+bool GroupRays(const ms::Shared& body,std::uint32_t info,bool (&met)[3]) noexcept {
+    constexpr float reach=2.0f;
+    layercheck::Rays rays;
+    HavokBody box;
+    if(!body.ptr || !HavokBodyAt(ms::BodyId(body.ptr),&box) || box.filter!=info || !layercheck::RaysAt(edf41layer::kEdf6Table.row,info,rays))return false;
+    const float a[3]={box.at[0],box.at[1],box.at[2]-reach},b[3]={box.at[0],box.at[1],box.at[2]+reach};
+    const std::uint32_t of[3]={rays.other,rays.own,rays.forced};
+    for(int i=0;i<3;++i)met[i]=layercheck::RayMeets(a,b,of[i],info);
+    return true;
+}
+bool Ready() noexcept {
+    auto* const system=At<unsigned char*>(image,ms::kHavokGlobal);
+    return CodeOk() && system && At<const void*>(system,ms::kHolders[0]) && collisiongroup::Filter();
+}
 // How high over the slab a body's middle is; -1e6: it is not there.
 float Over(const ms::Shared& body) noexcept {
     HavokBody b;
@@ -71,7 +88,7 @@ float Over(const ms::Shared& body) noexcept {
 }
 void Say(int k) noexcept {
     const Corner& c=corners[k];
-    constexpr float top=op::kY+op::kSlab.y,down=10.0f,beside=3.0f,reach=2.0f;
+    constexpr float top=op::kY+op::kSlab.y,down=10.0f,beside=3.0f;
     const float from[3]={c.x,top+down,c.z},to[3]={c.x,top-down,c.z};
     float hit[3];
     const float ray=MapFixedRay(from,to,hit)<0.0f ? -1.0f : from[1]-hit[1];
@@ -80,19 +97,16 @@ void Say(int k) noexcept {
     const float rest=Over(c.body[1]),passed=-Over(c.body[2]);
     int met[3]={-1,-1,-1},made=0;
     for(const auto& b:c.body)made+=b.ptr ? 1 : 0;
-    layercheck::Rays rays;
-    HavokBody box;
-    if(c.body[1].ptr && HavokBodyAt(ms::BodyId(c.body[1].ptr),&box) && box.filter==c.info && layercheck::RaysAt(edf41layer::kEdf6Table.row,c.info,rays)) {
-        const float a[3]={box.at[0],box.at[1],box.at[2]-reach},b[3]={box.at[0],box.at[1],box.at[2]+reach};
-        const std::uint32_t of[3]={rays.other,rays.own,rays.forced};
-        for(int i=0;i<3;++i)met[i]=layercheck::RayMeets(a,b,of[i],c.info) ? 1 : 0;
-    }
+    bool rays[3]{};
+    if(GroupRays(c.body[1],c.info,rays))for(int i=0;i<3;++i)met[i]=rays[i] ? 1 : 0;
     Log("SWPTEST outer spot=%d x=%.0f z=%.0f made=%d ray=%.2f want_ray=%.2f rest=%.3f want_rest=%.3f passed=%.1f other=%d own=%d forced=%d "
         "fixed=%.2f wall=%d wrong=%s layers=%s",k,c.x,c.z,made,ray,down,rest,op::kBox.y,passed,met[0],met[1],met[2],s.fixed,s.wall,s.wrong,s.layers);
 }
 }  // namespace
 
 void StreamWorldOuterOver() noexcept {
+    ms::DropStrong(groupBox.ctrl);
+    groupBox=ms::Shared{};
     if(ticks<0)return;
     for(Corner& c:corners) {
         for(ms::Shared& b:c.body)ms::DropStrong(b.ctrl);
@@ -101,10 +115,22 @@ void StreamWorldOuterOver() noexcept {
     ticks=-1;
 }
 
+bool StreamWorldGroupBoxPut(float x,float z) noexcept {
+    if(groupBox.ptr)return true;
+    if(!Ready())return false;
+    groupInfo=op::LandingInfo(collisiongroup::NewGroup());
+    groupBox=MakeBox(At<unsigned char*>(image,ms::kHavokGlobal)+kWorldInSystem,op::kBox,x,op::kY,z,groupInfo,true);
+    return groupBox.ptr!=nullptr;
+}
+bool StreamWorldGroupBoxMeets(bool (&met)[3],std::uint32_t& info) noexcept {
+    info=groupInfo;
+    return GroupRays(groupBox,groupInfo,met);
+}
+
 bool StreamWorldOuterStep() noexcept {
     if(ticks<0) {
         auto* const system=At<unsigned char*>(image,ms::kHavokGlobal);
-        if(!CodeOk() || !system || !At<const void*>(system,ms::kHolders[0]) || !collisiongroup::Filter()) {
+        if(!Ready()) {
             Log("SWPTEST outer refused: %s",CodeOk() ? "no physics world with a filter" : "EDF.dll's body code is not what this was written for");
             return true;
         }

@@ -1416,7 +1416,8 @@ struct Probe {
     bool tankSaid=false;        // its first sample checked against where it was placed
     int samples=0;
     bool win=false;             // WinStep due this tick
-    ULONGLONG nudge=0;          // AwayStep: which push after the return, from 1 (kNudges + 1: said)
+    ULONGLONG nudge=0;          // AwayStep: which walk after the return, from 1 (kNudges + 1: said)
+    unsigned walkedFrom=0,stood=0,nudgeTicks=0;   // ProbeWalked then; of its ticks, those it stood on the ground
     float nudgeFrom[3]{};
     double nudged=0;            // m, the farthest any of them got it
     sw::WinWaves<WeakRef> waves;
@@ -1436,6 +1437,8 @@ struct Probe {
     ULONGLONG towAt=0,towStateAt=0;
     float towPut[3]{};              // local: where the last warp put the soldier
     double towWarpS[2]{};           // the track's s of the last two warps (the newest first)
+    std::uint32_t viewFrom=0;       // ViewSerial at the warp to the start: the view before it is of kilometres away
+    bool viewSaid=false;
     // the longest tick (GameMs between FlySteps) since the last sample and over the two sample spans before: the camera
     // and the soldier's read position trail by a tick or two, so their offsets scale with it
     ULONGLONG tickNow=0,tickBefore[2]{};
@@ -1640,6 +1643,11 @@ void Begin(const sw::ProbeRequest& r) noexcept {
         return;
     }
     if(r.kind==sw::ProbeRequest::kFar){FarStart(r.dist,false);return;}
+    if(r.kind==sw::ProbeRequest::kStop) {
+        if(probe.run==Run::kIdle)Log("SWRUN idle");
+        else ProbeStop("asked");
+        return;
+    }
     if(probe.run!=Run::kIdle){Log("SWRUN refused: a run is going");return;}
     if(InSession()){Log("SWRUN refused: a session is on (the probe runs alone)");return;}
     // The track inside the move area (Lay grew it to the window; a script may have set it since): else every vehicle on it
@@ -2058,6 +2066,7 @@ bool TowStep(ULONGLONG ms,std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& p
     if(probe.towStage==0) {
         Log("SWTOW at the start after %.1f s",static_cast<double>(ms-probe.towAt)*0.001);
         probe.towStage=1;
+        probe.viewFrom=ViewSerial();
         probe.lastMs=probe.since=probe.lapMs=ms;probe.lastSample=0;probe.towStateAt=0;
         probe.memLap=CommittedMb();probe.pubs=probe.lapPubs=0;
         QueueDrops(1,1);
@@ -2158,7 +2167,14 @@ void FlyStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexce
             py=p[1]+origin.y;psurf=sw::SurfaceY(*edits,origin.y,p[0]+origin.x,p[2]+origin.z);
             // towed: how far behind the track point the soldier is, and the camera's eye from it (it follows a real object)
             float eye[3],dir[3];
-            if(CameraRay(eye,dir))cam=std::hypot(static_cast<double>(eye[0]-p[0]),static_cast<double>(eye[2]-p[2]));
+            // (after the warp to the start the last view is the one drawn before it: none to compare until the second new one,
+            // the first being in the drawing while the warp was made)
+            const bool viewNew=!probe.req.tow || ViewSerial()-probe.viewFrom>=2;
+            if(viewNew && probe.req.tow && !probe.viewSaid) {
+                probe.viewSaid=true;
+                Log("SWTOW view after_ms=%llu samples=%d",ms-probe.since,probe.samples);
+            }
+            if(viewNew && CameraRay(eye,dir))cam=std::hypot(static_cast<double>(eye[0]-p[0]),static_cast<double>(eye[2]-p[2]));
             if(probe.req.tow) {
                 double tx,tz;
                 sw::TrackAt(probe.req.xh,probe.req.zh,probe.s,&tx,&tz);
@@ -2499,19 +2515,26 @@ void LayStanding() noexcept {
 // round home, out and back within a second: what stood there must still stand (streamworld_props.cpp `SWPROP return`).
 constexpr ULONGLONG kAwayLegMs[]={14000,30000,20000,1000};   // before each leg
 constexpr const char* kAwayLeg[]={"departure","return","quick out","quick back"};
-// The first second after the long way back: pushed each way in turn by its walk controller's velocity (as TowStep lets it down), it
-// must get somewhere: no building was put up round it.
-constexpr ULONGLONG kNudgeMs=250,kNudges=4;
-constexpr float kNudgeSpeed=5.0f;
+// The first two seconds after the long way back: walked each way in turn by its own move stick (sidecar.cpp ProbeWalk), it must get
+// somewhere: no building was put up round it. Not by its controller's velocity (+0x6B0): that is what it carries through the air, the
+// stock's walk clears it on the ground (docs/streamworld-re.md), so a soldier that stood free moved 0.08 m, a tick's worth.
+constexpr ULONGLONG kNudgeMs=500,kNudges=4;
 void NudgeStep(unsigned char* h,ULONGLONG ms) noexcept {
     const float* const p=reinterpret_cast<const float*>(h+kPosition);
     if(probe.nudge)probe.nudged=(std::max)(probe.nudged,std::hypot(static_cast<double>(p[0]-probe.nudgeFrom[0]),static_cast<double>(p[2]-probe.nudgeFrom[2])));
     const ULONGLONG k=ms/kNudgeMs+1;
+    if(!probe.nudge)probe.walkedFrom=ProbeWalked();
     if(k!=probe.nudge){probe.nudge=k;std::memcpy(probe.nudgeFrom,p,12);}
-    float* const vel=reinterpret_cast<float*>(h+kHumanVel);
-    vel[0]=vel[2]=0.0f;
-    if(k>kNudges){probe.nudge=kNudges+1;Log("SWBATTLE nudge moved=%.2f ms=%llu",probe.nudged,ms);return;}
-    vel[k%2 ? 0 : 2]=k>2 ? -kNudgeSpeed : kNudgeSpeed;
+    ++probe.nudgeTicks;
+    probe.stood+=h[kHumanSupport] ? 1 : 0;
+    if(k>kNudges) {
+        probe.nudge=kNudges+1;
+        Log("SWBATTLE nudge moved=%.2f ms=%llu walked=%u ticks=%u ground=%u flags=%08X at=(%.2f,%.2f,%.2f)",probe.nudged,ms,
+            ProbeWalked()-probe.walkedFrom,probe.nudgeTicks,probe.stood,At<std::uint32_t>(h,kHumanFlags),p[0],p[1],p[2]);
+        return;
+    }
+    const float way=k>2 ? -1.0f : 1.0f;
+    if(!ProbeWalk(h,k%2 ? way : 0.0f,k%2 ? 0.0f : way)){probe.nudge=kNudges+1;Log("SWBATTLE nudge refused: the stock's move stick is not as read (SIDECAR)");}
 }
 void AwayStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexcept {
     auto* h=PlayerHuman();
@@ -2519,6 +2542,14 @@ void AwayStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexc
     const auto now=GameMs();
     const auto leg=static_cast<std::size_t>(probe.samples);
     const bool back=leg%2!=0;
+    if(leg==std::size(kAwayLegMs)) {
+        // All the ways gone: over once what stands round it is said (at most kJumpWindowMs, streamworld_props.cpp) and the fight was
+        // counted once more. The first tick after the warp is not asked: the props may not have seen the jump yet.
+        if(++probe.nudgeTicks<=2 || StreamWorldPropsReturning() || lastBattleLog<=probe.since)return;
+        Log("SWBATTLE over");
+        ProbeStop(nullptr);
+        return;
+    }
     if(leg==2 && probe.nudge<=kNudges)NudgeStep(h,now-probe.since);
     if(now-probe.since<kAwayLegMs[leg])return;
     float dst[3]{};
@@ -2535,8 +2566,7 @@ void AwayStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexc
     auto* vel=reinterpret_cast<float*>(h+kHumanVel);
     vel[0]=vel[1]=vel[2]=0;
     Log("SWBATTLE %s to (%.1f,%.1f,%.1f)",kAwayLeg[leg],dst[0],dst[1],dst[2]);
-    if(leg+1==std::size(kAwayLeg))ProbeStop(nullptr);
-    else {probe.samples=static_cast<decltype(probe.samples)>(leg+1);probe.since=now;}
+    probe.samples=static_cast<decltype(probe.samples)>(leg+1);probe.since=now;probe.nudgeTicks=0;
 }
 
 // Offline autopilot only (tests/autopilot/bigworld_run.py): the place's mission played to its end by its own script. Each

@@ -42,6 +42,7 @@
 #include "scene_object.h"
 #include "sidecar.h"
 #include "streamworld.h"
+#include "streamworld_outer.h"
 #include "streamworld_walk.h"
 #include "streamworld_fall_logic.h"
 #include <Windows.h>
@@ -158,6 +159,7 @@ struct Block {
     std::uint32_t followed=0;         // statesGen its standing singles were last held against (FollowStep)
     sp::TearWalk tear;                // tearing: how far its items are let go
     std::uint64_t tornTick=0;         // tearing: tickNo it began at
+    bool tornPlaced=false;            // tearing: some of its props stood
     std::size_t watchNext=0;          // the item its watch reads next (WatchStep)
     double attachUs=0.0;              // since the publish, until ready
 };
@@ -245,7 +247,8 @@ bool registered=false;                             // the objects channel taken 
 bool originKnown=false;
 double origin[3]{};
 std::map<sw::BlockKey,std::unique_ptr<Block>> blocks;
-std::map<sw::BlockKey,int> recycles;               // per key: the times a published block of it was recycled (the probe)
+std::map<sw::BlockKey,int> recycles;               // per key: the times its record went whole, props and all, for being left behind by a player that
+                                                   // did not jump (the probe: TeardownStep)
 std::vector<std::uint8_t> slotUsed(kMostLive,0);
 bool slotsOutSaid=false;
 Job jobs[kJobs];                                   // a ring in the order started: jobsOn from jobFront, built one after the other
@@ -1599,6 +1602,7 @@ void BeginTeardown(Block& b) noexcept {
     b.stage=Stage::kTearing;
     b.since=GameMs();
     b.tornTick=tickNo;
+    b.tornPlaced=placed>0;
     b.tear=sp::TearWalk{};
 }
 
@@ -1651,6 +1655,10 @@ bool TeardownStep(Block& b,const ms::Map& map) noexcept {
     Log("SWPROP gone block=(%d,%d) items=%zu ms=%llu own_bodies=%lld stuck=%d",b.key.x,b.key.z,b.items.size(),
         static_cast<unsigned long long>(GameMs()-b.since),leakedBodies-leakedBefore,stuckItems);
     ++sumTorn;
+    // Flown away from, so the same way round goes again (the probe picks what it destroys by it). Not the block's leaving the stream alone:
+    // one that stays within the prefetch's reach is brought back with all that stood in it (`SWPROP back`), lap after lap. Nor one left by
+    // a jump, the tour round the far corners before the flight.
+    if(sp::FlownFrom(b.tornPlaced,jumpAt,b.since,kJumpWindowMs))++recycles[b.key];
     return true;
 }
 
@@ -1680,7 +1688,6 @@ void TakeHooks() noexcept {
             auto it=blocks.find(h.key);
             if(it==blocks.end())continue;
             Block& b=*it->second;
-            if(b.published)++recycles[h.key];
             b.published=false;
             if(b.stage!=Stage::kTearing)BeginTeardown(b);
         }
@@ -1708,12 +1715,14 @@ void HoldNear(ULONGLONG now) noexcept {
 // building or its collision (BackStep, `SWPROP return`). Only measured in debug runs or with the probe on.
 bool Measured() noexcept;
 struct Leaving { double x=0.0,z=0.0; ULONGLONG at=0; } leaving;
-struct Return { bool on=false; ULONGLONG at=0,away=0,buildingAt=0,bodyAt=0,closeAt=0; double d=0.0; int first=-1,nearby=0,close=0; } returned;
+struct Return { bool on=false; ULONGLONG at=0,away=0,buildingAt=0,bodyAt=0,closeAt=0; double d=0.0; int first=-1,nearby=0,close=0,held=0; ULONGLONG heldAt=0; } returned;
 void BackSay(bool whole) noexcept {
     const auto ms=[](ULONGLONG t){return static_cast<unsigned long long>(t ? t-returned.at : 0);};
-    Log("SWPROP return away_ms=%llu d=%.0f near=%d missing=%d missing_ms=%llu bodies_ms=%llu close=%d close_ms=%llu whole=%d",
+    // held: of the missing those only kept back for somebody in their place (RoomFor), and until when the last of them was; missing_ms the
+    // others' (bodies_ms and close_ms everybody's)
+    Log("SWPROP return away_ms=%llu d=%.0f near=%d missing=%d missing_ms=%llu bodies_ms=%llu close=%d close_ms=%llu whole=%d held=%d held_ms=%llu",
         static_cast<unsigned long long>(returned.away),returned.d,returned.nearby,returned.first,ms(returned.buildingAt),ms(returned.bodyAt),
-        returned.close,ms(returned.closeAt),whole ? 1 : 0);
+        returned.close,ms(returned.closeAt),whole ? 1 : 0,returned.held,ms(returned.heldAt));
     returned.on=false;
 }
 void BackBegin(double fromX,double fromZ,double x,double z,ULONGLONG now) noexcept {
@@ -2166,7 +2175,15 @@ void LogTick(const char* what,double total,const double (&us)[kPhases],const dou
             at+=static_cast<std::size_t>((std::max)(0,std::snprintf(text+at,sizeof text-at," %s%s=%.0f",part ? "cpu_" : "",kPhaseName[i],part ? cpu[i] : us[i])));
     Log("SWPTEST tick %s us=%.0f cpu_us=%.0f%s",what,total,SumOf(cpu),text);
 }
+// At a window's start; a machine too busy for a whole spin is asked again at the next.
+void Calibrate() noexcept {
+    if(tickClock.rate>0.0)return;
+    tickClock.rate=crew::threadcpu::Rate();
+    tickClock.cycles=crew::threadcpu::Cycles();
+    Log("SWPTEST clock cycles_per_us=%.1f",tickClock.rate);
+}
 void ProbeWindowClear() noexcept {
+    Calibrate();
     probe.cpus.clear();
     probe.dearTick=0.0;
     worstAttach={};
@@ -2306,7 +2323,7 @@ void BackStep() {
     if(!returned.on || !Measured() || !lead.have)return;
     const double radius=static_cast<double>(Cfg().streamWorldPropsNear);
     const ULONGLONG now=GameMs();
-    int buildings=0,bodies=0,nearby=0,close=0,closeMissing=0;
+    int buildings=0,bodies=0,nearby=0,close=0,closeMissing=0,held=0;
     sp::LeadParams reach;
     reach.reach=radius;
     std::vector<sw::BlockKey> keys;
@@ -2327,17 +2344,19 @@ void BackStep() {
             if(it ? it->none || it->st==St::kFailed || it->st==St::kStuck : sp::BuildFor(table->Template(p.tpl),states.Of(p.id)).none)continue;
             const bool isClose=d<=sp::kCloseReach;
             ++nearby;close+=isClose ? 1 : 0;
-            if(!it || it->st!=St::kPlaced){++buildings;closeMissing+=isClose ? 1 : 0;continue;}
+            if(!it || it->st!=St::kPlaced){++(it && it->waits ? held : buildings);closeMissing+=isClose ? 1 : 0;continue;}
             if(it->build.destroyed || it->fell)continue;
             const Stand s=StandOf(*it,false);
             if(s.added<s.bodies){++bodies;closeMissing+=isClose ? 1 : 0;}
         }
     }
-    if(returned.first<0){returned.first=buildings;returned.nearby=nearby;returned.close=close;}
+    returned.held=(std::max)(returned.held,held);
+    if(held)returned.heldAt=returned.bodyAt=now;
+    if(returned.first<0){returned.first=buildings+held;returned.nearby=nearby;returned.close=close;}
     if(buildings)returned.buildingAt=now;
     if(buildings || bodies)returned.bodyAt=now;
     if(closeMissing)returned.closeAt=now;
-    if(!buildings && !bodies)BackSay(true);
+    if(!buildings && !bodies && !held)BackSay(true);
     else if(now-returned.at>=kJumpWindowMs)BackSay(false);
 }
 // `SWPTEST stand`: every building of storeys standing here, judged by the analyzer: none away from its place, each body in.
@@ -2424,33 +2443,50 @@ void SaySides(std::uint64_t id,const swwalk::Outline& o,float foot) {
 // `SWPTEST groups`: a body of a system group (a soldier's own bodies: 0x6E69A0 takes them a group) and three rays at it
 // (layer_check_logic.h RaysAt): out of its group on a layer that meets it (`other`, to meet it), in its group kept apart (`own`, to
 // pass it) and in its group touching on a layer that does not meet it (`forced`, to meet it). The first one the `other` ray gets
-// to is judged; a ray's hit counts as the body's by its filter info: the parts of one soldier have the same.
+// to is judged, a box of our own when none can be (streamworld_outer.h); a ray's hit counts as the body's by its filter info: the parts of one soldier have the same.
 void SayGroups() {
     constexpr float kReach=2.0f;   // m each side of the body's place
-    int tried=0;
+    constexpr int kSaid=24;
+    int tried=0,out=0;
     const std::uint32_t count=HavokBodyCount();
     for(std::uint32_t id=1;id<count;++id) {
         HavokBody b;
         layercheck::Rays rays;
         if(!HavokBodyAt(id,&b) || !layercheck::RaysAt(edf41layer::kEdf6Table.row,b.filter,rays))continue;
+        if(!HavokBodyAdded(id)){++out;continue;}   // made, not in the world: no ray meets it
         ++tried;
         for(int axis=0;axis<3;++axis) {
             float from[3]={b.at[0],b.at[1],b.at[2]},to[3]={b.at[0],b.at[1],b.at[2]};
             from[axis]+=kReach;to[axis]-=kReach;
             const auto meets=[&](std::uint32_t filter){return layercheck::RayMeets(from,to,filter,b.filter);};
             if(!meets(rays.other))continue;
-            Log("SWPTEST groups body=%06X layer=%u filter=%08X other=1 own=%d forced=%d tried=%d",id,b.filter&0x1Fu,b.filter,
-                meets(rays.own) ? 1 : 0,meets(rays.forced) ? 1 : 0,tried);
+            Log("SWPTEST groups body=%06X layer=%u filter=%08X other=1 own=%d forced=%d tried=%d out=%d box=0",id,b.filter&0x1Fu,b.filter,
+                meets(rays.own) ? 1 : 0,meets(rays.forced) ? 1 : 0,tried,out);
             return;
         }
+        if(tried<=kSaid) {   // what the ray down met in its place
+            const float from[3]={b.at[0],b.at[1]+kReach,b.at[2]},to[3]={b.at[0],b.at[1]-kReach,b.at[2]};
+            float hit[3];
+            std::uint32_t body=0xFFFFFFu;
+            HavokBody met;
+            const float d=LayerRay(from,to,rays.other,hit,&body);
+            const bool known=d>=0.0f && HavokBodyAt(body,&met);
+            Log("SWPTEST group passed body=%06X layer=%u filter=%08X kind=%s at=(%.2f,%.2f,%.2f) met=%06X d=%.2f met_filter=%08X",id,b.filter&0x1Fu,b.filter,b.kind,
+                b.at[0],b.at[1],b.at[2],known ? body&0xFFFFFFu : 0u,d,known ? met.filter : 0u);
+        }
     }
-    Log("SWPTEST groups body=0 layer=0 filter=0 other=0 own=0 forced=0 tried=%d",tried);
+    // None of the game's own can be met here: the box put in for it when the view was set (FallStep), where nothing else is.
+    bool met[3]{};
+    std::uint32_t info=0;
+    const bool there=StreamWorldGroupBoxMeets(met,info);
+    Log("SWPTEST groups body=0 layer=%u filter=%08X other=%d own=%d forced=%d tried=%d out=%d box=%d",info&0x1Fu,info,met[0] ? 1 : 0,met[1] ? 1 : 0,
+        met[2] ? 1 : 0,tried,out,there ? 1 : 0);
 }
 constexpr ULONGLONG kViewMs=1000,kViewWaitMs=8000;   // the view on the building at least this long before the hit; at most, undrawn
 constexpr int kViewDrawnMs=200;                      // drawn: within this
 // The fall's trace, view and choice let go of.
 void FallOver() noexcept {
-    if(probe.viewId)CamcorderScriptOff();
+    if(probe.viewId){CamcorderScriptOff();StreamWorldOuterOver();}
     probe.viewId=0;probe.viewAt=probe.hitAt=0;
     TraceBuildingCollapse(false);
 }
@@ -2514,6 +2550,7 @@ bool FallStep() {
         swfall::View(outline,from.found ? from : swfall::Shot{{p[0],p[2]}},best->pos[1],roof,eye,look);
         probe.viewId=tp.id;probe.viewAt=now;
         const bool set=CamcorderScript(eye,look);
+        if(!StreamWorldGroupBoxPut(p[0],p[2]))Log("SWPTEST groups: no box could be put in");
         Log("SWPTEST storeys view id=%llu set=%d eye=(%.1f,%.1f,%.1f) look=(%.1f,%.1f,%.1f)",static_cast<unsigned long long>(tp.id),set ? 1 : 0,
             eye[0],eye[1],eye[2],look[0],look[1],look[2]);
         return false;
@@ -2571,7 +2608,6 @@ void ProbeTick() {
         probe.on=true;probe.acted=false;probe.began=GameMs();probe.reportAt=probe.began+kProbeEveryMs;probe.tryAt=0;
         probe.walks=probe.walked=false;probe.calmAt=0;FallOver();
         probe.frames.clear();
-        if(tickClock.rate<=0.0)tickClock.rate=crew::threadcpu::Rate();
         ProbeWindowClear();
         probe.stalls=0;
         probe.nearFrames=probe.nearMissFrames=probe.nearMissMost=0;
@@ -2658,6 +2694,7 @@ bool StreamWorldPropsProbe(const char* args) noexcept {
     return true;
 }
 
+bool StreamWorldPropsReturning() noexcept { return returned.on; }
 bool StreamWorldPropsWalking() noexcept { return walking.load(std::memory_order_acquire); }
 
 void StreamWorldPropsTick() noexcept {

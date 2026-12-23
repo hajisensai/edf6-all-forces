@@ -1081,10 +1081,30 @@ void MeasureChecks() {
     Check(sp::PartsLeft(5,0)==5 && sp::PartsLeft(5,0b10010)==3 && sp::PartsLeft(5,~std::uint64_t{0})==0 && sp::PartsLeft(64,1ull<<63)==63,"the parts a building still has");
 }
 
+// Which blocks the probe may destroy in: those the same way round takes down again (run 8 of 2026-12-23: two that were only brought back).
+void FlownFromChecks() {
+    constexpr std::uint64_t window=10000;
+    Check(sp::FlownFrom(true,100000,125000,window) && sp::FlownFrom(true,0,5,window),"flown away from: it goes again");
+    Check(!sp::FlownFrom(true,100000,100000,window) && !sp::FlownFrom(true,100000,109999,window) && !sp::FlownFrom(true,100000,99990,window),
+          "left behind by a jump: not told");
+    Check(!sp::FlownFrom(false,0,125000,window),"nothing of it stood");
+}
 void ThreadCpuChecks() {
     double few[]={3000.0,2100.0,2990.0},apart[]={3000.0,2100.0,2500.0},none[]={0.0,0.0};
     Check(crew::threadcpu::Agreed(few,3)==3000.0 && crew::threadcpu::Agreed(apart,3)==0.0 && crew::threadcpu::Agreed(none,2)==0.0,
           "the rate two undisturbed spins agree on, else none");
+    // A busy machine's eight spins (run 8 of 2026-12-23, no window of it measured): one left alone, the others pushed off for longer and
+    // longer. No two agree; the one tells by itself.
+    using crew::threadcpu::Spin;
+    double busy[8]{},whole=0.0;
+    for(int i=0;i<8;++i) {
+        const Spin s{i==5 ? 940000u : 940000u-60000u*static_cast<unsigned>(i+1),940400u,2000u};   // 0.2 ms at 10 MHz, 4700 cycles a us
+        busy[i]=static_cast<double>(s.cycles)/200.0;
+        if(const double r=crew::threadcpu::Whole(s,10000000u);r>0.0)whole=r;
+    }
+    Check(crew::threadcpu::Agreed(busy,8)==0.0 && whole==4702.0,"one whole spin of eight tells the rate, where no two agree");
+    Check(crew::threadcpu::Whole({0,940400,2000},10000000)==0.0 && crew::threadcpu::Whole({940000,940400,0},10000000)==0.0 &&
+          crew::threadcpu::Whole({940000,470000,2000},10000000)==0.0,"no cycles, no time, or cycles of another unit: not told");
     double rate=0.0;
     for(int i=0;i<200 && rate<=0.0;++i)rate=crew::threadcpu::Rate();   // on a machine this busy no two spins may be left alone
     Check(rate>0.0,"the cycles a microsecond measured");
@@ -1468,6 +1488,7 @@ int main(int argc,char** argv) {
     FeetChecks();
     MeasureChecks();
     ThreadCpuChecks();
+    FlownFromChecks();
     PackSlotChecks();
     SceneEndChecks();
     StructureChecks();

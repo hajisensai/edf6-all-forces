@@ -88,8 +88,7 @@ def until_ended(log: str, start: int):
     def watch() -> None:
         while True:
             rows = analyze.this_run(analyze.rows_since(log, start))
-            if any('SWBATTLE return' in r for r in rows):
-                time.sleep(10)    # some of the fight after it
+            if any('SWBATTLE over' in r for r in rows):
                 return
             if any(part in r for r in rows for part in ENDED):
                 return

@@ -84,6 +84,8 @@ RUN_ENDED = ('SWRUN done', 'SWRUN stop', 'SWRUN request refused', 'SWRUN refused
 MISSION_OF = {**dict.fromkeys(('objects', 'track', 'straight', 'shift', 'creep'), 0), **dict.fromkeys(('place', 'landing'), 1),
               **dict.fromkeys(('battle', 'win'), 2), 'swap': 3}
 LOAD_S = 600
+STOPPED = ('SWRUN stop: asked', 'SWRUN idle', 'SWRUN refused: the streamed ground')
+STOP_S = 30.0
 SWAP_S = 90.0      # from the stock plain's start to its first frame
 
 
@@ -207,6 +209,7 @@ class Stages:
         self.since = 0                      # the plugin's rows when the mission was asked for
         self.dead: dict[int, str] = {}      # a mission nothing more can be run in: why
         self.over: str | None = None        # nothing at all can: why
+        self.left: int | None = None        # the mission a stage that did not come to its end may still run in
 
     def rows(self) -> list[str]:
         return launch_log.rows_since(self.log, self.start)
@@ -266,6 +269,17 @@ class Stages:
         self.dead[mission] = f'mission {name}: {why}'
         return self.dead[mission]
 
+    def stop(self) -> str | None:
+        """What the last stage left running stopped, so that this one can begin (else `SWRUN refused: a run is going`): None, or why not."""
+        if self.left != self.mission:      # nothing left, or in a mission that is over
+            return None
+        first = len(self.rows())
+        drive.command(self.game, 'probe streamworld stop', self.gate)
+        why = self.wait(lambda: any(t in r for r in self.rows()[first:] for t in STOPPED), STOP_S, lambda: None)
+        if not why:
+            self.left = None
+        return why and f'what the stage before left running could not be stopped: {why}'
+
     def ask(self, name: str, first: int) -> str | None:
         """The stage's probe handed over and waited for: None, or why it is not over."""
         def send(*lines: str) -> None:
@@ -306,10 +320,7 @@ class Stages:
             return self.ended(name, first, ('SWRUN straight done', *RUN_ENDED[1:]))
         if name == 'battle':
             send('probe streamworld away')
-            why = self.ended(name, first, ('SWBATTLE return', *RUN_ENDED[1:]))
-            if not why:
-                time.sleep(10)   # some of the fight after it
-            return why
+            return self.ended(name, first, ('SWBATTLE over', *RUN_ENDED[1:]))
         seen = len(drive.rows(self.game))
         send(drive.cycle_command(1, 3600, False), 'probe streamworld win')
         why = self.ended(name, first, ('SWRUN stop: win', 'SWRUN refused', 'SWRUN request refused'),
@@ -329,9 +340,11 @@ class Stages:
         stage['machine'] = {'before': machine_load.between(before, began)}
         print(f'    {machine_load.text(stage["machine"]["before"])}', flush=True)
         try:
-            stage['why'] = self.enter(MISSION_OF[name]) or self.ask(name, first)
+            stage['why'] = self.enter(MISSION_OF[name]) or self.stop() or self.ask(name, first)
         except drive.RunEnded as e:
             stage['why'] = self.over = str(e)
+        if stage['why']:
+            self.left = self.mission
         stage['rows'][1] = len(self.rows())
         stage['machine']['over'] = machine_load.between(began, machine_load.look())
         stage['secs'] = stage['machine']['over']['secs']

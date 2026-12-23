@@ -179,9 +179,9 @@ PLACE = [r.replace('PRAGUE', 'SAKAE').replace('prague', 'sakae') for r in
 FIGHT = '2 SWBATTLE complete=1 players=1 blocks=9 player=({0},{0}) allies={1} hp=900.0 enemies={2} hp=5000.0'
 BATTLE = ['2 SWRUN request queued: away', *(f'2 STREAMWORLD navigation ({s} agents): app:/Map/AF_PLACE_SAKAE' for s in ('small', 'big')),
           FIGHT.format(0, 13, 30), '2 SWBATTLE departure to (1.0,3.0,1.0)', FIGHT.format(9, 13, 30), '2 SWBATTLE return to (0.0,3.0,0.0)',
-          '2 SWPROP return away_ms=30000 d=6669 near=1340 missing=1340 missing_ms=750 bodies_ms=766 close=38 close_ms=50 whole=1', '2 SWBATTLE nudge moved=1.21 ms=1010',
+          '2 SWPROP return away_ms=30000 d=6669 near=1340 missing=1340 missing_ms=750 bodies_ms=766 close=38 close_ms=50 whole=1', '2 SWBATTLE nudge moved=1.21 ms=2010 walked=118 ticks=120 ground=117 flags=00000000 at=(1.0,2.0,3.0)',
           '2 SWBATTLE quick out to (1.0,3.0,1.0)', '2 SWBATTLE quick back to (0.0,3.0,0.0)',
-          '2 SWPROP return away_ms=1010 d=6669 near=1340 missing=3 missing_ms=60 bodies_ms=76 whole=1', FIGHT.format(0, 12, 21)]
+          '2 SWPROP return away_ms=1010 d=6669 near=1340 missing=3 missing_ms=60 bodies_ms=76 whole=1 held=0 held_ms=0', FIGHT.format(0, 12, 21), '2 SWBATTLE over']
 
 
 def props_and_track(**bad):
@@ -252,6 +252,10 @@ for shots in (None, False):
     rows, stages = launch()
     stages['objects']['shots'] = shots
     check(failed(ba.judge(rows, stages)[0]) == ['objects'], f'the photos {shots}')
+rows, stages = launch()
+stages['objects']['shots'] = '原版碎块负载预算超额'
+lines, ok = ba.judge(rows, stages)
+check(not ok and failed(lines) == [] and ba.last_line(lines, ok) == ba.pa.INVALID, f'the photos void: to be run again, no pass: {lines}')
 rows, stages = launch()
 rows.append('18:38:55.001 CRASH unhandled exception: at EDF.dll+0x1170B7')
 check(not ba.judge(rows, stages)[1], 'a crash after the last stage')
@@ -443,6 +447,40 @@ try:
     late = Played(('place', 'landing', 'win'), {'place': bw.Stuck('stands still', 'game')})
     late()
     check(late.asked_for == ['place'] and all('skipped' in late.done[n] for n in ('landing', 'win')), 'a game that hangs costs the rest')
+
+    class Stopping(Played):
+        """Every stage's own request refused while something runs; `probe streamworld stop` ends it (answers) or is never taken."""
+
+        def __init__(self, stages: tuple[str, ...], ends: dict[str, bw.Stuck], answers: bool = True) -> None:
+            super().__init__(stages, ends)
+            self.log_rows, self.answers = [], answers
+
+        def rows(self) -> list[str]:
+            return self.log_rows
+
+    sent = []
+
+    def command(_game, line, _gate) -> None:  # noqa: ANN001
+        sent.append(line)
+        if stopping.answers:
+            stopping.log_rows.append('1 SWRUN stop: asked')
+
+    kept_command, run.drive.command = run.drive.command, command
+    stopping = Stopping(('battle', 'win'), {'battle': bw.Stuck('not over in 300 s', '')})
+    stopping()
+    check(sent == ['probe streamworld stop'] and stopping.asked_for == ['battle', 'win'] and stopping.done['win']['why'] is None, f'what a failed stage left running is stopped before the next: {sent} {stopping.done}')
+    sent.clear()
+    stopping = Stopping(('battle', 'win'), {})
+    stopping()
+    check(sent == [], 'nothing to stop after a stage that came to its end')
+    stopping = Stopping(('landing', 'battle'), {'landing': bw.Stuck('not over in 300 s', '')})
+    stopping()
+    check(sent == [], 'nor in another mission')
+    keep_s, run.STOP_S = run.STOP_S, 0.0
+    stopping = Stopping(('battle', 'win'), {'battle': bw.Stuck('not over in 300 s', '')}, answers=False)
+    stopping()
+    check(stopping.asked_for == ['battle'] and 'could not be stopped' in stopping.done['win']['why'], f'one that does not stop: said, not refused stoppingr: {stopping.done["win"]}')
+    run.STOP_S, run.drive.command = keep_s, kept_command
 finally:
     run.drive.game_pids = keep
 machine = late.done['place']['machine']
