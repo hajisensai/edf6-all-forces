@@ -360,6 +360,24 @@ for bad in (['--stages', 'nope'], ['--place', 'nowhere'], ['--what']):
     except SystemExit:
         check(True, f'{bad} refused')
 check(run.options([])['stages'] == ba.STAGES and run.options(['--stages', 'creep'])['stages'] == ('creep',), 'creep only when named')
+# The game's priority: below normal unless asked, normal then, never above; set on the process itself and read back (a sleeper stands in).
+import subprocess
+
+check(not run.options([])['normal'] and run.options(['--normal-priority', '--stages', 'place'])['normal'], 'normal priority only when named')
+sleeper = subprocess.Popen([sys.executable, '-c', 'input()'], stdin=subprocess.PIPE, creationflags=0x40)   # started idle: what its starter runs at is no matter
+default = run.drive.BELOW_NORMAL
+try:
+    said = []
+    for normal in (False, True):
+        run.drive.BELOW_NORMAL = not normal
+        said.append(run.drive.set_priority(sleeper.pid))
+finally:
+    run.drive.BELOW_NORMAL = default
+    sleeper.kill()
+    sleeper.wait()
+check(said == ['below normal', 'normal'], f'the class asked for is the class found: {said}')
+check(default and run.drive.run_options(['range', '--normal-priority'])[1]['normal_priority'], 'below normal is the default; drive.py takes the option too')
+
 check(set(run.MISSION_OF) == set(ba.ALL) == set(ba.FIRST) and [run.MISSION_OF[s] for s in ba.ALL] == [0, 0, 0, 0, 3, 0, 1, 1, 2, 2], 'every stage has its mission, in order')
 
 # --- a stage that can no longer come to its end ---
@@ -492,7 +510,7 @@ lines, ok = ba.judge([], {'win': {'rows': [0, 0], 'skipped': 'its map never came
 check(not ok and lines == ['NOT RUN（未跑） win: its map never came'], f'a stage not run is no pass: {lines}')
 def loaded(rows):   # a window whose ticks were pushed aside
     return [x.replace('tick_p99_us=900', 'tick_p99_us=8793').replace('worker_frames=200', 'worker_frames=200 tick_cpu_p99_us=700 machine_cpu=61 '
-            'machine_cpu_peak=97 commit_free_mb=430 commit_grew_mb=0 others_cpu=55 others_cpu_peak=91 game_grew_mb=0') for x in rows]
+            'machine_cpu_peak=97 commit_free_mb=430 commit_grew_mb=0 others_cpu=55 others_cpu_peak=91 game_grew_mb=0 tick_held_ms=0.0 feet_ms=0.0') for x in rows]
 
 
 lines, ok = ba.judge(*launch(place=loaded(PLACE + props_and_track() + OUTER['place'])))

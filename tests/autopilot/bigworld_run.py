@@ -1,6 +1,6 @@
 """The big world's live acceptance, one command, one launch of the game, PASS / FAIL by itself (docs/streamworld-re.md §14.7):
 
-  python tests/autopilot/bigworld_run.py [--place sakae] [--stages objects,track,...] [--dry]
+  python tests/autopilot/bigworld_run.py [--place sakae] [--stages objects,track,...] [--normal-priority] [--dry]
 
 It waits for the game queue (pylib/gamelease.py), mounts All Forces (tools/allforces_launch.py), puts this build's two plugins, this
 build's test range ground, the place's ground, buildings and woods (made here as the installer makes them) and four missions in, and
@@ -36,6 +36,8 @@ back what a killed run left. The four missions stand in rows of the test range's
 PvP presets), so the installed test range must have been put in once; nothing else of it is relied on.
 
 --stages: only these (in the order above). --dry: everything made and checked, nothing of the game touched.
+--normal-priority: the game at normal priority, no higher (default: below normal, drive.BELOW_NORMAL); the priority it was found at is in
+the result either way (build/bigworld_run.json, and a line of the output).
 Needs build.cmd's two plugins and `cmake --build build --target EDF6Autopilot`. The game must be closed. Kept in build/: bigworld_run.log
 (this launch's plugin rows), bigworld_run_autopilot.log, bigworld_run.json (the stages, for bigworld_analyze.py) and bigworld_shots/.
 About 33 minutes (run 6 of 2026-12-22 took 31 with every stage; swap's load and the far corners' probe came after it); `--stages creep` alone about 6. Each
@@ -104,7 +106,7 @@ def map_names(place: str) -> tuple[str, ...]:
 
 
 def options(argv: list[str]) -> dict:
-    o = {'place': 'sakae', 'stages': analyze.STAGES, 'dry': False}
+    o = {'place': 'sakae', 'stages': analyze.STAGES, 'dry': False, 'normal': False}
     rest = list(argv)
     while rest:
         a = rest.pop(0)
@@ -117,6 +119,8 @@ def options(argv: list[str]) -> dict:
                 raise SystemExit(f'unknown stage in {",".join(named)}: {",".join(analyze.ALL)}')
         elif a == '--dry':
             o['dry'] = True
+        elif a == '--normal-priority':
+            o['normal'] = True
         else:
             raise SystemExit(f'unknown option {a}\n{__doc__}')
     if o['place'] not in bigworld_mission.plans():
@@ -386,6 +390,7 @@ def launch(game: str, o: dict, items: list[str], probe: str, asked: dict) -> tup
     run.mission = first
     settings = tuple('Debug=1' if s == 'Debug=0' and first == 2 else s for s in INI)
     rc = 1
+    drive.BELOW_NORMAL = not o['normal']
     try:
         rc = drive.run(game, f'range:{first}' if first else 'range', 1, longest(o, asked), PILOT, place=tuple(unlike(game, items)), ini=settings,
                        during=run, gate=gate)
@@ -447,9 +452,10 @@ def main(argv: list[str]) -> int:
         mine = objects_run.collect_shots(objects_run.analyze.this_run(rows[shots['rows'][0]:shots['rows'][1]]), SHOTS)
         shots['shots'] = objects_run.judge_shots(mine, SAMPLE, SHOTS, objects_run.row_items(asked['row'])) if mine else None
     with open(SAVED, 'w', encoding='utf-8', newline='\n') as f:
-        json.dump({'asked': o['stages'], 'stages': stages, 'ini': stock}, f, indent=1)
+        json.dump({'asked': o['stages'], 'stages': stages, 'ini': stock, 'priority': {'asked': drive.CLASSES[drive.wanted_class()], 'found': drive.priority}}, f, indent=1)
     lines, ok = analyze.judge(rows, stages, o['stages'], stock)
     print('\n'.join(lines))
+    print(f'the game at {drive.priority or "unknown"} priority ({drive.CLASSES[drive.wanted_class()]} asked)')
     if rc:
         print(f'FAIL drive.py rc {rc} (said above)')
     for why in left:

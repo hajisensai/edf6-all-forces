@@ -80,10 +80,6 @@ r = verdict(good())
 check(r['ok'], 'the made-up run passes: ' + '; '.join(r['why']))
 check(any('largest step +62' in n for n in r['notes']), 'the one-time memory step reported, not judged')
 
-slow_other = verdict([x.replace('p99=30.0', 'p99=90.0') for x in good()])
-check(slow_other['ok'] and any('not the props' in n for n in slow_other['notes']),
-      'a slow window not in the props\' tick passes with a note: ' + '; '.join(slow_other['why']))
-
 late_stalled = verdict([x.replace('ms=300 attach_us=900 prefetched=1 own_bodies=40 obstacles=12 ticks=20',
                                   'ms=2010 attach_us=900 prefetched=1 own_bodies=40 obstacles=12 ticks=8') for x in good()])
 check(late_stalled['ok'] and any('frames stalled' in n for n in late_stalled['notes']),
@@ -192,6 +188,7 @@ broken('no far model ever attached', lambda rows: [x for x in rows if 'SWPROP fa
 broken('a marked group\'s far model back', lambda rows: rows[:-1] + ['[00:02:25] SWPROP far in group=4 block=(1,0) ok=1'] + rows[-1:])
 broken('a slow frame window (no split)', replace('p99=30.0 max=70.0 tick_p99_us=900 tick_max_us=2500 slow=4 slow_tick=0 slow_worker=1 worker_frames=200',
                                                 'p99=90.0 max=70.0'))
+broken('a slow window not in the props\' tick, on a machine not said to be overloaded', replace('p99=30.0', 'p99=90.0'))
 broken('slow frames in the props\' tick', lambda rows: [
     x.replace('p99=30.0', 'p99=90.0').replace('slow_tick=0', 'slow_tick=3') for x in rows])
 broken('slow frames with the worker', lambda rows: [
@@ -207,12 +204,30 @@ def slow_window(told: str):
     return replace(old, RUN11 + told)
 
 
+def quiet(told: str):
+    """Run 11's window on a machine nobody else had anything to do on."""
+    return lambda rows: [x.replace('others_cpu=97 others_cpu_peak=100', 'others_cpu=9 others_cpu_peak=20') for x in slow_window(told)(rows)]
+
+
 broken('run 11\'s window as it was logged', slow_window(''))
 broken('its slow frames the worker\'s: within the limit without it', slow_window(' slow_ms=21400 slow_held=5 p99_free=48.00 slow_unseen_ms=100'))
 broken('most of its slow frames the worker\'s', slow_window(' slow_ms=21400 slow_held=20 p99_free=900.00 slow_unseen_ms=100'))
 broken('the slow frames not seen', slow_window(' slow_ms=21400 slow_held=0 p99_free=1900.00 slow_unseen_ms=9000'))
-r = pa.analyze(pa.this_run(slow_window(' slow_ms=21400 slow_held=1 p99_free=1890.00 slow_unseen_ms=100')(good())))
-check(r['ok'] and not r['invalid'] and any('1890 without the worker' in n for n in r['notes']), f'slow with the worker out, not by it: said, not failed, {r}')
+NOT_OURS = ' slow_ms=21400 slow_held=1 p99_free=1890.00 slow_unseen_ms=100 tick_held_ms=0.0 feet_ms=0.0'
+r = pa.analyze(pa.this_run(slow_window(NOT_OURS)(good())))
+check(not r['ok'] and not r['why'] and len(r['invalid']) == 1 and '1890.0 without the plugin' in r['invalid'][0],
+      f'over the limit, not by the workers, on an overloaded machine: neither passed nor failed, {r}')
+broken('the same frames on a machine nobody else had anything to do on', quiet(NOT_OURS))
+# Run 12 of 2026-12-23, bigworld_run.log 9044: the props' tick 139 ms in a wait for its own build thread's end, on a machine overloaded all along.
+RUN12 = ('[17:17:25.089] SWPTEST stall ms=201 tick_us=151250 worker=1 top=batch:149416 game_run=5 game_ready=58 game_page=0 game_lock=0 game_wait=139 '
+         'unseen=0 tick_run=5 tick_ready=16 tick_page=0 tick_lock=0 tick_wait=139 worker_at=201 worker_run=0 worker_ready=0 held=139')
+at_end = lambda *more: (lambda rows: rows[:-1] + list(more) + rows[-1:])   # noqa: E731
+broken('run 12\'s frame: the tick waited for its own worker', at_end(RUN12))
+broken('the same, by the plugin\'s own word', at_end(RUN12 + ' tick_held=139 feet_ms=0.0'))
+r = pa.analyze(pa.this_run(at_end(RUN12.replace('tick_wait=139', 'tick_wait=48') + ' tick_held=48 feet_ms=49.6')(good())))
+check(r['ok'], f'a landing\'s own wait, within its time: {r}')
+r = pa.analyze(pa.this_run(at_end(RUN12.replace('tick_wait=139', 'tick_wait=0') + ' tick_held=0 feet_ms=0.0')(good())))
+check(r['ok'], f'a wait outside the props\' tick is not its own: {r}')
 OVER, LOADED = 'tick_p99_us=8793', 'machine_cpu=61 machine_cpu_peak=97 commit_free_mb=430 commit_grew_mb=0 faults=9000 others_cpu=55 others_cpu_peak=91 game_grew_mb=0'
 
 
@@ -228,8 +243,10 @@ broken('the props\' processor time not measured on an overloaded machine', windo
 for name, machine in (('processors', 'machine_cpu=97 machine_cpu_peak=99 commit_free_mb=9000 commit_grew_mb=0 others_cpu=60 others_cpu_peak=91 game_grew_mb=0'),
                       ('commit', 'machine_cpu=40 machine_cpu_peak=50 commit_free_mb=430 commit_grew_mb=0 others_cpu=20 others_cpu_peak=30 game_grew_mb=100'),
                       ('page file', 'machine_cpu=40 machine_cpu_peak=50 commit_free_mb=9000 commit_grew_mb=4096 others_cpu=20 others_cpu_peak=30 game_grew_mb=100')):
-    r = pa.analyze(pa.this_run(window(OVER, 'tick_cpu_p99_us=700', machine)(good())))
+    r = pa.analyze(pa.this_run(window(OVER, 'tick_cpu_p99_us=700', machine + ' tick_held_ms=52.0 feet_ms=52.4')(good())))
     check(not r['ok'] and not r['why'] and len(r['invalid']) == 1, f'pushed aside on an overloaded machine ({name}): neither passed nor failed, {r}')
+broken('pushed aside on an overloaded machine, a tick in a wait for the plugin\'s own worker', window(OVER, 'tick_cpu_p99_us=700', LOADED + ' tick_held_ms=139.0 feet_ms=0.0'))
+broken('the same, the plugin not saying whether it waited', window(OVER, 'tick_cpu_p99_us=700', LOADED))
 # The game's own doing is no excuse: its threads on every processor, its commit the one that ran the machine short, or a plugin that does not say whose.
 for name, machine in (('its own processor time', 'machine_cpu=97 machine_cpu_peak=100 commit_free_mb=9000 commit_grew_mb=0 others_cpu=12 others_cpu_peak=30 game_grew_mb=0'),
                       ('its own commit', 'machine_cpu=40 machine_cpu_peak=50 commit_free_mb=430 commit_grew_mb=3000 others_cpu=12 others_cpu_peak=30 game_grew_mb=4000'),
@@ -257,11 +274,14 @@ def _laps(commits, used=None, heap=2600.0):
 
 
 broken('run 10\'s laps with no word of what is in use', _laps(PRAGUE))
-levels = verdict(_laps(PRAGUE, [9900.0] * 8)(good()))
+broken('run 10\'s laps, what is in use flat: the free room still 1.5 MB a lap in the later half', _laps(PRAGUE, [9900.0] * 8))
+LEVELS = (9974.0, 9964.7, 9968.7, 9971.7, 9973.2, 9973.9, 9974.2, 9974.4)
+levels = verdict(_laps(LEVELS, [9900.0] * 8)(good()))
 check(levels['ok'] and any('held at each lap\'s end: obstacles 300 300' in n for n in levels['notes']),
-      'the same laps, what is in use flat and the free room levelling off, pass: ' + '; '.join(levels['why']))
+      'laps with what is in use flat and the free room levelling off pass: ' + '; '.join(levels['why']))
 broken('the same laps, what is in use growing', _laps(PRAGUE, [9900.0 + 2.0 * k for k in range(8)]))
 broken('the heap\'s free room growing on and on', _laps([9900.0 + 2.0 * k for k in range(8)], [9900.0] * 8))
+broken('the same with one low reading at the end', _laps([9900.0 + 2.0 * k for k in range(7)] + [9910.0], [9900.0] * 8))
 broken('a lap that does not say what is in use, the commit growing', lambda rows: [
     r.partition(' heap=')[0] if 'phase=lap n=5 ' in r else r for r in _laps(PRAGUE, [9900.0] * 8)(rows)])
 
