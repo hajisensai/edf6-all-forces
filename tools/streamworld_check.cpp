@@ -377,6 +377,7 @@ void PlaceFile() {
     refused(PlaceBytes(30),"a place's file with slots is refused");
     std::vector<unsigned char> b=s;b.push_back(0);refused(b,"another size is refused");
     b=s;b[4]=1;refused(b,"version 1 is refused");
+    b=s;b[4]=2;refused(b,"version 2, parked at y -600, is refused");
     b=s;b[38]=2;refused(b,"an unknown kind is refused");
     b=s;std::memset(b.data()+40,0,32);refused(b,"no base map is refused");
     b=s;b[40]='.';refused(b,"a base map that is a path is refused");
@@ -484,6 +485,19 @@ void Runtime() {
     Check(StandOnLaid(-600.0,0.72)==0.72+kPutOver && StandOnLaid(0.5,0.72)==0.72+kPutOver,"one under the ground just laid is put on it");
     Check(std::isnan(StandOnLaid(0.72,0.72)) && std::isnan(StandOnLaid(0.70,0.72)) && std::isnan(StandOnLaid(40.0,0.72)) &&
           std::isnan(StandOnLaid(NAN,0.72)) && std::isnan(StandOnLaid(-600.0,NAN)),"one on it or over it is left; no height, no move");
+
+    // Run 20 of 2026-12-22, prague and sakae: "5 allies, 0 enemies". No pool block over y -1000 any more and none laid yet, so the ray of
+    // each member of the script's groups found nothing and the game made none; the runs before found a parked slot 600 m down.
+    SpawnPut sp=SpawnOn(false,0.0,13.9);
+    Check(sp.stands && sp.ours && sp.y==13.9+kSpawnLift,"a member the ray finds no ground for is made on the streamed ground");
+    sp=SpawnOn(true,-600.0,13.9);
+    Check(sp.stands && sp.ours && sp.y==13.9+kSpawnLift,"what the ray finds under the world is not the ground");
+    sp=SpawnOn(true,31.5,13.9);
+    Check(sp.stands && !sp.ours && sp.y==31.5,"a roof the ray finds is kept");
+    sp=SpawnOn(true,13.91,13.9);
+    Check(sp.stands && !sp.ours && sp.y==13.91,"the ground laid already is the game's own answer");
+    sp=SpawnOn(false,0.0,NAN);
+    Check(!sp.stands && !sp.ours,"no streamed ground there: the game's answer, whatever it is");
 
     // Nearest-step quantisation: every height within half a step of its stored value (the dig's floor is not).
     double worst=0.0;
