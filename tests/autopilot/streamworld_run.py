@@ -48,6 +48,7 @@ import make_edf5_campaign  # noqa: E402
 import streamworld  # noqa: E402
 import streamworld_analyze as analyze  # noqa: E402
 import streamworld_place  # noqa: E402
+import world_fit  # noqa: E402
 import worldmap  # noqa: E402
 
 ENDED = ('SWRUN done', 'SWRUN stop', 'SWRUN request refused', 'SWRUN refused')
@@ -87,8 +88,7 @@ def until_ended(log: str, start: int):
     def watch() -> None:
         while True:
             rows = analyze.this_run(analyze.rows_since(log, start))
-            if any('SWBATTLE return' in r for r in rows):
-                time.sleep(10)    # some of the fight after it
+            if any('SWBATTLE over' in r for r in rows):
                 return
             if any(part in r for r in rows for part in ENDED):
                 return
@@ -119,7 +119,7 @@ def main(argv: list[str]) -> int:
     if drive.game_pids():
         print('the game is running: close it first (this run never touches a running game)')
         return 1
-    probe = (f'probe streamworld racetrack dist={o["dist"]} speed={o["speed"]} slots={o["slots"]} digs={o["digs"]} tow={o["tow"]}')
+    probe = (f'probe streamworld racetrack dist={o["dist"]} speed={o["speed"]} slots={o["slots"]} digs={o["digs"]} tow={o["tow"]} outer=1')
     if o['battle']:
         probe = 'probe streamworld away'
     # the scene, the first ring, the memory's settling (at most 180 s, src/streamworld.cpp kMostSettleMs), the far shot, the
@@ -132,6 +132,7 @@ def main(argv: list[str]) -> int:
         try:
             ini = os.path.join(game, 'Mods', make_bigmap.INI)
             ini_before = read(ini)
+            stock = world_fit.big_world(ini_before or b'')
             why = streamworld.range_problem(game)
             if why:
                 print(why)
@@ -175,12 +176,12 @@ def main(argv: list[str]) -> int:
             'the probe never got the request: see PROBE streamworld in the autopilot log'])]))
         return 1
     if o['battle']:
-        why = analyze.battle_problems(launch, o['battle']) + analyze.packs_unsaid(launch)
+        why = analyze.battle_problems(launch, o['battle']) + world_fit.worlds(launch, stock) + analyze.packs_unsaid(launch)
         print('\n'.join([f'battle of {o["battle"]} (drive.py rc {rc})', *('  ' + w for w in why), 'FAIL' if why else 'PASS']))
         return 1 if why else 0
     lines, ok = analyze.table(analyze.analyze(rows, dist=float(o['dist']), place=bool(o['place'])), f'racetrack (drive.py rc {rc})')
     print('\n'.join(lines))
-    for why in [*(analyze.place_problems(launch, o['place']) if o['place'] else ()), *analyze.packs_unsaid(launch)]:
+    for why in [*world_fit.worlds(launch, stock), *world_fit.outer(rows, 'place' if o['place'] else 'stream'), *(analyze.place_problems(launch, o['place']) if o['place'] else ()), *analyze.packs_unsaid(launch)]:
         print('  ' + why)
         ok = False
     print('PASS' if ok else 'FAIL')

@@ -558,9 +558,19 @@ bool SidecarBoard(unsigned char* v,unsigned char* human) noexcept {
     return true;
 }
 
+std::atomic<const void*> walkHuman{nullptr};
+std::atomic<float> walkX{0.0f},walkZ{0.0f};
+std::atomic<unsigned> walked{0};
+
 std::uintptr_t __fastcall MoveIntent(void* human) noexcept {
     __try {
         auto h=static_cast<unsigned char*>(human);
+        const void* asked=human;
+        if(walkHuman.load(std::memory_order_relaxed)==human && walkHuman.compare_exchange_strong(asked,nullptr,std::memory_order_acq_rel)) {
+            float* const stick=reinterpret_cast<float*>(h+kHumanMove);
+            stick[0]=walkX.load(std::memory_order_relaxed);stick[1]=0.0f;stick[2]=walkZ.load(std::memory_order_relaxed);
+            walked.fetch_add(1,std::memory_order_relaxed);
+        }
         if(BoardHeld(h)) {
             if(h[kHumanBoard])h[kHumanBoard]=0;   // still the press that took them in or out
             else ReleaseBoard(h);
@@ -618,6 +628,14 @@ void SidecarLevel(const void* body,float* w) noexcept {
         return;
     }
 }
+
+bool ProbeWalk(const void* human,float x,float z) noexcept {
+    if(!moveOk || !human)return false;
+    walkX.store(x,std::memory_order_relaxed);walkZ.store(z,std::memory_order_relaxed);
+    walkHuman.store(human,std::memory_order_release);
+    return true;
+}
+unsigned ProbeWalked() noexcept { return walked.load(std::memory_order_relaxed); }
 
 bool InstallSidecar() noexcept {
     __try {

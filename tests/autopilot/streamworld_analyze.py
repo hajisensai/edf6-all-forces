@@ -76,13 +76,14 @@ LEAST_HOLD_SECS = 30.0     # s held before the flight at least (src/streamworld.
 STEP_NEAR_SECS = 1.0       # s round the largest memory step a publish / another module's row counts as there
 RIDE_LO, RIDE_HI = 0.12, 0.17   # m: the reference tank's ride height on flat streamed ground (src/streamworld.cpp)
 MOST_TOW_SLIP = 10.0       # m the towed soldier may trail the track point past the probe's lead (p99)
+MOST_VIEW_WAIT = 5     # samples at the track's start without a camera: two views have to be drawn after the warp there
 MOST_CAM = 30.0            # m the camera's eye may be off the towed soldier, horizontally, past a tick's travel
 JUMPS = 4                  # warps checked before the flight (src/streamworld.cpp kJumps)
 DROPS_BEFORE = 3           # blocks dropped on before the flight (src/streamworld.cpp kDropsBefore)
 MOST_LATE_MS = 500.0       # ms from a focus wanting its block to the block being live
 DEFAULT_DIST = 50000.0
 
-_FIELD = re.compile(r'(\w+)=(\S+)')
+_FIELD = re.compile(r'(\w+)=(\S*[^\s:])')   # a colon behind a value is the sentence's, not the value's
 _POOL = re.compile(r'STREAMWORLD map \S+: .*, (\d+) blocks \(\d+ in the ring\)')   # the pool's slots
 _MEMORY = re.compile(r'MEMORY (.+?): the game (\d+) MB committed \(peak (\d+)\), (\d+) MB in RAM')
 _STAMP = re.compile(r'^\[?(\d+):(\d+):(\d+(?:\.\d+)?)\]?\s+(\S+)')
@@ -227,6 +228,27 @@ def standing_on(x: dict) -> bool:
     return _finite(at) and _finite(x.get('surf')) and at >= x['surf'] - MOST_SINK
 
 
+MOST_ROOT_OFF = 0.5     # m a tree's root may be off the ground under it (the game plants them 5 cm in; the slope within the trunk)
+MOST_ROOT_ASIDE = 2.0   # m between where the ray met a trunk and its root
+
+
+def map_tree(x: dict) -> bool:
+    """An SWOVER row whose body is a tree of the map's own: the game's table of what the ground piece grew owns the body, and it is
+    rooted in the ground under it, there."""
+    return (x.get('grown') == 'tree' and all(_finite(x.get(k)) for k in ('root_x', 'root_y', 'root_z', 'under')) and
+            abs(x['root_y'] - x['under']) <= MOST_ROOT_OFF and math.hypot(x['root_x'] - x['x'], x['root_z'] - x['z']) <= MOST_ROOT_ASIDE)
+
+
+def may_stand(p: dict, x: dict, place: bool) -> bool:
+    """Whether what a sample's ray met over the streamed ground (`x`, its SWOVER row) has business there. A real place: its buildings and
+    woods, never a plant of the base map it runs on (they stand at the test range's heights). Open ground: a tree of the map's, or a
+    body that moves with its object in it."""
+    if place:
+        return standing_on(p) and x.get('grown') in (None, 'none')
+    return map_tree(x) or (x.get('fixed') == 0 and x.get('object') not in (None, 0, '0x0') and _finite(x.get('object_box'))
+                           and x['object_box'] <= MOST_OBJECT_OFF)
+
+
 def analyze(rows: list[str], dist: float = DEFAULT_DIST, place: bool = False) -> dict:
     """`place`: a real place's ground, with buildings and woods on it. A ray may end on a roof and a tank come down on a tree there:
     what is over the ground is counted, not judged; under it, or with nothing under it, fails as everywhere."""
@@ -244,16 +266,14 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST, place: bool = False) ->
     probes = [p for p in (parse(r, 'SWPROBE') for r in rows) if p]
     # A sample whose ray met something else first (its SWOVER row, right after it: the body, and the rays' next hits under it): what the
     # ray met is listed, and the ground is judged by the hit under it, by the same rule. No row, or no block under it: no ground.
-    # On open ground what it met must be something of the game's that may stand there: a body that moves, with its object in it. A
-    # fixed one, or one no object owns, is ground or a wall left where none is drawn (a real place has its buildings: `standing_on`).
+    # What it met must be something that may stand there (`may_stand`): any other is ground or a wall left where none is drawn.
     standing, stray = [], []
     for i, r in enumerate(rows):
         p = parse(r, 'SWPROBE')
         x = parse(rows[i + 1], 'SWOVER') if p and p.get('pool') == 0 and i + 1 < len(rows) else None
         if x and x.get('slot') == -1 and x.get('under_pool') == 1 and _finite(x.get('under')) and (x.get('x'), x.get('z')) == (p.get('x'), p.get('z')):
             standing.append((p, x))
-            if not (place and standing_on(p)) and not (x.get('fixed') == 0 and x.get('object') not in (None, 0, '0x0') and _finite(x.get('object_box'))
-                                                       and x['object_box'] <= MOST_OBJECT_OFF):
+            if not may_stand(p, x, place):
                 stray.append(x)
     for p, x in standing:
         for q in probes:
@@ -309,7 +329,7 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST, place: bool = False) ->
         x = stray[0]
         why.append(f'{len(stray)} samples met something over the ground that has no business there (first body {x.get("body")} at '
                    f'x={x.get("x")} z={x.get("z")} top={x.get("top")}: fixed={x.get("fixed")} object={x.get("object")} '
-                   f'object_box={x.get("object_box")})')
+                   f'object_box={x.get("object_box")} grown={x.get("grown")} root_y={x.get("root_y")} under={x.get("under")})')
     worst_ray = max(ray_miss, default=0.0)
     if not (worst_ray <= most_ray):
         why.append(f'ray against the surface {worst_ray:.4f} m > {most_ray:.4f} m')
@@ -404,9 +424,15 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST, place: bool = False) ->
         if len(slips) < len(probes) or not (p99(slips) <= MOST_TOW_SLIP):
             why.append(f'towed: the soldier {p99(slips):.1f} m behind the track point past the probe\'s lead (p99; '
                        f'{len(slips)} of {len(probes)} samples with both) > {MOST_TOW_SLIP:.0f} m')
-        if len(cam_over) < len(probes) or max(cam_over, default=math.inf) > MOST_CAM:
-            why.append(f'towed: the camera {max(cam_over, default=math.nan):.1f} m off the soldier past a tick\'s travel '
-                       f'({len(cam_over)} of {len(probes)} samples with a camera and a tick) > {MOST_CAM:.0f} m')
+        # The first samples may come before a view was drawn at the track's start (the plugin says no camera then: nothing to compare).
+        waited = next((i for i, p in enumerate(probes) if _finite(p.get('cam'))), len(probes))
+        without = sum(1 for p in probes[waited:] if not (_finite(p.get('cam')) and _finite(p.get('tick_ms'))))
+        far_off = sum(1 for c in cam_over if c > MOST_CAM)
+        if not cam_over or waited > MOST_VIEW_WAIT or without:
+            why.append(f'towed: no camera to compare in the first {waited} samples (at most {MOST_VIEW_WAIT}) and in {without} of the {len(probes) - waited} after')
+        if far_off:
+            why.append(f'towed: the camera off the soldier past a tick\'s travel by over {MOST_CAM:.0f} m in {far_off} of {len(cam_over)} samples, '
+                       f'{max(cam_over):.1f} m at the most')
     before = [x for x in drops if x.get('lap') == 0]
     lap_drops = {x.get('lap') for x in drops if isinstance(x.get('lap'), int) and x['lap'] >= 1}
     laps_flown = len(fly_mem)
@@ -475,6 +501,7 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST, place: bool = False) ->
 
 
 PLACE_HALF = 20580.0           # m: src/bigworld_logic.h kPlaceHalf
+PLACE_TOP = 32768.0         # m: ...and how high its physics world goes
 
 
 def packs_left(rows: list[str]) -> list[str]:
@@ -520,18 +547,19 @@ def place_problems(launch: list[str], place: str) -> list[str]:
     wants = ((f"STREAMWORLD place {name}: the script's PreloadMap is given ", 'the script\'s PreloadMap was not redirected to its base map'),
              (f"STREAMWORLD place {name}: the script's Map is given ", 'the script\'s Map was not redirected to its base map'),
              (f'STREAMWORLD place {place}: site ', 'its heights were not read'),
+             (f"STREAMWORLD place {name}: its base map's own plants are left out", 'the test range\'s trees and grass were grown on it'),
              (f'STREAMWORLD live on {name}:', 'the streamed ground never went live on it'),
              *((f'STREAMWORLD far tile {n}: corner (', f'far tile {n} was never drawn') for n in range(5)),
              (f'SWPROP place {name}: ', 'its buildings\' and woods\' files were not checked'),
              (f'SWPROP table {name} templates=', 'its buildings and woods were not read'),
              ('SWPROP ready block=', 'no block of its buildings and woods was ever laid out'))
     out = [f'{name}: {why}' for text, why in wants if not any(text in r for r in launch)]
-    # The size the worlds themselves have: built again for it, or the last mission's already (then no `built again` row).
+    # The size the worlds themselves have: changed for it, or the last mission's already.
     stood = [p for p in (parse(r, 'BIGWORLD standing') for r in launch if 'BIGWORLD standing half=' in r) if p]
     if not stood:
         out.append(f'{name}: the physics world\'s own size was never read back (BIGWORLD standing)')
-    elif stood[-1].get('half') != PLACE_HALF:
-        out.append(f'{name}: the physics world is +-{stood[-1].get("half")} m, not +-{PLACE_HALF:.0f}')
+    elif (stood[-1].get('half'), stood[-1].get('top')) != (PLACE_HALF, PLACE_TOP):
+        out.append(f'{name}: the physics world is +-{stood[-1].get("half")} m, up to {stood[-1].get("top")}, not +-{PLACE_HALF:.0f}, up to {PLACE_TOP:.0f}')
     out += packs_left(launch)
     bad = ('STREAMWORLD refused', 'umbra box is not finite', 'is in no open pack nor the map', 'no props (install All Forces again)')
     lost = [r for r in launch if 'SWPROP ready block=' in r and ' failed=0 ' not in r]
@@ -554,12 +582,13 @@ def return_problems(rows: list[str]) -> list[str]:
     """How long the player stood without a building, or a building's collision: after `SWBATTLE return`, long enough away that all of it
     had gone, within 60 m, and whether it could move in the first second; after `SWBATTLE quick back`, within the near radius."""
     where = [next((i for i, r in enumerate(rows) if f'SWBATTLE {w} to (' in r), None) for w in ('return', 'quick out', 'quick back')]
+    over = next((i for i, r in enumerate(rows) if 'SWBATTLE over' in r), None)
     if where[0] is None or None in where[1:]:
         return ['the player never went out and right back (SWBATTLE return / quick out / quick back)']
     seen = [(i, p) for i, r in enumerate(rows) if (p := parse(r, 'SWPROP return'))]
     long = next((p for i, p in seen if where[0] <= i < where[1] and p.get('away_ms', 0) > HELD_MS), None)
     quick = next((p for i, p in seen if i > where[2] and p.get('away_ms', HELD_MS + 1) <= HELD_MS), None)
-    out = []
+    out = [] if over is not None and over > where[2] else ['the probe did not go all its ways (no SWBATTLE over): the run was taken away before its end']
     if long is None:
         out.append('after the long way back nothing said of what stands round the player (no SWPROP return)')
     elif not long.get('close', 0):
@@ -570,8 +599,11 @@ def return_problems(rows: list[str]) -> list[str]:
     nudge = next((p for r in rows[where[0]:where[1]] if (p := parse(r, 'SWBATTLE nudge'))), None)
     if nudge is None:
         out.append('whether the player could move after it is not said (no SWBATTLE nudge)')
+    elif not nudge.get('walked'):
+        out.append(f'whether the player could move after it is not known: the probe\'s walk never reached the soldier ({nudge.get("walked")} of {nudge.get("ticks")} ticks)')
     elif not nudge.get('moved', 0.0) >= LEAST_NUDGE_M:
-        out.append(f'back, the player was stuck: pushed four ways in {nudge.get("ms")} ms it got {nudge.get("moved")} m')
+        out.append(f'back, the player was stuck: walked four ways in {nudge.get("ms")} ms ({nudge["walked"]} of {nudge.get("ticks")} ticks, on the ground in '
+                   f'{nudge.get("ground")}) it got {nudge.get("moved")} m')
     if quick is None:
         return [*out, 'after the quick return nothing said of what stands round the player (no SWPROP return)']
     p = quick
@@ -580,7 +612,7 @@ def return_problems(rows: list[str]) -> list[str]:
     if not p.get('whole'):
         return [*out, f'{p.get("away_ms")} ms away and back: the buildings round the player never all stood again ({p.get("missing")} of {p["near"]} missing)']
     return out + [f'{p.get("away_ms")} ms away and back: {what} within the near radius missing for {p.get(k)} ms > {MOST_RETURN_MS} ({p.get("missing")} of {p["near"]} at first)'
-                  for k, what in (('missing_ms', 'buildings'), ('bodies_ms', 'collision')) if not p.get(k, MOST_RETURN_MS + 1) <= MOST_RETURN_MS]
+                  for k, what in (('missing_ms', 'buildings'), ('bodies_ms', 'collision'), ('held_ms', 'buildings kept back for somebody in their place')) if not p.get(k, MOST_RETURN_MS + 1) <= MOST_RETURN_MS]
 
 
 def battle_problems(launch: list[str], place: str) -> list[str]:
@@ -664,7 +696,7 @@ def table(result: dict, label: str = '') -> tuple[list[str], bool]:
     if result.get('roofs'):
         lines.append(f'{result["roofs"]} samples over a roof or a tree')
     lines.append(f'a focus\'s block late at most {result.get("late_ms", 0.0):.1f} ms')
-    lines += result['why']
+    lines += ['FAIL   ' + w for w in result['why']]
     return lines, result['pass']
 
 

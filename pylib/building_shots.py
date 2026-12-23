@@ -46,6 +46,7 @@ BURST = ('hit05', 'hit10', 'hit20')   # src/streamworld_objects_logic.h kBurstLa
 COLLAPSE_S = 4.0       # the storey collapse's lines counted this long after the hit (its cracks are due within 1 s)
 UNDRAWN_MS = 1000      # BUILDING DEBRIS request drawn_ms: past it the stock drops the request (0x151580)
 FALL_FRAC = 0.10       # 2 s after the hit: this share of the footprint's pixels differs from the built photo (it fell)
+SPAWN_LOAD, SINK_LOAD, SINK_FRAMES = 300.0, 170.0, 20   # the stock's debris budget: over_budget
 DIGITS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
 
 # The dihedral group of the square on local (x, z): name -> 2x2 acting on column vectors (x, z).
@@ -506,6 +507,32 @@ def fall(rows: list[str], hit: int, record: str, parts: int) -> dict:
     return out
 
 
+def over_budget(rows: list[str]) -> str | None:
+    """What after the probe's hit says the stock's own budget for debris was exceeded, None when nothing does: over it the stock makes no
+    pieces of a part (pieces=-1) or sinks those that lie (docs/building-collapse-re.md 2.2), whatever fell. The load is the last frame's
+    update in percent of a 60th of a second; the levels are the highest of the stock's three, so past them it holds at any distance."""
+    hit = next((i for i, r in enumerate(rows) if 'SWOBJ tag=burst_hit' in r), None)
+    if hit is None:
+        return None
+    refused, sinking, worst = 0, set(), 0.0
+    for r in rows[hit + 1:]:
+        for tag in ('BUILDING DEBRIS spawn', 'BUILDING PIECE'):
+            if tag not in r:
+                continue
+            f = _fields(r[r.index('BUILDING'):])
+            load = float(f.get('load', 'nan'))
+            if tag.endswith('spawn') and int(f.get('pieces', 0)) <= 0 and load > SPAWN_LOAD:
+                refused += 1
+            elif tag.endswith('PIECE') and load > SINK_LOAD:
+                sinking.add(f.get('t'))
+            else:
+                continue
+            worst = max(worst, load)
+    if not refused and len(sinking) < SINK_FRAMES:
+        return None
+    return (f'原版碎块负载预算超额（{refused} 次造碎块被原版拒绝 > {SPAWN_LOAD:.0f}，{len(sinking)} 帧超过下沉线 {SINK_LOAD:.0f}，最高 {worst:.0f}）')
+
+
 def load_rgb(path: str) -> np.ndarray:
     from PIL import Image
     with Image.open(path) as im:
@@ -647,9 +674,13 @@ def judge(rows: list[str], models: dict[str, np.ndarray], out_dir: str | None = 
         # not asked: the storeys that fall are the native debris, dynamic bodies the survey's rays do not count (shots9:
         # cells 359 -> 0 with the slabs lying in the footprint, rubble share 0.35).
         if d.get('rubble_share', 0.0) <= RUBBLE_FRAC:
-            report['ok'] = False
-            report.setdefault('missing', []).append(
-                f'楼毁后无碎块/瓦砾 (cells_after_hit {d["cells_after_hit"]}, rubble share {d.get("rubble_share")})')
+            said = f'楼毁后无碎块/瓦砾 (cells_after_hit {d["cells_after_hit"]}, rubble share {d.get("rubble_share")})'
+            over = over_budget(rows)
+            if over and 'rubble_share' in d:   # nothing to be seen of this plugin's: neither right nor wrong
+                report['invalid'] = [f'{said}: {over}']
+            else:
+                report['ok'] = False
+                report.setdefault('missing', []).append(said)
         if thrown(hb, hd):
             report['ok'] = False
             report.setdefault('missing', []).append(
@@ -675,7 +706,10 @@ def judge(rows: list[str], models: dict[str, np.ndarray], out_dir: str | None = 
         if not fall['ok']:
             report['ok'] = False
             report.setdefault('missing', []).extend(f'逐层坍塌: {w}' for w in fall['why'])
-    if not report['slots']:
+    if report.get('invalid'):
+        report['void'] = report['ok']      # all else right: the run says nothing, and never passes
         report['ok'] = False
+    if not report['slots']:
+        report['ok'] = report['void'] = False
         report.setdefault('missing', []).append('no slot judged (no built survey in the log)')
     return report

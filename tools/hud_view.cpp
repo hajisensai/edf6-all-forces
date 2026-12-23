@@ -2310,7 +2310,7 @@ int ScreensDrawn(const wchar_t* name,const float* pos,const float* fwd,int width
     int failed=0,inside=0;
     float vp[16],eye[3],dir[3];
     Camera(pos,fwd,static_cast<float>(width),1080.0f,vp);
-    if(!RayOf(vp,eye,dir)){std::printf("FAIL %ls: no eye in the view\n",name);return 1;}   // as the draw finds it
+    if(!screenview::Ray(vp,0.0,0.0,eye,dir)){std::printf("FAIL %ls: no eye in the view\n",name);return 1;}   // as the draw finds it
     for(int i=0;i<sceneScreens.n;++i) {
         const CockpitScreen& c=sceneScreens.s[i];
         float lo[2]={1e9f,1e9f},hi[2]={-1e9f,-1e9f};

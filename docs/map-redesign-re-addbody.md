@@ -12,7 +12,7 @@
 | 能否在地图加载后加静态体 | 能。走游戏自己的 `World::CreateBody 0x11AC750`，地图块也是这么建的 | H |
 | 挂钩点 | Preload_Fmex vtable slot 0（attach，0x153EB0）。`src/bigworld.cpp` 已经 hook 它，每个地图块各触发一次，在游戏线程 | H |
 | 地形用的碰撞层 | layer 17（0x11），filterInfo = 0x11，group / subsystem / dont-collide 都是 0 | H |
-| 移除 body | Body::RemoveFromWorld 0x11B1710 → write slot 16（0xDAE1B0，LtRemoveBodies）；销毁走 slot 12（0xDA8B00，LtDestroyBodies） | H（入口）/ 推断（Body 析构时是否自动销毁） |
+| 移除 body | Body::RemoveFromWorld 0x11B1710 → write slot 16（0xDAE1B0，LtRemoveBodies）；销毁走 slot 12（0xDA8B00，LtDestroyBodies） | H（Body 析构时自动销毁：0x11B0820） |
 | 原地换 shape | hknpWorld write slot 34 = setBodyShape（0xE51380），EDF 包装是 0x11B1AA0 / 0x11B1A70 | H |
 | 可复用的现有 hook | bigworld.cpp（slot 0 attach）、fieldshare.cpp（slot 2 dtor）、havok_props（hknpEventDispatcher） | H |
 
@@ -150,7 +150,7 @@ setter：
   - SetPosition 0x11B1A00
   - SetMotionType 0x11B1960
 - **销毁**：write slot 12（0xDA8B00）。游戏删除 body 也走这个循环（docs/havok-mt-re.md）。[H]
-  - 最后一个 shared_ptr<Body> 释放时，Body 析构是否自动 remove + destroy：没逐条读 Body vtable 析构。[推断：会，因为地图块 dtor 只放掉句柄]
+  - 最后一个 shared_ptr<Body> 释放时，Body 析构是否自动 remove + destroy：没逐条读 Body vtable 析构。**会**（2026-12-23，H）：控制块 `0x11ADC60` → `0x11B0820`，拥有标志（`+0xF8` 位 1）置位时经写接口 `+0x60` 销毁。
   - 实现时插件应自己持有 shared_ptr，在块 dtor 里显式 RemoveFromWorld 后再释放，不依赖这个推断。
 - **setBodyShape**（write slot 34，0xE51380）[H]：
   1. 比较 body+0x78，shape 相同就直接返回。
@@ -184,7 +184,7 @@ setter：
 
 ## 7. 未决 / 下一步
 
-1. Body 析构是否自动 remove + destroy（Body vtable 析构）。[推断]
+1. ~~Body 析构是否自动 remove + destroy~~：会，见上（H）。
 2. 0x13F400 / 0x17EAC0 的完整参数含义：只确认了 r9d = filterInfo、rdx = havok_Body、r8 = 世界矩阵。
 3. 运行时构建凸体 / 压缩网格 shape 的函数（0xDA0690 只是 box / AABB 的线索）。[unknown]
 4. 衬底体的层选择（是否挡子弹和射线）属于玩法取舍，等实现时按需定。

@@ -38,11 +38,13 @@ inline bool BoxOf(const float (&lo)[2][3],const float (&hi)[2][3],Box& out) noex
     out=b[0];
     return true;
 }
-// The world is built before its script names the map: what is left to do when the map's half is known.
-enum class Step { kNothing,kNextWorld,kRebuild,kInUse };
+// The world is built before its script names the map: what is left to do when the map's box is known. The standing worlds'
+// own bounds are changed, the worlds are kept: what the game put into them since (world_fit_logic.h) stays.
+enum class Step { kNothing,kNextWorld,kResize,kInUse };
 constexpr Step StepFor(const Box& built,const Box& want,bool world,int bodies) noexcept {
     if(want==built)return Step::kNothing;
     if(!world)return Step::kNextWorld;       // none built yet: the box alone, the next world takes it
-    return bodies==0 ? Step::kRebuild : Step::kInUse;   // with bodies in it the world cannot be swapped under them
+    if(want.half>=built.half && want.top>=built.top)return Step::kResize;   // wider: nothing in it is left outside
+    return bodies==0 ? Step::kResize : Step::kInUse;   // narrower, with bodies in it: one left outside would not be updated any more
 }
 }  // namespace crew::bigworld

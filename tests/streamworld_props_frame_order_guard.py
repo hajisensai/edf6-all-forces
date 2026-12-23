@@ -45,6 +45,40 @@ sum_at = mask.find('++sumNearMissFrames')
 check(sum_at > count_at, 'the summary\'s missing frames taken from the count after the attaches')
 check(len(re.findall(r'\+\+\s*nearMissing', srcscan.masked(src))) == 1, 'nearMissing counted in one place only')
 
+# --- the workers' part in a slow frame (src/thread_watch.h): every thread of the subsystem's on the watch's list before it runs ---
+SOURCES = {n: srcscan.code(open(os.path.join(ROOT, 'src', n), encoding='utf-8').read())
+           for n in ('streamworld_props.cpp', 'streamworld_objects.cpp', 'map_packs.cpp', 'streamworld.cpp')}
+made = {n: re.findall(r'MakeWorker\([^,]*,\s*threadwatch::(\w+)', s) for n, s in SOURCES.items()}
+check(made == {'streamworld_props.cpp': ['kProps'], 'streamworld_objects.cpp': ['kObjects'], 'map_packs.cpp': ['kPack'], 'streamworld.cpp': ['kPlace']},
+      f'every worker made under the watch: {made}')
+bare = {n: re.findall(r'CreateThread\(nullptr,0,&(\w+)', s) for n, s in SOURCES.items()}
+check([x for v in bare.values() for x in v] == ['Worker'] and 'watch.Standing(threadwatch::kGround' in srcscan.function(SOURCES['streamworld.cpp'], 'Worker'),
+      f'the ground\'s standing worker alone made otherwise, and it says so itself: {bare}')
+watch = srcscan.code(open(os.path.join(ROOT, 'src', 'thread_watch.h'), encoding='utf-8').read())
+check(re.search(r'SetThreadPriority\(t,LevelOf\(who\)\);.*?ResumeThread\(t\)', srcscan.function(watch, 'MakeWorker'), re.S),
+      'a worker at its level before its first instruction (it takes the renderer\'s lock: never below the threads that wait for it)')
+ground = srcscan.function(SOURCES['streamworld.cpp'], 'Worker')
+check('LevelOf(threadwatch::kGround)' in ground and ground.index('LevelOf') < ground.index('jobs.empty'), 'the ground\'s worker at its level before each block')
+check(not any('BELOW_NORMAL' in s or 'THREAD_PRIORITY_LOWEST' in s for s in SOURCES.values()), 'no worker of the subsystem is put below the game\'s threads')
+check(re.search(r'kRenderThreadSaysSig.*kAsksGameThreadSig.*threadwatch::renderer\.store', srcscan.function(SOURCES['streamworld.cpp'], 'InstallStreamWorld'), re.S),
+      'the renderer\'s thread ids read only from the supported build')
+build = srcscan.function(src, 'BuildThread')
+check(build and 'WorkerTurn' in srcscan.masked(build) and srcscan.masked(build).find('WorkerTurn') > srcscan.masked(build).find('WaitForSingleObject'),
+      'the worker\'s turn begins once the batch before it is over')
+
+# --- the game thread waits for no worker in play (src/worker_end.h; run 12 of 2026-12-23: 139 ms for one that had said done) ---
+callers = lambda file, name: sorted(srcscan.callers(SOURCES[file], name))   # noqa: E731
+forever = {n: [m for m in re.findall(r'WaitForSingleObject\(([^,]+),INFINITE\)', s)] for n, s in SOURCES.items()}
+check(forever == {'streamworld_props.cpp': ['j->after'], 'streamworld_objects.cpp': [], 'map_packs.cpp': ['p.worker'], 'streamworld.cpp': []},
+      f'an endless wait only in the build worker (for the batch before it) and at a scene\'s end: {forever}')
+check(re.search(r'WaitForSingleObject\(p\.worker,INFINITE\)', srcscan.function(SOURCES['map_packs.cpp'], 'SceneOver') or ''), 'the packs\' is SceneOver\'s')
+check(callers('streamworld_props.cpp', 'WaitOver') == ['LetGoAll'], f'the props wait a worker out where a map goes alone: {callers("streamworld_props.cpp", "WaitOver")}')
+check(callers('streamworld_objects.cpp', 'WaitOver') == ['ResetStreamWorldObjects', 'Stop'], 'the objects probe where its run is given up or its mission ends')
+check(not any(re.search(r'\bdone\.(store|load)\(', SOURCES[n]) for n in ('streamworld_props.cpp', 'streamworld_objects.cpp', 'map_packs.cpp')),
+      'no worker\'s word stands for its thread\'s end')
+for n, name in (('streamworld_props.cpp', 'BatchDone'), ('map_packs.cpp', 'Finish'), ('streamworld_objects.cpp', 'WorkerStep')):
+    check(re.search(r'if\([^;]*!workerend::Take\(', srcscan.function(SOURCES[n], name) or ''), f'{name} takes a worker whose thread is over, else comes back later')
+
 # --- a fallen single: its ruin in the same tick ---
 succeed = srcscan.function(src, 'Succeed')
 check(succeed, 'Succeed found (a let-go fallen single replaced)')
@@ -102,10 +136,9 @@ check('Cfg().debug' in measured and 'probe.on' in measured, 'Measured: Debug or 
 check(srcscan.order(tick, 'Wants', 'FeetStep', 'StartBatch', 'AttachStep'), 'what is at the player\'s feet stands in the tick, before the rest')
 feet = srcscan.function(src, 'FeetStep')
 check(srcscan.calls(feet, 'BeginBatch') and srcscan.calls(feet, 'BatchDone') and srcscan.calls(feet, 'Attach'), 'FeetStep: built on the worker, waited for, attached')
-check(srcscan.calls(feet, 'FeetNext') and srcscan.order(feet, 'FrontWithin', 'BatchDone') and not srcscan.calls(feet, 'JoinFront') and 'INFINITE' not in feet,
+check(srcscan.calls(feet, 'FeetNext') and srcscan.order(feet, 'FrontWithin', 'BatchDone') and not srcscan.calls(feet, 'WaitOver') and 'INFINITE' not in feet,
       'FeetStep waits within the landing\'s share')
-check([n for n in re.findall(r'\bvoid (\w+)\(', src) if srcscan.calls(srcscan.function(src, n), 'JoinFront')] == ['BatchDone', 'LetGoAll'] and
-      re.search(r'done\.load\([^\n]*BatchDone\(', srcscan.function(src, 'StreamWorldPropsTick')), 'the tick takes a batch only when it is over; only a scene\'s end waits it out')
+check(re.search(r'StepMore\([^\n]*&& BatchDone\(', srcscan.function(src, 'StreamWorldPropsTick')), 'the tick goes on once a batch is not over')
 # --- nobody shut in a building that comes up (its collision is its faces) ---
 for name in ('FeetStep', 'AttachStep'):
     check(srcscan.order(srcscan.function(src, name), 'RoomFor', 'Attach'), f'{name}: no building attached before RoomFor')
@@ -224,20 +257,24 @@ for file in ('streamworld_props.cpp', 'streamworld_objects.cpp'):
     code = srcscan.code(open(os.path.join(ROOT, 'src', file), encoding='utf-8').read())
     check(srcscan.before(srcscan.code(srcscan.function(code, 'BuildThread') or ''), 'cullqueue::Take own(', 'MakePreload('),
           f'{file}: the worker queues its culling registrations apart')
-check(srcscan.before(srcscan.code(srcscan.function(src, 'BatchDone') or ''), 'JoinFront()', 'cullqueue::Run(', 'FreeItem(') and
-      srcscan.calls(srcscan.function(src, 'JoinFront'), 'WaitForSingleObject'),
+check(srcscan.before(srcscan.code(srcscan.function(src, 'BatchDone') or ''), 'workerend::Take(', 'PopFront()', 'cullqueue::Run(', 'FreeItem('),
       'BatchDone registers the batch once the worker is over, before any of it is let go')
 # Two batches overlap: the second's thread starts building once the first's is over (the ring's order is the build order).
 check(srcscan.before(srcscan.code(srcscan.function(src, 'BuildThread') or ''), 'WaitForSingleObject(j->after', 'RouterUp('),
       'a batch builds after the one before it')
-check(re.search(r'while\s*\(\s*jobsOn\s*\).*JoinFront\(', srcscan.code(srcscan.function(src, 'LetGoAll') or ''), re.S), 'every batch of the ring is waited out at a scene\'s end')
+check(re.search(r'while\s*\(\s*jobsOn\s*\).*WaitOver\(.*PopFront\(', srcscan.code(srcscan.function(src, 'LetGoAll') or ''), re.S), 'every batch of the ring is waited out at a scene\'s end')
 # A block taken down in one tick was 15 ms (1448 singles): marked here, let go a share a tick.
 check(not srcscan.calls(srcscan.function(src, 'BeginTeardown') or 'TakeDown()', 'TakeDown'), 'BeginTeardown takes nothing down itself')
 check(srcscan.calls(srcscan.function(src, 'LetGoMore'), 'StepMore') and all(srcscan.calls(srcscan.function(src, f), 'LetGoMore') for f in ('TeardownStep', 'Settle')) and srcscan.calls(srcscan.function(src, 'AttachStep'), 'StepMore'),
       'the teardown and the attaching stop at the tick\'s budget')
 # 1900 let go by a warp were freed in one tick: 11.7 ms (2026-12-22). What nobody sees waits: after the attaches, a share a tick.
-check(srcscan.calls(srcscan.function(src, 'ReleaseRetired'), 'StepMore') and srcscan.calls(srcscan.function(src, 'BeginBatch'), 'StepMore'),
-      'the freeing and the laying out stop at the tick\'s budget')
+check(srcscan.calls(srcscan.function(src, 'ReleaseRetired'), 'StepMore'), 'the freeing stops at the tick\'s budget')
+# What a tick taken up by something else may not cut (run 10 of 2026-12-23: four laid out and one attached a frame beside a landed player).
+check('TickBudget' not in srcscan.code(srcscan.function(src, 'BeginBatch') or 'TickBudget'), 'a batch is laid out whole (2 us an item), whatever the tick has taken')
+check(re.search(r'StepMore\(done\s*,\s*least\b', srcscan.code(srcscan.function(src, 'AttachStep') or '')) and
+      srcscan.before(srcscan.code(srcscan.function(src, 'AttachStep') or ''), 'AttachFirst(', 'AttachLeast(', 'StepMore('),
+      'what stands round the player now is attached first, AttachLeast of it whatever the tick has taken')
+check(re.search(r'for\([^)]*kJobMost\)\s*if\(!BeginBatch\(', srcscan.code(srcscan.function(src, 'StartBatch') or '')), 'every batch that may be out is sent in the tick')
 check(srcscan.order(tick, 'AttachStep', 'TeardownStep', 'ReleaseRetired', 'Summary'), 'what was let go is freed with what the attaches left of the tick')
 check(srcscan.before(srcscan.code(srcscan.function(src, 'StreamWorldPropsTick') or ''), 'cullqueue::Installed()', 'StartBatch('),
       'nothing is built on the worker without its own queue')

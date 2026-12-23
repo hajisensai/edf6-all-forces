@@ -159,10 +159,19 @@ check(ba.win([*WIN, '5 MAPPACK scene over: closed=6 still_open=4 of 32 slots'], 
 check(ba.win([*WIN, '5 MAPPACK scene over: closed=9 still_open=1 of 32 slots', '5 MAPPACK scene over: closed=1 still_open=0 of 32 slots',
               '6 MAPPACK request name=X opening'], CLEAR, 'sakae')[0] == [], 'the last one closed by the scene\'s next release')
 
+def fit(kind, half, top):
+    return f'1 BIGWORLD world filter=1 events=1 modifiers=3 layers=32 half={half} top={top} kind={kind} want={half} want_top={top} ini=0'
+
+
+# The rows of tests/world_fit_analyze_test.py's far corners.
+OUTER = {k: [f'1 SWPTEST outer spot={i} x={a} z={a} made=3 ray=10.00 want_ray=10.00 rest=0.500 want_rest=0.500 passed=77.0 other=1 own=0 forced=1 fixed=3.00 '
+             f'wall=17 wrong=none layers={",".join(f"{n}:3.0:17" for n in range(32) if 17 in ba.world_fit.table()[n])}' for i, a in enumerate((at, -at))]
+         for k, at in (('stream', 65000), ('place', 20000))}
 PLACE = [r.replace('PRAGUE', 'SAKAE').replace('prague', 'sakae') for r in
          ["1 STREAMWORLD place AF_PLACE_PRAGUE: the script's PreloadMap is given app:/Map/AF_STREAM_RANGE.mac",
           "1 STREAMWORLD place AF_PLACE_PRAGUE: the script's Map is given app:/Map/AF_STREAM_RANGE.mac",
-          '1 BIGWORLD standing half=20580 top=32768 want=20580 rebuilt=0: a streamed place',
+          '1 STREAMWORLD map AF_PLACE_PRAGUE: x.STREAM, 100 blocks (25 in the ring), a real place on site prague', '1 BIGWORLD standing half=20580 top=32768 kind=place want=20580 want_top=32768 ini=0 resized=0 why=none bodies=0', fit('place', 20580, 32768),
+          "1 STREAMWORLD place AF_PLACE_PRAGUE: its base map's own plants are left out",
           '1 STREAMWORLD place prague: site prague\'s heights and cover read in 25 ms', "1 STREAMWORLD live on AF_PLACE_PRAGUE: the player's block (0,0) laid",
           *(f'1 STREAMWORLD far tile {n}: corner (-8,-8), 32 m cells, built in 8.0 ms' for n in range(5)),
           '1 SWPROP place AF_PLACE_PRAGUE: 93 files, 120.4 MB checked in 400 ms',
@@ -171,9 +180,9 @@ PLACE = [r.replace('PRAGUE', 'SAKAE').replace('prague', 'sakae') for r in
 FIGHT = '2 SWBATTLE complete=1 players=1 blocks=9 player=({0},{0}) allies={1} hp=900.0 enemies={2} hp=5000.0'
 BATTLE = ['2 SWRUN request queued: away', *(f'2 STREAMWORLD navigation ({s} agents): app:/Map/AF_PLACE_SAKAE' for s in ('small', 'big')),
           FIGHT.format(0, 13, 30), '2 SWBATTLE departure to (1.0,3.0,1.0)', FIGHT.format(9, 13, 30), '2 SWBATTLE return to (0.0,3.0,0.0)',
-          '2 SWPROP return away_ms=30000 d=6669 near=1340 missing=1340 missing_ms=750 bodies_ms=766 close=38 close_ms=50 whole=1', '2 SWBATTLE nudge moved=1.21 ms=1010',
+          '2 SWPROP return away_ms=30000 d=6669 near=1340 missing=1340 missing_ms=750 bodies_ms=766 close=38 close_ms=50 whole=1', '2 SWBATTLE nudge moved=1.21 ms=2010 walked=118 ticks=120 ground=117 flags=00000000 at=(1.0,2.0,3.0)',
           '2 SWBATTLE quick out to (1.0,3.0,1.0)', '2 SWBATTLE quick back to (0.0,3.0,0.0)',
-          '2 SWPROP return away_ms=1010 d=6669 near=1340 missing=3 missing_ms=60 bodies_ms=76 whole=1', FIGHT.format(0, 12, 21)]
+          '2 SWPROP return away_ms=1010 d=6669 near=1340 missing=3 missing_ms=60 bodies_ms=76 whole=1 held=0 held_ms=0', FIGHT.format(0, 12, 21), '2 SWBATTLE over']
 
 
 def props_and_track(**bad):
@@ -186,6 +195,14 @@ def props_and_track(**bad):
     return head[:first] + laps + head[first:-1] + props + head[-1:]
 
 
+# Run 14 of 2026-12-23: the racetrack FAILed on one sample without a camera, and neither the stage's rows nor the json said so.
+def blind_place():
+    rows = PLACE + props_and_track() + OUTER['place']
+    at = [i for i, r in enumerate(rows) if 'SWPROBE ' in r][20]
+    rows[at] = re.sub(r' cam=\S+', ' cam=nan', rows[at])
+    return rows
+
+
 GOOD_OBJECTS = OBJECTS['run']()
 at = next(i for i, r in enumerate(GOOD_OBJECTS) if ' verdict ' in r)
 GOOD_OBJECTS[1] += ' pack=EDF6BLDPK_SAMPLE cycles=20'
@@ -196,9 +213,10 @@ GOOD_OBJECTS[at:at] = ['[12:01:42.000] SWOBJ tag=settle stable=1 waited_ms=42000
 
 def launch(**bad):
     """(the launch's rows, its stages): `bad` maps a stage to the rows it has instead, or None: never begun."""
-    parts = {'objects': GOOD_OBJECTS, 'track': TRACK['run'](tow=1), 'straight': straight(), 'shift': SHIFT['run']('ABC', n=2),
-             'place': PLACE + props_and_track(), 'landing': straight(**SHORT), 'battle': PLACE + BATTLE, 'win': WIN, **bad}
-    rows, stages = ['0 BIGWORLD x'], {}
+    parts = {'objects': GOOD_OBJECTS, 'track': TRACK['run'](tow=1) + OUTER['stream'], 'straight': straight(), 'shift': SHIFT['run']('ABC', n=2),
+             'swap': ['1 STREAMWORLD map IG_HEIGEN601: no IG_HEIGEN601.STREAM: not streamed', fit('stock', 3000, 3000)],
+             'place': PLACE + props_and_track() + OUTER['place'], 'landing': straight(**SHORT), 'battle': PLACE + BATTLE, 'win': WIN, **bad}
+    rows, stages = ['0 BIGWORLD x', fit('stream', 65636, 32768)], {}
     for name in ba.STAGES:
         part = parts[name]
         if part is None:
@@ -221,9 +239,15 @@ check(ok and [x for x in lines if x.startswith('PASS ')] == [f'PASS {n}' for n i
 if not ok:
     print('\n'.join(x for x in lines if 'FAIL' in x))
 
-BROKEN = {'objects': OBJECTS['run'](u3='doubled'), 'track': TRACK['run'](tow=1, hole=True), 'straight': straight(jump=True),
+lines, ok = ba.judge(*launch(place=blind_place()))
+said = lines[lines.index('FAIL place') + 1:]
+check(not ok and said[0].startswith('  FAIL towed: no camera to compare') and ' and in 1 of the ' in said[0], f'the FAIL is followed by its reason: {said[0]}')
+check(not any('see the table' in x for x in lines), 'no reason that sends one elsewhere')
+check(ba._table((['a table', 'nothing said'], False)) == (['the table did not pass and gives no reason'], ['a table', 'nothing said']) and
+      ba._table((['PASS a', 'B    FAIL   why'], False))[0] == ['B    FAIL   why'], 'a table without a reason: said so; one whose rows say it: those')
+BROKEN = {'objects': OBJECTS['run'](u3='doubled'), 'track': TRACK['run'](tow=1, hole=True) + OUTER['stream'], 'straight': straight(jump=True),
           'shift': SHIFT['run']('ABC', n=2, h=1.0), 'landing': straight(fell=True, **SHORT), 'battle': PLACE + BATTLE[:-1],
-          'win': WIN[:4], 'place': PLACE + props_and_track(hole=True)}
+          'win': WIN[:4], 'place': PLACE + props_and_track(hole=True) + OUTER['place'], 'swap': [fit('place', 20580, 32768)]}
 for name, part in BROKEN.items():
     lines, ok = ba.judge(*launch(**{name: part}))
     check(not ok and failed(lines) == [name], f'{name} broken: it alone fails ({failed(lines)})')
@@ -234,9 +258,9 @@ for name, part in BROKEN.items():
     rows, stages = launch()
     stages[name]['why'] = 'not over in 300 s'
     check(failed(ba.judge(rows, stages)[0]) == [name], f'{name} not over in its time')
-for what, part in (('a hole', PLACE + props_and_track(hole=True)), ('its load', PLACE[1:] + props_and_track()), ('a soldier through a building', PLACE + [
-        r.replace('points=3600 inside=0', 'points=3600 inside=9') for r in props_and_track()]),
-        ('nothing came back after a recycle', PLACE + [r for r in props_and_track() if 'SWPROP replay' not in r])):
+for what, part in (('a hole', PLACE + props_and_track(hole=True)), ('its load', PLACE[1:] + props_and_track() + OUTER['place']), ('no body at the far corners', PLACE + props_and_track()), ('a soldier through a building', PLACE + [
+        r.replace('points=3600 inside=0', 'points=3600 inside=9') for r in props_and_track() + OUTER['place']]),
+        ('nothing came back after a recycle', PLACE + [r for r in props_and_track() + OUTER['place'] if 'SWPROP replay' not in r])):
     check(failed(ba.judge(*launch(place=part))[0]) == ['place'], f'place: {what}')
 check(failed(ba.judge(*launch(objects=OBJECTS['run']()))[0]) == ['objects'], 'the pack cycles not run: an unknown skipped')
 for shots in (None, False):
@@ -244,10 +268,25 @@ for shots in (None, False):
     stages['objects']['shots'] = shots
     check(failed(ba.judge(rows, stages)[0]) == ['objects'], f'the photos {shots}')
 rows, stages = launch()
+stages['objects']['shots'] = '原版碎块负载预算超额'
+lines, ok = ba.judge(rows, stages)
+check(not ok and failed(lines) == [] and ba.last_line(lines, ok) == ba.pa.INVALID, f'the photos void: to be run again, no pass: {lines}')
+rows, stages = launch()
 rows.append('18:38:55.001 CRASH unhandled exception: at EDF.dll+0x1170B7')
 check(not ba.judge(rows, stages)[1], 'a crash after the last stage')
 rows, stages = launch()
 check(not ba.judge([ba.launch_log.LOST + ' x', *rows], stages)[1], 'rows lost: no verdict')
+for what, change in (('the filter gone', lambda r: r.replace('filter=1', 'filter=0')), ('a modifier gone', lambda r: r.replace('modifiers=3', 'modifiers=2')),
+                     ('built again', lambda r: r.replace('BIGWORLD x', 'BIGWORLD the physics world built again at +-20580 m')),
+                     ('not looked at', lambda r: r.replace('BIGWORLD world', 'BIGWORLD other'))):
+    rows, stages = launch()
+    lines, ok = ba.judge([change(r) for r in rows], stages)
+    check(not ok and failed(lines) == (['swap'] if what == 'not looked at' else []) and any(x.startswith('FAIL worlds: ') for x in lines) and ba.last_line(lines, ok) == 'FAIL', f'the worlds: {what}')
+rows, stages = launch()
+rows[1] = fit('place', 20580, 32768).replace('kind=place', 'kind=stock').replace('20580', '3000').replace('32768', '3000')
+lines, ok = ba.judge(rows, stages)
+check(not ok and any('no streamed map, then a stock one' in x for x in lines), 'no streamed map before the stock one')
+check(not ba.judge(*launch(), ini=8000.0)[1], 'another BigWorld in the run\'s ini than the plugin read')
 check(ba.judge(*launch(win=None), ba.STAGES[:-1])[1] and not ba.judge(*launch(win=None))[1], 'only what was asked')
 with tempfile.TemporaryDirectory() as d:
     rows, stages = launch()
@@ -304,7 +343,7 @@ check(said('streamed level', slope=False)[0] == [], 'no slope round the player i
 for what, k in (('no stock ground', {'stock': False}), ('cut short', {'cut': 3}), ('the worlds never moved', {'unmoved': True})):
     check(bool(ba.creep(creep(**k))[0]), f'creep: {what}')
 check(bool(ba.creep([*creep(), '5 SWCREEP stop: a tank is gone'])[0]), 'creep: stopped')
-rows = creep(streamed_level=AWAY)
+rows = ['0 BIGWORLD world filter=1 events=1 modifiers=3 layers=32 half=65636 top=32768 kind=stream want=65636 want_top=32768 ini=0', *creep(streamed_level=AWAY)]
 lines, ok = ba.judge(rows, {'creep': {'rows': [0, len(rows)], 'why': None}}, ('creep',))
 check(ok and lines[0] == 'PASS creep' and any(x.lstrip().startswith('=> streamed level') for x in lines), 'the creep stage judged')
 with open(os.path.join(HERE, '..', 'src', 'creep_probe_logic.h'), encoding='utf-8') as f:
@@ -336,7 +375,44 @@ for bad in (['--stages', 'nope'], ['--place', 'nowhere'], ['--what']):
     except SystemExit:
         check(True, f'{bad} refused')
 check(run.options([])['stages'] == ba.STAGES and run.options(['--stages', 'creep'])['stages'] == ('creep',), 'creep only when named')
-check(set(run.MISSION_OF) == set(ba.ALL) == set(ba.FIRST) and list(run.MISSION_OF.values()) == sorted(run.MISSION_OF.values()), 'every stage has its mission, in order')
+# The game's priority: below normal unless asked, normal then, never above; set on the process itself and read back (a sleeper stands in).
+import subprocess
+
+check(not run.options([])['normal'] and run.options(['--normal-priority', '--stages', 'place'])['normal'], 'normal priority only when named')
+sleeper = subprocess.Popen([sys.executable, '-c', 'input()'], stdin=subprocess.PIPE, creationflags=0x40)   # started idle: what its starter runs at is no matter
+default = run.drive.BELOW_NORMAL
+try:
+    said = []
+    for normal in (False, True):
+        run.drive.BELOW_NORMAL = not normal
+        said.append(run.drive.set_priority(sleeper.pid))
+finally:
+    run.drive.BELOW_NORMAL = default
+    sleeper.kill()
+    sleeper.wait()
+
+
+def job_class() -> int:
+    """The priority class a job holds this process at, whatever it asks for (tools/gentle.py's: idle); 0: none. Asked by asking for
+    another: only the innermost job can be asked itself, and ctest puts its own round each test."""
+    import ctypes
+    k = ctypes.windll.kernel32
+    k.GetCurrentProcess.restype = ctypes.c_void_p
+    me = ctypes.c_void_p(k.GetCurrentProcess())
+    was = k.GetPriorityClass(me)
+    other = 0x4000 if was == 0x20 else 0x20   # below normal, normal
+    k.SetPriorityClass(me, other)
+    got = k.GetPriorityClass(me)
+    k.SetPriorityClass(me, was)
+    return 0 if got == other else got
+
+
+held = job_class()
+want = [run.drive.CLASSES[held]] * 2 if held else ['below normal', 'normal']
+check(said == want, f'the class asked for is the class found (the job\'s, {held:#x}, when it holds one): {said}')
+check(default and run.drive.run_options(['range', '--normal-priority'])[1]['normal_priority'], 'below normal is the default; drive.py takes the option too')
+
+check(set(run.MISSION_OF) == set(ba.ALL) == set(ba.FIRST) and [run.MISSION_OF[s] for s in ba.ALL] == [0, 0, 0, 0, 3, 0, 1, 1, 2, 2], 'every stage has its mission, in order')
 
 # --- a stage that can no longer come to its end ---
 import machine_load
@@ -423,6 +499,40 @@ try:
     late = Played(('place', 'landing', 'win'), {'place': bw.Stuck('stands still', 'game')})
     late()
     check(late.asked_for == ['place'] and all('skipped' in late.done[n] for n in ('landing', 'win')), 'a game that hangs costs the rest')
+
+    class Stopping(Played):
+        """Every stage's own request refused while something runs; `probe streamworld stop` ends it (answers) or is never taken."""
+
+        def __init__(self, stages: tuple[str, ...], ends: dict[str, bw.Stuck], answers: bool = True) -> None:
+            super().__init__(stages, ends)
+            self.log_rows, self.answers = [], answers
+
+        def rows(self) -> list[str]:
+            return self.log_rows
+
+    sent = []
+
+    def command(_game, line, _gate) -> None:  # noqa: ANN001
+        sent.append(line)
+        if stopping.answers:
+            stopping.log_rows.append('1 SWRUN stop: asked')
+
+    kept_command, run.drive.command = run.drive.command, command
+    stopping = Stopping(('battle', 'win'), {'battle': bw.Stuck('not over in 300 s', '')})
+    stopping()
+    check(sent == ['probe streamworld stop'] and stopping.asked_for == ['battle', 'win'] and stopping.done['win']['why'] is None, f'what a failed stage left running is stopped before the next: {sent} {stopping.done}')
+    sent.clear()
+    stopping = Stopping(('battle', 'win'), {})
+    stopping()
+    check(sent == [], 'nothing to stop after a stage that came to its end')
+    stopping = Stopping(('landing', 'battle'), {'landing': bw.Stuck('not over in 300 s', '')})
+    stopping()
+    check(sent == [], 'nor in another mission')
+    keep_s, run.STOP_S = run.STOP_S, 0.0
+    stopping = Stopping(('battle', 'win'), {'battle': bw.Stuck('not over in 300 s', '')}, answers=False)
+    stopping()
+    check(stopping.asked_for == ['battle'] and 'could not be stopped' in stopping.done['win']['why'], f'one that does not stop: said, not refused stoppingr: {stopping.done["win"]}')
+    run.STOP_S, run.drive.command = keep_s, kept_command
 finally:
     run.drive.game_pids = keep
 machine = late.done['place']['machine']
@@ -434,14 +544,14 @@ lines, ok = ba.judge([], {'win': {'rows': [0, 0], 'skipped': 'its map never came
 check(not ok and lines == ['NOT RUN（未跑） win: its map never came'], f'a stage not run is no pass: {lines}')
 def loaded(rows):   # a window whose ticks were pushed aside
     return [x.replace('tick_p99_us=900', 'tick_p99_us=8793').replace('worker_frames=200', 'worker_frames=200 tick_cpu_p99_us=700 machine_cpu=61 '
-            'machine_cpu_peak=97 commit_free_mb=430 commit_grew_mb=0 others_cpu=55 others_cpu_peak=91 game_grew_mb=0') for x in rows]
+            'machine_cpu_peak=97 commit_free_mb=430 commit_grew_mb=0 others_cpu=55 others_cpu_peak=91 game_grew_mb=0 tick_held_ms=0.0 feet_ms=0.0') for x in rows]
 
 
-lines, ok = ba.judge(*launch(place=loaded(PLACE + props_and_track())))
+lines, ok = ba.judge(*launch(place=loaded(PLACE + props_and_track() + OUTER['place'])))
 check(not ok and f'{ba.pa.INVALID} place' in lines and failed(lines) == [] and ba.last_line(lines, ok) == ba.pa.INVALID, f'times of an overloaded machine: to be run again {lines}')
-lines, ok = ba.judge(*launch(place=loaded(PLACE + props_and_track()), win=WIN[:4]))
+lines, ok = ba.judge(*launch(place=loaded(PLACE + props_and_track() + OUTER['place']), win=WIN[:4]))
 check(not ok and failed(lines) == ['win'] and ba.last_line(lines, ok) == 'FAIL', 'beside a failure the run failed')
-lines, ok = ba.judge(*launch(place=loaded(PLACE + props_and_track(hole=True))))
+lines, ok = ba.judge(*launch(place=loaded(PLACE + props_and_track(hole=True) + OUTER['place'])))
 check(failed(lines) == ['place'], 'and one that fails otherwise too is a failure')
 rows, stages = launch()
 for what, end in (('unsaid', False), ('said', True)):

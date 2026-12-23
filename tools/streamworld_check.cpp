@@ -637,6 +637,7 @@ void Runtime() {
     WinWaveChecks();
     ProbeRequest q;
     Check(ParseProbe("status",q,&why) && q.kind==ProbeRequest::kStatus,"probe status");
+    Check(ParseProbe("stop",q,&why) && q.kind==ProbeRequest::kStop,"probe stop");
     Check(ParseProbe(" dig 100.5 -2000",q,&why) && q.kind==ProbeRequest::kDig && q.x==100.5 && q.z==-2000.0 && q.radius==20.0 &&
           q.depth==6.0,"probe dig with defaults");
     Check(ParseProbe("dig 1 2 30 9",q,&why) && q.radius==30.0 && q.depth==9.0,"probe dig with radius and depth");
@@ -646,6 +647,8 @@ void Runtime() {
           !ParseProbe("racetrack hold=-1",q,&why) && !ParseProbe("racetrack hold=500",q,&why),"racetrack hold: 0..120 s");
     Check(ParseProbe("racetrack",q,&why) && q.tow==0 && ParseProbe("racetrack tow=1 speed=300",q,&why) && q.tow==1 && q.speed==300.0 &&
           !ParseProbe("racetrack tow=2",q,&why) && !ParseProbe("racetrack tow=0.5",q,&why),"racetrack tow: 0 or 1");
+    Check(ParseProbe("racetrack",q,&why) && q.outer==0 && ParseProbe("racetrack tow=1 outer=1",q,&why) && q.outer==1 && q.tow==1 &&
+          !ParseProbe("racetrack outer=2",q,&why),"racetrack outer: 0 or 1");
     Check(ParseProbe("racetrack dist=20000 speed=300 slots=12 digs=2 xh=1500",q,&why) && q.dist==20000.0 && q.speed==300.0 &&
           q.slots==12 && q.digs==2 && q.xh==1500.0,"racetrack options");
     Check(ParseProbe("racetrack slots=100",q,&why) && q.slots==kPoolSlots &&

@@ -42,6 +42,7 @@ import streamworld  # noqa: E402
 import streamworld_analyze  # noqa: E402
 import streamworld_place  # noqa: E402
 import streamworld_props_analyze as analyze  # noqa: E402
+import world_fit  # noqa: E402
 import streamworld_props_gen as gen  # noqa: E402
 
 ENDED = ('SWRUN done', 'SWRUN stop', 'SWRUN request refused', 'SWRUN refused')
@@ -93,7 +94,7 @@ def main(argv: list[str]) -> int:
     if drive.game_pids():
         print('the game is running: close it first (this run never touches a running game)')
         return 1
-    track = f'probe streamworld racetrack dist={o["dist"]} speed={o["speed"]} slots=9 digs=0 tow=1'
+    track = f'probe streamworld racetrack dist={o["dist"]} speed={o["speed"]} slots=9 digs=0 tow=1 outer=1'
     props = f'probe swprops destroy={o["destroy"]} break={o["break"]} settle={o["settle"]} walk={o["walk"]}' + (' storeys=1' if o['place'] else '')
     seconds = 560 + o['dist'] // max(1, o['speed'])
     kept = os.path.join(drive.ROOT, 'build', 'streamworld_props_run.log')
@@ -108,6 +109,7 @@ def main(argv: list[str]) -> int:
         try:
             ini = os.path.join(game, 'Mods', make_bigmap.INI)
             ini_before = read(ini)
+            stock = world_fit.big_world(ini_before or b'')
             why = streamworld.range_problem(game)
             if why:
                 print(why)
@@ -166,7 +168,7 @@ def main(argv: list[str]) -> int:
     lines, ok = analyze.table(result, f'(drive.py rc {rc})')
     void = result['invalid'] and not result['why']
     print('\n'.join(lines))
-    for why in [*(streamworld_analyze.place_problems(launch, o['place']) if o['place'] else ()), *streamworld_analyze.packs_unsaid(launch)]:
+    for why in [*world_fit.worlds(launch, stock), *world_fit.outer(rows, 'place' if o['place'] else 'stream'), *(streamworld_analyze.place_problems(launch, o['place']) if o['place'] else ()), *streamworld_analyze.packs_unsaid(launch)]:
         print('  ' + why)
         ok = void = False
     print('PASS' if ok else analyze.INVALID if void else 'FAIL')

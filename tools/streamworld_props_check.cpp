@@ -6,12 +6,19 @@
 //                                                       (tests/streamworld_props_test.py compares it with Python's)
 #include "streamworld_props_logic.h"
 #include "thread_cpu.h"
+#include "thread_watch.h"
+#include "heap_census.h"
+#include "heap_trace.h"
+#include "worker_end.h"
 #include "streamworld_packs.h"
 #include "streamworld_walk_logic.h"
 #include "streamworld_fall_logic.h"
 #include "ai_ground_logic.h"
 #include "map_packs_logic.h"
+#include <algorithm>
+#include <atomic>
 #include <bitset>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <functional>
@@ -49,7 +56,7 @@ void PutWide(std::vector<unsigned char>& b,const char* s) {
     for(std::size_t i=0;s[i] && i<sp::kWide-1;++i)f[2*i]=static_cast<unsigned char>(s[i]);
     Put(b,f,sizeof f);
 }
-struct TPart { const char* names[6]; bool v3=true,v4=false,rot=false; std::int32_t mode=0; };
+struct TPart { const char* names[6]; bool v3=true,v4=false,rot=false; std::int32_t mode=0,kind=0; };
 struct TTemplate {
     const char* name;
     const char* defName;
@@ -62,7 +69,7 @@ struct TTemplate {
 std::vector<unsigned char> TemplateBytes(const TTemplate& t) {
     std::vector<unsigned char> body;
     for(const TPart& p:t.parts) {
-        PutV<std::int32_t>(body,0);PutV<float>(body,0.0f);PutV<float>(body,-1.0f);PutV<float>(body,0.0f);
+        PutV<std::int32_t>(body,p.kind);PutV<float>(body,0.0f);PutV<float>(body,-1.0f);PutV<float>(body,0.0f);
         PutV<std::uint32_t>(body,(p.v3 ? 1u : 0u)|(p.v4 ? 2u : 0u)|(p.rot ? 4u : 0u));
         const float v3[3]={0,0,16},v4[4]={1,1,1,0};
         const float rot[4]={0,0.6f,0,p.rot ? 0.8f : 0.0f};
@@ -620,6 +627,7 @@ std::vector<unsigned char> Storeys(std::uint32_t n,int edit=0) {
         const float y=4.0f*static_cast<float>(k);
         bd::Part p{{-5,y,-5},{5,y+4,5},{0,y+2,0},100.0f,k==0 ? 1u : 0u};
         if(edit==1 && k==1)p.anchored=1;                  // a second part on the ground
+        if(edit==4)p.anchored|=(k+1)<<16;                 // each part its own kind, (k + 1) << 8: matching Tower's
         if(edit==2 && k==1)p.anchored|=1u<<9;             // mode 2 (a fitting), not the part's kind 0
         PutV(b,p);
     }
@@ -634,6 +642,7 @@ std::vector<unsigned char> Storeys(std::uint32_t n,int edit=0) {
 TTemplate Tower(std::uint32_t n,int edit=0) {
     TTemplate t{"gen_tower","gen_tower.mosb",{nullptr,nullptr,nullptr},{},32};
     for(std::uint32_t k=0;k<n;++k)t.parts.push_back(TPart{{"s.hkt","s_hk.mdb","s_hk.hkt","s.mdb",nullptr,nullptr},true,false});
+    if(edit==4)for(std::uint32_t k=0;k<n;++k)t.parts[k].kind=static_cast<std::int32_t>((k+1)<<8);
     t.structure=Storeys(n,edit);
     return t;
 }
@@ -652,6 +661,9 @@ void StructureChecks() {
     for(int edit:{1,2,3}) {
         Check(!Parses(TableBytes({Tower(5,edit)},{{11,10.0,0.0,10.0,0.0f,0}}),&why),"a structure that is not a plain stack is refused");
     }
+    Check(Parses(TableBytes({Tower(5,4)},{{11,10.0,0.0,10.0,0.0f,0}}),&why),"every part's own kind is read, not only part 0's");
+    TTemplate swapped=Tower(5,4);swapped.parts[3].kind=0;
+    Check(!Parses(TableBytes({swapped},{{11,10.0,0.0,10.0,0.0f,0}}),&why),"an upper part of another kind than its storey is refused");
     TTemplate shortOne=Tower(5);shortOne.structure=Storeys(4);
     Check(!Parses(TableBytes({shortOne},{{11,10.0,0.0,10.0,0.0f,0}})),"a structure of fewer parts than the template is refused");
     TTemplate one=Tower(1);one.structure=Storeys(2);one.structure.resize(16+44);
@@ -1076,10 +1088,362 @@ void MeasureChecks() {
     Check(sp::PartsLeft(5,0)==5 && sp::PartsLeft(5,0b10010)==3 && sp::PartsLeft(5,~std::uint64_t{0})==0 && sp::PartsLeft(64,1ull<<63)==63,"the parts a building still has");
 }
 
+// A landing beside `n` wanted singles, every tick with nothing of its budget left (another program has the processor): each tick takes the
+// batches the worker is done with, sends the next ones and attaches. The ticks till all stand.
+int LandingTicks(int n,std::size_t lay,std::size_t batches,std::size_t least) {
+    std::vector<int> out;
+    int idle=n,ready=0,placed=0,ticks=0;
+    for(;placed<n && ticks<10000;++ticks) {
+        for(const int b:out)ready+=b;
+        out.clear();
+        while(idle && out.size()<batches){const int b=(std::min)(idle,static_cast<int>(lay));out.push_back(b);idle-=b;}
+        for(std::size_t done=0;ready && sp::StepMore(done,least,9999.0,1500.0);++done){--ready;++placed;}
+    }
+    return ticks;
+}
+void LandingChecks() {
+    // run 10 of 2026-12-23: 25 within 60 m; four laid out and one attached a tick, one batch sent
+    Check(LandingTicks(25,4,1,1)==26,"as it was: a frame a building");
+    Check(LandingTicks(25,sp::kBatchMost,sp::kBatches,sp::AttachLeast(25))==2,"those beside the player stand in the second tick, however busy the machine");
+    Check(LandingTicks(957,sp::kBatchMost,sp::kBatches,sp::AttachLeast(957))==16,"the whole near radius in 16");
+    Check(sp::AttachLeast(0)==1 && sp::AttachLeast(7)==7 && sp::AttachLeast(5000)==sp::kAttachLeast,"one at least, a bounded share at most");
+    using T=sp::AttachTurn;
+    Check(sp::AttachFirst(T{true,false,0,400.0},T{false,false,0,10.0}) && !sp::AttachFirst(T{false,false,0,10.0},T{true,false,0,400.0}) &&
+          sp::AttachFirst(T{true,false,0,10.0},T{true,false,0,20.0}) && sp::AttachFirst(T{false,false,0,10.0},T{false,false,0,20.0}),
+          "what stands round the player now before what it flies to, then the nearest");
+    // Sixty kept back nearest of all and ten with room behind them, five a tick with nothing of the budget left: each look is one of the
+    // five, the ten are all in after two ticks, and every one kept back is looked at again in turn.
+    struct One { T turn; bool room; int looks; };
+    std::vector<One> all;
+    for(int i=0;i<60;++i)all.push_back({T{true,false,0,1.0+i},false,0});
+    for(int i=0;i<10;++i)all.push_back({T{true,false,0,100.0+i},true,0});
+    int in=0,most=0,inBy=0;
+    for(std::uint64_t tick=1;tick<=40;++tick) {
+        std::sort(all.begin(),all.end(),[](const One& x,const One& y){return sp::AttachFirst(x.turn,y.turn);});
+        int looks=0;
+        for(std::size_t i=0,done=0;i<all.size() && sp::StepMore(done,5,1.0,0.0);++i,++done) {
+            ++looks;++all[i].looks;
+            if(all[i].room)++in;else{all[i].turn.waits=true;all[i].turn.looked=tick;}
+        }
+        most=(std::max)(most,looks);
+        all.erase(std::remove_if(all.begin(),all.end(),[](const One& o){return o.room && o.looks;}),all.end());
+        if(in==10 && !inBy)inBy=static_cast<int>(tick);
+    }
+    Check(most==5 && inBy==14 && std::all_of(all.begin(),all.end(),[](const One& o){return o.looks>=2;}),
+          "one kept back counts as the tick's work, does not keep the ones behind it out for ever, and is looked at again in turn");
+}
+// Which blocks the probe may destroy in: those the same way round takes down again (run 8 of 2026-12-23: two that were only brought back).
+void FlownFromChecks() {
+    constexpr std::uint64_t window=10000;
+    Check(sp::FlownFrom(true,100000,125000,window) && sp::FlownFrom(true,0,5,window),"flown away from: it goes again");
+    Check(!sp::FlownFrom(true,100000,100000,window) && !sp::FlownFrom(true,100000,109999,window) && !sp::FlownFrom(true,100000,99990,window),
+          "left behind by a jump: not told");
+    Check(!sp::FlownFrom(false,0,125000,window),"nothing of it stood");
+}
+// What a slow frame can owe the build worker (run 11 of 2026-12-23: a batch out at the tick's start in 27 of 33 slow frames, which says
+// nothing of either thread's part in them), by rule and on real threads.
+void ThreadWatchChecks() {
+    namespace tw=crew::threadwatch;
+    using tw::Is;
+    Check(tw::Of(2,0)==Is::kRun && tw::Of(1,0)==Is::kReady && tw::Of(3,0)==Is::kReady && tw::Of(7,0)==Is::kReady && tw::Of(5,37)==Is::kLock &&
+          tw::Of(5,28)==Is::kLock && tw::Of(5,6)==Is::kWait && tw::Of(5,9)==Is::kPage && tw::Of(5,32)==Is::kReady && tw::Of(4,0)==Is::kUnknown,
+          "the kernel's states and wait reasons read");
+    Check(tw::Of(5,4)==Is::kLock,"a sleep: the renderer's spin lock backs off so");
+    const auto owes=[](bool at,Is game,Is worker,Is render,bool inTick=false){return tw::Holds(at,inTick,game,worker,render);};
+    Check(!owes(false,Is::kLock,Is::kUnknown,Is::kUnknown,true) && owes(true,Is::kLock,Is::kReady,Is::kWait) && owes(true,Is::kPage,Is::kReady,Is::kWait) &&
+          !owes(true,Is::kReady,Is::kReady,Is::kWait) && owes(true,Is::kReady,Is::kRun,Is::kWait) && !owes(true,Is::kRun,Is::kRun,Is::kLock) &&
+          owes(true,Is::kReady,Is::kUnknown,Is::kWait),"the game thread at a lock, or a worker on the processor it lacks: the worker's");
+    // Its fence wait on the render thread (run 13 of 2026-12-23: game_wait=262 game_lock=0).
+    Check(owes(true,Is::kWait,Is::kReady,Is::kLock) && owes(true,Is::kWait,Is::kReady,Is::kUnknown) && owes(true,Is::kWait,Is::kRun,Is::kReady) &&
+          !owes(true,Is::kWait,Is::kReady,Is::kReady) && !owes(true,Is::kWait,Is::kReady,Is::kWait) && !owes(true,Is::kWait,Is::kRun,Is::kRun) &&
+          owes(true,Is::kWait,Is::kReady,Is::kWait,true),"in another wait: the worker's when the render thread is at a lock or not seen, or in the props' tick");
+    Check(tw::Together(Is::kWait,Is::kRun)==Is::kRun && tw::Together(Is::kReady,Is::kUnknown)==Is::kUnknown &&
+          tw::Together(Is::kLock,Is::kWait)==Is::kLock,
+          "the worker's: a wait while it builds, or a processor it has");
+    // A 1913 ms frame, the batch done after 40 ms of it: the rest is not the worker's whatever the game thread stood in.
+    tw::Frame f;
+    for(int i=0;i<10;++i)tw::Account(f,{true,false,Is::kWait,Is::kReady},4.0);
+    for(int i=0;i<468;++i)tw::Account(f,{false,i>455,i%2 ? Is::kReady : Is::kWait,Is::kUnknown},4.0);
+    Check(f.held==40.0 && f.at==40.0 && f.worker.ready==40.0 && f.unseen==0.0 && f.game.ready+f.game.wait==1912.0 && f.tick.ready+f.tick.wait==48.0,
+          "a frame long after the batch was done keeps its length without the worker");
+    tw::Frame g;
+    tw::Account(g,{true,false,Is::kRun,Is::kRun},300.0);
+    tw::Account(g,{false,false,Is::kUnknown,Is::kUnknown},4.0);
+    tw::Account(g,{true,false,Is::kUnknown,Is::kUnknown},4.0);
+    Check(g.unseen==308.0 && g.held==304.0 && g.game.run==0.0,"what nobody saw is said, and the worker's while a build is out");
+
+    // Real threads: this one (the game's part) stands at a lock the worker holds, at an event with no build out, and works.
+    static tw::Watch watch;
+    Check(watch.Start() && watch.On(),"the threads' states can be asked");
+    CRITICAL_SECTION cs;
+    InitializeCriticalSection(&cs);
+    static HANDLE holds=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+    watch.Close();
+    HANDLE worker=tw::MakeWorker(watch,tw::kPack,[](void* p)->DWORD {
+        CRITICAL_SECTION& at=*static_cast<CRITICAL_SECTION*>(p);
+        EnterCriticalSection(&at);
+        SetEvent(holds);
+        Sleep(300);
+        LeaveCriticalSection(&at);
+        return 0;
+    },&cs);
+    Check(worker!=nullptr,"a worker made");
+    watch.InTick(true);
+    WaitForSingleObject(holds,INFINITE);
+    EnterCriticalSection(&cs);
+    LeaveCriticalSection(&cs);
+    const tw::Frame locked=watch.Close();
+    watch.InTick(false);
+    crew::workerend::WaitOver(worker);
+    Check(locked.held>150.0 && locked.game.lock+locked.unseen>150.0 && locked.at>=locked.held,"at a lock the worker holds: the worker's");
+    Check(locked.tickHeld+locked.unseen>150.0 && locked.tickHeld<=locked.held,"in the props' tick: said apart");
+    const auto told=[](const tw::Frame& x){return x.worker.run+x.worker.ready+x.worker.page+x.worker.lock+x.worker.wait+x.worker.unknown;};
+    Check(locked.by[tw::kPack]>150.0 && locked.by[tw::kProps]==0.0 && std::fabs(told(locked)-locked.at)<0.001,"whose it was, all of its time told");
+    watch.Close();
+    Sleep(300);
+    const tw::Frame slept=watch.Close();
+    Check(slept.held==0.0 && slept.at==0.0 && slept.game.lock+slept.game.ready+slept.unseen>250.0 && slept.why[4]+slept.unseen>250.0,"asleep with no build out: not the worker's");
+    LARGE_INTEGER hz,a,b;
+    QueryPerformanceFrequency(&hz);
+    QueryPerformanceCounter(&a);
+    do QueryPerformanceCounter(&b); while((b.QuadPart-a.QuadPart)*5<hz.QuadPart);
+    const tw::Frame worked=watch.Close();
+    Check(worked.game.run+worked.game.ready+worked.unseen>150.0 && worked.game.lock+worked.game.wait<20.0 && worked.held==0.0,"at work: neither lock nor wait");
+    // One that stays: at work only while it says so.
+    static std::atomic<bool> busy{true};
+    static HANDLE leave=CreateEventW(nullptr,TRUE,FALSE,nullptr),stood=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+    HANDLE stays=CreateThread(nullptr,0,[](void*)->DWORD{watch.Standing(tw::kGround,busy);SetEvent(stood);WaitForSingleObject(leave,INFINITE);return 0;},nullptr,0,nullptr);
+    WaitForSingleObject(stood,INFINITE);
+    watch.Close();
+    Sleep(100);
+    const tw::Frame builds=watch.Close();
+    busy=false;
+    watch.Close();
+    Sleep(100);
+    const tw::Frame idles=watch.Close();
+    Check(builds.by[tw::kGround]>60.0 && builds.held>60.0 && idles.at==0.0 && idles.held==0.0,"a standing worker: counted while it is at something");
+    SetEvent(leave);
+    crew::workerend::WaitOver(stays);
+    CloseHandle(leave);CloseHandle(stood);
+    watch.Stop();
+    Check(!watch.On(),"the watch over");
+    const tw::Frame blind=watch.Close();
+    Check(blind.game.run==0.0 && blind.unseen>=0.0,"no watch: nothing told");
+    CloseHandle(holds);
+    DeleteCriticalSection(&cs);
+}
+// The workers' level, and the chain a frame can stand in: a worker holds a lock, the render thread comes to it, the game thread waits for
+// the render thread's event. Neither the game thread's own state nor both being about at once says whose that is.
+void WorkerLevelChecks() {
+    namespace tw=crew::threadwatch;
+    constexpr int kNone=THREAD_PRIORITY_ERROR_RETURN;
+    Check(tw::Level(0,0,1)==1 && tw::Level(1,0,1)==2 && tw::Level(0,1,0)==1 && tw::Level(2,0,1)==2 && tw::Level(15,0,1)==15 && tw::Level(-1,-2,0)==-1 &&
+          tw::Level(0,kNone,1)==1 && tw::Level(kNone,1,0)==1 && tw::Level(kNone,kNone,1)==1,"a worker's level: over both of the game's threads' own");
+    Check(tw::Takes(tw::kProps)==1 && tw::Takes(tw::kPack)==1 && tw::Takes(tw::kObjects)==1 && tw::Takes(tw::kGround)==0 && tw::Takes(tw::kPlace)==0,
+          "above them only what takes the renderer's or the resources' locks");
+    // The renderer as the game keeps it: the ids of the two threads. The "render" thread runs above the calling one.
+    static unsigned char renderer[0x2A00]{};
+    struct Draw { HANDLE up=CreateEventW(nullptr,TRUE,FALSE,nullptr),go=CreateEventW(nullptr,TRUE,FALSE,nullptr),fence=CreateEventW(nullptr,TRUE,FALSE,nullptr),
+                  held=CreateEventW(nullptr,TRUE,FALSE,nullptr);CRITICAL_SECTION own{};bool takes=true; };
+    static Draw d;
+    InitializeCriticalSection(&d.own);
+    DWORD id=0;
+    const auto draw=[](void*)->DWORD {
+        SetEvent(d.up);
+        WaitForSingleObject(d.go,INFINITE);
+        if(d.takes){EnterCriticalSection(&d.own);LeaveCriticalSection(&d.own);}
+        else WaitForSingleObject(d.fence,300);   // at something that is no lock
+        SetEvent(d.fence);
+        return 0;
+    };
+    const auto works=[](void*)->DWORD {
+        EnterCriticalSection(&d.own);
+        SetEvent(d.held);
+        Sleep(300);
+        LeaveCriticalSection(&d.own);
+        return 0;
+    };
+    const DWORD self=GetCurrentThreadId();
+    std::memcpy(renderer+tw::kGameThread,&self,sizeof self);
+    // Whether a job holds this process's class: asked by asking for another. (Not of the job itself: only the innermost can be asked, and
+    // ctest puts its own round each test, inside the one tools/gentle.py holds.)
+    const DWORD was=GetPriorityClass(GetCurrentProcess()),other=was==NORMAL_PRIORITY_CLASS ? BELOW_NORMAL_PRIORITY_CLASS : NORMAL_PRIORITY_CLASS;
+    SetPriorityClass(GetCurrentProcess(),other);
+    const bool held=GetPriorityClass(GetCurrentProcess())!=other;
+    SetPriorityClass(GetCurrentProcess(),was);
+    HANDLE plain=CreateThread(nullptr,0,[](void*)->DWORD{return 0;},nullptr,CREATE_SUSPENDED,nullptr);
+    SetThreadPriority(plain,THREAD_PRIORITY_HIGHEST);
+    const int most=GetThreadPriority(plain);
+    ResumeThread(plain);
+    WaitForSingleObject(plain,INFINITE);
+    CloseHandle(plain);
+    std::printf("a thread asked for +2 has %+d, the job holds the class: %d\n",most,held ? 1 : 0);
+    Check(held || most==THREAD_PRIORITY_HIGHEST,"nothing but such a job keeps a thread down");
+    static tw::Watch watch;
+    tw::Frame frame[2];
+    for(int k=0;k<2;++k) {
+        d.takes=!k;
+        for(const HANDLE e:{d.up,d.go,d.fence,d.held})ResetEvent(e);
+        HANDLE render=CreateThread(nullptr,0,draw,nullptr,0,&id);
+        SetThreadPriority(render,THREAD_PRIORITY_ABOVE_NORMAL);
+        std::memcpy(renderer+tw::kRenderThread,&id,sizeof id);
+        tw::renderer.store(renderer);
+        WaitForSingleObject(d.up,INFINITE);
+        Check(watch.Start(),"watched with a render thread");
+        HANDLE worker=tw::MakeWorker(watch,tw::kProps,works,nullptr);
+        // (in a job that holds its processes at a class, tools/gentle.py's, the system raises no thread: as far as it lets one asked by hand)
+        Check(worker && GetThreadPriority(worker)==most,"made above the render thread, itself above the game's");
+        WaitForSingleObject(d.held,INFINITE);
+        watch.Close();
+        SetEvent(d.go);
+        WaitForSingleObject(d.fence,INFINITE);
+        frame[k]=watch.Close();
+        crew::workerend::WaitOver(worker);
+        crew::workerend::WaitOver(render);
+        watch.Stop();
+    }
+    Check(frame[0].held>150.0 && frame[0].game.lock==0.0 && frame[0].render.lock+frame[0].unseen>150.0 && frame[0].beside<50.0,
+          "the render thread at the worker's lock, the game thread in its fence wait: the worker's");
+    Check(frame[1].at>150.0 && frame[1].beside+frame[1].unseen>150.0 && frame[1].held-frame[1].unseen<50.0 && frame[1].render.lock==0.0,
+          "the same with the render thread at something else: said beside, not the worker's");
+    char why[64];
+    tw::Reasons(frame[1].why,why,sizeof why);
+    Check(std::strncmp(why,"6:",2)==0 || frame[1].unseen>150.0,"the reason of the game thread's wait said");
+    double at[tw::kReasons]{};
+    tw::Reasons(at,why,sizeof why);
+    Check(!std::strcmp(why,"-"),"no wait: said so");
+    at[6]=120.0;at[37]=30.0;at[4]=30.0;at[15]=2.0;
+    tw::Reasons(at,why,sizeof why);
+    Check(!std::strcmp(why,"6:120,4:30,37:30"),"the three longest, equal ones each once");
+    tw::renderer.store(nullptr);
+    DeleteCriticalSection(&d.own);
+    for(const HANDLE e:{d.up,d.go,d.fence,d.held})CloseHandle(e);
+}
+// A heap whose one kind grows among others that come and go: the census names it by size and vtable.
+void HeapCensusChecks() {
+    namespace hc=crew::heapcensus;
+    Check(hc::SizeOf(24)==24 && hc::SizeOf(4096)==4096 && hc::SizeOf(4097)==8192 && hc::SizeOf(70000)==131072,"a block's size class");
+    Check(hc::BandOf(0)==0 && hc::BandOf(32)==0 && hc::BandOf(33)==1 && hc::BandOf(1048576)==7 && hc::BandOf(1048577)==8,"its band");
+    const HANDLE heap=HeapCreate(0,0,0);
+    static const unsigned char vtables[256]{};
+    const hc::Module modules[2]={{vtables,sizeof vtables},{}};
+    const auto make=[&](std::size_t bytes,const void* first){void* const p=HeapAlloc(heap,HEAP_ZERO_MEMORY,bytes);std::memcpy(p,&first,sizeof first);return p;};
+    std::vector<void*> come;
+    for(int i=0;i<2000;++i)come.push_back(make(static_cast<std::size_t>(16+i%900),nullptr));
+    for(int i=0;i<100;++i)make(24,vtables+0x40);
+    static hc::Census since,now;
+    Check(since.Take(heap,modules) && since.Of(24,0x40)==100 && since.Lost()==0,"a heap walked to its end, a kind's blocks counted");
+    for(void* p:come)HeapFree(heap,0,p);
+    come.clear();
+    for(int i=0;i<2000;++i)come.push_back(make(static_cast<std::size_t>(16+i%900),nullptr));
+    for(int i=0;i<4500;++i)make(24,vtables+0x40);
+    for(int i=0;i<3;++i)make(20000,nullptr);
+    Check(now.Take(heap,modules) && now.At(0).busyN>=4600,"walked again");
+    hc::Kind top[2];
+    Check(now.Grown(since,top,2)==2 && top[0].bytes==24 && top[0].tag==0x40 && top[0].n==4500 && top[1].bytes==32768 && top[1].n==3,
+          "the kind that grew named, the ones that came and went not");
+    now.Swap(since);
+    Check(since.Of(24,0x40)==4600 && now.Of(24,0x40)==100,"the later walk kept to compare with");
+    HeapDestroy(heap);
+    // What a lap pays for it.
+    const HANDLE big=HeapCreate(0,0,0);
+    for(int i=0;i<400000;++i)HeapAlloc(big,0,static_cast<std::size_t>(16+i%600));
+    LARGE_INTEGER hz,a,b;
+    QueryPerformanceFrequency(&hz);QueryPerformanceCounter(&a);
+    const bool walked=now.Take(big,modules);
+    QueryPerformanceCounter(&b);
+    std::printf("heap census: 400000 blocks in %.0f ms\n",static_cast<double>(b.QuadPart-a.QuadPart)*1000.0/static_cast<double>(hz.QuadPart));
+    Check(walked,"a heap of 400000 blocks walked");
+    HeapDestroy(big);
+}
+// Two places take blocks of one size, one gives them back: the other's stack is named, with a module's name in it.
+__declspec(noinline) void* TakesAndKeeps(HANDLE heap,std::size_t bytes) { void* const p=HeapAlloc(heap,0,bytes);if(p)std::memset(p,7,bytes);return p; }
+__declspec(noinline) void* TakesAndGives(HANDLE heap,std::size_t bytes) { void* const p=HeapAlloc(heap,HEAP_ZERO_MEMORY,bytes);return p; }
+void HeapTraceChecks() {
+    namespace ht=crew::heaptrace;
+    static ht::Trace trace;
+    const HANDLE heap=HeapCreate(0,0,0);
+    for(int i=0;i<30;++i)TakesAndKeeps(heap,184);
+    trace.Lap(1);
+    Check(trace.Start(184) && trace.Slots()>0 && !trace.Start(200),"the imports taken, once");
+    std::vector<void*> come;
+    const auto lap=[&](int n) {
+        trace.Lap(n);
+        for(void* p:come)HeapFree(heap,0,p);
+        come.clear();
+        for(int i=0;i<500;++i){come.push_back(TakesAndGives(heap,184));TakesAndGives(heap,185);}
+        for(int i=0;i<40;++i)TakesAndKeeps(heap,184);
+    };
+    for(int n=1;n<=4;++n)lap(n);
+    static ht::Said kept[8];
+    std::uint32_t unnoted=0;
+    const int stacks=trace.Kept(heap,4,kept,8,unnoted);
+    std::uint32_t sum=0;
+    for(int i=0;i<stacks;++i)sum+=kept[i].blocks;
+    Check(stacks==1 && sum==120 && unnoted==30 && !trace.Lost(),"the ones kept of three laps, not the ones that came and went; those of before apart");
+    Check(kept[0].first[0]==0x0707070707070707ull && kept[0].n>=2,"what they begin with, and the stack");
+    const auto within=[&](const void* p,const void* f){const auto a=reinterpret_cast<std::uint64_t>(p),b=reinterpret_cast<std::uint64_t>(f);return a>b && a-b<256;};
+    Check(within(kept[0].by[0],reinterpret_cast<const void*>(&TakesAndKeeps)),"the stack begins at the one that asked");
+    char said[400],tight[40];
+    ht::NamesOf(kept[0].by,static_cast<int>(kept[0].n),said,sizeof said);
+    ht::NamesOf(kept[0].by,static_cast<int>(kept[0].n),tight,sizeof tight);
+    std::printf("heap trace: %s\n",said);
+    Check(std::strstr(said,"streamworld_props_check.exe+")==said && std::strchr(said,'<') && !std::strchr(tight,'<'),"by module and offset, whole ones only");
+    // Many threads at once, over the same addresses as they come free.
+    HANDLE t[6];
+    for(HANDLE& h:t)h=CreateThread(nullptr,0,[](void* at)->DWORD {
+        for(int i=0;i<20000;++i)HeapFree(static_cast<HANDLE>(at),0,TakesAndGives(static_cast<HANDLE>(at),184));
+        return 0;
+    },heap,0,nullptr);
+    WaitForMultipleObjects(6,t,TRUE,INFINITE);
+    for(HANDLE h:t)CloseHandle(h);
+    Check(trace.Kept(heap,4,kept,8,unnoted)==1 && kept[0].blocks==120 && unnoted==30,"the same after six threads");
+    trace.Stop();
+    TakesAndKeeps(heap,184);
+    Check(!trace.On() && trace.Kept(heap,99,kept,8,unnoted)>0,"off");
+    HMODULE self=GetModuleHandleW(nullptr);
+    char name[80];
+    ht::NameOf(reinterpret_cast<const void*>(reinterpret_cast<std::uint64_t>(self)+16),name,sizeof name);
+    Check(!std::strcmp(name,"streamworld_props_check.exe+10"),"an address named");
+    ht::NameOf(nullptr,name,sizeof name);
+    Check(!std::strcmp(name,"0"),"no address: the number");
+    HeapDestroy(heap);
+}
+// Run 12 of 2026-12-23, bigworld_run.log 9044: the game thread 139 ms in a wait for a build thread that had said it was done and had not
+// come to its end. Here it says so and stays 2 s at most, until let go: the game thread's take must come back while it is still there.
+void WorkerEndChecks() {
+    struct Late { HANDLE done,leave; } late{CreateEventW(nullptr,TRUE,FALSE,nullptr),CreateEventW(nullptr,TRUE,FALSE,nullptr)};
+    HANDLE t=CreateThread(nullptr,0,[](void* p)->DWORD {
+        const Late& l=*static_cast<Late*>(p);
+        SetEvent(l.done);
+        WaitForSingleObject(l.leave,2000);
+        return 0;
+    },&late,0,nullptr);
+    WaitForSingleObject(late.done,INFINITE);
+    const bool took=crew::workerend::Take(t);
+    Check(!took && t && WaitForSingleObject(t,0)==WAIT_TIMEOUT,"done said, its thread not over: not taken, not waited for");
+    Check(!crew::workerend::Within(t,1.0) && !crew::workerend::Within(t,-5.0) && !crew::workerend::Within(t,std::nan("")),"a landing's wait ends with its time");
+    SetEvent(late.leave);
+    Check(crew::workerend::Within(t,60000.0) && crew::workerend::Take(t) && !t,"over: taken the next time it is asked");
+    Check(!crew::workerend::Take(t) && !crew::workerend::Over(nullptr),"none out: nothing taken");
+    CloseHandle(late.done);CloseHandle(late.leave);
+}
 void ThreadCpuChecks() {
     double few[]={3000.0,2100.0,2990.0},apart[]={3000.0,2100.0,2500.0},none[]={0.0,0.0};
     Check(crew::threadcpu::Agreed(few,3)==3000.0 && crew::threadcpu::Agreed(apart,3)==0.0 && crew::threadcpu::Agreed(none,2)==0.0,
           "the rate two undisturbed spins agree on, else none");
+    // A busy machine's eight spins (run 8 of 2026-12-23, no window of it measured): one left alone, the others pushed off for longer and
+    // longer. No two agree; the one tells by itself.
+    using crew::threadcpu::Spin;
+    double busy[8]{},whole=0.0;
+    for(int i=0;i<8;++i) {
+        const Spin s{i==5 ? 940000u : 940000u-60000u*static_cast<unsigned>(i+1),940400u,2000u};   // 0.2 ms at 10 MHz, 4700 cycles a us
+        busy[i]=static_cast<double>(s.cycles)/200.0;
+        if(const double r=crew::threadcpu::Whole(s,10000000u);r>0.0)whole=r;
+    }
+    Check(crew::threadcpu::Agreed(busy,8)==0.0 && whole==4702.0,"one whole spin of eight tells the rate, where no two agree");
+    Check(crew::threadcpu::Whole({0,940400,2000},10000000)==0.0 && crew::threadcpu::Whole({940000,940400,0},10000000)==0.0 &&
+          crew::threadcpu::Whole({940000,470000,2000},10000000)==0.0,"no cycles, no time, or cycles of another unit: not told");
     double rate=0.0;
     for(int i=0;i<200 && rate<=0.0;++i)rate=crew::threadcpu::Rate();   // on a machine this busy no two spins may be left alone
     Check(rate>0.0,"the cycles a microsecond measured");
@@ -1463,6 +1827,13 @@ int main(int argc,char** argv) {
     FeetChecks();
     MeasureChecks();
     ThreadCpuChecks();
+    ThreadWatchChecks();
+    WorkerLevelChecks();
+    HeapCensusChecks();
+    HeapTraceChecks();
+    WorkerEndChecks();
+    FlownFromChecks();
+    LandingChecks();
     PackSlotChecks();
     SceneEndChecks();
     StructureChecks();

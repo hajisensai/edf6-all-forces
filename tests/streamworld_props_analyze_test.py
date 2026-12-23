@@ -3,6 +3,7 @@ Plain asserts: python tests/streamworld_props_analyze_test.py"""
 import sys
 
 import streamworld_props_analyze as pa
+import world_fit
 
 failures = []
 checks = 0
@@ -79,10 +80,6 @@ r = verdict(good())
 check(r['ok'], 'the made-up run passes: ' + '; '.join(r['why']))
 check(any('largest step +62' in n for n in r['notes']), 'the one-time memory step reported, not judged')
 
-slow_other = verdict([x.replace('p99=30.0', 'p99=90.0') for x in good()])
-check(slow_other['ok'] and any('not the props' in n for n in slow_other['notes']),
-      'a slow window not in the props\' tick passes with a note: ' + '; '.join(slow_other['why']))
-
 late_stalled = verdict([x.replace('ms=300 attach_us=900 prefetched=1 own_bodies=40 obstacles=12 ticks=20',
                                   'ms=2010 attach_us=900 prefetched=1 own_bodies=40 obstacles=12 ticks=8') for x in good()])
 check(late_stalled['ok'] and any('frames stalled' in n for n in late_stalled['notes']),
@@ -121,6 +118,11 @@ def replace(old, new):
 
 
 STAND = '[00:00:05] SWPTEST stand buildings=40 parts=130 bodies=130 lacking=0 not_added=0 not_fixed=0 away=0 most_off=0.00 worst=0'
+# Every layer's ray at a wall of layer 15, the ground (17) 9 m behind it, as the game's layer table has them.
+MEETS = world_fit.table()
+SIDE = ('[00:00:05] SWPTEST side id=21 side=0 sides=1 from=(80.0,1.0,20.0) fixed=3.00 wall=15 map=3.00 building=3.00 wrong=none layers=' +
+        ','.join(f'{n}:3.0:15' if 15 in MEETS[n] else f'{n}:9.0:17' for n in range(32) if 15 in MEETS[n] or 17 in MEETS[n]))
+GROUPS = '[00:00:05] SWPTEST groups body=000123 layer=6 filter=00038006 other=1 own=0 forced=1 tried=1'
 FALL = ['[00:00:31.000] SWPTEST storeys id=21 parts=5 record=900 registered=1 hit=1 at=(80.0,9.5,20.0) d=82',
         '[00:00:31.100] BUILDING CRACK record=900 parts=2 band=1/2 tips=0 due=+200ms y=3.10',
         '[00:00:31.100] BUILDING FX record=900 kind=0 at=(80.0,12.0,20.0) mass=900 speed=0.0',
@@ -134,7 +136,7 @@ FALL = ['[00:00:31.000] SWPTEST storeys id=21 parts=5 record=900 registered=1 hi
 def with_fall(change=lambda rows: rows):
     rows = [x.replace('settle=60 walk=2', 'settle=60 walk=2 storeys=1') for x in good()]
     at = next(i for i, x in enumerate(rows) if 'SWPTEST path' in x) + 1
-    return rows[:at - 6] + [STAND] + rows[at - 6:at] + change(list(FALL)) + rows[at:]
+    return rows[:at - 6] + [STAND, SIDE, GROUPS] + rows[at - 6:at] + change(list(FALL)) + rows[at:]
 
 
 fell = verdict(with_fall())
@@ -157,6 +159,10 @@ for what, old, new in (('buildings 16 m off their place', 'away=0 most_off=0.00'
                        ('one building short of two bodies, another with two more', 'lacking=0', 'lacking=1'), ('no word of each building\'s', ' lacking=0', ''), ('no building standing', 'buildings=40', 'buildings=0'),
                        ('no word of where they stand', 'SWPTEST stand', 'SWPTEST none')):
     got = verdict([x.replace(old, new) if x == STAND else x for x in with_fall()])
+    check(not got['ok'] and len(got['why']) == 1, f'{what} fails ({"; ".join(got["why"])[:120]})')
+for what, was, now in (('a layer that meets a wall it should pass', ',4:9.0:17', ',4:3.0:15'), ('no layer cast', 'SWPTEST side', 'SWPTEST none'), ('no word of the layers that are off', ' wrong=none', ''), ('no word of the wall\'s ray', ' fixed=3.00', ''),
+                       ('a ray of its own group that meets a body', 'own=0', 'own=1'), ('no group looked at', 'SWPTEST groups', 'SWPTEST none')):
+    got = verdict([x.replace(was, now) if x in (SIDE, GROUPS) else x for x in with_fall()])
     check(not got['ok'] and len(got['why']) == 1, f'{what} fails ({"; ".join(got["why"])[:120]})')
 # Hit again at another wall after a hit that did nothing: its fall is not the first's.
 AGAIN = '[00:00:31.050] SWPTEST storeys again id=21 hit=1 at=(70.0,9.5,20.0) side=2 wall=0.00: nothing came of the first'
@@ -182,10 +188,96 @@ broken('no far model ever attached', lambda rows: [x for x in rows if 'SWPROP fa
 broken('a marked group\'s far model back', lambda rows: rows[:-1] + ['[00:02:25] SWPROP far in group=4 block=(1,0) ok=1'] + rows[-1:])
 broken('a slow frame window (no split)', replace('p99=30.0 max=70.0 tick_p99_us=900 tick_max_us=2500 slow=4 slow_tick=0 slow_worker=1 worker_frames=200',
                                                 'p99=90.0 max=70.0'))
+broken('a slow window not in the props\' tick, on a machine not said to be overloaded', replace('p99=30.0', 'p99=90.0'))
 broken('slow frames in the props\' tick', lambda rows: [
     x.replace('p99=30.0', 'p99=90.0').replace('slow_tick=0', 'slow_tick=3') for x in rows])
 broken('slow frames with the worker', lambda rows: [
     x.replace('p99=30.0', 'p99=90.0').replace('slow_worker=1', 'slow_worker=4').replace('worker_frames=200', 'worker_frames=100') for x in rows])
+# Run 11 of 2026-12-23, 16:32:37: 27 of 33 slow frames with a batch out. Without the threads' own word it stays a failure; with it, that decides.
+RUN11 = ('n=325 p50=15.91 p99=1913.39 max=3499.86 tick_p99_us=1290 tick_max_us=84964 slow=33 slow_tick=3 slow_worker=27 worker_frames=123 '
+         'tick_cpu_p99_us=1071 tick_cpu_max_us=1284 machine_cpu=98 machine_cpu_peak=100 commit_free_mb=9328 commit_grew_mb=0 faults=6052 '
+         'others_cpu=97 others_cpu_peak=100 game_grew_mb=8')
+
+
+def slow_window(told: str):
+    old = 'n=600 p50=16.6 p99=30.0 max=70.0 tick_p99_us=900 tick_max_us=2500 slow=4 slow_tick=0 slow_worker=1 worker_frames=200'
+    return replace(old, RUN11 + told)
+
+
+def quiet(told: str):
+    """Run 11's window on a machine nobody else had anything to do on."""
+    return lambda rows: [x.replace('others_cpu=97 others_cpu_peak=100', 'others_cpu=9 others_cpu_peak=20') for x in slow_window(told)(rows)]
+
+
+broken('run 11\'s window as it was logged', slow_window(''))
+broken('its slow frames the worker\'s: within the limit without it', slow_window(' slow_ms=21400 slow_held=5 p99_free=48.00 slow_unseen_ms=100'))
+broken('most of its slow frames the worker\'s', slow_window(' slow_ms=21400 slow_held=20 p99_free=900.00 slow_unseen_ms=100'))
+broken('the slow frames not seen', slow_window(' slow_ms=21400 slow_held=0 p99_free=1900.00 slow_unseen_ms=9000'))
+NOT_OURS = ' slow_ms=21400 slow_held=1 p99_free=1890.00 slow_unseen_ms=100 tick_held_ms=0.0 feet_ms=0.0'
+r = pa.analyze(pa.this_run(slow_window(NOT_OURS)(good())))
+check(not r['ok'] and not r['why'] and len(r['invalid']) == 1 and '1890.0 without the plugin' in r['invalid'][0],
+      f'over the limit, not by the workers, on an overloaded machine: neither passed nor failed, {r}')
+broken('the same frames on a machine nobody else had anything to do on', quiet(NOT_OURS))
+
+# Runs 14 and 15 of 2026-12-23: whole hours of flight void for a window or three of other processes' making. Nine laps of 60 s, a window
+# every 10 s; the one 20 s into the sixth over the limit on an overloaded machine.
+def flown(at=(5, 20), over=(), laps=9, held=0, beside=0, more='', waits=True, load='others_cpu=97 others_cpu_peak=100', none=()):
+    rows = [r for r in good() if 'SWMEM phase' not in r]
+    clock = lambda s: f'[01:{s // 60:02d}:{s % 60:02d}.000]'   # noqa: E731
+    out = []
+    for lap in range(laps):
+        for s in range(10, 61, 10):
+            t = 60 * lap + s
+            bad = (lap, s) == at or (lap, s) in over
+            if s == 20 and lap in none:
+                continue
+            slow = f'slow=9 slow_tick=0 slow_worker=0 worker_frames=9 {load} slow_ms=900 slow_held=0 p99_free=70.0 slow_unseen_ms=0 tick_held_ms=0.0 feet_ms=0.0{more}'
+            out.append(f'{clock(t)} SWPTEST frames n=600 p50=17.5 p99={70.0 if bad else 20.0 + lap} max=99.0 tick_p99_us=900 tick_max_us=990 tick_cpu_p99_us=800 '
+                       + (slow if bad else 'slow=0 slow_tick=0 slow_worker=0 worker_frames=9'))
+            if bad:
+                out.append(f'{clock(t)} SWPTEST slow frames=9 ms=900 game_run=60 game_ready=100 held={held}')
+                if waits:
+                    out.append(f'{clock(t)} SWPTEST waits frames=9 ms=900 beside={beside}')
+        out.append(f'{clock(60 * lap + 60)} SWMEM phase={"flown" if lap == laps - 1 else "lap"} n={lap + 1} secs=60.00 s=1 commit={4000 + lap * 0.1:.1f} grew=0.1 pubs=4')
+    return rows[:-1] + out + rows[-1:]
+
+
+def ruled(**how):
+    return pa.analyze(pa.this_run(flown(**how)))
+
+
+r = ruled()
+check(r['ok'] and len(r['excused']) == 1 and '20 s into lap 6' in r['excused'][0] and ': 8 windows of other laps' in r['excused'][0]
+      and '(5 before it, 3 after), the worst p99 28.0 ms; 0 others' in r['excused'][0], f'a window its own run answers for: {r["excused"]} {r["why"]} {r["invalid"]}')
+check(any(x.strip().startswith(pa.EXCUSED + ' 01:05:20.000') for x in pa.table(r)[0]) and pa.table(r)[1], 'said with its time, and the run passes')
+for what, how in (('nine laps, four with a window there', {'none': range(4)}), ('the place next to it over in three laps', {'over': ((1, 20), (3, 20))}),
+                  ('waited beside a worker', {'beside': 30}), ('held by a worker', {'held': 30}), ('the waits not said', {'waits': False})):
+    r = ruled(**how)
+    check(not r['ok'] and not r['excused'] and r['invalid'] and not r['why'], f'{what}: still void, {r["excused"]} {r["why"]}')
+r = ruled(load='others_cpu=9 others_cpu_peak=20')
+check(r['why'] and not r['excused'], f'the machine not overloaded: a failure whatever the controls, {r["why"]}')
+r = ruled(more=' tick_held_ms=9.0')
+check(not r['ok'] and not r['excused'], 'the props\' tick in a wait of ours: not excused')
+# Run 12 of 2026-12-23, bigworld_run.log 9044: the props' tick 139 ms in a wait for its own build thread's end, on a machine overloaded all along.
+RUN12 = ('[17:17:25.089] SWPTEST stall ms=201 tick_us=151250 worker=1 top=batch:149416 game_run=5 game_ready=58 game_page=0 game_lock=0 game_wait=139 '
+         'unseen=0 tick_run=5 tick_ready=16 tick_page=0 tick_lock=0 tick_wait=139 worker_at=201 worker_run=0 worker_ready=0 held=139')
+at_end = lambda *more: (lambda rows: rows[:-1] + list(more) + rows[-1:])   # noqa: E731
+WAITS = ('SWPTEST waits frames=6 ms=408 game_why=6:262 render_run=10 render_ready=20 render_page=0 render_lock=200 render_wait=178 render_unknown=0 '
+         'render_why=37:200,15:178 beside=30 render_priority=9 game_base=8 render_base={} worker_base={}')
+said = verdict(at_end(WAITS.format(8, 9), WAITS.format(8, 9))(good()))
+check(any('6:262' in n and '37:200,15:178' in n and 'at a lock 200' in n for n in said['notes']) and not said['why'], 'both threads\' waits said by their reasons')
+broken('the build worker below the render thread', at_end(WAITS.format(9, 8)))
+grew = verdict(at_end('SWMEM grown n=23 since=4 bytes=16 begins= blocks=9 kb=0.1', 'SWMEM grown n=24 since=4 bytes=24 begins=EDF+1A3B8E0 blocks=90000 kb=2109.4')(good()))
+check(any('90000 more of 24 bytes (EDF+1A3B8E0)' in n and 'of 16 bytes' not in n for n in grew['notes']), 'the kinds that grew by the last lap said')
+left = verdict(at_end('SWMEM traced n=8 bytes=184 stacks=1 unnoted=90 lost=0', 'SWMEM leak n=7 bytes=184 blocks=796 first=0 by=EDF.dll+1',
+                      'SWMEM leak n=8 bytes=184 blocks=1592 first=EDF.dll+2,0 by=ucrtbase.dll+5<EDF.dll+12D85B0')(good()))
+check(any('1592 by ucrtbase.dll+5<EDF.dll+12D85B0' in n and '796' not in n for n in left['notes']), 'whose the blocks are that stay')
+broken('run 12\'s frame: the tick waited for its own worker', at_end(RUN12))
+broken('the same, by the plugin\'s own word', at_end(RUN12 + ' tick_held=139 feet_ms=0.0'))
+r = pa.analyze(pa.this_run(at_end(RUN12.replace('tick_wait=139', 'tick_wait=48') + ' tick_held=48 feet_ms=49.6')(good())))
+check(r['ok'], f'a landing\'s own wait, within its time: {r}')
+r = pa.analyze(pa.this_run(at_end(RUN12.replace('tick_wait=139', 'tick_wait=0') + ' tick_held=0 feet_ms=0.0')(good())))
+check(r['ok'], f'a wait outside the props\' tick is not its own: {r}')
 OVER, LOADED = 'tick_p99_us=8793', 'machine_cpu=61 machine_cpu_peak=97 commit_free_mb=430 commit_grew_mb=0 faults=9000 others_cpu=55 others_cpu_peak=91 game_grew_mb=0'
 
 
@@ -201,8 +293,10 @@ broken('the props\' processor time not measured on an overloaded machine', windo
 for name, machine in (('processors', 'machine_cpu=97 machine_cpu_peak=99 commit_free_mb=9000 commit_grew_mb=0 others_cpu=60 others_cpu_peak=91 game_grew_mb=0'),
                       ('commit', 'machine_cpu=40 machine_cpu_peak=50 commit_free_mb=430 commit_grew_mb=0 others_cpu=20 others_cpu_peak=30 game_grew_mb=100'),
                       ('page file', 'machine_cpu=40 machine_cpu_peak=50 commit_free_mb=9000 commit_grew_mb=4096 others_cpu=20 others_cpu_peak=30 game_grew_mb=100')):
-    r = pa.analyze(pa.this_run(window(OVER, 'tick_cpu_p99_us=700', machine)(good())))
+    r = pa.analyze(pa.this_run(window(OVER, 'tick_cpu_p99_us=700', machine + ' tick_held_ms=52.0 feet_ms=52.4')(good())))
     check(not r['ok'] and not r['why'] and len(r['invalid']) == 1, f'pushed aside on an overloaded machine ({name}): neither passed nor failed, {r}')
+broken('pushed aside on an overloaded machine, a tick in a wait for the plugin\'s own worker', window(OVER, 'tick_cpu_p99_us=700', LOADED + ' tick_held_ms=139.0 feet_ms=0.0'))
+broken('the same, the plugin not saying whether it waited', window(OVER, 'tick_cpu_p99_us=700', LOADED))
 # The game's own doing is no excuse: its threads on every processor, its commit the one that ran the machine short, or a plugin that does not say whose.
 for name, machine in (('its own processor time', 'machine_cpu=97 machine_cpu_peak=100 commit_free_mb=9000 commit_grew_mb=0 others_cpu=12 others_cpu_peak=30 game_grew_mb=0'),
                       ('its own commit', 'machine_cpu=40 machine_cpu_peak=50 commit_free_mb=430 commit_grew_mb=3000 others_cpu=12 others_cpu_peak=30 game_grew_mb=4000'),
@@ -212,6 +306,36 @@ r = pa.analyze(pa.this_run(window('tick_p99_us=900', 'tick_cpu_p99_us=700', LOAD
 check(r['ok'] and not r['invalid'], 'within the limit on an overloaded machine passes')
 broken('bodies left after teardown', replace('props=10 ms=300 own_bodies=0', 'props=10 ms=300 own_bodies=3'))
 broken('obstacles not released', replace('obstacles_live=11 obstacles_in=32', 'obstacles_live=10 obstacles_in=32'))
+PRAGUE = (9974.0, 9964.7, 9967.4, 9970.1, 9972.4, 9974.2, 9975.4, 9975.0)   # run 10 of 2026-12-23, the commit at each lap's end
+
+
+def _laps(commits, used=None, heap=2600.0):
+    """The laps' rows with these commits; `used`: the commit but for the heap's free room at each lap's end, told by heap= / heap_commit=."""
+    def change(rows):
+        out = [r for r in rows if 'SWMEM' not in r]
+        new = []
+        for n, c in enumerate(commits, 1):
+            told = '' if used is None else f' heap={heap:.1f} heap_commit={heap + c - used[n - 1]:.1f} walk_ms=90'
+            new.append(f'[00:01:{n:02d}] SWMEM phase=lap n={n} secs=54.0 s=10800 commit={c:.1f} grew=0.2 pubs=24{told}')
+            if told:
+                new.append(f'[00:01:{n:02d}] SWMEM props n={n} blocks=24 singles=300 fars=400 ready=80 obstacles=300 regs=8 slots=900 retired=0')
+        return out[:10] + new + out[10:]
+    return change
+
+
+broken('run 10\'s laps with no word of what is in use', _laps(PRAGUE))
+broken('run 10\'s laps, what is in use flat: the free room still 1.5 MB a lap in the later half', _laps(PRAGUE, [9900.0] * 8))
+LEVELS = (9974.0, 9964.7, 9968.7, 9971.7, 9973.2, 9973.9, 9974.2, 9974.4)
+levels = verdict(_laps(LEVELS, [9900.0] * 8)(good()))
+check(levels['ok'] and any('held at each lap\'s end: obstacles 300 300' in n for n in levels['notes']),
+      'laps with what is in use flat and the free room levelling off pass: ' + '; '.join(levels['why']))
+broken('the same laps, what is in use growing', _laps(PRAGUE, [9900.0 + 2.0 * k for k in range(8)]))
+broken('the heap\'s free room growing on and on', _laps([9900.0 + 2.0 * k for k in range(8)], [9900.0] * 8))
+broken('the same with one low reading at the end', _laps([9900.0 + 2.0 * k for k in range(7)] + [9910.0], [9900.0] * 8))
+broken('a lap that does not say what is in use, the commit growing', lambda rows: [
+    r.partition(' heap=')[0] if 'phase=lap n=5 ' in r else r for r in _laps(PRAGUE, [9900.0] * 8)(rows)])
+
+
 broken('obstacles not in the AI world', replace('held=26 in_world=26', 'held=26 in_world=3'))
 broken('no obstacle at all', lambda rows: [x for x in rows if 'SWPROP summary' not in x or 'stuck=0 singles=12' not in x] +
        ['[00:02:21] SWPROP summary blocks leasing=0 live=2 tearing=0 failed=0 stuck=0 singles=0 fars=2 going=0 obstacles_live=0 obstacles_in=0 obstacles_out=0 regs=12 reg_ids=12 reg_orphans=0 probe_regs=0 collapse_states=2'])

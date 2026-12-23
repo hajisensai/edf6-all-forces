@@ -97,6 +97,9 @@ constexpr std::size_t kCrashPieces=0x240,kPieceBody=0x8;
 constexpr std::size_t kBodyPosition=0x11b15b0,kBodyVelocity=0x11b1300,kBodyMass=0x11b13d0,kBodyFilter=0x11b1240;
 constexpr ULONGLONG kWatchMs=4000;
 constexpr std::size_t kWatchPieces=4,kMostWatched=32;
+// The stock's own budget for debris (docs/building-collapse-re.md §2.2) as the two lines of the trace say it: over it the stock makes a
+// part's CrashModel of nothing, or sinks the pieces that lie there.
+float DebrisLoad() noexcept { return At<float>(image,kDebrisLoad); }
 struct Watched { WeakRef crash;ULONGLONG since=0; };
 std::vector<Watched> watched;
 void WatchDebris(void* crash) {
@@ -123,8 +126,8 @@ void TraceDebris() {
             const float* v=reinterpret_cast<Vector>(image+kBodyVelocity)(body);
             const float kg=reinterpret_cast<float(__fastcall*)(void*)>(image+kBodyMass)(body);
             const unsigned filter=reinterpret_cast<std::uint32_t(__fastcall*)(void*)>(image+kBodyFilter)(body);
-            if(p && v)Log("BUILDING PIECE crash=%p piece=%zu body=%p t=%llu y=%.2f at=(%.2f,%.2f) v=(%.2f,%.2f,%.2f) kg=%.0f filter=%08x",crash,k,
-                          body,now-w.since,p[1],p[0],p[2],v[0],v[1],v[2],kg,filter);
+            if(p && v)Log("BUILDING PIECE crash=%p piece=%zu body=%p t=%llu y=%.2f at=(%.2f,%.2f) v=(%.2f,%.2f,%.2f) kg=%.0f filter=%08x load=%.0f",crash,k,
+                          body,now-w.since,p[1],p[0],p[2],v[0],v[1],v[2],kg,filter,DebrisLoad());
         }
     }
 }
@@ -164,8 +167,8 @@ void* __fastcall SpawnDebris(void* manager,const float* matrix,void* params) {
     if(Traced()) {
         const auto* crash=static_cast<const Byte*>(made);
         const long long pieces=Readable(crash,0x238) ? (At<const Byte*>(crash,0x230)-At<const Byte*>(crash,0x228))/16 : -1;
-        Log("BUILDING DEBRIS spawn at=(%.1f,%.1f,%.1f) crash=%p pieces=%lld group=%u",matrix ? matrix[12] : 0.f,matrix ? matrix[13] : 0.f,
-            matrix ? matrix[14] : 0.f,made,pieces,group);
+        Log("BUILDING DEBRIS spawn at=(%.1f,%.1f,%.1f) crash=%p pieces=%lld group=%u load=%.0f live=%d",matrix ? matrix[12] : 0.f,matrix ? matrix[13] : 0.f,
+            matrix ? matrix[14] : 0.f,made,pieces,group,DebrisLoad(),At<int>(image,kDebrisPieces));
         if(pieces>0)WatchDebris(made);
     }
     return made;

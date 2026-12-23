@@ -1,6 +1,6 @@
 """The big world's live acceptance, one command, one launch of the game, PASS / FAIL by itself (docs/streamworld-re.md §14.7):
 
-  python tests/autopilot/bigworld_run.py [--place sakae] [--stages objects,track,...] [--dry]
+  python tests/autopilot/bigworld_run.py [--place sakae] [--stages objects,track,...] [--normal-priority] [--dry]
 
 It waits for the game queue (pylib/gamelease.py), mounts All Forces (tools/allforces_launch.py), puts this build's two plugins, this
 build's test range ground, the place's ground, buildings and woods (made here as the installer makes them) and four missions in, and
@@ -14,9 +14,10 @@ judges each):
                          shift      the worlds moved under a tank at rest, two ways: along with their boxes and
                                     back, and the game's way, the boxes staying
                          creep      only when named: why an empty tank does not come to rest. A tank on the level and one on a slope,
-                                    here and then on the stock plain (a fourth mission): what of ours writes the turret switched off,
+                                    here and then on the stock plain (the fourth mission): what of ours writes the turret switched off,
                                     then everything of ours, then the turret's say in the game's own test for rest; the worlds
                                     moved 9 and 27 km off (src/creep_probe_logic.h)
+  the stock plain        swap       a stock map after the streamed one and before the place's: the physics worlds' size there and back
   PLACE's own ground     place      soldiers round real buildings, one building's fall storey by storey, then 8 laps of the track over
                                     ground, buildings and woods: what was destroyed comes back destroyed; frames, memory
                          landing    3 km in one line and down onto the ground
@@ -35,9 +36,11 @@ back what a killed run left. The four missions stand in rows of the test range's
 PvP presets), so the installed test range must have been put in once; nothing else of it is relied on.
 
 --stages: only these (in the order above). --dry: everything made and checked, nothing of the game touched.
+--normal-priority: the game at normal priority, no higher (default: below normal, drive.BELOW_NORMAL); the priority it was found at is in
+the result either way (build/bigworld_run.json, and a line of the output).
 Needs build.cmd's two plugins and `cmake --build build --target EDF6Autopilot`. The game must be closed. Kept in build/: bigworld_run.log
 (this launch's plugin rows), bigworld_run_autopilot.log, bigworld_run.json (the stages, for bigworld_analyze.py) and bigworld_shots/.
-About 35 minutes (2026-12-22, with what battle and win take, not run to their end yet: some 5); `--stages creep` alone about 6. Each
+About 33 minutes (run 6 of 2026-12-22 took 31 with every stage; swap's load and the far corners' probe came after it); `--stages creep` alone about 6. Each
 stage's time is printed at the end. Exit code: 0 when every stage passed and everything is put back, else 1.
 """
 from __future__ import annotations
@@ -66,6 +69,7 @@ import make_edf5_campaign as packs  # noqa: E402
 import streamworld  # noqa: E402
 import streamworld_objects_run as objects_run  # noqa: E402
 import streamworld_place  # noqa: E402
+import world_fit  # noqa: E402
 
 BUILD = os.path.join(drive.ROOT, 'build')
 WORK = os.path.join(BUILD, 'bigworld_run')          # what is put in, made here
@@ -80,14 +84,17 @@ ROWS = packs.definition_keys(packs.RANGE)[:4]        # open ground, the place's 
 TRACK_M, PLACE_M, PLACE_SPEED = 50000, 88000, 200    # the props' memory rule (streamworld_props_analyze.LEAST_LAPS) wants 8 laps of 10.8 km
 RUN_ENDED = ('SWRUN done', 'SWRUN stop', 'SWRUN request refused', 'SWRUN refused')
 MISSION_OF = {**dict.fromkeys(('objects', 'track', 'straight', 'shift', 'creep'), 0), **dict.fromkeys(('place', 'landing'), 1),
-              **dict.fromkeys(('battle', 'win'), 2)}
+              **dict.fromkeys(('battle', 'win'), 2), 'swap': 3}
 LOAD_S = 600
+STOPPED = ('SWRUN stop: asked', 'SWRUN idle', 'SWRUN refused: the streamed ground')
+STOP_S = 30.0
+SWAP_S = 90.0      # from the stock plain's start to its first frame
 
 
 def limits(asked: dict) -> dict[str, float]:
     """The longest each stage's probe may take, its map's load along with it (creep: on each of its two grounds)."""
     return {'objects': objects_run.longest(asked) if asked else 0, 'track': 400 + TRACK_M / 400, 'straight': 180 + analyze.STRAIGHT_M / 400,
-            'shift': 260, 'creep': analyze.CREEP_S, 'place': 700 + PLACE_M / PLACE_SPEED, 'landing': 180 + analyze.LANDING_M / 100,
+            'shift': 260, 'swap': SWAP_S, 'creep': analyze.CREEP_S, 'place': 700 + PLACE_M / PLACE_SPEED, 'landing': 180 + analyze.LANDING_M / 100,
             'battle': bigworld_watch.LIVE_S + 14 + 30 + 20 + 1 + 26,     # src/streamworld.cpp AwayStep: 14 s there, 30 s away, 20 s home, 1 s away
             'win': 1200}
 
@@ -99,7 +106,7 @@ def map_names(place: str) -> tuple[str, ...]:
 
 
 def options(argv: list[str]) -> dict:
-    o = {'place': 'sakae', 'stages': analyze.STAGES, 'dry': False}
+    o = {'place': 'sakae', 'stages': analyze.STAGES, 'dry': False, 'normal': False}
     rest = list(argv)
     while rest:
         a = rest.pop(0)
@@ -112,6 +119,8 @@ def options(argv: list[str]) -> dict:
                 raise SystemExit(f'unknown stage in {",".join(named)}: {",".join(analyze.ALL)}')
         elif a == '--dry':
             o['dry'] = True
+        elif a == '--normal-priority':
+            o['normal'] = True
         else:
             raise SystemExit(f'unknown option {a}\n{__doc__}')
     if o['place'] not in bigworld_mission.plans():
@@ -204,6 +213,7 @@ class Stages:
         self.since = 0                      # the plugin's rows when the mission was asked for
         self.dead: dict[int, str] = {}      # a mission nothing more can be run in: why
         self.over: str | None = None        # nothing at all can: why
+        self.left: int | None = None        # the mission a stage that did not come to its end may still run in
 
     def rows(self) -> list[str]:
         return launch_log.rows_since(self.log, self.start)
@@ -263,6 +273,17 @@ class Stages:
         self.dead[mission] = f'mission {name}: {why}'
         return self.dead[mission]
 
+    def stop(self) -> str | None:
+        """What the last stage left running stopped, so that this one can begin (else `SWRUN refused: a run is going`): None, or why not."""
+        if self.left != self.mission:      # nothing left, or in a mission that is over
+            return None
+        first = len(self.rows())
+        drive.command(self.game, 'probe streamworld stop', self.gate)
+        why = self.wait(lambda: any(t in r for r in self.rows()[first:] for t in STOPPED), STOP_S, lambda: None)
+        if not why:
+            self.left = None
+        return why and f'what the stage before left running could not be stopped: {why}'
+
     def ask(self, name: str, first: int) -> str | None:
         """The stage's probe handed over and waited for: None, or why it is not over."""
         def send(*lines: str) -> None:
@@ -271,7 +292,7 @@ class Stages:
             send(self.probe)
             return self.ended(name, first, objects_run.ENDED)
         if name == 'track':
-            send(f'probe streamworld racetrack dist={TRACK_M} speed=400 slots=9 digs=3 tow=1')
+            send(f'probe streamworld racetrack dist={TRACK_M} speed=400 slots=9 digs=3 tow=1 outer=1')
             return self.ended(name, first, RUN_ENDED)
         if name == 'straight':
             send(f'probe streamworld straight dist={analyze.STRAIGHT_M:.0f} speed=400')
@@ -281,6 +302,8 @@ class Stages:
             # caches thrown away, which nothing but the probe does: ask for it by hand if B is ever red
             send('probe swshift mode=AB d=2000 n=6 wait=10')
             return self.ended(name, first, ('SWSHIFT done', 'SWSHIFT stop:', 'SWSHIFT request refused', 'SWSHIFT refused'))
+        if name == 'swap':
+            return self.ended(name, first, (analyze.FIRST[name],))     # no probe: the plugin says it at the first frame
         if name == 'creep':
             for mission in (0, 3):   # the streamed ground, the stock plain
                 why = self.enter(mission)
@@ -294,17 +317,14 @@ class Stages:
             return None
         if name == 'place':
             send('probe swprops destroy=6 break=4 settle=60 walk=3 storeys=1',
-                 f'probe streamworld racetrack dist={PLACE_M} speed={PLACE_SPEED} slots=9 digs=3 tow=1')
+                 f'probe streamworld racetrack dist={PLACE_M} speed={PLACE_SPEED} slots=9 digs=3 tow=1 outer=1')
             return self.ended(name, first, RUN_ENDED)
         if name == 'landing':
             send(f'probe streamworld straight dist={analyze.LANDING_M:.0f} speed=100 alt=200')
             return self.ended(name, first, ('SWRUN straight done', *RUN_ENDED[1:]))
         if name == 'battle':
             send('probe streamworld away')
-            why = self.ended(name, first, ('SWBATTLE return', *RUN_ENDED[1:]))
-            if not why:
-                time.sleep(10)   # some of the fight after it
-            return why
+            return self.ended(name, first, ('SWBATTLE over', *RUN_ENDED[1:]))
         seen = len(drive.rows(self.game))
         send(drive.cycle_command(1, 3600, False), 'probe streamworld win')
         why = self.ended(name, first, ('SWRUN stop: win', 'SWRUN refused', 'SWRUN request refused'),
@@ -324,9 +344,11 @@ class Stages:
         stage['machine'] = {'before': machine_load.between(before, began)}
         print(f'    {machine_load.text(stage["machine"]["before"])}', flush=True)
         try:
-            stage['why'] = self.enter(MISSION_OF[name]) or self.ask(name, first)
+            stage['why'] = self.enter(MISSION_OF[name]) or self.stop() or self.ask(name, first)
         except drive.RunEnded as e:
             stage['why'] = self.over = str(e)
+        if stage['why']:
+            self.left = self.mission
         stage['rows'][1] = len(self.rows())
         stage['machine']['over'] = machine_load.between(began, machine_load.look())
         stage['secs'] = stage['machine']['over']['secs']
@@ -368,6 +390,7 @@ def launch(game: str, o: dict, items: list[str], probe: str, asked: dict) -> tup
     run.mission = first
     settings = tuple('Debug=1' if s == 'Debug=0' and first == 2 else s for s in INI)
     rc = 1
+    drive.BELOW_NORMAL = not o['normal']
     try:
         rc = drive.run(game, f'range:{first}' if first else 'range', 1, longest(o, asked), PILOT, place=tuple(unlike(game, items)), ini=settings,
                        during=run, gate=gate)
@@ -384,6 +407,11 @@ def launch(game: str, o: dict, items: list[str], probe: str, asked: dict) -> tup
             if drive.anything_left(game) and not drive.restore_placed(game):
                 left.append(f'not everything is put back: {drive.placed_dir(game)}')
     return rc, run.done, left
+
+
+def save(run: dict) -> None:
+    with open(SAVED, 'w', encoding='utf-8', newline='\n') as f:
+        json.dump(run, f, indent=1)
 
 
 def main(argv: list[str]) -> int:
@@ -415,6 +443,7 @@ def main(argv: list[str]) -> int:
             if gone:
                 print('\n'.join(['the test range is not installed whole:', *gone]))
                 return 1
+            stock = world_fit.big_world(drive.ini_with(game, INI))
             rc, stages, left = launch(game, o, items, probe, asked)
         finally:
             if drive.game_pids():
@@ -427,10 +456,12 @@ def main(argv: list[str]) -> int:
     if shots:
         mine = objects_run.collect_shots(objects_run.analyze.this_run(rows[shots['rows'][0]:shots['rows'][1]]), SHOTS)
         shots['shots'] = objects_run.judge_shots(mine, SAMPLE, SHOTS, objects_run.row_items(asked['row'])) if mine else None
-    with open(SAVED, 'w', encoding='utf-8', newline='\n') as f:
-        json.dump({'asked': o['stages'], 'stages': stages}, f, indent=1)
-    lines, ok = analyze.judge(rows, stages, o['stages'])
+    saved = {'asked': o['stages'], 'stages': stages, 'ini': stock, 'priority': {'asked': drive.CLASSES[drive.wanted_class()], 'found': drive.priority}}
+    save(saved)   # before the verdict: a judge that breaks leaves what it broke on
+    lines, ok = analyze.judge(rows, stages, o['stages'], stock)
+    save(saved | {'verdict': lines})
     print('\n'.join(lines))
+    print(f'the game at {drive.priority or "unknown"} priority ({drive.CLASSES[drive.wanted_class()]} asked)')
     if rc:
         print(f'FAIL drive.py rc {rc} (said above)')
     for why in left:

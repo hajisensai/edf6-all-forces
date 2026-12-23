@@ -804,10 +804,11 @@ inline void TrackAt(double xh,double zh,double s,double* x,double* z) noexcept {
 //                                the soldier warped along +x from where it stands for dist m, the room's origin moved each
 //                                time it is shiftat m from it (the players' own rule, streamworld_origin.h, with a nearer
 //                                threshold), a parked tank left at the start; then it comes down and lands
+//   stop                         whatever runs is over (SWRUN stop: asked), or nothing does (SWRUN idle)
 //   far [DIST]                   a shell lobbed from over the player to DIST m along +x, or past the window if that is farther:
 //                                taken over, its crater in the edit table when it lands, and in its block's build
 struct ProbeRequest {
-    enum Kind : int { kNone,kStatus,kDig,kTrack,kFar,kAway,kStraight,kWin } kind=kNone;
+    enum Kind : int { kNone,kStatus,kDig,kTrack,kFar,kAway,kStraight,kWin,kStop } kind=kNone;
     double x=0,z=0,radius=20.0,depth=6.0;
     double dist=50000.0,speed=400.0,alt=150.0,xh=1700.0,zh=1000.0,r=600.0;
     int slots=9,digs=3;
@@ -816,6 +817,7 @@ struct ProbeRequest {
     int tow=0;          // 1: the player's soldier is towed round the track (its velocity written, as the parachute's): the
                         // foci are the game's own (the player and its 3 s look-ahead), the camera and the move area
                         // follow a real object
+    int outer=0;        // 1: first the bodies at the far corners of the physics worlds (streamworld_outer.h)
 };
 // The `win` probe's waves (streamworld.cpp WinStep), looked at every tick. The foes that come together (no more of them for quietMs) are
 // one arrival: a wave when nobody but the struck was there, landed on the standing wave otherwise (what a transport drops). A wave stands
@@ -895,6 +897,8 @@ inline bool ParseProbe(const char* args,ProbeRequest& out,const char** why) {
         if(number(&r.dist) && !(r.dist>=100.0 && r.dist<=100000.0))return fail("far: DIST out of range (100..100000)");
     } else if(word("away")) {
         r.kind=ProbeRequest::kAway;
+    } else if(word("stop")) {
+        r.kind=ProbeRequest::kStop;
     } else if(word("win")) {
         r.kind=ProbeRequest::kWin;
     } else if(word("straight")) {
@@ -930,7 +934,8 @@ inline bool ParseProbe(const char* args,ProbeRequest& out,const char** why) {
             else if(key=="slots")r.slots=static_cast<int>(v);else if(key=="digs")r.digs=static_cast<int>(v);
             else if(key=="hold")r.hold=v;
             else if(key=="tow"){if(v!=0.0 && v!=1.0)return fail("racetrack: tow is 0 or 1");r.tow=static_cast<int>(v);}
-            else return fail("racetrack: unknown option (dist speed alt xh zh r slots digs hold tow)");
+            else if(key=="outer"){if(v!=0.0 && v!=1.0)return fail("racetrack: outer is 0 or 1");r.outer=static_cast<int>(v);}
+            else return fail("racetrack: unknown option (dist speed alt xh zh r slots digs hold tow outer)");
         }
         if(!(r.dist>0 && r.dist<=1e6) || !(r.speed>0 && r.speed<=2000) || !(r.alt>=0 && r.alt<=2000) || !(r.xh>=100) ||
            !(r.zh>=100) || !(r.r>=0 && r.r<=4096) || r.slots<2 || r.slots>kPoolSlots || r.digs<0 || r.digs>8 ||

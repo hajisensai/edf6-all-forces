@@ -91,7 +91,7 @@ inline const char* StoreyStructure(const unsigned char* data,std::size_t bytes,c
     if(m.parts.size()!=count || m.links.size()+1!=count)return "a template's structure does not have its parts (a contact each storey)";
     for(std::uint32_t k=0;k<count;++k) {
         std::int32_t kind;
-        std::memcpy(&kind,parts+static_cast<std::size_t>(k)*816,4);
+        std::memcpy(&kind,parts+static_cast<std::size_t>(k)*kPartBytes,4);
         if(m.VisualOnly(k) || (m.parts[k].anchored!=0)!=(k==0))return "a template's structure: not part 0 alone on the ground (or a visual part)";
         if(m.sourceModes[k]!=static_cast<std::uint16_t>(kind) || (m.sourceModes[k]&255u)!=0)
             return "a template's structure: a part is not a type-0 shell of the template part's kind";
@@ -268,7 +268,7 @@ private:
     static const char* Check(const std::vector<unsigned char>& b) noexcept {
         using detail::Get;
         if(b.size()<kHeadBytes || std::memcmp(b.data(),kMagic,4)!=0 || Get<std::uint32_t>(b.data()+4)!=kVersion)
-            return "not an SWPR version 5 file";
+            return "not an SWPR version 6 file";
         const std::uint32_t nt=Get<std::uint32_t>(b.data()+8),nb=Get<std::uint32_t>(b.data()+12),np=Get<std::uint32_t>(b.data()+16),
                             tbytes=Get<std::uint32_t>(b.data()+20),nf=Get<std::uint32_t>(b.data()+24);
         if(Get<std::uint32_t>(b.data()+28))return "the header's reserved field is not 0";
@@ -944,6 +944,23 @@ inline bool ItemWant(bool singles,bool keep,bool placed) noexcept { return singl
 inline bool BuildFirst(bool want,double dist,bool otherWant,double otherDist) noexcept {
     return want!=otherWant ? want : dist<otherDist;
 }
+// A batch and how many are out at once (one being built, the next behind it: no wait for a tick between).
+inline constexpr std::size_t kBatchMost=32,kBatches=2;
+// What stands in the near radius of the player now is attached whatever else the tick took, this many of it at least (10-20 us each on the
+// thread's own clock: under a millisecond), before anything further off. The tick's budget is the wall clock's: a tick another program
+// took the processor from (82 ms in run 10 of 2026-12-23), or a landing's that waited for the worker (4.6 ms there), had none of it left,
+// so one was attached, and four laid out, and the walls beside the player came four a frame.
+inline constexpr std::size_t kAttachLeast=64;
+inline std::size_t AttachLeast(std::size_t here) noexcept { return (std::max)(std::size_t{1},(std::min)(here,kAttachLeast)); }
+// One kept back for a body in its place comes after those not, whichever was looked at longest ago first: a look counts as one attached
+// (it costs as much), so a row of them neither runs on past the budget nor keeps the ones behind them out.
+struct AttachTurn { bool here=false,waits=false; std::uint64_t looked=0; double dist=0; };
+inline bool AttachFirst(const AttachTurn& a,const AttachTurn& b) noexcept {
+    if(a.here!=b.here)return a.here;
+    if(a.waits!=b.waits)return b.waits;
+    if(a.waits && a.looked!=b.looked)return a.looked<b.looked;
+    return a.dist<b.dist;
+}
 
 // ---------------------------------------------------------------------------------------------------- let go and back
 // An item's life: idle (nothing laid out) -> queued (laid out, in the worker's batch) -> ready (its Preload built) ->
@@ -956,6 +973,12 @@ inline constexpr std::uint64_t kHoldMs=3000;
 // Whether a block is held when the player jumps: one live a tick ago (`tornNow`: let go in this very tick, before the jump was seen),
 // however often it was held before. One let go earlier was not near the player any more: its units' near is of then.
 inline bool HoldAnew(bool active,bool tearing,bool tornNow) noexcept { return active || (tearing && tornNow); }
+// Whether a block whose record went (every item of it let go since `tornAt`) was flown away from, so the same way round takes it down
+// again: it had props standing, and the player had not jumped within `windowMs` before (`jumpAt`; 0: never). A block that only left the
+// stream's window and stayed within the prefetch's reach never comes here: it is brought back with all that stood in it.
+inline bool FlownFrom(bool placed,std::uint64_t jumpAt,std::uint64_t tornAt,std::uint64_t windowMs) noexcept {
+    return placed && !(jumpAt && tornAt<jumpAt+windowMs);
+}
 // A block's items let go, a share a tick: `take(i)` for each placed or ready one while `more()`, those held passed over until the hold
 // ends (`holding`). True: none left to take (the going ones may still be about).
 struct TearWalk {

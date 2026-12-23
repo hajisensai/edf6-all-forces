@@ -780,6 +780,20 @@ class Shots(unittest.TestCase):
         late = rows[:3] + [r.replace('[10:00:05', '[10:00:15') for r in rows[3:]]
         self.assertFalse(bs.collapse(late)['ok'])
 
+    def test_debris_over_the_stock_budget(self) -> None:
+        bs = self.bs
+        rows = self.collapse_rows()
+        self.assertIsNone(bs.over_budget(rows))                        # an old log says no load: nothing is excused
+        spawn = '[10:00:05.400] BUILDING DEBRIS spawn at=(1.0,3.1,2.0) crash=0000 pieces={} group=3 load={} live=12'
+        self.assertIsNone(bs.over_budget([*rows, spawn.format(3, 5000)]))      # made all the same
+        self.assertIsNone(bs.over_budget([*rows, spawn.format(-1, 120)]))      # refused, not for the load: a fault of ours
+        self.assertIn('1 次', bs.over_budget([*rows, spawn.format(-1, 5000)]))
+        self.assertIsNone(bs.over_budget([spawn.format(-1, 5000), *rows]))     # before the hit
+        piece = '[10:00:06.000] BUILDING PIECE crash=1 piece={} body=2 t={} y=1.00 at=(1.00,2.00) v=(0.00,0.00,0.00) kg=5 filter=00000018 load={}'
+        self.assertIsNone(bs.over_budget([*rows, *(piece.format(k, 16, 400) for k in range(40))]))   # one frame
+        self.assertIsNone(bs.over_budget([*rows, *(piece.format(0, 16 * k, 160) for k in range(40))]))
+        self.assertIn('40 帧', bs.over_budget([*rows, *(piece.format(0, 16 * k, 400) for k in range(40))]))
+
     def test_storey_collapse_needs_its_photos(self) -> None:
         bs = self.bs
         report = bs.judge(self.collapse_rows(), {})

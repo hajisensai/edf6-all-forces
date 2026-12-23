@@ -496,7 +496,7 @@ void PanoramicTrim(void* drawer,void* ctx,float cw,const CockpitScreens& screens
 void DrawCockpitScreens(void* drawer,void* ctx,Text* t,const float* vp,float width,float height,float s,const Snapshot& snap,
                     Line* lines,int* at) noexcept {
     float eye[3],dir[3];
-    if(!RayOf(vp,eye,dir))return;
+    if(!screenview::Ray(vp,0.0,0.0,eye,dir))return;
     CockpitScreens screens=snap.scr;
     OrientScreens(screens,vp,dir);
     const ScreenFeed feed=FeedOf(snap);

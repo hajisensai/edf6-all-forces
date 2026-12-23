@@ -47,12 +47,17 @@ def run(**bad):
         hitch = bad.get('hitch') and k == 6   # a 289 ms frame: the soldier 80 m behind (its lead 80), the camera 74 m off
         lag = 80.0 if hitch else 250.0 if bad.get('lagging') else 12.0
         lead = 80.0 if hitch else 13.3
+        cam = '74.3' if hitch else '300.0' if bad.get('lost_cam') and k == 5 else '8.0'
+        if k < bad.get('blind', 0) or k == bad.get('blind_at'):
+            cam = 'nan'
+        elif k == 0 and bad.get('first_cam'):
+            cam = bad['first_cam']
         rows.append(f'[12:00:{k * 0.1:06.3f}] SWPROBE t={k * 0.1:.2f} s={k * 40.0:.1f} x={k * 40.0:.2f} z=0.00 y=250.00 ray={ray} '
                     f'surf={100.0 + 0.001 * k:.4f} height={100.02 + 0.001 * k:.4f} sample={100.02 + 0.001 * k:.4f} pool=1 '
                     f'live=9 ms={ms:.3f} pubs=1 player_y={py:.4f} player_surf=50.0000 '
                     f'commit={8000.0 + (63.0 if bad.get("step") and k >= 20 else 0.0):.1f} '
                     f'tow_lag={lag if bad.get("tow") else "nan"} lead={lead if bad.get("tow") else "nan"} '
-                    f'cam={74.3 if hitch else 300.0 if bad.get("lost_cam") and k == 5 else 8.0:.1f} '
+                    f'cam={cam} '
                     f'tick_ms={289 if hitch else 17}')
         if k == 20:
             rows.append('[12:00:02.010] JET v=1 fighter chase')
@@ -160,7 +165,8 @@ def over(**f):
     if f.get('said', True):
         rows.insert(i + 1, f'[12:00:00.700] SWOVER x=280.00 z=0.00 slot={x["slot"]} body=77 flags=0x2 fixed={x["fixed"]} top=116.1900 '
                            f'box=(270.00,99.00,-9.00..290.00,116.19,9.00) object={x["object"]} object_off=3.10 object_box={x["object_box"]} bodies=1 '
-                           f'under={x["under"]:.4f} under_pool={x["under_pool"]}')
+                           f'under={x["under"]:.4f} under_pool={x["under_pool"]}' + (
+                               f' grown={x["grown"]} root_x={x.get("root_x", 280.04)} root_y={x.get("root_y", 100.147)} root_z=0.01' if 'grown' in x else ''))
     return sa.analyze(sa.this_run(rows), dist=1000.0, place=f.get('place', False))
 
 
@@ -171,6 +177,15 @@ for f in ({'fixed': 1}, {'object': '0x0'}, {'object_box': 40.0}, {'object_box': 
     r = over(**f)
     check(not r['pass'] and len(r['over']) == 1 and any('no business there' in w for w in r['why']),
           f'a fixed body, or one that is no object\'s, over open ground fails: {f}')
+# The trunk of run 16 (2026-12-23, x=1212.4 z=-1000): a tree of the range's own, rooted in its ground. The game's table says so, no number.
+check(over(fixed=1, grown='tree')['pass'], 'a tree the map grew, rooted in the ground under it, may stand there')
+for f in ({'grown': 'none'}, {}, {'grown': 'small_object'}, {'grown': 'tree', 'root_y': 97.2}, {'grown': 'tree', 'root_y': 106.4}, {'grown': 'tree', 'root_x': 290.0},
+          {'grown': 'tree', 'root_y': 'nan'}):
+    r = over(fixed=1, **f)
+    check(not r['pass'] and any('no business there' in w for w in r['why']), f'no plant of the map\'s, or one off its ground, fails: {f}')
+r = over(fixed=1, place=True, grown='tree')
+check(any('no business there' in w for w in r['why']), 'a plant of the base map fails on a real place, wherever it stands')
+check(over(fixed=1, place=True, grown='none')['why'] == over(place=True)['why'], 'a place\'s own tree is none of the base map\'s')
 check(over(fixed=1, place=True)['why'] == over(place=True)['why'], 'a real place\'s building is fixed and may stand there')
 check(not over(said=False)['pass'], 'a ray off the ground with nothing said fails')
 check(not over(under=100.057)['pass'], 'the block under it 5 cm off fails as anywhere')
@@ -224,6 +239,13 @@ check(r['pass'] and r['cam'] == 74.3 and r['worst_tick_ms'] == 289,
 check(not verdict([x.replace(' lead=13.3', '') for x in run(tow=True)]), 'towed: samples without the lead fail')
 check(not verdict(run(tow=True, lagging=True)), 'towed: the soldier 250 m behind the track point fails')
 check(not verdict(run(tow=True, lost_cam=True)), 'towed: the camera 300 m off the soldier fails')
+# Run 8 of 2026-12-23: the first sample after the warp to the track's start read the view drawn before it (6314 m), the other 1057 were right.
+lost = sa.analyze(sa.this_run(run(tow=True, first_cam='6314.0')), dist=1000.0)
+check(not lost['pass'] and any('in 1 of 40 samples' in w for w in lost['why']), f'towed: the view before the warp fails and is counted: {lost["why"]}')
+check(verdict(run(tow=True, first_cam='nan')), 'towed: no view drawn yet at the first sample passes')
+check(not verdict(run(tow=True, first_cam='nan', blind=6)), 'towed: six samples without a view fail')
+check(not verdict(run(tow=True, blind_at=20)), 'towed: a camera lost on the way fails')
+check(not verdict(run(tow=True, blind=99)), 'towed: never a camera fails')
 check(not verdict(run(tow=True, never=True)), 'towed: never at the track\'s start fails')
 check(verdict(run(lagging=True)) and not sa.analyze(sa.this_run(run()), dist=1000.0)['tow'], 'not towed: no tow criteria')
 check(not verdict(run(late=True)), 'a focus\'s block 900 ms late fails')
@@ -276,9 +298,10 @@ check(not on_place(under)['pass'] and not on_place(run(hole=True))['pass'] and n
 check(on_place(run(ref_off=True))['pass'] == on_place(run())['pass'], 'a place: the reference tank on something')
 check(not on_place(run(jump_fell=True))['pass'], 'a place: a soldier warped through the ground')
 place = ["1 STREAMWORLD place AF_PLACE_PRAGUE: the script's PreloadMap is given app:/Map/AF_STREAM_RANGE.mac",
-         '2 STREAMWORLD map AF_PLACE_PRAGUE: x.STREAM, 100 blocks', '3 BIGWORLD standing half=20580 top=32768 want=20580 rebuilt=1: a streamed place',
+         '2 STREAMWORLD map AF_PLACE_PRAGUE: x.STREAM, 100 blocks', '3 BIGWORLD standing half=20580 top=32768 want=20580 resized=1: a streamed place',
          "4 STREAMWORLD place prague: site prague's heights and cover read in 25 ms (0.9 MB + 2.2 MB of the packs)",
          "5 STREAMWORLD place AF_PLACE_PRAGUE: the script's Map is given app:/Map/AF_STREAM_RANGE.mac",
+         "5 STREAMWORLD place AF_PLACE_PRAGUE: its base map's own plants are left out",
          "6 STREAMWORLD live on AF_PLACE_PRAGUE: the player's block (0,0) laid",
          *(f'7 STREAMWORLD far tile {n}: corner (-8,-8), 32 m cells, built in 8.0 ms' for n in range(5)),
          '8 SWPROP place AF_PLACE_PRAGUE: 93 files, 120.4 MB checked in 400 ms',
@@ -286,20 +309,21 @@ place = ["1 STREAMWORLD place AF_PLACE_PRAGUE: the script's PreloadMap is given 
          '9 SWPROP ready block=(0,0) props=90 singles=90 fars=20 skipped=0 failed=0 ms=40']
 check(sa.place_problems(place, 'prague') == [], 'a place loaded: nothing missing')
 check(all(len(sa.place_problems(place[:i] + place[i + 1:], 'prague')) == 1 for i in (0, *range(2, len(place)))), 'each missing row is said')
-check(len(sa.place_problems(place, 'sakae')) == 6, 'another place\'s rows do not count')
+check(len(sa.place_problems(place, 'sakae')) == 7, 'another place\'s rows do not count')
 check(sa.place_problems(place + ['7 STREAMWORLD refused: x'], 'prague') == ['STREAMWORLD refused: x'], 'a refusal is said')
 check(len(sa.place_problems(place + ['9 SWPROP ready block=(1,0) props=2 singles=1 fars=0 skipped=0 failed=1 ms=4'], 'prague')) == 1, 'a tree that failed is said')
-# A place after a place finds the worlds its size already: `rebuilt=0` is as good, another size is not, whatever was wanted of them.
+# A place after a place finds the worlds its size already: `resized=0` is as good, another size is not, whatever was wanted of them.
 def stood(row):
     return sa.place_problems([r if 'BIGWORLD' not in r else row for r in place], 'prague')
 
 
-check(stood('3 BIGWORLD standing half=20580 top=32768 want=20580 rebuilt=0: a streamed place') == [], 'the last place\'s worlds serve')
-check(all(len(stood(r)) == 1 for r in ('3 BIGWORLD standing half=65636 top=32768 want=20580 rebuilt=0: a streamed place',
+check(stood('3 BIGWORLD standing half=20580 top=32768 want=20580 resized=0: a streamed place') == [], 'the last place\'s worlds serve')
+check(all(len(stood(r)) == 1 for r in ('3 BIGWORLD standing half=65636 top=32768 want=20580 resized=0: a streamed place',
+                                       '3 BIGWORLD standing half=20580 top=20580 want=20580 resized=0: a streamed place',
                                        "3 BIGWORLD standing half=-1 top=-1 want=20580: the worlds' own bounds cannot be read: a streamed place",
-                                       '3 BIGWORLD the physics world built again at +-20580 m, up to 32768 (was +-3000): a streamed place')),
-      'worlds of another size, unreadable, or only said to be built')
-check(len(sa.place_problems([*place[:2], '2 BIGWORLD standing half=20580 top=32768 want=20580 rebuilt=1: x', *place[3:], '9 BIGWORLD standing half=65636 top=32768 want=20580 rebuilt=0: x'],
+                                       '3 BIGWORLD the physics world\'s bounds are +-20580 m, up to 32768 (were +-3000): a streamed place')),
+      'worlds of another size, unreadable, or only said to be changed')
+check(len(sa.place_problems([*place[:2], '2 BIGWORLD standing half=20580 top=32768 want=20580 resized=1: x', *place[3:], '9 BIGWORLD standing half=65636 top=32768 want=20580 resized=0: x'],
                             'prague')) == 1, 'the last reading counts')
 over = '5 MAPPACK scene over: closed=6 still_open={} of 32 slots'
 check(sa.packs_left([over.format(4), over.format(0), '6 MAPPACK request name=A opening']) == [] == sa.packs_left([]), 'packs: all closed by the scene\'s end')
@@ -318,25 +342,25 @@ check(sa.packs_unsaid([*scene, *scene, over.format(0)]) == [] and len(sa.packs_u
 fight = '12 SWBATTLE complete=1 players=1 blocks=9 player=({0},{0}) allies={1} hp=900.0 enemies={2} hp=5000.0'
 battle = [*place, '10 STREAMWORLD navigation (small agents): app:/Map/AF_PLACE_PRAGUE', '10 STREAMWORLD navigation (big agents): app:/Map/AF_PLACE_PRAGUE',
           fight.format(0, 13, 30), '13 SWBATTLE departure to (4720.0,3.0,4720.0)', fight.format(4720, 13, 30),
-          '14 SWBATTLE return to (0.0,3.0,0.0)', '14 SWPROP return away_ms=30000 d=6669 near=1340 missing=1340 missing_ms=750 bodies_ms=766 close=38 close_ms=50 whole=1', '14 SWBATTLE nudge moved=1.21 ms=1010',
+          '14 SWBATTLE return to (0.0,3.0,0.0)', '14 SWPROP return away_ms=30000 d=6669 near=1340 missing=1340 missing_ms=750 bodies_ms=766 close=38 close_ms=50 whole=1 held=3 held_ms=3125', '14 SWBATTLE nudge moved=1.21 ms=2010 walked=118 ticks=120 ground=117 flags=00000000 at=(1.0,2.0,3.0)',
           '15 SWBATTLE quick out to (4720.0,3.0,4720.0)', '16 SWBATTLE quick back to (0.0,3.0,0.0)',
-          '17 SWPROP return away_ms=1010 d=6669 near=1340 missing=3 missing_ms=60 bodies_ms=76 whole=1', fight.format(0, 12, 21)]
+          '17 SWPROP return away_ms=1010 d=6669 near=1340 missing=3 missing_ms=60 bodies_ms=76 whole=1 held=0 held_ms=0', fight.format(0, 12, 21), '18 SWBATTLE over']
 check(sa.battle_problems(battle, 'prague') == [], 'a battle fought on: nothing to say')
-check(all(sa.battle_problems(battle[:i] + battle[i + 1:], 'prague') for i in range(len(place), len(battle))), 'each missing row of a battle is said')
+check(all(sa.battle_problems(battle[:i] + battle[i + 1:], 'prague') for i in range(len(place), len(battle) - 2)) and sa.battle_problems(battle[:-1], 'prague'), 'each missing row of a battle is said')
 for what, old, new in (('no building near', 'near=1340', 'near=0'), ('never whole again', 'bodies_ms=76 whole=1', 'bodies_ms=76 whole=0'), ('the buildings missing for 750 ms', 'missing_ms=60', 'missing_ms=750'),
-                       ('the collision for 210', 'bodies_ms=76', 'bodies_ms=210'), ('its time not said', ' bodies_ms=76', '')):
+                       ('the collision for 210', 'bodies_ms=76', 'bodies_ms=210'), ('its time not said', ' bodies_ms=76', ''), ('one kept back for 900 ms', 'whole=1 held=0 held_ms=0', 'whole=1 held=1 held_ms=900')):
     got = sa.battle_problems([x.replace(old, new) for x in battle], 'prague')
     check(len(got) == 1, f'right back: {what}: {got}')
 for what, old, new in (('60 m round for 216 ms', 'close_ms=50', 'close_ms=216'), ('nothing within 60 m', 'close=38', 'close=0'), ('its time not said', ' close_ms=50', ''),
-                       ('never whole', 'close_ms=50 whole=1', 'close_ms=50 whole=0'), ('stuck', 'moved=1.21', 'moved=0.12')):
+                       ('never whole', 'close_ms=50 whole=1', 'close_ms=50 whole=0'), ('stuck', 'moved=1.21', 'moved=0.12'), ('the walk never taken', 'walked=118', 'walked=0')):
     got = sa.battle_problems([x.replace(old, new) for x in battle], 'prague')
     check(len(got) == 1, f'back after 30 s: {what}: {got}')
 # The far corner's own return (20 s after it was left) is broken off by the way back: not the quick one's.
 corner = '16 SWPROP return away_ms=20000 d=6669 near=12 missing=9 missing_ms=980 bodies_ms=980 close=3 close_ms=980 whole=0'
 quick = next(i for i, r in enumerate(battle) if 'quick back' in r) + 1
-check(sa.battle_problems([*battle[:quick], corner, *battle[quick:]], 'prague') == [] and sa.battle_problems([*battle[:quick], corner, battle[-1]], 'prague') != [],
+check(sa.battle_problems([*battle[:quick], corner, *battle[quick:]], 'prague') == [] and sa.battle_problems([*battle[:quick], corner, *battle[-2:]], 'prague') != [],
       'the return the way back broke off is not judged for the quick one')
-check(len(sa.battle_problems([*battle[:-1], fight.format(0, 12, 0)], 'prague')) == 1, 'enemies gone while nobody was there is said')
+check(len(sa.battle_problems([*battle[:-2], fight.format(0, 12, 0), battle[-1]], 'prague')) == 1, 'enemies gone while nobody was there is said')
 import streamworld_place
 import streamworld
 src = f'\tPreloadMap("{streamworld.RANGE_PATH}", "fine", -1);\n\tMap("{streamworld.RANGE_PATH}", "fine");\n'.encode()

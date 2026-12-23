@@ -67,7 +67,8 @@ float MapGroundRay(const float* a,const float* b,float* hit) noexcept;
 bool ScorchGroundAt(float x,float topY,float z,float bottomY,float* hitY) noexcept;
 bool MapGroundNear(float x,float z,float y,float* h,bool standable=false) noexcept;
 void LearnMapNormals(const float* standing) noexcept;
-// emc.cpp: the same against the buildings alone (layer 27: no terrain, no units), metres to the nearest or -1.
+// emc.cpp: the same against the map's fixed layers alone (layer 27: 15-18 and 20; no units), metres to the nearest or -1. The
+// ground is one of them: every map's (Preload_Fmex 0x152EA7) and the streamed blocks' bodies are on 17.
 float BuildingRay(const float* a,const float* b,float* hit) noexcept;
 // hitpredict.cpp: the nearest object body along a->b (the bullets' object layer 11), metres or -1; `body` its id.
 float ObjectRay(const float* a,const float* b,float* hit,std::uint32_t* body) noexcept;
@@ -76,6 +77,10 @@ float AircraftObstacleRay(const float* a,const float* b,const void* aircraft,con
 // place, "fixed" / "moving". False: no live body of that id, or the world is not as read.
 struct HavokBody { std::uint32_t id=0,filter=0; float at[3]{}; const char* kind="none"; };
 bool HavokBodyAt(std::uint32_t id,HavokBody* out) noexcept;
+// Whether the world has let that body in (its interface's slot 0x70, as map_spawn.h BodyAdded): one made and not let in stops no ray.
+bool HavokBodyAdded(std::uint32_t id) noexcept;
+// How many body slots that world has (its ids run under it), 0: not as read.
+std::uint32_t HavokBodyCount() noexcept;
 // gravity.cpp: the same on another collision layer's filter (`filter`: the layer number, docs/raycast-re.md §3; layer 15 meets
 // the ragdolls, vehicles, containers and debris, docs/gravity-re.md §4), metres or -1; `body` its id.
 float LayerRay(const float* a,const float* b,std::uint32_t filter,float* hit,std::uint32_t* body) noexcept;

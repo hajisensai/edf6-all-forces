@@ -17,19 +17,29 @@ docs/streamworld-props.md §7): the SWRUN racetrack (src/streamworld.cpp) recycl
                got to the other side, and no point of a path they followed, nor they, came inside an outline (inside=0);
   - stand      with storeys=1: every building of storeys standing near the start (SWPTEST stand) has a collision body for each of its
                parts, in the world, fixed, at its own place in the table;
+  - layers     with storeys=1: every collision layer's ray at that building's walls meets what the game's layer table says, and a body of a
+               system group is met or passed by the group's rules (SWPTEST side / groups: world_fit.py);
   - storeys    asked for (`probe swprops storeys=1`, the runners' with a real place): one standing building of storeys hit in its
                lowest one falls storey by storey (building_shots.fall: the batches from the lowest up, dust, the stock's own
                pieces) and its state is recorded for the room (SWPROP state); no building to hit fails;
   - far        with far groups in the table, some far model attached (SWPROP far in); none of a group attached after a
                member's destroyed event (a marked group keeps its singles in their end state: docs §8.3);
-  - frames     each SWPTEST frames window's p99 after the first at most MOST_FRAME_P99_MS, or, when over, not the props':
-               their own tick's p99 at most MOST_TICK_P99_US, at most half the window's slow frames (> 50 ms) with
-               their tick over 4 ms, and the slow frames not all in the build worker's frames while it runs in few
-               (then a note with the split, from the plugin's per-phase tick clock; a window without those fields fails);
+  - frames     each SWPTEST frames window's p99 after the first at most MOST_FRAME_P99_MS. Over it never passes: it fails when it is the
+               plugin's (more than half the slow frames, > 50 ms, with the props' tick over 4 ms; or, by the plugin's word of the
+               game thread and its workers (slow_held=, p99_free=: src/thread_watch.h), its p99 within the limit without the time its
+               frames can owe the workers, or most of its slow frames theirs), when over a tenth of the slow frames' time was not seen,
+               when the plugin does not say, and when others had not overloaded the machine in that window (overloaded()): whoever's
+               it is, the game stuttered. With the machine overloaded by others it measured the machine: INVALID, but for a window
+               its own run answers for (by_controls()): waits of the plugin's making next to none, and the same stretch of the
+               track, laps apart in the same launch (so the same DLL), flown within the limit often enough. That one is listed with
+               the windows it was held against, and does not void the run;
   - tick       each SWPTEST frames window's tick p99 after the first at most MOST_TICK_P99_US by the wall clock. Over it never
                passes: the props' own when their thread's processor time (tick_cpu_p99_us) is over it too, or was not measured,
                or other processes had not overloaded the machine (it waited for something of ours, or for the game's own other
-               threads); with it under and the machine overloaded by others in that very window (overloaded()) the window measured the machine: INVALID, the run to be done again;
+               threads); with it under and the machine overloaded by others in that very window (overloaded()) the window measured the machine: INVALID, the run to be done again.
+               A tick that stood in a wait one of the plugin's workers can have been behind (tick_held_ms= of the window) is no matter of
+               the machine: with one the window fails, and so does any SWPTEST stall whose tick_held= is over MOST_TICK_HELD_MS; but for
+               what a landing means to wait (feet_ms=, sp::kFeetWaitMs at most);
   - teardown   every `SWPROP gone` with own_bodies=0 (the props' bodies all left the world);
   - obstacles  every SWPROP summary with obstacles_in - obstacles_out = obstacles_live (each one registered let go
                exactly once, the held ones counted), some registered (the last obstacles_in > 0); each SWPTEST obstacles
@@ -45,7 +55,9 @@ docs/streamworld-props.md §7): the SWRUN racetrack (src/streamworld.cpp) recycl
                at most MOST_LAP_MEDIAN_MB, from at least LEAST_LAPS lap-to-lap changes. Robust to a one-time step such
                as the test range's own ~62 MB (it touches two of them; the largest one-lap step is printed, not judged)
                and to the heap's lap-to-lap swing (swprops8: +1.7 / -1.3 / +1.3 / -1.2 / +1.7 MB, a median one-lap change
-               of +1.30 MB over a commit that went 9388.7 -> 9390.9 MB in five laps: a two-lap change cancels the swing);
+               of +1.30 MB over a commit that went 9388.7 -> 9390.9 MB in five laps: a two-lap change cancels the swing). Where every lap
+               tells the heap's free room (heap=, heap_commit=) that holds for what is in use, and the commit may have grown on the way as
+               long as it has levelled off: the median over the later half of the laps is within it too;
   - registrations  every SWPROP summary: the structure registrations (regs=) as many as the id index's (reg_ids=), none
                without its near item (reg_orphans=0), the collapse states (collapse_states=: they go with their
                registration, BuildingRecordGone) at most regs + probe_regs + STOCK_COLLAPSES (the map's own buildings);
@@ -59,16 +71,24 @@ import sys
 
 import building_shots
 import streamworld_analyze as base
+import world_fit
 
 MOST_READY_MS = 1500.0
 READY_FPS = 60
 MOST_FRAME_P99_MS = 50
 MOST_TICK_P99_US = 2000.0
+MOST_TICK_HELD_MS = 4.0      # one look of the plugin's watch (src/thread_watch.h kEveryMs)
 MOST_JUMP_SETTLE_MS = 2500
+MOST_UNSEEN = 0.1   # of the slow frames' time
 # A machine this loaded takes a ready thread off the processor for milliseconds, or stands it in a page fault or behind the page file's growth.
 MOST_CPU, MOST_CPU_PEAK = 80.0, 90.0   # % of all its processors, over the window / in its busiest second
 LEAST_COMMIT_MB = 2048.0
 INVALID = 'INVALID（无效，需重测）'
+EXCUSED = '已由对照排除'
+CONTROL_S = 5.0          # s two windows' places in their laps may differ by
+LEAST_CONTROLS = 5       # windows of other laps there, within the limit
+MOST_AGAINST = 0.2       # of the windows there, those over it (this one among them): more and it is the place, not the moment
+MOST_OURS = 0.01         # of the slow frames' time: held by, seen beside or possibly beside the plugin's workers
 LEAST_IN_WORLD = 0.9
 MOST_LAP_MEDIAN_MB = 1.0
 STOCK_COLLAPSES = 64   # the map's own buildings with a collapse state (hit ones; the racetrack hits none of its own)
@@ -92,6 +112,52 @@ def _rows(rows: list[str], tag: str, have: str | None = None) -> list[dict]:
         if p is not None:
             out.append(p)
     return out
+
+
+def _phases(rows: list[str]) -> tuple[list[tuple[float, dict]], list[tuple[float, float]]]:
+    """The run's SWPTEST frames windows with the times they were said at (their ends), and its laps' (first, last) times of day."""
+    windows, laps = [], []
+    for r in rows:
+        at = base._stamp(r)[0]
+        if (f := parse(r, 'SWPTEST frames')) is not None:
+            windows.append((at, f))
+        elif (m := parse(r, 'SWMEM')) is not None and ('phase=lap ' in r or 'phase=flown ' in r):
+            laps.append((laps[-1][1] if laps else at - m.get('secs', 0.0), at))
+    return windows, laps
+
+
+def by_controls(rows: list[str], k: int) -> str | None:
+    """Why the run's `k`th SWPTEST frames window, over the limit on an overloaded machine, says nothing of the plugin; None: it may."""
+    windows, laps = _phases(rows)
+    at, f = windows[k]
+    whole = [b - a for a, b in laps[:-1]]
+    if not whole or not f.get('slow_ms', 0) or f.get('tick_held_ms', 0) - f.get('feet_ms', 0) > 0:
+        return None
+    period = base.median(whole)
+
+    def place(t: float) -> tuple[int, float] | None:
+        return next(((n, t - a) for n, (a, b) in enumerate(laps) if a <= t <= b), None)
+
+    def told(tag: str, key: str) -> float | None:   # of the row said with this window (some 0.01 s after it at most)
+        return next((p[key] for r in rows if abs(base._stamp(r)[0] - at) < 0.1 and (p := parse(r, tag)) is not None and p.get('ms') == f['slow_ms'] and key in p), None)
+    held, beside, here = told('SWPTEST slow', 'held'), told('SWPTEST waits', 'beside'), place(at)
+    if held is None or beside is None or here is None or held + beside + f.get('slow_unseen_ms', 0) > MOST_OURS * f['slow_ms']:
+        return None
+    same = []
+    for t, w in windows[1:]:
+        there = place(t)
+        if there is None or there[0] == here[0] and t != at:
+            continue
+        apart = abs(there[1] - here[1])
+        if min(apart, abs(period - apart)) <= CONTROL_S:
+            same.append((there[0], w.get('p99', float('inf'))))
+    good = [x for x in same if x[1] <= MOST_FRAME_P99_MS]
+    if len({n for n, _ in good}) < LEAST_CONTROLS or len(same) - len(good) > MOST_AGAINST * len(same):
+        return None
+    clock = next(r.split(']')[0].split('[')[-1] for r in rows if base._stamp(r)[0] == at and 'SWPTEST frames' in r)
+    return (f'{clock} the window {here[1]:.0f} s into lap {here[0] + 1}, p99 {f["p99"]} ms ({held + beside:.0f} of its slow frames\' {f["slow_ms"]} ms held by or beside the '
+            f'plugin\'s workers): {len(good)} windows of other laps within {CONTROL_S:.0f} s of there pass ({sum(n < here[0] for n, _ in good)} before it, '
+            f'{sum(n > here[0] for n, _ in good)} after), the worst p99 {max(p for _, p in good)} ms; {len(same) - len(good) - 1} others do not')
 
 
 def overloaded(f: dict) -> list[str]:
@@ -163,6 +229,7 @@ def analyze(rows: list[str]) -> dict:
                     for k, what in (('away', 'buildings stand away from their place in the table'), ('not_added', 'collision bodies the world has not let in'),
                                     ('not_fixed', 'collision bodies that are not fixed')) if p.get(k, 1)]
             notes.append(f'{p["buildings"]} buildings of storeys stand at their place, {p.get("bodies")} bodies')
+            why += world_fit.sides(rows) + world_fit.groups(rows)
         at = next((i for i, r in enumerate(rows) if 'SWPTEST storeys id=' in r), None)
         h = parse(rows[at], 'SWPTEST storeys') if at is not None else None
         if at is None or not h:
@@ -239,16 +306,21 @@ def analyze(rows: list[str]) -> dict:
 
     # --- frames ---
     frames = _rows(rows, 'SWPTEST frames')
-    others = []
-    for f in frames[1:]:
+    excused: list[str] = []
+    for k, f in enumerate(frames[1:], 1):
         p99 = f.get('p99', 0.0)
         if 'tick_p99_us' in f and f.get('tick_p99_us', 0) > MOST_TICK_P99_US:
             said = f'a 10 s window\'s props tick p99 {f.get("tick_p99_us")} us > {MOST_TICK_P99_US:.0f}'
             own, load = f.get('tick_cpu_p99_us', -1), overloaded(f)
+            waited = f.get('tick_held_ms', 0) - f.get('feet_ms', 0)
             if own < 0:
                 why.append(said + ', the thread\'s own processor time not measured')
             elif own > MOST_TICK_P99_US:
                 why.append(f'{said}, {own} us of it the thread\'s own work')
+            elif load and 'tick_held_ms' not in f:
+                why.append(f'{said}, whether it waited for the plugin\'s own workers not said')
+            elif waited > 0:
+                why.append(f'{said}, {waited:.0f} ms of the window\'s ticks in a wait one of the plugin\'s own workers can have been behind')
             elif load:
                 invalid.append(f'{said}, but only {own} us of processor time (p99) and the machine overloaded: ' + ', '.join(load))
             else:
@@ -258,18 +330,64 @@ def analyze(rows: list[str]) -> dict:
         if 'slow' not in f:
             why.append(f'a 10 s window\'s frame p99 {p99} ms > {MOST_FRAME_P99_MS:.0f}')
             continue
-        slow, own, by_worker = f.get('slow', 0), f.get('slow_tick', 0), f.get('slow_worker', 0)
-        worker_share = f.get('worker_frames', 0) / max(1, f.get('n', 1))
+        slow, own, load = f.get('slow', 0), f.get('slow_tick', 0), overloaded(f)
+        told = 'slow_held' in f
+        held, slow_ms, unseen = f.get('slow_held', 0), f.get('slow_ms', 0), f.get('slow_unseen_ms', 0)
+        free = f.get('p99_free', 0.0)
+        said = f'a 10 s window\'s frame p99 {p99} ms > {MOST_FRAME_P99_MS:.0f}'
         if own * 2 > slow:
-            why.append(f'a 10 s window\'s frame p99 {p99} ms > {MOST_FRAME_P99_MS:.0f}: {own} of its {slow} slow frames in the props\' tick')
-        elif slow >= 4 and by_worker > 0.8 * slow and worker_share < 0.5:
-            why.append(f'a 10 s window\'s frame p99 {p99} ms > {MOST_FRAME_P99_MS:.0f}: {by_worker} of its {slow} slow frames while '
-                       f'the props\' build worker ran (in {worker_share:.0%} of the frames)')
+            why.append(f'{said}: {own} of its {slow} slow frames in the props\' tick')
+        elif not told:
+            why.append(f'{said}: whether its {slow} slow frames waited for the plugin\'s workers not said')
+        elif unseen > MOST_UNSEEN * slow_ms:
+            why.append(f'{said}: {unseen} of its slow frames\' {slow_ms} ms not seen, whose they are is not known')
+        elif free <= MOST_FRAME_P99_MS or held * 2 > slow:
+            why.append(f'{said}, {free} ms without the time the plugin\'s workers can have held: {held} of its {slow} slow frames their doing')
+        elif load and (answer := by_controls(rows, k)):
+            excused.append(f'{answer}; the machine overloaded: ' + ', '.join(load))
+        elif load:
+            invalid.append(f'{said} ({free} without the plugin\'s workers, {own}/{slow} slow in the props\' tick), the machine overloaded: ' + ', '.join(load))
         else:
-            others.append(f'{p99:.0f} ms ({own}/{slow} slow ours, {by_worker} with the worker)')
-    if others:
-        notes.append(f'{len(others)} windows over {MOST_FRAME_P99_MS:.0f} ms p99 not the props\': ' + '; '.join(others))
+            why.append(f'{said} with the machine not overloaded ({free} without the plugin\'s workers, {own}/{slow} slow in the props\' tick):'
+                       ' the game stuttered, by what is not known')
+    for f in frames[1:]:
+        if 'tick_held_ms' in f and (waited := f['tick_held_ms'] - f.get('feet_ms', 0)) > 0:
+            notes.append(f'{waited:.0f} ms of a window\'s ticks in a wait one of the plugin\'s workers can have been behind')
+    for s in _rows(rows, 'SWPTEST slow', 'game_ready=')[1:]:
+        if s.get('ms', 0) >= 1000:
+            notes.append(f'slow frames of {s["ms"]} ms: the game thread on a processor {s.get("game_run")}, ready without one {s.get("game_ready")}, '
+                         f'at a page {s.get("game_page")}, a lock {s.get("game_lock")}, in another wait {s.get("game_wait")} (for what: SWPTEST waits); the plugin\'s '
+                         f'workers at work in {s.get("worker_at")} of them (their state unknown in {s.get("worker_unknown")}), they can have held {s.get("held")}')
+    for w in _rows(rows, 'SWPTEST waits')[1:]:
+        if w.get('ms', 0) >= 200:
+            notes.append(f'slow frames of {w["ms"]} ms: the game thread\'s waits by the kernel\'s reason number {w.get("game_why")}; the render thread ready '
+                         f'without a processor {w.get("render_ready")}, at a lock {w.get("render_lock")}, in another wait {w.get("render_wait")} ({w.get("render_why")}); '
+                         f'{w.get("beside")} waited beside a worker at work with neither at a lock (not counted as the worker\'s); '
+                         f'base priorities game {w.get("game_base")} render {w.get("render_base")} worker {w.get("worker_base")}')
+    # The build worker takes the renderer's own lock: below the thread that waits for it, whoever has the processors decides how long.
+    for w in _rows(rows, 'SWPTEST waits'):
+        if w.get('worker_base', 0) and w['worker_base'] < max(w.get('game_base', 0), w.get('render_base', 0)):
+            why.append(f'the build worker\'s base priority {w["worker_base"]} below the game\'s {w.get("game_base")} or the render thread\'s {w.get("render_base")}')
+            break
+    grown = _rows(rows, 'SWMEM grown')
+    if grown:
+        last = [g for g in grown if g.get('n') == grown[-1].get('n')]
+        notes.append(f'the heap\'s kinds that grew the most from lap {last[0].get("since")} to {last[0].get("n")}: ' + '; '.join(
+            f'{g.get("blocks")} more of {g.get("bytes")} bytes{" (" + str(g["begins"]) + ")" if g.get("begins") not in (None, 0, "0") else ""}, {g.get("kb")} KB'
+            for g in last[:6]))
+    traced = _rows(rows, 'SWMEM traced')
+    if traced:
+        t = traced[-1]
+        leaks = [x for x in _rows(rows, 'SWMEM leak') if x.get('n') == t.get('n')]
+        notes.append(f'the blocks of {t.get("bytes")} bytes still there a lap after they were made, at n={t.get("n")} ({t.get("unnoted")} of nobody known, '
+                     f'{t.get("lost")} not noted): ' + ('; '.join(f'{x.get("blocks")} by {x.get("by")}' for x in leaks[:3]) or 'none'))
     stalls = _rows(rows, 'SWPTEST stall')
+    for x in stalls:
+        # Rows from before the plugin said tick_held= (run 12): the most it can have been, by the tick's waits and the frame's held.
+        waited = x.get('tick_held', min(x.get('held', 0), sum(x.get(k, 0) for k in ('tick_page', 'tick_lock', 'tick_wait')))) - x.get('feet_ms', 0)
+        if waited > MOST_TICK_HELD_MS:
+            why.append(f'a {x.get("ms")} ms frame\'s props tick stood {waited:.0f} ms in a wait one of the plugin\'s own workers can have been behind '
+                       f'({x.get("top")})')
     if stalls:
         mine = [x for x in stalls if x.get('tick_us', 0) > 4000]
         notes.append(f'{len(stalls)} frames over 200 ms, {len(mine)} with the props\' tick over 4 ms')
@@ -387,9 +505,28 @@ def analyze(rows: list[str]) -> dict:
     if len(deltas) < LEAST_LAPS:
         why.append(f'{len(deltas)} lap-to-lap memory changes < {LEAST_LAPS} (fly further: --dist)')
     else:
-        med = base.median([(b - a) / 2 for a, b in zip(commits[1:], commits[3:])])
-        if not abs(med) <= MOST_LAP_MEDIAN_MB:
-            why.append(f'memory grows {med:.2f} MB a lap (median two-lap change from the second lap, halved) > {MOST_LAP_MEDIAN_MB}')
+        twos = lambda all_: [(b - a) / 2 for a, b in zip(all_[1:], all_[3:])]   # noqa: E731
+        med = base.median(twos(commits))
+        # What the heap keeps committed and has handed to nobody (the free room between its blocks) is no leak while it levels off: what
+        # is in use is the commit without it. Known only where every lap says it.
+        spare = [m['heap_commit'] - m['heap'] for m in laps if base._finite(m.get('heap')) and base._finite(m.get('heap_commit'))]
+        used = [c - s for c, s in zip(commits, spare)] if len(spare) == len(commits) else None
+        held = [m for m in _rows(rows, 'SWMEM props') if 'blocks' in m]
+        if used is None:
+            if not abs(med) <= MOST_LAP_MEDIAN_MB:
+                why.append(f'memory grows {med:.2f} MB a lap (median two-lap change from the second lap, halved) > {MOST_LAP_MEDIAN_MB}'
+                           ' (what of it is in use is not said: no heap= in every SWMEM lap row)')
+        else:
+            live, all_ = base.median(twos(used)), twos(commits)
+            last = base.median(all_[len(all_) // 2:])   # the later half's trend: one low (or high) reading at the end is not one
+            if not abs(live) <= MOST_LAP_MEDIAN_MB:
+                why.append(f'memory in use grows {live:.2f} MB a lap (median two-lap change from the second lap, halved, of the commit without the heap\'s free room) > {MOST_LAP_MEDIAN_MB}')
+            if not abs(med) <= MOST_LAP_MEDIAN_MB and not abs(last) <= MOST_LAP_MEDIAN_MB:
+                why.append(f'the heap\'s free room grows on: {med:.2f} MB a lap committed, still {last:.2f} in the later half of the laps > {MOST_LAP_MEDIAN_MB}')
+            notes.append(f'memory by the lap: in use {" ".join(f"{u:.1f}" for u in used)}, the heap\'s free room {" ".join(f"{s:.1f}" for s in spare)} MB')
+        for k in ('blocks', 'singles', 'fars', 'ready', 'going', 'obstacles', 'regs', 'slots', 'retired', 'left', 'states', 'ground', 'body_slots'):
+            if held:
+                notes.append(f'held at each lap\'s end: {k} ' + ' '.join(str(h.get(k)) for h in held))
         step = max(deltas, key=abs)
         notes.append(f'memory: median {med:+.2f} MB a lap over {len(deltas)} laps (one-lap median {base.median(deltas):+.2f}), '
                      f'the largest step {step:+.1f} MB')
@@ -399,7 +536,7 @@ def analyze(rows: list[str]) -> dict:
         why.append('no SWPROP summary')
     elif summaries[-1].get('stuck', 0) != 0:
         why.append(f'{summaries[-1].get("stuck")} blocks stuck (objects that would not expire)')
-    return {'ok': not why and not invalid, 'why': why, 'invalid': invalid, 'notes': notes}
+    return {'ok': not why and not invalid, 'why': why, 'invalid': invalid, 'excused': excused, 'notes': notes}
 
 
 def table(result: dict, label: str = '') -> tuple[list[str], bool]:
@@ -407,6 +544,7 @@ def table(result: dict, label: str = '') -> tuple[list[str], bool]:
     lines += ['  ' + n for n in result['notes']]
     lines += ['  FAIL ' + w for w in result['why']]
     lines += [f'  {INVALID} {w}' for w in result['invalid']]
+    lines += [f'  {EXCUSED} {w}' for w in result['excused']]
     return lines, result['ok']
 
 

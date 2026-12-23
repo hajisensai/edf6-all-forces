@@ -665,6 +665,7 @@
     "tests/autopilot/streamworld_place.py",
     "tests/autopilot/streamworld_props_analyze.py",
     "tests/autopilot/streamworld_shift_analyze.py",
+    "tests/autopilot/world_fit.py",
     "tests/bigworld_analyze_test.py",
     "tests/streamworld_analyze_test.py",
     "tests/streamworld_objects_analyze_test.py",
@@ -6297,6 +6298,14 @@
    ],
    "scripts": []
   },
+  "layer_check": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-ports"
+   ],
+   "scripts": []
+  },
   "lazy_rows": {
    "labels": [
     "plugin-core",
@@ -10658,6 +10667,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-ports",
     "pylib-model",
     "test-data",
     "testrange",
@@ -10669,6 +10679,7 @@
     "tests/autopilot/launch_log.py",
     "tests/autopilot/streamworld_analyze.py",
     "tests/autopilot/streamworld_props_analyze.py",
+    "tests/autopilot/world_fit.py",
     "tests/streamworld_props_analyze_test.py"
    ]
   },
@@ -12423,6 +12434,30 @@
     "plugin-sound"
    ],
    "scripts": []
+  },
+  "world_fit": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-ports"
+   ],
+   "scripts": []
+  },
+  "world_fit_analyze": {
+   "labels": [
+    "plugin-ports",
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc"
+   ],
+   "scripts": [
+    "tests/autopilot/_paths_autopilot.py",
+    "tests/autopilot/launch_log.py",
+    "tests/autopilot/streamworld_analyze.py",
+    "tests/autopilot/world_fit.py",
+    "tests/world_fit_analyze_test.py"
+   ]
   },
   "world_text_check": {
    "labels": [

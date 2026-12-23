@@ -36,6 +36,8 @@
 #include "scene.h"
 #include "scene_object.h"
 #include "streamworld_props.h"
+#include "thread_watch.h"
+#include "worker_end.h"
 #include <Windows.h>
 #include <psapi.h>
 #include <atomic>
@@ -362,7 +364,6 @@ struct Job {
     Slot* slots=nullptr;
     int count=0;
     Map map;
-    std::atomic<bool> done{false};
     bool router=false;
 };
 
@@ -391,7 +392,6 @@ DWORD WINAPI BuildThread(void* arg) {
         for(int i=0;i<job->count;++i)MakePreload(job->slots[i],job->map);
         mappacks::RouterDown(router);
     }
-    job->done.store(true,std::memory_order_release);
     return 0;
 }
 
@@ -576,11 +576,9 @@ void Stop(const char* why) noexcept {
     if(why)Log("SWOBJ stop: %s",why);
     TraceBuildingCollapse(false);
     if(run.worker) {
-        WaitForSingleObject(run.worker,INFINITE);
-        CloseHandle(run.worker);
+        workerend::WaitOver(run.worker);   // the run given up (a probe's, never play): what it builds from is let go below
         cullqueue::Drop(workerCulling);
     }
-    run.worker=nullptr;
     DropHeld();
     // An extra pack still held is let go: map_packs closes it only once nothing holds its resources (a Preload or object
     // left below keeps it open).
@@ -1154,9 +1152,8 @@ void StartBuild() noexcept {
         j.count=run.req.n;
         j.map=run.map;
         j.router=false;
-        j.done.store(false,std::memory_order_relaxed);
         Mark("worker",run.m,-1,false);   // the worker's Preloads: a death before `tag=built` is in 0x1169B0 on the worker
-        run.worker=CreateThread(nullptr,0,&BuildThread,&j,0,nullptr);
+        run.worker=threadwatch::MakeWorker(threadwatch::watch,threadwatch::kObjects,&BuildThread,&j);
         if(!run.worker){Stop("CreateThread failed");return;}
         run.phase=Phase::kWorker;
     } else run.phase=Phase::kBuild;
@@ -1277,16 +1274,13 @@ void GoDelete() noexcept {
 }
 
 void WorkerStep() noexcept {
-    if(!run.job.done.load(std::memory_order_acquire)) {
+    if(!workerend::Take(run.worker)) {
         if(GameMs()-run.since>kWorkerMs) {
-            Log("SWOBJ stop: the worker has not finished within 60 s (still waited for)");
-            Stop(nullptr);
+            Log("SWOBJ the worker has run past 60 s (asked again, not waited for)");
+            run.since=GameMs();
         }
         return;
     }
-    WaitForSingleObject(run.worker,INFINITE);
-    CloseHandle(run.worker);
-    run.worker=nullptr;
     cullqueue::Run(workerCulling);
     if(!run.job.router){Stop("the worker's Havok memory router could not be set up");return;}
     DropHeld();
@@ -1656,9 +1650,7 @@ void ResetStreamWorldObjects() noexcept {
                                    run.inCall ? " in " : "",run.inCall ? run.inCall : "");
     TraceBuildingCollapse(false);
     if(run.worker) {
-        WaitForSingleObject(run.worker,INFINITE);
-        CloseHandle(run.worker);
-        run.worker=nullptr;
+        workerend::WaitOver(run.worker);   // the mission's end: the map it reads goes next
         cullqueue::Drop(workerCulling);
     }
     // What is still out belongs to the ended map's scene now (Stop's note); a new run starts clean. The preflight's held

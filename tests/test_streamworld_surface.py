@@ -35,7 +35,7 @@ VERTEX = np.dtype(('<f4', 6))
 
 
 def run(*args) -> subprocess.CompletedProcess:
-    return subprocess.run([EXE, *map(str, args)], capture_output=True, text=True, timeout=120)
+    return subprocess.run([EXE, *map(str, args)], capture_output=True, text=True)   # a loop without end is ctest's own limit to stop: a busy machine is not one
 
 
 def read(path: str) -> bytes:

@@ -50,6 +50,6 @@ inline float FlyerTop() noexcept { return HavokTop()-kStockEdgeIn; }
 // A bigger physics world and the map pieces' log (bigworld.cpp): at load, before any mission.
 bool InstallBigWorld() noexcept;
 // The map's preload (terrain_destruct.cpp MapLoading, game thread, before its pieces are made): the physics world made the size
-// this map wants, built again when it is another.
+// this map wants: the standing worlds' own bounds written anew when it is another (docs/bigworld-re.md §5).
 void BigWorldForMap(bool streamed,bool place) noexcept;
 }  // namespace crew

@@ -11,6 +11,8 @@ run's stages, each judged by its own analyzer and, where there is none, by the r
   shift      probe swshift (streamworld_shift_analyze): the worlds moved to and fro under a tank at rest;
   creep      probe swshift creep, on this ground and on the stock plain; only when asked for by name (creep() below): which switch
              stops an empty tank's creep, or where alone it creeps;
+  swap       the stock plain, entered from the streamed ground and left for a place: the worlds go back to the run's ini's own size and
+             then to the place's, with everything the game put into them (world_fit.worlds, world_fit.turns);
   place      the same racetrack and `probe swprops` over a real place's ground, buildings and woods (streamworld_analyze,
              streamworld_props_analyze with the walk round buildings, a building's fall and what came back after a recycle), its
              load (streamworld_analyze.place_problems);
@@ -39,9 +41,10 @@ import streamworld_analyze as sa
 import streamworld_objects_analyze as oa
 import streamworld_props_analyze as pa
 import streamworld_shift_analyze as ha
+import world_fit
 
-STAGES = ('objects', 'track', 'straight', 'shift', 'place', 'landing', 'battle', 'win')
-ALL = (*STAGES[:4], 'creep', *STAGES[4:])       # creep: a diagnosis, no part of the acceptance
+STAGES = ('objects', 'track', 'straight', 'shift', 'swap', 'place', 'landing', 'battle', 'win')
+ALL = (*STAGES[:5], 'creep', *STAGES[5:])       # creep: a diagnosis, no part of the acceptance
 STRAIGHT_M = 50000.0        # docs/streamworld-re.md §9.6 E1
 LANDING_M = 3000.0
 OPEN_HALF = 65000.0         # m: src/bigworld_logic.h, a streamed map's physics world (docs/streamworld-re.md §14)
@@ -62,7 +65,7 @@ CREEP_AWAY = {'away': 9216.0, 'further': 27648.0}   # m; every other where the t
 LEAST_WAVES = 4             # tools/bigworld_mission.py: a, b and c, the transports, d
 FIRST = {'objects': 'SWOBJ request queued', 'track': 'SWRUN request queued', 'straight': 'SWRUN request queued',
          'shift': 'SWSHIFT request queued', 'place': 'SWRUN request queued', 'landing': 'SWRUN request queued',
-         'creep': 'SWCREEP request queued', 'battle': 'SWRUN request queued', 'win': 'SWRUN request queued'}
+         'swap': 'BIGWORLD world filter=', 'creep': 'SWCREEP request queued', 'battle': 'SWRUN request queued', 'win': 'SWRUN request queued'}
 
 
 # a time over its limit, in what an analyzer says is wrong: `p99 9.1 ms > 4.0`, `ready 1720 ms after its publish > 1500`, `p99 5210 us`
@@ -368,9 +371,14 @@ def win(rows: list[str], pilot: list[str], place: str) -> tuple[list[str], list[
     return why, [f'{len(waves)} waves ({", ".join(str(p.get("foes")) for p in waves)} enemies{drops}), then {" ".join(ends[0][1:]) if ends else "nothing"}']
 
 
-def _table(got: tuple[list[str], bool]) -> tuple[list[str], list[str]]:
+def _table(got: tuple[list[str], bool], why: tuple | list = ()) -> tuple[list[str], list[str]]:
+    """(what is wrong, the table): a table that did not pass gives its reasons by themselves, `why` where its analyzer says them, else its
+    rows that failed. Never none: a FAIL nobody can look up was a run lost (run 14 of 2026-12-23)."""
     lines, ok = got
-    return ([] if ok else ['see the table below']), lines
+    if ok:
+        return [], lines
+    said = list(why) or [x.strip() for x in lines if re.search(r'\bFAIL\b', x) or x.startswith(('run not done', 'stopped'))]
+    return said or ['the table did not pass and gives no reason'], lines
 
 
 def _judge(name: str, rows: list[str], plan: dict) -> tuple[list[str], list[str]]:
@@ -383,19 +391,26 @@ def _judge(name: str, rows: list[str], plan: dict) -> tuple[list[str], list[str]
         fall = plan.get('shots')
         if fall is None:
             why.append('the photos and building 0\'s fall were not judged')
+        elif isinstance(fall, str):
+            why.append(f'{pa.INVALID} {fall}')
         elif not fall:
             why.append('the photos or building 0\'s fall storey by storey are not right (the shots rows)')
         if any(re.match(r'u\d\s+SKIP', x) for x in lines):
             why.append('an unknown was not looked at (SKIP)')
         return why, lines
     if name == 'track':
-        return _table(sa.table(sa.analyze(sa.this_run(rows), dist=float(plan['dist'])), 'racetrack'))
+        track = sa.analyze(sa.this_run(rows), dist=float(plan['dist']))
+        why, lines = _table(sa.table(track, 'racetrack'), track['why'])
+        return why + world_fit.outer(rows, 'stream'), lines
     if name == 'straight':
         return straight(sa.this_run(rows), float(plan.get('dist', STRAIGHT_M)), LEAST_SHIFTS)
     if name == 'shift':
         return _table(ha.table(ha.analyze(ha.this_run(rows))))
     if name == 'creep':
         return creep(rows)
+    if name == 'swap':
+        got = world_fit.parse_world(rows)
+        return ([] if got and all(p.get('kind') == 'stock' for p in got) else ['its worlds are not a stock map\'s (BIGWORLD world kind)']), []
     if name == 'landing':
         return straight(sa.this_run(rows), float(plan.get('dist', LANDING_M)), 0)
     if name == 'win':
@@ -403,17 +418,16 @@ def _judge(name: str, rows: list[str], plan: dict) -> tuple[list[str], list[str]
     if name == 'battle':
         return sa.battle_problems(rows, plan['place']), []
     run = sa.this_run(rows)
-    why, lines = _table(sa.table(sa.analyze(run, dist=float(plan['dist']), place=True), 'racetrack'))
+    track = sa.analyze(run, dist=float(plan['dist']), place=True)
+    why, lines = _table(sa.table(track, 'racetrack'), track['why'])
     props = pa.analyze(rows)   # the whole stage: the props' table is read with the map, before the probe
-    bad, more = _table(pa.table(props))
-    if props['invalid'] and not props['why']:
-        bad = [f'{pa.INVALID} see the table below']
-    return why + bad + sa.place_problems(rows, plan['place']), lines + more
+    bad, more = _table(pa.table(props), [*props['why'], *(f'{pa.INVALID} {w}' for w in props['invalid'])])
+    return why + bad + sa.place_problems(rows, plan['place']) + world_fit.outer(rows, 'place'), lines + more
 
 
-def judge(launch: list[str], stages: dict[str, dict], asked: tuple[str, ...] = STAGES) -> tuple[list[str], bool]:
+def judge(launch: list[str], stages: dict[str, dict], asked: tuple[str, ...] = STAGES, ini: float | None = None) -> tuple[list[str], bool]:
     """The printed verdict and whether everything `asked` passed. `stages`: name -> {'rows': [first, end), 'why': what stopped it or
-    None, ...} as the run wrote it."""
+    None, ...} as the run wrote it; `ini`: the BigWorld the run had (None: as the plugin says)."""
     lines: list[str] = []
     ok = True
     lost = [r for r in launch if r.startswith(launch_log.LOST)]
@@ -442,6 +456,14 @@ def judge(launch: list[str], stages: dict[str, dict], asked: tuple[str, ...] = S
     took = {n: stages[n]['secs'] for n in asked if stages.get(n, {}).get('secs') is not None}
     if took:
         lines.append(f'seconds each stage took ({sum(took.values()):.0f} in all): ' + ', '.join(f'{n} {s:.0f}' for n, s in took.items()))
+    played = any(stages.get(n) is not None and not stages[n].get('skipped') for n in asked)
+    unfit = world_fit.worlds(launch, ini) if played else []
+    ran = [n for n in asked if stages.get(n) is not None and not stages[n].get('skipped')]
+    if 'swap' in ran and 0 < ran.index('swap') < len(ran) - 1:      # a streamed map before it and one after it
+        unfit += world_fit.turns(launch)
+    if unfit:
+        ok = False
+        lines += [f'FAIL worlds: {w}' for w in unfit]
     if unsaid := sa.packs_unsaid(launch):   # over the launch: a mission's packs are asked for in one stage and let go in a later one
         ok = False
         lines += [f'FAIL {u}' for u in unsaid]
@@ -468,7 +490,7 @@ def main(argv: list[str]) -> int:
         launch = f.read().splitlines()
     with open(argv[1], encoding='utf-8') as f:
         saved = json.load(f)
-    lines, ok = judge(launch, saved['stages'], tuple(saved['asked']))
+    lines, ok = judge(launch, saved['stages'], tuple(saved['asked']), saved.get('ini'))
     print('\n'.join(lines))
     print(last_line(lines, ok))
     return 0 if ok else 1

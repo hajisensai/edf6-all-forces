@@ -32,7 +32,7 @@ LAT0, LON0 = 35.170, 136.908
 
 
 def run(*args) -> subprocess.CompletedProcess:
-    return subprocess.run([EXE, *map(str, args)], capture_output=True, text=True, timeout=120)
+    return subprocess.run([EXE, *map(str, args)], capture_output=True, text=True)   # a loop without end is ctest's own limit to stop: a busy machine is not one
 
 
 def coarse_world(chunk) -> hf.Coarse:

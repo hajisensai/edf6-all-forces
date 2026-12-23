@@ -548,22 +548,11 @@ float FocalAt(const float* vp,const float* bore,float width,float height,float c
     if(!reticle::Turned(bore,kProbe,turned) || !sight::ToScreen(vp,turned,0.0f,width,height,&mx,&my))return 0.0f;
     return std::sqrt((mx-cx)*(mx-cx)+(my-cy)*(my-cy))/std::tan(kProbe);
 }
-// The px a unit of tan spans at the screen's centre on view-projection `vp`: the view's forward direction unprojected
-// from the centre (near and far), then FocalAt along it. 0: not known.
+// The px a unit of tan spans at the screen's centre on view-projection `vp`: the view's look through the
+// centre, then FocalAt along it. 0: not known.
 float CentreFocal(const float* vp,float width,float height) noexcept {
-    float inv[16];
-    if(!mapcmd::Invert4(vp,inv))return 0.0f;
-    const float nearH[4]={0.0f,0.0f,0.0f,1.0f},farH[4]={0.0f,0.0f,1.0f,1.0f};
-    float n[4],f[4];
-    for(int k=0;k<4;++k) {
-        n[k]=nearH[0]*inv[k]+nearH[1]*inv[4+k]+nearH[2]*inv[8+k]+nearH[3]*inv[12+k];
-        f[k]=farH[0]*inv[k]+farH[1]*inv[4+k]+farH[2]*inv[8+k]+farH[3]*inv[12+k];
-    }
-    if(!(std::fabs(n[3])>1e-9f) || !(std::fabs(f[3])>1e-9f))return 0.0f;
-    float dir[3]={f[0]/f[3]-n[0]/n[3],f[1]/f[3]-n[1]/n[3],f[2]/f[3]-n[2]/n[3]};
-    const float l=std::sqrt(dir[0]*dir[0]+dir[1]*dir[1]+dir[2]*dir[2]);
-    if(!(l>1e-6f))return 0.0f;
-    for(float& d:dir)d/=l;
+    float eye[3],dir[3];
+    if(!screenview::Ray(vp,0.0,0.0,eye,dir))return 0.0f;
     return FocalAt(vp,dir,width,height,width*0.5f,height*0.5f);
 }
 

@@ -104,6 +104,36 @@ int main() {
         const float singular[16]{};
         float inv[16];
         Check(!Invert4(singular,inv),"a singular matrix has no inverse");
+        float e[3],d[3];
+        Check(!crew::screenview::Ray(singular,0.0,0.0,e,d),"no camera's matrix: no ray");
+    }
+    // The ray at the track's coordinates (runs 10 and 14 of 2026-12-23), whatever the depth range: the eye and the look it was made of.
+    {
+        double worstEye=0.0,worstLook=0.0;
+        int none=0,n=0;
+        for(const double nearest:{0.01,0.1,1.0})
+            for(const int depth:{0,1,2})   // the usual, reversed, reversed without a far plane
+                for(int k=0;k<4000;++k,++n) {
+                    const double yaw=k*0.37,pitch=std::sin(k*0.11)*1.5,at[3]={1700.0+k*0.001,20.0+k*0.05,690.0+k*0.01},sx=1.1,sy=1.95,last=60000.0;
+                    const double f[3]={std::sin(yaw)*std::cos(pitch),std::sin(pitch),std::cos(yaw)*std::cos(pitch)},r[3]={std::cos(yaw),0.0,-std::sin(yaw)};
+                    const double u[3]={f[1]*r[2]-f[2]*r[1],f[2]*r[0]-f[0]*r[2],f[0]*r[1]-f[1]*r[0]};
+                    const double q=depth==0 ? last/(last-nearest) : depth==1 ? -nearest/(last-nearest) : 0.0,t=depth==0 ? -nearest*q : depth==1 ? -last*q : nearest;
+                    float vp[16];
+                    double back[3]={0.0,0.0,0.0};
+                    for(int i=0;i<3;++i) {
+                        vp[4*i]=static_cast<float>(r[i]*sx);vp[4*i+1]=static_cast<float>(u[i]*sy);vp[4*i+2]=static_cast<float>(f[i]*q);vp[4*i+3]=static_cast<float>(f[i]);
+                        back[0]-=r[i]*at[i];back[1]-=u[i]*at[i];back[2]-=f[i]*at[i];
+                    }
+                    vp[12]=static_cast<float>(back[0]*sx);vp[13]=static_cast<float>(back[1]*sy);vp[14]=static_cast<float>(back[2]*q+t);vp[15]=static_cast<float>(back[2]);
+                    float e[3],d[3];
+                    if(!crew::screenview::Ray(vp,0.0,0.0,e,d)){++none;continue;}
+                    double off=0.0,turn=0.0;
+                    for(int i=0;i<3;++i){off=std::fmax(off,std::fabs(e[i]-at[i]));turn=std::fmax(turn,std::fabs(d[i]-f[i]));}
+                    worstEye=std::fmax(worstEye,off);worstLook=std::fmax(worstLook,turn);
+                }
+        std::printf("the ray at 1700 m: %d views, the eye off by %.6f m, the look by %.8f at most\n",n,worstEye,worstLook);
+        Check(!none,"every view has its ray",none);
+        Check(worstEye<0.005 && worstLook<2e-6,"the eye and the look the view was made of",worstEye,worstLook);
     }
 
     // --- The selection: the cycle.
