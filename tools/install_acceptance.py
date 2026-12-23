@@ -1,7 +1,7 @@
 """Install and uninstall All Forces once in the real game folder and prove that nothing else changed.
 
     python tools/install_acceptance.py dry [--game DIR]           what it would do, how long, how much disk: writes nothing, queues for nothing
-    python tools/install_acceptance.py run [--game DIR] [--warm] [--wait-max-min N]
+    python tools/install_acceptance.py run [--game DIR] [--warm] [--wait-max-min N] [--keep DIR] [--profile DIR]
     python tools/install_acceptance.py restore [--game DIR]       after a run that was cut off (killed, power): everything back
 
 What `run` does, holding the game queue's lease (pylib/gamelease.py; the game running: it ends at once):
@@ -15,9 +15,16 @@ What `run` does, holding the game queue's lease (pylib/gamelease.py; the game ru
      installer writes (ROOT_FILES, the only ones copied first) and compares the whole folder with the list of step 1.
 The player's own Mods is swapped by the installer itself (tools/allforces_launch.py mount), by renames too.
 
+--keep DIR: the installed and checked profile is copied to DIR before it is uninstalled. --profile DIR (on the game's drive;
+used up: MOVED into the game folder) starts from an installed profile instead of an empty one:
+  - one a run kept: the same build installs over it and finds nearly everything made, so the game folder is taken for the time
+    of a reinstall, not of a first install. The first install itself was then tested where the profile was made (a stand-in
+    game folder of links to the same archives, EDF6_INSTALL_CACHE naming its map memo);
+  - a copy of an older version's profile, a player's own files in it: the update is tested. After the uninstall every file the
+    old version's records do not name must be as it was (theirs) and none of those they name may be left.
+
 Only STATE in the game folder and the run's folder under %LOCALAPPDATA% (list, logs, copies, the map memo: --warm uses the
 machine's instead) are written besides. STATE exists from before the first rename until everything is back.
-A clean profile is tested, not the update of the installed one: undoing an update would take a copy of all of it.
 """
 from __future__ import annotations
 
@@ -28,6 +35,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 import zlib
@@ -186,23 +194,68 @@ def others(game: str, run: str) -> dict[str, bytes]:
     return out
 
 
-def residue(profile: str, other: dict[str, bytes], stock_ids: list[str]) -> tuple[list[str], list[str]]:
+POOL_RECORDS = ('.edf6vc_mappool.json', '.edf6vc_mappool_memo.json')   # of every map in the profile, whoever's
+
+
+def recorded(profile: str, files: dict[str, Entry]) -> set[str]:
+    """Those of `files` (the profile's listing) that are the installed version's by its own records, whatever each looks like:
+    the ledger's, every path a record beside it names, the plugins with what they write beside themselves, the test range's
+    missions, the records."""
+    import gen
+    import installer
+    import ledger
+    named: set[str] = set()
+
+    def names(value: Any) -> None:
+        if isinstance(value, str):
+            named.add(value.replace('\\', '/').upper())
+        elif isinstance(value, dict):
+            for k, v in value.items():
+                named.add(str(k).replace('\\', '/').upper())
+                names(v)
+        elif isinstance(value, list):
+            for v in value:
+                names(v)
+    records = [f for f in files if '/' not in f and f.startswith('.')]
+    with tempfile.TemporaryDirectory(prefix='edf6-acceptance-') as root:   # the ledger reads <root>/Mods
+        os.mkdir(os.path.join(root, 'Mods'))
+        for name in records:
+            shutil.copyfile(os.path.join(profile, name), os.path.join(root, 'Mods', name))
+        named |= {rel.upper() for rel in ledger.Ledger(root).files}
+    for name in records:
+        if name.lower().endswith('.json') and name not in POOL_RECORDS:
+            names(modfiles.load_json(os.path.join(profile, name), None))
+    plugins = tuple(f'PLUGINS/{name}{end}'.upper() for name, _ in installer.PLUGINS for end in ('.', '_'))
+    ranges = tuple(f.upper().rpartition('/')[0] + '/' for f in files if f.endswith('/' + gen.MARKER))
+    return {f for f in files if not f.endswith('/') and (f in records or f.upper() in named or f.upper().startswith(
+        (*plugins, *ranges)) or f.startswith(('.edf6vc_files_backup/', '.edf6vc_backup/')))}
+
+
+def residue(profile: str, other: dict[str, str], stock_ids: list[str], ours: set[str] | None = None,
+            folders_before: set[str] | None = None) -> tuple[list[str], list[str]]:
     """(what an uninstall leaves by design, everything else that is wrong) of the uninstalled profile. By design: the weapon table
     and its texts with our rows as placeholders in their places (a save may have one equipped) with their record and the first
-    backup, and the mission packs' list of rows for a later install."""
+    backup, and the mission packs' list of rows for a later install. `other`: {file: sha256} of what is not ours. Of an updated
+    profile also `ours` (recorded) and `folders_before`: a file left that the old version's records name is said to be its."""
     import call_weapons
     import calls
     import make_edf5_campaign
     kept, wrong = [], []
-    for rel, data in other.items():
-        there = modfiles.read(os.path.join(profile, *rel.split('/')))
-        if there != data:
+    now = listing(profile)
+    by_name = {rel.upper(): entry for rel, entry in now.items()}
+    for rel, sha in other.items():
+        there = by_name.get(rel.upper())
+        if there is None or there[2] != sha:
             wrong.append(f'{"gone" if there is None else "changed"}, another mod\'s: {rel}')
     design = {*call_weapons.SHARED, call_weapons.MANIFEST, make_edf5_campaign.LEGACY_FILE}
     mine = {rel.upper() for rel in other}
     folders = {rel.upper().rpartition('/')[0] for rel in (*other, *call_weapons.SHARED)}
-    folders |= {f.split('/')[0] for f in folders}
-    for rel in sorted(listing(profile)):
+    folders |= {'/'.join(f.split('/')[:n]) for f in folders for n in range(1, f.count('/') + 1)}
+    if folders_before is not None and ours is not None:      # a folder nothing of the old version's was in is not ours to clear
+        held = {'/'.join(f.upper().split('/')[:n]) for f in ours for n in range(1, f.count('/') + 1)}
+        folders |= {f.rstrip('/').upper() for f in folders_before} - held
+    old = {rel.upper() for rel in ours or ()}
+    for rel in sorted(now):
         if rel.endswith('/'):
             if rel[:-1].upper() not in folders and not rel.startswith(call_weapons.BACKUP + '/'):
                 wrong.append(f'left: {rel}')
@@ -210,7 +263,7 @@ def residue(profile: str, other: dict[str, bytes], stock_ids: list[str]) -> tupl
             if rel in design or rel.startswith(call_weapons.BACKUP + '/'):
                 kept.append(rel)
             else:
-                wrong.append(f'left: {rel}')
+                wrong.append(f'left{", the old version\'s" if rel.upper() in old else ""}: {rel}')
     table = modfiles.read(os.path.join(profile, *call_weapons.TABLE.split('/')))
     if table is not None:
         ids = call_weapons.row_ids(table)
@@ -276,9 +329,19 @@ def verify(root: str) -> list[str]:
 
 
 # ------------------------------------------------------------------------------------------- the run
-def problems(game: str) -> list[str]:
+def problems(game: str, profile: str | None = None, keep: str | None = None) -> list[str]:
     """Why a run cannot start."""
     out = []
+    inside = os.path.normcase(os.path.realpath(game)) + os.sep
+    for path in (profile, keep):
+        if path and os.path.normcase(os.path.realpath(path) + os.sep).startswith(inside):
+            out.append(f'{path} 在游戏目录里：--profile 会被用掉，--keep 是新目录，都不能放在这里')
+    if profile and not os.path.isfile(os.path.join(profile, '.edf6vc_files.json')):
+        out.append(f'{profile} 不是装好的全军出击 Mods（没有归属登记 .edf6vc_files.json）')
+    elif profile and os.stat(profile).st_dev != os.stat(game).st_dev:
+        out.append(f'{profile} 和游戏不在同一个盘上：只改名放进去，不复制')
+    if keep and os.path.exists(keep):
+        out.append(f'{keep} 已存在')
     if _running():
         out.append('游戏正在运行（本脚本不会关它）')
     if os.path.exists(_state_path(game)):
@@ -363,17 +426,45 @@ def begin(game: str) -> dict:
     return state
 
 
-def swap(game: str, state: dict) -> dict[str, bytes]:
-    other = others(game, state['run'])
-    for rel, data in other.items():
+class Theirs:
+    """What of the run's profile is not All Forces' ({file: sha256}) and, of an older version's, what was its."""
+    def __init__(self, files: dict[str, str], ours: set[str] | None = None, folders: set[str] | None = None) -> None:
+        self.files, self.ours, self.folders = files, ours, folders
+
+
+def adopt(game: str, run: str, profile: str | None) -> tuple[dict[str, bytes], Theirs]:
+    """(what is to be written into the run's profile, what must be in it as it is to the end). `profile`: one a run kept has the
+    other mod of that run in it, made again here to know its files; an older version's gets this run's, but not over a file it has
+    (the mode and text tables: both have layers in them), and what its records do not name is the player's."""
+    def shas(files: dict[str, bytes]) -> dict[str, str]:
+        return {rel: modfiles.sha256(data) for rel, data in files.items()}
+    was = modfiles.read(os.path.join(profile, MARKER)) if profile else None
+    if profile is None or was is not None:
+        other = others(game, run if was is None else was.decode('ascii'))
+        other[MARKER] = run.encode('ascii')
+        return ({MARKER: other[MARKER]} if profile else other), Theirs(shas(other))
+    files = listing(profile)
+    ours, there = recorded(profile, files), {f.upper() for f in files}
+    new = {rel: data for rel, data in others(game, run).items() if rel.upper() not in there}
+    players = {f: e[2] for f, e in files.items() if not f.endswith('/') and f not in ours}
+    print(f'  旧版的登记里有 {len(ours)} 个文件；没有登记的 {len(players)} 个按玩家自己的核对：')
+    print('\n'.join('    ' + f for f in sorted(players)))
+    return new, Theirs({**players, **shas(new)}, ours, {f for f in files if f.endswith('/')})
+
+
+def swap(game: str, state: dict, profile: str | None = None) -> Theirs:
+    write, theirs = adopt(game, state['run'], profile)
+    if profile:
+        os.rename(profile, _at(game, STAGED))
+    for rel, data in write.items():
         modfiles.atomic_write(os.path.join(_at(game, STAGED), *rel.split('/')), data)
     if state['had_profile']:
         os.rename(_at(game, allforces_launch.AF_DIR), _at(game, KEPT))
     os.rename(_at(game, STAGED), _at(game, allforces_launch.AF_DIR))
-    return other
+    return theirs
 
 
-def stages(game: str, state: dict, other: dict[str, bytes], warm: bool) -> list[str]:
+def stages(game: str, state: dict, theirs: Theirs, warm: bool, keep: str | None = None) -> list[str]:
     """Installs, checks, uninstalls, checks. Returns what is wrong."""
     import call_weapons
     profile = _at(game, allforces_launch.AF_DIR)
@@ -395,14 +486,18 @@ def stages(game: str, state: dict, other: dict[str, bytes], warm: bool) -> list[
     rc, _ = _child('check', game, state, '', warm)
     if rc:
         bad.append(f'installer.py check: exit code {rc}, see check.log')
-    bad += [f'changed or gone while installed, another mod\'s: {rel}' for rel, data in other.items()
-            if rel not in _layered() and modfiles.read(os.path.join(profile, *rel.split('/'))) != data]
+    bad += [f'changed or gone while installed, another mod\'s: {rel}' for rel, sha in theirs.files.items()
+            if rel not in _layered() and modfiles.sha256(modfiles.read(os.path.join(profile, *rel.split('/'))) or b'') != sha]
+    if keep:
+        began = time.monotonic()
+        shutil.copytree(profile, keep)
+        print(f'  装好的 profile 已复制到 {keep}，{time.monotonic() - began:.0f} 秒')
     idle()
     rc, seconds = _child('uninstall', game, state, '1\ny\n', warm)
     print(f'  卸载：退出码 {rc}，{seconds:.0f} 秒')
     if rc:
         bad.append(f'the uninstall: exit code {rc}, see uninstall.log')
-    kept, wrong = residue(profile, other, stock_ids)
+    kept, wrong = residue(profile, theirs.files, stock_ids, theirs.ours, theirs.folders)
     if kept:
         print('  卸载按设计留下：' + '、'.join(kept))
     return bad + wrong
@@ -419,12 +514,12 @@ def _layered() -> set[str]:
     return {make_edf5_campaign.CONFIG, *make_edf5_campaign.TEXTS.values()}
 
 
-def run(game: str, warm: bool = False, wait_max: float | None = None) -> int:
+def run(game: str, warm: bool = False, wait_max: float | None = None, profile: str | None = None, keep: str | None = None) -> int:
     if _running():
         print('游戏正在运行：没有做任何事')
         return 1
     with gamelease.lease(game, 'install_acceptance.py', wait_max=wait_max), _interruptible():
-        why = problems(game)
+        why = problems(game, profile, keep)
         if why:
             print('\n'.join(['没有开始：', *('  ' + w for w in why)]))
             return 1
@@ -432,7 +527,7 @@ def run(game: str, warm: bool = False, wait_max: float | None = None) -> int:
         bad: list[str] = []
         try:
             state = begin(game)
-            bad = stages(game, state, swap(game, state), warm)
+            bad = stages(game, state, swap(game, state, profile), warm, keep)
         except Stop as e:
             bad.append(str(e))
         except BaseException as e:
@@ -479,13 +574,16 @@ def dry(game: str) -> int:
 def main(argv: list[str]) -> int:
     mode = 'dry' if '--dry' in argv else argv[0] if argv else ''
     rest = [a for a in argv if a not in ('--dry', mode)]
-    game, warm, wait = None, False, None
+    game, warm, wait, profile, keep = None, False, None, None, None
     while rest:
         a = rest.pop(0)
         if a == '--game' and rest:
             game = rest.pop(0)
         elif a == '--wait-max-min' and rest:
             wait = float(rest.pop(0)) * 60
+        elif a in ('--profile', '--keep') and rest:
+            path = os.path.abspath(rest.pop(0))
+            profile, keep = (path, keep) if a == '--profile' else (profile, path)
         elif a == '--warm':
             warm = True
         elif a != 'run':
@@ -500,7 +598,7 @@ def main(argv: list[str]) -> int:
         if mode == 'dry':
             return dry(game)
         if mode == 'run':
-            return run(game, warm, wait)
+            return run(game, warm, wait, profile, keep)
         if not os.path.exists(_state_path(game)):
             print('没有需要还原的验收')
             return 0
