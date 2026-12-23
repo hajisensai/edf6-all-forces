@@ -316,8 +316,10 @@ def insert_member(rab: Rab, f: RabFile) -> None:
     a model binds every material texture slot when it loads, by filename in that map (0x110f640, the TEXTURE map is
     the loader's 8th argument; not found = a null texture). A texture member after the model is never bound: the
     model renders black."""
-    k = max((i for i, h in enumerate(rab.files) if h.folder <= f.folder), default=-1)
-    rab.files.insert(k + 1, f)
+    k = len(rab.files)
+    while k and rab.files[k - 1].folder > f.folder:
+        k -= 1
+    rab.files.insert(k, f)
 
 
 def folder_order_ok(rab: Rab) -> bool:

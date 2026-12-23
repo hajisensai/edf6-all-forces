@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import deque
 import os
+import struct
 import sys
 import tempfile
 import unittest
@@ -11,6 +12,7 @@ from unittest.mock import patch
 import numpy as np
 
 import edf6native
+import hkshape
 import import_navmesh
 import nvmd
 
@@ -373,6 +375,34 @@ class TileStitchTest(unittest.TestCase):
 
 
 @unittest.skipIf(edf6native.lib() is None, 'edf6cmpl.dll not built')
+class FaceTreeTest(unittest.TestCase):
+    def test_a_level_at_a_time_is_the_tree_built_node_by_node(self) -> None:
+        def by_node(boxes):
+            data = bytearray()
+            centres = boxes.mean(axis=1)
+
+            def node(ids, parent):
+                lo, hi = boxes[ids, 0].min(axis=0), boxes[ids, 1].max(axis=0)
+                xyz = hkshape.encode_box(parent, (lo, hi))
+                split = len(ids) // 2
+                value = split if split else int(ids[0])
+                data.extend(xyz + struct.pack('<BH', (0x80 if split else 0) | (value >> 16), value & 0xffff))
+                if split:
+                    order = ids[np.argsort(centres[ids, int((hi - lo).argmax())], kind='stable')]
+                    box = hkshape.decode_box(parent, xyz)
+                    node(order[:split], box)
+                    node(order[split:], box)
+            node(np.arange(len(boxes)), np.stack([boxes[:, 0].min(axis=0), boxes[:, 1].max(axis=0)]))
+            return bytes(data)
+        r = np.random.default_rng(1)
+        for n in (1, 2, 3, 7, 64, 500, 901):
+            for grid, flat in ((False, False), (True, False), (True, True)):      # on a grid: ties; flat: an axis without size
+                lo = r.uniform(-2100, 2100, (n, 3)) * (1, 0 if flat else 0.03, 1)
+                lo = np.round(lo / 4) * 4 if grid else lo
+                boxes = np.stack([lo, lo + r.uniform(0, 30, (n, 3)) * (1, 0 if flat else 1, 1)], 1).astype('<f4')
+                self.assertEqual(import_navmesh.tree6(boxes)[1], by_node(boxes), (n, grid, flat))
+
+
 class NavMesh3DBakeTest(unittest.TestCase):
     def test_multi_story_stairs_and_bridge_connectivity(self) -> None:
         """Ground floor + stairs + upper floor spanning 2x2 tiles must be path-connected in 3D."""

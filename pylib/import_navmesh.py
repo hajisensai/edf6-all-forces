@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ctypes
 from dataclasses import dataclass, field
+import itertools
 import struct
 
 import numpy as np
@@ -388,24 +389,27 @@ def _boundary_edges(tile: dict, axis: int, plane_val: float,
     tan = 2 if axis == 0 else 0  # tangent axis: Z for X-border, X for Z-border
     verts = tile['verts']
     polys = tile['polys']
-    # Build quick interior-edge set so we only inspect open boundary edges.
-    directed = set()
-    for loop in polys:
-        k = len(loop)
-        for j in range(k):
-            directed.add((loop[j], loop[(j + 1) % k]))
+    if not polys:
+        return []
+    # Few edges are on the plane, and an edge's reverse is on it with it: only those are looked at.
+    on = np.abs(np.asarray(verts)[:, axis].astype(np.float64) - plane_val) <= plane_tol
+    counts = np.fromiter(map(len, polys), np.int64, len(polys))
+    flat = np.fromiter(itertools.chain.from_iterable(polys), np.int64, int(counts.sum()))
+    starts = np.cumsum(counts) - counts
+    after = np.roll(flat, -1)
+    after[starts + counts - 1] = flat[starts]
+    at = np.flatnonzero(on[flat] & on[after])
+    face = np.searchsorted(starts, at, side='right') - 1
+    edges = list(zip(face.tolist(), (at - starts[face]).tolist(), flat[at].tolist(), after[at].tolist()))
+    directed = {(u, v) for _, _, u, v in edges}
     out = []
-    for fi, loop in enumerate(polys):
-        k = len(loop)
-        for j in range(k):
-            u, v = loop[j], loop[(j + 1) % k]
-            if (v, u) in directed:
-                continue
-            pu, pv = verts[u], verts[v]
-            if abs(float(pu[axis]) - plane_val) <= plane_tol and abs(float(pv[axis]) - plane_val) <= plane_tol:
-                t0, t1 = float(pu[tan]), float(pv[tan])
-                if abs(t1 - t0) > 1e-4:
-                    out.append((fi, j, u, v, t0, t1, float(pu[1]), float(pv[1])))
+    for fi, j, u, v in edges:
+        if (v, u) in directed:
+            continue
+        pu, pv = verts[u], verts[v]
+        t0, t1 = float(pu[tan]), float(pv[tan])
+        if abs(t1 - t0) > 1e-4:
+            out.append((fi, j, u, v, t0, t1, float(pu[1]), float(pv[1])))
     return out
 
 
@@ -898,27 +902,58 @@ def export_obj(nav: TiledNavMesh | Mesh, path: str) -> None:
 
 # ----------------------------------------------------------------------------- Havok BVH & HKT Serializer
 
+def _decode_boxes(low, high, codes):
+    """hkshape.decode_box of many: the boxes (N, 3) under their parents'."""
+    a, c = (codes >> 4).astype(np.float64), (codes & 15).astype(np.float64)
+    size = high - low
+    return low + a * a / 226.0 * size, high - c * c / 226.0 * size
+
+
 def tree6(boxes):
-    """Aabb6BytesCodec BVH of the faces. Branch payload = offset of right child / 2, leaves carry face indices."""
-    import hkshape
-    data = bytearray()
+    """Aabb6BytesCodec BVH of the faces. Branch payload = offset of right child / 2, leaves carry face indices.
+    A level at a time: hkshape.encode_box / decode_box on all its nodes at once, in their very precision."""
+    margin = 1e-3                                                         # hkshape.encode_box's
     centres = boxes.mean(axis=1)
     domain = np.stack([boxes[:, 0].min(axis=0), boxes[:, 1].max(axis=0)])
-
-    def node(ids, parent):
-        lo, hi = boxes[ids, 0].min(axis=0), boxes[ids, 1].max(axis=0)
-        xyz = hkshape.encode_box(parent, (lo, hi))
-        split = len(ids)//2
-        value = split if split else int(ids[0])
-        data.extend(xyz + struct.pack('<BH', (0x80 if split else 0) | (value >> 16), value & 0xffff))
-        if split:
-            axis = int((hi-lo).argmax())
-            order = ids[np.argsort(centres[ids, axis], kind='stable')]
-            box = hkshape.decode_box(parent, xyz)
-            node(order[:split], box)
-            node(order[split:], box)
-    node(np.arange(len(boxes)), domain)
-    return domain, bytes(data)
+    data = np.zeros((2 * len(boxes) - 1, 6), np.uint8)
+    ids, count, place = np.arange(len(boxes)), np.array([len(boxes)]), np.array([0])     # the level's nodes: their faces end to end
+    low, high = domain[:1], domain[1:]
+    while len(count):
+        start = np.cumsum(count) - count
+        lo, hi = np.minimum.reduceat(boxes[ids, 0], start), np.maximum.reduceat(boxes[ids, 1], start)
+        p0, p1 = low.astype(np.float64), high.astype(np.float64)
+        size = p1 - p0
+        flat = size <= 0
+        codes = np.zeros((len(count), 3), np.uint8)
+        with np.errstate(divide='ignore', invalid='ignore'):
+            for shift, edge, base, sign in ((4, lo - margin, p0, 1.0), (0, hi + margin, p1, -1.0)):
+                base32, size32 = base.astype(edge.dtype), size.astype(edge.dtype)
+                room = ((edge - base32) if sign > 0 else (base32 - edge)) / size32 * edge.dtype.type(226.0)
+                q = np.minimum(15.0, np.floor(np.sqrt(np.where(room > 0, room, 0).astype(np.float64))))
+                q[flat] = 0
+                while True:
+                    at = (base + sign * (q * q / 226.0 * size)).astype(edge.dtype)
+                    over = (q > 0) & ((at > edge) if sign > 0 else (at < edge))
+                    if not over.any():
+                        break
+                    q[over] -= 1
+                codes |= q.astype(np.uint8) << shift
+        split = count // 2
+        value = np.where(split > 0, split, ids[start])
+        data[place, :3] = codes
+        data[place, 3] = np.where(split > 0, 0x80, 0) | (value >> 16)
+        data[place, 4], data[place, 5] = value & 255, value >> 8 & 255
+        branch = split > 0
+        axis = np.repeat((hi - lo).argmax(axis=1), count)
+        inside = np.repeat(branch, count)
+        node = np.repeat(np.arange(len(count)), count)[inside]
+        ids, axis = ids[inside], axis[inside]
+        ids = ids[np.lexsort((centres[ids, axis], node))]
+        low, high = (np.repeat(v[branch], 2, axis=0) for v in _decode_boxes(low, high, codes))
+        half, whole, place = split[branch], count[branch], place[branch]
+        count = np.stack([half, whole - half], 1).ravel()
+        place = np.stack([place + 1, place + 2 * half], 1).ravel()
+    return domain, data.tobytes()
 
 
 def _float_to_half16(val: float) -> int:
@@ -1124,7 +1159,6 @@ def hkt(template: bytes, mesh: Mesh | TiledNavMesh) -> bytes:
 def verify(blob: bytes) -> int:
     """Read serialized single- or multi-section geometry, cluster graphs, BVHs, and streamingSets back."""
     import hkfile
-    import hkshape
 
     tf = hkfile.read(blob)
     variants = tf.root.value['namedVariants'].target
@@ -1172,12 +1206,10 @@ def verify(blob: bytes) -> int:
         if not np.isfinite(vs).all() or not np.all(areas > 0) or np.any(np.sum((a-b)**2, axis=1) < 0.0002**2):
             raise ValueError(f'section {k} collapsed edge or non-positive navigation face')
         # Every face's edge loop must close: edge[j].b == edge[(j+1)%k].a.
-        for fi in range(n):
-            st = int(starts[fi])
-            cnt = int(counts[fi])
-            sub = es[st:st + cnt, :2]
-            if not np.array_equal(sub[:, 1], np.roll(sub[:, 0], -1)):
-                raise ValueError(f'section {k} face {fi} loop is open')
+        after = np.roll(es[:, 0], -1)
+        after[starts + counts - 1] = es[starts, 0]
+        if len(open_ := np.flatnonzero(es[:, 1] != after)):
+            raise ValueError(f'section {k} face {edge_face[open_[0]]} loop is open')
 
         op = es[:, 2]
         interior = np.flatnonzero(op != -1)
@@ -1211,30 +1243,31 @@ def verify(blob: bytes) -> int:
         if not nodes or nodes.count != 2 * n - 1:
             raise ValueError(f'section {k} wrong navigation BVH size')
         dom = np.array([tree['domain'][key].vec(3) for key in ('min', 'max')])
-        seen: set[int] = set()
-        pending = [(0, dom)]
-        while pending:
-            i, parent = pending.pop()
-            if i >= nodes.count:
+        raw = np.frombuffer(nodes.data, np.uint8).reshape(-1, 6)
+        corners = vs[es[:, 0]]
+        face_lo, face_hi = np.minimum.reduceat(corners, starts), np.maximum.reduceat(corners, starts)
+        reached = np.zeros(n, np.int64)
+        at, low, high = np.array([0]), dom[:1], dom[1:]
+        while len(at):                                                    # a level of the tree at a time
+            if np.any(at >= nodes.count):
                 raise ValueError(f'section {k} invalid BVH child')
-            off = 6 * i
-            box = hkshape.decode_box(parent, nodes.data[off:off + 3])
-            hi, lo = struct.unpack_from('<BH', nodes.data, off + 3)
-            payload = ((hi & 127) << 16) | lo
-            if hi & 128:
-                if payload == 0:
-                    raise ValueError(f'section {k} invalid BVH branch')
-                pending.extend([(i + 1, box), (i + 2 * payload, box)])
-            else:
-                if payload >= n or payload in seen:
-                    raise ValueError(f'section {k} invalid BVH face')
-                seen.add(payload)
-                st = int(starts[payload])
-                cnt = int(counts[payload])
-                poly_pts = vs[es[st:st + cnt, 0]]
-                if np.any(poly_pts < box[0] - 1e-4) or np.any(poly_pts > box[1] + 1e-4):
-                    raise ValueError(f'section {k} navigation BVH misses its face {payload}')
-        if len(seen) != n:
+            low, high = _decode_boxes(low, high, raw[at, :3])
+            branch = raw[at, 3] >= 128
+            payload = (raw[at, 3].astype(np.int64) & 127) << 16 | raw[at, 5].astype(np.int64) << 8 | raw[at, 4]
+            if np.any(payload[branch] == 0):
+                raise ValueError(f'section {k} invalid BVH branch')
+            faces = payload[~branch]
+            if np.any(faces >= n):
+                raise ValueError(f'section {k} invalid BVH face')
+            np.add.at(reached, faces, 1)
+            if np.any(reached > 1):
+                raise ValueError(f'section {k} invalid BVH face')
+            missed = np.any((face_lo[faces] < low[~branch] - 1e-4) | (face_hi[faces] > high[~branch] + 1e-4), axis=1)
+            if missed.any():
+                raise ValueError(f'section {k} navigation BVH misses its face {faces[missed][0]}')
+            at = np.stack([at[branch] + 1, at[branch] + 2 * payload[branch]], 1).ravel()
+            low, high = np.repeat(low[branch], 2, axis=0), np.repeat(high[branch], 2, axis=0)
+        if not reached.all():
             raise ValueError(f'section {k} missing navigation BVH faces')
 
         sec_verts.append(vs)
