@@ -1,10 +1,11 @@
 // What a thread was at while a frame took long: on a processor, ready but without one, or standing in a wait, and in which kind;
-// and whether another thread (the props' build worker) can have been what it stood for. A thread of its own asks the kernel every few
+// and whether one of the plugin's own workers (Who) can have been what it stood for. A thread of its own asks the kernel every few
 // milliseconds (NtQueryInformationThread, one thread a call), so nothing is inferred from both merely having been about at once.
 //
-// The rule (Holds): the time a frame can owe the worker is the time the worker was at a build and the game thread was either in a wait
-// (a lock, an event, a page: whichever, the worker may be behind it) or ready with the worker on a processor. A game thread that is
-// ready while the worker is not running was kept off by somebody else, and one whose worker has no build owes it nothing.
+// The rule (Holds): the time a frame can owe the workers is the time one of them was at work and the game thread was either in a wait
+// (a lock, an event, a page: whichever, a worker may be behind it) or ready with a worker on a processor, or with one whose state is
+// not known. A game thread that is ready while no worker runs was kept off by somebody else, and one with no worker at work owes them
+// nothing. What a wait outside that is for is not known here.
 #pragma once
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -12,6 +13,7 @@
 #include <Windows.h>
 #include <atomic>
 #include <cstdint>
+#include <initializer_list>
 
 namespace crew::threadwatch {
 enum class Is { kRun, kReady, kPage, kLock, kWait, kUnknown };
@@ -31,14 +33,20 @@ constexpr Is Of(ULONG state,ULONG reason) noexcept {
     default: return Is::kWait;
     }
 }
-// Whether the game thread's time can be the worker's (the head of this file). `at`: a build is out and not done.
+// Whether the game thread's time can be the workers' (the head of this file). `at`: one is at work; `worker`: Together's.
 constexpr bool Holds(bool at,Is game,Is worker) noexcept {
     if(!at || game==Is::kRun)return false;
-    return game!=Is::kReady || worker==Is::kRun;
+    return game!=Is::kReady || worker==Is::kRun || worker==Is::kUnknown;
+}
+
+// Two workers' states as one's: whichever can hold the game thread most.
+constexpr Is Together(Is a,Is b) noexcept {
+    for(const Is is:{Is::kRun,Is::kUnknown,Is::kReady,Is::kPage,Is::kLock})if(a==is || b==is)return is;
+    return Is::kWait;
 }
 
 struct Shares {
-    double run=0,ready=0,page=0,lock=0,wait=0;
+    double run=0,ready=0,page=0,lock=0,wait=0,unknown=0;
     void Add(Is is,double ms) noexcept {
         switch(is) {
         case Is::kRun: run+=ms;break;
@@ -46,31 +54,40 @@ struct Shares {
         case Is::kPage: page+=ms;break;
         case Is::kLock: lock+=ms;break;
         case Is::kWait: wait+=ms;break;
-        default: break;
+        default: unknown+=ms;break;
         }
     }
-    void Add(const Shares& o) noexcept { run+=o.run;ready+=o.ready;page+=o.page;lock+=o.lock;wait+=o.wait; }
+    void Add(const Shares& o) noexcept { run+=o.run;ready+=o.ready;page+=o.page;lock+=o.lock;wait+=o.wait;unknown+=o.unknown; }
 };
-// A frame's (ms). `held`: what it can owe the worker; what nobody saw (`unseen`) while a build was out is in it too.
+enum Who { kProps,kGround,kPlace,kPack,kObjects,kWhos };   // the props' builds, the ground's, a real place's heights, a pack's open, the objects probe
+// A frame's (ms). `held`: what it can owe the workers; what nobody saw (`unseen`) while one was at work is in it too.
 struct Frame {
-    Shares game,tick,worker;   // the game thread's, its part inside the props' tick, the worker's while at a build
+    Shares game,tick,worker;     // the game thread's, its part inside the props' tick, the workers' (as one's) while at work: together `at`
     double at=0,held=0,unseen=0;
-    void Add(const Frame& o) noexcept { game.Add(o.game);tick.Add(o.tick);worker.Add(o.worker);at+=o.at;held+=o.held;unseen+=o.unseen; }
+    double tickHeld=0;           // the waits inside the props' tick that are in `held`
+    double by[kWhos]{};          // `at` by worker (two at once: in both)
+    void Add(const Frame& o) noexcept {
+        game.Add(o.game);tick.Add(o.tick);worker.Add(o.worker);at+=o.at;held+=o.held;unseen+=o.unseen;tickHeld+=o.tickHeld;
+        for(int i=0;i<kWhos;++i)by[i]+=o.by[i];
+    }
 };
 constexpr double kMostGapMs=25.0;   // two looks further apart say nothing of the time between
-struct Look { bool at=false,inTick=false; Is game=Is::kUnknown,worker=Is::kUnknown; };
+struct Look { bool at=false,inTick=false; Is game=Is::kUnknown,worker=Is::kUnknown; unsigned who=0; };   // who: a bit each at work
 inline void Account(Frame& f,const Look& l,double ms) noexcept {
     if(ms<=0.0)return;
     if(l.at)f.at+=ms;
+    for(int i=0;i<kWhos;++i)if(l.who>>i&1u)f.by[i]+=ms;
     if(ms>kMostGapMs || l.game==Is::kUnknown) {
         f.unseen+=ms;
-        if(l.at)f.held+=ms;
+        if(l.at){f.held+=ms;f.worker.Add(Is::kUnknown,ms);}
         return;
     }
     f.game.Add(l.game,ms);
     if(l.inTick)f.tick.Add(l.game,ms);
     if(l.at)f.worker.Add(l.worker,ms);
-    if(Holds(l.at,l.game,l.worker))f.held+=ms;
+    if(!Holds(l.at,l.game,l.worker))return;
+    f.held+=ms;
+    if(l.inTick && l.game!=Is::kReady)f.tickHeld+=ms;
 }
 
 struct Seen { Is is=Is::kUnknown; long priority=0; };
@@ -92,7 +109,9 @@ inline Seen Ask(HANDLE thread) noexcept {
     return {Of(i.state,i.reason),i.priority};
 }
 
-// One game thread watched, one worker at most at a build at a time (streamworld_props.cpp's go one after another).
+// One game thread watched, and every worker of ours it was told of (Started: a thread that ends with its work; Standing: one that stays
+// and says when it is at some). A thread is at work from before its first instruction to its end, so one that has not come to a
+// processor yet, or is on its way out, is seen too.
 class Watch {
 public:
     // Game thread. The watch started (false: no thread, nothing is seen and every frame says so).
@@ -122,7 +141,7 @@ public:
     // The frame that ends now, the next begun.
     Frame Close() noexcept {
         AcquireSRWLockExclusive(&lock_);
-        Step({out_.load(std::memory_order_acquire)>0,inTick_.load(std::memory_order_relaxed),thread_ ? Is::kRun : Is::kUnknown,Is::kUnknown});
+        Step(thread_ ? LookAt(Is::kRun) : Look{});   // no watch: not seen
         const Frame f=frame_;
         frame_=Frame{};
         ReleaseSRWLockExclusive(&lock_);
@@ -131,32 +150,46 @@ public:
     long GamePriority() const noexcept { return gamePriority_.load(std::memory_order_relaxed); }
     long WorkerPriority() const noexcept { return workerPriority_.load(std::memory_order_relaxed); }
 
-    // A build asked for (before its thread is made), and over (its thread's last act, or its thread not made).
-    void Sent() noexcept { out_.fetch_add(1,std::memory_order_acq_rel); }
-    void Over() noexcept { out_.fetch_sub(1,std::memory_order_acq_rel); }
-    // The calling thread is the worker while this lives (from when it is its turn).
-    class Turn {
-    public:
-        explicit Turn(Watch& w) noexcept:w_(w) {
-            const HANDLE self=GetCurrentProcess();
-            HANDLE h=nullptr;
-            if(!DuplicateHandle(self,GetCurrentThread(),self,&h,0,FALSE,DUPLICATE_SAME_ACCESS))return;
-            w_.Put(h);
-        }
-        ~Turn(){ w_.Put(nullptr); }
-        Turn(const Turn&)=delete;
-        Turn& operator=(const Turn&)=delete;
-    private:
-        Watch& w_;
-    };
+    // `thread` is a worker's (just made, best still suspended: MakeWorker) until it ends. Any thread.
+    void Started(Who who,HANDLE thread) noexcept { Put(who,thread,nullptr); }
+    // The calling thread is a worker for good, at work while `busy` says so.
+    void Standing(Who who,const std::atomic<bool>& busy) noexcept { Put(who,GetCurrentThread(),&busy); }
 private:
     static constexpr DWORD kEveryMs=4;
-    void Put(HANDLE h) noexcept {
+    static constexpr int kMostWorkers=64;
+    struct Worker { HANDLE thread=nullptr; Who who=kProps; const std::atomic<bool>* busy=nullptr; };
+    void Put(Who who,HANDLE thread,const std::atomic<bool>* busy) noexcept {
+        const HANDLE self=GetCurrentProcess();
+        HANDLE h=nullptr;
+        const bool mine=DuplicateHandle(self,thread,self,&h,0,FALSE,DUPLICATE_SAME_ACCESS)!=FALSE;
         AcquireSRWLockExclusive(&lock_);
-        const HANDLE before=worker_;
-        worker_=h;
+        Sweep();
+        if(mine && workers_<kMostWorkers)worker_[workers_++]={h,who,busy};
+        else {lost_=true;if(mine)CloseHandle(h);}
         ReleaseSRWLockExclusive(&lock_);
-        if(before)CloseHandle(before);
+    }
+    void Sweep() noexcept {   // those that ended
+        int n=0;
+        for(int i=0;i<workers_;++i) {
+            if(WaitForSingleObject(worker_[i].thread,0)==WAIT_OBJECT_0)CloseHandle(worker_[i].thread);
+            else worker_[n++]=worker_[i];
+        }
+        workers_=n;
+    }
+    Look LookAt(Is game) noexcept {
+        Sweep();
+        // One that could not be put on the list may be at work for ever: nothing is said to be free of it.
+        Look l{lost_,inTick_.load(std::memory_order_relaxed),game,lost_ ? Is::kUnknown : Is::kWait,0};
+        for(int i=0;i<workers_;++i) {
+            const Worker& w=worker_[i];
+            if(w.busy && !w.busy->load(std::memory_order_acquire))continue;
+            const Seen seen=Ask(w.thread);
+            l.at=true;
+            l.who|=1u<<w.who;
+            l.worker=Together(l.worker,seen.is);
+            if(w.who==kProps)workerPriority_.store(seen.priority,std::memory_order_relaxed);
+        }
+        return l;
     }
     void Step(const Look& l) noexcept {
         LARGE_INTEGER now;
@@ -166,10 +199,9 @@ private:
     }
     void LookOnce() noexcept {
         AcquireSRWLockExclusive(&lock_);
-        const Seen game=Ask(game_),worker=Ask(worker_);
+        const Seen game=Ask(game_);
         gamePriority_.store(game.priority,std::memory_order_relaxed);
-        if(worker_)workerPriority_.store(worker.priority,std::memory_order_relaxed);
-        Step({out_.load(std::memory_order_acquire)>0,inTick_.load(std::memory_order_relaxed),game.is,worker.is});
+        Step(LookAt(game.is));
         ReleaseSRWLockExclusive(&lock_);
     }
     static DWORD WINAPI Entry(void* self) {
@@ -177,12 +209,24 @@ private:
         while(WaitForSingleObject(w.stop_,kEveryMs)==WAIT_TIMEOUT)w.LookOnce();
         return 0;
     }
-    SRWLOCK lock_=SRWLOCK_INIT;   // frame_, last_, worker_
+    SRWLOCK lock_=SRWLOCK_INIT;   // frame_, last_, worker_, workers_, lost_
     Frame frame_{};
     LARGE_INTEGER last_{},frequency_{};
-    HANDLE game_=nullptr,worker_=nullptr,thread_=nullptr,stop_=nullptr;
-    std::atomic<int> out_{0};
+    HANDLE game_=nullptr,thread_=nullptr,stop_=nullptr;
+    Worker worker_[kMostWorkers]{};
+    int workers_=0;
+    bool lost_=false;
     std::atomic<bool> inTick_{false};
     std::atomic<long> gamePriority_{0},workerPriority_{0};
 };
+inline Watch watch;   // the plugin's one: the game thread and all of its workers (started while the props' probe runs)
+
+// A worker made and on the watch's list before its first instruction. Null: not made.
+inline HANDLE MakeWorker(Watch& w,Who who,LPTHREAD_START_ROUTINE run,void* arg) noexcept {
+    const HANDLE t=CreateThread(nullptr,0,run,arg,CREATE_SUSPENDED,nullptr);
+    if(!t)return nullptr;
+    w.Started(who,t);
+    ResumeThread(t);
+    return t;
+}
 }  // namespace crew::threadwatch

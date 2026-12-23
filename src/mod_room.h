@@ -214,7 +214,7 @@ namespace crew {
 // 62 (2026-12-22): the shared disc's sound is 48 kHz stereo AAC (disc_wire.h version 2).
 // 63: The host's squad numbers (command protocol v14); a build of 62 would refuse the messages that carry them.
 // 64 (2026-12-22): the big world. BULD v3 (building_sync_logic.h), the building as the room's u64 id (a map record + 1, or
-//     2^63 | a streamed prop's id); PROPS v4; STREAM v2, AF_TERRAIN (and g=) also over every STREAM, PROPS and PACKS file
+//     2^63 | a streamed prop's id); PROPS v6; STREAM v2, AF_TERRAIN (and g=) also over every STREAM, PROPS and PACKS file
 //     and the hi-res / surface packs' tables. The streamed world's origin moves for the whole room (streamworld_net.h kind
 //     shift), every message with local positions goes under its sender's origin (plugin_net_logic.h OriginTag); a streamed
 //     map's physics world +-65636 m (a real place's +-20580 m), its sky 32768 m. A build of 63 names a streamed building

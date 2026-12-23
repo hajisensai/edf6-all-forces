@@ -37,6 +37,8 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include "thread_watch.h"
+#include "worker_end.h"
 #include "map_packs_logic.h"   // after streamworld_packs.h: Windows.h defines far / near
 
 namespace crew::mappacks {
@@ -117,7 +119,6 @@ struct Pack {
     int users=0;
     unsigned char* block=nullptr;   // the make_shared block (control at +0, MapResource at +0x10)
     HANDLE worker=nullptr;
-    std::atomic<bool> done{false};
     bool opened=false,router=false; // the worker's
     bool published=false;
     bool kept=false;                // the loaded place's own: open until its scene ends, whoever let go (map_packs.h)
@@ -312,7 +313,6 @@ DWORD WINAPI OpenThread(void* arg) {
         }
         RouterDown(router);
     }
-    p->done.store(true,std::memory_order_release);
     return 0;
 }
 
@@ -376,10 +376,7 @@ bool TryClose(Pack& p,bool atOnce) noexcept {
 // The worker's end taken (game thread): published, failed, or closed at once when every user went meanwhile (nothing
 // could have found it).
 void Finish(Pack& p) noexcept {
-    if(p.state!=State::kOpening || !p.done.load(std::memory_order_acquire))return;
-    WaitForSingleObject(p.worker,INFINITE);
-    CloseHandle(p.worker);
-    p.worker=nullptr;
+    if(p.state!=State::kOpening || !workerend::Take(p.worker))return;   // its thread over, never waited for (worker_end.h)
     const Memory after=MemoryNow();
     if(p.opened)p.cost.baseRefs=Referencers(p.block+kObject+kCache);
     Log("MAPPACK open name=%s ok=%d router=%d open_us=%.0f warm_us=%.0f base_referencers=%d archive_refs=%d ws_mb=%.1f->%.1f priv_mb=%.1f->%.1f heap_mb=%.1f->%.1f",
@@ -746,9 +743,8 @@ int Request(const char* name) noexcept {
     p.kept=OfPlace(name);
     p.opened=false;p.router=false;p.published=false;
     p.closingSince=0;p.lastCount=0;p.lastNote=0;
-    p.done.store(false,std::memory_order_relaxed);
     p.state=State::kOpening;
-    p.worker=CreateThread(nullptr,0,&OpenThread,&p,0,nullptr);
+    p.worker=threadwatch::MakeWorker(threadwatch::watch,threadwatch::kPack,&OpenThread,&p);
     if(!p.worker) {
         Log("MAPPACK request %s: CreateThread failed",name);
         DropResource(p.block);
@@ -798,6 +794,7 @@ void SceneOver() noexcept {
     const Memory before=MemoryNow();
     for(Pack& p:packs) {
         const bool kept=p.kept;
+        // The scene's end alone: nobody asks for it any more, and one left open would hold its slot in the next scene.
         if(p.state==State::kOpening && p.users<=0 && p.worker)WaitForSingleObject(p.worker,INFINITE);
         Finish(p);
         p.kept=false;

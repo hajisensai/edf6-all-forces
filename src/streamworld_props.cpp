@@ -21,6 +21,7 @@
 #include "streamworld_props_logic.h"
 #include "thread_cpu.h"
 #include "thread_watch.h"
+#include "worker_end.h"
 #include "ai_obstacle.h"
 #include "building_structure_runtime.h"
 #include "camcorder.h"
@@ -124,6 +125,7 @@ struct Item {
     bool stood=false;                 // it stood here till now (another origin's, a teardown turned back): who is in its place may be
     bool unseen=false;                // felled while nobody was there: out of the draw, to be taken down (UnseenStep)
     ULONGLONG waits=0;                // GameMs it was first kept back for one in its place (RoomFor); 0: not
+    std::uint64_t looked=0;           // ...and the tick its place was last looked at
     double tried[2]{};                // where the player stood when no way out was found for it
 };
 // A far group with its members, or a prop with none (§8).
@@ -206,13 +208,12 @@ double SumOf(const double (&us)[kPhases]) noexcept {
 // The dearest single attach since the probe's last report.
 struct WorstAttach { double us=0.0,cpu=0.0; std::uint16_t tpl=0; bool isFar=false; } worstAttach;
 
-// What the game thread and the build worker were at, asked while the probe runs (thread_watch.h); the builds counted always.
-threadwatch::Watch watch;
+using threadwatch::watch;   // what the game thread and the plugin's workers were at, asked while the probe runs
 // The worker's own over the turns it took since the start: processor time (thread_cpu.h Cycles) and wall clock.
 struct WorkerSum { std::atomic<std::uint64_t> cycles{0},ticks{0},turns{0}; } workerSum;
 class WorkerTurn {
 public:
-    WorkerTurn() noexcept:turn_(watch),cycles_(crew::threadcpu::Cycles()) { QueryPerformanceCounter(&from_); }
+    WorkerTurn() noexcept:cycles_(crew::threadcpu::Cycles()) { QueryPerformanceCounter(&from_); }
     ~WorkerTurn() {
         LARGE_INTEGER now;
         QueryPerformanceCounter(&now);
@@ -223,7 +224,6 @@ public:
     WorkerTurn(const WorkerTurn&)=delete;
     WorkerTurn& operator=(const WorkerTurn&)=delete;
 private:
-    threadwatch::Watch::Turn turn_;
     std::uint64_t cycles_;
     LARGE_INTEGER from_{};
 };
@@ -235,12 +235,11 @@ struct Job {
     struct Need { const sp::NeedName* name; std::uint16_t tpl; };
     std::vector<Need> needs;          // every name its templates ask for
     std::vector<mappacks::Ref> held;  // their cache hits (Gate, the worker's; room for them all), held until the Preloads are built
-    cullqueue::Queue culling;         // what its Preloads register with umbra: the worker's until done, then run (BatchDone)
+    cullqueue::Queue culling;         // what its Preloads register with umbra: the worker's until its thread is over, then run (BatchDone)
     ms::Map map;
-    std::atomic<bool> done{false};
     bool router=false;
     ULONGLONG since=0;                // GameMs it was the front one from (nothing before it to wait for)
-    HANDLE thread=nullptr;
+    HANDLE thread=nullptr;            // the batch is built once it is over: nothing before that says so (worker_end.h)
     HANDLE after=nullptr;             // the batch before it: its own handle of that thread, waited for first
 };
 
@@ -1120,7 +1119,8 @@ bool Gate(Job& j) noexcept {
     return true;
 }
 
-void BuildOne(Job* j) {
+DWORD WINAPI BuildThread(void* arg) {
+    Job* const j=static_cast<Job*>(arg);
     if(j->after) {   // one build at a time, in the order asked
         WaitForSingleObject(j->after,INFINITE);
         CloseHandle(j->after);
@@ -1138,11 +1138,6 @@ void BuildOne(Job* j) {
         }
         mappacks::RouterDown(router);
     }
-    j->done.store(true,std::memory_order_release);
-}
-DWORD WINAPI BuildThread(void* arg) {
-    BuildOne(static_cast<Job*>(arg));   // every lock it took let go
-    watch.Over();
     return 0;
 }
 
@@ -1171,14 +1166,11 @@ bool BeginBatch(const ms::Map& map,const Want* want,std::size_t n) {
     job.map=map;
     job.router=false;
     job.since=GameMs();
-    job.done.store(false,std::memory_order_relaxed);
     job.after=nullptr;
     const HANDLE self=GetCurrentProcess();
     const bool behind=!jobsOn || DuplicateHandle(self,jobs[(jobFront+jobsOn-1)%kJobs].thread,self,&job.after,0,FALSE,DUPLICATE_SAME_ACCESS);
-    watch.Sent();
-    job.thread=behind ? CreateThread(nullptr,0,&BuildThread,&job,0,nullptr) : nullptr;
+    job.thread=behind ? threadwatch::MakeWorker(watch,threadwatch::kProps,&BuildThread,&job) : nullptr;
     if(!job.thread) {
-        watch.Over();
         Log("SWPROP CreateThread failed");
         if(job.after)CloseHandle(job.after);
         for(Item* it:job.items)FreeItem(*it,map);
@@ -1206,21 +1198,20 @@ void StartBatch(const ms::Map& map) {
     for(std::size_t i=0;i<n;i+=kJobMost)if(!BeginBatch(map,want.data()+i,(std::min)(kJobMost,n-i)))break;
 }
 
-// The front batch off the ring, its thread over (waited for: the tick only comes here once it is).
-Job& JoinFront() noexcept {
+// The front batch off the ring, its thread over.
+Job& PopFront() noexcept {
     Job& job=jobs[jobFront];
-    WaitForSingleObject(job.thread,INFINITE);
-    CloseHandle(job.thread);
-    job.thread=nullptr;
     jobFront=(jobFront+1)%kJobs;
     if(--jobsOn){jobs[jobFront].since=GameMs();workerSlowSaid=false;}
     return job;
 }
-bool FrontWithin(double ms) noexcept { return WaitForSingleObject(jobs[jobFront].thread,static_cast<DWORD>((std::max)(0.0,ms)))==WAIT_OBJECT_0; }
+bool FrontWithin(double ms) noexcept { return workerend::Within(jobs[jobFront].thread,ms); }
 std::size_t builtN=0;      // the worker's since the map was taken, and its time over them (`SWPROP return built=`)
 double builtUs=0.0;
-void BatchDone(const ms::Map& map) noexcept {
-    Job& job=JoinFront();
+// The front batch taken in, once its worker's thread is over; false: not yet (asked again the next tick, never waited for).
+bool BatchDone(const ms::Map& map) noexcept {
+    if(!workerend::Take(jobs[jobFront].thread))return false;
+    Job& job=PopFront();
     cullqueue::Run(job.culling);   // before any of them is attached or let go: a Preload retired is one registered
     for(mappacks::Ref& h:job.held)ms::DropStrong(h.ctrl);
     job.held.clear();
@@ -1235,6 +1226,7 @@ void BatchDone(const ms::Map& map) noexcept {
     }
     job.items.clear();
     job.owners.clear();
+    return true;
 }
 
 // The tick's budget (all its steps together) and the time it has taken so far.
@@ -1301,6 +1293,7 @@ bool RoomFor(Block& b,Item& it) {
         }
     }
     if(who) {
+        it.looked=tickNo;
         if(!it.waits) {
             it.waits=GameMs();
             Log("SWPROP waits id=%llu block=(%d,%d) for=%s at=(%.1f,%.1f)",static_cast<unsigned long long>(ItemId(it)),b.key.x,b.key.z,who,x,z);
@@ -1320,14 +1313,16 @@ void AttachStep(const ms::Map& map) noexcept {
         for(Item& it:b.items)if(it.st==St::kReady && it.want)want.push_back({OwnDist(it),&b,&it});
     }
     if(want.empty())return;
-    std::sort(want.begin(),want.end(),[](const Want& a,const Want& c){return sp::AttachFirst(a.item->here,a.dist,c.item->here,c.dist);});
+    std::sort(want.begin(),want.end(),[](const Want& a,const Want& c){
+        const auto of=[](const Want& w){return sp::AttachTurn{w.item->here,w.item->waits!=0,w.item->looked,w.dist};};
+        return sp::AttachFirst(of(a),of(c));});
     const std::size_t least=sp::AttachLeast(static_cast<std::size_t>(std::count_if(want.begin(),want.end(),[](const Want& w){return w.item->here;})));
     const double budget=TickBudget();
     LARGE_INTEGER t0;
     QueryPerformanceCounter(&t0);
     for(std::size_t i=0,done=0;i<want.size() && sp::StepMore(done,least,TickUs(),budget);++i) {
+        ++done;   // one kept back too: looking for room is the dearer part (WayOut), and its turn comes after the others' (AttachTurn)
         if(!RoomFor(*want[i].block,*want[i].item))continue;
-        ++done;
         LARGE_INTEGER t1;
         QueryPerformanceCounter(&t1);
         const std::uint64_t c1=tickClock.rate>0.0 ? crew::threadcpu::Cycles() : 0;
@@ -1343,6 +1338,7 @@ void AttachStep(const ms::Map& map) noexcept {
 
 // What the player landed beside (sp::kFootReach) built and attached in this tick: the batches out waited for with its own behind them,
 // within what is left of the landing's kFeetWaitMs.
+double feetMs=0.0;   // this tick's part of it (the probe tells it from a wait nobody meant)
 struct Feet { ULONGLONG jump=0; double left=0.0; bool said=false; } feetWait;   // said: that some were left to later
 void FeetStep(const ms::Map& map) {
     const unsigned char* const human=PlayerHuman();
@@ -1383,10 +1379,10 @@ void FeetStep(const ms::Map& map) {
         const sp::FeetDo next=sp::FeetNext(queued,idle.size(),jobsOn,kJobs,begin,rest());
         if(next==sp::FeetDo::kDone)break;
         if(next==sp::FeetDo::kBegin){begin=BeginBatch(map,idle.data(),(std::min)(kJobMost,idle.size()));continue;}
-        if(!FrontWithin(rest()))break;
-        BatchDone(map);
+        if(!FrontWithin(rest()) || !BatchDone(map))break;   // within the landing's own time, no longer
     }
     const double waited=building ? UsSince(t0)*0.001 : 0.0;
+    feetMs+=waited;
     if(building)feetWait.left=(std::max)(0.0,rest());
     std::size_t in=0,later=0;
     for(const Want& w:feet) {
@@ -1859,8 +1855,10 @@ void Summary() noexcept {
 void LetGoAll(const char* why) noexcept {
     const ms::Map map=ms::MapNow();
     const bool open=LaidInOpen(map);
+    // Waited out, however long (a scene's end or a new map's start, not play): the workers read the map that goes next.
     while(jobsOn) {
-        Job& job=JoinFront();
+        workerend::WaitOver(jobs[jobFront].thread);
+        Job& job=PopFront();
         cullqueue::Drop(job.culling);
         job.items.clear();job.owners.clear();
         if(open)for(mappacks::Ref& h:job.held)ms::DropStrong(h.ctrl);
@@ -2033,6 +2031,8 @@ struct ProbeRun {
     threadwatch::Frame slowSeen;
     double slowMs=0.0;
     int slowHeld=0;              // slow, and not without that
+    double tickHeld=0.0,feet=0.0;   // ms of the window's ticks: in a wait a worker of ours can have been behind; meant (a landing's, FeetStep)
+    double walk=0.0;             // ms this frame was held by the probe's own reading of the heap (StreamWorldPropsWalked)
     std::vector<float> freeMs;   // ms: each frame without it
     std::uint64_t worked0=0,workedTicks0=0,turns0=0;   // workerSum at the window's start
     std::vector<float> cpus;     // µs: the processor time this thread had in each of those ticks (thread_cpu.h)
@@ -2246,7 +2246,7 @@ void ProbeWindowClear() noexcept {
     probe.ticks.clear();
     probe.slow=probe.slowTick=probe.slowWorker=probe.workerFrames=probe.slowHeld=0;
     probe.slowSeen=threadwatch::Frame{};
-    probe.slowMs=0.0;
+    probe.slowMs=probe.tickHeld=probe.feet=0.0;
     probe.freeMs.clear();
     probe.worked0=workerSum.cycles.load(std::memory_order_relaxed);
     probe.workedTicks0=workerSum.ticks.load(std::memory_order_relaxed);
@@ -2280,26 +2280,29 @@ void ProbeReport() noexcept {
         // growth, this process's page faults. others_*: the machine's without this process; game_grew_mb: what this process's own
         // commit grew by in it (what is short or made longer for that is the game's doing). slow_ms: the slow frames' time; slow_held:
         // those not slow without what they can owe the worker, p99_free: the p99 of every frame without it (thread_watch.h), slow_unseen_ms:
-        // what of slow_ms nobody saw.
+        // what of slow_ms nobody saw. tick_held_ms: what all the window's ticks stood in a wait a worker can have been behind; feet_ms: what
+        // they meant to (a landing's, at most sp::kFeetWaitMs each).
         Log("SWPTEST frames n=%zu p50=%.2f p99=%.2f max=%.2f tick_p99_us=%.0f tick_max_us=%.0f slow=%d slow_tick=%d slow_worker=%d worker_frames=%d "
             "tick_cpu_p99_us=%.0f tick_cpu_max_us=%.0f machine_cpu=%.0f machine_cpu_peak=%.0f commit_free_mb=%.0f commit_grew_mb=%.0f faults=%lu "
-            "others_cpu=%.0f others_cpu_peak=%.0f game_grew_mb=%.0f slow_ms=%.0f slow_held=%d p99_free=%.2f slow_unseen_ms=%.0f",
+            "others_cpu=%.0f others_cpu_peak=%.0f game_grew_mb=%.0f slow_ms=%.0f slow_held=%d p99_free=%.2f slow_unseen_ms=%.0f tick_held_ms=%.1f feet_ms=%.1f",
             f.size(),at(f,0.5),at(f,0.99),static_cast<double>(f.back()),at(t,0.99),static_cast<double>(t.back()),probe.slow,probe.slowTick,
             probe.slowWorker,probe.workerFrames,tickClock.rate>0.0 ? at(own,0.99) : -1.0,tickClock.rate>0.0 ? static_cast<double>(own.back()) : -1.0,
             BusyShare(idle-probe.idle0,busy-probe.busy0),probe.cpuPeak,probe.commitFree,probe.commitGrew,PageFaults()-probe.faults,
-            others,probe.othersPeak,probe.ownCommit-probe.ownCommit0,probe.slowMs,probe.slowHeld,at(without,0.99),probe.slowSeen.unseen);
+            others,probe.othersPeak,probe.ownCommit-probe.ownCommit0,probe.slowMs,probe.slowHeld,at(without,0.99),probe.slowSeen.unseen,probe.tickHeld,probe.feet);
         // The same slow frames by what the game thread was at (on a processor, ready without one, in a wait for a page, a lock, anything
-        // else), the worker over them, and all the worker's turns of the window.
+        // else: for what is not known), the workers of ours over them (as one: worker_unknown is the time their state could not be told,
+        // not time off; at_*: each, which may overlap), and all the build worker's turns of the window.
         if(probe.slow) {
             const threadwatch::Frame& s=probe.slowSeen;
             LARGE_INTEGER hz;
             QueryPerformanceFrequency(&hz);
             const double rate=tickClock.rate;
             Log("SWPTEST slow frames=%d ms=%.0f game_run=%.0f game_ready=%.0f game_page=%.0f game_lock=%.0f game_wait=%.0f unseen=%.0f worker_at=%.0f "
-                "worker_run=%.0f worker_ready=%.0f worker_page=%.0f worker_lock=%.0f worker_wait=%.0f held=%.0f window_worker_turns=%llu "
+                "worker_run=%.0f worker_ready=%.0f worker_page=%.0f worker_lock=%.0f worker_wait=%.0f worker_unknown=%.0f at_props=%.0f at_ground=%.0f at_place=%.0f at_pack=%.0f at_objects=%.0f held=%.0f window_worker_turns=%llu "
                 "window_worker_ms=%.1f window_worker_cpu_ms=%.1f game_priority=%ld worker_priority=%ld",
                 probe.slow,probe.slowMs,s.game.run,s.game.ready,s.game.page,s.game.lock,s.game.wait,s.unseen,s.at,s.worker.run,s.worker.ready,
-                s.worker.page,s.worker.lock,s.worker.wait,s.held,
+                s.worker.page,s.worker.lock,s.worker.wait,s.worker.unknown,s.by[threadwatch::kProps],s.by[threadwatch::kGround],s.by[threadwatch::kPlace],
+                s.by[threadwatch::kPack],s.by[threadwatch::kObjects],s.held,
                 static_cast<unsigned long long>(workerSum.turns.load(std::memory_order_relaxed)-probe.turns0),
                 static_cast<double>(workerSum.ticks.load(std::memory_order_relaxed)-probe.workedTicks0)*1000.0/static_cast<double>(hz.QuadPart),
                 rate>0.0 ? static_cast<double>(workerSum.cycles.load(std::memory_order_relaxed)-probe.worked0)/rate/1000.0 : -1.0,
@@ -2684,46 +2687,19 @@ bool WalkStep() {
     walking.store(false,std::memory_order_release);
     return false;
 }
-void ProbeTick() {
-    if(probeAsked.exchange(false,std::memory_order_acq_rel)) {
-        AcquireSRWLockShared(&probeLock);
-        probe.req=probeQueued;
-        ReleaseSRWLockShared(&probeLock);
-        probe.on=true;probe.acted=false;probe.began=GameMs();probe.reportAt=probe.began+kProbeEveryMs;probe.tryAt=0;
-        probe.walks=probe.walked=false;probe.calmAt=0;FallOver();
-        probe.frames.clear();
-        ProbeWindowClear();
-        probe.stalls=0;
-        probe.nearFrames=probe.nearMissFrames=probe.nearMissMost=0;
-        probe.speedMost=0.0;
-        probe.watched.clear();
-        probe.jumpOpen=false;probe.jumpSeen=jumpAt;probe.jumpFrames=0;
-        if(!watch.Start())Log("SWPTEST the threads' states cannot be asked: no slow frame is told from the worker's");
-        watch.Close();
-        QueryPerformanceCounter(&probe.last);
-        Log("SWPTEST start destroy=%d break=%d settle=%d walk=%d storeys=%d",probe.req.destroy,probe.req.breaks,probe.req.settle,probe.req.walk,
-            probe.req.storeys);
-        return;
-    }
-    if(!probe.on)return;
-    LARGE_INTEGER now,f;
-    QueryPerformanceCounter(&now);
-    const threadwatch::Frame seen=watch.Close();
-    if(WalkStep()){probe.last=now;return;}
-    QueryPerformanceFrequency(&f);
-    const double frameMs=static_cast<double>(now.QuadPart-probe.last.QuadPart)*1000.0/static_cast<double>(f.QuadPart);
-    const double tickUs=SumOf(tickClock.us),cpuUs=SumOf(tickClock.cpu);
-    MachineStep();
+// A frame into the window.
+void ProbeFrame(double frameMs,double tickUs,double cpuUs,const threadwatch::Frame& seen) {
     if(probe.frames.size()<100000) {
         probe.frames.push_back(static_cast<float>(frameMs));
         probe.ticks.push_back(static_cast<float>(tickUs));
         probe.cpus.push_back(static_cast<float>(cpuUs));
         probe.freeMs.push_back(static_cast<float>(frameMs-seen.held));
     }
-    probe.last=now;
     // A frame's interval runs from the last tick's end to this one's: this tick's work is in it. Slow (> kSlowFrameMs):
     // ours when the tick itself took > kOwnTickUs; the worker's share read from whether it ran then.
     if(tickClock.worker)++probe.workerFrames;
+    probe.tickHeld+=seen.tickHeld;
+    probe.feet+=feetMs;
     if(frameMs>kSlowFrameMs) {
         ++probe.slow;
         if(tickUs>kOwnTickUs)++probe.slowTick;
@@ -2747,11 +2723,50 @@ void ProbeTick() {
         int top=0;
         for(int i=1;i<kPhases;++i)if(tickClock.us[i]>tickClock.us[top])top=i;
         Log("SWPTEST stall ms=%.0f tick_us=%.0f worker=%d top=%s:%.0f game_run=%.0f game_ready=%.0f game_page=%.0f game_lock=%.0f game_wait=%.0f "
-            "unseen=%.0f tick_run=%.0f tick_ready=%.0f tick_page=%.0f tick_lock=%.0f tick_wait=%.0f worker_at=%.0f worker_run=%.0f worker_ready=%.0f held=%.0f",
+            "unseen=%.0f tick_run=%.0f tick_ready=%.0f tick_page=%.0f tick_lock=%.0f tick_wait=%.0f worker_at=%.0f worker_run=%.0f worker_ready=%.0f "
+            "worker_page=%.0f worker_lock=%.0f worker_wait=%.0f worker_unknown=%.0f held=%.0f tick_held=%.0f feet_ms=%.1f",
             frameMs,tickUs,tickClock.worker ? 1 : 0,kPhaseName[top],tickClock.us[top],seen.game.run,seen.game.ready,seen.game.page,seen.game.lock,
             seen.game.wait,seen.unseen,seen.tick.run,seen.tick.ready,seen.tick.page,seen.tick.lock,seen.tick.wait,seen.at,seen.worker.run,
-            seen.worker.ready,seen.held);
+            seen.worker.ready,seen.worker.page,seen.worker.lock,seen.worker.wait,seen.worker.unknown,seen.held,seen.tickHeld,feetMs);
     }
+}
+void ProbeTick() {
+    if(probeAsked.exchange(false,std::memory_order_acq_rel)) {
+        AcquireSRWLockShared(&probeLock);
+        probe.req=probeQueued;
+        ReleaseSRWLockShared(&probeLock);
+        probe.on=true;probe.acted=false;probe.began=GameMs();probe.reportAt=probe.began+kProbeEveryMs;probe.tryAt=0;
+        probe.walks=probe.walked=false;probe.calmAt=0;FallOver();
+        probe.frames.clear();
+        ProbeWindowClear();
+        probe.stalls=0;
+        probe.nearFrames=probe.nearMissFrames=probe.nearMissMost=0;
+        probe.speedMost=0.0;
+        probe.watched.clear();
+        probe.jumpOpen=false;probe.jumpSeen=jumpAt;probe.jumpFrames=0;
+        probe.walk=0.0;
+        if(!watch.Start())Log("SWPTEST the threads' states cannot be asked: no slow frame is told from the worker's");
+        watch.Close();
+        QueryPerformanceCounter(&probe.last);
+        Log("SWPTEST start destroy=%d break=%d settle=%d walk=%d storeys=%d",probe.req.destroy,probe.req.breaks,probe.req.settle,probe.req.walk,
+            probe.req.storeys);
+        return;
+    }
+    if(!probe.on)return;
+    LARGE_INTEGER now,f;
+    QueryPerformanceCounter(&now);
+    const threadwatch::Frame seen=watch.Close();
+    if(WalkStep()){probe.last=now;return;}
+    QueryPerformanceFrequency(&f);
+    const double frameMs=static_cast<double>(now.QuadPart-probe.last.QuadPart)*1000.0/static_cast<double>(f.QuadPart);
+    const double tickUs=SumOf(tickClock.us),cpuUs=SumOf(tickClock.cpu);
+    MachineStep();
+    probe.last=now;
+    // The frame the probe itself held to read the heap is none of the game's: out of the window, told apart.
+    const double walk=probe.walk;
+    probe.walk=0.0;
+    if(walk>0.0)Log("SWPTEST walked ms=%.0f walk_ms=%.0f tick_us=%.0f: a frame the probe read the heap in, not counted",frameMs,walk,tickUs);
+    if(walk<=0.0)ProbeFrame(frameMs,tickUs,cpuUs,seen);
     if(jumpAt!=probe.jumpSeen) {
         if(probe.jumpOpen)JumpClose(true);
         probe.jumpOpen=true;probe.jumpSeen=probe.jumpFrom=jumpAt;probe.jumpD=jumpD;
@@ -2796,6 +2811,7 @@ bool StreamWorldPropsProbe(const char* args) noexcept {
 }
 
 bool StreamWorldPropsProbed() noexcept { return probe.on; }
+void StreamWorldPropsWalked(double ms) noexcept { probe.walk+=ms; }
 void StreamWorldPropsHolds(int lap) noexcept {
     std::size_t by[7]{},fars=0,obstacles=0,slots=0;
     for(const auto& kv:blocks)
@@ -2819,6 +2835,7 @@ void StreamWorldPropsTick() noexcept {
     } const inTick;
     ClockStart(jobsOn!=0);
     ++tickNo;
+    feetMs=0.0;
     if(pendingFresh.load(std::memory_order_acquire))TakeTable();
     letGo=0;
     bool open=false;
@@ -2865,7 +2882,7 @@ void StreamWorldPropsTick() noexcept {
         Lap(kPhSetup);
         Prefetch();
         Lap(kPhPrefetch);
-        for(std::size_t i=0;jobsOn && jobs[jobFront].done.load(std::memory_order_acquire) && sp::StepMore(i,kJobs,TickUs(),TickBudget());++i)BatchDone(map);
+        for(std::size_t i=0;jobsOn && sp::StepMore(i,kJobs,TickUs(),TickBudget()) && BatchDone(map);++i) {}
         if(jobsOn && !workerSlowSaid && GameMs()-jobs[jobFront].since>kWorkerMs) {
             workerSlowSaid=true;
             Log("SWPROP the worker has run past %llu s (still waited for)",kWorkerMs/1000);
@@ -2998,6 +3015,12 @@ void StreamPropProbeDrop(std::uint32_t record) noexcept {
 }
 
 void StreamWorldPropsSceneOver() noexcept {
+    if(probe.on) {   // what it watched goes with the scene: asked for again on the next one
+        probe.on=false;
+        watch.Stop();
+        if(!probeAsked.load(std::memory_order_acquire))walking.store(false,std::memory_order_release);
+        Log("SWPTEST over: the scene ended");
+    }
     LetGoAll("scene over");
     LoseLeft("scene over");   // the map is freed next: the next one's may lie at the same addresses
     laidIn=ms::Map{};

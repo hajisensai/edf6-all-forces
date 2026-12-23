@@ -61,6 +61,7 @@
 #include "layout.h"
 #include "soldier_identity.h"
 #include "team_walk.h"
+#include "thread_watch.h"
 #include "world.h"
 #include <Windows.h>
 #include <malloc.h>
@@ -348,10 +349,15 @@ void BuildAll(const Job& j,Built& b) noexcept {
     b.ms=static_cast<double>(t1.QuadPart-t0.QuadPart)*1000.0/static_cast<double>(f.QuadPart);
 }
 
+std::atomic<bool> workerBusy{false};   // from a block asked for to nothing left to build (thread_watch.h)
 DWORD WINAPI Worker(void*) {
+    threadwatch::watch.Standing(threadwatch::kGround,workerBusy);
     for(;;) {
         AcquireSRWLockExclusive(&jobLock);
-        while(jobs.empty())SleepConditionVariableSRW(&jobWake,&jobLock,INFINITE,0);
+        while(jobs.empty()) {
+            workerBusy.store(false,std::memory_order_release);
+            SleepConditionVariableSRW(&jobWake,&jobLock,INFINITE,0);
+        }
         Job j=std::move(jobs.front());
         jobs.pop_front();
         ReleaseSRWLockExclusive(&jobLock);
@@ -371,6 +377,7 @@ void Enqueue(int slot,const sw::BlockKey& key,bool urgent=false) {
     jobs.erase(std::remove_if(jobs.begin(),jobs.end(),[slot](const Job& j){ return j.slot==slot; }),jobs.end());
     if(urgent)jobs.push_front(Job{slot,b.gen,key,origin.y,edits,placeSurface});
     else jobs.push_back(Job{slot,b.gen,key,origin.y,edits,placeSurface});
+    workerBusy.store(true,std::memory_order_release);
     ReleaseSRWLockExclusive(&jobLock);
     WakeConditionVariable(&jobWake);
 }
@@ -380,6 +387,7 @@ void EnqueueFar(int slot,const surface::FarTile& tile) {
     AcquireSRWLockExclusive(&jobLock);
     jobs.erase(std::remove_if(jobs.begin(),jobs.end(),[slot](const Job& j){ return j.slot==slot; }),jobs.end());
     jobs.push_back(Job{slot,b.gen,{},origin.y,edits,placeSurface,true,tile});
+    workerBusy.store(true,std::memory_order_release);
     ReleaseSRWLockExclusive(&jobLock);
     WakeConditionVariable(&jobWake);
 }
@@ -2028,8 +2036,10 @@ void LapMemory(const char* what,ULONGLONG ms) noexcept {
         LARGE_INTEGER f,a,b;
         QueryPerformanceFrequency(&f);
         QueryPerformanceCounter(&a);
-        if(HeapSummary(GetProcessHeap(),0,&hs)) {
-            QueryPerformanceCounter(&b);
+        const bool told=HeapSummary(GetProcessHeap(),0,&hs)!=FALSE;
+        QueryPerformanceCounter(&b);
+        StreamWorldPropsWalked(static_cast<double>(b.QuadPart-a.QuadPart)*1000.0/static_cast<double>(f.QuadPart));
+        if(told) {
             std::snprintf(heap,sizeof heap," heap=%.1f heap_commit=%.1f walk_ms=%.0f",static_cast<double>(hs.cbAllocated)/1048576.0,
                           static_cast<double>(hs.cbCommitted)/1048576.0,static_cast<double>(b.QuadPart-a.QuadPart)*1000.0/static_cast<double>(f.QuadPart));
         }
@@ -3272,7 +3282,7 @@ void StreamWorldMapLoading(const wchar_t* dir,const wchar_t* name) noexcept {
         ReleaseSRWLockExclusive(&lock);
         if(job) {
             job->load=load;
-            const HANDLE t=CreateThread(nullptr,0,&PlaceReader,job.get(),0,nullptr);
+            const HANDLE t=threadwatch::MakeWorker(threadwatch::watch,threadwatch::kPlace,&PlaceReader,job.get());
             if(t){job.release();CloseHandle(t);}
             else {
                 AcquireSRWLockExclusive(&lock);

@@ -7,12 +7,16 @@
 #include "streamworld_props_logic.h"
 #include "thread_cpu.h"
 #include "thread_watch.h"
+#include "worker_end.h"
 #include "streamworld_packs.h"
 #include "streamworld_walk_logic.h"
 #include "streamworld_fall_logic.h"
 #include "ai_ground_logic.h"
 #include "map_packs_logic.h"
+#include <algorithm>
+#include <atomic>
 #include <bitset>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <functional>
@@ -1101,8 +1105,30 @@ void LandingChecks() {
     Check(LandingTicks(25,sp::kBatchMost,sp::kBatches,sp::AttachLeast(25))==2,"those beside the player stand in the second tick, however busy the machine");
     Check(LandingTicks(957,sp::kBatchMost,sp::kBatches,sp::AttachLeast(957))==16,"the whole near radius in 16");
     Check(sp::AttachLeast(0)==1 && sp::AttachLeast(7)==7 && sp::AttachLeast(5000)==sp::kAttachLeast,"one at least, a bounded share at most");
-    Check(sp::AttachFirst(true,400.0,false,10.0) && !sp::AttachFirst(false,10.0,true,400.0) && sp::AttachFirst(true,10.0,true,20.0) &&
-          sp::AttachFirst(false,10.0,false,20.0),"what stands round the player now before what it flies to, then the nearest");
+    using T=sp::AttachTurn;
+    Check(sp::AttachFirst(T{true,false,0,400.0},T{false,false,0,10.0}) && !sp::AttachFirst(T{false,false,0,10.0},T{true,false,0,400.0}) &&
+          sp::AttachFirst(T{true,false,0,10.0},T{true,false,0,20.0}) && sp::AttachFirst(T{false,false,0,10.0},T{false,false,0,20.0}),
+          "what stands round the player now before what it flies to, then the nearest");
+    // Sixty kept back nearest of all and ten with room behind them, five a tick with nothing of the budget left: each look is one of the
+    // five, the ten are all in after two ticks, and every one kept back is looked at again in turn.
+    struct One { T turn; bool room; int looks; };
+    std::vector<One> all;
+    for(int i=0;i<60;++i)all.push_back({T{true,false,0,1.0+i},false,0});
+    for(int i=0;i<10;++i)all.push_back({T{true,false,0,100.0+i},true,0});
+    int in=0,most=0,inBy=0;
+    for(std::uint64_t tick=1;tick<=40;++tick) {
+        std::sort(all.begin(),all.end(),[](const One& x,const One& y){return sp::AttachFirst(x.turn,y.turn);});
+        int looks=0;
+        for(std::size_t i=0,done=0;i<all.size() && sp::StepMore(done,5,1.0,0.0);++i,++done) {
+            ++looks;++all[i].looks;
+            if(all[i].room)++in;else{all[i].turn.waits=true;all[i].turn.looked=tick;}
+        }
+        most=(std::max)(most,looks);
+        all.erase(std::remove_if(all.begin(),all.end(),[](const One& o){return o.room && o.looks;}),all.end());
+        if(in==10 && !inBy)inBy=static_cast<int>(tick);
+    }
+    Check(most==5 && inBy==14 && std::all_of(all.begin(),all.end(),[](const One& o){return o.looks>=2;}),
+          "one kept back counts as the tick's work, does not keep the ones behind it out for ever, and is looked at again in turn");
 }
 // Which blocks the probe may destroy in: those the same way round takes down again (run 8 of 2026-12-23: two that were only brought back).
 void FlownFromChecks() {
@@ -1121,7 +1147,9 @@ void ThreadWatchChecks() {
           tw::Of(5,28)==Is::kLock && tw::Of(5,6)==Is::kWait && tw::Of(5,9)==Is::kPage && tw::Of(5,32)==Is::kReady && tw::Of(4,0)==Is::kUnknown,
           "the kernel's states and wait reasons read");
     Check(!tw::Holds(false,Is::kLock,Is::kUnknown) && tw::Holds(true,Is::kLock,Is::kReady) && tw::Holds(true,Is::kWait,Is::kRun) &&
-          !tw::Holds(true,Is::kReady,Is::kReady) && tw::Holds(true,Is::kReady,Is::kRun) && !tw::Holds(true,Is::kRun,Is::kRun),
+          !tw::Holds(true,Is::kReady,Is::kReady) && tw::Holds(true,Is::kReady,Is::kRun) && !tw::Holds(true,Is::kRun,Is::kRun) &&
+          tw::Holds(true,Is::kReady,Is::kUnknown) && tw::Together(Is::kWait,Is::kRun)==Is::kRun && tw::Together(Is::kReady,Is::kUnknown)==Is::kUnknown &&
+          tw::Together(Is::kLock,Is::kWait)==Is::kLock,
           "the worker's: a wait while it builds, or a processor it has");
     // A 1913 ms frame, the batch done after 40 ms of it: the rest is not the worker's whatever the game thread stood in.
     tw::Frame f;
@@ -1140,25 +1168,28 @@ void ThreadWatchChecks() {
     Check(watch.Start() && watch.On(),"the threads' states can be asked");
     CRITICAL_SECTION cs;
     InitializeCriticalSection(&cs);
-    HANDLE holds=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+    static HANDLE holds=CreateEventW(nullptr,TRUE,FALSE,nullptr);
     watch.Close();
-    watch.Sent();
-    std::thread worker([&] {
-        {
-            const tw::Watch::Turn turn(watch);
-            EnterCriticalSection(&cs);
-            SetEvent(holds);
-            Sleep(300);
-            LeaveCriticalSection(&cs);
-        }
-        watch.Over();
-    });
+    HANDLE worker=tw::MakeWorker(watch,tw::kPack,[](void* p)->DWORD {
+        CRITICAL_SECTION& at=*static_cast<CRITICAL_SECTION*>(p);
+        EnterCriticalSection(&at);
+        SetEvent(holds);
+        Sleep(300);
+        LeaveCriticalSection(&at);
+        return 0;
+    },&cs);
+    Check(worker!=nullptr,"a worker made");
+    watch.InTick(true);
     WaitForSingleObject(holds,INFINITE);
     EnterCriticalSection(&cs);
     LeaveCriticalSection(&cs);
     const tw::Frame locked=watch.Close();
-    worker.join();
+    watch.InTick(false);
+    crew::workerend::WaitOver(worker);
     Check(locked.held>150.0 && locked.game.lock+locked.unseen>150.0 && locked.at>=locked.held,"at a lock the worker holds: the worker's");
+    Check(locked.tickHeld+locked.unseen>150.0 && locked.tickHeld<=locked.held,"in the props' tick: said apart");
+    const auto told=[](const tw::Frame& x){return x.worker.run+x.worker.ready+x.worker.page+x.worker.lock+x.worker.wait+x.worker.unknown;};
+    Check(locked.by[tw::kPack]>150.0 && locked.by[tw::kProps]==0.0 && std::fabs(told(locked)-locked.at)<0.001,"whose it was, all of its time told");
     watch.Close();
     Sleep(300);
     const tw::Frame slept=watch.Close();
@@ -1169,10 +1200,47 @@ void ThreadWatchChecks() {
     do QueryPerformanceCounter(&b); while((b.QuadPart-a.QuadPart)*5<hz.QuadPart);
     const tw::Frame worked=watch.Close();
     Check(worked.game.run+worked.game.ready+worked.unseen>150.0 && worked.game.lock+worked.game.wait<20.0 && worked.held==0.0,"at work: neither lock nor wait");
+    // One that stays: at work only while it says so.
+    static std::atomic<bool> busy{true};
+    static HANDLE leave=CreateEventW(nullptr,TRUE,FALSE,nullptr),stood=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+    HANDLE stays=CreateThread(nullptr,0,[](void*)->DWORD{watch.Standing(tw::kGround,busy);SetEvent(stood);WaitForSingleObject(leave,INFINITE);return 0;},nullptr,0,nullptr);
+    WaitForSingleObject(stood,INFINITE);
+    watch.Close();
+    Sleep(100);
+    const tw::Frame builds=watch.Close();
+    busy=false;
+    watch.Close();
+    Sleep(100);
+    const tw::Frame idles=watch.Close();
+    Check(builds.by[tw::kGround]>60.0 && builds.held>60.0 && idles.at==0.0 && idles.held==0.0,"a standing worker: counted while it is at something");
+    SetEvent(leave);
+    crew::workerend::WaitOver(stays);
+    CloseHandle(leave);CloseHandle(stood);
     watch.Stop();
     Check(!watch.On(),"the watch over");
+    const tw::Frame blind=watch.Close();
+    Check(blind.game.run==0.0 && blind.unseen>=0.0,"no watch: nothing told");
     CloseHandle(holds);
     DeleteCriticalSection(&cs);
+}
+// Run 12 of 2026-12-23, bigworld_run.log 9044: the game thread 139 ms in a wait for a build thread that had said it was done and had not
+// come to its end. Here it says so and stays 2 s at most, until let go: the game thread's take must come back while it is still there.
+void WorkerEndChecks() {
+    struct Late { HANDLE done,leave; } late{CreateEventW(nullptr,TRUE,FALSE,nullptr),CreateEventW(nullptr,TRUE,FALSE,nullptr)};
+    HANDLE t=CreateThread(nullptr,0,[](void* p)->DWORD {
+        const Late& l=*static_cast<Late*>(p);
+        SetEvent(l.done);
+        WaitForSingleObject(l.leave,2000);
+        return 0;
+    },&late,0,nullptr);
+    WaitForSingleObject(late.done,INFINITE);
+    const bool took=crew::workerend::Take(t);
+    Check(!took && t && WaitForSingleObject(t,0)==WAIT_TIMEOUT,"done said, its thread not over: not taken, not waited for");
+    Check(!crew::workerend::Within(t,1.0) && !crew::workerend::Within(t,-5.0) && !crew::workerend::Within(t,std::nan("")),"a landing's wait ends with its time");
+    SetEvent(late.leave);
+    Check(crew::workerend::Within(t,60000.0) && crew::workerend::Take(t) && !t,"over: taken the next time it is asked");
+    Check(!crew::workerend::Take(t) && !crew::workerend::Over(nullptr),"none out: nothing taken");
+    CloseHandle(late.done);CloseHandle(late.leave);
 }
 void ThreadCpuChecks() {
     double few[]={3000.0,2100.0,2990.0},apart[]={3000.0,2100.0,2500.0},none[]={0.0,0.0};
@@ -1574,6 +1642,7 @@ int main(int argc,char** argv) {
     MeasureChecks();
     ThreadCpuChecks();
     ThreadWatchChecks();
+    WorkerEndChecks();
     FlownFromChecks();
     LandingChecks();
     PackSlotChecks();

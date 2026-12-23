@@ -268,7 +268,7 @@ private:
     static const char* Check(const std::vector<unsigned char>& b) noexcept {
         using detail::Get;
         if(b.size()<kHeadBytes || std::memcmp(b.data(),kMagic,4)!=0 || Get<std::uint32_t>(b.data()+4)!=kVersion)
-            return "not an SWPR version 5 file";
+            return "not an SWPR version 6 file";
         const std::uint32_t nt=Get<std::uint32_t>(b.data()+8),nb=Get<std::uint32_t>(b.data()+12),np=Get<std::uint32_t>(b.data()+16),
                             tbytes=Get<std::uint32_t>(b.data()+20),nf=Get<std::uint32_t>(b.data()+24);
         if(Get<std::uint32_t>(b.data()+28))return "the header's reserved field is not 0";
@@ -952,7 +952,15 @@ inline constexpr std::size_t kBatchMost=32,kBatches=2;
 // so one was attached, and four laid out, and the walls beside the player came four a frame.
 inline constexpr std::size_t kAttachLeast=64;
 inline std::size_t AttachLeast(std::size_t here) noexcept { return (std::max)(std::size_t{1},(std::min)(here,kAttachLeast)); }
-inline bool AttachFirst(bool here,double dist,bool otherHere,double otherDist) noexcept { return here!=otherHere ? here : dist<otherDist; }
+// One kept back for a body in its place comes after those not, whichever was looked at longest ago first: a look counts as one attached
+// (it costs as much), so a row of them neither runs on past the budget nor keeps the ones behind them out.
+struct AttachTurn { bool here=false,waits=false; std::uint64_t looked=0; double dist=0; };
+inline bool AttachFirst(const AttachTurn& a,const AttachTurn& b) noexcept {
+    if(a.here!=b.here)return a.here;
+    if(a.waits!=b.waits)return b.waits;
+    if(a.waits && a.looked!=b.looked)return a.looked<b.looked;
+    return a.dist<b.dist;
+}
 
 // ---------------------------------------------------------------------------------------------------- let go and back
 // An item's life: idle (nothing laid out) -> queued (laid out, in the worker's batch) -> ready (its Preload built) ->

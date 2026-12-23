@@ -183,9 +183,9 @@ python tests/autopilot/streamworld_props_run.py [--dist 100000] [--speed 200] [-
 | 近处挂齐 | 第一个窗口之后每个 `SWPTEST near` 的 missing_frames = 0：人到之前近处已挂齐（前瞻线段随速度放大）；报告最高速度 |
 | 跳跃后挂齐 | 每个 `SWPTEST jump` 的 missing_ms ≤ 2500（预取看不到传送，从开包算起：开包 0.5–1 s + 造 + 挂；这是暂定上限，以下一次实测的最大值校准） |
 | 远景 | 表里有远景组时至少一条 `SWPROP far in`；某组成员的 destroyed 事件之后，该组的低模不再挂上（§8.3） |
-| 帧耗时 | 第一个窗口之后每个 10 s 窗口 p99 ≤ 50 ms；超了而慢帧不是本插件的（tick 超 4 ms 的不过半、tick p99 ≤ 2 ms、慢帧里扣掉可能归构建线程的时间后 p99 仍超限、且归它的慢帧不过半，见 §7.2）只记 NOTE；插件 tick p99（墙钟）> 2 ms 一律不通过：本线程自己的处理器时间也超、没量到，或机器没被别的进程压过载（那就是在等我们自己的东西，或游戏自己占满了机器），判 FAIL；处理器时间没超而机器在**同一个窗口**里过载，判「INVALID（无效，需重测）」|
+| 帧耗时 | 第一个窗口之后每个 10 s 窗口 p99 ≤ 50 ms，超了一律不通过：是本插件的（tick 超 4 ms 的过半；扣掉可能归本插件工作线程的时间后 p99 不再超限；或归它们的慢帧过半，见 §7.2）、慢帧时间一成以上没看见、或机器没被别的进程压过载，判 FAIL；不是本插件的而机器在**同一个窗口**里过载，判「INVALID（无效，需重测）」。插件 tick p99（墙钟）> 2 ms 同样一律不通过：本线程自己的处理器时间也超、没量到，机器没过载，或窗口里有 tick 站在可能归本插件工作线程的等待里（`tick_held_ms` 扣掉落地故意等的 `feet_ms`），判 FAIL；其余在过载窗口里判 INVALID。单帧 `SWPTEST stall` 的 `tick_held`（同样扣 `feet_ms`）> 4 ms 判 FAIL，机器忙不忙都一样 |
 | 走了马上回来 | 真实地点作战段（`probe streamworld away`）：离开 30 s 回来之后再瞬移出去 1 s 就回。`SWPROP return near= missing= missing_ms= bodies_ms= whole=` 量近处半径内缺楼 / 缺碰撞到哪一刻为止（不看块在哪个阶段，没有记录的块里的件也算缺）；要求 whole=1，两个时长都 ≤ 200 ms（60 帧下 12 个 tick，工作线程最多补 380 件：允许补一小片，不允许整片重造）。返回的计时只在 `Debug=1` 或探针开着时跑 |
-| 内存 | 跑道每圈末一行 `SWMEM phase=lap`，带物件探针时另有 `heap=`（进程堆里在用的）、`heap_commit=`（堆占着的）、`walk_ms=`，以及 `SWMEM props`（按种类的在场数：块、单栋、远景、就绪、障碍、注册、槽位、退役、状态）。判「在用的」＝提交 − 堆里的空位：第 2 圈起两圈差的一半，中位数 ≤ 1 MB / 圈。空位的增长只在它趋平时放过（最后两圈差的一半也 ≤ 1 MB），一直涨照样不过；没有 `heap=` 就按提交判。由来见 §7.1 |
+| 内存 | 跑道每圈末一行 `SWMEM phase=lap`，带物件探针时另有 `heap=`（进程堆里在用的）、`heap_commit=`（堆占着的）、`walk_ms=`，以及 `SWMEM props`（按种类的在场数：块、单栋、远景、就绪、障碍、注册、槽位、退役、状态）。判「在用的」＝提交 − 堆里的空位：第 2 圈起两圈差的一半，中位数 ≤ 1 MB / 圈。空位的增长只在它趋平时放过：后半程的两圈差之半取中位数也 ≤ 1 MB（末尾一个低值不算趋平；第 10、11、12 轮按这条分别是 1.5、1.3、1.5，都不过），一直涨照样不过；没有 `heap=` 就按提交判。由来见 §7.1 |
 | 离开 30 s 回来 | 同一段探针的第一次返回：`SWPROP return` 的 `close=`（玩家 60 m 内应有的单栋数，要求 > 0）和 `close_ms=`（其中缺楼或缺碰撞的最长时长，≤ 200 ms），whole=1；`SWBATTLE nudge moved= ms= walked=`：回来后 2 秒内用移动摇杆朝四个方向各走 500 ms（streamworld-re「离开战区再返回」），至少挪动 0.5 m，否则判被卡；`walked=0` 判探针没推到人。`held=` / `held_ms=` 是因为位置上站着别人、有意先不放的楼（`RoomFor`，`SWPROP waits`）及最后一栋放下的时刻，不算进 `missing_ms`，仍算进 `bodies_ms`、`close_ms`、`whole`；走了马上回来那一次 `held_ms` 同样要 ≤ 200 ms。第 8 轮的 3140 ms 只有 1 栋（里面站着单位，扣了 3125 ms），60 m 内 8 栋 15 ms 就齐了 |
 | 拆除 | 每个 `SWPROP gone` 的 own_bodies = 0（碰撞体全部离开物理世界） |
 | 寻路障碍 | 每条 summary：`obstacles_in − obstacles_out = obstacles_live`（每个登记的恰好撤一次）；最后一条 obstacles_in > 0；`in_world` ≥ 90% `held` |
@@ -214,13 +214,19 @@ python tests/autopilot/streamworld_props_run.py [--dist 100000] [--speed 200] [-
 
 那一轮日志已经能排除的：整轮（到 16:38 为止）造的 46245 个 Preload 总墙钟 3.15 s，光那 25 秒里 21 个 `worker=1` 的长帧就有 21.0 s，全轮 60 个有 45.3 s。Preload 的构造再怎么算也填不满。没量到的是查名字（`Gate`，第一次命中会当场建模型）和「线程被挤走时手里还拿着锁」这两样，所以改成直接问两条线程。
 
-**`src/thread_watch.h`**：探针开着时，一条最高优先级的线程每 4 ms 用 `NtQueryInformationThread`（类 40，单条线程的 `SYSTEM_THREAD_INFORMATION`）问一次游戏线程和构建线程：在处理器上 / 就绪但没有处理器 / 等页 / 等锁（临界区、SRW 是 `WrAlertByThreadId`，内核的 push lock、资源、互斥体也算）/ 别的等待。一帧里可能归构建线程的时间 `held` ＝ 有一批没造完，**并且**游戏线程在任何一种等待里，或者就绪而处理器正被构建线程占着。两次询问隔 25 ms 以上的那段算没看见（`unseen`），有批在外时也算进 `held`。这是从严的：等的是别的东西也先算它的。
+**`src/thread_watch.h`**：探针开着时，一条最高优先级的线程每 4 ms 用 `NtQueryInformationThread`（类 40，单条线程的 `SYSTEM_THREAD_INFORMATION`）问一次游戏线程和**本插件在这个子系统里的全部工作线程**：物件构建（props）、地形块构建（ground，常驻，有活时才算）、真实地点的高度读取（place）、开包（pack）、物件探针的构建（objects）。状态分在处理器上 / 就绪但没有处理器 / 等页 / 等锁（临界区、SRW 是 `WrAlertByThreadId`，内核的 push lock、资源、互斥体也算）/ 别的等待 / 未知。工作线程先挂起着建好、登记完再放行，到线程真正退出才算完，所以「还没轮到处理器」和「正在退出」也看得见。
 
-判据：窗口 p99 > 50 ms 时，`p99_free`（每帧扣掉 `held` 后的 p99）≤ 50，或一半以上慢帧扣掉后不再慢 → 是构建线程的，FAIL；慢帧时间没看见的超过一成 → FAIL；否则记 NOTE 并写明时间去了哪。50 ms 没动，机器忙不忙不参与这一条。没有新字段的日志按旧判据。
+一帧里可能归它们的时间 `held` ＝ 至少一条在做活，**并且**游戏线程在任何一种等待里，或者就绪而某条工作线程占着处理器或状态未知。两次询问隔 25 ms 以上的那段算没看见（`unseen`），有线程在做活时也算进 `held`、记进 `worker_unknown`。这是从严的：等的是别的东西也先算它们的。`worker_at` ＝ `worker_run`＋`ready`＋`page`＋`lock`＋`wait`＋`unknown`；`at_*` 是各条自己的，会重叠。
 
-日志：`SWPTEST frames … slow_ms= slow_held= p99_free= slow_unseen_ms=`；`SWPTEST slow frames= ms= game_run= game_ready= game_page= game_lock= game_wait= worker_at= worker_run= worker_ready= … held= window_worker_ms= window_worker_cpu_ms= game_priority= worker_priority=`；`SWPTEST stall` 后面带同一组数，`tick_*` 是其中在物件 tick 里的部分。
+判据：见上表「帧耗时」。50 ms 没动。没有新字段的日志超限一律 FAIL。探针自己每圈在游戏线程里走一遍进程堆（340–787 ms），那一帧单独记 `SWPTEST walked ms= walk_ms=`，不进窗口也不进 stall。
 
-主线程的 `leases` 段会不会等构建线程（按代码）：不会直接等。`PollLease` 只看包线程的 `done`，亮了才 join；`TakeDown` / `Expire` / `FreeItem` / `Wants` 只碰游戏线程自己的表。和构建线程共用的只有进程堆的锁、`regLock`（一次查表）和日志缓冲的锁（一次拷贝，写文件在另一条线程、另一把锁）。真会等它的两处都在别的段：`BatchDone`（`done` 之后才 join）和 `FeetStep`（跳跃后脚下的楼，有上限，算在 `batch` 段）。`leases` 里当场造废墟的 `Succeed` 会查资源缓存：`0x18DD30` 建模型时不拿整个缓存的锁，只拿那个名字的在途锁，所以只有同名才会等。
+日志：`SWPTEST frames … slow_ms= slow_held= p99_free= slow_unseen_ms= tick_held_ms= feet_ms=`；`SWPTEST slow frames= ms= game_run= game_ready= game_page= game_lock= game_wait= worker_at= worker_run= … worker_unknown= at_props= at_ground= at_place= at_pack= at_objects= held= window_worker_ms= window_worker_cpu_ms= game_priority= worker_priority=`；`SWPTEST stall` 后面带同一组数，`tick_*` 是其中在物件 tick 里的部分。场景结束时探针和这条问状态的线程一起停（`SWPTEST over`）。
+
+**`game_wait` 未归因**：第 12 轮慢帧里有 55.7 s 是这一类。它把事件、定时器、队列、同步读盘合在一起，日志里没有等待原因号，也没有被等的对象或调用栈，所以说不出等的是渲染线程、任务线程还是驱动。能说的只有：和开包没有重叠，等页是 0。
+
+**物件 tick 自己等过构建线程（第 12 轮，已修）**：`bigworld_run.log` 第 9044 行那一帧 201 ms，`top=batch:149416 tick_wait=139 held=139 worker_run=0 worker_ready=0`。旧代码由构建线程置 `done`，之后它还要析构、记账、退出线程；游戏线程看见 `done` 就无限等线程句柄，构建线程这时被挤走，游戏线程就一直站着。正式游玩也走这条路。改法（`src/worker_end.h`）：不再有 `done`，**线程退出才算完**，游戏线程只零超时地问，没退出就下一 tick 再问；`FeetStep` 走同一处，只在落地自己那 50 ms 里等。开包（`map_packs.cpp` `Finish`）和物件探针有同样的写法，一起改了。仍会一直等的只有地图要走的地方，因为线程读的东西马上就没了：`LetGoAll`（场景结束、新地图开始）、`map_packs` 的 `SceneOver`、物件探针的 `Stop` / `ResetStreamWorldObjects`。
+
+主线程的 `leases` 段会不会等构建线程（按代码）：不会直接等。`PollLease` 只零超时地问开包线程；`TakeDown` / `Expire` / `FreeItem` / `Wants` 只碰游戏线程自己的表。和构建线程共用的只有进程堆的锁、`regLock`（一次查表）和日志缓冲的锁（一次拷贝，写文件在另一条线程、另一把锁）。`leases` 里当场造废墟的 `Succeed` 会查资源缓存：`0x18DD30` 建模型时不拿整个缓存的锁，只拿那个名字的在途锁，所以只有同名才会等。
 
 ## 8. 分级：近处单栋 + 远景合并低模
 
