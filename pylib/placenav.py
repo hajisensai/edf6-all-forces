@@ -5,8 +5,6 @@ whole square is conforming by construction (no cracks, no T junctions). An edge 
 within TOLERANCE of it, and at every middle below; what the levels add up to stays under twice that (tests/test_placenav.py). It covers +-HALF of the place, in sections of TILE_CELLS cells a side. Not in it:
   steep     a cell with a grade over 1 (45 degrees), and for the big agents the cells beside it;
   islands   ground no bigger than ISLAND_CELLS nothing leads to.
-All of it is street (nvmd.STREET) and no face has many more than MAX_EDGES sides: a face costs the search about the square of
-them, and it takes up to 10000 (docs/npc-navmesh-re.md section 8).
 Water is walked in: every bed is at most 1.2 m down (pylib/worldsurface.py MAX_DEPTH_CM).
 
 The buildings and trees of the place's PROPS are in it the way the stock's are in a stock map's: the ground under each is cut along
@@ -33,8 +31,6 @@ HALF = CELLS * CELL / 2.0
 TILE_CELLS = 64              # 256 m a section
 TOLERANCE = {False: 1.25, True: 2.0}    # m: the soldier-sized agents' mesh, the big ones'
 ISLAND_CELLS = 24            # 384 m2
-MAX_EDGES = 8                # sides of a face; the stock cities' have 3 to 5, 13 at the 99th percentile
-THIN = 0.1                   # m: no face is cut into a piece thinner than this
 KINDS = (('NAVMESH', False), ('NAVMESH_H', True))
 SUFFIXES = tuple(f'{k}.{e}' for k, _ in KINDS for e in ('HKT', 'NVMD'))
 
@@ -219,56 +215,12 @@ def buildings(table, h: np.ndarray, radius: float, lo: float = -HALF, outlines: 
     return out
 
 
-def divided(ring: np.ndarray, most: int = MAX_EDGES) -> list[list[int]]:
-    """A convex ring (x, z), points along its sides allowed, as rings of `most` points at most: cut across from point to point, the
-    shortest way that leaves neither part with over three quarters of them. A part no cut goes through without leaving a sliver
-    stays as it is. Places in `ring`; a ring keeps its winding."""
-    out, todo = [], [list(range(len(ring)))]
-    while todo:
-        p = todo.pop()
-        k = len(p)
-        if k <= most:
-            out.append(p)
-            continue
-        x, z = ring[p].astype(np.float64).T
-        turned = np.concatenate([[0.0], np.cumsum(x * np.roll(z, -1) - z * np.roll(x, -1))])
-        i, j = np.triu_indices(k, 2)
-        area = turned[j] - turned[i] + x[j] * z[i] - z[j] * x[i]              # twice that of i .. j
-        length = np.hypot(x[i] - x[j], z[i] - z[j])
-        sign = np.sign(turned[-1])
-        ok = np.minimum(area * sign, (turned[-1] - area) * sign) > THIN * np.maximum(length, 1e-6)
-        if not ok.any():
-            out.append(p)
-            continue
-        larger = np.maximum(j - i + 1, k - (j - i) + 1)
-        at = np.lexsort((length, np.where(larger > 0.75 * k, larger, 0), ~ok))[0]
-        a, b = int(i[at]), int(j[at])
-        todo += [p[a:b + 1], p[b:] + p[:a + 1]]
-    return out
-
-
-def divide(tile: dict) -> None:
-    """The tile's faces, and the records they lie under, with MAX_EDGES sides."""
-    records = tile.get('records')
-    polys, owners = [], []
-    for f, loop in enumerate(tile['polys']):
-        for part in divided(np.asarray(tile['verts'])[loop][:, [0, 2]]):
-            polys.append([loop[k] for k in part])
-            owners.append(-1 if records is None else records[f])
-    tile['polys'] = polys
-    if records is not None:
-        tile['records'] = np.asarray(owners, dtype='<i4')
-
-
-def block(cut: list[dict], standing: list[nav_buildings.Building], cfg: nm.BakeConfig) -> bytes:
+def block(cut: list[dict], standing: list[nav_buildings.Building]) -> bytes:
     """The tiles cut and marked under the buildings; the NVMD of the groups."""
     nav_obstacles.partition(cut, standing, 0.0, reach=np.inf)          # one ground, on however steep a slope the building stands
-    nm.split_borders(cut, cfg)      # before: a wide face takes a point from every face across the section's side, hundreds along a town
-    for t in cut:
-        divide(t)
     tolls = {b.record: b.height for b in standing}
     used = sorted({int(v) for t in cut if 'records' in t for v in np.unique(t['records']) if v >= 0})
-    meta, states = nvmd.obstacles(len(cut), {i: tolls[i] for i in used}, nvmd.STREET)
+    meta, states = nvmd.obstacles(len(cut), {i: tolls[i] for i in used})
     for t in cut:
         records = t.pop('records', None)
         if records is not None:
@@ -286,7 +238,7 @@ def bake(h: np.ndarray, table, donors: dict[str, bytes], outlines: dict | None =
         blocked = _grown(steep(h)) if large else steep(h)
         cfg = nm.BakeConfig(large=large).resolved()
         cut = tiles(h, network(h, blocked, TOLERANCE[large]))
-        meta = block(cut, buildings(table, h, cfg.agent_radius, outlines=outlines), cfg)
+        meta = block(cut, buildings(table, h, cfg.agent_radius, outlines=outlines))
         mesh = nm.assemble_tiles(cut, cfg)
         hkt = nm.hkt(donors[kind], mesh)
         nvmd.validate(meta, expected_sections=len(mesh.sections))

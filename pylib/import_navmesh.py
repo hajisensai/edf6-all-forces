@@ -15,6 +15,11 @@ import struct
 
 import numpy as np
 
+# Every mesh is made of faces of few sides, on ground that costs what the search takes it to (nvmd.GROUND): a search looks at up
+# to 10000 faces, and each costs it about the square of its sides (docs/npc-navmesh-re.md section 8).
+MAX_EDGES = 8                # the stock cities' faces have 3 to 5 sides, 13 at the 99th percentile
+THIN = 0.1                   # m: no face is cut into a piece thinner than this
+
 
 @dataclass
 class Mesh:
@@ -728,9 +733,50 @@ def bake_triangles(
     return assemble_tiles(tiles, cfg)
 
 
+def divided(ring: np.ndarray, most: int = MAX_EDGES) -> list[list[int]]:
+    """A convex ring (x, z), points along its sides allowed, as rings of `most` points at most: cut across from point to point, the
+    shortest way that leaves neither part with over three quarters of them. A part no cut goes through without leaving a sliver
+    stays as it is. Places in `ring`; a ring keeps its winding."""
+    out, todo = [], [list(range(len(ring)))]
+    while todo:
+        p = todo.pop()
+        k = len(p)
+        if k <= most:
+            out.append(p)
+            continue
+        x, z = ring[p].astype(np.float64).T
+        turned = np.concatenate([[0.0], np.cumsum(x * np.roll(z, -1) - z * np.roll(x, -1))])
+        i, j = np.triu_indices(k, 2)
+        area = turned[j] - turned[i] + x[j] * z[i] - z[j] * x[i]              # twice that of i .. j
+        length = np.hypot(x[i] - x[j], z[i] - z[j])
+        sign = np.sign(turned[-1])
+        ok = np.minimum(area * sign, (turned[-1] - area) * sign) > THIN * np.maximum(length, 1e-6)
+        if not ok.any():
+            out.append(p)
+            continue
+        larger = np.maximum(j - i + 1, k - (j - i) + 1)
+        at = np.lexsort((length, np.where(larger > 0.75 * k, larger, 0), ~ok))[0]
+        a, b = int(i[at]), int(j[at])
+        todo += [p[a:b + 1], p[b:] + p[:a + 1]]
+    return out
+
+
+def divide(tile: dict) -> None:
+    """The tile's faces, and the states they are in, with MAX_EDGES sides."""
+    states = tile.get('face_data')
+    polys, owners = [], []
+    for f, loop in enumerate(tile['polys']):
+        for part in divided(np.asarray(tile['verts'])[loop][:, [0, 2]]):
+            polys.append([loop[k] for k in part])
+            owners.append(f)
+    tile['polys'] = polys
+    if states is not None:
+        tile['face_data'] = np.asarray(states)[owners]
+
+
 def split_borders(tiles: list[dict], cfg: BakeConfig) -> tuple[list[tuple[int, int, int, float]], float, float]:
     """The tiles' faces given their neighbours' points along the shared borders; (a, b, axis, plane) of every pair, and how far off the
-    plane and how far in height a border's points may be. Once is all: a second time adds nothing."""
+    plane and how far in height a border's points may be."""
     # Map (tx, tz) -> section index for neighbor lookup.
     by_coord = {(tile['tx'], tile['tz']): idx for idx, tile in enumerate(tiles)}
     # Recast vertices are cell-spaced, but clipped lots can be millimetres
@@ -757,9 +803,11 @@ def split_borders(tiles: list[dict], cfg: BakeConfig) -> tuple[list[tuple[int, i
 def assemble_tiles(tiles: list[dict], cfg: BakeConfig) -> TiledNavMesh:
     """The baker's tiles (_parse_nvbk: verts, polys, tx, tz, bmin, bmax) stitched across their shared borders into
     sections and their streamingSet connections."""
-    # every pair split, then every pair matched, then the matched vertices snapped (each step changes what the next one's edges and
+    # every pair split, then the faces divided, then every pair matched, then the matched vertices snapped (each step changes what the next one's edges and
     # vertices are)
     pairs, plane_tol, climb_tol = split_borders(tiles, cfg)
+    for tile in tiles:      # only now: a wide face takes a point from every face across the tile's side, hundreds along a town
+        divide(tile)
     raw_matches: dict[tuple[int, int], list[tuple[int, int, int, int]]] = {}
     joined: list[tuple[int, int, int, int, int, float]] = []
     for a, b, axis, plane_val in pairs:

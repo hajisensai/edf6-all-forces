@@ -165,7 +165,7 @@ class Buildings(unittest.TestCase):
         cfg = nm.BakeConfig(large=large).resolved()
         lo = -N * 2.0
         cut = pn.tiles(h, pn.network(h, np.zeros((N, N), bool), pn.TOLERANCE[large]), lo)
-        meta = pn.block(cut, pn.buildings(table, h, cfg.agent_radius, lo, outlines), cfg)
+        meta = pn.block(cut, pn.buildings(table, h, cfg.agent_radius, lo, outlines))
         mesh = nm.assemble_tiles(cut, cfg)
         self.assertEqual(nvmd.validate(meta, len(mesh.sections)), len(mesh.sections))
         return mesh, meta
@@ -254,10 +254,10 @@ class Buildings(unittest.TestCase):
         for ring in (side + [(39.0, 30.0), (0.0, 30.0)], [(20 * math.cos(a / 9), 20 * math.sin(a / 9)) for a in range(56)], side[:7],
                      (side + [(39.0, 30.0), (0.0, 30.0)])[::-1]):
             ring = np.array(ring)
-            parts = pn.divided(ring) if len(ring) > 7 else [list(range(7))]
+            parts = nm.divided(ring) if len(ring) > 7 else [list(range(7))]
             area = [np.sum(q[:, 0] * np.roll(q[:, 1], -1) - q[:, 1] * np.roll(q[:, 0], -1)) / 2 for q in (ring[p] for p in parts)]
             whole = np.sum(ring[:, 0] * np.roll(ring[:, 1], -1) - ring[:, 1] * np.roll(ring[:, 0], -1)) / 2
-            self.assertLessEqual(max(map(len, parts)), pn.MAX_EDGES)
+            self.assertLessEqual(max(map(len, parts)), nm.MAX_EDGES)
             self.assertAlmostEqual(sum(area), whole, places=6)
             if whole:
                 self.assertTrue(all(a * whole > 0 for a in area))
@@ -267,7 +267,7 @@ class Buildings(unittest.TestCase):
             self.assertEqual(len(sides), len(set(sides)))
             self.assertEqual({(v, u) for u, v in inner}, set(inner))
         sliver = np.array([(x, 0.0) for x in range(20)] + [(19.5, 0.05)])
-        self.assertEqual(pn.divided(sliver), [list(range(21))])
+        self.assertEqual(nm.divided(sliver), [list(range(21))])
 
     def test_no_face_of_a_town_has_many_sides(self) -> None:
         row = [swp.Prop(i + 1, -150.0 + 11.0 * i, 0.0, 100.0 + 6.0 * (i % 3), 0.1 * i, 0) for i in range(28)]
@@ -277,8 +277,8 @@ class Buildings(unittest.TestCase):
         for large in (False, True):
             mesh, meta = self.baked(table, large)
             k = np.concatenate([s.poly_nverts for s in mesh.sections])
-            self.assertLessEqual(k.max(), pn.MAX_EDGES, large)          # nor along a section's side, against the many faces across it
-            self.assertEqual({s[2] for s in nvmd.read(meta).face_states[1:]}, {nvmd.STREET})
+            self.assertLessEqual(k.max(), nm.MAX_EDGES, large)          # nor along a section's side, against the many faces across it
+            self.assertEqual({s[2] for s in nvmd.read(meta).face_states[1:]}, {nvmd.GROUND})
 
     def test_a_ring_in_convex_pieces(self) -> None:
         import shapely

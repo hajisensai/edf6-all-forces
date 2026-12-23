@@ -346,6 +346,28 @@ class TileStitchTest(unittest.TestCase):
         self.assertEqual(rings, [[1, 2, 0, 4], [0, 2, 1, 3]])
         self.assertEqual(owners, [2, -1])
 
+    def test_no_face_has_many_sides(self) -> None:
+        """A wide face against forty narrow ones across the border, half of it a building's: cut, each part in its state, and
+        joined to all forty still."""
+        a = _tile(0, 0, [[(0, 0), (0, 20), (10, 20), (10, 0)], [(0, 20), (0, 40), (10, 40), (10, 20)]])
+        a['face_data'] = np.array([1, 2], dtype='<i4')
+        b = _tile(1, 0, [[(10, z), (10, z + 1), (20, z + 1), (20, z)] for z in range(40)])
+        nav = import_navmesh.assemble_tiles([a, b], import_navmesh.BakeConfig().resolved())
+        sec = nav.sections[0]
+        self.assertLessEqual(int(sec.poly_nverts.max()), import_navmesh.MAX_EDGES)
+        area = {1: 0., 2: 0.}
+        for start, k, state in zip(sec.poly_starts, sec.poly_nverts, sec.face_data):
+            x, z = sec.vertices[sec.edge_a[start:start + k]][:, (0, 2)].T.astype(float)
+            part = (np.dot(z, np.roll(x, -1)) - np.dot(x, np.roll(z, -1))) / 2
+            self.assertGreater(part, 0.)
+            area[int(state)] += part
+        self.assertAlmostEqual(area[1], 200., places=3)
+        self.assertAlmostEqual(area[2], 200., places=3)
+        self.assertEqual(len(nav.mesh_connections[0, 1]), 40)
+        self.assertEqual(_connection_mismatches(nav), [])
+        self.assertEqual(import_navmesh.components(sec.nfaces, sec.edge_face[sec.opposite >= 0],
+                                                   sec.edge_face[sec.opposite[sec.opposite >= 0]])[0], 1)
+
     def test_lot_along_seam_does_not_move_the_street(self) -> None:
         # 4.1 M515. The original half-cell tolerance captured a parallel
         # interior cut 6 cm away and folded a narrow face onto the tile border.
