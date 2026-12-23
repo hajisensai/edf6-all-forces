@@ -643,6 +643,15 @@ struct PlaceBinding {
     std::uint64_t dataHash=0;
     double col[kGeoTerms]={},row[kGeoTerms]={};
 };
+// Where the ray ends with which the game stands what a script creates on the ground (0x1DC870: from 1 m over its point down to this
+// y; CreatePlayer 0x1DC4D7 and two more creators). It is cast before the pool is laid, so a slot parked over it is the ground it finds.
+constexpr float kSpawnRayEnd=-1000.0f;
+// A soldier stands under the ground with the feet more than this under it: put on it as it is laid (StandOnLaid).
+constexpr double kSunkFeet=0.05,kPutOver=0.1;
+// The height (the feet, the surface's own frame) to put one at whose ground was only laid now, or NaN: on it or over it already.
+inline double StandOnLaid(double feet,double surface) noexcept {
+    return std::isfinite(feet) && std::isfinite(surface) && feet<surface-kSunkFeet ? surface+kPutOver : std::numeric_limits<double>::quiet_NaN();
+}
 struct StreamSlot { char model[33]={},body[65]={}; float park[3]={}; };
 struct StreamFile {
     std::uint32_t version=0,count=0,ring=0,samples=0;
@@ -700,6 +709,7 @@ inline bool ParseStream(const unsigned char* p,std::size_t n,StreamFile& out,con
         for(int k=0;k<3;++k)sl.park[k]=detail::GetF32(s+96+4*k);
         if(!sl.model[0] || !std::isfinite(sl.park[0]) || !std::isfinite(sl.park[1]) || !std::isfinite(sl.park[2]))
             return fail("a slot without a model or a parking place");
+        if(sl.park[1]>=kSpawnRayEnd)return fail("a slot parked where the game would stand the player on it (over y -1000)");
         for(const StreamSlot& o:f.slots)
             if(std::fabs(o.park[0]-sl.park[0])<1.0f && std::fabs(o.park[1]-sl.park[1])<1.0f && std::fabs(o.park[2]-sl.park[2])<1.0f)
                 return fail("two slots parked on one place");

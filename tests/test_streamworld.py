@@ -98,6 +98,7 @@ class Layout(unittest.TestCase):
             self.assertLessEqual(z + sw.BLOCK, sw.WORLD_HALF)
             self.assertGreaterEqual(y + sw.HEIGHT_MIN, -sw.WORLD_HALF)       # the whole initial box
             self.assertLessEqual(y + sw.HEIGHT_MAX, sw.WORLD_HALF)
+            self.assertLess(y + max(sw.FLAT_H, 0.0), sw.SPAWN_RAY_END, 'the game stands the player on it')
         with self.assertRaises(IndexError):
             sw.parking(sw.POOL)
 

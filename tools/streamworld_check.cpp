@@ -346,7 +346,7 @@ std::vector<unsigned char> StreamBytes() {
         b.insert(b.end(),model,model+32);b.insert(b.end(),body,body+64);
         const bool ring=k<25;
         PutF32(b,ring ? -2560.0f+1024.0f*static_cast<float>(k/5) : -2560.0f+1024.0f*static_cast<float>(k%5));
-        PutF32(b,-2400.0f+600.0f*static_cast<float>(k/25));
+        PutF32(b,-2400.0f+400.0f*static_cast<float>(k/25));
         PutF32(b,ring ? -2560.0f+1024.0f*static_cast<float>(k%5) : -2560.0f+1024.0f*static_cast<float>((k%25)/5));
         PutU32(b,0);
     }
@@ -469,7 +469,7 @@ void Runtime() {
     Check(s.size()==40+112*kPoolSlots && ParseStream(s.data(),s.size(),f,&why),"the installer's STREAM file reads",why);
     Check(f.slots.size()==static_cast<std::size_t>(kPoolSlots) && f.flatQ==8191 && std::strcmp(f.slots[7].model,"edf6sw_blk_07")==0 &&
           f.slots[7].park[0]==-1536.0f && f.slots[7].park[1]==-2400.0f && f.slots[7].park[2]==-512.0f &&
-          f.slots[27].park[1]==-1800.0f,"its slots: names and parking places");
+          f.slots[27].park[1]==-2000.0f,"its slots: names and parking places");
     std::vector<unsigned char> bad=s;bad[0]='X';
     Check(!ParseStream(bad.data(),bad.size(),f,&why),"a wrong magic is refused");
     bad=s;bad.pop_back();
@@ -478,6 +478,12 @@ void Runtime() {
     Check(!ParseStream(bad.data(),bad.size(),f,&why),"another block size is refused");
     bad=s;std::memcpy(bad.data()+40+112+96,bad.data()+40+96,12);   // slot 1 parked on slot 0's place
     Check(!ParseStream(bad.data(),bad.size(),f,&why),"two slots on one place are refused");
+    // Run 19 of 2026-12-22: slot 87 parked at y -600, the ground CreatePlayer's ray found; the player began 600 m under the world.
+    bad=s;{const float high=-600.0f;std::memcpy(bad.data()+40+112*87+96+4,&high,4);}
+    Check(!ParseStream(bad.data(),bad.size(),f,&why) && std::strstr(why,"stand the player"),"a slot the spawn ray reaches is refused",why);
+    Check(StandOnLaid(-600.0,0.72)==0.72+kPutOver && StandOnLaid(0.5,0.72)==0.72+kPutOver,"one under the ground just laid is put on it");
+    Check(std::isnan(StandOnLaid(0.72,0.72)) && std::isnan(StandOnLaid(0.70,0.72)) && std::isnan(StandOnLaid(40.0,0.72)) &&
+          std::isnan(StandOnLaid(NAN,0.72)) && std::isnan(StandOnLaid(-600.0,NAN)),"one on it or over it is left; no height, no move");
 
     // Nearest-step quantisation: every height within half a step of its stored value (the dig's floor is not).
     double worst=0.0;

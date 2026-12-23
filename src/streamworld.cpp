@@ -2362,7 +2362,16 @@ void StraightStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) n
         const float a[3]={p[0],1200.0f,p[2]+20.0f},b[3]={p[0],-2000.0f,p[2]+20.0f};
         float hit[3];
         if(row<0 || !RangePlaceOn()){ProbeStop("no tank row or the range's 摆放 is off (ini RangePlace=1)");return;}
-        if(MapFixedRay(a,b,hit)<0.0f){ProbeStop("no ground 20 m beside the player");return;}
+        // The streamed ground itself: a block laid this tick is hit from the next physics step on; until then the ray goes through it to
+        // whatever is parked under the world, and a tank put there falls once that slot is taken (run 19 of 2026-12-22).
+        const double surf=sw::SurfaceY(*edits,origin.y,p[0]+origin.x,p[2]+20.0f+origin.z);
+        const bool found=MapFixedRay(a,b,hit)>=0.0f;
+        if(!found || hit[1]+origin.y<surf-1.0) {
+            if(ms-probe.since<=30000)return;
+            Log("SWLINE no ground beside the player: the ray hit y=%.3f, the streamed ground is %.3f",found ? hit[1]+origin.y : NAN,surf);
+            ProbeStop("no streamed ground 20 m beside the player within 30 s");
+            return;
+        }
         std::memcpy(probe.place,hit,12);
         ForEachVehicle([&](unsigned char* o){ probe.before.push_back(o); });
         wchar_t note[96]{};
@@ -2506,6 +2515,41 @@ void TankStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexc
 }
 
 // --- the tick's parts ------------------------------------------------------------------------------------------------------
+// The player stood on the ground as it is laid. The game does it when the script creates them (CreatePlayer's ray, 0x1DC870), but on a
+// streamed map there is nothing to stand on yet: they are where the script's point is, or have fallen from it since.
+void StandPlayer(unsigned char* human) noexcept {
+    if(PlayerVehicle(human) || (At<std::uint32_t>(human,kHumanFlags)&kRiding))return;
+    const float* const p=reinterpret_cast<const float*>(human+kPosition);
+    const double y=sw::StandOnLaid(p[1]+origin.y,sw::SurfaceY(*edits,origin.y,p[0]+origin.x,p[2]+origin.z));
+    if(!std::isfinite(y))return;
+    const float was=p[1],at[3]={p[0],static_cast<float>(y-origin.y),p[2]};
+    const bool put=WarpHuman(human,at);
+    if(put) {
+        float* const vel=reinterpret_cast<float*>(human+kHumanVel);
+        vel[0]=vel[1]=vel[2]=0.0f;
+    }
+    Log("STREAMWORLD the player %s the ground laid under them: y %.3f -> %.3f",put ? "put on" : "could not be put on (SIDECAR) ",
+        static_cast<double>(was),static_cast<double>(at[1]));
+}
+// Once a map, a second after its ground is live: where the player and every actor stand against it (judged by bigworld_analyze.py).
+constexpr double kStartMs=1000.0,kSunkUnit=50.0;   // m under the ground: no burrow, a floor under the world
+bool startSaid=true;
+void SayStart() noexcept {
+    if(startSaid || NowMs()-layAt<kStartMs)return;
+    const unsigned char* const human=PlayerHuman();
+    if(!human)return;
+    startSaid=true;
+    const float* const p=reinterpret_cast<const float*>(human+kPosition);
+    int sunk=0;
+    double lowest=0.0;
+    for(const StreamBody& b:bodiesNow) {
+        const double over=b.y-sw::SurfaceY(*edits,origin.y,b.x,b.z);
+        lowest=(std::min)(lowest,over);
+        sunk+=over<-kSunkUnit;
+    }
+    Log("STREAMWORLD start: x=%.1f z=%.1f y=%.3f surf=%.3f units=%d sunk=%d lowest=%.1f",p[0]+origin.x,p[2]+origin.z,p[1]+origin.y,
+        sw::SurfaceY(*edits,origin.y,p[0]+origin.x,p[2]+origin.z),static_cast<int>(bodiesNow.size()),sunk,lowest);
+}
 bool Lay() noexcept {
     const auto s=stream;
     if(!s)return false;
@@ -2600,12 +2644,13 @@ bool Lay() noexcept {
     for(int k=0;k<GroundSlots();++k)activeSlots.push_back(k);
     phase=Phase::kLive;livePhase=2;
     coreDue=!placeBase.empty();
-    layAt=NowMs();filled=false;
+    layAt=NowMs();filled=false;startSaid=false;
     Log("STREAMWORLD live on %ls: the player's block (%d,%d) laid in %.1f ms under (%.1f, %.1f), origin y %.3f; the window x %.0f..%.0f "
         "z %.0f..%.0f (physics half %.0f); the move area x %.0f..%.0f y %.0f..%.0f z %.0f..%.0f (was x %.0f..%.0f y %.0f..%.0f "
         "z %.0f..%.0f); the rest of the ring a block a frame",mapName.c_str(),under.x,under.z,layAt-t0,
         static_cast<double>(p[0]),static_cast<double>(p[2]),origin.y,lo[0],hi[0],lo[1],hi[1],w.half,nowLo[0],nowHi[0],nowLo[1],
         nowHi[1],nowLo[2],nowHi[2],areaLo[0],areaHi[0],areaLo[1],areaHi[1],areaLo[2],areaHi[2]);
+    StandPlayer(human);
     LogMemory("streamworld laid");
     return true;
 }
@@ -2873,6 +2918,7 @@ void LiveTick() noexcept {
     FarStep();
     std::set<sw::BlockKey> held;   // the living units' blocks (pinned too for the plan, not for the latency lines)
     AddUnits(foci,held);
+    SayStart();
     AddCamera(foci);
     AddHolds(foci);
     // Not under a racetrack's capped pool: that run is to see blocks recycled (the core alone is more than its slots). ProbeStop

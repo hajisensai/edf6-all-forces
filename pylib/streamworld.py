@@ -70,10 +70,15 @@ HEIGHT_MAX = 3500.0
 LEAF_CELLS = 32                           # 128 m leaves: 8 x 8 per block
 
 # parking: inside the +-3000 m cube with the block's whole [HEIGHT_MIN, HEIGHT_MAX] box (y in [-2500, -500]);
-# the ring slots on a 5 x 5 grid of the block side at PARK_Y, three additional layers starting at SPARE_Y
+# the ring slots on a 5 x 5 grid of the block side at PARK_Y, three additional layers SPARE_STEP apart from SPARE_Y. All of them
+# below SPAWN_RAY_END: the script's CreatePlayer / CreateFriend / CreateEnemy stand what they make on the first thing under its point down
+# to y -1000 (0x1DC870), and that happens before the pool is laid. A layer parked at -600 took every player 600 m under the
+# world (docs/streamworld-re.md 11.2). The runtime refuses a file with a higher slot (src/streamworld_logic.h ParseStream).
 PARK_ORIGIN = -2560.0
 PARK_Y = -2400.0
-SPARE_Y = -1800.0
+SPARE_Y = -2000.0
+SPARE_STEP = 400.0
+SPAWN_RAY_END = -1000.0
 WORLD_HALF = 3000.0
 
 MODEL_FMT = 'edf6sw_blk_{:02d}'
@@ -113,7 +118,7 @@ def parking(k: int) -> tuple[float, float, float]:
         return PARK_ORIGIN + a * BLOCK, PARK_Y, PARK_ORIGIN + b * BLOCK
     layer, cell = divmod(k - RING, RING)
     row, col = divmod(cell, 5)
-    return PARK_ORIGIN + col * BLOCK, SPARE_Y + layer * 600.0, PARK_ORIGIN + row * BLOCK
+    return PARK_ORIGIN + col * BLOCK, SPARE_Y + layer * SPARE_STEP, PARK_ORIGIN + row * BLOCK
 
 
 def quantize(h: float) -> int:

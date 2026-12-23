@@ -44,7 +44,7 @@ def straight(dist=50000.0, shift=8192.0, half=65636.0, **bad):
     """The rows of one straight flight; `bad` spoils one thing."""
     rows = ['[12:00:00.000] SWRUN request queued: straight', f'[12:00:00.000] SWRUN straight start dist={dist:.0f} speed=400 alt=30 '
             f'shiftat=8192 x=-252.000 z=225.000 epoch=0 half={bad.get("half", half):.0f}',
-            '[12:00:08.000] SWLINE left x=-252.000 y=11.200 z=245.000 yaw=0.0000 surf=10.000']
+            f'[12:00:08.000] SWLINE left x=-252.000 y={-590.0 if bad.get("sunk") else 11.200:.3f} z=245.000 yaw=0.0000 surf=10.000']
 
     def tank(share, epochs, on=False):   # its hull at `share` of the flight: it turns on the spot, 80 deg in all
         a = math.radians(bad.get('turn', 80.0)) * share
@@ -63,6 +63,8 @@ def straight(dist=50000.0, shift=8192.0, half=65636.0, **bad):
                         f'ray_now={"nan" if bad.get("no_ground") and hit else "10.2100" if bad.get("ground") and hit else "10.0100"} blocks=20 parked=5 '
                         f'objects=60 rounds=2 kept=1 out={3 if bad.get("out") and hit else 0} us=900 ms={80.0 if bad.get("slow") and hit else 6.0} '
                         f'late={1 if bad.get("late") and hit else 0}')
+            if hit:
+                rows.append(f'[12:01:00.010] STREAMWORLD laid now: block ({int(x // 1024) + (8 if bad.get("astray") else 0)},0) under the player in slot 9, 16.0 ms (built here)')
         put = x + (30.0 if bad.get('aside') and k == 9 else 0.0)
         pool = 0 if bad.get('hole') and k == 7 or bad.get('roof') and k == 5 else 1
         ray = 'nan' if bad.get('hole') and k == 7 else 10.2 if bad.get('off') and k == 11 else 60.0 if bad.get('roof') and k == 5 else 10.01
@@ -81,10 +83,10 @@ def straight(dist=50000.0, shift=8192.0, half=65636.0, **bad):
 why, notes = ba.straight(straight(), 50000.0, ba.LEAST_SHIFTS)
 check(why == [] and notes, f'50 km in one line with the origin moving passes: {why}')
 for name in ('half', 'epoch', 'jump', 'no_ground', 'ground', 'out', 'slow', 'late', 'aside', 'hole', 'off', 'tick', 'air', 'fell', 'no_tank', 'tank', 'slid', 'shoved', 'lifted', 'unseen',
-             'cut', 'short'):
+             'cut', 'short', 'sunk', 'astray'):
     why, _ = ba.straight(straight(**{name: 20580.0 if name == 'half' else True}), 50000.0, ba.LEAST_SHIFTS)
     check(bool(why), f'{name}: {why[:1]}')
-    check(len(why) == 1 or name in ('cut', 'half', 'fell', 'epoch', 'shoved'), f'{name}: said once ({why})')
+    check(len(why) == 1 or name in ('cut', 'half', 'fell', 'epoch', 'shoved', 'sunk'), f'{name}: said once ({why})')
 check(any('moved 0 times' in w for w in ba.straight(straight(shift=0.0), 50000.0, ba.LEAST_SHIFTS)[0]), 'the origin never moved')
 check(bool(ba.straight(straight(roof=True), 50000.0, ba.LEAST_SHIFTS)[0]), 'open ground has no roofs')
 why, notes = ba.straight(straight(), 50000.0, ba.LEAST_SHIFTS)
@@ -173,6 +175,7 @@ PLACE = [r.replace('PRAGUE', 'SAKAE').replace('prague', 'sakae') for r in
           '1 STREAMWORLD map AF_PLACE_PRAGUE: x.STREAM, 100 blocks (25 in the ring), a real place on site prague', '1 BIGWORLD standing half=20580 top=32768 kind=place want=20580 want_top=32768 ini=0 resized=0 why=none bodies=0', fit('place', 20580, 32768),
           "1 STREAMWORLD place AF_PLACE_PRAGUE: its base map's own plants are left out",
           '1 STREAMWORLD place prague: site prague\'s heights and cover read in 25 ms', "1 STREAMWORLD live on AF_PLACE_PRAGUE: the player's block (0,0) laid",
+          '1 STREAMWORLD start: x=12.0 z=-12.0 y=200.700 surf=200.600 units=43 sunk=0 lowest=-0.1',
           *(f'1 STREAMWORLD far tile {n}: corner (-8,-8), 32 m cells, built in 8.0 ms' for n in range(5)),
           '1 SWPROP place AF_PLACE_PRAGUE: 93 files, 120.4 MB checked in 400 ms',
           '1 SWPROP table AF_PLACE_PRAGUE templates=690 buckets=30 props=3533 fars=670 (on=1 near=500 tick_us=800)',
@@ -227,6 +230,19 @@ def launch(**bad):
     stages.get('objects', {})['shots'] = True
     stages.get('win', {}).update(pilot=CLEAR, place='sakae')
     return rows, stages
+
+
+# Where a map's player begins. Rows of run 19 of 2026-12-22 (the ground at -600 is the pool's parked slot 87) and what the plugin says since.
+LIVE19 = "[23:24:40.183] STREAMWORLD live on AF_STREAM_RANGE: the player's block (-1,0) laid in 12.4 ms under (-252.0, 225.0), origin y -0.100"
+BEGAN = '[23:24:41.190] STREAMWORLD start: x=-252.0 z=225.0 y={} surf=0.724 units={} sunk={} lowest={}'
+GOOD = BEGAN.format('0.824', 14, 0, '-0.1')
+check(ba.starts([LIVE19, GOOD]) == [] and ba.starts([]) == [], 'the player and the units began on the ground')
+check(any('-599.9' in w for w in ba.starts([LIVE19, BEGAN.format('-599.900', 14, 0, '-0.1')])), 'the player began under the world')
+check(any('3 of 14 units' in w for w in ba.starts([LIVE19, BEGAN.format('0.824', 14, 3, '-600.7')])), 'units began under the world')
+check(bool(ba.starts([LIVE19, BEGAN.format('nan', 14, 0, '0.0')])), 'no height, no pass')
+rows, stages = launch(battle=[r.replace('sunk=0', 'sunk=2') for r in PLACE] + BATTLE)
+check(not ba.judge(rows, stages)[1] and any('FAIL start: ' in x for x in ba.judge(rows, stages)[0]), 'units under the world fail the run')
+check(len(ba.starts([LIVE19, LIVE19, GOOD])) == 1 and len(ba.starts([LIVE19, GOOD, LIVE19])) == 1, 'every map says it')
 
 
 def failed(lines):
