@@ -11,12 +11,13 @@ What `run` does, holding the game queue's lease (pylib/gamelease.py; the game ru
   3. runs the installer as the player's window does (tools/installer.py install, EDF6_ISOLATED_PROFILE=1), checks the places
      (verify) and `installer.py check`, runs `uninstall` (1: everything), and checks that the profile holds the other mod's
      files byte for byte and besides them only what an uninstall leaves by design (residue);
-  4. always, also after Ctrl+C or a failure: deletes that profile, renames KEPT back, puts back the files beside EDF6.exe the
+  4. always, also after Ctrl+C or a failure: deletes that profile (a --profile is never deleted, see below), renames KEPT back, puts back the files beside EDF6.exe the
      installer writes (ROOT_FILES, the only ones copied first) and compares the whole folder with the list of step 1.
 The player's own Mods is swapped by the installer itself (tools/allforces_launch.py mount), by renames too.
 
 --keep DIR: the installed and checked profile is copied to DIR before it is uninstalled. --profile DIR (on the game's drive;
-used up: MOVED into the game folder; back where it was if the run ends before the uninstall) starts from an installed profile instead of an empty one:
+used up: MOVED into the game folder; back where it was if the run ends before the uninstall, else what is left of it at
+DIR.left-<run>) starts from an installed profile instead of an empty one:
   - one a run kept: the same build installs over it and finds nearly everything made, so the game folder is taken for the time
     of a reinstall, not of a first install. The first install itself was then tested where the profile was made (a stand-in
     game folder of links to the same archives, EDF6_INSTALL_CACHE naming its map memo);
@@ -139,13 +140,24 @@ def _running() -> bool:
     return modfiles.game_running()
 
 
-def given_back(at: str, state: dict) -> bool:
-    """The --profile, now at `at`, back where it came from with what is not ours in it (THEIRS), unless its uninstall has begun: an
-    install that failed or was cut off is run again over what it has made. False: there is none to give back."""
-    if not state.get('profile') or state.get('uninstalling') or os.path.exists(state['profile']):
+def given_back(at: str, state: dict, say: Callable[[str], None]) -> bool:
+    """The --profile, now at `at`, back where it came from with what is not ours in it (THEIRS): an install that failed or was cut off is
+    run again over what it has made. Once its uninstall has begun, or with something else at that path by now, beside it under a name of
+    its own instead: whether it was a copy nobody knows here, so it is never deleted. False: the run made the profile itself."""
+    if not state.get('profile'):
         return False
-    shutil.copyfile(os.path.join(state['folder'], 'theirs.json'), os.path.join(at, THEIRS))
-    os.rename(at, state['profile'])
+    to, used = state['profile'], state.get('uninstalling')
+    if used or os.path.exists(to):
+        to = beside = f'{to}.left-{state["run"][:8]}'
+        n = 1
+        while os.path.exists(to):
+            n += 1
+            to = f'{beside}-{n}'
+    if not used:
+        shutil.copyfile(os.path.join(state['folder'], 'theirs.json'), os.path.join(at, THEIRS))
+    os.rename(at, to)
+    say(f'没有用完的 profile 已放回 {to}' if to == state['profile'] else
+        f'--profile 的目录{"已经卸载过" if used else "没有用完，而原路径上又有了别的东西"}：没有删除，改名留在 {to}，不要了可以自己删')
     return True
 
 
@@ -163,9 +175,9 @@ def restore(game: str, say: Callable[[str], None] = print) -> list[str]:
         raise Stop('Mods 目录还处于切换状态，没有还原：关掉全军出击启动器后再运行 restore')
     profile, kept, run = _at(game, allforces_launch.AF_DIR), _at(game, KEPT), state['run']
     if os.path.isdir(profile) and (os.path.isdir(kept) or not state['had_profile']):
-        if _marked(profile, run) and given_back(profile, state):
-            say(f'没有用完的 profile 已放回 {state["profile"]}')
-        elif _marked(profile, run):
+        if _marked(profile, run) and given_back(profile, state, say):
+            pass
+        elif _marked(profile, run):                        # the run's own, made empty by swap
             shutil.rmtree(_at(game, TRASH), ignore_errors=True)
             os.rename(profile, _at(game, TRASH))
         elif os.path.isdir(kept):
@@ -173,8 +185,8 @@ def restore(game: str, say: Callable[[str], None] = print) -> list[str]:
             say(f'{allforces_launch.AF_DIR} 里不是这次验收放的内容，没有删除，改名为 {LEFT + run[:8]}')
     if os.path.isdir(kept):
         os.rename(kept, profile)
-    if os.path.isdir(_at(game, STAGED)) and given_back(_at(game, STAGED), state):
-        say(f'没有用完的 profile 已放回 {state["profile"]}')
+    if os.path.isdir(_at(game, STAGED)):
+        given_back(_at(game, STAGED), state, say)
     for name in (TRASH, STAGED):
         shutil.rmtree(_at(game, name), ignore_errors=True)
     for name in ROOT_FILES:
@@ -383,7 +395,7 @@ def problems(game: str, profile: str | None = None, keep: str | None = None) -> 
     inside = os.path.normcase(os.path.realpath(game)) + os.sep
     for path in (profile, keep):
         if path and os.path.normcase(os.path.realpath(path) + os.sep).startswith(inside):
-            out.append(f'{path} 在游戏目录里：--profile 会被用掉，--keep 是新目录，都不能放在这里')
+            out.append(f'{path} 在游戏目录里：--profile 会被移走用掉，--keep 是新目录，都不能放在这里')
     if profile and not os.path.isfile(os.path.join(profile, '.edf6vc_files.json')):
         out.append(f'{profile} 不是装好的全军出击 Mods（没有归属登记 .edf6vc_files.json）')
     elif profile and os.stat(profile).st_dev != os.stat(game).st_dev:

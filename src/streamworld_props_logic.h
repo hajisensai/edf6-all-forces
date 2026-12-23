@@ -35,8 +35,8 @@ namespace sw=crew::streamworld;
 
 // ---------------------------------------------------------------------------------------------------- the table
 constexpr char kMagic[4]={'S','W','P','R'};
-constexpr std::uint32_t kVersion=6;
-constexpr std::size_t kHeadBytes=32,kTemplateHead=856,kPartBytes=836,kBucketBytes=16,kPropBytes=48,kFarBytes=40;
+constexpr std::uint32_t kVersion=7;
+constexpr std::size_t kHeadBytes=32,kTemplateHead=860,kPartBytes=836,kBucketBytes=16,kPropBytes=48,kFarBytes=40;
 constexpr std::size_t kNameBytes=48;
 constexpr int kWide=64;                        // UTF-16 units a name field, the terminator included
 constexpr std::size_t kRecordBytes=0x48;
@@ -46,10 +46,14 @@ constexpr double kMostDy=1000.0,kMostCoord=1.0e8;
 // (before the prop's yaw, from its base), |coordinate| <= 1000, the unused slots zero.
 constexpr std::uint32_t kMostHull=16;
 constexpr double kMostHullCoord=1000.0;
+// The trunks of a tree or a clump, x, z and radius in the same frame: what of it stands in one's way (its hull is a box round them all).
+constexpr std::uint32_t kMostStems=16;
+constexpr double kMostStemRadius=10.0;
+constexpr std::size_t kStemBytes=12;
 constexpr double kPi=3.14159265358979323846;
 // Template head fields.
 constexpr std::size_t kTSize=0,kTParts=4,kTSgo=8,kTDefType=12,kTDurability=16,kTEntryC=20,kTHullCount=24,kTStructure=28,kTName=32,
-                      kTDefName=80,kTRecord=208,kTEntryNames=280,kTHull=664;
+                      kTDefName=80,kTRecord=208,kTEntryNames=280,kTHull=664,kTStems=856;
 // Part fields.
 constexpr std::size_t kPKind=0,kPF1C=4,kPF24=8,kPF2C=12,kPFlags=16,kPV3=20,kPV4=32,kPRot=48,kPMode=64,kPNames=68;
 // The part's six names in map.mapo order (+4 collision, +0x14 _hk model, +0x18 _hk collision, +0x20 model, +0x28 /
@@ -141,7 +145,7 @@ struct TemplateView {
     std::uint32_t size=0,parts=0,sgoBytes=0,structureBytes=0;
     std::int32_t defType=0;
     float durability=0.0f,entryC=0.0f;
-    std::uint32_t hull=0;
+    std::uint32_t hull=0,stems=0;
     // Hull point i: x, y, z.
     void HullPoint(std::uint32_t i,float out[3]) const noexcept { std::memcpy(out,at+kTHull+static_cast<std::size_t>(i)*12,12); }
     const char* Name() const noexcept { return reinterpret_cast<const char*>(at+kTName); }
@@ -153,6 +157,8 @@ struct TemplateView {
     const unsigned char* Sgo() const noexcept { return at+kTemplateHead+static_cast<std::size_t>(parts)*kPartBytes; }
     // The storeys' DSTR model (structureBytes long; 0: none, the prop breaks the stock way only).
     const unsigned char* Structure() const noexcept { return Sgo()+sgoBytes; }
+    // Trunk i: x, z, radius.
+    void Stem(std::uint32_t i,float out[3]) const noexcept { std::memcpy(out,Structure()+structureBytes+static_cast<std::size_t>(i)*kStemBytes,kStemBytes); }
 };
 
 class Table {
@@ -211,17 +217,17 @@ private:
         t.at=p;
         t.size=Get<std::uint32_t>(p+kTSize);t.parts=Get<std::uint32_t>(p+kTParts);t.sgoBytes=Get<std::uint32_t>(p+kTSgo);
         t.defType=Get<std::int32_t>(p+kTDefType);t.durability=Get<float>(p+kTDurability);t.entryC=Get<float>(p+kTEntryC);
-        t.hull=Get<std::uint32_t>(p+kTHullCount);t.structureBytes=Get<std::uint32_t>(p+kTStructure);
+        t.hull=Get<std::uint32_t>(p+kTHullCount);t.structureBytes=Get<std::uint32_t>(p+kTStructure);t.stems=Get<std::uint32_t>(p+kTStems);
         return t;
     }
     static const char* CheckTemplate(const unsigned char* p,std::size_t room) noexcept {
         using detail::Get;
         if(room<kTemplateHead)return "a template runs past its section";
         const TemplateView t=ViewAt(p);
-        const std::uint64_t need=kTemplateHead+static_cast<std::uint64_t>(t.parts)*kPartBytes+t.sgoBytes+t.structureBytes;
-        if(t.parts<1 || t.parts>kMostParts || t.sgoBytes>kMostSgo || t.structureBytes>kMostStructure || t.size%16 ||
+        const std::uint64_t need=kTemplateHead+static_cast<std::uint64_t>(t.parts)*kPartBytes+t.sgoBytes+t.structureBytes+static_cast<std::uint64_t>(t.stems)*kStemBytes;
+        if(t.parts<1 || t.parts>kMostParts || t.sgoBytes>kMostSgo || t.structureBytes>kMostStructure || t.stems>kMostStems || t.size%16 ||
            t.size<need || t.size>room)
-            return "a template's size, part count, SGO or structure size is wrong";
+            return "a template's size, part count, SGO, structure or trunk count is wrong";
         if(t.hull>kMostHull || t.hull==1 || t.hull==2)return "a template's hull is not 0 or 3..16 points";
         for(std::uint32_t i=0;i<kMostHull*3;++i) {
             const float v=Get<float>(p+kTHull+std::size_t{i}*4);
@@ -253,12 +259,18 @@ private:
             buildingdata::Model m;
             if(const char* w=detail::StoreyStructure(t.Structure(),t.structureBytes,t.Part(0),t.parts,m))return w;
         }
+        for(std::uint32_t i=0;i<t.stems;++i) {
+            float v[3];
+            t.Stem(i,v);
+            if(!(std::isfinite(v[0]) && std::isfinite(v[1]) && std::fabs(v[0])<=kMostHullCoord && std::fabs(v[1])<=kMostHullCoord && v[2]>0.0f && v[2]<=kMostStemRadius))
+                return "a template's trunk is out of range";
+        }
         for(std::size_t i=static_cast<std::size_t>(need);i<t.size;++i)if(p[i])return "a template's padding is not 0";
         return nullptr;
     }
     // A far group's template: a low model and nothing else (no hull, no `_gr` ground, no collision, no `_hk` pieces).
     static const char* CheckFarTemplate(const TemplateView& t) noexcept {
-        if(t.hull)return "a far template has a hull";
+        if(t.hull || t.stems)return "a far template has a hull or trunks";
         if(t.structureBytes)return "a far template has a structure";
         for(int i=0;i<3;++i)if(detail::WideField(t.EntryName(i))!=0)return "a far template has a map.mapo entry name (a _gr ground)";
         for(std::uint32_t k=0;k<t.parts;++k)
@@ -269,7 +281,7 @@ private:
     static const char* Check(const std::vector<unsigned char>& b) noexcept {
         using detail::Get;
         if(b.size()<kHeadBytes || std::memcmp(b.data(),kMagic,4)!=0 || Get<std::uint32_t>(b.data()+4)!=kVersion)
-            return "not an SWPR version 6 file";
+            return "not an SWPR version 7 file";
         const std::uint32_t nt=Get<std::uint32_t>(b.data()+8),nb=Get<std::uint32_t>(b.data()+12),np=Get<std::uint32_t>(b.data()+16),
                             tbytes=Get<std::uint32_t>(b.data()+20),nf=Get<std::uint32_t>(b.data()+24);
         if(Get<std::uint32_t>(b.data()+28))return "the header's reserved field is not 0";
@@ -1112,18 +1124,30 @@ inline bool ShutsIn(const TemplateView& t,const Prop& p,double base,double wx,do
     for(std::uint32_t i=1;i<n;++i)gap=(std::max)(gap,angle[i]-angle[i-1]);
     return gap<kPi;
 }
-// A building as WayOut sees it: `stands`: in the world already (what is under one there is its roof or its inside).
+// A building, or a trunk, as WayOut sees it: `stands`: in the world already (what is under one there is its roof or its inside).
 struct Solid { Footprint at; bool stands=false; };
+// What of a prop stands on the ground: a building's rectangle, a tree's or a clump's trunks each on its own. solid(const Footprint&).
+template<class F> void EachSolid(const TemplateView& t,const Prop& p,F&& solid) {
+    if(Hollow(t) && t.hull)solid(FootprintOf(t,p));
+    for(std::uint32_t i=0;i<t.stems;++i) {
+        float v[3];
+        t.Stem(i,v);
+        Footprint f;
+        f.x=p.x;f.z=p.z;f.yaw=p.yaw;
+        f.lo[0]=double{v[0]}-v[2];f.hi[0]=double{v[0]}+v[2];f.lo[1]=double{v[1]}-v[2];f.hi[1]=double{v[1]}+v[2];
+        solid(f);
+    }
+}
 struct Spot { bool ok=false; double x=0,y=0,z=0; };
 // Where one in the place of a building about to come up is put first: back along the line it came (to where it landed), the first
 // point with ground to stand on and in no building's footprint, this one's, any other's, those holding the landing too. `floor`
 // (x, y, z, &h): the standing surface nearest height y there (a crater's bottom, a bridge, a platform), false: none. The height goes
-// along with the way walked, so under a bridge it stays under it. None within kWayMost: not ok.
+// along with the way walked, so under a bridge it stays under it. None within `most`: not ok.
 inline constexpr double kWayStep=0.25,kWayMost=64.0;
-template<class Floor> Spot WayOut(double landX,double landZ,double x,double y,double z,const std::vector<Solid>& solid,Floor floor) {
+template<class Floor> Spot WayOut(double landX,double landZ,double x,double y,double z,const std::vector<Solid>& solid,Floor&& floor,double most=kWayMost) {
     const double d=std::hypot(landX-x,landZ-z);
     for(double at=0.0;;at+=kWayStep) {
-        at=(std::min)(at,(std::min)(d,kWayMost));
+        at=(std::min)(at,(std::min)(d,most));
         const double px=d>0.0 ? x+(landX-x)*at/d : x,pz=d>0.0 ? z+(landZ-z)*at/d : z;
         bool in=false,under=false;
         for(const Solid& s:solid)if(s.at.Holds(px,pz,kBodyRadius)){in=true;under=under || s.stands;}
@@ -1132,66 +1156,144 @@ template<class Floor> Spot WayOut(double landX,double landZ,double x,double y,do
             if(!in)return {true,px,h,pz};
             y=h;
         }
-        if(at>=d || at>=kWayMost)return {};
+        if(at>=d || at>=most)return {};
     }
 }
 
-// One the player's way in is not known for (a soldier, an enemy), or the player with none back along it: out by the nearest side, eight of
-// them tried. The way along each is walked flat first, so the ground is only asked where it is shortest.
-template<class Floor> Spot WayOutRound(double x,double y,double z,const std::vector<Solid>& solid,Floor floor) {
-    struct Side { double c=0,s=0,at=0; } side[8];
-    for(int i=0;i<8;++i) {
-        Side& d=side[i];
-        d.c=std::cos(i*kPi/4.0);d.s=std::sin(i*kPi/4.0);
-        for(;d.at<kWayMost;d.at+=kWayStep)
-            if(std::none_of(solid.begin(),solid.end(),[&](const Solid& s){return s.at.Holds(x+d.c*d.at,z+d.s*d.at,kBodyRadius);}))break;
+// A footprint grown by a body's radius (and a hair), as a turned rectangle round its middle.
+struct GrownBox {
+    double x=0,z=0,c=1,s=0,hu=0,hv=0,r=0;   // (c, -s) the u axis, (s, c) the v axis (Footprint::Holds)
+    explicit GrownBox(const Footprint& f) noexcept : c(std::cos(f.yaw)),s(std::sin(f.yaw)) {
+        const double u=(f.lo[0]+f.hi[0])*0.5,v=(f.lo[1]+f.hi[1])*0.5;
+        x=f.x+u*c+v*s;z=f.z-u*s+v*c;
+        hu=(f.hi[0]-f.lo[0])*0.5+kBodyRadius+0.01;hv=(f.hi[1]-f.lo[1])*0.5+kBodyRadius+0.01;
+        r=std::hypot(hu,hv);
     }
-    std::sort(std::begin(side),std::end(side),[](const Side& a,const Side& b){return a.at<b.at;});
-    for(const Side& d:side) {
-        if(d.at>=kWayMost)break;
-        const Spot to=WayOut(x+d.c*kWayMost,z+d.s*kWayMost,x,y,z,solid,floor);
-        if(to.ok)return to;
+    // The part of (ax, az) + t (dx, dz) inside it, a hair off its walls (they are free): false: none.
+    bool Cuts(double ax,double az,double dx,double dz,double& t0,double& t1) const noexcept {
+        const double px=ax-x,pz=az-z,o[2]={px*c-pz*s,px*s+pz*c},d[2]={dx*c-dz*s,dx*s+dz*c},h[2]={hu-1e-3,hv-1e-3};
+        t0=-1e30;t1=1e30;
+        for(int i=0;i<2;++i) {
+            if(std::fabs(d[i])<1e-12){if(std::fabs(o[i])>=h[i])return false;continue;}
+            const double a=(-h[i]-o[i])/d[i],b=(h[i]-o[i])/d[i];
+            t0=(std::max)(t0,(std::min)(a,b));t1=(std::min)(t1,(std::max)(a,b));
+        }
+        return t0<t1;
+    }
+};
+struct Exit { double x=0,z=0,d=0; };
+// The points on the outline of what the solids cover together nearest to (x, z), the nearest to each side (eight of them), over `past` and
+// at most `reach` m away, the nearest first. `solid`: all that is within `reach`.
+inline std::vector<Exit> Exits(double x,double z,const std::vector<Solid>& solid,double past,double reach) {
+    std::vector<GrownBox> b;
+    b.reserve(solid.size());
+    for(const Solid& s:solid)b.emplace_back(s.at);
+    Exit side[8];
+    bool have[8]{};
+    std::vector<const GrownBox*> by;
+    std::vector<std::pair<double,double>> cut;
+    for(const GrownBox& q:b) {
+        if(std::hypot(q.x-x,q.z-z)-q.r>reach)continue;
+        by.clear();
+        for(const GrownBox& o:b)if(&o!=&q && std::hypot(o.x-q.x,o.z-q.z)<o.r+q.r)by.push_back(&o);
+        for(int e=0;e<4;++e) {
+            const bool alongU=e<2;
+            const double sign=e&1 ? 1.0 : -1.0,h=alongU ? q.hu : q.hv,out=sign*(alongU ? q.hv : q.hu);
+            const double dx=alongU ? q.c : q.s,dz=alongU ? -q.s : q.c;                       // the edge's direction, one metre
+            const double ax=q.x+(alongU ? q.s : q.c)*out,az=q.z+(alongU ? q.c : -q.s)*out;   // its middle
+            const double near0=(x-ax)*dx+(z-az)*dz,off=std::hypot(ax+near0*dx-x,az+near0*dz-z);
+            if(off>reach)continue;
+            cut.clear();
+            for(const GrownBox* o:by) {
+                double t0,t1;
+                if(o->Cuts(ax,az,dx,dz,t0,t1) && t1>-h && t0<h)cut.emplace_back(t0,t1);
+            }
+            std::sort(cut.begin(),cut.end());
+            cut.emplace_back(h,h);
+            double from=-h;
+            for(const auto& c:cut) {
+                if(c.first>=from) {   // free from `from` to c.first
+                    const double t=(std::min)((std::max)(near0,from),c.first),px=ax+t*dx,pz=az+t*dz,d=std::hypot(px-x,pz-z);
+                    const int i=static_cast<int>(std::lround(std::atan2(pz-z,px-x)/(kPi/4.0)))&7;
+                    if(d>past && d<=reach && (!have[i] || d<side[i].d)){side[i]={px,pz,d};have[i]=true;}
+                }
+                from=(std::max)(from,c.second);
+            }
+        }
+    }
+    std::vector<Exit> exits;
+    for(int i=0;i<8;++i)if(have[i])exits.push_back(side[i]);
+    std::sort(exits.begin(),exits.end(),[](const Exit& p,const Exit& q){return p.d<q.d;});
+    return exits;
+}
+
+// One the player's way in is not known for (a soldier, an enemy), or the player with none back along it: out of all that stands wall to
+// wall round it, to the nearest point outside with ground to stand on. `round`(reach): what is within reach of (x, z); looked at twice as
+// far each time, so one by a wall costs the buildings beside it alone and one amid a whole block's is still let out. The ground is asked
+// along the straight way there (WayOut), for kWayTries of them at most. None within kWayEnd: not ok.
+inline constexpr double kWayFirst=16.0,kWayEnd=512.0;
+inline constexpr int kWayTries=16;
+template<class Round,class Floor> Spot WayOutRound(double x,double y,double z,Round&& round,Floor&& floor) {
+    int tries=0;
+    std::vector<Solid> along;
+    for(double past=-1.0,reach=kWayFirst;reach<=kWayEnd;past=reach,reach*=2.0) {
+        const std::vector<Solid> solid=round(reach+kBodyRadius);
+        if(past<0.0 && std::none_of(solid.begin(),solid.end(),[&](const Solid& s){return s.at.Holds(x,z,kBodyRadius);})) {
+            const Spot here=WayOut(x,z,x,y,z,solid,floor);
+            if(here.ok)return here;
+        }
+        for(const Exit& e:Exits(x,z,solid,past,reach)) {
+            if(++tries>kWayTries)return {};
+            along.clear();
+            for(const Solid& s:solid) {
+                const GrownBox b(s.at);
+                const double t=e.d>0.0 ? (std::min)((std::max)(((b.x-x)*(e.x-x)+(b.z-z)*(e.z-z))/(e.d*e.d),0.0),1.0) : 0.0;
+                if(std::hypot(x+(e.x-x)*t-b.x,z+(e.z-z)*t-b.z)<=b.r)along.push_back(s);
+            }
+            const Spot to=WayOut(e.x,e.z,x,y,z,along,floor,e.d);
+            if(to.ok)return to;
+        }
     }
     return {};
 }
 // Where a member of a group a script makes stands on a place, by the place's data alone: (x, z), or the nearest point in no building's
-// footprint. The game's ray from the sky (0x1D8D80, y 1000) puts one on the roof of a building this machine has standing and on the ground
-// of one it has not, and every machine of a room makes its own copy. False: it stays (nothing over it, or nothing open within kWayMost).
+// footprint and at no trunk. The game's ray from the sky (0x1D8D80, y 1000) puts one on the roof of a building this machine has standing
+// and on the ground of one it has not, and every machine of a room makes its own copy. False: it stays (nothing over it, or nothing open
+// within kWayEnd). A place's ground is one height a point, its bridges embankments (pylib/worldsurface.py), so the point is all there is to it.
 class OpenGround {
 public:
     explicit OpenGround(std::shared_ptr<const Table> table) : table_(std::move(table)),reach_(table_->Templates()) {
         for(std::size_t i=0;i<reach_.size();++i) {
-            const TemplateView& t=table_->Template(i);
-            if(!Hollow(t))continue;
-            for(std::uint32_t k=0;k<t.hull && k<kMostHull;++k) {
-                float v[3];
-                t.HullPoint(k,v);
-                reach_[i]=(std::max)(reach_[i],std::sqrt(2.0)*std::hypot(double{v[0]},double{v[2]}));   // its rectangle's corners
-            }
+            EachSolid(table_->Template(i),Prop{},[&](const Footprint& f){
+                for(const double u:{f.lo[0],f.hi[0]})for(const double v:{f.lo[1],f.hi[1]})reach_[i]=(std::max)(reach_[i],std::hypot(u,v));});
+            most_=(std::max)(most_,reach_[i]);
         }
     }
-    bool Of(double x,double z,double& ox,double& oz) const {
-        const sw::BlockKey at=sw::BlockOf(x,z);
+    // What stands within `reach` of (x, z), as if all of it were up.
+    std::vector<Solid> Round(double x,double z,double reach) const {
         std::vector<Solid> solid;
-        bool in=false;
-        for(std::int32_t bx=at.x-1;bx<=at.x+1;++bx)for(std::int32_t bz=at.z-1;bz<=at.z+1;++bz) {
+        const sw::BlockKey lo=sw::BlockOf(x-reach-most_,z-reach-most_),hi=sw::BlockOf(x+reach+most_,z+reach+most_);
+        for(std::int32_t bx=lo.x;bx<=hi.x;++bx)for(std::int32_t bz=lo.z;bz<=hi.z;++bz) {
             const Bucket b=table_->Find({bx,bz});
             for(std::uint32_t i=b.first;i<b.first+b.count;++i) {
                 const Prop& p=table_->PropAt(i);
-                const double reach=reach_[p.tpl];
-                if(!(reach>0.0) || std::hypot(p.x-x,p.z-z)>reach+kWayMost+kBodyRadius)continue;
-                solid.push_back({FootprintOf(table_->Template(p.tpl),p),false});
-                in=in || solid.back().at.Holds(x,z,kBodyRadius);
+                if(reach_[p.tpl]>0.0 && std::hypot(p.x-x,p.z-z)<=reach_[p.tpl]+reach)
+                    EachSolid(table_->Template(p.tpl),p,[&](const Footprint& f){solid.push_back({f,false});});
             }
         }
-        if(!in)return false;
-        const Spot to=WayOutRound(x,0.0,z,solid,[](double,double,double,double& h){h=0.0;return true;});
+        return solid;
+    }
+    bool Of(double x,double z,double& ox,double& oz) const {
+        const std::vector<Solid> here=Round(x,z,kBodyRadius);
+        if(std::none_of(here.begin(),here.end(),[&](const Solid& s){return s.at.Holds(x,z,kBodyRadius);}))return false;
+        const Spot to=WayOutRound(x,0.0,z,[&](double reach){return Round(x,z,reach);},[](double,double,double,double& h){h=0.0;return true;});
         if(to.ok){ox=to.x;oz=to.z;}
         return to.ok;
     }
 private:
     std::shared_ptr<const Table> table_;
     std::vector<double> reach_;
+    double most_=0.0;
 };
 // Who of `bodies` is where a building comes up (in(u)): units, each handed to out(u) when `put`, and people: the soldier of a player of
 // any machine, or the vehicle one is aboard. Nobody's own play is moved from here: it is waited for. x, z: one of them, a person if any.

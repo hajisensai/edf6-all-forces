@@ -260,6 +260,7 @@ def model_rows() -> dict[str, dict]:
         stem, size = stem_of(kind, slope), size_of(kind, slope)
         ps = building_hk.part_stem(stem, 0)
         out[stem] = {'pack': TREES_PACK, 'lod': '', 'structure': None, 'size': size, 'small': True,
+                     'trunks': [[f[0], f[2], SIZES[k][1]] for f, k in members(kind, slope)],
                      'parts': [{'mdb': f'{ps}.mdb', 'hkt': f'{ps}.hkt', 'hk_mdb': f'{ps}_hk.mdb', 'hk_hkt': f'{ps}_hk.hkt',
                                 'y0': 0.0, 'y1': size[1]}]}
     return out

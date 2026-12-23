@@ -1598,11 +1598,17 @@ def uninstall_stock_stores(game: str) -> None:
 
 
 def remove_empty(mods: str, folders: set[str]) -> None:
-    """The `folders` (under `mods`, '/' between) our files were in, and those above them, where nothing is left."""
+    """The `folders` (under `mods`, '/' between) our files were in, and those above them, where nothing is left. One that cannot be
+    taken away (another program has it open) stays, said: our files are gone either way."""
     for folder in sorted({'/'.join(f.split('/')[:n]) for f in folders if f for n in range(1, f.count('/') + 2)}, reverse=True):
         path = os.path.join(mods, *folder.split('/'))
-        if os.path.isdir(path) and not os.listdir(path):
-            os.rmdir(path)
+        try:
+            if os.path.isdir(path) and not os.listdir(path):
+                os.rmdir(path)
+        except OSError as e:
+            print(tr('空文件夹没删掉（可能有别的程序正开着它），不影响卸载，可以手动删',
+                     'An empty folder could not be removed (another program may have it open); the uninstall is unaffected, delete it by hand if you like'),
+                  path, f'[{e.strerror or e}]')
 
 
 def uninstall(game: str) -> None:

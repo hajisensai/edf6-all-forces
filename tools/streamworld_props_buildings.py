@@ -8,7 +8,7 @@
              far model's part too: the geometry is where it belongs); a model of several slabs carries the
              SWPR `structure` (the storeys' boxes / masses and the contacts, swp.storey_structure) for the plugin's
              storey-by-storey collapse; the def type, SGO, record and the part's other fields are the DONOR's
-             (the first building of DONOR_MAP; a model row marked `small`, the trees': its first small object); the hull the model's `size` box (origin at the footprint's
+             (the first building of DONOR_MAP; a model row marked `small`, the trees': its first small object, and the row's `trunks` as the template's); the hull the model's `size` box (origin at the footprint's
              centre on the ground: x +-w/2, z +-d/2, y 0..h);
   props      one per object: id its hex, x / z its position, yaw its yaw_deg in radians (the same right-handed R_y the
              props runtime's YawMatrix turns by), dy its dy: the object stands on the highest ground under its footprint,
@@ -75,6 +75,15 @@ def donor(game: str) -> Donors:
     import bigmap
     import edf41_maps
     return donors_of(bigmap.Marc.parse(edf41_maps.Archives(game).read(f'{DONOR_MAP}.MAC')))
+
+
+def _stems(stem: str, m: dict) -> tuple[tuple[float, float, float], ...]:
+    """The trunks of a `small` row. Without them whoever is put near one could be put into it: its hull is a box round them all."""
+    if not m.get('small'):
+        return ()
+    if not m.get('trunks'):
+        raise ValueError(f'model {stem}: a small object without its trunks (nobody could be kept clear of it)')
+    return tuple((float(x), float(z), float(r)) for x, z, r in m['trunks'])
 
 
 def _yaw(deg: float) -> float:
@@ -153,7 +162,7 @@ def convert(table: dict, donors: Donors) -> tuple[list[swp.Template], list[swp.P
                 templates.append(swp.Template(name=name, def_name=f'{stem}.mosb', def_type=donor_t.def_type, durability=dur,
                                               record=donor_t.record, entry_names=('', '', ''), entry_c=donor_t.entry_c,
                                               parts=parts, sgo=donor_t.sgo, hull=_hull(m['size']),
-                                              structure=_structure(stem, m, parts)))
+                                              structure=_structure(stem, m, parts), stems=_stems(stem, m)))
             x, _, z = (float(v) for v in o['pos'])
             props.append(swp.Prop(id=int(o['id'], 16), x=x, dy=float(o['dy']), z=z, yaw=_yaw(float(o['yaw_deg'])), template=index[key]))
     fars = _far_groups(table, donors.building.parts[0], donors.building, templates, props)

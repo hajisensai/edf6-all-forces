@@ -1094,6 +1094,7 @@ void WardStep() {
 // Each unit's distances and near, each item's want (UnitShow).
 // The probe's building (RoomTick): not wanted (taken down), then built but not attached until who is to be in its place is.
 struct RoomHold { std::uint64_t off=0,back=0,out=0; } roomHold;   // ids; `out`: the last somebody was put out for
+void RoomOver(const char* why) noexcept;
 void Wants(Block& b,const sp::NearParams& np) {
     Marks(b);
     const bool holding=GameMs()<b.heldUntil;
@@ -1331,7 +1332,7 @@ double BaseOf(const Item& it) noexcept {
     const sp::Prop& p=table->PropAt(it.index);
     return StreamWorldBaseGround(p.x,p.z)+p.dy;
 }
-// The buildings within `reach` of a point that stand, or come up.
+// The buildings and trunks within `reach` of a point that stand, or come up.
 std::vector<sp::Solid> SolidsRound(double x,double z,double reach) {
     std::vector<sp::Solid> solid;
     for(const auto& kv:blocks)for(const Unit& u:kv.second->units) {
@@ -1339,8 +1340,8 @@ std::vector<sp::Solid> SolidsRound(double x,double z,double reach) {
         for(std::uint32_t m=u.first;m<u.first+u.count;++m) {
             const Item& o=kv.second->items[kv.second->members[m]];
             const bool stands=o.st==St::kPlaced && !o.build.destroyed && !o.fell;
-            if(!sp::Hollow(ItemTemplate(o)) || (!stands && (!o.want || o.none || BuildNow(o).destroyed)))continue;
-            solid.push_back({sp::FootprintOf(ItemTemplate(o),table->PropAt(o.index)),stands});
+            if(!stands && (!o.want || o.none || BuildNow(o).destroyed))continue;
+            sp::EachSolid(ItemTemplate(o),table->PropAt(o.index),[&](const sp::Footprint& f){solid.push_back({f,stands});});
         }
     }
     return solid;
@@ -1351,6 +1352,7 @@ bool FloorAt(double wx,double y,double wz,double& h) noexcept {
     h=static_cast<double>(at)+origin[1];
     return true;
 }
+sp::Spot OutRound(double x,double y,double z) { return sp::WayOutRound(x,y,z,[&](double reach){return SolidsRound(x,z,reach);},FloorAt); }
 // A living unit in a building's place put out of it (sp::WayOutRound) by the machine that runs it; false: not one that can be (a vehicle, one
 // aboard it, another machine's, nowhere to go). The buildings round the units stand (WardStep), so it was made there, or thrown or flown in.
 bool PutOut(const StreamBody& u,const Item& it) {
@@ -1358,7 +1360,7 @@ bool PutOut(const StreamBody& u,const Item& it) {
     if(!u.object || !OnlineRunsHere(u.object) || (gravity::IsA(u.object,kHumanBase) && StreamWorldAboard(u.object)))return false;
     gravity::Target t;
     if(!gravity::TargetOf(u.object,kNoBody,&t) || gravity::IsPlayerOrRidden(t))return false;
-    const sp::Spot to=sp::WayOutRound(u.x,u.y,u.z,SolidsRound(u.x,u.z,sp::kWayMost+sp::kBodyRadius),FloorAt);
+    const sp::Spot to=OutRound(u.x,u.y,u.z);
     const float at[3]={static_cast<float>(to.x-origin[0]),static_cast<float>(to.y-origin[1]+0.1),static_cast<float>(to.z-origin[2])};
     if(!to.ok || !gravity::PutAt(t,at))return false;
     ++sumPutOut;
@@ -1388,9 +1390,8 @@ bool RoomFor(Block& b,Item& it) {
         mine=true;x=onFoot.x;z=onFoot.z;
         if(!it.waits || std::hypot(x-it.tried[0],z-it.tried[1])>=2.0*sp::kWayStep) {
             it.tried[0]=x;it.tried[1]=z;
-            const std::vector<sp::Solid> solid=SolidsRound(x,z,sp::kWayMost+sp::kBodyRadius);
-            sp::Spot to=sp::WayOut(landed.x,landed.z,x,onFoot.y,z,solid,FloorAt);
-            if(!to.ok)to=sp::WayOutRound(x,onFoot.y,z,solid,FloorAt);
+            sp::Spot to=sp::WayOut(landed.x,landed.z,x,onFoot.y,z,SolidsRound(x,z,sp::kWayMost+sp::kBodyRadius),FloorAt);
+            if(!to.ok)to=OutRound(x,onFoot.y,z);
             const float at[3]={static_cast<float>(to.x-origin[0]),static_cast<float>(to.y-origin[1]+0.1),static_cast<float>(to.z-origin[2])};
             if(to.ok && WarpHuman(onFoot.human,at)) {
                 roomHold.out=ItemId(it);
@@ -2030,6 +2031,7 @@ void LetGoAll(const char* why) noexcept {
     wardsOn=wardSingles=wardsRefused=0;
     wardDue=true;
     recycles.clear();
+    RoomOver("the scene is over");   // the probe's building went with its table: its id may be another's in the next
 }
 // The map's table (MapLoading's) taken on the game thread: what is out of the last one let go first.
 void TakeTable() noexcept {
@@ -2922,6 +2924,7 @@ const Item* RoomItem(std::uint64_t id) noexcept {
     return nullptr;
 }
 void RoomOver(const char* why) noexcept {
+    if(!room.on){roomHold=RoomHold{};return;}
     if(why)Log("SWROOM stop: %s",why);
     else Log("SWROOM done cases=%zu ok=%d",std::size(kRoomCases),room.good);
     room=RoomRun{};
@@ -2945,7 +2948,7 @@ bool RoomPick(double px,double pz) {
             if((std::min)(w,d)<kRoomLeast || (std::max)(w,d)>kRoomBroad || away<kRoomNear || away>=best ||
                std::find(room.used.begin(),room.used.end(),ItemId(it))!=room.used.end())continue;
             const double base=BaseOf(it),y=StreamWorldBaseGround(x,z);
-            if(!sp::ShutsIn(t,p,base,x,y,z) || std::fabs(y-base)>2.0 || !sp::WayOutRound(x,y,z,SolidsRound(x,z,sp::kWayMost+sp::kBodyRadius),FloorAt).ok)continue;
+            if(!sp::ShutsIn(t,p,base,x,y,z) || std::fabs(y-base)>2.0 || !OutRound(x,y,z).ok)continue;
             best=away;room.id=ItemId(it);room.x=x;room.y=y;room.z=z;
         }
     }
@@ -2973,7 +2976,7 @@ bool RoomSubject(const Item& it,const RoomCase& c,const void*& who,double& x,dou
 void RoomDrive(const Item& it,const void* tank,double x,double z) {
     gravity::Target t;
     if(!tank || !gravity::TargetOf(tank,0xFFFFFF,&t))return;
-    const sp::Spot to=sp::WayOutRound(x,room.y,z,SolidsRound(x,z,sp::kWayMost+sp::kBodyRadius),FloorAt);
+    const sp::Spot to=OutRound(x,room.y,z);
     const sp::Footprint f=sp::FootprintOf(ItemTemplate(it),table->PropAt(it.index));
     const double dx=to.ok ? to.x-x : x-f.x,dz=to.ok ? to.z-z : z-f.z,d=(std::max)(0.01,std::hypot(dx,dz));
     const float v[3]={static_cast<float>(dx/d*kRoomSpeed),0.0f,static_cast<float>(dz/d*kRoomSpeed)};

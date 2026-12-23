@@ -143,9 +143,13 @@ check(re.search(r'StepMore\([^\n]*&& BatchDone\(', srcscan.function(src, 'Stream
 for name in ('FeetStep', 'AttachStep'):
     check(srcscan.order(srcscan.function(src, name), 'RoomFor', 'Attach'), f'{name}: no building attached before RoomFor')
 room = srcscan.function(src, 'RoomFor')
-check(room and all(srcscan.calls(room, f) for f in ('ShutsIn', 'WayOut', 'WayOutRound', 'WarpHuman', 'StreamWorldBodies', 'WhoIsIn', 'PutOut', 'ComesUp')) and room.count('FloorAt') >= 2 and
+check(room and all(srcscan.calls(room, f) for f in ('ShutsIn', 'WayOut', 'OutRound', 'WarpHuman', 'StreamWorldBodies', 'WhoIsIn', 'PutOut', 'ComesUp')) and 'FloorAt' in room and
       srcscan.calls(srcscan.function(src, 'FloorAt'), 'MapGroundNear') and not srcscan.calls(room, 'StreamWorldBaseGround'),
       'RoomFor: the player and the units put out on real ground (craters, bridges), one that cannot be waited for, not for ever')
+way = srcscan.function(src, 'OutRound')
+check(way and srcscan.calls(way, 'WayOutRound') and srcscan.calls(way, 'SolidsRound') and 'FloorAt' in way and srcscan.masked(src).count('sp::WayOutRound(') == 1 and
+      srcscan.calls(srcscan.function(src, 'PutOut'), 'OutRound'), 'every way out is looked for as far as the buildings reach (OutRound), not among those within one distance')
+check(srcscan.calls(srcscan.function(src, 'SolidsRound'), 'EachSolid'), 'nobody is put out into a tree\'s trunk')
 check(re.search(r'ComesUp\(in\.unit,\s*mine \|\| in\.person,', srcscan.masked(room)), 'RoomFor: a person aboard a vehicle or on another machine is never shut in')
 world = open(os.path.join(ROOT, 'src', 'streamworld.cpp'), encoding='utf-8').read()
 check('playerActor' in srcscan.masked(srcscan.function(world, 'BattlePoint')).split('push_back')[1], 'StreamWorldBodies says which of them somebody plays')
@@ -172,6 +176,8 @@ for name in ('StartBatch', 'AttachStep'):
 # --- the scene's end: every Preload freed before its map is, or its pack's slot is lost for good ---
 over = srcscan.function(src, 'LetGoAll')
 check(over and srcscan.order(over, 'LeaveBehind', 'LeftStep', 'Settle'), 'LetGoAll frees what has no object any more')
+check(srcscan.calls(over, 'RoomOver') and 'roomHold=RoomHold{}' in srcscan.function(src, 'RoomOver').replace(' ', ''),
+      'the probe\'s building is not held down over the scene\'s end')
 mission = open(os.path.join(ROOT, 'src', 'mission.cpp'), encoding='utf-8').read()
 group = srcscan.code(srcscan.function(mission, 'ReleaseGroupHook') or '')
 check(0 < group.find('StreamWorldPropsSceneOver()') < group.find('mappacks::SceneOver()') < group.find('(image+kReleaseGroup)'),

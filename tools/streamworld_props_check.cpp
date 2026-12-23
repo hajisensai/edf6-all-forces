@@ -65,6 +65,8 @@ struct TTemplate {
     std::size_t sgo=0;
     std::vector<float> hull={-5,0,-5, 5,0,-5, 5,0,5, -5,0,5, -5,20,-5, 5,20,-5, 5,20,5, -5,20,5};   // x y z each
     std::vector<unsigned char> structure={};
+    std::vector<float> stems={};   // x z radius each
+    int type=1;
 };
 std::vector<unsigned char> TemplateBytes(const TTemplate& t) {
     std::vector<unsigned char> body;
@@ -83,10 +85,11 @@ std::vector<unsigned char> TemplateBytes(const TTemplate& t) {
         Put(body,s.data(),s.size());
     }
     if(!t.structure.empty())Put(body,t.structure.data(),t.structure.size());
+    if(!t.stems.empty())Put(body,t.stems.data(),t.stems.size()*sizeof(float));
     const std::size_t size=(sp::kTemplateHead+body.size()+15)&~std::size_t{15};
     std::vector<unsigned char> b;
     PutV<std::uint32_t>(b,static_cast<std::uint32_t>(size));PutV<std::uint32_t>(b,static_cast<std::uint32_t>(t.parts.size()));
-    PutV<std::uint32_t>(b,static_cast<std::uint32_t>(t.sgo));PutV<std::int32_t>(b,1);PutV<float>(b,300.0f);PutV<float>(b,1000.0f);
+    PutV<std::uint32_t>(b,static_cast<std::uint32_t>(t.sgo));PutV<std::int32_t>(b,t.type);PutV<float>(b,300.0f);PutV<float>(b,1000.0f);
     PutV<std::uint32_t>(b,static_cast<std::uint32_t>(t.hull.size()/3));PutV<std::uint32_t>(b,static_cast<std::uint32_t>(t.structure.size()));
     unsigned char name[sp::kNameBytes]{};
     std::memcpy(name,t.name,std::strlen(t.name));
@@ -101,6 +104,7 @@ std::vector<unsigned char> TemplateBytes(const TTemplate& t) {
     std::vector<float> hull(t.hull);
     hull.resize(sp::kMostHull*3,0.0f);
     Put(b,hull.data(),hull.size()*sizeof(float));
+    PutV<std::uint32_t>(b,static_cast<std::uint32_t>(t.stems.size()/3));
     Put(b,body.data(),body.size());
     b.resize(size);
     return b;
@@ -230,6 +234,15 @@ void TableChecks() {
         ts=Sample();
         ts[0].hull.resize(17*3,1.0f);
         Check(!Parses(TableBytes(ts,SampleProps())),"refused: 17 hull points");
+        ts=Sample();
+        ts[1].stems={1.0f,2.0f,0.3f, -4.0f,0.5f,0.24f};
+        sp::Table trunks;
+        float v[3]{};
+        const bool read=trunks.Parse(TableBytes(ts,SampleProps()),nullptr);
+        if(read)trunks.Template(1).Stem(1,v);
+        Check(read && trunks.Template(0).stems==0 && trunks.Template(1).stems==2 && v[0]==-4.0f && v[1]==0.5f && v[2]==0.24f,"a clump's trunks read back");
+        ts[1].stems[5]=0.0f;
+        Check(!Parses(TableBytes(ts,SampleProps())),"refused: a trunk of no width");
     }
     // A prop outside its bucket's block: move the first prop of bucket (-1, 0) into block (0, 0) in place.
     {
@@ -1087,18 +1100,39 @@ void WardChecks() {
         Check(read && !open.Of(500.0,500.0,x,z) && !open.Of(406.0,400.0,x,z),"in the open: where it was due");
         Check(open.Of(403.0,400.0,x,z) && std::fabs(z-400.0)<1e-6 && x>=405.6 && x<406.0,"over a building: beside it, by the wall it is nearest to");
         Check(open.Of(1024.0,100.0,x,z) && !sp::FootprintOf(t->Template(0),t->PropAt(0)).Holds(x,z,0.0) && !open.Of(x,z,x,z),"not into the neighbour in the next block");
+        // Clear of a tree's trunk, and between a clump's (whose hull is a box round all of it).
+        std::vector<TTemplate> ts=Sample();
+        ts[0].stems={-6.0f,0.0f,0.4f, 6.0f,0.0f,0.4f};ts[0].type=6;
+        auto w=std::make_shared<sp::Table>();
+        const bool woods=w->Parse(TableBytes(ts,{{1,400.0,0.0,400.0,0.0f,0}}),nullptr);
+        const sp::OpenGround wood(w);
+        Check(woods && !wood.Of(400.0,400.0,x,z),"between a clump's trunks: where it was due");
+        Check(wood.Of(394.2,400.0,x,z) && std::hypot(x-394.0,z-400.0)>=1.0 && std::hypot(x-394.0,z-400.0)<1.5,"at a trunk: beside it");
+        // A whole block built wall to wall, 20 x 20 of them 10 m wide: from its middle out past the last one (64 m found no way out of it).
+        std::vector<TProp> row;
+        for(int i=0;i<20;++i)for(int k=0;k<20;++k)row.push_back({static_cast<std::uint64_t>(1+i*20+k),405.0+i*10.0,0.0,405.0+k*10.0,0.0f,0});
+        auto c=std::make_shared<sp::Table>();
+        const bool packed=c->Parse(TableBytes(Sample(),row),nullptr);
+        const sp::OpenGround city(c);
+        Check(packed && city.Of(497.0,500.0,x,z) && std::fabs(x-399.4)<0.1 && std::fabs(z-500.0)<1e-6,"amid a block built wall to wall: out of all of it");
     }
     // Out by the nearest side; past a neighbour; nowhere without ground.
     const auto at=[](double x,double z,double w,double d){sp::Footprint f;f.x=x;f.z=z;f.lo[0]=-w/2;f.hi[0]=w/2;f.lo[1]=-d/2;f.hi[1]=d/2;return f;};
     const auto flat=[](double,double,double,double& h){h=0.0;return true;};
     const sp::Solid coming{at(0,0,20,40),false};
-    sp::Spot s=sp::WayOutRound(7,0,0,{coming},flat);
+    const auto of=[](std::vector<sp::Solid> all){return [all=std::move(all)](double){return all;};};
+    sp::Spot s=sp::WayOutRound(7,0,0,of({coming}),flat);
     Check(s.ok && s.x>=10.0+sp::kBodyRadius && s.x<10.0+sp::kBodyRadius+0.3 && std::fabs(s.z)<1e-6,"out by the wall it is nearest to");
-    s=sp::WayOutRound(7,0,0,{coming,{at(20,0,20,40),true}},flat);
+    s=sp::WayOutRound(7,0,0,of({coming,{at(20,0,20,40),true}}),flat);
     Check(s.ok && s.x<=-10.0-sp::kBodyRadius && std::fabs(s.z)<1e-6,"the other way when a neighbour stands wall to wall");
-    s=sp::WayOutRound(7,0,0,{coming},[](double x,double,double,double& h){h=0.0;return x<0.0;});
+    s=sp::WayOutRound(7,0,0,of({coming}),[](double x,double,double,double& h){h=0.0;return x<0.0;});
     Check(s.ok && s.x<0.0,"no ground on the nearest side: the next one");
-    Check(!sp::WayOutRound(7,0,0,{coming},[](double,double,double,double&){return false;}).ok && !sp::WayOutRound(0,0,0,{{at(0,0,400,400),true}},flat).ok,"nowhere: not moved");
+    Check(!sp::WayOutRound(7,0,0,of({coming}),[](double,double,double,double&){return false;}).ok && !sp::WayOutRound(0,0,0,of({{at(0,0,2000,2000),true}}),flat).ok,"nowhere: not moved");
+    s=sp::WayOutRound(30,0,0,of({{at(0,0,400,400),true}}),flat);
+    Check(s.ok && std::fabs(s.x-200.61)<0.01 && std::fabs(s.z)<1e-6,"out of one 400 m wide: past 64 m");
+    // Two wall to wall and a gap further on: the nearest free point of them all, not the nearest in eight directions.
+    s=sp::WayOutRound(5,0,0,of({{at(0,0,60,20),true},{at(0,-20,60,20),true},{at(0,21,60,20),true}}),flat);
+    Check(s.ok && std::fabs(s.x-30.61)<0.01 && std::fabs(s.z)<1e-6,"the 1 m gap between two is no place for a body");
 }
 // The AI's command ring: 1448 obstacles attached at 64 a tick as in run 21, the AI's thread a second at its step every time.
 void RingChecks() {

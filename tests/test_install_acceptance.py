@@ -233,7 +233,8 @@ class Update(StandIn):
         rc, out = self.run_it('run', '--profile', self.old, '--keep', kept)
         self.assertEqual(rc, 0, out)
         self.assertIn('没有登记的 6 个', out)
-        self.assertFalse(os.path.exists(self.old))         # used up
+        self.assertFalse(os.path.exists(self.old))         # used up, what is left of it kept beside
+        self.assertEqual(self.left()['Plugins/EDF6Coop.dll'], b'coop')
         self.assertEqual(Path(kept, 'Plugins/EDF6VehicleCrew.dll').read_bytes(), b'this build')
         self.assert_as_before()
         rc, out = self.run_it('run', '--profile', self.old, '--keep', kept)
@@ -282,6 +283,53 @@ class Update(StandIn):
         self.assertFalse(os.path.exists(self.old))
         self.assert_as_before()
 
+    def left(self) -> dict[str, bytes]:
+        """The one profile kept beside --profile's path."""
+        at, = Path(self.old).parent.glob('old.left-*')
+        return {f.relative_to(at).as_posix(): f.read_bytes() for f in at.rglob('*') if f.is_file()}
+
+    def test_a_profile_is_never_deleted(self) -> None:
+        """It may not have been a copy: with its uninstall begun, or something else at its path by then, it stays under another name."""
+        def cut_off(mode: str) -> None:
+            if mode == 'uninstall':
+                raise KeyboardInterrupt
+        self.during = cut_off
+        rc, out = self.run_it('run', '--profile', self.old)
+        self.assertEqual(rc, 1, out)
+        self.assertFalse(os.path.exists(self.old))
+        self.assertEqual(self.left()['MAP/PLAYER.MAC'], b'the player\'s map')
+        self.assertIn('old.left-', out)
+        self.assert_as_before()
+
+    def test_a_profile_whose_path_is_taken_by_then_is_never_deleted(self) -> None:
+        def taken(mode: str) -> None:
+            if mode == 'install':
+                modfiles.atomic_write(os.path.join(self.old, 'x.txt'), b'another')
+                raise KeyboardInterrupt
+        self.during = taken
+        rc, out = self.run_it('run', '--profile', self.old)
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(os.listdir(self.old), ['x.txt'])
+        left = self.left()
+        self.assertEqual(left['MAP/PLAYER.MAC'], b'the player\'s map')
+        self.assertIn(ia.THEIRS, left)                     # it can be run again from there
+        self.assert_as_before()
+
+    def test_staged_with_its_path_taken_is_never_deleted(self) -> None:
+        real = os.rename
+
+        def cut(src: str, dst: str) -> None:
+            real(src, dst)
+            if dst.endswith(ia.STAGED):
+                raise Cut
+        with contextlib.redirect_stdout(io.StringIO()):
+            with mock.patch.object(os, 'rename', cut), contextlib.suppress(Cut):
+                ia.swap(self.game, ia.begin(self.game), self.old)
+            modfiles.atomic_write(os.path.join(self.old, 'x.txt'), b'another')
+            self.assertEqual(ia.restore(self.game), [])
+        self.assertEqual(self.left()['MAP/OLD.MAC'], b'old map')
+        self.assert_as_before()
+
     def test_a_separate_tools_map_stays_and_stays_that_tools(self) -> None:
         """Its maps get and lose our layers, each under its name in the ledger; other bytes than the ledger's, or none, fail."""
         rel = 'OBJECT/LANDSHIP.SGO'
@@ -321,6 +369,26 @@ class Update(StandIn):
         self.assertEqual(rc, 1)
         self.assertIn('在游戏目录里', out)
         self.assert_as_before()
+
+
+class EmptyFolders(unittest.TestCase):
+    def test_a_folder_in_use_is_left_and_said_and_the_others_go(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            for d in ('MAP/OPEN', 'MISSION/OURS', 'WEAPON'):
+                os.makedirs(os.path.join(root, d))
+            Path(root, 'WEAPON/theirs.sgo').write_bytes(b'x')
+            real = os.rmdir
+
+            def busy(path: str, *a: object, **k: object) -> None:
+                if os.path.basename(path) == 'OPEN':
+                    raise PermissionError(13, 'in use', path)
+                real(path, *a, **k)
+            out = io.StringIO()
+            with mock.patch.object(os, 'rmdir', busy), contextlib.redirect_stdout(out):
+                installer.remove_empty(root, {'MAP/OPEN', 'MISSION/OURS', 'WEAPON', 'GONE'})
+            self.assertEqual(sorted(os.listdir(root)), ['MAP', 'WEAPON'])
+            self.assertEqual(len(out.getvalue().splitlines()), 1)
+            self.assertIn('OPEN', out.getvalue())
 
 
 class Verify(unittest.TestCase):

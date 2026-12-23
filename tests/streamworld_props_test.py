@@ -129,8 +129,8 @@ refused(lambda: swp.write([template('h17', ['x'], hull=BOX * 3)], []), 'write re
 refused(lambda: swp.write([template('hfar', ['x'], hull=((0.0, 0.0, 0.0), (2000.0, 0.0, 0.0), (0.0, 0.0, 1.0)))], []),
         'write refuses a hull point past 1000 m')
 check(swp.read(swp.write([template('h16', ['x'], hull=BOX * 2)], [])).templates[0].hull == BOX * 2, '16 hull points read back')
-check(struct.unpack_from('<I', data, swp.HEAD.size + 24)[0] == 8 and struct.unpack_from('<I', data, 4)[0] == 6,
-      'version 6; the hull count at the template header +24')
+check(struct.unpack_from('<I', data, swp.HEAD.size + 24)[0] == 8 and struct.unpack_from('<I', data, 4)[0] == 7,
+      'version 7; the hull count at the template header +24')
 for old in (2, 3, 4, 5):
     v2 = bytearray(data)
     v2[4:8] = struct.pack('<I', old)
@@ -191,6 +191,7 @@ def far_refused(edit, what):
 
 
 far_refused(lambda t, ps, fs: t.__setitem__(FI, swp.Template(**{**FAR_T.__dict__, 'hull': BOX})), 'write refuses a far template with a hull')
+far_refused(lambda t, ps, fs: t.__setitem__(FI, swp.Template(**{**FAR_T.__dict__, 'stems': ((0.0, 0.0, 0.3),)})), 'write refuses a far template with trunks')
 far_refused(lambda t, ps, fs: t.__setitem__(FI, swp.Template(**{**FAR_T.__dict__, 'parts': (part('far_a', 'far_a.hkt'),)})),
             'write refuses a far template with collision')
 far_refused(lambda t, ps, fs: t.__setitem__(FI, swp.Template(**{**FAR_T.__dict__, 'entry_names': ('g.mdb', '', '')})),
@@ -331,8 +332,15 @@ site = {'format': bld.FORMAT, 'version': bld.VERSION, 'block_m': 1024.0, 'packs'
             {'id': '00000000000000b1', 'model': 'bm_2', 'pos': [-5.0, 0.0, 5.0], 'yaw_deg': 359.0, 'dy': 0.0, 'durability': 800.0}]}]}
 small_t = swp.Template(**{**donor_t.__dict__, 'def_type': bld.SMALL_TYPES[0], 'sgo': donor_t.sgo + b'small'})
 donors = bld.Donors(donor_t, small_t)
-wood = {**site, 'models': {k: {**m, 'small': True} for k, m in site['models'].items()}}
+wood = {**site, 'models': {k: {**m, 'small': True, 'trunks': [[1.0, -2.0, 0.3], [0.5, 4.0, 0.25]]} for k, m in site['models'].items()}}
 check(all(t.def_type == small_t.def_type and t.sgo == small_t.sgo for t in bld.convert(wood, donors)[0]), 'a small object\'s row: the small donor\'s type and SGO')
+wts, wps, _ = bld.convert(wood, donors)
+back = swp.read(swp.write(wts, wps)).templates
+check(all([[round(v, 5) for v in s] for s in t.stems] == [[1.0, -2.0, 0.3], [0.5, 4.0, 0.25]] for t in back) and all(t.structure == w.structure for t, w in zip(back, wts)),
+      'its trunks are in the table')
+check(not any(t.stems for t in bld.convert(site, donors)[0]), 'a building has none')
+refused(lambda: bld.convert({**site, 'models': {k: {**m, 'small': True} for k, m in site['models'].items()}}, donors), 'convert refuses a small object without trunks')
+refused(lambda: swp.write([swp.Template(**{**TEMPLATES[0].__dict__, 'stems': ((0.0, 0.0, 0.0),)})], []), 'write refuses a trunk of no width')
 bts, bps, bfs = bld.convert(site, donors)
 check(all(t.def_type == donor_t.def_type for t in bts), 'a building\'s row: the building donor\'s type')
 check([t.name for t in bts] == ['bm_0', 'bm_1', 'bm_0.d2', 'bm_2'], 'a template per (model, durability), names unique')
