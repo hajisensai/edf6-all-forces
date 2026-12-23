@@ -15,6 +15,18 @@ class NavigationIndex(unittest.TestCase):
         self.assertEqual(index.section_ids, (0,))
         self.assertEqual(index.face_states[1], (0, 0, 0))
 
+    def test_what_the_ground_is_made_of(self):
+        meta, states = nvmd.obstacles(2, {5: 9.0, 8: 4.0}, nvmd.STREET)
+        nvmd.validate(meta, 2)
+        self.assertEqual(nvmd.read(meta).face_states[1:], ((0, 0, 1), (0, 1, 1), (0, 2, 1)))
+        self.assertEqual(nvmd.read(nvmd.sections(3, nvmd.STREET)).face_states[1], (0, 0, 1))
+        with self.assertRaises(ValueError):
+            nvmd.sections(1, 7)
+        mixed = bytearray(meta)
+        struct.pack_into('<H', mixed, struct.unpack_from('<I', mixed, 0x20)[0] + 6 * states[8] + 4, 0)
+        with self.assertRaises(ValueError):
+            nvmd.validate(bytes(mixed))
+
     def test_refuses_invalid_file_and_wrong_section_id(self):
         for offset, value in ((0, 0), (4, 0x120), (0x18, 0), (0x20, 0xffffffff), (0x28, 2)):
             with self.subTest(offset=offset):

@@ -97,9 +97,10 @@ def house(w: float, d: float, top: float) -> swp.Template:
 
 
 def path(mesh, meta: bytes, start: tuple[float, float], goal: tuple[float, float], opened: tuple[int, ...] = ()) -> tuple[list, set[int]]:
-    """The cheapest way over the faces as the stock's cost modifier prices it (0xF1440: metres, and a standing group's toll for
-    every edge crossed into its ground), and the records whose ground it crosses."""
+    """The cheapest way over the faces as the stock's cost modifier prices it (0xF1440: metres times the price of the ground, and a
+    standing group's toll for every edge crossed into its ground), and the records whose ground it crosses."""
     index = nvmd.read(meta)
+    metre, = {(4.0, 1.0)[s[2]] for s in index.face_states[1:]}
     record = {g: r for r, g in enumerate(index.links) if g != -1}
     group = [index.face_states[int(v)][1] for s in mesh.sections for v in (np.ones(s.nfaces) if s.face_data is None else s.face_data)]
     toll = [0.0 if g == 0 or record[g] in opened else struct.unpack('<f', struct.pack('<I', index.groups[g][1]))[0] for g in group]
@@ -139,7 +140,7 @@ def path(mesh, meta: bytes, start: tuple[float, float], goal: tuple[float, float
                 k = back[k]
             return [start, *way[::-1]], crossed
         if f == end:
-            c = cost + math.dist(p, goal)
+            c = cost + metre * math.dist(p, goal)
             if c < best.get('goal', 1e30):
                 best['goal'], back['goal'] = c, key
                 heapq.heappush(heap, (c, n, f, goal, 'goal'))
@@ -150,7 +151,7 @@ def path(mesh, meta: bytes, start: tuple[float, float], goal: tuple[float, float
             g = int(face[into[e]])
             for u in steps:
                 q = tuple(a[e] + (b[e] - a[e]) * u)
-                c = cost + math.dist(p, q) + toll[g]
+                c = cost + metre * math.dist(p, q) + toll[g]
                 if c < best.get((e, u), 1e30):
                     best[e, u], back[e, u] = c, key
                     heapq.heappush(heap, (c, n, g, q, (e, u)))
@@ -247,6 +248,37 @@ class Buildings(unittest.TestCase):
                 self.assertEqual((at.geom_type, len(at.interiors)), ('Polygon', 0))
                 left = shapely.LinearRing(ring).buffer(r).difference(at)
                 self.assertLess(left.area, 1e-6, (ring[0], large))
+
+    def test_a_face_of_many_sides_is_divided(self) -> None:
+        side = [(x, 0.0) for x in range(40)]                                        # one long side with 39 joints in it
+        for ring in (side + [(39.0, 30.0), (0.0, 30.0)], [(20 * math.cos(a / 9), 20 * math.sin(a / 9)) for a in range(56)], side[:7],
+                     (side + [(39.0, 30.0), (0.0, 30.0)])[::-1]):
+            ring = np.array(ring)
+            parts = pn.divided(ring) if len(ring) > 7 else [list(range(7))]
+            area = [np.sum(q[:, 0] * np.roll(q[:, 1], -1) - q[:, 1] * np.roll(q[:, 0], -1)) / 2 for q in (ring[p] for p in parts)]
+            whole = np.sum(ring[:, 0] * np.roll(ring[:, 1], -1) - ring[:, 1] * np.roll(ring[:, 0], -1)) / 2
+            self.assertLessEqual(max(map(len, parts)), pn.MAX_EDGES)
+            self.assertAlmostEqual(sum(area), whole, places=6)
+            if whole:
+                self.assertTrue(all(a * whole > 0 for a in area))
+            # every side of the ring is one part's, and every cut two parts'
+            sides = [(u, v) for p in parts for u, v in zip(p, p[1:] + p[:1])]
+            inner = [s for s in sides if (s[1] - s[0]) % len(ring) != 1]
+            self.assertEqual(len(sides), len(set(sides)))
+            self.assertEqual({(v, u) for u, v in inner}, set(inner))
+        sliver = np.array([(x, 0.0) for x in range(20)] + [(19.5, 0.05)])
+        self.assertEqual(pn.divided(sliver), [list(range(21))])
+
+    def test_no_face_of_a_town_has_many_sides(self) -> None:
+        row = [swp.Prop(i + 1, -150.0 + 11.0 * i, 0.0, 100.0 + 6.0 * (i % 3), 0.1 * i, 0) for i in range(28)]
+        table = swp.Table((house(9, 14, 8),), {})
+        for p in row:
+            table.buckets[swp.block_of(p.x, p.z)] = (*table.buckets.get(swp.block_of(p.x, p.z), ()), p)
+        for large in (False, True):
+            mesh, meta = self.baked(table, large)
+            k = np.concatenate([s.poly_nverts for s in mesh.sections])
+            self.assertLess(np.mean(k > pn.MAX_EDGES), 0.05, large)          # the joints along the next section's side come in later
+            self.assertEqual({s[2] for s in nvmd.read(meta).face_states[1:]}, {nvmd.STREET})
 
     def test_a_ring_in_convex_pieces(self) -> None:
         import shapely

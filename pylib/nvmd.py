@@ -6,6 +6,9 @@ reads a u32 at section_ids[i] for each HKT NavMesh/Graph pair, assigning both th
 On destruction 0xEC160 -> 0xEB8B0 -> 0xF39A0 clears the group linked to the MAPB
 record. Ground under a building uses that group in the SECOND state slot: the face
 remains supported when cleared, but its obstacle height goes away (0xF3EDC).
+The THIRD state slot is what the ground is made of, the index of an agent's price a metre (0xF1440, agent+0xF8; 0xE4750
+fills it with 4, 1, 2; a soldier's third is 1.1): 1 is a street, 0 rough ground beside it. The search's estimate of what is
+left is plain metres, so on ground that is all 0 every route is four times dearer than the estimate and the search floods the map.
 All offsets in the 44-byte header are absolute byte offsets and may be unaligned.
 """
 from __future__ import annotations
@@ -17,6 +20,7 @@ import operator
 import struct
 
 HEADER = struct.Struct('<4s10I')
+ROUGH, STREET = 0, 1           # third state slot: 4 and 1 a metre
 
 
 @dataclass(frozen=True)
@@ -48,14 +52,20 @@ def read(data: bytes) -> Index:
                  tuple(v for v, in spans[3]))
 
 
-def sections(count: int) -> bytes:
-    """`count` NavMesh/Graph sections (IDs 0..count-1) with ordinary static ground at face state 1."""
+def sections(count: int, ground: int = ROUGH) -> bytes:
+    """`count` NavMesh/Graph sections (IDs 0..count-1) with ordinary static ground at face state 1, made of `ground`."""
     count = operator.index(count)
     if count < 1 or 66 + count * 4 > 0x7fffffff:
         raise ValueError('NVMD requires at least one section')
     return (HEADER.pack(b'DMVN', 0x130, 1, 0, 44, 1, 46, 2, 54, 66, count) +
-            struct.pack('<h2I6H', -1, 0, 0, 0xffff, 0xffff, 0xffff, 0, 0, 0) +
+            struct.pack('<h2I6H', -1, 0, 0, 0xffff, 0xffff, 0xffff, 0, 0, _ground(ground)) +
             struct.pack(f'<{count}I', *range(count)))
+
+
+def _ground(ground: int) -> int:
+    if ground not in (ROUGH, STREET):
+        raise ValueError(f'no such ground: {ground}')
+    return ground
 
 
 def one_section() -> bytes:
@@ -64,15 +74,15 @@ def one_section() -> bytes:
     return sections(1)
 
 
-def obstacles(count: int, heights: Mapping[int, float]) -> tuple[bytes, dict[int, int]]:
+def obstacles(count: int, heights: Mapping[int, float], ground: int = ROUGH) -> tuple[bytes, dict[int, int]]:
     """Return NVMD and MAPB record -> HKT faceData for the ground under each obstacle.
 
     Record ordinals index the sparse links table. Group 0 and face state 1 are ordinary
-    ground. A state index is a 32-bit word even though its two group IDs are 16-bit.
+    ground. A state index is a 32-bit word even though its two group IDs are 16-bit. All of it is made of `ground`.
     """
     count = operator.index(count)
     if not heights:
-        return sections(count), {}
+        return sections(count, ground), {}
     if count < 1 or len(heights) >= 0xffff:
         raise ValueError('invalid NVMD section or obstacle count')
     records = sorted(map(operator.index, heights))
@@ -87,7 +97,7 @@ def obstacles(count: int, heights: Mapping[int, float]) -> tuple[bytes, dict[int
                                 len(records) + 2, states, ids, count))
     out.extend(b'\xff\xff' * (last + 1))
     out.extend(bytes(ids - groups))
-    struct.pack_into('<3H', out, states, 0xffff, 0xffff, 0xffff)
+    struct.pack_into('<6H', out, states, 0xffff, 0xffff, 0xffff, 0, 0, _ground(ground))
     face_data = {}
     for group, record in enumerate(records, 1):
         height = float(heights[record])
@@ -95,7 +105,7 @@ def obstacles(count: int, heights: Mapping[int, float]) -> tuple[bytes, dict[int
             raise ValueError(f'invalid NVMD obstacle height for MAPB record {record}')
         struct.pack_into('<H', out, links + 2 * record, group)
         struct.pack_into('<If', out, groups + 8 * group, 1, height)
-        struct.pack_into('<3H', out, states + 6 * (group + 1), 0, group, 0)
+        struct.pack_into('<3H', out, states + 6 * (group + 1), 0, group, ground)
         face_data[record] = group + 1
     out.extend(struct.pack(f'<{count}I', *range(count)))
     return bytes(out), face_data
@@ -115,14 +125,15 @@ def _validate(index: Index, expected_sections: int | None) -> int:
             or (n == 1 and index.links != (-1,))):
         raise ValueError('invalid NVMD record-to-group links')
     if (len(index.face_states) != n + 1
-            or index.face_states[:2] != ((0xffff, 0xffff, 0xffff), (0, 0, 0))):
+            or index.face_states[0] != (0xffff, 0xffff, 0xffff)
+            or index.face_states[1] not in ((0, 0, ROUGH), (0, 0, STREET))):
         raise ValueError('invalid NVMD ground face states')
     for group in range(1, n):
         kind, bits = index.groups[group]
         height, = struct.unpack('<f', struct.pack('<I', bits))
         if kind != 1 or not math.isfinite(height) or height <= 0:
             raise ValueError(f'invalid NVMD obstacle group {group}')
-        if index.face_states[group + 1] != (0, group, 0):
+        if index.face_states[group + 1] != (0, group, index.face_states[1][2]):
             raise ValueError(f'invalid NVMD obstacle state for group {group}')
     return count
 

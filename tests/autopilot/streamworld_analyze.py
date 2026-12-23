@@ -619,6 +619,39 @@ def return_problems(rows: list[str]) -> list[str]:
                   for k, what in (('missing_ms', 'buildings'), ('bodies_ms', 'collision'), ('held_ms', 'buildings kept back for somebody in their place')) if not p.get(k, MOST_RETURN_MS + 1) <= MOST_RETURN_MS]
 
 
+# ms one step of the AI may take (docs/npc-navmesh-re.md section 8). Six city maps of the game's own, thirty units' routes at once, in the
+# game's own AI off line: 265 at the worst. In the game the same work took about three times as long (Sakae, run 22), so a player out of the
+# navigation's reach, which every route to it searches to its end for, may cost 800; with everybody inside no route does.
+MOST_AI_STEP_MS = 300
+MOST_AI_STEP_AWAY_MS = 800
+
+
+def ai_problems(launch: list[str]) -> list[str]:
+    """How long a step of the AI took, and how long what stands stayed unknown to it (SWPROP summary, one every 10 s and of those 10 s)."""
+    seen = [(i, p) for i, r in enumerate(launch) if (p := parse(r, 'SWPROP summary'))]
+    away: set[int] = set()
+    for out, back in (('departure', 'return'), ('quick out', 'quick back')):
+        a, b = (next((i for i, r in enumerate(launch) if f'SWBATTLE {w} to (' in r), None) for w in (out, back))
+        if a is not None and b is not None:
+            after = next((i for i, _ in seen if i > b), len(launch))      # its ten seconds began before the way back
+            away.update(range(a, after + 1))
+    home = next((i for i, r in enumerate(launch) if 'SWBATTLE return to (' in r), None)
+    if home is None or not any(i > home for i, _ in seen):
+        return ['nothing said of the AI after the player came back (no SWPROP summary)']
+    worst = {}
+    for i, p in seen:
+        ms = p.get('ai_behind_ms', math.inf)
+        worst[i in away] = max(worst.get(i in away, 0), ms)
+    problems = [f'one step of the AI took {worst[far_off]:.0f} ms > {most} {where}' for far_off, most, where in
+                ((False, MOST_AI_STEP_MS, 'with the player in the town'), (True, MOST_AI_STEP_AWAY_MS, 'with the player out of the town'))
+                if not worst.get(far_off, 0) <= most]
+    late = [(p.get('obstacles_owed', 1), q.get('obstacles_owed', 1)) for (_, p), (_, q) in zip(seen, seen[1:])]
+    late = [x for x in late if all(x)]
+    if late:
+        problems.append(f'what stands stayed unknown to the AI for more than 10 s: {late[0][0]} buildings owed to it, then {late[0][1]}')
+    return problems
+
+
 def battle_problems(launch: list[str], place: str) -> list[str]:
     """What this launch's rows do not show of a real place's own mission with `probe streamworld away`: the place's load, its
     navigation, and both sides there before the player left, while it was away and after it came back."""
@@ -630,7 +663,7 @@ def battle_problems(launch: list[str], place: str) -> list[str]:
     marks = [next((i for i, r in enumerate(launch) if f'SWBATTLE {w} to (' in r), None) for w in ('departure', 'return')]
     if None in marks:
         return [*out, 'the player never left and came back (SWBATTLE departure / return)']
-    out += return_problems(launch[marks[1]:])
+    out += return_problems(launch[marks[1]:]) + ai_problems(launch)
     legs = (('before the player left', launch[:marks[0]]), ('while it was away', launch[marks[0]:marks[1]]), ('after it came back', launch[marks[1]:]))
     for when, rows in legs:
         seen = [FIGHT.search(r) for r in rows]
