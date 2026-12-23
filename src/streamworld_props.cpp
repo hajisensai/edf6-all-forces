@@ -289,6 +289,7 @@ std::uint32_t TakeSlot() noexcept {
     for(std::uint32_t k=0;k<kMostLive;++k)if(!slotUsed[k]){slotUsed[k]=1;return kSlotBase+k;}
     return 0;
 }
+bool SlotFree() noexcept { return std::memchr(slotUsed.data(),0,slotUsed.size())!=nullptr; }
 void FreeSlot(std::uint32_t slot) noexcept {
     if(slot>=kSlotBase && slot-kSlotBase<kMostLive)slotUsed[slot-kSlotBase]=0;
 }
@@ -1096,8 +1097,8 @@ double OwnDist(const Item& it) noexcept {
     return it.isFar || !lead.have ? it.dist : sp::SegmentBoxDistance(lead.x,lead.z,lead.ax,lead.az,it.foot);
 }
 // The next batch laid out and built on the worker once the batch before it is over: of the `n` first of `want`, what the tick's budget
-// has left (`all`: every one).
-void BeginBatch(const ms::Map& map,const Want* want,std::size_t n,bool all) {
+// has left (`all`: every one). False: none out (no slot, no thread, its templates broken).
+bool BeginBatch(const ms::Map& map,const Want* want,std::size_t n,bool all) {
     Job& job=jobs[(jobFront+jobsOn)%kJobs];
     job.items.clear();job.owners.clear();job.held.clear();job.needs.clear();
     job.items.reserve(n);job.owners.reserve(n);
@@ -1117,7 +1118,7 @@ void BeginBatch(const ms::Map& map,const Want* want,std::size_t n,bool all) {
         job.items.push_back(&it);
         job.owners.push_back(want[i].block);
     }
-    if(job.items.empty())return;
+    if(job.items.empty())return false;
     job.map=map;
     job.router=false;
     job.since=GameMs();
@@ -1131,10 +1132,11 @@ void BeginBatch(const ms::Map& map,const Want* want,std::size_t n,bool all) {
         if(job.after)CloseHandle(job.after);
         for(Item* it:job.items)FreeItem(*it,map);
         job.items.clear();job.owners.clear();
-        return;
+        return false;
     }
     if(!jobsOn++)workerSlowSaid=false;
     for(std::size_t i=0;i<job.items.size();++i){job.items[i]->st=St::kQueued;++job.owners[i]->inJob;}
+    return true;
 }
 // The wanted idle items of the leased blocks, then those to be ready ahead, the nearest first.
 void StartBatch(const ms::Map& map) {
@@ -1153,7 +1155,7 @@ void StartBatch(const ms::Map& map) {
     BeginBatch(map,want.data(),n,false);
 }
 
-// The front batch off the ring, its thread over.
+// The front batch off the ring, its thread over (waited for: the tick only comes here once it is).
 Job& JoinFront() noexcept {
     Job& job=jobs[jobFront];
     WaitForSingleObject(job.thread,INFINITE);
@@ -1163,6 +1165,7 @@ Job& JoinFront() noexcept {
     if(--jobsOn){jobs[jobFront].since=GameMs();workerSlowSaid=false;}
     return job;
 }
+bool FrontWithin(double ms) noexcept { return WaitForSingleObject(jobs[jobFront].thread,static_cast<DWORD>((std::max)(0.0,ms)))==WAIT_OBJECT_0; }
 void BatchDone(const ms::Map& map) noexcept {
     Job& job=JoinFront();
     cullqueue::Run(job.culling);   // before any of them is attached or let go: a Preload retired is one registered
@@ -1281,13 +1284,15 @@ void AttachStep(const ms::Map& map) noexcept {
     sumWorstFrameUs=(std::max)(sumWorstFrameUs,UsSince(t0));
 }
 
-// What the player landed beside (sp::kFootReach) built and attached in this tick: the batches out waited for, then its own.
+// What the player landed beside (sp::kFootReach) built and attached in this tick: the batches out waited for with its own behind them,
+// within what is left of the landing's kFeetWaitMs.
+struct Feet { ULONGLONG jump=0; double left=0.0; bool said=false; } feetWait;   // said: that some were left to later
 void FeetStep(const ms::Map& map) {
     const unsigned char* const human=PlayerHuman();
     if(!lead.have || !human)return;
     const double y=reinterpret_cast<const float*>(human+kPosition)[1]+origin[1];
     std::vector<Want> feet;
-    bool queued=false;
+    bool building=false;
     for(auto& kv:blocks) {
         Block& b=*kv.second;
         if(b.stage!=Stage::kActive || !b.published)continue;
@@ -1301,26 +1306,42 @@ void FeetStep(const ms::Map& map) {
                 const sp::Prop& p=table->PropAt(it.index);
                 if(y>StreamWorldBaseGround(p.x,p.z)+p.dy+sp::FootprintOf(ItemTemplate(it),p).top+sp::kFootReach)continue;   // flown over
                 feet.push_back({d,&b,&it});
-                queued=queued || it.st!=St::kReady;
+                building=building || it.st!=St::kReady;
             }
         }
     }
     if(feet.empty())return;
     LARGE_INTEGER t0;
     QueryPerformanceCounter(&t0);
-    if(queued) {
-        while(jobsOn)BatchDone(map);
-        std::vector<Want> idle;
-        for(const Want& w:feet)if(w.item->st==St::kIdle)idle.push_back(w);
-        for(std::size_t i=0;i<idle.size();i+=kJobMost) {
-            BeginBatch(map,idle.data()+i,(std::min)(kJobMost,idle.size()-i),true);
-            while(jobsOn)BatchDone(map);
-        }
+    if(feetWait.jump!=jumpAt)feetWait=Feet{jumpAt,sp::kFeetWaitMs,false};
+    const double most=feetWait.left;
+    const auto rest=[&]{return most-UsSince(t0)*0.001;};
+    std::sort(feet.begin(),feet.end(),[](const Want& a,const Want& c){return a.dist<c.dist;});
+    std::vector<Want> idle;
+    bool begin=SlotFree();
+    for(;building;) {
+        std::size_t queued=0;
+        idle.clear();
+        for(const Want& w:feet){if(w.item->st==St::kIdle)idle.push_back(w);else queued+=w.item->st==St::kQueued ? 1 : 0;}
+        const sp::FeetDo next=sp::FeetNext(queued,idle.size(),jobsOn,kJobs,begin,rest());
+        if(next==sp::FeetDo::kDone)break;
+        if(next==sp::FeetDo::kBegin){begin=BeginBatch(map,idle.data(),(std::min)(kJobMost,idle.size()),true);continue;}
+        if(!FrontWithin(rest()))break;
+        BatchDone(map);
     }
-    std::size_t in=0;
-    for(const Want& w:feet)if(w.item->st==St::kReady && RoomFor(*w.block,*w.item)){Attach(*w.block,*w.item,map);++in;}
-    if(in)Log("SWPROP feet n=%zu us=%.0f after_ms=%llu",in,UsSince(t0),static_cast<unsigned long long>(GameMs()-landed.at));
+    const double waited=building ? UsSince(t0)*0.001 : 0.0;
+    if(building)feetWait.left=(std::max)(0.0,rest());
+    std::size_t in=0,later=0;
+    for(const Want& w:feet) {
+        if(w.item->st==St::kReady && RoomFor(*w.block,*w.item)){Attach(*w.block,*w.item,map);++in;}
+        else if(w.item->st==St::kIdle || w.item->st==St::kQueued)++later;
+    }
+    if(in || (later && !feetWait.said))
+        Log("SWPROP feet n=%zu later=%zu us=%.0f waited_ms=%.1f of=%.0f limit=%.0f slots=%d after_ms=%llu",in,later,UsSince(t0),waited,most,sp::kFeetWaitMs,
+            begin ? 1 : 0,static_cast<unsigned long long>(GameMs()-landed.at));
+    feetWait.said=feetWait.said || later;
 }
+
 // `SWPROP ready` once every item the published block wants is placed (or cannot be): the ms from the publish.
 void ReadyCheck(Block& b) noexcept {
     if(b.readySaid || !b.published || b.stage!=Stage::kActive)return;

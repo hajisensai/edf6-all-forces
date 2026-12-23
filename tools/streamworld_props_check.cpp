@@ -1015,6 +1015,44 @@ void ShutsInChecks() {
     Check(!in(100,20,50),"no hull holds nobody");
 }
 
+// A landing's tick: what it is beside built in it, within its share, whatever the worker and the slots do.
+void FeetChecks() {
+    // `each` ms a batch, `slots` the items that can be laid out, `stuck`: the worker never ends. Returns the ms waited; `ready` built, `tries`
+    // the batches tried, `drained` the ones waited for.
+    struct Run { double ms=0; int ready=0,tries=0,drained=0,steps=0; };
+    const auto land=[](int feet,int out,double each,int slots,bool stuck,double most) {
+        Run r;
+        int queued=0,idle=feet,batches=out,own=0;
+        bool begin=slots>0;
+        for(;r.steps<1000;++r.steps) {
+            const sp::FeetDo next=sp::FeetNext(static_cast<std::size_t>(queued),static_cast<std::size_t>(idle),static_cast<std::size_t>(batches),2,begin,most-r.ms);
+            if(next==sp::FeetDo::kDone)break;
+            if(next==sp::FeetDo::kBegin) {
+                ++r.tries;
+                const int n=(std::min)((std::min)(32,idle),slots);
+                begin=n>0;
+                if(!n)continue;
+                slots-=n;idle-=n;queued+=n;++batches;++own;
+                continue;
+            }
+            if(stuck || r.ms+each>most){r.ms=most;break;}
+            r.ms+=each;++r.drained;--batches;
+            if(batches<own){--own;const int n=(std::min)(32,queued);queued-=n;r.ready+=n;}
+        }
+        return r;
+    };
+    const Run plain=land(20,0,10,100,false,sp::kFeetWaitMs),behind=land(20,2,16,100,false,sp::kFeetWaitMs);
+    Check(plain.ready==20 && plain.ms==10 && behind.ready==20 && behind.ms==48,"built in the tick: at once, or behind two batches that were out");
+    const Run stuck=land(20,1,10,100,true,sp::kFeetWaitMs),slow=land(20,0,400,100,false,sp::kFeetWaitMs),many=land(2000,0,16,5000,false,sp::kFeetWaitMs);
+    Check(stuck.ms<=sp::kFeetWaitMs && slow.ms<=sp::kFeetWaitMs && many.ms<=sp::kFeetWaitMs && stuck.steps<10 && many.ready>=64,"a stuck or slow worker, two thousand buildings: never past the landing's share");
+    const Run full=land(20,2,10,0,false,sp::kFeetWaitMs),fullIdle=land(20,0,10,0,false,sp::kFeetWaitMs);
+    Check(full.tries==0 && full.drained==0 && full.ms==0 && fullIdle.steps==0,"no slot: passed over, the batches out not run dry for it");
+    const Run some=land(20,0,10,8,false,sp::kFeetWaitMs);
+    Check(some.ready==8 && some.tries==2 && some.drained==1,"slots for a few: those, and one try more at most");
+    const Run spent=land(20,2,10,100,false,0.0);
+    Check(spent.tries==0 && spent.drained==0 && sp::FeetNext(20,0,2,2,true,0.0)==sp::FeetDo::kDone && sp::FeetNext(0,20,0,2,true,-1.0)==sp::FeetDo::kDone,"its share spent: the ordinary batches from then on");
+}
+
 // Whose the machine's work is, and how many bodies a building owes.
 void MeasureChecks() {
     Check(sp::OthersShare(20,80,80)==0.0 && sp::OthersShare(20,80,30)==50.0 && sp::OthersShare(20,80,0)==80.0,"the others' share: busy without the game's own");
@@ -1406,6 +1444,7 @@ int main(int argc,char** argv) {
     TearChecks();
     WayOutChecks();
     ShutsInChecks();
+    FeetChecks();
     MeasureChecks();
     ThreadCpuChecks();
     PackSlotChecks();

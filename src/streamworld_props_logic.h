@@ -981,8 +981,19 @@ inline ItemSt BackSt(ItemSt s) noexcept { return s==ItemSt::kFailed || s==ItemSt
 inline bool RuinAtOnce(ItemSt s,Fall room) noexcept { return s==ItemSt::kPlaced && room==Fall::kNow; }
 
 // ---------------------------------------------------------------------------------------------------- at the player's feet
-// What is wanted within this of the player is built and attached in the very tick, whatever it takes (the ground under it is laid the
-// same way): nobody walks into a building's place before the building. Only a landing has any; walking, it was built 500 m ahead.
+// What is wanted within this of the player is built and attached in the very tick (the ground under it is laid the same way): nobody walks into a building's place before the building. Only a landing has any; walking, it was built 500 m ahead.
+// The tick waits for the worker so long after each landing, no longer: kFeetWaitMs in all, whatever ticks it is spread over. At most the
+// two batches out and the landing's own are waited for, and a batch of 32 took no more than a frame in run 7 (1448 built in 46 ticks,
+// 750 ms): three frames at 60 fps. What is not there by then comes by the ordinary batches, the nearest first.
+inline constexpr double kFeetWaitMs=50.0;
+enum class FeetDo : std::uint8_t { kDone,kBegin,kWait };
+// What the landing's tick does next: `queued` of its buildings in a batch out, `idle` in none; `out` of `most` batches; `begin`: one more
+// may be tried (a slot is free, and no try has laid nothing out yet); `left` ms to wait.
+inline FeetDo FeetNext(std::size_t queued,std::size_t idle,std::size_t out,std::size_t most,bool begin,double left) noexcept {
+    if(!(left>0.0))return FeetDo::kDone;
+    if(idle && begin && out<most)return FeetDo::kBegin;
+    return out && (queued || (idle && begin)) ? FeetDo::kWait : FeetDo::kDone;
+}
 inline constexpr double kFootReach=10.0,kCloseReach=60.0;   // the second: what the probe reads apart (`SWPROP return close_ms`)
 // A prop's hull as a rectangle on the ground under its yaw (YawMatrix's rows: x (c, 0, -s), z (s, 0, c)), and its height over the prop's place.
 struct Footprint {

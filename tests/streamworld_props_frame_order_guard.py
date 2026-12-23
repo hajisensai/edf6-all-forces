@@ -98,6 +98,10 @@ check('Cfg().debug' in measured and 'probe.on' in measured, 'Measured: Debug or 
 check(srcscan.order(tick, 'Wants', 'FeetStep', 'StartBatch', 'AttachStep'), 'what is at the player\'s feet stands in the tick, before the rest')
 feet = srcscan.function(src, 'FeetStep')
 check(srcscan.calls(feet, 'BeginBatch') and srcscan.calls(feet, 'BatchDone') and srcscan.calls(feet, 'Attach'), 'FeetStep: built on the worker, waited for, attached')
+check(srcscan.calls(feet, 'FeetNext') and srcscan.order(feet, 'FrontWithin', 'BatchDone') and not srcscan.calls(feet, 'JoinFront') and 'INFINITE' not in feet,
+      'FeetStep waits within the landing\'s share')
+check([n for n in re.findall(r'\bvoid (\w+)\(', src) if srcscan.calls(srcscan.function(src, n), 'JoinFront')] == ['BatchDone', 'LetGoAll'] and
+      re.search(r'done\.load\([^\n]*BatchDone\(', srcscan.function(src, 'StreamWorldPropsTick')), 'the tick takes a batch only when it is over; only a scene\'s end waits it out')
 # --- nobody shut in a building that comes up (its collision is its faces) ---
 for name in ('FeetStep', 'AttachStep'):
     check(srcscan.order(srcscan.function(src, name), 'RoomFor', 'Attach'), f'{name}: no building attached before RoomFor')
