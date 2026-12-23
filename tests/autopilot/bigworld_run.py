@@ -88,7 +88,7 @@ def limits(asked: dict) -> dict[str, float]:
     """The longest each stage's probe may take, its map's load along with it (creep: on each of its two grounds)."""
     return {'objects': objects_run.longest(asked) if asked else 0, 'track': 400 + TRACK_M / 400, 'straight': 180 + analyze.STRAIGHT_M / 400,
             'shift': 260, 'creep': analyze.CREEP_S, 'place': 700 + PLACE_M / PLACE_SPEED, 'landing': 180 + analyze.LANDING_M / 100,
-            'battle': bigworld_watch.LIVE_S + 14 + 30 + 26,     # src/streamworld.cpp AwayStep: 14 s there, 30 s away
+            'battle': bigworld_watch.LIVE_S + 14 + 30 + 20 + 1 + 26,     # src/streamworld.cpp AwayStep: 14 s there, 30 s away, 20 s home, 1 s away
             'win': 1200}
 
 

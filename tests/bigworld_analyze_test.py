@@ -98,7 +98,7 @@ check(bool(ba.straight(straight(hole=True, **SHORT), 3000.0, 0)[0]), 'a place: a
 check(bool(ba.straight(straight(dist=3000.0, shift=1024.0, half=20580.0), 3000.0, 0)[0]), 'a place\'s origin that moved')
 check(bool(ba.straight([], 50000.0, 4)[0]) and bool(ba.straight(['x SWRUN refused: a run is going'], 50000.0, 4)[0]), 'nothing flown')
 
-WIN = ['1 SWRUN request queued: win', '2 SWWIN armed', *(x for n, foes in enumerate((38, 32, 22, 27), 1) for x in (f'3 SWWIN wave={n} foes={foes} hp=9000 allies=9', f'3 SWWIN hit wave={n} foes={foes} of {foes}')),
+WIN = ['1 SWRUN request queued: win', '2 SWWIN armed', *(x for n, foes in enumerate((38, 32, 22, 27), 1) for x in (f'[09:0{n}:00.000] SWWIN wave={n} foes={foes} hp=9000 allies=9', f'[09:0{n}:20.000] SWWIN hit wave={n} foes={foes} of {foes}')),
        '4 SWRUN stop: the scene ended during the run']
 CLEAR = ['1 CYCLE armed: x', '2 CYCLE result=1 CLEAR']
 check(ba.win(WIN, CLEAR, 'sakae')[0] == [], 'won')
@@ -108,12 +108,51 @@ check(bool(ba.win([WIN[0], *WIN[2:]], CLEAR, 'sakae')[0]) and bool(ba.win(WIN[:6
 check(bool(ba.win([*WIN, '5 SWRUN stop: win: x'], CLEAR, 'sakae')[0]), 'the probe gave up')
 
 def waves_of(*foes):
-    return [*WIN[:2], *(f'3 SWWIN wave={n} foes={k} hp=9000 allies=9' for n, k in enumerate(foes, 1)), WIN[-1]]
+    return [*WIN[:2], *(f'[23:59:{21 * n - 20:02d}.000] SWWIN wave={n} foes={k} hp=9000 allies=9' if n < 4 else f'[00:00:{21 * n - 80:02d}.000] SWWIN wave={n} foes={k} hp=9000 allies=9'
+                         for n, k in enumerate(foes, 1)), WIN[-1]]
 
 
 # 2026-12-23: 38, 32, 22, 27 were struck; the probe called the first three one wave.
 check(bool(ba.win(waves_of(38, 27), CLEAR, 'sakae')[0]), 'the transports\' wave unseen')
-check(ba.win(waves_of(38, 32, 22, 3, 27), CLEAR, 'sakae')[0] == [], 'what a transport dropped as it fell is no wave missing')
+check(ba.win(waves_of(38, 32, 22, 2, 27), CLEAR, 'sakae')[0] == [] and bool(ba.win(waves_of(38, 32, 22, 3, 27), CLEAR, 'sakae')[0]) and
+      bool(ba.win(waves_of(38, 32, 1, 22, 27), CLEAR, 'sakae')[0]), 'what the two transports dropped as they fell is no wave missing; nobody else drops')
+# Run 7 of 2026-12-23 (bigworld_run.log 14629-15472): 32 came and 8 of them were struck at once as the first wave's, in whose memory they
+# were made; the transports' 22 grew by 2, 1 and 1. As the probe said it then: not the script's; as it says the same battle now: right.
+RUN7 = [r for r in """[09:09:02.735] SWWIN armed
+[09:09:02.735] SWWIN wave=1 foes=39 hp=19665 allies=14
+[09:09:22.750] SWWIN hit wave=1 foes=39 of 39
+[09:09:23.742] SWWIN hit wave=1 foes=8 of 32
+[09:09:24.743] SWWIN wave=2 foes=24 hp=11322 allies=14
+[09:09:44.797] SWWIN hit wave=2 foes=24 of 24
+[09:09:45.798] SWWIN wave=3 foes=22 hp=9190 allies=14
+[09:10:05.835] SWWIN hit wave=3 foes=26 of 26
+[09:10:06.833] SWWIN wave=4 foes=27 hp=11165 allies=14
+[09:10:26.871] SWWIN hit wave=4 foes=27 of 27""".splitlines()]
+check(any('[39, 24, 22, 27]' in w for w in ba.win(RUN7, CLEAR, 'sakae')[0]), 'run 7 as it was said: a wave of 24')
+
+
+def told(*rows):
+    """As (wave, how many, landed on it or not[, s since the transports' wave was seen])."""
+    return ['1 SWWIN armed', *(f'[09:{10 + int(s[0] if s else 0) // 60:02d}:{(s[0] if s else 0) % 60:06.3f}] SWWIN {"landed " if on else ""}wave={n} foes={k} hp=1.0 allies=14'
+                               for n, k, on, *s in rows)]
+
+
+DROPS = ((1, 39, 0), (2, 32, 0), (3, 22, 0), (3, 2, 1, 2.0), (3, 1, 1, 13.0), (3, 1, 1, 15.0), (4, 27, 0, 21.0))
+check(ba.win(told(*DROPS), CLEAR, 'sakae')[0] == [] and '4 more landed' in ba.win(told(*DROPS), CLEAR, 'sakae')[1][0], 'run 7 told right: the drops apart from the wave')
+check(all(ba.win(told(*r), CLEAR, 'sakae')[0] for r in (
+    (*DROPS[:2], (2, 1, 1), *DROPS[2:]), (*DROPS, (4, 1, 1)), (*DROPS[:3], (3, 3, 1), DROPS[-1]), ((1, 39, 0), (2, 24, 0), (2, 8, 1), *DROPS[2:]))),
+      'landed on another wave, more at a time than there are transports, a wave made up of two arrivals')
+# No more in all than the generators had time for: the first at once, then one every 12 s of one and every 14 s of the other.
+LAST = DROPS[-1]
+check(all(ba.win(told(*DROPS[:3], *r, LAST), CLEAR, 'sakae')[0] for r in (
+    [(3, 2, 1, float(s)) for s in range(1, 20)], [(3, 2, 1, 2.0), (3, 2, 1, 4.0)], [(3, 2, 1, 2.0), (3, 1, 1, 13.0), (3, 2, 1, 15.0)],
+    [(n, 2, 0, float(n)) for n in range(4, 12)])), 'landings and small waves without end, the second and the fifth too early')
+check(ba.win(told(*DROPS[:3], *[(3, 2, 1, 14.0 * n) for n in range(6)], (4, 27, 0, 80.0)), CLEAR, 'sakae')[0] == [], 'a whole round of both')
+check(bool(ba.win(told(*DROPS[:3], *[(3, 2, 1, 14.0 * n) for n in range(7)], (4, 27, 0, 90.0)), CLEAR, 'sakae')[0]), 'the next round before its wait')
+check(bool(ba.win(told((1, 27, 0), (1, 12, 1), (1, 12, 1), *DROPS[1:]), CLEAR, 'sakae')[0]) and bool(ba.win(told((1, 39, 0), (1, 12, 1), *DROPS[1:]), CLEAR, 'sakae')[0]),
+      'site a\'s flying ones twice')
+check(ba.win(told((1, 30, 0), (1, 12, 1), *DROPS[1:]), CLEAR, 'sakae')[0] == [] and bool(ba.win(told((1, 30, 0), (1, 11, 1), *DROPS[1:]), CLEAR, 'sakae')[0]),
+      'site a\'s flying ones come while it is watched')
 check(all(ba.win(waves_of(*w), CLEAR, 'sakae')[0] for w in ((30, 12, 32, 27), (38, 32, 22, 23), (38, 32, 20, 27), (38, 22, 32, 27))),
       'four waves, one of them not the script\'s: no transports, no leaders, the wrong order')
 check(ba.win([*WIN, '5 MAPPACK scene over: closed=6 still_open=4 of 32 slots'], CLEAR, 'sakae')[0] != [], 'packs still open when it was over')
@@ -131,7 +170,10 @@ PLACE = [r.replace('PRAGUE', 'SAKAE').replace('prague', 'sakae') for r in
           '1 SWPROP ready block=(0,0) props=90 singles=90 fars=20 skipped=0 failed=0 ms=40']]
 FIGHT = '2 SWBATTLE complete=1 players=1 blocks=9 player=({0},{0}) allies={1} hp=900.0 enemies={2} hp=5000.0'
 BATTLE = ['2 SWRUN request queued: away', *(f'2 STREAMWORLD navigation ({s} agents): app:/Map/AF_PLACE_SAKAE' for s in ('small', 'big')),
-          FIGHT.format(0, 13, 30), '2 SWBATTLE departure to (1.0,3.0,1.0)', FIGHT.format(9, 13, 30), '2 SWBATTLE return to (0.0,3.0,0.0)', FIGHT.format(0, 12, 21)]
+          FIGHT.format(0, 13, 30), '2 SWBATTLE departure to (1.0,3.0,1.0)', FIGHT.format(9, 13, 30), '2 SWBATTLE return to (0.0,3.0,0.0)',
+          '2 SWPROP return away_ms=30000 d=6669 near=1340 missing=1340 missing_ms=750 bodies_ms=766 close=38 close_ms=50 whole=1', '2 SWBATTLE nudge moved=1.21 ms=1010',
+          '2 SWBATTLE quick out to (1.0,3.0,1.0)', '2 SWBATTLE quick back to (0.0,3.0,0.0)',
+          '2 SWPROP return away_ms=1010 d=6669 near=1340 missing=3 missing_ms=60 bodies_ms=76 whole=1', FIGHT.format(0, 12, 21)]
 
 
 def props_and_track(**bad):
@@ -398,7 +440,7 @@ lines, ok = ba.judge([], {'win': {'rows': [0, 0], 'skipped': 'its map never came
 check(not ok and lines == ['NOT RUN（未跑） win: its map never came'], f'a stage not run is no pass: {lines}')
 def loaded(rows):   # a window whose ticks were pushed aside
     return [x.replace('tick_p99_us=900', 'tick_p99_us=8793').replace('worker_frames=200', 'worker_frames=200 tick_cpu_p99_us=700 machine_cpu=61 '
-            'machine_cpu_peak=97 commit_free_mb=430 commit_grew_mb=0') for x in rows]
+            'machine_cpu_peak=97 commit_free_mb=430 commit_grew_mb=0 others_cpu=55 others_cpu_peak=91 game_grew_mb=0') for x in rows]
 
 
 lines, ok = ba.judge(*launch(place=loaded(PLACE + props_and_track())))
@@ -407,6 +449,11 @@ lines, ok = ba.judge(*launch(place=loaded(PLACE + props_and_track()), win=WIN[:4
 check(not ok and failed(lines) == ['win'] and ba.last_line(lines, ok) == 'FAIL', 'beside a failure the run failed')
 lines, ok = ba.judge(*launch(place=loaded(PLACE + props_and_track(hole=True))))
 check(failed(lines) == ['place'], 'and one that fails otherwise too is a failure')
+rows, stages = launch()
+for what, end in (('unsaid', False), ('said', True)):
+    more = ['3 STREAMWORLD map AF_PLACE_SAKAE: x.MAC', '3 MAPPACK request name=X opening', *(['4 MAPPACK game over: asked_in_scene=1 open=1'] if end else [])]
+    lines, ok = ba.judge([*rows, *more], stages)
+    check(ok == end and any('map packs asked for' in x for x in lines) != end, f'a scene\'s packs asked for, its end {what}: {[x for x in lines if "FAIL" in x]}')
 OWN = {'before': machine_load.between(a, b, 2), 'over': machine_load.between(a, b, 2)}
 for text, says in (('SWRUN stop: a tick p99 9.1 ms > 4.0', True), ('SWRUN stop: the player is gone', False)):
     lines, ok = ba.judge([QUEUED, 'x ' + text], {'straight': {'rows': [0, 2], 'why': None, 'machine': OWN, 'secs': 12.0}}, ('straight',))

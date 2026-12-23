@@ -72,6 +72,52 @@ check(srcscan.calls(succeed, 'BuildHere') and relay and srcscan.calls(relay, 'Bu
       'Succeed and Relay build through BuildHere, which runs its registrations')
 check(len(re.findall(r'\bMakePreload\s*\(', srcscan.masked(src))) == 2, 'MakePreload only in BuildHere and on the build thread, each with its own queue')
 
+# --- a block let go and wanted again: live at once with what it still has, not built anew when the teardown is through ---
+hooks = srcscan.function(src, 'TakeHooks')
+fetch = srcscan.function(src, 'Prefetch')
+bring = srcscan.function(src, 'BringBack')
+check(bring and srcscan.calls(hooks, 'BringBack') and srcscan.calls(fetch, 'BringBack'), 'a block being let go, published or in the prefetch\'s reach, is brought back')
+check(not re.search(r'\bagain\s*=\s*(?:true|false)|\bb\.again\b', srcscan.masked(src)), 'nothing waits for the teardown\'s end to begin again')
+check(srcscan.calls(bring, 'BackSt') and re.search(r'statesSeen\s*=\s*b\.followed\s*=\s*0', srcscan.masked(bring)),
+      'BringBack: every item by BackSt, and the falls recorded meanwhile gone through again')
+check(not srcscan.calls(bring, 'FreeItem') and not srcscan.calls(bring, 'TakeDown') and
+      re.search(r'RuinAtOnce\s*\([^;]*\)\s*\)\s*\{[^}]*LeaveCulling[^}]*unseen\s*=\s*true', srcscan.masked(bring)), 'BringBack takes nothing down: what fell meanwhile leaves the draw at once')
+unseen = srcscan.function(src, 'UnseenStep')
+check(unseen and srcscan.order(unseen, 'TakeNearest', 'TakeDown') and re.search(r'TakeNearest\s*\([^;]*LetGoMore', srcscan.masked(unseen)) and
+      srcscan.order(srcscan.function(src, 'StreamWorldPropsTick'), 'TakeHooks', 'UnseenStep', 'Settle'), '...and goes by the tick\'s share, before anything else does')
+check(all('unseen' in srcscan.masked(srcscan.function(src, f)) for f in ('FollowStep', 'WatchStep')), '...no collapse played on it')
+down = srcscan.function(src, 'TeardownStep')
+check(re.search(r'tear\s*\.\s*Step\s*\(', srcscan.masked(down)), 'TeardownStep lets go by TearWalk (checked offline)')
+settle = srcscan.function(src, 'Settle')
+check(srcscan.calls(settle, 'OtherOrigin') and srcscan.calls(settle, 'LetGoMore'), 'what stands for another room origin is laid anew, by the tick\'s share')
+check(srcscan.calls(fetch, 'HoldNear'), 'what stood near when the player jumped away is held')
+check(srcscan.order(tick, 'AttachStep', 'BackStep'), 'the return is measured after the frame\'s attaches')
+held = srcscan.function(src, 'HoldNear')
+check(srcscan.calls(held, 'HoldAnew') and srcscan.calls(held, 'OtherOrigin'), 'HoldNear: by HoldAnew, nothing that stands under another origin')
+check(re.search(r'memcpy\s*\(\s*origin\s*,[^;]*;[^}]*heldUntil\s*=\s*0', srcscan.masked(hooks)), 'the room\'s origin moved: no block is held on')
+for name in ('BackStep', 'BackBegin'):
+    check(srcscan.calls(srcscan.function(src, name), 'Measured'), f'{name}: only in debug runs or with the probe on')
+measured = srcscan.masked(re.search(r'bool Measured\(\) noexcept \{[^}]*\}', src)[0])
+check('Cfg().debug' in measured and 'probe.on' in measured, 'Measured: Debug or the probe')
+check(srcscan.order(tick, 'Wants', 'FeetStep', 'StartBatch', 'AttachStep'), 'what is at the player\'s feet stands in the tick, before the rest')
+feet = srcscan.function(src, 'FeetStep')
+check(srcscan.calls(feet, 'BeginBatch') and srcscan.calls(feet, 'BatchDone') and srcscan.calls(feet, 'Attach'), 'FeetStep: built on the worker, waited for, attached')
+check(srcscan.calls(feet, 'FeetNext') and srcscan.order(feet, 'FrontWithin', 'BatchDone') and not srcscan.calls(feet, 'JoinFront') and 'INFINITE' not in feet,
+      'FeetStep waits within the landing\'s share')
+check([n for n in re.findall(r'\bvoid (\w+)\(', src) if srcscan.calls(srcscan.function(src, n), 'JoinFront')] == ['BatchDone', 'LetGoAll'] and
+      re.search(r'done\.load\([^\n]*BatchDone\(', srcscan.function(src, 'StreamWorldPropsTick')), 'the tick takes a batch only when it is over; only a scene\'s end waits it out')
+# --- nobody shut in a building that comes up (its collision is its faces) ---
+for name in ('FeetStep', 'AttachStep'):
+    check(srcscan.order(srcscan.function(src, name), 'RoomFor', 'Attach'), f'{name}: no building attached before RoomFor')
+room = srcscan.function(src, 'RoomFor')
+check(room and all(srcscan.calls(room, f) for f in ('ShutsIn', 'WayOut', 'MapGroundNear', 'WarpHuman', 'StreamWorldBodies')) and not srcscan.calls(room, 'StreamWorldBaseGround'),
+      'RoomFor: the player put out on real ground (craters, bridges), anyone else waited for')
+look = srcscan.function(src, 'LookAtPlayer')
+check(look and srcscan.calls(look, 'StreamWorldAboard') and 'kDead' in srcscan.masked(look) and '0x380' not in src,
+      'aboard by the vehicle itself, not the flag the command view sets on foot too; the dead are not moved')
+for name in ('StartBatch', 'AttachStep'):
+    check(srcscan.calls(srcscan.function(src, name), 'OwnDist'), f'{name}: by each building\'s own distance, not its group\'s')
+
 # --- the scene's end: every Preload freed before its map is, or its pack's slot is lost for good ---
 over = srcscan.function(src, 'LetGoAll')
 check(over and srcscan.order(over, 'LeaveBehind', 'LeftStep', 'Settle'), 'LetGoAll frees what has no object any more')
@@ -92,7 +138,7 @@ check("p.name == 'プレイヤー'" in testground and 'L"プレイヤー"' in po
 # --- a fall another machine reports (docs/streamworld-props.md §5): played on the one standing here ---
 # Marks once set `none` on it as well, which FollowStep passes over: a tree or a one-storey house felled elsewhere stood here on.
 follow = srcscan.function(src, 'FollowStep')
-check(follow and srcscan.calls(follow, 'FallOf') and srcscan.calls(follow, 'ForceDestroy'), 'FollowStep asks sp::FallOf (the one rule, checked offline)')
+check(follow and srcscan.calls(follow, 'RoomFall') and srcscan.calls(srcscan.function(src, 'RoomFall'), 'FallOf') and srcscan.calls(follow, 'ForceDestroy'), 'FollowStep asks sp::FallOf (the one rule, checked offline)')
 check(srcscan.calls(srcscan.function(src, 'Marks'), 'NothingOf'), 'Marks asks sp::NothingOf: none of a single that is still here')
 check(srcscan.order(settle_ := srcscan.function(src, 'Settle'), 'FreeItem', 'BackToIdle') and srcscan.order(settle_, 'Expire', 'BackToIdle') and
       srcscan.calls(succeed, 'BackToIdle'), 'a single let go is marked none once it is gone')
@@ -163,8 +209,8 @@ check(re.search(r'p\.kept=false;.*TryClose\(', over, re.S) and 'NextToClose(' in
 for name in ('Gate', 'BuildThread'):
     body = srcscan.masked(srcscan.function(src, name) or 'std::vector')
     check(not re.search(r'std::(vector|string|wstring|map|make_)|\bnew\b|\breserve\(|\bresize\(', body), name + ' allocates on the worker')
-start = srcscan.code(srcscan.function(src, 'StartBatch') or '')
-check(0 < start.find('job.held.reserve(job.needs.size())') < start.find('LayOut('), 'StartBatch makes the room the worker fills, before anything is laid out')
+start = srcscan.code(srcscan.function(src, 'BeginBatch') or '')
+check(0 < start.find('job.held.reserve(job.needs.size())') < start.find('LayOut('), 'BeginBatch makes the room the worker fills, before anything is laid out')
 
 pack_tick = srcscan.code(srcscan.function(packs, 'Tick') or '')
 check(pack_tick.count('TryClose(') == 1 and re.search(r'if\(next>=0\)TryClose\(', pack_tick), 'at most one pack is closed a tick (its dtor is milliseconds)')
@@ -190,12 +236,12 @@ check(not srcscan.calls(srcscan.function(src, 'BeginTeardown') or 'TakeDown()', 
 check(srcscan.calls(srcscan.function(src, 'LetGoMore'), 'StepMore') and all(srcscan.calls(srcscan.function(src, f), 'LetGoMore') for f in ('TeardownStep', 'Settle')) and srcscan.calls(srcscan.function(src, 'AttachStep'), 'StepMore'),
       'the teardown and the attaching stop at the tick\'s budget')
 # 1900 let go by a warp were freed in one tick: 11.7 ms (2026-12-22). What nobody sees waits: after the attaches, a share a tick.
-check(srcscan.calls(srcscan.function(src, 'ReleaseRetired'), 'StepMore') and srcscan.calls(srcscan.function(src, 'StartBatch'), 'StepMore'),
+check(srcscan.calls(srcscan.function(src, 'ReleaseRetired'), 'StepMore') and srcscan.calls(srcscan.function(src, 'BeginBatch'), 'StepMore'),
       'the freeing and the laying out stop at the tick\'s budget')
 check(srcscan.order(tick, 'AttachStep', 'TeardownStep', 'ReleaseRetired', 'Summary'), 'what was let go is freed with what the attaches left of the tick')
 check(srcscan.before(srcscan.code(srcscan.function(src, 'StreamWorldPropsTick') or ''), 'cullqueue::Installed()', 'StartBatch('),
       'nothing is built on the worker without its own queue')
-check(not srcscan.calls(srcscan.function(src, 'StartBatch'), 'Gate'), 'StartBatch loads nothing on the game thread')
+check(not any(srcscan.calls(srcscan.function(src, f), 'Gate') for f in ('StartBatch', 'BeginBatch', 'FeetStep')), 'StartBatch loads nothing on the game thread')
 check(srcscan.calls(watch, 'WatchShare'), 'WatchStep reads a share of the block a tick, not all of it in one')
 # The packs of the start are asked as the mission loads, and let go only once the blocks hold their own.
 check(srcscan.calls(srcscan.function(src, 'TakeTable'), 'LeaseStart'), 'the start\'s packs are asked with the table')

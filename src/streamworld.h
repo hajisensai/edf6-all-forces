@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace crew {
 // terrain_destruct.cpp's hooks hand these on (one chain for the map's pieces):
@@ -26,6 +27,12 @@ bool StreamWorldStreams() noexcept;
 bool StreamWorldProbeOrigin(double x,double z,bool ask) noexcept;
 // The base ground under the edit table at a world point, m: a real place's own, or the test range's. Game thread.
 double StreamWorldBaseGround(double x,double z) noexcept;
+// Whether the soldier rides a vehicle (the game's own ride; not human +0x380 0x80, which the map's command view sets on one on foot too).
+bool StreamWorldAboard(const unsigned char* human) noexcept;
+// The living units and players the last tick saw (world, their feet) and what players ride, but not this machine's own player while on
+// foot. Game thread.
+struct StreamBody { double x=0,y=0,z=0; };
+const std::vector<StreamBody>& StreamWorldBodies() noexcept;
 // Whether `name` (upper case) is a real place's map.
 bool StreamWorldIsPlace(const wchar_t* name) noexcept;
 // The loaded place's objects are not what the installer wrote (StreamWorldPropsMapLoading): the hash the room compares this

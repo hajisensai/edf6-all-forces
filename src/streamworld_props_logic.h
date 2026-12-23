@@ -34,8 +34,8 @@ namespace sw=crew::streamworld;
 
 // ---------------------------------------------------------------------------------------------------- the table
 constexpr char kMagic[4]={'S','W','P','R'};
-constexpr std::uint32_t kVersion=5;
-constexpr std::size_t kHeadBytes=32,kTemplateHead=856,kPartBytes=816,kBucketBytes=16,kPropBytes=48,kFarBytes=40;
+constexpr std::uint32_t kVersion=6;
+constexpr std::size_t kHeadBytes=32,kTemplateHead=856,kPartBytes=836,kBucketBytes=16,kPropBytes=48,kFarBytes=40;
 constexpr std::size_t kNameBytes=48;
 constexpr int kWide=64;                        // UTF-16 units a name field, the terminator included
 constexpr std::size_t kRecordBytes=0x48;
@@ -50,7 +50,7 @@ constexpr double kPi=3.14159265358979323846;
 constexpr std::size_t kTSize=0,kTParts=4,kTSgo=8,kTDefType=12,kTDurability=16,kTEntryC=20,kTHullCount=24,kTStructure=28,kTName=32,
                       kTDefName=80,kTRecord=208,kTEntryNames=280,kTHull=664;
 // Part fields.
-constexpr std::size_t kPKind=0,kPF1C=4,kPF24=8,kPF2C=12,kPFlags=16,kPV3=20,kPV4=32,kPNames=48;
+constexpr std::size_t kPKind=0,kPF1C=4,kPF24=8,kPF2C=12,kPFlags=16,kPV3=20,kPV4=32,kPRot=48,kPMode=64,kPNames=68;
 // The part's six names in map.mapo order (+4 collision, +0x14 _hk model, +0x18 _hk collision, +0x20 model, +0x28 /
 // +0x30 LODs) and the record fields the plugin writes (def, position, linked list, GUID: zero in the file).
 constexpr int kNameHkt=0,kNameHkMdb=1,kNameHkHkt=2,kNameMdb=3,kNameLod1=4,kNameLod2=5;
@@ -236,9 +236,14 @@ private:
             for(std::size_t i=0;i<z[1];++i)if(t.Record()[z[0]+i])return "a template's record has def / position / links / GUID set";
         for(std::uint32_t k=0;k<t.parts;++k) {
             const unsigned char* const part=t.Part(k);
-            if(Get<std::uint32_t>(part+kPFlags)&~3u)return "a part's vector flags are not 0..3";
-            for(std::size_t f=kPF1C;f<kPNames;f+=4)
+            if(Get<std::uint32_t>(part+kPFlags)&~7u)return "a part's vector flags are not 0..7";
+            for(std::size_t f=kPF1C;f<kPMode;f+=4)
                 if(f!=kPFlags && !std::isfinite(Get<float>(part+f)))return "a part's value is not finite";
+            if(Get<std::uint32_t>(part+kPFlags)&4u) {
+                double q=0.0;
+                for(std::size_t f=kPRot;f<kPMode;f+=4)q+=static_cast<double>(Get<float>(part+f))*Get<float>(part+f);
+                if(std::fabs(q-1.0)>1e-3)return "a part's rotation is not a unit quaternion";
+            }
             for(int i=0;i<6;++i)if(detail::WideField(t.PartName(k,i))<0)return "a part's name is not terminated";
             if(detail::WideField(t.PartName(k,kNameMdb))<=0)return "a part has no model (+0x20)";
         }
@@ -440,7 +445,7 @@ constexpr std::size_t kRecDef=0,kRecPos=4,kRecRot=0x10;
 constexpr std::size_t kDefType=0,kDefSgo=4,kDefName=0xC,kDefDurability=0x18;
 constexpr std::size_t kEntryParts=4,kEntryPartCount=8,kEntryC=0xC,kEntryNameFields[3]={0x10,0x14,0x18};
 constexpr std::size_t kPartNameFields[6]={4,0x14,0x18,0x20,0x28,0x30};
-constexpr std::size_t kPartKind=0,kPartVec3=0xC,kPartVec4=0x10,kPartF1C=0x1C,kPartF24=0x24,kPartF2C=0x2C;
+constexpr std::size_t kPartKind=0,kPartRot=8,kPartMode=0x38,kPartVec3=0xC,kPartVec4=0x10,kPartF1C=0x1C,kPartF24=0x24,kPartF2C=0x2C;
 constexpr std::size_t kFragmentHeads=0x60;     // the fake mapb header (0x40) and mapo header (0x20)
 
 struct Place {
@@ -468,7 +473,7 @@ inline std::size_t FragmentSize(const TemplateView& t) noexcept {
     using detail::Align;
     std::size_t s=kFragmentHeads+Align(kRecordSize,16)+Align(kDefSize,16)+Align(kEntrySize,16);
     s+=Align(4*static_cast<std::size_t>(t.parts),16);
-    s+=static_cast<std::size_t>(t.parts)*(Align(kPartSize,16)+32+15);      // each part 16-aligned, its two vectors
+    s+=static_cast<std::size_t>(t.parts)*(Align(kPartSize,16)+48+15);      // each part 16-aligned, its three vectors
     s+=(static_cast<std::size_t>(t.parts)*6+4)*(2*kWide+1);                 // the names, each 2-aligned
     s+=Align(t.sgoBytes,16)+16;
     return Align(s,16);
@@ -548,6 +553,12 @@ inline bool BuildPropFragment(unsigned char* buf,std::size_t cap,const TemplateV
             std::memcpy(buf+v,src+kPV4,16);
             Put32(buf,part+kPartVec4,static_cast<std::int32_t>(v-part));
         }
+        if(flags&4u) {
+            const std::size_t v=s;s+=16;
+            std::memcpy(buf+v,src+kPRot,16);
+            Put32(buf,part+kPartRot,static_cast<std::int32_t>(v-part));
+        }
+        Put32(buf,part+kPartMode,Get<std::int32_t>(src+kPMode));
         for(int i=0;i<6;++i)wide(t.PartName(k,i),part,part+kPartNameFields[i]);
     }
     // The SGO, whole (its offsets are its own), the def pointing at it.
@@ -717,7 +728,7 @@ inline Fall FallOf(const State& room,bool managed,const Standing& s) noexcept {
     if(s.nothing || s.fell || s.ruin || !(s.building || s.placed) || !FollowsFall(room,managed))return Fall::kNone;
     return s.placed ? Fall::kNow : Fall::kWait;
 }
-// The template part a built Preload's part `j` is: the j-th part `omit` kept (-1: none, j past them).
+// The template part the j-th part of what was built is: the j-th part `omit` kept (-1: none, j past them).
 inline int TemplatePart(std::uint32_t parts,std::uint64_t omit,std::uint32_t j) noexcept {
     std::uint32_t seen=0;
     for(std::uint32_t k=0;k<parts && k<kMostParts;++k) {
@@ -725,6 +736,19 @@ inline int TemplatePart(std::uint32_t parts,std::uint64_t omit,std::uint32_t j) 
         if(seen++==j)return static_cast<int>(k);
     }
     return -1;
+}
+
+// The template's parts a built Preload's records show broken off: `drawn(j)` 0 a hidden record, `entry(j)` which part of
+// what was built record j is (-1 none: the root, record 0 of every Preload).
+template<class Drawn,class Entry> std::uint64_t BrokenMask(std::uint32_t parts,std::uint64_t omit,std::uint64_t records,Drawn&& drawn,Entry&& entry) {
+    std::uint64_t broken=0;
+    for(std::uint64_t j=0;j<records;++j) {
+        if(drawn(j)!=0)continue;
+        const int at=entry(j);
+        const int k=at<0 ? -1 : TemplatePart(parts,omit,static_cast<std::uint32_t>(at));
+        if(k>=0)broken|=std::uint64_t{1}<<k;
+    }
+    return broken;
 }
 
 // What a prop is built as from its state: nothing (destroyed and the template has no `_gr` ground: nothing of it is
@@ -903,9 +927,11 @@ inline bool Marked(const State& s) noexcept { return s.destroyed || s.broken; }
 // (near to far or back) the outgoing side stays until the incoming one is in: `singlesIn` every member that can be
 // built placed, `farIn` the far model placed.
 // `keep`: the singles already placed stay (the far model not in yet), none more is built for it.
+// `held`: the player jumped away from it moments ago (kHoldMs): whole, it stands as it is, no far model made for it.
 struct Show { bool singles=false,farModel=false,keep=false; };
-inline Show UnitShow(bool hasFar,bool isNear,bool marked,bool singlesIn,bool farIn) noexcept {
+inline Show UnitShow(bool hasFar,bool isNear,bool marked,bool singlesIn,bool farIn,bool held=false) noexcept {
     Show s;
+    if(held && singlesIn && !isNear){s.keep=true;return s;}
     const bool wantSingles=isNear || (hasFar && marked);
     const bool wantFar=hasFar && !wantSingles;
     s.singles=wantSingles;
@@ -918,6 +944,146 @@ inline bool ItemWant(bool singles,bool keep,bool placed) noexcept { return singl
 inline bool BuildFirst(bool want,double dist,bool otherWant,double otherDist) noexcept {
     return want!=otherWant ? want : dist<otherDist;
 }
+
+// ---------------------------------------------------------------------------------------------------- let go and back
+// An item's life: idle (nothing laid out) -> queued (laid out, in the worker's batch) -> ready (its Preload built) ->
+// placed (its object attached) -> going (Delete asked, waited for to expire) -> idle. failed: not tried again until its
+// block is published anew; stuck: its object would not expire (what it holds waits for that among the leftovers).
+enum class ItemSt : std::uint8_t { kIdle,kQueued,kReady,kPlaced,kGoing,kFailed,kStuck };
+// What stood round the player when it jumped is held this long: neither handed to its far model nor let go with its block. A whole
+// city block takes some 50 ticks to build again (a worker batch of 32 a tick), and one who comes right back stood in it without walls.
+inline constexpr std::uint64_t kHoldMs=3000;
+// Whether a block is held when the player jumps: one live a tick ago (`tornNow`: let go in this very tick, before the jump was seen),
+// however often it was held before. One let go earlier was not near the player any more: its units' near is of then.
+inline bool HoldAnew(bool active,bool tearing,bool tornNow) noexcept { return active || (tearing && tornNow); }
+// A block's items let go, a share a tick: `take(i)` for each placed or ready one while `more()`, those held passed over until the hold
+// ends (`holding`). True: none left to take (the going ones may still be about).
+struct TearWalk {
+    std::size_t to=0;
+    bool passed=false;   // a held one was passed over
+    template<class StOf,class HeldOf,class More,class Take>
+    bool Step(std::size_t n,bool holding,StOf stOf,HeldOf heldOf,More more,Take take) {
+        if(passed && !holding){to=0;passed=false;}
+        for(;to<n && more();++to) {
+            const ItemSt st=stOf(to);
+            if(st!=ItemSt::kPlaced && st!=ItemSt::kReady)continue;
+            if(holding && heldOf(to)){passed=true;continue;}
+            take(to);
+        }
+        return to>=n && !passed;
+    }
+};
+// An item of a block wanted again while it was being let go: what still stands or is built stays, what is going goes on (then it is
+// idle: built again like any other), one given up on is tried anew, as a new record would.
+inline ItemSt BackSt(ItemSt s) noexcept { return s==ItemSt::kFailed || s==ItemSt::kStuck ? ItemSt::kIdle : s; }
+// A single still standing in a block that is back, felled by the room while nobody was there: what is left of it takes its place, no
+// collapse played for one who comes back to it. It is out of the draw at once, and taken down by the tick's share (TakeNearest).
+inline bool RuinAtOnce(ItemSt s,Fall room) noexcept { return s==ItemSt::kPlaced && room==Fall::kNow; }
+// `take` of each of `all` (`dist` to the player), the nearest first, while `more()`: what is left waits for the next tick. How many.
+template<class T,class More,class Take> std::size_t TakeNearest(std::vector<T>& all,More more,Take take) {
+    std::sort(all.begin(),all.end(),[](const T& a,const T& b){return a.dist<b.dist;});
+    std::size_t n=0;
+    for(;n<all.size() && more();++n)take(all[n]);
+    return n;
+}
+
+// ---------------------------------------------------------------------------------------------------- at the player's feet
+// What is wanted within this of the player is built and attached in the very tick (the ground under it is laid the same way): nobody walks into a building's place before the building. Only a landing has any; walking, it was built 500 m ahead.
+// The tick waits for the worker so long after each landing, no longer: kFeetWaitMs in all, whatever ticks it is spread over. At most the
+// two batches out and the landing's own are waited for, and a batch of 32 took no more than a frame in run 7 (1448 built in 46 ticks,
+// 750 ms): three frames at 60 fps. What is not there by then comes by the ordinary batches, the nearest first.
+inline constexpr double kFeetWaitMs=50.0;
+enum class FeetDo : std::uint8_t { kDone,kBegin,kWait };
+// What the landing's tick does next: `queued` of its buildings in a batch out, `idle` in none; `out` of `most` batches; `begin`: one more
+// may be tried (a slot is free, and no try has laid nothing out yet); `left` ms to wait.
+inline FeetDo FeetNext(std::size_t queued,std::size_t idle,std::size_t out,std::size_t most,bool begin,double left) noexcept {
+    if(!(left>0.0))return FeetDo::kDone;
+    if(idle && begin && out<most)return FeetDo::kBegin;
+    return out && (queued || (idle && begin)) ? FeetDo::kWait : FeetDo::kDone;
+}
+inline constexpr double kFootReach=10.0,kCloseReach=60.0;   // the second: what the probe reads apart (`SWPROP return close_ms`)
+// A prop's hull as a rectangle on the ground under its yaw (YawMatrix's rows: x (c, 0, -s), z (s, 0, c)), and its height over the prop's place.
+struct Footprint {
+    double x=0,z=0,yaw=0,lo[2]{1,1},hi[2]{-1,-1},foot=0,top=0;   // lo > hi: none
+    bool Holds(double wx,double wz,double margin) const noexcept {
+        const double c=std::cos(yaw),s=std::sin(yaw),dx=wx-x,dz=wz-z,u=dx*c-dz*s,v=dx*s+dz*c;
+        return lo[0]<=hi[0] && u>=lo[0]-margin && u<=hi[0]+margin && v>=lo[1]-margin && v<=hi[1]+margin;
+    }
+};
+inline Footprint FootprintOf(const TemplateView& t,const Prop& p) noexcept {
+    Footprint f;
+    f.x=p.x;f.z=p.z;f.yaw=p.yaw;
+    const std::uint32_t n=(std::min)(t.hull,kMostHull);
+    for(std::uint32_t i=0;i<n;++i) {
+        float v[3];
+        t.HullPoint(i,v);
+        if(!i){f.lo[0]=f.hi[0]=v[0];f.lo[1]=f.hi[1]=v[2];f.foot=f.top=v[1];}
+        f.lo[0]=(std::min)(f.lo[0],double{v[0]});f.hi[0]=(std::max)(f.hi[0],double{v[0]});
+        f.lo[1]=(std::min)(f.lo[1],double{v[2]});f.hi[1]=(std::max)(f.hi[1],double{v[2]});
+        f.foot=(std::min)(f.foot,double{v[1]});f.top=(std::max)(f.top,double{v[1]});
+    }
+    return f;
+}
+// Whether a prop is walls round a hollow (def types 1 and 11, a map's buildings): its collision is the faces alone, so one inside it
+// when it comes up is shut in for good. A tree or a clump (type 6) is trunks one walks between, whatever its hull's box holds.
+inline bool Hollow(const TemplateView& t) noexcept { return t.defType==1 || t.defType==11; }
+inline constexpr double kBodyTall=1.8,kBodyRadius=0.6,kRoofSkin=0.5;   // m; the last: feet this little under the roof stand on it
+// Whether a body with its feet at (wx, y, wz) would be shut in by a building coming up at `base` (world): within its hull's outline
+// (not only the rectangle round it) and its height.
+inline bool ShutsIn(const TemplateView& t,const Prop& p,double base,double wx,double y,double wz) {
+    if(!Hollow(t) || t.hull<3)return false;
+    const Footprint f=FootprintOf(t,p);
+    if(y>=base+f.top-kRoofSkin || y+kBodyTall<=base+f.foot || !f.Holds(wx,wz,0.0))return false;
+    // Outside a convex outline all its points lie within half a turn round the body.
+    const double c=std::cos(f.yaw),s=std::sin(f.yaw),dx=wx-p.x,dz=wz-p.z,u=dx*c-dz*s,v=dx*s+dz*c;
+    double angle[kMostHull];
+    std::uint32_t n=0;
+    for(std::uint32_t i=0;i<t.hull && i<kMostHull;++i) {
+        float q[3];
+        t.HullPoint(i,q);
+        if(std::hypot(q[0]-u,q[2]-v)>1.0e-6)angle[n++]=std::atan2(q[2]-v,q[0]-u);
+    }
+    if(n<3)return false;
+    std::sort(angle,angle+n);
+    double gap=angle[0]+2.0*kPi-angle[n-1];
+    for(std::uint32_t i=1;i<n;++i)gap=(std::max)(gap,angle[i]-angle[i-1]);
+    return gap<kPi;
+}
+// A building as WayOut sees it: `stands`: in the world already (what is under one there is its roof or its inside).
+struct Solid { Footprint at; bool stands=false; };
+struct Spot { bool ok=false; double x=0,y=0,z=0; };
+// Where one in the place of a building about to come up is put first: back along the line it came (to where it landed), the first
+// point with ground to stand on and in no building's footprint, this one's, any other's, those holding the landing too. `floor`
+// (x, y, z, &h): the standing surface nearest height y there (a crater's bottom, a bridge, a platform), false: none. The height goes
+// along with the way walked, so under a bridge it stays under it. None within kWayMost: not ok.
+inline constexpr double kWayStep=0.25,kWayMost=64.0;
+template<class Floor> Spot WayOut(double landX,double landZ,double x,double y,double z,const std::vector<Solid>& solid,Floor floor) {
+    const double d=std::hypot(landX-x,landZ-z);
+    for(double at=0.0;;at+=kWayStep) {
+        at=(std::min)(at,(std::min)(d,kWayMost));
+        const double px=d>0.0 ? x+(landX-x)*at/d : x,pz=d>0.0 ? z+(landZ-z)*at/d : z;
+        bool in=false,under=false;
+        for(const Solid& s:solid)if(s.at.Holds(px,pz,kBodyRadius)){in=true;under=under || s.stands;}
+        double h=0.0;
+        if(!under && floor(px,y,pz,h)) {
+            if(!in)return {true,px,h,pz};
+            y=h;
+        }
+        if(at>=d || at>=kWayMost)return {};
+    }
+}
+
+// The parts of a template a single still has, `gone` the bits of those broken off or left out.
+inline std::uint32_t PartsLeft(std::uint32_t parts,std::uint64_t gone) noexcept {
+    std::uint32_t n=0;
+    for(std::uint32_t i=0;i<parts && i<64;++i)n+=gone>>i&1u ? 0u : 1u;
+    return n;
+}
+// % of all the machine's processors that the others took: busy without this process's own time.
+inline double OthersShare(std::uint64_t idle,std::uint64_t busy,std::uint64_t own) noexcept {
+    return idle+busy ? static_cast<double>(busy>own ? busy-own : 0)*100.0/static_cast<double>(idle+busy) : 0.0;
+}
+
 // Whether a step of the tick takes its next item: `done` so far, `least` whatever the time (it always gets on), else while the
 // tick, all its steps together, is within the frame's budget.
 inline bool StepMore(std::size_t done,std::size_t least,double tickUs,double budgetUs) noexcept { return done<least || tickUs<budgetUs; }

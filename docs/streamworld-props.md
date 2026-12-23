@@ -4,13 +4,13 @@
 
 纯逻辑在 `src/streamworld_props_logic.h`（离线检查 `tools/streamworld_props_check.cpp`），表格式的 Python 侧在 `pylib/streamworld_props.py`（读 / 写 / 校验，规则与 C++ 一致，`tests/streamworld_props_test.py` 让两边读同一份字节对账），测试生成器 `tools/streamworld_props_gen.py`。
 
-## 1. 物件表 `Mods/MAP/<MAP>.PROPS`（SWPR v5）
+## 1. 物件表 `Mods/MAP/<MAP>.PROPS`（SWPR v6）
 
 安装期生成，运行时整份读入。小端，偏移从文件头算：
 
 | 段 | 内容 |
 |---|---|
-| 头 32 B | `SWPR`、u32 版本 5（v1..v4 拒收；v4 的部件 vec3 / vec4 读错了位置，整栋偏 16 m）、u32 模板数、u32 桶数、u32 物件数、u32 模板段字节数、u32 远景组数、u32 保留 0 |
+| 头 32 B | `SWPR`、u32 版本 6（v1..v5 拒收；v5 没有部件旋转；v4 的部件 vec3 / vec4 读错了位置，整栋偏 16 m）、u32 模板数、u32 桶数、u32 物件数、u32 模板段字节数、u32 远景组数、u32 保留 0 |
 | 模板段 | 模板首尾相接，每个 16 字节对齐（见下） |
 | 桶 16 B/个 | i32 bx、i32 bz（`floor(世界坐标 / 1024)`，与地形块同一网格）、u32 首个物件、u32 个数；按 (bx, bz) 升序、不重复、不空，物件按桶序首尾相接、覆盖全部 |
 | 物件 48 B/个 | u64 id（稳定、唯一、非 0、最高位为 0：联机楼标识用 2^63 \| id，§9）、f64 x、f64 dy、f64 z、f32 yaw（弧度，[-π, π]，绕 +y）、f32 scale（只许 1.0：原版尺寸）、u16 模板、u16 flags 0、u32 远景组号 + 1（0＝不属于任何组）；桶内按 id 升序 |
@@ -19,13 +19,14 @@
 **模板**＝一个原版地图记录的完整形状，表里自带，运行时只靠表就能拼出碎片，不读包里的 mapb / mapo：
 
 - 头 856 B：u32 大小、u32 部件数（1..64）、u32 SGO 字节数、i32 def 类型（def +0）、f32 耐久（def +0x18）、f32 条目 +0xC、u32 轮廓点数（0 或 3..16）、u32 结构字节数（0＝无，§9）；48 B 名字（ASCII `[A-Za-z0-9_.-]`，表内唯一）；64 个 UTF-16 单元的 def 名；0x48 B 原版记录（def / 位置 / 链表 +0x2C / GUID +0x34 清零，由插件写）；3×64 UTF-16 的 map.mapo 条目名（+0x10 `_gr` 地面模型、+0x14 其碰撞、+0x18）；16×(f32 x, y, z) 轮廓点（模板自身坐标系：物件 yaw 之前、从底面起，|分量| ≤ 1000，未用的槽 0）。
-- 每个部件 816 B：i32 kind、f32 +0x1C / +0x24 / +0x2C、u32 向量标志（bit0 +0xC vec3、bit1 +0x10 vec4）、vec3（部件在本物件坐标系里的平移，画面和刚体都乘它；生成的楼恒 0）、vec4、6×64 UTF-16 名字（+4 碰撞、+0x14 `_hk` 模型、+0x18 `_hk` 碰撞、+0x20 模型、+0x28 / +0x30 LOD）。
+- 每个部件 836 B：i32 kind、f32 +0x1C / +0x24 / +0x2C、u32 向量标志（bit0 +0xC vec3、bit1 +0x10 vec4、bit2 +8 旋转）、vec3（部件在本物件坐标系里的平移，画面和刚体都乘它；生成的楼和远景低模恒 0）、vec4、旋转 4×f32（单位四元数 x, y, z, w，绕部件自己的位置，先转再平移，`0x157DB8`；指针为 0 时原版取不转）、i32 +0x38（`0x157ED5`：2 或 4..9 时这个部件的碰撞改用小物件那一层 `0x106110`＝20）、6×64 UTF-16 名字（+4 碰撞、+0x14 `_hk` 模型、+0x18 `_hk` 碰撞、+0x20 模型、+0x28 / +0x30 LOD）。
 - 然后是整份 SGO（`sgo.read` / `sgo.write` 重排过，自带偏移），再是结构（§9，可无），最后补 0 到 16 对齐。
 
 取舍：
 
 - **模板是记录不是 def**：同一个 def 在不同记录里部件表不同（NW_KITAGUNICITY 的 com_ym_bd7040.mosb 8 部件，别处同名 def 部件数不同），所以按记录取。带链接记录（+0x2C）的拒收。
 - **dy 相对基础地面** `streamworld::Ground(x, z)`：换高程数据时表不用重出。挖坑（Edits）不抬放物件，建筑立在基础地面上。
+- **部件的旋转和 +0x38 照抄不拒收**（2026-12-23）：原版 50 张地图 648,712 个部件里 17.5 万个是转过的，我们抄的 10 栋测试楼有 6 栋带转过的部件（90° / 45° / 180°），拒收就没有样楼了；v5 把它们都摆成不转。+0x38 非零只有 2,604 个（全是 6），我们抄的记录全是 0，同样照抄。生成的楼不带 donor 的这两项。
 - **资源与表分离**：模板点名的 .mdb / .hkt（及模型绑定的贴图）在附加包里，包索引按名开（`src/map_packs.h`，名字按 ASCII 大小写折叠比较，见 §5）。一个模板要的名字最好全在同一个包里，生成器校验这一点。
 - **类型**：表不单设「可破坏 / 静态」字段，模板的 def 类型和耐久就是原版判据。v1 只收 `.mosb` def（Preload_Structure：工厂 `0x111C50` 走的那条，部件 / `_gr` / 破坏都按它）；`.mdx` 等其它 def 两边都拒收，要用时另起版本。
 - **没有 `_gr` / `_hk` 的模板是合法形态**，不是缺资源：条目名可以全空（没有废墟地面），部件可以只有模型 + 碰撞（没有 `_hk` 碎块）。真实建筑生成器 v1 的楼就是这样。运行时照常建；这类模板「已毁」时不留任何东西（整栋消失），被当场打坏时原版没有碎块可落。
@@ -63,12 +64,20 @@
    - 低模挂上记 `SWPROP far in group= block=`；单栋按状态重建时记 `SWPROP replay`。
    - 一块想要的项都挂上时记 `SWPROP ready block= singles= fars= ms=`，ms 是从发布到挂齐，就是玩家能看到的弹出延迟；同一行带 `own_bodies`（挂上项自有的碰撞体数；不再记全世界活体数差 `bodies_delta`：它把同时进出的地形块和别的块也算进去，首次实机里出现过负数）。
    - 造好之后若原点变了（地图平移）或该物件的状态变了（别处来的事件），在游戏线程上用新位置 / 新部件集重建这一项再挂。
-6. **拆除**（块回收，或从未发布的块离开预取范围 + 512 m 滞回**持续 2 s**，跳跃时立刻：前瞻随速度摆动不再让块放了又租）：所有项分摊到多个 tick 撤下（同一预算，每 tick 所有块合起来至少 16 个，过期后的注销也算在内；以前一 tick 撤完，1448 栋的块要 14–17 ms）→ 等 weak_ptr 过期 → 注销 `0x1243D0` → Preload、碎片、记录槽位进退役队列（退出剔除 → 等栅栏 → 释放）→ 放租约，包由 map_packs 在无人持有时关。记 `SWPROP gone ... own_bodies=`（过期后仍在物理世界里的自有碰撞体，应为 0）。拆的过程中块又发布回来：拆完立即重开一条记录；工作线程的批里还有这块的项时记录留到批完成。
+6. **拆除**（块回收，或从未发布的块离开预取范围 + 512 m 滞回**持续 2 s**，跳跃时立刻：前瞻随速度摆动不再让块放了又租）：所有项分摊到多个 tick 撤下（同一预算，每 tick 所有块合起来至少 16 个，过期后的注销也算在内；以前一 tick 撤完，1448 栋的块要 14–17 ms）→ 等 weak_ptr 过期 → 注销 `0x1243D0` → Preload、碎片、记录槽位进退役队列（退出剔除 → 等栅栏 → 释放）→ 放租约，包由 map_packs 在无人持有时关。记 `SWPROP gone ... own_bodies=`（过期后仍在物理世界里的自有碰撞体，应为 0）。拆的过程中块又要用（再发布，或进了预取范围）：不等拆完，当场转回 live（`BringBack`，`SWPROP back`）。
+   - **拆到一半回来**（2026-12-23；以前只置 `again`，拆完才重开，2000 件的块最坏约 2 s 连碰撞一起缺）：还立着的、已造好的原样留用，障碍、注册、租约不动；已 Delete 的过期后按正常预算补建；放弃过的重试；状态表从头再过一遍，离开期间倒的按废墟重造（`RuinAtOnce`，日志 `felled=`），不当着回来的人补播一次倒塌：当场全部退出绘制（`LeaveCulling`，不会露出完好的楼），再由 `UnseenStep` 按每 tick 的份额撤下，近的先撤、排在别的放手之前，对象一过期就造废墟，已拆的不再造。租约本来就留到拆除最后，包没关过。房间原点变了的块回来时，按旧原点立着的件按同一份额换掉。
+   - **刚瞬移走的那片先留 3 s**（`kHoldMs`、`HoldNear`）：玩家起跳时在近处的单位这段时间既不拆，也不换低模（`TearWalk` 先跳过它们，块里别的照拆）。全拆再造要约 50 个 tick（第 6 轮：离开 30 s 回来，约 1400 件缺 750 ms，工作线程一批 32 件是瓶颈），所以只加快补建达不到 200 ms，得留着。每次起跳都重新计 3 s（`HoldAnew`）：块在起跳前一刻还是活的，或正是这一 tick 才开始拆的；早就在拆的不算，它的「近处」是那时的。
+   - **离开超过 3 s 才回来的**（2026-12-23）：整片补齐仍是那个量级，所以先补要紧的。批次和挂接按每栋自己的占地距离排（以前按所在远景组的距离，同组成员不分先后）。玩家 10 m 内（`kFootReach`）想要的单栋在当个 tick 造好并挂上：等在外的批次，自己的排在后面（仍在工作线程，仍过 `Gate`）。每次落地总共只等 50 ms（`kFeetWaitMs`：至多要等在外的两批加自己的一批，第 7 轮 46 个 tick / 750 ms 造完 1448 件，一批不超过一帧，合三帧）；到点没造好的、记录槽位用完（件停在 idle：不试，也不为它等空在外的批次）的都留给正常批次，工作线程卡死也只多这 50 ms。记 `SWPROP feet n= later= us= waited_ms= of= limit= slots= after_ms=`（`of` 是这次落地还剩的额度）；同落点地面当场铺（`LayStanding`）一个道理，飞在楼顶 10 m 以上的不算。有人站在位置上的楼先不挂，见下一条。
+   - **不把人关进补建的楼里**（2026-12-23，`RoomFor`，每栋挂上之前问一次）：楼的碰撞体是网格（`hknpCompressedMeshShape`，只有各个面，里面是空的），角色靠求解器接触移动（`docs/dreadnought-plan.md` 的步行控制器一节），所以碰撞出现时整个人在里面的，离墙面远就没有接触、没有东西推他，也走不出来，除非楼倒。原版的楼任务一开始就在，这种情形不会发生，我们没有找到它替嵌入单位做的任何处理（没有实机试过把单位关进去）。规则：
+     - 只管空心的（def 类型 1、11 的楼）；树和树丛（类型 6）只有树干，人本来就走在里面。「在里面」＝在占地凸包之内，且在楼底和楼顶之间（`ShutsIn`）；站在楼顶、桥上、天上的不算。
+     - 本机玩家活着、步行：沿来路（到落点的直线，最多 64 m）每 0.25 m 找一点，要有真正能站的地面，并且不在任何楼的占地里（包括这栋、别的楼、盖着落点的楼，`WayOut`）；找到就挪过去、同一 tick 挂楼，记 `SWPROP out`。站立面用 `MapGroundNear`（原版地图射线，第 22 层，只碰 15–20 和 26 层，跳过会动的刚体，头顶 2.5 m 要空），取离走过来的高度最近的一层，所以弹坑、桥面、桥下、平台都对。按层表核过（`tests/layer_check_test.cpp`）：这条射线碰的地图层，士兵步行的身体（层 1，`HumanBase` 构造 `0x56A5C0`）全都碰，所以它给的面一定托得住人；单位的身体都不在这些层上。头顶那一段依赖过滤器（`docs/bigworld-re.md` §5）：没有过滤器时站在那里的人自己就会挡住它。
+     - 找不到点、玩家在载具里（`StreamWorldAboard` 看载具本身；`human+0x380` 的 `0x80` 在指挥视角下步行也会置位，不能用），或者里面是 NPC、敌人、载具、别的机器的玩家（`StreamWorldBodies`，不归我们挪）：这栋先不挂，记 `SWPROP waits id= for=`，等位置空了再挂，记 `SWPROP waited ms=`；其它楼照常。它所在的远景组若已有低模在场，低模留到这栋挂上为止。`SWPROP ready` 带 `waits=`，等着的不算缺楼。死了的玩家不管。判断只看位置，不看层：`MonsterBase`、`FlyingDyno`、`ShellFish`、501 的行走体在层 4，本来就穿楼（层 4 不碰 15），关不住，但也会让楼等它走开；只是晚出现，不会出错。
+     - 刚刚还立在那里、只是换原点或拆到一半回来而重挂的（`Item::stood`）不问：位置上的人本来就和它共处。
    - **退役而不是当场释放**（2026-12-15，瞬移 4344 m 后渲染线程 purecall 崩溃）：渲染线程画上一帧时游戏线程已在跑下一帧的步进（帧末 `0x111CC20` 录一条置位命令再等它），这次绘制沿 `RenderModelGroup` 的单元链表（`0x175C67` 对每个单元调 vtable 槽 1）走 Preload 的 RenderObject 单元（Preload +0xC0 / +0x180 / +0x240）。原版任务中途从不释放 Preload；插件在对象过期的同一帧 / 下一帧就 `DropStrong`，单元析构把 vptr 打回抽象基类 `MapRenderer::ModelRenderer::RenderUnit`（`0x176B9C0`，槽 1 是 purecall）并释放，正在画的那一帧就 abort。现在 `FreeItem` 把 Preload、碎片（对象和 Preload 都从它读）和记录槽位一起压进 `RetireQueue`（`streamworld_props_logic.h`），盖上渲染栅栏的完成计数（`frame_pacing.cpp` `RenderFencesPassed`，每次栅栏等待成功 +1），计数再前进 `kRetireFences`=2 次后才释放，在 tick 末尾、每 tick 至少 16 个、其余用挂接剩下的预算（以前在 tick 开头一次放完：2026-12-22 第五轮瞬移 6.5 km 后一次放掉约 1900 个，与之同窗的最长 tick 是 12.2 ms，其中 `setup` 11.7 ms）；就绪项因原点平移 / 部件变化重排（`Relay`）也是新分配碎片、旧的一对退役，不再原地覆写。渲染栅栏钩子没装上时物件整体拒绝（`SWPROP refused: the render fence wait is not in`）。队列容量预留 2 × kMostLive（每项至多占一个槽位加一次重排），满了只会留着不放并记一行。任务结束时队列里的和 stuck 一样留给旧地图。summary 带 `retired=`（在队列里）和 `retired_freed=`（本图累计释放）。
    - **先退出剔除再等栅栏**（2026-12-22，实景地点 200 m/s 飞行时剔除线程 purecall 崩溃）：Preload 的构造就把三个渲染对象登记进 Umbra（`0x157580` → `0x10A230` 排队，下一步开头 `0x705A60` → `0x11D9C0` 执行），与挂没挂接无关；原版退出剔除只在 Preload vtable 槽 1（`0x159370`，对三个各调 `0x11B2880`），由 MapObject 的析构调。所以**造好但从未挂接**的（不再要的 ready 项、`Relay` 换下的旧件、挂接失败的）放掉时仍在 Umbra 里，栅栏过后的下一次剔除就把 `setResult` 打到已释放的单元上。契约：登记已执行（构建线程的在批完成时、游戏线程造的在造完当场执行，都不进原版队列）→ `0x11B2880` 摘掉三个 → 摘除之后再过 2 次渲染栅栏 → 才释放。`ReleaseRetired` 按这个次序走（`map_spawn.h` `CullingSettled` / `LeaveCulling`，对已由对象析构摘过的是空操作），`RetireQueue` 从摘除那一刻起数栅栏；summary 带 `retired_culled=`。探针 `streamworld_objects.cpp` 同样多一个 `kUndraw` 阶段。
    - **任务结束时真正释放**（2026-12-22 改；以前搁置不放，Preload 引着包，包永远关不掉，换几张图就用光 32 个包槽）：脚本 `FreeResourceGroup(2)` → `0x70E330` 依次放资源组、清渲染、`0x119290` 清图；那时场景对象已由场景重置析构。插件在它最前面（`mission.cpp` ReleaseGroupHook → `StreamWorldPropsSceneOver`）等构建线程、放名字引用、障碍和租约；对象已过期的件退出剔除，用 `0x111CC20` 同步等两次渲染栅栏后释放；接着 `mappacks::SceneOver` 把没人用的包一次关完。重来（RETRY，图不换）走同一段。重来时对象还活着的留在 `left` 等它过期；任务结束时图马上就没，那时还活着的只能丢下（记 `are lost`，正常不该出现）。日志：`SWPROP scene over: ... waiting for their objects=0 for the draw=0`、`MAPPACK scene over: closed= still_open=0`；没关掉的逐个记 `MAPPACK scene over: <包> still open, users= referencers=`。退场时脚本会放好几次资源组，看下一次开包前的最后一行，`still_open` 不为 0 就判失败（`streamworld_analyze.packs_left`）。
    - 每 10 s 一行 `SWPROP summary`（各阶段块数、在场单栋 / 低模、最坏弹出延迟 / 单帧耗时、事件数、AI 障碍的累计登记 / 撤销 / 在持、泄漏碰撞体、近处缺栋的帧数、楼层结构登记数 `regs` / id 索引数 `reg_ids` / 没有对应近处物件的登记 `reg_orphans` / 探针登记 `probe_regs` / 坍塌状态数 `collapse_states`；分析器要求 `regs == reg_ids`、`reg_orphans == 0`、`collapse_states ≤ regs + probe_regs + 64`）。
-7. 位置：游戏坐标 = 世界坐标 − 物理原点；y = Ground + dy − 原点 y。原点平移由地形运行时处理，挂着的物件随地图对象一起平移。
+7. 位置：游戏坐标 = 世界坐标 − 物理原点；y = Ground + dy − 原点 y。原点平移时 shiftWorld 只搬碰撞体，已挂物件的渲染矩阵不跟着动（`streamworld-objects-re.md`）。所以按旧原点立着的件由 `Settle`（`OtherOrigin`）按每 tick 的份额撤下，再按新原点造；`TakeHooks` 收到新原点时把所有块的 `heldUntil` 清零，滞留只留按当前原点立着的单位，否则正在拆、又被滞留的楼不走 `Settle`，会在旧坐标上留下幽灵楼。
 
 ## 4. 破坏状态
 
@@ -174,21 +183,23 @@ python tests/autopilot/streamworld_props_run.py [--dist 100000] [--speed 200] [-
 | 近处挂齐 | 第一个窗口之后每个 `SWPTEST near` 的 missing_frames = 0：人到之前近处已挂齐（前瞻线段随速度放大）；报告最高速度 |
 | 跳跃后挂齐 | 每个 `SWPTEST jump` 的 missing_ms ≤ 2500（预取看不到传送，从开包算起：开包 0.5–1 s + 造 + 挂；这是暂定上限，以下一次实测的最大值校准） |
 | 远景 | 表里有远景组时至少一条 `SWPROP far in`；某组成员的 destroyed 事件之后，该组的低模不再挂上（§8.3） |
-| 帧耗时 | 第一个窗口之后每个 10 s 窗口 p99 ≤ 50 ms；超了而慢帧不是本插件的（tick 超 4 ms 的不过半、tick p99 ≤ 2 ms、慢帧不是集中在构建线程跑的少数帧里）只记 NOTE；插件 tick p99（墙钟）> 2 ms 一律不通过：本线程自己的处理器时间也超、没量到，或机器没过载（那就是在等我们自己的东西），判 FAIL；处理器时间没超而机器在**同一个窗口**里过载，判「INVALID（无效，需重测）」|
+| 帧耗时 | 第一个窗口之后每个 10 s 窗口 p99 ≤ 50 ms；超了而慢帧不是本插件的（tick 超 4 ms 的不过半、tick p99 ≤ 2 ms、慢帧不是集中在构建线程跑的少数帧里）只记 NOTE；插件 tick p99（墙钟）> 2 ms 一律不通过：本线程自己的处理器时间也超、没量到，或机器没被别的进程压过载（那就是在等我们自己的东西，或游戏自己占满了机器），判 FAIL；处理器时间没超而机器在**同一个窗口**里过载，判「INVALID（无效，需重测）」|
+| 走了马上回来 | 真实地点作战段（`probe streamworld away`）：离开 30 s 回来之后再瞬移出去 1 s 就回。`SWPROP return near= missing= missing_ms= bodies_ms= whole=` 量近处半径内缺楼 / 缺碰撞到哪一刻为止（不看块在哪个阶段，没有记录的块里的件也算缺）；要求 whole=1，两个时长都 ≤ 200 ms（60 帧下 12 个 tick，工作线程最多补 380 件：允许补一小片，不允许整片重造）。返回的计时只在 `Debug=1` 或探针开着时跑 |
+| 离开 30 s 回来 | 同一段探针的第一次返回：`SWPROP return` 的 `close=`（玩家 60 m 内应有的单栋数，要求 > 0）和 `close_ms=`（其中缺楼或缺碰撞的最长时长，≤ 200 ms），whole=1；`SWBATTLE nudge moved= ms=`：回来后 1 秒内朝四个方向各推 250 ms，至少挪动 0.5 m，否则判被卡 |
 | 拆除 | 每个 `SWPROP gone` 的 own_bodies = 0（碰撞体全部离开物理世界） |
 | 寻路障碍 | 每条 summary：`obstacles_in − obstacles_out = obstacles_live`（每个登记的恰好撤一次）；最后一条 obstacles_in > 0；`in_world` ≥ 90% `held` |
-| 破坏重放 | 被毁 id 有 `SWPROP fell`（槽 14 当场记到）和 destroyed 事件；它的块在破坏之后有 `SWPROP teardown`（探针只挑回收过的块），且之后的 replay 为 destroyed=1、flag=1（槽 15 拒绝，不再播倒塌）——没有远景组的物件只在近处出现（§8.1），回收后只有 watch 行显示它又进了近处（want=1 或 dist ≤ 近处半径）才要求重放，没再进近处的记一条 note 不判；有组的回收后一律要重放；watch 行没有 want= 或 dist 为负（没量到，旧日志里块记录不在时就是 -1）的不当作「没再进近处」，判失败；有 `_gr` 时 render ≠ 0（地面模型已登记绘制；游戏线程当 tick 重建的废墟（Succeed / Relay）其 replay 行在下一 tick 记：Preload 构造只把 umbra 注册入队，`0x11D9C0` 在下一步 `OnWorldStepBegin 0x705A60` 才冲刷，当 tick 读必为 0），无 `_gr` 时 none=1；没有 `SWPROP let go ... fell=0`（没倒的对象被原版放掉） |
+| 破坏重放 | 被毁 id 有 `SWPROP fell`（槽 14 当场记到）和 destroyed 事件；它的块在破坏之后有 `SWPROP gone`（探针只挑回收过的块），且之后的 replay 为 destroyed=1、flag=1（槽 15 拒绝，不再播倒塌）——没有远景组的物件只在近处出现（§8.1），回收后只有 watch 行显示它又进了近处（want=1 或 dist ≤ 近处半径）才要求重放，没再进近处的记一条 note 不判；有组的回收后一律要重放；watch 行没有 want= 或 dist 为负（没量到，旧日志里块记录不在时就是 -1）的不当作「没再进近处」，判失败；有 `_gr` 时 render ≠ 0（地面模型已登记绘制；游戏线程当 tick 重建的废墟（Succeed / Relay）其 replay 行在下一 tick 记：Preload 构造只把 umbra 注册入队，`0x11D9C0` 在下一步 `OnWorldStepBegin 0x705A60` 才冲刷，当 tick 读必为 0），无 `_gr` 时 none=1；没有 `SWPROP let go ... fell=0`（没倒的对象被原版放掉） |
 | 地面开关 | 不判，只供定位：地图的导航图到位或换了一张时记一行 `SWPROP ground graphs= opened= standing= not_in_every_graph=`，此时按状态表整张重放。导航图没到位时站着的楼不标「地面变了」（那个标记整个任务不撤，会让士兵一直走栅格）；开地成功了才记账，AI 管理器不在时下次再开。换图按元数据指针加一个局序号（取新表、任务重置各加一）认，同一地址上的新图也认得出；开过的记录不忘，同一张图留到下一局时会关回去。`0xEC160` 特征不符时只记一行 `AIGROUND refused`，开地从此关闭，不再逐 tick 重试 |
 | 部件 | 被打掉的部件在之后的 replay 的 omit 里 |
 | 内存 | racetrack 的 `SWMEM phase=lap` commit：第 2 圈起逐圈差的中位数 ≤ 1 MB，至少 6 个差；最大单步只报告不判（测试场自己有一次性约 62 MB 台阶） |
-| 逐层坍塌 | `storeys=1`（带 `--place` 时默认）：玩家附近一栋至少 3 层的楼被打掉最下层，`BUILDING` 日志按裂开、从低到高分批放下、粉尘、原版碎块判，终态记进 `SWPROP state`。爆心用地图射线找到一面墙、放在墙外 1 m（`src/streamworld_fall_logic.h`；楼的碰撞只有外壳，轮廓中心下方可能离每面墙都超出 3.2 m）。3 s 内没有新的塌落状态时，在另一面墙外再打一发并记 `SWPTEST storeys again`；判据仍按第一发判，只多说明第二发塌没塌。打之前记这栋楼每个刚体一行 `SWPTEST body part= body= added= kind= layer= at= off=`，每面墙一行 `SWPTEST side`（`fixed` / `map` / `building` 三种射线的米数，`wall=` 是墙的层，`layers=` 是 0–31 层逐层再打一次，记「层:米数:命中刚体的层」，`wrong=` 是与 EDF.dll 层表不符的层）；再一行 `SWPTEST groups`：对一个带碰撞组的刚体打异组、同组不碰、同组相碰三条射线。逐层与层表不符或组规则不符都不通过（`tests/autopilot/world_fit.py`） |
-| 站位 | `storeys=1` 时：走位开始前看一遍已挂的每栋多层楼，`SWPTEST stand buildings= bodies= not_added= not_fixed= away= most_off= worst=`。每个刚体都已进物理世界（不算还在排队的）、是固定体、位置就是楼在表里的位置（差 ≤ 0.05 m）；任一不满足不通过 |
+| 逐层坍塌 | `storeys=1`（带 `--place` 时默认）：玩家附近一栋至少 3 层的楼被打掉最下层，`BUILDING` 日志按裂开、从低到高分批放下、粉尘、原版碎块判，终态记进 `SWPROP state`。炸之前先把镜头固定在楼外高处对准它（`SWPTEST storeys view`），等它画出来再炸：原版不给超过 1 s 没画过的楼造碎块，命中行和 `BUILDING DEBRIS request` 都带 `drawn_ms=`，超过 1000 时失败原因会写明不在画面里（仍判失败）。爆心用地图射线找到一面墙、放在墙外 1 m（`src/streamworld_fall_logic.h`；楼的碰撞只有外壳，轮廓中心下方可能离每面墙都超出 3.2 m）。3 s 内没有新的塌落状态时，在另一面墙外再打一发并记 `SWPTEST storeys again`；判据仍按第一发判，只多说明第二发塌没塌。打之前记这栋楼每个刚体一行 `SWPTEST body part= body= added= kind= layer= at= off=`，每面墙一行 `SWPTEST side`（`fixed` / `map` / `building` 三种射线的米数，`wall=` 是墙的层，`layers=` 是 0–31 层逐层再打一次，记「层:米数:命中刚体的层」，`wrong=` 是与 EDF.dll 层表不符的层）；再一行 `SWPTEST groups`：对一个带碰撞组的刚体打异组、同组不碰、同组相碰三条射线。逐层与层表不符或组规则不符都不通过（`tests/autopilot/world_fit.py`） |
+| 站位 | `storeys=1` 时：走位开始前看一遍已挂的每栋多层楼，`SWPTEST stand buildings= parts= bodies= lacking= not_added= not_fixed= away= most_off= worst=`。每栋现有的部件个个都有刚体（`lacking` 是不够的栋数，逐栋另记一行 `SWPTEST stand lacks`；只比总数时多的会盖住少的）；每个刚体都已进物理世界（不算还在排队的）、是固定体、位置就是楼在表里的位置（差 ≤ 0.05 m）；任一不满足不通过 |
 | 走位 | `SWPTEST path` 的 walkers > 0、arrived = walkers、inside = 0（下文） |
 | 卡住 | 最后一条 summary 的 stuck = 0 |
 
 走位判据（`probe swprops walk=N`，跑法默认 3；`src/streamworld_walk.cpp`，纯逻辑 `src/streamworld_walk_logic.h`）：跑道开始前，等近处物件挂齐，在离玩家最近的 N 栋独立物件（轮廓短边 ≥ 6 m、长边 ≤ 60 m，四周 5 m 内没有别的物件）两侧各造一名支援兵（离轮廓 = 移动命令的到达半径 `NpcOrderReach`（6 m + NpcGuardRadius / 2，默认约 13 m）+ 3 m，两端也不落在别的物件里；2026-12-22 之前只有 4 m，人还没过楼命令就算完成、在楼前站岗，6 人里 5 个这样停下被判成没到；到达判据同一个半径 + 1 m），用地图面板的移动命令让他走到对面。直线必然穿过轮廓。每帧判他跟着的路径（原版导航网格的拐点，或插件栅格寻路的路点，取当时在用的那个）每一段和他的站位；深入轮廓超过 1 m、且该点头顶有楼（地图射线从楼顶往下打，停在脚下高度 + 1.5 m 以上）算 inside。轮廓是可见部件的外盒：屋檐和招牌会伸到人行道上方，L 形楼的凹口也在盒里而那里是空地，所以盒内还要问头顶（2026-12-23 前只看盒子）。最多 90 s，走完撤掉士兵，跑道才开始。日志是每人一行 `SWPTEST walker id= arrived= left= points= inside= deepest= navmesh= grid= body= at= goal= path= changed= searches=`（navmesh / grid 是各走法的帧数；body 是人自己站得最深的一次，与路径线段分开；path 是原版寻路最后的答复，searches 是搜路失败后插件让它重搜的次数），第一次进轮廓时另记 `SWPTEST leg inside`（人在哪、是哪一段、当时走的哪套）和汇总 `SWPTEST path asked= walkers= arrived= lost= points= inside=`。没走到的（或 inside > 0 的）另记 `SWPTEST stuck`：站位、`cut`（每张导航图里都有这栋楼自己的地面），再各一行 `ray=under / over / next / goal`：脚下、头顶、朝下一个拐点、朝目标的第一个命中，带刚体号、层、动静和它是哪个物件的（`owner`，0 = 地形或单位）。这条只判士兵；敌人没有单独造来走：它们用同一套原版寻路代理和同两个 ai::World，障碍是否进了 world 由上表 `in_world` 判。
 
-## 8. 分级：近处单栋 + 远景合并低模（SWPR v3）
+## 8. 分级：近处单栋 + 远景合并低模
 
 ### 8.1 规则
 
@@ -244,9 +255,9 @@ python tests/autopilot/streamworld_props_run.py [--dist 100000] [--speed 200] [-
 - 能归给我们的（推断）：`setup` 的 11.7 ms（04:02:12）和 57.5 ms（04:12:04）所在窗口里都有一次 6.5 km 级瞬移，约 1900 / 1700 个退役件在栅栏过后一次放完；那两个窗口里没有导航图重放，排除 `GroundStep`。另两次 `setup` 峰值（04:09:26 的 12.1 ms、04:10:48 的 5.4 ms）之前只拆了几十件，更像被抢占，分不清。`leases` / `blocks` 里过期件的注销同样不设上限。都已改成分摊。
 - 单件挂接在那轮最高 2.2 ms，以前的 10–26 ms 没有重现。以后超过 2 ms 会记 `SWPTEST attach worst us= cpu_us= far= template=`。
 - 现在探针开着时逐阶段另记本线程的处理器时间（`src/thread_cpu.h`，`QueryThreadCycleTime`，开探针时对墙钟标定一次；`GetThreadTimes` 只有 15.6 ms 的粒度）。`SWPTEST frames` 新增 `tick_cpu_p99_us` / `tick_cpu_max_us`（-1：没标定成）、`machine_cpu` / `machine_cpu_peak`（全机忙碌 %，整窗 / 最忙的一秒）、`commit_free_mb`（窗内最低）、`commit_grew_mb`（页面文件变长）、`faults`。`SWPTEST tick worst`（墙钟最长）和 `tick dearest`（处理器时间最多，> 2 ms 才记）各带两套分阶段数。
-- 「过载」：整窗忙碌 ≥ 80%，或最忙的一秒 ≥ 90%，或提交内存最低 < 2 GB，或页面文件在窗内变长。
+- 「过载」只算别的进程造成的：全机忙碌扣掉游戏自己的处理器时间（`GetProcessTimes`，`others_cpu` / `others_cpu_peak`）后整窗 ≥ 80% 或最忙一秒 ≥ 90%；或提交内存最低 < 2 GB，或页面文件在窗内变长，这两项都先扣掉游戏自己在窗内涨的提交（`game_grew_mb`）。日志没有 `others_cpu` 时不算过载，判 FAIL。
 
-## 9. 生成楼的逐层坍塌（SWPR v4，2026-12-15，离线验证，未实机）
+## 9. 生成楼的逐层坍塌（2026-12-15）
 
 实机判据已自动化：`probe swprops storeys=1` 和 `probe swobj row=sample shot=1`，都在 `tests/autopilot/bigworld_run.py` 里（`docs/streamworld-re.md` §14.7），还没跑过。跑 2 有 11 个窗口 p99 74.6–585.9 ms，当时插件自己最慢一帧 0.8 ms，没有分阶段计时所以归因不了；之后加了计时和归因规则，同一条命令复验。
 

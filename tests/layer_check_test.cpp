@@ -29,6 +29,12 @@ int main() {
     check(Wrong(table,15,3.0f,h)==1u<<2,"...and one it does not");
     world(h);h[22]={3.0f,-1};
     check(Wrong(table,15,3.0f,h)==1u<<22,"a hit on nothing known");
+    // Where MapGroundNear puts a soldier on foot (streamworld_props.cpp RoomFor): the map ray (22) meets just the map layers its walking
+    // body (layer 1, HumanBase's ctor 0x56A5C0) stands on, the ground (17: craters and bridges too) and a house (15) among them, and no unit's body.
+    for(int l=1;l<kLayers;++l)
+        check(!edf41layer::Sees(table,edf41layer::kEdf6MapRay,l) || (l>=15 && l<27 && edf41layer::Sees(table,1,l)),"the map ray's floor holds a soldier and is no unit");
+    check(edf41layer::Sees(table,edf41layer::kEdf6MapRay,17) && edf41layer::Sees(table,edf41layer::kEdf6MapRay,15) && edf41layer::Sees(table,edf41layer::kEdf6MapRay,20),
+          "the ground, houses and small props are floors");
     using namespace collisiongroup;
     for(const std::uint32_t info:{Compose(6,7,0,0),Compose(24,0xFFFF,1,1),Compose(24,3,1,2),Compose(6,12,31,0)}) {
         Rays r;

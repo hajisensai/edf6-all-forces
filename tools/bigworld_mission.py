@@ -116,7 +116,10 @@ def side(p: dict) -> int:
     return round(math.degrees(math.atan2(-(d[0] - s[0]), d[2] - s[2])) / 45.0) % 8
 
 
-CARRIERS = 2                                    # the transports' wave: over c and over b
+# The transports' wave, over c and over b: what each one's SetEnemyGenerator is given (how many a round, s between two, s before the
+# next round). It drops round after round until it is gone (EDF.dll 0x6E1630, 0x6E1D60; a place still held by a living one is skipped).
+GENERATORS = ((6, 12.0, 18.0), (6, 14.0, 20.0))
+CARRIERS = len(GENERATORS)
 _Group = tuple[str, str, int, bool]             # point, kind, weight, comes at once
 
 
@@ -137,6 +140,21 @@ def wave_sizes(theme: str, players: int, difficulty: int) -> dict[str, int]:
     """How many enemies each wave of a place of this theme is when it comes."""
     return {name: singles + sum(order.group_size(*t, players, difficulty) for t in order.wave_terms(tier, [(k, w) for _, k, w, _ in groups], cost))
             for name, (tier, groups, cost, singles) in waves(THEMES[theme]).items()}
+
+
+def generator(k: int) -> str:
+    """Transport `k`'s SetEnemyGenerator arguments after what it drops."""
+    count, gap, again = GENERATORS[k]
+    return f'{count}, 1.0, {gap}, {again}'
+
+
+def most_dropped(seconds: float) -> int:
+    """The most the transports can have dropped `seconds` after they came: the first at once, then one every gap."""
+    n = 0
+    for count, gap, again in GENERATORS:
+        rounds, left = divmod(seconds, count * gap + again)
+        n += int(rounds) * count + min(count, 1 + int(left // gap))
+    return n
 
 
 def script(place: str, p: dict) -> bytes:
@@ -212,8 +230,8 @@ void Main()
 
     // The transports over c, and what holds it meanwhile.
     CrossFadeBgm("{MUSIC[2]}", 5.0);
-    CreateEnemy("c_air", "{path('e508_carrier')}", 1.0, false).SetEnemyGenerator(0, "{path(theme.brood)}", 6, 1.0, 12.0, 18.0, true);
-    CreateEnemy("b_air", "{path('e508_carrier')}", 1.0, false).SetEnemyGenerator(0, "{path(g[0])}", 6, 1.0, 14.0, 20.0, true);
+    CreateEnemy("c_air", "{path('e508_carrier')}", 1.0, false).SetEnemyGenerator(0, "{path(theme.brood)}", {generator(0)}, true);
+    CreateEnemy("b_air", "{path('e508_carrier')}", 1.0, false).SetEnemyGenerator(0, "{path(g[0])}", {generator(1)}, true);
 {wave('carriers')}
     Fight(0);
 

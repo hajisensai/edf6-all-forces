@@ -817,28 +817,51 @@ struct ProbeRequest {
                         // foci are the game's own (the player and its 3 s look-ahead), the camera and the move area
                         // follow a real object
 };
-// The `win` probe's waves (streamworld.cpp WinStep): each stands standMs from when it is seen, then is struck down. The script
-// makes the next within a second of the last one's fall, before a look ever finds nobody: the next is the foes that were not
-// struck, once none of the struck is left. A foe that lives through it is struck again alone.
-struct WinWaves {
-    enum class Do { kNothing,kBegan,kStrike };
+// The `win` probe's waves (streamworld.cpp WinStep), looked at every tick. The foes that come together (no more of them for quietMs) are
+// one arrival: a wave when nobody but the struck was there, landed on the standing wave otherwise (what a transport drops). A wave stands
+// standMs from its first foe, then all are struck down; one that lives through it is struck again alone, every hitMs. The script makes the
+// next wave as soon as the last one fell, in the very memory its foes left (run 7 of 2026-12-23: 8 of 32): `Ref` tells an object from
+// another later at its address (`Is`), as crew::WeakRef does.
+template<class Ref> struct WinWaves {
+    struct Arrival { int wave=0; std::size_t foes=0; bool landed=false; };
     int n=0;
-    std::uint64_t since=0;
-    std::vector<const void*> struck;     // the last strike's
-    template<class T> Do Look(std::uint64_t now,std::uint64_t standMs,const std::vector<T*>& living,std::vector<T*>& targets) {
-        targets.clear();
-        const auto was=[&](const void* o){return std::find(struck.begin(),struck.end(),o)!=struck.end();};
-        if(living.empty()){since=0;struck.clear();return Do::kNothing;}
-        for(T* o:living)if(was(o))targets.push_back(o);
-        if(!since || (!struck.empty() && targets.empty())) {
-            ++n;since=now ? now : 1;struck.clear();targets.clear();
-            return Do::kBegan;
+    std::uint64_t since=0,cameAt=0,hitAt=0;   // of the wave's first foe, the last one that came, the last strike
+    std::vector<Ref> known,struck;            // the living of the last look; the last strike's
+    Arrival coming;
+    // `came`: the foes not there before; `targets`: those to strike now. True: `over` is an arrival now over.
+    template<class T,class Make> bool Look(std::uint64_t now,std::uint64_t standMs,std::uint64_t quietMs,std::uint64_t hitMs,const std::vector<T*>& living,
+                                           Make make,std::vector<T*>& came,std::vector<T*>& targets,Arrival& over) {
+        came.clear();targets.clear();
+        const auto in=[](const std::vector<Ref>& of,const T* o){return std::any_of(of.begin(),of.end(),[o](const Ref& r){return r.Is(o);});};
+        std::vector<Ref> seen;
+        bool others=false;   // one not struck, there before
+        for(T* o:living) {
+            if(!in(known,o))came.push_back(o);
+            else {
+                if(in(struck,o))targets.push_back(o);
+                else others=true;
+            }
+            seen.push_back(make(o));
         }
-        if(!targets.empty())return Do::kStrike;
-        if(now-since<standMs)return Do::kNothing;
-        targets=living;
-        struck.assign(living.begin(),living.end());
-        return Do::kStrike;
+        known=std::move(seen);
+        if(!came.empty()) {
+            if(!coming.foes) {
+                coming.landed=others;
+                if(!others){++n;since=now;}
+                coming.wave=n;
+            }
+            coming.foes+=came.size();
+            cameAt=now;
+        }
+        const bool closed=coming.foes && now-cameAt>=quietMs;
+        if(closed){over=coming;coming=Arrival{};}
+        if(hitAt && now-hitAt<hitMs)targets.clear();
+        else if(targets.empty() && others && !coming.foes && now-since>=standMs) {
+            targets=living;
+            struck=known;
+        }
+        if(!targets.empty())hitAt=now;
+        return closed;
     }
 };
 inline bool ParseProbe(const char* args,ProbeRequest& out,const char** why) {

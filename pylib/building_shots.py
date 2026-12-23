@@ -44,6 +44,7 @@ CLIP_LEVEL = 250       # a roof pixel this bright (largest channel) is clipped
 CLIP_FRAC = 0.02       # more than this share of the roof's pixels clipped: overexposed (2026-12-15: 20.9 %)
 BURST = ('hit05', 'hit10', 'hit20')   # src/streamworld_objects_logic.h kBurstLabels: photos 0.5 / 1 / 2 s after the hit
 COLLAPSE_S = 4.0       # the storey collapse's lines counted this long after the hit (its cracks are due within 1 s)
+UNDRAWN_MS = 1000      # BUILDING DEBRIS request drawn_ms: past it the stock drops the request (0x151580)
 FALL_FRAC = 0.10       # 2 s after the hit: this share of the footprint's pixels differs from the built photo (it fell)
 DIGITS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
 
@@ -461,7 +462,7 @@ def fall(rows: list[str], hit: int, record: str, parts: int) -> dict:
             break
         after.append((t, r))
     mine = f' record={record} '
-    cracks, releases, fx, pieces = [], [], [], []
+    cracks, releases, fx, pieces, drawn = [], [], [], [], []
     for t, r in after:
         if 'BUILDING CRACK' in r and mine in r:
             f = _fields(r[r.index('BUILDING'):])
@@ -471,6 +472,8 @@ def fall(rows: list[str], hit: int, record: str, parts: int) -> dict:
             releases.append(t)
         elif 'BUILDING FX' in r and mine in r:
             fx.append(int(_fields(r[r.index('BUILDING'):])['kind']))
+        elif 'BUILDING DEBRIS request' in r and mine in r:
+            drawn.append(int(_fields(r[r.index('BUILDING'):]).get('drawn_ms', -1)))
         elif 'BUILDING DEBRIS spawn' in r:
             pieces.append(int(_fields(r[r.index('BUILDING'):])['pieces']))
     groups: list[list[dict]] = []
@@ -495,7 +498,10 @@ def fall(rows: list[str], hit: int, record: str, parts: int) -> dict:
     if not fx:
         why.append('no dust (no BUILDING FX of it)')
     if not any(p > 0 for p in pieces):
-        why.append(f'no native debris (BUILDING DEBRIS spawn with pieces: {pieces or "none"})')
+        # The stock's map step makes no pieces of a building the main view has not drawn for a second (0x12359F).
+        unseen = [d for d in drawn if d > UNDRAWN_MS]
+        why.append(f'no native debris (BUILDING DEBRIS spawn with pieces: {pieces or "none"})' +
+                   (f': the building was not in view (last drawn {max(unseen)} ms before), the stock drops the request' if unseen else ''))
     out.update(ok=not why, why=why)
     return out
 

@@ -313,7 +313,7 @@ void SmallBurst(const float* pos,const float* dir,float size) noexcept;
 // effect object (a gunbattery::ChargeEffect, an emitter) should destroy it here, and any counted reference into a game cache (a sound
 // bank: edf41sound's ReleaseWeaponBank) must be given back here: the stock owners all give theirs back inside that destructor, before
 // it deletes the sound system, and a reference still held afterwards crashes the exit in the bank cache's atexit destructor
-// (EDF+0x7ADCFB against the nulled sound system; docs/edf41-classes.md 12). Up to 8 callbacks.
+// (EDF+0x7ADCFB against the nulled sound system; docs/edf41-classes.md 12). Up to 16 callbacks.
 void AtGameShutdown(void(*fn)() noexcept) noexcept;
 // True once the shutdown callbacks above have run, right before the application destructor. The scene objects may be
 // destroyed after that, inside it, when the sound system (and the managers it deletes) is gone: a destructor wrapper then only

@@ -33,6 +33,7 @@
 #include "streamworld_shift.h"
 #include "streamworld_turn_logic.h"
 #include "support_net.h"
+#include "objref.h"
 #include "nav_changes.h"
 #include "config.h"
 #include "debug_spawn.h"
@@ -1254,6 +1255,7 @@ struct BattleScan {
     sw::Extent where;            // the players and what they ride (world)
     double foeHp=0,allyHp=0;
     std::vector<unsigned char*>* living=nullptr;   // wanted: the foes alive
+    std::vector<StreamBody>* bodies=nullptr;       // wanted: where each stands (StreamWorldBodies)
     bool failed=false;
 };
 struct BattleVisitor { const void* const* vtable; BattleScan* scan; };
@@ -1262,6 +1264,8 @@ void BattlePoint(BattleScan& scan,const unsigned char* o,bool playerActor) {
     const auto p=reinterpret_cast<const float*>(o+kPosition);
     scan.ground.Add(scan.window,p[0]+origin.x,p[2]+origin.z,playerActor);
     if(playerActor)scan.where.Add(p[0]+origin.x,p[2]+origin.z);
+    if(scan.bodies && std::isfinite(p[0]+p[1]+p[2]) && (o!=scan.local || PlayerVehicle(o)))
+        scan.bodies->push_back({p[0]+origin.x,p[1]+origin.y,p[2]+origin.z});
 }
 void __fastcall BattleVisit(BattleVisitor* visitor,const unsigned char* o) noexcept {
     if(!o)return;
@@ -1303,10 +1307,15 @@ void SeeUnit(void* ctx,const void*,const float* aim) {
     auto& scan=*static_cast<BattleScan*>(ctx);
     scan.ground.Add(scan.window,aim[0]+origin.x,aim[2]+origin.z,false);
 }
+std::vector<StreamBody> bodiesNow;
 void AddUnits(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& held) {
     BattleScan scan{};
+    std::vector<StreamBody> bodies;
+    bodies.reserve(bodiesNow.size()+16);
+    scan.bodies=&bodies;
     scan.window=CurrentWindow();
     const bool complete=ScanBattle(scan);
+    if(complete)bodiesNow=std::move(bodies);   // else the last ones
     VisitLockPoints(&SeeUnit,&scan); // multi-part targets may span a block edge
     if(!complete) {
         scan.ground.actors.insert(lastGround.actors.begin(),lastGround.actors.end());
@@ -1406,7 +1415,11 @@ struct Probe {
     bool tankSaid=false;        // its first sample checked against where it was placed
     int samples=0;
     bool win=false;             // WinStep due this tick
-    sw::WinWaves waves;
+    ULONGLONG nudge=0;          // AwayStep: which push after the return, from 1 (kNudges + 1: said)
+    float nudgeFrom[3]{};
+    double nudged=0;            // m, the farthest any of them got it
+    sw::WinWaves<WeakRef> waves;
+    double waveHp=0;            // of the foes coming
     // memory: committed MB when the ring was filled, at the hold's end, at each lap's end; publishes since the start; the
     // settling window (its first reading and when)
     double memFilled=0,memHeld=0,memLap=0,memWin=0;
@@ -2481,13 +2494,32 @@ void LayStanding() noexcept {
 }
 
 // Offline autopilot only. Use the native warp and the normal immediate floor
-// path. Never move a soldier in a room, and never intervene in the fight.
+// path. Never move a soldier in a room, and never intervene in the fight. The long way out and back, then, all standing again
+// round home, out and back within a second: what stood there must still stand (streamworld_props.cpp `SWPROP return`).
+constexpr ULONGLONG kAwayLegMs[]={14000,30000,20000,1000};   // before each leg
+constexpr const char* kAwayLeg[]={"departure","return","quick out","quick back"};
+// The first second after the long way back: pushed each way in turn by its walk controller's velocity (as TowStep lets it down), it
+// must get somewhere: no building was put up round it.
+constexpr ULONGLONG kNudgeMs=250,kNudges=4;
+constexpr float kNudgeSpeed=5.0f;
+void NudgeStep(unsigned char* h,ULONGLONG ms) noexcept {
+    const float* const p=reinterpret_cast<const float*>(h+kPosition);
+    if(probe.nudge)probe.nudged=(std::max)(probe.nudged,std::hypot(static_cast<double>(p[0]-probe.nudgeFrom[0]),static_cast<double>(p[2]-probe.nudgeFrom[2])));
+    const ULONGLONG k=ms/kNudgeMs+1;
+    if(k!=probe.nudge){probe.nudge=k;std::memcpy(probe.nudgeFrom,p,12);}
+    float* const vel=reinterpret_cast<float*>(h+kHumanVel);
+    vel[0]=vel[2]=0.0f;
+    if(k>kNudges){probe.nudge=kNudges+1;Log("SWBATTLE nudge moved=%.2f ms=%llu",probe.nudged,ms);return;}
+    vel[k%2 ? 0 : 2]=k>2 ? -kNudgeSpeed : kNudgeSpeed;
+}
 void AwayStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexcept {
     auto* h=PlayerHuman();
     if(!h || InSession() || PlayerVehicle(h) || h[kDead]){ProbeStop("away: player unavailable");return;}
     const auto now=GameMs();
-    const bool back=probe.samples!=0;
-    if(now-probe.since<(back ? 30000ull : 14000ull))return;
+    const auto leg=static_cast<std::size_t>(probe.samples);
+    const bool back=leg%2!=0;
+    if(leg==2 && probe.nudge<=kNudges)NudgeStep(h,now-probe.since);
+    if(now-probe.since<kAwayLegMs[leg])return;
     float dst[3]{};
     if(!back) {
         std::memcpy(probe.home,h+kPosition,12);
@@ -2501,16 +2533,16 @@ void AwayStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexc
     if(!WarpHuman(h,dst)){ProbeStop("away: warp failed");return;}
     auto* vel=reinterpret_cast<float*>(h+kHumanVel);
     vel[0]=vel[1]=vel[2]=0;
-    Log("SWBATTLE %s to (%.1f,%.1f,%.1f)",back ? "return" : "departure",dst[0],dst[1],dst[2]);
-    if(back)ProbeStop(nullptr);
-    else {probe.samples=1;probe.since=now;}
+    Log("SWBATTLE %s to (%.1f,%.1f,%.1f)",kAwayLeg[leg],dst[0],dst[1],dst[2]);
+    if(leg+1==std::size(kAwayLeg))ProbeStop(nullptr);
+    else {probe.samples=static_cast<decltype(probe.samples)>(leg+1);probe.since=now;}
 }
 
 // Offline autopilot only (tests/autopilot/bigworld_run.py): the place's mission played to its end by its own script. Each
 // wave (WinWaves) stands kWinWaveMs, then its foes are given the stock's death (SendMessage 0x1DA480, a GameDamageInfo with the
 // forced flag 0x40, as commander.cpp KillLocalPlayer) once a second until none of them is left: the stock counts them and the
 // script decides. The soldier is kept at full HP meanwhile. Ends with the mission.
-constexpr ULONGLONG kWinWaveMs=20000,kWinHitMs=1000;
+constexpr ULONGLONG kWinWaveMs=20000,kWinHitMs=1000,kWinQuietMs=500;   // a transport's first drop: over 700 ms after its wave
 constexpr std::size_t kSendMessage=0x1DA480;
 const unsigned char kSendMessageHead[]={0x48,0x89,0x5C,0x24,0x18,0x57,0x48,0x83,0xEC,0x20,0x48,0x8B,0x01,0x48,0x8B,0xF9};
 void WinStep() {
@@ -2518,18 +2550,20 @@ void WinStep() {
     if(InSession()){ProbeStop("win: online");return;}
     if(!Matches(kSendMessage,kSendMessageHead,sizeof kSendMessageHead)){ProbeStop("win: the stock SendMessage is not as read");return;}
     if(h && !h[kDead])Put<float>(h,kHp,At<float>(h,kHpMax));
-    const ULONGLONG now=GameMs();
-    if(now-probe.lastMs<kWinHitMs)return;
     BattleScan scan{};
     std::vector<unsigned char*> living;
     scan.window=CurrentWindow();
     scan.living=&living;
     if(!ScanBattle(scan))return;   // the actor lists held by another thread: the next tick
-    probe.lastMs=now;
-    std::vector<unsigned char*> targets;
-    const auto next=probe.waves.Look(now,kWinWaveMs,living,targets);
-    if(next==sw::WinWaves::Do::kBegan)Log("SWWIN wave=%d foes=%zu hp=%.0f allies=%u",probe.waves.n,living.size(),scan.foeHp,scan.allies);
-    if(next!=sw::WinWaves::Do::kStrike)return;
+    std::vector<unsigned char*> came,targets;
+    decltype(probe.waves)::Arrival over;
+    const bool closed=probe.waves.Look(GameMs(),kWinWaveMs,kWinQuietMs,kWinHitMs,living,[](unsigned char* o){return WeakRef{ObjRef::Of(o)};},came,targets,over);
+    for(const unsigned char* o:came)probe.waveHp+=At<float>(o,kHp);
+    if(closed) {
+        Log("SWWIN %swave=%d foes=%zu hp=%.1f allies=%u",over.landed ? "landed " : "",over.wave,over.foes,probe.waveHp,scan.allies);
+        probe.waveHp=0;
+    }
+    if(targets.empty())return;
     for(unsigned char* o:targets) {
         alignas(16) unsigned char gdi[0x90]{};
         alignas(16) float hit[12]{};   // the one hit record: +0 the point, +0x10 (0,1,0,0)
@@ -3082,6 +3116,8 @@ bool StreamWorldStreams() noexcept {
 }
 
 double StreamWorldBaseGround(double x,double z) noexcept { return edits->Base(x,z); }
+bool StreamWorldAboard(const unsigned char* human) noexcept { return PlayerVehicle(human)!=nullptr; }
+const std::vector<StreamBody>& StreamWorldBodies() noexcept { return bodiesNow; }
 
 bool StreamWorldIsPlace(const wchar_t* name) noexcept { return std::wcsncmp(name,kPlacePrefix,std::size(kPlacePrefix)-1)==0; }
 

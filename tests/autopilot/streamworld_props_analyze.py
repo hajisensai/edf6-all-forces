@@ -15,8 +15,8 @@ docs/streamworld-props.md §7): the SWRUN racetrack (src/streamworld.cpp) recycl
                standing within MOST_JUMP_SETTLE_MS of it (missing_ms); one cut by the next jump sooner is a note;
   - walk       asked for (`probe swprops walk=N`, the runner's default): soldiers were sent across standing props, all of them
                got to the other side, and no point of a path they followed, nor they, came inside an outline (inside=0);
-  - stand      with storeys=1: every building of storeys standing near the start (SWPTEST stand) has its collision bodies in the
-               world, fixed, at its own place in the table;
+  - stand      with storeys=1: every building of storeys standing near the start (SWPTEST stand) has a collision body for each of its
+               parts, in the world, fixed, at its own place in the table;
   - layers     with storeys=1: every collision layer's ray at that building's walls meets what the game's layer table says, and a body of a
                system group is met or passed by the group's rules (SWPTEST side / groups: world_fit.py);
   - storeys    asked for (`probe swprops storeys=1`, the runners' with a real place): one standing building of storeys hit in its
@@ -30,15 +30,15 @@ docs/streamworld-props.md §7): the SWRUN racetrack (src/streamworld.cpp) recycl
                (then a note with the split, from the plugin's per-phase tick clock; a window without those fields fails);
   - tick       each SWPTEST frames window's tick p99 after the first at most MOST_TICK_P99_US by the wall clock. Over it never
                passes: the props' own when their thread's processor time (tick_cpu_p99_us) is over it too, or was not measured,
-               or the machine was not overloaded (it waited for something of ours); with it under and the machine overloaded
-               in that very window (overloaded()) the window measured the machine: INVALID, the run to be done again;
+               or other processes had not overloaded the machine (it waited for something of ours, or for the game's own other
+               threads); with it under and the machine overloaded by others in that very window (overloaded()) the window measured the machine: INVALID, the run to be done again;
   - teardown   every `SWPROP gone` with own_bodies=0 (the props' bodies all left the world);
   - obstacles  every SWPROP summary with obstacles_in - obstacles_out = obstacles_live (each one registered let go
                exactly once, the held ones counted), some registered (the last obstacles_in > 0); each SWPTEST obstacles
                row (after the first) with in_world >= LEAST_IN_WORLD of held (the AI worlds took them: their own
                reference beside ours);
   - destroyed  each SWPTEST destroyed id: the collapse hook saw it fall (SWPROP fell: slot 14 with +0x188 set), its
-               destroyed event posted (SWPROP state kind=3) and, after its block was recycled (a SWPROP teardown of it
+               destroyed event posted (SWPROP state kind=3) and, after its block was recycled (a SWPROP gone of it
                past the destroy), a replay built destroyed: flag=1 (slot 15 refuses it: no collapse played again), and
                with a `_gr` its ground drawn (render != 0), without one nothing built (none=1); no object let go by the
                stock that had not fallen (SWPROP let go fell=0);
@@ -98,14 +98,19 @@ def _rows(rows: list[str], tag: str, have: str | None = None) -> list[dict]:
 
 
 def overloaded(f: dict) -> list[str]:
-    """What of a SWPTEST frames window says the machine was overloaded in it."""
+    """What of a SWPTEST frames window says others overloaded the machine in it: the game's own processor time and the commit it took in
+    the window are not the machine's fault. Without the plugin's others_cpu= the two cannot be told apart: nothing is excused."""
+    if 'others_cpu' not in f:
+        return []
     out = []
-    if f.get('machine_cpu', 0) >= MOST_CPU or f.get('machine_cpu_peak', 0) >= MOST_CPU_PEAK:
-        out.append(f'processors {f.get("machine_cpu")}% busy, {f.get("machine_cpu_peak")}% in the busiest second')
-    if f.get('commit_free_mb', LEAST_COMMIT_MB) < LEAST_COMMIT_MB:
-        out.append(f'{f["commit_free_mb"]} MB of commit left')
-    if f.get('commit_grew_mb', 0) > 0:
-        out.append(f'the page file made {f["commit_grew_mb"]} MB longer')
+    if f['others_cpu'] >= MOST_CPU or f.get('others_cpu_peak', 0) >= MOST_CPU_PEAK:
+        out.append(f'processors {f["others_cpu"]}% busy with other processes, {f.get("others_cpu_peak")}% in their busiest second '
+                   f'(with the game {f.get("machine_cpu")}% / {f.get("machine_cpu_peak")}%)')
+    grew = max(0, f.get('game_grew_mb', 0))
+    if (left := f.get('commit_free_mb', LEAST_COMMIT_MB) + grew) < LEAST_COMMIT_MB:
+        out.append(f'{left} MB of commit left before what the game took in it')
+    if (longer := f.get('commit_grew_mb', 0) - grew) > 0:
+        out.append(f'the page file made {longer} MB longer than the game itself asked for')
     return out
 
 
@@ -149,13 +154,14 @@ def analyze(rows: list[str]) -> dict:
 
     # --- a building of storeys hit in its lowest one ---
     if any(p.get('storeys') for p in _rows(rows, 'SWPTEST start')):
-        stand = _rows(rows, 'SWPTEST stand')
+        stand = _rows(rows, 'SWPTEST stand', 'buildings=')
         if not stand or not stand[-1].get('buildings'):
             why.append('no building of storeys looked at where it stands (no SWPTEST stand)')
         else:
             p = stand[-1]
-            if not p.get('bodies', 0) >= p['buildings']:
-                why.append(f'{p["buildings"]} buildings of storeys with {p.get("bodies")} collision bodies')
+            if p.get('lacking', 1) or not p.get('bodies', 0) >= p.get('parts', 0) >= p['buildings']:
+                each = [f'id {x.get("id")} ({x.get("template")}) {x.get("with_body")} of {x.get("parts")}' for x in _rows(rows, 'SWPTEST stand lacks')]
+                why.append(f'{p.get("lacking")} of {p["buildings"]} buildings of storeys with fewer collision bodies than parts: ' + '; '.join(each))
             why += [f'{p[k]} {what} (of {p.get("bodies")} bodies, {p["buildings"]} buildings; the furthest {p.get("most_off")} m, id {p.get("worst")})'
                     for k, what in (('away', 'buildings stand away from their place in the table'), ('not_added', 'collision bodies the world has not let in'),
                                     ('not_fixed', 'collision bodies that are not fixed')) if p.get(k, 1)]
@@ -328,7 +334,8 @@ def analyze(rows: list[str]) -> dict:
                 g = d['group']
                 if any(j > posted[0] and p.get('group') == g for j, p in far_in):
                     why.append(f'destroyed id {pid}: its group {g}\'s far model attached again after the event (a whole block shown)')
-            torn = [j for j, rr in indexed[i + 1:] for t in [parse(rr, 'SWPROP teardown')] if t and t.get('block') == d.get('block')]
+            # Gone whole: one wanted again while it was let go (SWPROP back) kept what still stood, this one with it.
+            torn = [j for j, rr in indexed[i + 1:] for t in [parse(rr, 'SWPROP gone')] if t and t.get('block') == d.get('block')]
             later = [p for j, rr in indexed[i + 1:] for p in [parse(rr, 'SWPROP replay')] if p and p.get('id') == pid]
             if not torn:
                 why.append(f'destroyed id {pid}: its block {d.get("block")} never recycled after the destroy')

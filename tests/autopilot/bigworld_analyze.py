@@ -297,16 +297,53 @@ def creep(rows: list[str]) -> tuple[list[str], list[str]]:
     return why, lines
 
 
-def scripted_waves(seen: list[int], theme: str) -> str | None:
-    """What is not right of the waves `seen` (their enemies, as they came) against the script's (tools/bigworld_mission.py), of one player at
-    some difficulty: sites b and c, the transports and the leaders came in that order, each of exactly its own number. (Site a's may have
-    lost some before the probe looked, and what a falling transport still dropped may stand between two.)"""
-    want = [[sizes[n] for n in ('bc', 'carriers', 'boss')] for sizes in (bigworld_mission.wave_sizes(theme, 1, d) for d in range(5))]
+def scripted_waves(seen: list[int], landed: list[tuple[int, int]], drops: list[tuple[float, int]], theme: str) -> str | None:
+    """What is not right of the waves `seen` (their enemies, as they came) and of what `landed` on a standing one (its wave from 1, how
+    many) against the script's (tools/bigworld_mission.py), of one player at some difficulty. Site a's first, less what it lost before the
+    probe looked (its flying ones may land on it, once); then sites b and c, the transports and the leaders, each of exactly its own number.
+    Only the transports drop more, one each at a time, on their own wave or, as they fall, after it: `drops`, (s since they came, how many),
+    never more together than their generators had time for."""
+    each = bigworld_mission.CARRIERS
+    want = [bigworld_mission.wave_sizes(theme, 1, d) for d in range(5)]
     for w in want:
-        left = iter(seen)
-        if all(n in left for n in w):
-            return None
-    return f'the waves are of {seen} enemies, without the script\'s ' + ' or '.join(map(str, want))
+        air = [n for at, n in landed if at == 1]
+        if (len(seen) >= 4 and 0 < seen[0] <= w['a'] + (0 if air else w['a_air']) and air in ([], [w['a_air']]) and
+                seen[1:3] == [w['bc'], w['carriers']] and seen[-1] == w['boss'] and all(n <= each for n in seen[3:-1]) and
+                all(at == 1 or 3 <= at < len(seen) and n <= each for at, n in landed)):
+            break
+    else:
+        return (f'the waves are of {seen} enemies, with (wave, how many) {landed} landed on them, not the script\'s '
+                + ' or '.join(str([w[n] for n in ('bc', 'carriers', 'boss')]) for w in want))
+    total = 0
+    for at, n in drops:
+        total += n
+        if total > bigworld_mission.most_dropped(at):
+            return f'{total} dropped within {at:.0f} s of the transports, whose generators had time for {bigworld_mission.most_dropped(at)}'
+    return None
+
+
+def _clock(row: str) -> float:
+    """The time of day of a row of the plugin's log, s."""
+    h, m, s = re.match(r'\[(\d+):(\d+):([\d.]+)\]', row).groups()
+    return int(h) * 3600 + int(m) * 60 + float(s)
+
+
+def transports_dropped(rows: list[str]) -> list[tuple[float, int]]:
+    """(s since the transports came at the earliest, how many) of every wave past theirs that is not the last and of what landed from theirs
+    on: the script makes them once the wave before was struck (`SWWIN hit`)."""
+    came, drops, last = None, [], max((i for i, r in enumerate(rows) if 'SWWIN wave=' in r), default=-1)
+    struck = None
+    for i, r in enumerate(rows):
+        if 'SWWIN hit wave=2 ' in r:
+            struck = _clock(r)
+        p = sa.parse(r, 'SWWIN landed') if 'SWWIN landed wave=' in r else sa.parse(r, 'SWWIN') if 'SWWIN wave=' in r else None
+        if not p or i == last or p['wave'] < 3:
+            continue
+        if came is None:
+            came = struck if struck is not None else _clock(r)
+        if 'landed' in r or p['wave'] > 3:
+            drops.append(((_clock(r) - came) % 86400.0, int(p['foes'])))
+    return drops
 
 
 def win(rows: list[str], pilot: list[str], place: str) -> tuple[list[str], list[str]]:
@@ -316,9 +353,11 @@ def win(rows: list[str], pilot: list[str], place: str) -> tuple[list[str], list[
     if not any('SWWIN armed' in r for r in rows):
         why.append('the probe never armed (SWWIN armed)')
     waves = [p for p in (sa.parse(r, 'SWWIN') for r in rows if 'SWWIN wave=' in r) if p]
+    landed = [p for p in (sa.parse(r, 'SWWIN landed') for r in rows if 'SWWIN landed wave=' in r) if p]
     if len(waves) < LEAST_WAVES or any(not p.get('foes', 0) for p in waves):
         why.append(f'{len(waves)} waves of enemies came < {LEAST_WAVES}')
-    elif bad := scripted_waves([int(p['foes']) for p in waves], bigworld_mission.plans()[place]['theme']):
+    elif bad := scripted_waves([int(p['foes']) for p in waves], [(int(p['wave']), int(p['foes'])) for p in landed],
+                               transports_dropped(rows), bigworld_mission.plans()[place]['theme']):
         why.append(bad)
     ends = [r[r.index('CYCLE result='):].split() for r in pilot if 'CYCLE result=' in r]
     if not ends:
@@ -326,7 +365,8 @@ def win(rows: list[str], pilot: list[str], place: str) -> tuple[list[str], list[
     elif ends[0][1:] != ['result=1', 'CLEAR']:
         why.append(f'the mission ended {" ".join(ends[0][1:])}, not CLEAR')
     why += sa.packs_left(rows)
-    return why, [f'{len(waves)} waves ({", ".join(str(p.get("foes")) for p in waves)} enemies), then {" ".join(ends[0][1:]) if ends else "nothing"}']
+    drops = f', {sum(int(p["foes"]) for p in landed)} more landed' if landed else ''
+    return why, [f'{len(waves)} waves ({", ".join(str(p.get("foes")) for p in waves)} enemies{drops}), then {" ".join(ends[0][1:]) if ends else "nothing"}']
 
 
 def _table(got: tuple[list[str], bool]) -> tuple[list[str], list[str]]:
@@ -408,6 +448,9 @@ def judge(launch: list[str], stages: dict[str, dict], asked: tuple[str, ...] = S
     if unfit:
         ok = False
         lines += [f'FAIL worlds: {w}' for w in unfit]
+    if unsaid := sa.packs_unsaid(launch):   # over the launch: a mission's packs are asked for in one stage and let go in a later one
+        ok = False
+        lines += [f'FAIL {u}' for u in unsaid]
     crashed = [c for c in sa.crash(launch)]
     if crashed:
         ok = False

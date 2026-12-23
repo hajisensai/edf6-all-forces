@@ -11,8 +11,10 @@
 #include "streamworld_fall_logic.h"
 #include "ai_ground_logic.h"
 #include "map_packs_logic.h"
+#include <bitset>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <thread>
 #include <vector>
 
@@ -47,7 +49,7 @@ void PutWide(std::vector<unsigned char>& b,const char* s) {
     for(std::size_t i=0;s[i] && i<sp::kWide-1;++i)f[2*i]=static_cast<unsigned char>(s[i]);
     Put(b,f,sizeof f);
 }
-struct TPart { const char* names[6]; bool v3=true,v4=false; };
+struct TPart { const char* names[6]; bool v3=true,v4=false,rot=false; std::int32_t mode=0; };
 struct TTemplate {
     const char* name;
     const char* defName;
@@ -61,9 +63,10 @@ std::vector<unsigned char> TemplateBytes(const TTemplate& t) {
     std::vector<unsigned char> body;
     for(const TPart& p:t.parts) {
         PutV<std::int32_t>(body,0);PutV<float>(body,0.0f);PutV<float>(body,-1.0f);PutV<float>(body,0.0f);
-        PutV<std::uint32_t>(body,(p.v3 ? 1u : 0u)|(p.v4 ? 2u : 0u));
+        PutV<std::uint32_t>(body,(p.v3 ? 1u : 0u)|(p.v4 ? 2u : 0u)|(p.rot ? 4u : 0u));
         const float v3[3]={0,0,16},v4[4]={1,1,1,0};
-        Put(body,v3,12);Put(body,v4,16);
+        const float rot[4]={0,0.6f,0,p.rot ? 0.8f : 0.0f};
+        Put(body,v3,12);Put(body,v4,16);Put(body,rot,16);PutV(body,p.mode);
         for(const char* n:p.names)PutWide(body,n ? n : "");
     }
     if(t.sgo) {
@@ -132,7 +135,7 @@ std::vector<TTemplate> Sample() {
     TTemplate a{"bd7040_a","com_ym_bd7040.mosb",{"ym_bd7040_gr.mdb","ym_bd7040_gr.hkt",nullptr},{},64};
     a.parts.push_back(TPart{{"p1.hkt","p1_hk.mdb","p1_hk.hkt","p1.mdb","p1_lod.mdb",nullptr},true,true});
     a.parts.push_back(TPart{{"p2.hkt",nullptr,nullptr,"p2.mdb",nullptr,nullptr},false,false});
-    a.parts.push_back(TPart{{"p1.hkt",nullptr,nullptr,"p1.mdb",nullptr,nullptr},true,false});
+    a.parts.push_back(TPart{{"p1.hkt",nullptr,nullptr,"p1.mdb",nullptr,nullptr},true,false,true,6});
     TTemplate b{"bridge","ksm_nw_pbridge01.MOSB",{nullptr,nullptr,nullptr},{},0};
     b.parts.push_back(TPart{{"br.hkt","br_hk.mdb","br_hk.hkt","br.mdb","br_lod.mdb",nullptr},true,true});
     return {a,b};
@@ -177,7 +180,8 @@ void TableChecks() {
     broken([](std::vector<unsigned char>& b){b.push_back(0);},"refused: a byte past the counts");
     broken([](std::vector<unsigned char>& b){b[32+sp::kTName]='!';},"refused: a template name with '!'");
     broken([](std::vector<unsigned char>& b){b[32+sp::kTRecord+4]=1;},"refused: a template record with a position");
-    broken([](std::vector<unsigned char>& b){b[32+sp::kTemplateHead+sp::kPFlags]=4;},"refused: a part's vector flags");
+    broken([](std::vector<unsigned char>& b){b[32+sp::kTemplateHead+sp::kPFlags]=8;},"refused: a part's vector flags");
+    broken([](std::vector<unsigned char>& b){b[32+sp::kTemplateHead+sp::kPFlags]|=4;},"refused: a rotation that is none");
     broken([](std::vector<unsigned char>& b){b[32+4]=0;},"refused: a template with no parts");
     {
         std::vector<TProp> ps=SampleProps();
@@ -478,7 +482,10 @@ void FragmentChecks() {
     const unsigned char* const v3=Rel(p0,p0+0xC);
     const unsigned char* const v4=Rel(p0,p0+0x10);
     Check(v3 && v4 && F32(v3,8)==16.0f && F32(v4,0)==1.0f,"part 0's vectors");
-    Check(I32(p1,0x10)==0 && Rel(p1,p1+0xC),"part 1: vec3 only");
+    Check(I32(p1,0x10)==0 && Rel(p1,p1+0xC),"part 1: vec3, no vec4");
+    const unsigned char* const rot=Rel(p1,p1+8);
+    Check(rot && F32(rot,0)==0.0f && F32(rot,4)==0.6f && F32(rot,12)==0.8f && I32(p1,0x38)==6,"part 1: its rotation at +8 and its +0x38");
+    Check(I32(p0,8)==0 && I32(p0,0x38)==0,"part 0: turned by nothing");
     // Destroyed: every part left out, the entry alone.
     sp::Place gone=pl;
     gone.omit=~std::uint64_t{0};
@@ -574,6 +581,15 @@ void EventDataChecks() {
           "a new part and the hp down: both, the parts with what was known");
     Check(sp::TemplatePart(5,0,3)==3 && sp::TemplatePart(5,0x5,0)==1 && sp::TemplatePart(5,0x5,1)==3 && sp::TemplatePart(5,0x5,2)==4 &&
           sp::TemplatePart(5,0x5,3)==-1,"a Preload part's template part: the kept ones in order");
+    // A built Preload's records: the root first (no part of its own, its draw the first part's), then a part each.
+    const auto broken=[](std::uint32_t parts,std::uint64_t omit,std::uint64_t hidden) {   // hidden: of the parts built
+        const std::uint64_t built=parts-std::bitset<64>(omit).count();
+        return sp::BrokenMask(parts,omit,built+1,[&](std::uint64_t j){return hidden>>(j ? j-1 : 0)&1u ? 0 : 1;},
+                              [](std::uint64_t j){return static_cast<int>(j)-1;});
+    };
+    for(std::uint32_t high=1;high<=12;++high)for(std::uint32_t k=0;k<high;++k)
+        Check(broken(high,0,std::uint64_t{1}<<k)==std::uint64_t{1}<<k,"a storey broken off is that storey in the state, the top one too");
+    Check(broken(5,0x5,0x2)==0x8 && broken(5,0,0)==0,"with storeys already gone: the kept ones in order");
 }
 
 void BuildForChecks() {
@@ -796,6 +812,270 @@ void RetireChecks() {
 }
 
 // The thread's own processor time (src/thread_cpu.h): what it stood waiting is not in it.
+// A block let go and wanted again, as src/streamworld_props.cpp runs it: TeardownStep (TearWalk), BringBack (BackSt), the build
+// (kIdle -> kPlaced, `most` a tick) and what each item holds in the world, an object and an obstacle that go in and out with it.
+struct Torn {
+    struct One { sp::ItemSt st=sp::ItemSt::kPlaced; bool held=false,destroyed=false,standing=true; int going=0; };
+    std::vector<One> items;
+    sp::TearWalk tear;
+    bool tearing=false,gone=false;
+    int obstacles=0,put=0,taken=0,rose=0,doubled=0;
+    explicit Torn(std::size_t n) { items.resize(n);obstacles=put=static_cast<int>(n); }
+    void Down(One& it) {
+        if(it.st==sp::ItemSt::kPlaced){--obstacles;++taken;it.st=sp::ItemSt::kGoing;it.going=2;}else it.st=sp::ItemSt::kIdle;
+    }
+    void Tick(std::size_t most,bool holding=false) {
+        for(One& it:items)if(it.st==sp::ItemSt::kGoing && !--it.going){it.st=sp::ItemSt::kIdle;it.standing=false;}
+        std::size_t done=0;
+        if(tearing) {
+            const bool all=tear.Step(items.size(),holding,[&](std::size_t i){return items[i].st;},[&](std::size_t i){return items[i].held;},
+                                     [&]{return done<most;},[&](std::size_t i){Down(items[i]);++done;});
+            bool about=false;
+            for(const One& it:items)about=about || it.st==sp::ItemSt::kGoing;
+            if(all && !about){gone=true;tearing=false;items.clear();}
+            return;
+        }
+        for(One& it:items) {
+            if(done>=most)break;
+            if(it.st!=sp::ItemSt::kIdle || it.destroyed)continue;
+            if(it.standing)++doubled;
+            it.st=sp::ItemSt::kPlaced;it.standing=true;++obstacles;++put;++done;
+            if(it.destroyed)++rose;
+        }
+    }
+    void LetGo() { tearing=true;tear=sp::TearWalk{}; }
+    void Back() { tearing=false;for(One& it:items)it.st=sp::BackSt(it.st); }
+    int Missing() const { int n=0;for(const One& it:items)n+=it.st!=sp::ItemSt::kPlaced && !it.destroyed ? 1 : 0;return n; }
+};
+void TearChecks() {
+    using sp::ItemSt;
+    {   // half let go, then wanted again: the other half never left, what went is built at once
+        Torn b(2000);
+        b.LetGo();
+        for(int t=0;t<62;++t)b.Tick(16);
+        const int missing=b.Missing();
+        b.Back();
+        Check(missing==992 && b.Missing()==992,"back half way down: what still stood is kept, nothing more taken");
+        int ticks=0;
+        while(b.Missing() && ticks<500){b.Tick(32);++ticks;}
+        Check(ticks<=33 && b.taken==992,"back half way down: whole again as soon as the budget builds what went");
+        Check(b.obstacles==2000 && b.put-b.taken==2000 && !b.doubled,"back half way down: one object and one obstacle each");
+    }
+    {   // over and over: nothing counted twice, nothing left behind
+        Torn b(300);
+        for(int k=0;k<40;++k) {
+            b.LetGo();
+            for(int t=0;t<k%7;++t)b.Tick(16);
+            b.Back();
+            for(int t=0;t<k%5;++t)b.Tick(32);
+        }
+        for(int t=0;t<40;++t)b.Tick(32);
+        Check(!b.Missing() && b.obstacles==300 && b.put-b.taken==300 && !b.doubled,"in and out 40 times: 300 stand, 300 obstacles, none doubled");
+        b.LetGo();
+        for(int t=0;t<40;++t)b.Tick(16);
+        Check(b.gone && !b.obstacles && b.put==b.taken,"then let go for good: none left, the counts even");
+    }
+    {   // felled while it was away: what stood falls by its event, what went does not rise
+        Torn b(100);
+        b.LetGo();
+        b.Tick(16);b.Tick(16);
+        b.items[3].destroyed=true;   // went already
+        b.Back();
+        for(int t=0;t<20;++t)b.Tick(32);
+        Check(b.items[3].st==ItemSt::kIdle && b.Missing()==0 && b.obstacles==99 && !b.rose,"one felled while its block went does not rise with it");
+    }
+    {   // the held ones: passed over while the hold lasts, taken after it, the rest not kept waiting for them
+        Torn b(100);
+        for(std::size_t i=0;i<40;++i)b.items[i].held=true;
+        b.LetGo();
+        for(int t=0;t<10;++t)b.Tick(16,true);
+        Check(!b.gone && b.taken==60 && b.obstacles==40,"held: the rest let go, the held stand");
+        b.Back();
+        Check(b.Missing()==60,"back within the hold: what stood near the player never went");
+        b.LetGo();
+        for(int t=0;t<10 && !b.gone;++t)b.Tick(16,false);
+        Check(b.gone && !b.obstacles,"the hold over: they go too");
+    }
+    {   // the hold ends in the middle of the walk
+        Torn b(50);
+        b.items[0].held=b.items[49].held=true;
+        b.LetGo();
+        b.Tick(16,true);
+        for(int t=0;t<10 && !b.gone;++t)b.Tick(16,false);
+        Check(b.gone,"the hold over half way: the first held one is gone back to");
+    }
+    {   // out, back with all of it kept, over 3 s there, out and back again: held the second time as the first
+        struct Held { bool active=true,tearing=false;std::uint64_t until=0,tornAt=0; } b;
+        const auto out=[&](std::uint64_t now,bool letGoFirst) {
+            if(letGoFirst){b.active=false;b.tearing=true;b.tornAt=now;}
+            if(sp::HoldAnew(b.active,b.tearing,b.tornAt==now))b.until=now+sp::kHoldMs;
+            b.active=false;
+            if(!b.tearing){b.tearing=true;b.tornAt=now;}
+        };
+        const auto back=[&]{b.active=true;b.tearing=false;};
+        out(1000,true);
+        Check(b.until==4000,"let go in the tick the player went: held");
+        back();out(9000,true);
+        Check(b.until==12000,"gone again long after the hold: held anew");
+        back();out(9500,true);
+        Check(b.until==12500,"gone again within the hold: its full time anew");
+        out(20000,false);
+        Check(b.until==12500,"let go long before another jump: not near then, not held");
+        back();out(30000,false);
+        Check(b.until==33000,"live when the player goes: held");
+    }
+    {   // felled while nobody was there: what is left of it at once, the storey collapse's own falls left to it
+        sp::State fell;fell.destroyed=true;
+        const sp::Standing stands{false,false,false,false,true},ready{false,false,false,true,false},ruin{false,false,true,false,true};
+        Check(sp::RuinAtOnce(ItemSt::kPlaced,sp::FallOf(fell,false,stands)),"standing, felled meanwhile: no collapse played for who comes back");
+        Check(!sp::RuinAtOnce(ItemSt::kPlaced,sp::FallOf(sp::State{},false,stands)) && !sp::RuinAtOnce(ItemSt::kPlaced,sp::FallOf(fell,true,stands)) &&
+              !sp::RuinAtOnce(ItemSt::kReady,sp::FallOf(fell,false,ready)) && !sp::RuinAtOnce(ItemSt::kPlaced,sp::FallOf(fell,false,ruin)),
+              "whole, managed, not standing yet or a ruin already: left as it is");
+    }
+    {   // a hundred of them at once: the tick's share each, the nearest first, none of them forgotten or taken twice
+        struct Fallen { double dist; int id; };
+        std::vector<Fallen> left;
+        for(int i=0;i<100;++i)left.push_back({static_cast<double>((i*37)%100),i});
+        double reached=-1.0;
+        int ticks=0,most=0,out=0;
+        bool nearest=true;
+        for(;!left.empty() && ticks<100;++ticks) {
+            std::size_t letGo=0;
+            std::vector<int> gone;
+            sp::TakeNearest(left,[&]{return sp::StepMore(letGo,16,2000.0,1500.0);},[&](const Fallen& f){nearest=nearest && f.dist>reached;reached=f.dist;gone.push_back(f.id);++letGo;});
+            most=(std::max)(most,static_cast<int>(gone.size()));out+=static_cast<int>(gone.size());
+            left.erase(std::remove_if(left.begin(),left.end(),[&](const Fallen& f){return std::find(gone.begin(),gone.end(),f.id)!=gone.end();}),left.end());
+        }
+        Check(nearest && out==100 && most==16 && ticks==7,"felled meanwhile, a hundred: the nearest first, 16 a tick on a dear one, over in 7");
+    }
+    // The map changed or loaded anew: every record is dropped (Reset), a walk starts from its first item.
+    sp::TearWalk w;
+    Check(w.to==0 && !w.passed,"a new block's walk begins at its first item");
+    Check(sp::BackSt(ItemSt::kFailed)==ItemSt::kIdle && sp::BackSt(ItemSt::kStuck)==ItemSt::kIdle && sp::BackSt(ItemSt::kGoing)==ItemSt::kGoing &&
+          sp::BackSt(ItemSt::kPlaced)==ItemSt::kPlaced && sp::BackSt(ItemSt::kReady)==ItemSt::kReady && sp::BackSt(ItemSt::kQueued)==ItemSt::kQueued,
+          "back: what is there stays, what goes goes on, what was given up is tried anew");
+    // Near when the player jumped away: neither its far model nor its going, unless it was not whole; near again: as ever.
+    const sp::Show held=sp::UnitShow(true,false,false,true,false,true),part=sp::UnitShow(true,false,false,false,false,true),back=sp::UnitShow(true,true,false,true,false,true);
+    Check(held.keep && !held.farModel && !held.singles,"held: the whole group stands as it is");
+    Check(part.farModel,"held but not whole: the far model as ever");
+    Check(back.singles && !back.farModel,"near again: the singles");
+}
+
+// The player put out of a building that came up where it had walked to.
+void WayOutChecks() {
+    const auto at=[](double x,double z,double yaw,double w,double d){sp::Footprint f;f.x=x;f.z=z;f.yaw=yaw;f.lo[0]=-w/2;f.hi[0]=w/2;f.lo[1]=-d/2;f.hi[1]=d/2;return f;};
+    constexpr double kRight=1.5707963267948966;
+    Check(at(0,0,0,20,4).Holds(9,1,0) && !at(0,0,0,20,4).Holds(1,9,0) && at(0,0,kRight,20,4).Holds(1,9,0) && !at(0,0,kRight,20,4).Holds(9,1,0),"a footprint turns with its yaw");
+    {   // the same frame as PropBox: a corner of the turned hull is in, a point past it is not
+        const double yaw=0.6,c=std::cos(yaw),s=std::sin(yaw);
+        const double cx=9.9*c+1.9*s,cz=-9.9*s+1.9*c;
+        Check(at(0,0,yaw,20,4).Holds(cx,cz,0) && !at(0,0,yaw,20,4).Holds(cx*1.05,cz*1.05,0) && !at(0,0,-yaw,20,4).Holds(cx,cz,0),"turned as the hull's points are");
+    }
+    Check(!sp::Footprint{}.Holds(0,0,5),"no hull holds nobody");
+    // The world as the rays see it: its floors at (x, z), the one nearest the height asked.
+    using Heights=std::vector<double>;
+    const auto world=[](std::function<Heights(double)> floors){return [floors](double x,double y,double,double& h){
+        bool any=false;
+        for(const double f:floors(x))if(!any || std::fabs(f-y)<std::fabs(h-y)){h=f;any=true;}
+        return any;};};
+    const auto flat=world([](double){return Heights{0.0};});
+    const sp::Solid coming{at(10,0,0,12,12),false};   // walked 1 m into it, from -10
+    sp::Spot s=sp::WayOut(-10,0,5,0,0,{coming},flat);
+    Check(s.ok && s.x<=4-sp::kBodyRadius && s.x>4-sp::kBodyRadius-0.3 && s.z==0.0 && s.y==0.0,"put just outside, on the way it came");
+    s=sp::WayOut(-10,0,5,0,0,{coming,{at(0,0,0,9,9),true}},flat);
+    Check(s.ok && s.x<=-4.5-sp::kBodyRadius && s.x>-4.5-sp::kBodyRadius-0.3,"past the other one that stands there");
+    Check(!sp::WayOut(-10,0,5,0,0,{coming,{at(-10,0,0,40,40),true}},flat).ok,"a building that holds the landing too is a wall as any other");
+    Check(!sp::WayOut(5,0,5,0,0,{coming},flat).ok && !sp::WayOut(8,0,5,0,0,{coming},flat).ok,"landed in its very place: nowhere to go");
+    Check(!sp::WayOut(-10,0,5,0,0,{coming,{at(-4,0,0,18,3),false}},flat).ok,"another coming up on all the way: nowhere");
+    s=sp::WayOut(-10,0,5,-1.5,0,{coming},world([](double x){return Heights{x>3.5 ? -1.5 : x>0 ? -4.0 : 0.0};}));
+    Check(s.ok && s.y==-4.0,"a crater beside it: on its bottom, not where the ground was");
+    // A bridge at 6 m over ground that climbs from 0 to 3 where it walks out from under it, and the same on the deck.
+    const auto bridge=world([](double x){return Heights{x<5 ? 3.0*(5-x)/5 : 0.0,6.0};});
+    const sp::Spot under=sp::WayOut(-10,0,5,0,0,{coming},bridge),deck=sp::WayOut(-10,0,5,6,0,{coming},bridge);
+    Check(under.ok && under.y<2.0 && deck.ok && deck.y==6.0,"under a bridge it stays under, on it on it");
+    s=sp::WayOut(-10,0,5,0,0,{coming},world([](double x){return x>-3 ? Heights{} : Heights{0.0};}));
+    Check(s.ok && s.x<=-3 && s.x>-3.3,"no ground (a block not laid, no room to stand): on along the way");
+    Check(!sp::WayOut(-10,0,5,0,0,{coming},world([](double){return Heights{};})).ok,"no ground anywhere: nowhere");
+    s=sp::WayOut(-10,0,5,0,0,{coming,{at(0,0,0,9,9),true}},world([](double x){return std::fabs(x)<4.5 ? Heights{3.0} : Heights{0.0,4.0};}));
+    Check(s.ok && s.y==0.0,"the roof of one it goes past is not the height it goes on at");
+    s=sp::WayOut(-20,0,5,0,0,{{at(0,0,0,20,20),false}},world([](double x){return Heights{-8.0*(5-x)/15.6,3.0};}));
+    Check(s.ok && s.y<-7.9,"the height goes along down a slope: not up on the bridge that is nearer to where it began");
+    Check(!sp::WayOut(-500,0,5,0,0,{coming,{at(-97,0,0,206,9),true}},flat).ok,"no farther back than kWayMost");
+}
+// One shut in by a building coming up: its outline, its height, and only what is hollow.
+void ShutsInChecks() {
+    std::vector<unsigned char> raw(sizeof(float)*3*sp::kMostHull+4096,0);
+    sp::TemplateView t;
+    t.at=raw.data();
+    const auto hull=[&](std::initializer_list<std::pair<double,double>> xz) {   // the outline at 0 and at 12 m
+        t.hull=0;
+        for(const float y:{0.0f,12.0f})for(const auto& q:xz) {
+            const float v[3]={static_cast<float>(q.first),y,static_cast<float>(q.second)};
+            std::memcpy(raw.data()+sp::kTHull+12*t.hull++,v,12);
+        }
+    };
+    sp::Prop p;p.x=100;p.z=50;p.yaw=0.0f;
+    t.defType=1;
+    hull({{-5,-5},{5,-5},{5,5},{-5,5}});
+    const auto in=[&](double x,double y,double z){return sp::ShutsIn(t,p,20.0,x,y,z);};
+    Check(in(100,20,50) && in(104.9,20,54.9) && !in(105.1,20,50) && !in(0,20,0),"inside its outline, not beside it");
+    Check(in(100,31,50) && !in(100,31.8,50) && !in(100,40,50) && in(100,18.5,50) && !in(100,18,50),"between its foot and its roof; one on the roof, over it or below is not");
+    p.yaw=0.785398f;
+    Check(in(106.5,20,50) && !in(104.5,20,54.5),"turned with it");
+    p.yaw=0.0f;
+    hull({{-5,-5},{5,-5},{5,5}});
+    Check(in(103,20,47) && !in(97,20,53),"the corner of the rectangle a triangle does not fill");
+    t.defType=6;
+    Check(!in(103,20,47),"trees are walked between");
+    t.defType=11;t.hull=0;
+    Check(!in(100,20,50),"no hull holds nobody");
+}
+
+// A landing's tick: what it is beside built in it, within its share, whatever the worker and the slots do.
+void FeetChecks() {
+    // `each` ms a batch, `slots` the items that can be laid out, `stuck`: the worker never ends. Returns the ms waited; `ready` built, `tries`
+    // the batches tried, `drained` the ones waited for.
+    struct Run { double ms=0; int ready=0,tries=0,drained=0,steps=0; };
+    const auto land=[](int feet,int out,double each,int slots,bool stuck,double most) {
+        Run r;
+        int queued=0,idle=feet,batches=out,own=0;
+        bool begin=slots>0;
+        for(;r.steps<1000;++r.steps) {
+            const sp::FeetDo next=sp::FeetNext(static_cast<std::size_t>(queued),static_cast<std::size_t>(idle),static_cast<std::size_t>(batches),2,begin,most-r.ms);
+            if(next==sp::FeetDo::kDone)break;
+            if(next==sp::FeetDo::kBegin) {
+                ++r.tries;
+                const int n=(std::min)((std::min)(32,idle),slots);
+                begin=n>0;
+                if(!n)continue;
+                slots-=n;idle-=n;queued+=n;++batches;++own;
+                continue;
+            }
+            if(stuck || r.ms+each>most){r.ms=most;break;}
+            r.ms+=each;++r.drained;--batches;
+            if(batches<own){--own;const int n=(std::min)(32,queued);queued-=n;r.ready+=n;}
+        }
+        return r;
+    };
+    const Run plain=land(20,0,10,100,false,sp::kFeetWaitMs),behind=land(20,2,16,100,false,sp::kFeetWaitMs);
+    Check(plain.ready==20 && plain.ms==10 && behind.ready==20 && behind.ms==48,"built in the tick: at once, or behind two batches that were out");
+    const Run stuck=land(20,1,10,100,true,sp::kFeetWaitMs),slow=land(20,0,400,100,false,sp::kFeetWaitMs),many=land(2000,0,16,5000,false,sp::kFeetWaitMs);
+    Check(stuck.ms<=sp::kFeetWaitMs && slow.ms<=sp::kFeetWaitMs && many.ms<=sp::kFeetWaitMs && stuck.steps<10 && many.ready>=64,"a stuck or slow worker, two thousand buildings: never past the landing's share");
+    const Run full=land(20,2,10,0,false,sp::kFeetWaitMs),fullIdle=land(20,0,10,0,false,sp::kFeetWaitMs);
+    Check(full.tries==0 && full.drained==0 && full.ms==0 && fullIdle.steps==0,"no slot: passed over, the batches out not run dry for it");
+    const Run some=land(20,0,10,8,false,sp::kFeetWaitMs);
+    Check(some.ready==8 && some.tries==2 && some.drained==1,"slots for a few: those, and one try more at most");
+    const Run spent=land(20,2,10,100,false,0.0);
+    Check(spent.tries==0 && spent.drained==0 && sp::FeetNext(20,0,2,2,true,0.0)==sp::FeetDo::kDone && sp::FeetNext(0,20,0,2,true,-1.0)==sp::FeetDo::kDone,"its share spent: the ordinary batches from then on");
+}
+
+// Whose the machine's work is, and how many bodies a building owes.
+void MeasureChecks() {
+    Check(sp::OthersShare(20,80,80)==0.0 && sp::OthersShare(20,80,30)==50.0 && sp::OthersShare(20,80,0)==80.0,"the others' share: busy without the game's own");
+    Check(sp::OthersShare(0,0,5)==0.0 && sp::OthersShare(50,50,60)==0.0,"no time passed, or the game's clock ahead of the machine's: none");
+    Check(sp::PartsLeft(5,0)==5 && sp::PartsLeft(5,0b10010)==3 && sp::PartsLeft(5,~std::uint64_t{0})==0 && sp::PartsLeft(64,1ull<<63)==63,"the parts a building still has");
+}
+
 void ThreadCpuChecks() {
     double few[]={3000.0,2100.0,2990.0},apart[]={3000.0,2100.0,2500.0},none[]={0.0,0.0};
     Check(crew::threadcpu::Agreed(few,3)==3000.0 && crew::threadcpu::Agreed(apart,3)==0.0 && crew::threadcpu::Agreed(none,2)==0.0,
@@ -1144,6 +1424,15 @@ void FallShotChecks() {
     const auto two=f::Before(o,{0,10},one.side,rayAt(house));
     Check(two.found && two.side!=one.side && std::fabs(gap(house,two.at)-f::kStandOff)<1e-6 && w::Depth(o,two.at)<0.0,
           "storeys: the second before another one");
+    // Watched from before that wall, over the roof, the whole height within some 60 degrees below the horizon; 100 m tall too.
+    for(const double high:{9.6,100.0}) {
+        float eye[3],look[3];
+        f::View(o,one,-13.0,high,eye,look);
+        const w::Point e{eye[0],eye[2]};
+        const double away=gap(house,e),down=(eye[1]-look[1])/std::hypot(eye[0]-look[0],eye[2]-look[2]);
+        Check(w::Depth(o,e)<0.0 && away>high && eye[1]>-13.0+high+10.0 && look[1]>-13.0 && look[1]<-13.0+high && down>0.2 && down<1.7 &&
+              w::Depth(o,{look[0],look[2]})>0.0,"storeys: the view is outside, over the roof, on the building's middle");
+    }
     // An L: the outline's slanted side stands before an open corner; the burst goes to the wall behind it.
     const std::vector<w::Point> ell={{0,0},{20,0},{20,8},{8,8},{8,20},{0,20}};
     const auto lo=w::OutlineOf(ell);
@@ -1168,6 +1457,11 @@ int main(int argc,char** argv) {
     TierChecks();
     CornerChecks();
     RetireChecks();
+    TearChecks();
+    WayOutChecks();
+    ShutsInChecks();
+    FeetChecks();
+    MeasureChecks();
     ThreadCpuChecks();
     PackSlotChecks();
     SceneEndChecks();

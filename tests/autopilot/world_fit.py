@@ -93,6 +93,8 @@ def sides(rows: list[str]) -> list[str]:
         return ['no ray of the map\'s met any side of the building (SWPTEST side fixed=)']
     out = []
     for p in looked:
+        if lack := [k for k in ('fixed', 'wall', 'wrong', 'layers') if k not in p]:
+            out.append(f'building id {p.get("id")} side {p.get("side")}: no {", ".join(lack)} in its row')
         wrong = sorted({*side_wrong(p, wall), *(int(x) for x in str(p.get('wrong', 'none')).split(',') if x != 'none')})
         if wrong:
             out.append(f'building id {p.get("id")} side {p.get("side")}: the rays of layers {",".join(map(str, wrong))} are not as the game\'s layer table says')

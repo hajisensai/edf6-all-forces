@@ -55,7 +55,8 @@ RUN7 = ['[08:56:14.147] BIGWORLD the physics world built again at +-20580 m, up 
 check(len(wf.worlds(RUN7)) == 2, f'the seventh run: built again, never looked at: {wf.worlds(RUN7)}')
 got = wf.sides(RUN7)
 passes = ','.join(str(n) for n in range(32) if 15 not in meets[n])
-check(len(got) == 4 and all(passes in x for x in got), f'the seventh run: four sides met by the layers that pass a house: {got[:1]}')
+check(sum(passes in x for x in got) == 4 and sum('no wall, wrong in its row' in x for x in got) == 4 and len(got) == 8,
+      f'the seventh run: four sides met by the layers that pass a house, and no word of it in their rows: {got[:2]}')
 check(len(wf.groups(RUN7)) == 1, 'the seventh run: no group looked at')
 print(f'{len(failures)} failed')
 sys.exit(1 if failures else 0)

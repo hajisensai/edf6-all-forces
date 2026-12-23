@@ -21,6 +21,7 @@
 // member, handed back as an entry whose +8 is the member's data (what 0x11708E reads of a 0x18F720 hit).
 #include "map_packs.h"
 #include "streamworld_packs.h"   // before Windows.h: std::min in its headers
+#include "edf41classes.h"        // AtGameShutdown
 #include "edf_layout.h"
 #include "memory.h"
 #include "plugin_log.h"
@@ -164,6 +165,16 @@ Memory MemoryNow() noexcept {
     hs.cb=sizeof hs;
     if(HeapSummary(GetProcessHeap(),0,&hs))r.heap=static_cast<double>(hs.cbAllocated)/(1024.0*1024.0);
     return r;
+}
+
+bool askedInScene=false;    // a pack asked for since the last scene's end: its end is said even with none left to close
+// What the loaded place's packs hold in memory: the process before the first was asked for and once the last is open (the map loads at
+// the same time: an upper bound), and before and after they close at the scene's end (nothing else runs then: the packs' own).
+int placeOpening=0;         // asked for, not all open yet: how many so far
+Memory placeBefore;
+void SayPlace(const char* what,int n,const Memory& from,const Memory& to) noexcept {
+    Log("MAPPACK place packs %s n=%d ws_mb=%.1f->%.1f ws_diff=%.1f priv_mb=%.1f->%.1f priv_diff=%.1f",what,n,from.ws,to.ws,to.ws-from.ws,
+        from.priv,to.priv,to.priv-from.priv);
 }
 
 void DropStrong(unsigned char* c) noexcept {
@@ -640,6 +651,13 @@ Ref* Find(void* cache,Ref* out,const wchar_t* name,const wchar_t* type,bool flag
     return r;
 }
 
+// The scene the game is shut down in has no end of its own (SceneOver): this is the word of it.
+static void GameOver() noexcept {
+    int open=0;
+    for(const Pack& p:packs)open+=p.state!=State::kNone && p.state!=State::kFailed ? 1 : 0;
+    Log("MAPPACK game over: asked_in_scene=%d open=%d",askedInScene ? 1 : 0,open);
+}
+
 bool InstallMapPacks() noexcept {
     if(hooked)return true;
     if(!PrintsOk()){Log("MAPPACK refused: EDF.dll's map resource code is not what this was written for (no extra packs)");return false;}
@@ -660,6 +678,7 @@ bool InstallMapPacks() noexcept {
         }
     }
     hooked=true;
+    edf41c::AtGameShutdown(&GameOver);
     Log("MAPPACK lookup calls=%zu redirected (the terrain lookup 0x117084 among them)",done);
     ReadIndexes();
     return true;
@@ -702,6 +721,7 @@ int Request(const char* name) noexcept {
             p.state=State::kOpen;
             p.closingSince=0;
             p.kept=OfPlace(name);
+            askedInScene=true;
             Log("MAPPACK request name=%s taken back while %s",name,p.kept ? "kept for the scene" : "closing");
             return static_cast<int>(&p-packs);
         }
@@ -736,6 +756,8 @@ int Request(const char* name) noexcept {
         p.state=State::kFailed;
         return -1;
     }
+    askedInScene=true;
+    if(p.kept && !placeOpening++)placeBefore=before;
     Log("MAPPACK request name=%s opening",name);
     return static_cast<int>(&p-packs);
 }
@@ -762,24 +784,32 @@ void Release(int id) noexcept {
 
 void Tick() noexcept {
     for(Pack& p:packs)Finish(p);
+    if(placeOpening && std::none_of(std::begin(packs),std::end(packs),[](const Pack& p){return p.state==State::kOpening;})) {
+        SayPlace("open",placeOpening,placeBefore,MemoryNow());
+        placeOpening=0;
+    }
     const int next=NextToClose(kSlots,[](int i){return Closing{packs[i].state==State::kClosing,packs[i].kept,packs[i].lastCount};},
                                GetTickCount64(),kCountEveryMs);
     if(next>=0)TryClose(packs[next],true);
 }
 
 void SceneOver() noexcept {
-    int closed=0,left=0;
+    int closed=0,left=0,ofPlace=0;
+    const Memory before=MemoryNow();
     for(Pack& p:packs) {
+        const bool kept=p.kept;
         if(p.state==State::kOpening && p.users<=0 && p.worker)WaitForSingleObject(p.worker,INFINITE);
         Finish(p);
         p.kept=false;
-        if(p.state==State::kClosing && TryClose(p,true)){++closed;continue;}
+        if(p.state==State::kClosing && TryClose(p,true)){++closed;ofPlace+=kept ? 1 : 0;continue;}
         if(p.state==State::kNone || p.state==State::kFailed)continue;
         ++left;
         Log("MAPPACK scene over: %s still open, users=%d referencers=%d (-1: its cache busy) base=%d",p.name,p.users,
             p.state==State::kOpening ? 0 : Referencers(p.block+kObject+kCache),p.cost.baseRefs);
     }
-    if(closed || left)Log("MAPPACK scene over: closed=%d still_open=%d of %d slots",closed,left,kSlots);
+    if(closed || left || askedInScene)Log("MAPPACK scene over: closed=%d still_open=%d of %d slots",closed,left,kSlots);
+    if(ofPlace)SayPlace("closed",ofPlace,before,MemoryNow());
+    askedInScene=false;placeOpening=0;
 }
 
 void MeasureHeap(bool on) noexcept { measureHeap=on; }

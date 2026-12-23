@@ -22,6 +22,7 @@
 #include "terrain_destruct_logic.h"
 #include "edf_layout.h"
 #include "edf/patch.h"
+#include "map_spawn.h"
 #include "memory.h"
 #include "objref.h"
 #include "config.h"
@@ -58,7 +59,7 @@ constexpr std::size_t kPartsPerFrame=24;     // parts handed to CrashModel in on
 constexpr ULONGLONG kDebrisWaitMs=3000;      // a part breaking in place waits at most this long for room
 constexpr float kGravity=14.7f;              // building_voxel_motion.h: EDF world gravity
 constexpr float kImpactSeconds=0.08f;        // the time an impact's impulse acts over (J / tau)
-constexpr float kStoreyBand=4.f;             // shatter mode: a falling block comes down in bands this high
+constexpr float kStoreyBand=4.f;             // shatter mode: a falling block comes down in bands this high (a storey)
 constexpr float kWeightKg=500.f;             // a DSTR weight (occupied voxel m^3) in kg, for the effects' sizes
 using Damage=void(__fastcall*)(Byte*,Byte*);
 using Decision=bool(__fastcall*)(Byte*,Byte*);
@@ -210,6 +211,8 @@ void PastMapRecord(Byte* list,std::uint32_t record,std::size_t queuedBefore) {
     if(Readable(params,kParamsNeighbours+8))Put<const void*>(params,kParamsNeighbours,kNoNeighbours);
 }
 std::uint32_t WreckGroupOf(std::uint32_t record) noexcept;
+// drawn_ms: since the building was last drawn. The map's step makes no CrashModel of a request whose building stands but was
+// not drawn for a second (0x12359F, mapspawn::DrawnAgoMs): out of the view a collapse has dust and no pieces, as in stock.
 void __fastcall CrashRequest(Byte* list,std::uint32_t record,void* owner,const float* matrix,void* params,unsigned char final) {
     const std::uint32_t outer=queuedGroup;
     queuedGroup=WreckGroupOf(record);
@@ -219,7 +222,11 @@ void __fastcall CrashRequest(Byte* list,std::uint32_t record,void* owner,const f
         reinterpret_cast<CrashRequestFn>(image+kCrashRequest)(list,record,owner,transform,params,final);
         PastMapRecord(list,record,before);
     };
-    if(Cfg().debug)Log("BUILDING DEBRIS request record=%u final=%d moved=%d",record,final,crashPose ? 1 : 0);
+    if(Traced()) {
+        const auto* object=Readable(owner,8) ? At<const Byte*>(owner,0) : nullptr;
+        Log("BUILDING DEBRIS request record=%u final=%d moved=%d drawn_ms=%d",record,final,crashPose ? 1 : 0,
+            Readable(object,0x198) ? mapspawn::DrawnAgoMs(At<const void*>(object,0x190)) : -1);
+    }
     if(crashPose)crashPose->Enqueue(matrix,params,queue);
     else queue(matrix);
     queuedGroup=outer;
@@ -357,7 +364,10 @@ struct Pending {
     buildingdata::Fragment fragment;
     ULONGLONG dueMs=0,sinceMs=0;
     Vec3 velocity{};
+    std::uint64_t fall=0;   // the bands of one Schedule, `band` from the lowest (buildingdata::ReleaseBands)
+    std::size_t band=0;
 };
+std::uint64_t falls=0;
 std::unordered_map<unsigned,Collapse> collapses;
 std::vector<Pending> pending;
 Collapse& CollapseOf(unsigned record,const buildingdata::Model& model) {
@@ -595,9 +605,10 @@ struct Event {
         const std::uint32_t seed=(Record()*2654435761u)^(fragment.parts.front()*40503u);
         const float height=(std::max)(0.f,fragment.centre[1]);
         const ULONGLONG crack=impact ? ULONGLONG{150} : (std::min)(ULONGLONG{400},150+seed%151+static_cast<ULONGLONG>((std::min)(100.f,height*4.f)));
+        ++falls;
         for(std::size_t b=0;b<bands.size();++b) {
-            Pending p;p.record=Record();p.owner=ObjRef::Of(object);p.fragment=std::move(bands[b]);p.velocity=velocity;
-            p.dueMs=now+crack+(b ? (std::min)(ULONGLONG{600},ULONGLONG{150}*b) : 0);p.sinceMs=p.dueMs;
+            Pending p;p.fall=falls;p.band=b;p.record=Record();p.owner=ObjRef::Of(object);p.fragment=std::move(bands[b]);p.velocity=velocity;
+            p.dueMs=now+crack+buildingdata::BandDelayMs(b,bands.size());p.sinceMs=p.dueMs;
             for(auto k:p.fragment.parts)state.reserved[k]=1;
             Fx(0,p.fragment,0);
             if(Traced()) {
@@ -1246,8 +1257,16 @@ void BuildingCollapseTick() noexcept {
         return;
     }
     const auto now=GameMs();
+    std::vector<buildingdata::QueuedBand> queued;
+    for(const auto& p:pending)queued.push_back({p.fall,p.dueMs,p.band});
+    std::vector<std::size_t> release;
+    buildingdata::ReleaseBands(queued,now,release);
     std::vector<Pending> due,later;
-    for(auto& p:pending)(p.dueMs<=now ? due : later).push_back(std::move(p));
+    for(std::size_t k=0,next=0;k<pending.size();++k) {
+        const bool mine=next<release.size() && release[next]==k;
+        next+=mine ? 1 : 0;
+        (mine ? due : later).push_back(std::move(pending[k]));
+    }
     pending.clear();
     std::stable_sort(due.begin(),due.end(),[](const Pending& a,const Pending& b){return a.record<b.record;});
     for(std::size_t at=0;at<due.size();) {

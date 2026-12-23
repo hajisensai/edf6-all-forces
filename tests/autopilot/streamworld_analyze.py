@@ -491,6 +491,29 @@ def packs_left(rows: list[str]) -> list[str]:
     return out
 
 
+def packs_unsaid(launch: list[str]) -> list[str]:
+    """The scenes of a whole launch that asked for map packs and ended without a word of them (map_packs.cpp SceneOver says one for every
+    scene that asked, closed or not): what was left open in them nobody knows. A mission begun again releases no resource group and may
+    load its map anew: the same map named again with no scene over between is the same scene. The scene the game was shut down in has no end of its own: map_packs.cpp GameOver says that."""
+    out, asked, scene = [], 0, 'the launch'
+    for r in launch:
+        if 'MAPPACK request name=' in r:
+            asked += 1
+        elif re.search(r'MAPPACK scene over: closed=\d+ still_open=\d+', r):
+            asked = 0
+        elif 'STREAMWORLD scene over:' in r or ((m := re.search(r'STREAMWORLD map (\w+):', r)) and m[1] != scene):
+            if asked:
+                out.append(f'{scene}: {asked} map packs asked for and no word of them at its end (no MAPPACK scene over: closed= still_open=)')
+            asked = 0
+        elif 'MAPPACK game over:' in r:
+            asked = 0
+        if (m := re.search(r'STREAMWORLD map (\w+):', r)):
+            scene = m[1]
+    if asked:
+        out.append(f'{scene}: {asked} map packs asked for, and the rows end with no word of them (no MAPPACK scene over, no MAPPACK game over)')
+    return out
+
+
 def place_problems(launch: list[str], place: str) -> list[str]:
     """What this launch's rows (the whole launch's: the load comes before the run) do not show of a real place's load."""
     name = 'AF_PLACE_' + place.upper()
@@ -518,6 +541,48 @@ def place_problems(launch: list[str], place: str) -> list[str]:
 FIGHT = re.compile(r'SWBATTLE complete=(\d) players=(\d+) blocks=\d+ player=\((-?\d+),(-?\d+)\) allies=(\d+) hp=[\d.]+ enemies=(\d+)')
 
 
+# Back within a second, what stood round the player stands: 200 ms are 12 frames at 60 a second, in which the build worker (32 a frame)
+# makes some 380 singles again, a quarter of a city's within 500 m; all of it anew took 46 frames (750 ms, the run of 2026-12-23).
+MOST_RETURN_MS = 200
+
+
+HELD_MS = 3000   # streamworld_props_logic.h kHoldMs: what stood round a player back within it never went
+LEAST_NUDGE_M = 0.5
+
+
+def return_problems(rows: list[str]) -> list[str]:
+    """How long the player stood without a building, or a building's collision: after `SWBATTLE return`, long enough away that all of it
+    had gone, within 60 m, and whether it could move in the first second; after `SWBATTLE quick back`, within the near radius."""
+    where = [next((i for i, r in enumerate(rows) if f'SWBATTLE {w} to (' in r), None) for w in ('return', 'quick out', 'quick back')]
+    if where[0] is None or None in where[1:]:
+        return ['the player never went out and right back (SWBATTLE return / quick out / quick back)']
+    seen = [(i, p) for i, r in enumerate(rows) if (p := parse(r, 'SWPROP return'))]
+    long = next((p for i, p in seen if where[0] <= i < where[1] and p.get('away_ms', 0) > HELD_MS), None)
+    quick = next((p for i, p in seen if i > where[2] and p.get('away_ms', HELD_MS + 1) <= HELD_MS), None)
+    out = []
+    if long is None:
+        out.append('after the long way back nothing said of what stands round the player (no SWPROP return)')
+    elif not long.get('close', 0):
+        out.append('the long way back came to a place with no building within 60 m (close=0)')
+    elif not long.get('whole') or not long.get('close_ms', MOST_RETURN_MS + 1) <= MOST_RETURN_MS:
+        out.append(f'{long.get("away_ms")} ms away and back: of the {long["close"]} buildings within 60 m some had no collision for {long.get("close_ms")} ms > '
+                   f'{MOST_RETURN_MS}' + ('' if long.get('whole') else ', and not all stood again'))
+    nudge = next((p for r in rows[where[0]:where[1]] if (p := parse(r, 'SWBATTLE nudge'))), None)
+    if nudge is None:
+        out.append('whether the player could move after it is not said (no SWBATTLE nudge)')
+    elif not nudge.get('moved', 0.0) >= LEAST_NUDGE_M:
+        out.append(f'back, the player was stuck: pushed four ways in {nudge.get("ms")} ms it got {nudge.get("moved")} m')
+    if quick is None:
+        return [*out, 'after the quick return nothing said of what stands round the player (no SWPROP return)']
+    p = quick
+    if not p.get('near', 0):
+        return [*out, 'the quick return came to a place with no building near (near=0)']
+    if not p.get('whole'):
+        return [*out, f'{p.get("away_ms")} ms away and back: the buildings round the player never all stood again ({p.get("missing")} of {p["near"]} missing)']
+    return out + [f'{p.get("away_ms")} ms away and back: {what} within the near radius missing for {p.get(k)} ms > {MOST_RETURN_MS} ({p.get("missing")} of {p["near"]} at first)'
+                  for k, what in (('missing_ms', 'buildings'), ('bodies_ms', 'collision')) if not p.get(k, MOST_RETURN_MS + 1) <= MOST_RETURN_MS]
+
+
 def battle_problems(launch: list[str], place: str) -> list[str]:
     """What this launch's rows do not show of a real place's own mission with `probe streamworld away`: the place's load, its
     navigation, and both sides there before the player left, while it was away and after it came back."""
@@ -529,6 +594,7 @@ def battle_problems(launch: list[str], place: str) -> list[str]:
     marks = [next((i for i, r in enumerate(launch) if f'SWBATTLE {w} to (' in r), None) for w in ('departure', 'return')]
     if None in marks:
         return [*out, 'the player never left and came back (SWBATTLE departure / return)']
+    out += return_problems(launch[marks[1]:])
     legs = (('before the player left', launch[:marks[0]]), ('while it was away', launch[marks[0]:marks[1]]), ('after it came back', launch[marks[1]:]))
     for when, rows in legs:
         seen = [FIGHT.search(r) for r in rows]

@@ -11,7 +11,7 @@ its block is published and takes it out when the block goes.
 
 Fixed little-endian; offsets are from the file's start:
 
-  header     32 bytes  magic b'SWPR', u32 version (5), u32 templates, u32 buckets, u32 props, u32 template bytes
+  header     32 bytes  magic b'SWPR', u32 version (6), u32 templates, u32 buckets, u32 props, u32 template bytes
                        (the template section's size), u32 far groups, u32 reserved (0)
   templates  back to back from byte 32, each 16-aligned in size:
              u32 size, u32 parts (1..kMostParts), u32 SGO bytes, i32 def type (the stock def +0), f32 durability (def
@@ -22,9 +22,9 @@ Fixed little-endian; offsets are from the file's start:
              map.mapo entry's names (+0x10 the `_gr` model, +0x14 its collision, +0x18; all empty is valid: no ruin
              ground, the prop leaves nothing when destroyed); 16 x f32 x, y, z the hull (the template's own frame:
              before the prop's yaw, from its base; |v| <= 1000; the AI's obstacle, the unused slots 0); then each
-             part, 816 bytes (the _hk names may be empty: no debris pieces):
-             i32 kind, f32 +0x1C, +0x24, +0x2C, u32 vectors (bit 0: +0xC vec3 present, bit 1: +0x10 vec4 present),
-             f32 vec3[3], f32 vec4[4], 6 x 64 UTF-16 units names (+4 collision, +0x14 _hk model, +0x18 _hk collision,
+             part, 836 bytes (the _hk names may be empty: no debris pieces):
+             i32 kind, f32 +0x1C, +0x24, +0x2C, u32 vectors (bit 0: +0xC vec3 present, bit 1: +0x10 vec4 present, bit 2:
+             +8 rotation present), f32 vec3[3], f32 vec4[4], f32 rotation[4] (a unit quaternion x, y, z, w), i32 +0x38, 6 x 64 UTF-16 units names (+4 collision, +0x14 _hk model, +0x18 _hk collision,
              +0x20 model, +0x28 / +0x30 LODs; empty = none); then the SGO bytes (a whole SGO file); then the structure
              (docs/streamworld-props.md §9: one DSTR model of the parts as storeys, part k carrying k + 1, part 0 alone
              on the ground, each a type-0 shell of its part's kind; none in a far template); zero padding
@@ -53,7 +53,7 @@ import struct
 from dataclasses import dataclass, field
 
 MAGIC = b'SWPR'
-VERSION = 5                     # 5: the parts' v3 / v4 are the stock's (4's were read 12 / 16 bytes on: every object 16 m off its place)
+VERSION = 6                     # 6: the parts' rotation and +0x38 (5 stood a stock building's turned parts unturned); 5: the parts' v3 / v4 are the stock's (4's were read 12 / 16 bytes on: every object 16 m off its place)
 BLOCK = 1024.0
 NAME_BYTES = 48
 WIDE = 64                       # UTF-16 units a name field, the terminator included
@@ -74,14 +74,15 @@ REC_ZERO = ((0x00, 4), (0x04, 12), (0x2C, 4), (0x34, 16))   # def, position, lin
 
 HEAD = struct.Struct('<4sIIIIIII')
 THEAD = struct.Struct(f'<IIIiffII{NAME_BYTES}s{2 * WIDE}s{RECORD}s{2 * WIDE}s{2 * WIDE}s{2 * WIDE}s{3 * MOST_HULL}f')
-PART = struct.Struct(f'<ifffI3f4f{2 * WIDE}s{2 * WIDE}s{2 * WIDE}s{2 * WIDE}s{2 * WIDE}s{2 * WIDE}s')
+PART = struct.Struct(f'<ifffI3f4f4fi{2 * WIDE}s{2 * WIDE}s{2 * WIDE}s{2 * WIDE}s{2 * WIDE}s{2 * WIDE}s')
 BUCKET = struct.Struct('<iiII')
 PROP = struct.Struct('<QdddffHHI')
 FAR = struct.Struct('<dddfHHII')
-assert (HEAD.size, THEAD.size, PART.size, BUCKET.size, PROP.size, FAR.size) == (32, 856, 816, 16, 48, 40)
+assert (HEAD.size, THEAD.size, PART.size, BUCKET.size, PROP.size, FAR.size) == (32, 856, 836, 16, 48, 40)
 
 # the part's name fields (index into Part.names), as map.mapo has them
 P_HKT, P_HK_MDB, P_HK_HKT, P_MDB, P_LOD1, P_LOD2 = range(6)
+MOST_ROT_OFF = 1e-3                      # |q|^2 from 1
 PART_FIELDS = (0x04, 0x14, 0x18, 0x20, 0x28, 0x30)
 
 
@@ -94,6 +95,8 @@ class Part:
     f2c: float = 0.0
     v3: tuple[float, float, float] | None = None
     v4: tuple[float, float, float, float] | None = None
+    rot: tuple[float, float, float, float] | None = None    # x, y, z, w about the part's own place, before v3 (None: none)
+    mode: int = 0                                           # +0x38: 2 or 4..9 a small object's collision layer (20)
 
 
 @dataclass(frozen=True)
@@ -224,7 +227,7 @@ def template_of(mac, record: int, name: str) -> Template:
     for i in range(count if rel_parts else 0):
         ref = o + rel_parts + 4 * i
         p = ref + struct.unpack_from('<i', ent, ref)[0]
-        v3r, v4r = struct.unpack_from('<ii', ent, p + 0xC)
+        rotr, v3r, v4r = struct.unpack_from('<iii', ent, p + 8)
         parts.append(Part(
             kind=struct.unpack_from('<i', ent, p)[0],
             names=tuple(wstr_at(p, f) for f in PART_FIELDS),
@@ -232,7 +235,9 @@ def template_of(mac, record: int, name: str) -> Template:
             f24=struct.unpack_from('<f', ent, p + 0x24)[0],
             f2c=struct.unpack_from('<f', ent, p + 0x2C)[0],
             v3=struct.unpack_from('<3f', ent, p + v3r) if v3r else None,       # from the part's start, as its names
-            v4=struct.unpack_from('<4f', ent, p + v4r) if v4r else None))      # (0x157E19), not from the field
+            v4=struct.unpack_from('<4f', ent, p + v4r) if v4r else None,       # (0x157E19), not from the field
+            rot=struct.unpack_from('<4f', ent, p + rotr) if rotr else None,    # 0x157DB8
+            mode=struct.unpack_from('<i', ent, p + 0x38)[0]))                  # 0x157ED5
     return Template(name=name, def_name=mb.def_name(k), def_type=mb.def_type(k),
                     durability=struct.unpack_from('<f', raw, d + 0x18)[0], record=bytes(rec),
                     entry_names=(wstr_at(o, 0x10), wstr_at(o, 0x14), wstr_at(o, 0x18)),
@@ -331,9 +336,11 @@ def _template_problems(i: int, t: Template) -> list[str]:
             out.append(f'{where}: part {k} has {len(p.names)} names')
         elif not p.names[P_MDB]:
             out.append(f'{where}: part {k} has no model (+0x20)')
-        nums = [p.f1c, p.f24, p.f2c, *(p.v3 or ()), *(p.v4 or ())]
+        nums = [p.f1c, p.f24, p.f2c, *(p.v3 or ()), *(p.v4 or ()), *(p.rot or ())]
         if not all(math.isfinite(v) for v in nums):
             out.append(f'{where}: part {k}: a value is not finite')
+        elif p.rot is not None and abs(sum(v * v for v in p.rot) - 1.0) > MOST_ROT_OFF:
+            out.append(f'{where}: part {k}: the rotation {p.rot} is not a unit quaternion')
     return out
 
 
@@ -407,8 +414,9 @@ def _prop_problems(p: Prop, templates: int) -> list[str]:
 def _template_bytes(t: Template) -> bytes:
     body = bytearray()
     for p in t.parts:
-        flags = (1 if p.v3 is not None else 0) | (2 if p.v4 is not None else 0)
+        flags = (1 if p.v3 is not None else 0) | (2 if p.v4 is not None else 0) | (4 if p.rot is not None else 0)
         body += PART.pack(p.kind, p.f1c, p.f24, p.f2c, flags, *(p.v3 or (0.0, 0.0, 0.0)), *(p.v4 or (0.0, 0.0, 0.0, 0.0)),
+                          *(p.rot or (0.0, 0.0, 0.0, 0.0)), p.mode,
                           *(_wide(n) for n in p.names))
     body += t.sgo
     body += t.structure
@@ -490,16 +498,16 @@ def _read_template(data: bytes, at: int, end: int, i: int) -> tuple[Template | N
         v = PART.unpack_from(data, p)
         p += PART.size
         kind, f1c, f24, f2c, flags = v[:5]
-        if flags & ~3:
+        if flags & ~7:
             bad.append(f'template {i}: part {k} vector flags {flags}')
         pn = []
-        for w in v[12:18]:
+        for w in v[17:23]:
             s, ok = _unwide(w)
             if not ok:
                 bad.append(f'template {i}: part {k}: a name field is not terminated cleanly')
             pn.append(s)
         parts.append(Part(kind, tuple(pn), f1c, f24, f2c, tuple(v[5:8]) if flags & 1 else None,
-                          tuple(v[8:12]) if flags & 2 else None))
+                          tuple(v[8:12]) if flags & 2 else None, tuple(v[12:16]) if flags & 4 else None, v[16]))
     blob = data[p:p + nsgo]
     structure = data[p + nsgo:p + nsgo + nst]
     if any(data[p + nsgo + nst:at + size]):
