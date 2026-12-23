@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -1153,6 +1154,45 @@ template<class Floor> Spot WayOutRound(double x,double y,double z,const std::vec
     }
     return {};
 }
+// Where a member of a group a script makes stands on a place, by the place's data alone: (x, z), or the nearest point in no building's
+// footprint. The game's ray from the sky (0x1D8D80, y 1000) puts one on the roof of a building this machine has standing and on the ground
+// of one it has not, and every machine of a room makes its own copy. False: it stays (nothing over it, or nothing open within kWayMost).
+class OpenGround {
+public:
+    explicit OpenGround(std::shared_ptr<const Table> table) : table_(std::move(table)),reach_(table_->Templates()) {
+        for(std::size_t i=0;i<reach_.size();++i) {
+            const TemplateView& t=table_->Template(i);
+            if(!Hollow(t))continue;
+            for(std::uint32_t k=0;k<t.hull && k<kMostHull;++k) {
+                float v[3];
+                t.HullPoint(k,v);
+                reach_[i]=(std::max)(reach_[i],std::sqrt(2.0)*std::hypot(double{v[0]},double{v[2]}));   // its rectangle's corners
+            }
+        }
+    }
+    bool Of(double x,double z,double& ox,double& oz) const {
+        const sw::BlockKey at=sw::BlockOf(x,z);
+        std::vector<Solid> solid;
+        bool in=false;
+        for(std::int32_t bx=at.x-1;bx<=at.x+1;++bx)for(std::int32_t bz=at.z-1;bz<=at.z+1;++bz) {
+            const Bucket b=table_->Find({bx,bz});
+            for(std::uint32_t i=b.first;i<b.first+b.count;++i) {
+                const Prop& p=table_->PropAt(i);
+                const double reach=reach_[p.tpl];
+                if(!(reach>0.0) || std::hypot(p.x-x,p.z-z)>reach+kWayMost+kBodyRadius)continue;
+                solid.push_back({FootprintOf(table_->Template(p.tpl),p),false});
+                in=in || solid.back().at.Holds(x,z,kBodyRadius);
+            }
+        }
+        if(!in)return false;
+        const Spot to=WayOutRound(x,0.0,z,solid,[](double,double,double,double& h){h=0.0;return true;});
+        if(to.ok){ox=to.x;oz=to.z;}
+        return to.ok;
+    }
+private:
+    std::shared_ptr<const Table> table_;
+    std::vector<double> reach_;
+};
 // Who of `bodies` is where a building comes up (in(u)): units, each handed to out(u) when `put`, and people: the soldier of a player of
 // any machine, or the vehicle one is aboard. Nobody's own play is moved from here: it is waited for. x, z: one of them, a person if any.
 struct Inside { bool unit=false,person=false; double x=0,z=0; };

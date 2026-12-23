@@ -101,7 +101,9 @@ check(m and {int(x, 16) for x in m.groups()} == {0x13FF5A, 0x13FFF1} and 'if(pla
 # (run 20, 2026-12-24: 0 enemies). Every caller asks the streamed ground too (the callers themselves: render_arrays_sig_audit.py).
 m = re.search(r'kSpawnGroundCalls\[3\]=\{(\w+),(\w+),(\w+)\}', runtime)
 check(m and {int(x, 16) for x in m.groups()} == {0x1DC4D7, 0x1B3997, 0x1D8D80} and 'RedirectCall(image+kSpawnGroundCalls[i],' in runtime
-      and re.search(r'SpawnGround\(void\* maker(?:(?!\n\}\n).)*sw::SpawnOn\(hit,', runtime, re.S), 'what a script creates stands on the streamed ground')
+      and re.search(r'SpawnPlace\(void\* maker(?:(?!\n\}\n).)*sw::SpawnOn\(hit && !byData,', runtime, re.S), 'what a script creates stands on the streamed ground')
+check('byData=member && place' in runtime and 'kSpawnMember=0x1D8D80' in runtime and 'kSpawnGroundCalls[i]==kSpawnMember ? &SpawnMember' in runtime,
+      'a group\'s member on a place: by the data every machine has, not by what this one has standing')
 check(re.search(r'placeData=ok \? [^\n]*\n    \}\n    ReleaseSRWLockExclusive\(&lock\);\n    WakeAllConditionVariable\(&placeRead\);', runtime),
       'the reader of the heights wakes a script waiting for them')
 check('swshift::AabbOf(reinterpret_cast<const float*>(body+kBodyBox),lo,hi)' in runtime, 'the body\'s box is read as the engine packs it')

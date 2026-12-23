@@ -255,6 +255,7 @@ struct Job {
 // --- state ---
 SRWLOCK pendingLock=SRWLOCK_INIT;
 std::vector<std::string> pendingPacks;              // its place's own map packs (PlaceWhole)
+std::shared_ptr<const sp::OpenGround> openGround;   // of the same map, for the scripts' threads
 std::shared_ptr<sp::Table> pendingTable;           // MapLoading's (the loader's thread), taken on the game thread
 std::wstring pendingName;
 std::atomic<bool> pendingFresh{false};              // the mission's reset may run before or after the preload
@@ -2076,7 +2077,9 @@ void StreamWorldPropsMapLoading(const wchar_t* dir,const wchar_t* name) noexcept
         std::shared_ptr<sp::Table> t;
         if(StreamWorldIsPlace(name) && !PlaceWhole(folder,name,packs))StreamWorldObjectsBad();
         else t=ReadTable(folder+name+L".PROPS",&there);
+        auto open=t && StreamWorldIsPlace(name) ? std::make_shared<const sp::OpenGround>(t) : nullptr;
         AcquireSRWLockExclusive(&pendingLock);
+        openGround=std::move(open);
         pendingTable=std::move(t);
         pendingPacks=std::move(packs);
         pendingName=name;
@@ -2085,6 +2088,15 @@ void StreamWorldPropsMapLoading(const wchar_t* dir,const wchar_t* name) noexcept
     } catch(...) {
         Log("SWPROP table %ls: out of memory reading it (no props)",name);
     }
+}
+
+bool StreamWorldPropsOpenGround(double x,double z,double& ox,double& oz) noexcept {
+    try {
+        AcquireSRWLockShared(&pendingLock);
+        const std::shared_ptr<const sp::OpenGround> open=openGround;
+        ReleaseSRWLockShared(&pendingLock);
+        return open && open->Of(x,z,ox,oz);
+    } catch(...) { return false; }
 }
 
 void StreamWorldPropsBlockIn(std::int32_t bx,std::int32_t bz,double originX,double originY,double originZ) noexcept {

@@ -154,7 +154,7 @@ for name in ('ResetStreamWorld', 'StreamWorldSceneOver'):
 # Whoever waits for a place's heights is woken by every way they stop being read.
 check(all(srcscan.calls(srcscan.function(world, f), 'WakeAllConditionVariable') for f in ('PlaceReader', 'StreamWorldMapLoading')) and
       len(re.findall(r'WakeAllConditionVariable\(&placeRead\)', srcscan.masked(srcscan.function(world, 'StreamWorldMapLoading')))) == 2 and
-      'kPlaceSayMs' in srcscan.masked(srcscan.function(world, 'SpawnGround')), 'a wait for the heights ends when no thread reads them, and says what it is for')
+      'kPlaceSayMs' in srcscan.masked(srcscan.function(world, 'SpawnPlace')), 'a wait for the heights ends when no thread reads them, and says what it is for')
 out = srcscan.function(src, 'PutOut')
 check(out and srcscan.before(srcscan.code(out), 'OnlineRunsHere(', 'PutAt(') and 'u.object' in out, 'PutOut moves only what this machine runs, by this tick\'s object')
 check(srcscan.order(tick, 'UnseenStep', 'WardStep', 'Wants') and re.search(r'UnitShow\([^;]*u\.isNear \|\| u\.warded', srcscan.function(src, 'Wants')),

@@ -3339,21 +3339,22 @@ void __fastcall GrowPlants(void* piece,void* visitor) {
 
 // --- what the scripts create ------------------------------------------------------------------------------------------------
 // 0x1DC870(maker, out point, point, y the ray starts at, under a ceiling) stands what a script creates on what a ray down to y -1000
-// finds, false when it finds nothing. Its callers: one made alone (CreatePlayer, CreateFriend, CreateEnemy, CreateVehicle2: left at its
+// finds (from 1 m over the point, a group's from y 1000), false when it finds nothing. Its callers: one made alone (CreatePlayer, CreateFriend, CreateEnemy, CreateVehicle2: left at its
 // point then), the route guide, and the groups (CreateEnemyGroup_Area, CreateFriendSquad: 0x1D8B40, which then makes none at all). The
 // streamed ground is known everywhere, laid or not: it answers for what the ray misses. The block comes before the first physics step
-// (BeforeStep). The heights of a place are read by a worker since its PreloadMap: waited for, a script creating before they are there.
-constexpr unsigned kSpawnGround=0x1DC870,kSpawnGroundCalls[3]={0x1DC4D7,0x1B3997,0x1D8D80};
+// (BeforeStep). A group's member on a place stands by the place's data alone, beside a building and never on the roof of one this machine
+// happens to have up: every machine of a room makes its own copy of it. The heights of a place are read by a worker since its PreloadMap: waited for, a script creating before they are there.
+constexpr unsigned kSpawnGround=0x1DC870,kSpawnGroundCalls[3]={0x1DC4D7,0x1B3997,0x1D8D80},kSpawnMember=0x1D8D80;
 const unsigned char kSpawnGroundSig[]={0x48,0x8B,0xC4,0x48,0x89,0x58,0x08,0x55,0x56,0x57,0x41,0x56,0x41,0x57,0x48,0x8D,0x68,0x98,
                                        0x48,0x81,0xEC,0x40,0x01,0x00,0x00};
 using SpawnGroundFn=bool(__fastcall*)(void*,float*,const float*,float,bool);
-bool __fastcall SpawnGround(void* maker,float* out,const float* at,float from,bool ceiling) {
+bool SpawnPlace(void* maker,float* out,const float* at,float from,bool ceiling,bool member) {
     const bool hit=reinterpret_cast<SpawnGroundFn>(image+kSpawnGround)(maker,out,at,from,ceiling);
     if(!std::isfinite(at[0]+at[1]+at[2]))return hit;
     std::shared_ptr<const sw::Edits> ground;
     std::shared_ptr<const sw::Terrain> base;
     sw::Origin o;
-    bool inside=false;
+    bool inside=false,place=false;
     AcquireSRWLockExclusive(&lock);
     if(stream && (phase==Phase::kWaiting || phase==Phase::kLive)) {
         const unsigned load=mapLoads;
@@ -3369,6 +3370,7 @@ bool __fastcall SpawnGround(void* maker,float* out,const float* at,float from,bo
         o=w.origin;
         double lo[2],hi[2];
         inside=placeData!=PlaceData::kFailed && sw::WindowRect(w,lo,hi) && at[0]>=lo[0] && at[0]<=hi[0] && at[2]>=lo[1] && at[2]<=hi[1];
+        place=!placeBase.empty();
         if(live)ground=edits;
         else base=placeGround;
     }
@@ -3379,14 +3381,19 @@ bool __fastcall SpawnGround(void* maker,float* out,const float* at,float from,bo
         fresh->SetBase(base);
         ground=std::move(fresh);
     }
-    const sw::SpawnPut put=sw::SpawnOn(hit,static_cast<double>(out[1]),sw::SurfaceY(*ground,o.y,at[0]+o.x,at[2]+o.z)-o.y);
+    double x=at[0]+o.x,z=at[2]+o.z;
+    const bool byData=member && place;
+    if(byData)StreamWorldPropsOpenGround(x,z,x,z);
+    const sw::SpawnPut put=sw::SpawnOn(hit && !byData,static_cast<double>(out[1]),sw::SurfaceY(*ground,o.y,x,z)-o.y);
     if(!put.ours)return hit;
-    out[0]=at[0];out[1]=static_cast<float>(put.y);out[2]=at[2];out[3]=1.0f;
+    out[0]=static_cast<float>(x-o.x);out[1]=static_cast<float>(put.y);out[2]=static_cast<float>(z-o.z);out[3]=1.0f;
     const unsigned n=++spawnsPut;
     if(n<=4)Log("STREAMWORLD spawn: (%.1f, %.1f, %.1f) %s: put on the streamed ground, y %.3f",static_cast<double>(at[0]),static_cast<double>(at[1]),
-                static_cast<double>(at[2]),hit ? "stands on something under it" : "has no ground laid under it",put.y);
+                static_cast<double>(at[2]),byData ? "is a group's, by the place's data" : hit ? "stands on something under it" : "has no ground laid under it",put.y);
     return true;
 }
+bool __fastcall SpawnGround(void* maker,float* out,const float* at,float from,bool ceiling) { return SpawnPlace(maker,out,at,from,ceiling,false); }
+bool __fastcall SpawnMember(void* maker,float* out,const float* at,float from,bool ceiling) { return SpawnPlace(maker,out,at,from,ceiling,true); }
 
 // `rva`'s first kStolen bytes run in a page of ours that jumps back past them (*stock), the head jumps to `hook`.
 bool HookHead(unsigned rva,const unsigned char* sig,std::size_t size,void* hook,AsMapFn* stock) noexcept {
@@ -3778,7 +3785,8 @@ bool InstallStreamWorld() noexcept {
     bool spawns=Matches(kSpawnGround,kSpawnGroundSig,sizeof kSpawnGroundSig);
     for(int i=0;i<3 && spawns;++i) {
         bool changed=false;
-        spawns=RedirectCall(image+kSpawnGroundCalls[i],image+kSpawnGround,reinterpret_cast<void*>(&SpawnGround),changed);
+        spawns=RedirectCall(image+kSpawnGroundCalls[i],image+kSpawnGround,
+                            reinterpret_cast<void*>(kSpawnGroundCalls[i]==kSpawnMember ? &SpawnMember : &SpawnGround),changed);
     }
     if(!spawns) {
         Log("HOOK stream world NOT installed: the ground under what a script creates (%#x) is not the supported build's",kSpawnGround);

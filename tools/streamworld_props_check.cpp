@@ -1065,6 +1065,17 @@ void WardChecks() {
     Check(in.unit && !in.person && !sp::ComesUp(in.unit,in.person,9999) && sp::ComesUp(in.unit,in.person,15000),"a vehicle nobody plays: up in the end");
     in=sp::WhoIsIn(std::vector<Body>{{40,0,true}},true,within,[](const Body&){});
     Check(!in.unit && !in.person && sp::ComesUp(in.unit,in.person,0),"the player drove off: at once");
+    // A script's group on a place: the same spot on every machine, whichever has the buildings up. Over a building the game's ray says the roof
+    // or the ground; here beside it either way, a neighbour's (across a block's edge too) no answer.
+    {
+        auto t=std::make_shared<sp::Table>();
+        const bool read=t->Parse(TableBytes(Sample(),{{1,1020.0,0.0,100.0,0.0f,0},{2,1032.0,0.0,100.0,0.0f,0},{3,400.0,0.0,400.0,0.0f,0}}),nullptr);
+        const sp::OpenGround open(t);
+        double x=0,z=0;
+        Check(read && !open.Of(500.0,500.0,x,z) && !open.Of(406.0,400.0,x,z),"in the open: where it was due");
+        Check(open.Of(403.0,400.0,x,z) && std::fabs(z-400.0)<1e-6 && x>=405.6 && x<406.0,"over a building: beside it, by the wall it is nearest to");
+        Check(open.Of(1024.0,100.0,x,z) && !sp::FootprintOf(t->Template(0),t->PropAt(0)).Holds(x,z,0.0) && !open.Of(x,z,x,z),"not into the neighbour in the next block");
+    }
     // Out by the nearest side; past a neighbour; nowhere without ground.
     const auto at=[](double x,double z,double w,double d){sp::Footprint f;f.x=x;f.z=z;f.lo[0]=-w/2;f.hi[0]=w/2;f.lo[1]=-d/2;f.hi[1]=d/2;return f;};
     const auto flat=[](double,double,double,double& h){h=0.0;return true;};

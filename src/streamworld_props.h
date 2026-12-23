@@ -12,6 +12,9 @@ namespace buildingdata { struct Model; }
 namespace crew {
 // terrain_destruct.cpp's map preload hook (beside StreamWorldMapLoading): `name` the map's upper-case name.
 void StreamWorldPropsMapLoading(const wchar_t* dir,const wchar_t* name) noexcept;
+// Any thread, from the map's preload on: where a script's group member due at (x, z) stands so that every machine of the room has it in the
+// same place, whatever buildings each has up (sp::OpenGround). False: where it was due.
+bool StreamWorldPropsOpenGround(double x,double z,double& ox,double& oz) noexcept;
 // streamworld.cpp (the merge point, one line each): a block published at a new place (its world block, the origin its
 // ground was laid under) and a block taken away (parked, or moved elsewhere). Only queued here (any lock held is the
 // stream's); the tick takes them.
