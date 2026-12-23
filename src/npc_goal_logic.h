@@ -172,6 +172,14 @@ struct State {
 inline void SetBase(State& s,const Base& b) noexcept {
     s.base=b;s.current=Goal{};s.since=0;s.thought=0;s.regrouping=false;s.restSince=0;s.supportKey=0;s.homeSet=false;
 }
+// The room's origin moved by `off` (origin_shift.h; told by the state's holder): its points with it. A follow has none (at
+// stays 0: Changed compares it).
+inline void MoveOrigin(State& s,const float* off) noexcept {
+    const auto move=[off](float* p) noexcept { for(int i=0;i<3;++i)p[i]+=off[i]; };
+    for(unsigned i=0;i<s.base.n && i<kRouteMost;++i)move(s.base.at[i]);
+    if(s.current.kind!=Kind::none && s.current.kind!=Kind::follow)move(s.current.at);
+    if(s.homeSet)move(s.home);
+}
 inline float Strength(const State& s,float power) noexcept { return s.ref>0.0f ? power/s.ref : 1.0f; }
 inline bool Due(const State& s,std::uint64_t ms) noexcept { return !s.thought || ms-s.thought>=kThinkMs; }
 inline bool Dynamic(Kind k) noexcept { return k==Kind::hunt || k==Kind::support; }

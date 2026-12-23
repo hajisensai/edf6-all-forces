@@ -37,6 +37,7 @@
 // (CarrierLaserFrame); with no carrier left, from a 508's AI (ShipAiHook), so it winds down (Interrupt: the sight
 // deleted) when the last carrier is gone, though nothing of the carriers runs any more.
 #include "objref.h"
+#include "origin_shift.h"
 #include "edf_layout.h"
 #include "config.h"
 #include "plugin_log.h"
@@ -142,6 +143,10 @@ struct Ship {
     bool atPlayer;
 };
 Ship ships[kMaxShips]{};
+// The room's origin moved: a ship on its way or charging keeps its aim.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(Ship& s:ships)if(s.ship && s.phase!=Phase::idle)AddOffset(s.aim,off);
+});
 bool sigOk=false,flyOk=false,preloaded=false,broken=false,aiDead=false;
 ShipAiFn nextShipAi=nullptr;
 ULONGLONG tickFrame=0,quietUntil=0;

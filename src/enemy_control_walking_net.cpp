@@ -14,6 +14,7 @@
 #include "lazy_rows.h"
 #include "command_identity.h"
 #include "support_soldier.h"
+#include "origin_shift.h"
 #include <cmath>
 #include <cstring>
 
@@ -50,6 +51,21 @@ struct Stream {
     Part guns[kGuns]{};Event queue[kQueued]{};Receipt receipts[kQueued]{};Replay replay{};
 };
 IncrementalRows<Stream,kRoots> streams;unsigned char* admittedImage=nullptr;bool installed=false;
+// The room's origin moved: the aim, the beams held and the events not sent yet move with it.
+OriginShiftHook originShift([](const float* off) noexcept {
+    const auto event=[off](Event& e) noexcept {
+        if(e.kind==EventKind::action || e.kind==EventKind::gun)AddOffset(e.point,off);
+        if(e.kind==EventKind::gun && !e.phase)for(int i=0;i<3;++i)AddOffset(e.aim+i*4,off);   // the gun's +0x50 / +0x60 / +0x70 points
+        if(e.kind==EventKind::shot)AddOffset(e.matrix+12,off);
+        if(e.kind==EventKind::refresh || (e.kind==EventKind::shot && e.hasMuzzle))AddOffset(e.muzzleMatrix+12,off);
+    };
+    for(Stream& s:streams) {
+        if(s.pointOwned)AddOffset(s.point,off);
+        if(s.pendingAction)event(s.pending);
+        for(unsigned i=0;i<s.count;++i)event(s.queue[(s.head+i)%kQueued]);
+        for(Part& p:s.guns)for(Beam& b:p.beams)if(b.held && b.matrix[15]==1.0f)AddOffset(b.matrix+12,off);
+    }
+});
 using VoidFn=void(__fastcall*)(void*);
 template<class T>T Fn(unsigned rva) noexcept {
 #ifdef ENEMY_CONTROL_WALKING_NET_TEST

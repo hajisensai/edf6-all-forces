@@ -36,6 +36,7 @@
 #include "map_spawn.h"
 #include "nav_changes.h"
 #include "memory.h"
+#include "origin_shift.h"
 #include "mission_point.h"
 #include "netprobe.h"
 #include "plugin_log.h"
@@ -269,6 +270,16 @@ bool registered=false;                             // the objects channel taken 
 bool originKnown=false;
 double origin[3]{};
 std::map<sw::BlockKey,std::unique_ptr<Block>> blocks;
+// The room's origin moved (origin_shift.h): what stands was moved with the world, and is felled and told to the navigation
+// where it is now until it is taken down and laid out again (`laid` keeps the old origin: that says so). Game thread.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(auto& kv:blocks)for(Item& it:kv.second->items)if(it.st==St::kPlaced || it.st==St::kGoing) {
+        AddOffset(it.pos,off);
+        // Its record (the object's +0x1C0), which a hit and a storey's collapse read the building's place from.
+        if(it.frag)AddOffset(reinterpret_cast<float*>(it.frag+it.layout.record+sp::kRecPos),off);
+        it.box[0]+=off[0];it.box[1]+=off[2];it.box[2]+=off[0];it.box[3]+=off[2];
+    }
+});
 std::map<sw::BlockKey,int> recycles;               // per key: the times its record went whole, props and all, for being left behind by a player that
                                                    // did not jump (the probe: TeardownStep)
 std::vector<std::uint8_t> slotUsed(kMostLive,0);

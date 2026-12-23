@@ -15,6 +15,7 @@
 // An NPC driver's EMC is stock (its AI pulls the weapon itself); so is the player's without the files (tools/make_emc.py).
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "objref.h"
+#include "origin_shift.h"
 #include "step_fresh.h"
 #include "edf_layout.h"
 #include "config.h"
@@ -109,6 +110,10 @@ struct Emc {
     int breaks,breaksFired,breaksMissed;
 };
 Emc emcs[kMaxEmcs]{};
+// The room's origin moved: the end blast's spot, found on an earlier frame of the beam, moves with it.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(Emc& e:emcs)if(e.ref && e.blastHit)AddOffset(e.blast,off);
+});
 bool triggerOk=false,weaponOk=false,seOk=false;
 
 // The local player's EMC now (game thread writes, the HUD's draw thread reads).

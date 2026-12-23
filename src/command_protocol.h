@@ -123,6 +123,9 @@ public:
     unsigned PublishedGoals(unsigned char (*out)[32],unsigned most) const noexcept;
     bool GoalOf(const unsigned char* unit,Goal* out) const noexcept;
     std::uint32_t NumberOf(const unsigned char* unit) const noexcept;   // client: the host's squad number for `unit` (0: none)
+    // The room's origin moved by `off` (origin_shift.h): the points kept over frames with it. The requests too, on both ends
+    // alike: a resent one must still read as the one executed (Same).
+    void MoveOrigin(const float* off) noexcept;
 private:
     struct GoalEntry { bool used=false; unsigned char unit[32]{}; std::uint32_t revision=0; Goal goal{}; };
     std::array<GoalEntry,kGoalUnits> goals_{};

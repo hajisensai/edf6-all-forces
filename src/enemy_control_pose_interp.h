@@ -41,6 +41,8 @@ struct SendTrack {
     bool has=false;
     std::uint64_t frame=0;
     float position[3]{};
+    // The room's origin moved (origin_shift.h): the next motion is measured from the moved place.
+    void MoveOrigin(const float* off) noexcept {if(has)for(std::size_t i=0;i<3;++i)position[i]+=off[i];}
 };
 
 // Displacement per logic frame since this lease's previous sample. Zero for the first sample, after a gap of more than
@@ -122,6 +124,13 @@ class Track {
 public:
     void Reset() noexcept {*this=Track{};}
     bool Empty() const noexcept {return !count_ && !pendingCount_;}
+    // The room's origin moved (origin_shift.h): every buffered sample; the residual is a difference and stays.
+    void MoveOrigin(const float* off) noexcept {
+        for(std::size_t i=0;i<3;++i) {
+            for(std::size_t n=0;n<count_;++n)ring_[n].state.position[i]+=off[i];
+            for(std::size_t n=0;n<pendingCount_;++n)pending_[n].state.position[i]+=off[i];
+        }
+    }
 
     // Receive side: buffers one decoded sample, touches nothing native. A sample not newer than the last accepted one
     // (u32 wrap-aware) is dropped and returns false. A different kind/profile restarts the whole timeline.

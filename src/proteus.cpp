@@ -37,6 +37,7 @@
 #include "transport.h"
 #include "layout.h"
 #include "memory.h"
+#include "origin_shift.h"
 #include "vecmath.h"
 #include "body506.h"
 #include "proteus_pose.h"
@@ -202,6 +203,19 @@ bool ReadZone(Zone* z) noexcept {
 }
 SRWLOCK readoutLock=SRWLOCK_INIT;
 struct Out { ProteusReadout r; ULONGLONG at; } out{};
+// The room's origin moved: the positions kept here over a frame move with it.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(Unit& u:units)for(int i=0;i<u.ringCount;++i)AddOffset(u.ring[i],off);
+    AcquireSRWLockExclusive(&zoneLock);
+    if(zone.on)AddOffset(zone.z.centre,off);
+    ReleaseSRWLockExclusive(&zoneLock);
+    AcquireSRWLockExclusive(&readoutLock);
+    if(out.at) {
+        AddOffset(out.r.pos,off);
+        for(int i=0;i<out.r.ringCount;++i)AddOffset(out.r.ring[i],off);
+    }
+    ReleaseSRWLockExclusive(&readoutLock);
+});
 
 bool Big(const void* v) noexcept { return At<const unsigned char*>(v,0)==image+kVtBig; }
 // The Proteus's own model: no plugin unit's marker bone (proteus_visual.inc finds the piles on the same instance).

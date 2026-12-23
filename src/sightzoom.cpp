@@ -44,6 +44,7 @@
 #include "edf/weapon.h"
 #include "firstperson.h"
 #include "memory.h"
+#include "origin_shift.h"
 
 namespace crew {
 namespace {
@@ -91,6 +92,10 @@ LayState lay{};
 SRWLOCK cueLock=SRWLOCK_INIT;
 // Camera-thread state only. The original step may leave FOV untouched when its target expires.
 struct Applied { void* camera; float before,written; float matrixBefore[16],matrixWritten[16]; bool view=false; } applied{};
+// The streaming world moved the local origin and the camera's eye with it: what was written is still told by its bytes.
+OriginShiftHook originShift([](const float* off) noexcept {
+    if(applied.camera && applied.view){AddOffset(applied.matrixBefore+12,off);AddOffset(applied.matrixWritten+12,off);}
+});
 
 Capability SeatCapability(const unsigned char* v,unsigned index) noexcept {
     using sightzoom::Kind;

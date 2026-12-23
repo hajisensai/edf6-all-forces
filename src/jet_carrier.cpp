@@ -12,6 +12,7 @@
 #include "plugin_log.h"
 #include "playerjet.h"
 #include "netprobe.h"
+#include "origin_shift.h"
 #include "doll_logic.h"
 #include "doll_voice.h"
 #include "arsenal_anim.h"
@@ -67,6 +68,7 @@ bool dollOk=false;
 // never freed (static), so the pointer a doll keeps never dangles.
 struct Doll { unsigned char* obj; const void* ctrl; alignas(16) float m[16]; doll::Talk talk; };
 Doll dolls[kMaxJets]{};
+OriginShiftHook dollShift([](const float* off) noexcept { for(Doll& d:dolls)if(d.obj)AddOffset(d.m+12,off); });
 std::uint32_t talkRng=0x2545F491u;   // this machine's own (the lines' timing need not agree between machines)
 // InitParam@Decoy as 0x29E780 builds it (0x38 bytes, padded to 0x40): the vtable, zeros; +0x30 = 0, owned
 // here (not a remote copy).

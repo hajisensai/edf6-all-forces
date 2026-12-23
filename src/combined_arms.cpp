@@ -40,6 +40,7 @@
 #include <cstring>
 #include <cwchar>
 #include "i18n.h"
+#include "origin_shift.h"
 
 namespace crew {
 
@@ -107,6 +108,14 @@ unsigned char* csarHeliPtr = nullptr;
 ObjRef trackedVehRef{};
 float trackedVehPos[3]{};
 ULONGLONG trackedVehMs = 0;
+// The room's origin moved: the positions kept here over a frame move with it.
+OriginShiftHook originShift([](const float* off) noexcept {
+    if (trackedVehMs) AddOffset(trackedVehPos, off);
+    if (csar.phase != CsarPhase::idle) {
+        csar.targetX += off[0]; csar.targetY += off[1]; csar.targetZ += off[2];
+    }
+    if (roster.csarPhase != CsarPhase::idle) AddOffset(roster.csarTarget, off);
+});
 
 // Edge-detection for keyboard while overlay or mission is active.
 bool prevKeys[10]{};

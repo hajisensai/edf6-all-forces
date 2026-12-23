@@ -33,6 +33,16 @@ struct Change {
     Fx effect{};
     std::uint32_t seed=0; // shatter
 };
+// The room's origin moved (origin_shift.h): the positions of the kind it is.
+inline void MoveChange(Change& c,const float* off) noexcept {
+    const Vec3 d{off[0],off[1],off[2]};
+    switch(c.kind) {
+    case Kind::broken: c.hit.centre=c.hit.centre+d;c.hit.contact=c.hit.contact+d;break;
+    case Kind::group: case Kind::shatter: c.motion.origin=c.motion.origin+d;c.motion.centre=c.motion.centre+d;break;
+    case Kind::effect: c.effect.pos=c.effect.pos+d;c.effect.ground+=d.y;break;
+    case Kind::request: break;
+    }
+}
 using Bytes=std::vector<unsigned char>;
 using Key=std::tuple<Kind,std::uint64_t,std::uint32_t>;
 inline Key Identity(const Change& c) {
@@ -104,6 +114,7 @@ public:
         }
     }
     const auto& Rows() const { return rows_; }
+    void MoveOrigin(const float* off) noexcept { for(auto& row:rows_)MoveChange(row.second,off); }
 };
 inline void Put(wire::Writer& w,Vec3 v) { w.F(v.x).F(v.y).F(v.z); }
 inline Vec3 Get(wire::Reader& r) { return {r.F(),r.F(),r.F()}; }

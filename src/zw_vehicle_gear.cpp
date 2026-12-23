@@ -25,6 +25,7 @@
 #include "weapon_equip.h"
 #include "weapon_records.h"
 #include "support_entry.h"
+#include "origin_shift.h"
 #include <cmath>
 #include <cstdint>
 
@@ -167,6 +168,10 @@ Watch watches[kHullsMost]{};
 // A zone: its pulses (the damage on the host / offline, the flash everywhere) and its picture (gpufx shapes, every machine).
 struct ZoneRec { WeakRef wreck{}; zwheat::Zone zone{}; gpufx::shapes::Handle haze[zwheat::kHazeSpheres]{}; gpufx::shapes::Handle crack=0; };
 ZoneRec zones[kZonesMost]{};
+// The room's origin moved: the positions kept here over a frame move with it.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(ZoneRec& z:zones)if(z.zone.left>0)AddOffset(z.zone.pos,off);
+});
 
 void ZonePicture(ZoneRec& z) noexcept {
     namespace sh=gpufx::shapes;

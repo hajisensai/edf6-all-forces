@@ -70,6 +70,7 @@
 #include "heli.h"
 #include "layout.h"
 #include "memory.h"
+#include "origin_shift.h"
 #include "turretcam.h"
 #include "ride_motion.h"
 #include "playarea.h"
@@ -855,6 +856,24 @@ float StepSeconds(bool& started,ULONGLONG& last) noexcept {
     if(!had || now<was)return 0.0f;
     return now-was>kChaseGapSteps ? 2.0f*chase::kMostDt : static_cast<float>(now-was)*kStepSeconds;
 }
+
+// The streaming world moved the local origin (a rig's `fixed`, the high view's centre and the carries are offsets).
+OriginShiftHook originShift([](const float* off) noexcept {
+    const auto spring=[off](chase::Spring& s) noexcept { if(s.valid){AddOffset(s.pos,off);AddOffset(s.target,off);} };
+    if(camSide.owned){AddOffset(camSide.eye,off);AddOffset(camSide.look,off);}
+    spring(camSide.chase);
+    for(Follower& f:followers)if(f.cam)spring(f.chase.anchor);
+    AddOffset(game.holdAt,off);   // held by the free look and while it swings back; each press writes it anew
+    if(game.hasAim)AddOffset(game.aim,off);
+    if(game.hasLockLead)AddOffset(game.lockLead,off);
+    AcquireSRWLockExclusive(&lock);
+    if(shared.normalRay)AddOffset(shared.normalEye,off);
+    if(shared.focusValid)AddOffset(shared.focus,off);
+    ReleaseSRWLockExclusive(&lock);
+    AcquireSRWLockExclusive(&outLock);
+    if(out.at){AddOffset(out.r.aim,off);AddOffset(out.r.gun,off);AddOffset(out.r.muzzle,off);}
+    ReleaseSRWLockExclusive(&outLock);
+});
 
 Follower* FollowerOf(const unsigned char* cam) noexcept {
     Follower* spare=nullptr;

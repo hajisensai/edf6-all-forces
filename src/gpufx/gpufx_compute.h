@@ -2,7 +2,7 @@
 // owned by the Renderer (gpufx_gpu.cpp), which runs it inside its isolated context state: every compute shader and UAV
 // is bound there and unbound before the state is swapped back (nothing of it reaches the native pipeline).
 //
-// Per frame (Simulate): the slots emptied (a pool's Clear), the game thread's records written (CsSpawn), every slot up
+// Per frame (Simulate): the slots emptied (a pool's Clear) or moved with the local origin (CsShift), the game thread's records written (CsSpawn), every slot up
 // to the high-water mark stepped to the frame's clock under the frame's moving air (CsSimulate: gpufx_gpusim.h
 // StepParticle). Per view (Prepare): each live slot's instance and screen cover (CsCull, the covers counted into a log
 // histogram), the fill budget's cap (CsCap), the thinning, the alpha raise and the depth key (CsKeys), a bitonic sort
@@ -47,13 +47,14 @@ private:
     bool ReadBuffer(ID3D11DeviceContext* c,ID3D11Buffer* b,unsigned bytes,std::vector<unsigned char>& out) noexcept;
     void Unbind(ID3D11DeviceContext* c) noexcept;
     ComPtr<ID3D11Device> device_,triedOn_;   // triedOn_: the device Init last tried (held: its address not reused)
-    ComPtr<ID3D11ComputeShader> clear_,spawn_,simulate_,cull_,cap_,keys_,sortLocal_,sortGlobal_,sortMerge_,gather_;
+    ComPtr<ID3D11ComputeShader> clear_,shift_,spawn_,simulate_,cull_,cap_,keys_,sortLocal_,sortGlobal_,sortMerge_,gather_;
     ComPtr<ID3D11Buffer> particles_,inst_,cover_,keysBuf_,out_,hist_,misc_,args_,records_,descs_,disturbers_;
     ComPtr<ID3D11Buffer> simCb_,viewCb_,sortCb_;
     ComPtr<ID3D11UnorderedAccessView> particlesUav_,instUav_,coverUav_,keysUav_,outUav_,histUav_,miscUav_,argsUav_;
     ComPtr<ID3D11ShaderResourceView> outSrv_,recordsSrv_,descsSrv_,disturbersSrv_;
     unsigned descVersion_=~0u;
     float now_=0.0f;
+    float moved_[3]{};   // SimFrame::moved as far as the slots have followed it
     int highWater_=0,sortN_=0;
     bool ready_=false,tried_=false,fresh_=false;
     const char* failure_=nullptr;

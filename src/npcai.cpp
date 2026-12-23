@@ -58,6 +58,7 @@
 #include "pickup.h"
 #include "npc_logic.h"
 #include "npc_goal_logic.h"
+#include "origin_shift.h"
 #include "npc_grid.h"
 #include "npc_backpack.h"
 #include "ifc_model.h"
@@ -4051,6 +4052,54 @@ namespace {
 // The first-time hint's state (NpcCommandHintFrame below) and what the HUD reads of it (game thread both).
 ridealong::Hint hint{};
 CommandHint hintOut{};bool hintOn=false;
+
+// The room's origin moved (origin_shift.h): every position kept over a frame here, in the soldiers, the squads, the marches
+// and the marks, with it. Their grid routes start again by themselves (navchanges::Changed over the whole map); the frame's
+// own (World, the fork's intents) are made again.
+void MoveMarch(March& m,const float* off) noexcept {
+    if(m.heading.set)AddOffset(m.heading.last,off);
+    if(m.motion.set)AddOffset(m.motion.last,off);
+    if(m.rest.set)AddOffset(m.rest.at,off);
+}
+void MoveSoldier(Soldier& s,const float* off) noexcept {
+    if(s.homeSet)AddOffset(s.home,off);
+    if(s.spotSet)AddOffset(s.spot,off);
+    if(s.fallAt)AddOffset(s.fallTo,off);
+    if(s.pickUnit)AddOffset(s.pickPos,off);
+    if(s.routeAsked)AddOffset(s.routeTo,off);
+    if(s.mobPosAt)AddOffset(s.mobPos,off);
+    if(s.mobCarry.on)AddOffset(s.mobCarry.from,off);
+    if(s.mobLook.on)AddOffset(s.mobLook.pos,off);
+    if(s.keep.goal.set)AddOffset(s.keep.goal.at,off);
+    if(s.keep.sent.set)AddOffset(s.keep.sent.at,off);
+    auto& w=s.navmeshWalk;
+    if(w.hasSent){AddOffset(w.asked,off);AddOffset(w.sent,off);}
+    if(w.hasPrior)AddOffset(w.prior,off);
+    if(w.progress.since)AddOffset(w.progress.at,off);
+    if(w.blockedLeg.active) {
+        AddOffset(w.blockedLeg.at,off);
+        auto& c=w.blockedLeg.corner;
+        c.x+=off[0];c.y+=off[1];c.z+=off[2];
+    }
+}
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(auto& s:soldiers)if(s.ref)MoveSoldier(s,off);
+    for(auto& q:squads) {
+        if(q.routeActive)AddOffset(q.routePoint,off);
+        if(q.screening)AddOffset(q.fleetGoal,off);
+        if(mapcmd::PointOrder(q.cmd.order))AddOffset(q.cmd.at,off);
+        if(mapcmd::PointOrder(q.goalCmd.order))AddOffset(q.goalCmd.at,off);
+        npcgoal::MoveOrigin(q.goal,off);
+    }
+    goalFriendsAt=0;   // the friends' table: made again
+    MoveMarch(march,off);
+    for(auto& p:peerMarches)MoveMarch(p.m,off);
+    if(mark.obj)AddOffset(mark.at,off);
+    if(ping.on)AddOffset(ping.at,off);
+    for(auto& g:mt::guesses)if(g.set && g.pick && !g.anchorOf.obj)AddOffset(g.anchorAt,off);
+    mt::forkFrame=~0ull;world.frame=~0ull;
+    tactical::MoveOrigin(off);
+});
 }  // namespace
 void ResetNpcAi() noexcept {
     ResetCommandSnapshots();

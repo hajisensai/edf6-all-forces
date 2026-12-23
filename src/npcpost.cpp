@@ -48,6 +48,7 @@
 #include "ifc_model.h"
 #include "tactical.h"
 #include "mech_jump.h"
+#include "origin_shift.h"
 #include <cmath>
 #include <cstring>
 #include <cwchar>
@@ -94,6 +95,17 @@ Post posts[kMaxPosts]{};
 std::unique_ptr<npc::navigation::RouteState> paths[kMaxPosts];
 struct PendingPost { ObjRef ref; float at[3]; float routeArrival; };
 PendingPost pendingPosts[kMaxPosts]{};
+// The room's origin moved: the posts, their orders and goals with it (origin_shift.h); `paths` start again by themselves
+// (navchanges::Changed over the whole map).
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(auto& p:posts) {
+        if(!p.ref)continue;
+        AddOffset(p.at,off);AddOffset(p.home,off);
+        if(mapcmd::PointOrder(p.cmd.order))AddOffset(p.cmd.at,off);
+        if(p.goalSet)npcgoal::MoveOrigin(p.goal,off);
+    }
+    for(auto& p:pendingPosts)if(p.ref)AddOffset(p.at,off);
+});
 ULONGLONG fullLoggedAt=0;
 
 Family FamilyOf(const unsigned char* v) noexcept {

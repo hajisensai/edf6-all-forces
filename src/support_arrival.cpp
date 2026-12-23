@@ -31,6 +31,7 @@
 #include "memory.h"
 #include "mod_file.h"
 #include "objref.h"
+#include "origin_shift.h"
 #include "online_authority.h"
 #include "net_object_resolve.h"
 #include "plugin_net.h"
@@ -105,6 +106,13 @@ struct Row {
     ULONGLONG stallSince=0;
 };
 Row rows[kRowsMost]{};
+// The room's origin moved: where each drop lands and where its canopies were cut move with it.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(Row& r:rows)if(r.kind!=Kind::none) {
+        if(r.kind==Kind::drop)AddOffset(r.landing,off);
+        if(r.cut)AddOffset(r.cutRoof,off);
+    }
+});
 bool velocityOk=false,velocityChecked=false,offsetTold=false;
 
 bool VelocityOk() noexcept {

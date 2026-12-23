@@ -61,6 +61,7 @@
 #include "support_net.h"
 #include "support_soldier.h"
 #include "soldier_identity.h"
+#include "origin_shift.h"
 #include <cmath>
 #include <cstring>
 #include <cwchar>
@@ -170,6 +171,16 @@ Drop drops[kMostDrops];
 struct Outgoing { gravity_net::Gun m; bool toHost; };
 Outgoing outgoing[kMostOut];
 int outCount=0;
+// The room's origin moved: the positions kept here over a frame move with it.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(Gun& g:guns) {
+        if(g.state==State::ground)AddOffset(g.at,off);
+        if(g.matrix[15]==1.0f)AddOffset(g.matrix+12,off);
+        if(g.claiming)AddOffset(g.claimAt,off);
+    }
+    for(auto& m:muzzles)if(m[15]==1.0f)AddOffset(m+12,off);
+    for(int i=0;i<outCount;++i)if(outgoing[i].m.kind==gravity_net::GunKind::drop)AddOffset(outgoing[i].m.at,off);
+});
 bool netReady=false,netHost=false;
 std::uint32_t netPeers=0,hostPeer=0,netOrigin=1;
 std::uint32_t hostOrigin=0;   // a peer: the host's run its guns are of (0: none heard of this mission)

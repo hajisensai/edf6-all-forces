@@ -23,7 +23,6 @@
 // and logs. Everything the game owns is touched only on the game thread under `lock` (the attach / destructor hooks
 // take it too: they may run on the loader's threads).
 #include "streamworld.h"
-#include "blast_wave.h"
 #include "streamworld_packs.h"
 #include "streamworld_logic.h"
 #include "streamworld_site.h"
@@ -39,6 +38,8 @@
 #include "support_net.h"
 #include "objref.h"
 #include "nav_changes.h"
+#include "origin_shift.h"
+#include "blast_wave.h"
 #include "config.h"
 #include "debug_spawn.h"
 #include "debug_spawn_api.h"
@@ -2841,6 +2842,7 @@ void ShiftOrigin() noexcept {
     }
     plugin_net::SetOrigin({room.Key().run,to.epoch,static_cast<std::int32_t>(to.x/sw::kBlock),static_cast<std::int32_t>(to.z/sw::kBlock)});
     SupportNetMoveOrigin(off[0],off[2]);
+    AddOffset(probe.place,off);   // the straight probe looks for its tank there, maybe after a shift
     world(after);
     // One that joined late stands at the mission's own start, which may be outside the room's box by now: it is put at the
     // room's origin instead, on the ground there (laid before the next physics step: BeforeStep).

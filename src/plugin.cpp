@@ -92,12 +92,17 @@
 #include "aura.h"
 #include "module.h"
 #include "hud.h"
+#include "origin_shift.h"
 #include "i18n.h"
 
 namespace crew {
 unsigned char* image=nullptr;
 PlayerFix player{};
 namespace {
+// The room's origin moved: the player's last known place with it (read up to 10 s old).
+OriginShiftHook originShift([](const float* off) noexcept {
+    if(player.at)AddOffset(player.pos,off);
+});
 // The published config. A reload builds a new one and swaps the pointer; the old one is never freed (a
 // reader on another thread may still hold it, and a reload is a person saving the ini: a few hundred bytes
 // each time), so no reader ever sees a half-written config.

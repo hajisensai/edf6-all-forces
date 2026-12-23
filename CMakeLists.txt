@@ -2500,7 +2500,7 @@ target_compile_options(terrain_destruct_test PRIVATE /W4 /WX /utf-8 /permissive-
 add_test(NAME terrain_destruct COMMAND terrain_destruct_test)
 target_sources(EDF6VehicleCrew PRIVATE src/ground_scorch_runtime.cpp)
 add_executable(ground_scorch_test tests/ground_scorch_test.cpp src/ground_scorch_runtime.cpp)
-target_include_directories(ground_scorch_test PRIVATE src)
+target_include_directories(ground_scorch_test PRIVATE src common)
 target_compile_options(ground_scorch_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks ground_scorch_test)
 add_test(NAME ground_scorch COMMAND ground_scorch_test)
@@ -2552,6 +2552,8 @@ target_include_directories(origin_shift_test PRIVATE src common)
 target_compile_options(origin_shift_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks origin_shift_test)
 add_test(NAME origin_shift COMMAND origin_shift_test)
+# Every place a module keeps over a frame is listed, and moved by a hook where it must be (tests/origin_shift_state.tsv).
+add_test(NAME origin_shift_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/origin_shift_guard.py")
 add_test(NAME autopilot_driver COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/autopilot/test_drive.py")
 # The origin shift probe's request parsing and schedule (src/streamworld_shift_logic.h), and its SWSHIFT analyzer
 # (tests/autopilot/streamworld_shift_analyze.py) on made-up logs.
@@ -3471,7 +3473,7 @@ add_dependencies(offline_checks march_pace_test)
 add_test(NAME march_pace COMMAND march_pace_test)
 # The M map's signals kept for the map and the view (src/map_signal.h): their order, their time, their fade.
 add_executable(map_signal_test EXCLUDE_FROM_ALL tests/map_signal_test.cpp src/map_signal.cpp)
-target_include_directories(map_signal_test PRIVATE src)
+target_include_directories(map_signal_test PRIVATE src common)
 target_compile_options(map_signal_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks map_signal_test)
 add_test(NAME map_signal COMMAND map_signal_test)

@@ -156,6 +156,13 @@ struct WetGrid {
         if(waves[0].age<0.07f && waves[0].strength>=strength)return;
         waves[1]=waves[0];waves[0]={at[0],at[2],0,strength};
     }
+    // The local origin moved: a half finished scan carries on (what it did not find stays NaN).
+    void MoveOrigin(const float* off) noexcept {
+        x+=off[0];z+=off[2];
+        for(int i=0;i<N*N;++i){ground[i]+=off[1];sea[i]+=off[1];level[i]+=off[1];}
+        for(auto& tile:tiles)AddOffset(tile.pos,off);
+        for(Wave& wave:waves){wave.x+=off[0];wave.z+=off[2];}
+    }
     bool PondAt(float px,float pz,float& surface) const noexcept {
         if(!raining)return false;
         for(const auto& t:tiles)if(t.p[0]>0 && std::fabs(t.pos[0]-px)<=pitch/2 && std::fabs(t.pos[2]-pz)<=pitch/2){

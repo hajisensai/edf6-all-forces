@@ -3,6 +3,7 @@
 #include "fortress_aa.h"
 #include "fortress_aa_logic.h"
 #include "edf_layout.h"
+#include "origin_shift.h"
 #include "heli.h"
 #include "plugin_log.h"
 #include "plugin_body.h"
@@ -26,6 +27,13 @@ Snapshot published;
 SRWLOCK skyLock=SRWLOCK_INIT;
 std::atomic<stepfresh::Step> lastShot{0};
 stepfresh::Step sent=0;
+// The room's origin moved: the last step's aircraft (their motion is measured from it) and the published ones with it.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(unsigned i=0;i<previous.sky.count;++i)AddOffset(previous.sky.planes[i].pos,off);
+    AcquireSRWLockExclusive(&skyLock);
+    for(unsigned i=0;i<published.sky.count;++i)AddOffset(published.sky.planes[i].pos,off);
+    ReleaseSRWLockExclusive(&skyLock);
+});
 
 void Publish(const Snapshot& s) noexcept {
     AcquireSRWLockExclusive(&skyLock);

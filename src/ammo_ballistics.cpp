@@ -43,6 +43,7 @@
 #include "mod_room.h"
 #include "netprobe.h"
 #include "object_net_transport.h"
+#include "origin_shift.h"
 #include "objref.h"
 #include "online_authority.h"
 #include "plugin_log.h"
@@ -297,6 +298,20 @@ constexpr std::size_t kMostSpalls=64;
 std::vector<SpallEvent> pendingSpalls;
 std::vector<ChipHit> pendingChips;
 SRWLOCK spallLock=SRWLOCK_INIT;
+
+// The room's origin moved (origin_shift.h): where each round left from and was last, and the hits still to settle.
+OriginShiftHook originShift([](const float* off) noexcept {
+    AcquireSRWLockExclusive(&roundLock);
+    for(RoundEntry& e:roundRows)if(e.core)AddOffset(e.spawnPos,off);
+    ReleaseSRWLockExclusive(&roundLock);
+    AcquireSRWLockExclusive(&proxLock);
+    for(TrackedProx& p:proxRounds){AddOffset(p.spawnPos,off);AddOffset(p.prevPos,off);}
+    ReleaseSRWLockExclusive(&proxLock);
+    AcquireSRWLockExclusive(&spallLock);
+    for(SpallEvent& s:pendingSpalls)AddOffset(s.point,off);
+    for(ChipHit& c:pendingChips)AddOffset(c.at,off);
+    ReleaseSRWLockExclusive(&spallLock);
+});
 
 // ---- No-pen damage number ring (game thread, 1-frame window) ----
 struct NoPenMark { const void* victim=nullptr; ULONGLONG frame=0; };

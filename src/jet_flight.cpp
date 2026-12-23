@@ -17,6 +17,7 @@
 #include "plugin_log.h"
 #include "booster.h"
 #include "mapbounds.h"
+#include "origin_shift.h"
 
 namespace crew {
 namespace jet {
@@ -105,6 +106,7 @@ constexpr float kFlapUp[2]={1.0f,-1.0f};
 struct Wall { float at[3],n[3]; ULONGLONG seen; bool on; };
 constexpr int kLearnedWalls=16;
 Wall learned[kLearnedWalls]{};
+OriginShiftHook wallShift([](const float* off) noexcept { for(Wall& w:learned)if(w.on)AddOffset(w.at,off); });
 
 // m from `pos` to wall `w`'s plane along its normal (negative: past it).
 float Gap(const Wall& w,const float* pos) noexcept { return (w.at[0]-pos[0])*w.n[0]+(w.at[2]-pos[2])*w.n[2]; }

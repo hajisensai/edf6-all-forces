@@ -11,6 +11,7 @@
 #include "objref.h"
 #include "plugin_log.h"
 #include "scene.h"
+#include "origin_shift.h"
 #include <cmath>
 #include <vector>
 
@@ -32,6 +33,10 @@ struct Follower {
     V3 at{},dir{};                // firefly: where it is, its step a frame
 };
 std::vector<Follower> live;
+// The room's origin moved: the positions kept here over a frame move with it.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(Follower& f:live)if(f.kind==Kind::firefly)f.at=Add(f.at,{off[0],off[1],off[2]});
+});
 ULONGLONG lastFrame=0;
 bool spawnFailedLogged=false,installed=false;
 

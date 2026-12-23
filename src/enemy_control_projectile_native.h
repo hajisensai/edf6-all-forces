@@ -16,6 +16,13 @@ struct NativeProjectileSample {
     unsigned char target[32]{},extra[32]{};std::uint32_t lock=0;
     bool hasMuzzle=false,extraObject=false;unsigned char resourceMask=0;
 };
+// The room's origin moved (origin_shift.h): a sample kept over a frame.
+inline void MoveProjectileSample(NativeProjectileSample& s,const float* off) noexcept {
+    for(unsigned i=0;i<3;++i) {
+        s.matrix[12+i]+=off[i];
+        if(s.hasMuzzle)s.muzzleMatrix[12+i]+=off[i];
+    }
+}
 // Persistent local ownership ledger. Never serialize this structure or move it
 // while busy. A failed/uncertain native cleanup retains its descriptor, pins and
 // created result so the controller cannot forget the lease or spawn a retry.

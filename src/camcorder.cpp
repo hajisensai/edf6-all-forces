@@ -21,6 +21,7 @@
 #include "vehicle_look.h"
 #include "memory.h"
 #include "objref.h"
+#include "origin_shift.h"
 #include "plugin_log.h"
 #include "scene.h"
 #include "scope_lens.h"
@@ -62,6 +63,13 @@ View view{};
 ObjRef holdOwner{};
 SRWLOCK viewLock=SRWLOCK_INIT;
 std::atomic<bool> holding{false};
+// The streaming world moved the local origin (Follow's offset is from the player).
+OriginShiftHook originShift([](const float* off) noexcept {
+    AddOffset(cam.pose.eye,off);
+    AcquireSRWLockExclusive(&viewLock);
+    if(view.on){AddOffset(view.eye,off);AddOffset(view.look,off);}
+    ReleaseSRWLockExclusive(&viewLock);
+});
 
 // --- XInput (the camera's own pad: ini CameraPadIndex) ---
 XInputGetStateFn xinputGet=nullptr;

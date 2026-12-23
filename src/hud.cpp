@@ -30,6 +30,7 @@
 #include "scene.h"
 #include "debug_spawn_api.h"
 #include "ground.h"
+#include "origin_shift.h"
 #include "highcam.h"
 #include "sightzoom_api.h"
 #include "subcarrier.h"
@@ -336,6 +337,16 @@ void KeepShownViewProj(const float* viewProj) noexcept {
     ReleaseSRWLockExclusive(&viewLock);
 }
 pview::Store playerViews{};   // under viewLock
+// The streaming world moved the local origin: the kept views take the new places to the same points of the screen (the player
+// jet's mouse aim is held on the screen through one before the next draw keeps its own).
+static OriginShiftHook viewShift([](const float* off) noexcept {
+    const auto move=[off](float* vp) noexcept { for(int k=0;k<4;++k)vp[12+k]-=off[0]*vp[k]+off[1]*vp[4+k]+off[2]*vp[8+k]; };
+    AcquireSRWLockExclusive(&viewLock);
+    if(hasViewProj)move(lastViewProj);
+    if(hasShownViewProj)move(shownViewProj);
+    for(pview::Slot& s:playerViews.slot)move(s.vp);
+    ReleaseSRWLockExclusive(&viewLock);
+});
 }  // namespace hudi
 void KeepPlayerViewProj(const void* camera,const float* viewProj) noexcept {
     passCamera=camera;

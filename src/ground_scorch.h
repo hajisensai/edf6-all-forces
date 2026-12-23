@@ -81,6 +81,19 @@ public:
         removed_.merge(published_);
         published_.clear();dirty_.clear();tiles_.clear();level_=0;
     }
+    // The room's origin moved (origin_shift.h): every cell binned again where it is now, all of them to publish again.
+    void MoveOrigin(const float* off) {
+        removed_.merge(published_);
+        published_.clear();dirty_.clear();
+        decltype(tiles_) old;
+        old.swap(tiles_);
+        for(const auto& tile:old)for(Cell c:tile.second)if(c.Peak()>0.f) {
+            c.x0+=off[0];c.x1+=off[0];c.z0+=off[2];c.z1+=off[2];
+            for(float& y:c.h)y+=off[1];
+            Insert(c);
+        }
+        while(tiles_.size()>kMaxTiles)Promote();
+    }
     std::size_t TileCount() const noexcept { return tiles_.size(); }
     int Level() const noexcept { return level_; }
 

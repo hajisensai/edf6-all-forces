@@ -86,6 +86,8 @@ public:
         return take;
     }
     int Live() const noexcept { int n=0;for(const Source& s:sources_)n+=s.live ? 1 : 0;return n; }
+    // The local origin moved.
+    void MoveOrigin(const float* off) noexcept { for(Source& s:sources_)if(s.live)for(int k=0;k<3;++k)s.at[k]+=off[k]; }
 
 private:
     Source sources_[kMostSources]{};

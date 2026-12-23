@@ -7,6 +7,7 @@
 // before reading a key, DebugSpawnReadout has nothing to show. It patches nothing at all, on or off.
 #include "edf/input_source.h"
 #include "objref.h"
+#include "origin_shift.h"
 #include "edf_layout.h"
 #include "config.h"
 #include "plugin_log.h"
@@ -168,6 +169,8 @@ struct PendingSpawn { int row=-1; float at[3]{},heading[3]{},look[3]{}; };
 constexpr int kPendingSpawns=16;
 PendingSpawn pending[kPendingSpawns]{};
 int pendingCount=0;
+// The room's origin moved (origin_shift.h): where each was asked for.
+OriginShiftHook originShift([](const float* off) noexcept { for(int i=0;i<pendingCount;++i)AddOffset(pending[i].at,off); });
 ULONGLONG loadAskedAt=0;           // wall ms of the last load queued (the log's how long)
 ULONGLONG loadTickFrame=0;
 // This mission is the test range pack's (edf5campaign.cpp TestRangeMode at its start): the M map's 「摆放」 is on

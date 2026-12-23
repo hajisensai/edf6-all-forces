@@ -65,6 +65,7 @@
 #include "combined_arms.h"
 #include "vecmath.h"
 #include "lazy_rows.h"
+#include "origin_shift.h"
 #include <Xinput.h>
 #include <algorithm>
 #include <vector>
@@ -871,6 +872,25 @@ StockView stockView{};
 struct ShownView { float eye[3],look[3]; stepfresh::Step at; };
 ShownView shownView{};
 SRWLOCK stockLock=SRWLOCK_INIT;
+
+// The room's origin moved: the view, the marks kept between two gathers and the camera's own with it (origin_shift.h); the
+// ground's cache is on a grid of the old origin: dropped. The kept stock matrix goes back into a camera moved as well.
+OriginShiftHook originShift([](const float* off) noexcept {
+    if(game.open)AddOffset(game.view.focus,off);
+    for(int i=0;i<game.count;++i){AddOffset(game.unit[i].pos,off);game.unit[i].ground+=off[1];}
+    for(int i=0;i<game.dots;++i)AddOffset(game.dot[i].pos,off);
+    for(auto& c:cells)c=Cell{};
+    cellsUsed=0;
+    AcquireSRWLockExclusive(&lock);
+    if(pose.open){AddOffset(pose.eye,off);AddOffset(pose.look,off);}
+    ReleaseSRWLockExclusive(&lock);
+    if(camSide.shown){AddOffset(camSide.eye,off);AddOffset(camSide.look,off);}
+    if(camSide.haveStock)AddOffset(camSide.stock+12,off);   // its row 3: the eye
+    AcquireSRWLockExclusive(&stockLock);
+    if(stockView.at)AddOffset(stockView.eye,off);
+    if(shownView.at){AddOffset(shownView.eye,off);AddOffset(shownView.look,off);}
+    ReleaseSRWLockExclusive(&stockLock);
+});
 
 void Camera(unsigned char* cam,std::uint64_t generation) noexcept {
     if(camSide.shown && camSide.cam!=cam)return;   // another camera (a second local player's): the map is not its

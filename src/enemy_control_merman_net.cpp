@@ -10,6 +10,7 @@
 #include "memory.h"
 #include "scene_object.h"
 #include "lazy_rows.h"
+#include "origin_shift.h"
 #include <cstring>
 #include <limits>
 #include <type_traits>
@@ -62,6 +63,16 @@ void ResetStream(Stream& s) noexcept {
     std::memset(&s,0,sizeof(s));s.next=1;
 }
 IncrementalRows<Stream,kRoots> streams;unsigned char* admittedImage=nullptr;bool installed=false;struct UpdateScope {void* battery=nullptr;UpdateScope* previous=nullptr;};thread_local UpdateScope* updating=nullptr;
+// The room's origin moved: the beams held and the events not sent or not finished yet move with it.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(Stream& s:streams) {
+        for(Beam& b:s.beams)if(b.held)
+            for(float* m:{b.persistent,b.input,b.output})if(m[15]==1.0f)AddOffset(m+12,off);
+        for(unsigned i=0;i<s.count;++i)MoveProjectileSample(s.queue[(s.head+i)%kQueued].event.sample,off);
+        if(s.waitingHeld)MoveProjectileSample(s.waiting.sample,off);
+        if(s.postPending)MoveProjectileSample(s.postEvent.sample,off);
+    }
+});
 bool TrackBeam(Stream&,const Event&,Ref) noexcept;bool ActiveBeams(const Stream&) noexcept;bool ReleaseBeams(Stream&) noexcept;void ScanBeams(Stream&) noexcept;
 using VoidFn=void(__fastcall*)(void*);
 template<class T>T Fn(unsigned rva) noexcept {

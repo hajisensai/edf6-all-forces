@@ -12,6 +12,7 @@
 #include "scopereticle.h"
 #include "memory.h"
 #include "lazy_rows.h"
+#include "origin_shift.h"
 #include <cstring>
 #include <limits>
 
@@ -57,6 +58,13 @@ struct Stream {
     unsigned char rawDescriptorStorage[kRawDescriptorBytes+15]{};
 };
 IncrementalRows<Stream,kBindings> streams;
+// The room's origin moved: the events not sent yet move with it.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(Stream& s:streams)for(unsigned i=0;i<s.count;++i) {
+        deiroi_wire::Event& e=s.queue[(s.head+i)%kQueued];
+        AddOffset(e.kind==deiroi_wire::Kind::control ? e.point : e.matrix+12,off);
+    }
+});
 unsigned char* installedImage=nullptr;bool ready=false,redirected[18]{};
 
 template<class T>T Fn(unsigned rva) noexcept {

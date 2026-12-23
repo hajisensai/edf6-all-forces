@@ -30,6 +30,7 @@
 // launches jet.cpp's gun drones (JetLaunchDrone) while it has a target.
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "subcarrier.h"
+#include "origin_shift.h"
 #include "vehicle_weapons.h"
 #include "preload_set.h"
 #include "body506.h"
@@ -215,6 +216,13 @@ struct Sub {
     ULONGLONG hitLogAt;
 };
 Sub subs[kMaxSubs]{};
+// The room's origin moved: each carrier's post, lowest height and target move with it (-inf stays -inf).
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(Sub& s:subs)if(s.vehicle) {
+        AddOffset(s.post,off);s.floor+=off[1];
+        if(s.hasTarget)AddOffset(s.target,off);
+    }
+});
 const void* refused=nullptr;          // the last carrier no entry was free for (logged once)
 
 // The gauges (see the top): per carrier its panel (hud.cpp: the hull and each part, where each stands). The game

@@ -198,6 +198,13 @@ void CsClear(uint3 id : SV_DispatchThreadID) {
     p.desc = NO_DESC; p.kill = NEVER; p.life = 1.0;
     P[id.x] = p;
 }
+// The local origin moved: Wind holds the move here, not the wind.
+[numthreads(256, 1, 1)]
+void CsShift(uint3 id : SV_DispatchThreadID) {
+    if (id.x >= Count || P[id.x].desc == NO_DESC) return;
+    P[id.x].pos = P[id.x].pos + Wind;
+    P[id.x].home = P[id.x].home + Wind;
+}
 [numthreads(256, 1, 1)]
 void CsSpawn(uint3 id : SV_DispatchThreadID) {
     if (id.x >= RecordCount) return;
@@ -461,7 +468,7 @@ bool ComputeSim::Make(ID3D11Device* device,CompileFn compile) noexcept {
         macros.push_back(D3D_SHADER_MACRO{"MOSTDISTURBERS",mostDisturbers.c_str()});
         macros.push_back(D3D_SHADER_MACRO{nullptr,nullptr});
         struct Entry { const char* name;ComPtr<ID3D11ComputeShader>* cs; };
-        const Entry entries[]={{"CsClear",&clear_},{"CsSpawn",&spawn_},{"CsSimulate",&simulate_},{"CsCull",&cull_},{"CsCap",&cap_},
+        const Entry entries[]={{"CsClear",&clear_},{"CsShift",&shift_},{"CsSpawn",&spawn_},{"CsSimulate",&simulate_},{"CsCull",&cull_},{"CsCap",&cap_},
             {"CsKeys",&keys_},{"CsSortLocal",&sortLocal_},{"CsSortGlobal",&sortGlobal_},{"CsSortMerge",&sortMerge_},{"CsGather",&gather_}};
         for(const Entry& e:entries) {
             ComPtr<ID3DBlob> code,errors;
@@ -562,6 +569,16 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
         c->CSSetShader(clear_.Get(),nullptr,0);
         c->Dispatch(Groups(kGpuParticles,256),1,1);
         fresh_=false;now_=0.0f;highWater_=0;
+        std::memcpy(moved_,f.moved,sizeof(moved_));
+    } else if(std::memcmp(moved_,f.moved,sizeof(moved_))!=0) {
+        // Before the records: those are at the new origin already. Counted as done at once, so a later upload refused
+        // does not move the slots twice.
+        SimConstants s=k;
+        for(int i=0;i<3;++i)s.wind[i]=f.moved[i]-moved_[i];
+        if(!Upload(c,simCb_.Get(),s))return fail();
+        c->CSSetShader(shift_.Get(),nullptr,0);
+        c->Dispatch(Groups(kGpuParticles,256),1,1);
+        std::memcpy(moved_,f.moved,sizeof(moved_));
     }
     // The records, a chunk at a time (one slot appears once in all of them: SlotPool and gpufx.cpp merge by slot).
     ID3D11ShaderResourceView* rs=recordsSrv_.Get();

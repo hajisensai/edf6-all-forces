@@ -14,6 +14,7 @@
 #include "memory.h"
 #include "objref.h"
 #include "online_authority.h"
+#include "origin_shift.h"
 #include "plugin_log.h"
 #include "pvp.h"
 #include "scene.h"
@@ -57,6 +58,22 @@ SRWLOCK lock=SRWLOCK_INIT;
 Frame frame;
 bool installed=false;
 stepfresh::Step scanned=0;
+
+// The room's origin moved (origin_shift.h): the burrowing ants' routes, the clods in the air (their patches are made
+// again each step) and the bodies' centres the controller hook puts.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(Actor& a:actors)if(a.owner) {
+        a.route.at.x+=off[0];a.route.at.y+=off[1];a.route.at.z+=off[2];
+        a.route.surface+=off[1];
+    }
+    for(Fragment& f:debris.pool)if(f.extent!=0.f) {
+        f.p.x+=off[0];f.p.y+=off[1];f.p.z+=off[2];
+        f.ground+=off[1];
+    }
+    AcquireSRWLockExclusive(&lock);
+    for(unsigned i=0;i<frame.count;++i)AddOffset(frame.poses[i].center,off);
+    ReleaseSRWLockExclusive(&lock);
+});
 
 void PublishFrame(const Frame& next) noexcept {
     AcquireSRWLockExclusive(&lock);

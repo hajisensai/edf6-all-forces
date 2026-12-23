@@ -98,6 +98,7 @@
 #include "enemy_control.h"
 #include "map.h"
 #include "memory.h"
+#include "origin_shift.h"
 #include "edf/host.h"
 #include <d3d11.h>
 #include <cmath>
@@ -2498,6 +2499,24 @@ struct OffsetRow { const void* model; const void* ctrl; float move[16]; };
 OffsetRow offsets[kOffsetsMost]{};
 int offsetCount=0;
 SRWLOCK offsetLock=SRWLOCK_INIT;
+
+// The streaming world moved the local origin. A camera's edit is told by its bytes (fp_view.h ReturnCameraWrite): both its
+// eyes move as the camera's did. The rest of a State's world matrices are made anew by its next camera step.
+OriginShiftHook originShift([](const float* off) noexcept {
+    // A move of world points, p' = p x m: the same one between the moved places.
+    const auto carry=[off](float* m) noexcept { for(int k=0;k<3;++k)m[12+k]+=off[k]-(off[0]*m[k]+off[1]*m[4+k]+off[2]*m[8+k]); };
+    for(State& s:states) {
+        for(Flash& f:s.flashes)if(f.model || f.effect)AddOffset(f.m+12,off);
+        if(s.cameraApplied.cam){AddOffset(s.cameraApplied.edit.before.m+12,off);AddOffset(s.cameraApplied.edit.written.m+12,off);}
+        if(s.have)AddOffset(s.pos,off);
+        for(int hand=0;hand<2;++hand)if(s.viewOk[hand])carry(s.view[hand].m);
+        s.aimHitHave=false;   // the ray is asked again
+        if(s.seatMotion.ready)AddOffset(s.seatMotion.last,off);
+    }
+    AcquireSRWLockExclusive(&offsetLock);
+    for(int i=0;i<offsetCount;++i)carry(offsets[i].move);
+    ReleaseSRWLockExclusive(&offsetLock);
+});
 std::atomic<int> offsetLive{0};   // rows set: the draws skip the lock while none
 thread_local int offsetDepth=0;    // a draw inside a moved model's draw: not moved twice
 // Each drawing thread's copy of the poses it moved (its own: the shadow and the colour passes may draw on other threads):

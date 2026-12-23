@@ -6721,6 +6721,7 @@
   },
   "map_signal": {
    "labels": [
+    "plugin-core",
     "plugin-native",
     "plugin-support"
    ],
@@ -8050,6 +8051,19 @@
     "tests/test_optics_model_reference.py",
     "tools/terrain_check.py"
    ]
+  },
+  "origin_shift": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "origin_shift_guard": {
+   "labels": [
+    "test-data"
+   ],
+   "scripts": []
   },
   "outfit41": {
    "labels": [

@@ -11,10 +11,12 @@
 #include "netprobe.h"
 #include "mapcmd.h"
 #include "map_signal.h"
+#include "origin_shift.h"
 #include "i18n.h"
 namespace crew {
 namespace {
 command_net::Session commands;
+OriginShiftHook originShift([](const float* off) noexcept { commands.MoveOrigin(off); });   // the points it keeps (origin_shift.h)
 CommandNetworkContext context{};
 NpcCommandExecutor executor=nullptr;
 char localPuid[65]{};
