@@ -6657,10 +6657,15 @@
   },
   "map_pack_index": {
    "labels": [
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
     "misc",
     "native-codec",
     "pylib-model",
-    "test-data"
+    "test-data",
+    "worldmap"
    ],
    "scripts": [
     "tests/map_pack_index_test.py"
