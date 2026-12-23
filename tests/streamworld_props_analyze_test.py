@@ -196,6 +196,23 @@ broken('slow frames in the props\' tick', lambda rows: [
     x.replace('p99=30.0', 'p99=90.0').replace('slow_tick=0', 'slow_tick=3') for x in rows])
 broken('slow frames with the worker', lambda rows: [
     x.replace('p99=30.0', 'p99=90.0').replace('slow_worker=1', 'slow_worker=4').replace('worker_frames=200', 'worker_frames=100') for x in rows])
+# Run 11 of 2026-12-23, 16:32:37: 27 of 33 slow frames with a batch out. Without the threads' own word it stays a failure; with it, that decides.
+RUN11 = ('n=325 p50=15.91 p99=1913.39 max=3499.86 tick_p99_us=1290 tick_max_us=84964 slow=33 slow_tick=3 slow_worker=27 worker_frames=123 '
+         'tick_cpu_p99_us=1071 tick_cpu_max_us=1284 machine_cpu=98 machine_cpu_peak=100 commit_free_mb=9328 commit_grew_mb=0 faults=6052 '
+         'others_cpu=97 others_cpu_peak=100 game_grew_mb=8')
+
+
+def slow_window(told: str):
+    old = 'n=600 p50=16.6 p99=30.0 max=70.0 tick_p99_us=900 tick_max_us=2500 slow=4 slow_tick=0 slow_worker=1 worker_frames=200'
+    return replace(old, RUN11 + told)
+
+
+broken('run 11\'s window as it was logged', slow_window(''))
+broken('its slow frames the worker\'s: within the limit without it', slow_window(' slow_ms=21400 slow_held=5 p99_free=48.00 slow_unseen_ms=100'))
+broken('most of its slow frames the worker\'s', slow_window(' slow_ms=21400 slow_held=20 p99_free=900.00 slow_unseen_ms=100'))
+broken('the slow frames not seen', slow_window(' slow_ms=21400 slow_held=0 p99_free=1900.00 slow_unseen_ms=9000'))
+r = pa.analyze(pa.this_run(slow_window(' slow_ms=21400 slow_held=1 p99_free=1890.00 slow_unseen_ms=100')(good())))
+check(r['ok'] and not r['invalid'] and any('1890 without the worker' in n for n in r['notes']), f'slow with the worker out, not by it: said, not failed, {r}')
 OVER, LOADED = 'tick_p99_us=8793', 'machine_cpu=61 machine_cpu_peak=97 commit_free_mb=430 commit_grew_mb=0 faults=9000 others_cpu=55 others_cpu_peak=91 game_grew_mb=0'
 
 

@@ -20,6 +20,7 @@
 #include "streamworld_packs.h"   // before Windows.h: std::min in its headers
 #include "streamworld_props_logic.h"
 #include "thread_cpu.h"
+#include "thread_watch.h"
 #include "ai_obstacle.h"
 #include "building_structure_runtime.h"
 #include "camcorder.h"
@@ -204,6 +205,28 @@ double SumOf(const double (&us)[kPhases]) noexcept {
 }
 // The dearest single attach since the probe's last report.
 struct WorstAttach { double us=0.0,cpu=0.0; std::uint16_t tpl=0; bool isFar=false; } worstAttach;
+
+// What the game thread and the build worker were at, asked while the probe runs (thread_watch.h); the builds counted always.
+threadwatch::Watch watch;
+// The worker's own over the turns it took since the start: processor time (thread_cpu.h Cycles) and wall clock.
+struct WorkerSum { std::atomic<std::uint64_t> cycles{0},ticks{0},turns{0}; } workerSum;
+class WorkerTurn {
+public:
+    WorkerTurn() noexcept:turn_(watch),cycles_(crew::threadcpu::Cycles()) { QueryPerformanceCounter(&from_); }
+    ~WorkerTurn() {
+        LARGE_INTEGER now;
+        QueryPerformanceCounter(&now);
+        workerSum.cycles.fetch_add(crew::threadcpu::Cycles()-cycles_,std::memory_order_relaxed);
+        workerSum.ticks.fetch_add(static_cast<std::uint64_t>(now.QuadPart-from_.QuadPart),std::memory_order_relaxed);
+        workerSum.turns.fetch_add(1,std::memory_order_relaxed);
+    }
+    WorkerTurn(const WorkerTurn&)=delete;
+    WorkerTurn& operator=(const WorkerTurn&)=delete;
+private:
+    threadwatch::Watch::Turn turn_;
+    std::uint64_t cycles_;
+    LARGE_INTEGER from_{};
+};
 
 struct Job {
     std::vector<Item*> items;
@@ -1097,12 +1120,12 @@ bool Gate(Job& j) noexcept {
     return true;
 }
 
-DWORD WINAPI BuildThread(void* arg) {
-    Job* const j=static_cast<Job*>(arg);
+void BuildOne(Job* j) {
     if(j->after) {   // one build at a time, in the order asked
         WaitForSingleObject(j->after,INFINITE);
         CloseHandle(j->after);
     }
+    const WorkerTurn turn;
     const cullqueue::Take own(j->culling);
     alignas(16) unsigned char router[mappacks::kRouterSize]{};
     j->router=mappacks::RouterUp(router);
@@ -1116,6 +1139,10 @@ DWORD WINAPI BuildThread(void* arg) {
         mappacks::RouterDown(router);
     }
     j->done.store(true,std::memory_order_release);
+}
+DWORD WINAPI BuildThread(void* arg) {
+    BuildOne(static_cast<Job*>(arg));   // every lock it took let go
+    watch.Over();
     return 0;
 }
 
@@ -1148,8 +1175,10 @@ bool BeginBatch(const ms::Map& map,const Want* want,std::size_t n) {
     job.after=nullptr;
     const HANDLE self=GetCurrentProcess();
     const bool behind=!jobsOn || DuplicateHandle(self,jobs[(jobFront+jobsOn-1)%kJobs].thread,self,&job.after,0,FALSE,DUPLICATE_SAME_ACCESS);
+    watch.Sent();
     job.thread=behind ? CreateThread(nullptr,0,&BuildThread,&job,0,nullptr) : nullptr;
     if(!job.thread) {
+        watch.Over();
         Log("SWPROP CreateThread failed");
         if(job.after)CloseHandle(job.after);
         for(Item* it:job.items)FreeItem(*it,map);
@@ -2000,6 +2029,12 @@ struct ProbeRun {
     std::vector<float> frames;   // ms
     std::vector<float> ticks;    // µs: the props' own tick in each of those frames
     int slow=0,slowTick=0,slowWorker=0,workerFrames=0,stalls=0;
+    // Where the slow frames' time went (thread_watch.h), and what of every frame is left without what it can owe the worker.
+    threadwatch::Frame slowSeen;
+    double slowMs=0.0;
+    int slowHeld=0;              // slow, and not without that
+    std::vector<float> freeMs;   // ms: each frame without it
+    std::uint64_t worked0=0,workedTicks0=0,turns0=0;   // workerSum at the window's start
     std::vector<float> cpus;     // µs: the processor time this thread had in each of those ticks (thread_cpu.h)
     double worstTick=0.0,worstUs[kPhases]{},worstCpu[kPhases]{};       // the longest tick, by phase
     double dearTick=0.0,dearUs[kPhases]{},dearCpu[kPhases]{};          // the one with the most processor time
@@ -2209,20 +2244,28 @@ void ProbeWindowClear() noexcept {
     probe.faults=PageFaults();
     MachineMemory(true);
     probe.ticks.clear();
-    probe.slow=probe.slowTick=probe.slowWorker=probe.workerFrames=0;
+    probe.slow=probe.slowTick=probe.slowWorker=probe.workerFrames=probe.slowHeld=0;
+    probe.slowSeen=threadwatch::Frame{};
+    probe.slowMs=0.0;
+    probe.freeMs.clear();
+    probe.worked0=workerSum.cycles.load(std::memory_order_relaxed);
+    probe.workedTicks0=workerSum.ticks.load(std::memory_order_relaxed);
+    probe.turns0=workerSum.turns.load(std::memory_order_relaxed);
     probe.worstTick=0.0;
     for(double& u:probe.worstUs)u=0.0;
     for(double& u:probe.dearCpu)u=0.0;
 }
 void ProbeReport() noexcept {
-    std::vector<float> f,t,own;
+    std::vector<float> f,t,own,without;
     f.swap(probe.frames);
+    without.swap(probe.freeMs);
     t.swap(probe.ticks);
     own.swap(probe.cpus);
     if(!f.empty()) {
         std::sort(f.begin(),f.end());
         std::sort(t.begin(),t.end());
         std::sort(own.begin(),own.end());
+        std::sort(without.begin(),without.end());
         ULONGLONG idle=0,busy=0;
         SystemTimes(idle,busy);
         const double others=sp::OthersShare(idle-probe.idle0,busy-probe.busy0,OwnTime()-probe.own0);
@@ -2235,14 +2278,33 @@ void ProbeReport() noexcept {
         // worker ran in; worker_frames: all frames it ran in. tick_cpu_*: the ticks' own processor time (-1: not measured); the rest is
         // the machine over the window: its processors busy (all of it, the busiest second), the least commit left, the page file's
         // growth, this process's page faults. others_*: the machine's without this process; game_grew_mb: what this process's own
-        // commit grew by in it (what is short or made longer for that is the game's doing).
+        // commit grew by in it (what is short or made longer for that is the game's doing). slow_ms: the slow frames' time; slow_held:
+        // those not slow without what they can owe the worker, p99_free: the p99 of every frame without it (thread_watch.h), slow_unseen_ms:
+        // what of slow_ms nobody saw.
         Log("SWPTEST frames n=%zu p50=%.2f p99=%.2f max=%.2f tick_p99_us=%.0f tick_max_us=%.0f slow=%d slow_tick=%d slow_worker=%d worker_frames=%d "
             "tick_cpu_p99_us=%.0f tick_cpu_max_us=%.0f machine_cpu=%.0f machine_cpu_peak=%.0f commit_free_mb=%.0f commit_grew_mb=%.0f faults=%lu "
-            "others_cpu=%.0f others_cpu_peak=%.0f game_grew_mb=%.0f",
+            "others_cpu=%.0f others_cpu_peak=%.0f game_grew_mb=%.0f slow_ms=%.0f slow_held=%d p99_free=%.2f slow_unseen_ms=%.0f",
             f.size(),at(f,0.5),at(f,0.99),static_cast<double>(f.back()),at(t,0.99),static_cast<double>(t.back()),probe.slow,probe.slowTick,
             probe.slowWorker,probe.workerFrames,tickClock.rate>0.0 ? at(own,0.99) : -1.0,tickClock.rate>0.0 ? static_cast<double>(own.back()) : -1.0,
             BusyShare(idle-probe.idle0,busy-probe.busy0),probe.cpuPeak,probe.commitFree,probe.commitGrew,PageFaults()-probe.faults,
-            others,probe.othersPeak,probe.ownCommit-probe.ownCommit0);
+            others,probe.othersPeak,probe.ownCommit-probe.ownCommit0,probe.slowMs,probe.slowHeld,at(without,0.99),probe.slowSeen.unseen);
+        // The same slow frames by what the game thread was at (on a processor, ready without one, in a wait for a page, a lock, anything
+        // else), the worker over them, and all the worker's turns of the window.
+        if(probe.slow) {
+            const threadwatch::Frame& s=probe.slowSeen;
+            LARGE_INTEGER hz;
+            QueryPerformanceFrequency(&hz);
+            const double rate=tickClock.rate;
+            Log("SWPTEST slow frames=%d ms=%.0f game_run=%.0f game_ready=%.0f game_page=%.0f game_lock=%.0f game_wait=%.0f unseen=%.0f worker_at=%.0f "
+                "worker_run=%.0f worker_ready=%.0f worker_page=%.0f worker_lock=%.0f worker_wait=%.0f held=%.0f window_worker_turns=%llu "
+                "window_worker_ms=%.1f window_worker_cpu_ms=%.1f game_priority=%ld worker_priority=%ld",
+                probe.slow,probe.slowMs,s.game.run,s.game.ready,s.game.page,s.game.lock,s.game.wait,s.unseen,s.at,s.worker.run,s.worker.ready,
+                s.worker.page,s.worker.lock,s.worker.wait,s.held,
+                static_cast<unsigned long long>(workerSum.turns.load(std::memory_order_relaxed)-probe.turns0),
+                static_cast<double>(workerSum.ticks.load(std::memory_order_relaxed)-probe.workedTicks0)*1000.0/static_cast<double>(hz.QuadPart),
+                rate>0.0 ? static_cast<double>(workerSum.cycles.load(std::memory_order_relaxed)-probe.worked0)/rate/1000.0 : -1.0,
+                watch.GamePriority(),watch.WorkerPriority());
+        }
         if(probe.worstTick>kOwnTickUs)LogTick("worst",probe.worstTick,probe.worstUs,probe.worstCpu);
         if(SumOf(probe.dearCpu)>kDearTickUs && probe.dearTick!=probe.worstTick)LogTick("dearest",probe.dearTick,probe.dearUs,probe.dearCpu);
         if(worstAttach.us>kDearTickUs)
@@ -2636,6 +2698,8 @@ void ProbeTick() {
         probe.speedMost=0.0;
         probe.watched.clear();
         probe.jumpOpen=false;probe.jumpSeen=jumpAt;probe.jumpFrames=0;
+        if(!watch.Start())Log("SWPTEST the threads' states cannot be asked: no slow frame is told from the worker's");
+        watch.Close();
         QueryPerformanceCounter(&probe.last);
         Log("SWPTEST start destroy=%d break=%d settle=%d walk=%d storeys=%d",probe.req.destroy,probe.req.breaks,probe.req.settle,probe.req.walk,
             probe.req.storeys);
@@ -2644,6 +2708,7 @@ void ProbeTick() {
     if(!probe.on)return;
     LARGE_INTEGER now,f;
     QueryPerformanceCounter(&now);
+    const threadwatch::Frame seen=watch.Close();
     if(WalkStep()){probe.last=now;return;}
     QueryPerformanceFrequency(&f);
     const double frameMs=static_cast<double>(now.QuadPart-probe.last.QuadPart)*1000.0/static_cast<double>(f.QuadPart);
@@ -2653,6 +2718,7 @@ void ProbeTick() {
         probe.frames.push_back(static_cast<float>(frameMs));
         probe.ticks.push_back(static_cast<float>(tickUs));
         probe.cpus.push_back(static_cast<float>(cpuUs));
+        probe.freeMs.push_back(static_cast<float>(frameMs-seen.held));
     }
     probe.last=now;
     // A frame's interval runs from the last tick's end to this one's: this tick's work is in it. Slow (> kSlowFrameMs):
@@ -2662,6 +2728,9 @@ void ProbeTick() {
         ++probe.slow;
         if(tickUs>kOwnTickUs)++probe.slowTick;
         if(tickClock.worker)++probe.slowWorker;
+        probe.slowMs+=frameMs;
+        probe.slowSeen.Add(seen);
+        if(frameMs-seen.held<=kSlowFrameMs)++probe.slowHeld;
     }
     if(tickUs>probe.worstTick) {
         probe.worstTick=tickUs;
@@ -2677,7 +2746,11 @@ void ProbeTick() {
         ++probe.stalls;
         int top=0;
         for(int i=1;i<kPhases;++i)if(tickClock.us[i]>tickClock.us[top])top=i;
-        Log("SWPTEST stall ms=%.0f tick_us=%.0f worker=%d top=%s:%.0f",frameMs,tickUs,tickClock.worker ? 1 : 0,kPhaseName[top],tickClock.us[top]);
+        Log("SWPTEST stall ms=%.0f tick_us=%.0f worker=%d top=%s:%.0f game_run=%.0f game_ready=%.0f game_page=%.0f game_lock=%.0f game_wait=%.0f "
+            "unseen=%.0f tick_run=%.0f tick_ready=%.0f tick_page=%.0f tick_lock=%.0f tick_wait=%.0f worker_at=%.0f worker_run=%.0f worker_ready=%.0f held=%.0f",
+            frameMs,tickUs,tickClock.worker ? 1 : 0,kPhaseName[top],tickClock.us[top],seen.game.run,seen.game.ready,seen.game.page,seen.game.lock,
+            seen.game.wait,seen.unseen,seen.tick.run,seen.tick.ready,seen.tick.page,seen.tick.lock,seen.tick.wait,seen.at,seen.worker.run,
+            seen.worker.ready,seen.held);
     }
     if(jumpAt!=probe.jumpSeen) {
         if(probe.jumpOpen)JumpClose(true);
@@ -2740,6 +2813,10 @@ bool StreamWorldPropsReturning() noexcept { return returned.on; }
 bool StreamWorldPropsWalking() noexcept { return walking.load(std::memory_order_acquire); }
 
 void StreamWorldPropsTick() noexcept {
+    struct InTick {
+        InTick() noexcept { watch.InTick(true); }
+        ~InTick(){ watch.InTick(false); }
+    } const inTick;
     ClockStart(jobsOn!=0);
     ++tickNo;
     if(pendingFresh.load(std::memory_order_acquire))TakeTable();

@@ -27,7 +27,12 @@ docs/streamworld-props.md §7): the SWRUN racetrack (src/streamworld.cpp) recycl
   - frames     each SWPTEST frames window's p99 after the first at most MOST_FRAME_P99_MS, or, when over, not the props':
                their own tick's p99 at most MOST_TICK_P99_US, at most half the window's slow frames (> 50 ms) with
                their tick over 4 ms, and the slow frames not all in the build worker's frames while it runs in few
-               (then a note with the split, from the plugin's per-phase tick clock; a window without those fields fails);
+               (then a note with the split, from the plugin's per-phase tick clock; a window without those fields fails).
+               A batch out at a tick's start says the worker was asked for something, not that the frame waited for it (a long
+               frame flies further and asks for more). With the plugin's word of both threads (slow_held=, p99_free=:
+               src/thread_watch.h) that decides instead: the window is the worker's when its p99 is within the limit without
+               the time its frames can owe the worker, or most of its slow frames are; and it fails unseen when over a
+               tenth of the slow frames' time was not seen;
   - tick       each SWPTEST frames window's tick p99 after the first at most MOST_TICK_P99_US by the wall clock. Over it never
                passes: the props' own when their thread's processor time (tick_cpu_p99_us) is over it too, or was not measured,
                or other processes had not overloaded the machine (it waited for something of ours, or for the game's own other
@@ -68,6 +73,7 @@ READY_FPS = 60
 MOST_FRAME_P99_MS = 50
 MOST_TICK_P99_US = 2000.0
 MOST_JUMP_SETTLE_MS = 2500
+MOST_UNSEEN = 0.1   # of the slow frames' time
 # A machine this loaded takes a ready thread off the processor for milliseconds, or stands it in a page fault or behind the page file's growth.
 MOST_CPU, MOST_CPU_PEAK = 80.0, 90.0   # % of all its processors, over the window / in its busiest second
 LEAST_COMMIT_MB = 2048.0
@@ -264,8 +270,19 @@ def analyze(rows: list[str]) -> dict:
             continue
         slow, own, by_worker = f.get('slow', 0), f.get('slow_tick', 0), f.get('slow_worker', 0)
         worker_share = f.get('worker_frames', 0) / max(1, f.get('n', 1))
+        told = 'slow_held' in f
+        held, slow_ms, unseen = f.get('slow_held', 0), f.get('slow_ms', 0), f.get('slow_unseen_ms', 0)
+        free = f.get('p99_free', 0.0)
         if own * 2 > slow:
             why.append(f'a 10 s window\'s frame p99 {p99} ms > {MOST_FRAME_P99_MS:.0f}: {own} of its {slow} slow frames in the props\' tick')
+        elif told and unseen > MOST_UNSEEN * slow_ms:
+            why.append(f'a 10 s window\'s frame p99 {p99} ms > {MOST_FRAME_P99_MS:.0f}: {unseen} of its slow frames\' {slow_ms} ms not seen, '
+                       'whose they are is not known')
+        elif told and (free <= MOST_FRAME_P99_MS or held * 2 > slow):
+            why.append(f'a 10 s window\'s frame p99 {p99} ms > {MOST_FRAME_P99_MS:.0f}, {free} ms without the time the props\' build worker '
+                       f'can have held: {held} of its {slow} slow frames its doing')
+        elif told:
+            others.append(f'{p99:.0f} ms, {free:.0f} without the worker ({own}/{slow} slow ours, {held} the worker\'s)')
         elif slow >= 4 and by_worker > 0.8 * slow and worker_share < 0.5:
             why.append(f'a 10 s window\'s frame p99 {p99} ms > {MOST_FRAME_P99_MS:.0f}: {by_worker} of its {slow} slow frames while '
                        f'the props\' build worker ran (in {worker_share:.0%} of the frames)')
@@ -273,6 +290,11 @@ def analyze(rows: list[str]) -> dict:
             others.append(f'{p99:.0f} ms ({own}/{slow} slow ours, {by_worker} with the worker)')
     if others:
         notes.append(f'{len(others)} windows over {MOST_FRAME_P99_MS:.0f} ms p99 not the props\': ' + '; '.join(others))
+    for s in _rows(rows, 'SWPTEST slow', 'game_ready=')[1:]:
+        if s.get('ms', 0) >= 1000:
+            notes.append(f'slow frames of {s["ms"]} ms: the game thread on a processor {s.get("game_run")}, ready without one {s.get("game_ready")}, '
+                         f'at a page {s.get("game_page")}, a lock {s.get("game_lock")}, another wait {s.get("game_wait")}; the worker at a build in '
+                         f'{s.get("worker_at")} of them, it can have held {s.get("held")}')
     stalls = _rows(rows, 'SWPTEST stall')
     if stalls:
         mine = [x for x in stalls if x.get('tick_us', 0) > 4000]

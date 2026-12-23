@@ -45,6 +45,14 @@ sum_at = mask.find('++sumNearMissFrames')
 check(sum_at > count_at, 'the summary\'s missing frames taken from the count after the attaches')
 check(len(re.findall(r'\+\+\s*nearMissing', srcscan.masked(src))) == 1, 'nearMissing counted in one place only')
 
+# --- the worker's part in a slow frame (src/thread_watch.h): every build counted from before its thread is made to its last act ---
+begin, thread = srcscan.function(src, 'BeginBatch'), srcscan.function(src, 'BuildThread')
+check(begin and srcscan.order(begin, 'Sent', 'CreateThread', 'Over'), 'BeginBatch counts a build before its thread is made, and out when none is')
+check(thread and srcscan.order(thread, 'BuildOne', 'Over'), 'BuildThread counts itself over after the whole build')
+build = srcscan.function(src, 'BuildOne')
+check(build and 'WorkerTurn' in srcscan.masked(build) and srcscan.masked(build).find('WorkerTurn') > srcscan.masked(build).find('WaitForSingleObject'),
+      'the worker\'s turn begins once the batch before it is over')
+
 # --- a fallen single: its ruin in the same tick ---
 succeed = srcscan.function(src, 'Succeed')
 check(succeed, 'Succeed found (a let-go fallen single replaced)')
@@ -206,7 +214,7 @@ check(re.search(r'p\.kept=false;.*TryClose\(', over, re.S) and 'NextToClose(' in
       'a tick closes one pack, never the loaded place\'s own; the scene\'s end closes them all')
 
 # --- the build thread allocates nothing of ours: a bad_alloc there ends the process ---
-for name in ('Gate', 'BuildThread'):
+for name in ('Gate', 'BuildOne', 'BuildThread'):
     body = srcscan.masked(srcscan.function(src, name) or 'std::vector')
     check(not re.search(r'std::(vector|string|wstring|map|make_)|\bnew\b|\breserve\(|\bresize\(', body), name + ' allocates on the worker')
 start = srcscan.code(srcscan.function(src, 'BeginBatch') or '')
@@ -216,19 +224,19 @@ pack_tick = srcscan.code(srcscan.function(packs, 'Tick') or '')
 check(pack_tick.count('TryClose(') == 1 and re.search(r'if\(next>=0\)TryClose\(', pack_tick), 'at most one pack is closed a tick (its dtor is milliseconds)')
 check('TryClose(' not in srcscan.code(srcscan.function(packs, 'Release') or 'TryClose('), 'a lease let go closes nothing in the props\' own tick')
 # A name's first hit loads its model or collision: the build worker's, not StartBatch's.
-check(srcscan.order(srcscan.function(src, 'BuildThread') or '', 'RouterUp', 'Gate', 'MakePreload', 'RouterDown'),
+check(srcscan.order(srcscan.function(src, 'BuildOne') or '', 'RouterUp', 'Gate', 'MakePreload', 'RouterDown'),
       'the build worker finds the batch\'s names (Gate) under its router, before the Preloads')
 # What the worker's Preloads register with umbra goes into a queue of its own, run once the batch is over: the steps' run of the
 # game's queue reads a command before its writer has filled it, or drops it (src/cull_queue.h, tests/cull_queue_test.cpp).
 for file in ('streamworld_props.cpp', 'streamworld_objects.cpp'):
     code = srcscan.code(open(os.path.join(ROOT, 'src', file), encoding='utf-8').read())
-    check(srcscan.before(srcscan.code(srcscan.function(code, 'BuildThread') or ''), 'cullqueue::Take own(', 'MakePreload('),
+    check(srcscan.before(srcscan.code(srcscan.function(code, 'BuildOne') or srcscan.function(code, 'BuildThread') or ''), 'cullqueue::Take own(', 'MakePreload('),
           f'{file}: the worker queues its culling registrations apart')
 check(srcscan.before(srcscan.code(srcscan.function(src, 'BatchDone') or ''), 'JoinFront()', 'cullqueue::Run(', 'FreeItem(') and
       srcscan.calls(srcscan.function(src, 'JoinFront'), 'WaitForSingleObject'),
       'BatchDone registers the batch once the worker is over, before any of it is let go')
 # Two batches overlap: the second's thread starts building once the first's is over (the ring's order is the build order).
-check(srcscan.before(srcscan.code(srcscan.function(src, 'BuildThread') or ''), 'WaitForSingleObject(j->after', 'RouterUp('),
+check(srcscan.before(srcscan.code(srcscan.function(src, 'BuildOne') or ''), 'WaitForSingleObject(j->after', 'RouterUp('),
       'a batch builds after the one before it')
 check(re.search(r'while\s*\(\s*jobsOn\s*\).*JoinFront\(', srcscan.code(srcscan.function(src, 'LetGoAll') or ''), re.S), 'every batch of the ring is waited out at a scene\'s end')
 # A block taken down in one tick was 15 ms (1448 singles): marked here, let go a share a tick.

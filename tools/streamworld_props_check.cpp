@@ -6,6 +6,7 @@
 //                                                       (tests/streamworld_props_test.py compares it with Python's)
 #include "streamworld_props_logic.h"
 #include "thread_cpu.h"
+#include "thread_watch.h"
 #include "streamworld_packs.h"
 #include "streamworld_walk_logic.h"
 #include "streamworld_fall_logic.h"
@@ -1111,6 +1112,68 @@ void FlownFromChecks() {
           "left behind by a jump: not told");
     Check(!sp::FlownFrom(false,0,125000,window),"nothing of it stood");
 }
+// What a slow frame can owe the build worker (run 11 of 2026-12-23: a batch out at the tick's start in 27 of 33 slow frames, which says
+// nothing of either thread's part in them), by rule and on real threads.
+void ThreadWatchChecks() {
+    namespace tw=crew::threadwatch;
+    using tw::Is;
+    Check(tw::Of(2,0)==Is::kRun && tw::Of(1,0)==Is::kReady && tw::Of(3,0)==Is::kReady && tw::Of(7,0)==Is::kReady && tw::Of(5,37)==Is::kLock &&
+          tw::Of(5,28)==Is::kLock && tw::Of(5,6)==Is::kWait && tw::Of(5,9)==Is::kPage && tw::Of(5,32)==Is::kReady && tw::Of(4,0)==Is::kUnknown,
+          "the kernel's states and wait reasons read");
+    Check(!tw::Holds(false,Is::kLock,Is::kUnknown) && tw::Holds(true,Is::kLock,Is::kReady) && tw::Holds(true,Is::kWait,Is::kRun) &&
+          !tw::Holds(true,Is::kReady,Is::kReady) && tw::Holds(true,Is::kReady,Is::kRun) && !tw::Holds(true,Is::kRun,Is::kRun),
+          "the worker's: a wait while it builds, or a processor it has");
+    // A 1913 ms frame, the batch done after 40 ms of it: the rest is not the worker's whatever the game thread stood in.
+    tw::Frame f;
+    for(int i=0;i<10;++i)tw::Account(f,{true,false,Is::kWait,Is::kReady},4.0);
+    for(int i=0;i<468;++i)tw::Account(f,{false,i>455,i%2 ? Is::kReady : Is::kWait,Is::kUnknown},4.0);
+    Check(f.held==40.0 && f.at==40.0 && f.worker.ready==40.0 && f.unseen==0.0 && f.game.ready+f.game.wait==1912.0 && f.tick.ready+f.tick.wait==48.0,
+          "a frame long after the batch was done keeps its length without the worker");
+    tw::Frame g;
+    tw::Account(g,{true,false,Is::kRun,Is::kRun},300.0);
+    tw::Account(g,{false,false,Is::kUnknown,Is::kUnknown},4.0);
+    tw::Account(g,{true,false,Is::kUnknown,Is::kUnknown},4.0);
+    Check(g.unseen==308.0 && g.held==304.0 && g.game.run==0.0,"what nobody saw is said, and the worker's while a build is out");
+
+    // Real threads: this one (the game's part) stands at a lock the worker holds, at an event with no build out, and works.
+    static tw::Watch watch;
+    Check(watch.Start() && watch.On(),"the threads' states can be asked");
+    CRITICAL_SECTION cs;
+    InitializeCriticalSection(&cs);
+    HANDLE holds=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+    watch.Close();
+    watch.Sent();
+    std::thread worker([&] {
+        {
+            const tw::Watch::Turn turn(watch);
+            EnterCriticalSection(&cs);
+            SetEvent(holds);
+            Sleep(300);
+            LeaveCriticalSection(&cs);
+        }
+        watch.Over();
+    });
+    WaitForSingleObject(holds,INFINITE);
+    EnterCriticalSection(&cs);
+    LeaveCriticalSection(&cs);
+    const tw::Frame locked=watch.Close();
+    worker.join();
+    Check(locked.held>150.0 && locked.game.lock+locked.unseen>150.0 && locked.at>=locked.held,"at a lock the worker holds: the worker's");
+    watch.Close();
+    Sleep(300);
+    const tw::Frame slept=watch.Close();
+    Check(slept.held==0.0 && slept.at==0.0 && slept.game.wait+slept.game.ready+slept.unseen>250.0,"asleep with no build out: not the worker's");
+    LARGE_INTEGER hz,a,b;
+    QueryPerformanceFrequency(&hz);
+    QueryPerformanceCounter(&a);
+    do QueryPerformanceCounter(&b); while((b.QuadPart-a.QuadPart)*5<hz.QuadPart);
+    const tw::Frame worked=watch.Close();
+    Check(worked.game.run+worked.game.ready+worked.unseen>150.0 && worked.game.lock+worked.game.wait<20.0 && worked.held==0.0,"at work: neither lock nor wait");
+    watch.Stop();
+    Check(!watch.On(),"the watch over");
+    CloseHandle(holds);
+    DeleteCriticalSection(&cs);
+}
 void ThreadCpuChecks() {
     double few[]={3000.0,2100.0,2990.0},apart[]={3000.0,2100.0,2500.0},none[]={0.0,0.0};
     Check(crew::threadcpu::Agreed(few,3)==3000.0 && crew::threadcpu::Agreed(apart,3)==0.0 && crew::threadcpu::Agreed(none,2)==0.0,
@@ -1510,6 +1573,7 @@ int main(int argc,char** argv) {
     FeetChecks();
     MeasureChecks();
     ThreadCpuChecks();
+    ThreadWatchChecks();
     FlownFromChecks();
     LandingChecks();
     PackSlotChecks();
