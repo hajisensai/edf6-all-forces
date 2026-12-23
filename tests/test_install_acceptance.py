@@ -178,6 +178,16 @@ class Acceptance(unittest.TestCase):
         self.assertFalse(os.path.exists(ia.run_root()))
 
 
+class Gentle(unittest.TestCase):
+    def test_the_installer_takes_no_more_workers_than_its_cores(self) -> None:
+        """Under tools/gentle.py (EDF6_GENTLE_CORES=4) it started as many as for the whole machine, on four cores."""
+        import edf41_maps
+        import model_workers
+        with mock.patch('procpriority.usable_cores', return_value=4), mock.patch('os.cpu_count', return_value=16), \
+                mock.patch.object(model_workers, 'available_memory', return_value=64 << 30):
+            self.assertEqual((model_workers.worker_count(), model_workers.group_workers(), edf41_maps.workers()), (2, 1, 2))
+
+
 class Killed(unittest.TestCase):
     def test_its_installer_ends_with_it(self) -> None:
         """Killed alone, it left its installer writing into the game's folder with nobody to put it back."""

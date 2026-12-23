@@ -44,6 +44,7 @@ import model_workers  # noqa: E402
 import obj_model  # noqa: E402
 import placeground  # noqa: E402
 import placenav  # noqa: E402
+import procpriority  # noqa: E402
 import streamworld  # noqa: E402
 import streamworld_props as swp  # noqa: E402
 import streamworld_props_buildings as spb  # noqa: E402
@@ -249,7 +250,7 @@ def install(root: str, say: Callable[[str], None] = print, places: Iterable[str]
     def remember() -> None:
         led.put(OWNER, f'MAP/{MEMO_FILE}', (json.dumps(done, indent=1, sort_keys=True) + '\n').encode('ascii'), written=written)
 
-    n = workers or model_workers.workers_for(os.cpu_count() or 1, model_workers.available_memory(), 8, WORKER_MEMORY)
+    n = workers or model_workers.workers_for(procpriority.usable_cores(), model_workers.available_memory(), 8, WORKER_MEMORY)
     if led.blocked(OWNER, f'MAP/{MEMO_FILE}'):
         led.release(OWNER, sorted(mine), writer=True)
         return written, [(label(), tr('Mods 里的 {rel} 是别的 MOD 的，或装后被改过（不覆盖）',
