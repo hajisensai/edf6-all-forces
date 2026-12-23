@@ -8312,14 +8312,17 @@ def edf5_campaign_build() -> None:
     # Mods happens to hold (every session installs into it; a file restored under a ledger that still records other
     # bytes makes edf5_dlc leave its maps out, and the missions on them placeholders the successors skip).
     archives = edf5_dlc.Edf6(rootcpk.DEFAULT_GAME)
-    with _e5c_game() as (root, _game), patched(edf5_dlc, Edf6=lambda _root: archives):
+    big = e5c.bigworld_mission
+    with _e5c_game() as (root, _game), patched(edf5_dlc, Edf6=lambda _root: archives), \
+            patched(big, missing=lambda *_a: None):   # every real place playable, whatever model pack this machine has
         files, content, p = e5c.build(root)
     # EDF5 Mission Pack 1's four (maps and fortress pre-generated: tools/edf5_dlc.py) are offered too: checked before
     # the successor chains, which skip a placeholder and would only say the chain is off
     assert not [x for x in p['skipped'] if x[0] in {pk.group for pk in e5c.PACKS}], p['skipped']
     assert not set(files) & set(e5c.LEGACY), 'EDF6\'s own offline list written'
     assert set(files) == {*e5c.FILES, e5c.combined_arms_mission.SCRIPT, e5c.combined_arms_mission.POINTS,
-                          *e5c.combined_arms_mission.lab_files()}
+                          *e5c.combined_arms_mission.lab_files(),
+                          *(rel for place, plan in big.plans().items() for rel in big.files(place, plan))}
     stock = sgo.plain(sgo.read(rootcpk.default().read('DEFAULTPACKAGE', 'CONFIG.SGO'))[1]['ModeList'])
     modes = sgo.plain(sgo.read(files[e5c.CONFIG])[1]['ModeList'])
     assert modes[:len(stock)] == stock and len(modes) == len(stock) + 3 * 2 + 2, 'the stock modes changed'
