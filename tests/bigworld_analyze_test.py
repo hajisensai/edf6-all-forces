@@ -98,7 +98,7 @@ check(bool(ba.straight(straight(hole=True, **SHORT), 3000.0, 0)[0]), 'a place: a
 check(bool(ba.straight(straight(dist=3000.0, shift=1024.0, half=20580.0), 3000.0, 0)[0]), 'a place\'s origin that moved')
 check(bool(ba.straight([], 50000.0, 4)[0]) and bool(ba.straight(['x SWRUN refused: a run is going'], 50000.0, 4)[0]), 'nothing flown')
 
-WIN = ['1 SWRUN request queued: win', '2 SWWIN armed', *(x for n, foes in enumerate((38, 32, 22, 27), 1) for x in (f'3 SWWIN wave={n} foes={foes} hp=9000 allies=9', f'3 SWWIN hit wave={n} foes={foes} of {foes}')),
+WIN = ['1 SWRUN request queued: win', '2 SWWIN armed', *(x for n, foes in enumerate((38, 32, 22, 27), 1) for x in (f'[09:0{n}:00.000] SWWIN wave={n} foes={foes} hp=9000 allies=9', f'[09:0{n}:20.000] SWWIN hit wave={n} foes={foes} of {foes}')),
        '4 SWRUN stop: the scene ended during the run']
 CLEAR = ['1 CYCLE armed: x', '2 CYCLE result=1 CLEAR']
 check(ba.win(WIN, CLEAR, 'sakae')[0] == [], 'won')
@@ -108,7 +108,8 @@ check(bool(ba.win([WIN[0], *WIN[2:]], CLEAR, 'sakae')[0]) and bool(ba.win(WIN[:6
 check(bool(ba.win([*WIN, '5 SWRUN stop: win: x'], CLEAR, 'sakae')[0]), 'the probe gave up')
 
 def waves_of(*foes):
-    return [*WIN[:2], *(f'3 SWWIN wave={n} foes={k} hp=9000 allies=9' for n, k in enumerate(foes, 1)), WIN[-1]]
+    return [*WIN[:2], *(f'[23:59:{21 * n - 20:02d}.000] SWWIN wave={n} foes={k} hp=9000 allies=9' if n < 4 else f'[00:00:{21 * n - 80:02d}.000] SWWIN wave={n} foes={k} hp=9000 allies=9'
+                         for n, k in enumerate(foes, 1)), WIN[-1]]
 
 
 # 2026-12-23: 38, 32, 22, 27 were struck; the probe called the first three one wave.
@@ -131,14 +132,25 @@ check(any('[39, 24, 22, 27]' in w for w in ba.win(RUN7, CLEAR, 'sakae')[0]), 'ru
 
 
 def told(*rows):
-    return ['1 SWWIN armed', *(f'2 SWWIN {"landed " if on else ""}wave={n} foes={k} hp=1.0 allies=14' for n, k, on in rows)]
+    """As (wave, how many, landed on it or not[, s since the transports' wave was seen])."""
+    return ['1 SWWIN armed', *(f'[09:{10 + int(s[0] if s else 0) // 60:02d}:{(s[0] if s else 0) % 60:06.3f}] SWWIN {"landed " if on else ""}wave={n} foes={k} hp=1.0 allies=14'
+                               for n, k, on, *s in rows)]
 
 
-DROPS = ((1, 39, 0), (2, 32, 0), (3, 22, 0), (3, 2, 1), (3, 1, 1), (3, 1, 1), (4, 27, 0))
+DROPS = ((1, 39, 0), (2, 32, 0), (3, 22, 0), (3, 2, 1, 2.0), (3, 1, 1, 13.0), (3, 1, 1, 15.0), (4, 27, 0, 21.0))
 check(ba.win(told(*DROPS), CLEAR, 'sakae')[0] == [] and '4 more landed' in ba.win(told(*DROPS), CLEAR, 'sakae')[1][0], 'run 7 told right: the drops apart from the wave')
 check(all(ba.win(told(*r), CLEAR, 'sakae')[0] for r in (
     (*DROPS[:2], (2, 1, 1), *DROPS[2:]), (*DROPS, (4, 1, 1)), (*DROPS[:3], (3, 3, 1), DROPS[-1]), ((1, 39, 0), (2, 24, 0), (2, 8, 1), *DROPS[2:]))),
       'landed on another wave, more at a time than there are transports, a wave made up of two arrivals')
+# No more in all than the generators had time for: the first at once, then one every 12 s of one and every 14 s of the other.
+LAST = DROPS[-1]
+check(all(ba.win(told(*DROPS[:3], *r, LAST), CLEAR, 'sakae')[0] for r in (
+    [(3, 2, 1, float(s)) for s in range(1, 20)], [(3, 2, 1, 2.0), (3, 2, 1, 4.0)], [(3, 2, 1, 2.0), (3, 1, 1, 13.0), (3, 2, 1, 15.0)],
+    [(n, 2, 0, float(n)) for n in range(4, 12)])), 'landings and small waves without end, the second and the fifth too early')
+check(ba.win(told(*DROPS[:3], *[(3, 2, 1, 14.0 * n) for n in range(6)], (4, 27, 0, 80.0)), CLEAR, 'sakae')[0] == [], 'a whole round of both')
+check(bool(ba.win(told(*DROPS[:3], *[(3, 2, 1, 14.0 * n) for n in range(7)], (4, 27, 0, 90.0)), CLEAR, 'sakae')[0]), 'the next round before its wait')
+check(bool(ba.win(told((1, 27, 0), (1, 12, 1), (1, 12, 1), *DROPS[1:]), CLEAR, 'sakae')[0]) and bool(ba.win(told((1, 39, 0), (1, 12, 1), *DROPS[1:]), CLEAR, 'sakae')[0]),
+      'site a\'s flying ones twice')
 check(ba.win(told((1, 30, 0), (1, 12, 1), *DROPS[1:]), CLEAR, 'sakae')[0] == [] and bool(ba.win(told((1, 30, 0), (1, 11, 1), *DROPS[1:]), CLEAR, 'sakae')[0]),
       'site a\'s flying ones come while it is watched')
 check(all(ba.win(waves_of(*w), CLEAR, 'sakae')[0] for w in ((30, 12, 32, 27), (38, 32, 22, 23), (38, 32, 20, 27), (38, 22, 32, 27))),
