@@ -75,6 +75,15 @@ class PlaceFile(unittest.TestCase):
         self.assertEqual(sw.parse_place(data), self.PLACE)
         self.assertEqual(struct.unpack_from('<2H', data, 36), (sw.FLAT_Q, sw.KIND_PLACE))
 
+    def test_the_released_packs_version(self) -> None:
+        """The model pack's place files are of version 2 (data/release-model-inputs.json pins their bytes). A new number here refuses
+        all of them: only with a new pack. The pool's number is its own: it is made on the player's machine by every install."""
+        data = sw.pack_place(self.PLACE)
+        self.assertEqual(struct.unpack_from('<I', data, 4)[0], 2)
+        for other in (1, sw.VERSION):
+            with self.assertRaises(ValueError):
+                sw.parse_place(data[:4] + struct.pack('<I', other) + data[8:])
+
     def test_neither_kind_reads_as_the_other(self) -> None:
         with self.assertRaises(ValueError):
             sw.parse_stream(sw.pack_place(self.PLACE))

@@ -87,7 +87,8 @@ BODY_FMT = '{m}.{m}' + map_underlay.TAG + '0'
 
 # IG_HEIGEN601.STREAM (docs/streamworld-re.md "安装数据格式"), little-endian
 MAGIC = b'EDSW'
-VERSION = 3                                 # src/streamworld_logic.h kStreamVersion (2: parked at y -600, over the spawn ray's end)
+VERSION = 3                                 # the pool's, src/streamworld_logic.h kStreamVersion (2: parked at y -600, over the spawn ray's end)
+PLACE_VERSION = 2                           # a place's, kPlaceVersion: it has no slots. Another number needs a new model pack
 HEAD = struct.Struct('<4sIIIffIffHH')     # magic, version, count, ring, block, cell, samples, offset, scale, flat q, kind
 ENTRY = struct.Struct('<32s64s3fI')       # model, body, park x y z, 0
 KIND_POOL, KIND_PLACE = 0, 1
@@ -361,13 +362,13 @@ def place_path(place: str) -> str:
 
 
 def pack_place(p: Place) -> bytes:
-    return HEAD.pack(MAGIC, VERSION, 0, 0, BLOCK, CELL, SAMPLES, HEIGHT_OFFSET, HEIGHT_SCALE, FLAT_Q, KIND_PLACE) + PLACE.pack(
+    return HEAD.pack(MAGIC, PLACE_VERSION, 0, 0, BLOCK, CELL, SAMPLES, HEIGHT_OFFSET, HEIGHT_SCALE, FLAT_Q, KIND_PLACE) + PLACE.pack(
         _name(p.base, 32), _name(p.site, 32), _name(p.place, 32), p.e0, p.n0, p.origin_y, p.data_hash, *p.col, *p.row)
 
 
 def parse_place(data: bytes) -> Place:
     if len(data) != HEAD.size + PLACE.size or HEAD.unpack_from(data, 0) != HEAD.unpack(
-            HEAD.pack(MAGIC, VERSION, 0, 0, BLOCK, CELL, SAMPLES, HEIGHT_OFFSET, HEIGHT_SCALE, FLAT_Q, KIND_PLACE)):
+            HEAD.pack(MAGIC, PLACE_VERSION, 0, 0, BLOCK, CELL, SAMPLES, HEIGHT_OFFSET, HEIGHT_SCALE, FLAT_Q, KIND_PLACE)):
         raise ValueError('not a place STREAM of this version')
     base, site, place, e0, n0, y, h, *poly = PLACE.unpack_from(data, HEAD.size)
     names = [b.rstrip(b'\0').decode('ascii') for b in (base, site, place)]

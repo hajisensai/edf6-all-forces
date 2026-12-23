@@ -16,7 +16,7 @@ What `run` does, holding the game queue's lease (pylib/gamelease.py; the game ru
 The player's own Mods is swapped by the installer itself (tools/allforces_launch.py mount), by renames too.
 
 --keep DIR: the installed and checked profile is copied to DIR before it is uninstalled. --profile DIR (on the game's drive;
-used up: MOVED into the game folder) starts from an installed profile instead of an empty one:
+used up: MOVED into the game folder; back where it was if the run ends before the uninstall) starts from an installed profile instead of an empty one:
   - one a run kept: the same build installs over it and finds nearly everything made, so the game folder is taken for the time
     of a reinstall, not of a first install. The first install itself was then tested where the profile was made (a stand-in
     game folder of links to the same archives, EDF6_INSTALL_CACHE naming its map memo);
@@ -62,8 +62,8 @@ THEIRS = 'edf6-install-acceptance.json'      # in a profile --keep copied: what 
 ROOT_FILES = (vanilla_launch.LAUNCHER, allforces_launch.INI_FILE)
 BIG = 256 << 20
 THREADS = 4
-FREE_NEEDED = 45 * 10 ** 9                   # bytes on the game's drive (docs/streamworld-buildings.md 4.3)
-MINUTES = '30-60'
+FREE_NEEDED = 45 * 10 ** 9                   # bytes on the game's drive: a profile (21 GB) and its --keep (docs/streamworld-buildings.md 4.3)
+MINUTES = '用热 profile（--warm --profile）约 15–30 分钟；从旧版升级、缓存大半没有时约 2 小时；空 profile 冷装 4 核低优先级 7.5 小时'
 
 
 class Stop(Exception):
@@ -139,6 +139,16 @@ def _running() -> bool:
     return modfiles.game_running()
 
 
+def given_back(at: str, state: dict) -> bool:
+    """The --profile, now at `at`, back where it came from with what is not ours in it (THEIRS), unless its uninstall has begun: an
+    install that failed or was cut off is run again over what it has made. False: there is none to give back."""
+    if not state.get('profile') or state.get('uninstalling') or os.path.exists(state['profile']):
+        return False
+    shutil.copyfile(os.path.join(state['folder'], 'theirs.json'), os.path.join(at, THEIRS))
+    os.rename(at, state['profile'])
+    return True
+
+
 def restore(game: str, say: Callable[[str], None] = print) -> list[str]:
     """Everything as before the run STATE tells of; may be cut off and run again. Returns what is not as it was."""
     state = modfiles.load_json(_state_path(game), None)
@@ -153,7 +163,9 @@ def restore(game: str, say: Callable[[str], None] = print) -> list[str]:
         raise Stop('Mods 目录还处于切换状态，没有还原：关掉全军出击启动器后再运行 restore')
     profile, kept, run = _at(game, allforces_launch.AF_DIR), _at(game, KEPT), state['run']
     if os.path.isdir(profile) and (os.path.isdir(kept) or not state['had_profile']):
-        if _marked(profile, run):
+        if _marked(profile, run) and given_back(profile, state):
+            say(f'没有用完的 profile 已放回 {state["profile"]}')
+        elif _marked(profile, run):
             shutil.rmtree(_at(game, TRASH), ignore_errors=True)
             os.rename(profile, _at(game, TRASH))
         elif os.path.isdir(kept):
@@ -161,6 +173,8 @@ def restore(game: str, say: Callable[[str], None] = print) -> list[str]:
             say(f'{allforces_launch.AF_DIR} 里不是这次验收放的内容，没有删除，改名为 {LEFT + run[:8]}')
     if os.path.isdir(kept):
         os.rename(kept, profile)
+    if os.path.isdir(_at(game, STAGED)) and given_back(_at(game, STAGED), state):
+        say(f'没有用完的 profile 已放回 {state["profile"]}')
     for name in (TRASH, STAGED):
         shutil.rmtree(_at(game, name), ignore_errors=True)
     for name in ROOT_FILES:
@@ -486,6 +500,9 @@ def adopt(game: str, run: str, profile: str | None) -> tuple[dict[str, bytes], T
 def swap(game: str, state: dict, profile: str | None = None) -> Theirs:
     write, theirs = adopt(game, state['run'], profile)
     if profile:
+        theirs.save(os.path.join(state['folder'], 'theirs.json'))
+        state['profile'] = profile
+        modfiles.save_json(_state_path(game), state)
         os.rename(profile, _at(game, STAGED))
         if os.path.isfile(os.path.join(_at(game, STAGED), THEIRS)):
             os.remove(os.path.join(_at(game, STAGED), THEIRS))
@@ -527,6 +544,8 @@ def stages(game: str, state: dict, theirs: Theirs, warm: bool, keep: str | None 
         theirs.save(os.path.join(keep, THEIRS))
         print(f'  装好的 profile 已复制到 {keep}，{time.monotonic() - began:.0f} 秒')
     idle()
+    state['uninstalling'] = True
+    modfiles.save_json(_state_path(game), state)
     rc, seconds = _child('uninstall', game, state, '1\ny\n', warm)
     print(f'  卸载：退出码 {rc}，{seconds:.0f} 秒')
     if rc:
@@ -600,7 +619,7 @@ def dry(game: str) -> int:
     print(f'会改名：{allforces_launch.AF_DIR} → {KEPT}（不复制、不写入其中任何文件），结束时改回；安装器自己把 Mods 换到 '
           f'{allforces_launch.BACKUP_DIR} 再换回')
     print('会备份并还原：' + '、'.join(n for n in ROOT_FILES if os.path.isfile(_at(game, n))))
-    print(f'估计：{MINUTES} 分钟；游戏盘临时多占约 25 GB，盘剩 {shutil.disk_usage(game).free / 1e9:.0f} GB（要求 {FREE_NEEDED / 1e9:.0f} GB）；'
+    print(f'估计：{MINUTES}；游戏盘临时多占约 21 GB，加 --keep 再多 21 GB，盘剩 {shutil.disk_usage(game).free / 1e9:.0f} GB（要求 {FREE_NEEDED / 1e9:.0f} GB）；'
           f'记录写在 {run_root()}')
     why = problems(game)
     print('\n'.join(['现在不能开始：', *('  ' + w for w in why)]) if why else '现在可以开始')

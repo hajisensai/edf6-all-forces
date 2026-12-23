@@ -251,6 +251,37 @@ class Update(StandIn):
         self.assertFalse(os.path.exists(kept))
         self.assert_as_before()
 
+    def test_a_profile_whose_install_fails_goes_back_where_it_was(self) -> None:
+        """Hours of generated files are in it. Cut off too, at any rename; from the uninstall on it is used up."""
+        def fails(mode: str) -> None:
+            if mode == 'install':
+                raise KeyboardInterrupt
+        self.during = fails
+        rc, out = self.run_it('run', '--profile', self.old)
+        self.assertEqual(rc, 1, out)
+        self.assert_as_before()
+        self.assertEqual(Path(self.old, 'MAP/OLD.MAC').read_bytes(), b'old map')
+        real = os.rename
+        for at in range(1, 4):                             # killed at each of the way in's
+            count = [0]
+
+            def cut(src: str, dst: str) -> None:
+                count[0] += 1
+                if count[0] == at:
+                    raise Cut
+                real(src, dst)
+            with self.subTest(at=at), contextlib.redirect_stdout(io.StringIO()):
+                with mock.patch.object(os, 'rename', cut), contextlib.suppress(Cut):
+                    ia.swap(self.game, ia.begin(self.game), self.old)
+                self.assertEqual(ia.restore(self.game), [])
+                self.assert_as_before()
+                self.assertEqual(Path(self.old, 'MAP/OLD.MAC').read_bytes(), b'old map')
+        self.during = lambda mode: None
+        rc, out = self.run_it('run', '--profile', self.old)     # and it still tells whose is what
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(os.path.exists(self.old))
+        self.assert_as_before()
+
     def test_a_separate_tools_map_stays_and_stays_that_tools(self) -> None:
         """Its maps get and lose our layers, each under its name in the ledger; other bytes than the ledger's, or none, fail."""
         rel = 'OBJECT/LANDSHIP.SGO'

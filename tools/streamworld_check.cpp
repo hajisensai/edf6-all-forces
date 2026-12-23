@@ -357,6 +357,7 @@ std::vector<unsigned char> StreamBytes() {
 std::vector<unsigned char> PlaceBytes(std::uint32_t slots=0) {
     std::vector<unsigned char> b=StreamBytes();
     b.resize(kStreamHeader);
+    b[4]=2;   // the model pack's (pylib/streamworld.py PLACE_VERSION)
     for(int s=0;s<4;++s){b[8+s]=static_cast<unsigned char>(slots>>(8*s));b[12+s]=0;}
     b[38]=1;
     for(const char* name:{"AF_STREAM_RANGE","chiyoda","shinjuku"}){char f[32]={};std::snprintf(f,sizeof f,"%s",name);b.insert(b.end(),f,f+32);}
@@ -377,7 +378,8 @@ void PlaceFile() {
     refused(PlaceBytes(30),"a place's file with slots is refused");
     std::vector<unsigned char> b=s;b.push_back(0);refused(b,"another size is refused");
     b=s;b[4]=1;refused(b,"version 1 is refused");
-    b=s;b[4]=2;refused(b,"version 2, parked at y -600, is refused");
+    b=s;b[4]=static_cast<unsigned char>(kStreamVersion);refused(b,"the pool's version is not a place's");
+    b=StreamBytes();b[4]=2;refused(b,"a pool of version 2, parked at y -600, is refused");
     b=s;b[38]=2;refused(b,"an unknown kind is refused");
     b=s;std::memset(b.data()+40,0,32);refused(b,"no base map is refused");
     b=s;b[40]='.';refused(b,"a base map that is a path is refused");
