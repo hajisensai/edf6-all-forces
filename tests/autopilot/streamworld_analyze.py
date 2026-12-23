@@ -503,7 +503,7 @@ def place_problems(launch: list[str], place: str) -> list[str]:
              (f'SWPROP table {name} templates=', 'its buildings and woods were not read'),
              ('SWPROP ready block=', 'no block of its buildings and woods was ever laid out'))
     out = [f'{name}: {why}' for text, why in wants if not any(text in r for r in launch)]
-    # The size the worlds themselves have: built again for it, or the last mission's already (then no `built again` row).
+    # The size the worlds themselves have: changed for it, or the last mission's already.
     stood = [p for p in (parse(r, 'BIGWORLD standing') for r in launch if 'BIGWORLD standing half=' in r) if p]
     if not stood:
         out.append(f'{name}: the physics world\'s own size was never read back (BIGWORLD standing)')

@@ -3,6 +3,7 @@ Plain asserts: python tests/streamworld_props_analyze_test.py"""
 import sys
 
 import streamworld_props_analyze as pa
+import world_fit
 
 failures = []
 checks = 0
@@ -121,6 +122,11 @@ def replace(old, new):
 
 
 STAND = '[00:00:05] SWPTEST stand buildings=40 bodies=130 not_added=0 not_fixed=0 away=0 most_off=0.00 worst=0'
+# Every layer's ray at a wall of layer 15, the ground (17) 9 m behind it, as the game's layer table has them.
+MEETS = world_fit.table()
+SIDE = ('[00:00:05] SWPTEST side id=21 side=0 from=(80.0,1.0,20.0) fixed=3.00 wall=15 map=3.00 building=3.00 wrong=none layers=' +
+        ','.join(f'{n}:3.0:15' if 15 in MEETS[n] else f'{n}:9.0:17' for n in range(32) if 15 in MEETS[n] or 17 in MEETS[n]))
+GROUPS = '[00:00:05] SWPTEST groups body=000123 layer=6 filter=00038006 other=1 own=0 forced=1 tried=1'
 FALL = ['[00:00:31.000] SWPTEST storeys id=21 parts=5 record=900 registered=1 hit=1 at=(80.0,9.5,20.0) d=82',
         '[00:00:31.100] BUILDING CRACK record=900 parts=2 band=1/2 tips=0 due=+200ms y=3.10',
         '[00:00:31.100] BUILDING FX record=900 kind=0 at=(80.0,12.0,20.0) mass=900 speed=0.0',
@@ -134,7 +140,7 @@ FALL = ['[00:00:31.000] SWPTEST storeys id=21 parts=5 record=900 registered=1 hi
 def with_fall(change=lambda rows: rows):
     rows = [x.replace('settle=60 walk=2', 'settle=60 walk=2 storeys=1') for x in good()]
     at = next(i for i, x in enumerate(rows) if 'SWPTEST path' in x) + 1
-    return rows[:at - 6] + [STAND] + rows[at - 6:at] + change(list(FALL)) + rows[at:]
+    return rows[:at - 6] + [STAND, SIDE, GROUPS] + rows[at - 6:at] + change(list(FALL)) + rows[at:]
 
 
 fell = verdict(with_fall())
@@ -156,6 +162,10 @@ for what, old, new in (('buildings 16 m off their place', 'away=0 most_off=0.00'
                        ('bodies that move', 'not_fixed=0', 'not_fixed=3'), ('buildings without a body', 'bodies=130', 'bodies=0'), ('no building standing', 'buildings=40', 'buildings=0'),
                        ('no word of where they stand', 'SWPTEST stand', 'SWPTEST none')):
     got = verdict([x.replace(old, new) if x == STAND else x for x in with_fall()])
+    check(not got['ok'] and len(got['why']) == 1, f'{what} fails ({"; ".join(got["why"])[:120]})')
+for what, was, now in (('a layer that meets a wall it should pass', ',4:9.0:17', ',4:3.0:15'), ('no layer cast', 'SWPTEST side', 'SWPTEST none'),
+                       ('a ray of its own group that meets a body', 'own=0', 'own=1'), ('no group looked at', 'SWPTEST groups', 'SWPTEST none')):
+    got = verdict([x.replace(was, now) if x in (SIDE, GROUPS) else x for x in with_fall()])
     check(not got['ok'] and len(got['why']) == 1, f'{what} fails ({"; ".join(got["why"])[:120]})')
 # Hit again at another wall after a hit that did nothing: its fall is not the first's.
 AGAIN = '[00:00:31.050] SWPTEST storeys again id=21 hit=1 at=(70.0,9.5,20.0) side=2 wall=0.00: nothing came of the first'

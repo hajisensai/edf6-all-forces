@@ -48,6 +48,7 @@ import make_edf5_campaign  # noqa: E402
 import streamworld  # noqa: E402
 import streamworld_analyze as analyze  # noqa: E402
 import streamworld_place  # noqa: E402
+import world_fit  # noqa: E402
 import worldmap  # noqa: E402
 
 ENDED = ('SWRUN done', 'SWRUN stop', 'SWRUN request refused', 'SWRUN refused')
@@ -175,12 +176,12 @@ def main(argv: list[str]) -> int:
             'the probe never got the request: see PROBE streamworld in the autopilot log'])]))
         return 1
     if o['battle']:
-        why = analyze.battle_problems(launch, o['battle'])
+        why = analyze.battle_problems(launch, o['battle']) + world_fit.worlds(launch)
         print('\n'.join([f'battle of {o["battle"]} (drive.py rc {rc})', *('  ' + w for w in why), 'FAIL' if why else 'PASS']))
         return 1 if why else 0
     lines, ok = analyze.table(analyze.analyze(rows, dist=float(o['dist']), place=bool(o['place'])), f'racetrack (drive.py rc {rc})')
     print('\n'.join(lines))
-    for why in analyze.place_problems(launch, o['place']) if o['place'] else ():
+    for why in [*world_fit.worlds(launch), *(analyze.place_problems(launch, o['place']) if o['place'] else ())]:
         print('  ' + why)
         ok = False
     print('PASS' if ok else 'FAIL')

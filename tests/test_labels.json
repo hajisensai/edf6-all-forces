@@ -6297,6 +6297,25 @@
    ],
    "scripts": []
   },
+  "layer_check": {
+   "labels": [
+    "misc",
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "sim",
+    "test-data",
+    "tools-misc"
+   ],
+   "scripts": []
+  },
   "lazy_rows": {
    "labels": [
     "plugin-core",
@@ -12416,6 +12435,31 @@
     "plugin-core",
     "plugin-native",
     "plugin-sound"
+   ],
+   "scripts": []
+  },
+  "world_fit": {
+   "labels": [
+    "misc",
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "sim",
+    "test-data",
+    "tools-misc"
+   ],
+   "scripts": []
+  },
+  "world_fit_analyze": {
+   "labels": [
+    "test-data"
    ],
    "scripts": []
   },

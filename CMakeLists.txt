@@ -2019,6 +2019,15 @@ target_compile_options(bigworld_window_test PRIVATE /W4 /WX /utf-8 /permissive-)
 set_target_properties(bigworld_window_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_dependencies(offline_checks bigworld_window_test)
 add_test(NAME bigworld_window COMMAND bigworld_window_test)
+# What the game puts into its physics worlds, read back (src/world_fit_logic.h), and the probe's rays against the group filter's
+# rules (src/layer_check_logic.h).
+foreach(name world_fit layer_check)
+  add_executable(${name}_test EXCLUDE_FROM_ALL tests/${name}_test.cpp)
+  target_compile_options(${name}_test PRIVATE /W4 /WX /utf-8 /permissive-)
+  set_target_properties(${name}_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+  add_dependencies(offline_checks ${name}_test)
+  add_test(NAME ${name} COMMAND ${name}_test)
+endforeach()
 # The real places' ground (src/streamworld_site.h) against its Python reference, bit for bit, on a small made-up pack and, where
 # the developer's hi-res pack is, on three real places (tests/test_streamworld_site.py, tools/streamworld_site_check.cpp).
 add_executable(streamworld_site_check EXCLUDE_FROM_ALL tools/streamworld_site_check.cpp)
@@ -2037,6 +2046,8 @@ add_dependencies(offline_checks streamworld_surface_check)
 add_test(NAME streamworld_surface COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_streamworld_surface.py" "$<TARGET_FILE:streamworld_surface_check>")
 # The streamed blocks' racetrack verdict (tests/autopilot/streamworld_analyze.py, src/streamworld.cpp) on made-up logs.
 add_test(NAME streamworld_analyze COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/streamworld_analyze_test.py")
+# Whether the physics worlds keep what the game puts into them (tests/autopilot/world_fit.py), on made-up rows and on a run's own.
+add_test(NAME world_fit_analyze COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/world_fit_analyze_test.py")
 # The whole big world's verdict (tests/autopilot/bigworld_analyze.py) and its run script's missions, on a made-up launch.
 add_test(NAME bigworld_analyze COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/bigworld_analyze_test.py")
 add_dependencies(offline_checks pjet_turn_sim)

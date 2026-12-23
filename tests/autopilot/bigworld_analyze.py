@@ -39,6 +39,7 @@ import streamworld_analyze as sa
 import streamworld_objects_analyze as oa
 import streamworld_props_analyze as pa
 import streamworld_shift_analyze as ha
+import world_fit
 
 STAGES = ('objects', 'track', 'straight', 'shift', 'place', 'landing', 'battle', 'win')
 ALL = (*STAGES[:4], 'creep', *STAGES[4:])       # creep: a diagnosis, no part of the acceptance
@@ -402,6 +403,11 @@ def judge(launch: list[str], stages: dict[str, dict], asked: tuple[str, ...] = S
     took = {n: stages[n]['secs'] for n in asked if stages.get(n, {}).get('secs') is not None}
     if took:
         lines.append(f'seconds each stage took ({sum(took.values()):.0f} in all): ' + ', '.join(f'{n} {s:.0f}' for n, s in took.items()))
+    played = any(stages.get(n) is not None and not stages[n].get('skipped') for n in asked)
+    unfit = world_fit.worlds(launch) if played else []
+    if unfit:
+        ok = False
+        lines += [f'FAIL worlds: {w}' for w in unfit]
     crashed = [c for c in sa.crash(launch)]
     if crashed:
         ok = False

@@ -123,7 +123,7 @@ check(ba.win([*WIN, '5 MAPPACK scene over: closed=9 still_open=1 of 32 slots', '
 PLACE = [r.replace('PRAGUE', 'SAKAE').replace('prague', 'sakae') for r in
          ["1 STREAMWORLD place AF_PLACE_PRAGUE: the script's PreloadMap is given app:/Map/AF_STREAM_RANGE.mac",
           "1 STREAMWORLD place AF_PLACE_PRAGUE: the script's Map is given app:/Map/AF_STREAM_RANGE.mac",
-          '1 BIGWORLD standing half=20580 top=32768 want=20580 rebuilt=0: a streamed place',
+          '1 BIGWORLD standing half=20580 top=32768 want=20580 resized=0: a streamed place', '1 BIGWORLD world filter=1 events=1 modifiers=3 layers=32 half=20580 top=32768',
           '1 STREAMWORLD place prague: site prague\'s heights and cover read in 25 ms', "1 STREAMWORLD live on AF_PLACE_PRAGUE: the player's block (0,0) laid",
           *(f'1 STREAMWORLD far tile {n}: corner (-8,-8), 32 m cells, built in 8.0 ms' for n in range(5)),
           '1 SWPROP place AF_PLACE_PRAGUE: 93 files, 120.4 MB checked in 400 ms',
@@ -206,6 +206,12 @@ rows.append('18:38:55.001 CRASH unhandled exception: at EDF.dll+0x1170B7')
 check(not ba.judge(rows, stages)[1], 'a crash after the last stage')
 rows, stages = launch()
 check(not ba.judge([ba.launch_log.LOST + ' x', *rows], stages)[1], 'rows lost: no verdict')
+for what, change in (('the filter gone', lambda r: r.replace('filter=1', 'filter=0')), ('a modifier gone', lambda r: r.replace('modifiers=3', 'modifiers=2')),
+                     ('built again', lambda r: r.replace('BIGWORLD x', 'BIGWORLD the physics world built again at +-20580 m')),
+                     ('not looked at', lambda r: r.replace('BIGWORLD world', 'BIGWORLD other'))):
+    rows, stages = launch()
+    lines, ok = ba.judge([change(r) for r in rows], stages)
+    check(not ok and failed(lines) == [] and any(x.startswith('FAIL worlds: ') for x in lines) and ba.last_line(lines, ok) == 'FAIL', f'the worlds: {what}')
 check(ba.judge(*launch(win=None), ba.STAGES[:-1])[1] and not ba.judge(*launch(win=None))[1], 'only what was asked')
 with tempfile.TemporaryDirectory() as d:
     rows, stages = launch()
@@ -262,7 +268,7 @@ check(said('streamed level', slope=False)[0] == [], 'no slope round the player i
 for what, k in (('no stock ground', {'stock': False}), ('cut short', {'cut': 3}), ('the worlds never moved', {'unmoved': True})):
     check(bool(ba.creep(creep(**k))[0]), f'creep: {what}')
 check(bool(ba.creep([*creep(), '5 SWCREEP stop: a tank is gone'])[0]), 'creep: stopped')
-rows = creep(streamed_level=AWAY)
+rows = ['0 BIGWORLD world filter=1 events=1 modifiers=3 layers=32 half=65636 top=32768', *creep(streamed_level=AWAY)]
 lines, ok = ba.judge(rows, {'creep': {'rows': [0, len(rows)], 'why': None}}, ('creep',))
 check(ok and lines[0] == 'PASS creep' and any(x.lstrip().startswith('=> streamed level') for x in lines), 'the creep stage judged')
 with open(os.path.join(HERE, '..', 'src', 'creep_probe_logic.h'), encoding='utf-8') as f:

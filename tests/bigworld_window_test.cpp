@@ -15,25 +15,28 @@ int main() {
     // A session: the game starts, a stock map, the streamed one, its retry, a place, a stock map again. Each mission's world is
     // built with the last map's box, then its script names the map.
     Box built=BoxFor(Map::kStock,0.0f);
-    int rebuilt=0;
+    int resized=0;
     const auto map=[&](Map m) {
         const Box want=BoxFor(m,0.0f);
-        if(StepFor(built,want,true,0)==Step::kRebuild){built=want;++rebuilt;}
+        if(StepFor(built,want,true,0)==Step::kResize){built=want;++resized;}
         return built.half;
     };
-    check(map(Map::kStock)==3000.0f && rebuilt==0,"a stock map after the start: nothing rebuilt");
-    check(map(Map::kStream)==65636.0f && rebuilt==1,"the streamed map widens the world");
-    check(map(Map::kStream)==65636.0f && rebuilt==1,"again: nothing to do");
-    check(map(Map::kPlace)==20580.0f && rebuilt==2,"a place has its own");
-    check(map(Map::kStock)==3000.0f && rebuilt==3,"the next stock map has the stock world back");
-    check(StepFor(BoxFor(Map::kStock,0.0f),BoxFor(Map::kStream,0.0f),true,3)==Step::kInUse,"a world with bodies is not swapped");
+    check(map(Map::kStock)==3000.0f && resized==0,"a stock map after the start: nothing to do");
+    check(map(Map::kStream)==65636.0f && resized==1,"the streamed map widens the world");
+    check(map(Map::kStream)==65636.0f && resized==1,"again: nothing to do");
+    check(map(Map::kPlace)==20580.0f && resized==2,"a place has its own");
+    check(map(Map::kStock)==3000.0f && resized==3,"the next stock map has the stock box back");
+    check(StepFor(BoxFor(Map::kStock,0.0f),BoxFor(Map::kStream,0.0f),true,3)==Step::kResize,"a wider box takes the bodies there already");
+    check(StepFor(BoxFor(Map::kStream,0.0f),BoxFor(Map::kPlace,0.0f),true,3)==Step::kInUse &&
+          StepFor(BoxFor(Map::kStream,0.0f),BoxFor(Map::kStock,0.0f),true,-1)==Step::kInUse,"a narrower one does not, nor with their number unknown");
+    check(StepFor(Box{3000.0f,40000.0f},BoxFor(Map::kStream,0.0f),true,3)==Step::kInUse,"wider but lower is narrower");
     check(StepFor(BoxFor(Map::kStock,0.0f),BoxFor(Map::kStream,0.0f),false,0)==Step::kNextWorld,"no world yet: the next one takes the box");
     // Two worlds' own bounds read back (one of them moved with the origin): what they are, not what was last asked for.
     Box is{};
     const float lo[2][3]={{-20580.0f,-32768.0f,-20580.0f},{-20580.0f+8192.0f,-32768.0f,-20580.0f}},hi[2][3]={{20580.0f,32768.0f,20580.0f},{20580.0f+8192.0f,32768.0f,20580.0f}};
     check(BoxOf(lo,hi,is) && is==BoxFor(Map::kPlace,0.0f),"the worlds' own size read back");
     check(StepFor(is,BoxFor(Map::kPlace,0.0f),true,40)==Step::kNothing,"a place after a place: they serve");
-    check(StepFor(is,BoxFor(Map::kStream,0.0f),true,0)==Step::kRebuild,"their own size decides");
+    check(StepFor(is,BoxFor(Map::kStream,0.0f),true,0)==Step::kResize,"their own size decides");
     const float otherLo[2][3]={{-20580.0f,-32768.0f,-20580.0f},{-65636.0f,-32768.0f,-65636.0f}},other[2][3]={{20580.0f,32768.0f,20580.0f},{65636.0f,32768.0f,65636.0f}},none[2][3]={};
     check(!BoxOf(otherLo,other,is) && !BoxOf(none,none,is),"two sizes, or none: no answer");
     std::printf("bigworld_window: %s\n",bad ? "failed" : "ok");

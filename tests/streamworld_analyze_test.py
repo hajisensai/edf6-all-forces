@@ -276,7 +276,7 @@ check(not on_place(under)['pass'] and not on_place(run(hole=True))['pass'] and n
 check(on_place(run(ref_off=True))['pass'] == on_place(run())['pass'], 'a place: the reference tank on something')
 check(not on_place(run(jump_fell=True))['pass'], 'a place: a soldier warped through the ground')
 place = ["1 STREAMWORLD place AF_PLACE_PRAGUE: the script's PreloadMap is given app:/Map/AF_STREAM_RANGE.mac",
-         '2 STREAMWORLD map AF_PLACE_PRAGUE: x.STREAM, 100 blocks', '3 BIGWORLD standing half=20580 top=32768 want=20580 rebuilt=1: a streamed place',
+         '2 STREAMWORLD map AF_PLACE_PRAGUE: x.STREAM, 100 blocks', '3 BIGWORLD standing half=20580 top=32768 want=20580 resized=1: a streamed place',
          "4 STREAMWORLD place prague: site prague's heights and cover read in 25 ms (0.9 MB + 2.2 MB of the packs)",
          "5 STREAMWORLD place AF_PLACE_PRAGUE: the script's Map is given app:/Map/AF_STREAM_RANGE.mac",
          "6 STREAMWORLD live on AF_PLACE_PRAGUE: the player's block (0,0) laid",
@@ -289,17 +289,17 @@ check(all(len(sa.place_problems(place[:i] + place[i + 1:], 'prague')) == 1 for i
 check(len(sa.place_problems(place, 'sakae')) == 6, 'another place\'s rows do not count')
 check(sa.place_problems(place + ['7 STREAMWORLD refused: x'], 'prague') == ['STREAMWORLD refused: x'], 'a refusal is said')
 check(len(sa.place_problems(place + ['9 SWPROP ready block=(1,0) props=2 singles=1 fars=0 skipped=0 failed=1 ms=4'], 'prague')) == 1, 'a tree that failed is said')
-# A place after a place finds the worlds its size already: `rebuilt=0` is as good, another size is not, whatever was wanted of them.
+# A place after a place finds the worlds its size already: `resized=0` is as good, another size is not, whatever was wanted of them.
 def stood(row):
     return sa.place_problems([r if 'BIGWORLD' not in r else row for r in place], 'prague')
 
 
-check(stood('3 BIGWORLD standing half=20580 top=32768 want=20580 rebuilt=0: a streamed place') == [], 'the last place\'s worlds serve')
-check(all(len(stood(r)) == 1 for r in ('3 BIGWORLD standing half=65636 top=32768 want=20580 rebuilt=0: a streamed place',
+check(stood('3 BIGWORLD standing half=20580 top=32768 want=20580 resized=0: a streamed place') == [], 'the last place\'s worlds serve')
+check(all(len(stood(r)) == 1 for r in ('3 BIGWORLD standing half=65636 top=32768 want=20580 resized=0: a streamed place',
                                        "3 BIGWORLD standing half=-1 top=-1 want=20580: the worlds' own bounds cannot be read: a streamed place",
-                                       '3 BIGWORLD the physics world built again at +-20580 m, up to 32768 (was +-3000): a streamed place')),
-      'worlds of another size, unreadable, or only said to be built')
-check(len(sa.place_problems([*place[:2], '2 BIGWORLD standing half=20580 top=32768 want=20580 rebuilt=1: x', *place[3:], '9 BIGWORLD standing half=65636 top=32768 want=20580 rebuilt=0: x'],
+                                       '3 BIGWORLD the physics world\'s bounds are +-20580 m, up to 32768 (were +-3000): a streamed place')),
+      'worlds of another size, unreadable, or only said to be changed')
+check(len(sa.place_problems([*place[:2], '2 BIGWORLD standing half=20580 top=32768 want=20580 resized=1: x', *place[3:], '9 BIGWORLD standing half=65636 top=32768 want=20580 resized=0: x'],
                             'prague')) == 1, 'the last reading counts')
 over = '5 MAPPACK scene over: closed=6 still_open={} of 32 slots'
 check(sa.packs_left([over.format(4), over.format(0), '6 MAPPACK request name=A opening']) == [] == sa.packs_left([]), 'packs: all closed by the scene\'s end')

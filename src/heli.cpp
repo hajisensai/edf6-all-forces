@@ -4429,6 +4429,12 @@ bool HavokBodyAt(std::uint32_t id,HavokBody* out) noexcept {
     out->kind=kind==mapfloor::Body::fixed ? "fixed" : "moving";
     return true;
 }
+std::uint32_t HavokBodyCount() noexcept {
+    const auto g=bodyOk ? At<unsigned char*>(image,kHavokGlobal) : nullptr;
+    const auto holder=g && Readable(g,0x70) ? At<unsigned char*>(g,0x68) : nullptr;
+    if(!holder || !Readable(holder+0x20,kWorldBodyCount+4) || At<const unsigned char*>(holder+0x20,0)!=image+kWorldVtbl)return 0;
+    return At<std::uint32_t>(holder+0x20,kWorldBodyCount);
+}
 float LayerRay(const float* a,const float* b,std::uint32_t filter,float* hit,std::uint32_t* body) noexcept {
     if(!rayOk)return -1.0f;
     const auto g=At<unsigned char*>(image,kHavokGlobal);
@@ -4505,8 +4511,8 @@ bool MapGroundNear(float x,float z,float y,float* h,bool standable) noexcept {
     return mapfloor::Near(top,bottom,y,mapNormals,&GroundHit,room,h) && std::isfinite(*h);
 }
 // Layer 27 (filter 0x1B) collides with layers 15, 16, 17, 18 and 20 alone (the CollisionFilter ctor 0x105510's pair
-// table, docs/emc-re.md §3): the layers the map objects' creation code puts buildings on (docs/raycast-re.md §3), not
-// 19 / 26 (the terrain's and the units' / vehicles'). With the plain nearest-hit collector: every hit on those layers.
+// table, docs/emc-re.md §3): the layers the map objects' creation code puts buildings on and, 17, the ground
+// (Preload_Fmex 0x152EA7), not 19 / 26 (docs/raycast-re.md §3). With the plain nearest-hit collector: every hit on those layers.
 float BuildingRay(const float* a,const float* b,float* hit) noexcept { return CastRay(a,b,hit,true,nullptr,0x1B); }
 Sea SeaAt(float x,float z,float* surface) noexcept { return SeaProbe(x,z,surface); }
 

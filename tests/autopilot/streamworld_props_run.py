@@ -42,6 +42,7 @@ import streamworld  # noqa: E402
 import streamworld_analyze  # noqa: E402
 import streamworld_place  # noqa: E402
 import streamworld_props_analyze as analyze  # noqa: E402
+import world_fit  # noqa: E402
 import streamworld_props_gen as gen  # noqa: E402
 
 ENDED = ('SWRUN done', 'SWRUN stop', 'SWRUN request refused', 'SWRUN refused')
@@ -166,7 +167,7 @@ def main(argv: list[str]) -> int:
     lines, ok = analyze.table(result, f'(drive.py rc {rc})')
     void = result['invalid'] and not result['why']
     print('\n'.join(lines))
-    for why in streamworld_analyze.place_problems(launch, o['place']) if o['place'] else ():
+    for why in [*world_fit.worlds(launch), *(streamworld_analyze.place_problems(launch, o['place']) if o['place'] else ())]:
         print('  ' + why)
         ok = void = False
     print('PASS' if ok else analyze.INVALID if void else 'FAIL')

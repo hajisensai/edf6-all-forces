@@ -4,13 +4,19 @@
 //    movaps, 0x11AD398: the ctor takes the box from -v to +v an axis, x y z w). They hold the stock 3000, or ini BigWorld's; a
 //    streamed map's own (bigworld_logic.h BoxFor, and why its size is free).
 //  - the scene's reset 0x1193400 builds both worlds before the mission's script names its map (PreloadMap): when that map
-//    wants another half than they were built with, the box is changed and both are built again the same way
-//    (0x11AD340 releases the one before), while no body is in them yet (BigWorldForMap). A retry's reset builds
-//    them with the box the map left.
+//    wants another half than they were built with, the box is changed for the next ones and the two standing have their own
+//    bounds (+0x4F0 / +0x500) written anew (BigWorldForMap): the ctor's copy of the box is the only one, and every reader of
+//    it (0xE51FA7 the first of a step) takes it anew each step or query. Until 2026-12-23 both worlds were built again
+//    instead, by 0x11AD340 alone: without the group filter, the debris event and the contact modifiers the reset's listener
+//    0x704F20 had put into the ones before (world_fit_logic.h; docs/bigworld-re.md §5), so that on every streamed map
+//    everything met everything. A retry's reset builds them with the box the map left.
+//  - at a mission's first frame, on any map, what the game put into the worlds is read back from them (SayFit).
 //  - the map's collision pieces (Preload_Fmex, vtable 0x176BF88; slot 0 attaches their havok_Body at +0x1240,
 //    0x17DD40) are logged as they attach: where each is and how many bodies it adds.
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "bigworld_logic.h"
+#include "edf41_hitlayer.h"
+#include "world_fit_logic.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
 #include "scene.h"
@@ -48,13 +54,14 @@ void Built(const bigworld::Box& b) noexcept { boundsHalf=b.half;boundsTop=b.top;
 float* boundsPage=nullptr;      // the four floats 0x11AD395 loads, null: the stock constant's (not patched)
 // The two worlds of a scene: System = *(image+0x20B2958), their owners at +0x10 / +0x130, each owner's hknpWorld at +0x58 (its
 // bodies +0x38, 0xB0 bytes each, flags +0x54 bits 0..1 a body in use; the count +0x40), made by 0x11AD340(owner, *0x20B30A0).
-constexpr std::size_t kSystem=0x20B2958,kMakeWorld=0x11AD340,kMakeArg=0x20B30A0,kOwners[2]={0x10,0x130},kOwnerWorld=0x58;
-// An hknpWorld's own bounds, written by its ctor from the box (0xDA2A63) and moved with it by a shift (docs/streamworld-re.md §3.1).
-constexpr std::size_t kWorldLo=0x4F0,kWorldHi=0x500;
+constexpr std::size_t kSystem=0x20B2958,kOwners[2]={0x10,0x130},kOwnerWorld=0x58;
+// An hknpWorld's own bounds, four floats each, written by its ctor from the box (0xDA2A5C) and moved with it by a shift
+// (docs/streamworld-re.md §3.1); 0xE51FA7 hands them to a step's update of the bodies' boxes.
+constexpr std::size_t kWorldLo=0x4F0,kWorldHi=0x500,kWorldBox=0xDA2A5C,kReadBox=0xE51FA7;
+const unsigned char kWorldBoxSig[]={0x0F,0x10,0x86,0x90,0x00,0x00,0x00,0x0F,0x11,0x83,0xF0,0x04,0x00,0x00,
+                                    0x0F,0x10,0x8E,0xA0,0x00,0x00,0x00,0x0F,0x11,0x8B,0x00,0x05,0x00,0x00};
+const unsigned char kReadBoxSig[]={0x4C,0x8D,0x86,0xF0,0x04,0x00,0x00};
 constexpr std::size_t kWorldBodies=0x38,kWorldCount=0x40,kWorldBodySize=0xB0,kWorldBodyFlags=0x54;
-const unsigned char kMakeWorldSig[]={0x48,0x89,0x5C,0x24,0x18,0x55,0x56,0x57,0x41,0x56,0x41,0x57,0x48,0x8D,0x6C,0x24,0x90,
-                                     0x48,0x81,0xEC,0x70,0x01,0x00,0x00};
-using MakeWorldFn=bool(__fastcall*)(void*,void*);
 
 // The bodies in use in a world (its own body 0 left out), -1: unreadable.
 int Bodies(const unsigned char* world) noexcept {
@@ -87,6 +94,33 @@ bool Standing(unsigned char* const (&worlds)[2],bigworld::Box& out) noexcept {
 }
 void SetBox(const bigworld::Box& b) noexcept { boundsPage[0]=b.half;boundsPage[1]=b.top;boundsPage[2]=b.half;boundsPage[3]=b.half; }
 
+// The two standing worlds' own bounds, as their ctor writes them from the box (0x11AD395: -v to +v, w as x).
+bool Resize(unsigned char* const (&worlds)[2],const bigworld::Box& b) noexcept {
+    alignas(16) const float hi[4]={b.half,b.top,b.half,b.half},lo[4]={-b.half,-b.top,-b.half,-b.half};
+    for(unsigned char* const w:worlds)if(!w || !Readable(w+kWorldLo,32,true))return false;
+    for(unsigned char* const w:worlds){std::memcpy(w+kWorldLo,lo,16);std::memcpy(w+kWorldHi,hi,16);}
+    return true;
+}
+// `BIGWORLD world`: what the game put into the two worlds at their reset, as they stand at the mission's first frame.
+void SayFit() noexcept {
+    __try {
+        unsigned char* worlds[2]={};
+        Worlds(worlds);
+        const std::uintptr_t at[2]={reinterpret_cast<std::uintptr_t>(worlds[0]),reinterpret_cast<std::uintptr_t>(worlds[1])};
+        const worldfit::Fit f=worldfit::FitOf(reinterpret_cast<std::uintptr_t>(image),at,edf41layer::kEdf6Table.row,
+            [](std::uintptr_t from,void* out,std::size_t n) noexcept {
+                const auto p=reinterpret_cast<const unsigned char*>(from);
+                if(!Readable(p,n))return false;
+                std::memcpy(out,p,n);
+                return true;
+            });
+        bigworld::Box box{-1.0f,-1.0f};
+        Standing(worlds,box);
+        Log("BIGWORLD world filter=%d events=%d modifiers=%d layers=%d half=%.0f top=%.0f%s",f.filter,f.events,f.modifiers,f.layers,box.half,box.top,
+            f.Whole() ? "" : ": NOT as the game leaves it: what meets what is wrong on this map");
+    } __except(EXCEPTION_EXECUTE_HANDLER){Log("BIGWORLD world filter=-1 events=-1 modifiers=-1 layers=-1: fault while reading the worlds");}
+}
+
 bool BoundsFour(std::size_t rva,float value) noexcept {
     const float* v=reinterpret_cast<const float*>(image+rva);
     for(int i=0;i<4;++i)if(v[i]!=value)return false;
@@ -113,7 +147,7 @@ bool InstallBigWorld() noexcept {
         const bigworld::Box box=bigworld::BoxFor(bigworld::Map::kStock,Cfg().bigWorld);
         const float want=box.half;
         if(!Matches(kBoundsAt,kBoundsSig,sizeof(kBoundsSig)) || !BoundsFour(kStockBounds,bigworld::kStockHalf) ||
-           !Matches(kMakeWorld,kMakeWorldSig,sizeof(kMakeWorldSig)))
+           !Matches(kWorldBox,kWorldBoxSig,sizeof(kWorldBoxSig)) || !Matches(kReadBox,kReadBoxSig,sizeof(kReadBoxSig)))
             Log("BIGWORLD: unexpected EDF.dll code: the physics world stays +-3000 m");
         else {
             alignas(16) const float four[4]={want,want,want,want};
@@ -176,20 +210,22 @@ void BigWorldForMap(bool streamed,bool place) noexcept {
             SetBox(box);Built(box);
             Log("BIGWORLD the next physics world is +-%.0f m (was +-%.0f)",want,built);
             return;
-        case bigworld::Step::kRebuild: {
+        case bigworld::Step::kResize:
+            if(!Resize(worlds,box)) {
+                Built(was);
+                Log("BIGWORLD the physics world stays +-%.0f m, not +-%.0f: its bounds cannot be written",built,want);
+                return;
+            }
             SetBox(box);
-            void* const arg=At<void*>(image,kMakeArg);
-            for(const std::size_t owner:kOwners)reinterpret_cast<MakeWorldFn>(image+kMakeWorld)(At<unsigned char*>(image,kSystem)+owner,arg);
-            Log("BIGWORLD the physics world built again at +-%.0f m, up to %.0f (was +-%.0f): %s",want,box.top,built,map);
+            Log("BIGWORLD the physics world's bounds are +-%.0f m, up to %.0f (were +-%.0f): %s",want,box.top,built,map);
             break;
-        }
         }
         Built(box);
         if(!streamed)return;
-        // Read back from the worlds themselves, built again or not: what the tests judge (streamworld_analyze.place_problems).
+        // Read back from the worlds themselves, changed or not: what the tests judge (streamworld_analyze.place_problems).
         bigworld::Box now{};
         Worlds(worlds);
-        if(Standing(worlds,now))Log("BIGWORLD standing half=%.0f top=%.0f want=%.0f rebuilt=%d: %s",now.half,now.top,want,box==was ? 0 : 1,map);
+        if(Standing(worlds,now))Log("BIGWORLD standing half=%.0f top=%.0f want=%.0f resized=%d: %s",now.half,now.top,want,box==was ? 0 : 1,map);
         else Log("BIGWORLD standing half=-1 top=-1 want=%.0f: the worlds' own bounds cannot be read: %s",want,map);
     } __except(EXCEPTION_EXECUTE_HANDLER){Log("BIGWORLD fault while changing the physics world's size");}
 }
@@ -322,7 +358,7 @@ void RaiseSky() noexcept {
 void BigWorldProbe() noexcept {
     const ULONGLONG ms=GameMs();
     if(probed)return;
-    if(!probeFrom){probeFrom=ms;return;}
+    if(!probeFrom){probeFrom=ms;SayFit();return;}
     if(ms-probeFrom<kProbeAfterMs)return;
     constexpr int n=2*kProbeHalf+1;
     static float height[n][n];

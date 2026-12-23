@@ -17,6 +17,8 @@ docs/streamworld-props.md §7): the SWRUN racetrack (src/streamworld.cpp) recycl
                got to the other side, and no point of a path they followed, nor they, came inside an outline (inside=0);
   - stand      with storeys=1: every building of storeys standing near the start (SWPTEST stand) has its collision bodies in the
                world, fixed, at its own place in the table;
+  - layers     with storeys=1: every collision layer's ray at that building's walls meets what the game's layer table says, and a body of a
+               system group is met or passed by the group's rules (SWPTEST side / groups: world_fit.py);
   - storeys    asked for (`probe swprops storeys=1`, the runners' with a real place): one standing building of storeys hit in its
                lowest one falls storey by storey (building_shots.fall: the batches from the lowest up, dust, the stock's own
                pieces) and its state is recorded for the room (SWPROP state); no building to hit fails;
@@ -59,6 +61,7 @@ import sys
 
 import building_shots
 import streamworld_analyze as base
+import world_fit
 
 MOST_READY_MS = 1500.0
 READY_FPS = 60
@@ -157,6 +160,7 @@ def analyze(rows: list[str]) -> dict:
                     for k, what in (('away', 'buildings stand away from their place in the table'), ('not_added', 'collision bodies the world has not let in'),
                                     ('not_fixed', 'collision bodies that are not fixed')) if p.get(k, 1)]
             notes.append(f'{p["buildings"]} buildings of storeys stand at their place, {p.get("bodies")} bodies')
+            why += world_fit.sides(rows) + world_fit.groups(rows)
         at = next((i for i, r in enumerate(rows) if 'SWPTEST storeys id=' in r), None)
         h = parse(rows[at], 'SWPTEST storeys') if at is not None else None
         if at is None or not h:

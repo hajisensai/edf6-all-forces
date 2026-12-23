@@ -27,6 +27,7 @@
 #include "edf_layout.h"
 #include "frame_pacing.h"
 #include "heli.h"
+#include "layer_check_logic.h"
 #include "map_packs.h"
 #include "map_spawn.h"
 #include "nav_changes.h"
@@ -2081,7 +2082,8 @@ swfall::Shot WallShot(const swwalk::Outline& o,const float* by,std::size_t skip,
     });
 }
 // Each side of the building as every ray sees it, from kFrom outside it to its far side: the metres to the first hit of the map's
-// ray past moving bodies (what the burst is placed by), the map's, the buildings', and the layers whose plain ray meets anything.
+// ray past moving bodies (what the burst is placed by) and the layer of the wall there, the map's, the buildings', and every layer
+// whose plain ray meets anything (layer:metres:the layer of what it met) against EDF.dll's layer table: `wrong` the layers not as it says.
 void SaySides(std::uint64_t id,const swwalk::Outline& o,float foot) {
     const std::size_t n=o.hull.size();
     double cx=0.0,cz=0.0;
@@ -2092,17 +2094,56 @@ void SaySides(std::uint64_t id,const swwalk::Outline& o,float foot) {
         const float from[3]={static_cast<float>(mx-ux*swfall::kFrom),foot+kWallRayY,static_cast<float>(mz-uz*swfall::kFrom)};
         const float to[3]={static_cast<float>(mx+ux*2.0*len),foot+kWallRayY,static_cast<float>(mz+uz*2.0*len)};
         float hit[3];
-        char layers[256]="";
-        int used=0;
+        const auto layerOf=[](std::uint32_t body) { HavokBody b;return HavokBodyAt(body,&b) ? static_cast<int>(b.filter&0x1Fu) : -1; };
+        char layers[512]="",wrong[128]="";
+        int used=0,said=0;
         std::uint32_t body=0xFFFFFFu;
-        for(std::uint32_t layer=0;layer<32;++layer) {
-            const float d=LayerRay(from,to,layer,hit,&body);
-            if(d>=0.0f && used<230)used+=std::snprintf(layers+used,sizeof layers-static_cast<std::size_t>(used),"%s%u:%.1f",used ? "," : "",layer,d);
+        layercheck::Hit hits[layercheck::kLayers];
+        for(int layer=0;layer<layercheck::kLayers;++layer) {
+            layercheck::Hit& h=hits[layer];
+            h.d=LayerRay(from,to,static_cast<std::uint32_t>(layer),hit,&body);
+            if(h.d<0.0f)continue;
+            h.layer=layerOf(body);
+            used+=std::snprintf(layers+used,sizeof layers-static_cast<std::size_t>(used),"%s%d:%.1f:%d",used ? "," : "",layer,h.d,h.layer);
         }
-        const float fixed=MapFixedRay(from,to,hit),map=MapRay(from,to,hit),building=BuildingRay(from,to,hit);
-        Log("SWPTEST side id=%llu side=%zu from=(%.1f,%.1f,%.1f) fixed=%.2f map=%.2f building=%.2f layers=%s",static_cast<unsigned long long>(id),k,
-            from[0],from[1],from[2],fixed,map,building,used ? layers : "none");
+        const float fixed=MapFixedRayBody(from,to,hit,&body),map=MapRay(from,to,hit),building=BuildingRay(from,to,hit);
+        const int wall=fixed>=0.0f ? layerOf(body&0xFFFFFFu) : -1;
+        const std::uint32_t off=layercheck::Wrong(edf41layer::kEdf6Table.row,wall,fixed,hits);
+        for(int layer=0;layer<layercheck::kLayers;++layer)
+            if(off>>layer&1u)said+=std::snprintf(wrong+said,sizeof wrong-static_cast<std::size_t>(said),"%s%d",said ? "," : "",layer);
+        Log("SWPTEST side id=%llu side=%zu from=(%.1f,%.1f,%.1f) fixed=%.2f wall=%d map=%.2f building=%.2f wrong=%s layers=%s",
+            static_cast<unsigned long long>(id),k,from[0],from[1],from[2],fixed,wall,map,building,said ? wrong : "none",used ? layers : "none");
     }
+}
+// `SWPTEST groups`: a body of a system group (a soldier's own bodies: 0x6E69A0 takes them a group) and three rays at it
+// (layer_check_logic.h RaysAt): out of its group on a layer that meets it (`other`, to meet it), in its group kept apart (`own`, to
+// pass it) and in its group touching on a layer that does not meet it (`forced`, to meet it). The first one the `other` ray gets
+// to is judged; a ray's hit counts as the body's by its filter info: the parts of one soldier have the same.
+void SayGroups() {
+    constexpr float kReach=2.0f;   // m each side of the body's place
+    int tried=0;
+    const std::uint32_t count=HavokBodyCount();
+    for(std::uint32_t id=1;id<count;++id) {
+        HavokBody b;
+        layercheck::Rays rays;
+        if(!HavokBodyAt(id,&b) || !layercheck::RaysAt(edf41layer::kEdf6Table.row,b.filter,rays))continue;
+        ++tried;
+        for(int axis=0;axis<3;++axis) {
+            float from[3]={b.at[0],b.at[1],b.at[2]},to[3]={b.at[0],b.at[1],b.at[2]};
+            from[axis]+=kReach;to[axis]-=kReach;
+            const auto meets=[&](std::uint32_t filter) {
+                float hit[3];
+                std::uint32_t body=0xFFFFFFu;
+                HavokBody met;
+                return LayerRay(from,to,filter,hit,&body)>=0.0f && HavokBodyAt(body,&met) && met.filter==b.filter;
+            };
+            if(!meets(rays.other))continue;
+            Log("SWPTEST groups body=%06X layer=%u filter=%08X other=1 own=%d forced=%d tried=%d",id,b.filter&0x1Fu,b.filter,
+                meets(rays.own) ? 1 : 0,meets(rays.forced) ? 1 : 0,tried);
+            return;
+        }
+    }
+    Log("SWPTEST groups body=0 layer=0 filter=0 other=0 own=0 forced=0 tried=%d",tried);
 }
 bool FallStep() {
     const ULONGLONG now=GameMs();
@@ -2162,6 +2203,7 @@ bool FallStep() {
     probe.hitStates=BuildingCollapseStates();
     StandOf(*best,true);
     SaySides(tp.id,outline,best->pos[1]);
+    SayGroups();
     const swfall::Shot shot=WallShot(outline,p,static_cast<std::size_t>(-1),best->pos[1]);
     probe.hitNext=shot.found ? WallShot(outline,p,shot.side,best->pos[1]) : swfall::Shot{};
     probe.hitY=best->pos[1]+kFallY;
