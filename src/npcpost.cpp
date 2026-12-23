@@ -97,7 +97,7 @@ struct PendingPost { ObjRef ref; float at[3]; float routeArrival; };
 PendingPost pendingPosts[kMaxPosts]{};
 // The room's origin moved: the posts, their orders and goals with it (origin_shift.h); `paths` start again by themselves
 // (navchanges::Changed over the whole map).
-OriginShiftHook originShift([](const float* off) noexcept {
+OriginShiftHook postShift([](const float* off) noexcept {
     for(auto& p:posts) {
         if(!p.ref)continue;
         AddOffset(p.at,off);AddOffset(p.home,off);

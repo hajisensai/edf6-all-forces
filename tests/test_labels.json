@@ -8061,9 +8061,22 @@
   },
   "origin_shift_guard": {
    "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
     "test-data"
    ],
-   "scripts": []
+   "scripts": [
+    "tests/origin_shift_guard.py",
+    "tests/origin_state_scan.py"
+   ]
   },
   "outfit41": {
    "labels": [

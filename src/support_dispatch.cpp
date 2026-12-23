@@ -1024,7 +1024,7 @@ struct RequesterLoadout {
 } requesterLoadout;
 // The room's origin moved: the request being planned (its point is also its key), the offline plan and the deployments'
 // own copies of theirs move with it (the session's copies: support_net::Session::MoveOrigin); their routes are planned again.
-OriginShiftHook originShift([](const float* off) noexcept {
+OriginShiftHook dispatchShift([](const float* off) noexcept {
     if(planning.active) {
         AddOffset(planning.target,off);
         if(planning.entriesMade)for(int i=0;i<planning.entries.count;++i) {

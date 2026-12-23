@@ -71,7 +71,11 @@ constexpr std::size_t kWireSize=212;   // v4 adds the requested / authorized att
 // A message's (a plan's) positions moved by (x, z) in this machine's origin (plugin_net_logic.h OriginTag): a request's and a
 // BEGIN's target, a unit's place. A mission vehicle's own row (kExistingVehicle) names it, not where it is: untouched.
 void MovePositions(Message&,float x,float z) noexcept;
-void MovePositions(Plan&,float x,float z) noexcept;
+inline void MovePositions(Plan& p,float x,float z) noexcept {
+    p.target[0]+=x;p.target[2]+=z;
+    for(std::uint32_t i=0;i<p.count && i<kMaxUnits;++i)
+        if(p.units[i].resourceId!=kExistingVehicle){p.units[i].matrix[12]+=x;p.units[i].matrix[14]+=z;}
+}
 bool Encode(const Message&,void* bytes,std::size_t size) noexcept;
 bool Decode(const void* bytes,std::size_t size,Message&) noexcept;
 
