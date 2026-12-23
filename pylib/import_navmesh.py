@@ -728,9 +728,9 @@ def bake_triangles(
     return assemble_tiles(tiles, cfg)
 
 
-def assemble_tiles(tiles: list[dict], cfg: BakeConfig) -> TiledNavMesh:
-    """The baker's tiles (_parse_nvbk: verts, polys, tx, tz, bmin, bmax) stitched across their shared borders into
-    sections and their streamingSet connections."""
+def split_borders(tiles: list[dict], cfg: BakeConfig) -> tuple[list[tuple[int, int, int, float]], float, float]:
+    """The tiles' faces given their neighbours' points along the shared borders; (a, b, axis, plane) of every pair, and how far off the
+    plane and how far in height a border's points may be. Once is all: a second time adds nothing."""
     # Map (tx, tz) -> section index for neighbor lookup.
     by_coord = {(tile['tx'], tile['tz']): idx for idx, tile in enumerate(tiles)}
     # Recast vertices are cell-spaced, but clipped lots can be millimetres
@@ -738,8 +738,7 @@ def assemble_tiles(tiles: list[dict], cfg: BakeConfig) -> TiledNavMesh:
     plane_tol = 0.001 if any('face_data' in t or 'records' in t for t in tiles) else float(cfg.cell_size) * 0.5 + 0.02
     climb_tol = float(cfg.agent_max_climb) + float(cfg.cell_height) + 0.05
 
-    # Stitch adjacent tile pairs (X+ and Z+) before finalizing flat edge indices: every pair split, then every pair
-    # matched, then the matched vertices snapped (each step changes what the next one's edges and vertices are).
+    # Adjacent tile pairs (X+ and Z+), before the flat edge indices are final.
     pairs: list[tuple[int, int, int, float]] = []
     for idx_a, tile_a in enumerate(tiles):
         tx, tz = tile_a['tx'], tile_a['tz']
@@ -752,6 +751,15 @@ def assemble_tiles(tiles: list[dict], cfg: BakeConfig) -> TiledNavMesh:
             pairs.append((min(idx_a, idx_b), max(idx_a, idx_b), axis, plane_val))
     for a, b, axis, plane_val in pairs:
         _split_tile_pair(tiles[a], tiles[b], axis, plane_val, plane_tol, climb_tol)
+    return pairs, plane_tol, climb_tol
+
+
+def assemble_tiles(tiles: list[dict], cfg: BakeConfig) -> TiledNavMesh:
+    """The baker's tiles (_parse_nvbk: verts, polys, tx, tz, bmin, bmax) stitched across their shared borders into
+    sections and their streamingSet connections."""
+    # every pair split, then every pair matched, then the matched vertices snapped (each step changes what the next one's edges and
+    # vertices are)
+    pairs, plane_tol, climb_tol = split_borders(tiles, cfg)
     raw_matches: dict[tuple[int, int], list[tuple[int, int, int, int]]] = {}
     joined: list[tuple[int, int, int, int, int, float]] = []
     for a, b, axis, plane_val in pairs:

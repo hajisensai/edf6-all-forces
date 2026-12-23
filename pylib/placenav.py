@@ -260,9 +260,10 @@ def divide(tile: dict) -> None:
         tile['records'] = np.asarray(owners, dtype='<i4')
 
 
-def block(cut: list[dict], standing: list[nav_buildings.Building]) -> bytes:
+def block(cut: list[dict], standing: list[nav_buildings.Building], cfg: nm.BakeConfig) -> bytes:
     """The tiles cut and marked under the buildings; the NVMD of the groups."""
     nav_obstacles.partition(cut, standing, 0.0, reach=np.inf)          # one ground, on however steep a slope the building stands
+    nm.split_borders(cut, cfg)      # before: a wide face takes a point from every face across the section's side, hundreds along a town
     for t in cut:
         divide(t)
     tolls = {b.record: b.height for b in standing}
@@ -285,7 +286,7 @@ def bake(h: np.ndarray, table, donors: dict[str, bytes], outlines: dict | None =
         blocked = _grown(steep(h)) if large else steep(h)
         cfg = nm.BakeConfig(large=large).resolved()
         cut = tiles(h, network(h, blocked, TOLERANCE[large]))
-        meta = block(cut, buildings(table, h, cfg.agent_radius, outlines=outlines))
+        meta = block(cut, buildings(table, h, cfg.agent_radius, outlines=outlines), cfg)
         mesh = nm.assemble_tiles(cut, cfg)
         hkt = nm.hkt(donors[kind], mesh)
         nvmd.validate(meta, expected_sections=len(mesh.sections))

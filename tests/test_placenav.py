@@ -165,7 +165,7 @@ class Buildings(unittest.TestCase):
         cfg = nm.BakeConfig(large=large).resolved()
         lo = -N * 2.0
         cut = pn.tiles(h, pn.network(h, np.zeros((N, N), bool), pn.TOLERANCE[large]), lo)
-        meta = pn.block(cut, pn.buildings(table, h, cfg.agent_radius, lo, outlines))
+        meta = pn.block(cut, pn.buildings(table, h, cfg.agent_radius, lo, outlines), cfg)
         mesh = nm.assemble_tiles(cut, cfg)
         self.assertEqual(nvmd.validate(meta, len(mesh.sections)), len(mesh.sections))
         return mesh, meta
@@ -277,7 +277,7 @@ class Buildings(unittest.TestCase):
         for large in (False, True):
             mesh, meta = self.baked(table, large)
             k = np.concatenate([s.poly_nverts for s in mesh.sections])
-            self.assertLess(np.mean(k > pn.MAX_EDGES), 0.05, large)          # the joints along the next section's side come in later
+            self.assertLessEqual(k.max(), pn.MAX_EDGES, large)          # nor along a section's side, against the many faces across it
             self.assertEqual({s[2] for s in nvmd.read(meta).face_states[1:]}, {nvmd.STREET})
 
     def test_a_ring_in_convex_pieces(self) -> None:
