@@ -30,6 +30,7 @@
 #include "log.h"
 #include "edf/game_frame.h"
 #include "edf/npc_grid.h"
+#include "edf/origin_shift.h"
 #include <algorithm>
 #include <atomic>
 #include <climits>
@@ -71,6 +72,7 @@ constexpr int kMaxTracks=64;
 constexpr ULONGLONG kTrackIdleMs=10000;
 Track tracks[kMaxTracks]{};
 bool tracksFullLogged=false;
+edf::OriginShiftHook originShift([](const float* off) noexcept { for(Track& t:tracks)if(t.target)edf::AddOffset(t.last,off); });
 
 // GameObjectBase's current combat target pointer (EDF6VehicleCrew writes tactical / squad targets here).
 constexpr std::size_t kVehicleTarget=0x518;
@@ -784,6 +786,11 @@ extern "C" __declspec(dllexport) bool __cdecl EDF6AutoTurret_SteersV2(const void
             if(t.vehicle==vehicle && t.seat==seat && t.ctrl==ctrl)return t.steered!=0 && t.steered==Frame();
     } __except(EXCEPTION_EXECUTE_HANDLER){}
     return false;
+}
+
+// EDF6VehicleCrew's streamed world moved the room's origin (aimlink.h OriginShiftedV1), game thread.
+extern "C" __declspec(dllexport) void __cdecl EDF6AutoTurret_OriginShiftedV1(const float* off) {
+    if(off)edf::TellOriginShifted(off);
 }
 
 // A crash anywhere in the game: EDF6VehicleCrew's crash dump calls this after its dump (common/log.h kCrashFlush), so

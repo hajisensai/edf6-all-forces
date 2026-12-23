@@ -93,6 +93,11 @@ void PutBack() {
     CHECK(Decide(r,f,r.players,{},kHalf,kShiftFrom,&next)==Shift::kStay);
     r.put=false;r.complete=false;
     CHECK(Decide(r,f,r.players,{},kHalf,kShiftFrom,&next)==Shift::kStay);
+    // a blast still on its way is not a quiet field; it does not hold the edge of the box either
+    Field w{40000,0,0,false,1};
+    CHECK(!ShiftWanted(w,kShiftFrom));
+    w.waves=0;CHECK(ShiftWanted(w,kShiftFrom));
+    w.waves=1;w.reach=kShiftFrom*kShiftUrgent+1;CHECK(ShiftWanted(w,kShiftFrom));
     // what the probe may ask for: the live run's two moves from its own start keep the player in, the one it asked for did not
     Extent me;me.Add(50306.6,999.5);
     CHECK(KeepsIn(me,49152.0-9216,-9216,kHalf) && KeepsIn(me,49152.0-27648,-27648,kHalf) && !KeepsIn(me,-27648,-27648,kHalf));

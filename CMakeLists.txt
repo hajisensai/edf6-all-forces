@@ -2546,6 +2546,12 @@ target_include_directories(streamworld_origin_test PRIVATE src common)
 target_compile_options(streamworld_origin_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks streamworld_origin_test)
 add_test(NAME streamworld_origin COMMAND streamworld_origin_test)
+# What a module keeps over a frame goes with the origin (common/edf/origin_shift.h, src/blast_shift.h).
+add_executable(origin_shift_test EXCLUDE_FROM_ALL tests/origin_shift_test.cpp)
+target_include_directories(origin_shift_test PRIVATE src common)
+target_compile_options(origin_shift_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks origin_shift_test)
+add_test(NAME origin_shift COMMAND origin_shift_test)
 add_test(NAME autopilot_driver COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/autopilot/test_drive.py")
 # The origin shift probe's request parsing and schedule (src/streamworld_shift_logic.h), and its SWSHIFT analyzer
 # (tests/autopilot/streamworld_shift_analyze.py) on made-up logs.

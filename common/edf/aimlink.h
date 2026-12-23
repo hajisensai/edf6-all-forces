@@ -79,6 +79,11 @@ constexpr char kTurretLock[]="EDF6AutoTurret_TurretLockV1";
 using MissionResetFn=void(__cdecl*)();
 constexpr char kMissionReset[]="EDF6AutoTurret_MissionResetV1";
 
+// V1, the room's origin moved (origin_shift.h; EDF6VehicleCrew's streamed world calls it, game thread): `off` (3 floats) added to
+// every local position EDF6AutoTurret keeps over a frame (its tracks' and its lock's last place, or their speed jumps).
+using OriginShiftedFn=void(__cdecl*)(const float* off);
+constexpr char kOriginShifted[]="EDF6AutoTurret_OriginShiftedV1";
+
 // V2, who turns the turret of the seat the local player sits in (the user, 2026-10-06: "auto-aim changed, no fighting
 // over it any more"). EDF6VehicleCrew's turret camera (turretcam.cpp) turns that turret toward the screen's centre;
 // EDF6AutoTurret turns it only onto the player's lock. Each side says what it does, per vehicle and

@@ -28,6 +28,7 @@
 #include "surround.h"
 #include "vehmix.h"
 #include "memory.h"
+#include "origin_shift.h"
 #include "lazy_rows.h"
 #include "fuze.h"
 #include "gpufx/gpufx.h"
@@ -66,6 +67,13 @@ int queued=0;
 struct Struck { float pos[3]; wtevent::Hit kind; };
 Struck struck[kQueued]{};
 int strucks=0;
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(int i=0;i<waits;++i){AddOffset(waiting[i].b.pos,off);waiting[i].frames=0;}   // its trace dropped: asked for again
+    AcquireSRWLockExclusive(&queueLock);
+    for(int i=0;i<queued;++i)AddOffset(queue[i].pos,off);
+    for(int i=0;i<strucks;++i)AddOffset(struck[i].pos,off);
+    ReleaseSRWLockExclusive(&queueLock);
+});
 // A round that struck armour this frame, for its AmmoHitSe at 0x2325EE right after (Take): `ours` a plain one's (its hit
 // heard as ours: the stock sound taken), else an explosive one's (its explosion heard with the armour's layers over it).
 struct Mark { const void* core; bool ours; std::uint32_t frame; };

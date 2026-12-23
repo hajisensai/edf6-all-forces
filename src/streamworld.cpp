@@ -23,6 +23,7 @@
 // and logs. Everything the game owns is touched only on the game thread under `lock` (the attach / destructor hooks
 // take it too: they may run on the loader's threads).
 #include "streamworld.h"
+#include "blast_wave.h"
 #include "streamworld_packs.h"
 #include "streamworld_logic.h"
 #include "streamworld_site.h"
@@ -2755,7 +2756,7 @@ void DecideShift() noexcept {
     if(shiftDue || !placeBase.empty() || !WideWorld() || !OnlineHostOnly() || !field.complete || !field.players.any)return;
     if(probe.run!=Run::kIdle && probe.run!=Run::kStraight)return;
     const sw::OriginEpoch now{originEpoch,origin.x,origin.z};
-    const sw::Field f{field.players.Reach(now.x,now.z),field.others,lastRounds,SupportNetBusy()};
+    const sw::Field f{field.players.Reach(now.x,now.z),field.others,lastRounds,SupportNetBusy(),BlastWavesTravelling()};
     if(put || !sw::ShiftWanted(f,shiftFrom) || !StreamWorldShiftReady())return;
     // everything of the game that is in the box stays in it
     struct All { sw::Extent of;double half; } all{field.players,static_cast<double>(HavokHalf())};

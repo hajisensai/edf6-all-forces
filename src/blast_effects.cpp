@@ -31,6 +31,7 @@
 #include "online_authority.h"
 #include "netprobe.h"
 #include "objref.h"
+#include "origin_shift.h"
 #include "plugin_log.h"
 #include "edf/world_tables.h"
 #include <Windows.h>
@@ -101,6 +102,18 @@ struct Thermal {
 std::vector<Thermal> thermals;         // game thread
 std::vector<BurnZone> burnZones;       // game thread
 bool areaOk=false,areaChecked=false;
+OriginShiftHook originShift([](const float* off) noexcept {
+    AcquireSRWLockExclusive(&heardLock);
+    for(Heard& h:heard)AddOffset(h.centre,off);
+    ReleaseSRWLockExclusive(&heardLock);
+    AcquireSRWLockExclusive(&probeLock);
+    for(Probe& p:probes){AddOffset(p.centre,off);AddOffset(p.g.ground,off);}
+    for(Meta& m:metas)AddOffset(m.centre,off);
+    ReleaseSRWLockExclusive(&probeLock);
+    for(Block& b:blocks)AddOffset(b.at,off);
+    for(Thermal& t:thermals)AddOffset(t.foot,off);
+    for(BurnZone& z:burnZones)AddOffset(z.pos,off);
+});
 
 bool SameBlast(const float* a,float ra,const float* b,float rb) noexcept {
     const float dx=a[0]-b[0],dy=a[1]-b[1],dz=a[2]-b[2];

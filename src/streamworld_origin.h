@@ -6,7 +6,7 @@
 //    the origin than it was keeps its world position bit for bit. Nothing alive or parked may be left outside the new box
 //    (Extent all): so nothing is ever put to sleep or rebuilt past it, and no handle dies;
 //  - ShiftWanted: when it may. At kShiftFrom only with the field quiet (nothing alive but the players, no round in flight, no
-//    call under way); kShiftUrgent times as far, before the edge of the box, with whatever is alive (it is moved too);
+//    blast wave still on its way, no call under way); kShiftUrgent times as far, before the edge of the box, with whatever is alive (it is moved too);
 //  - OriginEpoch: a shift's number in its run. Every message whose positions are local says which it was read in
 //    (plugin_net_logic.h OriginTag).
 // No game, no Windows, no far / near names.
@@ -48,10 +48,11 @@ inline bool ValidOrigin(const OriginEpoch& o) noexcept {
 }
 
 constexpr double kShiftUrgent=1.5;
-struct Field { double reach=0;int others=0,rounds=0;bool calls=false; };   // reach: the players' (Extent::Reach); others: alive, not players
+// reach: the players' (Extent::Reach); others: alive, not players; waves: blasts travelling (blast_wave.h; the round is gone by then)
+struct Field { double reach=0;int others=0,rounds=0;bool calls=false;int waves=0; };
 inline bool ShiftWanted(const Field& f,double begin) noexcept {
     if(!(f.reach>begin) || f.calls)return false;
-    return (!f.others && !f.rounds) || f.reach>begin*kShiftUrgent;
+    return (!f.others && !f.rounds && !f.waves) || f.reach>begin*kShiftUrgent;
 }
 // Whether every one of `of` stands inside the box of the origin (x, z), with the room to spare a shift leaves.
 inline bool KeepsIn(const Extent& of,double x,double z,double half) noexcept { return !of.any || of.Reach(x,z)<=half-kShiftRoom; }

@@ -59,6 +59,7 @@
 #include "online_authority.h"
 #include "netprobe.h"
 #include "objref.h"
+#include "blast_shift.h"
 #include "plugin_log.h"
 #include <Windows.h>
 #include <intrin.h>
@@ -186,6 +187,17 @@ struct Wave {
 
 SRWLOCK lock=SRWLOCK_INIT;
 std::vector<std::unique_ptr<Wave>> waves;   // under lock
+// Its trace is of the old places (blast_propagation.cpp drops them all): begun again at the new ones by the next tick, for the
+// targets it had not answered yet.
+OriginShiftHook originShift([](const float* off) noexcept {
+    AcquireSRWLockExclusive(&lock);
+    for(auto& w:waves) {
+        blastshift::MoveWave(*w,off);
+        blastprop::Drop(w->trace);
+        w->trace.reset();
+    }
+    ReleaseSRWLockExclusive(&lock);
+});
 std::uint32_t generation=1;                 // under lock: the tick's count
 
 // The waves this thread has open (nested invocations: a kill in one settle sets off another), by the stock queue.
@@ -527,9 +539,10 @@ void BlastWaveTick() noexcept {
             float bestR=0.8f;
             for(const auto& each:w.groups)if(!each.dropped && each.range<bestR){bestR=each.range;primary=each.target.ObjPtr();}
         }
-        if(!w.trace) {
+        // (again after the origin moved: only for the targets not answered yet)
+        if(!w.trace && std::any_of(w.groups.begin(),w.groups.end(),[](const Group& g){return !g.dropped && !g.sampled;})) {
             std::vector<const float*> points;
-            for(const auto& g:w.groups)if(!g.dropped)points.push_back(g.point);
+            for(const auto& g:w.groups)if(!g.dropped && !g.sampled)points.push_back(g.point);
             w.trace=blastprop::Begin(w.centre,w.radius,points.data(),points.size());
         }
         for(auto& g:w.groups) {
@@ -659,6 +672,12 @@ void BlastWaveTick() noexcept {
     ReleaseSRWLockExclusive(&lock);
 }
 
+int BlastWavesTravelling() noexcept {
+    AcquireSRWLockShared(&lock);
+    const int n=static_cast<int>(waves.size());
+    ReleaseSRWLockShared(&lock);
+    return n;
+}
 bool BlastWaveCaptures(const unsigned char* gdi) noexcept {
     __try { return gdi && Captures(gdi,At<float>(gdi,kGdiRadius)); } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
