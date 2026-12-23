@@ -222,6 +222,13 @@ broken('the same frames on a machine nobody else had anything to do on', quiet(N
 RUN12 = ('[17:17:25.089] SWPTEST stall ms=201 tick_us=151250 worker=1 top=batch:149416 game_run=5 game_ready=58 game_page=0 game_lock=0 game_wait=139 '
          'unseen=0 tick_run=5 tick_ready=16 tick_page=0 tick_lock=0 tick_wait=139 worker_at=201 worker_run=0 worker_ready=0 held=139')
 at_end = lambda *more: (lambda rows: rows[:-1] + list(more) + rows[-1:])   # noqa: E731
+WAITS = ('SWPTEST waits frames=6 ms=408 game_why=6:262 render_run=10 render_ready=20 render_page=0 render_lock=200 render_wait=178 render_unknown=0 '
+         'render_why=37:200,15:178 beside=30 render_priority=9 game_base=8 render_base={} worker_base={}')
+said = verdict(at_end(WAITS.format(8, 9), WAITS.format(8, 9))(good()))
+check(any('6:262' in n and '37:200,15:178' in n and 'at a lock 200' in n for n in said['notes']) and not said['why'], 'both threads\' waits said by their reasons')
+broken('the build worker below the render thread', at_end(WAITS.format(9, 8)))
+grew = verdict(at_end('SWMEM grown n=23 since=4 bytes=16 begins= blocks=9 kb=0.1', 'SWMEM grown n=24 since=4 bytes=24 begins=EDF+1A3B8E0 blocks=90000 kb=2109.4')(good()))
+check(any('90000 more of 24 bytes (EDF+1A3B8E0)' in n and 'of 16 bytes' not in n for n in grew['notes']), 'the kinds that grew by the last lap said')
 broken('run 12\'s frame: the tick waited for its own worker', at_end(RUN12))
 broken('the same, by the plugin\'s own word', at_end(RUN12 + ' tick_held=139 feet_ms=0.0'))
 r = pa.analyze(pa.this_run(at_end(RUN12.replace('tick_wait=139', 'tick_wait=48') + ' tick_held=48 feet_ms=49.6')(good())))

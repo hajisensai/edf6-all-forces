@@ -299,8 +299,25 @@ def analyze(rows: list[str]) -> dict:
     for s in _rows(rows, 'SWPTEST slow', 'game_ready=')[1:]:
         if s.get('ms', 0) >= 1000:
             notes.append(f'slow frames of {s["ms"]} ms: the game thread on a processor {s.get("game_run")}, ready without one {s.get("game_ready")}, '
-                         f'at a page {s.get("game_page")}, a lock {s.get("game_lock")}, in another wait {s.get("game_wait")} (for what: not attributed); the plugin\'s '
+                         f'at a page {s.get("game_page")}, a lock {s.get("game_lock")}, in another wait {s.get("game_wait")} (for what: SWPTEST waits); the plugin\'s '
                          f'workers at work in {s.get("worker_at")} of them (their state unknown in {s.get("worker_unknown")}), they can have held {s.get("held")}')
+    for w in _rows(rows, 'SWPTEST waits')[1:]:
+        if w.get('ms', 0) >= 200:
+            notes.append(f'slow frames of {w["ms"]} ms: the game thread\'s waits by the kernel\'s reason number {w.get("game_why")}; the render thread ready '
+                         f'without a processor {w.get("render_ready")}, at a lock {w.get("render_lock")}, in another wait {w.get("render_wait")} ({w.get("render_why")}); '
+                         f'{w.get("beside")} waited beside a worker at work with neither at a lock (not counted as the worker\'s); '
+                         f'base priorities game {w.get("game_base")} render {w.get("render_base")} worker {w.get("worker_base")}')
+    # The build worker takes the renderer's own lock: below the thread that waits for it, whoever has the processors decides how long.
+    for w in _rows(rows, 'SWPTEST waits'):
+        if w.get('worker_base', 0) and w['worker_base'] < max(w.get('game_base', 0), w.get('render_base', 0)):
+            why.append(f'the build worker\'s base priority {w["worker_base"]} below the game\'s {w.get("game_base")} or the render thread\'s {w.get("render_base")}')
+            break
+    grown = _rows(rows, 'SWMEM grown')
+    if grown:
+        last = [g for g in grown if g.get('n') == grown[-1].get('n')]
+        notes.append(f'the heap\'s kinds that grew the most from lap {last[0].get("since")} to {last[0].get("n")}: ' + '; '.join(
+            f'{g.get("blocks")} more of {g.get("bytes")} bytes{" (" + str(g["begins"]) + ")" if g.get("begins") not in (None, 0, "0") else ""}, {g.get("kb")} KB'
+            for g in last[:6]))
     stalls = _rows(rows, 'SWPTEST stall')
     for x in stalls:
         # Rows from before the plugin said tick_held= (run 12): the most it can have been, by the tick's waits and the frame's held.
