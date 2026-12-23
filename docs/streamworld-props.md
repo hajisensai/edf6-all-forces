@@ -220,6 +220,14 @@ python tests/autopilot/streamworld_props_run.py [--dist 100000] [--speed 200] [-
 
 判据：见上表「帧耗时」。50 ms 没动。没有新字段的日志超限一律 FAIL。探针自己每圈在游戏线程里走一遍进程堆（340–787 ms），那一帧单独记 `SWPTEST walked ms= walk_ms=`，不进窗口也不进 stall。
 
+**同相位对照**（`by_controls`，2026-12-23）：机器过载时的超限窗口，同时满足下面三条就列为「已由对照排除」，不再让整段 INVALID。少一条仍是 INVALID；机器没过载的超限照旧 FAIL，50 ms 没动。
+
+- 慢帧时间里，被本插件工作线程占住的、和它们并行等待的、没看见的，合计不超过 1%；窗口里没有物件 tick 等过我们的线程。
+- 别的圈里，离圈首时刻相差 5 s 以内的窗口至少有 5 圈合格，而且那一段的窗口（连它自己）超限的不超过 20%。再多就是地点的问题，不是那一刻的问题。
+- 对照只取自同一次启动，也就是同一版 DLL。
+
+输出列出窗口、对照数（在它之前 / 之后各几个）和对照里最差的 p99。之后一个对照都没有时，不能排除「越跑越慢」，读结论时要看这一项。
+
 日志：`SWPTEST frames … slow_ms= slow_held= p99_free= slow_unseen_ms= tick_held_ms= feet_ms=`；`SWPTEST slow frames= ms= game_run= game_ready= game_page= game_lock= game_wait= worker_at= worker_run= … worker_unknown= at_props= at_ground= at_place= at_pack= at_objects= held= window_worker_ms= window_worker_cpu_ms= game_priority= worker_priority=`；`SWPTEST waits frames= ms= game_why= render_run= … render_why= beside= game_base= render_base= worker_base=`（`*_why` 是最长的三种等待，`内核等待原因号:毫秒`；`*_base` 是基准优先级，`*_priority` 是当时的动态优先级）；`SWPTEST stall` 后面带同一组数，`tick_*` 是其中在物件 tick 里的部分。场景结束时探针和这条问状态的线程一起停（`SWPTEST over`）。
 
 **第 12、13 轮的 `game_wait` 未归因**：第 12 轮慢帧里有 55.7 s 是这一类。它把事件、定时器、队列、同步读盘合在一起，日志里没有等待原因号，也没有被等的对象或调用栈，所以说不出等的是渲染线程、任务线程还是驱动。能说的只有：和开包没有重叠，等页是 0。 按代码，它可以是渲染线程的栅栏：渲染线程被工作线程的锁挡住时，游戏线程显示的正是 `game_wait`、`game_lock=0`。第 13 轮那两窗是不是这样，日志证明不了；之后的日志有等待原因号和渲染线程的状态，可以判。

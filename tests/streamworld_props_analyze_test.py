@@ -218,6 +218,46 @@ r = pa.analyze(pa.this_run(slow_window(NOT_OURS)(good())))
 check(not r['ok'] and not r['why'] and len(r['invalid']) == 1 and '1890.0 without the plugin' in r['invalid'][0],
       f'over the limit, not by the workers, on an overloaded machine: neither passed nor failed, {r}')
 broken('the same frames on a machine nobody else had anything to do on', quiet(NOT_OURS))
+
+# Runs 14 and 15 of 2026-12-23: whole hours of flight void for a window or three of other processes' making. Nine laps of 60 s, a window
+# every 10 s; the one 20 s into the sixth over the limit on an overloaded machine.
+def flown(at=(5, 20), over=(), laps=9, held=0, beside=0, more='', waits=True, load='others_cpu=97 others_cpu_peak=100', none=()):
+    rows = [r for r in good() if 'SWMEM phase' not in r]
+    clock = lambda s: f'[01:{s // 60:02d}:{s % 60:02d}.000]'   # noqa: E731
+    out = []
+    for lap in range(laps):
+        for s in range(10, 61, 10):
+            t = 60 * lap + s
+            bad = (lap, s) == at or (lap, s) in over
+            if s == 20 and lap in none:
+                continue
+            slow = f'slow=9 slow_tick=0 slow_worker=0 worker_frames=9 {load} slow_ms=900 slow_held=0 p99_free=70.0 slow_unseen_ms=0 tick_held_ms=0.0 feet_ms=0.0{more}'
+            out.append(f'{clock(t)} SWPTEST frames n=600 p50=17.5 p99={70.0 if bad else 20.0 + lap} max=99.0 tick_p99_us=900 tick_max_us=990 tick_cpu_p99_us=800 '
+                       + (slow if bad else 'slow=0 slow_tick=0 slow_worker=0 worker_frames=9'))
+            if bad:
+                out.append(f'{clock(t)} SWPTEST slow frames=9 ms=900 game_run=60 game_ready=100 held={held}')
+                if waits:
+                    out.append(f'{clock(t)} SWPTEST waits frames=9 ms=900 beside={beside}')
+        out.append(f'{clock(60 * lap + 60)} SWMEM phase={"flown" if lap == laps - 1 else "lap"} n={lap + 1} secs=60.00 s=1 commit={4000 + lap * 0.1:.1f} grew=0.1 pubs=4')
+    return rows[:-1] + out + rows[-1:]
+
+
+def ruled(**how):
+    return pa.analyze(pa.this_run(flown(**how)))
+
+
+r = ruled()
+check(r['ok'] and len(r['excused']) == 1 and '20 s into lap 6' in r['excused'][0] and ': 8 windows of other laps' in r['excused'][0]
+      and '(5 before it, 3 after), the worst p99 28.0 ms; 0 others' in r['excused'][0], f'a window its own run answers for: {r["excused"]} {r["why"]} {r["invalid"]}')
+check(any(x.strip().startswith(pa.EXCUSED + ' 01:05:20.000') for x in pa.table(r)[0]) and pa.table(r)[1], 'said with its time, and the run passes')
+for what, how in (('nine laps, four with a window there', {'none': range(4)}), ('the place next to it over in three laps', {'over': ((1, 20), (3, 20))}),
+                  ('waited beside a worker', {'beside': 30}), ('held by a worker', {'held': 30}), ('the waits not said', {'waits': False})):
+    r = ruled(**how)
+    check(not r['ok'] and not r['excused'] and r['invalid'] and not r['why'], f'{what}: still void, {r["excused"]} {r["why"]}')
+r = ruled(load='others_cpu=9 others_cpu_peak=20')
+check(r['why'] and not r['excused'], f'the machine not overloaded: a failure whatever the controls, {r["why"]}')
+r = ruled(more=' tick_held_ms=9.0')
+check(not r['ok'] and not r['excused'], 'the props\' tick in a wait of ours: not excused')
 # Run 12 of 2026-12-23, bigworld_run.log 9044: the props' tick 139 ms in a wait for its own build thread's end, on a machine overloaded all along.
 RUN12 = ('[17:17:25.089] SWPTEST stall ms=201 tick_us=151250 worker=1 top=batch:149416 game_run=5 game_ready=58 game_page=0 game_lock=0 game_wait=139 '
          'unseen=0 tick_run=5 tick_ready=16 tick_page=0 tick_lock=0 tick_wait=139 worker_at=201 worker_run=0 worker_ready=0 held=139')

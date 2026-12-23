@@ -29,7 +29,10 @@ docs/streamworld-props.md §7): the SWRUN racetrack (src/streamworld.cpp) recycl
                game thread and its workers (slow_held=, p99_free=: src/thread_watch.h), its p99 within the limit without the time its
                frames can owe the workers, or most of its slow frames theirs), when over a tenth of the slow frames' time was not seen,
                when the plugin does not say, and when others had not overloaded the machine in that window (overloaded()): whoever's
-               it is, the game stuttered. With the machine overloaded by others it measured the machine: INVALID;
+               it is, the game stuttered. With the machine overloaded by others it measured the machine: INVALID, but for a window
+               its own run answers for (by_controls()): waits of the plugin's making next to none, and the same stretch of the
+               track, laps apart in the same launch (so the same DLL), flown within the limit often enough. That one is listed with
+               the windows it was held against, and does not void the run;
   - tick       each SWPTEST frames window's tick p99 after the first at most MOST_TICK_P99_US by the wall clock. Over it never
                passes: the props' own when their thread's processor time (tick_cpu_p99_us) is over it too, or was not measured,
                or other processes had not overloaded the machine (it waited for something of ours, or for the game's own other
@@ -81,6 +84,11 @@ MOST_UNSEEN = 0.1   # of the slow frames' time
 MOST_CPU, MOST_CPU_PEAK = 80.0, 90.0   # % of all its processors, over the window / in its busiest second
 LEAST_COMMIT_MB = 2048.0
 INVALID = 'INVALID（无效，需重测）'
+EXCUSED = '已由对照排除'
+CONTROL_S = 5.0          # s two windows' places in their laps may differ by
+LEAST_CONTROLS = 5       # windows of other laps there, within the limit
+MOST_AGAINST = 0.2       # of the windows there, those over it (this one among them): more and it is the place, not the moment
+MOST_OURS = 0.01         # of the slow frames' time: held by, seen beside or possibly beside the plugin's workers
 LEAST_IN_WORLD = 0.9
 MOST_LAP_MEDIAN_MB = 1.0
 STOCK_COLLAPSES = 64   # the map's own buildings with a collapse state (hit ones; the racetrack hits none of its own)
@@ -104,6 +112,52 @@ def _rows(rows: list[str], tag: str, have: str | None = None) -> list[dict]:
         if p is not None:
             out.append(p)
     return out
+
+
+def _phases(rows: list[str]) -> tuple[list[tuple[float, dict]], list[tuple[float, float]]]:
+    """The run's SWPTEST frames windows with the times they were said at (their ends), and its laps' (first, last) times of day."""
+    windows, laps = [], []
+    for r in rows:
+        at = base._stamp(r)[0]
+        if (f := parse(r, 'SWPTEST frames')) is not None:
+            windows.append((at, f))
+        elif (m := parse(r, 'SWMEM')) is not None and ('phase=lap ' in r or 'phase=flown ' in r):
+            laps.append((laps[-1][1] if laps else at - m.get('secs', 0.0), at))
+    return windows, laps
+
+
+def by_controls(rows: list[str], k: int) -> str | None:
+    """Why the run's `k`th SWPTEST frames window, over the limit on an overloaded machine, says nothing of the plugin; None: it may."""
+    windows, laps = _phases(rows)
+    at, f = windows[k]
+    whole = [b - a for a, b in laps[:-1]]
+    if not whole or not f.get('slow_ms', 0) or f.get('tick_held_ms', 0) - f.get('feet_ms', 0) > 0:
+        return None
+    period = base.median(whole)
+
+    def place(t: float) -> tuple[int, float] | None:
+        return next(((n, t - a) for n, (a, b) in enumerate(laps) if a <= t <= b), None)
+
+    def told(tag: str, key: str) -> float | None:   # of the row said with this window (some 0.01 s after it at most)
+        return next((p[key] for r in rows if abs(base._stamp(r)[0] - at) < 0.1 and (p := parse(r, tag)) is not None and p.get('ms') == f['slow_ms'] and key in p), None)
+    held, beside, here = told('SWPTEST slow', 'held'), told('SWPTEST waits', 'beside'), place(at)
+    if held is None or beside is None or here is None or held + beside + f.get('slow_unseen_ms', 0) > MOST_OURS * f['slow_ms']:
+        return None
+    same = []
+    for t, w in windows[1:]:
+        there = place(t)
+        if there is None or there[0] == here[0] and t != at:
+            continue
+        apart = abs(there[1] - here[1])
+        if min(apart, abs(period - apart)) <= CONTROL_S:
+            same.append((there[0], w.get('p99', float('inf'))))
+    good = [x for x in same if x[1] <= MOST_FRAME_P99_MS]
+    if len({n for n, _ in good}) < LEAST_CONTROLS or len(same) - len(good) > MOST_AGAINST * len(same):
+        return None
+    clock = next(r.split(']')[0].split('[')[-1] for r in rows if base._stamp(r)[0] == at and 'SWPTEST frames' in r)
+    return (f'{clock} the window {here[1]:.0f} s into lap {here[0] + 1}, p99 {f["p99"]} ms ({held + beside:.0f} of its slow frames\' {f["slow_ms"]} ms held by or beside the '
+            f'plugin\'s workers): {len(good)} windows of other laps within {CONTROL_S:.0f} s of there pass ({sum(n < here[0] for n, _ in good)} before it, '
+            f'{sum(n > here[0] for n, _ in good)} after), the worst p99 {max(p for _, p in good)} ms; {len(same) - len(good) - 1} others do not')
 
 
 def overloaded(f: dict) -> list[str]:
@@ -252,7 +306,8 @@ def analyze(rows: list[str]) -> dict:
 
     # --- frames ---
     frames = _rows(rows, 'SWPTEST frames')
-    for f in frames[1:]:
+    excused: list[str] = []
+    for k, f in enumerate(frames[1:], 1):
         p99 = f.get('p99', 0.0)
         if 'tick_p99_us' in f and f.get('tick_p99_us', 0) > MOST_TICK_P99_US:
             said = f'a 10 s window\'s props tick p99 {f.get("tick_p99_us")} us > {MOST_TICK_P99_US:.0f}'
@@ -288,6 +343,8 @@ def analyze(rows: list[str]) -> dict:
             why.append(f'{said}: {unseen} of its slow frames\' {slow_ms} ms not seen, whose they are is not known')
         elif free <= MOST_FRAME_P99_MS or held * 2 > slow:
             why.append(f'{said}, {free} ms without the time the plugin\'s workers can have held: {held} of its {slow} slow frames their doing')
+        elif load and (answer := by_controls(rows, k)):
+            excused.append(f'{answer}; the machine overloaded: ' + ', '.join(load))
         elif load:
             invalid.append(f'{said} ({free} without the plugin\'s workers, {own}/{slow} slow in the props\' tick), the machine overloaded: ' + ', '.join(load))
         else:
@@ -479,7 +536,7 @@ def analyze(rows: list[str]) -> dict:
         why.append('no SWPROP summary')
     elif summaries[-1].get('stuck', 0) != 0:
         why.append(f'{summaries[-1].get("stuck")} blocks stuck (objects that would not expire)')
-    return {'ok': not why and not invalid, 'why': why, 'invalid': invalid, 'notes': notes}
+    return {'ok': not why and not invalid, 'why': why, 'invalid': invalid, 'excused': excused, 'notes': notes}
 
 
 def table(result: dict, label: str = '') -> tuple[list[str], bool]:
@@ -487,6 +544,7 @@ def table(result: dict, label: str = '') -> tuple[list[str], bool]:
     lines += ['  ' + n for n in result['notes']]
     lines += ['  FAIL ' + w for w in result['why']]
     lines += [f'  {INVALID} {w}' for w in result['invalid']]
+    lines += [f'  {EXCUSED} {w}' for w in result['excused']]
     return lines, result['ok']
 
 

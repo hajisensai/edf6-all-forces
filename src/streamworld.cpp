@@ -1605,6 +1605,9 @@ template<class F> void ForEachVehicle(F&& f) noexcept {
 }
 void DropsGone() noexcept;
 void StopTrace() noexcept;
+// The probe as if none had run. The one way to clear it, mid-flight too (the mission's or the scene's end): what a run left on in the
+// process goes with it.
+void NewProbe() noexcept { StopTrace();probe=Probe{}; }
 void ProbeStop(const char* why) noexcept {
     if(why)Log("SWRUN stop: %s",why);
     StopTrace();
@@ -1683,7 +1686,7 @@ void Begin(const sw::ProbeRequest& r) noexcept {
             const double in=static_cast<double>(HavokHalf())-kWindowMargin-sw::kBlock;
             if(p[0]+r.dist>in){Log("SWRUN refused: %.0f m from here leaves the place (%.0f m at most)",r.dist,in-p[0]);return;}
         } else if(!StreamWorldShiftReady() || !WideWorld()){Log("SWRUN refused: the origin does not move on this map");return;}
-        probe=Probe{};probe.req=r;probe.run=Run::kStraight;probe.since=probe.lastMs=GameMs();
+        NewProbe();probe.req=r;probe.run=Run::kStraight;probe.since=probe.lastMs=GameMs();
         probe.fromX=p[0]+origin.x;probe.fromZ=p[2]+origin.z;probe.shiftsFrom=originEpoch;
         shiftFrom=r.shiftAt;
         Log("SWRUN straight start dist=%.0f speed=%.0f alt=%.0f shiftat=%.0f x=%.3f z=%.3f epoch=%u half=%.0f",r.dist,r.speed,r.alt,r.shiftAt,
@@ -1692,13 +1695,13 @@ void Begin(const sw::ProbeRequest& r) noexcept {
     }
     if(r.kind==sw::ProbeRequest::kAway) {
         if(!Cfg().debug)return;
-        probe=Probe{};probe.run=Run::kAway;probe.since=GameMs();
+        NewProbe();probe.run=Run::kAway;probe.since=GameMs();
         Log("SWBATTLE offline departure armed");
         return;
     }
     if(r.kind==sw::ProbeRequest::kWin) {
         if(!Cfg().debug)return;
-        probe=Probe{};probe.run=Run::kWin;
+        NewProbe();probe.run=Run::kWin;
         Log("SWWIN armed");
         return;
     }
@@ -1707,7 +1710,7 @@ void Begin(const sw::ProbeRequest& r) noexcept {
         unsigned char* const h=PlayerHuman();
         if(!h || PlayerVehicle(h) || (At<std::uint32_t>(h,kHumanFlags)&kRiding)){Log("SWRUN refused: tow wants the player on foot");return;}
     }
-    probe=Probe{};
+    NewProbe();
     probe.req=r;
     probe.run=Run::kFill;
     probe.lastMs=probe.since=GameMs();
@@ -3646,7 +3649,7 @@ void ResetStreamWorld() noexcept {
     AcquireSRWLockExclusive(&lock);
     StreamWorldOuterOver();
     if(probe.run!=Run::kIdle)Log("SWRUN stop: the mission ended during the run");
-    probe=Probe{};
+    NewProbe();
     playerRadius=kPlayerRadius;
     PutBackAll("mission start");
     FreeRetired(true);
@@ -3680,7 +3683,7 @@ void StreamWorldSceneOver() noexcept {
     AcquireSRWLockExclusive(&lock);
     StreamWorldOuterOver();
     if(probe.run!=Run::kIdle)Log("SWRUN stop: the scene ended during the run");
-    probe=Probe{};
+    NewProbe();
     PutBackAll("scene over");
     entered.clear();
     // The scene's pieces leave with group 2: nothing of theirs is touched again (the retired images are ours alone).

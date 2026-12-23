@@ -94,4 +94,10 @@ m = re.search(r'kCoreLo=(-?\d+),kCoreHi=(-?\d+)', logic)
 check(m and (-int(m.group(1)) * streamworld.BLOCK, (int(m.group(2)) + 1) * streamworld.BLOCK) == (placenav.HALF, placenav.HALF),
       'the core is the navigation mesh\'s square')
 check(all(call in runtime for call in ('AppendCore(', 'PlaceNavigationPath(')), 'the core is laid and the navigation files are the place\'s')
+# A probe's allocation trace (src/heap_trace.h) is in every module's imports: whatever ends a run, mid-flight too, takes it out.
+m = re.search(r'void NewProbe\(\) noexcept \{([^\n]*)\}\n', runtime)
+check(m and m.group(1).split() == ['StopTrace();probe=Probe{};'] and len(re.findall(r'\bprobe\s*=\s*Probe\b', runtime)) == 1, 'the probe is cleared by NewProbe alone, the trace with it')
+for end in ('void ResetStreamWorld() noexcept {', 'void StreamWorldSceneOver() noexcept {', 'void ProbeStop(const char* why) noexcept {'):
+    body = runtime.split(end)
+    check(len(body) == 2 and re.search(r'\b(NewProbe|StopTrace)\(\);', body[1].split('\n}\n')[0]), f'{end.split("(")[0][5:]} takes the trace out')
 print(f'streamworld_guard: {checks} checks')
