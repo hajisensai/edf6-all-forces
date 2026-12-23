@@ -1112,7 +1112,7 @@ M045 的 48 个点位（x、z 取整；原 y、`Height`、差，单位 m）：
 python tests/autopilot/bigworld_run.py [--place sakae] [--stages objects,track,...] [--dry]
 ```
 
-脚本自己排队、备份、放文件、后台启动一次游戏、依次跑完、逐字节还原，打印 PASS / FAIL；退出码 0 才算通过。全过约 35 分钟（battle / win 还没有跑完过，按 5 分钟估）。`--dry` 只生成和检查文件，不碰游戏。
+脚本自己排队、备份、放文件、后台启动一次游戏、依次跑完、逐字节还原，打印 PASS / FAIL；退出码 0 才算通过。全过约 33 分钟（第六轮全部段共 31 分钟，之后加了 swap 一次载入和两次最远处探针）。`--dry` 只生成和检查文件，不碰游戏。
 
 | 段 | 场景 | 判什么 |
 |---|---|---|
@@ -1121,12 +1121,13 @@ python tests/autopilot/bigworld_run.py [--place sakae] [--stages objects,track,.
 | straight | 同上 | 直飞 50 km、原点搬移（§9.6 E1） |
 | shift | 同上 | 两个物理世界两种搬法（A、B），每次搬移坦克分毫不差（§9.1 判据更正） |
 | creep | 同上，再到原版平原 | 只在 `--stages creep` 点名时跑：空坦克为什么不休眠（§14.9，已有结论，平时不用跑） |
+| swap | 原版平原（只进一次） | 流式测试图 → 普通图 → 流式地点：两个物理世界的 half / top 按 ini 和地图类型核对，装的东西一件不少（bigworld-re §5.4） |
 | place | 真实地点 | 士兵绕楼、一栋楼逐层坍塌、8 圈回收与重放、帧时间、内存、载入各项 |
 | landing | 同上 | 直飞 3 km 后落到地面 |
 | battle | 该地点的任务 | 人离开再回来，仗还在打 |
 | win | 同上 | 每波敌人站 20 秒后结算，直到任务自己判胜；b/c、运输船、首领三波依次出现，数量与脚本算出的一致；结束后地图包全部关掉 |
 
-四个任务临时放在测试场任务包的前四行里，地图是空的流式地图、真实地点和（只给 creep 段用的）原版平原 `ig_Heigen601`，任务里没有原版内容。所以从选关图钉进入 `AF_PLACE_*` 那一行，这条命令没有覆盖，仍由 `streamworld_run.py --battle` 判。真实地点上，射线落在屋顶、坦克落在树上不算错，低于地面才算（`streamworld_analyze.analyze(place=True)`）。
+四个任务临时放在测试场任务包的前四行里，地图是空的流式地图、真实地点和（swap 和 creep 段用的）原版平原 `ig_Heigen601`，任务里没有原版内容。所以从选关图钉进入 `AF_PLACE_*` 那一行，这条命令没有覆盖，仍由 `streamworld_run.py --battle` 判。真实地点上，射线落在屋顶、坦克落在树上不算错，低于地面才算（`streamworld_analyze.analyze(place=True)`）。
 
 **提前结束**（`tests/autopilot/bigworld_watch.py`）。一段已经不可能完成时立刻记下原因结束，不等到上限：
 
