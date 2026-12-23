@@ -1116,10 +1116,11 @@ def boarding_gun_range_unlimited() -> None:
     plugin, crew_h = src('src/plugin.cpp'), src('src/view.h')
     most = re.search(r'Fix\("BigWorld",n\.bigWorld,([\d.]+)f,([\d.]+)f\)', plugin)
     assert most, 'BigWorld clamp not found in src/plugin.cpp'
-    diag = re.search(r'UnlimitedViewDistance\(\) noexcept \{ const float d=([\d.]+)f\*WorldHalf\(\)', crew_h)
+    diag = re.search(r'UnlimitedViewDistance\(\) noexcept \{ const float d=([\d.]+)f\*DrawHalf\(\)', crew_h)
     far = re.search(r'kStockDistantFar=([\d.]+)f', crew_h)
-    assert diag and far, 'src/view.h UnlimitedViewDistance changed'
-    farthest = max(float(diag.group(1)) * float(most.group(2)), float(far.group(1)))
+    wide = re.search(r'kWideDraw=([\d.]+)f;\s*inline float DrawHalf\(\) noexcept \{ return WideWorld\(\) \? kWideDraw : HavokHalf\(\); \}', src('src/world.h'))
+    assert diag and far and wide, 'src/view.h UnlimitedViewDistance or src/world.h DrawHalf changed'
+    farthest = max(float(diag.group(1)) * max(float(most.group(2)), float(wide.group(1))), float(far.group(1)))
     speed, life = cw.GUN_CURVES['AmmoSpeed'], cw.GUN_SCALARS['AmmoAlive']
     assert life == cw.GUN_LIFE and life == int(life), life
     assert speed * life >= 1.5 * farthest, (speed * life, farthest)
@@ -3031,7 +3032,7 @@ def turret_aim_wired() -> None:
     names = dict(re.findall(r'constexpr char (k\w+)\[\]="(\w+)";', link))
     assert set(names) == {'kViewRay', 'kMapRay', 'kTurretReadout', 'kCameraTurret', 'kSteers', 'kStabilizer', 'kPriorityZone',
                           'kInputHeld', 'kTurretObserver', 'kPlayerAim', 'kAimsTurret', 'kPayloadAim', 'kTurretLock', 'kMissionReset',
-                          'kTeamPull', 'kTeamStake'}, names   # kPriorityZone: proteus_wired; kInputHeld: map_wired
+                          'kTeamPull', 'kTeamStake', 'kOriginShifted', 'kGunnersOff'}, names   # kPriorityZone: proteus_wired; kInputHeld: map_wired
     # The side's tactical layer (src/tactical.h): EDF6VehicleCrew exports it, EDF6AutoTurret's AI guns pick in it.
     assert f'extern "C" __declspec(dllexport) float __cdecl {names["kTeamPull"]}(' in src('src/vehicle_target.cpp')
     assert f'extern "C" __declspec(dllexport) void __cdecl {names["kTeamStake"]}(' in src('src/vehicle_target.cpp')
@@ -8064,9 +8065,9 @@ def support_arrives_from_off_the_map() -> None:
     assert srcscan.has(spawn, 'if(!At<const void*>(node,kNodeUmbra))return Far::later;'), 'no Umbra object yet: setBitmask would get a null this'
     # The planner's body (PlanAirSupport and the map's preview, PreviewAirRoute, both call it).
     plan = src('src/airstrike.cpp').split('support::Refusal AirRouteFor(', 1)[1].split('\n}\n', 1)[0]
-    assert 'const support::Reach reach{ArrivalHalf(),NearDrawDistance(),speed*arrival::kEntryMostSec};' in plan, \
+    assert 'const ArrivalFrame frame=FrameFor(target,NearDrawDistance(),speed*arrival::kEntryMostSec);' in plan, \
         'the entry pushed past the draw distance, at most kEntryMostSec of flight (support_arrival_logic.h)'
-    assert 'std::fabs(at[0])>reach.half || std::fabs(at[2])>reach.half' in plan, 'each formation slot inside the physical square'
+    assert 'std::fabs(at[0]-reach.cx)>reach.half || std::fabs(at[2]-reach.cz)>reach.half' in plan, 'each formation slot inside the physical square'
     assert 'at[0]<area.lo[0]' not in plan, 'no slot is held to the map any more'
     assert 'SupportPassTurn(spec)' in plan
     crewh = src('src/world.h') + src('src/view.h') + src('src/config.h')
