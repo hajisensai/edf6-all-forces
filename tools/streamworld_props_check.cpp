@@ -1065,6 +1065,18 @@ void WardChecks() {
     Check(in.unit && !in.person && !sp::ComesUp(in.unit,in.person,9999) && sp::ComesUp(in.unit,in.person,15000),"a vehicle nobody plays: up in the end");
     in=sp::WhoIsIn(std::vector<Body>{{40,0,true}},true,within,[](const Body&){});
     Check(!in.unit && !in.person && sp::ComesUp(in.unit,in.person,0),"the player drove off: at once");
+    // The probe's five (RoomTick).
+    {
+        const auto of=[](sp::RoomKind k,bool placed,bool out,bool in,std::uint64_t ms){return sp::RoomOf(k,{placed,out,in,ms});};
+        using K=sp::RoomKind;using E=sp::RoomEnd;
+        Check(of(K::goes,false,false,true,40)==E::going && of(K::goes,true,true,false,60)==E::good && of(K::goes,true,true,true,60)==E::bad &&
+              of(K::goes,true,false,false,60)==E::bad && of(K::goes,false,true,false,5001)==E::bad,"put out and up at once: not over them, not by their own walking off, not late");
+        Check(of(K::stays,false,false,true,9999)==E::going && of(K::stays,true,false,true,10016)==E::good && of(K::stays,true,false,true,9000)==E::bad &&
+              of(K::stays,false,false,true,12001)==E::bad,"an empty tank: over it after 10 s, no sooner and not never");
+        Check(of(K::person,false,false,true,15000)==E::going && of(K::person,true,false,true,10016)==E::bad && of(K::person,true,false,true,15016)==E::bad &&
+              of(K::person,true,false,false,17000)==E::good && of(K::person,true,true,false,17000)==E::bad && of(K::person,false,false,false,45001)==E::bad,
+              "the player aboard: never over them, up once they are driven out");
+    }
     // A script's group on a place: the same spot on every machine, whichever has the buildings up. Over a building the game's ray says the roof
     // or the ground; here beside it either way, a neighbour's (across a block's edge too) no answer.
     {

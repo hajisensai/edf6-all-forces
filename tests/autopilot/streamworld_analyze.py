@@ -619,11 +619,12 @@ def return_problems(rows: list[str]) -> list[str]:
                   for k, what in (('missing_ms', 'buildings'), ('bodies_ms', 'collision'), ('held_ms', 'buildings kept back for somebody in their place')) if not p.get(k, MOST_RETURN_MS + 1) <= MOST_RETURN_MS]
 
 
-# ms one step of the AI may take (docs/npc-navmesh-re.md section 8). Six city maps of the game's own, thirty units' routes at once, in the
-# game's own AI off line: 265 at the worst. In the game the same work took about three times as long (Sakae, run 22), so a player out of the
-# navigation's reach, which every route to it searches to its end for, may cost 800; with everybody inside no route does.
-MOST_AI_STEP_MS = 300
-MOST_AI_STEP_AWAY_MS = 800
+# ms one step of the AI may take: both its worlds, the small agents' and the big ones' (docs/npc-navmesh-re.md section 8). The game's own six city
+# maps, thirty routes of 600 m asked at once in the game's own AI off line: 437 at the worst (NW_RINKAI01, 195 + 242). A route to a player out of
+# the navigation's reach is always searched to the game's own end of it, 10000 faces, three such to a step and world: 530 off line in
+# Sakae, and run 22 took 2.2 times what the same work takes there.
+MOST_AI_STEP_MS = 450
+MOST_AI_STEP_AWAY_MS = 1500
 
 
 def ai_problems(launch: list[str]) -> list[str]:

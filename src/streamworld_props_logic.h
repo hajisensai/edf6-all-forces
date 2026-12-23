@@ -1212,6 +1212,22 @@ template<class Bodies,class In,class Out> Inside WhoIsIn(const Bodies& bodies,bo
 inline constexpr std::uint64_t kRoomMostMs=10000;
 inline bool ComesUp(bool unit,bool player,std::uint64_t waitedMs) noexcept { return !player && (!unit || waitedMs>=kRoomMostMs); }
 
+// The probe's five in a building's place (streamworld_props.cpp RoomTick, `probe swprops room=1`): who goes out of it at once, who stays and
+// has it come up over them after kRoomMostMs, and the player aboard, for whom it stays down however long: kRoomPersonMs, then they are
+// driven out and it comes up. `ms`: since the building was let come up; `placed`: it is up.
+enum class RoomKind { goes, stays, person };
+enum class RoomEnd { going, good, bad };
+struct RoomSeen { bool placed=false,out=false,inside=false; std::uint64_t ms=0; };
+inline constexpr std::uint64_t kRoomGoesMs=5000,kRoomLateMs=2000,kRoomPersonMs=15000,kRoomDriveMs=30000;
+inline RoomEnd RoomOf(RoomKind k,const RoomSeen& s) noexcept {
+    const auto end=[](bool good){return good ? RoomEnd::good : RoomEnd::bad;};
+    if(k==RoomKind::goes)return s.placed ? end(s.out && !s.inside) : s.ms>kRoomGoesMs ? RoomEnd::bad : RoomEnd::going;
+    if(k==RoomKind::stays)
+        return s.placed ? end(!s.out && s.inside && s.ms>=kRoomMostMs) : s.ms>kRoomMostMs+kRoomLateMs ? RoomEnd::bad : RoomEnd::going;
+    if(s.placed)return end(!s.out && !s.inside && s.ms>=kRoomPersonMs);
+    return s.ms>kRoomPersonMs+kRoomDriveMs ? RoomEnd::bad : RoomEnd::going;
+}
+
 // The parts of a template a single still has, `gone` the bits of those broken off or left out.
 inline std::uint32_t PartsLeft(std::uint32_t parts,std::uint64_t gone) noexcept {
     std::uint32_t n=0;

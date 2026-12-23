@@ -188,6 +188,20 @@ BATTLE = ['2 SWRUN request queued: away', *(f'2 STREAMWORLD navigation ({s} agen
           '2 SWBATTLE quick out to (1.0,3.0,1.0)', '2 SWBATTLE quick back to (0.0,3.0,0.0)',
           '2 SWPROP return away_ms=1010 d=6669 near=1340 missing=3 missing_ms=60 bodies_ms=76 whole=1 held=0 held_ms=0', FIGHT.format(0, 12, 21), '2 SWBATTLE over']
 
+ROOM_CASES = {'soldier': (1, 0, 40), 'tank': (0, 1, 10016), 'foot': (1, 0, 33), 'aboard': (0, 0, 16900), 'bug': (1, 0, 50)}
+
+
+def room(done=True, **bad):
+    """`probe swprops room=1` gone through; `bad`: a case's own rows changed by (what, for what)."""
+    rows = ['2 SWROOM request queued', '2 SWROOM start cases=5']
+    for i, (name, (out, inside, ms)) in enumerate(ROOM_CASES.items()):
+        mine = [f'2 SWROOM begin case={name} id={i} at=(1.0,2.0,3.0)',
+                f'2 SWPROP out id={i} for=unit from=(1.0,2.0,3.0) to=(9.0,2.0,3.0)' if out else
+                f'2 SWPROP waits id={i} block=(0,0) for={"player" if name == "aboard" else "unit"} at=(1.0,3.0)',
+                f'2 SWROOM case={name} ok=1 id={i} placed=1 ms={ms} out={out} inside={inside} moved={8.0 * (not inside):.1f} over_ground=0.02']
+        rows += [x.replace(*bad[name]) for x in mine] if name in bad else mine
+    return [*rows, '2 SWROOM done cases=5 ok=5'] if done else rows
+
 
 def props_and_track(**bad):
     """One run of the track with the props' probe in it: the props' rows before the track's end, the laps' memory the track's own."""
@@ -219,7 +233,7 @@ def launch(**bad):
     """(the launch's rows, its stages): `bad` maps a stage to the rows it has instead, or None: never begun."""
     parts = {'objects': GOOD_OBJECTS, 'track': TRACK['run'](tow=1) + OUTER['stream'], 'straight': straight(), 'shift': SHIFT['run']('ABC', n=2),
              'swap': ['1 STREAMWORLD map IG_HEIGEN601: no IG_HEIGEN601.STREAM: not streamed', fit('stock', 3000, 3000)],
-             'place': PLACE + props_and_track() + OUTER['place'], 'landing': straight(**SHORT), 'battle': PLACE + BATTLE, 'win': WIN, **bad}
+             'place': PLACE + props_and_track() + OUTER['place'], 'landing': straight(**SHORT), 'room': room(), 'battle': PLACE + BATTLE, 'win': WIN, **bad}
     rows, stages = ['0 BIGWORLD x', fit('stream', 65636, 32768)], {}
     for name in ba.STAGES:
         part = parts[name]
@@ -232,6 +246,16 @@ def launch(**bad):
     stages.get('win', {}).update(pilot=CLEAR, place='sakae')
     return rows, stages
 
+
+# A building's place with somebody in it as it comes up (bigworld_analyze.room): each case the other way round fails, and says which.
+check(ba.room(room())[0] == [], f'who stood in a building\'s place: {ba.room(room())[0]}')
+for name, change in {'soldier': ('inside=0', 'inside=1'), 'tank': ('ms=10016', 'ms=900'), 'foot': ('over_ground=0.02', 'over_ground=-9.00'), 'bug': ('placed=1', 'placed=0'),
+                     'aboard': ('for=player', 'for=unit')}.items():
+    why = ba.room(room(**{name: change}))[0]
+    check(len(why) == 1 and why[0].startswith(name + ': '), f'{name} with {change[1]}: {why}')
+check(ba.room(room(bug=('SWPROP out id=4 ', 'SWPROP none ')))[0] != [], 'the building\'s own rows have to say so too')
+check(ba.room(room(foot=('over_ground=0.02', 'over_ground=nan')))[0] != [], 'nobody seen on the ground, no pass')
+check(ba.room(room(done=False))[0] != [] and len(ba.room(['2 SWROOM request queued', '2 SWROOM stop: a session is on'])[0]) == 7, 'not gone through, no pass')
 
 # Where a map's player begins. Rows of run 19 of 2026-12-22 (the ground at -600 is the pool's parked slot 87) and what the plugin says since.
 LIVE19 = "[23:24:40.183] STREAMWORLD live on AF_STREAM_RANGE: the player's block (-1,0) laid in 12.4 ms under (-252.0, 225.0), origin y -0.100"
@@ -264,7 +288,8 @@ check(ba._table((['a table', 'nothing said'], False)) == (['the table did not pa
       ba._table((['PASS a', 'B    FAIL   why'], False))[0] == ['B    FAIL   why'], 'a table without a reason: said so; one whose rows say it: those')
 BROKEN = {'objects': OBJECTS['run'](u3='doubled'), 'track': TRACK['run'](tow=1, hole=True) + OUTER['stream'], 'straight': straight(jump=True),
           'shift': SHIFT['run']('ABC', n=2, h=1.0), 'landing': straight(fell=True, **SHORT), 'battle': PLACE + BATTLE[:-1],
-          'win': WIN[:4], 'place': PLACE + props_and_track(hole=True) + OUTER['place'], 'swap': [fit('place', 20580, 32768)]}
+          'win': WIN[:4], 'place': PLACE + props_and_track(hole=True) + OUTER['place'], 'swap': [fit('place', 20580, 32768)],
+          'room': room(aboard=('ms=16900 out=0 inside=0', 'ms=10016 out=0 inside=1'))}
 for name, part in BROKEN.items():
     lines, ok = ba.judge(*launch(**{name: part}))
     check(not ok and failed(lines) == [name], f'{name} broken: it alone fails ({failed(lines)})')
@@ -432,7 +457,7 @@ want = [run.drive.CLASSES[held]] * 2 if held else ['below normal', 'normal']
 check(said == want, f'the class asked for is the class found (the job\'s, {held:#x}, when it holds one): {said}')
 check(default and run.drive.run_options(['range', '--normal-priority'])[1]['normal_priority'], 'below normal is the default; drive.py takes the option too')
 
-check(set(run.MISSION_OF) == set(ba.ALL) == set(ba.FIRST) and [run.MISSION_OF[s] for s in ba.ALL] == [0, 0, 0, 0, 3, 0, 1, 1, 2, 2], 'every stage has its mission, in order')
+check(set(run.MISSION_OF) == set(ba.ALL) == set(ba.FIRST) and [run.MISSION_OF[s] for s in ba.ALL] == [0, 0, 0, 0, 3, 0, 1, 1, 1, 2, 2], 'every stage has its mission, in order')
 
 # --- a stage that can no longer come to its end ---
 import machine_load
@@ -548,6 +573,17 @@ try:
     stopping = Stopping(('landing', 'battle'), {'landing': bw.Stuck('not over in 300 s', '')})
     stopping()
     check(sent == [], 'nor in another mission')
+    fresh = []
+
+    class Entering(Played):
+        def enter(self, mission: int) -> str | None:
+            if mission != self.mission:
+                fresh.append(mission)
+            return super().enter(mission)
+
+    Entering(('place', 'landing', 'room', 'battle'), {})()
+    Entering(('room', 'battle'), {})()
+    check(fresh == [1, 1, 2, 1, 2], f'room begins in its mission anew, once: {fresh}')
     keep_s, run.STOP_S = run.STOP_S, 0.0
     stopping = Stopping(('battle', 'win'), {'battle': bw.Stuck('not over in 300 s', '')}, answers=False)
     stopping()

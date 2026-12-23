@@ -1151,6 +1151,7 @@ python tests/autopilot/bigworld_run.py [--place sakae] [--stages objects,track,.
 | swap | 原版平原（只进一次） | 流式测试图 → 普通图 → 流式地点：两个物理世界的 half / top 按 ini 和地图类型核对，装的东西一件不少（bigworld-re §5.4） |
 | place | 真实地点 | 士兵绕楼、一栋楼逐层坍塌、8 圈回收与重放、帧时间、内存、载入各项 |
 | landing | 同上 | 直飞 3 km 后落到地面 |
+| room | 同上，重新进一次 | 楼位上有单位或玩家时楼立起来：士兵、空坦克、步行玩家、坐在坦克里的玩家、巨蚁各一栋（streamworld-props §7.4） |
 | battle | 该地点的任务 | 人离开再回来，仗还在打 |
 | win | 同上 | 每波敌人站 20 秒后结算，直到任务自己判胜；b/c、运输船、首领三波依次出现，数量与脚本算出的一致；结束后地图包全部关掉 |
 
@@ -1187,6 +1188,7 @@ python tests/autopilot/bigworld_run.py [--place sakae] [--stages objects,track,.
 | creep | 226 s | 0：只在点名时跑 |
 | place | 838 s | 约 778 s：100 km 改 88 km，当时内存判据要 8 圈。2026-12-23 起要 12 圈，航程 131 km，约 993 s |
 | landing | 47 s | 不变 |
+| room | 未跑过 | 估 180 s：载入约 60 s，五例各 5–30 s；上限 390 s（`limits`） |
 | battle | 414 s，全是空等 | 正常约 100 s（载入 45 s、离开 44 s、之后 10 s） |
 | win | 1200 s，全是空等 | 估 110 s：四波各站 20 s，加结算 |
 

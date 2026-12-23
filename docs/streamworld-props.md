@@ -269,6 +269,20 @@ python tests/autopilot/streamworld_props_run.py [--dist 100000] [--speed 200] [-
 - 同一行的 `max_ms` 840.9 不是停顿：是每圈末探针读一遍堆的那一帧。现在从 `SWPROBE ms=` 里扣掉，读堆的时间仍在 `SWMEM … walk_ms=`。
 - 第 25 圈多出的 832 字节 298 块（建筑的 Preload 控制块）和 512 字节 278 块（`MapObject_Structure`）是停下时还在场的楼：`SWMEM props` 的 `slots` 同时从 873 到 1171，也是多 298。1552 字节的 295 块数量相当，类型没有查到。
 
+### 7.4 楼位上有人时楼怎么立起来（`probe swprops room=1`，2026-12-24，未实机）
+
+`bigworld_run.py` 的 `room` 段。`SWPROP out`（把人移出楼位）和 10 秒收尾在第 22 轮以前的实机日志里一次也没出现过，所以由探针造出来。只在单机、测试场里跑（要 `RangePlace=1`）。
+
+每例：近处挂齐 3 s 后，选玩家 40–250 m 内一栋立着的空心单栋（占地 12–60 m、中心能算出去路、五例各用一栋）→ 按平常的路撤下 → 造好但按住不挂 → 把人放到占地中心的地面上（步行玩家用传送，其余用摆放工具的 `PlaceRow`；坐车例再让玩家上那辆坦克）→ 看见人在占地里才放开，从此刻计时，之后全走平常的 `RoomFor`。
+
+| 例 | 谁 | 判据 |
+|---|---|---|
+| soldier / foot / bug | 突击兵、步行的玩家、巨蚁 | 被移出（`SWPROP out`），5 s 内立起，立起时人不在楼里，脚离地 ≤ 1.5 m |
+| tank | 空坦克 | 不被移出；10–12 s 立起，立起时坦克在占地里（`SWPROP waits for=unit`） |
+| aboard | 坐在坦克里的玩家 | 15 s 内不立起（`SWPROP waits for=player`）；之后探针把坦克推出去（8 m/s），30 s 内立起，人在外面 |
+
+插件自己判一遍（`sp::RoomOf`，`SWROOM case=… ok=`），分析器按原始数再判一遍并对照 `SWPROP` 行（`bigworld_analyze.room`）；任一步 60 s 没走完记 `SWROOM stop:` 和卡在哪一步。没有覆盖：别的玩家（副本步行或在载具里），那要联机双机。
+
 ## 8. 分级：近处单栋 + 远景合并低模
 
 ### 8.1 规则

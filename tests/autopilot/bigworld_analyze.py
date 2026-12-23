@@ -17,6 +17,8 @@ run's stages, each judged by its own analyzer and, where there is none, by the r
              streamworld_props_analyze with the walk round buildings, a building's fall and what came back after a recycle), its
              load (streamworld_analyze.place_problems);
   landing    probe streamworld straight there, a few km, no shift: the player set down on the place's ground;
+  room       probe swprops room=1 there: a building taken down, somebody put in its place and the building let come up again, five times
+             (room() below): what goes out of it, what has it come up over them after 10 s, and the player aboard, who never has;
   battle     the place's own mission, probe streamworld away (streamworld_analyze.battle_problems);
   win        probe streamworld win there: every wave came, and the mission itself said it is won.
 
@@ -43,7 +45,7 @@ import streamworld_props_analyze as pa
 import streamworld_shift_analyze as ha
 import world_fit
 
-STAGES = ('objects', 'track', 'straight', 'shift', 'swap', 'place', 'landing', 'battle', 'win')
+STAGES = ('objects', 'track', 'straight', 'shift', 'swap', 'place', 'landing', 'room', 'battle', 'win')
 ALL = (*STAGES[:5], 'creep', *STAGES[5:])       # creep: a diagnosis, no part of the acceptance
 STRAIGHT_M = 50000.0        # docs/streamworld-re.md §9.6 E1
 LANDING_M = 3000.0
@@ -68,7 +70,8 @@ CREEP_AWAY = {'away': 9216.0, 'further': 27648.0}   # m; every other where the t
 LEAST_WAVES = 4             # tools/bigworld_mission.py: a, b and c, the transports, d
 FIRST = {'objects': 'SWOBJ request queued', 'track': 'SWRUN request queued', 'straight': 'SWRUN request queued',
          'shift': 'SWSHIFT request queued', 'place': 'SWRUN request queued', 'landing': 'SWRUN request queued',
-         'swap': 'BIGWORLD world filter=', 'creep': 'SWCREEP request queued', 'battle': 'SWRUN request queued', 'win': 'SWRUN request queued'}
+         'swap': 'BIGWORLD world filter=', 'creep': 'SWCREEP request queued', 'battle': 'SWRUN request queued', 'win': 'SWRUN request queued',
+         'room': 'SWROOM request queued'}
 
 
 # a time over its limit, in what an analyzer says is wrong: `p99 9.1 ms > 4.0`, `ready 1720 ms after its publish > 1500`, `p99 5210 us`
@@ -418,6 +421,38 @@ def _table(got: tuple[list[str], bool], why: tuple | list = ()) -> tuple[list[st
     return said or ['the table did not pass and gives no reason'], lines
 
 
+# who, and whether they are put out of the building's place, are in it when it is up, and when it may be up (ms since it was let: at least, at
+# most; src/streamworld_props_logic.h RoomOf, kRoomMostMs, kRoomPersonMs)
+ROOM = {'soldier': (1, 0, 0, 5000), 'tank': (0, 1, 10000, 12000), 'foot': (1, 0, 0, 5000), 'aboard': (0, 0, 15000, 45000), 'bug': (1, 0, 0, 5000)}
+ROOM_OVER = 1.5     # m at most over or under the ground once put out (a soldier's and an ant's feet; the tank's place is its body's)
+
+
+def room(rows: list[str]) -> tuple[list[str], list[str]]:
+    said = {p['case']: p for r in rows if (p := sa.parse(r, 'SWROOM')) and 'ok' in p and 'case' in p}
+    why = [r.partition('] ')[2] or r for r in rows if 'SWROOM stop' in r]
+    if not any('SWROOM done' in r for r in rows):
+        why.append('the five were not all gone through (no SWROOM done)')
+    for name, (out, inside, least, most) in ROOM.items():
+        p = said.get(name)
+        if p is None:
+            why.append(f'{name}: nothing said')
+            continue
+        ms, over = p.get('ms', -1), p.get('over_ground', math.nan)
+        if not p.get('placed'):
+            why.append(f'{name}: the building did not come up in {ms} ms')
+        elif (p.get('out'), p.get('inside')) != (out, inside):
+            why.append(f'{name}: put out {p.get("out")} (wanted {out}), in the building once it was up {p.get("inside")} (wanted {inside})')
+        elif not least <= ms <= most:
+            why.append(f'{name}: the building came up after {ms} ms, not {least} to {most}')
+        elif out and not (p.get('moved', 0) > 0 and abs(over) <= ROOM_OVER):
+            why.append(f'{name}: put out {p.get("moved")} m away, {over} m over the ground there')
+        said_out = any(f'SWPROP out id={p.get("id")} ' in r for r in rows)
+        waited = next((q for r in rows if (q := sa.parse(r, 'SWPROP waits')) and q.get('id') == p.get('id')), None)
+        if said_out != bool(out) or (not out and (waited or {}).get('for') != ('player' if name == 'aboard' else 'unit')):
+            why.append(f'{name}: the building\'s own rows say otherwise (SWPROP out {said_out}, waits {waited and waited.get("for")})')
+    return why, [f'{n}: up after {p.get("ms")} ms, moved {p.get("moved")} m' for n, p in said.items()]
+
+
 def _judge(name: str, rows: list[str], plan: dict) -> tuple[list[str], list[str]]:
     """(what is wrong, what to print) of one stage's rows."""
     first = FIRST[name]
@@ -452,6 +487,8 @@ def _judge(name: str, rows: list[str], plan: dict) -> tuple[list[str], list[str]
         return straight(sa.this_run(rows), float(plan.get('dist', LANDING_M)), 0)
     if name == 'win':
         return win(sa.this_run(rows), plan.get('pilot', []), plan['place'])
+    if name == 'room':
+        return room(rows)
     if name == 'battle':
         return sa.battle_problems(rows, plan['place']), []
     run = sa.this_run(rows)
