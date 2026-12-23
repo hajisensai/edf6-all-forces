@@ -222,6 +222,33 @@ r = pa.analyze(pa.this_run(window('tick_p99_us=900', 'tick_cpu_p99_us=700', LOAD
 check(r['ok'] and not r['invalid'], 'within the limit on an overloaded machine passes')
 broken('bodies left after teardown', replace('props=10 ms=300 own_bodies=0', 'props=10 ms=300 own_bodies=3'))
 broken('obstacles not released', replace('obstacles_live=11 obstacles_in=32', 'obstacles_live=10 obstacles_in=32'))
+PRAGUE = (9974.0, 9964.7, 9967.4, 9970.1, 9972.4, 9974.2, 9975.4, 9975.0)   # run 10 of 2026-12-23, the commit at each lap's end
+
+
+def _laps(commits, used=None, heap=2600.0):
+    """The laps' rows with these commits; `used`: the commit but for the heap's free room at each lap's end, told by heap= / heap_commit=."""
+    def change(rows):
+        out = [r for r in rows if 'SWMEM' not in r]
+        new = []
+        for n, c in enumerate(commits, 1):
+            told = '' if used is None else f' heap={heap:.1f} heap_commit={heap + c - used[n - 1]:.1f} walk_ms=90'
+            new.append(f'[00:01:{n:02d}] SWMEM phase=lap n={n} secs=54.0 s=10800 commit={c:.1f} grew=0.2 pubs=24{told}')
+            if told:
+                new.append(f'[00:01:{n:02d}] SWMEM props n={n} blocks=24 singles=300 fars=400 ready=80 obstacles=300 regs=8 slots=900 retired=0')
+        return out[:10] + new + out[10:]
+    return change
+
+
+broken('run 10\'s laps with no word of what is in use', _laps(PRAGUE))
+levels = verdict(_laps(PRAGUE, [9900.0] * 8)(good()))
+check(levels['ok'] and any('held at each lap\'s end: obstacles 300 300' in n for n in levels['notes']),
+      'the same laps, what is in use flat and the free room levelling off, pass: ' + '; '.join(levels['why']))
+broken('the same laps, what is in use growing', _laps(PRAGUE, [9900.0 + 2.0 * k for k in range(8)]))
+broken('the heap\'s free room growing on and on', _laps([9900.0 + 2.0 * k for k in range(8)], [9900.0] * 8))
+broken('a lap that does not say what is in use, the commit growing', lambda rows: [
+    r.partition(' heap=')[0] if 'phase=lap n=5 ' in r else r for r in _laps(PRAGUE, [9900.0] * 8)(rows)])
+
+
 broken('obstacles not in the AI world', replace('held=26 in_world=26', 'held=26 in_world=3'))
 broken('no obstacle at all', lambda rows: [x for x in rows if 'SWPROP summary' not in x or 'stuck=0 singles=12' not in x] +
        ['[00:02:21] SWPROP summary blocks leasing=0 live=2 tearing=0 failed=0 stuck=0 singles=0 fars=2 going=0 obstacles_live=0 obstacles_in=0 obstacles_out=0 regs=12 reg_ids=12 reg_orphans=0 probe_regs=0 collapse_states=2'])

@@ -1081,6 +1081,28 @@ void MeasureChecks() {
     Check(sp::PartsLeft(5,0)==5 && sp::PartsLeft(5,0b10010)==3 && sp::PartsLeft(5,~std::uint64_t{0})==0 && sp::PartsLeft(64,1ull<<63)==63,"the parts a building still has");
 }
 
+// A landing beside `n` wanted singles, every tick with nothing of its budget left (another program has the processor): each tick takes the
+// batches the worker is done with, sends the next ones and attaches. The ticks till all stand.
+int LandingTicks(int n,std::size_t lay,std::size_t batches,std::size_t least) {
+    std::vector<int> out;
+    int idle=n,ready=0,placed=0,ticks=0;
+    for(;placed<n && ticks<10000;++ticks) {
+        for(const int b:out)ready+=b;
+        out.clear();
+        while(idle && out.size()<batches){const int b=(std::min)(idle,static_cast<int>(lay));out.push_back(b);idle-=b;}
+        for(std::size_t done=0;ready && sp::StepMore(done,least,9999.0,1500.0);++done){--ready;++placed;}
+    }
+    return ticks;
+}
+void LandingChecks() {
+    // run 10 of 2026-12-23: 25 within 60 m; four laid out and one attached a tick, one batch sent
+    Check(LandingTicks(25,4,1,1)==26,"as it was: a frame a building");
+    Check(LandingTicks(25,sp::kBatchMost,sp::kBatches,sp::AttachLeast(25))==2,"those beside the player stand in the second tick, however busy the machine");
+    Check(LandingTicks(957,sp::kBatchMost,sp::kBatches,sp::AttachLeast(957))==16,"the whole near radius in 16");
+    Check(sp::AttachLeast(0)==1 && sp::AttachLeast(7)==7 && sp::AttachLeast(5000)==sp::kAttachLeast,"one at least, a bounded share at most");
+    Check(sp::AttachFirst(true,400.0,false,10.0) && !sp::AttachFirst(false,10.0,true,400.0) && sp::AttachFirst(true,10.0,true,20.0) &&
+          sp::AttachFirst(false,10.0,false,20.0),"what stands round the player now before what it flies to, then the nearest");
+}
 // Which blocks the probe may destroy in: those the same way round takes down again (run 8 of 2026-12-23: two that were only brought back).
 void FlownFromChecks() {
     constexpr std::uint64_t window=10000;
@@ -1489,6 +1511,7 @@ int main(int argc,char** argv) {
     MeasureChecks();
     ThreadCpuChecks();
     FlownFromChecks();
+    LandingChecks();
     PackSlotChecks();
     SceneEndChecks();
     StructureChecks();

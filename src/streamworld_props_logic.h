@@ -944,6 +944,15 @@ inline bool ItemWant(bool singles,bool keep,bool placed) noexcept { return singl
 inline bool BuildFirst(bool want,double dist,bool otherWant,double otherDist) noexcept {
     return want!=otherWant ? want : dist<otherDist;
 }
+// A batch and how many are out at once (one being built, the next behind it: no wait for a tick between).
+inline constexpr std::size_t kBatchMost=32,kBatches=2;
+// What stands in the near radius of the player now is attached whatever else the tick took, this many of it at least (10-20 us each on the
+// thread's own clock: under a millisecond), before anything further off. The tick's budget is the wall clock's: a tick another program
+// took the processor from (82 ms in run 10 of 2026-12-23), or a landing's that waited for the worker (4.6 ms there), had none of it left,
+// so one was attached, and four laid out, and the walls beside the player came four a frame.
+inline constexpr std::size_t kAttachLeast=64;
+inline std::size_t AttachLeast(std::size_t here) noexcept { return (std::max)(std::size_t{1},(std::min)(here,kAttachLeast)); }
+inline bool AttachFirst(bool here,double dist,bool otherHere,double otherDist) noexcept { return here!=otherHere ? here : dist<otherDist; }
 
 // ---------------------------------------------------------------------------------------------------- let go and back
 // An item's life: idle (nothing laid out) -> queued (laid out, in the worker's batch) -> ready (its Preload built) ->

@@ -391,9 +391,27 @@ def analyze(rows: list[str]) -> dict:
     if len(deltas) < LEAST_LAPS:
         why.append(f'{len(deltas)} lap-to-lap memory changes < {LEAST_LAPS} (fly further: --dist)')
     else:
-        med = base.median([(b - a) / 2 for a, b in zip(commits[1:], commits[3:])])
-        if not abs(med) <= MOST_LAP_MEDIAN_MB:
-            why.append(f'memory grows {med:.2f} MB a lap (median two-lap change from the second lap, halved) > {MOST_LAP_MEDIAN_MB}')
+        twos = lambda all_: [(b - a) / 2 for a, b in zip(all_[1:], all_[3:])]   # noqa: E731
+        med = base.median(twos(commits))
+        # What the heap keeps committed and has handed to nobody (the free room between its blocks) is no leak while it levels off: what
+        # is in use is the commit without it. Known only where every lap says it.
+        spare = [m['heap_commit'] - m['heap'] for m in laps if base._finite(m.get('heap')) and base._finite(m.get('heap_commit'))]
+        used = [c - s for c, s in zip(commits, spare)] if len(spare) == len(commits) else None
+        held = [m for m in _rows(rows, 'SWMEM props') if 'blocks' in m]
+        if used is None:
+            if not abs(med) <= MOST_LAP_MEDIAN_MB:
+                why.append(f'memory grows {med:.2f} MB a lap (median two-lap change from the second lap, halved) > {MOST_LAP_MEDIAN_MB}'
+                           ' (what of it is in use is not said: no heap= in every SWMEM lap row)')
+        else:
+            live, last = base.median(twos(used)), twos(commits)[-1]
+            if not abs(live) <= MOST_LAP_MEDIAN_MB:
+                why.append(f'memory in use grows {live:.2f} MB a lap (median two-lap change from the second lap, halved, of the commit without the heap\'s free room) > {MOST_LAP_MEDIAN_MB}')
+            if not abs(med) <= MOST_LAP_MEDIAN_MB and not abs(last) <= MOST_LAP_MEDIAN_MB:
+                why.append(f'the heap\'s free room grows on: {med:.2f} MB a lap committed, still {last:.2f} over the last two laps > {MOST_LAP_MEDIAN_MB}')
+            notes.append(f'memory by the lap: in use {" ".join(f"{u:.1f}" for u in used)}, the heap\'s free room {" ".join(f"{s:.1f}" for s in spare)} MB')
+        for k in ('blocks', 'singles', 'fars', 'ready', 'going', 'obstacles', 'regs', 'slots', 'retired', 'left', 'states', 'ground', 'body_slots'):
+            if held:
+                notes.append(f'held at each lap\'s end: {k} ' + ' '.join(str(h.get(k)) for h in held))
         step = max(deltas, key=abs)
         notes.append(f'memory: median {med:+.2f} MB a lap over {len(deltas)} laps (one-lap median {base.median(deltas):+.2f}), '
                      f'the largest step {step:+.1f} MB')

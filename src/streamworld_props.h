@@ -30,6 +30,10 @@ void ResetStreamWorldProps() noexcept;
 bool StreamWorldPropsWalking() noexcept;
 // The player is back where it was and what stood round it there is still being counted (`SWPROP return` not said yet). Game thread.
 bool StreamWorldPropsReturning() noexcept;
+// The props' probe is on (`probe swprops`), and what the module holds live now, by kind, as one `SWMEM props n=` row: the racetrack's laps
+// set side by side, the same place on the track with as much of each. Game thread.
+bool StreamWorldPropsProbed() noexcept;
+void StreamWorldPropsHolds(int lap) noexcept;
 // The room's block state events of StateChannel::objects (streamworld_net.h): every machine's, in the room's order.
 void StreamWorldPropsState(std::uint32_t seq,double x,double z,const unsigned char* data,std::size_t size) noexcept;
 void StreamWorldPropsStatesClear() noexcept;

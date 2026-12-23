@@ -236,8 +236,13 @@ check(not srcscan.calls(srcscan.function(src, 'BeginTeardown') or 'TakeDown()', 
 check(srcscan.calls(srcscan.function(src, 'LetGoMore'), 'StepMore') and all(srcscan.calls(srcscan.function(src, f), 'LetGoMore') for f in ('TeardownStep', 'Settle')) and srcscan.calls(srcscan.function(src, 'AttachStep'), 'StepMore'),
       'the teardown and the attaching stop at the tick\'s budget')
 # 1900 let go by a warp were freed in one tick: 11.7 ms (2026-12-22). What nobody sees waits: after the attaches, a share a tick.
-check(srcscan.calls(srcscan.function(src, 'ReleaseRetired'), 'StepMore') and srcscan.calls(srcscan.function(src, 'BeginBatch'), 'StepMore'),
-      'the freeing and the laying out stop at the tick\'s budget')
+check(srcscan.calls(srcscan.function(src, 'ReleaseRetired'), 'StepMore'), 'the freeing stops at the tick\'s budget')
+# What a tick taken up by something else may not cut (run 10 of 2026-12-23: four laid out and one attached a frame beside a landed player).
+check('TickBudget' not in srcscan.code(srcscan.function(src, 'BeginBatch') or 'TickBudget'), 'a batch is laid out whole (2 us an item), whatever the tick has taken')
+check(re.search(r'StepMore\(done\s*,\s*least\b', srcscan.code(srcscan.function(src, 'AttachStep') or '')) and
+      srcscan.before(srcscan.code(srcscan.function(src, 'AttachStep') or ''), 'AttachFirst(', 'AttachLeast(', 'StepMore('),
+      'what stands round the player now is attached first, AttachLeast of it whatever the tick has taken')
+check(re.search(r'for\([^)]*kJobMost\)\s*if\(!BeginBatch\(', srcscan.code(srcscan.function(src, 'StartBatch') or '')), 'every batch that may be out is sent in the tick')
 check(srcscan.order(tick, 'AttachStep', 'TeardownStep', 'ReleaseRetired', 'Summary'), 'what was let go is freed with what the attaches left of the tick')
 check(srcscan.before(srcscan.code(srcscan.function(src, 'StreamWorldPropsTick') or ''), 'cullqueue::Installed()', 'StartBatch('),
       'nothing is built on the worker without its own queue')

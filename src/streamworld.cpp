@@ -2018,8 +2018,25 @@ void HoldStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexc
 // One SWMEM row: the memory committed since the last (a lap, or what was flown of the last one).
 void LapMemory(const char* what,ULONGLONG ms) noexcept {
     const double m=CommittedMb();
-    Log("SWMEM phase=%s n=%d secs=%.2f s=%.0f commit=%.1f grew=%.1f pubs=%u",what,probe.lap,static_cast<double>(ms-probe.lapMs)*0.001,
-        probe.s,m,m-probe.memLap,probe.pubs-probe.lapPubs);
+    // On a run with the props' probe, once a lap: what is allocated in the game's malloc heap apart from what the heap keeps committed. A
+    // block freed is not given back to the system: a growth of the second alone is room to spare, of the first something kept. The walk
+    // holds the heap's lock (80-400 ms), so never in play nor on a run whose frames alone are asked about.
+    char heap[96]="";
+    if(StreamWorldPropsProbed()) {
+        HEAP_SUMMARY hs{};
+        hs.cb=sizeof hs;
+        LARGE_INTEGER f,a,b;
+        QueryPerformanceFrequency(&f);
+        QueryPerformanceCounter(&a);
+        if(HeapSummary(GetProcessHeap(),0,&hs)) {
+            QueryPerformanceCounter(&b);
+            std::snprintf(heap,sizeof heap," heap=%.1f heap_commit=%.1f walk_ms=%.0f",static_cast<double>(hs.cbAllocated)/1048576.0,
+                          static_cast<double>(hs.cbCommitted)/1048576.0,static_cast<double>(b.QuadPart-a.QuadPart)*1000.0/static_cast<double>(f.QuadPart));
+        }
+    }
+    Log("SWMEM phase=%s n=%d secs=%.2f s=%.0f commit=%.1f grew=%.1f pubs=%u%s",what,probe.lap,static_cast<double>(ms-probe.lapMs)*0.001,
+        probe.s,m,m-probe.memLap,probe.pubs-probe.lapPubs,heap);
+    if(heap[0])StreamWorldPropsHolds(probe.lap);
     probe.memLap=m;probe.lapMs=ms;probe.lapPubs=probe.pubs;
 }
 // tow=1: the soldier warped onto the track point `s` (stage 1; the start at stage 0, once), or let down (2). False: the run
