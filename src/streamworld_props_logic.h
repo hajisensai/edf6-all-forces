@@ -91,7 +91,7 @@ inline const char* StoreyStructure(const unsigned char* data,std::size_t bytes,c
     if(m.parts.size()!=count || m.links.size()+1!=count)return "a template's structure does not have its parts (a contact each storey)";
     for(std::uint32_t k=0;k<count;++k) {
         std::int32_t kind;
-        std::memcpy(&kind,parts+static_cast<std::size_t>(k)*816,4);
+        std::memcpy(&kind,parts+static_cast<std::size_t>(k)*kPartBytes,4);
         if(m.VisualOnly(k) || (m.parts[k].anchored!=0)!=(k==0))return "a template's structure: not part 0 alone on the ground (or a visual part)";
         if(m.sourceModes[k]!=static_cast<std::uint16_t>(kind) || (m.sourceModes[k]&255u)!=0)
             return "a template's structure: a part is not a type-0 shell of the template part's kind";

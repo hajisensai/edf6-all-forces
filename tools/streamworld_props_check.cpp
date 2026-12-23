@@ -49,7 +49,7 @@ void PutWide(std::vector<unsigned char>& b,const char* s) {
     for(std::size_t i=0;s[i] && i<sp::kWide-1;++i)f[2*i]=static_cast<unsigned char>(s[i]);
     Put(b,f,sizeof f);
 }
-struct TPart { const char* names[6]; bool v3=true,v4=false,rot=false; std::int32_t mode=0; };
+struct TPart { const char* names[6]; bool v3=true,v4=false,rot=false; std::int32_t mode=0,kind=0; };
 struct TTemplate {
     const char* name;
     const char* defName;
@@ -62,7 +62,7 @@ struct TTemplate {
 std::vector<unsigned char> TemplateBytes(const TTemplate& t) {
     std::vector<unsigned char> body;
     for(const TPart& p:t.parts) {
-        PutV<std::int32_t>(body,0);PutV<float>(body,0.0f);PutV<float>(body,-1.0f);PutV<float>(body,0.0f);
+        PutV<std::int32_t>(body,p.kind);PutV<float>(body,0.0f);PutV<float>(body,-1.0f);PutV<float>(body,0.0f);
         PutV<std::uint32_t>(body,(p.v3 ? 1u : 0u)|(p.v4 ? 2u : 0u)|(p.rot ? 4u : 0u));
         const float v3[3]={0,0,16},v4[4]={1,1,1,0};
         const float rot[4]={0,0.6f,0,p.rot ? 0.8f : 0.0f};
@@ -620,6 +620,7 @@ std::vector<unsigned char> Storeys(std::uint32_t n,int edit=0) {
         const float y=4.0f*static_cast<float>(k);
         bd::Part p{{-5,y,-5},{5,y+4,5},{0,y+2,0},100.0f,k==0 ? 1u : 0u};
         if(edit==1 && k==1)p.anchored=1;                  // a second part on the ground
+        if(edit==4)p.anchored|=(k+1)<<16;                 // each part its own kind, (k + 1) << 8: matching Tower's
         if(edit==2 && k==1)p.anchored|=1u<<9;             // mode 2 (a fitting), not the part's kind 0
         PutV(b,p);
     }
@@ -634,6 +635,7 @@ std::vector<unsigned char> Storeys(std::uint32_t n,int edit=0) {
 TTemplate Tower(std::uint32_t n,int edit=0) {
     TTemplate t{"gen_tower","gen_tower.mosb",{nullptr,nullptr,nullptr},{},32};
     for(std::uint32_t k=0;k<n;++k)t.parts.push_back(TPart{{"s.hkt","s_hk.mdb","s_hk.hkt","s.mdb",nullptr,nullptr},true,false});
+    if(edit==4)for(std::uint32_t k=0;k<n;++k)t.parts[k].kind=static_cast<std::int32_t>((k+1)<<8);
     t.structure=Storeys(n,edit);
     return t;
 }
@@ -652,6 +654,9 @@ void StructureChecks() {
     for(int edit:{1,2,3}) {
         Check(!Parses(TableBytes({Tower(5,edit)},{{11,10.0,0.0,10.0,0.0f,0}}),&why),"a structure that is not a plain stack is refused");
     }
+    Check(Parses(TableBytes({Tower(5,4)},{{11,10.0,0.0,10.0,0.0f,0}}),&why),"every part's own kind is read, not only part 0's");
+    TTemplate swapped=Tower(5,4);swapped.parts[3].kind=0;
+    Check(!Parses(TableBytes({swapped},{{11,10.0,0.0,10.0,0.0f,0}}),&why),"an upper part of another kind than its storey is refused");
     TTemplate shortOne=Tower(5);shortOne.structure=Storeys(4);
     Check(!Parses(TableBytes({shortOne},{{11,10.0,0.0,10.0,0.0f,0}})),"a structure of fewer parts than the template is refused");
     TTemplate one=Tower(1);one.structure=Storeys(2);one.structure.resize(16+44);
