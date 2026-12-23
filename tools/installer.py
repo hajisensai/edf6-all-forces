@@ -1192,6 +1192,24 @@ def install(game: str, campaign_requested: bool = False) -> None:
         for path in make_tide_reef.install(game, reef):
             print(tr('写入', 'Writing'), path)
         cache.record(make_tide_reef.OWNER, reef)
+    # before the mission packs: their list offers the places that are in Mods (make_edf5_campaign.place_rows)
+    print(tr('安装真实地点的地形（模型包的 worldmap_hires；只复制，不计算）……',
+             'Installing the real places\' terrain (the model pack\'s worldmap_hires; copied as it is)...'))
+    written_wh, skipped_wh = worldhires_pack.install(game)
+    for path in written_wh:
+        print(tr('写入', 'Writing'), path)
+    for name, why in skipped_wh:
+        print(tr('  跳过', '  Skipped'), name, why)
+    clock.lap(tr('真实地点的地形', 'Real places\' terrain'))
+    print(tr('按地点生成真实地点的建筑和树林（模型包的 worldmap_buildings；首次约几分钟，未变的地点跳过）……',
+             'Making the real places\' buildings and woods (the model pack\'s worldmap_buildings; some minutes the first time, unchanged '
+             'places skipped)...'))
+    written_wb, skipped_wb = worldbuildings_pack.install(game)
+    for path in written_wb:
+        print(tr('写入', 'Writing'), path)
+    for name, why in skipped_wb:
+        print(tr('  跳过', '  Skipped'), name, why)
+    clock.lap(tr('真实地点的建筑和树林', 'Real places\' buildings and woods'))
     campaign = build_packs(game, want_campaign, root41, skip41, underlaid)
     clock.lap(tr('生成任务包', 'Mission packs'))
     room = build_room_layouts(game)
@@ -1349,23 +1367,6 @@ def install(game: str, campaign_requested: bool = False) -> None:
     for name, why in skipped_wm:
         print(tr('  跳过', '  Skipped'), name, why)
     clock.lap(tr('世界地图底图', 'World map base map'))
-    print(tr('安装真实地点的地形（模型包的 worldmap_hires；只复制，不计算）……',
-             'Installing the real places\' terrain (the model pack\'s worldmap_hires; copied as it is)...'))
-    written_wh, skipped_wh = worldhires_pack.install(game)
-    for path in written_wh:
-        print(tr('写入', 'Writing'), path)
-    for name, why in skipped_wh:
-        print(tr('  跳过', '  Skipped'), name, why)
-    clock.lap(tr('真实地点的地形', 'Real places\' terrain'))
-    print(tr('按地点生成真实地点的建筑和树林（模型包的 worldmap_buildings；首次约几分钟，未变的地点跳过）……',
-             'Making the real places\' buildings and woods (the model pack\'s worldmap_buildings; some minutes the first time, unchanged '
-             'places skipped)...'))
-    written_wb, skipped_wb = worldbuildings_pack.install(game)
-    for path in written_wb:
-        print(tr('写入', 'Writing'), path)
-    for name, why in skipped_wb:
-        print(tr('  跳过', '  Skipped'), name, why)
-    clock.lap(tr('真实地点的建筑和树林', 'Real places\' buildings and woods'))
     # The pack's rows may name only what is on disk now: objects and maps left out (a shared file's owner only known
     # after the weapons' install, a map whose conversion failed) take their missions out of the pack, rebuilt here.
     left_out41 = {**dict(skipped41), **dict(skipped_maps)}

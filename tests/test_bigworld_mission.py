@@ -22,6 +22,7 @@ import obj_model
 import placenav
 import rmpa_legacy
 import streamworld
+import worldbuildings_pack
 import worldhires_pack as wp
 import worldmap
 
@@ -68,19 +69,19 @@ class Rows(unittest.TestCase):
         self.assertEqual(len(pictures), len(rows))
 
     def test_a_place_without_its_data_is_locked_and_keeps_its_row(self) -> None:
-        with tempfile.TemporaryDirectory() as root, patch.object(obj_model, 'model_dir', return_value=None):
+        with tempfile.TemporaryDirectory() as root:
             rows = packs.place_rows(root)
             self.assertEqual([r['key'] for r in rows], [worldmap.place_key(p) for p in PLANS])
             self.assertFalse(any(packs.available(r) for r in rows))
             self.assertEqual(packs.place_files(rows), {})
+            self.assertIn(str(len(PLANS)), packs.places_note(rows))
             place = next(iter(PLANS))
-            folder = os.path.join(root, 'Mods', 'MAP')
-            os.makedirs(folder)
-            path = os.path.join(folder, f'{streamworld.place_map(place)}.STREAM')
+            path = os.path.join(root, f'{streamworld.place_map(place)}.STREAM')
+            with open(path, 'wb') as f:
+                f.write(b'x')
             for value, playable in ((int(PLANS[place]['data'], 16), True), (int(PLANS[place]['data'], 16) ^ 1, False)):
-                with open(path, 'wb') as f:
-                    f.write(b'x')
-                with patch.object(streamworld, 'parse_place') as parsed:
+                with patch.object(streamworld, 'parse_place') as parsed, \
+                        patch.object(worldbuildings_pack, 'installed', return_value={place.upper(): path}):
                     parsed.return_value.data_hash = value
                     rows = packs.place_rows(root)
                 self.assertEqual([r['place'] for r in rows if packs.available(r)], [place] if playable else [])

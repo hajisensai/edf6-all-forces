@@ -150,7 +150,7 @@ class Install(unittest.TestCase):
     def test_no_terrain_no_buildings(self) -> None:
         wp.remove(self.game)
         _, skipped = self.install()
-        self.assertEqual(len(skipped), 2)
+        self.assertEqual(len(skipped), 1)   # one line, not one a place
         self.assertEqual([n for n in self.tree() if 'EDF6BLD' in n or 'PLACE' in n], [])
 
     def test_an_install_cut_short_goes_on(self) -> None:
