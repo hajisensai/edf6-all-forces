@@ -315,7 +315,7 @@ def _child(mode: str, game: str, state: dict, answers: str, warm: bool) -> tuple
         with contextlib.suppress(OSError):
             child.stdin.write(answers.encode('ascii'))
             child.stdin.close()
-        with open(log, 'wb') as f:
+        with open(log, 'wb', buffering=0) as f:   # read while it runs
             for line in child.stdout:
                 f.write(line)
                 if b'[time ' in line:
