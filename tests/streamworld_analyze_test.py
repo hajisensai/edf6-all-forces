@@ -355,6 +355,9 @@ for what, old, new in (('60 m round for 216 ms', 'close_ms=50', 'close_ms=216'),
                        ('never whole', 'close_ms=50 whole=1', 'close_ms=50 whole=0'), ('stuck', 'moved=1.21', 'moved=0.12'), ('the walk never taken', 'walked=118', 'walked=0')):
     got = sa.battle_problems([x.replace(old, new) for x in battle], 'prague')
     check(len(got) == 1, f'back after 30 s: {what}: {got}')
+# Run 21 of 2026-12-24, Sakae: collision within 60 m after 15 ms, four buildings never back in the 10 s; the row said "for 15 ms > 200".
+got = sa.battle_problems([x.replace('close_ms=50 whole=1 held=3 held_ms=3125', 'close_ms=15 whole=0 held=4 held_ms=10006').replace('missing_ms=750', 'missing_ms=332') for x in battle], 'prague')
+check(len(got) == 1 and '60 m' not in got[0] and '15 ms' not in got[0] and '4 were kept back' in got[0], f'the way back not whole, its collision in time: {got}')
 # The far corner's own return (20 s after it was left) is broken off by the way back: not the quick one's.
 corner = '16 SWPROP return away_ms=20000 d=6669 near=12 missing=9 missing_ms=980 bodies_ms=980 close=3 close_ms=980 whole=0'
 quick = next(i for i, r in enumerate(battle) if 'quick back' in r) + 1

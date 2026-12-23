@@ -9,9 +9,7 @@
 #include "memory.h"
 #include "plugin_log.h"
 #include <windows.h>
-#include <algorithm>
 #include <cstring>
-#include <vector>
 
 namespace crew {
 namespace {
@@ -34,11 +32,10 @@ const unsigned char kFreeVecsSig[]={0x40,0x53,0x48,0x83,0xEC,0x20,0x48,0x8B,0xD9
 // Of the renderer, from rcx: its lock (0x16EE60 and 0x1729D0 hold it round their appends, 0x1422C0 does not) and the arrays.
 constexpr std::size_t kFromLock=0x108-0x68,kFromScales=0,kFromTurns=0x88-0x68,kFromGroups=0xB0-0x68;
 
-// The blocks taken out, each freed once the frame end's fence has passed kRetireFences times since (streamworld_props_logic.h). Looked at
-// when the next one comes: a renderer's all together are smaller than the block it uses.
-struct Old { unsigned char* data; std::uint64_t room,at; std::size_t stride; };
+// The blocks taken out. Looked at when the next one comes (a renderer's all together are smaller than the block it uses) and at the scene's end.
+using ra::Old;
 SRWLOCK oldLock=SRWLOCK_INIT;
-std::vector<Old>& oldBlocks=*new std::vector<Old>;   // never destroyed: a builder may outlive the module's statics
+ra::OldBlocks& oldBlocks=*new ra::OldBlocks;   // never destroyed: a builder may outlive the module's statics
 
 unsigned char* Make(std::size_t bytes) {
     const auto make=reinterpret_cast<void*(__fastcall*)(std::size_t)>(image+kNew);
@@ -56,12 +53,8 @@ void Keep(unsigned char* data,std::uint64_t room,std::size_t stride) {
     std::uint64_t now=0;
     const bool counted=RenderFencesPassed(now);
     AcquireSRWLockExclusive(&oldLock);
-    if(counted)oldBlocks.erase(std::remove_if(oldBlocks.begin(),oldBlocks.end(),[now](const Old& o) {
-        if(!swprops::RetireDue(o.at,now))return false;
-        Free(o);
-        return true;
-    }),oldBlocks.end());
-    try { oldBlocks.push_back(Old{data,room,now,stride}); } catch(...) {}   // no memory: never freed
+    if(counted)oldBlocks.Release(now,swprops::RetireDue,Free);
+    oldBlocks.Push(Old{data,room,now,stride});
     ReleaseSRWLockExclusive(&oldLock);
 }
 // The renderer's lock over the room made and the game's append.
@@ -102,6 +95,20 @@ bool __fastcall GrowScales(void* at,std::uint64_t) {
     return true;
 }
 }  // namespace
+
+void RenderArraysSceneOver() noexcept {
+    std::size_t freed=0,left=0;
+    for(std::uint64_t k=0;;++k) {
+        std::uint64_t now=0;
+        const bool counted=RenderFencesPassed(now);
+        AcquireSRWLockExclusive(&oldLock);
+        if(counted)freed+=oldBlocks.Release(now,swprops::RetireDue,Free);
+        left=oldBlocks.Size();
+        ReleaseSRWLockExclusive(&oldLock);
+        if(!left || k>=swprops::kRetireFences || !WaitRenderFence())break;   // the wait outside the lock: a draw's own thread takes none of it
+    }
+    if(freed || left)Log("RENDERARRAY scene over: %zu outgrown blocks freed, %zu kept",freed,left);
+}
 
 bool InstallRenderArrays() noexcept {
     struct Site { unsigned call,target; void* hook; };

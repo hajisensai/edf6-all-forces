@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <vector>
 
 namespace crew::renderarrays {
 // The game's vector (0x20 bytes): its data, room and count.
@@ -45,4 +46,22 @@ template<class Make,class Keep> bool MakeRoom(Array& a,std::size_t stride,Make&&
     if(old)keep(old,was);
     return true;
 }
+// The blocks taken out, each freed once `due(at, now)`: the frame end's fence has passed often enough since (streamworld_props_logic.h).
+struct Old { unsigned char* data; std::uint64_t room,at; std::size_t stride; };
+class OldBlocks {
+public:
+    std::size_t Size() const noexcept { return v_.size(); }
+    bool Push(const Old& o) noexcept { try { v_.push_back(o);return true; } catch(...) { return false; } }   // false: no memory, never freed
+    template<class Due,class Free> std::size_t Release(std::uint64_t now,Due&& due,Free&& free) noexcept {
+        std::size_t kept=0,out=0;
+        for(std::size_t i=0;i<v_.size();++i) {
+            if(due(v_[i].at,now)){free(v_[i]);++out;}
+            else v_[kept++]=v_[i];
+        }
+        v_.resize(kept);
+        return out;
+    }
+private:
+    std::vector<Old> v_;
+};
 }  // namespace crew::renderarrays

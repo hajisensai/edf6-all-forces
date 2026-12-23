@@ -246,7 +246,8 @@ std::shared_ptr<const sw::Terrain> placeGround;               // the water's bed
 std::shared_ptr<const surface::Surface> placeSurface;         // what covers it; null: the test range
 std::string placeWhy;                    // kFailed's reason
 unsigned mapLoads=0;                     // the map the reading thread was started for is still the one loaded
-CONDITION_VARIABLE placeRead=CONDITION_VARIABLE_INIT;   // with `lock`: placeData is no longer kReading
+CONDITION_VARIABLE placeRead=CONDITION_VARIABLE_INIT;   // with `lock`: placeData is no longer kReading, or another map is loading
+constexpr DWORD kPlaceSayMs=5000;   // a wait for it says so this often
 std::atomic<unsigned> spawnsPut{0};   // since the map loaded: what the scripts created, put on the ground by SpawnGround
 double mapOriginY=sw::kRangeOriginY;     // the world height of the scene's y = 0: one for every machine of the room
 unsigned char* poolFmex[sw::kPoolSlots]={};
@@ -1286,7 +1287,7 @@ void BattlePoint(BattleScan& scan,const unsigned char* o,bool playerActor) {
     scan.ground.Add(scan.window,p[0]+origin.x,p[2]+origin.z,playerActor);
     if(playerActor)scan.where.Add(p[0]+origin.x,p[2]+origin.z);
     if(scan.bodies && std::isfinite(p[0]+p[1]+p[2]) && (o!=scan.local || PlayerVehicle(o)))
-        scan.bodies->push_back({p[0]+origin.x,p[1]+origin.y,p[2]+origin.z});
+        scan.bodies->push_back({p[0]+origin.x,p[1]+origin.y,p[2]+origin.z,const_cast<unsigned char*>(o),playerActor});
 }
 void __fastcall BattleVisit(BattleVisitor* visitor,const unsigned char* o) noexcept {
     if(!o)return;
@@ -1336,7 +1337,8 @@ void AddUnits(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& held) {
     scan.bodies=&bodies;
     scan.window=CurrentWindow();
     const bool complete=ScanBattle(scan);
-    if(complete)bodiesNow=std::move(bodies);   // else the last ones
+    if(complete)bodiesNow=std::move(bodies);
+    else for(StreamBody& u:bodiesNow)u.object=nullptr;   // the last ones' places: what they were may be gone
     VisitLockPoints(&SeeUnit,&scan); // multi-part targets may span a block edge
     if(!complete) {
         scan.ground.actors.insert(lastGround.actors.begin(),lastGround.actors.end());
@@ -3337,30 +3339,38 @@ void __fastcall GrowPlants(void* piece,void* visitor) {
 
 // --- what the scripts create ------------------------------------------------------------------------------------------------
 // 0x1DC870(maker, out point, point, y the ray starts at, under a ceiling) stands what a script creates on what a ray down to y -1000
-// finds, false when it finds nothing. Its callers: one made alone (CreatePlayer, CreateFriend, CreateEnemy, CreateVehicle2: left at its
+// finds (from 1 m over the point, a group's from y 1000), false when it finds nothing. Its callers: one made alone (CreatePlayer, CreateFriend, CreateEnemy, CreateVehicle2: left at its
 // point then), the route guide, and the groups (CreateEnemyGroup_Area, CreateFriendSquad: 0x1D8B40, which then makes none at all). The
 // streamed ground is known everywhere, laid or not: it answers for what the ray misses. The block comes before the first physics step
-// (BeforeStep). The heights of a place are read by a worker since its PreloadMap: waited for, a script creating before they are there.
-constexpr unsigned kSpawnGround=0x1DC870,kSpawnGroundCalls[3]={0x1DC4D7,0x1B3997,0x1D8D80};
+// (BeforeStep). A group's member on a place stands by the place's data alone, beside a building and never on the roof of one this machine
+// happens to have up: every machine of a room makes its own copy of it. The heights of a place are read by a worker since its PreloadMap: waited for, a script creating before they are there.
+constexpr unsigned kSpawnGround=0x1DC870,kSpawnGroundCalls[3]={0x1DC4D7,0x1B3997,0x1D8D80},kSpawnMember=0x1D8D80;
 const unsigned char kSpawnGroundSig[]={0x48,0x8B,0xC4,0x48,0x89,0x58,0x08,0x55,0x56,0x57,0x41,0x56,0x41,0x57,0x48,0x8D,0x68,0x98,
                                        0x48,0x81,0xEC,0x40,0x01,0x00,0x00};
 using SpawnGroundFn=bool(__fastcall*)(void*,float*,const float*,float,bool);
-bool __fastcall SpawnGround(void* maker,float* out,const float* at,float from,bool ceiling) {
+bool SpawnPlace(void* maker,float* out,const float* at,float from,bool ceiling,bool member) {
     const bool hit=reinterpret_cast<SpawnGroundFn>(image+kSpawnGround)(maker,out,at,from,ceiling);
     if(!std::isfinite(at[0]+at[1]+at[2]))return hit;
     std::shared_ptr<const sw::Edits> ground;
     std::shared_ptr<const sw::Terrain> base;
     sw::Origin o;
-    bool inside=false;
+    bool inside=false,place=false;
     AcquireSRWLockExclusive(&lock);
     if(stream && (phase==Phase::kWaiting || phase==Phase::kLive)) {
-        while(placeData==PlaceData::kReading)SleepConditionVariableSRW(&placeRead,&lock,INFINITE,0);
+        const unsigned load=mapLoads;
+        const ULONGLONG from0=GetTickCount64();
+        while(placeData==PlaceData::kReading && load==mapLoads) {   // the reader wakes it; meanwhile the log says what the load stands at
+            if(SleepConditionVariableSRW(&placeRead,&lock,kPlaceSayMs,0))continue;
+            Log("STREAMWORLD place %ls: its heights are still being read, %llu s waited by a script's creation at (%.1f, %.1f, %.1f)",mapName.c_str(),
+                static_cast<unsigned long long>((GetTickCount64()-from0)/1000),static_cast<double>(at[0]),static_cast<double>(at[1]),static_cast<double>(at[2]));
+        }
         sw::Window w=CurrentWindow();
         const bool live=phase==Phase::kLive;
         if(!live){w.origin=sw::Origin{};w.origin.y=mapOriginY;}   // as Lay will have it
         o=w.origin;
         double lo[2],hi[2];
         inside=placeData!=PlaceData::kFailed && sw::WindowRect(w,lo,hi) && at[0]>=lo[0] && at[0]<=hi[0] && at[2]>=lo[1] && at[2]<=hi[1];
+        place=!placeBase.empty();
         if(live)ground=edits;
         else base=placeGround;
     }
@@ -3371,14 +3381,19 @@ bool __fastcall SpawnGround(void* maker,float* out,const float* at,float from,bo
         fresh->SetBase(base);
         ground=std::move(fresh);
     }
-    const sw::SpawnPut put=sw::SpawnOn(hit,static_cast<double>(out[1]),sw::SurfaceY(*ground,o.y,at[0]+o.x,at[2]+o.z)-o.y);
+    double x=at[0]+o.x,z=at[2]+o.z;
+    const bool byData=member && place;
+    if(byData)StreamWorldPropsOpenGround(x,z,x,z);
+    const sw::SpawnPut put=sw::SpawnOn(hit && !byData,static_cast<double>(out[1]),sw::SurfaceY(*ground,o.y,x,z)-o.y);
     if(!put.ours)return hit;
-    out[0]=at[0];out[1]=static_cast<float>(put.y);out[2]=at[2];out[3]=1.0f;
+    out[0]=static_cast<float>(x-o.x);out[1]=static_cast<float>(put.y);out[2]=static_cast<float>(z-o.z);out[3]=1.0f;
     const unsigned n=++spawnsPut;
     if(n<=4)Log("STREAMWORLD spawn: (%.1f, %.1f, %.1f) %s: put on the streamed ground, y %.3f",static_cast<double>(at[0]),static_cast<double>(at[1]),
-                static_cast<double>(at[2]),hit ? "stands on something under it" : "has no ground laid under it",put.y);
+                static_cast<double>(at[2]),byData ? "is a group's, by the place's data" : hit ? "stands on something under it" : "has no ground laid under it",put.y);
     return true;
 }
+bool __fastcall SpawnGround(void* maker,float* out,const float* at,float from,bool ceiling) { return SpawnPlace(maker,out,at,from,ceiling,false); }
+bool __fastcall SpawnMember(void* maker,float* out,const float* at,float from,bool ceiling) { return SpawnPlace(maker,out,at,from,ceiling,true); }
 
 // `rva`'s first kStolen bytes run in a page of ours that jumps back past them (*stock), the head jumps to `hook`.
 bool HookHead(unsigned rva,const unsigned char* sig,std::size_t size,void* hook,AsMapFn* stock) noexcept {
@@ -3513,6 +3528,7 @@ void StreamWorldMapLoading(const wchar_t* dir,const wchar_t* name) noexcept {
             waitingSince=0;
         }
         ReleaseSRWLockExclusive(&lock);
+        WakeAllConditionVariable(&placeRead);
         if(job) {
             job->load=load;
             const HANDLE t=threadwatch::MakeWorker(threadwatch::watch,threadwatch::kPlace,&PlaceReader,job.get());
@@ -3521,6 +3537,7 @@ void StreamWorldMapLoading(const wchar_t* dir,const wchar_t* name) noexcept {
                 AcquireSRWLockExclusive(&lock);
                 if(load==mapLoads){placeData=PlaceData::kFailed;placeWhy="no thread to read its heights";}
                 ReleaseSRWLockExclusive(&lock);
+                WakeAllConditionVariable(&placeRead);
             }
         }
         if(next)Log("STREAMWORLD map %ls: %ls, %u blocks (%u in the ring)%s%s, room data %016llX%s",name,file.c_str(),next->count,next->ring,
@@ -3768,7 +3785,8 @@ bool InstallStreamWorld() noexcept {
     bool spawns=Matches(kSpawnGround,kSpawnGroundSig,sizeof kSpawnGroundSig);
     for(int i=0;i<3 && spawns;++i) {
         bool changed=false;
-        spawns=RedirectCall(image+kSpawnGroundCalls[i],image+kSpawnGround,reinterpret_cast<void*>(&SpawnGround),changed);
+        spawns=RedirectCall(image+kSpawnGroundCalls[i],image+kSpawnGround,
+                            reinterpret_cast<void*>(kSpawnGroundCalls[i]==kSpawnMember ? &SpawnMember : &SpawnGround),changed);
     }
     if(!spawns) {
         Log("HOOK stream world NOT installed: the ground under what a script creates (%#x) is not the supported build's",kSpawnGround);
@@ -3808,6 +3826,7 @@ void ResetStreamWorld() noexcept {
     plugin_net::SetOrigin({room.Key().run,0,0,0});
     extraFoci.clear();
     holds.clear();lastFoci.clear();lastHeld.clear();lastGround={};lastBattleLog=0;
+    bodiesNow.clear();   // the last mission's: nobody of it stands here
     farShells.Clear();farProbe=FarProbe{};farTaken=farQueued=farDug=farFull=0;shellTickMs=0;farCallMs=0;
     unmetTicks=0;unmetSaidAt=0;lastUnits=0;
     playerMotion=vehicleMotion=Motion{};
@@ -3829,6 +3848,7 @@ void StreamWorldSceneOver() noexcept {
     NewProbe();
     PutBackAll("scene over");
     entered.clear();
+    bodiesNow.clear();   // its units go with it
     // The scene's pieces leave with group 2: nothing of theirs is touched again (the retired images are ours alone).
     for(int k=0;k<poolCount;++k) {
         const std::uint32_t gen=blocks[k].gen+1;

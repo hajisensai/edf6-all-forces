@@ -65,5 +65,25 @@ sig = bytes(int(x, 16) for x in re.search(r'kInlineScaleGrowSig\[\]=\{([^}]+)\}'
 check(img[inline - 4:inline - 4 + len(sig)] == sig, 'the inlined growth of the scales')
 # The ground under what a script creates: every one who asks the game's ray asks the streamed ground too.
 audit('streamworld.cpp', {'kSpawnGround': 'kSpawnGroundCalls'})
+
+
+def head(source: str, func: str) -> None:
+    with open(os.path.join(ROOT, 'src', source), encoding='utf-8') as f:
+        src = f.read()
+    rva = int(re.search(rf'\b{func}=(0x[0-9A-F]+)', src)[1], 16)
+    want = bytes(int(x, 16) for x in re.search(rf'\b{func}Sig\[\]=\{{([^}}]+)\}}', src)[1].split(','))
+    check(img[rva:rva + len(want)] == want, f'{func} {rva:#x}: its head is not {func}Sig')
+
+
+# What puts a unit out of a building's place, and the AI's command ring: its size where the manager is made (lea r9,[mgr+0D0h];
+# mov r8d,400h; mov edx,2800h before the call of its constructor 0x51B10).
+for func in ('kClingPlace', 'kWalkRead', 'kWalkPlace'):
+    head('gravity.cpp', func)
+head('ai_obstacle.h', 'kRingTake')
+made = [int(x) + lo for x in at[to == 0x51B10] if 0xEAE00 <= int(x) + lo < 0xEB400]
+check(len(made) == 1 and b'\x41\xB8\x00\x04\x00\x00' in img[made[0] - 40:made[0]] and b'\xBA\x00\x28\x00\x00' in img[made[0] - 40:made[0]],
+      f'the AI ring is 0x2800 bytes less 0x400: made at {list(map(hex, made))}')
+with open(os.path.join(ROOT, 'src', 'streamworld_props_logic.h'), encoding='utf-8') as f:
+    check(f'kRingCells={(0x2800 >> 4) - (0x400 >> 4)},' in f.read(), 'kRingCells is that ring')
 print(f'render_arrays_sig_audit: {checks} checks, {failures} failed')
 raise SystemExit(1 if failures else 0)

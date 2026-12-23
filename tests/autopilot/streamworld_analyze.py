@@ -593,9 +593,13 @@ def return_problems(rows: list[str]) -> list[str]:
         out.append('after the long way back nothing said of what stands round the player (no SWPROP return)')
     elif not long.get('close', 0):
         out.append('the long way back came to a place with no building within 60 m (close=0)')
-    elif not long.get('whole') or not long.get('close_ms', MOST_RETURN_MS + 1) <= MOST_RETURN_MS:
-        out.append(f'{long.get("away_ms")} ms away and back: of the {long["close"]} buildings within 60 m some had no collision for {long.get("close_ms")} ms > '
-                   f'{MOST_RETURN_MS}' + ('' if long.get('whole') else ', and not all stood again'))
+    else:   # close_ms: the last time one within 60 m had no collision; whole: all within the near radius back before the probe gave up
+        if not long.get('close_ms', MOST_RETURN_MS + 1) <= MOST_RETURN_MS:
+            out.append(f'{long.get("away_ms")} ms away and back: of the {long["close"]} buildings within 60 m some had no collision for {long.get("close_ms")} ms > '
+                       f'{MOST_RETURN_MS}')
+        if not long.get('whole'):
+            out.append(f'{long.get("away_ms")} ms away and back: of the {long.get("near")} buildings within the near radius not all stood again: the last missing one was '
+                       f'seen at {long.get("missing_ms")} ms, up to {long.get("held")} were kept back for somebody in their place, still at {long.get("held_ms")} ms')
     nudge = next((p for r in rows[where[0]:where[1]] if (p := parse(r, 'SWBATTLE nudge'))), None)
     if nudge is None:
         out.append('whether the player could move after it is not said (no SWBATTLE nudge)')

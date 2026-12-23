@@ -1014,6 +1014,104 @@ void WayOutChecks() {
     Check(s.ok && s.y<-7.9,"the height goes along down a slope: not up on the bridge that is nearer to where it began");
     Check(!sp::WayOut(-500,0,5,0,0,{coming,{at(-97,0,0,206,9),true}},flat).ok,"no farther back than kWayMost");
 }
+// The buildings by the living units while the player is away, and what is done with one still in a building's place (run 21 of 2026-12-24).
+void WardChecks() {
+    // One left fighting 60 m from a building's wall walks at it at 10 m/s, the player 6.7 km off: it stands before the unit is there, so
+    // the unit is stopped at the wall, and nobody is in its place when the player is back 30 s later. The building is attached `late`
+    // ticks after it is wanted.
+    const auto away=[](double from,double speed,int late) {
+        const double box[4]={0.0,-10.0,20.0,10.0};
+        double x=from;
+        bool warded=false;
+        int wanted=0;
+        for(int tick=0;tick<30*60;++tick) {
+            if(tick%static_cast<int>(sp::kWardTicks)==0)warded=sp::WardNow(warded,sp::WardGap(sp::PointBoxDistance(x,0.0,box),0.0,12.0));
+            const sp::Show s=sp::UnitShow(true,warded,false,wanted>late,wanted<=late);
+            wanted=s.singles ? wanted+1 : 0;
+            const bool wall=wanted>late;
+            const double next=x+speed/60.0;
+            if(!(wall && x<=0.0 && next>0.0))x=next;
+            if(x>20.0)x=20.0-0.5;   // it stays about there
+        }
+        return x;
+    };
+    Check(away(-60.0,10.0,5)<=0.0 && away(-600.0,40.0,5)<=0.0,"whoever walks at a building the player left finds its wall");
+    Check(sp::WardNow(false,48.0) && !sp::WardNow(false,48.5) && sp::WardNow(true,63.0) && !sp::WardNow(true,64.5),"kept a little farther than it is begun");
+    Check(sp::WardGap(3.0,5.0,12.0)==3.0 && sp::WardGap(0.0,112.0,12.0)==100.0 && !sp::WardNow(true,sp::WardGap(0.0,112.0,12.0)),"one flying high over the roofs keeps nothing standing");
+    // Granted to the nearest first, what the player has standing anyway for nothing, and what stands not taken down for one as near.
+    std::vector<sp::WardAsk> asks={{30.0,60,false,nullptr,false},{10.0,60,false,nullptr,false},{40.0,60,true,nullptr,false},{45.0,0,false,nullptr,false},{31.0,20,false,nullptr,false}};
+    const std::size_t refused=sp::GrantWards(asks,140);
+    const auto on=[&](double gap){return std::any_of(asks.begin(),asks.end(),[&](const sp::WardAsk& a){return a.gap==gap && a.on;});};
+    Check(refused==1 && on(10.0) && on(40.0) && !on(30.0) && on(45.0) && on(31.0),"the nearest first up to the most, the rest counted");
+    std::vector<sp::WardAsk> few(19,sp::WardAsk{1.0,60,false,nullptr,false});   // 56 units each on its own over Prague: 1140
+    Check(sp::GrantWards(few)==0,"a fight's all granted");
+    Check(sp::TurnDist(700.0,-1.0,500.0)==700.0 && sp::TurnDist(6000.0,10.0,500.0)==510.0 && sp::TurnDist(505.0,30.0,500.0)==505.0,
+          "after what stands round the player, before what it is only on its way to");
+    // What cannot be moved is not waited for for ever; the player is never shut in.
+    Check(sp::ComesUp(false,false,0) && !sp::ComesUp(true,false,0) && !sp::ComesUp(true,false,9999) && sp::ComesUp(true,false,15612) && !sp::ComesUp(false,true,60000) &&
+          !sp::ComesUp(true,true,60000),"it comes up in the end, but not over the player");
+    // A player's vehicle in the place, this machine's or another's, or another's soldier: no time makes it come up over them (the review of
+    // fc8728148: only the one on foot here counted, so 10 s shut a player in with the tank). Units beside them are put out all the same.
+    struct Body { double x,z; bool player; };
+    const auto within=[](const Body& b){return std::fabs(b.x)<=10.0;};
+    std::vector<Body> there={{3,0,false},{5,0,true},{40,0,true},{-4,0,false}};
+    int outs=0;
+    sp::Inside in=sp::WhoIsIn(there,true,within,[&](const Body& b){outs+=b.player ? 100 : 1;});
+    Check(in.unit && in.person && outs==2 && in.x==5.0 && !sp::ComesUp(in.unit,in.person,15000),"a player in a vehicle: not up after 15 s, the units put out");
+    in=sp::WhoIsIn(there,false,within,[&](const Body&){outs+=100;});
+    Check(in.person && outs==2,"the player is seen when nobody is put out this tick");
+    there={{3,0,false},{40,0,true}};
+    in=sp::WhoIsIn(there,true,within,[](const Body&){});
+    Check(in.unit && !in.person && !sp::ComesUp(in.unit,in.person,9999) && sp::ComesUp(in.unit,in.person,15000),"a vehicle nobody plays: up in the end");
+    in=sp::WhoIsIn(std::vector<Body>{{40,0,true}},true,within,[](const Body&){});
+    Check(!in.unit && !in.person && sp::ComesUp(in.unit,in.person,0),"the player drove off: at once");
+    // A script's group on a place: the same spot on every machine, whichever has the buildings up. Over a building the game's ray says the roof
+    // or the ground; here beside it either way, a neighbour's (across a block's edge too) no answer.
+    {
+        auto t=std::make_shared<sp::Table>();
+        const bool read=t->Parse(TableBytes(Sample(),{{1,1020.0,0.0,100.0,0.0f,0},{2,1032.0,0.0,100.0,0.0f,0},{3,400.0,0.0,400.0,0.0f,0}}),nullptr);
+        const sp::OpenGround open(t);
+        double x=0,z=0;
+        Check(read && !open.Of(500.0,500.0,x,z) && !open.Of(406.0,400.0,x,z),"in the open: where it was due");
+        Check(open.Of(403.0,400.0,x,z) && std::fabs(z-400.0)<1e-6 && x>=405.6 && x<406.0,"over a building: beside it, by the wall it is nearest to");
+        Check(open.Of(1024.0,100.0,x,z) && !sp::FootprintOf(t->Template(0),t->PropAt(0)).Holds(x,z,0.0) && !open.Of(x,z,x,z),"not into the neighbour in the next block");
+    }
+    // Out by the nearest side; past a neighbour; nowhere without ground.
+    const auto at=[](double x,double z,double w,double d){sp::Footprint f;f.x=x;f.z=z;f.lo[0]=-w/2;f.hi[0]=w/2;f.lo[1]=-d/2;f.hi[1]=d/2;return f;};
+    const auto flat=[](double,double,double,double& h){h=0.0;return true;};
+    const sp::Solid coming{at(0,0,20,40),false};
+    sp::Spot s=sp::WayOutRound(7,0,0,{coming},flat);
+    Check(s.ok && s.x>=10.0+sp::kBodyRadius && s.x<10.0+sp::kBodyRadius+0.3 && std::fabs(s.z)<1e-6,"out by the wall it is nearest to");
+    s=sp::WayOutRound(7,0,0,{coming,{at(20,0,20,40),true}},flat);
+    Check(s.ok && s.x<=-10.0-sp::kBodyRadius && std::fabs(s.z)<1e-6,"the other way when a neighbour stands wall to wall");
+    s=sp::WayOutRound(7,0,0,{coming},[](double x,double,double,double& h){h=0.0;return x<0.0;});
+    Check(s.ok && s.x<0.0,"no ground on the nearest side: the next one");
+    Check(!sp::WayOutRound(7,0,0,{coming},[](double,double,double,double&){return false;}).ok && !sp::WayOutRound(0,0,0,{{at(0,0,400,400),true}},flat).ok,"nowhere: not moved");
+}
+// The AI's command ring: 1448 obstacles attached at 64 a tick as in run 21, the AI's thread a second at its step every time.
+void RingChecks() {
+    struct Ran { int waits=0,told=0,ticks=0,least=9999; };
+    const auto run=[](bool asks,int step) {   // `asks`: ObstacleStep; else told as attached, the game's thread waiting
+        Ran r;
+        int left=sp::kRingCells,queued=0,read=0,attached=0;
+        const auto drain=[&]{read+=queued;queued=0;const int back=read/sp::kRingBatch*sp::kRingBatch;left+=back;read-=back;};
+        for(;r.ticks<20000 && r.told<1448;++r.ticks) {
+            if(r.ticks%step==0)drain();
+            attached=(std::min)(attached+64,1448);
+            while(r.told<attached) {
+                if(asks && !sp::RingTakes(left))break;
+                if(left<sp::kObstacleCells){++r.waits;drain();if(left<sp::kObstacleCells)return r;}
+                left-=sp::kObstacleCells;queued+=sp::kObstacleCells;++r.told;
+            }
+            r.least=(std::min)(r.least,left);
+        }
+        return r;
+    };
+    const Ran was=run(false,60),now=run(true,60),idle=run(true,1);
+    Check(was.waits>10 && was.told==1448,"told as they are attached the game's thread waits for the AI's again and again");
+    Check(now.waits==0 && now.told==1448 && now.least>=sp::kRingKeep,"told as the ring has room: no wait, all told, room left for the game's own");
+    Check(idle.waits==0 && idle.told==1448 && idle.ticks<60,"and within a second with the AI not busy");
+}
 // One shut in by a building coming up: its outline, its height, and only what is hollow.
 void ShutsInChecks() {
     std::vector<unsigned char> raw(sizeof(float)*3*sp::kMostHull+4096,0);
@@ -1833,6 +1931,8 @@ int main(int argc,char** argv) {
     RetireChecks();
     TearChecks();
     WayOutChecks();
+    WardChecks();
+    RingChecks();
     ShutsInChecks();
     FeetChecks();
     MeasureChecks();
