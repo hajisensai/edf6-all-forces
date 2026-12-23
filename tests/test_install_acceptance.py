@@ -1,0 +1,211 @@
+"""tools/install_acceptance.py over a stand-in game folder: the installer stood in for, the renames, the list and the way back real."""
+from __future__ import annotations
+
+import contextlib
+import io
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import install_acceptance as ia
+import modfiles
+
+RUN = '0' * 32
+
+
+class Cut(BaseException):
+    """The process is gone here."""
+
+
+class Acceptance(unittest.TestCase):
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.game = str(Path(temp.name, 'game'))
+        self.files = {'EDF6.exe': b'exe', 'Root.cpk': b'root', 'ModLoader.ini': b'[ModLoader]\n', ia.vanilla_launch.LAUNCHER: b'old launcher',
+                      'Mods/Plugins/player.dll': b'the player', 'Mods-AllForces/Plugins/EDF6VehicleCrew.dll': b'the 12-21 build',
+                      'Mods-AllForces/.edf6vc_files.json': b'{}'}
+        for rel, data in self.files.items():
+            modfiles.atomic_write(os.path.join(self.game, rel), data)
+        os.makedirs(os.path.join(self.game, 'Mods-AllForces', 'MAP'))
+        self.was = ia.listing(self.game)
+        self.running = False
+        self.during = lambda mode: None
+        for target, name, value in (
+                (ia, 'run_root', lambda: str(Path(temp.name, 'runs'))), (ia, 'FREE_NEEDED', 0), (ia, '_running', lambda: self.running),
+                (ia.allforces_launch, 'edf6_running', lambda: self.running), (ia, '_child', self.child), (ia, 'verify', lambda _game: []),
+                (ia.gamedir, 'edf_stamp', lambda _game: ia.gamedir.EDF_STAMP),
+                (ia.vanilla_launch, 'save_root', lambda: str(Path(temp.name, 'saves'))),
+                (ia, 'others', lambda _game, run: {ia.MARKER: run.encode(), 'Plugins/OTHERMOD.dll': b'another mod'})):
+            patch = mock.patch.object(target, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        import call_weapons
+        patch = mock.patch.multiple(call_weapons, stock=lambda *_a: b'', row_ids=lambda _data: ['stock'])
+        patch.start()
+        self.addCleanup(patch.stop)
+        patch = mock.patch.dict(os.environ, {ia.gamelease.DIR_ENV: str(Path(temp.name, 'queue'))})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def child(self, mode: str, game: str, state: dict, _answers: str, _warm: bool) -> tuple[int, float]:
+        """An installer that puts one file in the profile and one beside EDF6.exe, and takes them out again."""
+        with ia.allforces_launch.mounted(game):
+            dll, launcher = Path(game, 'Mods/Plugins/EDF6VehicleCrew.dll'), Path(game, ia.vanilla_launch.LAUNCHER)
+            if mode == 'install':
+                dll.write_bytes(b'this build')
+                launcher.write_bytes(b'new launcher')
+            elif mode == 'uninstall':
+                dll.unlink()
+                launcher.unlink()
+            self.during(mode)
+        return 0, 0.0
+
+    def run_it(self, *argv: str) -> tuple[int, str]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = ia.main([*argv, '--game', self.game])
+        return rc, out.getvalue()
+
+    def assert_as_before(self) -> None:
+        now = ia.listing(self.game)
+        self.assertEqual(ia.differences(self.was, now), [])
+        times = [k for k in self.was if not k.endswith('/') and self.was[k][1] != now[k][1]]
+        self.assertEqual(times, [])                       # renamed and put back with its time, nothing written again
+
+    def test_a_clean_run_passes_and_leaves_the_folder_as_it_was(self) -> None:
+        rc, out = self.run_it('run')
+        self.assertEqual(rc, 0, out)
+        self.assertIn('PASS', out)
+        self.assert_as_before()
+
+    def test_what_the_uninstall_does_to_another_mod_or_leaves_fails(self) -> None:
+        def during(mode: str) -> None:
+            if mode == 'uninstall':
+                Path(self.game, 'Mods/Plugins/OTHERMOD.dll').write_bytes(b'touched')
+                Path(self.game, 'Mods/MAP').mkdir()
+                Path(self.game, 'Mods/MAP/AF_PLACE_X.PROPS').write_bytes(b'left')
+        self.during = during
+        rc, out = self.run_it('run')
+        self.assertEqual(rc, 1)
+        for line in ("FAIL changed, another mod's: Plugins/OTHERMOD.dll", 'FAIL left: MAP/', 'FAIL left: MAP/AF_PLACE_X.PROPS'):
+            self.assertIn(line, out)
+        self.assert_as_before()
+
+    def test_ctrl_c_in_the_install_puts_everything_back(self) -> None:
+        def during(_mode: str) -> None:
+            raise KeyboardInterrupt
+        self.during = during
+        rc, out = self.run_it('run')
+        self.assertEqual(rc, 1)
+        self.assertIn('KeyboardInterrupt', out)
+        self.assert_as_before()
+
+    def test_a_run_killed_at_any_rename_is_put_back_by_restore(self) -> None:
+        """No `finally` runs: the state as a power cut leaves it, then again cut inside the way back."""
+        real = os.rename
+        for had in (True, False):
+            if not had:
+                ia.shutil.rmtree(os.path.join(self.game, 'Mods-AllForces'))
+                self.was = ia.listing(self.game)
+            most = 0
+            for at in range(40):
+                for after in (False, True):               # before the rename, or just after it
+                    count = [0]
+
+                    def cut(src: str, dst: str) -> None:
+                        count[0] += 1
+                        if count[0] == at + 1 and not after:
+                            raise Cut
+                        real(src, dst)
+                        if count[0] == at + 1:
+                            raise Cut
+                    with self.subTest(had=had, at=at, after=after), contextlib.redirect_stdout(io.StringIO()):
+                        with mock.patch.object(ia.allforces_launch, 'unmount', lambda _g: False), mock.patch.object(os, 'rename', cut), \
+                                contextlib.suppress(Cut):
+                            state = ia.begin(self.game)
+                            ia.swap(self.game, state)
+                            ia.allforces_launch.mount(self.game)
+                        most = max(most, count[0])
+                        count[0] = at - 1                  # and the way back cut at one of its first renames
+                        after = False
+                        with mock.patch.object(os, 'rename', cut), contextlib.suppress(Cut):
+                            ia.restore(self.game)
+                        self.assertEqual(ia.restore(self.game), [])
+                        self.assert_as_before()
+                if at >= most:
+                    break
+            self.assertGreaterEqual(most, 3)
+
+    def test_a_profile_that_is_not_the_runs_is_never_deleted(self) -> None:
+        with contextlib.redirect_stdout(io.StringIO()):
+            ia.swap(self.game, ia.begin(self.game))
+        os.remove(os.path.join(self.game, 'Mods-AllForces', ia.MARKER))
+        rc, out = self.run_it('restore')
+        self.assertEqual(rc, 1)                            # told: a folder more than before
+        left = [n for n in os.listdir(self.game) if n.startswith(ia.LEFT)]
+        self.assertEqual(len(left), 1)
+        self.assertEqual(Path(self.game, left[0], 'Plugins/OTHERMOD.dll').read_bytes(), b'another mod')
+        self.assertEqual(Path(self.game, 'Mods-AllForces/Plugins/EDF6VehicleCrew.dll').read_bytes(), b'the 12-21 build')
+
+    def test_the_game_running_stops_it(self) -> None:
+        self.running = True
+        with mock.patch.object(ia.gamelease, 'lease', side_effect=AssertionError('queued')):
+            self.assertEqual(self.run_it('run')[0], 1)
+        self.assert_as_before()
+
+    def test_the_game_started_during_the_run_is_left_alone(self) -> None:
+        def during(mode: str) -> None:
+            self.running = mode == 'install'
+        self.during = during
+        rc, out = self.run_it('run')
+        self.assertEqual(rc, 1)
+        self.assertIn('restore --game', out)
+        self.running = False
+        self.assertEqual(self.run_it('run')[0], 1)         # nothing new over a run that is not put back
+        self.assertEqual(self.run_it('restore')[0], 0)
+        self.assert_as_before()
+
+    def test_dry_writes_nothing_and_does_not_queue(self) -> None:
+        with mock.patch.object(ia.gamelease, 'lease', side_effect=AssertionError('queued')):
+            self.assertEqual(self.run_it('dry')[0], 0)
+            self.assertEqual(self.run_it('run', '--dry')[0], 0)
+        self.assert_as_before()
+        self.assertFalse(os.path.exists(ia.run_root()))
+
+
+class Gentle(unittest.TestCase):
+    def test_the_installer_takes_no_more_workers_than_its_cores(self) -> None:
+        """Under tools/gentle.py (EDF6_GENTLE_CORES=4) it started as many as for the whole machine, on four cores."""
+        import edf41_maps
+        import model_workers
+        with mock.patch('procpriority.usable_cores', return_value=4), mock.patch('os.cpu_count', return_value=16), \
+                mock.patch.object(model_workers, 'available_memory', return_value=64 << 30):
+            self.assertEqual((model_workers.worker_count(), model_workers.group_workers(), edf41_maps.workers()), (2, 1, 2))
+
+
+class Killed(unittest.TestCase):
+    def test_its_installer_ends_with_it(self) -> None:
+        """Killed alone, it left its installer writing into the game's folder with nobody to put it back."""
+        sleeper = "import subprocess, sys; p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)']); print(p.pid, flush=True); p.wait()"
+        code = (f'import install_acceptance as ia\nia.gamedir.is_game = lambda _g: True\nia.run = lambda *_a: exec({sleeper!r}) or 0\n'
+                "ia.main(['run', '--game', '.'])")
+        script = subprocess.Popen([sys.executable, '-c', code], stdout=subprocess.PIPE)
+        self.addCleanup(script.stdout.close)
+        child = int(script.stdout.readline())
+        self.assertTrue(ia._alive(child))
+        script.kill()
+        script.wait()
+        for _ in range(100):
+            if not ia._alive(child):
+                return
+        subprocess.run(['taskkill', '/PID', str(child), '/F'], capture_output=True)
+        self.fail('the installer outlived the script')
+
+
+if __name__ == '__main__':
+    unittest.main()

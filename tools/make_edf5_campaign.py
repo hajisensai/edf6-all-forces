@@ -764,13 +764,25 @@ def range_rows(game: rootcpk.Game, district: dict | None = None, battleship: dic
 
 
 def place_rows(root: str) -> list[dict]:
-    """The big-world missions' rows, one per real place, always all of them; a place whose data is not there is locked."""
-    plans = bigworld_mission.plans()
+    """The big-world missions' rows, one per real place, always all of them; a place that is not installed is locked.
+    So the places go into Mods first (tools/installer.py install)."""
+    import worldbuildings_pack
+    here, plans = worldbuildings_pack.installed(root), bigworld_mission.plans()
     out = []
     for r in bigworld_mission.rows():
-        why = bigworld_mission.missing(root, r['place'], plans[r['place']])
+        why = bigworld_mission.missing(here, r['place'], plans[r['place']])
         out.append(placeholder(r, why) if why else r)
     return out
+
+
+def places_note(rows: list[dict]) -> str | None:
+    """One line of the places the list holds locked."""
+    held = [r for r in rows if r.get('place') and not available(r)]
+    if not held:
+        return None
+    whys = tr('；', '; ').join(r['missing'] for r in held[:3]) + (tr('……', '...') if len(held) > 3 else '')
+    return tr('{n} 个真实地点没有装上，任务列表里锁定（{whys}）',
+              '{n} real places are not installed and locked in the mission list ({whys})').format(n=len(held), whys=whys)
 
 
 def place_files(rows: list[dict]) -> dict[str, bytes]:
@@ -920,6 +932,9 @@ def build(root: str, campaign: bool = True, test_range: bool = True,
     fleet = land_battleship_mission.fleet_files(root, battleship)
     reef = tide_mission.row(root) if test_range else None
     by_pack[RANGE.group] = range_rows(game, district, battleship, fleet, reef, place_rows(root)) if test_range else []
+    note = places_note(by_pack[RANGE.group])
+    if note:
+        p.setdefault('notes', []).append(note)
     for p41 in PACKS41:
         by_pack[p41.pack.group] = [r for r in p['rows'] if r['group'] == p41.pack.group]
     with41 = [p41 for p41 in PACKS41 if campaign and any(available(r) for r in by_pack[p41.pack.group])]

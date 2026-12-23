@@ -225,6 +225,29 @@ class Buildings(unittest.TestCase):
                 self.assertEqual((crossed, shapely.LineString(way).intersection(walls).length), (set(), 0.0), (large, a, b))
             self.assertEqual(path(mesh, meta, (20.0, 35.0), (60.0, 35.0), opened=(0,))[1], {0})
 
+    def test_the_ground_of_any_ring_is_one_ring_round_all_of_it(self) -> None:
+        """Real footprints: a mitred outline that falls into two pieces (it stopped the whole install), and one that crosses itself."""
+        import shapely
+        # To the last digit: rounded, it comes out whole.
+        notched = [(-153.77963941666442, -357.564467637666),
+                   (-159.9916916221565, -358.2521502652208),
+                   (-160.23925736807627, -356.01581147124364),
+                   (-163.46952451493217, -356.37340643757216),
+                   (-163.22195876901242, -358.6097452315493),
+                   (-174.1551706506785, -359.8200666560458),
+                   (-174.67780944762018, -355.0989069798718),
+                   (-171.1990602125446, -354.7138047084411),
+                   (-171.39161134825997, -352.9744300909033),
+                   (-154.49482934932146, -351.10393334395417)]
+        crossed = [(0, 0), (10, 0), (10, 4), (20, 4), (20, -4), (10.5, -4), (10.5, 5), (0, 5)]
+        for ring in (notched, crossed):
+            for large in (False, True):
+                r = nm.BakeConfig(large=large).resolved().agent_radius
+                at = pn.grown(np.array(ring), r)
+                self.assertEqual((at.geom_type, len(at.interiors)), ('Polygon', 0))
+                left = shapely.LinearRing(ring).buffer(r).difference(at)
+                self.assertLess(left.area, 1e-6, (ring[0], large))
+
     def test_a_ring_in_convex_pieces(self) -> None:
         import shapely
         for ring in ([(0, 0), (9, 0), (9, 9), (0, 9)], [(0, 0), (20, 0), (20, 5), (12, 5), (12, 12), (8, 12), (8, 5), (0, 5)],

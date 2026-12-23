@@ -457,6 +457,49 @@ class IncrementalTests(unittest.TestCase):
         self.assertNotEqual((folder / 'A_MAP.RAB').read_bytes(), rab)           # the maps' pooled
         self.assertEqual({n: (folder / n).read_bytes() for n in packs}, before)
 
+    def test_the_mission_list_offers_the_places_that_are_installed(self) -> None:
+        """A place file another mod holds keeps the place out of Mods; its row stayed playable, asked of the model pack."""
+        import make_edf5_campaign as campaign
+        from types import SimpleNamespace
+        with ExitStack() as stack:
+            places = RealPlaces(self.game / 'models', stack)
+            places.hold('PRAGUE', 'SAKAE')
+            stack.enter_context(patch.object(campaign.bigworld_mission.streamworld, 'parse_place', lambda data: SimpleNamespace(
+                data_hash=int(campaign.bigworld_mission.plans()[data.decode()[9:-7].lower()]['data'], 16))))
+            root = str(self.game)
+
+            def offered() -> tuple[list[str], str]:
+                rows = campaign.place_rows(root)
+                self.assertEqual(len(rows), len(campaign.bigworld_mission.plans()))   # a row is never dropped: rooms go by its number
+                here = sorted(r['place'] for r in rows if campaign.available(r))
+                self.assertEqual(set(campaign.place_files(rows)), {n for p in here for n in campaign.bigworld_mission.files(
+                    p, campaign.bigworld_mission.plans()[p])})
+                return here, campaign.places_note(rows) or ''
+
+            def install() -> list[tuple[str, str]]:
+                return places.wp.install(root)[1] + places.wb.install(root)[1]
+            self.assertEqual(offered()[0], [])                                       # in the model pack, not in the game
+            install()
+            here, note = offered()
+            self.assertEqual(here, ['prague', 'sakae'])
+            self.assertEqual(note.count('\n'), 0)
+            maps = self.game / 'Mods/MAP'
+            for taken, left in (('AF_PLACE_SAKAE.PROPS', ['prague']), ('EDF6BLD_PRAGUE_P00_P00.RAB', ['sakae']),
+                                ('AF_PLACE_SAKAE.STREAM', []), ('EDF6WOOD_TREES.MAC', [])):
+                with self.subTest(taken):
+                    (maps / taken).write_bytes(b"another mod's")
+                    self.assertEqual(offered()[0], left)                             # as it is on disk, before any install
+                    why = install()
+                    self.assertEqual(offered()[0], left)
+                    self.assertEqual(len(why), 1 if left else 2, why)                # one line, not one a place
+                    self.assertIn(taken, why[0][1])
+                    self.assertEqual((maps / taken).read_bytes(), b"another mod's")
+                    (maps / taken).unlink()                                          # that mod is gone
+                    install()
+                    self.assertEqual(offered()[0], ['prague', 'sakae'])
+        text = (Path(__file__).parent / 'installer.py').read_text(encoding='utf-8')
+        self.assertLess(text.index('worldbuildings_pack.install(game)'), text.index('campaign = build_packs('))
+
     def test_crilayla_literals_and_overlapping_runs(self) -> None:
         for length in (3, 4, 5, 6, 12, 13, 43, 44, 299, 300, 555, 1024):
             for distance in (3, 5, 17):

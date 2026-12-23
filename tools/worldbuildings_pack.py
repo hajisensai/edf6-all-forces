@@ -22,6 +22,7 @@ line says why) and what this tool installed of it before is released.
     make(place, plan bytes, woods bytes, donor MAD, donor MAC) -> {file name: bytes}       PROPS and EDF6BLD_* packs
     navigation(place, PROPS, STREAM, hi-res pack, surface pack, donors) -> {file name: bytes}       NAVMESH / NAVMESH_H
     install(root, say, places=None, workers=None) -> (written, skipped: [(what, why)])
+    installed(root) -> {place: path of its STREAM}       the places that are whole in Mods now, ground and all
     remove(root) -> (deleted, kept)
 """
 from __future__ import annotations
@@ -43,6 +44,7 @@ import model_workers  # noqa: E402
 import obj_model  # noqa: E402
 import placeground  # noqa: E402
 import placenav  # noqa: E402
+import procpriority  # noqa: E402
 import streamworld  # noqa: E402
 import streamworld_props as swp  # noqa: E402
 import streamworld_props_buildings as spb  # noqa: E402
@@ -59,6 +61,7 @@ MEMO_FILE = 'EDF6VehicleCrew.worldbuildings.json'
 LIST_MAGIC = 'EDF6 place packs 1'
 RECIPE = 'worldbuildings'         # pylib/buildcache.py RECIPE_ONLY
 NAV_DONOR = streamworld.MAP_FILE.removesuffix('.MAC')
+HASHERS = 4                       # threads over the installed packs (some GB)
 WORKER_MEMORY = 1024**3           # a place's packs held twice, and numpy
 
 
@@ -210,6 +213,9 @@ def install(root: str, say: Callable[[str], None] = print, places: Iterable[str]
         led.release(OWNER, sorted(mine), writer=True)
         return written, [(label(), why)]
     skipped: list[tuple[str, str]] = []
+    if not led.owned_by(worldhires_pack.OWNER):
+        led.release(OWNER, sorted(mine), writer=True)
+        return written, [(label(), tr('地形没有装上', 'the terrain is not installed'))]
     wanted = sorted(plans) if places is None else sorted(p.upper() for p in places)
     donor_mad, donor_mac, nav = _donors(root)
     made_by = [coderecipe.recipe(RECIPE, buildcache.generator(RECIPE)), sha256(donor_mad), sha256(donor_mac), *(sha256(nav[k]) for k in sorted(nav))]
@@ -244,7 +250,7 @@ def install(root: str, say: Callable[[str], None] = print, places: Iterable[str]
     def remember() -> None:
         led.put(OWNER, f'MAP/{MEMO_FILE}', (json.dumps(done, indent=1, sort_keys=True) + '\n').encode('ascii'), written=written)
 
-    n = workers or model_workers.workers_for(os.cpu_count() or 1, model_workers.available_memory(), 8, WORKER_MEMORY)
+    n = workers or model_workers.workers_for(procpriority.usable_cores(), model_workers.available_memory(), 8, WORKER_MEMORY)
     if led.blocked(OWNER, f'MAP/{MEMO_FILE}'):
         led.release(OWNER, sorted(mine), writer=True)
         return written, [(label(), tr('Mods 里的 {rel} 是别的 MOD 的，或装后被改过（不覆盖）',
@@ -275,6 +281,19 @@ def install(root: str, say: Callable[[str], None] = print, places: Iterable[str]
            '  {label}: {n} places, {mb:.0f} MB ({count} made now, {s:.0f} s). Building data: © OpenStreetMap contributors, ODbL 1.0; '
            'MLIT Japan PLATEAU, processed').format(label=label(), n=len(done), mb=size / 1e6, count=count, s=time.monotonic() - began))
     return list(dict.fromkeys(written)), skipped
+
+
+def installed(root: str) -> dict[str, str]:
+    """The places Mods holds whole, as the two installs wrote them: all of the ground's files and, of the place, the ground's
+    binding, buildings, woods and navigation. What offers a mission on a place asks this, never the model pack."""
+    led = ledger.Ledger(root)
+    ground = {rel for rel in led.owned_by(worldhires_pack.OWNER) if led.state(rel) == ledger.CURRENT}
+    if not ground or ground != set(led.owned_by(worldhires_pack.OWNER)):
+        return {}
+    memo = _memo(led)
+    led.hash_ahead([rel for made in memo.values() for rel in made['files']], HASHERS)
+    return {p: led.disk(stream_rel(p)) for p, made in memo.items() if ledger.key(stream_rel(p)) in ground
+            and all(OWNER in led.owners(rel) and led.state(rel) == ledger.CURRENT for rel in made['files'])}
 
 
 def remove(root: str) -> tuple[list[str], list[str]]:

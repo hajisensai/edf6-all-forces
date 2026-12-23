@@ -252,18 +252,15 @@ def files(place: str, p: dict) -> dict[str, bytes]:
     return {f'{at}/MISSION.AC': script(place, p), f'{at}/MISSION.RMPA': mission_rmpa(spots(p))}
 
 
-def missing(root: str, place: str, p: dict) -> str | None:
-    """Why this machine cannot play it: the place's data is neither installed nor about to be (tools/worldhires_pack.py)."""
-    import obj_model
-    import worldhires_pack as wp
-    name = f'{streamworld.place_map(place)}.STREAM'
-    for path in (os.path.join(obj_model.model_dir(wp.MODEL_DIR) or '', name), os.path.join(root, 'Mods', 'MAP', name)):
-        if os.path.isfile(path):
-            with open(path, 'rb') as f:
-                if streamworld.parse_place(f.read()).data_hash == int(p['data'], 16):
-                    return None
-            return f'{name}: other data than the mission was made on'
-    return f'{name}: not there'
+def missing(here: dict[str, str], place: str, p: dict) -> str | None:
+    """Why this machine cannot play it; `here`: the places that are installed (tools/worldbuildings_pack.py installed)."""
+    path = here.get(place.upper())
+    if path is None:
+        return f'{streamworld.place_map(place)}: not installed'
+    with open(path, 'rb') as f:
+        if streamworld.parse_place(f.read()).data_hash == int(p['data'], 16):
+            return None
+    return f'{os.path.basename(path)}: other data than the mission was made on'
 
 
 def rows() -> list[dict]:
