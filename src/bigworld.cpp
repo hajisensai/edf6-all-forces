@@ -101,6 +101,21 @@ bool Resize(unsigned char* const (&worlds)[2],const bigworld::Box& b) noexcept {
     for(unsigned char* const w:worlds){std::memcpy(w+kWorldLo,lo,16);std::memcpy(w+kWorldHi,hi,16);}
     return true;
 }
+// What the map loaded last wants (BigWorldForMap): the two rows below say it with what is there, for the tests to hold it against the
+// run's own ini.
+const char* mapKind="none";
+bigworld::Box mapWants{};
+const char* KindName(bigworld::Map m) noexcept { return m==bigworld::Map::kPlace ? "place" : m==bigworld::Map::kStream ? "stream" : "stock"; }
+// `BIGWORLD standing`: one a map load, whatever became of its size, the bounds read back from the worlds themselves (-1: none, or
+// unreadable); `why`: what kept them from the map's own, "none" when nothing did.
+void SayStanding(bool resized,const char* why,int bodies) noexcept {
+    unsigned char* worlds[2]={};
+    bigworld::Box now{-1.0f,-1.0f};
+    Worlds(worlds);
+    if(!Standing(worlds,now))now={-1.0f,-1.0f};
+    Log("BIGWORLD standing half=%.0f top=%.0f kind=%s want=%.0f want_top=%.0f ini=%.0f resized=%d why=%s bodies=%d",now.half,now.top,mapKind,
+        mapWants.half,mapWants.top,Cfg().bigWorld,resized ? 1 : 0,why,bodies);
+}
 // `BIGWORLD world`: what the game put into the two worlds at their reset, as they stand at the mission's first frame.
 void SayFit() noexcept {
     __try {
@@ -116,8 +131,8 @@ void SayFit() noexcept {
             });
         bigworld::Box box{-1.0f,-1.0f};
         Standing(worlds,box);
-        Log("BIGWORLD world filter=%d events=%d modifiers=%d layers=%d half=%.0f top=%.0f%s",f.filter,f.events,f.modifiers,f.layers,box.half,box.top,
-            f.Whole() ? "" : ": NOT as the game leaves it: what meets what is wrong on this map");
+        Log("BIGWORLD world filter=%d events=%d modifiers=%d layers=%d half=%.0f top=%.0f kind=%s want=%.0f want_top=%.0f ini=%.0f%s",f.filter,
+            f.events,f.modifiers,f.layers,box.half,box.top,mapKind,mapWants.half,mapWants.top,Cfg().bigWorld,f.Whole() ? "" : ": NOT as the game leaves it: what meets what is wrong on this map");
     } __except(EXCEPTION_EXECUTE_HANDLER){Log("BIGWORLD world filter=-1 events=-1 modifiers=-1 layers=-1: fault while reading the worlds");}
 }
 
@@ -180,54 +195,65 @@ bool InstallBigWorld() noexcept {
 float HavokHalf() noexcept { return boundsHalf.load(std::memory_order_relaxed); }
 float HavokTop() noexcept { return boundsTop.load(std::memory_order_relaxed); }
 
+namespace {
+void SizeForMap(bigworld::Map kind) noexcept {
+    const bigworld::Box box=bigworld::BoxFor(kind,Cfg().bigWorld);
+    mapKind=KindName(kind);mapWants=box;
+    unsigned char* worlds[2]={};
+    Worlds(worlds);
+    // What the worlds have, not what the plugin last wrote: with none standing, what the next will be built with.
+    bigworld::Box was{HavokHalf(),HavokTop()};
+    const bool read=Standing(worlds,was);
+    const float built=was.half,want=box.half;
+    if(!boundsPage) {
+        if(!(box==was))Log("BIGWORLD this map's physics world stays +-%.0f m, not +-%.0f: its box was not patched",built,want);
+        SayStanding(false,box==was ? "none" : "unpatched",0);
+        return;
+    }
+    int bodies=0;
+    if(!(box==was))
+        for(const unsigned char* w:worlds) {
+            const int n=w ? Bodies(w) : 0;
+            if(n)bodies=n<0 || bodies<0 ? -1 : bodies+n;
+        }
+    switch(bigworld::StepFor(was,box,worlds[0] && worlds[1],bodies)) {
+    case bigworld::Step::kNothing:
+        Built(box);
+        SayStanding(false,read ? "none" : "unread",0);
+        return;
+    case bigworld::Step::kInUse:
+        Built(was);
+        Log("BIGWORLD the physics world stays +-%.0f m, not +-%.0f: %d bodies are in it already",built,want,bodies);
+        SayStanding(false,"in_use",bodies);
+        return;
+    case bigworld::Step::kNextWorld:
+        SetBox(box);Built(box);
+        Log("BIGWORLD the next physics world is +-%.0f m (was +-%.0f)",want,built);
+        SayStanding(false,"no_world",0);
+        return;
+    case bigworld::Step::kResize:
+        if(!Resize(worlds,box)) {
+            Built(was);
+            Log("BIGWORLD the physics world stays +-%.0f m, not +-%.0f: its bounds cannot be written",built,want);
+            SayStanding(false,"unwritable",bodies);
+            return;
+        }
+        SetBox(box);Built(box);
+        Log("BIGWORLD the physics world's bounds are +-%.0f m, up to %.0f (were +-%.0f): a %s map",want,box.top,built,mapKind);
+        SayStanding(true,"none",bodies);
+        return;
+    }
+}
+}  // namespace
+
 void BigWorldForMap(bool streamed,bool place) noexcept {
     __try {
-        const bigworld::Box box=bigworld::BoxFor(!streamed ? bigworld::Map::kStock : place ? bigworld::Map::kPlace : bigworld::Map::kStream,Cfg().bigWorld);
-        const char* const map=!streamed ? "not a streamed map" : place ? "a streamed place" : "a streamed map";
-        unsigned char* worlds[2]={};
-        Worlds(worlds);
-        // What the worlds have, not what the plugin last wrote: with none standing, what the next will be built with.
-        bigworld::Box was{HavokHalf(),HavokTop()};
-        Standing(worlds,was);
-        const float built=was.half,want=box.half;
-        if(!boundsPage) {
-            if(!(box==was))Log("BIGWORLD this map's physics world stays +-%.0f m, not +-%.0f: its box was not patched",built,want);
-            return;
-        }
-        int bodies=0;
-        if(!(box==was))
-            for(const unsigned char* w:worlds) {
-                const int n=w ? Bodies(w) : 0;
-                if(n)bodies=n<0 || bodies<0 ? -1 : bodies+n;
-            }
-        switch(bigworld::StepFor(was,box,worlds[0] && worlds[1],bodies)) {
-        case bigworld::Step::kNothing: break;
-        case bigworld::Step::kInUse:
-            Built(was);
-            Log("BIGWORLD the physics world stays +-%.0f m, not +-%.0f: %d bodies are in it already",built,want,bodies);
-            return;
-        case bigworld::Step::kNextWorld:
-            SetBox(box);Built(box);
-            Log("BIGWORLD the next physics world is +-%.0f m (was +-%.0f)",want,built);
-            return;
-        case bigworld::Step::kResize:
-            if(!Resize(worlds,box)) {
-                Built(was);
-                Log("BIGWORLD the physics world stays +-%.0f m, not +-%.0f: its bounds cannot be written",built,want);
-                return;
-            }
-            SetBox(box);
-            Log("BIGWORLD the physics world's bounds are +-%.0f m, up to %.0f (were +-%.0f): %s",want,box.top,built,map);
-            break;
-        }
-        Built(box);
-        if(!streamed)return;
-        // Read back from the worlds themselves, changed or not: what the tests judge (streamworld_analyze.place_problems).
-        bigworld::Box now{};
-        Worlds(worlds);
-        if(Standing(worlds,now))Log("BIGWORLD standing half=%.0f top=%.0f want=%.0f resized=%d: %s",now.half,now.top,want,box==was ? 0 : 1,map);
-        else Log("BIGWORLD standing half=-1 top=-1 want=%.0f: the worlds' own bounds cannot be read: %s",want,map);
-    } __except(EXCEPTION_EXECUTE_HANDLER){Log("BIGWORLD fault while changing the physics world's size");}
+        SizeForMap(!streamed ? bigworld::Map::kStock : place ? bigworld::Map::kPlace : bigworld::Map::kStream);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        Log("BIGWORLD fault while changing the physics world's size");
+        Log("BIGWORLD standing half=-1 top=-1 kind=%s want=%.0f want_top=%.0f ini=%.0f resized=0 why=fault bodies=0",mapKind,mapWants.half,
+            mapWants.top,Cfg().bigWorld);
+    }
 }
 
 namespace {

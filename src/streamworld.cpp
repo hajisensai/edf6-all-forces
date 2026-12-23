@@ -30,6 +30,7 @@
 #include "streamworld_net.h"
 #include "streamworld_props.h"
 #include "streamworld_origin.h"
+#include "streamworld_outer.h"
 #include "streamworld_shift.h"
 #include "streamworld_turn_logic.h"
 #include "support_net.h"
@@ -3477,6 +3478,7 @@ bool InstallStreamWorld() noexcept {
 
 void ResetStreamWorld() noexcept {
     AcquireSRWLockExclusive(&lock);
+    StreamWorldOuterOver();
     if(probe.run!=Run::kIdle)Log("SWRUN stop: the mission ended during the run");
     probe=Probe{};
     playerRadius=kPlayerRadius;
@@ -3510,6 +3512,7 @@ void ResetStreamWorld() noexcept {
 
 void StreamWorldSceneOver() noexcept {
     AcquireSRWLockExclusive(&lock);
+    StreamWorldOuterOver();
     if(probe.run!=Run::kIdle)Log("SWRUN stop: the scene ended during the run");
     probe=Probe{};
     PutBackAll("scene over");
@@ -3548,12 +3551,14 @@ void StreamWorldTick() noexcept {
     if(phase==Phase::kWaiting)Lay();
     if(phase==Phase::kLive && shiftDue)ShiftOrigin();
     // A request waits while the ground does, and while the props probe's soldiers walk (not consumed: the next tick sees
-    // it again).
-    if(phase!=Phase::kWaiting && !StreamWorldPropsWalking() && pending.exchange(false,std::memory_order_acq_rel)) {
+    // it again), and while its bodies at the far corners fall (streamworld_outer.h).
+    if(phase!=Phase::kWaiting && !StreamWorldPropsWalking() && pending.load(std::memory_order_acquire)) {
         AcquireSRWLockExclusive(&requestLock);
         const sw::ProbeRequest r=queued;
+        const bool ready=!r.outer || StreamWorldOuterStep();
+        if(ready)pending.store(false,std::memory_order_release);
         ReleaseSRWLockExclusive(&requestLock);
-        Begin(r);
+        if(ready)Begin(r);
     }
     if(phase==Phase::kLive){LiveTick();DecideShift();}
     // The host's hash round (streamworld_net.h): right after its mission's start, then every ini TerrainDestructHashSeconds.

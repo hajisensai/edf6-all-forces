@@ -1,5 +1,7 @@
 // src/layer_check_logic.h: the layers' rays against EDF.dll's table, and a group's body against rays in and out of its group.
 #include "../src/layer_check_logic.h"
+#include "../src/streamworld_outer_logic.h"
+#include "../src/bigworld_logic.h"
 #include <cstdio>
 #include <initializer_list>
 
@@ -47,6 +49,17 @@ int main() {
     }
     Rays r;
     check(!RaysAt(table,Compose(15,0,0,0),r) && !RaysAt(table,Compose(0,4,0,0),r),"no group, or the layer that meets all");
+    // The far corners' bodies: well inside the box, and by the table one box lands on the slab, the other passes it, and neither meets the other.
+    for(const bigworld::Map m:{bigworld::Map::kStream,bigworld::Map::kPlace,bigworld::Map::kStock}) {
+        const float half=bigworld::BoxFor(m,0.0f).half,at=outerprobe::At(half);
+        check(half-at>=outerprobe::kEdge && half-at<=outerprobe::kEdge+outerprobe::kGrid && at>0.0f,"a corner inside its box, near its edge");
+        check(outerprobe::kY<bigworld::BoxFor(m,0.0f).top || m==bigworld::Map::kStock,"and under its top");
+    }
+    const auto lay=[](std::uint32_t info){return static_cast<int>(Layer(info));};
+    const std::uint32_t lands=outerprobe::LandingInfo(9),falls=outerprobe::PassingInfo(),slab=outerprobe::SlabInfo();
+    check(ByGroup(lands,slab)==Verdict::layers && edf41layer::Sees(table,lay(lands),lay(slab)),"the one box lands");
+    check(!edf41layer::Sees(table,lay(falls),lay(slab)) && !edf41layer::Sees(table,lay(falls),lay(lands)),"the other passes slab and box");
+    check(RaysAt(table,lands,r) && ByGroup(r.own,lands)==Verdict::apart && ByGroup(r.forced,lands)==Verdict::contact,"the group's rays at the landed box");
     std::printf("layer_check: %s\n",bad ? "failed" : "ok");
     return bad ? 1 : 0;
 }

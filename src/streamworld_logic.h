@@ -816,6 +816,7 @@ struct ProbeRequest {
     int tow=0;          // 1: the player's soldier is towed round the track (its velocity written, as the parachute's): the
                         // foci are the game's own (the player and its 3 s look-ahead), the camera and the move area
                         // follow a real object
+    int outer=0;        // 1: first the bodies at the far corners of the physics worlds (streamworld_outer.h)
 };
 // The `win` probe's waves (streamworld.cpp WinStep), looked at every tick. The foes that come together (no more of them for quietMs) are
 // one arrival: a wave when nobody but the struck was there, landed on the standing wave otherwise (what a transport drops). A wave stands
@@ -930,7 +931,8 @@ inline bool ParseProbe(const char* args,ProbeRequest& out,const char** why) {
             else if(key=="slots")r.slots=static_cast<int>(v);else if(key=="digs")r.digs=static_cast<int>(v);
             else if(key=="hold")r.hold=v;
             else if(key=="tow"){if(v!=0.0 && v!=1.0)return fail("racetrack: tow is 0 or 1");r.tow=static_cast<int>(v);}
-            else return fail("racetrack: unknown option (dist speed alt xh zh r slots digs hold tow)");
+            else if(key=="outer"){if(v!=0.0 && v!=1.0)return fail("racetrack: outer is 0 or 1");r.outer=static_cast<int>(v);}
+            else return fail("racetrack: unknown option (dist speed alt xh zh r slots digs hold tow outer)");
         }
         if(!(r.dist>0 && r.dist<=1e6) || !(r.speed>0 && r.speed<=2000) || !(r.alt>=0 && r.alt<=2000) || !(r.xh>=100) ||
            !(r.zh>=100) || !(r.r>=0 && r.r<=4096) || r.slots<2 || r.slots>kPoolSlots || r.digs<0 || r.digs>8 ||

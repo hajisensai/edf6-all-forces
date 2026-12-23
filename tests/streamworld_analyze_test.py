@@ -296,6 +296,7 @@ def stood(row):
 
 check(stood('3 BIGWORLD standing half=20580 top=32768 want=20580 resized=0: a streamed place') == [], 'the last place\'s worlds serve')
 check(all(len(stood(r)) == 1 for r in ('3 BIGWORLD standing half=65636 top=32768 want=20580 resized=0: a streamed place',
+                                       '3 BIGWORLD standing half=20580 top=20580 want=20580 resized=0: a streamed place',
                                        "3 BIGWORLD standing half=-1 top=-1 want=20580: the worlds' own bounds cannot be read: a streamed place",
                                        '3 BIGWORLD the physics world\'s bounds are +-20580 m, up to 32768 (were +-3000): a streamed place')),
       'worlds of another size, unreadable, or only said to be changed')

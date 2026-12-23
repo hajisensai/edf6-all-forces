@@ -172,7 +172,7 @@ target_sources(EDF6VehicleCrew PRIVATE src/terrain_destruct.cpp src/terrain_prop
 target_sources(EDF6VehicleCrew PRIVATE src/streamworld_shift.cpp)
 # The streamed world's terrain blocks: the pool moved under the player, shaped by the base ground and the edit table
 # (src/streamworld.cpp; the pure part src/streamworld_logic.h, tools/streamworld_check.cpp; docs/streamworld-re.md §9.8).
-target_sources(EDF6VehicleCrew PRIVATE src/streamworld.cpp)
+target_sources(EDF6VehicleCrew PRIVATE src/streamworld.cpp src/streamworld_outer.cpp)
 # The map objects probe, run only on the autopilot's `probe swobj` (src/streamworld_objects.cpp; the pure part
 # src/streamworld_objects_logic.h, tools/streamworld_objects_check.cpp; docs/streamworld-objects-re.md §4).
 target_sources(EDF6VehicleCrew PRIVATE src/streamworld_objects.cpp)

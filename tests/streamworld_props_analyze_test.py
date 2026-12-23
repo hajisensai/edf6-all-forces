@@ -124,7 +124,7 @@ def replace(old, new):
 STAND = '[00:00:05] SWPTEST stand buildings=40 parts=130 bodies=130 lacking=0 not_added=0 not_fixed=0 away=0 most_off=0.00 worst=0'
 # Every layer's ray at a wall of layer 15, the ground (17) 9 m behind it, as the game's layer table has them.
 MEETS = world_fit.table()
-SIDE = ('[00:00:05] SWPTEST side id=21 side=0 from=(80.0,1.0,20.0) fixed=3.00 wall=15 map=3.00 building=3.00 wrong=none layers=' +
+SIDE = ('[00:00:05] SWPTEST side id=21 side=0 sides=1 from=(80.0,1.0,20.0) fixed=3.00 wall=15 map=3.00 building=3.00 wrong=none layers=' +
         ','.join(f'{n}:3.0:15' if 15 in MEETS[n] else f'{n}:9.0:17' for n in range(32) if 15 in MEETS[n] or 17 in MEETS[n]))
 GROUPS = '[00:00:05] SWPTEST groups body=000123 layer=6 filter=00038006 other=1 own=0 forced=1 tried=1'
 FALL = ['[00:00:31.000] SWPTEST storeys id=21 parts=5 record=900 registered=1 hit=1 at=(80.0,9.5,20.0) d=82',

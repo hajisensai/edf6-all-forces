@@ -475,6 +475,7 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST, place: bool = False) ->
 
 
 PLACE_HALF = 20580.0           # m: src/bigworld_logic.h kPlaceHalf
+PLACE_TOP = 32768.0         # m: ...and how high its physics world goes
 
 
 def packs_left(rows: list[str]) -> list[str]:
@@ -530,8 +531,8 @@ def place_problems(launch: list[str], place: str) -> list[str]:
     stood = [p for p in (parse(r, 'BIGWORLD standing') for r in launch if 'BIGWORLD standing half=' in r) if p]
     if not stood:
         out.append(f'{name}: the physics world\'s own size was never read back (BIGWORLD standing)')
-    elif stood[-1].get('half') != PLACE_HALF:
-        out.append(f'{name}: the physics world is +-{stood[-1].get("half")} m, not +-{PLACE_HALF:.0f}')
+    elif (stood[-1].get('half'), stood[-1].get('top')) != (PLACE_HALF, PLACE_TOP):
+        out.append(f'{name}: the physics world is +-{stood[-1].get("half")} m, up to {stood[-1].get("top")}, not +-{PLACE_HALF:.0f}, up to {PLACE_TOP:.0f}')
     out += packs_left(launch)
     bad = ('STREAMWORLD refused', 'umbra box is not finite', 'is in no open pack nor the map', 'no props (install All Forces again)')
     lost = [r for r in launch if 'SWPROP ready block=' in r and ' failed=0 ' not in r]
