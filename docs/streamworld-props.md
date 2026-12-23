@@ -4,13 +4,13 @@
 
 纯逻辑在 `src/streamworld_props_logic.h`（离线检查 `tools/streamworld_props_check.cpp`），表格式的 Python 侧在 `pylib/streamworld_props.py`（读 / 写 / 校验，规则与 C++ 一致，`tests/streamworld_props_test.py` 让两边读同一份字节对账），测试生成器 `tools/streamworld_props_gen.py`。
 
-## 1. 物件表 `Mods/MAP/<MAP>.PROPS`（SWPR v4）
+## 1. 物件表 `Mods/MAP/<MAP>.PROPS`（SWPR v5）
 
 安装期生成，运行时整份读入。小端，偏移从文件头算：
 
 | 段 | 内容 |
 |---|---|
-| 头 32 B | `SWPR`、u32 版本 4（v1..v3 拒收）、u32 模板数、u32 桶数、u32 物件数、u32 模板段字节数、u32 远景组数、u32 保留 0 |
+| 头 32 B | `SWPR`、u32 版本 5（v1..v4 拒收；v4 的部件 vec3 / vec4 读错了位置，整栋偏 16 m）、u32 模板数、u32 桶数、u32 物件数、u32 模板段字节数、u32 远景组数、u32 保留 0 |
 | 模板段 | 模板首尾相接，每个 16 字节对齐（见下） |
 | 桶 16 B/个 | i32 bx、i32 bz（`floor(世界坐标 / 1024)`，与地形块同一网格）、u32 首个物件、u32 个数；按 (bx, bz) 升序、不重复、不空，物件按桶序首尾相接、覆盖全部 |
 | 物件 48 B/个 | u64 id（稳定、唯一、非 0、最高位为 0：联机楼标识用 2^63 \| id，§9）、f64 x、f64 dy、f64 z、f32 yaw（弧度，[-π, π]，绕 +y）、f32 scale（只许 1.0：原版尺寸）、u16 模板、u16 flags 0、u32 远景组号 + 1（0＝不属于任何组）；桶内按 id 升序 |
@@ -19,7 +19,7 @@
 **模板**＝一个原版地图记录的完整形状，表里自带，运行时只靠表就能拼出碎片，不读包里的 mapb / mapo：
 
 - 头 856 B：u32 大小、u32 部件数（1..64）、u32 SGO 字节数、i32 def 类型（def +0）、f32 耐久（def +0x18）、f32 条目 +0xC、u32 轮廓点数（0 或 3..16）、u32 结构字节数（0＝无，§9）；48 B 名字（ASCII `[A-Za-z0-9_.-]`，表内唯一）；64 个 UTF-16 单元的 def 名；0x48 B 原版记录（def / 位置 / 链表 +0x2C / GUID +0x34 清零，由插件写）；3×64 UTF-16 的 map.mapo 条目名（+0x10 `_gr` 地面模型、+0x14 其碰撞、+0x18）；16×(f32 x, y, z) 轮廓点（模板自身坐标系：物件 yaw 之前、从底面起，|分量| ≤ 1000，未用的槽 0）。
-- 每个部件 816 B：i32 kind、f32 +0x1C / +0x24 / +0x2C、u32 向量标志（bit0 +0xC vec3、bit1 +0x10 vec4）、vec3、vec4、6×64 UTF-16 名字（+4 碰撞、+0x14 `_hk` 模型、+0x18 `_hk` 碰撞、+0x20 模型、+0x28 / +0x30 LOD）。
+- 每个部件 816 B：i32 kind、f32 +0x1C / +0x24 / +0x2C、u32 向量标志（bit0 +0xC vec3、bit1 +0x10 vec4）、vec3（部件在本物件坐标系里的平移，画面和刚体都乘它；生成的楼恒 0）、vec4、6×64 UTF-16 名字（+4 碰撞、+0x14 `_hk` 模型、+0x18 `_hk` 碰撞、+0x20 模型、+0x28 / +0x30 LOD）。
 - 然后是整份 SGO（`sgo.read` / `sgo.write` 重排过，自带偏移），再是结构（§9，可无），最后补 0 到 16 对齐。
 
 取舍：
@@ -181,11 +181,12 @@ python tests/autopilot/streamworld_props_run.py [--dist 100000] [--speed 200] [-
 | 地面开关 | 不判，只供定位：地图的导航图到位或换了一张时记一行 `SWPROP ground graphs= opened= standing= not_in_every_graph=`，此时按状态表整张重放。导航图没到位时站着的楼不标「地面变了」（那个标记整个任务不撤，会让士兵一直走栅格）；开地成功了才记账，AI 管理器不在时下次再开。换图按元数据指针加一个局序号（取新表、任务重置各加一）认，同一地址上的新图也认得出；开过的记录不忘，同一张图留到下一局时会关回去。`0xEC160` 特征不符时只记一行 `AIGROUND refused`，开地从此关闭，不再逐 tick 重试 |
 | 部件 | 被打掉的部件在之后的 replay 的 omit 里 |
 | 内存 | racetrack 的 `SWMEM phase=lap` commit：第 2 圈起逐圈差的中位数 ≤ 1 MB，至少 6 个差；最大单步只报告不判（测试场自己有一次性约 62 MB 台阶） |
-| 逐层坍塌 | `storeys=1`（带 `--place` 时默认）：玩家附近一栋至少 3 层的楼被打掉最下层，`BUILDING` 日志按裂开、从低到高分批放下、粉尘、原版碎块判，终态记进 `SWPROP state`。爆心用地图射线找到一面墙、放在墙外 1 m（`src/streamworld_fall_logic.h`；楼的碰撞只有外壳，轮廓中心下方可能离每面墙都超出 3.2 m）。3 s 内没有新的塌落状态时，在另一面墙外再打一发并记 `SWPTEST storeys again`；判据仍按第一发判，只多说明第二发塌没塌 |
+| 逐层坍塌 | `storeys=1`（带 `--place` 时默认）：玩家附近一栋至少 3 层的楼被打掉最下层，`BUILDING` 日志按裂开、从低到高分批放下、粉尘、原版碎块判，终态记进 `SWPROP state`。爆心用地图射线找到一面墙、放在墙外 1 m（`src/streamworld_fall_logic.h`；楼的碰撞只有外壳，轮廓中心下方可能离每面墙都超出 3.2 m）。3 s 内没有新的塌落状态时，在另一面墙外再打一发并记 `SWPTEST storeys again`；判据仍按第一发判，只多说明第二发塌没塌。打之前记这栋楼每个刚体一行 `SWPTEST body part= body= added= kind= layer= at= off=`，每面墙一行 `SWPTEST side`（`fixed` / `map` / `building` 三种射线的米数，`layers=` 是 0–31 层逐层再打一次，命中的层和米数） |
+| 站位 | `storeys=1` 时：走位开始前看一遍已挂的每栋多层楼，`SWPTEST stand buildings= bodies= not_added= not_fixed= away= most_off= worst=`。每个刚体都已进物理世界（不算还在排队的）、是固定体、位置就是楼在表里的位置（差 ≤ 0.05 m）；任一不满足不通过 |
 | 走位 | `SWPTEST path` 的 walkers > 0、arrived = walkers、inside = 0（下文） |
 | 卡住 | 最后一条 summary 的 stuck = 0 |
 
-走位判据（`probe swprops walk=N`，跑法默认 3；`src/streamworld_walk.cpp`，纯逻辑 `src/streamworld_walk_logic.h`）：跑道开始前，等近处物件挂齐，在离玩家最近的 N 栋独立物件（轮廓短边 ≥ 6 m、长边 ≤ 60 m，四周 5 m 内没有别的物件）两侧各造一名支援兵（离轮廓 = 移动命令的到达半径 `NpcOrderReach`（6 m + NpcGuardRadius / 2，默认约 13 m）+ 3 m，两端也不落在别的物件里；2026-12-22 之前只有 4 m，人还没过楼命令就算完成、在楼前站岗，6 人里 5 个这样停下被判成没到；到达判据同一个半径 + 1 m），用地图面板的移动命令让他走到对面。直线必然穿过轮廓。每帧判他跟着的路径（原版导航网格的拐点，或插件栅格寻路的路点，取当时在用的那个）每一段和他的站位；深入轮廓超过 1 m、且该点头顶有楼（地图射线从楼顶往下打，停在脚下高度 + 1.5 m 以上）算 inside。轮廓是可见部件的外盒：屋檐和招牌会伸到人行道上方，L 形楼的凹口也在盒里而那里是空地，所以盒内还要问头顶（2026-12-23 前只看盒子）。最多 90 s，走完撤掉士兵，跑道才开始。日志是每人一行 `SWPTEST walker id= arrived= left= points= inside= deepest= navmesh= grid= body= at= goal= path= changed= searches=`（navmesh / grid 是各走法的帧数；body 是人自己站得最深的一次，与路径线段分开；path 是原版寻路最后的答复，searches 是搜路失败后插件让它重搜的次数），第一次进轮廓时另记 `SWPTEST leg inside`（人在哪、是哪一段、当时走的哪套）和汇总 `SWPTEST path asked= walkers= arrived= lost= points= inside=`。这条只判士兵；敌人没有单独造来走：它们用同一套原版寻路代理和同两个 ai::World，障碍是否进了 world 由上表 `in_world` 判。
+走位判据（`probe swprops walk=N`，跑法默认 3；`src/streamworld_walk.cpp`，纯逻辑 `src/streamworld_walk_logic.h`）：跑道开始前，等近处物件挂齐，在离玩家最近的 N 栋独立物件（轮廓短边 ≥ 6 m、长边 ≤ 60 m，四周 5 m 内没有别的物件）两侧各造一名支援兵（离轮廓 = 移动命令的到达半径 `NpcOrderReach`（6 m + NpcGuardRadius / 2，默认约 13 m）+ 3 m，两端也不落在别的物件里；2026-12-22 之前只有 4 m，人还没过楼命令就算完成、在楼前站岗，6 人里 5 个这样停下被判成没到；到达判据同一个半径 + 1 m），用地图面板的移动命令让他走到对面。直线必然穿过轮廓。每帧判他跟着的路径（原版导航网格的拐点，或插件栅格寻路的路点，取当时在用的那个）每一段和他的站位；深入轮廓超过 1 m、且该点头顶有楼（地图射线从楼顶往下打，停在脚下高度 + 1.5 m 以上）算 inside。轮廓是可见部件的外盒：屋檐和招牌会伸到人行道上方，L 形楼的凹口也在盒里而那里是空地，所以盒内还要问头顶（2026-12-23 前只看盒子）。最多 90 s，走完撤掉士兵，跑道才开始。日志是每人一行 `SWPTEST walker id= arrived= left= points= inside= deepest= navmesh= grid= body= at= goal= path= changed= searches=`（navmesh / grid 是各走法的帧数；body 是人自己站得最深的一次，与路径线段分开；path 是原版寻路最后的答复，searches 是搜路失败后插件让它重搜的次数），第一次进轮廓时另记 `SWPTEST leg inside`（人在哪、是哪一段、当时走的哪套）和汇总 `SWPTEST path asked= walkers= arrived= lost= points= inside=`。没走到的（或 inside > 0 的）另记 `SWPTEST stuck`：站位、`cut`（每张导航图里都有这栋楼自己的地面），再各一行 `ray=under / over / next / goal`：脚下、头顶、朝下一个拐点、朝目标的第一个命中，带刚体号、层、动静和它是哪个物件的（`owner`，0 = 地形或单位）。这条只判士兵；敌人没有单独造来走：它们用同一套原版寻路代理和同两个 ai::World，障碍是否进了 world 由上表 `in_world` 判。
 
 ## 8. 分级：近处单栋 + 远景合并低模（SWPR v3）
 

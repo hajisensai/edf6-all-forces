@@ -89,29 +89,39 @@ inline std::uint64_t PartCount(const void* preload) noexcept {
 }
 // A Structure Preload's own bodies in the physics world: each part's havok_Body (the part's start) collision entries,
 // the inline first one (Info +0x18, its body handle +0x98, filled when its first qword is) and the list at +0xA8 (node
-// +0 next, Info +0x10, body handle Info +0x80), each 0x17E720 finds in the world. (streamworld_objects.cpp the same.)
-inline int OwnBodies(const void* preload) noexcept {
-    constexpr std::size_t kFirstEntry=0x18,kFirstEntryBody=0x98,kBodyEntries=0xA8,kNodeInfo=0x10,kInfoBody=0x80;
-    constexpr std::uint64_t kMostEntries=4096;
+// +0 next, Info +0x10, body handle Info +0x80). (streamworld_objects.cpp the same.)
+template<class F> void EachBody(const void* preload,F&& f) noexcept {   // f(part, body handle)
+    constexpr std::size_t kInlineEntry=0x18,kInlineBody=0x98,kEntryList=0xA8,kEntryInfo=0x10,kEntryBody=0x80;
+    constexpr std::uint64_t kMostListed=4096;
     const std::uint64_t n=PartCount(preload);
-    if(!n)return 0;
+    if(!n)return;
     const auto parts=At<const unsigned char*>(preload,kPreloadParts);
-    if(!parts || !Readable(parts,static_cast<std::size_t>(n)*kPartStride))return 0;
-    const auto inWorld=reinterpret_cast<InWorldFn>(image+kInWorld);
-    int bodies=0;
+    if(!parts || !Readable(parts,static_cast<std::size_t>(n)*kPartStride))return;
     for(std::uint64_t k=0;k<n;++k) {
         const unsigned char* const body=parts+k*kPartStride;
-        const void* const first=At<const void*>(body,kFirstEntry) ? At<const void*>(body,kFirstEntryBody) : nullptr;
-        if(first && inWorld(first))++bodies;
-        const auto head=At<const unsigned char*>(body,kBodyEntries);
+        const void* const first=At<const void*>(body,kInlineEntry) ? At<const void*>(body,kInlineBody) : nullptr;
+        if(first)f(k,first);
+        const auto head=At<const unsigned char*>(body,kEntryList);
         if(!head)continue;
         std::uint64_t seen=0;
-        for(auto node=At<const unsigned char*>(head,0);node && node!=head && seen<kMostEntries;node=At<const unsigned char*>(node,0),++seen) {
-            const void* const handle=At<const void*>(node,kNodeInfo+kInfoBody);
-            if(handle && inWorld(handle))++bodies;
+        for(auto node=At<const unsigned char*>(head,0);node && node!=head && seen<kMostListed;node=At<const unsigned char*>(node,0),++seen) {
+            const void* const handle=At<const void*>(node,kEntryInfo+kEntryBody);
+            if(handle)f(k,handle);
         }
     }
+}
+// How many of them 0x17E720 finds in the world, or waiting to be let in.
+inline int OwnBodies(const void* preload) noexcept {
+    const auto inWorld=reinterpret_cast<InWorldFn>(image+kInWorld);
+    int bodies=0;
+    EachBody(preload,[&](std::uint64_t,const void* handle){if(inWorld(handle))++bodies;});
     return bodies;
+}
+// A handle's body id, and whether the world has let it in (0x17E720's first question alone: one still waiting stops nothing).
+inline std::uint32_t BodyId(const void* handle) noexcept { return At<std::uint32_t>(handle,0xF0)&0xFFFFFFu; }
+inline bool BodyAdded(const void* handle) noexcept {
+    void* const world=At<unsigned char*>(At<const unsigned char*>(handle,0x100),0x58)+0x20;
+    return reinterpret_cast<int(__fastcall*)(void*,std::uint32_t)>(At<void* const*>(world,0)[0x70/8])(world,At<std::uint32_t>(handle,0xF0))!=0;
 }
 // Bit k: render object k (+0xC0 / +0x180 / +0x240) registered with umbra (drawn; 0x11B2870 reads the handle).
 inline unsigned RenderRegistered(const void* preload) noexcept {

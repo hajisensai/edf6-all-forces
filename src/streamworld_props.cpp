@@ -1999,6 +1999,48 @@ void JumpClose(bool cut) noexcept {
         static_cast<unsigned long long>(lastAt ? lastAt-probe.jumpFrom : 0),cut && probe.missNow ? 1 : 0);
     probe.jumpOpen=false;
 }
+// The single whose own body that is, 0: none here (the terrain, a unit).
+std::uint64_t BodyOwner(std::uint32_t body) {
+    std::uint64_t id=0;
+    for(const auto& kv:blocks)
+        for(const Item& it:kv.second->items)
+            if(!id && it.st==St::kPlaced)
+                ms::EachBody(it.preload.ptr,[&](std::uint64_t,const void* handle){if(ms::BodyId(handle)==body)id=ItemId(it);});
+    return id;
+}
+// A standing building's bodies against its place in the table: its slabs' meshes are in the building's own frame, so each body
+// stands at the object's position itself. `each` a row a body.
+struct Stand { int bodies=0,added=0,fixed=0; double off=0.0; };   // off: m of the furthest
+Stand StandOf(const Item& it,bool each) {
+    Stand s;
+    ms::EachBody(it.preload.ptr,[&](std::uint64_t part,const void* handle) {
+        HavokBody b;
+        const std::uint32_t id=ms::BodyId(handle);
+        const bool added=ms::BodyAdded(handle),live=HavokBodyAt(id,&b);
+        const double dx=b.at[0]-it.pos[0],dy=b.at[1]-it.pos[1],dz=b.at[2]-it.pos[2],off=live ? std::sqrt(dx*dx+dy*dy+dz*dz) : 0.0;
+        ++s.bodies;s.added+=added ? 1 : 0;s.fixed+=live && std::strcmp(b.kind,"fixed")==0 ? 1 : 0;s.off=(std::max)(s.off,off);
+        if(each)Log("SWPTEST body id=%llu part=%llu body=%06X added=%d kind=%s layer=%u filter=%08X at=(%.2f,%.2f,%.2f) off=%.2f",
+            static_cast<unsigned long long>(ItemId(it)),static_cast<unsigned long long>(part),id,added ? 1 : 0,b.kind,b.filter&0x1Fu,b.filter,
+            b.at[0],b.at[1],b.at[2],off);
+    });
+    return s;
+}
+// `SWPTEST stand`: every building of storeys standing here, judged by the analyzer: none away from its place, each body in.
+void SayStand() {
+    constexpr double kOff=0.05;   // m
+    int buildings=0,bodies=0,out=0,moving=0,away=0;
+    double most=0.0;
+    std::uint64_t worst=0;
+    for(const auto& kv:blocks)
+        for(const Item& it:kv.second->items) {
+            if(it.isFar || it.st!=St::kPlaced || it.build.destroyed || it.fell || !ms::Alive(it.object.ctrl) || !table->Structure(table->PropAt(it.index).tpl))continue;
+            const Stand s=StandOf(it,false);
+            ++buildings;bodies+=s.bodies;out+=s.bodies-s.added;moving+=s.bodies-s.fixed;away+=s.off>kOff ? 1 : 0;
+            if(s.off>most){most=s.off;worst=ItemId(it);}
+        }
+    Log("SWPTEST stand buildings=%d bodies=%d not_added=%d not_fixed=%d away=%d most_off=%.2f worst=%llu",buildings,bodies,out,moving,away,most,
+        static_cast<unsigned long long>(worst));
+}
 // The standing props with an obstacle in the AI's worlds, their outlines where they stand.
 std::vector<swwalk::Prop> WalkProps() {
     std::vector<swwalk::Prop> out;
@@ -2010,6 +2052,7 @@ std::vector<swwalk::Prop> WalkProps() {
             swwalk::Prop p;
             p.id=table->PropAt(it.index).id;
             p.top=p.foot=it.pos[1];
+            p.cut=GraphsOf().Have(it.index).all;
             std::vector<swwalk::Point> flat;
             for(std::uint32_t i=0;i<n;++i) {
                 flat.push_back({pts[i*3],pts[i*3+2]});
@@ -2036,6 +2079,30 @@ swfall::Shot WallShot(const swwalk::Outline& o,const float* by,std::size_t skip,
         float hit[3];
         return MapFixedRay(from,to,hit)<0.0f ? -1.0 : std::hypot(static_cast<double>(hit[0]-from[0]),static_cast<double>(hit[2]-from[2]));
     });
+}
+// Each side of the building as every ray sees it, from kFrom outside it to its far side: the metres to the first hit of the map's
+// ray past moving bodies (what the burst is placed by), the map's, the buildings', and the layers whose plain ray meets anything.
+void SaySides(std::uint64_t id,const swwalk::Outline& o,float foot) {
+    const std::size_t n=o.hull.size();
+    double cx=0.0,cz=0.0;
+    for(const auto& p:o.hull){cx+=p.x/static_cast<double>(n);cz+=p.z/static_cast<double>(n);}
+    for(std::size_t k=0;k<n;++k) {
+        const auto a=o.hull[k],b=o.hull[(k+1)%n];
+        const double mx=(a.x+b.x)*0.5,mz=(a.z+b.z)*0.5,len=(std::max)(1.0e-3,std::hypot(cx-mx,cz-mz)),ux=(cx-mx)/len,uz=(cz-mz)/len;
+        const float from[3]={static_cast<float>(mx-ux*swfall::kFrom),foot+kWallRayY,static_cast<float>(mz-uz*swfall::kFrom)};
+        const float to[3]={static_cast<float>(mx+ux*2.0*len),foot+kWallRayY,static_cast<float>(mz+uz*2.0*len)};
+        float hit[3];
+        char layers[256]="";
+        int used=0;
+        std::uint32_t body=0xFFFFFFu;
+        for(std::uint32_t layer=0;layer<32;++layer) {
+            const float d=LayerRay(from,to,layer,hit,&body);
+            if(d>=0.0f && used<230)used+=std::snprintf(layers+used,sizeof layers-static_cast<std::size_t>(used),"%s%u:%.1f",used ? "," : "",layer,d);
+        }
+        const float fixed=MapFixedRay(from,to,hit),map=MapRay(from,to,hit),building=BuildingRay(from,to,hit);
+        Log("SWPTEST side id=%llu side=%zu from=(%.1f,%.1f,%.1f) fixed=%.2f map=%.2f building=%.2f layers=%s",static_cast<unsigned long long>(id),k,
+            from[0],from[1],from[2],fixed,map,building,used ? layers : "none");
+    }
 }
 bool FallStep() {
     const ULONGLONG now=GameMs();
@@ -2093,6 +2160,8 @@ bool FallStep() {
     TraceBuildingCollapse(true);
     probe.hitId=tp.id;
     probe.hitStates=BuildingCollapseStates();
+    StandOf(*best,true);
+    SaySides(tp.id,outline,best->pos[1]);
     const swfall::Shot shot=WallShot(outline,p,static_cast<std::size_t>(-1),best->pos[1]);
     probe.hitNext=shot.found ? WallShot(outline,p,shot.side,best->pos[1]) : swfall::Shot{};
     probe.hitY=best->pos[1]+kFallY;
@@ -2116,7 +2185,8 @@ bool WalkStep() {
         if(nearMissing || !lead.have)probe.calmAt=0;
         else if(!probe.calmAt)probe.calmAt=now;
         if(!(probe.calmAt && now-probe.calmAt>=kWalkCalmMs) && now-probe.began<kWalkWaitMs)return true;
-        probe.walks=probe.req.walk>0 && swwalk::Start(WalkProps(),probe.req.walk);
+        SayStand();
+        probe.walks=probe.req.walk>0 && swwalk::Start(WalkProps(),probe.req.walk,&BodyOwner);
         over=!probe.walks;
     }
     if(!over)return true;

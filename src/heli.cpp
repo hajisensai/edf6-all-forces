@@ -389,20 +389,24 @@ const Signature kBodySignatures[]={
     {kBodyMotionType,{0x8B,0x48,0x54,0xF6,0xC1,0x01,0x74,0x04,0x33,0xC0},10},
 };
 bool bodyOk=false;
-mapfloor::Body BodyKind(std::uint32_t id) noexcept {
-    if(!bodyOk)return mapfloor::Body::unknown;
+// The world's body of that id, null when there is none (or the world is not as read).
+const unsigned char* FindBody(std::uint32_t id) noexcept {
+    if(!bodyOk)return nullptr;
     const auto g=At<unsigned char*>(image,kHavokGlobal);
-    if(!Readable(g,0x70))return mapfloor::Body::unknown;
+    if(!Readable(g,0x70))return nullptr;
     const auto holder=At<unsigned char*>(g,0x68);
-    if(!holder || !Readable(holder+0x20,kWorldBodyCount+4))return mapfloor::Body::unknown;
+    if(!holder || !Readable(holder+0x20,kWorldBodyCount+4))return nullptr;
     const unsigned char* world=holder+0x20;
-    if(At<const unsigned char*>(world,0)!=image+kWorldVtbl)return mapfloor::Body::unknown;
+    if(At<const unsigned char*>(world,0)!=image+kWorldVtbl)return nullptr;
     const std::uint32_t index=id&0xFFFFFFu;
     const auto bodies=At<const unsigned char*>(world,kWorldBodies);
-    if(index==0xFFFFFFu || index>=At<std::uint32_t>(world,kWorldBodyCount) || !bodies)return mapfloor::Body::unknown;
+    if(index==0xFFFFFFu || index>=At<std::uint32_t>(world,kWorldBodyCount) || !bodies)return nullptr;
     const unsigned char* b=bodies+static_cast<std::size_t>(index)*kBodySize;
-    if(!Readable(b+kBodyId,8) || (At<std::uint32_t>(b,kBodyId)&0xFFFFFFu)!=index)return mapfloor::Body::unknown;
-    return mapfloor::BodyOf(At<std::uint32_t>(b,kBodyFlags));
+    return Readable(b,kBodySize) && (At<std::uint32_t>(b,kBodyId)&0xFFFFFFu)==index ? b : nullptr;
+}
+mapfloor::Body BodyKind(std::uint32_t id) noexcept {
+    const unsigned char* const b=FindBody(id);
+    return b ? mapfloor::BodyOf(At<std::uint32_t>(b,kBodyFlags)) : mapfloor::Body::unknown;
 }
 
 // Water (docs/water-re.md): not map geometry (a layer-22 ray over the sea finds the seabed) but trigger
@@ -4413,6 +4417,17 @@ float AircraftObstacleRay(const float* a,const float* b,const void* aircraft,con
     return obstacle::NearestHull(object,hit,
         [&](float* point,std::uint32_t* body) {return CastRay(a,b,point,false,nullptr,kMapLayer,nullptr,body);},
         [](std::uint32_t id) {return BodyKind(id)==mapfloor::Body::moving;});
+}
+bool HavokBodyAt(std::uint32_t id,HavokBody* out) noexcept {
+    constexpr std::size_t kPlace=0x30,kFilter=0x8C;   // hknpBody: its transform's translation, its filter info (0x11B1240)
+    const unsigned char* const b=FindBody(id);
+    if(!b)return false;
+    const mapfloor::Body kind=mapfloor::BodyOf(At<std::uint32_t>(b,kBodyFlags));
+    if(kind==mapfloor::Body::unknown)return false;
+    out->id=id&0xFFFFFFu;out->filter=At<std::uint32_t>(b,kFilter);
+    std::memcpy(out->at,b+kPlace,sizeof out->at);
+    out->kind=kind==mapfloor::Body::fixed ? "fixed" : "moving";
+    return true;
 }
 float LayerRay(const float* a,const float* b,std::uint32_t filter,float* hit,std::uint32_t* body) noexcept {
     if(!rayOk)return -1.0f;

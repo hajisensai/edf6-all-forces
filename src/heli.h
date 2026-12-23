@@ -72,6 +72,10 @@ float BuildingRay(const float* a,const float* b,float* hit) noexcept;
 // hitpredict.cpp: the nearest object body along a->b (the bullets' object layer 11), metres or -1; `body` its id.
 float ObjectRay(const float* a,const float* b,float* hit,std::uint32_t* body) noexcept;
 float AircraftObstacleRay(const float* a,const float* b,const void* aircraft,const void* intentionalTarget,float* hit) noexcept;
+// One Havok body of the physics world as it stands (the probes' reports): its filter info (the layer its low five bits), its
+// place, "fixed" / "moving". False: no live body of that id, or the world is not as read.
+struct HavokBody { std::uint32_t id=0,filter=0; float at[3]{}; const char* kind="none"; };
+bool HavokBodyAt(std::uint32_t id,HavokBody* out) noexcept;
 // gravity.cpp: the same on another collision layer's filter (`filter`: the layer number, docs/raycast-re.md §3; layer 15 meets
 // the ragdolls, vehicles, containers and debris, docs/gravity-re.md §4), metres or -1; `body` its id.
 float LayerRay(const float* a,const float* b,std::uint32_t filter,float* hit,std::uint32_t* body) noexcept;

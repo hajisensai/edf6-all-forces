@@ -13,6 +13,7 @@
 #include "support_call.h"
 #include "support_soldier.h"
 #include <Windows.h>
+#include <algorithm>
 #include <cmath>
 
 namespace crew::swwalk {
@@ -34,11 +35,14 @@ struct Walker {
     float at[3]{};
     NpcRoute route{"unasked",false,0};
     bool insideSaid=false;
+    float next[3]{};                          // the path's next corner when last asked (hasNext)
+    bool hasNext=false;
 };
 std::vector<Prop> props;
 std::vector<Walker> walkers;
 ULONGLONG began=0;
 int asked=0;
+OwnerFn ownerOf=nullptr;
 
 bool Ground(const Prop& p,Point at,float* out) noexcept {
     const float a[3]={static_cast<float>(at.x),static_cast<float>(p.top)+2.0f,static_cast<float>(at.z)};
@@ -94,7 +98,9 @@ void Step(Walker& w,ULONGLONG ms) noexcept {
     float path[kMostPoints*3];
     bool navmesh=false;
     const int n=NpcPathPoints(h,path,kMostPoints,&navmesh);
+    w.hasNext=n>0;
     if(n<=0)return;
+    std::memcpy(w.next,path,sizeof w.next);
     ++(navmesh ? w.navmesh : w.grid);
     Point last=at;
     float lastY=pos[1];
@@ -110,10 +116,38 @@ void Step(Walker& w,ULONGLONG ms) noexcept {
         last=next;lastY=path[i*3+1];
     }
 }
+// What the map's layer has along a->b, whatever it is: how far, the body, how it stands and whose it is.
+void SayRay(const Walker& w,const char* what,const float* a,const float* b) noexcept {
+    constexpr std::uint32_t kMapLayer=0x16;
+    float hit[3]{};
+    std::uint32_t id=0xFFFFFFu;
+    const float d=LayerRay(a,b,kMapLayer,hit,&id);
+    HavokBody body;
+    if(d>=0.0f)HavokBodyAt(id,&body);
+    Log("SWPTEST stuck ray=%s id=%llu d=%.2f hit=(%.1f,%.1f,%.1f) body=%06X kind=%s layer=%u owner=%llu",what,
+        static_cast<unsigned long long>(props[w.prop].id),d,hit[0],hit[1],hit[2],id,body.kind,body.filter&0x1Fu,
+        static_cast<unsigned long long>(d>=0.0f && ownerOf ? ownerOf(id) : 0));
+}
+// Why one is where it is: the ground under it, what is over it, and at its waist what is before it on its way and at its goal.
+void SayStuck(const Walker& w) noexcept {
+    const Prop& p=props[w.prop];
+    Log("SWPTEST stuck id=%llu at=(%.1f,%.1f,%.1f) goal=(%.1f,%.1f,%.1f) path=%s next=%d inside=%.2f cut=%d",static_cast<unsigned long long>(p.id),
+        w.at[0],w.at[1],w.at[2],w.goal[0],w.goal[1],w.goal[2],w.route.path,w.hasNext ? 1 : 0,
+        Depth(p.outline,{w.at[0],w.at[2]}),p.cut ? 1 : 0);
+    constexpr float kWaist=1.0f;
+    const float waist[3]={w.at[0],w.at[1]+kWaist,w.at[2]};
+    const float under[3]={w.at[0],w.at[1]-3.0f,w.at[2]},sky[3]={w.at[0],(std::max)(static_cast<float>(p.top),w.at[1])+30.0f,w.at[2]};
+    SayRay(w,"under",waist,under);
+    SayRay(w,"over",sky,waist);
+    if(w.hasNext){const float to[3]={w.next[0],w.next[1]+kWaist,w.next[2]};SayRay(w,"next",waist,to);}
+    const float to[3]={w.goal[0],w.goal[1]+kWaist,w.goal[2]};
+    SayRay(w,"goal",waist,to);
+}
 }  // namespace
 
-bool Start(std::vector<Prop> all,int crossings) noexcept {
+bool Start(std::vector<Prop> all,int crossings,OwnerFn owner) noexcept {
     walkers.clear();
+    ownerOf=owner;
     props=std::move(all);
     asked=crossings;
     began=GameMs();
@@ -160,6 +194,7 @@ bool Tick() noexcept {
             static_cast<unsigned long long>(props[w.prop].id),w.arrived,w.lost,w.ordered,
             static_cast<unsigned long long>((w.doneAt ? w.doneAt : ms)-began),w.left,w.points,w.inside,w.deepest,w.navmesh,w.grid,
             w.body,w.at[0],w.at[1],w.at[2],w.goal[0],w.goal[2],w.route.path,w.route.changed ? 1 : 0,w.route.searches);
+        if(!w.lost && (!w.arrived || w.inside))SayStuck(w);
         if(!w.lost)DeleteSupportSoldier(w.who);
     }
     Log("SWPTEST path asked=%d walkers=%zu arrived=%d lost=%d points=%d inside=%d",asked,walkers.size(),arrived,lost,points,inside);

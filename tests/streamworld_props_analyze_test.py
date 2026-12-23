@@ -120,6 +120,7 @@ def replace(old, new):
     return lambda rows: [x.replace(old, new) for x in rows]
 
 
+STAND = '[00:00:05] SWPTEST stand buildings=40 bodies=130 not_added=0 not_fixed=0 away=0 most_off=0.00 worst=0'
 FALL = ['[00:00:31.000] SWPTEST storeys id=21 parts=5 record=900 registered=1 hit=1 at=(80.0,9.5,20.0) d=82',
         '[00:00:31.100] BUILDING CRACK record=900 parts=2 band=1/2 tips=0 due=+200ms y=3.10',
         '[00:00:31.100] BUILDING FX record=900 kind=0 at=(80.0,12.0,20.0) mass=900 speed=0.0',
@@ -133,7 +134,7 @@ FALL = ['[00:00:31.000] SWPTEST storeys id=21 parts=5 record=900 registered=1 hi
 def with_fall(change=lambda rows: rows):
     rows = [x.replace('settle=60 walk=2', 'settle=60 walk=2 storeys=1') for x in good()]
     at = next(i for i, x in enumerate(rows) if 'SWPTEST path' in x) + 1
-    return rows[:at] + change(list(FALL)) + rows[at:]
+    return rows[:at - 6] + [STAND] + rows[at - 6:at] + change(list(FALL)) + rows[at:]
 
 
 fell = verdict(with_fall())
@@ -151,6 +152,11 @@ for what, change in (('no building of storeys', lambda rows: ['[00:00:31.000] SW
                      ('a fall never recorded', lambda rows: [x for x in rows if 'SWPROP state' not in x])):
     got = verdict(with_fall(change))
     check(not got['ok'], f'{what} fails ({"; ".join(got["why"])[:120]})')
+for what, old, new in (('buildings 16 m off their place', 'away=0 most_off=0.00', 'away=40 most_off=16.00'), ('bodies not in the world', 'not_added=0', 'not_added=3'),
+                       ('bodies that move', 'not_fixed=0', 'not_fixed=3'), ('buildings without a body', 'bodies=130', 'bodies=0'), ('no building standing', 'buildings=40', 'buildings=0'),
+                       ('no word of where they stand', 'SWPTEST stand', 'SWPTEST none')):
+    got = verdict([x.replace(old, new) if x == STAND else x for x in with_fall()])
+    check(not got['ok'] and len(got['why']) == 1, f'{what} fails ({"; ".join(got["why"])[:120]})')
 # Hit again at another wall after a hit that did nothing: its fall is not the first's.
 AGAIN = '[00:00:31.050] SWPTEST storeys again id=21 hit=1 at=(70.0,9.5,20.0) side=2 wall=0.00: nothing came of the first'
 again = verdict(with_fall(lambda rows: rows[:1] + [AGAIN] + rows[1:]))

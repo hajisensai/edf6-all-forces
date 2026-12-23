@@ -15,6 +15,8 @@ docs/streamworld-props.md §7): the SWRUN racetrack (src/streamworld.cpp) recycl
                standing within MOST_JUMP_SETTLE_MS of it (missing_ms); one cut by the next jump sooner is a note;
   - walk       asked for (`probe swprops walk=N`, the runner's default): soldiers were sent across standing props, all of them
                got to the other side, and no point of a path they followed, nor they, came inside an outline (inside=0);
+  - stand      with storeys=1: every building of storeys standing near the start (SWPTEST stand) has its collision bodies in the
+               world, fixed, at its own place in the table;
   - storeys    asked for (`probe swprops storeys=1`, the runners' with a real place): one standing building of storeys hit in its
                lowest one falls storey by storey (building_shots.fall: the batches from the lowest up, dust, the stock's own
                pieces) and its state is recorded for the room (SWPROP state); no building to hit fails;
@@ -144,6 +146,17 @@ def analyze(rows: list[str]) -> dict:
 
     # --- a building of storeys hit in its lowest one ---
     if any(p.get('storeys') for p in _rows(rows, 'SWPTEST start')):
+        stand = _rows(rows, 'SWPTEST stand')
+        if not stand or not stand[-1].get('buildings'):
+            why.append('no building of storeys looked at where it stands (no SWPTEST stand)')
+        else:
+            p = stand[-1]
+            if not p.get('bodies', 0) >= p['buildings']:
+                why.append(f'{p["buildings"]} buildings of storeys with {p.get("bodies")} collision bodies')
+            why += [f'{p[k]} {what} (of {p.get("bodies")} bodies, {p["buildings"]} buildings; the furthest {p.get("most_off")} m, id {p.get("worst")})'
+                    for k, what in (('away', 'buildings stand away from their place in the table'), ('not_added', 'collision bodies the world has not let in'),
+                                    ('not_fixed', 'collision bodies that are not fixed')) if p.get(k, 1)]
+            notes.append(f'{p["buildings"]} buildings of storeys stand at their place, {p.get("bodies")} bodies')
         at = next((i for i, r in enumerate(rows) if 'SWPTEST storeys id=' in r), None)
         h = parse(rows[at], 'SWPTEST storeys') if at is not None else None
         if at is None or not h:
