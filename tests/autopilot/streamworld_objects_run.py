@@ -215,8 +215,8 @@ def collect_shots(rows: list[str], folder: str) -> list[str]:
     return out
 
 
-def judge_shots(rows: list[str], pack_dir: str, folder: str, row: list[tuple[str, float]]) -> bool:
-    """The shots judged (building_shots.judge): FAIL unless every slot's surveys / shots / photos of every stage are
+def judge_shots(rows: list[str], pack_dir: str, folder: str, row: list[tuple[str, float]]) -> bool | str:
+    """The shots judged (building_shots.judge): True, False, or what made them void (all else right; not a pass). FAIL unless every slot's surveys / shots / photos of every stage are
     there and every slot is ok; what is missing listed."""
     import building_shots
     report = building_shots.judge_pack(rows, pack_dir, folder, row)   # no probe data: FAIL with the reason, no judge
@@ -242,8 +242,11 @@ def judge_shots(rows: list[str], pack_dir: str, folder: str, row: list[tuple[str
         print('shots building 0 storey collapse:', {k: v for k, v in fall.items() if k != 'why'})
         for w in fall['why']:
             print(f'shots storey collapse: {w}')
-    print(f'shots: {"PASS" if report["ok"] else "FAIL"} ({folder})')
-    return report['ok']
+    for what in report.get('invalid', []):
+        print(f'shots void: {what}')
+    void = bool(report.get('void'))
+    print(f'shots: {"PASS" if report["ok"] else "INVALID" if void else "FAIL"} ({folder})')
+    return '; '.join(report['invalid']) if void else report['ok']
 
 
 def until_ended(log: str, start: int):
@@ -357,7 +360,7 @@ def main(argv: list[str]) -> int:
                      f'({pilot_log}):')
         lines += ['  ' + r for r in launch if 'SWOBJ' in r and 'refused' in r]
         ok = False
-    ok = ok and shots_ok
+    ok = ok and shots_ok is True
     if not ok:
         lines.append(f'the autopilot\'s probe rows ({pilot_log}):')
         lines += ['  ' + r for r in pilot_probe_rows(pilot_log)]
