@@ -33,6 +33,7 @@
 #include "streamworld_shift.h"
 #include "streamworld_turn_logic.h"
 #include "support_net.h"
+#include "objref.h"
 #include "nav_changes.h"
 #include "config.h"
 #include "debug_spawn.h"
@@ -1406,7 +1407,8 @@ struct Probe {
     bool tankSaid=false;        // its first sample checked against where it was placed
     int samples=0;
     bool win=false;             // WinStep due this tick
-    sw::WinWaves waves;
+    sw::WinWaves<WeakRef> waves;
+    double waveHp=0;            // of the foes coming
     // memory: committed MB when the ring was filled, at the hold's end, at each lap's end; publishes since the start; the
     // settling window (its first reading and when)
     double memFilled=0,memHeld=0,memLap=0,memWin=0;
@@ -2514,7 +2516,7 @@ void AwayStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexc
 // wave (WinWaves) stands kWinWaveMs, then its foes are given the stock's death (SendMessage 0x1DA480, a GameDamageInfo with the
 // forced flag 0x40, as commander.cpp KillLocalPlayer) once a second until none of them is left: the stock counts them and the
 // script decides. The soldier is kept at full HP meanwhile. Ends with the mission.
-constexpr ULONGLONG kWinWaveMs=20000,kWinHitMs=1000;
+constexpr ULONGLONG kWinWaveMs=20000,kWinHitMs=1000,kWinQuietMs=500;   // a transport's first drop: over 700 ms after its wave
 constexpr std::size_t kSendMessage=0x1DA480;
 const unsigned char kSendMessageHead[]={0x48,0x89,0x5C,0x24,0x18,0x57,0x48,0x83,0xEC,0x20,0x48,0x8B,0x01,0x48,0x8B,0xF9};
 void WinStep() {
@@ -2522,18 +2524,20 @@ void WinStep() {
     if(InSession()){ProbeStop("win: online");return;}
     if(!Matches(kSendMessage,kSendMessageHead,sizeof kSendMessageHead)){ProbeStop("win: the stock SendMessage is not as read");return;}
     if(h && !h[kDead])Put<float>(h,kHp,At<float>(h,kHpMax));
-    const ULONGLONG now=GameMs();
-    if(now-probe.lastMs<kWinHitMs)return;
     BattleScan scan{};
     std::vector<unsigned char*> living;
     scan.window=CurrentWindow();
     scan.living=&living;
     if(!ScanBattle(scan))return;   // the actor lists held by another thread: the next tick
-    probe.lastMs=now;
-    std::vector<unsigned char*> targets;
-    const auto next=probe.waves.Look(now,kWinWaveMs,living,targets);
-    if(next==sw::WinWaves::Do::kBegan)Log("SWWIN wave=%d foes=%zu hp=%.0f allies=%u",probe.waves.n,living.size(),scan.foeHp,scan.allies);
-    if(next!=sw::WinWaves::Do::kStrike)return;
+    std::vector<unsigned char*> came,targets;
+    decltype(probe.waves)::Arrival over;
+    const bool closed=probe.waves.Look(GameMs(),kWinWaveMs,kWinQuietMs,kWinHitMs,living,[](unsigned char* o){return WeakRef{ObjRef::Of(o)};},came,targets,over);
+    for(const unsigned char* o:came)probe.waveHp+=At<float>(o,kHp);
+    if(closed) {
+        Log("SWWIN %swave=%d foes=%zu hp=%.1f allies=%u",over.landed ? "landed " : "",over.wave,over.foes,probe.waveHp,scan.allies);
+        probe.waveHp=0;
+    }
+    if(targets.empty())return;
     for(unsigned char* o:targets) {
         alignas(16) unsigned char gdi[0x90]{};
         alignas(16) float hit[12]{};   // the one hit record: +0 the point, +0x10 (0,1,0,0)

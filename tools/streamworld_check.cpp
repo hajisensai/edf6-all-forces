@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstring>
 #include <set>
+#include <string>
 #include <vector>
 
 namespace {
@@ -401,24 +402,64 @@ void OwnGround() {
     Check(Same(Edits{}.Sample(1234.0,-567.0),Ground(1234.0,-567.0)),"no map ground: the test range's");
 }
 
-// The win probe's waves: the script makes the next within the second the last one falls in.
+// The win probe's waves, a look a frame (16 ms). A foe is its address and which object there it is.
+struct Foe { int serial=0; };
+struct FoeRef { const Foe* at=nullptr;int serial=0; bool Is(const Foe* o) const { return o==at && o->serial==serial; } };
+struct WinGame {
+    WinWaves<FoeRef> w;
+    std::vector<Foe> heap=std::vector<Foe>(256);
+    std::vector<Foe*> living,came,hit;
+    std::vector<std::string> said;
+    std::uint64_t now=1000;
+    int serial=0;
+    void Come(int first,int n) { for(int i=first;i<first+n;++i){heap[static_cast<std::size_t>(i)].serial=++serial;living.push_back(&heap[static_cast<std::size_t>(i)]);} }
+    // To the next strike, or `ms`; the living struck are left to the caller. Whether it struck.
+    bool Run(std::uint64_t ms) {
+        for(const std::uint64_t end=now+ms;now<end;) {
+            now+=16;
+            WinWaves<FoeRef>::Arrival a;
+            if(w.Look(now,20000,500,1000,living,[](const Foe* o){return FoeRef{o,o->serial};},came,hit,a))
+                said.push_back((a.landed ? "landed " : "")+std::to_string(a.wave)+":"+std::to_string(a.foes));
+            if(!hit.empty())return true;
+        }
+        return false;
+    }
+};
 void WinWaveChecks() {
-    int o[8]{};
-    WinWaves w;
-    std::vector<int*> hit;
-    using Do=WinWaves::Do;
-    const std::vector<int*> a{&o[0],&o[1]},b{&o[2],&o[3],&o[4]},boss{&o[5]};
-    Check(w.Look(1000,20000,{},hit)==Do::kNothing && w.Look(2000,20000,a,hit)==Do::kBegan && w.n==1,"win: a wave begins when it is seen");
-    Check(w.Look(21000,20000,a,hit)==Do::kNothing && w.Look(22000,20000,a,hit)==Do::kStrike && hit==a,"win: it stands its time, then is struck");
-    Check(w.Look(23000,20000,b,hit)==Do::kBegan && w.n==2 && hit.empty(),"win: the next, never having seen nobody between");
-    Check(w.Look(24000,20000,b,hit)==Do::kNothing && w.Look(43000,20000,b,hit)==Do::kStrike && hit==b,"win: it stands its own time");
-    Check(w.Look(44000,20000,{&o[4],&o[5]},hit)==Do::kStrike && w.n==2 && hit==std::vector<int*>{&o[4]},"win: one that lived is struck again alone");
-    Check(w.Look(45000,20000,boss,hit)==Do::kBegan && w.n==3,"win: then the ones that came meanwhile are the next");
-    Check(w.Look(65000,20000,boss,hit)==Do::kStrike && w.Look(66000,20000,{},hit)==Do::kNothing && w.Look(67000,20000,a,hit)==Do::kBegan && w.n==4,
-          "win: and after nobody, another");
-    std::vector<int*> more=a;
-    more.push_back(&o[6]);
-    Check(w.Look(80000,20000,more,hit)==Do::kNothing && w.n==4,"win: more landed by a transport in a standing wave is the same wave");
+    using Said=std::vector<std::string>;
+    {   // run 7 of 2026-12-23 as it was: the next wave made in the memory of 8 of the last one's, a tick after they fell
+        WinGame g;
+        g.Come(0,39);
+        const std::uint64_t t0=g.now;
+        Check(g.Run(30000) && g.hit.size()==39 && g.now-t0>=20000 && g.now-t0<20100,"win: a wave stands its 20 s, then all of it is struck");
+        g.living.clear();g.Come(31,32);
+        const std::uint64_t t1=g.now;
+        Check(g.Run(30000) && g.hit.size()==32 && g.now-t1>=20000,"win: the next one whole, though 8 of it are where 8 struck ones were");
+        g.living.clear();g.Come(100,22);
+        Check(!g.Run(2200),"win: the transports' wave stands");
+        g.Come(130,2);
+        Check(!g.Run(12500),"win: two dropped");
+        g.Come(140,1);
+        Check(!g.Run(2000),"win: one more");
+        g.Come(141,1);
+        Check(g.Run(30000) && g.hit.size()==26,"win: all of them struck together");
+        g.living.clear();
+        Check(!g.Run(1000),"win: nobody for a second");
+        g.Come(0,27);
+        Check(g.Run(30000) && g.hit.size()==27,"win: the leaders");
+        Check(g.said==Said{"1:39","2:32","3:22","landed 3:2","landed 3:1","landed 3:1","4:27"},"win: each wave of the script's own number, the drops told apart");
+    }
+    {   // a wave made over some ticks is one; one that lived is struck again alone, a second later
+        WinGame g;
+        for(int i=0;i<10;++i){g.Come(i*3,3);g.Run(48);}
+        Check(g.Run(30000) && g.hit.size()==30,"win: made over ten ticks, one wave");
+        g.living.resize(1);
+        const std::uint64_t t=g.now;
+        g.Come(50,5);
+        Check(g.Run(5000) && g.hit==std::vector<Foe*>{&g.heap[0]} && g.now-t>=1000 && g.now-t<1100,"win: one that lived is struck again alone, a second later");
+        g.living.erase(g.living.begin());
+        Check(g.Run(30000) && g.hit.size()==5 && g.said==Said{"1:30","2:5"},"win: what came meanwhile is the next wave");
+    }
 }
 
 void Runtime() {

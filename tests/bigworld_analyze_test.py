@@ -113,7 +113,34 @@ def waves_of(*foes):
 
 # 2026-12-23: 38, 32, 22, 27 were struck; the probe called the first three one wave.
 check(bool(ba.win(waves_of(38, 27), CLEAR, 'sakae')[0]), 'the transports\' wave unseen')
-check(ba.win(waves_of(38, 32, 22, 3, 27), CLEAR, 'sakae')[0] == [], 'what a transport dropped as it fell is no wave missing')
+check(ba.win(waves_of(38, 32, 22, 2, 27), CLEAR, 'sakae')[0] == [] and bool(ba.win(waves_of(38, 32, 22, 3, 27), CLEAR, 'sakae')[0]) and
+      bool(ba.win(waves_of(38, 32, 1, 22, 27), CLEAR, 'sakae')[0]), 'what the two transports dropped as they fell is no wave missing; nobody else drops')
+# Run 7 of 2026-12-23 (bigworld_run.log 14629-15472): 32 came and 8 of them were struck at once as the first wave's, in whose memory they
+# were made; the transports' 22 grew by 2, 1 and 1. As the probe said it then: not the script's; as it says the same battle now: right.
+RUN7 = [r for r in """[09:09:02.735] SWWIN armed
+[09:09:02.735] SWWIN wave=1 foes=39 hp=19665 allies=14
+[09:09:22.750] SWWIN hit wave=1 foes=39 of 39
+[09:09:23.742] SWWIN hit wave=1 foes=8 of 32
+[09:09:24.743] SWWIN wave=2 foes=24 hp=11322 allies=14
+[09:09:44.797] SWWIN hit wave=2 foes=24 of 24
+[09:09:45.798] SWWIN wave=3 foes=22 hp=9190 allies=14
+[09:10:05.835] SWWIN hit wave=3 foes=26 of 26
+[09:10:06.833] SWWIN wave=4 foes=27 hp=11165 allies=14
+[09:10:26.871] SWWIN hit wave=4 foes=27 of 27""".splitlines()]
+check(any('[39, 24, 22, 27]' in w for w in ba.win(RUN7, CLEAR, 'sakae')[0]), 'run 7 as it was said: a wave of 24')
+
+
+def told(*rows):
+    return ['1 SWWIN armed', *(f'2 SWWIN {"landed " if on else ""}wave={n} foes={k} hp=1.0 allies=14' for n, k, on in rows)]
+
+
+DROPS = ((1, 39, 0), (2, 32, 0), (3, 22, 0), (3, 2, 1), (3, 1, 1), (3, 1, 1), (4, 27, 0))
+check(ba.win(told(*DROPS), CLEAR, 'sakae')[0] == [] and '4 more landed' in ba.win(told(*DROPS), CLEAR, 'sakae')[1][0], 'run 7 told right: the drops apart from the wave')
+check(all(ba.win(told(*r), CLEAR, 'sakae')[0] for r in (
+    (*DROPS[:2], (2, 1, 1), *DROPS[2:]), (*DROPS, (4, 1, 1)), (*DROPS[:3], (3, 3, 1), DROPS[-1]), ((1, 39, 0), (2, 24, 0), (2, 8, 1), *DROPS[2:]))),
+      'landed on another wave, more at a time than there are transports, a wave made up of two arrivals')
+check(ba.win(told((1, 30, 0), (1, 12, 1), *DROPS[1:]), CLEAR, 'sakae')[0] == [] and bool(ba.win(told((1, 30, 0), (1, 11, 1), *DROPS[1:]), CLEAR, 'sakae')[0]),
+      'site a\'s flying ones come while it is watched')
 check(all(ba.win(waves_of(*w), CLEAR, 'sakae')[0] for w in ((30, 12, 32, 27), (38, 32, 22, 23), (38, 32, 20, 27), (38, 22, 32, 27))),
       'four waves, one of them not the script\'s: no transports, no leaders, the wrong order')
 check(ba.win([*WIN, '5 MAPPACK scene over: closed=6 still_open=4 of 32 slots'], CLEAR, 'sakae')[0] != [], 'packs still open when it was over')

@@ -296,16 +296,21 @@ def creep(rows: list[str]) -> tuple[list[str], list[str]]:
     return why, lines
 
 
-def scripted_waves(seen: list[int], theme: str) -> str | None:
-    """What is not right of the waves `seen` (their enemies, as they came) against the script's (tools/bigworld_mission.py), of one player at
-    some difficulty: sites b and c, the transports and the leaders came in that order, each of exactly its own number. (Site a's may have
-    lost some before the probe looked, and what a falling transport still dropped may stand between two.)"""
-    want = [[sizes[n] for n in ('bc', 'carriers', 'boss')] for sizes in (bigworld_mission.wave_sizes(theme, 1, d) for d in range(5))]
+def scripted_waves(seen: list[int], landed: list[tuple[int, int]], theme: str) -> str | None:
+    """What is not right of the waves `seen` (their enemies, as they came) and of what `landed` on a standing one (its wave from 1, how
+    many) against the script's (tools/bigworld_mission.py), of one player at some difficulty. Site a's first, less what it lost before the
+    probe looked (its flying ones may land on it); then sites b and c, the transports and the leaders, each of exactly its own number. Only
+    the transports drop more, one each at a time: on their own wave, or, as they fall, after it."""
+    drop = bigworld_mission.CARRIERS
+    want = [bigworld_mission.wave_sizes(theme, 1, d) for d in range(5)]
     for w in want:
-        left = iter(seen)
-        if all(n in left for n in w):
+        dropped = len(seen) - 4
+        if (dropped >= 0 and 0 < seen[0] <= w['a'] + w['a_air'] and seen[1:3] == [w['bc'], w['carriers']] and seen[-1] == w['boss'] and
+                all(n <= drop for n in seen[3:-1]) and
+                all(n == w['a_air'] if at == 1 else 3 <= at < len(seen) and n <= drop for at, n in landed)):
             return None
-    return f'the waves are of {seen} enemies, without the script\'s ' + ' or '.join(map(str, want))
+    return (f'the waves are of {seen} enemies, with (wave, how many) {landed} landed on them, not the script\'s '
+            + ' or '.join(str([w[n] for n in ('bc', 'carriers', 'boss')]) for w in want))
 
 
 def win(rows: list[str], pilot: list[str], place: str) -> tuple[list[str], list[str]]:
@@ -315,9 +320,10 @@ def win(rows: list[str], pilot: list[str], place: str) -> tuple[list[str], list[
     if not any('SWWIN armed' in r for r in rows):
         why.append('the probe never armed (SWWIN armed)')
     waves = [p for p in (sa.parse(r, 'SWWIN') for r in rows if 'SWWIN wave=' in r) if p]
+    landed = [p for p in (sa.parse(r, 'SWWIN landed') for r in rows if 'SWWIN landed wave=' in r) if p]
     if len(waves) < LEAST_WAVES or any(not p.get('foes', 0) for p in waves):
         why.append(f'{len(waves)} waves of enemies came < {LEAST_WAVES}')
-    elif bad := scripted_waves([int(p['foes']) for p in waves], bigworld_mission.plans()[place]['theme']):
+    elif bad := scripted_waves([int(p['foes']) for p in waves], [(int(p['wave']), int(p['foes'])) for p in landed], bigworld_mission.plans()[place]['theme']):
         why.append(bad)
     ends = [r[r.index('CYCLE result='):].split() for r in pilot if 'CYCLE result=' in r]
     if not ends:
@@ -325,7 +331,8 @@ def win(rows: list[str], pilot: list[str], place: str) -> tuple[list[str], list[
     elif ends[0][1:] != ['result=1', 'CLEAR']:
         why.append(f'the mission ended {" ".join(ends[0][1:])}, not CLEAR')
     why += sa.packs_left(rows)
-    return why, [f'{len(waves)} waves ({", ".join(str(p.get("foes")) for p in waves)} enemies), then {" ".join(ends[0][1:]) if ends else "nothing"}']
+    drops = f', {sum(int(p["foes"]) for p in landed)} more landed' if landed else ''
+    return why, [f'{len(waves)} waves ({", ".join(str(p.get("foes")) for p in waves)} enemies{drops}), then {" ".join(ends[0][1:]) if ends else "nothing"}']
 
 
 def _table(got: tuple[list[str], bool]) -> tuple[list[str], list[str]]:
