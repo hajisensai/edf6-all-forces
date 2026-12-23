@@ -228,6 +228,27 @@ def standing_on(x: dict) -> bool:
     return _finite(at) and _finite(x.get('surf')) and at >= x['surf'] - MOST_SINK
 
 
+MOST_ROOT_OFF = 0.5     # m a tree's root may be off the ground under it (the game plants them 5 cm in; the slope within the trunk)
+MOST_ROOT_ASIDE = 2.0   # m between where the ray met a trunk and its root
+
+
+def map_tree(x: dict) -> bool:
+    """An SWOVER row whose body is a tree of the map's own: the game's table of what the ground piece grew owns the body, and it is
+    rooted in the ground under it, there."""
+    return (x.get('grown') == 'tree' and all(_finite(x.get(k)) for k in ('root_x', 'root_y', 'root_z', 'under')) and
+            abs(x['root_y'] - x['under']) <= MOST_ROOT_OFF and math.hypot(x['root_x'] - x['x'], x['root_z'] - x['z']) <= MOST_ROOT_ASIDE)
+
+
+def may_stand(p: dict, x: dict, place: bool) -> bool:
+    """Whether what a sample's ray met over the streamed ground (`x`, its SWOVER row) has business there. A real place: its buildings and
+    woods, never a plant of the base map it runs on (they stand at the test range's heights). Open ground: a tree of the map's, or a
+    body that moves with its object in it."""
+    if place:
+        return standing_on(p) and x.get('grown') in (None, 'none')
+    return map_tree(x) or (x.get('fixed') == 0 and x.get('object') not in (None, 0, '0x0') and _finite(x.get('object_box'))
+                           and x['object_box'] <= MOST_OBJECT_OFF)
+
+
 def analyze(rows: list[str], dist: float = DEFAULT_DIST, place: bool = False) -> dict:
     """`place`: a real place's ground, with buildings and woods on it. A ray may end on a roof and a tank come down on a tree there:
     what is over the ground is counted, not judged; under it, or with nothing under it, fails as everywhere."""
@@ -245,16 +266,14 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST, place: bool = False) ->
     probes = [p for p in (parse(r, 'SWPROBE') for r in rows) if p]
     # A sample whose ray met something else first (its SWOVER row, right after it: the body, and the rays' next hits under it): what the
     # ray met is listed, and the ground is judged by the hit under it, by the same rule. No row, or no block under it: no ground.
-    # On open ground what it met must be something of the game's that may stand there: a body that moves, with its object in it. A
-    # fixed one, or one no object owns, is ground or a wall left where none is drawn (a real place has its buildings: `standing_on`).
+    # What it met must be something that may stand there (`may_stand`): any other is ground or a wall left where none is drawn.
     standing, stray = [], []
     for i, r in enumerate(rows):
         p = parse(r, 'SWPROBE')
         x = parse(rows[i + 1], 'SWOVER') if p and p.get('pool') == 0 and i + 1 < len(rows) else None
         if x and x.get('slot') == -1 and x.get('under_pool') == 1 and _finite(x.get('under')) and (x.get('x'), x.get('z')) == (p.get('x'), p.get('z')):
             standing.append((p, x))
-            if not (place and standing_on(p)) and not (x.get('fixed') == 0 and x.get('object') not in (None, 0, '0x0') and _finite(x.get('object_box'))
-                                                       and x['object_box'] <= MOST_OBJECT_OFF):
+            if not may_stand(p, x, place):
                 stray.append(x)
     for p, x in standing:
         for q in probes:
@@ -310,7 +329,7 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST, place: bool = False) ->
         x = stray[0]
         why.append(f'{len(stray)} samples met something over the ground that has no business there (first body {x.get("body")} at '
                    f'x={x.get("x")} z={x.get("z")} top={x.get("top")}: fixed={x.get("fixed")} object={x.get("object")} '
-                   f'object_box={x.get("object_box")})')
+                   f'object_box={x.get("object_box")} grown={x.get("grown")} root_y={x.get("root_y")} under={x.get("under")})')
     worst_ray = max(ray_miss, default=0.0)
     if not (worst_ray <= most_ray):
         why.append(f'ray against the surface {worst_ray:.4f} m > {most_ray:.4f} m')
@@ -528,6 +547,7 @@ def place_problems(launch: list[str], place: str) -> list[str]:
     wants = ((f"STREAMWORLD place {name}: the script's PreloadMap is given ", 'the script\'s PreloadMap was not redirected to its base map'),
              (f"STREAMWORLD place {name}: the script's Map is given ", 'the script\'s Map was not redirected to its base map'),
              (f'STREAMWORLD place {place}: site ', 'its heights were not read'),
+             (f"STREAMWORLD place {name}: its base map's own plants are left out", 'the test range\'s trees and grass were grown on it'),
              (f'STREAMWORLD live on {name}:', 'the streamed ground never went live on it'),
              *((f'STREAMWORLD far tile {n}: corner (', f'far tile {n} was never drawn') for n in range(5)),
              (f'SWPROP place {name}: ', 'its buildings\' and woods\' files were not checked'),

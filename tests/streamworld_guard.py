@@ -93,6 +93,11 @@ with open(os.path.join(ROOT, 'src', 'streamworld_logic.h'), encoding='utf-8') as
 m = re.search(r'kCoreLo=(-?\d+),kCoreHi=(-?\d+)', logic)
 check(m and (-int(m.group(1)) * streamworld.BLOCK, (int(m.group(2)) + 1) * streamworld.BLOCK) == (placenav.HALF, placenav.HALF),
       'the core is the navigation mesh\'s square')
+# A place runs on the test range's files: what the range's ground piece grows is kept off it, both the cards and the bodies.
+m = re.search(r'kGrowPlantsCalls\[2\]=\{(\w+),(\w+)\}', runtime)
+check(m and {int(x, 16) for x in m.groups()} == {0x13FF5A, 0x13FFF1} and 'if(place.empty()){reinterpret_cast<GrowPlantsFn>' in runtime,
+      'both of the map pieces\' growings ask whether the map is a place\'s')
+check('swshift::AabbOf(reinterpret_cast<const float*>(body+kBodyBox),lo,hi)' in runtime, 'the body\'s box is read as the engine packs it')
 check(all(call in runtime for call in ('AppendCore(', 'PlaceNavigationPath(')), 'the core is laid and the navigation files are the place\'s')
 # A probe's allocation trace (src/heap_trace.h) is in every module's imports: whatever ends a run, mid-flight too, takes it out.
 m = re.search(r'void NewProbe\(\) noexcept \{([^\n]*)\}\n', runtime)

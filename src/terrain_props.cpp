@@ -225,6 +225,17 @@ bool Install() noexcept {
     return ready;
 }
 
+const char* GrownOf(std::uint32_t body,float* root) noexcept {
+    Strong t;
+    if(!ready || !LockTrees(t) || !Readable(t.object,kTreesHitCount+8))return nullptr;
+    Byte* found=nullptr;
+    if(!WalkList(t.object,kTreesBodies,kTreesBodyCount,[&](Byte* node) {
+        if((At<std::uint32_t>(node,kNodeId)&0xFFFFFFu)==(body&0xFFFFFFu))found=At<Byte*>(node,kNodeObject);
+    }) || !Grown(found))return nullptr;
+    std::memcpy(root,found+kAnyPosition,12);
+    return At<const Byte*>(found,0)==image+kTreeVtbl ? "tree" : "small_object";
+}
+
 void Remove(const std::vector<Request>& requests,std::vector<Result>& out) noexcept {
     out.assign(requests.size(),Result{});
     if(!ready)return;

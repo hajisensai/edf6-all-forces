@@ -32,6 +32,8 @@
 #include "streamworld_origin.h"
 #include "streamworld_outer.h"
 #include "streamworld_shift.h"
+#include "streamworld_shift_logic.h"
+#include "terrain_props.h"
 #include "streamworld_turn_logic.h"
 #include "support_net.h"
 #include "objref.h"
@@ -1534,7 +1536,8 @@ float GroundY(double wx,double wz,bool* pool) noexcept {
 // What stands over the streamed ground at (wx, wz), a ray from the sky having met a body that is no pool block: the body, its box (the
 // expanded one, local) and whether it is a fixed one, the object nearest that box (its vtable names its class; `object_box` m off it,
 // 0 inside: the body's own object stands in it) and how far it is from the hit, and what the ray meets under it, the bodies that are
-// no pool block passed one after another: the ground itself is still to be there.
+// no pool block passed one after another: the ground itself is still to be there. `grown`: what the map's ground piece grew that owns
+// the body, by the game's own table of them, and its root (world); none: no plant's.
 constexpr std::size_t kWorldBodies=0x38,kWorldBodyCount=0x40,kBodyStride=0xB0,kBodyBox=0x60,kBodyFlagsAt=0x54;
 constexpr int kMostOver=8;
 void SayOver(double wx,double wz) noexcept {
@@ -1564,7 +1567,7 @@ void SayOver(double wx,double wz) noexcept {
             const auto* const body=At<const unsigned char*>(h,kWorldBodies)+static_cast<std::size_t>(first)*kBodyStride;
             if(Readable(body,kBodyStride)) {
                 flags=At<std::uint32_t>(body,kBodyFlagsAt);
-                std::memcpy(hi,body+kBodyBox,12);std::memcpy(lo,body+kBodyBox+0x10,12);
+                swshift::AabbOf(reinterpret_cast<const float*>(body+kBodyBox),lo,hi);
             }
         }
         const auto* const sys=static_cast<const unsigned char*>(scene::ObjectManager());
@@ -1582,11 +1585,14 @@ void SayOver(double wx,double wz) noexcept {
             }
         }
     } __except(EXCEPTION_EXECUTE_HANDLER) {}
+    float root[3]={NAN,NAN,NAN};
+    const char* const grown=first==0xFFFFFFFFu ? nullptr : terrainprops::GrownOf(first,root);
     int slot=-1;   // a pool block after all, its body not (or no longer) held as resolved
     for(std::size_t k=0;k<std::size(blocks);++k)if(first!=0xFFFFFFFFu && (blocks[k].bodyId&0xFFFFFFu)==first)slot=static_cast<int>(k);
-    Log("SWOVER x=%.2f z=%.2f slot=%d body=%u flags=0x%X fixed=%d top=%.4f box=(%.2f,%.2f,%.2f..%.2f,%.2f,%.2f) object=0x%llX object_off=%.2f object_box=%.2f bodies=%d under=%.4f under_pool=%d",
+    Log("SWOVER x=%.2f z=%.2f slot=%d body=%u flags=0x%X fixed=%d top=%.4f box=(%.2f,%.2f,%.2f..%.2f,%.2f,%.2f) object=0x%llX object_off=%.2f object_box=%.2f bodies=%d under=%.4f under_pool=%d grown=%s root_x=%.2f root_y=%.4f root_z=%.2f",
         wx,wz,slot,first,flags,(flags&3u) && !(flags&1u) ? 0 : 1,static_cast<double>(top)+origin.y,lo[0],lo[1],lo[2],hi[0],hi[1],hi[2],static_cast<unsigned long long>(vt),away,apart,over,
-        id==0xFFFFFFFFu ? NAN : static_cast<double>(hit[1])+origin.y,pool ? 1 : 0);
+        id==0xFFFFFFFFu ? NAN : static_cast<double>(hit[1])+origin.y,pool ? 1 : 0,grown ? grown : "none",
+        root[0]+origin.x,root[1]+origin.y,root[2]+origin.z);
 }
 template<class F> void ForEachVehicle(F&& f) noexcept {
     const auto sys=static_cast<const unsigned char*>(scene::ObjectManager());
@@ -3256,6 +3262,26 @@ void* __fastcall NavNames(const void* path,void* hkt,void* nvmd,bool small_) {
     return stock(mine,hkt,nvmd,small_);
 }
 
+// --- a place's base map's plants -----------------------------------------------------------------------------------------
+// 0x140570(map piece, visitor) grows what the piece's FMB table 2 says at the heights the map's mapo holds, called for each piece for
+// its cards (0x13FFF1) and its trees, bushes and small objects, with bodies (0x13FF5A). Every place runs on the test range's files, and
+// the range's ground piece holds 479 trees, 782 bushes, 465 small objects and 157715 cards within 1250 m at the RANGE's heights: on a
+// place they stand in the air or in its ground, streets and houses. A place's own woods are its objects (streamworld_props.cpp).
+constexpr unsigned kGrowPlants=0x140570,kGrowPlantsCalls[2]={0x13FF5A,0x13FFF1};
+const unsigned char kGrowPlantsSig[]={0x48,0x89,0x4C,0x24,0x08,0x53,0x55,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57,0x48,0x83,0xEC,0x78};
+using GrowPlantsFn=void(__fastcall*)(void*,void*);
+void __fastcall GrowPlants(void* piece,void* visitor) {
+    static unsigned said=0;   // the map load the row was said for (map placement: one thread)
+    AcquireSRWLockShared(&lock);
+    const std::wstring place=placeBase.empty() ? std::wstring{} : mapName;
+    const unsigned load=mapLoads;
+    ReleaseSRWLockShared(&lock);
+    if(place.empty()){reinterpret_cast<GrowPlantsFn>(image+kGrowPlants)(piece,visitor);return;}
+    if(said==load)return;
+    said=load;
+    Log("STREAMWORLD place %ls: its base map's own plants are left out",place.c_str());
+}
+
 // `rva`'s first kStolen bytes run in a page of ours that jumps back past them (*stock), the head jumps to `hook`.
 bool HookHead(unsigned rva,const unsigned char* sig,std::size_t size,void* hook,AsMapFn* stock) noexcept {
     if(!Matches(rva,sig,size))return false;
@@ -3629,6 +3655,15 @@ bool InstallStreamWorld() noexcept {
     }
     if(!nav) {
         Log("HOOK stream world NOT installed: the navigation files' names (%#x) are not the supported build's",kNavNames);
+        return false;
+    }
+    bool plants=Matches(kGrowPlants,kGrowPlantsSig,sizeof kGrowPlantsSig);
+    for(int i=0;i<2 && plants;++i) {
+        bool changed=false;
+        plants=RedirectCall(image+kGrowPlantsCalls[i],image+kGrowPlants,reinterpret_cast<void*>(&GrowPlants),changed);
+    }
+    if(!plants) {
+        Log("HOOK stream world NOT installed: the map pieces' plants (%#x) are not the supported build's",kGrowPlants);
         return false;
     }
     if(!Matches(kRenderThreadSays,kRenderThreadSaysSig,sizeof kRenderThreadSaysSig) || !Matches(kAsksGameThread,kAsksGameThreadSig,sizeof kAsksGameThreadSig)) {

@@ -165,7 +165,8 @@ def over(**f):
     if f.get('said', True):
         rows.insert(i + 1, f'[12:00:00.700] SWOVER x=280.00 z=0.00 slot={x["slot"]} body=77 flags=0x2 fixed={x["fixed"]} top=116.1900 '
                            f'box=(270.00,99.00,-9.00..290.00,116.19,9.00) object={x["object"]} object_off=3.10 object_box={x["object_box"]} bodies=1 '
-                           f'under={x["under"]:.4f} under_pool={x["under_pool"]}')
+                           f'under={x["under"]:.4f} under_pool={x["under_pool"]}' + (
+                               f' grown={x["grown"]} root_x={x.get("root_x", 280.04)} root_y={x.get("root_y", 100.147)} root_z=0.01' if 'grown' in x else ''))
     return sa.analyze(sa.this_run(rows), dist=1000.0, place=f.get('place', False))
 
 
@@ -176,6 +177,15 @@ for f in ({'fixed': 1}, {'object': '0x0'}, {'object_box': 40.0}, {'object_box': 
     r = over(**f)
     check(not r['pass'] and len(r['over']) == 1 and any('no business there' in w for w in r['why']),
           f'a fixed body, or one that is no object\'s, over open ground fails: {f}')
+# The trunk of run 16 (2026-12-23, x=1212.4 z=-1000): a tree of the range's own, rooted in its ground. The game's table says so, no number.
+check(over(fixed=1, grown='tree')['pass'], 'a tree the map grew, rooted in the ground under it, may stand there')
+for f in ({'grown': 'none'}, {}, {'grown': 'small_object'}, {'grown': 'tree', 'root_y': 97.2}, {'grown': 'tree', 'root_y': 106.4}, {'grown': 'tree', 'root_x': 290.0},
+          {'grown': 'tree', 'root_y': 'nan'}):
+    r = over(fixed=1, **f)
+    check(not r['pass'] and any('no business there' in w for w in r['why']), f'no plant of the map\'s, or one off its ground, fails: {f}')
+r = over(fixed=1, place=True, grown='tree')
+check(any('no business there' in w for w in r['why']), 'a plant of the base map fails on a real place, wherever it stands')
+check(over(fixed=1, place=True, grown='none')['why'] == over(place=True)['why'], 'a place\'s own tree is none of the base map\'s')
 check(over(fixed=1, place=True)['why'] == over(place=True)['why'], 'a real place\'s building is fixed and may stand there')
 check(not over(said=False)['pass'], 'a ray off the ground with nothing said fails')
 check(not over(under=100.057)['pass'], 'the block under it 5 cm off fails as anywhere')
@@ -291,6 +301,7 @@ place = ["1 STREAMWORLD place AF_PLACE_PRAGUE: the script's PreloadMap is given 
          '2 STREAMWORLD map AF_PLACE_PRAGUE: x.STREAM, 100 blocks', '3 BIGWORLD standing half=20580 top=32768 want=20580 resized=1: a streamed place',
          "4 STREAMWORLD place prague: site prague's heights and cover read in 25 ms (0.9 MB + 2.2 MB of the packs)",
          "5 STREAMWORLD place AF_PLACE_PRAGUE: the script's Map is given app:/Map/AF_STREAM_RANGE.mac",
+         "5 STREAMWORLD place AF_PLACE_PRAGUE: its base map's own plants are left out",
          "6 STREAMWORLD live on AF_PLACE_PRAGUE: the player's block (0,0) laid",
          *(f'7 STREAMWORLD far tile {n}: corner (-8,-8), 32 m cells, built in 8.0 ms' for n in range(5)),
          '8 SWPROP place AF_PLACE_PRAGUE: 93 files, 120.4 MB checked in 400 ms',
@@ -298,7 +309,7 @@ place = ["1 STREAMWORLD place AF_PLACE_PRAGUE: the script's PreloadMap is given 
          '9 SWPROP ready block=(0,0) props=90 singles=90 fars=20 skipped=0 failed=0 ms=40']
 check(sa.place_problems(place, 'prague') == [], 'a place loaded: nothing missing')
 check(all(len(sa.place_problems(place[:i] + place[i + 1:], 'prague')) == 1 for i in (0, *range(2, len(place)))), 'each missing row is said')
-check(len(sa.place_problems(place, 'sakae')) == 6, 'another place\'s rows do not count')
+check(len(sa.place_problems(place, 'sakae')) == 7, 'another place\'s rows do not count')
 check(sa.place_problems(place + ['7 STREAMWORLD refused: x'], 'prague') == ['STREAMWORLD refused: x'], 'a refusal is said')
 check(len(sa.place_problems(place + ['9 SWPROP ready block=(1,0) props=2 singles=1 fars=0 skipped=0 failed=1 ms=4'], 'prague')) == 1, 'a tree that failed is said')
 # A place after a place finds the worlds its size already: `resized=0` is as good, another size is not, whatever was wanted of them.
