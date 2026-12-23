@@ -194,6 +194,14 @@ def props_and_track(**bad):
     return head[:first] + laps + head[first:-1] + props + head[-1:]
 
 
+# Run 14 of 2026-12-23: the racetrack FAILed on one sample without a camera, and neither the stage's rows nor the json said so.
+def blind_place():
+    rows = PLACE + props_and_track() + OUTER['place']
+    at = [i for i, r in enumerate(rows) if 'SWPROBE ' in r][20]
+    rows[at] = re.sub(r' cam=\S+', ' cam=nan', rows[at])
+    return rows
+
+
 GOOD_OBJECTS = OBJECTS['run']()
 at = next(i for i, r in enumerate(GOOD_OBJECTS) if ' verdict ' in r)
 GOOD_OBJECTS[1] += ' pack=EDF6BLDPK_SAMPLE cycles=20'
@@ -230,6 +238,12 @@ check(ok and [x for x in lines if x.startswith('PASS ')] == [f'PASS {n}' for n i
 if not ok:
     print('\n'.join(x for x in lines if 'FAIL' in x))
 
+lines, ok = ba.judge(*launch(place=blind_place()))
+said = lines[lines.index('FAIL place') + 1:]
+check(not ok and said[0].startswith('  FAIL towed: no camera to compare') and ' and in 1 of the ' in said[0], f'the FAIL is followed by its reason: {said[0]}')
+check(not any('see the table' in x for x in lines), 'no reason that sends one elsewhere')
+check(ba._table((['a table', 'nothing said'], False)) == (['the table did not pass and gives no reason'], ['a table', 'nothing said']) and
+      ba._table((['PASS a', 'B    FAIL   why'], False))[0] == ['B    FAIL   why'], 'a table without a reason: said so; one whose rows say it: those')
 BROKEN = {'objects': OBJECTS['run'](u3='doubled'), 'track': TRACK['run'](tow=1, hole=True) + OUTER['stream'], 'straight': straight(jump=True),
           'shift': SHIFT['run']('ABC', n=2, h=1.0), 'landing': straight(fell=True, **SHORT), 'battle': PLACE + BATTLE[:-1],
           'win': WIN[:4], 'place': PLACE + props_and_track(hole=True) + OUTER['place'], 'swap': [fit('place', 20580, 32768)]}
@@ -375,7 +389,23 @@ finally:
     run.drive.BELOW_NORMAL = default
     sleeper.kill()
     sleeper.wait()
-check(said == ['below normal', 'normal'], f'the class asked for is the class found: {said}')
+
+
+def job_class() -> int:
+    """The priority class the job this process is in holds every process of it at, whatever they ask for (tools/gentle.py's: idle); 0: none."""
+    import ctypes
+    class Limits(ctypes.Structure):   # JOBOBJECT_BASIC_LIMIT_INFORMATION
+        _fields_ = [('times', ctypes.c_int64 * 2), ('flags', ctypes.c_uint32), ('least', ctypes.c_size_t), ('most', ctypes.c_size_t),
+                    ('active', ctypes.c_uint32), ('affinity', ctypes.c_size_t), ('priority', ctypes.c_uint32), ('scheduling', ctypes.c_uint32)]
+    got = Limits()
+    if not ctypes.windll.kernel32.QueryInformationJobObject(None, 2, ctypes.byref(got), ctypes.sizeof(got), None):
+        return 0
+    return got.priority if got.flags & 0x20 else 0
+
+
+held = job_class()
+want = [run.drive.CLASSES[held]] * 2 if held else ['below normal', 'normal']
+check(said == want, f'the class asked for is the class found (the job\'s, {held:#x}, when it holds one): {said}')
 check(default and run.drive.run_options(['range', '--normal-priority'])[1]['normal_priority'], 'below normal is the default; drive.py takes the option too')
 
 check(set(run.MISSION_OF) == set(ba.ALL) == set(ba.FIRST) and [run.MISSION_OF[s] for s in ba.ALL] == [0, 0, 0, 0, 3, 0, 1, 1, 2, 2], 'every stage has its mission, in order')

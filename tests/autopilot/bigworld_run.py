@@ -409,6 +409,11 @@ def launch(game: str, o: dict, items: list[str], probe: str, asked: dict) -> tup
     return rc, run.done, left
 
 
+def save(run: dict) -> None:
+    with open(SAVED, 'w', encoding='utf-8', newline='\n') as f:
+        json.dump(run, f, indent=1)
+
+
 def main(argv: list[str]) -> int:
     if any(a in ('-h', '--help') for a in argv):
         print(__doc__)
@@ -451,9 +456,10 @@ def main(argv: list[str]) -> int:
     if shots:
         mine = objects_run.collect_shots(objects_run.analyze.this_run(rows[shots['rows'][0]:shots['rows'][1]]), SHOTS)
         shots['shots'] = objects_run.judge_shots(mine, SAMPLE, SHOTS, objects_run.row_items(asked['row'])) if mine else None
-    with open(SAVED, 'w', encoding='utf-8', newline='\n') as f:
-        json.dump({'asked': o['stages'], 'stages': stages, 'ini': stock, 'priority': {'asked': drive.CLASSES[drive.wanted_class()], 'found': drive.priority}}, f, indent=1)
+    saved = {'asked': o['stages'], 'stages': stages, 'ini': stock, 'priority': {'asked': drive.CLASSES[drive.wanted_class()], 'found': drive.priority}}
+    save(saved)   # before the verdict: a judge that breaks leaves what it broke on
     lines, ok = analyze.judge(rows, stages, o['stages'], stock)
+    save(saved | {'verdict': lines})
     print('\n'.join(lines))
     print(f'the game at {drive.priority or "unknown"} priority ({drive.CLASSES[drive.wanted_class()]} asked)')
     if rc:

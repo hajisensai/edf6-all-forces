@@ -371,9 +371,14 @@ def win(rows: list[str], pilot: list[str], place: str) -> tuple[list[str], list[
     return why, [f'{len(waves)} waves ({", ".join(str(p.get("foes")) for p in waves)} enemies{drops}), then {" ".join(ends[0][1:]) if ends else "nothing"}']
 
 
-def _table(got: tuple[list[str], bool]) -> tuple[list[str], list[str]]:
+def _table(got: tuple[list[str], bool], why: tuple | list = ()) -> tuple[list[str], list[str]]:
+    """(what is wrong, the table): a table that did not pass gives its reasons by themselves, `why` where its analyzer says them, else its
+    rows that failed. Never none: a FAIL nobody can look up was a run lost (run 14 of 2026-12-23)."""
     lines, ok = got
-    return ([] if ok else ['see the table below']), lines
+    if ok:
+        return [], lines
+    said = list(why) or [x.strip() for x in lines if re.search(r'\bFAIL\b', x) or x.startswith(('run not done', 'stopped'))]
+    return said or ['the table did not pass and gives no reason'], lines
 
 
 def _judge(name: str, rows: list[str], plan: dict) -> tuple[list[str], list[str]]:
@@ -394,7 +399,8 @@ def _judge(name: str, rows: list[str], plan: dict) -> tuple[list[str], list[str]
             why.append('an unknown was not looked at (SKIP)')
         return why, lines
     if name == 'track':
-        why, lines = _table(sa.table(sa.analyze(sa.this_run(rows), dist=float(plan['dist'])), 'racetrack'))
+        track = sa.analyze(sa.this_run(rows), dist=float(plan['dist']))
+        why, lines = _table(sa.table(track, 'racetrack'), track['why'])
         return why + world_fit.outer(rows, 'stream'), lines
     if name == 'straight':
         return straight(sa.this_run(rows), float(plan.get('dist', STRAIGHT_M)), LEAST_SHIFTS)
@@ -412,11 +418,10 @@ def _judge(name: str, rows: list[str], plan: dict) -> tuple[list[str], list[str]
     if name == 'battle':
         return sa.battle_problems(rows, plan['place']), []
     run = sa.this_run(rows)
-    why, lines = _table(sa.table(sa.analyze(run, dist=float(plan['dist']), place=True), 'racetrack'))
+    track = sa.analyze(run, dist=float(plan['dist']), place=True)
+    why, lines = _table(sa.table(track, 'racetrack'), track['why'])
     props = pa.analyze(rows)   # the whole stage: the props' table is read with the map, before the probe
-    bad, more = _table(pa.table(props))
-    if props['invalid'] and not props['why']:
-        bad = [f'{pa.INVALID} see the table below']
+    bad, more = _table(pa.table(props), [*props['why'], *(f'{pa.INVALID} {w}' for w in props['invalid'])])
     return why + bad + sa.place_problems(rows, plan['place']) + world_fit.outer(rows, 'place'), lines + more
 
 

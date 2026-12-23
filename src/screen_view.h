@@ -29,6 +29,29 @@ inline void Pixel(float nx,float ny,float width,float height,float* sx,float* sy
     *sx=0.5f*width*(1.0f+nx);*sy=0.5f*height*(1.0f-ny);
 }
 
+// The eye and the unit look through normalized device (nx, ny) of `vp`; false: a matrix no camera has. The eye is where clip x, y and w are
+// all 0, the look the direction whose clip x and y are nx and ny times its w: three planes met, in doubles. Clip z has no part in it, so
+// neither has the depth range (unprojecting two depths took the look from the difference of two points some cm apart, in floats).
+inline bool Ray(const float* vp,double nx,double ny,float* eye,float* dir) noexcept {
+    struct V { double x,y,z; };
+    const auto column=[&](int k){return V{vp[k],vp[4+k],vp[8+k]};};
+    const auto cross=[](const V& a,const V& b){return V{a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x};};
+    const auto dot=[](const V& a,const V& b){return a.x*b.x+a.y*b.y+a.z*b.z;};
+    const auto less=[](const V& a,const V& b,double n){return V{a.x-n*b.x,a.y-n*b.y,a.z-n*b.z};};
+    const V x=column(0),y=column(1),w=column(3),yw=cross(y,w),wx=cross(w,x),xy=cross(x,y);
+    const double det=dot(x,yw),size=std::sqrt(dot(x,x)*dot(y,y)*dot(w,w));
+    if(!(std::fabs(det)>1e-6*size) || !std::isfinite(size))return false;
+    const V look=cross(less(x,w,nx),less(y,w,ny));
+    const double ahead=dot(look,w),length=std::sqrt(dot(look,look));
+    if(!(std::fabs(ahead)>0.0) || !(length>0.0) || !std::isfinite(length))return false;
+    const double turn=(ahead>0.0 ? 1.0 : -1.0)/length,a=-vp[12]/det,b=-vp[13]/det,c=-vp[15]/det;
+    eye[0]=static_cast<float>(a*yw.x+b*wx.x+c*xy.x);
+    eye[1]=static_cast<float>(a*yw.y+b*wx.y+c*xy.y);
+    eye[2]=static_cast<float>(a*yw.z+b*wx.z+c*xy.z);
+    dir[0]=static_cast<float>(look.x*turn);dir[1]=static_cast<float>(look.y*turn);dir[2]=static_cast<float>(look.z*turn);
+    return std::isfinite(eye[0]+eye[1]+eye[2]);
+}
+
 // The lens over the frame (pixels): its centre, its radius, the scope's tube's outer radius, its power over the frame.
 // k 0: no lens (the whole screen is one view).
 struct Lens {

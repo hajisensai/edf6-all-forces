@@ -368,42 +368,16 @@ bool LastShownViewProj(float* out) noexcept {
     ReleaseSRWLockShared(&viewLock);
     return ok;
 }
-namespace hudi {
-
-// `m` inverted (4x4, Gauss-Jordan with partial pivoting); false when it is singular.
-bool Invert4(const float* m,float* out) noexcept { return mapcmd::Invert4(m,out); }
-
-// `h` (row vector) times `m`.
-void RowTimes(const float* h,const float* m,float* out) noexcept {
-    for(int k=0;k<4;++k)out[k]=h[0]*m[k]+h[1]*m[4+k]+h[2]*m[8+k]+h[3]*m[12+k];
-}
-
-// The camera's eye and its look through the screen's centre, from the last frame's view-projection (row vectors,
-// hud.cpp): the eye is where clip w is 0 with x and y (0, 0, 1, 0) x VP^-1), a point ahead the centre at mid depth.
-bool RayOf(const float* vp,float* eye,float* dir) noexcept {
-    float inv[16];
-    if(!Invert4(vp,inv))return false;
-    const float atEye[4]={0.0f,0.0f,1.0f,0.0f},ahead[4]={0.0f,0.0f,0.5f,1.0f};
-    float e[4],a[4];
-    RowTimes(atEye,inv,e);RowTimes(ahead,inv,a);
-    if(std::fabs(e[3])<1e-9f || std::fabs(a[3])<1e-9f)return false;
-    for(int i=0;i<3;++i){eye[i]=e[i]/e[3];dir[i]=a[i]/a[3]-eye[i];}
-    if(!vec::Normalize(dir))return false;
-    const float probe[4]={eye[0]+dir[0]*100.0f,eye[1]+dir[1]*100.0f,eye[2]+dir[2]*100.0f,1.0f};
-    float c[4];RowTimes(probe,vp,c);
-    return c[3]>0.0f && std::isfinite(eye[0]+eye[1]+eye[2]);
-}
-}  // namespace hudi
 bool CameraRay(float* eye,float* dir) noexcept {
     float vp[16];
-    return LastViewProj(vp) && RayOf(vp,eye,dir);
+    return LastViewProj(vp) && screenview::Ray(vp,0.0,0.0,eye,dir);
 }
 bool CameraRayOf(const void* human,float* eye,float* dir) noexcept {
     float vp[16];
     AcquireSRWLockShared(&viewLock);
     const bool ok=playerViews.Find(human,GetTickCount64(),vp);
     ReleaseSRWLockShared(&viewLock);
-    return ok && RayOf(vp,eye,dir);
+    return ok && screenview::Ray(vp,0.0,0.0,eye,dir);
 }
 namespace hudi {
 // A plugin module taken off for the rest of the mission by its faults (modules.cpp ModuleNotice; docs/module-registry.md):

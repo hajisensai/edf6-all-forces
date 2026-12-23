@@ -229,6 +229,9 @@ check(any('6:262' in n and '37:200,15:178' in n and 'at a lock 200' in n for n i
 broken('the build worker below the render thread', at_end(WAITS.format(9, 8)))
 grew = verdict(at_end('SWMEM grown n=23 since=4 bytes=16 begins= blocks=9 kb=0.1', 'SWMEM grown n=24 since=4 bytes=24 begins=EDF+1A3B8E0 blocks=90000 kb=2109.4')(good()))
 check(any('90000 more of 24 bytes (EDF+1A3B8E0)' in n and 'of 16 bytes' not in n for n in grew['notes']), 'the kinds that grew by the last lap said')
+left = verdict(at_end('SWMEM traced n=8 bytes=184 stacks=1 unnoted=90 lost=0', 'SWMEM leak n=7 bytes=184 blocks=796 first=0 by=EDF.dll+1',
+                      'SWMEM leak n=8 bytes=184 blocks=1592 first=EDF.dll+2,0 by=ucrtbase.dll+5<EDF.dll+12D85B0')(good()))
+check(any('1592 by ucrtbase.dll+5<EDF.dll+12D85B0' in n and '796' not in n for n in left['notes']), 'whose the blocks are that stay')
 broken('run 12\'s frame: the tick waited for its own worker', at_end(RUN12))
 broken('the same, by the plugin\'s own word', at_end(RUN12 + ' tick_held=139 feet_ms=0.0'))
 r = pa.analyze(pa.this_run(at_end(RUN12.replace('tick_wait=139', 'tick_wait=48') + ' tick_held=48 feet_ms=49.6')(good())))

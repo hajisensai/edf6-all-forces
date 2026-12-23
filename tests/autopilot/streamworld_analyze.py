@@ -676,7 +676,7 @@ def table(result: dict, label: str = '') -> tuple[list[str], bool]:
     if result.get('roofs'):
         lines.append(f'{result["roofs"]} samples over a roof or a tree')
     lines.append(f'a focus\'s block late at most {result.get("late_ms", 0.0):.1f} ms')
-    lines += result['why']
+    lines += ['FAIL   ' + w for w in result['why']]
     return lines, result['pass']
 
 

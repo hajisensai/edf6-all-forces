@@ -47,6 +47,7 @@
 #include "sidecar.h"
 #include "hud.h"
 #include "map.h"
+#include "mapcmd_logic.h"
 #include "mapbounds.h"
 #include "memory.h"
 #include "edf/patch.h"
@@ -63,6 +64,7 @@
 #include "team_walk.h"
 #include "thread_watch.h"
 #include "heap_census.h"
+#include "heap_trace.h"
 #include "world.h"
 #include <Windows.h>
 #include <malloc.h>
@@ -287,6 +289,7 @@ bool filled=false;                     // the first ring all live (logged once)
 std::map<sw::BlockKey,double> entered; // a focus's block not live yet: NowMs it was first wanted under a focus
 bool flushed=false;                    // this frame's object updates flushed before the first Havok write
 double lastFrameMs=0.0,windowMaxMs=0.0;
+double frameWalkMs=0.0;   // of this frame: the probe's own reading of the heap (LapMemory), no part of windowMaxMs
 int windowPublishes=0;
 bool guestSaid=false;
 struct Motion { bool have=false; double x=0,z=0; ULONGLONG ms=0; double vx=0,vz=0; };
@@ -1601,8 +1604,10 @@ template<class F> void ForEachVehicle(F&& f) noexcept {
     }
 }
 void DropsGone() noexcept;
+void StopTrace() noexcept;
 void ProbeStop(const char* why) noexcept {
     if(why)Log("SWRUN stop: %s",why);
+    StopTrace();
     DropsGone();
     probe.run=Run::kIdle;
     shiftFrom=sw::kShiftFrom;
@@ -2029,6 +2034,32 @@ void HoldStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexc
 // The heap's blocks by size, and which kinds have grown since the lap kCensusFrom (the laps before still fill caches): a kind is a size
 // and, for one that begins with a vtable, that vtable (EDF+ / plugin+ its offset).
 constexpr int kCensusFrom=4;
+// The kind that grows the most, from the lap it is first told on: whose it is (heap_trace.h). SWMEM leak: a stack's blocks at least one
+// whole lap old and still there.
+heaptrace::Trace allocations;
+void StopTrace() noexcept { allocations.Stop(); }
+void LapTrace(HANDLE heap,const heapcensus::Kind& most) noexcept {
+    if(!allocations.On()) {
+        if(most.tag || most.n<100 || most.bytes>heapcensus::kExact || allocations.Bytes())return;
+        allocations.Lap(probe.lap);
+        const bool on=allocations.Start(most.bytes);
+        Log("SWMEM trace n=%d bytes=%u on=%d imports=%d",probe.lap,most.bytes,on ? 1 : 0,allocations.Slots());
+        return;
+    }
+    heaptrace::Said kept[8];
+    std::uint32_t unnoted=0;
+    const int n=allocations.Kept(heap,probe.lap-1,kept,8,unnoted);
+    allocations.Lap(probe.lap);
+    Log("SWMEM traced n=%d bytes=%zu stacks=%d unnoted=%u lost=%u",probe.lap,allocations.Bytes(),n,unnoted,allocations.Lost());
+    for(int i=0;i<n;++i) {
+        char first[200],by[640];
+        const void* begins[4];
+        for(int k=0;k<4;++k)begins[k]=reinterpret_cast<const void*>(kept[i].first[k]);
+        heaptrace::NamesOf(begins,4,first,sizeof first);
+        heaptrace::NamesOf(kept[i].by,static_cast<int>(kept[i].n),by,sizeof by);
+        Log("SWMEM leak n=%d bytes=%zu blocks=%u first=%s by=%s",probe.lap,allocations.Bytes(),kept[i].blocks,first,by);
+    }
+}
 void LapCensus(HANDLE heap) noexcept {
     static heapcensus::Census now,since;
     static int sinceLap=0;
@@ -2062,6 +2093,7 @@ void LapCensus(HANDLE heap) noexcept {
         Log("SWMEM grown n=%d since=%d bytes=%u begins=%s%X blocks=%u kb=%.1f",probe.lap,sinceLap,top[i].bytes,
             top[i].tag&0x80000000u ? "plugin+" : top[i].tag ? "EDF+" : "",rva,top[i].n,static_cast<double>(top[i].bytes)*top[i].n/1024.0);
     }
+    if(n)LapTrace(heap,top[0]);
 }
 // One SWMEM row: the memory committed since the last (a lap, or what was flown of the last one).
 void LapMemory(const char* what,ULONGLONG ms) noexcept {
@@ -2079,7 +2111,8 @@ void LapMemory(const char* what,ULONGLONG ms) noexcept {
         const bool told=HeapSummary(GetProcessHeap(),0,&hs)!=FALSE;
         LapCensus(GetProcessHeap());
         QueryPerformanceCounter(&b);
-        StreamWorldPropsWalked(static_cast<double>(b.QuadPart-a.QuadPart)*1000.0/static_cast<double>(f.QuadPart));
+        frameWalkMs=static_cast<double>(b.QuadPart-a.QuadPart)*1000.0/static_cast<double>(f.QuadPart);
+        StreamWorldPropsWalked(frameWalkMs);
         if(told) {
             std::snprintf(heap,sizeof heap," heap=%.1f heap_commit=%.1f walk_ms=%.0f",static_cast<double>(hs.cbAllocated)/1048576.0,
                           static_cast<double>(hs.cbCommitted)/1048576.0,static_cast<double>(b.QuadPart-a.QuadPart)*1000.0/static_cast<double>(f.QuadPart));
@@ -2089,6 +2122,30 @@ void LapMemory(const char* what,ULONGLONG ms) noexcept {
         probe.s,m,m-probe.memLap,probe.pubs-probe.lapPubs,heap);
     if(heap[0])StreamWorldPropsHolds(probe.lap);
     probe.memLap=m;probe.lapMs=ms;probe.lapPubs=probe.pubs;
+}
+// Runs 10 and 14 of 2026-12-23 each had one sample without a camera, both at x=1700 z=714..716: the ray was then taken by the inverse of
+// the view-projection, in floats (screen_view.h Ray has it now). The matrix such a sample has is said, with the step that way ends at.
+int InverseRayFails(const float* vp) noexcept {
+    float inv[16];
+    if(!mapcmd::Invert4(vp,inv))return 1;
+    float at[3],ahead[3],look=0.0f,w=vp[15];
+    const float aheadW=0.5f*inv[11]+inv[15];
+    if(!(std::fabs(inv[11])>=1e-9f) || !(std::fabs(aheadW)>=1e-9f))return 2;
+    for(int k=0;k<3;++k){at[k]=inv[8+k]/inv[11];ahead[k]=(0.5f*inv[8+k]+inv[12+k])/aheadW-at[k];look+=ahead[k]*ahead[k];}
+    look=std::sqrt(look);
+    if(!(look>1e-6f) || !std::isfinite(look))return 3;
+    for(int k=0;k<3;++k)w+=(at[k]+ahead[k]/look*100.0f)*vp[4*k+3];
+    return w>0.0f && std::isfinite(at[0]+at[1]+at[2]) ? 0 : 4;
+}
+void SayView() noexcept {
+    float vp[16],eye[3],dir[3];
+    const bool drawn=LastViewProj(vp);
+    const int step=drawn ? InverseRayFails(vp) : -1;
+    const bool ray=drawn && CameraRay(eye,dir);
+    if(ray && !step)return;
+    char m[300]="";
+    for(int i=0,n=0;drawn && i<16;++i)n+=std::snprintf(m+n,sizeof m-static_cast<std::size_t>(n),"%s%.9g",i ? "," : "",static_cast<double>(vp[i]));
+    Log("SWTOW view ray=%d drawn=%d inverse_step=%d view=%u vp=%s",ray ? 1 : 0,drawn ? 1 : 0,step,ViewSerial(),m);
 }
 // tow=1: the soldier warped onto the track point `s` (stage 1; the start at stage 0, once), or let down (2). False: the run
 // is over (stopped) or still coming down (no sample, no lap).
@@ -2242,6 +2299,7 @@ void FlyStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexce
                 probe.viewSaid=true;
                 Log("SWTOW view after_ms=%llu samples=%d",ms-probe.since,probe.samples);
             }
+            if(viewNew && probe.req.tow)SayView();
             if(viewNew && CameraRay(eye,dir))cam=std::hypot(static_cast<double>(eye[0]-p[0]),static_cast<double>(eye[2]-p[2]));
             if(probe.req.tow) {
                 double tx,tz;
@@ -2261,6 +2319,7 @@ void FlyStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexce
     if(probe.s>=probe.req.dist) {
         ++probe.lap;
         LapMemory("flown",ms);
+        allocations.Stop();
         Log("SWRUN flown %.0f m in %.1f s, %d samples",probe.s,static_cast<double>(ms-probe.since)*0.001,probe.samples);
         if(probe.req.tow){probe.towStage=2;probe.towAt=ms;}   // down first (TowStep), then the tank
         else{probe.run=Run::kPlace;probe.since=ms;}
@@ -3683,7 +3742,7 @@ void StreamWorldTick() noexcept {
         try { WinStep(); } catch(...) { ProbeStop("win: out of memory"); }
     }
     lastFrameMs=NowMs()-t0;
-    windowMaxMs=(std::max)(windowMaxMs,lastFrameMs);
+    windowMaxMs=(std::max)(windowMaxMs,lastFrameMs-frameWalkMs);frameWalkMs=0.0;
     worstMs=(std::max)(worstMs,lastFrameMs);
     const ULONGLONG ms=GameMs();
     if(!summaryAt)summaryAt=ms;

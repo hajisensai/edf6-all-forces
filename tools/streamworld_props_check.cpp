@@ -8,6 +8,7 @@
 #include "thread_cpu.h"
 #include "thread_watch.h"
 #include "heap_census.h"
+#include "heap_trace.h"
 #include "worker_end.h"
 #include "streamworld_packs.h"
 #include "streamworld_walk_logic.h"
@@ -1264,6 +1265,16 @@ void WorkerLevelChecks() {
     };
     const DWORD self=GetCurrentThreadId();
     std::memcpy(renderer+tw::kGameThread,&self,sizeof self);
+    JOBOBJECT_BASIC_LIMIT_INFORMATION job{};
+    const bool held=QueryInformationJobObject(nullptr,JobObjectBasicLimitInformation,&job,sizeof job,nullptr) && (job.LimitFlags&JOB_OBJECT_LIMIT_PRIORITY_CLASS);
+    HANDLE plain=CreateThread(nullptr,0,[](void*)->DWORD{return 0;},nullptr,CREATE_SUSPENDED,nullptr);
+    SetThreadPriority(plain,THREAD_PRIORITY_HIGHEST);
+    const int most=GetThreadPriority(plain);
+    ResumeThread(plain);
+    WaitForSingleObject(plain,INFINITE);
+    CloseHandle(plain);
+    std::printf("a thread asked for +2 has %+d, the job holds the class: %d\n",most,held ? 1 : 0);
+    Check(held || most==THREAD_PRIORITY_HIGHEST,"nothing but such a job keeps a thread down");
     static tw::Watch watch;
     tw::Frame frame[2];
     for(int k=0;k<2;++k) {
@@ -1276,7 +1287,8 @@ void WorkerLevelChecks() {
         WaitForSingleObject(d.up,INFINITE);
         Check(watch.Start(),"watched with a render thread");
         HANDLE worker=tw::MakeWorker(watch,tw::kProps,works,nullptr);
-        Check(worker && GetThreadPriority(worker)==THREAD_PRIORITY_HIGHEST,"made above the render thread, itself above the game's");
+        // (in a job that holds its processes at a class, tools/gentle.py's, the system raises no thread: as far as it lets one asked by hand)
+        Check(worker && GetThreadPriority(worker)==most,"made above the render thread, itself above the game's");
         WaitForSingleObject(d.held,INFINITE);
         watch.Close();
         SetEvent(d.go);
@@ -1339,6 +1351,59 @@ void HeapCensusChecks() {
     std::printf("heap census: 400000 blocks in %.0f ms\n",static_cast<double>(b.QuadPart-a.QuadPart)*1000.0/static_cast<double>(hz.QuadPart));
     Check(walked,"a heap of 400000 blocks walked");
     HeapDestroy(big);
+}
+// Two places take blocks of one size, one gives them back: the other's stack is named, with a module's name in it.
+__declspec(noinline) void* TakesAndKeeps(HANDLE heap,std::size_t bytes) { void* const p=HeapAlloc(heap,0,bytes);if(p)std::memset(p,7,bytes);return p; }
+__declspec(noinline) void* TakesAndGives(HANDLE heap,std::size_t bytes) { void* const p=HeapAlloc(heap,HEAP_ZERO_MEMORY,bytes);return p; }
+void HeapTraceChecks() {
+    namespace ht=crew::heaptrace;
+    static ht::Trace trace;
+    const HANDLE heap=HeapCreate(0,0,0);
+    for(int i=0;i<30;++i)TakesAndKeeps(heap,184);
+    trace.Lap(1);
+    Check(trace.Start(184) && trace.Slots()>0 && !trace.Start(200),"the imports taken, once");
+    std::vector<void*> come;
+    const auto lap=[&](int n) {
+        trace.Lap(n);
+        for(void* p:come)HeapFree(heap,0,p);
+        come.clear();
+        for(int i=0;i<500;++i){come.push_back(TakesAndGives(heap,184));TakesAndGives(heap,185);}
+        for(int i=0;i<40;++i)TakesAndKeeps(heap,184);
+    };
+    for(int n=1;n<=4;++n)lap(n);
+    static ht::Said kept[8];
+    std::uint32_t unnoted=0;
+    const int stacks=trace.Kept(heap,4,kept,8,unnoted);
+    std::uint32_t sum=0;
+    for(int i=0;i<stacks;++i)sum+=kept[i].blocks;
+    Check(stacks==1 && sum==120 && unnoted==30 && !trace.Lost(),"the ones kept of three laps, not the ones that came and went; those of before apart");
+    Check(kept[0].first[0]==0x0707070707070707ull && kept[0].n>=2,"what they begin with, and the stack");
+    const auto within=[&](const void* p,const void* f){const auto a=reinterpret_cast<std::uint64_t>(p),b=reinterpret_cast<std::uint64_t>(f);return a>b && a-b<256;};
+    Check(within(kept[0].by[0],reinterpret_cast<const void*>(&TakesAndKeeps)),"the stack begins at the one that asked");
+    char said[400],tight[40];
+    ht::NamesOf(kept[0].by,static_cast<int>(kept[0].n),said,sizeof said);
+    ht::NamesOf(kept[0].by,static_cast<int>(kept[0].n),tight,sizeof tight);
+    std::printf("heap trace: %s\n",said);
+    Check(std::strstr(said,"streamworld_props_check.exe+")==said && std::strchr(said,'<') && !std::strchr(tight,'<'),"by module and offset, whole ones only");
+    // Many threads at once, over the same addresses as they come free.
+    HANDLE t[6];
+    for(HANDLE& h:t)h=CreateThread(nullptr,0,[](void* at)->DWORD {
+        for(int i=0;i<20000;++i)HeapFree(static_cast<HANDLE>(at),0,TakesAndGives(static_cast<HANDLE>(at),184));
+        return 0;
+    },heap,0,nullptr);
+    WaitForMultipleObjects(6,t,TRUE,INFINITE);
+    for(HANDLE h:t)CloseHandle(h);
+    Check(trace.Kept(heap,4,kept,8,unnoted)==1 && kept[0].blocks==120 && unnoted==30,"the same after six threads");
+    trace.Stop();
+    TakesAndKeeps(heap,184);
+    Check(!trace.On() && trace.Kept(heap,99,kept,8,unnoted)>0,"off");
+    HMODULE self=GetModuleHandleW(nullptr);
+    char name[80];
+    ht::NameOf(reinterpret_cast<const void*>(reinterpret_cast<std::uint64_t>(self)+16),name,sizeof name);
+    Check(!std::strcmp(name,"streamworld_props_check.exe+10"),"an address named");
+    ht::NameOf(nullptr,name,sizeof name);
+    Check(!std::strcmp(name,"0"),"no address: the number");
+    HeapDestroy(heap);
 }
 // Run 12 of 2026-12-23, bigworld_run.log 9044: the game thread 139 ms in a wait for a build thread that had said it was done and had not
 // come to its end. Here it says so and stays 2 s at most, until let go: the game thread's take must come back while it is still there.
@@ -1761,6 +1826,7 @@ int main(int argc,char** argv) {
     ThreadWatchChecks();
     WorkerLevelChecks();
     HeapCensusChecks();
+    HeapTraceChecks();
     WorkerEndChecks();
     FlownFromChecks();
     LandingChecks();

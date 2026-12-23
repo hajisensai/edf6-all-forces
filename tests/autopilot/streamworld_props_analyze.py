@@ -318,6 +318,12 @@ def analyze(rows: list[str]) -> dict:
         notes.append(f'the heap\'s kinds that grew the most from lap {last[0].get("since")} to {last[0].get("n")}: ' + '; '.join(
             f'{g.get("blocks")} more of {g.get("bytes")} bytes{" (" + str(g["begins"]) + ")" if g.get("begins") not in (None, 0, "0") else ""}, {g.get("kb")} KB'
             for g in last[:6]))
+    traced = _rows(rows, 'SWMEM traced')
+    if traced:
+        t = traced[-1]
+        leaks = [x for x in _rows(rows, 'SWMEM leak') if x.get('n') == t.get('n')]
+        notes.append(f'the blocks of {t.get("bytes")} bytes still there a lap after they were made, at n={t.get("n")} ({t.get("unnoted")} of nobody known, '
+                     f'{t.get("lost")} not noted): ' + ('; '.join(f'{x.get("blocks")} by {x.get("by")}' for x in leaks[:3]) or 'none'))
     stalls = _rows(rows, 'SWPTEST stall')
     for x in stalls:
         # Rows from before the plugin said tick_held= (run 12): the most it can have been, by the tick's waits and the frame's held.

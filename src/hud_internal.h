@@ -442,7 +442,6 @@ inline bool HudPassFor(const void* human) noexcept {
     const auto key=reinterpret_cast<std::uintptr_t>(human);
     return key && (key==passPlayerRefKey || key==passPlayerSoldierKey);
 }
-bool Invert4(const float* m,float* out) noexcept;
 }  // namespace hudi
 bool CameraRay(float* eye,float* dir) noexcept;
 namespace hudi {
