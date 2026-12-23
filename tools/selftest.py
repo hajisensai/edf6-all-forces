@@ -5863,6 +5863,8 @@ def pack_install_upgrade_uninstall() -> None:
                     modfiles.atomic_write(os.path.join(out, 'MISSION.RMPA'), b'points')
                     modfiles.atomic_write(os.path.join(out, 'MISSION.JSON'), b'{}')
                 ledger.Ledger(game).put(gen.OWNER, 'OBJECT/EDF6TR_FAKE.SGO', b'range object')
+                ledger.Ledger(game).put(gen.OWNER, 'SOUND/PC/EDF6TR_FAKE.ACB', b'in folders nobody else has files in')
+                ledger.Ledger(game).need(gen.OWNER, 'OBJECT/EDF6VC_FAKE_PROTEUS.SGO')   # the range raises the Proteus's shield too
                 return []
             enter(patched(gen, install=mission, grand_battle=lambda plan: plan))
             enter(patched(e5c, build=lambda game, campaign=True, test_range=True, root41=None, skip41=(), underlaid=None: _e5c_stub()))   # its own install / remove / check run for real
@@ -5951,6 +5953,8 @@ def pack_install_upgrade_uninstall() -> None:
         left = _tree(game)
         assert left == foreign, f'uninstall left {sorted(set(left) - set(foreign))}, changed ' \
             f'{sorted(r for r in foreign if left.get(r) != foreign[r])}'
+        empty = [top for top, dirs, names in os.walk(mods) if not dirs and not names]
+        assert not empty, f'uninstall left the empty folders {empty}'
     finally:
         shutil.rmtree(game, ignore_errors=True)
 

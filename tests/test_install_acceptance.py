@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 from unittest import mock
 
@@ -176,6 +177,24 @@ class Acceptance(unittest.TestCase):
             self.assertEqual(self.run_it('run', '--dry')[0], 0)
         self.assert_as_before()
         self.assertFalse(os.path.exists(ia.run_root()))
+
+
+class Verify(unittest.TestCase):
+    def test_a_pack_that_is_not_what_its_list_says_is_reported(self) -> None:
+        """One byte of a pack of objects turned over, its size kept; the pack beside it whole."""
+        import worldbuildings_pack as wb
+        with tempfile.TemporaryDirectory() as root:
+            maps, packs = Path(root, 'Mods', 'MAP'), {'EDF6BLD_SAKAE_0000.RAB': b'the first pack', 'EDF6BLD_SAKAE_0001.RAB': b'the second pack'}
+            for name, data in packs.items():
+                modfiles.atomic_write(str(maps / name), data)
+            modfiles.atomic_write(str(maps / 'AF_PLACE_SAKAE.PACKS'), wb.pack_list({n: (len(d), zlib.crc32(d)) for n, d in packs.items()}))
+
+            def said() -> list[str]:
+                with mock.patch.object(wb, 'installed', lambda _root: {'SAKAE': ''}), contextlib.redirect_stdout(io.StringIO()):
+                    return [w for w in ia.verify(root) if 'is not what its PACKS lists' in w]
+            self.assertEqual(said(), [])
+            modfiles.atomic_write(str(maps / 'EDF6BLD_SAKAE_0001.RAB'), b'the Second pack')
+            self.assertEqual(said(), ['SAKAE: EDF6BLD_SAKAE_0001.RAB is not what its PACKS lists'])
 
 
 class Gentle(unittest.TestCase):
