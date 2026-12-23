@@ -53,6 +53,7 @@ from typing import Callable
 HERE = os.path.dirname(os.path.abspath(__file__))
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import ledger  # noqa: E402
+import map_pack_index  # noqa: E402
 from modfiles import sha256  # noqa: E402
 from i18n import tr  # noqa: E402
 
@@ -1100,12 +1101,13 @@ class MapInputs:
 
 
 def maps_of(game: str, only: str | None = None) -> tuple[list[tuple[str, int, MapInputs, dict | None]], list[tuple[str, str]]]:
-    """(name, kind, reader, mapinfo) of every map: the archives' MACs and Mods/MAP's (which win). Mods/MAP is listed
+    """(name, kind, reader, mapinfo) of every map: the archives' MACs and Mods/MAP's (which win) but its object packs'. Mods/MAP is listed
     now: a reader sees the files there at this call (the underlay's, written as its maps finish: `job`)."""
     read = MapInputs(game)
     local = read.local
     if only is None:
-        names = sorted({n[:-4] for n in (*read.archives.at, *local) if n.endswith('.MAC')})
+        names = sorted({n[:-4] for n in (*read.archives.at, *local) if n.endswith('.MAC')}
+                       - map_pack_index.packs(os.path.join(read.mods, 'MAP')))
     else:
         mac = f'{only}.MAC'
         names = [only] if mac in local or mac in read.archives.at else []

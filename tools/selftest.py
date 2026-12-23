@@ -5851,7 +5851,8 @@ def pack_install_upgrade_uninstall() -> None:
             enter(patched(buildcache, recipes=lambda: {g: 'recipe' for g in buildcache.GROUPS}))
             enter(patched(installer.model_workers, group_workers=lambda: 1))   # the stand-in builders are this process's
             enter(patched(rootcpk, use=lambda root: None))   # its readers are stubbed; DEFAULT_GAME stays
-            from test_installer_incremental import stand_in_fortress
+            from pathlib import Path
+            from test_installer_incremental import RealPlaces, stand_in_fortress
             fortress = stand_in_fortress(stack)
 
             def mission(game: str, plan: object) -> list[str]:
@@ -5887,8 +5888,12 @@ def pack_install_upgrade_uninstall() -> None:
             mmu = importlib.import_module('make_map_underlay')
             enter(patched(mmu, Maps=_mods_only_maps(mmu)))
             enter(patched(importlib.import_module('make_destruct_data'), plan=lambda game: ([], [])))
-            for places in ('worldhires_pack', 'worldbuildings_pack'):   # nor the real places' shells in a Root.cpk
-                enter(patched(importlib.import_module(places), install=lambda game: ([], [])))
+            # two real places and their packs of objects, through every step over Mods/MAP and out again
+            places = RealPlaces(Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='edf6vc-places-'))), stack)
+            places.hold('PRAGUE', 'SAKAE')
+
+            def real_places() -> set[str]:
+                return {n.upper() for n in os.listdir(os.path.join(mods, 'MAP')) if RealPlaces.of(Path(n))}
             # the out-of-game loadouts' files (tools/support_loadout.py): written after the plugin's ini, gone with uninstall 1
             loadout = {'OBJECT/EDF6VC_LO_TANK_4000000000000C81.SGO': b'loaded tank'}
             built_from: list[str] = []
@@ -5904,6 +5909,7 @@ def pack_install_upgrade_uninstall() -> None:
                 for rel, data in fortress.items():
                     assert _read(os.path.join(mods, *rel.split('/'))) == data, rel
                 assert e5c.enabled(game), 'explicit campaign opt-in was not installed'
+                assert real_places() == places.files('PRAGUE', 'SAKAE'), sorted(real_places())
                 assert not answers, 'install did not ask before replacing the other mod\'s AT_C'
                 for name in _cmake_plugins():
                     assert _read(os.path.join(plugins, name + '.dll')) == b'v1 ' + name.encode(), f'{name}.dll not installed'
@@ -5923,12 +5929,14 @@ def pack_install_upgrade_uninstall() -> None:
                 modfiles.atomic_write(os.path.join(plugins, 'EDF6AutoTurret.dll'), b'old autoturret, EML6_Load only')
                 assert not installer.check(game), 'check passes an old EDF6AutoTurret.dll'
                 # The upgrade: new DLLs, a setting the new ini adds.
+                places.hold('HAKONE', 'PRAGUE')   # and a new place for an old one
                 _pack_bundle(bundle, b'v2 ', {'EDF6AutoTurret': '\r\n; new in v2\r\nNewTurretKey=5\r\n'})
                 installer.install(game)
                 assert _read(os.path.join(plugins, installer.GENERATOR)) == b'v2 generator'
                 for rel, data in fortress.items():
                     assert _read(os.path.join(mods, *rel.split('/'))) == data, rel
                 assert e5c.enabled(game), 'ordinary update lost the campaign opt-in'
+                assert real_places() == places.files('HAKONE', 'PRAGUE') and places.made == ['PRAGUE', 'SAKAE', 'HAKONE'], places.made
                 assert _read(os.path.join(plugins, 'EDF6AutoTurret.dll')) == b'v2 EDF6AutoTurret'
                 at_text = _read(os.path.join(plugins, 'EDF6AutoTurret.ini')).decode()
                 assert 'Gain=7.5' in at_text and 'NewTurretKey=5' in at_text and installer.ADDED_HEADER in at_text
@@ -8268,11 +8276,13 @@ def _e5c_real() -> tuple[object, set[str]]:
 
 @contextlib.contextmanager
 def _e5c_game() -> Iterator[tuple[str, object]]:
-    """A stand-in game directory whose Root.cpk reads are the real game's (and the game counted as closed)."""
+    """A stand-in game directory whose Root.cpk reads are the real game's (and the game counted as closed), as
+    any folder's without a Root.cpk; a game that has one is read itself: EDF4.1's online missions (pylib/edf41online.py)."""
     game, maps = _e5c_real()
+    reader = e5c.rootcpk.Game
     with tempfile.TemporaryDirectory(prefix='edf6vc-e5c-') as root, \
             patched(e5c, map_names=lambda _root, _game: maps), \
-            patched(e5c.rootcpk, Game=lambda _root: game), \
+            patched(e5c.rootcpk, Game=lambda r: reader(r) if os.path.isfile(os.path.join(r, 'Root.cpk')) else game), \
             patched(e5c.modfiles, refuse_while_running=lambda *a, **k: None):
         yield root, game
 
@@ -8302,14 +8312,17 @@ def edf5_campaign_build() -> None:
     # Mods happens to hold (every session installs into it; a file restored under a ledger that still records other
     # bytes makes edf5_dlc leave its maps out, and the missions on them placeholders the successors skip).
     archives = edf5_dlc.Edf6(rootcpk.DEFAULT_GAME)
-    with _e5c_game() as (root, _game), patched(edf5_dlc, Edf6=lambda _root: archives):
+    big = e5c.bigworld_mission
+    with _e5c_game() as (root, _game), patched(edf5_dlc, Edf6=lambda _root: archives), \
+            patched(big, missing=lambda *_a: None):   # every real place playable, whatever model pack this machine has
         files, content, p = e5c.build(root)
     # EDF5 Mission Pack 1's four (maps and fortress pre-generated: tools/edf5_dlc.py) are offered too: checked before
     # the successor chains, which skip a placeholder and would only say the chain is off
     assert not [x for x in p['skipped'] if x[0] in {pk.group for pk in e5c.PACKS}], p['skipped']
     assert not set(files) & set(e5c.LEGACY), 'EDF6\'s own offline list written'
     assert set(files) == {*e5c.FILES, e5c.combined_arms_mission.SCRIPT, e5c.combined_arms_mission.POINTS,
-                          *e5c.combined_arms_mission.lab_files()}
+                          *e5c.combined_arms_mission.lab_files(),
+                          *(rel for place, plan in big.plans().items() for rel in big.files(place, plan))}
     stock = sgo.plain(sgo.read(rootcpk.default().read('DEFAULTPACKAGE', 'CONFIG.SGO'))[1]['ModeList'])
     modes = sgo.plain(sgo.read(files[e5c.CONFIG])[1]['ModeList'])
     assert modes[:len(stock)] == stock and len(modes) == len(stock) + 3 * 2 + 2, 'the stock modes changed'
@@ -8529,13 +8542,24 @@ def _cpk_file(path: str, folder: str, name: str) -> bytes:
 @test
 def edf5_campaign_install_remove() -> None:
     """Over another mod's mode table: install keeps what it replaced, a second install adds the packs once, removal
-    puts the other mod's files back byte for byte (and deletes the ones that were not there), the ini content id
-    follows; a file changed by someone since is left alone, and its manifest entry (what it replaced) with it."""
+    puts the other mod's files back byte for byte (and deletes the ones that were not there, with the folders made for
+    them), the ini content id follows; a file changed by someone since is left alone, and its manifest entry (what it
+    replaced) with it. The real places' missions go by the places this machine's data has, not by its model pack here."""
     import copy
     import sgo
     if not _e5c_have_game():
         return
-    with _e5c_game() as (root, game):
+    big = e5c.bigworld_mission
+    here = {'prague', 'sakae'}
+    missions = {p: set(big.files(p, plan)) for p, plan in big.plans().items()}
+
+    def mods(root: str) -> set[str]:
+        """Every file and folder under Mods, but the record the packs' rows leave for a later install."""
+        out = {os.path.relpath(os.path.join(top, n), os.path.join(root, 'Mods')).replace(os.sep, '/')
+               for top, dirs, names in os.walk(os.path.join(root, 'Mods')) for n in (*dirs, *names)}
+        return out - {e5c.LEGACY_FILE}
+
+    with _e5c_game() as (root, game), patched(big, missing=lambda _root, place, _p: None if place in here else 'not there'):
         other = game.read('DEFAULTPACKAGE', 'CONFIG.SGO')
         ver, members = sgo.read(other)
         members['ModeList'].append(copy.deepcopy(members['ModeList'][2]))   # another mod's mode, content 1 again
@@ -8545,7 +8569,10 @@ def edf5_campaign_install_remove() -> None:
         modfiles.atomic_write(e5c.rel_path(root, e5c.CONFIG), other)
         ini = os.path.join(root, 'Mods', e5c.INI)
         modfiles.atomic_write(ini, b'[VehicleCrew]\nEnabled=1\n')
+        before = mods(root)
         first = e5c.build(root)
+        assert {*e5c.FILES, *e5c.combined_arms_mission.lab_files(), *missions['prague'], *missions['sakae']} <= set(first[0])
+        assert not {rel for p in missions.keys() - here for rel in missions[p]} & set(first[0]), 'a place without its data'
         assert first[1] == e5c.Contents(65, 68), 'the packs\' content ids moved for the other mod\'s (2026-10-15)'
         e5c.install(root, first)
         assert 'EDF5CampaignContent=65' in open(ini, encoding='utf-8').read()
@@ -8558,8 +8585,17 @@ def edf5_campaign_install_remove() -> None:
         written = e5c.install(root, again)
         assert not {e5c.rel_path(root, rel) for rel in again[0]} & set(written), 'files already in place written again'
         assert stamps == {rel: os.stat(e5c.rel_path(root, rel)).st_mtime_ns for rel in again[0]}, 'rewritten in place'
+        # a place that came with an update, another that went: the one's files written, the other's gone, no other mission touched
+        here.symmetric_difference_update({'sakae', 'hakone'})
+        changed = {os.path.relpath(p, os.path.join(root, 'Mods')).replace(os.sep, '/') for p in e5c.install(root, e5c.build(root))}
+        assert missions['hakone'] | missions['sakae'] <= changed and not missions['prague'] & changed, sorted(changed)
+        assert missions['hakone'] <= mods(root) and not any('AF_PLACE_SAKAE' in n for n in mods(root)), 'the place gone left something'
+        assert e5c.check(root)
+        put = set(e5c.load_manifest(root)['files'])
+        assert put == (set(first[0]) - missions['sakae']) | missions['hakone']
         done, kept = e5c.remove(root)
-        assert not kept and len(done) == len(e5c.FILES) + 2 + len(e5c.combined_arms_mission.lab_files())
+        assert not kept and sorted(done) == sorted(e5c.rel_path(root, rel) for rel in put), 'not every file put in is taken out'
+        assert mods(root) == before, f'left {sorted(mods(root) - before)}, lost {sorted(before - mods(root))}'
         assert modfiles.read(e5c.rel_path(root, e5c.CONFIG)) == other, "the other mod's mode table not put back"
         assert all(modfiles.read(e5c.rel_path(root, rel)) is None for rel in e5c.FILES if rel != e5c.CONFIG)
         assert 'EDF5CampaignContent=0' in open(ini, encoding='utf-8').read()
@@ -8568,9 +8604,12 @@ def edf5_campaign_install_remove() -> None:
         e5c.install(root, e5c.build(root))
         image = e5c.PACKS[0].image
         modfiles.atomic_write(e5c.rel_path(root, image), b'someone else')
+        theirs = e5c.rel_path(root, f"{os.path.dirname(min(missions['prague']))}/NOTE.TXT")
+        modfiles.atomic_write(theirs, b'the player\'s')
         assert not e5c.check(root)
         done, kept = e5c.remove(root)
         assert kept == [e5c.rel_path(root, image)] and modfiles.read(kept[0]) == b'someone else'
+        assert os.listdir(os.path.dirname(theirs)) == ['NOTE.TXT'], 'the player\'s own file in a mission\'s folder'
         assert list(e5c.load_manifest(root)['files']) == [image], 'the changed file\'s record dropped'
         os.remove(e5c.rel_path(root, image))
         os.remove(os.path.join(root, 'Mods', e5c.MANIFEST))

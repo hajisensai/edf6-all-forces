@@ -15,9 +15,16 @@ ktg_yy_TVTower.mdb), so the plugin folds the index's names and the asked ones to
         fallback of 0x1169B0's terrain lookup
 The plugin reads every Mods/MAP/*.IDX once at load; a name two indexes have is the first one's (logged).
 
+A pack is not a map: its MAC has no map.mapb, nothing of it is walked on or dug as ground, and a place's .PACKS holds its
+files' CRCs. The installer's steps over every map of Mods/MAP (tools/make_map_underlay.py, tools/make_destruct_data.py,
+tools/rebuild_navigation.py, pylib/maptexpool.py) leave the packs as they were written.
+
   entries(mac, rab, mad) -> [(kind, name)]     write(entries) -> bytes     read(bytes) -> [(kind, name)]
+  packs(mapdir) -> {upper-case names of its packs}
 """
 from __future__ import annotations
+
+import os
 
 MAGIC = 'EDF6 map pack index 1'
 KINDS = ('mb', 'hkt', 'tex', 'mac')
@@ -62,6 +69,17 @@ def write(items: list[tuple[str, str]]) -> bytes:
         if kind not in KINDS:
             raise ValueError(f'unknown kind {kind!r}')
     return ('\n'.join([MAGIC, *(f'{k}\t{n}' for k, n in items)]) + '\n').encode('utf-8')
+
+
+def packs(mapdir: str) -> set[str]:
+    """The packs in folder `mapdir` (upper-case names), as the plugin tells them: by an index that starts with MAGIC."""
+    out = set()
+    for fn in os.listdir(mapdir) if os.path.isdir(mapdir) else ():
+        if fn.upper().endswith('.IDX'):
+            with open(os.path.join(mapdir, fn), 'rb') as f:
+                if f.read(len(MAGIC) + 1) == MAGIC.encode() + b'\n':
+                    out.add(fn.upper()[:-4])
+    return out
 
 
 def read(data: bytes) -> list[tuple[str, str]]:

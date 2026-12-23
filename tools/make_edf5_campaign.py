@@ -1167,17 +1167,29 @@ def removal_blocked(root: str) -> bool:
     return False
 
 
+def _drop_empty(root: str, path: str) -> None:
+    """The folders a deleted file leaves empty, up to Mods (a mission's own folder; one with anything else in it stays)."""
+    top = os.path.normcase(os.path.join(root, 'Mods'))
+    d = os.path.dirname(path)
+    while os.path.normcase(d) != top and os.path.isdir(d) and not os.listdir(d):
+        os.rmdir(d)
+        d = os.path.dirname(d)
+
+
 def _put_back(root: str, rel: str, entry: dict) -> str | None:
     """Puts back what `rel` was before this tool (deleted if nothing): its path, None when already so, or raises
     KeyError when someone changed it since (left alone)."""
     path = rel_path(root, rel)
     data = on_disk(root, rel)
+    if data is None and entry['original'] is None:
+        _drop_empty(root, path)
     if data is None or restored(entry, data):
         return None
     if not ours(entry, data):
         raise KeyError(rel)
     if entry['original'] is None:
         os.remove(path)
+        _drop_empty(root, path)
     else:
         modfiles.atomic_write(path, base64.b64decode(entry['original']))
     return path
@@ -1338,10 +1350,6 @@ def remove(root: str, *, remember_disabled: bool = False) -> tuple[list[str], li
             continue
         if path:
             done.append(path)
-    for d in ('MISSION', 'ETC', 'DEFAULTPACKAGE'):
-        d = os.path.join(root, 'Mods', d)
-        if os.path.isdir(d) and not os.listdir(d):
-            os.rmdir(d)
     if manifest.get('legacy'):   # the saves outlive the packs: a later install still moves their rows
         modfiles.save_json(os.path.join(root, 'Mods', LEGACY_FILE), manifest['legacy'])
     if left:
