@@ -161,6 +161,15 @@ def convex(shape) -> tuple[np.ndarray, ...]:  # noqa: ANN001 - shapely.Polygon
     return tuple(sorted(out, key=lambda r: -shapely.Polygon(r).area))
 
 
+def grown(ring: np.ndarray, radius: float):  # noqa: ANN201 - shapely.Polygon
+    """The ground nobody of `radius` gets onto round a wall along `ring`, without holes: a closed court is as shut as the walls
+    round it. A footprint may cross itself (a lobe wound the other way is ground too), and GEOS may give a mitred outline a second
+    piece inside the first: what grows from one ring is one piece, the largest's outside."""
+    import shapely
+    at = shapely.buffer(shapely.make_valid(shapely.Polygon(ring)), radius, join_style='mitre')
+    return shapely.Polygon(max(shapely.get_parts(at), key=lambda p: p.area).exterior)
+
+
 def buildings(table, h: np.ndarray, radius: float, lo: float = -HALF, outlines: dict | None = None) -> list[nav_buildings.Building]:
     """The objects of a PROPS table over the network's square as nav_obstacles.partition's buildings: `record` the object's place in
     the file, `hulls` its ground grown by the agent's `radius` in convex pieces, `height` its toll.
@@ -185,8 +194,7 @@ def buildings(table, h: np.ndarray, radius: float, lo: float = -HALF, outlines: 
         if lo_xz.max() - radius >= lo + side or hi_xz.min() + radius <= lo:       # its ground (grown by the agent) wholly off the square
             continue
         own = (outlines or {}).get((round(p.x, 2), round(p.z, 2)))
-        shape = shapely.buffer(hull if own is None else shapely.Polygon(own), radius, join_style='mitre')
-        shape = shapely.Polygon(shape.exterior)                                  # a closed court is as shut as the walls round it
+        shape = grown(np.asarray(hull.exterior.coords) if own is None else own, radius)
         # Its middle may be off the square: the ground at the nearest of it then.
         row, col = (min(max(int((v - lo) / CELL + 0.5), 0), h.shape[0] - 1) for v in (p.z, p.x))
         base = float(h[row, col]) + p.dy
@@ -196,12 +204,12 @@ def buildings(table, h: np.ndarray, radius: float, lo: float = -HALF, outlines: 
         shapes.append(shape)
     if out:
         # A row: buildings no agent of this size gets between. The way round one is at most half its outline.
-        grown = np.array(shapes)
-        a, b = shapely.STRtree(grown).query(grown, predicate='intersects')
+        grounds = np.array(shapes)
+        a, b = shapely.STRtree(grounds).query(grounds, predicate='intersects')
         count, row = nm.components(len(out), a, b)
         order = np.argsort(row, kind='stable')
         for part in np.split(order, np.searchsorted(row[order], np.arange(1, count))):
-            row_ = shapely.union_all(grown[part])
+            row_ = shapely.union_all(grounds[part])
             around = max([float(shapely.convex_hull(row_).length), *(float(g.exterior.length) for g in shapely.get_parts(row_))]) / 2.0
             for k in part:
                 out[k].height = max(out[k].height, around)
