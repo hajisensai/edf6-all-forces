@@ -491,6 +491,28 @@ def packs_left(rows: list[str]) -> list[str]:
     return out
 
 
+def packs_unsaid(launch: list[str]) -> list[str]:
+    """The scenes of a whole launch that asked for map packs and ended without a word of them (map_packs.cpp SceneOver says one for every
+    scene that asked, closed or not): what was left open in them nobody knows. The scene the game was shut down in has no end of its own: map_packs.cpp GameOver says that."""
+    out, asked, scene = [], 0, 'the launch'
+    for r in launch:
+        if 'MAPPACK request name=' in r:
+            asked += 1
+        elif re.search(r'MAPPACK scene over: closed=\d+ still_open=\d+', r):
+            asked = 0
+        elif 'STREAMWORLD scene over:' in r or 'STREAMWORLD map ' in r:
+            if asked:
+                out.append(f'{scene}: {asked} map packs asked for and no word of them at its end (no MAPPACK scene over: closed= still_open=)')
+            asked = 0
+        elif 'MAPPACK game over:' in r:
+            asked = 0
+        if (m := re.search(r'STREAMWORLD map (\w+):', r)):
+            scene = m[1]
+    if asked:
+        out.append(f'{scene}: {asked} map packs asked for, and the rows end with no word of them (no MAPPACK scene over, no MAPPACK game over)')
+    return out
+
+
 def place_problems(launch: list[str], place: str) -> list[str]:
     """What this launch's rows (the whole launch's: the load comes before the run) do not show of a real place's load."""
     name = 'AF_PLACE_' + place.upper()

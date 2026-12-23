@@ -166,7 +166,7 @@ def main(argv: list[str]) -> int:
     lines, ok = analyze.table(result, f'(drive.py rc {rc})')
     void = result['invalid'] and not result['why']
     print('\n'.join(lines))
-    for why in streamworld_analyze.place_problems(launch, o['place']) if o['place'] else ():
+    for why in [*(streamworld_analyze.place_problems(launch, o['place']) if o['place'] else ()), *streamworld_analyze.packs_unsaid(launch)]:
         print('  ' + why)
         ok = void = False
     print('PASS' if ok else analyze.INVALID if void else 'FAIL')

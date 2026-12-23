@@ -402,6 +402,9 @@ def judge(launch: list[str], stages: dict[str, dict], asked: tuple[str, ...] = S
     took = {n: stages[n]['secs'] for n in asked if stages.get(n, {}).get('secs') is not None}
     if took:
         lines.append(f'seconds each stage took ({sum(took.values()):.0f} in all): ' + ', '.join(f'{n} {s:.0f}' for n, s in took.items()))
+    if unsaid := sa.packs_unsaid(launch):   # over the launch: a mission's packs are asked for in one stage and let go in a later one
+        ok = False
+        lines += [f'FAIL {u}' for u in unsaid]
     crashed = [c for c in sa.crash(launch)]
     if crashed:
         ok = False

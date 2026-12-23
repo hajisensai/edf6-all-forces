@@ -305,6 +305,13 @@ over = '5 MAPPACK scene over: closed=6 still_open={} of 32 slots'
 check(sa.packs_left([over.format(4), over.format(0), '6 MAPPACK request name=A opening']) == [] == sa.packs_left([]), 'packs: all closed by the scene\'s end')
 check(len(sa.packs_left([over.format(4), over.format(4), '6 MAPPACK request name=A taken back while closing', over.format(0)])) == 1 and
       len(sa.packs_left([over.format(4)])) == 1, 'packs: four left open (the run of 2026-12-23)')
+ask = '7 MAPPACK request name=A opening'
+scene = ['7 STREAMWORLD map AF_PLACE_SAKAE: d:/x.MAC', ask, ask]
+check(sa.packs_unsaid([]) == [] == sa.packs_unsaid([*scene, over.format(0), '8 STREAMWORLD scene over: 40 blocks parked', *scene, '9 MAPPACK game over: asked_in_scene=1 open=10']),
+      'packs asked for: each scene says its end, the last the game\'s')
+check(all(len(sa.packs_unsaid(rows)) == 1 for rows in (
+    [*scene, '8 STREAMWORLD scene over: 40 blocks parked'], [*scene, *scene, over.format(0)], scene, [*scene, over.format(0), ask, '9 STREAMWORLD map AF_PLACE_TAMA: d:/y.MAC'])),
+    'packs asked for and the scene over / another map / the rows\' end with no word of them')
 fight = '12 SWBATTLE complete=1 players=1 blocks=9 player=({0},{0}) allies={1} hp=900.0 enemies={2} hp=5000.0'
 battle = [*place, '10 STREAMWORLD navigation (small agents): app:/Map/AF_PLACE_PRAGUE', '10 STREAMWORLD navigation (big agents): app:/Map/AF_PLACE_PRAGUE',
           fight.format(0, 13, 30), '13 SWBATTLE departure to (4720.0,3.0,4720.0)', fight.format(4720, 13, 30),
