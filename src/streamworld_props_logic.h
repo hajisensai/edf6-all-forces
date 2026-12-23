@@ -1006,16 +1006,53 @@ inline Footprint FootprintOf(const TemplateView& t,const Prop& p) noexcept {
     }
     return f;
 }
-// One who walked into a building's place while its packs were still opening: put back towards where it landed (from there it walked in),
-// to the first point outside every one of `stand`. One that holds the landing itself is no wall to it (an arch, a deck overhead).
-inline constexpr double kBodyRadius=0.6;
-inline void WayOut(double landX,double landZ,double& x,double& z,const std::vector<Footprint>& stand) noexcept {
-    const double fromX=x,fromZ=z,d=std::hypot(landX-x,landZ-z);
-    for(double at=0.0;at<d;at+=0.25) {
-        x=fromX+(landX-fromX)*at/d;z=fromZ+(landZ-fromZ)*at/d;
-        if(std::none_of(stand.begin(),stand.end(),[&](const Footprint& f){return f.Holds(x,z,kBodyRadius) && !f.Holds(landX,landZ,0.0);}))return;
+// Whether a prop is walls round a hollow (def types 1 and 11, a map's buildings): its collision is the faces alone, so one inside it
+// when it comes up is shut in for good. A tree or a clump (type 6) is trunks one walks between, whatever its hull's box holds.
+inline bool Hollow(const TemplateView& t) noexcept { return t.defType==1 || t.defType==11; }
+inline constexpr double kBodyTall=1.8,kBodyRadius=0.6,kRoofSkin=0.5;   // m; the last: feet this little under the roof stand on it
+// Whether a body with its feet at (wx, y, wz) would be shut in by a building coming up at `base` (world): within its hull's outline
+// (not only the rectangle round it) and its height.
+inline bool ShutsIn(const TemplateView& t,const Prop& p,double base,double wx,double y,double wz) {
+    if(!Hollow(t) || t.hull<3)return false;
+    const Footprint f=FootprintOf(t,p);
+    if(y>=base+f.top-kRoofSkin || y+kBodyTall<=base+f.foot || !f.Holds(wx,wz,0.0))return false;
+    // Outside a convex outline all its points lie within half a turn round the body.
+    const double c=std::cos(f.yaw),s=std::sin(f.yaw),dx=wx-p.x,dz=wz-p.z,u=dx*c-dz*s,v=dx*s+dz*c;
+    double angle[kMostHull];
+    std::uint32_t n=0;
+    for(std::uint32_t i=0;i<t.hull && i<kMostHull;++i) {
+        float q[3];
+        t.HullPoint(i,q);
+        if(std::hypot(q[0]-u,q[2]-v)>1.0e-6)angle[n++]=std::atan2(q[2]-v,q[0]-u);
     }
-    x=landX;z=landZ;
+    if(n<3)return false;
+    std::sort(angle,angle+n);
+    double gap=angle[0]+2.0*kPi-angle[n-1];
+    for(std::uint32_t i=1;i<n;++i)gap=(std::max)(gap,angle[i]-angle[i-1]);
+    return gap<kPi;
+}
+// A building as WayOut sees it: `stands`: in the world already (what is under one there is its roof or its inside).
+struct Solid { Footprint at; bool stands=false; };
+struct Spot { bool ok=false; double x=0,y=0,z=0; };
+// Where one in the place of a building about to come up is put first: back along the line it came (to where it landed), the first
+// point with ground to stand on and in no building's footprint, this one's, any other's, those holding the landing too. `floor`
+// (x, y, z, &h): the standing surface nearest height y there (a crater's bottom, a bridge, a platform), false: none. The height goes
+// along with the way walked, so under a bridge it stays under it. None within kWayMost: not ok.
+inline constexpr double kWayStep=0.25,kWayMost=64.0;
+template<class Floor> Spot WayOut(double landX,double landZ,double x,double y,double z,const std::vector<Solid>& solid,Floor floor) {
+    const double d=std::hypot(landX-x,landZ-z);
+    for(double at=0.0;;at+=kWayStep) {
+        at=(std::min)(at,(std::min)(d,kWayMost));
+        const double px=d>0.0 ? x+(landX-x)*at/d : x,pz=d>0.0 ? z+(landZ-z)*at/d : z;
+        bool in=false,under=false;
+        for(const Solid& s:solid)if(s.at.Holds(px,pz,kBodyRadius)){in=true;under=under || s.stands;}
+        double h=0.0;
+        if(!under && floor(px,y,pz,h)) {
+            if(!in)return {true,px,h,pz};
+            y=h;
+        }
+        if(at>=d || at>=kWayMost)return {};
+    }
 }
 
 // The parts of a template a single still has, `gone` the bits of those broken off or left out.

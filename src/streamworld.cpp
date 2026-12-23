@@ -1255,6 +1255,7 @@ struct BattleScan {
     sw::Extent where;            // the players and what they ride (world)
     double foeHp=0,allyHp=0;
     std::vector<unsigned char*>* living=nullptr;   // wanted: the foes alive
+    std::vector<StreamBody>* bodies=nullptr;       // wanted: where each stands (StreamWorldBodies)
     bool failed=false;
 };
 struct BattleVisitor { const void* const* vtable; BattleScan* scan; };
@@ -1263,6 +1264,8 @@ void BattlePoint(BattleScan& scan,const unsigned char* o,bool playerActor) {
     const auto p=reinterpret_cast<const float*>(o+kPosition);
     scan.ground.Add(scan.window,p[0]+origin.x,p[2]+origin.z,playerActor);
     if(playerActor)scan.where.Add(p[0]+origin.x,p[2]+origin.z);
+    if(scan.bodies && std::isfinite(p[0]+p[1]+p[2]) && (o!=scan.local || PlayerVehicle(o)))
+        scan.bodies->push_back({p[0]+origin.x,p[1]+origin.y,p[2]+origin.z});
 }
 void __fastcall BattleVisit(BattleVisitor* visitor,const unsigned char* o) noexcept {
     if(!o)return;
@@ -1304,10 +1307,15 @@ void SeeUnit(void* ctx,const void*,const float* aim) {
     auto& scan=*static_cast<BattleScan*>(ctx);
     scan.ground.Add(scan.window,aim[0]+origin.x,aim[2]+origin.z,false);
 }
+std::vector<StreamBody> bodiesNow;
 void AddUnits(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& held) {
     BattleScan scan{};
+    std::vector<StreamBody> bodies;
+    bodies.reserve(bodiesNow.size()+16);
+    scan.bodies=&bodies;
     scan.window=CurrentWindow();
     const bool complete=ScanBattle(scan);
+    if(complete)bodiesNow=std::move(bodies);   // else the last ones
     VisitLockPoints(&SeeUnit,&scan); // multi-part targets may span a block edge
     if(!complete) {
         scan.ground.actors.insert(lastGround.actors.begin(),lastGround.actors.end());
@@ -3108,6 +3116,8 @@ bool StreamWorldStreams() noexcept {
 }
 
 double StreamWorldBaseGround(double x,double z) noexcept { return edits->Base(x,z); }
+bool StreamWorldAboard(const unsigned char* human) noexcept { return PlayerVehicle(human)!=nullptr; }
+const std::vector<StreamBody>& StreamWorldBodies() noexcept { return bodiesNow; }
 
 bool StreamWorldIsPlace(const wchar_t* name) noexcept { return std::wcsncmp(name,kPlacePrefix,std::size(kPlacePrefix)-1)==0; }
 

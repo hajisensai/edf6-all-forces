@@ -95,9 +95,18 @@ for name in ('BackStep', 'BackBegin'):
     check(srcscan.calls(srcscan.function(src, name), 'Measured'), f'{name}: only in debug runs or with the probe on')
 measured = srcscan.masked(re.search(r'bool Measured\(\) noexcept \{[^}]*\}', src)[0])
 check('Cfg().debug' in measured and 'probe.on' in measured, 'Measured: Debug or the probe')
-check(srcscan.order(tick, 'Wants', 'FeetStep', 'StartBatch', 'AttachStep', 'StepOut'), 'what is at the player\'s feet stands in the tick, before the rest')
+check(srcscan.order(tick, 'Wants', 'FeetStep', 'StartBatch', 'AttachStep'), 'what is at the player\'s feet stands in the tick, before the rest')
 feet = srcscan.function(src, 'FeetStep')
 check(srcscan.calls(feet, 'BeginBatch') and srcscan.calls(feet, 'BatchDone') and srcscan.calls(feet, 'Attach'), 'FeetStep: built on the worker, waited for, attached')
+# --- nobody shut in a building that comes up (its collision is its faces) ---
+for name in ('FeetStep', 'AttachStep'):
+    check(srcscan.order(srcscan.function(src, name), 'RoomFor', 'Attach'), f'{name}: no building attached before RoomFor')
+room = srcscan.function(src, 'RoomFor')
+check(room and all(srcscan.calls(room, f) for f in ('ShutsIn', 'WayOut', 'MapGroundNear', 'WarpHuman', 'StreamWorldBodies')) and not srcscan.calls(room, 'StreamWorldBaseGround'),
+      'RoomFor: the player put out on real ground (craters, bridges), anyone else waited for')
+look = srcscan.function(src, 'LookAtPlayer')
+check(look and srcscan.calls(look, 'StreamWorldAboard') and 'kDead' in srcscan.masked(look) and '0x380' not in src,
+      'aboard by the vehicle itself, not the flag the command view sets on foot too; the dead are not moved')
 for name in ('StartBatch', 'AttachStep'):
     check(srcscan.calls(srcscan.function(src, name), 'OwnDist'), f'{name}: by each building\'s own distance, not its group\'s')
 

@@ -14,6 +14,7 @@
 #include <bitset>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <thread>
 #include <vector>
 
@@ -955,18 +956,63 @@ void WayOutChecks() {
         Check(at(0,0,yaw,20,4).Holds(cx,cz,0) && !at(0,0,yaw,20,4).Holds(cx*1.05,cz*1.05,0) && !at(0,0,-yaw,20,4).Holds(cx,cz,0),"turned as the hull's points are");
     }
     Check(!sp::Footprint{}.Holds(0,0,5),"no hull holds nobody");
-    double x=5,z=0;
-    sp::WayOut(-10,0,x,z,{at(10,0,0,12,12)});   // walked 1 m into it
-    Check(x<=4-sp::kBodyRadius && x>4-sp::kBodyRadius-0.3 && z==0.0,"put just outside, on the way it came");
-    x=5;z=0;
-    sp::WayOut(-10,0,x,z,{at(10,0,0,12,12),at(0,0,0,9,9)});   // another stands on the way
-    Check(x<=-4.5-sp::kBodyRadius && x>-4.5-sp::kBodyRadius-0.3,"past the other one that stands there");
-    x=5;z=0;
-    sp::WayOut(-10,0,x,z,{at(10,0,0,12,12),at(-10,0,0,40,40)});   // a deck over the landing and all the way
-    Check(x<=4-sp::kBodyRadius && x>3.0,"what holds the landing itself is no wall");
-    x=5;z=0;
-    sp::WayOut(-10,0,x,z,{at(-2,0,0,15,3)});   // no free point but the landing
-    Check(x==-10 && z==0,"at worst where it landed");
+    // The world as the rays see it: its floors at (x, z), the one nearest the height asked.
+    using Heights=std::vector<double>;
+    const auto world=[](std::function<Heights(double)> floors){return [floors](double x,double y,double,double& h){
+        bool any=false;
+        for(const double f:floors(x))if(!any || std::fabs(f-y)<std::fabs(h-y)){h=f;any=true;}
+        return any;};};
+    const auto flat=world([](double){return Heights{0.0};});
+    const sp::Solid coming{at(10,0,0,12,12),false};   // walked 1 m into it, from -10
+    sp::Spot s=sp::WayOut(-10,0,5,0,0,{coming},flat);
+    Check(s.ok && s.x<=4-sp::kBodyRadius && s.x>4-sp::kBodyRadius-0.3 && s.z==0.0 && s.y==0.0,"put just outside, on the way it came");
+    s=sp::WayOut(-10,0,5,0,0,{coming,{at(0,0,0,9,9),true}},flat);
+    Check(s.ok && s.x<=-4.5-sp::kBodyRadius && s.x>-4.5-sp::kBodyRadius-0.3,"past the other one that stands there");
+    Check(!sp::WayOut(-10,0,5,0,0,{coming,{at(-10,0,0,40,40),true}},flat).ok,"a building that holds the landing too is a wall as any other");
+    Check(!sp::WayOut(5,0,5,0,0,{coming},flat).ok && !sp::WayOut(8,0,5,0,0,{coming},flat).ok,"landed in its very place: nowhere to go");
+    Check(!sp::WayOut(-10,0,5,0,0,{coming,{at(-4,0,0,18,3),false}},flat).ok,"another coming up on all the way: nowhere");
+    s=sp::WayOut(-10,0,5,-1.5,0,{coming},world([](double x){return Heights{x>3.5 ? -1.5 : x>0 ? -4.0 : 0.0};}));
+    Check(s.ok && s.y==-4.0,"a crater beside it: on its bottom, not where the ground was");
+    // A bridge at 6 m over ground that climbs from 0 to 3 where it walks out from under it, and the same on the deck.
+    const auto bridge=world([](double x){return Heights{x<5 ? 3.0*(5-x)/5 : 0.0,6.0};});
+    const sp::Spot under=sp::WayOut(-10,0,5,0,0,{coming},bridge),deck=sp::WayOut(-10,0,5,6,0,{coming},bridge);
+    Check(under.ok && under.y<2.0 && deck.ok && deck.y==6.0,"under a bridge it stays under, on it on it");
+    s=sp::WayOut(-10,0,5,0,0,{coming},world([](double x){return x>-3 ? Heights{} : Heights{0.0};}));
+    Check(s.ok && s.x<=-3 && s.x>-3.3,"no ground (a block not laid, no room to stand): on along the way");
+    Check(!sp::WayOut(-10,0,5,0,0,{coming},world([](double){return Heights{};})).ok,"no ground anywhere: nowhere");
+    s=sp::WayOut(-10,0,5,0,0,{coming,{at(0,0,0,9,9),true}},world([](double x){return std::fabs(x)<4.5 ? Heights{3.0} : Heights{0.0,4.0};}));
+    Check(s.ok && s.y==0.0,"the roof of one it goes past is not the height it goes on at");
+    s=sp::WayOut(-20,0,5,0,0,{{at(0,0,0,20,20),false}},world([](double x){return Heights{-8.0*(5-x)/15.6,3.0};}));
+    Check(s.ok && s.y<-7.9,"the height goes along down a slope: not up on the bridge that is nearer to where it began");
+    Check(!sp::WayOut(-500,0,5,0,0,{coming,{at(-97,0,0,206,9),true}},flat).ok,"no farther back than kWayMost");
+}
+// One shut in by a building coming up: its outline, its height, and only what is hollow.
+void ShutsInChecks() {
+    std::vector<unsigned char> raw(sizeof(float)*3*sp::kMostHull+4096,0);
+    sp::TemplateView t;
+    t.at=raw.data();
+    const auto hull=[&](std::initializer_list<std::pair<double,double>> xz) {   // the outline at 0 and at 12 m
+        t.hull=0;
+        for(const float y:{0.0f,12.0f})for(const auto& q:xz) {
+            const float v[3]={static_cast<float>(q.first),y,static_cast<float>(q.second)};
+            std::memcpy(raw.data()+sp::kTHull+12*t.hull++,v,12);
+        }
+    };
+    sp::Prop p;p.x=100;p.z=50;p.yaw=0.0f;
+    t.defType=1;
+    hull({{-5,-5},{5,-5},{5,5},{-5,5}});
+    const auto in=[&](double x,double y,double z){return sp::ShutsIn(t,p,20.0,x,y,z);};
+    Check(in(100,20,50) && in(104.9,20,54.9) && !in(105.1,20,50) && !in(0,20,0),"inside its outline, not beside it");
+    Check(in(100,31,50) && !in(100,31.8,50) && !in(100,40,50) && in(100,18.5,50) && !in(100,18,50),"between its foot and its roof; one on the roof, over it or below is not");
+    p.yaw=0.785398f;
+    Check(in(106.5,20,50) && !in(104.5,20,54.5),"turned with it");
+    p.yaw=0.0f;
+    hull({{-5,-5},{5,-5},{5,5}});
+    Check(in(103,20,47) && !in(97,20,53),"the corner of the rectangle a triangle does not fill");
+    t.defType=6;
+    Check(!in(103,20,47),"trees are walked between");
+    t.defType=11;t.hull=0;
+    Check(!in(100,20,50),"no hull holds nobody");
 }
 
 // Whose the machine's work is, and how many bodies a building owes.
@@ -1359,6 +1405,7 @@ int main(int argc,char** argv) {
     RetireChecks();
     TearChecks();
     WayOutChecks();
+    ShutsInChecks();
     MeasureChecks();
     ThreadCpuChecks();
     PackSlotChecks();
