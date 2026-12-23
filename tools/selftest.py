@@ -8276,13 +8276,13 @@ def _e5c_real() -> tuple[object, set[str]]:
 
 @contextlib.contextmanager
 def _e5c_game() -> Iterator[tuple[str, object]]:
-    """A stand-in game directory whose Root.cpk reads are the real game's (and the game counted as closed). Any other
-    game's reader stays its own: EDF4.1's online missions are read from EDF4.1 (pylib/edf41online.py)."""
+    """A stand-in game directory whose Root.cpk reads are the real game's (and the game counted as closed), as
+    any folder's without a Root.cpk; a game that has one is read itself: EDF4.1's online missions (pylib/edf41online.py)."""
     game, maps = _e5c_real()
     reader = e5c.rootcpk.Game
     with tempfile.TemporaryDirectory(prefix='edf6vc-e5c-') as root, \
             patched(e5c, map_names=lambda _root, _game: maps), \
-            patched(e5c.rootcpk, Game=lambda r: game if os.path.normcase(r) == os.path.normcase(root) else reader(r)), \
+            patched(e5c.rootcpk, Game=lambda r: reader(r) if os.path.isfile(os.path.join(r, 'Root.cpk')) else game), \
             patched(e5c.modfiles, refuse_while_running=lambda *a, **k: None):
         yield root, game
 
