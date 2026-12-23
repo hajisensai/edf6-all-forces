@@ -368,9 +368,9 @@ def summaries(before, away, back):
     return sa.battle_problems(rows, 'prague')
 check(summaries([(0, 17)], [(0, 0), (0, 17), (0, 33)], [(0, 83), (0, 33)]) == [], 'Prague of run 22')
 got = summaries([(0, 4117)], [(0, 4983), (45, 5533), (0, 6100)], [(1017, 3733), (720, 3033)])
-check(len(got) == 3 and '4117 ms > 450' in got[0] and '6100 ms > 1500' in got[1] and '1017' in got[2] and '720' in got[2], f'Sakae of run 22: {got}')
-check(len(summaries([(0, 17)], [], [])) == 1 and len(summaries([], [], [(0, 83), (0, 451)])) == 1 and len(summaries([], [(0, 1501)], [(0, 83)])) == 1 and
-      summaries([], [], [(9, 1500), (0, 450)]) == [], 'the AI: nothing said after the way back; a step too long in the town and out of it')
+check(len(got) == 3 and '4117 ms > 960' in got[0] and '6100 ms > 1500' in got[1] and '1017' in got[2] and '720' in got[2], f'Sakae of run 22: {got}')
+check(len(summaries([(0, 17)], [], [])) == 1 and len(summaries([], [], [(0, 83), (0, 961)])) == 1 and len(summaries([], [(0, 1501)], [(0, 83)])) == 1 and
+      summaries([], [], [(9, 1500), (0, 960)]) == [], 'the AI: nothing said after the way back; a step too long in the town and out of it')
 # The far corner's own return (20 s after it was left) is broken off by the way back: not the quick one's.
 corner = '16 SWPROP return away_ms=20000 d=6669 near=12 missing=9 missing_ms=980 bodies_ms=980 close=3 close_ms=980 whole=0'
 quick = next(i for i, r in enumerate(battle) if 'quick back' in r) + 1

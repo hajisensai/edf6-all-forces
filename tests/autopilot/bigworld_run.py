@@ -252,14 +252,18 @@ class Stages:
             return any(t in r for r in rows[first:] for t in texts) or pilot()
         return self.wait(done, limits(self.asked)[name], lambda: watch.look(rows[self.since:], rows[first:], time.monotonic()))
 
-    def enter(self, mission: int) -> str | None:
-        """The run's mission `mission` entered (None), or why not."""
-        if mission == self.mission:
-            return None
+    def settings(self, mission: int) -> None:
+        """The ini the mission wants."""
         if mission == 2:
             # what the battle's probe and its count of the fight want; the frames are judged before
             with self.gate.writing():
                 drive.replace_placed(self.game, 'Plugins/EDF6VehicleCrew.ini', drive.ini_with(self.game, ('Debug=1',)))
+
+    def enter(self, mission: int) -> str | None:
+        """The run's mission `mission` entered (None), or why not."""
+        if mission == self.mission:
+            return None
+        self.settings(mission)
         name = f'range:{mission}'
         seen, self.entries, self.since = len(drive.rows(self.game)), self.entries + 1, len(self.rows())
         drive.command(self.game, drive.next_command(name, 1), self.gate)

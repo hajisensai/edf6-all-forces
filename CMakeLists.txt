@@ -2050,6 +2050,8 @@ add_test(NAME streamworld_analyze COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURC
 add_test(NAME world_fit_analyze COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/world_fit_analyze_test.py")
 # The whole big world's verdict (tests/autopilot/bigworld_analyze.py) and its run script's missions, on a made-up launch.
 add_test(NAME bigworld_analyze COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/bigworld_analyze_test.py")
+# The AI's step read on the game's own city map (tests/autopilot/stock_ai_step.py): its missions and its reading, on made-up rows.
+add_test(NAME stock_ai_step COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/stock_ai_step_test.py")
 add_dependencies(offline_checks pjet_turn_sim)
 add_test(NAME pjet_turn_check COMMAND pjet_turn_sim --check)
 # The hail's approach flown offline: the logged crashes (legacy law) against src/hail_glide.h, and a sweep.

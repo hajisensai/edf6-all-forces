@@ -619,11 +619,13 @@ def return_problems(rows: list[str]) -> list[str]:
                   for k, what in (('missing_ms', 'buildings'), ('bodies_ms', 'collision'), ('held_ms', 'buildings kept back for somebody in their place')) if not p.get(k, MOST_RETURN_MS + 1) <= MOST_RETURN_MS]
 
 
-# ms one step of the AI may take: both its worlds, the small agents' and the big ones' (docs/npc-navmesh-re.md section 8). The game's own six city
-# maps, thirty routes of 600 m asked at once in the game's own AI off line: 437 at the worst (NW_RINKAI01, 195 + 242). A route to a player out of
-# the navigation's reach is always searched to the game's own end of it, 10000 faces, three such to a step and world: 530 off line in
-# Sakae, and run 22 took 2.2 times what the same work takes there.
-MOST_AI_STEP_MS = 450
+# ms one step of the AI may take: both its worlds, the small agents' and the big ones' (docs/npc-navmesh-re.md section 8). WORKED OUT, not
+# read in the game: off line the game's own six city maps take 437 at the worst (NW_RINKAI01, 195 + 242, thirty routes of 600 m asked at
+# once in the game's own AI), and run 22 took 2.2 times what the same work takes off line: 960. A route to a player out of the navigation's
+# reach is always searched to the game's own end of it, 10000 faces, three such to a step and world: 530 off line in Sakae, so 1170, and
+# room for the denser places (655 off line in Kyoto). tests/autopilot/stock_ai_step.py reads both in the game on NW_RINKAI01: put
+# what it reads here.
+MOST_AI_STEP_MS = 960
 MOST_AI_STEP_AWAY_MS = 1500
 
 

@@ -3,6 +3,7 @@
 //   cmake --build build --target streamworld_shift_check && build\streamworld_shift_check.exe
 #include "streamworld_shift_logic.h"
 #include "creep_probe_logic.h"
+#include "aistep_probe_logic.h"
 #include "streamworld_turn_logic.h"
 #include <algorithm>
 #include <cstdio>
@@ -96,6 +97,27 @@ int main() {
         const float made[8]{},by[4]={100.0f,0.0f,100.0f,0.0f};
         float out[8];
         Check(!ShiftWorldBox(made,by,out) && out[0]==0.0f && out[4]==0.0f,"a box never written stays where it is made");
+    }
+
+    {   // the AI's step read on any map (aistep_probe_logic.h)
+        float to[3]{};
+        bool mine=false;
+        Check(aistep::Parse("aistep x=757 y=60 z=-300.5",to,mine) && mine && to[0]==757.0f && to[1]==60.0f && to[2]==-300.5f,"aistep: the place is read");
+        for(const char* bad:{"aistep","aistep x=1 y=2","aistep x=1 y=2 z=3 w=4","aistep x=1 y=2 z=90000","aistep x=nan y=2 z=3"})
+            Check(!aistep::Parse(bad,to,mine) && mine,"aistep: not whole, refused");
+        Check(!aistep::Parse("away",to,mine) && !mine && !aistep::Parse("aisteps x=1 y=2 z=3",to,mine) && !mine && !aistep::Parse(nullptr,to,mine) && !mine,"aistep: another probe's");
+        aistep::Most most;
+        int rows=0,away=0,row=0;
+        double ms=0.0,here=0.0,out=0.0;
+        for(unsigned long long t=0;t<=aistep::kOverAt;t+=16)
+            if(most.Add(t,aistep::OutAt(t) || t>=aistep::kHomeAt ? 900.0 : t==16000 ? 400.0 : 20.0,row,ms)) {
+                Check(row==rows,"aistep: every row once, in order");
+                ++rows;away+=aistep::AwayRow(row);
+                double& w=aistep::AwayRow(row) ? out : here;
+                w=(std::max)(w,ms);
+            }
+        most.Add(aistep::kOverAt,0.0,row,ms);
+        Check(aistep::RowOf(aistep::kOverAt)==9 && rows>=8 && away>=4 && here==400.0 && out==900.0,"aistep: the most of each, the ten seconds back counted as away");
     }
 
     {   // the creeping tank probe (creep_probe_logic.h)

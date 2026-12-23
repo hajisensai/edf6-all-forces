@@ -31,6 +31,8 @@
 #include "streamworld_props.h"
 #include "streamworld_origin.h"
 #include "streamworld_outer.h"
+#include "ai_obstacle.h"
+#include "aistep_probe_logic.h"
 #include "streamworld_shift.h"
 #include "streamworld_shift_logic.h"
 #include "terrain_props.h"
@@ -3841,7 +3843,14 @@ void ResetStreamWorld() noexcept {
     DeliverStates();
 }
 
+// The autopilot's `probe streamworld aistep` (aistep_probe_logic.h), on any map, alone only. The soldier is kept alive, or its death would
+// end the mission; what the others do is the game's.
+struct AiStepRun { bool on=false; ULONGLONG since=0; float home[3]{},to[3]{}; aistep::Most most; } aiStep;
+
 void StreamWorldSceneOver() noexcept {
+    if(aiStep.on)Log("AISTEP stop: the scene is over");
+    aiStep.on=false;
+    aiStepAsked.store(false,std::memory_order_release);
     AcquireSRWLockExclusive(&lock);
     StreamWorldOuterOver();
     if(probe.run!=Run::kIdle)Log("SWRUN stop: the scene ended during the run");
@@ -3874,7 +3883,46 @@ bool StreamWorldProbeOrigin(double x,double z,bool ask) noexcept {
     return ok;
 }
 
+std::atomic<bool> aiStepAsked{false};
+float aiStepTo[3]{};   // requestLock
+void AiStepTick() noexcept {
+    auto* const h=PlayerHuman();
+    if(!aiStep.on && !h)return;   // asked for before the soldier is there: it waits
+    const bool begin=aiStepAsked.exchange(false,std::memory_order_acq_rel);
+    if(!begin && !aiStep.on)return;
+    const auto stop=[](const char* why){aiStep.on=false;Log("AISTEP stop: %s",why);};
+    if(InSession() || !h || h[kDead] || PlayerVehicle(h)){stop("no player on foot, or in a room");return;}
+    const ULONGLONG now=GameMs();
+    if(begin) {
+        aiStep=AiStepRun{};
+        AcquireSRWLockShared(&requestLock);
+        std::memcpy(aiStep.to,aiStepTo,sizeof aiStep.to);
+        ReleaseSRWLockShared(&requestLock);
+        std::memcpy(aiStep.home,h+kPosition,sizeof aiStep.home);
+        aiStep.since=now;aiStep.on=true;
+        Log("AISTEP begin at=(%.1f,%.1f,%.1f) away=(%.1f,%.1f,%.1f)",aiStep.home[0],aiStep.home[1],aiStep.home[2],aiStep.to[0],aiStep.to[1],aiStep.to[2]);
+    }
+    Put<float>(h,kHp,At<float>(h,kHpMax));
+    const ULONGLONG since=now-aiStep.since;
+    int row=0;
+    double ms=0.0;
+    if(aiStep.most.Add(since,aiobstacle::StepBehindMs(),row,ms)) {
+        BattleScan scan{};
+        const bool counted=ScanBattle(scan);
+        const auto* const p=reinterpret_cast<const float*>(h+kPosition);
+        Log("AISTEP row=%d away=%d ms=%.0f counted=%d foes=%u allies=%u player=(%.0f,%.0f,%.0f)",row,aistep::AwayRow(row) ? 1 : 0,ms,counted ? 1 : 0,scan.foes,scan.allies,p[0],p[1],p[2]);
+        if(row+1==aistep::RowOf(aistep::kHomeAt) && !WarpHuman(h,aiStep.home)){stop("the way back failed");return;}
+    }
+    if(since>=aistep::kOverAt){aiStep.on=false;Log("AISTEP done");return;}
+    if(aistep::OutAt(since)) {   // held there: no ground under it
+        if(!WarpHuman(h,aiStep.to)){stop("the way out failed");return;}
+        auto* const vel=reinterpret_cast<float*>(h+kHumanVel);
+        vel[0]=vel[1]=vel[2]=0;
+    }
+}
+
 void StreamWorldTick() noexcept {
+    AiStepTick();
     if(livePhase.load(std::memory_order_acquire)==0 && !pending.load(std::memory_order_acquire))return;
     const double t0=NowMs();
     AcquireSRWLockExclusive(&lock);
@@ -3926,6 +3974,20 @@ void StreamWorldTick() noexcept {
 extern "C" __declspec(dllexport) bool __cdecl EDF6VehicleCrew_StreamWorldV1(const char* args) {
     crew::streamworld::ProbeRequest r;
     const char* why="";
+    float to[3]{};
+    bool mine=false;
+    if(aistep::Parse(args,to,mine)) {
+        AcquireSRWLockExclusive(&crew::requestLock);
+        std::memcpy(crew::aiStepTo,to,sizeof to);
+        ReleaseSRWLockExclusive(&crew::requestLock);
+        crew::aiStepAsked.store(true,std::memory_order_release);
+        crew::Log("AISTEP request queued: %s",args);
+        return true;
+    }
+    if(mine) {
+        crew::Log("AISTEP request refused: \"%s\" (aistep x=N y=N z=N)",args);
+        return false;
+    }
     if(!crew::streamworld::ParseProbe(args,r,&why)) {
         crew::Log("SWRUN request refused: %s (\"%s\")",why,args ? args : "");
         return false;
