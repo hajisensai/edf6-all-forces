@@ -14,6 +14,7 @@ from unittest import mock
 
 import install_acceptance as ia
 import installer
+import ledger
 import modfiles
 
 RUN = '0' * 32
@@ -187,9 +188,11 @@ class Update(StandIn):
     OLD = {'.edf5campaign.json': b'{"files": {"MISSION/OURS/MISSION.BVM": "x"}}',
            '.edf6vc_mappool.json': b'{"MAP/PLAYER.MAC": 1}', 'Plugins/EDF6VehicleCrew.dll': b'old', 'Plugins/EDF6VehicleCrew.log': b'log',
            'MAP/OLD.MAC': b'old map', 'MISSION/OURS/MISSION.BVM': b'old mission', 'MAP/PLAYER.MAC': b'the player\'s map',
+           'OBJECT/LANDSHIP.SGO': b'a separate tool\'s', 'Plugins/EDF6VehicleCrew_ult_beam.wav': b'a recording',
+           'Plugins/EDF6VehicleCrew.outfit41.ini': b'chosen', 'Plugins/EDF6VehicleCrew.hang.dmp': b'dump',
            'Plugins/EDF6Coop.dll': b'coop', 'Plugins/EDF6Coop.ini.bak-ip': b'coop ini'}
     OURS = {'.edf6vc_files.json', '.edf5campaign.json', '.edf6vc_mappool.json', 'Plugins/EDF6VehicleCrew.dll',
-            'Plugins/EDF6VehicleCrew.log', 'MAP/OLD.MAC', 'MISSION/OURS/MISSION.BVM'}
+            'Plugins/EDF6VehicleCrew.log', 'Plugins/EDF6VehicleCrew.hang.dmp', 'MAP/OLD.MAC', 'MISSION/OURS/MISSION.BVM'}
 
     def setUp(self) -> None:
         super().setUp()
@@ -197,10 +200,10 @@ class Update(StandIn):
         self.stay: set[str] = set()
         for rel, data in self.OLD.items():
             modfiles.atomic_write(os.path.join(self.old, rel), data)
-        import ledger
         with tempfile.TemporaryDirectory() as root:        # a ledger as the old version kept it
             led = ledger.Ledger(root)
             led.put('worldmap', 'MAP/OLD.MAC', b'old map')
+            led.put('land-battleship', 'OBJECT/LANDSHIP.SGO', b'a separate tool\'s')
             led.compact()
             for path in Path(root, 'Mods').glob('.edf6vc_files.*'):
                 modfiles.atomic_write(os.path.join(self.old, path.name), path.read_bytes())
@@ -210,10 +213,18 @@ class Update(StandIn):
         rc = super().child(mode, game, state, answers, warm)
         profile = Path(game, 'Mods-AllForces')
         if mode == 'install':
-            modfiles.atomic_write(str(profile / '.edf6vc_files.json'), b'{}')
+            if not (profile / '.edf6vc_files.json').is_file():
+                modfiles.atomic_write(str(profile / '.edf6vc_files.json'), b'{}')
         elif mode == 'uninstall':
-            for path in (*(profile / rel for rel in self.OURS - self.stay), *profile.glob('.edf6vc_files.*')):
-                path.unlink(missing_ok=True)
+            led = ledger.Ledger(game)
+            with ia.allforces_launch.mounted(game):
+                for rel in self.OURS - self.stay - {'.edf6vc_files.json'}:
+                    Path(game, 'Mods', rel).unlink(missing_ok=True)
+                if 'MAP/OLD.MAC' in led.files and 'MAP/OLD.MAC' not in self.stay:
+                    led.release('worldmap')
+                if not led.files:
+                    for path in Path(game, 'Mods').glob('.edf6vc_files.*'):
+                        path.unlink()
             installer.remove_empty(str(profile), {'MISSION/OURS'})
         return rc
 
@@ -221,7 +232,7 @@ class Update(StandIn):
         kept = os.path.join(os.path.dirname(self.game), 'kept')
         rc, out = self.run_it('run', '--profile', self.old, '--keep', kept)
         self.assertEqual(rc, 0, out)
-        self.assertIn('没有登记的 3 个', out)
+        self.assertIn('没有登记的 6 个', out)
         self.assertFalse(os.path.exists(self.old))         # used up
         self.assertEqual(Path(kept, 'Plugins/EDF6VehicleCrew.dll').read_bytes(), b'this build')
         self.assert_as_before()

@@ -5802,7 +5802,8 @@ def pack_install_upgrade_uninstall() -> None:
         for name, data in (('Root.cpk', b'root'), ('Chunk02.cpk', b'map'), ('EDF6.exe', b'exe')):
             modfiles.atomic_write(os.path.join(game, name), data)
         foreign = {'Mods/Plugins/EDF6ClearLoot.dll': b'another mod', 'Mods/WEAPON/OTHER.SGO': b'another mod',
-                   'Mods/WEAPON/AT_C.SGO': b'another mod at a path AutoTurret writes'}
+                   'Mods/WEAPON/AT_C.SGO': b'another mod at a path AutoTurret writes',
+                   'Mods/Plugins/EDF6VehicleCrew.outfit41.ini': b'chosen in the game', 'Mods/Plugins/EDF6VehicleCrew.presets.ini': b'too'}
         for rel, data in foreign.items():
             modfiles.atomic_write(os.path.join(game, *rel.split('/')), data)
         at_ini = _cmake_plugins()['EDF6AutoTurret']
@@ -5814,6 +5815,7 @@ def pack_install_upgrade_uninstall() -> None:
         modfiles.atomic_write(os.path.join(plugins, 'EDF6AutoTurret.dll'), b'old autoturret, EML6_Load only')
         modfiles.atomic_write(os.path.join(plugins, 'EDF6AutoTurret.ini'), old_ini.encode())
         modfiles.atomic_write(os.path.join(plugins, 'EDF6VehicleCrew.log.1'), b'rotated log')
+        modfiles.atomic_write(os.path.join(plugins, 'EDF6VehicleCrew.hang.dmp'), b'a dump')
         mods = os.path.join(game, 'Mods')
         old_data = {rel: b'old ' + data for rel, data in AT_FILES.items() if rel != 'WEAPON/AT_C.SGO'}
         texts = describe.Texts({}, {})

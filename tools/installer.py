@@ -84,8 +84,10 @@ PLUGIN_FILES = ('.dll', '.ini')            # shipped
 # The plugin reads its War Thunder gun sounds from Mods/Plugins/<dll name>_wt/<clip>_<i>.wav (src/wt_clips.h).
 WT_DIR = PLUGIN + '_wt'
 # What a plugin writes beside itself: its log, the log rotated away (src/plugin.cpp RotateLog), the Primers' trace
-# (src/primer.cpp TraceFile, ini PrimerTrace).
-PLUGIN_RUNTIME = ('.log', '.log.1', '.log.2', '.primer.csv', '.variants_pending.txt')
+# (src/primer.cpp TraceFile, ini PrimerTrace), its dumps of a hang (src/mission_watch.cpp) and of the object lists.
+PLUGIN_RUNTIME = ('.log', '.log.1', '.log.2', '.primer.csv', '.variants_pending.txt', '.hang.dmp', '.objmt.dmp')
+# What the player chose in the game (src/outfit41.cpp, src/armory_presets.cpp): theirs, an uninstall leaves it.
+KEPT_CHOICES = tuple(f'Plugins/{PLUGIN}.{name}.ini' for name in ('outfit41', 'presets'))
 # The in-game loadout menu's generator (the installer copied: install_generator), its status file and its lock
 # (loadout_generate); uninstall removes them (remove_generator).
 # The generator itself is tools/loadout_generator.py (frozen on its own, small: build_release.py GENERATOR_EXE).

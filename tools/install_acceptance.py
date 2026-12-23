@@ -31,6 +31,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -194,16 +195,29 @@ def others(game: str, run: str) -> dict[str, bytes]:
     return out
 
 
+SEPARATE = {'land-battleship'}               # tools/land_battleship_mission.py: installed and removed by its own command
 POOL_RECORDS = ('.edf6vc_mappool.json', '.edf6vc_mappool_memo.json')   # of every map in the profile, whoever's
+
+
+def owners(profile: str) -> dict[str, set[str]]:
+    """{file (upper case): its owners} by the ledger of a profile that need not be mounted: it is read as <root>/Mods."""
+    import ledger
+    with tempfile.TemporaryDirectory(prefix='edf6-acceptance-') as root:
+        os.mkdir(os.path.join(root, 'Mods'))
+        for name in os.listdir(profile):
+            if name.startswith(ledger.JOURNAL_PREFIX) and os.path.isfile(os.path.join(profile, name)):
+                shutil.copyfile(os.path.join(profile, name), os.path.join(root, 'Mods', name))
+        led = ledger.Ledger(root)
+        return {rel.upper(): set(led.owners(rel)) for rel in led.files}
 
 
 def recorded(profile: str, files: dict[str, Entry]) -> set[str]:
     """Those of `files` (the profile's listing) that are the installed version's by its own records, whatever each looks like:
-    the ledger's, every path a record beside it names, the plugins with what they write beside themselves, the test range's
-    missions, the records."""
+    the ledger's but for a SEPARATE tool's, every path a record beside it names, the plugins with what they write beside
+    themselves, the test range's missions, the records. Not the recordings the player put beside the plugin (tools/sound_pack.py)
+    and not what they chose in the game (installer.KEPT_CHOICES)."""
     import gen
     import installer
-    import ledger
     named: set[str] = set()
 
     def names(value: Any) -> None:
@@ -217,17 +231,16 @@ def recorded(profile: str, files: dict[str, Entry]) -> set[str]:
             for v in value:
                 names(v)
     records = [f for f in files if '/' not in f and f.startswith('.')]
-    with tempfile.TemporaryDirectory(prefix='edf6-acceptance-') as root:   # the ledger reads <root>/Mods
-        os.mkdir(os.path.join(root, 'Mods'))
-        for name in records:
-            shutil.copyfile(os.path.join(profile, name), os.path.join(root, 'Mods', name))
-        named |= {rel.upper() for rel in ledger.Ledger(root).files}
+    owned = owners(profile)
+    named |= owned.keys()
     for name in records:
         if name.lower().endswith('.json') and name not in POOL_RECORDS:
             names(modfiles.load_json(os.path.join(profile, name), None))
     plugins = tuple(f'PLUGINS/{name}{end}'.upper() for name, _ in installer.PLUGINS for end in ('.', '_'))
+    theirs = {rel for rel, who in owned.items() if who <= SEPARATE} | {rel.upper() for rel in installer.KEPT_CHOICES} | {
+        f.upper() for f in files if re.fullmatch(rf'Plugins/{installer.PLUGIN}_(ult|veh)_\w+\.wav', f, re.I)}
     ranges = tuple(f.upper().rpartition('/')[0] + '/' for f in files if f.endswith('/' + gen.MARKER))
-    return {f for f in files if not f.endswith('/') and (f in records or f.upper() in named or f.upper().startswith(
+    return {f for f in files if not f.endswith('/') and f.upper() not in theirs and (f in records or f.upper() in named or f.upper().startswith(
         (*plugins, *ranges)) or f.startswith(('.edf6vc_files_backup/', '.edf6vc_backup/')))}
 
 
@@ -239,6 +252,7 @@ def residue(profile: str, other: dict[str, str], stock_ids: list[str], ours: set
     profile also `ours` (recorded) and `folders_before`: a file left that the old version's records name is said to be its."""
     import call_weapons
     import calls
+    import ledger
     import make_edf5_campaign
     kept, wrong = [], []
     now = listing(profile)
@@ -255,6 +269,9 @@ def residue(profile: str, other: dict[str, str], stock_ids: list[str], ours: set
         held = {'/'.join(f.upper().split('/')[:n]) for f in ours for n in range(1, f.count('/') + 1)}
         folders |= {f.rstrip('/').upper() for f in folders_before} - held
     old = {rel.upper() for rel in ours or ()}
+    owned = owners(profile)
+    if owned and all(who <= SEPARATE for who in owned.values()):      # the ledger stays for the separate tool's files
+        design |= {f for f in now if f.startswith(ledger.JOURNAL_PREFIX) and '/' not in f}
     for rel in sorted(now):
         if rel.endswith('/'):
             if rel[:-1].upper() not in folders and not rel.startswith(call_weapons.BACKUP + '/'):
@@ -546,8 +563,10 @@ def run(game: str, warm: bool = False, wait_max: float | None = None, profile: s
             elif state:
                 print('游戏目录与装前清单逐文件一致')
                 shutil.rmtree(os.path.join(state['folder'], 'cache'), ignore_errors=True)
-        for line in bad[:60]:
-            print('FAIL ' + line)
+        if state:
+            with open(os.path.join(state['folder'], 'result.txt'), 'w', encoding='utf-8') as f:
+                f.write('\n'.join(bad) or 'nothing wrong')
+        print('\n'.join([*('FAIL ' + line for line in bad[:60]), *([f'（共 {len(bad)} 条，全部在 result.txt）'] if len(bad) > 60 else [])]))
         print(f'日志：{state.get("folder", "-")}')
         print('FAIL' if bad or back else 'PASS')
         return 1 if bad or back else 0
