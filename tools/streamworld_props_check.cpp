@@ -932,6 +932,22 @@ void TearChecks() {
               !sp::RuinAtOnce(ItemSt::kReady,sp::FallOf(fell,false,ready)) && !sp::RuinAtOnce(ItemSt::kPlaced,sp::FallOf(fell,false,ruin)),
               "whole, managed, not standing yet or a ruin already: left as it is");
     }
+    {   // a hundred of them at once: the tick's share each, the nearest first, none of them forgotten or taken twice
+        struct Fallen { double dist; int id; };
+        std::vector<Fallen> left;
+        for(int i=0;i<100;++i)left.push_back({static_cast<double>((i*37)%100),i});
+        double reached=-1.0;
+        int ticks=0,most=0,out=0;
+        bool nearest=true;
+        for(;!left.empty() && ticks<100;++ticks) {
+            std::size_t letGo=0;
+            std::vector<int> gone;
+            sp::TakeNearest(left,[&]{return sp::StepMore(letGo,16,2000.0,1500.0);},[&](const Fallen& f){nearest=nearest && f.dist>reached;reached=f.dist;gone.push_back(f.id);++letGo;});
+            most=(std::max)(most,static_cast<int>(gone.size()));out+=static_cast<int>(gone.size());
+            left.erase(std::remove_if(left.begin(),left.end(),[&](const Fallen& f){return std::find(gone.begin(),gone.end(),f.id)!=gone.end();}),left.end());
+        }
+        Check(nearest && out==100 && most==16 && ticks==7,"felled meanwhile, a hundred: the nearest first, 16 a tick on a dear one, over in 7");
+    }
     // The map changed or loaded anew: every record is dropped (Reset), a walk starts from its first item.
     sp::TearWalk w;
     Check(w.to==0 && !w.passed,"a new block's walk begins at its first item");

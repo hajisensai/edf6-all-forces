@@ -976,9 +976,16 @@ struct TearWalk {
 // An item of a block wanted again while it was being let go: what still stands or is built stays, what is going goes on (then it is
 // idle: built again like any other), one given up on is tried anew, as a new record would.
 inline ItemSt BackSt(ItemSt s) noexcept { return s==ItemSt::kFailed || s==ItemSt::kStuck ? ItemSt::kIdle : s; }
-// A single still standing in a block that is back, felled by the room while nobody was there: taken down and built as what is left of
-// it, no collapse played for one who comes back to it.
+// A single still standing in a block that is back, felled by the room while nobody was there: what is left of it takes its place, no
+// collapse played for one who comes back to it. It is out of the draw at once, and taken down by the tick's share (TakeNearest).
 inline bool RuinAtOnce(ItemSt s,Fall room) noexcept { return s==ItemSt::kPlaced && room==Fall::kNow; }
+// `take` of each of `all` (`dist` to the player), the nearest first, while `more()`: what is left waits for the next tick. How many.
+template<class T,class More,class Take> std::size_t TakeNearest(std::vector<T>& all,More more,Take take) {
+    std::sort(all.begin(),all.end(),[](const T& a,const T& b){return a.dist<b.dist;});
+    std::size_t n=0;
+    for(;n<all.size() && more();++n)take(all[n]);
+    return n;
+}
 
 // ---------------------------------------------------------------------------------------------------- at the player's feet
 // What is wanted within this of the player is built and attached in the very tick (the ground under it is laid the same way): nobody walks into a building's place before the building. Only a landing has any; walking, it was built 500 m ahead.

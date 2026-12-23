@@ -119,6 +119,7 @@ struct Item {
     ULONGLONG goneAt=0;               // GameMs it was last taken down
     std::uint64_t placedTick=0;       // tickNo it was attached at
     bool stood=false;                 // it stood here till now (another origin's, a teardown turned back): who is in its place may be
+    bool unseen=false;                // felled while nobody was there: out of the draw, to be taken down (UnseenStep)
     ULONGLONG waits=0;                // GameMs it was first kept back for one in its place (RoomFor); 0: not
     double tried[2]{};                // where the player stood when no way out was found for it
 };
@@ -833,6 +834,7 @@ void Attach(Block& b,Item& it,const ms::Map& map) noexcept {
 void TakeDown(Item& it) noexcept {
     if(!it.isFar)ObstacleGone(it,!it.fell && !it.build.destroyed);
     it.st=St::kGoing;
+    it.unseen=false;
     it.goneAt=GameMs();
     if(!ms::Alive(it.object.ctrl))return;
     auto o=static_cast<unsigned char*>(it.object.ptr);
@@ -1049,6 +1051,22 @@ void Settle(Block& b,const ms::Map& map) noexcept {
     }
 }
 
+// One to build or attach, by its own distance to the lead segment (a group's members stand up to its whole breadth apart).
+struct Want { double dist; Block* block; Item* item; };
+double OwnDist(const Item& it) noexcept {
+    return it.isFar || !lead.have ? it.dist : sp::SegmentBoxDistance(lead.x,lead.z,lead.ax,lead.az,it.foot);
+}
+// What fell while nobody was there (BringBack), out of the draw already, taken down by the tick's share before anything else is, the
+// nearest first: its ruin is built as soon as its object is gone.
+void UnseenStep() {
+    std::vector<Want> all;
+    for(auto& kv:blocks) {
+        if(kv.second->stage!=Stage::kActive)continue;
+        for(Item& it:kv.second->items)if(it.unseen && it.st==St::kPlaced)all.push_back({OwnDist(it),kv.second.get(),&it});
+    }
+    if(!all.empty())sp::TakeNearest(all,LetGoMore,[](const Want& w){TakeDown(*w.item);++letGo;});
+}
+
 // Every name the batch's templates ask for found now (held until the batch is done). False (logged): one missing. On the
 // worker, under its router: a name's first hit loads the model or the collision, the very work the Preloads are built off
 // the game thread for. The batch's blocks hold their packs' leases while it runs (Block::inJob).
@@ -1091,11 +1109,6 @@ DWORD WINAPI BuildThread(void* arg) {
     return 0;
 }
 
-// One to build or attach, by its own distance to the lead segment (a group's members stand up to its whole breadth apart).
-struct Want { double dist; Block* block; Item* item; };
-double OwnDist(const Item& it) noexcept {
-    return it.isFar || !lead.have ? it.dist : sp::SegmentBoxDistance(lead.x,lead.z,lead.ax,lead.az,it.foot);
-}
 // The next batch laid out and built on the worker once the batch before it is over: of the `n` first of `want`, what the tick's budget
 // has left (`all`: every one). False: none out (no slot, no thread, its templates broken).
 bool BeginBatch(const ms::Map& map,const Want* want,std::size_t n,bool all) {
@@ -1522,7 +1535,7 @@ void FollowStep(Block& b) noexcept {
     static const bool code=Matches(kForced,kForcedHead,sizeof kForcedHead);
     bool wait=false;
     for(Item& it:b.items) {
-        if(it.isFar)continue;
+        if(it.isFar || it.unseen)continue;   // (UnseenStep's)
         const sp::Prop& tp=table->PropAt(it.index);
         const sp::Fall fall=RoomFall(it);
         if(fall==sp::Fall::kWait)wait=true;
@@ -1547,7 +1560,7 @@ void WatchStep(Block& b,const ms::Map& map) {
     for(std::size_t share=sp::WatchShare(b.items.size(),kWatchTicks);share;--share) {
         if(b.watchNext>=b.items.size())b.watchNext=0;
         Item& it=b.items[b.watchNext++];
-        if(it.isFar || it.st!=St::kPlaced)continue;
+        if(it.isFar || it.unseen || it.st!=St::kPlaced)continue;
         if(!ms::Alive(it.object.ctrl)) {
             // Gone without our Delete. A fallen one is FallStep's (every tick, this one's before here); one that did not
             // fall going is not explained: said (the analyzer fails it).
@@ -1595,7 +1608,7 @@ void BringBack(Block& b) {
     int stands=0,built=0,going=0,other=0,felled=0;
     for(Item& it:b.items) {
         it.st=sp::BackSt(it.st);
-        if(!it.isFar && sp::RuinAtOnce(it.st,RoomFall(it))){TakeDown(it);++felled;}
+        if(!it.isFar && sp::RuinAtOnce(it.st,RoomFall(it))){ms::LeaveCulling(it.preload.ptr);it.unseen=true;++felled;}
         stands+=it.st==St::kPlaced ? 1 : 0;
         built+=it.st==St::kReady || it.st==St::kQueued ? 1 : 0;
         if(it.st==St::kGoing){++going;it.stood=true;}
@@ -2685,6 +2698,7 @@ void StreamWorldPropsTick() noexcept {
         sp::NearParams np;
         np.radius=static_cast<double>(Cfg().streamWorldPropsNear);
         nearMissing=0;
+        UnseenStep();
         for(auto& kv:blocks) {
             Block& b=*kv.second;
             if(b.stage==Stage::kLeasing) {

@@ -80,8 +80,12 @@ check(bring and srcscan.calls(hooks, 'BringBack') and srcscan.calls(fetch, 'Brin
 check(not re.search(r'\bagain\s*=\s*(?:true|false)|\bb\.again\b', srcscan.masked(src)), 'nothing waits for the teardown\'s end to begin again')
 check(srcscan.calls(bring, 'BackSt') and re.search(r'statesSeen\s*=\s*b\.followed\s*=\s*0', srcscan.masked(bring)),
       'BringBack: every item by BackSt, and the falls recorded meanwhile gone through again')
-check(not srcscan.calls(bring, 'FreeItem') and len(re.findall(r'\bTakeDown\s*\(', srcscan.masked(bring))) == 1 and
-      re.search(r'RuinAtOnce\s*\([^;]*\)\s*\)\s*\{\s*TakeDown', srcscan.masked(bring)), 'BringBack takes down only what fell while nobody was there')
+check(not srcscan.calls(bring, 'FreeItem') and not srcscan.calls(bring, 'TakeDown') and
+      re.search(r'RuinAtOnce\s*\([^;]*\)\s*\)\s*\{[^}]*LeaveCulling[^}]*unseen\s*=\s*true', srcscan.masked(bring)), 'BringBack takes nothing down: what fell meanwhile leaves the draw at once')
+unseen = srcscan.function(src, 'UnseenStep')
+check(unseen and srcscan.order(unseen, 'TakeNearest', 'TakeDown') and re.search(r'TakeNearest\s*\([^;]*LetGoMore', srcscan.masked(unseen)) and
+      srcscan.order(srcscan.function(src, 'StreamWorldPropsTick'), 'TakeHooks', 'UnseenStep', 'Settle'), '...and goes by the tick\'s share, before anything else does')
+check(all('unseen' in srcscan.masked(srcscan.function(src, f)) for f in ('FollowStep', 'WatchStep')), '...no collapse played on it')
 down = srcscan.function(src, 'TeardownStep')
 check(re.search(r'tear\s*\.\s*Step\s*\(', srcscan.masked(down)), 'TeardownStep lets go by TearWalk (checked offline)')
 settle = srcscan.function(src, 'Settle')
