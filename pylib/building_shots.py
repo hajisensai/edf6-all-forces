@@ -34,6 +34,8 @@ BUILT_LEVEL = 8        # the built photo against the empty one: a pixel this far
                        # the least in 95 % of its pixels, 39 in the middle: DIFF_LEVEL lost half of every building (2026-12-22)
 LEAST_IOU = 0.6        # ... and the expected silhouette is this much of it (that run: 0.84 at the least)
 MARGIN = 0.05          # the expected hypothesis must beat the next best by this much IoU
+SHADE = 0.9            # a pixel darker than this share of the empty photo's in every channel, the channels' shares within SHADE_TINT
+SHADE_TINT = 0.12      # of one another: the same ground in the shade (2026-12-24: 0.59..0.85, 0.05 apart; a wall or a roof is not)
 TIE = 0.01             # hypotheses this close to the best tie with it (a symmetric model's own turns)
 EDGE_M = 0.05          # a survey cell this close to the hypothesis's wall (either way) is not counted
 VIEW_EYE_M = 0.5       # the logged view-projection's eye this close to the shot's eye ...
@@ -340,6 +342,13 @@ def changed(before: np.ndarray, after: np.ndarray) -> np.ndarray:
     return difference(before, after) > DIFF_LEVEL
 
 
+def shaded(before: np.ndarray, after: np.ndarray) -> np.ndarray:
+    """The pixels only darkened: every channel by about the same share (a shadow falling there, the ground's own colours kept)."""
+    share = (after[..., :3].astype(np.float32) + 4) / (before[..., :3].astype(np.float32) + 4)
+    top = share.max(-1)
+    return (top < SHADE) & (top - share.min(-1) < SHADE_TINT)
+
+
 def photo_scores(tris: np.ndarray, empty: np.ndarray, built: np.ndarray, shot: Shot) -> dict[str, float]:
     """Hypothesis -> IoU of its silhouette with the changed pixels, both inside the hypotheses' union (the rest of the
     screen, the sky and the HUD, is not the building's)."""
@@ -351,8 +360,11 @@ def photo_scores(tris: np.ndarray, empty: np.ndarray, built: np.ndarray, shot: S
     d = difference(empty, built)
     # a large building in view turns the camera's exposure and so the whole picture: what the rest of it changed by is not the building
     exposure_shift = float(np.median(d[~roi])) if not roi.all() else 0.0
+    # What is only darker says nothing either way: the building's shadow on the ground falls inside the other turns' silhouettes, and
+    # dark walls look the same. Left out for every hypothesis alike (2026-12-24, the first run in the sun: IoU 0.946 and a lead of 0.034).
     diff = (d > exposure_shift + BUILT_LEVEL) & roi
-    return {name: iou(s, diff) for name, s in sils.items()}
+    seen = ~shaded(empty, built)
+    return {name: iou(s & seen, diff & seen) for name, s in sils.items()}
 
 
 def footprint_mask(tris: np.ndarray, shot: Shot, size: tuple[int, int]) -> np.ndarray:
@@ -643,7 +655,12 @@ def judge(rows: list[str], models: dict[str, np.ndarray], out_dir: str | None = 
             pv = photo_verdict(ps)
             entry['photo'] = {'verdict': pv[0], 'best': pv[1], 'lead': round(pv[2], 3), 'expected_iou': round(ps.get(EXPECTED, 0.0), 3),
                               'changed_px': int(changed(e, b).sum())}
-            report['ok'] &= pv[0] == 'ok'
+            if pv[0] == 'unclear' and v[0] == 'ok' and EXPECTED in pv[1].split('|') and ps[EXPECTED] >= LEAST_IOU:
+                # the collision stands right and the picture fits it best, by less than MARGIN: the picture settles nothing
+                report.setdefault('invalid', []).append(
+                    f'slot {slot} {shot.stem}: the photo does not tell the turns apart (lead {pv[2]:.3f} < {MARGIN})')
+            else:
+                report['ok'] &= pv[0] == 'ok'
             clip = roof_clipped(tris, b, shot)
             entry['photo']['roof_clipped'] = round(clip, 4)
             if clip > CLIP_FRAC:
@@ -677,7 +694,7 @@ def judge(rows: list[str], models: dict[str, np.ndarray], out_dir: str | None = 
             said = f'楼毁后无碎块/瓦砾 (cells_after_hit {d["cells_after_hit"]}, rubble share {d.get("rubble_share")})'
             over = over_budget(rows)
             if over and 'rubble_share' in d:   # nothing to be seen of this plugin's: neither right nor wrong
-                report['invalid'] = [f'{said}: {over}']
+                report.setdefault('invalid', []).append(f'{said}: {over}')
             else:
                 report['ok'] = False
                 report.setdefault('missing', []).append(said)
