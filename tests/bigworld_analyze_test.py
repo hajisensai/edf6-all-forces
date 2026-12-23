@@ -394,7 +394,7 @@ lines, ok = ba.judge([], {'win': {'rows': [0, 0], 'skipped': 'its map never came
 check(not ok and lines == ['NOT RUN（未跑） win: its map never came'], f'a stage not run is no pass: {lines}')
 def loaded(rows):   # a window whose ticks were pushed aside
     return [x.replace('tick_p99_us=900', 'tick_p99_us=8793').replace('worker_frames=200', 'worker_frames=200 tick_cpu_p99_us=700 machine_cpu=61 '
-            'machine_cpu_peak=97 commit_free_mb=430 commit_grew_mb=0') for x in rows]
+            'machine_cpu_peak=97 commit_free_mb=430 commit_grew_mb=0 others_cpu=55 others_cpu_peak=91 game_grew_mb=0') for x in rows]
 
 
 lines, ok = ba.judge(*launch(place=loaded(PLACE + props_and_track())))

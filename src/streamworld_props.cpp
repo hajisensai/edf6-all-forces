@@ -1800,7 +1800,9 @@ struct ProbeRun {
     double dearTick=0.0,dearUs[kPhases]{},dearCpu[kPhases]{};          // the one with the most processor time
     // What else the machine did in the window: whether a long tick with little processor time was pushed aside is read, not guessed.
     ULONGLONG cpuAt=0,memAt=0,idle0=0,busy0=0,idle1=0,busy1=0;         // GetSystemTimes at the window's start, at the last second's
-    double cpuPeak=0.0,commitFree=0.0,commitLimit=0.0,commitGrew=0.0;  // %, MB
+    ULONGLONG own0=0,own1=0;                                           // GetProcessTimes there
+    double cpuPeak=0.0,othersPeak=0.0,commitFree=0.0,commitLimit=0.0,commitGrew=0.0;  // %, MB
+    double ownCommit0=0.0,ownCommit=0.0;                               // MB: this process's at the window's start, its most in it
     DWORD faults=0;
     int nearFrames=0,nearMissFrames=0,nearMissMost=0;
     // the window after a jump (kJumpWindowMs): its frames with near singles missing counted apart (no prefetch can see
@@ -1931,6 +1933,18 @@ void SystemTimes(ULONGLONG& idle,ULONGLONG& busy) noexcept {
     const auto of=[](const FILETIME& t){return static_cast<ULONGLONG>(t.dwHighDateTime)<<32 | t.dwLowDateTime;};
     idle=of(i);busy=of(k)+of(u)-of(i);
 }
+// This process's own processor time, the same units.
+ULONGLONG OwnTime() noexcept {
+    FILETIME c{},e{},k{},u{};
+    if(!GetProcessTimes(GetCurrentProcess(),&c,&e,&k,&u))return 0;
+    const auto of=[](const FILETIME& t){return static_cast<ULONGLONG>(t.dwHighDateTime)<<32 | t.dwLowDateTime;};
+    return of(k)+of(u);
+}
+double OwnCommit() noexcept {
+    PROCESS_MEMORY_COUNTERS_EX m{};
+    return K32GetProcessMemoryInfo(GetCurrentProcess(),reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&m),sizeof m) ?
+        static_cast<double>(m.PrivateUsage)/1048576.0 : 0.0;
+}
 double BusyShare(ULONGLONG idle,ULONGLONG busy) noexcept {
     return idle+busy ? static_cast<double>(busy)*100.0/static_cast<double>(idle+busy) : 0.0;
 }
@@ -1944,6 +1958,9 @@ void MachineMemory(bool first) noexcept {
     m.dwLength=sizeof m;
     if(!GlobalMemoryStatusEx(&m))return;
     const double avail=static_cast<double>(m.ullAvailPageFile)/1048576.0,limit=static_cast<double>(m.ullTotalPageFile)/1048576.0;
+    const double own=OwnCommit();
+    if(first)probe.ownCommit0=probe.ownCommit=own;
+    probe.ownCommit=(std::max)(probe.ownCommit,own);
     probe.commitFree=first ? avail : (std::min)(probe.commitFree,avail);
     probe.commitGrew=first ? 0.0 : probe.commitGrew+(std::max)(0.0,limit-probe.commitLimit);
     probe.commitLimit=limit;
@@ -1954,8 +1971,10 @@ void MachineStep() noexcept {
     if(now-probe.cpuAt<kMachineCpuMs)return;
     ULONGLONG idle=0,busy=0;
     SystemTimes(idle,busy);
+    const ULONGLONG own=OwnTime();
     probe.cpuPeak=(std::max)(probe.cpuPeak,BusyShare(idle-probe.idle1,busy-probe.busy1));
-    probe.cpuAt=now;probe.idle1=idle;probe.busy1=busy;
+    probe.othersPeak=(std::max)(probe.othersPeak,sp::OthersShare(idle-probe.idle1,busy-probe.busy1,own-probe.own1));
+    probe.cpuAt=now;probe.idle1=idle;probe.busy1=busy;probe.own1=own;
 }
 void LogTick(const char* what,double total,const double (&us)[kPhases],const double (&cpu)[kPhases]) noexcept {
     char text[512];
@@ -1969,10 +1988,11 @@ void ProbeWindowClear() noexcept {
     probe.cpus.clear();
     probe.dearTick=0.0;
     worstAttach={};
-    probe.cpuPeak=0.0;
+    probe.cpuPeak=probe.othersPeak=0.0;
     probe.cpuAt=probe.memAt=GameMs();
     SystemTimes(probe.idle0,probe.busy0);
     probe.idle1=probe.idle0;probe.busy1=probe.busy0;
+    probe.own0=probe.own1=OwnTime();
     probe.faults=PageFaults();
     MachineMemory(true);
     probe.ticks.clear();
@@ -1992,19 +2012,24 @@ void ProbeReport() noexcept {
         std::sort(own.begin(),own.end());
         ULONGLONG idle=0,busy=0;
         SystemTimes(idle,busy);
+        const double others=sp::OthersShare(idle-probe.idle0,busy-probe.busy0,OwnTime()-probe.own0);
         probe.cpuPeak=(std::max)(probe.cpuPeak,BusyShare(idle-probe.idle0,busy-probe.busy0));
+        probe.othersPeak=(std::max)(probe.othersPeak,others);
         MachineMemory(false);
         const auto at=[](const std::vector<float>& v,double q){
             return static_cast<double>(v[(std::min)(v.size()-1,static_cast<std::size_t>(q*static_cast<double>(v.size())))]);};
         // slow: frames > kSlowFrameMs; slow_tick: those whose own tick took > kOwnTickUs; slow_worker: those the build
         // worker ran in; worker_frames: all frames it ran in. tick_cpu_*: the ticks' own processor time (-1: not measured); the rest is
         // the machine over the window: its processors busy (all of it, the busiest second), the least commit left, the page file's
-        // growth, this process's page faults.
+        // growth, this process's page faults. others_*: the machine's without this process; game_grew_mb: what this process's own
+        // commit grew by in it (what is short or made longer for that is the game's doing).
         Log("SWPTEST frames n=%zu p50=%.2f p99=%.2f max=%.2f tick_p99_us=%.0f tick_max_us=%.0f slow=%d slow_tick=%d slow_worker=%d worker_frames=%d "
-            "tick_cpu_p99_us=%.0f tick_cpu_max_us=%.0f machine_cpu=%.0f machine_cpu_peak=%.0f commit_free_mb=%.0f commit_grew_mb=%.0f faults=%lu",
+            "tick_cpu_p99_us=%.0f tick_cpu_max_us=%.0f machine_cpu=%.0f machine_cpu_peak=%.0f commit_free_mb=%.0f commit_grew_mb=%.0f faults=%lu "
+            "others_cpu=%.0f others_cpu_peak=%.0f game_grew_mb=%.0f",
             f.size(),at(f,0.5),at(f,0.99),static_cast<double>(f.back()),at(t,0.99),static_cast<double>(t.back()),probe.slow,probe.slowTick,
             probe.slowWorker,probe.workerFrames,tickClock.rate>0.0 ? at(own,0.99) : -1.0,tickClock.rate>0.0 ? static_cast<double>(own.back()) : -1.0,
-            BusyShare(idle-probe.idle0,busy-probe.busy0),probe.cpuPeak,probe.commitFree,probe.commitGrew,PageFaults()-probe.faults);
+            BusyShare(idle-probe.idle0,busy-probe.busy0),probe.cpuPeak,probe.commitFree,probe.commitGrew,PageFaults()-probe.faults,
+            others,probe.othersPeak,probe.ownCommit-probe.ownCommit0);
         if(probe.worstTick>kOwnTickUs)LogTick("worst",probe.worstTick,probe.worstUs,probe.worstCpu);
         if(SumOf(probe.dearCpu)>kDearTickUs && probe.dearTick!=probe.worstTick)LogTick("dearest",probe.dearTick,probe.dearUs,probe.dearCpu);
         if(worstAttach.us>kDearTickUs)
@@ -2076,7 +2101,7 @@ std::uint64_t BodyOwner(std::uint32_t body) {
 }
 // A standing building's bodies against its place in the table: its slabs' meshes are in the building's own frame, so each body
 // stands at the object's position itself. `each` a row a body.
-struct Stand { int bodies=0,added=0,fixed=0; double off=0.0; };   // off: m of the furthest
+struct Stand { int bodies=0,added=0,fixed=0; double off=0.0; std::uint64_t parts=0; };   // off: m of the furthest; parts: those with a body
 Stand StandOf(const Item& it,bool each) {
     Stand s;
     ms::EachBody(it.preload.ptr,[&](std::uint64_t part,const void* handle) {
@@ -2084,6 +2109,7 @@ Stand StandOf(const Item& it,bool each) {
         const std::uint32_t id=ms::BodyId(handle);
         const bool added=ms::BodyAdded(handle),live=HavokBodyAt(id,&b);
         const double dx=b.at[0]-it.pos[0],dy=b.at[1]-it.pos[1],dz=b.at[2]-it.pos[2],off=live ? std::sqrt(dx*dx+dy*dy+dz*dz) : 0.0;
+        if(part<64)s.parts|=1ull<<part;
         ++s.bodies;s.added+=added ? 1 : 0;s.fixed+=live && std::strcmp(b.kind,"fixed")==0 ? 1 : 0;s.off=(std::max)(s.off,off);
         if(each)Log("SWPTEST body id=%llu part=%llu body=%06X added=%d kind=%s layer=%u filter=%08X at=(%.2f,%.2f,%.2f) off=%.2f",
             static_cast<unsigned long long>(ItemId(it)),static_cast<unsigned long long>(part),id,added ? 1 : 0,b.kind,b.filter&0x1Fu,b.filter,
@@ -2091,32 +2117,6 @@ Stand StandOf(const Item& it,bool each) {
     });
     return s;
 }
-// `SWPTEST stand`: every building of storeys standing here, judged by the analyzer: none away from its place, each body in.
-void SayStand() {
-    constexpr double kOff=0.05;   // m
-    int buildings=0,bodies=0,out=0,moving=0,away=0;
-    double most=0.0;
-    std::uint64_t worst=0;
-    for(const auto& kv:blocks)
-        for(const Item& it:kv.second->items) {
-            if(it.isFar || it.st!=St::kPlaced || it.build.destroyed || it.fell || !ms::Alive(it.object.ctrl) || !table->Structure(table->PropAt(it.index).tpl))continue;
-            const Stand s=StandOf(it,false);
-            ++buildings;bodies+=s.bodies;out+=s.bodies-s.added;moving+=s.bodies-s.fixed;away+=s.off>kOff ? 1 : 0;
-            if(s.off>most){most=s.off;worst=ItemId(it);}
-        }
-    Log("SWPTEST stand buildings=%d bodies=%d not_added=%d not_fixed=%d away=%d most_off=%.2f worst=%llu",buildings,bodies,out,moving,away,most,
-        static_cast<unsigned long long>(worst));
-}
-// The standing props with an obstacle in the AI's worlds, their outlines where they stand.
-std::vector<swwalk::Prop> WalkProps() {
-    std::vector<swwalk::Prop> out;
-    for(const auto& kv:blocks)
-        for(const Item& it:kv.second->items) {
-            if(it.isFar || it.st!=St::kPlaced || it.build.destroyed || it.fell || !ms::Alive(it.object.ctrl) || !aiobstacle::Held(it.obstacle))continue;
-            float pts[sp::kMostHull*3],box[4];
-            const std::uint32_t n=HullOf(it,pts,box);
-            swwalk::Prop p;
-            p.id=table->PropAt(it.index).id;
 // After a quick return (BackBegin): the singles within `near` of the player without an object, or with a body of theirs not in the
 // world yet, whatever their block is at (no record: none of its props stands). Said at the first tick with none.
 void BackStep() {
@@ -2154,6 +2154,40 @@ void BackStep() {
     if(!buildings && !bodies)BackSay(true);
     else if(now-returned.at>=kJumpWindowMs)BackSay(false);
 }
+// `SWPTEST stand`: every building of storeys standing here, judged by the analyzer: none away from its place, each body in.
+void SayStand() {
+    constexpr double kOff=0.05;   // m
+    int buildings=0,bodies=0,out=0,moving=0,away=0,parts=0,lacking=0;
+    double most=0.0;
+    std::uint64_t worst=0;
+    for(const auto& kv:blocks)
+        for(const Item& it:kv.second->items) {
+            if(it.isFar || it.st!=St::kPlaced || it.build.destroyed || it.fell || !ms::Alive(it.object.ctrl) || !table->Structure(table->PropAt(it.index).tpl))continue;
+            const Stand s=StandOf(it,false);
+            const int want=static_cast<int>(sp::PartsLeft(ItemTemplate(it).parts,BrokenParts(it)|it.build.omit));
+            const int bodied=static_cast<int>(sp::PartsLeft(64,~s.parts));   // a part with two is not another's
+            if(bodied<want) {
+                ++lacking;
+                Log("SWPTEST stand lacks id=%llu template=%s parts=%d with_body=%d bodies=%d",static_cast<unsigned long long>(ItemId(it)),
+                    ItemTemplate(it).Name(),want,bodied,s.bodies);
+            }
+            parts+=want;
+            ++buildings;bodies+=s.bodies;out+=s.bodies-s.added;moving+=s.bodies-s.fixed;away+=s.off>kOff ? 1 : 0;
+            if(s.off>most){most=s.off;worst=ItemId(it);}
+        }
+    Log("SWPTEST stand buildings=%d parts=%d bodies=%d lacking=%d not_added=%d not_fixed=%d away=%d most_off=%.2f worst=%llu",buildings,parts,bodies,lacking,out,moving,away,most,
+        static_cast<unsigned long long>(worst));
+}
+// The standing props with an obstacle in the AI's worlds, their outlines where they stand.
+std::vector<swwalk::Prop> WalkProps() {
+    std::vector<swwalk::Prop> out;
+    for(const auto& kv:blocks)
+        for(const Item& it:kv.second->items) {
+            if(it.isFar || it.st!=St::kPlaced || it.build.destroyed || it.fell || !ms::Alive(it.object.ctrl) || !aiobstacle::Held(it.obstacle))continue;
+            float pts[sp::kMostHull*3],box[4];
+            const std::uint32_t n=HullOf(it,pts,box);
+            swwalk::Prop p;
+            p.id=table->PropAt(it.index).id;
             p.top=p.foot=it.pos[1];
             p.cut=GraphsOf().Have(it.index).all;
             std::vector<swwalk::Point> flat;
@@ -2465,6 +2499,7 @@ void StreamWorldPropsTick() noexcept {
                 }
                 if(ls!=mappacks::LeaseState::kReady){b.stage=Stage::kFailed;continue;}
                 b.stage=Stage::kActive;
+                b.leased=true;
                 b.since=GameMs();
             }
             if(b.stage!=Stage::kActive)continue;
@@ -2477,6 +2512,7 @@ void StreamWorldPropsTick() noexcept {
         Lap(kPhBatch);
         AttachStep(map);
         for(auto& kv:blocks)if(kv.second->stage==Stage::kActive && kv.second->published)CountNearMissing(*kv.second,np);
+        BackStep();
         if(nearMissing){++sumNearMissFrames;sumNearMissMost=(std::max)(sumNearMissMost,nearMissing);}
         Lap(kPhAttach);
         for(auto it=blocks.begin();it!=blocks.end();) {
@@ -2496,7 +2532,6 @@ void StreamWorldPropsTick() noexcept {
         Lap(kPhSummary);
         ProbeTick();
     } catch(...) {
-                b.leased=true;
         refused=true;
         Log("SWPROP refused: out of memory (the props left as they are)");
     }
@@ -2509,7 +2544,6 @@ bool StreamPropBuildingOf(std::uint32_t record,StreamPropBuilding& out) noexcept
     ReleaseSRWLockShared(&regLock);
     return found;
 }
-        BackStep();
 bool StreamPropRecordOf(std::uint64_t id,std::uint32_t& record) noexcept {
     bool found=false;
     AcquireSRWLockShared(&regLock);
@@ -2599,6 +2633,7 @@ void ResetStreamWorldProps() noexcept {
     motion=sp::Motion{};
     lead=Lead{};
     jumpAt=0;jumpD=0.0;
+    leaving=Leaving{};returned=Return{};
     nearMissing=0;
     summaryAt=0;
     if(pendingFresh.load(std::memory_order_acquire))TakeTable();
@@ -2609,4 +2644,3 @@ void ResetStreamWorldProps() noexcept {
 extern "C" __declspec(dllexport) bool __cdecl EDF6VehicleCrew_StreamWorldPropsV1(const char* args) {
     return crew::StreamWorldPropsProbe(args);
 }
-    leaving=Leaving{};returned=Return{};

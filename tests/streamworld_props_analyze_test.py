@@ -120,7 +120,7 @@ def replace(old, new):
     return lambda rows: [x.replace(old, new) for x in rows]
 
 
-STAND = '[00:00:05] SWPTEST stand buildings=40 bodies=130 not_added=0 not_fixed=0 away=0 most_off=0.00 worst=0'
+STAND = '[00:00:05] SWPTEST stand buildings=40 parts=130 bodies=130 lacking=0 not_added=0 not_fixed=0 away=0 most_off=0.00 worst=0'
 FALL = ['[00:00:31.000] SWPTEST storeys id=21 parts=5 record=900 registered=1 hit=1 at=(80.0,9.5,20.0) d=82',
         '[00:00:31.100] BUILDING CRACK record=900 parts=2 band=1/2 tips=0 due=+200ms y=3.10',
         '[00:00:31.100] BUILDING FX record=900 kind=0 at=(80.0,12.0,20.0) mass=900 speed=0.0',
@@ -153,7 +153,8 @@ for what, change in (('no building of storeys', lambda rows: ['[00:00:31.000] SW
     got = verdict(with_fall(change))
     check(not got['ok'], f'{what} fails ({"; ".join(got["why"])[:120]})')
 for what, old, new in (('buildings 16 m off their place', 'away=0 most_off=0.00', 'away=40 most_off=16.00'), ('bodies not in the world', 'not_added=0', 'not_added=3'),
-                       ('bodies that move', 'not_fixed=0', 'not_fixed=3'), ('buildings without a body', 'bodies=130', 'bodies=0'), ('no building standing', 'buildings=40', 'buildings=0'),
+                       ('bodies that move', 'not_fixed=0', 'not_fixed=3'), ('buildings without a body', 'bodies=130 lacking=0', 'bodies=0 lacking=40'),
+                       ('one building short of two bodies, another with two more', 'lacking=0', 'lacking=1'), ('no word of each building\'s', ' lacking=0', ''), ('no building standing', 'buildings=40', 'buildings=0'),
                        ('no word of where they stand', 'SWPTEST stand', 'SWPTEST none')):
     got = verdict([x.replace(old, new) if x == STAND else x for x in with_fall()])
     check(not got['ok'] and len(got['why']) == 1, f'{what} fails ({"; ".join(got["why"])[:120]})')
@@ -185,7 +186,7 @@ broken('slow frames in the props\' tick', lambda rows: [
     x.replace('p99=30.0', 'p99=90.0').replace('slow_tick=0', 'slow_tick=3') for x in rows])
 broken('slow frames with the worker', lambda rows: [
     x.replace('p99=30.0', 'p99=90.0').replace('slow_worker=1', 'slow_worker=4').replace('worker_frames=200', 'worker_frames=100') for x in rows])
-OVER, LOADED = 'tick_p99_us=8793', 'machine_cpu=61 machine_cpu_peak=97 commit_free_mb=430 commit_grew_mb=0 faults=9000'
+OVER, LOADED = 'tick_p99_us=8793', 'machine_cpu=61 machine_cpu_peak=97 commit_free_mb=430 commit_grew_mb=0 faults=9000 others_cpu=55 others_cpu_peak=91 game_grew_mb=0'
 
 
 def window(tick: str, cpu: str, machine: str = 'machine_cpu=46 machine_cpu_peak=60 commit_free_mb=12000 commit_grew_mb=0 faults=900'):
@@ -197,11 +198,16 @@ broken('the props\' tick p99 over by its own work', window(OVER, 'tick_cpu_p99_u
 broken('the props\' tick p99 over by its own work on an overloaded machine', window(OVER, 'tick_cpu_p99_us=2100', LOADED))
 broken('the props\' tick waiting on a machine not overloaded', window(OVER, 'tick_cpu_p99_us=700'))
 broken('the props\' processor time not measured on an overloaded machine', window(OVER, 'tick_cpu_p99_us=-1', LOADED))
-for name, machine in (('processors', 'machine_cpu=61 machine_cpu_peak=97 commit_free_mb=9000 commit_grew_mb=0'),
-                      ('commit', 'machine_cpu=40 machine_cpu_peak=50 commit_free_mb=430 commit_grew_mb=0'),
-                      ('page file', 'machine_cpu=40 machine_cpu_peak=50 commit_free_mb=9000 commit_grew_mb=4096')):
+for name, machine in (('processors', 'machine_cpu=97 machine_cpu_peak=99 commit_free_mb=9000 commit_grew_mb=0 others_cpu=60 others_cpu_peak=91 game_grew_mb=0'),
+                      ('commit', 'machine_cpu=40 machine_cpu_peak=50 commit_free_mb=430 commit_grew_mb=0 others_cpu=20 others_cpu_peak=30 game_grew_mb=100'),
+                      ('page file', 'machine_cpu=40 machine_cpu_peak=50 commit_free_mb=9000 commit_grew_mb=4096 others_cpu=20 others_cpu_peak=30 game_grew_mb=100')):
     r = pa.analyze(pa.this_run(window(OVER, 'tick_cpu_p99_us=700', machine)(good())))
     check(not r['ok'] and not r['why'] and len(r['invalid']) == 1, f'pushed aside on an overloaded machine ({name}): neither passed nor failed, {r}')
+# The game's own doing is no excuse: its threads on every processor, its commit the one that ran the machine short, or a plugin that does not say whose.
+for name, machine in (('its own processor time', 'machine_cpu=97 machine_cpu_peak=100 commit_free_mb=9000 commit_grew_mb=0 others_cpu=12 others_cpu_peak=30 game_grew_mb=0'),
+                      ('its own commit', 'machine_cpu=40 machine_cpu_peak=50 commit_free_mb=430 commit_grew_mb=3000 others_cpu=12 others_cpu_peak=30 game_grew_mb=4000'),
+                      ('no word of the others', 'machine_cpu=97 machine_cpu_peak=100 commit_free_mb=430 commit_grew_mb=4096')):
+    broken(f'the props\' tick p99 over, the machine overloaded by {name}', window(OVER, 'tick_cpu_p99_us=700', machine))
 r = pa.analyze(pa.this_run(window('tick_p99_us=900', 'tick_cpu_p99_us=700', LOADED)(good())))
 check(r['ok'] and not r['invalid'], 'within the limit on an overloaded machine passes')
 broken('bodies left after teardown', replace('props=10 ms=300 own_bodies=0', 'props=10 ms=300 own_bodies=3'))

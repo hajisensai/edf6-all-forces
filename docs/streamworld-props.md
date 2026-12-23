@@ -181,12 +181,12 @@ python tests/autopilot/streamworld_props_run.py [--dist 100000] [--speed 200] [-
 | 走了马上回来 | 真实地点作战段（`probe streamworld away`）：离开 30 s 回来之后再瞬移出去 1 s 就回。`SWPROP return near= missing= missing_ms= bodies_ms= whole=` 量近处半径内缺楼 / 缺碰撞到哪一刻为止（不看块在哪个阶段，没有记录的块里的件也算缺）；要求 whole=1，两个时长都 ≤ 200 ms（60 帧下 12 个 tick，工作线程最多补 380 件：允许补一小片，不允许整片重造） |
 | 拆除 | 每个 `SWPROP gone` 的 own_bodies = 0（碰撞体全部离开物理世界） |
 | 寻路障碍 | 每条 summary：`obstacles_in − obstacles_out = obstacles_live`（每个登记的恰好撤一次）；最后一条 obstacles_in > 0；`in_world` ≥ 90% `held` |
-| 破坏重放 | 被毁 id 有 `SWPROP fell`（槽 14 当场记到）和 destroyed 事件；它的块在破坏之后有 `SWPROP teardown`（探针只挑回收过的块），且之后的 replay 为 destroyed=1、flag=1（槽 15 拒绝，不再播倒塌）——没有远景组的物件只在近处出现（§8.1），回收后只有 watch 行显示它又进了近处（want=1 或 dist ≤ 近处半径）才要求重放，没再进近处的记一条 note 不判；有组的回收后一律要重放；watch 行没有 want= 或 dist 为负（没量到，旧日志里块记录不在时就是 -1）的不当作「没再进近处」，判失败；有 `_gr` 时 render ≠ 0（地面模型已登记绘制；游戏线程当 tick 重建的废墟（Succeed / Relay）其 replay 行在下一 tick 记：Preload 构造只把 umbra 注册入队，`0x11D9C0` 在下一步 `OnWorldStepBegin 0x705A60` 才冲刷，当 tick 读必为 0），无 `_gr` 时 none=1；没有 `SWPROP let go ... fell=0`（没倒的对象被原版放掉） |
+| 破坏重放 | 被毁 id 有 `SWPROP fell`（槽 14 当场记到）和 destroyed 事件；它的块在破坏之后有 `SWPROP gone`（探针只挑回收过的块），且之后的 replay 为 destroyed=1、flag=1（槽 15 拒绝，不再播倒塌）——没有远景组的物件只在近处出现（§8.1），回收后只有 watch 行显示它又进了近处（want=1 或 dist ≤ 近处半径）才要求重放，没再进近处的记一条 note 不判；有组的回收后一律要重放；watch 行没有 want= 或 dist 为负（没量到，旧日志里块记录不在时就是 -1）的不当作「没再进近处」，判失败；有 `_gr` 时 render ≠ 0（地面模型已登记绘制；游戏线程当 tick 重建的废墟（Succeed / Relay）其 replay 行在下一 tick 记：Preload 构造只把 umbra 注册入队，`0x11D9C0` 在下一步 `OnWorldStepBegin 0x705A60` 才冲刷，当 tick 读必为 0），无 `_gr` 时 none=1；没有 `SWPROP let go ... fell=0`（没倒的对象被原版放掉） |
 | 地面开关 | 不判，只供定位：地图的导航图到位或换了一张时记一行 `SWPROP ground graphs= opened= standing= not_in_every_graph=`，此时按状态表整张重放。导航图没到位时站着的楼不标「地面变了」（那个标记整个任务不撤，会让士兵一直走栅格）；开地成功了才记账，AI 管理器不在时下次再开。换图按元数据指针加一个局序号（取新表、任务重置各加一）认，同一地址上的新图也认得出；开过的记录不忘，同一张图留到下一局时会关回去。`0xEC160` 特征不符时只记一行 `AIGROUND refused`，开地从此关闭，不再逐 tick 重试 |
 | 部件 | 被打掉的部件在之后的 replay 的 omit 里 |
 | 内存 | racetrack 的 `SWMEM phase=lap` commit：第 2 圈起逐圈差的中位数 ≤ 1 MB，至少 6 个差；最大单步只报告不判（测试场自己有一次性约 62 MB 台阶） |
 | 逐层坍塌 | `storeys=1`（带 `--place` 时默认）：玩家附近一栋至少 3 层的楼被打掉最下层，`BUILDING` 日志按裂开、从低到高分批放下、粉尘、原版碎块判，终态记进 `SWPROP state`。爆心用地图射线找到一面墙、放在墙外 1 m（`src/streamworld_fall_logic.h`；楼的碰撞只有外壳，轮廓中心下方可能离每面墙都超出 3.2 m）。3 s 内没有新的塌落状态时，在另一面墙外再打一发并记 `SWPTEST storeys again`；判据仍按第一发判，只多说明第二发塌没塌。打之前记这栋楼每个刚体一行 `SWPTEST body part= body= added= kind= layer= at= off=`，每面墙一行 `SWPTEST side`（`fixed` / `map` / `building` 三种射线的米数，`layers=` 是 0–31 层逐层再打一次，命中的层和米数） |
-| 站位 | `storeys=1` 时：走位开始前看一遍已挂的每栋多层楼，`SWPTEST stand buildings= bodies= not_added= not_fixed= away= most_off= worst=`。每个刚体都已进物理世界（不算还在排队的）、是固定体、位置就是楼在表里的位置（差 ≤ 0.05 m）；任一不满足不通过 |
+| 站位 | `storeys=1` 时：走位开始前看一遍已挂的每栋多层楼，`SWPTEST stand buildings= parts= bodies= lacking= not_added= not_fixed= away= most_off= worst=`。每栋现有的部件个个都有刚体（`lacking` 是不够的栋数，逐栋另记一行 `SWPTEST stand lacks`；只比总数时多的会盖住少的）；每个刚体都已进物理世界（不算还在排队的）、是固定体、位置就是楼在表里的位置（差 ≤ 0.05 m）；任一不满足不通过 |
 | 走位 | `SWPTEST path` 的 walkers > 0、arrived = walkers、inside = 0（下文） |
 | 卡住 | 最后一条 summary 的 stuck = 0 |
 
@@ -248,7 +248,7 @@ python tests/autopilot/streamworld_props_run.py [--dist 100000] [--speed 200] [-
 - 能归给我们的（推断）：`setup` 的 11.7 ms（04:02:12）和 57.5 ms（04:12:04）所在窗口里都有一次 6.5 km 级瞬移，约 1900 / 1700 个退役件在栅栏过后一次放完；那两个窗口里没有导航图重放，排除 `GroundStep`。另两次 `setup` 峰值（04:09:26 的 12.1 ms、04:10:48 的 5.4 ms）之前只拆了几十件，更像被抢占，分不清。`leases` / `blocks` 里过期件的注销同样不设上限。都已改成分摊。
 - 单件挂接在那轮最高 2.2 ms，以前的 10–26 ms 没有重现。以后超过 2 ms 会记 `SWPTEST attach worst us= cpu_us= far= template=`。
 - 现在探针开着时逐阶段另记本线程的处理器时间（`src/thread_cpu.h`，`QueryThreadCycleTime`，开探针时对墙钟标定一次；`GetThreadTimes` 只有 15.6 ms 的粒度）。`SWPTEST frames` 新增 `tick_cpu_p99_us` / `tick_cpu_max_us`（-1：没标定成）、`machine_cpu` / `machine_cpu_peak`（全机忙碌 %，整窗 / 最忙的一秒）、`commit_free_mb`（窗内最低）、`commit_grew_mb`（页面文件变长）、`faults`。`SWPTEST tick worst`（墙钟最长）和 `tick dearest`（处理器时间最多，> 2 ms 才记）各带两套分阶段数。
-- 「过载」：整窗忙碌 ≥ 80%，或最忙的一秒 ≥ 90%，或提交内存最低 < 2 GB，或页面文件在窗内变长。
+- 「过载」只算别的进程造成的：全机忙碌扣掉游戏自己的处理器时间（`GetProcessTimes`，`others_cpu` / `others_cpu_peak`）后整窗 ≥ 80% 或最忙一秒 ≥ 90%；或提交内存最低 < 2 GB，或页面文件在窗内变长，这两项都先扣掉游戏自己在窗内涨的提交（`game_grew_mb`）。日志没有 `others_cpu` 时不算过载，判 FAIL。
 
 ## 9. 生成楼的逐层坍塌（2026-12-15）
 
