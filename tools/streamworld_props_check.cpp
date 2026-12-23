@@ -1050,6 +1050,21 @@ void WardChecks() {
     // What cannot be moved is not waited for for ever; the player is never shut in.
     Check(sp::ComesUp(false,false,0) && !sp::ComesUp(true,false,0) && !sp::ComesUp(true,false,9999) && sp::ComesUp(true,false,15612) && !sp::ComesUp(false,true,60000) &&
           !sp::ComesUp(true,true,60000),"it comes up in the end, but not over the player");
+    // A player's vehicle in the place, this machine's or another's, or another's soldier: no time makes it come up over them (the review of
+    // fc8728148: only the one on foot here counted, so 10 s shut a player in with the tank). Units beside them are put out all the same.
+    struct Body { double x,z; bool player; };
+    const auto within=[](const Body& b){return std::fabs(b.x)<=10.0;};
+    std::vector<Body> there={{3,0,false},{5,0,true},{40,0,true},{-4,0,false}};
+    int outs=0;
+    sp::Inside in=sp::WhoIsIn(there,true,within,[&](const Body& b){outs+=b.player ? 100 : 1;});
+    Check(in.unit && in.person && outs==2 && in.x==5.0 && !sp::ComesUp(in.unit,in.person,15000),"a player in a vehicle: not up after 15 s, the units put out");
+    in=sp::WhoIsIn(there,false,within,[&](const Body&){outs+=100;});
+    Check(in.person && outs==2,"the player is seen when nobody is put out this tick");
+    there={{3,0,false},{40,0,true}};
+    in=sp::WhoIsIn(there,true,within,[](const Body&){});
+    Check(in.unit && !in.person && !sp::ComesUp(in.unit,in.person,9999) && sp::ComesUp(in.unit,in.person,15000),"a vehicle nobody plays: up in the end");
+    in=sp::WhoIsIn(std::vector<Body>{{40,0,true}},true,within,[](const Body&){});
+    Check(!in.unit && !in.person && sp::ComesUp(in.unit,in.person,0),"the player drove off: at once");
     // Out by the nearest side; past a neighbour; nowhere without ground.
     const auto at=[](double x,double z,double w,double d){sp::Footprint f;f.x=x;f.z=z;f.lo[0]=-w/2;f.hi[0]=w/2;f.lo[1]=-d/2;f.hi[1]=d/2;return f;};
     const auto flat=[](double,double,double,double& h){h=0.0;return true;};

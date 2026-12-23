@@ -246,7 +246,8 @@ std::shared_ptr<const sw::Terrain> placeGround;               // the water's bed
 std::shared_ptr<const surface::Surface> placeSurface;         // what covers it; null: the test range
 std::string placeWhy;                    // kFailed's reason
 unsigned mapLoads=0;                     // the map the reading thread was started for is still the one loaded
-CONDITION_VARIABLE placeRead=CONDITION_VARIABLE_INIT;   // with `lock`: placeData is no longer kReading
+CONDITION_VARIABLE placeRead=CONDITION_VARIABLE_INIT;   // with `lock`: placeData is no longer kReading, or another map is loading
+constexpr DWORD kPlaceSayMs=5000;   // a wait for it says so this often
 std::atomic<unsigned> spawnsPut{0};   // since the map loaded: what the scripts created, put on the ground by SpawnGround
 double mapOriginY=sw::kRangeOriginY;     // the world height of the scene's y = 0: one for every machine of the room
 unsigned char* poolFmex[sw::kPoolSlots]={};
@@ -1286,7 +1287,7 @@ void BattlePoint(BattleScan& scan,const unsigned char* o,bool playerActor) {
     scan.ground.Add(scan.window,p[0]+origin.x,p[2]+origin.z,playerActor);
     if(playerActor)scan.where.Add(p[0]+origin.x,p[2]+origin.z);
     if(scan.bodies && std::isfinite(p[0]+p[1]+p[2]) && (o!=scan.local || PlayerVehicle(o)))
-        scan.bodies->push_back({p[0]+origin.x,p[1]+origin.y,p[2]+origin.z,const_cast<unsigned char*>(o)});
+        scan.bodies->push_back({p[0]+origin.x,p[1]+origin.y,p[2]+origin.z,const_cast<unsigned char*>(o),playerActor});
 }
 void __fastcall BattleVisit(BattleVisitor* visitor,const unsigned char* o) noexcept {
     if(!o)return;
@@ -3355,7 +3356,13 @@ bool __fastcall SpawnGround(void* maker,float* out,const float* at,float from,bo
     bool inside=false;
     AcquireSRWLockExclusive(&lock);
     if(stream && (phase==Phase::kWaiting || phase==Phase::kLive)) {
-        while(placeData==PlaceData::kReading)SleepConditionVariableSRW(&placeRead,&lock,INFINITE,0);
+        const unsigned load=mapLoads;
+        const ULONGLONG from0=GetTickCount64();
+        while(placeData==PlaceData::kReading && load==mapLoads) {   // the reader wakes it; meanwhile the log says what the load stands at
+            if(SleepConditionVariableSRW(&placeRead,&lock,kPlaceSayMs,0))continue;
+            Log("STREAMWORLD place %ls: its heights are still being read, %llu s waited by a script's creation at (%.1f, %.1f, %.1f)",mapName.c_str(),
+                static_cast<unsigned long long>((GetTickCount64()-from0)/1000),static_cast<double>(at[0]),static_cast<double>(at[1]),static_cast<double>(at[2]));
+        }
         sw::Window w=CurrentWindow();
         const bool live=phase==Phase::kLive;
         if(!live){w.origin=sw::Origin{};w.origin.y=mapOriginY;}   // as Lay will have it
@@ -3514,6 +3521,7 @@ void StreamWorldMapLoading(const wchar_t* dir,const wchar_t* name) noexcept {
             waitingSince=0;
         }
         ReleaseSRWLockExclusive(&lock);
+        WakeAllConditionVariable(&placeRead);
         if(job) {
             job->load=load;
             const HANDLE t=threadwatch::MakeWorker(threadwatch::watch,threadwatch::kPlace,&PlaceReader,job.get());
@@ -3522,6 +3530,7 @@ void StreamWorldMapLoading(const wchar_t* dir,const wchar_t* name) noexcept {
                 AcquireSRWLockExclusive(&lock);
                 if(load==mapLoads){placeData=PlaceData::kFailed;placeWhy="no thread to read its heights";}
                 ReleaseSRWLockExclusive(&lock);
+                WakeAllConditionVariable(&placeRead);
             }
         }
         if(next)Log("STREAMWORLD map %ls: %ls, %u blocks (%u in the ring)%s%s, room data %016llX%s",name,file.c_str(),next->count,next->ring,
@@ -3809,6 +3818,7 @@ void ResetStreamWorld() noexcept {
     plugin_net::SetOrigin({room.Key().run,0,0,0});
     extraFoci.clear();
     holds.clear();lastFoci.clear();lastHeld.clear();lastGround={};lastBattleLog=0;
+    bodiesNow.clear();   // the last mission's: nobody of it stands here
     farShells.Clear();farProbe=FarProbe{};farTaken=farQueued=farDug=farFull=0;shellTickMs=0;farCallMs=0;
     unmetTicks=0;unmetSaidAt=0;lastUnits=0;
     playerMotion=vehicleMotion=Motion{};
@@ -3830,6 +3840,7 @@ void StreamWorldSceneOver() noexcept {
     NewProbe();
     PutBackAll("scene over");
     entered.clear();
+    bodiesNow.clear();   // its units go with it
     // The scene's pieces leave with group 2: nothing of theirs is touched again (the retired images are ours alone).
     for(int k=0;k<poolCount;++k) {
         const std::uint32_t gen=blocks[k].gen+1;

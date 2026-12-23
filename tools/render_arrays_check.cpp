@@ -102,12 +102,25 @@ void Vectors() {
     for(int i=0;i<300;++i){float v[4];std::memcpy(v,a.data+i*kVec,sizeof v);same=same && v[0]==static_cast<float>(i) && v[3]==3.0f;}
     Check(same && a.room==510 && keeps==7,"the vectors go over as they are; an empty array has no old block");   // 2 6 14 30 62 126 254 510
 }
+// The scene's end: what a draw may still be in waits for its fences, then all of it goes.
+void OldOnes() {
+    OldBlocks old;
+    unsigned char a[1],b[1],c[1];
+    std::vector<unsigned char*> freed;
+    const auto due=[](std::uint64_t at,std::uint64_t now){return now>=at+2;};
+    const auto drop=[&](const Old& o){freed.push_back(o.data);};
+    old.Push({a,1,10,kGroup});old.Push({b,1,11,kVec});old.Push({c,1,12,kVec});
+    Check(old.Release(12,due,drop)==1 && freed.size()==1 && freed[0]==a && old.Size()==2,"only what no draw can be in");
+    old.Release(13,due,drop);old.Release(14,due,drop);
+    Check(!old.Size() && freed.size()==3 && freed[1]==b && freed[2]==c,"two fences later none is left, each freed once");
+}
 }  // namespace
 
 int main() {
     Play(false);
     Play(true);
     Vectors();
+    OldOnes();
     std::printf("render_arrays_check: %d checks, %d failed\n",checks,failures);
     return failures ? 1 : 0;
 }

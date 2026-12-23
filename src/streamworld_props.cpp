@@ -1360,8 +1360,9 @@ bool PutOut(const StreamBody& u,const Item& it) {
     return true;
 }
 // Whether the ready item may be attached now. The player on foot in its place is put out of it first, back the way it came (sp::WayOut), else
-// by the nearest side; with nowhere to put it, it waits until that is gone. A unit there is put out too (PutOut: seen gone the next
-// tick), and one that cannot be is waited for, sp::kRoomMostMs at most: the building always comes back.
+// by the nearest side; with nowhere to put it, it waits until that is gone, as it does for a vehicle a player is aboard and for another
+// machine's player (their own put them out). A unit there is put out too (PutOut: seen gone the next tick), and one that cannot be is waited
+// for, sp::kRoomMostMs at most.
 bool RoomFor(Block& b,Item& it) {
     if(it.isFar || it.stood)return true;
     const sp::TemplateView& t=ItemTemplate(it);
@@ -1369,21 +1370,14 @@ bool RoomFor(Block& b,Item& it) {
     if(!sp::Hollow(t) || now.none || now.destroyed)return true;
     const sp::Prop& p=table->PropAt(it.index);
     const double base=BaseOf(it);
-    const char* who=nullptr;
-    double x=0,z=0;
     const bool put=!it.putAt || GameMs()-it.putAt>=kPutAgainMs;
-    for(const StreamBody& u:StreamWorldBodies()) {
-        if(!sp::ShutsIn(t,p,base,u.x,u.y,u.z))continue;
-        who="unit";x=u.x;z=u.z;
-        if(!put)break;
-        it.putAt=GameMs();
-        PutOut(u,it);
-    }
-    const bool unit=who!=nullptr;
-    bool mine=false;
+    const sp::Inside in=sp::WhoIsIn(StreamWorldBodies(),put,[&](const StreamBody& u){return sp::ShutsIn(t,p,base,u.x,u.y,u.z);},
+                                    [&](const StreamBody& u){it.putAt=GameMs();PutOut(u,it);});
+    double x=in.x,z=in.z;
+    bool mine=false;   // this machine's player, on foot
     LookAtPlayer();
     if(onFoot.human && sp::ShutsIn(t,p,base,onFoot.x,onFoot.y,onFoot.z)) {
-        who="player";mine=true;x=onFoot.x;z=onFoot.z;
+        mine=true;x=onFoot.x;z=onFoot.z;
         if(!it.waits || std::hypot(x-it.tried[0],z-it.tried[1])>=2.0*sp::kWayStep) {
             it.tried[0]=x;it.tried[1]=z;
             const std::vector<sp::Solid> solid=SolidsRound(x,z,sp::kWayMost+sp::kBodyRadius);
@@ -1399,16 +1393,17 @@ bool RoomFor(Block& b,Item& it) {
         }
     }
     const ULONGLONG waited=it.waits ? GameMs()-it.waits : 0;
-    if(!sp::ComesUp(unit,mine,waited)) {
+    if(!sp::ComesUp(in.unit,mine || in.person,waited)) {
         it.looked=tickNo;
         if(!it.waits) {
             it.waits=GameMs();
-            Log("SWPROP waits id=%llu block=(%d,%d) for=%s at=(%.1f,%.1f)",static_cast<unsigned long long>(ItemId(it)),b.key.x,b.key.z,mine ? "player" : who,x,z);
+            Log("SWPROP waits id=%llu block=(%d,%d) for=%s at=(%.1f,%.1f)",static_cast<unsigned long long>(ItemId(it)),b.key.x,b.key.z,
+                mine || in.person ? "player" : "unit",x,z);
         }
         return false;
     }
-    if(unit)++sumCameUp;
-    if(it.waits)Log("SWPROP waited id=%llu ms=%llu over=%d",static_cast<unsigned long long>(ItemId(it)),waited,unit ? 1 : 0);
+    if(in.unit)++sumCameUp;
+    if(it.waits)Log("SWPROP waited id=%llu ms=%llu over=%d",static_cast<unsigned long long>(ItemId(it)),waited,in.unit ? 1 : 0);
     return true;
 }
 // The wanted ready items of the published blocks attached: those within the near radius of the player now first (sp::AttachLeast of them

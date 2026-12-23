@@ -143,9 +143,18 @@ check(re.search(r'StepMore\([^\n]*&& BatchDone\(', srcscan.function(src, 'Stream
 for name in ('FeetStep', 'AttachStep'):
     check(srcscan.order(srcscan.function(src, name), 'RoomFor', 'Attach'), f'{name}: no building attached before RoomFor')
 room = srcscan.function(src, 'RoomFor')
-check(room and all(srcscan.calls(room, f) for f in ('ShutsIn', 'WayOut', 'WayOutRound', 'WarpHuman', 'StreamWorldBodies', 'PutOut', 'ComesUp')) and room.count('FloorAt') >= 2 and
+check(room and all(srcscan.calls(room, f) for f in ('ShutsIn', 'WayOut', 'WayOutRound', 'WarpHuman', 'StreamWorldBodies', 'WhoIsIn', 'PutOut', 'ComesUp')) and room.count('FloorAt') >= 2 and
       srcscan.calls(srcscan.function(src, 'FloorAt'), 'MapGroundNear') and not srcscan.calls(room, 'StreamWorldBaseGround'),
       'RoomFor: the player and the units put out on real ground (craters, bridges), one that cannot be waited for, not for ever')
+check(re.search(r'ComesUp\(in\.unit,\s*mine \|\| in\.person,', srcscan.masked(room)), 'RoomFor: a person aboard a vehicle or on another machine is never shut in')
+world = open(os.path.join(ROOT, 'src', 'streamworld.cpp'), encoding='utf-8').read()
+check('playerActor' in srcscan.masked(srcscan.function(world, 'BattlePoint')).split('push_back')[1], 'StreamWorldBodies says which of them somebody plays')
+for name in ('ResetStreamWorld', 'StreamWorldSceneOver'):
+    check('bodiesNow.clear()' in srcscan.masked(srcscan.function(world, name)), f'{name}: nobody of the last mission is kept')
+# Whoever waits for a place's heights is woken by every way they stop being read.
+check(all(srcscan.calls(srcscan.function(world, f), 'WakeAllConditionVariable') for f in ('PlaceReader', 'StreamWorldMapLoading')) and
+      len(re.findall(r'WakeAllConditionVariable\(&placeRead\)', srcscan.masked(srcscan.function(world, 'StreamWorldMapLoading')))) == 2 and
+      'kPlaceSayMs' in srcscan.masked(srcscan.function(world, 'SpawnGround')), 'a wait for the heights ends when no thread reads them, and says what it is for')
 out = srcscan.function(src, 'PutOut')
 check(out and srcscan.before(srcscan.code(out), 'OnlineRunsHere(', 'PutAt(') and 'u.object' in out, 'PutOut moves only what this machine runs, by this tick\'s object')
 check(srcscan.order(tick, 'UnseenStep', 'WardStep', 'Wants') and re.search(r'UnitShow\([^;]*u\.isNear \|\| u\.warded', srcscan.function(src, 'Wants')),
@@ -167,6 +176,8 @@ mission = open(os.path.join(ROOT, 'src', 'mission.cpp'), encoding='utf-8').read(
 group = srcscan.code(srcscan.function(mission, 'ReleaseGroupHook') or '')
 check(0 < group.find('StreamWorldPropsSceneOver()') < group.find('mappacks::SceneOver()') < group.find('(image+kReleaseGroup)'),
       'the scene\'s end lets the props go, closes their packs, then the stock frees the map')
+check(group.find('StreamWorldPropsSceneOver()') < group.find('RenderArraysSceneOver()') < group.find('(image+kReleaseGroup)') and 'RenderArraysSceneOver()' in group,
+      'the renderer\'s outgrown arrays go with the scene, after the last builder')
 
 # --- the packs asked for while the mission loads: round its player's start, under the name its script gives CreatePlayer ---
 lease = srcscan.function(src, 'LeaseStart')

@@ -1153,8 +1153,22 @@ template<class Floor> Spot WayOutRound(double x,double y,double z,const std::vec
     }
     return {};
 }
+// Who of `bodies` is where a building comes up (in(u)): units, each handed to out(u) when `put`, and people: the soldier of a player of
+// any machine, or the vehicle one is aboard. Nobody's own play is moved from here: it is waited for. x, z: one of them, a person if any.
+struct Inside { bool unit=false,person=false; double x=0,z=0; };
+template<class Bodies,class In,class Out> Inside WhoIsIn(const Bodies& bodies,bool put,In&& in,Out&& out) {
+    Inside r;
+    for(const auto& u:bodies) {
+        if(!in(u))continue;
+        if(u.player || !r.person){r.x=u.x;r.z=u.z;}
+        if(u.player){r.person=true;continue;}
+        r.unit=true;
+        if(put)out(u);
+    }
+    return r;
+}
 // A building kept back for units (RoomFor) this long comes up all the same: whoever is still there is one nothing here can move (a
-// vehicle, another machine's), and its walls can be shot down from within. The player is never shut in so.
+// vehicle, another machine's), and its walls can be shot down from within. `player`: a person, on foot or aboard: never shut in so.
 inline constexpr std::uint64_t kRoomMostMs=10000;
 inline bool ComesUp(bool unit,bool player,std::uint64_t waitedMs) noexcept { return !player && (!unit || waitedMs>=kRoomMostMs); }
 
