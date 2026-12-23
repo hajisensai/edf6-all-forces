@@ -90,9 +90,10 @@ def _hull(size) -> tuple[tuple[float, float, float], ...]:  # noqa: ANN001
 
 
 def _own(base: swp.Part, names: list[str]) -> swp.Part:
-    """A part of our own model: the donor's fields, but not where the donor's part stood in its building (v3 0: our geometry, a
-    slab's or a far model's, is already at its place in the object's frame; the game moves the drawn model and the body by it)."""
-    return swp.Part(**{**base.__dict__, 'names': tuple(names), 'v3': (0.0, 0.0, 0.0)})
+    """A part of our own model: the donor's fields, but not where the donor's part stood in its building or how it was turned there (v3 0, no rotation: our geometry, a
+    slab's or a far model's, is already at its place in the object's frame; the game moves the drawn model and the body by it), nor its
+    own collision layer (+0x38: the def type says it)."""
+    return swp.Part(**{**base.__dict__, 'names': tuple(names), 'v3': (0.0, 0.0, 0.0), 'rot': None, 'mode': 0})
 
 
 def _parts(stem: str, m: dict, base: swp.Part) -> tuple[swp.Part, ...]:

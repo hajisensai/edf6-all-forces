@@ -30,7 +30,7 @@
   - 碰撞 `<stem>_sK.<stem>_sK`（hkt 键 `<stem>_sK.hkt`）：同上几何的 compressed mesh，只含本层。
   - 碎块 `<stem>_sK_hk.mdb` / `<stem>_sK_hk.hkt`（`building_hk.slab_debris`）：只含本层那一片碎块，bone `<stem>_sK_hk000`，body `<stem>_sK_hk.<stem>_sK_hk_col|<stem>_sK_hk000`；mapo +0x58 每个部件一项（`<stem>_sK_hk.hkt`）一个子项。
   - 没有 LOD（上表）。
-- 结构数据（物件表模型行的 `structure`，只有 ≥ 2 层的楼带；`building_gen.structure_data`；转换器交给 `swp.storey_structure` 写成 SWPR v4 的 `structure`）：
+- 结构数据（物件表模型行的 `structure`，只有 ≥ 2 层的楼带；`building_gen.structure_data`；转换器交给 `swp.storey_structure` 写成 SWPR 的 `structure`）：
   - 每层 `{lo, hi, centre, mass}`：包围盒（模板坐标系：x = a、z = −b、y 向上，原点在楼底，顶层 `hi.y` 含坡顶高）、足迹面积形心（层中点高度）、质量 = 足迹面积 × 层高 × `MASS_PER_M3`（1，只有比值有意义）。部件 0 接地（`anchored` 位，由 `storey_structure` 规定）。
   - 每个接触 `{spot, poly, area}`（层 k 托层 k+1）：上层足迹全部落在下层上，所以接触面 = 足迹，spot 取形心、y = 层界高度，poly = 外环凸包（运行时自己再做凸包），area = 足迹面积（扣内院）。
   - 部件的 kind 取 donor 部件的 kind（须是 type-0 壳，`kind & 0xFF == 0`；转换器检查）。
@@ -228,8 +228,8 @@
 
 - `world-terrain`：地形高度（1 个文件），236,460,409 字节，`da1a08f6…`
 - `world-surface`：地表（1 个文件），90,965,578 字节，`48cceba6…`
-- `world-woods`：树包和树表，152,473,870 字节，`d9ca9a8a…`
-- `world-places`：建筑、地点参数、索引和出处，2,849,310 字节，`934a6a5a…`
+- `world-woods`：树包和树表，152,479,246 字节，`6c733ce5…`
+- `world-places`：建筑、地点参数、索引和出处，2,849,311 字节，`a72504d8…`
 
 改了数据重跑一次，只有变了的包换名字。**合并前要逐个上传到测试站 R2**（命令和规则见 [testhub/README.md](../testhub/README.md)「公开下载页」），否则 main 的 CI 拉模型失败。`world-terrain` 只有一个文件，离单包上限 2.5 亿字节还剩约 1350 万（平均约 2.6 个地点）：再加地点前先让 `tools/worldmap_hires.py` 把它按地点拆成多个文件。
 

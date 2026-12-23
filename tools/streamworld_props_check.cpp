@@ -47,7 +47,7 @@ void PutWide(std::vector<unsigned char>& b,const char* s) {
     for(std::size_t i=0;s[i] && i<sp::kWide-1;++i)f[2*i]=static_cast<unsigned char>(s[i]);
     Put(b,f,sizeof f);
 }
-struct TPart { const char* names[6]; bool v3=true,v4=false; };
+struct TPart { const char* names[6]; bool v3=true,v4=false,rot=false; std::int32_t mode=0; };
 struct TTemplate {
     const char* name;
     const char* defName;
@@ -61,9 +61,10 @@ std::vector<unsigned char> TemplateBytes(const TTemplate& t) {
     std::vector<unsigned char> body;
     for(const TPart& p:t.parts) {
         PutV<std::int32_t>(body,0);PutV<float>(body,0.0f);PutV<float>(body,-1.0f);PutV<float>(body,0.0f);
-        PutV<std::uint32_t>(body,(p.v3 ? 1u : 0u)|(p.v4 ? 2u : 0u));
+        PutV<std::uint32_t>(body,(p.v3 ? 1u : 0u)|(p.v4 ? 2u : 0u)|(p.rot ? 4u : 0u));
         const float v3[3]={0,0,16},v4[4]={1,1,1,0};
-        Put(body,v3,12);Put(body,v4,16);
+        const float rot[4]={0,0.6f,0,p.rot ? 0.8f : 0.0f};
+        Put(body,v3,12);Put(body,v4,16);Put(body,rot,16);PutV(body,p.mode);
         for(const char* n:p.names)PutWide(body,n ? n : "");
     }
     if(t.sgo) {
@@ -132,7 +133,7 @@ std::vector<TTemplate> Sample() {
     TTemplate a{"bd7040_a","com_ym_bd7040.mosb",{"ym_bd7040_gr.mdb","ym_bd7040_gr.hkt",nullptr},{},64};
     a.parts.push_back(TPart{{"p1.hkt","p1_hk.mdb","p1_hk.hkt","p1.mdb","p1_lod.mdb",nullptr},true,true});
     a.parts.push_back(TPart{{"p2.hkt",nullptr,nullptr,"p2.mdb",nullptr,nullptr},false,false});
-    a.parts.push_back(TPart{{"p1.hkt",nullptr,nullptr,"p1.mdb",nullptr,nullptr},true,false});
+    a.parts.push_back(TPart{{"p1.hkt",nullptr,nullptr,"p1.mdb",nullptr,nullptr},true,false,true,6});
     TTemplate b{"bridge","ksm_nw_pbridge01.MOSB",{nullptr,nullptr,nullptr},{},0};
     b.parts.push_back(TPart{{"br.hkt","br_hk.mdb","br_hk.hkt","br.mdb","br_lod.mdb",nullptr},true,true});
     return {a,b};
@@ -177,7 +178,8 @@ void TableChecks() {
     broken([](std::vector<unsigned char>& b){b.push_back(0);},"refused: a byte past the counts");
     broken([](std::vector<unsigned char>& b){b[32+sp::kTName]='!';},"refused: a template name with '!'");
     broken([](std::vector<unsigned char>& b){b[32+sp::kTRecord+4]=1;},"refused: a template record with a position");
-    broken([](std::vector<unsigned char>& b){b[32+sp::kTemplateHead+sp::kPFlags]=4;},"refused: a part's vector flags");
+    broken([](std::vector<unsigned char>& b){b[32+sp::kTemplateHead+sp::kPFlags]=8;},"refused: a part's vector flags");
+    broken([](std::vector<unsigned char>& b){b[32+sp::kTemplateHead+sp::kPFlags]|=4;},"refused: a rotation that is none");
     broken([](std::vector<unsigned char>& b){b[32+4]=0;},"refused: a template with no parts");
     {
         std::vector<TProp> ps=SampleProps();
@@ -478,7 +480,10 @@ void FragmentChecks() {
     const unsigned char* const v3=Rel(p0,p0+0xC);
     const unsigned char* const v4=Rel(p0,p0+0x10);
     Check(v3 && v4 && F32(v3,8)==16.0f && F32(v4,0)==1.0f,"part 0's vectors");
-    Check(I32(p1,0x10)==0 && Rel(p1,p1+0xC),"part 1: vec3 only");
+    Check(I32(p1,0x10)==0 && Rel(p1,p1+0xC),"part 1: vec3, no vec4");
+    const unsigned char* const rot=Rel(p1,p1+8);
+    Check(rot && F32(rot,0)==0.0f && F32(rot,4)==0.6f && F32(rot,12)==0.8f && I32(p1,0x38)==6,"part 1: its rotation at +8 and its +0x38");
+    Check(I32(p0,8)==0 && I32(p0,0x38)==0,"part 0: turned by nothing");
     // Destroyed: every part left out, the entry alone.
     sp::Place gone=pl;
     gone.omit=~std::uint64_t{0};

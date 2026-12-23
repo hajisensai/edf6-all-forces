@@ -34,8 +34,8 @@ namespace sw=crew::streamworld;
 
 // ---------------------------------------------------------------------------------------------------- the table
 constexpr char kMagic[4]={'S','W','P','R'};
-constexpr std::uint32_t kVersion=5;
-constexpr std::size_t kHeadBytes=32,kTemplateHead=856,kPartBytes=816,kBucketBytes=16,kPropBytes=48,kFarBytes=40;
+constexpr std::uint32_t kVersion=6;
+constexpr std::size_t kHeadBytes=32,kTemplateHead=856,kPartBytes=836,kBucketBytes=16,kPropBytes=48,kFarBytes=40;
 constexpr std::size_t kNameBytes=48;
 constexpr int kWide=64;                        // UTF-16 units a name field, the terminator included
 constexpr std::size_t kRecordBytes=0x48;
@@ -50,7 +50,7 @@ constexpr double kPi=3.14159265358979323846;
 constexpr std::size_t kTSize=0,kTParts=4,kTSgo=8,kTDefType=12,kTDurability=16,kTEntryC=20,kTHullCount=24,kTStructure=28,kTName=32,
                       kTDefName=80,kTRecord=208,kTEntryNames=280,kTHull=664;
 // Part fields.
-constexpr std::size_t kPKind=0,kPF1C=4,kPF24=8,kPF2C=12,kPFlags=16,kPV3=20,kPV4=32,kPNames=48;
+constexpr std::size_t kPKind=0,kPF1C=4,kPF24=8,kPF2C=12,kPFlags=16,kPV3=20,kPV4=32,kPRot=48,kPMode=64,kPNames=68;
 // The part's six names in map.mapo order (+4 collision, +0x14 _hk model, +0x18 _hk collision, +0x20 model, +0x28 /
 // +0x30 LODs) and the record fields the plugin writes (def, position, linked list, GUID: zero in the file).
 constexpr int kNameHkt=0,kNameHkMdb=1,kNameHkHkt=2,kNameMdb=3,kNameLod1=4,kNameLod2=5;
@@ -236,9 +236,14 @@ private:
             for(std::size_t i=0;i<z[1];++i)if(t.Record()[z[0]+i])return "a template's record has def / position / links / GUID set";
         for(std::uint32_t k=0;k<t.parts;++k) {
             const unsigned char* const part=t.Part(k);
-            if(Get<std::uint32_t>(part+kPFlags)&~3u)return "a part's vector flags are not 0..3";
-            for(std::size_t f=kPF1C;f<kPNames;f+=4)
+            if(Get<std::uint32_t>(part+kPFlags)&~7u)return "a part's vector flags are not 0..7";
+            for(std::size_t f=kPF1C;f<kPMode;f+=4)
                 if(f!=kPFlags && !std::isfinite(Get<float>(part+f)))return "a part's value is not finite";
+            if(Get<std::uint32_t>(part+kPFlags)&4u) {
+                double q=0.0;
+                for(std::size_t f=kPRot;f<kPMode;f+=4)q+=static_cast<double>(Get<float>(part+f))*Get<float>(part+f);
+                if(std::fabs(q-1.0)>1e-3)return "a part's rotation is not a unit quaternion";
+            }
             for(int i=0;i<6;++i)if(detail::WideField(t.PartName(k,i))<0)return "a part's name is not terminated";
             if(detail::WideField(t.PartName(k,kNameMdb))<=0)return "a part has no model (+0x20)";
         }
@@ -440,7 +445,7 @@ constexpr std::size_t kRecDef=0,kRecPos=4,kRecRot=0x10;
 constexpr std::size_t kDefType=0,kDefSgo=4,kDefName=0xC,kDefDurability=0x18;
 constexpr std::size_t kEntryParts=4,kEntryPartCount=8,kEntryC=0xC,kEntryNameFields[3]={0x10,0x14,0x18};
 constexpr std::size_t kPartNameFields[6]={4,0x14,0x18,0x20,0x28,0x30};
-constexpr std::size_t kPartKind=0,kPartVec3=0xC,kPartVec4=0x10,kPartF1C=0x1C,kPartF24=0x24,kPartF2C=0x2C;
+constexpr std::size_t kPartKind=0,kPartRot=8,kPartMode=0x38,kPartVec3=0xC,kPartVec4=0x10,kPartF1C=0x1C,kPartF24=0x24,kPartF2C=0x2C;
 constexpr std::size_t kFragmentHeads=0x60;     // the fake mapb header (0x40) and mapo header (0x20)
 
 struct Place {
@@ -468,7 +473,7 @@ inline std::size_t FragmentSize(const TemplateView& t) noexcept {
     using detail::Align;
     std::size_t s=kFragmentHeads+Align(kRecordSize,16)+Align(kDefSize,16)+Align(kEntrySize,16);
     s+=Align(4*static_cast<std::size_t>(t.parts),16);
-    s+=static_cast<std::size_t>(t.parts)*(Align(kPartSize,16)+32+15);      // each part 16-aligned, its two vectors
+    s+=static_cast<std::size_t>(t.parts)*(Align(kPartSize,16)+48+15);      // each part 16-aligned, its three vectors
     s+=(static_cast<std::size_t>(t.parts)*6+4)*(2*kWide+1);                 // the names, each 2-aligned
     s+=Align(t.sgoBytes,16)+16;
     return Align(s,16);
@@ -548,6 +553,12 @@ inline bool BuildPropFragment(unsigned char* buf,std::size_t cap,const TemplateV
             std::memcpy(buf+v,src+kPV4,16);
             Put32(buf,part+kPartVec4,static_cast<std::int32_t>(v-part));
         }
+        if(flags&4u) {
+            const std::size_t v=s;s+=16;
+            std::memcpy(buf+v,src+kPRot,16);
+            Put32(buf,part+kPartRot,static_cast<std::int32_t>(v-part));
+        }
+        Put32(buf,part+kPartMode,Get<std::int32_t>(src+kPMode));
         for(int i=0;i<6;++i)wide(t.PartName(k,i),part,part+kPartNameFields[i]);
     }
     // The SGO, whole (its offsets are its own), the def pointing at it.

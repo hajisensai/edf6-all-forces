@@ -129,12 +129,12 @@ refused(lambda: swp.write([template('h17', ['x'], hull=BOX * 3)], []), 'write re
 refused(lambda: swp.write([template('hfar', ['x'], hull=((0.0, 0.0, 0.0), (2000.0, 0.0, 0.0), (0.0, 0.0, 1.0)))], []),
         'write refuses a hull point past 1000 m')
 check(swp.read(swp.write([template('h16', ['x'], hull=BOX * 2)], [])).templates[0].hull == BOX * 2, '16 hull points read back')
-check(struct.unpack_from('<I', data, swp.HEAD.size + 24)[0] == 8 and struct.unpack_from('<I', data, 4)[0] == 5,
-      'version 5; the hull count at the template header +24')
-for old in (2, 3, 4):
+check(struct.unpack_from('<I', data, swp.HEAD.size + 24)[0] == 8 and struct.unpack_from('<I', data, 4)[0] == 6,
+      'version 6; the hull count at the template header +24')
+for old in (2, 3, 4, 5):
     v2 = bytearray(data)
     v2[4:8] = struct.pack('<I', old)
-    check(swp.problems(bytes(v2)) != [], f'read refuses version {old} (v4: the parts\' offsets misread, v3: no structure, v2: no far groups)')
+    check(swp.problems(bytes(v2)) != [], f'read refuses version {old} (v5: no part rotation, v4: the parts\' offsets misread, v3: no structure, v2: no far groups)')
 refused(lambda: swp.write(TEMPLATES, [swp.Prop(1 << 63 | 5, 0.0, 0.0, 0.0, 0.0, 0)]), 'write refuses an id with its top bit set')
 
 # --- a storey structure (§9) ---
@@ -266,8 +266,8 @@ check(map_pack_index.fold('ktg_yy_TVTower.mdb') == 'ktg_yy_tvtower.mdb' and
 
 # --- a part's vec3 (its offset in the building's frame) and vec4 out of a stock map: their offsets count from the part's
 # start, as its names' do (the Preload's constructor 0x157580: +0x10 at the part's base, +0xC the same) ---
-def stock_map(vec3, vec4) -> bigmap.Marc:
-    """A map of one `.mosb` record of one part, its two vectors one after the other with others' behind them."""
+def stock_map(vec3, vec4, rot, mode) -> bigmap.Marc:
+    """A map of one `.mosb` record of one part, its rotation and two vectors one after the other with others' behind them."""
     mapb = bytearray(0x100)
     mapb[:4] = b'MAPB'
     for at, v in ((4, 2), (0x18, 0x30), (0x1C, 1), (0x20, 0x80), (0x24, 1), (0x30, 1), (0x3C, 0xD0 - 0x3C), (0x80, 0x30 - 0x80)):
@@ -281,15 +281,30 @@ def stock_map(vec3, vec4) -> bigmap.Marc:
     struct.pack_into('<i', mapo, ref, p - ref)
     struct.pack_into('<2i', mapo, p + 0xC, near - p, near + 12 - p)
     struct.pack_into('<11f', mapo, near, *vec3, *vec4, 16.0, 17.0, 18.0, 19.0)
+    struct.pack_into('<i', mapo, p + 8, 0x120 - p if rot else 0)
+    struct.pack_into('<4f', mapo, 0x120, *(rot or (9.0,) * 4))
+    struct.pack_into('<i', mapo, p + 0x38, mode)
     return bigmap.Marc(1, [('map.mapb', bytes(mapb)), ('map.mapo', bytes(mapo))])
 
 
-got = swp.template_of(stock_map((1.0, 2.0, 3.0), (4.0, 5.0, 6.0, 7.0)), 0, 'one').parts[0]
+got = swp.template_of(stock_map((1.0, 2.0, 3.0), (4.0, 5.0, 6.0, 7.0), (0.0, 1.0, 0.0, 0.0), 6), 0, 'one').parts[0]
+check(got.rot == (0.0, 1.0, 0.0, 0.0) and got.mode == 6, f'a stock part\'s rotation (+8, 0x157DB8) and +0x38 (0x157ED5) come along: {got}')
+got = swp.Part(**{**got.__dict__, 'names': ('', '', '', 'a_main.mdb', '', '')})
+turned_t = swp.Template(**{**template('t', ['a_main']).__dict__, 'parts': (got,)})
+back = swp.read(swp.write([turned_t], [swp.Prop(1, 0.0, 0.0, 0.0, 0.0, 0)])).templates[0]
+check(back == turned_t, f'a turned part written and read back: {back.parts}')
+refused(lambda: swp.write([swp.Template(**{**turned_t.__dict__, 'parts': (swp.Part(**{**got.__dict__, 'rot': (0.0, 1.0, 0.0, 1.0)}),)})], []),
+        'write refuses a rotation that is no unit quaternion')
+box = gen.hull(swp.Template(**{**turned_t.__dict__, 'entry_names': ('', '', ''), 'parts': (swp.Part(**{**got.__dict__, 'rot': (0.0, math.sqrt(0.5), 0.0, math.sqrt(0.5))}),)}),
+               lambda name: ((0.0, 10.0), (0.0, 5.0), (0.0, 2.0)))
+check(all(abs(a - b) < 1e-6 for a, b in zip(box[0] + box[6], (1.0, 0.0, -7.0, 3.0, 7.0, 3.0))), f'the hull takes a turned part turned (x to -z), then its offset: {box}')
+got = swp.template_of(stock_map((1.0, 2.0, 3.0), (4.0, 5.0, 6.0, 7.0), None, 0), 0, 'one').parts[0]
+check(got.rot is None and got.mode == 0, 'an unturned one: none')
 check(got.v3 == (1.0, 2.0, 3.0) and got.v4 == (4.0, 5.0, 6.0, 7.0), f'a stock part\'s vec3 / vec4 are at the part\'s start plus their offsets: {got.v3} {got.v4}')
 
 # --- the real buildings' table (tools/worldmap_buildings.py) as props ---
 donor_t = template('donor', ['dn_main'], 'dn_gr', hull=())
-donor_t = swp.Template(**{**donor_t.__dict__, 'parts': (swp.Part(**{**donor_t.parts[0].__dict__, 'kind': 0}),)})   # the stock donor's kind: a type-0 shell
+donor_t = swp.Template(**{**donor_t.__dict__, 'parts': (swp.Part(**{**donor_t.parts[0].__dict__, 'kind': 0, 'rot': (0.0, 1.0, 0.0, 0.0), 'mode': 6}),)})   # the stock donor's kind: a type-0 shell
 
 
 def building_row(stem, slabs, w=10.0, d=8.0, storey=3.0):
@@ -355,6 +370,8 @@ far_site = {**site, 'models': {**site['models'], 'fm_0': {'pack': 'P', 'mdb': 'f
 fts, fps, ffs = bld.convert(far_site, donors)
 check(len(fts) == len(bts) + 1 and fts[-1].name == 'fm_0' and swp.resources(fts[-1]) == {'mb': ['fm_0.mdb'], 'hkt': []}
       and fts[-1].hull == () and fts[-1].entry_names == ('', '', ''), 'a far model: a template of the model alone')
+check([(p.v3, p.rot, p.mode) for t in fts for p in t.parts] == [((0.0, 0.0, 0.0), None, 0) for t in fts for p in t.parts],
+      'our parts are not turned nor layered as the donor\'s was')
 check([p.v3 for p in fts[-1].parts] == [(0.0, 0.0, 0.0)], 'a far model stands at its group\'s place, whatever the donor part\'s offset')
 check([p.far for p in fps] == [0, 0, 0, -1, -1] and ffs == [swp.Far(40.0, 0.0, -50.0, 0.0, len(bts))], 'the group and its members')
 fdata2 = swp.write(fts, fps, ffs)
@@ -386,6 +403,8 @@ else:
     # 20, which debris (24) and layers 2, 3, 4, 9, 21 pass through) and the SGO the sounds and effects.
     check(dn.def_type == 1 and sgo.plain(sgo.read(dn.sgo)[1]['Type']) == 'ビル', f'the buildings\' donor is a building: type {dn.def_type}')
     check(len(sm.parts) == 1 and sm.def_type in bld.SMALL_TYPES, f'the trees\' donor: {sm.def_name}, a small object')
+    turned = sum(p.rot is not None and abs(p.rot[3]) < 0.999 for t in real for p in t.parts)
+    check(turned > 0, f'{turned} of the stock templates\' parts are turned: they are what +8 is carried for')
     check(len(real) == len(gen.TEMPLATES) and all(1 <= len(t.parts) <= swp.MOST_PARTS for t in real),
           f'{len(real)} stock templates, 1..{swp.MOST_PARTS} parts each')
     check(all(t.sgo[:4] == b'SGO\0' and t.entry_names[0] for t in real), 'each has its SGO and a _gr ground')

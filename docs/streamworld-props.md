@@ -4,13 +4,13 @@
 
 纯逻辑在 `src/streamworld_props_logic.h`（离线检查 `tools/streamworld_props_check.cpp`），表格式的 Python 侧在 `pylib/streamworld_props.py`（读 / 写 / 校验，规则与 C++ 一致，`tests/streamworld_props_test.py` 让两边读同一份字节对账），测试生成器 `tools/streamworld_props_gen.py`。
 
-## 1. 物件表 `Mods/MAP/<MAP>.PROPS`（SWPR v5）
+## 1. 物件表 `Mods/MAP/<MAP>.PROPS`（SWPR v6）
 
 安装期生成，运行时整份读入。小端，偏移从文件头算：
 
 | 段 | 内容 |
 |---|---|
-| 头 32 B | `SWPR`、u32 版本 5（v1..v4 拒收；v4 的部件 vec3 / vec4 读错了位置，整栋偏 16 m）、u32 模板数、u32 桶数、u32 物件数、u32 模板段字节数、u32 远景组数、u32 保留 0 |
+| 头 32 B | `SWPR`、u32 版本 6（v1..v5 拒收；v5 没有部件旋转；v4 的部件 vec3 / vec4 读错了位置，整栋偏 16 m）、u32 模板数、u32 桶数、u32 物件数、u32 模板段字节数、u32 远景组数、u32 保留 0 |
 | 模板段 | 模板首尾相接，每个 16 字节对齐（见下） |
 | 桶 16 B/个 | i32 bx、i32 bz（`floor(世界坐标 / 1024)`，与地形块同一网格）、u32 首个物件、u32 个数；按 (bx, bz) 升序、不重复、不空，物件按桶序首尾相接、覆盖全部 |
 | 物件 48 B/个 | u64 id（稳定、唯一、非 0、最高位为 0：联机楼标识用 2^63 \| id，§9）、f64 x、f64 dy、f64 z、f32 yaw（弧度，[-π, π]，绕 +y）、f32 scale（只许 1.0：原版尺寸）、u16 模板、u16 flags 0、u32 远景组号 + 1（0＝不属于任何组）；桶内按 id 升序 |
@@ -19,13 +19,14 @@
 **模板**＝一个原版地图记录的完整形状，表里自带，运行时只靠表就能拼出碎片，不读包里的 mapb / mapo：
 
 - 头 856 B：u32 大小、u32 部件数（1..64）、u32 SGO 字节数、i32 def 类型（def +0）、f32 耐久（def +0x18）、f32 条目 +0xC、u32 轮廓点数（0 或 3..16）、u32 结构字节数（0＝无，§9）；48 B 名字（ASCII `[A-Za-z0-9_.-]`，表内唯一）；64 个 UTF-16 单元的 def 名；0x48 B 原版记录（def / 位置 / 链表 +0x2C / GUID +0x34 清零，由插件写）；3×64 UTF-16 的 map.mapo 条目名（+0x10 `_gr` 地面模型、+0x14 其碰撞、+0x18）；16×(f32 x, y, z) 轮廓点（模板自身坐标系：物件 yaw 之前、从底面起，|分量| ≤ 1000，未用的槽 0）。
-- 每个部件 816 B：i32 kind、f32 +0x1C / +0x24 / +0x2C、u32 向量标志（bit0 +0xC vec3、bit1 +0x10 vec4）、vec3（部件在本物件坐标系里的平移，画面和刚体都乘它；生成的楼恒 0）、vec4、6×64 UTF-16 名字（+4 碰撞、+0x14 `_hk` 模型、+0x18 `_hk` 碰撞、+0x20 模型、+0x28 / +0x30 LOD）。
+- 每个部件 836 B：i32 kind、f32 +0x1C / +0x24 / +0x2C、u32 向量标志（bit0 +0xC vec3、bit1 +0x10 vec4、bit2 +8 旋转）、vec3（部件在本物件坐标系里的平移，画面和刚体都乘它；生成的楼和远景低模恒 0）、vec4、旋转 4×f32（单位四元数 x, y, z, w，绕部件自己的位置，先转再平移，`0x157DB8`；指针为 0 时原版取不转）、i32 +0x38（`0x157ED5`：2 或 4..9 时这个部件的碰撞改用小物件那一层 `0x106110`＝20）、6×64 UTF-16 名字（+4 碰撞、+0x14 `_hk` 模型、+0x18 `_hk` 碰撞、+0x20 模型、+0x28 / +0x30 LOD）。
 - 然后是整份 SGO（`sgo.read` / `sgo.write` 重排过，自带偏移），再是结构（§9，可无），最后补 0 到 16 对齐。
 
 取舍：
 
 - **模板是记录不是 def**：同一个 def 在不同记录里部件表不同（NW_KITAGUNICITY 的 com_ym_bd7040.mosb 8 部件，别处同名 def 部件数不同），所以按记录取。带链接记录（+0x2C）的拒收。
 - **dy 相对基础地面** `streamworld::Ground(x, z)`：换高程数据时表不用重出。挖坑（Edits）不抬放物件，建筑立在基础地面上。
+- **部件的旋转和 +0x38 照抄不拒收**（2026-12-23）：原版 50 张地图 648,712 个部件里 17.5 万个是转过的，我们抄的 10 栋测试楼有 6 栋带转过的部件（90° / 45° / 180°），拒收就没有样楼了；v5 把它们都摆成不转。+0x38 非零只有 2,604 个（全是 6），我们抄的记录全是 0，同样照抄。生成的楼不带 donor 的这两项。
 - **资源与表分离**：模板点名的 .mdb / .hkt（及模型绑定的贴图）在附加包里，包索引按名开（`src/map_packs.h`，名字按 ASCII 大小写折叠比较，见 §5）。一个模板要的名字最好全在同一个包里，生成器校验这一点。
 - **类型**：表不单设「可破坏 / 静态」字段，模板的 def 类型和耐久就是原版判据。v1 只收 `.mosb` def（Preload_Structure：工厂 `0x111C50` 走的那条，部件 / `_gr` / 破坏都按它）；`.mdx` 等其它 def 两边都拒收，要用时另起版本。
 - **没有 `_gr` / `_hk` 的模板是合法形态**，不是缺资源：条目名可以全空（没有废墟地面），部件可以只有模型 + 碰撞（没有 `_hk` 碎块）。真实建筑生成器 v1 的楼就是这样。运行时照常建；这类模板「已毁」时不留任何东西（整栋消失），被当场打坏时原版没有碎块可落。
@@ -188,7 +189,7 @@ python tests/autopilot/streamworld_props_run.py [--dist 100000] [--speed 200] [-
 
 走位判据（`probe swprops walk=N`，跑法默认 3；`src/streamworld_walk.cpp`，纯逻辑 `src/streamworld_walk_logic.h`）：跑道开始前，等近处物件挂齐，在离玩家最近的 N 栋独立物件（轮廓短边 ≥ 6 m、长边 ≤ 60 m，四周 5 m 内没有别的物件）两侧各造一名支援兵（离轮廓 = 移动命令的到达半径 `NpcOrderReach`（6 m + NpcGuardRadius / 2，默认约 13 m）+ 3 m，两端也不落在别的物件里；2026-12-22 之前只有 4 m，人还没过楼命令就算完成、在楼前站岗，6 人里 5 个这样停下被判成没到；到达判据同一个半径 + 1 m），用地图面板的移动命令让他走到对面。直线必然穿过轮廓。每帧判他跟着的路径（原版导航网格的拐点，或插件栅格寻路的路点，取当时在用的那个）每一段和他的站位；深入轮廓超过 1 m、且该点头顶有楼（地图射线从楼顶往下打，停在脚下高度 + 1.5 m 以上）算 inside。轮廓是可见部件的外盒：屋檐和招牌会伸到人行道上方，L 形楼的凹口也在盒里而那里是空地，所以盒内还要问头顶（2026-12-23 前只看盒子）。最多 90 s，走完撤掉士兵，跑道才开始。日志是每人一行 `SWPTEST walker id= arrived= left= points= inside= deepest= navmesh= grid= body= at= goal= path= changed= searches=`（navmesh / grid 是各走法的帧数；body 是人自己站得最深的一次，与路径线段分开；path 是原版寻路最后的答复，searches 是搜路失败后插件让它重搜的次数），第一次进轮廓时另记 `SWPTEST leg inside`（人在哪、是哪一段、当时走的哪套）和汇总 `SWPTEST path asked= walkers= arrived= lost= points= inside=`。没走到的（或 inside > 0 的）另记 `SWPTEST stuck`：站位、`cut`（每张导航图里都有这栋楼自己的地面），再各一行 `ray=under / over / next / goal`：脚下、头顶、朝下一个拐点、朝目标的第一个命中，带刚体号、层、动静和它是哪个物件的（`owner`，0 = 地形或单位）。这条只判士兵；敌人没有单独造来走：它们用同一套原版寻路代理和同两个 ai::World，障碍是否进了 world 由上表 `in_world` 判。
 
-## 8. 分级：近处单栋 + 远景合并低模（SWPR v3）
+## 8. 分级：近处单栋 + 远景合并低模
 
 ### 8.1 规则
 
@@ -246,7 +247,7 @@ python tests/autopilot/streamworld_props_run.py [--dist 100000] [--speed 200] [-
 - 现在探针开着时逐阶段另记本线程的处理器时间（`src/thread_cpu.h`，`QueryThreadCycleTime`，开探针时对墙钟标定一次；`GetThreadTimes` 只有 15.6 ms 的粒度）。`SWPTEST frames` 新增 `tick_cpu_p99_us` / `tick_cpu_max_us`（-1：没标定成）、`machine_cpu` / `machine_cpu_peak`（全机忙碌 %，整窗 / 最忙的一秒）、`commit_free_mb`（窗内最低）、`commit_grew_mb`（页面文件变长）、`faults`。`SWPTEST tick worst`（墙钟最长）和 `tick dearest`（处理器时间最多，> 2 ms 才记）各带两套分阶段数。
 - 「过载」：整窗忙碌 ≥ 80%，或最忙的一秒 ≥ 90%，或提交内存最低 < 2 GB，或页面文件在窗内变长。
 
-## 9. 生成楼的逐层坍塌（SWPR v4，2026-12-15，离线验证，未实机）
+## 9. 生成楼的逐层坍塌（2026-12-15）
 
 实机判据已自动化：`probe swprops storeys=1` 和 `probe swobj row=sample shot=1`，都在 `tests/autopilot/bigworld_run.py` 里（`docs/streamworld-re.md` §14.7），还没跑过。跑 2 有 11 个窗口 p99 74.6–585.9 ms，当时插件自己最慢一帧 0.8 ms，没有分阶段计时所以归因不了；之后加了计时和归因规则，同一条命令复验。
 

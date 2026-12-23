@@ -112,6 +112,17 @@ def _box(x0: float, x1: float, top: float, z0: float, z1: float) -> tuple[tuple[
     return tuple((x, y, z) for y in (0.0, top) for x, z in ((x0, z0), (x1, z0), (x1, z1), (x0, z1)))
 
 
+def _turned(e, q):  # noqa: ANN001, ANN202
+    """The extent of a box turned by the quaternion (x, y, z, w) about the origin."""
+    if e is None or q is None:
+        return e
+    x, y, z, w = q
+    rows = ((1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)),
+            (2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)),
+            (2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)))
+    return tuple(tuple(sum(side(m * a, m * b) for m, (a, b) in zip(r, e)) for side in (min, max)) for r in rows)
+
+
 def hull(t: swp.Template, extent) -> tuple[tuple[float, float, float], ...]:  # noqa: ANN001
     """The template's hull: `extent(name)` -> ((x0, x1), (y0, y1), (z0, z1)) of a model, or None (not readable)."""
     boxes = []
@@ -119,7 +130,7 @@ def hull(t: swp.Template, extent) -> tuple[tuple[float, float, float], ...]:  # 
         boxes.append((extent(t.entry_names[0]), (0.0, 0.0, 0.0)))
     for p in t.parts:
         if p.names[swp.P_MDB]:
-            boxes.append((extent(p.names[swp.P_MDB]), p.v3 or (0.0, 0.0, 0.0)))
+            boxes.append((_turned(extent(p.names[swp.P_MDB]), p.rot), p.v3 or (0.0, 0.0, 0.0)))
     boxes = [(e, o) for e, o in boxes if e is not None]
     if not boxes:
         return ()
