@@ -741,7 +741,7 @@ class Shots(unittest.TestCase):
                 '[10:00:05.010] BUILDING FX record=1234 kind=0 at=(1.0,3.1,2.0) mass=900 speed=0.0',
                 '[10:00:05.010] BUILDING CRACK record=1234 parts=1 band=2/2 tips=0 due=+300ms y=6.20',
                 '[10:00:05.010] BUILDING CRACK record=99 parts=1 band=1/1 tips=0 due=+150ms y=0.00',
-                '[10:00:05.200] BUILDING DEBRIS request record=1234 final=0 moved=0',
+                '[10:00:05.200] BUILDING DEBRIS request record=1234 final=0 moved=0 drawn_ms=16',
                 '[10:00:05.200] BUILDING RELEASE record=1234 parts=1 tips=0 shatter',
                 '[10:00:05.300] BUILDING DEBRIS spawn at=(1.0,3.1,2.0) crash=0000 pieces=12',
                 '[10:00:05.350] BUILDING RELEASE record=1234 parts=1 tips=0 shatter']
@@ -772,6 +772,10 @@ class Shots(unittest.TestCase):
         self.assertTrue(any('no dust' in w for w in why(drop=('BUILDING FX',))))
         self.assertTrue(any('no native debris' in w for w in why(drop=('DEBRIS spawn',))))
         self.assertTrue(any('no native debris' in w for w in why(swap=('pieces=12', 'pieces=0'))))
+        # out of view the stock drops the request: named, and still a failure
+        self.assertFalse(any('not in view' in w for w in why(drop=('DEBRIS spawn',))))
+        unseen = why(drop=('DEBRIS spawn',), swap=('drawn_ms=16', 'drawn_ms=2400'))
+        self.assertTrue(any('no native debris' in w and 'not in view' in w and '2400' in w for w in unseen))
         # lines after the window are not the hit's
         late = rows[:3] + [r.replace('[10:00:05', '[10:00:15') for r in rows[3:]]
         self.assertFalse(bs.collapse(late)['ok'])

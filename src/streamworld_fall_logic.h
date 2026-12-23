@@ -43,4 +43,17 @@ template<class Ray> Shot Before(const swwalk::Outline& o,swwalk::Point player,st
     }
     return {};
 }
+// The view the burst is watched from: out from the wall it is before, over the roof, looking down at the building's middle.
+// The stock makes no debris of a building the main view has not drawn for a second (mapspawn::DrawnAgoMs), so a collapse is
+// judged as a player sees it: looked at. `height`: m, the building's.
+constexpr double kViewOut=15.0,kViewOver=25.0;
+inline void View(const swwalk::Outline& o,const Shot& shot,double foot,double height,float eye[3],float look[3]) {
+    double x=0.0,z=0.0;
+    for(const auto& p:o.hull){x+=p.x;z+=p.z;}
+    const double n=(std::max)(1.0,static_cast<double>(o.hull.size()));
+    x/=n;z/=n;
+    const double dx=shot.at.x-x,dz=shot.at.z-z,len=(std::max)(1.0e-3,std::hypot(dx,dz)),out=kViewOut+height;
+    eye[0]=static_cast<float>(shot.at.x+dx/len*out);eye[1]=static_cast<float>(foot+height+kViewOver);eye[2]=static_cast<float>(shot.at.z+dz/len*out);
+    look[0]=static_cast<float>(x);look[1]=static_cast<float>(foot+height*0.5);look[2]=static_cast<float>(z);
+}
 }  // namespace crew::swfall

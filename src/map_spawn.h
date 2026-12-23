@@ -81,6 +81,36 @@ inline int PartDrawn(const void* preload,std::uint64_t j) noexcept {
     if(!flags || !Readable(flags,2))return -1;
     return (At<std::uint16_t>(flags,0)&1u) ? 1 : 0;
 }
+// The mapo entry's part (its place in the entry's list, 0x157580 reads it: Preload +0x18, +4 the list, +8 its length, each
+// an offset from its own place) that record j of a Structure Preload is; -1: none. Record 0 is always the root (no entry
+// of its own, +0x110 null; its draw item reads as the first part's) and only a part that can break off has a record
+// (0x158D40), so record j is not entry part j.
+inline int PartEntry(const void* preload,std::uint64_t j) noexcept {
+    const auto p=static_cast<const unsigned char*>(preload);
+    if(!p || !Readable(p,kPreloadSpan) || j>=At<std::uint64_t>(p,kPreloadPartCount))return -1;
+    const auto parts=At<const unsigned char*>(p,kPreloadParts);
+    const auto entry=At<const unsigned char*>(p,0x18);
+    if(!parts || !Readable(parts+j*kPartStride,kPartStride) || !Readable(entry,12))return -1;
+    const auto mine=At<const unsigned char*>(parts+j*kPartStride,kPartRenderKind);
+    const std::int32_t list=At<std::int32_t>(entry,4),n=At<std::int32_t>(entry,8);
+    if(!mine || !list || n<=0 || static_cast<std::uint64_t>(n)>kMostParts || !Readable(entry+list,static_cast<std::size_t>(n)*4))return -1;
+    for(std::int32_t k=0;k<n;++k) {
+        const unsigned char* const at=entry+list+k*4;
+        if(at+At<std::int32_t>(at,0)==mine)return k;
+    }
+    return -1;
+}
+// ms since the Preload was last drawn in the main view (its render object's draw 0x1711D0, pass 1, stamps the counter at
+// [+0xA8] + 8; 0x151580 reads it: over 1 s, the stock makes no debris of the building); -1: no stamp.
+inline int DrawnAgoMs(const void* preload) noexcept {
+    const auto p=static_cast<const unsigned char*>(preload);
+    const auto stamp=p && Readable(p,kPreloadSpan) ? At<const unsigned char*>(p,0xA8) : nullptr;
+    if(!stamp || !Readable(stamp,16))return -1;
+    LARGE_INTEGER now{},rate{};
+    QueryPerformanceCounter(&now);QueryPerformanceFrequency(&rate);
+    const double ms=static_cast<double>(now.QuadPart-At<std::int64_t>(stamp,8))*1000.0/static_cast<double>(rate.QuadPart);
+    return ms<0.0 ? 0 : ms>1.0e9 ? 1000000000 : static_cast<int>(ms);
+}
 inline std::uint64_t PartCount(const void* preload) noexcept {
     const auto p=static_cast<const unsigned char*>(preload);
     if(!p || !Readable(p,kPreloadSpan))return 0;

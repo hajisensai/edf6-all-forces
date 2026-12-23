@@ -1266,6 +1266,34 @@ static void TestBuildingTower() {
     for(std::size_t k=0;k<storeys.size() && k<4;++k)
         CHECK(storeys[k].parts==std::vector<std::uint32_t>{static_cast<std::uint32_t>(k+1)} &&
               Near(storeys[k].centre[1],6.f+4.f*static_cast<float>(k)));
+    // Storeys lower than the band (a generated building's: 2.8 m and more, most 3.0-3.4) still go one by one, lowest first,
+    // no two at the same moment, all within 600 ms; low parts side by side or on each other go together.
+    for(const float high:{2.8f,3.2f,3.99f,6.f})for(const int n:{3,6,12}) {
+        Model low;
+        Fragment above;
+        for(int k=0;k<n;++k) {
+            const float y=high*static_cast<float>(k);
+            low.parts.push_back({{0,y,0},{9,y+high,9},{4.5f,y+high*0.5f,4.5f},8,k==0 ? 1u : 0u});
+            if(k)above.parts.push_back(static_cast<std::uint32_t>(k));
+        }
+        const auto bands=SplitByHeight(low,above,4.f);
+        CHECK(bands.size()==static_cast<std::size_t>(n-1));
+        for(std::size_t b=0;b<bands.size();++b) {
+            CHECK(bands[b].parts==std::vector<std::uint32_t>{static_cast<std::uint32_t>(b+1)});
+            CHECK(BandDelayMs(b,bands.size())<=600 && (b==0 ? BandDelayMs(b,bands.size())==0 : BandDelayMs(b,bands.size())>BandDelayMs(b-1,bands.size())));
+        }
+    }
+    {
+        Model bricks;
+        Fragment all;
+        for(std::uint32_t k=0;k<16;++k) {   // 1 m bricks, two a course
+            const float x=static_cast<float>(k%2),y=static_cast<float>(k/2);
+            bricks.parts.push_back({{x,y,0},{x+1,y+1,1},{x+0.5f,y+0.5f,0.5f},1,0});
+            all.parts.push_back(k);
+        }
+        const auto bands=SplitByHeight(bricks,all,4.f);
+        CHECK(bands.size()==2 && bands[0].parts.size()==8 && bands[1].parts.size()==8);
+    }
     // The middle storey taken by the native alone (no support check then), then a part far from it: the check after
     // the second removal still releases everything above the first, the whole building being checked every time.
     active.assign(5,1);

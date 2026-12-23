@@ -11,6 +11,7 @@
 #include "streamworld_fall_logic.h"
 #include "ai_ground_logic.h"
 #include "map_packs_logic.h"
+#include <bitset>
 #include <cstdio>
 #include <cstring>
 #include <thread>
@@ -574,6 +575,15 @@ void EventDataChecks() {
           "a new part and the hp down: both, the parts with what was known");
     Check(sp::TemplatePart(5,0,3)==3 && sp::TemplatePart(5,0x5,0)==1 && sp::TemplatePart(5,0x5,1)==3 && sp::TemplatePart(5,0x5,2)==4 &&
           sp::TemplatePart(5,0x5,3)==-1,"a Preload part's template part: the kept ones in order");
+    // A built Preload's records: the root first (no part of its own, its draw the first part's), then a part each.
+    const auto broken=[](std::uint32_t parts,std::uint64_t omit,std::uint64_t hidden) {   // hidden: of the parts built
+        const std::uint64_t built=parts-std::bitset<64>(omit).count();
+        return sp::BrokenMask(parts,omit,built+1,[&](std::uint64_t j){return hidden>>(j ? j-1 : 0)&1u ? 0 : 1;},
+                              [](std::uint64_t j){return static_cast<int>(j)-1;});
+    };
+    for(std::uint32_t high=1;high<=12;++high)for(std::uint32_t k=0;k<high;++k)
+        Check(broken(high,0,std::uint64_t{1}<<k)==std::uint64_t{1}<<k,"a storey broken off is that storey in the state, the top one too");
+    Check(broken(5,0x5,0x2)==0x8 && broken(5,0,0)==0,"with storeys already gone: the kept ones in order");
 }
 
 void BuildForChecks() {
@@ -1144,6 +1154,15 @@ void FallShotChecks() {
     const auto two=f::Before(o,{0,10},one.side,rayAt(house));
     Check(two.found && two.side!=one.side && std::fabs(gap(house,two.at)-f::kStandOff)<1e-6 && w::Depth(o,two.at)<0.0,
           "storeys: the second before another one");
+    // Watched from before that wall, over the roof, the whole height within some 60 degrees below the horizon; 100 m tall too.
+    for(const double high:{9.6,100.0}) {
+        float eye[3],look[3];
+        f::View(o,one,-13.0,high,eye,look);
+        const w::Point e{eye[0],eye[2]};
+        const double away=gap(house,e),down=(eye[1]-look[1])/std::hypot(eye[0]-look[0],eye[2]-look[2]);
+        Check(w::Depth(o,e)<0.0 && away>high && eye[1]>-13.0+high+10.0 && look[1]>-13.0 && look[1]<-13.0+high && down>0.2 && down<1.7 &&
+              w::Depth(o,{look[0],look[2]})>0.0,"storeys: the view is outside, over the roof, on the building's middle");
+    }
     // An L: the outline's slanted side stands before an open corner; the burst goes to the wall behind it.
     const std::vector<w::Point> ell={{0,0},{20,0},{20,8},{8,8},{8,20},{0,20}};
     const auto lo=w::OutlineOf(ell);
