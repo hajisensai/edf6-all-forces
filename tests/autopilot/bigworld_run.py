@@ -81,7 +81,7 @@ SAVED = os.path.join(BUILD, 'bigworld_run.json')
 PLUGINS = ('EDF6VehicleCrew', 'EDF6AutoTurret')
 INI = ('RangePlace=1', 'TerrainDestruction=1', 'StreamWorldProps=1', 'Debug=0')
 ROWS = packs.definition_keys(packs.RANGE)[:4]        # open ground, the place's ground, the place's mission, the stock plain
-TRACK_M, PLACE_M, PLACE_SPEED = 50000, 88000, 200    # the props' memory rule (streamworld_props_analyze.LEAST_LAPS) wants 8 laps of 10.8 km
+TRACK_M, PLACE_M, PLACE_SPEED = 50000, 131000, 200   # the props' memory rule (streamworld_props_analyze.LEAST_LAPS) wants 12 laps of 10.8 km
 RUN_ENDED = ('SWRUN done', 'SWRUN stop', 'SWRUN request refused', 'SWRUN refused')
 MISSION_OF = {**dict.fromkeys(('objects', 'track', 'straight', 'shift', 'creep'), 0), **dict.fromkeys(('place', 'landing'), 1),
               **dict.fromkeys(('battle', 'win'), 2), 'swap': 3}

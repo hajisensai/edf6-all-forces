@@ -1365,7 +1365,17 @@ void HeapTraceChecks() {
     const HANDLE heap=HeapCreate(0,0,0);
     for(int i=0;i<30;++i)TakesAndKeeps(heap,184);
     trace.Lap(1);
+    const auto committed=[]{
+        PROCESS_MEMORY_COUNTERS_EX m{};
+        m.cb=sizeof m;
+        GetProcessMemoryInfo(GetCurrentProcess(),reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&m),sizeof m);
+        return static_cast<double>(m.PrivateUsage)/1048576.0;
+    };
+    const double before=committed();
+    Check(trace.Reserve() && committed()-before>15.0,"the rows are the ones Reserve takes");
+    const double reserved=committed();
     Check(trace.Start(184) && trace.Slots()>0 && !trace.Start(200),"the imports taken, once");
+    Check(committed()-reserved<1.0,"what a flight's commit is judged by does not step when the trace starts");
     std::vector<void*> come;
     const auto lap=[&](int n) {
         trace.Lap(n);

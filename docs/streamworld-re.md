@@ -1171,7 +1171,7 @@ python tests/autopilot/bigworld_run.py [--place sakae] [--stages objects,track,.
 | straight | 143 s | 不变 |
 | shift | 190 s | 约 127 s：不跑 C |
 | creep | 226 s | 0：只在点名时跑 |
-| place | 838 s | 约 778 s：100 km 改 88 km，仍是内存判据要的 8 圈（第 8 圈在 86.4 km 结束） |
+| place | 838 s | 约 778 s：100 km 改 88 km，当时内存判据要 8 圈。2026-12-23 起要 12 圈，航程 131 km，约 993 s |
 | landing | 47 s | 不变 |
 | battle | 414 s，全是空等 | 正常约 100 s（载入 45 s、离开 44 s、之后 10 s） |
 | win | 1200 s，全是空等 | 估 110 s：四波各站 20 s，加结算 |

@@ -375,6 +375,9 @@ for bad in (['--stages', 'nope'], ['--place', 'nowhere'], ['--what']):
     except SystemExit:
         check(True, f'{bad} refused')
 check(run.options([])['stages'] == ba.STAGES and run.options(['--stages', 'creep'])['stages'] == ('creep',), 'creep only when named')
+import streamworld_props_analyze
+LAP_M = 10801   # what the place's track is round, as its rows say (s= of SWMEM phase=lap)
+check(run.PLACE_M // LAP_M >= streamworld_props_analyze.LEAST_LAPS + 2, 'the place is flown for as many laps as its memory rule wants')
 # The game's priority: below normal unless asked, normal then, never above; set on the process itself and read back (a sleeper stands in).
 import subprocess
 

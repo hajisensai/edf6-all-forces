@@ -1610,6 +1610,7 @@ template<class F> void ForEachVehicle(F&& f) noexcept {
     }
 }
 void DropsGone() noexcept;
+heaptrace::Trace allocations;
 void StopTrace() noexcept;
 // The probe as if none had run. The one way to clear it, mid-flight too (the mission's or the scene's end): what a run left on in the
 // process goes with it.
@@ -1719,6 +1720,7 @@ void Begin(const sw::ProbeRequest& r) noexcept {
     NewProbe();
     probe.req=r;
     probe.run=Run::kFill;
+    allocations.Reserve();   // its rows are in the commit before the flight's first reading
     probe.lastMs=probe.since=GameMs();
     // The capped pool: the slots that hold the player's block first (it must not go), then the rest in order; the others parked.
     std::set<sw::BlockKey> keep;
@@ -2045,7 +2047,6 @@ void HoldStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexc
 constexpr int kCensusFrom=4;
 // The kind that grows the most, from the lap it is first told on: whose it is (heap_trace.h). SWMEM leak: a stack's blocks at least one
 // whole lap old and still there.
-heaptrace::Trace allocations;
 void StopTrace() noexcept { allocations.Stop(); }
 void LapTrace(HANDLE heap,const heapcensus::Kind& most) noexcept {
     if(!allocations.On()) {
