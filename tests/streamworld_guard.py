@@ -97,6 +97,13 @@ check(m and (-int(m.group(1)) * streamworld.BLOCK, (int(m.group(2)) + 1) * strea
 m = re.search(r'kGrowPlantsCalls\[2\]=\{(\w+),(\w+)\}', runtime)
 check(m and {int(x, 16) for x in m.groups()} == {0x13FF5A, 0x13FFF1} and 'if(place.empty()){reinterpret_cast<GrowPlantsFn>' in runtime,
       'both of the map pieces\' growings ask whether the map is a place\'s')
+# What a script creates before the first block is laid: the game's ray finds nothing over y -1000 and a group of it makes no one at all
+# (run 20, 2026-12-24: 0 enemies). Every caller asks the streamed ground too (the callers themselves: render_arrays_sig_audit.py).
+m = re.search(r'kSpawnGroundCalls\[3\]=\{(\w+),(\w+),(\w+)\}', runtime)
+check(m and {int(x, 16) for x in m.groups()} == {0x1DC4D7, 0x1B3997, 0x1D8D80} and 'RedirectCall(image+kSpawnGroundCalls[i],' in runtime
+      and re.search(r'SpawnGround\(void\* maker(?:(?!\n\}\n).)*sw::SpawnOn\(hit,', runtime, re.S), 'what a script creates stands on the streamed ground')
+check(re.search(r'placeData=ok \? [^\n]*\n    \}\n    ReleaseSRWLockExclusive\(&lock\);\n    WakeAllConditionVariable\(&placeRead\);', runtime),
+      'the reader of the heights wakes a script waiting for them')
 check('swshift::AabbOf(reinterpret_cast<const float*>(body+kBodyBox),lo,hi)' in runtime, 'the body\'s box is read as the engine packs it')
 check(all(call in runtime for call in ('AppendCore(', 'PlaceNavigationPath(')), 'the core is laid and the navigation files are the place\'s')
 # A probe's allocation trace (src/heap_trace.h) is in every module's imports: whatever ends a run, mid-flight too, takes it out.

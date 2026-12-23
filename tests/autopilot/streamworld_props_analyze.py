@@ -52,7 +52,7 @@ docs/streamworld-props.md §7): the SWRUN racetrack (src/streamworld.cpp) recycl
                stock that had not fallen (SWPROP let go fell=0);
   - broken     each SWPTEST broke id: a later replay with its template part in omit;
   - memory     the racetrack's SWMEM lap rows: the median of the two-lap commit changes, halved, from the second lap on
-               at most MOST_LAP_MEDIAN_MB, from at least LEAST_LAPS lap-to-lap changes. Robust to a one-time step such
+               at most MOST_LAP_MEDIAN_MB, from at least LEAST_LAPS lap-to-lap changes (INVALID from fewer). Robust to a one-time step such
                as the test range's own ~62 MB (it touches two of them; the largest one-lap step is printed, not judged)
                and to the heap's lap-to-lap swing (swprops8: +1.7 / -1.3 / +1.3 / -1.2 / +1.7 MB, a median one-lap change
                of +1.30 MB over a commit that went 9388.7 -> 9390.9 MB in five laps: a two-lap change cancels the swing). Where every lap
@@ -92,7 +92,9 @@ MOST_OURS = 0.01         # of the slow frames' time: held by, seen beside or pos
 LEAST_IN_WORLD = 0.9
 MOST_LAP_MEDIAN_MB = 1.0
 STOCK_COLLAPSES = 64   # the map's own buildings with a collapse state (hit ones; the racetrack hits none of its own)
-LEAST_LAPS = 6
+# Lap-to-lap changes the memory is judged from (12 laps). A step of one lap is in two of the two-lap changes: a median of them is not its
+# doing from five on, the later half has five from nine two-lap changes on, and those are ten one-lap ones. Fewer say nothing either way.
+LEAST_LAPS = 10
 
 parse = base.parse
 crash = base.crash
@@ -503,7 +505,7 @@ def analyze(rows: list[str]) -> dict:
     commits = [float(m['commit']) for m in laps]
     deltas = [b - a for a, b in zip(commits[1:], commits[2:])]   # from the second lap on
     if len(deltas) < LEAST_LAPS:
-        why.append(f'{len(deltas)} lap-to-lap memory changes < {LEAST_LAPS} (fly further: --dist)')
+        invalid.append(f'memory not judged: {len(deltas)} lap-to-lap changes < {LEAST_LAPS} (fly further: --dist)')
     else:
         twos = lambda all_: [(b - a) / 2 for a, b in zip(all_[1:], all_[3:])]   # noqa: E731
         med = base.median(twos(commits))
@@ -522,7 +524,9 @@ def analyze(rows: list[str]) -> dict:
             if not abs(live) <= MOST_LAP_MEDIAN_MB:
                 why.append(f'memory in use grows {live:.2f} MB a lap (median two-lap change from the second lap, halved, of the commit without the heap\'s free room) > {MOST_LAP_MEDIAN_MB}')
             if not abs(med) <= MOST_LAP_MEDIAN_MB and not abs(last) <= MOST_LAP_MEDIAN_MB:
-                why.append(f'the heap\'s free room grows on: {med:.2f} MB a lap committed, still {last:.2f} in the later half of the laps > {MOST_LAP_MEDIAN_MB}')
+                late = lambda of: base.median(twos(of)[len(all_) // 2:])   # noqa: E731
+                why.append(f'the memory committed grows on: {med:.2f} MB a lap, still {last:.2f} in the later half of the laps > {MOST_LAP_MEDIAN_MB} '
+                           f'(there what is in use {late(used):+.2f}, the heap\'s free room {late(spare):+.2f})')
             notes.append(f'memory by the lap: in use {" ".join(f"{u:.1f}" for u in used)}, the heap\'s free room {" ".join(f"{s:.1f}" for s in spare)} MB')
         for k in ('blocks', 'singles', 'fars', 'ready', 'going', 'obstacles', 'regs', 'slots', 'retired', 'left', 'states', 'ground', 'body_slots'):
             if held:

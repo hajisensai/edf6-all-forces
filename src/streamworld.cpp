@@ -38,6 +38,8 @@
 #include "support_net.h"
 #include "objref.h"
 #include "nav_changes.h"
+#include "origin_shift.h"
+#include "blast_wave.h"
 #include "config.h"
 #include "debug_spawn.h"
 #include "debug_spawn_api.h"
@@ -244,6 +246,8 @@ std::shared_ptr<const sw::Terrain> placeGround;               // the water's bed
 std::shared_ptr<const surface::Surface> placeSurface;         // what covers it; null: the test range
 std::string placeWhy;                    // kFailed's reason
 unsigned mapLoads=0;                     // the map the reading thread was started for is still the one loaded
+CONDITION_VARIABLE placeRead=CONDITION_VARIABLE_INIT;   // with `lock`: placeData is no longer kReading
+std::atomic<unsigned> spawnsPut{0};   // since the map loaded: what the scripts created, put on the ground by SpawnGround
 double mapOriginY=sw::kRangeOriginY;     // the world height of the scene's y = 0: one for every machine of the room
 unsigned char* poolFmex[sw::kPoolSlots]={};
 // These hold the game's render buffers: on the heap for good, so that the process's end runs no release into a gone renderer.
@@ -1610,6 +1614,7 @@ template<class F> void ForEachVehicle(F&& f) noexcept {
     }
 }
 void DropsGone() noexcept;
+heaptrace::Trace allocations;
 void StopTrace() noexcept;
 // The probe as if none had run. The one way to clear it, mid-flight too (the mission's or the scene's end): what a run left on in the
 // process goes with it.
@@ -1719,6 +1724,7 @@ void Begin(const sw::ProbeRequest& r) noexcept {
     NewProbe();
     probe.req=r;
     probe.run=Run::kFill;
+    allocations.Reserve();   // its rows are in the commit before the flight's first reading
     probe.lastMs=probe.since=GameMs();
     // The capped pool: the slots that hold the player's block first (it must not go), then the rest in order; the others parked.
     std::set<sw::BlockKey> keep;
@@ -2045,7 +2051,6 @@ void HoldStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexc
 constexpr int kCensusFrom=4;
 // The kind that grows the most, from the lap it is first told on: whose it is (heap_trace.h). SWMEM leak: a stack's blocks at least one
 // whole lap old and still there.
-heaptrace::Trace allocations;
 void StopTrace() noexcept { allocations.Stop(); }
 void LapTrace(HANDLE heap,const heapcensus::Kind& most) noexcept {
     if(!allocations.On()) {
@@ -2359,7 +2364,16 @@ void StraightStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) n
         const float a[3]={p[0],1200.0f,p[2]+20.0f},b[3]={p[0],-2000.0f,p[2]+20.0f};
         float hit[3];
         if(row<0 || !RangePlaceOn()){ProbeStop("no tank row or the range's 摆放 is off (ini RangePlace=1)");return;}
-        if(MapFixedRay(a,b,hit)<0.0f){ProbeStop("no ground 20 m beside the player");return;}
+        // The streamed ground itself: a block laid this tick is hit from the next physics step on; until then the ray goes through it to
+        // whatever is parked under the world, and a tank put there falls once that slot is taken (run 19 of 2026-12-22).
+        const double surf=sw::SurfaceY(*edits,origin.y,p[0]+origin.x,p[2]+20.0f+origin.z);
+        const bool found=MapFixedRay(a,b,hit)>=0.0f;
+        if(!found || hit[1]+origin.y<surf-1.0) {
+            if(ms-probe.since<=30000)return;
+            Log("SWLINE no ground beside the player: the ray hit y=%.3f, the streamed ground is %.3f",found ? hit[1]+origin.y : NAN,surf);
+            ProbeStop("no streamed ground 20 m beside the player within 30 s");
+            return;
+        }
         std::memcpy(probe.place,hit,12);
         ForEachVehicle([&](unsigned char* o){ probe.before.push_back(o); });
         wchar_t note[96]{};
@@ -2503,6 +2517,41 @@ void TankStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexc
 }
 
 // --- the tick's parts ------------------------------------------------------------------------------------------------------
+// The player stood on the ground as it is laid. The game does it when the script creates them (CreatePlayer's ray, 0x1DC870), but on a
+// streamed map there is nothing to stand on yet: they are where the script's point is, or have fallen from it since.
+void StandPlayer(unsigned char* human) noexcept {
+    if(PlayerVehicle(human) || (At<std::uint32_t>(human,kHumanFlags)&kRiding))return;
+    const float* const p=reinterpret_cast<const float*>(human+kPosition);
+    const double y=sw::StandOnLaid(p[1]+origin.y,sw::SurfaceY(*edits,origin.y,p[0]+origin.x,p[2]+origin.z));
+    if(!std::isfinite(y))return;
+    const float was=p[1],at[3]={p[0],static_cast<float>(y-origin.y),p[2]};
+    const bool put=WarpHuman(human,at);
+    if(put) {
+        float* const vel=reinterpret_cast<float*>(human+kHumanVel);
+        vel[0]=vel[1]=vel[2]=0.0f;
+    }
+    Log("STREAMWORLD the player %s the ground laid under them: y %.3f -> %.3f",put ? "put on" : "could not be put on (SIDECAR) ",
+        static_cast<double>(was),static_cast<double>(at[1]));
+}
+// Once a map, a second after its ground is live: where the player and every actor stand against it (judged by bigworld_analyze.py).
+constexpr double kStartMs=1000.0,kSunkUnit=50.0;   // m under the ground: no burrow, a floor under the world
+bool startSaid=true;
+void SayStart() noexcept {
+    if(startSaid || NowMs()-layAt<kStartMs)return;
+    const unsigned char* const human=PlayerHuman();
+    if(!human)return;
+    startSaid=true;
+    const float* const p=reinterpret_cast<const float*>(human+kPosition);
+    int sunk=0;
+    double lowest=0.0;
+    for(const StreamBody& b:bodiesNow) {
+        const double over=b.y-sw::SurfaceY(*edits,origin.y,b.x,b.z);
+        lowest=(std::min)(lowest,over);
+        sunk+=over<-kSunkUnit;
+    }
+    Log("STREAMWORLD start: x=%.1f z=%.1f y=%.3f surf=%.3f units=%d sunk=%d lowest=%.1f put=%u",p[0]+origin.x,p[2]+origin.z,p[1]+origin.y,
+        sw::SurfaceY(*edits,origin.y,p[0]+origin.x,p[2]+origin.z),static_cast<int>(bodiesNow.size()),sunk,lowest,spawnsPut.load());
+}
 bool Lay() noexcept {
     const auto s=stream;
     if(!s)return false;
@@ -2597,12 +2646,13 @@ bool Lay() noexcept {
     for(int k=0;k<GroundSlots();++k)activeSlots.push_back(k);
     phase=Phase::kLive;livePhase=2;
     coreDue=!placeBase.empty();
-    layAt=NowMs();filled=false;
+    layAt=NowMs();filled=false;startSaid=false;
     Log("STREAMWORLD live on %ls: the player's block (%d,%d) laid in %.1f ms under (%.1f, %.1f), origin y %.3f; the window x %.0f..%.0f "
         "z %.0f..%.0f (physics half %.0f); the move area x %.0f..%.0f y %.0f..%.0f z %.0f..%.0f (was x %.0f..%.0f y %.0f..%.0f "
         "z %.0f..%.0f); the rest of the ring a block a frame",mapName.c_str(),under.x,under.z,layAt-t0,
         static_cast<double>(p[0]),static_cast<double>(p[2]),origin.y,lo[0],hi[0],lo[1],hi[1],w.half,nowLo[0],nowHi[0],nowLo[1],
         nowHi[1],nowLo[2],nowHi[2],areaLo[0],areaHi[0],areaLo[1],areaHi[1],areaLo[2],areaHi[2]);
+    StandPlayer(human);
     LogMemory("streamworld laid");
     return true;
 }
@@ -2754,7 +2804,7 @@ void DecideShift() noexcept {
     if(shiftDue || !placeBase.empty() || !WideWorld() || !OnlineHostOnly() || !field.complete || !field.players.any)return;
     if(probe.run!=Run::kIdle && probe.run!=Run::kStraight)return;
     const sw::OriginEpoch now{originEpoch,origin.x,origin.z};
-    const sw::Field f{field.players.Reach(now.x,now.z),field.others,lastRounds,SupportNetBusy()};
+    const sw::Field f{field.players.Reach(now.x,now.z),field.others,lastRounds,SupportNetBusy(),BlastWavesTravelling()};
     if(put || !sw::ShiftWanted(f,shiftFrom) || !StreamWorldShiftReady())return;
     // everything of the game that is in the box stays in it
     struct All { sw::Extent of;double half; } all{field.players,static_cast<double>(HavokHalf())};
@@ -2839,6 +2889,7 @@ void ShiftOrigin() noexcept {
     }
     plugin_net::SetOrigin({room.Key().run,to.epoch,static_cast<std::int32_t>(to.x/sw::kBlock),static_cast<std::int32_t>(to.z/sw::kBlock)});
     SupportNetMoveOrigin(off[0],off[2]);
+    AddOffset(probe.place,off);   // the straight probe looks for its tank there, maybe after a shift
     world(after);
     // One that joined late stands at the mission's own start, which may be outside the room's box by now: it is put at the
     // room's origin instead, on the ground there (laid before the next physics step: BeforeStep).
@@ -2869,6 +2920,7 @@ void LiveTick() noexcept {
     FarStep();
     std::set<sw::BlockKey> held;   // the living units' blocks (pinned too for the plan, not for the latency lines)
     AddUnits(foci,held);
+    SayStart();
     AddCamera(foci);
     AddHolds(foci);
     // Not under a racetrack's capped pool: that run is to see blocks recycled (the core alone is more than its slots). ProbeStop
@@ -3158,6 +3210,7 @@ DWORD WINAPI PlaceReader(void* p) {
         placeData=ok ? PlaceData::kReady : PlaceData::kFailed;
     }
     ReleaseSRWLockExclusive(&lock);
+    WakeAllConditionVariable(&placeRead);
     if(ok)Log("STREAMWORLD place %s: site %s's heights and cover read in %.0f ms (%.1f MB + %.1f MB of the packs)%s",job->place.place,job->place.site,ms,
               static_cast<double>(got.bytes)/1048576.0,static_cast<double>(cover.bytes)/1048576.0,mine ? "" : ", another map is loaded by now: dropped");
     else Log("STREAMWORLD place %s: %s",job->place.place,got.why.c_str());
@@ -3282,6 +3335,51 @@ void __fastcall GrowPlants(void* piece,void* visitor) {
     Log("STREAMWORLD place %ls: its base map's own plants are left out",place.c_str());
 }
 
+// --- what the scripts create ------------------------------------------------------------------------------------------------
+// 0x1DC870(maker, out point, point, y the ray starts at, under a ceiling) stands what a script creates on what a ray down to y -1000
+// finds, false when it finds nothing. Its callers: one made alone (CreatePlayer, CreateFriend, CreateEnemy, CreateVehicle2: left at its
+// point then), the route guide, and the groups (CreateEnemyGroup_Area, CreateFriendSquad: 0x1D8B40, which then makes none at all). The
+// streamed ground is known everywhere, laid or not: it answers for what the ray misses. The block comes before the first physics step
+// (BeforeStep). The heights of a place are read by a worker since its PreloadMap: waited for, a script creating before they are there.
+constexpr unsigned kSpawnGround=0x1DC870,kSpawnGroundCalls[3]={0x1DC4D7,0x1B3997,0x1D8D80};
+const unsigned char kSpawnGroundSig[]={0x48,0x8B,0xC4,0x48,0x89,0x58,0x08,0x55,0x56,0x57,0x41,0x56,0x41,0x57,0x48,0x8D,0x68,0x98,
+                                       0x48,0x81,0xEC,0x40,0x01,0x00,0x00};
+using SpawnGroundFn=bool(__fastcall*)(void*,float*,const float*,float,bool);
+bool __fastcall SpawnGround(void* maker,float* out,const float* at,float from,bool ceiling) {
+    const bool hit=reinterpret_cast<SpawnGroundFn>(image+kSpawnGround)(maker,out,at,from,ceiling);
+    if(!std::isfinite(at[0]+at[1]+at[2]))return hit;
+    std::shared_ptr<const sw::Edits> ground;
+    std::shared_ptr<const sw::Terrain> base;
+    sw::Origin o;
+    bool inside=false;
+    AcquireSRWLockExclusive(&lock);
+    if(stream && (phase==Phase::kWaiting || phase==Phase::kLive)) {
+        while(placeData==PlaceData::kReading)SleepConditionVariableSRW(&placeRead,&lock,INFINITE,0);
+        sw::Window w=CurrentWindow();
+        const bool live=phase==Phase::kLive;
+        if(!live){w.origin=sw::Origin{};w.origin.y=mapOriginY;}   // as Lay will have it
+        o=w.origin;
+        double lo[2],hi[2];
+        inside=placeData!=PlaceData::kFailed && sw::WindowRect(w,lo,hi) && at[0]>=lo[0] && at[0]<=hi[0] && at[2]>=lo[1] && at[2]<=hi[1];
+        if(live)ground=edits;
+        else base=placeGround;
+    }
+    ReleaseSRWLockExclusive(&lock);
+    if(!inside)return hit;
+    if(!ground) {   // not laid yet: no crater of this mission's either
+        auto fresh=std::make_shared<sw::Edits>();
+        fresh->SetBase(base);
+        ground=std::move(fresh);
+    }
+    const sw::SpawnPut put=sw::SpawnOn(hit,static_cast<double>(out[1]),sw::SurfaceY(*ground,o.y,at[0]+o.x,at[2]+o.z)-o.y);
+    if(!put.ours)return hit;
+    out[0]=at[0];out[1]=static_cast<float>(put.y);out[2]=at[2];out[3]=1.0f;
+    const unsigned n=++spawnsPut;
+    if(n<=4)Log("STREAMWORLD spawn: (%.1f, %.1f, %.1f) %s: put on the streamed ground, y %.3f",static_cast<double>(at[0]),static_cast<double>(at[1]),
+                static_cast<double>(at[2]),hit ? "stands on something under it" : "has no ground laid under it",put.y);
+    return true;
+}
+
 // `rva`'s first kStolen bytes run in a page of ours that jumps back past them (*stock), the head jumps to `hook`.
 bool HookHead(unsigned rva,const unsigned char* sig,std::size_t size,void* hook,AsMapFn* stock) noexcept {
     if(!Matches(rva,sig,size))return false;
@@ -3404,6 +3502,7 @@ void StreamWorldMapLoading(const wchar_t* dir,const wchar_t* name) noexcept {
         placeGround.reset();placeSurface.reset();placeWhy.clear();
         placeData=job ? PlaceData::kReading : PlaceData::kNone;
         const unsigned load=++mapLoads;
+        spawnsPut=0;
         for(auto& p:poolFmex)p=nullptr;
         // The mission's reset may run before or after the preload: either one arms the lay (the previous scene's blocks were
         // parked by StreamWorldSceneOver before its pieces went).
@@ -3664,6 +3763,15 @@ bool InstallStreamWorld() noexcept {
     }
     if(!plants) {
         Log("HOOK stream world NOT installed: the map pieces' plants (%#x) are not the supported build's",kGrowPlants);
+        return false;
+    }
+    bool spawns=Matches(kSpawnGround,kSpawnGroundSig,sizeof kSpawnGroundSig);
+    for(int i=0;i<3 && spawns;++i) {
+        bool changed=false;
+        spawns=RedirectCall(image+kSpawnGroundCalls[i],image+kSpawnGround,reinterpret_cast<void*>(&SpawnGround),changed);
+    }
+    if(!spawns) {
+        Log("HOOK stream world NOT installed: the ground under what a script creates (%#x) is not the supported build's",kSpawnGround);
         return false;
     }
     if(!Matches(kRenderThreadSays,kRenderThreadSaysSig,sizeof kRenderThreadSaysSig) || !Matches(kAsksGameThread,kAsksGameThreadSig,sizeof kAsksGameThreadSig)) {

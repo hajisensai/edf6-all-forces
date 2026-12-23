@@ -87,6 +87,16 @@ public:
     const Remote& Peer(std::uint32_t peer) const noexcept { return peer_[peer<=kMaxPeers ? peer : 0]; }
     void Forget(std::uint32_t peer) noexcept { if(peer<=kMaxPeers)peer_[peer]=Remote{}; }
     void Reset() noexcept { peer_.fill(Remote{}); }
+    // The room's origin moved by `off` (origin_shift.h): the marks kept with it.
+    void MoveOrigin(const float* off) noexcept {
+        for(auto& r:peer_) {
+            if(!r.heard)continue;
+            for(int i=0;i<3;++i) {
+                if(r.state.enemy)r.state.enemyAt[i]+=off[i];
+                if(r.state.point)r.state.pointAt[i]+=off[i];
+            }
+        }
+    }
 private:
     std::array<Remote,kMaxPeers+1> peer_{};
 };
@@ -124,6 +134,7 @@ public:
     bool Ready() const noexcept { return ready_; }
     std::uint32_t Peers() const noexcept { return peers_; }
     const Inbox& Received() const noexcept { return inbox_; }
+    void MoveOrigin(const float* off) noexcept { inbox_.MoveOrigin(off); }   // the outbox compares no position (SameMarks)
 private:
     static bool Terminated(const char* puid) noexcept {
         for(int i=0;i<65;++i)if(!puid[i])return true;

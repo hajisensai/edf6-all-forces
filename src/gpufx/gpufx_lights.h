@@ -79,6 +79,8 @@ class Pool {
 public:
     void Clear() noexcept { entries_.clear(); }
     std::size_t Size() const noexcept { return entries_.size(); }
+    // The local origin moved.
+    void MoveOrigin(const float* off) noexcept { for(Entry& e:entries_)for(int k=0;k<3;++k)e.pos[k]+=off[k]; }
 
     void Push(const float pos[3],float radius,const float color[3],float ttl,Curve curve,
               std::uint64_t tag=0,float wrap=0.25f,float falloff=2.0f) noexcept {

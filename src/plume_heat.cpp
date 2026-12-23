@@ -28,6 +28,7 @@
 #include "heli.h"
 #include "memory.h"
 #include "online_authority.h"
+#include "origin_shift.h"
 #include "plugin_log.h"
 #include "scene.h"
 #include "terrain_destruct.h"
@@ -121,6 +122,25 @@ std::uint64_t CellKey(const float* p) noexcept {
     const auto c=[](float x){ return static_cast<std::uint64_t>(static_cast<std::int64_t>(std::floor(x/kCell))+(1<<20))&0x1FFFFFu; };
     return c(p[0])|(c(p[1])<<21)|(c(p[2])<<42);
 }
+// The room's origin moved (origin_shift.h) by whole cells: each patch under the key of where it is now.
+OriginShiftHook originShift([](const float* off) noexcept {
+    const auto key=[off](std::uint64_t k) noexcept {
+        std::uint64_t out=0;
+        for(int a=0;a<3;++a) {
+            const auto d=static_cast<std::uint64_t>(std::llround(off[a]/kCell));
+            out|=(((k>>(21*a))+d)&0x1FFFFFu)<<(21*a);
+        }
+        return out;
+    };
+    std::unordered_map<std::uint64_t,Cell> moved;
+    while(!cells.empty()) {
+        auto node=cells.extract(cells.begin());
+        node.key()=key(node.key());
+        AddOffset(node.mapped().point,off);
+        moved.insert(std::move(node));
+    }
+    cells.swap(moved);
+});
 
 // --------------------------------------------------------------------------------------------- the cast
 struct Hit {

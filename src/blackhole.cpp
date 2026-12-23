@@ -26,6 +26,7 @@
 #include "strikes.h"
 #include "streamworld.h"
 #include "support_warning.h"
+#include "origin_shift.h"
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -64,6 +65,10 @@ struct Show {
     int pulses=0,moved=0,crushes=0,blastsLost=0;
 };
 Show shows[kMaxShows];
+// The room's origin moved: the positions kept here over a frame move with it.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(Show& s:shows)if(s.on){AddOffset(s.at,off);AddOffset(s.core,off);}
+});
 Table table;
 std::uint32_t origin=0,serial=0;
 bool shapesMissing=false;    // a shape not made (the GpuFx module off): said once a mission

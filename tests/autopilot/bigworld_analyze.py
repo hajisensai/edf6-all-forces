@@ -55,6 +55,9 @@ MOST_ASIDE = 5.0            # m off where the soldier was put, past a tick's tra
 MOST_SHIFT_MS = 50.0        # docs/streamworld-props.md §7: a frame
 MOST_FEET = 0.3             # m the landed soldier's feet are off the ground
 MOST_TANK_RISE = 0.1        # m the tank left at the start stands higher or lower over the ground under it than it did
+MOST_SUNK = 1.0             # m under the ground: not on it
+BLOCK_M = 1024.0            # src/streamworld_logic.h kBlock
+LAID_NOW = re.compile(r'STREAMWORLD laid now: block \((-?\d+),(-?\d+)\) under the player')
 MOST_TANK_JUMP = 0.05       # m the point it turns round (streamworld_shift_analyze.TANK_ARM) moves over one move of the origin, 250 ms: at the
                             # 0.09 m/s of the fastest turn seen the point itself goes 5 mm, a float32 at 65 km is 8 mm
 CREEP_S = 240               # one ground's creep probe: the player put down, two tanks, src/creep_probe_logic.h Milliseconds()
@@ -172,6 +175,19 @@ def straight(rows: list[str], dist: float, shifts: int) -> tuple[list[str], list
         notes.append(f'{len(samples)} samples, the ray at most {max(rays, default=math.nan):.4f} m off the ground, at most {local:.0f} m from the '
                      f'origin, tick p99 {cost:.2f} ms, commit {samples[0].get("commit")} -> {samples[-1].get("commit")} MB')
 
+    # --- the blocks laid at once ---
+    at = None
+    for r in rows:
+        if p := (sa.parse(r, 'SWLINE') if 'SWLINE t=' in r else None):
+            at = p.get('x'), p.get('z')
+        elif 'SWORIGIN epoch=' in r:
+            now = _vec(r, 'now')
+            at = (now[0], now[2]) if now and len(now) == 3 else at
+        elif (m := LAID_NOW.search(r)) and at and all(map(_finite, at)):
+            block, own = (int(m[1]), int(m[2])), tuple(math.floor(v / BLOCK_M) for v in at)
+            if max(abs(a - b) for a, b in zip(block, own)) > 1:
+                why.append(f'block {block} laid at once for somebody standing there, the player is on {own}')
+
     # --- the end ---
     landed = next((p for p in (sa.parse(r, 'SWLINE landed') for r in rows) if p), None)
     if not landed:
@@ -186,6 +202,25 @@ def straight(rows: list[str], dist: float, shifts: int) -> tuple[list[str], list
         why += bad
         notes += note
     return why, notes
+
+
+def starts(launch: list[str]) -> list[str]:
+    """What is wrong with where the player and the units stood a second after each streamed map's ground was live."""
+    why: list[str] = []
+    live = None
+    for r in [*launch, None]:
+        if r is None or 'STREAMWORLD live on ' in r:
+            if live:
+                why.append(f'{live}: where the player began was never said (STREAMWORLD start)')
+            live = r and r.partition('STREAMWORLD live on ')[2].partition(':')[0]
+        elif 'STREAMWORLD start: ' in r:
+            p = sa.parse(r, 'STREAMWORLD start:') or {}
+            if not (_finite(p.get('y')) and _finite(p.get('surf'))) or p['y'] < p['surf'] - MOST_SUNK:
+                why.append(f'{live}: the player began at y {p.get("y")}, the ground there is {p.get("surf")}')
+            if p.get('sunk') != 0:
+                why.append(f'{live}: {p.get("sunk")} of {p.get("units")} units under the world, the lowest {p.get("lowest")} m')
+            live = None
+    return why
 
 
 def _turns_round(x: object, z: object, yaw: object) -> tuple[float, float] | None:
@@ -204,6 +239,8 @@ def _tank_left(rows: list[str], samples: list[dict], tank: dict) -> tuple[list[s
     if not was or not now or not all(_finite(p.get(k)) for p in (left, tank) for k in ('y', 'surf')):
         return ['where the tank left at the start stood and stands cannot be read'], []
     why = []
+    if left['y'] < left['surf'] - MOST_SUNK:
+        why.append(f'the tank left at the start was put {left["surf"] - left["y"]:.1f} m under the ground: nothing is measured by it')
     seconds = ha.since(ha.clock(began[1]), ha.clock(ended))
     off, most = math.dist(was, now), ha.drift_limit(seconds)
     if off > most:
@@ -467,6 +504,9 @@ def judge(launch: list[str], stages: dict[str, dict], asked: tuple[str, ...] = S
     if unsaid := sa.packs_unsaid(launch):   # over the launch: a mission's packs are asked for in one stage and let go in a later one
         ok = False
         lines += [f'FAIL {u}' for u in unsaid]
+    if sunk := starts(launch):
+        ok = False
+        lines += [f'FAIL start: {s}' for s in sunk]
     crashed = [c for c in sa.crash(launch)]
     if crashed:
         ok = False

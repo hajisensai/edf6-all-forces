@@ -14,6 +14,7 @@
 #include "scene.h"
 #include "gravity.h"
 #include "enemy_control.h"
+#include "origin_shift.h"
 #include "perf_census.h"
 #include "edf/host.h"
 #include "edf/step_objects.h"
@@ -33,6 +34,13 @@ constexpr unsigned kMostObjects=4096,kMostEvents=64;
 constexpr int kTeams[]={1,2,0};   // enemies, friends, the player's team: PERF OBJECTS' three counts
 
 LazyRows<Table<8192>,1> table;
+// The room's origin moved (origin_shift.h): the last finite positions, so a log line's prev and now are of one origin.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(auto& t:table)for(Track& s:t.slots)if(s.key) {
+        if(s.pos.hadPrev)AddOffset(s.pos.last,off);
+        if(s.body.hadPrev)AddOffset(s.body.last,off);
+    }
+});
 const unsigned char* objects[kMostObjects];
 std::uint64_t passNo=0;
 std::uint32_t lastStep=0;

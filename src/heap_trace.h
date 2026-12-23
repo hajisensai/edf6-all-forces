@@ -30,14 +30,19 @@ public:
     Trace()=default;
     Trace(const Trace&)=delete;
     Trace& operator=(const Trace&)=delete;
-    // Note every allocation of `bytes` from now on. The rows are the system's pages, not the heap's. False: nothing is noted.
+    // The rows' own memory (kRows of them, 16 MB of the system's pages, not the heap's), taken before anything is measured: by the first
+    // Start it is a step in the very commit the run judges.
+    bool Reserve() noexcept {
+        if(!rows_)rows_=static_cast<Row*>(VirtualAlloc(nullptr,kRows*sizeof(Row),MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
+        return rows_!=nullptr;
+    }
+    // Note every allocation of `bytes` from now on. False: nothing is noted.
     bool Start(std::size_t bytes) noexcept {
         if(on_)return false;
         const HMODULE k=GetModuleHandleW(L"kernel32.dll");
         alloc_=reinterpret_cast<AllocFn>(reinterpret_cast<void*>(GetProcAddress(k,"HeapAlloc")));
         realloc_=reinterpret_cast<ReallocFn>(reinterpret_cast<void*>(GetProcAddress(k,"HeapReAlloc")));
-        if(!rows_)rows_=static_cast<Row*>(VirtualAlloc(nullptr,kRows*sizeof(Row),MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
-        if(!alloc_ || !realloc_ || !rows_)return false;
+        if(!alloc_ || !realloc_ || !Reserve())return false;
         lost_.store(0);
         bytes_=bytes;
         me=this;

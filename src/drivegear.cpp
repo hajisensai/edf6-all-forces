@@ -11,6 +11,7 @@
 // be read gets no gears (one log line), never a stand-in speed.
 #include "edf/input_source.h"
 #include "edf_layout.h"
+#include "origin_shift.h"
 #include "config.h"
 #include "plugin_log.h"
 #include "scene.h"
@@ -51,6 +52,10 @@ struct Drive {
     ULONGLONG ms=0,frame=~0ULL;
     bool active=false;   // this frame the gear's stick is written (drivegear::Input)
 } drive{};
+// The room's origin moved: the last step's place with it, or the next speed reads the jump.
+OriginShiftHook originShift([](const float* off) noexcept {
+    if(drive.vehicle)AddOffset(drive.pos,off);
+});
 ObjRef untabled;   // the last vehicle logged for an unreadable gear table (one line per vehicle, not per frame)
 
 bool Named(const char* name,std::initializer_list<const char*> names) noexcept {

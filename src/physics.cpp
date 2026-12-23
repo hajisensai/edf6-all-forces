@@ -10,6 +10,7 @@
 #include "patches.h"
 #include "sidecar.h"
 #include "memory.h"
+#include "origin_shift.h"
 #include "rubble_pass.h"
 
 #include <atomic>
@@ -314,6 +315,13 @@ void UnmarkHeavy(const ChassisWorld& w) noexcept {
 // DEBRIS, once per material; a chassis' own material is never touched by its own test. `w`: the chassis stepping now,
 // whose world was read this step.
 rubble::Window rubbleWindow{};
+
+// The room's origin moved (origin_shift.h): the chassis noted for the next pass (the bodies it tests are moved already)
+// and the launch log's frames.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(int i=0;i<rubbleWindow.n;++i)AddOffset(rubbleWindow.c[i].at,off);
+    for(Track& t:tracks)if(t.body)for(Frame& f:t.f)if(f.t)AddOffset(f.pos,off);
+});
 
 void MarkRubble(const ChassisWorld& w,std::uint64_t now) noexcept {
     rubble::Pass(rubbleWindow,At<const unsigned char*>(w.iface,kIfaceBodies),At<std::int32_t>(w.iface,kIfaceBodies+8),

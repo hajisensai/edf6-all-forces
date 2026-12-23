@@ -12,6 +12,7 @@
 #include "edf41bike.h"
 #include "edf41classes.h"
 #include "memory.h"
+#include "origin_shift.h"
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -53,6 +54,10 @@ bool Known() noexcept {
 struct Watch { const void* v=nullptr; unsigned frames=0; ULONGLONG lastAt=0; float last[3]{}; };
 constexpr int kWatches=8;
 Watch watches[kWatches]{};
+// The room's origin moved: the positions kept here over a frame move with it.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(Watch& w:watches)if(w.v)AddOffset(w.last,off);
+});
 Watch& WatchFor(const void* v,ULONGLONG now) noexcept {
     int free=0;
     for(int i=0;i<kWatches;++i) {

@@ -11,6 +11,7 @@
 #include "ground_snap.h"
 #include "memory.h"
 #include "objref.h"
+#include "origin_shift.h"
 #include "support_aircraft.h"
 #include "support_call.h"
 #include "support_net.h"
@@ -52,6 +53,20 @@ float previewAt[3]{};
 float previewHeading[3]{};
 bool previewRun=false;
 ULONGLONG previewPlannedAt=0;
+// The room's origin moved: the warnings' lines, words and routes move with it (the drawing thread reads them under `lock`).
+void MoveKept(Kept& k,const float* off) noexcept {
+    if(!k.on)return;
+    for(int i=0;i<k.view.points && i<kWarnPoints;++i)AddOffset(k.view.pt[i],off);
+    AddOffset(k.view.label,off);
+    for(int i=0;i<k.ways && i<kWayPoints;++i)AddOffset(k.way[i],off);
+}
+OriginShiftHook originShift([](const float* off) noexcept {
+    AcquireSRWLockExclusive(&lock);
+    for(Kept& k:kept)MoveKept(k,off);
+    MoveKept(preview,off);
+    ReleaseSRWLockExclusive(&lock);
+    if(previewCatalog>=0)AddOffset(previewAt,off);
+});
 
 // What stands at (x, z) near height `y`: the first surface down from kGroundReach over it; `y` when there is none.
 float GroundAt(float x,float y,float z) noexcept { return groundsnap::Height(x,y,z,kGroundReach,kGroundReach,&MapFixedRay); }

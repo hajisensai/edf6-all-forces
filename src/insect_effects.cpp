@@ -10,6 +10,7 @@
 #include "jet.h"
 #include "objref.h"
 #include "online_authority.h"
+#include "origin_shift.h"
 #include "plugin_log.h"
 #include "scene.h"
 #include <cmath>
@@ -38,6 +39,11 @@ struct Flame {
     bool replay;
 };
 std::list<Flame> flames;
+// The room's origin moved (origin_shift.h): the clouds and flames in the air.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(Cloud& c:clouds)AddOffset(c.p,off);
+    for(Flame& f:flames)AddOffset(f.p,off);
+});
 void Burn() noexcept {
     for(auto it=flames.begin();it!=flames.end();) {
         auto& f=*it;

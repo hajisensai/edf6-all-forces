@@ -632,7 +632,8 @@ private:
 //  - kPool, a map's own: 112 bytes a slot '<32s64s3fI', the ground the test range's;
 //  - kPlace, a real place: no slots; the base map whose pool and files it uses, the hi-res pack's site, the place's world origin
 //    in the site's frame, the origin's height, the hash of the site's data, the coarse grid's polynomials.
-constexpr std::uint32_t kStreamVersion=2;
+// 3 (2026-12-24): the pool parks under y -1000, where no spawn ray reaches (kSpawnRayEnd); a file of 2 parks at -600 and is an old install.
+constexpr std::uint32_t kStreamVersion=3;
 constexpr std::uint16_t kStreamPool=0,kStreamPlace=1;
 constexpr int kGeoTerms=15;
 constexpr std::size_t kStreamHeader=40,kStreamSlotBytes=112,kPlaceBindingBytes=360;
@@ -643,6 +644,25 @@ struct PlaceBinding {
     std::uint64_t dataHash=0;
     double col[kGeoTerms]={},row[kGeoTerms]={};
 };
+// Where the ray ends with which the game stands what a script creates on the ground (0x1DC870: from 1 m over its point down to this
+// y; CreatePlayer 0x1DC4D7 and two more creators). It is cast before the pool is laid, so a slot parked over it is the ground it finds.
+constexpr float kSpawnRayEnd=-1000.0f;
+// A soldier stands under the ground with the feet more than this under it: put on it as it is laid (StandOnLaid).
+constexpr double kSunkFeet=0.05,kPutOver=0.1;
+// The height (the feet, the surface's own frame) to put one at whose ground was only laid now, or NaN: on it or over it already.
+inline double StandOnLaid(double feet,double surface) noexcept {
+    return std::isfinite(feet) && std::isfinite(surface) && feet<surface-kSunkFeet ? surface+kPutOver : std::numeric_limits<double>::quiet_NaN();
+}
+// Where the game puts one it creates (0x1DC870's answer) on a streamed map. Its ray finds only the ground laid by then: none at a
+// mission's start, none where a later wave comes up far from everyone, and then a group's members are not made at all (0x1D8B40).
+// `hit`, `hitY`: the ray's; `surface`: the streamed ground there (NaN: none, the game's own answer stands). What the ray found on the
+// ground or over it (a roof, a bridge) stays; nothing found, or something under the ground, is the ground. `ours`: not the game's answer.
+constexpr double kSpawnUnder=1.0,kSpawnLift=0.01;   // m; the second: the game's own over what it hit
+struct SpawnPut { bool stands=false; double y=0; bool ours=false; };
+inline SpawnPut SpawnOn(bool hit,double hitY,double surface) noexcept {
+    if(!std::isfinite(surface) || (hit && hitY>=surface-kSpawnUnder))return {hit,hitY,false};
+    return {true,surface+kSpawnLift,true};
+}
 struct StreamSlot { char model[33]={},body[65]={}; float park[3]={}; };
 struct StreamFile {
     std::uint32_t version=0,count=0,ring=0,samples=0;
@@ -666,7 +686,7 @@ inline bool ParseStream(const unsigned char* p,std::size_t n,StreamFile& out,con
     f.offset=detail::GetF32(p+28);f.scale=detail::GetF32(p+32);
     f.flatQ=static_cast<std::uint16_t>(p[36]|p[37]<<8);
     f.kind=static_cast<std::uint16_t>(p[38]|p[39]<<8);
-    if(f.version!=kStreamVersion)return fail("version is not the runtime's");
+    if(f.version!=kStreamVersion)return fail("version is not the runtime's: an old install, install again");
     if(f.kind>kStreamPlace)return fail("neither a pool's nor a place's");
     if(f.kind==kStreamPool && ((f.count!=kPoolSlots && f.count!=kSmallPoolSlots) || f.ring>f.count))return fail("slot count is not the runtime's");
     if(f.block!=static_cast<float>(kBlock) || f.cell!=static_cast<float>(kCell) || f.samples!=static_cast<std::uint32_t>(kSamples))
@@ -700,6 +720,7 @@ inline bool ParseStream(const unsigned char* p,std::size_t n,StreamFile& out,con
         for(int k=0;k<3;++k)sl.park[k]=detail::GetF32(s+96+4*k);
         if(!sl.model[0] || !std::isfinite(sl.park[0]) || !std::isfinite(sl.park[1]) || !std::isfinite(sl.park[2]))
             return fail("a slot without a model or a parking place");
+        if(sl.park[1]>=kSpawnRayEnd)return fail("a slot parked where the game would stand the player on it (over y -1000)");
         for(const StreamSlot& o:f.slots)
             if(std::fabs(o.park[0]-sl.park[0])<1.0f && std::fabs(o.park[1]-sl.park[1])<1.0f && std::fabs(o.park[2]-sl.park[2])<1.0f)
                 return fail("two slots parked on one place");

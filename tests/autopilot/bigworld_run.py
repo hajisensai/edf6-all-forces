@@ -18,7 +18,7 @@ judges each):
                                     then everything of ours, then the turret's say in the game's own test for rest; the worlds
                                     moved 9 and 27 km off (src/creep_probe_logic.h)
   the stock plain        swap       a stock map after the streamed one and before the place's: the physics worlds' size there and back
-  PLACE's own ground     place      soldiers round real buildings, one building's fall storey by storey, then 8 laps of the track over
+  PLACE's own ground     place      soldiers round real buildings, one building's fall storey by storey, then 12 laps of the track over
                                     ground, buildings and woods: what was destroyed comes back destroyed; frames, memory
                          landing    3 km in one line and down onto the ground
   PLACE's own mission    battle     the player leaves the fight and comes back
@@ -40,7 +40,7 @@ PvP presets), so the installed test range must have been put in once; nothing el
 the result either way (build/bigworld_run.json, and a line of the output).
 Needs build.cmd's two plugins and `cmake --build build --target EDF6Autopilot`. The game must be closed. Kept in build/: bigworld_run.log
 (this launch's plugin rows), bigworld_run_autopilot.log, bigworld_run.json (the stages, for bigworld_analyze.py) and bigworld_shots/.
-About 33 minutes (run 6 of 2026-12-22 took 31 with every stage; swap's load and the far corners' probe came after it); `--stages creep` alone about 6. Each
+About 37 minutes (run 6 of 2026-12-22 took 31 with every stage; swap's load, the far corners' probe and the place's last 4 laps came after it); `--stages creep` alone about 6. Each
 stage's time is printed at the end. Exit code: 0 when every stage passed and everything is put back, else 1.
 """
 from __future__ import annotations
@@ -81,7 +81,7 @@ SAVED = os.path.join(BUILD, 'bigworld_run.json')
 PLUGINS = ('EDF6VehicleCrew', 'EDF6AutoTurret')
 INI = ('RangePlace=1', 'TerrainDestruction=1', 'StreamWorldProps=1', 'Debug=0')
 ROWS = packs.definition_keys(packs.RANGE)[:4]        # open ground, the place's ground, the place's mission, the stock plain
-TRACK_M, PLACE_M, PLACE_SPEED = 50000, 88000, 200    # the props' memory rule (streamworld_props_analyze.LEAST_LAPS) wants 8 laps of 10.8 km
+TRACK_M, PLACE_M, PLACE_SPEED = 50000, 131000, 200   # the props' memory rule (streamworld_props_analyze.LEAST_LAPS) wants 12 laps of 10.8 km
 RUN_ENDED = ('SWRUN done', 'SWRUN stop', 'SWRUN request refused', 'SWRUN refused')
 MISSION_OF = {**dict.fromkeys(('objects', 'track', 'straight', 'shift', 'creep'), 0), **dict.fromkeys(('place', 'landing'), 1),
               **dict.fromkeys(('battle', 'win'), 2), 'swap': 3}

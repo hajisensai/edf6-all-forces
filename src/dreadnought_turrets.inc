@@ -84,6 +84,9 @@ struct Turrets {
                                                 // the commander on the bridge
 };
 Turrets turrets[kMaxShips]{};
+OriginShiftHook remoteAimShift([](const float* off) noexcept {
+    for(Turrets& t:turrets)for(Remote& r:t.remote)if(r.fire)AddOffset(r.aim,off);
+});
 
 // The local player's view aboard (one player, one seat; the camera hook reads it on its own thread). Its points are kept
 // from the ship's position (`off`, `eyeOff`): the hook adds the position it finds, the frame it draws.

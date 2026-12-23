@@ -21,6 +21,7 @@
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "edf/input_source.h"
 #include "objref.h"
+#include "origin_shift.h"
 #include "step_fresh.h"
 #include "edf_layout.h"
 #include "config.h"
@@ -186,6 +187,10 @@ struct Drill {
     ULONGLONG spinUntil;          // DrillSpinFor: held spinning until this GameMs (a drill transport boring out / in)
 };
 Drill drills[kMaxDrills]{};
+// The room's origin moved: a drill out of its vehicle moves with it.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(Drill& d:drills)if(d.ref && d.flight!=Flight::home){AddOffset(d.pos,off);AddOffset(d.lastTip,off);}
+});
 bool triggerOk=false;
 
 // The local player's drill now (game thread writes, the HUD's draw thread reads).

@@ -59,6 +59,7 @@
 #include <unordered_map>
 #include <vector>
 #include "i18n.h"
+#include "origin_shift.h"
 
 namespace crew {
 namespace {
@@ -2209,6 +2210,23 @@ struct RoboNet {
     std::uint32_t sent=0,applied=0,logged=0;
 };
 std::unordered_map<const void*,RoboNet> nets;   // under `lock`, as the robots
+// The room's origin moved: the robots and the last state heard of each. Not lastMatrix: the bones
+// built with it have not moved either, and the next Update takes both to the new place.
+OriginShiftHook originShift([](const float* off) noexcept {
+    std::lock_guard<std::mutex> hold(lock);
+    for(auto& kv:robos) {
+        Robo& r=kv.second;
+        if(!r.ready)continue;
+        AddOffset(r.pos,off);AddOffset(r.stepPos,off);
+        if(r.haveTarget)AddOffset(r.target,off);
+    }
+    for(auto& kv:nets) {
+        RoboNet& n=kv.second;
+        if(!n.snap)continue;
+        AddOffset(n.last.pos,off);
+        if(n.last.haveTarget)AddOffset(n.last.target,off);
+    }
+});
 
 bool NetFollows(const Robo& r) noexcept {
     const auto it=nets.find(r.obj);

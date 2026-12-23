@@ -273,7 +273,7 @@ target_sources(EDF6VehicleCrew PRIVATE src/runeblade.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/runeblade_melee.cpp)
 # 整备界面武器页的游戏侧（src/weapon_equip.h，docs/weapon-select-re.md）：读表 / 持有 / 上限，写一个槽。
 target_sources(EDF6VehicleCrew PRIVATE src/weapon_equip.cpp src/mission_armor_floor.cpp)
-target_sources(EDF6VehicleCrew PRIVATE src/frame_pacing.cpp)
+target_sources(EDF6VehicleCrew PRIVATE src/frame_pacing.cpp src/render_arrays.cpp)
 # The measurement probes (src/perf_probe.h: frame anchor, SLOW FRAME, the frame split, Present, the online channels).
 target_sources(EDF6VehicleCrew PRIVATE src/perf_probe.cpp src/perf_census.cpp src/perf_hud.cpp src/nan_watch.cpp src/cling_hit.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/frame_rate.cpp src/frame_rate_view.cpp src/frame_rate_objects.cpp src/frame_rate_tick_pose.cpp src/render_record.cpp src/swap_flip.cpp)
@@ -2500,7 +2500,7 @@ target_compile_options(terrain_destruct_test PRIVATE /W4 /WX /utf-8 /permissive-
 add_test(NAME terrain_destruct COMMAND terrain_destruct_test)
 target_sources(EDF6VehicleCrew PRIVATE src/ground_scorch_runtime.cpp)
 add_executable(ground_scorch_test tests/ground_scorch_test.cpp src/ground_scorch_runtime.cpp)
-target_include_directories(ground_scorch_test PRIVATE src)
+target_include_directories(ground_scorch_test PRIVATE src common)
 target_compile_options(ground_scorch_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks ground_scorch_test)
 add_test(NAME ground_scorch COMMAND ground_scorch_test)
@@ -2546,6 +2546,14 @@ target_include_directories(streamworld_origin_test PRIVATE src common)
 target_compile_options(streamworld_origin_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks streamworld_origin_test)
 add_test(NAME streamworld_origin COMMAND streamworld_origin_test)
+# What a module keeps over a frame goes with the origin (common/edf/origin_shift.h, src/blast_shift.h).
+add_executable(origin_shift_test EXCLUDE_FROM_ALL tests/origin_shift_test.cpp)
+target_include_directories(origin_shift_test PRIVATE src common)
+target_compile_options(origin_shift_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks origin_shift_test)
+add_test(NAME origin_shift COMMAND origin_shift_test)
+# Every place a module keeps over a frame is listed, and moved by a hook where it must be (tests/origin_shift_state.tsv).
+add_test(NAME origin_shift_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/origin_shift_guard.py")
 add_test(NAME autopilot_driver COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/autopilot/test_drive.py")
 # The origin shift probe's request parsing and schedule (src/streamworld_shift_logic.h), and its SWSHIFT analyzer
 # (tests/autopilot/streamworld_shift_analyze.py) on made-up logs.
@@ -2579,6 +2587,14 @@ target_compile_options(streamworld_props_check PRIVATE /W4 /WX /utf-8 /permissiv
 set_target_properties(streamworld_props_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_dependencies(offline_checks streamworld_props_check)
 add_test(NAME streamworld_props_check COMMAND streamworld_props_check)
+# The map model renderer's arrays grown under a running draw (src/render_arrays.cpp, docs/streamworld-objects-re.md).
+add_executable(render_arrays_check EXCLUDE_FROM_ALL tools/render_arrays_check.cpp)
+target_compile_options(render_arrays_check PRIVATE /W4 /WX /utf-8 /permissive-)
+set_target_properties(render_arrays_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_dependencies(offline_checks render_arrays_check)
+add_test(NAME render_arrays_check COMMAND render_arrays_check)
+add_test(NAME render_arrays_sigs COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/render_arrays_sig_audit.py" "${EDF6_NATIVE_DLL}")
+set_tests_properties(render_arrays_sigs PROPERTIES SKIP_RETURN_CODE 77)
 add_test(NAME streamworld_props COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/streamworld_props_test.py"
          "$<TARGET_FILE:streamworld_props_check>")
 # Its live run's analyzer (tests/autopilot/streamworld_props_analyze.py) on made-up logs.
@@ -3465,7 +3481,7 @@ add_dependencies(offline_checks march_pace_test)
 add_test(NAME march_pace COMMAND march_pace_test)
 # The M map's signals kept for the map and the view (src/map_signal.h): their order, their time, their fade.
 add_executable(map_signal_test EXCLUDE_FROM_ALL tests/map_signal_test.cpp src/map_signal.cpp)
-target_include_directories(map_signal_test PRIVATE src)
+target_include_directories(map_signal_test PRIVATE src common)
 target_compile_options(map_signal_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks map_signal_test)
 add_test(NAME map_signal COMMAND map_signal_test)

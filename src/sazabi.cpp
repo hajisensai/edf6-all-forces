@@ -43,6 +43,7 @@
 #include "vehicle_look.h"
 #include <cmath>
 #include <cstring>
+#include <initializer_list>
 #include "edf/input_source.h"
 #include "step_fresh.h"
 #include "edf_layout.h"
@@ -117,7 +118,20 @@ struct Mech {
 };
 constexpr int kMaxMechs=8;
 Mech mechs[kMaxMechs]{};
-OriginShiftHook originShift([](const float* off) noexcept { for(Mech& m:mechs)AddOffset(m.prev,off); });
+// `track` stays: it carries the bone records' world, which the move leaves where they were posed (exhaust_pose.h).
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(Mech& m:mechs) {
+        Arms& a=m.arms;
+        for(float* p:{m.prev,a.aim,a.lock,a.assist,a.axePoint,a.lastBlade})AddOffset(p,off);
+        for(Funnel& f:a.funnels)if(f.phase!=FunnelPhase::docked)
+            for(float* p:{f.at,f.p0,f.p1,f.p2,f.p3})AddOffset(p,off);
+        sazabi_net::State& s=m.net.state;   // kept and played (or sent again) over the next frames
+        AddOffset(s.arms.aim,off);AddOffset(s.arms.megaFrom,off);
+        for(auto& p:s.arms.megaEnd)AddOffset(p,off);
+        for(auto& shot:s.shots)if(shot.sequence){AddOffset(shot.from,off);AddOffset(shot.at,off);}
+        for(auto& sound:s.sounds)if(sound.sequence)AddOffset(sound.at,off);
+    }
+});
 bool installed=false;
 bool testBoarded=false;   // SazabiTestBoard: once a mission
 ULONGLONG firstSeenMs=0;

@@ -48,6 +48,7 @@
 #include "ultimate_runes.h"
 #include "ultimate_show.h"
 #include "gpufx/gpufx_shapes.h"
+#include "origin_shift.h"
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -224,6 +225,13 @@ struct Show {
     bool runesSaid=false;    // the rune column could not be drawn (gpufx off): said once
 };
 Show shows[kMaxShows];
+// The room's origin moved: the positions kept here over a frame move with it.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(Show& s:shows)if(s.on) {
+        AddOffset(s.at,off);
+        for(float& y:s.plane)y+=off[1];
+    }
+});
 Table table;
 std::uint32_t origin=0,serial=0;   // this machine's shows: this mission's run, the last show's number
 

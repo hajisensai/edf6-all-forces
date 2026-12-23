@@ -25,6 +25,7 @@
 #include "heli.h"
 #include "host_settings.h"
 #include "memory.h"
+#include "origin_shift.h"
 #include "plugin_log.h"
 #include "scene.h"
 #include "sound.h"
@@ -72,6 +73,17 @@ Burst bursts[kMostBursts];
 float lastEye[3]{};          // the camera at the last tick (the slots' worth)
 bool haveEye=false;
 SRWLOCK lock=SRWLOCK_INIT;   // the hook is called from the game thread (docs/explosion-re.md §10); the lock all the same
+OriginShiftHook originShift([](const float* off) noexcept {
+    AcquireSRWLockExclusive(&lock);
+    for(Burst& b:bursts) {
+        if(!b.live)continue;
+        AddOffset(b.centre,off);
+        b.ground+=off[1];   // NaN (not low) stays NaN
+        b.frames=0;         // its trace is dropped (blast_propagation.cpp): asked for again
+    }
+    AddOffset(lastEye,off);
+    ReleaseSRWLockExclusive(&lock);
+});
 
 float Distance(const float* a,const float* b) noexcept {
     const float x=a[0]-b[0],y=a[1]-b[1],z=a[2]-b[2];

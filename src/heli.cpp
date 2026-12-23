@@ -2973,8 +2973,15 @@ OriginShiftHook originShift([](const float* off) noexcept {
     for(Heli& h:helis) {
         for(float* p:{h.prev,h.pos,h.hold,h.extendTo,h.tgtPrev,h.pPrev,h.post,h.orbitCentre,h.ownPost,h.ownHold,h.ferryAt})AddOffset(p,off);
         AddOffset(h.sortieLine.at,off);AddOffset(h.cmd.at,off);
+        for(Door& d:h.doors)AddOffset(d.tgtPrev,off);
     }
     AddOffset(still,off);AddOffset(trackLast,off);
+    for(auto& t:track){t.x+=off[0];t.z+=off[2];}
+    area.centre[0]+=off[0];area.centre[1]+=off[2];
+    for(Rescue& r:rescues)if(r.phase!=RescuePhase::none)AddOffset(r.goal,off);
+    if(call.phase!=CallPhase::idle)AddOffset(call.at,off);
+    for(int i=0;i<pads.count;++i)AddOffset(pads.at[i],off);
+    for(auto& w:pads.watch)if(w.v)AddOffset(w.at,off);
 });
 void RetirePilot(const unsigned char* v) noexcept {
     for(auto& p:pilots)if(p.ref.Is(v)){p=Pilot{};return;}
@@ -3355,6 +3362,9 @@ void PublishHud(const Pilot& p,unsigned char* v,const float* pos,bool grounded,f
 // user only under an NPC pilot); the player's own seat is theirs.
 struct CrewDoors { ObjRef ref; ULONGLONG lastMs; Door doors[2]; };
 CrewDoors crewDoors[4]{};
+OriginShiftHook crewDoorsShift([](const float* off) noexcept {
+    for(CrewDoors& c:crewDoors)if(c.ref)for(Door& d:c.doors)AddOffset(d.tgtPrev,off);
+});
 constexpr ULONGLONG kCrewDoorsStaleMs=2000;
 
 void CrewDoorGuns(unsigned char* v) noexcept {

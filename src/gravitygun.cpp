@@ -184,6 +184,7 @@ constexpr float kAutoReach=400.0f,kAutoAhead=10.0f,kAutoHigh=6.0f,kAutoStuck=20.
 constexpr int kMostSkipped=8;
 struct Auto { gravity::Target held; float at[3]{}; ULONGLONG since=0,next=0; int grabs=0; const void* skipped[kMostSkipped]{}; int skips=0; };
 Auto autoTest;
+OriginShiftHook autoShift([](const float* off) noexcept { AddOffset(autoTest.at,off);AddOffset(autoTest.held.lastAt,off); });
 struct Nearest { const float* at; const void* object; float d2; };
 void SeeNearest(void* ctx,const void* object,const float* lock) noexcept {
     auto& n=*static_cast<Nearest*>(ctx);

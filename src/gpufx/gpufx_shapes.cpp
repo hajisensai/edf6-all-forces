@@ -2,6 +2,7 @@
 // thread once a frame (TickNative, paused frames skipped: shapes freeze with the game) and publishes its primitives,
 // which the render thread copies at each world view's end (gpufx.cpp WorldEnd, one Kind::shape batch).
 #include "gpufx_shapes.h"
+#include "../origin_shift.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -26,6 +27,12 @@ struct Exclusive {
     Exclusive(const Exclusive&)=delete;
     Exclusive& operator=(const Exclusive&)=delete;
 };
+
+// The streaming world moved the local origin (`published` is built anew each step).
+OriginShiftHook originShift([](const float* off) noexcept {
+    Exclusive g(&setLock);
+    if(set)set->MoveOrigin(off);
+});
 
 template<class D> Handle SpawnAny(const D& d) noexcept {
     if(!enabled.load(std::memory_order_relaxed))return 0;

@@ -9,6 +9,7 @@
 #include "../terrain_destruct.h"
 #include "gpufx_jetwash.h"
 #include "../memory.h"
+#include "../origin_shift.h"
 #include "../scene.h"
 #include "../team_walk.h"
 #include "edf/step_objects.h"
@@ -142,6 +143,11 @@ struct Contact {
     bool live=false,rotor=false;
 };
 Contact contacts[kContactSlots]{};
+// The streaming world moved the local origin: the last gather's places (a jump there reads as speed) and the contacts.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(int i=0;i<lastCount;++i)AddOffset(last[i].pos,off);
+    for(Contact& c:contacts)if(c.sampled>=0.0f){AddOffset(c.at,off);c.sampleX+=off[0];c.sampleZ+=off[2];}
+});
 
 // Only a few *new* fixed-floor / water / material queries per frame. Our candidates
 // are already nearest first. Reserve rotor slots even in a crowded vehicle depot.

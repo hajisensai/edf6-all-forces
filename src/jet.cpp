@@ -62,8 +62,9 @@ Jet jets[kMaxJets]{};
 OriginShiftHook originShift([](const float* off) noexcept {
     for(Jet& j:jets) {
         for(float* p:{j.anchor,j.m.prevPos,j.m.obstAt,j.t.tgtPrev,j.t.outAt,j.carrier.evadeTo,j.carrier.order,j.primer.last,
-                      j.primer.frameStart,j.primer.diveTo,j.primer.dartTo,j.primer.bloodAt,j.bay.bombAt,j.sortie.shotPoint,
+                      j.primer.frameStart,j.primer.diveTo,j.primer.bloodAt,j.m.escape.start,j.t.aim,j.bay.bombAt,j.sortie.shotPoint,
                       j.sortie.mark,j.sortie.line.at,j.ferryLine.at,j.followAt,j.escortTrack.last,j.cmd.at})AddOffset(p,off);
+        if(j.primer.hunt==2)AddOffset(j.primer.dartTo,off);   // a point only while darting; at hunt 3 an axis (primer.cpp)
         for(auto& p:j.primer.trail)AddOffset(p,off);
         for(auto& s:j.carrier.transaction)AddOffset(s.order,off);
         for(int k=0;k<2;++k){j.m.arrive.lo[k]+=off[2*k];j.m.arrive.hi[k]+=off[2*k];}
@@ -294,6 +295,7 @@ bool Traffic(const Kind& k) noexcept {
 struct AirCraft { const void* v; float pos[3],vel[3]; ULONGLONG at,frame; flightplan::Size size; };
 constexpr int kMaxAirTraffic=24;
 AirCraft airTraffic[kMaxAirTraffic]{};
+OriginShiftHook airTrafficShift([](const float* off) noexcept { for(AirCraft& a:airTraffic)if(a.v)AddOffset(a.pos,off); });
 bool AirTrafficLive(const AirCraft& a,ULONGLONG frame) noexcept { return a.v && a.frame+1>=frame; }
 }  // namespace
 void FlightSeparation(const Jet& j,const float* pos,float* want,float* speed,ULONGLONG ms) noexcept {

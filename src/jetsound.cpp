@@ -105,11 +105,18 @@ struct Entry { Sound s; Hearing h; engine::Trail trail; };
 // its entry to the next one, a pointer to one stays good.
 Entry* rows[kMostJets]{};
 int rowCount=0;
-OriginShiftHook originShift([](const float* off) noexcept { for(int i=0;i<rowCount;++i)AddOffset(rows[i]->s.last,off); });
 bool noHeap=false;
 bool sigOk=false,broken=false,started=false;
 float listener[kListenerFloats]{},listenerVel[3]{};
 bool hasListener=false;
+// The streaming world moved the local origin: the jets' last places and trails, the listener and its inverse matrix's last row.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(int i=0;i<rowCount;++i){AddOffset(rows[i]->s.last,off);engine::MoveOrigin(rows[i]->trail,off);}
+    if(!hasListener)return;
+    AddOffset(listener,off);
+    float* const r=listener+4;
+    for(int c=0;c<3;++c)r[12+c]-=off[0]*r[c]+off[1]*r[4+c]+off[2]*r[8+c];
+});
 ULONGLONG listenerFrame=0;
 unsigned rng=0x9E3779B9u;
 

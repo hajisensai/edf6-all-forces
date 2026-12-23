@@ -1,6 +1,7 @@
 #include "building_sync_logic.h"
 #include "building_structure_runtime.h"
 #include "online_authority.h"
+#include "origin_shift.h"
 #include "plugin_net.h"
 #include "plugin_log.h"
 #include "room_pack.h"
@@ -31,6 +32,15 @@ constexpr std::size_t kPushedLimit=256;
 std::set<std::pair<std::uint64_t,std::uint32_t>> shattered;
 // Buildings a row could not be replayed on (Tick): destroyed whole by the native here; their later rows are dropped.
 std::set<std::uint64_t> abandoned;
+// The room's origin moved (origin_shift.h): the host's journal, a guest's rows waiting for their building.
+OriginShiftHook originShift([](const float* off) noexcept {
+    {
+        const std::lock_guard<std::mutex> guard(lock);
+        journal.MoveOrigin(off);
+    }
+    for(auto& row:pending)MoveChange(row.second.state,off);
+    for(Change& c:pushed)MoveChange(c,off);
+});
 
 // The parts a shatter took out of a group row (false: nothing of it left).
 bool WithoutShattered(std::uint64_t building,Group& g) {

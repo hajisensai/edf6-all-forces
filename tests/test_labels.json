@@ -6721,6 +6721,7 @@
   },
   "map_signal": {
    "labels": [
+    "plugin-core",
     "plugin-native",
     "plugin-support"
    ],
@@ -8051,6 +8052,32 @@
     "tools/terrain_check.py"
    ]
   },
+  "origin_shift": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "origin_shift_guard": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "test-data"
+   ],
+   "scripts": [
+    "tests/origin_shift_guard.py",
+    "tests/origin_state_scan.py"
+   ]
+  },
   "outfit41": {
    "labels": [
     "plugin-core",
@@ -9193,6 +9220,30 @@
     "test-data"
    ],
    "scripts": []
+  },
+  "render_arrays_check": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "render_arrays_sigs": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "test-data"
+   ],
+   "scripts": [
+    "tests/render_arrays_sig_audit.py"
+   ]
   },
   "render_record": {
    "labels": [

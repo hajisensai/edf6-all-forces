@@ -20,6 +20,7 @@
 // the farther it is; past it the listener's answer is the stand-in.
 #include "blast_propagation.h"
 #include "heli.h"
+#include "origin_shift.h"
 #include "plugin_log.h"
 #include "scene.h"
 #include "terrain_destruct.h"
@@ -507,6 +508,17 @@ void Reset() noexcept {
     raySets.clear();
     gridSets.clear();
 }
+namespace {
+// The origin moved: a trace is of the ground where it was (its rays, its grid, what the worker reads this moment), so none is
+// moved: every one is dropped. Who still waits for an answer begins its own again (blast_wave.cpp, blast_present.cpp,
+// blastsound.cpp). Only the listener's place is kept.
+OriginShiftHook originShift([](const float* off) noexcept {
+    Reset();
+    AcquireSRWLockExclusive(&stateLock);
+    AddOffset(listener,off);
+    ReleaseSRWLockExclusive(&stateLock);
+});
+}  // namespace
 }  // namespace blastprop
 
 void SetBlastListener(const float pos[3]) noexcept {

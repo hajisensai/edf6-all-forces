@@ -39,6 +39,7 @@
 #include "net_object_resolve.h"
 #include "plugin_net.h"
 #include "airdrop_protocol.h"
+#include "origin_shift.h"
 #include <cstring>
 #include <cwchar>
 
@@ -89,6 +90,26 @@ Drop drops[kDrops]{};
 airdrop_net::Pending pending[airdrop_net::kPending]{};   // a guest's releases heard before their drop was made
 airdrop_net::Told told;   // the host's releases, sent again to a peer whose session is new (airdrop_protocol.h Told)
 airdrop_net::Settled settled;   // a guest's drops let go: a release for one of them dropped (airdrop_protocol.h Settled)
+// The room's origin moved: the drops' points, the releases heard before their drop, and the releases kept for a new peer
+// (their bytes hold a place; Retained::ResendTo would send them labelled with the new origin).
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(Drop& d:drops)if(d.phase!=Phase::free)AddOffset(d.target,off);
+    for(auto& p:pending)if(p.used)AddOffset(p.msg.pos,off);
+    const ULONGLONG now=GameMs();
+    airdrop_net::Msg kept[airdrop_net::kPending]{};
+    int n=0;
+    told.Each(now,[&](const void* bytes,std::size_t size) noexcept {
+        if(n<airdrop_net::kPending && airdrop_net::Decode(bytes,size,kept[n]))++n;
+    });
+    told.Reset();
+    for(int i=0;i<n;++i) {
+        AddOffset(kept[i].pos,off);
+        unsigned char bytes[airdrop_net::kWire]{};
+        // Its time counts again from here (a row does not tell its own): a resend to a guest that let go is dropped (Settled).
+        if(airdrop_net::Encode(kept[i],bytes,sizeof(bytes)))
+            told.Keep(kept[i].carrier,bytes,sizeof(bytes),now,airdrop_net::kToldMs);
+    }
+});
 unsigned netLogs=0;
 // AirdropTest (tests only): the vehicle delivered last, the player put into it kTestBoardMs after (BoardingRequest, the
 // boarding gun's path: the stock board button), once.

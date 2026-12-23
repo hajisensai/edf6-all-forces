@@ -29,7 +29,7 @@ def good() -> list[str]:
             '[00:00:30] SWPTEST walker id=12 arrived=1 lost=0 ordered=1 ms=25000 left=3.9 points=900 inside=0 deepest=-0.70 navmesh=700 grid=0',
             '[00:00:30] SWPTEST path asked=2 walkers=4 arrived=4 lost=0 points=3600 inside=0']
     commit = 4000.0
-    for lap in range(1, 10):
+    for lap in range(1, 13):
         commit += 62.0 if lap == 3 else 0.2   # the one-time step
         rows.append(f'[00:01:{lap:02d}] SWMEM phase=lap n={lap} secs=27.0 s=10800 commit={commit:.1f} grew=0.2 pubs=4')
     rows += [
@@ -110,7 +110,7 @@ def broken(what, change):
     rows = good()
     rows = change(rows)
     res = verdict(rows)
-    check(not res['ok'], f'{what} fails ({"; ".join(res["why"])[:120]})')
+    check(res['why'], f'{what} fails ({"; ".join(res["why"])[:120]})')
 
 
 def replace(old, new):
@@ -219,9 +219,9 @@ check(not r['ok'] and not r['why'] and len(r['invalid']) == 1 and '1890.0 withou
       f'over the limit, not by the workers, on an overloaded machine: neither passed nor failed, {r}')
 broken('the same frames on a machine nobody else had anything to do on', quiet(NOT_OURS))
 
-# Runs 14 and 15 of 2026-12-23: whole hours of flight void for a window or three of other processes' making. Nine laps of 60 s, a window
-# every 10 s; the one 20 s into the sixth over the limit on an overloaded machine.
-def flown(at=(5, 20), over=(), laps=9, held=0, beside=0, more='', waits=True, load='others_cpu=97 others_cpu_peak=100', none=()):
+# Runs 14 and 15 of 2026-12-23: whole hours of flight void for a window or three of other processes' making. Thirteen laps of 60 s (the memory wants
+# twelve whole ones), a window every 10 s, but 20 s into a lap in the first nine alone; the one 20 s into the sixth over the limit on an overloaded machine.
+def flown(at=(5, 20), over=(), laps=13, held=0, beside=0, more='', waits=True, load='others_cpu=97 others_cpu_peak=100', none=()):
     rows = [r for r in good() if 'SWMEM phase' not in r]
     clock = lambda s: f'[01:{s // 60:02d}:{s % 60:02d}.000]'   # noqa: E731
     out = []
@@ -229,7 +229,7 @@ def flown(at=(5, 20), over=(), laps=9, held=0, beside=0, more='', waits=True, lo
         for s in range(10, 61, 10):
             t = 60 * lap + s
             bad = (lap, s) == at or (lap, s) in over
-            if s == 20 and lap in none:
+            if s == 20 and (lap in none or lap > 8):
                 continue
             slow = f'slow=9 slow_tick=0 slow_worker=0 worker_frames=9 {load} slow_ms=900 slow_held=0 p99_free=70.0 slow_unseen_ms=0 tick_held_ms=0.0 feet_ms=0.0{more}'
             out.append(f'{clock(t)} SWPTEST frames n=600 p50=17.5 p99={70.0 if bad else 20.0 + lap} max=99.0 tick_p99_us=900 tick_max_us=990 tick_cpu_p99_us=800 '
@@ -306,7 +306,8 @@ r = pa.analyze(pa.this_run(window('tick_p99_us=900', 'tick_cpu_p99_us=700', LOAD
 check(r['ok'] and not r['invalid'], 'within the limit on an overloaded machine passes')
 broken('bodies left after teardown', replace('props=10 ms=300 own_bodies=0', 'props=10 ms=300 own_bodies=3'))
 broken('obstacles not released', replace('obstacles_live=11 obstacles_in=32', 'obstacles_live=10 obstacles_in=32'))
-PRAGUE = (9974.0, 9964.7, 9967.4, 9970.1, 9972.4, 9974.2, 9975.4, 9975.0)   # run 10 of 2026-12-23, the commit at each lap's end
+# Run 10 of 2026-12-23, the commit at each lap's end, going on as it went for the laps a verdict takes.
+PRAGUE = (9974.0, 9964.7, 9967.4, 9970.1, 9972.4, 9974.2, 9975.4, 9975.0, 9977.7, 9979.4, 9980.6, 9982.2)
 
 
 def _laps(commits, used=None, heap=2600.0):
@@ -324,16 +325,30 @@ def _laps(commits, used=None, heap=2600.0):
 
 
 broken('run 10\'s laps with no word of what is in use', _laps(PRAGUE))
-broken('run 10\'s laps, what is in use flat: the free room still 1.5 MB a lap in the later half', _laps(PRAGUE, [9900.0] * 8))
-LEVELS = (9974.0, 9964.7, 9968.7, 9971.7, 9973.2, 9973.9, 9974.2, 9974.4)
-levels = verdict(_laps(LEVELS, [9900.0] * 8)(good()))
+broken('run 10\'s laps, what is in use flat: the free room still growing in the later half', _laps(PRAGUE, [9900.0] * 12))
+LEVELS = (9974.0, 9964.7, 9968.7, 9971.7, 9973.2, 9973.9, 9974.2, 9974.4, 9974.4, 9974.6, 9974.5, 9974.6)
+levels = verdict(_laps(LEVELS, [9900.0] * 12)(good()))
 check(levels['ok'] and any('held at each lap\'s end: obstacles 300 300' in n for n in levels['notes']),
       'laps with what is in use flat and the free room levelling off pass: ' + '; '.join(levels['why']))
-broken('the same laps, what is in use growing', _laps(PRAGUE, [9900.0 + 2.0 * k for k in range(8)]))
-broken('the heap\'s free room growing on and on', _laps([9900.0 + 2.0 * k for k in range(8)], [9900.0] * 8))
-broken('the same with one low reading at the end', _laps([9900.0 + 2.0 * k for k in range(7)] + [9910.0], [9900.0] * 8))
+broken('the same laps, what is in use growing', _laps(PRAGUE, [9900.0 + 2.0 * k for k in range(12)]))
+broken('the heap\'s free room growing on and on', _laps([9900.0 + 2.0 * k for k in range(12)], [9900.0] * 12))
+broken('the same with one low reading at the end', _laps([9900.0 + 2.0 * k for k in range(11)] + [9918.0], [9900.0] * 12))
 broken('a lap that does not say what is in use, the commit growing', lambda rows: [
-    r.partition(' heap=')[0] if 'phase=lap n=5 ' in r else r for r in _laps(PRAGUE, [9900.0] * 8)(rows)])
+    r.partition(' heap=')[0] if 'phase=lap n=5 ' in r else r for r in _laps(PRAGUE, [9900.0] * 12)(rows)])
+# Run 17 of 2026-12-23, 88 km: eight laps, the commit a step of 16.8 MB up in the sixth (the probe's own table, heap_trace.h Reserve) and
+# flat but for it. Eight say nothing either way; the same with the laps a verdict takes passes, and growing on after the step does not.
+RUN17 = (10022.2, 10016.9, 10016.7, 10020.6, 10022.5, 10039.3, 10041.1, 10040.1)
+USED17 = (9808.2, 9800.7, 9800.2, 9801.2, 9802.2, 9819.1, 9819.5, 9817.7)
+short = verdict(_laps(RUN17, USED17)(good()))
+check(not short['why'] and not short['ok'] and any('memory not judged: 6 lap-to-lap changes < 10' in w for w in short['invalid']),
+      f'run 17\'s eight laps are INVALID, no verdict: {short["why"]} {short["invalid"]}')
+eleven = verdict(_laps((*RUN17, 10040.4, 10040.6, 10040.9), (*USED17, 9817.8, 9817.9, 9818.0))(good()))
+check(eleven['invalid'] and not eleven['why'], 'one lap short of enough: INVALID')
+whole = verdict(_laps((*RUN17, 10040.4, 10040.6, 10040.9, 10041.0), (*USED17, 9817.8, 9817.9, 9818.0, 9818.0))(good()))
+check(whole['ok'], 'one step in twelve laps is no growth: ' + '; '.join(whole['why'] + whole['invalid']))
+RISING = (*RUN17, *(10040.1 + 3.0 * k for k in range(1, 5)))
+on = verdict(_laps(RISING, (*USED17, *(9817.7 + 0.1 * k for k in range(1, 5))))(good()))
+check(any('the memory committed grows on: ' in w and 'free room +' in w for w in on['why']), f'the row says what grew, and which part of it: {on["why"]}')
 
 
 broken('obstacles not in the AI world', replace('held=26 in_world=26', 'held=26 in_world=3'))
@@ -373,7 +388,8 @@ broken('a registration without its item', replace('reg_orphans=0', 'reg_orphans=
 broken('the registrations and the id index apart', replace('reg_ids=12', 'reg_ids=13'))
 broken('collapse states past the registrations', replace('collapse_states=2', 'collapse_states=90'))
 broken('a summary without its registration counts', replace(' regs=12 reg_ids=12 reg_orphans=0 probe_regs=0 collapse_states=2', ''))
-broken('too few laps', lambda rows: [x for x in rows if 'SWMEM' not in x or ' n=1 ' in x or ' n=2 ' in x])
+few = verdict([x for x in good() if 'SWMEM' not in x or ' n=1 ' in x or ' n=2 ' in x])
+check(few['invalid'] and not few['ok'] and not few['why'], 'too few laps: INVALID')
 broken('a stuck block', replace('stuck=0', 'stuck=1'))
 broken('the probe destroyed fewer than asked', replace('armed destroyed=2', 'armed destroyed=1'))
 

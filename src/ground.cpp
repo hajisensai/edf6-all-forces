@@ -34,6 +34,7 @@
 #include "damagestats.h"
 #include "mapcmd.h"
 #include "npcai.h"
+#include "origin_shift.h"
 #include "layout.h"
 #include "memory.h"
 #include "online_authority.h"
@@ -89,6 +90,10 @@ struct Robo {
     Command cmd;            // a map command (GroundCommand, mapcmd.cpp): guard puts its leader on the point
 };
 Robo robos[16]{};
+// The room's origin moved: a unit's order from the map keeps its point (origin_shift.h).
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(auto& r:robos)if(r.ref && mapcmd::PointOrder(r.cmd.order))AddOffset(r.cmd.at,off);
+});
 constexpr ULONGLONG kStaleMs=2000;   // a crawler driven every frame; one not driven this long is gone (or not NPC-driven)
 ULONGLONG fullLoggedAt=0;
 

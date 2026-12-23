@@ -340,6 +340,13 @@ void MoveGameSide(const float* off,Moved& m,bool withArea) noexcept {
         p[0]+=off[0];p[1]+=off[1];p[2]+=off[2];
         ++m.roots;
     });
+    // The lock points' aims: the game makes each anew from its object at that object's update, later this tick. Until then they are
+    // read as they stand (streamworld.cpp AddUnits laid a block 8 km off for each move of the origin, 15 ms a time).
+    VisitLockPoints([](void* by,const void*,const float* aim) {
+        const float* const d=static_cast<const float*>(by);
+        float* const q=const_cast<float*>(aim);
+        q[0]+=d[0];q[1]+=d[1];q[2]+=d[2];
+    },const_cast<float*>(off));
     for(int i=0;i<kCameraCount;++i) {
         unsigned char* const cam=Camera(i);
         if(!cam)continue;
@@ -559,7 +566,10 @@ void PlaceStep() noexcept {
     std::memcpy(p,human+kPosition,12);
     const float a[3]={p[0]+kTankAhead,p[1]+50.0f,p[2]},b[3]={p[0]+kTankAhead,p[1]-200.0f,p[2]};
     float hit[3];
-    if(MapFixedRay(a,b,hit)<0.0f){Stop("no ground 20 m beside the player");return;}
+    if(MapFixedRay(a,b,hit)<0.0f) {   // a block laid this tick is hit from the next physics step on
+        if(GameMs()-run.since>kSceneMs)Stop("no ground 20 m beside the player within 60 s");
+        return;
+    }
     std::memcpy(run.place,hit,12);
     run.before.clear();
     ForEachGameObject(false,[&](unsigned char* o,bool is) noexcept { if(is)run.before.push_back(o); });
@@ -629,6 +639,24 @@ void WaitStep() noexcept {
 }
 }  // namespace
 
+// Whose the first body outside the box is: the object nearest its box's middle, by its vtable, and how far off it is.
+static void SayOutside(const Oob& o) noexcept {
+    if(!o.out || o.first<0)return;
+    float mid[3];
+    for(int k=0;k<3;++k)mid[k]=0.5f*(o.firstLo[k]+o.firstHi[k]);
+    const unsigned char* best=nullptr;
+    float bestD=INFINITY;
+    ForEachGameObject(false,[&](unsigned char* g,bool is) noexcept {
+        if(!is)return;
+        const float* const p=reinterpret_cast<const float*>(g+kPosition);
+        const float d=std::hypot(p[0]-mid[0],p[1]-mid[1],p[2]-mid[2]);
+        if(d<bestD){bestD=d;best=g;}
+    });
+    Log("SWORIGIN outside: %u bodies, the first %d flags=0x%X box=(%.1f,%.1f,%.1f..%.1f,%.1f,%.1f) nearest object=0x%llX %.1f m off",o.out,o.first,
+        o.firstFlags,o.firstLo[0],o.firstLo[1],o.firstLo[2],o.firstHi[0],o.firstHi[1],o.firstHi[2],
+        best ? static_cast<unsigned long long>(At<std::uintptr_t>(best,0)-reinterpret_cast<std::uintptr_t>(image)) : 0ull,bestD);
+}
+
 bool StreamWorldShiftReady() noexcept { return PrintsOk() && Holder(0)!=nullptr; }
 
 // `keepBox`: the worlds' boxes stay round the new origin (the runtime's); false: they go with everything, the move area too (the
@@ -664,7 +692,9 @@ static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox) noexce
     TellOriginShifted(by);
     if(done) {
         done->us=UsSince(t0);done->objects=m.roots;done->rounds=m.rounds;done->kept=m.kept;done->boxes=m.boxes;
-        done->out=OobOf(holders[0]).out;
+        const Oob o=OobOf(holders[0]);
+        done->out=o.out;
+        SayOutside(o);
     }
     return true;
 }

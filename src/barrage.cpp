@@ -21,6 +21,7 @@
 // caller's machine alone (ShellMake: OnlineShotCounts). The guided rockets' aims are this machine's nearest enemies to the
 // mark (each machine's own view of them).
 #include "objref.h"
+#include "origin_shift.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
 #include "scene.h"
@@ -105,6 +106,14 @@ struct Show {
     bool refused=false;                // a round could not be fired: said once
 };
 Show shows[kMaxShows];
+// The room's origin moved: the rounds' paths move with it (a round in flight is steered to the next point of its path).
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(Show& s:shows)if(s.on)for(int i=0;i<s.n;++i) {
+        Round& r=s.rounds[i];
+        AddOffset(r.from,off);AddOffset(r.to,off);
+        r.cruiseY+=off[1];r.popY+=off[1];
+    }
+});
 void Clear(Show& s) noexcept { s=Show{}; }   // out of the __try functions (C2712: Show holds a WeakRef)
 // What each slot's mark stands for: the show and its round, and the game frame the round left.
 struct Slot { std::int16_t show=-1,round=-1; ULONGLONG launched=0; };

@@ -13,6 +13,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -646,6 +647,54 @@ class Shots(unittest.TestCase):
                     built[m] = (90 + exposure + rng.integers(16, 60, int(m.sum())))[:, None]
                 v = bs.photo_verdict(bs.photo_scores(tris, empty, built, shot))
                 self.assertEqual(v[0], want, (exposure, v))
+
+    def test_photo_in_the_sun(self) -> None:
+        # 2026-12-24, run 20: the first row on the real ground (the ones before stood on a parked block 600 m down) cast shadows. The
+        # shadow lay in the other turns' silhouettes: slot 3's right building got a lead of 0.034, unclear, and the stage failed.
+        bs = self.bs
+        tris = self.tris['sample:l']
+        pos = (100.0, 0.0, 50.0)
+        shot = bs.Shot('built', 0, 'x', 90.0, pos, _view_proj(np.array([100.0, 70.0, 100.0]), np.array([100.0, 6.0, 50.0])))
+        size = (640, 360)
+        rng = np.random.default_rng(1)
+        empty = np.clip(np.array([110, 125, 70]) + rng.integers(-15, 16, (size[1], size[0], 1)), 0, 255).astype(np.uint8)
+        sils = [bs.silhouette(tris, m, pos, shot.vp, size) for m in bs.hypotheses(90.0).values()]
+        every = np.logical_or.reduce(sils)
+        for truth, want in ((bs.yaw_matrix(90.0), 'ok'), (bs.yaw_matrix(-90.0), 'wrong'), (None, 'unclear')):
+            m = bs.silhouette(tris, truth, pos, shot.vp, size) if truth is not None else np.zeros(size[::-1], bool)
+            built = empty.copy()
+            shade = every & (np.arange(size[0]) > size[0] // 2)      # the sun from the left
+            built[shade] = (empty[shade] * 0.65).astype(np.uint8)
+            built[m] = (190, 185, 175)
+            v = bs.photo_verdict(bs.photo_scores(tris, empty, built, shot))
+            self.assertEqual(v[0], want, v)
+
+    def judged_photo(self, scores: dict[str, float], survey_ok: bool = True) -> dict:
+        """judge() of one built slot whose photo scored `scores`."""
+        bs = self.bs
+        with tempfile.TemporaryDirectory() as d:
+            photo = os.path.join(d, 'p.png')
+            with open(photo, 'wb') as f:
+                f.write(b'x')
+            shots = [bs.Shot(label, 1, 'a', 0.0, (0.0, 0.0, 0.0), None, photo=photo) for label in ('empty', 'built')]
+            surveys = {('built', 1): bs.Survey(0.0, 0.0, 1.0, {})}
+            flat = np.zeros((4, 4, 3), np.uint8)
+            survey = {bs.EXPECTED: 1.0, 'rot90/+yaw': 0.5} if survey_ok else {bs.EXPECTED: 0.5, 'rot90/+yaw': 1.0}
+            with mock.patch.multiple(bs, parse=lambda _rows: (surveys, shots), survey_scores=lambda *_a: survey, survey_summary=lambda *_a: {},
+                                     view_error=lambda _s: None, load_rgb=lambda _p: flat, photo_scores=lambda *_a: scores,
+                                     roof_clipped=lambda *_a: 0.0, collapse=lambda _rows: None):
+                return bs.judge([], {'a': np.zeros((1, 3, 3))})
+
+    def test_a_photo_that_settles_nothing_is_void_not_wrong(self) -> None:
+        bs = self.bs
+        self.assertTrue(self.judged_photo({bs.EXPECTED: 0.95, 'rot90/+yaw': 0.6})['ok'])
+        void = self.judged_photo({bs.EXPECTED: 0.95, 'rot90/+yaw': 0.92})
+        self.assertTrue(void['void'] and not void['ok'] and 'lead 0.030' in void['invalid'][0], void)
+        # a failure all the same: hardly a building in the picture, another turn fits better, or the collision stands wrong
+        for scores, survey in (({bs.EXPECTED: 0.5, 'rot90/+yaw': 0.48}, True), ({bs.EXPECTED: 0.92, 'rot90/+yaw': 0.95}, True),
+                               ({bs.EXPECTED: 0.5, 'rot90/+yaw': 0.95}, True), ({bs.EXPECTED: 0.95, 'rot90/+yaw': 0.92}, False)):
+            got = self.judged_photo(scores, survey)
+            self.assertFalse(got['ok'] or got.get('void'), (scores, survey, got))
 
     def test_roof_overexposure_and_rubble(self) -> None:
         bs = self.bs

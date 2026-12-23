@@ -14,6 +14,7 @@
 #include "memory.h"
 #include "nav_changes.h"
 #include "objref.h"
+#include "origin_shift.h"
 #include "plugin_log.h"
 #include "scene.h"
 #include <atomic>
@@ -255,6 +256,25 @@ Vec3 V(const float (&v)[3]) {return {v[0],v[1],v[2]};}
 // one tick. Accumulate their XZ footprints by placement, never from DrawUnit or each physics substep.
 struct NavArea { Vec3 lo{INFINITY,INFINITY,INFINITY},hi{-INFINITY,-INFINITY,-INFINITY}; };
 std::unordered_map<unsigned,NavArea> navAreas;
+// The room's origin moved (origin_shift.h): the falling groups with the poses their parts were placed at, what is drawn
+// of them, and the footprints not yet told to the navigation. Parts, obstacles and pivotArm are the building's own frame.
+OriginShiftHook originShift([](const float* off) noexcept {
+    const Vec3 d{off[0],off[1],off[2]};
+    std::lock_guard<std::recursive_mutex> lock(stateLock);
+    for(Island& g:islands) {
+        g.placement=g.placement+d;g.origin=g.origin+d;g.floor+=d.y;
+        g.motion.centre=g.motion.centre+d;
+        g.motion.pivotWorld=g.motion.pivotWorld+d;
+        g.motion.turnPivot=g.motion.turnPivot+d;
+        g.sink.from+=d.y;g.sink.to+=d.y;
+        g.net.sample.origin=g.net.sample.origin+d;g.net.sample.centre=g.net.sample.centre+d;
+        for(Part& p:g.parts)for(Binding& b:p.bodies)b.pos=b.pos+d;
+        for(Part& p:g.attachments)for(Binding& b:p.bodies)b.pos=b.pos+d;
+    }
+    for(auto& a:navAreas){a.second.lo=a.second.lo+d;a.second.hi=a.second.hi+d;}
+    std::lock_guard<std::mutex> drawn(drawLock);
+    for(auto& draw:draws){draw.second.from=draw.second.from+d;draw.second.to=draw.second.to+d;}
+});
 void MarkArea(unsigned record,Vec3 centre,Vec3 half) {
     const auto lo=centre-half,hi=centre+half;
     if(!Finite(lo) || !Finite(hi))return;

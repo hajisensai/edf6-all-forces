@@ -17,6 +17,7 @@
 #include "scene.h"
 #include "strikes.h"
 #include "soldier_identity.h"
+#include "origin_shift.h"
 #include <cmath>
 #include <cstring>
 
@@ -95,6 +96,14 @@ struct Light {
     shapes::Handle aim[barrage::kEtherPillars],beam[barrage::kEtherPillars];
 };
 Light lights[kShows];
+// The room's origin moved: the positions kept here over a frame move with it.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(Light& l:lights)if(l.on)for(int i=0;i<l.n;++i) {
+        Round& r=l.rounds[i];
+        AddOffset(r.from,off);AddOffset(r.to,off);
+        r.cruiseY+=off[1];r.popY+=off[1];
+    }
+});
 bool saidOff=false;
 
 float Seconds(int frames) noexcept { return static_cast<float>(frames)/kFps; }

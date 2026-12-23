@@ -22,6 +22,7 @@
 #include "jetaudio.h"
 #include "memory.h"
 #include "npc_mark.h"
+#include "origin_shift.h"
 #include "player_name.h"
 #include "support_net.h"
 #include "support_soldier.h"
@@ -53,6 +54,12 @@ struct Tracked {
 Tracked tracked[kMaxPeers+1]{};
 qmark_net::Link link;                 // the room's sender and receiver (qmark_protocol.h; tests/netbus_test.cpp runs it too)
 const qmark_net::Inbox& inbox=link.Received();
+// The room's origin moved: this machine's point and the teammates' marks with it (origin_shift.h).
+OriginShiftHook originShift([](const float* off) noexcept {
+    if(ownPoint.on)AddOffset(ownPoint.at,off);
+    for(auto& t:tracked)if(t.enemy)AddOffset(t.enemyAt,off);
+    link.MoveOrigin(off);
+});
 std::uint32_t runOrigin=1;             // the next run's (ResetQMarkNetwork)
 
 // The HUD's copy.

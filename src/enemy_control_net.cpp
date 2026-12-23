@@ -18,6 +18,7 @@
 #include "config.h"
 #include "plugin_log.h"
 #include "netprobe.h"
+#include "origin_shift.h"
 
 namespace crew {
 namespace {
@@ -54,6 +55,13 @@ struct PoseSample {
     unsigned invalid=0;
 };
 PoseSample poseSamples[enemy_control::kMaxControllers]{};
+// The room's origin moved: the positions kept here over a frame move with it.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(PoseSample& sample:poseSamples)if(sample.lease) {
+        sample.send.MoveOrigin(off);sample.track.MoveOrigin(off);
+        if(sample.hasApplied)AddOffset(sample.applied.position,off);
+    }
+});
 std::uint64_t networkNow=0;
 const ep::LeaseView* Lease(std::uint64_t id) noexcept;
 void PrunePoses() noexcept {

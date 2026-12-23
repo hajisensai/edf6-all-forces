@@ -15,6 +15,7 @@
 #include "scopereticle.h"
 #include "memory.h"
 #include "scene_object.h"
+#include "origin_shift.h"
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -62,6 +63,18 @@ struct Root {
 struct Roster {unsigned count=0;unsigned char* links[kMaxPods]{};unsigned char* bodies[kMaxPods]{};std::uint64_t attached=0,pending=0;};
 struct DropScope {Ref root{};unsigned char* first=nullptr;float point[4]{};bool captured=false,invalid=false;};
 Root roots[kMaxRoots]{};DropScope* dropping=nullptr;
+// The room's origin moved: the positions kept here over a frame move with it.
+OriginShiftHook originShift([](const float* off) noexcept {
+    // Kind 1's rows carry no point: they stay zero.
+    const auto event=[off](Event& e) noexcept {
+        for(unsigned i=0;i<e.count && i<kBatch;++i)if(e.rows[i].point[3]==1.0f)AddOffset(e.rows[i].point,off);
+    };
+    for(Root& r:roots)if(r.ref.object) {
+        for(Memo& m:r.memo)if(m.scheduled)AddOffset(m.point,off);
+        event(r.last);
+        for(unsigned i=0;i<r.count;++i)event(r.queue[(r.head+i)%kQueued]);
+    }
+});
 unsigned char* admittedImage=nullptr;bool hookInstalled=false;
 struct HookPatch {unsigned char* site=nullptr;unsigned char original[5]{},patched[5]{};bool owned=false;};
 HookPatch hookPatch{};

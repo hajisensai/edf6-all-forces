@@ -52,6 +52,7 @@
 #include "fp_view.h"
 #include "heli.h"
 #include "edf_layout.h"
+#include "origin_shift.h"
 #include "plugin_log.h"
 #include "memory.h"
 #include <cstring>
@@ -117,6 +118,11 @@ struct Root {
 // (as frame_rate_objects.cpp's kMostGap); a longer gap starts a new pair.
 constexpr std::uint32_t kMostRootGap=3;
 Root root;
+// The room's origin moved (origin_shift.h): the steps the next blend starts from. `shown` lives within a frame. Game thread.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(Camera& c:cameras)if(c.camera){AddOffset(c.prev+12,off);AddOffset(c.cur+12,off);}
+    if(root.samples>0){AddOffset(root.prev+12,off);AddOffset(root.cur+12,off);}
+});
 // The poses a frame without ticks wrote: the instance, its pose array and count, where its copies start.
 struct Posed { const unsigned char* inst; float* pose; std::uint64_t count; std::size_t at; };
 std::vector<Posed> posed;

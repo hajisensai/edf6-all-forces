@@ -86,6 +86,9 @@ struct Gunner {
     bool switchHeld;             // the switch key / LB down last frame
     GunnerReadout hud;
 } gunner{};
+OriginShiftHook gunnerShift([](const float* off) noexcept {
+    if(gunner.ref){AddOffset(gunner.home,off);AddOffset(gunner.centre,off);}
+});
 
 bool GunshipSeats(const unsigned char* v) noexcept {
     if(BodyOf(v)!=PluginBody::jet || SeatCount(v)<=kGunnerSeat)return false;

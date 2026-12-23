@@ -58,6 +58,7 @@
 #include "room_pack.h"
 #include "map.h"
 #include "nav_changes.h"
+#include "origin_shift.h"
 #include "plume_logic.h"
 #include <Windows.h>
 #include <malloc.h>
@@ -689,6 +690,16 @@ struct Muted { float centre[3]; ULONGLONG frame; };
 std::vector<Muted> muted;
 constexpr ULONGLONG kMutedFrames=3;
 constexpr float kMutedReach=0.1f;   // m: the bullet's centre against the asked one (a still bullet moves 0.001 m a frame)
+// The room's origin moved (origin_shift.h): what was heard and not yet dug. The placed pieces, their craters and scars are
+// an ordinary map's, whose origin never moves (a streamed map has no .DESTRUCT: tools/make_destruct_data.py).
+OriginShiftHook originShift([](const float* off) noexcept {
+    AcquireSRWLockExclusive(&heardLock);
+    for(Heard& h:heard)AddOffset(h.centre,off);
+    for(terraindig::Seen& s:seen)AddOffset(s.centre,off);
+    for(Melt& m:melts)AddOffset(m.centre,off);
+    for(Muted& m:muted)AddOffset(m.centre,off);
+    ReleaseSRWLockExclusive(&heardLock);
+});
 
 // --------------------------------------------------------------------------------------------------------- math
 void ToWorld(const float* m,const float* p,float* w) noexcept {

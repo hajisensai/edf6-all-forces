@@ -360,7 +360,8 @@ constexpr int kMaxJets=16;
 PJet jets[kMaxJets]{};
 // The room's origin moved: where each was last frame moves with it (else it flew kilometres in a frame).
 OriginShiftHook originShift([](const float* off) noexcept {
-    for(PJet& j:jets){AddOffset(j.prev,off);AddOffset(j.targetWas,off);AddOffset(j.orbitAt,off);}
+    for(PJet& j:jets)
+        for(float* p:{j.prev,j.targetWas,j.orbitAt,j.hail.stop,j.hail.touch,j.hail.bestStop})AddOffset(p,off);
 });
 
 bool flyOk=false;
@@ -1304,6 +1305,7 @@ void Proximity(PJet& j,const float* pos,float clear) noexcept {
 // (test hub #42, docs/feedback-2026-11-21-landing-slide.md).
 // `extending`: going straight on to have room to turn in (pjet_catch.h CatchAim).
 struct CatchFlight { const void* v; float target[3]; bool hasDoor=false,extending=false; } catchFlight{};
+OriginShiftHook catchShift([](const float* off) noexcept { if(catchFlight.v)AddOffset(catchFlight.target,off); });
 // The board press is retried; a refusal says which of the stock button's gates holds (docs/rescue-re.md: +0x128
 // bit 0, +0x5D0 bit 2, +0x39C) every kCatchSayMs.
 constexpr ULONGLONG kCatchSayMs=2000;

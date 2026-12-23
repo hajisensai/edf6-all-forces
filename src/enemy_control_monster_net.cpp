@@ -8,6 +8,7 @@
 #include "edf_layout.h"
 #include "memory.h"
 #include "lazy_rows.h"
+#include "origin_shift.h"
 #include <cstring>
 #include <limits>
 #include <initializer_list>
@@ -55,6 +56,10 @@ constexpr Sig kSigs[]={
     {0x244CB0,{0x48,0x89,0x5C,0x24,0x18,0x55,0x56,0x57,0x48,0x83,0xEC,0x20,0x0F,0xB7,0x41,0x10}},
 };
 IncrementalRows<Stream,kRoots> streams;unsigned char* admittedImage=nullptr;bool installed=false;
+// The room's origin moved: the events not sent yet move with it.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(Stream& s:streams)for(unsigned i=0;i<s.count;++i)MoveProjectileSample(s.queue[(s.head+i)%kQueued].sample,off);
+});
 template<class T>T Fn(unsigned rva) noexcept {
 #ifdef ENEMY_CONTROL_MONSTER_NET_TEST
     return reinterpret_cast<T>(MonsterNetTestFunction(rva));

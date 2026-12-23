@@ -79,6 +79,7 @@
 #include "map_enemy_ui.h"
 #include "focus_nav.h"
 #include "march_pace.h"
+#include "origin_shift.h"
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -1410,6 +1411,21 @@ namespace {
 struct UnitQueue { mapcmd::UnitRef unit; ObjRef requester; mapcmd::Waypoints w; };
 UnitQueue unitQueues[kCmdUnits]{};
 Entry authorityList[kCmdUnits];   // the authority's own listing (a network request, the tick): never the map's Game
+// The room's origin moved: the points the map holds over a frame, the paced marches' and the Shift queues' with it
+// (origin_shift.h).
+OriginShiftHook originShift([](const float* off) noexcept {
+    if(game.runStarted)AddOffset(game.runStart,off);
+    if(game.rStartOk)AddOffset(game.rStart,off);
+    if(game.cardCentre)AddOffset(game.cardCentreAt,off);
+    if(game.hover)AddOffset(game.hoverAt,off);
+    if(game.rightLine){AddOffset(game.lineFrom,off);AddOffset(game.lineTo,off);}
+    for(auto& p:paced)if(p.m.active)AddOffset(p.at,off);
+    for(auto& q:unitQueues) {
+        if(!q.w.active)continue;
+        AddOffset(q.w.issued.at,off);
+        for(int i=0;i<q.w.n;++i)AddOffset(q.w.next[i].at,off);
+    }
+});
 
 UnitQueue* QueueFor(const mapcmd::UnitKey& top,bool make) noexcept {
     if(!top.obj)return nullptr;

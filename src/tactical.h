@@ -58,6 +58,18 @@ inline void ResetTactical() noexcept {
     tactic::Clear(state.ledger);tactic::Clear(state.help);
     if(teamRows.Allocated())std::memset(static_cast<void*>(&teamRows[0]),0,sizeof(Team));
 }
+// The room's origin moved by `off` (npcai.cpp's origin_shift.h hook): the calls for help and the vehicles' back-off with it.
+inline void MoveOrigin(const float* off) noexcept {
+    const auto move=[off](float* p) noexcept { for(int i=0;i<3;++i)p[i]+=off[i]; };
+    Lock l(true);
+    for(int i=0;i<state.help.n;++i)move(state.help.h[i].at);
+    if(!teamRows.Allocated())return;
+    for(auto& b:teamRows[0].back) {
+        if(!b.v)continue;
+        if(b.at)move(b.enemy);
+        if(b.s.active)move(b.s.last);
+    }
+}
 // A hit this side's `shooter` landed on an enemy (damagestats.cpp NoteTactical): its output.
 inline void NoteDealt(const void* shooter,float damage,std::uint64_t now) noexcept {
     Team* t=TeamState();

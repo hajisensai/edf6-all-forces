@@ -29,6 +29,7 @@
 #include "hit_predict.h"
 #include "memo_epoch.h"
 #include "memory.h"
+#include "origin_shift.h"
 #include "edf/step_objects.h"
 #include "wasted_fire.h"
 #include "edf/hash_index.h"
@@ -327,6 +328,17 @@ private:
 };
 
 TargetPointCache targetPoints;
+
+// The room's origin moved (origin_shift.h): the targets' last places, the plans' ends (a plan's `aim` zero: not set) and
+// this step's lock points, read again. Game thread, as the rows.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(Watched& w:watched.row)if(w.used && w.at)AddOffset(w.pos,off);
+    for(Plan& p:plans.row)if(p.used) {
+        if(p.aimSet)AddOffset(p.aim,off);
+        AddOffset(p.from,off);
+    }
+    targetPoints.Clear();
+});
 
 // Observed this frame (`frame`: the memo epoch) unless it was already: its velocity over the time since it was last
 // seen, its position, its window (hitpredict::Observe). The one writer of a Watched. Null when unreadable.

@@ -67,6 +67,7 @@
 #include <unordered_map>
 #include <vector>
 #include "i18n.h"
+#include "origin_shift.h"
 
 namespace crew {
 namespace {
@@ -501,6 +502,17 @@ std::recursive_mutex lock;
 int shotCount[5]={},removedCount[5]={};   // bullets fired and parts removed, for the periodic line
 std::unordered_map<void*,Hull> hulls;
 std::unordered_map<void*,Part> parts;
+// The room's origin moved: the positions kept here over a frame move with it.
+OriginShiftHook originShift([](const float* off) noexcept {
+    std::lock_guard<std::recursive_mutex> hold(lock);
+    for(auto& kv:hulls) {
+        Hull& h=kv.second;
+        if(h.haveLast)AddOffset(h.lastPos,off);
+        if(h.death!=kDeathNone)AddOffset(h.deadPos,off);
+        if(h.moveInit){AddOffset(h.pos,off);AddOffset(h.point,off);}
+    }
+    for(auto& kv:parts)if(kv.second.haveLast)AddOffset(kv.second.lastPos,off);
+});
 
 // Liveness by the objects' own weak references (WeakRef), keyed by object. A deleted object (DeleteObject: bit 4 of +0x18)
 // stays allocated until the scene frees it, and only then does its destructor (slot 1, HullDtor / PartDtor) drop its record: in

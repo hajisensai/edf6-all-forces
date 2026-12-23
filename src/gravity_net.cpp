@@ -12,6 +12,7 @@
 #include <cstring>
 #include "plugin_log.h"
 #include "netprobe.h"
+#include "origin_shift.h"
 
 namespace crew {
 namespace {
@@ -92,6 +93,15 @@ struct In {
 In in[kMaxPeers+1]{};
 gravity_net::GrabInbox inbox;
 int logs=0;
+// The room's origin moved: the grabs held, in flight and waiting to be sent, both ways, with it.
+OriginShiftHook originShift([](const float* off) noexcept {
+    const auto target=[off](gravity::Target& t) noexcept { if(t.lastAtMs)AddOffset(t.lastAt,off); };
+    if(out.holding){target(out.t);gravity_net::MoveGrab(out.hold,off);}
+    for(int i=0;i<out.queued;++i)gravity_net::MoveGrab(out.queue[i],off);
+    if(out.flight.on){target(out.flight.t);gravity_net::MoveGrab(out.flight.g,off);}
+    for(In& r:in){target(r.t);target(r.flight);}
+    inbox.MoveOrigin(off);
+});
 
 // Whether peer `p`'s grab wins over this machine's on the same thing: a host's over its guests', else the lower PUID's
 // (every machine ranks the two the same way).

@@ -14,6 +14,7 @@
 // (soldier_mass.h SoldierKg); the other characters' estimates (gravity_logic.h FamilyKg). Setting a velocity wakes a sleeping body (docs/gravity-re.md §2.2).
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "gravity.h"
+#include "origin_shift.h"
 #include "body506.h"   // GameStep
 #include "memory.h"
 #include <cmath>
@@ -298,6 +299,11 @@ void Deal(const unsigned char* by,const float* at,float kg,float dv,float radius
 constexpr int kMostPending=16;
 struct PendingLaunch { Target t; float vel[3]{}; };
 PendingLaunch pending[kMostPending];
+// The room's origin moved: where an ownerless body was last seen, or it is taken for another one in its slot (Update).
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(auto& f:followed)if(f.t.lastAtMs)AddOffset(f.t.lastAt,off);
+    for(auto& p:pending)if(p.t.lastAtMs)AddOffset(p.t.lastAt,off);
+});
 
 void Step(Followed& f,ULONGLONG ms) noexcept {
     const Liveness l=Update(f.t);
