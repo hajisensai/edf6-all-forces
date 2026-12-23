@@ -307,6 +307,21 @@ def residue(profile: str, other: dict[str, str], stock_ids: list[str], ours: set
     return kept, wrong
 
 
+def pool_problems(root: str) -> list[str]:
+    """What is wrong with the block pool every place streams its ground through: its STREAM of this version, and the MAC, MAD and FMBs
+    those of the same install (each block parked in all of them where the STREAM says: streamworld.problems, of what is in Mods now)."""
+    import streamworld
+    name = streamworld.MAP_FILE.removesuffix('.MAC')
+    files = {}
+    for ours in (streamworld.STREAM_FILE, streamworld.MAP_FILE, streamworld.COLLISION_FILE, *map(streamworld.file_name, range(streamworld.POOL))):
+        there = ours.replace(name, streamworld.RANGE_MAP)
+        data = modfiles.read(os.path.join(root, 'Mods', 'MAP', there))
+        if data is None:
+            return [f'the block pool: no {there}']
+        files[ours] = data
+    return [f'the block pool: {line}' for line in streamworld.problems(files)]
+
+
 def verify(root: str) -> list[str]:
     """What is wrong with the real places in <root>/Mods: every place of the model pack whole and offered."""
     import bigworld_mission
@@ -340,6 +355,7 @@ def verify(root: str) -> list[str]:
             if checked[name] != (int(size), int(crc, 16)):
                 wrong.append(f'{place}: {name} is not what its PACKS lists')
     packs = {f'{n}.{kind}' for n in map_pack_index.packs(maps) for kind in ('MAC', 'RAB', 'MAD', 'IDX')}
+    wrong += pool_problems(root)
     wrong += [f'in no PACKS: {n}' for n in sorted(packs - listed)]
     for place, plan in plans.items():
         for rel, script in bigworld_mission.files(place, plan).items():

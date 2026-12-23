@@ -249,6 +249,7 @@ python tools/install_acceptance.py restore                                     #
 ```
 
 - `--profile DIR`：从一份装好的 `Mods` 开始，**改名放进去并用掉**，要和游戏同盘；卸载开始前失败或中断就放回原处，可以再用。旧版的 = 测升级：旧版登记过的文件卸载后一个都不许剩；没登记的按玩家自己的核对，逐字节不变。上次 `--keep` 留下的 = 热装。
+- 装完还核对块池（`pool_problems`）：`AF_STREAM_RANGE` 的 STREAM 是当前版本，MAC、MAD 里每一块的位置与它一致，即三者出自同一次安装。旧块池（STREAM 版本 2）的插件日志是 `unusable (version is not the runtime's …)`。
 - 冷装不占游戏目录：先在替身目录（大归档用符号链接指向真实文件，`--game` 指过去，`LOCALAPPDATA`、`EDF6_QUEUE_DIR` 另设）跑，用 `--keep` 留下 profile，再拿它在真目录热跑。`EDF6_INSTALL_CACHE` 指向替身那份每图缓存。
 - 卸载按设计留下：武器表和五份武器文本（占位行，防止装备着的存档闪退）、首次备份、`.edf6vc_calls.json`、`.edf5campaign-legacy.json`；玩家在游戏里选的外观和预设（`.outfit41.ini`、`.presets.ini`）、自己放的录音、单独安装的陆舰包（`land-battleship`）和还记着它的台账。陆舰包的地图不要求等于装前字节：装卸会给所有地图加减托底层，只要求仍在、仍归它、与台账一致。
 - 实测（2026-12-23 / 24，替身目录，4 核低优先级，机器同时有别的重活）：

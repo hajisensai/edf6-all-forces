@@ -341,6 +341,22 @@ class Verify(unittest.TestCase):
             self.assertEqual(said(), ['SAKAE: EDF6BLD_SAKAE_0001.RAB is not what its PACKS lists'])
 
 
+    def test_a_block_pool_of_an_old_install_is_reported(self) -> None:
+        """The plugin refuses a STREAM of another version, and one whose blocks the MAC and MAD of another install put elsewhere."""
+        import streamworld
+        with tempfile.TemporaryDirectory() as root:
+            self.assertIn('AF_STREAM_RANGE.STREAM', ia.pool_problems(root)[0])
+            stream = streamworld.pack_stream()
+            for kind, data in (('STREAM', stream[:4] + b'\2' + stream[5:]), ('MAC', b'mac'), ('MAD', b'mad')):
+                modfiles.atomic_write(os.path.join(root, 'Mods', 'MAP', f'AF_STREAM_RANGE.{kind}'), data)
+            for k in range(streamworld.POOL):
+                modfiles.atomic_write(os.path.join(root, 'Mods', 'MAP', streamworld.file_name(k)), b'fmb')
+            self.assertIn('version 2', ia.pool_problems(root)[0])
+            modfiles.atomic_write(os.path.join(root, 'Mods', 'MAP', 'AF_STREAM_RANGE.STREAM'), stream)
+            with mock.patch.object(streamworld, 'problems', side_effect=lambda files: [f'{n} {files[n]!r}' for n in ('IG_HEIGEN601.MAC', 'IG_HEIGEN601.MAD')]):
+                self.assertEqual(ia.pool_problems(root), ["the block pool: IG_HEIGEN601.MAC b'mac'", "the block pool: IG_HEIGEN601.MAD b'mad'"])
+
+
 class Gentle(unittest.TestCase):
     def test_the_installer_takes_no_more_workers_than_its_cores(self) -> None:
         """Under tools/gentle.py (EDF6_GENTLE_CORES=4) it started as many as for the whole machine, on four cores."""
