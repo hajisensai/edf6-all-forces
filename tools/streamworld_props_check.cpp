@@ -893,6 +893,34 @@ void TearChecks() {
         for(int t=0;t<10 && !b.gone;++t)b.Tick(16,false);
         Check(b.gone,"the hold over half way: the first held one is gone back to");
     }
+    {   // out, back with all of it kept, over 3 s there, out and back again: held the second time as the first
+        struct Held { bool active=true,tearing=false;std::uint64_t until=0,tornAt=0; } b;
+        const auto out=[&](std::uint64_t now,bool letGoFirst) {
+            if(letGoFirst){b.active=false;b.tearing=true;b.tornAt=now;}
+            if(sp::HoldAnew(b.active,b.tearing,b.tornAt==now))b.until=now+sp::kHoldMs;
+            b.active=false;
+            if(!b.tearing){b.tearing=true;b.tornAt=now;}
+        };
+        const auto back=[&]{b.active=true;b.tearing=false;};
+        out(1000,true);
+        Check(b.until==4000,"let go in the tick the player went: held");
+        back();out(9000,true);
+        Check(b.until==12000,"gone again long after the hold: held anew");
+        back();out(9500,true);
+        Check(b.until==12500,"gone again within the hold: its full time anew");
+        out(20000,false);
+        Check(b.until==12500,"let go long before another jump: not near then, not held");
+        back();out(30000,false);
+        Check(b.until==33000,"live when the player goes: held");
+    }
+    {   // felled while nobody was there: what is left of it at once, the storey collapse's own falls left to it
+        sp::State fell;fell.destroyed=true;
+        const sp::Standing stands{false,false,false,false,true},ready{false,false,false,true,false},ruin{false,false,true,false,true};
+        Check(sp::RuinAtOnce(ItemSt::kPlaced,sp::FallOf(fell,false,stands)),"standing, felled meanwhile: no collapse played for who comes back");
+        Check(!sp::RuinAtOnce(ItemSt::kPlaced,sp::FallOf(sp::State{},false,stands)) && !sp::RuinAtOnce(ItemSt::kPlaced,sp::FallOf(fell,true,stands)) &&
+              !sp::RuinAtOnce(ItemSt::kReady,sp::FallOf(fell,false,ready)) && !sp::RuinAtOnce(ItemSt::kPlaced,sp::FallOf(fell,false,ruin)),
+              "whole, managed, not standing yet or a ruin already: left as it is");
+    }
     // The map changed or loaded anew: every record is dropped (Reset), a walk starts from its first item.
     sp::TearWalk w;
     Check(w.to==0 && !w.passed,"a new block's walk begins at its first item");

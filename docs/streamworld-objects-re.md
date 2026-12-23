@@ -148,7 +148,7 @@ struct StreamObj {
 
 ### 3.9 原点搬移（`streamworld-re.md` §3）
 
-- 活着的流式对象随世界一起被 shiftWorld 平移：Havok body 由 Havok 平移，渲染与 umbra 由 §3.2 的游戏侧清单平移（同原版件，不另做）。
+- 活着的流式对象只有 Havok body 随 shiftWorld 平移，渲染矩阵不跟着动：原点变了的块里，按旧原点立着的件撤下，按新原点重造（`streamworld_props.cpp` `OtherOrigin` / `Settle`），滞留也随之取消（`TakeHooks`）。
 - 插件自己的数据（mapb 片段里的 pos、块坐标、改动表）一律存**绝对世界坐标**；生成时用「绝对坐标 − 当前原点偏移」算矩阵。搬移发生时正在工作线程上建的 Preload：结果作废、重建（Preload 构造时已经把位置烘进部件 body 的初值，M）。
 - 稳定 id 只用块坐标 + 序号，与原点无关。
 

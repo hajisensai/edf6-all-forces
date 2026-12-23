@@ -148,6 +148,7 @@ struct Block {
     std::uint32_t statesSeen=0;       // statesGen the marks were worked out at (0: never)
     std::uint32_t followed=0;         // statesGen its standing singles were last held against (FollowStep)
     sp::TearWalk tear;                // tearing: how far its items are let go
+    std::uint64_t tornTick=0;         // tearing: tickNo it began at
     std::size_t watchNext=0;          // the item its watch reads next (WatchStep)
     double attachUs=0.0;              // since the publish, until ready
 };
@@ -1362,6 +1363,10 @@ void FallStep(Block& b,const ms::Map& map) {
         if(!it.isFar && it.fell && it.st==St::kPlaced && !ms::Alive(it.object.ctrl))Succeed(b,it,map);
 }
 
+sp::Fall RoomFall(const Item& it) noexcept {
+    const sp::Standing here{it.none,it.fell,it.build.destroyed,it.st==St::kReady || it.st==St::kQueued,it.st==St::kPlaced};
+    return sp::FallOf(states.Of(table->PropAt(it.index).id),Managed(it),here);
+}
 // The room holds a standing single destroyed (another machine's shot felled it): it falls here too, the stock way, once.
 // Each block looked at when the states changed, and again until its singles still being built are placed.
 void FollowStep(Block& b) noexcept {
@@ -1371,8 +1376,7 @@ void FollowStep(Block& b) noexcept {
     for(Item& it:b.items) {
         if(it.isFar)continue;
         const sp::Prop& tp=table->PropAt(it.index);
-        const sp::Standing here{it.none,it.fell,it.build.destroyed,it.st==St::kReady || it.st==St::kQueued,it.st==St::kPlaced};
-        const sp::Fall fall=sp::FallOf(states.Of(tp.id),Managed(it),here);
+        const sp::Fall fall=RoomFall(it);
         if(fall==sp::Fall::kWait)wait=true;
         if(fall!=sp::Fall::kNow)continue;
         if(!ms::Alive(it.object.ctrl))continue;
@@ -1432,23 +1436,25 @@ void BeginTeardown(Block& b) noexcept {
     Log("SWPROP teardown block=(%d,%d) from=%s deleted=%d obstacles_released=%d",b.key.x,b.key.z,StageName(b.stage),placed,obstacles);
     b.stage=Stage::kTearing;
     b.since=GameMs();
+    b.tornTick=tickNo;
     b.tear=sp::TearWalk{};
 }
 
 // A block being let go wanted again (published, or in the prefetch's reach): live at once with what it still has. Its lease is held to
-// the teardown's very end, so its packs are open; one that never had them asks anew. The states are gone through again: the falls
-// the room recorded meanwhile are played on what stands (FollowStep), what they leave nothing of is not built (Marks).
+// the teardown's very end, so its packs are open; one that never had them asks anew. The states are gone through again: what the room
+// had fall meanwhile is what is left of it at once (RuinAtOnce), and what that is nothing of is not built (Marks).
 void BringBack(Block& b) {
-    int stands=0,built=0,going=0,other=0;
+    int stands=0,built=0,going=0,other=0,felled=0;
     for(Item& it:b.items) {
         it.st=sp::BackSt(it.st);
+        if(!it.isFar && sp::RuinAtOnce(it.st,RoomFall(it))){TakeDown(it);++felled;}
         stands+=it.st==St::kPlaced ? 1 : 0;
         built+=it.st==St::kReady || it.st==St::kQueued ? 1 : 0;
         going+=it.st==St::kGoing ? 1 : 0;
         other+=it.st==St::kPlaced && OtherOrigin(it) ? 1 : 0;
     }
-    Log("SWPROP back block=(%d,%d) after_ms=%llu stand=%d built=%d going=%d other_origin=%d leased=%d",b.key.x,b.key.z,
-        static_cast<unsigned long long>(GameMs()-b.since),stands,built,going,other,b.leased ? 1 : 0);
+    Log("SWPROP back block=(%d,%d) after_ms=%llu stand=%d built=%d going=%d other_origin=%d felled=%d leased=%d",b.key.x,b.key.z,
+        static_cast<unsigned long long>(GameMs()-b.since),stands,built,going,other,felled,b.leased ? 1 : 0);
     b.stage=Stage::kActive;
     b.since=GameMs();
     b.statesSeen=b.followed=0;
@@ -1495,10 +1501,12 @@ void TakeHooks() noexcept {
     for(const Hook& h:got) {
         if(h.in) {
             if(!originKnown || origin[0]!=h.origin[0] || origin[1]!=h.origin[1] || origin[2]!=h.origin[2]) {
-                if(originKnown)Log("SWPROP the origin moved (%.2f %.2f %.2f -> %.2f %.2f %.2f): the props laid out before follow the map's shift",
+                if(originKnown)Log("SWPROP the origin moved (%.2f %.2f %.2f -> %.2f %.2f %.2f): what was laid out before is taken down and built again here",
                                    origin[0],origin[1],origin[2],h.origin[0],h.origin[1],h.origin[2]);
                 std::memcpy(origin,h.origin,sizeof origin);
                 originKnown=true;
+                // Held, one being let go would stand on where the old origin had it, seen where the player now is.
+                for(auto& kv:blocks)kv.second->heldUntil=0;
             }
             if(!table->Find(h.key).count)continue;
             auto it=blocks.find(h.key);
@@ -1517,14 +1525,20 @@ void TakeHooks() noexcept {
     }
 }
 
-// What stood near the player when it jumped away stays for kHoldMs (isNear: the last tick's, where it was). A block let go in this very
-// tick, before the jump was seen, too; one let go before keeps the hold it had.
+// What stood near the player when it jumped away stays for kHoldMs (isNear: the last tick's, where it was), a block let go in this very
+// tick, before the jump was seen, too (sp::HoldAnew). Not one that stands under another origin (TakeHooks): seen where the player goes.
 void HoldNear(ULONGLONG now) noexcept {
     for(auto& kv:blocks) {
         Block& b=*kv.second;
-        if(b.stage!=Stage::kActive && !(b.stage==Stage::kTearing && !b.heldUntil))continue;
+        if(!sp::HoldAnew(b.stage==Stage::kActive,b.stage==Stage::kTearing,b.tornTick==tickNo))continue;
         if(std::none_of(b.units.begin(),b.units.end(),[](const Unit& u){return u.isNear;}))continue;
-        for(Unit& u:b.units)u.held=u.isNear;
+        for(Unit& u:b.units) {
+            u.held=u.isNear;
+            for(std::uint32_t m=u.first;u.held && m<u.first+u.count;++m) {
+                const Item& it=b.items[b.members[m]];
+                u.held=it.st!=St::kPlaced || !OtherOrigin(it);
+            }
+        }
         b.heldUntil=now+sp::kHoldMs;
     }
 }

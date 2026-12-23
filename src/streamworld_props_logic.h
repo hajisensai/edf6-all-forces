@@ -940,6 +940,9 @@ enum class ItemSt : std::uint8_t { kIdle,kQueued,kReady,kPlaced,kGoing,kFailed,k
 // What stood round the player when it jumped is held this long: neither handed to its far model nor let go with its block. A whole
 // city block takes some 50 ticks to build again (a worker batch of 32 a tick), and one who comes right back stood in it without walls.
 inline constexpr std::uint64_t kHoldMs=3000;
+// Whether a block is held when the player jumps: one live a tick ago (`tornNow`: let go in this very tick, before the jump was seen),
+// however often it was held before. One let go earlier was not near the player any more: its units' near is of then.
+inline bool HoldAnew(bool active,bool tearing,bool tornNow) noexcept { return active || (tearing && tornNow); }
 // A block's items let go, a share a tick: `take(i)` for each placed or ready one while `more()`, those held passed over until the hold
 // ends (`holding`). True: none left to take (the going ones may still be about).
 struct TearWalk {
@@ -960,6 +963,9 @@ struct TearWalk {
 // An item of a block wanted again while it was being let go: what still stands or is built stays, what is going goes on (then it is
 // idle: built again like any other), one given up on is tried anew, as a new record would.
 inline ItemSt BackSt(ItemSt s) noexcept { return s==ItemSt::kFailed || s==ItemSt::kStuck ? ItemSt::kIdle : s; }
+// A single still standing in a block that is back, felled by the room while nobody was there: taken down and built as what is left of
+// it, no collapse played for one who comes back to it.
+inline bool RuinAtOnce(ItemSt s,Fall room) noexcept { return s==ItemSt::kPlaced && room==Fall::kNow; }
 
 // The parts of a template a single still has, `gone` the bits of those broken off or left out.
 inline std::uint32_t PartsLeft(std::uint32_t parts,std::uint64_t gone) noexcept {

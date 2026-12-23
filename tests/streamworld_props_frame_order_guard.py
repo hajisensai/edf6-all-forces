@@ -80,13 +80,17 @@ check(bring and srcscan.calls(hooks, 'BringBack') and srcscan.calls(fetch, 'Brin
 check(not re.search(r'\bagain\s*=\s*(?:true|false)|\bb\.again\b', srcscan.masked(src)), 'nothing waits for the teardown\'s end to begin again')
 check(srcscan.calls(bring, 'BackSt') and re.search(r'statesSeen\s*=\s*b\.followed\s*=\s*0', srcscan.masked(bring)),
       'BringBack: every item by BackSt, and the falls recorded meanwhile gone through again')
-check(not srcscan.calls(bring, 'TakeDown') and not srcscan.calls(bring, 'FreeItem'), 'BringBack takes nothing down')
+check(not srcscan.calls(bring, 'FreeItem') and len(re.findall(r'\bTakeDown\s*\(', srcscan.masked(bring))) == 1 and
+      re.search(r'RuinAtOnce\s*\([^;]*\)\s*\)\s*\{\s*TakeDown', srcscan.masked(bring)), 'BringBack takes down only what fell while nobody was there')
 down = srcscan.function(src, 'TeardownStep')
 check(re.search(r'tear\s*\.\s*Step\s*\(', srcscan.masked(down)), 'TeardownStep lets go by TearWalk (checked offline)')
 settle = srcscan.function(src, 'Settle')
 check(srcscan.calls(settle, 'OtherOrigin') and srcscan.calls(settle, 'LetGoMore'), 'what stands for another room origin is laid anew, by the tick\'s share')
 check(srcscan.calls(fetch, 'HoldNear'), 'what stood near when the player jumped away is held')
-check(srcscan.order(tick, 'AttachStep', 'BackStep'), 'the quick return is measured after the frame\'s attaches')
+check(srcscan.order(tick, 'AttachStep', 'BackStep'), 'the return is measured after the frame\'s attaches')
+held = srcscan.function(src, 'HoldNear')
+check(srcscan.calls(held, 'HoldAnew') and srcscan.calls(held, 'OtherOrigin'), 'HoldNear: by HoldAnew, nothing that stands under another origin')
+check(re.search(r'memcpy\s*\(\s*origin\s*,[^;]*;[^}]*heldUntil\s*=\s*0', srcscan.masked(hooks)), 'the room\'s origin moved: no block is held on')
 
 # --- the scene's end: every Preload freed before its map is, or its pack's slot is lost for good ---
 over = srcscan.function(src, 'LetGoAll')
@@ -108,7 +112,7 @@ check("p.name == 'プレイヤー'" in testground and 'L"プレイヤー"' in po
 # --- a fall another machine reports (docs/streamworld-props.md §5): played on the one standing here ---
 # Marks once set `none` on it as well, which FollowStep passes over: a tree or a one-storey house felled elsewhere stood here on.
 follow = srcscan.function(src, 'FollowStep')
-check(follow and srcscan.calls(follow, 'FallOf') and srcscan.calls(follow, 'ForceDestroy'), 'FollowStep asks sp::FallOf (the one rule, checked offline)')
+check(follow and srcscan.calls(follow, 'RoomFall') and srcscan.calls(srcscan.function(src, 'RoomFall'), 'FallOf') and srcscan.calls(follow, 'ForceDestroy'), 'FollowStep asks sp::FallOf (the one rule, checked offline)')
 check(srcscan.calls(srcscan.function(src, 'Marks'), 'NothingOf'), 'Marks asks sp::NothingOf: none of a single that is still here')
 check(srcscan.order(settle_ := srcscan.function(src, 'Settle'), 'FreeItem', 'BackToIdle') and srcscan.order(settle_, 'Expire', 'BackToIdle') and
       srcscan.calls(succeed, 'BackToIdle'), 'a single let go is marked none once it is gone')
