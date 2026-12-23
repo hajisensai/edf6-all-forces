@@ -447,7 +447,7 @@ def run(game: str, warm: bool = False, wait_max: float | None = None) -> int:
                 back = [f'{e}']
             if back:
                 print('\n'.join(['!!! 游戏目录没有完全还原：', *('  ' + b for b in back[:40]),
-                                 f'  处理后运行 python tools/install_acceptance.py restore --game "{game}"']))
+                                 f'  处理后运行 python tools/install_acceptance.py restore --game "{game}"（一致之前 {STATE} 一直保留）']))
             elif state:
                 print('游戏目录与装前清单逐文件一致')
                 shutil.rmtree(os.path.join(state['folder'], 'cache'), ignore_errors=True)
@@ -463,7 +463,9 @@ def dry(game: str) -> int:
     def size(name: str) -> str:
         top = _at(game, name)
         return f'{sum(s for s, in _sizes(top)) / 1e9:.1f} GB' if os.path.isdir(top) else '没有'
-    print(f'游戏目录：{game}\n当前 Mods（玩家自己的）：{size("Mods")}；{allforces_launch.AF_DIR}：{size(allforces_launch.AF_DIR)}')
+    swapped = allforces_launch.is_mounted(game)
+    own, ours = (allforces_launch.BACKUP_DIR, 'Mods') if swapped else ('Mods', allforces_launch.AF_DIR)
+    print(f'游戏目录：{game}\n玩家自己的 Mods（现名 {own}）：{size(own)}；全军出击的（现名 {ours}）：{size(ours)}')
     print(f'会改名：{allforces_launch.AF_DIR} → {KEPT}（不复制、不写入其中任何文件），结束时改回；安装器自己把 Mods 换到 '
           f'{allforces_launch.BACKUP_DIR} 再换回')
     print('会备份并还原：' + '、'.join(n for n in ROOT_FILES if os.path.isfile(_at(game, n))))
