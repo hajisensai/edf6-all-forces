@@ -22,6 +22,7 @@
 #include "thread_cpu.h"
 #include "ai_obstacle.h"
 #include "building_structure_runtime.h"
+#include "camcorder.h"
 #include "config.h"
 #include "cull_queue.h"
 #include "edf41classes.h"
@@ -1307,15 +1308,9 @@ void ReadyCheck(Block& b) noexcept {
 
 // The template's parts a placed single shows broken off (its Preload's hidden parts, by the template part each one is).
 std::uint64_t BrokenParts(const Item& it) noexcept {
-    std::uint64_t broken=0;
-    const std::uint32_t parts=ItemTemplate(it).parts;
-    const std::uint64_t n=ms::PartCount(it.preload.ptr);
-    for(std::uint64_t j=0;j<n;++j) {
-        if(ms::PartDrawn(it.preload.ptr,j)!=0)continue;
-        const int k=sp::TemplatePart(parts,it.build.omit,static_cast<std::uint32_t>(j));
-        if(k>=0)broken|=std::uint64_t{1}<<k;
-    }
-    return broken;
+    const void* const p=it.preload.ptr;
+    return sp::BrokenMask(ItemTemplate(it).parts,it.build.omit,ms::PartCount(p),[&](std::uint64_t j){return ms::PartDrawn(p,j);},
+                          [&](std::uint64_t j){return ms::PartEntry(p,j);});
 }
 
 // --- the stock's destruction, as it happens ---
@@ -1891,7 +1886,9 @@ struct ProbeRun {
     bool walks=false;          // the walk's soldiers are out
     ULONGLONG calmAt=0;        // since when no near prop is missing
     bool walked=false;         // the walk is over (or none was asked)
-    ULONGLONG hitAt=0;         // the building of storeys was hit then (0: not yet)
+    std::uint64_t viewId=0;    // the building of storeys to hit, the view on it since viewAt (0: none chosen)
+    ULONGLONG viewAt=0;
+    ULONGLONG hitAt=0;         // it was hit then (0: not yet)
     bool hitAgain=false;       // ...and again before another wall, nothing having come of the first
     std::uint64_t hitId=0;
     std::size_t hitStates=0;   // the collapse states before the hit
@@ -2016,7 +2013,7 @@ bool ProbeAct() noexcept {
                 b.key.z,tp.group ? static_cast<int>(tp.group-1) : -1,At<unsigned char>(o,ms::kObjDestroyed),t.EntryName(0)[0] ? 1 : 0,t.hull);
             continue;
         }
-        // The last part drawn (some trailing parts are never drawn: an LOD, a light), not the root.
+        // The last part that can break off and is drawn (record 0 is the root: a prop with no other has nothing to break).
         std::uint64_t j=ms::PartCount(it.preload.ptr);
         while(j>1 && ms::PartDrawn(it.preload.ptr,j-1)!=1)--j;
         if(j<=1)continue;
@@ -2025,7 +2022,7 @@ bool ProbeAct() noexcept {
         ++broke;
         used.push_back({&b,it.unit});
         probe.watched.push_back({tp.id,it.index});
-        const int k=sp::TemplatePart(t.parts,it.build.omit,static_cast<std::uint32_t>(j));
+        const int at=ms::PartEntry(it.preload.ptr,j),k=at<0 ? -1 : sp::TemplatePart(t.parts,it.build.omit,static_cast<std::uint32_t>(at));
         Log("SWPTEST broke id=%llu block=(%d,%d) group=%d part=%llu tpart=%d",static_cast<unsigned long long>(tp.id),b.key.x,b.key.z,
             tp.group ? static_cast<int>(tp.group-1) : -1,static_cast<unsigned long long>(j),k);
     }
@@ -2353,6 +2350,14 @@ void SaySides(std::uint64_t id,const swwalk::Outline& o,float foot) {
             from[0],from[1],from[2],fixed,map,building,used ? layers : "none");
     }
 }
+constexpr ULONGLONG kViewMs=1000,kViewWaitMs=8000;   // the view on the building at least this long before the hit; at most, undrawn
+constexpr int kViewDrawnMs=200;                      // drawn: within this
+// The fall's trace, view and choice let go of.
+void FallOver() noexcept {
+    if(probe.viewId)CamcorderScriptOff();
+    probe.viewId=0;probe.viewAt=probe.hitAt=0;
+    TraceBuildingCollapse(false);
+}
 bool FallStep() {
     const ULONGLONG now=GameMs();
     if(probe.hitAt) {
@@ -2366,7 +2371,7 @@ bool FallStep() {
                 static_cast<unsigned long long>(probe.hitId),hit ? 1 : 0,at[0],at[1],at[2],probe.hitNext.side,probe.hitNext.wall);
         }
         if(now-probe.hitAt<kFallMs)return false;
-        TraceBuildingCollapse(false);
+        FallOver();
         Log("SWPTEST storeys over");
         return true;
     }
@@ -2381,7 +2386,7 @@ bool FallStep() {
         for(const Item& it:kv.second->items) {
             if(it.isFar || it.st!=St::kPlaced || it.build.destroyed || it.build.omit || it.fell || !ms::Alive(it.object.ctrl))continue;
             const buildingdata::Model* const m=table->Structure(table->PropAt(it.index).tpl);
-            if(!m || m->parts.size()<3)continue;
+            if(!m || m->parts.size()<3 || (probe.viewId && ItemId(it)!=probe.viewId))continue;
             float pts[sp::kMostHull*3],box[4];
             const std::uint32_t n=HullOf(it,pts,box);
             double nearest=kFallFar;
@@ -2392,17 +2397,33 @@ bool FallStep() {
                 const double d=std::hypot(static_cast<double>(mx-p[0]),static_cast<double>(mz-p[2]));
                 nearest=(std::min)(nearest,d);
             }
-            if(nearest<kFallNear || nearest>=bestD)continue;
+            if(!probe.viewId && (nearest<kFallNear || nearest>=bestD))continue;
             best=&it;bestD=nearest;
             std::vector<swwalk::Point> flat;
             for(std::uint32_t i=0;i<n;++i)flat.push_back({pts[i*3],pts[i*3+2]});
             outline=swwalk::OutlineOf(std::move(flat));
         }
     if(!best) {
-        Log("SWPTEST storeys id=0 parts=0 record=0 hit=0 why: no building of three storeys stands %.0f-%.0f m from the player",kFallNear,kFallFar);
+        const bool gone=probe.viewId!=0;
+        FallOver();
+        if(gone)Log("SWPTEST storeys id=0 parts=0 record=0 hit=0 why: the building chosen went before the hit");
+        else Log("SWPTEST storeys id=0 parts=0 record=0 hit=0 why: no building of three storeys stands %.0f-%.0f m from the player",kFallNear,kFallFar);
         return true;
     }
     const sp::Prop& tp=table->PropAt(best->index);
+    if(!probe.viewId) {
+        const swfall::Shot from=WallShot(outline,p,static_cast<std::size_t>(-1),best->pos[1]);
+        float roof=0.0f,eye[3],look[3];
+        for(const auto& part:table->Structure(tp.tpl)->parts)roof=(std::max)(roof,part.hi[1]);
+        swfall::View(outline,from.found ? from : swfall::Shot{{p[0],p[2]}},best->pos[1],roof,eye,look);
+        probe.viewId=tp.id;probe.viewAt=now;
+        const bool set=CamcorderScript(eye,look);
+        Log("SWPTEST storeys view id=%llu set=%d eye=(%.1f,%.1f,%.1f) look=(%.1f,%.1f,%.1f)",static_cast<unsigned long long>(tp.id),set ? 1 : 0,
+            eye[0],eye[1],eye[2],look[0],look[1],look[2]);
+        return false;
+    }
+    const int drawn=ms::DrawnAgoMs(best->preload.ptr);
+    if(now-probe.viewAt<kViewMs || ((drawn<0 || drawn>kViewDrawnMs) && now-probe.viewAt<kViewWaitMs))return false;
     std::uint32_t record=0;
     StreamPropBuilding seen;
     const bool known=StreamPropRecordOf(tp.id,record) && StreamPropBuildingOf(record,seen);
@@ -2416,11 +2437,11 @@ bool FallStep() {
     probe.hitY=best->pos[1]+kFallY;
     const float at[3]={static_cast<float>(shot.at.x),probe.hitY,static_cast<float>(shot.at.z)};
     const bool hit=shot.found && edf41c::Blast(human,at,kFallRadius,kFallDamage);
-    Log("SWPTEST storeys id=%llu parts=%zu record=%u registered=%d hit=%d at=(%.1f,%.1f,%.1f) d=%.0f type=%d side=%zu wall=%.2f%s",static_cast<unsigned long long>(tp.id),
+    Log("SWPTEST storeys id=%llu parts=%zu record=%u registered=%d hit=%d at=(%.1f,%.1f,%.1f) d=%.0f type=%d side=%zu wall=%.2f drawn_ms=%d%s",static_cast<unsigned long long>(tp.id),
         table->Structure(tp.tpl)->parts.size(),record,known ? 1 : 0,hit ? 1 : 0,at[0],at[1],at[2],bestD,ItemTemplate(*best).defType,
-        shot.side,shot.wall,shot.found ? "" : " why: the map's ray found no wall behind any side of its outline");
+        shot.side,shot.wall,drawn,shot.found ? "" : " why: the map's ray found no wall behind any side of its outline");
     if(hit)probe.hitAt=now;
-    else TraceBuildingCollapse(false);
+    else FallOver();
     return !hit;
 }
 // The walk, then the building's fall, before anything else of the probe. True while they go on.
@@ -2451,7 +2472,7 @@ void ProbeTick() {
         probe.req=probeQueued;
         ReleaseSRWLockShared(&probeLock);
         probe.on=true;probe.acted=false;probe.began=GameMs();probe.reportAt=probe.began+kProbeEveryMs;probe.tryAt=0;
-        probe.walks=probe.walked=false;probe.calmAt=0;probe.hitAt=0;
+        probe.walks=probe.walked=false;probe.calmAt=0;FallOver();
         probe.frames.clear();
         if(tickClock.rate<=0.0)tickClock.rate=crew::threadcpu::Rate();
         ProbeWindowClear();
@@ -2735,7 +2756,7 @@ void StreamWorldPropsSceneOver() noexcept {
 
 void ResetStreamWorldProps() noexcept {
     LetGoAll("mission start");
-    swwalk::Reset();probe.walks=probe.walked=false;probe.calmAt=0;probe.hitAt=0;TraceBuildingCollapse(false);   // a walk asked for starts over on the new map
+    swwalk::Reset();probe.walks=probe.walked=false;probe.calmAt=0;FallOver();   // a walk asked for starts over on the new map
     AcquireSRWLockExclusive(&hookLock);
     hooks.clear();
     ReleaseSRWLockExclusive(&hookLock);

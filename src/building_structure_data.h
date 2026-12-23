@@ -443,22 +443,25 @@ inline std::vector<Fragment> Unsupported(const Model& model,const std::vector<st
     return out;
 }
 
-// A falling fragment in storeys (bands of `band` metres by part centre height), lowest first: each goes on its own
-// after the one below, so a collapsing block comes down floor by floor instead of in one piece.
+// A falling fragment in storeys, lowest first: each goes on its own after the one below, so a collapsing block comes down
+// floor by floor instead of in one piece. Parts within `band` metres by centre height share one, unless a part stands on
+// all of it and the two together would be higher than `band`: two whole storeys never go as one (a generated building's
+// part is a storey of 2.8 m and more: by the centres alone the second was still within 4 m of the first).
 inline std::vector<Fragment> SplitByHeight(const Model& model,const Fragment& fragment,float band) {
     if(fragment.parts.empty() || !(band>0))return {fragment};
-    float low=(std::numeric_limits<float>::max)();
-    for(auto i:fragment.parts)if(i<model.parts.size())low=(std::min)(low,model.parts[i].centre[1]);
-    std::vector<std::pair<long,std::uint32_t>> order;
-    for(auto i:fragment.parts)if(i<model.parts.size())
-        order.emplace_back(static_cast<long>(std::floor((model.parts[i].centre[1]-low)/band)),i);
+    constexpr float kTouch=0.01f;   // m: faces that meet
+    std::vector<std::pair<float,std::uint32_t>> order;
+    for(auto i:fragment.parts)if(i<model.parts.size())order.emplace_back(model.parts[i].centre[1],i);
     std::sort(order.begin(),order.end());
     std::vector<Fragment> out;
     for(std::size_t at=0;at<order.size();) {
         Fragment f;double weight=0;
-        const long level=order[at].first;
-        for(;at<order.size() && order[at].first==level;++at) {
+        const float from=order[at].first;
+        float lo=model.parts[order[at].second].lo[1],hi=model.parts[order[at].second].hi[1];
+        for(;at<order.size() && order[at].first-from<band;++at) {
             const auto i=order[at].second;const auto& p=model.parts[i];
+            if(p.lo[1]>=hi-kTouch && p.hi[1]-lo>band+kTouch && !f.parts.empty())break;
+            lo=(std::min)(lo,p.lo[1]);hi=(std::max)(hi,p.hi[1]);
             f.parts.push_back(i);weight+=p.mass;
             for(int d=0;d<3;++d)f.centre[d]+=p.mass*p.centre[d];
         }
@@ -468,6 +471,12 @@ inline std::vector<Fragment> SplitByHeight(const Model& model,const Fragment& fr
         out.push_back(std::move(f));
     }
     return out;
+}
+
+// How long after the lowest band band `b` of `bands` comes loose: 150 ms apart, all of them within 600 ms (what is left
+// of a tall block does not hang longer), closer together when there are more: no two at once.
+constexpr std::uint64_t BandDelayMs(std::size_t b,std::size_t bands) noexcept {
+    return bands<=5 ? 150u*std::uint64_t{b} : 600u*std::uint64_t{b}/(std::uint64_t{bands}-1);
 }
 
 // ---- Impact load ----

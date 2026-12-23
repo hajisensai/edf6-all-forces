@@ -728,7 +728,7 @@ inline Fall FallOf(const State& room,bool managed,const Standing& s) noexcept {
     if(s.nothing || s.fell || s.ruin || !(s.building || s.placed) || !FollowsFall(room,managed))return Fall::kNone;
     return s.placed ? Fall::kNow : Fall::kWait;
 }
-// The template part a built Preload's part `j` is: the j-th part `omit` kept (-1: none, j past them).
+// The template part the j-th part of what was built is: the j-th part `omit` kept (-1: none, j past them).
 inline int TemplatePart(std::uint32_t parts,std::uint64_t omit,std::uint32_t j) noexcept {
     std::uint32_t seen=0;
     for(std::uint32_t k=0;k<parts && k<kMostParts;++k) {
@@ -736,6 +736,19 @@ inline int TemplatePart(std::uint32_t parts,std::uint64_t omit,std::uint32_t j) 
         if(seen++==j)return static_cast<int>(k);
     }
     return -1;
+}
+
+// The template's parts a built Preload's records show broken off: `drawn(j)` 0 a hidden record, `entry(j)` which part of
+// what was built record j is (-1 none: the root, record 0 of every Preload).
+template<class Drawn,class Entry> std::uint64_t BrokenMask(std::uint32_t parts,std::uint64_t omit,std::uint64_t records,Drawn&& drawn,Entry&& entry) {
+    std::uint64_t broken=0;
+    for(std::uint64_t j=0;j<records;++j) {
+        if(drawn(j)!=0)continue;
+        const int at=entry(j);
+        const int k=at<0 ? -1 : TemplatePart(parts,omit,static_cast<std::uint32_t>(at));
+        if(k>=0)broken|=std::uint64_t{1}<<k;
+    }
+    return broken;
 }
 
 // What a prop is built as from its state: nothing (destroyed and the template has no `_gr` ground: nothing of it is
