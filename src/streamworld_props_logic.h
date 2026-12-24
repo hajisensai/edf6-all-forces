@@ -1172,6 +1172,10 @@ template<class Floor> bool VehicleFloor(const Shape& of,double x,double y,double
     h=hi;
     return hi-lo<=kVehicleStep;
 }
+// Whether a vehicle with its lowest point at `bottom` is in the air: over kAloft off the ground under it (`found`: there is any). It is moved
+// level then: put on the ground, an empty helicopter or a tank on its way down is dropped or stopped short.
+inline constexpr double kAloft=3.0;   // m
+inline bool Aloft(double bottom,bool found,double ground) noexcept { return !found || bottom-ground>kAloft; }
 // Where one in the place of a building about to come up is put first: back along the line it came (to where it landed), the first
 // point with ground to stand on and in no building's footprint, this one's, any other's, those holding the landing too. `floor`
 // (x, y, z, &h): the standing surface nearest height y there (a crater's bottom, a bridge, a platform), false: none. The height goes
@@ -1264,14 +1268,16 @@ inline std::vector<Exit> Exits(double x,double z,const std::vector<Solid>& solid
 
 // One the player's way in is not known for (a soldier, an enemy), or the player with none back along it: out of all that stands wall to
 // wall round it, to the nearest point outside with ground to stand on. `round`(reach): what is within reach of (x, z); looked at twice as
-// far each time, so one by a wall costs the buildings beside it alone and one amid a whole block's is still let out. The ground is asked
-// along the straight way there (WayOut), for kWayTries of them at most. None within kWayEnd: not ok.
-inline constexpr double kWayFirst=16.0,kWayEnd=512.0;
+// far each time (to `most`), so one by a wall costs the buildings beside it alone and one amid a whole block's is still let out. The ground is asked
+// along the straight way there (WayOut), for kWayTries of them at most. None within `most`: not ok. A vehicle goes no farther than kVehicleWayMost: one put half a kilometre off is lost
+// to whoever parked it, and its building comes up over it after kRoomMostMs.
+inline constexpr double kWayFirst=16.0,kWayEnd=512.0,kVehicleWayMost=128.0;
 inline constexpr int kWayTries=16;
-template<class Round,class Floor> Spot WayOutRound(double x,double y,double z,Round&& round,Floor&& floor,const Shape& of=Shape{}) {
+template<class Round,class Floor> Spot WayOutRound(double x,double y,double z,Round&& round,Floor&& floor,const Shape& of=Shape{},
+                                                                       double most=kWayEnd) {
     int tries=0;
     std::vector<Solid> along;
-    for(double past=-1.0,reach=kWayFirst;reach<=kWayEnd;past=reach,reach*=2.0) {
+    for(double past=-1.0,reach=kWayFirst;reach<=most;past=reach,reach*=2.0) {
         const std::vector<Solid> solid=round(reach+of.Reach());
         if(past<0.0 && std::none_of(solid.begin(),solid.end(),[&](const Solid& s){return of.Touches(s.at,x,z);})) {
             const Spot here=WayOut(x,z,x,y,z,solid,floor,kWayMost,of);

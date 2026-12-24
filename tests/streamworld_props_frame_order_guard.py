@@ -163,6 +163,15 @@ check(all(srcscan.calls(srcscan.function(world, f), 'WakeAllConditionVariable') 
       len(re.findall(r'WakeAllConditionVariable\(&placeRead\)', srcscan.masked(srcscan.function(world, 'StreamWorldMapLoading')))) == 2 and
       'kPlaceSayMs' in srcscan.masked(srcscan.function(world, 'SpawnPlace')), 'a wait for the heights ends when no thread reads them, and says what it is for')
 out = srcscan.function(src, 'PutOut')
+check(out and srcscan.before(srcscan.code(out), 'gravity::Holding(', 'PutVehicleOut(') and 'return false' not in srcscan.masked(out),
+      'PutOut leaves what the gravity gun has, and says why of all it leaves')
+check('kVehicleWayMost' in srcscan.masked(srcscan.function(src, 'PutVehicleOut')) and srcscan.calls(srcscan.function(src, 'PutVehicleOut'), 'Aloft'),
+      'a vehicle goes no farther than its own limit, and one in the air stays as high')
+visit = srcscan.function(world, 'BattleVisit')
+check(visit and re.search(r'if\(o\[kDead\]\) \{[^}]*PlayerVehicle\(o\)[^}]*,true\}\);\s*return;', srcscan.masked(visit)), 'what a dead player lies in is told as a player\'s')
+rooms = srcscan.function(src, 'RoomTick')
+check(rooms and srcscan.masked(rooms).count('RoomOver(') == 2 and srcscan.masked(rooms).count('RoomFail(') == 6 and srcscan.calls(srcscan.function(src, 'RoomFail'), 'RoomNextCase'),
+      'a case of the probe that fails is a row, and the next one begins')
 check(out and srcscan.before(srcscan.code(out), 'OnlineRunsHere(', 'PutAt(') and 'u.object' in out, 'PutOut moves only what this machine runs, by this tick\'s object')
 check(srcscan.order(tick, 'UnseenStep', 'WardStep', 'Wants') and re.search(r'UnitShow\([^;]*u\.isNear \|\| u\.warded', srcscan.function(src, 'Wants')),
       'the buildings by the living units are wanted as those by the player')

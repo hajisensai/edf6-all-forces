@@ -1166,6 +1166,13 @@ void WardChecks() {
     const auto kerb=[](double x,double,double,double& h){h=x>16.0 ? 0.4 : 0.0;return true;};
     s=sp::WayOutRound(7,0,0,of({coming}),kerb,tank);
     Check(s.ok && s.x>=14.3 && s.y==0.4,"on the highest ground under it");
+    // A vehicle's own limit: 128 m, where a soldier still finds the way out.
+    const std::vector<sp::Solid> broad={{at(0,0,300,300),true}},half={{at(0,0,200,200),true}};
+    Check(!sp::WayOutRound(0,0,0,of(broad),flat,tank,sp::kVehicleWayMost).ok && sp::WayOutRound(0,0,0,of(broad),flat).ok,"no tank half a kilometre off");
+    s=sp::WayOutRound(0,0,0,of(half),flat,tank,sp::kVehicleWayMost);
+    Check(s.ok && std::hypot(s.x,s.z)<sp::kVehicleWayMost,"within it, out as before");
+    Check(!sp::Aloft(5.1,true,5.0) && !sp::Aloft(2.0,true,5.0) && !sp::Aloft(8.0,true,5.0) && sp::Aloft(8.1,true,5.0) && sp::Aloft(5.0,false,0.0),
+          "in the air: over 3 m off the ground, or none under it");
     s=sp::WayOutRound(30,0,0,of({{at(0,0,400,400),true}}),flat);
     Check(s.ok && std::fabs(s.x-200.61)<0.01 && std::fabs(s.z)<1e-6,"out of one 400 m wide: past 64 m");
     // Two wall to wall and a gap further on: the nearest free point of them all, not the nearest in eight directions.

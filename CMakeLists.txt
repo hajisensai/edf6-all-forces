@@ -3023,6 +3023,14 @@ add_executable(gravity_net_test EXCLUDE_FROM_ALL tests/gravity_net_test.cpp src/
 target_compile_options(gravity_net_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks gravity_net_test)
 add_test(NAME gravity_net COMMAND gravity_net_test)
+# A vehicle moved whole (src/gravity.cpp ShiftVehicle, VehicleBox) by the real EDF.dll's body functions with ObjectUpdateMT's gates in.
+add_executable(gravity_vehicle_native_test EXCLUDE_FROM_ALL tests/gravity_vehicle_native_test.cpp)
+target_link_libraries(gravity_vehicle_native_test PRIVATE edf6common user32)
+target_include_directories(gravity_vehicle_native_test PRIVATE src common)
+target_compile_options(gravity_vehicle_native_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks gravity_vehicle_native_test)
+add_test(NAME gravity_vehicle_native COMMAND gravity_vehicle_native_test "${EDF6_NATIVE_DLL}")
+set_tests_properties(gravity_vehicle_native PROPERTIES SKIP_RETURN_CODE 77)
 # The plugin's online channels (src/plugin_net_logic.h, src/wire.h): registration, routing by magic, the version and size
 # drops, the feature bits (an older peer left out), the joins, the roster's wire.
 add_executable(plugin_net_test EXCLUDE_FROM_ALL tests/plugin_net_test.cpp)

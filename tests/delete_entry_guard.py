@@ -13,7 +13,9 @@ What this guard holds in place:
   - nothing in src defines another kDeleteSig or writes the old 16-byte literal;
   - no `{<gated function>,{bytes}}` signature row, whether written as a hex RVA or as kDelete / kDeleteObject, is long
     enough to reach its function's gate site;
-  - Matches(kDelete...) is only ever given kDeleteObjectEntry.
+  - Matches(kDelete...) is only ever given kDeleteObjectEntry;
+  - no Matches(<address>, <bytes>, ...) reads over any gate's bytes, wherever it starts (run 24 of 2026-12-24: the vehicle shift was
+    checked at 0x6ED6C5, the very bytes its gate replaces, and never ran).
 """
 from __future__ import annotations
 
@@ -39,6 +41,19 @@ def byte_count(text: str) -> int:
     return len(re.findall(r'0x[0-9A-Fa-f]{1,2}\b', text))
 
 
+def signatures(text: str) -> list[tuple[int, int, str]]:
+    """(from, to, the call) of every Matches(<address>, <bytes>, ...) whose two names the same file defines."""
+    at = {n: int(v, 16) for n, v in re.findall(r'\b(k\w+)\s*=\s*0x([0-9A-Fa-f]+)\b', text)}
+    size = {n: byte_count(b) for n, b in re.findall(r'\b(k\w+)\s*\[\]\s*=?\s*\{([^{}]*)\}', text)}
+    out = []
+    for call, where, offset, name in re.findall(r'(\bMatches\s*\(\s*(?:image\s*,\s*)?(\w+)\s*(?:\+\s*(\w+)\s*)?,\s*(\w+)\s*,)', text):
+        first = int(where, 16) if where.startswith('0x') else at.get(where)
+        if first is not None and name in size:
+            first += int(offset, 0) if offset[:1].isdigit() else at.get(offset, 0)
+            out.append((first, first + size[name], call))
+    return out
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument('--root', default=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -51,6 +66,9 @@ def main() -> int:
         fail('object_update_mt_logic.h: kGateSites not found')
         return report()
     sites = {int(f, 16): int(s, 16) for f, s in re.findall(r'\{\s*0x([0-9A-Fa-f]+)\s*,\s*0x([0-9A-Fa-f]+)\s*,', table.group(1))}
+    cut = [(int(s, 16), int(s, 16) + int(n)) for s, n in re.findall(r'\{\s*0x[0-9A-Fa-f]+\s*,\s*0x([0-9A-Fa-f]+)\s*,\s*(\d+)\s*,', table.group(1))]
+    if not cut or len(cut) != table.group(1).count('Gate::'):
+        fail('object_update_mt_logic.h: a kGateSites row this guard cannot read')
     delete = 0x118A1B0
     if delete not in sites:
         fail('kGateSites has no Delete 0x118A1B0 row (update this guard together with the gate table)')
@@ -83,6 +101,9 @@ def main() -> int:
                 rva = int(key, 16) if key.startswith('0x') else names.get(key)
                 if rva in sites and rva + byte_count(body) > sites[rva]:
                     fail(f'{rel}: signature row at {rva:#x} has {byte_count(body)} bytes; it reaches the OBJMT gate at {sites[rva]:#x}')
+            for first, last, where in signatures(text):
+                if any(first < b and a < last for a, b in cut):
+                    fail(f"{rel}: {where} reads {first:#x}..{last:#x}, over an OBJMT gate")
             for arg in matches.findall(text):
                 if arg not in ('kDeleteObjectEntry', 'scene::kDeleteObjectEntry'):
                     fail(f'{rel}: Matches(kDelete,{arg},...) checks Delete with something other than scene::kDeleteObjectEntry')

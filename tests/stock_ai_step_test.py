@@ -51,9 +51,14 @@ broken = {'not over': whole[:-1], 'stopped': [*whole[:5], '9 AISTEP stop: no pla
 for what, rows in broken.items():
     got, why = st.read(rows)
     check(got is None and bool(why), f'{what}: not read')
-lines, ok, got = st.verdict({'a': whole, 'bc': whole})
-check(ok and set(got) == {'a', 'bc'} and any(f'MOST_AI_STEP_MS: {sa.MOST_AI_STEP_MS} ' in x and x.endswith('300 at the worst') for x in lines), f'both read: {lines}')
-check(not st.verdict({'a': whole, 'bc': []})[1] and not st.verdict({})[1], 'one wave not read, or none: not whole')
+lines, ok, got = st.verdict({'a': whole, 'bc': whole}, 'normal')
+check(ok and set(got) == {'a', 'bc'} and any(f'MOST_AI_STEP_MS: {sa.MOST_AI_STEP_MS} ' in x and x.endswith('300 at the worst, at normal priority') for x in lines), f'both read: {lines}')
+check(not st.verdict({'a': whole, 'bc': []}, 'normal')[1] and not st.verdict({}, 'normal')[1], 'one wave not read, or none: not whole')
+# Run 24 of 2026-12-24 read 967 ms at below normal priority: no number to put a limit by.
+for other in ('below normal', '', 'normal (setting normal refused, error 5)'):
+    lines, ok, got = st.verdict({'a': whole}, other)
+    check(ok and got and not any('at the worst' in x for x in lines) and any(x.startswith('NOT FOR THE LIMITS') for x in lines), f'read at {other!r}: {lines}')
+check(st.options([])['normal'] and not st.options(['--below-normal'])['normal'], 'at normal priority unless asked')
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'src', 'aistep_probe_logic.h'), encoding='utf-8') as f:
     text = f.read()
 check('kRowMs=10000,kHereMs=40000,kAwayMs=40000,kBackMs=10000' in text and st.ROWS_OF == 9, 'nine rows, as the plugin says them')

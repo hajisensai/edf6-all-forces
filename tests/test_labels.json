@@ -5186,6 +5186,15 @@
    ],
    "scripts": []
   },
+  "gravity_vehicle_native": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-native",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
   "greyboss_parts": {
    "labels": [
     "plugin-core",

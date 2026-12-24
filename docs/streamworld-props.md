@@ -75,6 +75,8 @@
      - **真人在位置上：这栋一直不挂，也不搬任何人**（2026-12-24，第 23 轮）。真人＝本机玩家坐着的载具（步行走上面几条），或任何一台机器的玩家：步行的副本和他坐着的载具，`StreamBody::player` 都为真。没有时限，绝不会被关进去。第 23 轮布拉格的错：玩家坐在里面时，走进来的单位每 0.5 s 被搬出 3 m 一次，搬了二十多次。这栋还不会立，搬了没有用，还看得见。没人坐或只有 NPC 坐的载具仍算单位。
      - 里面只有单位（`StreamWorldBodies`）：§8.4 之后只剩被击飞、传送、刚生成、或趁真人占着时走进来的。先搬出去，下一 tick 看它确实不在了就挂，记 `SWPROP out … for=unit`；同一栋 0.5 s 内不重复搬。归本机跑的（`OnlineRunsHere`）人形、虫类、步行类用各自控制器的原版放置函数移到最近的出口（`gravity::PutAt`）。搬不动的（布娃娃、别的机器的、512 m 内没有出口）最多等 10 s（`kRoomMostMs`，从最后一个真人离开时起算，且至少试搬过一次），到时楼照样立起，记 `waited … over=1`，summary 记 `came_up=`。规则是纯函数 `WhoIsIn`、`RoomNext`。判断只看位置点，不看层：层 4 的行走体本来就穿楼，也会被移出去；车身搭在占地边上、位置点在外面的不算在里面。
      - **没人开的载具也搬**（2026-12-24，第 23 轮空坦克被楼罩住）：原来 `PutAt` 只会放步行和贴面的控制器，载具是一个布娃娃（几块刚体加约束），直接返回失败，10 s 后楼就立在它身上。现在 `gravity::ShiftVehicle` 用原版自己的整体平移（`docs/gravity-re.md` §14）搬，朝向和悬挂姿态不变。出口按它的外包盒（世界轴向）找，不按人的 0.6 m：盒子离墙 0.3 m（`kVehicleAir`），也避开别的载具；盒子四角和中间都要有地面，高低差不超过 2.5 m（`VehicleFloor`，取最高的一处放）。记 `SWPROP out … for=vehicle`。
+     - **载具的限制**（2026-12-24，第 24 轮后）：最远搬 128 m（`kVehicleWayMost`，人仍是 512 m），再远车主就找不到了，找不到就照上面等 10 s。车底离地超过 3 m（`Aloft`：无人直升机、空投途中）只平移 XZ，高度不变。重力枪抓着或刚扔出的（`gravity::Holding`）不搬。死亡玩家所在的载具仍算有人（`BattleVisit`）。
+     - 搬不动的每个对象、每种原因记一行 `SWPROP stay id= for= at= why=`。
      - **大片连楼的中心也出得来**（2026-12-24，离线）：45 个地点每栋空心楼取 9 个内点问出口。旧法（八方向、64 m）答不出的有 138 栋：难波 76、梅田 42、大宫 8、幕张 4、布拉格 3、二子玉川 2、台场 / 札幌 / 多摩各 1；新法 0 栋，最远的出口在幕张，100.4 m。出口超过 64 m 的楼：难波 41、梅田 31、大宫 6、幕张 4，布拉格 / 二子玉川 / 札幌各 1。一次平均 5–25 µs，最坏 2.2 ms。
      - 刚刚还立在那里、只是换原点或拆到一半回来而重挂的（`Item::stood`）不问：位置上的人本来就和它共处。
    - **退役而不是当场释放**（2026-12-15，瞬移 4344 m 后渲染线程 purecall 崩溃）：渲染线程画上一帧时游戏线程已在跑下一帧的步进（帧末 `0x111CC20` 录一条置位命令再等它），这次绘制沿 `RenderModelGroup` 的单元链表（`0x175C67` 对每个单元调 vtable 槽 1）走 Preload 的 RenderObject 单元（Preload +0xC0 / +0x180 / +0x240）。原版任务中途从不释放 Preload；插件在对象过期的同一帧 / 下一帧就 `DropStrong`，单元析构把 vptr 打回抽象基类 `MapRenderer::ModelRenderer::RenderUnit`（`0x176B9C0`，槽 1 是 purecall）并释放，正在画的那一帧就 abort。现在 `FreeItem` 把 Preload、碎片（对象和 Preload 都从它读）和记录槽位一起压进 `RetireQueue`（`streamworld_props_logic.h`），盖上渲染栅栏的完成计数（`frame_pacing.cpp` `RenderFencesPassed`，每次栅栏等待成功 +1），计数再前进 `kRetireFences`=2 次后才释放，在 tick 末尾、每 tick 至少 16 个、其余用挂接剩下的预算（以前在 tick 开头一次放完：2026-12-22 第五轮瞬移 6.5 km 后一次放掉约 1900 个，与之同窗的最长 tick 是 12.2 ms，其中 `setup` 11.7 ms）；就绪项因原点平移 / 部件变化重排（`Relay`）也是新分配碎片、旧的一对退役，不再原地覆写。渲染栅栏钩子没装上时物件整体拒绝（`SWPROP refused: the render fence wait is not in`）。队列容量预留 2 × kMostLive（每项至多占一个槽位加一次重排），满了只会留着不放并记一行。任务结束时队列里的和 stuck 一样留给旧地图。summary 带 `retired=`（在队列里）和 `retired_freed=`（本图累计释放）。
@@ -272,7 +274,7 @@ python tests/autopilot/streamworld_props_run.py [--dist 100000] [--speed 200] [-
 - 同一行的 `max_ms` 840.9 不是停顿：是每圈末探针读一遍堆的那一帧。现在从 `SWPROBE ms=` 里扣掉，读堆的时间仍在 `SWMEM … walk_ms=`。
 - 第 25 圈多出的 832 字节 298 块（建筑的 Preload 控制块）和 512 字节 278 块（`MapObject_Structure`）是停下时还在场的楼：`SWMEM props` 的 `slots` 同时从 873 到 1171，也是多 298。1552 字节的 295 块数量相当，类型没有查到。
 
-### 7.4 楼位上有人时楼怎么立起来（`probe swprops room=1`，2026-12-24；第 23 轮后改过，改后未实机）
+### 7.4 楼位上有人时楼怎么立起来（`probe swprops room=1`，2026-12-24；第 23 轮后改过，第 24 轮 soldier、foot 通过，tank、aboard 没过，已改，未实机）
 
 `bigworld_run.py` 的 `room` 段。`SWPROP out`（把人移出楼位）和 10 秒收尾在第 22 轮以前的实机日志里一次也没出现过，所以由探针造出来。只在单机、测试场里跑（要 `RangePlace=1`）。
 
@@ -285,7 +287,7 @@ python tests/autopilot/streamworld_props_run.py [--dist 100000] [--speed 200] [-
 
 位置在立起后再过 10 个 tick 才量：放置函数写的位置要到那个对象自己的下一步才读得到。第 23 轮 foot 的 `moved=0.0` 就是同一 tick 读到了旧位置，不是没移走。
 
-插件自己判一遍（`sp::RoomOf`，`SWROOM case=… ok=`），分析器按原始数再判一遍并对照 `SWPROP` 行（`bigworld_analyze.room`）；任一步 60 s 没走完记 `SWROOM stop:` 和卡在哪一步。场景结束时没走完的也停在这里（`SWROOM stop: the scene is over`），按住不挂的那栋一并放开。没有覆盖：别的玩家（副本步行或在载具里），那要联机双机。
+插件自己判一遍（`sp::RoomOf`，`SWROOM case=… ok=`），分析器按原始数再判一遍并对照 `SWPROP` 行（`bigworld_analyze.room`）；一例走不下去（60 s 没走完、放不了人、坦克搬不走等）记 `SWROOM case= ok=0 step= why=`，接着跑下一例；只有玩家没了、有联机会话或装配不全才记 `SWROOM stop:`。`bigworld_run.py --stages tank`（`probe swprops room=2`）只跑空坦克这一例，用来快速验证整车平移。场景结束时没走完的也停在这里（`SWROOM stop: the scene is over`），按住不挂的那栋一并放开。没有覆盖：别的玩家（副本步行或在载具里），那要联机双机。
 
 ## 8. 分级：近处单栋 + 远景合并低模
 

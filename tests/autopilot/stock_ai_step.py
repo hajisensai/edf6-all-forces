@@ -1,7 +1,7 @@
 """How long one step of the game's AI takes on the game's own biggest city map, read as the big world's battle reads it
 (docs/npc-navmesh-re.md section 8), one command, one launch of the game:
 
-  python tests/autopilot/stock_ai_step.py [--waves a,bc,carriers,boss] [--normal-priority] [--dry]
+  python tests/autopilot/stock_ai_step.py [--waves a,bc,carriers,boss] [--below-normal] [--dry]
 
 NW_RINKAI01 with every file as the game's archives have it (its installed navigation is baked anew by tools/rebuild_navigation.py), and
 on it the big-world mission of Sakae: the same friends, the same waves of the same enemies, one mission a wave, each site near
@@ -10,7 +10,9 @@ src/aistep_probe_logic.h) reads the longest step of every ten seconds: 40 s with
 outside the navigation (no route leads there), 10 s back. Nothing of how the game plays is changed but the player's health.
 
 It waits for the game queue, mounts All Forces, and puts every file back byte for byte, as bigworld_run.py does; the installed test range
-must be there. Muted. --dry: everything made and checked, the game not touched. About 12 minutes (not measured yet). Kept in build/:
+must be there. Muted. --dry: everything made and checked, the game not touched. About 12 minutes. The game runs at normal
+priority, as the big world's battle was read (run 24 of 2026-12-24): --below-normal is easier on the desk, but reads long steps (967 ms that day)
+that say nothing about the limits, and says so. Kept in build/:
 stock_ai_step.log (the plugin's rows), stock_ai_step.json. Exit code 0: every wave was read and everything is back. It judges no limit:
 the last lines give what MOST_AI_STEP_MS and MOST_AI_STEP_AWAY_MS (streamworld_analyze.py) were guessed as and what was read.
 """
@@ -96,7 +98,7 @@ def missions(waves: tuple[str, ...]) -> dict[str, bytes]:
 
 
 def options(argv: list[str]) -> dict:
-    o = {'waves': tuple(WAVES), 'normal': False, 'dry': False, 'place': PLACE}
+    o = {'waves': tuple(WAVES), 'normal': True, 'dry': False, 'place': PLACE}
     rest = list(argv)
     while rest:
         a = rest.pop(0)
@@ -107,8 +109,8 @@ def options(argv: list[str]) -> dict:
             o['waves'] = tuple(w for w in WAVES if w in named)
         elif a == '--dry':
             o['dry'] = True
-        elif a == '--normal-priority':
-            o['normal'] = True
+        elif a == '--below-normal':
+            o['normal'] = False
         else:
             raise SystemExit(f'unknown option {a}\n{__doc__}')
     return o
@@ -130,8 +132,11 @@ def read(rows: list[str]) -> tuple[dict | None, str | None]:
     return (out, None) if out['here'] > 0 and out['away'] > 0 else (None, 'the AI made no step (ms=0)')
 
 
-def verdict(waves: dict[str, list[str]]) -> tuple[list[str], bool, dict]:
-    """(lines, every wave was read, what was read)."""
+LIKE = 'normal'     # the priority bigworld_run.py's battle was read at, and MOST_AI_STEP_MS is to be read at
+
+
+def verdict(waves: dict[str, list[str]], priority: str) -> tuple[list[str], bool, dict]:
+    """(lines, every wave was read, what was read). `priority`: the game's, read back from it (drive.priority)."""
     lines, whole, out = [], True, {}
     for name, rows in waves.items():
         got, why = read(rows)
@@ -141,9 +146,12 @@ def verdict(waves: dict[str, list[str]]) -> tuple[list[str], bool, dict]:
             continue
         out[name] = got
         lines.append(f'{name}: player in the town {got["here"]:.0f} ms, out of reach {got["away"]:.0f} ms ({got["foes"]} enemies, {got["allies"]} friends)')
-    if out:
+    if out and priority != LIKE:
+        lines.append(f'NOT FOR THE LIMITS: read at {priority or "unknown"} priority, bigworld_run.py\'s battle at {LIKE}: MOST_AI_STEP_MS ({base.MOST_AI_STEP_MS}) and '
+                     f'MOST_AI_STEP_AWAY_MS ({base.MOST_AI_STEP_AWAY_MS}) stay as they are')
+    elif out:
         for k, name, now in (('here', 'MOST_AI_STEP_MS', base.MOST_AI_STEP_MS), ('away', 'MOST_AI_STEP_AWAY_MS', base.MOST_AI_STEP_AWAY_MS)):
-            lines.append(f'{name}: {now} now, worked out from the runs off line; the game\'s own map took {max(g[k] for g in out.values()):.0f} at the worst')
+            lines.append(f'{name}: {now} now, worked out from the runs off line; the game\'s own map took {max(g[k] for g in out.values()):.0f} at the worst, at {priority} priority')
     return lines, whole and bool(out), out
 
 
@@ -241,9 +249,9 @@ def main(argv: list[str]) -> int:
                 allforces_launch.unmount(game)
     with open(KEPT, encoding='utf-8', errors='replace') as f:
         rows = f.read().splitlines()
-    lines, whole, got = verdict({w: rows[slice(*done[w]['rows'])] if w in done else [] for w in o['waves']})
+    lines, whole, got = verdict({w: rows[slice(*done[w]['rows'])] if w in done else [] for w in o['waves']}, drive.priority)
     with open(SAVED, 'w', encoding='utf-8', newline='\n') as f:
-        json.dump({'map': MAP, 'read': got, 'waves': done, 'priority': drive.priority}, f, indent=1)
+        json.dump({'map': MAP, 'read': got, 'waves': done, 'priority': drive.priority, 'for_limits': drive.priority == LIKE}, f, indent=1)
     print('\n'.join(lines))
     print(f'the game at {drive.priority or "unknown"} priority')
     left += [f'{w}: {d["why"]}' for w, d in done.items() if d['why']]

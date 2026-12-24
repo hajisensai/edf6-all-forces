@@ -263,6 +263,21 @@ RUN23 = {'tank': '[08:06:51.659] SWROOM case=tank ok=1 id=1 placed=1 ms=10016 ou
 for name, row in RUN23.items():
     why = ba.room([row if f'SWROOM case={name} ' in x else x for x in room()])[0]
     check(any(w.startswith(name + ': ') for w in why), f'run 23, {name}: {why}')
+# Run 24 of 2026-12-24 (Sakae): the tank never moved, nothing said why, and the probe stopped at the fourth with the ant never tried.
+RUN24 = '[09:11:07.100] SWROOM case=tank ok=0 id=1 placed=0 ms=5016 out=0 inside=1 left_ticks=-1 moved=0.0 over_ground=0.13'
+stopped = [RUN24 if 'SWROOM case=tank ' in x else x for x in room(done=False) if 'case=aboard' not in x and 'case=bug' not in x and 'id=3' not in x and 'id=4' not in x]
+why = ba.room([*stopped, "[09:12:00.000] SWROOM stop: the player's tank could not be put beside the building"])[0]
+check(all(any(w.startswith(n + ': ') for w in why) for n in ('tank', 'aboard', 'bug')) and any('SWROOM stop' in w for w in why), f'run 24: {why}')
+STAY = '2 SWPROP stay id=1 for=vehicle at=(1.0,2.0,3.0) why=no way out within 128 m'
+why = ba.room([STAY, *(RUN24 if 'SWROOM case=tank ' in x else x for x in room())])[0]
+check(any(w.startswith('tank: ') and 'no way out within 128 m' in w for w in why), f'why it stayed is told: {why}')
+failed = [x for x in room() if 'id=3' not in x]
+failed.insert(-6, '2 SWROOM case=aboard ok=0 id=3 step=4 why=none of its bodies is in the world')
+why = ba.room(failed)[0]
+check(len(why) == 1 and why[0] == 'aboard: not gone through (step 4): none of its bodies is in the world', f'one not gone through, the next one was: {why}')
+alone = ['2 SWROOM request queued', '2 SWROOM start cases=1', *(x for x in room() if 'id=1' in x), '2 SWROOM done cases=1 ok=1']
+check(ba.room(alone, ('tank',))[0] == [] and ba._judge('tank', alone, {})[0] == [] and len(ba.room(alone)[0]) == 4, 'the tank alone: its own stage')
+check(ba._judge('tank', [RUN24 if 'SWROOM case=tank ' in x else x for x in alone], {})[0] != [], 'and red when it stays')
 check(ba.room(room(foot=('over_ground=0.02', 'over_ground=nan')))[0] != [], 'nobody seen on the ground, no pass')
 check(ba.room(room(done=False))[0] != [] and len(ba.room(['2 SWROOM request queued', '2 SWROOM stop: a session is on'])[0]) == 7, 'not gone through, no pass')
 
@@ -466,7 +481,7 @@ want = [run.drive.CLASSES[held]] * 2 if held else ['below normal', 'normal']
 check(said == want, f'the class asked for is the class found (the job\'s, {held:#x}, when it holds one): {said}')
 check(default and run.drive.run_options(['range', '--normal-priority'])[1]['normal_priority'], 'below normal is the default; drive.py takes the option too')
 
-check(set(run.MISSION_OF) == set(ba.ALL) == set(ba.FIRST) and [run.MISSION_OF[s] for s in ba.ALL] == [0, 0, 0, 0, 3, 0, 1, 1, 1, 2, 2], 'every stage has its mission, in order')
+check(set(run.MISSION_OF) == set(ba.ALL) == set(ba.FIRST) and [run.MISSION_OF[s] for s in ba.ALL] == [0, 0, 0, 0, 3, 0, 1, 1, 1, 1, 2, 2], 'every stage has its mission, in order')
 
 # --- a stage that can no longer come to its end ---
 import machine_load

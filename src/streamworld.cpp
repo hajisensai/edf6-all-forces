@@ -1295,9 +1295,16 @@ void __fastcall BattleVisit(BattleVisitor* visitor,const unsigned char* o) noexc
     if(!o)return;
     BattleScan& scan=*visitor->scan;
     __try {
-        if((o[scene::kObjFlags]&scene::kObjDeleted) || o[kDead])return;
+        if(o[scene::kObjFlags]&scene::kObjDeleted)return;
         const bool participant=o==scan.local || (IsPlayerClassSoldier(o) &&
             (edf::IsAnyPlayer(o) || At<const void*>(o,0x1ED0)));
+        if(o[kDead]) {   // no unit; but what a dead player lies in is still theirs, not an empty one to be moved (StreamWorldBodies)
+            const auto* v=participant && scan.bodies ? PlayerVehicle(o) : nullptr;
+            const auto* p=v ? reinterpret_cast<const float*>(v+kPosition) : nullptr;
+            if(p && std::isfinite(p[0]+p[1]+p[2]))
+                scan.bodies->push_back({p[0]+origin.x,p[1]+origin.y,p[2]+origin.z,const_cast<unsigned char*>(v),true});
+            return;
+        }
         BattlePoint(scan,o,participant);
         if(participant) {
             ++scan.players;

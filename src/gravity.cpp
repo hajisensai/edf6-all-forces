@@ -17,6 +17,7 @@
 #include "origin_shift.h"
 #include "body506.h"   // GameStep
 #include "memory.h"
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include "edf_layout.h"
@@ -25,6 +26,7 @@
 #include "scene.h"
 #include "bay_rounds.h"
 #include "plugin_body.h"
+#include "patches.h"
 #include "heli.h"
 #include "soldier_mass.h"
 #include "edf/world_tables.h"
@@ -97,11 +99,15 @@ constexpr unsigned kClingPlace=0x6DB060,kWalkRead=0x11AF6F0,kWalkPlace=0x11B9870
 const unsigned char kClingPlaceSig[]={0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83,0xEC,0x40,0x0F,0x28,0x05,0xBF,0xAA,0x08,0x01,0x48,0x8B,0xDA,0x48,0x8D,0x51,0x40};
 const unsigned char kWalkReadSig[]={0x40,0x53,0x48,0x83,0xEC,0x20,0x48,0x8B,0xDA,0x48,0x8B,0x11,0x48,0x8B,0x4A,0x28};
 const unsigned char kWalkPlaceSig[]={0x48,0x8B,0x09,0xE9,0xF8,0x6B,0x02,0x00};
-// A ragdoll's moving bodies (its records' mode 4) all moved by an offset, their constraints with them; the box round its bodies (middle, half).
-// The first's opening is object_update_mt.cpp's gate: it is known by what follows.
-constexpr unsigned kRagdollShift=0x6ED6B0,kRagdollShiftBody=0x6ED6C5,kRagdollBox=0x6E9F90;
-const unsigned char kRagdollShiftSig[]={0x48,0x8B,0xE9,0x4C,0x8B,0xF2,0x48,0x8B,0x89,0xC0,0x00,0x00,0x00,0x48,0x8B,0x49,0x58};
-const unsigned char kRagdollBoxSig[]={0x48,0x8B,0xC4,0x48,0x89,0x58,0x18,0x55,0x56,0x57,0x48,0x8D,0x68,0xA1,0x48,0x81,0xEC,0xD0,0x00,0x00,0x00,0x0F,0x29,0x70,0xD8};
+// A body put at a place (float4, its turn and speed kept), and whether it is in the world: CarBase's own shift 0x667040 calls the two for
+// each of its bodies. Read by their openings: object_update_mt.cpp cuts its gates into the middle of what they and the ragdoll's functions do
+// (0x11B1A1D, 0x6ED6C5), never into an opening.
+constexpr unsigned kSetPosition=0x11B1A00,kInWorld=0x17E720;
+const unsigned char kSetPositionSig[]={0x40,0x55,0x48,0x83,0xEC,0x70,0x48,0x8D,0x6C,0x24,0x40,0x48,0x83,0xE5,0xE0,0x48};
+const unsigned char kInWorldSig[]={0x40,0x53,0x48,0x83,0xEC,0x20,0x48,0x8B,0x81,0x00,0x01,0x00,0x00,0x48,0x8B,0xD9,0x48,0x8B,0x48,0x58,0x48,0x8B,0x41,0x20,
+                                   0x48,0x83,0xC1,0x20,0x8B,0x93,0xF0,0x00,0x00,0x00,0xFF,0x50,0x70};
+constexpr std::uint32_t kTdHelicopter=0x2051B68;   // VehicleHelicopterBase: flies by the one body at +0x1650
+constexpr std::size_t kFlightBody=0x1650,kPlace=0x90;
 // The vehicles a walk controller carries, by their exact class (504, 612 Nix, Begaruta, Proteus; Barga): its ctor 0x11B8B90 on it at
 // 0x635763 / 0x60170E.
 constexpr Walker kWalkingVehicles[]={{0x17DA960,0x1720},{0x17DD440,0x1720},{0x17DE0A8,0x1720},{0x17DEC40,0x1720},{0x17D98C8,0x1F60}};
@@ -602,38 +608,82 @@ bool PutAt(const Target& t,const float* feet) noexcept {
     }
     return t.kind==Kind::walk && WalkTo(ctrl,feet,false);
 }
-bool ShiftVehicle(const void* vehicle,const float* by) noexcept {
-    if(!Ready() || !vehicle || !std::isfinite(by[0]+by[1]+by[2]))return false;
-    __try {
-        auto* const o=static_cast<unsigned char*>(const_cast<void*>(vehicle));
-        if(!Readable(o,0x320) || o[kDead] || !IsA(o,kTdVehicle))return false;
-        for(const Walker& w:kWalkingVehicles)if(VtIs(o,w.vtable))return WalkTo(o+w.walk,by,true);
-        Target t;   // RagdollTarget: one of its bodies moves at least
-        if(!RagdollTarget(o,kVehicleRagdoll,false,kNoBody,0.0f,&t) || !Matches(kRagdollShiftBody,kRagdollShiftSig,sizeof(kRagdollShiftSig)))return false;
-        unsigned char* const rg=o+kVehicleRagdoll;
-        void* bodies[kMostRagdollBodies];
-        // 0x6ED6B0 reads every record's body without a check: each must have one.
-        if(static_cast<std::uint64_t>(RagdollBodies(rg,bodies,static_cast<int>(kMostRagdollBodies)))!=At<std::uint64_t>(rg,kRagCount))return false;
-        alignas(16) const float v[4]={by[0],by[1],by[2],0.0f};
-        reinterpret_cast<RagdollSetFn>(image+kRagdollShift)(rg,v);
-        return true;
-    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+bool Refused(const char** why,const char* what) noexcept { if(why)*why=what;return false; }
+// The vehicle's bodies in the world (its ragdoll's records', a helicopter's flight body with them); `moving`: those it is moved by, as
+// 0x667040 takes them: all but the ones its bones drive (keyframed); a helicopter's all, its parts beside its body.
+static int VehicleBodies(unsigned char* o,bool moving,void** out,int most,const char** why) noexcept {
+    const auto entries=At<const unsigned char*>(o,kVehicleRagdoll+kRagEntries);
+    const auto count=At<std::uint64_t>(o,kVehicleRagdoll+kRagCount);
+    if(!entries || !count || count>kMostRagdollBodies || !Readable(entries,static_cast<std::size_t>(count)*kRagStride)) {
+        Refused(why,"its ragdoll's records cannot be read");
+        return 0;
+    }
+    const bool heli=IsA(o,kTdHelicopter);
+    int n=0,with=0,in=0;
+    const auto take=[&](void* b) {
+        if(!b || !Readable(b,0x110))return;
+        ++with;
+        if(!reinterpret_cast<bool(__fastcall*)(void*)>(image+kInWorld)(b))return;
+        ++in;
+        if((!moving || heli || Dynamic(b)) && n<most)out[n++]=b;
+    };
+    for(std::uint64_t i=0;i<count;++i)take(At<void*>(entries,static_cast<std::size_t>(i)*kRagStride+kRagEntryBody));
+    if(heli && Readable(o+kFlightBody,8))take(At<void*>(o,kFlightBody));
+    if(!n)Refused(why,!with ? "no record of its ragdoll has a body" : !in ? "none of its bodies is in the world" : "its bones move all of its bodies");
+    return n;
 }
-bool VehicleBox(const void* vehicle,float* middle,float* half) noexcept {
-    if(!Ready() || !vehicle || !Matches(kRagdollBox,kRagdollBoxSig,sizeof(kRagdollBoxSig)))return false;
+static bool VehicleCode() noexcept {
+    return Matches(kSetPosition,kSetPositionSig,sizeof(kSetPositionSig)) && Matches(kInWorld,kInWorldSig,sizeof(kInWorldSig));
+}
+bool ShiftVehicle(const void* vehicle,const float* by,const char** why) noexcept {
+    if(!Ready())return Refused(why,"the gravity operations are not in");
+    if(!vehicle || !std::isfinite(by[0]+by[1]+by[2]))return Refused(why,"no vehicle, or nowhere to put it");
     __try {
         auto* const o=static_cast<unsigned char*>(const_cast<void*>(vehicle));
-        void* bodies[kMostRagdollBodies];
-        if(!Readable(o,0x320) || !IsA(o,kTdVehicle) || static_cast<std::uint64_t>(RagdollBodies(o+kVehicleRagdoll,bodies,static_cast<int>(kMostRagdollBodies)))!=
-           At<std::uint64_t>(o+kVehicleRagdoll,kRagCount) || !At<std::uint64_t>(o+kVehicleRagdoll,kRagCount))return false;
-        alignas(16) float box[8]{};
-        reinterpret_cast<void(__fastcall*)(void*,float*)>(image+kRagdollBox)(o+kVehicleRagdoll,box);
-        for(int i=0;i<3;++i) {
-            if(!std::isfinite(box[i]) || !(box[4+i]>0.0f) || box[4+i]>kMostVehicleHalf)return false;   // no body of it in the box: the empty one
-            middle[i]=box[i];half[i]=box[4+i];
+        if(!Readable(o,0x320) || !IsA(o,kTdVehicle))return Refused(why,"not a vehicle");
+        if(o[kDead])return Refused(why,"a wreck");
+        for(const Walker& w:kWalkingVehicles)if(VtIs(o,w.vtable))return WalkTo(o+w.walk,by,true) || Refused(why,"its walk controller cannot be put");
+        if(crew::BodyOf(vehicle)!=PluginBody::none)return Refused(why,"a plugin's aircraft: flown by its own place");
+        if(!VehicleCode())return Refused(why,"unexpected EDF.dll code at 0x11B1A00 or 0x17E720");
+        void* bodies[kMostRagdollBodies+1];
+        const int n=VehicleBodies(o,true,bodies,static_cast<int>(kMostRagdollBodies)+1,why);
+        if(!n)return false;
+        // All of their places first: none is moved unless all can be.
+        float at[kMostRagdollBodies+1][4]{};
+        for(int i=0;i<n;++i)if(!Vec(bodies[i],kGetPos,at[i]))return Refused(why,"a body of it is nowhere (not a number)");
+        for(int i=0;i<n;++i) {
+            alignas(16) const float to[4]={at[i][0]+by[0],at[i][1]+by[1],at[i][2]+by[2],1.0f};
+            reinterpret_cast<BodySetFn>(image+kSetPosition)(bodies[i],to);
         }
+        if(IsA(o,kTdHelicopter))for(int i=0;i<3;++i)Put<float>(o,kPlace+4*static_cast<std::size_t>(i),At<float>(o,kPlace+4*static_cast<std::size_t>(i))+by[i]);   // as its own clamp does (0x65449B)
         return true;
-    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+    } __except(EXCEPTION_EXECUTE_HANDLER){return Refused(why,"a fault as it was read or moved");}
+}
+bool VehicleBox(const void* vehicle,float* middle,float* half,const char** why) noexcept {
+    if(!Ready())return Refused(why,"the gravity operations are not in");
+    if(!vehicle || !Matches(kInWorld,kInWorldSig,sizeof(kInWorldSig)))return Refused(why,"no vehicle, or unexpected EDF.dll code at 0x17E720");
+    __try {
+        auto* const o=static_cast<unsigned char*>(const_cast<void*>(vehicle));
+        if(!Readable(o,0x320) || !IsA(o,kTdVehicle))return Refused(why,"not a vehicle");
+        void* bodies[kMostRagdollBodies+1];
+        const int n=VehicleBodies(o,false,bodies,static_cast<int>(kMostRagdollBodies)+1,why);
+        if(!n)return false;
+        float lo[3]={},hi[3]={};
+        bool any=false;
+        for(int i=0;i<n;++i) {
+            float box[6];
+            if(!BodyWorldBox(bodies[i],box))continue;
+            for(int k=0;k<3;++k) {
+                lo[k]=any ? (std::min)(lo[k],box[k]) : box[k];
+                hi[k]=any ? (std::max)(hi[k],box[3+k]) : box[3+k];
+            }
+            any=true;
+        }
+        if(!any)return Refused(why,"none of its bodies' shapes has a box");
+        for(int k=0;k<3;++k){middle[k]=(lo[k]+hi[k])*0.5f;half[k]=(hi[k]-lo[k])*0.5f;}
+        for(int k=0;k<3;++k)if(!(half[k]>0.0f) || half[k]>kMostVehicleHalf)return Refused(why,"its box is empty, or no vehicle's size");
+        return true;
+    } __except(EXCEPTION_EXECUTE_HANDLER){return Refused(why,"a fault as it was read");}
 }
 bool SetVelocity(const Target& t,const float* vel) noexcept {
     if(!vel || !std::isfinite(vel[0]+vel[1]+vel[2]) || !Live(t))return false;
