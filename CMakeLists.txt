@@ -2069,15 +2069,13 @@ target_include_directories(hail_glide_check PRIVATE src common third_party/EDFMo
 target_compile_options(hail_glide_check PRIVATE /W4 /WX /utf-8 /permissive-)
 set_target_properties(hail_glide_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_dependencies(offline_checks hail_glide_check)
-# In HAIL_GLIDE_SHARDS parts run side by side, packed by their measured seconds (tests/hail_glide_shard.py,
-# tests/hail_glide_seconds.json): whole it took 141 s, the longest test a src/-only change runs.
+# In HAIL_GLIDE_SHARDS parts run side by side; the check splits its units itself (Shard in tools/hail_glide_check.cpp).
 set(HAIL_GLIDE_SHARDS 4)
 math(EXPR _hail_last "${HAIL_GLIDE_SHARDS} - 1")
 foreach(_shard RANGE ${_hail_last})
-  add_test(NAME hail_glide_${_shard} COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/hail_glide_shard.py"
-           "$<TARGET_FILE:hail_glide_check>" --shard ${_shard}/${HAIL_GLIDE_SHARDS})
+  add_test(NAME hail_glide_${_shard} COMMAND hail_glide_check --shard ${_shard}/${HAIL_GLIDE_SHARDS})
 endforeach()
-# the shards' runner (a failing unit's stderr shown) and the unit list (every wing's every part, none cut short)
+# the split (every unit in one part), what a failing unit shows, and the unit list (every wing's every part, none cut short)
 add_test(NAME hail_glide_shard_test COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/hail_glide_shard_test.py"
          "$<TARGET_FILE:hail_glide_check>")
 
