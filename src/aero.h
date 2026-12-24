@@ -155,10 +155,10 @@ constexpr float LeverFor(const Airframe& a,float v,float n=1.0f,float heavy=1.0f
     float lo=0.0f,hi=1.0f;
     const float full=Thrust(a,1.0f,v,air);
     if((full-drag)/m<=0.0f)return 1.0f;
-    // The answer is the bisection's below, bit for bit. Thrust never falls with the lever (nor does its rounding: the static_assert after this),
-    // so over kLeastSolved, where 30 halvings of 0..1 end on neighbouring floats, they end on the least float that gains
-    // speed whatever the bracket they start from: start from a narrow one round the thrust's inverse, both its ends
-    // checked. Anything it does not catch is bisected from 0..1.
+    // The answer is the bisection's below, bit for bit. Thrust never falls with the lever (nor does its rounding: the
+    // static_assert after this), so over kLeastSolved, where 30 halvings of 0..1 end on neighbouring floats, they end on
+    // the least float that gains speed whatever the bracket they start from: start from a narrow one round the thrust's
+    // inverse, both its ends checked. Anything it does not catch is bisected from 0..1.
     constexpr float kLeastSolved=0.0078125f;   // 2^-7: the floats over it are at least 2^-30 apart
     const float mil=Thrust(a,kLever,v,air);
     const float guess=drag<mil ? kLever*(drag/mil-kIdle)/(1.0f-kIdle)
