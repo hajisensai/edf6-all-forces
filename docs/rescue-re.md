@@ -78,7 +78,7 @@ capability bits 1|2|4|8 are the transports' and loads' since #100).
 - No heli (refused, cooldown, no sky / corridor, an older peer, nothing within 150 s): logged
   `RESCUE request failed`, shown on the HUD, asked again 10 s later.
 - Before this, one 410 was made 60 m above the carrier's deck with an empty pilot seat (HeliLaunch): since the real
-  crews (c21f499) nobody sat in it and it fell. That spawner is gone (tests/rescue_support_guard.py).
+  crews (c21f499) nobody sat in it and it fell. That spawner is gone (guards/src/rescue_support_guard.rs).
 
 **Pickup:**
 - It flies to the player at sea level + 20 m.

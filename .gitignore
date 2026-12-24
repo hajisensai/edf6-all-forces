@@ -44,3 +44,4 @@ edf41port_dev/
 
 # The balance simulator's cargo build output (sim/, docs/feature-2026-12-14-balance-sim.md)
 sim/target/
+guards/target/

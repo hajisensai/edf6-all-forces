@@ -22,7 +22,7 @@
 //    after a client gets out it would call that client local, while the host's NPC also calls the host local.
 // The decisions are the pure functions below (tests/online_authority_test.cpp runs them on every case); the game is read
 // in src/online_authority.cpp. Nothing else in the plugin calls 0x7748F0 / 0x784210 / 0x630F90 / 0x630DF0 for a
-// decision (tests/online_gate_guard.py checks it), the NET probe (netprobe.cpp) reads them for its log only.
+// decision (guards/src/online_gate_guard.rs checks it), the NET probe (netprobe.cpp) reads them for its log only.
 #pragma once
 #include <cstdint>
 

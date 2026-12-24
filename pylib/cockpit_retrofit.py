@@ -50,25 +50,67 @@ TITLES = {ci.SPEED:'KMH',ci.ALT:'ALT M',ci.HEADING:'HDG',ci.FUEL:'FUEL',ci.HP:'H
           ci.CLIMB:'VERT',ci.PITCH:'PITCH',ci.POWER:'POWER'}
 
 
-def _clip(poly, axis, bound, sign):
-    return _clip_distance(poly,lambda q:sign*(q[axis]-bound))
+class _Geometry:
+    """A part's positions and triangles as arrays, with its box: read once from the vertex tuples for all the blocks."""
+
+    def __init__(self, part, pos=None, tris=None):
+        self.part=part   # kept alive, so a cache may key it by id
+        self.pos=np.asarray([v.pos for v in part.verts]) if pos is None else pos
+        self.tris=np.asarray(part.tris) if tris is None else tris
+        self.lo=self.pos.min(0);self.hi=self.pos.max(0)
+        self._corners=None
+
+    @property
+    def corners(self):
+        if self._corners is None:self._corners=self.pos[self.tris]
+        return self._corners
 
 
-def _clip_distance(poly,distance):
-    out=[]
-    for i,cur in enumerate(poly):
-        prev=poly[i-1];dc=distance(cur[0]);dp=distance(prev[0])
-        if (dc>=0)!=(dp>=0):
-            t=dp/(dp-dc)
-            out.append(tuple(prev[k]+t*(cur[k]-prev[k]) for k in range(3)))
-        if dc>=0:out.append(cur)
-    return out
+def _geometry(part,cache):
+    found=cache.get(id(part))
+    if found is None:found=cache[id(part)]=_Geometry(part)
+    return found
 
 
-def subtract(part: om.Part, centre, axes, half, removed=None, view=False) -> om.Part:
-    """Subtract an oriented prism, splitting crossing triangles and interpolating normals/UVs."""
-    if not part.tris:return part
-    pos=np.asarray([v.pos for v in part.verts]);centre=np.asarray(centre)
+def _clip_polygons(poly,count,distance):
+    """Sutherland-Hodgman against one plane for many polygons at once: `poly` (m, k, attributes) with `count` corners
+    each (the rest padding), `distance` (m, k) of each corner from the plane, >= 0 kept. Corner order as one polygon at
+    a time: per edge (previous, current) the crossing point, then the current corner when it is kept."""
+    m,k=distance.shape
+    if not k:return poly,count   # no polygon has a corner left
+    slot=np.arange(k);valid=slot<count[:,None]
+    before=np.broadcast_to(slot-1,(m,k)).copy();before[:,0]=np.maximum(count-1,0)
+    dp=np.take_along_axis(distance,before,1)
+    inside=distance>=0
+    keep=np.stack((valid&(inside!=(dp>=0)),valid&inside),2)
+    out_count=keep.sum((1,2))
+    row,at,kind=np.nonzero(keep)
+    points=poly[row,at]
+    cut=np.flatnonzero(kind==0)
+    r,c=row[cut],at[cut];prev=poly[r,before[r,c]];d0=dp[r,c]
+    points[cut]=prev+(d0/(d0-distance[r,c]))[:,None]*(points[cut]-prev)
+    out=np.zeros((m,int(out_count.max(initial=0)),poly.shape[2]))
+    out[row,np.arange(len(row))-(np.cumsum(out_count)-out_count)[row]]=points
+    return out,out_count
+
+
+def _fans(count):
+    """The triangle fans of polygons with `count` corners each, their corners numbered one polygon after another."""
+    first=np.repeat(np.cumsum(count)-count,count-2)
+    step=np.arange(len(first))-np.repeat(np.cumsum(count-2)-(count-2),count-2)
+    return np.stack((first,first+step+1,first+step+2),1)
+
+
+def _vertices(points):
+    """Position, normal (made unit) and UV rows as vertices. np.vecdot is the same BLAS dot, row by row, as a single
+    vector's norm: the lengths are the same to the last bit."""
+    normal=points[:,3:6];normal=normal/np.maximum(np.sqrt(np.vecdot(normal,normal)),1e-12)[:,None]
+    return [om.Vertex(tuple(p),tuple(n),tuple(t))
+            for p,n,t in zip(points[:,:3].tolist(),normal.tolist(),points[:,6:].tolist())]
+
+
+def _prism(centre,axes,half,view):
+    """The planes (normal, bound; inside is >= 0) of the oriented prism, `view`: the seated eye's cone on its sides."""
     planes=[]
     for axis in range(3):
         n=axes[axis];origin=centre@n
@@ -79,68 +121,127 @@ def subtract(part: om.Part, centre, axes, half, removed=None, view=False) -> om.
                 planes.append((normal,0.))
         else:
             planes.extend(((n,origin-half[axis]),(-n,-origin-half[axis])))
-    distances=np.stack([pos@n-bound for n,bound in planes],axis=1)
-    tris=np.asarray(part.tris)
-    candidate=~(distances[tris].max(1)<-1e-10).any(1)
-    if not candidate.any():return part
-    verts=list(part.verts);kept=[tuple(map(int,t)) for t in tris[~candidate]];face_verts=[];face_tris=[]
-    for indices in tris[candidate]:
-        remaining=[(pos[i],np.asarray(verts[i].normal),np.asarray(verts[i].uv)) for i in indices]
-        for normal,bound in planes:
-            if not remaining:break
-            distance=lambda q:float(q@normal-bound)
-            coplanar=all(abs(distance(v[0]))<1e-9 for v in remaining)
-            outside=[] if coplanar else _clip_distance(remaining,lambda q:-distance(q))
-            if len(outside)>=3:
-                start=len(verts)
-                for q,n,uv in outside:
-                    n=n/max(np.linalg.norm(n),1e-12)
-                    verts.append(om.Vertex(tuple(q),tuple(n),tuple(uv)))
-                kept.extend((start,start+i,start+i+1) for i in range(1,len(outside)-1))
-            remaining=_clip_distance(remaining,distance)
-        if removed is not None and len(remaining)>=3:
-            start=len(face_verts)
-            for q,n,uv in remaining:
-                n=n/max(np.linalg.norm(n),1e-12)
-                face_verts.append(om.Vertex(tuple(q),tuple(n),tuple(uv)))
-            face_tris.extend((start,start+i,start+i+1) for i in range(1,len(remaining)-1))
-    if removed is not None and face_tris:
-        removed.append(om.Part(part.name+'_refinished','retrofit_plate',face_verts,face_tris))
-    if not kept:return om.Part(part.name,part.material,[],[])
-    used,inv=np.unique(np.asarray(kept).reshape(-1),return_inverse=True)
-    return om.Part(part.name,part.material,[verts[i] for i in used],[tuple(map(int,t)) for t in inv.reshape(-1,3)])
+    return planes
 
 
-def _surface(corners,point,normal,depth=.055):
-    """Orthogonal placement on the surveyed source face, excluding nearer wheels and distant walls."""
-    origin=np.asarray(point)+normal*depth;direction=-normal
-    v0=corners[:,0];e1=corners[:,1]-v0;e2=corners[:,2]-v0
-    p=np.cross(direction,e2);det=np.einsum('ij,ij->i',e1,p)
-    valid=np.abs(det)>1e-10;inv=np.where(valid,1/np.where(valid,det,1),0)
-    rel=origin-v0;u=np.einsum('ij,ij->i',rel,p)*inv;q=np.cross(rel,e1)
-    v=q@direction*inv;t=np.einsum('ij,ij->i',e2,q)*inv
-    n=np.cross(e1,e2);length=np.linalg.norm(n,axis=1)
-    alignment=(n@normal)/np.maximum(length,1e-12)
-    hits=np.flatnonzero(valid&(u>=-1e-6)&(v>=-1e-6)&(u+v<=1+1e-6)&(t>0)&(t<2*depth)&(alignment>.75))
-    if not len(hits):return None
-    i=hits[np.argmin(abs(t[hits]-depth))]
-    return origin+direction*t[i]
+def subtract(part: om.Part, centre, axes, half, removed=None, view=False) -> om.Part:
+    """Subtract an oriented prism, splitting crossing triangles and interpolating normals/UVs."""
+    return subtract_all([part],centre,axes,half,removed,view)[0]
 
 
-def _front(corners,centre,axes,radius):
-    """Clear raised source bezels throughout the dial footprint, not just its centre ray."""
-    local=(corners-centre)@axes.T
-    normal=np.cross(local[:,1]-local[:,0],local[:,2]-local[:,0])
-    candidate=((local[:,:,:2].max(1)>=-radius)&(local[:,:,:2].min(1)<=radius)).all(1)
-    candidate &= (local[:,:,2].max(1)<.055)&(normal[:,2]>.7*np.linalg.norm(normal,axis=1))
-    front=-.055
-    for triangle in local[candidate]:
-        poly=[(v,np.zeros(3),np.zeros(2)) for v in triangle]
+def subtract_all(parts, centre, axes, half, removed=None, view=False, cache=None) -> list:
+    """`subtract` for many parts, their crossing triangles clipped together; a part the prism does not reach is itself.
+    `cache`: the parts' _Geometry by id, kept from one prism to the next."""
+    cache={} if cache is None else cache
+    out=list(parts);planes=_prism(np.asarray(centre),axes,half,view)
+    solid=[k for k,p in enumerate(parts) if p.tris]
+    if not solid:return out
+    shapes=[_geometry(parts[k],cache) for k in solid]
+    # A part whose whole box is beyond one of the planes has no crossing triangle (the margin is far over rounding).
+    lo=np.stack([g.lo for g in shapes]);hi=np.stack([g.hi for g in shapes])
+    near=np.ones(len(solid),dtype=bool)
+    for n,bound in planes:near&=np.where(n>0,hi,lo)@n-bound>-1e-6
+    hit=[]   # (part, its geometry, which of its triangles the prism reaches)
+    for i in np.flatnonzero(near):
+        g=shapes[i]
+        distances=np.stack([g.pos@n-bound for n,bound in planes],axis=1)
+        candidate=~(distances[g.tris].max(1)<-1e-10).any(1)
+        if candidate.any():hit.append((solid[i],g,candidate))
+    if not hit:return out
+    corners=[]
+    for k,g,candidate in hit:
+        verts=parts[k].verts
+        corners.append(np.concatenate((g.corners[candidate],[[(*verts[i].normal,*verts[i].uv) for i in t]
+                                                             for t in g.tris[candidate].tolist()]),axis=2))
+    poly=np.concatenate(corners).astype(np.float64,copy=False)
+    owner=np.repeat(np.arange(len(hit)),[len(c) for c in corners])
+    triangle=np.arange(len(poly));count=np.full(len(poly),3)
+    pieces=[]   # (source triangle, plane, polygons, corner counts) left outside each plane in turn
+    for index,(normal,bound) in enumerate(planes):
+        # np.vecdot: the BLAS dot of each corner on its own, never a matrix product's differently rounded one.
+        distance=np.vecdot(poly[:,:,:3],normal)-bound
+        coplanar=((np.abs(distance)<1e-9)|(np.arange(poly.shape[1])>=count[:,None])).all(1)
+        outside,n=_clip_polygons(poly,count,-distance)
+        keep=~coplanar&(n>=3)
+        pieces.append((triangle[keep],np.full(int(keep.sum()),index),outside[keep],n[keep]))
+        poly,count=_clip_polygons(poly,count,distance)
+        left=count>0
+        poly,count,triangle=poly[left],count[left],triangle[left]
+        if not len(poly):break
+    # The outside pieces in the order one triangle at a time leaves them: by triangle, then plane.
+    source=np.concatenate([p[0] for p in pieces]);plane=np.concatenate([p[1] for p in pieces])
+    n=np.concatenate([p[3] for p in pieces]);order=np.lexsort((plane,source))
+    width=max(p[2].shape[1] for p in pieces)
+    padded=np.concatenate([np.pad(p[2],((0,0),(0,width-p[2].shape[1]),(0,0))) for p in pieces])[order]
+    n=n[order];of=owner[source[order]]
+    inner=count>=3
+    if removed is not None:poly,count,inside_of=poly[inner],count[inner],owner[triangle[inner]]
+    for j,(k,g,candidate) in enumerate(hit):
+        part=parts[k]
+        mine=of==j;c=n[mine]
+        points=padded[mine][np.arange(width)<c[:,None]]
+        kept=np.concatenate((g.tris[~candidate],_fans(c)+len(part.verts)))
+        if removed is not None and (within:=inside_of==j).any():
+            c=count[within]
+            removed.append(om.Part(part.name+'_refinished','retrofit_plate',
+                                   _vertices(poly[within][np.arange(poly.shape[1])<c[:,None]]),
+                                   list(map(tuple,_fans(c).tolist()))))
+        if not len(kept):
+            out[k]=om.Part(part.name,part.material,[],[]);continue
+        verts=part.verts+_vertices(points)
+        used=np.zeros(len(verts),dtype=bool);used[kept]=True
+        tris=(np.cumsum(used)-1)[kept];used=np.flatnonzero(used)
+        cut=om.Part(part.name,part.material,[verts[i] for i in used.tolist()],list(map(tuple,tris.tolist())))
+        cache[id(cut)]=_Geometry(cut,np.concatenate((g.pos,points[:,:3]))[used],tris)
+        out[k]=cut
+    return out
+
+
+class _Faces:
+    """The source triangles under one block, for its many probes along the block's own facing."""
+
+    def __init__(self,corners,axes):
+        self.corners,self.axes=corners,axes
+        self.local=corners@axes.T   # to leave far triangles out only: every kept one is computed anew from its corners
+        normal=axes[2];direction=-normal
+        v0=corners[:,0];e1=corners[:,1]-v0;e2=corners[:,2]-v0
+        p=np.cross(direction,e2);det=np.einsum('ij,ij->i',e1,p)
+        valid=np.abs(det)>1e-10;inv=np.where(valid,1/np.where(valid,det,1),0)
+        n=np.cross(e1,e2);length=np.linalg.norm(n,axis=1)
+        alignment=(n@normal)/np.maximum(length,1e-12)
+        self.facing=np.flatnonzero(valid&(alignment>.75))
+        self.v0,self.e1,self.inv=v0,e1,inv
+        self.aligned=tuple(a[self.facing] for a in (v0,e1,e2,p,inv))
+
+    def surface(self,point,depth=.055):
+        """Orthogonal placement on the surveyed source face, excluding nearer wheels and distant walls."""
+        normal=self.axes[2];origin=np.asarray(point)+normal*depth;direction=-normal
+        v0,e1,e2,p,inv=self.aligned
+        rel=origin-v0;u=np.einsum('ij,ij->i',rel,p)*inv;q=np.cross(rel,e1)
+        v=q@direction*inv;t=np.einsum('ij,ij->i',e2,q)*inv
+        near=(t>0)&(t<2*depth)&(u>=-1e-6)
+        # A matrix product may round a row by the rows round it: on the edge itself take the whole mesh's.
+        slack=1e-14*np.abs(q).sum(1)*np.abs(inv)
+        if (near&((np.abs(v+1e-6)<=slack)|(np.abs(u+v-(1+1e-6))<=slack+1e-14))).any():
+            v=(np.cross(origin-self.v0,self.e1)@direction*self.inv)[self.facing]
+        hits=np.flatnonzero(near&(v>=-1e-6)&(u+v<=1+1e-6))
+        if not len(hits):return None
+        i=hits[np.argmin(abs(t[hits]-depth))]
+        return origin+direction*t[i]
+
+    def front(self,centre,radius):
+        """Clear raised source bezels throughout the dial footprint, not just its centre ray."""
+        about=self.local-self.axes@centre;reach=radius+1e-6
+        near=((about[:,:,:2].max(1)>=-reach)&(about[:,:,:2].min(1)<=reach)).all(1)&(about[:,:,2].max(1)<.055+1e-6)
+        local=(self.corners[near]-centre)@self.axes.T
+        normal=np.cross(local[:,1]-local[:,0],local[:,2]-local[:,0])
+        candidate=((local[:,:,:2].max(1)>=-radius)&(local[:,:,:2].min(1)<=radius)).all(1)
+        candidate &= (local[:,:,2].max(1)<.055)&(normal[:,2]>.7*np.linalg.norm(normal,axis=1))
+        poly=local[candidate];count=np.full(len(poly),3)
         for axis,bound,sign in ((0,-radius,1),(0,radius,-1),(1,-radius,1),(1,radius,-1)):
-            poly=_clip(poly,axis,bound,sign)
-            if not poly:break
-        if poly:front=max(front,max(v[0][2] for v in poly))
-    return front
+            poly,count=_clip_polygons(poly,count,sign*(poly[:,:,axis]-bound))
+        heights=poly[:,:,2][np.arange(poly.shape[1])<count[:,None]]
+        return max(-.055,heights.max(initial=-.055))
 
 
 def _text(name,text,at,width,height,material,facing,up):
@@ -369,11 +470,25 @@ def placed_fields(fields, cells) -> list:
     return [tuple(c) for c in out]
 
 
+def _source_face(p) -> bool:
+    """A part of the source model a block may cut: not a screen, the plugin's own fill, nor hardware put in already."""
+    return p.material not in ('screen','metal_dark','tub','cap') and (
+        not p.material.startswith(('retrofit_','instrument_')) or p.material=='retrofit_plate')
+
+
+def _subtract_from(parts,which,centre,axes,half,removed,view,cache) -> list:
+    """`parts` with the prism cut out of those `which` picks."""
+    at=[k for k,p in enumerate(parts) if which(p)];out=list(parts)
+    for k,p in zip(at,subtract_all([parts[k] for k in at],centre,axes,half,removed,view,cache)):out[k]=p
+    return out
+
+
 def apply(kit: Kit, blocks: tuple[Block,...], transform=lambda p:np.asarray(p), ground=False,
           limits=None, ranges=None) -> Kit:
     """Replace surveyed faces on the final, scaled/deformed cab, including their live control pivots."""
     labels={i:[] for i in range(4)};controls=list(kit.controls)
     ranges=ranges or {};kit.ranges=tuple(ranges.items())
+    cache={}   # the parts' arrays (_Geometry), kept over the blocks: a block changes few of them
 
     def limited(parts):
         if limits is None:return parts
@@ -381,7 +496,10 @@ def apply(kit: Kit, blocks: tuple[Block,...], transform=lambda p:np.asarray(p), 
         clipped=[]
         for p in parts:
             if not p.tris:continue
-            pos,nrm,uv,tris,_=clip_box(np.asarray([v.pos for v in p.verts]),np.asarray([v.normal for v in p.verts]),
+            at=np.asarray([v.pos for v in p.verts])
+            if ((at>=limits[0])&(at<=limits[1])).all() and len({i for t in p.tris for i in t})==len(p.verts):
+                clipped.append(p);continue   # wholly inside, every vertex drawn: nothing to cut
+            pos,nrm,uv,tris,_=clip_box(at,np.asarray([v.normal for v in p.verts]),
                                       np.asarray([v.uv for v in p.verts]),np.asarray(p.tris),*limits)
             used,inv=np.unique(tris.reshape(-1),return_inverse=True)
             if len(used):clipped.append(om.Part(p.name,p.material,[om.Vertex(tuple(pos[i]),tuple(nrm[i]),tuple(uv[i])) for i in used],
@@ -402,14 +520,16 @@ def apply(kit: Kit, blocks: tuple[Block,...], transform=lambda p:np.asarray(p), 
         aperture=b.mode.startswith('aperture_')
         half=np.array((width/2+(rim if aperture else 0),height/2+(rim if aperture else 0),.045))
         if limits is not None and ((c<limits[0]).any() or (c>limits[1]).any()):continue
-        source=[p for p in kit.parts if p.tris and p.material not in ('screen','metal_dark','tub','cap')
-                and (not p.material.startswith(('retrofit_','instrument_')) or p.material=='retrofit_plate')]
-        corners=np.concatenate([np.asarray([v.pos for v in p.verts])[p.tris] for p in source])
+        source=[p for p in kit.parts if p.tris and _source_face(p)]
+        if not source:raise ValueError(f'{b.name}: no source surface to put it on')
+        faces=None
+        if b.fields or b.mode=='switches':
+            faces=_Faces(np.concatenate([_geometry(p,cache).corners for p in source]),axes)
         # Replace the material of the exact cut-out surface instead of laying a rectangular board over its outline.
         # This retains the model's curved perimeter and any non-flat structure in the instrument panel.
         refinished=[]
         source_ids={id(p) for p in source if p.material!='retrofit_plate'}
-        kit.parts=[subtract(p,c,axes,half,refinished) if id(p) in source_ids else p for p in kit.parts]
+        kit.parts=_subtract_from(kit.parts,lambda p:id(p) in source_ids,c,axes,half,refinished,False,cache)
         kit.parts.extend(refinished)
         name='retrofit_'+b.name
         def at(x=0.,y=0.,z=.001):return tuple(c+r*x+u*y+f*z)
@@ -418,9 +538,7 @@ def apply(kit: Kit, blocks: tuple[Block,...], transform=lambda p:np.asarray(p), 
             # Remove raised lenses/painted source faces inside the actual glass opening. Retaining them and
             # painting them black still lets those old shapes occlude the replacement digits.
             inner=np.array((width/2,height/2,.045))
-            kit.parts=[subtract(p,c,axes,inner,view=True) if p.tris and p.material not in ('screen','metal_dark','tub','cap')
-                       and (not p.material.startswith(('retrofit_','instrument_')) or p.material=='retrofit_plate')
-                       else p for p in kit.parts]
+            kit.parts=_subtract_from(kit.parts,lambda p:p.tris and _source_face(p),c,axes,inner,None,True,cache)
             parts += [frame(name+'_case','retrofit_rim',at(z=-.001),width+2*rim,height+2*rim,rim,tuple(f),.006,tuple(u)),
                       panel('screen_'+b.mode[9:],'screen',at(z=-.0005),width,height,tuple(f),tuple(u))]
             kit.materials.setdefault('screen',KitMaterial((12,18,17)))
@@ -441,7 +559,7 @@ def apply(kit: Kit, blocks: tuple[Block,...], transform=lambda p:np.asarray(p), 
                     site=b.dials[i];original=np.asarray(site.centre)
                     mount=np.asarray(mapped(original))
                     diameter=np.linalg.norm(np.asarray(mapped(original+np.asarray(basis(b.facing)[0])*site.diameter))-mount)
-                anchor=_surface(corners,mount,f)
+                anchor=faces.surface(mount)
                 if anchor is None:continue
                 # Surveyed mounts already fit their source apertures. A support
                 # probe through a hollow gauge must not shrink/move its new case.
@@ -450,11 +568,11 @@ def apply(kit: Kit, blocks: tuple[Block,...], transform=lambda p:np.asarray(p), 
                     for _ in range(5):
                         points=[mount+r*math.cos(a)*diameter*.51+u*math.sin(a)*diameter*.51
                                 for a in np.linspace(0,2*math.pi,12,endpoint=False)]
-                        if sum(_surface(corners,p,f) is not None for p in points)>=9:
+                        if sum(faces.surface(p) is not None for p in points)>=9:
                             fitted=True;break
                         diameter*=.85
                 if not fitted:continue
-                front=_front(corners,mount,axes,diameter*.51)
+                front=faces.front(mount,diameter*.51)
                 cells.append((i,mount+f*(front+.002),diameter))
             for i,field,anchor,diameter in placed_fields(b.fields,cells):
                 pp,cc=_dial(name+f'_{i}',tuple(anchor+f*.001),tuple(f),tuple(u),diameter,field,ground,labels,ranges)
@@ -465,7 +583,7 @@ def apply(kit: Kit, blocks: tuple[Block,...], transform=lambda p:np.asarray(p), 
                 for col in range(b.columns):
                     x=(col-(b.columns-1)/2)*width/b.columns*.85;y=(row-(rows-1)/2)*height/rows*.85
                     radius=min(width/b.columns,height/rows)*.16
-                    anchor=_surface(corners,at(x,y,0),f)
+                    anchor=faces.surface(at(x,y,0))
                     if anchor is None:continue
                     parts.append(cylinder(name+'_knob','retrofit_knob',tuple(anchor+f*.002),tuple(anchor+f*.010),radius,12))
                     parts.append(panel(name+'_index','retrofit_scale',tuple(anchor+f*.0105),radius*.18,radius,tuple(f),tuple(u)))

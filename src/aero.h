@@ -149,11 +149,36 @@ constexpr float Level(const Airframe& a,float lever,const Air& air=atmo::kSeaLev
 // The lever that holds `v` level pulling `n` g (`heavy`, `extra`: its stores', as Along): 1 when nothing does.
 constexpr float LeverFor(const Airframe& a,float v,float n=1.0f,float heavy=1.0f,float extra=0.0f,
                          const Air& air=atmo::kSeaLevel) noexcept {
+    // Along at a zero climb, no airbrake: the thrust less the drag, over the mass. Only the thrust depends on the lever.
+    const float m=a.mass*(heavy>1.0f ? heavy : 1.0f),drag=Drag(a,v,n,m,extra,air);
+    const auto gains=[&](float lever){return (Thrust(a,lever,v,air)-drag)/m>0.0f;};
     float lo=0.0f,hi=1.0f;
-    if(Along(a,v,hi,n,heavy,extra,false,0.0f,air)<=0.0f)return 1.0f;
-    for(int i=0;i<30;++i){const float mid=0.5f*(lo+hi);(Along(a,v,mid,n,heavy,extra,false,0.0f,air)>0.0f ? hi : lo)=mid;}
+    const float full=Thrust(a,1.0f,v,air);
+    if((full-drag)/m<=0.0f)return 1.0f;
+    // The answer is the bisection's below, bit for bit. Thrust never falls with the lever (nor does its rounding: the
+    // static_assert after this), so over kLeastSolved, where 30 halvings of 0..1 end on neighbouring floats, they end on
+    // the least float that gains speed whatever the bracket they start from: start from a narrow one round the thrust's
+    // inverse, both its ends checked. Anything it does not catch is bisected from 0..1.
+    constexpr float kLeastSolved=0.0078125f;   // 2^-7: the floats over it are at least 2^-30 apart
+    const float mil=Thrust(a,kLever,v,air);
+    const float guess=drag<mil ? kLever*(drag/mil-kIdle)/(1.0f-kIdle)
+                               : full>mil ? kLever+(1.0f-kLever)*(drag-mil)/(full-mil) : 1.0f;
+    if(guess>2.0f*kLeastSolved && guess<=1.0f) {
+        for(float r=1.0f/2097152.0f;r<0.01f;r*=8.0f) {
+            const float from=guess*(1.0f-r),to=guess*(1.0f+r)<1.0f ? guess*(1.0f+r) : 1.0f;
+            if(gains(from) || !gains(to))continue;
+            lo=from;hi=to;
+            for(;;) {
+                const float mid=0.5f*(lo+hi);
+                if(!(mid>lo && mid<hi))return hi;
+                (gains(mid) ? hi : lo)=mid;
+            }
+        }
+    }
+    for(int i=0;i<30;++i){const float mid=0.5f*(lo+hi);(gains(mid) ? hi : lo)=mid;}
     return hi;
 }
+static_assert(kIdle+(1.0f-kIdle)*1.0f==1.0f,"LeverFor: the lever's share of military power reaches it exactly at kLever");
 // An autothrottle (the catch's and the hail's, playerjet.cpp AutoFly / playerjet_board.inc SteerAt): the lever that holds
 // `want` m/s at the `n` g it pulls now, and `gain` more per m/s it flies under `want` (less over).
 constexpr float kHoldGain=0.03f;

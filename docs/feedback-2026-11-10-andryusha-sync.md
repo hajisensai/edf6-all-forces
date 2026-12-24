@@ -18,5 +18,5 @@
 
 ## 验证
 
-- 离线：`andryusha_check`（`AFUZ` 块的校验、发送方规则、补发时机、收方去重 / 纪元）、`tools/selftest.py` 的 `andryusha_fuse_online`、`tests/player_identity_guard.py`（协议号 10）。
+- 离线：`andryusha_check`（`AFUZ` 块的校验、发送方规则、补发时机、收方去重 / 纪元）、`tools/selftest.py` 的 `andryusha_fuse_online`、`guards/src/player_identity_guard.rs`（协议号 10）。
 - **未实机验证**：两台机器联机切换引信后对方是否改变（日志 `ANDRYUSHA v=… fuse from its speaker's machine`）、对方看到的子弹散布。

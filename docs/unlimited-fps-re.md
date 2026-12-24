@@ -339,7 +339,7 @@ HUiRoomFixedPhrase+0x8F4、HUiRoomSetting+0x7EC、HUiOpening+0x10、UiNotice+0x2
       `perf_probe.cpp` 的 `Chain` 按设计叠在别人的 thunk 上，登记为 `Claim::kLayered`，不和任何人冲突。登记时同时存下这几个
       字节当时的值；`PatchCode` / `PatchVtableSlot` 每次写成功后调 `ReleaseRestored`，字节回到登记时原样的登记就撤销（回滚、
       任务结束卸补丁的模块不再让后来改同一处的模块误报冲突），同一文件重登不再重复报冲突；装载汇总多一项 `let go (put back)`。离线
-      `code_owner_test` 覆盖冲突、链式、同文件重登、部分重叠、默认所有者；`redirect_owner_guard.py` 只守「所有写入都经过登记」。
+      `code_owner_test` 覆盖冲突、链式、同文件重登、部分重叠、默认所有者；`redirect_owner_guard` 只守「所有写入都经过登记」。
       #395 时的静态扫描只认首参里的 `k*` 常量，漏了字面地址、循环变量、`PatchCode` 写 E8 和手写 `VirtualProtect`。
   `D = cur⁻¹ · InterpolateRigid(prev, cur, alpha)`，
   右乘到下列模型**每个实例**（`model+0xA0`、基础 LOD `[model+0x1B8]`、LOD 表 `[model+0x250]` 各项 `+0x58`）**每根骨**的 pose
@@ -492,7 +492,7 @@ HUiRoomFixedPhrase+0x8F4、HUiRoomSetting+0x7EC、HUiOpening+0x10、UiNotice+0x2
   - 模型仍属于这个对象：自己的模型重新取 `EnemyModelsLive`；士兵武器按槽位仍是同一把；载具武器按架位仍是同一把且控制块不变。
   - 实例仍是这个模型的，pose 指针和骨数不变。
   - 然后**逐根骨**比较：仍等于写入值的骨还原，写入后被别人改过的骨保留别人的。
-- **联机**：只改画面上的 pose，n ≥ 1 帧不碰，不发包（`frame_rate_net_guard.py` 把本文件列入每帧文件）。
+- **联机**：只改画面上的 pose，n ≥ 1 帧不碰，不发包（`frame_rate_net_guard` 把本文件列入每帧文件）。
 - **谁会看到插值后的 pose**（#395 复审核对，H）：从 `0x70571A`（`System::Update` 返回）到帧末栅栏 `0x11A305A` 之间，HUD
   `0x11977F0`、声音 `0x7B3010` / `0x7AF3E0`，以及 `0x1630BA0` / `0x1134A10`，都可能读到写入的插值 pose。这些路径里没找到回写
   逻辑状态的代码：联机同步 `0x788460` 在 `System::Update` 之前，而且只在 n ≥ 1 帧跑。所以插值只影响这一帧的画面和这些读者
@@ -522,7 +522,7 @@ HUiRoomFixedPhrase+0x8F4、HUiRoomSetting+0x7EC、HUiOpening+0x10、UiNotice+0x2
 只改呈现，模拟与网络节奏不变（§4.2 让网络块保持原节奏），所以**不需要升房间协议**：同一房间里有人开、有人不开，模拟结果一样。
 阶段 2 实机要验证这一点（EDF6Coop 自己的每帧钩子在不在 n = 0 帧多跑，见 Coop 仓库）。
 
-插件自己的联机通道（2026-11-24 审查，`tests/frame_rate_net_guard.py`）：n = 0 帧不跑泵、不发包。泵 `RunSupportNetTick`
+插件自己的联机通道（2026-11-24 审查，`guards/src/frame_rate_net_guard.rs`）：n = 0 帧不跑泵、不发包。泵 `RunSupportNetTick`
 （`support_net.cpp`）按 `GameFrame()` 去重，`GameFrame()` 只在 `SeeFrame` 读到 System+0xCE0 变了才推进；+0xCE0 只在
 `0x1198EEA` / `0x1198FDA` 写，后者在 tick 循环里，n = 0 时 `0x1198FB3` 跳过整个循环。`SeeFrame` 只在 tick 内调用（载具输入、
 NPC Think、空母激光、支援分派、PvP）。直接发包的点都在 tick 路径上或是一次性事件，周期重发按时间或逻辑帧限频。每个渲染帧都跑的
@@ -541,7 +541,7 @@ EDF6Coop 大厅属性，值不变就跳过，被拒时按调用次数重试（�
 | 5 | 植被风、着色器时间、特效 | 未做 |
 | 6 | 联机实测、性能（n = 0 帧的 Umbra / 栅栏成本） | 未做 |
 
-开关只有 ini `FrameRateCap`（2026-11-24 起面向玩家；原先的开发开关 `FrameRateDev` 已删，守卫 `tests/frame_rate_off_guard.py`）：
+开关只有 ini `FrameRateCap`（2026-11-24 起面向玩家；原先的开发开关 `FrameRateDev` 已删，守卫 `guards/src/frame_rate_off_guard.rs`）：
 - `FrameRateCap=0`（发布默认）：什么都不装，游戏照原版运行。`1`（跟刷新率）改成默认要等 §7 清单做完、其他物体插值（PR-e）合入后单独开 PR。
 - `FrameRateCap≠0`：先核对所有改写点（tick 计数两处、n 的存储、tick 等待是本插件的 TickWait、没有 EDF6VR），有一处不符就整个不装；
   都符合时装输入挪位（latency-3）、8 个守卫、鼠标 / 滚轮取、SyncInterval 钩子、Present 统计（翻转模型只在开发开关 `FrameRateFlip` 后），全部装上才装帧门；

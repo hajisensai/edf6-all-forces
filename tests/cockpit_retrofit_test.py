@@ -23,6 +23,26 @@ edge=panel('edge','original',(-.25,0,0),.04,.3,(1,0,0))
 pieces=[];outside=rt.subtract(edge,np.zeros(3),axes,half,pieces)
 assert abs(area(outside)+sum(area(p) for p in pieces)-area(edge))<1e-9,'coplanar boundary is not duplicated'
 
+# Parts clipped together come out exactly as each one on its own (every double, every removed piece, in order).
+turned=np.asarray(basis((.2,.5,-.84)));many=[source,wheel,edge,back,cut]
+alone=[];singly=[rt.subtract(p,np.array((.03,.02,0.)),turned,half,alone) for p in many]
+batch=[];together=rt.subtract_all(many,np.array((.03,.02,0.)),turned,half,batch)
+assert singly==together and alone==batch and alone,'a batch changes a part'
+
+# The height a dial clears, on a sloping panel: the slope's own at the footprint's edge, and none (-.055) from a face
+# reaching too far forward to be a bezel or clipped away whole. A dial is placed on the latter all the same.
+def slope(degrees,size):
+    a=np.radians(degrees);return panel('slope','original',(0,0,0),size,size,(0,np.sin(a),-np.cos(a)))
+def height(part,centre=(0,0,0)):
+    return rt._Faces(np.asarray([v.pos for v in part.verts])[np.asarray(part.tris)],axes).front(np.asarray(centre),.05)
+assert abs(height(slope(10,.4))-.05*np.tan(np.radians(10)))<1e-12
+for part,centre in ((slope(8,1),(0,0,0)),(slope(20,.4),(0,0,0)),(slope(0,.4),(3,0,0)),(slope(0,.4),(0,3,0))):
+    assert height(part,centre)==-.055
+for degrees,size in ((0,1),(8,1),(20,.4),(30,2)):
+    k=Kit([slope(degrees,size)],{'original':KitMaterial((50,50,50))})
+    rt.apply(k,(rt.Block('sloping',(0,0,0),(0,0,-1),.3,.3,1,(rt.ci.SPEED,)),),ground=True)
+    assert any(c.control.startswith('r_') for c in k.controls),f'no dial on a {size} m panel at {degrees} degrees'
+
 kit=Kit([source,wheel],{'original':KitMaterial((50,50,50))})
 block=rt.Block('test',(0,0,0),(0,0,-1),1,1,2,(rt.ci.SPEED,rt.ci.FUEL))
 rt.apply(kit,(block,),ground=True)

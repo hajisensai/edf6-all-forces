@@ -23,32 +23,13 @@ _REPO: list = []
 
 
 def shared_repo() -> td.Repo:
-    """One Repo for the tests reading this repository as it is (OnTheBuild, BlindScans): a Repo only memoizes what it
-    reads from the files (each module's imports, closures), and building its closures again took a minute of this
-    test's (2026-11-27: OnTheBuild's test_deps, then the same selftest_deps from a fresh Repo)."""
+    """One Repo for the tests reading this repository as it is (OnTheBuild, BlindScans, Dependencies): a Repo only
+    memoizes what it reads from the files (each module's imports, the listings in it, selftest_deps), and reading them
+    again took minutes of this test's (2026-11-27, 2026-12-25). A probe a test writes is a file of its own temporary
+    folder, by its absolute path: nothing else's in the Repo."""
     if not _REPO:
         _REPO.append(td.Repo())
     return _REPO[0]
-
-
-@contextlib.contextmanager
-def scans_read_once():
-    """td.blind_scans of each (file, modules) parsed once while it lasts: what a file lists depends only on the file,
-    not on SCANNED, so blind_scan_problems' verdicts with each SCANNED entry taken out are the same as parsing anew
-    (each of its calls parsed every test script and tools/selftest.py again: 100 s of this test's)."""
-    real, memo = td.blind_scans, {}
-
-    def once(path: str, local_modules: set[str]):
-        key = (path, frozenset(local_modules))
-        if key not in memo:
-            memo[key] = real(path, local_modules)
-        return list(memo[key])
-
-    td.blind_scans = once
-    try:
-        yield
-    finally:
-        td.blind_scans = real
 
 
 def write(folder: str, name: str, text: str) -> str:
@@ -221,7 +202,7 @@ class Dependencies(unittest.TestCase):
     only by code that can import or run it."""
 
     def deps_of(self, text: str) -> set[str]:
-        repo = td.Repo()
+        repo = shared_repo()
         with tempfile.TemporaryDirectory() as d:
             return repo.closure(repo.py_direct(write(d, 'probe.py', text)))
 
@@ -234,6 +215,13 @@ class Dependencies(unittest.TestCase):
         standalone = repo.py_direct('tools/make_land_battleship.py')
         self.assertIn('#edf6landbattleship', standalone)
         self.assertIn('tools/allforces_launch.py', standalone)
+
+    def test_a_rust_guard_follows_the_guard_whose_rules_it_uses(self) -> None:
+        bridge = td.guard_deps('online_gate_bridge_guard')
+        self.assertIn('guards/src/online_gate_guard.rs', bridge)
+        self.assertIn('guards/src/repo.rs', bridge)
+        self.assertNotIn('guards/src/online_gate_bridge_guard.rs', td.guard_deps('online_gate_guard'))
+        self.assertNotIn('guards/src/allclass_guard.rs', bridge)   # main.rs names every guard
 
     def test_a_file_read_as_text_is_not_followed(self) -> None:
         deps = self.deps_of("import os\ntext = open(os.path.join('pylib', 'vcobjects.py')).read()\n")
@@ -262,14 +250,14 @@ class Dependencies(unittest.TestCase):
         self.assertNotIn('?json', deps)
 
     def test_a_listed_module_folder_is_read_whole(self) -> None:
-        repo = td.Repo()
+        repo = shared_repo()
         with tempfile.TemporaryDirectory() as d:
             deps = repo.py_direct(write(d, 'scan.py', "import os\nnames = os.listdir(os.path.join(ROOT, 'pylib'))\n"))
         self.assertIn('pylib/*', deps)
         self.assertIn('pylib-model', repo.domains_of({'pylib/*'}))
 
     def test_a_generator_depends_on_the_cpp_it_writes(self) -> None:
-        deps = td.generator_deps(td.Repo(), 'tools/gen_calls.py')
+        deps = td.generator_deps(shared_repo(), 'tools/gen_calls.py')
         self.assertIn('src/calls.inc', deps)
         self.assertIn('tools/calls.py', deps)
 
@@ -895,9 +883,6 @@ def imported_glob_naming_a_folder():
 
     def test_every_blind_listing_is_declared_or_runs_everything(self) -> None:
         repo, labels = shared_repo(), td.load()
-        scans = scans_read_once()
-        scans.__enter__()
-        self.addCleanup(scans.__exit__, None, None, None)
         self.assertEqual(td.blind_scan_problems(repo, labels), [])
         for key in list(td.SCANNED):   # each declaration is needed: without it the guard fails
             saved = td.SCANNED.pop(key)

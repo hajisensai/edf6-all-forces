@@ -169,9 +169,26 @@ inline void LimitTurn(float* to,const float* vel,float lateralMost,float steer,f
     // The aim's demand grows with the speed only to handling::kAimSpeedCap x its corner (2026-11-30): planned at the
     // full speed, a B-52 over 115 m/s was let ask 8% less than its wing holds, its turns that much wider than planned.
     const float speed=handling::AimSpeed(std::sqrt(vel[0]*vel[0]+vel[1]*vel[1]+vel[2]*vel[2]),corner);
+    const auto holds=[&](float m){return steer*handling::AimShare(m)*m*speed<=lateralMost;};
+    // The demand never falls with the angle, so the bisection's `lo` lies within its last step (under 1e-6) of the
+    // largest angle held: a goal kSpare inside that angle is under `lo` without it.
+    constexpr float kSpare=1e-5f;
+    const float wide=std::fabs(off);
+    const bool rising=steer>0.0f && speed>0.0f;
+    if(rising && wide<3.0f && holds(wide+kSpare))return;
+    // The largest angle held is about `most` (AimShare's three pieces inverted): the halvings outside a bracket round it,
+    // its ends checked, are known without working out the demand. The angles halved, and so `lo`, stay the same.
+    float held=0.0f,past=3.2f;
+    if(rising) {
+        const float turn=lateralMost/(steer*speed),fine=handling::kAimFine,least=handling::kAimFineLeast;
+        const float most=turn<least*least*fine ? turn/least : turn<fine ? std::sqrt(turn*fine) : turn;
+        const float under=most*(1.0f-1e-6f),over=most*(1.0f+1e-6f);
+        if(under>0.0f && holds(under))held=under;
+        if(over<past && !holds(over))past=over;
+    }
     float lo=0.0f,hi=3.14159265f;
-    for(int i=0;i<24;++i){const float m=0.5f*(lo+hi);(steer*handling::AimShare(m)*m*speed<=lateralMost ? lo : hi)=m;}
-    if(std::fabs(off)<=lo)return;
+    for(int i=0;i<24;++i){const float m=0.5f*(lo+hi);(m<=held || (m<past && holds(m)) ? lo : hi)=m;}
+    if(wide<=lo)return;
     const float a=off>0.0f ? lo : -lo,c=std::cos(a),sn=std::sin(a);
     const float rx=tx*c-tz*sn,rz=tx*sn+tz*c;   // the track turned by a toward the goal's side
     to[0]=rx*h;to[2]=rz*h;
