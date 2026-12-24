@@ -23,6 +23,12 @@ edge=panel('edge','original',(-.25,0,0),.04,.3,(1,0,0))
 pieces=[];outside=rt.subtract(edge,np.zeros(3),axes,half,pieces)
 assert abs(area(outside)+sum(area(p) for p in pieces)-area(edge))<1e-9,'coplanar boundary is not duplicated'
 
+# Parts clipped together come out exactly as each one on its own (every double, every removed piece, in order).
+turned=np.asarray(basis((.2,.5,-.84)));many=[source,wheel,edge,back,cut]
+alone=[];singly=[rt.subtract(p,np.array((.03,.02,0.)),turned,half,alone) for p in many]
+batch=[];together=rt.subtract_all(many,np.array((.03,.02,0.)),turned,half,batch)
+assert singly==together and alone==batch and alone,'a batch changes a part'
+
 kit=Kit([source,wheel],{'original':KitMaterial((50,50,50))})
 block=rt.Block('test',(0,0,0),(0,0,-1),1,1,2,(rt.ci.SPEED,rt.ci.FUEL))
 rt.apply(kit,(block,),ground=True)

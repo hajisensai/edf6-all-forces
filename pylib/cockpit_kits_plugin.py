@@ -195,8 +195,28 @@ def _caps(parts: list[om.Part], mats: dict[str, KitMaterial], model: Model, lo: 
 
 
 def _model_kit(cabin: Cabin, name: str, model: Model) -> Kit:
-    """`model` laid out in the room round the eye: scaled (Model.full / scale), cut at the walls."""
+    """`model` laid out in the room round the eye. The last one of a model several kits share (the flight deck, the
+    pilot's and the gunship's) is kept: in the same room they are one piece of work, whatever is asked for between
+    them, each caller given lists of its own."""
+    global _last_kit
     r = _room(cabin, dict(model.want), dict(model.least), name)   # raises where the room is too small
+    if sum(m is model for m, _ in MODELS.values()) < 2:
+        return _lay_out(r, model)
+    key = (tuple(sorted(r.items())), id(model))
+    last = _last_kit
+    if last is None or last[0] != key:
+        last = _last_kit = None   # the old one's memory before the new one's
+        last = _last_kit = (key, _lay_out(r, model), model)
+    kit = last[1]
+    return replace(kit, parts=[replace(p, verts=list(p.verts), tris=list(p.tris)) for p in kit.parts],
+                   materials=dict(kit.materials))
+
+
+_last_kit: tuple[tuple, Kit, Model] | None = None   # (its room and model, the kit, the model kept alive for its id)
+
+
+def _lay_out(r: Cabin, model: Model) -> Kit:
+    """`model` in the room `r` (_room's): scaled (Model.full / scale), cut at the walls."""
     if model.scale is not None:
         k = model.scale
     else:
