@@ -52,6 +52,18 @@ def _pitch(deg: float) -> np.ndarray:
     return np.array([[1.0, 0.0, 0.0], [0.0, c, s], [0.0, -s, c]])
 
 
+def _in_plane(tris: np.ndarray, eye: np.ndarray, pivot: np.ndarray) -> np.ndarray:
+    """Those of `tris` (n, 3, 3) an aim line from `eye` can meet at any elevation: everything turns about the x axis,
+    so the line stays in the plane x = eye x, and a triangle whose own x range ends short of it is never met. The
+    margin is what rounding can make of a triangle seen all but edge-on (_first_hit takes a determinant down to
+    1e-12): the hit's place is off by a few tens of eps * reach * edge^2 / 1e-12."""
+    reach = np.linalg.norm(tris, axis=2).max(1) + np.linalg.norm(eye) + 2 * np.linalg.norm(pivot)
+    edge = np.maximum(np.linalg.norm(tris[:, 1] - tris[:, 0], axis=1), np.linalg.norm(tris[:, 2] - tris[:, 0], axis=1))
+    margin = 1e-6 + reach * edge * edge / 50.0
+    x = tris[:, :, 0]
+    return tris[(x.min(1) - margin <= eye[0]) & (x.max(1) + margin >= eye[0])]
+
+
 def _first_hit(o: np.ndarray, d: np.ndarray, tris: np.ndarray) -> float | None:
     """Distance along the ray o + t d (t > 0) to the nearest of `tris` (n, 3, 3), None: it meets none."""
     v0 = tris[:, 0]
@@ -82,6 +94,8 @@ def aim_blocked(spec, fit, at: list[float] | None = None) -> list[tuple[float, f
         groups.setdefault(hinge_of(spec, part['bone']), []).append(pos.astype(np.float64)[tri.astype(np.int64)])
     tris = {h: np.vstack(g) for h, g in groups.items()}
     eye = np.asarray(fit.eye, dtype=np.float64)
+    tris = {h: _in_plane(t, eye, np.asarray(origins[h] if h else (0.0, 0.0, 0.0), dtype=np.float64))
+            for h, t in tris.items()}
     out = []
     for deg in at if at is not None else elevations():
         r = _pitch(deg)
