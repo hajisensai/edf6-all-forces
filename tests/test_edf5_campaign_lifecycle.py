@@ -20,6 +20,14 @@ import modfiles
 import sgo
 
 
+def setUpModule() -> None:
+    """These games are temporary: no test here cuts the power, and none looks at os.fsync (tests/ledger_journal_test.py
+    has the ledger's fsync and crash checks). Waiting for the disk at every ledger line was half of each install."""
+    flush = patch.object(os, 'fsync', lambda _fd: None)
+    flush.start()
+    unittest.addModuleCleanup(flush.stop)
+
+
 class CampaignLifecycleTests(unittest.TestCase):
     def setUp(self) -> None:
         # CTest pipes stdout on Windows CI, where Python uses cp1252. Capture the installer's Chinese UI

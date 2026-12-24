@@ -2438,7 +2438,7 @@ add_dependencies(offline_checks mission_pack_save_native_test)
 add_test(NAME mission_pack_save_native COMMAND mission_pack_save_native_test "${EDF6_NATIVE_DLL}")
 set_tests_properties(mission_pack_save_native PROPERTIES SKIP_RETURN_CODE 77)
 # In EDF5_LIFECYCLE_SHARDS parts run side by side, packed by their measured seconds
-# (tests/edf5_campaign_lifecycle_seconds.json): whole it took 151 s.
+# (tests/edf5_campaign_lifecycle_seconds.json): whole it took 59 s (2026-12-25).
 set(EDF5_LIFECYCLE_SHARDS 4)
 math(EXPR _edf5_lifecycle_last "${EDF5_LIFECYCLE_SHARDS} - 1")
 foreach(_shard RANGE ${_edf5_lifecycle_last})

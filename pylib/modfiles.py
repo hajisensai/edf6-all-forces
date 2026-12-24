@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import time
+from typing import BinaryIO
 
 AF_DIR = 'Mods-AllForces'
 PROCESS = 'EDF6.exe'
@@ -107,13 +108,22 @@ def read(path: str) -> bytes | None:
         return f.read()
 
 
+def open_making_dirs(path: str, mode: str) -> BinaryIO:
+    """open(path, mode) for writing; its folder is made only when it is not there (an install writes hundreds of files
+    into a few folders: asking for the folder before each one was a failing mkdir every time)."""
+    try:
+        return open(path, mode)
+    except FileNotFoundError:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        return open(path, mode)
+
+
 def atomic_write(path: str, data: bytes) -> None:
     """Writes `data` to a temporary file next to `path`, then renames it over `path`: a crash or a full disk
     leaves either the old file or the new one, never a truncated one."""
-    os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + '.tmp-edf6'
     try:
-        with open(tmp, 'wb') as f:
+        with open_making_dirs(tmp, 'wb') as f:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())

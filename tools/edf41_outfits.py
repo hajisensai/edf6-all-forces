@@ -84,11 +84,8 @@ def install(root: str, files: dict[str, bytes]) -> list[str]:
     released."""
     led = ledger.Ledger(root)
     before = set(led.owned_by(OWNER))
-    paths = []
-    for rel, data in files.items():
-        if ledger.key(rel) in before and sha256_file(led.disk(rel)) == sha256(data):
-            continue
-        led.put(OWNER, rel, data, written=paths)
+    paths = led.put_files(OWNER, {rel: data for rel, data in files.items()
+                                  if ledger.key(rel) not in before or sha256_file(led.disk(rel)) != sha256(data)})
     led.release(OWNER, sorted(before - {ledger.key(rel) for rel in files}))
     return paths
 
