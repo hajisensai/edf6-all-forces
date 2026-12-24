@@ -1139,7 +1139,7 @@ M045 的 48 个点位（x、z 取整；原 y、`Height`、差，单位 m）：
 python tests/autopilot/bigworld_run.py [--place sakae] [--stages objects,track,...] [--dry]
 ```
 
-脚本自己排队、备份、放文件、后台启动一次游戏、依次跑完、逐字节还原，打印 PASS / FAIL；退出码 0 才算通过。全过约 33 分钟（第六轮全部段共 31 分钟，之后加了 swap 一次载入和两次最远处探针）。`--dry` 只生成和检查文件，不碰游戏。
+脚本自己排队、备份、放文件、后台启动一次游戏、依次跑完、逐字节还原，打印 PASS / FAIL；退出码 0 才算通过。第 23 轮（2026-12-24）实测：樱丘 track 245 s、swap 20 s、place 805 s、landing 45 s、room 100 s、battle 91 s、win 100 s，七段共 1406 s（23.4 分钟）；布拉格 track 252 s、room 99 s、battle 90 s，共 440 s。room 之后改过：aboard 从 45 s 没等到改成固定坐满 45 s 再离开，时长应相近。objects、straight、shift、creep 那一轮没跑。`--dry` 只生成和检查文件，不碰游戏。
 
 | 段 | 场景 | 判什么 |
 |---|---|---|
