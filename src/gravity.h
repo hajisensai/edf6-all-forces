@@ -92,6 +92,9 @@ bool Landed(const Target& t) noexcept;                  // a character on the gr
 // A live character put at `feet` by its own controller, its turn kept (streamworld_props.cpp: out of a building coming up). False: not one
 // (a body, a ragdoll, a vehicle), or the code differs.
 bool PutAt(const Target& t,const float* feet) noexcept;
+// What its controller moves a live character by: a cling's ball (InsectBase 2 m for an ant, 10 for its queen), a walk's upright capsule
+// (Humanoid 4.5, Monster 20). Its middle, its radius, and half its height (a ball's: the radius). False: not one, or it cannot be read.
+bool Round(const Target& t,float* middle,float* radius,float* tall) noexcept;
 // A vehicle, whoever drives it, moved by `by` (m) as it is, its turn and speed kept: a mech's walk controller put there (the setter its own
 // update clamps it with), any other's bodies all by the same, as CarBase's own 0x667040 does, a helicopter's flight body and place with
 // them, as its clamp 0x65449B does. False: not one that can be, `why` (may be null) set to what stops it. Whether it may be is the caller's

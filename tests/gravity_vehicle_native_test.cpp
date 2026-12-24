@@ -3,6 +3,7 @@
 // 2026-12-24, a signature read over the gate at 0x6ED6C5 and no vehicle was ever moved. The bodies are the game's: the tank's 22 and the
 // helicopter's 8, their places and their shapes' boxes as VEHICLE403_TANK.SHKT and RAGDOLL_V506_HELI.SHKT have them (pylib/shkt_check.py),
 // all their records dynamic and in the world, as CarBase's setup 0x663A70 leaves them. The Havok world behind them is the one stand-in.
+// A character by its controller too (Round, PutAt): an ant's ball by the game's own 0x6DB060, from the ground and from a wall it clings to.
 // Never attaches to the game, writes no file. Run: gravity_vehicle_native_test <EDF.dll>.
 #include "../src/object_update_mt_logic.h"   // first: its own names are the later headers' globals
 #include "../src/gravity.cpp"
@@ -106,7 +107,7 @@ const Part kHeli[]={
     {"bend_roterC",{0.00f,3.20f,-0.52f},{-0.12f,3.18f,-5.27f},{0.59f,3.22f,-0.94f}},
     {"bend_roterD",{0.52f,3.20f,0.00f},{0.94f,3.18f,-0.12f},{5.27f,3.22f,0.59f}},
     {"tailRotor",{0.44f,3.28f,-7.15f},{0.20f,2.12f,-8.31f},{0.49f,4.44f,-5.99f}}};
-constexpr unsigned kTankVtable=0x17D8FA0,kHeliVtable=0x17DB238;
+constexpr unsigned kTankVtable=0x17D8FA0,kHeliVtable=0x17DB238,kHumanoidVtable=0x17C4D70;
 
 // A vehicle of the class `vtable` made of `parts` standing at `place`.
 struct Vehicle {
@@ -135,6 +136,23 @@ struct Vehicle {
     }
     void Mode(std::size_t i,int motion) { Put<std::uint32_t>(world.data[i].bytes,0x54,motion==1 ? 4u : motion==0 ? 1u : 0u); }
     float Where(std::size_t i,int k) const { return At<float>(world.data[i].bytes,0x30+4*static_cast<std::size_t>(k)); }
+};
+// An ant (GiantAnt) with its cling controller's ball, `turn` its controller's quaternion: its up is that of what it stands on.
+struct Ant {
+    alignas(16) unsigned char o[0x2400]{};
+    Body body;
+    unsigned char* const ctrl=o+0xE00;
+    Ant(const float* place,const float* turn,float radius) {
+        Put<const void*>(o,0,image+0x17BB798);
+        world.data.assign(1,Data{});world.shape.assign(1,Shape{});world.in.assign(1,true);world.moves=0;
+        Put<const void*>(body.bytes,0x100,wrap);
+        Put<const void*>(world.data[0].bytes,0x78,&world.shape[0]);
+        Put<const void*>(ctrl,0x10,body.bytes);
+        Put<float>(ctrl,0xB0,radius);
+        std::memcpy(ctrl+0x40,turn,16);
+        for(std::size_t k=0;k<3;++k)Put<float>(world.data[0].bytes,0x30+4*k,place[k]);
+    }
+    float Centre(std::size_t k) const { return At<float>(world.data[0].bytes,0x30+4*k); }
 };
 bool Same(float a,float b) { return std::fabs(a-b)<0.005f; }
 bool Is(const char* why,const char* part) { return why && std::strstr(why,part); }
@@ -236,6 +254,36 @@ int main(int argc,char** argv) {
         Check(g::ShiftVehicle(v.o,by,&why) && world.moves==static_cast<int>(kHeliParts)+1 && Same(v.Where(kHeliParts,0),place[0]+by[0]) &&
               Same(v.Where(7,2),place[2]+kHeli[7].at[2]+by[2]),"the flight body and the parts");
         Check(Same(At<float>(v.o,0x90),120.0f) && Same(At<float>(v.o,0x98),-203.0f),"and its place, as its own clamp writes it");
+    }
+    {   // run 25's ant: 2 m of ball, on the ground, on a wall (its up along x) and under a ceiling: over the point it is put at each time
+        const float turns[3][4]={{0,0,0,1},{0,0,-0.70710678f,0.70710678f},{1,0,0,0}},feet[3]={150.0f,7.0f,-90.0f};
+        for(const auto& turn:turns) {
+            Ant a(place,turn,2.0f);
+            g::Target t;
+            float middle[3]{},radius=0.0f,tall=0.0f;
+            Check(g::TargetOf(a.o,0xFFFFFF,&t) && t.kind==g::Kind::cling && g::Round(t,middle,&radius,&tall) && radius==2.0f && tall==2.0f && Same(middle[0],place[0]) &&
+                  Same(middle[1],place[1]),"an ant's ball: where it is and how big");
+            Check(g::PutAt(t,feet) && Same(a.Centre(0),150.0f) && Same(a.Centre(1),9.0f) && Same(a.Centre(2),-90.0f),"put with its ball over the point, whatever it clung to");
+            if(!Same(a.Centre(1),9.0f))std::printf("  its ball at (%g, %g, %g)\n",a.Centre(0),a.Centre(1),a.Centre(2));
+        }
+        Vehicle v(kTankVtable,kTank,kTankParts,place);
+        g::Target t;
+        t.obj=crew::ObjRef::Of(v.o);t.kind=g::Kind::ragdoll;
+        float middle[3]{},radius=0.0f,tall=0.0f;
+        Check(!g::Round(t,middle,&radius,&tall),"a vehicle is no ball");
+    }
+    {   // a Humanoid's capsule, 4.5 m of it 25 m high, by its body's box
+        alignas(16) static unsigned char o[0x2400]{};
+        const float level[4]={0,0,0,1};
+        Ant a(place,level,1.0f);
+        Put<const void*>(o,0,image+kHumanoidVtable);
+        Put<const void*>(o,0xB40+0x08,a.body.bytes);
+        const float lo[3]={-4.5f,0.0f,-4.5f},hi[3]={4.5f,25.0f,4.5f};
+        std::memcpy(world.shape[0].lo,lo,12);std::memcpy(world.shape[0].hi,hi,12);
+        g::Target t;
+        float middle[3]{},radius=0.0f,tall=0.0f;
+        Check(g::TargetOf(o,0xFFFFFF,&t) && t.kind==g::Kind::walk && g::Round(t,middle,&radius,&tall) && Same(radius,4.5f) && Same(tall,12.5f) && Same(middle[1],place[1]+12.5f),
+              "a Humanoid's capsule");
     }
     {   // the code changed under it
         Vehicle v(kTankVtable,kTank,kTankParts,place);

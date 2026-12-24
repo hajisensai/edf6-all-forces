@@ -342,8 +342,8 @@ check(sa.packs_unsaid([*scene, *scene, over.format(0)]) == [] and len(sa.packs_u
 fight = '12 SWBATTLE complete=1 players=1 blocks=9 player=({0},{0}) allies={1} hp=900.0 enemies={2} hp=5000.0'
 ai = '12 SWPROP summary blocks leasing=0 live=20 obstacles_owed={} owed_most=9 ai_behind_ms={}'
 battle = [*place, '10 STREAMWORLD navigation (small agents): app:/Map/AF_PLACE_PRAGUE', '10 STREAMWORLD navigation (big agents): app:/Map/AF_PLACE_PRAGUE',
-          fight.format(0, 13, 30), ai.format(3, 33), '13 SWBATTLE departure to (4720.0,3.0,4720.0)', fight.format(4720, 13, 30), ai.format(0, 700),
-          '14 SWBATTLE return to (0.0,3.0,0.0)', '14 SWPROP return away_ms=30000 d=6669 near=1340 missing=1340 missing_ms=750 bodies_ms=766 close=38 close_ms=50 whole=1 held=3 held_ms=3125', '14 SWBATTLE nudge moved=1.21 ms=2010 walked=118 ticks=120 ground=117 flags=00000000 at=(1.0,2.0,3.0)', ai.format(9, 700), ai.format(0, 83),
+          fight.format(0, 13, 30), ai.format(3, 33), '13 SWBATTLE departure to (4720.0,3.0,4720.0)', fight.format(4720, 13, 30), ai.format(0, 500),
+          '14 SWBATTLE return to (0.0,3.0,0.0)', '14 SWPROP return away_ms=30000 d=6669 near=1340 missing=1340 missing_ms=750 bodies_ms=766 close=38 close_ms=50 whole=1 held=3 held_ms=3125', '14 SWBATTLE nudge moved=1.21 ms=2010 walked=118 ticks=120 ground=117 flags=00000000 at=(1.0,2.0,3.0)', ai.format(9, 500), ai.format(0, 83),
           '15 SWBATTLE quick out to (4720.0,3.0,4720.0)', '16 SWBATTLE quick back to (0.0,3.0,0.0)',
           '17 SWPROP return away_ms=1010 d=6669 near=1340 missing=3 missing_ms=60 bodies_ms=76 whole=1 held=0 held_ms=0', fight.format(0, 12, 21), '18 SWBATTLE over']
 check(sa.battle_problems(battle, 'prague') == [], 'a battle fought on: nothing to say')
@@ -368,9 +368,9 @@ def summaries(before, away, back):
     return sa.battle_problems(rows, 'prague')
 check(summaries([(0, 17)], [(0, 0), (0, 17), (0, 33)], [(0, 83), (0, 33)]) == [], 'Prague of run 22')
 got = summaries([(0, 4117)], [(0, 4983), (45, 5533), (0, 6100)], [(1017, 3733), (720, 3033)])
-check(len(got) == 3 and '4117 ms > 960' in got[0] and '6100 ms > 1500' in got[1] and '1017' in got[2] and '720' in got[2], f'Sakae of run 22: {got}')
-check(len(summaries([(0, 17)], [], [])) == 1 and len(summaries([], [], [(0, 83), (0, 961)])) == 1 and len(summaries([], [(0, 1501)], [(0, 83)])) == 1 and
-      summaries([], [], [(9, 1500), (0, 960)]) == [], 'the AI: nothing said after the way back; a step too long in the town and out of it')
+check(len(got) == 3 and '4117 ms > 550' in got[0] and '6100 ms > 517' in got[1] and '1017' in got[2] and '720' in got[2], f'Sakae of run 22: {got}')
+check(len(summaries([(0, 17)], [], [])) == 1 and len(summaries([], [], [(0, 83), (0, 551)])) == 1 and len(summaries([], [(0, 518)], [(0, 83)])) == 1 and
+      summaries([], [], [(9, 517), (0, 550)]) == [], 'the AI: nothing said after the way back; a step too long in the town and out of it')
 # The far corner's own return (20 s after it was left) is broken off by the way back: not the quick one's.
 corner = '16 SWPROP return away_ms=20000 d=6669 near=12 missing=9 missing_ms=980 bodies_ms=980 close=3 close_ms=980 whole=0'
 quick = next(i for i, r in enumerate(battle) if 'quick back' in r) + 1

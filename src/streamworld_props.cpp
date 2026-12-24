@@ -34,6 +34,7 @@
 #include "edf_layout.h"
 #include "frame_pacing.h"
 #include "gravity.h"
+#include "gravity_net.h"
 #include "heli.h"
 #include "layer_sweep.h"
 #include "map_packs.h"
@@ -1352,7 +1353,9 @@ bool FloorAt(double wx,double y,double wz,double& h) noexcept {
     h=static_cast<double>(at)+origin[1];
     return true;
 }
-sp::Spot OutRound(double x,double y,double z) { return sp::WayOutRound(x,y,z,[&](double reach){return SolidsRound(x,z,reach);},FloorAt); }
+sp::Spot OutRound(double x,double y,double z,const sp::Shape& of=sp::Shape()) {
+    return sp::WayOutRound(x,y,z,[&](double reach){return SolidsRound(x,z,reach);},FloorAt,of);
+}
 // A vehicle moved out of a building's place whole, whoever is aboard: to where its box is clear of what stands, of what comes up and of the
 // other vehicles, on ground all of it stands on; one in the air (sp::Aloft) as high as it is. `to`: where its middle went. False: nowhere
 // within sp::kVehicleWayMost, or not one that can be (gravity::ShiftVehicle): `why`.
@@ -1400,6 +1403,7 @@ bool PutOut(const StreamBody& u,const Item& it) {
     const bool vehicle=gravity::IsA(u.object,kVehicleBase);
     if(!OnlineRunsHere(u.object))return Stays(u,it,vehicle,"another machine runs it");
     if(gravity::Holding(u.object))return Stays(u,it,vehicle,"the gravity gun has it, or threw it");
+    if(gravity::net::Held(u.object))return Stays(u,it,vehicle,"another player's gravity gun has it, or threw it");
     if(gravity::IsA(u.object,kHumanBase) && StreamWorldAboard(u.object))return Stays(u,it,vehicle,"aboard a vehicle");
     sp::Spot to;
     if(vehicle) {
@@ -1409,7 +1413,9 @@ bool PutOut(const StreamBody& u,const Item& it) {
         gravity::Target t;
         if(!gravity::TargetOf(u.object,kNoBody,&t))return Stays(u,it,vehicle,"nothing of it that can be moved");
         if(gravity::IsPlayerOrRidden(t))return Stays(u,it,vehicle,"somebody plays or rides it");
-        to=OutRound(u.x,u.y,u.z);
+        float mid[3],radius=0.0f,tall=0.0f;
+        if(!gravity::Round(t,mid,&radius,&tall) && t.family!=::gravmath::Family::human)return Stays(u,it,vehicle,"its size could not be read");
+        to=OutRound(u.x,u.y,u.z,sp::RoundOf(radius));
         if(!to.ok)return Stays(u,it,vehicle,"no way out within 512 m");
         const float at[3]={static_cast<float>(to.x-origin[0]),static_cast<float>(to.y-origin[1]+0.1),static_cast<float>(to.z-origin[2])};
         if(!gravity::PutAt(t,at))return Stays(u,it,vehicle,"its controller could not be put there");
@@ -2284,11 +2290,11 @@ bool ParseProbe(const char* args,ProbeReq& r) noexcept {
         else if(!std::strcmp(key,"settle"))r.settle=value;
         else if(!std::strcmp(key,"walk"))r.walk=value;
         else if(!std::strcmp(key,"storeys"))r.storeys=value;
-        else if(!std::strcmp(key,"room"))r.room=value;   // 1: the five cases, 2: the empty tank's alone
+        else if(!std::strcmp(key,"room"))r.room=value;   // 1: the five cases, 2: the empty tank's alone, 3: the ant's
         else return false;
         at+=used;
     }
-    return r.destroy>=0 && r.destroy<=64 && r.breaks>=0 && r.breaks<=64 && r.settle>=0 && r.settle<=3600 && r.walk>=0 && r.walk<=8 && r.storeys>=0 && r.storeys<=1 && r.room>=0 && r.room<=2;
+    return r.destroy>=0 && r.destroy<=64 && r.breaks>=0 && r.breaks<=64 && r.settle>=0 && r.settle<=3600 && r.walk>=0 && r.walk<=8 && r.storeys>=0 && r.storeys<=1 && r.room>=0 && r.room<=3;
 }
 
 // Part j's draw bit cleared (true: it was drawn).
@@ -2960,8 +2966,8 @@ void ProbeFrame(double frameMs,double tickUs,double cpuUs,const threadwatch::Fra
 // `probe swprops room=1` (docs/streamworld-props.md section 7): five buildings near the player, one after the other, taken down, somebody put
 // in their place and the building let come up again the usual way (RoomFor): a soldier, an empty tank, the player on foot, the player in a
 // tank (kept down over them, then their tank put beside it: up at once), an ant. A row each (SWROOM case=), read once what was put out has
-// moved and what came up stands (kRoomReadTicks), judged by sp::RoomOf and again by tests/autopilot/bigworld_analyze.py room(). One that
-// cannot be gone through is a row too (RoomFail: ok=0 and why) and the next one begins; `room=2`: the empty tank's alone.
+// moved and what came up stands (kRoomReadTicks), and a unit's place as it was put too (SWROOM put), judged by sp::RoomOf and again by tests/autopilot/bigworld_analyze.py room(). One that
+// cannot be gone through is a row too (RoomFail: ok=0 and why) and the next one begins; `room=2`: the empty tank's alone, `room=3`: the ant's.
 struct RoomCase { const char* name; const char* row; sp::RoomKind kind; bool boards; };
 constexpr RoomCase kRoomCases[]={
     {"soldier","ranger_rifle",sp::RoomKind::goes,false},{"tank","VEHICLE403_TANK_MISSION",sp::RoomKind::goes,false},{"foot",nullptr,sp::RoomKind::goes,false},
@@ -2969,7 +2975,7 @@ constexpr RoomCase kRoomCases[]={
 constexpr ULONGLONG kRoomStepMs=60000,kRoomSettleMs=2000,kRoomBoardMs=2000;
 constexpr double kRoomNear=40.0,kRoomFar=250.0,kRoomLeast=12.0,kRoomBroad=60.0;   // m
 constexpr std::uint64_t kRoomReadTicks=10;
-constexpr std::size_t kRoomTank=1;
+constexpr std::size_t kRoomAlone[]={1,4};   // room=2, room=3
 std::atomic<int> roomAsked{0};
 struct RoomRun {
     bool on=false;
@@ -2982,6 +2988,7 @@ struct RoomRun {
     double wx=0,wz=0;            // where it stood when the building was let come up
     std::uint64_t leftTick=0,overTick=0;   // tickNo the player's tank was put beside it, and it was over: 0, not yet
     std::uint64_t ms=0; std::int64_t left=-1; bool out=false;   // as it was over
+    bool put=false;              // what was put out has been looked at where it was put (RoomPut)
     std::vector<std::uint64_t> used;
 } room;
 const Item* RoomItem(std::uint64_t id) noexcept {
@@ -2999,7 +3006,7 @@ void RoomOver(const char* why) noexcept {
 void RoomStepTo(int step) noexcept { room.step=step;room.since=GameMs();room.seenAt=room.askedAt=0; }
 // The case over, the next begun with nothing kept of it; its building comes up as any other, or waits for who is still in its place.
 void RoomNextCase() noexcept {
-    room.leftTick=room.overTick=0;
+    room.leftTick=room.overTick=0;room.put=false;
     room.who=nullptr;room.calmAt=0;room.id=0;
     roomHold=RoomHold{};
     if(++room.at>=room.end)RoomOver(nullptr);
@@ -3050,12 +3057,33 @@ bool RoomSubject(const Item& it,const RoomCase& c,const void*& who,double& x,dou
         }
     return false;
 }
+// A unit's own ball or capsule: its middle on the plane (world), its lowest point. False: a vehicle, a person played, or gone.
+bool RoomBody(const void* who,double& x,double& y,double& z,double& radius) {
+    gravity::Target t;
+    float mid[3],r=0.0f,tall=0.0f;
+    if(!who || !gravity::TargetOf(who,0xFFFFFF,&t) || !gravity::Round(t,mid,&r,&tall))return false;
+    x=mid[0]+origin[0];y=mid[1]-tall+origin[1];z=mid[2]+origin[2];radius=r;
+    return true;
+}
+// The unit just put out, in the tick it was (AttachStep comes first), before a step of its own: whether its body is clear of all that stands or
+// comes up. A few ticks on it may be up the next wall by itself: an ant goes 0.4 m a tick and climbs what it meets.
+void RoomPut(const char* name) {
+    double x=0,y=0,z=0,r=0,h=NAN;
+    if(!RoomBody(room.who,x,y,z,r))return;
+    const sp::Shape of{0,0,r};
+    bool clear=true;
+    for(const sp::Solid& s:SolidsRound(x,z,r))clear=clear && !of.Touches(s.at,x,z);
+    FloorAt(x,y,z,h);
+    Log("SWROOM put case=%s id=%llu clear=%d over_ground=%.2f radius=%.2f at=(%.1f,%.1f,%.1f)",name,static_cast<unsigned long long>(room.id),clear ? 1 : 0,
+        y-h,r,x,y,z);
+}
 void RoomTick() {
     if(const int asked=roomAsked.exchange(0,std::memory_order_acq_rel)) {
         room=RoomRun{};roomHold=RoomHold{};
         room.on=true;room.since=GameMs();
-        room.at=asked==2 ? kRoomTank : 0;
-        room.end=asked==2 ? kRoomTank+1 : std::size(kRoomCases);
+        const std::size_t alone=static_cast<std::size_t>(asked)-2;
+        room.at=asked>1 ? kRoomAlone[alone] : 0;
+        room.end=asked>1 ? room.at+1 : std::size(kRoomCases);
         room.cases=room.end-room.at;
         Log("SWROOM start cases=%zu",room.cases);
         if(InSession() || !RangePlaceOn() || !BoardingReady()) {
@@ -3126,6 +3154,10 @@ void RoomTick() {
         RoomStepTo(4);
         return;
     }
+    if(!room.put && roomHold.out==room.id && c.row && !c.boards) {
+        room.put=true;
+        RoomPut(c.name);
+    }
     if(!room.overTick) {
         const std::uint64_t ms=now-room.since;
         const std::int64_t after=room.leftTick ? static_cast<std::int64_t>(tickNo-room.leftTick) : -1;
@@ -3144,7 +3176,11 @@ void RoomTick() {
         return;
     }
     if(tickNo-room.overTick<kRoomReadTicks)return;   // what was put somewhere is read there from the next step of its own on
-    const sp::RoomSeen seen{it->st==St::kPlaced,room.out,inside,room.ms,room.left};
+    // A unit is in it by the middle of its body: the point under an ant (its place) is on the wall when it has climbed that from outside.
+    bool in=inside;
+    double bx=0,by=0,bz=0,br=0;
+    if(RoomBody(room.who,bx,by,bz,br))in=sp::ShutsIn(ItemTemplate(*it),table->PropAt(it->index),BaseOf(*it),bx,by,bz);
+    const sp::RoomSeen seen{it->st==St::kPlaced,room.out,in,room.ms,room.left};
     const bool good=sp::RoomOf(c.kind,seen)==sp::RoomEnd::good;
     double tx=NAN,ty=NAN,tz=NAN;   // where who was in its place is now
     if(!room.who){tx=p[0]+origin[0];ty=p[1]+origin[1];tz=p[2]+origin[2];}
@@ -3152,7 +3188,7 @@ void RoomTick() {
     double h=NAN;
     if(std::isfinite(tx))FloorAt(tx,ty,tz,h);
     Log("SWROOM case=%s ok=%d id=%llu placed=%d ms=%llu out=%d inside=%d left_ticks=%lld moved=%.1f over_ground=%.2f",c.name,good ? 1 : 0,
-        static_cast<unsigned long long>(room.id),seen.placed ? 1 : 0,static_cast<unsigned long long>(seen.ms),seen.out ? 1 : 0,inside ? 1 : 0,
+        static_cast<unsigned long long>(room.id),seen.placed ? 1 : 0,static_cast<unsigned long long>(seen.ms),seen.out ? 1 : 0,in ? 1 : 0,
         static_cast<long long>(seen.left),std::hypot(tx-room.wx,tz-room.wz),ty-h);
     room.good+=good ? 1 : 0;
     RoomNextCase();
@@ -3227,7 +3263,7 @@ void ProbeTick() {
 bool StreamWorldPropsProbe(const char* args) noexcept {
     ProbeReq r;
     if(!ParseProbe(args,r)) {
-        Log("SWPTEST request refused: \"%s\" (destroy=0..64 break=0..64 settle=0..3600 walk=0..8 storeys=0..1 room=0..2)",args ? args : "");
+        Log("SWPTEST request refused: \"%s\" (destroy=0..64 break=0..64 settle=0..3600 walk=0..8 storeys=0..1 room=0..3)",args ? args : "");
         return false;
     }
     if(r.room) {   // a run of its own: nothing else of the request is done

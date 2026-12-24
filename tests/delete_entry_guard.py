@@ -15,7 +15,9 @@ What this guard holds in place:
     enough to reach its function's gate site;
   - Matches(kDelete...) is only ever given kDeleteObjectEntry;
   - no Matches(<address>, <bytes>, ...) reads over any gate's bytes, wherever it starts (run 24 of 2026-12-24: the vehicle shift was
-    checked at 0x6ED6C5, the very bytes its gate replaces, and never ran).
+    checked at 0x6ED6C5, the very bytes its gate replaces, and never ran);
+  - no byte list anywhere in src, autoturret or common holds a gate's own bytes, whatever address it is compared at and by whatever name
+    (the address rules above see only what one file spells out), nor begins or ends with PART of them or more.
 """
 from __future__ import annotations
 
@@ -54,6 +56,19 @@ def signatures(text: str) -> list[tuple[int, int, str]]:
     return out
 
 
+TREES = ('src', 'autoturret', 'common')     # everything that is built into the two plugins
+PART = 5        # bytes of a gate a list may end or begin with and still be another function's: fewer are any prologue's
+
+
+def lists(text: str) -> list[bytes]:
+    """Every list of bytes in the code, {0x48,0x8B,...}, with a name or in a table's row."""
+    return [bytes(int(x, 16) for x in re.findall(r'0x([0-9A-Fa-f]{1,2})\b', b)) for b in re.findall(r'\{((?:\s*0x[0-9A-Fa-f]{1,2}\s*,?){%d,})\}' % PART, text)]
+
+
+def over_gate(have: bytes, gate: bytes) -> bool:
+    return gate in have or any(have.endswith(gate[:n]) or have.startswith(gate[-n:]) for n in range(PART, len(gate)))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument('--root', default=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -67,7 +82,9 @@ def main() -> int:
         return report()
     sites = {int(f, 16): int(s, 16) for f, s in re.findall(r'\{\s*0x([0-9A-Fa-f]+)\s*,\s*0x([0-9A-Fa-f]+)\s*,', table.group(1))}
     cut = [(int(s, 16), int(s, 16) + int(n)) for s, n in re.findall(r'\{\s*0x[0-9A-Fa-f]+\s*,\s*0x([0-9A-Fa-f]+)\s*,\s*(\d+)\s*,', table.group(1))]
-    if not cut or len(cut) != table.group(1).count('Gate::'):
+    bodies = [(int(s, 16), int(n), bytes(int(x, 16) for x in re.findall(r'0x([0-9A-Fa-f]{1,2})\b', b)))
+              for s, n, b in re.findall(r'\{\s*0x[0-9A-Fa-f]+\s*,\s*0x([0-9A-Fa-f]+)\s*,\s*(\d+)\s*,[^{}]*\{([^{}]*)\}', table.group(1))]
+    if not cut or len(cut) != table.group(1).count('Gate::') or len(bodies) != len(cut) or any(len(b) != n or n < PART for _, n, b in bodies):
         fail('object_update_mt_logic.h: a kGateSites row this guard cannot read')
     delete = 0x118A1B0
     if delete not in sites:
@@ -86,7 +103,7 @@ def main() -> int:
     names = {'kDelete': delete, 'kDeleteObject': delete, 'scene::kDeleteObject': delete}
     row = re.compile(r'\{\s*(0x[0-9A-Fa-f]+|[A-Za-z_][\w:]*)\s*,\s*\{([^{}]*)\}')
     matches = re.compile(r'Matches\s*\(\s*(?:scene::)?(?:kDelete|kDeleteObject)\s*,\s*([\w:]+)')
-    for dirpath, _, files in os.walk(src):
+    for dirpath, _, files in (x for tree in TREES for x in os.walk(os.path.join(root, tree))):
         for name in files:
             if not name.endswith(('.cpp', '.h', '.inc')):
                 continue
@@ -104,6 +121,11 @@ def main() -> int:
             for first, last, where in signatures(text):
                 if any(first < b and a < last for a, b in cut):
                     fail(f"{rel}: {where} reads {first:#x}..{last:#x}, over an OBJMT gate")
+            if name != 'object_update_mt_logic.h':       # the table itself
+                for have in lists(text):
+                    for site, _, body in bodies:
+                        if over_gate(have, body):
+                            fail(f'{rel}: the bytes {have.hex(" ")} are those of the OBJMT gate at {site:#x}: they are not there once it is cut')
             for arg in matches.findall(text):
                 if arg not in ('kDeleteObjectEntry', 'scene::kDeleteObjectEntry'):
                     fail(f'{rel}: Matches(kDelete,{arg},...) checks Delete with something other than scene::kDeleteObjectEntry')

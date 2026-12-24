@@ -24,6 +24,7 @@ judges each):
                          room       the mission entered anew; a building's place with a soldier, an ant, an empty tank, the player on
                                     foot and the player in a tank in it as the building comes up
                          tank       only when named, the shortest there is (a load and about 20 s): the room stage's empty tank alone
+                         bug        only when named, as short: its ant alone
   PLACE's own mission    battle     the player leaves the fight and comes back
                          win        each wave stands 20 s and is killed, until the mission itself is won
 
@@ -86,9 +87,9 @@ INI = ('RangePlace=1', 'TerrainDestruction=1', 'StreamWorldProps=1', 'Debug=0')
 ROWS = packs.definition_keys(packs.RANGE)[:4]        # open ground, the place's ground, the place's mission, the stock plain
 TRACK_M, PLACE_M, PLACE_SPEED = 50000, 131000, 200   # the props' memory rule (streamworld_props_analyze.LEAST_LAPS) wants 12 laps of 10.8 km
 RUN_ENDED = ('SWRUN done', 'SWRUN stop', 'SWRUN request refused', 'SWRUN refused')
-MISSION_OF = {**dict.fromkeys(('objects', 'track', 'straight', 'shift', 'creep'), 0), **dict.fromkeys(('place', 'landing', 'room', 'tank'), 1),
+MISSION_OF = {**dict.fromkeys(('objects', 'track', 'straight', 'shift', 'creep'), 0), **dict.fromkeys(('place', 'landing', 'room', 'tank', 'bug'), 1),
               **dict.fromkeys(('battle', 'win'), 2), 'swap': 3}
-ANEW = ('room', 'tank')     # begins in its mission entered anew: landing leaves the player 3 km off, past the buildings, and place its ruins
+ANEW = ('room', 'tank', 'bug')     # begins in its mission entered anew: landing leaves the player 3 km off, past the buildings, and place its ruins
 LOAD_S = 600
 STOPPED = ('SWRUN stop: asked', 'SWRUN idle', 'SWRUN refused: the streamed ground')
 STOP_S = 30.0
@@ -101,7 +102,7 @@ def limits(asked: dict) -> dict[str, float]:
             'shift': 260, 'swap': SWAP_S, 'creep': analyze.CREEP_S, 'place': 700 + PLACE_M / PLACE_SPEED, 'landing': 180 + analyze.LANDING_M / 100,
             # src/streamworld_props.cpp RoomTick: the 45 s the player sits there, a tank's load and drop, 3 s of calm before each
             # or each given up at its minute
-            'room': bigworld_watch.LIVE_S + 45 + 5 * 60, 'tank': bigworld_watch.LIVE_S + 60,
+            'room': bigworld_watch.LIVE_S + 45 + 5 * 60, **dict.fromkeys(('tank', 'bug'), bigworld_watch.LIVE_S + 60),
             'battle': bigworld_watch.LIVE_S + 14 + 30 + 20 + 1 + 26,     # src/streamworld.cpp AwayStep: 14 s there, 30 s away, 20 s home, 1 s away
             'win': 1200}
 
@@ -333,8 +334,8 @@ class Stages:
         if name == 'landing':
             send(f'probe streamworld straight dist={analyze.LANDING_M:.0f} speed=100 alt=200')
             return self.ended(name, first, ('SWRUN straight done', *RUN_ENDED[1:]))
-        if name in ('room', 'tank'):
-            send(f'probe swprops room={1 if name == "room" else 2}')
+        if name in ANEW:
+            send(f'probe swprops room={ANEW.index(name) + 1}')
             return self.ended(name, first, ('SWROOM done', 'SWROOM stop:', 'SWPTEST request refused'))
         if name == 'battle':
             send('probe streamworld away')

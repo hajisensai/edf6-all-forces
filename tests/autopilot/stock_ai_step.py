@@ -14,7 +14,7 @@ must be there. Muted. --dry: everything made and checked, the game not touched. 
 priority, as the big world's battle was read (run 24 of 2026-12-24): --below-normal is easier on the desk, but reads long steps (967 ms that day)
 that say nothing about the limits, and says so. Kept in build/:
 stock_ai_step.log (the plugin's rows), stock_ai_step.json. Exit code 0: every wave was read and everything is back. It judges no limit:
-the last lines give what MOST_AI_STEP_MS and MOST_AI_STEP_AWAY_MS (streamworld_analyze.py) were guessed as and what was read.
+the last lines give what MOST_AI_STEP_MS and MOST_AI_STEP_AWAY_MS (streamworld_analyze.py) are and what was read now.
 """
 from __future__ import annotations
 
@@ -151,7 +151,7 @@ def verdict(waves: dict[str, list[str]], priority: str) -> tuple[list[str], bool
                      f'MOST_AI_STEP_AWAY_MS ({base.MOST_AI_STEP_AWAY_MS}) stay as they are')
     elif out:
         for k, name, now in (('here', 'MOST_AI_STEP_MS', base.MOST_AI_STEP_MS), ('away', 'MOST_AI_STEP_AWAY_MS', base.MOST_AI_STEP_AWAY_MS)):
-            lines.append(f'{name}: {now} now, worked out from the runs off line; the game\'s own map took {max(g[k] for g in out.values()):.0f} at the worst, at {priority} priority')
+            lines.append(f'{name}: {now} now (run 25 of 2026-12-24); the game\'s own map took {max(g[k] for g in out.values()):.0f} at the worst, at {priority} priority')
     return lines, whole and bool(out), out
 
 

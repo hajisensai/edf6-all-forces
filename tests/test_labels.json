@@ -2163,10 +2163,12 @@
   },
   "delete_entry_guard": {
    "labels": [
+    "autoturret-tools",
     "plugin-air",
     "plugin-core",
     "plugin-enemy",
     "plugin-hud",
+    "plugin-native",
     "plugin-net",
     "plugin-ports",
     "plugin-sound",

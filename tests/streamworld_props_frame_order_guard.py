@@ -165,6 +165,10 @@ check(all(srcscan.calls(srcscan.function(world, f), 'WakeAllConditionVariable') 
 out = srcscan.function(src, 'PutOut')
 check(out and srcscan.before(srcscan.code(out), 'gravity::Holding(', 'PutVehicleOut(') and 'return false' not in srcscan.masked(out),
       'PutOut leaves what the gravity gun has, and says why of all it leaves')
+check(srcscan.before(srcscan.code(out), 'gravity::net::Held(u.object)', 'PutVehicleOut(') and srcscan.before(srcscan.code(out), 'gravity::net::Held(u.object)', 'PutAt('),
+      'nor what another player\'s has')
+check(srcscan.before(srcscan.code(out), 'gravity::Round(', 'OutRound(') and re.search(r'OutRound\(u\.x,u\.y,u\.z,sp::RoundOf\(radius\)\)', srcscan.masked(out)),
+      'a unit\'s way out is looked for by its own controller\'s size (run 25: an ant\'s 2 m ball put 0.6 m off a wall)')
 check('kVehicleWayMost' in srcscan.masked(srcscan.function(src, 'PutVehicleOut')) and srcscan.calls(srcscan.function(src, 'PutVehicleOut'), 'Aloft'),
       'a vehicle goes no farther than its own limit, and one in the air stays as high')
 visit = srcscan.function(world, 'BattleVisit')

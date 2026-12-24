@@ -199,6 +199,7 @@ def room(done=True, **bad):
                 f'2 SWPROP out id={i} for=unit from=(1.0,2.0,3.0) to=(9.0,2.0,3.0)' if out else
                 f'2 SWPROP waits id={i} block=(0,0) for=player at=(1.0,3.0)',
                 *([] if out else [f'2 SWROOM left case={name} id={i} ms=45016 to=(9.0,2.0,3.0)', f'2 SWPROP out id={i} for=unit from=(1.0,2.0,3.0) to=(9.0,2.0,3.0)']),
+                *([f'2 SWROOM put case={name} id={i} clear=1 over_ground=0.10 radius=2.00 at=(9.0,2.0,3.0)'] if name in ('soldier', 'bug') else []),
                 f'2 SWROOM case={name} ok=1 id={i} placed=1 ms={ms} out={out} inside=0 left_ticks={-1 if out else 2} moved=8.0 over_ground=0.02']
         rows += [x.replace(*bad[name]) for x in mine] if name in bad else mine
     return [*rows, '2 SWROOM done cases=5 ok=5'] if done else rows
@@ -278,6 +279,20 @@ check(len(why) == 1 and why[0] == 'aboard: not gone through (step 4): none of it
 alone = ['2 SWROOM request queued', '2 SWROOM start cases=1', *(x for x in room() if 'id=1' in x), '2 SWROOM done cases=1 ok=1']
 check(ba.room(alone, ('tank',))[0] == [] and ba._judge('tank', alone, {})[0] == [] and len(ba.room(alone)[0]) == 4, 'the tank alone: its own stage')
 check(ba._judge('tank', [RUN24 if 'SWROOM case=tank ' in x else x for x in alone], {})[0] != [], 'and red when it stays')
+# Run 25 of 2026-12-24: the ant put 0.6 m off the wall, its 2 m ball in it; pushed off it and up it (Sakae), and to a place in the building (Prague).
+RUN25 = {'sakae': '[10:01:40.748] SWROOM case=bug ok=1 id=4 placed=1 ms=31 out=1 inside=0 left_ticks=-1 moved=16.2 over_ground=1.69',
+         'prague': '[10:10:43.881] SWROOM case=bug ok=0 id=4 placed=1 ms=31 out=1 inside=1 left_ticks=-1 moved=8.8 over_ground=1.49'}
+for place, row in RUN25.items():
+    ran = [row if 'SWROOM case=bug ' in x else x for x in room()]
+    check(len(ba.room([x for x in ran if 'SWROOM put case=bug' not in x])[0]) == 1, f'run 25, {place}: nothing said of where it was put')
+    why = ba.room([x.replace('clear=1', 'clear=0') if 'case=bug' in x else x for x in ran])[0]
+    check(len(why) == 1 and why[0].startswith('bug: '), f'run 25, {place}, put in the wall: {why}')
+    check((ba.room(ran)[0] == []) == (place == 'sakae'), f'{place}: put clear and up the next wall by itself is no failure, inside the building is')
+for bad in ('clear=0', 'over_ground=2.10', 'over_ground=nan'):
+    was = 'clear=1' if 'clear' in bad else 'over_ground=0.10'
+    check(ba.room(room(bug=(was, bad)))[0] != [] and ba.room(room(soldier=(was, bad)))[0] != [], f'put with {bad}: no pass')
+mine = ['2 SWROOM request queued', '2 SWROOM start cases=1', *(x for x in room() if 'id=4' in x), '2 SWROOM done cases=1 ok=1']
+check(ba._judge('bug', mine, {})[0] == [] and ba._judge('bug', alone, {})[0] != [], 'the ant alone: its own stage')
 check(ba.room(room(foot=('over_ground=0.02', 'over_ground=nan')))[0] != [], 'nobody seen on the ground, no pass')
 check(ba.room(room(done=False))[0] != [] and len(ba.room(['2 SWROOM request queued', '2 SWROOM stop: a session is on'])[0]) == 7, 'not gone through, no pass')
 
@@ -481,7 +496,7 @@ want = [run.drive.CLASSES[held]] * 2 if held else ['below normal', 'normal']
 check(said == want, f'the class asked for is the class found (the job\'s, {held:#x}, when it holds one): {said}')
 check(default and run.drive.run_options(['range', '--normal-priority'])[1]['normal_priority'], 'below normal is the default; drive.py takes the option too')
 
-check(set(run.MISSION_OF) == set(ba.ALL) == set(ba.FIRST) and [run.MISSION_OF[s] for s in ba.ALL] == [0, 0, 0, 0, 3, 0, 1, 1, 1, 1, 2, 2], 'every stage has its mission, in order')
+check(set(run.MISSION_OF) == set(ba.ALL) == set(ba.FIRST) and [run.MISSION_OF[s] for s in ba.ALL] == [0, 0, 0, 0, 3, 0, 1, 1, 1, 1, 1, 2, 2], 'every stage has its mission, in order')
 
 # --- a stage that can no longer come to its end ---
 import machine_load

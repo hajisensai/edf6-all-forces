@@ -1157,6 +1157,9 @@ struct Shape {
     }
 };
 inline constexpr double kVehicleAir=0.3;   // m
+// A unit's, by the ball or capsule its controller moves it by (gravity::Round): run 25, an ant put a body's 0.6 m off the wall had its 2 m ball
+// 1.4 m into it, and was pushed off or up it by the next step.
+inline Shape RoundOf(double radius) noexcept { return {0,0,(std::max)(kBodyRadius,radius+kVehicleAir)}; }
 // The standing surface under all of a vehicle at (x, z): the highest of `floor` under its middle and its corners. False: none under one of
 // them, or a step or a drop of more than kVehicleStep between them.
 inline constexpr double kVehicleStep=2.5;   // m

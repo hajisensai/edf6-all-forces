@@ -196,6 +196,12 @@ void Steer(In& r,const gravity_net::Grab& g,ULONGLONG now) noexcept {
 }  // namespace
 
 namespace gravity::net {
+bool Held(const void* object) noexcept {
+    const ULONGLONG now=GameMs();
+    for(std::uint32_t p=1;object && netReady && p<=peerCount;++p)
+        if((in[p].found && in[p].t.obj.obj==object && inbox.Holding(p,now)) || (in[p].flight && in[p].flight.obj.obj==object))return true;
+    return false;
+}
 bool Hold(const Target& t,const unsigned char* by,const float* hit,const float* a,const float* b,const float* goal,
           const float* goalVel) noexcept {
     if(!InSession() || !t || !by || !goal)return true;

@@ -626,7 +626,7 @@ EDF6AutoTurret 时，键仍按 ini。
 真实地点（流式大世界）的数据随模型包发，两个文件夹都在 `RELEASE_MODELS`：`worldmap_hires`（高度、影像、地表、树）和 `worldmap_buildings`
 （各地点建筑的轮廓、位置和高度，`AF_PLACE_<ID>.BLDG`）。安装器先装地形，再在本机按地点生成建筑模型包和物件表，装进 `Mods/MAP`（台账归属
 `worldhires`、`worldbuildings`；首次几分钟，没变的地点重装时跳过；卸载选 1 时全部删除）。做法、各地点清单和体积见
-`docs/streamworld-buildings.md`。进入方式见「大世界任务」，**还没有在游戏里实测过**。
+`docs/streamworld-buildings.md`。进入方式见「大世界任务」。实机只跑过名古屋荣和布拉格两处。
 
 数据来源（都经过加工；完整的声明和许可链接见 `data/worldmap-sources.txt`，它也随发布包和两个文件夹的 `SOURCE.txt` 分发）：
 
@@ -869,11 +869,11 @@ EDF5 任务的引导线改为跟随脚本点名的目标。转角会比原版的
 - **锁着的关**：安装包的地点数据缺失或与任务不符时，那一关显示为锁定并写明原因，重装即可。
 - 高度来自 Copernicus DEM，海底以外的远处高度来自 ETOPO，地表类别来自 ESA WorldCover，道路和部分建筑来自 OpenStreetMap，日本多数地点的建筑来自 PLATEAU；声明全文见 `data/worldmap-sources.txt`。
 
-生成器是 `tools/bigworld_mission.py`；出生点、阵地和缩略图由开发机用 `tools/bigworld_plan.py` 定好（`edf5campaign/places.json`、`places.rab`）。**还没有在游戏里实测过**，难度和路线要等实机再调。
+生成器是 `tools/bigworld_mission.py`；出生点、阵地和缩略图由开发机用 `tools/bigworld_plan.py` 定好（`edf5campaign/places.json`、`places.rab`）。实机（单机、自动驾驶）只跑过名古屋荣和布拉格两关，都能打到结算；其余 43 关、联机和难度手感还没有实测。
 
 ### 流式大世界地形
 
-测试场选 M045 平原时用独立地图 `AF_STREAM_RANGE`（`testrange/gen.py` 从玩家自己的游戏归档生成），带 `Mods/MAP/AF_STREAM_RANGE.STREAM`。插件（`src/streamworld.cpp`）进关时把 100 块 1 km 地形块铺到人物、载具和落点周围，按程序地形加弹坑表重建渲染和碰撞，块回收后再来坑还在，改动随房间同步。平原没有固定边界：物理世界 ±65 公里，玩家飞得更远时房主让全房一起换坐标原点；飞行高度上限约 32 公里，空气随高度变稀。**以上还没有实机测过**，一条命令验收：`python tests/autopilot/bigworld_run.py`（[docs/streamworld-re.md](docs/streamworld-re.md) §14.7）。
+测试场选 M045 平原时用独立地图 `AF_STREAM_RANGE`（`testrange/gen.py` 从玩家自己的游戏归档生成），带 `Mods/MAP/AF_STREAM_RANGE.STREAM`。插件（`src/streamworld.cpp`）进关时把 100 块 1 km 地形块铺到人物、载具和落点周围，按程序地形加弹坑表重建渲染和碰撞，块回收后再来坑还在，改动随房间同步。平原没有固定边界：物理世界 ±65 公里，玩家飞得更远时房主让全房一起换坐标原点；飞行高度上限约 32 公里，空气随高度变稀。实机（单机）已跑通飞行、着陆和换原点；联机还没有实测。一条命令验收：`python tests/autopilot/bigworld_run.py`（[docs/streamworld-re.md](docs/streamworld-re.md) §14.7）。
 
 地图带 `Mods/MAP/<地图名>.PROPS` 时，建筑随地形块进出：近处逐栋可破坏，远处是合并低模，被毁的回来时仍是毁的，生成的楼逐层坍塌（`src/streamworld_props.cpp`，ini `StreamWorldProps` 默认开）。真实地形与楼的数据工具链见 [docs/streamworld-data.md](docs/streamworld-data.md)、[docs/streamworld-buildings.md](docs/streamworld-buildings.md)。
 

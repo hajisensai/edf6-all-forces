@@ -1173,6 +1173,31 @@ void WardChecks() {
     Check(s.ok && std::hypot(s.x,s.z)<sp::kVehicleWayMost,"within it, out as before");
     Check(!sp::Aloft(5.1,true,5.0) && !sp::Aloft(2.0,true,5.0) && !sp::Aloft(8.0,true,5.0) && sp::Aloft(8.1,true,5.0) && sp::Aloft(5.0,false,0.0),
           "in the air: over 3 m off the ground, or none under it");
+    // Run 25's ant, by its 2 m ball (insectbase_CollisionSetting), among the footprints of the two places' own data: put by a body's 0.6 m as it
+    // was, its ball is in the wall it was put beside (and in Sakae the one across the 1.8 m lane too); by its own size it is clear of all of them.
+    const auto foot=[](double x,double z,double yaw,double u0,double u1,double v0,double v1,bool stands){
+        sp::Footprint f;f.x=x;f.z=z;f.yaw=yaw;f.lo[0]=u0;f.hi[0]=u1;f.lo[1]=v0;f.hi[1]=v1;return sp::Solid{f,stands};};
+    struct Run25 { const char* place; double x,z,putX,putZ; std::vector<sp::Solid> round; };
+    const Run25 run25[]={
+        {"Sakae",49.3,112.8,50.5,126.8,{foot(49.31,112.77,-1.4854,-13.5,13.5,-10.5,10.5,false),foot(63.73,113.87,-1.4839,-11.75,11.75,-3,3,true),
+            foot(59.47,144.25,-3.0483,-43,43,-17,17,true),foot(43.31,134.79,-1.4965,-6.75,6.75,-3.25,3.25,true),foot(68.94,106.64,-1.4830,-9.75,9.75,-2.5,2.5,true),
+            foot(84.97,99.64,0.0827,-13.5,13.5,-4.5,4.5,true),foot(83.57,114.09,-3.0390,-16,16,-8.75,8.75,true),foot(26.30,121.65,1.6513,-21.25,21.25,-12,12,true),
+            foot(45.67,74.62,-3.0494,-19.25,19.25,-8.75,8.75,true),foot(18.09,79.92,-3.0629,-7.75,7.75,-6,6,true),foot(79.71,70.0,-3.0549,-14,14,-9.5,9.5,true)}},
+        {"Prague",67.3,-64.3,71.5,-54.5,{foot(67.31,-64.21,-2.7358,-15.25,15.25,-10,10,false),foot(76.38,-69.90,1.8425,-12,12,-9.5,9.5,true),
+            foot(53.34,-82.73,0.3638,-19.5,19.5,-12.75,12.75,true),foot(43.07,-60.90,-1.2827,-7.75,7.75,-7.75,7.75,true),foot(84.27,-33.30,2.3301,-13.75,13.75,-9,9,true),
+            foot(73.31,-28.56,2.0929,-11.25,11.25,-3.5,3.5,true),foot(67.81,-101.19,1.8478,-12.75,12.75,-5.25,5.25,true),foot(95.77,-94.50,-1.3524,-30.25,30.25,-15.25,15.25,true),
+            foot(28.78,-71.20,-1.4334,-23.5,23.5,-6.25,6.25,true),foot(73.28,-105.71,-1.2754,-9.25,9.25,-5,5,true)}}};
+    for(const Run25& r:run25) {
+        const auto hits=[&](double x,double z,double radius){return std::any_of(r.round.begin(),r.round.end(),[&](const sp::Solid& o){return sp::Shape{0,0,radius}.Touches(o.at,x,z);});};
+        const sp::Spot was=sp::WayOutRound(r.x,0,r.z,of(r.round),flat);
+        Check(was.ok && std::hypot(was.x-r.putX,was.z-r.putZ)<0.15 && !hits(was.x,was.z,0.5) && hits(was.x,was.z,1.0),"run 25's ant: a body's way out is where it was put, a wall within its ball");
+        for(const double radius:{2.0,4.5,10.0,20.0}) {   // an ant, a Humanoid, the queen, a Monster
+            const sp::Spot to=sp::WayOutRound(r.x,0,r.z,of(r.round),flat,sp::RoundOf(radius));
+            Check(to.ok && !hits(to.x,to.z,radius+sp::kVehicleAir-0.01),"each by its own size: clear of every wall");
+            if(!to.ok || hits(to.x,to.z,radius))std::printf("  %s, a %g m one: ok=%d (%.1f,%.1f)\n",r.place,radius,to.ok ? 1 : 0,to.x,to.z);
+        }
+    }
+    Check(sp::RoundOf(0.0).r==sp::kBodyRadius && sp::RoundOf(0.4).r>=sp::kBodyRadius && sp::RoundOf(2.0).r==2.0+sp::kVehicleAir,"a soldier's no less than a body's");
     s=sp::WayOutRound(30,0,0,of({{at(0,0,400,400),true}}),flat);
     Check(s.ok && std::fabs(s.x-200.61)<0.01 && std::fabs(s.z)<1e-6,"out of one 400 m wide: past 64 m");
     // Two wall to wall and a gap further on: the nearest free point of them all, not the nearest in eight directions.

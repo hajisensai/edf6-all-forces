@@ -80,7 +80,7 @@ constexpr unsigned kVtNephila=0x17C84C8,kVtBoss=0x17BEC68,kVtEventAnimation=0x17
 struct Walker { unsigned vtable; std::size_t walk; };   // the other walk users, by their exact class
 constexpr Walker kWalkers[]={{0x17B5370,0x1800},{0x17B6270,0x10F0},{0x17B8898,0xF90},{0x17AFEE0,0xFF0},{0x17A9650,0xAE0}};
 // Cling: mode +0x00 (set: its velocity skipped), body +0x10, landed +0x70, ballistic velocity +0x80, sphere radius +0xB0.
-constexpr std::size_t kClingMode=0x00,kClingBody=0x10,kClingLanded=0x70,kClingVel=0x80,kClingRadius=0xB0;
+constexpr std::size_t kClingMode=0x00,kClingBody=0x10,kClingCentre=0x20,kClingLanded=0x70,kClingVel=0x80,kClingRadius=0xB0;
 // Walk: body +0x08, the launched velocity +0x30, support +0x91 (2: standing).
 constexpr std::size_t kWalkBody=0x08,kWalkVel=0x30,kWalkSupport=0x91;
 // Ragdoll: entries +0x78 (0xC0 each, the Body* at +0x50), count +0x88.
@@ -600,13 +600,37 @@ bool PutAt(const Target& t,const float* feet) noexcept {
     if(!Ready() || !t.obj.obj || !std::isfinite(feet[0]+feet[1]+feet[2]) || !Live(t))return false;
     auto* const ctrl=static_cast<unsigned char*>(const_cast<void*>(t.obj.obj))+t.ctrl;
     if(t.kind==Kind::cling) {
-        // from a surface's point: the centre comes the sphere's radius off it along its own up
+        // From a surface's point: the centre comes the ball's radius off it along its own up, which is a wall's or a ceiling's for one that
+        // clings to it. On the ground it is to stand over the point, so what that up put it off by is taken back.
         if(!Matches(kClingPlace,kClingPlaceSig,sizeof(kClingPlaceSig)) || !Readable(ctrl,kClingRadius+4,true) || !At<void*>(ctrl,kClingBody))return false;
-        const float at[4]={feet[0],feet[1],feet[2],0.0f};
+        float at[4]={feet[0],feet[1],feet[2],0.0f};
         reinterpret_cast<BodySetFn>(image+kClingPlace)(ctrl,at);
+        float off=0.0f;
+        for(std::size_t i=0;i<3;++i) {
+            const float d=feet[i]+(i==1 ? At<float>(ctrl,kClingRadius) : 0.0f)-At<float>(ctrl,kClingCentre+4*i);
+            at[i]+=d;off+=std::fabs(d);
+        }
+        if(off>0.01f)reinterpret_cast<BodySetFn>(image+kClingPlace)(ctrl,at);
         return true;
     }
     return t.kind==Kind::walk && WalkTo(ctrl,feet,false);
+}
+bool Round(const Target& t,float* middle,float* radius,float* tall) noexcept {
+    if(!Ready() || !t.obj.obj || !Live(t))return false;
+    __try {
+        const auto* const c=static_cast<const unsigned char*>(t.obj.obj)+t.ctrl;
+        if(t.kind==Kind::cling) {
+            if(!Readable(c,kClingRadius+4) || !Vec(At<void*>(c,kClingBody),kGetPos,middle))return false;
+            *radius=*tall=At<float>(c,kClingRadius);
+        } else {
+            float box[6];
+            if(t.kind!=Kind::walk || !BodyWorldBox(At<void*>(c,kWalkBody),box))return false;
+            for(int i=0;i<3;++i)middle[i]=(box[i]+box[3+i])*0.5f;
+            *radius=(std::max)(box[3]-box[0],box[5]-box[2])*0.5f;
+            *tall=(box[4]-box[1])*0.5f;
+        }
+        return std::isfinite(middle[0]+middle[1]+middle[2]) && *radius>0.0f && *radius<=kMostVehicleHalf && *tall>0.0f && *tall<=kMostVehicleHalf;
+    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 bool Refused(const char** why,const char* what) noexcept { if(why)*why=what;return false; }
 // The vehicle's bodies in the world (its ragdoll's records', a helicopter's flight body with them); `moving`: those it is moved by, as

@@ -274,7 +274,7 @@ python tests/autopilot/streamworld_props_run.py [--dist 100000] [--speed 200] [-
 - 同一行的 `max_ms` 840.9 不是停顿：是每圈末探针读一遍堆的那一帧。现在从 `SWPROBE ms=` 里扣掉，读堆的时间仍在 `SWMEM … walk_ms=`。
 - 第 25 圈多出的 832 字节 298 块（建筑的 Preload 控制块）和 512 字节 278 块（`MapObject_Structure`）是停下时还在场的楼：`SWMEM props` 的 `slots` 同时从 873 到 1171，也是多 298。1552 字节的 295 块数量相当，类型没有查到。
 
-### 7.4 楼位上有人时楼怎么立起来（`probe swprops room=1`，2026-12-24；第 23 轮后改过，第 24 轮 soldier、foot 通过，tank、aboard 没过，已改，未实机）
+### 7.4 楼位上有人时楼怎么立起来（`probe swprops room=1`，2026-12-24；第 25 轮 soldier、tank、foot、aboard 通过；bug 没过，已改，未实机）
 
 `bigworld_run.py` 的 `room` 段。`SWPROP out`（把人移出楼位）和 10 秒收尾在第 22 轮以前的实机日志里一次也没出现过，所以由探针造出来。只在单机、测试场里跑（要 `RangePlace=1`）。
 
@@ -287,7 +287,13 @@ python tests/autopilot/streamworld_props_run.py [--dist 100000] [--speed 200] [-
 
 位置在立起后再过 10 个 tick 才量：放置函数写的位置要到那个对象自己的下一步才读得到。第 23 轮 foot 的 `moved=0.0` 就是同一 tick 读到了旧位置，不是没移走。
 
-插件自己判一遍（`sp::RoomOf`，`SWROOM case=… ok=`），分析器按原始数再判一遍并对照 `SWPROP` 行（`bigworld_analyze.room`）；一例走不下去（60 s 没走完、放不了人、坦克搬不走等）记 `SWROOM case= ok=0 step= why=`，接着跑下一例；只有玩家没了、有联机会话或装配不全才记 `SWROOM stop:`。`bigworld_run.py --stages tank`（`probe swprops room=2`）只跑空坦克这一例，用来快速验证整车平移。场景结束时没走完的也停在这里（`SWROOM stop: the scene is over`），按住不挂的那栋一并放开。没有覆盖：别的玩家（副本步行或在载具里），那要联机双机。
+**单位的出路按它自己的大小找**（第 25 轮的巨蚁，2026-12-24）。以前人和敌人都按半径 0.6 m 找出路。巨蚁由贴地控制器的一个球带着走，半径 2 m（SGO `insectbase_CollisionSetting[0]`）；按两地的占地数据算，它被放在离楼墙 0.6 m 处，球有 1.4 m 在墙里（樱丘那条巷子只有 1.8 m 宽，对面也压着），下一步就被挤开、挤上墙或挤进楼里。所以是落点错了，不是它自己走开。现在取控制器的真实外形加 0.3 m（`gravity::Round`、`sp::RoundOf`）：贴地的取球半径（蚁后 10 m），走路的取胶囊（Humanoid 4.5 m，Monster 20 m）；人不小于 0.6 m。贴地的还按「球心在落点正上方」放：`0x6DB060` 沿它自己的上方向偏一个半径，正贴着墙的会偏到旁边去。读不出大小的不搬，记 `SWPROP stay`。
+
+巨蚁一步能走 0.4 m，遇墙就爬，10 个 tick 后量到的有它自己的动作。所以探针在放下的同一 tick 另记一行 `SWROOM put case= clear= over_ground= radius= at=`：`clear=1` 表示它的球或胶囊不碰任何立着或要立起来的楼。bug 一例的落点按这一行判；10 个 tick 后仍要求不在楼里（`inside=0`），按身体的中心判（贴在外墙上的蚁，脚下那一点就在墙面上）。
+
+别的玩家的重力枪正抓着、或扔出后还在这边校正的，也不搬（`gravity::net::Held`）。
+
+插件自己判一遍（`sp::RoomOf`，`SWROOM case=… ok=`），分析器按原始数再判一遍并对照 `SWPROP` 行（`bigworld_analyze.room`）；一例走不下去（60 s 没走完、放不了人、坦克搬不走等）记 `SWROOM case= ok=0 step= why=`，接着跑下一例；只有玩家没了、有联机会话或装配不全才记 `SWROOM stop:`。`bigworld_run.py --stages tank`（`probe swprops room=2`）只跑空坦克这一例，`--stages bug`（`room=3`）只跑巨蚁这一例。场景结束时没走完的也停在这里（`SWROOM stop: the scene is over`），按住不挂的那栋一并放开。没有覆盖：别的玩家（副本步行或在载具里），那要联机双机。
 
 ## 8. 分级：近处单栋 + 远景合并低模
 
