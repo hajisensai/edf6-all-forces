@@ -1,7 +1,7 @@
 """The offline checks CI runs (.github/workflows/build.yml), in one command, gentle on the machine it runs on.
 
   python tools/check.py [--full | --dry-run] [--base REV] [-j N] [--no-build] [--no-ctest] [--no-selftest] [--no-gen]
-                        [--normal-priority]
+                        [--normal-priority] [--no-cloud]
 
   The build in one of the machine's build slots: build.cmd's configure only when build/ is not configured as it would
   be now (configured), then `all` (the plugins, the DLLs, the tools) and only what the chosen tests run (build_targets;
@@ -19,6 +19,8 @@
   inputs or output. --full: every test and generator (CI always runs everything). --dry-run: say what would run (needs
   a configured build/), run nothing.
   --base REV: compare with REV instead of the merge-base (--base HEAD: only the uncommitted changes).
+  On a PC set up for it, the chosen Python tests a Linux machine can run go to a Claude cloud machine while this PC builds
+  and runs the rest; what is not green there runs here after all (tools/cloud_tests.py). --no-cloud: all of them here.
   One check per worktree: a second one while the first is queued or running exits 3 at once.
 
 Why (the maintainer, 2026-11-10: 「太慢了 ... 特别吃性能，电脑很卡」):
@@ -68,6 +70,7 @@ import checklock  # noqa: E402
 import gamedir  # noqa: E402
 import heartbeat  # noqa: E402
 import procpriority  # noqa: E402
+import cloud_tests  # noqa: E402
 import test_domains  # noqa: E402  (tools/, this script's folder)
 import testpool  # noqa: E402
 
@@ -337,6 +340,7 @@ def build(argv: list[str], defines: list[str], jobs: int, log: str, env: dict) -
             return code, time.perf_counter() - started, None
         sel = plan(argv)
         say_plan(sel)
+        sel['cloud'] = send_to_cloud(argv, sel)   # now: the machine works, or gets ready, while this PC compiles
         if sel['full']:
             targets = ['all', 'offline_checks']
         else:
@@ -412,7 +416,7 @@ def main(argv: list[str]) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, 'reconfigure'):
             stream.reconfigure(errors='replace')
-    known ={'-j', '--no-build', '--no-ctest', '--no-selftest', '--no-gen', '--normal-priority', '--full', '--dry-run', '--base'}
+    known ={'-j', '--no-build', '--no-ctest', '--no-selftest', '--no-gen', '--normal-priority', '--full', '--dry-run', '--base', '--no-cloud'}
     if any(a.startswith('-') and a not in known for a in argv):
         print(__doc__)
         return 0 if {'-h', '--help'} & set(argv) else 2
@@ -510,11 +514,15 @@ def _main(argv: list[str], jobs: int) -> int:
             print(f"build: {'ok' if not code else 'FAIL'} ({seconds:.0f} s"
                   f"{f', waited {waited:.0f} s for a build slot' if waited >= 1 else ''})", flush=True)
             if code:
+                if sel and sel['cloud']:
+                    sel['cloud'].stop()
                 print(tail(logs['build']))
                 return 1
         else:   # chosen now: the code on disk and the build the tests will run
             sel = plan(argv)
             say_plan(sel)
+            sel['cloud'] = send_to_cloud(argv, sel)
+        cloud = sel['cloud']
         workers = None
         if '--no-selftest' not in argv and (sel['full'] or sel['selftest']):
             workers = testpool.SelftestWorkers(min(SELFTEST_WORKERS, jobs))
@@ -525,7 +533,7 @@ def _main(argv: list[str], jobs: int) -> int:
             env = {**os.environ, 'PYTHONIOENCODING': 'utf-8'}   # HELD now: what a test starts waits for no slot
             try:
                 pool = test_jobs(argv, sel, logs, env, workers)
-                out = run_pool(pool, jobs, logs, workers)
+                out = run_pool(pool, jobs, logs, workers, cloud)
             finally:
                 if workers is not None:
                     workers.close()
@@ -557,8 +565,27 @@ def _main(argv: list[str], jobs: int) -> int:
     return 1 if failed else 0
 
 
-def run_pool(pool: list[testpool.Job], jobs: int, logs: dict[str, str],
-             workers: testpool.SelftestWorkers | None) -> dict[str, testpool.Result]:
+def send_to_cloud(argv: list[str], sel: dict) -> cloud_tests.Sent | None:
+    """The chosen Python tests a cloud machine can run, sent there (tools/cloud_tests.py); None: all of them run here."""
+    if '--no-cloud' in argv or '--no-ctest' in argv or not (sel['full'] or sel['ctest']):
+        return None
+    tests = testpool.ctest_tests(BUILD)
+    return cloud_tests.send(tests, testpool.ctest_wanted(tests, None if sel['full'] else set(sel['ctest'])),
+                            testpool.ctest_costs(BUILD))
+
+
+def from_cloud(cloud: cloud_tests.Sent) -> None:
+    """Waits for the machine and says what it did."""
+    cloud.wait()
+    again = sorted(cloud.names - set(cloud.green))
+    print(f'check.py: {len(cloud.green)} of {len(cloud.names)} tests passed on the cloud machine'
+          f'{f" ({cloud.error})" if cloud.error else ""}{f"; {len(again)} run here" if again else ""}', flush=True)
+    for name in again[:20]:
+        print(f'  {name}: {cloud.refused.get(name, "no answer")}', flush=True)
+
+
+def run_pool(pool: list[testpool.Job], jobs: int, logs: dict[str, str], workers: testpool.SelftestWorkers | None,
+             cloud: cloud_tests.Sent | None = None) -> dict[str, testpool.Result]:
     """The jobs in one pool, `jobs` at once, each in one of the machine's core slots; ctest's and selftest's lines
     and the failures' output into their logs as each ends, and each test's seconds into its part's cost record."""
     n = {part: sum(j.part == part for j in pool) for part in ('ctest', 'selftest')}
@@ -582,7 +609,18 @@ def run_pool(pool: list[testpool.Job], jobs: int, logs: dict[str, str],
         f.flush()
     out: dict[str, testpool.Result] = {}
     try:
-        out.update(testpool.schedule(pool, jobs, {'selftest': workers.n if workers else 0}, done))
+        caps = {'selftest': workers.n if workers else 0}
+        away = cloud.names if cloud else frozenset()
+        out.update(testpool.schedule([j for j in pool if j.part != 'ctest' or j.name not in away], jobs, caps, done))
+        if cloud:   # nothing else is left here: what is not green there runs here, and that run is the one that counts
+            from_cloud(cloud)
+            back = [j for j in pool if j.part == 'ctest' and j.name in away]
+            for j in back:
+                if j.name in cloud.green:
+                    got = cloud.green[j.name]
+                    out[j.name] = testpool.Result(testpool.PASSED, 0.0, got['out'])
+                    done(j, out[j.name])
+            out.update(testpool.schedule([j for j in back if j.name not in cloud.green], jobs, caps, done))
     finally:
         for part, f in files.items():
             rs = [out[j.name] for j in pool if j.part == part and j.name in out]
@@ -596,6 +634,7 @@ def run_pool(pool: list[testpool.Job], jobs: int, logs: dict[str, str],
                         f'({workers.n if workers else 0} workers)\n')
             f.close()
     took = {part: {j.name: out[j.name].seconds for j in pool if j.part == part and j.name in out
+                   and not (cloud and part == 'ctest' and j.name in cloud.green)   # not this PC's seconds
                    and out[j.name].status in (testpool.PASSED, testpool.SKIPPED, testpool.FAILED)}
             for part in ('ctest', 'selftest', 'gen')}
     testpool.save_costs(os.path.join(BUILD, 'check-ctest-cost.json'), took['ctest'])
