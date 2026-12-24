@@ -61,6 +61,7 @@
 #include <unordered_map>
 #include <vector>
 #include "i18n.h"
+#include "origin_shift.h"
 
 namespace crew {
 namespace {
@@ -261,6 +262,11 @@ struct Part {
 std::recursive_mutex lock;
 int devTaken[12][3];   // development (Edf41DevShoot): per class, hits [0] taken, [1] refused by the weak-body filter, [2] seen
 std::unordered_map<const void*,std::unique_ptr<Part>> byObj;
+// The room's origin moved: the hull's goal moves with it (the parts are kept relative to the hull).
+OriginShiftHook originShift([](const float* off) noexcept {
+    std::lock_guard<std::recursive_mutex> hold(lock);
+    for(auto& kv:byObj)if(kv.second && kv.second->kind==Kind::hull && kv.second->seen)AddOffset(kv.second->target,off);
+});
 std::unordered_map<std::uint64_t,Part*> byId;
 std::uint64_t nextId=1;
 std::atomic<int> hullsMade{0},partsMade{0};

@@ -58,11 +58,13 @@
 // frame without ticks that does not fit leaves the rest as stepped and asks for more at the next tick. Online: only what
 // is drawn changes, on frames that send nothing.
 #include "frame_rate_objects.h"
+#include "creep_probe.h"
 #include "soldier_factory.h"
 #include "fp_view.h"
 #include "thermal_models.h"
 #include "scene_object.h"
 #include "objref.h"
+#include "origin_shift.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
 #include "scene.h"
@@ -129,6 +131,10 @@ edf::PtrIndex riders;       // this frame: a seated human -> 1 (posed or left wi
 std::uint32_t sampledTick=0;
 unsigned untracked=0;       // listed objects the last sample had no room for
 bool sampledAny=false,on=false;
+// The room's origin moved (origin_shift.h): the roots sampled before it, so the next pair is no jump. Game thread.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(Body& b:bodies)if(b.samples>0){AddOffset(b.prev+12,off);AddOffset(b.cur+12,off);}
+});
 // Ticks since the last frame without ticks (frameobjects::Sample): from kIdleTicks on the sample is skipped. Starts idle
 // (nothing samples before the first frame without ticks). The bodies known stay (their weak counts too, bounded by what
 // the last sample listed) until the sample resumes and forgets those no longer listed, or the scene ends. Counted by
@@ -686,7 +692,7 @@ void Sample(bool unticked) noexcept {
 }
 
 void Pose(float alpha,const void* rootHuman,const void* rootVehicle,const float* rootD) noexcept {
-    if(!on || !(alpha>=0.0f && alpha<1.0f))return;
+    if(!on || !(alpha>=0.0f && alpha<1.0f) || creep::Off(creep::kPose))return;
     PoseAll(alpha,rootHuman,rootVehicle,rootD);
 }
 

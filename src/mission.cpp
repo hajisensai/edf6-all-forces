@@ -36,6 +36,7 @@
 #include "preload_set.h"
 #include "vehicle_weapons.h"
 #include "map.h"
+#include "render_arrays.h"
 #include "room_ui.h"
 #include "sazabi_sound.h"
 #include "support_spawn.h"
@@ -50,6 +51,8 @@
 #include "vulcan_rotor.h"
 #include "terrain_destruct.h"
 #include "streamworld.h"
+#include "streamworld_props.h"
+#include "map_packs.h"
 #include "seat_turret.h"
 #include "barrel_recoil.h"
 #include "support_variants.h"
@@ -135,6 +138,9 @@ std::uintptr_t __fastcall ReleaseGroupHook(std::uintptr_t manager,std::uintptr_t
         frameobjects::SceneOver();   // the unlimited frame rate's weak counts on the scene's objects (frame_rate_objects.h)
         stepobj::Close();            // nothing of the scene's object lists trusted until the next frame's release
         VehicleWeaponsSceneOver();   // the vehicle weapons queued in the group freed with it: queued again next scene (vehicle_weapons.h)
+        StreamWorldPropsSceneOver(); // the streamed props' Preloads freed while their map is still there (streamworld_props.h)
+        mappacks::SceneOver();       // ...then their map packs closed: the next place needs the slots (map_packs.h)
+        RenderArraysSceneOver();     // the map renderer's outgrown arrays, after the last builder of the scene (render_arrays.h)
         StreamWorldSceneOver();      // the streamed blocks parked, the map's own ground put back (streamworld.h)
         TerrainDestructSceneOver();  // the dug ground put back before the map's shapes are freed with the group (terrain_destruct.h)
         MapSceneOver();              // the map / TV / camera / combined arms let the player's keys go (map.h): the HQ reads them next

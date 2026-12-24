@@ -74,18 +74,21 @@ class MissionTests(unittest.TestCase):
             now = self.rows(**others, reef=reef)
             self.assertEqual([r['key'] for r in now], [*before, tide_mission.KEY])
             self.assertFalse(now[-1]['stable'])
-        self.assertEqual([r['key'] for r in self.rows(district=district, reef=reef)], campaign.definition_keys(campaign.RANGE))
+        self.assertEqual([r['key'] for r in self.rows(district=district, reef=reef, places=campaign.bigworld_mission.rows())],
+                         campaign.definition_keys(campaign.RANGE))
 
     def test_every_older_layout_keeps_its_map(self):
         rows = [{'key': k} for k in campaign.definition_keys(campaign.RANGE)]
         keys = [r['key'] for r in rows]
         older = campaign.older_layouts(campaign.RANGE, rows, True)
         self.assertEqual([k for _, k in older], campaign.released_layouts(campaign.RANGE.tag)[:-1], 'a released layout dropped')
-        self.assertIn(keys[:-1], [k for _, k in older], 'the list as it was before the reef')
+        own = [k for k in keys if not k.startswith(campaign.worldmap.PLACE_KEY_PREFIX)]
+        self.assertEqual(keys[:len(own)], own)
+        self.assertIn(own[:-1], [k for _, k in older], 'the list as it was before the reef')
         text = campaign.packs_ini((campaign.RANGE,), {campaign.RANGE.group: rows}).decode()
         for marker, old in older:
             self.assertIn(f'\r\nFrom{marker}={len(old)}:{",".join(str(keys.index(k)) for k in old)}\r\n', text)
-        self.assertEqual(keys[-2:], [combined_arms_mission.LAB_KEY, tide_mission.KEY])
+        self.assertEqual(own[-2:], [combined_arms_mission.LAB_KEY, tide_mission.KEY])
 
 
 class SceneTests(unittest.TestCase):

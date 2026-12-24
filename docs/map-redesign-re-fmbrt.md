@@ -51,7 +51,7 @@ EDF.dll TimeDateStamp 0x678CCB46，地址都是 RVA。只做了静态逆向（`v
 - draw `0x10EE90`：`[r13+8]` = ID3D11DeviceContext*；`0x10F8CE call [rax+0x60]` = DrawIndexed（slot 12），IndexCount = `[[mesh+0x28]+0x28]`，**每帧从缓冲对象读取** [H 读取；字段含义 M]。所以换成更大的 IB 并写对计数，画出来的就是新的三角形数 [M]。
 
 ### 1.3 顶点格式 [H]
-stride 0x18：`f32 pos[3] + f32 normal[3]`（`0x10DA95 mov r9d,0x18`；docs/fmb-format.md 逐字节往返）。没有 UV，贴图坐标由 shader 按世界 xz 和层平铺尺寸算出。index 是 u16 三角形列表，所以单个 leaf 最多 65535 个顶点。
+stride 0x18：`f32 pos[3] + f32 normal[3]`（`0x10DA95 mov r9d,0x18`；docs/fmb-format.md 逐字节往返）。没有 UV，贴图坐标由 shader 按**模型空间** xz 和层平铺尺寸算出（2026-12-14 更正：原写「世界 xz」不对；splat 下标 = (模型空间 xz − `g_mass_origin`) / `g_mass_size_xz`，件移动后贴图跟着走，见 [streamworld-re.md](streamworld-re.md) §1.3）。index 是 u16 三角形列表，所以单个 leaf 最多 65535 个顶点。
 
 ### 1.4 地块大小（实测，只读 `Mods/MAP`）[H 数据]
 | 文件 | leaf 数 | 每 leaf 顶点 | leaf 边长 | 顶点间距 | splat 网格 |

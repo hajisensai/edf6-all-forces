@@ -43,6 +43,7 @@
 // once (stock damage rules then: the GDI as captured).
 #include "blast_wave.h"
 #include "ammo_ballistics.h"
+#include "building_structure_runtime.h"
 #include "blast_effects.h"
 #include "blast_physics_logic.h"
 #include "blast_propagation.h"
@@ -58,6 +59,7 @@
 #include "online_authority.h"
 #include "netprobe.h"
 #include "objref.h"
+#include "blast_shift.h"
 #include "plugin_log.h"
 #include <Windows.h>
 #include <intrin.h>
@@ -185,6 +187,17 @@ struct Wave {
 
 SRWLOCK lock=SRWLOCK_INIT;
 std::vector<std::unique_ptr<Wave>> waves;   // under lock
+// Its trace is of the old places (blast_propagation.cpp drops them all): begun again at the new ones by the next tick, for the
+// targets it had not answered yet.
+OriginShiftHook originShift([](const float* off) noexcept {
+    AcquireSRWLockExclusive(&lock);
+    for(auto& w:waves) {
+        blastshift::MoveWave(*w,off);
+        blastprop::Drop(w->trace);
+        w->trace.reset();
+    }
+    ReleaseSRWLockExclusive(&lock);
+});
 std::uint32_t generation=1;                 // under lock: the tick's count
 
 // The waves this thread has open (nested invocations: a kill in one settle sets off another), by the stock queue.
@@ -200,6 +213,14 @@ bool Captures(const unsigned char* gdi,float radius) noexcept {
     const bool explosive=(At<std::uint16_t>(gdi,kGdiFlags)&kFlagExplosive)!=0 || At<float>(gdi,kGdiRadius)>0.0f;
     const float damage=At<float>(gdi,kGdiDamage);
     return explosive && damage>0.0f && std::isfinite(damage);
+}
+
+// The storeys probe's trace (TraceBuildingCollapse): what becomes of each target of a blast, so a building its blast reached that
+// nothing came of says where it stopped.
+void Trace(const char* what,const Group& g,float radius,double damage) {
+    if(BuildingCollapseTraced())
+        Log("BLAST target=%p r=%.2f range=%.3f at=(%.2f,%.2f,%.2f) body=0x%x hits=%zu damage=%.1f: %s",g.target.ObjPtr(),radius,g.range,
+            g.point[0],g.point[1],g.point[2],g.body,g.gdis.size(),damage,what);
 }
 
 // The wave this invocation (its stock queue) adds to, opened on its first target. Under lock.
@@ -278,6 +299,9 @@ void __fastcall Enqueue(void* stockQueue,const void* target,const unsigned char*
     enqueueNext(stockQueue,target,gdi);
 }
 
+void TraceDropped(const Wave& w) {
+    for(const auto& g:w.groups)if(g.dropped)Trace("skipped, this blast's earlier pass had hit it",g,w.radius,0.0);
+}
 // The invocation's settle: its wave closed, each target through the hitSet as the stock settle would test it.
 void* __fastcall Close(void* stockQueue,bool* flag,void* hitSet) {
     Wave* closing=nullptr;
@@ -298,6 +322,7 @@ void* __fastcall Close(void* stockQueue,bool* flag,void* hitSet) {
                         if(!r.inserted)g.dropped=true;   // hit already by this blast's earlier pass: the stock skips it
                     }
                 } __except(EXCEPTION_EXECUTE_HANDLER){}
+                TraceDropped(*closing);
             }
             closing->open=false;
         }
@@ -514,9 +539,10 @@ void BlastWaveTick() noexcept {
             float bestR=0.8f;
             for(const auto& each:w.groups)if(!each.dropped && each.range<bestR){bestR=each.range;primary=each.target.ObjPtr();}
         }
-        if(!w.trace) {
+        // (again after the origin moved: only for the targets not answered yet)
+        if(!w.trace && std::any_of(w.groups.begin(),w.groups.end(),[](const Group& g){return !g.dropped && !g.sampled;})) {
             std::vector<const float*> points;
-            for(const auto& g:w.groups)if(!g.dropped)points.push_back(g.point);
+            for(const auto& g:w.groups)if(!g.dropped && !g.sampled)points.push_back(g.point);
             w.trace=blastprop::Begin(w.centre,w.radius,points.data(),points.size());
         }
         for(auto& g:w.groups) {
@@ -527,7 +553,7 @@ void BlastWaveTick() noexcept {
                 // Still traced (the front still near the centre): asked again next frame, for at most
                 // blast::prop::kMostWaitSeconds, then the stand-in (the free field, the shadow's past cover).
                 if(!blastprop::SampleAt(w.trace,g.point,&a,&sight))continue;
-                if(!a.n){g.dropped=true;g.gdis.clear();continue;}       // no path reaches it (a bullet's burst, both blocked)
+                if(!a.n){Trace("skipped, no path of the wave reaches it",g,w.radius,0.0);g.dropped=true;g.gdis.clear();continue;}   // no path reaches it (a bullet's burst, both blocked)
                 // A buried charge: every path's wave is its air blast's, the part of the yield the ground let out.
                 for(int i=0;i<a.n;++i)a.s[i]=BlastGroundCoupled(w.centre,w.radius,g.range,a.s[i]);
                 g.wave=blast::Apply(blast::FreeField(g.range,w.radius),a.s[0]);
@@ -625,6 +651,7 @@ void BlastWaveTick() noexcept {
                     Put<float>(c.p,kGdiImpulse,0.0f);Put<float>(c.p,kGdiImpulse+4,0.0f);Put<float>(c.p,kGdiImpulse+8,0.0f);
                 }
             }
+            Trace("settled",g,w.radius,g.gdis.empty() || !g.gdis.front().p ? 0.0 : At<float>(g.gdis.front().p,kGdiDamage));
             due.push_back(Due{g.target,std::move(g.gdis)});
         }
     }
@@ -645,6 +672,12 @@ void BlastWaveTick() noexcept {
     ReleaseSRWLockExclusive(&lock);
 }
 
+int BlastWavesTravelling() noexcept {
+    AcquireSRWLockShared(&lock);
+    const int n=static_cast<int>(waves.size());
+    ReleaseSRWLockShared(&lock);
+    return n;
+}
 bool BlastWaveCaptures(const unsigned char* gdi) noexcept {
     __try { return gdi && Captures(gdi,At<float>(gdi,kGdiRadius)); } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }

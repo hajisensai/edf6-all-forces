@@ -29,6 +29,7 @@
 #include "turret.h"
 #include "aimmath.h"
 #include "edf/aimlink.h"
+#include "edf/origin_shift.h"
 #include "edf/input_source.h"
 
 namespace autoturret {
@@ -66,6 +67,10 @@ struct Pilot {
     int lockFrames;
 };
 Pilot pilot{};
+edf::OriginShiftHook originShift([](const float* off) noexcept {
+    edf::AddOffset(pilot.lockLast,off);
+    edf::AddOffset(pilot.previewAt,off);
+});
 bool autoAimOn=false;            // the player's auto-aim (off at the start: ini AutoAim)
 int iniAutoAim=-1;               // AutoAim as last read: an edit of it in the ini sets the state, the binding flips it between
 

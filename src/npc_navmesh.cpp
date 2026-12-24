@@ -6,6 +6,7 @@
 // keeps the plugin's goal, and its wall slide is stepped once a frame by the plugin (Slide), on the plugin's heading.
 // All addresses are RVAs into EDF.dll 0x678CCB46.
 #include "npc_navmesh.h"
+#include "ai_obstacle.h"
 #include "nav_changes.h"
 #include "edf_layout.h"
 #include "config.h"
@@ -26,17 +27,24 @@ constexpr std::size_t kFlags=0x68;         // agent: flags (0x80: keep the corne
 constexpr std::uint32_t kKeepCorners=0x80;
 constexpr std::size_t kSteer=0x150;        // agent: the velocity the navigator wants (E7C80 from hkaiCharacter+0x90)
 constexpr std::size_t kCornerData=0x290,kCornerCapacity=0x298,kCornerCount=0x2A0;   // agent: the corners' vector
+constexpr std::size_t kStepFlags=0xE8;     // agent: the flags as the world's step took them (E7C80); 2: a search to start (E8220)
+constexpr std::uint32_t kSearch=2;         // flags: a goal given, its search not started
+constexpr std::size_t kNavigator=0x1E0;    // agent: the hkaiNavigator
+constexpr std::size_t kNavRequest=0x210;   // hkaiNavigator: its path request (B7DE10 makes it, B7C8A0 lets it go once answered)
 constexpr std::size_t kSlideOut=0x20;      // 0x58F7E0's out: int state, byte jump at +4, the heading at +0x10
 constexpr std::size_t kCreateParamGoalRadius=0x84;   // 0xEBA20 param: m_goalReachedRadius (2.0f in 0x56E0A0 -> 0xE7170 -> 0xB7EF80)
 
 constexpr unsigned kSetGoal=0xE65A0;       // ai::Character::SetGoal(agent, float4* goal)
 constexpr unsigned kWallSlide=0x58F7E0;    // human wall slide / jump (h, out, float4* heading)
 constexpr unsigned kCreateAgent=0xEBA20;   // ai::World::CreateCharacter(world, &out, navIdx, &param)
+constexpr unsigned kOpenGround=aiobstacle::kMarkDestroyed;   // the AI manager's "this record's object is destroyed" (mgr, record, bool)
 struct Site { unsigned at,target; };
 constexpr Site kSites[]={
     {0x5A2C6E,kSetGoal},      // MoveAndLook: the stock soldier's goal
     {0x584F6D,kSetGoal},      // the route state 0x584D30: the script route's goal
     {0x5A2DDB,kWallSlide},    // MoveAndLook: the wall slide on the stock heading
+    {0x126983,kOpenGround},   // a map object's hit points gone
+    {0x11E935,kOpenGround},   // ...one that falls with another
     {0x56E1A6,kCreateAgent},  // SoldierBase agent init: clamp 2.0 m goal-reached radius so scripted routes do not stall short
 };
 struct Signature { std::size_t rva; unsigned char bytes[16]; std::size_t size; };
@@ -54,15 +62,21 @@ const Signature kSignatures[]={
     {0xE79B2,{0x4C,0x89,0xA1,0xA0,0x02,0x00,0x00,0xF6,0x41,0x68,0x80},11},      // E7990: count = 0; test flags,0x80
     {0xE7A15,{0x48,0x81,0xC3,0x88,0x02,0x00,0x00},7},                           // add rbx,0x288: the vector
     {0xE7AEB,{0x48,0x8B,0x43,0x18,0x48,0x8B,0xC8,0x48,0xC1,0xE1,0x04,0x48,0x03,0x4B,0x08},15},   // count +0x18, data +8
+    {0xE7CE3,{0x89,0x8B,0xE8,0x00,0x00,0x00},6},                                // E7C80: mov [rbx+0xE8],ecx: the step's flags
+    {0xE830F,{0x48,0x8B,0x8B,0xE0,0x01,0x00,0x00},7},                           // E8220: mov rcx,[rbx+0x1E0]: the navigator
+    {0xB7AED8,{0x48,0x39,0xBB,0x10,0x02,0x00,0x00,0x40,0x0F,0x95,0xC7,0xFF,0xC7},13},   // no path: state 1, 2 with a request out
+    {0xB7CAD6,{0x48,0xC7,0x83,0x10,0x02,0x00,0x00,0x00,0x00,0x00,0x00},11},     // B7C8A0, the answer handed over: the request gone
     {0xE7F17,{0x0F,0x11,0xB3,0x50,0x01,0x00,0x00},7},                           // E7C80: movups [rbx+0x150],xmm6
 };
 
 using SetGoalFn=void(__fastcall*)(void* agent,const float* goal);
 using WallSlideFn=void(__fastcall*)(void* h,void* out,const float* heading);
+using OpenGroundFn=void(__fastcall*)(unsigned char* mgr,int record,bool open);
 using CreateAgentFn=void*(__fastcall*)(void* aiWorld,void* out,unsigned navIdx,void* param);
 SetGoalFn setGoal=nullptr;
 WallSlideFn wallSlide=nullptr;
 CreateAgentFn createAgent=nullptr;
+OpenGroundFn openGround=nullptr;
 bool ready=false;
 
 // The agents the plugin walks: open addressing on the agent's address, the frame (+1) it was last walked. A slot is never
@@ -114,6 +128,10 @@ void* __fastcall CreateSoldierAgentHook(void* aiWorld,void* out,unsigned navIdx,
         } __except(EXCEPTION_EXECUTE_HANDLER) {}
     }
     return createAgent(aiWorld,out,navIdx,param);
+}
+void __fastcall OpenGroundHook(unsigned char* mgr,int record,bool open) {
+    openGround(mgr,record,open);
+    if(open && record>=0)aiobstacle::Opened(static_cast<std::uint32_t>(record));
 }
 void __fastcall WallSlideHook(void* h,void* out,const float* heading) {
     if(ready && h) {
@@ -169,9 +187,25 @@ bool Give(unsigned char* agent,const float* goal,float* steer) noexcept {
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
     return true;
 }
+// The same goal searched for again (SearchAgain): 0xE65A0 marks a search only for a goal that differs from the one it has, so it
+// is given one beside it first. No step of the world runs in between: the agent only ever searches for its own.
+void Search(unsigned char* agent,const float* goal) noexcept {
+    alignas(16) const float beside[4]={goal[0]+0.25f,goal[1],goal[2],0.0f},g[4]={goal[0],goal[1],goal[2],0.0f};
+    __try { setGoal(agent,beside);setGoal(agent,g); } __except(EXCEPTION_EXECUTE_HANDLER){}
+}
+// Whether the agent's search is still to come back: asked for and not started, or started and not answered.
+bool SearchUnderWay(const unsigned char* agent) noexcept {
+    __try {
+        if((At<std::uint32_t>(agent,kFlags)|At<std::uint32_t>(agent,kStepFlags))&kSearch)return true;
+        const auto* nav=At<const unsigned char*>(agent,kNavigator);
+        return nav && At<const void*>(nav,kNavRequest)!=nullptr;
+    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
 bool Changed(float x,float z,float endX,float endZ) noexcept {
     return navchanges::Affected(x,z,endX,endZ,npc::navigation::Profile{}.radius);
 }
+}  // namespace
+
 const char* PathName(npc::navmesh::Path p) noexcept {
     switch(p) {
     case npc::navmesh::Path::pending: return "pending";
@@ -181,7 +215,7 @@ const char* PathName(npc::navmesh::Path p) noexcept {
     }
     return "none";
 }
-}  // namespace
+
 
 bool Ready() noexcept { return ready; }
 
@@ -205,9 +239,11 @@ bool Install() noexcept {
         setGoal=reinterpret_cast<SetGoalFn>(image+kSetGoal);
         wallSlide=reinterpret_cast<WallSlideFn>(image+kWallSlide);
         createAgent=reinterpret_cast<CreateAgentFn>(image+kCreateAgent);
+        openGround=reinterpret_cast<OpenGroundFn>(image+kOpenGround);
         for(const auto& s:kSites) {
             void* hook=s.target==kSetGoal ? reinterpret_cast<void*>(&SetGoalHook)
                      : s.target==kWallSlide ? reinterpret_cast<void*>(&WallSlideHook)
+                     : s.target==kOpenGround ? reinterpret_cast<void*>(&OpenGroundHook)
                      : reinterpret_cast<void*>(&CreateSoldierAgentHook);
             bool changed=false;
             if(RedirectCall(image+s.at,image+s.target,hook,changed))++done;
@@ -288,6 +324,8 @@ Outcome Walk(unsigned char* h,npc::navmesh::Track& t,const float* pos,const floa
         Log("NAVMESH %p: stalled %llu ms %s at %.1f m left (%d corners), the grid router walks %llu ms",h,
             static_cast<unsigned long long>(kStallMs),PathName(path),left,n,static_cast<unsigned long long>(kGridMs));
     }
+    if(SearchAgain(t,path,router==Router::grid,SearchUnderWay(agent),navchanges::Graph(),SearchPhase(reinterpret_cast<std::uintptr_t>(h)),ms))
+        Search(agent,t.sent);
     if(Cfg().debug && ms-t.logAt>=5000) {
         t.logAt=ms;
         Log("NAVMESH %p: %s, %d corners, next %d, %.1f m left, steer %.2f %.2f, %s",h,PathName(path),n,k,left,steer[0],
@@ -324,5 +362,17 @@ bool Slide(unsigned char* h,const float* pos,float* dir,bool* jump) noexcept {
     std::memcpy(turned,result+0x10,12);
     npc::navmesh::ApplySlide(pos,turned,result[4]!=0,dir,jump,Changed);
     return true;
+}
+
+int PathAhead(const unsigned char* h,const float* pos,float* out,int most) noexcept {
+    unsigned char* agent=nullptr;
+    if(!ready || !ReadAgent(h,&agent))return 0;
+    const int n=ReadCorners(agent);
+    if(n<2)return 0;
+    int k=0;
+    for(int i=npc::navmesh::NextCorner(corners,n,pos);i<n && k<most;++i,++k) {
+        out[k*3]=corners[i].x;out[k*3+1]=corners[i].y;out[k*3+2]=corners[i].z;
+    }
+    return k;
 }
 }  // namespace crew::navmesh

@@ -74,12 +74,14 @@ import edf41online  # noqa: E402
 import make_zw_classes  # noqa: E402
 import mdb  # noqa: E402
 import modfiles  # noqa: E402
+import bigworld_mission  # noqa: E402
 import combined_arms_mission  # noqa: E402
 import mushroom_mission  # noqa: E402
 import tide_mission  # noqa: E402
 import land_battleship_mission  # noqa: E402
 import rootcpk  # noqa: E402
 import sgo  # noqa: E402
+import worldmap  # noqa: E402
 
 TEXT = (os.path.join(sys._MEIPASS, 'edf5campaign', 'missions.json') if getattr(sys, 'frozen', False)  # type: ignore[attr-defined]
         else os.path.join(HERE, '..', 'edf5campaign', 'missions.json'))   # the installer exe: tools/build_release.py
@@ -378,6 +380,7 @@ def managed(rel: str) -> bool:
     its missions' scripts)."""
     return (rel in FILES or rel in (combined_arms_mission.LAB_SCRIPT, combined_arms_mission.LAB_POINTS,
                                    mushroom_mission.SCRIPT, tide_mission.SCRIPT, combined_arms_mission.SCRIPT, combined_arms_mission.POINTS)
+            or rel.upper().startswith(f'MISSION/{worldmap.PLACE_KEY_PREFIX}')
             or any(rel in p.pack.files() or rel.upper().startswith(f'MISSION/{p.folder}/') for p in PACKS41))
 
 
@@ -733,14 +736,17 @@ def pack_image(game: rootcpk.Game, rows: list[dict], kind: str = OFFLINE) -> byt
     if any(r['key'] == tide_mission.KEY for r in rows):
         name = thumb_name(tide_mission.KEY)
         images[name.upper()] = mdb.RabFile(name, 0, 0, mdb.cmpl_compress(tide_mission.thumbnail()))
+    if any(r['key'].startswith(worldmap.PLACE_KEY_PREFIX) for r in rows):
+        with open(bigworld_mission.THUMBS, 'rb') as f:
+            images.update({x.name.upper(): x for x in mdb.rab_read(f.read()).files})
     rab.files = pick_thumbs(rows, own, images, by_map)
     return mdb.rab_write(rab)
 
 
 def range_rows(game: rootcpk.Game, district: dict | None = None, battleship: dict | None = None,
-               fleet: dict | None = None, reef: dict | None = None) -> list[dict]:
-    """The test range pack's rows: RANGE_ROW, then the PvP presets (PVP_ROWS), with RANGE_LIKE's music, progress and
-    flags as the game has them."""
+               fleet: dict | None = None, reef: dict | None = None, places: list[dict] | None = None) -> list[dict]:
+    """The test range pack's rows: RANGE_ROW, then the PvP presets (PVP_ROWS), the missions of its own and the real places'
+    (place_rows) last, with RANGE_LIKE's music, progress and flags as the game has them."""
     table = dsgo.parse(game.read('MISSION', 'MISSIONLIST.OFFLINE.LIST.SGO')).root.get('table').items
     like = next((r for r in table if r.items[2] == RANGE_LIKE), None)
     if like is None:
@@ -751,10 +757,38 @@ def range_rows(game: rootcpk.Game, district: dict | None = None, battleship: dic
         combined = steel_tide.row(fleet)
     else:
         combined = combined_arms_mission.row()
-    extra = tuple(row for row in (district, battleship, combined_arms_mission.lab_row(), reef) if row)
+    extra = tuple(row for row in (district, battleship, combined_arms_mission.lab_row(), reef, *(places or ())) if row)
     return [{**row, 'ui': like.items[7], 'bgm': like.items[8], 'progress': like.items[9], 'flags': like.items[10],
              'stable': row not in (combined, *extra)}
             for row in (RANGE_ROW, *PVP_ROWS, combined, *extra)]
+
+
+def place_rows(root: str) -> list[dict]:
+    """The big-world missions' rows, one per real place, always all of them; a place that is not installed is locked.
+    So the places go into Mods first (tools/installer.py install)."""
+    import worldbuildings_pack
+    here, plans = worldbuildings_pack.installed(root), bigworld_mission.plans()
+    out = []
+    for r in bigworld_mission.rows():
+        why = bigworld_mission.missing(here, r['place'], plans[r['place']])
+        out.append(placeholder(r, why) if why else r)
+    return out
+
+
+def places_note(rows: list[dict]) -> str | None:
+    """One line of the places the list holds locked."""
+    held = [r for r in rows if r.get('place') and not available(r)]
+    if not held:
+        return None
+    whys = tr('；', '; ').join(r['missing'] for r in held[:3]) + (tr('……', '...') if len(held) > 3 else '')
+    return tr('{n} 个真实地点没有装上，任务列表里锁定（{whys}）',
+              '{n} real places are not installed and locked in the mission list ({whys})').format(n=len(held), whys=whys)
+
+
+def place_files(rows: list[dict]) -> dict[str, bytes]:
+    """The missions of place_rows that can be played."""
+    plans = bigworld_mission.plans()
+    return {n: d for r in rows if r.get('place') and available(r) for n, d in bigworld_mission.files(r['place'], plans[r['place']]).items()}
 
 
 def pack_files(game: rootcpk.Game, pack: Pack, rows: list[dict]) -> dict[str, bytes]:
@@ -897,7 +931,10 @@ def build(root: str, campaign: bool = True, test_range: bool = True,
     battleship = land_battleship_mission.row(root) if test_range else None
     fleet = land_battleship_mission.fleet_files(root, battleship)
     reef = tide_mission.row(root) if test_range else None
-    by_pack[RANGE.group] = range_rows(game, district, battleship, fleet, reef) if test_range else []
+    by_pack[RANGE.group] = range_rows(game, district, battleship, fleet, reef, place_rows(root)) if test_range else []
+    note = places_note(by_pack[RANGE.group])
+    if note:
+        p.setdefault('notes', []).append(note)
     for p41 in PACKS41:
         by_pack[p41.pack.group] = [r for r in p['rows'] if r['group'] == p41.pack.group]
     with41 = [p41 for p41 in PACKS41 if campaign and any(available(r) for r in by_pack[p41.pack.group])]
@@ -923,6 +960,7 @@ def build(root: str, campaign: bool = True, test_range: bool = True,
         out[combined_arms_mission.POINTS] = combined_arms_mission.mission_rmpa()
     if test_range:
         out.update(combined_arms_mission.lab_files())
+        out.update(place_files(by_pack[RANGE.group]))
     if reef:
         out[tide_mission.SCRIPT] = tide_mission.mission_script()
     if district:
@@ -983,7 +1021,8 @@ def definition_keys(pack: Pack) -> list[str]:
     included, are these)."""
     if pack is RANGE:
         return [r['key'] for r in (RANGE_ROW, *PVP_ROWS)] + [
-            combined_arms_mission.KEY, mushroom_mission.KEY, combined_arms_mission.LAB_KEY, tide_mission.KEY]
+            combined_arms_mission.KEY, mushroom_mission.KEY, combined_arms_mission.LAB_KEY, tide_mission.KEY,
+            *(worldmap.place_key(p) for p in bigworld_mission.plans())]
     for p41 in PACKS41:
         if p41.pack is pack:
             return [f'{p41.folder}/{m["id"]}' for m in edf41_text(p41.data)['missions']]
@@ -1143,17 +1182,29 @@ def removal_blocked(root: str) -> bool:
     return False
 
 
+def _drop_empty(root: str, path: str) -> None:
+    """The folders a deleted file leaves empty, up to Mods (a mission's own folder; one with anything else in it stays)."""
+    top = os.path.normcase(os.path.join(root, 'Mods'))
+    d = os.path.dirname(path)
+    while os.path.normcase(d) != top and os.path.isdir(d) and not os.listdir(d):
+        os.rmdir(d)
+        d = os.path.dirname(d)
+
+
 def _put_back(root: str, rel: str, entry: dict) -> str | None:
     """Puts back what `rel` was before this tool (deleted if nothing): its path, None when already so, or raises
     KeyError when someone changed it since (left alone)."""
     path = rel_path(root, rel)
     data = on_disk(root, rel)
+    if data is None and entry['original'] is None:
+        _drop_empty(root, path)
     if data is None or restored(entry, data):
         return None
     if not ours(entry, data):
         raise KeyError(rel)
     if entry['original'] is None:
         os.remove(path)
+        _drop_empty(root, path)
     else:
         modfiles.atomic_write(path, base64.b64decode(entry['original']))
     return path
@@ -1243,12 +1294,13 @@ def refresh_range(root: str, *, preserve_scenarios: bool = False, replace_combin
     battleship = land_battleship_mission.row(root)
     fleet = land_battleship_mission.fleet_files(root, battleship)
     reef = tide_mission.row(root, keep_installed_terrain=preserve_scenarios)
-    rows = range_rows(game, district, battleship, fleet, reef)
+    rows = range_rows(game, district, battleship, fleet, reef, place_rows(root))
     scenario_files = fleet or {combined_arms_mission.SCRIPT: combined_arms_mission.mission_script(),
                       combined_arms_mission.POINTS: combined_arms_mission.mission_rmpa()}
     scenario_files.update(combined_arms_mission.lab_files())
     if reef:
         scenario_files[tide_mission.SCRIPT] = tide_mission.mission_script()
+    scenario_files.update(place_files(rows))
     if district:
         scenario_files[mushroom_mission.SCRIPT] = mushroom_mission.mission_script()
     if preserve_scenarios:
@@ -1283,7 +1335,8 @@ def refresh_range(root: str, *, preserve_scenarios: bool = False, replace_combin
     return install(root, (files, content, {'legacy': legacy}),
                    scope={*RANGE.files(), PACKS_FILE, combined_arms_mission.SCRIPT, combined_arms_mission.POINTS,
                           mushroom_mission.SCRIPT, tide_mission.SCRIPT,
-                          combined_arms_mission.LAB_SCRIPT, combined_arms_mission.LAB_POINTS})
+                          combined_arms_mission.LAB_SCRIPT, combined_arms_mission.LAB_POINTS,
+                          *(f for f in manifest['files'] if f.startswith(f'MISSION/{worldmap.PLACE_KEY_PREFIX}'))})
 
 
 def remove(root: str, *, remember_disabled: bool = False) -> tuple[list[str], list[str]]:
@@ -1312,10 +1365,6 @@ def remove(root: str, *, remember_disabled: bool = False) -> tuple[list[str], li
             continue
         if path:
             done.append(path)
-    for d in ('MISSION', 'ETC', 'DEFAULTPACKAGE'):
-        d = os.path.join(root, 'Mods', d)
-        if os.path.isdir(d) and not os.listdir(d):
-            os.rmdir(d)
     if manifest.get('legacy'):   # the saves outlive the packs: a later install still moves their rows
         modfiles.save_json(os.path.join(root, 'Mods', LEGACY_FILE), manifest['legacy'])
     if left:
@@ -1417,6 +1466,8 @@ def check(root: str) -> bool:
         current.add(mushroom_mission.SCRIPT)
     if range_installed(root) and tide_mission.KEY in (installed_keys(root, RANGE.list, manifest) or []):
         current.add(tide_mission.SCRIPT)
+    if range_installed(root):
+        current.update(f for f in files if f.startswith(f'MISSION/{worldmap.PLACE_KEY_PREFIX}'))
 
     def foreign(rel: str, entry: dict) -> bool:   # a retired file someone changed since: kept, its record with it
         data = on_disk(root, rel)

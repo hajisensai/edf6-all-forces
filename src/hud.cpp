@@ -30,6 +30,7 @@
 #include "scene.h"
 #include "debug_spawn_api.h"
 #include "ground.h"
+#include "origin_shift.h"
 #include "highcam.h"
 #include "sightzoom_api.h"
 #include "subcarrier.h"
@@ -318,13 +319,34 @@ namespace hudi {
 SRWLOCK viewLock=SRWLOCK_INIT;
 float lastViewProj[16];
 bool hasViewProj=false;
+std::atomic<std::uint32_t> viewSerial{0};
+// The view the primary player's pass last drew, whoever set it (the map's, the TV's, the camcorder's included):
+// LastShownViewProj. lastViewProj keeps the game's own (the aim's) while one of those holds the camera.
+float shownViewProj[16];
+bool hasShownViewProj=false;
 
 void KeepViewProj(const float* viewProj) noexcept {
     AcquireSRWLockExclusive(&viewLock);
     std::memcpy(lastViewProj,viewProj,sizeof(lastViewProj));hasViewProj=true;
     ReleaseSRWLockExclusive(&viewLock);
+    viewSerial.fetch_add(1,std::memory_order_acq_rel);
+}
+void KeepShownViewProj(const float* viewProj) noexcept {
+    AcquireSRWLockExclusive(&viewLock);
+    std::memcpy(shownViewProj,viewProj,sizeof(shownViewProj));hasShownViewProj=true;
+    ReleaseSRWLockExclusive(&viewLock);
 }
 pview::Store playerViews{};   // under viewLock
+// The streaming world moved the local origin: the kept views take the new places to the same points of the screen (the player
+// jet's mouse aim is held on the screen through one before the next draw keeps its own).
+static OriginShiftHook viewShift([](const float* off) noexcept {
+    const auto move=[off](float* vp) noexcept { for(int k=0;k<4;++k)vp[12+k]-=off[0]*vp[k]+off[1]*vp[4+k]+off[2]*vp[8+k]; };
+    AcquireSRWLockExclusive(&viewLock);
+    if(hasViewProj)move(lastViewProj);
+    if(hasShownViewProj)move(shownViewProj);
+    for(pview::Slot& s:playerViews.slot)move(s.vp);
+    ReleaseSRWLockExclusive(&viewLock);
+});
 }  // namespace hudi
 void KeepPlayerViewProj(const void* camera,const float* viewProj) noexcept {
     passCamera=camera;
@@ -349,42 +371,24 @@ bool LastViewProj(float* out) noexcept {
     ReleaseSRWLockShared(&viewLock);
     return ok;
 }
-namespace hudi {
-
-// `m` inverted (4x4, Gauss-Jordan with partial pivoting); false when it is singular.
-bool Invert4(const float* m,float* out) noexcept { return mapcmd::Invert4(m,out); }
-
-// `h` (row vector) times `m`.
-void RowTimes(const float* h,const float* m,float* out) noexcept {
-    for(int k=0;k<4;++k)out[k]=h[0]*m[k]+h[1]*m[4+k]+h[2]*m[8+k]+h[3]*m[12+k];
+std::uint32_t ViewSerial() noexcept { return viewSerial.load(std::memory_order_acquire); }
+bool LastShownViewProj(float* out) noexcept {
+    AcquireSRWLockShared(&viewLock);
+    const bool ok=hasShownViewProj;
+    if(ok)std::memcpy(out,shownViewProj,sizeof(shownViewProj));
+    ReleaseSRWLockShared(&viewLock);
+    return ok;
 }
-
-// The camera's eye and its look through the screen's centre, from the last frame's view-projection (row vectors,
-// hud.cpp): the eye is where clip w is 0 with x and y (0, 0, 1, 0) x VP^-1), a point ahead the centre at mid depth.
-bool RayOf(const float* vp,float* eye,float* dir) noexcept {
-    float inv[16];
-    if(!Invert4(vp,inv))return false;
-    const float atEye[4]={0.0f,0.0f,1.0f,0.0f},ahead[4]={0.0f,0.0f,0.5f,1.0f};
-    float e[4],a[4];
-    RowTimes(atEye,inv,e);RowTimes(ahead,inv,a);
-    if(std::fabs(e[3])<1e-9f || std::fabs(a[3])<1e-9f)return false;
-    for(int i=0;i<3;++i){eye[i]=e[i]/e[3];dir[i]=a[i]/a[3]-eye[i];}
-    if(!vec::Normalize(dir))return false;
-    const float probe[4]={eye[0]+dir[0]*100.0f,eye[1]+dir[1]*100.0f,eye[2]+dir[2]*100.0f,1.0f};
-    float c[4];RowTimes(probe,vp,c);
-    return c[3]>0.0f && std::isfinite(eye[0]+eye[1]+eye[2]);
-}
-}  // namespace hudi
 bool CameraRay(float* eye,float* dir) noexcept {
     float vp[16];
-    return LastViewProj(vp) && RayOf(vp,eye,dir);
+    return LastViewProj(vp) && screenview::Ray(vp,0.0,0.0,eye,dir);
 }
 bool CameraRayOf(const void* human,float* eye,float* dir) noexcept {
     float vp[16];
     AcquireSRWLockShared(&viewLock);
     const bool ok=playerViews.Find(human,GetTickCount64(),vp);
     ReleaseSRWLockShared(&viewLock);
-    return ok && RayOf(vp,eye,dir);
+    return ok && screenview::Ray(vp,0.0,0.0,eye,dir);
 }
 namespace hudi {
 // A plugin module taken off for the rest of the mission by its faults (modules.cpp ModuleNotice; docs/module-registry.md):
@@ -713,7 +717,10 @@ void HudDraw(const float* viewProj,void* ctx,const void* viewport,const CarrierP
     // readouts to that player's camera. Neither the order of the passes nor being in the same vehicle identifies it.
     const Snapshot& snap=Latest();
     const bool ownPass=HudPassFor(snap.owner);
-    if(viewProj && (ownPass || !snap.owner) && !MapOwnsView())KeepViewProj(viewProj);
+    if(viewProj && (ownPass || !snap.owner)) {
+        KeepShownViewProj(viewProj);
+        if(!MapOwnsView())KeepViewProj(viewProj);
+    }
     if(!quadOk || !viewProj || !ctx || !viewport)return;   // the carriers' bars are drawn whatever VehicleHud says
     // The pause menu: nothing of the plugin's (docs/hud-re.md §10). The game still draws the scene and this HUD pass every
     // frame, and steps the cameras; the stock HUD slides out (its layouts' transition_slide). The snapshot's own age

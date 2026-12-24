@@ -152,6 +152,19 @@ void Session::Reset() noexcept {
     goals_.fill(GoalEntry{});goalsRevision_=0;
     pings_.fill(Ping{});pingHead_=pingCount_=0;pingSequence_=0;lastPing_=0;
 }
+void Session::MoveOrigin(const float* off) noexcept {
+    const auto move=[off](float* p) noexcept { for(int i=0;i<3;++i)p[i]+=off[i]; };
+    const auto moveRequest=[&move](Message& m) noexcept { if(mapcmd::PointOrder(m.request.command.order))move(m.request.command.at); };
+    for(auto& e:goals_)if(e.used && e.goal.kind)move(e.goal.at);
+    for(auto& e:ways_) {
+        if(!e.used || !e.ways.n)continue;
+        move(e.ways.current);
+        for(std::uint32_t i=0;i<e.ways.n && i<kWaysMost;++i)move(e.ways.at[i]);
+    }
+    for(unsigned i=0;i<pingCount_;++i)move(pings_[(pingHead_+i)%kPingsKept].at);
+    moveRequest(pending_);
+    for(auto& p:peer_)if(p.have)moveRequest(p.request);
+}
 void Session::Heard(const Ping& p) noexcept {
     if(pingCount_==kPingsKept){pingHead_=(pingHead_+1)%kPingsKept;--pingCount_;}   // the oldest gives way
     pings_[(pingHead_+pingCount_)%kPingsKept]=p;++pingCount_;

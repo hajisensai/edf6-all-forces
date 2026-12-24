@@ -12,6 +12,7 @@
 #include "objref.h"
 #include "plugin_log.h"
 #include "scene.h"
+#include "origin_shift.h"
 #include <algorithm>
 #include <cmath>
 #include <vector>
@@ -34,6 +35,10 @@ struct MarkOn { WeakRef enemy{}; V3 offset{}; sh::Handle h=0; int left=0; };
 struct BoltMarkOn { WeakRef owner{},enemy{}; V3 offset{}; sh::Handle h=0; int left=0; float damage=0.0f; };
 
 std::vector<Flying> bolts;
+// The room's origin moved: the positions kept here over a frame move with it.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(Flying& f:bolts)if(f.b.live)f.b.pos=Add(f.b.pos,{off[0],off[1],off[2]});
+});
 std::vector<ArraySet> arrays;
 std::vector<Ring> rings;
 std::vector<MarkOn> marks;

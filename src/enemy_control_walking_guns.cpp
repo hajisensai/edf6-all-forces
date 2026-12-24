@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include "i18n.h"
+#include "origin_shift.h"
 
 namespace crew::enemy_native {
 namespace walking_guns {
@@ -32,6 +33,13 @@ struct Gun {
 };
 struct Root { Ref ref{};const NativeProfile* profile=nullptr;Gun guns[kMaxGuns]{};bool faulted=false,restoring=false; };
 Root roots[kMaxRoots]{};
+// The room's origin moved: the positions kept here over a frame move with it.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(Root& r:roots)if(r.ref.object)for(Gun& g:r.guns) {
+        if(g.owned || g.inFlight)AddOffset(g.point,off);
+        if(g.acceptedSerial)AddOffset(g.acceptedPoint,off);
+    }
+});
 unsigned char* admittedImage=nullptr;
 bool installed=false;
 using StartFn=void(__fastcall*)(void*);

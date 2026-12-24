@@ -1,0 +1,1064 @@
+// The origin shift probe (docs/streamworld-re.md §3.1, §9.1 step 0; streamworld_shift.h). Asked for by the autopilot
+// alone (EDF6VehicleCrew_StreamWorldShiftV1): nothing of it runs otherwise but one atomic load a frame.
+//
+// shiftWorld (H, docs/streamworld-re.md §3.1): the write interface (holder +0x18, vtable 0x18BC740) slot 76 = 0xDAF740
+// (this, const hkVector4* offset; the offset read with MOVAPS: 16-byte aligned). It records command 0x380200 when a
+// recorder is set (+0x868), then 0xE84BD0(holder, offset): offset.w zeroed, slot 15 (0xDA72A0) flushes the pending adds,
+// ShiftWorldTask (0xE83B40) run at once (0xE84620: motions, bodies' positions and float AABBs), the broadphase's
+// vfunc +0x20 (0x16075A0, a float add over the tree), then the finalize 0xE84210: the bounds +0x4F0 / +0x500 moved
+// (0xE84529..41), the space splitter (+0x4D0, 0x18C19B0) slot 2 0xE7C620, 0xE4C7C0(+0x4B8), the shifted signal +0x738.
+// The holders: world 0 = *(g+0x68), world 1 = *(g+0x188), g = *(EDF+0x20B2958). Called here at TP::kAfterHudPublish:
+// the game thread, after both steps of the frame's System::update (0x1199359, 0x1199479), where terrain_destruct.cpp
+// writes Havok too; FlushObjectUpdates first (the bone -> proxy writes the workers queued).
+//
+// The game side moved with it (§3.2): every GameObject on System's update list (+0x448, count +0x458) its position
+// +0x90 (the matrix's last row; children are not on the list and follow their parent), the four cameras' eye +0x250
+// and, for a CharacterGhostCamera (vtable 0x1768C10), its eased eye / look +0x630 / +0x640, the move area's box
+// (0x5AA5C0 with the centre moved). Not moved, each logged once a run as `SWSHIFT skip`: the mission point, the map
+// pieces' render chunks and umbra boxes, bullets in flight, sounds playing, particles / fog, the navmesh (§3.2: their
+// fields unconfirmed or not movable; none of them is in the pass criteria).
+#include "streamworld_shift.h"
+#include "streamworld_shift_logic.h"
+#include "creep_probe.h"
+#include "streamworld.h"
+#include "mapbounds.h"
+#include "debug_spawn.h"
+#include "debug_spawn_api.h"
+#include "edf_layout.h"
+#include "heli.h"
+#include "memory.h"
+#include "netprobe.h"
+#include "object_update_mt.h"
+#include "origin_shift.h"
+#include "plugin_log.h"
+#include "scene.h"
+#include "scene_object.h"
+#include <Windows.h>
+#include <atomic>
+#include <cmath>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+namespace crew {
+namespace {
+using swshift::Mode;
+using swshift::Request;
+using swshift::Tag;
+
+// Havok (terrain_destruct.cpp, tests/autopilot/physics_probe.cpp have the same layout).
+constexpr std::size_t kHavokGlobal=0x20B2958,kHolders[2]={0x68,0x188};
+constexpr std::size_t kWriteIface=0x18,kWorldIface=0x20,kWriteVtbl=0x18BC740,kWorldVtbl=0x18BC9C0;
+constexpr std::size_t kShiftSlot=76,kRebuildSlot=47;
+constexpr unsigned kShiftWorld=0xDAF740,kShiftWorldBody=0xE84BD0,kRebuildBody=0xE4F1D0;
+constexpr std::size_t kSetPositionSlot=18;
+constexpr unsigned kSetBodyPosition=0xE51040;   // (iface, id, const double[4], activation): what the stock wrapper 0x11B1A00 calls
+// Every round in flight (blastsound.cpp, streamworld.cpp AddShells): the list, its sentinel, the node's core, its position.
+constexpr unsigned kBulletSystem=0x20B32F0;
+constexpr std::size_t kSystemSentinel=8,kNodeCore=0x10,kCorePos=0xB80;
+constexpr int kMostRounds=1<<14;
+constexpr std::size_t kBodies=0x38,kBodyCount=0x40,kMotions=0x178,kBodySize=0xB0,kMotionSize=0x80;
+constexpr std::size_t kBodyPos=0x30,kBodyId=0x50,kBodyFlags=0x54,kBodyFlags2=0x58,kBodyAabbi=0x5A,kBodyAabb=0x60,
+                      kBodyMotion=0x80,kMotionVel=0x60;
+constexpr std::size_t kBoundsMin=0x4F0,kBoundsMax=0x500,kSolverInfo=0x540,kHolderSpan=0x580;
+constexpr std::uint32_t kMostBodies=1u<<20;
+// 0xDAF740's first 0x18 bytes: mov [rsp+8],rbx / push rdi / sub rsp,40h / movaps xmm0,[rdx] / lea rdi,[rcx-18h] /
+// mov rcx,[rcx+868h]; 0xE84BD0's first 0x18: the saves and pushes before its frame.
+const unsigned char kShiftWorldSig[]={0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83,0xEC,0x40,0x0F,0x28,0x02,0x48,0x8D,0x79,0xE8,
+                                      0x48,0x8B,0x89,0x68,0x08,0x00,0x00};
+const unsigned char kShiftBodySig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x48,0x89,0x7C,0x24,0x18,0x55,0x41,
+                                     0x54,0x41,0x55,0x41,0x56,0x41,0x57};
+const unsigned char kRebuildBodySig[]={0x40,0x55,0x53,0x56,0x57,0x41,0x55,0x48,0x8D,0xAC,0x24,0x60,0xF8,0xFF,0xFF};
+// The scene side (debug_spawn.cpp, frame_rate_objects.cpp, view.cpp, map.cpp, bigworld.cpp).
+constexpr unsigned kCast=0x12DA7AA,kSceneObjectType=0x2006450,kGameObjectType=0x2006400,kVehicleType=0x2006480;
+using CastFn=void*(*)(void*,std::int32_t,void*,void*,std::int32_t);
+constexpr std::size_t kUpdateList=0x448,kUpdateCount=0x458;
+constexpr std::uint64_t kMostObjects=1u<<16;
+constexpr std::size_t kCameras=0x4D8,kCameraStride=0x188,kCamEye=0x250,kCamEasedEye=0x630,kCamEasedLook=0x640;
+constexpr int kCameraCount=4;
+constexpr unsigned kGhostCameraVtbl=0x1768C10;
+constexpr std::size_t kMoveArea=0x20B2998,kMoveMin=0x10,kMoveMax=0x20;
+constexpr unsigned kSetMoveBox=0x5AA5C0;
+// hknp's dynamic AABB shape (made by 0xDA0690): its vtable, its box (min, max: 8 floats), what writes it and tells its bodies.
+constexpr std::size_t kBodyShape=0x78,kBodyShift=0x40,kShapeBox=0x40;
+constexpr unsigned kBoxShapeVtbl=0x18B78C0,kSetShapeBox=0xDA08E0;
+const unsigned char kSetShapeBoxSig[]={0x0F,0x10,0x49,0x50,0x4C,0x8B,0xC2,0x48,0x8B,0xD1,0x41,0x0F,0x10,0x10,0x41,0x0F,0xC2,0x48,0x10,0x00};
+const unsigned char kSetMoveBoxSig[]={0x48,0x83,0xEC,0x18,0x0F,0x10,0x12,0x0F,0x28,0xDA,0x0F,0xC6,0xD2,0xFF};
+// The run's scene.
+const char kTankRow[]="VEHICLE403_TANK_MISSION";
+constexpr float kTankAhead=20.0f,kTankFound=15.0f,kTankBody=6.0f;
+constexpr ULONGLONG kSettleMs=5000,kFindMs=30000,kSceneMs=60000;
+
+// The request the export queued (any thread), taken by the tick.
+SRWLOCK requestLock=SRWLOCK_INIT;
+Request queued;
+std::atomic<bool> pending{false},creepPending{false};   // creepPending: `probe swshift creep`
+
+enum class Phase : std::uint8_t { kIdle,kScene,kFind,kSettle,kShift,kWait };
+struct Run {
+    Phase phase=Phase::kIdle;
+    Request req;
+    ULONGLONG since=0;            // GameMs the phase began
+    float place[3]{};
+    std::vector<const void*> before;   // GameObjects listed before the tank was placed
+    unsigned char* tank=nullptr;
+    int mode=0,k=0;
+    Tag taken=Tag::kCount;
+    unsigned ticks=0;             // ticks since the shift
+    ULONGLONG shiftAt=0;
+    float firstPre[3]{};
+    bool haveFirst=false;
+    float preHeight=NAN;          // the tank's height over the ground at this mode's first pre
+};
+Run run;
+
+bool PrintsOk() noexcept {
+    static int state=0;
+    if(state)return state==1;
+    state=Matches(kShiftWorld,kShiftWorldSig,sizeof kShiftWorldSig) && Matches(kShiftWorldBody,kShiftBodySig,sizeof kShiftBodySig) &&
+          Matches(kRebuildBody,kRebuildBodySig,sizeof kRebuildBodySig) && Matches(kSetMoveBox,kSetMoveBoxSig,sizeof kSetMoveBoxSig) &&
+          Matches(kSetShapeBox,kSetShapeBoxSig,sizeof kSetShapeBoxSig) &&
+          Readable(image+kWriteVtbl+kShiftSlot*8,8) &&
+          At<const void*>(image,kWriteVtbl+kShiftSlot*8)==image+kShiftWorld &&
+          At<const void*>(image,kWriteVtbl+kRebuildSlot*8)==image+kRebuildBody &&
+          At<const void*>(image,kWriteVtbl+kSetPositionSlot*8)==image+kSetBodyPosition ? 1 : 2;
+    if(state==2)Log("SWSHIFT refused: EDF.dll's shiftWorld / RebuildBody / move area code is not what this was written for");
+    return state==1;
+}
+
+// World i's holder, null when it is not a live hknpWorld (its two interfaces' vtables).
+unsigned char* Holder(int i) noexcept {
+    const auto g=At<unsigned char*>(image,kHavokGlobal);
+    if(!g || !Readable(g+kHolders[i],8))return nullptr;
+    unsigned char* const h=At<unsigned char*>(g,kHolders[i]);
+    if(!h || !Readable(h,kHolderSpan))return nullptr;
+    return At<const void*>(h,kWriteIface)==image+kWriteVtbl && At<const void*>(h,kWorldIface)==image+kWorldVtbl ? h : nullptr;
+}
+
+// A live body of `h` by index, or null.
+const unsigned char* BodyAt(const unsigned char* h,std::uint32_t i) noexcept {
+    const auto bodies=At<const unsigned char*>(h,kBodies);
+    if(!bodies)return nullptr;
+    const unsigned char* const b=bodies+std::size_t{i}*kBodySize;
+    if(!(At<std::uint32_t>(b,kBodyFlags)&3u) || (At<std::uint32_t>(b,kBodyId)&0xFFFFFFu)!=i)return nullptr;
+    return b;
+}
+std::uint32_t BodyCount(const unsigned char* h) noexcept {
+    const std::uint32_t n=At<std::uint32_t>(h,kBodyCount);
+    const auto bodies=At<const unsigned char*>(h,kBodies);
+    return n<=kMostBodies && bodies && Readable(bodies,std::size_t{n}*kBodySize) ? n : 0u;
+}
+
+struct Bounds { float lo[4],hi[4]; };
+Bounds BoundsOf(const unsigned char* h) noexcept {
+    Bounds b{};
+    if(h){std::memcpy(b.lo,h+kBoundsMin,16);std::memcpy(b.hi,h+kBoundsMax,16);}
+    return b;
+}
+
+// A body whose shape is a box in world coordinates (swshift::ShiftWorldBox): the shape, or null.
+unsigned char* WorldBoxOf(const unsigned char* body) noexcept {
+    unsigned char* const shape=At<unsigned char*>(body,kBodyShape);
+    return shape && Readable(shape,kShapeBox+32,true) && At<const void*>(shape,0)==image+kBoxShapeVtbl ? shape : nullptr;
+}
+
+// Bodies out of the world (their expanded AABB not overlapping the bounds: swshift::Inside), the first of them, the bodies
+// with +0x58 bit 0x10 (an AABB rewritten for the broadphase: not judged) and the OR of every live body's +0x58.
+struct Oob { unsigned out=0,f10=0,live=0; std::uint16_t flagsOr=0; int first=-1; std::uint32_t firstFlags=0; bool firstBox=false; float firstLo[3]{},firstHi[3]{}; };
+Oob OobOf(const unsigned char* h) noexcept {
+    Oob o;
+    if(!h)return o;
+    __try {
+        const float* const boundLo=reinterpret_cast<const float*>(h+kBoundsMin);
+        const float* const boundHi=reinterpret_cast<const float*>(h+kBoundsMax);
+        const std::uint32_t n=BodyCount(h);
+        for(std::uint32_t i=0;i<n;++i) {
+            const unsigned char* const b=BodyAt(h,i);
+            if(!b)continue;
+            ++o.live;
+            const std::uint16_t f=At<std::uint16_t>(b,kBodyFlags2);
+            o.flagsOr=static_cast<std::uint16_t>(o.flagsOr|f);
+            if(f&swshift::kAabbRewritten)++o.f10;
+            float lo[3],hi[3];
+            swshift::AabbOf(reinterpret_cast<const float*>(b+kBodyAabb),lo,hi);
+            if(swshift::Empty(lo,hi) || swshift::Inside(lo,hi,boundLo,boundHi))continue;
+            if(!o.out++) {
+                o.first=static_cast<int>(i);
+                o.firstFlags=At<std::uint32_t>(b,kBodyFlags);
+                o.firstBox=WorldBoxOf(b)!=nullptr;
+                std::memcpy(o.firstLo,lo,sizeof lo);
+                std::memcpy(o.firstHi,hi,sizeof hi);
+            }
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) { o.out=~0u; }
+    return o;
+}
+
+// The moving body nearest `at` within kTankBody (the tank's own), or null.
+const unsigned char* NearestMoving(const unsigned char* h,const float* at) noexcept {
+    const unsigned char* best=nullptr;
+    float bestD=kTankBody*kTankBody;
+    __try {
+        const std::uint32_t n=BodyCount(h);
+        for(std::uint32_t i=0;i<n;++i) {
+            const unsigned char* const b=BodyAt(h,i);
+            if(!b || (At<std::uint32_t>(b,kBodyFlags)&1u))continue;
+            const float* p=reinterpret_cast<const float*>(b+kBodyPos);
+            const float dx=p[0]-at[0],dy=p[1]-at[1],dz=p[2]-at[2],d=dx*dx+dy*dy+dz*dz;
+            if(d<bestD){bestD=d;best=b;}
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
+    return best;
+}
+
+// The update list's GameObjects (the vehicle cast when `vehicles`), each once.
+template<class F> void ForEachGameObject(bool vehicles,F&& f) noexcept {
+    const auto sys=static_cast<const unsigned char*>(scene::ObjectManager());
+    if(!sys || !Readable(sys+kUpdateList,0x18))return;
+    const auto list=At<unsigned char* const*>(sys,kUpdateList);
+    const auto count=At<std::uint64_t>(sys,kUpdateCount);
+    if(!count || count>kMostObjects || !list || !Readable(list,static_cast<std::size_t>(count)*8))return;
+    for(std::uint64_t i=0;i<count;++i) {
+        unsigned char* const o=list[i];
+        if(!o || !Readable(o,kPosition+12,true) || (At<unsigned char>(o,scene::kObjFlags)&scene::kObjDeleted))continue;
+        void* cast=nullptr;
+        __try { cast=reinterpret_cast<CastFn>(image+kCast)(o,0,image+kSceneObjectType,image+(vehicles?kVehicleType:kGameObjectType),0); }
+        __except(EXCEPTION_EXECUTE_HANDLER) { cast=nullptr; }
+        f(o,cast==o);
+    }
+}
+
+bool VehicleLive(const unsigned char* tank) noexcept {
+    bool live=false;
+    if(tank)ForEachGameObject(true,[&](unsigned char* o,bool is) noexcept { if(is && o==tank)live=true; });
+    return live;
+}
+bool TankLive() noexcept { return VehicleLive(run.tank); }
+
+// Height of `p` over the fixed world under it (MapFixedRay: past moving bodies); NAN with no ground.
+float HeightOver(const float* p) noexcept {
+    if(!MapRayReady())return NAN;
+    const float a[3]={p[0],p[1]+30.0f,p[2]},b[3]={p[0],p[1]-3000.0f,p[2]};
+    float hit[3];
+    return MapFixedRay(a,b,hit)>=0.0f ? p[1]-hit[1] : NAN;
+}
+
+unsigned char* Camera(int i) noexcept {
+    const auto g=At<unsigned char*>(image,kHavokGlobal);
+    if(!g || !Readable(g+kCameras+static_cast<std::size_t>(kCameraCount)*kCameraStride,8))return nullptr;
+    unsigned char* const cam=At<unsigned char*>(g,kCameras+static_cast<std::size_t>(i)*kCameraStride);
+    return cam && Readable(cam,kCamEasedLook+16,true) ? cam : nullptr;
+}
+
+// --- the log ---
+struct Line {
+    char text[3072];
+    std::size_t used=0;
+    void Add(const char* format,...) noexcept {
+        if(used>=sizeof text-1)return;
+        va_list args;
+        va_start(args,format);
+        const int n=std::vsnprintf(text+used,sizeof text-used,format,args);
+        va_end(args);
+        if(n>0)used+=static_cast<std::size_t>(n)<sizeof text-used ? static_cast<std::size_t>(n) : sizeof text-used-1;
+    }
+    void Vec(const char* name,const float* v) noexcept { Add(" %s=(%.3f,%.3f,%.3f)",name,v[0],v[1],v[2]); }
+    void Height(const char* name,float h) noexcept { if(std::isfinite(h))Add(" %s=%.3f",name,h); else Add(" %s=none",name); }
+};
+
+void AddPoint(Line& l,const char* name,const float* p) noexcept {
+    char key[24];
+    l.Vec(name,p);
+    std::snprintf(key,sizeof key,"%s_h",name);
+    l.Height(key,HeightOver(p));
+}
+
+void AddWorlds(Line& l) noexcept {
+    for(int w=0;w<2;++w) {
+        const unsigned char* const h=Holder(w);
+        if(!h){l.Add(" w%d=none",w);continue;}
+        const Bounds b=BoundsOf(h);
+        const Oob o=OobOf(h);
+        l.Add(" w%dmin=(%.1f,%.1f,%.1f) w%dmax=(%.1f,%.1f,%.1f) w%dlive=%u w%dout=%u w%df10=%u w%dor=0x%04X",w,b.lo[0],b.lo[1],b.lo[2],w,
+              b.hi[0],b.hi[1],b.hi[2],w,o.live,w,o.out,w,o.f10,w,static_cast<unsigned>(o.flagsOr));
+        if(o.first>=0)
+            l.Add(" w%dfirstout=%d:(%.1f,%.1f,%.1f..%.1f,%.1f,%.1f) w%dfirstflags=0x%X w%dfirstbox=%d",w,o.first,o.firstLo[0],o.firstLo[1],o.firstLo[2],o.firstHi[0],
+                  o.firstHi[1],o.firstHi[2],w,static_cast<unsigned>(o.firstFlags),w,o.firstBox ? 1 : 0);
+    }
+    if(const unsigned char* h=Holder(0)) {
+        l.Add(" isu=");
+        for(std::size_t i=0;i<0x40;++i)l.Add("%02X",h[kSolverInfo+i]);
+    }
+}
+
+void Sample(Tag tag) noexcept {
+    const Mode mode=run.req.modes[run.mode];
+    Line l;
+    l.Add("SWSHIFT tag=%s mode=%c k=%d d=%.0f",swshift::TagName(tag),swshift::ModeLetter(mode),run.k,run.req.d);
+    float tank[3]{};
+    std::memcpy(tank,run.tank+kPosition,12);
+    AddPoint(l,"tank",tank);
+    const unsigned char* const h=Holder(0);
+    const unsigned char* const body=h ? NearestMoving(h,tank) : nullptr;
+    if(body && h) {
+        const std::uint32_t motion=At<std::uint32_t>(body,kBodyMotion);
+        const auto motions=At<const unsigned char*>(h,kMotions);
+        const float vy=motions && motion<kMostBodies && Readable(motions+std::size_t{motion}*kMotionSize+kMotionVel,16)
+                       ? At<float>(motions,std::size_t{motion}*kMotionSize+kMotionVel+4) : NAN;
+        float lo[3],hi[3];
+        swshift::AabbOf(reinterpret_cast<const float*>(body+kBodyAabb),lo,hi);
+        l.Add(" vy=%.4f bflags=0x%04X aabbi=(%u,%u,%u) aabb=(%.2f,%.2f,%.2f..%.2f,%.2f,%.2f)",vy,
+              static_cast<unsigned>(At<std::uint16_t>(body,kBodyFlags2)),static_cast<unsigned>(At<std::uint16_t>(body,kBodyAabbi)),
+              static_cast<unsigned>(At<std::uint16_t>(body,kBodyAabbi+2)),static_cast<unsigned>(At<std::uint16_t>(body,kBodyAabbi+4)),
+              lo[0],lo[1],lo[2],hi[0],hi[1],hi[2]);
+    } else l.Add(" vy=none bflags=none");
+    if(unsigned char* const human=PlayerHuman()) {
+        float p[3];
+        std::memcpy(p,human+kPosition,12);
+        AddPoint(l,"player",p);
+    } else l.Add(" player=none");
+    if(const unsigned char* cam=Camera(0)) {
+        float p[3];
+        std::memcpy(p,cam+kCamEye,12);
+        AddPoint(l,"cam",p);
+    } else l.Add(" cam=none");
+    AddWorlds(l);
+    Log("%s",l.text);
+    run.taken=tag;
+}
+
+// --- the shift ---
+struct Moved { unsigned roots=0,others=0,ghostCams=0,eyeCams=0,rebuilt=0,rounds=0,kept=0,boxes=0; bool area=false; };
+
+// `withArea`: the move area too (the probe's: its scene comes back). The runtime's stays: it is the box's, not the ground's.
+void MoveGameSide(const float* off,Moved& m,bool withArea) noexcept {
+    ForEachGameObject(false,[&](unsigned char* o,bool isGameObject) noexcept {
+        if(!isGameObject){++m.others;return;}
+        float* const p=reinterpret_cast<float*>(o+kPosition);
+        p[0]+=off[0];p[1]+=off[1];p[2]+=off[2];
+        ++m.roots;
+    });
+    // The lock points' aims: the game makes each anew from its object at that object's update, later this tick. Until then they are
+    // read as they stand (streamworld.cpp AddUnits laid a block 8 km off for each move of the origin, 15 ms a time).
+    VisitLockPoints([](void* by,const void*,const float* aim) {
+        const float* const d=static_cast<const float*>(by);
+        float* const q=const_cast<float*>(aim);
+        q[0]+=d[0];q[1]+=d[1];q[2]+=d[2];
+    },const_cast<float*>(off));
+    for(int i=0;i<kCameraCount;++i) {
+        unsigned char* const cam=Camera(i);
+        if(!cam)continue;
+        float* const eye=reinterpret_cast<float*>(cam+kCamEye);
+        eye[0]+=off[0];eye[1]+=off[1];eye[2]+=off[2];
+        if(At<const void*>(cam,0)==image+kGhostCameraVtbl) {
+            for(const std::size_t f:{kCamEasedEye,kCamEasedLook}) {
+                float* const q=reinterpret_cast<float*>(cam+f);
+                q[0]+=off[0];q[1]+=off[1];q[2]+=off[2];
+            }
+            ++m.ghostCams;
+        } else ++m.eyeCams;
+    }
+    // The rounds in flight: a core flies from its position each step (0x233BD0 sweeps from +0xB80).
+    if(const auto sys=At<const unsigned char*>(image,kBulletSystem);sys && Readable(sys+kSystemSentinel,8)) {
+        unsigned char* const sentinel=At<unsigned char*>(sys,kSystemSentinel);
+        if(sentinel && Readable(sentinel,16)) {
+            int walked=0;
+            for(unsigned char* n=At<unsigned char*>(sentinel,0);n && n!=sentinel && walked<kMostRounds;n=At<unsigned char*>(n,0),++walked) {
+                if(!Readable(n,kNodeCore+8))break;
+                unsigned char* const core=At<unsigned char*>(n,kNodeCore);
+                if(!core || !Readable(core+kCorePos,12,true))continue;
+                float* const q=reinterpret_cast<float*>(core+kCorePos);
+                q[0]+=off[0];q[1]+=off[1];q[2]+=off[2];
+                ++m.rounds;
+            }
+        }
+    }
+    if(!withArea)return;
+    const auto p=At<unsigned char*>(image,kMoveArea);
+    unsigned char* const area=p ? p-8 : nullptr;
+    if(area && Readable(area,kMoveMax+16,true)) {
+        const float* lo=reinterpret_cast<const float*>(area+kMoveMin);
+        const float* hi=reinterpret_cast<const float*>(area+kMoveMax);
+        const float nlo[3]={lo[0]+off[0],lo[1]+off[1],lo[2]+off[2]},nhi[3]={hi[0]+off[0],hi[1]+off[1],hi[2]+off[2]};
+        SetMoveBox(area,nlo,nhi);
+        m.area=true;
+    }
+}
+
+unsigned RebuildMoving(unsigned char* h) noexcept {
+    unsigned n=0;
+    const std::uint32_t count=BodyCount(h);
+    const auto rebuild=reinterpret_cast<void(__fastcall*)(void*,std::uint32_t,int)>(image+kRebuildBody);
+    for(std::uint32_t i=0;i<count;++i) {
+        const unsigned char* const b=BodyAt(h,i);
+        if(!b || (At<std::uint32_t>(b,kBodyFlags)&1u))continue;
+        rebuild(h+kWriteIface,At<std::uint32_t>(b,kBodyId),0);
+        ++n;
+    }
+    return n;
+}
+
+double UsSince(LARGE_INTEGER from) noexcept {
+    LARGE_INTEGER now,freq;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&freq);
+    return static_cast<double>(now.QuadPart-from.QuadPart)*1.0e6/static_cast<double>(freq.QuadPart);
+}
+
+// The fixed bodies a shift would carry out of the box (the pool's parked blocks, the base map's sunk pieces: nothing stands on
+// them; a live block out there is parked by its owner after this), with where they are now: put back after it. A body outside
+// the bounds keeps a stale broadphase entry (docs/streamworld-re.md §3.1), so none is ever left there.
+struct Kept { std::uint32_t id;double at[4]; };
+void KeepInside(const unsigned char* h,const float* off,const Bounds& b,std::vector<Kept>& out) {
+    constexpr float kRoom=2048.0f;
+    const std::uint32_t n=BodyCount(h);
+    for(std::uint32_t i=0;i<n;++i) {
+        const unsigned char* const body=BodyAt(h,i);
+        if(!body || !(At<std::uint32_t>(body,kBodyFlags)&1u) || WorldBoxOf(body))continue;
+        const float* const p=reinterpret_cast<const float*>(body+kBodyPos);
+        const float x=p[0]+off[0],z=p[2]+off[2];
+        if(x>=b.lo[0]+kRoom && x<=b.hi[0]-kRoom && z>=b.lo[2]+kRoom && z<=b.hi[2]-kRoom)continue;
+        out.push_back(Kept{At<std::uint32_t>(body,kBodyId),{p[0],p[1],p[2],0.0}});
+    }
+}
+void PutBack(unsigned char* h,const std::vector<Kept>& kept) noexcept {
+    const auto set=reinterpret_cast<void(__fastcall*)(void*,std::uint32_t,const double*,int)>(image+kSetBodyPosition);
+    const auto rebuild=reinterpret_cast<void(__fastcall*)(void*,std::uint32_t,int)>(image+kRebuildBody);
+    for(const Kept& k:kept) {
+        alignas(32) double at[4];
+        std::memcpy(at,k.at,sizeof at);
+        set(h+kWriteIface,k.id,at,0);
+        rebuild(h+kWriteIface,k.id,0);
+    }
+}
+
+// The bodies whose shape is a box in world coordinates, with where they are now: after shiftWorld the body goes back there and
+// its box is moved instead (swshift::ShiftWorldBox).
+struct WorldBox { std::uint32_t id;unsigned char* shape;double at[4];float box[8]; };
+void FindWorldBoxes(const unsigned char* h,std::vector<WorldBox>& out) {
+    const std::uint32_t n=BodyCount(h);
+    for(std::uint32_t i=0;i<n;++i) {
+        const unsigned char* const body=BodyAt(h,i);
+        unsigned char* const shape=body ? WorldBoxOf(body) : nullptr;
+        if(!shape)continue;
+        const float* const p=reinterpret_cast<const float*>(body+kBodyPos);
+        const float* const q=reinterpret_cast<const float*>(body+kBodyShift);
+        WorldBox b{At<std::uint32_t>(body,kBodyId),shape,{double{p[0]}+q[0],double{p[1]}+q[1],double{p[2]}+q[2],0.0},{}};
+        std::memcpy(b.box,shape+kShapeBox,sizeof b.box);
+        out.push_back(b);
+    }
+}
+void MoveWorldBoxes(unsigned char* h,const float* off,const std::vector<WorldBox>& boxes) noexcept {
+    const auto set=reinterpret_cast<void(__fastcall*)(void*,std::uint32_t,const double*,int)>(image+kSetBodyPosition);
+    const auto setBox=reinterpret_cast<void(__fastcall*)(void*,const float*)>(image+kSetShapeBox);
+    for(const WorldBox& b:boxes) {
+        alignas(32) double at[4];
+        std::memcpy(at,b.at,sizeof at);
+        set(h+kWriteIface,b.id,at,0);
+        alignas(16) float box[8];
+        if(swshift::ShiftWorldBox(b.box,off,box))setBox(b.shape,box);
+    }
+}
+
+// One shift of both worlds and the game side; false (logged) when a world is not there.
+bool Shift(const std::vector<WorldBox>* boxes) noexcept {
+    const Mode mode=run.req.modes[run.mode];
+    unsigned char* holders[2]={Holder(0),Holder(1)};
+    if(!holders[0]){Log("SWSHIFT stop: world 0 is not a live hknpWorld");return false;}
+    alignas(16) float off[4];
+    swshift::Offset(run.req.d,run.k,off);
+    Bounds before[2]{},after[2]{},final_[2]{};
+    for(int w=0;w<2;++w)if(holders[w])before[w]=BoundsOf(holders[w]);
+    Moved m;
+    LARGE_INTEGER t0;
+    QueryPerformanceCounter(&t0);
+    double usHavok=0.0,usGame=0.0,usRebuild=0.0;
+    __try {
+        const auto shift=reinterpret_cast<void(__fastcall*)(void*,const float*)>(image+kShiftWorld);
+        for(int w=0;w<2;++w)if(holders[w])shift(holders[w]+kWriteIface,off);
+        usHavok=UsSince(t0);
+        for(int w=0;w<2;++w) {
+            if(!holders[w])continue;
+            after[w]=BoundsOf(holders[w]);
+            if(swshift::RestoresBounds(mode)) {
+                std::memcpy(holders[w]+kBoundsMin,before[w].lo,16);
+                std::memcpy(holders[w]+kBoundsMax,before[w].hi,16);
+            }
+            final_[w]=BoundsOf(holders[w]);
+            MoveWorldBoxes(holders[w],off,boxes[w]);
+            m.boxes+=static_cast<unsigned>(boxes[w].size());
+        }
+        LARGE_INTEGER t1;
+        QueryPerformanceCounter(&t1);
+        MoveGameSide(off,m,true);
+        usGame=UsSince(t1);
+        if(swshift::RebuildsCaches(mode)) {
+            LARGE_INTEGER t2;
+            QueryPerformanceCounter(&t2);
+            for(unsigned char* h:holders)if(h)m.rebuilt+=RebuildMoving(h);
+            usRebuild=UsSince(t2);
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        Log("SWSHIFT stop: the shift faulted (mode %c k=%d)",swshift::ModeLetter(mode),run.k);
+        return false;
+    }
+    const double us=UsSince(t0);
+    Line l;
+    l.Add("SWSHIFT tag=shift mode=%c k=%d d=%.0f off=(%.1f,%.1f,%.1f) us=%.0f us_havok=%.0f us_game=%.0f us_rebuild=%.0f",
+          swshift::ModeLetter(mode),run.k,run.req.d,off[0],off[1],off[2],us,usHavok,usGame,usRebuild);
+    for(int w=0;w<2;++w) {
+        if(!holders[w]){l.Add(" w%d=none",w);continue;}
+        l.Add(" w%dbefore=(%.1f,%.1f,%.1f..%.1f,%.1f,%.1f) w%dafter=(%.1f,%.1f,%.1f..%.1f,%.1f,%.1f) w%dfinal=(%.1f,%.1f,%.1f..%.1f,%.1f,%.1f)",
+              w,before[w].lo[0],before[w].lo[1],before[w].lo[2],before[w].hi[0],before[w].hi[1],before[w].hi[2],
+              w,after[w].lo[0],after[w].lo[1],after[w].lo[2],after[w].hi[0],after[w].hi[1],after[w].hi[2],
+              w,final_[w].lo[0],final_[w].lo[1],final_[w].lo[2],final_[w].hi[0],final_[w].hi[1],final_[w].hi[2]);
+    }
+    l.Add(" rounds=%u roots=%u others=%u ghostcams=%u eyecams=%u movearea=%d rebuilt=%u boxes=%u",m.rounds,m.roots,m.others,m.ghostCams,m.eyeCams,m.area?1:0,m.rebuilt,m.boxes);
+    Log("%s",l.text);
+    return true;
+}
+
+void LogSkipped() noexcept {
+    Log("SWSHIFT skip mission point *(0x20B28A8)+0x10: the field is M (unconfirmed), not in the pass criteria");
+    Log("SWSHIFT skip map pieces' render chunks (L+0x100) and umbra boxes: not the physics; a wrong umbra write corrupts the culling");
+    Log("SWSHIFT skip sounds playing, particles, fog / shadow centres: no field found (L)");
+    Log("SWSHIFT skip navmesh: not movable (H); camera +0x3B0 interpolation block: M, unconfirmed");
+    Log("SWSHIFT skip children of listed objects: not on the update list, they follow their parent's matrix");
+}
+
+void Stop(const char* why) noexcept {
+    if(why)Log("SWSHIFT stop: %s",why);
+    run=Run{};
+}
+
+// The phases (game thread).
+void Begin() noexcept {
+    AcquireSRWLockExclusive(&requestLock);
+    run=Run{};
+    run.req=queued;
+    pending.store(false,std::memory_order_release);
+    ReleaseSRWLockExclusive(&requestLock);
+    run.phase=Phase::kScene;
+    run.since=GameMs();
+    Log("SWSHIFT start: %d mode(s), d=%.0f m, n=%d, wait %d ms",run.req.modeCount,run.req.d,run.req.n,run.req.waitMs);
+}
+
+int TankRow() noexcept {
+    for(int i=0;i<debugspawn::kEntryCount;++i)
+        if(std::strcmp(debugspawn::kEntries[i].id,kTankRow)==0)return i;
+    return -1;
+}
+
+void PlaceStep() noexcept {
+    if(InSession()){Stop("a session is on (the probe runs alone)");return;}
+    unsigned char* const human=PlayerHuman();
+    if(!RangePlaceOn() || !human || !MapRayReady()) {
+        if(GameMs()-run.since>kSceneMs)Stop("no test range mission with a player and map rays within 60 s");
+        return;
+    }
+    if(!PrintsOk()){Stop(nullptr);return;}
+    if(!Holder(0)){Stop("world 0 is not a live hknpWorld");return;}
+    const int row=TankRow();
+    if(row<0){Stop("the tank row is not in the catalog");return;}
+    float p[3];
+    std::memcpy(p,human+kPosition,12);
+    const float a[3]={p[0]+kTankAhead,p[1]+50.0f,p[2]},b[3]={p[0]+kTankAhead,p[1]-200.0f,p[2]};
+    float hit[3];
+    if(MapFixedRay(a,b,hit)<0.0f) {   // a block laid this tick is hit from the next physics step on
+        if(GameMs()-run.since>kSceneMs)Stop("no ground 20 m beside the player within 60 s");
+        return;
+    }
+    std::memcpy(run.place,hit,12);
+    run.before.clear();
+    ForEachGameObject(false,[&](unsigned char* o,bool is) noexcept { if(is)run.before.push_back(o); });
+    wchar_t note[96]{};
+    const int status=PlaceRow(row,hit,note,96);
+    if(status!=kDebugSpawnDone && status!=kDebugSpawnLoading){Stop("the tank could not be placed (see DEBUGSPAWN)");return;}
+    LogSkipped();
+    run.phase=Phase::kFind;
+    run.since=GameMs();
+}
+
+// The vehicle nearest `place` that was not there before the tank was put in; null when none is within kTankFound.
+unsigned char* NewTank(const std::vector<const void*>& before,const float* place,float& bestD) noexcept {
+    unsigned char* best=nullptr;
+    bestD=kTankFound*kTankFound;
+    ForEachGameObject(true,[&](unsigned char* o,bool is) noexcept {
+        if(!is)return;
+        for(const void* known:before)if(known==o)return;
+        const float* p=reinterpret_cast<const float*>(o+kPosition);
+        const float dx=p[0]-place[0],dz=p[2]-place[2],d=dx*dx+dz*dz;
+        if(d<bestD){bestD=d;best=o;}
+    });
+    return best;
+}
+
+void FindStep() noexcept {
+    float bestD=0.0f;
+    unsigned char* const best=NewTank(run.before,run.place,bestD);
+    if(!best) {
+        if(GameMs()-run.since>kFindMs)Stop("the tank did not appear within 30 s");
+        return;
+    }
+    run.tank=best;
+    run.phase=Phase::kSettle;
+    run.since=GameMs();
+    Log("SWSHIFT tank found %.1f m from where it was placed",std::sqrt(bestD));
+}
+
+void ShiftStep() noexcept {
+    if(!run.haveFirst){std::memcpy(run.firstPre,run.tank+kPosition,12);run.haveFirst=true;}
+    if(run.k==0)run.preHeight=HeightOver(reinterpret_cast<const float*>(run.tank+kPosition));
+    Sample(Tag::kPre);
+    FlushObjectUpdates();   // the boxes as the last update left them
+    std::vector<WorldBox> boxes[2];
+    try { for(int w=0;w<2;++w)if(unsigned char* const h=Holder(w))FindWorldBoxes(h,boxes[w]); }
+    catch(...) { Stop("no memory");return; }
+    if(!Shift(boxes)){Stop(nullptr);return;}
+    Sample(Tag::kPost0);
+    run.phase=Phase::kWait;
+    run.ticks=0;
+    run.shiftAt=GameMs();
+}
+
+void WaitStep() noexcept {
+    ++run.ticks;
+    const Tag due=swshift::DueAfter(run.taken,run.ticks,static_cast<unsigned>(GameMs()-run.shiftAt),static_cast<unsigned>(run.req.waitMs));
+    if(due==Tag::kCount)return;
+    Sample(due);
+    if(due!=Tag::kPost600)return;
+    if(++run.k<run.req.n){run.phase=Phase::kShift;return;}
+    const Mode mode=run.req.modes[run.mode];
+    Log("SWSHIFT mode done mode=%c n=%d",swshift::ModeLetter(mode),run.req.n);
+    run.k=0;
+    if(++run.mode<run.req.modeCount){run.phase=Phase::kShift;return;}
+    Log("SWSHIFT done");
+    Stop(nullptr);
+}
+}  // namespace
+
+// Whose the first body outside the box is: the object nearest its box's middle, by its vtable, and how far off it is.
+static void SayOutside(const Oob& o) noexcept {
+    if(!o.out || o.first<0)return;
+    float mid[3];
+    for(int k=0;k<3;++k)mid[k]=0.5f*(o.firstLo[k]+o.firstHi[k]);
+    const unsigned char* best=nullptr;
+    float bestD=INFINITY;
+    ForEachGameObject(false,[&](unsigned char* g,bool is) noexcept {
+        if(!is)return;
+        const float* const p=reinterpret_cast<const float*>(g+kPosition);
+        const float d=std::hypot(p[0]-mid[0],p[1]-mid[1],p[2]-mid[2]);
+        if(d<bestD){bestD=d;best=g;}
+    });
+    Log("SWORIGIN outside: %u bodies, the first %d flags=0x%X box=(%.1f,%.1f,%.1f..%.1f,%.1f,%.1f) nearest object=0x%llX %.1f m off",o.out,o.first,
+        o.firstFlags,o.firstLo[0],o.firstLo[1],o.firstLo[2],o.firstHi[0],o.firstHi[1],o.firstHi[2],
+        best ? static_cast<unsigned long long>(At<std::uintptr_t>(best,0)-reinterpret_cast<std::uintptr_t>(image)) : 0ull,bestD);
+}
+
+bool StreamWorldShiftReady() noexcept { return PrintsOk() && Holder(0)!=nullptr; }
+
+// `keepBox`: the worlds' boxes stay round the new origin (the runtime's); false: they go with everything, the move area too (the
+// probe's, on a map whose box is no wider than its ground).
+static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox) noexcept {
+    unsigned char* const holders[2]={Holder(0),Holder(1)};
+    if(!PrintsOk() || !holders[0])return false;
+    alignas(16) const float by[4]={off[0],off[1],off[2],0.0f};
+    LARGE_INTEGER t0;
+    QueryPerformanceCounter(&t0);
+    FlushObjectUpdates();
+    Bounds bounds[2]{};
+    std::vector<Kept> kept[2];
+    std::vector<WorldBox> boxes[2];
+    try {
+        for(int w=0;w<2;++w)if(holders[w]){bounds[w]=BoundsOf(holders[w]);if(keepBox)KeepInside(holders[w],by,bounds[w],kept[w]);FindWorldBoxes(holders[w],boxes[w]);}
+    } catch(...) { return false; }   // no memory: nothing moved yet
+    const auto shift=reinterpret_cast<void(__fastcall*)(void*,const float*)>(image+kShiftWorld);
+    Moved m;
+    for(int w=0;w<2;++w) {
+        if(!holders[w])continue;
+        shift(holders[w]+kWriteIface,by);
+        if(keepBox) {
+            std::memcpy(holders[w]+kBoundsMin,bounds[w].lo,16);   // the box stays round the new origin
+            std::memcpy(holders[w]+kBoundsMax,bounds[w].hi,16);
+        }
+        PutBack(holders[w],kept[w]);
+        m.kept+=static_cast<unsigned>(kept[w].size());
+        MoveWorldBoxes(holders[w],by,boxes[w]);
+        m.boxes+=static_cast<unsigned>(boxes[w].size());
+    }
+    MoveGameSide(by,m,!keepBox);
+    TellOriginShifted(by);
+    if(done) {
+        done->us=UsSince(t0);done->objects=m.roots;done->rounds=m.rounds;done->kept=m.kept;done->boxes=m.boxes;
+        const Oob o=OobOf(holders[0]);
+        done->out=o.out;
+        SayOutside(o);
+    }
+    return true;
+}
+
+bool StreamWorldMoveLocal(const float* off,ShiftDone* done) noexcept { return MoveEverything(off,done,true); }
+
+// --- the creeping tank probe (creep_probe_logic.h, docs/streamworld-re.md §14.9) ---
+// The car's own fields (0x673A40; docs/streamworld-re.md §14.9): its body's wrapper (+0xF0 the body's id, +0x100 -> +0x58 its world), the
+// wheels (0xE0 each, +0x80 whether the cast met ground), the grounded share, the gear, the spin its step left, the stick, and slot
+// 0x210: a turret under way keeps it from being put to rest.
+namespace {
+constexpr std::size_t kCarBody=0x1698,kWrapperId=0xF0,kWrapperWorld=0x100,kWrapperHolder=0x58,kCarWheels=0x1720,kCarWheelCount=0x1730,kWheelSize=0xE0,
+                      kWheelHit=0x80,kCarTraction=0x182C,kCarGear=0x1B24,kCarLin=0x1BC0,kCarSpin=0x1BD0,kCarStick=0x1BE0,kCarTurretSlot=0x210;
+// Its hinges (0x669630, 0x5EC9C0): the constraints 0x70 apart, two a seat, yaw then pitch; +0 the constraint data's kind, +8 the data, two
+// limited axes at +0x10 / +0x20 (+4 the motor's type, +8 the motor, +0x10 the angle measured), +0x30 whether it is off its target. The
+// target: a speed motor's +0x30 is 60 x what is left, a place motor's stands in the data.
+constexpr std::size_t kCarHinges=0x1880,kCarHingeCount=0x1890,kHingeSize=0x70,kHingeConstraint=0x20,kHingeAxes=0x10,kHingeMoving=0x30,
+                      kAxisRate=0xC;
+using TurretFn=bool(__fastcall*)(void*);
+TurretFn nextTurret=nullptr;             // the tank's own slot 0x210 once the probe is on it
+void* const* turretOn=nullptr;           // the vtable that is on
+constexpr unsigned kSetLinVel=0x11B18F0;
+constexpr std::uint32_t kBodyActive=8u;
+constexpr int kCreepTanks=2;
+const char* const kCreepName[kCreepTanks]={"level","slope"};
+enum class CreepPhase : std::uint8_t { kIdle,kScene,kFind,kSettle,kMeasure };
+struct CreepRun {
+    CreepPhase phase=CreepPhase::kIdle;
+    ULONGLONG since=0;
+    int tank=0,condition=0;       // tank: the one being put in
+    bool streamed=false;
+    float place[kCreepTanks][3]{};
+    creep::Spot spot[kCreepTanks];
+    bool have[kCreepTanks]{};     // a spot of its kind found
+    std::vector<const void*> before;
+    unsigned char* tanks[kCreepTanks]{};
+    creep::Sum sum[kCreepTanks];
+};
+CreepRun creepRun;
+
+void CreepStop(const char* why) noexcept {
+    if(why)Log("SWCREEP stop: %s",why);
+    creep::off.store(0,std::memory_order_relaxed);
+    creepRun=CreepRun{};
+}
+
+// The nearest level spot and the nearest sloping one round the player, 16 m from each other and from the player at least.
+void CreepSpots(const float* p) noexcept {
+    const auto ground=[](float x,float y,float z) noexcept {
+        const float a[3]={x,y+400.0f,z},b[3]={x,y-400.0f,z};
+        float hit[3];
+        return MapFixedRay(a,b,hit)>=0.0f ? hit[1] : NAN;
+    };
+    float best[kCreepTanks]={INFINITY,INFINITY};
+    const auto look=[&](float x,float z) noexcept {
+        const float d=std::hypot(x-p[0],z-p[2]);
+        if(d<16.0f || d>=std::fmax(best[0],best[1]))return;
+        const float y=ground(x,p[1],z);
+        const creep::Spot s=creep::SpotOf(y,ground(x+creep::kArm,p[1],z),ground(x-creep::kArm,p[1],z),ground(x,p[1],z+creep::kArm),ground(x,p[1],z-creep::kArm));
+        const int k=creep::Level(s) ? 0 : creep::Slope(s) ? 1 : -1;
+        if(k<0 || d>=best[k])return;
+        const int o=1-k;
+        if(creepRun.have[o] && std::hypot(x-creepRun.place[o][0],z-creepRun.place[o][2])<16.0f)return;
+        best[k]=d;creepRun.have[k]=true;creepRun.spot[k]=s;
+        creepRun.place[k][0]=x;creepRun.place[k][1]=y;creepRun.place[k][2]=z;
+    };
+    for(int i=-20;i<=20;++i)for(int j=-20;j<=20;++j)look(p[0]+static_cast<float>(i)*4.0f,p[2]+static_cast<float>(j)*4.0f);
+    for(int i=-30;i<=30;++i)for(int j=-30;j<=30;++j)look(p[0]+static_cast<float>(i)*30.0f,p[2]+static_cast<float>(j)*30.0f);
+}
+
+// The turret's say in the car's test for rest, for the probe's own tanks alone: "still" while a condition asks (creep::kRest).
+bool __fastcall TurretHook(void* car) noexcept {
+    if(creep::Off(creep::kRest))for(const unsigned char* t:creepRun.tanks)if(t==car)return false;
+    return nextTurret(car);
+}
+bool CreepHook(const unsigned char* tank) noexcept {
+    void** const table=At<void**>(tank,0);
+    if(turretOn)return turretOn==table;
+    void* next=nullptr;
+    if(!edf::ChainVtableSlot(table+kCarTurretSlot/sizeof(void*),reinterpret_cast<void*>(&TurretHook),&next))return false;
+    nextTurret=reinterpret_cast<TurretFn>(next);turretOn=table;
+    return true;
+}
+
+int CreepHinges(unsigned char* tank,creep::Hinge* out,bool say,const char* name) noexcept {
+    const auto* const list=At<const unsigned char*>(tank,kCarHinges);
+    const std::uint64_t n=At<std::uint64_t>(tank,kCarHingeCount);
+    if(!list || n>64 || !Readable(list,static_cast<std::size_t>(n)*kHingeSize))return 0;
+    const int count=static_cast<int>((std::min)(n,std::uint64_t{creep::kHinges}));
+    for(int i=0;i<count;++i) {
+        creep::Hinge& h=out[i];
+        h=creep::Hinge{};
+        const auto* const c=At<const unsigned char*>(list,static_cast<std::size_t>(i)*kHingeSize+kHingeConstraint);
+        if(!c || !Readable(c,kHingeMoving+1))continue;
+        h.moving=c[kHingeMoving]!=0;
+        const std::size_t seat=static_cast<std::size_t>(i)/2;
+        if(seat<At<std::uint64_t>(tank,kSeatCount))h.rate=At<float>(edf::SeatAt(tank,static_cast<unsigned>(seat)),kSeatAim+kAimAxes+static_cast<std::size_t>(i%2)*kAxisStride+kAxisRate);
+        const unsigned char* motor=nullptr;
+        for(std::size_t k=0;k<2;++k) {
+            const auto* const a=At<const unsigned char*>(c,kHingeAxes+k*0x10);
+            if(!a || !Readable(a,0x14))continue;
+            const int type=At<std::int32_t>(a,4);
+            if(type!=1 && type!=2)continue;
+            h.type=type;h.measured=At<float>(a,0x10);motor=At<const unsigned char*>(a,8);
+            if(type==1 && motor && Readable(motor,0x34)){h.off=At<float>(motor,0x30)/60.0f;h.target=h.measured+h.off;}
+            if(type==2) {
+                const int kind=At<std::int32_t>(c,0);
+                const auto* const data=At<const unsigned char*>(c,8);
+                const std::size_t at=kind==2 ? 0xE0 : kind==1 ? 0xD0 : 0;
+                if(at && data && Readable(data,at+4)){h.target=At<float>(data,at);h.off=std::remainder(h.target-h.measured,6.2831853f);}
+            }
+            break;
+        }
+        if(say) {
+            float m[12]{};
+            if(motor && Readable(motor+0x10,sizeof(m)))std::memcpy(m,motor+0x10,sizeof(m));
+            Log("SWCREEP motor tank=%s hinge=%d type=%d kind=%d target=%.5f measured=%.5f motor+0x10=(%g %g %g %g | %g %g %g %g | %g %g %g %g)",name,i,h.type,
+                At<std::int32_t>(c,0),h.target,h.measured,m[0],m[1],m[2],m[3],m[4],m[5],m[6],m[7],m[8],m[9],m[10],m[11]);
+        }
+    }
+    return count;
+}
+
+void CreepPut() noexcept {
+    const int k=creepRun.tank;
+    creepRun.before.clear();
+    ForEachGameObject(false,[](unsigned char* o,bool is) noexcept { if(is)creepRun.before.push_back(o); });
+    wchar_t note[96]{};
+    const int status=PlaceRow(TankRow(),creepRun.place[k],note,96);
+    if(status!=kDebugSpawnDone && status!=kDebugSpawnLoading){CreepStop("a tank could not be placed (see DEBUGSPAWN)");return;}
+    creepRun.phase=CreepPhase::kFind;creepRun.since=GameMs();
+}
+
+// The tank's hull in world 0, or null; `wrapper`: what the game's own calls on it take.
+const unsigned char* CreepBody(const unsigned char* tank,void** wrapper) noexcept {
+    *wrapper=nullptr;
+    const unsigned char* const h=Holder(0);
+    unsigned char* const w=At<unsigned char*>(tank,kCarBody);
+    if(!h || !w || !Readable(w,kWrapperWorld+8))return nullptr;
+    const auto* const of=At<const unsigned char*>(w,kWrapperWorld);
+    if(!of || !Readable(of,kWrapperHolder+8) || At<const unsigned char*>(of,kWrapperHolder)!=h)return nullptr;
+    const std::uint32_t i=At<std::uint32_t>(w,kWrapperId)&0xFFFFFFu;
+    if(i>=BodyCount(h))return nullptr;
+    *wrapper=w;
+    return BodyAt(h,i);
+}
+
+void PoseOf(const unsigned char* body,double* pos,float* yaw) noexcept {
+    for(std::size_t i=0;i<3;++i)pos[i]=double{At<float>(body,kBodyPos+4*i)}+At<float>(body,kBodyShift+4*i);
+    *yaw=std::atan2(At<float>(body,0x20),At<float>(body,0x28));
+}
+
+bool CreepRead(unsigned char* tank,creep::Tick& t) noexcept {
+    __try {
+        void* wrapper=nullptr;
+        const unsigned char* const body=CreepBody(tank,&wrapper);
+        if(!body)return false;
+        PoseOf(body,t.pos,&t.yaw);
+        std::memcpy(t.lin,reinterpret_cast<const float*(__fastcall*)(void*)>(image+0x11B1300)(wrapper),12);
+        alignas(16) float ang[4]{};
+        std::memcpy(t.ang,reinterpret_cast<const float*(__fastcall*)(void*,float*)>(image+0x11B1060)(wrapper,ang),12);
+        std::memcpy(t.set,tank+kCarSpin,12);std::memcpy(t.setLin,tank+kCarLin,12);
+        t.awake=(At<std::uint32_t>(body,kBodyFlags)&kBodyActive)!=0;
+        t.turret=nextTurret(tank);   // the game's own answer, whatever the car was told
+        t.hinges=CreepHinges(tank,t.hinge,false,"");
+        for(std::size_t i=0;i<3;++i)t.input=t.input || At<float>(tank,kCarStick+4*i)!=0.0f;
+        const auto* const wheels=At<const unsigned char*>(tank,kCarWheels);
+        const std::uint64_t n=At<std::uint64_t>(tank,kCarWheelCount);
+        if(wheels && n<64 && Readable(wheels,static_cast<std::size_t>(n)*kWheelSize))
+            for(std::size_t i=0;i<n;++i)t.wheels+=wheels[i*kWheelSize+kWheelHit]!=0;
+        t.gear=At<std::int32_t>(tank,kCarGear);t.traction=At<float>(tank,kCarTraction);
+        return true;
+    } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+void CreepNudge(unsigned char* tank) noexcept {
+    __try {
+        void* wrapper=nullptr;
+        if(!CreepBody(tank,&wrapper))return;
+        alignas(16) const float up[4]={0.0f,creep::kNudge,0.0f,0.0f};
+        reinterpret_cast<std::uintptr_t(__fastcall*)(void*,const float*)>(image+kSetLinVel)(wrapper,up);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {}
+}
+
+// The worlds moved so that the tanks stand `to` m along x and z from where they were put, `from` m now.
+bool CreepMove(double from,double to) noexcept {
+    if(creepRun.streamed)return StreamWorldProbeOrigin(from-to,from-to,true);
+    const float d=static_cast<float>(to-from);
+    const float by[4]={d,0.0f,d,0.0f};
+    ShiftDone done;
+    if(!MoveEverything(by,&done,false))return false;
+    Log("SWCREEP moved off=(%.0f,0,%.0f) objects=%u boxes=%u out=%u us=%.0f",d,d,done.objects,done.boxes,done.out,done.us);
+    return true;
+}
+
+void CreepBegin() noexcept {
+    const creep::Condition& c=creep::kConditions[creepRun.condition];
+    const double was=creep::AwayBefore(creepRun.condition);
+    if(c.away!=was && !CreepMove(was,c.away)){CreepStop("the worlds could not be moved");return;}
+    creep::off.store(c.off,std::memory_order_relaxed);
+    for(unsigned char* t:creepRun.tanks)if(t)CreepNudge(t);
+    creepRun.phase=CreepPhase::kSettle;creepRun.since=GameMs();
+}
+
+void CreepScene() noexcept {
+    if(InSession()){CreepStop("a session is on (the probe runs alone)");return;}
+    unsigned char* const human=PlayerHuman();
+    const bool waiting=StreamWorldStreams() && !StreamWorldProbeOrigin(0,0,false);
+    if(!RangePlaceOn() || !human || !MapRayReady() || waiting) {
+        if(GameMs()-creepRun.since>kSceneMs)CreepStop(waiting ? "the streamed ground was not laid within 60 s" : "no test range mission with a player and map rays within 60 s");
+        return;
+    }
+    if(!PrintsOk() || !Holder(0)){CreepStop("world 0 is not a live hknpWorld");return;}
+    if(TankRow()<0){CreepStop("the tank row is not in the catalog");return;}
+    if(GameMs()-creepRun.since<kSettleMs)return;   // the player on the ground
+    creepRun.streamed=StreamWorldStreams();
+    float p[3];
+    std::memcpy(p,human+kPosition,12);
+    CreepSpots(p);
+    Log("SWCREEP ground=%s player=(%.1f,%.2f,%.1f)",creepRun.streamed ? "streamed" : "stock",p[0],p[1],p[2]);
+    for(int k=0;k<kCreepTanks;++k) {
+        if(creepRun.have[k])
+            Log("SWCREEP spot=%s at=(%.1f,%.2f,%.1f) slope=%.2f rough=%.3f",kCreepName[k],creepRun.place[k][0],creepRun.place[k][1],creepRun.place[k][2],
+                creepRun.spot[k].slope,creepRun.spot[k].rough);
+        else Log("SWCREEP spot=%s none",kCreepName[k]);
+    }
+    creepRun.tank=creepRun.have[0] ? 0 : 1;
+    if(!creepRun.have[creepRun.tank]){CreepStop("no spot for a tank round the player");return;}
+    CreepPut();
+}
+
+void CreepFind() noexcept {
+    float d=0.0f;
+    unsigned char* const t=NewTank(creepRun.before,creepRun.place[creepRun.tank],d);
+    if(!t) {
+        if(GameMs()-creepRun.since>kFindMs)CreepStop("a tank did not appear within 30 s");
+        return;
+    }
+    creepRun.tanks[creepRun.tank]=t;
+    if(creepRun.tank==0 && creepRun.have[1]){creepRun.tank=1;CreepPut();return;}
+    for(int k=0;k<kCreepTanks;++k)if(creepRun.tanks[k]) {
+        if(!CreepHook(creepRun.tanks[k])){CreepStop("the tank's turret test (slot 0x210) could not be chained");return;}
+        __try { creep::Hinge h[creep::kHinges];CreepHinges(creepRun.tanks[k],h,true,kCreepName[k]); } __except(EXCEPTION_EXECUTE_HANDLER) {}
+    }
+    CreepBegin();
+}
+
+void CreepTrace(int k,const creep::Tick& t) noexcept {
+    const auto len=[](const float* v) noexcept { return std::sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]); };
+    Log("SWCREEP trace tank=%s tick=%d x=%.5f y=%.5f z=%.5f yaw=%.6f set_lin=%.5f set_ang=%.5f lin=%.5f ang=%.5f awake=%d turret=%d off=(%.6f %.6f %.6f %.6f)",
+        kCreepName[k],creepRun.sum[k].n,t.pos[0],t.pos[1],t.pos[2],t.yaw,len(t.setLin),len(t.set),len(t.lin),len(t.ang),t.awake,t.turret,t.hinge[0].off,
+        t.hinge[1].off,t.hinge[2].off,t.hinge[3].off);
+}
+
+void CreepRow(int k) noexcept {
+    const creep::Condition& c=creep::kConditions[creepRun.condition];
+    const creep::Sum& s=creepRun.sum[k];
+    if(s.n<2){Log("SWCREEP n=%d cond=%s tank=%s unread",creepRun.condition,c.name,kCreepName[k]);return;}
+    const double n=s.n;
+    Log("SWCREEP n=%d cond=%s tank=%s off=0x%X away=%.0f ticks=%d ms=%u x=%.4f y=%.4f z=%.4f moved=%.5f rose=%.5f path=%.5f turned=%.4f lin=%.5f ang=%.5f "
+        "physics=%.6f step=%.6f awake=%d turret=%d fast=%d spinning=%d blocked=%d input=%d wheels=%d..%d gear=%d traction=%.3f",creepRun.condition,c.name,kCreepName[k],c.off,c.away,s.n,
+        creep::kMeasureMs,s.first.pos[0],s.first.pos[1],s.first.pos[2],s.Moved(),s.Rose(),s.path,s.turned*57.295779513,s.lin,s.ang,s.physics/n,
+        s.step/(n-1),s.awake,s.turret,s.fast,s.spinning,s.blocked,s.input,s.leastWheels,s.mostWheels,s.gear,s.traction/n);
+    for(int i=0;i<creep::kHinges;++i)if(const creep::HingeSum& h=s.hinge[i];h.n)
+        Log("SWCREEP hinge cond=%s of=%s hinge=%d type=%d moving=%d/%d off_mean=%.6f off_most=%.6f rate_most=%.6f target=%.5f measured=%.5f",c.name,kCreepName[k],i,
+            s.last.hinge[i].type,h.moving,h.n,h.off/h.n,h.most,h.rate,s.last.hinge[i].target,s.last.hinge[i].measured);
+}
+
+void CreepTick() noexcept {
+    if(creepRun.phase>=CreepPhase::kSettle)
+        for(const unsigned char* t:creepRun.tanks)if(t && !VehicleLive(t)){CreepStop("a tank is gone");return;}
+    switch(creepRun.phase) {
+    case CreepPhase::kScene: CreepScene();break;
+    case CreepPhase::kFind: CreepFind();break;
+    case CreepPhase::kSettle:
+        if(GameMs()-creepRun.since<(creepRun.condition ? creep::kSettleMs : creep::kFirstMs))break;
+        for(creep::Sum& s:creepRun.sum)s=creep::Sum{};
+        creepRun.phase=CreepPhase::kMeasure;creepRun.since=GameMs();
+        break;
+    case CreepPhase::kMeasure:
+        for(int k=0;k<kCreepTanks;++k) {
+            creep::Tick t;
+            if(creepRun.tanks[k] && CreepRead(creepRun.tanks[k],t)) {
+                if(!creepRun.condition && creepRun.sum[k].n<static_cast<int>(creep::kTraceTicks))CreepTrace(k,t);
+                creepRun.sum[k].Add(t);
+            }
+        }
+        if(GameMs()-creepRun.since<creep::kMeasureMs)break;
+        for(int k=0;k<kCreepTanks;++k)if(creepRun.tanks[k])CreepRow(k);
+        if(++creepRun.condition<creep::kConditionCount){CreepBegin();break;}
+        Log("SWCREEP done conditions=%d",creep::kConditionCount);
+        CreepStop(nullptr);
+        break;
+    default: break;
+    }
+}
+}  // namespace
+
+unsigned StreamWorldEachObject(void* ctx,void(*see)(void*,const float*)) noexcept {
+    unsigned n=0;
+    ForEachGameObject(false,[&](unsigned char* o,bool is) noexcept { if(is){see(ctx,reinterpret_cast<const float*>(o+kPosition));++n;} });
+    return n;
+}
+
+bool StreamWorldCarPose(unsigned char* car,double* local,float* yaw) noexcept {
+    __try {
+        void* wrapper=nullptr;
+        const unsigned char* const body=CreepBody(car,&wrapper);
+        if(body)PoseOf(body,local,yaw);
+        return body!=nullptr;
+    } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+void StreamWorldShiftTick() noexcept {
+    if(run.phase==Phase::kIdle && creepRun.phase==CreepPhase::kIdle && creepPending.load(std::memory_order_acquire)) {
+        creepPending.store(false,std::memory_order_release);
+        creepRun.phase=CreepPhase::kScene;creepRun.since=GameMs();
+        Log("SWCREEP start: %d conditions, %u s",creep::kConditionCount,creep::Milliseconds()/1000u);
+    }
+    if(creepRun.phase!=CreepPhase::kIdle){CreepTick();return;}
+    if(run.phase==Phase::kIdle) {
+        if(!pending.load(std::memory_order_acquire))return;
+        Begin();
+    }
+    if(run.phase>=Phase::kSettle && !TankLive()){Stop("the tank is gone");return;}
+    switch(run.phase) {
+    case Phase::kScene: PlaceStep();break;
+    case Phase::kFind: FindStep();break;
+    case Phase::kSettle:
+        if(GameMs()-run.since>=kSettleMs)run.phase=Phase::kShift;
+        break;
+    case Phase::kShift: ShiftStep();break;
+    case Phase::kWait: WaitStep();break;
+    default: break;
+    }
+}
+
+void ResetStreamWorldShift() noexcept {
+    if(run.phase!=Phase::kIdle)Log("SWSHIFT stop: the mission ended during the run");
+    run=Run{};
+    CreepStop(creepRun.phase!=CreepPhase::kIdle ? "the mission ended during the run" : nullptr);
+}
+}  // namespace crew
+
+// The autopilot's `probe swshift <args>` (tests/autopilot/autopilot.cpp): any thread. False when the arguments do not
+// parse (logged); a request already queued is replaced.
+extern "C" __declspec(dllexport) bool __cdecl EDF6VehicleCrew_ProbeGunnersOffV1() { return creep::Off(creep::kAutoTurret); }   // aimlink.h kGunnersOff
+
+extern "C" __declspec(dllexport) bool __cdecl EDF6VehicleCrew_StreamWorldShiftV1(const char* args) {
+    if(args && !std::strcmp(args,"creep")) {   // the creeping tank probe
+        crew::creepPending.store(true,std::memory_order_release);
+        crew::Log("SWCREEP request queued");
+        return true;
+    }
+    swshift::Request r;
+    const char* why="";
+    if(!swshift::ParseRequest(args,r,&why)) {
+        crew::Log("SWSHIFT request refused: %s (\"%s\")",why,args ? args : "");
+        return false;
+    }
+    AcquireSRWLockExclusive(&crew::requestLock);
+    crew::queued=r;
+    crew::pending.store(true,std::memory_order_release);
+    ReleaseSRWLockExclusive(&crew::requestLock);
+    crew::Log("SWSHIFT request queued: %s",args);
+    return true;
+}

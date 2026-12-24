@@ -38,6 +38,7 @@
 #include "gpufx/gpufx_shapes.h"
 #include "object_net_transport.h"
 #include "stores.h"
+#include "origin_shift.h"
 #include <cmath>
 #include <cstring>
 
@@ -111,6 +112,20 @@ bool objReady=false,domeNet=false;
 ULONGLONG domeSeenMs=0;          // the last frame a dome's Tortuga was seen (AuraDomeHit's fast way out)
 std::uint64_t mySender=0;
 unsigned domeLogs=0;
+// The room's origin moved: the positions kept here over a frame move with it.
+OriginShiftHook originShift([](const float* off) noexcept {
+    AcquireSRWLockExclusive(&domeLock);
+    for(Truck& t:trucks)if(t.ref) {
+        AddOffset(t.pos,off);
+        if(t.atMs)AddOffset(t.at,off);
+    }
+    ReleaseSRWLockExclusive(&domeLock);
+    for(aura::Msg* m:{&heard,&sentMsg})for(int i=0;i<m->count;++i)AddOffset(m->sources[i].pos,off);
+    AcquireSRWLockExclusive(&viewLock);
+    for(int i=0;i<view.rings;++i)for(int k=0;k<view.ring[i].points;++k)AddOffset(view.ring[i].pt[k],off);
+    for(int i=0;i<view.domes;++i)for(int k=0;k<view.dome[i].points;++k)AddOffset(view.dome[i].pt[k],off);
+    ReleaseSRWLockExclusive(&viewLock);
+});
 
 const float* Pos(const void* o) noexcept { return reinterpret_cast<const float*>(static_cast<const unsigned char*>(o)+kPosition); }
 
@@ -647,7 +662,7 @@ bool AuraViewNow(AuraView* out) noexcept {
 
 plugin_net::Channel AuraNetChannel() noexcept {
     plugin_net::Channel c;
-    c.name="aura vehicles";c.magic=aura::kMagic;c.version=aura::kVersion;
+    c.local=true;c.name="aura vehicles";c.magic=aura::kMagic;c.version=aura::kVersion;
     c.minSize=c.maxSize=aura::kWire;c.takesState=&aura::TakesState;
     c.receive=&Receive;c.update=&Update;c.reset=&NetReset;c.joined=&Joined;
     return c;

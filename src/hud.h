@@ -40,6 +40,11 @@ namespace crew {
 void ResetHud() noexcept;         // hud.cpp
 // The primary player's last HUD view-projection (row vectors); before the player is known, the last view drawn.
 bool LastViewProj(float* out) noexcept;
+// The view-projection the primary player's pass last drew, whoever owns the camera (the map's, the TV's and the
+// camcorder's views included: LastViewProj keeps the game's own through those). Tests' photos (streamworld_objects.cpp).
+bool LastShownViewProj(float* out) noexcept;
+// How many views LastViewProj has been given (any thread): whether one was drawn since is told from it.
+std::uint32_t ViewSerial() noexcept;
 // The camera's eye and its unit look through the screen's centre, from LastViewProj (hud.cpp); false: no camera yet.
 bool CameraRay(float* eye,float* dir) noexcept;
 // Split screen: each local player's own view (player_view.h). KeepPlayerViewProj from each HUD pass with the camera it

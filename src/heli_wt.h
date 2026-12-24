@@ -29,6 +29,7 @@
 namespace crew {
 namespace heliwt {
 using heliaero::Rotorcraft;
+using atmo::Air;
 constexpr float kG=heliaero::kG;
 constexpr float kSideShare=0.6f;      // A / D: the disk tilt of a sidestep, of the most
 constexpr float kTurnBank=1.047f;     // rad (60 deg): the steepest bank of a turn / sidestep (17 m/s^2)
@@ -42,7 +43,7 @@ inline float Most(const Rotorcraft& r) noexcept { return kG*std::tan(r.maxTilt);
 inline float TurnMost() noexcept { return kG*std::tan(kTurnBank); }                  // m/s^2: the steepest bank's
 
 // The side / rear area (m^2) whose drag with the H-force holds a sidestep's tilt at the published sideward limit (at
-// the prototype's mission weight).
+// the prototype's mission weight, at sea level: an area, the same at any height).
 inline float SideArea(const Rotorcraft& r) noexcept {
     const float s=r.sideLimit,push=r.mass*kSideShare*Most(r)-heliaero::HForce(r,s);
     return push>0.0f && s>0.1f ? push/heliaero::Parasite(1.0f,s) : r.flatPlate;
@@ -50,24 +51,26 @@ inline float SideArea(const Rotorcraft& r) noexcept {
 
 // The net force (N) along the motion at `speed` (>= 0) of a push `push` (N) that way, level, the craft weighing `mass`
 // kg, its area `area` that way: the push the power drives, past Vne no more than the drags, less the drags.
-inline float Net(const Rotorcraft& r,float speed,float push,float area,float mass,float climb) noexcept {
-    const float drag=heliaero::Parasite(area,speed)+heliaero::HForce(r,speed);
-    if(push>0.0f && speed>kPushFrom)push=std::fmin(push,std::fmax(heliaero::Spare(r,speed,climb,mass),0.0f)/speed);
+inline float Net(const Rotorcraft& r,float speed,float push,float area,float mass,float climb,
+                 const Air& air=atmo::kSeaLevel) noexcept {
+    const float drag=heliaero::Parasite(area,speed,air)+heliaero::HForce(r,speed,air);
+    if(push>0.0f && speed>kPushFrom)push=std::fmin(push,std::fmax(heliaero::Spare(r,speed,climb,mass,air),0.0f)/speed);
     if(speed>=r.vne && push>drag)push=drag;
     return push-drag;
 }
 // The steady speed (m/s, >= 0) a push of `accel` m/s^2 that way holds against those (bisected).
-inline float Steady(const Rotorcraft& r,float accel,float area,float mass) noexcept {
+inline float Steady(const Rotorcraft& r,float accel,float area,float mass,const Air& air=atmo::kSeaLevel) noexcept {
     if(!(accel>0.0f) || !(mass>0.0f))return 0.0f;
     const float push=accel*mass;
-    if(Net(r,r.vne,push,area,mass,0.0f)>=0.0f)return r.vne;
+    if(Net(r,r.vne,push,area,mass,0.0f,air)>=0.0f)return r.vne;
     float lo=0.0f,hi=r.vne;
-    for(int i=0;i<40;++i){const float mid=0.5f*(lo+hi);(Net(r,mid,push,area,mass,0.0f)>0.0f ? lo : hi)=mid;}
+    for(int i=0;i<40;++i){const float mid=0.5f*(lo+hi);(Net(r,mid,push,area,mass,0.0f,air)>0.0f ? lo : hi)=mid;}
     return lo;
 }
-// The top speed with the stores weighing it `heavy` times its mission weight: a full forward tilt's steady speed.
-inline float TopOf(const Rotorcraft& r,float heavy) noexcept {
-    return Steady(r,Most(r),r.flatPlate,heliaero::Mass(r,heavy));
+// The top speed with the stores weighing it `heavy` times its mission weight: a full forward tilt's steady speed (in
+// `air`: heli.cpp hands it the air at its height).
+inline float TopOf(const Rotorcraft& r,float heavy,const Air& air=atmo::kSeaLevel) noexcept {
+    return Steady(r,Most(r),r.flatPlate,heliaero::Mass(r,heavy),air);
 }
 
 // The stock law's authority b k (m/s a frame at a full stick) PlayerAssist gives a craft of damping `d` and blend `b`:
@@ -120,20 +123,20 @@ inline void Ease(Tilt& at,const Tilt& want,float smooth,float dt) noexcept {
 // The horizontal acceleration (world, m/s^2; out[1] 0) of the disk at `at` on prototype `r`, its stores weighing it
 // `heavy` times, flying `vel` (world, m/s; vel[1] its climb) with the level heading rows `fwd` / `right` (units).
 inline void Accel(const Rotorcraft& r,float heavy,const Tilt& at,const float* vel,const float* fwd,const float* right,
-                  float* out) noexcept {
+                  float* out,const Air& air=atmo::kSeaLevel) noexcept {
     const float m=heliaero::Mass(r,heavy),side=SideArea(r);
     const float u=Dot(vel,fwd),w=Dot(vel,right),speed=std::sqrt(u*u+w*w);
     const float climb=std::isfinite(vel[1]) ? vel[1] : 0.0f;
     // The drags (N) in the heading's frame: each axis its own area, the rotor's H-force along the motion.
-    const float hf=speed>1e-3f ? heliaero::HForce(r,speed)/speed : 0.0f;
-    const float df=-heliaero::Parasite(u>=0.0f ? r.flatPlate : side,u)*(u>=0.0f ? 1.0f : -1.0f)-hf*u;
-    const float dr=-heliaero::Parasite(side,w)*(w>=0.0f ? 1.0f : -1.0f)-hf*w;
+    const float hf=speed>1e-3f ? heliaero::HForce(r,speed,air)/speed : 0.0f;
+    const float df=-heliaero::Parasite(u>=0.0f ? r.flatPlate : side,u,air)*(u>=0.0f ? 1.0f : -1.0f)-hf*u;
+    const float dr=-heliaero::Parasite(side,w,air)*(w>=0.0f ? 1.0f : -1.0f)-hf*w;
     // The disk's push: along the motion what the drive's power left drives, at Vne no more than the drags.
     float pf=m*kG*std::tan(at.fore),pr=m*kG*std::tan(at.right);
     if(speed>kPushFrom) {
         const float eu=u/speed,ew=w/speed,along=pf*eu+pr*ew,drag=-(df*eu+dr*ew);
         float cap=along;
-        if(along>0.0f)cap=std::fmin(along,std::fmax(heliaero::Spare(r,speed,climb,m),0.0f)/speed);
+        if(along>0.0f)cap=std::fmin(along,std::fmax(heliaero::Spare(r,speed,climb,m,air),0.0f)/speed);
         if(speed>=r.vne && cap>drag)cap=drag;
         pf+=(cap-along)*eu;pr+=(cap-along)*ew;
     }
@@ -161,9 +164,9 @@ inline bool NativeStick(const float* vel,const float* acc,float d,float b,float 
 
 // The forward speed the tilt wanted is heading for (the HUD's speed set): its steady speed along the nose (backwards
 // for a nose up), 0 for a level disk.
-inline float Heading(const Rotorcraft& r,float heavy,const Tilt& want) noexcept {
+inline float Heading(const Rotorcraft& r,float heavy,const Tilt& want,const Air& air=atmo::kSeaLevel) noexcept {
     const float m=heliaero::Mass(r,heavy),a=kG*std::tan(want.fore);
-    return a>=0.0f ? Steady(r,a,r.flatPlate,m) : -Steady(r,-a,SideArea(r),m);
+    return a>=0.0f ? Steady(r,a,r.flatPlate,m,air) : -Steady(r,-a,SideArea(r),m,air);
 }
 }  // namespace heliwt
 }  // namespace crew

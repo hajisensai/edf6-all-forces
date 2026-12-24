@@ -313,9 +313,11 @@ def skinned_points(md: Mdb) -> dict[int, list[Vec3]]:
 
 def bounds(points: list[Vec3], inv: Mat) -> tuple[list[float], list[float]]:
     """(half, centre) of `points` in the frame `inv` maps model space into (w = 1 appended)."""
-    q = [xform(p, inv) for p in points]
-    lo = [min(v[c] for v in q) for c in range(3)]
-    hi = [max(v[c] for v in q) for c in range(3)]
+    q = []
+    for c in range(3):                                                                      # xform, a column at a time
+        a, b, d, e = inv[c], inv[4 + c], inv[8 + c], inv[12 + c]
+        q.append([x * a + y * b + z * d + e for x, y, z in points])
+    lo, hi = [min(v) for v in q], [max(v) for v in q]
     return [(h - l) / 2 for l, h in zip(lo, hi)] + [1.0], [(h + l) / 2 for l, h in zip(lo, hi)] + [1.0]
 
 

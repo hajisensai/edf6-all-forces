@@ -1,5 +1,6 @@
 #include "carrier_drone_net.h"
 #include "command_net.h"
+#include "origin_shift.h"
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -125,6 +126,12 @@ bool Protocol::Receive(std::uint32_t peer,const char* puid,const void* data,std:
     if(hooks_.handle)hooks_.handle(hooks_.user,peer,puid,request.parentId,request.kind,request.slot,request.anchor);
     return true;
 }
+void Protocol::MoveOrigin(const float* off) noexcept {
+    Request r{};
+    if(!lastHeld_ || !Decode(last_,sizeof(last_),r) || r.kind==kRecall)return;   // a recall's anchor is zero
+    AddOffset(r.anchor,off);
+    if(!Encode(r,last_,sizeof(last_)))lastHeld_=false;
+}
 } // namespace crew::carrier_drone_net
 
 namespace crew {
@@ -133,6 +140,7 @@ bool Handle(void*,std::uint32_t peer,const char* puid,const unsigned char* paren
     return HandleCarrierDroneNetworkRequest(peer,puid,parent,kind,slot,anchor);
 }
 carrier_drone_net::Protocol protocol({nullptr,&Handle});
+OriginShiftHook originShift([](const float* off) noexcept { protocol.MoveOrigin(off); });
 }
 void UpdateCarrierDroneNetwork(const CommandNetworkContext& context,std::uint64_t now) noexcept {protocol.Update(context,now);}
 void CarrierDroneNetworkJoined(std::uint32_t peer) noexcept {protocol.Joined(peer);}

@@ -6,9 +6,10 @@ One block (its model `edf6sw_blk_NN`, NN = 00..POOL-1) is
   * a flat FMB render piece `EDF6SW_BLK_NN.FMB` (def type 3 `edf6sw_blk_NN.fmep`): a SAMPLES x SAMPLES vertex lattice
     of CELL metres, model space [0, BLOCK] on both axes (the placement's position is the block's origin), cut in
     LEAF_CELLS-cell leaves (33 x 33 vertices, 64 per block), every quad cut along B-C as the height field's fold 0
-    cuts it (fmb_build fold_bc), one layer (the test range ground's first: colour slice 0 tiled every 7 m, multiplier
-    slice 1 every 100 m), the texture in model space: the plugin moves the block, so the texture slides with it, and
-    only a block side that both tile sizes divide would keep it still (1024 / 7 does not: not kept);
+    cuts it (fmb_build fold_bc), the layers and layer lists of pylib/streamworld_layers.py, whose tile sizes divide the
+    block's side (the texture lies in model space: the ground keeps still when its block moves). Its own splat grid is
+    three cells, the roads' (streamworld_layers.road_splat): what the ground itself shows is the plugin's, a block's own
+    grid (src/streamworld_surface.h);
   * a height-field collision body `edf6sw_blk_NN.edf6sw_blk_NN_edf6underlay0` (filter info 0x11, a hknpCompoundShape of
     one instance holding the hknpHeightFieldShape, as map_underlay.wrap writes it): the same lattice, flat, its u16
     storage quantised as src/streamworld_logic.h (offset HEIGHT_OFFSET, scale HEIGHT_SCALE = 4000 / 65535), the
@@ -38,6 +39,7 @@ import map_clone
 import map_resources
 import map_underlay
 import sgo
+import streamworld_layers
 
 OWNER = 'streamworld'
 MAP_FILE = 'IG_HEIGEN601.MAC'
@@ -66,13 +68,17 @@ HEIGHT_SCALE = float(np.float32(4000.0) / np.float32(65535.0))
 HEIGHT_MIN = -500.0
 HEIGHT_MAX = 3500.0
 LEAF_CELLS = 32                           # 128 m leaves: 8 x 8 per block
-LAYER = fmb_build.Layer(color=0, multip=1, tile_color=7.0, tile_multip=100.0, normal=0)
 
 # parking: inside the +-3000 m cube with the block's whole [HEIGHT_MIN, HEIGHT_MAX] box (y in [-2500, -500]);
-# the ring slots on a 5 x 5 grid of the block side at PARK_Y, three additional layers starting at SPARE_Y
+# the ring slots on a 5 x 5 grid of the block side at PARK_Y, three additional layers SPARE_STEP apart from SPARE_Y. All of them
+# below SPAWN_RAY_END: the script's CreatePlayer / CreateFriend / CreateEnemy stand what they make on the first thing under its point down
+# to y -1000 (0x1DC870), and that happens before the pool is laid. A layer parked at -600 took every player 600 m under the
+# world (docs/streamworld-re.md 11.2). The runtime refuses a file with a higher slot (src/streamworld_logic.h ParseStream).
 PARK_ORIGIN = -2560.0
 PARK_Y = -2400.0
-SPARE_Y = -1800.0
+SPARE_Y = -2000.0
+SPARE_STEP = 400.0
+SPAWN_RAY_END = -1000.0
 WORLD_HALF = 3000.0
 
 MODEL_FMT = 'edf6sw_blk_{:02d}'
@@ -81,9 +87,13 @@ BODY_FMT = '{m}.{m}' + map_underlay.TAG + '0'
 
 # IG_HEIGEN601.STREAM (docs/streamworld-re.md "安装数据格式"), little-endian
 MAGIC = b'EDSW'
-VERSION = 1
-HEAD = struct.Struct('<4sIIIffIffHH')     # magic, version, count, ring, block, cell, samples, offset, scale, flat q, 0
+VERSION = 3                                 # a pool's, src/streamworld_logic.h kPoolVersion (2: parked at y -600, over the spawn ray's end)
+PLACE_VERSION = 2                           # a place's, kPlaceVersion: published in the packs, unchanged
+HEAD = struct.Struct('<4sIIIffIffHH')     # magic, version, count, ring, block, cell, samples, offset, scale, flat q, kind
 ENTRY = struct.Struct('<32s64s3fI')       # model, body, park x y z, 0
+KIND_POOL, KIND_PLACE = 0, 1
+# a place's file: base map, site id, place id, e0, n0, origin y, the site's data hash, column / row polynomials
+PLACE = struct.Struct('<32s32s32s2idQ15d15d')
 NAME_MODEL = 32
 NAME_BODY = 64
 
@@ -109,7 +119,7 @@ def parking(k: int) -> tuple[float, float, float]:
         return PARK_ORIGIN + a * BLOCK, PARK_Y, PARK_ORIGIN + b * BLOCK
     layer, cell = divmod(k - RING, RING)
     row, col = divmod(cell, 5)
-    return PARK_ORIGIN + col * BLOCK, SPARE_Y + layer * 600.0, PARK_ORIGIN + row * BLOCK
+    return PARK_ORIGIN + col * BLOCK, SPARE_Y + layer * SPARE_STEP, PARK_ORIGIN + row * BLOCK
 
 
 def quantize(h: float) -> int:
@@ -141,7 +151,10 @@ def flat_fmb(donor: bytes) -> bytes:
     """The one FMB every block has (they differ by nothing but their file name)."""
     heights = np.full((SAMPLES, SAMPLES), FLAT_H, dtype=np.float64)
     weights = np.ones((SAMPLES, SAMPLES, 1), dtype=np.float64)
-    return fmb_build.build(donor, heights, weights, 0.0, 0.0, CELL, [LAYER], LEAF_CELLS, fold_bc=True)
+    size = streamworld_layers.ROAD_CELL
+    mass = fmb_build.Mass(streamworld_layers.road_splat(), (len(streamworld_layers.ROAD_LOOK), 1), size, (-2.5 * size, -0.5 * size),
+                          streamworld_layers.lists(), streamworld_layers.SHADER_COUNTS[0], tuple(streamworld_layers.SHADER_COUNTS))
+    return fmb_build.build(donor, heights, weights, 0.0, 0.0, CELL, streamworld_layers.layers(), LEAF_CELLS, fold_bc=True, mass=mass)
 
 
 def field_of_flat(tf: hkfile.Tagfile) -> hkfile.Block:
@@ -292,7 +305,7 @@ def pack_stream(s: Stream | None = None) -> bytes:
     s = s or default_stream()
     if s.count != len(s.slots):
         raise ValueError('count does not match the slots')
-    out = bytearray(HEAD.pack(MAGIC, VERSION, s.count, s.ring, s.block, s.cell, s.samples, s.offset, s.scale, s.flat_q, 0))
+    out = bytearray(HEAD.pack(MAGIC, VERSION, s.count, s.ring, s.block, s.cell, s.samples, s.offset, s.scale, s.flat_q, KIND_POOL))
     for sl in s.slots:
         out += ENTRY.pack(_name(sl.model, NAME_MODEL), _name(sl.body, NAME_BODY), sl.x, sl.y, sl.z, 0)
     return bytes(out)
@@ -301,9 +314,9 @@ def pack_stream(s: Stream | None = None) -> bytes:
 def parse_stream(data: bytes) -> Stream:
     if len(data) < HEAD.size:
         raise ValueError('STREAM: shorter than its header')
-    magic, version, count, ring, block, cell, samples, offset, scale, flat_q, pad = HEAD.unpack_from(data, 0)
-    if magic != MAGIC or version != VERSION or pad:
-        raise ValueError(f'STREAM: magic {magic!r} version {version}')
+    magic, version, count, ring, block, cell, samples, offset, scale, flat_q, kind = HEAD.unpack_from(data, 0)
+    if magic != MAGIC or version != VERSION or kind != KIND_POOL:
+        raise ValueError(f'STREAM: magic {magic!r} version {version} kind {kind}')
     if len(data) != HEAD.size + count * ENTRY.size:
         raise ValueError(f'STREAM: {len(data)} bytes for {count} slots')
     slots = []
@@ -313,6 +326,69 @@ def parse_stream(data: bytes) -> Stream:
             raise ValueError(f'STREAM: slot {k} reserved word {pad}')
         slots.append(Slot(model.rstrip(b'\0').decode('ascii'), body.rstrip(b'\0').decode('ascii'), x, y, z))
     return Stream(count, ring, block, cell, samples, offset, scale, flat_q, tuple(slots))
+
+
+# ------------------------------------------------------------------------------------------------ a place's file
+# Every real place runs on ONE base map and its one pool (RANGE_MAP): a copy a place would be 289 MB of the same bytes each
+# (measured 2026-12-22: the 100 pool FMBs 160 MB, the map's own files 129 MB). What differs is only the ground, and that is
+# this file (400 bytes) plus the hi-res pack. A mission script names the place's map (place_path); the plugin hands the game
+# the base map's path instead and streams the place's ground (src/streamworld.cpp StreamWorldRedirect).
+PLACE_PREFIX = 'AF_PLACE_'
+STORED_HALF = 2000.0        # m: a block stores origin y -2000 .. +2000 (src/streamworld_logic.h kBodyY)
+STORED_ROOM = 100.0         # m of it kept for digs
+WINDOW_HALF = 6000.0        # m: the physics window of a streamed map (src/bigworld_logic.h kStreamHalf)
+
+
+@dataclass(frozen=True)
+class Place:
+    base: str
+    site: str
+    place: str
+    e0: int
+    n0: int
+    origin_y: float
+    data_hash: int
+    col: tuple[float, ...]
+    row: tuple[float, ...]
+
+
+def place_map(place: str) -> str:
+    return PLACE_PREFIX + place.upper()
+
+
+def place_path(place: str) -> str:
+    """The map a mission script preloads and places for `place` (testrange/gen.py Site.map, PreloadMap / Map)."""
+    return f'app:/Map/{place_map(place)}.mac'
+
+
+def pack_place(p: Place) -> bytes:
+    return HEAD.pack(MAGIC, PLACE_VERSION, 0, 0, BLOCK, CELL, SAMPLES, HEIGHT_OFFSET, HEIGHT_SCALE, FLAT_Q, KIND_PLACE) + PLACE.pack(
+        _name(p.base, 32), _name(p.site, 32), _name(p.place, 32), p.e0, p.n0, p.origin_y, p.data_hash, *p.col, *p.row)
+
+
+def parse_place(data: bytes) -> Place:
+    if len(data) != HEAD.size + PLACE.size or HEAD.unpack_from(data, 0) != HEAD.unpack(
+            HEAD.pack(MAGIC, PLACE_VERSION, 0, 0, BLOCK, CELL, SAMPLES, HEIGHT_OFFSET, HEIGHT_SCALE, FLAT_Q, KIND_PLACE)):
+        raise ValueError('not a place STREAM of this version')
+    base, site, place, e0, n0, y, h, *poly = PLACE.unpack_from(data, HEAD.size)
+    names = [b.rstrip(b'\0').decode('ascii') for b in (base, site, place)]
+    return Place(*names, e0, n0, y, h, tuple(poly[:15]), tuple(poly[15:]))
+
+
+def place_of(pack, place: str) -> Place:
+    """The STREAM of `place` over an open hires_format.Pack. The origin's y is the place's own altitude, whole metres, moved as
+    little as the window's highest and lowest ground needs to be storable (a mountain top: the valley under it)."""
+    import hires_format as hf
+    site, e0, n0 = hf.place_origin(pack, place)
+    g = hf.SiteGround(pack, site, e0, n0)
+    half = int(WINDOW_HALF / CELL)
+    h = g.grid16(-half, -half, 2 * half + 1, 2 * half + 1)
+    lo, hi = float(h.min()) / 65536.0, float(h.max()) / 65536.0
+    room = STORED_HALF - STORED_ROOM
+    if hi - lo > 2 * room:
+        raise ValueError(f'{place}: the ground spans {hi - lo:.0f} m in the window, a block stores {2 * STORED_HALF:.0f} m')
+    y = min(max(float(math.floor(g.height(0.0, 0.0) + 0.5)), math.ceil(hi - room)), math.floor(lo + room))
+    return Place(RANGE_MAP, pack.sites[site]['id'], place, e0, n0, float(y), g.hash, tuple(g.col), tuple(g.row))
 
 
 # ------------------------------------------------------------------------------------------------ the whole
@@ -463,6 +539,9 @@ def fmb_problems(data: bytes) -> list[str]:
         if not (tri[:, 0] == a).all() or not (tri[:, 1] == a + 1).all() or not (tri[:, 2] == a + per).all() \
                 or not (tri[:, 3] == a + per + 1).all() or not (tri[:, 4] == a + per).all() or not (tri[:, 5] == a + 1).all():
             out.append(f'FMB: leaf {lf.index} is not cut along B-C')
+        m = lf.meshes[0]
+        if (m.grid[2:4], m.weight_count, m.layermap_count, m.grid[6]) != ((3, 1), 3, streamworld_layers.LISTS, 0x404):
+            out.append(f'FMB: leaf {lf.index} has not the roads\' three splat cells and every layer list')
     if sorted(xs) != [CELL * i for i in range(SAMPLES)]:
         out.append('FMB: the vertex columns are not the 4 m grid from 0')
     return out
@@ -577,11 +656,14 @@ def range_assets(root: str) -> dict[str, bytes]:
     files = {'MAP/' + name.replace(source, RANGE_MAP): data for name, data in pool.items()}
     # Terrain shaders resolve colour and normals by *map* stem, including LODs.
     rab = mdb.rab_read(stock(source + '.RAB'))
-    layers = {source.lower()+suffix for suffix in ('_color.dds', '_normal.dds', '_color.lod.dds', '_normal.lod.dds')}
+    ours = streamworld_layers.textures()
+    layers = {source.lower()+suffix for suffix in ours}
     for entry in rab.files:
         if entry.name.lower() in layers:
             layers.remove(entry.name.lower())
-            entry.name = RANGE_MAP.lower() + entry.name[len(source):]
+            suffix = entry.name[len(source):].lower()
+            entry.name = RANGE_MAP.lower() + suffix
+            entry.stored = mdb.cmpl_compress(ours[suffix])
     if layers:
         raise ValueError(f'Missing terrain layers: {sorted(layers)}')
     files['MAP/'+RANGE_MAP+'.RAB'] = mdb.rab_write(rab)
@@ -598,3 +680,14 @@ def install_range(root: str) -> list[str]:
     written = book.put_files(OWNER, files)
     book.release(OWNER, sorted(previous - {ledger.key(p) for p in files}), writer=True)
     return written
+
+
+def range_problem(root: str) -> str | None:
+    """Why the installed test range cannot run a streamed-world check (None: it can): its map's files are not this build's."""
+    path = os.path.join(root, 'Mods', 'MAP', RANGE_MAP + '.STREAM')
+    try:
+        with open(path, 'rb') as f:
+            count = parse_stream(f.read()).count
+    except (OSError, ValueError) as e:
+        return f'{path}: {e}; install the test range from this checkout first (testrange/gen.py)'
+    return None if count == POOL else f'{path}: {count} blocks, this build has {POOL}; install the test range again (testrange/gen.py)'

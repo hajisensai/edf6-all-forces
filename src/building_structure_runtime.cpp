@@ -11,21 +11,25 @@
 //  - a group that cannot move (no movable collision binding) breaks in place instead.
 #include "building_structure_runtime.h"
 #include "blast_effects.h"
+#include "building_blast_push.h"
 #include "building_index.h"
 #include "building_motion_runtime.h"
 #include "building_sync.h"
+#include "building_wreck_group.h"
 #include "host_settings.h"
 #include "online_authority.h"
 #include "room_pack.h"
 #include "terrain_destruct_logic.h"
 #include "edf_layout.h"
 #include "edf/patch.h"
+#include "map_spawn.h"
 #include "memory.h"
 #include "objref.h"
 #include "config.h"
 #include "netprobe.h"
 #include "plugin_log.h"
 #include "scene.h"
+#include "streamworld_props.h"
 #include "gpufx/gpufx.h"
 #include "gpufx/gpufx_layers.h"
 #include <algorithm>
@@ -55,7 +59,7 @@ constexpr std::size_t kPartsPerFrame=24;     // parts handed to CrashModel in on
 constexpr ULONGLONG kDebrisWaitMs=3000;      // a part breaking in place waits at most this long for room
 constexpr float kGravity=14.7f;              // building_voxel_motion.h: EDF world gravity
 constexpr float kImpactSeconds=0.08f;        // the time an impact's impulse acts over (J / tau)
-constexpr float kStoreyBand=4.f;             // shatter mode: a falling block comes down in bands this high
+constexpr float kStoreyBand=4.f;             // shatter mode: a falling block comes down in bands this high (a storey)
 constexpr float kWeightKg=500.f;             // a DSTR weight (occupied voxel m^3) in kg, for the effects' sizes
 using Damage=void(__fastcall*)(Byte*,Byte*);
 using Decision=bool(__fastcall*)(Byte*,Byte*);
@@ -72,6 +76,7 @@ bool quakeReady=false;
 // Set only around one 0x1432E0 call (Event::Remove); nothing shared is written: the request takes its own copy.
 thread_local const buildingmotion::CrashPose* crashPose=nullptr;
 thread_local const void* queuedParams=nullptr;
+thread_local std::uint32_t queuedGroup=0;   // the wreck group of the building the request in hand is for (building_wreck_group.h)
 thread_local const buildingmotion::DebrisMotion* activeMotion=nullptr;
 template<class T> struct ScopedPointer {
     const T*& slot;
@@ -79,8 +84,53 @@ template<class T> struct ScopedPointer {
     ScopedPointer(const T*& target,const T* value) noexcept : slot(target),saved(target) {slot=value;}
     ~ScopedPointer() noexcept {slot=saved;}
 };
+std::atomic<bool> traced{false};
+bool Traced() noexcept { return Cfg().debug || traced.load(std::memory_order_relaxed); }
 buildingmotion::DebrisQueue debris;
 std::mutex debrisLock;
+
+// The probe's trace (TraceBuildingCollapse; not ini Debug: every piece, every frame): each CrashModel of ours followed for
+// kWatchMs from its making, so a run's log says where a storey's speed came from (its start, or a jump on a later frame).
+// CrashModel +0x240..+0x248: a vector of shared_ptr<piece> (0x12C2C0 starts each one's body from it; +0x228, which the
+// spawn line counts, holds no bodies: read as pieces it never gave a line); piece +8: its body's wrapper.
+constexpr std::size_t kCrashPieces=0x240,kPieceBody=0x8;
+constexpr std::size_t kBodyPosition=0x11b15b0,kBodyVelocity=0x11b1300,kBodyMass=0x11b13d0,kBodyFilter=0x11b1240;
+constexpr ULONGLONG kWatchMs=4000;
+constexpr std::size_t kWatchPieces=4,kMostWatched=32;
+// The stock's own budget for debris (docs/building-collapse-re.md §2.2) as the two lines of the trace say it: over it the stock makes a
+// part's CrashModel of nothing, or sinks the pieces that lie there.
+float DebrisLoad() noexcept { return At<float>(image,kDebrisLoad); }
+struct Watched { WeakRef crash;ULONGLONG since=0; };
+std::vector<Watched> watched;
+void WatchDebris(void* crash) {
+    if(!traced.load(std::memory_order_relaxed) || watched.size()>=kMostWatched)return;
+    Watched w;w.crash=ObjRef::Of(crash);w.since=GameMs();
+    watched.push_back(std::move(w));
+}
+void TraceDebris() {
+    if(watched.empty())return;
+    const auto now=GameMs();
+    watched.erase(std::remove_if(watched.begin(),watched.end(),[&](const Watched& w){
+        return now-w.since>kWatchMs || !objref::ExistsHeld(w.crash.Ref());}),watched.end());
+    for(const auto& w:watched) {
+        const auto* crash=static_cast<const Byte*>(w.crash.Obj());
+        if(!Readable(crash,kCrashPieces+16))continue;
+        const auto* begin=At<const Byte*>(crash,kCrashPieces);
+        const auto count=static_cast<std::size_t>(At<const Byte*>(crash,kCrashPieces+8)-begin)/16;
+        for(std::size_t k=0;k<(std::min)(count,kWatchPieces) && Readable(begin+16*k,16);++k) {
+            const auto* piece=At<const Byte*>(begin+16*k,0);
+            void* body=Readable(piece,kPieceBody+8) ? At<void*>(piece,kPieceBody) : nullptr;
+            if(!Readable(body,0x108) || !At<const Byte*>(body,0x100))continue;
+            using Vector=const float*(__fastcall*)(void*);
+            const float* p=reinterpret_cast<Vector>(image+kBodyPosition)(body);
+            const float* v=reinterpret_cast<Vector>(image+kBodyVelocity)(body);
+            const float kg=reinterpret_cast<float(__fastcall*)(void*)>(image+kBodyMass)(body);
+            const unsigned filter=reinterpret_cast<std::uint32_t(__fastcall*)(void*)>(image+kBodyFilter)(body);
+            if(p && v)Log("BUILDING PIECE crash=%p piece=%zu body=%p t=%llu y=%.2f at=(%.2f,%.2f) v=(%.2f,%.2f,%.2f) kg=%.0f filter=%08x load=%.0f",crash,k,
+                          body,now-w.since,p[1],p[0],p[2],v[0],v[1],v[2],kg,filter,DebrisLoad());
+        }
+    }
+}
 
 // The ctor is delayed. Match the actual copy in the queue, never the closest placement or the preceding frame.
 void* __fastcall CopyDebrisInit(void* dst,const void* src) {
@@ -89,6 +139,7 @@ void* __fastcall CopyDebrisInit(void* dst,const void* src) {
     const auto* pose=queuedParams==src ? crashPose : nullptr;
     std::lock_guard<std::mutex> lock(debrisLock);
     debris.Copy(dst,pose ? pose->moved : nullptr,pose ? &pose->motion : nullptr);
+    BuildingWreckQueue(dst,queuedGroup);
     return result;
 }
 void* __fastcall SpawnDebris(void* manager,const float* matrix,void* params) {
@@ -98,34 +149,90 @@ void* __fastcall SpawnDebris(void* manager,const float* matrix,void* params) {
         std::lock_guard<std::mutex> lock(debrisLock);
         motion=debris.Take(params,matrix);
     }
-    ScopedPointer<buildingmotion::DebrisMotion> scope(activeMotion,motion.Moving() ? &motion : nullptr);
-    return reinterpret_cast<Spawn>(image+0x112010)(manager,matrix,params);
+    ScopedPointer<buildingmotion::DebrisMotion> scope(activeMotion,motion.Ours() ? &motion : nullptr);
+    if(Traced()) {
+        // What the native's own start would come from (0x12CAFD): the area hit's centre and radius, or its direction.
+        const auto* p=static_cast<const Byte*>(params);
+        const bool ok=Readable(p,0x1b4);
+        const auto c=ok ? At<Vec3>(p,0xa0) : Vec3{},d=ok ? At<Vec3>(p,0xb0) : Vec3{};
+        Log("BUILDING DEBRIS start type=%u flags=0x%x hit=(%.1f,%.1f,%.1f) r=%.2f dir=(%.2f,%.2f,%.2f) ours=%d v=(%.2f,%.2f,%.2f) w=(%.2f,%.2f,%.2f)",
+            ok ? At<unsigned>(p,0x90) : 0u,ok ? At<unsigned>(p,0x94) : 0u,c.x,c.y,c.z,ok ? At<float>(p,0x98) : 0.f,d.x,d.y,d.z,
+            motion.Ours() ? 1 : 0,motion.velocity.x,motion.velocity.y,motion.velocity.z,motion.omega.x,motion.omega.y,motion.omega.z);
+    }
+    const std::uint32_t group=BuildingWreckTake(params);
+    const BuildingWreckScope wreck(group);
+    void* const made=reinterpret_cast<Spawn>(image+0x112010)(manager,matrix,params);
+    // The CrashModel made (0x1112F0 -> ctor 0x12C2C0): its pieces' vector +0x228..+0x230, 16 bytes each
+    // (docs/building-collapse-re.md §2). None means the stock destruction showed nothing of the part.
+    if(Traced()) {
+        const auto* crash=static_cast<const Byte*>(made);
+        const long long pieces=Readable(crash,0x238) ? (At<const Byte*>(crash,0x230)-At<const Byte*>(crash,0x228))/16 : -1;
+        Log("BUILDING DEBRIS spawn at=(%.1f,%.1f,%.1f) crash=%p pieces=%lld group=%u load=%.0f live=%d",matrix ? matrix[12] : 0.f,matrix ? matrix[13] : 0.f,
+            matrix ? matrix[14] : 0.f,made,pieces,group,DebrisLoad(),At<int>(image,kDebrisPieces));
+        if(pieces>0)WatchDebris(made);
+    }
+    return made;
 }
 using SetMotion=void(__fastcall*)(void*,const float*);
-void ApplyDebrisVelocity(void* body,const float* velocity,Vec3 inherited,SetMotion write) {
-    const Vec3 sum=Vec3{velocity[0],velocity[1],velocity[2]}+inherited;
-    alignas(16) const float out[]={sum.x,sum.y,sum.z,velocity[3]};
-    write(body,buildingmotion::Finite(sum) ? out : velocity);
+// Ours in place of the native's, never on top: its start speeds are a look (0x13B490: 20..30 m/s away from any blast,
+// whatever the piece weighs), what a part of ours does next is its own motion and the blast's push (building_blast_push.h).
+void WriteDebris(const char* what,void* body,const float* stock,Vec3 value,SetMotion write) {
+    alignas(16) const float out[]={value.x,value.y,value.z,stock[3]};
+    write(body,out);
+    if(Traced())Log("BUILDING DEBRIS %s body=%p stock=(%.2f,%.2f,%.2f) written=(%.2f,%.2f,%.2f)",what,body,stock[0],stock[1],stock[2],
+                    value.x,value.y,value.z);
 }
 void __fastcall DebrisSpin(void* body,const float* velocity) {
     auto write=reinterpret_cast<SetMotion>(image+0x11b1760);
     if(!activeMotion){write(body,velocity);return;}
-    ApplyDebrisVelocity(body,velocity,activeMotion->omega,write);
+    WriteDebris("spin",body,velocity,activeMotion->Angular({velocity[0],velocity[1],velocity[2]}),write);
 }
 void __fastcall DebrisVelocity(void* body,const float* velocity) {
     auto write=reinterpret_cast<SetMotion>(image+0x11b18f0);
     if(!activeMotion){write(body,velocity);return;}
     using Position=const float*(__fastcall*)(void*);
     const float* p=reinterpret_cast<Position>(image+0x11b15b0)(body);
-    ApplyDebrisVelocity(body,velocity,activeMotion->VelocityAt({p[0],p[1],p[2]}),write);
+    WriteDebris("velocity",body,velocity,activeMotion->Linear({velocity[0],velocity[1],velocity[2]},{p[0],p[1],p[2]}),write);
 }
+// 0x118CD0 (`list` is the MapMgr: +0x10 mapb, +0x18 mapo) points the request's InitParam +0x68 at the record's entry of
+// the mapo +0x50 table (mapo + [mapo+0x50] + record*0xC, 0x118D91..0x118DAE), never checking the record against the map;
+// the CrashModel ctor keeps it at +0x2B0 (0x12C7D6) and its only reader, 0x13A520 from 0x136A4C, takes the entry's +4 /
+// +8 (a list of 8-byte links and its count, indexed by each piece's +0x28) as the pieces' neighbours. A streamed object's
+// record is past the map's (the map's records + its slot): the entry would be whatever follows the table. Such a request
+// gets an entry with no links instead (count 0: 0x13A674 skips every piece, as for a stock record with none).
+constexpr std::size_t kMgrMapb=0x10,kMapbRecordCount=0x24,kMgrCrashList=0x188,kRequestParams=0x60,kParamsNeighbours=0x68;
+alignas(8) const std::uint32_t kNoNeighbours[3]{};
+void PastMapRecord(Byte* list,std::uint32_t record,std::size_t queuedBefore) {
+    const Byte* mapb=At<Byte*>(list,kMgrMapb);
+    if(!Readable(mapb,kMapbRecordCount+4) || record<At<std::uint32_t>(mapb,kMapbRecordCount))return;
+    // The request is the list's last node (inserted before the head, 0x118F45..0x118F56): node +0x10 the request.
+    if(At<std::size_t>(list,kMgrCrashList+8)!=queuedBefore+1)return;
+    const Byte* head=At<Byte*>(list,kMgrCrashList);
+    const Byte* node=Readable(head,0x10) ? At<Byte*>(head,8) : nullptr;
+    const Byte* request=Readable(node,0x18) ? At<Byte*>(node,0x10) : nullptr;
+    Byte* params=Readable(request,kRequestParams+8) ? At<Byte*>(request,kRequestParams) : nullptr;
+    if(Readable(params,kParamsNeighbours+8))Put<const void*>(params,kParamsNeighbours,kNoNeighbours);
+}
+std::uint32_t WreckGroupOf(std::uint32_t record) noexcept;
+// drawn_ms: since the building was last drawn. The map's step makes no CrashModel of a request whose building stands but was
+// not drawn for a second (0x12359F, mapspawn::DrawnAgoMs): out of the view a collapse has dust and no pieces, as in stock.
 void __fastcall CrashRequest(Byte* list,std::uint32_t record,void* owner,const float* matrix,void* params,unsigned char final) {
+    const std::uint32_t outer=queuedGroup;
+    queuedGroup=WreckGroupOf(record);
     const auto queue=[&](const float* transform) {
         ScopedPointer<void> scope(queuedParams,crashPose && transform==crashPose->moved ? params : nullptr);
+        const std::size_t before=At<std::size_t>(list,kMgrCrashList+8);
         reinterpret_cast<CrashRequestFn>(image+kCrashRequest)(list,record,owner,transform,params,final);
+        PastMapRecord(list,record,before);
     };
+    if(Traced()) {
+        const auto* object=Readable(owner,8) ? At<const Byte*>(owner,0) : nullptr;
+        Log("BUILDING DEBRIS request record=%u final=%d moved=%d drawn_ms=%d",record,final,crashPose ? 1 : 0,
+            Readable(object,0x198) ? mapspawn::DrawnAgoMs(At<const void*>(object,0x190)) : -1);
+    }
     if(crashPose)crashPose->Enqueue(matrix,params,queue);
     else queue(matrix);
+    queuedGroup=outer;
 }
 
 // A model whose installed parts do not match the loaded placement (Event::Attach). Its placements loaded from then on
@@ -147,6 +254,20 @@ void Reject(const std::shared_ptr<const terraindig::Destruct>& map,const buildin
     Log("BUILDING record=%u: %s; this model is left to the native from its next load",record,why);
 }
 
+// The building's model under a record: the map's DSTR placement (every part laid out), or a streamed prop's storeys
+// (streamworld_props.h: its first `built` parts laid out, the ones above fell before it was laid out again). Any thread.
+struct Found { const buildingdata::Model* model=nullptr; std::size_t built=0; };
+Found ModelOf(const std::shared_ptr<const terraindig::Destruct>& map,unsigned record) noexcept {
+    if(const auto* m=map ? map->buildings.Find(record) : nullptr)return {m,m->parts.size()};
+    StreamPropBuilding b;
+    if(StreamPropBuildingOf(record,b) && b.model && b.built<=b.model->parts.size())return {b.model,b.built};
+    return {};
+}
+// The group of a building whose parts we let go one by one; any other keeps the native's group per CrashModel (0).
+std::uint32_t WreckGroupOf(std::uint32_t record) noexcept {
+    return ready.load() && ModelOf(currentMap ? currentMap() : nullptr,record).model ? BuildingWreckGroup(record) : 0u;
+}
+
 // The shared MAPO descriptors of one placement's model through its Preload_Structure ctor (0x157580), see
 // buildingdata::PreloadPhase: the body mode (0x0102 for every non-independent body) from 0x157686 so 0x156E40/0x158D40
 // partition the records and file their draw slots in it; the authored mode from 0x15797A so 0x157B70 keeps
@@ -159,11 +280,12 @@ void Reject(const std::shared_ptr<const terraindig::Destruct>& map,const buildin
 bool ApplyPreloadModes(Byte* preload,bool separate,buildingdata::PreloadPhase phase) noexcept {
     const auto map=currentMap ? currentMap() : nullptr;
     const auto record=At<std::uint32_t>(preload,0x3c);
-    const auto* model=map ? map->buildings.Find(record) : nullptr;
+    const auto found=ModelOf(map,record);
+    const auto* model=found.model;
     if(!ready.load() || !model)return false;
     if(separate && Rejected(map,model))separate=false;
     auto* entry=At<Byte*>(preload,0x18);
-    const auto count=model->sourceModes.size();
+    const auto count=found.built;
     bool ok=Readable(entry,12) && At<std::uint32_t>(entry,8)==count;
     auto* slots=ok ? entry+At<std::int32_t>(entry,4) : nullptr;
     ok=ok && Readable(slots,count*4);
@@ -245,7 +367,10 @@ struct Pending {
     buildingdata::Fragment fragment;
     ULONGLONG dueMs=0,sinceMs=0;
     Vec3 velocity{};
+    std::uint64_t fall=0;   // the bands of one Schedule, `band` from the lowest (buildingdata::ReleaseBands)
+    std::size_t band=0;
 };
+std::uint64_t falls=0;
 std::unordered_map<unsigned,Collapse> collapses;
 std::vector<Pending> pending;
 Collapse& CollapseOf(unsigned record,const buildingdata::Model& model) {
@@ -291,6 +416,7 @@ struct Event {
     // The part owner and normalized ordinal for this placement; valid only inside native Damage().
     Byte* preload=nullptr;
     const buildingdata::Model* model=nullptr;
+    std::size_t built=0;              // the model's parts laid out (0..built-1; a streamed prop's fallen storeys above)
     std::vector<Byte*> native;
     const Byte* records=nullptr;            // the placement's record table (stride kRecord)
     std::vector<std::uint32_t> partOf;      // ...and the part each of them is (kNoPart: none of the installed ones)
@@ -314,8 +440,10 @@ struct Event {
         preload=At<Byte*>(object,0x190);
         if(!Readable(preload,0x328))return;
         map=currentMap();
-        const auto* candidate=map ? map->buildings.Find(At<unsigned>(preload,0x3c)) : nullptr;
+        const auto found=ModelOf(map,At<unsigned>(preload,0x3c));
+        const auto* candidate=found.model;
         if(!candidate || Rejected(map,candidate))return;
+        built=found.built;
         if(const char* why=Match(*candidate)) {
             native.clear();present.clear();partOf.clear();
             Reject(map,candidate,At<unsigned>(preload,0x3c),why);
@@ -323,19 +451,20 @@ struct Event {
         }
         model=candidate;
     }
-    // null when every installed part has exactly one live record of this placement; else what differs.
+    // null when every installed part has exactly one live record of this placement; else what differs. The parts past
+    // `built` are not laid out: no record, never present.
     const char* Match(const buildingdata::Model& candidate) {
         Byte* entry=At<Byte*>(object,0x1b8);
-        if(!Readable(entry,0x1c) || At<int>(entry,8)!=static_cast<int>(candidate.parts.size()))return "descriptor count differs";
+        if(!Readable(entry,0x1c) || At<int>(entry,8)!=static_cast<int>(built))return "descriptor count differs";
         Byte* descriptors=entry+At<int>(entry,4);
-        if(!Readable(descriptors,candidate.parts.size()*4))return "descriptors unreadable";
+        if(!Readable(descriptors,built*4))return "descriptors unreadable";
         Byte* table=At<Byte*>(preload,0x310);
         const auto count=At<std::size_t>(preload,0x320);
         if(count>8192 || !Readable(table,count*kRecord))return "records unreadable";
         records=table;partOf.assign(count,kNoPart);
         native.assign(candidate.parts.size(),nullptr);
         present.assign(native.size(),0);
-        const auto ordinals=DescriptorIndex(descriptors,native.size());
+        const auto ordinals=DescriptorIndex(descriptors,built);
         for(std::size_t i=0;i<count;++i) {
             Byte* rec=table+i*kRecord;
             Byte* desc=At<Byte*>(rec,0x110);
@@ -360,7 +489,8 @@ struct Event {
                 if(reports++<16)Log("BUILDING live collision with hidden draw record=%u part=%u",Record(),k);
             }
         }
-        if(std::find(native.begin(),native.end(),nullptr)!=native.end())return "a part has no record";
+        if(std::find(native.begin(),native.begin()+static_cast<std::ptrdiff_t>(built),nullptr)!=native.begin()+static_cast<std::ptrdiff_t>(built))
+            return "a part has no record";
         return nullptr;
     }
     // The part the native record `rec` is (kNoPart: the root's, or no installed part's).
@@ -402,13 +532,28 @@ struct Event {
         }
         buildingnet::Group own;
         if(matrix && !moving && BuildingGroupState(object,static_cast<unsigned>(id),own))moving=&own;
-        const auto motion=moving && !moving->sleeping ?
-            buildingmotion::DebrisMotion::Of(moving->centre,moving->velocity,moving->angles,moving->spin) : buildingmotion::DebrisMotion{};
+        // How its pieces go on: with a loose group, as the group moves; blown off, by the explosion model's push for its
+        // mass as well. A direct hit on a standing part (no area) alone keeps the native's small start (0x13BB20).
+        const auto* world=matrix ? matrix : reinterpret_cast<const float*>(object+0x60);
+        const auto& part=model->parts[id];
+        const float radius=At<float>(gdi,0x58);
+        buildingmotion::DebrisMotion motion{};
+        if((moving || radius>0) && Readable(world,64)) {
+            if(moving)motion=buildingmotion::DebrisMotion::Of(moving->centre,moving->velocity,moving->angles,moving->spin);
+            if(moving && moving->sleeping)motion.velocity=motion.omega={};
+            const auto burst=At<Vec3>(gdi,0x30);
+            const float centre[3]={burst.x,burst.y,burst.z};
+            motion=buildingblast::MotionOf({V(part.lo),V(part.hi),V(part.centre),part.mass},world,motion,burst,
+                                           radius>0 ? BlastModelAirRadius(centre,radius) : 0.f);
+            if(Traced())Log("BUILDING BREAK record=%u part=%zu t=%.0f r=%.2f loose=%d v=(%.2f,%.2f,%.2f) w=(%.2f,%.2f,%.2f)",Record(),id,
+                            part.mass*blastfx::kPartDensity*0.001,radius,moving ? 1 : 0,motion.velocity.x,motion.velocity.y,motion.velocity.z,
+                            motion.omega.x,motion.omega.y,motion.omega.z);
+        }
         present[id]=0;changed=dirty=true;
         ForgetBuildingPart(object,static_cast<unsigned>(id));
-        const buildingmotion::CrashPose pose{reinterpret_cast<const float*>(object+0x60),matrix,V(model->parts[id].centre),motion};
+        const buildingmotion::CrashPose pose{reinterpret_cast<const float*>(object+0x60),motion.owned ? world : matrix,V(part.centre),motion};
         {
-            ScopedPointer<buildingmotion::CrashPose> scope(crashPose,matrix ? &pose : nullptr);
+            ScopedPointer<buildingmotion::CrashPose> scope(crashPose,pose.moved ? &pose : nullptr);
             reinterpret_cast<Release>(image+kRelease)(object,&hit,native[id],false,false);
         }
         BuildingCollisionRemoved(Record(),model->parts[id],matrix ? matrix : reinterpret_cast<const float*>(object+0x60));
@@ -463,13 +608,20 @@ struct Event {
         const std::uint32_t seed=(Record()*2654435761u)^(fragment.parts.front()*40503u);
         const float height=(std::max)(0.f,fragment.centre[1]);
         const ULONGLONG crack=impact ? ULONGLONG{150} : (std::min)(ULONGLONG{400},150+seed%151+static_cast<ULONGLONG>((std::min)(100.f,height*4.f)));
+        ++falls;
         for(std::size_t b=0;b<bands.size();++b) {
-            Pending p;p.record=Record();p.owner=ObjRef::Of(object);p.fragment=std::move(bands[b]);p.velocity=velocity;
-            p.dueMs=now+crack+(b ? (std::min)(ULONGLONG{600},ULONGLONG{150}*b) : 0);p.sinceMs=p.dueMs;
+            Pending p;p.fall=falls;p.band=b;p.record=Record();p.owner=ObjRef::Of(object);p.fragment=std::move(bands[b]);p.velocity=velocity;
+            p.dueMs=now+crack+buildingdata::BandDelayMs(b,bands.size());p.sinceMs=p.dueMs;
             for(auto k:p.fragment.parts)state.reserved[k]=1;
             Fx(0,p.fragment,0);
-            if(Cfg().debug)Log("BUILDING CRACK record=%u parts=%zu band=%zu/%zu tips=%d due=+%llums",Record(),
-                               p.fragment.parts.size(),b+1,bands.size(),p.fragment.tips,p.dueMs-now);
+            if(Traced()) {
+                // y: the band's lowest point in the building's frame (pylib/building_shots.py collapse: the bands of a
+                // group go lowest first)
+                float low=(std::numeric_limits<float>::max)();
+                for(auto k:p.fragment.parts)low=(std::min)(low,model->parts[k].lo[1]);
+                Log("BUILDING CRACK record=%u parts=%zu band=%zu/%zu tips=%d due=+%llums y=%.2f",Record(),
+                    p.fragment.parts.size(),b+1,bands.size(),p.fragment.tips,p.dueMs-now,low);
+            }
             pending.push_back(std::move(p));
         }
     }
@@ -505,16 +657,17 @@ struct Event {
         if(DetachBuildingGroup(object,*model,f,native,still,options)) {
             changed=dirty=true;
             if(!ShatterMode())Fx(1,f,0);
-            if(Cfg().debug)Log("BUILDING RELEASE record=%u parts=%zu tips=%d %s",Record(),f.parts.size(),f.tips,
+            if(Traced())Log("BUILDING RELEASE record=%u parts=%zu tips=%d %s",Record(),f.parts.size(),f.tips,
                                ShatterMode() ? "shatter" : "rigid");
             return true;
         }
         // It cannot move (no movable collision binding): the native breaks it where it stands.
         if(!force && !BuildingDebrisRoom(f.parts.size()))return false;
         Hit hit{0,0,gdi};
-        for(auto k:f.parts)Remove(k,hit);
+        const buildingnet::Group rest{};
+        for(auto k:f.parts)Remove(k,hit,nullptr,&rest);
         Fx(1,f,0);
-        if(Cfg().debug)Log("BUILDING RELEASE record=%u parts=%zu in place",Record(),f.parts.size());
+        if(Traced())Log("BUILDING RELEASE record=%u parts=%zu in place",Record(),f.parts.size());
         return true;
     }
     bool Standing() const { return Standing(Still()); }
@@ -572,8 +725,7 @@ struct Finishing {
         ExcludeMovingBuildingParts(object,native);
         // A visual attachment can keep drawing after its last support falls.
         // Never manufacture an additional physical wreck for it during native finalization.
-        const auto map=currentMap();
-        const auto* model=map ? map->buildings.Find(At<unsigned>(At<Byte*>(object,0x190),0x3c)) : nullptr;
+        const auto* model=ModelOf(currentMap ? currentMap() : nullptr,At<unsigned>(At<Byte*>(object,0x190),0x3c)).model;
         if(model)for(std::size_t k=0;k<native.size();++k)if(model->VisualOnly(k))native[k]=0;
     }
     bool Ours(const Byte* descriptor) {
@@ -598,11 +750,10 @@ void __fastcall AddWreckPiece(Byte* context,void* transform,Byte* descriptor,voi
 // removes everything in a single operation (including a guest replaying a foundation change).
 void RemovedFoundation(Byte* object) {
     const auto map=currentMap ? currentMap() : nullptr;
-    if(!map)return;
     const auto* preload=At<Byte*>(object,0x190);
     if(!Readable(preload,0x40))return;
     const auto record=At<unsigned>(preload,0x3c);
-    const auto* model=map->buildings.Find(record);
+    const auto* model=ModelOf(map,record).model;
     if(!model)return;
     buildingdata::Part bounds{};
     bool any=false;
@@ -638,7 +789,7 @@ void FinishEvent(Event& e) {
     e.Publish(buildingnet::kFoundation,Hit{-1,0,e.gdi});
 }
 
-// The held hits of one building since its last HOLD line (debug log only).
+// The held hits of one building since its last HOLD line (Traced only).
 struct Held { ULONGLONG ms=0;unsigned hits=0;float sum=0,most=0; };
 std::unordered_map<unsigned,Held> holds;
 void LogHold(unsigned record,std::size_t part,float amount,unsigned flags,float hp,float full,Byte* object,const Byte* gdi) {
@@ -667,6 +818,13 @@ void __fastcall DamageHook(Byte* object,Byte* damage) {
         FinishEvent(e);
         e.KeepDurability();
     }
+    if(Traced() && At<float>(damage,0x58)>0.0f) {   // an explosion's, whatever came of it
+        const Byte* p=At<Byte*>(object,0x190);
+        Log("BUILDING HIT record=%u damage=%.1f flags=0x%x radius=%.2f hits=%llu managed=%s hp=%.0f/%.0f destroyed=%d changed=%d",
+            Readable(p,0x40) ? At<unsigned>(p,0x3c) : 0u,At<float>(damage,0x50),At<unsigned short>(damage,0x60),At<float>(damage,0x58),
+            static_cast<unsigned long long>(At<std::uint64_t>(damage,0x88)),!e.initialized ? "not asked" : e.model ? "yes" : "no",
+            At<float>(object,0x19c),At<float>(object,0x198),At<Byte>(object,0x188),e.changed ? 1 : 0);
+    }
     firing=outer;
 }
 
@@ -693,7 +851,7 @@ void __fastcall PartHit(Byte* object,Hit* hit,Byte* part,bool cascade,bool final
                     // Contacts without damage (bodies brushing the wall, zero-damage hits) are held silently. Beam
                     // weapons hit every frame for a fraction of a point each (the NPCs' laser rifles, about 0.3): one
                     // line a building a second, with what was held since the last one.
-                    if(Cfg().debug && amount>0)
+                    if(Traced() && amount>0)
                         LogHold(firing->Record(),k,amount,flags,At<float>(object,0x19c),At<float>(object,0x198),object,hit->damage);
                     return;
                 }
@@ -756,6 +914,22 @@ bool __fastcall RootDecision(Byte* object,Byte* gdi) {
     return !standing;
 }
 
+// Slot 16 (0x1432A0) picks how slot 13 (0x142E70) takes a hit: true, part by part (each struck part through 0x1432E0,
+// here PartHit); false, the root path 0x1267A0 (charge the HP, 0x126EF0, then slot 14 for the whole). The native answer
+// is "the hit missed the root record (Preload +0x300)", and false when there is no root at all. A generated building
+// (tools/streamworld_props_buildings.py: one part a storey, no map.mapo entry name) has no root: left native, every hit
+// takes the root path, nothing goes part by part until the HP is gone, and then slot 14 frees only the parts the blast
+// touched (the rest vanish with the object, no CrashModel: no debris). A managed building without a root is all parts,
+// so every hit goes part by part, as one off a stock building's root does.
+using PartPath=bool(__fastcall*)(Byte*,Byte*);
+constexpr size_t kPartPath=0x1432A0;
+bool __fastcall PartPathHook(Byte* object,Byte* gdi) {
+    const Byte* preload=At<Byte*>(object,0x190);
+    if(Readable(preload,0x308) && !At<Byte*>(preload,0x300) && currentMap &&
+       ModelOf(currentMap(),At<unsigned>(preload,0x3c)).model)return true;
+    return reinterpret_cast<PartPath>(image+kPartPath)(object,gdi);
+}
+
 bool __fastcall FanoutDecision(Byte* object,Byte* gdi) {
     if((finishing && finishing->object==object) || (firing && firing->object==object && firing->gdi==gdi && firing->partial))return false;
     return reinterpret_cast<Decision>(image+kDecision)(object,gdi);
@@ -786,6 +960,12 @@ bool Record(Byte* object,unsigned& value) {
     value=At<unsigned>(preload,0x3c);return true;
 }
 bool LockBuilding(unsigned record,Strong& out) {
+    // A streamed prop is not in MapMgr+0x140: its object is streamworld_props' (already the MapObject_Base).
+    if(StreamPropObject(record,out.object,out.control)) {
+        unsigned id;
+        if(Record(out.object,id) && id==record)return true;
+        return false;   // out's destructor drops the reference
+    }
     static std::unordered_map<unsigned,std::size_t> slots;
     static const Byte* lastArray=nullptr;
     static ULONGLONG scanned=0;
@@ -867,10 +1047,33 @@ bool BuildingModeInEffect() noexcept {
 }
 bool BuildingHooksReady() noexcept { return ready.load(); }
 bool BuildingShatterMode() noexcept { return ShatterMode(); }
-std::size_t BuildingModelParts(std::uint32_t record) noexcept {
+std::size_t BuildingModelParts(std::uint64_t id) noexcept {
+    if(id>>63)return StreamPropStoreys(id&~kStreamedBuilding);
+    if(!id || id>0x100000000ull)return 0;
     const auto map=currentMap ? currentMap() : nullptr;
-    const auto* model=map ? map->buildings.Find(record) : nullptr;
+    const auto* model=map ? map->buildings.Find(static_cast<std::uint32_t>(id-1)) : nullptr;
     return model ? model->parts.size() : 0;
+}
+std::uint64_t BuildingId(std::uint32_t record) noexcept {
+    StreamPropBuilding b;
+    if(StreamPropBuildingOf(record,b))return kStreamedBuilding|b.id;
+    return std::uint64_t{record}+1;
+}
+bool BuildingRecord(std::uint64_t id,std::uint32_t& record) noexcept {
+    if(id>>63)return StreamPropRecordOf(id&~kStreamedBuilding,record);
+    if(!id || id>0x100000000ull)return false;
+    record=static_cast<std::uint32_t>(id-1);
+    return true;
+}
+void TraceBuildingCollapse(bool on) noexcept { traced.store(on,std::memory_order_relaxed);if(!on)watched.clear(); }
+bool BuildingCollapseTraced() noexcept { return traced.load(std::memory_order_relaxed); }
+std::size_t BuildingCollapseStates() noexcept { return collapses.size(); }
+
+void BuildingRecordGone(std::uint32_t record) noexcept {
+    collapses.erase(record);
+    holds.erase(record);
+    BuildingWreckGone(record);
+    pending.erase(std::remove_if(pending.begin(),pending.end(),[&](const Pending& p){return p.record==record;}),pending.end());
 }
 
 void FinishMovingBuilding(Byte* object,Byte* gdi) noexcept {
@@ -899,7 +1102,8 @@ bool BuildingStruck(Byte* object,std::uint32_t ordinal,Vec3 point,Vec3 direction
     const auto result=buildingdata::ImpactLoad(*e.model,attached,state.broken,state.ground,ordinal,load,
                                                Cfg().buildingBearingStrength,Cfg().buildingCrushRatio);
     if(result.crush) {
-        e.Remove(ordinal,impact.hit);
+        const buildingnet::Group rest{};
+        e.Remove(ordinal,impact.hit,nullptr,&rest);
     } else if(!result.broken.empty()) {
         for(auto k:result.broken)state.broken[k]=1;
         // What gives way moves on with the shared momentum of the falling group and what it carried.
@@ -969,9 +1173,11 @@ bool ReplayBuildingShatter(const buildingnet::Group& pose,std::uint32_t seed,std
     removed.clear();
     Strong ref;
     if(!LockBuilding(pose.record,ref) || At<Byte>(ref.object,0x188))return false;
-    const auto map=currentMap ? currentMap() : nullptr;
-    const auto* model=map ? map->buildings.Find(pose.record) : nullptr;
-    if(!model || !ApplyBuildingPose(pose,ref.object,*model,true))return false;
+    const auto found=ModelOf(currentMap ? currentMap() : nullptr,pose.record);
+    if(!found.model)return false;
+    buildingnet::Group here=pose;   // only the parts laid out here (a streamed prop's fallen storeys are not)
+    here.parts.erase(std::remove_if(here.parts.begin(),here.parts.end(),[&](std::uint32_t k){return k>=found.built;}),here.parts.end());
+    if(here.parts.empty() || !ApplyBuildingPose(here,ref.object,*found.model,found.built,true))return false;
     buildingnet::Break b;b.flags=1;b.direction={0,-1,0};
     ImpactBuffer impact(b);
     Event e{};e.object=ref.object;e.gdi=impact.gdi;
@@ -1023,6 +1229,7 @@ bool PlayCollapseFx(std::uint32_t record,int kind,Vec3 pos,float ground,float we
     fx.footprint[0]=footX;fx.footprint[1]=footZ;
     fx.speed=speed;fx.yaw=yaw;
     gpufx::QueueCollapse(fx);
+    if(Traced())Log("BUILDING FX record=%u kind=%d at=(%.1f,%.1f,%.1f) mass=%.0f speed=%.1f",record,kind,pos.x,pos.y,pos.z,fx.mass,speed);
     // A hard landing shakes the ground near it, every 0.25 s at most for one building.
     if(kind==2 && (!state.quakeMs || now-state.quakeMs>=250) && weight*speed>=200.f) {
         state.quakeMs=now;
@@ -1045,6 +1252,7 @@ void ReplayBuildingCollapseFx(const buildingnet::Fx& f) noexcept {
 }
 
 void BuildingCollapseTick() noexcept {
+    TraceDebris();
     if(pending.empty())return;
     if(InSession() && !buildingnet::Authoritative()) {   // the room's host decides from now on
         pending.clear();
@@ -1052,8 +1260,16 @@ void BuildingCollapseTick() noexcept {
         return;
     }
     const auto now=GameMs();
+    std::vector<buildingdata::QueuedBand> queued;
+    for(const auto& p:pending)queued.push_back({p.fall,p.dueMs,p.band});
+    std::vector<std::size_t> release;
+    buildingdata::ReleaseBands(queued,now,release);
     std::vector<Pending> due,later;
-    for(auto& p:pending)(p.dueMs<=now ? due : later).push_back(std::move(p));
+    for(std::size_t k=0,next=0;k<pending.size();++k) {
+        const bool mine=next<release.size() && release[next]==k;
+        next+=mine ? 1 : 0;
+        (mine ? due : later).push_back(std::move(pending[k]));
+    }
     pending.clear();
     std::stable_sort(due.begin(),due.end(),[](const Pending& a,const Pending& b){return a.record<b.record;});
     for(std::size_t at=0;at<due.size();) {
@@ -1073,6 +1289,7 @@ void ResetBuildingCollapse() noexcept {
         std::lock_guard<std::mutex> lock(debrisLock);
         debris.Clear();
     }
+    watched.clear();
     pending.clear();
     collapses.clear();
     holds.clear();
@@ -1135,9 +1352,12 @@ bool ReplayBuildingBreak(const buildingnet::Break& b) noexcept {
 bool ReplayBuildingGroup(const buildingnet::Group& g) noexcept {
     Strong ref;
     if(!LockBuilding(g.record,ref))return false;
-    const auto map=currentMap ? currentMap() : nullptr;
-    const auto* model=map ? map->buildings.Find(g.record) : nullptr;
-    return model && ApplyBuildingPose(g,ref.object,*model);
+    const auto found=ModelOf(currentMap ? currentMap() : nullptr,g.record);
+    if(!found.model)return false;
+    // A streamed prop laid out again after its upper storeys fell: the host's rows of those have nothing left here.
+    buildingnet::Group here=g;
+    here.parts.erase(std::remove_if(here.parts.begin(),here.parts.end(),[&](std::uint32_t k){return k>=found.built;}),here.parts.end());
+    return here.parts.empty() || ApplyBuildingPose(here,ref.object,*found.model,found.built);
 }
 
 bool ApplyBuildingGroundChange(std::uint32_t record,const std::vector<std::uint8_t>& before,
@@ -1168,7 +1388,7 @@ bool ApplyBuildingGroundChange(std::uint32_t record,const std::vector<std::uint8
 
 bool InstallBuildingStructure(BuildingMap map) noexcept {
     static constexpr unsigned char positionHead[]={0x48,0x83,0xec,0x28,0x48,0x8b,0x81,0x00,0x01,0x00,0x00,0x8b,0x91,0xf0,0,0,0};
-    if(!Matches(0x11b15b0,positionHead,sizeof positionHead) || !InstallBuildingMotion())return false;
+    if(!Matches(0x11b15b0,positionHead,sizeof positionHead) || !InstallBuildingWreckGroups() || !InstallBuildingMotion())return false;
     bool changed=false;
     if(!edf::RedirectCall(image+0x157686,image+0x151460,reinterpret_cast<void*>(&PreloadBodyModes),changed) ||
        !edf::RedirectCall(image+0x15797A,image+0x156e40,reinterpret_cast<void*>(&PreloadBuildRecords),changed) ||
@@ -1186,7 +1406,8 @@ bool InstallBuildingStructure(BuildingMap map) noexcept {
     quakeReady=Matches(kQuake,quake,sizeof quake);
     if(!quakeReady)Log("BUILDING Quake 0x%zx does not match: collapses do not shake the screen",kQuake);
     currentMap=map;
-    ready=PatchVtableSlot(reinterpret_cast<void**>(image+kTable)+13,image+kDamage,reinterpret_cast<void*>(&DamageHook));
+    ready=PatchVtableSlot(reinterpret_cast<void**>(image+kTable)+16,image+kPartPath,reinterpret_cast<void*>(&PartPathHook)) &&
+          PatchVtableSlot(reinterpret_cast<void**>(image+kTable)+13,image+kDamage,reinterpret_cast<void*>(&DamageHook));
     return ready.load();
 }
 }

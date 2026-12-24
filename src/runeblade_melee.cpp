@@ -53,6 +53,7 @@
 #include "soldier_factory.h"
 #include "weapon_equip.h"
 #include "edf/patch.h"
+#include "origin_shift.h"
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -114,6 +115,22 @@ Local me;
 struct RemoteRing { bool used=false; int slot=-1; rb::RingFlight flight; };
 rb::Queue<64> remoteQ;
 RemoteRing rings[kRemoteRings];
+// The room's origin moved: the positions kept here over a frame move with it.
+OriginShiftHook originShift([](const float* off) noexcept {
+    const auto move=[off](rb::V3& p) noexcept { p=rb::Add(p,{off[0],off[1],off[2]}); };
+    const auto flight=[&move](rb::RingFlight& r) noexcept {
+        if(!r.Flying())return;
+        move(r.from);
+        if(r.stopped>=0)move(r.stop);
+    };
+    for(rb::V3& at:me.markAt)move(at);
+    for(rb::V3& at:me.ringCutAt)move(at);
+    me.m.startY+=off[1];
+    flight(me.m.ring);
+    for(auto& e:me.q.e)if(e.used)move(e.s.from);
+    for(auto& e:remoteQ.e)if(e.used)move(e.s.from);
+    for(RemoteRing& r:rings)if(r.used)flight(r.flight);
+});
 
 void* PlayerOfSlot(int slot) noexcept {
     unsigned char ref[32];
@@ -603,7 +620,7 @@ void ResetNet() noexcept {
 
 plugin_net::Channel RuneBladeMeleeNetChannel() noexcept {
     plugin_net::Channel c;
-    c.name="runeblade melee";c.magic=zwrb::kMagic;c.version=zwrb::kVersion;
+    c.local=true;c.name="runeblade melee";c.magic=zwrb::kMagic;c.version=zwrb::kVersion;
     c.minSize=zwrb::kWire;c.maxSize=zwrb::kWire;
     c.receive=&Receive;c.update=&Update;c.reset=&ResetNet;
     return c;

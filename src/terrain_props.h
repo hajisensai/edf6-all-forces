@@ -25,5 +25,8 @@ bool Install() noexcept;   // after InstallTerrainDestruct's hooks; false: nothi
 bool Ready() noexcept;
 // Each request's result in `out` (same order).
 void Remove(const std::vector<Request>& requests,std::vector<Result>& out) noexcept;
+// What the FMBs grew that owns the body `body` (its index in the world), by the game's own table of them: "tree" or "small_object"
+// and its root (the scene's coordinates). nullptr: none of theirs (or no such table now, or not installed).
+const char* GrownOf(std::uint32_t body,float* root) noexcept;
 }  // namespace terrainprops
 }  // namespace crew

@@ -12,6 +12,7 @@
 #include <cstring>
 #include "plugin_log.h"
 #include "netprobe.h"
+#include "origin_shift.h"
 
 namespace crew {
 namespace {
@@ -92,6 +93,15 @@ struct In {
 In in[kMaxPeers+1]{};
 gravity_net::GrabInbox inbox;
 int logs=0;
+// The room's origin moved: the grabs held, in flight and waiting to be sent, both ways, with it.
+OriginShiftHook originShift([](const float* off) noexcept {
+    const auto target=[off](gravity::Target& t) noexcept { if(t.lastAtMs)AddOffset(t.lastAt,off); };
+    if(out.holding){target(out.t);gravity_net::MoveGrab(out.hold,off);}
+    for(int i=0;i<out.queued;++i)gravity_net::MoveGrab(out.queue[i],off);
+    if(out.flight.on){target(out.flight.t);gravity_net::MoveGrab(out.flight.g,off);}
+    for(In& r:in){target(r.t);target(r.flight);}
+    inbox.MoveOrigin(off);
+});
 
 // Whether peer `p`'s grab wins over this machine's on the same thing: a host's over its guests', else the lower PUID's
 // (every machine ranks the two the same way).
@@ -186,6 +196,12 @@ void Steer(In& r,const gravity_net::Grab& g,ULONGLONG now) noexcept {
 }  // namespace
 
 namespace gravity::net {
+bool Held(const void* object) noexcept {
+    const ULONGLONG now=GameMs();
+    for(std::uint32_t p=1;object && netReady && p<=peerCount;++p)
+        if((in[p].found && in[p].t.obj.obj==object && inbox.Holding(p,now)) || (in[p].flight && in[p].flight.obj.obj==object))return true;
+    return false;
+}
 bool Hold(const Target& t,const unsigned char* by,const float* hit,const float* a,const float* b,const float* goal,
           const float* goalVel) noexcept {
     if(!InSession() || !t || !by || !goal)return true;
@@ -304,7 +320,7 @@ void GravityNetworkJoined(std::uint32_t) noexcept { if(out.holding)out.sentFrame
 
 plugin_net::Channel GravityNetChannel() noexcept {
     plugin_net::Channel c;
-    c.name="gravity";c.magic=gravity_net::kGrabMagic;c.version=gravity_net::kVersion;
+    c.local=true;c.name="gravity";c.magic=gravity_net::kGrabMagic;c.version=gravity_net::kVersion;
     c.minSize=c.maxSize=gravity_net::kGrabWire;c.takesState=&gravity_net::GrabState;
     c.receive=&ReceiveGravityNetwork;c.update=&UpdateGravityNetwork;c.reset=&ResetGravityNetwork;c.joined=&GravityNetworkJoined;
     return c;

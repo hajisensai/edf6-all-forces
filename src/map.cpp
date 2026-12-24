@@ -65,6 +65,7 @@
 #include "combined_arms.h"
 #include "vecmath.h"
 #include "lazy_rows.h"
+#include "origin_shift.h"
 #include <Xinput.h>
 #include <algorithm>
 #include <vector>
@@ -313,10 +314,16 @@ float GroundAt(float x,float z,float y) noexcept {
     return MapGroundNear(x,z,y,&h) ? h : y;
 }
 // The view's bounds (map_cam.h Keep): the map's real ground (playarea.h: its walls stand kVoidMargin inside where a map
-// ray still finds ground; the physics square until the measure is in), widened to hold the player (`me`).
+// ray still finds ground; the physics square until the measure is in), widened to hold the player (`me`). A streamed map's is
+// kWideView round the player (its world is tens of km a side: world.h WideWorld), and goes with them.
 mapcam::Bounds ViewBounds(const float* me) noexcept {
     const PlayArea a=MapPlayArea();
     const float out=a.ground ? area::kVoidMargin : 0.0f;
+    if(WideWorld() && me && std::isfinite(me[0]+me[2])) {
+        constexpr float kWideView=6000.0f;
+        return mapcam::Around(mapcam::Bounds{{std::fmax(a.lo[0]-out,me[0]-kWideView),std::fmax(a.lo[1]-out,me[2]-kWideView)},
+                                             {std::fmin(a.hi[0]+out,me[0]+kWideView),std::fmin(a.hi[1]+out,me[2]+kWideView)}},me);
+    }
     return mapcam::Around(mapcam::Bounds{{a.lo[0]-out,a.lo[1]-out},{a.hi[0]+out,a.hi[1]+out}},me);
 }
 // The top of the fixed world under (x, z) (the camera stays over it: a ridge, a building's roof, a bridge, a cave's roof
@@ -865,6 +872,25 @@ StockView stockView{};
 struct ShownView { float eye[3],look[3]; stepfresh::Step at; };
 ShownView shownView{};
 SRWLOCK stockLock=SRWLOCK_INIT;
+
+// The room's origin moved: the view, the marks kept between two gathers and the camera's own with it (origin_shift.h); the
+// ground's cache is on a grid of the old origin: dropped. The kept stock matrix goes back into a camera moved as well.
+OriginShiftHook originShift([](const float* off) noexcept {
+    if(game.open)AddOffset(game.view.focus,off);
+    for(int i=0;i<game.count;++i){AddOffset(game.unit[i].pos,off);game.unit[i].ground+=off[1];}
+    for(int i=0;i<game.dots;++i)AddOffset(game.dot[i].pos,off);
+    for(auto& c:cells)c=Cell{};
+    cellsUsed=0;
+    AcquireSRWLockExclusive(&lock);
+    if(pose.open){AddOffset(pose.eye,off);AddOffset(pose.look,off);}
+    ReleaseSRWLockExclusive(&lock);
+    if(camSide.shown){AddOffset(camSide.eye,off);AddOffset(camSide.look,off);}
+    if(camSide.haveStock)AddOffset(camSide.stock+12,off);   // its row 3: the eye
+    AcquireSRWLockExclusive(&stockLock);
+    if(stockView.at)AddOffset(stockView.eye,off);
+    if(shownView.at){AddOffset(shownView.eye,off);AddOffset(shownView.look,off);}
+    ReleaseSRWLockExclusive(&stockLock);
+});
 
 void Camera(unsigned char* cam,std::uint64_t generation) noexcept {
     if(camSide.shown && camSide.cam!=cam)return;   // another camera (a second local player's): the map is not its

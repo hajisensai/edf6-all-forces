@@ -3,17 +3,47 @@
 // parked under it; this moves them under whatever needs ground (the player, the player's vehicle, the shells' landing
 // points, other modules' foci), gives each the base ground plus the edit table's craters (render and collision one
 // surface), and takes the map's blasts that land on them. No STREAM file: the map is not streamed (one log line), the
-// rest of the plugin as before. No origin shift yet: the blocks live inside the physics
-// world (world.h HavokHalf). The host orders edits through TDIG.
+// rest of the plugin as before. The blocks live inside the physics world (world.h HavokHalf); on the
+// open map the host moves the room's origin with the players (docs/streamworld-re.md §14). The host orders edits through TDIG.
 #pragma once
 #include "playarea.h"
 #include <cstddef>
 #include <cstdint>
+#include <string>
+#include <vector>
 
 namespace crew {
 // terrain_destruct.cpp's hooks hand these on (one chain for the map's pieces):
 // the map's preload (any thread): `name` the map's upper-case name, `dir` the game's folder.
 void StreamWorldMapLoading(const wchar_t* dir,const wchar_t* name) noexcept;
+// A real place (docs/streamworld-data.md §4.10): a script names AF_PLACE_<ID>, a map with no files of its own but its STREAM;
+// the script's PreloadMap and Map are given its base map (AF_STREAM_RANGE: one pool on disk for every place) instead
+// (streamworld.cpp StreamWorldRedirect). While that PreloadMap runs this is the place's map name, else empty.
+std::wstring StreamWorldPlaceLoading();
+// Whether the map last loaded is streamed (its STREAM read): what the physics world's size goes by (world.h BigWorldForMap).
+bool StreamWorldStreams() noexcept;
+// The creep probe's (creep_probe.h): the origin asked (x, z) m on from where it is, whole blocks, by the room's own way; done at the next
+// tick. False: this map's origin does not move, or a player would stand outside the box there. `ask` false: only whether it could.
+bool StreamWorldProbeOrigin(double x,double z,bool ask) noexcept;
+// The base ground under the edit table at a world point, m: a real place's own, or the test range's. Game thread.
+double StreamWorldBaseGround(double x,double z) noexcept;
+// Whether the soldier rides a vehicle (the game's own ride; not human +0x380 0x80, which the map's command view sets on one on foot too).
+bool StreamWorldAboard(const unsigned char* human) noexcept;
+// The living units and players the last tick saw (world, their feet) and what players ride, but not this machine's own player while on
+// foot. Game thread.
+// `object`: the one it is, this tick's (null: the last whole look's place only). `player`: somebody plays it, on this machine or another:
+// a player's soldier, or the vehicle one is aboard.
+struct StreamBody { double x=0,y=0,z=0; unsigned char* object=nullptr; bool player=false; };
+const std::vector<StreamBody>& StreamWorldBodies() noexcept;
+// Whether `name` (upper case) is a real place's map.
+bool StreamWorldIsPlace(const wchar_t* name) noexcept;
+// The loaded place's objects are not what the installer wrote (StreamWorldPropsMapLoading): the hash the room compares this
+// machine's ground by is no longer the others', so the host refuses its digs and states.
+void StreamWorldObjectsBad() noexcept;
+// The real places' data installed, one number for the room (terrain_destruct.cpp's fingerprint): every Mods\MAP\*.STREAM and
+// *.PROPS / *.PACKS file and the sizes of what the lists name, and the tables of the height and the surface pack (PackFingerprint; their payloads are checked when a place
+// loads). 0: none.
+std::uint64_t StreamWorldDataFingerprint(const wchar_t* dir);
 // A Preload_Fmex attached (slot 0, loader threads): true when it is one of the pool's blocks (the dig leaves it alone).
 bool StreamWorldFmexAttached(unsigned char* fmex) noexcept;
 // A Preload_Fmex destroyed (slot 2): its chunks drawn from themselves again, forgotten.

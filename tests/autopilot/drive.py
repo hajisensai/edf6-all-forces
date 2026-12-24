@@ -49,6 +49,13 @@ that cannot show it, fails. --audible (install, run, and every script that goes 
                            or --cmd "probe heap N" with --cycle (what was allocated from the Nth cycle's way out on
                            and is still alive at each later one, by call path: tests/autopilot/heap_probe.cpp; every
                            cycle also logs MEMMAP / HEAPS, where the commit sits)
+                           or --cmd "probe swshift mode=ABC d=2000 n=6 [wait=10]" (in the test range: EDF6VehicleCrew
+                           places a parked tank, then shifts both Havok worlds and the game side +d / -d, one SWSHIFT
+                           line a sample: src/streamworld_shift.cpp; the whole run is streamworld_shift_run.py)
+                           or --cmd "probe swobj [n=4 d=200 models=ab thread=both]" (in the test range: EDF6VehicleCrew
+                           places map buildings mid-mission the map load's way, checks, hits, removes and places them
+                           again, one SWOBJ line a step: src/streamworld_objects.cpp; the whole run is
+                           streamworld_objects_run.py)
           --loadout FILE   the run's forced loadout: FILE copied as <plugins>/EDF6TestRange.loadout.ini (read by the
                            installed EDF6VehicleCrew at the player's creation; the file must not exist already, and
                            is removed again afterwards), e.g. tests/autopilot/loadouts/airraider_grape.ini
@@ -61,6 +68,7 @@ that cannot show it, fails. --audible (install, run, and every script that goes 
                            byte for byte afterwards (repeatable)
           --ini KEY=VALUE  KEY set in EDF6VehicleCrew.ini [VehicleCrew] for the run, the ini put back afterwards
           --audible        the run plays its sound (default: silent, checked at the end); ask the user first
+          --normal-priority  the game at normal priority, no higher (default: below normal)
           --hq             the mission's pack and row made current, then the HQ (sortie) menu itself instead of the
                            mission: SECONDS there (its pictures with --shots), quit the same way; the HQ menu as stock
                            (--ini AutoSortiePrep=0 added: the plugin would open 出击准备 over it), unless
@@ -608,25 +616,33 @@ def ini_text_with(raw: bytes, settings: tuple[str, ...]) -> bytes:
 # The game below normal priority (the user, 2026-11-28: 「测试 ... 还会把我的电脑弄得很卡」): a bench of thousands of
 # enemies keeps every core busy, the desktop and the editor take them back whenever they want them. On an idle machine
 # the game's throughput is the same; a run's A/B halves alternate in one launch (perfrun's stay legs), so both see the
-# same machine. perfrun.py --normal-priority keeps the game normal. This holds only with this machine's offline work
+# same machine. --normal-priority (perfrun.py, bigworld_run.py, drive.py) has the game normal. This holds only with this machine's offline work
 # (check.py, selftest, build.cmd) really idle and off the game's cores (pylib/checklock.py gentle): a check that only
 # claimed idle priority ran normal beside it and starved it (2026-12-01, live run 4); and the driver's
 # THREAD_PRIORITY_IDLE workers in the game are at priority 1 whatever this class is, so raising it would not feed them.
 BELOW_NORMAL = True
 
 
-def below_normal(pid: int) -> None:
-    """EDF6.exe `pid` in BELOW_NORMAL_PRIORITY_CLASS (its threads' own relative priorities kept)."""
+CLASSES = {0x4000: 'below normal', 0x20: 'normal', 0x40: 'idle', 0x8000: 'above normal', 0x80: 'high', 0x100: 'realtime'}
+priority = ''   # what the game last started was found at, read back from it (a run's result says it)
+
+
+def wanted_class() -> int:
+    """The game's priority class: below normal, or by --normal-priority normal, never above it."""
+    return 0x4000 if BELOW_NORMAL else 0x20
+
+
+def set_priority(pid: int) -> str:
+    """EDF6.exe `pid` in wanted_class() (its threads' own relative priorities kept): set either way, since it starts in what its
+    starter runs at. The class it is at then, in words."""
     k = ctypes.windll.kernel32
-    h = k.OpenProcess(0x0200, False, pid)   # PROCESS_SET_INFORMATION
+    h = k.OpenProcess(0x0200 | 0x1000, False, pid)   # PROCESS_SET_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION
     if not h:
-        print(f'below normal priority: EDF6.exe {pid} not opened (error {k.GetLastError()}), left normal')
-        return
+        return f'unknown (EDF6.exe not opened, error {k.GetLastError()})'
     try:
-        if k.SetPriorityClass(h, 0x4000):
-            print(f'EDF6.exe {pid} below normal priority')
-        else:
-            print(f'below normal priority: refused (error {k.GetLastError()}), left normal')
+        set_ = k.SetPriorityClass(h, wanted_class())
+        why = '' if set_ else f' (setting {CLASSES[wanted_class()]} refused, error {k.GetLastError()})'
+        return CLASSES.get(k.GetPriorityClass(h), 'unknown') + why
     finally:
         k.CloseHandle(h)
 
@@ -642,8 +658,9 @@ def launch(game: str) -> gamelaunch.Game:
         hide(hwnd)
         user32.SetForegroundWindow(before)
     started = gamelaunch.launch(game, on_window=off_screen)
-    if BELOW_NORMAL:
-        below_normal(started.pid)
+    global priority
+    priority = set_priority(started.pid)
+    print(f'EDF6.exe {started.pid} at {priority} priority')
     print('window', hex(started.hwnd), f'off screen (EDF6.exe {started.pid}, started by {gamelaunch.LAUNCHER})')
     return started
 
@@ -1236,9 +1253,9 @@ def run_options(argv: list[str]) -> tuple[list[str], dict]:
     tour: dict = {'missions': [], 'count': 20, 'stay': 20.0, 'loadouts': []}
     i = 0
     while i < len(argv):
-        if argv[i] in ('--hq', '--audible', '--cycle-reboot'):
+        if argv[i] in ('--hq', '--audible', '--normal-priority', '--cycle-reboot'):
             if argv[i] != '--cycle-reboot':
-                options[argv[i][2:]] = True
+                options[argv[i][2:].replace('-', '_')] = True
             else:
                 cycle_reboot = True
             i += 1
@@ -1380,6 +1397,8 @@ def command_main(argv: list[str]) -> int:
         command(game, ' '.join(argv[1:]))
     elif cmd == 'run':
         args, options = run_options(argv[1:])
+        global BELOW_NORMAL
+        BELOW_NORMAL = not options.pop('normal_priority', False)
         difficulty = int(args[1]) if len(args) > 1 else 1
         tour = options.pop('tour', None)
         result: dict = {'entered': 0, 'error': None}

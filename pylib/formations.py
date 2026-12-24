@@ -91,13 +91,23 @@ def budget(tier, players=1, difficulty=1.0):
 # Only the variable groups draw from the wave budget. Scripted bosses and
 # generators retain their mission triggers. Distribute the spare points by
 # weight after reserving one enemy per spawn. Difficulty is the EDF enum.
-def wave_counts(tier, groups, leader_cost=0):
+def wave_terms(tier, groups, leader_cost=0):
+    """GroupSize's arguments for each group."""
     costs = [THREAT[k] for k, _ in groups]
     total = sum(w for _, w in groups)
     if not total or min(w for _, w in groups) <= 0 or sum(costs) + leader_cost > .9 * BASE_POINTS[tier]:
         raise ValueError('Invalid wave weights or insufficient budget')
-    return [f'GroupSize({BASE_POINTS[tier]}, {sum(costs)+leader_cost}, {w}, {total * cost})'
-            for (_, w), cost in zip(groups, costs)]
+    return [(BASE_POINTS[tier], sum(costs) + leader_cost, w, total * cost) for (_, w), cost in zip(groups, costs)]
+
+
+def wave_counts(tier, groups, leader_cost=0):
+    return ['GroupSize({}, {}, {}, {})'.format(*t) for t in wave_terms(tier, groups, leader_cost)]
+
+
+def group_size(base, reserved, weight, divisor, players, difficulty):
+    """SCRIPT's GroupSize, for what looks at a script's waves from outside."""
+    points = base * (9 + difficulty) * (9 + players) // 100
+    return max(1, min(SWARM, 1 + int((points - reserved) * weight / divisor)))
 
 
 SCRIPT = f"""

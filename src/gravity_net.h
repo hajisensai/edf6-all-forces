@@ -28,6 +28,8 @@ void LetGo(const Target& t,const unsigned char* by) noexcept;
 // `mask` (gravity_logic.h kRadial*) what it moves on every machine alike.
 int Radial(const float* centre,float radius,float speed,const unsigned char* by,float scale=1.0f,
            unsigned char mask=::gravmath::kRadialEnemies) noexcept;
+// Whether another machine's player holds `object`, or a throw of theirs with no ID is being steered here (gravity::Holding knows this one's).
+bool Held(const void* object) noexcept;
 void Frame() noexcept;   // the shared tick, after gravity::Frame: the peers' grabs carried here
 void Reset() noexcept;   // a new mission
 }  // namespace crew::gravity::net

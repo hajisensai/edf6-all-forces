@@ -43,6 +43,7 @@
 #include "layout.h"
 #include "map.h"             // MapHoldsKeys
 #include "memory.h"
+#include "origin_shift.h"
 #include "online_authority.h"
 #include "plugin_net.h"      // RoomGeneration
 #include "object_net_transport.h"
@@ -101,6 +102,13 @@ Burst bursts[kMaxBursts];
 int burstCount=0;
 SRWLOCK lock=SRWLOCK_INIT;
 int fullSaid=0,droppedSaid=0,ownerGoneSaid=0,unreadySaid=0;
+// The room's origin moved: the positions kept here over a frame move with it.
+OriginShiftHook originShift([](const float* off) noexcept {
+    AcquireSRWLockExclusive(&lock);
+    for(Carrier& c:carriers)if(c.bullet)AddOffset(c.pos,off);
+    for(int i=0;i<burstCount;++i)AddOffset(bursts[i].at,off);
+    ReleaseSRWLockExclusive(&lock);
+});
 
 Carrier* Find(const void* b,const void* ctrl,bool make) noexcept {
     Carrier* empty=nullptr;

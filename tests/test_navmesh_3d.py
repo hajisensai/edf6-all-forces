@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import deque
 import os
+import struct
 import sys
 import tempfile
 import unittest
@@ -11,6 +12,7 @@ from unittest.mock import patch
 import numpy as np
 
 import edf6native
+import hkshape
 import import_navmesh
 import nvmd
 
@@ -344,6 +346,28 @@ class TileStitchTest(unittest.TestCase):
         self.assertEqual(rings, [[1, 2, 0, 4], [0, 2, 1, 3]])
         self.assertEqual(owners, [2, -1])
 
+    def test_no_face_has_many_sides(self) -> None:
+        """A wide face against forty narrow ones across the border, half of it a building's: cut, each part in its state, and
+        joined to all forty still."""
+        a = _tile(0, 0, [[(0, 0), (0, 20), (10, 20), (10, 0)], [(0, 20), (0, 40), (10, 40), (10, 20)]])
+        a['face_data'] = np.array([1, 2], dtype='<i4')
+        b = _tile(1, 0, [[(10, z), (10, z + 1), (20, z + 1), (20, z)] for z in range(40)])
+        nav = import_navmesh.assemble_tiles([a, b], import_navmesh.BakeConfig().resolved())
+        sec = nav.sections[0]
+        self.assertLessEqual(int(sec.poly_nverts.max()), import_navmesh.MAX_EDGES)
+        area = {1: 0., 2: 0.}
+        for start, k, state in zip(sec.poly_starts, sec.poly_nverts, sec.face_data):
+            x, z = sec.vertices[sec.edge_a[start:start + k]][:, (0, 2)].T.astype(float)
+            part = (np.dot(z, np.roll(x, -1)) - np.dot(x, np.roll(z, -1))) / 2
+            self.assertGreater(part, 0.)
+            area[int(state)] += part
+        self.assertAlmostEqual(area[1], 200., places=3)
+        self.assertAlmostEqual(area[2], 200., places=3)
+        self.assertEqual(len(nav.mesh_connections[0, 1]), 40)
+        self.assertEqual(_connection_mismatches(nav), [])
+        self.assertEqual(import_navmesh.components(sec.nfaces, sec.edge_face[sec.opposite >= 0],
+                                                   sec.edge_face[sec.opposite[sec.opposite >= 0]])[0], 1)
+
     def test_lot_along_seam_does_not_move_the_street(self) -> None:
         # 4.1 M515. The original half-cell tolerance captured a parallel
         # interior cut 6 cm away and folded a narrow face onto the tile border.
@@ -373,6 +397,34 @@ class TileStitchTest(unittest.TestCase):
 
 
 @unittest.skipIf(edf6native.lib() is None, 'edf6cmpl.dll not built')
+class FaceTreeTest(unittest.TestCase):
+    def test_a_level_at_a_time_is_the_tree_built_node_by_node(self) -> None:
+        def by_node(boxes):
+            data = bytearray()
+            centres = boxes.mean(axis=1)
+
+            def node(ids, parent):
+                lo, hi = boxes[ids, 0].min(axis=0), boxes[ids, 1].max(axis=0)
+                xyz = hkshape.encode_box(parent, (lo, hi))
+                split = len(ids) // 2
+                value = split if split else int(ids[0])
+                data.extend(xyz + struct.pack('<BH', (0x80 if split else 0) | (value >> 16), value & 0xffff))
+                if split:
+                    order = ids[np.argsort(centres[ids, int((hi - lo).argmax())], kind='stable')]
+                    box = hkshape.decode_box(parent, xyz)
+                    node(order[:split], box)
+                    node(order[split:], box)
+            node(np.arange(len(boxes)), np.stack([boxes[:, 0].min(axis=0), boxes[:, 1].max(axis=0)]))
+            return bytes(data)
+        r = np.random.default_rng(1)
+        for n in (1, 2, 3, 7, 64, 500, 901):
+            for grid, flat in ((False, False), (True, False), (True, True)):      # on a grid: ties; flat: an axis without size
+                lo = r.uniform(-2100, 2100, (n, 3)) * (1, 0 if flat else 0.03, 1)
+                lo = np.round(lo / 4) * 4 if grid else lo
+                boxes = np.stack([lo, lo + r.uniform(0, 30, (n, 3)) * (1, 0 if flat else 1, 1)], 1).astype('<f4')
+                self.assertEqual(import_navmesh.tree6(boxes)[1], by_node(boxes), (n, grid, flat))
+
+
 class NavMesh3DBakeTest(unittest.TestCase):
     def test_multi_story_stairs_and_bridge_connectivity(self) -> None:
         """Ground floor + stairs + upper floor spanning 2x2 tiles must be path-connected in 3D."""

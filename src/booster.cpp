@@ -38,6 +38,7 @@
 #include "jet_internal.h"   // FaultLog, BoosterSweep
 #include "plume_heat.h"
 #include "memory.h"
+#include "origin_shift.h"
 #include "smoke_trail.h"
 #include <cmath>
 #include <cstdint>
@@ -92,6 +93,11 @@ struct Carrier {               // a vehicle's flames (the name from when only th
     ULONGLONG burnerAt;
 };
 Carrier carriers[kMaxCarriers];
+// The streaming world moved the local origin: the boosters go on copying `m` until their craft's next frame writes it. The
+// exhausts' tracks stay as they are: the bone records they go with (exhaust_pose.h Carry) are of before the move as well.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(Carrier& c:carriers)if(c.v)for(Nozzle& z:c.n)if(z.obj)AddOffset(z.m+12,off);
+});
 bool sigOk=false,broken=false;
 
 // Make keeps the weak count until Drop/Reset. The use count and
@@ -536,7 +542,7 @@ bool smokeOk=false;
 // The emitter's node ring (core +0x128 the nodes, 0x70 bytes each, their position at +0x00; +0x138 how many it holds,
 // +0x140 how many are alive, +0x148 the oldest's index: 0x2F4C10 lays at (+0x148 + +0x140) mod +0x138).
 constexpr std::size_t kTrailNodes=0x128,kTrailCap=0x138,kTrailAlive=0x140,kTrailOldest=0x148,kTrailNode=0x70;
-struct Trail { unsigned char* obj; void* ctrl; bool checked; float wrote[3]; };
+struct Trail { unsigned char* obj; void* ctrl; bool checked; float wrote[3]; };   // wrote: in the object's own frame, as the nodes
 struct SmokeSet { const unsigned char* v; const void* ctrl; ULONGLONG seen; Trail t[kSmokeTrails]; };
 SmokeSet smokeSets[kSmokeSets];
 
@@ -641,6 +647,8 @@ void SmokeFrame(const unsigned char* v,bool on,ULONGLONG ms) noexcept {
         if(Cfg().debug && !t.checked)TrailCheck(t,v,i,m);
         alignas(16) float at[4],way[4];
         smoke::Emitter(m,at,way);
+        // The object is drawn through its matrix, which a move of the local origin (streamworld_shift.cpp) puts off the origin.
+        for(int k=0;k<3;++k)at[k]-=At<float>(t.obj,kPosition+static_cast<std::size_t>(k)*4);
         std::memcpy(t.obj+kTrailCore+0x50,at,16);std::memcpy(t.obj+kTrailCore+0x60,way,16);
         std::memcpy(t.wrote,at,12);
     }

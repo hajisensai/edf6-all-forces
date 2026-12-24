@@ -23,6 +23,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <deque>
+#include <vector>
 
 namespace crew::plugin_net {
 constexpr std::uint32_t kMaxPeers=1024;
@@ -44,7 +46,37 @@ struct Channel {
     // A state message (EDF6Coop sendState; plugin_net.h SendState) of this channel's that it takes: true for the kinds it
     // sends as state. nullptr: the channel sends none, and every state message of its magic is dropped.
     bool (*takesState)(const void* bytes,std::size_t size) noexcept=nullptr;
+    // Its messages carry positions of the game (local to the room's origin, OriginTag below): they are sent under the origin
+    // they were read in, and one of another origin is never taken as it stands.
+    bool local=false;
 };
+
+// The room's origin (streamworld_origin.h: a streamed map's, moved for the whole room at once) as a message carries it: a
+// machine takes the host's shift when it hears it, so for one way across the net two machines read the same position
+// differently. Once an origin was moved (epoch), every message of a `local` channel, and the support protocol's, goes with its
+// sender's in front (kOriginHead bytes: magic, run, epoch, x and z in blocks). A receiver:
+//  - of the same origin takes it;
+//  - behind the sender (the shift not heard yet) keeps it until it has moved (Stack::SetOrigin): a table sent to a peer that
+//    just joined is not lost;
+//  - ahead of it (or of another run) drops it: its positions are of a world that is gone. A message without one is of epoch 0.
+// The support protocol's are never dropped (a transaction would never end): it moves their positions (support_net.cpp).
+constexpr std::uint32_t kOriginMagic=0x474F4641u;   // "AFOG"
+constexpr std::size_t kOriginHead=20;
+constexpr std::size_t kHeldMost=512;                // messages kept for a shift not heard yet (a join's tables)
+struct OriginTag {
+    std::uint32_t run=0,epoch=0;
+    std::int32_t x=0,z=0;       // blocks of 1024 m
+};
+inline bool operator==(const OriginTag& a,const OriginTag& b) noexcept { return a.run==b.run && a.epoch==b.epoch && a.x==b.x && a.z==b.z; }
+// The message's own bytes, with the origin it came under (none in front: `tag` untouched). False: a head cut short.
+inline bool Unframe(const void*& bytes,std::size_t& size,OriginTag* tag) noexcept {
+    if(wire::HeadWord(bytes,size,0)!=kOriginMagic)return true;
+    if(size<=kOriginHead)return false;
+    tag->run=wire::HeadWord(bytes,size,1);tag->epoch=wire::HeadWord(bytes,size,2);
+    tag->x=static_cast<std::int32_t>(wire::HeadWord(bytes,size,3));tag->z=static_cast<std::int32_t>(wire::HeadWord(bytes,size,4));
+    bytes=static_cast<const unsigned char*>(bytes)+kOriginHead;size-=kOriginHead;
+    return tag->run!=0 && tag->epoch!=0;
+}
 
 // State messages (EDF6Coop ABI 2 sendState, net-5 2026-11-24): "the latest replaces the previous" under a key the sender
 // picks; never retransmitted, a receiver drops one not newer than the last it took of (sender, key). Their payload is the
@@ -298,6 +330,7 @@ public:
             registry_.ResetAll();      // before any channel's update of the new room
         }
         ready_=up;
+        if(step.forgetPeers)held_.clear();
         const auto sessionOf=[this,up](std::uint32_t p) noexcept -> std::uint64_t {
             if(!up || !p || p>room_.context.peerCount)return 0;
             return room_.peerSessions ? room_.peerSessions[p] : room_.peersReady ? 1u : 0u;
@@ -305,6 +338,8 @@ public:
         peers_.Downs(registry_,sessionOf,[this](std::size_t i,std::uint32_t p) noexcept {
             if(registry_.At(i).left)registry_.At(i).left(p);
         });
+        for(auto h=held_.begin();h!=held_.end();)h=sessionOf(h->peer) ? h+1 : held_.erase(h);   // a peer gone: its messages too
+        Replay(now);
         for(std::size_t i=0;i<registry_.Count();++i)if(registry_.At(i).update)registry_.At(i).update(c,now);
         peers_.Joins(registry_,up ? c.peerCount : 0,sessionOf,[this](std::size_t i,std::uint32_t p) noexcept {registry_.At(i).joined(p);});
         return step;
@@ -314,7 +349,42 @@ public:
     bool Receive(std::uint32_t peer,const char* puid,const void* bytes,std::size_t size,std::uint64_t now,bool state=false) noexcept {
         if(!bytes || size<4)return false;
         if(meter_)meter_(false,wire::HeadWord(bytes,size,0),size);
-        return registry_.Dispatch(peer,puid,bytes,size,now,state)!=Route::none;
+        const void* inner=bytes;
+        std::size_t length=size;
+        OriginTag tag{origin_.run,0,0,0};
+        if(!Unframe(inner,length,&tag))return true;
+        const Channel* c=registry_.Find(inner,length);
+        if(!c)return registry_.Dispatch(peer,puid,inner,length,now,state)!=Route::none;   // the support protocol's: its own
+        if(!c->local || tag==origin_ || (!tag.epoch && !origin_.epoch))return registry_.Dispatch(peer,puid,inner,length,now,state)!=Route::none;
+        const bool ahead=tag.epoch>origin_.epoch && (tag.run==origin_.run || !origin_.run);
+        if(!ahead || state || held_.size()>=kHeldMost){++staleOrigin_;return true;}
+        Held h;
+        h.peer=peer;h.tag=tag;
+        std::size_t n=0;
+        while(puid && n<kPuidChars && puid[n]){h.puid[n]=puid[n];++n;}
+        h.bytes.assign(static_cast<const unsigned char*>(inner),static_cast<const unsigned char*>(inner)+length);
+        held_.push_back(static_cast<Held&&>(h));
+        return true;
+    }
+    // This machine's game is in origin `o` from now on (streamworld: a run begun, a shift taken). What was kept for it is
+    // given to its channels at the next Update, what was kept for another is dropped then.
+    void SetOrigin(const OriginTag& o) noexcept { origin_=o; }
+    const OriginTag& Origin() const noexcept { return origin_; }
+    // Messages dropped: read in an origin that is not this machine's any more.
+    std::uint64_t StaleOrigin() const noexcept { return staleOrigin_; }
+    std::size_t HeldForOrigin() const noexcept { return held_.size(); }
+    // `bytes` under this machine's origin, for the transport: the size in `out`; 0: as it is (no shift yet, or a channel's
+    // that names no position). kMaxPayload cut short: 0 with *fits false (never sent as another origin's).
+    std::size_t Frame(const void* bytes,std::size_t size,unsigned char (&out)[kMaxPayload],bool* fits) const noexcept {
+        *fits=true;
+        if(!origin_.epoch || !bytes)return 0;
+        const Channel* c=registry_.Find(bytes,size);
+        if(c && !c->local)return 0;
+        if(size+kOriginHead>kMaxPayload){*fits=false;return 0;}
+        wire::Writer w(out,kOriginHead);
+        w.U32(kOriginMagic).U32(origin_.run).U32(origin_.epoch).U32(static_cast<std::uint32_t>(origin_.x)).U32(static_cast<std::uint32_t>(origin_.z));
+        std::memcpy(out+kOriginHead,bytes,size);
+        return size+kOriginHead;
     }
     // Every channel's reset (the room gone, a new mission's transport).
     void Reset() noexcept {
@@ -323,6 +393,7 @@ public:
         registry_.ResetAll();
         peers_.Reset();
         watch_.Reset();
+        held_.clear();
     }
     bool Ready() const noexcept { return ready_; }
     bool Host() const noexcept { return ready_ && room_.context.host; }
@@ -358,8 +429,22 @@ public:
         return sent;
     }
 private:
+    struct Held { std::uint32_t peer=0;OriginTag tag{};char puid[kPuidChars+1]{};std::vector<unsigned char> bytes; };
+    // The kept ones whose origin this machine has now, in the order they came; older ones dropped.
+    void Replay(std::uint64_t now) noexcept {
+        for(std::size_t left=held_.size();left;--left) {
+            Held h=static_cast<Held&&>(held_.front());
+            held_.pop_front();
+            if(h.tag==origin_)registry_.Dispatch(h.peer,h.puid,h.bytes.data(),h.bytes.size(),now,false);
+            else if(h.tag.epoch>origin_.epoch && (h.tag.run==origin_.run || !origin_.run))held_.push_back(static_cast<Held&&>(h));
+            else ++staleOrigin_;
+        }
+    }
     Registry registry_;
     Peers peers_;
+    OriginTag origin_{};
+    std::deque<Held> held_;
+    std::uint64_t staleOrigin_=0;
     Room room_{};
     bool ready_=false;
     // The room the joins and the channels' state are of (RoomWatch): a change (another epoch, host, roster size, this

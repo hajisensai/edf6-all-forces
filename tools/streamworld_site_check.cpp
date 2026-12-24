@@ -1,0 +1,122 @@
+// The real places' ground offline (src/streamworld_site.h), driven by tests/test_streamworld_site.py, which makes the pack and the
+// place files with the Python reference and compares:
+//   streamworld_site_check grid PACK STREAM GX GZ NX NZ STEP OUT   the ground at the 4 m grid points (GX + i*STEP, GZ + j*STEP),
+//                                                                  i64 2^-16 m, row by row; "loaded BYTES HASH" on stdout
+//   streamworld_site_check at PACK STREAM X Z [X Z ...]            Edits::Sample at world points, %.17g a line
+//   streamworld_site_check seams PACK STREAM BX BZ                 BuildBlock's samples of block (BX, BZ) and its east and north
+//                                                                  neighbours: the shared edges' largest difference
+//   streamworld_site_check up NODES W H PX PY NX NY OUT            Upsample (u16) on a raw u16 grid
+//   streamworld_site_check inflate IN SIZE OUT                     a zlib stream
+//   streamworld_site_check fingerprint PACK
+// Exit 0 done, 1 refused (the reason on stdout), 2 usage.
+#define _CRT_SECURE_NO_WARNINGS
+#include "streamworld_site.h"
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+
+namespace {
+using namespace crew::streamworld;
+std::vector<unsigned char> Slurp(const char* path) {
+    std::vector<unsigned char> b;
+    if(FILE* f=std::fopen(path,"rb")) {
+        std::fseek(f,0,SEEK_END);
+        b.resize(static_cast<std::size_t>(std::ftell(f)));
+        std::fseek(f,0,SEEK_SET);
+        if(std::fread(b.data(),1,b.size(),f)!=b.size())b.clear();
+        std::fclose(f);
+    }
+    return b;
+}
+bool Spill(const char* path,const void* p,std::size_t n) {
+    FILE* f=std::fopen(path,"wb");
+    if(!f)return false;
+    const bool ok=std::fwrite(p,1,n,f)==n;
+    return std::fclose(f)==0 && ok;
+}
+struct File {
+    FILE* f=nullptr;std::uint64_t size=0;
+    explicit File(const char* path) : f(std::fopen(path,"rb")) {
+        if(f){_fseeki64(f,0,SEEK_END);size=static_cast<std::uint64_t>(_ftelli64(f));}
+    }
+    ~File(){ if(f)std::fclose(f); }
+    File(const File&)=delete;
+    File& operator=(const File&)=delete;
+    site::Reader Read() { return [this](std::uint64_t off,std::size_t n,unsigned char* out) {
+        return f && _fseeki64(f,static_cast<long long>(off),SEEK_SET)==0 && std::fread(out,1,n,f)==n; }; }
+};
+int Refused(const std::string& why){std::printf("refused: %s\n",why.c_str());return 1;}
+}  // namespace
+
+int main(int argc,char** argv) {
+    const std::string cmd=argc>1 ? argv[1] : "";
+    const auto n=[&](int k){ return std::atoll(argv[k]); };
+    if(cmd=="inflate" && argc==5) {
+        const auto in=Slurp(argv[2]);
+        std::vector<unsigned char> out(static_cast<std::size_t>(n(3)));
+        if(!site::Inflate(in.data(),in.size(),out.data(),out.size()))return Refused("not a zlib stream of that size");
+        return Spill(argv[4],out.data(),out.size()) ? 0 : 2;
+    }
+    if(cmd=="up" && argc==10) {
+        const auto raw=Slurp(argv[2]);
+        const std::int32_t w=static_cast<std::int32_t>(n(3)),h=static_cast<std::int32_t>(n(4));
+        if(raw.size()!=static_cast<std::size_t>(w)*h*2)return 2;
+        std::vector<std::uint16_t> out;
+        for(long long y=0;y<n(8);++y)for(long long x=0;x<n(7);++x)
+            out.push_back(site::Upsample(reinterpret_cast<const std::uint16_t*>(raw.data()),w,h,n(5)+x,n(6)+y));
+        return Spill(argv[9],out.data(),out.size()*2) ? 0 : 2;
+    }
+    if(cmd=="fingerprint" && argc==3) {
+        File f(argv[2]);
+        std::uint64_t v=0;
+        if(!site::PackFingerprint(f.Read(),f.size,&v))return Refused("no EDWH tables");
+        std::printf("%016llX\n",static_cast<unsigned long long>(v));
+        return 0;
+    }
+    if(argc<4)return 2;
+    File pack(argv[2]);
+    const auto stream=Slurp(argv[3]);
+    StreamFile place;
+    const char* why="";
+    if(!ParseStream(stream.data(),stream.size(),place,&why) || place.kind!=kStreamPlace)return Refused(std::string("the place file: ")+why);
+    const auto t0=std::chrono::steady_clock::now();
+    const site::Loaded got=site::LoadSite(pack.Read(),pack.size,place.place);
+    if(!got.terrain)return Refused(got.why);
+    const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
+    if(cmd=="grid" && argc==10) {
+        std::vector<std::int64_t> out;
+        for(long long j=0;j<n(7);++j)for(long long i=0;i<n(6);++i)out.push_back(got.terrain->Grid16(n(4)+i*n(8),n(5)+j*n(8)));
+        std::printf("loaded %zu %016llX %.0f\n",got.bytes,static_cast<unsigned long long>(got.terrain->hash),ms);
+        return Spill(argv[9],out.data(),out.size()*8) ? 0 : 2;
+    }
+    Edits ed;
+    ed.SetBase(got.terrain);
+    if(cmd=="at") {
+        for(int k=4;k+1<argc;k+=2)std::printf("%.17g\n",ed.Sample(std::atof(argv[k]),std::atof(argv[k+1])));
+        return 0;
+    }
+    if(cmd=="seams" && argc==6) {
+        const BlockKey a{static_cast<std::int32_t>(n(4)),static_cast<std::int32_t>(n(5))};
+        BlockBuild b[3];
+        const auto t1=std::chrono::steady_clock::now();
+        BuildBlock(ed,a,place.place.originY,b[0]);
+        const double build=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t1).count();
+        BuildBlock(ed,{a.x+1,a.z},place.place.originY,b[1]);BuildBlock(ed,{a.x,a.z+1},place.place.originY,b[2]);
+        int worst=0,clamped=0;
+        for(int k=0;k<kSamples;++k) {
+            worst=std::max(worst,std::abs(b[0].q[static_cast<std::size_t>(k)*kSamples+kCells]-b[1].q[static_cast<std::size_t>(k)*kSamples]));
+            worst=std::max(worst,std::abs(b[0].q[static_cast<std::size_t>(kCells)*kSamples+k]-b[2].q[static_cast<std::size_t>(k)]));
+        }
+        double off=0;
+        for(int j=0;j<kSamples;++j)for(int i=0;i<kSamples;++i) {
+            const std::uint16_t q=b[0].q[static_cast<std::size_t>(j)*kSamples+i];
+            clamped+=q==0 || q==65535;
+            off=std::max(off,std::fabs(StoredLocal(q)+place.place.originY-ed.Sample(BlockOriginX(a)+i*kCell,BlockOriginZ(a)+j*kCell)));
+        }
+        std::printf("seam %d clamped %d stored %.4f build %.1f\n",worst,clamped,off,build);
+        return 0;
+    }
+    return 2;
+}

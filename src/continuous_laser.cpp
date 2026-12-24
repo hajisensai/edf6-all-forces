@@ -18,6 +18,7 @@
 #include "gpufx/gpufx.h"
 #include "gpufx/gpufx_shapes.h"
 #include "heli.h"
+#include "origin_shift.h"
 #include "memory.h"
 #include "plugin_log.h"
 #include "step_fresh.h"
@@ -61,6 +62,12 @@ struct Batch {
 };
 Batch pending,shown;
 SRWLOCK batchLock=SRWLOCK_INIT;
+// The room's origin moved: each beam's last pulse with it, or the next pulse is not matched to it.
+OriginShiftHook originShift([](const float* off) noexcept {
+    AcquireSRWLockExclusive(&streamLock);
+    if(tracks)for(auto& s:tracks->streams)if(s.last.at)AddOffset(s.last.pos,off);
+    ReleaseSRWLockExclusive(&streamLock);
+});
 std::atomic<bool> live{false};
 std::atomic<unsigned> sceneEpoch{1};
 thread_local unsigned proofEpoch=0;

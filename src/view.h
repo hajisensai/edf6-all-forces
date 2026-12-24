@@ -16,10 +16,10 @@ void ViewMapClip(bool on,float farClip,float nearClip) noexcept;
 // ViewDistance); past it only what has the far-render bit is drawn (jet_spawn.cpp FarRender).
 constexpr float kStockFarClip=1000.0f;
 // ViewDistance -1 (the default since 2026-10-10, the user: "改一下上限，改成无限"): no limit of the plugin's -- the near
-// camera reaches past anything the world holds: its diagonal (2.83 x WorldHalf) and no nearer than the stock far pass's
+// camera reaches past anything the world holds: its diagonal (2.83 x DrawHalf) and no nearer than the stock far pass's
 // end (20000 m). view.cpp also never sets it nearer than the mission's own far pass end.
 constexpr float kUnlimitedView=-1.0f,kStockDistantFar=20000.0f;
-inline float UnlimitedViewDistance() noexcept { const float d=2.83f*WorldHalf();return d>kStockDistantFar ? d : kStockDistantFar; }
+inline float UnlimitedViewDistance() noexcept { const float d=2.83f*DrawHalf();return d>kStockDistantFar ? d : kStockDistantFar; }
 // m: the near camera's far clip the plugin asks for (0: none, the mission's own).
 inline float ViewDistanceWanted() noexcept { return Cfg().viewDistance<0.0f ? UnlimitedViewDistance() : Cfg().viewDistance; }
 inline float NearDrawDistance() noexcept { const float v=ViewDistanceWanted();return v>kStockFarClip ? v : kStockFarClip; }

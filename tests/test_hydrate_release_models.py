@@ -1,4 +1,4 @@
-"""Clean-runner stable model hydration, public ZIP parts, private overlay and package verification."""
+"""Clean-runner stable model hydration, public ZIP parts, private overlays, their packer and package verification."""
 from __future__ import annotations
 
 import contextlib
@@ -16,6 +16,7 @@ from unittest.mock import patch
 import zipfile
 
 import hydrate_release_models as hydrate
+import pack_release_overlays as packer
 
 
 class ReleaseInventory(unittest.TestCase):
@@ -28,6 +29,14 @@ class ReleaseInventory(unittest.TestCase):
             if row['source'] == 'repo':
                 with self.subTest(path=row['path']), (hydrate.ROOT / row['path']).open('rb') as src:
                     hydrate.check_file(src, row['size_bytes'], row['sha256'])
+
+    def test_overlays_are_the_packers(self):
+        spec = json.loads(hydrate.SPEC.read_bytes())
+        self.assertEqual(hydrate.SPEC.read_bytes().replace(b'\r\n', b'\n'), packer.dump(spec).encode())
+        self.assertLessEqual(set(packer.PACKS), {o['name'] for o in spec['overlays']})
+        for row in spec['files']:
+            name = row.get('overlay')
+            self.assertEqual(packer.pack_of(row['path']), name if name in packer.PACKS else None, row['path'])
 
 
 def archive(rows):
@@ -47,29 +56,40 @@ class Models(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
-        self.rows = {'models/a/repo': b'checked in', 'models/b/base': b'shared', 'models/c/extra': b'last'}
+        self.rows = {'models/a/repo': b'checked in', 'models/b/base': b'shared', 'models/c/extra': b'last', 'models/d/more': b'second overlay'}
         self.base = archive({'unused.bin': b'x' * 32768, 'bundle/models/b/base': self.rows['models/b/base']})
-        self.overlay = archive({'models/c/extra': self.rows['models/c/extra']})
+        self.overlays = {name: archive({path: self.rows[path]})
+                         for name, path in (('one', 'models/c/extra'), ('two', 'models/d/more'))}
         self.chunk = 1024
         chunks = [self.base[i:i+self.chunk] for i in range(0, len(self.base), self.chunk)]
         self.base_url = '/share/models/abcd/0'
-        self.private = '/api/ci/release-models/' + fingerprint(self.overlay)['sha256'] + '.zip'
+        self.private = {hydrate.overlay_url(fingerprint(data)['sha256']): data for data in self.overlays.values()}
         self.parts = {self.base_url + f'/part-{i:03d}': data for i, data in enumerate(chunks)}
         parts = [{'name': f'part-{i:03d}', 'offset': i*self.chunk, 'length': len(data),
                   'sha256': fingerprint(data)['sha256']} for i, data in enumerate(chunks)]
-        src = [{'source': 'repo'}, {'source': 'shared', 'archive': 0, 'entry': 'bundle/models/b/base'}, {'source': 'overlay'}]
-        self.spec = {'schema': 1, 'base_version': 'abcd',
+        src = [{'source': 'repo'}, {'source': 'shared', 'archive': 0, 'entry': 'bundle/models/b/base'}, 
+               {'source': 'overlay', 'overlay': 'one'}, {'source': 'overlay', 'overlay': 'two'}]
+        self.spec = {'schema': 2, 'base_version': 'abcd',
                      'archives': [{'name': 'base.zip', 'parts': parts, 'part_base_urls': [self.base_url],
                                    **fingerprint(self.base)}],
-                     'overlay': {'url': self.private, **fingerprint(self.overlay)},
+                     'overlays': [self.listed(name, data) for name, data in self.overlays.items()],
                      'files': [{'path': key, **fingerprint(value), **source} for (key,value),source in zip(self.rows.items(),src)]}
         repo = self.root / 'models/a/repo'
         repo.parent.mkdir(parents=True)
         repo.write_bytes(self.rows['models/a/repo'])
         (self.root / 'base.zip').write_bytes(self.base)
-        self.local_overlay = self.root / 'extra.zip'
-        self.local_overlay.write_bytes(self.overlay)
+        self.local_overlays = self.root / 'overlays'
+        self.local_overlays.mkdir()
+        for name in self.overlays:
+            self.local(name).write_bytes(self.overlays[name])
         self.output = self.root / 'build/models'
+
+    @staticmethod
+    def listed(name, data):
+        return {'name': name, 'url': hydrate.overlay_url(fingerprint(data)['sha256']), **fingerprint(data)}
+
+    def local(self, name):
+        return self.local_overlays / (fingerprint(self.overlays[name])['sha256'] + '.zip')
 
     def test_edf41_fresh_install_resumes_and_publishes_verified_sources(self):
         import edf41src
@@ -193,7 +213,7 @@ class Models(unittest.TestCase):
 
     def test_public_parts_and_private_scope(self):
         calls = []
-        routes = {**self.parts, self.private: self.overlay}
+        routes = {**self.parts, **self.private}
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(req):
                 calls.append((req.path, req.headers.get('Authorization')))
@@ -218,19 +238,80 @@ class Models(unittest.TestCase):
             hydrate.hydrate(self.spec, self.root, self.output)
         for name, data in self.rows.items():
             self.assertEqual((self.output.parent / name).read_bytes(), data)
-        self.assertEqual([p for p, auth in calls if auth], [self.private])
-        self.assertIn((self.private, 'Bearer fixture'), calls)
+        self.assertEqual([(p, auth) for p, auth in calls if auth], [(p, 'Bearer fixture') for p in self.private])
         self.assertGreater(len(calls), 1)
         self.assertLess(len(calls), len(self.parts))
 
     def test_tampered_input_leaves_no_partial_tree(self):
-        self.local_overlay.write_bytes(self.overlay + b'corrupt')
-        with self.assertRaises(ValueError):
-            hydrate.hydrate(self.spec, self.root, self.output, self.root, self.local_overlay)
+        def restore():
+            hydrate.hydrate(self.spec, self.root, self.output, self.root, self.local_overlays)
+        for name in self.overlays:
+            self.local(name).write_bytes(self.overlays[name] + b'corrupt')
+            with self.subTest(name), self.assertRaisesRegex(ValueError, 'SHA-256'):
+                restore()
+            self.local(name).unlink()
+            with self.subTest(name), self.assertRaises(FileNotFoundError):
+                restore()
+            self.local(name).write_bytes(self.overlays[name])
+            self.assertEqual(os.listdir(self.output.parent), [])
+        restore()
+        self.assertEqual({p.relative_to(self.output.parent).as_posix(): p.read_bytes()
+                          for p in self.output.rglob('*') if p.is_file()}, self.rows)
+
+    def test_a_path_is_in_one_private_zip(self):
+        # The second ZIP also carries the first one's file; its own hash is the pinned one.
+        self.overlays['two'] = archive({p: self.rows[p] for p in ('models/c/extra', 'models/d/more')})
+        self.local('two').write_bytes(self.overlays['two'])
+        self.spec['overlays'][1] = self.listed('two', self.overlays['two'])
+        with self.assertRaisesRegex(ValueError, 'two does not hold exactly'):
+            hydrate.hydrate(self.spec, self.root, self.output, self.root, self.local_overlays)
         self.assertFalse(self.output.exists())
-        self.local_overlay.write_bytes(self.overlay)
-        hydrate.hydrate(self.spec, self.root, self.output, self.root, self.local_overlay)
-        self.assertTrue((self.output / 'c/extra').is_file())
+        self.spec['files'].append({**self.spec['files'][2], 'overlay': 'two'})
+        with self.assertRaisesRegex(ValueError, 'duplicate release model'):
+            hydrate.validate(self.spec)
+
+    def test_packer_repeats_its_bytes_and_check_sees_changes(self):
+        models, out, manifest = self.root / 'src', self.root / 'out', self.root / 'manifest.json'
+        new = {'models/w/big.bin': b'terrain', 'models/w/sub/a.txt': b'tree'}
+        for path, data in new.items():
+            file = models / path.removeprefix('models/')
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(data)
+        manifest.write_text(packer.dump(self.spec), encoding='utf-8')
+
+        def run(*args):
+            with contextlib.redirect_stdout(io.StringIO()):
+                return packer.main([*args, '--out', str(out), '--models', str(models)])
+
+        with patch.object(hydrate, 'SPEC', manifest), \
+                patch.object(packer, 'PACKS', {'terrain': ('models/w/*.bin',), 'trees': ('models/w/sub/*',)}):
+            self.assertEqual(run('--check'), 1)
+            self.assertEqual(list(out.iterdir()), [])
+            self.assertEqual(run(), 0)
+            first, zips = manifest.read_bytes(), {p.name: p.read_bytes() for p in out.iterdir()}
+            self.assertEqual(len(zips), 2)
+            os.utime(models / 'w/big.bin', (1, 1))
+            self.assertEqual((run(), run('--check')), (0, 0))
+            self.assertEqual(manifest.read_bytes(), first)
+            self.assertEqual({p.name: p.read_bytes() for p in out.iterdir()}, zips)
+            spec = json.loads(first)
+            self.assertEqual(spec['overlays'][:2], self.spec['overlays'])
+            for name in self.overlays:
+                (out / self.local(name).name).write_bytes(self.overlays[name])
+            hydrate.hydrate(spec, self.root, self.output, self.root, out)
+            for path, data in {**self.rows, **new}.items():
+                self.assertEqual((self.output.parent / path).read_bytes(), data)
+            (models / 'w/sub/a.txt').write_bytes(b'moved')
+            self.assertEqual(run('--check'), 1)
+            self.assertEqual(manifest.read_bytes(), first)
+            self.assertEqual(run(), 0)
+            changed = json.loads(manifest.read_bytes())['overlays']
+            self.assertEqual([a == b for a, b in zip(changed, spec['overlays'])], [True, True, True, False])
+            with patch.object(hydrate, 'OVERLAY_LIMIT', 50), self.assertRaisesRegex(ValueError, 'over 50:'):
+                run()
+            (models / 'w/stray').write_bytes(b'')
+            with self.assertRaisesRegex(ValueError, 'in no overlay'):
+                run()
 
     def test_public_part_corruption_is_detected_before_zip_parsing(self):
         local = self.root / 'parts'
@@ -253,9 +334,22 @@ class Models(unittest.TestCase):
             with self.assertRaises(ValueError):
                 hydrate.validate(bad)
         bad = copy.deepcopy(self.spec)
-        bad['overlay']['url'] = 'https://other.invalid/private'
+        bad['overlays'][1]['url'] = 'https://other.invalid/private'
         with self.assertRaises(ValueError):
             hydrate.validate(bad)
+
+    def test_rejects_inconsistent_private_zips(self):
+        first = self.spec['overlays'][0]
+        for change in (lambda s: s['overlays'].append(dict(first)),                       # same name
+                       lambda s: s['overlays'].append({**first, 'name': 'again'}),        # same ZIP
+                       lambda s: s['overlays'].pop(),                                     # a file's ZIP is not listed
+                       lambda s: s['files'].pop(),                                        # a ZIP without files
+                       lambda s: s['files'][2].pop('overlay'),
+                       lambda s: s['overlays'][0].update(size_bytes=hydrate.OVERLAY_LIMIT + 1)):
+            bad = copy.deepcopy(self.spec)
+            change(bad)
+            with self.assertRaises(ValueError):
+                hydrate.validate(bad)
 
     def test_packed_folders_use_the_original_pinned_hashes(self):
         release = self.root / 'packed.zip'

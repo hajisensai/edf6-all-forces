@@ -89,6 +89,20 @@ constexpr unsigned kHoldFollowed=1,kHoldCarried=2,kHoldPending=4;
 unsigned Holding(const void* object) noexcept;
 bool Landed(const Target& t) noexcept;                  // a character on the ground (a body: never)
 
+// A live character put at `feet` by its own controller, its turn kept (streamworld_props.cpp: out of a building coming up). False: not one
+// (a body, a ragdoll, a vehicle), or the code differs.
+bool PutAt(const Target& t,const float* feet) noexcept;
+// What its controller moves a live character by: a cling's ball (InsectBase 2 m for an ant, 10 for its queen), a walk's upright capsule
+// (Humanoid 4.5, Monster 20). Its middle, its radius, and half its height (a ball's: the radius). False: not one, or it cannot be read.
+bool Round(const Target& t,float* middle,float* radius,float* tall) noexcept;
+// A vehicle, whoever drives it, moved by `by` (m) as it is, its turn and speed kept: a mech's walk controller put there (the setter its own
+// update clamps it with), any other's bodies all by the same, as CarBase's own 0x667040 does, a helicopter's flight body and place with
+// them, as its clamp 0x65449B does. False: not one that can be, `why` (may be null) set to what stops it. Whether it may be is the caller's
+// to ask (OnlineRunsHere, StreamBody::player, Holding).
+bool ShiftVehicle(const void* vehicle,const float* by,const char** why=nullptr) noexcept;
+// The box round the shapes of all its bodies in the world (body_box.cpp) along the game's axes: its middle and half its size. False: `why`.
+// Not the ragdoll's own 0x6E9F90: that is the box round its bodies' centres of mass, a tank's 0.8 m short of its tracks.
+bool VehicleBox(const void* vehicle,float* middle,float* half,const char** why=nullptr) noexcept;
 bool SetVelocity(const Target& t,const float* vel) noexcept;
 // SetVelocity now, or (a dying character, `settling`) once its corpse's ragdoll is on, within kSettleMs. False: gone.
 bool Launch(const Target& t,const float* vel) noexcept;

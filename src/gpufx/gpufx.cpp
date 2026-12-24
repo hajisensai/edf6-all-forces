@@ -33,6 +33,7 @@
 #include "../infantryscope.h"
 #include "../support_call.h"
 #include "../memory.h"
+#include "../origin_shift.h"
 #include "../vhud.h"
 #include "../view.h"
 #include "../cannon_fx.h"
@@ -127,6 +128,7 @@ SRWLOCK publishLock=SRWLOCK_INIT;
 // The GPU particles' frame: the records not yet taken by the render thread (merged per slot), the descs, the clock,
 // the wind, the slots in use and this tick's air.
 std::unique_ptr<RecordBacklog> publishedRecords;
+float publishedMoved[3]{};   // every move of the local origin, summed (SimFrame::moved)
 std::vector<GpuDesc> publishedDescs;
 unsigned publishedDescVersion=~0u;
 float publishedNow=0.0f,publishedWind[3]{};
@@ -2363,6 +2365,42 @@ int GatherAir() noexcept {
     return n;
 }
 
+// The streaming world moved the local origin. The particles' places are on the GPU: the render thread moves them there
+// before the next step (SimFrame::moved, ComputeSim::Simulate). The clouds' and the fog's cells and the cloud field
+// itself are laid out over local coordinates: they fade out where they are and the new cells stream in.
+OriginShiftHook originShift([](const float* off) noexcept {
+    if(pool) {
+        pool->MoveOrigin(off);
+        if(worldStream)worldStream->Clear(*pool);
+    }
+    if(worldGround.set)worldGround.y+=off[1];
+    if(anchored){AddOffset(anchor,off);AddOffset(anchorFrom,off);ground+=off[1];}
+    for(BlastAir& b:blastAir)if(b.live){AddOffset(b.d.a,off);AddOffset(b.d.center,off);}   // a blast's b holds times
+    wakePeriod=0;   // the bodies' air is gathered anew
+    if(waterGrid)waterGrid->MoveOrigin(off);
+    {
+        SequenceLock guard;
+        if(sequence.locator || sequence.frame.age>=0)AddOffset(sequence.frame.origin,off);
+    }
+    AcquireSRWLockExclusive(&eventLock);
+    for(std::size_t i=0;i<shotQueued;++i){AddOffset(shotQueue[i].pos,off);shotQueue[i].ground+=off[1];}
+    for(std::size_t i=0;i<blastQueued;++i)AddOffset(blastQueue[i].pos,off);
+    for(int i=0;i<airBlastQueued;++i)AddOffset(airBlastQueue[i].pos,off);
+    for(std::size_t i=0;i<ringQueued;++i){AddOffset(ringQueue[i].pos,off);ringQueue[i].ground+=off[1];}
+    for(int i=0;i<strikeQueue.count;++i)AddOffset(strikeQueue.hits[i].pos,off);
+    for(std::size_t i=0;i<collapseQueue.count;++i){AddOffset(collapseQueue.ev[i].pos,off);collapseQueue.ev[i].ground+=off[1];}
+    for(std::size_t i=0;i<modelPuffCount;++i)AddOffset(modelPuffs[i].pos,off);
+    for(JetImpact& i:impacts)if(i.live)AddOffset(i.e.at,off);
+    heatTable.MoveOrigin(off);
+    lightPool.MoveOrigin(off);
+    ReleaseSRWLockExclusive(&eventLock);
+    AcquireSRWLockExclusive(&publishLock);
+    if(publishedRecords)publishedRecords->MoveOrigin(off);
+    AddOffset(publishedMoved,off);
+    if(anchorReady.load(std::memory_order_relaxed))AddOffset(anchorShared,off);
+    ReleaseSRWLockExclusive(&publishLock);
+});
+
 void TickNative() noexcept {
     const ULONGLONG now=GameMs();
     const float dt=lastMs && now>lastMs ? (std::min)(0.1f,static_cast<float>(now-lastMs)*0.001f) : 0.0f;
@@ -2838,6 +2876,10 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         }
         if(!renderRecords)renderRecords=std::make_unique<RecordBacklog>();
         AcquireSRWLockExclusive(&publishLock);
+        // Our own records waited out a move of the origin here; the published ones moved with the game thread.
+        const float moved[3]{publishedMoved[0]-renderSim.moved[0],publishedMoved[1]-renderSim.moved[1],publishedMoved[2]-renderSim.moved[2]};
+        renderRecords->MoveOrigin(moved);
+        std::memcpy(renderSim.moved,publishedMoved,sizeof(renderSim.moved));
         if(publishedRecords)renderRecords->Take(*publishedRecords);
         if(renderDescVersion!=publishedDescVersion){renderDescs.assign(publishedDescs.begin(),publishedDescs.end());renderDescVersion=publishedDescVersion;}
         const SkyFrame frame=publishedSky;renderWater=publishedWater;

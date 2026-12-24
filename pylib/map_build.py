@@ -90,12 +90,18 @@ VERTEX = np.dtype([('binormal', '<f2', 4), ('tangent', '<f2', 4), ('normal', '<f
 assert VERTEX.itemsize == 64
 
 
+def _cross(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """np.cross of rows of three, without its cost a call (a model is many small parts)."""
+    (ax, ay, az), (bx, by, bz) = a.T, b.T
+    return np.stack([ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx], 1)
+
+
 def _frame(nrm: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """A tangent and binormal for each unit normal (the normal maps are flat, so any orthonormal pair is right)."""
     ref = np.where(np.abs(nrm[:, 1:2]) < 0.9, np.array([[0.0, 1.0, 0.0]]), np.array([[1.0, 0.0, 0.0]]))
-    t = np.cross(ref, nrm)
+    t = _cross(ref, nrm)
     t /= np.maximum(np.linalg.norm(t, axis=1, keepdims=True), 1e-12)
-    return t, np.cross(nrm, t)
+    return t, _cross(nrm, t)
 
 
 def _vertices(pos: np.ndarray, nrm: np.ndarray, uv: np.ndarray) -> bytes:

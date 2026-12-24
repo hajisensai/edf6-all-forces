@@ -69,7 +69,7 @@ DOMAINS: list[tuple[str, str, tuple[str, ...]]] = [
     (SCRIPTS, 'the tests themselves: a change selects the tests that run or import the file',
      ('tests/*.py', 'tools/selftest.py', 'tools/*_check.py', 'tools/test_*.py', 'tools/primer_ballistics_test.py',
       'tools/append_log_test.py')),
-    ('test-data', 'data files the tests read', ('tests/data/', 'tests/*.json', 'tests/*.inc')),
+    ('test-data', 'data files the tests read', ('tests/data/', 'tests/*.json', 'tests/*.inc', 'tests/*.tsv')),
     # The vehicle-crew plugin's src/ by subsystem (design-review-1126 step 5): a C++ test's labels are the subsystems
     # of the files its exe compiles (cpp_files' #include closure), a change selects by those files themselves.
     ('plugin-enemy', 'src/: the player\'s control of enemies, PvP', ('src/enemy*', 'src/pvp*', 'src/greyboss*')),
@@ -146,6 +146,7 @@ EVERYTHING = {
 # game's folder). tools/test_domains.py --check finds every such listing in the tests' scripts and tools/selftest.py
 # (blind_scans): one neither declared here nor run only by EVERYTHING's tests fails it.
 SCANNED: dict[str, tuple[str, ...]] = {
+    'tests/autopilot/streamworld_place.py::ground_files': (),        # the model pack's folder (not tracked)
     'tests/autopilot/building_scenario.py::saves': (),          # the user's save folder
     'tests/perfrun_test.py::scenario_files': (),                # a temporary game folder's mission
     'tests/save_backup_test.py::<module>': (),                  # a temporary save folder

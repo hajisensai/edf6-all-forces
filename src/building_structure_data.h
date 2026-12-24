@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <unordered_map>
 #include <iterator>
 #include <utility>
 #include <vector>
@@ -131,6 +132,48 @@ public:
     std::size_t Remaining() const noexcept {return left;}
 };
 
+// One model as DSTR v10 stores it (docs/destruct-format.md): u32 parts, contacts, support points, anchors, then
+// the four arrays. Also the streamed props' structure (streamworld_props_logic.h: a template's own model).
+inline bool ParseModel(Reader& r,Model& m) {
+    std::uint32_t np=0,nc=0,ns=0,na=0;
+    if(!r.Number(np) || !r.Number(nc) || !r.Number(ns) || !r.Number(na) || np<2 || np>4096 ||
+       nc>np*(np-1)/2 || na>81*np || !r.Array(m.parts,np) || !r.Array(m.links,nc) ||
+       !r.Array(m.supports,ns) || !r.Array(m.anchors,na))return false;
+    m.sourceModes.reserve(np);
+    m.visualOnly.reserve(np);
+    for(auto& p:m.parts) {
+        const bool visual=(p.anchored&2u)!=0;
+        if(!std::isfinite(p.mass) || (visual ? p.mass!=0 : p.mass<=0) ||
+           (p.anchored&0xff0000fcu) || (p.anchored&3u)==3u)return false;
+        const auto mode=static_cast<std::uint16_t>(p.anchored>>8);
+        if((mode&255u)>3)return false;
+        m.sourceModes.push_back(mode);
+        m.visualOnly.push_back(static_cast<std::uint8_t>(visual));
+        p.anchored&=1u;
+        for(int k=0;k<3;++k)
+            if(!std::isfinite(p.lo[k]) || !std::isfinite(p.hi[k]) || !std::isfinite(p.centre[k]) ||
+               p.centre[k]<p.lo[k] || p.centre[k]>p.hi[k])return false;
+    }
+    for(const auto& l:m.links) {
+        if(l.a>=l.b || l.b>=np || l.kind>kAttached || !std::isfinite(l.area))return false;
+        for(float v:l.spot)if(!std::isfinite(v))return false;
+        if(l.kind==kAttached) {
+            if(l.first || l.count || l.area!=0 || m.visualOnly[l.a]==m.visualOnly[l.b])return false;
+        } else if(l.count<3 || l.first>ns || l.count>ns-l.first || !(l.area>=0))return false;
+    }
+    for(const Point p:m.supports)if(!std::isfinite(p.x) || !std::isfinite(p.z))return false;
+    std::uint32_t lastAnchorPart=0;
+    for(const auto& anchor:m.anchors){
+        if(anchor.part>=np || !m.parts[anchor.part].anchored || anchor.part<lastAnchorPart)return false;
+        lastAnchorPart=anchor.part;
+        for(int k=0;k<3;++k)
+            if(!std::isfinite(anchor.spot[k]) || anchor.spot[k]<m.parts[anchor.part].lo[k] ||
+               anchor.spot[k]>m.parts[anchor.part].hi[k])return false;
+    }
+    BindMountedFixtures(m);
+    return true;
+}
+
 inline bool Parse(const unsigned char* data,std::size_t bytes,Catalog& out) {
     Reader r(data,bytes);
     Catalog parsed;
@@ -146,44 +189,7 @@ inline bool Parse(const unsigned char* data,std::size_t bytes,Catalog& out) {
         previous=p.record;
     }
     parsed.models.resize(models);
-    for(auto& m:parsed.models) {
-        std::uint32_t np=0,nc=0,ns=0,na=0;
-        if(!r.Number(np) || !r.Number(nc) || !r.Number(ns) || !r.Number(na) || np<2 || np>4096 ||
-           nc>np*(np-1)/2 || na>81*np || !r.Array(m.parts,np) || !r.Array(m.links,nc) ||
-           !r.Array(m.supports,ns) || !r.Array(m.anchors,na))return false;
-        m.sourceModes.reserve(np);
-        m.visualOnly.reserve(np);
-        for(auto& p:m.parts) {
-            const bool visual=(p.anchored&2u)!=0;
-            if(!std::isfinite(p.mass) || (visual ? p.mass!=0 : p.mass<=0) ||
-               (p.anchored&0xff0000fcu) || (p.anchored&3u)==3u)return false;
-            const auto mode=static_cast<std::uint16_t>(p.anchored>>8);
-            if((mode&255u)>3)return false;
-            m.sourceModes.push_back(mode);
-            m.visualOnly.push_back(static_cast<std::uint8_t>(visual));
-            p.anchored&=1u;
-            for(int k=0;k<3;++k)
-                if(!std::isfinite(p.lo[k]) || !std::isfinite(p.hi[k]) || !std::isfinite(p.centre[k]) ||
-                   p.centre[k]<p.lo[k] || p.centre[k]>p.hi[k])return false;
-        }
-        for(const auto& l:m.links) {
-            if(l.a>=l.b || l.b>=np || l.kind>kAttached || !std::isfinite(l.area))return false;
-            for(float v:l.spot)if(!std::isfinite(v))return false;
-            if(l.kind==kAttached) {
-                if(l.first || l.count || l.area!=0 || m.visualOnly[l.a]==m.visualOnly[l.b])return false;
-            } else if(l.count<3 || l.first>ns || l.count>ns-l.first || !(l.area>=0))return false;
-        }
-        for(const Point p:m.supports)if(!std::isfinite(p.x) || !std::isfinite(p.z))return false;
-        std::uint32_t lastAnchorPart=0;
-        for(const auto& anchor:m.anchors){
-            if(anchor.part>=np || !m.parts[anchor.part].anchored || anchor.part<lastAnchorPart)return false;
-            lastAnchorPart=anchor.part;
-            for(int k=0;k<3;++k)
-                if(!std::isfinite(anchor.spot[k]) || anchor.spot[k]<m.parts[anchor.part].lo[k] ||
-                   anchor.spot[k]>m.parts[anchor.part].hi[k])return false;
-        }
-        BindMountedFixtures(m);
-    }
+    for(auto& m:parsed.models)if(!ParseModel(r,m))return false;
     if(r.Remaining())return false;
     out=std::move(parsed);
     return true;
@@ -438,22 +444,25 @@ inline std::vector<Fragment> Unsupported(const Model& model,const std::vector<st
     return out;
 }
 
-// A falling fragment in storeys (bands of `band` metres by part centre height), lowest first: each goes on its own
-// after the one below, so a collapsing block comes down floor by floor instead of in one piece.
+// A falling fragment in storeys, lowest first: each goes on its own after the one below, so a collapsing block comes down
+// floor by floor instead of in one piece. Parts within `band` metres by centre height share one, unless a part stands on
+// all of it and the two together would be higher than `band`: two whole storeys never go as one (a generated building's
+// part is a storey of 2.8 m and more: by the centres alone the second was still within 4 m of the first).
 inline std::vector<Fragment> SplitByHeight(const Model& model,const Fragment& fragment,float band) {
     if(fragment.parts.empty() || !(band>0))return {fragment};
-    float low=(std::numeric_limits<float>::max)();
-    for(auto i:fragment.parts)if(i<model.parts.size())low=(std::min)(low,model.parts[i].centre[1]);
-    std::vector<std::pair<long,std::uint32_t>> order;
-    for(auto i:fragment.parts)if(i<model.parts.size())
-        order.emplace_back(static_cast<long>(std::floor((model.parts[i].centre[1]-low)/band)),i);
+    constexpr float kTouch=0.01f;   // m: faces that meet
+    std::vector<std::pair<float,std::uint32_t>> order;
+    for(auto i:fragment.parts)if(i<model.parts.size())order.emplace_back(model.parts[i].centre[1],i);
     std::sort(order.begin(),order.end());
     std::vector<Fragment> out;
     for(std::size_t at=0;at<order.size();) {
         Fragment f;double weight=0;
-        const long level=order[at].first;
-        for(;at<order.size() && order[at].first==level;++at) {
+        const float from=order[at].first;
+        float lo=model.parts[order[at].second].lo[1],hi=model.parts[order[at].second].hi[1];
+        for(;at<order.size() && order[at].first-from<band;++at) {
             const auto i=order[at].second;const auto& p=model.parts[i];
+            if(p.lo[1]>=hi-kTouch && p.hi[1]-lo>band+kTouch && !f.parts.empty())break;
+            lo=(std::min)(lo,p.lo[1]);hi=(std::max)(hi,p.hi[1]);
             f.parts.push_back(i);weight+=p.mass;
             for(int d=0;d<3;++d)f.centre[d]+=p.mass*p.centre[d];
         }
@@ -463,6 +472,28 @@ inline std::vector<Fragment> SplitByHeight(const Model& model,const Fragment& fr
         out.push_back(std::move(f));
     }
     return out;
+}
+
+// How long after the lowest band band `b` of `bands` comes loose: 150 ms apart; more than 5, closer, all of them within
+// 600 ms (what is left of a tall block does not hang longer), but never under kBandFrameMs, a frame at 60 fps: from 37
+// bands on the last comes after them (64 bands: 1.07 s). A longer frame finds several due: ReleaseBands takes them in turn.
+constexpr std::uint64_t kBandFrameMs=17;
+constexpr std::uint64_t BandDelayMs(std::size_t b,std::size_t bands) noexcept {
+    return bands<=5 ? 150u*std::uint64_t{b} :
+        (std::max)(600u*std::uint64_t{b}/(std::uint64_t{bands}-1),kBandFrameMs*std::uint64_t{b});
+}
+// The queued bands that come loose in this frame, into `out` (their places in `queued`): of each fall the lowest one still
+// queued, once it is due. So a fall lets go of one band a frame, lowest first, whatever the frame's length, and one that had
+// to wait (no room for its debris) keeps those above it waiting.
+struct QueuedBand { std::uint64_t fall=0,dueMs=0; std::size_t band=0; };
+inline void ReleaseBands(const std::vector<QueuedBand>& queued,std::uint64_t now,std::vector<std::size_t>& out) {
+    out.clear();
+    std::unordered_map<std::uint64_t,std::size_t> lowest;
+    for(std::size_t k=0;k<queued.size();++k) {
+        const auto [it,first]=lowest.emplace(queued[k].fall,k);
+        if(!first && queued[k].band<queued[it->second].band)it->second=k;
+    }
+    for(std::size_t k=0;k<queued.size();++k)if(lowest[queued[k].fall]==k && queued[k].dueMs<=now)out.push_back(k);
 }
 
 // ---- Impact load ----

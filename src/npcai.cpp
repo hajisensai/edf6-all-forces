@@ -58,6 +58,7 @@
 #include "pickup.h"
 #include "npc_logic.h"
 #include "npc_goal_logic.h"
+#include "origin_shift.h"
 #include "npc_grid.h"
 #include "npc_backpack.h"
 #include "ifc_model.h"
@@ -2168,6 +2169,9 @@ bool PickUp(Soldier& s,unsigned char* h,const float* pos,ULONGLONG ms) noexcept;
 // the point once it is near.
 constexpr float kPointArrive=6.0f;   // m: the top this near its place has reached the order's point
 constexpr float kPointFollow=30.0f,kTopKeep=5.0f;
+float PointArrive(npc::formation::Shape s) noexcept {
+    return kPointArrive+(s==npc::formation::Shape::stock ? Cfg().npcGuardRadius*0.5f : 0.0f);
+}
 bool Pursue(Soldier& s,unsigned char* h,const float* pos,Squad* q,const unsigned char* root,ULONGLONG ms,const char** move) noexcept {
     float left=0.0f;
     const auto* top=static_cast<const unsigned char*>(q->top.obj);
@@ -2184,7 +2188,7 @@ bool Pursue(Soldier& s,unsigned char* h,const float* pos,Squad* q,const unsigned
     *move=c.order==Order::move ? "move order" : "attack-move";
     if(q->top.Is(h)) {
         const Order was=c.order;
-        c.order=mapcmd::Arrive(c.order,left,kPointArrive+(q->guardShape==npc::formation::Shape::stock ? Cfg().npcGuardRadius*0.5f : 0.0f));
+        c.order=mapcmd::Arrive(c.order,left,PointArrive(q->guardShape));
         if(c.order!=was)Log("NPCAI squad %p: at its %s point (%.0f,%.0f,%.0f): guarding it%s",h,was==Order::move ? "move" : "attack-move",
                             c.at[0],c.at[1],c.at[2],&c==&q->goalCmd ? " (its own goal)" : "");
     }
@@ -4048,6 +4052,54 @@ namespace {
 // The first-time hint's state (NpcCommandHintFrame below) and what the HUD reads of it (game thread both).
 ridealong::Hint hint{};
 CommandHint hintOut{};bool hintOn=false;
+
+// The room's origin moved (origin_shift.h): every position kept over a frame here, in the soldiers, the squads, the marches
+// and the marks, with it. Their grid routes start again by themselves (navchanges::Changed over the whole map); the frame's
+// own (World, the fork's intents) are made again.
+void MoveMarch(March& m,const float* off) noexcept {
+    if(m.heading.set)AddOffset(m.heading.last,off);
+    if(m.motion.set)AddOffset(m.motion.last,off);
+    if(m.rest.set)AddOffset(m.rest.at,off);
+}
+void MoveSoldier(Soldier& s,const float* off) noexcept {
+    if(s.homeSet)AddOffset(s.home,off);
+    if(s.spotSet)AddOffset(s.spot,off);
+    if(s.fallAt)AddOffset(s.fallTo,off);
+    if(s.pickUnit)AddOffset(s.pickPos,off);
+    if(s.routeAsked)AddOffset(s.routeTo,off);
+    if(s.mobPosAt)AddOffset(s.mobPos,off);
+    if(s.mobCarry.on)AddOffset(s.mobCarry.from,off);
+    if(s.mobLook.on)AddOffset(s.mobLook.pos,off);
+    if(s.keep.goal.set)AddOffset(s.keep.goal.at,off);
+    if(s.keep.sent.set)AddOffset(s.keep.sent.at,off);
+    auto& w=s.navmeshWalk;
+    if(w.hasSent){AddOffset(w.asked,off);AddOffset(w.sent,off);}
+    if(w.hasPrior)AddOffset(w.prior,off);
+    if(w.progress.since)AddOffset(w.progress.at,off);
+    if(w.blockedLeg.active) {
+        AddOffset(w.blockedLeg.at,off);
+        auto& c=w.blockedLeg.corner;
+        c.x+=off[0];c.y+=off[1];c.z+=off[2];
+    }
+}
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(auto& s:soldiers)if(s.ref)MoveSoldier(s,off);
+    for(auto& q:squads) {
+        if(q.routeActive)AddOffset(q.routePoint,off);
+        if(q.screening)AddOffset(q.fleetGoal,off);
+        if(mapcmd::PointOrder(q.cmd.order))AddOffset(q.cmd.at,off);
+        if(mapcmd::PointOrder(q.goalCmd.order))AddOffset(q.goalCmd.at,off);
+        npcgoal::MoveOrigin(q.goal,off);
+    }
+    goalFriendsAt=0;   // the friends' table: made again
+    MoveMarch(march,off);
+    for(auto& p:peerMarches)MoveMarch(p.m,off);
+    if(mark.obj)AddOffset(mark.at,off);
+    if(ping.on)AddOffset(ping.at,off);
+    for(auto& g:mt::guesses)if(g.set && g.pick && !g.anchorOf.obj)AddOffset(g.anchorAt,off);
+    mt::forkFrame=~0ull;world.frame=~0ull;
+    tactical::MoveOrigin(off);
+});
 }  // namespace
 void ResetNpcAi() noexcept {
     ResetCommandSnapshots();
@@ -5000,6 +5052,27 @@ int NpcSquadMembers(const void* top,ObjRef* out,int most) noexcept {
         for(int i=0;i<n && k<most;++i)if(m[i] && !m[i][kDead])out[k++]=ObjRef::Of(m[i]);
         return k;
     } __except(EXCEPTION_EXECUTE_HANDLER){return 0;}
+}
+float NpcOrderReach() noexcept { return PointArrive(npc::formation::Shape::stock); }
+int NpcPathPoints(const void* human,float* out,int most,bool* onNavmesh) noexcept {
+    const Soldier* const s=FindSoldier(human);
+    if(!s || !out || !onNavmesh || most<=0)return 0;
+    *onNavmesh=s->navmeshWalk.usedLast;
+    const auto h=static_cast<const unsigned char*>(human);
+    if(*onNavmesh)return navmesh::PathAhead(h,Pos(h),out,most);
+    const npc::navigation::State& r=s->navigation;
+    int k=0;
+    for(int i=(std::max)(r.cursor,0);i<r.length && k<most;++i,++k) {
+        out[k*3]=r.path[i].x;out[k*3+1]=r.path[i].y;out[k*3+2]=r.path[i].z;
+    }
+    return k;
+}
+bool NpcRouteOf(const void* human,NpcRoute* out) noexcept {
+    const Soldier* const s=FindSoldier(human);
+    if(!s || !out)return false;
+    const npc::navmesh::Track& t=s->navmeshWalk;
+    *out={t.agent ? navmesh::PathName(t.path) : "unasked",t.changedGround,t.searches};
+    return true;
 }
 // The top of a living member's squad now (the native follow tree, which a guest replicates: the host's hand-over seen
 // there too). False when `member` is dead, gone or another object at its address.

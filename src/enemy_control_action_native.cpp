@@ -11,6 +11,7 @@
 #include "memory.h"
 #include "command_identity.h"
 #include "support_soldier.h"
+#include "origin_shift.h"
 #include <cmath>
 #include <cstring>
 
@@ -112,6 +113,27 @@ struct Binding {
     ObjRef targetReferences[kBatch]{};std::uint32_t targetsHeld=0;bool targetsUncertain=false,mainApplying=false;
 };
 Binding bindings[kBindings]{};
+// The room's origin moved: the positions kept here over a frame move with it.
+OriginShiftHook originShift([](const float* off) noexcept {
+    // A world point among the word map's floats (State::data); all zero: none.
+    const auto point=[off](std::uint32_t* words) noexcept {
+        if(!words[0] && !words[1] && !words[2])return;
+        float at[3];std::memcpy(at,words,sizeof(at));AddOffset(at,off);std::memcpy(words,at,sizeof(at));
+    };
+    const auto state=[&point](State& s) noexcept {
+        if(s.family==Family::deiroi)point(s.data+5);
+        if(s.family!=Family::timeShip)return;
+        point(s.data+3);
+        constexpr std::uint32_t kOne=0x3F800000u;   // a matrix is there: its last word is 1.0f
+        if(s.data[22]==kOne)point(s.data+19);
+        if(s.data[39]==kOne)point(s.data+36);
+    };
+    for(Binding& b:bindings)if(b.object) {
+        if(b.entryKnown && b.entryFrame[15]==1.0f)AddOffset(b.entryFrame+12,off);
+        state(b.last);state(b.published);state(b.remote);state(b.finalState);
+        for(unsigned i=0;i<b.count;++i)state(b.queue[(b.head+i)%kQueued]);
+    }
+});
 constexpr unsigned kExtensions=16;
 NativeActionExtension extensions[kExtensions]{};unsigned extensionCount=0;
 std::uint32_t ExtensionMask(const NativeLease& l) noexcept {

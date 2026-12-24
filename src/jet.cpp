@@ -32,6 +32,8 @@
 // only when its jet is gone or dead (JetReap, once a frame), never because it was not flown for a while; and
 // all of them at the mission's start (ResetJets), with nothing of the last mission's touched.
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
+#include "arrival_frame.h"
+#include "origin_shift.h"
 #include "jet_internal.h"
 #include "plugin_work_probe.h"
 #include "combined_arms.h"
@@ -56,6 +58,18 @@
 namespace crew {
 namespace jet {
 Jet jets[kMaxJets]{};
+// The room's origin moved: where each was, where it goes and the lines it flies move with it.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(Jet& j:jets) {
+        for(float* p:{j.anchor,j.m.prevPos,j.m.obstAt,j.t.tgtPrev,j.t.outAt,j.carrier.evadeTo,j.carrier.order,j.primer.last,
+                      j.primer.frameStart,j.primer.diveTo,j.primer.bloodAt,j.m.escape.start,j.t.aim,j.bay.bombAt,j.sortie.shotPoint,
+                      j.sortie.mark,j.sortie.line.at,j.ferryLine.at,j.followAt,j.escortTrack.last,j.cmd.at})AddOffset(p,off);
+        if(j.primer.hunt==2)AddOffset(j.primer.dartTo,off);   // a point only while darting; at hunt 3 an axis (primer.cpp)
+        for(auto& p:j.primer.trail)AddOffset(p,off);
+        for(auto& s:j.carrier.transaction)AddOffset(s.order,off);
+        for(int k=0;k<2;++k){j.m.arrive.lo[k]+=off[2*k];j.m.arrive.hi[k]+=off[2*k];}
+    }
+});
 static edf::PtrSlots<kMaxJets> jetSlots{};
 
 namespace {
@@ -281,6 +295,7 @@ bool Traffic(const Kind& k) noexcept {
 struct AirCraft { const void* v; float pos[3],vel[3]; ULONGLONG at,frame; flightplan::Size size; };
 constexpr int kMaxAirTraffic=24;
 AirCraft airTraffic[kMaxAirTraffic]{};
+OriginShiftHook airTrafficShift([](const float* off) noexcept { for(AirCraft& a:airTraffic)if(a.v)AddOffset(a.pos,off); });
 bool AirTrafficLive(const AirCraft& a,ULONGLONG frame) noexcept { return a.v && a.frame+1>=frame; }
 }  // namespace
 void FlightSeparation(const Jet& j,const float* pos,float* want,float* speed,ULONGLONG ms) noexcept {
@@ -658,9 +673,9 @@ bool JetFerry(const void* vehicle,const float* at,const float* heading) noexcept
         if(!j || !at || !heading || j->reap)return false;
         if(j->phase==jetphase::Phase::ferry && j->ferryLine.at[0]==at[0] && j->ferryLine.at[1]==at[1] && j->ferryLine.at[2]==at[2])
             return true;
-        const support::Reach reach{ArrivalHalf(),NearDrawDistance()};
+        const ArrivalFrame frame=FrameFor(at,NearDrawDistance());
         support::PassLine line;
-        if(!support::MakePassLine(MapPlayArea(),reach,at,heading,FerryTurn(KindOf(*j)),line)) {
+        if(!support::MakePassLine(frame.area,frame.reach,at,heading,FerryTurn(KindOf(*j)),line)) {
             Log("JET v=%p ferry to (%.0f,%.0f,%.0f): no line along (%.2f,%.2f) with room to turn off the map at both ends",vehicle,
                 at[0],at[1],at[2],heading[0],heading[2]);
             return false;

@@ -18,6 +18,7 @@
 // of NPC seats are silenced here (LockSound).
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "objref.h"
+#include "origin_shift.h"
 #include "edf_layout.h"
 #include "config.h"
 #include "plugin_log.h"
@@ -36,7 +37,7 @@
 #include "layout.h"
 #include "memory.h"
 #include "sound_place.h"
-#include "aero.h"
+#include "atmosphere.h"
 #include "sound_engine.h"
 #include <new>
 #include "surround.h"
@@ -108,6 +109,14 @@ bool noHeap=false;
 bool sigOk=false,broken=false,started=false;
 float listener[kListenerFloats]{},listenerVel[3]{};
 bool hasListener=false;
+// The streaming world moved the local origin: the jets' last places and trails, the listener and its inverse matrix's last row.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(int i=0;i<rowCount;++i){AddOffset(rows[i]->s.last,off);engine::MoveOrigin(rows[i]->trail,off);}
+    if(!hasListener)return;
+    AddOffset(listener,off);
+    float* const r=listener+4;
+    for(int c=0;c<3;++c)r[12+c]-=off[0]*r[c]+off[1]*r[4+c]+off[2]*r[8+c];
+});
 ULONGLONG listenerFrame=0;
 unsigned rng=0x9E3779B9u;
 
@@ -442,12 +451,13 @@ void SonicPass(Sound& s,const float* pos,bool wing,float dt,ULONGLONG ms) noexce
         s.supersonic=s.insideCone=false;
         return;
     }
-    if(s.speed<aero::kSound-8.0f)s.supersonic=s.insideCone=false;
-    if(s.speed<aero::kSound)return;
+    const float sound=atmo::AtWorld(pos[1]).sound;   // the local one (atmosphere.h), as its wave drag takes it
+    if(s.speed<sound-8.0f)s.supersonic=s.insideCone=false;
+    if(s.speed<sound)return;
     const float delta[3]={pos[0]-listener[0],pos[1]-listener[1],pos[2]-listener[2]};
     const float along=Dot(delta,s.vel)/s.speed;
     const float lateral2=std::fmax(0.0f,Dot(delta,delta)-along*along);
-    const float mach=s.speed/aero::kSound;
+    const float mach=s.speed/sound;
     const bool inside=along>0.0f && along*along>=lateral2*(mach*mach-1.0f);
     const bool crossing=s.own ? !s.supersonic : (inside && !s.insideCone);
     s.supersonic=true;

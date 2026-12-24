@@ -3,8 +3,9 @@
 //    minus the origin;
 //  - Height(wx, wz): the base ground (Ground: with the level areas, what everything reads), a deterministic procedural noise. Integer hashes and fixed-point interpolation, so
 //    it is the same bit for bit on every machine (no <random>, no libm, no float rounding mode in the way; the sum of the
-//    octaves is an integer count of 2^-16 m, converted by one exact multiply). It stands in for real elevation data later:
-//    keep the signature;
+//    octaves is an integer count of 2^-16 m, converted by one exact multiply). It is the test range's ground; a real place's
+//    is a Terrain (streamworld_site.h SiteTerrain), carried by the edit table (Edits::SetBase) so that whatever reads
+//    the final ground reads the same one;
 //  - the block grid: 257 x 257 samples 4 m apart; neighbours' shared edges are the same world points, so the same bits;
 //    the u16 height-field quantisation (heightOffset -500, heightScale 4000/65535, terraindig::Quantize);
 //  - Edits: the sparse table of digs keyed by world block, the final height (base - digs), a stable hash for the room's
@@ -22,8 +23,10 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <cwctype>
 #include <limits>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <utility>
@@ -154,6 +157,15 @@ inline double Ground(double wx,double wz) noexcept {
     return static_cast<double>(Level16(Height16(wx,wz),wx,wz))*(1.0/65536.0);
 }
 
+// A map's own ground in place of the test range's (Ground): world heights in m, the same bit for bit on every machine,
+// immutable (the block worker and the game thread read one object).
+class Terrain {
+public:
+    virtual ~Terrain()=default;
+    virtual double At(double wx,double wz) const noexcept=0;
+};
+inline double GroundOf(const Terrain* t,double wx,double wz) noexcept { return t ? t->At(wx,wz) : Ground(wx,wz); }
+
 // ---------------------------------------------------------------------------------------------------- quantisation
 inline std::uint16_t Quantize(double h) noexcept { return terraindig::Quantize(static_cast<float>(h),kHeightScale,kHeightOffset); }
 inline float Dequantize(std::uint16_t q) noexcept { return static_cast<float>(q)*kHeightScale+kHeightOffset; }
@@ -197,6 +209,11 @@ inline bool ValidEvent(const Event& e) noexcept {
 
 class Edits {
 public:
+    // The ground the digs are taken off (null: the test range's). The map's, not the room's: Clear and Deserialize keep it,
+    // Serialize and Hash leave it out (the room's messages carry the map's own hash, streamworld_net.h).
+    void SetBase(std::shared_ptr<const Terrain> t) noexcept { base_=std::move(t); }
+    const std::shared_ptr<const Terrain>& BaseTerrain() const noexcept { return base_; }
+    double Base(double wx,double wz) const noexcept { return GroundOf(base_.get(),wx,wz); }
     // Registers the event in every block its box touches. False (nothing done) when invalid or its seq was applied.
     bool Apply(const Event& e) {
         if(!ValidEvent(e) || all_.count(e.seq))return false;
@@ -234,7 +251,7 @@ public:
         return static_cast<double>(sum)*(1.0/65536.0);
     }
     // The final ground: base - digs.
-    double Sample(double wx,double wz) const { return Ground(wx,wz)-Dig(wx,wz); }
+    double Sample(double wx,double wz) const { return Base(wx,wz)-Dig(wx,wz); }
     void FinalGrid(const BlockKey& k,std::vector<double>& out) const {
         out.resize(static_cast<std::size_t>(kSamples)*kSamples);
         const double ox=BlockOriginX(k),oz=BlockOriginZ(k);
@@ -275,6 +292,7 @@ public:
         return terraindig::Fnv1a64(b.data(),b.size());
     }
 private:
+    std::shared_ptr<const Terrain> base_;
     std::map<std::uint32_t,Event> all_;
     std::map<BlockKey,std::vector<Event>> byBlock_;
 };
@@ -312,6 +330,29 @@ struct Occupancy {
         }
     }
 };
+// A real place's core: the 4 x 4 blocks round its origin (+-2048 m), where a mission's points and its navigation mesh are
+// (pylib/placenav.py HALF, tools/bigworld_mission.py). Laid with the player's block and never recycled, so what a script
+// creates there has ground under it from its first physics step, whoever's machine it is and wherever the players are.
+constexpr std::int32_t kCoreLo=-2,kCoreHi=1;
+inline void AppendCore(std::vector<Focus>& foci,std::set<BlockKey>& held,std::vector<BlockKey>* standing) {
+    for(std::int32_t x=kCoreLo;x<=kCoreHi;++x)
+        for(std::int32_t z=kCoreLo;z<=kCoreHi;++z) {
+            const BlockKey k{x,z};
+            foci.push_back({BlockCentreX(k),BlockCentreZ(k),0.0,kLive});
+            held.insert(k);
+            if(standing && std::find(standing->begin(),standing->end(),k)==standing->end())standing->push_back(k);
+        }
+}
+// The navigation files' names come from the map's path. A place runs on its base map, so `path` of that map becomes the
+// place's own ("app:/Map/AF_PLACE_X.mac"); any other map's (a map pack's) stays: false.
+inline bool PlaceNavigationPath(const std::wstring& path,const std::wstring& base,const std::wstring& place,std::wstring& out) {
+    const std::size_t cut=path.find_last_of(L"\\/:"),at=cut==std::wstring::npos ? 0 : cut+1,dot=path.find_last_of(L'.');
+    if(place.empty() || base.empty() || dot==std::wstring::npos || dot<at || dot-at!=base.size())return false;
+    for(std::size_t i=0;i<base.size();++i)
+        if(std::towupper(path[at+i])!=std::towupper(base[i]))return false;
+    out=path.substr(0,at)+place+path.substr(dot);
+    return true;
+}
 struct Slot { bool used=false; BlockKey key; };
 struct PlanParams {
     int maxOps=2;               // slot changes per frame
@@ -518,22 +559,48 @@ inline bool WindowRect(const Window& w,double lo[2],double hi[2]) noexcept {
 enum class FarCall : int { kLeave,kWait,kTake };
 // A bursting shell at local `p` (m) with velocity `v` (m/s), `im` its predicted impact (world, PredictImpact against the
 // final ground), `tick` s the frame's step:
-//  - kLeave: no impact predicted, or it lands on the window's ground (the game bursts it there: the stock damage, the dig
+//  - kLeave: no impact predicted, or it lands on the ground of this window or of another member's (`others`) (the game bursts it there: the stock damage, the dig
 //    of terrain_destruct's blast);
 //  - kTake: it lands outside, and either within this step (where there is no ground to stop it) or its next position is
 //    past the Havok world's side (|x| or |z| over w.half: before it leaves);
 //  - kWait: it lands outside, later: it flies on in the window (it may hit something on the way, the game's).
-inline FarCall FarShellCall(const Window& w,const double p[3],const double v[3],const Impact& im,double tick) noexcept {
-    if(!im.hit)return FarCall::kLeave;
+inline bool LandsInside(const Window& w,double x,double z) noexcept {
     double lo[2],hi[2];
-    if(WindowRect(w,lo,hi)) {
-        const double x=im.x-w.origin.x,z=im.z-w.origin.z;
-        if(x>=lo[0] && x<=hi[0] && z>=lo[1] && z<=hi[1])return FarCall::kLeave;
-    }
+    if(!WindowRect(w,lo,hi))return false;
+    x-=w.origin.x;z-=w.origin.z;
+    return x>=lo[0] && x<=hi[0] && z>=lo[1] && z<=hi[1];
+}
+// `others`: the room's other windows now (the members' that have not taken the last origin shift yet, each at the origin it still
+// has): a shell landing on ground one of them has bursts there, for that member, as the game does it.
+inline FarCall FarShellCall(const Window& w,const double p[3],const double v[3],const Impact& im,double tick,
+                            const Window* others=nullptr,std::size_t count=0) noexcept {
+    if(!im.hit || LandsInside(w,im.x,im.z))return FarCall::kLeave;
+    for(std::size_t i=0;i<count;++i)if(LandsInside(others[i],im.x,im.z))return FarCall::kLeave;
     if(im.t<=tick)return FarCall::kTake;
     const double nx=p[0]+v[0]*tick,nz=p[2]+v[2]*tick;
     if(!(std::fabs(nx)<w.half) || !(std::fabs(nz)<w.half))return FarCall::kTake;
     return FarCall::kWait;
+}
+// The far probe's shot (streamworld.cpp FarStart): lobbed along +x to `dist` m from the player at (x, z), at least 1.5 km past
+// the window's side, from over the player or, in a window too wide for that, 3.5 km inside the side: what it is to show (a
+// shell that comes down past the window's ground is taken and digs) is all at the side, and a flat shot across the whole
+// window runs into its hills. Started as high as the first path that comes down past the ground. !ok: none up to kFarTop.
+struct FarLob { bool ok=false;double p[3]{},v[3]{},a[3]{},target[2]{}; };
+constexpr double kFarFlightS=10.0,kFarTop=3000.0;
+inline FarLob LobPast(const Edits& ed,const Window& w,double x,double z,double dist) {
+    FarLob f;
+    const double side=w.half+w.origin.x,t=kFarFlightS;
+    f.target[0]=std::max(x+dist,side+1500.0);f.target[1]=z;
+    f.p[0]=std::max(x,side-3500.0);f.p[2]=z;
+    f.a[1]=-9.8;
+    f.v[0]=(f.target[0]-f.p[0])/t;
+    const double from=ed.Sample(f.p[0],z),to=ed.Sample(f.target[0],z);
+    for(double up=300.0;up<=kFarTop && !f.ok;up+=300.0) {
+        f.p[1]=from+up;f.v[1]=(to-f.p[1]+0.5*9.8*t*t)/t;
+        const Impact im=PredictImpact(ed,f.p,f.v,f.a,2.0*t,0.25);
+        f.ok=im.hit && im.t>0.0 && !LandsInside(w,im.x,im.z);
+    }
+    return f;
 }
 // A taken shell's crater: world (x, z), the blast's radius and centre depth (terraindig::CentreDepth), when it would have
 // landed (ms, the caller's clock).
@@ -560,11 +627,48 @@ private:
     std::vector<FarShell> q_;
 };
 // ---------------------------------------------------------------------------------------------------- the STREAM file
-// pylib/streamworld.py (docs/streamworld-re.md §11): a 40-byte header '<4sIIIffIffHH' and 112 bytes a slot '<32s64s3fI'.
-constexpr std::size_t kStreamHeader=40,kStreamSlotBytes=112;
+// pylib/streamworld.py (docs/streamworld-re.md §11, docs/streamworld-data.md §4.10), two kinds behind one 40-byte header
+// '<4sIIIffIffHH' (the version the kind's own, the last word the kind):
+//  - kPool, a map's own: 112 bytes a slot '<32s64s3fI', the ground the test range's;
+//  - kPlace, a real place: no slots; the base map whose pool and files it uses, the hi-res pack's site, the place's world origin
+//    in the site's frame, the origin's height, the hash of the site's data, the coarse grid's polynomials.
+// The version is the kind's own. A pool's is 3 (2026-12-24): parked under y -1000, where no spawn ray reaches (kSpawnRayEnd); one of 2 parks
+// at -600 and is an old install. A place's file comes with the published packs and has not changed: 2.
+constexpr std::uint32_t kPoolVersion=3,kPlaceVersion=2;
+constexpr std::uint16_t kStreamPool=0,kStreamPlace=1;
+constexpr int kGeoTerms=15;
+constexpr std::size_t kStreamHeader=40,kStreamSlotBytes=112,kPlaceBindingBytes=360;
+struct PlaceBinding {
+    char base[33]={},site[33]={},place[33]={};
+    std::int32_t e0=0,n0=0;
+    double originY=0;
+    std::uint64_t dataHash=0;
+    double col[kGeoTerms]={},row[kGeoTerms]={};
+};
+// Where the ray ends with which the game stands what a script creates on the ground (0x1DC870: from 1 m over its point down to this
+// y; CreatePlayer 0x1DC4D7 and two more creators). It is cast before the pool is laid, so a slot parked over it is the ground it finds.
+constexpr float kSpawnRayEnd=-1000.0f;
+// A soldier stands under the ground with the feet more than this under it: put on it as it is laid (StandOnLaid).
+constexpr double kSunkFeet=0.05,kPutOver=0.1;
+// The height (the feet, the surface's own frame) to put one at whose ground was only laid now, or NaN: on it or over it already.
+inline double StandOnLaid(double feet,double surface) noexcept {
+    return std::isfinite(feet) && std::isfinite(surface) && feet<surface-kSunkFeet ? surface+kPutOver : std::numeric_limits<double>::quiet_NaN();
+}
+// Where the game puts one it creates (0x1DC870's answer) on a streamed map. Its ray finds only the ground laid by then: none at a
+// mission's start, none where a later wave comes up far from everyone, and then a group's members are not made at all (0x1D8B40).
+// `hit`, `hitY`: the ray's; `surface`: the streamed ground there (NaN: none, the game's own answer stands). What the ray found on the
+// ground or over it (a roof, a bridge) stays; nothing found, or something under the ground, is the ground. `ours`: not the game's answer.
+constexpr double kSpawnUnder=1.0,kSpawnLift=0.01;   // m; the second: the game's own over what it hit
+struct SpawnPut { bool stands=false; double y=0; bool ours=false; };
+inline SpawnPut SpawnOn(bool hit,double hitY,double surface) noexcept {
+    if(!std::isfinite(surface) || (hit && hitY>=surface-kSpawnUnder))return {hit,hitY,false};
+    return {true,surface+kSpawnLift,true};
+}
 struct StreamSlot { char model[33]={},body[65]={}; float park[3]={}; };
 struct StreamFile {
     std::uint32_t version=0,count=0,ring=0,samples=0;
+    std::uint16_t kind=kStreamPool;
+    PlaceBinding place;   // kStreamPlace
     float block=0,cell=0,offset=0,scale=0;
     std::uint16_t flatQ=0;
     std::vector<StreamSlot> slots;
@@ -582,11 +686,33 @@ inline bool ParseStream(const unsigned char* p,std::size_t n,StreamFile& out,con
     f.block=detail::GetF32(p+16);f.cell=detail::GetF32(p+20);f.samples=detail::GetU32(p+24);
     f.offset=detail::GetF32(p+28);f.scale=detail::GetF32(p+32);
     f.flatQ=static_cast<std::uint16_t>(p[36]|p[37]<<8);
-    if(f.version!=1)return fail("version is not 1");
-    if((f.count!=kPoolSlots && f.count!=kSmallPoolSlots) || f.ring>f.count)return fail("slot count is not the runtime's");
+    f.kind=static_cast<std::uint16_t>(p[38]|p[39]<<8);
+    if(f.kind>kStreamPlace)return fail("neither a pool's nor a place's");
+    if(f.version!=(f.kind==kStreamPool ? kPoolVersion : kPlaceVersion))return fail("version is not the runtime's: an old install, install again");
+    if(f.kind==kStreamPool && ((f.count!=kPoolSlots && f.count!=kSmallPoolSlots) || f.ring>f.count))return fail("slot count is not the runtime's");
     if(f.block!=static_cast<float>(kBlock) || f.cell!=static_cast<float>(kCell) || f.samples!=static_cast<std::uint32_t>(kSamples))
         return fail("block / cell / samples are not the runtime's");
     if(f.offset!=kHeightOffset || f.scale!=kHeightScale)return fail("height quantisation is not the runtime's");
+    if(f.kind==kStreamPlace) {
+        if(f.count || f.ring || n!=kStreamHeader+kPlaceBindingBytes)return fail("a place's file has another size or slots");
+        const unsigned char* q=p+kStreamHeader;
+        PlaceBinding& b=f.place;
+        char* const names[3]={b.base,b.site,b.place};
+        for(int k=0;k<3;++k) {
+            std::memcpy(names[k],q+32*k,32);
+            if(!names[k][0])return fail("a place's file without its base map, site or place");
+            for(const char* c=names[k];*c;++c)
+                if(!((*c>='A' && *c<='Z') || (*c>='a' && *c<='z') || (*c>='0' && *c<='9') || *c=='_'))return fail("a place's file with a name that is not one");
+        }
+        b.e0=static_cast<std::int32_t>(detail::GetU32(q+96));b.n0=static_cast<std::int32_t>(detail::GetU32(q+100));
+        b.originY=detail::GetF64(q+104);
+        b.dataHash=static_cast<std::uint64_t>(detail::GetU32(q+112))|static_cast<std::uint64_t>(detail::GetU32(q+116))<<32;
+        for(int k=0;k<kGeoTerms;++k){b.col[k]=detail::GetF64(q+120+8*k);b.row[k]=detail::GetF64(q+120+8*(kGeoTerms+k));}
+        if(!(std::fabs(b.originY)<=10000.0))return fail("a place's origin height is not usable");
+        for(int k=0;k<kGeoTerms;++k)if(!std::isfinite(b.col[k]) || !std::isfinite(b.row[k]))return fail("a place's map polynomial is not usable");
+        out=std::move(f);
+        return true;
+    }
     if(n!=kStreamHeader+static_cast<std::size_t>(f.count)*kStreamSlotBytes)return fail("size is not header + slots");
     for(std::uint32_t i=0;i<f.count;++i) {
         const unsigned char* s=p+kStreamHeader+static_cast<std::size_t>(i)*kStreamSlotBytes;
@@ -595,6 +721,7 @@ inline bool ParseStream(const unsigned char* p,std::size_t n,StreamFile& out,con
         for(int k=0;k<3;++k)sl.park[k]=detail::GetF32(s+96+4*k);
         if(!sl.model[0] || !std::isfinite(sl.park[0]) || !std::isfinite(sl.park[1]) || !std::isfinite(sl.park[2]))
             return fail("a slot without a model or a parking place");
+        if(sl.park[1]>=kSpawnRayEnd)return fail("a slot parked where the game would stand the player on it (over y -1000)");
         for(const StreamSlot& o:f.slots)
             if(std::fabs(o.park[0]-sl.park[0])<1.0f && std::fabs(o.park[1]-sl.park[1])<1.0f && std::fabs(o.park[2]-sl.park[2])<1.0f)
                 return fail("two slots parked on one place");
@@ -695,17 +822,71 @@ inline void TrackAt(double xh,double zh,double s,double* x,double* z) noexcept {
 //                                a focus flown round the rectangle |x| <= xh, |z| <= zh (local) for dist m at speed,
 //                                its radius r, the pool capped at `slots` (so blocks are recycled), `digs` events far
 //                                ahead of it on the track; then a tank parked on the first dig's block for 10 s.
-//   far [DIST]                   a shell lobbed from over the player to DIST m (default 5000) along +x, outside the window:
+//   straight [dist=M] [speed=M/S] [alt=M] [shiftat=M]
+//                                the soldier warped along +x from where it stands for dist m, the room's origin moved each
+//                                time it is shiftat m from it (the players' own rule, streamworld_origin.h, with a nearer
+//                                threshold), a parked tank left at the start; then it comes down and lands
+//   stop                         whatever runs is over (SWRUN stop: asked), or nothing does (SWRUN idle)
+//   far [DIST]                   a shell lobbed from over the player to DIST m along +x, or past the window if that is farther:
 //                                taken over, its crater in the edit table when it lands, and in its block's build
 struct ProbeRequest {
-    enum Kind : int { kNone,kStatus,kDig,kTrack,kFar,kAway } kind=kNone;
+    enum Kind : int { kNone,kStatus,kDig,kTrack,kFar,kAway,kStraight,kWin,kStop } kind=kNone;
     double x=0,z=0,radius=20.0,depth=6.0;
     double dist=50000.0,speed=400.0,alt=150.0,xh=1700.0,zh=1000.0,r=600.0;
     int slots=9,digs=3;
     double hold=10.0;   // s at least the focus holds still on its filled ring before it flies (then till the memory settles)
+    double shiftAt=8192.0;   // straight
     int tow=0;          // 1: the player's soldier is towed round the track (its velocity written, as the parachute's): the
                         // foci are the game's own (the player and its 3 s look-ahead), the camera and the move area
                         // follow a real object
+    int outer=0;        // 1: first the bodies at the far corners of the physics worlds (streamworld_outer.h)
+};
+// The `win` probe's waves (streamworld.cpp WinStep), looked at every tick. The foes that come together (no more of them for quietMs) are
+// one arrival: a wave when nobody but the struck was there, landed on the standing wave otherwise (what a transport drops). A wave stands
+// standMs from its first foe, then all are struck down; one that lives through it is struck again alone, every hitMs. The script makes the
+// next wave as soon as the last one fell, in the very memory its foes left (run 7 of 2026-12-23: 8 of 32): `Ref` tells an object from
+// another later at its address (`Is`), as crew::WeakRef does.
+template<class Ref> struct WinWaves {
+    struct Arrival { int wave=0; std::size_t foes=0; bool landed=false; };
+    int n=0;
+    std::uint64_t since=0,cameAt=0,hitAt=0;   // of the wave's first foe, the last one that came, the last strike
+    std::vector<Ref> known,struck;            // the living of the last look; the last strike's
+    Arrival coming;
+    // `came`: the foes not there before; `targets`: those to strike now. True: `over` is an arrival now over.
+    template<class T,class Make> bool Look(std::uint64_t now,std::uint64_t standMs,std::uint64_t quietMs,std::uint64_t hitMs,const std::vector<T*>& living,
+                                           Make make,std::vector<T*>& came,std::vector<T*>& targets,Arrival& over) {
+        came.clear();targets.clear();
+        const auto in=[](const std::vector<Ref>& of,const T* o){return std::any_of(of.begin(),of.end(),[o](const Ref& r){return r.Is(o);});};
+        std::vector<Ref> seen;
+        bool others=false;   // one not struck, there before
+        for(T* o:living) {
+            if(!in(known,o))came.push_back(o);
+            else {
+                if(in(struck,o))targets.push_back(o);
+                else others=true;
+            }
+            seen.push_back(make(o));
+        }
+        known=std::move(seen);
+        if(!came.empty()) {
+            if(!coming.foes) {
+                coming.landed=others;
+                if(!others){++n;since=now;}
+                coming.wave=n;
+            }
+            coming.foes+=came.size();
+            cameAt=now;
+        }
+        const bool closed=coming.foes && now-cameAt>=quietMs;
+        if(closed){over=coming;coming=Arrival{};}
+        if(hitAt && now-hitAt<hitMs)targets.clear();
+        else if(targets.empty() && others && !coming.foes && now-since>=standMs) {
+            targets=living;
+            struck=known;
+        }
+        if(!targets.empty())hitAt=now;
+        return closed;
+    }
 };
 inline bool ParseProbe(const char* args,ProbeRequest& out,const char** why) {
     const auto fail=[&](const char* w){ if(why)*why=w;return false; };
@@ -738,6 +919,27 @@ inline bool ParseProbe(const char* args,ProbeRequest& out,const char** why) {
         if(number(&r.dist) && !(r.dist>=100.0 && r.dist<=100000.0))return fail("far: DIST out of range (100..100000)");
     } else if(word("away")) {
         r.kind=ProbeRequest::kAway;
+    } else if(word("stop")) {
+        r.kind=ProbeRequest::kStop;
+    } else if(word("win")) {
+        r.kind=ProbeRequest::kWin;
+    } else if(word("straight")) {
+        r.kind=ProbeRequest::kStraight;
+        r.alt=30.0;
+        for(;;) {
+            while(*args==' ')++args;
+            if(!*args)break;
+            const char* eq=std::strchr(args,'=');
+            if(!eq)return fail("straight options are key=value");
+            const std::string key(args,static_cast<std::size_t>(eq-args));
+            args=eq+1;
+            double v=0;
+            if(!number(&v))return fail("straight: a value is not a number");
+            if(key=="dist")r.dist=v;else if(key=="speed")r.speed=v;else if(key=="alt")r.alt=v;else if(key=="shiftat")r.shiftAt=v;
+            else return fail("straight: unknown option (dist speed alt shiftat)");
+        }
+        if(!(r.dist>0 && r.dist<=60000) || !(r.speed>0 && r.speed<=800) || !(r.alt>=2 && r.alt<=2000) || !(r.shiftAt>=2048 && r.shiftAt<=32768))
+            return fail("straight: a value out of range (dist 60000 at most: the tank left at the start stays in the box)");
     } else if(word("racetrack")) {
         r.kind=ProbeRequest::kTrack;
         for(;;) {
@@ -754,13 +956,14 @@ inline bool ParseProbe(const char* args,ProbeRequest& out,const char** why) {
             else if(key=="slots")r.slots=static_cast<int>(v);else if(key=="digs")r.digs=static_cast<int>(v);
             else if(key=="hold")r.hold=v;
             else if(key=="tow"){if(v!=0.0 && v!=1.0)return fail("racetrack: tow is 0 or 1");r.tow=static_cast<int>(v);}
-            else return fail("racetrack: unknown option (dist speed alt xh zh r slots digs hold tow)");
+            else if(key=="outer"){if(v!=0.0 && v!=1.0)return fail("racetrack: outer is 0 or 1");r.outer=static_cast<int>(v);}
+            else return fail("racetrack: unknown option (dist speed alt xh zh r slots digs hold tow outer)");
         }
         if(!(r.dist>0 && r.dist<=1e6) || !(r.speed>0 && r.speed<=2000) || !(r.alt>=0 && r.alt<=2000) || !(r.xh>=100) ||
            !(r.zh>=100) || !(r.r>=0 && r.r<=4096) || r.slots<2 || r.slots>kPoolSlots || r.digs<0 || r.digs>8 ||
            !(r.hold>=0 && r.hold<=120))
             return fail("racetrack: a value out of range");
-    } else return fail("expected status, dig, far, away or racetrack");
+    } else return fail("expected status, dig, far, away, win, straight or racetrack");
     while(*args==' ')++args;
     if(*args)return fail("trailing words");
     out=r;

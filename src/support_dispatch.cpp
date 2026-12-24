@@ -1,8 +1,10 @@
 // Support requests select and verify an entry before any object exists. The host sends the resulting
 // matrices to peers. Real soldiers board stationary hulls, then the existing vehicle controllers enter.
+#include "arrival_frame.h"
 #include "flight_plan.h"
 #include "support_arrival.h"
 #include "support_arrival_logic.h"
+#include "streamworld.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
 #include "scene.h"
@@ -30,6 +32,7 @@
 #include "npc_arms.h"
 #include "support_spawn.h"
 #include "support_net.h"
+#include "support_protocol.h"
 #include "apc_troops.h"
 #include "pvp.h"
 #include "mission_crew_support.h"
@@ -41,6 +44,7 @@
 #include "config.h"
 #include "online_authority.h"
 #include "memory.h"
+#include "origin_shift.h"
 #include "hudtext.h"
 #include "transport.h"
 #include "support_variants.h"
@@ -91,6 +95,9 @@ constexpr ULONGLONG kTraceMs=5000,kTraceAfterMs=60000;
 constexpr float kVehicleWaypointRadius=1.5f,kVehicleDriverHold=1.0f,kVehicleArrival=5.0f;
 constexpr float kInfantryWaypointRadius=1.5f,kInfantryRouteStop=1.0f,kInfantryArrival=3.0f;
 constexpr int kPlanCallsPerFrame=3;
+// The streamed ground (streamworld.h StreamWorldHoldLocal) held under a call's point while the call is planned and comes in.
+constexpr float kStreamHoldRadius=256.0f;
+constexpr unsigned kStreamHoldMs=180000;
 static_assert(kInfantryRouteStop<kInfantryWaypointRadius,"leader must advance before quiet movement stops");
 static_assert(kVehicleDriverHold<kVehicleWaypointRadius,"a route must advance before its driver stops");
 struct Planning {
@@ -615,6 +622,7 @@ support_net::PlanResult Plan(std::uint32_t catalog,const float* target,std::uint
     if(int strike=0;!out || !target || catalog>=static_cast<unsigned>(SupportCallCount()) || StrikeCatalog(catalog,strike)) {
         Refuse(catalog,"invalid request or target (a strike is never planned)",EDF_TR(L"支援请求或目标无效"));return PlanResult::refused;
     }
+    StreamWorldHoldLocal(target,kStreamHoldRadius,kStreamHoldMs);   // the streamed ground under the call's point while it comes
     const auto run=out->run;
     if(!sortie::RunValid(run) || (run.half>0.0f && (catalog>=static_cast<unsigned>(AirCount()) || SupportSubCatalog(static_cast<int>(catalog)))) ||
        (sortie::HasHeading(run) && !SupportCatalogFlown(static_cast<int>(catalog))))return PlanResult::refused;
@@ -838,7 +846,7 @@ support_net::PlanResult Plan(std::uint32_t catalog,const float* target,std::uint
             "(%.2f,%.2f)",catalog,spec->sgo,route.from[0],route.from[1],route.from[2],route.heading[0],route.heading[2]);
         *out=plan;planning.active=false;return PlanResult::ready;
     }
-    const auto area=MapPlayArea();
+    const auto area=FrameFor(target,NearDrawDistance()).area;
     // The ground entries alone need the measured ground (the air ones plan in the play box, refusing noArea themselves:
     // a map with no ground found round its centre still takes an air call, as before the transports).
     if(!area.ground){Refuse(catalog,"no ground found round the map's centre",EDF_TR(L"无法测定本图的地面范围，无法规划支援入口"));return PlanResult::refused;}
@@ -1014,6 +1022,31 @@ struct RequesterLoadout {
     bool known=false;
     SupportConfig config;
 } requesterLoadout;
+// The room's origin moved: the request being planned (its point is also its key), the offline plan and the deployments'
+// own copies of theirs move with it (the session's copies: support_net::Session::MoveOrigin); their routes are planned again.
+OriginShiftHook dispatchShift([](const float* off) noexcept {
+    if(planning.active) {
+        AddOffset(planning.target,off);
+        if(planning.entriesMade)for(int i=0;i<planning.entries.count;++i) {
+            planning.entries.at[i][0]+=off[0];planning.entries.at[i][1]+=off[2];
+        }
+        planning.navigation.initialized=false;
+    }
+    if(requesterLoadout.peer!=~0u)AddOffset(requesterLoadout.target,off);
+    if(offlinePlanned)support_net::MovePositions(offlinePlan,off[0],off[2]);
+    for(Deployment& d:deployments)if(d.used) {
+        support_net::MovePositions(d.plan,off[0],off[2]);
+        d.navigation.initialized=false;
+        if(d.vehicleSampleAt)AddOffset(d.vehicleSample,off);
+        if(d.exitChosen)AddOffset(d.exitAt,off);
+        if(d.stuckSince)AddOffset(d.stuckAt,off);
+        for(int i=0;i<3;++i) {
+            d.infantry[i].navigation.initialized=false;
+            if(d.infantryStuck[i])AddOffset(d.infantryAt[i],off);
+        }
+        if(d.tracedAt)for(auto& at:d.traced)AddOffset(at,off);
+    }
+});
 const SupportConfig* LoadoutOfPeer(std::uint32_t peer,std::uint32_t catalog,const float* target,std::uint64_t loadout) noexcept {
     const char* puid=peer ? SupportPeerPuid(peer) : nullptr;
     if(!peer || !puid || !*puid)return nullptr;   // this machine's own request: its own configuration
@@ -1965,6 +1998,7 @@ bool Request(int index,const float* target,const SupportLoadout* load,std::int32
         localRequest={};localRequest.acceptNotices=true;
         const auto catalog=static_cast<std::uint32_t>(index);
         const auto payload=JetRequest(catalog) ? JetRequestLoad(catalog) : loadout;
+        StreamWorldHoldLocal(target,kStreamHoldRadius,kStreamHoldMs);
         accepted=SubmitSupportRequest(index,target,note,capacity,payload,run);
         // Paid once the host has it: its accepted notice came inside the submit (support_protocol.cpp Session::Submit), so
         // its id is known and its outcome settles the pt (RequestNotice); one refused at once costs nothing (the held
@@ -1984,6 +2018,7 @@ bool Request(int index,const float* target,const SupportLoadout* load,std::int32
     }
     else if(offlinePending)Status(EDF_TR(L"上一项支援仍在核实入场路线"));
     else {
+        StreamWorldHoldLocal(target,kStreamHoldRadius,kStreamHoldMs);
         Renew(planning);planning.active=true;planning.catalog=static_cast<unsigned>(index);std::memcpy(planning.target,target,12);
         planning.loadout=loadout;planning.run=run;
         offlinePending=true;offlinePlanned=false;offlineSince=GameMs() ? GameMs() : 1;accepted=true;Status(EDF_TR(L"正在安排支援入口及路线"));

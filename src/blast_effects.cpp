@@ -31,6 +31,7 @@
 #include "online_authority.h"
 #include "netprobe.h"
 #include "objref.h"
+#include "origin_shift.h"
 #include "plugin_log.h"
 #include "edf/world_tables.h"
 #include <Windows.h>
@@ -101,6 +102,18 @@ struct Thermal {
 std::vector<Thermal> thermals;         // game thread
 std::vector<BurnZone> burnZones;       // game thread
 bool areaOk=false,areaChecked=false;
+OriginShiftHook originShift([](const float* off) noexcept {
+    AcquireSRWLockExclusive(&heardLock);
+    for(Heard& h:heard)AddOffset(h.centre,off);
+    ReleaseSRWLockExclusive(&heardLock);
+    AcquireSRWLockExclusive(&probeLock);
+    for(Probe& p:probes){AddOffset(p.centre,off);AddOffset(p.g.ground,off);}
+    for(Meta& m:metas)AddOffset(m.centre,off);
+    ReleaseSRWLockExclusive(&probeLock);
+    for(Block& b:blocks)AddOffset(b.at,off);
+    for(Thermal& t:thermals)AddOffset(t.foot,off);
+    for(BurnZone& z:burnZones)AddOffset(z.pos,off);
+});
 
 bool SameBlast(const float* a,float ra,const float* b,float rb) noexcept {
     const float dx=a[0]-b[0],dy=a[1]-b[1],dz=a[2]-b[2];
@@ -503,6 +516,15 @@ bool BlastModelBreaksPart(const float centre[3],float stockRadius,float range,co
     BlastGround g;   // the settle's: the wave's probe (none: the whole air blast)
     const double fraction=Find(centre,stockRadius,false,&g) && g.known ? g.airFraction : 1.0;
     return blastfx::PartBreaksAt(range,stockRadius,fraction,blastfx::PartThickness(lo,hi,mass));
+}
+
+float BlastModelAirRadius(const float centre[3],float stockRadius) noexcept {
+    Meta meta{};
+    if(FindMeta(centre,stockRadius,&meta) && meta.isDelay && meta.buildingScale>1.0)
+        return static_cast<float>(stockRadius*std::cbrt(meta.buildingScale));
+    BlastGround g;
+    if(!(stockRadius>=kLeastRadius) || !Find(centre,stockRadius,true,&g) || !g.known)return stockRadius;
+    return static_cast<float>(stockRadius*std::cbrt(std::clamp(static_cast<double>(g.airFraction),0.0,1.0)));
 }
 
 void BlastEffectsTick() noexcept {

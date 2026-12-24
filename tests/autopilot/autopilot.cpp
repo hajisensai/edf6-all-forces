@@ -32,6 +32,7 @@
 //    first mission runs (its loading over), as "NEXT k entered" for the later ones.
 //    All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "key_hold.h"
+#include "probe_args.h"
 
 #include <Windows.h>
 #include <psapi.h>
@@ -107,7 +108,7 @@ KeyboardStateFn realKeyboardState=nullptr;
 KeyStateFn realKeyState=nullptr;
 
 void Log(const char* format,...) noexcept {
-    char line[512];
+    char line[autopilot::kProbeArgsMax+256];   // a whole probe command line echoed ("CMD %s", "PROBE ... (%s)")
     const int head=std::snprintf(line,sizeof(line),"[%8.1f s] ",(GetTickCount64()-started)/1000.0);
     va_list args;va_start(args,format);
     std::vsnprintf(line+head,sizeof(line)-head-2,format,args);
@@ -140,24 +141,6 @@ HWND WINAPI Foreground() {
 }
 
 void* PatchImport(HMODULE module,const char* dll,const char* function,void* hook) noexcept;
-
-using StreamWorldFn=bool(__cdecl*)(const char*);
-char streamworldArgs[160]{};
-bool streamworldWaiting=false,streamworldNoExportLogged=false;
-void StreamWorldForward() noexcept {
-    if(!streamworldWaiting)return;
-    const HMODULE m=GetModuleHandleW(L"EDF6VehicleCrew.dll");
-    if(!m)return;
-    const auto fn=reinterpret_cast<StreamWorldFn>(GetProcAddress(m,"EDF6VehicleCrew_StreamWorldV1"));
-    if(!fn) {
-        if(!streamworldNoExportLogged)Log("PROBE streamworld: EDF6VehicleCrew.dll has no EDF6VehicleCrew_StreamWorldV1 (an older build)");
-        streamworldNoExportLogged=true;
-        streamworldWaiting=false;
-        return;
-    }
-    Log("PROBE streamworld handed over accepted=%d (%s)",fn(streamworldArgs) ? 1 : 0,streamworldArgs);
-    streamworldWaiting=false;
-}
 
 // The keyboard (and mouse buttons) the game sees: only the autopilot's held keys, never the desktop's. The game believes
 // it is the foreground window (Foreground), so with the real state the user's typing and clicks elsewhere would play it.
@@ -202,6 +185,89 @@ DWORD WINAPI PadSource(DWORD user,void* state){return FakeXInputGetState(user,st
 struct PluginInput { const wchar_t* module; const char* setter; const char* setterV2; bool handed,patched; };
 PluginInput pluginInputs[]={{L"EDF6VehicleCrew.dll","EDF6VehicleCrew_SetInputSourceV1","EDF6VehicleCrew_SetInputSourceV2",false,false},
                             {L"EDF6AutoTurret.dll","EDF6AutoTurret_SetInputSourceV1",nullptr,false,false}};
+// The arguments of "probe <name> <args>" into `out` whole (probe_args.h), logged "PROBE <name> queued"; a line whose
+// arguments do not fit is logged refused and not forwarded (a cut one reached the plugin as a different request).
+bool QueueProbeArgs(const char* text,const char* name,char* out,std::size_t size) noexcept {
+    if(autopilot::ProbeArgs(text,name,out,size)) {
+        Log("PROBE %s queued for EDF6VehicleCrew (%s)",name,out);
+        return true;
+    }
+    Log("PROBE %s refused: the arguments do not fit (%zu bytes, at most %zu): not forwarded",name,std::strlen(text),size-1);
+    return false;
+}
+
+// "probe swshift <args>" (docs/streamworld-re.md §9.1): handed to EDF6VehicleCrew's EDF6VehicleCrew_StreamWorldShiftV1,
+// which queues it for its own game-thread tick. The command file may be read before that plugin is loaded: the arguments
+// wait here and Loop hands them over once its export is there (Loop's thread only).
+using StreamWorldShiftFn=bool(__cdecl*)(const char*);
+char swshiftArgs[autopilot::kProbeArgsMax]{};
+bool swshiftWaiting=false,swshiftNoExportLogged=false;
+void StreamWorldShiftForward() noexcept {
+    if(!swshiftWaiting)return;
+    const HMODULE m=GetModuleHandleW(L"EDF6VehicleCrew.dll");
+    if(!m)return;
+    const auto shift=reinterpret_cast<StreamWorldShiftFn>(GetProcAddress(m,"EDF6VehicleCrew_StreamWorldShiftV1"));
+    if(!shift) {
+        if(!swshiftNoExportLogged)Log("PROBE swshift: EDF6VehicleCrew.dll has no EDF6VehicleCrew_StreamWorldShiftV1 (an older build)");
+        swshiftNoExportLogged=true;
+        swshiftWaiting=false;
+        return;
+    }
+    Log("PROBE swshift handed over accepted=%d (%s)",shift(swshiftArgs) ? 1 : 0,swshiftArgs);
+    swshiftWaiting=false;
+}
+// "probe streamworld <args>" (src/streamworld.cpp: status | dig X Z [R] [D] | racetrack key=value...): handed to
+// EDF6VehicleCrew_StreamWorldV1 the same way.
+char streamworldArgs[autopilot::kProbeArgsMax]{};
+bool streamworldWaiting=false,streamworldNoExportLogged=false;
+void StreamWorldForward() noexcept {
+    if(!streamworldWaiting)return;
+    const HMODULE m=GetModuleHandleW(L"EDF6VehicleCrew.dll");
+    if(!m)return;
+    const auto fn=reinterpret_cast<StreamWorldShiftFn>(GetProcAddress(m,"EDF6VehicleCrew_StreamWorldV1"));
+    if(!fn) {
+        if(!streamworldNoExportLogged)Log("PROBE streamworld: EDF6VehicleCrew.dll has no EDF6VehicleCrew_StreamWorldV1 (an older build)");
+        streamworldNoExportLogged=true;
+        streamworldWaiting=false;
+        return;
+    }
+    Log("PROBE streamworld handed over accepted=%d (%s)",fn(streamworldArgs) ? 1 : 0,streamworldArgs);
+    streamworldWaiting=false;
+}
+// "probe swobj <args>" (docs/streamworld-objects-re.md §4): the same hand-over to EDF6VehicleCrew_StreamWorldObjectsV1.
+char swobjArgs[autopilot::kProbeArgsMax]{};
+bool swobjWaiting=false,swobjNoExportLogged=false;
+void StreamWorldObjectsForward() noexcept {
+    if(!swobjWaiting)return;
+    const HMODULE m=GetModuleHandleW(L"EDF6VehicleCrew.dll");
+    if(!m)return;
+    const auto objects=reinterpret_cast<StreamWorldShiftFn>(GetProcAddress(m,"EDF6VehicleCrew_StreamWorldObjectsV1"));
+    if(!objects) {
+        if(!swobjNoExportLogged)Log("PROBE swobj: EDF6VehicleCrew.dll has no EDF6VehicleCrew_StreamWorldObjectsV1 (an older build)");
+        swobjNoExportLogged=true;
+        swobjWaiting=false;
+        return;
+    }
+    Log("PROBE swobj handed over accepted=%d (%s)",objects(swobjArgs) ? 1 : 0,swobjArgs);
+    swobjWaiting=false;
+}
+// "probe swprops <args>" (docs/streamworld-props.md §7): the same hand-over to EDF6VehicleCrew_StreamWorldPropsV1.
+char swpropsArgs[160]{};
+bool swpropsWaiting=false,swpropsNoExportLogged=false;
+void StreamWorldPropsForward() noexcept {
+    if(!swpropsWaiting)return;
+    const HMODULE m=GetModuleHandleW(L"EDF6VehicleCrew.dll");
+    if(!m)return;
+    const auto props=reinterpret_cast<StreamWorldShiftFn>(GetProcAddress(m,"EDF6VehicleCrew_StreamWorldPropsV1"));
+    if(!props) {
+        if(!swpropsNoExportLogged)Log("PROBE swprops: EDF6VehicleCrew.dll has no EDF6VehicleCrew_StreamWorldPropsV1 (an older build)");
+        swpropsNoExportLogged=true;
+        swpropsWaiting=false;
+        return;
+    }
+    Log("PROBE swprops handed over accepted=%d (%s)",props(swpropsArgs) ? 1 : 0,swpropsArgs);
+    swpropsWaiting=false;
+}
 ULONGLONG slotCheckAt=0;
 void PluginInputTick() noexcept {
     const ULONGLONG now=GetTickCount64();
@@ -1098,14 +1164,6 @@ void RunCommand(const char* text) noexcept {
         const bool named=sscanf_s(text,"%*s %31s",what,static_cast<unsigned>(sizeof(what)))==1;
         if(named && !std::strcmp(what,"airdrop"))
             Log("PROBE airdrop installed=%d",autopilot::InstallAirdropProbe(image,&Log,&HoldKey));
-        else if(named && !std::strcmp(what,"streamworld")) {   // "probe streamworld status | dig X Z [R] [D] | racetrack ..."
-            const char* args=std::strstr(text,"streamworld")+11;
-            while(*args==' ')++args;
-            strncpy_s(streamworldArgs,args,_TRUNCATE);
-            streamworldWaiting=true;
-            Log("PROBE streamworld queued for EDF6VehicleCrew (%s)",streamworldArgs);
-            StreamWorldForward();
-        }
         else if(named && !std::strcmp(what,"building")) {
             char stage[12]{};
             bool ok=sscanf_s(text,"%*s %*s %11s",stage,static_cast<unsigned>(sizeof(stage)))==1 &&
@@ -1146,6 +1204,32 @@ void RunCommand(const char* text) noexcept {
             sscanf_s(text,"%*s %*s %u",&ticks);
             Log("PROBE physics installed=%d ticks=%u",autopilot::InstallPhysicsProbe(image,&Log,logPath,ticks),
                 ticks ? ticks : 6000u);
+        }
+        else if(named && !std::strcmp(what,"swshift")) {   // "probe swshift mode=ABC d=2000 n=6 [wait=10]"
+            if(QueueProbeArgs(text,"swshift",swshiftArgs,sizeof(swshiftArgs))) {
+                swshiftWaiting=true;
+                StreamWorldShiftForward();
+            }
+        }
+        else if(named && !std::strcmp(what,"streamworld")) {   // "probe streamworld status | dig X Z [R] [D] | racetrack ..."
+            if(QueueProbeArgs(text,"streamworld",streamworldArgs,sizeof(streamworldArgs))) {
+                streamworldWaiting=true;
+                StreamWorldForward();
+            }
+        }
+        else if(named && !std::strcmp(what,"swobj")) {   // "probe swobj [n=4] [d=200] [models=ab] [thread=both] ..."
+            if(QueueProbeArgs(text,"swobj",swobjArgs,sizeof(swobjArgs))) {
+                swobjWaiting=true;
+                StreamWorldObjectsForward();
+            }
+        }
+        else if(named && !std::strcmp(what,"swprops")) {   // "probe swprops [destroy=6] [break=4] [settle=60] [walk=0]"
+            const char* args=std::strstr(text,"swprops")+7;
+            while(*args==' ')++args;
+            strncpy_s(swpropsArgs,args,_TRUNCATE);
+            swpropsWaiting=true;
+            Log("PROBE swprops queued for EDF6VehicleCrew (%s)",swpropsArgs);
+            StreamWorldPropsForward();
         }
         else if(named && !std::strcmp(what,"heap")) {   // "probe heap [N]": counting from the Nth cycle left (default 2)
             int from=2;
@@ -1235,7 +1319,10 @@ DWORD WINAPI Loop(void*) {
         PollCommand();
         if(!padIn)InstallPad();
         PluginInputTick();
+        StreamWorldShiftForward();
+        StreamWorldPropsForward();   // first: its walk holds a racetrack asked with it
         StreamWorldForward();
+        StreamWorldObjectsForward();
         autopilot::AirdropProbeTick();
         autopilot::WdEnergyProbeTick();
         autopilot::HectorProbeTick();

@@ -33,6 +33,7 @@
 // dropped at a new mission (ResetHelis, with the player's track and the rescue) and reused only once its heli
 // has not been flown for kStaleMs: a full table takes on no new heli rather than drop a live one.
 #include "edf/input_source.h"
+#include "origin_shift.h"
 #include "soldier_factory.h"
 #include "step_fresh.h"
 #include "edf_layout.h"
@@ -388,20 +389,24 @@ const Signature kBodySignatures[]={
     {kBodyMotionType,{0x8B,0x48,0x54,0xF6,0xC1,0x01,0x74,0x04,0x33,0xC0},10},
 };
 bool bodyOk=false;
-mapfloor::Body BodyKind(std::uint32_t id) noexcept {
-    if(!bodyOk)return mapfloor::Body::unknown;
+// The world's body of that id, null when there is none (or the world is not as read).
+const unsigned char* FindBody(std::uint32_t id) noexcept {
+    if(!bodyOk)return nullptr;
     const auto g=At<unsigned char*>(image,kHavokGlobal);
-    if(!Readable(g,0x70))return mapfloor::Body::unknown;
+    if(!Readable(g,0x70))return nullptr;
     const auto holder=At<unsigned char*>(g,0x68);
-    if(!holder || !Readable(holder+0x20,kWorldBodyCount+4))return mapfloor::Body::unknown;
+    if(!holder || !Readable(holder+0x20,kWorldBodyCount+4))return nullptr;
     const unsigned char* world=holder+0x20;
-    if(At<const unsigned char*>(world,0)!=image+kWorldVtbl)return mapfloor::Body::unknown;
+    if(At<const unsigned char*>(world,0)!=image+kWorldVtbl)return nullptr;
     const std::uint32_t index=id&0xFFFFFFu;
     const auto bodies=At<const unsigned char*>(world,kWorldBodies);
-    if(index==0xFFFFFFu || index>=At<std::uint32_t>(world,kWorldBodyCount) || !bodies)return mapfloor::Body::unknown;
+    if(index==0xFFFFFFu || index>=At<std::uint32_t>(world,kWorldBodyCount) || !bodies)return nullptr;
     const unsigned char* b=bodies+static_cast<std::size_t>(index)*kBodySize;
-    if(!Readable(b+kBodyId,8) || (At<std::uint32_t>(b,kBodyId)&0xFFFFFFu)!=index)return mapfloor::Body::unknown;
-    return mapfloor::BodyOf(At<std::uint32_t>(b,kBodyFlags));
+    return Readable(b,kBodySize) && (At<std::uint32_t>(b,kBodyId)&0xFFFFFFu)==index ? b : nullptr;
+}
+mapfloor::Body BodyKind(std::uint32_t id) noexcept {
+    const unsigned char* const b=FindBody(id);
+    return b ? mapfloor::BodyOf(At<std::uint32_t>(b,kBodyFlags)) : mapfloor::Body::unknown;
 }
 
 // Water (docs/water-re.md): not map geometry (a layer-22 ray over the sea finds the seabed) but trigger
@@ -2691,8 +2696,15 @@ float HeliMass(const unsigned char* v) noexcept {
 }
 // Its lift per rotor speed and horizontal blend as its physics step reads them (HeliPhysicsHook weighs them for the step
 // alone: every other reader and writer of +0x1610 / +0x1630 (Tune, the assists, the cue) sees and keeps its own).
-burden::HeliFlight FlightNow(const unsigned char* v) noexcept {
+// The lift its height leaves it (AirLift, below: 1 but under the local player).
+float AirLift(const unsigned char* v) noexcept;
+burden::HeliFlight WeighedFlight(const unsigned char* v) noexcept {
     return burden::Weighed(burden::HeliFlight{At<float>(v,kLiftPerRotor),At<float>(v,kBlend)},HeliMass(v));
+}
+burden::HeliFlight FlightNow(const unsigned char* v) noexcept {
+    burden::HeliFlight f=WeighedFlight(v);
+    f.lift*=AirLift(v);
+    return f;
 }
 // The real rotorcraft the mouse flight flies it as (heli_aero.h; docs/aircraft-re.md「玩家鼠标飞行」's table): the 409
 // Nereid an AH-64D, the 410 Brute a CH-47F, the 506 class by its lift (heli_movement: the Eros 34, the Heron 602 70) a
@@ -2949,10 +2961,28 @@ struct Pilot {
     float pitchIn,rollIn;              // the attitude the controller asks this frame (PlayerAttitudeHook's pitch / roll input)
     heliwt::Tilt tilt;                 // the rotor disk's tilt (heli_wt.h: eased toward the one wanted as the nose is)
     float collective,liftScale;        // War Thunder collective (0..1) and per-frame kLiftPerRotor scale while airborne
+    atmo::Air air=atmo::kSeaLevel;     // the air at its height this frame (PlayerHeli: atmosphere.h)
+    float airLift=1.0f;                // the stock lift's share its height leaves it (AirLiftOf), 1 at sea level
     bool collectiveActive;
     bool flying;                       // the mouse-aim flight wrote its input last frame (logged as it changes)
 };
 Pilot pilots[4];
+// The room's origin moved: where each was last frame, and where it is to be, move with it.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(Pilot& p:pilots)AddOffset(p.prev,off);
+    for(Heli& h:helis) {
+        for(float* p:{h.prev,h.pos,h.hold,h.extendTo,h.tgtPrev,h.pPrev,h.post,h.orbitCentre,h.ownPost,h.ownHold,h.ferryAt})AddOffset(p,off);
+        AddOffset(h.sortieLine.at,off);AddOffset(h.cmd.at,off);
+        for(Door& d:h.doors)AddOffset(d.tgtPrev,off);
+    }
+    AddOffset(still,off);AddOffset(trackLast,off);
+    for(auto& t:track){t.x+=off[0];t.z+=off[2];}
+    area.centre[0]+=off[0];area.centre[1]+=off[2];
+    for(Rescue& r:rescues)if(r.phase!=RescuePhase::none)AddOffset(r.goal,off);
+    if(call.phase!=CallPhase::idle)AddOffset(call.at,off);
+    for(int i=0;i<pads.count;++i)AddOffset(pads.at[i],off);
+    for(auto& w:pads.watch)if(w.v)AddOffset(w.at,off);
+});
 void RetirePilot(const unsigned char* v) noexcept {
     for(auto& p:pilots)if(p.ref.Is(v)){p=Pilot{};return;}
 }
@@ -3066,8 +3096,10 @@ void __fastcall HeliPhysicsHook(unsigned char* v) {
             const bool hasColl=PlayerCollectiveScale(v,&collScale);
             own=burden::HeliFlight{At<float>(v,kLiftPerRotor),At<float>(v,kBlend)};
             const bool webbed=HelicopterWebbed(v);
-            if((mass>1.0f || hasColl || webbed) && std::isfinite(mass+own.lift+own.blend+collScale)) {
+            const float air=AirLift(v);   // its height's (the local player's heli; 1 at sea level and for every other)
+            if((mass>1.0f || hasColl || webbed || air<1.0f) && std::isfinite(mass+own.lift+own.blend+collScale+air)) {
                 burden::HeliFlight use=mass>1.0f ? burden::Weighed(own,mass) : own;
+                use.lift*=air;
                 if(hasColl)use.lift*=collScale;
                 if(webbed){use.lift*=.64f;use.blend*=.5f;}
                 Put<float>(v,kLiftPerRotor,use.lift);Put<float>(v,kBlend,use.blend);
@@ -3130,8 +3162,29 @@ float PlayerTop(const unsigned char* v) noexcept {
     return std::isfinite(top) && top>1.0f ? top : kTopSpeed;
 }
 
-// The War Thunder model's top speed (heli_wt.h) of the heli the mouse flies: its prototype's, its stores slowing it.
-float ModelTop(const unsigned char* v) noexcept { return heliwt::TopOf(AirframeOf(v),HeliMass(v)); }
+// The War Thunder model's top speed (heli_wt.h) of the heli the mouse flies: its prototype's, its stores slowing it, in
+// the air at its height.
+float ModelTop(const unsigned char* v,const atmo::Air& air) noexcept { return heliwt::TopOf(AirframeOf(v),HeliMass(v),air); }
+
+// The air by height (2026-12-14, atmosphere.h; the user: 「不同高度环境的空阻不同吧」): a stock heli lifts on the stock law,
+// vy += rotor L a frame against the game's gravity (aim::HoverRotor: the hover rotor h0 = G / L), at most L at a full
+// rotor, sea level's at any height. Its prototype (heli_aero.h) says how much of its lift over its weight the air at its
+// height and its speed leave it, as a share of its hover's at sea level (LiftShare: the drive's power lapsing with
+// the engines, the induced power growing as the air thins, the blades' stall); the stock lift's own excess over the hover
+// is weighed by that share: L' = L (h0 + (1 - h0) share), so at sea level the stock lift is untouched, at its hover
+// ceiling a full rotor just holds it, above it sinks (in forward flight it climbs higher: its induced power falls).
+// The local player's heli only (PlayerHeli works it out each frame; HeliPhysicsHook and FlightNow read it), as the
+// collective (PlayerCollectiveScale): its pose goes to the other machines as it always has.
+float AirLiftOf(const unsigned char* v,const Pilot& p) noexcept {
+    const float h0=aim::HoverRotor(WeighedFlight(v).lift,At<float>(v,kLiftMass));
+    const float share=heliaero::LiftShare(AirframeOf(v),HeliMass(v),p.air,std::sqrt(p.vel[0]*p.vel[0]+p.vel[2]*p.vel[2]));
+    const float lift=h0+(1.0f-h0)*share;
+    return std::isfinite(lift) ? Clamp(lift,0.0f,1.0f) : 1.0f;
+}
+float AirLift(const unsigned char* v) noexcept {
+    for(const auto& p:pilots)if(p.ref.Is(v) && p.lastMs==GameMs() && !v[kDead])return p.airLift;
+    return 1.0f;
+}
 
 bool KeyDown(int vk) noexcept {
     if(vk<=0 || MapHoldsKeys())return false;   // the map view holds the player's keys (map.cpp)
@@ -3169,7 +3222,7 @@ void AimFly(Pilot& p,unsigned char* v,const unsigned char* seat,const float* pos
     const auto flight=burden::Weighed(burden::HeliFlight{At<float>(v,kLiftPerRotor),At<float>(v,kBlend)},mass);
     if(p.hoverMass>0.0f && p.hoverMass!=mass)p.hover=Clamp(p.hover*mass/p.hoverMass,0.1f,1.0f);
     p.hoverMass=mass;
-    const float top=heliwt::TopOf(craft,mass);
+    const float top=heliwt::TopOf(craft,mass,p.air);
     if(grounded)p.groundAt=ms;
     const bool lifting=ms-p.groundAt<kLiftOffMs;   // the NPC's lift-off: straight up, nothing horizontal
     const bool level=grounded || lifting;   // the disk level, nothing horizontal
@@ -3198,12 +3251,12 @@ void AimFly(Pilot& p,unsigned char* v,const unsigned char* seat,const float* pos
     // 3. The stick that makes the stock law take the model's step (nothing horizontal on the ground or lifting off).
     float forward=0.0f,lateral=0.0f,acc[3]={0.0f,0.0f,0.0f};
     if(!level) {
-        heliwt::Accel(craft,mass,p.tilt,p.vel,fwd,right,acc);
+        heliwt::Accel(craft,mass,p.tilt,p.vel,fwd,right,acc,p.air);
         heliwt::NativeStick(p.vel,acc,At<float>(v,kDamp),flight.blend,At<float>(v,kSpeedGain),fwd,right,&forward,&lateral);
     }
     // The HUD's speed set: where the tilt is taking it (W / S), 0 the hover mode's brake, else (coasting) the speed it has.
     const float along=p.vel[0]*fwd[0]+p.vel[2]*fwd[2];
-    p.hold.speed=level ? 0.0f : fore!=0.0f ? heliwt::Heading(craft,mass,want) : ask.stopSec>0.0f ? 0.0f : along;
+    p.hold.speed=level ? 0.0f : fore!=0.0f ? heliwt::Heading(craft,mass,want,p.air) : ask.stopSec>0.0f ? 0.0f : along;
     Put<float>(v,kInLateral,lateral);Put<float>(v,kInForward,forward);Put<float>(v,kInW,1.0f);Put<float>(v,kInYaw,yaw);
     // 3. The collective (War Thunder style): on the ground Space spools the rotor naturally at stock rate; once
     // airborne, the governor holds steady kOperatingRotor (avoiding V506 wagon-wheel aliasing and V602 idle-pitched
@@ -3237,7 +3290,9 @@ void AimFly(Pilot& p,unsigned char* v,const unsigned char* seat,const float* pos
         if(vert>0.0f)Put<float>(v,kInThrottle,1.0f);
     }
     if(!p.flying)Log("HELI v=%p the mouse-aim flight (instructor, War Thunder model) as %s: top %.1f m/s (x%.3f stores), hover "
-                     "rotor %.3f, max tilt %.0f deg",v,craft.type,top,mass,p.hover,maxTilt*180.0f/kPi);
+                     "rotor %.3f, max tilt %.0f deg; at %.0f m the air leaves it %.2f of the stock lift (hover ceiling %.0f m, "
+                     "forward flight %.0f m)",v,craft.type,top,mass,p.hover,maxTilt*180.0f/kPi,p.air.h,p.airLift,
+                     heliaero::HoverCeiling(craft,mass),heliaero::FlightCeiling(craft,mass));
     if(Cfg().debug && ms-p.inputLogAt>=1000) {
         p.inputLogAt=ms;
         Log("HELI INPUT v=%p mouse=(%.3f,%.3f) vert=%.0f side=%.2f set=%.2f climb=%.2f aim=(%.3f,%.3f,%.3f) pitch=%.3f roll=%.3f "
@@ -3262,7 +3317,7 @@ void PublishHud(const Pilot& p,unsigned char* v,const float* pos,bool grounded,f
     f.ground=clear!=kNoGround;f.clear=f.ground ? clear : pos[1];f.climb=p.vel[1];
     f.hp=At<float>(v,kHp);f.hpMax=At<float>(v,kHpMax);
     f.keys=keys;f.aiming=p.flying;f.collective=p.flying;f.holding=p.hold.holding;f.landed=grounded;f.hoverMode=p.mode.on;
-    f.setSpeed=p.hold.speed;f.top=p.flying ? ModelTop(v) : PlayerTop(v);
+    f.setSpeed=p.hold.speed;f.top=p.flying ? ModelTop(v,p.air) : PlayerTop(v);
     const float engine=(!grounded && p.flying && p.collectiveActive) ? p.collective : At<float>(v,kRotor);
     f.power=std::isfinite(engine) ? Clamp(engine,0.0f,1.0f) : -1.0f;
     // The ground-proximity warning (warn.cpp), off the ground: sinking faster than the descent key's kPlayerClimb (plus
@@ -3307,6 +3362,9 @@ void PublishHud(const Pilot& p,unsigned char* v,const float* pos,bool grounded,f
 // user only under an NPC pilot); the player's own seat is theirs.
 struct CrewDoors { ObjRef ref; ULONGLONG lastMs; Door doors[2]; };
 CrewDoors crewDoors[4]{};
+OriginShiftHook crewDoorsShift([](const float* off) noexcept {
+    for(CrewDoors& c:crewDoors)if(c.ref)for(Door& d:c.doors)AddOffset(d.tgtPrev,off);
+});
 constexpr ULONGLONG kCrewDoorsStaleMs=2000;
 
 void CrewDoorGuns(unsigned char* v) noexcept {
@@ -3345,6 +3403,7 @@ void PlayerHeli(unsigned char* v) noexcept {
     p->lastMs=ms;p->seen=ms;
     if(p->havePrev)for(int i=0;i<3;++i)p->vel[i]+=((pos[i]-p->prev[i])/dt-p->vel[i])*0.3f;
     std::memcpy(p->prev,pos,12);p->havePrev=true;
+    p->air=atmo::AtWorld(pos[1]);p->airLift=AirLiftOf(v,*p);   // before anything reads FlightNow this frame
     const float heading=std::atan2(fwd[0],fwd[2]);
     p->yawRate+=(Wrap(heading-p->prevHeading)/dt-p->yawRate)*0.3f;
     p->prevHeading=heading;
@@ -4369,6 +4428,31 @@ float AircraftObstacleRay(const float* a,const float* b,const void* aircraft,con
         [&](float* point,std::uint32_t* body) {return CastRay(a,b,point,false,nullptr,kMapLayer,nullptr,body);},
         [](std::uint32_t id) {return BodyKind(id)==mapfloor::Body::moving;});
 }
+bool HavokBodyAt(std::uint32_t id,HavokBody* out) noexcept {
+    constexpr std::size_t kPlace=0x30,kFilter=0x8C;   // hknpBody: its transform's translation, its filter info (0x11B1240)
+    const unsigned char* const b=FindBody(id);
+    if(!b)return false;
+    const mapfloor::Body kind=mapfloor::BodyOf(At<std::uint32_t>(b,kBodyFlags));
+    if(kind==mapfloor::Body::unknown)return false;
+    out->id=id&0xFFFFFFu;out->filter=At<std::uint32_t>(b,kFilter);
+    std::memcpy(out->at,b+kPlace,sizeof out->at);
+    out->kind=kind==mapfloor::Body::fixed ? "fixed" : "moving";
+    return true;
+}
+bool HavokBodyAdded(std::uint32_t id) noexcept {
+    const unsigned char* const b=FindBody(id);
+    if(!b)return false;
+    __try {
+        void* const world=At<unsigned char*>(At<unsigned char*>(image,kHavokGlobal),0x68)+0x20;   // read by FindBody
+        return reinterpret_cast<int(__fastcall*)(void*,std::uint32_t)>(At<void* const*>(world,0)[0x70/8])(world,At<std::uint32_t>(b,kBodyId))!=0;
+    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
+std::uint32_t HavokBodyCount() noexcept {
+    const auto g=bodyOk ? At<unsigned char*>(image,kHavokGlobal) : nullptr;
+    const auto holder=g && Readable(g,0x70) ? At<unsigned char*>(g,0x68) : nullptr;
+    if(!holder || !Readable(holder+0x20,kWorldBodyCount+4) || At<const unsigned char*>(holder+0x20,0)!=image+kWorldVtbl)return 0;
+    return At<std::uint32_t>(holder+0x20,kWorldBodyCount);
+}
 float LayerRay(const float* a,const float* b,std::uint32_t filter,float* hit,std::uint32_t* body) noexcept {
     if(!rayOk)return -1.0f;
     const auto g=At<unsigned char*>(image,kHavokGlobal);
@@ -4445,8 +4529,8 @@ bool MapGroundNear(float x,float z,float y,float* h,bool standable) noexcept {
     return mapfloor::Near(top,bottom,y,mapNormals,&GroundHit,room,h) && std::isfinite(*h);
 }
 // Layer 27 (filter 0x1B) collides with layers 15, 16, 17, 18 and 20 alone (the CollisionFilter ctor 0x105510's pair
-// table, docs/emc-re.md §3): the layers the map objects' creation code puts buildings on (docs/raycast-re.md §3), not
-// 19 / 26 (the terrain's and the units' / vehicles'). With the plain nearest-hit collector: every hit on those layers.
+// table, docs/emc-re.md §3): the layers the map objects' creation code puts buildings on and, 17, the ground
+// (Preload_Fmex 0x152EA7), not 19 / 26 (docs/raycast-re.md §3). With the plain nearest-hit collector: every hit on those layers.
 float BuildingRay(const float* a,const float* b,float* hit) noexcept { return CastRay(a,b,hit,true,nullptr,0x1B); }
 Sea SeaAt(float x,float z,float* surface) noexcept { return SeaProbe(x,z,surface); }
 

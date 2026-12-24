@@ -79,6 +79,11 @@ constexpr char kTurretLock[]="EDF6AutoTurret_TurretLockV1";
 using MissionResetFn=void(__cdecl*)();
 constexpr char kMissionReset[]="EDF6AutoTurret_MissionResetV1";
 
+// V1, the room's origin moved (origin_shift.h; EDF6VehicleCrew's streamed world calls it, game thread): `off` (3 floats) added to
+// every local position EDF6AutoTurret keeps over a frame (its tracks' and its lock's last place, or their speed jumps).
+using OriginShiftedFn=void(__cdecl*)(const float* off);
+constexpr char kOriginShifted[]="EDF6AutoTurret_OriginShiftedV1";
+
 // V2, who turns the turret of the seat the local player sits in (the user, 2026-10-06: "auto-aim changed, no fighting
 // over it any more"). EDF6VehicleCrew's turret camera (turretcam.cpp) turns that turret toward the screen's centre;
 // EDF6AutoTurret turns it only onto the player's lock. Each side says what it does, per vehicle and
@@ -167,6 +172,11 @@ struct PlayerAimV4 { Mode mode; bool steer; float point[3]; };
 using PlayerAimFn=bool(__cdecl*)(const void* vehicle,unsigned seat,const void* gun,PlayerAimV4* out);
 constexpr char kPlayerAim[]="EDF6AutoTurret_PlayerAimV4";
 constexpr char kAimsTurret[]="EDF6VehicleCrew_AimsTurretV4";
+
+// The creeping tank probe (EDF6VehicleCrew creep_probe.h, tests only): true while it wants EDF6AutoTurret's frame of the 403 / 404 tanks
+// left out. Never outside a probe run.
+using GunnersOffFn=bool(__cdecl*)();
+constexpr char kGunnersOff[]="EDF6VehicleCrew_ProbeGunnersOffV1";
 
 // Optional actual fire-control weapon, additive to V4. `source` must be a live mounted weapon and identifies
 // the native trigger group to resolve (a tank turret must not follow an independent hull-gun optic).

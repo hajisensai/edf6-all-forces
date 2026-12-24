@@ -68,6 +68,13 @@ struct Grab {
     float vel[3]{};                  // hold: how fast that point moves; thrown: the velocity it is thrown at
     std::uint8_t mask=0;             // radial: what it moves (gravity_logic.h kRadial*); every other kind: 0
 };
+// The room's origin moved (origin_shift.h): a grab kept over a frame. A radial's goal is no place.
+inline void MoveGrab(Grab& g,const float* off) noexcept {
+    for(int i=0;i<3;++i) {
+        g.at[i]+=off[i];g.rayA[i]+=off[i];g.rayB[i]+=off[i];
+        if(g.kind!=GrabKind::radial)g.goal[i]+=off[i];
+    }
+}
 bool OwnedGrab(const void* bytes,std::size_t size) noexcept;   // the GRVT magic (any version)
 // The kinds that go as EDF6Coop state messages (plugin_net.h SendState: unreliable, only the newest kept): a hold and a
 // flight, states sent again and again (the next one replaces a lost one). A throw, a let-go, a radial go reliable, in order.
@@ -125,6 +132,7 @@ public:
     bool Holding(std::uint32_t peer,std::uint64_t now) noexcept;
     const RemoteGrab& Peer(std::uint32_t peer) const noexcept { return peer_[peer<=kMaxPeers ? peer : 0]; }
     void End(std::uint32_t peer) noexcept { if(peer && peer<=kMaxPeers)peer_[peer].active=false; }
+    void MoveOrigin(const float* off) noexcept { for(auto& r:peer_)if(r.active)MoveGrab(r.last,off); }
     void Reset() noexcept { for(auto& r:peer_)r=RemoteGrab{}; for(auto& d:done_)d=Done{}; }
 private:
     struct Done { std::uint32_t origin=0,grab=0; bool any=false,thrown=false; };   // the last grab each peer ended (late holds of it: none)

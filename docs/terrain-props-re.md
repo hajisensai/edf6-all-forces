@@ -30,6 +30,7 @@ EDF.dll TimeDateStamp `0x678CCB46`，地址都是 RVA。H = 汇编逐条核过�
 - (H) `0x11A3F0` 先建一个 `MapObject_Trees` 容器：vtable `0x176BB40`，工厂 `0x111E30`，记录号 -1。之后对每个 Fmex 调用 `0x13FF40(fmex, trees)`：
   - 构造访问器 `MapObject_Fmex_GrowObjects`（vtable `0x176B610`，`visitor+8` = trees），再调 `0x140570`。
   - `0x140570` 对每个格子调用 slot 4（`0x176B630` → `0x140230`）。
+  - (H) `0x140570` 只有两个调用点：`0x13FF5A`（这里）和 `0x13FFF1`（`0x13FF70`，草花，由草的初始化 `0x119E20` 调）。返回值没人用，整个跳过时两个调用者都照常收尾；真实地点就在这两处跳过（`streamworld-data.md` 4.10）。
 - (H) `0x140230(visitor, typeRec, id(r8), x(xmm3), y, z, angle, …)`，其中 y、z、angle 在栈上 `+0x28`、`+0x30`、`+0x38`。
   - (M) 位置是「格子号加抖动乘格距加原点」，再乘 `fmex+0x60..0x90` 的矩阵，很可能就是世界坐标；物体的 y 还要加 `typeRec+0xC`。
 - (H) 按扩展名生成：

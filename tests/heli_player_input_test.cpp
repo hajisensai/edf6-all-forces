@@ -410,7 +410,7 @@ int main() {
         Check(At<float>(inputVehicle,kBlend)==blend &&
               At<float>(inputVehicle,kSpeedGain)*blend>=heliwt::Authority(damp,blend,AirframeOf(inputVehicle))-1e-3f,
               "mouse flight keeps the stock blend and gives the stock law the model's authority");
-        const float modelTop=ModelTop(inputVehicle);
+        const float modelTop=ModelTop(inputVehicle,atmo::kSeaLevel);
         Check(std::fabs(modelTop-heliaero::kLittleBird.published)<0.05f*heliaero::kLittleBird.published,
               "the clean Eros's model top is the MD 530F's published top speed");
         const auto fly=[&](int frames,float* peak) {

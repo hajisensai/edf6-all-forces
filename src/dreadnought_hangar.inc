@@ -102,6 +102,7 @@ Hangar& HangarOf(const Ship& s) noexcept { return hangars[&s-ships]; }
 bool kStandsOnHull=true;   // (a variable: the code under it kept compiled and checked)
 constexpr float kPutOver=1.5f;   // m over a stand marker a soldier is put (WatchPlayer, PutOut): onto its cell, not in it
 struct Bridge { bool pending=false; ObjRef ship; float at[3]{}; ULONGLONG putAt=0; int tries=0; } bridge{};
+OriginShiftHook bridgeShift([](const float* off) noexcept { if(bridge.pending)AddOffset(bridge.at,off); });
 
 bool IsDnFighter(const void* v) noexcept {
     if(!v || BodyOf(v)!=PluginBody::jet)return false;

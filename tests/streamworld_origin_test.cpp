@@ -1,0 +1,324 @@
+// The room's origin (src/streamworld_origin.h, streamworld_net.h kind shift, plugin_net_logic.h OriginTag) without the game:
+//  - PlanShift: when, where to, what refuses it (something left outside the box, nothing gained), one axis alone;
+//  - a straight flight of 500 km in the game's floats, the origin moved again and again: the flyer's world place, the blocks'
+//    corners and the edits' ground exactly what they are without a shift (error 0); what is left behind within a float's step;
+//  - a shell's landing (FarShellCall) is the same in world coordinates whatever the origin, and any member's window counts;
+//  - one host and two guests, one of them late: the same origin, table and epoch; another run, epoch or a forged one refused;
+//  - the epoch gate: a message of an older origin dropped, of a newer one kept until the shift is taken, in order; the
+//    support protocol's positions moved instead.
+#include "plugin_net_logic.h"
+#include "streamworld_net.h"
+#include "support_protocol.h"
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <random>
+#include <vector>
+
+using namespace crew::streamworld;
+namespace net=crew::streamworld::net;
+namespace pn=crew::plugin_net;
+namespace {
+int checks=0,failures=0;
+#define CHECK(c) do{++checks;if(!(c)){++failures;std::printf("FAIL %s:%d %s\n",__FILE__,__LINE__,#c);}}while(0)
+constexpr double kHalf=65636.0;
+
+void Plans() {
+    Extent p,all;OriginEpoch now,next;
+    CHECK(PlanShift(p,all,now,kHalf,kShiftFrom,&next)==Shift::kStay);
+    p.Add(100,200);all=p;
+    CHECK(PlanShift(p,all,now,kHalf,kShiftFrom,&next)==Shift::kStay);
+    Extent f;f.Add(40000,200);all=f;
+    CHECK(PlanShift(f,all,now,kHalf,kShiftFrom,&next)==Shift::kMove && next.epoch==1 && next.x==39936.0 && next.z==0.0 && ValidOrigin(next));
+    // a vehicle parked at the start is not left outside
+    all.Add(-500,0);
+    CHECK(PlanShift(f,all,now,kHalf,kShiftFrom,&next)==Shift::kMove && all.Reach(next.x,next.z)<=kHalf-kShiftRoom);
+    all.Add(-60000,0);
+    CHECK(PlanShift(f,all,now,kHalf,kShiftFrom,&next)==Shift::kMove && next.x<=2048.0+1024.0+500.0 ? all.Reach(next.x,next.z)<=kHalf-kShiftRoom : true);
+    Extent wide=f;wide.Add(-90000,0);
+    CHECK(PlanShift(f,wide,now,kHalf,kShiftFrom,&next)==Shift::kNoRoom);
+    // two players far apart either side: no origin brings them nearer (nothing would be outside the box)
+    Extent two;two.Add(40000,0);two.Add(-40000,0);
+    CHECK(PlanShift(two,two,now,kHalf,kShiftFrom,&next)==Shift::kStay);
+    // the live straight flight (2026-12-22, begin 8192): 4608 m off along z, left alone, keeps the gain too small until 8704:
+    // not yet, and nothing is in the way
+    Extent fly;fly.Add(8198,4608);
+    Extent left=fly;left.Add(-4608,4629);
+    CHECK(PlanShift(fly,left,now,kHalf,8192.0,&next)==Shift::kStay);
+    Extent on;on.Add(8710.8,4608);left.Add(8710.8,4608);
+    CHECK(PlanShift(on,left,now,kHalf,8192.0,&next)==Shift::kMove && next.x==9216.0 && next.z==0.0);
+    // something at the other end of the box holds the origin where it gains nothing: that is no room
+    Extent held=f;held.Add(-63000,0);
+    CHECK(PlanShift(f,held,now,kHalf,kShiftFrom,&next)==Shift::kNoRoom);
+    // both axes
+    Extent d;d.Add(-50000.5,45000.25);
+    CHECK(PlanShift(d,d,now,kHalf,kShiftFrom,&next)==Shift::kMove && d.Reach(next.x,next.z)<=512.0);
+    CHECK(!ValidOrigin({1,5.0,0}) && !ValidOrigin({0,1024.0,0}) && ValidOrigin({}) && !ValidOrigin({1,INFINITY,0}));
+    // when it may: near the threshold only with the field quiet, further out with whatever is alive, never under a call
+    using F=crew::streamworld::Field;
+    CHECK(!ShiftWanted(F{32768,0,0,false},kShiftFrom) && ShiftWanted(F{32769,0,0,false},kShiftFrom));
+    CHECK(!ShiftWanted(F{40000,3,0,false},kShiftFrom) && !ShiftWanted(F{40000,0,1,false},kShiftFrom) && !ShiftWanted(F{60000,0,0,true},kShiftFrom));
+    CHECK(ShiftWanted(F{49153,3,9,false},kShiftFrom) && kShiftFrom*kShiftUrgent<kHalf-kShiftRoom);
+    CHECK(!ShiftWanted(F{NAN,0,0,false},kShiftFrom));
+}
+
+// The game's ticks round a shift that leaves the player outside the new box (2026-12-22, the live run's epochs 9 to 97): it is put
+// at the new origin, its own place is written by the next step, and the host decides in between. One shift, then quiet.
+void PutBack() {
+    OriginEpoch at{8,50176,-9216},asked{9,-27648,-27648};
+    double shown[2]={50306.6,999.5},real[2]={shown[0],shown[1]};     // world: what the object says, where the character is
+    int shifts=0;
+    bool due=true;
+    for(int tick=0;tick<200;++tick) {
+        shown[0]=real[0];shown[1]=real[1];                           // the step before wrote it
+        bool put=false;
+        if(due) {
+            due=false;at=asked;++shifts;
+            Extent me;me.Add(real[0],real[1]);
+            if(!KeepsIn(me,at.x,at.z,kHalf)){real[0]=at.x;real[1]=at.z;put=true;}
+        }
+        Reading r;r.players.Add(shown[0],shown[1]);r.complete=true;r.put=put;
+        Extent all;
+        if(r.players.Reach(at.x,at.z)<=kHalf)all=r.players;
+        const crew::streamworld::Field f{r.players.Reach(at.x,at.z),0,0,false};
+        if(Decide(r,f,all,at,kHalf,kShiftFrom,&asked)==Shift::kMove)due=true;
+    }
+    CHECK(shifts==1 && at==(OriginEpoch{9,-27648,-27648}) && shown[0]==-27648.0);
+    // it is only that one reading that is passed over
+    Reading r;r.players.Add(40000,0);r.complete=true;
+    OriginEpoch next;
+    const crew::streamworld::Field f{40000,0,0,false};
+    CHECK(Decide(r,f,r.players,{},kHalf,kShiftFrom,&next)==Shift::kMove && next.x==39936.0);
+    r.put=true;
+    CHECK(Decide(r,f,r.players,{},kHalf,kShiftFrom,&next)==Shift::kStay);
+    r.put=false;r.complete=false;
+    CHECK(Decide(r,f,r.players,{},kHalf,kShiftFrom,&next)==Shift::kStay);
+    // a blast still on its way is not a quiet field; it does not hold the edge of the box either
+    Field w{40000,0,0,false,1};
+    CHECK(!ShiftWanted(w,kShiftFrom));
+    w.waves=0;CHECK(ShiftWanted(w,kShiftFrom));
+    w.waves=1;w.reach=kShiftFrom*kShiftUrgent+1;CHECK(ShiftWanted(w,kShiftFrom));
+    // what the probe may ask for: the live run's two moves from its own start keep the player in, the one it asked for did not
+    Extent me;me.Add(50306.6,999.5);
+    CHECK(KeepsIn(me,49152.0-9216,-9216,kHalf) && KeepsIn(me,49152.0-27648,-27648,kHalf) && !KeepsIn(me,-27648,-27648,kHalf));
+}
+
+// The game's side of one flight: a flyer stepping in float, blocks laid by key, a tank parked where the flight began.
+void Flight(double begin,double length,unsigned* shifts) {
+    Edits edits;
+    std::vector<Event> digs;
+    for(std::uint32_t i=1;i<=200;++i){Event e;e.seq=i;e.x=i*2500.0+13.25;e.z=-71.5;e.radius=20;e.depth=6;edits.Apply(e);digs.push_back(e);}
+    OriginEpoch at;
+    const float step=20.0f;                       // m a frame (1200 m/s): whole, so the sum has no rounding of its own
+    float flyer[2]={0.25f,-3.5f};
+    double truth=0.25,worst=0,ground=0;
+    unsigned seen=0;
+    for(int frame=0;truth<length;++frame) {
+        flyer[0]+=step;truth+=step;
+        worst=std::max(worst,std::max(std::fabs(flyer[0]+at.x-truth),std::fabs(flyer[1]+at.z+3.5)));
+        Extent p;p.Add(flyer[0]+at.x,flyer[1]+at.z);
+        OriginEpoch next;
+        if(PlanShift(p,p,at,kHalf,begin,&next)==Shift::kMove) {
+            float off[4];ShiftOffset(at,next,off);
+            CHECK(std::fmod(off[0],1024.0f)==0.0f && off[1]==0.0f && next.epoch==at.epoch+1);
+            // a block's corners: laid again from its key, exact in the new origin
+            const BlockKey k=BlockOf(truth,flyer[1]+at.z);
+            const double cx=k.x*kBlock;
+            CHECK(static_cast<double>(static_cast<float>(cx-next.x))+next.x==cx);
+            flyer[0]+=off[0];flyer[1]+=off[2];at=next;++seen;
+            CHECK(std::fabs(flyer[0])<=1024.0f);
+        }
+        CHECK(std::fabs(flyer[0])<=begin+step && p.Reach(at.x,at.z)<kHalf-kShiftRoom);
+        // the ground under it, read at the local place put back into the world
+        if(frame%7==0)ground=std::max(ground,std::fabs(SurfaceY(edits,0,flyer[0]+at.x,flyer[1]+at.z)-SurfaceY(edits,0,truth,-3.5)));
+    }
+    CHECK(worst==0.0);
+    CHECK(ground==0.0);
+    std::printf("flight %.0f km, origin moved every %.0f m: %u shifts, world error %g m, ground error %g m\n",length/1000,begin,seen,worst,ground);
+    *shifts=seen;
+}
+
+void Shells() {
+    // the same shell from three origins: the same call, the same place
+    Window a;a.half=kHalf;
+    Window b=a;b.origin.x=65536;
+    Window c=a;c.origin.z=-131072;
+    const double p[3]={60000,900,0},v[3]={30,0,0};
+    Impact im;im.hit=true;im.x=66500;im.z=0;im.t=3.0;
+    CHECK(FarShellCall(a,p,v,im,1.0/60)!=FarCall::kLeave);
+    CHECK(FarShellCall(b,p,v,im,1.0/60)==FarCall::kLeave);
+    // another member has not taken the shift yet: its ground is there, so the shell is the game's
+    CHECK(FarShellCall(a,p,v,im,1.0/60,&b,1)==FarCall::kLeave && FarShellCall(a,p,v,im,1.0/60,&c,1)!=FarCall::kLeave);
+    const Window both[2]={c,b};
+    CHECK(FarShellCall(a,p,v,im,1.0/60,both,2)==FarCall::kLeave);
+    Impact none;
+    CHECK(FarShellCall(c,p,v,none,1.0/60,&b,1)==FarCall::kLeave);
+    // every member's window decides alike wherever its own origin is
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<double> at(-150000,150000);
+    for(int i=0;i<2000;++i) {
+        Impact r;r.hit=true;r.x=at(rng);r.z=at(rng);r.t=5;
+        const bool in=LandsInside(a,r.x,r.z) || LandsInside(b,r.x,r.z);
+        CHECK((FarShellCall(a,p,v,r,1.0/60,&b,1)==FarCall::kLeave)==in && (FarShellCall(b,p,v,r,1.0/60,&a,1)==FarCall::kLeave)==in);
+    }
+}
+
+struct Wire { std::uint32_t from,to;net::Bytes bytes; };
+std::deque<Wire> wires;
+class Machine final : public net::Env {
+public:
+    Machine(std::uint32_t id,bool host) : id_(id),host_(host),room(*this) {}
+    std::uint32_t id_;bool host_;std::vector<std::uint32_t> peers;
+    std::uint64_t data=0xABCDEF;
+    Edits game;OriginEpoch origin;int moved=0;
+    float body[2]={300.5f,-20.25f};              // something of the game's, local
+    net::Room room;
+    bool Host() const override { return host_; }
+    std::uint32_t HostPeer() const override { return host_ ? 0u : 1u; }
+    bool Online() const override { return true; }
+    std::uint64_t Data() const override { return data; }
+    bool Send(std::uint32_t p,const net::Bytes& b) override { wires.push_back({id_,p,b});return true; }
+    void Broadcast(const net::Bytes& b) override { for(auto p:peers)wires.push_back({id_,p,b}); }
+    bool SendHost(const net::Bytes& b) override { wires.push_back({id_,1,b});return true; }
+    void Apply(const Event& e) override { game.Apply(e); }
+    void Replace(const Edits& t) override { game=t; }
+    void Origin(const OriginEpoch& o) override {
+        float off[4];ShiftOffset(origin,o,off);
+        body[0]+=off[0];body[1]+=off[2];origin=o;++moved;
+    }
+};
+std::vector<Machine*> all;
+void Deliver() {
+    while(!wires.empty()) {
+        const Wire w=wires.front();wires.pop_front();
+        for(auto* m:all)if(m->id_==w.to)m->room.Receive(w.from,w.bytes.data(),w.bytes.size());
+    }
+}
+
+void Rooms() {
+    Machine host(1,true),g(2,false),late(3,false);
+    host.peers={2};all={&host,&g,&late};
+    host.room.Start(77);g.room.Start(0);Deliver();host.room.HashRound();Deliver();
+    CHECK(g.room.Key()==host.room.Key() && g.room.Where()==OriginEpoch{});
+    host.room.Dig(0,48000.5,10,15,4);Deliver();
+    const double bodyWorld=300.5;
+    OriginEpoch o{1,40960,0};
+    CHECK(!g.room.Shift(o));                            // the host's alone
+    CHECK(!host.room.Shift({2,40960,0}) && !host.room.Shift({1,40961,0}));
+    CHECK(host.room.Shift(o) && host.origin==o && !(g.origin==o));
+    Deliver();
+    CHECK(g.origin==o && g.moved==1 && g.game.Hash()==host.game.Hash());
+    CHECK(host.body[0]+host.origin.x==bodyWorld && g.body[0]+g.origin.x==bodyWorld);
+    // heard twice: nothing
+    const net::Bytes again=net::EncodeShift(host.room.Key(),o);
+    g.room.Receive(1,again.data(),again.size());
+    CHECK(g.moved==1 && g.room.Counts().stale>=1);
+    // from a peer that is not the host, or cut, or off the blocks: nothing
+    const net::Bytes two=net::EncodeShift(host.room.Key(),OriginEpoch{2,81920,0});
+    g.room.Receive(3,two.data(),two.size());
+    CHECK(g.moved==1);
+    net::Message m;
+    CHECK(net::Decode(two.data(),two.size(),m) && m.kind==net::Kind::shift && m.origin==(OriginEpoch{2,81920,0}));
+    net::Bytes cut=two;cut.pop_back();
+    CHECK(!net::Decode(cut.data(),cut.size(),m));
+    const net::Bytes off=net::EncodeShift(host.room.Key(),OriginEpoch{2,81921,0});
+    CHECK(!net::Decode(off.data(),off.size(),m));
+    // the ground is the same ground from either origin, at the dig
+    CHECK(SurfaceY(host.game,0,48000.5,10)==SurfaceY(g.game,0,(48000.5-g.origin.x)+g.origin.x,10) && SurfaceY(host.game,0,48000.5,10)!=SurfaceY(Edits{},0,48000.5,10));
+    // two more, then a guest that comes late: the current one at once, with the table
+    CHECK(host.room.Shift({2,81920,-1024}) && host.room.Shift({3,122880,-1024}));Deliver();
+    host.peers={2,3};late.room.Start(0);host.room.Joined(3);Deliver();
+    CHECK(late.origin==(OriginEpoch{3,122880,-1024}) && late.origin==host.origin && g.origin==host.origin && late.game.Hash()==host.game.Hash());
+    CHECK(late.body[0]+late.origin.x==bodyWorld || std::fabs(late.body[0]+late.origin.x-bodyWorld)<=0.008);
+    // the next mission: every machine back at its own origin
+    host.room.Start(78);g.room.Start(0);late.room.Start(0);Deliver();host.room.HashRound();Deliver();
+    CHECK(host.room.Where()==OriginEpoch{} && g.room.Where()==OriginEpoch{} && late.room.Where()==OriginEpoch{});
+    // the last run's, on its way still: nothing
+    const int before=g.moved;
+    const net::Bytes old=net::EncodeShift(net::RunKey{host.data,77},OriginEpoch{9,1024,0});
+    g.room.Receive(1,old.data(),old.size());
+    CHECK(g.moved==before && g.room.Where()==OriginEpoch{});
+}
+
+constexpr std::uint32_t kLocal=0x11111111u,kWorld=0x22222222u;
+std::vector<int> got;
+bool Take(std::uint32_t,const char*,const void* b,std::size_t n,std::uint64_t) noexcept { got.push_back(static_cast<int>(crew::wire::HeadWord(b,n,2)));return true; }
+pn::Room RoomOf() {
+    static std::uint64_t sessions[3]={0,5,6};
+    pn::Room r;r.context.ready=true;r.context.epoch=1;r.context.peerCount=2;r.context.localPuid="me";
+    r.context.send=+[](std::uint32_t,const void*,std::size_t) noexcept { return true; };
+    r.peerSessions=sessions;r.peersReady=true;
+    return r;
+}
+void Gate() {
+    pn::Stack a,b;
+    for(pn::Stack* s:{&a,&b}) {
+        pn::Channel l;l.name="l";l.magic=kLocal;l.version=1;l.local=true;l.receive=&Take;
+        pn::Channel w=l;w.name="w";w.magic=kWorld;w.local=false;
+        CHECK(s->Register(l) && s->Register(w));
+        s->Update(RoomOf(),0);
+    }
+    const auto send=[&](std::uint32_t magic,int n) {
+        std::vector<unsigned char> m(12);
+        crew::wire::Writer x(m.data(),m.size());x.U32(magic).U32(1).U32(static_cast<std::uint32_t>(n));
+        unsigned char out[pn::kMaxPayload];bool fits=true;
+        const std::size_t f=a.Frame(m.data(),m.size(),out,&fits);
+        CHECK(fits);
+        if(f)m.assign(out,out+f);
+        return m;
+    };
+    const auto recv=[&](const std::vector<unsigned char>& m,bool state=false){return b.Receive(1,"p",m.data(),m.size(),0,state);};
+    const auto m1=send(kLocal,1);
+    CHECK(m1.size()==12 && recv(m1) && got.size()==1);
+    a.SetOrigin({77,0,0,0});b.SetOrigin({77,0,0,0});
+    CHECK(send(kLocal,1).size()==12);                       // no shift yet: nothing on the wire
+    // the sender moved first: kept, then given in order once this machine moved
+    a.SetOrigin({77,1,40,0});
+    CHECK(send(kWorld,2).size()==12);
+    const auto m3=send(kLocal,3),m4=send(kLocal,4);
+    CHECK(m3.size()==12+pn::kOriginHead && recv(m3) && recv(m4) && got.size()==1 && b.HeldForOrigin()==2);
+    CHECK(recv(send(kWorld,5)) && got.size()==2);           // no positions: not held
+    CHECK(recv(m3,true) && b.HeldForOrigin()==2 && b.StaleOrigin()==1);   // a state message is never kept: the next replaces it
+    b.Update(RoomOf(),0);CHECK(got.size()==2);
+    b.SetOrigin({77,1,40,0});b.Update(RoomOf(),0);
+    CHECK(got.size()==4 && got[2]==3 && got[3]==4 && !b.HeldForOrigin());
+    CHECK(recv(m4) && got.size()==5);
+    // an older origin's, one with none: dropped
+    b.SetOrigin({77,2,80,0});
+    CHECK(recv(m4) && recv(m1) && got.size()==5 && b.StaleOrigin()==3);
+    // another run's
+    a.SetOrigin({78,5,9,9});
+    CHECK(recv(send(kLocal,6)) && got.size()==5 && !b.HeldForOrigin());
+    // a reset forgets what was kept
+    a.SetOrigin({77,3,120,0});recv(send(kLocal,7));CHECK(b.HeldForOrigin()==1);
+    b.Reset();CHECK(!b.HeldForOrigin());
+    // a framed message is never larger than the transport takes
+    std::vector<unsigned char> big(pn::kMaxPayload,0);crew::wire::Writer(big.data(),8).U32(kLocal).U32(1);
+    unsigned char out[pn::kMaxPayload];bool fits=true;
+    CHECK(!a.Frame(big.data(),big.size(),out,&fits) && !fits);
+    // a broken head: the stack's, dropped
+    auto broken=send(kLocal,8);broken.resize(pn::kOriginHead);
+    CHECK(recv(broken) && got.size()==5);
+    // the support protocol's: moved, never dropped
+    crew::support_net::Message q;q.kind=crew::support_net::Kind::request;q.target[0]=100;q.target[2]=-7;
+    crew::support_net::MovePositions(q,-40960.0f,1024.0f);
+    CHECK(q.target[0]==-40860.0f && q.target[2]==1017.0f);
+    crew::support_net::Plan p;p.count=2;p.units[0].resourceId=9;p.units[1].resourceId=crew::support_net::kExistingVehicle;
+    crew::support_net::MovePositions(p,1024.0f,0.0f);
+    CHECK(p.target[0]==1024.0f && p.units[0].matrix[12]==1024.0f && p.units[1].matrix[12]==0.0f);
+}
+}  // namespace
+
+int main() {
+    Plans();
+    PutBack();
+    unsigned a=0,b=0;
+    Flight(kShiftFrom,500000,&a);
+    Flight(8192.0,60000,&b);
+    CHECK(a>=14 && b>=6);
+    Shells();
+    Rooms();
+    Gate();
+    std::printf("streamworld_origin: %d checks, %d failures\n",checks,failures);
+    return failures ? 1 : 0;
+}

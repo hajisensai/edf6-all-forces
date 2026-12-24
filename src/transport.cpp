@@ -33,6 +33,7 @@
 #include "online_authority.h"
 #include "layout.h"
 #include "memory.h"
+#include "origin_shift.h"
 #include "lazy_rows.h"
 #include <cmath>
 #include <cstring>
@@ -105,6 +106,21 @@ Jumper jumpers[kJumpers]{};
 Rope ropes[kRopes]{};
 AutoAsk asks[transport::kAutoSquads]{};
 int askCount=0;
+// The room's origin moved: the trips' and sticks' points, their last samples and the orders waiting move with it; a trip's
+// route is planned again from where it now is.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(Trip& t:trips)if(t.count>0) {
+        AddOffset(t.t.drop,off);
+        if(t.sampleAt)AddOffset(t.sample,off);
+        for(int i=0;i<t.count && i<kRiders;++i)AddOffset(t.riders[i].after.at,off);
+        t.nav.initialized=false;
+    }
+    for(Drop& d:drops)if(d.plane) {
+        AddOffset(d.target,off);
+        if(d.seenAt)AddOffset(d.seen,off);
+    }
+    for(int i=0;i<askCount;++i)AddOffset(asks[i].c.at,off);
+});
 transport::Tuning tuning{};
 Jumper* FreeJumper() noexcept;
 int NextJumper(unsigned char* vehicle) noexcept;

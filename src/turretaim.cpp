@@ -19,6 +19,7 @@
 #include "memory.h"
 #include "spot_ray.h"
 #include "npc_mark.h"
+#include "origin_shift.h"
 #include <cmath>
 #include <cstring>
 
@@ -30,6 +31,13 @@ edf::aimlink::PlayerAimFn playerAim=nullptr;
 edf::aimlink::TurretLockFn turretLock=nullptr;
 edf::aimlink::MissionResetFn turretMissionReset=nullptr;
 ULONGLONG turretTried=0,steersTried=0,playerAimTried=0,lockTried=0,resetTried=0;
+// The room's origin moved: EDF6AutoTurret keeps places of its own (it has its own list of hooks: a DLL each).
+OriginShiftHook originShift([](const float* off) noexcept {
+    namespace link=edf::aimlink;
+    static link::OriginShiftedFn moved=nullptr;
+    ULONGLONG tried=0;   // rare: looked for whenever it is not known
+    if(const auto fn=link::Resolve(link::kTurretDll,link::kOriginShifted,moved,tried))fn(off);
+});
 }  // namespace
 
 // --- The stock spot (原版 Q 标记): off for the local players (VanillaSpot=0), else cast along the camera drawn (spot_ray.h) ---

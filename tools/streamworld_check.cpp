@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstring>
 #include <set>
+#include <string>
 #include <vector>
 
 namespace {
@@ -336,7 +337,7 @@ void PutF32(std::vector<unsigned char>& b,float f) { std::uint32_t v;std::memcpy
 // pylib/streamworld.py pack_stream's layout, written here by hand.
 std::vector<unsigned char> StreamBytes() {
     std::vector<unsigned char> b={'E','D','S','W'};
-    PutU32(b,1);PutU32(b,kPoolSlots);PutU32(b,25);PutF32(b,1024.0f);PutF32(b,4.0f);PutU32(b,kSamples);
+    PutU32(b,kPoolVersion);PutU32(b,kPoolSlots);PutU32(b,25);PutF32(b,1024.0f);PutF32(b,4.0f);PutU32(b,kSamples);
     PutF32(b,kHeightOffset);PutF32(b,kHeightScale);b.push_back(0xFF);b.push_back(0x1F);b.push_back(0);b.push_back(0);
     for(int k=0;k<kPoolSlots;++k) {
         char model[32]={},body[64]={};
@@ -345,11 +346,121 @@ std::vector<unsigned char> StreamBytes() {
         b.insert(b.end(),model,model+32);b.insert(b.end(),body,body+64);
         const bool ring=k<25;
         PutF32(b,ring ? -2560.0f+1024.0f*static_cast<float>(k/5) : -2560.0f+1024.0f*static_cast<float>(k%5));
-        PutF32(b,-2400.0f+600.0f*static_cast<float>(k/25));
+        PutF32(b,-2400.0f+400.0f*static_cast<float>(k/25));
         PutF32(b,ring ? -2560.0f+1024.0f*static_cast<float>(k%5) : -2560.0f+1024.0f*static_cast<float>((k%25)/5));
         PutU32(b,0);
     }
     return b;
+}
+
+// A place's file (pack_place's layout): 40 bytes with the place kind, then the 360 byte binding.
+std::vector<unsigned char> PlaceBytes(std::uint32_t slots=0) {
+    std::vector<unsigned char> b=StreamBytes();
+    b.resize(kStreamHeader);
+    for(int s=0;s<4;++s){b[8+s]=static_cast<unsigned char>(slots>>(8*s));b[12+s]=0;}
+    b[38]=1;b[4]=static_cast<unsigned char>(kPlaceVersion);
+    for(const char* name:{"AF_STREAM_RANGE","chiyoda","shinjuku"}){char f[32]={};std::snprintf(f,sizeof f,"%s",name);b.insert(b.end(),f,f+32);}
+    PutU32(b,static_cast<std::uint32_t>(-4096));PutU32(b,128);
+    const auto f64=[&](double d) { std::uint64_t v;std::memcpy(&v,&d,8);PutU32(b,static_cast<std::uint32_t>(v));PutU32(b,static_cast<std::uint32_t>(v>>32)); };
+    f64(41.0);PutU32(b,0x76543210u);PutU32(b,0xFEDCBA98u);
+    for(int k=0;k<2*kGeoTerms;++k)f64(k<kGeoTerms ? k/8.0 : -(k-kGeoTerms)/4.0);
+    return b;
+}
+void PlaceFile() {
+    const std::vector<unsigned char> s=PlaceBytes();
+    StreamFile f;const char* why="";
+    Check(s.size()==kStreamHeader+kPlaceBindingBytes && ParseStream(s.data(),s.size(),f,&why) && f.kind==kStreamPlace && f.slots.empty(),"a place's file reads",why);
+    Check(std::strcmp(f.place.base,"AF_STREAM_RANGE")==0 && std::strcmp(f.place.site,"chiyoda")==0 && std::strcmp(f.place.place,"shinjuku")==0 &&
+          f.place.e0==-4096 && f.place.n0==128 && f.place.originY==41.0 && f.place.dataHash==0xFEDCBA9876543210ull && f.place.col[3]==0.375 &&
+          f.place.row[2]==-0.5,"its binding");
+    const auto refused=[&](std::vector<unsigned char> b,const char* what) { StreamFile g;Check(!ParseStream(b.data(),b.size(),g,&why),what); };
+    refused(PlaceBytes(30),"a place's file with slots is refused");
+    std::vector<unsigned char> b=s;b.push_back(0);refused(b,"another size is refused");
+    b=s;b[4]=1;refused(b,"version 1 is refused");
+    b=s;b[4]=3;refused(b,"a pool's version is not a place's");
+    b=s;b[38]=2;refused(b,"an unknown kind is refused");
+    b=s;std::memset(b.data()+40,0,32);refused(b,"no base map is refused");
+    b=s;b[40]='.';refused(b,"a base map that is a path is refused");
+    b=s;std::memset(b.data()+40+120,0xFF,8);refused(b,"a polynomial that is not a number is refused");
+}
+// A map's own ground under the edit table: it survives what the room does to the table and is no part of it.
+void OwnGround() {
+    struct Slope final : Terrain { double At(double x,double z) const noexcept override { return 100.0+x*0.25-z*0.125; } };
+    Edits ed;
+    ed.SetBase(std::make_shared<Slope>());
+    Check(ed.Sample(400.0,80.0)==190.0 && ed.Base(400.0,80.0)==190.0,"the table reads the map's ground");
+    Edits plain;
+    Check(ed.Apply(Ev(1,400.0,80.0,20.0,6.0)) && plain.Apply(Ev(1,400.0,80.0,20.0,6.0)) && ed.Hash()==plain.Hash(),"the ground is no part of the hash");
+    Check(ed.Sample(400.0,80.0)==184.0,"digs come off it");
+    const Edits copy=ed;
+    Check(copy.Sample(400.0,80.0)==184.0,"a copy keeps it");
+    const std::vector<unsigned char> bytes=ed.Serialize();
+    ed.Clear();
+    Check(ed.Sample(400.0,80.0)==190.0 && ed.Deserialize(bytes.data(),bytes.size()) && ed.Sample(400.0,80.0)==184.0,"a cleared and refilled table too");
+    BlockBuild b;
+    BuildBlock(ed,{0,0},100.0,b);
+    Check(b.q[0]==QuantizeNear(0.0) && b.q[kCells]==QuantizeNear(256.0),"a block is built from it");
+    Check(Same(Edits{}.Sample(1234.0,-567.0),Ground(1234.0,-567.0)),"no map ground: the test range's");
+}
+
+// The win probe's waves, a look a frame (16 ms). A foe is its address and which object there it is.
+struct Foe { int serial=0; };
+struct FoeRef { const Foe* at=nullptr;int serial=0; bool Is(const Foe* o) const { return o==at && o->serial==serial; } };
+struct WinGame {
+    WinWaves<FoeRef> w;
+    std::vector<Foe> heap=std::vector<Foe>(256);
+    std::vector<Foe*> living,came,hit;
+    std::vector<std::string> said;
+    std::uint64_t now=1000;
+    int serial=0;
+    void Come(int first,int n) { for(int i=first;i<first+n;++i){heap[static_cast<std::size_t>(i)].serial=++serial;living.push_back(&heap[static_cast<std::size_t>(i)]);} }
+    // To the next strike, or `ms`; the living struck are left to the caller. Whether it struck.
+    bool Run(std::uint64_t ms) {
+        for(const std::uint64_t end=now+ms;now<end;) {
+            now+=16;
+            WinWaves<FoeRef>::Arrival a;
+            if(w.Look(now,20000,500,1000,living,[](const Foe* o){return FoeRef{o,o->serial};},came,hit,a))
+                said.push_back((a.landed ? "landed " : "")+std::to_string(a.wave)+":"+std::to_string(a.foes));
+            if(!hit.empty())return true;
+        }
+        return false;
+    }
+};
+void WinWaveChecks() {
+    using Said=std::vector<std::string>;
+    {   // run 7 of 2026-12-23 as it was: the next wave made in the memory of 8 of the last one's, a tick after they fell
+        WinGame g;
+        g.Come(0,39);
+        const std::uint64_t t0=g.now;
+        Check(g.Run(30000) && g.hit.size()==39 && g.now-t0>=20000 && g.now-t0<20100,"win: a wave stands its 20 s, then all of it is struck");
+        g.living.clear();g.Come(31,32);
+        const std::uint64_t t1=g.now;
+        Check(g.Run(30000) && g.hit.size()==32 && g.now-t1>=20000,"win: the next one whole, though 8 of it are where 8 struck ones were");
+        g.living.clear();g.Come(100,22);
+        Check(!g.Run(2200),"win: the transports' wave stands");
+        g.Come(130,2);
+        Check(!g.Run(12500),"win: two dropped");
+        g.Come(140,1);
+        Check(!g.Run(2000),"win: one more");
+        g.Come(141,1);
+        Check(g.Run(30000) && g.hit.size()==26,"win: all of them struck together");
+        g.living.clear();
+        Check(!g.Run(1000),"win: nobody for a second");
+        g.Come(0,27);
+        Check(g.Run(30000) && g.hit.size()==27,"win: the leaders");
+        Check(g.said==Said{"1:39","2:32","3:22","landed 3:2","landed 3:1","landed 3:1","4:27"},"win: each wave of the script's own number, the drops told apart");
+    }
+    {   // a wave made over some ticks is one; one that lived is struck again alone, a second later
+        WinGame g;
+        for(int i=0;i<10;++i){g.Come(i*3,3);g.Run(48);}
+        Check(g.Run(30000) && g.hit.size()==30,"win: made over ten ticks, one wave");
+        g.living.resize(1);
+        const std::uint64_t t=g.now;
+        g.Come(50,5);
+        Check(g.Run(5000) && g.hit==std::vector<Foe*>{&g.heap[0]} && g.now-t>=1000 && g.now-t<1100,"win: one that lived is struck again alone, a second later");
+        g.living.erase(g.living.begin());
+        Check(g.Run(30000) && g.hit.size()==5 && g.said==Said{"1:30","2:5"},"win: what came meanwhile is the next wave");
+    }
 }
 
 void Runtime() {
@@ -359,15 +470,35 @@ void Runtime() {
     Check(s.size()==40+112*kPoolSlots && ParseStream(s.data(),s.size(),f,&why),"the installer's STREAM file reads",why);
     Check(f.slots.size()==static_cast<std::size_t>(kPoolSlots) && f.flatQ==8191 && std::strcmp(f.slots[7].model,"edf6sw_blk_07")==0 &&
           f.slots[7].park[0]==-1536.0f && f.slots[7].park[1]==-2400.0f && f.slots[7].park[2]==-512.0f &&
-          f.slots[27].park[1]==-1800.0f,"its slots: names and parking places");
+          f.slots[27].park[1]==-2000.0f,"its slots: names and parking places");
     std::vector<unsigned char> bad=s;bad[0]='X';
     Check(!ParseStream(bad.data(),bad.size(),f,&why),"a wrong magic is refused");
+    bad=s;bad[4]=2;Check(!ParseStream(bad.data(),bad.size(),f,&why) && std::strstr(why,"install again"),"a pool of version 2, parked at y -600, is refused as an old install");
     bad=s;bad.pop_back();
     Check(!ParseStream(bad.data(),bad.size(),f,&why),"a short file is refused");
     bad=s;bad[16+3]^=0x40;   // block size changed
     Check(!ParseStream(bad.data(),bad.size(),f,&why),"another block size is refused");
     bad=s;std::memcpy(bad.data()+40+112+96,bad.data()+40+96,12);   // slot 1 parked on slot 0's place
     Check(!ParseStream(bad.data(),bad.size(),f,&why),"two slots on one place are refused");
+    // Run 19 of 2026-12-22: slot 87 parked at y -600, the ground CreatePlayer's ray found; the player began 600 m under the world.
+    bad=s;{const float high=-600.0f;std::memcpy(bad.data()+40+112*87+96+4,&high,4);}
+    Check(!ParseStream(bad.data(),bad.size(),f,&why) && std::strstr(why,"stand the player"),"a slot the spawn ray reaches is refused",why);
+    Check(StandOnLaid(-600.0,0.72)==0.72+kPutOver && StandOnLaid(0.5,0.72)==0.72+kPutOver,"one under the ground just laid is put on it");
+    Check(std::isnan(StandOnLaid(0.72,0.72)) && std::isnan(StandOnLaid(0.70,0.72)) && std::isnan(StandOnLaid(40.0,0.72)) &&
+          std::isnan(StandOnLaid(NAN,0.72)) && std::isnan(StandOnLaid(-600.0,NAN)),"one on it or over it is left; no height, no move");
+
+    // Run 20 of 2026-12-22, prague and sakae: "5 allies, 0 enemies". No pool block over y -1000 any more and none laid yet, so the ray of
+    // each member of the script's groups found nothing and the game made none; the runs before found a parked slot 600 m down.
+    SpawnPut sp=SpawnOn(false,0.0,13.9);
+    Check(sp.stands && sp.ours && sp.y==13.9+kSpawnLift,"a member the ray finds no ground for is made on the streamed ground");
+    sp=SpawnOn(true,-600.0,13.9);
+    Check(sp.stands && sp.ours && sp.y==13.9+kSpawnLift,"what the ray finds under the world is not the ground");
+    sp=SpawnOn(true,31.5,13.9);
+    Check(sp.stands && !sp.ours && sp.y==31.5,"a roof the ray finds is kept");
+    sp=SpawnOn(true,13.91,13.9);
+    Check(sp.stands && !sp.ours && sp.y==13.91,"the ground laid already is the game's own answer");
+    sp=SpawnOn(false,0.0,NAN);
+    Check(!sp.stands && !sp.ours,"no streamed ground there: the game's answer, whatever it is");
 
     // Nearest-step quantisation: every height within half a step of its stored value (the dig's floor is not).
     double worst=0.0;
@@ -480,6 +611,37 @@ void Runtime() {
         Check(Assigned(small,{-5,3}) && Assigned(small,{4,-5}) && Assigned(small,{0,0}),
               "live combat ground beats remote view prefetch on a tight budget");
     }
+    // A real place's core: laid with the player's block, kept while the players and their fights are elsewhere.
+    {
+        Window world;world.half=6000;
+        std::vector<Focus> foci{{0,0,0.0,kFooting}};
+        std::set<BlockKey> held;
+        std::vector<BlockKey> first{{0,0}};
+        AppendCore(foci,held,&first);
+        Check(held.size()==16 && first.size()==16 && held.count({-2,-2}) && held.count({1,1}),"the core is the 4 x 4 blocks round the origin, once each");
+        std::vector<Slot> ground(95);
+        ApplyOps(ground,Plan(foci,ground,held,PlanParams{2+static_cast<int>(first.size()),512},&world).ops);
+        Check(Assigned(ground,{-2,-2}) && Assigned(ground,{1,1}) && CountUsed(ground)==16,"the core has its slots on the first live tick");
+        // three players in three corners, a fight round each: every other slot is wanted, the core stays
+        for(int step=0;step<60;++step) {
+            foci={{-4600,4600,1536,kPlayer},{4600,4600,1536,kPlayer},{4600,-4600,1536,kPlayer}};
+            held.clear();
+            AppendCore(foci,held,nullptr);
+            ApplyOps(ground,Plan(foci,ground,held,PlanParams{2,512},&world).ops);
+        }
+        bool core=true;
+        for(int x=-2;x<=1;++x)for(int z=-2;z<=1;++z)core=core && Assigned(ground,{x,z});
+        Check(core && Assigned(ground,{-5,4}) && Assigned(ground,{4,4}) && Assigned(ground,{4,-5}),"dispersed players: their ground and the core");
+    }
+    // The navigation files' names on a place: the base map's path becomes the place's, another map's stays.
+    {
+        std::wstring to;
+        Check(PlaceNavigationPath(L"app:/Map/af_stream_range.mac",L"AF_STREAM_RANGE",L"AF_PLACE_SAKAE",to) && to==L"app:/Map/AF_PLACE_SAKAE.mac",
+              "a place's navigation is its own");
+        Check(!PlaceNavigationPath(L"app:/Map/EDF6BLD_SAKAE_P00_P00.mac",L"AF_STREAM_RANGE",L"AF_PLACE_SAKAE",to) &&
+              !PlaceNavigationPath(L"app:/Map/AF_STREAM_RANGE.mac",L"",L"",to) && !PlaceNavigationPath(L"AF_STREAM_RANGE",L"AF_STREAM_RANGE",L"X",to),
+              "no other map's name is touched");
+    }
     // The racetrack: continuous, a lap is its perimeter.
     double x0,z0,x1,z1;
     TrackAt(1700.0,1000.0,0.0,&x0,&z0);
@@ -493,8 +655,10 @@ void Runtime() {
     Check(jump<=1.0+1e-9,"the track has no jump");
 
     // The probe's requests.
+    WinWaveChecks();
     ProbeRequest q;
     Check(ParseProbe("status",q,&why) && q.kind==ProbeRequest::kStatus,"probe status");
+    Check(ParseProbe("stop",q,&why) && q.kind==ProbeRequest::kStop,"probe stop");
     Check(ParseProbe(" dig 100.5 -2000",q,&why) && q.kind==ProbeRequest::kDig && q.x==100.5 && q.z==-2000.0 && q.radius==20.0 &&
           q.depth==6.0,"probe dig with defaults");
     Check(ParseProbe("dig 1 2 30 9",q,&why) && q.radius==30.0 && q.depth==9.0,"probe dig with radius and depth");
@@ -504,14 +668,22 @@ void Runtime() {
           !ParseProbe("racetrack hold=-1",q,&why) && !ParseProbe("racetrack hold=500",q,&why),"racetrack hold: 0..120 s");
     Check(ParseProbe("racetrack",q,&why) && q.tow==0 && ParseProbe("racetrack tow=1 speed=300",q,&why) && q.tow==1 && q.speed==300.0 &&
           !ParseProbe("racetrack tow=2",q,&why) && !ParseProbe("racetrack tow=0.5",q,&why),"racetrack tow: 0 or 1");
+    Check(ParseProbe("racetrack",q,&why) && q.outer==0 && ParseProbe("racetrack tow=1 outer=1",q,&why) && q.outer==1 && q.tow==1 &&
+          !ParseProbe("racetrack outer=2",q,&why),"racetrack outer: 0 or 1");
     Check(ParseProbe("racetrack dist=20000 speed=300 slots=12 digs=2 xh=1500",q,&why) && q.dist==20000.0 && q.speed==300.0 &&
           q.slots==12 && q.digs==2 && q.xh==1500.0,"racetrack options");
     Check(ParseProbe("racetrack slots=100",q,&why) && q.slots==kPoolSlots &&
           ParseProbe("away",q,&why) && q.kind==ProbeRequest::kAway,"full pool and offline departure probe");
+    Check(ParseProbe("win",q,&why) && q.kind==ProbeRequest::kWin && !ParseProbe("win now",q,&why),"the battle's forced win");
     Check(!ParseProbe("racetrack slots=101",q,&why) && !ParseProbe("racetrack fast=1",q,&why) && !ParseProbe("racetrack dist",q,&why) &&
           !ParseProbe("status now",q,&why) && !ParseProbe("fly",q,&why) && !ParseProbe(nullptr,q,&why),"bad requests refused");
     Check(ParseProbe("far",q,&why) && q.kind==ProbeRequest::kFar && q.dist==5000.0 && ParseProbe("far 8000",q,&why) && q.dist==8000.0 &&
           !ParseProbe("far 10",q,&why) && !ParseProbe("far x",q,&why) && !ParseProbe("far 5000 1",q,&why),"probe far: DIST 100..100000");
+    Check(ParseProbe("straight",q,&why) && q.kind==ProbeRequest::kStraight && q.dist==50000.0 && q.alt==30.0 && q.shiftAt==8192.0 &&
+          ParseProbe("straight dist=20000 speed=300 alt=100 shiftat=4096",q,&why) && q.dist==20000.0 && q.speed==300.0 && q.alt==100.0 &&
+          q.shiftAt==4096.0,"probe straight: defaults and options");
+    Check(!ParseProbe("straight dist=70000",q,&why) && !ParseProbe("straight shiftat=100",q,&why) && !ParseProbe("straight xh=5",q,&why) &&
+          !ParseProbe("straight 5",q,&why),"bad straight flights refused");
 }
 // ----------------------------------------------------------------------------------------------- shells leaving the window
 void FarShellTests() {
@@ -555,6 +727,34 @@ void FarShellTests() {
     Impact there;there.hit=true;there.x=5000.0;there.z=0.0;there.t=5.0;
     const double mp[3]={0.0,300.0,0.0},mv[3]={0.0,0.0,0.0};
     Check(FarShellCall(moved,mp,mv,there,1.0/60.0)==FarCall::kLeave,"5 km out is inside a window round x=5120: left");
+    // the probe's shot (LobPast) from anywhere a run may stand, in every size of window: past the window's ground, taken before
+    // it leaves the Havok world. (The live track of 2026-12-22: 71.7 km flat from (-4608, 4608) ran into the window's hills.)
+    int shots=0,past=0;
+    double worstX=0.0,worstZ=0.0;
+    for(const double half:{2148.0,20580.0,65636.0})
+        for(const double ox:{0.0,40960.0})
+            for(const double sx:{-4608.0,0.0,1500.0})
+                for(double sz=-6144.0;sz<=6144.0;sz+=1536.0) {
+                    if(std::fabs(sx)>half-300.0 || std::fabs(sz)>half-300.0)continue;
+                    Window ww;ww.half=half;ww.margin=100.0;ww.origin.x=ox;
+                    ++shots;
+                    FarLob lob=LobPast(ed,ww,ox+sx,sz,5000.0);
+                    Impact land=PredictImpact(ed,lob.p,lob.v,lob.a,30.0,0.25);
+                    bool good=lob.ok && std::fabs(lob.p[0]-ox)<half && land.hit && !LandsInside(ww,land.x,land.z);
+                    if(good) {   // flown at 60 Hz as AddShells does
+                        FarCall fc=FarCall::kWait;
+                        for(int n=0;n<1800 && fc==FarCall::kWait;++n) {
+                            for(int i=0;i<3;++i){lob.p[i]+=lob.v[i]/60.0+0.5*lob.a[i]/3600.0;lob.v[i]+=lob.a[i]/60.0;}
+                            const double pl[3]={lob.p[0]-ox,lob.p[1],lob.p[2]};
+                            land=PredictImpact(ed,lob.p,lob.v,lob.a,30.0,0.25);
+                            fc=FarShellCall(ww,pl,lob.v,land,1.0/60.0);
+                        }
+                        good=fc==FarCall::kTake && !LandsInside(ww,land.x,land.z) && std::fabs(lob.p[0]-ox)<half;
+                    }
+                    if(good)++past;else {worstX=land.x-ox;worstZ=sz;}
+                }
+    std::snprintf(d,sizeof(d),"%d of %d; one lands at local x=%.0f z=%.0f",past,shots,worstX,worstZ);
+    Check(shots>100 && past==shots,"the probe's shot is taken past every window",d);
     // the queue: due in landing order, refused past its size or unusable
     FarShells q;
     Check(q.Push(FarShell{10.0,0.0,20.0,4.0,300}) && q.Push(FarShell{20.0,0.0,20.0,4.0,100}) && q.Push(FarShell{30.0,0.0,20.0,4.0,900}),"queued");
@@ -605,6 +805,8 @@ int main(int argc,char** argv) {
     Impacts();
     FarShellTests();
     Runtime();
+    PlaceFile();
+    OwnGround();
     RangeGrass();
     std::printf("streamworld_check: %d assertions, %d failures\n",asserts,failures);
     return failures?1:0;

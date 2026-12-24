@@ -11,6 +11,7 @@
 // Every machine computes the same from the object's file: nothing to send.
 #include "ground_drive.h"
 #include "ground_drive_logic.h"
+#include "creep_probe.h"
 #include "edf41classes.h"
 #include "edf_layout.h"
 #include "exhaust_nozzles.h"
@@ -51,6 +52,7 @@ struct Seen {
     bool turretTried=false;
     float crewKg=0.0f;   // its riders with their kit (stores.h SeatedCrewMass), and the machine carrying them
     Machine loaded;
+    float stockK[kMostRows+1]{};   // each row's own k as the game made it, the reverse row's last
 };
 std::unordered_map<const void*,Seen> seen;
 ULONGLONG lastSweep=0;
@@ -130,6 +132,11 @@ Seen* Take(unsigned char* v) noexcept {
                 kGroundHulls[hull].token,wantKey,free->turretBone);
         }
     } else free->top=grounddrive::LegTop(m);
+    if(kind==Kind::tracked) {
+        const std::size_t count=At<std::size_t>(v,kGearCount);   // read by ScaleRows
+        for(std::size_t i=0;i<count;++i)free->stockK[i]=At<float>(At<unsigned char*>(v,kGearRows)+i*kRow,0xC);
+        free->stockK[kMostRows]=At<float>(v+kReverseRow,0xC);
+    }
     free->kind=kind;
     Log("GROUNDDRIVE v=%p %.*ls: %ls + %ls, %.1f t, %.0f kW: top %.1f m/s (%.0f km/h)",static_cast<void*>(v),static_cast<int>(n),
         file,kGroundHulls[hull].token,kGroundEngines[engine].token,m.massKg*0.001f,m.powerW*0.001f,free->top,free->top*3.6f);
@@ -179,7 +186,7 @@ void UpdateTurret(unsigned char* v,Seen& s) noexcept {
     }
 }
 
-void Tracked(unsigned char* v,const Machine& m) noexcept {
+void Tracked(unsigned char* v,const Machine& m,const float* stockK) noexcept {
     const int gear=At<std::int32_t>(v,kGearIndex);
     if(gear==-2)return;   // neutral: the stock coast
     unsigned char* row=nullptr;
@@ -191,6 +198,7 @@ void Tracked(unsigned char* v,const Machine& m) noexcept {
     }
     void* const body=At<void*>(v,kBody);
     if(!body || !Readable(row,kRow))return;
+    if(creep::Off(creep::kDrive)){Put<float>(row,0xC,stockK[gear==-1 ? kMostRows : static_cast<std::size_t>(gear)]);return;}   // the probe's (creep_probe.h)
     const float* lin=reinterpret_cast<GetVecFn>(image+kGetLinVel)(body);
     const float* h=reinterpret_cast<const float*>(v+kHeading);
     const float speed=lin[0]*h[0]+lin[1]*h[1]+lin[2]*h[2];
@@ -224,7 +232,7 @@ void GroundDriveInput(unsigned char* v) noexcept {
             if(s->kind==Kind::tracked)ScaleRows(v,grounddrive::TrackTop(s->loaded));
             s->crewKg=crewKg;
         }
-        if(s->kind==Kind::tracked){Tracked(v,s->loaded);UpdateTurret(v,*s);}
+        if(s->kind==Kind::tracked){Tracked(v,s->loaded,s->stockK);UpdateTurret(v,*s);}
         else Legged(v,s->loaded);
     } __except(EXCEPTION_EXECUTE_HANDLER){}
 }

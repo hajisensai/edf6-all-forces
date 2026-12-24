@@ -58,6 +58,7 @@ RELEASE_MODELS += ('mushroom_district', 'mushroom_giant')   # tools/make_mushroo
 RELEASE_MODELS += ('tide_reef',)   # tools/make_tide_reef.py: the reef's scene and mission picture
 RELEASE_MODELS += ('xm_maps',)   # tools/make_xm_maps.py MODEL_DIR: X-Morph's maps, built by the developer
 RELEASE_MODELS += ('worldmap_tex',)   # pylib/worldmap.py TEXTURE_DIR: the world map's NASA Blue Marble JPEG tile pyramid (tools/worldmap_basemap.py tiles)
+RELEASE_MODELS += ('worldmap_hires', 'worldmap_buildings')   # tools/worldhires_pack.py, worldbuildings_pack.py MODEL_DIR: the real places' terrain, ground cover, woods and buildings
 
 README = """EDF6VehicleCrew {version}（空中支援 / 载具乘员插件）
 
@@ -140,6 +141,9 @@ README = """EDF6VehicleCrew {version}（空中支援 / 载具乘员插件）
 杀毒软件可能误报 PyInstaller 打包的 exe，这是打包方式本身的常见误报。
 
 许可：GPL-3.0-or-later（全文见 LICENSE.txt），源代码 https://github.com/hajisensai/edf6-all-forces
+  真实地点的地形、道路、树林和建筑来自公开地图数据，经加工：Copernicus DEM（© DLR / Airbus Defence and Space，由欧盟与 ESA 的
+  COPERNICUS 提供）、NOAA ETOPO 2022、Copernicus Sentinel-2、© ESA WorldCover project、© OpenStreetMap contributors（ODbL 1.0）、
+  国土交通省 PLATEAU。完整的出处与许可见 THIRD-PARTY-NOTICES.txt 和 models 里两个 worldmap_ 文件夹的 SOURCE.txt。
   第三方组件的许可见 THIRD-PARTY-NOTICES.txt。非官方 mod，与 D3 PUBLISHER / SANDLOT 无关。
 """
 
@@ -231,6 +235,10 @@ Testing (with the developer):
 Antivirus software may flag an exe packed by PyInstaller; that is a common false positive of the packing itself.
 
 Licence: GPL-3.0-or-later (full text in LICENSE.txt); source code: https://github.com/hajisensai/edf6-all-forces
+  The real places' terrain, roads, woods and buildings are made from public map data, processed: Copernicus DEM (© DLR / Airbus
+  Defence and Space, provided under COPERNICUS by the European Union and ESA), NOAA ETOPO 2022, Copernicus Sentinel-2,
+  © ESA WorldCover project, © OpenStreetMap contributors (ODbL 1.0), MLIT Japan's PLATEAU. Sources and licences in full:
+  THIRD-PARTY-NOTICES.txt and SOURCE.txt in the two worldmap_ folders of models.
   Third-party components' licences: THIRD-PARTY-NOTICES.txt. An unofficial mod, not affiliated with D3 PUBLISHER / SANDLOT.
 """
 
@@ -255,6 +263,8 @@ def notices() -> str:
             parts.append(f'{"=" * 78}\n{name[len("LICENSE."):]}\n{"=" * 78}\n\n{h.read().strip()}\n')
     recast = (Path(ROOT) / 'third_party/recastnavigation/License.txt').read_text(encoding='utf-8')
     parts.append(f'{"=" * 78}\nRecast Navigation\n{"=" * 78}\n\n{recast.strip()}\n')
+    maps = (Path(ROOT) / 'data/worldmap-sources.txt').read_text(encoding='utf-8')
+    parts.append(f'{"=" * 78}\nMap data (models/worldmap_hires, models/worldmap_buildings)\n{"=" * 78}\n\n{maps.strip()}\n')
     for dist, text in bundled_licences():
         parts.append(f'{"=" * 78}\n{dist}\n{"=" * 78}\n\n{text.strip()}\n')
     return 'EDF6VehicleCrew - third-party notices\n\n' + '\n'.join(parts)
@@ -440,7 +450,7 @@ def build_exe(name: str, generator: str | None = None) -> str:
            '--specpath', WORK]
     for p in paths:
         cmd += ['--paths', p]
-    for mod in ('call_weapons', 'prebuilt', 'zw_weapons', 'make_zw_classes', 'make_zw_vehicles', 'make_air_raider_npc', 'fortress_aa', 'zw_vehicles', 'edf41_objects', 'edf41_outfits', 'edf41_maps', 'make_xm_maps', 'make_mushroom_district', 'make_tide_reef', 'map_import', 'make_destruct_data', 'rebuild_navigation', 'nav_geometry', 'import_navmesh', 'nvmd', 'worldmap_pack', 'worldmap', 'edf41_menu_bg', 'ui_skin', 'edf41_sounds', 'edf5_dlc', 'awe', 'map_legacy', 'rmpa_legacy', 'legacy_sgo', 'make_jets', 'make_sub', 'make_katyusha', 'katyusha_model', 'make_artillery', 'artillery_model', 'ragdoll_fit', 'make_chute', 'chute_model', 'obj_model', 'texfile', 'make_drill', 'drill_model', 'make_stock_stores', 'make_stock_holds', 'ranger_hold', 'graft_pure', 'primer_fighter_model', 'calls', 'make_sidecar', 'sidecar_model', 'make_sedan', 'make_aura_vehicles',
+    for mod in ('call_weapons', 'prebuilt', 'zw_weapons', 'make_zw_classes', 'make_zw_vehicles', 'make_air_raider_npc', 'fortress_aa', 'zw_vehicles', 'edf41_objects', 'edf41_outfits', 'edf41_maps', 'make_xm_maps', 'make_mushroom_district', 'make_tide_reef', 'map_import', 'make_destruct_data', 'rebuild_navigation', 'nav_geometry', 'import_navmesh', 'nvmd', 'worldmap_pack', 'worldhires_pack', 'worldbuildings_pack', 'placenav', 'placeground', 'hires_format', 'bigworld_mission', 'building_plan', 'building_gen', 'building_far', 'building_hk', 'building_roof', 'building_footprints', 'detmath', 'worldsurface', 'worldsurface_trees', 'streamworld_props', 'streamworld_props_buildings', 'map_pack_index', 'worldmap', 'edf41_menu_bg', 'ui_skin', 'edf41_sounds', 'edf5_dlc', 'awe', 'map_legacy', 'rmpa_legacy', 'legacy_sgo', 'make_jets', 'make_sub', 'make_katyusha', 'katyusha_model', 'make_artillery', 'artillery_model', 'ragdoll_fit', 'make_chute', 'chute_model', 'obj_model', 'texfile', 'make_drill', 'drill_model', 'make_stock_stores', 'make_stock_holds', 'ranger_hold', 'graft_pure', 'primer_fighter_model', 'calls', 'make_sidecar', 'sidecar_model', 'make_sedan', 'make_aura_vehicles',
                 'make_bigmap', 'bigmap', 'seams', 'terrain_check', 'fmb', 'fmb_build', 'hkcms', 'hkcms_build', 'hktag', 'hkfile', 'hkshape', 'hk2014', 'shkt_check', 'vehicle_check', 'model_pieces', 'sk_map', 'sk_terrain', 'gen', 'catalog', 'rmpa', 'jet_models', 'jet_gear', 'weapons',
                 'testhub', 'installer_ui', 'installer_edf41', 'allforces_launch', 'compact_cpk', 'make_emc', 'make_ultimate', 'make_barrage', 'magic_circle', 'make_vulcan', 'make_bmpt', 'make_quadvulcan', 'make_emp', 'make_tunguska', 'make_pzh2000', 'make_sturmtiger', 'make_ciws_phalanx', 'make_flak88', 'make_apocalypse', 'make_gdf005', 'make_laser', 'make_railgun', 'make_tos1', 'make_patriot', 'make_xmorph', 'xm_units', 'xm_heli', 'xm_jet', 'xm_air_model', 'car_model', 'xm_walker', 'xm_infantry', 'xm_rig', 'emplacement_model', 'quadvulcan_model', 'make_tracked_combat', 'tracked_combat_model', 'tracked_collision', 'frozen_collision_probe', 'vulcan_model', 'bmpt_model',
                 'edf41_materials', 'edf41materials', 'goldcoat', 'centipede_model', 'dragonfly_model', 'insect_skin', 'moth_model', 'hawkmoth_model', 'emperor_model', 'butterfly_model', 'buildcache', 'derivedcache', 'mapcache', 'rootcpk', 'ledger', 'maptexpool', 'make_map_underlay', 'map_underlay', 'map_clone', 'block_visibility',
@@ -472,6 +482,9 @@ def build_exe(name: str, generator: str | None = None) -> str:
     cmd += ['--add-data', f'{os.path.join(ROOT, "edf5campaign", "thumbnails.rab")}{seps}edf5campaign']
     # and every save layout the mission packs had (make_edf5_campaign.LAYOUTS: the saves' row maps)
     cmd += ['--add-data', f'{os.path.join(ROOT, "edf5campaign", "pack_layouts.json")}{seps}edf5campaign']
+    # and the real places' battles (bigworld_mission.PLANS, THUMBS)
+    for name in ('places.json', 'places.rab'):
+        cmd += ['--add-data', f'{os.path.join(ROOT, "edf5campaign", name)}{seps}edf5campaign']
     # the earlier games' weapon registries (ported_weapons.DATA is the bundle when frozen)
     # the converted models the EDF5 weapons need (ported_weapons.bundled), so the frozen installer needs no EDF5
     cmd += ['--add-data', f'{os.path.join(ROOT, "edf5port", "assets")}{seps}edf5port/assets']

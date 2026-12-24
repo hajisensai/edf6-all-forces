@@ -55,6 +55,8 @@ public:
     bool Submit(const unsigned char parentId[32],unsigned kind,unsigned slot,const float anchor[3]) noexcept;
     // The channel's joined: `peer`'s session anew. A guest resends its last request to its host (see above).
     void Joined(std::uint32_t peer) noexcept;
+    // The room's origin moved: the request kept for a resend asks for the same place (its channel tags the origin at the send).
+    void MoveOrigin(const float* off) noexcept;
     // true means a valid, fresh request was consumed, even if authorization or
     // the support transaction rejected it. Such a nonce must never run again.
     bool Receive(std::uint32_t peer,const char* authenticatedPuid,const void*,std::size_t) noexcept;

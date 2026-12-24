@@ -42,6 +42,7 @@
 // cannot be made. A group whose volume is 0 keeps its stock sound. All addresses are RVAs into EDF.dll TimeDateStamp
 // 0x678CCB46.
 #include "edf_layout.h"
+#include "origin_shift.h"
 #include "config.h"
 #include "plugin_log.h"
 #include "scene.h"
@@ -153,6 +154,10 @@ Vehicle vehicles[kVehicles]{};
 // Each vehicle's past (vehicles[i]'s), for the speed of sound, 46 KB each: on the heap from the first engine heard,
 // not in the image (2.2 MB of .data committed for every player otherwise: tests/plugin_image_size_guard.py).
 LazyRows<engine::Trail,kVehicles> trails;
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(Vehicle& v:vehicles)AddOffset(v.last,off);
+    for(engine::Trail& t:trails)engine::MoveOrigin(t,off);
+});
 // A report on its way (the sound's travel time, a case's fall): played when the game clock reaches `due`.
 // `wt`: a War Thunder recording's group (wt_clips.h), `variant` the one of it.
 struct Pending { int clip=-1; bool wt=false; int variant=0; audio::Heard heard{}; ULONGLONG due=0; };

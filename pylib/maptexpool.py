@@ -77,6 +77,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Iterable, Mapping
 
 import ledger
+import map_pack_index
 import modfiles
 from mdb import Rab, RabFile, cmpl_compress, cmpl_decompress, folder_order_ok, native_cmpl, rab_read, rab_write
 
@@ -1079,17 +1080,18 @@ def run(root: str, write: bool = True, log: Callable[[str], None] = print) -> di
         log(f'{foreign[0]}: another tool\'s file; the map texture pool is not built')
         return {'before': before, 'after': before, 'archives': 0, 'skipped': True, 'current': 0}
     names = archives_in(mapdir)
+    packs = map_pack_index.packs(mapdir)            # objects' packs: their bytes are listed by their users, never pooled
     containers = sorted(os.path.join(mapdir, fn) for fn in os.listdir(mapdir)
-                        if fn.upper().endswith(CONTAINERS)) if os.path.isdir(mapdir) else []
+                        if fn.upper().endswith(CONTAINERS) and fn.upper()[:-4] not in packs) if os.path.isdir(mapdir) else []
     shas = file_shas([os.path.join(mapdir, fn) for fn in names] + containers)
     memo = Memo(os.path.join(mods, MEMO))
     old = read_pool(mapdir)
     with Codec() as codec:
-        return _run(root, write, led, loaded, man, same_version, before, names, containers, shas, memo, old, codec)
+        return _run(root, write, led, loaded, man, same_version, before, names, containers, packs, shas, memo, old, codec)
 
 
 def _run(root: str, write: bool, led: ledger.Ledger, loaded: str, man: dict, same_version: bool, before: int,
-         names: list[str], containers: list[str], shas: dict[str, str], memo: Memo, old: dict[str, RabFile],
+         names: list[str], containers: list[str], packs: set[str], shas: dict[str, str], memo: Memo, old: dict[str, RabFile],
          codec: Codec) -> dict:
     """run(), from the files' SHAs and the pool on disk on, the models encoded on `codec`'s threads."""
     mods, mapdir, index_path, man_path = _paths(root)
@@ -1111,9 +1113,9 @@ def _run(root: str, write: bool, led: ledger.Ledger, loaded: str, man: dict, sam
         orig = entry['sha'] if state else shas[path]
         # the archive as its step wrote it (ledger.Ledger.state CURRENT; `orig`: a pooled one's original): an earlier
         # product of ours left over (STALE) its step wrote anew before this one, or the installer swept it
-        if not ours or led.files[ledger.key(rel)].get('sha') != orig \
+        if stem in packs or not ours or led.files[ledger.key(rel)].get('sha') != orig \
                 or not any(f'{stem}{c}' in present or os.path.isfile(os.path.join(mapdir, stem + c)) for c in CONTAINERS):
-            continue                                # not ours as we wrote it, or no container to read its names from
+            continue                                # not a map's, not ours as we wrote it, or no container to read its names from
         if orig not in memo.analysis:
             analyse_now.setdefault(orig, (name, path, entry))
         infos[name] = (orig, {})

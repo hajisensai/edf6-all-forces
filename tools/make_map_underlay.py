@@ -58,6 +58,7 @@ from i18n import tr  # noqa: E402
 import ledger  # noqa: E402
 import mapcache  # noqa: E402
 import map_clone  # noqa: E402
+import map_pack_index  # noqa: E402
 import map_retile  # noqa: E402,F401
 import map_underlay  # noqa: E402
 import maptexpool  # noqa: E402
@@ -142,10 +143,10 @@ class Maps:
         return int(got[1]['ExtractSize']) if got else 0
 
     def names(self) -> list[str]:
-        """Every map with a MAD (upper-case stems), stock and Mods."""
+        """Every map with a MAD (upper-case stems), stock and Mods; the object packs beside them are none."""
         out = {n[:-4] for n in self.stock if n.endswith('.MAD')}
         if os.path.isdir(self.mods):
-            out |= {n.upper()[:-4] for n in os.listdir(self.mods) if n.upper().endswith('.MAD')}
+            out |= {n.upper()[:-4] for n in os.listdir(self.mods) if n.upper().endswith('.MAD')} - map_pack_index.packs(self.mods)
         # This private map supplies its own movable collision bodies.
         out.discard('AF_STREAM_RANGE')
         return sorted(out)
@@ -841,8 +842,9 @@ def remove(root: str, cache: Any = None) -> tuple[list[str], list[str]]:
     (deleted, kept): kept = OWNER's files someone changed since."""
     led = ledger.Ledger(root)
     mods = os.path.join(root, 'Mods', 'MAP')
+    packs = map_pack_index.packs(mods)
     for fn in sorted(os.listdir(mods)) if os.path.isdir(mods) else ():
-        if not fn.upper().endswith('.MAD'):
+        if not fn.upper().endswith('.MAD') or fn.upper()[:-4] in packs:
             continue
         rel = f'MAP/{fn}'
         owners = led.owners(rel)

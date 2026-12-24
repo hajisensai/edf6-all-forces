@@ -17,6 +17,7 @@
 //    sets down there and the courier gets off; an old helicopter is flown out the same way (HeliFerry to the entry).
 //  - The ruin 279 (kZwCaptureCatalog, zw_unlock_logic.h kRuinRow): the host (offline this machine) asks once a mission,
 //    a few seconds in; the hull is ownerless (OwnerOf none: anyone may drive it), its extraction point the plan's target.
+#include "arrival_frame.h"
 #include "zw_vehicle_dispatch.h"
 #include "zw_vehicle_dispatch_logic.h"
 #include "zw_crew_vehicle_logic.h"
@@ -55,6 +56,7 @@
 #include <cstdio>
 #include "support_arrival.h"
 #include "support_arrival_logic.h"
+#include "origin_shift.h"
 #include <cstring>
 #include <new>
 #include <type_traits>
@@ -204,6 +206,23 @@ void Renew(T& row) noexcept {
     ::new(static_cast<void*>(&row)) T{};
 }
 
+// The room's origin moved: the deliveries' places move with it, their routes and the one being planned are planned again.
+OriginShiftHook originShift([](const float* off) noexcept {
+    const auto spot=[off](Footprint& f) noexcept { f.x+=off[0];f.z+=off[2]; };
+    const auto point=[off](float* p) noexcept { if(p[0]!=0.0f || p[1]!=0.0f || p[2]!=0.0f)AddOffset(p,off); };   // zero: not set
+    for(Made& m:made)if(m.transaction) {
+        spot(m.park);point(m.parkAt);point(m.exit);
+        if(m.stuckSince)AddOffset(m.stuckAt,off);
+        if(m.sampleAt)AddOffset(m.sample,off);
+    }
+    for(Planned& p:planned)if(p.used)spot(p.spot);
+    for(DeliverPlanning& p:planningRow)if(p.active) {
+        spot(p.park);
+        if(p.entriesMade)for(int i=0;i<p.entries.count;++i){p.entries.at[i][0]+=off[0];p.entries.at[i][1]+=off[2];}
+        p.navigation.initialized=false;
+    }
+    for(auto& route:routes)route.initialized=false;
+});
 bool NoRequester(const unsigned char* id) noexcept {
     for(int i=0;i<32;++i)if(id[i])return false;
     return true;
@@ -625,7 +644,7 @@ support_net::PlanResult PlanDeliver(const unsigned char* soldier,const unsigned 
         }
     }
     if(!p.entriesMade) {
-        p.entries=support::GroundEntryCandidates(MapPlayArea(),target,target,NearDrawDistance(),[](const float*) noexcept {return false;});
+        p.entries=support::GroundEntryCandidates(FrameFor(target,NearDrawDistance()).area,target,target,NearDrawDistance(),[](const float*) noexcept {return false;});
         p.entriesMade=true;p.edge=0;
         Log("ZW DELIVER plan (%s): %d ground entry candidates round the parking spot",who,p.entries.count);
     }

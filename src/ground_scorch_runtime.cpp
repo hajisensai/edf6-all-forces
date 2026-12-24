@@ -5,6 +5,7 @@
 #include "ground_scorch.h"
 #include "terrain_destruct.h"
 #include "heli.h"
+#include "origin_shift.h"
 #include <chrono>
 #include <list>
 #include <mutex>
@@ -33,8 +34,7 @@ std::array<int,3> Bin(const BlastMark& b) {
     for(int i=0;i<3;++i)key[i]=static_cast<int>(std::floor(b.at[i]/pendingCell));
     return key;
 }
-void MergeWaiting() {
-    pendingCell*=2.f;
+void BinWaiting() {
     pendingBins.clear();
     for(auto it=pending.begin();it!=pending.end();) {
         const auto entry=pendingBins.emplace(Bin(*it),it);
@@ -44,6 +44,31 @@ void MergeWaiting() {
         it=pending.erase(it);
     }
 }
+void MergeWaiting() {
+    pendingCell*=2.f;
+    BinWaiting();
+}
+
+// The room's origin moved (origin_shift.h): the blasts waiting, the one being sampled and the field; what is drawn is
+// made again from the field at once (a few a frame, as Tick does, would leave the ground bare meanwhile).
+OriginShiftHook originShift([](const float* off) noexcept {
+    {
+        std::lock_guard<std::mutex> lock(blastMutex);
+        for(BlastMark& b:pending)AddOffset(b.at,off);
+        BinWaiting();
+    }
+    AddOffset(sampling.mark.at,off);
+    for(std::size_t i=0;i<sampling.count;++i) {
+        Probe& p=sampling.probes[i];
+        p.x+=off[0];p.y+=off[1];p.z+=off[2];
+    }
+    field.MoveOrigin(off);
+    std::lock_guard<std::mutex> lock(patchMutex);
+    patches.clear();
+    scorch::TileKey key{};
+    std::shared_ptr<const scars::Patch> patch;
+    while(field.PopDirty(key,patch))if(patch)patches[key]=std::move(patch);
+});
 
 bool BeginSampling() {
     {

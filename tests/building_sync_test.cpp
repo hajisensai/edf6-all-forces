@@ -18,7 +18,11 @@ std::vector<Group> shatters;
 std::vector<unsigned> abandonedRecords;
 std::vector<unsigned> shatterRemoves;          // what the stub shatter removes
 Replay status=Replay::waiting;
-unsigned failRecord=0;                          // a building whose rows fail on a live object
+unsigned failRecord=0;
+// A streamed prop (building id 2^63 | 0x55): laid out here under record 300 while streamHere.
+bool streamHere=false;
+constexpr std::uint64_t kProp=(std::uint64_t{1}<<63)|0x55;
+std::vector<unsigned> removedRecords;                          // a building whose rows fail on a live object
 int failures=0;
 void Check(bool ok,int line){if(!ok){++failures;std::fprintf(stderr,"failed line %d\n",line);}}
 #define CHECK(x) Check((x),__LINE__)
@@ -43,9 +47,16 @@ const char* TerrainDestructRefusal(bool) noexcept {return roomMatches ? nullptr 
 }
 namespace crew {
 bool BuildingModeInEffect() noexcept {return enabled;}
-std::size_t BuildingModelParts(std::uint32_t record) noexcept {return record==78 ? 4096 : 0;}
+std::size_t BuildingModelParts(std::uint64_t id) noexcept {return id==79 ? 4096 : id==kProp ? 6 : 0;}
+std::uint64_t BuildingId(std::uint32_t record) noexcept {return record==300 && streamHere ? kProp : std::uint64_t{record}+1;}
+bool BuildingRecord(std::uint64_t id,std::uint32_t& record) noexcept {
+    if(id==kProp){record=300;return streamHere;}
+    if(!id || id>0x100000000ull)return false;
+    record=static_cast<std::uint32_t>(id-1);return true;
+}
 bool ReplayBuildingBreak(const Break& b) noexcept {
     if(b.record==failRecord)return false;
+    if(objectReady)removedRecords.push_back(b.record);
     if(objectReady)removed.push_back(b.part);return objectReady;
 }
 bool ReplayBuildingGroup(const Group& g) noexcept {
@@ -101,15 +112,15 @@ int main(){
     Clear();Tick(next.data,next.serial);
     for(const auto& row:snapshot)receive(1,row);
     Tick(next.data,next.serial);CHECK(removed.size()==2&&poses.size()==1); // same map, new run
-    Change bad;bad.kind=Kind::broken;bad.hit.record=9999;bad.hit.part=1;
+    Change bad;bad.kind=Kind::broken;bad.building=10000;bad.hit.part=1;
     receive(1,Encode(next,1,bad));Tick(next.data,next.serial);CHECK(removed.size()==2);
-    bad.hit.record=78;bad.hit.part=kFoundation+1;
+    bad.building=79;bad.hit.part=kFoundation+1;
     receive(1,Encode(next,2,bad));Tick(next.data,next.serial);CHECK(removed.size()==2);
     bad.hit.part=kFoundation;
     receive(1,Encode(next,3,bad));Tick(next.data,next.serial);CHECK(removed.back()==kFoundation);
     // A join in the middle of a parent cluster splitting sees each of its four surviving parts once.
     Journal split;
-    Change original;original.kind=Kind::group;original.motion.record=78;original.motion.parts={1,2,3,4,5};
+    Change original;original.kind=Kind::group;original.building=79;original.motion.parts={1,2,3,4,5};
     split.Put(original);
     bad.hit.part=3;split.Put(bad);
     original.motion.parts={4,5};original.motion.centre.y=7;split.Put(original);
@@ -124,9 +135,9 @@ int main(){
     // Fixture #8 shares floor #6's transform. A second hit releases it as a
     // render-only fall; a joining guest must not also receive the former parent.
     Journal rail;
-    Change joined;joined.kind=Kind::group;joined.motion.record=2816;
+    Change joined;joined.kind=Kind::group;joined.building=2817;
     joined.motion.parts={6,8};joined.motion.centre.y=7;rail.Put(joined);
-    Change floor;floor.kind=Kind::broken;floor.hit.record=2816;floor.hit.part=6;rail.Put(floor);
+    Change floor;floor.kind=Kind::broken;floor.building=2817;floor.hit.part=6;rail.Put(floor);
     joined.motion.parts={8};joined.motion.centre.y=1;joined.motion.sleeping=true;rail.Put(joined);
     CHECK(rail.Rows().size()==2);
     unsigned visualRows=0;
@@ -142,12 +153,12 @@ int main(){
     CHECK(visualRows==1);
 
     // ---- v2: a group's motion, the pushed effect and shatter ----
-    static_assert(kVersion>=2 && crew::kAllForcesRoomProtocol>=45,"BULD v2 takes a new room protocol");
+    static_assert(kVersion>=3 && crew::kAllForcesRoomProtocol>=62,"BULD v3 takes a new room protocol");
     // A room of the protocol before this channel's v2 is another protocol's: it is refused before the join.
     CHECK(crew::OtherAllForcesProtocol(0x41460000+(44<<8)+0x93)==44);
     {
         Change c;c.kind=Kind::group;
-        c.motion.record=78;c.motion.parts={3,9,4095};c.motion.origin={1,2,3};c.motion.centre={4,5,6};
+        c.building=79;c.motion.parts={3,9,4095};c.motion.origin={1,2,3};c.motion.centre={4,5,6};
         c.motion.angles={0.1f,0.2f,0.3f};c.motion.yaw=0.4f;c.motion.velocity={1,-7,2};c.motion.spin={0.5f,0,-0.25f};
         c.motion.accel={0,-14.7f,0};c.motion.clearance=3.5f;
         const auto bytes=Encode(run,5,c);
@@ -167,17 +178,27 @@ int main(){
         // A v1 message (an older build's) does not decode.
         auto old=bytes;old[4]=1;old[5]=old[6]=old[7]=0;
         CHECK(!Decode(old.data(),old.size(),r,seq,back));
+        old[4]=2;   // nor a v2 one (a build of room protocol 61: the building as its own record)
+        CHECK(!Decode(old.data(),old.size(),r,seq,back));
+        // The building's id travels whole (a streamed prop's top bit too), and 0 names none.
+        c.kind=Kind::group;c.building=kProp;
+        const auto wide=Encode(run,9,c);
+        CHECK(!wide.empty() && Decode(wide.data(),wide.size(),r,seq,back) && back.building==kProp && back.motion.record==0);
+        c.building=0;CHECK(Encode(run,9,c).empty());
+        auto zero=wide;std::memset(zero.data()+kHeader,0,8);
+        CHECK(!Decode(zero.data(),zero.size(),r,seq,back));
+        c.kind=Kind::shatter;c.building=79;
         // Nothing past the finite.
         auto broken=bytes;const float nan=std::nanf("");std::memcpy(broken.data()+kHeader+56,&nan,4);
         CHECK(!Decode(broken.data(),broken.size(),r,seq,back));
         Change e;e.kind=Kind::effect;
-        e.effect={78,2,{10,20,30},3.5f,12.5f,6,8,9.5f,0.7f};
+        e.effect={78,2,{10,20,30},3.5f,12.5f,6,8,9.5f,0.7f};e.building=79;
         const auto fx=Encode(run,0,e);
         CHECK(!fx.empty() && Decode(fx.data(),fx.size(),r,seq,back) && back.kind==Kind::effect && back.effect.kind==2 &&
               Same(back.effect.pos,e.effect.pos) && Near(back.effect.ground,3.5f) && Near(back.effect.weight,12.5f) &&
               Near(back.effect.footZ,8) && Near(back.effect.speed,9.5f) && Near(back.effect.yaw,0.7f));
         // The ground the dust spreads on travels with it, finite only.
-        auto noGround=fx;const float nanGround=std::nanf("");std::memcpy(noGround.data()+kHeader+20,&nanGround,4);
+        auto noGround=fx;const float nanGround=std::nanf("");std::memcpy(noGround.data()+kHeader+24,&nanGround,4);
         CHECK(!Decode(noGround.data(),noGround.size(),r,seq,back));
         e.effect.kind=4;
         const auto wrong=Encode(run,0,e);
@@ -207,9 +228,9 @@ int main(){
         for(const auto& b:pushedNow)receive(99,b);           // only the host pushes
         Tick(run.data,run.serial);CHECK(played.empty() && shatters.empty());
         // A group row sent before the host's shatter still lists the parts it broke: it goes on without them.
-        Change stale;stale.kind=Kind::group;stale.motion.record=78;stale.motion.parts={39,41,42};
+        Change stale;stale.kind=Kind::group;stale.building=79;stale.motion.parts={39,41,42};
         receive(1,Encode(run,1,stale));
-        Change gone;gone.kind=Kind::group;gone.motion.record=78;gone.motion.parts={41,42};
+        Change gone;gone.kind=Kind::group;gone.building=79;gone.motion.parts={41,42};
         receive(1,Encode(run,2,gone));
         objectReady=true;shatterRemoves={41,42};poses.clear();
         for(const auto& b:pushedNow)receive(1,b);
@@ -226,11 +247,11 @@ int main(){
         Clear();host=false;objectReady=true;Tick(run.data,run.serial);sent.clear();
         removed.clear();poses.clear();abandonedRecords.clear();
         failRecord=78;status=Replay::waiting;
-        Change a;a.kind=Kind::broken;a.hit.record=78;a.hit.part=5;
+        Change a;a.kind=Kind::broken;a.building=79;a.hit.part=5;
         receive(1,Encode(run,1,a));
         Tick(run.data,run.serial);CHECK(abandonedRecords.empty() && removed.empty());   // still streaming: it waits
         status=Replay::live;
-        Change b;b.kind=Kind::group;b.motion.record=78;b.motion.parts={6};
+        Change b;b.kind=Kind::group;b.building=79;b.motion.parts={6};
         receive(1,Encode(run,2,b));
         Tick(run.data,run.serial);
         CHECK((abandonedRecords==std::vector<unsigned>{78}) && removed.empty() && poses.empty());
@@ -243,6 +264,28 @@ int main(){
         receive(1,Encode(run,1,b));Tick(run.data,run.serial);
         a.hit.part=9;failRecord=0;receive(1,Encode(run,2,a));Tick(run.data,run.serial);
         CHECK(abandonedRecords.empty() && (removed==std::vector<unsigned>{9}));
+    }
+    // A streamed prop: the host names it by its prop id, a guest maps the id to the record it is laid out under there,
+    // and its rows wait while it is not laid out (never given up on).
+    {
+        objectReady=true;host=true;streamHere=true;sent.clear();
+        Clear();Tick(run.data,run.serial);CHECK(Authoritative());
+        Break one;one.record=300;one.part=3;Broken(one);
+        receive(2,Encode(run,0,Change{}));
+        Run r;std::uint64_t seq=0;Change back;
+        CHECK(sent.size()==1 && Decode(sent[0].data(),sent[0].size(),r,seq,back) && back.building==kProp && back.hit.part==3);
+        const auto row=sent;sent.clear();
+        Clear();host=false;streamHere=false;Tick(run.data,run.serial);sent.clear();
+        removed.clear();removedRecords.clear();abandonedRecords.clear();status=Replay::live;
+        receive(1,row[0]);
+        Tick(run.data,run.serial);Tick(run.data,run.serial);
+        CHECK(removed.empty() && abandonedRecords.empty());   // not laid out here: it waits
+        streamHere=true;Tick(run.data,run.serial);
+        CHECK((removed==std::vector<unsigned>{3}) && (removedRecords==std::vector<unsigned>{300}));
+        // A part past the template's storeys is refused at the door.
+        Change big;big.kind=Kind::broken;big.building=kProp;big.hit.part=6;
+        receive(1,Encode(run,2,big));Tick(run.data,run.serial);CHECK(removed.size()==1);
+        streamHere=false;
     }
     // A guest's pose between samples: extrapolated for at most 0.15 s, never below the floor, eased from what it showed.
     {

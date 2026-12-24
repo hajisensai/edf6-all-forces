@@ -3,7 +3,7 @@
 //
 // The host numbers the room's digs: its table (streamworld_logic.h Edits, events keyed by world position, the blocks they
 // touch derived from it) is the room's. Its messages ride the terrain destruction's channel (TDIG, terrain_destruct_net.h;
-// its 24-byte Head first, version 9), kinds 6..13, routed here by IsStreamKind (terrain_destruct.cpp Receive):
+// its 24-byte Head first, version 9), kinds 6..14, routed here by IsStreamKind (terrain_destruct.cpp Receive):
 //  - event (host -> all): one dig, its seq the host's;
 //  - dig (guest -> host): a dig this guest made (the probe, a tool), not a blast's: blasts are heard on every machine and
 //    the host digs them (a guest digging its own would dig each crater twice); the host numbers it, applies and broadcasts;
@@ -14,7 +14,9 @@
 //    the run the guest left (it started first: the host's own start announces the next);
 //  - ask (guest -> host): the table again (once a hash round a peer);
 //  - state (host -> all): a block state event (below), its seq the host's;
-//  - report (guest -> host): a block state event seen on this guest, for the host to number and broadcast.
+//  - report (guest -> host): a block state event seen on this guest, for the host to number and broadcast;
+//  - shift (host -> all): the room's origin moved (streamworld_origin.h): its epoch and place. Everything here is in world
+//    coordinates, so no other kind depends on it; a peer that joins gets the current one before the table.
 //
 // Block state events: the streamed world's other per-place records (a building broken, a prop taken: anything that must look
 // the same on every machine and outlive the block that shows it), numbered by the host in the same sequence as the digs (one
@@ -27,6 +29,7 @@
 // one it took first after its previous mission start), as TDIG's ledger (terrain_destruct_net.h) does.
 #pragma once
 #include "streamworld_logic.h"
+#include "streamworld_origin.h"
 #include "terrain_destruct_net.h"
 #include <algorithm>
 #include <cmath>
@@ -41,7 +44,7 @@ namespace crew::streamworld::net {
 namespace td=terraindig::net;
 using Bytes=td::Bytes;
 using RunKey=td::RunKey;
-enum class Kind : std::uint32_t { event=6, dig=7, table=8, hash=9, hello=10, ask=11, state=12, report=13 };
+enum class Kind : std::uint32_t { event=6, dig=7, table=8, hash=9, hello=10, ask=11, state=12, report=13, shift=14 };
 constexpr std::size_t kHead=td::kHead;
 constexpr std::size_t kEventMessage=kHead+kEventBytes;
 constexpr std::size_t kDigBytes=1+8*4;                 // shape u8, x z radius depth f64
@@ -51,6 +54,7 @@ constexpr std::size_t kTableRows=(td::kMaxPayload-kTableHead)/kEventBytes;
 constexpr std::size_t kHashMessage=kHead+32;           // + u32 count, u32 head, u64 hash; the states': u32 count, u32 head, u64 hash
 constexpr std::size_t kHelloMessage=kHead+4;           // + u32 the run the guest left
 constexpr std::size_t kAskMessage=kHead;
+constexpr std::size_t kShiftMessage=kHead+4+8*2;     // + u32 epoch, f64 x, z: the origin
 constexpr std::uint32_t kMostEvents=1u<<20;            // a table past it is refused (37 MB of messages)
 // A block state event: u32 seq, u16 channel, f64 x, f64 z, u16 size, then its data.
 constexpr std::size_t kStateFixed=4+2+8+8+2;
@@ -89,6 +93,7 @@ struct Message {
     std::uint64_t stateHash=0;  // hash: the states'
     std::uint32_t left=0;       // hello
     State state;                // state; report (seq 0)
+    OriginEpoch origin;         // shift
 };
 
 namespace detail {
@@ -135,7 +140,7 @@ inline bool IsStreamKind(const void* bytes,std::size_t size) noexcept {
     const auto* p=static_cast<const unsigned char*>(bytes);
     if(!p || size<kHead || detail::Get32(p)!=td::kMagic || detail::Get32(p+4)!=td::kVersion)return false;
     const std::uint32_t k=detail::Get32(p+20);
-    return k>=static_cast<std::uint32_t>(Kind::event) && k<=static_cast<std::uint32_t>(Kind::report);
+    return k>=static_cast<std::uint32_t>(Kind::event) && k<=static_cast<std::uint32_t>(Kind::shift);
 }
 
 inline Bytes EncodeEvent(const RunKey& k,const Event& e) {
@@ -198,6 +203,11 @@ inline Bytes EncodeStreamHello(const RunKey& k,std::uint32_t left) {
     detail::Put32(b.data()+kHead,left);
     return b;
 }
+inline Bytes EncodeShift(const RunKey& k,const OriginEpoch& o) {
+    Bytes b=detail::Head(k,Kind::shift,kShiftMessage);
+    detail::Put32(b.data()+kHead,o.epoch);detail::PutF(b.data()+kHead+4,o.x);detail::PutF(b.data()+kHead+12,o.z);
+    return b;
+}
 inline Bytes EncodeAsk(const RunKey& k) { return detail::Head(k,Kind::ask,kAskMessage); }
 
 // Only complete messages with valid fields are accepted.
@@ -249,6 +259,10 @@ inline bool Decode(const void* bytes,std::size_t size,Message& m) {
         return true;
     case Kind::ask:
         return size==kAskMessage;
+    case Kind::shift:
+        if(size!=kShiftMessage)return false;
+        m.origin.epoch=detail::Get32(p+kHead);m.origin.x=detail::GetF(p+kHead+4);m.origin.z=detail::GetF(p+kHead+12);
+        return m.origin.epoch!=0 && ValidOrigin(m.origin);
     }
     return false;
 }
@@ -278,9 +292,11 @@ public:
     // A block state event in the room's table (its channel's handler applies it), and every one of them dropped (a new run).
     virtual void ApplyState(const State&) {}
     virtual void ClearStates() {}
+    // The room's origin is `o` from now on: the machine moves its game over to it (at its own next safe place in a frame).
+    virtual void Origin(const OriginEpoch& o) { (void)o; }
 };
 
-struct Stats { std::uint32_t events=0,digs=0,tables=0,asks=0,mismatches=0,hellos=0,joined=0,early=0,stale=0,dropped=0,states=0,reports=0,full=0; };
+struct Stats { std::uint32_t events=0,digs=0,tables=0,asks=0,mismatches=0,hellos=0,joined=0,early=0,stale=0,dropped=0,states=0,reports=0,full=0,shifts=0; };
 
 class Room {
 public:
@@ -296,12 +312,14 @@ public:
         return out;
     }
     const RunKey& Key() const noexcept { return key_; }
+    const OriginEpoch& Where() const noexcept { return where_; }
     const RunKey& Left() const noexcept { return left_; }
     Stats& Counts() noexcept { return stats_; }
     // The mission's start: the host's next run (never 0, never its last), announced by the next HashRound (RoundDue); a
     // guest's table cleared, the run it took first since its last start refused from now on, its host asked (hello).
     void Start(std::uint32_t run) {
         assembler_=Part{};assembling_=false;answered_.clear();
+        where_=OriginEpoch{};   // the mission begins at its own origin (the game's side with it)
         Clear();
         if(env_.Host()) {
             const std::uint32_t last=key_.run;
@@ -324,7 +342,7 @@ public:
         if(env_.Host())return HostDig(e);
         e.seq=1;
         if(!ValidEvent(e) || !env_.Online() || !key_.run)return 0;
-        env_.SendHost(EncodeDig(key_,e));
+        env_.SendHost(EncodeDig(Mine(),e));
         return 0;
     }
     // A block state event made here (a channel's; `data` at most kMostStateBytes). The host (offline too): numbered in the
@@ -337,8 +355,17 @@ public:
         if(!ValidState(st))return 0;
         if(env_.Host())return HostState(std::move(st));
         if(!env_.Online() || !key_.run)return 0;
-        env_.SendHost(EncodeState(key_,st,Kind::report));
+        env_.SendHost(EncodeState(Mine(),st,Kind::report));
         return 0;
+    }
+    // The host (offline too) moves the room's origin: every peer told, a later one with the table. False: not the next one.
+    bool Shift(const OriginEpoch& o) {
+        if(!env_.Host() || o.epoch!=where_.epoch+1 || !ValidOrigin(o))return false;
+        HostKey();
+        where_=o;++stats_.shifts;
+        env_.Origin(o);
+        if(env_.Online())env_.Broadcast(EncodeShift(key_,o));
+        return true;
     }
     // The host, every hash period: the table's count, head and hash to every peer; the answered asks forgotten.
     void HashRound() {
@@ -373,11 +400,11 @@ public:
                 SendTable(peer);
                 return;
             case Kind::dig:
-                if(m.key.run!=key_.run){++stats_.dropped;return;}   // asked under another run of this host's
+                if(m.key!=key_){++stats_.dropped;return;}   // asked under another run of this host's, or over other ground (a place's data hash)
                 if(HostDig(m.event))++stats_.digs;
                 return;
             case Kind::report:
-                if(m.key.run!=key_.run){++stats_.dropped;return;}
+                if(m.key!=key_){++stats_.dropped;return;}
                 if(HostState(std::move(m.state)))++stats_.reports;
                 return;
             default:
@@ -394,6 +421,7 @@ public:
             key_=m.key;
             assembler_=Part{};assembling_=false;
             Clear();
+            if(where_.epoch){where_=OriginEpoch{};env_.Origin(where_);}   // another run begins at its own origin
         }
         if(!played_.run)played_=m.key;
         switch(m.kind) {
@@ -405,6 +433,11 @@ public:
             break;
         case Kind::state:
             TakeState(std::move(m.state));
+            break;
+        case Kind::shift:
+            if(m.origin.epoch<=where_.epoch){++stats_.stale;break;}   // heard already (with the table)
+            where_=m.origin;++stats_.shifts;
+            env_.Origin(where_);
             break;
         case Kind::hash: {
             if(m.key.data!=env_.Data())break;   // another stream loaded here yet: nothing to compare
@@ -421,6 +454,8 @@ public:
         }
     }
 private:
+    // What a guest asks for is asked over the ground it has itself: the host refuses it when that is not the room's.
+    RunKey Mine() const { return RunKey{env_.Data(),key_.run}; }
     void HostKey() { if(env_.Host())key_=RunKey{env_.Data(),run_}; }
     void Clear() {
         if(!states_.empty()){states_.clear();byBlock_.clear();env_.ClearStates();}
@@ -466,6 +501,7 @@ private:
         return e.seq;
     }
     void SendTable(std::uint32_t peer) {
+        if(where_.epoch)env_.Send(peer,EncodeShift(key_,where_));
         for(const Bytes& b:EncodeTable(key_,table_))env_.Send(peer,b);
         for(const auto& kv:states_)env_.Send(peer,EncodeState(key_,kv.second));   // a guest keeps the ones it lacks
         env_.Send(peer,EncodeHash(key_,static_cast<std::uint32_t>(table_.Count()),table_.Head(),table_.Hash(),SumStates(states_)));
@@ -492,6 +528,7 @@ private:
     std::map<std::uint32_t,State> states_;
     std::map<BlockKey,std::vector<std::uint32_t>> byBlock_;
     RunKey key_{},played_{},left_{};
+    OriginEpoch where_{};
     std::uint32_t run_=1;
     bool roundDue_=false,assembling_=false;
     Part assembler_;

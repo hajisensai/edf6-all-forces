@@ -1471,7 +1471,7 @@ bool GlowParticle(const float* pos,int life,float size,const float* colour,const
 // ---- shutdown callbacks (the 401's charge glows; the 301's emitters) ----------------------------------------------------------
 namespace {
 constexpr std::size_t kAppDtor=0x7021F0,kAppDtorCall=0x70293F;
-void(*shutdownFns[8])() noexcept={};
+void(*shutdownFns[16])() noexcept={};
 int shutdownCount=0;
 void __fastcall ShutdownHook(void* self) {
     for(int i=0;i<shutdownCount;++i)shutdownFns[i]();   // the game is still whole: the callbacks release what needs it
@@ -1485,7 +1485,7 @@ bool ShuttingDown() noexcept { return shuttingDown.load(); }
 void AtGameShutdown(void(*fn)() noexcept) noexcept {
     static std::mutex lock;
     std::lock_guard<std::mutex> hold(lock);
-    if(!fn || shutdownCount>=8)return;
+    if(!fn || shutdownCount>=static_cast<int>(std::size(shutdownFns)))return;
     if(shutdownCount==0) {
         static const unsigned char print[8]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74};
         if(!Readable(image+kAppDtor,8) || std::memcmp(image+kAppDtor,print,8)!=0 || !Readable(image+kAppDtorCall,5) || image[kAppDtorCall]!=0xE8) {

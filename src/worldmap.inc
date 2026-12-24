@@ -540,6 +540,51 @@ inline constexpr Mission kMissions[]={
     {L"EDF41MP02/M806",19},   // nw_sinsuikouen
     {L"EDF41MP02/DM202",17},   // nw_hillycity_light
     {L"EDF41MP02/M809",17},   // nw_hillycity_light
+    {L"EDF6/AF_PLACE_GOTEMBA",0},   // af_place_gotemba
+    {L"EDF6/AF_PLACE_HIGASHIFUJI",1},   // af_place_higashifuji
+    {L"EDF6/AF_PLACE_CHIYODA",2},   // af_place_chiyoda
+    {L"EDF6/AF_PLACE_SHINAGAWA",3},   // af_place_shinagawa
+    {L"EDF6/AF_PLACE_IKEBUKURO",4},   // af_place_ikebukuro
+    {L"EDF6/AF_PLACE_TAMA",5},   // af_place_tama
+    {L"EDF6/AF_PLACE_TAKASHIMADAIRA",6},   // af_place_takashimadaira
+    {L"EDF6/AF_PLACE_SHINJUKU",7},   // af_place_shinjuku
+    {L"EDF6/AF_PLACE_DENENCHOFU",8},   // af_place_denenchofu
+    {L"EDF6/AF_PLACE_OMIYA",9},   // af_place_omiya
+    {L"EDF6/AF_PLACE_ODAIBA",10},   // af_place_odaiba
+    {L"EDF6/AF_PLACE_MAKUHARI",11},   // af_place_makuhari
+    {L"EDF6/AF_PLACE_KAWASAKI",12},   // af_place_kawasaki
+    {L"EDF6/AF_PLACE_KANAMACHI",13},   // af_place_kanamachi
+    {L"EDF6/AF_PLACE_SAPPORO",14},   // af_place_sapporo
+    {L"EDF6/AF_PLACE_UMEDA",15},   // af_place_umeda
+    {L"EDF6/AF_PLACE_SAKAE",16},   // af_place_sakae
+    {L"EDF6/AF_PLACE_HACHIOJI",17},   // af_place_hachioji
+    {L"EDF6/AF_PLACE_FUTAKO",18},   // af_place_futako
+    {L"EDF6/AF_PLACE_KASAI",19},   // af_place_kasai
+    {L"EDF6/AF_PLACE_HONMOKU",20},   // af_place_honmoku
+    {L"EDF6/AF_PLACE_NIIGATA",21},   // af_place_niigata
+    {L"EDF6/AF_PLACE_ICHIHARA",22},   // af_place_ichihara
+    {L"EDF6/AF_PLACE_KYOTO",23},   // af_place_kyoto
+    {L"EDF6/AF_PLACE_SENDAI",24},   // af_place_sendai
+    {L"EDF6/AF_PLACE_NAMBA",25},   // af_place_namba
+    {L"EDF6/AF_PLACE_FUKUOKA",26},   // af_place_fukuoka
+    {L"EDF6/AF_PLACE_AOKIGAHARA",27},   // af_place_aokigahara
+    {L"EDF6/AF_PLACE_AKIYOSHI",28},   // af_place_akiyoshi
+    {L"EDF6/AF_PLACE_RYUSENDO",29},   // af_place_ryusendo
+    {L"EDF6/AF_PLACE_ASO",30},   // af_place_aso
+    {L"EDF6/AF_PLACE_TOKACHI",31},   // af_place_tokachi
+    {L"EDF6/AF_PLACE_NASU",32},   // af_place_nasu
+    {L"EDF6/AF_PLACE_KUJUKURI",33},   // af_place_kujukuri
+    {L"EDF6/AF_PLACE_TOJINBO",34},   // af_place_tojinbo
+    {L"EDF6/AF_PLACE_SHIRAKAWAGO",35},   // af_place_shirakawago
+    {L"EDF6/AF_PLACE_KIRIGAMINE",36},   // af_place_kirigamine
+    {L"EDF6/AF_PLACE_OYA",37},   // af_place_oya
+    {L"EDF6/AF_PLACE_KAMIKOCHI",38},   // af_place_kamikochi
+    {L"EDF6/AF_PLACE_MINAMIALPS",39},   // af_place_minamialps
+    {L"EDF6/AF_PLACE_HOSHITOGE",40},   // af_place_hoshitoge
+    {L"EDF6/AF_PLACE_HAKONE",41},   // af_place_hakone
+    {L"EDF6/AF_PLACE_KUROBE",42},   // af_place_kurobe
+    {L"EDF6/AF_PLACE_PRAGUE",43},   // af_place_prague
+    {L"EDF6/AF_PLACE_ERGCHEBBI",44},   // af_place_ergchebbi
 };
 inline constexpr const wchar_t* kRangeKeyPrefix=L"EDF6/EDF6TR_";
 inline constexpr int kRangePlace=1;   // higashifuji

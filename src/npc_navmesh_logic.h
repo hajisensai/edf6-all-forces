@@ -252,6 +252,13 @@ inline bool StillBlocked(BlockedLeg& leg,Path path,const float* pos,const Corner
     return leg.active;
 }
 
+// Searches for a goal no path answered (SearchAgain): kSearchFirstMs after the first came back without one, twice that after each
+// that fails in a row, kSearchMostMs at most; each soldier up to kSearchSpreadMs later (SearchPhase: a squad ordered at once does
+// not search at once for ever). The graph changed: straight away, kSearchOpenedMs after its last at the least.
+constexpr std::uint64_t kSearchFirstMs=2000,kSearchMostMs=16000,kSearchSpreadMs=1000,kSearchOpenedMs=500;
+inline constexpr std::uint64_t SearchWait(int misses) noexcept { return misses>=3 ? kSearchMostMs : kSearchFirstMs<<(misses<0 ? 0 : misses); }
+inline constexpr std::uint64_t SearchPhase(std::uint64_t who) noexcept { return (((who>>4)*0x9E3779B97F4A7C15ull)>>32)%kSearchSpreadMs; }
+
 // One soldier's navmesh walk (kept in its entry, value-initialised).
 struct Track {
     float asked[3];           // the goal the caller asked for when the agent was last given one (GoalMoved)
@@ -268,6 +275,12 @@ struct Track {
     std::uint64_t gridUntil;  // ms: the grid router walks until then: a stall's spell (GridUntil)
     std::uint64_t hullAt;     // ms of the last vehicle check of the path ahead
     std::uint64_t blockedAt;  // ms a vehicle's body last blocked the path ahead (0 never): GridUntil
+    std::uint64_t searchedAt; // ms the agent was last made to search again for the same goal (SearchAgain)
+    int searches;             // ...how often
+    int misses;               // ...in a row with no path that answers (SearchWait)
+    std::uint64_t searchDue;  // ms the next is due (0: not set, the last one still under way or not judged)
+    std::uint64_t searchGraph;   // the graph the last search was on (navchanges::Graph)
+    bool searchNew;           // a goal just given: its own search is on the graph there is now
     std::uint64_t logAt;      // ms of its last debug line
     bool changedGround;       // a damaged corridor is being walked on the live grid
     bool usedLast;            // the navmesh walked it last time: a switch to the grid starts its route afresh
@@ -286,7 +299,7 @@ inline void Retarget(Track& t,const void* agent,const float* asked,const float* 
     t.answered=false;
     t.asked[0]=asked[0];t.asked[1]=asked[1];t.asked[2]=asked[2];
     t.sent[0]=goal[0];t.sent[1]=goal[1];t.sent[2]=goal[2];
-    t.hasSent=true;t.sentMs=ms;t.agent=agent;
+    t.hasSent=true;t.sentMs=ms;t.agent=agent;t.searchNew=true;
 }
 // The agent's path this frame for the goal given (Classify), the wait kept: a path that answers ends it.
 inline Path Judge(Track& t,const Corner* c,int n,std::uint64_t ms) noexcept {
@@ -294,6 +307,29 @@ inline Path Judge(Track& t,const Corner* c,int n,std::uint64_t ms) noexcept {
     const Path p=Classify(c,n,t.sent,t.prior,t.hasPrior,waited);
     if(p==Path::reach)t.answered=true;
     return p;
+}
+// Whether the agent is to search again for the goal it has. It searches once for a goal (0xE65A0 marks it only when the goal
+// changes): one that failed, or came short because the walker stood somewhere else then, stays its answer for as long as the
+// goal stands, and the grid router has the walk for good. `underWay`: its search is asked for or not back yet, and asking again
+// would throw it away (0xE7C80 lets the request go, 0xB7DE10 cancels the navigator's). `graph`: the baked graph's changes so far,
+// ground opened under a fallen building or another graph: what failed before may do now, and the count starts over. Else only
+// while the grid walks (a navmesh walk is not disturbed), by SearchWait from when the last came back; `phase` SearchPhase.
+inline bool SearchAgain(Track& t,Path path,bool onGrid,bool underWay,std::uint64_t graph,std::uint64_t phase,std::uint64_t ms) noexcept {
+    if(t.searchNew){t.searchNew=false;t.searchGraph=graph;t.searchDue=0;}
+    if(path==Path::reach){t.misses=0;t.searchDue=0;return false;}
+    if(underWay){t.searchDue=0;return false;}
+    if(path==Path::pending)return false;
+    if(graph!=t.searchGraph) {
+        const std::uint64_t last=t.searchedAt>t.sentMs ? t.searchedAt : t.sentMs;
+        if(ms<last+kSearchOpenedMs)return false;
+        t.misses=0;
+    } else {
+        if(!t.searchDue)t.searchDue=ms+SearchWait(t.misses)+phase;
+        if(!onGrid || ms<t.searchDue)return false;
+        ++t.misses;
+    }
+    t.searchGraph=graph;t.searchDue=0;t.searchedAt=ms;++t.searches;
+    return true;
 }
 // The path ahead checked (BlockedCorner >= 0: `blocked`): the grid router walks round while a vehicle's body blocks it
 // and until it has been clear kDetourHold, the navmesh again after. By what the check sees, not a set time: a vehicle

@@ -84,8 +84,10 @@ PLUGIN_FILES = ('.dll', '.ini')            # shipped
 # The plugin reads its War Thunder gun sounds from Mods/Plugins/<dll name>_wt/<clip>_<i>.wav (src/wt_clips.h).
 WT_DIR = PLUGIN + '_wt'
 # What a plugin writes beside itself: its log, the log rotated away (src/plugin.cpp RotateLog), the Primers' trace
-# (src/primer.cpp TraceFile, ini PrimerTrace).
-PLUGIN_RUNTIME = ('.log', '.log.1', '.log.2', '.primer.csv', '.variants_pending.txt')
+# (src/primer.cpp TraceFile, ini PrimerTrace), its dumps of a hang (src/mission_watch.cpp) and of the object lists.
+PLUGIN_RUNTIME = ('.log', '.log.1', '.log.2', '.primer.csv', '.variants_pending.txt', '.hang.dmp', '.objmt.dmp')
+# What the player chose in the game (src/outfit41.cpp, src/armory_presets.cpp): theirs, an uninstall leaves it.
+KEPT_CHOICES = tuple(f'Plugins/{PLUGIN}.{name}.ini' for name in ('outfit41', 'presets'))
 # The in-game loadout menu's generator (the installer copied: install_generator), its status file and its lock
 # (loadout_generate); uninstall removes them (remove_generator).
 # The generator itself is tools/loadout_generator.py (frozen on its own, small: build_release.py GENERATOR_EXE).
@@ -1083,6 +1085,8 @@ def install(game: str, campaign_requested: bool = False) -> None:
     import map_import
     import make_mushroom_district
     import make_tide_reef
+    import worldbuildings_pack
+    import worldhires_pack
     import worldmap_pack
     import edf41_menu_bg
     import ui_skin
@@ -1190,6 +1194,24 @@ def install(game: str, campaign_requested: bool = False) -> None:
         for path in make_tide_reef.install(game, reef):
             print(tr('写入', 'Writing'), path)
         cache.record(make_tide_reef.OWNER, reef)
+    # before the mission packs: their list offers the places that are in Mods (make_edf5_campaign.place_rows)
+    print(tr('安装真实地点的地形（模型包的 worldmap_hires；只复制，不计算）……',
+             'Installing the real places\' terrain (the model pack\'s worldmap_hires; copied as it is)...'))
+    written_wh, skipped_wh = worldhires_pack.install(game)
+    for path in written_wh:
+        print(tr('写入', 'Writing'), path)
+    for name, why in skipped_wh:
+        print(tr('  跳过', '  Skipped'), name, why)
+    clock.lap(tr('真实地点的地形', 'Real places\' terrain'))
+    print(tr('按地点生成真实地点的建筑和树林（模型包的 worldmap_buildings；首次约几分钟，未变的地点跳过）……',
+             'Making the real places\' buildings and woods (the model pack\'s worldmap_buildings; some minutes the first time, unchanged '
+             'places skipped)...'))
+    written_wb, skipped_wb = worldbuildings_pack.install(game)
+    for path in written_wb:
+        print(tr('写入', 'Writing'), path)
+    for name, why in skipped_wb:
+        print(tr('  跳过', '  Skipped'), name, why)
+    clock.lap(tr('真实地点的建筑和树林', 'Real places\' buildings and woods'))
     campaign = build_packs(game, want_campaign, root41, skip41, underlaid)
     clock.lap(tr('生成任务包', 'Mission packs'))
     room = build_room_layouts(game)
@@ -1575,6 +1597,20 @@ def uninstall_stock_stores(game: str) -> None:
                  'Kept (changed by another tool since, or another tool\'s request still uses it)'), path)
 
 
+def remove_empty(mods: str, folders: set[str]) -> None:
+    """The `folders` (under `mods`, '/' between) our files were in, and those above them, where nothing is left. One that cannot be
+    taken away (another program has it open) stays, said: our files are gone either way."""
+    for folder in sorted({'/'.join(f.split('/')[:n]) for f in folders if f for n in range(1, f.count('/') + 2)}, reverse=True):
+        path = os.path.join(mods, *folder.split('/'))
+        try:
+            if os.path.isdir(path) and not os.listdir(path):
+                os.rmdir(path)
+        except OSError as e:
+            print(tr('空文件夹没删掉（可能有别的程序正开着它），不影响卸载，可以手动删',
+                     'An empty folder could not be removed (another program may have it open); the uninstall is unaffected, delete it by hand if you like'),
+                  path, f'[{e.strerror or e}]')
+
+
 def uninstall(game: str) -> None:
     import gen
     import make_artillery
@@ -1601,6 +1637,8 @@ def uninstall(game: str) -> None:
     import make_mushroom_district
     import make_tide_reef
     import make_destruct_data
+    import worldbuildings_pack
+    import worldhires_pack
     import worldmap_pack
     import edf41_menu_bg
     import ui_skin
@@ -1660,6 +1698,8 @@ def uninstall(game: str) -> None:
     if choice == '1' and not retire_weapons(game):
         print(tr('已取消，没有删除任何文件。', 'Cancelled; nothing was deleted.'))
         return
+    import ledger
+    folders = {k.rpartition('/')[0] for k in ledger.Ledger(game).files}
     # Both choices withdraw the plug-in's map overrides. Undo navigation first, while the
     # map writers' original files and ownership records still exist.
     import rebuild_navigation
@@ -1670,7 +1710,7 @@ def uninstall(game: str) -> None:
         remove_autoturret(game)
         import menu_preview
         import support_loadout
-        for remove in (support_loadout.remove, menu_preview.remove, make_stock_stores.remove, make_stock_holds.remove, make_proteus.remove, make_sazabi.remove, make_dreadnought.remove, make_c130.remove, make_helicarrier.remove, make_real_jets.remove, make_dolls.remove, make_sedan.remove, make_aura_vehicles.remove, make_sidecar.remove, make_emp.remove, *(functools.partial(make_tracked_combat.remove, kind=kind) for kind in make_tracked_combat.KINDS), *(functools.partial(make_tracked_combat.remove, kind=u.key) for u in (*xm_units.ported('heli'), *xm_units.ported('jet'))), *(functools.partial(make_xmorph.remove, kind=kind) for kind in make_xmorph.CARS), *(buildcache.tool(kind).remove for kind in make_xmorph.OWN), make_emc.remove, make_ultimate.remove, make_barrage.remove, make_drill.remove, make_chute.remove, make_artillery.remove, make_katyusha.remove, edf41_objects.remove, edf41_outfits.remove, make_zw_classes.remove, make_zw_vehicles.remove, make_air_raider_npc.remove, fortress_aa.remove, edf41_maps.remove, make_xm_maps.remove, make_mushroom_district.remove, make_tide_reef.remove, map_import.remove, make_destruct_data.remove, worldmap_pack.remove, edf41_sounds.remove, edf41_menu_bg.remove, ui_skin.remove, edf5_dlc.remove,
+        for remove in (support_loadout.remove, menu_preview.remove, make_stock_stores.remove, make_stock_holds.remove, make_sazabi.remove, make_dreadnought.remove, make_c130.remove, make_helicarrier.remove, make_real_jets.remove, make_dolls.remove, make_sedan.remove, make_aura_vehicles.remove, make_sidecar.remove, make_emp.remove, *(functools.partial(make_tracked_combat.remove, kind=kind) for kind in make_tracked_combat.KINDS), *(functools.partial(make_tracked_combat.remove, kind=u.key) for u in (*xm_units.ported('heli'), *xm_units.ported('jet'))), *(functools.partial(make_xmorph.remove, kind=kind) for kind in make_xmorph.CARS), *(buildcache.tool(kind).remove for kind in make_xmorph.OWN), make_emc.remove, make_ultimate.remove, make_barrage.remove, make_drill.remove, make_chute.remove, make_artillery.remove, make_katyusha.remove, edf41_objects.remove, edf41_outfits.remove, make_zw_classes.remove, make_zw_vehicles.remove, make_air_raider_npc.remove, fortress_aa.remove, edf41_maps.remove, make_xm_maps.remove, make_mushroom_district.remove, make_tide_reef.remove, map_import.remove, make_destruct_data.remove, worldmap_pack.remove, worldbuildings_pack.remove, worldhires_pack.remove, edf41_sounds.remove, edf41_menu_bg.remove, ui_skin.remove, edf5_dlc.remove,
                        make_sub.remove, make_jets.remove):
             deleted, kept = remove(game)
             for path in deleted:
@@ -1684,6 +1724,12 @@ def uninstall(game: str) -> None:
         remove_zw_texts(game)
     if gen.uninstall(game, unregister=False):   # its pack goes with the others just below
         print(tr('删除测试场关卡', 'Deleting the test range missions'))
+    if choice == '1':   # after the range: its shield stays, with its journal, while the range holds it
+        deleted, kept = make_proteus.remove(game)
+        for path in deleted:
+            print(tr('删除', 'Deleting'), path)
+        for path in kept:
+            print(tr('保留（之后被别的工具改过）', 'Kept (changed by another tool since)'), path)
     # with 2 too: without the plugin the packs would stay listed as content the player does not own
     import make_edf5_campaign
     if make_edf5_campaign.installed(game):
@@ -1721,6 +1767,7 @@ def uninstall(game: str) -> None:
         print(tr('保留（之后被别的工具改过）', 'Kept (changed by another tool since)'), path)
     remove_plugin(game)
     remove_wt_sounds(game)
+    remove_empty(os.path.join(game, 'Mods'), folders)
     print(tr('\n卸载完成。', '\nUninstall complete.'))
 
 

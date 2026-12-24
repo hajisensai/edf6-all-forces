@@ -13,6 +13,8 @@ bool InstallBlastWave() noexcept;
 void BlastWaveTick() noexcept;
 // A new mission: every wave still travelling is dropped unsettled (its targets are another mission's).
 void ResetBlastWave() noexcept;
+// The waves not yet settled, or still pushing (streamworld.cpp: the scene is not quiet while one is).
+int BlastWavesTravelling() noexcept;
 // For blast_effects.cpp (the crater, ejecta, thermal and building parts): whether this area hit (0x542860's GDI, on its
 // own thread) is one the model takes as a blast, and the body the wave and the wind push a target as.
 bool BlastWaveCaptures(const unsigned char* gdi) noexcept;

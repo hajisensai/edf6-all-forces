@@ -11,6 +11,7 @@ import sys
 import time
 from typing import Any, Callable, Iterator, TextIO
 
+import procpriority
 from i18n import tr
 
 Job = tuple[Callable[..., bytes], tuple[Any, ...], str]
@@ -44,13 +45,13 @@ def available_memory() -> int | None:
 
 
 def worker_count() -> int:
-    return workers_for(os.cpu_count() or 1, available_memory())
+    return workers_for(procpriority.usable_cores(), available_memory())
 
 
 def group_workers(cpus: int | None = None, available: int | None = None) -> int:
     """How many asset groups the installer builds at once (installer.build_assets): one a 4 cores, GROUP_MEMORY each,
     at most GROUP_CAP; 1 (in the installer's own process, one after the other) on a small machine."""
-    cpus = (os.cpu_count() or 1) if cpus is None else cpus
+    cpus = procpriority.usable_cores() if cpus is None else cpus
     available = available_memory() if available is None else available
     return workers_for(cpus // 2, available, GROUP_CAP, GROUP_MEMORY)
 

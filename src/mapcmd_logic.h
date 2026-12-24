@@ -323,23 +323,9 @@ inline bool Project(const float* vp,const float* p,float w,float h,float* sx,flo
     return std::isfinite(*sx+*sy);
 }
 
-// The ray under screen point (x, y): the eye (where clip w is 0, as hud.cpp CameraRay finds it) and a unit direction.
+// The ray under screen point (x, y): the eye and a unit direction (screen_view.h Ray).
 inline bool ScreenRay(const float* vp,float w,float h,float x,float y,float* eye,float* dir) noexcept {
-    float inv[16];
-    if(!(w>0.0f && h>0.0f) || !Invert4(vp,inv))return false;
-    const float nx=(x-w*0.5f)/(w*0.5f),ny=(h*0.5f-y)/(h*0.5f);
-    const float atEye[4]={0.0f,0.0f,1.0f,0.0f},ahead[4]={nx,ny,0.5f,1.0f};
-    float e[4],a[4];
-    for(int k=0;k<4;++k) {
-        e[k]=atEye[0]*inv[k]+atEye[1]*inv[4+k]+atEye[2]*inv[8+k]+atEye[3]*inv[12+k];
-        a[k]=ahead[0]*inv[k]+ahead[1]*inv[4+k]+ahead[2]*inv[8+k]+ahead[3]*inv[12+k];
-    }
-    if(!(std::fabs(e[3])>1e-9f) || !(std::fabs(a[3])>1e-9f))return false;
-    for(int i=0;i<3;++i){eye[i]=e[i]/e[3];dir[i]=a[i]/a[3]-eye[i];}
-    const float len=std::sqrt(dir[0]*dir[0]+dir[1]*dir[1]+dir[2]*dir[2]);
-    if(!(len>1e-6f) || !std::isfinite(len))return false;
-    for(int i=0;i<3;++i)dir[i]/=len;
-    return std::isfinite(eye[0]+eye[1]+eye[2]);
+    return w>0.0f && h>0.0f && crew::screenview::Ray(vp,(x-w*0.5f)/(w*0.5f),(h*0.5f-y)/(h*0.5f),eye,dir);
 }
 
 // The pointer awaits the first rendered view: a map opens before that view exists. Resizing keeps its normalized

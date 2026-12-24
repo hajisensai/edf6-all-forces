@@ -551,6 +551,13 @@ void Gunners(unsigned char* vehicle) noexcept {
     }
 }
 
+edf::aimlink::GunnersOffFn gunnersOff=nullptr;
+ULONGLONG gunnersOffTried=0;
+bool GunnersOff() noexcept {   // EDF6VehicleCrew's probe (aimlink.h kGunnersOff)
+    const auto f=edf::aimlink::Resolve(edf::aimlink::kCrewDll,edf::aimlink::kGunnersOff,gunnersOff,gunnersOffTried);
+    return f && f();
+}
+
 void Run(void* vehicle) noexcept {
     ReloadConfigIfChanged();
     if(!cfg.enabled || (!cfg.gunnerAi && !cfg.gunnerAssist))return;
@@ -561,8 +568,8 @@ void Run(void* vehicle) noexcept {
 // The stock input runs first in both: it zeroes or fills every seat's turn input and handles the
 // riders' own triggers; the gunners only overwrite the gunner seats after it. Slot 55 with all four
 // register arguments (edf::VehicleInputFn), as EDF6VehicleCrew's hook on the same slot forwards them.
-void __fastcall Hook403(void* vehicle,std::uintptr_t hasInput,void* r8,void* r9) { ReleaseGunnerPulls(vehicle);next403(vehicle,hasInput,r8,r9);Run(vehicle); }
-void __fastcall Hook404(void* vehicle,std::uintptr_t hasInput,void* r8,void* r9) { ReleaseGunnerPulls(vehicle);next404(vehicle,hasInput,r8,r9);Run(vehicle); }
+void __fastcall Hook403(void* vehicle,std::uintptr_t hasInput,void* r8,void* r9) { if(GunnersOff()){next403(vehicle,hasInput,r8,r9);return;} ReleaseGunnerPulls(vehicle);next403(vehicle,hasInput,r8,r9);Run(vehicle); }
+void __fastcall Hook404(void* vehicle,std::uintptr_t hasInput,void* r8,void* r9) { if(GunnersOff()){next404(vehicle,hasInput,r8,r9);return;} ReleaseGunnerPulls(vehicle);next404(vehicle,hasInput,r8,r9);Run(vehicle); }
 
 struct Signature { std::size_t rva; unsigned char bytes[27]; std::size_t size; };
 

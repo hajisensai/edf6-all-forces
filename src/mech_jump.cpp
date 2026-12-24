@@ -25,6 +25,7 @@
 #include "online_authority.h"
 #include "plugin_net.h"      // RoomGeneration
 #include "object_net_transport.h"
+#include "origin_shift.h"
 #include <cmath>
 #include <cstring>
 
@@ -63,6 +64,10 @@ struct Mech {
     bool npcPress=false,netPress=false,send=false;
 };
 Mech mechs[kMost];
+// The room's origin moved: where a drive's mech was last with it (origin_shift.h), or its next step reads as a leap.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(auto& m:mechs)if(m.ref && m.npc.have)AddOffset(m.npc.last,off);
+});
 object_net::StreamGates<kMost,64> gates;
 std::uint32_t gatesRoom=0;
 using ShiftFn=void(__fastcall*)(unsigned char*);

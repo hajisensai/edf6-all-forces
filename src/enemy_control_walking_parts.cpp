@@ -11,6 +11,7 @@
 #include "scopereticle.h"
 #include "memory.h"
 #include "lazy_rows.h"
+#include "origin_shift.h"
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -48,6 +49,22 @@ struct Stream {
     Meta stage{};Record parts[kParts]{};unsigned staged=0;bool finalStaged=false;std::uint64_t finalSerial=0,finalHash=0;
 };
 IncrementalRows<Stream,kRoots> streams;unsigned char* admittedImage=nullptr;bool installed=false;
+// The room's origin moved: the shots not sent or not finished yet move with it.
+OriginShiftHook originShift([](const float* off) noexcept {
+    const auto record=[off](Record& r) noexcept {
+        if(r.ctorCaptured){AddOffset(r.ctor.values+12,off);AddOffset(r.ctor.values+16,off);}   // the birth matrix's place, the target
+        if(r.sampleReady || r.shotCaptured)MoveProjectileSample(r.sample,off);
+        if(r.muzzle[15]==1.0f)AddOffset(r.muzzle+12,off);
+    };
+    for(Stream& s:streams) {
+        for(unsigned i=0;i<s.count;++i) {
+            Pending& p=s.queue[(s.head+i)%kQueued];
+            AddOffset(p.meta.point,off);record(p.record);
+        }
+        if(s.stage.transaction)AddOffset(s.stage.point,off);
+        for(unsigned i=0;i<s.staged && i<kParts;++i)record(s.parts[i]);
+    }
+});
 using ShootFn=void(__fastcall*)(void*,int);using VoidFn=void(__fastcall*)(void*);
 ShootFn originalShoot=nullptr;unsigned char entryPatch[32]{};void* trampoline=nullptr;
 struct Scope {Stream* stream=nullptr;Meta meta{};unsigned queueBase=0,cursor=0,current=kParts;bool replay=false,failed=false;Scope* previous=nullptr;};

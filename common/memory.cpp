@@ -454,9 +454,8 @@ void* SealCode(unsigned char* page,const unsigned char* code,std::size_t size) n
     FlushInstructionCache(GetCurrentProcess(),page,size);
     return page;
 }
-}  // namespace
-void* AllocateNearCode(const void* anchor,const unsigned char* code,std::size_t size) noexcept {
-    if(!anchor || !code || !size || size>0x1000) return nullptr;
+// A fresh read-write page within a rel32's reach of `anchor`, or null.
+unsigned char* NearPage(const void* anchor) noexcept {
     SYSTEM_INFO info{};
     GetSystemInfo(&info);
     const auto granularity=info.dwAllocationGranularity ? info.dwAllocationGranularity : 0x10000;
@@ -472,7 +471,19 @@ void* AllocateNearCode(const void* anchor,const unsigned char* code,std::size_t 
             page=static_cast<unsigned char*>(VirtualAlloc(reinterpret_cast<void*>(base+step),0x1000,
                 MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
     }
+    return page;
+}
+}  // namespace
+void* AllocateNearCode(const void* anchor,const unsigned char* code,std::size_t size) noexcept {
+    if(!anchor || !code || !size || size>0x1000) return nullptr;
+    unsigned char* const page=NearPage(anchor);
     return page ? SealCode(page,code,size) : nullptr;
+}
+void* AllocateNearData(const void* anchor,const void* data,std::size_t size) noexcept {
+    if(!anchor || !data || !size || size>0x1000) return nullptr;
+    unsigned char* const page=NearPage(anchor);
+    if(page) std::memcpy(page,data,size);
+    return page;
 }
 void* AllocateCodeAbove(const void* from,const void* below,const unsigned char* code,std::size_t size) noexcept {
     if(!from || !below || !code || !size || size>0x1000) return nullptr;

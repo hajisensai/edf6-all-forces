@@ -87,6 +87,10 @@ struct SpawnRecord {
 };
 static_assert(sizeof(SpawnRecord)==96,"the HLSL struct is 96 bytes");
 enum : std::uint32_t { kRecordWrite=0,kRecordKill=1 };
+// Records not on the GPU yet when the local origin moved: the births among them (a kill record holds no place).
+inline void MoveRecords(std::vector<SpawnRecord>& records,const float* off) noexcept {
+    for(SpawnRecord& r:records)if(r.op==kRecordWrite)for(int k=0;k<3;++k){r.p.pos[k]+=off[k];r.p.home[k]+=off[k];}
+}
 
 // ---- the simulation (the CPU reference of CsSimulate / CsCull) ----
 constexpr float kStirMost=4.0f;     // a puff stirred this much is 5 x as wide and 1/25 as dense: gone
@@ -311,6 +315,8 @@ public:
         records_.clear();
         cleared=cleared_;cleared_=false;
     }
+    // The local origin moved: the records waiting here. The slots' places are on the GPU (SimFrame::moved).
+    void MoveOrigin(const float* off) noexcept { MoveRecords(records_,off); }
 
 private:
     struct Slot { float born=0.0f,life=1.0f,kill=kNever;std::uint32_t serial=0;bool live=false; };
@@ -412,6 +418,7 @@ public:
         for(const SpawnRecord& r:records_)at_[r.slot]=-1;
         records_.clear();clear_=false;
     }
+    void MoveOrigin(const float* off) noexcept { MoveRecords(records_,off); }
 
 private:
     void Put(const SpawnRecord& r) {
@@ -437,6 +444,7 @@ struct SimFrame {
     float now=0.0f;     // the simulation clock (SlotPool::Now)
     float wind[3]{};
     int highWater=0;    // SlotPool::HighWater
+    float moved[3]{};   // every move of the local origin so far, summed: the slots follow by what is new in it
 };
 
 }  // namespace crew::gpufx

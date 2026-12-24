@@ -31,6 +31,7 @@ bool ArrivalWithdrawPoint(const float*,float*) noexcept {return false;}
 void ArrivalTick() noexcept {}
 void ResetArrivals() noexcept {}
 void PlayAreaTick() noexcept {}
+void StreamWorldHoldLocal(const float*,float,unsigned) noexcept {}   // the streamed world (streamworld.cpp, not linked here)
 int PvpSupportTeam(const char*) noexcept {return 0;}
 unsigned routePvpForgotten=0;
 bool PvpAttachSupportPlan(const support_net::Plan& plan,const ObjRef* refs,unsigned count) noexcept {
@@ -190,6 +191,8 @@ bool JetCommand(const void*,const Command&,const ObjRef&,const ObjRef&) noexcept
 SupportEntry JetSupportEntry(const void*,const float*) noexcept{return SupportEntry::flying;}
 SupportEntry HeliSupportEntry(const void*,const float*) noexcept{return SupportEntry::flying;}
 PlayArea MapPlayArea() noexcept{return {{-930,-930},{930,930},true,0,true};}
+float HavokHalf() noexcept {return 3000.0f;}
+float HavokTop() noexcept {return 3000.0f;}
 bool PlayAreaMeasured() noexcept{return true;}
 bool SupportAircraftLeft(const ObjRef&) noexcept{return false;}
 bool MapGroundNear(float,float,float,float* y,bool) noexcept{*y=0;return true;}

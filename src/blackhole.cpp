@@ -24,7 +24,9 @@
 #include "plugin_net.h"
 #include "scene.h"
 #include "strikes.h"
+#include "streamworld.h"
 #include "support_warning.h"
+#include "origin_shift.h"
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -63,6 +65,10 @@ struct Show {
     int pulses=0,moved=0,crushes=0,blastsLost=0;
 };
 Show shows[kMaxShows];
+// The room's origin moved: the positions kept here over a frame move with it.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(Show& s:shows)if(s.on){AddOffset(s.at,off);AddOffset(s.core,off);}
+});
 Table table;
 std::uint32_t origin=0,serial=0;
 bool shapesMissing=false;    // a shape not made (the GpuFx module off): said once a mission
@@ -376,6 +382,7 @@ Show& Begin(int i,bool remote,const Key& k,const unsigned char* caller,const flo
 
 bool BlackholeStart(const unsigned char* caller,const float* at,float damage,std::uint64_t seed) noexcept {
     if(!caller || !at || !std::isfinite(at[0]+at[1]+at[2])){Log("BLACKHOLE not started: no caller / target");return false;}
+    StreamWorldHoldLocal(at,256.0f,60000);   // the streamed ground under it while it plays
     if(!origin)origin=plugin_net::NewOrigin();
     const Key k{origin,serial+1};
     const int i=table.Claim(k,false);
@@ -481,7 +488,7 @@ bool ReceiveBlackholeNetwork(std::uint32_t peer,const char* puid,const void* byt
 
 plugin_net::Channel BlackholeNetChannel() noexcept {
     plugin_net::Channel c;
-    c.name="black hole";c.magic=blackhole_net::kMagic;c.version=blackhole_net::kVersion;
+    c.local=true;c.name="black hole";c.magic=blackhole_net::kMagic;c.version=blackhole_net::kVersion;
     c.minSize=c.maxSize=blackhole_net::kWire;c.takesState=&blackhole_net::KeepState;
     c.receive=&ReceiveBlackholeNetwork;c.update=&UpdateBlackholeNetwork;c.joined=&BlackholeNetworkJoined;
     return c;

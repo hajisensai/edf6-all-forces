@@ -3,6 +3,8 @@
 #include "../src/npc_navmesh_logic.h"
 #include <cmath>
 #include <cstdio>
+#include <iterator>
+#include <vector>
 #include <cstdlib>
 #include <limits>
 
@@ -310,6 +312,107 @@ void Routers() {
     Check(t.gridUntil==500,"a new goal does not end the grid spell (a followed player is given again every few metres)");
 }
 
+// An agent as the stock one searches: a search given takes `takes` ms, and finds a way once the graph is `openAt`'s or later.
+// Stepped every 16 ms with its walker, which the grid walks while no path answers; `asked` the ms of each search asked again.
+struct Searcher {
+    Track t{};
+    std::uint64_t phase=0,takes=0,openAt=~0ull;
+    std::uint64_t began=0;
+    std::uint64_t searchedOn=0;
+    bool out=false,found=false;
+    std::vector<std::uint64_t> asked;
+    int thrown=0;   // searches asked while the last was still out: the answer thrown away
+    void Order(std::uint64_t ms,std::uint64_t graph) {
+        const float g[3]={40,0,0};
+        Retarget(t,this,g,g,ms);
+        out=true;found=false;began=ms;searchedOn=graph;
+    }
+    void Step(std::uint64_t ms,std::uint64_t graph) {
+        if(out && ms-began>=takes){out=false;found=searchedOn>=openAt;}
+        const Path path=found ? Path::reach : ms-t.sentMs<kPendingMs ? Path::pending : Path::none;
+        if(!SearchAgain(t,path,path==Path::none,out,graph,phase,ms))return;
+        thrown+=out ? 1 : 0;
+        asked.push_back(ms);
+        out=true;began=ms;searchedOn=graph;
+    }
+};
+void SearchesAgain() {
+    constexpr std::uint64_t t0=1000,frame=16;
+    Check(SearchWait(0)==2000 && SearchWait(1)==4000 && SearchWait(2)==8000 && SearchWait(3)==16000 && SearchWait(1000)==16000,
+          "searched again after 2, 4, 8, then every 16 s");
+    {   // the goal never to be reached
+        Searcher s;
+        s.Order(t0,1);
+        for(std::uint64_t ms=t0;ms<t0+90000;ms+=frame)s.Step(ms,1);
+        Check(s.asked.size()==7,"a goal never reached: 2, 4, 8, 16, 16, 16, 16 s, seven searches in 90 s");
+        const std::uint64_t want[]={2000,4000,8000,16000,16000,16000,16000};
+        bool spaced=true;
+        for(std::size_t i=0;i<s.asked.size() && i<std::size(want);++i) {
+            const std::uint64_t gap=s.asked[i]-(i ? s.asked[i-1] : t0+kPendingMs);
+            spaced=spaced && gap>=want[i] && gap<want[i]+4*frame;
+        }
+        Check(spaced,"...each that long after the one before failed");
+    }
+    {   // twenty ordered at once
+        std::vector<Searcher> squad(20);
+        std::uint64_t who=0x1F4A2B00000ull;
+        for(auto& s:squad){s.phase=SearchPhase(who);who+=0x2300;s.Order(t0,1);}
+        std::size_t most=0;
+        for(std::uint64_t ms=t0;ms<t0+60000;ms+=frame) {
+            std::size_t now=0;
+            for(auto& s:squad){const auto before=s.asked.size();s.Step(ms,1);now+=s.asked.size()-before;}
+            most=now>most ? now : most;
+        }
+        Check(most>=1 && most<=3,"twenty ordered at once: three at most search again in one frame");
+        for(const auto& s:squad)Check(s.phase<kSearchSpreadMs && s.asked.size()>=5 && s.asked.size()<=6,"...every one of them by the same waits");
+    }
+    {   // the answer five seconds on its way, every time
+        Searcher s;
+        s.takes=5000;
+        s.Order(t0,1);
+        for(std::uint64_t ms=t0;ms<t0+20000;ms+=frame)s.Step(ms,1);
+        Check(!s.thrown && s.asked.size()==2 && s.asked[0]>=t0+7000 && s.asked[0]<t0+7100 && s.asked[1]>=s.asked[0]+9000,
+              "a search that takes 5 s is waited for, the wait counted from its answer");
+        Searcher ok;
+        ok.takes=5000;ok.openAt=1;
+        ok.Order(t0,1);
+        for(std::uint64_t ms=t0;ms<t0+20000;ms+=frame)ok.Step(ms,1);
+        Check(ok.found && ok.asked.empty(),"...and one that finds the way is never asked again");
+    }
+    {   // the building in the way falls
+        Searcher s;
+        s.openAt=2;
+        s.Order(t0,1);
+        std::uint64_t ms=t0;
+        for(;ms<t0+34000;ms+=frame)s.Step(ms,1);
+        const auto before=s.asked.size();
+        Check(before==4 && s.t.misses==4,"four searches failed: the next 16 s off");
+        for(;ms<t0+34100;ms+=frame)s.Step(ms,2);
+        Check(s.asked.size()==before+1 && s.asked.back()<t0+34000+2*frame && s.found,"the ground opened under it: searched at once, the way found");
+        Check(s.t.misses==0,"...and the count starts over");
+        for(;ms<t0+80000;ms+=frame)s.Step(ms,2);
+        Check(s.asked.size()==before+1,"...once");
+    }
+    {   // it falls while a search is out: that one's answer is the old graph's
+        Searcher s;
+        s.openAt=2;s.takes=3000;
+        s.Order(t0,1);
+        for(std::uint64_t ms=t0;ms<t0+10000;ms+=frame)s.Step(ms,ms<t0+1000 ? 1 : 2);
+        Check(s.found && !s.thrown && s.asked.size()==1 && s.asked[0]>=t0+3000 && s.asked[0]<t0+3100,
+              "opened while a search was out: searched again as soon as that one is back");
+    }
+    Track t{};
+    const float g[3]={40,0,0};
+    Retarget(t,&t,g,g,t0);
+    Check(!SearchAgain(t,Path::partial,false,false,1,0,t0+600) && !SearchAgain(t,Path::partial,false,false,1,0,t0+90000),
+          "a partial path being walked is left alone");
+    Check(SearchAgain(t,Path::partial,false,false,2,0,t0+90016),"...but searched anew on a graph that changed");
+    Check(!SearchAgain(t,Path::none,true,false,3,0,t0+90032),"changes one after another: not a search a frame");
+    Retarget(t,&t,g,g,t0+91000);
+    Check(!SearchAgain(t,Path::pending,true,false,3,0,t0+91016) && !SearchAgain(t,Path::none,true,false,3,0,t0+92000) && t.misses==0,
+          "a new goal has its own search first, on the graph there is");
+}
+
 void SoldierGoalRadii() {
     Check(Close(SoldierGoalRadius(2.0f),kSoldierGoalRadius),
           "stock 2.0 m goal-reached radius is clamped so scripted waypoints advance");
@@ -333,6 +436,7 @@ int main() {
     ChangedCorridors();
     BlockedLegs();
     Routers();
+    SearchesAgain();
     SoldierGoalRadii();
     std::printf("npc_navmesh_logic: %d checks passed\n",checks);
     return 0;

@@ -31,6 +31,7 @@
 #include "support_call.h"
 #include "transport.h"
 #include "memory.h"
+#include "origin_shift.h"
 #include "pn.h"
 #include <atomic>
 #include <cmath>
@@ -82,6 +83,11 @@ struct View { bool on; const void* human; float eye[3],look[3]; ULONGLONG at; };
 View view{};
 SRWLOCK lock=SRWLOCK_INIT;
 ObjRef inputOwner{}; // published identity, retained through TV release/drain
+OriginShiftHook originShift([](const float* off) noexcept {   // the streaming world moved the local origin
+    AcquireSRWLockExclusive(&lock);
+    if(view.on){AddOffset(view.eye,off);AddOffset(view.look,off);}
+    ReleaseSRWLockExclusive(&lock);
+});
 
 void Publish(bool on,const float* eye,const float* look) noexcept {
     AcquireSRWLockExclusive(&lock);

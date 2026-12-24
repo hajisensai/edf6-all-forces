@@ -32,7 +32,12 @@
 #include "ground.h"
 #include "helisight.h"
 #include "terrain_destruct.h"
+#include "streamworld_shift.h"
 #include "streamworld.h"
+#include "streamworld_objects.h"
+#include "streamworld_props.h"
+#include "cull_queue.h"
+#include "map_packs.h"
 #include "insect_effects.h"
 #include "highcam.h"
 #include "hud.h"
@@ -68,6 +73,7 @@
 #include "soldier_identity.h"
 #include "crash_dump.h"
 #include "frame_pacing.h"
+#include "render_arrays.h"
 #include "perf_probe.h"
 #include "nan_watch.h"
 #include "cling_hit.h"
@@ -172,6 +178,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kSoldierClasses,"soldier classes",kLoadOnly) \
     M(kFramePacing,"frame pacing",kLoadOnly) \
     M(kRenderFence,"render fence",kLoadOnly) \
+    M(kRenderArrays,"render arrays",kLoadOnly) \
     M(kFrameLatency,"frame latency",kLoadOnly) \
     M(kFrameRate,"frame rate",kLoadOnly) \
     M(kNativePerformance,"native performance",kLoadOnly) \
@@ -311,7 +318,12 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kEnemyControlWeaponAim,"enemy control weapon aim",kLoadOnly) \
     M(kTerrainShare,"terrain share",nullptr) \
     M(kTerrainDestruct,"terrain destruct",nullptr) \
+    M(kStreamWorldShift,"stream world shift",nullptr) \
     M(kStreamWorld,"stream world",nullptr) \
+    M(kStreamWorldObjects,"stream world objects",nullptr) \
+    M(kStreamWorldProps,"stream world props",nullptr) \
+    M(kCullQueue,"cull queue",kLoadOnly) \
+    M(kMapPacks,"map packs","its hooks set once at load; an open pack is its user's (Request / Release), across missions") \
     M(kBlastWave,"blast wave",nullptr) \
     M(kBlastEffects,"blast effects",nullptr) \
     M(kBlastPresent,"blast presentation",nullptr) \
@@ -429,6 +441,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kBeforeGameStatus,Id::kSoldierClasses,&Install<&InstallSoldierClasses>},
     {IP::kBeforeAppInit,Id::kFramePacing,&Install<&InstallFramePacing>},   // the window thread's spin and the frame step's Sleep(1) made real waits (frame_pacing.cpp)
     {IP::kBeforeAppInit,Id::kRenderFence,&Install<&InstallRenderFence>},   // the game thread's spin on the render fence made a wait (frame_pacing.cpp)
+    {IP::kBeforeAppInit,Id::kRenderArrays,&Install<&InstallRenderArrays>}, // the map models' shared arrays not freed under a running draw (render_arrays.cpp)
     {IP::kBeforeAppInit,Id::kFrameLatency,&Install<&InstallFrameLatency>}, // before the application's init makes the device: DXGI's queue to ini MaxFrameLatency
     // ini FrameRateCap (docs/unlimited-fps-re.md): 0 the game's 59.94 Hz, nothing installed; otherwise frames between the
     // ticks, drawn with the camera and the player's root interpolated (the game's blt swap chain with sync interval 1;
@@ -584,6 +597,8 @@ constexpr InstallEntry kInstalls[]={
     {IP::kMission,Id::kMission,&Install<&InstallMission>},         // the mission's start (ResetAll, the preloads) and a trigger of the per-frame hooks
     // after the mission's: its scene-end hook lets the groups go (refused without it)
     {IP::kMission,Id::kTexturePool,&Install<&InstallTexturePool>},   // _POOL_<KK>_ textures from the per-map pool groups Mods/MAP/_SHARED_<KK>.RAB (ini TexturePool; texture_pool.cpp)
+    {IP::kMission,Id::kCullQueue,&Install<&cullqueue::Install>},   // a build worker's culling registrations kept apart from the steps' (cull_queue.h)
+    {IP::kMission,Id::kMapPacks,&Install<&mappacks::InstallMapPacks>},   // the map resource lookup's 40 calls: extra packs found on a miss (map_packs.h)
     {IP::kMission,Id::kLoadout,[](const LoadContext& c) noexcept {InstallLoadout(c.iniPath);}},
     {IP::kMission,Id::kAirstrikes,[](const LoadContext&) noexcept {Log("AIRSTRIKE takeovers=%d",InstallAirstrikes());}},
     {IP::kMission,Id::kCrew,[](const LoadContext&) noexcept {
@@ -703,6 +718,9 @@ constexpr ResetEntry kResets[]={
     {RP::kMissionState,Id::kBlastPresent,&Call<&ResetBlastPresent>},
     {RP::kMissionState,Id::kAmmoBallistics,&Call<&ResetAmmoBallistics>},
     {RP::kMissionState,Id::kPumpReload,&Call<&ResetPumpReload>},
+    {RP::kMissionState,Id::kStreamWorldShift,&Call<&ResetStreamWorldShift>},   // a probe run in progress dropped (streamworld_shift.cpp)
+    {RP::kMissionState,Id::kStreamWorldObjects,&Call<&ResetStreamWorldObjects>},   // a probe run in progress dropped (streamworld_objects.cpp)
+    {RP::kMissionState,Id::kStreamWorldProps,&Call<&ResetStreamWorldProps>},   // after the stream world's: the props left to the ended scene, the states cleared (streamworld_props.cpp)
     {RP::kMissionState,Id::kPlayArea,&Call<&ResetPlayArea>},
     {RP::kMissionState,Id::kEdf5Online,&Call<&ResetEdf5Online>},   // the EDF5 creation loop's online arguments (edf5online.cpp)
     {RP::kMissionState,Id::kVehicleWeapons,&Call<&ResetVehicleWeapons>},   // the mission's log count only: the queued list is the scene group's (vehicle_weapons.h)
@@ -762,6 +780,10 @@ constexpr TickEntry kTicks[]={
     {TP::kAfterHudPublish,Id::kBlastWave,PROFILE_WRAPPED(Call,BlastWaveTick)},   // the shock waves' arrivals settled, their pushes given (blast_wave.cpp)
     {TP::kAfterHudPublish,Id::kBlastEffects,PROFILE_WRAPPED(Call,BlastEffectsTick)},   // the ejecta, the blocks landing, the thermals (blast_effects.cpp)
     {TP::kAfterHudPublish,Id::kAmmoBallistics,PROFILE_WRAPPED(Call,AmmoBallisticsTick)},   // proximity fuses, rear-cone spall and on-foot fuze key (ammo_ballistics.cpp)
+    {TP::kAfterHudPublish,Id::kStreamWorldShift,PROFILE_WRAPPED(Call,StreamWorldShiftTick)},   // the autopilot's origin shift probe, idle unless asked (streamworld_shift.cpp)
+    {TP::kAfterHudPublish,Id::kMapPacks,PROFILE_WRAPPED(Call,mappacks::Tick)},   // packs no user holds closed once nothing holds their resources (map_packs.h)
+    {TP::kAfterHudPublish,Id::kStreamWorldObjects,PROFILE_WRAPPED(Call,StreamWorldObjectsTick)},   // the autopilot's map objects probe, idle unless asked (streamworld_objects.cpp)
+    {TP::kAfterHudPublish,Id::kStreamWorldProps,PROFILE_WRAPPED(Call,StreamWorldPropsTick)},   // after the stream world's: the blocks' props built, attached, watched, taken down (streamworld_props.cpp)
     {TP::kAfterHudPublish,Id::kAura,PROFILE_WRAPPED(Call,AuraTick)},               // the aura trucks' auras applied (aura.cpp)
     {TP::kAfterHudPublish,Id::kCombinedArms,PROFILE_WRAPPED(Call,CombinedArmsTick)},   // combined-arms plain mission (combined_arms.cpp)
 };

@@ -35,6 +35,12 @@ bool Receive(std::uint32_t peer,const char* puid,const void* bytes,std::size_t s
 }
 
 void Reset() noexcept { stack.Reset(); }
+void SetOrigin(const OriginTag& origin) noexcept { stack.SetOrigin(origin); }
+const OriginTag& CurrentOrigin() noexcept { return stack.Origin(); }
+std::size_t Frame(const void* bytes,std::size_t size,unsigned char (&out)[kMaxPayload],bool* fits) noexcept {
+    return stack.Frame(bytes,size,out,fits);
+}
+std::uint64_t StaleOrigin() noexcept { return stack.StaleOrigin(); }
 
 bool Ready() noexcept { return stack.Ready(); }
 std::uint32_t RoomGeneration() noexcept { return stack.RoomGeneration(); }

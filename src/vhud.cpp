@@ -45,6 +45,7 @@
 #include "transport.h"
 #include "layout.h"
 #include "memory.h"
+#include "origin_shift.h"
 #include "lockon.h"
 #include "stores.h"
 #include "vecmath.h"
@@ -82,6 +83,11 @@ struct Track { ObjRef ref; float pos[3]; ULONGLONG ms; float speed; } track{};
 struct Selection { const void* vehicle; unsigned seat; int store; ULONGLONG frame; } selection{nullptr,0,-1,0};
 // The enemy the guns are ranged on (see the top), and its velocity.
 struct Target { ObjRef ref; float at[3],vel[3]; ULONGLONG ms; bool ok; } target{};
+// The streaming world moved the local origin (`latest` is gathered anew by every input step).
+OriginShiftHook originShift([](const float* off) noexcept {
+    if(track.ms)AddOffset(track.pos,off);
+    if(target.ok)AddOffset(target.at,off);
+});
 
 bool StockVehicle(const void* v) noexcept {
     return BodyOf(v)==PluginBody::none && !IsPlayerJet(v) && !IsSub(v);

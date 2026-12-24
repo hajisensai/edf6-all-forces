@@ -496,6 +496,19 @@ public:
     bool Alive(Handle h) const noexcept { for(const Shape& s:live_)if(s.id==h)return true;return false; }
     int Count() const noexcept { return static_cast<int>(live_.size()); }
     void Clear() noexcept { live_.clear(); }
+    // The local origin moved: every place a shape holds.
+    void MoveOrigin(const float* off) noexcept {
+        const auto add=[off](float* p) noexcept { for(int k=0;k<3;++k)p[k]+=off[k]; };
+        for(Shape& s:live_) {
+            std::visit([&]([[maybe_unused]] auto& d) noexcept {
+                using D=std::decay_t<decltype(d)>;
+                if constexpr(std::is_same_v<D,Beam>){add(d.from);add(d.to);}
+                else if constexpr(std::is_same_v<D,Polyline>){for(std::size_t i=0;i+2<d.points.size();i+=3)add(d.points.data()+i);}
+                else if constexpr(!std::is_same_v<D,Ribbon>)add(d.center);
+            },s.desc);
+            for(RibbonPoint& p:s.points)add(p.pos);
+        }
+    }
 
     // One game step: a shape spawned since the last step keeps age 0 (it is drawn once at 0), the rest age by dt;
     // a shape past its life is dropped (a life of 0: drawn exactly once). Ribbon points age and drop past persist.

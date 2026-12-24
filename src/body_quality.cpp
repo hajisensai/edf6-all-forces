@@ -16,6 +16,7 @@
 // flags). Where the engine reads that bit is not known (0xE5CC20 registers collision dispatchers by a feature mask, it
 // does not read body flags); only an in-game A/B can say what it does.
 #include "body_quality_logic.h"
+#include "creep_probe.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
 #include "patches.h"
@@ -105,7 +106,7 @@ void Call(const Chassis& c,std::size_t slot,std::uint32_t arg) noexcept {
 
 // Under the ledger's lock (car steps may run on the step workers). Called under __try (BodyQualityChassis).
 void ChassisLocked(const void* wrapper,const Chassis& c) noexcept {
-    const bool on=libraryOk.load() && wanted.load(std::memory_order_relaxed);
+    const bool on=libraryOk.load() && wanted.load(std::memory_order_relaxed) && !creep::Off(creep::kQuality);
     const bool flip=on && flipWanted.load(std::memory_order_relaxed);
     const unsigned target=static_cast<unsigned>(chassisTarget.load(std::memory_order_relaxed));
     const std::uint8_t now=At<std::uint8_t>(c.body,kBodyQuality);

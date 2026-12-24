@@ -32,6 +32,7 @@
 #include "terrain_destruct.h"
 #include "blast_effects.h"
 #include "streamworld.h"
+#include "streamworld_props.h"
 #include "edf41.h"
 #include "terrain_destruct_logic.h"
 #include "terrain_grass.h"
@@ -50,12 +51,14 @@
 #include "config.h"
 #include "plugin_log.h"
 #include "scene.h"
+#include "world.h"
 #include "hud.h"
 #include "heli.h"
 #include "online_authority.h"
 #include "room_pack.h"
 #include "map.h"
 #include "nav_changes.h"
+#include "origin_shift.h"
 #include "plume_logic.h"
 #include <Windows.h>
 #include <malloc.h>
@@ -687,6 +690,16 @@ struct Muted { float centre[3]; ULONGLONG frame; };
 std::vector<Muted> muted;
 constexpr ULONGLONG kMutedFrames=3;
 constexpr float kMutedReach=0.1f;   // m: the bullet's centre against the asked one (a still bullet moves 0.001 m a frame)
+// The room's origin moved (origin_shift.h): what was heard and not yet dug. The placed pieces, their craters and scars are
+// an ordinary map's, whose origin never moves (a streamed map has no .DESTRUCT: tools/make_destruct_data.py).
+OriginShiftHook originShift([](const float* off) noexcept {
+    AcquireSRWLockExclusive(&heardLock);
+    for(Heard& h:heard)AddOffset(h.centre,off);
+    for(terraindig::Seen& s:seen)AddOffset(s.centre,off);
+    for(Melt& m:melts)AddOffset(m.centre,off);
+    for(Muted& m:muted)AddOffset(m.centre,off);
+    ReleaseSRWLockExclusive(&heardLock);
+});
 
 // --------------------------------------------------------------------------------------------------------- math
 void ToWorld(const float* m,const float* p,float* w) noexcept {
@@ -730,9 +743,12 @@ std::wstring MapName(const wchar_t* path) {
     return name;
 }
 void MapLoading(const wchar_t* path) {
-    const std::wstring name=MapName(path);
+    std::wstring name=MapName(path);
     if(name.empty())return;
+    if(std::wstring place=StreamWorldPlaceLoading();!place.empty())name=std::move(place);   // `path` is its base map's
     StreamWorldMapLoading(GameDir().c_str(),name.c_str());
+    BigWorldForMap(StreamWorldStreams(),!StreamWorldPlaceLoading().empty());
+    StreamWorldPropsMapLoading(GameDir().c_str(),name.c_str());
     Edf41LeafMapLoading(name.c_str());
     navchanges::Reset();
     const std::wstring file=GameDir()+L"\\Mods\\MAP\\"+name+L".DESTRUCT";
@@ -2325,14 +2341,14 @@ bool InstallArea() noexcept {
 
 // The installed maps' dig data, one number: FNV-1a over every Mods\MAP\*.DESTRUCT's (upper-case name, header hash) in
 // name order (the hash covers the whole file but itself: the version, kind, flags, dig rectangle, pieces, footprints,
-// hardness and ground gaps, the underlay's too). 0: none installed.
-std::uint64_t ComputeFingerprint() noexcept {
+// hardness and ground gaps, the underlay's too), and the streamed maps' data (StreamWorldDataFingerprint). 0: none installed.
+std::uint64_t ComputeFingerprint() {
+    const std::uint64_t streamed=StreamWorldDataFingerprint(GameDir().c_str());
     const std::wstring dir=GameDir()+L"\\Mods\\MAP\\";
     std::map<std::wstring,std::uint64_t> files;
     WIN32_FIND_DATAW fd{};
     const HANDLE h=FindFirstFileW((dir+L"*.DESTRUCT").c_str(),&fd);
-    if(h==INVALID_HANDLE_VALUE)return 0;
-    do {
+    if(h!=INVALID_HANDLE_VALUE)do {
         if(fd.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)continue;
         std::wstring name=fd.cFileName;
         for(wchar_t& c:name)c=static_cast<wchar_t>(towupper(c));
@@ -2344,7 +2360,7 @@ std::uint64_t ComputeFingerprint() noexcept {
         }
         files[name]=hash;
     } while(FindNextFileW(h,&fd));
-    FindClose(h);
+    if(h!=INVALID_HANDLE_VALUE)FindClose(h);
     std::uint64_t v=1469598103934665603ull;
     const auto mix=[&v](const void* p,std::size_t n) {
         for(std::size_t i=0;i<n;++i){v^=static_cast<const unsigned char*>(p)[i];v*=1099511628211ull;}
@@ -2353,7 +2369,8 @@ std::uint64_t ComputeFingerprint() noexcept {
         mix(e.first.data(),e.first.size()*sizeof(wchar_t));
         mix(&e.second,8);
     }
-    return files.empty() ? 0 : (v ? v : 1);
+    if(streamed)mix(&streamed,8);
+    return files.empty() && !streamed ? 0 : (v ? v : 1);
 }
 std::atomic<std::uint64_t> fingerprint{0};
 std::atomic<bool> fingerprintComputed{false};

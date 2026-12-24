@@ -3,8 +3,9 @@
   python -B tools/gen_worldmap.py            write src/worldmap.inc
   python -B tools/gen_worldmap.py --check    fail (exit 1) when the committed file is stale; writes nothing
 
-Inputs, both in the repository (no game needed): pylib/worldmap.py (PLACES, MAPS: map -> real place) and
-worldmap/missions.json (tools/make_worldmap.py: the map every mission loads). A mission whose map MAPS does not name,
+Inputs, all in the repository (no game needed): pylib/worldmap.py (PLACES, MAPS: map -> real place),
+worldmap/missions.json (tools/make_worldmap.py: the map every mission loads) and edf5campaign/places.json (the places
+with a big-world mission of their own). A mission whose map MAPS does not name,
 or one key on two places, stops the generation.
 """
 from __future__ import annotations
@@ -21,6 +22,7 @@ import worldmap  # noqa: E402
 
 OUT = ROOT / 'src' / 'worldmap.inc'
 MISSIONS = ROOT / 'worldmap' / 'missions.json'
+BATTLES = ROOT / 'edf5campaign' / 'places.json'      # tools/bigworld_plan.py
 
 
 def _w(s: str) -> str:
@@ -45,6 +47,12 @@ def missions() -> list[tuple[str, str, str]]:
                 continue
             seen[key.upper()] = place
             out.append((key, place, m['map']))
+    for place in json.loads(BATTLES.read_text(encoding='utf-8'))['places']:   # a big-world mission is on its place
+        key = worldmap.place_key(place)
+        if key.upper() in seen:
+            raise SystemExit(f'{key}: a mission of that name is there already')
+        seen[key.upper()] = place
+        out.append((key, place, f'af_place_{place}'))
     return out
 
 

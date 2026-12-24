@@ -74,6 +74,8 @@ class CampaignLifecycleTests(unittest.TestCase):
         import make_zw_vehicles
         import make_air_raider_npc
         import rootcpk
+        import worldbuildings_pack
+        import worldhires_pack
         plugins = {name: (b'new plugin', f'[{section}]\nStockVehicleStores=0\nEDF5CampaignContent=0\nTestRangeContent=0\n'.encode())
                    for name, section in installer.PLUGINS}
         from test_installer_incremental import stand_in_fortress
@@ -93,6 +95,7 @@ class CampaignLifecycleTests(unittest.TestCase):
                                         (make_optics, 'build_stock_redirects', {}), (make_stock_holds, 'build', ({}, [])),
                                         (make_zw_classes, 'build', {}), (make_zw_vehicles, 'build', {}),   # no Root.cpk here: no Ranger SGOs to derive from
                                         (make_air_raider_npc, 'build', {}),   # nor the Air Raider's
+                                        (worldhires_pack, 'install', ([], [])), (worldbuildings_pack, 'install', ([], [])),   # nor the real places' shells
                                         (make_destruct_data, 'plan', ([], []))):   # no Chunk02.cpk: no maps
                 stack.enter_context(patch.object(module, name, return_value=value))
 
@@ -132,6 +135,7 @@ class CampaignLifecycleTests(unittest.TestCase):
         with (patch.object(campaign.rootcpk, 'Game'),
               patch.object(campaign, 'range_rows', side_effect=lambda _, *rows: prior_rows + [r for r in rows if r]),
               patch.object(campaign, 'pack_files', side_effect=lambda *_: {k: self.files[k] for k in campaign.RANGE.files()}),
+              patch.object(campaign, 'place_rows', return_value=[]),
               patch.object(district, 'row', return_value=new_row) as select):
             written = campaign.refresh_range(self.root)
             self.assertIn(str(archive), written)

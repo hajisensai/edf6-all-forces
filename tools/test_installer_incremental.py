@@ -18,6 +18,9 @@ import buildcache
 import crilayla
 import installer
 import ledger
+import map_pack_index
+
+KINDS = ('MAC', 'RAB', 'MAD', 'IDX')   # a map pack's files
 
 
 def stand_in_fortress(stack: ExitStack) -> dict[str, bytes]:
@@ -61,6 +64,60 @@ def cri_stream(tokens: list[int | tuple[int, int]]) -> tuple[bytes, bytes]:
     stream = bytes(int(bits[i:i + 8], 2) for i in range(0, len(bits), 8))[::-1]
     prefix = bytes(range(256))
     return b'CRILAYLA' + struct.pack('<II', len(decoded), len(stream)) + stream + prefix, prefix + decoded[::-1]
+
+
+class RealPlaces:
+    """A small model pack of real places over the two installs that read it (tools/worldhires_pack.py, tools/worldbuildings_pack.py):
+    their checks, ledger, memo and releases run for real, what reads Root.cpk or makes meshes stands in."""
+
+    def __init__(self, folder: Path, stack: ExitStack) -> None:
+        import placenav
+        import streamworld
+        import worldbuildings_pack as wb
+        import worldhires_pack as wp
+        self.wb, self.wp, self.made = wb, wp, []
+        self.base = {f'MAP/{streamworld.RANGE_MAP}.MAC': b'base map'}
+        self.nav = placenav.SUFFIXES
+        index = map_pack_index.write([])
+        self.folders = {wp.MODEL_DIR: folder / wp.MODEL_DIR, wb.MODEL_DIR: folder / wb.MODEL_DIR}
+        for d in self.folders.values():
+            d.mkdir(parents=True)
+
+        def make(place: str, plan: bytes, *_rest: bytes) -> dict[str, bytes]:
+            self.made.append(place)
+            return {f'AF_PLACE_{place}.PROPS': plan, **{f'EDF6BLD_{place}_P00_P00.{k}': index if k == 'IDX' else plan for k in KINDS}}
+        for module, name, value in (
+                (wp.obj_model, 'model_dir', lambda n: str(self.folders[n]) if n in self.folders else None),
+                (wp.streamworld, 'range_assets', lambda _root: self.base), (wb, 'make', make),
+                (wb, 'navigation', lambda place, *_rest: {f'AF_PLACE_{place}.{k}': k.encode() for k in placenav.SUFFIXES}),
+                (wb, '_donors', lambda _root: (b'mad', b'mac', {'NAVMESH': b'n', 'NAVMESH_H': b'h'})),
+                (wb.model_workers, 'workers_for', lambda *_a: 1)):   # made in this process: the stand-ins are this one's
+            stack.enter_context(patch.object(module, name, value))
+
+    def hold(self, *places: str) -> None:
+        """The model pack holds these places and no other."""
+        ground, plans = self.folders[self.wp.MODEL_DIR], self.folders[self.wb.MODEL_DIR]
+        for d in (ground, plans):
+            for p in d.iterdir():
+                p.unlink()
+        for name in (self.wp.PACK_FILE, self.wp.SURFACE_FILE, *(f'EDF6WOOD_TREES.{k}' for k in KINDS),
+                     *(f'AF_PLACE_{p}.{k}' for p in places for k in ('STREAM', 'WOODS'))):
+            (ground / name).write_bytes(map_pack_index.write([]) if name.endswith('.IDX') else name.encode())
+        for p in places:
+            (plans / f'AF_PLACE_{p}.BLDG').write_bytes(p.encode())
+        self.wp.write_index(str(ground))
+        self.wb.write_index(str(plans))
+
+    @staticmethod
+    def of(path: Path) -> bool:
+        return path.name.upper().startswith(('AF_PLACE_', 'AF_STREAM_', 'EDF6BLD_', 'EDF6WOOD_', 'EDF6VEHICLECREW.WORLDBUILDINGS'))
+
+    def files(self, *places: str) -> set[str]:
+        """What Mods/MAP holds of these places."""
+        return {n.upper() for n in (*(rel.split('/')[1] for rel in self.base), self.wb.MEMO_FILE,
+                                    *(f'EDF6WOOD_TREES.{k}' for k in KINDS),
+                                    *(f'AF_PLACE_{p}.{k}' for p in places for k in ('STREAM', 'PROPS', 'PACKS', *self.nav)),
+                                    *(f'EDF6BLD_{p}_P00_P00.{k}' for p in places for k in KINDS))}
 
 
 class IncrementalTests(unittest.TestCase):
@@ -300,6 +357,8 @@ class IncrementalTests(unittest.TestCase):
                     self.stock: dict[str, str] = {}
             stack.enter_context(patch.object(make_map_underlay, 'Maps', ModsOnly))
             stack.enter_context(patch.object(make_destruct_data, 'plan', return_value=([], [])))
+            places = RealPlaces(self.game / 'models', stack)   # of the model folders these two alone, whatever this machine has
+            places.hold('PRAGUE', 'SAKAE')
             builders = {}
             for group in buildcache.GROUPS:
                 module = buildcache.tool(group)   # make_<group>, an X-Morph unit's builder
@@ -324,8 +383,11 @@ class IncrementalTests(unittest.TestCase):
             paths.append(self.game / 'Mods/WEAPON/FAKE_SHOTGUN.SGO')
             paths.append(self.game / 'Mods/Plugins' / installer.GENERATOR)
             self.assertEqual(paths[-1].read_bytes(), b'MZ fixture generator')
+            self.assertEqual({p.name.upper() for p in paths if RealPlaces.of(p)}, places.files('PRAGUE', 'SAKAE'))
+            self.assertEqual(places.made, ['PRAGUE', 'SAKAE'])
             timestamps = {p: p.stat().st_mtime_ns for p in paths}
             installer.install(str(self.game))
+            self.assertEqual(places.made, ['PRAGUE', 'SAKAE'])   # neither made again
             self.assertEqual({g: b.call_count for g, b in builders.items() if b.call_count != 1}, {},
                              'a repeated install must reuse every asset group')
             installed = buildcache.Cache(str(self.game))
@@ -335,7 +397,13 @@ class IncrementalTests(unittest.TestCase):
             self.assertEqual(loadout.call_count, 2)   # rebuilt from the ini each time, written only the first
             self.assertEqual(shared.call_count, 2)  # mutable shared weapon table always checked/installed
             (self.game / 'Mods/OBJECT/CHUTE.SGO').unlink()
+            # and a model pack with a new place, without an old one: the new one made alone, the old one's files gone
+            places.hold('HAKONE', 'PRAGUE')
             installer.install(str(self.game))
+            now = {p.name.upper(): p for p in (self.game / 'Mods/MAP').glob('*') if RealPlaces.of(p)}
+            self.assertEqual((now.keys(), places.made), (places.files('HAKONE', 'PRAGUE'), ['PRAGUE', 'SAKAE', 'HAKONE']))
+            rewritten = {n for n, p in now.items() if p in timestamps and p.stat().st_mtime_ns != timestamps[p]}
+            self.assertEqual(rewritten, {importlib.import_module('worldbuildings_pack').MEMO_FILE.upper()})
             self.assertEqual(builders['chute'].call_count, 2)
             self.assertTrue(all(b.call_count == 1 for g, b in builders.items() if g != 'chute'))
             manifest = self.game / 'Mods' / buildcache.MANIFEST
@@ -357,6 +425,80 @@ class IncrementalTests(unittest.TestCase):
                     installer.install(str(self.game))
             self.assertEqual(manifest.read_bytes(), before_asset_failure)
             self.assertFalse(buildcache.Cache(str(self.game)).current('chute'))
+
+    def test_object_packs_are_left_as_written(self) -> None:
+        """A pack of objects beside the maps (its .IDX: pylib/map_pack_index.py) is not one: its MAC has no map.mapb, so the
+        underlay, the destruction data and the navigation stopped the install at the first; the texture pool took textures
+        out of its RAB, whose CRC is in the place's .PACKS, and the plugin then put up no building."""
+        from types import SimpleNamespace
+        import edf41_maps
+        import make_destruct_data
+        import make_map_underlay
+        import maptexpool
+        import nav_geometry
+        import mdb
+        texture = [mdb.RabFile('same.dds', 0, 0, mdb.cmpl_compress(b'DDS ' + bytes(4096)))]
+        maps = {f'{n}.{k}' for n in ('A_MAP', 'B_MAP') for k in ('MAC', 'MAD', 'RAB')}
+        packs = {f'{n}.{k}' for n in ('EDF6BLD_X_m1_0', 'EDF6WOOD_TREES') for k in KINDS}
+        rab = mdb.rab_write(mdb.Rab(0x200, ['TEXTURE'], texture))
+        led = ledger.Ledger(str(self.game))
+        for name in maps | packs:
+            led.put('worldbuildings' if name in packs else 'worldhires', f'MAP/{name}',
+                    rab if name.endswith('.RAB') else map_pack_index.write([]) if name.endswith('.IDX') else name.encode())
+        folder = self.game / 'Mods/MAP'
+        self.assertEqual(map_pack_index.packs(str(folder)), {'EDF6BLD_X_M1_0', 'EDF6WOOD_TREES'})
+        with patch.object(make_map_underlay, 'ARCHIVES', ()), \
+                patch.object(edf41_maps, 'Archives', lambda _root: SimpleNamespace(at={}, pack=None, why=None)):
+            self.assertEqual(make_map_underlay.Maps(str(self.game)).names(), ['A_MAP', 'B_MAP'])
+            self.assertEqual(nav_geometry.Maps(str(self.game)).names(), ['A_MAP', 'B_MAP'])
+            self.assertEqual(make_destruct_data.plan(str(self.game)), (['A_MAP', 'B_MAP'], []))
+        before = {n: (folder / n).read_bytes() for n in packs}
+        maptexpool.run(str(self.game), log=lambda _line: None)
+        self.assertNotEqual((folder / 'A_MAP.RAB').read_bytes(), rab)           # the maps' pooled
+        self.assertEqual({n: (folder / n).read_bytes() for n in packs}, before)
+
+    def test_the_mission_list_offers_the_places_that_are_installed(self) -> None:
+        """A place file another mod holds keeps the place out of Mods; its row stayed playable, asked of the model pack."""
+        import make_edf5_campaign as campaign
+        from types import SimpleNamespace
+        with ExitStack() as stack:
+            places = RealPlaces(self.game / 'models', stack)
+            places.hold('PRAGUE', 'SAKAE')
+            stack.enter_context(patch.object(campaign.bigworld_mission.streamworld, 'parse_place', lambda data: SimpleNamespace(
+                data_hash=int(campaign.bigworld_mission.plans()[data.decode()[9:-7].lower()]['data'], 16))))
+            root = str(self.game)
+
+            def offered() -> tuple[list[str], str]:
+                rows = campaign.place_rows(root)
+                self.assertEqual(len(rows), len(campaign.bigworld_mission.plans()))   # a row is never dropped: rooms go by its number
+                here = sorted(r['place'] for r in rows if campaign.available(r))
+                self.assertEqual(set(campaign.place_files(rows)), {n for p in here for n in campaign.bigworld_mission.files(
+                    p, campaign.bigworld_mission.plans()[p])})
+                return here, campaign.places_note(rows) or ''
+
+            def install() -> list[tuple[str, str]]:
+                return places.wp.install(root)[1] + places.wb.install(root)[1]
+            self.assertEqual(offered()[0], [])                                       # in the model pack, not in the game
+            install()
+            here, note = offered()
+            self.assertEqual(here, ['prague', 'sakae'])
+            self.assertEqual(note.count('\n'), 0)
+            maps = self.game / 'Mods/MAP'
+            for taken, left in (('AF_PLACE_SAKAE.PROPS', ['prague']), ('EDF6BLD_PRAGUE_P00_P00.RAB', ['sakae']),
+                                ('AF_PLACE_SAKAE.STREAM', []), ('EDF6WOOD_TREES.MAC', [])):
+                with self.subTest(taken):
+                    (maps / taken).write_bytes(b"another mod's")
+                    self.assertEqual(offered()[0], left)                             # as it is on disk, before any install
+                    why = install()
+                    self.assertEqual(offered()[0], left)
+                    self.assertEqual(len(why), 1 if left else 2, why)                # one line, not one a place
+                    self.assertIn(taken, why[0][1])
+                    self.assertEqual((maps / taken).read_bytes(), b"another mod's")
+                    (maps / taken).unlink()                                          # that mod is gone
+                    install()
+                    self.assertEqual(offered()[0], ['prague', 'sakae'])
+        text = (Path(__file__).parent / 'installer.py').read_text(encoding='utf-8')
+        self.assertLess(text.index('worldbuildings_pack.install(game)'), text.index('campaign = build_packs('))
 
     def test_crilayla_literals_and_overlapping_runs(self) -> None:
         for length in (3, 4, 5, 6, 12, 13, 43, 44, 299, 300, 555, 1024):

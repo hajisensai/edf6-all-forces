@@ -19,6 +19,9 @@ bool MoveAreaBox(float* lo,float* hi) noexcept;
 bool EnsureMoveArea(float minHalf) noexcept;
 // The move area grown (never shrunk) to hold the box lo..hi (x, y, z) as well; true when it holds it afterwards.
 bool CoverMoveArea(const float* lo,const float* hi) noexcept;
+// MoveAreaManager `m`'s box set to these corners, its bottom too (the stock setter 0x5AA5C0 puts it at -1000 m). The caller has
+// checked `m` can be written and the setter is the one known (bigworld.cpp).
+void SetMoveBox(unsigned char* m,const float* lo,const float* hi) noexcept;
 
 inline airbound::Box PlayBox() noexcept {
     const PlayArea a=MapPlayArea();

@@ -207,6 +207,12 @@ MAPS: dict[str, tuple[str, str]] = {
 # rows load no stock mission script, they stand at the EDF's training ground.
 RANGE_KEY_PREFIX = 'EDF6/EDF6TR_'
 RANGE_PLACE = 'higashifuji'
+# A place's own big-world mission (tools/bigworld_mission.py): its pin is the place itself.
+PLACE_KEY_PREFIX = 'EDF6/AF_PLACE_'
+
+
+def place_key(place: str) -> str:
+    return PLACE_KEY_PREFIX + place.upper()
 
 
 def place_of_map(name: str) -> str:

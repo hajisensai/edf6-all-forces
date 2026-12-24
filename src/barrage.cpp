@@ -21,11 +21,13 @@
 // caller's machine alone (ShellMake: OnlineShotCounts). The guided rockets' aims are this machine's nearest enemies to the
 // mark (each machine's own view of them).
 #include "objref.h"
+#include "origin_shift.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
 #include "scene.h"
 #include "bay_rounds.h"
 #include "strikes.h"
+#include "streamworld.h"
 #include "world.h"
 #include "npcai.h"
 #include "support_call.h"
@@ -104,6 +106,14 @@ struct Show {
     bool refused=false;                // a round could not be fired: said once
 };
 Show shows[kMaxShows];
+// The room's origin moved: the rounds' paths move with it (a round in flight is steered to the next point of its path).
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(Show& s:shows)if(s.on)for(int i=0;i<s.n;++i) {
+        Round& r=s.rounds[i];
+        AddOffset(r.from,off);AddOffset(r.to,off);
+        r.cruiseY+=off[1];r.popY+=off[1];
+    }
+});
 void Clear(Show& s) noexcept { s=Show{}; }   // out of the __try functions (C2712: Show holds a WeakRef)
 // What each slot's mark stands for: the show and its round, and the game frame the round left.
 struct Slot { std::int16_t show=-1,round=-1; ULONGLONG launched=0; };
@@ -847,7 +857,7 @@ BarrageResult Start(int kind,const unsigned char* caller,std::int32_t team,const
     std::memcpy(setup.heading,heading,12);
     setup.steel=steel;
     setup.seed=barrage::Seed(at,heading,kind);
-    setup.worldHalf=HavokHalf()<WorldHalf() ? HavokHalf() : WorldHalf();
+    setup.worldHalf=HavokHalf();
     // What the plan is made from (online every machine plans its own copy from the call it heard: these must agree from
     // machine to machine for the rounds to). The guided rockets' aims are each machine's own view of the enemies: each is
     // logged below, and the round count in the line after the plan.
@@ -889,6 +899,7 @@ BarrageResult BarrageStart(int kind,const unsigned char* caller,const float* at,
     }
     std::int32_t team=0;
     __try { team=At<std::int32_t>(caller,kTeam); } __except(EXCEPTION_EXECUTE_HANDLER){return BarrageResult::noCaller;}
+    if(at)StreamWorldHoldLocal(at,256.0f,60000);   // the streamed ground under the barrage while its rounds come down
     return Start(kind,caller,team,at,heading,damage,IsPlayer(caller),steel);
 }
 
@@ -962,7 +973,7 @@ void ResetBarrageNetwork() noexcept {}
 
 plugin_net::Channel BarrageNetChannel() noexcept {
     plugin_net::Channel c;
-    c.name="barrage";c.magic=barrage_net::kMagic;c.version=barrage_net::kVersion;
+    c.local=true;c.name="barrage";c.magic=barrage_net::kMagic;c.version=barrage_net::kVersion;
     c.minSize=c.maxSize=barrage_net::kWire;
     c.receive=&ReceiveBarrageNetwork;c.reset=&ResetBarrageNetwork;
     return c;

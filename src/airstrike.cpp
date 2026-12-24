@@ -33,6 +33,7 @@
 //    it is. Only the thrower's game: in an online game the others see the stock patroller (their copy's owner is no
 //    local player). Kills are the drone's (an NPC friend's), as a flown support's jets' are.
 // Without the plugin the thrown drones are plain Patrollers, the vehicle requests the stock requests of their vehicles.
+#include "arrival_frame.h"
 #include "flight_plan.h"
 #include "objref.h"
 #include "edf_layout.h"
@@ -696,11 +697,11 @@ support::Refusal AirRouteFor(const SupportAircraft& spec,const float* target,con
     // inside that square, over its own ground (where it has any) by half the altitude, and have the full-size corridor
     // (EntryClear) clear to its own end over the target. The paratroop plane's line must also leave the map past the
     // target with room to turn round (its passes: SupportPassTurn, support::MakePassLine).
-    const PlayArea area=MapPlayArea();
     // Its way in pushed out past the caller's draw distance as far as kEntryMostSec of its flight allows (a jet at
     // kJetEntrySpeed, a helicopter at its configured speed): out of sight where that reaches, never a long wait.
     const float speed=spec.heli>=0 ? std::fmax(Cfg().heliSpeed,kHeliEntrySpeed) : kJetEntrySpeed;
-    const support::Reach reach{ArrivalHalf(),NearDrawDistance(),speed*arrival::kEntryMostSec};
+    const ArrivalFrame frame=FrameFor(target,NearDrawDistance(),speed*arrival::kEntryMostSec);
+    const PlayArea& area=frame.area;const support::Reach& reach=frame.reach;
     const float altitude=spec.heli>=0 ? std::fmax(Cfg().heliHeight,60.0f) : kAboveTarget;
     const float spacing=spec.heli>=0 ? 0.6f : 1.0f;
     const auto entry=[&](const float* from,const float* to) noexcept {
@@ -711,7 +712,7 @@ support::Refusal AirRouteFor(const SupportAircraft& spec,const float* target,con
             float at[3];   // as support_dispatch.cpp Plan makes them
             if(spec.heli<0 && runHalf>0.0f)flightplan::EntrySlot(lead,i,spec.count,spread::kLaneGun,at);
             else support::AirFormationSlot(lead,i,spacing,at);
-            if(std::fabs(at[0])>reach.half || std::fabs(at[2])>reach.half)return false;
+            if(std::fabs(at[0]-reach.cx)>reach.half || std::fabs(at[2]-reach.cz)>reach.half)return false;
             float ground;
             if(EntryHeight(at[0],at[2],target[1],ground) && ground+altitude*0.5f>at[1])return false;   // over its own ground too
             const float end[3]={at[0]+dx,at[1],at[2]+dz};
@@ -745,7 +746,7 @@ support::Refusal PlanTakeoffSupport(const SupportAircraft& spec,const float* tar
                                     support::Route* route) noexcept {
     if(!route || !target || spec.count!=1 || (spec.jet<0 && spec.heli<0 && !spec.transportPlane))return support::Refusal::unsupported;
     if(!OpenSky(target))return support::Refusal::noSky;
-    return support::TakeoffRoute(MapPlayArea(),target,spots,count,EntryClear,*route);
+    return support::TakeoffRoute(FrameFor(target,NearDrawDistance()).area,target,spots,count,EntryClear,*route);
 }
 
 bool InstallAirstrikes() noexcept {

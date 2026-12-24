@@ -8,6 +8,7 @@
 #include "edf_layout.h"
 #include "edf41classes.h"
 #include "memory.h"
+#include "origin_shift.h"
 #include <cmath>
 #include <cstring>
 #include <algorithm>
@@ -58,6 +59,16 @@ struct Root {
     Gun guns[kMaxBatteries]{};MainGun main[kMaxMainGuns]{};
 };
 Root roots[kMaxRoots]{};
+// The room's origin moved: the positions kept here over a frame move with it.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(Root& r:roots)if(r.ref.object) {
+        for(Gun& g:r.guns) {
+            if(g.pointValid)AddOffset(g.confirmedPoint,off);
+            if(g.acceptedSequence)AddOffset(g.acceptedPoint,off);
+        }
+        for(MainGun& g:r.main)if(g.acceptedSequence)AddOffset(g.acceptedPoint,off);
+    }
+});
 unsigned char* admittedImage=nullptr;
 thread_local const void* explicitChild=nullptr;
 bool redirected[3]{},ready=false;

@@ -787,6 +787,34 @@ def release_models_whole_folders() -> None:
 
 
 @test
+def real_places_in_model_pack() -> None:
+    """The real places' data rides the model pack (docs/streamworld-buildings.md "安装"): both folders are RELEASE_MODELS
+    folders, each with its own ledger owner, installed terrain first and removed; the exe carries every module that makes a
+    place's buildings; the sources' notices the licences ask for are in the zip."""
+    import build_release
+    import worldbuildings_pack
+    import worldhires_pack
+    inst, rel = src('tools/installer.py'), src('tools/build_release.py')
+    for tool in (worldhires_pack, worldbuildings_pack):
+        assert tool.MODEL_DIR in build_release.RELEASE_MODELS and tool.OWNER in ledger.OWNERS, tool.MODEL_DIR
+        assert f'{tool.__name__}.remove,' in inst, tool.__name__
+    assert 0 < inst.index('worldhires_pack.install(game)') < inst.index('worldbuildings_pack.install(game)')
+    hidden = set(re.findall(r"'(\w+)'", rel.split("for mod in ('call_weapons'", 1)[1].split('):', 1)[0]))
+    want = {'worldbuildings_pack', 'building_plan', 'building_gen', 'building_far', 'building_hk', 'building_roof', 'detmath',
+            'worldsurface_trees', 'streamworld_props', 'streamworld_props_buildings', 'placenav', 'placeground', 'hires_format',
+            'bigworld_mission'}
+    assert want <= hidden, sorted(want - hidden)
+    assert "for name in ('places.json', 'places.rab'):" in rel   # the battles, bundled with the exe
+    text = build_release.notices()
+    for notice in ('produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018',
+                   'do not incur any liability for any use of the', 'https://doi.org/10.25921/fd45-gt74',
+                   '© ESA WorldCover project 2021', '© OpenStreetMap contributors', 'https://opendatacommons.org/licenses/odbl/1-0/',
+                   '出典：国土交通省 PLATEAUウェブサイト', 'を加工して作成'):
+        assert notice in text, notice
+    assert 'OpenStreetMap contributors' in build_release.README and 'OpenStreetMap contributors' in build_release.README_EN
+
+
+@test
 def worldmap_textures_in_model_pack() -> None:
     """The world map's base map rides the model pack (docs/plan-2026-11-10-worldmap.md §2): its folder is a
     RELEASE_MODELS folder (so pylib/modelpack.py's models/ part and its version cover it), the installer copies it under
@@ -1088,10 +1116,11 @@ def boarding_gun_range_unlimited() -> None:
     plugin, crew_h = src('src/plugin.cpp'), src('src/view.h')
     most = re.search(r'Fix\("BigWorld",n\.bigWorld,([\d.]+)f,([\d.]+)f\)', plugin)
     assert most, 'BigWorld clamp not found in src/plugin.cpp'
-    diag = re.search(r'UnlimitedViewDistance\(\) noexcept \{ const float d=([\d.]+)f\*WorldHalf\(\)', crew_h)
+    diag = re.search(r'UnlimitedViewDistance\(\) noexcept \{ const float d=([\d.]+)f\*DrawHalf\(\)', crew_h)
     far = re.search(r'kStockDistantFar=([\d.]+)f', crew_h)
-    assert diag and far, 'src/view.h UnlimitedViewDistance changed'
-    farthest = max(float(diag.group(1)) * float(most.group(2)), float(far.group(1)))
+    wide = re.search(r'kWideDraw=([\d.]+)f;\s*inline float DrawHalf\(\) noexcept \{ return WideWorld\(\) \? kWideDraw : HavokHalf\(\); \}', src('src/world.h'))
+    assert diag and far and wide, 'src/view.h UnlimitedViewDistance or src/world.h DrawHalf changed'
+    farthest = max(float(diag.group(1)) * max(float(most.group(2)), float(wide.group(1))), float(far.group(1)))
     speed, life = cw.GUN_CURVES['AmmoSpeed'], cw.GUN_SCALARS['AmmoAlive']
     assert life == cw.GUN_LIFE and life == int(life), life
     assert speed * life >= 1.5 * farthest, (speed * life, farthest)
@@ -3003,7 +3032,7 @@ def turret_aim_wired() -> None:
     names = dict(re.findall(r'constexpr char (k\w+)\[\]="(\w+)";', link))
     assert set(names) == {'kViewRay', 'kMapRay', 'kTurretReadout', 'kCameraTurret', 'kSteers', 'kStabilizer', 'kPriorityZone',
                           'kInputHeld', 'kTurretObserver', 'kPlayerAim', 'kAimsTurret', 'kPayloadAim', 'kTurretLock', 'kMissionReset',
-                          'kTeamPull', 'kTeamStake'}, names   # kPriorityZone: proteus_wired; kInputHeld: map_wired
+                          'kTeamPull', 'kTeamStake', 'kOriginShifted', 'kGunnersOff'}, names   # kPriorityZone: proteus_wired; kInputHeld: map_wired
     # The side's tactical layer (src/tactical.h): EDF6VehicleCrew exports it, EDF6AutoTurret's AI guns pick in it.
     assert f'extern "C" __declspec(dllexport) float __cdecl {names["kTeamPull"]}(' in src('src/vehicle_target.cpp')
     assert f'extern "C" __declspec(dllexport) void __cdecl {names["kTeamStake"]}(' in src('src/vehicle_target.cpp')
@@ -5774,7 +5803,8 @@ def pack_install_upgrade_uninstall() -> None:
         for name, data in (('Root.cpk', b'root'), ('Chunk02.cpk', b'map'), ('EDF6.exe', b'exe')):
             modfiles.atomic_write(os.path.join(game, name), data)
         foreign = {'Mods/Plugins/EDF6ClearLoot.dll': b'another mod', 'Mods/WEAPON/OTHER.SGO': b'another mod',
-                   'Mods/WEAPON/AT_C.SGO': b'another mod at a path AutoTurret writes'}
+                   'Mods/WEAPON/AT_C.SGO': b'another mod at a path AutoTurret writes',
+                   'Mods/Plugins/EDF6VehicleCrew.outfit41.ini': b'chosen in the game', 'Mods/Plugins/EDF6VehicleCrew.presets.ini': b'too'}
         for rel, data in foreign.items():
             modfiles.atomic_write(os.path.join(game, *rel.split('/')), data)
         at_ini = _cmake_plugins()['EDF6AutoTurret']
@@ -5786,6 +5816,7 @@ def pack_install_upgrade_uninstall() -> None:
         modfiles.atomic_write(os.path.join(plugins, 'EDF6AutoTurret.dll'), b'old autoturret, EML6_Load only')
         modfiles.atomic_write(os.path.join(plugins, 'EDF6AutoTurret.ini'), old_ini.encode())
         modfiles.atomic_write(os.path.join(plugins, 'EDF6VehicleCrew.log.1'), b'rotated log')
+        modfiles.atomic_write(os.path.join(plugins, 'EDF6VehicleCrew.hang.dmp'), b'a dump')
         mods = os.path.join(game, 'Mods')
         old_data = {rel: b'old ' + data for rel, data in AT_FILES.items() if rel != 'WEAPON/AT_C.SGO'}
         texts = describe.Texts({}, {})
@@ -5823,7 +5854,8 @@ def pack_install_upgrade_uninstall() -> None:
             enter(patched(buildcache, recipes=lambda: {g: 'recipe' for g in buildcache.GROUPS}))
             enter(patched(installer.model_workers, group_workers=lambda: 1))   # the stand-in builders are this process's
             enter(patched(rootcpk, use=lambda root: None))   # its readers are stubbed; DEFAULT_GAME stays
-            from test_installer_incremental import stand_in_fortress
+            from pathlib import Path
+            from test_installer_incremental import RealPlaces, stand_in_fortress
             fortress = stand_in_fortress(stack)
 
             def mission(game: str, plan: object) -> list[str]:
@@ -5834,6 +5866,8 @@ def pack_install_upgrade_uninstall() -> None:
                     modfiles.atomic_write(os.path.join(out, 'MISSION.RMPA'), b'points')
                     modfiles.atomic_write(os.path.join(out, 'MISSION.JSON'), b'{}')
                 ledger.Ledger(game).put(gen.OWNER, 'OBJECT/EDF6TR_FAKE.SGO', b'range object')
+                ledger.Ledger(game).put(gen.OWNER, 'SOUND/PC/EDF6TR_FAKE.ACB', b'in folders nobody else has files in')
+                ledger.Ledger(game).need(gen.OWNER, 'OBJECT/EDF6VC_FAKE_PROTEUS.SGO')   # the range raises the Proteus's shield too
                 return []
             enter(patched(gen, install=mission, grand_battle=lambda plan: plan))
             enter(patched(e5c, build=lambda game, campaign=True, test_range=True, root41=None, skip41=(), underlaid=None: _e5c_stub()))   # its own install / remove / check run for real
@@ -5859,6 +5893,12 @@ def pack_install_upgrade_uninstall() -> None:
             mmu = importlib.import_module('make_map_underlay')
             enter(patched(mmu, Maps=_mods_only_maps(mmu)))
             enter(patched(importlib.import_module('make_destruct_data'), plan=lambda game: ([], [])))
+            # two real places and their packs of objects, through every step over Mods/MAP and out again
+            places = RealPlaces(Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='edf6vc-places-'))), stack)
+            places.hold('PRAGUE', 'SAKAE')
+
+            def real_places() -> set[str]:
+                return {n.upper() for n in os.listdir(os.path.join(mods, 'MAP')) if RealPlaces.of(Path(n))}
             # the out-of-game loadouts' files (tools/support_loadout.py): written after the plugin's ini, gone with uninstall 1
             loadout = {'OBJECT/EDF6VC_LO_TANK_4000000000000C81.SGO': b'loaded tank'}
             built_from: list[str] = []
@@ -5874,6 +5914,7 @@ def pack_install_upgrade_uninstall() -> None:
                 for rel, data in fortress.items():
                     assert _read(os.path.join(mods, *rel.split('/'))) == data, rel
                 assert e5c.enabled(game), 'explicit campaign opt-in was not installed'
+                assert real_places() == places.files('PRAGUE', 'SAKAE'), sorted(real_places())
                 assert not answers, 'install did not ask before replacing the other mod\'s AT_C'
                 for name in _cmake_plugins():
                     assert _read(os.path.join(plugins, name + '.dll')) == b'v1 ' + name.encode(), f'{name}.dll not installed'
@@ -5893,12 +5934,14 @@ def pack_install_upgrade_uninstall() -> None:
                 modfiles.atomic_write(os.path.join(plugins, 'EDF6AutoTurret.dll'), b'old autoturret, EML6_Load only')
                 assert not installer.check(game), 'check passes an old EDF6AutoTurret.dll'
                 # The upgrade: new DLLs, a setting the new ini adds.
+                places.hold('HAKONE', 'PRAGUE')   # and a new place for an old one
                 _pack_bundle(bundle, b'v2 ', {'EDF6AutoTurret': '\r\n; new in v2\r\nNewTurretKey=5\r\n'})
                 installer.install(game)
                 assert _read(os.path.join(plugins, installer.GENERATOR)) == b'v2 generator'
                 for rel, data in fortress.items():
                     assert _read(os.path.join(mods, *rel.split('/'))) == data, rel
                 assert e5c.enabled(game), 'ordinary update lost the campaign opt-in'
+                assert real_places() == places.files('HAKONE', 'PRAGUE') and places.made == ['PRAGUE', 'SAKAE', 'HAKONE'], places.made
                 assert _read(os.path.join(plugins, 'EDF6AutoTurret.dll')) == b'v2 EDF6AutoTurret'
                 at_text = _read(os.path.join(plugins, 'EDF6AutoTurret.ini')).decode()
                 assert 'Gain=7.5' in at_text and 'NewTurretKey=5' in at_text and installer.ADDED_HEADER in at_text
@@ -5913,6 +5956,8 @@ def pack_install_upgrade_uninstall() -> None:
         left = _tree(game)
         assert left == foreign, f'uninstall left {sorted(set(left) - set(foreign))}, changed ' \
             f'{sorted(r for r in foreign if left.get(r) != foreign[r])}'
+        empty = [top for top, dirs, names in os.walk(mods) if not dirs and not names]
+        assert not empty, f'uninstall left the empty folders {empty}'
     finally:
         shutil.rmtree(game, ignore_errors=True)
 
@@ -8020,13 +8065,13 @@ def support_arrives_from_off_the_map() -> None:
     assert srcscan.has(spawn, 'if(!At<const void*>(node,kNodeUmbra))return Far::later;'), 'no Umbra object yet: setBitmask would get a null this'
     # The planner's body (PlanAirSupport and the map's preview, PreviewAirRoute, both call it).
     plan = src('src/airstrike.cpp').split('support::Refusal AirRouteFor(', 1)[1].split('\n}\n', 1)[0]
-    assert 'const support::Reach reach{ArrivalHalf(),NearDrawDistance(),speed*arrival::kEntryMostSec};' in plan, \
+    assert 'const ArrivalFrame frame=FrameFor(target,NearDrawDistance(),speed*arrival::kEntryMostSec);' in plan, \
         'the entry pushed past the draw distance, at most kEntryMostSec of flight (support_arrival_logic.h)'
-    assert 'std::fabs(at[0])>reach.half || std::fabs(at[2])>reach.half' in plan, 'each formation slot inside the physical square'
+    assert 'std::fabs(at[0]-reach.cx)>reach.half || std::fabs(at[2]-reach.cz)>reach.half' in plan, 'each formation slot inside the physical square'
     assert 'at[0]<area.lo[0]' not in plan, 'no slot is held to the map any more'
     assert 'SupportPassTurn(spec)' in plan
     crewh = src('src/world.h') + src('src/view.h') + src('src/config.h')
-    assert srcscan.has(crewh, 'inline float ArrivalHalf() noexcept { const float h=HavokHalf(),w=WorldHalf();return (h<w ? h : w)-kArrivalRoom; }')
+    assert srcscan.has(crewh, 'inline float ArrivalHalf() noexcept { return HavokHalf()-kArrivalRoom; }')
     assert srcscan.has(crewh, 'const float v=ViewDistanceWanted();return v>kStockFarClip ? v : kStockFarClip;')
     # 2026-10-10 "改成无限": ViewDistance -1 (the default) reaches past the world's diagonal and the stock far pass end.
     assert srcscan.has(crewh, 'float viewDistance=-1.0f;') and re.search(r'^ViewDistance=-1', src('EDF6VehicleCrew.ini'), re.M)
@@ -8238,11 +8283,13 @@ def _e5c_real() -> tuple[object, set[str]]:
 
 @contextlib.contextmanager
 def _e5c_game() -> Iterator[tuple[str, object]]:
-    """A stand-in game directory whose Root.cpk reads are the real game's (and the game counted as closed)."""
+    """A stand-in game directory whose Root.cpk reads are the real game's (and the game counted as closed), as
+    any folder's without a Root.cpk; a game that has one is read itself: EDF4.1's online missions (pylib/edf41online.py)."""
     game, maps = _e5c_real()
+    reader = e5c.rootcpk.Game
     with tempfile.TemporaryDirectory(prefix='edf6vc-e5c-') as root, \
             patched(e5c, map_names=lambda _root, _game: maps), \
-            patched(e5c.rootcpk, Game=lambda _root: game), \
+            patched(e5c.rootcpk, Game=lambda r: reader(r) if os.path.isfile(os.path.join(r, 'Root.cpk')) else game), \
             patched(e5c.modfiles, refuse_while_running=lambda *a, **k: None):
         yield root, game
 
@@ -8272,14 +8319,17 @@ def edf5_campaign_build() -> None:
     # Mods happens to hold (every session installs into it; a file restored under a ledger that still records other
     # bytes makes edf5_dlc leave its maps out, and the missions on them placeholders the successors skip).
     archives = edf5_dlc.Edf6(rootcpk.DEFAULT_GAME)
-    with _e5c_game() as (root, _game), patched(edf5_dlc, Edf6=lambda _root: archives):
+    big = e5c.bigworld_mission
+    with _e5c_game() as (root, _game), patched(edf5_dlc, Edf6=lambda _root: archives), \
+            patched(big, missing=lambda *_a: None):   # every real place playable, whatever model pack this machine has
         files, content, p = e5c.build(root)
     # EDF5 Mission Pack 1's four (maps and fortress pre-generated: tools/edf5_dlc.py) are offered too: checked before
     # the successor chains, which skip a placeholder and would only say the chain is off
     assert not [x for x in p['skipped'] if x[0] in {pk.group for pk in e5c.PACKS}], p['skipped']
     assert not set(files) & set(e5c.LEGACY), 'EDF6\'s own offline list written'
     assert set(files) == {*e5c.FILES, e5c.combined_arms_mission.SCRIPT, e5c.combined_arms_mission.POINTS,
-                          *e5c.combined_arms_mission.lab_files()}
+                          *e5c.combined_arms_mission.lab_files(),
+                          *(rel for place, plan in big.plans().items() for rel in big.files(place, plan))}
     stock = sgo.plain(sgo.read(rootcpk.default().read('DEFAULTPACKAGE', 'CONFIG.SGO'))[1]['ModeList'])
     modes = sgo.plain(sgo.read(files[e5c.CONFIG])[1]['ModeList'])
     assert modes[:len(stock)] == stock and len(modes) == len(stock) + 3 * 2 + 2, 'the stock modes changed'
@@ -8499,13 +8549,24 @@ def _cpk_file(path: str, folder: str, name: str) -> bytes:
 @test
 def edf5_campaign_install_remove() -> None:
     """Over another mod's mode table: install keeps what it replaced, a second install adds the packs once, removal
-    puts the other mod's files back byte for byte (and deletes the ones that were not there), the ini content id
-    follows; a file changed by someone since is left alone, and its manifest entry (what it replaced) with it."""
+    puts the other mod's files back byte for byte (and deletes the ones that were not there, with the folders made for
+    them), the ini content id follows; a file changed by someone since is left alone, and its manifest entry (what it
+    replaced) with it. The real places' missions go by the places this machine's data has, not by its model pack here."""
     import copy
     import sgo
     if not _e5c_have_game():
         return
-    with _e5c_game() as (root, game):
+    big = e5c.bigworld_mission
+    here = {'prague', 'sakae'}
+    missions = {p: set(big.files(p, plan)) for p, plan in big.plans().items()}
+
+    def mods(root: str) -> set[str]:
+        """Every file and folder under Mods, but the record the packs' rows leave for a later install."""
+        out = {os.path.relpath(os.path.join(top, n), os.path.join(root, 'Mods')).replace(os.sep, '/')
+               for top, dirs, names in os.walk(os.path.join(root, 'Mods')) for n in (*dirs, *names)}
+        return out - {e5c.LEGACY_FILE}
+
+    with _e5c_game() as (root, game), patched(big, missing=lambda _root, place, _p: None if place in here else 'not there'):
         other = game.read('DEFAULTPACKAGE', 'CONFIG.SGO')
         ver, members = sgo.read(other)
         members['ModeList'].append(copy.deepcopy(members['ModeList'][2]))   # another mod's mode, content 1 again
@@ -8515,7 +8576,10 @@ def edf5_campaign_install_remove() -> None:
         modfiles.atomic_write(e5c.rel_path(root, e5c.CONFIG), other)
         ini = os.path.join(root, 'Mods', e5c.INI)
         modfiles.atomic_write(ini, b'[VehicleCrew]\nEnabled=1\n')
+        before = mods(root)
         first = e5c.build(root)
+        assert {*e5c.FILES, *e5c.combined_arms_mission.lab_files(), *missions['prague'], *missions['sakae']} <= set(first[0])
+        assert not {rel for p in missions.keys() - here for rel in missions[p]} & set(first[0]), 'a place without its data'
         assert first[1] == e5c.Contents(65, 68), 'the packs\' content ids moved for the other mod\'s (2026-10-15)'
         e5c.install(root, first)
         assert 'EDF5CampaignContent=65' in open(ini, encoding='utf-8').read()
@@ -8528,8 +8592,17 @@ def edf5_campaign_install_remove() -> None:
         written = e5c.install(root, again)
         assert not {e5c.rel_path(root, rel) for rel in again[0]} & set(written), 'files already in place written again'
         assert stamps == {rel: os.stat(e5c.rel_path(root, rel)).st_mtime_ns for rel in again[0]}, 'rewritten in place'
+        # a place that came with an update, another that went: the one's files written, the other's gone, no other mission touched
+        here.symmetric_difference_update({'sakae', 'hakone'})
+        changed = {os.path.relpath(p, os.path.join(root, 'Mods')).replace(os.sep, '/') for p in e5c.install(root, e5c.build(root))}
+        assert missions['hakone'] | missions['sakae'] <= changed and not missions['prague'] & changed, sorted(changed)
+        assert missions['hakone'] <= mods(root) and not any('AF_PLACE_SAKAE' in n for n in mods(root)), 'the place gone left something'
+        assert e5c.check(root)
+        put = set(e5c.load_manifest(root)['files'])
+        assert put == (set(first[0]) - missions['sakae']) | missions['hakone']
         done, kept = e5c.remove(root)
-        assert not kept and len(done) == len(e5c.FILES) + 2 + len(e5c.combined_arms_mission.lab_files())
+        assert not kept and sorted(done) == sorted(e5c.rel_path(root, rel) for rel in put), 'not every file put in is taken out'
+        assert mods(root) == before, f'left {sorted(mods(root) - before)}, lost {sorted(before - mods(root))}'
         assert modfiles.read(e5c.rel_path(root, e5c.CONFIG)) == other, "the other mod's mode table not put back"
         assert all(modfiles.read(e5c.rel_path(root, rel)) is None for rel in e5c.FILES if rel != e5c.CONFIG)
         assert 'EDF5CampaignContent=0' in open(ini, encoding='utf-8').read()
@@ -8538,9 +8611,12 @@ def edf5_campaign_install_remove() -> None:
         e5c.install(root, e5c.build(root))
         image = e5c.PACKS[0].image
         modfiles.atomic_write(e5c.rel_path(root, image), b'someone else')
+        theirs = e5c.rel_path(root, f"{os.path.dirname(min(missions['prague']))}/NOTE.TXT")
+        modfiles.atomic_write(theirs, b'the player\'s')
         assert not e5c.check(root)
         done, kept = e5c.remove(root)
         assert kept == [e5c.rel_path(root, image)] and modfiles.read(kept[0]) == b'someone else'
+        assert os.listdir(os.path.dirname(theirs)) == ['NOTE.TXT'], 'the player\'s own file in a mission\'s folder'
         assert list(e5c.load_manifest(root)['files']) == [image], 'the changed file\'s record dropped'
         os.remove(e5c.rel_path(root, image))
         os.remove(os.path.join(root, 'Mods', e5c.MANIFEST))
@@ -8562,7 +8638,8 @@ def pvp_presets_agree() -> None:
     assert list(gen.PVP_PLANS) == list(e5c.PVP_MISSIONS) == list(gen.PVP_MISSIONS)
     assert e5c.definition_keys(e5c.RANGE) == [*(f'EDF6/{m}' for m in (e5c.RANGE_MISSION, *e5c.PVP_MISSIONS)),
                                              'EDF6/EDF6TR_COMBINED_ARMS', e5c.mushroom_mission.KEY,
-                                             e5c.combined_arms_mission.LAB_KEY, e5c.tide_mission.KEY]
+                                             e5c.combined_arms_mission.LAB_KEY, e5c.tide_mission.KEY,
+                                             *(f'EDF6/AF_PLACE_{p.upper()}' for p in e5c.bigworld_mission.plans())]
     assert e5c.released_layouts(e5c.RANGE.tag)[-1] == e5c.definition_keys(e5c.RANGE)
     sites = {x.source for x in gen.SITES}
     for row, (mission, plan) in zip(e5c.PVP_ROWS, gen.PVP_PLANS.items()):

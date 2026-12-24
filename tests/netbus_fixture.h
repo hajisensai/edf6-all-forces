@@ -198,13 +198,16 @@ public:
         if(!bus || current<0)return false;
         Endpoint& e=bus->Current();
         const pn::Channel* c=e.stack.Of(bytes,size);
-        return bus->SendOn(e,peer,c ? c->lane : static_cast<std::uint8_t>(pn::laneSupport),bytes,size);
+        return bus->SendFramed(e,peer,c ? c->lane : static_cast<std::uint8_t>(pn::laneSupport),bytes,size);
     }
     // support_net.cpp SendStateCommand.
     static bool SendState(std::uint32_t peer,std::uint32_t key,const void* bytes,std::size_t size) noexcept {
         if(!bus || current<0 || !key)return false;
         Endpoint& e=bus->Current();
-        return bus->Post(e,peer,0,bytes,size,true,key)==EDF6COOP_EXTENSION_STATE_SENT;
+        unsigned char framed[pn::kMaxPayload];
+        bool fits=true;
+        if(const std::size_t n=e.stack.Frame(bytes,size,framed,&fits)){bytes=framed;size=n;}
+        return fits && bus->Post(e,peer,0,bytes,size,true,key)==EDF6COOP_EXTENSION_STATE_SENT;
     }
 
 private:
@@ -227,7 +230,14 @@ private:
     static bool SessionSend(void* ctx,std::uint32_t peer,const sn::Message& m) noexcept {
         auto& e=*static_cast<Endpoint*>(ctx);
         unsigned char bytes[sn::kWireSize]{};
-        return bus && sn::Encode(m,bytes,sizeof bytes) && bus->SendOn(e,peer,pn::laneSupport,bytes,sizeof bytes);
+        return bus && sn::Encode(m,bytes,sizeof bytes) && bus->SendFramed(e,peer,pn::laneSupport,bytes,sizeof bytes);
+    }
+    // support_net.cpp SendFramed: under this machine's origin once the room's was moved.
+    bool SendFramed(Endpoint& e,std::uint32_t peer,std::uint8_t lane,const void* bytes,std::size_t size) {
+        unsigned char framed[pn::kMaxPayload];
+        bool fits=true;
+        if(const std::size_t n=e.stack.Frame(bytes,size,framed,&fits))return SendOn(e,peer,lane,framed,n);
+        return fits && SendOn(e,peer,lane,bytes,size);
     }
     // support_net.cpp SendOn: an overflowed peer's session renewed (support_net_logic.h Overflowed).
     bool SendOn(Endpoint& e,std::uint32_t peer,std::uint8_t lane,const void* bytes,std::size_t size) {
@@ -417,7 +427,11 @@ private:
             Counter& c=e.received[head];++c.packets;c.bytes+=w.bytes.size();
             if(e.stack.Receive(peer,At(w.from).puid,w.bytes.data(),w.bytes.size(),now,w.state) || w.state)continue;
             sn::Message m;
-            if(!sn::Decode(w.bytes.data(),w.bytes.size(),m))continue;
+            const void* inner=w.bytes.data();
+            std::size_t innerSize=w.bytes.size();
+            pn::OriginTag from{e.stack.Origin().run,0,0,0};
+            if(!pn::Unframe(inner,innerSize,&from) || !sn::Decode(inner,innerSize,m))continue;
+            sn::MovePositions(m,static_cast<float>((from.x-e.stack.Origin().x)*1024),static_cast<float>((from.z-e.stack.Origin().z)*1024));
             const bool wasReady=e.session.Ready(),wasRoom=e.session.RoomReady();
             const std::uint64_t epoch=e.session.Epoch();
             e.session.Receive(peer,m,now);

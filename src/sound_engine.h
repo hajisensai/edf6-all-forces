@@ -347,6 +347,11 @@ inline void Push(Trail& t,const Sample& x) noexcept {
     t.blocks[t.head/kSoundBlock].Add(x,!t.count || t.head%kSoundBlock==0);
     if(t.count<kTrail)++t.count;
 }
+// The local origin moved by `off` (src/origin_shift.h): the past places with it, and the blocks' bounds round them.
+inline void MoveOrigin(Trail& t,const float* off) noexcept {
+    for(int n=0,i=t.head;n<t.count;++n,i=i ? i-1 : kTrail-1)for(int k=0;k<3;++k)t.s[i].pos[k]+=off[k];
+    for(ArrivalBlock& b:t.blocks)for(int k=0;k<3;++k){b.low[k]+=off[k];b.high[k]+=off[k];}
+}
 inline const Sample* Retarded(const Trail& t,const float* listener,std::uint64_t now) noexcept {
     if(!t.count)return nullptr;
     int i=t.head,remaining=t.count;

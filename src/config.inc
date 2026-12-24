@@ -407,8 +407,8 @@
     int mechJumpButton=0x01;        // ...and pad button (the seat's button bits: 0x01 A; 0 none)
     bool npcMechJump=true;          // ...NPC drivers jump a ledge, a drop or an obstacle they are held up by (mech_jump_logic.h NpcStep)
     float viewDistance=-1.0f;       // the near camera's far clip, m (view.cpp; stock 1000; 0: as the mission has it; -1: unlimited)
-    float bigWorld=0.0f;            // the physics world +-this many m instead of +-3000 (bigworld.cpp), from the game's start;
-                                    // 0: stock. At 10000 parked vehicles fell through the ground (2026-10-04): an experiment
+    float bigWorld=0.0f;            // the physics world +-this many m instead of +-3000 on the maps that are not streamed (bigworld.cpp; a
+                                    // streamed one is +-6000 by itself); 0: stock. At 10000 parked vehicles fell through the ground (2026-10-04): an experiment
     // The mission packs' content ids are fixed (mission_packs.h kEdf5 / kRange / kEdf41, tools/make_edf5_campaign.py
     // CONTENT); the ini says which are installed. Any other value is an older installer's (an id that depended on the
     // mods installed, 2026-10-15): logged and taken as 0 until the installer runs again (plugin.cpp LoadConfig).
@@ -432,6 +432,9 @@
     float terrainDestructScale=0.08f; // base excavation strength per metre of blast radius on soft ground at full damage
     float terrainDestructDamageRef=1000.0f; // blast damage that digs the full depth (less digs in proportion)
     int terrainDestructDebugKey=0;  // development: a dig blast (8 m, full damage) where the crosshair meets the ground (virtual-key code, 0: none)
+    bool streamWorldProps=true;     // a streamed map with Mods/MAP/<name>.PROPS: its buildings brought in with their terrain block and taken out with it, what was destroyed staying so (streamworld_props.cpp)
+    int streamWorldPropsNear=500;   // metres around the player (and the way ahead) inside which the buildings stand one by one, with collision; past it a street block shows as one merged far model (streamworld_props.cpp, docs/streamworld-props.md §8)
+    int streamWorldPropsTickUs=1500; // microseconds a frame the streamed buildings may take in all: attaching (the nearest first) and taking down get what the frame has left of it (at least one building a frame goes in)
     int terrainDestructHashSeconds=10; // online: seconds between the host's crater checks (each dug piece's hash; a guest that differs gets the host's grid; 0: none)
     int terrainDestructDesyncKey=0; // development, a guest's: every dug piece put back whole on this machine alone, for the host's next check to repair (virtual-key code, 0: none)
     bool plumeHeat=true;            // exhaust plumes heat what they strike by throttle and nozzle size (plume_heat.cpp): dust, glow, scorch, damage; read live
@@ -1071,6 +1074,9 @@
     n.terrainDestructScale=ReadFloat(L"TerrainDestructScale",n.terrainDestructScale);
     n.terrainDestructDamageRef=ReadFloat(L"TerrainDestructDamageRef",n.terrainDestructDamageRef);
     n.terrainDestructDebugKey=ReadInt(L"TerrainDestructDebugKey",static_cast<DWORD>(n.terrainDestructDebugKey));
+    n.streamWorldProps=ReadBool(L"StreamWorldProps",n.streamWorldProps);
+    n.streamWorldPropsNear=ReadInt(L"StreamWorldPropsNear",static_cast<DWORD>(n.streamWorldPropsNear));
+    n.streamWorldPropsTickUs=ReadInt(L"StreamWorldPropsTickUs",static_cast<DWORD>(n.streamWorldPropsTickUs));
     n.terrainDestructHashSeconds=ReadInt(L"TerrainDestructHashSeconds",static_cast<DWORD>(n.terrainDestructHashSeconds));
     n.terrainDestructDesyncKey=ReadInt(L"TerrainDestructDesyncKey",static_cast<DWORD>(n.terrainDestructDesyncKey));
     n.plumeHeat=ReadBool(L"PlumeHeat",n.plumeHeat);
@@ -1532,6 +1538,8 @@
     Fix("TerrainDestructScale",n.terrainDestructScale,0.0f,1.0f);
     Fix("TerrainDestructDamageRef",n.terrainDestructDamageRef,1.0f,1000000.0f);
     n.terrainDestructDebugKey=static_cast<int>(FixInt("TerrainDestructDebugKey",n.terrainDestructDebugKey,0,254));
+    n.streamWorldPropsNear=static_cast<int>(FixInt("StreamWorldPropsNear",n.streamWorldPropsNear,100,3000));
+    n.streamWorldPropsTickUs=static_cast<int>(FixInt("StreamWorldPropsTickUs",n.streamWorldPropsTickUs,200,50000));
     n.terrainDestructHashSeconds=static_cast<int>(FixInt("TerrainDestructHashSeconds",n.terrainDestructHashSeconds,0,600));
     n.terrainDestructDesyncKey=static_cast<int>(FixInt("TerrainDestructDesyncKey",n.terrainDestructDesyncKey,0,254));
     Fix("PlumeHeatScale",n.plumeHeatScale,0.0f,100.0f);
@@ -1702,6 +1710,7 @@
     {L"SazabiCannonKey","superseded by SazabiMegaCannonKey (X by default since 2026-10-26: E is the stock get-off)"},
     {L"PlayerJetGearButton","superseded by PlayerJetGearPadButton (the d-pad down held, since 2026-10-26: L3 is the free look)"},
     {L"HqAutoMissionSelect","superseded by AutoSortiePrep (2026-11-29: the HQ and the room open 出击准备, not the mission map)"},
+    {L"StreamWorldPropsFrameUs","superseded by StreamWorldPropsTickUs (the whole tick of the buildings, not the attaching alone)"},
     {L"HudLanguage","superseded by Language (2026-12-11: one language for all the plugin's text, docs/i18n.md)"},
 #else
 #error define one of EDF6_CONFIG_FIELDS / _LOAD / _VALIDATE / _RETIRED before including config.inc

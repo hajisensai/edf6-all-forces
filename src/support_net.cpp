@@ -185,11 +185,20 @@ bool SendOn(std::uint32_t peer,std::uint8_t lane,const void* bytes,std::size_t c
     }
     return sent.taken;
 }
+// ...with this machine's origin in front when the room's was moved (plugin_net_logic.h OriginTag). One too long for it is not
+// sent (none is: the longest positions' message is far shorter): said, never sent as another origin's.
+bool SendFramed(std::uint32_t peer,std::uint8_t lane,const void* bytes,std::size_t count) noexcept {
+    unsigned char framed[plugin_net::kMaxPayload];
+    bool fits=true;
+    if(const std::size_t n=plugin_net::Frame(bytes,count,framed,&fits))return SendOn(peer,lane,framed,n);
+    if(!fits){Log("SUPPORT NET a message of %zu bytes too long for its origin: not sent",count);return false;}
+    return SendOn(peer,lane,bytes,count);
+}
 bool Send(void*,std::uint32_t peer,const support_net::Message& message) noexcept {
     if(!running || !peer || peer>roomStatus.peerCount)return false;
     unsigned char bytes[support_net::kWireSize]{};
     const bool encoded=support_net::Encode(message,bytes,sizeof(bytes));
-    const bool sent=encoded && SendOn(peer,plugin_net::laneSupport,bytes,sizeof(bytes));
+    const bool sent=encoded && SendFramed(peer,plugin_net::laneSupport,bytes,sizeof(bytes));
     // A peer whose link is down (no generation) is not logged: its hello / welcome goes again once it is back.
     if(!sent && links[peer].ready)Log("SUPPORT NET send failed: kind=%u peer=%u encoded=%d generation=%llu",
         static_cast<unsigned>(message.kind),peer,encoded,static_cast<unsigned long long>(links[peer].generation));
@@ -197,11 +206,15 @@ bool Send(void*,std::uint32_t peer,const support_net::Message& message) noexcept
 }
 // A plugin channel's message (plugin_net.h Send): on its channel's lane.
 bool SendCommand(std::uint32_t peer,const void* bytes,std::size_t count) noexcept {
-    return SendOn(peer,plugin_net::LaneOf(bytes,count),bytes,count);
+    return SendFramed(peer,plugin_net::LaneOf(bytes,count),bytes,count);
 }
 // A plugin channel's state message (plugin_net.h SendState): EDF6Coop sendState, never the support protocol's own. False
 // when EDF6Coop dropped it (its route's state budget: the next one goes) or the peer's link is down.
 bool SendStateCommand(std::uint32_t peer,std::uint32_t key,const void* bytes,std::size_t count) noexcept {
+    unsigned char framed[plugin_net::kMaxPayload];
+    bool fits=true;
+    if(const std::size_t n=plugin_net::Frame(bytes,count,framed,&fits)){bytes=framed;count=n;}
+    if(!fits)return false;
     return running && key && peer && peer<=roomStatus.peerCount && bytes && count && count<=EDF6COOP_EXTENSION_MAX_PAYLOAD &&
         links[peer].ready && api.sendState(links[peer].generation,&peers[peer],key,bytes,static_cast<std::uint32_t>(count))==
         EDF6COOP_EXTENSION_STATE_SENT;
@@ -272,19 +285,19 @@ void RegisterPluginChannels() noexcept {
     // terrain burst never holds a pilot's input or a support call back behind it.
     const auto put=[](Channel c,std::uint8_t lane) noexcept {c.lane=lane;plugin_net::RegisterChannel(c);};
     Channel c;
-    c=Channel{};c.name="qmark";c.magic=qmark_net::kMagic;c.receive=&ReceiveQMarkNetwork;c.update=&QMarkUpdate;c.reset=&ResetQMarkNetwork;
+    c=Channel{};c.local=true;c.name="qmark";c.magic=qmark_net::kMagic;c.receive=&ReceiveQMarkNetwork;c.update=&QMarkUpdate;c.reset=&ResetQMarkNetwork;
     put(c,plugin_net::laneCommand);
-    c=Channel{};c.name="command";c.magic=command_net::kMagic;c.receive=&ReceiveCommandNetwork;c.update=&UpdateCommandNetwork;
+    c=Channel{};c.local=true;c.name="command";c.magic=command_net::kMagic;c.receive=&ReceiveCommandNetwork;c.update=&UpdateCommandNetwork;
     c.reset=&ResetCommandNetwork;put(c,plugin_net::laneCommand);
     c=Channel{};c.name="pvp";c.magic=pvp_protocol::kMagic;c.minSize=32;c.maxSize=pvp_protocol::kMaxWireBytes;c.receive=&ReceivePvpNetwork;c.update=&UpdatePvpNetwork;c.reset=&ResetPvpNetwork;
     put(c,plugin_net::laneSupport);
     c=Channel{};c.name="enemy control";c.magic=enemy_control_protocol::kMagic;c.receive=&ReceiveEnemyControlNetwork;
     c.takesState=&enemy_control_protocol::PoseState;
     c.update=&UpdateEnemyControlNetwork;c.reset=&ResetEnemyControlNetwork;put(c,plugin_net::laneInput);
-    c=Channel{};c.name="submarine drones";c.magic=sub_support::kMagic;c.receive=&ReceiveSubSupportNetwork;
+    c=Channel{};c.local=true;c.name="submarine drones";c.magic=sub_support::kMagic;c.receive=&ReceiveSubSupportNetwork;
     c.takesState=&sub_support::Owned;   // the host's table comes as state (sub_support_net.cpp Publish)
     c.update=&UpdateSubSupportNetwork;c.reset=&ResetSubSupportNetwork;put(c,plugin_net::laneSupport);
-    c=Channel{};c.name="carrier drones";c.magic=carrier_drone_net::kMagic;c.receive=&ReceiveCarrierDroneNetwork;
+    c=Channel{};c.local=true;c.name="carrier drones";c.magic=carrier_drone_net::kMagic;c.receive=&ReceiveCarrierDroneNetwork;
     c.update=&UpdateCarrierDroneNetwork;c.reset=&ResetCarrierDroneNetwork;c.joined=&CarrierDroneNetworkJoined;
     put(c,plugin_net::laneSupport);
     put(plugin_net::AutoSnapshot<gpufx::WeatherSync>::Describe(),plugin_net::laneOther);
@@ -620,11 +633,19 @@ void RunSupportNetTick() noexcept {
                state!=(item.key!=0) || !item.generation || item.generation!=links[item.peer+1].generation)continue;
             const std::uint32_t peer=item.peer+1,count=item.bytes;
             const unsigned char* bytes=batchBytes+item.offset;
+            // The support protocol's own under another origin (plugin_net_logic.h OriginTag): read whole, its positions moved
+            // to this machine's. A channel's is the stack's to judge (Receive).
+            const void* inner=bytes;
+            std::size_t innerSize=count;
+            plugin_net::OriginTag from{plugin_net::CurrentOrigin().run,0,0,0};
+            const bool framed=plugin_net::Unframe(inner,innerSize,&from);
             // A channel's (plugin_net.h), before the support parser. A state message is a channel's or nothing: the support
             // protocol sends none (plugin_net::Receive drops one no channel takes).
             if(plugin_net::Receive(peer,peers[peer].id,bytes,count,now,state) || state)continue;
             support_net::Message message;
-            if(support_net::Decode(bytes,count,message)) {
+            if(framed && support_net::Decode(inner,innerSize,message)) {
+                const plugin_net::OriginTag& mine=plugin_net::CurrentOrigin();
+                support_net::MovePositions(message,static_cast<float>((from.x-mine.x)*1024),static_cast<float>((from.z-mine.z)*1024));
                 const auto pending=session.PendingHandshakes();
                 const bool wasReady=session.Ready(),wasRoomReady=session.RoomReady();const auto epoch=session.Epoch();
                 session.Receive(peer,message,now);
@@ -634,9 +655,9 @@ void RunSupportNetTick() noexcept {
                 // the next message. (It ran before every message until 2026-10-30: every channel's whole frame, once a
                 // received message.)
                 if(session.Ready()!=wasReady || session.RoomReady()!=wasRoomReady || session.Epoch()!=epoch)CommandContext(now);
-            } else if(count>=4 && wire::HeadWord(bytes,count,0)==support_net::kMagic) {
+            } else if(!framed || wire::HeadWord(inner,innerSize,0)==support_net::kMagic) {
                 Log("SUPPORT NET malformed application packet: peer=%u bytes=%u",peer,count);
-            } else NoteUnknown(peer,bytes,count);
+            } else NoteUnknown(peer,static_cast<const unsigned char*>(inner),static_cast<std::uint32_t>(innerSize));
         }
         if(taken<most)break;   // drained: every queued message fits the buffer, so a short batch is the whole queue
     }
@@ -647,6 +668,8 @@ void RunSupportNetTick() noexcept {
     api.flush();   // the frame's sends leave now, coalesced (ABI 3), not within EDF6COOP_EXTENSION_COALESCE_US
     if(session.Suspended())SuspendSupportNet(false);
 }
+bool SupportNetBusy() noexcept { return running && session.Busy(); }
+void SupportNetMoveOrigin(float x,float z) noexcept { session.MoveOrigin(x,z); }
 void SupportNetTick() noexcept {
     // An authenticated carrier request may enqueue a prepared Session plan from inside this sole poll.
     // Do not recursively poll/advance the Session when SubmitPreparedSupportPlan asks for a current context.

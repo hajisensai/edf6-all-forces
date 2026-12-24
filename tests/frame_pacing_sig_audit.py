@@ -182,7 +182,10 @@ check(img[0x11A305A] == 0xE8 and rel_target(0x11A305A, 5) == 0x111CC20, 'the mai
 check(re.search(r'RedirectCall\(image\+kFenceCall,image\+kFencePoll,reinterpret_cast<void\*>\(&FenceWait\)', src) and
       re.search(r'Matches\(image,kFenceLoop,kFenceLoopSig', src) and re.search(r'Matches\(image,kFencePoll,kFencePollSig', src),
       'FenceWait goes in at kFenceCall only after both signatures match')
-check(re.search(r'WaitForSingleObject\(\*event,kFenceWaitMs\)==WAIT_OBJECT_0', src), 'FenceWait keeps kFencePoll\'s result')
+check(re.search(r'if\(WaitForSingleObject\(\*event,kFenceWaitMs\)!=WAIT_OBJECT_0\)return false;\s*fencesPassed\.fetch_add\([^;]*;\s*return true;', src),
+      'FenceWait keeps kFencePoll\'s result, a passed fence counted')
+check(rel_target(0x11A305A, 5) == consts['kFence'] and re.search(r'image\+kFence\)\(image\+kRenderer\)', src),
+      'WaitRenderFence is the main loop\'s own wait, on the same renderer')
 
 # The device init (InstallFrameLatency): 0x111B420 is called once, from 0x11A33DF, with the renderer; it keeps the
 # renderer in rdi and QIs its device [rdi+80h] for IDXGIDevice1 (only for GetAdapter); the only D3D11CreateDevice.

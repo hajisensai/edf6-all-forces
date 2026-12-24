@@ -40,6 +40,7 @@
 #include "layout.h"
 #include "lazy_rows.h"
 #include "memory.h"
+#include "origin_shift.h"
 #include "vehicleram.h"
 #include "stores.h"
 #include <cmath>
@@ -91,6 +92,10 @@ struct Rammer {
     Hit hits[kHits];
 };
 LazyRows<Rammer,kMaxRammers> rammers;   // heap from first vehicle (plugin_image_size_guard)
+// The room's origin moved (origin_shift.h): where each part was last frame, or the move reads as its speed.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(Rammer& r:rammers)if(r.ref)for(PartState& s:r.parts)if(s.have)AddOffset(s.at,off);
+});
 bool carMassOk=false;
 
 const Profile* ProfileOf(const unsigned char* v) noexcept {

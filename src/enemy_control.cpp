@@ -55,6 +55,7 @@
 #include <iterator>
 #include <deque>
 #include "i18n.h"
+#include "origin_shift.h"
 
 namespace crew {
 namespace {
@@ -101,6 +102,13 @@ Candidate candidates[kCandidates]{};
 Session sessions[kMaxControllers]{};
 Published published[kPublished]{};
 SRWLOCK publishLock=SRWLOCK_INIT;
+// The room's origin moved: the positions kept here over a frame move with it.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(Session& s:sessions) {
+        if(s.aimPointValid)AddOffset(s.aimPoint,off);
+        if(s.focus.actor.obj)AddOffset(s.focus.point,off);
+    }
+});
 EnemyControlNetwork network{};
 const EnemyControlAdapter* adapters[16]{};
 std::uint64_t revision=0,nextLease=0;

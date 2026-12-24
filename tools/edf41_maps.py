@@ -59,6 +59,7 @@ import ledger  # noqa: E402
 import legacy_assets  # noqa: E402
 import map_legacy  # noqa: E402
 import mdb  # noqa: E402
+import procpriority  # noqa: E402
 import rmpa_legacy  # noqa: E402
 import rootcpk  # noqa: E402
 import sgo  # noqa: E402
@@ -342,7 +343,7 @@ def workers() -> int:
     forced = os.environ.get('EDF6VC_MAP_WORKERS', '')
     if forced.isdigit() and int(forced) > 0:
         return int(forced)
-    return model_workers.workers_for(os.cpu_count() or 1, model_workers.available_memory(), MAX_WORKERS, WORKER_MEMORY)
+    return model_workers.workers_for(procpriority.usable_cores(), model_workers.available_memory(), MAX_WORKERS, WORKER_MEMORY)
 
 
 def install(root: str, root41: str | None, say: Callable[[str], None] = print, *,

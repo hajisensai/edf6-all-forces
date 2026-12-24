@@ -64,7 +64,7 @@ const unsigned char kTickCountSig[]={
     0xEE,0xF5,0x00,0x48,0x83,0xC4,0x20,0x5B,0xC3};
 // The render fence's loop: `xor ecx,ecx; call [Sleep]; lea rcx,[rsp+80h]; call 0x50E00; test al,al; je loop`, and
 // 0x50E00 whole: `WaitForSingleObject([rcx],0); sete al`.
-constexpr unsigned kFenceCall=0x111CD49,kFencePoll=0x50E00,kFenceLoop=0x111CD39;
+constexpr unsigned kFence=0x111CC20,kFenceCall=0x111CD49,kFencePoll=0x50E00,kFenceLoop=0x111CD39;
 const unsigned char kFenceLoopSig[]={0x33,0xC9,0xFF,0x15,0xE7,0x89,0x63,0x00,0x48,0x8D,0x8C,0x24,0x80,0x00,0x00,0x00,
     0xE8,0xB2,0x40,0xF3,0xFE,0x84,0xC0,0x74,0x8E};
 const unsigned char kFencePollSig[]={0x48,0x83,0xEC,0x28,0x48,0x8B,0x09,0x33,0xD2,0xFF,0x15,0xE9,0x48,0x70,0x01,0x85,
@@ -77,6 +77,10 @@ constexpr LONGLONG kWait=-10000;   // 1 ms, relative, in 100 ns: the window thre
 using SleepFn=void(WINAPI*)(DWORD);
 void* gameSleep=nullptr;
 bool tickWaitInstalled=false;
+// The render fence's completed waits (FenceWait true: every command recorded before the signal executed) and whether
+// FenceWait is in the loop to count them (RenderFencesPassed).
+std::atomic<std::uint64_t> fencesPassed{0};
+std::atomic<bool> fenceCounted{false};
 
 // EDF6VR loaded already, or beside this plugin to be loaded after it (frame_pacing_logic.h ForeignTickWait).
 bool EdfVrInstalled() noexcept {
@@ -234,7 +238,9 @@ void WINAPI TickWait(DWORD ms) noexcept {
 }
 // 0x50E00's place in the fence loop: whether the render thread has signalled, now waiting for it.
 bool FenceWait(const HANDLE* event) noexcept {
-    return WaitForSingleObject(*event,kFenceWaitMs)==WAIT_OBJECT_0;
+    if(WaitForSingleObject(*event,kFenceWaitMs)!=WAIT_OBJECT_0)return false;
+    fencesPassed.fetch_add(1,std::memory_order_release);
+    return true;
 }
 
 void SetFrameLatency(void* renderer) noexcept {
@@ -262,6 +268,15 @@ bool DeviceInitHook(void* renderer,void* params) {
 }  // namespace
 
 bool FramePacingTickWaitInstalled() noexcept { return tickWaitInstalled; }
+bool RenderFencesPassed(std::uint64_t& count) noexcept {
+    count=fencesPassed.load(std::memory_order_acquire);
+    return fenceCounted.load(std::memory_order_acquire);
+}
+bool WaitRenderFence() noexcept {
+    if(!fenceCounted.load(std::memory_order_acquire))return false;
+    reinterpret_cast<void(__fastcall*)(void*)>(image+kFence)(image+kRenderer);
+    return true;
+}
 void SetFramePacingGate(GateWaitFn wait) noexcept { gateWait=wait; }
 
 WorldFlushStats TakeWorldFlushStats() noexcept {
@@ -275,6 +290,7 @@ bool InstallRenderFence() noexcept {
        !edf::Matches(image,kFencePoll,kFencePollSig,sizeof(kFencePollSig)))
         Log("PACING the render fence loop 0x111CC20 is not as read (another hook?): left as it is");
     else ok=edf::RedirectCall(image+kFenceCall,image+kFencePoll,reinterpret_cast<void*>(&FenceWait),changed);
+    fenceCounted.store(ok,std::memory_order_release);
     Log("PACING render fence wait=%d world flush batching=%d",ok,ok && InstallWorldFlush());
     return ok;
 }

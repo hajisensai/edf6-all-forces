@@ -22,6 +22,11 @@ ROOT = Path(__file__).resolve().parents[1]
 SPEC = ROOT / 'data/release-model-inputs.json'
 SITE = 'https://edf6.fushi.moe'
 HASH = re.compile(r'[0-9a-f]{64}')
+OVERLAY_LIMIT = 250_000_000     # a private ZIP: wrangler, which uploads them, refuses an object over 300 MB
+
+
+def overlay_url(digest: str) -> str:
+    return f'/api/ci/release-models/{digest}.zip'
 
 
 def safe_path(name: str) -> list[str]:
@@ -167,9 +172,19 @@ class PinnedZip(io.BufferedIOBase):
 
 
 def validate(spec):
-    if spec.get('schema') != 1 or not re.fullmatch('[0-9a-f]+', spec['base_version']):
+    if spec.get('schema') != 2 or not re.fullmatch('[0-9a-f]+', spec['base_version']):
         raise ValueError('unrecognized release model input manifest')
+    overlays = {}
+    for overlay in spec['overlays']:
+        if (not re.fullmatch('[a-z0-9-]+', overlay['name']) or overlay['name'] in overlays
+                or not HASH.fullmatch(overlay['sha256']) or overlay['url'] != overlay_url(overlay['sha256'])
+                or type(overlay['size_bytes']) is not int or not 0 < overlay['size_bytes'] <= OVERLAY_LIMIT):
+            raise ValueError(f"invalid or duplicate private model ZIP {overlay['name']}")
+        overlays[overlay['name']] = overlay['sha256']
+    if len(set(overlays.values())) != len(overlays):
+        raise ValueError('the same private model ZIP is listed twice')
     seen = set()
+    used = set()
     for row in spec['files']:
         path = row['path']
         components = safe_path(path)
@@ -181,12 +196,14 @@ def validate(spec):
             if not (type(row['archive']) is int and 0 <= row['archive'] < len(spec['archives'])):
                 raise ValueError(f'unknown shared ZIP for {path}')
             safe_path(row['entry'])
-        elif row['source'] not in ('repo', 'overlay'):
+        elif row['source'] == 'overlay':
+            if row.get('overlay') not in overlays:
+                raise ValueError(f'unknown private ZIP for {path}')
+            used.add(row['overlay'])
+        elif row['source'] != 'repo':
             raise ValueError(f'unknown source for {path}')
-    overlay = spec['overlay']
-    if (not HASH.fullmatch(overlay['sha256']) or overlay['url'] != f"/api/ci/release-models/{overlay['sha256']}.zip"
-            or type(overlay['size_bytes']) is not int or overlay['size_bytes'] <= 0):
-        raise ValueError('unexpected private model ZIP identity')
+    if used != set(overlays):
+        raise ValueError(f'private model ZIPs without files: {sorted(set(overlays) - used)}')
 
 
 def copy_member(src, dest: Path, row):
@@ -198,7 +215,13 @@ def copy_member(src, dest: Path, row):
             raise ValueError(f"{row['path']}: {e}") from e
 
 
-def hydrate(spec, repo: Path, output: Path, local=None, local_overlay=None):
+def extract(z: zipfile.ZipFile, rows, entries, staged: Path):
+    for row, info in zip(rows, entries):
+        with z.open(info) as src:
+            copy_member(src, staged / row['path'], row)
+
+
+def hydrate(spec, repo: Path, output: Path, local: Path | None = None, local_overlays: Path | None = None):
     validate(spec)
     if output.exists():
         raise ValueError(f'{output} already exists; a fresh release staging directory is required')
@@ -210,34 +233,37 @@ def hydrate(spec, repo: Path, output: Path, local=None, local_overlay=None):
             if row['source'] == 'repo':
                 with (repo / row['path']).open('rb') as src:
                     copy_member(src, staged / row['path'], row)
-        for i, archive in enumerate([*spec['archives'], spec['overlay']]):
-            private = i == len(spec['archives'])
-            rows = [r for r in spec['files'] if r['source'] == 'overlay' and private or
-                    r['source'] == 'shared' and r['archive'] == i]
+        for i, archive in enumerate(spec['archives']):
+            rows = [r for r in spec['files'] if r['source'] == 'shared' and r['archive'] == i]
             if not rows:
                 continue
             with ExitStack() as opened:
-                if private:
-                    path = local_overlay or scratch / 'overlay.zip'
-                    if not local_overlay:
-                        fetch(archive['url'], path, archive['size_bytes'], archive['sha256'], private=True)
-                elif local:
-                    path = local.joinpath(*safe_path(archive['name']))
-                else:
-                    path = None
-                if path is not None:
-                    source = opened.enter_context(path.open('rb'))
+                if local:
+                    source = opened.enter_context(local.joinpath(*safe_path(archive['name'])).open('rb'))
                     check_file(source, archive['size_bytes'], archive['sha256'])
                     source.seek(0)
                 else:
                     source = opened.enter_context(PinnedZip(archive, f"/share/models/{spec['base_version']}/{i}", scratch / str(i)))
                 z = opened.enter_context(zipfile.ZipFile(source))
-                entries = [z.getinfo(row['path'] if private else row['entry']) for row in rows]
+                entries = [z.getinfo(row['entry']) for row in rows]
                 if isinstance(source, PinnedZip):
                     source.prefetch(entries)
-                for row, info in zip(rows, entries):
-                    with z.open(info) as src:
-                        copy_member(src, staged / row['path'], row)
+                extract(z, rows, entries, staged)
+        for overlay in spec['overlays']:
+            rows = [r for r in spec['files'] if r['source'] == 'overlay' and r['overlay'] == overlay['name']]
+            path = (local_overlays or scratch) / f"{overlay['sha256']}.zip"
+            if not local_overlays:
+                fetch(overlay['url'], path, overlay['size_bytes'], overlay['sha256'], private=True)
+            with path.open('rb') as source:
+                check_file(source, overlay['size_bytes'], overlay['sha256'])
+                source.seek(0)
+                with zipfile.ZipFile(source) as z:
+                    # Exactly its own files: with the manifest's paths unique, no path is in two private ZIPs.
+                    if sorted(z.namelist()) != sorted(r['path'] for r in rows):
+                        raise ValueError(f"private model ZIP {overlay['name']} does not hold exactly its manifest files")
+                    extract(z, rows, [z.getinfo(r['path']) for r in rows], staged)
+            if not local_overlays:
+                path.unlink()
         (staged / 'models').rename(output)
 
 
@@ -282,7 +308,7 @@ if __name__ == '__main__':
     action.add_argument('--output', type=Path, help='new models/ directory used as EDF6VC_MODELS for packaging')
     action.add_argument('--check-zip', type=Path, help='verify the final release ZIP before publishing')
     parser.add_argument('--archives', type=Path, help='optional local copies of the pinned public ZIPs')
-    parser.add_argument('--overlay', type=Path, help='optional local copy of the pinned private ZIP')
+    parser.add_argument('--overlays', type=Path, help='optional folder with local copies (<sha256>.zip) of the pinned private ZIPs')
     args = parser.parse_args()
     spec = json.loads(SPEC.read_bytes())
     import build_release
@@ -291,5 +317,5 @@ if __name__ == '__main__':
     if args.check_zip:
         check_zip(spec, args.check_zip)
     else:
-        hydrate(spec, ROOT, args.output, args.archives, args.overlay)
+        hydrate(spec, ROOT, args.output, args.archives, args.overlays)
     print(f"Verified {len(spec['files'])} model files ({sum(r['size_bytes'] for r in spec['files']):,} bytes)")

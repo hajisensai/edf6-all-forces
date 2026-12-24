@@ -26,6 +26,9 @@ struct ReadableStats { unsigned long long asks,pageHits,wsCalls,wsPages,vqCalls,
 ReadableStats TakeReadableStats() noexcept;
 // Copies `size` bytes of code into a fresh executable page within rel32 reach of `anchor`.
 void* AllocateNearCode(const void* anchor,const unsigned char* code,std::size_t size) noexcept;
+// The same reach for data an instruction reads rip-relative: `data` copied into a fresh page that stays writable, never
+// executable. Page aligned.
+void* AllocateNearData(const void* anchor,const void* data,std::size_t size) noexcept;
 // The same in the first free page at or above `from` (rounded up to the allocation granularity) ending at or below
 // `below` (a jump table's unsigned 32-bit offsets from an image base: EDF.dll's end, its base + 2 GB), or nullptr.
 void* AllocateCodeAbove(const void* from,const void* below,const unsigned char* code,std::size_t size) noexcept;

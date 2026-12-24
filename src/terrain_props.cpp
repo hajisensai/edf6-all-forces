@@ -21,6 +21,7 @@
 #define NOMINMAX
 #endif
 #include "terrain_props.h"
+#include "ai_obstacle.h"
 #include "terrain_destruct_logic.h"
 #include "edf_layout.h"
 #include "memory.h"
@@ -43,8 +44,6 @@ const unsigned char kLockWeakHead[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x2
 constexpr std::size_t kWeakSelf=0x28,kWeakSelfRep=0x30,kDestroyed=0x188,kDurability=0x19C,kRecord=0x1A8;
 constexpr std::size_t kModelVtbl=0x176B6A8,kAnimationModelVtbl=0x176A3E8,kForcedSlot=15,kForced=0x125A30;
 const unsigned char kForcedHead[]={0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83,0xEC,0x20,0x80,0xB9,0x88,0x01,0x00,0x00,0x00};
-constexpr std::size_t kDestroyedLog=0x20B2AB8,kMarkDestroyed=0xEC160;
-const unsigned char kMarkDestroyedHead[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x6C,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x57};
 // MapObject_Trees and what it holds.
 constexpr std::size_t kTreesVtbl=0x176BB40,kTreesDamageSlot=13,kTreesDamage=0x149840,kTreesHitSlot=14,kTreesHit=0x14AB20;
 const unsigned char kTreesDamageBytes[]={0x48,0x8B,0x01,0x48,0xFF,0x60,0x70};   // mov rax,[rcx]; jmp [rax+0x70]
@@ -63,7 +62,6 @@ constexpr float kRootReach=0.30f;   // m (xz) between a grown model's root and t
 using GrowFn=void(__fastcall*)(void*,void*,int,float,float,float,float,float);
 using ForcedFn=void(__fastcall*)(Byte*,int,Byte*);
 using DamageFn=void(__fastcall*)(Byte*,Byte*);
-using MarkFn=void(__fastcall*)(Byte*,int,bool);
 void* nextGrow=nullptr;
 bool ready=false;
 
@@ -173,8 +171,7 @@ Result RemoveRock(const Request& r) noexcept {
     Impact impact(r.centre,r.anchor,4,0xFFFFFFFFu);   // flags | 4: the forced destruction 0x11E8C1 sets
     reinterpret_cast<ForcedFn>(At<void**>(s.object,0)[kForcedSlot])(s.object,static_cast<int>(r.record),impact.gdi);
     Put<float>(s.object,kDurability,0.0f);
-    if(Byte* log=At<Byte*>(image,kDestroyedLog))
-        reinterpret_cast<MarkFn>(image+kMarkDestroyed)(log,static_cast<int>(r.record),true);
+    aiobstacle::Open(r.record,true);
     return {At<Byte>(s.object,kDestroyed) ? Outcome::removed : Outcome::refused,0.0f,"model"};
 }
 
@@ -214,7 +211,7 @@ bool Install() noexcept {
     const Byte* animVt=image+kAnimationModelVtbl;
     const Byte* treesVt=image+kTreesVtbl;
     const bool sigs=Matches(kLockWeak,kLockWeakHead,sizeof kLockWeakHead) && Matches(kForced,kForcedHead,sizeof kForcedHead) &&
-                    Matches(kMarkDestroyed,kMarkDestroyedHead,sizeof kMarkDestroyedHead) &&
+                    Matches(aiobstacle::kMarkDestroyed,aiobstacle::kMarkDestroyedHead,sizeof aiobstacle::kMarkDestroyedHead) &&
                     Matches(kTreesDamage,kTreesDamageBytes,sizeof kTreesDamageBytes) &&
                     Matches(kTreesHit,kTreesHitHead,sizeof kTreesHitHead) && Matches(kGrow,kGrowHead,sizeof kGrowHead) &&
                     At<const Byte*>(modelVt,kForcedSlot*8)==image+kForced &&
@@ -226,6 +223,17 @@ bool Install() noexcept {
     ready=vt[kGrowSlot]==image+kGrow && edf::ChainVtableSlot(vt+kGrowSlot,reinterpret_cast<void*>(&GrowHook),&nextGrow);
     Log("HOOK terrain props=%d",ready ? 1 : 0);
     return ready;
+}
+
+const char* GrownOf(std::uint32_t body,float* root) noexcept {
+    Strong t;
+    if(!ready || !LockTrees(t) || !Readable(t.object,kTreesHitCount+8))return nullptr;
+    Byte* found=nullptr;
+    if(!WalkList(t.object,kTreesBodies,kTreesBodyCount,[&](Byte* node) {
+        if((At<std::uint32_t>(node,kNodeId)&0xFFFFFFu)==(body&0xFFFFFFu))found=At<Byte*>(node,kNodeObject);
+    }) || !Grown(found))return nullptr;
+    std::memcpy(root,found+kAnyPosition,12);
+    return At<const Byte*>(found,0)==image+kTreeVtbl ? "tree" : "small_object";
 }
 
 void Remove(const std::vector<Request>& requests,std::vector<Result>& out) noexcept {

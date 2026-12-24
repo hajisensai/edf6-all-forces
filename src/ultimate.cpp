@@ -30,6 +30,7 @@
 #include "jet.h"
 #include "sound.h"
 #include "strikes.h"
+#include "streamworld.h"
 #include "edf41classes.h"
 #include "far_object.h"
 #include "heli.h"          // MapRay
@@ -47,6 +48,7 @@
 #include "ultimate_runes.h"
 #include "ultimate_show.h"
 #include "gpufx/gpufx_shapes.h"
+#include "origin_shift.h"
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -223,6 +225,13 @@ struct Show {
     bool runesSaid=false;    // the rune column could not be drawn (gpufx off): said once
 };
 Show shows[kMaxShows];
+// The room's origin moved: the positions kept here over a frame move with it.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(Show& s:shows)if(s.on) {
+        AddOffset(s.at,off);
+        for(float& y:s.plane)y+=off[1];
+    }
+});
 Table table;
 std::uint32_t origin=0,serial=0;   // this machine's shows: this mission's run, the last show's number
 
@@ -767,6 +776,7 @@ bool UltimateStart(const unsigned char* caller,const float* at,float damage,std:
             "(python tools/make_ultimate.py, or the installer)" : "no caller / target");
         return false;
     }
+    StreamWorldHoldLocal(at,256.0f,60000);   // the streamed ground under it while it plays
     if(!origin)origin=plugin_net::NewOrigin();
     const Key k{origin,serial+1};
     const int i=table.Claim(k,false,0);
@@ -912,7 +922,7 @@ bool ReceiveUltimateNetwork(std::uint32_t peer,const char* puid,const void* byte
 
 plugin_net::Channel UltimateNetChannel() noexcept {
     plugin_net::Channel c;
-    c.name="ultimate";c.magic=ultimate_net::kMagic;c.version=ultimate_net::kVersion;
+    c.local=true;c.name="ultimate";c.magic=ultimate_net::kMagic;c.version=ultimate_net::kVersion;
     c.minSize=c.maxSize=ultimate_net::kWire;c.takesState=&ultimate_net::KeepState;
     c.receive=&ReceiveUltimateNetwork;c.update=&UpdateUltimateNetwork;c.reset=&ResetUltimateNetwork;c.joined=&UltimateNetworkJoined;
     return c;

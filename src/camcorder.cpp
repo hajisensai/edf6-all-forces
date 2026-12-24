@@ -21,6 +21,7 @@
 #include "vehicle_look.h"
 #include "memory.h"
 #include "objref.h"
+#include "origin_shift.h"
 #include "plugin_log.h"
 #include "scene.h"
 #include "scope_lens.h"
@@ -51,6 +52,7 @@ struct Cam {
     LONGLONG lastQpc=0;
     bool keysKnown=false;
     bool was[6]={};                // the camera / follow / off / pip / photo / record keys last frame
+    bool scripted=false;           // a probe's fixed view (CamcorderScript): free mode, no keys, no move
 };
 Cam cam;
 LONGLONG qpcFreq=0;
@@ -61,6 +63,13 @@ View view{};
 ObjRef holdOwner{};
 SRWLOCK viewLock=SRWLOCK_INIT;
 std::atomic<bool> holding{false};
+// The streaming world moved the local origin (Follow's offset is from the player).
+OriginShiftHook originShift([](const float* off) noexcept {
+    AddOffset(cam.pose.eye,off);
+    AcquireSRWLockExclusive(&viewLock);
+    if(view.on){AddOffset(view.eye,off);AddOffset(view.look,off);}
+    ReleaseSRWLockExclusive(&viewLock);
+});
 
 // --- XInput (the camera's own pad: ini CameraPadIndex) ---
 XInputGetStateFn xinputGet=nullptr;
@@ -248,13 +257,17 @@ camcorder::Move FollowMove(bool front) noexcept {
 bool CamcorderFrame(unsigned char* human,bool mapOpen,const CamInput& in) noexcept {
     const Config& c=Cfg();
     if(!cam.pipInit){cam.pip=c.cameraPip;cam.pipInit=true;}
-    if(!c.enabled || !c.camera || !human) {
+    if(!c.enabled || (!c.camera && !cam.scripted) || !human) {
         if(cam.mode!=Mode::off){cam.mode=Mode::off;Unpublish();Log("CAMERA off: the setting is off");}
         if(camcap::Recording())camcap::Stop("the setting is off");
         return false;
     }
     if(!cam.owner.Is(human))cam.owner=ObjRef::Of(human);   // the player's soldier (a new one after a respawn)
     const float dt=Seconds();
+    if(cam.scripted) {   // a probe's view: held where it was put, the keys and the pad left alone
+        Publish(human);
+        return camcorder::HoldsSoldier(cam.mode);
+    }
     Keys(human,in.front,mapOpen);
     switch(cam.mode) {
     case Mode::off: Unpublish(); return false;
@@ -272,6 +285,24 @@ bool CamcorderFrame(unsigned char* human,bool mapOpen,const CamInput& in) noexce
     Publish(human);
     FeedPip();
     return camcorder::HoldsSoldier(cam.mode);
+}
+
+bool CamcorderScript(const float* eye,const float* look) noexcept {
+    const float f[3]={look[0]-eye[0],look[1]-eye[1],look[2]-eye[2]};
+    camcorder::Pose p{};
+    if(!camcorder::PoseFrom(eye,f,&p))return false;
+    if(camcap::Recording())camcap::Stop("a probe's view");
+    cam.pose=p;
+    cam.mode=Mode::free;
+    cam.scripted=true;
+    return true;
+}
+
+void CamcorderScriptOff() noexcept {
+    if(!cam.scripted)return;
+    cam.scripted=false;
+    cam.mode=Mode::off;
+    Unpublish();
 }
 
 bool CamcorderView(const void** human,float* eye,float* look) noexcept {
