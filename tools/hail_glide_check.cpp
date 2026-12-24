@@ -8,21 +8,26 @@
 //    reproduces the fault), the production one must land in both;
 //  - a sweep of hail states (heights, speeds, climbs, banks, headings round the strip): the production law never
 //    meets the ground but on its touchdown, and lands within kLandSink m/s of sink, wings level.
-// `hail_glide_check` (CTest hail_glide_<I>: its units packed by tests/hail_glide_shard.py): exit 1 on a miss. Flat
-// ground and no obstacles: no claim about terrain or buildings.
+// `hail_glide_check` (CTest hail_glide_<I>: `--shard I/N`, Shard below): exit 1 on a miss. Flat ground and no
+// obstacles: no claim about terrain or buildings.
 #include "../src/hail_glide.h"
 #include "../src/pjet_handling.h"
 #include "../src/playerjet_kinds.h"
+#include <algorithm>
 #include <cmath>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <list>
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace {
 using namespace crew;
+// The small ones are marked inline: the build (/Ob1) inlines nothing else.
 // playerjet.cpp's (lines 107-170) and playerjet_board.inc's constants.
 constexpr float kG=9.8f,kHold=0.988f,kSettleSink=1.5f,kPush=0.5f,kVertical=0.97f,kSteer=1.6f;
 constexpr float kAimBankMin=0.3f,kAimTurnFrom=0.09f,kAimSteep=0.77f,kStallFloor=25.0f,kBodyTop=450.0f,kTouch=3.0f;
@@ -37,17 +42,17 @@ constexpr int kTries=3;
 constexpr float kDt=1.0f/60.0f,kPi=3.14159265f,kMostSeconds=240.0f;
 bool trace=false;
 
-float Dot(const float* a,const float* b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];}
-void Cross(const float* a,const float* b,float* c){c[0]=a[1]*b[2]-a[2]*b[1];c[1]=a[2]*b[0]-a[0]*b[2];c[2]=a[0]*b[1]-a[1]*b[0];}
-float Len(const float* a){return std::sqrt(Dot(a,a));}
-bool Norm(float* a){const float l=Len(a);if(l<1e-6f)return false;for(int i=0;i<3;++i)a[i]/=l;return true;}
-float Clamp(float x,float a,float b){return x<a ? a : x>b ? b : x;}
-void Turn(float* v,const float* axis,float angle){float c[3];Cross(axis,v,c);const float co=std::cos(angle),si=std::sin(angle),a=Dot(axis,v)*(1.0f-co);
+inline float Dot(const float* a,const float* b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];}
+inline void Cross(const float* a,const float* b,float* c){c[0]=a[1]*b[2]-a[2]*b[1];c[1]=a[2]*b[0]-a[0]*b[2];c[2]=a[0]*b[1]-a[1]*b[0];}
+inline float Len(const float* a){return std::sqrt(Dot(a,a));}
+inline bool Norm(float* a){const float l=Len(a);if(l<1e-6f)return false;for(int i=0;i<3;++i)a[i]/=l;return true;}
+inline float Clamp(float x,float a,float b){return x<a ? a : x>b ? b : x;}
+inline void Turn(float* v,const float* axis,float angle){float c[3];Cross(axis,v,c);const float co=std::cos(angle),si=std::sin(angle),a=Dot(axis,v)*(1.0f-co);
     for(int i=0;i<3;++i)v[i]=v[i]*co+c[i]*si+axis[i]*a;}
-bool Across(float* u,const float* d){const float a=Dot(u,d);for(int i=0;i<3;++i)u[i]-=d[i]*a;return Norm(u);}
-void BankToward(float* up,const float* dir,const float* want,float most){float c[3];Cross(up,want,c);
+inline bool Across(float* u,const float* d){const float a=Dot(u,d);for(int i=0;i<3;++i)u[i]-=d[i]*a;return Norm(u);}
+inline void BankToward(float* up,const float* dir,const float* want,float most){float c[3];Cross(up,want,c);
     Turn(up,dir,Clamp(std::atan2(Dot(c,dir),Dot(up,want)),-most,most));Across(up,dir);}
-void RightOf(const float* d,float* r){r[0]=-d[2];r[1]=0;r[2]=d[0];if(!Norm(r)){r[0]=1;r[1]=0;r[2]=0;}}
+inline void RightOf(const float* d,float* r){r[0]=-d[2];r[1]=0;r[2]=d[0];if(!Norm(r)){r[0]=1;r[1]=0;r[2]=0;}}
 
 struct Jet {
     float pos[3],dir[3],up[3],speed;
@@ -63,7 +68,7 @@ struct Result { End end; float sink,speed,minClear,seconds; int phase; float bey
 // SteerAt sets for `want` (aero.h HoldLever at last frame's g), the gear down on the final, its speed by the airframe's
 // thrust and drag (aero.h Along) to its Vne. A clean jet: no burden (PJet::burden: mass 1, drag 0); the ini's aim gain
 // and roll scale at 1.
-void Fly(Jet& j,const pjet::Perf& k,const float* aim,float want,bool final){
+inline void Fly(Jet& j,const pjet::Perf& k,const float* aim,float want,bool final){
     const aero::Airframe& a=*k.air;
     float dir[3];std::memcpy(dir,j.dir,12);
     const float speed=j.speed<kStallFloor ? kStallFloor : j.speed;
@@ -109,7 +114,7 @@ void Fly(Jet& j,const pjet::Perf& k,const float* aim,float want,bool final){
 }
 
 // playerjet_board.inc FerrySpeed / FerryRadius: the ferry's speed (unladen) and its turns at it.
-float FerrySpeed(const pjet::Perf& k){return hail::FerrySpeed(k.rotate+kApproachOver,k.rotate+kApproachOver*4.0f,k.corner);}
+inline float FerrySpeed(const pjet::Perf& k){return hail::FerrySpeed(k.rotate+kApproachOver,k.rotate+kApproachOver*4.0f,k.corner);}
 float FerryRadius(const pjet::Perf& k){
     const float speed=FerrySpeed(k),wing=speed<k.corner ? (speed/k.corner)*(speed/k.corner) : 1.0f;
     return hail::TurnRadius(speed,hail::LevelTurnLateral(k.maxG*kG*wing));
@@ -149,13 +154,13 @@ Result Hail(const pjet::Perf& k,Jet j,const float* touch,float head,Law law,cons
             }
         }
         if(!final) {   // the ferry: the legacy goal, or hail_glide.h FerryGoal
-            const float out=std::hypot(j.pos[0]-entry[0],j.pos[2]-entry[2]);
-            if(law==Law::legacy){const float lead=Clamp(out*0.5f,0.0f,2000.0f);
+            const auto out=[&]{return std::hypot(j.pos[0]-entry[0],j.pos[2]-entry[2]);};
+            if(law==Law::legacy){const float lead=Clamp(out()*0.5f,0.0f,2000.0f);
                 goal[0]=entry[0]-d[0]*lead;goal[1]=entry[1];goal[2]=entry[2]-d[2]*lead;}
             else {
                 hail::FerryGoal(j.pos,track,entry,d,pattern,inbound,goal);
             }
-            if(out<kFinalOn && Dot(track,d)>kFinalAlign && (law==Law::legacy || (j.speed<=FerrySpeed(k)+kAirbrakeOver && hail::FinalReady(j.pos,entry,d,kGlide,kMissHigh,kMissLow,kMissSide)))) {   // the final's goal from the next frame, as Approach
+            if(Dot(track,d)>kFinalAlign && out()<kFinalOn && (law==Law::legacy || (j.speed<=FerrySpeed(k)+kAirbrakeOver && hail::FinalReady(j.pos,entry,d,kGlide,kMissHigh,kMissLow,kMissSide)))) {   // the final's goal from the next frame, as Approach
                 final=true;
                 if(trace)std::printf("  final from (%.0f,%.0f,%.0f) at %.1f m/s, %.0f m off the line\n",j.pos[0],j.pos[1],j.pos[2],j.speed,
                                      std::fabs((j.pos[0]-entry[0])*d[2]-(j.pos[2]-entry[2])*d[0]));
@@ -199,12 +204,42 @@ const char* Name(End e){return e==End::landed ? "landed" : e==End::crashed ? "CR
 
 
 namespace {
-// The check in units (`hail_glide_check --list`), so ctest's hail_glide_<I> run them side by side (tests/hail_glide_shard.py
-// packs them by their measured seconds, tests/hail_glide_seconds.json): each returns its failures.
+// The check in units (`hail_glide_check --list`), so ctest's hail_glide_<I> run them side by side (Shard): each returns
+// its failures.
 const pjet::Perf* Kind(const char* name){
     for(const auto& b:pjet::kBoardable)if(std::strcmp(b.perf.name,name)==0)return &b.perf;
     return nullptr;
 }
+
+// Several wings fly alike: their Perf differs only in the name, the mark and the ram's blast (the fighter, dnFighter,
+// dnDefender, xmFighter and supFighter are one F-16C), so each of their hails is the same flight, bit for bit. It is
+// flown once a run and judged for every wing. What the flights get is Flying(k), without those three: a flight cannot
+// come to depend on them, and SameFlight stops compiling when Perf gets another field.
+pjet::Perf Flying(const pjet::Perf& k){pjet::Perf p=k;p.name=nullptr;p.mark=0;p.ram=0.0f;return p;}
+bool SameFlight(const pjet::Perf& a,const pjet::Perf& b){
+    const auto& [name,mark,minAir,rotate,top,thrust,brake,maxG,corner,roll,landMax,ram,cruise,air]=a;
+    return minAir==b.minAir && rotate==b.rotate && top==b.top && thrust==b.thrust && brake==b.brake && maxG==b.maxG &&
+           corner==b.corner && roll==b.roll && landMax==b.landMax && cruise==b.cruise && air==b.air;
+}
+// The flights of one part ("sweep", "map1600", "map4000") by the wings that fly as `k`, in the part's own order; an
+// empty one: a state its airframe cannot pull out of (Recovers).
+class Flights {
+public:
+    Flights(const char* part,const pjet::Perf& k){
+        for(auto& s:Sets())if(s.part==part && SameFlight(s.k,k)){set_=&s;return;}
+        Sets().push_back({part,k,{}});set_=&Sets().back();
+    }
+    template<class F> std::optional<Result> Next(const F& fly){
+        if(trace)return fly();   // traced as it flies
+        if(next_==set_->flown.size())set_->flown.push_back(fly());
+        return set_->flown[next_++];
+    }
+private:
+    struct Set { std::string part; pjet::Perf k; std::vector<std::optional<Result>> flown; };
+    static std::list<Set>& Sets(){static std::list<Set> sets;return sets;}
+    Set* set_=nullptr;
+    std::size_t next_=0;
+};
 
 // The logged hails (EDF6VehicleCrew.log, 2026-10-09).
 int Logged(){
@@ -252,28 +287,34 @@ bool Recovers(const pjet::Perf& k,Jet j){
 // of them must actually land (a law that never descends would not crash either): 9 in 10 of this kind's (before the
 // split: of all the kinds' together; every kind lands all 1296). Only the states its airframe can pull out of
 // (Recovers): the others are counted and shown, never flown.
-int Sweep(const pjet::Perf& k){
+int Sweep(const pjet::Perf& wing){
+    const pjet::Perf k=Flying(wing);
+    Flights flights("sweep",k);
     const float touch[3]={0,0,0};
     int flown=0,landed=0,gaveUpShown=0,kindFails=0,beyond=0;
     for(float y:{250.0f,500.0f,800.0f})for(float sp:{k.minAir+20.0f,0.5f*(k.minAir+k.top),k.top-10.0f})
     for(float climb:{-20.0f,0.0f,30.0f})for(float bank:{0.0f,90.0f,175.0f})for(int bearing=0;bearing<4;++bearing)for(int head=0;head<4;++head) {
         const float a=bearing*kPi/2.0f;
         const Jet s=Start(std::sin(a)*1500.0f,y,std::cos(a)*1500.0f,sp,climb,head*90.0f+20.0f,bank);
-        if(!Recovers(k,s)){++beyond;continue;}
-        const Result r=Hail(k,s,touch,0.0f,Law::production);
+        const std::optional<Result> hail=flights.Next([&]() -> std::optional<Result> {
+            if(!Recovers(k,s))return std::nullopt;
+            return Hail(k,s,touch,0.0f,Law::production);
+        });
+        if(!hail){++beyond;continue;}
+        const Result& r=*hail;
         ++flown;
         if(r.end==End::landed)++landed;
         else if(r.end==End::gaveUp && trace && gaveUpShown++<6)std::printf("  gave up: %s y %.0f speed %.0f climb %.0f bank %.0f bearing %d heading %.0f\n",
-            k.name,y,sp,climb,bank,bearing,head*90.0f+20.0f);
+            wing.name,y,sp,climb,bank,bearing,head*90.0f+20.0f);
         // Never into the ground: a hail that does not land must give up in the air (HandBack), not crash.
         if(r.end==End::crashed){
             if(kindFails++<3)std::printf("FAIL %s from (%.0f,%.0f,%.0f) %.0f m/s climb %.0f bank %.0f heading %.0f: crashed at %.1f m/s sink, %.0f m/s (phase %s)\n",
-                k.name,s.pos[0],s.pos[1],s.pos[2],sp,climb,bank,head*90.0f+20.0f,r.sink,r.speed,r.phase ? "final" : "ferry");
+                wing.name,s.pos[0],s.pos[1],s.pos[2],sp,climb,bank,head*90.0f+20.0f,r.sink,r.speed,r.phase ? "final" : "ferry");
         }
     }
     const bool lands=landed==flown;
     std::printf("%s %-12s sweep: %d crashes, %d of %d landed (%d more past its airframe's pull-out)\n",kindFails || !lands ? "FAIL" : "ok  ",
-                k.name,kindFails,landed,flown,beyond);
+                wing.name,kindFails,landed,flown,beyond);
     return kindFails+!lands;
 }
 
@@ -314,7 +355,9 @@ int Walls(){
 // One wing on a walled map: strips round its middle (12 headings), hailed from states 600 m from the middle. Where an
 // approach fits (PlanPattern) it lands, never meets the ground and never goes past a wall (there the wall turns it back);
 // where none fits the hail is refused at once.
-int OnMap(const pjet::Perf& k,const hail::Box& box){
+int OnMap(const char* part,const pjet::Perf& wing,const hail::Box& box){
+    const pjet::Perf k=Flying(wing);
+    Flights flights(part,k);
     int planned=0,down=0,out=0,crashed=0,cases=0;float worst=-1e9f;
     for(int h=0;h<12;++h)for(float tx:{-400.0f,0.0f,400.0f}) {
         const float touch2[3]={tx,0,tx*0.5f},head=h*30.0f;
@@ -323,7 +366,7 @@ int OnMap(const pjet::Perf& k,const hail::Box& box){
         ++planned;
         for(float y:{250.0f,500.0f})for(float bank:{0.0f,90.0f})for(int bearing=0;bearing<4;++bearing)for(int hd=0;hd<4;++hd) {
             const float a=bearing*kPi/2.0f;
-            const Result r=Hail(k,Start(std::sin(a)*600.0f,y,std::cos(a)*600.0f,0.5f*(k.minAir+k.top),0.0f,hd*90.0f+20.0f,bank),touch2,head,Law::production,box);
+            const Result r=*flights.Next([&]{return std::optional<Result>(Hail(k,Start(std::sin(a)*600.0f,y,std::cos(a)*600.0f,0.5f*(k.minAir+k.top),0.0f,hd*90.0f+20.0f,bank),touch2,head,Law::production,box));});
             ++cases;down+=r.end==End::landed;crashed+=r.end==End::crashed;
             if(r.beyond>worst)worst=r.beyond;
             if(r.beyond>0.0f)++out;
@@ -344,12 +387,15 @@ int OnMap(const pjet::Perf& k,const hail::Box& box){
     }
     const bool ok=planned>=minimum && !crashed && !out && down==cases;
     std::printf("%s %-12s (turns of %.0f m at %.0f m/s) on a +-%.0f map: %d of 36 strips fit, %d of %d hails landed, %d crashed, %d went past a wall (furthest %.0f m)\n",
-                ok ? "ok  " : "FAIL",k.name,FerryRadius(k),FerrySpeed(k),box.hi[0],planned,down,cases,crashed,out,worst);
+                ok ? "ok  " : "FAIL",wing.name,FerryRadius(k),FerrySpeed(k),box.hi[0],planned,down,cases,crashed,out,worst);
     return !ok;
 }
 
 // Runs the unit `name` ("logged", "walls", "sweep:<kind>", "map1600:<kind>", "map4000:<kind>"); -1: no such unit.
+// "selfcheck:fail" / "selfcheck:die" (not in --list): a unit that misses, one that dies (tests/hail_glide_shard_test.py).
 int Run(const char* name){
+    if(std::strcmp(name,"selfcheck:fail")==0)return 1;
+    if(std::strcmp(name,"selfcheck:die")==0){std::fprintf(stderr,"the reason it died\n");std::abort();}
     if(std::strcmp(name,"logged")==0)return Logged();
     if(std::strcmp(name,"walls")==0)return Walls();
     const char* colon=std::strchr(name,':');
@@ -358,15 +404,82 @@ int Run(const char* name){
     if(!k)return -1;
     const std::size_t n=(std::size_t)(colon-name);
     if(n==5 && std::strncmp(name,"sweep",n)==0)return Sweep(*k);
-    if(n==7 && std::strncmp(name,"map1600",n)==0)return OnMap(*k,kWalls);
-    if(n==7 && std::strncmp(name,"map4000",n)==0)return OnMap(*k,kBig);
+    if(n==7 && std::strncmp(name,"map1600",n)==0)return OnMap("map1600",*k,kWalls);
+    if(n==7 && std::strncmp(name,"map4000",n)==0)return OnMap("map4000",*k,kBig);
     return -1;
+}
+
+// The unit running, for Died.
+const char* running="";
+// A unit that dies (an assert, an access violation) is named before the check ends.
+void Died(int sig){
+    std::fflush(stdout);
+    std::fprintf(stderr,"FAIL %s: died (signal %d)\n",running,sig);
+    std::fflush(stderr);
+    std::_Exit(3);
+}
+// Runs `units` in order; the failures, and what failed said last.
+int RunAll(const std::vector<std::string>& units){
+    int fails=0;std::string failed;
+    for(const auto& u:units) {
+        running=u.c_str();
+        const int f=Run(running);
+        if(f<0)std::printf("FAIL no unit %s (--list)\n",running);
+        if(f){fails+=f<0 ? 1 : f;failed+=" "+u;}
+        std::fflush(stdout);   // in order with a later unit's stderr
+    }
+    if(fails)std::printf("FAILED units:%s\n",failed.c_str());
+    return fails;
+}
+
+// The hails a unit flies, about: the time it takes.
+int Hails(const std::string& unit){
+    const std::size_t colon=unit.find(':');
+    if(colon==std::string::npos)return 1;
+    if(unit.compare(0,colon,"sweep")==0)return 3*3*3*3*4*4;
+    const pjet::Perf& k=*Kind(unit.c_str()+colon+1);
+    const hail::Box& box=unit.compare(0,colon,"map1600")==0 ? kWalls : kBig;
+    int planned=0;
+    for(int h=0;h<12;++h)for(float tx:{-400.0f,0.0f,400.0f}) {
+        const float touch[3]={tx,0,tx*0.5f},head=h*30.0f,d[3]={std::sin(head*kPi/180.0f),0.0f,std::cos(head*kPi/180.0f)};
+        planned+=hail::PlanPattern(touch,d,FerryRadius(k),box).ok;
+    }
+    return 1+planned*2*2*4*4;
+}
+// The units of part `shard` of `count`: every unit in one part, the units of one flight (Flights) in the same one, the
+// parts about equally long (the longest group first, each to the part with the least so far). Without a unit's result in
+// it, so each part works out the same split.
+std::vector<std::string> Shard(const std::vector<std::string>& units,int shard,int count){
+    struct Group { std::string part; const pjet::Perf* k; int hails; std::vector<std::size_t> units; };
+    std::vector<Group> groups;
+    for(std::size_t i=0;i<units.size();++i) {
+        const std::size_t colon=units[i].find(':');
+        const std::string part=units[i].substr(0,colon);
+        const pjet::Perf* k=colon==std::string::npos ? nullptr : Kind(units[i].c_str()+colon+1);
+        const auto same=std::find_if(groups.begin(),groups.end(),[&](const Group& g){return k && g.k && g.part==part && SameFlight(*g.k,*k);});
+        if(same!=groups.end())same->units.push_back(i);
+        else groups.push_back({part,k,Hails(units[i]),{i}});
+    }
+    std::stable_sort(groups.begin(),groups.end(),[](const Group& a,const Group& b){return a.hails>b.hails;});
+    std::vector<int> load(count);
+    std::vector<std::size_t> mine;
+    for(const auto& g:groups) {
+        const auto least=std::min_element(load.begin(),load.end());
+        *least+=g.hails;
+        if(least-load.begin()==shard)mine.insert(mine.end(),g.units.begin(),g.units.end());
+    }
+    std::sort(mine.begin(),mine.end());
+    std::vector<std::string> out;
+    for(const std::size_t i:mine)out.push_back(units[i]);
+    return out;
 }
 }  // namespace
 
-// hail_glide_check [--trace] [UNIT...]: the named units (none: all of them, in order); --list: the units' names;
+// hail_glide_check [--trace] [UNIT...]: the named units (none: all of them, in order); --shard I/N: part I (0..N-1) of
+// N of them; --list: the units' names (with --shard, the part's);
 // KIND Y SPEED CLIMB BANK BEARING HEADING: one production hail traced.
 int main(int argc,char** argv){
+    std::signal(SIGABRT,Died);std::signal(SIGSEGV,Died);std::signal(SIGFPE,Died);std::signal(SIGILL,Died);
     if(argc>7) {   // one case traced: kind y speed climb bank bearing(0-3) heading
         trace=true;
         for(const auto& b:pjet::kBoardable)if(std::strcmp(b.perf.name,argv[1])==0) {
@@ -386,24 +499,25 @@ int main(int argc,char** argv){
         for(const auto& b:pjet::kBoardable)
             if(b.frame==pjet::Airframe::wing)names.push_back(std::string(part)+":"+b.perf.name);
     }
-    bool list=false;int asked=0;
+    bool list=false;int shard=0,count=0;
+    std::vector<std::string> asked;
     for(int i=1;i<argc;++i) {
         if(std::strcmp(argv[i],"--list")==0)list=true;
         else if(std::strcmp(argv[i],"--trace")==0)trace=true;
-        else ++asked;
-    }
-    if(list){for(const auto& n:names)std::printf("%s\n",n.c_str());return 0;}
-    int fails=0;
-    if(asked) {
-        for(int i=1;i<argc;++i) {
-            if(argv[i][0]=='-')continue;
-            const int f=Run(argv[i]);
-            if(f<0){std::printf("FAIL no unit %s (--list)\n",argv[i]);++fails;}
-            else fails+=f;
+        else if(std::strcmp(argv[i],"--shard")==0) {
+            char end=0;
+            if(++i>=argc || sscanf_s(argv[i],"%d/%d%c",&shard,&count,&end,1u)!=2 || shard<0 || shard>=count) {
+                std::printf("FAIL --shard I/N: I must be 0..N-1\n");
+                return 2;
+            }
         }
-    } else {
-        for(const auto& n:names)fails+=Run(n.c_str());
+        else asked.emplace_back(argv[i]);
     }
+    if(count && !asked.empty()){std::printf("FAIL --shard I/N takes no unit\n");return 2;}
+    const std::vector<std::string> mine=!asked.empty() ? asked : count ? Shard(names,shard,count) : names;
+    if(list){for(const auto& n:mine)std::printf("%s\n",n.c_str());return 0;}
+    if(count)std::printf("shard %d/%d: %zu of %zu units\n",shard,count,mine.size(),names.size());
+    const int fails=RunAll(mine);
     std::printf(fails ? "hail_glide_check: %d FAILED\n" : "hail_glide_check: all passed\n",fails);
     return fails ? 1 : 0;
 }

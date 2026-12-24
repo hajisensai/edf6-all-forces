@@ -5341,12 +5341,9 @@
     "plugin-native",
     "plugin-net",
     "plugin-support",
-    "pylib-model",
-    "test-data"
+    "tools-misc"
    ],
-   "scripts": [
-    "tests/hail_glide_shard.py"
-   ]
+   "scripts": []
   },
   "hail_glide_1": {
    "labels": [
@@ -5356,12 +5353,9 @@
     "plugin-native",
     "plugin-net",
     "plugin-support",
-    "pylib-model",
-    "test-data"
+    "tools-misc"
    ],
-   "scripts": [
-    "tests/hail_glide_shard.py"
-   ]
+   "scripts": []
   },
   "hail_glide_2": {
    "labels": [
@@ -5371,12 +5365,9 @@
     "plugin-native",
     "plugin-net",
     "plugin-support",
-    "pylib-model",
-    "test-data"
+    "tools-misc"
    ],
-   "scripts": [
-    "tests/hail_glide_shard.py"
-   ]
+   "scripts": []
   },
   "hail_glide_3": {
    "labels": [
@@ -5386,12 +5377,9 @@
     "plugin-native",
     "plugin-net",
     "plugin-support",
-    "pylib-model",
-    "test-data"
+    "tools-misc"
    ],
-   "scripts": [
-    "tests/hail_glide_shard.py"
-   ]
+   "scripts": []
   },
   "hail_glide_shard_test": {
    "labels": [
@@ -5401,11 +5389,10 @@
     "plugin-native",
     "plugin-net",
     "plugin-support",
-    "pylib-model",
-    "test-data"
+    "test-data",
+    "tools-misc"
    ],
    "scripts": [
-    "tests/hail_glide_shard.py",
     "tests/hail_glide_shard_test.py"
    ]
   },
