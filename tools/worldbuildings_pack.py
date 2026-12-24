@@ -113,7 +113,7 @@ def make(place: str, plan: bytes, woods: bytes, donor_mad: bytes, donor_mac: byt
     p = building_plan.load(plan)
     if p.place.upper() != place:
         raise ValueError(f'{place}: the plan is {p.place}\'s')
-    table = building_plan.load_woods(woods)
+    table = worldsurface_trees.with_trunks(building_plan.load_woods(woods))
     files: dict[str, bytes] = {}
     if p.placed:
         res = building_plan.build(p, donor_mad)

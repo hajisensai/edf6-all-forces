@@ -3843,7 +3843,7 @@ void ResetStreamWorld() noexcept {
     DeliverStates();
 }
 
-// The autopilot's `probe streamworld aistep` (aistep_probe_logic.h), on any map, alone only. The soldier is kept alive, or its death would
+// The autopilot's `probe streamworld aistep` (aistep_probe_logic.h), alone only, and not on a streamed map: its origin moves, and the places here would not. The soldier is kept alive, or its death would
 // end the mission; what the others do is the game's.
 struct AiStepRun { bool on=false; ULONGLONG since=0; float home[3]{},to[3]{}; aistep::Most most; } aiStep;
 std::atomic<bool> aiStepAsked{false};
@@ -3892,6 +3892,7 @@ void AiStepTick() noexcept {
     if(!begin && !aiStep.on)return;
     const auto stop=[](const char* why){aiStep.on=false;Log("AISTEP stop: %s",why);};
     if(InSession() || !h || h[kDead] || PlayerVehicle(h)){stop("no player on foot, or in a room");return;}
+    if(livePhase){stop("a streamed map");return;}
     const ULONGLONG now=GameMs();
     if(begin) {
         aiStep=AiStepRun{};

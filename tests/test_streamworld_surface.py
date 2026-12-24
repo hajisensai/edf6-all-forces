@@ -7,6 +7,7 @@ A made-up place: hills, a lake and a river from OpenStreetMap shapes, a sea and 
 crossing roads, a bridge, a wood with a house in it."""
 from __future__ import annotations
 
+import json
 import math
 import os
 import subprocess
@@ -394,6 +395,16 @@ class Place(unittest.TestCase):
         # every trunk read back of the table (what a mission's points keep clear of), a clump's not one at its middle
         self.assertEqual(sorted(wt.trunks(table)), sorted((x, z) for t in self.trees() for x, z, _ in ws.trees_of(t)))
         self.assertGreater(len(wt.trunks(table)), len(ids))
+        # the model pack's table has no trunks of its own: the installer adds them, the ones the trees stand on
+        kept = json.loads(json.dumps(table))
+        small = [m for m in kept['models'].values() if m.get('small')]
+        self.assertTrue(small and not any('trunks' in m for m in small))
+        full = wt.with_trunks(kept)
+        for blk in kept['blocks']:
+            for o in blk['objects']:
+                self.assertTrue(spb._stems(o['model'], full['models'][o['model']]))
+        next(iter(small))['size'] = [1.0, 1.0, 1.0]
+        self.assertRaises(ValueError, wt.with_trunks, kept)
         self.assertEqual(sorted(m for g in table['far'] for m in g['members']), sorted(ids))
         self.assertTrue(all(len(g['members']) <= 64 for g in table['far']))
         for g in table['far']:

@@ -10,6 +10,7 @@ and `merged` puts a place's buildings and trees into the one .PROPS a map has.
 """
 from __future__ import annotations
 
+import json
 import math
 from functools import lru_cache
 from types import SimpleNamespace
@@ -260,7 +261,6 @@ def model_rows() -> dict[str, dict]:
         stem, size = stem_of(kind, slope), size_of(kind, slope)
         ps = building_hk.part_stem(stem, 0)
         out[stem] = {'pack': TREES_PACK, 'lod': '', 'structure': None, 'size': size, 'small': True,
-                     'trunks': [[f[0], f[2], SIZES[k][1]] for f, k in members(kind, slope)],
                      'parts': [{'mdb': f'{ps}.mdb', 'hkt': f'{ps}.hkt', 'hk_mdb': f'{ps}_hk.mdb', 'hk_hkt': f'{ps}_hk.hkt',
                                 'y0': 0.0, 'y1': size[1]}]}
     return out
@@ -340,6 +340,20 @@ def place_woods(place: str, trees: list[ws.Tree], height, donor_mad: bytes,  # n
              'packs': sorted({TREES_PACK, *(p.name for p in packs)}), 'models': models,
              'blocks': [{'cx': cx, 'cz': cz, 'objects': rows} for (cx, cz), rows in sorted(blocks.items())], 'far': far}
     return packs, table
+
+
+def with_trunks(table: dict) -> dict:
+    """A .WOODS table with each near model's trunks (x, z, radius in its frame). The model pack's tables have no such field: the
+    shapes are this file's, so the trunks are too, and a row that is not this file's own is refused."""
+    of = {stem_of(kind, slope): (kind, slope) for kind, slope in variants()}
+    own = json.loads(json.dumps(model_rows()))
+    models = dict(table['models'])
+    for stem, row in models.items():
+        if row.get('small'):
+            if json.loads(json.dumps(row)) != own.get(stem):
+                raise ValueError(f'model {stem}: not the trees of this version')
+            models[stem] = {**row, 'trunks': [[f[0], f[2], SIZES[k][1]] for f, k in members(*of[stem])]}
+    return {**table, 'models': models}
 
 
 def trunks(table: dict) -> list[tuple[float, float]]:

@@ -813,10 +813,15 @@ src/streamworld_props.cpp	Landed	x,z	world	玩家落点、前瞻段、步行者�
 src/streamworld_props.cpp	Lead	x,z,ax,az	world	玩家落点、前瞻段、步行者和离开点都按世界坐标（double）存
 src/streamworld_props.cpp	OnFoot	x,y,z	world	玩家落点、前瞻段、步行者和离开点都按世界坐标（double）存
 src/streamworld_props.cpp	Leaving	x,z	world	玩家落点、前瞻段、步行者和离开点都按世界坐标（double）存
+src/streamworld.cpp	AiStepRun	home,to	mission	aistep 探针只在非流式地图上跑（流式地图当场停），那里原点不动
+src/streamworld.cpp	-	aiStepTo	mission	同上，命令行给的目的地
 src/streamworld_props.cpp	RoomRun	x,y,z	world	room 探针选中的楼占地中心，世界坐标（double）；放人时减当时的原点
 src/streamworld_props.cpp	RoomRun	wx,wz	world	放开楼那一刻人站的世界坐标，只和 StreamBody 的世界坐标比
 src/streamworld_props_logic.h	Prop	x,dy,z	world	建筑表里的静态世界坐标，用时减当前原点
 src/streamworld_props_logic.h	Far	x,dy,z	world	建筑表里的静态世界坐标，用时减当前原点
+src/streamworld_props_logic.h	Shape	hx,hz,r	vector	要让位的那个人 / 车的半宽和间隙，是尺寸
+src/streamworld_props_logic.h	GrownBox	x,z,c,s,hu,hv,r	frame	找出口时当场算的占地盒，返回前就用完
+src/streamworld_props_logic.h	Exit	x,z,d	frame	找出口时当场排的候选点，返回前就用完
 src/streamworld_props_logic.h	Place	pos	scratch	拼片段的入参，写进片段后即弃；片段记录里那份由 streamworld_props.cpp 钩子平移
 src/streamworld_props_logic.h	Motion	x,z,vx,vz	world	玩家世界坐标轨迹；vx/vz 是速度
 src/streamworld_props_logic.h	Footprint	x,z,yaw,lo,hi,foot,top	world	建筑外形在世界坐标里的矩形，现算后与世界坐标的步行者比较
