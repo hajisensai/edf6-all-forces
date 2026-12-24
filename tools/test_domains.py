@@ -33,8 +33,12 @@ labels no test: a change to one selects the tests that run or import that file, 
 from __future__ import annotations
 
 import ast
+import collections
+import contextlib
 import dis
 import fnmatch
+import functools
+import gc
 import json
 import os
 import re
@@ -185,9 +189,103 @@ def _plain(dep: str) -> str:
     return dep[1:] if dep.startswith(TEXT) else dep
 
 
-def _runs(tree: ast.AST) -> bool:
-    return any(isinstance(n, ast.Name) and n.id in RUNS or isinstance(n, ast.Attribute) and n.attr in RUNS
-               or isinstance(n, ast.alias) and n.name.split('.')[-1] in RUNS for n in ast.walk(tree))
+@contextlib.contextmanager
+def _no_gc():
+    """The cyclic collector off: a parsed file is hundreds of thousands of objects, all live till it is done with, and
+    each collection they trigger goes through them all for nothing."""
+    on = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if on:
+            gc.enable()
+
+
+def _nodes(tree: ast.AST) -> dict[type, list[ast.AST]]:
+    """Every node of a parsed file (ast.walk's) by its class, but the ones with nothing in them (Load(), Add()): a
+    file's analysis walks its tree this once and reads everything off the lists."""
+    todo = [tree]
+    by: dict[type, list[ast.AST]] = collections.defaultdict(list)
+    for n in todo:   # grows as it goes
+        by[n.__class__].append(n)
+        for v in n.__dict__.values():
+            if v.__class__ is list:
+                todo += [x for x in v if isinstance(x, ast.AST)]
+            elif isinstance(v, ast.AST) and v._fields:
+                todo.append(v)
+    return by
+
+
+class PyFile:
+    """What a Python file's text says, whatever the repository around it: all the analysis needs of the file, read off
+    one parse of it (Repo.py_file keeps it). A file that does not parse raises."""
+
+    @_no_gc()
+    def __init__(self, path: str) -> None:
+        with open(path, 'rb') as f:
+            nodes = _nodes(ast.parse(f.read()))
+        self.imports = [a.name for n in nodes[ast.Import] for a in n.names]             # import a.b
+        self.froms = [(n.module, [a.name for a in n.names]) for n in nodes[ast.ImportFrom]   # from a.b import c, d
+                      if n.module and not n.level]
+        self.heads: list[str] = []                         # import_module('cockpit_fits_' + family): 'cockpit_fits_'
+        for n in nodes[ast.Call]:
+            if n.args and (isinstance(n.func, ast.Attribute) and n.func.attr == 'import_module'
+                           or isinstance(n.func, ast.Name) and n.func.id in ('import_module', '__import__')):
+                arg = n.args[0]
+                head = None
+                if isinstance(arg, ast.BinOp) and isinstance(arg.left, ast.Constant):
+                    head = arg.left.value
+                elif isinstance(arg, ast.JoinedStr) and arg.values and isinstance(arg.values[0], ast.Constant):
+                    head = arg.values[0].value
+                if isinstance(head, str):
+                    self.heads.append(head)
+        self.strings = _strings(nodes)
+        names = {n.id for n in nodes[ast.Name]} | {n.attr for n in nodes[ast.Attribute]}   # it uses
+        tails = {n.name.split('.')[-1] for n in nodes[ast.alias]}                          # it imports
+        self.runs = not RUNS.isdisjoint(names | tails)     # it has a name that can run another file
+        self.scans = not SCANS.isdisjoint(names)           # it has a name that lists a folder
+        # whether blind_scans can find anything in it: a call that lists a folder or runs a shell needs one of these
+        # names, a git listing one of these words
+        text = '\n'.join(self.strings)
+        self.may_list = not _LIST_NAMES.isdisjoint(names | tails) or any(w in text for w in _GIT_WORDS)
+
+
+def _strings(nodes: dict[type, list[ast.AST]]) -> set[str]:
+    """The strings among a file's `nodes` (_nodes); the constant pieces of a path join (os.path.join(HERE, '..',
+    'testhub', 'src'), ROOT / 'tests' / 'data' / name) as one path ('../testhub/src', 'tests/data'), not as loose
+    words: a bare 'src' alone is all of src/, inside a join it is the folder it is in."""
+    used: set[int] = set()
+    out: set[str] = set()
+
+    def run(parts: list[ast.AST]) -> None:
+        seg: list[str] = []
+        for x in parts + [None]:
+            if isinstance(x, ast.Constant) and isinstance(x.value, str):
+                seg.append(x.value.replace('\\', '/').strip('/') or '.')
+                used.add(id(x))
+            else:
+                if seg:
+                    out.add('/'.join(seg))
+                seg = []
+
+    for n in nodes[ast.Call]:
+        f = n.func
+        name = f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else ''
+        if name in ('join', 'Path', 'PurePath', 'PureWindowsPath', 'joinpath'):
+            run(list(n.args))
+    for n in nodes[ast.BinOp]:   # the outermost of a chain first
+        if isinstance(n.op, ast.Div) and id(n) not in used:
+            chain: list[ast.AST] = []
+            x: ast.AST = n
+            while isinstance(x, ast.BinOp) and isinstance(x.op, ast.Div):
+                used.add(id(x))
+                chain.insert(0, x.right)
+                x = x.left
+            chain.insert(0, x)
+            run(chain)
+    out.update(n.value for n in nodes[ast.Constant] if isinstance(n.value, str) and id(n) not in used)
+    return out
 
 
 def _match(pattern: str, path: str) -> bool:
@@ -254,7 +352,9 @@ class Repo:
         self._cpp: dict[str, list[str]] | None = None
         self._cpp_file: dict[str, tuple[list[str], set[str]]] = {}
         self._strs: dict[tuple[str, str], frozenset[str]] = {}
-        self._runs: dict[str, bool] = {}
+        self._py: dict[str, PyFile | None] = {}
+        self._blind: dict[str, list[tuple[str, int, str]]] = {}
+        self._selftest: dict[str, tuple[set[str], set[str]]] | None = None   # selftest_deps
         # {C++ target: the repository files it compiles} (cpp_files(build, static=True): the #include closure, the
         # same on a build of any age): a C++ test's labels. test_deps fills it; empty, every plugin domain.
         self.compiles: dict[str, set[str]] = {}
@@ -274,10 +374,10 @@ class Repo:
         if s in self.modules and '_' in s:   # a module named by a string: importlib, a generator table, a subprocess
             out.update(BYNAME + m for m in self.modules[s])   # (not 'check' / 'build': plain words far more often)
         low = s.lower()
-        for t in self.targets:
-            tl = t.lower()
-            if low == tl or tl + '.exe' in low or tl + '.dll' in low:
-                out.add(CPP + tl)
+        if low in self.target_names:
+            out.add(CPP + low)
+        if '.exe' in low or '.dll' in low:
+            out.update(CPP + t for t in self.target_names if t + '.exe' in low or t + '.dll' in low)
         exe_base = os.path.basename(low.replace('\\', '/'))
         if exe_base.endswith('.exe') and exe_base not in ('.exe', '*.exe') and not exe_base.startswith('edf'):
             out.update('@' + d for d in NATIVE)
@@ -316,43 +416,23 @@ class Repo:
         return out
 
     # --- Python
-    @staticmethod
-    def _strings(tree: ast.AST) -> list[str]:
-        """The strings in `tree`; the constant pieces of a path join (os.path.join(HERE, '..', 'testhub', 'src'),
-        ROOT / 'tests' / 'data' / name) as one path ('../testhub/src', 'tests/data'), not as loose words: a bare
-        'src' alone is all of src/, inside a join it is the folder it is in."""
-        used: set[int] = set()
-        out: list[str] = []
+    def py_file(self, path: str) -> PyFile | None:
+        """What the Python file `path` says, parsed once; None: it cannot be read or parsed."""
+        if path not in self._py:
+            try:
+                self._py[path] = PyFile(os.path.join(ROOT, path))
+            except (OSError, SyntaxError, ValueError):
+                self._py[path] = None
+        return self._py[path]
 
-        def run(parts: list[ast.AST]) -> None:
-            seg: list[str] = []
-            for x in parts + [None]:
-                if isinstance(x, ast.Constant) and isinstance(x.value, str):
-                    seg.append(x.value.replace('\\', '/').strip('/') or '.')
-                    used.add(id(x))
-                else:
-                    if seg:
-                        out.append('/'.join(seg))
-                    seg = []
-
-        for n in ast.walk(tree):
-            if isinstance(n, ast.Call):
-                f = n.func
-                name = f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else ''
-                if name in ('join', 'Path', 'PurePath', 'PureWindowsPath', 'joinpath'):
-                    run(list(n.args))
-            elif isinstance(n, ast.BinOp) and isinstance(n.op, ast.Div) and id(n) not in used:
-                chain: list[ast.AST] = []
-                x: ast.AST = n
-                while isinstance(x, ast.BinOp) and isinstance(x.op, ast.Div):
-                    used.add(id(x))
-                    chain.insert(0, x.right)
-                    x = x.left
-                chain.insert(0, x)
-                run(chain)
-        out += [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)
-                and id(n) not in used]
-        return out
+    def blind_scans(self, path: str) -> list[tuple[str, int, str]]:
+        """blind_scans of the repository's Python file `path`, looked for once, and only in a file that has a name or
+        a word such a listing needs (PyFile.may_list)."""
+        if path not in self._blind:
+            py = self.py_file(path)
+            self._blind[path] = blind_scans(os.path.join(ROOT, path), set(self.modules)) \
+                if py is None or py.may_list else []
+        return self._blind[path]
 
     def py_direct(self, path: str) -> set[str]:
         """A Python file's own dependencies: the local modules it imports and the paths its strings name."""
@@ -360,33 +440,20 @@ class Repo:
             return self._direct[path]
         out: set[str] = set()
         self._direct[path] = out
-        try:
-            with open(os.path.join(ROOT, path), 'rb') as f:
-                tree = ast.parse(f.read())
-        except (OSError, SyntaxError, ValueError):
+        py = self.py_file(path)
+        if py is None:
             return out
         base = os.path.dirname(path)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for a in node.names:
-                    out.update(self.modules.get(a.name.split('.')[0], ()) or self.unresolved(a.name))
-            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
-                out.update(self.modules.get(node.module.split('.')[0], ()) or self.unresolved(node.module))
-                for a in node.names:   # from package import module
-                    out.update(self.modules.get(a.name, ()))
-            elif isinstance(node, ast.Call) and node.args and (
-                    isinstance(node.func, ast.Attribute) and node.func.attr == 'import_module'
-                    or isinstance(node.func, ast.Name) and node.func.id in ('import_module', '__import__')):
-                arg = node.args[0]
-                head = None
-                if isinstance(arg, ast.BinOp) and isinstance(arg.left, ast.Constant):
-                    head = arg.left.value
-                elif isinstance(arg, ast.JoinedStr) and arg.values and isinstance(arg.values[0], ast.Constant):
-                    head = arg.values[0].value
-                if isinstance(head, str):   # importlib.import_module('cockpit_fits_' + family): every such module
-                    for m, files in self.modules.items():
-                        if m.startswith(head):
-                            out.update(files)
+        for name in py.imports:
+            out.update(self.modules.get(name.split('.')[0], ()) or self.unresolved(name))
+        for module, names in py.froms:
+            out.update(self.modules.get(module.split('.')[0], ()) or self.unresolved(module))
+            for name in names:   # from package import module
+                out.update(self.modules.get(name, ()))
+        for head in py.heads:   # importlib.import_module('cockpit_fits_' + family): every such module
+            for m, files in self.modules.items():
+                if m.startswith(head):
+                    out.update(files)
         if path == 'pylib/buildcache.py':
             # Follow exactly the registered generators. Standalone tools also use the make_ prefix,
             # but importing them here would give every cached model the optional deployer's DLLs.
@@ -399,12 +466,11 @@ class Repo:
             out |= self.declared(path)
         imported = set(out)
         named: set[str] = set()
-        for s in self._strings(tree):
+        for s in py.strings:
             named |= self.string_deps(s, base)
         out |= self.resolve(named, imported, self.runs_file(path),
                             self.runs_file(path) or any(self.runs_file(m) for m in imported if m.endswith('.py')))
-        if any(isinstance(n, ast.Attribute) and n.attr in SCANS or isinstance(n, ast.Name) and n.id in SCANS
-               for n in ast.walk(tree)):
+        if py.scans:
             out |= whole(out)
         if os.path.basename(path).startswith('gen_'):
             # a generator writes the C++ it names (src/calls.inc) from Python data, it does not read it; check.py's gen
@@ -454,13 +520,8 @@ class Repo:
 
     def runs_file(self, path: str) -> bool:
         """Whether a Python file has a name that can run another one (RUNS)."""
-        if path not in self._runs:
-            try:
-                with open(os.path.join(ROOT, path), 'rb') as f:
-                    self._runs[path] = _runs(ast.parse(f.read()))
-            except (OSError, SyntaxError, ValueError):
-                self._runs[path] = True
-        return self._runs[path]
+        py = self.py_file(path)
+        return py is None or py.runs
 
     # --- C++
     def cpp_deps(self, target: str) -> set[str]:
@@ -505,8 +566,12 @@ class Repo:
                         for s in inc.findall(text)]
                 names: set[str] = set()
                 for s in set(lit.findall(text)):
-                    if '/' in s or s in self.top or os.path.isdir(os.path.join(ROOT, os.path.dirname(f), s)):
-                        names |= {d for d in self.string_deps(s, os.path.dirname(f)) if not d.endswith('.py')}
+                    # the disk is asked last, only of a string naming something in the repository: asked of every one, it was
+                    # 30,000 times, some of them drives ('E: switched') and servers ('\\\\server\\X.SGO') to wait for
+                    named = {d for d in self.string_deps(s, os.path.dirname(f)) if not d.endswith('.py')}
+                    if named and ('/' in s or s in self.top
+                                  or os.path.isdir(os.path.join(ROOT, os.path.dirname(f), s))):
+                        names |= named
                 self._cpp_file[f] = (incs, names)
             incs, names = self._cpp_file[f]
             todo.extend(incs)
@@ -713,7 +778,13 @@ def ctest_deps(repo: Repo, test: dict, build: str) -> set[str]:
 def selftest_deps(repo: Repo) -> dict[str, tuple[set[str], set[str]]]:
     """Each selftest test's dependencies (tools/selftest.py, and what is reachable from its function) and the names of
     selftest.py's own globals it reaches (its function, the helpers and tables it uses): a change to tools/selftest.py
-    inside one of them selects the tests that reach it, not every selftest test."""
+    inside one of them selects the tests that reach it, not every selftest test. Found once per Repo."""
+    if repo._selftest is None:
+        repo._selftest = _selftest_deps(repo)
+    return repo._selftest
+
+
+def _selftest_deps(repo: Repo) -> dict[str, tuple[set[str], set[str]]]:
     import selftest   # noqa: E402  (sets its own sys.path)
     tools_dir = 'tools'
     mod_files = {}
@@ -722,6 +793,21 @@ def selftest_deps(repo: Repo) -> dict[str, tuple[set[str], set[str]]]:
         r = _rel(f, os.path.join(ROOT, 'build')) if f else None
         if r and not r.startswith('@'):
             mod_files[name] = r
+
+    # a code object's id -> the modules it imports, the globals it loads, itself (kept, so its id stays its own)
+    loads: dict[int, tuple[set[str], set[str], types.CodeType]] = {}
+
+    def loaded(code: types.CodeType) -> tuple[set[str], set[str], types.CodeType]:
+        """Read off its bytecode once, not once for each test reaching it."""
+        got = loads.get(id(code))
+        if got is None:
+            got = loads[id(code)] = (set(), set(), code)
+            for ins in dis.get_instructions(code):
+                if ins.opname == 'IMPORT_NAME' and isinstance(ins.argval, str):
+                    got[0].add(ins.argval.split('.')[0])
+                elif ins.opname in ('LOAD_GLOBAL', 'LOAD_NAME', 'STORE_GLOBAL'):
+                    got[1].add(str(ins.argval).replace(' + NULL', '').replace('NULL + ', ''))
+        return got
 
     def code_deps(code: types.CodeType, glb: dict, seen: set, out: set) -> None:
         if id(code) in seen:
@@ -740,11 +826,11 @@ def selftest_deps(repo: Repo) -> dict[str, tuple[set[str], set[str]]]:
                 code_deps(c, glb, seen, out)
             elif isinstance(c, (tuple, frozenset)):
                 value_deps(c, glb, seen, out, 0)
-        for ins in dis.get_instructions(code):
-            if ins.opname == 'IMPORT_NAME' and isinstance(ins.argval, str):
-                out.update(repo.modules.get(ins.argval.split('.')[0], ()))
-            elif ins.opname in ('LOAD_GLOBAL', 'LOAD_NAME', 'STORE_GLOBAL') and glb is selftest.__dict__:
-                uses.add(str(ins.argval).replace(' + NULL', '').replace('NULL + ', ''))
+        imports, names, _ = loaded(code)
+        for m in imports:
+            out.update(repo.modules.get(m, ()))
+        if glb is selftest.__dict__:
+            uses.update(names)
         for n in code.co_names:   # globals and attribute names alike: more than it needs, never less
             if n in glb:
                 value_deps(glb[n], glb, seen, out, 0)
@@ -826,6 +912,10 @@ def selftest_deps(repo: Repo) -> dict[str, tuple[set[str], set[str]]]:
 # --- folder listings the analysis cannot see
 _LISTERS = {('os', 'listdir'), ('os', 'walk'), ('os', 'scandir'), ('glob', 'glob'), ('glob', 'iglob')}
 _SHELLS = {('os', 'popen'), ('os', 'system')}
+# What a file needs one of for blind_scans to find a listing in it (PyFile.may_list): a name _listed or _SHELLS looks
+# for, or a word of the git commands
+_LIST_NAMES = {name for _, name in _LISTERS | _SHELLS} | {'iterdir', 'rglob', 'glob'}
+_GIT_WORDS = ('ls-files', 'ls-tree', 'grep')
 # a command that lists files: git's (in one string, or as a list's items) or the shell's
 _GIT_LISTS = re.compile(r'^\s*git(\s+-\S+(\s+[^-\s]\S*)?)*\s+(ls-files|ls-tree|grep)\b')   # git -c k=v ls-files
 _SHELL_LISTS = re.compile(r'^\s*(dir|ls|find|tree|where|findstr)\b', re.IGNORECASE)
@@ -926,6 +1016,7 @@ def _binds(scope: ast.AST) -> dict[str, list[ast.AST]]:
     return out
 
 
+@_no_gc()
 def blind_scans(path: str, local_modules: set[str]) -> list[tuple[str, int, str]]:
     """The folder listings in a Python file whose folder names no folder: (its top-level function or class,
     '<module>' outside one; the line; the call). A listing of a folder built from the repository (ROOT, __file__, a
@@ -1019,7 +1110,7 @@ def blind_scan_problems(repo: Repo, labels: dict) -> list[str]:
     files = sorted({f for f in runs if f.endswith('.py') and f != 'tools/selftest.py'} | {'tools/selftest.py'})
     problems, seen = [], set()
     for f in files:
-        for fn, line, text in blind_scans(os.path.join(ROOT, f), set(repo.modules)):
+        for fn, line, text in repo.blind_scans(f):
             key = f'{f}::{fn}'
             seen.add(key)
             if key in SCANNED:
@@ -1157,6 +1248,11 @@ _FOUND: dict[str, bool] = {}
 _DIRECT: dict[tuple[str, tuple[str, ...]], list[str] | None] = {}
 
 
+@functools.cache
+def _joined(folder: str, name: str) -> str:
+    return os.path.normcase(os.path.normpath(os.path.join(folder, name)))
+
+
 def _isfile(path: str) -> bool:
     if path not in _FOUND:
         _FOUND[path] = os.path.isfile(path)
@@ -1199,7 +1295,7 @@ def _direct(path: str, dirs: tuple[str, ...]) -> list[str] | None:
             for names, where in ((quoted, (own,) + dirs), (angled, dirs)):
                 for name in names:
                     for d in where:
-                        c = os.path.normcase(os.path.normpath(os.path.join(d, name)))
+                        c = _joined(d, name)
                         if _isfile(c):
                             out.append(c)
             _DIRECT[key] = out
@@ -1265,12 +1361,17 @@ def cpp_files(build: str, static: bool = False) -> tuple[dict[str, set[str]], di
     if listing is not None and listing.returncode:
         return {}, {}
 
+    generated = os.path.normcase(os.path.normpath(build)) + os.sep
+
+    # each answered once: every object's headers are the same few thousand paths
+    @functools.cache
     def key(path: str) -> str:
         return os.path.normcase(os.path.normpath(os.path.join(build, path)))
 
+    @functools.cache
     def rel(path: str) -> str | None:   # a repository file (the build's sources), not a generated one
         k = key(path)
-        if k.startswith(os.path.normcase(os.path.normpath(build)) + os.sep) or not k.startswith(source + os.sep):
+        if k.startswith(generated) or not k.startswith(source + os.sep):
             return None
         return os.path.relpath(k, source).replace(os.sep, '/')
 
@@ -1466,9 +1567,7 @@ def cmake_effects(old: str, new: str, old_lines: set[int], new_lines: set[int],
 def generator_deps(repo: Repo, script: str) -> set[str]:
     """What a tools/gen_*.py --check depends on: its code and inputs (the closure of its script) and the C++ it writes
     and compares (the GEN_OUT paths its strings name, which py_direct leaves out of its dependencies)."""
-    with open(os.path.join(ROOT, script), 'rb') as f:
-        tree = ast.parse(f.read())
-    outs = {d for s in repo._strings(tree) for d in repo.string_deps(s, os.path.dirname(script))
+    outs = {d for s in repo.py_file(script).strings for d in repo.string_deps(s, os.path.dirname(script))
             if d.startswith(GEN_OUT)}
     return repo.closure({script}) | outs
 
