@@ -92,6 +92,12 @@ bool Landed(const Target& t) noexcept;                  // a character on the gr
 // A live character put at `feet` by its own controller, its turn kept (streamworld_props.cpp: out of a building coming up). False: not one
 // (a body, a ragdoll, a vehicle), or the code differs.
 bool PutAt(const Target& t,const float* feet) noexcept;
+// A vehicle, whoever drives it, moved by `by` (m) as it is, its turn and speed kept: a mech's walk controller put there (the setter its own
+// update clamps it with), any other's moving bodies all by the same (0x6ED6B0, what CarBase's own 0x667040 does). False: not one that can
+// be (nothing of it moves), or the code differs. Whether it may be is the caller's to ask (OnlineRunsHere, StreamBody::player).
+bool ShiftVehicle(const void* vehicle,const float* by) noexcept;
+// The box round its bodies along the game's axes: its middle and half its size (0x6E9F90). False: not a vehicle, nothing readable.
+bool VehicleBox(const void* vehicle,float* middle,float* half) noexcept;
 bool SetVelocity(const Target& t,const float* vel) noexcept;
 // SetVelocity now, or (a dying character, `settling`) once its corpse's ragdoll is on, within kSettleMs. False: gone.
 bool Launch(const Target& t,const float* vel) noexcept;

@@ -421,10 +421,11 @@ def _table(got: tuple[list[str], bool], why: tuple | list = ()) -> tuple[list[st
     return said or ['the table did not pass and gives no reason'], lines
 
 
-# who, and whether they are put out of the building's place, are in it when it is up, and when it may be up (ms since it was let: at least, at
-# most; src/streamworld_props_logic.h RoomOf, kRoomMostMs, kRoomPersonMs)
-ROOM = {'soldier': (1, 0, 0, 5000), 'tank': (0, 1, 10000, 12000), 'foot': (1, 0, 0, 5000), 'aboard': (0, 0, 15000, 45000), 'bug': (1, 0, 0, 5000)}
-ROOM_OVER = 1.5     # m at most over or under the ground once put out (a soldier's and an ant's feet; the tank's place is its body's)
+# who, and whether they are put out of the building's place, and when it may be up (ms since it was let: at least, at most;
+# src/streamworld_props_logic.h RoomOf, kRoomGoesMs, kRoomPersonMs). Nobody is in it once it is up.
+ROOM = {'soldier': (1, 0, 5000), 'tank': (1, 0, 5000), 'foot': (1, 0, 5000), 'aboard': (0, 45000, 46000), 'bug': (1, 0, 5000)}
+ROOM_OVER = 1.5     # m at most over or under the ground once moved
+ROOM_LEFT = 5       # ticks at most from the player's tank put beside the building to it being up (kRoomLeftTicks)
 
 
 def room(rows: list[str]) -> tuple[list[str], list[str]]:
@@ -432,7 +433,7 @@ def room(rows: list[str]) -> tuple[list[str], list[str]]:
     why = [r.partition('] ')[2] or r for r in rows if 'SWROOM stop' in r]
     if not any('SWROOM done' in r for r in rows):
         why.append('the five were not all gone through (no SWROOM done)')
-    for name, (out, inside, least, most) in ROOM.items():
+    for name, (out, least, most) in ROOM.items():
         p = said.get(name)
         if p is None:
             why.append(f'{name}: nothing said')
@@ -440,15 +441,19 @@ def room(rows: list[str]) -> tuple[list[str], list[str]]:
         ms, over = p.get('ms', -1), p.get('over_ground', math.nan)
         if not p.get('placed'):
             why.append(f'{name}: the building did not come up in {ms} ms')
-        elif (p.get('out'), p.get('inside')) != (out, inside):
-            why.append(f'{name}: put out {p.get("out")} (wanted {out}), in the building once it was up {p.get("inside")} (wanted {inside})')
+        elif (p.get('out'), p.get('inside')) != (out, 0):
+            why.append(f'{name}: put out {p.get("out")} (wanted {out}), in the building once it was up {p.get("inside")} (wanted 0)')
         elif not least <= ms <= most:
             why.append(f'{name}: the building came up after {ms} ms, not {least} to {most}')
-        elif out and not (p.get('moved', 0) > 0 and abs(over) <= ROOM_OVER):
-            why.append(f'{name}: put out {p.get("moved")} m away, {over} m over the ground there')
-        said_out = any(f'SWPROP out id={p.get("id")} ' in r for r in rows)
+        elif name == 'aboard' and not 0 <= p.get('left_ticks', -1) <= ROOM_LEFT:
+            why.append(f'{name}: the building came up {p.get("left_ticks")} ticks after the player had left it, not 0 to {ROOM_LEFT}')
+        elif not (p.get('moved', 0) > 0 and abs(over) <= ROOM_OVER):
+            why.append(f'{name}: put {p.get("moved")} m away, {over} m over the ground there')
+        ident = f'id={p.get("id")} '
+        until = next((i for i, r in enumerate(rows) if 'SWROOM left ' in r and ident in r), len(rows))   # those put out once the player has left are right
+        said_out = any(f'SWPROP out {ident}' in r for r in rows[:until])
         waited = next((q for r in rows if (q := sa.parse(r, 'SWPROP waits')) and q.get('id') == p.get('id')), None)
-        if said_out != bool(out) or (not out and (waited or {}).get('for') != ('player' if name == 'aboard' else 'unit')):
+        if said_out != bool(out) or (not out and (waited or {}).get('for') != 'player'):
             why.append(f'{name}: the building\'s own rows say otherwise (SWPROP out {said_out}, waits {waited and waited.get("for")})')
     return why, [f'{n}: up after {p.get("ms")} ms, moved {p.get("moved")} m' for n, p in said.items()]
 

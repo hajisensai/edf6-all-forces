@@ -383,7 +383,8 @@ int CornerLate(bool prepOn) {
             const bool wasNear=u.isNear;
             u.isNear=sp::NearNow(u.isNear,dist,np);
             u.prep=prepOn && sp::PrepNow(u.prep,wasNear && !u.isNear,now,np);
-            u.built=u.isNear || u.prep;   // what the batch started this step has built by the next
+            const sp::ItemUse use=sp::UseOf(sp::UnitShow(false,u.isNear,false,u.built,false),u.built && wasNear,u.prep,false);
+            u.built=use.want || use.prep;   // what the batch started this step has built by the next
         }
     }
     return late;
@@ -397,6 +398,9 @@ void CornerChecks() {
     sp::NearParams np;
     Check(sp::PrepNow(false,false,650.0,np) && !sp::PrepNow(false,false,651.0,np) && sp::PrepNow(true,false,800.0,np) &&
           !sp::PrepNow(true,false,801.0,np),"prep: built ahead at 650 m, let go past 800 m");
+    const sp::Show none{},all{true,false,false};
+    Check(sp::UseOf(none,false,true,false).prep && !sp::UseOf(none,false,true,false).want && sp::UseOf(all,false,true,false).want &&
+          !sp::UseOf(all,true,true,true).want && !sp::UseOf(all,true,true,true).prep,"made ahead though not wanted, but not the one the probe holds down");
     Check(!sp::PrepNow(true,true,700.0,np),"prep: a unit leaving near is not kept built ahead (its singles are taken down)");
 }
 
@@ -1060,35 +1064,50 @@ void WardChecks() {
     Check(sp::GrantWards(few)==0,"a fight's all granted");
     Check(sp::TurnDist(700.0,-1.0,500.0)==700.0 && sp::TurnDist(6000.0,10.0,500.0)==510.0 && sp::TurnDist(505.0,30.0,500.0)==505.0,
           "after what stands round the player, before what it is only on its way to");
-    // What cannot be moved is not waited for for ever; the player is never shut in.
-    Check(sp::ComesUp(false,false,0) && !sp::ComesUp(true,false,0) && !sp::ComesUp(true,false,9999) && sp::ComesUp(true,false,15612) && !sp::ComesUp(false,true,60000) &&
-          !sp::ComesUp(true,true,60000),"it comes up in the end, but not over the player");
-    // A player's vehicle in the place, this machine's or another's, or another's soldier: no time makes it come up over them (the review of
-    // fc8728148: only the one on foot here counted, so 10 s shut a player in with the tank). Units beside them are put out all the same.
+    // Who is in the place of one about to come up. A player's vehicle there, this machine's or another's, or another's soldier: no time makes
+    // it come up over them, and nobody else is moved while they stay (run 23: the units walking in were put out twice a second).
     struct Body { double x,z; bool player; };
     const auto within=[](const Body& b){return std::fabs(b.x)<=10.0;};
-    std::vector<Body> there={{3,0,false},{5,0,true},{40,0,true},{-4,0,false}};
-    int outs=0;
-    sp::Inside in=sp::WhoIsIn(there,true,within,[&](const Body& b){outs+=b.player ? 100 : 1;});
-    Check(in.unit && in.person && outs==2 && in.x==5.0 && !sp::ComesUp(in.unit,in.person,15000),"a player in a vehicle: not up after 15 s, the units put out");
-    in=sp::WhoIsIn(there,false,within,[&](const Body&){outs+=100;});
-    Check(in.person && outs==2,"the player is seen when nobody is put out this tick");
-    there={{3,0,false},{40,0,true}};
-    in=sp::WhoIsIn(there,true,within,[](const Body&){});
-    Check(in.unit && !in.person && !sp::ComesUp(in.unit,in.person,9999) && sp::ComesUp(in.unit,in.person,15000),"a vehicle nobody plays: up in the end");
-    in=sp::WhoIsIn(std::vector<Body>{{40,0,true}},true,within,[](const Body&){});
-    Check(!in.unit && !in.person && sp::ComesUp(in.unit,in.person,0),"the player drove off: at once");
+    sp::Inside in=sp::WhoIsIn(std::vector<Body>{{3,0,false},{5,0,true},{40,0,true},{-4,0,false}},within);
+    Check(in.unit && in.person && in.x==5.0,"a player in a vehicle, two units, one player elsewhere");
+    in=sp::WhoIsIn(std::vector<Body>{{3,0,false},{40,0,true}},within);
+    Check(in.unit && !in.person && in.x==3.0,"a unit alone");
+    {
+        using D=sp::RoomDo;
+        const auto next=[](bool unit,bool person,int alone,int tried){return sp::RoomNext(unit,person,alone,tried);};
+        Check(next(false,false,-1,-1)==D::up && next(false,true,-1,-1)==D::wait && next(true,true,-1,-1)==D::wait && next(true,true,-1,60000)==D::wait,
+              "nobody: at once; a person: never, and the units with them left alone");
+        Check(next(true,false,0,-1)==D::clear && next(true,false,16,16)==D::wait && next(true,false,500,500)==D::clear && next(true,false,9999,499)==D::wait &&
+              next(true,false,10000,500)==D::up,"units alone: put out, looked at again, tried again, up in the end");
+        // The player leaves after a minute with a unit still in: put out first, not come up over (the wait counts from then).
+        Check(next(true,false,0,-1)==D::clear && next(true,false,60000,-1)==D::clear,"never over a unit nothing was tried for");
+        // Ten seconds of a player sitting there at 60 a second, a unit walking in all the time; then they leave.
+        int moved=0,ups=0;
+        std::int64_t alone=-1,tried=-1,since=-1;
+        bool unit=true;
+        for(int tick=0;tick<720;++tick) {
+            const std::int64_t ms=tick*50/3;
+            const bool person=tick<600;
+            if(person)unit=true;
+            if(person || !unit)since=-1;
+            else if(since<0)since=ms;
+            alone=since<0 ? -1 : ms-since;
+            const D d=next(unit,person,static_cast<int>(alone),tried<0 ? -1 : static_cast<int>(ms-tried));
+            if(d==D::clear){++moved;tried=ms;unit=false;}
+            if(d==D::up){ups=tick;break;}
+        }
+        Check(moved==1 && ups==601,"put out once, as it comes up");
+    }
     // The probe's five (RoomTick).
     {
-        const auto of=[](sp::RoomKind k,bool placed,bool out,bool in,std::uint64_t ms){return sp::RoomOf(k,{placed,out,in,ms});};
+        const auto of=[](sp::RoomKind k,bool placed,bool out,bool inside,std::uint64_t ms,std::int64_t left=-1){return sp::RoomOf(k,{placed,out,inside,ms,left});};
         using K=sp::RoomKind;using E=sp::RoomEnd;
         Check(of(K::goes,false,false,true,40)==E::going && of(K::goes,true,true,false,60)==E::good && of(K::goes,true,true,true,60)==E::bad &&
-              of(K::goes,true,false,false,60)==E::bad && of(K::goes,false,true,false,5001)==E::bad,"put out and up at once: not over them, not by their own walking off, not late");
-        Check(of(K::stays,false,false,true,9999)==E::going && of(K::stays,true,false,true,10016)==E::good && of(K::stays,true,false,true,9000)==E::bad &&
-              of(K::stays,false,false,true,12001)==E::bad,"an empty tank: over it after 10 s, no sooner and not never");
-        Check(of(K::person,false,false,true,15000)==E::going && of(K::person,true,false,true,10016)==E::bad && of(K::person,true,false,true,15016)==E::bad &&
-              of(K::person,true,false,false,17000)==E::good && of(K::person,true,true,false,17000)==E::bad && of(K::person,false,false,false,45001)==E::bad,
-              "the player aboard: never over them, up once they are driven out");
+              of(K::goes,true,false,true,10016)==E::bad && of(K::goes,true,false,false,60)==E::bad && of(K::goes,false,true,false,5001)==E::bad,
+              "put out and up at once, an empty tank too: not over them, not by their own walking off, not late");
+        Check(of(K::person,false,false,true,45000)==E::going && of(K::person,true,false,true,10016)==E::bad && of(K::person,false,true,true,9000)==E::bad &&
+              of(K::person,false,false,false,45016,1)==E::going && of(K::person,true,false,false,45032,2)==E::good && of(K::person,true,false,true,45032,2)==E::bad &&
+              of(K::person,false,false,false,45200,6)==E::bad,"the player aboard: down for as long as they stay, nobody put out, up as soon as they have left");
     }
     // A script's group on a place: the same spot on every machine, whichever has the buildings up. Over a building the game's ray says the roof
     // or the ground; here beside it either way, a neighbour's (across a block's edge too) no answer.
@@ -1128,6 +1147,25 @@ void WardChecks() {
     s=sp::WayOutRound(7,0,0,of({coming}),[](double x,double,double,double& h){h=0.0;return x<0.0;});
     Check(s.ok && s.x<0.0,"no ground on the nearest side: the next one");
     Check(!sp::WayOutRound(7,0,0,of({coming}),[](double,double,double,double&){return false;}).ok && !sp::WayOutRound(0,0,0,of({{at(0,0,2000,2000),true}}),flat).ok,"nowhere: not moved");
+    // A tank, 8 x 4 m along x: clear of the walls by its own size, through no gap a body would take; its corners on the ground too.
+    const sp::Shape tank{4.0,2.0,sp::kVehicleAir};
+    s=sp::WayOutRound(7,0,0,of({coming}),flat,tank);
+    Check(s.ok && s.x>=14.3 && s.x<14.6 && std::fabs(s.z)<1e-6,"a tank: its whole length clear");
+    Check(!sp::Shape{}.Touches(at(0,0,20,40),0.0,20.7) && tank.Touches(at(0,0,20,40),0.0,20.7),"a body is clear where a tank is not");
+    s=sp::WayOutRound(0,0,15,of({coming}),flat,tank);
+    Check(s.ok && std::fabs(s.x)<1e-6 && s.z>=22.3 && s.z<22.6,"by the side it is nearest to, its width clear");
+    sp::Footprint turned=at(0,0,20,40);
+    turned.yaw=1.5707963267948966;
+    s=sp::WayOutRound(0,0,7,of({{turned,false}}),flat,tank);
+    Check(s.ok && s.z>=12.3 && s.z<12.6,"a building turned a quarter");
+    s=sp::WayOutRound(7,0,0,of({coming,{at(18,0,4,60),true}}),flat,tank);
+    Check(s.ok && s.x>=24.3 && s.x<24.6,"not into the 6 m lane it lies across: past the next wall");
+    const auto cliff=[](double x,double,double,double& h){h=x>16.0 ? -30.0 : 0.0;return true;};
+    s=sp::WayOutRound(7,0,0,of({coming}),cliff,tank);
+    Check(s.ok && s.x<=-14.3,"not half over a drop");
+    const auto kerb=[](double x,double,double,double& h){h=x>16.0 ? 0.4 : 0.0;return true;};
+    s=sp::WayOutRound(7,0,0,of({coming}),kerb,tank);
+    Check(s.ok && s.x>=14.3 && s.y==0.4,"on the highest ground under it");
     s=sp::WayOutRound(30,0,0,of({{at(0,0,400,400),true}}),flat);
     Check(s.ok && std::fabs(s.x-200.61)<0.01 && std::fabs(s.z)<1e-6,"out of one 400 m wide: past 64 m");
     // Two wall to wall and a gap further on: the nearest free point of them all, not the nearest in eight directions.
@@ -1371,6 +1409,7 @@ void ThreadWatchChecks() {
     CloseHandle(leave);CloseHandle(stood);
     watch.Stop();
     Check(!watch.On(),"the watch over");
+    watch.Close();   // what it saw before it was over
     const tw::Frame blind=watch.Close();
     Check(blind.game.run==0.0 && blind.unseen>=0.0,"no watch: nothing told");
     CloseHandle(holds);

@@ -42,7 +42,7 @@ PvP presets), so the installed test range must have been put in once; nothing el
 the result either way (build/bigworld_run.json, and a line of the output).
 Needs build.cmd's two plugins and `cmake --build build --target EDF6Autopilot`. The game must be closed. Kept in build/: bigworld_run.log
 (this launch's plugin rows), bigworld_run_autopilot.log, bigworld_run.json (the stages, for bigworld_analyze.py) and bigworld_shots/.
-About 37 minutes (run 6 of 2026-12-22 took 31 with every stage; swap's load, the far corners' probe and the place's last 4 laps came after it); `--stages creep` alone about 6. Each
+Run 23 of 2026-12-24: track 245 s, swap 20, place 805, landing 45, room 100, battle 91, win 100; the others not run then; `--stages creep` alone about 6. Each
 stage's time is printed at the end. Exit code: 0 when every stage passed and everything is put back, else 1.
 """
 from __future__ import annotations
@@ -98,8 +98,8 @@ def limits(asked: dict) -> dict[str, float]:
     """The longest each stage's probe may take, its map's load along with it (creep: on each of its two grounds)."""
     return {'objects': objects_run.longest(asked) if asked else 0, 'track': 400 + TRACK_M / 400, 'straight': 180 + analyze.STRAIGHT_M / 400,
             'shift': 260, 'swap': SWAP_S, 'creep': analyze.CREEP_S, 'place': 700 + PLACE_M / PLACE_SPEED, 'landing': 180 + analyze.LANDING_M / 100,
-            # src/streamworld_props.cpp RoomTick: the 10 s and 15 s the tanks stand, a tank's load and drop, 3 s of calm before each
-            'room': bigworld_watch.LIVE_S + 60 + 5 * 30,
+            # src/streamworld_props.cpp RoomTick: the 45 s the player sits there, a tank's load and drop, 3 s of calm before each
+            'room': bigworld_watch.LIVE_S + 60 + 45 + 5 * 30,
             'battle': bigworld_watch.LIVE_S + 14 + 30 + 20 + 1 + 26,     # src/streamworld.cpp AwayStep: 14 s there, 30 s away, 20 s home, 1 s away
             'win': 1200}
 

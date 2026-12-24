@@ -97,6 +97,14 @@ constexpr unsigned kClingPlace=0x6DB060,kWalkRead=0x11AF6F0,kWalkPlace=0x11B9870
 const unsigned char kClingPlaceSig[]={0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83,0xEC,0x40,0x0F,0x28,0x05,0xBF,0xAA,0x08,0x01,0x48,0x8B,0xDA,0x48,0x8D,0x51,0x40};
 const unsigned char kWalkReadSig[]={0x40,0x53,0x48,0x83,0xEC,0x20,0x48,0x8B,0xDA,0x48,0x8B,0x11,0x48,0x8B,0x4A,0x28};
 const unsigned char kWalkPlaceSig[]={0x48,0x8B,0x09,0xE9,0xF8,0x6B,0x02,0x00};
+// A ragdoll's moving bodies (its records' mode 4) all moved by an offset, their constraints with them; the box round its bodies (middle, half).
+// The first's opening is object_update_mt.cpp's gate: it is known by what follows.
+constexpr unsigned kRagdollShift=0x6ED6B0,kRagdollShiftBody=0x6ED6C5,kRagdollBox=0x6E9F90;
+const unsigned char kRagdollShiftSig[]={0x48,0x8B,0xE9,0x4C,0x8B,0xF2,0x48,0x8B,0x89,0xC0,0x00,0x00,0x00,0x48,0x8B,0x49,0x58};
+const unsigned char kRagdollBoxSig[]={0x48,0x8B,0xC4,0x48,0x89,0x58,0x18,0x55,0x56,0x57,0x48,0x8D,0x68,0xA1,0x48,0x81,0xEC,0xD0,0x00,0x00,0x00,0x0F,0x29,0x70,0xD8};
+// The vehicles a walk controller carries, by their exact class (504, 612 Nix, Begaruta, Proteus; Barga): its ctor 0x11B8B90 on it at
+// 0x635763 / 0x60170E.
+constexpr Walker kWalkingVehicles[]={{0x17DA960,0x1720},{0x17DD440,0x1720},{0x17DE0A8,0x1720},{0x17DEC40,0x1720},{0x17D98C8,0x1F60}};
 constexpr float kSameMass=0.01f;        // an ownerless body's mass within this share of its own: still the same body
 constexpr float kMostJump=5.0f;         // m an ownerless body may be off its last place beyond its speed...
 constexpr float kMostBodySpeed=300.0f;  // ...m/s at most (a throw is at most 90 m/s, a blast's debris less)
@@ -569,6 +577,19 @@ bool Landed(const Target& t) noexcept {
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 
+// A walk controller put at `to`, or moved by it, its turn kept.
+static bool WalkTo(unsigned char* ctrl,const float* to,bool by) noexcept {
+    if(!Matches(kWalkPlace,kWalkPlaceSig,sizeof(kWalkPlaceSig)) || !Matches(kWalkRead,kWalkReadSig,sizeof(kWalkReadSig)) || !Readable(ctrl,8) || !At<void*>(ctrl,0))
+        return false;
+    alignas(16) float m[16]{};
+    reinterpret_cast<void(__fastcall*)(void*,float*)>(image+kWalkRead)(ctrl,m);
+    for(int i=0;i<3;++i)m[12+i]=by ? m[12+i]+to[i] : to[i];
+    m[15]=1.0f;
+    reinterpret_cast<BodySetFn>(image+kWalkPlace)(ctrl,m);
+    return true;
+}
+constexpr float kMostVehicleHalf=100.0f;   // m
+
 bool PutAt(const Target& t,const float* feet) noexcept {
     if(!Ready() || !t.obj.obj || !std::isfinite(feet[0]+feet[1]+feet[2]) || !Live(t))return false;
     auto* const ctrl=static_cast<unsigned char*>(const_cast<void*>(t.obj.obj))+t.ctrl;
@@ -579,13 +600,40 @@ bool PutAt(const Target& t,const float* feet) noexcept {
         reinterpret_cast<BodySetFn>(image+kClingPlace)(ctrl,at);
         return true;
     }
-    if(t.kind!=Kind::walk || !Matches(kWalkPlace,kWalkPlaceSig,sizeof(kWalkPlaceSig)) || !Matches(kWalkRead,kWalkReadSig,sizeof(kWalkReadSig)) ||
-       !Readable(ctrl,8) || !At<void*>(ctrl,0))return false;
-    alignas(16) float m[16]{};
-    reinterpret_cast<void(__fastcall*)(void*,float*)>(image+kWalkRead)(ctrl,m);
-    m[12]=feet[0];m[13]=feet[1];m[14]=feet[2];m[15]=1.0f;
-    reinterpret_cast<BodySetFn>(image+kWalkPlace)(ctrl,m);
-    return true;
+    return t.kind==Kind::walk && WalkTo(ctrl,feet,false);
+}
+bool ShiftVehicle(const void* vehicle,const float* by) noexcept {
+    if(!Ready() || !vehicle || !std::isfinite(by[0]+by[1]+by[2]))return false;
+    __try {
+        auto* const o=static_cast<unsigned char*>(const_cast<void*>(vehicle));
+        if(!Readable(o,0x320) || o[kDead] || !IsA(o,kTdVehicle))return false;
+        for(const Walker& w:kWalkingVehicles)if(VtIs(o,w.vtable))return WalkTo(o+w.walk,by,true);
+        Target t;   // RagdollTarget: one of its bodies moves at least
+        if(!RagdollTarget(o,kVehicleRagdoll,false,kNoBody,0.0f,&t) || !Matches(kRagdollShiftBody,kRagdollShiftSig,sizeof(kRagdollShiftSig)))return false;
+        unsigned char* const rg=o+kVehicleRagdoll;
+        void* bodies[kMostRagdollBodies];
+        // 0x6ED6B0 reads every record's body without a check: each must have one.
+        if(static_cast<std::uint64_t>(RagdollBodies(rg,bodies,static_cast<int>(kMostRagdollBodies)))!=At<std::uint64_t>(rg,kRagCount))return false;
+        alignas(16) const float v[4]={by[0],by[1],by[2],0.0f};
+        reinterpret_cast<RagdollSetFn>(image+kRagdollShift)(rg,v);
+        return true;
+    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
+bool VehicleBox(const void* vehicle,float* middle,float* half) noexcept {
+    if(!Ready() || !vehicle || !Matches(kRagdollBox,kRagdollBoxSig,sizeof(kRagdollBoxSig)))return false;
+    __try {
+        auto* const o=static_cast<unsigned char*>(const_cast<void*>(vehicle));
+        void* bodies[kMostRagdollBodies];
+        if(!Readable(o,0x320) || !IsA(o,kTdVehicle) || static_cast<std::uint64_t>(RagdollBodies(o+kVehicleRagdoll,bodies,static_cast<int>(kMostRagdollBodies)))!=
+           At<std::uint64_t>(o+kVehicleRagdoll,kRagCount) || !At<std::uint64_t>(o+kVehicleRagdoll,kRagCount))return false;
+        alignas(16) float box[8]{};
+        reinterpret_cast<void(__fastcall*)(void*,float*)>(image+kRagdollBox)(o+kVehicleRagdoll,box);
+        for(int i=0;i<3;++i) {
+            if(!std::isfinite(box[i]) || !(box[4+i]>0.0f) || box[4+i]>kMostVehicleHalf)return false;   // no body of it in the box: the empty one
+            middle[i]=box[i];half[i]=box[4+i];
+        }
+        return true;
+    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 bool SetVelocity(const Target& t,const float* vel) noexcept {
     if(!vel || !std::isfinite(vel[0]+vel[1]+vel[2]) || !Live(t))return false;

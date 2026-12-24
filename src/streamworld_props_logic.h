@@ -953,6 +953,12 @@ inline Show UnitShow(bool hasFar,bool isNear,bool marked,bool singlesIn,bool far
     return s;
 }
 inline bool ItemWant(bool singles,bool keep,bool placed) noexcept { return singles || (keep && placed); }
+// What a single is to be this frame: `want` it stands, `prep` it is made ready though not wanted (its unit's PrepNow; bound to `want` it
+// was never made ahead, and each lap of run 23 missed one frame at a corner). `off`: the probe holds it down (RoomHold), neither.
+struct ItemUse { bool want=false,prep=false; };
+inline ItemUse UseOf(const Show& s,bool placed,bool unitPrep,bool off) noexcept {
+    return off ? ItemUse{} : ItemUse{ItemWant(s.singles,s.keep,placed),unitPrep};
+}
 // The buildings round every living unit stand as those round the player do, wherever the player is: a unit fighting kilometres off walks
 // round them, not into the place of one that then cannot come up when the player returns (run 21 of 2026-12-24: five buildings kept
 // back for 0.4 to 15 s, one never up again). A unit of props with walls (Hollow) is warded while a body is within kWardNear of one of
@@ -1139,34 +1145,63 @@ template<class F> void EachSolid(const TemplateView& t,const Prop& p,F&& solid) 
     }
 }
 struct Spot { bool ok=false; double x=0,y=0,z=0; };
+// What is to be put clear of the solids: a body (a circle), or a vehicle: its box along the world's axes (half its size) and air round it.
+struct Shape {
+    double hx=0,hz=0,r=kBodyRadius;
+    double Along(double dx,double dz) const noexcept { return hx*std::fabs(dx)+hz*std::fabs(dz)+r; }   // from its middle, along (dx, dz)
+    double Reach() const noexcept { return std::hypot(hx,hz)+r; }
+    // Whether it touches the footprint with its middle at (x, z).
+    bool Touches(const Footprint& f,double x,double z) const noexcept {
+        const double c=std::cos(f.yaw),s=std::sin(f.yaw),dx=x-f.x,dz=z-f.z,u=dx*c-dz*s,v=dx*s+dz*c,gu=Along(c,s),gv=Along(s,c);
+        return f.lo[0]<=f.hi[0] && u>=f.lo[0]-gu && u<=f.hi[0]+gu && v>=f.lo[1]-gv && v<=f.hi[1]+gv;
+    }
+};
+inline constexpr double kVehicleAir=0.3;   // m
+// The standing surface under all of a vehicle at (x, z): the highest of `floor` under its middle and its corners. False: none under one of
+// them, or a step or a drop of more than kVehicleStep between them.
+inline constexpr double kVehicleStep=2.5;   // m
+template<class Floor> bool VehicleFloor(const Shape& of,double x,double y,double z,Floor&& floor,double& h) {
+    double lo=0,hi=0;
+    if(!floor(x,y,z,lo))return false;
+    hi=lo;
+    for(const double u:{-of.hx,of.hx})for(const double v:{-of.hz,of.hz}) {
+        double at=0;
+        if(!floor(x+u,y,z+v,at))return false;
+        lo=(std::min)(lo,at);hi=(std::max)(hi,at);
+    }
+    h=hi;
+    return hi-lo<=kVehicleStep;
+}
 // Where one in the place of a building about to come up is put first: back along the line it came (to where it landed), the first
 // point with ground to stand on and in no building's footprint, this one's, any other's, those holding the landing too. `floor`
 // (x, y, z, &h): the standing surface nearest height y there (a crater's bottom, a bridge, a platform), false: none. The height goes
 // along with the way walked, so under a bridge it stays under it. None within `most`: not ok.
 inline constexpr double kWayStep=0.25,kWayMost=64.0;
-template<class Floor> Spot WayOut(double landX,double landZ,double x,double y,double z,const std::vector<Solid>& solid,Floor&& floor,double most=kWayMost) {
+template<class Floor> Spot WayOut(double landX,double landZ,double x,double y,double z,const std::vector<Solid>& solid,Floor&& floor,
+                                    double most=kWayMost,const Shape& of=Shape{}) {
     const double d=std::hypot(landX-x,landZ-z);
     for(double at=0.0;;at+=kWayStep) {
         at=(std::min)(at,(std::min)(d,most));
         const double px=d>0.0 ? x+(landX-x)*at/d : x,pz=d>0.0 ? z+(landZ-z)*at/d : z;
         bool in=false,under=false;
-        for(const Solid& s:solid)if(s.at.Holds(px,pz,kBodyRadius)){in=true;under=under || s.stands;}
+        for(const Solid& s:solid)if(of.Touches(s.at,px,pz)){in=true;under=under || s.stands;}
         double h=0.0;
         if(!under && floor(px,y,pz,h)) {
-            if(!in)return {true,px,h,pz};
+            double all=h;
+            if(!in && (of.hx<=0.0 || VehicleFloor(of,px,y,pz,floor,all)))return {true,px,all,pz};
             y=h;
         }
         if(at>=d || at>=most)return {};
     }
 }
 
-// A footprint grown by a body's radius (and a hair), as a turned rectangle round its middle.
+// A footprint grown by the shape (and a hair), as a turned rectangle round its middle.
 struct GrownBox {
     double x=0,z=0,c=1,s=0,hu=0,hv=0,r=0;   // (c, -s) the u axis, (s, c) the v axis (Footprint::Holds)
-    explicit GrownBox(const Footprint& f) noexcept : c(std::cos(f.yaw)),s(std::sin(f.yaw)) {
+    GrownBox(const Footprint& f,const Shape& of) noexcept : c(std::cos(f.yaw)),s(std::sin(f.yaw)) {
         const double u=(f.lo[0]+f.hi[0])*0.5,v=(f.lo[1]+f.hi[1])*0.5;
         x=f.x+u*c+v*s;z=f.z-u*s+v*c;
-        hu=(f.hi[0]-f.lo[0])*0.5+kBodyRadius+0.01;hv=(f.hi[1]-f.lo[1])*0.5+kBodyRadius+0.01;
+        hu=(f.hi[0]-f.lo[0])*0.5+of.Along(c,s)+0.01;hv=(f.hi[1]-f.lo[1])*0.5+of.Along(s,c)+0.01;
         r=std::hypot(hu,hv);
     }
     // The part of (ax, az) + t (dx, dz) inside it, a hair off its walls (they are free): false: none.
@@ -1184,10 +1219,10 @@ struct GrownBox {
 struct Exit { double x=0,z=0,d=0; };
 // The points on the outline of what the solids cover together nearest to (x, z), the nearest to each side (eight of them), over `past` and
 // at most `reach` m away, the nearest first. `solid`: all that is within `reach`.
-inline std::vector<Exit> Exits(double x,double z,const std::vector<Solid>& solid,double past,double reach) {
+inline std::vector<Exit> Exits(double x,double z,const std::vector<Solid>& solid,double past,double reach,const Shape& of) {
     std::vector<GrownBox> b;
     b.reserve(solid.size());
-    for(const Solid& s:solid)b.emplace_back(s.at);
+    for(const Solid& s:solid)b.emplace_back(s.at,of);
     Exit side[8];
     bool have[8]{};
     std::vector<const GrownBox*> by;
@@ -1233,24 +1268,24 @@ inline std::vector<Exit> Exits(double x,double z,const std::vector<Solid>& solid
 // along the straight way there (WayOut), for kWayTries of them at most. None within kWayEnd: not ok.
 inline constexpr double kWayFirst=16.0,kWayEnd=512.0;
 inline constexpr int kWayTries=16;
-template<class Round,class Floor> Spot WayOutRound(double x,double y,double z,Round&& round,Floor&& floor) {
+template<class Round,class Floor> Spot WayOutRound(double x,double y,double z,Round&& round,Floor&& floor,const Shape& of=Shape{}) {
     int tries=0;
     std::vector<Solid> along;
     for(double past=-1.0,reach=kWayFirst;reach<=kWayEnd;past=reach,reach*=2.0) {
-        const std::vector<Solid> solid=round(reach+kBodyRadius);
-        if(past<0.0 && std::none_of(solid.begin(),solid.end(),[&](const Solid& s){return s.at.Holds(x,z,kBodyRadius);})) {
-            const Spot here=WayOut(x,z,x,y,z,solid,floor);
+        const std::vector<Solid> solid=round(reach+of.Reach());
+        if(past<0.0 && std::none_of(solid.begin(),solid.end(),[&](const Solid& s){return of.Touches(s.at,x,z);})) {
+            const Spot here=WayOut(x,z,x,y,z,solid,floor,kWayMost,of);
             if(here.ok)return here;
         }
-        for(const Exit& e:Exits(x,z,solid,past,reach)) {
+        for(const Exit& e:Exits(x,z,solid,past,reach,of)) {
             if(++tries>kWayTries)return {};
             along.clear();
             for(const Solid& s:solid) {
-                const GrownBox b(s.at);
+                const GrownBox b(s.at,of);
                 const double t=e.d>0.0 ? (std::min)((std::max)(((b.x-x)*(e.x-x)+(b.z-z)*(e.z-z))/(e.d*e.d),0.0),1.0) : 0.0;
                 if(std::hypot(x+(e.x-x)*t-b.x,z+(e.z-z)*t-b.z)<=b.r)along.push_back(s);
             }
-            const Spot to=WayOut(e.x,e.z,x,y,z,along,floor,e.d);
+            const Spot to=WayOut(e.x,e.z,x,y,z,along,floor,e.d,of);
             if(to.ok)return to;
         }
     }
@@ -1295,39 +1330,49 @@ private:
     std::vector<double> reach_;
     double most_=0.0;
 };
-// Who of `bodies` is where a building comes up (in(u)): units, each handed to out(u) when `put`, and people: the soldier of a player of
-// any machine, or the vehicle one is aboard. Nobody's own play is moved from here: it is waited for. x, z: one of them, a person if any.
+// Who of `bodies` is where a building comes up (in(u)): units, and people: the soldier of a player of any machine, or the vehicle one is
+// aboard. x, z: one of them, a person if any.
 struct Inside { bool unit=false,person=false; double x=0,z=0; };
-template<class Bodies,class In,class Out> Inside WhoIsIn(const Bodies& bodies,bool put,In&& in,Out&& out) {
+template<class Bodies,class In> Inside WhoIsIn(const Bodies& bodies,In&& in) {
     Inside r;
     for(const auto& u:bodies) {
         if(!in(u))continue;
         if(u.player || !r.person){r.x=u.x;r.z=u.z;}
         if(u.player){r.person=true;continue;}
         r.unit=true;
-        if(put)out(u);
     }
     return r;
 }
-// A building kept back for units (RoomFor) this long comes up all the same: whoever is still there is one nothing here can move (a
-// vehicle, another machine's), and its walls can be shot down from within. `player`: a person, on foot or aboard: never shut in so.
-inline constexpr std::uint64_t kRoomMostMs=10000;
-inline bool ComesUp(bool unit,bool player,std::uint64_t waitedMs) noexcept { return !player && (!unit || waitedMs>=kRoomMostMs); }
+// What RoomFor does with a building ready to come up. A person in its place (on foot or aboard, whoever's) is never moved and never shut in:
+// it waits for as long as they stay, and moves nobody else either (run 23: the units that walked in were put out every half a second
+// while a player sat there in a tank, and it could not come up all the same). Nobody but units there: it is about to come up, so they are
+// put out of it, again after kPutAgainMs if one is still in, and it comes up as soon as none is. One that nothing here can move (another
+// machine's, no way out) is waited for kRoomMostMs from then; its walls can be shot down from within. `alone`: ms with units and no person
+// in it, `tried`: ms since they were last put out (either < 0: not yet).
+enum class RoomDo { up, clear, wait };
+inline constexpr std::int64_t kRoomMostMs=10000,kPutAgainMs=500;
+inline RoomDo RoomNext(bool unit,bool person,std::int64_t alone,std::int64_t tried) noexcept {
+    if(person)return RoomDo::wait;
+    if(!unit)return RoomDo::up;
+    if(tried<0 || tried>=kPutAgainMs)return alone>=kRoomMostMs && tried>=0 ? RoomDo::up : RoomDo::clear;
+    return RoomDo::wait;
+}
 
-// The probe's five in a building's place (streamworld_props.cpp RoomTick, `probe swprops room=1`): who goes out of it at once, who stays and
-// has it come up over them after kRoomMostMs, and the player aboard, for whom it stays down however long: kRoomPersonMs, then they are
-// driven out and it comes up. `ms`: since the building was let come up; `placed`: it is up.
-enum class RoomKind { goes, stays, person };
+// The probe's five in a building's place (streamworld_props.cpp RoomTick, `probe swprops room=1`): who goes out of it at once (a soldier, an
+// empty tank, the player on foot, an ant), and the player aboard, for whom it stays down however long: kRoomPersonMs, then their tank is put
+// beside it and it comes up within kRoomLeftTicks. `ms`: since the building was let come up; `placed`: it is up; `left`: ticks since the
+// player was put beside it (< 0: not yet); `out`: somebody was put out for it (by then, for the player's).
+enum class RoomKind { goes, person };
 enum class RoomEnd { going, good, bad };
-struct RoomSeen { bool placed=false,out=false,inside=false; std::uint64_t ms=0; };
-inline constexpr std::uint64_t kRoomGoesMs=5000,kRoomLateMs=2000,kRoomPersonMs=15000,kRoomDriveMs=30000;
+struct RoomSeen { bool placed=false,out=false,inside=false; std::uint64_t ms=0; std::int64_t left=-1; };
+inline constexpr std::uint64_t kRoomGoesMs=5000,kRoomPersonMs=45000;
+inline constexpr std::int64_t kRoomLeftTicks=5;   // a step for the tank, one for who is in it, two for a unit put out after them, one to be seen
 inline RoomEnd RoomOf(RoomKind k,const RoomSeen& s) noexcept {
     const auto end=[](bool good){return good ? RoomEnd::good : RoomEnd::bad;};
     if(k==RoomKind::goes)return s.placed ? end(s.out && !s.inside) : s.ms>kRoomGoesMs ? RoomEnd::bad : RoomEnd::going;
-    if(k==RoomKind::stays)
-        return s.placed ? end(!s.out && s.inside && s.ms>=kRoomMostMs) : s.ms>kRoomMostMs+kRoomLateMs ? RoomEnd::bad : RoomEnd::going;
-    if(s.placed)return end(!s.out && !s.inside && s.ms>=kRoomPersonMs);
-    return s.ms>kRoomPersonMs+kRoomDriveMs ? RoomEnd::bad : RoomEnd::going;
+    if(s.out || (s.placed && s.left<0))return RoomEnd::bad;
+    if(s.placed)return end(!s.inside && s.left<=kRoomLeftTicks);
+    return s.left>kRoomLeftTicks ? RoomEnd::bad : RoomEnd::going;
 }
 
 // The parts of a template a single still has, `gone` the bits of those broken off or left out.

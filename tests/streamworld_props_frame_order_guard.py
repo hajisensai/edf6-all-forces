@@ -143,14 +143,17 @@ check(re.search(r'StepMore\([^\n]*&& BatchDone\(', srcscan.function(src, 'Stream
 for name in ('FeetStep', 'AttachStep'):
     check(srcscan.order(srcscan.function(src, name), 'RoomFor', 'Attach'), f'{name}: no building attached before RoomFor')
 room = srcscan.function(src, 'RoomFor')
-check(room and all(srcscan.calls(room, f) for f in ('ShutsIn', 'WayOut', 'OutRound', 'WarpHuman', 'StreamWorldBodies', 'WhoIsIn', 'PutOut', 'ComesUp')) and 'FloorAt' in room and
+check(room and all(srcscan.calls(room, f) for f in ('ShutsIn', 'WayOut', 'OutRound', 'WarpHuman', 'StreamWorldBodies', 'WhoIsIn', 'PutOut', 'RoomNext')) and 'FloorAt' in room and
       srcscan.calls(srcscan.function(src, 'FloorAt'), 'MapGroundNear') and not srcscan.calls(room, 'StreamWorldBaseGround'),
       'RoomFor: the player and the units put out on real ground (craters, bridges), one that cannot be waited for, not for ever')
 way = srcscan.function(src, 'OutRound')
-check(way and srcscan.calls(way, 'WayOutRound') and srcscan.calls(way, 'SolidsRound') and 'FloorAt' in way and srcscan.masked(src).count('sp::WayOutRound(') == 1 and
+check(way and srcscan.calls(way, 'WayOutRound') and srcscan.calls(way, 'SolidsRound') and 'FloorAt' in way and srcscan.masked(src).count('sp::WayOutRound(') == 2 and
+      srcscan.calls(srcscan.function(src, 'PutVehicleOut'), 'SolidsRound') and srcscan.calls(srcscan.function(src, 'PutOut'), 'PutVehicleOut') and
       srcscan.calls(srcscan.function(src, 'PutOut'), 'OutRound'), 'every way out is looked for as far as the buildings reach (OutRound), not among those within one distance')
 check(srcscan.calls(srcscan.function(src, 'SolidsRound'), 'EachSolid'), 'nobody is put out into a tree\'s trunk')
-check(re.search(r'ComesUp\(in\.unit,\s*mine \|\| in\.person,', srcscan.masked(room)), 'RoomFor: a person aboard a vehicle or on another machine is never shut in')
+check(re.search(r'person=mine \|\| in\.person;', srcscan.masked(room)) and re.search(r'RoomNext\(in\.unit,person,', srcscan.masked(room)),
+      'RoomFor: a person aboard a vehicle or on another machine is never shut in')
+check(re.search(r'RoomDo::clear\)\s*\{[^}]*PutOut\(', srcscan.masked(room)) and srcscan.masked(room).count('PutOut(') == 1, 'RoomFor: units are moved only for a building about to come up')
 world = open(os.path.join(ROOT, 'src', 'streamworld.cpp'), encoding='utf-8').read()
 check('playerActor' in srcscan.masked(srcscan.function(world, 'BattlePoint')).split('push_back')[1], 'StreamWorldBodies says which of them somebody plays')
 for name in ('ResetStreamWorld', 'StreamWorldSceneOver'):
@@ -226,7 +229,7 @@ check(srcscan.code(src).count('destroyed=1 none=1') == 1 and 'destroyed=1 none=1
 # swprops6: after the racetrack's corner the eased lead pointed the old way; a unit on the new way was first wanted the
 # step it came near and missed the frame its batch took.
 check(re.search(r'u\.prep\s*=.*PrepNow\(', srcscan.code(wants)), 'Wants works out each unit\'s prep (PrepNow)')
-check('it.prep=u.prep' in srcscan.code(wants), 'Wants hands the unit\'s prep to its singles')
+check(re.search(r'UseOf\(s,[^\n]*,u\.prep,', srcscan.code(wants)) and 'it.prep=use.prep;' in srcscan.code(wants), 'Wants hands the unit\'s prep to its singles')
 settle = srcscan.function(src, 'Settle')
 check(re.search(r'kReady\s*:\s*if\s*\(\s*!it\.want\s*&&\s*!it\.prep\b', srcscan.code(settle)),
       'Settle keeps a ready item built ahead (frees it only neither wanted nor prep)')

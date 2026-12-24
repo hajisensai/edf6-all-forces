@@ -135,7 +135,8 @@ struct Item {
     ULONGLONG waits=0;                // GameMs it was first kept back for one in its place (RoomFor); 0: not
     std::uint64_t looked=0;           // ...and the tick its place was last looked at
     double tried[2]{};                // where the player stood when no way out was found for it
-    ULONGLONG putAt=0;                // GameMs a unit was last put out of it, or could not be
+    ULONGLONG putAt=0;                // GameMs the units in its place were last put out of it, or could not be
+    ULONGLONG alone=0;                // GameMs since when only units are in its place (sp::RoomNext); 0: not
 };
 // A far group with its members, or a prop with none (§8).
 struct Unit {
@@ -307,7 +308,6 @@ ULONGLONG jumpAt=0;                                // GameMs of the player's las
 double jumpD=0.0;
 std::uint64_t tickNo=0;                            // the props' ticks so far
 constexpr ULONGLONG kJumpWindowMs=10000;           // after a jump: its pop-in judged apart (SWPTEST jump, ready jump=1)
-constexpr ULONGLONG kPutAgainMs=500;               // a unit in a building's place is tried again after this long (RoomFor)
 constexpr double kOverEdge=128.0;                  // m a block's buildings may stand over its edge
 constexpr ULONGLONG kDropMs=2000;                  // an unpublished block out of `keep` this long let go (not at once:
                                                    // a turn's lead swing would drop and lease it again)
@@ -1117,9 +1117,9 @@ void Wants(Block& b,const sp::NearParams& np) {
         const sp::Show s=sp::UnitShow(hasFar,u.isNear || u.warded,u.marked,singlesIn,farIn,holding && u.held);
         for(std::uint32_t m=u.first;m<u.first+u.count;++m) {
             Item& it=b.items[b.members[m]];
-            it.want=sp::ItemWant(s.singles,s.keep,it.st==St::kPlaced) && !(roomHold.off && ItemId(it)==roomHold.off);
-            if(!it.want){it.stood=false;it.waits=0;}
-            it.prep=u.prep && it.want;
+            const sp::ItemUse use=sp::UseOf(s,it.st==St::kPlaced,u.prep,roomHold.off && ItemId(it)==roomHold.off);
+            it.want=use.want;it.prep=use.prep;
+            if(!it.want){it.stood=false;it.waits=it.alone=it.putAt=0;}
             it.dist=u.dist;
             it.here=u.distNow<=np.radius;
             it.ward=u.warded && !u.isNear ? u.gap : -1.0;
@@ -1353,36 +1353,63 @@ bool FloorAt(double wx,double y,double wz,double& h) noexcept {
     return true;
 }
 sp::Spot OutRound(double x,double y,double z) { return sp::WayOutRound(x,y,z,[&](double reach){return SolidsRound(x,z,reach);},FloorAt); }
-// A living unit in a building's place put out of it (sp::WayOutRound) by the machine that runs it; false: not one that can be (a vehicle, one
-// aboard it, another machine's, nowhere to go). The buildings round the units stand (WardStep), so it was made there, or thrown or flown in.
+// A vehicle moved out of a building's place whole, whoever is aboard: to where its box is clear of what stands, of what comes up and of the
+// other vehicles, on ground all of it stands on. `to`: where its middle went. False: nowhere, or not one that can be (gravity::ShiftVehicle).
+bool PutVehicleOut(const unsigned char* vehicle,double y,sp::Spot& to) {
+    float mid[3],half[3];
+    if(!gravity::VehicleBox(vehicle,mid,half))return false;
+    const sp::Shape of{half[0],half[2],sp::kVehicleAir};
+    const double x=mid[0]+origin[0],z=mid[2]+origin[2],bottom=(std::min)(y,static_cast<double>(mid[1])-half[1]+origin[1]);
+    to=sp::WayOutRound(x,y,z,[&](double reach) {
+        std::vector<sp::Solid> solid=SolidsRound(x,z,reach);
+        for(const StreamBody& o:StreamWorldBodies()) {
+            float at[3],size[3];
+            if(!o.object || o.object==vehicle || std::hypot(o.x-x,o.z-z)>reach+sp::kWayFirst || !gravity::VehicleBox(o.object,at,size))continue;
+            sp::Footprint f;
+            f.x=at[0]+origin[0];f.z=at[2]+origin[2];
+            f.lo[0]=-size[0];f.hi[0]=size[0];f.lo[1]=-size[2];f.hi[1]=size[2];
+            solid.push_back({f,false});
+        }
+        return solid;
+    },FloorAt,of);
+    const float by[3]={static_cast<float>(to.x-x),static_cast<float>(to.y+0.1-bottom),static_cast<float>(to.z-z)};
+    return to.ok && gravity::ShiftVehicle(vehicle,by);
+}
+// A living unit in a building's place put out of it (sp::WayOutRound) by the machine that runs it; false: not one that can be (one aboard a
+// vehicle, another machine's, nowhere to go). The buildings round the units stand (WardStep), so it was made there, or thrown or flown in.
 bool PutOut(const StreamBody& u,const Item& it) {
-    constexpr std::uint32_t kNoBody=0xFFFFFF,kHumanBase=0x2016A98;
-    if(!u.object || !OnlineRunsHere(u.object) || (gravity::IsA(u.object,kHumanBase) && StreamWorldAboard(u.object)))return false;
-    gravity::Target t;
-    if(!gravity::TargetOf(u.object,kNoBody,&t) || gravity::IsPlayerOrRidden(t))return false;
-    const sp::Spot to=OutRound(u.x,u.y,u.z);
-    const float at[3]={static_cast<float>(to.x-origin[0]),static_cast<float>(to.y-origin[1]+0.1),static_cast<float>(to.z-origin[2])};
-    if(!to.ok || !gravity::PutAt(t,at))return false;
+    constexpr std::uint32_t kNoBody=0xFFFFFF,kHumanBase=0x2016A98,kVehicleBase=0x2006480;
+    if(!u.object || u.player || !OnlineRunsHere(u.object) || (gravity::IsA(u.object,kHumanBase) && StreamWorldAboard(u.object)))return false;
+    const bool vehicle=gravity::IsA(u.object,kVehicleBase);
+    sp::Spot to;
+    if(vehicle) {
+        if(!PutVehicleOut(u.object,u.y,to))return false;
+    } else {
+        gravity::Target t;
+        if(!gravity::TargetOf(u.object,kNoBody,&t) || gravity::IsPlayerOrRidden(t))return false;
+        to=OutRound(u.x,u.y,u.z);
+        const float at[3]={static_cast<float>(to.x-origin[0]),static_cast<float>(to.y-origin[1]+0.1),static_cast<float>(to.z-origin[2])};
+        if(!to.ok || !gravity::PutAt(t,at))return false;
+    }
     ++sumPutOut;
     roomHold.out=ItemId(it);
-    Log("SWPROP out id=%llu for=unit from=(%.1f,%.1f,%.1f) to=(%.1f,%.1f,%.1f)",static_cast<unsigned long long>(ItemId(it)),u.x,u.y,u.z,to.x,to.y,to.z);
+    Log("SWPROP out id=%llu for=%s from=(%.1f,%.1f,%.1f) to=(%.1f,%.1f,%.1f)",static_cast<unsigned long long>(ItemId(it)),vehicle ? "vehicle" : "unit",
+        u.x,u.y,u.z,to.x,to.y,to.z);
     return true;
 }
 // Whether the ready item may be attached now. The player on foot in its place is put out of it first, back the way it came (sp::WayOut), else
 // by the nearest side; with nowhere to put it, it waits until that is gone, as it does for a vehicle a player is aboard and for another
-// machine's player (their own put them out). A unit there is put out too (PutOut: seen gone the next tick), and one that cannot be is waited
-// for, sp::kRoomMostMs at most.
+// machine's player (their own put them out). What is done about the units there: sp::RoomNext.
 bool RoomFor(Block& b,Item& it) {
     if(it.isFar || it.stood)return true;
     if(roomHold.back && ItemId(it)==roomHold.back)return false;
     const sp::TemplateView& t=ItemTemplate(it);
-    const sp::Build now=BuildNow(it);
-    if(!sp::Hollow(t) || now.none || now.destroyed)return true;
+    const sp::Build made=BuildNow(it);
+    if(!sp::Hollow(t) || made.none || made.destroyed)return true;
     const sp::Prop& p=table->PropAt(it.index);
     const double base=BaseOf(it);
-    const bool put=!it.putAt || GameMs()-it.putAt>=kPutAgainMs;
-    const sp::Inside in=sp::WhoIsIn(StreamWorldBodies(),put,[&](const StreamBody& u){return sp::ShutsIn(t,p,base,u.x,u.y,u.z);},
-                                    [&](const StreamBody& u){it.putAt=GameMs();PutOut(u,it);});
+    const auto within=[&](const StreamBody& u){return sp::ShutsIn(t,p,base,u.x,u.y,u.z);};
+    const sp::Inside in=sp::WhoIsIn(StreamWorldBodies(),within);
     double x=in.x,z=in.z;
     bool mine=false;   // this machine's player, on foot
     LookAtPlayer();
@@ -1402,17 +1429,26 @@ bool RoomFor(Block& b,Item& it) {
             }
         }
     }
-    const ULONGLONG waited=it.waits ? GameMs()-it.waits : 0;
-    if(!sp::ComesUp(in.unit,mine || in.person,waited)) {
+    const ULONGLONG now=GameMs(),waited=it.waits ? now-it.waits : 0;
+    const bool person=mine || in.person;
+    if(person || !in.unit)it.alone=0;
+    else if(!it.alone)it.alone=now;
+    const sp::RoomDo next=sp::RoomNext(in.unit,person,it.alone ? static_cast<std::int64_t>(now-it.alone) : -1,it.putAt ? static_cast<std::int64_t>(now-it.putAt) : -1);
+    if(next==sp::RoomDo::clear) {
+        it.putAt=now;
+        for(const StreamBody& u:StreamWorldBodies())if(within(u))PutOut(u,it);
+    }
+    if(next!=sp::RoomDo::up) {
         it.looked=tickNo;
         if(!it.waits) {
-            it.waits=GameMs();
+            it.waits=now;
             Log("SWPROP waits id=%llu block=(%d,%d) for=%s at=(%.1f,%.1f)",static_cast<unsigned long long>(ItemId(it)),b.key.x,b.key.z,
-                mine || in.person ? "player" : "unit",x,z);
+                person ? "player" : "unit",x,z);
         }
         return false;
     }
     if(in.unit)++sumCameUp;
+    it.alone=it.putAt=0;
     if(it.waits)Log("SWPROP waited id=%llu ms=%llu over=%d",static_cast<unsigned long long>(ItemId(it)),waited,in.unit ? 1 : 0);
     return true;
 }
@@ -2899,13 +2935,15 @@ void ProbeFrame(double frameMs,double tickUs,double cpuUs,const threadwatch::Fra
 }
 // `probe swprops room=1` (docs/streamworld-props.md section 7): five buildings near the player, one after the other, taken down, somebody put
 // in their place and the building let come up again the usual way (RoomFor): a soldier, an empty tank, the player on foot, the player in a
-// tank, an ant. A row each (SWROOM case=), judged by sp::RoomOf and again by tests/autopilot/bigworld_analyze.py room().
+// tank (kept down over them, then their tank put beside it: up at once), an ant. A row each (SWROOM case=), read once what was put out has
+// moved and what came up stands (kRoomReadTicks), judged by sp::RoomOf and again by tests/autopilot/bigworld_analyze.py room().
 struct RoomCase { const char* name; const char* row; sp::RoomKind kind; bool boards; };
 constexpr RoomCase kRoomCases[]={
-    {"soldier","ranger_rifle",sp::RoomKind::goes,false},{"tank","VEHICLE403_TANK_MISSION",sp::RoomKind::stays,false},{"foot",nullptr,sp::RoomKind::goes,false},
+    {"soldier","ranger_rifle",sp::RoomKind::goes,false},{"tank","VEHICLE403_TANK_MISSION",sp::RoomKind::goes,false},{"foot",nullptr,sp::RoomKind::goes,false},
     {"aboard","VEHICLE403_TANK_MISSION",sp::RoomKind::person,true},{"bug","E650_GIANTANT01",sp::RoomKind::goes,false}};
 constexpr ULONGLONG kRoomStepMs=60000,kRoomSettleMs=2000,kRoomBoardMs=2000;
-constexpr double kRoomNear=40.0,kRoomFar=250.0,kRoomLeast=12.0,kRoomBroad=60.0,kRoomSpeed=8.0;   // m; m/s
+constexpr double kRoomNear=40.0,kRoomFar=250.0,kRoomLeast=12.0,kRoomBroad=60.0;   // m
+constexpr std::uint64_t kRoomReadTicks=10;
 std::atomic<bool> roomAsked{false};
 struct RoomRun {
     bool on=false;
@@ -2916,6 +2954,8 @@ struct RoomRun {
     double x=0,y=0,z=0;          // the middle of its footprint on the ground (world)
     const void* who=nullptr;     // what stands there; null: the player
     double wx=0,wz=0;            // where it stood when the building was let come up
+    std::uint64_t leftTick=0,overTick=0;   // tickNo the player's tank was put beside it, and it was over: 0, not yet
+    std::uint64_t ms=0; std::int64_t left=-1; bool out=false;   // as it was over
     std::vector<std::uint64_t> used;
 } room;
 const Item* RoomItem(std::uint64_t id) noexcept {
@@ -2971,16 +3011,6 @@ bool RoomSubject(const Item& it,const RoomCase& c,const void*& who,double& x,dou
             return true;
         }
     return false;
-}
-// The tank the player is in driven out by the nearest side.
-void RoomDrive(const Item& it,const void* tank,double x,double z) {
-    gravity::Target t;
-    if(!tank || !gravity::TargetOf(tank,0xFFFFFF,&t))return;
-    const sp::Spot to=OutRound(x,room.y,z);
-    const sp::Footprint f=sp::FootprintOf(ItemTemplate(it),table->PropAt(it.index));
-    const double dx=to.ok ? to.x-x : x-f.x,dz=to.ok ? to.z-z : z-f.z,d=(std::max)(0.01,std::hypot(dx,dz));
-    const float v[3]={static_cast<float>(dx/d*kRoomSpeed),0.0f,static_cast<float>(dz/d*kRoomSpeed)};
-    gravity::SetVelocity(t,v);
 }
 void RoomTick() {
     if(roomAsked.exchange(false,std::memory_order_acq_rel)) {
@@ -3051,28 +3081,41 @@ void RoomTick() {
             if(!BoardingUnderway() && now-room.askedAt>=kRoomBoardMs){room.askedAt=now;BoardingRequest(static_cast<unsigned char*>(const_cast<void*>(who)));}
             return;
         }
-        if(c.kind!=sp::RoomKind::goes && now-room.seenAt<kRoomSettleMs)return;   // a tank settles on its springs
+        if(c.row && std::strncmp(c.row,"VEHICLE",7)==0 && now-room.seenAt<kRoomSettleMs)return;   // a tank settles on its springs
         room.who=who;room.wx=x;room.wz=z;
         roomHold=RoomHold{};
         RoomStepTo(4);
         return;
     }
-    const std::uint64_t ms=now-room.since;
-    const sp::RoomSeen seen{it->st==St::kPlaced,roomHold.out==room.id,inside,ms};
-    const sp::RoomEnd end=sp::RoomOf(c.kind,seen);
-    if(end==sp::RoomEnd::going) {
-        if(c.kind==sp::RoomKind::person && ms>=sp::kRoomPersonMs && inside)RoomDrive(*it,who,x,z);
+    if(!room.overTick) {
+        const std::uint64_t ms=now-room.since;
+        const std::int64_t after=room.leftTick ? static_cast<std::int64_t>(tickNo-room.leftTick) : -1;
+        // one put out once the player has left is how it is meant to come up
+        const sp::RoomSeen seen{it->st==St::kPlaced,roomHold.out==room.id && !room.leftTick,inside,ms,after};
+        if(sp::RoomOf(c.kind,seen)==sp::RoomEnd::going) {
+            if(c.kind!=sp::RoomKind::person || room.leftTick || ms<sp::kRoomPersonMs || !inside)return;
+            sp::Spot to;
+            if(!PutVehicleOut(static_cast<const unsigned char*>(who),room.y,to)){RoomOver("the player's tank could not be put beside the building");return;}
+            room.leftTick=tickNo;
+            Log("SWROOM left case=%s id=%llu ms=%llu to=(%.1f,%.1f,%.1f)",c.name,static_cast<unsigned long long>(room.id),static_cast<unsigned long long>(ms),to.x,to.y,to.z);
+            return;
+        }
+        room.overTick=tickNo;room.ms=ms;room.left=after;room.out=seen.out;
         return;
     }
+    if(tickNo-room.overTick<kRoomReadTicks)return;   // what was put somewhere is read there from the next step of its own on
+    const sp::RoomSeen seen{it->st==St::kPlaced,room.out,inside,room.ms,room.left};
+    const bool good=sp::RoomOf(c.kind,seen)==sp::RoomEnd::good;
     double tx=NAN,ty=NAN,tz=NAN;   // where who was in its place is now
     if(!room.who){tx=p[0]+origin[0];ty=p[1]+origin[1];tz=p[2]+origin[2];}
     for(const StreamBody& u:StreamWorldBodies())if(room.who && u.object==room.who){tx=u.x;ty=u.y;tz=u.z;}
     double h=NAN;
     if(std::isfinite(tx))FloorAt(tx,ty,tz,h);
-    Log("SWROOM case=%s ok=%d id=%llu placed=%d ms=%llu out=%d inside=%d moved=%.1f over_ground=%.2f",c.name,end==sp::RoomEnd::good ? 1 : 0,
-        static_cast<unsigned long long>(room.id),seen.placed ? 1 : 0,static_cast<unsigned long long>(ms),seen.out ? 1 : 0,inside ? 1 : 0,
-        std::hypot(tx-room.wx,tz-room.wz),ty-h);
-    room.good+=end==sp::RoomEnd::good ? 1 : 0;
+    Log("SWROOM case=%s ok=%d id=%llu placed=%d ms=%llu out=%d inside=%d left_ticks=%lld moved=%.1f over_ground=%.2f",c.name,good ? 1 : 0,
+        static_cast<unsigned long long>(room.id),seen.placed ? 1 : 0,static_cast<unsigned long long>(seen.ms),seen.out ? 1 : 0,inside ? 1 : 0,
+        static_cast<long long>(seen.left),std::hypot(tx-room.wx,tz-room.wz),ty-h);
+    room.good+=good ? 1 : 0;
+    room.leftTick=room.overTick=0;
     room.who=nullptr;room.calmAt=0;
     if(++room.at>=std::size(kRoomCases)){RoomOver(nullptr);return;}
     RoomStepTo(0);

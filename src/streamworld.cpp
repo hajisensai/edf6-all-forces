@@ -3846,6 +3846,8 @@ void ResetStreamWorld() noexcept {
 // The autopilot's `probe streamworld aistep` (aistep_probe_logic.h), on any map, alone only. The soldier is kept alive, or its death would
 // end the mission; what the others do is the game's.
 struct AiStepRun { bool on=false; ULONGLONG since=0; float home[3]{},to[3]{}; aistep::Most most; } aiStep;
+std::atomic<bool> aiStepAsked{false};
+float aiStepTo[3]{};   // requestLock
 
 void StreamWorldSceneOver() noexcept {
     if(aiStep.on)Log("AISTEP stop: the scene is over");
@@ -3883,8 +3885,6 @@ bool StreamWorldProbeOrigin(double x,double z,bool ask) noexcept {
     return ok;
 }
 
-std::atomic<bool> aiStepAsked{false};
-float aiStepTo[3]{};   // requestLock
 void AiStepTick() noexcept {
     auto* const h=PlayerHuman();
     if(!aiStep.on && !h)return;   // asked for before the soldier is there: it waits
