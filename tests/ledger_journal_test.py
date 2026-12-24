@@ -199,4 +199,43 @@ with tempfile.TemporaryDirectory(prefix='edf6vc-journal-') as temp:
     finally:
         ledger.merge_files = real_merge
 
+    # ------------------------------------------------------------ a save does not read its own line back; many closures, one line
+    game7 = make_game(temp, 'o')
+    led = ledger.Ledger(game7)
+    flushed, opened = [], []
+    real_fsync, real_open = os.fsync, open
+    os.fsync = lambda fd: flushed.append(1) or real_fsync(fd)
+    ledger.open = lambda path, *a, **k: opened.append(str(path)) or real_open(path, *a, **k)
+    try:
+        for i in range(10):
+            led.put('jets', f'OBJECT/R{i}.SGO', b'r%d' % i)
+        check(len(flushed) == 20, f'each put flushes its file and its ledger line ({len(flushed)} for 10 puts)')
+        check(not any(path.endswith(ledger.JOURNAL_SUFFIX) for path in opened), 'its own line is not read back')
+        other = ledger.Ledger(game7)
+        other.put('sub', 'OBJECT/THEIRS.SGO', b't')
+        opened.clear()
+        led.put('jets', 'OBJECT/R10.SGO', b'r10')
+        check(led.files == fresh(game7) and 'OBJECT/THEIRS.SGO' in led.files, 'another writer\'s line before ours is replayed')
+        flushed.clear()
+        led.remember_all_dependencies('jets', {f'OBJECT/R{i}.SGO': [f'OBJECT/R{i}.SGO', 'OBJECT/R0.SGO'] for i in range(10)})
+        check(len(flushed) == 1, f'ten closures are one flushed line ({len(flushed)})')
+    finally:
+        os.fsync = real_fsync
+        del ledger.open
+    one = ledger.Ledger(make_game(temp, 'p'))
+    for i in range(10):
+        one.put('jets', f'OBJECT/R{i}.SGO', b'r%d' % i)
+        one.remember_dependencies('jets', f'OBJECT/R{i}.SGO', [f'OBJECT/R{i}.SGO', 'OBJECT/R0.SGO'])
+    files = fresh(game7)
+    check(all(files[k] == entry for k, entry in one.files.items()), 'and record what one call each does')
+    led = ledger.Ledger(game7)
+    try:
+        led.remember_all_dependencies('jets', {'OBJECT/R1.SGO': [], 'OBJECT/THEIRS.SGO': [], 'OBJECT/R2.SGO': []})
+        check(False, 'a root another tool wrote is refused')
+    except ValueError:
+        pass
+    files = fresh(game7)
+    check(files['OBJECT/R1.SGO']['dependencies']['jets']['files'] == [] and files['OBJECT/R2.SGO'] == one.files['OBJECT/R2.SGO'],
+          'the closures before the refused one are saved, none after it')
+
 print(f'ledger_journal_test: {checks} checks passed')

@@ -56,10 +56,11 @@ from __future__ import annotations
 import json
 import os
 import struct
+from collections.abc import Iterable, Mapping
 
 import bigmap
 import xm_units
-from modfiles import atomic_write, sha256, sha256_file
+from modfiles import atomic_write, open_making_dirs, sha256, sha256_file
 
 MANIFEST = '.edf6vc_files.json'
 JOURNAL_PREFIX = '.edf6vc_files.'
@@ -343,18 +344,22 @@ class Ledger:
                 tail = f.read()
             end = tail.rfind(b'\n') + 1
             for line in tail[:end].splitlines():
-                for k, entry in json.loads(line)['set'].items():
-                    if entry is None:
-                        snap.files.pop(k, None)
-                    else:
-                        snap.files[k] = entry
-                        _remember(snap.history, k, entry)
+                self._replay(snap, line)
             snap.offset += end
             snap.torn = end < len(tail)
         elif snap.offset:   # the journal is gone under us: start over from the snapshot
             del _SNAPSHOTS[self.path]
             return self._snapshot()
         return snap
+
+    @staticmethod
+    def _replay(snap: _Snapshot, line: bytes) -> None:
+        for k, entry in json.loads(line)['set'].items():
+            if entry is None:
+                snap.files.pop(k, None)
+            else:
+                snap.files[k] = entry
+                _remember(snap.history, k, entry)
 
     def _read(self) -> dict[str, dict]:
         snap = self._snapshot()
@@ -406,12 +411,16 @@ class Ledger:
             if snap.torn or compact or snap.offset + len(line) > JOURNAL_LIMIT:
                 self._rewrite(snap.gen, merged, snap.history)
             elif delta:
-                os.makedirs(self.mods, exist_ok=True)
-                with open(self._journal(snap.gen), 'ab') as f:
+                offset = snap.offset
+                with open_making_dirs(self._journal(snap.gen), 'ab') as f:
+                    start = f.seek(0, os.SEEK_END)
                     f.write(line)
                     f.flush()
                     os.fsync(f.fileno())
-                offset = snap.offset
+                    alone = start == offset and os.fstat(f.fileno()).st_size == start + len(line)
+                if alone:   # the journal is what was replayed plus this line: replay it without reading it back
+                    self._replay(snap, line)
+                    snap.offset += len(line)
                 if self._snapshot() is snap and snap.offset == offset + len(line):   # only this line was appended
                     self._at = (snap, snap.offset)
             else:
@@ -597,17 +606,29 @@ class Ledger:
 
     def remember_dependencies(self, owner: str, rel: str, files: list[str]) -> None:
         """Record a writer's complete root closure; a consumer cannot create writer provenance."""
+        self.remember_all_dependencies(owner, {rel: files})
+
+    def remember_all_dependencies(self, owner: str, closures: Mapping[str, Iterable[str]]) -> None:
+        """remember_dependencies of every root in `closures` in one save. No file changes between them, so a crash
+        leaves what one before the first would have: none of these closures recorded, every file and owner as it was.
+        A root that is not `owner`'s raises with the ones before it saved, as one call each does."""
         self._refresh()
-        if not self.written_by(owner, rel):
-            raise ValueError(f'{key(rel)}: not {owner}\'s committed root')
-        entry = self.files[key(rel)]
-        closure = {'sha': entry['sha'], 'files': sorted({key(path) for path in files})}
-        previous = entry.get('dependencies', {}).get(owner, {}).get('previous')
-        if previous:
-            closure['previous'] = previous
-        if entry.get('dependencies', {}).get(owner) != closure:
-            entry.setdefault('dependencies', {})[owner] = closure
-            self._save()
+        remembered = False
+        try:
+            for rel, files in closures.items():
+                if not self.written_by(owner, rel):
+                    raise ValueError(f'{key(rel)}: not {owner}\'s committed root')
+                entry = self.files[key(rel)]
+                closure = {'sha': entry['sha'], 'files': sorted({key(path) for path in files})}
+                previous = entry.get('dependencies', {}).get(owner, {}).get('previous')
+                if previous:
+                    closure['previous'] = previous
+                if entry.get('dependencies', {}).get(owner) != closure:
+                    entry.setdefault('dependencies', {})[owner] = closure
+                    remembered = True
+        finally:
+            if remembered:
+                self._save()
 
     def pending_dependencies(self, owner: str, rel: str) -> set[str]:
         """Previous consumer references retained until their replacement has fully committed."""

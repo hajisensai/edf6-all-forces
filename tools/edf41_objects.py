@@ -41,7 +41,7 @@ REGISTRY = os.path.join(DATA, 'edf41port', 'objects.json')
 def bundled(rel: str) -> str:
     """Where the tools ship the file for Mods path `rel`: edf41port/objects, or where the registry's 'shared' says
     (a file another part already ships: EDF5's converted Blacker No.4.1 model, edf5port/assets)."""
-    shared = registry().get('shared', {})
+    shared = _shared()
     if rel in shared:
         return os.path.join(DATA, *shared[rel].split('/'))
     return os.path.join(DATA, 'edf41port', 'objects', *rel.split('/'))
@@ -56,8 +56,7 @@ def read(rel: str, source: Callable[[list], bytes] | None = None) -> bytes:
     """The bytes of Mods path `rel` as the tools ship it: a shared file whole, one of ours through pylib/rabpool.py
     (an archive rebuilt from its manifest and the shared members; a member the player's EDF6 ships through `source`,
     game_source(root): rabpool.Unsourced without one)."""
-    reg = registry()
-    if rel in reg.get('shared', {}):
+    if rel in _shared():
         return _read_file(bundled(rel))
     base = os.path.join(DATA, 'edf41port', 'objects')
     if getattr(sys, 'frozen', False):
@@ -124,8 +123,23 @@ def game_source(root: str) -> Callable[[list], bytes]:
 
 
 def registry() -> dict:
+    """The registry, parsed anew: the caller's own."""
     with open(REGISTRY, encoding='utf-8') as f:
         return json.load(f)
+
+
+_SHARED: tuple[tuple, dict[str, str]] | None = None
+
+
+def _shared() -> dict[str, str]:
+    """The registry's 'shared', parsed once per state of the file: read() asks it for each of hundreds of files."""
+    global _SHARED
+    st = os.stat(REGISTRY)
+    stamp = (REGISTRY, st.st_mtime_ns, st.st_size, st.st_ino)
+    if _SHARED is None or _SHARED[0] != stamp:
+        with open(REGISTRY, encoding='utf-8') as f:
+            _SHARED = stamp, json.load(f).get('shared', {})
+    return _SHARED[1]
 
 
 def _legacy_consumers(led: ledger.Ledger, rel: str) -> bool:
@@ -389,14 +403,17 @@ def _consumer_releases(led: ledger.Ledger, required: dict, held: dict, previous:
 
 
 def _write_files(led: ledger.Ledger, files: dict[str, bytes], before: set[str]) -> list[str]:
-    paths = []
+    paths: list[str] = []
+    stale: dict[str, bytes] = {}   # to write, in order: put_files prepares them together, commits and records each alone
     for rel, data in files.items():
         if ledger.key(rel) in before and sha256_file(led.disk(rel)) == sha256(data):
             if not led.written_by(OWNER, rel):
+                paths += led.put_files(OWNER, stale)
+                stale = {}
                 led.record(OWNER, rel, sha256(data))
         else:
-            led.put(OWNER, rel, data, written=paths)
-    return paths
+            stale[rel] = data
+    return paths + led.put_files(OWNER, stale)
 
 
 def install(root: str, files: dict[str, bytes]) -> list[str]:
@@ -415,11 +432,16 @@ def install(root: str, files: dict[str, bytes]) -> list[str]:
                 led.record(OWNER, name, sha256_file(led.disk(name)))
             led.stage_dependencies(OWNER, name, sorted(closure))
     paths = _write_files(led, files, before)
+    unheld: dict[str, set[str]] = {}   # the roots since the last one a consumer holds: one save, before its needs
     for name, closure in required.items():
-        led.remember_dependencies(OWNER, name, sorted(closure))
+        unheld[name] = closure
+        if name in held:
+            led.remember_all_dependencies(OWNER, unheld)
+            unheld = {}
         for dependent in sorted(held.get(name, ())):
             for rel in sorted(closure):
                 led.need(dependent, rel)
+    led.remember_all_dependencies(OWNER, unheld)
     for dependent, rels in needs.items():
         for rel in sorted(rels):
             led.need(dependent, rel)
