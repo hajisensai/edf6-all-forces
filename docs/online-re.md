@@ -392,7 +392,7 @@ NET v=<载具> host=<0/1> auth=<0x630DF0(v,0,0,0,1)> op=<0x630F90(v,1,1)：0 无
 
 ## 11. 联机门（W5，2026-10-06）
 
-插件在每台机器上都对自己那份副本做同样的事；凡是结果必须只算一次、或者会和原版复制打架的，都先问 `src/online_authority.h`。判定规则是纯函数（`tests/online_authority_test.cpp` 逐条覆盖），读游戏的部分在 `src/online_authority.cpp`。除它和 NET 探针（`netprobe.cpp`，只记日志）以外，没有模块自己调 `0x7748F0` / `0x784210` / `0x630F90` / `0x630DF0`，`tests/online_gate_guard.py` 守着这一点。
+插件在每台机器上都对自己那份副本做同样的事；凡是结果必须只算一次、或者会和原版复制打架的，都先问 `src/online_authority.h`。判定规则是纯函数（`tests/online_authority_test.cpp` 逐条覆盖），读游戏的部分在 `src/online_authority.cpp`。除它和 NET 探针（`netprobe.cpp`，只记日志）以外，没有模块自己调 `0x7748F0` / `0x784210` / `0x630F90` / `0x630DF0`，`guards/src/online_gate_guard.rs` 守着这一点。
 
 ### 11.1 接口
 

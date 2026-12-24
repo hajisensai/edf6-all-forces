@@ -1,7 +1,7 @@
 #pragma once
 // Object references (net_object_ref.h) in this machine's world: making one for an object, finding the object one names.
 // Game thread only, outside plugin state locks (one native all-team walk, 5E0C80). Every channel that names an object on
-// the wire goes through these (tests/player_identity_guard.py holds it): the players by their mission slot, the rest by
+// the wire goes through these (guards/src/player_identity_guard.rs holds it): the players by their mission slot, the rest by
 // their NetId, so a target that is a player (a teammate grabbed by the gravity gun, marked, attacked by a controlled enemy)
 // is found on every machine, and a player that died is still named (a show its caller started plays on).
 // Returned references and PUIDs are borrowed for immediate synchronous use, never retained or queued.

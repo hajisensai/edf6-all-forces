@@ -1,0 +1,15 @@
+[package]
+name = "edf6guards"
+version = "0.1.0"
+edition = "2021"
+description = "源码守卫：扫 C++ 源码核对写死的约定（原 tests/*_guard.py）"
+publish = false
+
+[dependencies]
+regex = "1.12"
+
+[profile.release]
+debug = 1
+
+[profile.test]
+opt-level = 2

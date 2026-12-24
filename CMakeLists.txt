@@ -379,6 +379,17 @@ add_custom_command(OUTPUT "${INSTALL_TILES_DLL}"
   DEPENDS native/install_tiles.rs native/install_files.rs native/install_assets.rs VERBATIM)
 add_custom_target(install_tiles ALL DEPENDS "${INSTALL_TILES_DLL}")
 
+# The source guards in Rust (guards/): one exe, a guard by its name. Each names the files it reads (READS), which is also
+# what tools/test_domains.py selects it by. cargo decides what to compile again; the touch tells ninja it is done.
+set(EDF6_GUARDS "${CMAKE_BINARY_DIR}/guards/release/edf6guards${CMAKE_EXECUTABLE_SUFFIX}")
+file(GLOB EDF6_GUARDS_SOURCES CONFIGURE_DEPENDS guards/src/*.rs)
+add_custom_command(OUTPUT "${EDF6_GUARDS}"
+  COMMAND cargo build --release --locked --quiet --manifest-path "${CMAKE_CURRENT_SOURCE_DIR}/guards/Cargo.toml"
+          --target-dir "${CMAKE_BINARY_DIR}/guards"
+  COMMAND ${CMAKE_COMMAND} -E touch "${EDF6_GUARDS}"
+  DEPENDS guards/Cargo.toml guards/Cargo.lock ${EDF6_GUARDS_SOURCES} VERBATIM)
+add_custom_target(edf6guards ALL DEPENDS "${EDF6_GUARDS}")
+
 # EDF6AutoTurret: the flak / Bohr auto-aim and the tank side guns (autoturret/README.md)
 add_subdirectory(autoturret)
 
@@ -1605,13 +1616,13 @@ add_test(NAME underlay_writer_settled COMMAND "${Python3_EXECUTABLE}" "${CMAKE_S
 add_test(NAME zw_build_groups COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_zw_build_groups.py")
 add_test(NAME jet_extents_once COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_jet_extents_once.py")
 add_test(NAME gltf_glb COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/gltf_glb_test.py")
-add_test(NAME input_source_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/input_source_guard_test.py")
+add_test(NAME input_source_guard COMMAND "${EDF6_GUARDS}" --root "${CMAKE_SOURCE_DIR}" input_source_guard)
 # The soldiers' parallel Decide reads only (tests/npc_parallel_guard.py: its call graph, the memo wrappers).
 add_test(NAME npc_parallel_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/npc_parallel_guard.py")
 # The stock crosshair hidden while its player controls an enemy (tests/enemy_control_crosshair_guard.py).
 add_test(NAME enemy_control_crosshair_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/enemy_control_crosshair_guard.py")
-# Every channel names a player by its mission slot, never its NetId (tests/player_identity_guard.py).
-add_test(NAME player_identity_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/player_identity_guard.py")
+# Every channel names a player by its mission slot, never its NetId (guards/src/player_identity_guard.rs).
+add_test(NAME player_identity_guard COMMAND "${EDF6_GUARDS}" --root "${CMAKE_SOURCE_DIR}" player_identity_guard)
 # The shipped ini parsed back equals tools/config_keys.py (defaults, config.h Config initialisers via src/config.inc).
 add_test(NAME config_roundtrip COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/config_roundtrip_test.py")
 # The translations (docs/i18n.md): tools/gen_i18n.py's msgid collection and hash, and its --check on the repository.
@@ -1789,13 +1800,13 @@ add_test(NAME frame_rate_sigs COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DI
 set_tests_properties(frame_rate_sigs PROPERTIES SKIP_RETURN_CODE 77)
 # Each of the two waits installed on its own checks only (tests/frame_pacing_install_guard.py).
 add_test(NAME frame_pacing_install_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/frame_pacing_install_guard.py")
-# FrameRateCap=0 installs nothing above 59.94 Hz; the developer switch FrameRateDev is gone (tests/frame_rate_off_guard.py).
-add_test(NAME frame_rate_off_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/frame_rate_off_guard.py")
+# FrameRateCap=0 installs nothing above 59.94 Hz; the developer switch FrameRateDev is gone (guards/src/frame_rate_off_guard.rs).
+add_test(NAME frame_rate_off_guard COMMAND "${EDF6_GUARDS}" --root "${CMAKE_SOURCE_DIR}" frame_rate_off_guard)
 # Every game call site redirected from one file (0x1198FA4: src/render_record.cpp, the others chained in its turns).
-add_test(NAME redirect_owner_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/redirect_owner_guard.py")
+add_test(NAME redirect_owner_guard COMMAND "${EDF6_GUARDS}" --root "${CMAKE_SOURCE_DIR}" redirect_owner_guard)
 # 0-tick frames (n = 0) run no online pump and send nothing: the pump dedups on the logical frame, the senders sit on
-# tick paths, the per-frame files send nothing (tests/frame_rate_net_guard.py, docs/unlimited-fps-re.md §4.4).
-add_test(NAME frame_rate_net_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/frame_rate_net_guard.py")
+# tick paths, the per-frame files send nothing (guards/src/frame_rate_net_guard.rs, docs/unlimited-fps-re.md §4.4).
+add_test(NAME frame_rate_net_guard COMMAND "${EDF6_GUARDS}" --root "${CMAKE_SOURCE_DIR}" frame_rate_net_guard)
 # Every HUD text in its 4 languages against its line's 127 characters and its slot's width (tests/hudtext_fit.py: hud_view's glyph table).
 add_test(NAME hudtext_fit COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/hudtext_fit.py")
 # The stock key configuration menu and binding store the key-binding plan builds on (docs/keyconfig-re.md).
@@ -1833,12 +1844,11 @@ add_test(NAME hq_palette COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/te
 set_tests_properties(hq_palette PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT PYTHONIOENCODING=utf-8)
 add_test(NAME support_resources COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/support_resource_audit.py")
 set_tests_properties(support_resources PROPERTIES SKIP_RETURN_CODE 77)
-add_test(NAME online_gate_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/online_gate_guard.py")
+add_test(NAME online_gate_guard COMMAND "${EDF6_GUARDS}" --root "${CMAKE_SOURCE_DIR}" online_gate_guard)
 # The sea rescue comes only through the support deployment (a catalog entry, real pilot seated): no seatless spawner.
-add_test(NAME rescue_support_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/rescue_support_guard.py")
+add_test(NAME rescue_support_guard COMMAND "${EDF6_GUARDS}" --root "${CMAKE_SOURCE_DIR}" rescue_support_guard)
 # The installer's logs send only crash dumps this install wrote (tools/testhub.py dump_matches).
 add_test(NAME testhub_dump_source COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/testhub_dump_source_test.py")
-set_tests_properties(rescue_support_guard PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
 # The rescue's cancel reasons and its takeoff point (pure: src/rescue_logic.h, support_entry.h).
 add_executable(rescue_logic_test tests/rescue_logic_test.cpp)
 target_compile_options(rescue_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
@@ -1984,9 +1994,8 @@ add_test(NAME jet_withdraw_suite COMMAND jet_obstacle_sim --withdraw-suite WORKI
 # soft edge (tests/support_exit_guard.py).
 add_test(NAME support_exit_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/support_exit_guard.py")
 set_tests_properties(support_exit_guard PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
-# Delete's entry check stays clear of ObjectUpdateMT's gate (tests/delete_entry_guard.py).
-add_test(NAME delete_entry_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/delete_entry_guard.py")
-set_tests_properties(delete_entry_guard PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
+# Delete's entry check stays clear of ObjectUpdateMT's gate (guards/src/delete_entry_guard.rs).
+add_test(NAME delete_entry_guard COMMAND "${EDF6_GUARDS}" --root "${CMAKE_SOURCE_DIR}" delete_entry_guard)
 # Ground attack runs on a stock-size map, whose soft box is narrower than the strike's own run (jet_obstacle_sim
 # --strike-room-suite; the 2026-10-09 log's multirole jets that never fired).
 add_test(NAME jet_strike_room COMMAND jet_obstacle_sim --strike-room-suite --out "${CMAKE_BINARY_DIR}")
@@ -2769,8 +2778,7 @@ target_include_directories(allclass_test PRIVATE src common)
 target_compile_options(allclass_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks allclass_test)
 add_test(NAME allclass COMMAND allclass_test)
-add_test(NAME allclass_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/allclass_guard.py")
-set_tests_properties(allclass_guard PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
+add_test(NAME allclass_guard COMMAND "${EDF6_GUARDS}" --root "${CMAKE_SOURCE_DIR}" allclass_guard)
 add_test(NAME allclass_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/allclass_native_audit.py" "${EDF6_NATIVE_DLL}")
 set_tests_properties(allclass_native PROPERTIES SKIP_RETURN_CODE 77)
 # CRI File System's loader pool (src/fsbudget.cpp; docs/cri-fs-loaders-re.md): the init sites, the config field and the
@@ -4049,7 +4057,7 @@ edf6_feedback_fixture(enemy_control_walking_parts_test enemy_control_walking_par
 add_test(NAME enemy_control_walking_parts_native_audit COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/enemy_control_walking_parts_native_audit.py" --dll "${EDF6_NATIVE_DLL}" --game "${EDF6_GAME_DIR}")
 set_tests_properties(enemy_control_walking_parts_native_audit PROPERTIES SKIP_RETURN_CODE 77)
 
-add_test(NAME online_gate_bridge_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/online_gate_bridge_guard_test.py")
+add_test(NAME online_gate_bridge_guard COMMAND "${EDF6_GUARDS}" --root "${CMAKE_SOURCE_DIR}" online_gate_bridge_guard)
 
 target_sources(EDF6VehicleCrew PRIVATE src/enemy_control_deiroi_entity_aim.cpp)
 

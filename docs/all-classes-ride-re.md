@@ -71,7 +71,7 @@
 ## 7. 离线检查
 
 - `tests/allclass_test.cpp`（ctest `allclass`）：真实的 `SeatBuild` / `RideState` 跑在私有镜像上（`0x62B430`、`0x116C2D0` 是跳到替身的跳板）：原版掩码 9 / 15 / 143 / 0 放宽结果、只放宽新追加的座位、开关关闭保持原版、普罗透斯封座 / 放开、插件判定与原版判定一致、姿势回退。
-- `tests/allclass_guard.py`（ctest `allclass_guard`）：源码守卫（唯一写掩码处、普罗透斯封座语义、插件判定式、ini / README / 文档）。
+- `guards/src/allclass_guard.rs`（ctest `allclass_guard`）：源码守卫（唯一写掩码处、普罗透斯封座语义、插件判定式、ini / README / 文档）。
 - `tests/allclass_native_audit.py`（ctest `allclass_native`，需 `EDF6_NATIVE_DLL`）：源码里的签名逐字节对 EDF.dll、`0x62B430` 只有一个调用点、原版判定字节、`0x116C2D0` 的拒绝路径。
 - `tests/allclass_census_check.py`（ctest `allclass_census`，需 `EDF6_GAME_DIR`）：§2 / §3 的普查（掩码集合、士兵掩码单职业位、[3] 是文本键、显示乘员的座位动画、回退姿势四职业都有）。
 

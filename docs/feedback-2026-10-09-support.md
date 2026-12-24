@@ -27,7 +27,7 @@
 - 跑道改用降落跑道同一规则 `RunwayLaneLevel`（起点 ±4 m、相邻采样 ±1.5 m），飞机机组集合点高差同样放宽到 4 m（地面车辆机组仍 0.55 m）。
 - 每个拒绝都写日志：`SUPPORT plan catalog=N refused: <原因>`、每个被淘汰的入口 `entry K (...) rejected: <原因>`、成功 `ready`、生成 `SUPPORT spawn ...`；EDF6Coop 传输状态变化写 `SUPPORT NET transport: <原因>`（没装 EDF6Coop / 旧版本无扩展 / 扩展房间未就绪 / ready host|client）。
 - **房主权威 + 单人世界本地部署**：`support_net.cpp` `SupportSoloHostWorld()`——本机是房主，且本局已封存的实际参与者只有本机（分屏共用一个 PUID）。此时没有对端需要复制，之后进房的成员被参与者门禁挡到下一局（`SupportMissionPlayerAllowed`），所以房主可以不经传输直接本地规划、创建未注册对象（`support_dispatch.cpp` `LocalAuthority()`、`SpawnDeployment(...,networked=false)`；`support_soldier.cpp` `Gate(...,local)` 只对 `OnlineHostOnly()` 放行，客户端永远不能本地生成）。有其他参与者时仍走原来的房主规划→全员确认→激活协议，客户端只发请求。
-- 守卫 `tests/online_gate_guard.py` 更新：联机仍必须经可靠协议，唯一例外必须是 `!InSession() || SupportSoloHostWorld()`。
+- 守卫 `guards/src/online_gate_guard.rs` 更新：联机仍必须经可靠协议，唯一例外必须是 `!InSession() || SupportSoloHostWorld()`。
 
 ### 测试
 - `support_entry_test`：中部目标在实测 ±1600 地图上有候选、每个候选满足旅程/视野/场地/搜索框；远离呼叫者优先；近边缘不越界；未测场地无候选；跑道 1% 坡通过、5% 坡和 2 m 台阶拒绝。

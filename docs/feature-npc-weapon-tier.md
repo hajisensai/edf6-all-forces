@@ -262,7 +262,7 @@
   系数钩子只对插件登记为带武器的士兵返回 1，原版 / 其他士兵走原函数；别种类武器、载入没生效、钩子没装上都不出动。
 - `tests/support_protocol_test.cpp Arms()`：请求 / unit / BEGIN 的编解码与非法值拒绝、支援线仍 v2、三机房间里每台造出同样武器、
   房主 BEGIN 等武器载入、载入失败则拒绝并通知请求方。
-- `tests/player_identity_guard.py`：房间协议号 9（§2.4 与 §4.1 同一次升版）。
+- `guards/src/player_identity_guard.rs`：房间协议号 9（§2.4 与 §4.1 同一次升版）。
 - 2026-11-10（§2.4）：`tests/mission_crew_support_test.cpp`（乘员每席带造计划机器的步枪武器、载具不带；单机载入中不派 / 载不了不派且不退回原版；
   房主载完才提交事务；客户端照房主的武器造、没钩子拒绝；没挑出武器则原版）；`tests/support_dispatch_test.cpp`（单机救援的驾驶员与炮手各带本机玩家
   该种类的武器、载入中 / 载不了都不出动）；`tests/support_protocol_test.cpp ExistingArms()`（房主的乘员预备计划在三机房间里各机武器一致、

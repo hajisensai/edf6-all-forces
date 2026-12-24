@@ -114,6 +114,7 @@ DOMAINS: list[tuple[str, str, tuple[str, ...]]] = [
     ('cockpit', 'first-person cockpits: their parts, fits, kits and the cut interiors',
      ('pylib/cockpit*', 'models/cockpits/', 'tools/*cockpit*', 'tools/instrument_preview.py')),
     ('worldmap', 'the world map', ('worldmap/', 'tools/*worldmap*', 'pylib/worldmap*')),
+    ('guards', 'the source guards in Rust (their own cargo tests)', ('guards/',)),
     ('sim', 'the headless balance simulator (Rust, its own cargo tests) and its scenario exporter',
      ('sim/', 'tools/sim_*')),
     ('testrange', 'the test range launcher and its catalog', ('testrange/', '"testrange/')),
@@ -125,6 +126,7 @@ DOMAINS: list[tuple[str, str, tuple[str, ...]]] = [
     ('misc', 'anything else tracked', ('*',)),
 ]
 NAMES = [d for d, _, _ in DOMAINS]
+GUARDS_EXE = 'guards/release/edf6guards.exe'   # in the build folder
 # The folders Python modules are imported from (sys.path entries): named as a whole, only their data files count.
 MODULE_DIRS = {'pylib', 'tools', 'testrange', 'tests', 'tests/autopilot', 'tools/claude_hooks', 'autoturret/tools'}
 SOURCE_EXT = ('.py', '.pyw', '.cpp', '.h', '.hpp', '.c', '.cmd')
@@ -650,6 +652,19 @@ def _rel(arg: str, build: str) -> str | None:
     return None
 
 
+def guard_deps(name: str) -> set[str]:
+    """A Rust source guard's dependencies (guards/, CMakeLists.txt EDF6_GUARDS): the crate's shared files, its own source,
+    and what its READS names ('src/*': the folder). The guard cannot read anything else: guards/src/repo.rs refuses it."""
+    source = f'guards/src/{name}.rs'
+    with open(os.path.join(ROOT, source), encoding='utf-8') as f:
+        reads = re.search(r'pub const READS: &\[&str\] = &\[(.*?)\];', f.read(), re.S)
+    if not reads:
+        raise ValueError(f'{source} has no READS')
+    named = re.findall(r'"([^"]+)"', reads.group(1))
+    shared = {'guards/Cargo.toml', 'guards/Cargo.lock', *(f'guards/src/{m}.rs' for m in ('main', 'repo', 'srcscan'))}
+    return shared | {source} | Repo.as_text({n.removesuffix('*') for n in named})
+
+
 def ctest_deps(repo: Repo, test: dict, build: str) -> set[str]:
     cmd = test.get('command') or []
     if not cmd:
@@ -668,6 +683,8 @@ def ctest_deps(repo: Repo, test: dict, build: str) -> set[str]:
                 args = args[2:]
                 break
             args = args[1:]
+    elif _rel(cmd[0], build) == '@build/' + GUARDS_EXE:
+        return repo.closure(guard_deps(args[-1]))
     elif _rel(cmd[0], build) and _rel(cmd[0], build).startswith('@build/'):
         deps |= repo.cpp_deps(os.path.splitext(os.path.basename(cmd[0]))[0])
     else:   # cmake -P, a tool we do not know: everything it could touch

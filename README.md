@@ -597,7 +597,7 @@ EDF6AutoTurret 时，键仍按 ini。
 
 **开发者**：`build.cmd` 构建到 `build/Mods/Plugins/`（DLL 和 ini 都在那里，ini 由 CMake 自动复制）。
 安装器将旧作模型、地图数据和炮声音效作为只读 ZIP 嵌入 EXE，按需解压。启动界面和生成进程时无需将这些文件全部写入临时目录。
-完整构建还需 Rust stable（x64 MSVC，`rustc` 在 PATH 中）。地图碰撞网格由 `native/install_tiles.rs` 切分，安装器内置 `edf_tiles.dll`，玩家无需安装 Rust。
+完整构建还需 Rust stable（x64 MSVC，`rustc` 和 `cargo` 在 PATH 中）。源码守卫（`guards/`，ctest 里的 `*_guard`）也用 Rust 编写，可用 `build/guards/release/edf6guards.exe <守卫名>` 单独运行。地图碰撞网格由 `native/install_tiles.rs` 切分，安装器内置 `edf_tiles.dll`，玩家无需安装 Rust。
 构建后可运行 `python tests/test_install_tiles.py`，对照 Python 实现逐字节检查顶点、图元和材质。
 `native/install_files.rs` 负责批量比对、暂存和原子替换。每批最多 16 项、4 个写入线程，按输入顺序逐个提交和登记。运行 `python tests/test_install_files.py` 可验证中断恢复、共享文件卸载和未改文件跳过。
 `python tools/build_release.py` 用 PyInstaller 打出 `release/EDF6VehicleCrew-<版本>.zip`（安装器 exe 内含 `tools/installer.py` `PLUGINS` 列出的每个插件的 DLL 与 ini，
