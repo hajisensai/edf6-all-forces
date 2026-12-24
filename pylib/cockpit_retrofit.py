@@ -77,6 +77,7 @@ def _clip_polygons(poly,count,distance):
     each (the rest padding), `distance` (m, k) of each corner from the plane, >= 0 kept. Corner order as one polygon at
     a time: per edge (previous, current) the crossing point, then the current corner when it is kept."""
     m,k=distance.shape
+    if not k:return poly,count   # no polygon has a corner left
     slot=np.arange(k);valid=slot<count[:,None]
     before=np.broadcast_to(slot-1,(m,k)).copy();before[:,0]=np.maximum(count-1,0)
     dp=np.take_along_axis(distance,before,1)
