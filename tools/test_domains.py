@@ -718,16 +718,25 @@ def _rel(arg: str, build: str) -> str | None:
 
 
 def guard_deps(name: str) -> set[str]:
-    """A Rust source guard's dependencies (guards/, CMakeLists.txt EDF6_GUARDS): the crate's shared files, its own source,
-    and what its READS names ('src/*': the folder). The guard cannot read anything else: guards/src/repo.rs refuses it."""
-    source = f'guards/src/{name}.rs'
-    with open(os.path.join(ROOT, source), encoding='utf-8') as f:
-        reads = re.search(r'pub const READS: &\[&str\] = &\[(.*?)\];', f.read(), re.S)
+    """A Rust source guard's dependencies (guards/, CMakeLists.txt EDF6_GUARDS): the crate's shared files, its own source and
+    every module of the crate that one names (another guard's rules, say), theirs too, and what its READS names ('src/*': the
+    folder). The guard cannot read anything else: guards/src/repo.rs refuses it."""
+    folder = os.path.join(ROOT, 'guards', 'src')
+    modules = {f[:-3] for f in os.listdir(folder) if f.endswith('.rs')}
+    used, todo, reads = {'main', 'repo', 'srcscan'}, [name], None   # main.rs names every guard: not followed
+    while todo:
+        module = todo.pop()
+        used.add(module)
+        with open(os.path.join(folder, module + '.rs'), encoding='utf-8') as f:
+            text = f.read()
+        if module == name:
+            reads = re.search(r'pub const READS: &\[&str\] = &\[(.*?)\];', text, re.S)
+        todo += (set(re.findall(r'\w+', re.sub(r'//.*', '', text))) & modules) - used
     if not reads:
-        raise ValueError(f'{source} has no READS')
+        raise ValueError(f'guards/src/{name}.rs has no READS')
     named = re.findall(r'"([^"]+)"', reads.group(1))
-    shared = {'guards/Cargo.toml', 'guards/Cargo.lock', *(f'guards/src/{m}.rs' for m in ('main', 'repo', 'srcscan'))}
-    return shared | {source} | Repo.as_text({n.removesuffix('*') for n in named})
+    return {'guards/Cargo.toml', 'guards/Cargo.lock', *(f'guards/src/{m}.rs' for m in used)} | \
+        Repo.as_text({n.removesuffix('*') for n in named})
 
 
 def ctest_deps(repo: Repo, test: dict, build: str) -> set[str]:

@@ -216,6 +216,13 @@ class Dependencies(unittest.TestCase):
         self.assertIn('#edf6landbattleship', standalone)
         self.assertIn('tools/allforces_launch.py', standalone)
 
+    def test_a_rust_guard_follows_the_guard_whose_rules_it_uses(self) -> None:
+        bridge = td.guard_deps('online_gate_bridge_guard')
+        self.assertIn('guards/src/online_gate_guard.rs', bridge)
+        self.assertIn('guards/src/repo.rs', bridge)
+        self.assertNotIn('guards/src/online_gate_bridge_guard.rs', td.guard_deps('online_gate_guard'))
+        self.assertNotIn('guards/src/allclass_guard.rs', bridge)   # main.rs names every guard
+
     def test_a_file_read_as_text_is_not_followed(self) -> None:
         deps = self.deps_of("import os\ntext = open(os.path.join('pylib', 'vcobjects.py')).read()\n")
         self.assertIn('~pylib/vcobjects.py', deps)
