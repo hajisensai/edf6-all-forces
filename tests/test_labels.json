@@ -511,6 +511,15 @@
     "tools/terrain_check.py"
    ]
   },
+  "autocannon_sound": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-native",
+    "plugin-sound"
+   ],
+   "scripts": []
+  },
   "autopilot_driver": {
    "labels": [
     "autoturret-tools",

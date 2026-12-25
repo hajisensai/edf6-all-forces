@@ -23,6 +23,7 @@
 #include "edf/trace.h"
 #include "edf/weapon.h"
 #include "memory.h"
+#include "stores.h"
 #include <cstring>
 #include <string>
 #include <unordered_map>
@@ -101,6 +102,10 @@ void Weapon(const unsigned char* w) noexcept {
     const bool ok=ReadRound(w,&m);
     StringIfNew(w,"round.label",ok ? m.label : nullptr);
     StringIfNew(w,"round.rtti",ok ? m.rtti : nullptr);
+    std::size_t length=0;
+    const wchar_t* const file=WeaponFile(w,&length);
+    const std::string name=file ? std::string(reinterpret_cast<const char*>(file),length*sizeof(wchar_t)) : std::string();
+    ValueIfNew(w,"file",name.data(),name.size());
     m.label=nullptr;m.rtti=nullptr;
     struct { std::uint8_t ok; RoundModel m; } r{};
     r.ok=ok ? 1 : 0;r.m=m;

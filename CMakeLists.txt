@@ -24,7 +24,7 @@ add_library(EDF6VehicleCrew SHARED src/plugin.cpp src/crew.cpp src/modules.cpp s
 # The sources the vehicles' sounds are made by (src/trace_rec.cpp records a run of them, tests/vehsound_replay_test.cpp
 # plays it back): their hash in a recording's header and in the replay, which holds a recording made from the same sources
 # to exactly what the game did (docs/trace-replay.md).
-set(EDF6_TRACE_SOURCE_FILES src/vehsound.cpp src/vehmix.h src/sound_event.h src/vsynth.h src/surround.h src/sound_place.h src/wt_clips.h src/jetaudio.h)
+set(EDF6_TRACE_SOURCE_FILES src/vehsound.cpp src/vehmix.h src/sound_event.h src/autocannon_burst.h src/gun_punch.h src/physical_recoil.h src/vsynth.h src/surround.h src/sound_place.h src/wt_clips.h src/jetaudio.h)
 set(edf6_trace_hashes "")
 foreach(f ${EDF6_TRACE_SOURCE_FILES})
     file(SHA256 "${CMAKE_SOURCE_DIR}/${f}" h)
@@ -831,6 +831,13 @@ set_target_properties(surround_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAK
 add_executable(sound_event_check EXCLUDE_FROM_ALL tools/sound_event_check.cpp)
 target_compile_options(sound_event_check PRIVATE /W4 /WX /utf-8 /permissive-)
 set_target_properties(sound_event_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+# The sample autocannons' burst offline (tools/autocannon_render.cpp): the sound before and after as WAVs in a directory
+# given it, and their peak, loudness, bands, attack and voices measured. Plays nothing.
+# cmake --build build --target autocannon_render && build\autocannon_render.exe assets\sound\wt tmp\autocannon
+add_executable(autocannon_render EXCLUDE_FROM_ALL tools/autocannon_render.cpp)
+target_include_directories(autocannon_render PRIVATE src)
+target_compile_options(autocannon_render PRIVATE /W4 /WX /utf-8 /permissive-)
+set_target_properties(autocannon_render PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 # An NPC wing's engine lever and afterburner offline (tools/wing_engine_check.cpp, src/wing_engine.h: jet_flight.cpp JetSteer).
 # cmake --build build --target wing_engine_check && build\wing_engine_check.exe
 add_executable(wing_engine_check EXCLUDE_FROM_ALL tools/wing_engine_check.cpp)
@@ -3408,6 +3415,12 @@ target_compile_options(gpufx_sim_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks gpufx_sim_test)
 add_test(NAME gpufx_sim COMMAND gpufx_sim_test)
 set_tests_properties(gpufx_sim PROPERTIES TIMEOUT 60)
+add_executable(autocannon_sound_test EXCLUDE_FROM_ALL tests/autocannon_sound_test.cpp)
+target_include_directories(autocannon_sound_test PRIVATE src)
+target_compile_options(autocannon_sound_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks autocannon_sound_test)
+add_test(NAME autocannon_sound COMMAND autocannon_sound_test)
+set_tests_properties(autocannon_sound PROPERTIES TIMEOUT 60)
 add_executable(gpufx_gpusim_test EXCLUDE_FROM_ALL tests/gpufx_gpusim_test.cpp)
 target_include_directories(gpufx_gpusim_test PRIVATE src)
 target_compile_options(gpufx_gpusim_test PRIVATE /W4 /WX /utf-8 /permissive-)
