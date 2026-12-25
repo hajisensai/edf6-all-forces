@@ -120,7 +120,7 @@ const FlyerMemo& Probe(const void* object,const float* p,ULONGLONG ms) noexcept 
     if(!std::isfinite(Dot(off,off)) || Dot(off,off)>300.0f*300.0f)root=p;   // not where its lock point is
     const float top[3]={root[0],root[1]+kFlyerProbe,root[2]},bottom[3]={root[0],root[1]-kFlyerDepth,root[2]};
     float hit[3];
-    const bool ground=MapRay(top,bottom,hit)>=0.0f;
+    const bool ground=MapFixedRay(top,bottom,hit)>=0.0f;
     m={control,ms,!ground || root[1]-hit[1]>kFlyerClear};
     if(first && Cfg().debug)Log("JET target %p: root y=%.0f, lock point y=%.0f, ground %s: %s",object,root[1],p[1],
                               ground ? "under it" : "none seen",m.flyer ? "flies" : "on the ground");
@@ -325,7 +325,7 @@ void GunToward(const Jet& j,const float* pos,const float* nose,const float* lead
 constexpr float kSightSlack=30.0f;
 bool InSight(const float* pos,const float* lead) noexcept {
     float hit[3];
-    if(MapRay(pos,lead,hit)<0.0f)return true;
+    if(MapFixedRay(pos,lead,hit)<0.0f)return true;
     const float d[3]={hit[0]-lead[0],hit[1]-lead[1],hit[2]-lead[2]};
     return Len(d)<kSightSlack;
 }

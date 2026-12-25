@@ -1029,7 +1029,7 @@ void BodyEnter(Robo& r,int s) noexcept {
         r.flags=8;
         PlaySe(r,L"ロボ飛行形態バスター砲チャージ",r.pos);
         Gun& g=r.gun[kLarge];
-        g.charge=300; g.interval=31; g.duration=600; g.aimLimit=0.0f; g.spread=0.1f; g.look=kChargeLarge;
+        g.charge=300; g.interval=31; g.duration=600; g.aimLimit=0.65f; g.spread=0.1f; g.look=kChargeLarge;
         GunEnter(r,g,kG1);
         break;
     }

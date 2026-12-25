@@ -24,6 +24,8 @@ constexpr unsigned kBasicShootVtable=0x17E36E0;
 constexpr unsigned kSlotDtor=1,kSlotUpdate=5,kSlotReload=19,kSlotHud=27;
 constexpr unsigned kDtorRva=0x69A850,kUpdateRva=0x69ABB0,kReloadRva=0x693470,kHudRva=0x692100;
 constexpr unsigned kWeaponPlayAnimFn=0x695780;
+constexpr unsigned kWeaponCasSetStateFn=0x696030;
+constexpr unsigned kWeaponCasStandbyFn=0x68FB40;
 
 // WeaponBase offsets (verified in vanilla-code 0x6934F0 / 0x693470 / 0x692100 / 0x69ABB0):
 constexpr std::size_t kWepOwner=0x120;
@@ -44,21 +46,26 @@ constexpr std::size_t kWepAnimSlot=0xEC8;     // int32_t (1 = upper body)
 constexpr std::size_t kWepAnimLoop=0xECC;     // uint8_t
 constexpr std::size_t kWepAnimRate=0xED0;     // float
 constexpr std::size_t kWepAnimId=0xED4;       // int32_t
+constexpr std::size_t kWepCasModel=0x1270;    // non-null when weapon has CAS model
 constexpr std::size_t kWepCasReload=0x144C;   // int32_t
 constexpr std::size_t kWepCasReloadEnd=0x1450;// int32_t
-constexpr std::size_t kWepMinRead=0x1460;
+constexpr std::size_t kWepCasFlags=0x145C;    // uint32_t (bit 0 blocks fire, bit 1 loops)
+constexpr std::size_t kWepCasState=0x1500;    // CAS state machine node (+0x1508 host ptr)
+constexpr std::size_t kWepMinRead=0x1520;
 
 // SoldierBase offsets:
-constexpr std::size_t kSoldierHp=0x2E8;       // float (<=0 dead)
+constexpr std::size_t kSoldierHp=0x2F8;       // float (<=0 dead; 0x2E8 is uint8_t edf::kDead)
 constexpr std::size_t kSoldierActLimit=0x5D0; // uint32_t (0xE3C = Ranger roll; firstperson.cpp:161)
 constexpr std::uint32_t kRangerRollAct=0xE3Cu;
-constexpr std::size_t kSoldierOffhandBusy=0x1970+0x140;
+constexpr std::size_t kSoldierSets=0x1970;    // WeaponSet* (firstperson.cpp:147)
+constexpr std::size_t kSetOffhandWeapon=0x140;// active offhand/grenade weapon ptr in WeaponSet
 
 using DtorFn=void*(__fastcall*)(unsigned char*,std::uint64_t);
 using UpdateFn=void(__fastcall*)(unsigned char*,float*);
 using ReloadFn=void(__fastcall*)(unsigned char*);
 using HudFn=unsigned char*(__fastcall*)(unsigned char*,unsigned char*);
 using PlayAnimFn=void(__fastcall*)(unsigned char*,int,std::uint32_t);
+using CasSetStateFn=void(__fastcall*)(unsigned char*,const void*,std::uint64_t);
 
 DtorFn nextDtor=nullptr;
 UpdateFn nextUpdate=nullptr;
@@ -116,8 +123,11 @@ bool ReadPre(const unsigned char* w,pump_reload::PreInput& out) noexcept {
     out.allowReload=At<std::uint8_t>(w,kWepAllowReload)!=0;
     out.dead=At<float>(owner,kSoldierHp)<=0.0f || (Readable(owner,kDead+1) && owner[kDead]!=0);
     out.rolling=At<std::uint32_t>(owner,kSoldierActLimit)==kRangerRollAct;
-    if(Readable(owner+kSoldierOffhandBusy,4))
-        out.offhandBusy=At<std::int32_t>(owner,kSoldierOffhandBusy)!=0;
+    if(Readable(owner+kSoldierSets,8)) {
+        const auto* const sets=At<const unsigned char*>(owner,kSoldierSets);
+        if(sets && Readable(sets+kSetOffhandWeapon,8))
+            out.offhandBusy=At<std::uint64_t>(sets,kSetOffhandWeapon)!=0;
+    }
     out.trigger=At<std::uint8_t>(w,kWepTrigger)!=0;
     out.ammo=At<std::int32_t>(w,kWepAmmoCur);
     out.cap=At<std::int32_t>(w,kWepAmmoCap);
@@ -136,12 +146,20 @@ void PlayShellSound(const unsigned char* w,const wchar_t* cue) noexcept {
     edf41c::PlayCue(cue,pos,nullptr,sp);
 }
 
-void ClearReloadFields(unsigned char* w) noexcept {
+void StopCasAnim(unsigned char* w) noexcept {
+    Put<std::uint32_t>(w,kWepCasFlags,0u);
+    if(!At<const void*>(w,kWepCasModel))return;
+    if(!At<const void*>(w,kWepCasState+8))return;
+    reinterpret_cast<CasSetStateFn>(image+kWeaponCasSetStateFn)(w+kWepCasState,image+kWeaponCasStandbyFn,0);
+}
+
+void ClearReloadFields(unsigned char* w,bool stopCasAnim) noexcept {
     Put<std::int32_t>(w,kWepState,0);
     Put<std::uint8_t>(w,kWepAnimReq,0);
     Put<std::uint8_t>(w,kWepAnimReq+1,0);
     const std::int32_t rt=At<std::int32_t>(w,kWepReloadTime);
     if(rt>=0)Put<std::int32_t>(w,kWepReloadRem,rt);
+    if(stopCasAnim)StopCasAnim(w);
 }
 
 void ApplyReloadFields(unsigned char* w,int rem,bool restartAnim) noexcept {
@@ -158,7 +176,8 @@ void ApplyReloadFields(unsigned char* w,int rem,bool restartAnim) noexcept {
     }
     if(restartAnim) {
         const std::int32_t casAnim=At<std::int32_t>(w,kWepCasReload);
-        if(casAnim!=-1)reinterpret_cast<PlayAnimFn>(image+kWeaponPlayAnimFn)(w,casAnim,1u);
+        // Stock 0x693DA7 passes 2u (loop, bit 0 clear so firing can interrupt mid-reload).
+        if(casAnim!=-1)reinterpret_cast<PlayAnimFn>(image+kWeaponPlayAnimFn)(w,casAnim,2u);
     }
 }
 
@@ -203,7 +222,7 @@ void __fastcall UpdateHook(unsigned char* w,float* dt) {
             Slot* const s=pre.enabled ? EnsureSlot(w) : FindSlot(w);
             if(s)pa=pump_reload::StepPre(s->state,pre);
             ReleaseSRWLockExclusive(&slotLock);
-            if(pa.cancelNow)ClearReloadFields(w);
+            if(pa.cancelNow)ClearReloadFields(w,true);
             if(pa.suppressStock) {
                 savedSuppress=At<std::uint8_t>(w,kWepSuppressReload);
                 Put<std::uint8_t>(w,kWepSuppressReload,1u);
@@ -234,7 +253,7 @@ void __fastcall UpdateHook(unsigned char* w,float* dt) {
             if(casEnd!=-1)reinterpret_cast<PlayAnimFn>(image+kWeaponPlayAnimFn)(w,casEnd,1u);
             if(po.playPump)PlayShellSound(w,L"weapon_foley_RN_SG_Buffalo01_pomp");
         }
-        if(po.clearReload)ClearReloadFields(w);
+        if(po.clearReload)ClearReloadFields(w,!po.playFinish);
         else if(po.keepReloading)ApplyReloadFields(w,po.remOut,po.restartAnim);
     } __except(EXCEPTION_EXECUTE_HANDLER) {}
 }

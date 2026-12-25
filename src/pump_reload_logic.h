@@ -141,7 +141,7 @@ inline bool StartManual(State& s,const PreInput& in) noexcept {
     if(s.active)return true;   // already reloading: eat the stock manual reload without clearing ammo
     s.active=true;
     s.startedEmpty=false;
-    s.animRequested=false;
+    s.animRequested=true;
     s.perShell=per;
     s.rem=per;
     s.lastAmmo=in.ammo;
@@ -163,8 +163,8 @@ inline PreAction StepPre(State& s,const PreInput& in) noexcept {
             act.cancelNow=true;
         }
     }
-    // Suppress stock 0x6934F0 full reload whenever empty or in shell-by-shell reload.
-    if(in.ammo==0 || s.active)act.suppressStock=true;
+    // Suppress stock 0x6934F0 full reload whenever alive and empty or in shell-by-shell reload.
+    if(!in.dead && (in.ammo==0 || s.active))act.suppressStock=true;
     return act;
 }
 
