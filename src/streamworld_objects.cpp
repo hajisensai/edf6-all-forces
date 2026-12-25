@@ -1,4 +1,4 @@
-// The stream world objects probe (docs/streamworld-objects-re.md; streamworld_objects.h). Asked for by the autopilot
+// The stream world objects probe (docs/re/streamworld-objects-re.md; streamworld_objects.h). Asked for by the autopilot
 // alone (EDF6VehicleCrew_StreamWorldObjectsV1): nothing of it runs otherwise but one atomic load a frame.
 //
 // The sequence is the map load's own (§1), one building at a time:
@@ -93,7 +93,7 @@ const unsigned char kInWorldSig[]={0x40,0x53,0x48,0x83,0xEC,0x20,0x48,0x8B,0x81,
 constexpr std::size_t kPreloadIndex=0x3C,kPreloadRender[3]={0xC0,0x180,0x240},kRenderUmbra=0x10,kPreloadPartCount=0x320;
 // The parts (slot 0 0x159310 walks them): Preload +0x310 an array of 0x120-byte parts, each a map::havok_Body first
 // (ctor 0x17C9F0): its first collision entry inline at +0x18 (its body +0x98), further ones in the list at +0xA8
-// (head, +0xB0 their count; docs/streamworld-re.md 11.4), +0xC8 the owner (the Preload).
+// (head, +0xB0 their count; docs/re/streamworld-re.md 11.4), +0xC8 the owner (the Preload).
 constexpr std::size_t kPreloadParts=0x310,kPartStride=0x120,kFirstEntry=0x18,kFirstEntryBody=0x98,kBodyEntries=0xA8,
                       kBodyEntryCount=0xB0,kBodyOwner=0xC8;
 // The entry list is a std::list<Info> (node +0 next; the Info inline at +0x10: 0x17DF70 passes node +0x10), the Info's
@@ -115,10 +115,10 @@ constexpr ULONGLONG kSceneMs=60000,kReadyMs=3000,kSettleMs=1500,kDamageMs=1000,k
                     kDrainMs=120000;
 // The down ray ends kRoofClear over the slot's ground point: the map's ground pieces carry the buildings' collision layer
 // (Preload_Fmex and Preload_Structure both take filter 0x106120, 0x152EA7 / 0x157EA7), so a ray down to the ground meets
-// it on the building layer too (docs/streamworld-objects-re.md §5.4).
+// it on the building layer too (docs/re/streamworld-objects-re.md §5.4).
 constexpr float kRayUp=300.0f,kRoofClear=0.5f,kRayAcross=40.0f,kRayAcrossHeight=2.0f;
 // A building's origin need not be under its roof (a courtyard block's or an L's middle is open: the generated buildings,
-// docs/streamworld-buildings.md): the down ray then misses a building that has a roof. So a second ray goes down just
+// docs/notes/streamworld-buildings.md): the down ray then misses a building that has a roof. So a second ray goes down just
 // inside the wall the across ray met (it runs +x: kRoofInside further on), ending kRayAcrossHeight over the slot's ground
 // point, above the ground there on the flat range and below any roof over a wall that ray hit at that height.
 constexpr float kRoofInside=0.5f;
@@ -369,7 +369,7 @@ struct Job {
 
 // One Preload made (either thread): 0x111020 on the slot's fragment. No fault handler here or around any other game
 // call of this probe: a fault inside the game's code may hold one of its locks (the resource cache's CRITICAL_SECTION,
-// docs/streamworld-objects-re.md), and the crash dump with the last SWOBJ line says more than a game left half-locked.
+// docs/re/streamworld-objects-re.md), and the crash dump with the last SWOBJ line says more than a game left half-locked.
 bool MakePreload(Slot& s,const Map& map) noexcept {
     LARGE_INTEGER t0;
     QueryPerformanceCounter(&t0);
@@ -670,7 +670,7 @@ bool Registered(const void* preload) noexcept {
 // resource cache for (swobj::PreloadNeeds), asked the way the ctor's own calls now ask (mappacks::Find: 0x18DD30 on the
 // open map's cache, then on each open extra pack's). That call is the load by name: a hit builds the resource from the
 // pack's "Model" group (its textures bound inside the same archive) at once and caches it; a miss in every pack is final
-// (docs/streamworld-objects-re.md §5.3, §5.6). The hits are held until the round's Preloads are built (DropHeld). False
+// (docs/re/streamworld-objects-re.md §5.3, §5.6). The hits are held until the round's Preloads are built (DropHeld). False
 // (logged, nothing held, the worker not entered) when one is missing: the ctor would take a null model and fault at
 // 0x172EDD (the third in-game run).
 bool Preflight(int m) noexcept {

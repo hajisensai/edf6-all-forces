@@ -1,8 +1,8 @@
-// Frame rate above the game's 59.94 Hz with the simulation left at 59.94 Hz (docs/unlimited-fps-re.md): the pure parts,
+// Frame rate above the game's 59.94 Hz with the simulation left at 59.94 Hz (docs/re/unlimited-fps-re.md): the pure parts,
 // checked offline by tools/frame_rate_check.cpp. Nothing here touches the game; the game-side wiring (the frame gate in
 // the main loop, the cadence guards, the presentation interpolation) is the plan's later stages.
 //
-// The model (docs/unlimited-fps-re.md §1–§3, verified on EDF.dll 0x678CCB46):
+// The model (docs/re/unlimited-fps-re.md §1–§3, verified on EDF.dll 0x678CCB46):
 //  - the main loop (0x11A2F4F) asks the tick clock 0x11DAE60 for n = whole 1/59.94 s ticks since the last boundary and
 //    waits while n == 0; Application::Update then gets {dt, n} and System::Update (0x1198DA0) renders first
 //    (0x1198FA4 -> 0x11978D0) and steps the scene n times after (0x1198FB0 test r12d; loop 0x1198FD0..0x119972E, the
@@ -20,7 +20,7 @@ namespace crew::framerate {
 // ini FrameRateCap (170 shipped): 0 the game's own 59.94 Hz (nothing installed), 1 the display's refresh rate (
 // no slots, the swap chain's sync interval 1 holds the frames to the refresh), -1 no cap (the GPU and the sync interval
 // are the limit: the game has no vsync setting, 0x11A3098's `sete dl` passes 1 except for the 8 frames after a catch-up,
-// docs/unlimited-fps-re.md §1), 61..1000 at most that many frames a second. 2..60 is no more than the game already gives
+// docs/re/unlimited-fps-re.md §1), 61..1000 at most that many frames a second. 2..60 is no more than the game already gives
 // and is taken as 0; anything under -1 as 0; over 1000 as 1000.
 constexpr int kOff=0,kRefresh=1,kUnlimited=-1,kMinCap=61,kMaxCap=1000;
 constexpr int FixCap(int raw) noexcept {
@@ -75,7 +75,7 @@ constexpr std::uint64_t WaitCounts(const Gate& g,std::uint64_t now,int cap) noex
     return toSlot>0 ? static_cast<std::uint64_t>(toSlot) : 0;
 }
 
-// Loads (docs/unlimited-fps-re.md §4.1.1). The game's load count (0x2139AB0+0x34, `lock xadd` at 0x1133FC0) is above 0
+// Loads (docs/re/unlimited-fps-re.md §4.1.1). The game's load count (0x2139AB0+0x34, `lock xadd` at 0x1133FC0) is above 0
 // from a mission script's BeginLoading to its EndLoading; the game's own job thread (0x1133950) holds its queue while it
 // is. A 0-tick frame then only renders the loading screen again (nothing to interpolate) and takes CPU and GPU from the
 // load, so the gate keeps the game's own cadence: the frame counts its ticks first and runs only when it has some (the
@@ -99,7 +99,7 @@ inline float RenderAlpha(std::uint64_t ticksThisFrame,std::uint64_t now,std::uin
     return static_cast<float>(static_cast<double>(since)/static_cast<double>(tickPeriod));
 }
 
-// A rigid world matrix in the game's row layout (the player camera's cam+0x220, docs/camera-re.md: rows right, up,
+// A rigid world matrix in the game's row layout (the player camera's cam+0x220, docs/re/camera-re.md: rows right, up,
 // forward, position; the fourth column copied through): interpolated by a shortest-arc slerp of the rotation and a
 // straight line of the position. False (render the last step as it is) when either is not a rotation with a
 // translation, when they are mirrored differently, or when the move between them is a cut (more than `maxMove` metres
@@ -182,7 +182,7 @@ inline bool InterpolateRigid(const float previous[16],const float current[16],fl
     return true;
 }
 
-// Stage 4 (docs/unlimited-fps-re.md §4.3.3): a model's root bone is a world matrix whose three rows may share one length
+// Stage 4 (docs/re/unlimited-fps-re.md §4.3.3): a model's root bone is a world matrix whose three rows may share one length
 // (a giant insect or a big mech is its kind's model drawn at a scale). Each row divided by the first row's length makes a
 // rigid matrix, InterpolateRigid blends that, and the rows get the blend of the two lengths back. False as there, and
 // when the rows' lengths differ (a squash, not one scale: RigidSign refuses it after the division) or one is 0.

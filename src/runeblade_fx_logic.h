@@ -1,4 +1,4 @@
-// The Rune Blade's effects, the pure part (docs/plan-2026-11-28-zero-worldline-gear.md §2; the runtime runeblade_fx.cpp;
+// The Rune Blade's effects, the pure part (docs/plans/plan-2026-11-28-zero-worldline-gear.md §2; the runtime runeblade_fx.cpp;
 // the shapes gpufx/gpufx_shapes.h): what each moment of the arms becomes, as gpufx shape descriptors. No game, no Windows
 // (tests/runeblade_fx_test.cpp).
 // One look for every arm: ether blue-violet light (kEther) with a whitish core and edge (kEdge).

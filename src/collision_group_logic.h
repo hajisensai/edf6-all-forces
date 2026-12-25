@@ -1,7 +1,7 @@
 #pragma once
 // The Havok group filter's 32-bit collision filter info as EDF.dll composes and tests it (pure: tests/collision_group_test.cpp).
 //
-// Reverse-engineered (docs/havok-group-filter-re.md):
+// Reverse-engineered (docs/re/havok-group-filter-re.md):
 //   compose 0xD929F0(layer, group, sub, dont) = ((group<<5 | dont)<<5 | sub)<<5 | layer:
 //     bits 0-4 the layer, 5-9 the subsystem id, 10-14 the subsystem it does not collide with, 15-30 the system group.
 //   isCollisionEnabled 0xD93700(a, b): both in the same non-zero group: no contact when a's "don't" is b's sub or a's sub

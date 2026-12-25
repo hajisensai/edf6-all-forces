@@ -1,4 +1,4 @@
-// The plugin's own AI for the friendly NPC soldiers (docs/npc-ai-design.md §3, §4; ini CustomNpcAi and the Npc* keys).
+// The plugin's own AI for the friendly NPC soldiers (docs/notes/npc-ai-design.md §3, §4; ini CustomNpcAi and the Npc* keys).
 //
 // The stock soldier AI is a state machine inside the human (SoldierBase, h+0x1BF0) run from vtable slot 7 (Think,
 // 0x596B50 for the Ranger and the Air Raider, 0x567080 the Fencer, 0x580460 the Wing Diver): it clears the intent block
@@ -15,7 +15,7 @@
 //    with the round's line and blast clear of friends and the map ray open; it moves only when it must: crowded (back
 //    off, side-step, roll), hurt (behind the player), in the player's lane (out of it), engaged (to a combat spot beside
 //    the player, never between them and the target); else the stock follow / formation move stands;
-//  - a support soldier made with a backpack weapon (docs/npc-backpack-re.md): its grenade at a group in its throw's reach,
+//  - a support soldier made with a backpack weapon (docs/re/npc-backpack-re.md): its grenade at a group in its throw's reach,
 //    its saber / spear at a target in its reach (Backpack, npc_backpack.h), through the game's own use of a backpack tap
 //    (npc_backpack.cpp NpcPackUse) and its message to the other machines.
 // Online: only the soldiers this machine runs (online_authority.h IsOnlineAuthority: its own registered ones, the host for
@@ -108,7 +108,7 @@ namespace {
 void ResetGunnerInputs() noexcept;
 bool InstallDriverPayload() noexcept;
 void ResetDriverPayload() noexcept;
-// --- The human (docs/npc-ai-design.md §3.1) ---
+// --- The human (docs/notes/npc-ai-design.md §3.1) ---
 constexpr std::size_t kMoveX=0xD50,kMoveY=0xD54,kMoveZ=0xD58,kMoveW=0xD5C;   // the move stick, local (x, 0, z, 1)
 constexpr std::size_t kLookPitch=0xD60,kLookYaw=0xD64;                       // the look's change this frame (rad)
 constexpr std::size_t kTrigger=0xD70;                                         // WeaponSet i's trigger (held) at +i
@@ -136,13 +136,13 @@ constexpr std::size_t kArmReach=0x224,kArmDamage=0x89C,kArmBlast=0x8B0;
 // --- The friends' walk (as sidecar.cpp's): 0x5E11D0(manager, team, functor) visits every object of every team friendly
 // to `team` through functor slot 1.
 constexpr unsigned kTeamWalk=0x5E11D0,kTeamManager=0x20B2978;
-// Nobody's vehicles (team 5: the stock vehicle update puts an empty one there, docs/camera-re.md "team 5 另走一遍"): the
+// Nobody's vehicles (team 5: the stock vehicle update puts an empty one there, docs/re/camera-re.md "team 5 另走一遍"): the
 // friends' walk never visits them, so a squad's BOARD found no empty truck or tank (2026-10-10: "步兵不乘啊"). The stock
 // board prompt walks team 5 on its own through 0x5E0D60(manager, team, functor), as map.cpp does for its marks.
 constexpr unsigned kOneTeamWalk=0x5E0D60;
 const unsigned char kOneTeamWalkSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x48,0x89,0x7C,0x24,0x18,0x41,0x56};
 
-// How a class gets out of a crowd and over the ground (§3.6, docs/npc-mobility-re.md): slot 68 of the Ranger and the Air
+// How a class gets out of a crowd and over the ground (§3.6, docs/re/npc-mobility-re.md): slot 68 of the Ranger and the Air
 // Raider rolls sideways on the evade press (d76); the Wing Diver dashes (d7B, Mobility; her d76 is a take-off, used only
 // with her dash off); the Fencer dashes / boosts with its weapons' secondary press (d72+k, Mobility), else backs off.
 enum class Agility : std::uint8_t { roll, wingDash, fencer };
@@ -246,7 +246,7 @@ struct Soldier {
     ULONGLONG packReloadAt[2];
     ULONGLONG climbSince;    // its action limits have read as the climb's (kClimbLimits) since then; 0: not
     bool climbSaid;          // that stretch logged (StuckClimb)
-    // Its own dashes (Mobility, docs/npc-mobility-re.md): this frame's crowd response (Evade) and walk (MoveTo: the goal
+    // Its own dashes (Mobility, docs/re/npc-mobility-re.md): this frame's crowd response (Evade) and walk (MoveTo: the goal
     // and where the walk stops short of it, the route's next corner, the way to it, the route straight ahead and its way:
     // npc_mobility.h StraightRun; its pace, the paced march's share); the press in flight, the uses before it, its stick;
     // consecutive misses (kMissOff: off for this soldier); the last one's time; the last "no dash" line (WingDash, Debug); the walk's progress (stuck); the
@@ -882,7 +882,7 @@ Arms ArmsOf(const unsigned char* h,ArmsSeen& seen) noexcept {
     return a;
 }
 
-// --- The parallel Decide (NpcParallelThink; docs/npc-ai-design.md「并行决策与串行提交」) ---
+// --- The parallel Decide (NpcParallelThink; docs/notes/npc-ai-design.md「并行决策与串行提交」) ---
 // The soldiers' Think runs one by one inside the stock AI pass (ai_update, the list +0x488's slot 7), between the stock
 // nextThink calls: it cannot move off the game thread as a whole (the stock Think, every write to a soldier's block,
 // the weapon pick through d82+i, the routes' shared budget, the squads, the native calls are all the game thread's).
@@ -1322,7 +1322,7 @@ Hull RouteHull(Hull hull) noexcept;
 // behind a wall, 40 m round it, was walked to at 0.3 stick the whole way (review 2026-11-21). The walk is the stick times the class's speed, no floor or cap on it (0x56D350: +0xD50 x +0x11C4 x +0x126C,
 // its length capped at +0x11C0, which the human's constructor sets FLT_MAX at 0x56A7C6). The ease was the distance to the
 // next waypoint before (c21f4992), and the waypoints are the route's 2 m cells: every soldier walked its routes at 37-77 %
-// of its speed, slowing at every corner (testhub #41 / #47: "很难让他们跟着玩家"; docs/feedback-2026-10-12-npc-fire.md had
+// of its speed, slowing at every corner (testhub #41 / #47: "很难让他们跟着玩家"; docs/feedback/feedback-2026-10-12-npc-fire.md had
 // measured 2.0-2.3 m/s, a Ranger's full walk being 0.1 m a frame, 6 m/s).
 constexpr float kEaseMetres=6.0f,kEaseLeast=0.3f;
 // `least`: the ease's floor (the march's: formation.h EaseLeast, the pace of the player it keeps up with).
@@ -1334,7 +1334,7 @@ void MoveTo(unsigned char* h,const float* pos,const float* to,float stop,ULONGLO
     routeIntent=mt::For(h);
     float waypoint[3],dir[3],from[3],goal[3];
     const float floorEase=least>kEaseLeast ? (least<1.0f ? least : 1.0f) : kEaseLeast;
-    // The stock navmesh first (npc_navmesh.h, docs/npc-navmesh-re.md; testhub #61): the soldier's own navigation agent
+    // The stock navmesh first (npc_navmesh.h, docs/re/npc-navmesh-re.md; testhub #61): the soldier's own navigation agent
     // finds the way up the stairs, through the narrow doors, under the bridges and floor by floor, where the 2 m grid and
     // its floor rays went wrong. The grid route below walks where the navmesh has no path (a roof, a vehicle's deck, no
     // navmesh), a leg a vehicle's body blocks, a stalled walk, and every boarding.
@@ -1706,7 +1706,7 @@ struct Squad {
     // SPRINT (the map's Z, mapcmd_logic.h kSprintMs): until then its Wing Divers' and Fencers' dashes rest
     // kSprintRestShare of their gap (Mobility).
     ULONGLONG sprintUntil=0;
-    // Its own goal (npc_goal_logic.h, docs/feature-2026-12-14-npc-goal.md): the goal state; the lead its base was set
+    // Its own goal (npc_goal_logic.h, docs/plans/feature-2026-12-14-npc-goal.md): the goal state; the lead its base was set
     // under (another lead: the new lead's default base); the goal's command, which Exec gives while the player's `cmd`
     // is none (Order::none: none of its own); the unit an escort base keeps with; whether the goal drove it last frame.
     npcgoal::State goal{};
@@ -1765,7 +1765,7 @@ void Retop(Squad& q,const ObjRef& top) noexcept {
     if(at<squads.size())squadIndex.Set(top.obj,static_cast<int>(at));
 }
 
-// --- The squads' own goals (npc_goal_logic.h, docs/feature-2026-12-14-npc-goal.md) ---
+// --- The squads' own goals (npc_goal_logic.h, docs/plans/feature-2026-12-14-npc-goal.md) ---
 // GoalFrame once a frame a squad (SeeSquad's frame turn: the game thread, after the frame's fork, so nothing the
 // parallel Decide reads changes under it: §12.2), a Step every npcgoal::kThinkMs: its power (its members' health), the
 // enemy groups round its top, the other friendly squads' pressure (one table for all, made at most every kGoalFriendsMs).
@@ -1990,7 +1990,7 @@ void __fastcall RemoteRide(void* human,SharedRef* vehicle,int seat) noexcept {
 // the far side, the route through the hull, the soldier pressed against it until the order was dropped and given again;
 // 2026-11-21: every route ran into the vehicles in its way, parked, driven, empty or not).
 // The routes' map ray (layer 22) meets no unit; the bullets' object layer 11 (heli.cpp ObjectRay) meets the vehicles'
-// bodies, and 0x108260(body id) gives a vehicle's body its vehicle (docs/bullet-pass-re.md, docs/boarding-re.md).
+// bodies, and 0x108260(body id) gives a vehicle's body its vehicle (docs/re/bullet-pass-re.md, docs/re/boarding-re.md).
 constexpr unsigned kBodyObject=0x108260;
 const unsigned char kBodyObjectSig[]={0x48,0x83,0xEC,0x28,0x48,0x8B,0x05};
 const unsigned char kBodyObjectSig2[]={0x8B,0xD1,0x48,0x8D,0x48,0x10,0xE8};   // at +11
@@ -2242,7 +2242,7 @@ bool AttackMoveSee(Squad& q,bool target,bool fired,ULONGLONG ms) noexcept {
     return mapcmd::AttackMoveHolds(seen,ms-q.attackHoldAt,q.attackShotAt ? ms-q.attackShotAt : ~0ull);
 }
 
-// --- Its backpack weapon (docs/npc-backpack-re.md; npc_backpack.h) ---
+// --- Its backpack weapon (docs/re/npc-backpack-re.md; npc_backpack.h) ---
 // The enemies within `radius` of target `t`'s lock point, `t` among them.
 bool PackGroupExists(const Enemy& t,float radius) noexcept {
     int found=0;
@@ -2316,7 +2316,7 @@ void Backpack(Soldier& s,unsigned char* h,const Enemy* t,const float* eye,unsign
     }
 }
 
-// --- Their own dashes (docs/npc-mobility-re.md; npc_mobility.h) ---
+// --- Their own dashes (docs/re/npc-mobility-re.md; npc_mobility.h) ---
 // After Drive (its move written, the walk recorded by MoveTo, the crowd response by Evade), on the soldiers this machine
 // runs and never a script's unit: one press a frame into the block the stock clears at the next Think (0x596BAE), taken by
 // that frame's slot 5 (0x59ABB0 / PaleWing 0x5808B0), after slot 4 has turned this frame's stick into +0x11E0, the
@@ -2382,7 +2382,7 @@ bool MobilitySigs(const Signature* sigs,std::size_t n,const char* what) noexcept
     for(std::size_t i=0;i<n;++i) {
         bool same=false;
         __try { same=Matches(sigs[i].rva,sigs[i].bytes,sigs[i].size); } __except(EXCEPTION_EXECUTE_HANDLER){same=false;}
-        if(!same){Log("NPCAI %s off: signature %#zx not as docs/npc-mobility-re.md reads it",what,sigs[i].rva);return false;}
+        if(!same){Log("NPCAI %s off: signature %#zx not as docs/re/npc-mobility-re.md reads it",what,sigs[i].rva);return false;}
     }
     return true;
 }
@@ -3079,7 +3079,7 @@ void Think(unsigned char* h,int cls) noexcept {
     }
     const ULONGLONG ms=GameMs();
     SeeFrame(h);   // first: the step's frame moved before h is listed in it (listed under the last step, the next Add drops it)
-    if(world.frame!=GameFrame()) {   // 0 and 2 have the same enemies (TeamManager's table, docs/swarm-team-re.md)
+    if(world.frame!=GameFrame()) {   // 0 and 2 have the same enemies (TeamManager's table, docs/re/swarm-team-re.md)
         const LONGLONG g0=Cfg().perfProbe ? mt::Ticks() : 0;
         Gather(team);
         if(g0)mt::stats.gather+=mt::Ticks()-g0;
@@ -3335,7 +3335,7 @@ bool JoinOnly(npc::Control control,const void* top) noexcept {
 }
 
 // --- The stock's join mark and free-squad cover (the user 2026-10-19: "同时删除npc顶上的未招募红标（因为已经改成m里面
-// 招募了）和删除玩家招募npc以后npc的减伤消失问题"; docs/npc-ai-design.md §5.2) ---
+// 招募了）和删除玩家招募npc以后npc的减伤消失问题"; docs/notes/npc-ai-design.md §5.2) ---
 // The join mark: the HUD object built at 0xF5200 (vtable 0x1768BC8, its texture "合流マーク.dds") is handed every soldier;
 // its slot 1 (0xF7280) keeps the head (+0x90, y + 2.25 m) of each one with +0x540 set and no leader (+0x548) and draws
 // the mark there. It is the stock walk-up's invitation, so it goes with it: while WalkUpOff the slot draws nothing
@@ -3642,7 +3642,7 @@ bool CarAimReady(unsigned char* v,void* const* vt) noexcept {
 }
 
 // --- Per vehicle: what its NPC driver's AI pass and its NPC gunners did (the user 2026-10-31 #3: with several vehicles
-// only one NPC crew fights, docs/feedback-2026-10-31-idle-vehicle-npc.md). One record per vehicle an NPC drives or
+// only one NPC crew fights, docs/feedback/feedback-2026-10-31-idle-vehicle-npc.md). One record per vehicle an NPC drives or
 // gunners in: the once-a-frame rule of the driver's pass (it was one static {vehicle, frame} for every vehicle), the
 // step each driver Think ended at, and each gunner seat's last decision. Debug=1 logs it per vehicle every
 // kVehicleAiLogMs, and at once (kVehicleAiChangeMs at most) when a driver's step changes, so a log of several vehicles
@@ -3709,7 +3709,7 @@ std::size_t SeatRounds(const unsigned char* v,char* out,std::size_t size) noexce
     return used;
 }
 
-// The vehicle AI's native gates (0x661440, docs/ground-ai-re.md): +0x4A0 its activation (0x548D50 sets it: the fire
+// The vehicle AI's native gates (0x661440, docs/re/ground-ai-re.md): +0x4A0 its activation (0x548D50 sets it: the fire
 // branch 0x6616C0 needs it), +0x470 its sight (0x54C242: no activation by sight at 0), +0xE04 / +0xE08 / +0xE09 the
 // target / fire switches 0x6616AA..0x6616CD read, +0x518 its target (and that target's +0x4A0, read when +0xE08 is set).
 constexpr std::size_t kVehicleTarget=0x518;   // the vehicle AI's target (npcpost.cpp kTarget: the native target ObjRef)
@@ -4427,7 +4427,7 @@ bool FormationMove(Soldier& s,unsigned char* h,const float* pos,const Squad* q,c
     return true;
 }
 
-// --- The box sweep (pickup.h; docs/itembox-re.md; the user, 2026-10-08) ---
+// --- The box sweep (pickup.h; docs/re/itembox-re.md; the user, 2026-10-08) ---
 // The player's key (NpcPickupKey, on foot) sends the recruited squads with no order out for the item boxes within
 // NpcPickupRange of the player, one soldier a box (pickup::Assign), until none is left or NpcPickupSec is up (the key
 // again calls them back). The boxes are DropItemManager's list (H): not objects, read where they are each frame.
@@ -4502,7 +4502,7 @@ void InstallBoxes() noexcept {
                 Matches(kHealHuman,kHealHumanSig,sizeof(kHealHumanSig)) &&
                 Matches(kNodePos,kNodePosSig,sizeof(kNodePosSig));
     } __except(EXCEPTION_EXECUTE_HANDLER){boxesOk=false;}
-    if(!boxesOk)Log("NPCAI the item boxes' code is not as docs/itembox-re.md reads it: no box sweep");
+    if(!boxesOk)Log("NPCAI the item boxes' code is not as docs/re/itembox-re.md reads it: no box sweep");
 }
 
 void ResetSweep() noexcept {
@@ -4519,7 +4519,7 @@ bool PickupHealth() noexcept { return healthPick<0 ? Cfg().npcPickupHealth : hea
 void StartSweep(const void* const* tops,int n,const char* by) noexcept {
     const Config& c=Cfg();
     if(!boxesOk) {
-        if(!sweep.logged){sweep.logged=true;Log("NPCAI box sweep: the item boxes are not as docs/itembox-re.md reads them: off");}
+        if(!sweep.logged){sweep.logged=true;Log("NPCAI box sweep: the item boxes are not as docs/re/itembox-re.md reads them: off");}
         return;
     }
     ObjRef selected[kSweepTops];int count=0;
@@ -5732,7 +5732,7 @@ namespace {
 // An AI rider (AiGunner: a soldier, or the stock RideAi's DummyVehicleRider a bump or a seat swap moved there; the
 // user 2026-10-07: "上车的npc应该可以用对应的炮塔武器") in a gunner seat (1..) of a CarBase vehicle (slot 70 the stock
 // 0x65F6F0): the stock aims and fires only seat 0 for its AI (0x661440 calls 0x65F6F0 with 0), and a DummyVehicleRider
-// never writes its seat's stick (docs/ground-ai-re.md), so the plugin calls it for those seats, before the stock
+// never writes its seat's stick (docs/re/ground-ai-re.md), so the plugin calls it for those seats, before the stock
 // input reads the seats (crew.cpp InputHook): it aims by the seat's right stick and pulls its trigger (+0x2E4) only in
 // reach, the limits and the map ray, as for the driver. The target: the mark in reach, else the nearest enemy in reach.
 constexpr std::size_t kSlotSeatFire=70;

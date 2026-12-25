@@ -1,5 +1,5 @@
 // UfoRobo's robot-form AI and step choice (src/edf41robo.cpp), the pure part, frame for frame as EDF4.1 does it (EDF41.exe
-// RVAs; docs/edf41-uforobo.md section 1 and 2.2 "AI"). No game needed (tests/edf41robo_ai_test.cpp).
+// RVAs; docs/notes/edf41-uforobo.md section 1 and 2.2 "AI"). No game needed (tests/edf41robo_ai_test.cpp).
 //
 // Why it is here (2026-10-17, a player: "UfoRobo 是不是少了ai，怎么感觉他光攻击但是不动"): the plugin left the attack state A5
 // for A3 the frame the attack clip began, so A3's attack timer (600/s..1800/s frames, 4-13 s at s 2.35) ran out while the

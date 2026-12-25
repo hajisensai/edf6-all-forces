@@ -1,4 +1,4 @@
-// The long-range barrages (docs/plan-2026-10-25-strikes.md §1.1; the user, 2026-10-25: 「攻击都做，实现方案可以随你」): a
+// The long-range barrages (docs/plans/plan-2026-10-25-strikes.md §1.1; the user, 2026-10-25: 「攻击都做，实现方案可以随你」): a
 // barrage entry of the map's support bar (tools/calls.py brings 'barrage', airstrike.cpp kStrikes; since 2026-10-26 no
 // weapon) starts one at the point clicked (airstrike.cpp SupportStrikeAt); BarrageTick fires its rounds as
 // src/barrage_plan.h planned them, and every round is flown along its curve by the plugin. Its area is warned of on the
@@ -64,7 +64,7 @@ using barrage::Kind;
 using barrage::Round;
 using barrage::kMaxRounds;
 
-// RocketBullet01 (RTTI .?AVRocketBullet01@@): its update and what it does with its core (docs/plan-2026-10-25-strikes.md §1.1).
+// RocketBullet01 (RTTI .?AVRocketBullet01@@): its update and what it does with its core (docs/plans/plan-2026-10-25-strikes.md §1.1).
 constexpr std::size_t kVtable=0x17A38E8,kSlotUpdate=5;
 constexpr unsigned kUpdate=0x287E40,kCoreStepCall=0x287F4A,kBirthHit=0x231EEF;
 // MissileBullet01 computes the oriented model from its own m/frame velocity, then uses 0x235540 to pass the

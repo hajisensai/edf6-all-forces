@@ -1,4 +1,4 @@
-// A rotor craft's acceleration budget (jet_flight.cpp Hover; docs/player-jet-re.md §15). Pure math, no EDF.dll:
+// A rotor craft's acceleration budget (jet_flight.cpp Hover; docs/re/player-jet-re.md §15). Pure math, no EDF.dll:
 // tools/hover_lift_check.cpp flies it offline.
 //
 // Hover closes the craft's velocity on the one it wants in `respond` s at most its kind's thrust (jet_internal.h Kind,
@@ -9,7 +9,7 @@
 // vertical acceleration it may use, apart from the horizontal (PlayerLift), and the jerk applies to the horizontal
 // alone (the lean and the nacelles follow it; the vertical eases in over `respond` already).
 //
-// The lift: the stock heli's (V506: docs/aircraft-re.md, heli_movement [0][1] = 34, the lift of a full rotor in m/s^2,
+// The lift: the stock heli's (V506: docs/re/aircraft-re.md, heli_movement [0][1] = 34, the lift of a full rotor in m/s^2,
 // less gravity 9.8: 24.2 m/s^2 over a hover), for a craft heavier than kFullLiftMass its mass^(-1/3) share of it (the
 // square-cube law: lift goes with the rotor area, size^2; mass with size^3; so the excess acceleration with
 // 1/size = mass^(-1/3)), never more than the heli's; times ini PlayerRotorLift (1 the default, 0 the NPCs' one budget).

@@ -327,7 +327,7 @@ void NamesAndTokens() {
     }
     Expect(refused==static_cast<int>(std::size(badTokens)),"every malformed token is refused");
 
-    // Backpack weapons (npc_pack_table.h; docs/npc-backpack-re.md): a soldier's pack in its name and its token.
+    // Backpack weapons (npc_pack_table.h; docs/re/npc-backpack-re.md): a soldier's pack in its name and its token.
     int packs=0,fits=0;
     for(int k=0;k<kSupportWeaponCount;++k)for(const auto& p:kPackWeapons)for(int leader=0;leader<2;++leader) {
         SupportLook look;look.pack=p.code;if(leader)look.primary=0x1E3A8A;

@@ -1,5 +1,5 @@
 // jetaudio.cpp: the engines' layered loops and the cockpit's tones and warnings out of the plugin's own XAudio2 voices (the
-// game's sound system has no sound of a jet engine, no Doppler and no cockpit warnings, docs/sound-re.md). jetsound.cpp
+// game's sound system has no sound of a jet engine, no Doppler and no cockpit warnings, docs/re/sound-re.md). jetsound.cpp
 // and vehsound.cpp decide what each engine sounds like from the game (sound_engine.h), warn.cpp what the cockpit warns of; this file only plays it. Called
 // on the game thread; the watchdog and the Windows voice's rendering are threads of their own.
 #pragma once
@@ -23,7 +23,7 @@ struct Cockpit { int threat; bool launch,stall; unsigned callouts; };
 void Warn(const Cockpit& c) noexcept;
 bool Running() noexcept;   // Start succeeded (Beat keeps it going)
 
-// --- The ground vehicles' sounds (vehsound.cpp decides them, vsynth.h makes them; docs/sound-re.md §9) ---
+// --- The ground vehicles' sounds (vehsound.cpp decides them, vsynth.h makes them; docs/re/sound-re.md §9) ---
 // Each clip is the player's <dll name>_veh_<kClipName>.wav next to the DLL (16-bit PCM, mono or stereo, any rate; a loop
 // made at its idle / its made speed / rate) when there is one, else made here (vsynth.h) once, on a thread of its own:
 // until they are ready (ClipsReady) no voice opens and nothing plays. The turret's loop and
@@ -95,7 +95,7 @@ float DollSeconds(int group,int clip) noexcept;
 int LoopsOpen() noexcept;                 // the loop voices in use (the log's voice count)
 int LoopsFree() noexcept;                 // ...and those still free (kLoopPool of them in all)
 // The loop voices (every engine's layers, the turrets' loops): 1024, from tools/jet_voice_bench.cpp (2026-11-27,
-// docs/feature-wt-sound.md 「声道的上限」): XAudio2 opened 2048 with no failure and no glitch; 1024 of them took 14% of
+// docs/plans/feature-wt-sound.md 「声道的上限」): XAudio2 opened 2048 with no failure and no glitch; 1024 of them took 14% of
 // its mixing thread (one core of a Ryzen 7 9800X3D) and 0.3 ms a frame of SetLoop on the game's thread, 2048 twice
 // that. 1024 leaves a slower machine room; it is 250 jets at 4 layers each, more than a mission flies.
 constexpr int kLoopPool=1024;
@@ -103,7 +103,7 @@ constexpr int kLoopPool=1024;
 // everything until the next beat, at `volume` (the game's master and effect volume; each sound's own share is its
 // caller's: the engines' JetSoundVolume / VehicleEngineVolume in their Heard, the cockpit's Cfg().warnVolume here).
 void Beat(float volume) noexcept;
-// The Debug tallies (Cfg().debug; docs/feature-wt-sound.md §验证): an event started (its name, the layers queued, the
+// The Debug tallies (Cfg().debug; docs/plans/feature-wt-sound.md §验证): an event started (its name, the layers queued, the
 // distance and how its first layer is heard: logged with its output matrix at most once per kNoteMs per name, counted
 // always), a count of anything else (`what` a string literal: the stock SE starts, the stock hit sounds taken), and once
 // every kStatsMs with anything counted a line of them with the one-shot and loop voices' use and the limiter.

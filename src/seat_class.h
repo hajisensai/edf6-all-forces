@@ -1,4 +1,4 @@
-// Every class in every seat (ini AllClassesRide; allclass.cpp, docs/all-classes-ride-re.md): the pure part, header only
+// Every class in every seat (ini AllClassesRide; allclass.cpp, docs/re/all-classes-ride-re.md): the pure part, header only
 // (tests/seat_class_test.cpp runs it without the game).
 //
 // The stock seat test (CanRideSeat 0x6346FC, CanRide 0x62DD24): human+0x31C & seat+0x34 & seat+0x30 non-zero, where
@@ -33,7 +33,7 @@ constexpr wchar_t kFallbackRide[]=L"vehicle_striker_rear";
 // The bench fallback's lift (allclass.cpp PlaceRider). A seat locator is fitted for its own Animation: the rider's
 // pelvis lands where that state puts it (pylib/edf41bike.py pose_fit for the 408). A rider sitting the bench pose
 // instead has its pelvis that much lower and further back: the 408's / V503's / V613's bike seat, Wing Diver and Fencer
-// sank about 0.65 m into the bike (docs/edf41-bike-re.md). Each frame the ride copies the seat's matrix into the rider
+// sank about 0.65 m into the bike (docs/re/edf41-bike-re.md). Each frame the ride copies the seat's matrix into the rider
 // (EDF+0x5751D3..0x57520B: seat+0x270..+0x2AF to rider+0x60..+0x9F, the one write of the rider's position while it
 // rides, found with a write breakpoint on rider+0x94, live 2026-10-25); the lift moves that copy, in the rider's own
 // axes, by the seat state's pelvis less the bench pose's: the pelvis where the seat was fitted to put it.

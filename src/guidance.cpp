@@ -1,10 +1,10 @@
 // Every stock homing round flies by proportional navigation (pn.h): the player's, the NPCs' and the enemies' alike
 // (the user, 2026-10-06: "all the guidance ours", "the NPCs' weapons' guidance too"), at the stock round's own
 // strength: its turn limit and thrust stay its own numbers, only the law that spends them changes.
-// The stock law is pure pursuit (docs/missile-re.md "why the stock missiles circle"): each frame its velocity (type 1)
+// The stock law is pure pursuit (docs/re/missile-re.md "why the stock missiles circle"): each frame its velocity (type 1)
 // or its nose (type 2: thrust along the nose, the velocity follows) turns straight at the lock point, at most a fixed
 // angle; a target inside that turning circle is circled for ever, and a crossing one is chased from behind. PN leads it.
-// Three classes home on a weapon's lock (docs/guidance-re.md): MissileBullet01 (most missiles, the Air Raider's called
+// Three classes home on a weapon's lock (docs/re/guidance-re.md): MissileBullet01 (most missiles, the Air Raider's called
 // cruise missiles among them), MissileBullet02 (the Blood Storms) and HomingLaserBullet01 (the Wing Diver's homing
 // lasers: a point round whose trail is an effect that follows it). Each steers in one of two functions called from
 // one place each in its update, before it moves: the six calls are redirected here (the stock data untouched). A
@@ -20,7 +20,7 @@
 //    0x4E220, as stock; its position row left to the update.
 //  - Type 2: the push (CP accel) along a nose that PN picks within the stock nose turn a frame: its share across the
 //    flight what PN asks (at most all of it), the rest along; then the stock top speed.
-// Each machine flies its own copy of a round (no network ownership in these updates, docs/guidance-re.md §6): every
+// Each machine flies its own copy of a round (no network ownership in these updates, docs/re/guidance-re.md §6): every
 // player in a room wants the same setting. All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "edf_layout.h"
 #include "config.h"

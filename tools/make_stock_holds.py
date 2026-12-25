@@ -1,6 +1,6 @@
 """EDF6's own Ranger shotguns held as its rifles (pylib/ranger_hold.py; user 2026-11-10, test site #32: the shotgun's
 hold, the left arm bent at 90 degrees, should be like the assault rifle's; maintainer: "32 改，应该改的都改";
-docs/feedback-2026-11-10-shotgun-grip.md). Into <game>/Mods:
+docs/feedback/feedback-2026-11-10-shotgun-grip.md). Into <game>/Mods:
 
   Mods/WEAPON/<SGO>.SGO   each stock Ranger shotgun (WEAPONTABLE category 1, ranger_hold.CLASSES) not already held as
                           the rifles: the same file with ranger_hold.rifle_like_set's five hold names (the set the

@@ -1,7 +1,7 @@
 #pragma once
 
 namespace crew {
-// 插件启动时调用（ini ObjectUpdateMT，默认 1；docs/object-update-mt-re.md）：System::update 的 slot5 循环里，
+// 插件启动时调用（ini ObjectUpdateMT，默认 1；docs/re/object-update-mt-re.md）：System::update 的 slot5 循环里，
 // InsectBase、HumanBase 及要塞炮台与附属模型对 0x6ED800（骨骼 -> 碰撞代理）的调用改成登记，纯计算交给工作线程，游戏线程在
 // 需要结果时（帧内射线 / 盒体 / 刚体查询可能碰到代理层、布娃娃切换、刚体改位置、删对象、再次直接调用、
 // 循环结束）按登记顺序串行提交。基础路径的指纹不符时拒绝安装。场景任务的七对分发、汇合调用点

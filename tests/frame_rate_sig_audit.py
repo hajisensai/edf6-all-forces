@@ -1,4 +1,4 @@
-"""The sites src/frame_rate.cpp (unlimited frame rate, stage 2, docs/unlimited-fps-re.md) patches, checked against the
+"""The sites src/frame_rate.cpp (unlimited frame rate, stage 2, docs/re/unlimited-fps-re.md) patches, checked against the
 real EDF.dll read as a file (never loaded): the main loop's two tick counts and the `mov ebx,eax` after each (the gate);
 Application::Update's per-call work (SteamAPI_RunCallbacks, 0x788460, EOS_Platform_Tick through 0x12ADB30, the map's
 wind time, the hold-off count Application+0x6C) and what it is given ({dt, n} in r14, Application in rsi); System::Update's
@@ -233,7 +233,7 @@ check(begin and 'PoseRoot' not in begin[1] and 'frameobjects::Pose' not in begin
 for vt in (0x17CDF28, 0x17D0FF8, 0x17CF5B8, 0x17CF100):
     check(f'{vt:#X}'.replace('0X', '0x') in view, f'soldier vtable {vt:#x} in frame_rate_view.cpp')
 
-# The HUD marks (docs/unlimited-fps-re.md §4.3.1): CharacterGhostCamera's slot 3 copies the world matrix +0x220..+0x25F
+# The HUD marks (docs/re/unlimited-fps-re.md §4.3.1): CharacterGhostCamera's slot 3 copies the world matrix +0x220..+0x25F
 # to +0xB00..+0xB3F (the only writer of that copy), its slot 5 reads the copy, and the render thread calls slot 5:
 # 0x11977F0 records {0x118D810, camera} through 0x118E500, and 0x118D810 calls [vtable+0x28].
 ghost_vt, marks = vconsts['kGhostCameraVt'], vconsts['kMarks']
@@ -248,7 +248,7 @@ check(re.search(r'At<const unsigned char\*>\(bytes,0\)==image\+kGhostCameraVt &&
       re.search(r'c\.marksWritten && !std::memcmp\(bytes\+kMarks,c\.shown', view),
       'the marks copy takes the blend only over the step, and goes back only where it still holds the blend')
 
-# R1 (docs/unlimited-fps-re.md §4.3.2, frame_rate_tick_pose.cpp): the hit reaction's pose call is redirected and its pose
+# R1 (docs/re/unlimited-fps-re.md §4.3.2, frame_rate_tick_pose.cpp): the hit reaction's pose call is redirected and its pose
 # copy waits for the end fence. The call site and 0x6BA950 whole, the copy as 0x6BA950's tail, the blend value's address.
 tick = open(os.path.join(ROOT, 'src', 'frame_rate_tick_pose.cpp'), encoding='utf-8').read()
 tconsts = {m[0]: int(m[1], 0) for m in re.findall(r'\b(k\w+)=(0x[0-9A-Fa-f]+|\d+)\b', tick)}
@@ -366,7 +366,7 @@ check(direct_callers(consts['kVolume']) == [vol], 'the volume smoothing is calle
 ls = consts['kLoadStore']
 check(img[ls:ls + 8] == arrays['kLoadStoreSig'] and rip(ls, 8) == consts['kLoadMeter'], 'kLoadStore stores to kLoadMeter')
 check(img[ls + 8] == 0xE8, 'a call follows the load store (r11 and the flags are dead in the stub)')
-# The load count (docs/unlimited-fps-re.md §4.1.1): 0x1133FC0 adds dl*2-1 to rcx+0x34; every caller passes the global
+# The load count (docs/re/unlimited-fps-re.md §4.1.1): 0x1133FC0 adds dl*2-1 to rcx+0x34; every caller passes the global
 # kLoad (13 by `lea rcx,[kLoad]`, the pair in 0x110B460 by `mov rcx,[0x2135930]`, which holds &kLoad too: its one
 # store 0x10FFE3C writes the second argument, passed only by 0x700F12 as `lea rdx,[kLoad]`); the mission scripts' BeginLoading sets it to 0 (0x1133400) and then
 # adds 1, EndLoading takes 1; the job thread holds its queue while it is above 0.

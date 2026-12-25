@@ -1,4 +1,4 @@
-// When an NPC soldier uses its backpack weapon (docs/npc-backpack-re.md; the user, 2026-10-18: 「让npc可以使用背包位武器如突击
+// When an NPC soldier uses its backpack weapon (docs/re/npc-backpack-re.md; the user, 2026-10-18: 「让npc可以使用背包位武器如突击
 // 的手雷，飞翼的短剑等」). Pure logic, no game: src/npcai.cpp reads the soldier, its target and the friends round it and asks
 // these; tools/npc_backpack_check.cpp tests them offline.
 //

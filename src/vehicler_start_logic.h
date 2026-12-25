@@ -1,4 +1,4 @@
-// The Vehicler's start seat, its pure part (docs/newclass-re/vehicler-plan.md §2.1, §2.3, §5 M3; the runtime is
+// The Vehicler's start seat, its pure part (docs/re/newclass/vehicler-plan.md §2.1, §2.3, §5 M3; the runtime is
 // vehicler_start.cpp, its tests tests/vehicler_start_test.cpp). No game, no Windows.
 //
 // Per local player object, once a mission:

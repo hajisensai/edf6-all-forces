@@ -1,4 +1,4 @@
-// V9 VZ-9 Avrocar's 360-degree gun ring (zw_ringgun.cpp; docs/newclass-re/vehicler-v4v9-plan.md): the pure part, the rim
+// V9 VZ-9 Avrocar's 360-degree gun ring (zw_ringgun.cpp; docs/re/newclass/vehicler-v4v9-plan.md): the pure part, the rim
 // geometry, the fire clock and the ZWRG wire (tests/zw_v4v9_test.cpp).
 //
 // The V9 is a 506 hull: its two gatlings (holders 0 / 1, VZ9_RING_L / _R) are nose guns the stock slot 57 fires straight
@@ -65,7 +65,7 @@ constexpr bool Fire(Clock& c,bool held) noexcept {
 
 // The fire sound: the gatlings' own FireSe (V_506HELI_GATLING01_L / _R: weapon_VHC_heli302_gatling of TIKYUUX_SE.ACB,
 // volume 0.6, pitch 1.0 / 0.8, distances 1 / 40), an endless cue: the stock weapon starts it once and keeps it while it
-// fires (FireInterval + 4 frames after each shot), then fades it out (docs/sound-re.md). The ring's held stock pair never
+// fires (FireInterval + 4 frames after each shot), then fades it out (docs/re/sound-re.md). The ring's held stock pair never
 // fires, so each machine plays it itself a gun at its hull: on the driver's machine on each of its shots, on a peer on each
 // ZWRG shot received (a longer hold over the wire's jitter).
 inline constexpr const wchar_t* kFireCue=L"weapon_VHC_heli302_gatling";

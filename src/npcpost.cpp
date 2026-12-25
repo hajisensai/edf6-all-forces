@@ -1,4 +1,4 @@
-// NPC tanks back to their post (docs/npc-ai-design.md §8; ini TankReturnToPost, TankPostHold, TankReverseMax).
+// NPC tanks back to their post (docs/notes/npc-ai-design.md §8; ini TankReturnToPost, TankPostHold, TankReverseMax).
 //
 // The stock tank AI (CarBase action 0x661440, run from slot 7) drives only along a script's route (0x660490) or after a
 // target outside its turret's traversal (0x661020 with r8b 1, turn only); otherwise it writes no move at all. A tank its own main gun's
@@ -10,8 +10,8 @@
 // The post: a map command's guard point (NpcPostCommand), else where the stock spawn left its navigation target
 // (+0x25E0, set from the spawn position by slot 6 0x6731C0, kept while it has no route), else where it was first seen.
 // Online: the host alone (the NPC driver has no network identity: every machine takes itself for its authority,
-// docs/online-re.md §3.4; the plugin adds no second opinion).
-// The families (the user 2026-10-07: "所有载具都要支持ai"; docs/ground-ai-re.md): every one has a stock AI that only
+// docs/re/online-re.md §3.4; the plugin adds no second opinion).
+// The families (the user 2026-10-07: "所有载具都要支持ai"; docs/re/ground-ai-re.md): every one has a stock AI that only
 // follows a route or turns onto a target, never back to a spot.
 //  - CarBase (slot 72 0x661440): tanks, the Titan, the bikes, the Grape, the trucks, the rescue vehicle; as above.
 //  - the Begaruta family (slot 4 0x644350: 504, Begaruta, the 612 Nix, the Proteus): its AI think 0x63C1C0 writes seat
@@ -23,7 +23,7 @@
 //    0x604400(vehicle, block, point, speed, radius) (its signs its own: turn +0x14 = +-1, forward +8 = speed), into the
 //    block and, mapped as the copy maps them, into seat 0 (forward = -LY, turn = -RX). A mission's own AI Barga
 //    (mission_crew.h MissionAiVehicle) keeps no post until the player gives it one: its stock walk is the script's.
-// Its own goal (npc_goal_logic.h, docs/feature-2026-12-14-npc-goal.md; a CarBase's and a mech's, the Barga's walk is the
+// Its own goal (npc_goal_logic.h, docs/plans/feature-2026-12-14-npc-goal.md; a CarBase's and a mech's, the Barga's walk is the
 // stock AI's): with no order of the player's on it, the post is its goal's point: a hold of its post (the base: the post
 // it had), a friendly squad under pressure helped, a regroup after losses. The map's order goes over it; released, the
 // newest goal is taken up.

@@ -1,4 +1,4 @@
-// Player-flown jets (docs/player-jet-re.md). A player jet is, like the NPC jets (jet.cpp), a Vehicle506_Helicopter
+// Player-flown jets (docs/re/player-jet-re.md). A player jet is, like the NPC jets (jet.cpp), a Vehicle506_Helicopter
 // body from a derived SGO (testrange/gen.py 'edf6tr_pjet_*', tools/make_jets.py EDF6VC_PJET_*.SGO) told apart by
 // its mark (body506.cpp BodyOf: PluginBody::playerJet; kKinds, 7201-7202). The plugin never crews it (crew.cpp
 // Crew): it stands empty until the player boards it with the stock board button; then, while the player holds
@@ -29,7 +29,7 @@
 // the stock fire byte 0x2021 (holder 2) is taken and that store's own trigger pulled (Stores). What it carries
 // weighs on its flight (Burden: thrust, lift and drag) and, a bomb picked, the cockpit shows where it would hit.
 // The fighter HUD's symbols (Sight: the gun sight and the lead; Threats: the missiles and locks on it) are gathered
-// here each frame for hud.cpp FighterHud (docs/hud-re.md §5); the stock gun aim lines are hidden (crew.cpp AimLines).
+// here each frame for hud.cpp FighterHud (docs/re/hud-re.md §5); the stock gun aim lines are hidden (crew.cpp AimLines).
 // Every other aircraft of the plugin (the NPC jets, carriers, drones, the gunship, the bombers: playerjet_kinds.h) is
 // boarded and flown through this same record and these steps; what is theirs alone is in playerjet_board.inc.
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
@@ -87,11 +87,11 @@ constexpr std::size_t kBody=0x1650;
 constexpr std::size_t kInLateral=0x1540,kInThrottle=0x1544,kInForward=0x1548,kInW=0x154C,kInYaw=0x1550;
 constexpr std::size_t kObjFlags=0x18,kCtrlUses=8;   // the HP: layout.h
 constexpr unsigned char kObjDeleted=4;
-// The seat's stick block (docs/heli-input-re.md §4): left stick, right stick, the ascend trigger (the heli's
+// The seat's stick block (docs/re/heli-input-re.md §4): left stick, right stick, the ascend trigger (the heli's
 // collective: analog 0..1 on a pad, 0 or 1 on the keyboard).
 constexpr std::size_t kSeatLX=0x2C0,kSeatLY=0x2C4,kSeatRX=0x2D0,kSeatRY=0x2D4,kSeatAscend=0x2E0;
 constexpr std::size_t kSeatPad=0x2B0;   // 1: the rider plays on a pad, 0: the keyboard and mouse (heli-input-re.md §4)
-constexpr std::size_t kSeatButtons=0x2E8;   // word: pad A B X Y LB RB L3 R3 (docs/stores-re.md §4)
+constexpr std::size_t kSeatButtons=0x2E8;   // word: pad A B X Y LB RB L3 R3 (docs/re/stores-re.md §4)
 constexpr std::uint16_t kButtonLB=0x10,kButtonX=0x04;
 constexpr std::size_t kFireStore=0x2021;    // the 506's secondary fire byte (holder 2)
 // The bomb's fall (Impact): at most kFallMost s with no weapon to read its life off; muzzles averaged, at most this many.
@@ -402,7 +402,7 @@ PJet* Make(unsigned char* v,const Kind* kind) noexcept {
 }
 
 // Metres over what is under `p`: the ground or the water's surface, the higher (map rays see the seabed under the
-// sea, docs/water-re.md), a void within the walls floored (see below); kNoGround with neither. `water`: it is the water.
+// sea, docs/re/water-re.md), a void within the walls floored (see below); kNoGround with neither. `water`: it is the water.
 float Clear(const float* p,bool* water) noexcept {
     // A void within the walls (the big map's seams) floored at the area's lowest ground (playarea.h FloorClear): a map
     // ray finds nothing there, and with no floor the jet sank on into it uncrashed.
@@ -448,7 +448,7 @@ void Elevons(PJet& j,unsigned char* v,float stickPitch,float stickRoll,float dt)
     }
 }
 
-// The pilot's stick, read as the stock heli reads it (docs/player-jet-re.md §2). turn > 0: right (the stock
+// The pilot's stick, read as the stock heli reads it (docs/re/player-jet-re.md §2). turn > 0: right (the stock
 // yaw is -RX and turns the heading right for RX > 0; the stock lateral -LX moves it right for LX > 0); pitch
 // > 0: nose up (stick back / mouse up: the right stick's Y is negative pushed up, as LY is for forward);
 // throttle: +1 forward stick or ascend, -1 back stick. turn: either stick sideways (the ground's nose wheel); in the
@@ -518,7 +518,7 @@ void SmoothStick(PJet& j,Stick& s,float dt) noexcept {
 }
 
 // The right of a path along `dir`, level: the way a right turn bends it (a heading angle a has its nose at
-// (sin a, 0, cos a) and a right turn lowers a; docs/player-jet-re.md §2).
+// (sin a, 0, cos a) and a right turn lowers a; docs/re/player-jet-re.md §2).
 void RightOf(const float* dir,float* right) noexcept {
     right[0]=-dir[2];right[1]=0.0f;right[2]=dir[0];
     if(!Normalize(right)){right[0]=-1.0f;right[1]=0.0f;right[2]=0.0f;}
@@ -1201,7 +1201,7 @@ void Stores(PJet& j,unsigned char* v,const Stick& s,const float* pos) noexcept {
 // hides them, ini PlayerJetGunSight). The guns (seat 0's holders 0 and 1, the two the primary fires) fire along the
 // body's nose; a round flies at its weapon's AmmoSpeed (+0x894, m a frame) for AmmoAlive frames (+0x898), falling at its
 // gravity factor (+0x8E0) times kRoundGravity (the jet guns' is 0: a straight line), and it does not take the
-// aircraft's velocity (their AmmoOwnerMove is the stock gatling's 0, pylib/vcobjects.py jet_guns; docs/stores-re.md:
+// aircraft's velocity (their AmmoOwnerMove is the stock gatling's 0, pylib/vcobjects.py jet_guns; docs/re/stores-re.md:
 // a round's velocity is its direction x AmmoSpeed + the shooter's x AmmoOwnerMove). So a round fired now is at
 // sight::RoundAt(pos, nose, speed, drop, t): the pipper is that point at the time of flight to the picked store's
 // target, led (sight::Intercept with the target's velocity: put the pipper on the lead mark and the rounds meet it), or
@@ -1302,11 +1302,11 @@ void Proximity(PJet& j,const float* pos,float clear) noexcept {
 // speed; passing within pjet::kCaptureRange of the player it takes them aboard (Catch). No formation: until 2026-11-21
 // its last kCatchHoming m wrote its velocity whole (the parachute's drift plus a closing term, its nose held on a fixed
 // heading): a jet at 100+ m/s took a new speed and direction in one frame and slid sideways and down under the player
-// (test hub #42, docs/feedback-2026-11-21-landing-slide.md).
+// (test hub #42, docs/feedback/feedback-2026-11-21-landing-slide.md).
 // `extending`: going straight on to have room to turn in (pjet_catch.h CatchAim).
 struct CatchFlight { const void* v; float target[3]; bool hasDoor=false,extending=false; } catchFlight{};
 OriginShiftHook catchShift([](const float* off) noexcept { if(catchFlight.v)AddOffset(catchFlight.target,off); });
-// The board press is retried; a refusal says which of the stock button's gates holds (docs/rescue-re.md: +0x128
+// The board press is retried; a refusal says which of the stock button's gates holds (docs/re/rescue-re.md: +0x128
 // bit 0, +0x5D0 bit 2, +0x39C) every kCatchSayMs.
 constexpr ULONGLONG kCatchSayMs=2000;
 ULONGLONG catchSaidAt=0,catchReachAt=0;
@@ -1345,7 +1345,7 @@ void Board(PJet& j,unsigned char* v,const float* pos,float clear) noexcept {
 }
 
 // Getting out in the air (the user, 2026-10-05): the player is thrown up as by an ejection seat and comes down under a
-// parachute (docs/player-jet-re.md §7). The soldier's own walk controller (human +0x680) carries its velocity in m/s
+// parachute (docs/re/player-jet-re.md §7). The soldier's own walk controller (human +0x680) carries its velocity in m/s
 // (+0x6B0/+0x6B4/+0x6B8; in the air only y changes, by gravity each frame); the stock exit zeroes it as its ride
 // state ends (0x57B11A), which also clears the riding bit (+0x380 0x80). Once that bit is clear the launch is the
 // game's own jump request (+0x1294 speed, +0x1290 flag: consumed at 0x575A7A, sent to the other players), with
@@ -1566,7 +1566,7 @@ void EjectTick() noexcept {
 
 // The parachute's canopy (the user, 2026-10-05: the parachute "only slows the fall, no model"): from the parachute's
 // opening (past the top, bail.open) to its end, one object over the player, CHUTE lines when it is made and gone (and
-// why). The object is a FarEventObject (docs/player-jet-re.md §8; tools/make_chute.py EDF6VC_CHUTE.SGO, the stock
+// why). The object is a FarEventObject (docs/re/player-jet-re.md §8; tools/make_chute.py EDF6VC_CHUTE.SGO, the stock
 // far-off plant's SGO with pylib/chute_model.py's dome and lines as its model, preloaded at the mission's start when the
 // file is there: PreloadPlayerJets), made, moved and deleted as far_object.h says (the plain InitParamBase, its class
 // checked by its vtable, the neutral team, nothing collides with it); deleted when the parachute ends, or forgotten at a
@@ -1805,7 +1805,7 @@ void Fly(PJet& j,unsigned char* v,ULONGLONG ms) noexcept {
     Proximity(j,pos,clear);
     SpecialFrame(j,v,s,pos,ms);
     CrewGunner(j,v,dt,ms);   // the gunship's NPC gunner (playerjet_crew.inc)
-    // The heli stays out of it: no rotor lift, no heli stick (docs/heli-input-re.md §2a).
+    // The heli stays out of it: no rotor lift, no heli stick (docs/re/heli-input-re.md §2a).
     Put<float>(v,kInLateral,0.0f);Put<float>(v,kInForward,0.0f);Put<float>(v,kInYaw,0.0f);
     Put<float>(v,kInThrottle,0.0f);Put<float>(v,kInW,1.0f);
     Put<float>(v,kAreaInset,kNoInset);

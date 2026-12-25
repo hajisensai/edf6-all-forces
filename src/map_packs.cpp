@@ -1,4 +1,4 @@
-// Extra map resource packs (map_packs.h; docs/streamworld-objects-re.md §5.6).
+// Extra map resource packs (map_packs.h; docs/re/streamworld-objects-re.md §5.6).
 //
 // Open (worker thread, its Havok memory router up the way WorkThread_MapPreLoad 0x11D820 sets it):
 //   MapResource made the way the map load makes its own (0x117F90 0x1181C1..0x1182B1, make_shared: a 0x6B8 block from
@@ -480,7 +480,7 @@ constexpr char kIndexMagic[]="EDF6 map pack index 1";
 
 enum class IndexRead { kPack, kOther, kSkipped };
 
-// One <name>.IDX read (docs/streamworld-objects-re.md §5.7): its names filed under its pack. kOther (not logged): the
+// One <name>.IDX read (docs/re/streamworld-objects-re.md §5.7): its names filed under its pack. kOther (not logged): the
 // file does not start with kIndexMagic, an .IDX of another format sharing the folder (the texture pool's _SHARED.IDX,
 // src/texture_pool.cpp), not a pack and none of this service's business. kSkipped (logged): a pack index whose pack
 // files are not all there or whose lines are bad. Throws only std::bad_alloc (ReadIndexes catches it).

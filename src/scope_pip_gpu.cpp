@@ -159,7 +159,7 @@ struct LensCompositor::Impl final {
     ComPtr<ID3D11BlendState> overwriteBlend;
     ComPtr<ID3D11DepthStencilState> noDepthState;
     ComPtr<ID3D11RasterizerState> scissorRasterizer;
-    // The view the lens samples: of the lens view's own texture (docs/scope-pip-re.md §5.4: the engine creates its colour
+    // The view the lens samples: of the lens view's own texture (docs/re/scope-pip-re.md §5.4: the engine creates its colour
     // targets with D3D11_BIND_SHADER_RESOURCE), through its RTV's format (a typeless target's typed view). Kept for that
     // texture: the same pointer, description and format next frame reuse it; another texture (a rebuilt target, a
     // resolution change) replaces it; Reset drops it. The view holds its texture, so the pointer cannot be reused while

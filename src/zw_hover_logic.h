@@ -1,8 +1,8 @@
-// V9 VZ-9 Avrocar's saucer flight (zw_hover.cpp; docs/newclass-re/vehicler-v4v9-plan.md): the pure part, no game
+// V9 VZ-9 Avrocar's saucer flight (zw_hover.cpp; docs/re/newclass/vehicler-v4v9-plan.md): the pure part, no game
 // (tests/zw_v4v9_test.cpp).
 //
 // The V9 is a Vehicle506_Helicopter hull (pylib/zw_vehicles.py FLYING keeps its flight block), so it flies by the stock
-// slot 57 0x6519A0 (docs/aircraft-re.md 2). The saucer feel is made from the fields that function reads every frame and
+// slot 57 0x6519A0 (docs/re/aircraft-re.md 2). The saucer feel is made from the fields that function reads every frame and
 // heli.cpp never writes (it owns the speed / blend / yaw / rotor rates of a player's heli, and lifts +0x1610 for the step
 // only by the stores' weight, from the value it finds):
 //  - +0x1640 max tilt (looks only: the velocity is written directly): a saucer flies level, kTilt;
@@ -49,7 +49,7 @@ constexpr Flight Saucer(const Flight& own) noexcept {
     f.rotorDown=Larger(own.rotorDown,kRotorRate);
     return f;
 }
-// The top climb rate, m/frame x 60 (docs/aircraft-re.md: (L - g M / 60) / (1 - d), g 9.8 a second squared).
+// The top climb rate, m/frame x 60 (docs/re/aircraft-re.md: (L - g M / 60) / (1 - d), g 9.8 a second squared).
 constexpr float TopClimb(const Flight& f) noexcept { return (f.lift-9.8f*f.mass/60.0f)/(1.0f-f.vertDamp); }
 // The hover rotor speed g M / (60 L).
 constexpr float HoverRotor(const Flight& f) noexcept { return 9.8f*f.mass/(60.0f*f.lift); }
@@ -74,7 +74,7 @@ constexpr float SkimStep(Skim& s,float lateral,float speed) noexcept {
     return slide;
 }
 
-// V5 over water (zw_hover.cpp; docs/water-re.md, docs/newclass-re/vehicler-v4v9-plan.md). Water is no surface to a car:
+// V5 over water (zw_hover.cpp; docs/re/water-re.md, docs/re/newclass/vehicler-v4v9-plan.md). Water is no surface to a car:
 // the water areas are triggers (layer 25) that only send their overlappers 0x10000025 with the surface's height, and the
 // CarBase handler (slot 9 0x673850 -> 0x5CBC80) kills a hull once its origin is car_base_submerge_height (the 505's 1.4 m)
 // under it; its suspension (0x67B560, a shape / ray cast a wheel) meets only the map, so the tracks find no grip there.

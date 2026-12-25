@@ -1,5 +1,5 @@
 #pragma once
-// The 整备 shell (docs/design-2026-12-22-armory-ui.md), pure: no game, no Windows, no D3D. One workspace is always open
+// The 整备 shell (docs/plans/design-2026-12-22-armory-ui.md), pure: no game, no Windows, no D3D. One workspace is always open
 // under it; the shell owns everything round that workspace:
 //   - the top bar: the workspace tabs (房间 / 武器与外观 / 支援 / 地图), the preset, undo (when there is something to), the
 //     next mission, the one primary button (出击; in a room 准备), the system menu's button;

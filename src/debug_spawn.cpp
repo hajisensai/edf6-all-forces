@@ -1,4 +1,4 @@
-// The debug spawn tool (src/debug_spawn.h, docs/debug-spawn.md): ini DebugSpawn=1 (off by default), F8 opens a menu on the
+// The debug spawn tool (src/debug_spawn.h, docs/notes/debug-spawn.md): ini DebugSpawn=1 (off by default), F8 opens a menu on the
 // HUD, F5 / F6 pick a row, F7 the next category, F9 spawns it where the crosshair points. Online the range's rows
 // (enemies, vehicles, soldiers, drones) are made on every peer through the reliable support transaction (NetSpawn).
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
@@ -62,7 +62,7 @@ constexpr unsigned kActivate=0x548D50,kCast=0x12DA7AA,kInitVtable=0x1762068,kSet
 // polls it): false while its command queue holds a load or one of its four work slots (+0x1A4 + i*0x90) is busy, true
 // once a fence confirms every worker idle. The loader threads run all mission long, so a load queued mid-mission
 // (0x7A3780) is worked off and reported here; its entry lives in the same group-2 table the mission's end releases
-// (0x7A2EE0). docs/debug-spawn.md 「按需加载」.
+// (0x7A2EE0). docs/notes/debug-spawn.md 「按需加载」.
 constexpr unsigned kLoadDone=0x7A3600,kLoadDoneScript=0x70ED20;
 // WaitPreload's (0x1BC200) step between its two completion queries: 0x111CC20(&renderer 0x2136FF0) pushes a fence onto the
 // render thread's command queue (+0x28A8: 0x51D00 / 0x51D60, submitted by 0x51DB0) and waits for it, pumping the
@@ -650,7 +650,7 @@ namespace {
 // The native object of kind `how` for a network plan's unit, registered under its NetId (the same ID on each peer; the
 // native registration sets host/local vs guest/remote ownership itself), inert until ACTIVATE. Null: not made (any part
 // made is undone here).
-// A guest's copy of a networked enemy (docs/pvp-unit-spawn-re.md): the script's own creation callback 0x1DED20 calls
+// A guest's copy of a networked enemy (docs/re/pvp-unit-spawn-re.md): the script's own creation callback 0x1DED20 calls
 // 0x54EDB0 on it before registering it (0x1DEDD6; +0x338 = -1, +0x340 = 0, then +0x348: its own target state cleared,
 // the owner's target messages drive it). Checked by its first bytes; refused (nothing made) when they differ.
 constexpr std::size_t kGuestCopy=0x54EDB0;

@@ -1,5 +1,5 @@
 // Shots that cannot hurt their target (the user, 2026-10-12: 「ai还会无脑攻击金色飞船浪费子弹，应该只有能打到弱点的时候才开火」;
-// docs/feedback-2026-10-12-ai-targeting.md). Pure logic, no game state: wastedfire.cpp feeds it every hit the damage
+// docs/feedback/feedback-2026-10-12-ai-targeting.md). Pure logic, no game state: wastedfire.cpp feeds it every hit the damage
 // function settles (damagestats.cpp DamageHook) and the AI asks it before it picks a target or pulls a trigger;
 // tools/wasted_fire_check.cpp tests it offline.
 //

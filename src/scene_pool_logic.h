@@ -1,5 +1,5 @@
 #pragma once
-// 原版 xgs 作业池（0x65B90 建、0x65E90 派发、0x65F10 汇合）的替代调度器（docs/scene-pool-re.md）。
+// 原版 xgs 作业池（0x65B90 建、0x65E90 派发、0x65F10 汇合）的替代调度器（docs/re/scene-pool-re.md）。
 // 纯逻辑：只依赖 Windows 同步原语，不碰插件的配置 / 日志 / 补丁；tests/scene_pool_test.cpp 直接跑同一份代码。
 //
 // 原版每批：派发对池里每个 worker 各做一次 ResetEvent + SetEvent，汇合对每个 worker 各做一次

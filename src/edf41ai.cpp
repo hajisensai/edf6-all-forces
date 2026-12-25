@@ -50,7 +50,7 @@
 //    v_turn_animation_speed: +0xFD8, 0x53CFB1 / 0x53CFD1). Without it a Hector turning on the spot plays `stand`
 //    (the stand state turns only past the clamp the walking states give FaceTarget) and slides round on its feet.
 //  - The Large's slot 18 (OnDamaged(this, GameDamageInfo*) 0x343B10, called by ApplyDamage 0x5485F9 after the HP change), chained:
-//    a hit sways the Hector as 4.1's did (hector_sway.h; docs/edf41-hector-sway.md). ApplyDamage runs on the shooter's machine
+//    a hit sways the Hector as 4.1's did (hector_sway.h; docs/notes/edf41-hector-sway.md). ApplyDamage runs on the shooter's machine
 //    only, so that machine sends what the hit added on the Hector's own NetworkObject (kind SWHY of object_net.h, at most one
 //    message in 6 frames, the hits between added up) and the others add the same. The pose goes on after the arms are aimed
 //    and before the weapons take their bones: it writes world matrices only, and the aimed worlds under it are kept, so a frame
@@ -548,7 +548,7 @@ void FireSound(void* self,int i,const wchar_t* name,bool loop,Entry::ArmFx& f) n
     battery[kBatteryFireLoopsAt+1]=0;
     f.loop=loop;
 }
-// The looping fire sounds of a Hector that will fire no more. A SoundHandle destroyed does not stop its voice (docs/sound-re.md) and
+// The looping fire sounds of a Hector that will fire no more. A SoundHandle destroyed does not stop its voice (docs/re/sound-re.md) and
 // the battery's destruction does not either: a Hector deleted while it fires would leave the loop playing for good.
 void StopFireLoops(void* self,Entry& e) noexcept {
     for(int i=0;i<hector::kArms;++i) {
@@ -657,7 +657,7 @@ void Effects(void* self,Entry& e) noexcept {
     }
 }
 
-// ---- the weapons (tools/make_edf41_objects.py hector_weapons; docs/edf41-hector-split-models.md) ---------------------------------
+// ---- the weapons (tools/make_edf41_objects.py hector_weapons; docs/notes/edf41-hector-split-models.md) ---------------------------------
 // 4.1 (EDF41.exe, H): every arm weapon is an object of its own (Hector301_Cannon ... Hector401_Shield) on its arm bone, with its own
 // model, ragdoll (owner = the Hector), CAS and material animation; the shield (vtable 0xA98C10) tags its ragdoll bodies with property
 // 2 (0x3342B0): bullets meet them only when hostile to the shield's team (0x169550) and the Hector refuses a hit landing on them (slot
@@ -950,7 +950,7 @@ void Weapons(void* self,Entry& e) noexcept {
 
 // ---- the sway (hector_sway.h) ----------------------------------------------------------------------------------------------------
 constexpr std::size_t kLargeVtable=0x17ADA78,kOnDamagedSlot=18,kMaxDurabilityAt=0x2F4;
-// GameDamageInfo (docs/explosion-re.md 1): where it lands, a bullet's impulse, the damage, the blast's radius, the flags (0x40:
+// GameDamageInfo (docs/re/explosion-re.md 1): where it lands, a bullet's impulse, the damage, the blast's radius, the flags (0x40:
 // it came over the network, 0x53E670 reads it so), the hit records {point, +0x10 normal, +0x20 body}
 constexpr std::size_t kGdiAt=0x30,kGdiImpulse=0x40,kGdiDamage=0x50,kGdiBlast=0x58,kGdiFlags=0x60,kGdiRecords=0x78,kGdiRecordCount=0x88;
 constexpr std::uint8_t kGdiFromNetwork=0x40;

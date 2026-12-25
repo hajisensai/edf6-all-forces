@@ -54,7 +54,7 @@ CALLS = {  # site: expected target (weapon_records.cpp)
 }
 # Tail jumps (E9) the plugin rewrites: the load completion's copy into the request's destination (the block for MAIN.GST).
 TAILS = {0x7BE99D: 0x12DA77A}
-# The load's two copies (docs/loadout-re.md 8.8, 2026-10-26). The completion 0x7BE970, whole: status not an error,
+# The load's two copies (docs/re/loadout-re.md 8.8, 2026-10-26). The completion 0x7BE970, whole: status not an error,
 # destination [req+0x90] set, [req+0x98] == the buffer's size, then jmp memcpy([req+0x90], [[req+0xB0]+8], [req+0x98]).
 # The load job's copy 0x7C1AD1 goes into its own buffer ([[job+0xB0]+8], just resized), never into the block; the
 # MAIN.GST request (0x7C05F6 -> 0x7BBFA0 -> 0x7BD720) stores the block at +0x90 and 0xDCE8 at +0x98.

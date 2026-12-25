@@ -1,7 +1,7 @@
 // The CarBase vehicles' AI target: a tactical pick (src/tactical_target.h; the user, 2026-11-29,
-// docs/feedback-1129-tactical-target.md), in place of the stock's nearest enemy.
+// docs/feedback/feedback-1129-tactical-target.md), in place of the stock's nearest enemy.
 //
-// The stock (docs/ground-ai-re.md): object update 0x54BE40 asks the vehicle's slot 14 for a target every +0x514 frames
+// The stock (docs/re/ground-ai-re.md): object update 0x54BE40 asks the vehicle's slot 14 for a target every +0x514 frames
 // and stores it at +0x518, where the AI action 0x661440 aims and fires on it (0x65F6F0: only within the weapon's own
 // reach +0x224 and its aim tolerance +0x2600, and never when the wanted angle had to be clamped to an axis' stop).
 // CarBase's slot 14 0x630890 takes the single nearest enemy (0x54C4B0: the team walk 0x5E0F20 with no range limit, its

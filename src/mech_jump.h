@@ -1,5 +1,5 @@
 // mech_jump.cpp: the walking mechs' jump (the Begaruta family: 504, Begaruta, 612 Nix, Proteus, and the X-Morph walkers
-// built on them), docs/mech-jump-re.md; pure part mech_jump_logic.h.
+// built on them), docs/re/mech-jump-re.md; pure part mech_jump_logic.h.
 #pragma once
 #include <Windows.h>
 

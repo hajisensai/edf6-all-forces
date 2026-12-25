@@ -42,7 +42,7 @@ Why (the maintainer, 2026-11-10: 「太慢了 ... 特别吃性能，电脑很卡
 - Only what the chosen tests run, through a compile cache the worktrees share (2026-12-01: 「慢你倒是优化啊，太慢了」):
   every check configured again and built all 1931 steps (every test's exe, offline_checks); a cold -j4 build took 131 s
   to configure and 777 s to compile. A new worktree's first check of a one-file change now builds 843 steps from the
-  cache (the measures: docs/agent-rules-detail.md 验证).
+  cache (the measures: docs/agent/agent-rules-detail.md 验证).
 Each part's output goes to build/check-<part>.log; the failures' tails are printed at the end. Exit 1 on a failure,
 3 when this worktree's check is already queued or running.
 """

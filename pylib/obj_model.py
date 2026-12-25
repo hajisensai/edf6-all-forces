@@ -26,7 +26,7 @@ The pipeline (each step a plain function, the caller decides what goes where):
                                                       a material copied from a stock one (shader, parameters) with
                                                       new textures, and the texture's HD + .lod archive members
 
-Conventions (measured on stock models, see docs/mdb-format.md): game space is +Y up, +Z forward, +X the vehicle's left
+Conventions (measured on stock models, see docs/notes/mdb-format.md): game space is +Y up, +Z forward, +X the vehicle's left
 (its `_l` bones are at +x); a triangle's front face has normal cross(p1 - p0, p2 - p0) (counter-clockwise like OBJ);
 UV (0, 0) is the texture's top-left (OBJ's is bottom-left: v' = 1 - v); tangent = dP/du, binormal = dP/dv, every w = 1.
 An OBJ exported by Blender from a ripped EDF model is already in game space (Conversion() = identity): the twin tank's
@@ -52,7 +52,7 @@ MAX_VERTS = 0xFFFF                          # u16 index buffers: fewer than 6553
 # The stock vehicle layouts store positions as half4 (format 7), in model space: past PRECISE_EXTENT metres from the
 # origin a half's step is 2^-6 m or more (up to 7.8 mm off, 62.5 mm at the Dreadnought's 250 m: small faces tilt or
 # collapse), so a model reaching that far has its positions widened to float4 (precise_positions; the cockpits' layout,
-# docs/model-quality-1110.md 4).
+# docs/notes/model-quality-1110.md 4).
 PRECISE_EXTENT = 16.0
 WELD = 1e-4                                 # m: positions closer than this are one point (stock vertices, half
                                             # floats, are >= 1e-3 apart; OBJ exports round to 1e-6)
@@ -923,7 +923,7 @@ def texture_problems(rab: Rab, md: Mdb, model_member: str) -> list[str]:
 
 def texture_dds(path: str) -> bytes:
     """A colour map file as a DDS the game reads: a .dds as it is (validated), a PNG / JPEG converted to BC7_UNORM
-    (docs/model-quality-1121-bc7.md)."""
+    (docs/notes/model-quality-1121-bc7.md)."""
     with open(path, 'rb') as h:
         head = h.read(4)
     if head == texfile.DDS_MAGIC:

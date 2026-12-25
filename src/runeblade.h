@@ -1,4 +1,4 @@
-// The Rune Blade's own abilities at runtime (docs/newclass-re/runeblade-plan.md §2; runeblade.cpp): AssultSoldier's live
+// The Rune Blade's own abilities at runtime (docs/re/newclass/runeblade-plan.md §2; runeblade.cpp): AssultSoldier's live
 // frame slot chained (the clones copy it) for the ZwRuneBlade objects only, the ether gauge and rune steps
 // (runeblade_ether_logic.h), the combo state (runeblade_combo.h), the plugin channel "runeblade" (ZWRB, runeblade_net.h)
 // and the HUD's snapshot (hud_runeblade.inc).

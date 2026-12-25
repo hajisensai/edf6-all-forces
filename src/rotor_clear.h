@@ -1,9 +1,9 @@
 // Rotor clearance for the NPC helis (the user, 2026-10-11: "直升机在城区里面可能在大楼之间会蹭到桨叶"). Pure logic, no
 // game state: heli.cpp Avoid calls it with its map ray; tools/rotor_clear_check.cpp tests it offline.
 //
-// The stock heli's Havok body is the SGO's heli_rigid_body box (docs/aircraft-collision.md): the 506's is 2.8 m half
-// wide, its rotor 4.76 m in radius (docs/player-jet-re.md), the 410's rotor 20 m across. Only the box meets the map; the
-// rotor is a contact query that only deals damage (roter_contact_damage_scale, docs/jet-model-re.md). And Avoid's rays
+// The stock heli's Havok body is the SGO's heli_rigid_body box (docs/notes/aircraft-collision.md): the 506's is 2.8 m half
+// wide, its rotor 4.76 m in radius (docs/re/player-jet-re.md), the 410's rotor 20 m across. Only the box meets the map; the
+// rotor is a contact query that only deals damage (roter_contact_damage_scale, docs/re/jet-model-re.md). And Avoid's rays
 // all leave the body centre with no width, the side ones 30 deg off the way it flies: nothing looks beside it. So a
 // heli slid along a street, or hovered by a tower, with its blades through the wall and its box clear of it.
 //

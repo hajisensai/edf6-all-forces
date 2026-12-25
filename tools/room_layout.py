@@ -54,7 +54,7 @@ NATIVE_ENTRY = PREFIX + 'Load'  # a definition only: instantiated by the native 
 
 
 def elements() -> dict[str, list]:
-    """The members this tool adds to layout_tree, {name: element} (docs/room-ui-re.md §5: [type, skin, pos, area, flags,
+    """The members this tool adds to layout_tree, {name: element} (docs/re/room-ui-re.md §5: [type, skin, pos, area, flags,
     hcoord, vcoord, props])."""
     return {ROOT: ['Layout', TRANSPARENT, [0.0, 0.0, 0.0], [0.0, 0.0, 1920.0, 1080.0], [], 0, 0, []]}
 

@@ -1,5 +1,5 @@
 // The room / HQ support loadout menu's screen: room_ui.h. EDF.dll TimeDateStamp 0x678CCB46, RVAs; the RE is
-// docs/room-ui-re.md (input, sub-screens, icons, layout) and docs/feature-2026-10-12-room-loadout-menu.md 阶段 4.
+// docs/re/room-ui-re.md (input, sub-screens, icons, layout) and docs/plans/feature-2026-10-12-room-loadout-menu.md 阶段 4.
 //
 // Each frame of HUiRoom::OnUpdate (slot EDF+0x180AC48) / HUiHQMain::OnUpdate (slot EDF+0x1804DE0), on the UI thread:
 //   1. the toggle (keyboard VK + a pad combination read from the game's own pad table, room_ui_logic.h KeysDown /
@@ -14,7 +14,7 @@
 // layout's ButtonGotoSelectArmy (and split screen's ButtonGotoSelectArmy2P_1 / _2), HUiRoom::OnRequest_Equipment 0x8FC020
 // and HUiLobby::OnRequest_Equip 0x8EC020. The buttons are taken off (HideStockEntries), the two handlers' registrations
 // go to 整备 instead (RedirectEquip).
-// 2026-11-24 (docs/plan-2026-11-24-ui-rewrite.md 阶段 2): the loadout menu is the 整备 screen (armory.h), drawn by the
+// 2026-11-24 (docs/plans/plan-2026-11-24-ui-rewrite.md 阶段 2): the loadout menu is the 整备 screen (armory.h), drawn by the
 // plugin over the whole screen; the dialog chain (room_dialog_logic.h loadout pages) and the layout overlay are gone. This
 // file keeps what the screen frame owns: the toggle, the native 整备 button, the input taken away while 整备 is up, the
 // room's pre-sync.
@@ -61,7 +61,7 @@ namespace {
 using namespace roomui;
 namespace rm=roommenu;
 
-// --- The game's side (EDF.dll 0x678CCB46; docs/room-ui-re.md, the 2026-10-12 RE in 阶段 4) ---
+// --- The game's side (EDF.dll 0x678CCB46; docs/re/room-ui-re.md, the 2026-10-12 RE in 阶段 4) ---
 constexpr unsigned kRoomSlot=0x180AC48,kRoomUpdate=0x8FDFE0;   // HUiRoom vtable 0x180AC40 slot 1 (OnUpdate)
 constexpr unsigned kHqSlot=0x1804DE0,kHqUpdate=0x89F740;       // HUiHQMain vtable 0x1804DD8 slot 1
 // Their scalar deleting destructors (slot 5; (this, flags), bit 0: delete): the screen object's end. A new screen may be
@@ -151,7 +151,7 @@ const unsigned char kPadAbSig[]={0x0F,0xB7,0x44,0x24,0x64,0x66,0xC1,0xE8,0x0C,0x
     0x01,0x74,0x05,0x0F,0x28,0xCF,0xEB,0x03,0x0F,0x28,0xCE,0x4A,0x8B,0x4C,0x2B,0x78};
 const Sig kPadSigs[]={{0x1182A00,kPadWriterSig,sizeof(kPadWriterSig)},{0x1188315,kPadBaseSig,sizeof(kPadBaseSig)},
     {0x1188A4D,kPadAbSig,sizeof(kPadAbSig)}};
-// The HQ's own mission select opened by itself (docs/worldmap-hq-open-re.md §5.1): the HQ's ButtonGotoSelectMission
+// The HQ's own mission select opened by itself (docs/re/worldmap-hq-open-re.md §5.1): the HQ's ButtonGotoSelectMission
 // "pressed" the way the stock HUiLayout action ButtonApply (0x84EB40, the action table 0x847990 names it at 0x848247)
 // presses a button, by calling ButtonApply itself: (window, Callback* info), info's slot 0 giving {Component*, control}
 // (0x84EB6F); it casts that to HUiButton (__RTDynamicCast 0x84EBA3), returns unless it has a "Click" action (HasAction
@@ -668,7 +668,7 @@ armoryui::Where Here() noexcept { return st.room ? armoryui::Where::room : armor
 
 // --- 出击准备 opened by itself, once per HQ / room screen object (room_ui_logic.h AutoOpenDue) ---
 // The screen object it was tried on (opened or not), cleared by that object's destructor (HqGoneHook / RoomGoneHook): a
-// new screen at its address is a new screen (every return from a mission builds a new HQ: docs/worldmap-hq-open-re.md §1;
+// new screen at its address is a new screen (every return from a mission builds a new HQ: docs/re/worldmap-hq-open-re.md §1;
 // every room created / joined a new HUiRoom).
 std::atomic<unsigned char*> autoTried{nullptr};
 Shared* __fastcall ApplyInfoTarget(ApplyInfo* info) noexcept { return info->target; }

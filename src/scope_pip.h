@@ -3,7 +3,7 @@
 // version's magnified centre: "画质不能接受"). InfantryScope=2: the view round the scope keeps the stock camera's
 // unmagnified field, only the lens, a circle round the screen's centre, shows the scope's power, rendered by a second
 // viewport of the engine's own (viewport 3, a TraceCamera at the lens's narrow field, scope_lens.cpp) at the lens's own
-// resolution. docs/scope-pip-re.md has the reverse engineering and the frame's order.
+// resolution. docs/re/scope-pip-re.md has the reverse engineering and the frame's order.
 //
 // Pure arithmetic shared by the camera step (infantryscope.cpp), the lens view (scope_lens.cpp), the GPU pass
 // (scope_pip_gpu.cpp) and the HUD (hud.cpp InfantryScope); tools/scope_pip_check.cpp checks it offline.
@@ -20,7 +20,7 @@ constexpr Mode ModeOf(int value) noexcept {
     return value<=0 ? Mode::stock : value==1 ? Mode::fullScreen : Mode::pictureInPicture;
 }
 
-constexpr float kBaseFov=0.785398163f;   // the stock camera's vertical FOV (docs/zoom-re.md §1: 0x1765A20, pi/4)
+constexpr float kBaseFov=0.785398163f;   // the stock camera's vertical FOV (docs/re/zoom-re.md §1: 0x1765A20, pi/4)
 // The lens: its radius this share of the view's smaller side (a scope held at the eye in a tactical shooter covers
 // about a third of the screen's height; the rest of the view stays the unmagnified world). The rim round it (the
 // scope's tube and eyecup, drawn by the HUD) kRim of the radius wide; the lens's last kFeatherIn..1 darkens (vignette).
@@ -39,7 +39,7 @@ inline float LensRadius(float w,float h) noexcept { return kLensRound*(w<h ? w :
 inline float RimOut(float r) noexcept { return r*(1.0f+kRim); }
 
 // The scope's vertical FOV: the stock camera's step writes pi/4 / zoom (zoom = the soldier's +0x1D0, the largest open
-// scope's power; docs/zoom-re.md §1 0xF8906).
+// scope's power; docs/re/zoom-re.md §1 0xF8906).
 inline float ScopeFov(float zoom) noexcept { return zoom>0.0f ? kBaseFov/zoom : kBaseFov; }
 // A perspective projection's vertical scale (its [1][1], cot(fovY/2)) for a vertical FOV.
 inline float YScale(float fov) noexcept { return 1.0f/std::tan(0.5f*fov); }
@@ -56,7 +56,7 @@ inline float Magnification(float frameYScale,float scopeFov) noexcept {
 // scope's own field of view, whatever the frame round the lens was rendered at).
 inline float LensFocal(float h,float scopeFov) noexcept { return 0.5f*h*YScale(scopeFov); }
 
-// The lens view (scope_lens.cpp, docs/scope-pip-re.md §3.2): a square S x S render whose texture spans the lens's
+// The lens view (scope_lens.cpp, docs/re/scope-pip-re.md §3.2): a square S x S render whose texture spans the lens's
 // diameter (S = LensViewSide(r), the lens's px 1:1), at the vertical FOV that puts an angle where the stock zoom puts it
 // in the lens: r * cot(phi / 2) = LensFocal(h, scopeFov). Independent of S. 0 when unusable.
 inline int LensViewSide(float r) noexcept {
@@ -102,7 +102,7 @@ inline float Unzoomed(float written,float camZoom) noexcept {
 // kProbationMs (the first frames, before any pass ran). Otherwise the stock zoom stays and the HUD draws the
 // whole-screen eyepiece (mode 1's picture).
 // Not "the lens drew lately": a frame the stock zoom rendered never gets a lens (Magnification ~1), so once the camera
-// zoomed again (a pause: the soldier's frame stops publishing, the camera step still runs, docs/hud-re.md §10, so the
+// zoomed again (a pause: the soldier's frame stops publishing, the camera step still runs, docs/re/hud-re.md §10, so the
 // paused frames are the stock zoom's; a render hitch past kLensFreshMs) the lens could never draw again and the scope
 // stayed mode 1's until it closed. A surface the pass
 // cannot draw on refuses (lensRefused), which is what turns the picture in the picture off.

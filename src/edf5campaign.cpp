@@ -1,4 +1,4 @@
-// The EDF5 campaign's three mission packs owned (tools/make_edf5_campaign.py, docs/mission-list-re.md §7).
+// The EDF5 campaign's three mission packs owned (tools/make_edf5_campaign.py, docs/re/mission-list-re.md §7).
 // The installer appends EDF5's story and its two DLCs to DefaultPackage/config.sgo's ModeList as offline modes of
 // their own, content ids EDF5CampaignContent .. +2 (after every id in the list; EDF.dll knows 0..2). The mission-pack
 // dialog lists every offline mode and enables the ones whose content the player owns: 0xD92B0(mgr, id) looks the id
@@ -294,7 +294,7 @@ bool __fastcall ClearedHook(unsigned row,unsigned char* vec) {
 }
 }  // namespace
 
-// The current mode's content id is the test range's (docs/weapon-level-cap-re.md §3: GS+0x38's mode is the one
+// The current mode's content id is the test range's (docs/re/weapon-level-cap-re.md §3: GS+0x38's mode is the one
 // GS+0x148 names, which the script's GetContentID 0x70E5D0 reads; a guest's too, once the room's mode is set). Offline
 // and online: the range's two modes share its content id.
 bool TestRangeMode() noexcept {
@@ -380,7 +380,7 @@ void MigrateMissionPackSave(unsigned char* gs) noexcept {
 }
 
 namespace {
-// ---- EDF4.1's HQ background (tools/edf41_menu_bg.py, docs/mission-list-re.md 字段 7) ----
+// ---- EDF4.1's HQ background (tools/edf41_menu_bg.py, docs/re/mission-list-re.md 字段 7) ----
 // lyt_bg.sgo's HUiBG (constructor 0x8BE0E0) keeps its four layouts BG_BASE .. BG_BASE_D as weak_ptrs at +0x770 and
 // shows the list's member 7-th (0x8BE6E0, from the UI message 0x14 through 0x8BE6B0) by each one's +0x1F8. The
 // installer adds a fifth layout, BG_BASE_EDF41 (4.1's Menu_BG01 reprojected), first in the tree: after the stock

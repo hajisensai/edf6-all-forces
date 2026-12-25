@@ -3,7 +3,7 @@
 // The Chinese and Japanese follow the game's own words where it has them (its text tables, Root.cpk
 // ETC/TEXTTABLE_STEAM.*.TXT_SGO): 飞弹 / 飛彈 / ミサイル, 机炮 / 機砲 / 機関砲, 加农炮 / 加農砲 / キャノン, 装填 / 裝填 / リロード,
 // 载具 / 載具 / ビークル, 坐席 / 座席, 驾驶席, 准星, 加速, 减速, 替换武器, 鼠标左键 / 滑鼠左鍵 / マウス左ボタン; the plugin's own
-// units by the names README.md gives them (炮舰机, 潜水母舰, 钻头战车, 深渊爬行者, 人偶无人机 ...).
+// units by the names docs/manual gives them (炮舰机, 潜水母舰, 钻头战车, 深渊爬行者, 人偶无人机 ...).
 
 // --- Over a friendly NPC vehicle (hud.cpp Readouts) ---
 HUDTEXT(readoutGuns,L"  G %d",L"  机炮 %d",L"  機砲 %d",L"  機関砲 %d")
@@ -607,7 +607,7 @@ HUDTEXT(npcScript,L"SCRIPT",L"剧情控制",L"劇情控制",L"シナリオ制御
 HUDTEXT(npcHold,L"HOLD",L"驻守",L"駐守",L"待機")
 HUDTEXT(npcEscort,L"ESCORT",L"护送",L"護送",L"護衛")
 
-// --- The Sazabi (hud.cpp SazabiPanel; README 沙扎比) ---
+// --- The Sazabi (hud.cpp SazabiPanel; docs/manual 沙扎比) ---
 HUDTEXT(sazabiTitle,L"SAZABI",L"沙扎比",L"沙薩比",L"サザビー")
 HUDTEXT(sazabiThruster,L"THRUSTER",L"推进器",L"推進器",L"スラスター")
 HUDTEXT(sazabiRifle,L"BEAM RIFLE",L"光束步枪",L"光束步槍",L"ビームライフル")

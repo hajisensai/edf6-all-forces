@@ -110,8 +110,8 @@ SHARED = [TABLE] + TEXTS
 BACKUP = '.edf6vc_backup'
 MANIFEST = '.edf6vc_calls.json'
 # The game keeps one weapon record per table row and loops over every row when it grants weapons or clamps their stars.
-# Natively 0x800 of them (docs/loadout-re.md 8.1: the save block GS+0x6E68 ends at GS+0x14B50); the plugin relocates
-# them to room for src/weapon_records_logic.h kSlots (docs/loadout-re.md 8.8; rows 0x800.. saved next to MAIN.GST).
+# Natively 0x800 of them (docs/re/loadout-re.md 8.1: the save block GS+0x6E68 ends at GS+0x14B50); the plugin relocates
+# them to room for src/weapon_records_logic.h kSlots (docs/re/loadout-re.md 8.8; rows 0x800.. saved next to MAIN.GST).
 # A row past that is written past the game status: refused. Keep equal to kSlots (selftest weapon_table_fits_the_save).
 SAVE_WEAPONS = 0x2000
 JOURNAL = '.edf6vc_calls.txn.json'
@@ -341,7 +341,7 @@ def plan_rows(ids: list[str]) -> Plan:
     return Plan(at, appended)
 
 
-NATIVE_WEAPONS = 0x800   # the game's own records (docs/loadout-re.md 8.1), without the plugin's relocation
+NATIVE_WEAPONS = 0x800   # the game's own records (docs/re/loadout-re.md 8.1), without the plugin's relocation
 EDF_STAMP = gamedir.EDF_STAMP   # the EDF.dll the relocation is made for (src/plugin.cpp IdentifyImage: any other refuses it)
 OTHER_RELOCATION = 'edf6_weaponlimit.dll'   # relocates the same records: the plugin then refuses its own (8.8)
 
@@ -612,7 +612,7 @@ def vehicle_sgo(template: bytes, call: Call, tier: tuple[float, float], *, fallb
         if 'fuel' not in str(fuel.items[0]).lower():
             raise ValueError(f'{VEHICLE_TEMPLATE}: its weapon list does not end in the fuel tank')
         # An empty holder ('': the gunless X-Morph jets' guns, the transport helicopter's arms) a bare 0.0, as the stock
-        # Heron request's missile slot (docs/stock-payload-re.md): the 506 builds no weapon on it.
+        # Heron request's missile slot (docs/re/stock-payload-re.md): the 506 builds no weapon on it.
         setup.items[at].items = vc.with_fuel([_with_path(entry, w) if w else 0.0 for w in jet_weapons], fuel)
     res = r.get('resource')
     items = [swap.get(x.lower(), x) for x in res.items]
@@ -656,7 +656,7 @@ def throw_sgo(template: bytes, call: Call) -> bytes:
 # src/boarding.cpp) for GUN_LIFE frames; no spread, no recoil; 999 rounds a magazine, reloaded in a frame, 10 shots a
 # second (the stock bolt waits 90 frames).
 # Its reach (AmmoSpeed x AmmoAlive, the only limit on how far the gun shoots: a round lives AmmoAlive frames, and the
-# weapon's range +0x224 is that product, docs/boarding-re.md §2; src/boarding.cpp has no distance gate) is unlimited in practice (the user, 2026-10-11:
+# weapon's range +0x224 is that product, docs/re/boarding-re.md §2; src/boarding.cpp has no distance gate) is unlimited in practice (the user, 2026-10-11:
 # "登车狙击枪的射击距离应该是无限远"; it was 2 frames, 1500 m): 120 frames, 90 km in 2 s, past the farthest anything
 # can stand or be drawn, the unlimited view distance at the largest BigWorld (src/view.h UnlimitedViewDistance:
 # 2.83 x 20000 = 56.6 km) and the stock far pass (20 km); still a short life (under 600 frames, which

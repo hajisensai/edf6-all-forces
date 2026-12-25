@@ -1,4 +1,4 @@
-// The Balam's impact marker (docs/feature-barga-aim.md; the pure part barga_aim.h): while this machine's player drives a
+// The Balam's impact marker (docs/plans/feature-barga-aim.md; the pure part barga_aim.h): while this machine's player drives a
 // 501_FortressRobo (V515 Retro Balam / V605 Barga Cannon), from the vehicle's own state each frame:
 //  - each fist (LB left, RB right): a ring as wide as its hit sphere where the attack its button would start now
 //    reaches, bright when one may start, dim (its opening jab) when none may;
@@ -53,7 +53,7 @@ constexpr std::uint64_t kMostMuzzles=8;
 constexpr float kGroundBelow=60.0f;      // m under a sphere a ground ray looks
 constexpr ULONGLONG kLogMs=500;
 constexpr std::size_t kBoneEnd=edf::kBoneRows+64;   // a bone's world rows
-// An object-layer body's object (docs/bullet-pass-re.md; npcai.cpp's): which enemy a reach ray met.
+// An object-layer body's object (docs/re/bullet-pass-re.md; npcai.cpp's): which enemy a reach ray met.
 constexpr unsigned kBodyObject=0x108260;
 const unsigned char kBodyObjectSig[]={0x48,0x83,0xEC,0x28,0x48,0x8B,0x05};
 const unsigned char kBodyObjectSig2[]={0x8B,0xD1,0x48,0x8D,0x48,0x10,0xE8};   // at +11

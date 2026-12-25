@@ -2,7 +2,7 @@
 // Wall time, except:
 //  - while the game says it is paused (the pause menu: crew.cpp GamePaused, xgs::game::System's pause bits) it does not
 //    move at all. The pause menu does not stop every caller: the System's update steps the viewport cameras on the paused
-//    path too (0x119953B -> 0x118DF40 -> camera slot 4, docs/hud-re.md §10), and the turret camera's placement
+//    path too (0x119953B -> 0x118DF40 -> camera slot 4, docs/re/hud-re.md §10), and the turret camera's placement
 //    (turretcam.cpp Camera, from the riding camera's state 2) reads the clock there every frame. Under the old rule
 //    (only a gap counts as a pause) those reads, 16 ms apart, kept the clock running through the whole pause: the
 //    turret camera's 150 / 200 ms freshness ran out a few frames in and it handed the camera back to the stock seat

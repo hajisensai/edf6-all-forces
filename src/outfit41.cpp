@@ -1,4 +1,4 @@
-// The EDF4.1 outfit (outfit41.h; docs/edf41-outfits.md). The save's outfit number stays the stock -1..3: the choice is
+// The EDF4.1 outfit (outfit41.h; docs/notes/edf41-outfits.md). The save's outfit number stays the stock -1..3: the choice is
 // the plugin's own (EDF6VehicleCrew.outfit41.ini, per local player as the save's outfit is), and the game is handed the
 // outfit's paths (tools/edf41_outfits.py installs them, new names only) where it asks for a player's model:
 //   - the battle model: 0xE34E0 from the player creation 0x5A3F90 (0x5A3FFC) and from the online session preload
@@ -23,7 +23,7 @@
 // older All Forces is kept out of the room by the room protocol, mod_room.h).
 // The EDF4.1 outfit's own colours (outfit41_logic.h Reconcile) reach the others in this machine's member record: the
 // swap is made right before MissionSync_Begin packs it (Outfit41MissionSync, from mission.cpp). The save never holds
-// them: the save job's copy of MAIN.GST gets the stock colours back (SaveJobHook; docs/edf41-outfits.md §1.3).
+// them: the save job's copy of MAIN.GST gets the stock colours back (SaveJobHook; docs/notes/edf41-outfits.md §1.3).
 #include "outfit41.h"
 #include "outfit41_logic.h"
 #include "code_signatures.h"
@@ -490,7 +490,7 @@ std::uintptr_t __fastcall ShowDialogHook(std::uintptr_t system,std::uintptr_t ou
 // taken before the game copies GS (2026-10-20 review: taken only after the copy, a Recolour on another thread could
 // swap the block between the game's copy and the put-back, and the copy then held neither outfit's colours as the
 // swap's record says, saved as it was). The constructor only memcpys the block into the job's own vector
-// (docs/edf41-outfits.md: 0x7BD9F4..0x7BDA1B) and reaches none of the plugin's colour hooks, so holding the lock over it
+// (docs/notes/edf41-outfits.md: 0x7BD9F4..0x7BDA1B) and reaches none of the plugin's colour hooks, so holding the lock over it
 // cannot deadlock (read from its body; not measured under contention in game).
 using SaveJobFn=void*(__fastcall*)(void*,std::uintptr_t,const unsigned char*,std::uintptr_t,std::uintptr_t,std::uintptr_t,
                                    std::uintptr_t,std::uintptr_t,std::uintptr_t,std::uintptr_t);

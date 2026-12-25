@@ -1,4 +1,4 @@
-// The explosion model's ground, fire and structure effects (blast_effects.cpp; docs/plan-2026-12-16-explosion-model.md
+// The explosion model's ground, fire and structure effects (blast_effects.cpp; docs/plans/plan-2026-12-16-explosion-model.md
 // §5 the fireball, §6 the crater and the ejecta, §9 a building's parts by the overpressure): what a charge of W kg TNT
 // does to the ground under it (a crater or none by its scaled height / burial, its lip, the ejecta thrown out of it, the
 // part of its air blast the ground takes), the fireball it makes, the buoyant thermal a big one becomes (its rise, the

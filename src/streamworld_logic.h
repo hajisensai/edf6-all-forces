@@ -1,4 +1,4 @@
-// The streamed world's pure logic (docs/streamworld-re.md §2, §7, §9.2): no Windows, no game, standard library only.
+// The streamed world's pure logic (docs/re/streamworld-re.md §2, §7, §9.2): no Windows, no game, standard library only.
 //  - coordinates: world positions are doubles; a block is 1024 m (ix, iz); the physics window's coordinate is the world's
 //    minus the origin;
 //  - Height(wx, wz): the base ground (Ground: with the level areas, what everything reads), a deterministic procedural noise. Integer hashes and fixed-point interpolation, so
@@ -128,7 +128,7 @@ inline double Height(double wx,double wz) noexcept { return static_cast<double>(
 // Bit for bit on every machine: the weight is IEEE + - * / on the inputs (no libm), truncated to 2^-16 once, and the
 // blend is integer arithmetic on the 2^-16 m heights; areas apply in table order (a later one over an earlier one).
 struct LevelArea { double x0,z0,x1,z1,feather; std::int64_t y16; };
-// The test range (IG_HEIGEN601, docs/streamworld-re.md §11.2), both at the y the mission's points were made for, so the
+// The test range (IG_HEIGEN601, docs/re/streamworld-re.md §11.2), both at the y the mission's points were made for, so the
 // origin's y (the ground under the spawning player = the player's y) stays near 0 and the game's y near the world's:
 //  - the rear airfield (combined_arms_logic.h: runway centre (0, -1240), ends +-400, the CSAR pad (280, -1320) at a
 //    hard-coded y 12): the field at 12;
@@ -507,7 +507,7 @@ inline Impact PredictImpact(const Edits& ed,const double p[3],const double v[3],
 }
 
 // ---------------------------------------------------------------------------------------------------- the runtime's ground
-// (src/streamworld.cpp, docs/streamworld-re.md §9.4). Local = world - origin; a live block's body and render piece both
+// (src/streamworld.cpp, docs/re/streamworld-re.md §9.4). Local = world - origin; a live block's body and render piece both
 // sit at (block origin - origin.x, kBodyY, block origin z - origin.z): its box, kBodyY + [-500, 3500], inside the stock
 // +-3000 physics world (y 0 would put its top at 3500, past it). A sample stores the local height less kBodyY, rounded to
 // the nearest step (the dig's terraindig::Quantize floors: up to a whole step under; the streamed ground is judged
@@ -552,7 +552,7 @@ inline bool WindowRect(const Window& w,double lo[2],double hi[2]) noexcept {
     return true;
 }
 // ---------------------------------------------------------------------------------------------------- shells leaving the window
-// docs/streamworld-re.md §7.4, §11.14. The window's ground is WindowRect; past it there is no collision (no block is laid
+// docs/re/streamworld-re.md §7.4, §11.14. The window's ground is WindowRect; past it there is no collision (no block is laid
 // outside the window), so a shell landing there would fly on through where the ground is until its life ends: no burst, no
 // crater. Such a shell is taken over: deleted, its crater dug when it would have landed. Nothing outside the window is
 // simulated, so no damage is settled there (the burst would find no one).
@@ -627,7 +627,7 @@ private:
     std::vector<FarShell> q_;
 };
 // ---------------------------------------------------------------------------------------------------- the STREAM file
-// pylib/streamworld.py (docs/streamworld-re.md §11, docs/streamworld-data.md §4.10), two kinds behind one 40-byte header
+// pylib/streamworld.py (docs/re/streamworld-re.md §11, docs/notes/streamworld-data.md §4.10), two kinds behind one 40-byte header
 // '<4sIIIffIffHH' (the version the kind's own, the last word the kind):
 //  - kPool, a map's own: 112 bytes a slot '<32s64s3fI', the ground the test range's;
 //  - kPlace, a real place: no slots; the base map whose pool and files it uses, the hi-res pack's site, the place's world origin
@@ -787,7 +787,7 @@ inline int LeafOf(float cx,float cz,float hx,float hz) noexcept {
 
 // The umbra object box (fieldshare.cpp CopyChunk, the game's own): rows k = half k * world row k, row 3 = centre over
 // the world matrix + w (the constant at EDF+0x1765B90) * its row 3. False when any value is not finite or past
-// `most` (umbra's space library is ruined by a wild box: docs/feedback-2026-10-25-greymap.md).
+// `most` (umbra's space library is ruined by a wild box: docs/feedback/feedback-2026-10-25-greymap.md).
 inline bool ObbOf(const float centre[3],const float half[3],const float world[16],const float w[4],float obb[16],float most=1e6f) noexcept {
     for(int i=0;i<4;++i) {
         obb[i]=half[0]*world[i];

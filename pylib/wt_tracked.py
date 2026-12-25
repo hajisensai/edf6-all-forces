@@ -1,5 +1,5 @@
 """The M163 and the BMPT from their War Thunder models (models/wt_m163, models/wt_bmpt: tools/prep_wt_tracked.py made
-them from the Sketchfab uploads, docs/wt-tracked-models.md), on the native V603 skeleton the stock Vehicle603_Flak
+them from the Sketchfab uploads, docs/notes/wt-tracked-models.md), on the native V603 skeleton the stock Vehicle603_Flak
 drives: the same bones, links, flags and rotations, each bone's origin moved onto the model (the turret ring, the
 guns' trunnions and mouths, the wheels' axles: model.json 'origins'), plus the M163's visual rotor leaf. Everything
 that follows a moved bone is refitted from these binds, never from the stock positions: the ragdoll
@@ -18,8 +18,8 @@ its occlusion map in the stock body material's occlusion channel (param_r_m_occ_
 stock maps' mean, the procedural vehicles' PLAIN_RMO), the tracks under the native track materials' names so the
 SGO's tank_caterpillar_animation still scrolls them.
 
-A material may say more (the X-Morph units' folders, tools/prep_xmorph.py, docs/xmorph-port.md; the War Thunder and
-glTF sources', docs/model-quality-1110.md):
+A material may say more (the X-Morph units' folders, tools/prep_xmorph.py, docs/notes/xmorph-port.md; the War Thunder and
+glTF sources', docs/notes/model-quality-1110.md):
     'specular'   a grey specular map: roughness and metalness per texel (SPECULAR_RM) instead of PLAIN_RMO (War
                  Thunder's `<stem>_n_s`, X-Morph's specular maps)
     'roughness_metal'  a map whose R and G are the parameter map's roughness and metalness as they are (a glTF
@@ -30,10 +30,10 @@ glTF sources', docs/model-quality-1110.md):
                  'specular' or a 'roughness_metal' map for its R and G
     'light'      a light material's glow per unit of albedo (a number, or [r, g, b]; LIGHT_STRENGTH without): the
                  shader writes mask x albedo x diffuse x light_color to the emissive target, so light_color is this
-                 over the template's diffuse (_lit; docs/xmorph-redo-1121.md)
+                 over the template's diffuse (_lit; docs/notes/xmorph-redo-1121.md)
     'min_side'   its maps smaller than this are resampled (Lanczos) to it before block compression: DXT1 / BC5 4x4
                  blocks on a 256 map are coarse against its detail, on the resampled one a quarter texel
-    'alpha'      see-through (pylib/alpha_maps.py; docs/model-quality-1121-alpha.md): the albedo becomes DXT5 with the
+    'alpha'      see-through (pylib/alpha_maps.py; docs/notes/model-quality-1121-alpha.md): the albedo becomes DXT5 with the
                  opacity in A, and template() puts the material on a stock host that reads it: a 'mask' v603_body on
                  CLIP_HOST (snd_BRDF_Chara_2ColorChange_Clip, the same G-buffer as v603_body's Common_Basic plus the
                  discard; no colour change: its cm0 / cm1 mask is black), a 'blend' one on ALPHA_HOST
@@ -90,7 +90,7 @@ LIGHT = 'light'           # model.json template: Retro-Balam's light material (d
 LIGHT_STRENGTH = 2.0      # its glow per unit of albedo, an estimate (stock lights 0.43..30; these are markings)
 BODY = 'v603_body'        # the V603 template whose colour parameters a light material keeps
 NO_OCCLUSION = 200
-# see-through hosts (docs/model-quality-1121-alpha.md): (archive in OBJECT, model member, material)
+# see-through hosts (docs/notes/model-quality-1121-alpha.md): (archive in OBJECT, model member, material)
 CLIP = 'clip'             # template(): a cut-out v603_body material, on CLIP_HOST
 ALPHA = 'alpha'           # template(): a translucent v603_body material, on ALPHA_HOST
 CLIP_HOST = ('P601_PROTO_RANGER.MRAB', 'p601_proto_ranger.mdb', 'dx11Shader3')    # EDF6's one 2ColorChange_Clip
@@ -365,14 +365,14 @@ def _dds_of(path: str, min_side: int = 0) -> bytes:
 
 
 def _albedo_dds(path: str, min_side: int = 0) -> bytes:
-    """A colour map as BC7_UNORM, the format of the stock BC7 albedo maps (docs/model-quality-1121-bc7.md)."""
+    """A colour map as BC7_UNORM, the format of the stock BC7 albedo maps (docs/notes/model-quality-1121-bc7.md)."""
     import texfile_accel
     return texfile_accel.bc7_dds(_image(path, min_side))
 
 
 def _normal_dds(path: str, min_side: int = 0) -> bytes:
     """A tangent-space normal map (R = X, G = Y, DirectX green: +G is the texture's down, +v, the binormal's way;
-    docs/texture-quality.md) as the stock vehicles' BC5U. Resampled (min_side) as vectors: renormalised after."""
+    docs/notes/texture-quality.md) as the stock vehicles' BC5U. Resampled (min_side) as vectors: renormalised after."""
     import texfile_accel
     if not min_side:
         return texfile_accel.bc5_normal_dds(_image(path))
@@ -461,7 +461,7 @@ def layout_template(m: dict) -> str:
 
 
 def albedo_dds(folder: str, m: dict, side: int = 0, *, swap_gb: bool = False) -> bytes:
-    """The colour map: BC7 when opaque (docs/model-quality-1121-bc7.md); DXT5 with the opacity in A when see-through (the 'alpha' map, or the
+    """The colour map: BC7 when opaque (docs/notes/model-quality-1121-bc7.md); DXT5 with the opacity in A when see-through (the 'alpha' map, or the
     albedo file's own A), each mip of a cut-out keeping the top level's coverage at its cutoff. `swap_gb`: G and B
     exchanged, for snd_BRDF_Mech_Catapillar, which reads the albedo as .xzy (its Deferred and Forward PS: `mul r0.xyz,
     r0.xzyx, cb2[0].xyzx`), so a track shows the source's colours."""
@@ -600,7 +600,7 @@ def _lit(md: Mdb, index: int, host: Mdb, light, body: str = BODY) -> Mdb:  # noq
     """The light material `index` with `host`'s template `body`'s colour parameters (its diffuse and specular colour:
     the light template's are Retro-Balam's brighter, glossier finish) and the light_color that makes its glow `light`
     per unit of albedo: snd_BRDF_Common_Light_NoOcc writes mask x albedo x diffuse x light_color to its emissive target
-    (o6; DX11.cpk, docs/xmorph-redo-1121.md), so light_color is the glow over the diffuse it keeps."""
+    (o6; DX11.cpk, docs/notes/xmorph-redo-1121.md), so light_color is the glow over the diffuse it keeps."""
     src = next((m for m in host.materials if host.name_of(m.name) == body), None)
     _req(src is not None, f'the host has no template material {body}')
     own = {p.name: p for p in src.params}

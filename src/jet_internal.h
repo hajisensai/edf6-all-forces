@@ -1,4 +1,4 @@
-// NPC jets: what the jet files share (docs/jet-plan.md, docs/jet-model-re.md).
+// NPC jets: what the jet files share (docs/plans/jet-plan.md, docs/re/jet-model-re.md).
 //   jet.cpp         the table of jets (identity, lifecycle: crewing, reaping, the mission's reset) and the
 //                   frame that runs each jet's flight and weapon off its kind's table row
 //   jet_flight.cpp  flight: the wing's guidance and attitude, rotor craft (Hover), ground, ceiling, walls
@@ -160,7 +160,7 @@ inline constexpr BodyRow kBodies[kBodyCount]={
     // the enemy's, flapping (Role::primer, Pose::flap).
     {Body::primerFighter,L"app:/object/edf6vc_jet_primer_fighter.sgo",L"EDF6VC_JET_PRIMER_FIGHTER.SGO",7030.0f,Role::primer,
      Role::drone,"primerFighter",true},
-    // The Primer creatures (primer.cpp, docs/primer-plan.md), enemies a mission places.
+    // The Primer creatures (primer.cpp, docs/plans/primer-plan.md), enemies a mission places.
     {Body::centipede,L"app:/object/edf6vc_centipede.sgo",L"EDF6VC_CENTIPEDE.SGO",7012.0f,Role::centipede,Role::drone,"centipede",true},
     {Body::dragonfly,L"app:/object/edf6vc_dragonfly.sgo",L"EDF6VC_DRAGONFLY.SGO",7013.0f,Role::dragonfly,Role::drone,"dragonfly",true},
     // The medic heli (tools/make_jets.py MEDIC_HELI_FILE): the 410 with healing door guns (heli.cpp Medic).
@@ -192,7 +192,7 @@ inline constexpr BodyRow kBodies[kBodyCount]={
     // durability in a real aircraft of that kind (the user, 2026-12-11: 「召唤的飞机换成现实的那种飞机，不要用无畏舰的那几个」):
     // the strike jet an A-10, the fighter a J-20, the interceptor a MiG-31, the multirole a J-16; crewed as the support
     // deployment brings it. Only with the model pack installed: without, the support is not deployed. Marks 7061-7064 (the
-    // Dreadnought fighters they wore until then) are not reused: a mark names one model (docs/feature-support-jet-models.md §6.3).
+    // Dreadnought fighters they wore until then) are not reused: a mark names one model (docs/plans/feature-support-jet-models.md §6.3).
     {Body::supStrike,L"app:/object/edf6vc_realjet_support_strike.sgo",L"EDF6VC_REALJET_SUPPORT_STRIKE.SGO",7073.0f,Role::strike,
      Role::drone,"supStrike"},
     {Body::supFighter,L"app:/object/edf6vc_realjet_support_fighter.sgo",L"EDF6VC_REALJET_SUPPORT_FIGHTER.SGO",7074.0f,Role::fighter,
@@ -209,7 +209,7 @@ inline constexpr BodyRow kBodies[kBodyCount]={
      "c130Gunship"},
     // The support's air carrier and its blast / doll drone carriers (kLaunchRows: the carrier calls, guarding / following,
     // and the support deployment) in the model pack's Helicarrier (tools/make_helicarrier.py, pylib/vcobjects.py
-    // HELICARRIER_JETS; docs/feature-support-jet-models.md §6): each its carrier kind's arms, durability and drones under a
+    // HELICARRIER_JETS; docs/plans/feature-support-jet-models.md §6): each its carrier kind's arms, durability and drones under a
     // mark of its own, its four lift fans the thrusters (jet_flight.cpp Thrusters: the same bone names, their reach over the
     // ground nacelle_reach.h kHelicarrier, by these marks). Body::carrier / blastCarrier / dollCarrier stay the requested /
     // parked twins' (the V508). Only with the model pack installed: without, these supports are not deployed.
@@ -218,7 +218,7 @@ inline constexpr BodyRow kBodies[kBodyCount]={
      Role::blast,"supBlastCarrier"},
     {Body::supDollCarrier,L"app:/object/edf6vc_helicarrier_doll.sgo",L"EDF6VC_HELICARRIER_DOLL.SGO",7069.0f,Role::carrier,
      Role::doll,"supDollCarrier"},
-    // The Arsenal Bird (the maintainer, 2026-11-28: 「合并，删出击…照原版实现」, docs/feedback-2026-11-28-arsenal-bird.md):
+    // The Arsenal Bird (the maintainer, 2026-11-28: 「合并，删出击…照原版实现」, docs/feedback/feedback-2026-11-28-arsenal-bird.md):
     // a carrier of its own kind (Role::arsenal: AC7's, slow and high, never hovering, its drones in pairs from the bays under
     // its wing, half of them its escort: kArsenalCarrier) firing its own vertical-launch missiles from over its wing as it
     // goes (pylib/vcobjects.py ARSENAL_CARRIER_JET: jet.cpp Arm), launching the M101s instead of the gun drone (M101_JET;
@@ -285,7 +285,7 @@ struct Kind {
 // (Hover; no guns) and, within their trigger of it (or held off it by its body within kTriggerHeld times that),
 // fire their one charge (weapon 2, testrange/gen.py JET_BLAST_FILES: a grenade that bursts two frames on, where
 // the drone is) and are deleted kBlastMs later (Blast). The blast's damage is filtered by team (GameDamageInfo,
-// docs/decoy-blast-re.md 1.1): no friend is hurt.
+// docs/re/decoy-blast-re.md 1.1): no friend is hurt.
 constexpr float kBlastTrigger=8.0f,kDollTrigger=6.0f;
 // A doll hangs kDollBelow under its drone (jet_carrier.cpp DollPose), never under the ground beneath it; a doll drone
 // charging comes in kDollRide over the ground under its target at least, so its doll is not pressed into its body.
@@ -609,7 +609,7 @@ struct ShellState {
 constexpr Prefer LoadoutPrefer(Prefer kind,int airRounds,int groundRounds) noexcept {
     return airRounds>0 && groundRounds<=0 ? Prefer::air : groundRounds>0 && airRounds<=0 ? Prefer::ground : kind;
 }
-// A sortie call's jet (jet_sortie.cpp, docs/plan-2026-10-25-strikes.md §1.2): its pass, its line through the mark
+// A sortie call's jet (jet_sortie.cpp, docs/plans/plan-2026-10-25-strikes.md §1.2): its pass, its line through the mark
 // (sortie_plan.h), how far it is (phase: the gun run's dive begun, the hit and run's climb), what it let go (fired, its
 // last bomb at bombAt; its last missile seen, missileSeen) and at whom (struck: each missile another target), a lap.
 struct Sortie {
@@ -743,7 +743,7 @@ inline const Kind& KindOf(const Jet& j) noexcept { return KindOf(j.role); }
 // The plugin's drones (drone, blast, doll): no one sits in them. One the plugin launched (Launch: a carrier's, the
 // submarine carrier's, a thrown one) is flown by JetFrame with its seats empty (heli.cpp HeliFrame, JetFliesItself):
 // since the real crews (2026-10-08) no soldier can walk aboard a drone made in the air, and none is made in it
-// (docs/real-npc-crew.md), so a drone that waited for a pilot fell from where it was launched (2026-10-09 log: six
+// (docs/notes/real-npc-crew.md), so a drone that waited for a pilot fell from where it was launched (2026-10-09 log: six
 // doll drones driver=0, seats=[-], falling through the ground). Every crewed body comes with its real crew instead
 // (support_dispatch.cpp: made inside it, seated at spawn); Launch makes no crewed one.
 constexpr bool Unmanned(Role r) noexcept { return r==Role::drone || r==Role::blast || r==Role::doll; }

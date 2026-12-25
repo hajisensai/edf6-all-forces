@@ -234,7 +234,7 @@ bool InfantryCatalog(std::uint32_t catalog) noexcept {
     return catalog==static_cast<unsigned>(AirCount()) || catalog==static_cast<unsigned>(AirCount()+1);
 }
 // Underground the infantry calls come in a drill transport (support_spawn.h kSupportDrillTransport; the user: 「地底可以用
-// 钻地坦克」, docs/insertion-re.md §5): it drives in from a ground entry with the soldiers aboard, they get off at the point
+// 钻地坦克」, docs/re/insertion-re.md §5): it drives in from a ground entry with the soldiers aboard, they get off at the point
 // as a crewed APC's passengers do (TransportDeliver) and it drives back to its entry (WithdrawGround). The same two
 // entries, no entry of its own: a SupportVehicleKind or a catalog entry more would move every later index (the
 // transports, the airdrops, the strikes, the rescue) and add an airdrop. Its plan: the hull, its driver, the riders.
@@ -398,7 +398,7 @@ bool AddCrew(SupportPlan& plan,unsigned parent,const float* entry,const float* h
 }
 // The real crew an entry's aircraft carries: a 410 its pilot and both door gunners, else its pilot; the rescue's 410 its
 // pilot and one door gunner (2026-10-10, the user: 「配炮手吧」). NpcSeatCrewNow seats them in seat order: the pilot in
-// seat 0, the gunner in seat 1 (410_HELI_GUNNER_L, vehicle_riding_position's order: docs/rescue-re.md), and seat 2
+// seat 0, the gunner in seat 1 (410_HELI_GUNNER_L, vehicle_riding_position's order: docs/re/rescue-re.md), and seat 2
 // (410_HELI_GUNNER_R) stays free for the swimmer (heli.cpp DoorSeat finds the free one).
 unsigned AirCrew(std::uint32_t catalog,const SupportAircraft& spec) noexcept {
     if(IsRescue(catalog))return 2u;
@@ -415,7 +415,7 @@ unsigned AirCrew(std::uint32_t catalog,const SupportAircraft& spec) noexcept {
 // SoldierVariant and PresetHands share this configuration. Weapon stars still come from the planner's records.
 const SupportConfig* planConfig=nullptr;
 const SupportConfig& PlanCfg() noexcept { return planConfig ? *planConfig : SupportCfg(); }
-// Out-of-game loadouts (support_loadout.h; docs/feature-2026-10-09-loadout-editor.md): a soldier's colours and a vehicle's
+// Out-of-game loadouts (support_loadout.h; docs/plans/feature-2026-10-09-loadout-editor.md): a soldier's colours and a vehicle's
 // pylons are generated files (support_variants.h). A plan unit carries what it was meant to be (Unit::variant) and
 // whether it is made so (kVariantApplied): only when this machine has the file and, online, every peer applies variants
 // and has that file by its hello (support_protocol.h kExtVariants). Otherwise the unit is stock and says what it wanted,
@@ -461,7 +461,7 @@ std::uint64_t SoldierVariant(std::uint32_t catalog,const SupportLoadout& load,in
 }
 // Soldier `i` of a composed load, a Fencer whose preset names both hands (support_loadout.h #R:L, PresetHandsFor): those
 // as its weapon words (npc_arms.h PresetHandArms: this machine's player's stars, each one less), kept by GiveLocalArms
-// and the host's Session (docs/feature-npc-weapon-tier.md 2.5). Without them (none named, or no weapon can be given
+// and the host's Session (docs/plans/feature-npc-weapon-tier.md 2.5). Without them (none named, or no weapon can be given
 // here: logged) the requester's own pick fills it later.
 void PresetHands(std::uint32_t catalog,const SupportLoadout& load,int i,support_net::Unit& unit) noexcept {
     if(catalog>=static_cast<unsigned>(kSupportConfigUnits) || !IsSupportSoldierResource(unit.resourceId))return;
@@ -1093,7 +1093,7 @@ bool Validate(const SupportPlan& plan) noexcept {
        StrikeCatalog(plan.catalogId,strike) || (!dynamicDrone && !SupportSoldiersReady()))return false;
     // A soldier kind whose bodies are not installed here (support_call.h SupportKindInstalled: the X-Morph model pack) is
     // refused before anything is made, whatever the entry (not half a deployment); every peer runs the same install.
-    // A soldier given a player weapon (docs/feature-npc-weapon-tier.md; ValidPlan checked it is its kind's) needs the
+    // A soldier given a player weapon (docs/plans/feature-npc-weapon-tier.md; ValidPlan checked it is its kind's) needs the
     // weapon hooks here: without them it would come as another soldier than the requester's. Refused, never stock.
     for(unsigned i=0;i<plan.count;++i)
         if(plan.units[i].arms && !SupportSoldierArmsReady()) {
@@ -2187,7 +2187,7 @@ bool RescueHere(const float* target) noexcept {
     if(planned==support_net::PlanResult::pending)RescueNote(hudtext::Tr(hudtext::Tx::rescueAreaPending));
     if(planned!=support_net::PlanResult::ready)return false;
     // Its crew carries the swimmer's weapons, one tier below (the maintainer, 2026-11-10: 海上救援机组 "改成拿玩家武器";
-    // docs/feature-npc-weapon-tier.md 2.4). Their kind is this player's own, queued with the mission's preload
+    // docs/plans/feature-npc-weapon-tier.md 2.4). Their kind is this player's own, queued with the mission's preload
     // (PreloadNpcArms): ready at once. Not loaded yet: heli.cpp asks again after its retry wait, the load going on.
     GiveLocalArms(&plan);
     if(const auto loaded=NpcArmsLoaded(plan);loaded!=support_net::PlanResult::ready) {

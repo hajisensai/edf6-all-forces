@@ -1,4 +1,4 @@
-// The X-Morph APC's troops (apc_troops.cpp, docs/feature-apc-troops.md): which vehicle carries them, where they get off.
+// The X-Morph APC's troops (apc_troops.cpp, docs/plans/feature-apc-troops.md): which vehicle carries them, where they get off.
 // Pure: no game state, tests/apc_troops_logic_test.cpp drives it.
 #pragma once
 #include <cmath>

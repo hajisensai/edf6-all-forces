@@ -1,5 +1,5 @@
 // The room / HQ support loadout menu's pure logic (src/room_menu.h) offline: every grammar example of
-// docs/feature-2026-10-09-loadout-editor.md survives serialise(parse(s)) (the canonical ones byte for byte), the menu
+// docs/plans/feature-2026-10-09-loadout-editor.md survives serialise(parse(s)) (the canonical ones byte for byte), the menu
 // loads the ini's values (a refused one shown stock and left alone), goes round as it says (shut it reads only its toggle,
 // one press one step, wrap both ways, in and out of the levels), keeps every limit (a squad's seats, a tank's 4 and a
 // jet's 5 pylons, the stores each body may carry), resets to stock, discards on cancel / toggle, and a save writes only
@@ -75,7 +75,7 @@ void VehicleRoundTrip(const wchar_t* text,VehicleBody body,const wchar_t* canoni
 }
 
 void GrammarExamples() {
-    // docs/feature-2026-10-09-loadout-editor.md §2 and src/support_loadout.h's header.
+    // docs/plans/feature-2026-10-09-loadout-editor.md §2 and src/support_loadout.h's header.
     PresetRoundTrip(L"lance@1E3A8A*2,cannon,rifle@X:FFFFFF",12,L"lance@1E3A8A*2,cannon,rifle@X:FFFFFF");
     PresetRoundTrip(L"rifle@1E3A8A*2,rocket,sniper",12,L"rifle@1E3A8A*2,rocket,sniper");
     PresetRoundTrip(L"lance@1E3A8A*4,cannon*4,rifle@X:FFFFFF*4",12,L"lance@1E3A8A*4,cannon*4,rifle@X:FFFFFF*4");
@@ -986,7 +986,7 @@ void Defaults() {
 }
 
 int main() {
-    i18n::Use(i18n::kSource);   // the asserted texts are the source language (docs/i18n.md)
+    i18n::Use(i18n::kSource);   // the asserted texts are the source language (docs/notes/i18n.md)
     XmInfantryNotInstalled();
     SetSupportKindInstalled(SupportWeapon::xmInfantry,true);   // the rest: the model pack installed
     GrammarExamples();

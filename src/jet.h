@@ -88,7 +88,7 @@ bool JetWithdrawNow(const void* vehicle,const char* why) noexcept;
 // The plugin's helicopter bodies (EDF6VC_HELI_410 / _506 / _MEDIC / _TRANSPORT.SGO, tools/make_jets.py). Every one of them
 // is made by the support deployment (support_aircraft.h PrepareSupportAircraft): in the air with its real crew seated at
 // once; the sea rescue too (support_call.h SupportRescueAt). Nothing makes one with an empty or dummy seat.
-// A sortie call's pass (docs/plan-2026-10-25-strikes.md §1.2; tools/calls.py SORTIE_PASSES after `none`): its aircraft make
+// A sortie call's pass (docs/plans/plan-2026-10-25-strikes.md §1.2; tools/calls.py SORTIE_PASSES after `none`): its aircraft make
 // one pass at the mark and leave the map (jets: jet_sortie.cpp; helicopters: heli.cpp HeliSortie).
 #include "sortie_pass.inc"   // enum class SortiePass (tools/gen_calls.py)
 enum class HeliBody { brute410, eros506, medic410, transport410 };   // medic410: EDF6VC_HELI_MEDIC (heli.cpp Medic); transport410:

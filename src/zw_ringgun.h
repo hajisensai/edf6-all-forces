@@ -1,5 +1,5 @@
 // V9 VZ-9 Avrocar's 360-degree gun ring at run time (the pure part and the ZWRG wire src/zw_ringgun_logic.h;
-// docs/newclass-re/vehicler-v4v9-plan.md): on every machine the stock nose pair of a player-driven V9 held; on the
+// docs/re/newclass/vehicler-v4v9-plan.md): on every machine the stock nose pair of a player-driven V9 held; on the
 // driver's machine its rounds fired from the rim toward the camera's aim, their damage dealt there and each shot told to
 // every peer through plugin_net channel "zw ring gun" (ZWRG), fired there again with damage 0; each machine plays the
 // gatlings' stock fire cue at the hull for the shots it fires or receives.

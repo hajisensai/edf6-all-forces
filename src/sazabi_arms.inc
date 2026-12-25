@@ -1,4 +1,4 @@
-// The Sazabi's arms (sazabi.cpp includes this inside its anonymous namespace; docs/gundam-plan.md 武器). The player's
+// The Sazabi's arms (sazabi.cpp includes this inside its anonymous namespace; docs/plans/gundam-plan.md 武器). The player's
 // two fire buttons are taken from the 506 (its fire bytes 0x2020 / 0x2021 cleared each frame: stock, the primary fires
 // holders 0 and 1 together, the beam rifle and the shield missiles) and routed here:
 //  - primary: the beam rifle (holder 0 on sz_muzzle, pylib/vcobjects.py SAZABI_WEAPONS: its trigger latch held);

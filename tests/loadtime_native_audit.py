@@ -1,4 +1,4 @@
-"""Read the supported EDF.dll and prove the load time module's anchors (src/loadtime.cpp, docs/loadtime-re.md):
+"""Read the supported EDF.dll and prove the load time module's anchors (src/loadtime.cpp, docs/re/loadtime-re.md):
 
   - every byte signature it checks at install matches where it checks it, and each redirected call site is a near call
     to the function its constant names (the two shader key builders, the resource workers' load);

@@ -8,7 +8,7 @@
 // It also time-fuses the anti-air shells to the target's range and proximity-fuses them near any enemy of
 // the side that fired them. The guns themselves are ordinary no-lock guns (LockonType 0): they fire in the
 // stock game with or without this plugin, which only adds the aim and the fuses.
-// All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46; see docs/re-notes.md.
+// All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46; see autoturret/docs/re-notes.md.
 #include <Windows.h>
 #include <cmath>
 #include <cstdarg>

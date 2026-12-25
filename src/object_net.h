@@ -9,7 +9,7 @@
 // its controller is the control epoch (the seat rider's ReferenceId; -1 for the host's NPC, an empty seat or an object
 // without a rider) a receiver compares with its own view of who controls it. The classes whose NetworkObject slot 17 the
 // layer chains by name are in kClasses below; a stock vehicle class is chained the first time one of its vehicles carries a
-// message (ChainVehicle). Pure: tests/object_net_test.cpp checks it off the game; docs/seat-net.md.
+// message (ChainVehicle). Pure: tests/object_net_test.cpp checks it off the game; docs/notes/seat-net.md.
 //
 // Old builds: the stock receivers (vehicles 0x6325B0, GameObjectBase 0x54D770) read tag 15's type and return without
 // touching the object (tests/drill_net_native_test.cpp, tests/edf41net_native_test.cpp run them). Every member of a room
@@ -155,7 +155,7 @@ constexpr std::size_t kMostKinds=16;
 
 // --- The classes whose NetworkObject receive slot the layer chains by name (ChainClass): each class's NetworkObject vtable
 // (its RVA in EDF.dll 0x678CCB46), the stock receiver its slot 17 holds, a name for the log. Slot 16 (+0x80) is the stock
-// send 0x773DA0 on each. docs/drill-re.md section 8.5 and docs/edf41-classes.md 联机 have the readings; the native tests
+// send 0x773DA0 on each. docs/re/drill-re.md section 8.5 and docs/notes/edf41-classes.md 联机 have the readings; the native tests
 // (tests/drill_net_native_test.cpp, proteus_net_native_test.cpp, sazabi_net_native_test.cpp, edf41net_native_test.cpp)
 // check every row on the real EDF.dll.
 enum class Class : std::uint8_t { drill505, bigBegaruta, v506, eventAnimationObject, ufoCarrier508, berserkerLarge };

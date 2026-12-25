@@ -1,7 +1,7 @@
 #pragma once
 // The weapon SGOs a vehicle's SGO names (its vehicle_setup / mission_setup `app:/weapon/....sgo` strings), which the
 // game's resource preload of the vehicle does not take with it: the plugin queues them with their vehicle
-// (vehicle_weapons.h), so the vehicle is made without reading them on the game thread (docs/feature-2026-11-24-
+// (vehicle_weapons.h), so the vehicle is made without reading them on the game thread (docs/plans/feature-2026-11-24-
 // preload-set.md; the SYNC LOAD probe saw 41 of them, 4.1 s, in one test range run). No game state here: the tests'.
 #include <cerrno>
 #include <cstddef>

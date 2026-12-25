@@ -1,4 +1,4 @@
-// Frames above the game's 59.94 Hz, stage 4 (PR-e, docs/unlimited-fps-re.md §4.3.3): every object's root between two
+// Frames above the game's 59.94 Hz, stage 4 (PR-e, docs/re/unlimited-fps-re.md §4.3.3): every object's root between two
 // ticks, as fps-7 does the player's (frame_rate_view.cpp). Installed with it (the frame gate on, ini FrameRateCap other
 // than 0); a frame with ticks draws the step as it is and touches nothing here but the sample.
 //
@@ -101,7 +101,7 @@ constexpr std::uint64_t kMostBones=256;
 // In one tick: 10 m (600 m/s), 1 rad (57 degrees). Not a game value: fps-8 chose them for the player's root
 // (frame_rate_view.cpp kCutMove / kCutTurn) as "a teleport, a respawn, a cut", and they are reused here so an object and
 // the player's root agree. A real move past them is drawn as stepped and counted (refused, move / turn): the FRAMERATE
-// line says whether they cut real motion (docs/unlimited-fps-re.md §4.3.3).
+// line says whether they cut real motion (docs/re/unlimited-fps-re.md §4.3.3).
 constexpr float kCutMove=10.0f,kCutTurn=1.0f;
 // The most ticks between two samples still taken as a pair (a frame catching up runs 2, rarely 3): kCutTurn times it
 // stays under half a turn.

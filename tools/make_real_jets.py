@@ -1,4 +1,4 @@
-"""The support calls' strike jet, fighter, interceptor and multirole in real aircraft (docs/feature-support-jet-models.md
+"""The support calls' strike jet, fighter, interceptor and multirole in real aircraft (docs/plans/feature-support-jet-models.md
 §9; the user, 2026-12-11: 「召唤的飞机换成现实的那种飞机，不要用无畏舰的那几个」, then 「来个歼-20、歼-16之类的？苏联的或者说
 俄罗斯的也来一个」): an A-10, a J-20, a MiG-31 and a J-16, built at install from the model folder `real_jets/`
 (tools/prep_real_jets.py made it out of four Sketchfab models: its SOURCE.txt) and the player's own Root.cpk (only read):

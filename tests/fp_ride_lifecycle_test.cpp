@@ -532,7 +532,7 @@ int main() {
     check(pose[0]==0 && pose[16]==0,"new neighbouring bars and contacts do not inherit this seat's readings");
     Unpose(inst,backup);
     check(std::memcmp(pose,originals,sizeof(pose))==0,"new widget dispatch restores every original pose byte");
-    {   // The attitude card end to end (2026-10-21, docs/feedback-2026-10-21-attitude-indicator.md): the HUD's readings
+    {   // The attitude card end to end (2026-10-21, docs/feedback/feedback-2026-10-21-attitude-indicator.md): the HUD's readings
         // (FirstPersonInstrumentReadings, the bank from the seat's own frame) through the published draw snapshot into
         // the production pose of a g_ bone. A nose 10 degrees up in a 30 degree right bank must draw a card dropped
         // and turned, never the level card at rest.
@@ -806,7 +806,7 @@ int main() {
     Put<float>(c1,kCamEyeRow,123.0f);++renderFrame;
     check(ViewState(view1)==a,"render ownership uses the submitted camera even after the next camera step moves its eye");
     {
-        // A draw lags the camera step by up to three update steps (docs/fp-render-re.md §17.2): turning fast, the frame
+        // A draw lags the camera step by up to three update steps (docs/re/fp-render-re.md §17.2): turning fast, the frame
         // it renders is a few submits older than the newest. It is still that camera's (its own submit), at the same
         // tolerance: matching only the newest drew it stock (the body and gun flashing).
         const float up[3]={0,1,0};
@@ -911,7 +911,7 @@ int main() {
     check(!FirstPersonOn() && !CameraState(c1) && !CameraState(c2),"mission reset retires all local cameras without restoring freed native objects");
     {StateScope scope(a);check(!Drew1Now(p1+kBodyModel) && !ViewState(view2),"a new mission starts the draws' own records and the submitted views empty");}
     {
-        // Production Fit on the native bone-record layout (docs/fp-render-re.md §17): the skeleton instance at
+        // Production Fit on the native bone-record layout (docs/re/fp-render-re.md §17): the skeleton instance at
         // model+0xA0, records with the box flag +0x09, half sizes +0xF0, centre +0x100, world +0xB0. A rifle facing
         // four ways, its Umbra box (model+0x110) the game's world-axis one: the fitted grip is the same every way.
         unsigned char gunRecords[2*kBoneStride]{};
@@ -941,7 +941,7 @@ int main() {
         Put<void*>(gunModel+0xA0,kInstBones,nullptr);Put<int>(gunModel+0xA0,kInstCount,0);
     }
     {
-        // Threads (docs/fp-render-re.md §17.5): the draws run on a render thread while the camera step runs. A
+        // Threads (docs/re/fp-render-re.md §17.5): the draws run on a render thread while the camera step runs. A
         // selection made on one thread is not the other's, and a draw's copy is never half of one step and half of
         // the next (a writer publishing two different states as fast as it can, each with matching markers).
         for(auto& state:states)state=State{};

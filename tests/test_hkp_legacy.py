@@ -1,5 +1,5 @@
 """pylib/hkp_legacy.py: the ported maps' Havok 2014 / 2015 collision converted to EDF6's Havok 2020 file at install
-(docs/legacy-map-collision-re.md). The first class needs no game files: a hull too big for Havok cut into pieces whose
+(docs/re/legacy-map-collision-re.md). The first class needs no game files: a hull too big for Havok cut into pieces whose
 union is the hull (Qhull volumes), a flat leaf as its polygon's triangles. The second needs the player's game (the donor
 NW_SUIDEN.MAD; skipped without it): EDF5's NG_DLC_EDFROOM03 (its 2015 MAD is in edf5port/dlc) converted, verify finding
 nothing, the bytes the registry's kind 'havok' entry names (a changed converter must update edf5port/dlc/registry.json:

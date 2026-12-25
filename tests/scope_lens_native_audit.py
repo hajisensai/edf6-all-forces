@@ -1,4 +1,4 @@
-"""Read the supported EDF.dll and prove the lens view's native anchors (src/scope_lens.cpp, docs/scope-pip-re.md §4-§5).
+"""Read the supported EDF.dll and prove the lens view's native anchors (src/scope_lens.cpp, docs/re/scope-pip-re.md §4-§5).
 
 Every guard scope_lens.cpp checks at install is compared with the DLL, every redirected call site is shown to call the
 callee scope_lens.cpp chains to, and the facts the design rests on are read from the code itself: the slot layout, the

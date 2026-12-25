@@ -1,6 +1,6 @@
 """EDF4.1's objects EDF6 lacks (enemies, NPCs the 4.1 missions name), installed into Mods under 4.1's own names from
 the copies converted ahead of time (tools/make_edf41_objects.py -> edf41port/objects.json + edf41port/objects/): no
-EDF4.1 is needed on the player's machine. Plan P4 (docs/edf5-weapons-plan.md).
+EDF4.1 is needed on the player's machine. Plan P4 (docs/plans/edf5-weapons-plan.md).
 
 A member of one of these archives that the player's EDF6 already ships byte for byte (the King's five Monster501
 textures, the same in EDF6's OBJECT/MONSTER501.MRAB) is not shipped: its object's registry entry names where

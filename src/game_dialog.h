@@ -1,5 +1,5 @@
 // The game's own dialog box items (HUiDialogBox::InitParam's items vector, EDF.dll TimeDateStamp 0x678CCB46; the RE is
-// docs/room-native-dialog-re.md and docs/edf41-outfits.md): what room_dialog.cpp (the room / HQ menu's dialogs) and
+// docs/re/room-native-dialog-re.md and docs/notes/edf41-outfits.md): what room_dialog.cpp (the room / HQ menu's dialogs) and
 // outfit41.cpp (the HQ outfit popup's EDF4.1 item) both do to them, done once.
 //   - an item is 0x90 bytes {std::wstring text +0, std::function<void(ctx*)> +0x20 (its impl pointer +0x58), +0x60
 //     enabled, +0x80 a tree (head +0x80, size +0x88)};

@@ -1,5 +1,5 @@
 """Vertex normals for a source mesh that has none (tools/prep_wt_tracked.py, tools/prep_glb_model.py): the auto-smooth
-Sketchfab gives such an upload, so that the model shades as on its page (docs/model-quality-1110.md 2).
+Sketchfab gives such an upload, so that the model shades as on its page (docs/notes/model-quality-1110.md 2).
 
     auto_smooth(P, tv, degrees=AUTO_SMOOTH) -> (normals, normal_of)
 

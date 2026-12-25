@@ -6,7 +6,7 @@
 // proxies; the data adapter gives the gun simulation row 0 (out of the physics
 // world, its joint to the body removed, posed from the bone like the wheels):
 // as row 1 (native mode 2, keyframed) its ragdoll joint held the dynamic chassis
-// where it was made, in the air (docs/edf41-bike-re.md 「悬空」, 2026-10-21 run).
+// where it was made, in the air (docs/re/edf41-bike-re.md 「悬空」, 2026-10-21 run).
 // No guessed angular velocity, fabricated hinge or substitute bike.
 #include "edf_layout.h"
 #include "config.h"

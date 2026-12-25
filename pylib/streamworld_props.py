@@ -1,4 +1,4 @@
-"""The streamed world's site props table (docs/streamworld-props.md §1): Mods/MAP/<MAP>.PROPS beside the map's .STREAM,
+"""The streamed world's site props table (docs/notes/streamworld-props.md §1): Mods/MAP/<MAP>.PROPS beside the map's .STREAM,
 written at install time, read by the plugin (src/streamworld_props_logic.h ParseTable holds the same rules in C++).
 
 A prop is one stock map record placed in the world. The record's shape -- its def (type, SGO with the destruction
@@ -26,7 +26,7 @@ Fixed little-endian; offsets are from the file's start:
              i32 kind, f32 +0x1C, +0x24, +0x2C, u32 vectors (bit 0: +0xC vec3 present, bit 1: +0x10 vec4 present, bit 2:
              +8 rotation present), f32 vec3[3], f32 vec4[4], f32 rotation[4] (a unit quaternion x, y, z, w), i32 +0x38, 6 x 64 UTF-16 units names (+4 collision, +0x14 _hk model, +0x18 _hk collision,
              +0x20 model, +0x28 / +0x30 LODs; empty = none); then the SGO bytes (a whole SGO file); then the structure
-             (docs/streamworld-props.md §9: one DSTR model of the parts as storeys, part k carrying k + 1, part 0 alone
+             (docs/notes/streamworld-props.md §9: one DSTR model of the parts as storeys, part k carrying k + 1, part 0 alone
              on the ground, each a type-0 shell of its part's kind; none in a far template); then the trunks, 3 x f32 each: x, z, radius in the
              template's own frame (a tree's or a clump's: what of it stands in one's way; none in a far template); zero padding
   buckets    16 bytes each: i32 bx, i32 bz (block = floor(world / 1024)), u32 first prop, u32 count; sorted by (bx, bz),
@@ -35,7 +35,7 @@ Fixed little-endian; offsets are from the file's start:
              are keyed by it; the room's building ids are 2^63 | id), f64 x, f64 dy, f64 z (world m; dy over the base ground Ground(x, z) of src/streamworld_logic.h, so the
              table holds when the elevation data changes), f32 yaw (radians in [-pi, pi], about +y), f32 scale (1.0:
              stock sizes only), u16 template, u16 flags (0), u32 far group + 1 (0: none); in a bucket by id
-  far groups 40 bytes each (docs/streamworld-props.md §8): f64 x, f64 dy, f64 z (the low model's origin; its block is
+  far groups 40 bytes each (docs/notes/streamworld-props.md §8): f64 x, f64 dy, f64 z (the low model's origin; its block is
              its members' block), f32 yaw, u16 template (a far template: no hull, no entry names, no collision or _hk
              names in any part; never a prop's), u16 flags (0), u32 members (the props naming it, >= 1), u32 reserved
              (0); by block
@@ -251,7 +251,7 @@ def template_of(mac, record: int, name: str) -> Template:
 
 # ------------------------------------------------------------------------------------------------ checks
 # ------------------------------------------------------------------------------------------------ structure
-# DSTR v10 model arrays (docs/destruct-format.md; src/building_structure_data.h ParseModel)
+# DSTR v10 model arrays (docs/notes/destruct-format.md; src/building_structure_data.h ParseModel)
 S_PART = struct.Struct('<10fI')        # lo[3] hi[3] centre[3] mass, anchored (bit 0 ground, bits 8..23 the MAPO mode)
 S_LINK = struct.Struct('<II3fIIIf')    # a b spot[3] first count kind area
 S_POINT = struct.Struct('<ff')

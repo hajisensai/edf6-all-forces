@@ -1,4 +1,4 @@
-// A vehicle weapon's round in flight as the game steps it (docs/hud-re.md §7), kept apart from the game so it can be
+// A vehicle weapon's round in flight as the game steps it (docs/re/hud-re.md §7), kept apart from the game so it can be
 // checked off it (tools/rounds_check.cpp builds this header alone; no EDF.dll in here).
 //  - Arc: every round class whose update leaves its velocity to the bullet core's BulletControl (SolidBullet01 and
 //    Rail, RocketBullet01, GrenadeBullet01, LaserBullet01, FlameBullet02, AcidBullet01...): a frame, v += drop, then

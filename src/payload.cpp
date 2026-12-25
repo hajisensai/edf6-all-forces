@@ -1,8 +1,8 @@
-// The weapons of the local player's seat on a stock vehicle (payload.h, docs/stock-payload-re.md), and the stock
+// The weapons of the local player's seat on a stock vehicle (payload.h, docs/re/stock-payload-re.md), and the stock
 // vehicles' switchable stores (the user, 2026-10-06: "原版载具也补充上可切换载荷的设定"; 2026-10-07: "给载具应有的多种挂载
 // 增加多种挂载。例如原版坦克、aa车、直升机等" "应该有的都得有，比如导弹车").
 //  - The readout: every frame the player sits in a stock vehicle (no plugin body: the plugin's aircraft have their
-//    cockpit, playerjet.cpp), the seat's weapons (seat +0xC8 holders, docs/aim-line-re.md) in holder order, the fuel tank
+//    cockpit, playerjet.cpp), the seat's weapons (seat +0xC8 holders, docs/re/aim-line-re.md) in holder order, the fuel tank
 //    every seat lists (V_FUEL01) left out: the weapon's own name (weapon +0x1B0, the game's language), its rounds and
 //    full load, and its reload as the game's own weapon gauge reckons it (0x692100, §3): loaded while rounds are left,
 //    else 1 - frames left (+0xE68) / ReloadTime (+0x20C), or an energy weapon's charge (+0xE7C over
@@ -26,7 +26,7 @@
 //    LockTone: jetsound.cpp keeps the stores' stock lock beeps quiet), the stock missile's are its own; helisight.cpp's
 //    mark follows the pick (PayloadPicked). A seat with no store is left to the stock input, and so is a seat whose
 //    stores ride no stock weapon of a control read for its class.
-//  - The own fire keys (StoreSpec::fireKey, docs/multi-weapon-keys.md; the user, 2026-10-30: 「不是只有两个攻击按键的，很多
+//  - The own fire keys (StoreSpec::fireKey, docs/notes/multi-weapon-keys.md; the user, 2026-10-30: 「不是只有两个攻击按键的，很多
 //    东西可以同时发射，不一定需要切换副挂载才行。多加几个按键的事情」): a vehicle's weapons that fire together each have a
 //    key of their own, the second trigger (the V603's otherwise unread one: its weapons one launcher's rounds, cycled on
 //    VehicleSecondarySwitchKey) or one of the extra keys VehicleFire3Key..6 (one weapon each), held at once with the
@@ -80,7 +80,7 @@ constexpr std::uint16_t kButtonLB=0x10,kButtonX=0x04;
 // the player sits in a payload seat (PayloadFrame), so kEveryStep; a pick is refreshed by its seat's controller (the
 // player's PayloadFrame every step, an NPC gunner's native seat-fire / gunner pass at the AI's pace), so it keeps the
 // old 200 ms of a 60-step second, as steps: a slow frame no longer ages a pick its controller set in the last step.
-// The basis of 12: the old window, 200 ms, at the scene's 60 steps a second (docs/perf-probe-re.md §1). The NPC pass's
+// The basis of 12: the old window, 200 ms, at the scene's 60 steps a second (docs/re/perf-probe-re.md §1). The NPC pass's
 // interval was never measured (no report of a pick lapsing under 200 ms between passes), so at the normal rate the
 // allowance is the same as before and only a slow frame's aging is gone. Not a tuned value: a pass slower than 12 steps
 // would lapse here as it did under 200 ms.
@@ -91,7 +91,7 @@ constexpr float kCoaxCone=0.05f;                  // ...within this of its line 
 constexpr float kOwnCone=0.05f;                   // a gun on its own key fired by itself (an auto turret, an NPC's): an
                                                   // enemy within this of its muzzle's line (rad, ~3 degrees)
 // A coax belt is linked four ball to one tracer (CoaxBelt). The round's colour is the weapon's AmmoColor, four floats
-// at +0x8D0 in the round template (+0x830) fire copies into each round it makes (docs/boarding-re.md §2: 0x68D978
+// at +0x8D0 in the round template (+0x830) fire copies into each round it makes (docs/re/boarding-re.md §2: 0x68D978
 // writes it there, 0x69712F copies the block; only the drawing reads the round's copy). Keep these equal to
 // pylib/vcobjects.py COAX_TRACER / COAX_BALL / COAX_TRACER_EVERY (tests/test_stock_store_loadouts.py).
 constexpr std::size_t kWeaponAmmoColor=0x8D0;
@@ -102,7 +102,7 @@ constexpr int kTracked=64;
 
 // The classes whose fire was read (§2); the vtables as crew.cpp kClasses has them. The 505 / 601 tanks and the Car (the
 // Grape, edf41bike.cpp's kCarVtable: the Car's own vtable, not the 607 / 60X trucks sharing its input) by their input
-// as read (docs/stock-payload-re.md §2.1): which seat controls each leaves unread (FreeSecondary, SwitchButton).
+// as read (docs/re/stock-payload-re.md §2.1): which seat controls each leaves unread (FreeSecondary, SwitchButton).
 enum class Class { other, heli506, heli409, tank403, tank404, flak603, bike503, tank505, tank601, car };
 constexpr unsigned kVt403=0x17D8FA0,kVt404=0x17D9458,kVt603=0x17DC620,kVt503=0x17DA508,kVt505=0x17DADB0,kVt601=0x17DC250,
                    kVtCar=0x17E01B0;
@@ -306,7 +306,7 @@ const unsigned char kAmmoColorInitCode[]={0x0F,0x28,0x45,0x50,0x0F,0x11,0x86,0xD
 const unsigned char kFireCopyCode[]={0x49,0x8D,0x97,0x30,0x08,0x00,0x00};                           // lea rdx,[r15+0x830]
 
 // The main gun's firing motion stays the main gun's (the user, 2026-10-12: 「同轴机枪开火的时候主炮会伸缩」;
-// docs/feedback-2026-10-12-coax-recoil.md). VehicleBase slot 5 0x630250 calls the class's slot 48 for each holder whose
+// docs/feedback/feedback-2026-10-12-coax-recoil.md). VehicleBase slot 5 0x630250 calls the class's slot 48 for each holder whose
 // gun fired this frame. The Blacker 505's (0x61AEA0) and the Varius 601's (0x620960) slot 48 first run the VehicleBase
 // part 0x62EA10 (the camera kick from the gun's recoil strength +0xBD8), then play the class's firing motion
 // 0x116BFC0(veh+0x1170, [veh+0x2AC0], [veh+0x2AC8], 1) at 0x61AEE6 / 0x6209A6 -- the motion that runs 'cannon_slide',
@@ -367,19 +367,19 @@ int InstallCoaxMotion() noexcept {
 }
 
 // Whether class `c`'s stock input leaves the seat's second trigger (seat +0x2E0: a pad's LT, the key config row's first
-// key) unread, so a coaxial gun can have it: only the classes read to leave it so (docs/stock-payload-re.md §2.1). The
+// key) unread, so a coaxial gun can have it: only the classes read to leave it so (docs/re/stock-payload-re.md §2.1). The
 // 505 and 601 (0x61ACD0 / 0x620790, TankBase's drive 0x67EF80) read the primary trigger and the left stick alone. Not the
 // Car: +0x2E0 is its throttle (0x65A548), so a coax there fired whenever the Grape drove forward (the player, 2026-11-08,
-// docs/feedback-2026-11-08-grape-keys.md); its coax has a fire key of its own (vcobjects.STOCK_MOUNTS). A class not read
+// docs/feedback/feedback-2026-11-08-grape-keys.md); its coax has a fire key of its own (vcobjects.STOCK_MOUNTS). A class not read
 // gives nothing away.
 constexpr bool FreeSecondary(Class c) noexcept { return c==Class::tank505 || c==Class::tank601; }
-// The seat button (seat +0x2E8, docs/stores-re.md §4) that goes round the primary's cycle on a pad: LB, which none of the
+// The seat button (seat +0x2E8, docs/re/stores-re.md §4) that goes round the primary's cycle on a pad: LB, which none of the
 // read classes but the Car reads; the Car brakes / reverses on it (0x65A551) and handbrakes on A (0x01), blows its horn
 // on L3 (0x40), and leaves RB (0x20: its slot 83 a bare ret) and X unread: X there (RB is VehicleFire4Button's, its coax).
 constexpr std::uint16_t SwitchButton(Class c) noexcept { return c==Class::car ? kButtonX : kButtonLB; }
 // --- Who pulls each weapon's trigger (ControlOf), whether it has a shot (HasShot), and the one pull (FireSeat): the
 // player's seat, its auto turrets and an NPC crew all fire through these (the user, 2026-10-30: 「让他可以统一函数之类的
-// 方便后续维护」; docs/multi-weapon-keys.md「统一接口」).
+// 方便后续维护」; docs/notes/multi-weapon-keys.md「统一接口」).
 // `cycle`: the seat's stock controls and the stores riding them (FireOf: the primary's / the secondary's cycle, PullHook's
 // redirect). `coax`: the coaxial gun (the second trigger where the class leaves it unread; an NPC crew's on a shot of its
 // own). `second`: the V603's otherwise unread second trigger, its weapons one launcher's rounds (their own cycle,
@@ -395,7 +395,7 @@ struct Control { Source source=Source::cycle; unsigned char key=0; bool autoTurr
 Control ControlOfSpec(Class c,const StoreSpec* spec) noexcept {
     if(!spec || spec->nativeControl)return {};
     // A gunner seat's own weapon (its own turret, seat_turret.cpp): that seat's primary trigger, which the V603 reads on
-    // seat 0 alone (docs/independent-seat-re.md).
+    // seat 0 alone (docs/re/independent-seat-re.md).
     if(spec->seat && c==Class::flak603)return {Source::key,kSeatTriggerKey,spec->autoTurret};
     if(spec->fireKey==kSecondTriggerKey && c==Class::flak603)return {Source::second,kSecondTriggerKey,false};
     if(spec->fireKey>kSecondTriggerKey && spec->fireKey<=kFireLastKey)return {Source::key,spec->fireKey,false};
@@ -764,7 +764,7 @@ bool Pull(unsigned char* w) noexcept {
 //  - its lock: the update calls the lock tick 0x6963A0 every frame (0x6B386B), pulled or not (for LockonType 1/2 the tick
 //    asks only that the weapon is mounted +0x13E, can fire 0x691040 and is in no burst +0xE18), so a lock forms with no
 //    pull (the base update's drop of an unfinished lock, 0x6935EA, reads the flag +0xBF0 that tick sets every frame:
-//    the trigger-held tick of docs/lockon-re.md §2 is the other weapon classes', 0x69EA7C / 0x69EBF2). Its fire 0x690BB0
+//    the trigger-held tick of docs/re/lockon-re.md §2 is the other weapon classes', 0x69EA7C / 0x69EBF2). Its fire 0x690BB0
 //    needs a lock (0x690C3D): a homing one is pulled once WeaponLockObject holds a target (HasShot);
 //  - its pull: the fire state shoots on the latch held this frame (+0x13A) when FireBurstCount (+0x370) is 1, else only on
 //    its edge (+0x13D, held now and not the frame before: 0x691080), and only when it can fire (0x691040: rounds, no delay
@@ -1075,7 +1075,7 @@ bool NpcWeaponCandidate(const unsigned char* w,float distance,bool airborne,floa
     }
     if(!std::isfinite(reach) || reach<distance)return false;
     // No splash dead zone: a vehicle round's blast hurts only what is hostile to its team (the IndirectFireUnit's
-    // +0xD0, docs/carrier-laser-re.md; online_authority.h SparesRide), so the vehicle and its side are never in it.
+    // +0xD0, docs/re/carrier-laser-re.md; online_authority.h SparesRide), so the vehicle and its side are never in it.
     // A 2x-blast veto kept the Titan's main cannon (30 m) silent against everything inside 60 m (2026-10-10).
     const float blast=At<float>(w,0x8B0);
     if(!std::isfinite(blast))return false;

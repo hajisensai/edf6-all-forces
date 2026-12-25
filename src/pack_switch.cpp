@@ -1,6 +1,6 @@
 // The offline HQ's mission pack switch: Q / E (a pad's LB / RB) on the HQ menu go to the previous / next mission pack
 // (an offline story mode the mission-pack dialog would let the player pick), no title, slot and mode select on the
-// way. EDF.dll TimeDateStamp 0x678CCB46, RVAs; the RE is docs/pack-switch-re.md, the pure side src/pack_switch_logic.h.
+// way. EDF.dll TimeDateStamp 0x678CCB46, RVAs; the RE is docs/re/pack-switch-re.md, the pure side src/pack_switch_logic.h.
 //
 //  1. HUiHQMain::OnUpdate (vtable 0x1804DD8 slot 1, chained before room_ui.cpp so the ctx it hands on is the one the
 //     HQ sees: none while 整备 is open over it), on the UI thread: while the HQ itself owns the input (0x8DAD00 with

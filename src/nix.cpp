@@ -1,4 +1,4 @@
-// The Nix's torso twist (README 尼克斯; docs/nix-re.md; ini NixTorsoTwist): MechWarrior controls for the Air Raider's
+// The Nix's torso twist (docs/manual 尼克斯; docs/re/nix-re.md; ini NixTorsoTwist): MechWarrior controls for the Air Raider's
 // Nix combat frame (Vehicle612_nix, V612_NIX*.SGO). The stock Nix already drives its legs like a tank (W/S walk,
 // A/D turn the legs: BodyInputController 0x6472C0 -> turn rate veh+0x1974 -> heading veh+0x19D4) and turns its torso
 // with the mouse / right stick (the seat's aim, VehicleWeaponAim at seat+0xE0: a yaw axis and a pitch axis), but the

@@ -1,4 +1,4 @@
-// Fast dynamic bodies that sink into the ground (docs/plan-2026-11-29-map-redesign.md A4, docs/map-redesign-re-havok.md
+// Fast dynamic bodies that sink into the ground (docs/plans/plan-2026-11-29-map-redesign.md A4, docs/re/map-redesign-re-havok.md
 // §2): the stock quality library (0xE13BA0, world+0x930) gives DEBRIS .. WELDED discrete AABB expansion and only a
 // clip-sphere breach policy, so a body moving more than its expansion in a step passes through thin ground. Ragdolls
 // (corpses, the EDF4.1 UFO robot's wreck: 0x6E40B0 -> 0x6ED480 mode 4) take their part data's quality (+0xCC, 1 or

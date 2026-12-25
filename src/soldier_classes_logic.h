@@ -1,6 +1,6 @@
 // The two new player classes' data (pure logic; src/soldier_classes.cpp, tests/soldier_classes_test.cpp):
 // the SoldierInit elements 4 / 5 and the SoldierWeaponCategory rows they need, as CONFIG.SGO's stock elements are laid
-// out (docs/newclass-re/inject.md 1.2, docs/plan-2026-11-28-new-classes-impl.md 1), and the checks that the stock
+// out (docs/re/newclass/inject.md 1.2, docs/plans/plan-2026-11-28-new-classes-impl.md 1), and the checks that the stock
 // tables are the ones these are appended to.
 //
 // A SoldierInit element: [type, name key, [battle SGO x4 outfits], [HP base, HP per armor], [slot...],
@@ -184,7 +184,7 @@ constexpr const char* MissingPrerequisite(bool save,bool factories,bool typeTabl
 }
 
 // Counts of per-class code that has room (or cases) for the stock four only: the armor statistics, the key config
-// menu, the play counts (docs/newclass-re/count.md).
+// menu, the play counts (docs/re/newclass/count.md).
 constexpr int StockClassesOf(int count) noexcept { return count<kStockClassCount?count:kStockClassCount; }
 
 // The play count stub (0x70FC2D, the 9 bytes `mov edx,[rcx+rdx+0x6E90]; test edx,edx` replaced by a jump here): a

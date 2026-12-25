@@ -1,6 +1,6 @@
 // The custom ground vehicles' rules (src/ground_loadout.h, src/support_loadout.h ParseGroundLoadout / the variant) and
 // their physics (src/ground_drive_logic.h). Pure: no game. `ground_loadout_test --table` prints every hull with its own
-// engine's top speed (docs/feature-2026-12-01-ground-custom.md's table).
+// engine's top speed (docs/plans/feature-2026-12-01-ground-custom.md's table).
 #include "../src/ground_drive_logic.h"
 #include <cstdio>
 #include <cstdlib>

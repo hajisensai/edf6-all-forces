@@ -1,4 +1,4 @@
-"""One command for the streamed props' live check (docs/streamworld-props.md §7): takes the game queue, mounts All Forces,
+"""One command for the streamed props' live check (docs/notes/streamworld-props.md §7): takes the game queue, mounts All Forces,
 puts the props test generator's table and packs into the installed test range
 (tools/streamworld_props_gen.py: AF_STREAM_RANGE.PROPS + EDF6SWP_TR_*, built from the game's NW_KITAGUNICITY; removed after,
 game files never enter the repository), puts this build's EDF6VehicleCrew.dll in, enters the empty test range in the

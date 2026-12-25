@@ -1,7 +1,7 @@
 // The frame's render recording (System::Update's call 0x1198FA4 -> 0x11978D0, rcx the system, edx System+0xCE9, r8b 1):
 // one owner of the call site, the features that act right before the render recording and at its projections chained in
 // a fixed order
-// (render_record.cpp, docs/unlimited-fps-re.md §4.3.2). edf::RedirectCall takes a call site only while it still calls
+// (render_record.cpp, docs/re/unlimited-fps-re.md §4.3.2). edf::RedirectCall takes a call site only while it still calls
 // the stock function, so two modules redirecting it would leave the second out; they register here instead.
 #pragma once
 

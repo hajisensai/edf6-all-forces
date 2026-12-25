@@ -1,4 +1,4 @@
-"""The generated vehicles' last model pass (docs/model-lod.md): their models' meshes merged by material, and two
+"""The generated vehicles' last model pass (docs/notes/model-lod.md): their models' meshes merged by material, and two
 lower-detail models (LODs) the game draws instead from farther away.
 
     finish(files) -> files          a generator's output with every generated vehicle model merged and given its LODs
@@ -7,7 +7,7 @@ lower-detail models (LODs) the game draws instead from farther away.
     merge_meshes(md) -> Mdb         one mesh per (object, material, vertex layout), split only at 65535 vertices
     lods(md) -> [(Mdb, distance)]   the LOD models of `md` and the camera distances that select them
 
-The engine (docs/model-lod.md; EDF.dll 0x6BB890 / 0x6BF9F0): every class built on VehicleBase (0x629450) loads
+The engine (docs/notes/model-lod.md; EDF.dll 0x6BB890 / 0x6BF9F0): every class built on VehicleBase (0x629450) loads
 its model through the generic loader, which reads the SGO's animation_model[0] = [archive, model, [[lod1, d1], [lod2,
 d2]]]: each LOD is another model in the same archive, drawn instead of the base one when the camera is more than d
 metres from the model's bounding sphere (d ascending). A LOD shares the base model's skeleton instance, so it is the
@@ -18,7 +18,7 @@ vertex layouts. Nothing here re-encodes a vertex: a LOD's vertices are a subset 
 What each LOD keeps and drops (Level): it aims at `ratio` of the base model's triangles but never goes past an error of
 one screen line at its switching distance (a 60-degree vertical view on 1080 lines: PIXEL metres per metre), and first
 drops the pieces smaller than that line (bolts, lamps). The distances scale with the model: the stock soldiers (about
-1 m from their centre to their bounding box's corner) switch at 15 and 30 m (docs/edf41-outfits.md), so a model
+1 m from their centre to their bounding box's corner) switch at 15 and 30 m (docs/notes/edf41-outfits.md), so a model
 `reach` times its own half diagonal away looks as big as a soldier at that distance. A level that would keep more than
 KEEP_AT_MOST of the one before it is not written (it would draw the same, for another model's memory); the next level
 then starts from the same triangles. The
@@ -41,7 +41,7 @@ from menu_model import MENU_MODEL as MENU_MODEL_KEY
 
 MAX_VERTS = 0xFFFF                 # u16 index buffers: fewer than 65536 vertices per mesh
 # The classes built on VehicleBase, which load their model through the generic loader that reads the LOD table
-# (docs/model-lod.md: VehicleBase 0x629450). Every class EDF.dll's RTTI derives from VehicleBase (its
+# (docs/notes/model-lod.md: VehicleBase 0x629450). Every class EDF.dll's RTTI derives from VehicleBase (its
 # class hierarchy descriptors, 2026-10-27), by the name an SGO's xgs_scene_object_class gives it. Not in it, so left
 # alone: FarEventObject (make_chute's parachute) and every other non-vehicle class.
 VEHICLE_CLASSES = frozenset((

@@ -7,7 +7,7 @@ are made here (MINIDUMP_HEADER with its TimeDateStamp, one ModuleListStream, MIN
 MiscInfoStream with ProcessCreateTime; a PE header with TimeDateStamp and SizeOfImage), the plugin's log is written
 with its `loading` lines, LOCALAPPDATA points at a scratch CrashDumps. Exit code 1 when a check fails.
 
-2026-10-18 (reports #19 / #20: a crash, no dump, no word on it; docs/feedback-2026-10-18-crash-dump.md): the plugin's
+2026-10-18 (reports #19 / #20: a crash, no dump, no word on it; docs/feedback/feedback-2026-10-18-crash-dump.md): the plugin's
 own dump (EDF6.exe.<pid>.plugin.dmp, src/crash_dump.cpp) is sent beside Windows' LocalDumps one; crash/dumps.txt is
 always written, and with no dump it says why (the plugin's log: dump written / crash seen / installed / old plugin; the
 LocalDumps state); Windows' Report.wer is attached as an unconfirmed Report.candidate.wer (the same path and a later

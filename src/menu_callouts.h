@@ -1,4 +1,4 @@
-// The points the armory's vehicle callouts point at (docs/unified-model-re.md section 3.1, docs/room-3d-preview-re.md
+// The points the armory's vehicle callouts point at (docs/re/unified-model-re.md section 3.1, docs/reviews/room-3d-preview-re.md
 // section 6.3). Pure.
 //
 // The generator (pylib/menu_graft.py) writes them beside each loaded vehicle's merged menu archive:

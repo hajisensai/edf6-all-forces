@@ -47,7 +47,7 @@ Life MemberLife(const ObjRef& ref) noexcept {
     if(At<LONG>(ref.ctrl,8)<=0)return Life::gone;
     if(!Readable(ref.obj,kObjectFlags+4))return Life::invalid;
     // 三态（invalid / gone / live）是成员存储的契约，和 StorageLife 一样每步只读一次控制块；live 的条件与
-    // objref::Exists 相同（docs/objref-re.md），这里不再调它，免得 use count 读两次、两次之间对象死掉时前后不一致。
+    // objref::Exists 相同（docs/re/objref-re.md），这里不再调它，免得 use count 读两次、两次之间对象死掉时前后不一致。
     if(At<const void*>(ref.obj,kSelfCtrl)!=ref.ctrl || (At<unsigned char>(ref.obj,objref::kObjectFlags)&objref::kRemoved))return Life::gone;
     return Life::live;
 }

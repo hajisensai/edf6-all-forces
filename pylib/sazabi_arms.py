@@ -1,4 +1,4 @@
-"""The Sazabi's hand-held arms, which the source model lacks (docs/sazabi-re.md §1): the beam shot rifle, the shield and
+"""The Sazabi's hand-held arms, which the source model lacks (docs/re/sazabi-re.md §1): the beam shot rifle, the shield and
 the beam tomahawk, made of flat-shaded boxes, tubes and plates in the source's own colours (its MTL's material names, so
 pylib/sazabi_model.py's palette paints them), each rigid on its bone (game space, metres; the model's bind pose):
 

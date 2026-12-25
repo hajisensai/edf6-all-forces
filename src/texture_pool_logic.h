@@ -1,4 +1,4 @@
-// 贴图共享池（docs/plan-2026-11-29-map-redesign.md、docs/map-redesign-re-rabtex.md §1–§3.1）的站点、期望字节与查找决策，
+// 贴图共享池（docs/plans/plan-2026-11-29-map-redesign.md、docs/re/map-redesign-re-rabtex.md §1–§3.1）的站点、期望字节与查找决策，
 // 纯数据，不碰游戏：texture_pool.cpp 安装，tests/texture_pool_test.cpp、tests/texture_pool_audit.py 校验。
 //
 // 原版：模型每个材质绑定贴图在 0x110F110 里，在全局锁 0x21358F8 内两次调用通用 map find 0x195D30（0x110F640 判断是否
@@ -13,7 +13,7 @@
 // 一个场景（任务）里会打开多个地图 RAB（大地图的各个地图件、子区域），所以打开时只加不减：持有的是「本场景打开过的
 // 全部地图 RAB 所需组的并集」（PlanMapOpen）。场景组释放时（脚本 FreeResourceGroup(2)：任务结束、进下一个任务的
 // 加载前、Before() 演出前后、回标题的 InitializeAll，mission.cpp ReleaseGroupHook；重开 RETRY 不释放）用 0x192D50
-// 全部放掉（PlanSceneOver），下一个任务再按它的地图重新开。放掉安全的证据见 docs/map-redesign-re-rabtex.md §6：
+// 全部放掉（PlanSceneOver），下一个任务再按它的地图重新开。放掉安全的证据见 docs/re/map-redesign-re-rabtex.md §6：
 // 材质只共享 GPU holder，绑定在 0x110B460 打开地图时同步做完，HD 请求对串流记录和 GPU holder 持有强引用（汇编已核）。
 #pragma once
 #include <cstddef>

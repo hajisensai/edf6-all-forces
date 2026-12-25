@@ -21,7 +21,7 @@ struct Config {
     unsigned dreadnoughtHangars=0xF;
     char testBoardVehicle[32]{};    // tests: class substring, optionally @exactModelBone to distinguish models sharing 506
     wchar_t traceFile[260]{};       // a recording of the vehicles' sounds' inputs and outputs for the offline replay (trace_rec.cpp,
-                                    // docs/trace-replay.md): its path, empty off; read at load
+                                    // docs/notes/trace-replay.md): its path, empty off; read at load
     packs::Table missionPacks;       // EDF6VehicleCrew.packs.ini: each installed pack's identity and placeholder rows (mission_packs.h)
 };
 // Every value is range-checked when the ini is read (plugin.cpp Validate): a value out of range is clamped and

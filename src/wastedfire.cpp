@@ -1,4 +1,4 @@
-// Fire that cannot hurt its target (wasted_fire.h, hit_predict.h; docs/feedback-2026-10-12-ai-targeting.md). The damage
+// Fire that cannot hurt its target (wasted_fire.h, hit_predict.h; docs/feedback/feedback-2026-10-12-ai-targeting.md). The damage
 // hook (damagestats.cpp DamageHook) reports each hit it settles; the AI (npcai.cpp, heli.cpp, jet_combat.cpp, ground.cpp)
 // asks WastedFire / HoldFire before it takes a target or pulls a trigger, and WeakAim where to aim.
 //
@@ -6,7 +6,7 @@
 // target's vtable slot 16 about the hit (0x54808A; skipped when +0x380 has 0x800) and then slot 17 (0x5480A2); a no from
 // either leaves the HP alone (0x5480C7 -> 0x548625) unless the hit's GameDamageInfo +0x60 has 0x40. Before that, +0x380
 // bit 0 (0x5480F8) is the invincible flag every class shares. Of the 150 GameObjectBase classes (RTTI walk), 21 override
-// slot 16 and 15 override slot 17 (docs/feedback-2026-10-12-ai-targeting.md lists them). The prediction works per
+// slot 16 and 15 override slot 17 (docs/feedback/feedback-2026-10-12-ai-targeting.md lists them). The prediction works per
 // override, never per enemy name:
 //  - kAccept: the overrides whose answer depends only on the target's state and the hit's position / body, with no side
 //    effects (their code reads, the helpers 0x6EA430 / 0x6BB5A0 / 0x6BB4A0 / 0x71810 read; nothing written, nothing sent):

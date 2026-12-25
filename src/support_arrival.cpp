@@ -3,7 +3,7 @@
 //  - The paradrop. The hull is a plain stock vehicle made in the air (support_spawn.cpp); each frame the machine that runs
 //    it writes its chassis body's linear and angular velocity (Havok SetLinearVelocity 0x11B18F0 / SetAngularVelocity
 //    0x11B1760 on vehicle+0x1698, as zw_hover.cpp does the hover hull's): its sink from DropStep, its drift held, its
-//    attitude turned upright. The stock pre-update (CarBase 0x673A40, docs/sidecar-re.md §4) reads the body's velocity
+//    attitude turned upright. The stock pre-update (CarBase 0x673A40, docs/re/sidecar-re.md §4) reads the body's velocity
 //    back, lets slot 0x1B0 shape it (no input: nothing asked) and writes it again, so the plugin's velocity carries
 //    through its step; Havok adds one step of gravity, put right the next frame (M: TankBase's update not read; the first
 //    drop logs the commanded against the measured sink once the mains are out). Its seats' crew sit inside from the start
@@ -545,7 +545,7 @@ bool ArrivalAircraftGone(const float* pos,const float* viewer,bool late) noexcep
 }
 bool ArrivalSkyClear(const float* at) noexcept {
     // Its highest drop inside the Havok world: the broadphase is a cube of HavokHalf() a side from the origin, vertical too
-    // (0x11AD395: cinfo+0x90 / +0xA0 = -/+(3000, 3000, 3000), or BigWorld's 10000; docs/map-edge-re.md §3); a body past it
+    // (0x11AD395: cinfo+0x90 / +0xA0 = -/+(3000, 3000, 3000), or BigWorld's 10000; docs/re/map-edge-re.md §3); a body past it
     // is no longer simulated. Never so on the stock maps (their ground well under 2 km); a map that high is not dropped onto.
     if(at[1]+arrival::kDropHighest>HavokTop()-kArrivalRoom)return false;
     const float from[3]={at[0],at[1]+2.0f,at[2]},to[3]={at[0],at[1]+3000.0f,at[2]};

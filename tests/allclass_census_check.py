@@ -1,4 +1,4 @@
-"""Read-only Root.cpk census behind src/allclass.cpp (ini AllClassesRide; docs/all-classes-ride-re.md).
+"""Read-only Root.cpk census behind src/allclass.cpp (ini AllClassesRide; docs/re/all-classes-ride-re.md).
 
 python tests/allclass_census_check.py [GAME_DIR]
 Optional game-data test: exit 77 if Root.cpk is unavailable. No game is started, nothing is written.

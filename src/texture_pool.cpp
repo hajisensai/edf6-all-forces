@@ -1,4 +1,4 @@
-// 贴图共享池（texture_pool_logic.h、docs/map-redesign-re-rabtex.md §3.1 / §6）：模型材质在本档案 TEXTURE 表里找不到
+// 贴图共享池（texture_pool_logic.h、docs/re/map-redesign-re-rabtex.md §3.1 / §6）：模型材质在本档案 TEXTURE 表里找不到
 // _POOL_<KK>_ 开头的贴图时，到第 KK 组池档案 MAP/_SHARED_<KK>.RAB 的 TEXTURE 表里找。
 // 组跟着场景走：打开地图 RAB 前（OpenMapRab，0x1907AC 的替身）按索引打开这张地图要的、还没开的组，不放任何组（一个
 // 任务会打开多个地图 RAB，前一个要的组留着）；场景组释放时（TexturePoolSceneOver，mission.cpp 的 FreeResourceGroup(2)

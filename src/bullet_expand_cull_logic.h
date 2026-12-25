@@ -1,6 +1,6 @@
 // The bullets' broadphase group expansion cut to the parts the sweep can reach (bullet_expand_cull.cpp;
 // tests/bullet_expand_cull_test.cpp runs the hooks on a private EDF.dll mapping against the stock addBody;
-// docs/bullet-expand-cull-re.md). Addresses: EDF.dll TimeDateStamp 0x678CCB46.
+// docs/re/bullet-expand-cull-re.md). Addresses: EDF.dll TimeDateStamp 0x678CCB46.
 #pragma once
 #include <emmintrin.h>
 #include <intrin.h>
@@ -81,7 +81,7 @@ constexpr Fingerprint kFingerprints[]{
 };
 
 // ---- SweepIndex: the group lists' writers ----
-// The group list's writers (the closed set, docs/bullet-sweep-index-re.md), each called once from these sites with the
+// The group list's writers (the closed set, docs/re/bullet-sweep-index-re.md), each called once from these sites with the
 // group in rcx: the constructor, the destructor, Init, Clear (two sites), AddInstance.
 struct WriterSite { unsigned site,target; };
 constexpr WriterSite kWriterSites[]{{0x6E3C0A,0x109220},{0x6E3EBA,0x1093E0},{0x6E8C21,0x109750},
@@ -350,7 +350,7 @@ struct FlatGroup {
 };
 
 // ---- SweepIndex: the group lists' write counters ----
-// A group list's writers (the closed set in docs/bullet-sweep-index-re.md) bump the counter of the group's slot here,
+// A group list's writers (the closed set in docs/re/bullet-sweep-index-re.md) bump the counter of the group's slot here,
 // before and after the write; a flat copy made with the counter as it is now is the live list's until the next write.
 // Collisions only make copies again.
 constexpr unsigned kStampBits=12,kStampSlots=1u<<kStampBits;
@@ -363,7 +363,7 @@ inline unsigned StampSlot(const void* group) noexcept {
 // (0x6E8DD5: the only store of the node anywhere) and its group at +0xB8 (the ragdoll's +0x110). The ragdoll's mode
 // switches write the node's on byte (node+0xA0) through it directly, not through the list's writers: each site
 // `mov rax,[base+0B0h]` (the node) then `mov byte [rax+0A0h],x`, guarded by `cmp [base+0B8h],0`. Every such site in
-// EDF.dll (docs/bullet-sweep-index-re.md 2.1: all the loads of a record's +0xB0 and all the byte writes at +0xA0):
+// EDF.dll (docs/re/bullet-sweep-index-re.md 2.1: all the loads of a record's +0xB0 and all the byte writes at +0xA0):
 //   0x6E4A00 (0x6E49D0, on = 1), 0x6E4A3A (0x6E4A20, mode 4, on = 0), 0x6EC833 (0x6EC810, on = 0),
 //   0x6ED4EC / 0x6ED537 / 0x6ED5E2 (0x6ED480 the mode switch: 1 / 0 / 0),
 //   0x6E3E01 / 0x6EC770 (the ragdoll's teardown loops over its records, on = 0, the group's Clear right after).

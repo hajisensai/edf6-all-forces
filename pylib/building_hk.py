@@ -1,11 +1,11 @@
 """A generated building's prefractured debris: the `_hk` pieces the stock destruction breaks a building into
-(docs/streamworld-buildings.md "破坏", docs/building-collapse-re.md §1, §6.5).
+(docs/notes/streamworld-buildings.md "破坏", docs/re/building-collapse-re.md §1, §6.5).
 
 The building (building_gen.Shape) is cut into storey slabs (STOREYS_PER_PIECE storeys each) and, across, a grid of
 CELL_M cells in its rectangle frame; a piece is the footprint (holes kept) inside one cell, extruded through one slab.
 Too many pieces (> MOST_PIECES): the cells grow, then the slabs. CELL_M is infinite: a piece is a whole storey (the
-unit the storey-by-storey collapse drops, docs/building-collapse-re.md §6.6), and the pack stays near v1's size
-(a 5 m grid made the `_hk` set 2.5 times the rest of the pack, docs/streamworld-buildings.md). Every piece is
+unit the storey-by-storey collapse drops, docs/re/building-collapse-re.md §6.6), and the pack stays near v1's size
+(a 5 m grid made the `_hk` set 2.5 times the rest of the pack, docs/notes/streamworld-buildings.md). Every piece is
   * a bone of `<stem>_hk.mdb` (each cell's outline re-chained from the cut triangles and ear-clipped again: one cap and
     one wall quad per straight side, not one per footprint triangle) (the stock form, read from NW_KOUSOUBLD601 ksm_ym_parkbridge01_hk.mdb: a kind-0 root
     `<stem>_hk`, a kind-2 bounded bone per piece at its body's position (local; inverse bind the inverse: the CrashModel puts
@@ -300,7 +300,7 @@ def pieces(shape, stem: str, cell_m: float = CELL_M, storeys_per: int = STOREYS_
 
 
 def part_stem(stem: str, k: int) -> str:
-    """The stem of the template part holding slab k (docs/streamworld-buildings.md "部件"): its model `<it>.mdb`, its
+    """The stem of the template part holding slab k (docs/notes/streamworld-buildings.md "部件"): its model `<it>.mdb`, its
     collision key `<it>.hkt`, its debris `<it>_hk.mdb` / `<it>_hk.hkt`."""
     return f'{stem}_s{k}'
 

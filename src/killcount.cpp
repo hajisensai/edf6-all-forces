@@ -1,4 +1,4 @@
-// The EDF4.1 port's kill counters in the battle record (戦績 / 战斗记录; docs/kill-counter-re.md, pylib/edf41kills.py).
+// The EDF4.1 port's kill counters in the battle record (戦績 / 战斗记录; docs/re/kill-counter-re.md, pylib/edf41kills.py).
 //
 // The counters themselves need no code: they are variables of APP:/ETC/Achievement.sgo (the installer adds
 // edf41_*KillCount there, tools/make_edf5_campaign.py), the 4.1 objects name them in game_object_kill_counter, and a

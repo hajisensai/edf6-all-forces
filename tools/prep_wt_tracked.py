@@ -18,7 +18,7 @@ textures/), read from wherever it was unpacked:
 
 It needs numpy, Pillow and scipy (the installer only reads the result). The source is treated as data: nothing in it runs.
 
-What the source is (measured 2026-10-21, docs/wt-tracked-models.md): War Thunder's own node names survive as OBJ
+What the source is (measured 2026-10-21, docs/notes/wt-tracked-models.md): War Thunder's own node names survive as OBJ
 objects (`vehicle#bone_turret_59_0`: node, then the exporter's object and material numbers), one material each; +Y up,
 +Z forward, +X the vehicle's left (`wheel_l_*` are at +x): the game's axes, metres, the track's ground at y = 0. Its
 texture coordinates are the engine's with v negated (v' = -v: top-left origin). It has no normals: they are made here
@@ -145,7 +145,7 @@ BMPT = Vehicle(
         # bone_turret_01..04 are the hull's grenade launchers (outside the ring): body. The two lamps on the turret's
         # back wall (ex_lantern_b, its glass and housing, and ex_lantern_b_01 beside it: y 2.54..2.75, z -2.13..-1.92,
         # above the ring at y 1.70) are the turret's: on the hull they stayed in the air as it turned (the player,
-        # 2026-11-08, docs/feedback-2026-11-08-bmpt-lantern.md). Exact names: ex_lantern_b_02 / _03 (z -3.4, y 1.5..1.7)
+        # 2026-11-08, docs/feedback/feedback-2026-11-08-bmpt-lantern.md). Exact names: ex_lantern_b_02 / _03 (z -3.4, y 1.5..1.7)
         # and ex_lantern_l / r_02 are the hull's own lamps.
         (r'^(bone_turret|ex_armor_turret_.*|ex_era_turret_.*|hatch_03|antenna|ex_lantern_b|ex_lantern_b_01)$', 'cannon_main'),
     ],
@@ -213,7 +213,7 @@ PZH2000 = Vehicle(
         (r'^wheel_([lr])_back$', 'tire_moveH_{0}'),
         (r'^track_([lr])$', 'catapi_body'),
         (r'^gun_barrel$', 'cannon_slide_l'),
-        # The mantlet's fittings elevate with it (2026-10-25, docs/feedback-2026-10-25-model-rigs.md: 「炮管的防尘布转炮管的
+        # The mantlet's fittings elevate with it (2026-10-25, docs/feedback/feedback-2026-10-25-model-rigs.md: 「炮管的防尘布转炮管的
         # 时候留在原地了」): the dust cover round the barrel ahead of the mantlet (ex_decor_04, outside turret_box: it
         # was left on the hull), the shroud on the mantlet's face (ex_decor_05) and the plate on its top (ex_armor_05).
         (r'^(bone_gun|ex_decor_04|ex_decor_05|ex_armor_05)$', 'cannon_l'),
@@ -250,7 +250,7 @@ STURMTIGER = Vehicle(
         (r'^bone_gun$', 'cannon_l'),
         # The roof's hatches (the commander's hatch_01, the loading hatch_02) stay on the hull: doppler_radar /
         # tracking_radar ride cannon_main, here the mortar's traverse, so they swung with the mortar (2026-10-25,
-        # docs/feedback-2026-10-25-model-rigs.md: 「顶部的天花板怎么和炮管联动了」). The casemate has no fitting that turns:
+        # docs/feedback/feedback-2026-10-25-model-rigs.md: 「顶部的天花板怎么和炮管联动了」). The casemate has no fitting that turns:
         # the two radar bones carry no mesh, their origins and kinematic proxies still fitted to the hatches (collision).
     ],
     turret=(-0.285, 2.10, 1.0),      # the ball mount's centre: the mortar's axis (its box) behind the casemate's face
@@ -302,7 +302,7 @@ TOS1 = Vehicle(
     collision={'cannon_l': [r'^launcher$'], 'cannon_r': [r'^launcher$']},
 )
 
-# The Vehicler's cars (docs/plan-2026-11-28-zero-worldline-gear.md §1.1 V1..V3, docs/newclass-re/vehicler-plan.md §1.2:
+# The Vehicler's cars (docs/plans/plan-2026-11-28-zero-worldline-gear.md §1.1 V1..V3, docs/re/newclass/vehicler-plan.md §1.2:
 # KojfDiscord's War Thunder exports like the M163's, 2026-11-28). Their folders are prepared and shipped
 # (tools/build_release.py RELEASE_MODELS); the kinds are not make_tracked_combat's yet: pylib/wt_tracked.py FOLDERS
 # takes them when the Vehicler's generator (tools/make_zw_vehicles.py) builds them. The pivots are read off the nodes'
@@ -371,7 +371,7 @@ M247 = Vehicle(
 
 # V3 MBT-70 (the US version: the 152 mm XM150 gun / launcher, the remote 20 mm on the turret's right); the hull node is
 # `root`; the idler in front (A), six road wheels (B..G), the sprocket behind (H). The 20 mm's barrel front is a store
-# slot's muzzle as the PzH 2000's MG3. The hydropneumatic lift is not modelled (docs/newclass-re/vehicler-plan.md §6, item 4).
+# slot's muzzle as the PzH 2000's MG3. The hydropneumatic lift is not modelled (docs/re/newclass/vehicler-plan.md §6, item 4).
 MBT70 = Vehicle(
     kind='mbt70', folder='wt_mbt70', title='MBT-70 (War Thunder)',
     source_url='https://sketchfab.com/3d-models/mbt-70-war-thunder-3cc1dbc72f724d1887e52998c86b9fa6',

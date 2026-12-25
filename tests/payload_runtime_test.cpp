@@ -270,10 +270,10 @@ int main() {
         Put<float>(seat,0x2E0,0.0f);riders[1][edf::kHumanPlayer]=0;trackedHuman=nullptr;
         Put<void*>(v,0,image+kVt403);
     }
-    // The Grape (the Car class; the player, 2026-11-08, docs/feedback-2026-11-08-grape-keys.md: 「LT and LB are assigned to
+    // The Grape (the Car class; the player, 2026-11-08, docs/feedback/feedback-2026-11-08-grape-keys.md: 「LT and LB are assigned to
     // forward and reverse movement ... you cannot move forward unless you keep firing the coaxial machine gun, and you
     // cannot move backward unless you change your weapon loadout」). The Car drives on +0x2E0 (LT) and brakes on LB
-    // (docs/stock-payload-re.md §2.1): its coax is on fire key 4 (pad RB), its belts switch on X.
+    // (docs/re/stock-payload-re.md §2.1): its coax is on fire key 4 (pad RB), its belts switch on X.
     {
         ResetPayload();now+=1000;
         auto v=vehicles[1];Put<void*>(v,0,image+kVtCar);
@@ -570,7 +570,7 @@ int main() {
         check(!NpcSecondarySelect(v,0,400,false) && !FireIndependentSecondary(v,0),"expired live holders cannot plan or launch stale missiles");Put<int>(ctrl[1],8,1);
         cfg.stockStores=true;
     }
-    // BMPT as built (2026-10-21, docs/feedback-2026-10-21-bmpt-fire.md): six holders, the native HE guns L/R (primary),
+    // BMPT as built (2026-10-21, docs/feedback/feedback-2026-10-21-bmpt-fire.md): six holders, the native HE guns L/R (primary),
     // the Ataka, the APDS belt L/R (group 3) and the 9M120F. The user: 「bmpt应该是双炮管轮流开火的……没办法机炮和导弹
     // 一块开火」: the cannons on the primary, either missile on the secondary, both at once; the barrels in turn.
     {
@@ -739,7 +739,7 @@ int main() {
         Put<void*>(s,kSeatWeapons,oldList);Put<std::uint64_t>(s,kSeatWeaponCount,3);
         Put<float>(s,0x2E4,0);Put<float>(s,0x2E0,0);Put<unsigned char>(s,kSeatPad,0);twinOk=false;
     }
-    // The own fire keys (2026-10-30, docs/multi-weapon-keys.md; the user: 「不是只有两个攻击按键的，很多东西可以同时发射，
+    // The own fire keys (2026-10-30, docs/notes/multi-weapon-keys.md; the user: 「不是只有两个攻击按键的，很多东西可以同时发射，
     // 不一定需要切换副挂载才行。多加几个按键的事情。还有一些炮塔可以是自动无人炮塔（需要可开关）」): an X-Morph heavy tank on
     // the V603, its native gun pair on the primary, its machine gun on the second trigger, its anti-air missiles on fire key
     // 3 and an anti-air gun on key 4. Every key fires at once; nothing is cycled; none fires by itself (2026-11-21:
@@ -867,7 +867,7 @@ int main() {
         Put<void*>(s,kSeatWeapons,oldList);Put<std::uint64_t>(s,kSeatWeaponCount,3);
         Put<float>(s,0x2E4,0);Put<float>(s,0x2E0,0);Put<unsigned char>(s,kSeatPad,0);
     }
-    // A gunner seat's own turret (StoreSpec::seat, seat_turret.cpp; docs/multi-weapon-keys.md「独立座位」): with nobody in
+    // A gunner seat's own turret (StoreSpec::seat, seat_turret.cpp; docs/notes/multi-weapon-keys.md「独立座位」): with nobody in
     // its seat an auto turret, on the machine that runs the vehicle; with its rider in it, that rider's to fire.
     {
         ResetPayload();now+=1000;cfg.stockStores=true;cfg.autoTurrets=true;authority=true;trackedHuman=nullptr;padButtons=0;

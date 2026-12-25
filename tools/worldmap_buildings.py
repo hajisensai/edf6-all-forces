@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""真实建筑轮廓 -> 各地点的建筑数据（开发者工具；docs/streamworld-buildings.md）。
+"""真实建筑轮廓 -> 各地点的建筑数据（开发者工具；docs/notes/streamworld-buildings.md）。
 
   python -I tools/worldmap_buildings.py fetch PLACE...|all       [--root DIR] [--half M]
   python -I tools/worldmap_buildings.py pack PLACE...|all        [--root DIR] [--osm DIR] [--models DIR] [--out DIR]
@@ -298,7 +298,7 @@ def plan_of(root: str, osm: str, place: str, ground: PlaceGround, source: str | 
         fps = _within(fps, e0, n0, r)
     say(f'{place}: ' + ', '.join(f'{k} {len(v)}' for k, v in found.items()) + f' in +-{half or HALF_M:.0f} m; {pick}, '
         f'{len(fps)} in +-{r:.0f} m')
-    for f in fps:                                    # 地点坐标：流式地面的世界原点（docs/streamworld-data.md §3）
+    for f in fps:                                    # 地点坐标：流式地面的世界原点（docs/notes/streamworld-data.md §3）
         f.outer = f.outer - (e0, n0)
         f.holes = [h - (e0, n0) for h in f.holes]
     gen = bg.Generator(place, f'EDF6BLD_{place.upper()}', region_of(place), {'place': place}, ground, far=True, log=say)

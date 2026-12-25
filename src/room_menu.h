@@ -1,4 +1,4 @@
-// The room / HQ support loadout menu's pure logic (docs/feature-2026-10-12-room-loadout-menu.md, stage 3): the model of
+// The room / HQ support loadout menu's pure logic (docs/plans/feature-2026-10-12-room-loadout-menu.md, stage 3): the model of
 // every support unit's SupportPreset_<KEY> / SupportVehicle_<KEY> (src/support_loadout.h, the one grammar), the
 // navigation state machine driven by abstract edge-triggered keys (the src/debug_spawn.h Menu / Press / Step pattern), the
 // values a save writes (each checked by the real parsers first) and a render-agnostic snapshot the drawing layer (stage 4)
@@ -7,7 +7,7 @@
 // It edits what tools/support_loadout.py edit() / edit_vehicle() edits (the installer's menu 8), with the same rules:
 //   a squad: its soldiers in seat order (a leader every four, i % 4 == 0), each a kind, a primary and a secondary colour
 //       (or stock) and, a Ranger's or a Wing Diver's, a backpack weapon (npc_pack_table.h: none, then its class's in table
-//       order; docs/npc-backpack-re.md); up to the entry's seats (at most kSupportLoadoutMost). No soldiers: the entry's own
+//       order; docs/re/npc-backpack-re.md); up to the entry's seats (at most kSupportLoadoutMost). No soldiers: the entry's own
 //       load (value empty).
 //   a tank: its main gun HE / AP, then up to 4 pylons AP / HE / GLM; a jet: up to 5 pylons AAM_S / AAM_M / AAM_L / AGM /
 //       AGM_L / MK82 / RKT, none = GUNS; rounds from kRoundCounts. Stock: the value empty (the vehicle as it always came).
@@ -21,7 +21,7 @@
 // fields of one row (kind / primary / secondary / backpack; store / rounds; the tank's gun).
 // The ground vehicle and the Depth Crawler (OWN_GROUND / OWN_CRAWLER, ground_loadout.h) have the same seven rows: request,
 // hull, four slots, engine (PartsRowValues and the helpers beside it).
-// The mech (OWN_MECH, docs/feature-2026-11-21-mech-custom.md §2.5): instead of pylons seven rows of one field each, the
+// The mech (OWN_MECH, docs/plans/feature-2026-11-21-mech-custom.md §2.5): instead of pylons seven rows of one field each, the
 // request, the frame, the four weapon slots and the core (mech_loadout.h); left / right step over the values that keep it
 // valid (MechRowValues). A stock mech made explicit starts as MechStartRequest as it comes; add / remove are refused.
 // Crews (阶段 5): a unit whose spec says it brings a crew gets a crew-colour row (SupportCrewColour_<KEY>, support_loadout.h

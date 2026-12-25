@@ -1,4 +1,4 @@
-// The streamed world's terrain blocks at run time (streamworld.h; docs/streamworld-re.md §1.2, §1.3, §9.4, §9.7, §9.8).
+// The streamed world's terrain blocks at run time (streamworld.h; docs/re/streamworld-re.md §1.2, §1.3, §9.4, §9.7, §9.8).
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 //
 // The pool: up to 100 Preload_Fmex placed by the installer's records (pylib/streamworld.py) at their STREAM parking places,
@@ -12,7 +12,7 @@
 //    of 0x11B2870); the leaf's vertices drawn from a copy G of the chunk with a vertex buffer of its own (VbBuild
 //    0x115F970 on the device FieldRender's build ran with), L+0xF8 -> G, the old G freed kRetireFrames later (the render
 //    thread may hold it); the ground's index buffer is the chunk's own (the grid's triangles never change);
-//  - what covers it (streamworld_surface.h; docs/streamworld-re.md section 13): G's meshes are ours: the ground with a splat of
+//  - what covers it (streamworld_surface.h; docs/re/streamworld-re.md section 13): G's meshes are ours: the ground with a splat of
 //    the block's own, then its water, its roads and their paint, each with an index buffer of its own over G's vertices.
 // The pool's last surface::kFarTiles blocks are never planned: their leaves draw the ground past the others on coarse cells
 // (FarTick), their bodies stay parked.
@@ -122,7 +122,7 @@ constexpr std::size_t kChunkSize=0x190,kChunkBox=0x10,kChunkRender=0x30,kRenderL
                       kChunkWorld=0x100,kChunkVb=0x140;
 // A chunk's meshes: a vector at +0x168 (its elements +0x170, their count +0x180) of kMeshSize each: the index buffer's wrapper,
 // the splat grid's cell size, cells a side and corner (model x, z), two flag bytes and the shader's index by the layers a cell
-// blends, the splat's and the layer lists' wrappers (0x10D8A0 makes them out of the FMB; docs/streamworld-re.md section 13).
+// blends, the splat's and the layer lists' wrappers (0x10D8A0 makes them out of the FMB; docs/re/streamworld-re.md section 13).
 constexpr std::size_t kChunkMeshes=0x170,kChunkMeshCount=0x180,kMeshSize=0xA0,kMeshIb=0x08,kMeshCell=0x30,kMeshCells=0x38,
                       kMeshCorner=0x40,kMeshFlags=0x48,kMeshShader=0x4C,kMeshSplat=0x50,kMeshLists=0x78,kWrapper=0x28,kBuffer=0x20;
 constexpr std::uint32_t kFlags4=0x404,kFlags8=0x808,kShader4=3,kShader8=4;   // four / eight layers a cell
@@ -151,7 +151,7 @@ using UmbraPlaceFn=void(__fastcall*)(void*,const float*);
 constexpr unsigned kBulletSystem=0x20B32F0;
 constexpr std::size_t kSystemSentinel=8,kNodeCore=0x10,kBulletCore=0x140,kCorePos=0xB80,kCoreVel=0xB90,kCoreAcc=0xBA0;
 constexpr std::size_t kCoreFlags=0xAF4,kCoreBurst=0x788,kCoreBlast=0xA20;   // blastsound.cpp's: the hit's flags, the radii
-// The round's GameDamageInfo is core+0x730 (docs/drill-re.md §3, docs/decoy-blast-re.md §1.2): +0x50 damage, +0x58 the area
+// The round's GameDamageInfo is core+0x730 (docs/re/drill-re.md §3, docs/re/decoy-blast-re.md §1.2): +0x50 damage, +0x58 the area
 // radius (kCoreBurst), +0x60 the demolition flags (u16): what 0x542860 gets when it bursts (terrain_destruct.cpp's blast).
 constexpr std::size_t kCoreDamage=0x780,kCoreDemolition=0x790;
 constexpr std::size_t kObjectFlags=0x18;          // a scene object's: bit 4 set by 0x118A1B0 (edf41classes.cpp DeleteObject)
@@ -275,7 +275,7 @@ int logs=0;
 
 // Game thread only.
 sw::Origin origin;
-// The room's origin shift (streamworld_origin.h, docs/streamworld-re.md §14). originEpoch: `origin` is this shift's. The room
+// The room's origin shift (streamworld_origin.h, docs/re/streamworld-re.md §14). originEpoch: `origin` is this shift's. The room
 // says where to (NetEnv::Origin: the host's own decision, or what a guest heard); it is done at the start of the next tick.
 std::uint32_t originEpoch=0;
 bool shiftDue=false;
@@ -1112,7 +1112,7 @@ std::uint16_t BuiltAt(const sw::BlockKey& k,double wx,double wz) {
 // A bursting shell landing past the window taken over (FarShellCall kTake): its game round (`bullet`; none for the probe's)
 // deleted before it leaves the Havok world or flies on through where there is no ground, its crater queued for when it would
 // have landed. The host's alone (offline too): a guest deletes its copy, the host's copy of the same round digs it and its
-// event digs here. No damage: nothing is simulated outside the window (docs/streamworld-re.md §11.14).
+// event digs here. No damage: nothing is simulated outside the window (docs/re/streamworld-re.md §11.14).
 void TakeShell(unsigned char* bullet,const sw::Impact& im,float radius,float damage,std::uint16_t flags) noexcept {
     terraindig::Blast b{};
     b.radius=radius;b.damage=damage;b.demolitionFlags=flags;
@@ -1155,7 +1155,7 @@ void AddShells(std::vector<sw::Focus>& foci) noexcept {
     const double tick=ShellTick();
     const sw::Window window=CurrentWindow();
     // While a shift is on its way the other machines are still (or already) in the other origin's window: a round that lands in
-    // either is left to the game (docs/streamworld-re.md §11.14; with one origin for the room every member's window is this one).
+    // either is left to the game (docs/re/streamworld-re.md §11.14; with one origin for the room every member's window is this one).
     sw::Window next=window;
     next.origin.x=shiftDue ? shiftTo.x : room.Where().x;next.origin.z=shiftDue ? shiftTo.z : room.Where().z;
     const auto sys=At<const unsigned char*>(image,kBulletSystem);
@@ -2360,7 +2360,7 @@ void StraightStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) n
     if(!h || PlayerVehicle(h) || (At<std::uint32_t>(h,kHumanFlags)&kRiding)){ProbeStop("straight: the player is gone or aboard something");return;}
     const float* const p=reinterpret_cast<const float*>(h+kPosition);
     // Where the tank left at the start stands in the world, and which way it points: it turns on the spot by itself, as an empty tank
-    // does (docs/streamworld-re.md §14.9), so its place alone does not say whether a shift moved it.
+    // does (docs/re/streamworld-re.md §14.9), so its place alone does not say whether a shift moved it.
     float yaw=NAN;
     const auto tank=[&](double* at) {
         at[0]=at[1]=at[2]=NAN;yaw=NAN;
@@ -2714,7 +2714,7 @@ constexpr ULONGLONG kAwayLegMs[]={14000,30000,20000,1000};   // before each leg
 constexpr const char* kAwayLeg[]={"departure","return","quick out","quick back"};
 // The first two seconds after the long way back: walked each way in turn by its own move stick (sidecar.cpp ProbeWalk), it must get
 // somewhere: no building was put up round it. Not by its controller's velocity (+0x6B0): that is what it carries through the air, the
-// stock's walk clears it on the ground (docs/streamworld-re.md), so a soldier that stood free moved 0.08 m, a tick's worth.
+// stock's walk clears it on the ground (docs/re/streamworld-re.md), so a soldier that stood free moved 0.08 m, a tick's worth.
 constexpr ULONGLONG kNudgeMs=500,kNudges=4;
 void NudgeStep(unsigned char* h,ULONGLONG ms) noexcept {
     const float* const p=reinterpret_cast<const float*>(h+kPosition);
@@ -2807,7 +2807,7 @@ void WinStep() {
     Log("SWWIN hit wave=%d foes=%zu of %zu",probe.waves.n,targets.size(),living.size());
 }
 
-// --- the room's origin (docs/streamworld-re.md §14) ----------------------------------------------------------------------
+// --- the room's origin (docs/re/streamworld-re.md §14) ----------------------------------------------------------------------
 // The host's decision (offline too), from the last tick's field: the room told, done here and on every guest at the start of
 // their next tick. Not on a place (its whole ground is within one box), nor while a probe other than the straight flight runs.
 void DecideShift() noexcept {

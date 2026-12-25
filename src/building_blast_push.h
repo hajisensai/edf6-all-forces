@@ -2,7 +2,7 @@
 // What a blast that breaks a part off a building gives it (pure: tests/building_collapse_motion_test.cpp).
 //
 // The native's own start for a CrashModel's pieces is not a push: 0x13B490 sends every piece of an area hit away from
-// the blast's centre at 20 m/s x a factor of the distance alone, up to 30 m/s (docs/building-collapse-re.md §1.4), be it
+// the blast's centre at 20 m/s x a factor of the distance alone, up to 30 m/s (docs/re/building-collapse-re.md §1.4), be it
 // a brick or a whole storey. A generated building's part is one storey, one piece: a rocket at its foot sent hundreds of
 // tonnes up at 24 m/s. Here the part takes what the explosion model says its faces take (blast_physics_logic.h
 // PushImpulse per m^2 at each spot of a face, the face's own range and slant), summed over the faces turned to the

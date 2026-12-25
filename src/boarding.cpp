@@ -20,7 +20,7 @@
 // Only the local player's rounds, only vehicles of the board-able classes (crew.cpp kClasses) and not the plugin's
 // aircraft without player flight controls or submarine carriers, only the player's side, the friends' and
 // nobody's (an enemy's vehicle takes the round as the stock game has it).
-// Static RE and what is still to be seen in game: docs/boarding-re.md.
+// Static RE and what is still to be seen in game: docs/re/boarding-re.md.
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "step_fresh.h"
 #include "edf_layout.h"
@@ -55,7 +55,7 @@ HitDamageFn nextHitDamage=nullptr;
 
 bool ready=false;
 // The local player's human as the game thread last saw it (BoardingTick), for the hit's test of a round's owner.
-// The bullet batch is not proven to run on the game thread (docs/bullet-pass-re.md §4.1 "M"), PlayerHuman() is.
+// The bullet batch is not proven to run on the game thread (docs/re/bullet-pass-re.md §4.1 "M"), PlayerHuman() is.
 std::atomic<const void*> shooter{nullptr};
 
 // The vehicle the last round asked for. Written by the hit hook, taken by the tick.

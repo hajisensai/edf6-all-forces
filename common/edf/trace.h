@@ -1,6 +1,6 @@
 #pragma once
 // A recording of what a plugin step saw in the real game, frame by frame, for an offline test to replay through the same
-// production code (docs/trace-replay.md). Written by the plugin (src/trace_rec.cpp, ini TraceFile), read by the tests
+// production code (docs/notes/trace-replay.md). Written by the plugin (src/trace_rec.cpp, ini TraceFile), read by the tests
 // (tests/trace_replay.h). The game's memory is recorded as it was at the step's start: each region (an object, an array,
 // a vtable slot) by its address in the game's process, the replay putting it back at that very address so the step's
 // pointers are its own; whatever is not memory the step can read (the listener, a class's name, the plugin's own tables)

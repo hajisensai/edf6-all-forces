@@ -1,5 +1,5 @@
 #pragma once
-// Where a sound goes among the speakers (docs/feature-wt-sound.md): the pure part of jetaudio.cpp's output matrices,
+// Where a sound goes among the speakers (docs/plans/feature-wt-sound.md): the pure part of jetaudio.cpp's output matrices,
 // checked offline by tools/surround_check.cpp. Any layout the mastering voice reports (its channel mask: 2.0, 2.1, quad,
 // 5.1, 7.1, ...): the speakers around the listener get the sound panned between the two either side of it at equal power;
 // a near or wide sound (its spread, 0 a point .. 1 all around) blends toward all of them equally, the power kept; the LFE

@@ -1,7 +1,7 @@
 // The nearest-enemy pick through the team grids (target_grid.h): its hooks on the stock EDF.dll.
 //  - 0x54C506, the pick's walk call (0x54C4B0 -> 0x5E0F20): Query, under the manager's lock, the index built on the
 //    first pick of each step. Only inside an object's update (the slot-5 loops below, the game thread: the only path to
-//    slot 14, docs/havok-mt-re.md) and with the pick's own functor; any other call is the stock walk.
+//    slot 14, docs/re/havok-mt-re.md) and with the pick's own functor; any other call is the stock walk.
 //  - 0x5E0C52 / 0x5E1CD8, the only calls of the set's insert (0x5E2350) and erase (0x5E2A70), both under the lock
 //    (0x5E0B70 / 0x5E1C60): a member in is kept apart this step, a member out is never read again. Anything else
 //    that changes a set (the manager's copy or destruction: 0x5E2950 / 0x5E1AC0) changes its rows or sizes: rebuilt.

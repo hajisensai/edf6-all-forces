@@ -1,6 +1,6 @@
 // EDF4.1 Hector's sway: a hit pushes and tilts the whole upper body about the waist while the feet stay where the walk puts
 // them (src/edf41ai.cpp hooks the game with it, tools/hector_ai_check.cpp checks it offline). No game, no Windows. Read in
-// EDF41.exe, class Hector (docs/edf41-hector-sway.md): the hit 0x220980, the step 0x21F790, the pose 0x21FA10.
+// EDF41.exe, class Hector (docs/notes/edf41-hector-sway.md): the hit 0x220980, the step 0x21F790, the pose 0x21FA10.
 //  - A hit (a = damage / full HP): a bullet (a x 200) throws the body along its impulse at once, tips its up axis and, by where
 //    it lands, turns it; a blast (a x 40 x its radius) gives it a speed away from the blast. Above the waist the tilt goes
 //    with the push, below it against.

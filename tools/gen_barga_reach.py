@@ -1,5 +1,5 @@
 """Writes src/barga_reach.inc, the Balam's (501_FortressRobo) attack tables the impact marker draws from
-(src/barga_aim.h, docs/feature-barga-aim.md): per variant of its attack_list (V515_RETROBALAM, V605_BARGA_CANNON: every
+(src/barga_aim.h, docs/plans/feature-barga-aim.md): per variant of its attack_list (V515_RETROBALAM, V605_BARGA_CANNON: every
 stock 501 vehicle carries one of these two lists), each attack's input mask, flag and the attacks it follows (indexes,
 as the game resolves them: 0x60F570 compares the current attack +0x23AC with them), the limb that strikes and the
 hit sphere's farthest reach: its centre in the model's frame (+Z forward, +X the left hand's side, the ground at y 0)

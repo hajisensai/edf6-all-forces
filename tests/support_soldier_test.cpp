@@ -228,7 +228,7 @@ int main() {
           wcsstr(SupportSoldierFailureText(),L"预载异常") && wcsstr(SupportSoldierFailureText(),L"重启游戏"),
           "preload SEH is a persistent mission-resource fault, not unsupported native profile");
     const int oldMade=made;Check(!SpawnSupportSoldier(poses[0],&one) && made==oldMade,"preload fault does not retry construction");
-    // 2026-11-08 (docs/feature-npc-weapon-tier.md): a soldier given a player weapon gets it in place of its template's
+    // 2026-11-08 (docs/plans/feature-npc-weapon-tier.md): a soldier given a player weapon gets it in place of its template's
     // main one (its stars too), a player's attack coefficient (1) at its SetLevel; every other soldier the stock ones.
     Setup();support_native::arms=true;support_native::loadWeaponNext=&FakeLoad;support_native::coefNext=&FakeCoef;simulateLoad=true;loads=0;
     Check(SupportSoldierArmsReady(),"the weapon hooks in: soldiers can be armed");
@@ -270,7 +270,7 @@ int main() {
      Check(!ApplySupportSoldierResource(poses[4],SupportSoldierResource(SupportWeapon::rifle,false),nullptr,true,&plain,nullptr,packed) &&
            made==madeBefore+1,"the hooks not in: an armed soldier is refused before anything is made");
      Check(!support_native::arming.on,"no arming left behind");}
-    // 2026-11-21 (docs/feature-npc-weapon-tier.md 2.5): a Fencer given a second hand gets it in place of its template's
+    // 2026-11-21 (docs/plans/feature-npc-weapon-tier.md 2.5): a Fencer given a second hand gets it in place of its template's
     // second weapon (the AI shield, WeaponSet 1), its stars too; anything it cannot build: not spawned.
     support_native::arms=true;simulateLoad=true;loads=0;
     {npctier::Arms spear;spear.on=true;spear.id=715;spear.stars[0]=3;

@@ -1,4 +1,4 @@
-"""The online room's mission pack switch (src/room_pack.cpp, docs/pack-switch-re.md §7) against the real game, read as a
+"""The online room's mission pack switch (src/room_pack.cpp, docs/re/pack-switch-re.md §7) against the real game, read as a
 file (EDF.dll never loaded, the game never touched):
 
   - every signature array InstallRoomPack compares is the bytes at its address(es), each array in a Sig table;

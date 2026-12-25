@@ -3,7 +3,7 @@
     mdb_from_legacy(b, map_part=False) -> bytes    the 0x20 model (uncompressed); ValueError on anything not as below
 
 The file layout (header, name table, bones, textures, materials, objects, meshes, buffers, string pools:
-docs/mdb-format.md) is the same in all three games: pylib/mdb.py reads and rewrites every MDB in the Root / Chunk cpks
+docs/notes/mdb-format.md) is the same in all three games: pylib/mdb.py reads and rewrites every MDB in the Root / Chunk cpks
 of EDF4.1 (4385), EDF5 (6477) and EDF6 (18826) byte for byte. EDF.dll only takes {'MDB0', 0x20}: RVA 0x11126C0 passes
 that pair to the generic header check 0x4AFC0, which compares magic and version for equality. What a 0x14 file has to
 change, from every distinct EDF5 / EDF6 pair of the same model (3203) and EDF4.1 / EDF5 pair (1134), 2026-10-10:

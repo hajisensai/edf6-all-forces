@@ -1,5 +1,5 @@
 // The Wing Diver energy probe of the test-only autopilot (tests/autopilot/wdenergy_probe.cpp): her flight energy and
-// what each of her weapons' charge takes from it, read at run time (docs/edf5-weapons-plan.md, EnergyChargeRequire).
+// what each of her weapons' charge takes from it, read at run time (docs/plans/edf5-weapons-plan.md, EnergyChargeRequire).
 #pragma once
 #include <Windows.h>
 

@@ -1,5 +1,5 @@
 // The sorties' geometry without the game (src/jet_sortie.cpp and src/heli.cpp fly them, tools/sortie_check.cpp checks
-// it; docs/plan-2026-10-25-strikes.md §1.2): a sortie's aircraft make one pass at the mark and leave the map.
+// it; docs/plans/plan-2026-10-25-strikes.md §1.2): a sortie's aircraft make one pass at the mark and leave the map.
 //   Line   the pass: level, along the way the aircraft came in, through the mark moved across by where it came in
 //          beside its formation (a formation's aircraft keep their places abreast: three bombers lay three bands)
 //   Lap    a circle round the mark counted as it is flown (the heli's death circle, the gunship's marking lap)

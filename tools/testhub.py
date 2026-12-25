@@ -664,7 +664,7 @@ def plugin_crash_note(game: str) -> str:
 
 def local_dumps_state() -> str:
     """Whether Windows writes crash dumps for EDF6.exe (WER LocalDumps). Only HKLM counts: settings under HKCU are
-    ignored (measured 2026-10-18, docs/feedback-2026-10-18-crash-dump.md). The key existing is enough, with defaults
+    ignored (measured 2026-10-18, docs/feedback/feedback-2026-10-18-crash-dump.md). The key existing is enough, with defaults
     (%LOCALAPPDATA%\\CrashDumps, 10 dumps, mini dump); EDF6.exe's subkey overrides them."""
     try:
         import winreg

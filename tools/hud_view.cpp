@@ -20,7 +20,7 @@
 // against the 1080-line design times the scale, in size and in place; exit code 1 when one is off.
 //
 // Every scene is drawn in each of the HUD's languages (src/hudtext.h): English into DIR, the others into DIR\<language>
-// (zh-CN, zh-TW, ja). The stand-in text is as wide as the game's fonts make it (the game's font chain, docs/hud-re.md
+// (zh-CN, zh-TW, ja). The stand-in text is as wide as the game's fonts make it (the game's font chain, docs/re/hud-re.md
 // §11: a CJK character a full em; Latin half an em in English and Japanese, whose first font is the monospaced New
 // Cezanne, and the Chinese fonts' own advances in Chinese). In each language every scene's text must stay on the
 // screen, and no two of its lines may overlap that do not in English; the layout checks above run in each language too.
@@ -170,7 +170,7 @@ void __fastcall QuadRec(void*,void*,const float* m,const float* rgba,std::int32_
                      rgba[0],rgba[1],rgba[2],rgba[3]);
 }
 int activeTextRenderers=0;
-// The renderer's Core (*(renderer+0x18), docs/world-text-re.md §1): its projection (+0x2F0) and view (+0x330). The stand-in
+// The renderer's Core (*(renderer+0x18), docs/re/world-text-re.md §1): its projection (+0x2F0) and view (+0x330). The stand-in
 // begin leaves the projection zero for "the HUD's orthographic" (the game's begin writes that there); a world line's
 // (hud.cpp DrawWorld) writes the camera's viewProj over it, which the stand-in draw then puts the glyphs' corners through,
 // as the game's vertex shader does. The draw reads the outline from the font begun (as the game's draw does, §1.2).
@@ -848,7 +848,7 @@ void MapScene(const std::wstring& dir,const wchar_t* name,float height,float pit
         a.groups=0x1;b.groups=0x3;b.ways=2;
         const float w1[3]={200.0f,0.0f,520.0f},w2[3]={320.0f,0.0f,600.0f};std::memcpy(b.way[0],w1,12);std::memcpy(b.way[1],w2,12);
     }
-    // The squads (npcai.cpp, docs/npc-ai-design.md §6.1): a recruited one guarding, a free one, a script's (locked, grey),
+    // The squads (npcai.cpp, docs/notes/npc-ai-design.md §6.1): a recruited one guarding, a free one, a script's (locked, grey),
     // one dismissed waiting out its cooldown; their panel on the right.
     const float sq1[3]={-30.0f,0.0f,150.0f},sq2[3]={200.0f,0.0f,250.0f},sq3[3]={-250.0f,0.0f,500.0f};
     cmdUnit(sq1,false,"RANGER x4",Order::guard,guard,true);
@@ -1475,7 +1475,7 @@ bool StockLayoutApart(int width,const ProteusReadout* proteus=nullptr) {
     return apart && rwr.any && block.any && inside;
 }
 
-// The pause menu (docs/hud-re.md §10): the scene now up draws, and the same scene draws nothing while the game is paused.
+// The pause menu (docs/re/hud-re.md §10): the scene now up draws, and the same scene draws nothing while the game is paused.
 bool PausedDrawsNothing(const float* pos,const float* fwd) {
     float vp[16];
     Camera(pos,fwd,1920.0f,1080.0f,vp);
@@ -1538,7 +1538,7 @@ bool SplitVehiclePasses(const float* pos,const float* fwd) {
     return ok;
 }
 
-// The map open over a stock vehicle (docs/hud-re.md §11): the map's layer alone, the very quads and lines the map draws
+// The map open over a stock vehicle (docs/re/hud-re.md §11): the map's layer alone, the very quads and lines the map draws
 // with no vehicle; easing back (the map's view, no readout): nothing; the camera back: the vehicle HUD again.
 bool MapDrawsMapAlone(const float* pos,const float* fwd) {
     struct { std::int32_t x,y,w,h; } viewport{0,0,1920,1080};
@@ -2339,7 +2339,7 @@ int ScreensDrawn(const wchar_t* name,const float* pos,const float* fwd,int width
     return failed;
 }
 
-// A physical cockpit's head-up glass (cockpit_screens.inc HeadUpGlass; docs/feedback-2026-10-21-attitude-indicator.md):
+// A physical cockpit's head-up glass (cockpit_screens.inc HeadUpGlass; docs/feedback/feedback-2026-10-21-attitude-indicator.md):
 // a heli flown nose 3 degrees up and banked 20 degrees right, its glass (an F-16 combiner's size, 0.14 x 0.15 m, 0.8 m
 // ahead along the nose) turned with the body; the scene's camera is level. Through the glass the drawn horizon must lie
 // on the world's: on the view it is level and on the view's middle row (a level camera's horizon), though the glass is

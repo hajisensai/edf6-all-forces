@@ -1,4 +1,4 @@
-// The origin shift probe's pure part (src/streamworld_shift.cpp, docs/streamworld-re.md §9.1): the request the
+// The origin shift probe's pure part (src/streamworld_shift.cpp, docs/re/streamworld-re.md §9.1): the request the
 // autopilot's `probe swshift ...` passes on, the run's schedule (which sample is due), the round trip's sign, and the
 // pass thresholds the analyzer (tests/autopilot/streamworld_shift_analyze.py) applies as well. No game, no Windows:
 // tools/streamworld_shift_check.cpp drives it.
@@ -9,7 +9,7 @@
 #include <cstring>
 
 namespace swshift {
-// The three modes (docs/streamworld-re.md §9.1; each moves the game side with the worlds):
+// The three modes (docs/re/streamworld-re.md §9.1; each moves the game side with the worlds):
 //   A pingpong: +d, then -d, ... (net 0); the worlds' bounds go along with the shift (shiftWorld's own finalize).
 //   B recentre: as A, then the bounds (world +0x4F0 / +0x500) written back to what they were before the shift.
 //   C recentre + rebuild: as B, then every moving body's collision caches dropped (write interface slot 47): the
@@ -129,7 +129,7 @@ inline Tag DueAfter(Tag taken,unsigned ticks,unsigned ms,unsigned waitMs) noexce
     }
 }
 
-// The pass thresholds (docs/streamworld-re.md §9.1; the analyzer has the same numbers).
+// The pass thresholds (docs/re/streamworld-re.md §9.1; the analyzer has the same numbers).
 constexpr float kMostHeightChange=0.05f;   // the tank's height over the ground against its first pre (m)
 constexpr float kMostReturnMiss=0.01f;     // pingpong: the tank's position after an even count against the first pre (m)
 constexpr float kMostRestSpeed=0.05f;      // |vy| at post600 (m/s)
@@ -156,7 +156,7 @@ inline bool Inside(const float* lo,const float* hi,const float* boundLo,const fl
     return true;
 }
 
-// The bodies whose shape is a box in world coordinates (docs/streamworld-re.md §3.1): an xgs InstanceGroup's (a vehicle's, a
+// The bodies whose shape is a box in world coordinates (docs/re/streamworld-re.md §3.1): an xgs InstanceGroup's (a vehicle's, a
 // soldier's, an enemy's: the broadphase box of its parts that are not in the world) stays at the origin, and the game writes
 // the parts' world box into the shape every update (0x109B80 -> 0xDA08E0). shiftWorld adds the offset to the body, the next
 // update to the box as well: twice, and once more each shift. So such a body goes back to where it was, its box moved instead.

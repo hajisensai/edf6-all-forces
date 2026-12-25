@@ -1,4 +1,4 @@
-// The damage statistics page (README 浼ゅ缁熻; damagestats.cpp books the hits, src/damage_stats.h lays the page out),
+// The damage statistics page (docs/manual 浼ゅ缁熻; damagestats.cpp books the hits, src/damage_stats.h lays the page out),
 // drawn over the map in place of its marks while it is shown, worked with the map's pointer: the tabs (by weapon, by
 // enemy, the enemies' attacks, the heals, the timeline), the scope (mine / everyone), a bar chart (or the timeline's
 // columns) whose bar under the pointer has its figures in a box by it, and a click on a bar opening its breakdown on the

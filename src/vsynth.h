@@ -1,4 +1,4 @@
-// vsynth.h: the ground vehicles' sounds made in the plugin (vehsound.cpp plays them through jetaudio.cpp; docs/sound-re.md
+// vsynth.h: the ground vehicles' sounds made in the plugin (vehsound.cpp plays them through jetaudio.cpp; docs/re/sound-re.md
 // §9), kept apart from the game and from XAudio2 so that tools/vsound_check.cpp renders and measures the very same
 // samples offline. Mono float samples at kRate, their peak at 1 (the player's caller scales them).
 //  - Loops are made periodic by construction: their excitation (pulse trains placed modulo the loop, noise tables of the
@@ -532,7 +532,7 @@ inline Wave MissileLaunch() {
     return Normalized(std::move(x),1.0f);
 }
 
-// --- The Sazabi (a 25 m mobile suit: sazabi_sound.cpp plays these, vehmix.h kSzSfx mixes them; docs/sound-re.md §10) ---
+// --- The Sazabi (a 25 m mobile suit: sazabi_sound.cpp plays these, vehmix.h kSzSfx mixes them; docs/re/sound-re.md §10) ---
 // Its sounds are a sci-fi mech's, none of them a recording's stand-in: the beams' zaps (a tone gliding down fast,
 // driven into a soft clip for its buzz) over a crack and a deep tail, the blade's buzz (a sawtooth with a wobble), the
 // thrusters' roar, a heavy machine's footfall (a falling boom, the ground's rumble, the armour's ring). Missiles launch

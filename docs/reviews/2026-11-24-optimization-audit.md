@@ -1,6 +1,6 @@
 # 2026-11-24 全面优化摸底：九路审查原文
 
-九个 reviewer 只读审查（不改文件、不开游戏）的结构化结果，原样整理。结论里标「推测」的未核实；凡 `需实机` 的都要实机验收。计划与排期见 `docs/plan-2026-11-24-optimization.md`。
+九个 reviewer 只读审查（不改文件、不开游戏）的结构化结果，原样整理。结论里标「推测」的未核实；凡 `需实机` 的都要实机验收。计划与排期见 `docs/plans/plan-2026-11-24-optimization.md`。
 
 标记：工作量 S/M/L/XL；**G** = 需实机；**P** = 需升联机协议（全员同版本，旧版拒绝进房）。
 
@@ -88,29 +88,29 @@ EDF6Coop：每帧要做的事都挂在 EOS_Platform_Tick 的 IAT 钩子上（eos
 ### fps-11. 文档里 M/L 未核实点的更新清单（S）
 
 - **问题与证据**：本次补成 H 的：SyncInterval 的来源（见 2d）；0x118DFF0 只有 0x1197B50 一个调用者，0x118DF40 只有 0x11995A6 一个调用者，暂停路径 0x11990CE→0x119953B；输入流水线差一帧（见 2c）；0x77320 收 n（edx）后尾跳 0x7CDC0；0x11009A0 的 3 个调用点；0x12ADB30 的两个调用者。仍是 M 的：0x1230A0 的另一个调用者 0x9D773 所在的 0x9D700，唯一调用者 0x9D50F 位于 0x9D270，而 0x9D270 没有直接调用者（虚函数，vanilla.sqlite 被拒绝访问，没能查 vtable）；0x101BA0 那组 0x1182BC0 的调用节奏；[rdi+9] 由谁置位；鼠标封装字段 +0xC；0x7056CB 等漏列的每帧调用。
-- **方案**：把上面的结论写回 docs/unlimited-fps-re.md 的 §2.2、§2.4、§4.1，再按仓库规则写回 vanilla-code 索引。等 sqlite 能访问后，用 `vanilla.py vtable` / `refs` 补上 0x9D270 和 0x101BA0 的虚函数归属。
+- **方案**：把上面的结论写回 docs/re/unlimited-fps-re.md 的 §2.2、§2.4、§4.1，再按仓库规则写回 vanilla-code 索引。等 sqlite 能访问后，用 `vanilla.py vtable` / `refs` 补上 0x9D270 和 0x101BA0 的虚函数归属。
 - **收益**：阶段 2 的设计不会建在错误前提上，尤其是输入那部分。
 - **风险**：无。
 
 ## 主循环 CPU 热点与多线程（cpu）
 
-现状：委托方给的前提「Havok 开多线程后 stress:30 仍 47.87 ms、stress:100 仍 108 ms」已经过时。这两个数来自 docs/havok-mt-re.md §13 和 PR #331，测的时候 #330 还不是最终版。#330 合入后的最新实测是 stress:30 32.8 ms、stress:100 77.4 ms（PR #330 正文）。其中插件 ThinkHook 每帧 21.4 ms，edf::Readable 每帧 8.5 ms（docs/npc-ai-design.md:100），Havok 约 9 ms/帧（havok-mt-re.md §13）。剩下约 40 ms 是原版自己的时间，至今没有按阶段拆过，仓库和 tmp 里也没有留下 #330 之后的 stress 报告。
+现状：委托方给的前提「Havok 开多线程后 stress:30 仍 47.87 ms、stress:100 仍 108 ms」已经过时。这两个数来自 docs/re/havok-mt-re.md §13 和 PR #331，测的时候 #330 还不是最终版。#330 合入后的最新实测是 stress:30 32.8 ms、stress:100 77.4 ms（PR #330 正文）。其中插件 ThinkHook 每帧 21.4 ms，edf::Readable 每帧 8.5 ms（docs/notes/npc-ai-design.md:100），Havok 约 9 ms/帧（havok-mt-re.md §13）。剩下约 40 ms 是原版自己的时间，至今没有按阶段拆过，仓库和 tmp 里也没有留下 #330 之后的 stress 报告。
 已静态核实的关键事实：
 （1）System::Update 每帧先画一次（0x1198FA4 call 0x11978D0），再步进 n 次（0x1198FD0..0x119972E，0x1199713 inc/cmp r12d/jne）。n 在 0x11A2F76 被夹到 ≤3，所以 stress 下帧时间 ≈ 1 次绘制 + 3 次步进，模拟本身已经变慢。PERF 行没有记步数，「ms/帧」会误导优化方向。
 （2）原版已经有一个 xgs 作业池：0x1191829 _Thrd_hardware_concurrency-1，再由 0x1191845 调 0x65B90 建成，16 线程机器上是 15 个 worker。每个阶段末尾都用 0x65E90（逐 worker ResetEvent+SetEvent）和 0x65F10（逐 worker WaitForSingleObject INFINITE）fork-join 一次 System+0x358 的作业表。但各阶段的对象虚函数循环本身是串行的：ai_update 0x1199120 call [rax+0x38]、pre_update 0x1199250 call [rax+0x20]、object_update call [rax+0x28]。Havok 池在这台机器上只给出 7 个 worker。
 最大瓶颈：仍然是游戏线程单核。可控的大头是插件 ThinkHook 和 Readable，合计约 30 ms/帧；原版 40 ms 是黑箱。
-建议先做：第 1 条，补 perf_report 分区并在当前 main 上重测 stress:30/100 基线。同时并行做第 2 条 Readable 的算法改造，这条风险最低、收益明确。插件 AI 的两阶段并行（第 3 条）等测量确认后再动。原版对象循环并行化和「渲染与模拟流水线化」现在都不建议做（第 9、10 条）。帧步进等待、窗口线程 Sleep(0) 已经修过（docs/frame-pacing-re.md），不要重复。
+建议先做：第 1 条，补 perf_report 分区并在当前 main 上重测 stress:30/100 基线。同时并行做第 2 条 Readable 的算法改造，这条风险最低、收益明确。插件 AI 的两阶段并行（第 3 条）等测量确认后再动。原版对象循环并行化和「渲染与模拟流水线化」现在都不建议做（第 9、10 条）。帧步进等待、窗口线程 Sleep(0) 已经修过（docs/re/frame-pacing-re.md），不要重复。
 
 ### cpu-1. 补测量：perf_report 按「步」归一、识别全部线程角色、细分绘制与帧外时间，并在当前 main 上重测 stress:30/100 基线（S · G）
 
-- **问题与证据**：1) 现有唯一的分区来源是 tools/perf_report.py:33-35 的 PHASES，只覆盖 System::Update 内的 7 段。thread_role（perf_report.py:357-368）只认游戏线程和窗口线程，其余线程一律归为「leaf …」：xgs 作业池的 15 个 worker、Havok 的 7 个 worker、渲染线程、ai::World 线程（docs/aiworld-re.md:7 说崩在 AI 线程）、音频都分不出来，也就判断不了「是游戏线程在等 worker，还是 worker 没活干」。2) PERF 行（src/crew.cpp:866）只记帧时间，不记每帧步数。而 0x11A2F76 cmova 把 n 夹到 3，System::Update 0x1199713-0x119972E 按 n 循环步进，stress 下一帧最多 3 步，帧时间 ≈ 绘制 + n×步进，各阶段的「ms/帧」无法换算成每步成本。3) 'setup: draw 0x11978D0' 是一整块，没拆出 Umbra/镜头 0x118DFF0、作业池冲刷 0x1197A0B→0x1197090、提交。每阶段末尾 0x65F10 里 WaitForSingleObject 的时间混在各阶段里。'outside System::update' 也没按 Application::Update 0x705530 的子调用分桶（unlimited-fps-re.md §2.2 已列出 0x705633..0x7056AE 网络/Steam/EOS、0x7056BA MapMgr、0x7058C7 输入、0x7058B7 HUD；栅栏 0x11A305A→0x111CC20）。4) #330 之后没有任何保存下来的 stress 报告：搜了 main/tmp、各 worktree，都没有 report.md。
-- **方案**：tools/perf_report.py：(a) thread_role 增加识别规则：栈上出现 0x65F10/0x65B0E 等待或池线程入口 0x3E630 的是 xgs 池 worker；出现 0x130FE20（processTaskQueue，havok-mt-re.md §12）的是 Havok worker；出现 0x111CC20 的另一侧或 0x51EC2（frame-pacing-re.md 表）的是渲染线程；出现 0xF3xxx 的 ai::World 函数（0xF3AA0/0xF3E60）的是 AI 线程。(b) PHASES 之外加子阶段：draw 内按 0x118DFF0 / 0x1197090 / 其余拆开；每个阶段里叶子在 0x65F10 的样本单列为「等池」。(c) 帧外样本按 0x705530 的返回地址区间分桶。(d) 每阶段的类按 inclusive 列 top N。src/crew.cpp PerfTick：每 5 s 记录 System+0xCE0（GameFrame）的增量，在 PERF 行补上 steps/frame 和 sim ticks/s。perf_report 用它把各阶段换算成 ms/步。然后在当前 main 上跑 perfrun stress:30、stress:100 各一次作为基线，写进 docs/stress-re.md。
+- **问题与证据**：1) 现有唯一的分区来源是 tools/perf_report.py:33-35 的 PHASES，只覆盖 System::Update 内的 7 段。thread_role（perf_report.py:357-368）只认游戏线程和窗口线程，其余线程一律归为「leaf …」：xgs 作业池的 15 个 worker、Havok 的 7 个 worker、渲染线程、ai::World 线程（docs/re/aiworld-re.md:7 说崩在 AI 线程）、音频都分不出来，也就判断不了「是游戏线程在等 worker，还是 worker 没活干」。2) PERF 行（src/crew.cpp:866）只记帧时间，不记每帧步数。而 0x11A2F76 cmova 把 n 夹到 3，System::Update 0x1199713-0x119972E 按 n 循环步进，stress 下一帧最多 3 步，帧时间 ≈ 绘制 + n×步进，各阶段的「ms/帧」无法换算成每步成本。3) 'setup: draw 0x11978D0' 是一整块，没拆出 Umbra/镜头 0x118DFF0、作业池冲刷 0x1197A0B→0x1197090、提交。每阶段末尾 0x65F10 里 WaitForSingleObject 的时间混在各阶段里。'outside System::update' 也没按 Application::Update 0x705530 的子调用分桶（unlimited-fps-re.md §2.2 已列出 0x705633..0x7056AE 网络/Steam/EOS、0x7056BA MapMgr、0x7058C7 输入、0x7058B7 HUD；栅栏 0x11A305A→0x111CC20）。4) #330 之后没有任何保存下来的 stress 报告：搜了 main/tmp、各 worktree，都没有 report.md。
+- **方案**：tools/perf_report.py：(a) thread_role 增加识别规则：栈上出现 0x65F10/0x65B0E 等待或池线程入口 0x3E630 的是 xgs 池 worker；出现 0x130FE20（processTaskQueue，havok-mt-re.md §12）的是 Havok worker；出现 0x111CC20 的另一侧或 0x51EC2（frame-pacing-re.md 表）的是渲染线程；出现 0xF3xxx 的 ai::World 函数（0xF3AA0/0xF3E60）的是 AI 线程。(b) PHASES 之外加子阶段：draw 内按 0x118DFF0 / 0x1197090 / 其余拆开；每个阶段里叶子在 0x65F10 的样本单列为「等池」。(c) 帧外样本按 0x705530 的返回地址区间分桶。(d) 每阶段的类按 inclusive 列 top N。src/crew.cpp PerfTick：每 5 s 记录 System+0xCE0（GameFrame）的增量，在 PERF 行补上 steps/frame 和 sim ticks/s。perf_report 用它把各阶段换算成 ms/步。然后在当前 main 上跑 perfrun stress:30、stress:100 各一次作为基线，写进 docs/re/stress-re.md。
 - **收益**：本身不提速，但它决定后面所有条目的取舍：拆出原版约 40 ms/帧（stress:100：77.4 − 21.4 ThinkHook − 8.5 Readable − 约 9 Havok）具体在哪个阶段、哪个类。还能看出作业池 worker 是否在干活、游戏线程等池的时间有多少。
 - **风险**：低。只改测量工具和 Debug 日志。PERF 行格式变了要同步 perf_report 的 PERF 正则（perf_report.py:38-39），否则旧日志解析会断。
 
 ### cpu-2. edf::Readable 每帧 8.5 ms（stress:100）：对游戏自己列表交来的对象改用「本步存活集合」判定，不再逐页问 QueryWorkingSetEx（M · G）
 
-- **问题与证据**：docs/npc-ai-design.md:100：stress:100 采样 Readable 每帧 8.5 ms，PERF MEM 每帧约 8.7 万次询问、1.05 万次工作集调用，共 5.7 ms。实现见 common/memory.cpp:133-161：页缓存是 thread_local，按 GetTickCount64 失效；缓存未命中时调 K32QueryWorkingSetEx。npc-ai-design.md:98 已评估过「加长缓存窗口」并否决（会降低安全性）。之后两轮都是「调用处少问」，治标。另外，页可读不等于对象存活：对象释放后页仍被映射时，Readable 照样返回真，所以它对已释放对象本来就不提供保证。它实际的作用只有一个：在 __try/Fault 之外，或者为了少抛几次 AV，省掉异常的开销。
+- **问题与证据**：docs/notes/npc-ai-design.md:100：stress:100 采样 Readable 每帧 8.5 ms，PERF MEM 每帧约 8.7 万次询问、1.05 万次工作集调用，共 5.7 ms。实现见 common/memory.cpp:133-161：页缓存是 thread_local，按 GetTickCount64 失效；缓存未命中时调 K32QueryWorkingSetEx。npc-ai-design.md:98 已评估过「加长缓存窗口」并否决（会降低安全性）。之后两轮都是「调用处少问」，治标。另外，页可读不等于对象存活：对象释放后页仍被映射时，Readable 照样返回真，所以它对已释放对象本来就不提供保证。它实际的作用只有一个：在 __try/Fault 之外，或者为了少抛几次 AV，省掉异常的开销。
 - **方案**：在 Gather 遍历 TeamManager 时（npcai.cpp:528 附近的帧列表，IndexWorld 写在 __finally 里），顺手把本步所有存活对象的指针放进一张开放寻址哈希集合，复用 common/edf/hash_index.h。凡是「来自游戏对象列表的对象指针」，判断是否可用都改成查这张集合，O(1)，没有系统调用。Readable 只保留给对象内部的二级裸指针（武器表、WeaponSet entry 等），这些继续用 PrefetchReadableSpans 批量问。逐处核对：凡是把 Readable 当「对象还活着」用的地方，用集合判定反而更正确，因为集合按本步列表建，已释放的对象不会在里面。
 - **收益**：按已测的 8.5 ms/帧估，预计 stress:100 省 5–8 ms/帧，约 7–10%（推测：剩下的二级指针询问量还没拆分）。60 fps 场景下几乎为 0。
 - **风险**：中。对象删除发生在本步 Gather 之后、同一步内被引用时，集合答「活」而对象已经死了。必须核对删除时机：原版的对象删除是否只在阶段边界发生（推测是，未核实）。所有 Readable 调用点都要逐一归类，不能整体替换。
@@ -132,7 +132,7 @@ EDF6Coop：每帧要做的事都挂在 EOS_Platform_Tick 的 IAT 钩子上（eos
 
 ### cpu-5. 按类定位原版 ai_update / object_update 的热点，先找算法问题（O(n²) 搜索、重复查询），用钩子修，而不是并行化（M · G）
 
-- **问题与证据**：stress:100 下原版自己约 40 ms/帧没有拆分（见摘要的算术）。这几段都是对象列表上串行的虚函数调用：ai_update 遍历 [System+0x488]、槽 0x38（0x1199102-0x119913B）；pre_update 遍历 [System+0x468]、槽 0x20（0x1199237-0x119926B）；object_update 槽 0x28（0x119940D）；camera_update；外加 [System+0xCC0] 列表的槽 0x30（0x11991BE-0x11991F5）。perf_report 的 phases() 已经能按 vtable 类给出「阶段 > 类」的占比（perf_report.py:370-413），但从来没有对 #330 之后的 stress 跑过。docs/stress-re.md 只记了插件和 Havok 的占比。蚂蚁（1000+ 只）的 Think 是否有随敌我数量平方增长的目标搜索，未知。
+- **问题与证据**：stress:100 下原版自己约 40 ms/帧没有拆分（见摘要的算术）。这几段都是对象列表上串行的虚函数调用：ai_update 遍历 [System+0x488]、槽 0x38（0x1199102-0x119913B）；pre_update 遍历 [System+0x468]、槽 0x20（0x1199237-0x119926B）；object_update 槽 0x28（0x119940D）；camera_update；外加 [System+0xCC0] 列表的槽 0x30（0x11991BE-0x11991F5）。perf_report 的 phases() 已经能按 vtable 类给出「阶段 > 类」的占比（perf_report.py:370-413），但从来没有对 #330 之后的 stress 跑过。docs/re/stress-re.md 只记了插件和 Havok 的占比。蚂蚁（1000+ 只）的 Think 是否有随敌我数量平方增长的目标搜索，未知。
 - **方案**：拿第 1 条的报告，取原版每步 self 时间前 5 的函数，用 vanilla-code（vanilla.py c/refs）逐个读。如果是对全体对象的线性扫描（选目标、避让、群聚），按插件 npc_grid 的做法，用钩子换成网格查询，答案必须与原版逐项相同，并配离线比对检查。是纯数学且只写自身的，再考虑放进第 4 条的池。新发现写回 vanilla-code 并提交（按用户要求）。
 - **收益**：未知，取决于测量。如果原版蚂蚁或士兵的选目标是 O(n·m)，在 3000+ 敌人、2000+ 友军的规模下可能有十几 ms 级的收益（推测）。
 - **风险**：中。改原版逻辑必须证明逐项等价，否则联机两端行为会和原版不一致。
@@ -185,7 +185,7 @@ EDF6Coop：每帧要做的事都挂在 EOS_Platform_Tick 的 IAT 钩子上（eos
 
 ## 插件旧功能的每帧开销与可维护性（mod）
 
-现状：两个插件的热点在 11-07/08 已经修过一轮：enemy_points 让各侧敌人每帧只抄一份给炮手用，npc_grid 每帧建网格，WatchTarget 观测和询问分开，Readable 改成页缓存，日志改成异步双缓冲。但 docs/stress-re.md 里「插件 ThinkHook 占游戏线程 60%」是修复前的数据，修复后插件实际占多少一直没测过（已核实：文档和 11-08 之后的提交里都没有新的剖析数据）。所以第一件事是重新压测，拿到真实占比，不要凭旧数据决定要不要上多线程。
+现状：两个插件的热点在 11-07/08 已经修过一轮：enemy_points 让各侧敌人每帧只抄一份给炮手用，npc_grid 每帧建网格，WatchTarget 观测和询问分开，Readable 改成页缓存，日志改成异步双缓冲。但 docs/re/stress-re.md 里「插件 ThinkHook 占游戏线程 60%」是修复前的数据，修复后插件实际占多少一直没测过（已核实：文档和 11-08 之后的提交里都没有新的剖析数据）。所以第一件事是重新压测，拿到真实占比，不要凭旧数据决定要不要上多线程。
 
 静态能确认的最大问题（都已核实）：
 （1）改 ini 后的重载在游戏线程上同步跑：124KB 的 ini 一次重载要调 455 次以上 GetPrivateProfile，外加按支援单位循环读的若干轮，每秒还在游戏线程上查一次文件时间；
@@ -196,8 +196,8 @@ EDF6Coop：每帧要做的事都挂在 EOS_Platform_Tick 的 IAT 钩子上（eos
 
 ### mod-1. 1. 实机复测：插件在修复后占游戏线程多少（其余各条按这个排先后）（S · G）
 
-- **问题与证据**：docs/stress-re.md:22-30 记的是 2026-11-07 的数据：stress:10/30 时插件 ThinkHook 占游戏线程 63%/60%，其中 WastedFire 58%/52%。之后合进了一批优化（git log：b8925d95 炮手共用每帧敌方点表，2bd0ae49/24a63dd6 npcai 改查每帧网格，ccec249e WatchTarget 观测与询问分开，common/memory.cpp:7-28 的页缓存），但修复后插件的占比在文档和提交里都没有新数据（已核实）。docs/havok-mt-re.md §13 只说明 stress:30 开 Havok 多线程后是 47.87 ms，其中 havok 约 5 ms，剩下约 43 ms 是谁的没有拆。
-- **方案**：按 CLAUDE.md 先排队拿游戏（gamequeue hold），用 tools/perfrun.py 在当前 origin/main 上跑 stress:10/30/100，Debug=1。在 perf_report 的「Plugin functions」里记下 ThinkHook、WastedFire、PickTarget、GunnerVisit、Readable（含 PERF MEM 行的 asks/wsCalls/VirtualQuery 每帧开销，crew.cpp:857-882），以及 heli 的 ForEachEnemy 和 CastRay 各占多少，写进 docs/stress-re.md 新开一节。
+- **问题与证据**：docs/re/stress-re.md:22-30 记的是 2026-11-07 的数据：stress:10/30 时插件 ThinkHook 占游戏线程 63%/60%，其中 WastedFire 58%/52%。之后合进了一批优化（git log：b8925d95 炮手共用每帧敌方点表，2bd0ae49/24a63dd6 npcai 改查每帧网格，ccec249e WatchTarget 观测与询问分开，common/memory.cpp:7-28 的页缓存），但修复后插件的占比在文档和提交里都没有新数据（已核实）。docs/re/havok-mt-re.md §13 只说明 stress:30 开 Havok 多线程后是 47.87 ms，其中 havok 约 5 ms，剩下约 43 ms 是谁的没有拆。
+- **方案**：按 CLAUDE.md 先排队拿游戏（gamequeue hold），用 tools/perfrun.py 在当前 origin/main 上跑 stress:10/30/100，Debug=1。在 perf_report 的「Plugin functions」里记下 ThinkHook、WastedFire、PickTarget、GunnerVisit、Readable（含 PERF MEM 行的 asks/wsCalls/VirtualQuery 每帧开销，crew.cpp:857-882），以及 heli 的 ForEachEnemy 和 CastRay 各占多少，写进 docs/re/stress-re.md 新开一节。
 - **收益**：决定第 3、10、12 条值不值得做：如果插件已经降到 10% 以下，多线程 AI 就不必做。
 - **风险**：只测不改。注意多个会话共用游戏目录，看结果前先核对 DLL 的 sha256
 
@@ -277,7 +277,7 @@ EDF6Coop：每帧要做的事都挂在 EOS_Platform_Tick 的 IAT 钩子上（eos
 
 ### mod-12. 12. （有条件）NPC 士兵 AI 的决策放到工作线程，并行处理（XL · G）
 
-- **问题与证据**：推测项。只有当第 1 条复测显示 ThinkHook 仍占游戏线程大头时才值得做（修复前是 60%，docs/stress-re.md:30；stress:30 时游戏线程单核跑满、GPU 只用 3%）。现在 Gather 已经每帧把敌人和友军抄成快照、建好网格（npcai.cpp:522-560），选目标是 npc_logic.h 里的纯函数。但 wastedfire.cpp 的 shooterMemo/TargetMemo/plans 都是没有加锁的全局 memo（wastedfire.cpp:380-400、436-449），HoldFire 内部还会发射线，这些都不能直接在别的线程上跑。
+- **问题与证据**：推测项。只有当第 1 条复测显示 ThinkHook 仍占游戏线程大头时才值得做（修复前是 60%，docs/re/stress-re.md:30；stress:30 时游戏线程单核跑满、GPU 只用 3%）。现在 Gather 已经每帧把敌人和友军抄成快照、建好网格（npcai.cpp:522-560），选目标是 npc_logic.h 里的纯函数。但 wastedfire.cpp 的 shooterMemo/TargetMemo/plans 都是没有加锁的全局 memo（wastedfire.cpp:380-400、436-449），HoldFire 内部还会发射线，这些都不能直接在别的线程上跑。
 - **方案**：分三段：游戏线程上建快照（Gather，再加上 WastedFire 需要的目标窗口和运动观测）；工作池按士兵分片，只读快照、只算决策（选目标、移动目标），射线请求先排进队列；回到游戏线程统一执行射线和写游戏对象。线程池用插件自己的固定线程，不要借 Havok 的 worker。
 - **收益**：推测：若 AI 决策仍占游戏线程约 40% 以上，8 核机器上能把这部分降到原来的 1/3 到 1/4
 - **风险**：高：离开游戏线程读游戏内存、memo 的线程安全、决策晚一帧生效带来的行为差异。必须先完成第 3 条，并且把决策做成纯函数加离线等价检查
@@ -296,7 +296,7 @@ EDF6Coop：每帧要做的事都挂在 EOS_Platform_Tick 的 IAT 钩子上（eos
 
 ### net-1. 先补房主侧联机性能数据：按通道统计消息数、字节数和每帧世界遍历次数（S · G）
 
-- **问题与证据**：docs/feedback-2026-10-30-online-lag-support.md 第 24-31 行写明手上只有客机日志，「房主侧的卡顿还没有实测，不能下结论说已经修好」。现有的 PERF NET（src/support_net.cpp:159-162、542）只记支援 tick 的总耗时、收到的消息数和通道帧数，不分通道，也不记字节数和 ResolveNetRefs 触发了几次世界遍历。tools/perfrun.py 和 tools/perf_report.py 里 grep 不到 net 或 coop 字样，这两个工具不覆盖联机。
+- **问题与证据**：docs/feedback/feedback-2026-10-30-online-lag-support.md 第 24-31 行写明手上只有客机日志，「房主侧的卡顿还没有实测，不能下结论说已经修好」。现有的 PERF NET（src/support_net.cpp:159-162、542）只记支援 tick 的总耗时、收到的消息数和通道帧数，不分通道，也不记字节数和 ResolveNetRefs 触发了几次世界遍历。tools/perfrun.py 和 tools/perf_report.py 里 grep 不到 net 或 coop 字样，这两个工具不覆盖联机。
 - **方案**：plugin_net::Receive / Broadcast / Send（src/plugin_net.cpp:110-142）按 Channel.name 累加收发条数和字节数。net_object_resolve.cpp 的 WalkWorld（:144）累加每帧的遍历次数和耗时。这些都并入 PERF NET 那一行（每 5 秒一行）。perf_report.py 增加解析 PERF NET 和 EDF6Coop 的 STATS 行。
 - **收益**：后面各项的收益能拿到实测基线。现在除 10-30 那次以外都只能按代码推算。
 - **风险**：只加 Debug=1 时的日志，行为不变。
@@ -317,7 +317,7 @@ EDF6Coop：每帧要做的事都挂在 EOS_Platform_Tick 的 IAT 钩子上（eos
 
 ### net-4. 插件联机节奏建在 GetTickCount64（约 15.6 ms 粒度）上：33 ms 和 50 ms 的采样实际被拉长（S · G）
 
-- **问题与证据**：crew.cpp:88 的 GameMs 和 :93 的 WallMs 都基于 GetTickCount64。enemy_control_net.cpp:27 的 kSampleMs=33、:326 的 now=GetTickCount64()，以及 gravity_net_protocol.h:35 的 kHoldGapMs=50（GameMs），判定都是 now-sent>=gap。GetTickCount64 只以约 15.6 ms 步进，而且不受 timeBeginPeriod 影响。60 fps 下隔两帧的差值是 31 或 32 ms，小于 33，要等第三帧（约 50 ms）。按算术推导（推测，没有日志实测）：怪物操控姿态从标称 30 Hz 掉到约 20 Hz，重力枪持握从 20 Hz 掉到约 15 Hz，而且间隔抖动。support_net.cpp:484 的 if(lastTick==now)return; 也用 GetTickCount64 去重。等不限帧率的阶段 2 上了，渲染帧和模拟 tick 分开，这种按墙钟毫秒去重的写法会在 n=0 帧上多跑或漏跑（docs/unlimited-fps-re.md §4.4、阶段 6 未做）。
+- **问题与证据**：crew.cpp:88 的 GameMs 和 :93 的 WallMs 都基于 GetTickCount64。enemy_control_net.cpp:27 的 kSampleMs=33、:326 的 now=GetTickCount64()，以及 gravity_net_protocol.h:35 的 kHoldGapMs=50（GameMs），判定都是 now-sent>=gap。GetTickCount64 只以约 15.6 ms 步进，而且不受 timeBeginPeriod 影响。60 fps 下隔两帧的差值是 31 或 32 ms，小于 33，要等第三帧（约 50 ms）。按算术推导（推测，没有日志实测）：怪物操控姿态从标称 30 Hz 掉到约 20 Hz，重力枪持握从 20 Hz 掉到约 15 Hz，而且间隔抖动。support_net.cpp:484 的 if(lastTick==now)return; 也用 GetTickCount64 去重。等不限帧率的阶段 2 上了，渲染帧和模拟 tick 分开，这种按墙钟毫秒去重的写法会在 n=0 帧上多跑或漏跑（docs/re/unlimited-fps-re.md §4.4、阶段 6 未做）。
 - **方案**：联机节奏改用 QPC 单调毫秒（或者直接按模拟 tick 计数）。support_net 的去重改为每个模拟 tick 跑一次（GameFrame，即 System+0xCE0 逻辑帧）。采样间隔用 tick 数表示（30 Hz 就是每 2 个 60 Hz tick）。这一项和不限帧率阶段 2 的「节奏守卫」一起挂接。
 - **收益**：姿态和持握发送频率回到设计值（按推导大约 +50% 和 +33% 的更新率），间隔更均匀。不限帧率之后联机节奏也不受帧率影响。
 - **风险**：发送频率真的提高会增加带宽（这几条通道每条都小于 1 KB，可接受），要配合第 1 项的计数确认。
@@ -362,7 +362,7 @@ EDF6Coop：每帧要做的事都挂在 EOS_Platform_Tick 的 IAT 钩子上（eos
 
 ### net-10. Havok 多线程已经默认开，但联机分歧没做对比（M · G）
 
-- **问题与证据**：docs/havok-mt-re.md:232 写明「联机对比与音效逐项对比还没做」，:287 说 hknp 多线程求解是否和单线程逐位一致没有验证，房主和客人各算各的物理对象可能比原版分歧更大，:310 再次列为未做。原版物理对象本来就是各机自算（D:/APP/edf6_directnet/docs/netcode-rewrite-plan.md §1），多线程可能放大尸体、碎片、集装箱、载具位置的不一致。
+- **问题与证据**：docs/re/havok-mt-re.md:232 写明「联机对比与音效逐项对比还没做」，:287 说 hknp 多线程求解是否和单线程逐位一致没有验证，房主和客人各算各的物理对象可能比原版分歧更大，:310 再次列为未做。原版物理对象本来就是各机自算（D:/APP/edf6_directnet/docs/netcode-rewrite-plan.md §1），多线程可能放大尸体、碎片、集装箱、载具位置的不一致。
 - **方案**：两台机器分别做「一开一关」和「都开」对比：同一关同一路线，记录关键物理对象坐标的偏差。如果确认分歧明显放大，再决定是要求房间内统一设置（作为房间公告参数），还是把物理对象纳入同步，不默认把它当成没问题。
 - **收益**：消除一项「性能优化反过来伤害联机一致性」的未知风险。
 - **风险**：需要两台机器，并且要遵守实机测试铁律。
@@ -493,7 +493,7 @@ AutoTurret 日志在游戏线程上同步写盘、不轮转（本机已有 70.9 
 
 ### latency-2. perfrun 加显示端测量：PresentMon 帧节奏 + 插件内输入到 Present 的延迟打点（M · G）
 
-- **问题与证据**：已验证：现有性能数据只有游戏线程的帧间隔。src/crew.cpp:866 的 PERF 行，以及 docs/frame-pacing-re.md 实测表里的「超过 20 ms 的帧 / 每 5 s 最差帧」，都是主循环秒表 0x66D00 的值；tools/perfrun.py 和 perf_report.py 里没有 Present、PresentMon 或 ETW。
+- **问题与证据**：已验证：现有性能数据只有游戏线程的帧间隔。src/crew.cpp:866 的 PERF 行，以及 docs/re/frame-pacing-re.md 实测表里的「超过 20 ms 的帧 / 每 5 s 最差帧」，都是主循环秒表 0x66D00 的值；tools/perfrun.py 和 perf_report.py 里没有 Present、PresentMon 或 ETW。
 真正呈现在渲染线程 0x1118B45，之后还要排 DXGI 队列和 DWM。所以「顿挫已消除」只在游戏线程这一侧成立，显示端的重复帧、拍频、DWM 多出的那一帧都从来没测过。本清单其他条目的收益也都无法验收。
 - **方案**：(a) perfrun 场景里同时跑 PresentMon（只记本进程），报告 MsBetweenDisplayChange 分布、重复帧/丢帧数、MsUntilDisplayed、PresentMode（看是 Composed:Copy 还是 Hardware: Independent Flip）。
 (b) 插件 Debug=1 时打两个 QPC 点：0x1182A10 被调用时（原始输入采样），以及渲染线程执行到 0x1118AF0 时（可以在环里自己的位置插一条打点命令，或者用 Present 返回后的读数）。按帧号配对，算采样到 Present 的时间和 tick 数。
@@ -513,9 +513,9 @@ unlimited-fps-re.md §2.4（H）说步进读的是封装字节，并且是在下
 ### latency-4. 更正 SyncInterval 的来源，并把「限制排队帧数」定为不限帧率阶段 2 的前置条件（S）
 
 - **问题与证据**：已验证：0x11A306B 每帧把 [main+0xC] 减 1（到负数夹回 0）；0x11A3074 处 n>1 时置 8；0x11A3095 cmp [main+0xC],esi(0) / sete dl，然后 0x111D890(rcx=0x2136FF0, edx=dl) 把 {renderer, dl} 打包塞进渲染环（0x111D8F0），渲染线程 0x1118B41 取出放进 edx，0x1118B45 调 Present(edx, 0)。
-所以 SyncInterval 写死为「平时 1、追帧后 8 帧为 0」，游戏没有垂直同步设置。docs/unlimited-fps-re.md §4.1 写的「SyncInterval 由游戏设置决定（来源未查，M）」不对。
+所以 SyncInterval 写死为「平时 1、追帧后 8 帧为 0」，游戏没有垂直同步设置。docs/re/unlimited-fps-re.md §4.1 写的「SyncInterval 由游戏设置决定（来源未查，M）」不对。
 推论：开 FrameRateCap 后，产帧率一旦高于刷新率，SyncInterval=1 加默认 3 帧的队列会让 Present 一直阻塞在队列满的状态，延迟多 2–3 个刷新周期。这正好抵消高帧率想要的低延迟。另外 n 的语义在帧门下变了（n=0 帧），[main+0xC] 的追帧判断也要按 tick 重新核对。
-- **方案**：(1) 改 docs/unlimited-fps-re.md §4.1 和 frame_rate_logic.h:20 的注释：SyncInterval 由 0x11A3098 的 sete 决定，不是设置项。
+- **方案**：(1) 改 docs/re/unlimited-fps-re.md §4.1 和 frame_rate_logic.h:20 的注释：SyncInterval 由 0x11A3098 的 sete 决定，不是设置项。
 (2) 阶段 2 的设计里写明：FrameRateCap≠0 时必须同时生效第 1 条（MaxFrameLatency=1）。有 VRR 时，用第 5 条的翻转模型加 ALLOW_TEARING，把上限设在刷新率减 3 附近。
 (3) 若要提供关垂直同步，就改 0x11A3095..0x11A3098 处传给 0x111D890 的 dl，不去动渲染线程。
 - **收益**：防止阶段 2 上线后高帧率反而多出 33–50 ms 延迟，也让文档结论正确。文档部分零风险。
@@ -583,7 +583,7 @@ frame-pacing-re.md 测的「每 5 s 最差 18.3 ms」是游戏线程秒表，看
 
 ### gpu-1. 渲染栅栏 0x111CC20 是 Sleep(0) 忙等，改成真等待（S · G）
 
-- **问题与证据**：已验证（汇编）：主循环每帧 0x11A305A call 0x111CC20，加载 / WaitPreload 等另有约 40 处调用。0x111CC20 先录一条信号命令并发布（0x111CC52..0x111CCB2），再进循环：0x111CD49 call 0x50E00，即 WaitForSingleObject(h, 0)（0x50E07 xor edx,edx；IAT 0x17556F8）；0x111CCE8 秒表超过 1.0 s（常量 0x1C36994=1.0）才 PeekMessage/Translate/Dispatch；0x111CD3B call [Sleep] 的参数 ecx=0。也就是零超时轮询加 Sleep(0)，游戏线程等渲染线程的整段时间都占满一个核，还和渲染线程、Umbra 的 4 个线程、Havok worker 抢核（SMT 兄弟核）。docs/frame-pacing-re.md:99「主要是 WaitForSingleObject 真等待，不空转」与汇编矛盾：采样落在 WaitForSingleObject 里，是因为它每圈都进一次内核。另外每次调用都新建 / 关闭一个 auto-reset 事件（0x50D10→0x50CD0 CreateEventW，0x50D70 关闭）。
+- **问题与证据**：已验证（汇编）：主循环每帧 0x11A305A call 0x111CC20，加载 / WaitPreload 等另有约 40 处调用。0x111CC20 先录一条信号命令并发布（0x111CC52..0x111CCB2），再进循环：0x111CD49 call 0x50E00，即 WaitForSingleObject(h, 0)（0x50E07 xor edx,edx；IAT 0x17556F8）；0x111CCE8 秒表超过 1.0 s（常量 0x1C36994=1.0）才 PeekMessage/Translate/Dispatch；0x111CD3B call [Sleep] 的参数 ecx=0。也就是零超时轮询加 Sleep(0)，游戏线程等渲染线程的整段时间都占满一个核，还和渲染线程、Umbra 的 4 个线程、Havok worker 抢核（SMT 兄弟核）。docs/re/frame-pacing-re.md:99「主要是 WaitForSingleObject 真等待，不空转」与汇编矛盾：采样落在 WaitForSingleObject 里，是因为它每圈都进一次内核。另外每次调用都新建 / 关闭一个 auto-reset 事件（0x50D10→0x50CD0 CreateEventW，0x50D70 关闭）。
 - **方案**：把 0x111CD49 的 E8 call 0x50E00 改指向近处小桩：对同一个句柄（[rcx]）做 WaitForSingleObject(h, 1000)，返回值语义不变（0 → al=1）。这样事件一到立即醒，1 s 后照原样走消息泵分支。只验 0x111CCC4..0x111CD50 的签名（含 0x50E00 的 19 字节），不符就记一行 REFUSED、不改。frame_pacing.cpp 已有 AllocateNearCode/unwind 的套路，可以复用。同时更正 frame-pacing-re.md:99。
 - **收益**：省掉游戏线程等渲染期间的空转 CPU（推测：轻场景每帧占数毫秒，不限帧率、渲染受限时接近一整核），也减少对渲染线程和 Umbra 线程的抢占。帧率本身不一定变，收益主要在笔记本功耗 / 温度墙和 SMT 争用。frame-pacing 的同类改法曾把进程 CPU 从 110 s 降到 36 s / 75 s，这一处要用 perfrun A/B 实测。
 - **风险**：低。等待对象是本次调用私有的事件，语义不变。调用点签名要和第三方 120fps 包、EDF6Coop 的改动核对冲突。游戏线程本身不拥有窗口（窗口线程在 0x1184460），1 s 后消息泵改为每秒一次，属于推测无影响。
@@ -660,7 +660,7 @@ frame-pacing-re.md 测的「每 5 s 最差 18.3 ms」是游戏线程秒表，看
 
 ### mem-1. 插件每个任务无条件预载全部呼叫资源，改为按需异步加载或按房间实际可呼叫的并集加载（L · G · P）
 
-- **问题与证据**：已验证：MissionStart（src/mission.cpp:183-203）每个任务都调用 PreloadJets / PreloadPlayerJets / PreloadSub / PreloadLaser / PreloadSupportVehicles / PreloadAirdrop / PreloadSupportSoldiers 等。jet_spawn.cpp:563-612 对 kBodies（38 种，src/jet_internal.h:120 起）里所有已安装机体都调用 0x7A3780(mgr,sgo,2,-1)，排除的只有敌方 / Primer 四种，同时预载这些机体的武器。:609 只要装了 EDF6VC_DN_DREADNOUGHT.MRAB 就预载无畏舰的炮台弹药；subcarrier.cpp:1209-1215 只要文件在就预载潜艇母舰（EDF6VC_SUB.MRAB 47 MB）；playerjet.cpp:1891 在 twins 开启时全部预载。是否预载只看文件在不在、ini 开没开，不看本任务、本房间是否有人装备了对应呼叫。实测：M001 日志（EDF6VehicleCrew.log 第 135342-135400 行）中 JET preload 的每一项都是 =1，dreadnought rounds 111，SUB carrier=1。从 mission start entered 到 mission start，提交从 1513 MB 涨到 2328 MB，但这一段同时包含原版加载线程的异步加载，不能全算在插件头上。memory 记录的 RM015 是原版 4.7 GB、插件加 TerrainShare 5.3 GB（10-08 测量），之后预载集合又加了无畏舰、XM、C-130 等。按 SGO 引用汇总，这批常驻飞机档案在盘上约 162 MB，贴图另见下一条。已有可行性证据：任务中途调用 0x7A3780 仍会被加载线程处理（docs/feedback-2026-10-19-mapui.md:41）；debug_spawn 已在用「loading on demand … once the game reports it loaded」（日志第 120889 行起），完成检查用 0x7A3600（docs/feature-npc-weapon-tier.md:52）。
+- **问题与证据**：已验证：MissionStart（src/mission.cpp:183-203）每个任务都调用 PreloadJets / PreloadPlayerJets / PreloadSub / PreloadLaser / PreloadSupportVehicles / PreloadAirdrop / PreloadSupportSoldiers 等。jet_spawn.cpp:563-612 对 kBodies（38 种，src/jet_internal.h:120 起）里所有已安装机体都调用 0x7A3780(mgr,sgo,2,-1)，排除的只有敌方 / Primer 四种，同时预载这些机体的武器。:609 只要装了 EDF6VC_DN_DREADNOUGHT.MRAB 就预载无畏舰的炮台弹药；subcarrier.cpp:1209-1215 只要文件在就预载潜艇母舰（EDF6VC_SUB.MRAB 47 MB）；playerjet.cpp:1891 在 twins 开启时全部预载。是否预载只看文件在不在、ini 开没开，不看本任务、本房间是否有人装备了对应呼叫。实测：M001 日志（EDF6VehicleCrew.log 第 135342-135400 行）中 JET preload 的每一项都是 =1，dreadnought rounds 111，SUB carrier=1。从 mission start entered 到 mission start，提交从 1513 MB 涨到 2328 MB，但这一段同时包含原版加载线程的异步加载，不能全算在插件头上。memory 记录的 RM015 是原版 4.7 GB、插件加 TerrainShare 5.3 GB（10-08 测量），之后预载集合又加了无畏舰、XM、C-130 等。按 SGO 引用汇总，这批常驻飞机档案在盘上约 162 MB，贴图另见下一条。已有可行性证据：任务中途调用 0x7A3780 仍会被加载线程处理（docs/feedback/feedback-2026-10-19-mapui.md:41）；debug_spawn 已在用「loading on demand … once the game reports it loaded」（日志第 120889 行起），完成检查用 0x7A3600（docs/plans/feature-npc-weapon-tier.md:52）。
 - **方案**：第一步（S）：在 MissionStart 里给上述 Preload* 加一个仅供开发用的总开关（ini 或 autopilot 参数），用 tests/autopilot drive.py 跑 RM015 / M001 做 A/B，比较 MEMORY the map in 一行的提交和工作集，量出插件预载的真实成本。第二步（L）：把飞机、弹药、潜艇、激光等呼叫的资源改为呼叫时排队 0x7A3780，再用 0x7A3600 查完成，就绪后才生成（呼叫本身有飞抵延迟，可以掩盖加载时间）。武器 SGO 要和机体一起排队，避免再出现「发射时建武器卡 1.6 s」（jet_spawn.cpp:588 的注释）。联机时每台机器收到呼叫后各自加载，沿用 NpcArmsLoaded / PrepareRangeEnemy 那套「各端就绪才提交」的模式；或者退一步，改为按房间成员已公布的呼叫装备并集预载（support_dispatch 已有 RoomMemberConfig）。原版任务的空袭接管（airstrike takeover）要扫任务脚本，确认该任务确实会用到才预载。
 - **收益**：推测：每个任务少常驻数百 MB（RM015 上插件比原版多出的 0.6 GB 大部分可能来自这里，A/B 之后才能确定）。8 GB 内存的机器上大地图的余量随之变大，任务加载阶段插件占用的游戏线程时间也会缩短（M001 中插件各阶段合计 4.1 s，见第 5 条）。
 - **风险**：呼叫到生成的时序要改：资源没就绪时必须让呼叫等待，而不是退回原版飞机（jet_spawn.cpp:562 的注释说没预载就出原版飞机，这本身就违反「不做回退」）。联机时各端就绪时间不一致，要加就绪确认。任务中途排队加载会不会和原版加载线程冲突，只有 debug_spawn 的实测，没有覆盖全部机体。
@@ -668,13 +668,13 @@ frame-pacing-re.md 测的「每 5 s 最差 18.3 ms」是游戏线程秒表，看
 ### mem-2. 同一任务里一定同时驻留的插件档案各带一份相同贴图（飞机 + 无畏舰这一组重复 134 MB）（M · G）
 
 - **问题与证据**：已验证：pylib/mdb.py:309-318 的 insert_member 注释说明，引擎按档案建贴图表（0x110b182 / 0x110b2aa），模型按文件名绑定本档案里的贴图（0x110f640），所以不同档案里的同一张贴图会加载两次。用 pylib/mdb.rab_read 对游戏 Mods/OBJECT 里每次都预载的 16 个 EDF6VC_*.MRAB 逐个哈希贴图成员：贴图共 266.4 MB，其中重复副本 134.4 MB。最大的几组：HELI_TRANSPORT / INTERCEPTOR / JET / MULTIROLE 共用 helicopter_body_* 等，重复 40.2 MB；DN_DREADNOUGHT / EMP_LONG / EMP_MID / EMP_SHORT，重复 32.1 MB 加 10.7 MB；C130_GUNSHIP / C130_TRANSPORT / CARRIER / GUNSHIP，重复 14.2 MB 加 12.1 MB。把全部 EDF6VC 档案算上，重复贴图字节共 613.9 MB / 478 张，其中驾驶舱套件的 edf6vc_cpit_tank_gunner_metal_dark.dds 出现在 50 个档案里，cpit_tank_gunner_station0/2/3 各出现在 8 个档案里。颜色变体之间的重复（如 Begaruta 7 色共用 nm）只在同一任务出现多个颜色时才有代价。
-- **方案**：在生成器 / 安装链里，把一定同时驻留的模型合并进同一个档案：多个 MDB 加一份共享贴图，各 SGO 的 animation_model 指向 [共享档案, 各自 mdb]。原版和插件早期都有一个档案放多个 mdb 的先例，EDF6VC_JET.MRAB 曾同时含 bomber501 和 bomber501_2（docs/model-optimisation-2026-10-07.md:29）。先合并飞机组（JET / INTERCEPTOR / MULTIROLE / HELI_TRANSPORT）、无畏舰组（DN_DREADNOUGHT + EMP_*）、C-130 组。驾驶舱套件贴图要看引擎能不能跨档案引用：不能的话，就按「同一任务常见同时出现的载具」分组合并，不要每辆车各塞一份。合并后在 tools/*_check 里加一项「同组档案之间没有重复贴图」的离线检查。
+- **方案**：在生成器 / 安装链里，把一定同时驻留的模型合并进同一个档案：多个 MDB 加一份共享贴图，各 SGO 的 animation_model 指向 [共享档案, 各自 mdb]。原版和插件早期都有一个档案放多个 mdb 的先例，EDF6VC_JET.MRAB 曾同时含 bomber501 和 bomber501_2（docs/notes/model-optimisation-2026-10-07.md:29）。先合并飞机组（JET / INTERCEPTOR / MULTIROLE / HELI_TRANSPORT）、无畏舰组（DN_DREADNOUGHT + EMP_*）、C-130 组。驾驶舱套件贴图要看引擎能不能跨档案引用：不能的话，就按「同一任务常见同时出现的载具」分组合并，不要每辆车各塞一份。合并后在 tools/*_check 里加一项「同组档案之间没有重复贴图」的离线检查。
 - **收益**：已验证的上限：每个任务少加载约 134 MB 贴图数据（显存，可能还有一份系统内存副本），加载时少解码和上传这么多数据，模型包也会变小。全集重复 614 MB 主要影响安装包体积和同场出现多种载具的情况。
 - **风险**：合并档案会改变 SGO 的引用路径和安装归属账本（.edf6vc_files.json 的引用计数）。insert_member 要求成员按「贴图 → 模型 → HD 贴图」的顺序排列，否则模型会变黑。要实机确认多 mdb 档案在引擎里按路径缓存、第二个 SGO 不会重新加载。
 
 ### mem-3. 任务循环中内存持续上涨（约 9 MB/轮），第一次任务后基线多出 0.7–0.9 GB，需要先归因（M · G）
 
-- **问题与证据**：已验证（日志数据），来源未定：EDF6VehicleCrew.log.1 中同一进程连续进出测试场（13:53-14:00）共 19 轮，mission start entered 时的工作集依次为 616→626→629→645→658→670→680→695→706→710→741→755→752→751→770→767→779→780→775→785 MB，单调上涨约 9 MB/轮；同一时间峰值提交从 6199 MB 涨到 7022 MB。第一次进任务时提交为 1370 MB，之后每次进任务都在 2.2–2.5 GB（偶尔 3.1–3.6 GB）。EDF41 M104 连续三次的 the map in 提交为 3581→4265→4287 MB。插件的预载在资源组 2，离开任务时由 FreeResourceGroup(2) 释放（docs/mission-cycle-re.md:15-33），fieldshare 也没有残留（ResetTerrainShare 的 still shared 日志为 0 条）。所以上涨来自原版缓存、原版泄漏，还是插件某处，目前都不能确定。
+- **问题与证据**：已验证（日志数据），来源未定：EDF6VehicleCrew.log.1 中同一进程连续进出测试场（13:53-14:00）共 19 轮，mission start entered 时的工作集依次为 616→626→629→645→658→670→680→695→706→710→741→755→752→751→770→767→779→780→775→785 MB，单调上涨约 9 MB/轮；同一时间峰值提交从 6199 MB 涨到 7022 MB。第一次进任务时提交为 1370 MB，之后每次进任务都在 2.2–2.5 GB（偶尔 3.1–3.6 GB）。EDF41 M104 连续三次的 the map in 提交为 3581→4265→4287 MB。插件的预载在资源组 2，离开任务时由 FreeResourceGroup(2) 释放（docs/re/mission-cycle-re.md:15-33），fieldshare 也没有残留（ResetTerrainShare 的 still shared 日志为 0 条）。所以上涨来自原版缓存、原版泄漏，还是插件某处，目前都不能确定。
 - **方案**：用 tests/autopilot 跑同一任务进出 20 轮，做两组：原版（不装插件）和全插件。每组在第 2 轮和第 20 轮用 UMDH（gflags +ust）或 ETW heap 快照做差，按调用栈的模块归因；同时在 LogMemory 里加上进程堆 HeapSummary 和 Havok 内存统计。定位到插件栈就修对应的生命周期；定位到原版，就逆向它的缓存（例如 MODE 组资源、Umbra、音效节点：edf41sound.cpp 注释提到 0x7B2500 会把空节点追加进 SeManager 列表）是否该在任务结束释放。
 - **收益**：推测：长时间游戏（50+ 个任务）可少涨约 0.5 GB 工作集，峰值提交也不再越跑越高，主要关系到低内存机器的长局稳定性。
 - **风险**：只是测量和归因，本身没有风险。最后的修复如果落在原版代码，需要额外的 hook，风险另行评估。
@@ -691,7 +691,7 @@ frame-pacing-re.md 测的「每 5 s 最差 18.3 ms」是游戏线程秒表，看
 - **问题与证据**：已验证（日志）：M001 的 MISSION phase 计时中，airdrop container 2344 ms（PreloadAirdrop 只调用一次 0x7A3780，airdrop.cpp:154），support soldiers 1719 ms，测试场的 jets 2796 ms、debug spawn 3406 ms、support soldier weapons 1406 ms。0x7A3780 一开头就在 mgr+0x98 上加锁（0x7A37C8 lea rdx,[rcx+0x98]，接着 call 0x50bc0），推测是和原版加载线程抢同一把锁。插件这段在 MissionStart 里同步执行，M001 从 entered 到 mission start 为 4.1 s，测试场为 9.1 s。这段阻塞会不会拉长总加载时间（从 entered 到 the map in：M001 12.9 s）没有测过，因为加载线程本来就在忙。
 - **方案**：先测量：和第 1 条的 A/B 一起记录 entered → the map in 的时长。如果确实会拉长加载，就把插件的排队移到原版加载线程空闲时，或者改成第 1 条的按需加载；不要用延迟去绕开锁。
 - **收益**：推测：0–4 s / 任务的加载时间，需要实测确认。
-- **风险**：只测量没有风险。改动时机则要遵守「0x7A3780 只在加载期安全」的旧结论（docs/decoy-blast-re.md:8），这条结论和 mapui 文档里「任务中途也会被处理」的说法冲突，需要先核实。
+- **风险**：只测量没有风险。改动时机则要遵守「0x7A3780 只在加载期安全」的旧结论（docs/re/decoy-blast-re.md:8），这条结论和 mapui 文档里「任务中途也会被处理」的说法冲突，需要先核实。
 - **依赖**：插件每个任务无条件预载全部呼叫资源，改为按需异步加载或按房间实际可呼叫的并集加载
 
 ### mem-6. EDF6AutoTurret 的日志没有大小上限（本机已到 70 MB）（S）
@@ -727,7 +727,7 @@ frame-pacing-re.md 测的「每 5 s 最差 18.3 ms」是游戏线程秒表，看
 
 ### eng-2. 长测试拆尾巴：共享生成载具的构建缓存，按实测耗时分片（M）
 
-- **问题与证据**：已验证（check-ctest.log / check-selftest.log）：ctest 墙钟 506 s，由单个用例决定：tracked_range 328.6 s（tests/test_tracked_range.py，没有分片）、edf5_campaign_lifecycle 263 s、wt_tracked_0..3 为 150–240 s、cockpit_build_0..7 为 81–216 s。selftest 墙钟 360 s，就是 spawn_catalog_archives_recorded 分片中最长的一片：4 片分别是 357/348/175/119 s。分片方式是 tools/selftest.py:3345 的 rows[shard::4]，按名字轮转发牌，生成载具在各片之间不均。docs/agent-rules-detail.md:20 规定「超过约 3 分钟就拆分片」，以上至少 5 个用例违反。spawn_catalog 的 docstring 说明每次都要「building its kind」重建生成载具；cockpit_build / wt_tracked / tracked_range 也走生成载具的安装路径。几个测试是否在重复构建同一批载具，属于推测，需要 profile 确认。docs/feedback-2026-11-21-landing-slide.md:102 记录过一次 check.py 用时 1376 s。
+- **问题与证据**：已验证（check-ctest.log / check-selftest.log）：ctest 墙钟 506 s，由单个用例决定：tracked_range 328.6 s（tests/test_tracked_range.py，没有分片）、edf5_campaign_lifecycle 263 s、wt_tracked_0..3 为 150–240 s、cockpit_build_0..7 为 81–216 s。selftest 墙钟 360 s，就是 spawn_catalog_archives_recorded 分片中最长的一片：4 片分别是 357/348/175/119 s。分片方式是 tools/selftest.py:3345 的 rows[shard::4]，按名字轮转发牌，生成载具在各片之间不均。docs/agent/agent-rules-detail.md:20 规定「超过约 3 分钟就拆分片」，以上至少 5 个用例违反。spawn_catalog 的 docstring 说明每次都要「building its kind」重建生成载具；cockpit_build / wt_tracked / tracked_range 也走生成载具的安装路径。几个测试是否在重复构建同一批载具，属于推测，需要 profile 确认。docs/feedback/feedback-2026-11-21-landing-slide.md:102 记录过一次 check.py 用时 1376 s。
 - **方案**：① 在 pylib 加一个按内容寻址的构建缓存，键为生成器源码哈希、输入文件（Root.cpk 内条目大小 / 哈希）和参数，产物放 build/cache/，供 spawn_catalog、cockpit_build、wt_tracked、tracked_range 共用。缓存只对确定性纯函数生效，键不全就不缓存。② 分片改成按 selftest 已记录的上次耗时做 LPT 装箱（selftest 已有按耗时排序的数据，tools/selftest.py:15848），不再轮转。③ tracked_range 和 edf5_campaign_lifecycle 按用例拆成 ctest 分片（照 EDF6_TEST_SHARD 的现成写法）。
 - **收益**：推测：ctest 墙钟可从约 506 s 降到约 250 s（最长单例降到约 200 s 以内），selftest 从 360 s 降到约 200 s。缓存命中时，重复构建的 CPU 可省下数百秒，check.py 排队时间也会随之下降（全机只跑一套，check.py:11）。
 - **风险**：缓存键漏了输入会掩盖真回归，所以键必须包含生成器全部源码，并另设一个定期全量 --no-cache 的入口。不允许用墙钟判断时效（规则禁止），只能用内容哈希。
@@ -798,7 +798,7 @@ frame-pacing-re.md 测的「每 5 s 最差 18.3 ms」是游戏线程秒表，看
 
 ### eng-12. 文档与代码交叉引用守卫（S）
 
-- **问题与证据**：已验证（脚本比对）：代码里引用了不存在的文档 docs/debug-spawn-re.md 和 docs/member-attribute-api.md，见 src/coop_attr.h、src/coop_member_attribute_api.h、src/room_sync.h、src/scene_object.h。docs/*.md 引用了约 21 个本仓库不存在的代码路径，例如 src/hitauth.cpp、src/networld.cpp、src/spawn.cpp、pylib/cas.py、tests/keyclaim_test.cpp、tools/sgo_write.py。其中一部分属于其他仓库（docs/enemy-control-network-contract.md:11 指向 multislot/），没有标明仓库；一部分是改名或删除后遗留的。项目规则要求以 docs 中的逆向笔记作为依据，坏链接会把人引到错误位置。
+- **问题与证据**：已验证（脚本比对）：代码里引用了不存在的文档 docs/debug-spawn-re.md 和 docs/member-attribute-api.md，见 src/coop_attr.h、src/coop_member_attribute_api.h、src/room_sync.h、src/scene_object.h。docs/*.md 引用了约 21 个本仓库不存在的代码路径，例如 src/hitauth.cpp、src/networld.cpp、src/spawn.cpp、pylib/cas.py、tests/keyclaim_test.cpp、tools/sgo_write.py。其中一部分属于其他仓库（docs/notes/enemy-control-network-contract.md:11 指向 multislot/），没有标明仓库；一部分是改名或删除后遗留的。项目规则要求以 docs 中的逆向笔记作为依据，坏链接会把人引到错误位置。
 - **方案**：在 check.py 的 gen 阶段加 tools/doc_links_check.py：检查代码里的 docs/*.md 引用必须存在；docs 里的 src/、tools/、tests/、pylib/ 路径必须存在，或者带仓库前缀（例如 multislot/、edf-coop-stable:）。修复现有约 23 处。
 - **收益**：文档和代码的错位在提交时就能发现，后续改名、删除文件不会再留下死链。
 - **风险**：很低。历史反馈文档（feedback-*，用户原话存档）可以加入白名单，不改原文。

@@ -1,9 +1,9 @@
 // The mouse-aim flight of a stock helicopter (src/heliaim.h), checked without the game: the plugin's own law as heli.cpp
 // AimFly runs it (aim::Move, the Instructor's heading and climb, heli_wt.h's War Thunder model: its disk tilt, Accel and
 // NativeStick; CollectiveThrottle / PlayerYawInput, the disk's tilt PlayerAttitudeHook hands the attitude function) flown
-// against a stand-in of the stock heli's flight law as docs/aircraft-re.md and docs/heli-input-re.md §2a give it:
+// against a stand-in of the stock heli's flight law as docs/re/aircraft-re.md and docs/re/heli-input-re.md §2a give it:
 //  - heading angle a, nose (sin a, 0, cos a), heading rows: row 2 the nose, row 0 its right (-cos a, 0, sin a) (the
-//    stock's -LX moves it right for LX > 0, docs/player-jet-re.md §2);
+//    stock's -LX moves it right for LX > 0, docs/re/player-jet-re.md §2);
 //  - horizontal: a frame v = d v + b (k (lateral row0 + forward row2) - d v), the stock d and b (the 506's 0.999 /
 //    0.0003; the War Thunder table also a Heron-like 0.99 / 0.003, and a craft its stores weigh 1.3: b / 1.3, as
 //    HeliPhysicsHook weighs it), k as PlayerAssist makes it for the mouse (heliwt::Authority / b, its prototype's Vne); the "before" law
@@ -44,7 +44,7 @@ constexpr aim::RotorGains kGains{0.08f,0.03f,4.0f};
 // The stand-in stock heli (see the top).
 // Brute's slow native angular response; kYawMost is the requested player turn rate.
 constexpr float kDamp=0.999f,kTop=18.5f,kStopFrames=60.0f,kYawMost=50.0f*3.14159265f/180.0f,kYawBlend=0.005f,kSpring=0.15f,kAngularBlend=0.025f,kDt=1.0f/60.0f;
-// The screen: the camera rides behind the nose (docs/camera-re.md 3b: the seat's anchors on the heli), so the aim's
+// The screen: the camera rides behind the nose (docs/re/camera-re.md 3b: the seat's anchors on the heli), so the aim's
 // mark stays on the screen while it is at most kScreenYaw off the nose (MoveOnScreen in the game).
 constexpr float kScreenYaw=0.55f;
 constexpr float kHover=0.288f,kIdle=0.13f,kFall=9.8f/60.0f,kLift=kFall/kHover,kHoverDamp=0.95f;

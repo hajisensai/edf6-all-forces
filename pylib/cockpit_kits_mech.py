@@ -222,7 +222,7 @@ def _at(yaw: float, pitch: float, dist: float) -> Vec3:
     return (dist * math.sin(y) * math.cos(p), dist * math.sin(p), dist * math.cos(y) * math.cos(p))
 
 
-# The panoramic cockpit (docs/feature-panoramic-cockpit.md; the user, 2026-11-25: "巴尔加的第一人称改成全周天驾驶舱，进去以后
+# The panoramic cockpit (docs/plans/feature-panoramic-cockpit.md; the user, 2026-11-25: "巴尔加的第一人称改成全周天驾驶舱，进去以后
 # 有一段动画启动屏幕，然后变成全周天的"). The pod's walls are its screen: in the rider's own view the plugin folds the whole
 # vehicle (its hull no longer stands between the eye and the world: the kit rides cockpits.PANORAMIC, not the vehicle's
 # bone) and keeps the seat and its screens floating; the walls are tiles that, on the vehicle's first start, are dark,

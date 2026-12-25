@@ -1,4 +1,4 @@
-// The Sazabi (docs/gundam-plan.md, docs/sazabi-re.md): a 25.6 m mobile suit the player pilots, on the V506 heli body like
+// The Sazabi (docs/plans/gundam-plan.md, docs/re/sazabi-re.md): a 25.6 m mobile suit the player pilots, on the V506 heli body like
 // the player jets (playerjet.cpp), told apart by its mark (body506.cpp kMarks: 7401-7499; tools/make_sazabi.py writes
 // EDF6VC_SAZABI.SGO). The plugin never crews it (crew.cpp Crew) and never flies it as a heli (heli.cpp); with the player
 // in seat 0 it walks and flies it, in two stages a frame like the player jets:
@@ -13,7 +13,7 @@
 //    heading (body506.h BodyAttitude). Empty, nothing is written: the stock body holds it.
 // Every frame (empty too) its bones are posed (sazabi_pose.h: gait, flight, landing, the rifle aimed, the tomahawk
 // stowed): the local matrices written; the engine composes the worlds (its slot 45, SetWorld 0x1100B90, from the
-// model's origin) and draws them (slot 3, 0x1100F10), a frame late at worst (docs/sazabi-re.md §2). The plugin
+// model's origin) and draws them (slot 3, 0x1100F10), a frame late at worst (docs/re/sazabi-re.md §2). The plugin
 // composes none itself: SetWorld called with the vehicle matrix (veh+0x60, the box's centre, 12.7 m over the soles,
 // not the model's origin) drew the mech that much too high every other frame, two of it flickering (2026-10-07).
 // Its arms (the beam rifle, the shield missiles, the tomahawk and the shield's guard, the funnels, the chest's mega
@@ -226,7 +226,7 @@ bool Rig(Mech& m,unsigned char* v) noexcept {
     m.rigOk=true;
     Log("SAZABI v=%p rig: %d bones, pelvis at %.2f m, rifle muzzle (%.2f,%.2f,%.2f)",v,sazabi::kBoneCount,
         m.rig.joint[sazabi::kPelvis][1],m.rig.joint[sazabi::kMuzzle][0],m.rig.joint[sazabi::kMuzzle][1],m.rig.joint[sazabi::kMuzzle][2]);
-    // Where the frames are in the world (docs/sazabi-re.md §3: the MAB's seat, door and camera hang on `mdl`).
+    // Where the frames are in the world (docs/re/sazabi-re.md §3: the MAB's seat, door and camera hang on `mdl`).
     const unsigned char* mdl=BoneRecord506(inst,L"mdl");
     const float* p=reinterpret_cast<const float*>(v+kPosition);
     const float* rw=reinterpret_cast<const float*>(m.rec[sazabi::kRoot]+kBoneWorld506);
@@ -356,7 +356,7 @@ void Report(Mech& m,const unsigned char* v,const Controls& c,ULONGLONG ms) noexc
         "in(f %.2f r %.2f turn %.2f asc %.2f)",v,m.fl.air ? "AIR" : "GROUND",m.fl.vel[0],m.fl.vel[1],m.fl.vel[2],m.feetClear,
         m.heading/sazabi::kDeg,m.aimPitch/sazabi::kDeg,m.fl.gauge*100.0f,m.fl.boosting,m.fl.overheat,p[0],p[1],p[2],At<float>(v,kHp),c.forward,
         c.right,c.turn,c.ascend);
-    // the frames' axes in the world (docs/sazabi-re.md: what the bones' worlds are against the body), the funnels
+    // the frames' axes in the world (docs/re/sazabi-re.md: what the bones' worlds are against the body), the funnels
     const float* vm=reinterpret_cast<const float*>(v+kMatrix);
     const float* mz=reinterpret_cast<const float*>(m.rec[sazabi::kMuzzle]+kBoneWorld506);
     Log("SAZABI v=%p axes body x(%.2f,%.2f,%.2f) z(%.2f,%.2f,%.2f) root x(%.2f,%.2f,%.2f) z(%.2f,%.2f,%.2f) at (%.1f,%.1f,%.1f) "
@@ -427,7 +427,7 @@ void Drive(Mech& m,unsigned char* v,ULONGLONG ms) noexcept {
     Fly(m,v,c,dt);
     const float nose[3]={std::sin(m.heading),0.0f,std::cos(m.heading)},up[3]={0.0f,1.0f,0.0f};
     BodyAttitude(v,nose,up,kAttitudeGain,kAttitudeMost,m.omega);
-    // The heli stays out of it (docs/heli-input-re.md §2a), and the move area's clamp too (playerjet.cpp).
+    // The heli stays out of it (docs/re/heli-input-re.md §2a), and the move area's clamp too (playerjet.cpp).
     Put<float>(v,kInLateral,0.0f);Put<float>(v,kInForward,0.0f);Put<float>(v,kInYaw,0.0f);
     Put<float>(v,kInThrottle,0.0f);Put<float>(v,kInW,1.0f);
     Put<float>(v,kAreaInset,kNoInset);

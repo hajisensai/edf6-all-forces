@@ -1,4 +1,4 @@
-"""The world map's base map from the model pack into Mods (docs/plan-2026-11-10-worldmap.md §2).
+"""The world map's base map from the model pack into Mods (docs/plans/plan-2026-11-10-worldmap.md §2).
 
 The model pack's folder pylib/worldmap.py TEXTURE_DIR (built by the developer: tools/worldmap_basemap.py tiles) holds
 the JPEG tile pyramid in one file (worldmap.TILES_FILE's name) and TEXTURE_INDEX ({'version', 'files': {name:

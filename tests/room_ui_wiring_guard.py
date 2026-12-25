@@ -1,4 +1,4 @@
-"""src/room_ui.cpp's switches and screen identity, from its source (no game needed; docs/feature-2026-10-12-room-loadout-menu.md
+"""src/room_ui.cpp's switches and screen identity, from its source (no game needed; docs/plans/feature-2026-10-12-room-loadout-menu.md
 阶段 R): RoomLoadout=0 at load installs nothing; a frame with the menu off passes the screen straight through before any
 key, input or pre-sync call; the room pre-sync is ticked only when room_ui_logic.h PlanSwitches says so and withdrawn
 only on its leave / the screen being forgotten; the screen's identity ends with its destructor (both destructor slots

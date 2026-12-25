@@ -189,7 +189,7 @@ FITS: dict[str, tuple[Fit, ...]] = {
     # right, up, down, ahead: an eye nearer the windscreen showed the deck's panel through the nose); the gunner on the left
     # flank between the 25 mm gatlings (z 6.6-8.2) and the 40 mm (z -2.2 .. -1.8), facing out (yaw 90) on the gun camera's
     # monitor; the passengers on the hold's right-hand troop seats looking across (room 3.31 left, 1.51 right, 2.34 up,
-    # 1.85 down). Their look in the game is to be confirmed (docs/feature-support-jet-models.md §6).
+    # 1.85 down). Their look in the game is to be confirmed (docs/plans/feature-support-jet-models.md §6).
     'EDF6VC_C130_GUNSHIP': (
         Fit(0, 'c130_hull', _C130_DECK, 'plane_deck_gun'),
         Fit(1, 'c130_hull', (1.5, 2.4, 3.0), 'remote_display', 90.0),

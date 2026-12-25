@@ -1,5 +1,5 @@
 // What an exhaust plume strikes (plume_heat.cpp): the surface kinds and each one's thermal numbers. Pure, no game
-// memory; tests/plume_logic_test.cpp drives it offline. docs/plume-heat.md has the sources of the numbers.
+// memory; tests/plume_logic_test.cpp drives it offline. docs/notes/plume-heat.md has the sources of the numbers.
 //
 // The user (2026-12-12): 「热量的话我觉得得看每种东西是什么东西，温度熔融效果多少」. Each kind carries the temperature its
 // surface gives way at (melts, fuses, spalls, burns off, boils), the energy that takes per m^3 (heating it up from where it
@@ -67,7 +67,7 @@ inline const Material& MaterialOf(int surface) noexcept {
     return kMaterials[surface>=0 && surface<kSurfaceCount ? surface : kSoil];
 }
 
-// The map's ground as terrain_destruct.cpp knows it (the DESTRUCT hardness records, docs/destruct-format.md): its
+// The map's ground as terrain_destruct.cpp knows it (the DESTRUCT hardness records, docs/notes/destruct-format.md): its
 // hardness 0..3 at the point, whether the piece is a city model block (kind 1, hardness from the mesh's material and
 // texture names: 3 paved, 1 grass / soil, 2 unclassified) or an FMB ground tile (hardness from the layer's colour, an
 // override or MAPINFO: 0 only set by hand = the loosest, 1 brown / yellow / green, 2 dark or unsaturated, 3 bright

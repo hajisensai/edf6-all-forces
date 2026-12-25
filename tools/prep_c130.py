@@ -1,4 +1,4 @@
-"""Developer-only: the support gunship's and the paratroop plane's models (docs/feature-support-jet-models.md §6) out of
+"""Developer-only: the support gunship's and the paratroop plane's models (docs/plans/feature-support-jet-models.md §6) out of
 FlightGear's Lockheed C-130 Hercules (FGAddon trunk/Aircraft/C130, GPL v2: its COPYING) into the model folder the
 installer builds them from (pylib/c130_model.py):
 

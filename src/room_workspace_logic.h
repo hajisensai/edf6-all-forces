@@ -1,5 +1,5 @@
 #pragma once
-// 整备 › 房间, pure: no game memory, no Windows, no D3D (docs/design-2026-12-22-armory-ui.md).
+// 整备 › 房间, pure: no game memory, no Windows, no D3D (docs/plans/design-2026-12-22-armory-ui.md).
 //   left   the room, its invite code, the members (the host may put one out), leaving;
 //   middle the mission, the versus settings (its table only for the custom relations);
 //   right  what the start waits for, the room's chat.

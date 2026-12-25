@@ -1,7 +1,7 @@
 // EDF4.1 classes online (UfoMother301 edf41mother.cpp, UfoMother401 edf41mother401.cpp, UfoRobo edf41robo.cpp): the shared
-// network layer (src/edf41net.cpp; docs/edf41-classes.md section 联机). EDF.dll TimeDateStamp 0x678CCB46, RVAs.
+// network layer (src/edf41net.cpp; docs/notes/edf41-classes.md section 联机). EDF.dll TimeDateStamp 0x678CCB46, RVAs.
 //
-// How EDF6 runs its own script-made enemies online (H unless noted; docs/edf41-classes.md 联机 has the addresses):
+// How EDF6 runs its own script-made enemies online (H unless noted; docs/notes/edf41-classes.md 联机 has the addresses):
 //  - every machine runs the mission script, so every machine makes the object (CreateEnemy 2000 / 2001 / CreateNeutral 1020
 //    all call CreateFromPath and then 0x7834F0): the script native gives it a network identity derived from the script's
 //    bytecode position, owned by the host (NetworkObject +8 bit 1 on the host, bit 0 on a guest). Our factories run on

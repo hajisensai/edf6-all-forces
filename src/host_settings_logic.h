@@ -4,7 +4,7 @@
 // Why (2026-10-20 review of #222 / #219): some ini switches decide what happens to objects every machine shares, yet
 // each machine read its own ini. VanillaRecruit (the stock walk-up join, run where the soldier's Think runs) and
 // NpcFreeSquadCover (the free squad's cover: seen at a third of the range, damage x0.01) differed between a host and a
-// guest with no word said; +0x540, the flag the stock reads for both, is not replicated (docs/npc-ai-design.md §2.3).
+// guest with no word said; +0x540, the flag the stock reads for both, is not replicated (docs/notes/npc-ai-design.md §2.3).
 // Damage is settled on the object's authority only (ApplyDamage 0x547C30: in a session 0x7748F0 it asks slot 35 /
 // slot 34 whether this machine owns the object, 0x547E1D..0x547ED9; a non-owner only tells the attacker it hit,
 // 0x10000007, and returns at 0x548625, so the HP change from 0x548134 on runs on one machine). So these switches are the
@@ -14,10 +14,10 @@
 // the members whose build differs and what may then differ, and a feature every member must have (the 408's gunner
 // seat) is only opened when every member said it has it.
 //
-// CommanderMode (docs/feature-2026-11-21-commander-mode.md) is the host's too: every member's player becomes a commander
+// CommanderMode (docs/plans/feature-2026-11-21-commander-mode.md) is the host's too: every member's player becomes a commander
 // and its NPC a shared object; it is decided once at the mission's sync (CommanderAtSync) and kept for that mission.
 // The scoped weapons' spread (ScopeSpread*, scope_spread_logic.h, 2026-11-21) is the host's too: a round's spread is
-// drawn on the shooter's machine and its hits on enemies are settled there (docs/scope-accuracy-re.md §4), so each machine
+// drawn on the shooter's machine and its hits on enemies are settled there (docs/re/scope-accuracy-re.md §4), so each machine
 // reading its own ini would let one member play the stock spread while the others are penalised unzoomed.
 //
 // Word v3 carries both the commander flag and the scope settings. Scope values are integers in units of 1/10000.
@@ -25,7 +25,7 @@
 // member's play reaches (its catalog, its equipped call weapons, PreloadMode applied), p= the room's set as this member
 // last saw it (its n= and every other member's). The host's p= is what every member preloads at the mission's sync
 // (preload::AtSync): the set must be the same on every machine, a body one machine lacks is an object it cannot make.
-// The support rules (2026-11-24, docs/armory-re.md §6「开房者规则」): whether a support may be called (SupportDisabled) is
+// The support rules (2026-11-24, docs/re/armory-re.md §6「开房者规则」): whether a support may be called (SupportDisabled) is
 // the host's rule (support_dispatch.cpp Plan refuses by the host's SupportCfg), and the pt a call costs is its pt times
 // the host's SupportPtScale (support_points.cpp: the host keeps the pool). So a guest's 整备 support page shows the host's:
 // the word carries the host's SupportDisabled mask (d=, SupportConfig::disabled, 1..16 upper-case hex digits) and its
@@ -60,13 +60,13 @@ enum : std::uint32_t {
     kFeatOutfit41Colours=16u,  // the EDF4.1 outfit keeps its own colours, in the member record too (#226)
     kFeatNoClimb41=32u,        // EDF4.1 friends do not enter EDF6's climb (#225)
     kFeatBikeGrounded=64u,     // the 408's gun is an animated part, not a keyframed body pinning the chassis in the air;
-                               // its fall-out seats are its own (the object SGO's data, docs/edf41-bike-re.md 「悬空」)
+                               // its fall-out seats are its own (the object SGO's data, docs/re/edf41-bike-re.md 「悬空」)
     kFeatBikeGunMount=128u,    // the 408's seat-1 gun is built at all (edf41bike.cpp's gate over 0x65B15A): without it a
                                // build's gunner seat had no weapon and an unturnable Aim; the seat opens only with both
     kFeatBikeRide=256u,        // the 408 as its 4.1 rows say: rear-wheel drive with a free sidecar wheel, the driver on
                                // EDF6's bike pose, each SDL1 model's request with its own grip / top speed / torque
                                // (edf41bike.car_drive); and the shipped SGO is the generator's, so the 64 bit's data is in it
-                               // (builds 64 / 128 shipped the keyframed gun still: docs/edf41-bike-re.md 2026-10-25)
+                               // (builds 64 / 128 shipped the keyframed gun still: docs/re/edf41-bike-re.md 2026-10-25)
     kFeatCommander=512u,       // the commander mode (commander.cpp): the commander's NPC request (support catalog
                                // kCommanderCatalog), the players' NoTarget / NoHpLoss and the NPC-wipe failure
     kFeatScopeSpread=1024u,

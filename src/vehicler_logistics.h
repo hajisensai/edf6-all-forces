@@ -1,4 +1,4 @@
-// The Vehicler's logistics points at runtime (docs/newclass-re/vehicler-plan.md §3, §5 M4): the kills booked, the
+// The Vehicler's logistics points at runtime (docs/re/newclass/vehicler-plan.md §3, §5 M4): the kills booked, the
 // resupply's price held / settled / given back (zw_vehicle_dispatch.h ZwDeliverLedger), the call key, the HUD's snapshot,
 // and the plugin channel "vehicler logistics" (ZWLG, vehicler_logistics_net.h) that keeps the room on the host's book.
 //  - The host keeps every Vehicler's points (offline this machine). A kill counts on the machine that settles it (the

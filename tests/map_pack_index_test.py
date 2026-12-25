@@ -1,4 +1,4 @@
-"""pylib/map_pack_index.py: the extra map pack index (docs/streamworld-objects-re.md §5.7). No game needed.
+"""pylib/map_pack_index.py: the extra map pack index (docs/re/streamworld-objects-re.md §5.7). No game needed.
 Plain asserts: python tests/map_pack_index_test.py"""
 import map_pack_index as mi
 

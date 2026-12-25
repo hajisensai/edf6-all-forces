@@ -107,7 +107,7 @@ class BundledV301(unittest.TestCase):
     def test_class_posed_bones_keep_a_static_rest_track(self):
         # Vehicle601_Tank's pose turns these bones' locals by the aim's pitch in place every frame (0x661810 reads the
         # record's +0x70 and writes it back turned): the CAS must rewrite them each frame, or the turn accumulates (the
-        # spinning barrel whose matrix reaches 1e20 and greys out the map, docs/feedback-2026-10-25-greymap.md).
+        # spinning barrel whose matrix reaches 1e20 and greys out the map, docs/feedback/feedback-2026-10-25-greymap.md).
         self.assertEqual(edf41tank.CLASS_POSED, {'cannon'})
         for root, (members, md, physics, cas) in self.samples.items():
             with self.subTest(root=root):

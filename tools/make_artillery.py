@@ -9,7 +9,7 @@
                                        the Kepler's ragdoll (its physics: turret, guns and wheels are Havok bodies on
                                        joints) refitted to that model's bones (pylib/ragdoll_fit.py). With the stock one
                                        the turret's hinge stayed 0.68 m from the moved turret bone and the turret could
-                                       not turn (docs/artillery-re.md). Made with the model.
+                                       not turn (docs/re/artillery-re.md). Made with the model.
   Mods/OBJECT/EDF6VC_ARTILLERY.SGO     the Kepler's vehicle (Vehicle603_Flak: its turret, its twin guns) with that model,
                                        that ragdoll (its binding refitted too) and the guns below
   Mods/WEAPON/EDF6VC_HOWITZER_L/R.SGO  the Kepler's guns made howitzers: a large high-explosive shell each on a ballistic

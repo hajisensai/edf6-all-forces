@@ -100,7 +100,7 @@ bool Build(unsigned char* v,SupportPlan* out) noexcept {
     }
     if(out->count<2)return false;
     // Their weapons: a player's, one tier below (the maintainer, 2026-11-10: 任务乘员 "改成拿玩家武器";
-    // docs/feature-npc-weapon-tier.md 2.4). Nobody called them, so the player whose weapons they take is the one whose
+    // docs/plans/feature-npc-weapon-tier.md 2.4). Nobody called them, so the player whose weapons they take is the one whose
     // machine builds this plan: this machine offline, the host online (only the host builds it: Request). The pick
     // travels in the plan (Unit::arms), so every machine makes the same crew. All zero when the weapon hooks are not in
     // here (npc_arms.h LocalRequesterArms, logged): the stock templates.

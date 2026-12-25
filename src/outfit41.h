@@ -1,4 +1,4 @@
-// The EDF4.1 outfit (docs/edf41-outfits.md; outfit41.cpp): a fifth outfit, "The Shadow of New Despair" (绝望阴影再袭),
+// The EDF4.1 outfit (docs/notes/edf41-outfits.md; outfit41.cpp): a fifth outfit, "The Shadow of New Despair" (绝望阴影再袭),
 // picked in the HQ's outfit popup by either local player, stored by the plugin (EDF6VehicleCrew.outfit41.ini), the
 // default in the EDF4.1 mission packs, and told to the online room (EDF6Coop member attributes) so every member sees it.
 #pragma once

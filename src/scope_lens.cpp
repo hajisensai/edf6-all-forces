@@ -1,4 +1,4 @@
-// The picture-in-picture scope's lens view (src/scope_lens.h; docs/scope-pip-re.md §4-§5).
+// The picture-in-picture scope's lens view (src/scope_lens.h; docs/re/scope-pip-re.md §4-§5).
 #include "step_fresh.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
@@ -16,7 +16,7 @@
 namespace crew {
 namespace scopelens {
 namespace {
-// xgs::game::System (*(EDF+0x20B2958)): 4 viewport slots from +0x4D0, kSlot bytes each (docs/scope-pip-re.md §4.1).
+// xgs::game::System (*(EDF+0x20B2958)): 4 viewport slots from +0x4D0, kSlot bytes each (docs/re/scope-pip-re.md §4.1).
 constexpr std::size_t kSystemRef=0x20B2958;
 constexpr std::size_t kSlots=0x4D0,kSlot=0x188;
 // Within a slot: +0 the mode, +8 / +0x10 the current camera (weak_ptr), +0x18 / +0x20 its cameras (std::list head,
@@ -38,7 +38,7 @@ constexpr std::size_t kDescVtable=0x1762178,kDescFollow=0x80,kDescSize=0xA0;
 constexpr ULONGLONG kJoinMs=3000;    // a lens camera not in viewport 3's list this long after its creation: refused
 using scopepip::kLensViewport;
 
-// The recording's calls (docs/scope-pip-re.md §4.3, §5.1): the call site, its callee.
+// The recording's calls (docs/re/scope-pip-re.md §4.3, §5.1): the call site, its callee.
 constexpr unsigned kProjectCall=0x1197B50,kProject=0x118DFF0;
 constexpr unsigned kPostCall=0x1198742,kPost=0x112C230;            // the full post stage and composite (dl set)
 constexpr unsigned kPlainCall=0x1198753,kPlain=0x112C460;          // the simple one (dl clear)
@@ -164,7 +164,7 @@ PipWant pipNow{};
 unsigned char* mainCamera=nullptr;
 float lensFov=0.0f;
 // Whether the last recording rendered the lens view (armed, viewport 3 recorded the lens camera) at side lensLastSide:
-// its world colour is what this recording's lens command draws (docs/scope-pip-re.md §5.3).
+// its world colour is what this recording's lens command draws (docs/re/scope-pip-re.md §5.3).
 bool lensLast=false;
 int lensLastSide=0;
 
@@ -424,7 +424,7 @@ static bool LensGuardsMatch() noexcept {
         // on the first installation; the surrounding instructions still have to agree.
         const std::size_t size=projectHooked && g.rva==kProjectCall-13 ? g.size-5 : g.size;
         if(!Matches(g.rva,g.bytes,size)) {
-            Log("INFANTRYSCOPE the lens view's %s (0x%X) is not where docs/scope-pip-re.md has it: no lens view",g.what,g.rva);
+            Log("INFANTRYSCOPE the lens view's %s (0x%X) is not where docs/re/scope-pip-re.md has it: no lens view",g.what,g.rva);
             return false;
         }
     }

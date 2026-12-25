@@ -1,4 +1,4 @@
-// The battle record's rows and the counter store, as src/killcount.cpp reads them (docs/kill-counter-re.md); no game
+// The battle record's rows and the counter store, as src/killcount.cpp reads them (docs/re/kill-counter-re.md); no game
 // state here, so tests/killcount_test.cpp runs it on made-up bytes. EDF.dll TimeDateStamp 0x678CCB46.
 #pragma once
 #include <cstddef>

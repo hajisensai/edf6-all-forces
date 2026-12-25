@@ -1,4 +1,4 @@
-// One-key room sharing (docs/room-share.md; the pure parts: room_share_logic.h). In the room / HQ screen:
+// One-key room sharing (docs/notes/room-share.md; the pure parts: room_share_logic.h). In the room / HQ screen:
 // Ctrl+Shift+C puts this room's invitation (room code + steam://joinlobby link) on the clipboard; Ctrl+Shift+V joins
 // the room a pasted code / link / lobby number names; a game Steam started with +connect_lobby (a friend's 加入游戏
 // while the game was not running) joins that lobby once the HQ screen is up. Every join is handed to the game's own

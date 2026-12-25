@@ -16,7 +16,7 @@
                                             rockets' high arc; EDF6VehicleCrew: the player's lifted onto the arc to where
                                             the camera looks, and the impact point on the HUD while the player rides it)
 
-With it, the Andryusha (test site #37, docs/andryusha-re.md; pylib/vcobjects.py GROUND_VEHICLES['andryusha']), the same
+With it, the Andryusha (test site #37, docs/re/andryusha-re.md; pylib/vcobjects.py GROUND_VEHICLES['andryusha']), the same
 truck firing incendiary cluster carriers:
 
   Mods/OBJECT/EDF6VC_ANDRYUSHA.SGO          the Katyusha's vehicle SGO drawing the same EDF6VC_KATYUSHA.MRAB, its weapon below

@@ -1,4 +1,4 @@
-"""pylib/map_resources.py: a map's resource list derived from its records (docs/streamworld-re.md §11.6).
+"""pylib/map_resources.py: a map's resource list derived from its records (docs/re/streamworld-re.md §11.6).
 
 Made-up MACs: each rule (.fmep -> its FMB in externals.sgo or a member; .trb -> its member; a .mdx / .mosb record's
 map.mapo parts -> their .mdb in the RAB and collision key in the MAD; the _hk ones optional); bigmap.Marc.build writing

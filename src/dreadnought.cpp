@@ -1,4 +1,4 @@
-// The Dreadnought (docs/dreadnought-plan.md, docs/feedback-2026-10-21-dreadnought.md): the Dreadnought game's heavy dreadnought the
+// The Dreadnought (docs/plans/dreadnought-plan.md, docs/feedback/feedback-2026-10-21-dreadnought.md): the Dreadnought game's heavy dreadnought the
 // player commands, on the V506 heli body like the Sazabi (sazabi.cpp), told apart by its mark (body506.cpp kMarks:
 // 7601-7699; tools/make_dreadnought.py writes EDF6VC_DREADNOUGHT.SGO). The plugin never crews it (crew.cpp Crew) and never
 // flies it as a heli (heli.cpp); it flies it in two stages a frame:
@@ -257,7 +257,7 @@ void Leave(Ship& s,unsigned char* v,bool alive,const char* how) noexcept {
     Log("DREADNOUGHT v=%p left: %s",v,how);
 }
 
-// The heli stays out of it (docs/heli-input-re.md §2a), and its own guns and missiles never fire: its turrets are its
+// The heli stays out of it (docs/re/heli-input-re.md §2a), and its own guns and missiles never fire: its turrets are its
 // weapons (the user, 2026-10-21: 「为什么还有原版的油料和机炮」).
 void StockInputOff(unsigned char* v) noexcept {
     Put<float>(v,kInLateral,0.0f);Put<float>(v,kInForward,0.0f);Put<float>(v,kInYaw,0.0f);
@@ -341,7 +341,7 @@ void Report(Ship& s,const unsigned char* v,const Controls& c,ULONGLONG ms) noexc
 #include "dreadnought_turrets.inc"
 #include "dreadnought_hangar.inc"
 
-// Its flight body given kHullMass whenever it has another (SetMass 0x11B1930, docs/gravity-re.md §2: the 506 makes it
+// Its flight body given kHullMass whenever it has another (SetMass 0x11B1930, docs/re/gravity-re.md §2: the 506 makes it
 // with 1 kg; set again should the game reset it). The flight body only: its ragdoll parts are keyframed (no mass).
 constexpr unsigned kBodySetMass=0x11B1930;
 const unsigned char kBodySetMassHead[]={0x48,0x8B,0x81,0x00,0x01,0x00,0x00,0x45,0x33,0xC9,0x8B,0x91,0xF0,0x00,0x00,0x00};

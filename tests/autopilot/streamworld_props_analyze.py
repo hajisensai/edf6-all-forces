@@ -1,5 +1,5 @@
 """The streamed props' verdict from one racetrack run's EDF6VehicleCrew.log rows (tests/autopilot/streamworld_props_run.py;
-docs/streamworld-props.md §7): the SWRUN racetrack (src/streamworld.cpp) recycles the blocks every lap, the props runtime
+docs/notes/streamworld-props.md §7): the SWRUN racetrack (src/streamworld.cpp) recycles the blocks every lap, the props runtime
 (src/streamworld_props.cpp) logs SWPROP, its probe (`probe swprops`) SWPTEST. Passes when:
 
   - run        SWRUN done, no CRASH, a props table read, the probe armed with every asked destroy (at least one);

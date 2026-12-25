@@ -1,5 +1,5 @@
 // The rounds' explosions as War Thunder layers them (the user, 2026-11-26: 「烟不够劲，让他抄抄战雷的」「还有炮声呼啸声
-// 什么的」「分层和距离混音，环绕声道之类的记得做好」; docs/feature-wt-sound.md §爆炸; ini ExplosionVolume). Every round's
+// 什么的」「分层和距离混音，环绕声道之类的记得做好」; docs/plans/feature-wt-sound.md §爆炸; ini ExplosionVolume). Every round's
 // explosion sound is the stock AmmoHitSe preset (core+0xA70: common_damages_explode_S .. XL on the explosive weapons)
 // played by 0x7B4510 from the round's own code: its hit (0x2325EE in 0x2321B0, only with core+0xAF4 0x400, fuze.h), its
 // expiry and timer bursts (0x23FB84, 0x264BEF, 0x28E9CD), SolidExp's and the bomb's (0x297283, 0x297D6D, 0x297FA3) and the
@@ -257,7 +257,7 @@ void Due(ULONGLONG ms) noexcept {
 
 // --- The rounds going by and coming down -----------------------------------------------------------------------------
 // Every live round is on the bullet system's list (*(EDF+0x20B32F0): its batch step 0x237CF0, from 0x704EB0, walks it on
-// the game's thread: the sentinel node *(system+8), each node {next, prev, core at +0x10}; docs/bullet-pass-re.md), the
+// the game's thread: the sentinel node *(system+8), each node {next, prev, core at +0x10}; docs/re/bullet-pass-re.md), the
 // player's, the NPCs', the enemies' and a remote player's copies alike. Once a frame (after the frame's step) each round
 // of a shell or bullet class is looked at: one whose closest point to the ear falls within this frame and within
 // kPassbyFar m is heard going by there (sound_event.h HearPass by its calibre and speed), late by the sound's travel;
@@ -338,7 +338,7 @@ bool SeenBefore(const void* core,ULONGLONG now) noexcept {
     return false;
 }
 
-// Debug's tally of why a round coming down near the ear was not heard (docs/feature-wt-sound.md 实机数据): each
+// Debug's tally of why a round coming down near the ear was not heard (docs/plans/feature-wt-sound.md 实机数据): each
 // reason counted once a round (its own table, as SeenBefore's, so the tally does not touch which rounds are heard).
 Seen whyNot[8][16]{};
 void NotHeard(int why,const char* what,const void* core,ULONGLONG now) noexcept {
@@ -403,7 +403,7 @@ void Flyby(ULONGLONG now) noexcept {
 
 // --- The rounds striking armour ----------------------------------------------------------------------------------------
 // Every round's hit is recorded by 0x230CA0 (core, from, its way core+0xB90, the struck body's id, the point, the face's
-// normal, its material; docs/hit-sound-re.md): from the hit loop of the flight step 0x2321B0 (0x23238F, 0x23256D: its
+// normal, its material; docs/re/hit-sound-re.md): from the hit loop of the flight step 0x2321B0 (0x23238F, 0x23256D: its
 // AmmoHitSe at 0x2325EE follows in the same call, once a frame, only with core+0xAF4 0x400 set, 0x20 and the piercing
 // 0x100 clear unless 0x4, core+0xB04 not 3) and from the first frame's sweep 0x233CB0 (0x23403B, 0x234210: no sound of
 // its own). Each call is pointed at HitSeen: the stock recorder first, then (armed) the struck body's object (0x108260):

@@ -1,7 +1,7 @@
 //! 友军小队的「自带目标」。
 //!
 //! **与 src/npc_goal_logic.h 对应，改一边必须改另一边。** 本文件逐条照搬那份头文件（规则表见
-//! docs/feature-2026-12-14-npc-goal.md）：同样的常量、同样的 Pick / Step 顺序、同样的滞回与拴绳；下面的测试照搬
+//! docs/plans/feature-2026-12-14-npc-goal.md）：同样的常量、同样的 Pick / Step 顺序、同样的滞回与拴绳；下面的测试照搬
 //! tests/npc_goal_logic_test.cpp 的关键情形，输入输出一致。唯一的差别是坐标：C++ 用 (x, y, z) 只取 x / z，这里
 //! 直接存 [x, z]；时间同为毫秒。
 //!

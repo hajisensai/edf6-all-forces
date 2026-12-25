@@ -1,5 +1,5 @@
 // The frame step's wait for the next tick (src/frame_pacing_logic.h, frame_pacing.cpp TickWait) against the game's tick
-// clock 0x11DAE60 written out here as the disassembly reads (docs/frame-pacing-re.md), offline:
+// clock 0x11DAE60 written out here as the disassembly reads (docs/re/frame-pacing-re.md), offline:
 //  - the period: freq*100/5994 is what the compiler's multiply by 0xAEF006D5604455C3 >> 76 gives, for the usual QPC
 //    frequencies and random ones;
 //  - the boundary: right after a boundary a whole period to wait, exactly on it and past it (one tick or many) none,

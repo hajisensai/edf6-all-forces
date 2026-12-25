@@ -1,6 +1,6 @@
 """A height field under every map's FMB ground (map redesign task A3, pylib/map_underlay.py): what gets pushed through
 the ground's thickness-less triangles lands on a second surface CLEAR under it (the field's quads; dispatch COMPOSITE,
-docs/map-redesign-re-underlay-crash.md), instead of falling out of the world.
+docs/re/map-redesign-re-underlay-crash.md), instead of falling out of the world.
 
 Every map the game loads with Havok 2020 collision (TAG0 collision.hkt): the stock maps of ARCHIVES (most are in
 Chunk02.cpk; NW_HAIKYO601 and the EDF base's rooms are in Root.cpk, EDFROOM601 in Chunk01.cpk) and the maps the

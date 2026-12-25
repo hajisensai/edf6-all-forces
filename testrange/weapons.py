@@ -2,7 +2,7 @@
 
 Weapon ids are WEAPONTABLE.SGO row numbers, so a mod that rewrites the table shifts them. Choices are
 kept by SGO name and turned into row numbers at install time, against Mods/WEAPON/WEAPONTABLE.SGO
-when a mod provides one, else the stock table. Layout and slot rules: docs/loadout-re.md.
+when a mod provides one, else the stock table. Layout and slot rules: docs/re/loadout-re.md.
 """
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ SLOT_NAMES = [
     ['武器 1 左手', '武器 1 右手', '武器 2 左手', '武器 2 右手', '辅助装备 1', '辅助装备 2'],
 ]
 
-# WeaponTable category -> (class, slots it may sit in), from CONFIG.SGO SoldierInit (docs/weapons.csv).
+# WeaponTable category -> (class, slots it may sit in), from CONFIG.SGO SoldierInit (docs/data/weapons.csv).
 # The hundreds digit is not the class: 2xx are Fencer (3), 3xx are Air Raider (2).
 _RANGES = [
     (range(0, 7), 0, (0, 1)), (range(7, 11), 0, (3,)), (range(20, 24), 0, (2,)),

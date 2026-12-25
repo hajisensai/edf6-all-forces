@@ -1,4 +1,4 @@
-// The Vehicler's later vehicles unlocked (docs/newclass-re/vehicler-v4v9-plan.md §2; pylib/zw_vehicles.py UNLOCKS): the pure
+// The Vehicler's later vehicles unlocked (docs/re/newclass/vehicler-v4v9-plan.md §2; pylib/zw_vehicles.py UNLOCKS): the pure
 // part, no game and no Windows (tests/zw_v4v9_test.cpp).
 //
 // Progress is the EDF6 story's (content 0, campaign.h GameContentId): the current mode's save (mission_packs.h ModeSave,

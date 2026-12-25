@@ -6,7 +6,7 @@
 //  - wingmen as before: same flight left out, another flight stock, a bomber's bombs through its flight (itself included);
 //  - everything not a plugin jet's: stock (friendly fire as it is), the owner test of the stock collector untouched.
 // Before (the 2026-10-06 rule, kept here as `Before`): an own round on its own airframe went to the stock collector, whose
-// owner test rests on the bullet's "may hit its owner" bit (docs/bullet-pass-re.md §3.2 #1). Exit code 1 on a failure.
+// owner test rests on the bullet's "may hit its owner" bit (docs/re/bullet-pass-re.md §3.2 #1). Exit code 1 on a failure.
 // Built on request: cmake --build build --target own_round_check && build\own_round_check.exe
 #include "../src/ownround.h"
 #include <cstdio>

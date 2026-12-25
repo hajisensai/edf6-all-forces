@@ -1,5 +1,5 @@
 """How long one step of the game's AI takes on the game's own biggest city map, read as the big world's battle reads it
-(docs/npc-navmesh-re.md section 8), one command, one launch of the game:
+(docs/re/npc-navmesh-re.md section 8), one command, one launch of the game:
 
   python tests/autopilot/stock_ai_step.py [--waves a,bc,carriers,boss] [--below-normal] [--dry]
 

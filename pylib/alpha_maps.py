@@ -1,4 +1,4 @@
-"""See-through materials of the external models (docs/model-quality-1121-alpha.md): what a source material's opacity
+"""See-through materials of the external models (docs/notes/model-quality-1121-alpha.md): what a source material's opacity
 is, as model.json's 'alpha' (pylib/wt_tracked.py builds it on the stock Clip / Alpha host materials).
 
     model.json material 'alpha' (left out: opaque, as before):

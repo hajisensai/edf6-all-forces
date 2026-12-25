@@ -1,4 +1,4 @@
-"""X-Morph: Defense's maps (docs/xmorph-maps.md): pylib/map_build.py on a synthetic scene (mapb / mapo cross references,
+"""X-Morph: Defense's maps (docs/notes/xmorph-maps.md): pylib/map_build.py on a synthetic scene (mapb / mapo cross references,
 the RAB's members and models, the trial mission), pylib/xm_map.py's water grid; with EDF6's archives (the developer's
 machine) the whole MAC / MAD from the stock template and donor, and with X-Morph too one map read into a scene.
 """

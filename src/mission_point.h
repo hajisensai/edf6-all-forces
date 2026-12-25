@@ -1,4 +1,4 @@
-// Where the mission starts its player, known while its map is still loading (docs/streamworld-props.md §3).
+// Where the mission starts its player, known while its map is still loading (docs/notes/streamworld-props.md §3).
 //
 // The scripts name a point of the mission's RMPA to CreatePlayer (0x1BCC50 -> 0x6F8280 -> 0x6F7FE0). That file is read before
 // the script runs (0x1DEEC0 -> 0x6F8540) into the MissionMgr's list (+0x10) and taken out with the script object (0x1DDA00), so

@@ -1,4 +1,4 @@
-// The walking mechs' jump (docs/mech-jump-re.md, the board item pr444-c2b5c4b6: 步行机甲可以跳跃，玩家和 NPC 都能用，
+// The walking mechs' jump (docs/re/mech-jump-re.md, the board item pr444-c2b5c4b6: 步行机甲可以跳跃，玩家和 NPC 都能用，
 // 联机同步). The stock already has the jump (state 0x639280, its speed and angle from vehicle_setup[2]); what it lacks
 // is a press that is the player's own key, an NPC driver that uses it, and a copy on another machine that follows it.
 //
@@ -51,7 +51,7 @@ constexpr ULONGLONG kStaleMs=2000;
 constexpr int kMost=64;
 // The stock AI's drive (Begaruta family think 0x63C1C0 -> 0x63BDA0): its stick lands in seat 0 (+0x2C4 forward), and with a
 // route (the explorer +0x4A8, as the base class holds it) its next point is +0x4C0, valid while byte +0x4D0 (0x63C1C0 asks
-// the same before 0x63BFA0(v,v+0x4C0); docs/mech-jump-re.md §4).
+// the same before 0x63BFA0(v,v+0x4C0); docs/re/mech-jump-re.md §4).
 constexpr std::size_t kSeatThrottle=0x2C4,kRouteExplorer=0x4A8,kRoutePoint=0x4C0,kRoutePointSet=0x4D0;
 
 struct Mech {

@@ -66,7 +66,7 @@ bool InstallDroneGuns() noexcept {
     emptyweapon::droneOperator=&RemoteGunOperator;
     return true;
 }
-// Flights (docs/bullet-pass-re.md): the jets a mission places are one flight; launched jets from one
+// Flights (docs/re/bullet-pass-re.md): the jets a mission places are one flight; launched jets from one
 // source (an Air Raider's call, a mission's strike) within a short time of the last are one (jet_spawn.cpp
 // FlightFor), a carrier's drones are its. A jet's rounds pass through the other jets of its flight: the
 // bullets' candidate collector (vtable kAddBodySlot, slot 0 addBody kAddBody) leaves out the body of a wingman
@@ -90,7 +90,7 @@ AddBodyFn nextAddBody=nullptr;
 bool passOk=false,hooksOk=false;
 
 // Who is in which flight, as the pass-through reads it. The bullets' batch step (0x237CF0) runs from the main
-// loop's Application slot 7 (docs/bullet-pass-re.md §2, §4.1: "M", on the game thread); the jets' table is
+// loop's Application slot 7 (docs/re/bullet-pass-re.md §2, §4.1: "M", on the game thread); the jets' table is
 // changed by every jet's frame. Not proven to be the same thread, the hook reads only this copy, which the game
 // thread publishes once a frame and whenever an entry comes or goes, under a lock it never holds while reading
 // game memory: no torn entries, no read of the table while a frame rewrites it, no game clock off its thread.
@@ -296,7 +296,7 @@ void Publish(bool force) noexcept {
 }
 
 namespace {
-// The Arsenal Bird's family in one Havok collision group (collision_group_logic.h FamilyInfo; docs/havok-group-filter-re.md):
+// The Arsenal Bird's family in one Havok collision group (collision_group_logic.h FamilyInfo; docs/re/havok-group-filter-re.md):
 // the mother and its M101s never touch each other, by the filter, not by their spacing alone (the decision board,
 // 2026-11-30). The group is the game's own: a new one from the filter's counter (collisiongroup::NewGroup, as the ragdoll's 0x6E69A0 takes
 // its), one for the whole family, again when the filter is another (a new mission's world). Only the flight body (kBody)

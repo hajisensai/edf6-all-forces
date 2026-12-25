@@ -1,4 +1,4 @@
-// Jet engine sound (ini JetSound / JetSoundVolume, docs/sound-re.md §5, docs/feature-wt-sound.md 「引擎」): every plugin jet
+// Jet engine sound (ini JetSound / JetSoundVolume, docs/re/sound-re.md §5, docs/plans/feature-wt-sound.md 「引擎」): every plugin jet
 // (the NPC jets, drones and gunships and the rotor-flown carriers, jet.cpp; the player's jet, playerjet.cpp; the other
 // players' online) carries War Thunder's EJ200 (sound_engine.h): its layers (idle and full power behind and ahead, the
 // afterburner, the turbine's whine near, the far roar) cross-faded and pitched by the spooling rpm, faded over the
@@ -67,7 +67,7 @@ constexpr float kListenerJump=60.0f;             // a camera moving this far in 
 constexpr ULONGLONG kStaleMs=200;                // a jet not seen this long (game ms) is gone: heard out, faded (Mix)
 // The jets heard at once: every one there is (an entry made for each as it comes, below), up to the voice pool
 // (audio::kLoopPool: each one heard takes a voice at least). 32 before 2026-11-27 (the user: 「全发声不行吗，为什么非得
-// 32 个」): a table of the plugin's own, no limit of the machine's (docs/feature-wt-sound.md 「声道的上限」).
+// 32 个」): a table of the plugin's own, no limit of the machine's (docs/plans/feature-wt-sound.md 「声道的上限」).
 constexpr int kMostJets=audio::kLoopPool;
 
 struct Sound {

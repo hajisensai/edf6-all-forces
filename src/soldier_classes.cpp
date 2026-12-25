@@ -1,4 +1,4 @@
-// Six player classes (docs/plan-2026-11-28-new-classes-impl.md, docs/newclass-re/inject.md / count.md): the game reads
+// Six player classes (docs/plans/plan-2026-11-28-new-classes-impl.md, docs/re/newclass/inject.md / count.md): the game reads
 // its classes from CONFIG.SGO's SoldierInit when it loads the mode data (0xE2AD0, from SetMode 0xDC460, the first time
 // inside the game status's constructor 0xD62C0), and the class count everywhere after from that node
 // (0xE34D0 = [[cfg+0x20]+4]).

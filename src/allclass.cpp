@@ -1,5 +1,5 @@
 // Every class in every seat of every vehicle (ini AllClassesRide, default on; the user, 2026-10-17: 「所有载具应该支持所有
-// 职业上去」). Static RE and the stock seats' census: docs/all-classes-ride-re.md; the pure part: seat_class.h.
+// 职业上去」). Static RE and the stock seats' census: docs/re/all-classes-ride-re.md; the pure part: seat_class.h.
 //
 // Who may sit in a seat is decided by the stock seat test alone (CanRideSeat 0x6346FC, CanRide 0x62DD24: the
 // soldier's game_object_vehicle_mask, human+0x31C, against the seat's class mask, seat+0x30, and seat+0x34, all ones);

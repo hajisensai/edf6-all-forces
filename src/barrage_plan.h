@@ -1,5 +1,5 @@
 // The long-range barrages without the game (src/barrage.cpp fires and flies them, tools/barrage_check.cpp checks them; no
-// EDF.dll in here; docs/plan-2026-10-25-strikes.md §1.1). A barrage is a list of rounds planned once at the call from its
+// EDF.dll in here; docs/plans/plan-2026-10-25-strikes.md §1.1). A barrage is a list of rounds planned once at the call from its
 // marked point, its heading and a seed, the same on every machine: when each leaves (frames from the call), from where, the
 // curve it flies and how long it takes, how big it is and how wide it bursts. The plugin flies each round along its curve
 // (PathAt: where it is `frame` frames after it left), whatever the game's own motion would do.
@@ -182,7 +182,7 @@ inline void PathAt(const Round& r,float frame,float* out) noexcept {
 }
 
 // ---------------------------------------------------------------------------------------------------------- the plan
-// What each kind brings (the numbers the plan below is made of; docs/plan-2026-10-25-strikes.md §1.1's table).
+// What each kind brings (the numbers the plan below is made of; docs/plans/plan-2026-10-25-strikes.md §1.1's table).
 struct KindSpec {
     float range;      // m from the mark to its launchers (less near the world's edge)
     float speed;      // m/s: its shells' even horizontal speed (arc), its path's mean (lobDive, cruise)
@@ -209,7 +209,7 @@ constexpr float kMrsiRowSpacing=36.0f,kMrsiColumnSpacing=26.0f;
 constexpr float kGuidedRise=1200.0f,kGuidedReach=200.0f,kCruiseOver=60.0f,kCruisePop=180.0f,kBallisticRise=4500.0f;
 constexpr float kBallisticWarp=1.7f;
 constexpr int kBallisticFlight=16*kFps;
-// The Ether Barrage Beacon (docs/plan-2026-11-28-zero-worldline-gear.md §2.3 R4): the beacon's rune circle opens at the
+// The Ether Barrage Beacon (docs/plans/plan-2026-11-28-zero-worldline-gear.md §2.3 R4): the beacon's rune circle opens at the
 // call; kEtherDelay later the first pillar strikes the beacon's point, then one every kEtherGap frames, each kEtherStep
 // further along the heading (from the caller toward the beacon), each falling kEtherDrop straight down.
 constexpr int kEtherPillars=8,kEtherDelay=4*kFps,kEtherGap=9;

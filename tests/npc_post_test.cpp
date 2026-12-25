@@ -178,7 +178,7 @@ int main() {
     Check(At<float>(seat,0x2C4)>0 && listed()==1,"AI authority can return and command its tank online");
     sessionOn=false;config.customNpcAi=false;Check(listed()==0 && !TankCommand(v,guard),"disabled AI cannot be commanded");
     ResetNpcPosts();Check(!posts[0].ref,"mission reset drops identity and orders");
-    // Its own goal (npc_goal_logic.h, docs/feature-2026-12-14-npc-goal.md): a hold of its post driven as the post always
+    // Its own goal (npc_goal_logic.h, docs/plans/feature-2026-12-14-npc-goal.md): a hold of its post driven as the post always
     // was; a friendly squad under pressure within reach helped by a route; the map's order over it (the goal kept up to
     // date underneath); released, the newest goal taken up again; the friend calm, back to its post after the dwell.
     {
@@ -505,7 +505,7 @@ int main() {
     neutral();NpcPostInput(v);
     Check(lastRouteGoal[2]==240.0f,"follow updates the route when its target moves");
     Check(TankCommand(v,Command{}) && At<int>(otherCtrl,12)==2,"release drops the escort reference");
-    // EDF4.1 MP004 (2026-10-17, docs/feedback-2026-10-17-balam-npc.md): a mission's AI Balam (Vehicle501_FortressRobo,
+    // EDF4.1 MP004 (2026-10-17, docs/feedback/feedback-2026-10-17-balam-npc.md): a mission's AI Balam (Vehicle501_FortressRobo,
     // RideAi'd by its transporter formation) walks after the Erginus far past NpcLeash from where its crew first sat.
     // The stock walk 0x604400 is never reached: the fixture image is not executable, so reaching it would fault here.
     {

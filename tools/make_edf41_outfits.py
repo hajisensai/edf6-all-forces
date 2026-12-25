@@ -1,4 +1,4 @@
-"""Developer tool: EDF4.1's player soldiers as extra EDF6 outfits (pylib/outfit41.py, docs/edf41-outfits.md)
+"""Developer tool: EDF4.1's player soldiers as extra EDF6 outfits (pylib/outfit41.py, docs/notes/edf41-outfits.md)
 -> edf41port/outfits/<Mods path> and edf41port/outfits.json (committed, as edf41port/objects: the player needs no 4.1).
 
   python -B tools/make_edf41_outfits.py [--edf41 DIR] [--edf6 DIR] [--only ranger]

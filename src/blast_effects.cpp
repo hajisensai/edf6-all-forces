@@ -1,4 +1,4 @@
-// The explosion model's ground, fire and structure effects (blast_effects.h; docs/plan-2026-12-16-explosion-model.md §5
+// The explosion model's ground, fire and structure effects (blast_effects.h; docs/plans/plan-2026-12-16-explosion-model.md §5
 // §6 §9; the physics blast_effects_logic.h).
 //  - The ground under a blast (Probe): a charge under the dug surface the terrain's dig data has there (terrain_destruct.h
 //    TerrainGroundAt), with no cavity between it and that surface (a ray up from it meets nothing: not a cave's floor nor
@@ -91,7 +91,7 @@ std::vector<Heard> heard;              // under heardLock
 thread_local int ownHit=0;             // inside this module's own block hit
 
 struct Probe { float centre[3]; float radius; ULONGLONG ms; BlastGround g; int surface=0; };
-SRWLOCK probeLock=SRWLOCK_INIT;        // every caller is on the game thread (docs/explosion-re.md §7); held all the same
+SRWLOCK probeLock=SRWLOCK_INIT;        // every caller is on the game thread (docs/re/explosion-re.md §7); held all the same
 std::vector<Probe> probes;             // under probeLock
 std::vector<Meta> metas;               // under probeLock
 struct Block { ULONGLONG due; float at[3]; float damage; std::int32_t team; WeakRef attacker; };

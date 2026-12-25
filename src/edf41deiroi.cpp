@@ -2,7 +2,7 @@
 // 0x17AA668, reached from 0x31ED90 when the walker is airborne) builds a ray from last frame's position to this frame's and calls
 // the old Havok world raycast 0xA954F0 with `xor ecx,ecx` as the world (0x3220F8); 0xA95599 then reads [0 + 0xC0] and the game
 // crashes. EDF6's own missions never drop a Deiroi into that state; EDF4.1's M412 (Deiroi401L / 401S spawned in the air by the
-// 401 mothership's generators) does, every run, with or without the plugin's 4.1 classes (docs/edf41-ufomother401.md, 2026-10-15).
+// 401 mothership's generators) does, every run, with or without the plugin's 4.1 classes (docs/notes/edf41-ufomother401.md, 2026-10-15).
 // The call is redirected: with a world the stock function runs; without one the same ray is cast through EDF6's map ray (edf41c::
 // GroundHit, 0x11A7EE0) and the result block is filled as 0xA954F0 fills it for the caller: +0x10 the hit fraction along the ray,
 // +0x50 non-null on a hit (0x32221E only tests it; a hit switches the walker to its landing state 0x321490).

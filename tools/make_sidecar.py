@@ -13,7 +13,7 @@
                                               SIDECAR durability base
 
 The gunner is not a seat of the vehicle: the plugin (src/sidecar.cpp) holds a soldier on the platform, on foot, so
-they aim and fire their own weapons as they would anywhere (docs/sidecar-re.md §1: a seated human's own weapons are
+they aim and fire their own weapons as they would anywhere (docs/re/sidecar-re.md §1: a seated human's own weapons are
 switched off by the ride state; no stock seat keeps them). Everything is built from the player's own Root.cpk (read
 only): nothing outside it is needed, so the sidecar is always built.
 The request is tools/calls.py EDF6VC_CALL_SIDECAR (tools/call_weapons.py, the Freed bike's request aWeapon338 as its

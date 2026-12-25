@@ -5,7 +5,7 @@
 // hit from both sides: the map ray under the pointer stopped on the roof's back, a guard point was set up there, the
 // formation's slots were put on the roof by a ray from the sky, and the map's focus sat on the roof's height.
 //  - A hit on a triangle's back is seen from where the game draws nothing: the ray goes on past it (Floor). Which side
-//    is the back needs the triangle's own normal; whether the hit's normal (collector +0x40, docs/raycast-re.md §2.2)
+//    is the back needs the triangle's own normal; whether the hit's normal (collector +0x40, docs/re/raycast-re.md §2.2)
 //    is the triangle's own or one turned to face the ray is learned once from a floor under the player (Learn): seen
 //    from above and from just below, its own normal is up both times, a facing one flips. Until it is known (or when it
 //    faces the ray) no hit is a back: the old first hit.
@@ -88,7 +88,7 @@ bool Near(const float* top,const float* bottom,float y,Normals k,Ray ray,float* 
     return Near(top,bottom,y,k,ray,[](const float*){ return true; },h);
 }
 
-// The fixed world along a map ray (docs/feedback-2026-10-17-mapview-sky-platform.md). The map ray (layer 22) meets the
+// The fixed world along a map ray (docs/feedback/feedback-2026-10-17-mapview-sky-platform.md). The map ray (layer 22) meets the
 // map layers 15..20 and 26, and those hold more than the map: EventAnimationObject's ctor 0x5B5FB0 (0x5B6401) puts its
 // ragdoll bodies on layer 17, MovingFortress 0x4CBAC0 too (its +0x1A8C mode 0), so the Earth Eater's parts
 // (edf41mother401.cpp), the UfoRobo and the like are hit in the sky, the ground collector's flags & 2 keeping them

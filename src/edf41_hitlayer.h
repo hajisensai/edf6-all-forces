@@ -1,5 +1,5 @@
 // The collision layer of a ported 4.1 part's hit bodies (src/edf41mother.cpp), the pure part. No game needed
-// (tests/edf41_hitlayer_test.cpp); docs/feedback-2026-10-17-edf41-mother.md 「片状炮台伤害」.
+// (tests/edf41_hitlayer_test.cpp); docs/feedback/feedback-2026-10-17-edf41-mother.md 「片状炮台伤害」.
 //
 // Rockets and missiles (a bullet with an explosion radius) deal their damage only through ApplyAreaDamage (EDF.dll 0x542670: the
 // bullet core sets 0x10 and clears the direct-hit queue, 0x23268E): an AABB query whose filter info is layer 13 (0x106070 ->
@@ -40,7 +40,7 @@ constexpr int HitLayer(int part,int hull,int areaQuery,const std::uint32_t* tabl
 }
 
 // ---- the Earth Eater's (401) parts: 4.1's own layers carried over by the two games' filter tables ---------------------------------------
-// (docs/edf41-ufomother401.md 2.7, docs/raycast-re.md 3.1; tests/edf41_hitlayer_test.cpp; selftest edf41_mother401_parts_collision_layer)
+// (docs/notes/edf41-ufomother401.md 2.7, docs/re/raycast-re.md 3.1; tests/edf41_hitlayer_test.cpp; selftest edf41_mother401_parts_collision_layer)
 //
 // Both games' CollisionFilter constructors start from an all-on table, turn every layer 1..N-1 off against all but layer 0
 // (hkpGroupFilter::disableCollisionsUsingBitfield(1 << l, 0xFFFFFFFE)) and enable a fixed list of pairs (enableCollisionsBetween).

@@ -1,5 +1,5 @@
 // Each twin barrel's own recoil on its own shot (the BMPT's 2A42 pair: the user, 2026-10-21: 「bmpt应该是双炮管轮流开火的，
-// 而且开火动画没了」; docs/feedback-2026-10-21-bmpt-fire.md). The V603's native firing motion is one 'Fire' state on the
+// 而且开火动画没了」; docs/feedback/feedback-2026-10-21-bmpt-fire.md). The V603's native firing motion is one 'Fire' state on the
 // 'main' CAS player for any holder's shot (slot 48 0x621700 -> 0x116BFC0): fire_loop, a 12-frame jitter of both
 // cannon_slide bones together on one shared translation channel (at most 4.4 cm). It cannot show which barrel fired,
 // so with the barrels in turn (twin_cadence.h) each barrel's slide is also driven back by its own shot here: a kick of

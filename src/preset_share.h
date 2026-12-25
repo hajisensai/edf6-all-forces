@@ -1,4 +1,4 @@
-// 整备方案的一键分享 (the player, 2026-11-29: "方案支持一键分享"; docs/feedback-1129-preset-share.md): a preset
+// 整备方案的一键分享 (the player, 2026-11-29: "方案支持一键分享"; docs/feedback/feedback-1129-preset-share.md): a preset
 // (loadout_preset.h) as a short printable code the player copies, pastes in a chat and another player imports as a new
 // preset, and the same code in the online room (the member attribute kRoomKey, preset_share_room.cpp). Pure, no game, no
 // Windows: tests/preset_share_test.cpp runs it offline.

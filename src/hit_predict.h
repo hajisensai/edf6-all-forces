@@ -1,5 +1,5 @@
 // Whether a shot fired now would hurt its target (the user, 2026-10-12: 「这个不止金色飞船啊，还有类似传送塔、新型传送飞船，有可能都打不
-// 到。加个预测之类的？」; docs/feedback-2026-10-12-ai-targeting.md). Pure logic, no game state: hitpredict.cpp asks the game
+// 到。加个预测之类的？」; docs/feedback/feedback-2026-10-12-ai-targeting.md). Pure logic, no game state: hitpredict.cpp asks the game
 // what it knows (the target's own hit-acceptance callback on a predicted hit, its window's state and time left) and this
 // decides; tools/hit_predict_check.cpp tests it offline.
 //

@@ -1,4 +1,4 @@
-"""An X-Morph: Defense unit's model as the EDF-side preparers read it (tools/prep_xmorph.py, docs/xmorph-port.md): its
+"""An X-Morph: Defense unit's model as the EDF-side preparers read it (tools/prep_xmorph.py, docs/notes/xmorph-port.md): its
 entity blueprint, its Ogre mesh's triangles in EDF's frame, each triangle's (rigid) bone, the skeleton's bind points,
 the attachments (.att), the turrets and weapons the blueprint declares, and its materials' textures as images. Nothing
 here is family-specific: the tracked preparer builds a V603 model folder from it, a wheeled / heli one can do the same.
@@ -405,7 +405,7 @@ def normal_rgb(im):  # noqa: ANN001, ANN201 - PIL image -> PIL image
     and spreads in R, G, B, a different alpha): rebuilt as an RGB tangent-space map (Z from the unit length), the
     layout the EDF body shader reads (its normal maps are RGB, RG used). Their green is OpenGL's (+Y the texture's up),
     the stock vehicles' and the binormal's (+v, down) the other way, so Y is negated (measured on the packs' tank maps:
-    docs/texture-quality.md)."""
+    docs/notes/texture-quality.md)."""
     from PIL import Image
     a = np.asarray(im.convert('RGBA'), dtype=np.float64) / 127.5 - 1.0
     x, y = a[..., 3], -a[..., 1]

@@ -29,7 +29,7 @@ void Sites() {
     Check(consistent,"every row: the constant sits at +field of its own bytes, and is one we relocate");
     Check(ordered,"rows sorted by address, none overlapping another");
     Check(known,"every row's constant is in the relocation list");
-    Check(kSiteCount==100,"100 sites (docs/loadout-re.md 8.8)");
+    Check(kSiteCount==100,"100 sites (docs/re/loadout-re.md 8.8)");
     // The weapon select screen's reads are jumped over whole (UiStub), never relocated in place: listing 0x8B4F70 as a
     // constant made the jump's write find patched bytes and roll the whole relocation back (build 471bfc5).
     bool uiApart=true;

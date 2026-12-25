@@ -86,7 +86,7 @@
 #include <cmath>
 
 namespace crew {
-// The game's pause (docs/hud-re.md §10, H): xgs::game::System (*(EDF+0x20B2958), vtable 0x1AE2278) keeps the pause
+// The game's pause (docs/re/hud-re.md §10, H): xgs::game::System (*(EDF+0x20B2958), vtable 0x1AE2278) keeps the pause
 // reasons in +0xCD8 and the ones that count in +0xCDC; the game is paused while they share a bit. The pause menu
 // (HUiPause) sets reason 2 when it is built (0x934A46: 0x1196FC0(system, 2, true)) and clears it when it goes
 // (0x934ED3); the System's update skips the scene (every object's update, the vehicles' input with it) while it is
@@ -176,7 +176,7 @@ using SeatFn=void(__fastcall*)(void*,void*);
 // (0x65B910, a preferred-seat wrapper round the stock one) and its CarBase input in slot 55 (0x65A390).
 // The 607 RoboTruck and the 60X truck share both (their slot 6 calls CarBase's 0x6731C0 first: the stock AI
 // action 0x661440 is theirs); the 507 rescue vehicle (TankBase's slot 4) has its own wrapper 0x61D310 of the
-// same shape (no preferred seats: a tail call of 0x633B80; else 0x633AE0's order). docs/ground-ai-re.md.
+// same shape (no preferred seats: a tail call of 0x633B80; else 0x633AE0's order). docs/re/ground-ai-re.md.
 struct VehicleClass {
     unsigned vtable; unsigned input; const char* name;
     unsigned findSeat=kFindSeat; std::size_t inputSlot=kSlotInput;
@@ -202,7 +202,7 @@ FindSeatFn originalFindSeat_[kClassCount]{};
 PromptFn originalPrompt=nullptr;   // null: the prompt hook is not in (the prompt features are off)
 volatile LONG inputsHooked=0;      // EnsureInputs has run (once)
 
-// Aim lines (docs/aim-line-re.md): the red line out of a vehicle gun's muzzle. Weapon_VehicleShoot's ctor
+// Aim lines (docs/re/aim-line-re.md): the red line out of a vehicle gun's muzzle. Weapon_VehicleShoot's ctor
 // (0x6B3250, also VehicleMaser / RailGun / SwingShoot) makes a WeaponAimLine (vtable kAimLineVtable) of
 // custom_parameter[0] segments and keeps it at weapon+kWeaponAimLine; each frame 0x6899F0 builds the line
 // from its segment count (+kAimLineSegments, 0: no line). An NPC's seat gets 0; a player in the seat gets
@@ -510,7 +510,7 @@ bool Bump(unsigned char* vehicle,unsigned index) noexcept {
     return true;
 }
 
-// The gunship's two seats (playerjet_crew.inc, README 炮舰机): the board button takes the seat GunshipBoardSeat names,
+// The gunship's two seats (playerjet_crew.inc, docs/manual 炮舰机): the board button takes the seat GunshipBoardSeat names,
 // not the stock first free one (the gunner's, while the NPC flies). The NPC in that seat moves to the other one when it
 // is free (Bump: the pilot to the gun, or the gunner up to the stick: the gunship keeps its pilot), else it is kicked;
 // then the seat is reserved as the stock FindSeat reserves the one it finds (0x633BFE: 0x633FE0(vehicle, human, seat),
@@ -585,7 +585,7 @@ unsigned char* __fastcall FindSeatHook(void* vehicle,void* human) {
     return nullptr;
 }
 
-// The boarding point as the game reads it (debug; docs/player-jet-re.md §12): once per jet the player may board,
+// The boarding point as the game reads it (debug; docs/re/player-jet-re.md §12): once per jet the player may board,
 // when the player on foot first comes within kDoorLogRange of it, seat 0's riding point and stock reach (heli.cpp
 // SeatPoint, CanRideSeat's own reading) from its position (its collision box's centre) in its own frame, where the
 // player stands in that frame, their distance to the point and the stock prompt's answer. pylib/vcobjects.py
@@ -660,7 +660,7 @@ float Distance2(const unsigned char* vehicle,const float* pos) noexcept {
 // with the player still on foot is made again, up to kTestBoardTries. Until 2026-10-21 it was made once, whenever the
 // time came: in the test range the soldier is busy (+0x5D0 bit 2, act 0x29E) for 10 s at a time, the boarding's
 // kTryMs of presses ran out inside it ("no seat of 1 taken in 90 presses ... +0x5D0=0000029e") and two background runs
-// in three never boarded (docs/feedback-2026-10-21-attitude-indicator.md).
+// in three never boarded (docs/feedback/feedback-2026-10-21-attitude-indicator.md).
 constexpr ULONGLONG kTestBoardMs=6000;
 constexpr int kTestBoardTries=8;
 bool testBoarded=false;
@@ -784,7 +784,7 @@ void SlowLog(int cls,const void* v,LONGLONG stock,LONGLONG plugin) noexcept {
 // which needs no heli to exist yet; the HUD's publish of what it gathered last frame).
 ULONGLONG tickFrame=0;
 // Diagnostics of things under the ground (the user, 2026-10-04: everything falls through it now and then, the
-// player too; the RE found no single cause, docs/bigworld-re.md): an object is under the terrain when a map ray
+// player too; the RE found no single cause, docs/re/bigworld-re.md): an object is under the terrain when a map ray
 // from kProbeUp over it comes down on ground more than kUnder over it, and nothing is under it within kUnderFloor
 // (a bridge or a roof over it has ground under it too). Each object's going under and coming back up is logged
 // (UNDERGROUND), at most one line per kUnderLogMs: where, the surface over it, its fall speed, a soldier's support
@@ -878,7 +878,7 @@ void UnderVehicle(unsigned char* v) noexcept {
 
 // The live objects of a team as the mission scripts count them: the game's own GetTeamObjectCount (0x1B5260 ->
 // 0x5E13E0(TeamManager, team, true), `mov r8b,1`; under the manager's lock). Not counted: the dead not yet deleted
-// (+0x2E8) and the objects flagged +0x380 & 0x2000 (docs/swarm-team-re.md Q3). -1 off a mission or faulted.
+// (+0x2E8) and the objects flagged +0x380 & 0x2000 (docs/re/swarm-team-re.md Q3). -1 off a mission or faulted.
 constexpr unsigned kTeamObjectCount=0x5E13E0,kPerfTeamManager=0x20B2978;
 int TeamObjects(std::int32_t team) noexcept {
     __try {
@@ -939,7 +939,7 @@ void SharedFrameTick() noexcept {
     sceneStepOwner=true;
     if(tickFrame==GameFrame())return;
     tickFrame=GameFrame();
-    UseTextLanguage();   // the words follow the language setting / the game's options (docs/i18n.md)
+    UseTextLanguage();   // the words follow the language setting / the game's options (docs/notes/i18n.md)
     PerfTick();
     nanwatch::Tick();   // Debug=1: the first non-finite place / speed of a team object (nan_watch.h)
     const auto& cfg=Cfg();

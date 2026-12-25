@@ -163,7 +163,7 @@ int main() {
         Check(ant.area<3.15f*1.5f*1.5f && ant.area>1.0f,"the ant's silhouette");
         Check(MassBody(0.0f,false).kg==0.0f && PushDv(FreeField(5.0,10.0),Body{},0.0,1.0)==0.0,"no mass: no push");
     }
-    // The cap on one burst's push, by kind, of the stock throw's order (docs/explosion-re.md §2.3).
+    // The cap on one burst's push, by kind, of the stock throw's order (docs/re/explosion-re.md §2.3).
     {
         Check(HumanBody(100.0f).push==PushClass::human && InsectBody(Shape::ant,1.5f).push==PushClass::insect &&
               MassBody(40000.0f,true).push==PushClass::vehicle && MassBody(80.0f,false).push==PushClass::body,"the kinds");

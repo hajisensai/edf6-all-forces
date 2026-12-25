@@ -1,4 +1,4 @@
-// A real place's ground out of the hi-res pack (EDWH v1: docs/streamworld-data.md section 4, pylib/hires_format.py): no Windows,
+// A real place's ground out of the hi-res pack (EDWH v1: docs/notes/streamworld-data.md section 4, pylib/hires_format.py): no Windows,
 // no game, standard library only. The reference is pylib/hires_format.py SiteGround; tests/test_streamworld_site.py compares the
 // two bit for bit through tools/streamworld_site_check.cpp. Everything is integers and IEEE + - * / on doubles: no libm (its last
 // bit differs between processors, so between the machines of a room), no projection (the pack tool fitted it once, the place's

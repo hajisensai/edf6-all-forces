@@ -39,8 +39,8 @@ constexpr unsigned kSetLinearVelocity=0x11B18F0,kSetAngularVelocity=0x11B1760;
 constexpr unsigned kGetLinearVelocity=0x11B1300,kGetAngularVelocity=0x11B1060;
 const unsigned char kGetLinSig[]={0x40,0x53,0x48,0x83,0xEC,0x20,0x48,0x8B,0x81,0x00,0x01,0x00,0x00,0x48,0x8B,0xD9};
 const unsigned char kGetAngSig[]={0x48,0x89,0x5C,0x24,0x18,0x57,0x48,0x83,0xEC,0x40};
-// The 506's message handler (docs/subcarrier-re.md §8.1): it takes the water message itself, the rest goes to the
-// vehicle handler 0x62ECB0, which runs the death step 0x6329B0 for 0x1000000F (docs/player-jet-re.md §4).
+// The 506's message handler (docs/re/subcarrier-re.md §8.1): it takes the water message itself, the rest goes to the
+// vehicle handler 0x62ECB0, which runs the death step 0x6329B0 for 0x1000000F (docs/re/player-jet-re.md §4).
 constexpr unsigned kMessage506=0x652E70,kVehicleDie=0x6329B0;
 // The heli's "body" part (jet.cpp FixBodyPart): 0x6EA4B0(parts, name) -> index or -1, kept at +0x1530.
 constexpr unsigned kFindPart=0x6EA4B0;

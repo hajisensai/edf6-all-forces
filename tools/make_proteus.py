@@ -10,7 +10,7 @@ EMC's rounds are: pylib/vcobjects.py) whose one round is a BarrierBullet01, the 
 same numbers). Its hit size is tiny: the barrier never touches what it stands round (a touch would anchor it there).
 It carries EWEAPON196's animation_model (the barrier's device: e_support_barrier01 rab / mdb / cas / MAB): a
 BarrierBullet01 builds that model from its InitParam, which only a weapon fills; EmcFire hands the SGO's to the IFC
-(src/ifc_model.h). Without it the round's ctor throws and the game dies (docs/feedback-2026-10-10-proteus-shield-crash.md).
+(src/ifc_model.h). Without it the round's ctor throws and the game dies (docs/feedback/feedback-2026-10-10-proteus-shield-crash.md).
 
 Until 2026-10-09 this module rewrote the stock Proteus models (private MRAB / CAS with 36 hand-made shield panels) and
 redirected every VehicleBigBegaruta SGO to them. That is gone: the game loads the stock model again. install() still

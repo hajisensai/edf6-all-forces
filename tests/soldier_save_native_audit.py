@@ -51,7 +51,7 @@ LAYOUT = {  # 0xDEDA0, the game status's block constructor (rcx = the block)
 }
 # The reserved slot by its displacements from the game status (block+0x11C / +0x3F7C are member offsets of many other
 # objects: a scan for them says nothing; the block is reached only through GS-based displacements and the save job's
-# copies, docs/newclass-re/inject.md §4).
+# copies, docs/re/newclass/inject.md §4).
 SLOT = [(0x6F84, 0x6F88), (0xADE4, 0xADE8)]
 
 

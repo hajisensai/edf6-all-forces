@@ -5,7 +5,7 @@ run's stages, each judged by its own analyzer and, where there is none, by the r
              storey by storey (streamworld_objects_run.judge_shots, handed in);
   track      probe streamworld racetrack tow=1 (streamworld_analyze): the ground, the digs, the far shot, the tanks, the memory;
   straight   probe streamworld straight over the open ground, the room's origin moving with the player (straight() below). The tank left at
-             the start is an empty one, and those turn on the spot by themselves (docs/streamworld-re.md §14.9; 1.6 m of its body's
+             the start is an empty one, and those turn on the spot by themselves (docs/re/streamworld-re.md §14.9; 1.6 m of its body's
              origin in 47 s on a place, no move of the origin there): judged is the point it turns round, over each move, and over
              the whole flight against what it drifts with nothing moving it;
   shift      probe swshift (streamworld_shift_analyze): the worlds moved to and fro under a tank at rest;
@@ -49,14 +49,14 @@ import world_fit
 
 STAGES = ('objects', 'track', 'straight', 'shift', 'swap', 'place', 'landing', 'room', 'battle', 'win')
 ALL = (*STAGES[:5], 'creep', *STAGES[5:7], 'tank', 'bug', *STAGES[7:])       # creep, tank, bug: diagnoses, no part of the acceptance
-STRAIGHT_M = 50000.0        # docs/streamworld-re.md §9.6 E1
+STRAIGHT_M = 50000.0        # docs/re/streamworld-re.md §9.6 E1
 LANDING_M = 3000.0
-OPEN_HALF = 65000.0         # m: src/bigworld_logic.h, a streamed map's physics world (docs/streamworld-re.md §14)
+OPEN_HALF = 65000.0         # m: src/bigworld_logic.h, a streamed map's physics world (docs/re/streamworld-re.md §14)
 LEAST_SHIFTS = 3            # over STRAIGHT_M: the probe's threshold is 8192 m, 12288 with something alive about (the tank left behind)
 MOST_SHIFT_ERROR = 0.02     # m the player or the ground under them is off in the world after a shift (a float32 at 16 km: 1 mm)
 MOST_RAY_OFF = 0.0305 + sa.MOST_RAY_SLACK   # half the ground's height step and the ray's own error
 MOST_ASIDE = 5.0            # m off where the soldier was put, past a tick's travel
-MOST_SHIFT_MS = 50.0        # docs/streamworld-props.md §7: a frame
+MOST_SHIFT_MS = 50.0        # docs/notes/streamworld-props.md §7: a frame
 MOST_FEET = 0.3             # m the landed soldier's feet are off the ground
 MOST_TANK_RISE = 0.1        # m the tank left at the start stands higher or lower over the ground under it than it did
 MOST_SUNK = 1.0             # m under the ground: not on it

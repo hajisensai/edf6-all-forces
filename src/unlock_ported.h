@@ -1,7 +1,7 @@
 // The ported content unlocked for the player who asks (ini PortedMissionsUnlocked, PortedWeaponsUnlocked; both 0 by
 // default): the parts that need no game, checked offline (tools/unlock_ported_check.cpp). The hooks that use them:
-//  - missions: src/edf5campaign.cpp InstallPortedMissions, the mission select's row states (docs/mission-list-re.md §3, §7);
-//  - weapons: src/airstrike.cpp UnlockDlcHook, the save load's "grant the installed DLC weapons" step (docs/loadout-re.md §8).
+//  - missions: src/edf5campaign.cpp InstallPortedMissions, the mission select's row states (docs/re/mission-list-re.md §3, §7);
+//  - weapons: src/airstrike.cpp UnlockDlcHook, the save load's "grant the installed DLC weapons" step (docs/re/loadout-re.md §8).
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -90,7 +90,7 @@ inline bool Own(unsigned char* record) noexcept {
 }
 // A record no longer owned (its owned and NEW bits cleared; its stars left): the row of a support moved to the map's bar
 // (airstrike.cpp kMovedRows). Before 0xDC550 runs, so its last pass puts a soldier that has it equipped back on its
-// default weapon (docs/loadout-re.md 8.3). Whether it was owned.
+// default weapon (docs/re/loadout-re.md 8.3). Whether it was owned.
 inline bool Disown(unsigned char* record) noexcept {
     std::uint32_t flags;
     std::memcpy(&flags,record,4);

@@ -1,8 +1,8 @@
 """Stores for the stock vehicles (ini StockVehicleStores, or the older StockHeliStores; on by default since 2026-10-07;
-src/payload.cpp, src/stores.cpp, docs/stock-payload-re.md §4). The user, 2026-10-07: "给载具应有的多种挂载增加多种挂载。
+src/payload.cpp, src/stores.cpp, docs/re/stock-payload-re.md §4). The user, 2026-10-07: "给载具应有的多种挂载增加多种挂载。
 例如原版坦克、aa车、直升机等" "应该有的都得有，比如导弹车"; 2026-10-09: "我要各种载具要有应有的挂载（符合设定的，例如坦克
 应该有ap和he，甚至炮射导弹如应有的话）". What each stock vehicle should carry besides its own (LOADOUTS, by CATEGORIES; the
-inventory of every vehicle and why each gets what it gets: docs/feedback-2026-10-09-loadcamp.md):
+inventory of every vehicle and why each gets what it gets: docs/feedback/feedback-2026-10-09-loadcamp.md):
 
   main battle tanks (Blacker 505, Varius 601)      the round the stock gun is not (APFSDS beside a howitzer, HE beside
                                                    a smooth-bore), HEAT-MP (both prototypes fire it), the Blacker's M1028
@@ -131,7 +131,7 @@ NO_RECOIL = [0.0, 0.0]
 # the HE store's template is one of them), 5 the A series' smooth-bore (AP), one the heat gun.
 _MBT = (_rounds('AP', 'HE', 20, 0), _store('GLM', 4, 0))
 # The rounds of each tank's real prototype that the stock game lacks (the user, 2026-10-19: 「坦克好像还有串联破甲弹或者
-# 破甲弹之类的弹种」, then: only what the prototype really fires; docs/feedback-2026-10-19-vehicle-ammo.md): the Blacker
+# 破甲弹之类的弹种」, then: only what the prototype really fires; docs/feedback/feedback-2026-10-19-vehicle-ammo.md): the Blacker
 # (an M1 Abrams class tank) the M830-class HEAT-MP and the M1028 canister; the Varius (a Type 10 class tank) the JM12A1
 # HEAT-MP (no canister: Japan fields none). Neither fires a tandem HEAT gun round: their tandem warhead is the LAHAT's.
 # On the main gun's holder, each its own choice of the switch.
@@ -240,7 +240,7 @@ BUILT_CLASSES = ('Vehicle402_Rocket', 'Vehicle403_Tank', 'Vehicle404_Tank', 'Veh
 # whose gun fired, 0x630471; the record's variant is holder +0x20: 0x5FA150 hands the payload of the variant asked for and
 # null for the other, which the callers dereference unchecked: the testhub #12 crash, EDF+5F9F2B reading 0xC). By the
 # holder's index in the vehicle's holders: (index 0, index i != 0 with a seat i, index i past the seats); None: no record
-# is safe there; a class absent from a tuple's place reads none (docs/recoil-re.md §3.1, each callback disassembled):
+# is safe there; a class absent from a tuple's place reads none (docs/re/recoil-re.md §3.1, each callback disassembled):
 #   402 0x5FD9F0, 404 0x5FFEE0, 503 0x617B80, 505 0x61AEA0, 601 0x620960, 603 0x621700, Car 0x65A740: BodyRecoil for
 #     every holder (0x5FA150 variant 0, then the hull push 0x5F9FB0), no index or seat read;
 #   403 0x5FED60: holder 0 BodyRecoil (the hull push); holder i != 0 AimRecoil (variant 1) added to seat i's aim,

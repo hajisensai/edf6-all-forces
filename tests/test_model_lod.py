@@ -1,6 +1,6 @@
 """pylib/mesh_simplify.py and pylib/model_lod.py on synthetic meshes (no game files): the collapses keep rows, borders,
 seams and bones; they are deterministic; meshes merge and split at the u16 limit without losing a triangle; a LOD
-keeps the base model's tables and box (docs/model-lod.md)."""
+keeps the base model's tables and box (docs/notes/model-lod.md)."""
 from __future__ import annotations
 
 import os

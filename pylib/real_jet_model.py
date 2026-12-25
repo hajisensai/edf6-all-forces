@@ -1,4 +1,4 @@
-"""The support calls' real aircraft (docs/feature-support-jet-models.md §9; the user, 2026-12-11: 「召唤的飞机换成现实的那种
+"""The support calls' real aircraft (docs/plans/feature-support-jet-models.md §9; the user, 2026-12-11: 「召唤的飞机换成现实的那种
 飞机，不要用无畏舰的那几个」, then 「来个歼-20、歼-16之类的？苏联的或者说俄罗斯的也来一个」): the strike jet an A-10, the
 fighter a J-20, the interceptor a MiG-31, the multirole a J-16, each an archive EDF6VC_REALJET_<MODEL>.MRAB built at
 install from the model folder tools/prep_real_jets.py makes out of four Sketchfab models (their licences: the folder's

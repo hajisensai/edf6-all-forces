@@ -6,12 +6,12 @@
 //  - InfantryScopeNow's lens flag (the HUD frames the lens only while it draws) and its FOV (the reticle's angles);
 //  - the camera step asks scope_lens.cpp for the lens view at the stock zoom's FOV; a refused lens view zooms again;
 //  - the world's ends (InfantryScopeWorldEnd) and the lens command (InfantryScopeLensCommand) on a real D3D11 WARP
-//    device, in the frame's order (docs/scope-pip-re.md §5.3): the lens view's world colour held (viewport 3, S x S, the last
+//    device, in the frame's order (docs/re/scope-pip-re.md §5.3): the lens view's world colour held (viewport 3, S x S, the last
 //    recording's), the main view's held, the command draws the lens view's picture into the lens's disc (scope_pip.h LensSample),
 //    nothing outside it; the reticle's FOV from the lens view's projection; another player's view, a stock-zoomed frame,
 //    a mis-sized lens view, a lens view with no main view before it: nothing; a partial viewport refuses until the
 //    mission's reset.
-// Not the game: the real frame order, the native post stage and the look are for the game (docs/scope-pip-re.md §7).
+// Not the game: the real frame order, the native post stage and the look are for the game (docs/re/scope-pip-re.md §7).
 // Keep one logical render frame at one time. A WARP readback may otherwise block
 // long enough for the just-drawn cue to expire before the test inspects it.
 #include <Windows.h>
@@ -340,7 +340,7 @@ int WorldEndChecks() {
 }
 }  // namespace
 
-// mod-7 (step_fresh.h, docs/step-freshness.md): the cue is the soldier's frame's of the last steps, not of the last 200 ms;
+// mod-7 (step_fresh.h, docs/notes/step-freshness.md): the cue is the soldier's frame's of the last steps, not of the last 200 ms;
 // the pause menu and a new mission end it as explicit states.
 void StepChecks() {
     config.enabled=true;config.infantryScope=1;

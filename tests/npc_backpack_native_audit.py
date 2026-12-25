@@ -1,4 +1,4 @@
-"""Optional check of the EDF.dll code an NPC's backpack weapon rests on (src/npc_backpack.cpp, docs/npc-backpack-re.md).
+"""Optional check of the EDF.dll code an NPC's backpack weapon rests on (src/npc_backpack.cpp, docs/re/npc-backpack-re.md).
 
     python tests/npc_backpack_native_audit.py <EDF.dll>
 

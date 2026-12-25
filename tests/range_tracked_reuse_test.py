@@ -1,6 +1,6 @@
 """The test range takes the installer's tracked vehicles when its build cache says they are current, else builds them.
 
-2026-11-10 (docs/feedback-2026-11-10-installer-en.md): every install rebuilt every tracked vehicle and walker here, one
+2026-11-10 (docs/feedback/feedback-2026-11-10-installer-en.md): every install rebuilt every tracked vehicle and walker here, one
 after the other, after the installer had built (or reused) the same files. Stand-in builders; temporary Mods only.
 """
 from pathlib import Path

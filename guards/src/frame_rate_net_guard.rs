@@ -1,4 +1,4 @@
-//! The plugin's online traffic keeps the rate of the ticks with the frame gate on (docs/unlimited-fps-re.md §2.1, §2.2,
+//! The plugin's online traffic keeps the rate of the ticks with the frame gate on (docs/re/unlimited-fps-re.md §2.1, §2.2,
 //! §4.2, §4.4). A frame may run with 0 ticks (src/frame_rate.cpp): System::Update (0x1198DA0) and Application::Update
 //! (0x705530) still run, but the scene step count System+0xCE0 is written only inside the two per-tick loops (0x1198EEA,
 //! 0x1198FDA), and every object stage (0x1199131..0x119950B, the soldiers' pre-update 0x572DF0 that drives map.cpp

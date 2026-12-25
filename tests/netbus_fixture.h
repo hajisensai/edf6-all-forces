@@ -1,6 +1,6 @@
 // A room of N machines in one process (1 host + N-1 guests), each running the plugin's production online stack over an
 // in-process stand-in for the EDF6Coop extension transport (ABI 3). tests/netbus_test.cpp puts the channels on it and
-// checks that the machines converge (docs/support-network.md 「离线多端测试总线」).
+// checks that the machines converge (docs/notes/support-network.md 「离线多端测试总线」).
 //
 // Production code on every machine: the channel stack (plugin_net_logic.h Stack: Registry, per-peer Peers, RoomWatch),
 // the support session (support_protocol.cpp Session: its hello / welcome handshake, LinkDown, PeerHandshake), the

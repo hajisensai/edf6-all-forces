@@ -1,4 +1,4 @@
-// The EDF4.1 outfit's pure logic (src/outfit41.cpp is the game glue; docs/edf41-outfits.md): which files a class's
+// The EDF4.1 outfit's pure logic (src/outfit41.cpp is the game glue; docs/notes/edf41-outfits.md): which files a class's
 // EDF4.1 outfit is, the per-player choice as the plugin stores it, who wears it (the choice, the EDF4.1 packs' mission
 // default), what a member tells the room about it, and the layout of the HQ outfit popup it adds an item to. No game
 // memory, no Windows: tests/outfit41_test.cpp runs it offline.
@@ -48,7 +48,7 @@ constexpr bool ValidLocal(int p) noexcept { return p>=0 && p<kLocalPlayers; }
 // The game keeps a player's colours per class and per stock outfit: GS +0x6FB0 + player*0x3E60 + (outfit + class*4) *
 // 0x188, a block of the primary's 12 HQ chips (float4) and its picked index (+0xC0), then the secondary's (+0xC4, index
 // +0x184) (0xDF1B0 fills it; read by the battle 0x5914C0, the HQ view 0x93B320, the room's member record 0x78E9A0, the
-// colour screens 0x881060 / 0x87D790 ...; docs/room-3d-preview-re.md §1). Every stock outfit already has its own block;
+// colour screens 0x881060 / 0x87D790 ...; docs/reviews/room-3d-preview-re.md §1). Every stock outfit already has its own block;
 // the EDF4.1 outfit has none (the save's outfit stays the stock -1..3) and so wore, and edited, the block of the stock
 // outfit under it. Now it has its own block per local player and class, kept by the plugin: while a player wears it,
 // the block of the stock outfit under it (the class's, at the outfit 0xD8700 resolves) holds the EDF4.1 colours and the
@@ -336,7 +336,7 @@ using gamedialog::kFuncSlots;using gamedialog::kSlotCopy;using gamedialog::kSlot
 // The cursor the popup opens on: ours (at `ours`) when the EDF4.1 outfit is chosen, else the game's own choice.
 constexpr std::int32_t Cursor(bool on,std::int32_t stock,std::int32_t ours=kItemEdf41) noexcept { return on ? ours : stock; }
 
-// --- The outfit change still locked (GS +0x300 == 0: the last row of a mission list not cleared yet, docs/edf41-outfits.md
+// --- The outfit change still locked (GS +0x300 == 0: the last row of a mission list not cleared yet, docs/notes/edf41-outfits.md
 // §1.1). The stock soldier screen then never opens the popup (0x8AB59C reads its copy +0x7A4) and its help names no
 // outfit key (0x8A9B31). The EDF4.1 outfit is ours, not the game's progression: the user (2026-10-19) asked why it could
 // not be chosen before clearing EDF4.1, and it was never meant to wait for any clear. So while locked the screen is given

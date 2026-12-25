@@ -1,10 +1,10 @@
 // A called support soldier's weapon (the maintainer, 2026-11-08, reversing 2026-10-04's 53cec944 for the plugin's own
-// support: "与玩家同数值的武器，但比叫援军的玩家低一档"; docs/feature-npc-weapon-tier.md). Pure logic, no Windows or game:
+// support: "与玩家同数值的武器，但比叫援军的玩家低一档"; docs/plans/feature-npc-weapon-tier.md). Pure logic, no Windows or game:
 // tests/npc_tier_test.cpp runs it offline; src/npc_arms.cpp feeds it the requesting player's weapon records and
 // support_soldier.cpp builds the soldier with what it picks.
 //
 // A soldier kind carries the player weapons of its series (src/npc_tiers.inc, tools/gen_npc_tiers.py from
-// docs/weapons.csv; the table for review: docs/npc-weapon-tiers.md). What it carries is one tier below the requesting
+// docs/data/weapons.csv; the table for review: docs/notes/npc-weapon-tiers.md). What it carries is one tier below the requesting
 // player's:
 //   base   the requester's equipped weapon of the kind's series (its current class's slots, in slot order), else the
 //          highest-level one of them it owns (its weapon record's owned bit), else the kind's lowest-level weapon at 0
@@ -22,7 +22,7 @@
 //
 // A Fencer has two hands (WeaponSet 0 and 1; the stock templates: the main weapon, then the AI shield), and its dash /
 // boost come from what each hand holds (npc_mobility.h Effective). Since 2026-11-21 a Fencer kind's soldier takes both
-// from the requester's Fencer loadout (PickHands; docs/feature-npc-weapon-tier.md 2.5):
+// from the requester's Fencer loadout (PickHands; docs/plans/feature-npc-weapon-tier.md 2.5):
 //   group  the requester's Fencer hand slots Slot1L, 1R, 2L, 2R (its Fencer class's, whatever class it plays now): the
 //          base above is looked for there, in that order, and its group (1L+1R or 2L+2R) is the one taken;
 //   main   (WeaponSet 0, the template's main weapon) the tier below the base, as above;
@@ -44,9 +44,9 @@ struct HandRow { std::uint16_t id; const wchar_t* sgo; };
 #include "npc_tiers.inc"
 inline constexpr int kTierRowCount=static_cast<int>(sizeof(kTierRows)/sizeof(kTierRows[0]));
 inline constexpr int kFencerHandCount=static_cast<int>(sizeof(kFencerHands)/sizeof(kFencerHands[0]));
-inline constexpr int kFencerHandSlots=4;   // Slot1L, 1R, 2L, 2R (docs/loadout-re.md 1.2); a group: slots 2g and 2g+1
-inline constexpr int kStarCount=8;    // a weapon record's star bytes (docs/loadout-re.md: GS+0xEB54+id*12)
-inline constexpr int kStarMost=10;    // unlock_weapon's min(arg, 10) (docs/loadout-re.md 8.2); a nibble each on the wire
+inline constexpr int kFencerHandSlots=4;   // Slot1L, 1R, 2L, 2R (docs/re/loadout-re.md 1.2); a group: slots 2g and 2g+1
+inline constexpr int kStarCount=8;    // a weapon record's star bytes (docs/re/loadout-re.md: GS+0xEB54+id*12)
+inline constexpr int kStarMost=10;    // unlock_weapon's min(arg, 10) (docs/re/loadout-re.md 8.2); a nibble each on the wire
 inline constexpr int kWeaponSlots=6;  // GameStatus: 6 weapon ids per class (src/loadout.cpp kWeapons)
 
 constexpr const TierRow* RowOf(SupportWeapon kind,int id) noexcept {
@@ -144,7 +144,7 @@ constexpr bool UnpackHand(std::uint64_t v,SupportWeapon kind,Arms* out) noexcept
     return true;
 }
 
-// The requesting player's weapons as its machine reads them (npc_arms.cpp: GameStatus, docs/loadout-re.md).
+// The requesting player's weapons as its machine reads them (npc_arms.cpp: GameStatus, docs/re/loadout-re.md).
 struct Inventory {
     int equipped[kWeaponSlots]{-1,-1,-1,-1,-1,-1};   // its current class's slots; -1 empty
     int fencer[kFencerHandSlots]{-1,-1,-1,-1};       // its Fencer class's hand slots 1L, 1R, 2L, 2R; -1 empty

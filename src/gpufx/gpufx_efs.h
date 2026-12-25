@@ -1,4 +1,4 @@
-// The efs renderer's Texture<quad> flush (0x10DD1F0, docs/gpufx-re.md "efs") in the GPU renderer's terms: pure math,
+// The efs renderer's Texture<quad> flush (0x10DD1F0, docs/re/gpufx-re.md "efs") in the GPU renderer's terms: pure math,
 // no engine access (tests/gpufx_sim_test.cpp checks it against the stock VS 0x2130 worked by hand).
 #pragma once
 #include "gpufx_sim.h"

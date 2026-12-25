@@ -3,7 +3,7 @@
 Every asset group the installer generates (pylib/buildcache.py GROUPS: the vehicles' models, cockpits, collision, the
 big map, ...) is a pure function of the game's archives (one Steam build: gamedir.EDF_STAMP), the model pack's folders
 the release ships, its generator's code and the ini's settings it is built by. A first install generated all of them on
-the player's machine: tens of minutes (2026-12-07, a cold install of 0.9.0, docs/installer-prebuilt.md).
+the player's machine: tens of minutes (2026-12-07, a cold install of 0.9.0, docs/notes/installer-prebuilt.md).
 
 So each group's files are also kept on the test site under `key`: the sha256 of everything they depend on, in a form
 the same on every machine (buildcache.inputs' archive identity is its path and timestamps: this one is the game build's

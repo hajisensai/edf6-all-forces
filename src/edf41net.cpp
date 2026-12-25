@@ -1,5 +1,5 @@
 #define _CRT_RAND_S   // object_net.cpp (rand_s) may share this file's translation unit (the native tests)
-// EDF4.1 classes online: the shared network layer (src/edf41net.h has what it is for; docs/edf41-classes.md section 联机 the
+// EDF4.1 classes online: the shared network layer (src/edf41net.h has what it is for; docs/notes/edf41-classes.md section 联机 the
 // reading of EDF.dll behind it). EDF.dll TimeDateStamp 0x678CCB46, RVAs; every function checked by its first bytes before use.
 //
 // The events are one kind (magic E41N) of the plugin's object messages (object_net.h / object_net.cpp, the transport the
@@ -89,7 +89,7 @@ bool InstallOnce() noexcept {
     if((s=state.load())!=0)return s>0;
     for(const Signature& g:kSignatures)
         if(!Matches(g.rva,g.bytes,sizeof(g.bytes))) {
-            Log("EDF41NET off: EDF+%X is not the code this was written for (docs/edf41-classes.md 联机)",g.rva);
+            Log("EDF41NET off: EDF+%X is not the code this was written for (docs/notes/edf41-classes.md 联机)",g.rva);
             state=-1;
             return false;
         }

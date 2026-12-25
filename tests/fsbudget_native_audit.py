@@ -3,7 +3,7 @@
 python tests/fsbudget_native_audit.py /path/to/EDF.dll
 Does not load or execute the DLL. Missing input returns skip code 77.
 
-Holds, against the DLL itself (docs/cri-fs-loaders-re.md):
+Holds, against the DLL itself (docs/re/cri-fs-loaders-re.md):
   - every byte signature src/fsbudget.cpp checks before it hooks (read out of the source, so the two cannot drift);
   - the two init call sites are rel32 calls of criFs_InitializeLibrary 0x1092990 and the only ones from the game's own
     file-system setup; each passes the config at rsp+0x20 whose +0x08 (num_loaders) the site stored 0x60 into;
@@ -12,7 +12,7 @@ Holds, against the DLL itself (docs/cri-fs-loaders-re.md):
     where "Can not allocate loader handle (Increase num_loaders of CriFsConfig.)" is raised;
   - the stock TextureResource load (0x1110E80) hands the HD archive record of 0x1133C50 to 0x1134B10, which reads
     record+0x58 at 0x1134CCB without a null check: the crash a failed open leads to;
-  - the pools the config holds and what takes them (docs/cri-fs-loaders-re.md): each pool's 0x60 and the caller's
+  - the pools the config holds and what takes them (docs/re/cri-fs-loaders-re.md): each pool's 0x60 and the caller's
     extras (0x7AED20: loaders +0x22 = 130, binders +0xB, binds +0xB, files +0xB, stdio +0), so the added loaders are
     over the 130 the game builds; the binds are taken only where the game mounts (0x74C70), a stdio handle only by the
     open's existence check (closed at once) or a write, a file handle only by CRI's IO open (no game call reaches it):
@@ -116,7 +116,7 @@ assert rel32_target(0x1110F4E) == 0x1133C50 and rel32_target(0x1110F7B) == 0x113
 assert at(0x1134CC4, 11) == bytes.fromhex('498b4708498bd4488b4858')
 assert rel32_target(0x1134CCF) == 0x71230
 
-# The pools (docs/cri-fs-loaders-re.md): the config at rsp+0x20 gets 0x60 in num_loaders (+0x08), num_stdio_handles
+# The pools (docs/re/cri-fs-loaders-re.md): the config at rsp+0x20 gets 0x60 in num_loaders (+0x08), num_stdio_handles
 # (+0x10), max_binds (+0x18), max_files (+0x1C), one binder (+0x04); then, with the caller's struct (rdi), each its
 # extra added (binders +1).
 cfg_stores = {0x73E1A: (0x08, 0x60), 0x73E22: (0x04, 1), 0x73E2A: (0x1C, 0x60), 0x73E32: (0x18, 0x60), 0x73E3A: (0x10, 0x60)}

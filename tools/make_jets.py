@@ -3,7 +3,7 @@ EDF6VC_JET_STRIKE.SGO and EDF6VC_JET_FIGHTER.SGO (and EDF6VC_BOMBER401 / _501_2.
 bombers' own models), made from this machine's own V506_HELI.SGO and
 BOMBER501 model exactly like the test range's jets (pylib/vcobjects.py jet_sgo), and EDF6VC_JET.MRAB: the
 stock BOMBER501.MRAB with its model split into elevon bones the plugin moves (pylib/mdb_jet.py,
-docs/mdb-format.md), which only these two SGOs use (the stock bombers keep theirs), and their guns into
+docs/notes/mdb-format.md), which only these two SGOs use (the stock bombers keep theirs), and their guns into
 <game>/Mods/WEAPON: EDF6VC_JET_GUN_L / _R.SGO, the stores EDF6VC_<KIND>_<rounds>.SGO (pylib/vcobjects.py STORES: missiles
 with a jet's launch and motor sounds, bombs)
 and the blast drones' charges EDF6VC_BLAST_CHARGE / EDF6VC_DOLL_CHARGE.SGO (vcobjects.jet_guns). The jets' helicopter
@@ -19,7 +19,7 @@ blast / doll drone carriers (EDF6VC_JET_BLAST_CARRIER / _DOLL_CARRIER.SGO: the c
 impact charges a crash or a ground vehicle's ram sets off (src/jet_bay.cpp ImpactDamage): EDF6VC_IMPACT_08 / _16 / _32 / _64 / _02 / _04 / _12.SGO, and the gunship's
 side guns' rounds (src/jet_bay.cpp GunShot): the long-range cannon's EDF6VC_GUNSHIP_CANNON.SGO and the 25 mm
 gatling's EDF6VC_GUNSHIP_GATLING.SGO.
-Also the Primer creatures, enemies (src/primer.cpp, docs/primer-plan.md): EDF6VC_CENTIPEDE / _DRAGONFLY.SGO, their
+Also the Primer creatures, enemies (src/primer.cpp, docs/plans/primer-plan.md): EDF6VC_CENTIPEDE / _DRAGONFLY.SGO, their
 own models EDF6VC_CENTIPEDE / _DRAGONFLY.MRAB (pylib/centipede_model.py, pylib/dragonfly_model.py) and their guns
 EDF6VC_PRIMER_SPIT / _NEEDLE.SGO.
 Also the teleportation ships' portal laser (src/carrierlaser.cpp) into <game>/Mods/OBJECT:
@@ -91,7 +91,7 @@ FILES: dict[str, str] = {
     # one's requested twin (vcobjects.REQUEST_KINDS), with vehicle_setup as well as mission_setup. The gunship's gets
     # the NPC gunship's gunner seat (with_gunner_seat).
     **{request_file(k): vc.request_name(k) for k in vc.REQUEST_KINDS},
-    # The Primer creatures (src/primer.cpp, docs/primer-plan.md): enemies a mission places.
+    # The Primer creatures (src/primer.cpp, docs/plans/primer-plan.md): enemies a mission places.
     'EDF6VC_CENTIPEDE.SGO': 'edf6tr_centipede_mission',
     'EDF6VC_HAWKMOTH.SGO': 'edf6tr_hawkmoth_mission',
     'EDF6VC_EMPEROR.SGO': 'edf6tr_emperor_mission',
@@ -113,7 +113,7 @@ BOMBERS: dict[str, tuple[list[str], str, list[list[float]] | None]] = {
 # (BOMBERS' recipe) with a mark of its own, so the plugin knows it for a gunship from its body alone.
 GUNSHIP_FILE = 'EDF6VC_JET_GUNSHIP.SGO'
 GUNSHIP_MARK = 7011.0
-# Its crew (src/playerjet_crew.inc, README 炮舰机): seat 0 the pilot (the V506's own seat), seat GUNNER_SEAT the side
+# Its crew (src/playerjet_crew.inc, docs/manual 炮舰机): seat 0 the pilot (the V506's own seat), seat GUNNER_SEAT the side
 # gunner, a second vehicle_riding_position entry (the V506 has one; the seat count, veh+0x618, is the number of entries,
 # each parsed by 0x62B430). An entry: [door locator (seat +0x1E0: the board reach, CanRideSeat 0x6346D0), seat locator
 # (+0x1F0), [locator, x, y], pose (+0x18), class mask (+0x30), a number (+0x258), key-config row (+0x2B4: HumanBase
@@ -131,7 +131,7 @@ GUNNER_KEYS = 6     # the key-config row of a gunner's seat
 PILOT_KEYS = 5      # ...and of a heli pilot's (the V506's seat 0)
 # Impact charges (src/jet_bay.cpp kCharges, ImpactDamage): the missions' gunship cannon round (DemoIndirectFire with a
 # SolidBullet01, a stock pairing) made a charge that bursts on what it meets. indirect_fire_param (the IFC's parser
-# 0x2B5F40, docs/carrier-laser-re.md §3): no scatter (#0), one round (#2), no gap (#3), no wait before it (#15),
+# 0x2B5F40, docs/re/carrier-laser-re.md §3): no scatter (#0), one round (#2), no gap (#3), no wait before it (#15),
 # IMPACT_SPEED m a frame (#5), no gravity (#6), IMPACT_LIFE frames of life (#10), not penetrating (#11), its blast
 # (#9 AmmoExplosion) the file's radius in metres. The plugin fires it straight down from kImpactDrop over the impact:
 # into the ground under it, or through the enemy rammed in the air. Its damage the plugin writes (IFC +0xDC).
@@ -153,12 +153,12 @@ IMPACT_FILES: dict[str, float] = {
 }
 IMPACT_LIFE = 6
 IMPACT_SPEED = 10.0
-# The gunship's long-range side cannon (src/jet_bay.cpp kCannonSgo / CannonShot, README 炮舰机的机炮; the user 2026-10-05:
+# The gunship's long-range side cannon (src/jet_bay.cpp kCannonSgo / CannonShot, docs/manual 炮舰机的机炮; the user 2026-10-05:
 # "炮舰机应该加装远距离机炮", an AC-130's 30-40 mm side gun): an impact charge (impact_charge) made a 40 mm HE round:
 # CANNON_SPEED m a frame (960 m/s, a 40 mm Bofors' ~880, the AC-130J's 30 mm ~1080), no fall, CANNON_LIFE frames (past
 # CANNON_REACH, src/jet_bay.cpp kCannonReach: a round aimed at the ground within it meets the ground; one aimed past it
 # is gone without a burst), a CANNON_RADIUS m blast (a few metres, 3 m or more: as the drill's, it breaks buildings,
-# docs/drill-re.md §3), not penetrating (it bursts on what it meets first). The stock round is the whale's huge solid
+# docs/re/drill-re.md §3), not penetrating (it bursts on what it meets first). The stock round is the whale's huge solid
 # shot (#7 AmmoSize 10, blue): a thin orange tracer here (#7 CANNON_SIZE, #8 CANNON_HIT: a hit radius of their product,
 # #12 AmmoColor CANNON_COLOR). Its fire and hit sounds stay the stock cannon's. The plugin writes its damage (60 a round
 # times the gunship's tier) and fires it straight from the gunship at the aim point.
@@ -170,11 +170,11 @@ CANNON_REACH = 2500.0
 CANNON_SIZE = 0.8
 CANNON_HIT = 2.0
 CANNON_COLOR = (6.0, 3.0, 0.6, 1.0)
-# The gunship's 25 mm gatling (src/jet_bay.cpp kGatlingSgo, README 炮舰机的机炮; the user 2026-10-07: 「炮舰机的机炮等」
+# The gunship's 25 mm gatling (src/jet_bay.cpp kGatlingSgo, docs/manual 炮舰机的机炮; the user 2026-10-07: 「炮舰机的机炮等」
 # 应该有的挂载都要有, an AC-130's GAU-12/U beside the 40 mm and the 105 mm): the cannon's round made a 25 mm HEI round:
 # GATLING_SPEED m a frame (1020 m/s, the GAU-12's ~1040), no fall, GATLING_LIFE frames (past GATLING_REACH, src/jet_bay.cpp
 # kGatlingReach: shorter than the cannon's, a lighter round), a GATLING_RADIUS m blast (under 3 m: unlike the cannon's it
-# does not break buildings, docs/drill-re.md §3; a 25 mm shell's fragments reach a couple of metres), not penetrating, a
+# does not break buildings, docs/re/drill-re.md §3; a 25 mm shell's fragments reach a couple of metres), not penetrating, a
 # thinner, yellower tracer (#7 GATLING_SIZE, #8 GATLING_HIT, #12 GATLING_COLOR). The plugin writes its damage (12 a round, a
 # fifth of the cannon's, ten a second, times the gunship's tier), scatters the rounds round the aim (kGatlingSpread) and
 # fires them straight from the gunship.
@@ -217,7 +217,7 @@ GUNSHIP_AIRFRAME = ((0.0, 2.136, 0.0), (25.938, 2.009, 8.078))
 def muzzle_airframe(box) -> tuple[tuple[float, float, float], tuple[float, float, float]]:  # noqa: ANN001
     """A gunship's model box (model frame) as src/gunmuzzle.h holds it: about the vehicle's origin, which is its collision
     box's centre (heli_rigid_body[0]: the game puts the model's root at the object matrix less that centre,
-    docs/player-jet-re.md §15.2), and a gunship's collision box is its model's whole box (check_rigid_centre): centred on
+    docs/re/player-jet-re.md §15.2), and a gunship's collision box is its model's whole box (check_rigid_centre): centred on
     it, the same half extents."""
     return (0.0, 0.0, 0.0), tuple(box[1])
 
@@ -253,7 +253,7 @@ HELIS: dict[str, str] = {
 # the door gun's flight kept (its speed, life and drop: its reach, which the plugin's aim reads off the weapon). The heal is
 # MEDIC_GUN_HEAL a round over MEDIC_GUN_BLAST m (T1: 1000 over 15 m, 5 rounds a reload; this one 2 a second), more rounds
 # (the plugin refills no called heli's guns: MEDIC_GUN_AMMO is two minutes of healing a gun). A round with a blast skips a
-# friend's body (docs/bullet-pass-re.md §3.2 step 4), so it bursts on the ground at their feet, where the gunners aim.
+# friend's body (docs/re/bullet-pass-re.md §3.2 step 4), so it bursts on the ground at their feet, where the gunners aim.
 # The plugin knows a medic by this negative damage (src/heli.cpp HealingGun): its gunners then aim at hurt friends, never
 # enemies, and the player's gun in one is aimed for them (ini MedicGunnerAim).
 MEDIC_HELI_FILE = 'EDF6VC_HELI_MEDIC.SGO'
@@ -266,7 +266,7 @@ MEDIC_GUN_HEAL = 150.0       # HP a round, at the base tier (the call's tier mul
 MEDIC_GUN_BLAST = 8.0        # m
 MEDIC_GUN_AMMO = 240.0
 MEDIC_GUN_NAMES = {'ja': 'メディックガン', 'en': 'Medic Gun', 'cn': '救護機砲', 'kr': '메딕 건', 'sc': '救护机炮'}
-# The transports (the user, 2026-10-09: "飞机和直升机应该也有运输机", "飞机就空降"; src/transport.cpp, docs/feature-2026-10-09-transport.md):
+# The transports (the user, 2026-10-09: "飞机和直升机应该也有运输机", "飞机就空降"; src/transport.cpp, docs/plans/feature-2026-10-09-transport.md):
 # no stock helicopter or plane carries a squad (the 410 Brute: a pilot and two door gunners, the bomber: its pilot), so
 # these are the call-in Brute (EDF6VC_HELI_410, script-placeable) and the model pack's C-130 (tools/make_c130.py) with
 # passenger seats added the way the gunship's gunner seat is (with_gunner_seat): rows copied from a seat the model already
@@ -499,7 +499,7 @@ def check_own_model(files: dict[str, bytes], name: str) -> None:
 def check_weapon_bones(files: dict[str, bytes], game: vc.Game) -> None:
     """Every vehicle SGO of `files` (build) hangs its weapons on bones its model has (vehicle_weapon_setting: the game
     looks each up among the model's MDB bones, 0x629450 -> 0x11001F0, and skips a holder it does not find, leaving it
-    without a node: docs/jet-model-re.md). The model is the one `files` writes, else the game's own. A jet's hardpoint
+    without a node: docs/re/jet-model-re.md). The model is the one `files` writes, else the game's own. A jet's hardpoint
     bones (pylib/jet_hardpoints.py) are only on the models vcobjects.HARDPOINT_FILES names: a jet SGO made for one
     model and put on another (with_model) is caught here."""
     import sgo

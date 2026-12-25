@@ -2,7 +2,7 @@
 
 EDF6's GameObject constructor (EDF.dll 0x545670) always calls 0x54DDF0, which looks `game_object_camera_setting` up
 in the object's SGO and takes item 0 of what it finds. When the SGO has members but not that key the lookup yields an
-empty value and item 0 of it throws (0x54DEF1 -> 0x54E350, docs/camera-re.md section 2). The Hector's weapon objects
+empty value and item 0 of it throws (0x54DEF1 -> 0x54E350, docs/re/camera-re.md section 2). The Hector's weapon objects
 (tools/make_edf41_objects.py weapon_object: EventAnimationObject clones the plugin makes inside a noexcept call) were
 written without it, and the plugin aborted the moment an EDF4.1 Hector first updated (live 2026-11-30, edf41:28).
 

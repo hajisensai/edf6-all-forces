@@ -51,7 +51,7 @@ int main() {
     p=Preset(L"rifle*5",4,&ok,why);Check(!ok && p.count==0 && std::wcsstr(why,L"座位"),"more than the seats refused");
     const wchar_t* broken[]={L"rifle@12345",L"rifle@GGGGGG",L"rifle@123456:",L"rifle*0",L"bogus",L"rifle*13",L"@123456"};
     for(const wchar_t* text:broken){p=Preset(text,12,&ok);Check(!ok && p.count==0,"a malformed preset refused whole");}
-    // A Fencer's two hands (#R:L, 2026-11-21; docs/feature-npc-weapon-tier.md 2.5): weapon rows of Fencer hand weapons, both;
+    // A Fencer's two hands (#R:L, 2026-11-21; docs/plans/feature-npc-weapon-tier.md 2.5): weapon rows of Fencer hand weapons, both;
     // tests/support_loadout_ini_test.py has the installer's side of each verdict.
     p=Preset(L"pilebanker#715:773*2, cannon@1E3A8A# 803 : 690 ,cannon",4,&ok);
     Check(ok && p.count==4 && p.hands[0]==FencerHands{715,773} && p.hands[1]==p.hands[0] && p.hands[2]==FencerHands{803,690} &&
@@ -186,7 +186,7 @@ int main() {
     Check(LookOfVariant(LookVariant(SupportLook{0,0xFFFFFF}),&back) && back.primary==0 && back.secondary==0xFFFFFF,"black is a colour");
     Check(!LookVariant(SupportLook{}) && !LookOfVariant(0,&back) && !LookOfVariant(lv|kVariantVehicle,&back) &&
           !LookOfVariant(lv|(1ull<<58),&back) && !LookOfVariant(1ull<<2,&back),"no look, a vehicle's, stray bits: refused");
-    // A backpack weapon (npc_pack_table.h; docs/npc-backpack-re.md): bits 50-57 its code, an unknown code refused.
+    // A backpack weapon (npc_pack_table.h; docs/re/npc-backpack-re.md): bits 50-57 its code, an unknown code refused.
     SupportLook packed=look;packed.pack=59;
     Check(LookOfVariant(LookVariant(packed),&back) && back==packed && ((LookVariant(packed)>>50)&0xFF)==59,"a look with a pack round-trips");
     Check(!LookOfVariant(lv|(75ull<<50),&back) && !(LookVariant(look)>>50),"an unknown pack code refused; none: no pack bits");
@@ -272,7 +272,7 @@ int main() {
         Check(LookOfVariant(LookVariant(clook)|kVariantApplied,&cback) && cback==clook,"a crew seat's clook travels in its own variant");
     }
 
-    // The mech (src/mech_loadout.h, docs/feature-2026-11-21-mech-custom.md): request, frame, four slots, core.
+    // The mech (src/mech_loadout.h, docs/plans/feature-2026-11-21-mech-custom.md): request, frame, four slots, core.
     {
         bool mok=false;wchar_t mwhy[200];
         VehicleLoadout m=Load(L"eweapon378, NIX_RED ,EMLASER,EMLASER,PBEAM,MIRAGE,-",VehicleBody::mech,&mok,mwhy);

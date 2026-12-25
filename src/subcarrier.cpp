@@ -1,4 +1,4 @@
-// The submarine carrier (docs/subcarrier-re.md): the 潜水母艦 of the missions (Pandora / Epimetheus /
+// The submarine carrier (docs/re/subcarrier-re.md): the 潜水母艦 of the missions (Pandora / Epimetheus /
 // Siren: the mission object EV603_MARINE, a FarEventObject with no HP, no collision and no weapons of its
 // own) made a friendly NPC vehicle. Like the jets (jet.cpp) it is a Vehicle506_Helicopter body from a
 // derived SGO (tools/make_sub.py EDF6VC_SUB_CARRIER.SGO, testrange/gen.py 'edf6tr_sub_carrier_mission'):
@@ -23,7 +23,7 @@
 // the HUD's draw pass, its view-projection and context). The draw runs on another thread: it reads only what the
 // game thread published last (Publish / Latest, a triple buffer), never the carriers' entries.
 // Its HP is split into the hull and four deck parts (kSystems: two turrets, the missile bay, the drone bay),
-// docs/subcarrier-re.md §8: every hit reaches it as the damage message through the 506's slot 9 (body506.cpp
+// docs/re/subcarrier-re.md §8: every hit reaches it as the damage message through the 506's slot 9 (body506.cpp
 // hooks it, SubMessage). A hit within a part's reach wears that part (its own HP, its own gauge) and not the
 // hull; any other hit on the hull counts only from a heavy source (kHeavy) or a single hit of
 // Cfg().subHeavyHit. A worn-out part stops working until the crew repairs it kRepairMs on. The drone bay
@@ -81,11 +81,11 @@ constexpr unsigned char kObjDeleted=4;
 constexpr unsigned kPreload=0x7A3780,kCreateObject=0x11945E0,kInitParamVtable=0x1762068;   // SetTeam: edf_layout.h kSetTeam
 constexpr std::size_t kPreloadMgr=0x20B29A8,kObjectMgr=0x20B2958;
 constexpr std::int32_t kTeamFriend=2;
-// The gauge call (docs/subcarrier-re.md §4): the follower HUD's draw (vtable 0x17F6C08 slot 3) calls the
+// The gauge call (docs/re/subcarrier-re.md §4): the follower HUD's draw (vtable 0x17F6C08 slot 3) calls the
 // drawer at kGaugeCall: (hud, view-projection, owner, r9 = draw context, 5th = viewport). The plugin's HUD is
 // drawn right after it (GaugeHook), in the same pass.
 constexpr unsigned kGaugeHud=0x17F6C08,kGaugeDraw=0x8040E0,kGaugeCall=0x8042AD,kGaugeFn=0x804300;
-// GameDamageInfo (docs/subcarrier-re.md §8.1): the attacker (weak_ptr: object, control block), its team, where it
+// GameDamageInfo (docs/re/subcarrier-re.md §8.1): the attacker (weak_ptr: object, control block), its team, where it
 // hit (the round's position, or the blast's centre), the damage.
 constexpr std::size_t kDmgAttacker=0x10,kDmgAttackerCtrl=0x18,kDmgTeam=0x24,kDmgAt=0x30,kDmgAmount=0x50;
 // TeamManager (*(image+kTeams), heli.cpp): rows at +kTeamRows, kTeamStride each, the row's relations (int[]) at +0x18.
@@ -140,7 +140,7 @@ constexpr float kPi=3.14159265f;
 constexpr float kTurretDip=0.35f,kTurretRise=1.4f,kTurretSlew=1.0f,kMatchReach=60.0f;
 
 // The deck parts: each a capsule (segment a-b, `reach` round it) in the body frame (the model's metres, rows
-// right, up, nose; docs/subcarrier-re.md §1.1 / §8), its HP; the seat weapon it is: the one whose barrel is within
+// right, up, nose; docs/re/subcarrier-re.md §1.1 / §8), its HP; the seat weapon it is: the one whose barrel is within
 // kMatchReach of `pivot` (the bone it hangs on, tools/make_sub.py PLUGIN_BONES), which must be holder `holder`
 // (0x2020 fires holders 0 and 1, 0x2021 holder 2: gen.py) and `homing` (-1 holder: no weapon). The turrets'
 // capsules run from the deck (the hull box top: nothing above it collides) up to their tilt bones (`bone`, which
@@ -642,7 +642,7 @@ void TurnToward(float* cur,const float* want,float step) noexcept {
     Normalize(cur);
 }
 
-// Turret t's tilt bone posed so that its +z (the barrel, docs/subcarrier-re.md §1.1: tilt_l +z is the bow) points
+// Turret t's tilt bone posed so that its +z (the barrel, docs/re/subcarrier-re.md §1.1: tilt_l +z is the bow) points
 // along body-frame `aim`: the bone's parent is taken as the body frame (the pan bone on the levelled body, both bound
 // unrotated), its up kept as near the bind's as the aim allows, its row lengths and position the bind's. Rows of a
 // bone's local matrix are its axes in its parent (jet.cpp PoseSurfaces).
@@ -710,7 +710,7 @@ void Turrets(Sub& s,unsigned char* v,const float* m,float dt,bool* on,bool* hasP
         const float d[3]={s.target[0]-pos[0],s.target[1]-pos[1],s.target[2]-pos[2]};
         const float dist=Len(d),off=dist>1.0f ? std::acos(Clamp(Dot(d,dir)/dist,-1.0f,1.0f)) : 0.0f;
         on[t]=off<kGunCone;
-        if(!tu.logged && tu.posed && Cfg().debug) {   // what the real game makes of the pose (docs/subcarrier-re.md §6)
+        if(!tu.logged && tu.posed && Cfg().debug) {   // what the real game makes of the pose (docs/re/subcarrier-re.md §6)
             tu.logged=true;
             float aimW[3];
             for(int i=0;i<3;++i)aimW[i]=m[i]*tu.aim[0]+m[4+i]*tu.aim[1]+m[8+i]*tu.aim[2];
@@ -901,7 +901,7 @@ unsigned char* CreateSub(const float* m,InitParam* param) noexcept {
 // The follower gauges as the game draws them, then the plugin's HUD (hud.cpp: the vehicle readouts, and per carrier
 // of the last published snapshot its world bars and its panel). The followers' bars are the one stock HUD piece the
 // camera's HUD switch does not reach (0x8040E0 never reads it): while the map holds that switch off they give way too
-// (docs/hud-re.md §11).
+// (docs/re/hud-re.md §11).
 void __fastcall GaugeHook(void* hud,void* viewProj,void* owner,void* r9,void* fifth) {
     const auto draw=reinterpret_cast<GaugeFn>(image+kGaugeFn);
     bool hide=false;
@@ -925,13 +925,13 @@ const unsigned char kPreloadSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x6C,0x24,
 const unsigned char kCreateObjectSig[]={0x40,0x55,0x53,0x56,0x57,0x41,0x54,0x41,0x56,0x41,0x57,0x48,0x8D,0x6C,0x24,0xD9};
 const unsigned char kSetTeamSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xEC,0x20,0x41};
 struct Sig { unsigned rva; unsigned char bytes[8]; std::size_t size; };
-// The drawer and its call (docs/subcarrier-re.md §4).
+// The drawer and its call (docs/re/subcarrier-re.md §4).
 const Sig kGaugeSigs[]={
     {kGaugeFn,{0x4C,0x8B,0xDC,0x55,0x53,0x56,0x57,0x41},8},
     {kGaugeCall,{0xE8,0x4E,0x00,0x00,0x00},5},
     {kGaugeDraw,{0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74},8},
 };
-// The damage path (docs/subcarrier-re.md §8) the routing stands on; the 506's slot 9 itself is body506.cpp's.
+// The damage path (docs/re/subcarrier-re.md §8) the routing stands on; the 506's slot 9 itself is body506.cpp's.
 const Sig kDamageSigs[]={
     {0x543AB9,{0xC7,0x45,0x6F,0x00,0x00,0x00,0x10},7},          // the flush's message: 10000000h...
     {0x543ADE,{0xFF,0x50,0x48},3},                              // ...sent through slot 9
@@ -1135,7 +1135,7 @@ const Sub* SubOf(const ObjRef& ref) noexcept {
         if(s.vehicle && !s.pending && s.ref.obj==ref.obj && s.ref.ctrl==ref.ctrl && Live(s))return &s;
     return nullptr;
 }
-// The deck's flat bow (z > 280, about ±69 wide, docs/subcarrier-re.md §1.1): a deck point is taken on it, between
+// The deck's flat bow (z > 280, about ±69 wide, docs/re/subcarrier-re.md §1.1): a deck point is taken on it, between
 // kDeckAft and kDeckFore along the nose and within kDeckSide of the keel line, nearest to the asker.
 constexpr float kDeckAft=320.0f,kDeckFore=700.0f,kDeckSide=40.0f;
 

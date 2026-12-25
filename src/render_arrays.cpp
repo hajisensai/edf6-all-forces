@@ -1,5 +1,5 @@
 // The map model renderer's three shared arrays (render_arrays_logic.h): every append of the game's goes through here first, so the game
-// never finds one full and never frees one a draw may be walking (the crash EDF.dll+0x175EFA of 2026-12-24, docs/streamworld-objects-re.md).
+// never finds one full and never frees one a draw may be walking (the crash EDF.dll+0x175EFA of 2026-12-24, docs/re/streamworld-objects-re.md).
 #define NOMINMAX
 #include "streamworld_props_logic.h"   // before windows.h: its far
 #include "render_arrays.h"

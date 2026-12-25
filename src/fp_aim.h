@@ -1,5 +1,5 @@
 // The first person's aim and stock-action arithmetic (firstperson.cpp), no game state: tools/fp_aim_check.cpp runs it
-// offline. docs/fp-soldier-re.md §2.5 / §8 (2026-11-10, test site #32: "looking up or walking, the shots hit the
+// offline. docs/re/fp-soldier-re.md §2.5 / §8 (2026-11-10, test site #32: "looking up or walking, the shots hit the
 // ground / a wall / the sky"; "doing an action in the first person the weapon does not vanish and the hands jitter").
 //
 // Converge: a shot leaves from the real muzzle (the third person's gun, 0x696FD0 reads the muzzle entry's position

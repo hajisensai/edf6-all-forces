@@ -1,4 +1,4 @@
-// support_level.h offline (docs/feature-npc-weapon-tier.md §4.1): the support level is the stock online story's weapon
+// support_level.h offline (docs/plans/feature-npc-weapon-tier.md §4.1): the support level is the stock online story's weapon
 // level cap (EDF.dll 0xE2710's arithmetic on CONFIG.SGO's rows), the damage multiplier a request's of that level on the
 // vehicle's stock request curve (tools/call_weapons.py request_tier). The tables themselves are compared with the game's
 // data by tools/selftest.py support_level_tables_match_the_game. No game.
@@ -15,7 +15,7 @@ void Check(bool ok,const char* what){++checks;if(!ok){std::fprintf(stderr,"FAIL 
 bool Near(float a,float b){return std::fabs(a-b)<=1e-4f*(1.0f+std::fabs(b));}
 
 void Levels() {
-    // Each difficulty's first and last mission: the online story's cap in UI levels (docs/weapon-level-cap-re.md §1:
+    // Each difficulty's first and last mission: the online story's cap in UI levels (docs/re/weapon-level-cap-re.md §1:
     // easy / normal about 2, hard 5, hardest 35, inferno 60 at the start).
     const int first[kDifficulties]={2,2,5,35,60};
     const int last[kDifficulties]={27,27,52,77,99};

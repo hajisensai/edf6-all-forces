@@ -1,4 +1,4 @@
-// The weight of a soldier (soldier_mass.cpp; the formulas crew_mass.h, docs/stores-re.md §12).
+// The weight of a soldier (soldier_mass.cpp; the formulas crew_mass.h, docs/re/stores-re.md §12).
 #pragma once
 namespace crew {
 // Kilograms of the human (HumanBase) `human`, its weapons included: its body's mass in the physics world, converted. The

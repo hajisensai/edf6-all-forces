@@ -13,7 +13,7 @@ void ResetPlayerJets() noexcept;  // playerjet.cpp
 // it (jet.cpp's entry), in the air, full throttle.
 void PlayerJetLaunched(unsigned char* v) noexcept;
 bool PlayerJetBodyStep(unsigned char* v,float* lin,float* ang) noexcept;  // playerjet.cpp
-// playerjet.cpp: jets the player flies (docs/player-jet-re.md), 506 bodies with a player-jet mark (7201-7202).
+// playerjet.cpp: jets the player flies (docs/re/player-jet-re.md), 506 bodies with a player-jet mark (7201-7202).
 // The plugin never crews them; with the player in seat 0 it flies them as fixed-wing planes.
 bool IsPlayerJet(const void* vehicle) noexcept;
 // One of the plugin's rotor craft the player may fly (playerjet_kinds.h Airframe::rotor): its L3 is the descend, so no pad
@@ -31,7 +31,7 @@ bool PlayerJetBoardable(const void* vehicle) noexcept;
 // one called coming down (`*coming`): its position and distance. False: none, or no hail key.
 bool PlayerJetHailHint(const float* from,float* at,float* distance,bool* coming) noexcept;
 bool PlayerJetHolds(const void* vehicle) noexcept;
-// The gunship's crew (playerjet_crew.inc, README 炮舰机): seat 0 its pilot, kGunnerSeat its side gunner (tools/make_jets.py
+// The gunship's crew (playerjet_crew.inc, docs/manual 炮舰机): seat 0 its pilot, kGunnerSeat its side gunner (tools/make_jets.py
 // with_gunner_seat; a gunship installed before has the one seat, and none of this). Whether `vehicle` is such a
 // gunship; the seat its board button takes now (crew.cpp GunshipSeat: ini GunshipBoardGunner, the other one while
 // GunshipGunnerKey is held).

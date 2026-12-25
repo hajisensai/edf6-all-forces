@@ -1082,7 +1082,7 @@ void AutoAimBanner(void* drawer,void* ctx,Text* text,float width,float height,fl
     Rect(drawer,ctx,(width-w)*0.5f,by-h*0.5f,(width+w)*0.5f,by-h*0.5f+3.0f*s,banner);
 }
 
-// --- The stock vehicles' HUD (vhud.cpp gathers it; ini StockVehicleHud; docs/hud-re.md §7): for the stock vehicle the
+// --- The stock vehicles' HUD (vhud.cpp gathers it; ini StockVehicleHud; docs/re/hud-re.md §7): for the stock vehicle the
 // player drives or mans, in the helis' green and drawn with the same quads and text (exclusive full screen too):
 //  - each weapon's impact point (StockMarks): a gun's or a cannon's the helis' boresight and pipper where its round
 //    meets the map, or with an enemy under the view the jets' gun sight on it (the pipper where the round passes it, its
@@ -1256,7 +1256,7 @@ void StockMark(void* drawer,void* ctx,Text* text,const float* vp,float width,flo
     if(a.ranged && !a.physicalOnly)FcsLead(drawer,ctx,text,vp,width,height,s,a,a.inReach ? kHud : kHudDim,lines,at);
     PhysicalPaths(drawer,ctx,text,vp,width,height,s,a.path,a.paths,!reticle,lines,at);
 }
-// --- The Proteus (proteus.cpp; README 普罗透斯): its part of the stock vehicle HUD. In the block (StockBlock) up to four
+// --- The Proteus (proteus.cpp; docs/manual 普罗透斯): its part of the stock vehicle HUD. In the block (StockBlock) up to four
 // lines with a bar under some: the stance (and the stagger's progress), the shield (its state, HP and deployed its heat;
 // the HP bar under it), the field (its allies), the driver's missile launcher; the bindings named where the driver has a
 // press to make. The cannons and the launcher themselves are listed with the seat's weapons (vhud.cpp, borrowed mounts).

@@ -30,7 +30,7 @@ bool ListenerAt(float* pos) noexcept;   // where that listener (the camera) is t
 bool InstallVehicleSound() noexcept;
 void VehicleSound(unsigned char* vehicle) noexcept;              // VehicleSoundAt at GameMs
 void VehicleSoundAt(unsigned char* vehicle,ULONGLONG ms) noexcept; // `ms`: the step's one "now" (GameMs read once)
-// The offline replay's recording (trace_rec.cpp, ini TraceFile; docs/trace-replay.md): a step's inputs taken before it
+// The offline replay's recording (trace_rec.cpp, ini TraceFile; docs/notes/trace-replay.md): a step's inputs taken before it
 // runs on `vehicle`, what it does recorded until TraceEnd; TraceReset where the plugin resets the step's state (a mission).
 void TraceVehicleSound(unsigned char* vehicle,ULONGLONG ms) noexcept;   // `ms`: the step's, as VehicleSoundAt is given
 void TraceEnd() noexcept;

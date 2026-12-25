@@ -1,4 +1,4 @@
-// The ground vehicles' real speed in the native drive (ground_drive_logic.h; docs/feature-2026-12-01-ground-custom.md §3).
+// The ground vehicles' real speed in the native drive (ground_drive_logic.h; docs/plans/feature-2026-12-01-ground-custom.md §3).
 #pragma once
 namespace crew {
 // Before the stock input of `vehicle` (modules.cpp kVehicleSteps): a tank / AA / rocket vehicle hull or the Depth

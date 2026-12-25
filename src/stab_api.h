@@ -5,7 +5,7 @@
 #include <cstdint>
 
 namespace crew {
-// stab.cpp: the gun stabilizer (README 炮管稳定器, docs/camera-re.md §7). InstallStabilizer at load (the plain seat aim's
+// stab.cpp: the gun stabilizer (docs/manual 炮管稳定器, docs/re/camera-re.md §7). InstallStabilizer at load (the plain seat aim's
 // step; the AddSe one comes through turretcam.cpp's hook, which calls StabStep in place of the next step); StabFrame from
 // every vehicle's input (registers its seats' aims); StabHeld: for a controller of `aim`'s gun before this frame's step
 // (turretcam.cpp Steer, EDF6AutoTurret through common/edf/aimlink.h V3), the axes the stabilizer holds it at with no

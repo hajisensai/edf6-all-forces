@@ -18,7 +18,7 @@ the texture times (1, 0.698, 0), a saturated yellow.
 EDF6 paints its own gold coat differently: V504_BEGARUTA_GOLD.MRAB / v504_begaruta_gold.mdb, material v504_begaruta,
 snd_BRDF_Common_Basic, a tan coat albedo (panels 123, 93, 57), metallic 0.9, roughness 0.1, specular_color 0.4,
 specular_diffuse_blend 0.5 (REFERENCE below; tests/test_goldcoat.py checks the constants against the game). Its
-deferred combine (EDF.dll, docs/edf41-material-shader-contract.md) reflects the environment tinted by the albedo
+deferred combine (EDF.dll, docs/notes/edf41-material-shader-contract.md) reflects the environment tinted by the albedo
 with weight metallic squared: that tinted, glossy reflection is what reads as gold.
 
 So a registered gold coat material (COATS) becomes the EDF6 BRDF shader of the same inputs (LEGACY: the same vertex

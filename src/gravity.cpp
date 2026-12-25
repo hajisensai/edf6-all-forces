@@ -1,4 +1,4 @@
-// The plugin's gravity operations (gravity.h; docs/gravity-re.md, static RE 2026-10-20). How each kind of thing is moved:
+// The plugin's gravity operations (gravity.h; docs/re/gravity-re.md, static RE 2026-10-20). How each kind of thing is moved:
 //  - a live insect / spider / bee / berserker / nephila: its cling controller (CharacterControl_Cling, obj+0xE00 / +0x1160 /
 //    +0xDE0): Launch 0x6DAA10(ctrl, v, frames) sets its ballistic velocity and keeps it off the ground for `frames` steps,
 //    the game's own blast knock-back (GiantAnt slot 47 0x40AA60 passes 2). A bee in flight (mode +0x00 set) skips that
@@ -11,7 +11,7 @@
 //  - anything else the physics simulates (a container, a map object, a debris piece): the rigid body the ray hit,
 //    SetLinearVelocity 0x11B18F0, when its motion type (0x11B14A0) is dynamic (a static body shares motion 0: never).
 // Its mass: a body's or a ragdoll's own (0x11B13D0, the bodies' sum; a CarBase's veh+0x1710), a human's with its weapons
-// (soldier_mass.h SoldierKg); the other characters' estimates (gravity_logic.h FamilyKg). Setting a velocity wakes a sleeping body (docs/gravity-re.md §2.2).
+// (soldier_mass.h SoldierKg); the other characters' estimates (gravity_logic.h FamilyKg). Setting a velocity wakes a sleeping body (docs/re/gravity-re.md §2.2).
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "gravity.h"
 #include "origin_shift.h"
@@ -42,7 +42,7 @@ constexpr unsigned kGetBody=0x11AD2E0,kBodyObject=0x108260,kMotionType=0x11B14A0
 const unsigned char kGetBodySig[]={0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83,0xEC,0x20,0x48,0x8B,0xF9,0x8B,0xDA,0x48,0x8B,0x49,0x58,
                                    0x48,0x83,0xC1,0x20,0x48,0x8B,0x01,0xFF,0x50,0x68,0x85,0xC0,0x74};
 const unsigned char kBodyObjectSig[]={0x48,0x83,0xEC,0x28,0x48,0x8B,0x05,0xED,0xA6,0xFA,0x01,0x8B,0xD1,0x48,0x8D,0x48};
-// The body wrappers share their opening; each is told apart by its tail (docs/gravity-re.md §2.1).
+// The body wrappers share their opening; each is told apart by its tail (docs/re/gravity-re.md §2.1).
 const unsigned char kMotionTypeSig[]={0x48,0x83,0xEC,0x28,0x48,0x8B,0x81,0x00,0x01,0x00,0x00,0x8B,0x91,0xF0,0x00,0x00,0x00,0x48,0x8B,
                                       0x48,0x58,0x48,0x8B,0x41,0x20,0x48,0x83,0xC1,0x20,0xFF,0x90,0x80,0x00,0x00,0x00,0x8B,0x48,0x54,
                                       0xF6,0xC1,0x01};
@@ -73,7 +73,7 @@ using DetachFn=void(__fastcall*)(void*);
 using RagdollSetFn=void(__fastcall*)(void*,const float*);
 using RagdollBodyFn=int(__fastcall*)(void*,std::uint32_t);
 
-// The families (MSVC RTTI type descriptors, docs/gravity-re.md §1) and their controllers / ragdolls.
+// The families (MSVC RTTI type descriptors, docs/re/gravity-re.md §1) and their controllers / ragdolls.
 constexpr std::uint32_t kTdInsect=0x202A270,kTdHumanoid=0x203B5B0,kTdMonster=0x203E308,kTdHuman=0x2016A98,
                         kTdWalkingEnemy=0x202A678,kTdVehicle=0x2006480;
 constexpr unsigned kVtNephila=0x17C84C8,kVtBoss=0x17BEC68,kVtEventAnimation=0x17D4D20;
@@ -89,7 +89,7 @@ constexpr std::size_t kBodyIdAt=0xF0;   // xgs::havok::Body: its hknp body id
 constexpr std::size_t kVehicleRagdoll=0x1320,kCarMass=0x1710,kHumanoidRagdollPtr=0xA78;
 constexpr std::uint64_t kMostRagdollBodies=128;
 constexpr int kDynamic=2;               // GetMotionType: 0 static, 1 keyframed, 2 dynamic
-constexpr std::uint32_t kGrabLayer=0x0F;// layer 15's filter: ragdolls, vehicles, containers, debris (docs/gravity-re.md §4.1)
+constexpr std::uint32_t kGrabLayer=0x0F;// layer 15's filter: ragdolls, vehicles, containers, debris (docs/re/gravity-re.md §4.1)
 constexpr std::uint32_t kNoBody=0xFFFFFFu;
 // A live HumanBase knocked down: its ragdoll drives it (+0x1180 byte; the blow handler 0x5717D0 adds its push to the
 // ragdoll 0x6E6110(obj+0xD90) while it is set, 0x57231D).
@@ -241,7 +241,7 @@ Target Controller(const unsigned char* o,Kind kind,std::size_t ctrl,Family f) no
     return t;
 }
 
-// The ragdoll a dead character of each family keeps (docs/gravity-re.md §5).
+// The ragdoll a dead character of each family keeps (docs/re/gravity-re.md §5).
 bool CorpseTarget(const unsigned char* o,std::uint32_t hit,Target* out) noexcept {
     if(IsA(o,kTdInsect))return RagdollTarget(o,0xB10,false,hit,0.0f,out);
     if(VtIs(o,kVtNephila))return RagdollTarget(o,0xB00,false,hit,0.0f,out);
@@ -842,7 +842,7 @@ void SeeRadial(void* ctx,const void* object,const float* lock) noexcept {
     if(len<=s.reach)RadialAdd(s,object,len);
 }
 
-// The team manager (*(EDF+0x20B2978), docs/gravity-re.md §13): its rows (+0x38, 0x38 a team), each an MSVC std::set of the
+// The team manager (*(EDF+0x20B2978), docs/re/gravity-re.md §13): its rows (+0x38, 0x38 a team), each an MSVC std::set of the
 // team's objects (head at +0, node: left +0, parent +8, right +0x10, isnil +0x19, the object +0x20), the team count at
 // row+0x28, under the CRITICAL_SECTION at manager+8 (EnterCriticalSection, as the game's own walks 0x5E11D0 / 0x5E13E0
 // take it). A dead object stays in its set until it is deleted (0x5E13E0 skips +0x2E8 to count the living).
