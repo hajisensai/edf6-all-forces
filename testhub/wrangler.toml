@@ -26,4 +26,4 @@ bucket_name = "edf6-testhub"
 
 # Secrets (wrangler secret put): ACCOUNTS = "user:password:role,..." (role tester / dev), SESSION_SECRET.
 [vars]
-KEEP_BUILDS = "3"   # per channel (nightly / test): each build is over 2 GB
+KEEP_BUILDS = "2"   # per channel (nightly / test): each build is over 2 GB
