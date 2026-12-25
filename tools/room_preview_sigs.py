@@ -1,4 +1,4 @@
-"""The code the room / HQ 3D preview rests on (src/room_preview.cpp, docs/reviews/room-3d-preview-re.md), as byte signatures read
+"""The code the room / HQ 3D preview rests on (src/room_preview.cpp, docs/re/room-3d-preview-re.md), as byte signatures read
 from EDF.dll (TimeDateStamp 0x678CCB46): writes src/room_preview_signatures.inc. tests/room_preview_native_audit.py
 checks the .inc against the game's EDF.dll and the vtables the hooks chain.
 
@@ -56,7 +56,7 @@ SIGNATURES: tuple[tuple[int, int, str], ...] = (
     (0x93B895, 0x3B, 'msg 4: {player, slot, row}: +0x368 = slot, +0x36C[slot] = row, then the Desc rebuilt'),
     (0x93C1C7, 0x35, 'msg 7: {0} / {1, player}: +0x304 = 0 / 1 (this player) / 2 (another: hidden)'),
     (0x93CF1F, 0x22, 'update: +0x30C = 1, 0 when +0x304 is 2 (Draw skips it)'),
-    # The squad's views the preview makes (docs/reviews/room-3d-preview-re.md section 6.3): made as HUiHQ3DModel makes its own,
+    # The squad's views the preview makes (docs/re/room-3d-preview-re.md section 6.3): made as HUiHQ3DModel makes its own,
     # killed as the UI system kills any object.
     (0x8783B1, 0x53, 'HUiHQ3DModel 0x8782C0: a view made: createInfo {0x1800508, HQ+0x48 (the UI system), 0, 0, &out, count, index, 1}, new 0x450, 0x938760'),
     (0x87841B, 0x53, 'HUiHQ3DModel: its strong ref of the new view released (uses +8, _Destroy, weaks +0xC)'),
@@ -74,7 +74,7 @@ SIGNATURES: tuple[tuple[int, int, str], ...] = (
     (0x93D1D1, 0x10, 'update: only place hand models at +0x130 while +0x150 is nonzero'),
     (0x93D26E, 0x13, 'update: copy the loaded slot +0xE0 to draw slot +0x1A0'),
     (0x93CCBE, 0x15, 'draw: skip hand models when the copied hand count +0x210 is zero'),
-    # The hand pose against the build (docs/reviews/room-3d-preview-re.md section 6.5): the worker rewrites the hand objects the
+    # The hand pose against the build (docs/re/room-3d-preview-re.md section 6.5): the worker rewrites the hand objects the
     # view shares under the Async lock; the pose hook try-locks it as the handoff 0x93D0DB does.
     (0x942500, 0x71, 'lambda_2 _Do_call (msg 4): 0x940100(Async+0x28, slot) under the lock at Async +0 (0x50BC0 / 0x50BE0), +0x9C = 1'),
     (0x050C20, 0x34, 'try-lock guard (guard, CRITICAL_SECTION*): TryEnterCriticalSection; the handoff 0x93D0DB takes the Async with it'),
@@ -87,7 +87,7 @@ VIEW_CREATE_INFO = (0x8783B1, 0x1800508)
 VIEW_CONSTRUCT = (0x8783FF, 0x938760)
 VIEW_NEW = (0x8783EA, 0x12D85B0)
 
-# The model matrix call the placement hook redirects (docs/reviews/room-3d-preview-re.md section 6.2): call site, target.
+# The model matrix call the placement hook redirects (docs/re/room-3d-preview-re.md section 6.2): call site, target.
 WORLD_MATRIX_CALL = (0x93D1A1, 0x1100B90)
 # The hand pose call the pose hook redirects (section 6.5): call site, target.
 POSE_HANDS_CALL = (0x93D1AC, 0x941940)

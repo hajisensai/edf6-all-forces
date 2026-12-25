@@ -24,7 +24,7 @@ EDF.dll TimeDateStamp `0x678CCB46`，地址为 RVA。置信度：H = 反汇编 /
 
 - 外观编号是存档字段 `GS + 0x6E94 + player*0x3E60`，取值 -1..3（-1 = 任务默认）。H（`docs/re/loadout-re.md`）
 - `0xE34E0(GS+0x130, class, outfit)` = `CONFIG.SGO SoldierInit[class][2][outfit]`，`0xE3420` = `SoldierInit[class][5][1][outfit]`：**两者都不查边界**（只是 SGO 表的偏移运算，§5 反汇编）。H
-- 颜色表按 `(outfit + class*4)` 取槽，每兵种 4 槽（`docs/reviews/room-3d-preview-re.md` §1）。H
+- 颜色表按 `(outfit + class*4)` 取槽，每兵种 4 槽（`docs/re/room-3d-preview-re.md` §1）。H
 - 所以存档里写 4 = 越界：卸载插件后读档、或联机发给没装 MOD 的人，都会读到 SoldierInit 之外的内存。**存档始终只存原版 -1..3。**
 
 做法：

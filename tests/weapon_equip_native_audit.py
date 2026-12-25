@@ -113,7 +113,7 @@ def audit_code(img: bytes) -> None:
     check(struct.unpack_from('<f', img, 0x1765A14)[0] == 0.25 and struct.unpack_from('<f', img, 0x1765A68)[0] == 100.0,
           'GetRow level constants 0.25f, 100.0f')
     check(rel(0xE20BF, 8) == 0x1765A14 and rel(0xE20CB, 8) == 0x1765A68, 'GetRow multiplies by those constants')
-    # The 3D preview's OnMessage jump table (0x93B320): id 4 has a case of its own (docs/reviews/room-3d-preview-re.md).
+    # The 3D preview's OnMessage jump table (0x93B320): id 4 has a case of its own (docs/re/room-3d-preview-re.md).
     table = 0x93C2E4
     cases = [struct.unpack_from('<I', img, table + 4 * i)[0] for i in range(8)]
     check(bytes.fromhex('8D42FD83F807') in img[0x93B320:0x93B380] and 0x93B320 < cases[1] < table and

@@ -52,7 +52,7 @@ EDF.dll TimeDateStamp 0x678CCB46，地址都是 RVA。证据等级：H = 反汇�
     - 喷气机：每个挂架一枚外挂弹体（`vcobjects.STORES[kind].weapon.look`，按 AmmoSize 缩放，和飞行中一样大），作为刚体骨骼 `edf6vc_pylon<i>` 挂在外挂所在行的骨骼下（`hp_store`，没有就是 `body`）。
       - 战斗代码从这一根骨骼发射全部弹药，所以挂架的位置由菜单决定：奇数个时第一个在中线，其余按左右对称成对，从翼根向外排（半翼展的 `PYLON_SPREAD` 0.15–0.75）。
       - 每个挂架的顶部贴在机体该处的下表面（`jet_hardpoints.airframe`，不含起落架），z 取挂点骨骼的 z；那条线没有碰到机体时保持挂点骨骼的高度。
-  - `OBJECT/<同名>_CALLOUTS.TXT`：标注点（模型空间、绑定姿势，CRLF，首行 `# EDF6VC callouts 1`，每行 `<tag> x y z`）。机甲是 `weapon0..3`（装了武器的取武器中心，空槽取该行骨骼原点）、`frame`（`koshi`）、`core`（`body`，608 没有 body 时取 `mune`）；喷气机是 `pylon<i>`。插件读法见 `docs/reviews/room-3d-preview-re.md` §6.4。
+  - `OBJECT/<同名>_CALLOUTS.TXT`：标注点（模型空间、绑定姿势，CRLF，首行 `# EDF6VC callouts 1`，每行 `<tag> x y z`）。机甲是 `weapon0..3`（装了武器的取武器中心，空槽取该行骨骼原点）、`frame`（`koshi`）、`core`（`body`，608 没有 body 时取 `mune`）；喷气机是 `pylon<i>`。插件读法见 `docs/re/room-3d-preview-re.md` §6.4。
   - 统一文件里**只有菜单键** `menu_animation_model[0]` 换成 `[app:/object/<同名小写>.mrab, <同名小写>.mdb]`，CAS 和 MAB 仍用机体自己的；战斗键逐字节不变（`unify_vehicle(..., menu=menu_graft.menu_model_ref(file))`）。`tests/menu_graft_test.py` 覆盖 8 种机体（满武器）、每把武器装在它能装的每个槽、空槽机甲、每种喷气机挂满（外挂轮换）、FIGHTER 2 挂架和坦克，逐个核对：去掉菜单键后与战斗文件逐字节相同（DSGO 的字符串池是整份文件共用的，按战斗树引用的字符串重写后比较），菜单键指向合并档案，档案只有一个模型、目录顺序正确、贴图都在，嫁接骨骼齐全，标注点在模型包围盒内。
   - 坦克不合并：它的弹药从主炮发射，没有挂架可显示，菜单仍是坦克自己的模型。
   - 安装 / 清理：`support_loadout.menu_files(name)` 给出这两个文件，`missing_names` / `install` / `stale` 把它们和统一文件当作一组处理（缺任何一个就重新生成）。
@@ -64,7 +64,7 @@ EDF.dll TimeDateStamp 0x678CCB46，地址都是 RVA。证据等级：H = 反汇�
 
 ## 5. 绘制顺序
 
-- 世界 / HUD 与 UI 共用一条渲染队列，UI 总在本帧 3D 场景之后画（docs/re/worldmap-select-re.md，H）。模型视图画在 3D 场景里（M），所以整备界面盖在 HQ 上时，皮肤要给视口**留洞**（不画不透明底），视图本身继续更新、继续画。具体的可见条件（`+0x304 ≠ 2`、`+0x3EC ≠ 1`）与摆放见 `docs/reviews/room-3d-preview-re.md` §6.2。
+- 世界 / HUD 与 UI 共用一条渲染队列，UI 总在本帧 3D 场景之后画（docs/re/worldmap-select-re.md，H）。模型视图画在 3D 场景里（M），所以整备界面盖在 HQ 上时，皮肤要给视口**留洞**（不画不透明底），视图本身继续更新、继续画。具体的可见条件（`+0x304 ≠ 2`、`+0x3EC ≠ 1`）与摆放见 `docs/re/room-3d-preview-re.md` §6.2。
 
 ## 6. 未做 / 未验证
 

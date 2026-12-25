@@ -65,7 +65,7 @@ SoldierInit（CONFIG.SGO，`[槽名, 默认, [类别], 可重复, 支援槽]`，
 
 - 发送 `0x8BB920`：`this+0xE638 = 行`；载荷 `{player, slot, row, class}`，class 取快照 `+0x828 + player*0x3E60`（即当前兵种）；`0x119D1B0(System, 4, &payload)`，`System = [EDF+0x20B2960] - 0x88`（为空时它会新建；与 `0x881FE0()` 返回的同一个）。**H**
 - 调用者：`0x8BB221`（`0x8BAB90` 里，光标移动时预览）、`0x8BCBCA`（`0x8BCB90`）、`0x8BDA4D`（确认）。另有通用发送 `0x8BDF00`（无直接调用者）。**H**
-- 接收：`UiHQ_3DModelView` OnMessage `0x93B320`，跳表 `0x93C2E4[id-3]`，id 4 → `0x93B895`（换该槽武器，`docs/reviews/room-3d-preview-re.md`）。**H**（跳表）/ **M**（处理细节）
+- 接收：`UiHQ_3DModelView` OnMessage `0x93B320`，跳表 `0x93C2E4[id-3]`，id 4 → `0x93B895`（换该槽武器，`docs/re/room-3d-preview-re.md`）。**H**（跳表）/ **M**（处理细节）
 
 ## 5. 插件的写法（`wequip::Equip`）
 

@@ -48,7 +48,7 @@ constexpr bool ValidLocal(int p) noexcept { return p>=0 && p<kLocalPlayers; }
 // The game keeps a player's colours per class and per stock outfit: GS +0x6FB0 + player*0x3E60 + (outfit + class*4) *
 // 0x188, a block of the primary's 12 HQ chips (float4) and its picked index (+0xC0), then the secondary's (+0xC4, index
 // +0x184) (0xDF1B0 fills it; read by the battle 0x5914C0, the HQ view 0x93B320, the room's member record 0x78E9A0, the
-// colour screens 0x881060 / 0x87D790 ...; docs/reviews/room-3d-preview-re.md §1). Every stock outfit already has its own block;
+// colour screens 0x881060 / 0x87D790 ...; docs/re/room-3d-preview-re.md §1). Every stock outfit already has its own block;
 // the EDF4.1 outfit has none (the save's outfit stays the stock -1..3) and so wore, and edited, the block of the stock
 // outfit under it. Now it has its own block per local player and class, kept by the plugin: while a player wears it,
 // the block of the stock outfit under it (the class's, at the outfit 0xD8700 resolves) holds the EDF4.1 colours and the
