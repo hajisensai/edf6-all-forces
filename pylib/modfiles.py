@@ -9,7 +9,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import subprocess
 import time
 from typing import BinaryIO
 
@@ -19,9 +18,9 @@ STEAM_APP = 2291060
 
 
 def game_running(process: str = PROCESS) -> bool:
-    r = subprocess.run(['tasklist', '/FI', f'IMAGENAME eq {process}', '/NH'],
-                       capture_output=True, text=True, errors='replace')
-    return process.lower() in r.stdout.lower()
+    # The system's own process snapshot: tasklist asks WMI, and when that hangs its failure read as "not running".
+    import gamelaunch
+    return bool(gamelaunch.pids_of(process, gamelaunch.processes()))
 
 
 def steam_running_app() -> int:

@@ -20,7 +20,6 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import time
 from typing import Callable, Iterator
 
@@ -35,7 +34,6 @@ PLUGIN_REL = os.path.join('Plugins', 'EDF6VehicleCrew.dll')
 STEAM_URL = 'steam://rungameid/2291060'
 START_TIMEOUT = 120.0
 POLL_INTERVAL = 1.5
-CREATE_NO_WINDOW = 0x08000000
 
 
 def _paths(game: str) -> tuple[str, str, str, str, str]:
@@ -52,16 +50,9 @@ def edf6_running() -> bool:
     """True when EDF6.exe is currently running on Windows."""
     if os.name != 'nt':
         return False
-    try:
-        out = subprocess.check_output(
-            ['tasklist', '/FI', 'IMAGENAME eq EDF6.exe', '/NH'],
-            stderr=subprocess.DEVNULL,
-            creationflags=CREATE_NO_WINDOW,
-            timeout=5,
-        ).decode('utf-8', 'replace')
-        return 'edf6.exe' in out.lower()
-    except (OSError, subprocess.SubprocessError):
-        return False
+    # Not tasklist: it asks WMI, and when that hangs its timeout read as "not running" (Mods swapped under a running game).
+    import gamelaunch
+    return bool(gamelaunch.pids_of('EDF6.exe', gamelaunch.processes()))
 
 
 def is_mounted(game: str) -> bool:
