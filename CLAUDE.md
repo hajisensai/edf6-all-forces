@@ -1,6 +1,6 @@
 # EDF 全军出击（edf6-all-forces）Agent 规则
 
-本文件只放每轮都要遵守的规则。项目介绍、安装说明见 [README.md](README.md)，功能手册见 [docs/manual/](docs/manual/README.md)；展开的做法和背景见 [docs/agent/agent-rules-detail.md](docs/agent/agent-rules-detail.md)（下文写「见细则」的地方）。
+本文件只放每轮都要遵守的规则。项目介绍、安装说明见 [README.zh-CN.md](README.zh-CN.md)，功能手册见 [docs/manual/](docs/manual/README.md)；展开的做法和背景见 [docs/agent/agent-rules-detail.md](docs/agent/agent-rules-detail.md)（下文写「见细则」的地方）。
 
 ## 基本规则
 
@@ -25,7 +25,7 @@
 - `tools/`：安装链（`installer.py`、`build_release.py`）、生成器（`gen_calls.py` 等）、`*_check.cpp` 离线检查、`selftest.py`、`gamequeue.py`、`testhub.py`、`check.py`、`remote_check.py`（在 PVE 构建机上跑 check.py）。
 - `testrange/`：测试场启动器与 `run_test.py`。`tests/`：ctest 用例、`*_guard.py` 源码守卫、`tests/autopilot/`（测试专用插件 EDF6Autopilot，后台驱动游戏）。
 - `edf5port/`、`edf41port/`：EDF5 / EDF4.1 移植武器的登记表与资源。`edf5campaign/`：EDF5 战役任务文本。
-- `docs/`（索引 [docs/README.md](docs/README.md)，根目录不放别的文件）：`manual/` 功能手册、`re/` 逆向笔记（`*-re.md`）、`notes/` 技术笔记、`plans/`（`plan-*` / `feature-*`）、`feedback/`（用户原话）、`reviews/`。功能说明和 ini 键写进 `manual/`，README 只留给玩家看的介绍，不往里堆细节。草稿放 `tmp/`（不入库），写完再挪进 `docs/`。
+- `docs/`（索引 [docs/README.md](docs/README.md)，根目录不放别的文件）：`manual/` 功能手册、`re/` 逆向笔记（`*-re.md`）、`notes/` 技术笔记、`plans/`（`plan-*` / `feature-*`）、`feedback/`（用户原话）、`reviews/`。功能说明和 ini 键写进 `manual/`，README 只留给玩家看的介绍，不往里堆细节；它有三份：`README.md`（英文，默认）、`README.ja.md`、`README.zh-CN.md`，改一份就同步另外两份。草稿放 `tmp/`（不入库），写完再挪进 `docs/`。
 - `testhub/`：测试站 https://edf6.fushi.moe（Cloudflare Worker + D1 + R2）。部署一律加 `--config wrangler.toml`；原版任务脚本只放测试站，不进公开仓库。
 
 ## 逆向

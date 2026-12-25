@@ -1,105 +1,109 @@
-# EDF6 全军出击
+# EDF6 All Forces
 
-《地球防卫军 6》（Steam 版）的 mod：让 NPC 真正参战。他们会自己上车、开直升机和战机、坐炮手位开火；你可以随时顶替任何一个座位，也可以打开地图像玩 RTS 一样指挥他们。
+**English** · [日本語](README.ja.md) · [简体中文](README.zh-CN.md)
 
-**[下载安装器](https://edf6.fushi.moe/download/installer.exe)** · [下载页（ZIP、联机整合包）](https://edf6.fushi.moe/download) · [GitHub 备用下载](https://github.com/hajisensai/edf6-all-forces/releases/latest) · [功能手册](docs/manual/README.md)
+A mod for the Steam version of *EARTH DEFENSE FORCE 6* that puts NPCs in the fight. They board vehicles on their own, fly helicopters and jets, and man the gunner seats. You can take over any seat at any time, or open the map and command them like an RTS.
 
-## 有什么
+**[Download the installer](https://edf6.fushi.moe/download/installer.exe)** · [Download page (ZIPs, co-op bundle)](https://edf6.fushi.moe/download) · [GitHub mirror](https://github.com/hajisensai/edf6-all-forces/releases/latest) · [Manual (Chinese)](docs/manual/README.md)
 
-- **NPC 乘员**：你下车后，附近的 NPC 会接手空载具继续打；你一上车，他们就让出座位。
-- **空军**：NPC 驾驶的战斗机、攻击机、炮舰机、直升机和空中航母，大多数你也能亲自开。
-- **地图指挥**：按 `M` 看全场，框选小队和载具，下达移动、集火、上车、驻守等命令，消耗 pt 呼叫支援。
-- **新载具**：喀秋莎、自行榴弹炮、钻头战车、四联装火神防空车、沙扎比、500 米长的无畏舰等。
-- **原版载具改造**：防空车和玻尔斯自动瞄准，坦克副炮由 NPC 炮手操作，普罗透斯和尼克斯重做操控。
-- **旧作内容**：EDF5 战役（本篇和两个 DLC），以及 EDF6 里没有的 EDF5 / EDF4.1 武器。
-- **视角与界面**：步行第一人称、战争雷霆式炮塔镜头、高视角、载具状态和伤害统计。
+## Features
 
-部分功能只做过离线检查，还没有在游戏里完整验证，手册里对应的条目会注明。
+- **NPC crews**: when you get out, nearby NPCs take over the empty vehicle and keep fighting. When you get back in, they give up the seat.
+- **Air force**: NPC-flown fighters, attack aircraft, gunships, helicopters and a helicarrier. You can fly most of them yourself.
+- **Map command**: press `M` to see the whole battlefield, box-select squads and vehicles, order them to move, focus fire, board or hold, and spend pt to call in support.
+- **New vehicles**: Katyusha, self-propelled howitzer, Drill Tank, Quad Vulcan AA vehicle, Sazabi, a 500 m Dreadnought and more.
+- **Reworked stock vehicles**: anti-air vehicles and the Bohr aim themselves, NPC gunners fire the tanks' side guns, and Proteus and Nix have new controls.
+- **Content from older games**: the EDF5 campaign (main story and both DLCs), plus EDF5 and EDF4.1 weapons missing from EDF6.
+- **Camera and HUD**: first person on foot, a War Thunder-style turret camera, a high camera, vehicle status and damage statistics.
 
-## 安装
+In-game text follows the game's language: English, Japanese, Simplified Chinese or Traditional Chinese.
 
-需要 Steam 版 EDF6，并先在游戏目录装好 [EDFModLoader](https://github.com/BlueAmulet/EDFModLoader)。不需要 Python。
+Some features have only passed offline checks and have not been fully tested in the game. The manual marks them.
 
-1. 退出游戏，运行[安装器](https://edf6.fushi.moe/download/installer.exe)，选「安装」。
-2. 等它完成。载具模型、武器表和地图要用你本机的游戏文件生成，首次安装较慢，之后更新只重做有变化的部分。
-3. 照常从 Steam 启动游戏。
+## Installation
 
-启用 EDF5 战役时，如果本机没有 EDF4.1，安装器会另外下载约 3.5 GB 素材，请在系统盘预留 8 GB。
+You need the Steam version of EDF6, with [EDFModLoader](https://github.com/BlueAmulet/EDFModLoader) already installed in the game folder. Python is not required.
 
-- **更新**：退出游戏，运行新版安装器。已有的设置会保留。
-- **卸载**：安装器里选「卸载」。
-- **临时玩原版**：双击游戏目录里的 `原版启动.cmd`。原版和 mod 的存档是分开的。
+1. Quit the game, run the [installer](https://edf6.fushi.moe/download/installer.exe) and click "Install All Forces".
+2. Wait for it to finish. Vehicle models, weapon tables and maps are built from your own game files, so the first install is slow. Later updates rebuild only what changed.
+3. Start the game from Steam as usual.
 
-各选项的细节见[安装手册](docs/manual/install.md)。
+If you enable the EDF5 campaign and EDF4.1 is not installed on your PC, the installer downloads about 3.5 GB of extra assets. Keep 8 GB free on the system drive.
 
-## 常用按键
+- **Update**: quit the game and run the new installer. Your settings are kept.
+- **Uninstall**: choose "Uninstall mod" in the installer.
+- **Play vanilla for a while**: double-click `原版启动.cmd` ("vanilla launch") in the game folder. Vanilla and the mod use separate saves.
 
-| 按键 | 作用 |
+The [installation manual (Chinese)](docs/manual/install.md) covers every option.
+
+## Main controls
+
+| Key | Action |
 |---|---|
-| `M`（手柄 `Back`） | 打开地图，指挥 NPC、呼叫支援 |
-| `Q` | 标记敌人或地点；长按取消 |
-| `U` | 切换小队编队 |
-| `V` | 第一人称 |
-| `F` | 在载具里换座位 |
-| `C`（按住） | 坐载具时自由观察 |
-| `L` | 载具高视角 |
-| `F2`（手柄 `L3+R3`） | 在基地或联机房间打开整备 |
+| `M` (gamepad `Back`) | Open the map to command NPCs and call support |
+| `Q` | Mark an enemy or a place; hold to clear |
+| `U` | Change squad formation |
+| `V` | First person |
+| `F` | Change seats in a vehicle |
+| `C` (hold) | Look around freely in a vehicle |
+| `L` | High vehicle camera |
+| `F2` (gamepad `L3+R3`) | Open the loadout screen at base or in an online room |
 
-键盘按键在游戏的「设置 → 按键设置」末尾几页里改。其他设置在 `Mods/Plugins/EDF6VehicleCrew.ini`，每项都有中文说明，保存后约 1 秒生效。
+Rebind keyboard keys in the game's own key settings, on the last pages, titled "Plugin: …". Everything else is in `Mods/Plugins/EDF6VehicleCrew.ini`. Its comments are in Chinese, and most changes apply about a second after you save.
 
-## 联机
+## Online co-op
 
-房间里所有人都要装**同一版本**的本 mod 和联机插件 [EDF6Coop](https://github.com/hajisensai/edf-coop-stable)，版本不符会被拒绝进房。最省事的办法是都用[下载页](https://edf6.fushi.moe/download)上的联机整合包。
+Everyone in the room needs the **same version** of this mod and of the co-op plugin [EDF6Coop](https://github.com/hajisensai/edf-coop-stable). Players with a different version cannot join. The easiest way is for everyone to use the co-op bundle from the [download page](https://edf6.fushi.moe/download).
 
-## 遇到问题
+## Troubleshooting
 
-- **功能没有生效**：运行安装器选「检查」。插件只支持当前 Steam 版的 `EDF.dll`，游戏更新后可能停用，日志里会有一行 `REFUSED`。
-- **报告问题**：用安装器里的「反馈问题」，它会附上日志和版本；也可以提 [Issue](https://github.com/hajisensai/edf6-all-forces/issues)。
-- **和其他第一人称 mod 同装**：先看[已知限制](docs/manual/camera.md)。
+- **A feature does not work**: run "Check installation" in the installer. The plugins support only the current Steam `EDF.dll`, so a game update can disable them. The log then contains a `REFUSED` line.
+- **Report a problem**: use "Report a problem" in the installer, which attaches your logs and version, or open an [issue](https://github.com/hajisensai/edf6-all-forces/issues).
+- **Using another first-person mod**: read the [known limits (Chinese)](docs/manual/camera.md) first.
 
-## 从源码构建
+## Building from source
 
-需要 Windows、Visual Studio C++ 工具链（含 CMake 和 Ninja）、Python 3.12、Rust stable（x64 MSVC）。
+You need Windows, the Visual Studio C++ toolchain (with CMake and Ninja), Python 3.12 and stable Rust (x64 MSVC).
 
 ```bat
 build.cmd
 python tools\installer.py install
 ```
 
-第一条编译两个插件，输出到 `build/Mods/Plugins/`；第二条把它们装进本机游戏。只想验证安装链时运行 `python tools/selftest.py`。
+The first command builds both plugins into `build/Mods/Plugins/`. The second installs them into your game. To check only the install chain, run `python tools/selftest.py`.
 
-| 目录 | 内容 |
+| Folder | Contents |
 |---|---|
-| `src/` | 主插件 `EDF6VehicleCrew` |
-| `autoturret/` | 自动瞄准插件 `EDF6AutoTurret`（[说明](autoturret/README.zh-CN.md)） |
-| `common/`、`native/` | 两个插件共用的库；安装器用的原生加速库 |
-| `tools/`、`pylib/` | 安装器、资源生成器、离线检查；共用的 Python 库 |
-| `edf5campaign/`、`edf5port/`、`edf41port/` | 旧作战役和武器的移植数据 |
-| `models/`、`assets/`、`data/`、`worldmap/`、`i18n/` | 模型、音效、数据清单、世界地图、翻译 |
-| `tests/`、`guards/`、`testrange/`、`sim/` | 测试、源码守卫、游戏内测试场、数值平衡模拟 |
-| `testhub/` | 测试站 [edf6.fushi.moe](https://edf6.fushi.moe) |
-| `docs/` | [文档索引](docs/README.md)：功能手册、逆向笔记、方案、反馈记录 |
+| `src/` | Main plugin, `EDF6VehicleCrew` |
+| `autoturret/` | Auto-aim plugin, `EDF6AutoTurret` ([details](autoturret/README.md)) |
+| `common/`, `native/` | Library shared by both plugins; native helper library for the installer |
+| `tools/`, `pylib/` | Installer, asset generators and offline checks; shared Python library |
+| `edf5campaign/`, `edf5port/`, `edf41port/` | Data for the campaign and weapons ported from older games |
+| `models/`, `assets/`, `data/`, `worldmap/`, `i18n/` | Models, sounds, data lists, world map, translations |
+| `tests/`, `guards/`, `testrange/`, `sim/` | Tests, source guards, in-game test range, balance simulation |
+| `testhub/` | Test site, [edf6.fushi.moe](https://edf6.fushi.moe) |
+| `docs/` | [Index (Chinese)](docs/README.md): manual, reverse-engineering notes, plans, feedback |
 
-改代码前先看 [CLAUDE.md](CLAUDE.md) 里的约定和[源码导览](docs/manual/source-map.md)。
+Before changing code, read the conventions in [CLAUDE.md](CLAUDE.md) and the [source guide](docs/manual/source-map.md). Both are in Chinese.
 
-## 许可与致谢
+## License and credits
 
-本项目的源代码以 [GNU 通用公共许可证第 3 版或任意更新版本（GPL-3.0-or-later）](LICENSE) 开源（Copyright (C) 2026 hajisensai），`autoturret/` 相同（[autoturret/LICENSE](autoturret/LICENSE)）：可以自由使用、修改和再分发，但分发修改版或编译产物时必须同样以 GPL 公开完整源代码。本项目不提供任何担保。2026-12-16 之前发布的版本曾以 MIT 授权，已发布的副本仍按 MIT。GPL 只覆盖本项目作者自己写的代码与文档；下列第三方内容按各自的许可证使用，版权归原作者：
+The source code is released under the [GNU General Public License, version 3 or any later version (GPL-3.0-or-later)](LICENSE), Copyright (C) 2026 hajisensai. The same applies to `autoturret/` ([autoturret/LICENSE](autoturret/LICENSE)). You may use, modify and redistribute it, but if you distribute a modified version or a compiled build, you must also publish its complete source code under the GPL. There is no warranty of any kind. Versions released before 2026-12-16 were under the MIT license, and copies already released remain under MIT. The GPL covers only the code and documentation written by this project's authors. The third-party content below is used under its own licenses and belongs to its respective owners:
 
-| 内容 | 位置 | 许可 |
+| Content | Location | License |
 |---|---|---|
-| EDFModLoader 插件接口 `PluginAPI.h` | `third_party/EDFModLoader/` | MIT |
-| Recast（导航网格） | `third_party/recastnavigation/` | zlib |
-| EDF6 WeaponLimit v1.0（AnonymousHello，武器记录扩容的做法，已改写移植，不含原代码） | `third_party/EDF6WeaponLimit/LICENSE` | MIT |
-| edf6-cpk（Root.cpk 读取） | `pylib/LICENSE.edf6-cpk` | Unlicense（公有领域） |
-| EDF6 SHKT Editor（Ktaro，移植为 Python） | `pylib/LICENSE.edf6-shkt-editor` | MIT |
-| EfsBufferPool（Ktaro） | `pylib/LICENSE.EfsBufferPool` | MIT |
-| 空袭兵载具 / 炮台模型（Sketchfab） | 各 `models/<文件夹>/LICENSE.txt` | CC BY 4.0 等，作者与链接见各文件 |
-| 座舱模型与照片贴图（Sketchfab、Poly Pizza、Wikimedia Commons） | `models/cockpits/CREDITS_*.txt` | CC BY / CC BY-SA / CC0 / 公有领域，逐项见各文件 |
-| 安装器打包的 Python 库 | 发布包内 `THIRD-PARTY-NOTICES.txt`（`tools/build_release.py` 生成） | 各库自带许可 |
+| EDFModLoader plugin interface, `PluginAPI.h` | `third_party/EDFModLoader/` | MIT |
+| Recast (navigation meshes) | `third_party/recastnavigation/` | zlib |
+| EDF6 WeaponLimit v1.0 (AnonymousHello; its method for raising the weapon record limit, reimplemented without the original code) | `third_party/EDF6WeaponLimit/LICENSE` | MIT |
+| edf6-cpk (reads Root.cpk) | `pylib/LICENSE.edf6-cpk` | Unlicense (public domain) |
+| EDF6 SHKT Editor (Ktaro; ported to Python) | `pylib/LICENSE.edf6-shkt-editor` | MIT |
+| EfsBufferPool (Ktaro) | `pylib/LICENSE.EfsBufferPool` | MIT |
+| Air Raider vehicle and turret models (Sketchfab) | `models/<folder>/LICENSE.txt` | CC BY 4.0 and others; authors and links are in each file |
+| Cockpit models and photo textures (Sketchfab, Poly Pizza, Wikimedia Commons) | `models/cockpits/CREDITS_*.txt` | CC BY / CC BY-SA / CC0 / public domain, itemized in each file |
+| Python libraries bundled with the installer | `THIRD-PARTY-NOTICES.txt` in the release package (generated by `tools/build_release.py`) | Each library's own license |
 
-安装时现场生成、不在仓库里的模型包素材（如 FlightGear 的 C-130，GPL v2）按其原许可使用，来源写在对应的说明与生成脚本里。
+Model assets that are generated during installation and are not in this repository (such as FlightGear's C-130, GPL v2) are used under their original licenses. Their sources are given in the matching documents and generator scripts.
 
-《地球防卫军》（EARTH DEFENSE FORCE）系列的名称、游戏程序与游戏资源的权利属于 D3 PUBLISHER 与 SANDLOT。本项目是非官方的玩家自制 mod，与上述公司无关，也未获其认可；仓库不分发游戏本体文件，运行需要自行购买的正版游戏（Steam 版）。`edf5port/`、`edf41port/` 等移植目录里来自原作的内容不在 GPL 授权范围内，版权归原权利人。
+The EARTH DEFENSE FORCE name, game program and game assets belong to D3 PUBLISHER and SANDLOT. This is an unofficial fan-made mod, neither affiliated with nor endorsed by those companies. This repository does not distribute the game itself; you need your own purchased copy (Steam version). Content from the original games in the porting folders, such as `edf5port/` and `edf41port/`, is not covered by the GPL and belongs to its original owners.
 
-感谢 inbeida 通关 EDF4.1 全部离线任务，并整理了详细的英文问题报告。
+Thanks to inbeida for clearing every EDF4.1 offline mission and writing up detailed problem reports in English.
