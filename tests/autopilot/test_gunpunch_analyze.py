@@ -163,7 +163,7 @@ class Runner(unittest.TestCase):
         self.assertEqual(gr.plan(['BMPT'], False)[-1], ('cmd', 'finish'))
 
     def test_options(self):
-        self.assertEqual(gr.options([]), {'only': list(gr.VEHICLES), 'foot': True, 'audible': False})
+        self.assertEqual(gr.options([]), {'only': list(gr.VEHICLES), 'foot': True, 'audible': False, 'models': None})
         self.assertEqual(gr.options(['--only', 'bmpt', '--no-foot', '--audible']), {'only': ['BMPT'], 'foot': False, 'audible': True})
         with self.assertRaises(SystemExit):
             gr.options(['--only', 'TANK'])

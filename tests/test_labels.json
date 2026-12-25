@@ -5379,6 +5379,13 @@
     "tools/terrain_check.py"
    ]
   },
+  "gun_punch": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "gun_shake": {
    "labels": [
     "plugin-air",
