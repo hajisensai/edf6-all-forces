@@ -1083,6 +1083,11 @@ src/gpufx/gpufx_shapes.h	GroundCrack	center	moved	ShapeSet::MoveOrigin，由 gpu
 src/gpufx/gpufx_shapes.h	GroundCrack	normal	vector	法线
 src/gpufx/gpufx_shapes.h	RibbonPoint	pos	moved	拖尾带的历史点，ShapeSet::MoveOrigin，由 gpufx_shapes.cpp 的钩子在 setLock 下调
 src/gpufx/gpufx_shockring.h	ShockRingEvent	pos	moved	排队等模拟步的事件，gpufx.cpp 的钩子在 eventLock 下移队列
+src/gpufx/gpufx_shot.h	Prim	a	frame	每步由开火冲击表重建的绘制图元（shockStaging / publishedShock / renderShock）
+src/gpufx/gpufx_shot.h	Prim	b	vector	环与热团的尺寸和偏折量，不是位置
+src/gpufx/gpufx_shot.h	Ring	at	moved	开火冲击表 shockTable，Table::MoveOrigin，由 gpufx.cpp 的钩子在 eventLock 下调
+src/gpufx/gpufx_shot.h	Ring	dir	vector	炮口方向
+src/gpufx/gpufx_shot.h	Puff	at	moved	开火冲击表 shockTable 里的热团，Table::MoveOrigin，由 gpufx.cpp 的钩子在 eventLock 下调
 src/gpufx/gpufx_sim.h	Instance	pos	frame	每次绘制重建的实例
 src/gpufx/gpufx_sim.h	Particle	pos,vel	type	CPU 参考实现的粒子，插件里没有实例，只给离线检查用
 src/gpufx/gpufx_sim.h	Pool	wind_	vector	风速

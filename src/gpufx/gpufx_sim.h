@@ -113,8 +113,8 @@ public:
     void Clear() noexcept { for(auto& p:p_)p.live=false;live_=0;free_=0;replaced_=0; }
     void SetWind(float x,float y,float z) noexcept { wind_[0]=x;wind_[1]=y;wind_[2]=z; }
 
-    // Returns the slot or -1 (an unknown desc).
-    int Spawn(int desc,const float pos[3],const float vel[3],Rng& rng,float scale=1.0f) noexcept {
+    // Returns the slot or -1 (an unknown desc). `lifeScale`: this particle's life over the desc's.
+    int Spawn(int desc,const float pos[3],const float vel[3],Rng& rng,float scale=1.0f,float lifeScale=1.0f) noexcept {
         const Desc* d=DescAt(desc);
         if(!d)return -1;
         int slot=-1;
@@ -135,7 +135,7 @@ public:
         }
         Particle& p=p_[slot];
         std::memcpy(p.pos,pos,sizeof(p.pos));std::memcpy(p.vel,vel,sizeof(p.vel));
-        p.age=0.0f;p.life=(std::max)(0.05f,rng.Range(d->lifeMin,d->lifeMax));
+        p.age=0.0f;p.life=(std::max)(0.05f,rng.Range(d->lifeMin,d->lifeMax)*lifeScale);
         p.size0=rng.Range(d->sizeMin,d->sizeMax)*scale;
         p.rot=rng.Range(0.0f,6.2831853f);
         p.spin=rng.Range(-d->spin,d->spin);

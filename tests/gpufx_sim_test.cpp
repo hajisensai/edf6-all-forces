@@ -263,6 +263,18 @@ static void Layers() {
     CHECK(Near(BlastNearScale(0.5f),1.0f) && Near(BlastNearScale(24.0f),24.0f) && Near(BlastNearScale(100.0f),40.0f));
     // the stock size units: Explosion radius / 5, Explosion_Big radius / 70
     CHECK(Near(ExplosionRadius(1.0f),5.0f) && Near(ExplosionBigRadius(1.0f),70.0f));
+    // One spawn's own life: a scale over the desc's, never under 0.05 s; the default leaves it.
+    {
+        static Pool<4> lives;
+        Desc d{};d.lifeMin=d.lifeMax=1.0f;
+        const int id=lives.Register(d);
+        const float at[3]{};
+        lives.Spawn(id,at,at,rng);lives.Spawn(id,at,at,rng,1.0f,0.5f);lives.Spawn(id,at,at,rng,1.0f,0.001f);
+        CHECK(lives.Live()==3);
+        lives.Step(0.06f);CHECK(lives.Live()==2);
+        lives.Step(0.5f);CHECK(lives.Live()==1);
+        lives.Step(0.5f);CHECK(lives.Live()==0);
+    }
     const int made=SpawnShot(pool,l,rng,tank,1.0f);
     CHECK(made==tc.flash+tc.ring+tc.dust+tc.smoke && pool.Live()==made);
     // The flash and the ring are gone within a second; the smoke ball lives 8-20 s.
