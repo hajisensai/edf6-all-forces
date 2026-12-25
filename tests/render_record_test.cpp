@@ -57,6 +57,8 @@ void* recordSys=nullptr;
 int recordCalls=0;
 void FrameRateTurn() noexcept { if(orderAt<7)order[orderAt++]='R'; }
 void FirstPersonTurn() noexcept { if(orderAt<7)order[orderAt++]='F'; }
+void ShakeAfter() noexcept { if(orderAt<7)order[orderAt++]='s'; }
+void FrameRateAfter() noexcept { if(orderAt<7)order[orderAt++]='r'; }
 // The projection turns: 'P' / 'Q' the frame rate's / first person's at a first projection, 'p' / 'q' at any other.
 void FrameRateProject(void*,const int*,bool first) noexcept { if(orderAt<7)order[orderAt++]=first ? 'P' : 'p'; }
 void FirstPersonProject(void*,const int*,bool first) noexcept { if(orderAt<7)order[orderAt++]=first ? 'Q' : 'q'; }
@@ -121,6 +123,12 @@ void Both() {
     recordProjections=1;
     Frame();
     Check(!std::strcmp(order,"RFGQ"),"a projection turn cleared: the other's only");
+    renderrecord::SetAfter(renderrecord::Slot::kFrameRate,&FrameRateAfter);
+    renderrecord::SetAfter(renderrecord::Slot::kGunShake,&ShakeAfter);
+    Frame();
+    Check(!std::strcmp(order,"RFGQsr"),"what the turns wrote for the picture is put back as the recording returns, the last slot first");
+    renderrecord::SetAfter(renderrecord::Slot::kFrameRate,nullptr);
+    renderrecord::SetAfter(renderrecord::Slot::kGunShake,nullptr);
 }
 
 // Each alone (the frame rate off, or the first person off).

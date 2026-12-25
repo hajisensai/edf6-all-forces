@@ -90,10 +90,10 @@ class AssetTests(unittest.TestCase):
                 ring = world[md.bone_index('cannon_main')][12:15]
                 on = lambda *bones: np.vstack([spec.arrays[f'p{k}_pos'] for k, p in enumerate(spec.info['parts'])  # noqa: E731
                                                if p['bone'] in bones])
-                turret, guns = on('cannon_main'), on('cannon_slide_l', em.ROTOR)
+                turret, guns = on('cannon_main'), on('cannon_slide_l', em.ROTOR, *em.BARRELS.values())
                 # the source stands on the base's top (nothing under it), the turret turning about an upright through
                 # its own box (a Dreadnought turret's ring: the vehicle's centre)
-                self.assertAlmostEqual(float(on('cannon_main', 'cannon_slide_l', em.ROTOR)[:, 1].min()), em.BASE_TOP,
+                self.assertAlmostEqual(float(on('cannon_main', 'cannon_slide_l', em.ROTOR, *em.BARRELS.values())[:, 1].min()), em.BASE_TOP,
                                        delta=1e-4 if kind in self.combat.DREADNOUGHT_GUNS else 5.0)
                 self.assertGreaterEqual(float(turret[:, 1].min()), em.BASE_TOP - 1e-3)
                 self.assertGreaterEqual(ring[1], em.BASE_TOP - 1e-3)   # the laser turns on its foot, at the base's top
@@ -121,6 +121,30 @@ class AssetTests(unittest.TestCase):
         prefixes = re.findall(r'L"(EDF6VC_[A-Z_]+_)"', header[header.index('kGunPrefixes'):])
         for path in vc.GROUND_VEHICLES['ciws_phalanx'].weapons:
             self.assertTrue(any(path.rsplit('/', 1)[1].upper().startswith(p) for p in prefixes), path)
+
+    def test_the_gdf005_barrels_have_their_own_bones(self) -> None:
+        # src/barrel_recoil.cpp runs each back; the muzzles stay on the cradle, so the rounds leave where they did.
+        import mdb
+        import tracked_combat_model as t
+        header = (ROOT / 'src' / 'barrel_recoil.h').read_text(encoding='utf-8')
+        model = em.MODELS['gdf005']
+        md = mdb.mdb_read(t.member(mdb.rab_read(self.files['gdf005'][f'OBJECT/{model.OUT_ARC}']), t.HOST_MDB).data)
+        spec = em.spec('gdf005')
+        for side, name in em.BARRELS.items():
+            self.assertIn(f'L"{name}"', header)
+            self.assertLessEqual(len(name), 16)   # body506.h BoneRecord506 compares no more
+            bone = md.bone_index(name)
+            self.assertGreaterEqual(bone, 0)
+            self.assertEqual(md.name_of(md.bones[md.bones[bone].parent].name), 'cannon_slide_l')
+            mouth = spec.info['muzzles'][side][0]
+            self.assertEqual(mouth['bone'], 'cannon_slide_l')
+            at = np.vstack([spec.arrays[f'p{k}_pos'] for k, p in enumerate(spec.info['parts']) if p['bone'] == name])
+            self.assertLess(np.abs(at[:, :2] - np.asarray(mouth['point'])[:2]).max(), 0.086)
+            self.assertAlmostEqual(float(at[:, 2].max()), float(mouth['point'][2]), delta=0.05)
+            self.assertGreater(float(np.ptp(at[:, 2])), 2.5, 'the whole barrel')
+        for kind in em.KINDS:
+            if kind != 'gdf005':
+                self.assertFalse({p['bone'] for p in em.spec(kind).info['parts']} & set(em.BARRELS.values()), kind)
 
     def test_first_person_eye_is_the_spec_s(self) -> None:
         for kind in em.KINDS:
