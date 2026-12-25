@@ -1,0 +1,15 @@
+#pragma once
+#include <cstdint>
+namespace crew::worm {
+enum Part : unsigned { Head,Disc,Jaw,Grinder,Plate,Drive,Broken,Core,Tail,Gate,Mini,Tooth,Link,Fin,Tip,Count };
+struct Range { unsigned first,count; };
+struct Header { unsigned magic,vertices,indices; Range range[Count]; };
+struct Instance { float x[4],y[4],z[4],p[4]; Part part; };
+struct Frame { unsigned count; Instance list[384]; };
+void Tick(unsigned char* human,const float* pos,bool foot,bool alive) noexcept;
+void Reset() noexcept;
+void Shot(unsigned char* round) noexcept;
+bool Active() noexcept;
+void Snapshot(Frame& frame) noexcept;
+void Drawn() noexcept;
+}

@@ -13,6 +13,7 @@
 #include "gpufx_glow.h"
 #include "gpufx_wake.h"
 #include "gpufx_gpu.h"
+#include "../mech_worm.h"
 #include "gpufx_gpusim.h"
 #include "gpufx_heat.h"
 #include "gpufx_jetwash.h"
@@ -2926,7 +2927,7 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         scars::Visible scarsHere;
         scars::InView(vp.view,vp.proj,scarsHere);
         vp.scars=&scarsHere;
-        if(!enabled && scarsHere.empty()){ClearCollected();return;}
+        if(!enabled && scarsHere.empty() && !worm::Active()){ClearCollected();return;}
         // inWorld is already false: all native records for this view
         // are frozen. Overlap their packing with the snapshot handoff,
         // depth/lighting setup and glow selection on the immediate thread.
@@ -3066,7 +3067,7 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         Stats st{};
         bool drew=false;
         vp.profile=optProbe.load(std::memory_order_relaxed);
-        if((!batches.empty() || !scarsHere.empty() || vp.heatCount>0 || vp.shockCount>0 || vp.haze[3]>0.0f || vp.cloud[2]>0.f) && depth)
+        if((worm::Active() || !batches.empty() || !scarsHere.empty() || vp.heatCount>0 || vp.shockCount>0 || vp.haze[3]>0.0f || vp.cloud[2]>0.f) && depth)
             drew=renderer.Draw(context,depth.Get(),format,vp,batches.data(),static_cast<int>(batches.size()),&st);
         laser.submitted=continuous::Submitted(drew,beforeLasers,renderShapes.size(),st.shapesDrawn);
         laser.idle=beforeLasers==renderShapes.size() && depth.Get()!=nullptr;

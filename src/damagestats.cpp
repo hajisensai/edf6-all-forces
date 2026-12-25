@@ -21,6 +21,7 @@
 #include "seats.h"
 #include "playarea.h"
 #include "damagestats.h"
+#include "mech_worm.h"
 #include "ammo_ballistics.h"
 #include "jet.h"
 #include "dmgnum.h"
@@ -485,6 +486,7 @@ std::uintptr_t __fastcall DamageHook(unsigned char* obj,unsigned char* gdi,std::
 }
 unsigned char* __fastcall SpawnHook(void* mgr,void* matrix,void* factory,unsigned char* param) noexcept {
     unsigned char* const round=spawnNext(mgr,matrix,factory,param);
+    if(round && worm::Active())worm::Shot(round);
     const bool ammoOn=AmmoBallisticsActive();
     if(round && param && (On() || VehiclerLogisticsWanted() || ammoOn)) {
         const unsigned char* weapon=nullptr;

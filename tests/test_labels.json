@@ -6975,6 +6975,13 @@
     "tests/mech_parts_test.py"
    ]
   },
+  "mech_worm": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "medic_native_heal": {
    "labels": [
     "test-data"
