@@ -3,6 +3,7 @@
 #include "gunpunch_bench.h"
 #include "gunpunch_bench_logic.h"
 #include "gun_punch.h"
+#include "barrel_recoil.h"
 #include "body506.h"
 #include "camcorder.h"
 #include "config.h"
@@ -41,7 +42,7 @@ constexpr std::size_t kHumanSets=0x1970,kHumanSetCount=0x1980,kSetStride=0x150,k
 constexpr std::size_t kHumanAimPitch=0x1230,kHumanAimYaw=0x1234;   // the look's target (npcai.cpp)
 constexpr int kGuns=4;
 constexpr float kAhead=30.0f,kApart=35.0f;   // m: the first vehicle off the player, each next one beyond the last
-constexpr float kClear=16.0f;                // m the vehicles there already stand off a made one's point
+constexpr float kClear=30.0f;                // m the vehicles there already stand off a made one's point
 constexpr float kFalling=0.05f;              // m a frame down: the range's own vehicles still drop onto the map
 constexpr float kStill=0.003f;               // m a frame: the hull at rest
 constexpr float kAimStill=2e-5f;             // rad a frame: the turret and the look at rest (0.07 deg/s)
@@ -556,6 +557,24 @@ bool AimStill(const unsigned char* h) noexcept {
     for(int k=0;k<4;++k){still=still && std::fabs(aim[k]-bench.aim[k])<kAimStill;bench.aim[k]=aim[k];}
     return still;
 }
+// The bone gun `i`'s barrel runs back on: the plugin's own where the model has them (barrel_recoil.h; the nearer across,
+// as BarrelBone there), else the one its muzzle hangs on.
+const unsigned char* BarrelRecord(int i) noexcept {
+    const auto* const m=edf::MuzzleAt(bench.gun[i].weapon,0);
+    const auto* const v=bench.vehicle.Obj();
+    if(!m)return nullptr;
+    const unsigned char* leaf=nullptr;
+    float best=0.0f;
+    if(v)for(const wchar_t* name:recoil::kBarrelBones) {
+        const auto* const inst=v+kModelInst506;
+        const auto* const record=BoneRecord506(inst,name);
+        float bind[16];
+        if(!record || !BoneBind506(inst,record,bind))continue;
+        const float off=std::fabs(bind[12]-At<float>(m,edf::kMuzzleLocal+12*4));
+        if(!leaf || off<best){leaf=record;best=off;}
+    }
+    return leaf ? leaf : At<const unsigned char*>(m,0);
+}
 // One frame of the running set: what the shot did to the barrel, the drawn camera and the aim.
 void LogFrame(const unsigned char* h) noexcept {
     LARGE_INTEGER t,f;
@@ -580,8 +599,7 @@ void LogFrame(const unsigned char* h) noexcept {
     line.Row("ini",ini,3);
     line.Add("%s",",\"bone\":[");
     for(int i=0;i<bench.guns;++i) {
-        const auto* const m=edf::MuzzleAt(bench.gun[i].weapon,0);
-        const auto* const record=m ? At<const unsigned char*>(m,0) : nullptr;
+        const auto* const record=BarrelRecord(i);
         const bool ok=record && Readable(record,kBoneWorld506+64);
         line.Add("%s",i ? "," : "");
         if(!ok){line.Add("%s","null");continue;}

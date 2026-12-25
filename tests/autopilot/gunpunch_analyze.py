@@ -38,7 +38,7 @@ BARREL_MIN = 5.0                  # mm a sample's barrel must run back more than
                                   # barrels run a fixed 120 mm without it, 127 by the calibre)
 BARREL_BACK = 0.2                 # of its run left at frame 90 at most
 SHAKE_MIN = 0.02                  # degrees the shake must add over the same burst with the switch off
-SETTLE_MAX = 1000.0               # ms after the last round
+SETTLE_MAX = 1000.0               # ms after the last round, or as long as it rocks with the switches off (the hull's own recoil)
 AIM_MAX = 0.05                    # degrees the aim may move more than with the switches off
 LUMA = np.array([0.299, 0.587, 0.114], dtype=np.float32)
 
@@ -224,7 +224,7 @@ def judge_burst(name: str, off: dict, on: dict) -> list[str]:
     bad = []
     if not on['peak'] - off['peak'] >= SHAKE_MIN:
         bad.append(f'{name}: the drawn camera shakes {on["peak"]:.3f} deg against {off["peak"]:.3f} with it off (wants {SHAKE_MIN:g} more)')
-    if not on['settle'] <= SETTLE_MAX:
+    if not on['settle'] <= max(SETTLE_MAX, off['settle'] + 100.0):
         bad.append(f'{name}: the shake is not over {SETTLE_MAX:.0f} ms after the last round ({on["settle"]:.0f} ms)')
     if not on['aim'] - off['aim'] <= AIM_MAX:
         bad.append(f'{name}: the aim moved {on["aim"]:.3f} deg against {off["aim"]:.3f} with it off')

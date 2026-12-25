@@ -1460,6 +1460,13 @@ const void* AimedVehicle() noexcept {
     return nullptr;
 }
 
+// The calibre of a vehicle's sample gun (gun_punch.h); 0 for any other weapon, and with the setting off.
+float PunchCalibre(const unsigned char* weapon,float speed) noexcept {
+    if(!optPunch.load(std::memory_order_relaxed))return 0.0f;
+    std::size_t length=0;
+    const wchar_t* const file=WeaponFile(weapon,&length);
+    return file ? punch::CalibreOn(weapon,{file,length},speed) : 0.0f;
+}
 // The same factory names and game parameters as rounds.cpp and vehsound.cpp.
 // Never replace a laser, flame or maser's native muzzle with a powder burst.
 bool RoundEvent(const unsigned char* weapon,ShotEvent& e) noexcept {
@@ -1471,7 +1478,9 @@ bool RoundEvent(const unsigned char* weapon,ShotEvent& e) noexcept {
     const bool gun=std::strcmp(model.label,"GUN")==0;
     const bool shell=std::strcmp(model.label,"CANNON")==0 || model.lobbed;
     const bool motor=model.kind==RoundKind::rocket || model.kind==RoundKind::homing;
-    if(!(gun || shell || motor))return false;
+    // A sample gun is a gun whatever its round is called: the GDF-005's bursting shell is a "FLAK".
+    const float calibre=vehicle ? PunchCalibre(weapon,model.speed) : 0.0f;
+    if(!(gun || shell || motor || calibre>0.0f))return false;
     e.rail=std::strcmp(model.rtti,".?AVFactory@SolidBullet01Rail@@")==0;
     e.vehicle=vehicle || e.rail;
     e.blast=ShotPower(burst,damage,model.speed,vehicle,e.launch);
@@ -1484,15 +1493,10 @@ bool RoundEvent(const unsigned char* weapon,ShotEvent& e) noexcept {
         (At<std::int32_t>(weapon,kWeaponInterval)<=5 || (gun && e.blast<kCannonBlast));
     if(e.rapid)e.blast=std::clamp(e.blast,kCannonBlast,6.f);
     // A sample gun (gun_punch.h): its fire and bend by its calibre alone (gpufx_shot.h), a slow shell a gun's shot too.
-    if(vehicle && optPunch.load(std::memory_order_relaxed)) {
-        std::size_t length=0;
-        const wchar_t* const file=WeaponFile(weapon,&length);
-        e.calibre=file ? punch::CalibreOn(weapon,{file,length},model.speed) : 0.0f;
-        if(e.calibre>0.0f) {
-            e.launch=false;e.blast=(std::max)(e.blast,kCannonBlast);
-            e.cycle=static_cast<float>((std::max)(At<std::int32_t>(weapon,kWeaponInterval),0))/60.0f;
-            e.aimed=aimedVehicle.load(std::memory_order_relaxed)==At<const void*>(weapon,kWeaponOwner);
-        }
+    if(calibre>0.0f) {
+        e.calibre=calibre;e.launch=false;e.blast=(std::max)(e.blast,kCannonBlast);
+        e.cycle=static_cast<float>((std::max)(At<std::int32_t>(weapon,kWeaponInterval),0))/60.0f;
+        e.aimed=aimedVehicle.load(std::memory_order_relaxed)==At<const void*>(weapon,kWeaponOwner);
     }
     return e.blast>=kCannonBlast;
 }

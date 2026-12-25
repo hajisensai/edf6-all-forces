@@ -11,8 +11,10 @@ background as a Fencer with the 30 mm Gallic cannon and, in that one launch,
 Then the game is quit, everything put back, the pictures moved out of the game's folder to build/gunpunch/<time>/, and
 gunpunch_analyze.py prints the verdict and writes the before / after sheets beside them.
 
-  python tests/autopilot/gunpunch_run.py [--only GDF005,BMPT,BLACKER,VARIUS] [--no-foot] [--models DIR] [--audible]
+  python tests/autopilot/gunpunch_run.py [--only GDF005,BMPT,BLACKER,VARIUS] [--no-foot] [--split] [--models DIR] [--audible]
 
+--split: each vehicle also one shot with only the fire (fx), only the shake and recoil (kick) and the fire without its
+heat haze (cold), to look at; not judged.
 --models: files a generator's --out wrote (make_gdf005.py: the barrels' own bones), put in for this run where they differ
 from the installed ones and put back after it.
 Silent throughout (drive.py's check fails the run otherwise); --audible plays the sound: ask the user first.
@@ -48,17 +50,24 @@ INI = 'Plugins/EDF6VehicleCrew.ini'
 LOADOUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'loadouts', 'fencer_gallic.ini')
 
 
+# --split's shots: which of the switches a thing in the pictures comes from.
+SPLIT = {'fx': ('GunPunchFx=1', 'GunBarrelRecoil=0', 'GunShake=0'), 'kick': ('GunPunchFx=0', 'GunBarrelRecoil=1', 'GunShake=1'),
+         'cold': ('GunPunchFx=1', 'GunBarrelRecoil=0', 'GunShake=0', 'GpuFxHeatHaze=0')}
+
+
 def settings(on: bool) -> tuple[str, ...]:
     return tuple(f'{key}={int(on)}' for key in SWITCHES)
 
 
 def options(argv: list[str]) -> dict:
-    o: dict = {'only': list(VEHICLES), 'foot': True, 'audible': False, 'models': None}
+    o: dict = {'only': list(VEHICLES), 'foot': True, 'audible': False, 'models': None, 'split': False}
     rest = list(argv)
     while rest:
         a = rest.pop(0)
         if a == '--audible':
             o['audible'] = True
+        elif a == '--split':
+            o['split'] = True
         elif a == '--no-foot':
             o['foot'] = False
         elif a == '--models' and rest:
@@ -75,7 +84,7 @@ def options(argv: list[str]) -> dict:
     return o
 
 
-def plan(only: list[str], foot: bool) -> list[tuple[str, str]]:
+def plan(only: list[str], foot: bool, split: bool = False) -> list[tuple[str, str]]:
     """The run's steps in order: ('ini', 'off'|'on') and ('cmd', the probe's command). The switches change as few times as
     the pairs allow: each vehicle's four sets need two reloads."""
     steps: list[tuple[str, str]] = []
@@ -97,6 +106,11 @@ def plan(only: list[str], foot: bool) -> list[tuple[str, str]]:
         both(lambda tag: [f'foot tag={tag}'])
     for name in only:
         both(lambda tag, row=VEHICLES[name]: [f'shot row={row} tag={tag}', f'burst row={row} tag={tag} frames={BURST}'])
+        for tag in SPLIT if split else ():
+            turn(tag)
+            steps.append(('cmd', f'shot row={VEHICLES[name]} tag={tag}'))
+        if split:
+            turn('on')
     steps.append(('cmd', 'finish'))
     return steps
 
@@ -125,7 +139,7 @@ class Session:
         with self.gate.writing():
             with open(os.path.join(self.game, 'Mods', INI), 'rb') as f:
                 raw = f.read()
-            drive.replace_placed(self.game, INI, drive.ini_text_with(raw, settings(tag == 'on')))
+            drive.replace_placed(self.game, INI, drive.ini_text_with(raw, SPLIT.get(tag) or (*settings(tag == 'on'), 'GpuFxHeatHaze=1')))
         if self.wait(('CONFIG reloaded',), 15) is None:
             raise RuntimeError(f'the ini ({tag}) was not reloaded in 15 s')
 
@@ -184,7 +198,7 @@ def main(argv: list[str]) -> int:
     if drive.game_pids():
         print('the game is running: close it first (this run never touches a running game)')
         return 1
-    steps = plan(o['only'], o['foot'])
+    steps = plan(o['only'], o['foot'], o['split'])
     out = os.path.join(drive.ROOT, 'build', 'gunpunch', time.strftime('%Y%m%d_%H%M%S'))
     problems: list[str] = []
     rows: list[str] = []
