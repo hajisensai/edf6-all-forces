@@ -45,7 +45,7 @@
 
 证据：build 2ced489 两次崩溃相同。日志最后一行是 `ROOMUI menu opened on the HQ screen ...`，随后 C0000005 at EDF.dll+0x116650D。
 根因是战机的 3D 预览：菜单 CAS 没有名为 `main` 的 anmgroup，原版代码拿 -1 下标去读。修复只改数据（`tools/menu_preview.py` 生成菜单专用 CAS），插件不加判断。
-详见 [room-3d-preview-re.md](../reviews/room-3d-preview-re.md) §6.1。重新安装（或 loadout-generate）后生效。**未实机验证**。
+详见 [room-3d-preview-re.md](../re/room-3d-preview-re.md) §6.1。重新安装（或 loadout-generate）后生效。**未实机验证**。
 
 ## 没在游戏里验证的
 

@@ -435,7 +435,7 @@ bool ReadSpec(int row,wlist::WeaponSpec* out) {
 int LevelCap() noexcept { return ready ? LevelCapRaw() : -1; }
 
 bool SplitScreen() noexcept {
-    // HUiHQ3DModel creates one view per local player (docs/reviews/room-3d-preview-re.md).
+    // HUiHQ3DModel creates one view per local player (docs/re/room-3d-preview-re.md).
     constexpr std::size_t kGsLocalPlayers=0x14FF4;
     unsigned char* gs=ready ? Gs() : nullptr;
     return gs && Readable(gs+kGsLocalPlayers,4) && At<std::int32_t>(gs,kGsLocalPlayers)==kPlayers;

@@ -1,4 +1,4 @@
-// The room / HQ menu's 3D preview of one support soldier or vehicle (docs/reviews/room-3d-preview-re.md, plan A: the game's own
+// The room / HQ menu's 3D preview of one support soldier or vehicle (docs/re/room-3d-preview-re.md, plan A: the game's own
 // UiHQ_3DModelView shows the soldier instead of the player while the menu asks; the save is never written).
 // Contract between the menu screen (src/room_ui.cpp, stage 4) and the preview (src/room_preview.cpp, stage 7).
 // Every call comes from the game's UI thread (the HUiRoom / HUiHQMain OnUpdate wrappers).
@@ -42,7 +42,7 @@ void ShowPreview(const PreviewSpec& spec) noexcept;
 // Puts the player's own soldier back (and ends a squad: HideSquad). Idempotent.
 void HidePreview() noexcept;
 
-// The squad side by side (docs/reviews/room-3d-preview-re.md section 6.3): soldier 0 in the game's own view (the caller shows
+// The squad side by side (docs/re/room-3d-preview-re.md section 6.3): soldier 0 in the game's own view (the caller shows
 // it with ShowPreview), soldiers 1..count-1 each in a UiHQ_3DModelView the preview makes beside it (index 0, player
 // count 1, the override armed on its own Async) and kills when the squad is no longer asked for, the placement ends,
 // TickPreview stops, or the game's view goes. Only while placed (SetViewPlacement): soldier i stands in
@@ -61,7 +61,7 @@ void TickPreview(bool menuOpen) noexcept;
 // Places the view's model in `rect` (design units, 1920x1080 over the whole screen) looked at by `camera`
 // (preview_camera.h; kCameraPresets: 自由 / 正面 / 侧面 / 俯视 / 特写) instead of MENUMODELSETTING's camera_pos, and keeps
 // the view drawn while another screen (the armory) covers the HQ: the model is drawn in the 3D pass before every UI
-// layer, so that screen must leave `rect` uncovered (docs/reviews/room-3d-preview-re.md section 6.2). Again to move / re-aim;
+// layer, so that screen must leave `rect` uncovered (docs/re/room-3d-preview-re.md section 6.2). Again to move / re-aim;
 // the screen's aspect is read here. An empty rect clears it.
 void SetViewPlacement(const ViewRect& rect,const ViewCamera& camera) noexcept;
 // The game's own placement back (and the view's selection / hidden state as they were). Idempotent.

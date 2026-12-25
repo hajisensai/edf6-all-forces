@@ -1096,11 +1096,11 @@ add_executable(room_menu_test tests/room_menu_test.cpp)
 target_compile_options(room_menu_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME room_menu COMMAND room_menu_test)
 # The room / HQ 3D preview's pure logic (src/room_preview_logic.h: menu SGO / class / weapons, colours, the Desc rewrite,
-# the camera shift, the planner; docs/reviews/room-3d-preview-re.md plan A).
+# the camera shift, the planner; docs/re/room-3d-preview-re.md plan A).
 add_executable(room_preview_test tests/room_preview_test.cpp)
 target_compile_options(room_preview_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME room_preview COMMAND room_preview_test)
-# The preview's placement in a design rect and its camera presets (src/preview_camera.h; docs/reviews/room-3d-preview-re.md 6.2).
+# The preview's placement in a design rect and its camera presets (src/preview_camera.h; docs/re/room-3d-preview-re.md 6.2).
 add_executable(preview_camera_test tests/preview_camera_test.cpp)
 target_compile_options(preview_camera_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME preview_camera COMMAND preview_camera_test)

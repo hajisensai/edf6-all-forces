@@ -1,4 +1,4 @@
-// Where the room / HQ 3D preview stands on screen and how it is looked at (docs/reviews/room-3d-preview-re.md section 6.2). Pure.
+// Where the room / HQ 3D preview stands on screen and how it is looked at (docs/re/room-3d-preview-re.md section 6.2). Pure.
 //
 // The view's camera never moves: its Draw 0x93C370 writes an identity camera matrix and the fov (+0x260, MENUMODELSETTING
 // camera_fov 0.6, vertical) every frame, the Ui3DSpace is the whole screen (no viewport rect), the camera looks down -Z
@@ -175,7 +175,7 @@ inline void ScreenOf(const Matrix4& m,const float p[3],float aspect,float out[2]
     out[1]=(1.f-n.y)*0.5f*kDesignH;
 }
 
-// --- The squad side by side (docs/reviews/room-3d-preview-re.md section 6.3): soldier i of n stands in the i-th of n equal
+// --- The squad side by side (docs/re/room-3d-preview-re.md section 6.3): soldier i of n stands in the i-th of n equal
 // columns of the viewport, each placed by Place as one soldier in its own rect (the same camera, the same size: a
 // soldier fills its column's height). The page draws each one's floor ring at FeetOf of the same rect, so the ring and
 // the model meet by construction (the feet do not move with the yaw: Place's row 1 has no yaw in it).

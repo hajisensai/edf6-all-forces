@@ -1,4 +1,4 @@
-// The room / HQ 3D preview of a support soldier or vehicle (room_preview.h; docs/reviews/room-3d-preview-re.md plan A). The game's own
+// The room / HQ 3D preview of a support soldier or vehicle (room_preview.h; docs/re/room-3d-preview-re.md plan A). The game's own
 // UiHQ_3DModelView (the selected local player) shows the soldier while the menu asks: its async build's Desc copy is rewritten on the
 // worker (path, class, colours, a sentinel outfit, the weapons), so the view builds and draws the soldier as it would the
 // player. GameStatus and the save are only read.
@@ -49,13 +49,13 @@ constexpr unsigned kMsgBuild=3,kMsgColour=5,kMsgLock=8,kMsgUnlock=9;
 // The unified model file (docs/re/unified-model-re.md): the model slot load 0x93AA00 asks 0x6BF380 for "animation_model" at
 // this call; the hook asks for kMenuModelKey instead when the document has it.
 constexpr std::size_t kMenuModelCall=0x93AD30,kModelLoad=0x6BF380,kFindMember=0x179EBA8,kDocTag=0x10;
-// The placement (docs/reviews/room-3d-preview-re.md section 6.2): the update hands the model matrix to SetWorldMatrix at this
+// The placement (docs/re/room-3d-preview-re.md section 6.2): the update hands the model matrix to SetWorldMatrix at this
 // call, on the object [[view+0x120]+0x88]+0xA0; msg 4 a player weapon {player, slot, row, 0}; +0x304 the msg 7 selection
 // (2: another player's, the update clears +0x30C and Draw skips the view).
 constexpr std::size_t kWorldMatrixCall=0x93D1A1,kSetWorldMatrix=0x1100B90,kViewScene=0x120,kSceneModel=0x88,kModelMatrix=0xA0,
     kViewSelect=0x304;
 constexpr unsigned kMsgWeapon=4;
-// The hand pose (docs/reviews/room-3d-preview-re.md section 6.5): the update calls 0x941940(view, ctx) here. It reads the hand
+// The hand pose (docs/re/room-3d-preview-re.md section 6.5): the update calls 0x941940(view, ctx) here. It reads the hand
 // objects view +0x130 shares with the Async's slot, which a build (0x9424A0 / 0x942500 under the lock at Async +0)
 // rewrites in 0x940100's tail on the worker.
 constexpr std::size_t kPoseHandsCall=0x93D1AC,kPoseHands=0x941940;

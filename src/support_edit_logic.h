@@ -47,7 +47,7 @@ inline constexpr std::uint32_t kNoteColour=0xFFF0B060u;
 inline constexpr std::uint32_t kRuleOffColour=0xFFE05A3Cu;     // the host refuses the call
 
 // ---- the callouts over the 3D (design units, inside the page's view `v`) ------------------------------------------------
-// The callouts in the viewport (docs/reviews/room-3d-preview-re.md section 6.3): a mech's six (its four slots, frame, core), a
+// The callouts in the viewport (docs/re/room-3d-preview-re.md section 6.3): a mech's six (its four slots, frame, core), a
 // jet's pylons. On the model (the preview drawn and its callouts file read: CalloutSpots) each box sits in the column on
 // its point's side, as near the point's height as the others allow, a leader line to the point; else a mech's stand
 // in their schematic places (its left on the left) and a jet's pylons are listed.

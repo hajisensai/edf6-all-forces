@@ -1,4 +1,4 @@
-// The room / HQ 3D preview's pure logic (src/room_preview.cpp is the game glue; docs/reviews/room-3d-preview-re.md plan A).
+// The room / HQ 3D preview's pure logic (src/room_preview.cpp is the game glue; docs/re/room-3d-preview-re.md plan A).
 // No game memory, no Windows: tests/room_preview_test.cpp runs it offline.
 //   - what the menu shows for a soldier kind: the menu SGO, the player class whose renderer draws it, its weapons;
 //   - its colours as the renderer's float4 (stock: the AI template's soldier_color);
@@ -201,7 +201,7 @@ inline void VehicleCompositeOf(VehicleBody body,const VehicleLoadout& load,Compo
 }
 
 // The WeaponTable rows (WEAPON/WEAPONTABLE.SGO names, looked up at run time by 0xE1BA0) the menu hangs on the model in
-// place of the AI weapons (docs/reviews/room-3d-preview-re.md 搂5; the leaders' LAZR02 / IZNR02 / TB02 look as the 01s). The
+// place of the AI weapons (docs/re/room-3d-preview-re.md 搂5; the leaders' LAZR02 / IZNR02 / TB02 look as the 01s). The
 // menu shows the selected pair (Desc +0x50 = 0).
 inline constexpr int kDescWeaponsMost=6;
 struct MenuWeapons { int count; const wchar_t* name[2]; };
@@ -323,7 +323,7 @@ inline DescOverride VehicleOverride(std::int32_t rifleRow) noexcept {
 
 // --- Where the model stands (view +0x2C0 / +0x2D0 / +0x2E0 / +0x2F0, float4 each: the view's update 0x93CF99 lerps
 // +0x2C0 -> +0x2D0 and +0x2E0 -> +0x2F0 by the zoom +0x300, the two results by +0x308, into +0x2B0, the translation of the
-// model's matrix (the yaw +0x2A4 its rotation; docs/reviews/room-3d-preview-re.md section 6): the model's place in front of the
+// model's matrix (the yaw +0x2A4 its rotation; docs/re/room-3d-preview-re.md section 6): the model's place in front of the
 // camera, MENUMODELSETTING camera_pos). While the menu is open each point's x moves by `dx` (the soldier beside the
 // menu) and then the whole xyz scales by `scale` (a vehicle, larger than a soldier, stands that much farther away and
 // so fits the frame; 1 a soldier). Re-applied when the game rewrote a point (its new value is the new base); restored
@@ -440,7 +440,7 @@ inline Actions Step(Plan& p,const Want& w,const Shown& s) noexcept {
 // after kOrphanFrames 60 Hz frames of the view's own (counted by the UI's dt, so the same time at any frame rate).
 inline constexpr unsigned kOrphanFrames=30;
 
-// --- The squad's other soldiers (docs/reviews/room-3d-preview-re.md section 6.3): views the preview makes, one soldier each ---
+// --- The squad's other soldiers (docs/re/room-3d-preview-re.md section 6.3): views the preview makes, one soldier each ---
 // Such a view shows only ever its soldier (never the player): no msg 8 lock, no player rebuild. It stays hidden
 // (+0x3EC 1) until its model is the soldier asked for: its constructor posts a build of player 0 before the preview can
 // arm the override (the Async is made at the constructor's end, right before that msg 3), and the job queue's order
