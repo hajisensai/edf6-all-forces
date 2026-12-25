@@ -28,6 +28,7 @@ import _paths_testrange  # noqa: F401  直接运行时补上 PYTHONPATH 的目�
 import gen  # noqa: E402
 import gamelaunch  # noqa: E402  (pylib, on the path through gen)
 import gamelease  # noqa: E402
+import processes  # noqa: E402
 import weapons  # noqa: E402
 
 user32 = ctypes.windll.user32
@@ -64,13 +65,7 @@ KEYS_OF_INTEREST = ('HOOK', 'LOADOUT', 'CREW', 'HELI', 'BUMP', 'ERROR', 'WARN', 
 
 # ---------- window / input ----------
 def edf_pid() -> int | None:
-    out = subprocess.run(['tasklist', '/FI', 'IMAGENAME eq EDF6.exe', '/FO', 'CSV', '/NH'],
-                         capture_output=True, text=True).stdout
-    for line in out.splitlines():
-        parts = line.strip('"').split('","')
-        if len(parts) > 1 and parts[0].lower() == 'edf6.exe':
-            return int(parts[1])
-    return None
+    return next(iter(processes.pids_of('EDF6.exe', processes.processes())), None)
 
 
 def window_of(pid: int) -> int | None:

@@ -64,9 +64,9 @@ sl_imports = imports_of(os.path.join(ROOT, 'tools', 'support_loadout.py'))
 check(not sl_imports & {'testhub', 'installer', 'tkinter', 'numpy', 'PIL', 'procmesh', 'jet_models'},
       f'support_loadout pulls in nothing heavy: {sorted(sl_imports)}')
 vl_imports = imports_of(os.path.join(ROOT, 'tools', 'vanilla_launch.py'))
-check(vl_imports <= {'__future__', 'base64', 'contextlib', 'ctypes', 'hashlib', 'os', 're', 'shutil', 'subprocess', 'sys', 'threading', 'time', 'modfiles',
+check(vl_imports <= {'__future__', 'base64', 'contextlib', 'ctypes', 'hashlib', 'os', 're', 'shutil', 'subprocess', 'sys', 'threading', 'time', 'modfiles', 'processes',
                      'save_backup', 'i18n'},
-      f'vanilla_launch imports only the stdlib and modfiles: {sorted(vl_imports)}')
+      f'vanilla_launch imports only the stdlib, modfiles and processes: {sorted(vl_imports)}')
 # its messages' language (pylib/i18n.py, 2026-11-10): the stdlib only too
 i18n_imports = imports_of(os.path.join(ROOT, 'pylib', 'i18n.py'))
 check(i18n_imports <= {'__future__', 'ctypes', 'os', 'sys', 'json', 'functools'}, f'i18n imports only the stdlib: {sorted(i18n_imports)}')

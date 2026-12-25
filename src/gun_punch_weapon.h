@@ -1,6 +1,7 @@
 // The punch's calibre (gun_punch.h) of a weapon in the game: a sample by its vehicle, not by its gun's file alone. The
 // Blacker's guns are on other vehicles too (the 4.1 V301, class Vehicle601_Tank; the custom ground vehicles' parts),
-// which keep what they had: of the Vehicle505_Tank vehicles only the Blackers carry the stock V_505 guns.
+// which keep what they had: of the Vehicle505_Tank vehicles only the Blackers carry these guns
+// (the drill tank and the ZW tanks have weapon files of their own).
 #pragma once
 #include "edf/layout.h"
 #include "edf/memory.h"

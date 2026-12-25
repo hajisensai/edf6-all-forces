@@ -29,6 +29,9 @@ def processes() -> list[tuple[int, int, str]]:
         while ok:
             out.append((e.th32ProcessID, e.th32ParentProcessID, e.szExeFile))
             ok = k32.Process32NextW(snap, ctypes.byref(e))
+        why = ctypes.get_last_error()
+        if why != 18:   # ERROR_NO_MORE_FILES: the list's end; anything else cut it short
+            raise OSError(why, 'Process32Next')
     finally:
         k32.CloseHandle(snap)
     return out

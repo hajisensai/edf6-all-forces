@@ -34,11 +34,14 @@ PICTURES = 2 + 13                 # gunpunch_bench_logic.h: kBeforeCount and kAf
 # working effect from none.
 WHITE_HOT = 235                   # 「前 2～3 帧白热」: the fire's peak within three frames
 FLAME_LAST = 22                   # frames: fire still in the picture after this is the "too much flame" complaint
+FIRE_MIN = 1.4                    # times the stock flash's fire one frame on (stock against stock: 0.99; the effect: 1.9 and up)
 BARREL_MIN = 5.0                  # mm a sample's barrel must run back more than with the switch off (the BMPT's twin
                                   # barrels run a fixed 120 mm without it, 127 by the calibre)
 BARREL_BACK = 0.2                 # of its run left at frame 90 at most
 SHAKE_MIN = 0.02                  # degrees the shake must add over the same burst with the switch off
-SETTLE_MAX = 1000.0               # ms after the last round, or as long as it rocks with the switches off (the hull's own recoil)
+LINGER = (500.0, 1000.0)          # ms after the last round: the shake is over by then (「0.35～0.5 秒」); the hull still rocks,
+LINGER_MAX = 0.15                 # as with the switches off, and of the shake's peak at most this is left over that
+AIM_SHAKE = 0.25                  # of the shake the switches add, at most this may be in the aim too (the least judged: 0.02 deg)
 AIM_MAX = 0.15                    # degrees the aim may move more than with the switches off (the same set twice: up to 0.11)
 AIM_FRAMES = 10                   # frames from the first round that is judged over: the shake is at its largest there; later
                                   # the hull rocks on its springs apart from run to run, a round more or less fired
@@ -145,7 +148,7 @@ def barrel(frames: list[dict]) -> tuple[float, float]:
 def shot(folder: str, one: dict) -> dict:
     shots = {p['want']: picture(os.path.join(folder, p['name'])) for p in one['pictures']}
     before = [shots[w] for w in sorted(shots) if w < 0]
-    out: dict = {'pictures': len(shots), 'area': {}, 'peak': 0.0, 'peak_all': 0.0, 'flame': 0, 'bend': math.nan, 'blocks': 0, 'noise': math.nan}
+    out: dict = {'pictures': len(shots), 'area': {}, 'peak': 0.0, 'peak_all': 0.0, 'flame': 0, 'fire': 0.0, 'bend': math.nan, 'blocks': 0, 'noise': math.nan}
     out['barrel'], out['left'] = barrel(one['frames'])
     if not before:
         return out
@@ -159,7 +162,10 @@ def shot(folder: str, one: dict) -> dict:
         out['peak_all'] = max(out['peak_all'], light)
         if want <= 3:
             out['peak'] = max(out['peak'], light)
-        if fire(before, shots[want], want <= FLAME_LAST) > 2e-4:
+        burning = fire(before, shots[want], want <= FLAME_LAST)
+        if want == 1:
+            out['fire'] = burning
+        if burning > 2e-4:
             out['flame'] = rel[want]
         if want in (2, 4, 6, 8):
             value, blocks = bend(before[-1], shots[want])
@@ -190,14 +196,18 @@ def angles(frames: list[dict]) -> np.ndarray:
 
 def burst(one: dict) -> dict:
     frames = [f for f in one['frames'] if 'look' in f and 'top' in f]
-    out: dict = {'shots': sum(f['shot'] for f in one['frames']), 'peak': math.nan, 'settle': math.nan, 'aim': math.nan, 'frames': len(frames),
+    out: dict = {'shots': sum(f['shot'] for f in one['frames']), 'peak': math.nan, 'settle': math.nan, 'aim': math.nan, 'aim_fast': math.nan, 'drift': math.nan, 'linger': math.nan, 'frames': len(frames),
                  'eye': math.nan}
     out['barrel'], out['left'] = barrel(one['frames'])
     aims = np.array([f['aim'] for f in one['frames']], dtype=np.float64)
     first = next((i for i, f in enumerate(one['frames']) if f['shot']), None)
     if first is not None:
         still = aims[max(0, first - 10):first + 1]
-        out['aim'] = float(np.degrees(np.abs(np.unwrap(aims, axis=0) - still[0])[first:first + AIM_FRAMES + 1].max()))
+        moved = np.degrees(np.unwrap(aims, axis=0) - still[0])
+        out['aim'] = float(np.abs(moved)[first:first + AIM_FRAMES + 1].max())
+        out['drift'] = float(np.abs(moved)[first:].max())
+        if len(moved) >= 31:
+            out['aim_fast'] = float(max(np.abs(moved[:, k] - median(moved[:, k], 31))[first:].max() for k in range(moved.shape[1])))
     if len(frames) < 60 or first is None:
         return out
     turn = angles(frames)
@@ -208,6 +218,8 @@ def burst(one: dict) -> dict:
     out['peak'] = float(fast[fired[0]:].max())
     over = [i for i in range(fired[-1], len(frames)) if fast[i] > max(0.1 * out['peak'], 0.005)]
     out['settle'] = float(frames[over[-1]]['ms'] - frames[fired[-1]]['ms']) if over else 0.0
+    late = [i for i in range(fired[-1], len(frames)) if LINGER[0] <= frames[i]['ms'] - frames[fired[-1]]['ms'] <= LINGER[1]]
+    out['linger'] = float(fast[late].max()) if late else math.nan
     eyes = np.array([f['eye'] for f in frames])
     slow = np.stack([median(eyes[:, k], 31) for k in range(3)], axis=1)
     out['eye'] = float(np.linalg.norm(eyes - slow, axis=1)[fired[0]:].max() * 1000)
@@ -234,6 +246,8 @@ def judge_shot(name: str, off: dict, on: dict) -> list[str]:
         bad.append(f'{name}: nothing seen at the muzzle in its first three frames (area {early:.4%})')
     if not on['peak'] >= WHITE_HOT:
         bad.append(f'{name}: not white-hot in its first three frames (peak {on["peak"]:.0f}, wants {WHITE_HOT})')
+    if not on['fire'] >= FIRE_MIN * off['fire']:
+        bad.append(f'{name}: no more fire than the stock flash one frame on ({on["fire"]:.2%} against {off["fire"]:.2%})')
     if on['flame'] > FLAME_LAST:
         bad.append(f'{name}: fire still there {on["flame"]} frames on (at most {FLAME_LAST})')
     if not on['barrel'] - off['barrel'] >= BARREL_MIN:
@@ -247,8 +261,10 @@ def judge_burst(name: str, off: dict, on: dict) -> list[str]:
     bad = []
     if not on['peak'] - off['peak'] >= SHAKE_MIN:
         bad.append(f'{name}: the drawn camera shakes {on["peak"]:.3f} deg against {off["peak"]:.3f} with it off (wants {SHAKE_MIN:g} more)')
-    if not on['settle'] <= max(SETTLE_MAX, off['settle'] + 100.0):
-        bad.append(f'{name}: the shake is not over {SETTLE_MAX:.0f} ms after the last round ({on["settle"]:.0f} ms)')
+    if not on['linger'] <= off['linger'] + LINGER_MAX * on['peak']:
+        bad.append(f'{name}: the shake is not over {LINGER[0]:.0f} ms after the last round ({on["linger"]:.3f} deg against {off["linger"]:.3f} with it off)')
+    if not on['aim_fast'] - off['aim_fast'] <= max(0.02, AIM_SHAKE * (on['peak'] - off['peak'])):
+        bad.append(f'{name}: the shake is in the aim too ({on["aim_fast"]:.3f} deg against {off["aim_fast"]:.3f} with it off)')
     if not on['aim'] - off['aim'] <= AIM_MAX:
         bad.append(f'{name}: the aim moved {on["aim"]:.3f} deg against {off["aim"]:.3f} with it off')
     return bad
@@ -322,7 +338,7 @@ def report(folder: str, vehicles: list[str], foot: bool, problems: list[str] | N
         if len(s) == 2:
             to += judge_shot(name, s['off'], s['on']) if judged else []
             off_aim = apart(pair['off'], pair['on'])
-            if off_aim > AIM_APART:
+            if not off_aim <= AIM_APART:
                 to.append(f'{name}: the two shots went {off_aim:.1f} deg apart: their pictures do not compare')
             path = sheet(folder, row, pair)
             sheets += [path] if path else []
@@ -337,7 +353,7 @@ def report(folder: str, vehicles: list[str], foot: bool, problems: list[str] | N
             if why:
                 bad.append(f'{name} burst: {why}')
             print(f'{name:8} {tag:3} burst {one["shots"]} rounds | camera shake {one["peak"]:.3f} deg, {one["eye"]:.1f} mm, over '
-                  f'{one["settle"]:.0f} ms after the last | aim moved {one["aim"]:.3f} deg')
+                  f'{one["settle"]:.0f} ms after the last | aim moved {one["aim"]:.3f} deg, with the hull\'s rocking {one["drift"]:.3f} (not judged)')
         if len(b) == 2:
             to += judge_burst(name, b['off'], b['on']) if judged else []
         else:

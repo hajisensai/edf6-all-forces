@@ -23,8 +23,10 @@ inline bool Starts(std::wstring_view file,std::wstring_view prefix) noexcept {
     }
     return true;
 }
+// The stock guns and the same gun's other rounds (tools/make_stock_stores.py _BLACKER); the Varius loads those too.
 inline bool BlackerGun(std::wstring_view file) noexcept {
-    return Starts(file,L"V_505TANK_CANNON") || Starts(file,L"V_505TANK_DLC_CANNON") || Starts(file,L"V_505_TANK_AI_CANNON");
+    return Starts(file,L"V_505TANK_CANNON") || Starts(file,L"V_505TANK_DLC_CANNON") || Starts(file,L"V_505_TANK_AI_CANNON") ||
+           Starts(file,L"EDF6VC_AP_") || Starts(file,L"EDF6VC_HE_") || Starts(file,L"EDF6VC_HEAT_") || Starts(file,L"EDF6VC_CANISTER_");
 }
 inline bool Sample(std::wstring_view file) noexcept {
     return Starts(file,L"EDF6VC_GDF005_") || Starts(file,L"EDF6VC_BMPT_AP_") || Starts(file,L"EDF6VC_BMPT_L.") ||

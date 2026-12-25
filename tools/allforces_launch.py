@@ -286,16 +286,19 @@ def launch_and_wait(
             start_fn()
         else:
             os.startfile(STEAM_URL)  # type: ignore[attr-defined]
+        # Vanilla's files go back only on a clear "not running": a question that failed (None) is asked again.
+        def running() -> bool | None:
+            try:
+                return running_fn()
+            except OSError:
+                return None
+
         deadline = time.monotonic() + start_timeout
-        appeared = False
-        while time.monotonic() < deadline:
-            if running_fn():
-                appeared = True
-                break
+        while not (now := running()):
+            if now is False and time.monotonic() >= deadline:
+                return
             time.sleep(poll_interval)
-        if not appeared:
-            return
         report('running')
-        while running_fn():
+        while running() is not False:
             time.sleep(poll_interval)
         report('restoring')

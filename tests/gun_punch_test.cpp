@@ -16,6 +16,8 @@ int main() {
     Check(Sample(L"EDF6VC_GDF005_L.SGO") && Sample(L"edf6vc_bmpt_ap_l.sgo") && Sample(L"EDF6VC_BMPT_R.SGO") && Sample(L"V_505TANK_CANNON01.SGO"),
           "the samples' guns, whatever the case");
     Check(BlackerGun(L"V_505TANK_DLC_CANNON01.SGO") && BlackerGun(L"v_505_tank_ai_cannon01.sgo") && !BlackerGun(L"EDF6VC_GDF005_L.SGO"),"every Blacker gun");
+    Check(BlackerGun(L"EDF6VC_AP_20.SGO") && BlackerGun(L"edf6vc_he_20.sgo") && BlackerGun(L"EDF6VC_HEAT_15.SGO") && BlackerGun(L"EDF6VC_CANISTER_10.SGO") &&
+              CalibreOf(L"EDF6VC_AP_20.SGO",25.0f)>80.0f && !Sample(L"EDF6VC_AC_AP_150.SGO") && !Sample(L"EDF6VC_GLM_4.SGO"),"its other rounds, not its missile");
     Check(!Sample(L"") && !Sample(L"EDF6VC_BMPT") && !Sample(L"V_403TANK_CANNON.SGO") && !Sample(L"EDF6VC_BMPT_ATAKA.SGO"),
           "no other weapon, the BMPT's missiles neither");
     Check(CalibreOf(L"V_403TANK_CANNON.SGO",20.0f)==0.0f,"no calibre outside the samples");

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-import subprocess
 import sys
 import tkinter as tk
 from tkinter import messagebox, ttk
@@ -10,6 +9,7 @@ from tkinter import messagebox, ttk
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _paths_testrange  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import gen  # noqa: E402
+import processes  # noqa: E402
 import weapons  # noqa: E402
 
 PLAN_FILE = os.path.join(gen.HERE, 'testrange.json')
@@ -20,9 +20,7 @@ KEEP = '（保持存档里的）'
 
 
 def game_running() -> bool:
-    out = subprocess.run(['tasklist', '/FI', 'IMAGENAME eq EDF6.exe', '/NH'],
-                         capture_output=True, text=True, creationflags=0x08000000).stdout
-    return 'EDF6.exe' in out
+    return bool(processes.pids_of('EDF6.exe', processes.processes()))
 
 
 class App(tk.Tk):

@@ -48,7 +48,7 @@ BURST = 300            # game frames logged in a burst: the pad held the first H
 HOLD_MS = 2800
 INI = 'Plugins/EDF6VehicleCrew.ini'
 # The turret stays as it is: decoupled, it goes after what the side camera looks at, and the sets fire apart.
-BENCH_INI = ('RangePlace=1', 'DecoupledTurretCam=0')
+BENCH_INI = ('RangePlace=1', 'DecoupledTurretCam=0', 'GpuFxHeatHaze=1')
 LOADOUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'loadouts', 'fencer_gallic.ini')
 
 

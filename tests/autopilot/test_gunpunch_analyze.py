@@ -61,7 +61,7 @@ class Bench:
             im = ground() + np.random.default_rng(want + 9).normal(0, 1, (TALL, WIDE, 1))
             last = 40 if self.odd.get('long_fire') else 8
             if 0 < want <= last:
-                r = (20 + 40 * size) * (1.0 if tag == 'on' else 0.5)
+                r = (20 + 40 * size) * (1.0 if tag == 'on' or self.odd.get('stock_fire') else 0.5)
                 im[(x - 150) ** 2 + (y - 90) ** 2 < r * r] = (255, 250, 235) if want <= 3 and not self.odd.get('dim') else (240, 200, 90)
             name = f'{self.set:02d}_{row}_{tag}_{"m" if want < 0 else "p"}{abs(want):02d}.png'
             Image.fromarray(np.clip(im, 0, 255).astype(np.uint8)).save(os.path.join(self.folder, name))
@@ -76,6 +76,8 @@ class Bench:
             if since is not None and tag == 'on' and not self.odd.get('no_shake'):
                 shake = peak * math.exp(-since / (400.0 if self.odd.get('long_shake') else 6.0)) * math.cos(since * 2.2)
             aim = math.radians(0.4) if self.odd.get('aim_moves') and tag == 'on' and 20 < i < 90 else 0.0
+            if self.odd.get('aim_shakes'):
+                aim = math.radians(shake)
             self.frame(tag, i - 20 if i >= 20 else -1, int(20 <= i <= 160 and (i - 20) % 20 == 0), 0.0, shake + 0.002 * i, aim)
 
     def write(self) -> None:
@@ -105,7 +107,7 @@ class Verdict(unittest.TestCase):
     def test_each_fault_is_named(self):
         for odd, said in (('no_recoil', 'the barrel ran'), ('dim', 'not white-hot'), ('long_fire', 'fire still there'),
                           ('no_shake', 'the drawn camera shakes'), ('long_shake', 'the shake is not over'),
-                          ('aim_moves', 'the aim moved'), ('ini_stuck', 'the switches were'),
+                          ('aim_moves', 'the aim moved'), ('aim_shakes', 'the shake is in the aim'), ('stock_fire', 'no more fire than'), ('ini_stuck', 'the switches were'),
                           ('other_way', 'deg apart')):
             with self.subTest(odd), mock.patch.object(ga, 'bend', return_value=(math.nan, 0)):   # not judged, and slow
                 rc, out, _ = verdict(**{odd: 1})
