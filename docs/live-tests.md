@@ -12,7 +12,7 @@ cmake --build build --target EDF6VehicleCrew EDF6Autopilot rip_sampler
 
 ## 声音
 
-默认静音，加 `--audible` 才出声，出声前先问用户。`drive.py run`、`live.py`、`smokecap_run.py`、`building_scenario.py`、`tools/perfrun.py`、`tools/combined_bench.py` 都是同一个开关；分步跑用 `drive.py install --audible`。
+默认静音，加 `--audible` 才出声，出声前先问用户。`drive.py run`、`live.py`、`smokecap_run.py`、`building_scenario.py`、`gunpunch_run.py`、`tools/perfrun.py`、`tools/combined_bench.py` 都是同一个开关；分步跑用 `drive.py install --audible`。
 
 - 做法（`tests/autopilot/audio_mute.cpp`）：Autopilot 加载时接管本进程的 `IAudioRenderClient::ReleaseBuffer`，给每个音频包加 `AUDCLNT_BUFFERFLAGS_SILENT`。游戏和插件的播放时序不变；不碰会话音量、系统音量和存档里的音量设置，所以不会影响之后正常玩。
 - 自证：每 50 毫秒读一次本进程音频会话的峰值，每 10 秒写一行 `AUDIO muted peak=0.000 sessions=… reads=… packets=…`。
@@ -63,3 +63,11 @@ python tools/perfrun.py bench:2000 --ini HavokMultithread=1 --flip "HavokMultith
 ```
 
 每条命令各启动一次。第一条在同一场景里按 ABBA 采样。第二条每段重新进关，并检查物理队列复位和启用时的工作线程回执。加载阶段不能用 `RUNNING` 或 `NEXT entered` 单独判断就绪，任务管理器会在加载画面中提前报告运行。当前构建还要等预载后的首个世界帧 `LIVEPERF ready`。
+
+## 开炮打击感对比
+
+```powershell
+python tests/autopilot/gunpunch_run.py
+```
+
+一次启动进空测试场：剑士高卢炮在地面开火，再依次上 GDF-005、BMPT、布莱克、霸里亚斯。每辆车先从侧面拍炮口（开火前 2 帧、开火后 1～90 帧共 13 帧），再用虚拟手柄连射并逐帧记录画面相机、瞄准角和炮口骨骼位置。`GunPunchFx`、`GunBarrelRecoil`、`GunShake` 全 0 与全 1 各一套，中途热重载 ini 切换。图、日志和对比拼图在 `build/gunpunch/<时间>/`，`gunpunch_analyze.py <目录>` 可单独重算判定。只判三辆样板，高卢炮与霸里亚斯是参照。插件侧（`src/gunpunch_bench.cpp`）只由 EDF6Autopilot 的 `probe gunpunch` 唤起，平时不运行。

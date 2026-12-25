@@ -382,7 +382,7 @@ class DriverTest(unittest.TestCase):
             self.assertEqual(smokecap_run.options(['range:1', '--audible']), ('range:1', 480, [], True))
         root = Path(__file__).resolve().parents[2]
         for name, calls in (('tests/autopilot/live.py', 1), ('tests/autopilot/smokecap_run.py', 1),
-                            ('tests/autopilot/building_scenario.py', 1), ('tools/combined_bench.py', 1),
+                            ('tests/autopilot/building_scenario.py', 1), ('tests/autopilot/gunpunch_run.py', 1), ('tools/combined_bench.py', 1),
                             ('tools/perfrun.py', 2)):
             tree = ast.parse((root / name).read_text(encoding='utf-8'))
             runs = [c for c in ast.walk(tree) if isinstance(c, ast.Call) and ast.unparse(c.func) == 'drive.run']
