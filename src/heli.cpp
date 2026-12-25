@@ -86,6 +86,7 @@
 #include "log_once.h"
 #include "profile_sigs.h"
 #include "firstperson.h"
+#include "gun_shake.h"
 #include "gpufx/gpufx.h"
 #include "aircraft_obstacle_logic.h"
 #include "patches.h"
@@ -939,6 +940,7 @@ void __fastcall MedicShotHook(unsigned char* weapon,unsigned muzzle,void* overri
     // The one shot entry of every weapon class: the first person's kick and recoil take each round here (the muzzle
     // flash it used to wait for is missing on many weapons). It reads only this machine's first-person state.
     FirstPersonShot(weapon);
+    GunShakeShot(weapon);   // the player's own vehicle's gun: the picture's kick by calibre (gun_shake.h)
 }
 
 // The hook on the shot entry, shared: its own prologue check only, so the first person (InstallShotEntry) installs it

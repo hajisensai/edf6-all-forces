@@ -23,6 +23,8 @@ unsigned char* image=nullptr;
 // Offline (online_authority.h): no session, every heli run here, the copies' owner unchanged.
 // firstperson.cpp: the rounds the shot entry told the first person (after the stock shot, never for a refused one).
 int shotCalls=0;int firstPersonShots=0;const unsigned char* firstPersonShotWeapon=nullptr;int shotCallsAtFirstPersonShot=-1;
+int gunShakeShots=0;
+void GunShakeShot(const unsigned char*) noexcept { ++gunShakeShots; }   // gun_shake.cpp (its own test)
 void FirstPersonShot(const unsigned char* weapon) noexcept { ++firstPersonShots;firstPersonShotWeapon=weapon;shotCallsAtFirstPersonShot=shotCalls; }
 // ...and the aim's turn of each round (before the stock shot) and its rows put back (after it).
 int aimShots=0,aimRestores=0,shotCallsAtAim=-1,shotCallsAtRestore=-1;bool aimReplay=false;unsigned aimMuzzle=0;
@@ -237,7 +239,7 @@ void CheckMedicPermission() {
     reinterpret_cast<MedicShotFn>(image+kMedicShot)(medicWeapon,3,nullptr,&shotCounter,false);
     Check(shotCalls==1 && shotPermission==0 && firstPersonShots==1,
           "without the heli profile the entry still tells the first person, its medic work off");
-    shotCalls=0;firstPersonShots=0;aimShots=0;aimRestores=0;scopeShots=0;scopeRestores=0;medicOn=true;
+    shotCalls=0;firstPersonShots=0;gunShakeShots=0;aimShots=0;aimRestores=0;scopeShots=0;scopeRestores=0;medicOn=true;
     // Invoke the installed entry, including the fifth (stack) replay argument.
     for(bool replay:{false,true}) {
         medicWeapon[kWeaponFriendlyDamage]=0; // RideAi or subsequent mission script cleared it.
@@ -246,6 +248,7 @@ void CheckMedicPermission() {
         Check(shotPermission==1,"permission restored before local or replay parameter consumption");
     }
     Check(shotCalls==2,"native shot called exactly once per invocation");
+    Check(gunShakeShots==2,"the picture's shake hears each round of the shot entry once");
     Check(firstPersonShots==2 && firstPersonShotWeapon==medicWeapon && shotCallsAtFirstPersonShot==2,
           "the first person is told of each round after the stock shot");
     Check(aimShots==2 && aimRestores==2 && shotCallsAtAim==1 && shotCallsAtRestore==2 && aimMuzzle==3 && aimReplay &&

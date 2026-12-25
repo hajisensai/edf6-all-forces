@@ -5356,6 +5356,16 @@
     "tools/terrain_check.py"
    ]
   },
+  "gun_shake": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
   "gunner_aim_object_test": {
    "labels": [
     "plugin-native"

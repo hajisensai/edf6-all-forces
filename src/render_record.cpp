@@ -19,7 +19,9 @@
 //     once a tick (frame_rate_objects.cpp) and, on a frame without ticks, the player's root, then every other object,
 //     moved to the blend between the last two ticks (bone poses only); at each projection its camera's blend.
 //  2. View distance reapplies the camera clip planes before recording the frusta.
-//  3. The first person (firstperson.cpp): before the recording its session (RenderStart); at the first projection the
+//  3. The guns' shake (gun_shake.cpp): each projection's camera moved for the picture alone, put back as the recording
+//     returns (SetAfter), before the steps; the first person's boxes after it, around the eye the picture is taken from.
+//  4. The first person (firstperson.cpp): before the recording its session (RenderStart); at the first projection the
 //     viewmodel's Umbra boxes around the eye (FirstProjection). The eye is the one this frame draws: on a frame without
 //     ticks the frame rate's blend (crew::FrameRateDrawnEye, its camera already written in turn 1 when it is the first
 //     projection's), not the step's: Umbra culls from the drawn camera, and a box left at the step's eye can miss a
@@ -42,6 +44,7 @@ constexpr unsigned kRecordCall=0x1198FA4,kRecordDraw=0x11978D0;
 const unsigned char kRecordSig[]={0x41,0xB0,0x01,0x41,0x0F,0xB6,0x96,0xE9,0x0C,0x00,0x00,0x49,0x8B,0xCE,
                                   0xE8,0x27,0xE9,0xFF,0xFF};
 renderrecord::Before recordBefores[static_cast<int>(renderrecord::Slot::kCount)]{};
+renderrecord::Before recordAfters[static_cast<int>(renderrecord::Slot::kCount)]{};
 renderrecord::Project recordProjects[static_cast<int>(renderrecord::Slot::kCount)]{};
 bool recordOpen=false;   // from the recording's call to its return, until its first projection
 int recordState=0;   // 0 not tried, 1 in, -1 refused
@@ -54,6 +57,8 @@ void* RecordHook(void* sys,std::uint64_t a,std::uint64_t b) {
     recordOpen=true;
     void* const r=reinterpret_cast<RecordDrawFn>(image+kRecordDraw)(sys,a,b);
     recordOpen=false;
+    for(int i=static_cast<int>(renderrecord::Slot::kCount);i-->0;)
+        if(recordAfters[i])recordAfters[i]();
     return r;
 }
 
@@ -91,6 +96,11 @@ bool Install() noexcept {
 void Set(Slot slot,Before before) noexcept {
     const int i=static_cast<int>(slot);
     if(recordState>0 && i>=0 && i<static_cast<int>(Slot::kCount))recordBefores[i]=before;
+}
+
+void SetAfter(Slot slot,Before after) noexcept {
+    const int i=static_cast<int>(slot);
+    if(recordState>0 && i>=0 && i<static_cast<int>(Slot::kCount))recordAfters[i]=after;
 }
 
 void SetProject(Slot slot,Project project) noexcept {

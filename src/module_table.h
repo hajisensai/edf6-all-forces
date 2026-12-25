@@ -145,6 +145,7 @@
 #include "vulcan_rotor.h"
 #include "seat_turret.h"
 #include "barrel_recoil.h"
+#include "gun_shake.h"
 #include "keyconfig.h"
 #include "aura.h"
 #include "vehicle_shield.h"
@@ -340,6 +341,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kPhysicalRecoil,"physical recoil",kLoadOnly) \
     M(kLoadTime,"load time","the launch's load count and the load in progress: a load spans the mission start's reset (loadtime.h)") \
     M(kBarrelRecoil,"barrel recoil",nullptr) \
+    M(kGunShake,"gun shake",nullptr) \
     M(kCommander,"commander",nullptr) \
     M(kPlayer,"player",nullptr) \
     M(kHeli,"heli",nullptr) \
@@ -558,6 +560,8 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kStores,&Install<&InstallStores>},          // before any mission builds a jet: the 506 builds a weapon for every holder, the others their extras
     {IP::kFeatures,Id::kEdf41Bike,[](const LoadContext&) noexcept {Log("EDF41 original sidecar hooks=%d",InstallEdf41Bike());}},
     {IP::kFeatures,Id::kVulcanRotor,[](const LoadContext&) noexcept {Log("M163 visual rotor=%d",InstallVulcanRotor());}},
+    {IP::kFeatures,Id::kBarrelRecoil,&Install<&InstallBarrelRecoil>},   // the Blacker's class posed at its own world build (the 603's comes from the rotor's hook)
+    {IP::kFeatures,Id::kGunShake,&Install<&InstallGunShake>},   // after the first person: the shot entry's hook, a turn of the render recording
     {IP::kFeatures,Id::kSeatTurrets,&Install<&InstallSeatTurrets>},   // the gunner seats' own turrets, posed at the same world build
     {IP::kFeatures,Id::kPayload,&Install<&InstallPayload>},        // the stock vehicles' stores: the holder pull lands on the one picked
     {IP::kFeatures,Id::kAmmoBallistics,&Install<&InstallAmmoBallistics>},   // ammo types, penetration, spall and 'AMFZ' fuze sync (ammo_ballistics.cpp)
@@ -627,6 +631,7 @@ constexpr ResetEntry kResets[]={
     {RP::kMissionState,Id::kCommander,&Call<&ResetCommander>},   // the commander mode's last mission dropped, its map lock let go (commander.cpp)
     {RP::kMissionState,Id::kPlayer,&Call<&ResetPlayer>},
     {RP::kMissionState,Id::kFirstPerson,&Call<&ResetFirstPerson>},
+    {RP::kMissionState,Id::kGunShake,&Call<&ResetGunShake>},
     {RP::kMissionState,Id::kThermal,&Call<&thermal::Reset>},
     {RP::kMissionState,Id::kContinuousLaser,&Call<&ResetContinuousLaser>},
     {RP::kMissionState,Id::kFortressAA,&Call<&ResetFortressAA>},

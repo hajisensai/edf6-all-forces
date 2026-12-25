@@ -66,6 +66,7 @@ bool AiGunner(const unsigned char*,const unsigned char*) noexcept {
     if(!gunnerFixture)MissingDependency();++gunnerQueries;return false;
 }
 bool IsSazabi(const void*) noexcept { return false; }
+void GunShakeShot(const unsigned char*) noexcept { MissingDependency(); }   // gun_shake.cpp
 void FirstPersonShot(const unsigned char*) noexcept { MissingDependency(); }   // firstperson.cpp: no medic shot here
 bool FirstPersonAimShot(unsigned char*,unsigned,bool,FpShotAim*) noexcept { MissingDependency();return false; }
 void FirstPersonAimRestore(const FpShotAim&) noexcept { MissingDependency(); }
