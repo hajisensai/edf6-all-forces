@@ -1,8 +1,8 @@
 """The 整备 weapons page against the game's own files (read only): src/weapon_equip_signatures.inc is EDF.dll's code,
-the 3D preview's OnMessage sends message 4 where docs/weapon-select-re.md says, and the generated weapon data
+the 3D preview's OnMessage sends message 4 where docs/re/weapon-select-re.md says, and the generated weapon data
 (src/weapon_series.inc, tools/gen_weapon_series.py) is the game's: SoldierInit's slot rules, the stock rows' names and
 order (WEAPONTABLE), the description panel's formatting (0xD9B80: the rank table and number formats
-wlist::FormatSpecParam repeats), their Chinese names (WEAPONTEXT.SC / .CN into docs/weapon-names-zh.csv) and their levels (col4 with
+wlist::FormatSpecParam repeats), their Chinese names (WEAPONTEXT.SC / .CN into docs/data/weapon-names-zh.csv) and their levels (col4 with
 GetRow's formula). The EDF.dll as the argument (else the game gamedir finds); without one: the source checks only."""
 from __future__ import annotations
 
@@ -54,7 +54,7 @@ def audit_source() -> None:
     redirected_sites = {int(site, 16) for site in re.findall(r'\{0x([0-9a-fA-F]+),\w+,reinterpret_cast<void\*>', armor)}
     check(redirected_sites and redirected_sites.isdisjoint({0x78EE4F, 0x78D6FA}),
           'the standalone sender and the Coop packet-fit relay retain ownership of their call sites')
-    # The offline level cap (docs/weapon-level-cap-re.md §4b): GS+0x14FC8 stays the game's own (written only by the
+    # The offline level cap (docs/re/weapon-level-cap-re.md §4b): GS+0x14FC8 stays the game's own (written only by the
     # room UI and the session); the plugin decides offline in its own predicates instead of writing it.
     check(not re.search(r'Put<[^>]*>\(\s*gs\s*,\s*kGsCapOn', text) and 'SyncOfflineCapFlag' not in text,
           'weapon_equip.cpp never writes the stock cap flag GS+0x14FC8')
@@ -101,7 +101,7 @@ def audit_code(img: bytes) -> None:
           'msg 4 sender: 0x119D1B0(system, 4, payload)')
     check(rel(0x8BB972, 7) == 0x20B2960, 'msg 4 sender: the UI system pointer at EDF+0x20B2960')
     check(rel(0x8BDA4D, 5) == 0x8BB920, 'confirm calls the msg 4 sender')
-    # The class table (docs/newclass-re/equip.md): the count is [[cfg+0x20]+4]; the name is 0xE3580's key through the
+    # The class table (docs/re/newclass/equip.md): the count is [[cfg+0x20]+4]; the name is 0xE3580's key through the
     # text lookup 0x7A3500 on GS+0x130.
     check(img[0xE34D0:0xE34D8] == bytes.fromhex('488B41208B4004C3'), 'class count: mov rax,[rcx+0x20]; mov eax,[rax+4]; ret')
     check(img[0xE3680:0xE3684] == bytes.fromhex('4C8B4920') and img[0xE369C:0xE36A1] == bytes.fromhex('8B441034C3'),
@@ -113,7 +113,7 @@ def audit_code(img: bytes) -> None:
     check(struct.unpack_from('<f', img, 0x1765A14)[0] == 0.25 and struct.unpack_from('<f', img, 0x1765A68)[0] == 100.0,
           'GetRow level constants 0.25f, 100.0f')
     check(rel(0xE20BF, 8) == 0x1765A14 and rel(0xE20CB, 8) == 0x1765A68, 'GetRow multiplies by those constants')
-    # The 3D preview's OnMessage jump table (0x93B320): id 4 has a case of its own (docs/room-3d-preview-re.md).
+    # The 3D preview's OnMessage jump table (0x93B320): id 4 has a case of its own (docs/reviews/room-3d-preview-re.md).
     table = 0x93C2E4
     cases = [struct.unpack_from('<I', img, table + 4 * i)[0] for i in range(8)]
     check(bytes.fromhex('8D42FD83F807') in img[0x93B320:0x93B380] and 0x93B320 < cases[1] < table and
@@ -122,7 +122,7 @@ def audit_code(img: bytes) -> None:
 
 def audit_offline_cap(base: int, img: bytes) -> None:
     """The offline level cap's hooks: the predicate slot, the tint predicate's only two calls, the attach branch, and
-    the stock writers of GS+0x14FC8 being the four docs/weapon-level-cap-re.md §2 lists (the plugin writes none)."""
+    the stock writers of GS+0x14FC8 being the four docs/re/weapon-level-cap-re.md §2 lists (the plugin writes none)."""
     import struct
 
     def rel(at: int) -> int:

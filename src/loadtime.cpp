@@ -1,4 +1,4 @@
-// The mission load: the shader caches' key fix and the LOADTIME lines (loadtime.h, docs/loadtime-re.md).
+// The mission load: the shader caches' key fix and the LOADTIME lines (loadtime.h, docs/re/loadtime-re.md).
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "loadtime.h"
 

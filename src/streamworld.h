@@ -1,10 +1,10 @@
-// The streamed world's terrain blocks at run time (streamworld.cpp; the pure part streamworld_logic.h; docs/streamworld-re.md
+// The streamed world's terrain blocks at run time (streamworld.cpp; the pure part streamworld_logic.h; docs/re/streamworld-re.md
 // §9.4, §9.7, §9.8). A map with Mods\MAP\<NAME>.STREAM (the installer's pool, pylib/streamworld.py) has a pool of flat blocks
 // parked under it; this moves them under whatever needs ground (the player, the player's vehicle, the shells' landing
 // points, other modules' foci), gives each the base ground plus the edit table's craters (render and collision one
 // surface), and takes the map's blasts that land on them. No STREAM file: the map is not streamed (one log line), the
 // rest of the plugin as before. The blocks live inside the physics world (world.h HavokHalf); on the
-// open map the host moves the room's origin with the players (docs/streamworld-re.md §14). The host orders edits through TDIG.
+// open map the host moves the room's origin with the players (docs/re/streamworld-re.md §14). The host orders edits through TDIG.
 #pragma once
 #include "playarea.h"
 #include <cstddef>
@@ -16,7 +16,7 @@ namespace crew {
 // terrain_destruct.cpp's hooks hand these on (one chain for the map's pieces):
 // the map's preload (any thread): `name` the map's upper-case name, `dir` the game's folder.
 void StreamWorldMapLoading(const wchar_t* dir,const wchar_t* name) noexcept;
-// A real place (docs/streamworld-data.md §4.10): a script names AF_PLACE_<ID>, a map with no files of its own but its STREAM;
+// A real place (docs/notes/streamworld-data.md §4.10): a script names AF_PLACE_<ID>, a map with no files of its own but its STREAM;
 // the script's PreloadMap and Map are given its base map (AF_STREAM_RANGE: one pool on disk for every place) instead
 // (streamworld.cpp StreamWorldRedirect). While that PreloadMap runs this is the place's map name, else empty.
 std::wstring StreamWorldPlaceLoading();
@@ -55,7 +55,7 @@ void StreamWorldSawDevice(void* device) noexcept;
 bool StreamWorldTakesBlasts() noexcept;
 void StreamWorldBlast(const float centre[3],float radius,float damage,std::uint16_t demolitionFlags) noexcept;
 void StreamWorldMelt(const float centre[3],float radius,float depth) noexcept;
-// The bursting shells taken over past the physics window (docs/streamworld-re.md §11.14) whose time to land has come: their
+// The bursting shells taken over past the physics window (docs/re/streamworld-re.md §11.14) whose time to land has come: their
 // craters dug as the host's events (`dig`: terrain_destruct's tick, the room not refusing and this machine the host; else
 // dropped). Game thread.
 void StreamWorldFarShells(bool dig) noexcept;
@@ -64,7 +64,7 @@ void StreamWorldFarShells(bool dig) noexcept;
 bool StreamWorldNetReceive(std::uint32_t peer,const void* bytes,std::size_t size) noexcept;
 void StreamWorldNetJoined(std::uint32_t peer) noexcept;
 void StreamWorldNetReset() noexcept;
-// Block state events (streamworld_net.h, docs/streamworld-re.md §11.12): a module's per-place records every machine of the room
+// Block state events (streamworld_net.h, docs/re/streamworld-re.md §11.12): a module's per-place records every machine of the room
 // must agree on (a building broken, a prop taken), numbered by the host in the digs' own sequence, kept for the mission and
 // handed to a late guest. `channel` is the module's (streamworld_net.h StateChannel). Game thread.
 //  - Register once (at install): `apply` gets every event of the channel in the room's order (the host's own as it posts

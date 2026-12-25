@@ -6,7 +6,7 @@
 // own either way: its preload rides the mission's start (mission.cpp), its frame the player's frame (map.cpp / crew.cpp),
 // its menu the plugin's HUD pass (hud.cpp).
 //
-// Every spawn goes through a path the plugin already uses (docs/debug-spawn.md):
+// Every spawn goes through a path the plugin already uses (docs/notes/debug-spawn.md):
 //  - a stock ground vehicle: CreateObject + its mission_setup (support_spawn.cpp ApplyMissionSetup), empty, friend team;
 //  - the plugin's crewed aircraft (jets, helis): a support call (support_dispatch.cpp SupportCallAt, the map's air support):
 //    planned from the map's edge to the crosshair's point, made in the air with its real crew seated aboard. Never

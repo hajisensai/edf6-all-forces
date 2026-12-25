@@ -1,7 +1,7 @@
-// The origin shift probe (docs/streamworld-re.md §3.1, §9.1 step 0; streamworld_shift.h). Asked for by the autopilot
+// The origin shift probe (docs/re/streamworld-re.md §3.1, §9.1 step 0; streamworld_shift.h). Asked for by the autopilot
 // alone (EDF6VehicleCrew_StreamWorldShiftV1): nothing of it runs otherwise but one atomic load a frame.
 //
-// shiftWorld (H, docs/streamworld-re.md §3.1): the write interface (holder +0x18, vtable 0x18BC740) slot 76 = 0xDAF740
+// shiftWorld (H, docs/re/streamworld-re.md §3.1): the write interface (holder +0x18, vtable 0x18BC740) slot 76 = 0xDAF740
 // (this, const hkVector4* offset; the offset read with MOVAPS: 16-byte aligned). It records command 0x380200 when a
 // recorder is set (+0x868), then 0xE84BD0(holder, offset): offset.w zeroed, slot 15 (0xDA72A0) flushes the pending adds,
 // ShiftWorldTask (0xE83B40) run at once (0xE84620: motions, bodies' positions and float AABBs), the broadphase's
@@ -409,7 +409,7 @@ double UsSince(LARGE_INTEGER from) noexcept {
 
 // The fixed bodies a shift would carry out of the box (the pool's parked blocks, the base map's sunk pieces: nothing stands on
 // them; a live block out there is parked by its owner after this), with where they are now: put back after it. A body outside
-// the bounds keeps a stale broadphase entry (docs/streamworld-re.md §3.1), so none is ever left there.
+// the bounds keeps a stale broadphase entry (docs/re/streamworld-re.md §3.1), so none is ever left there.
 struct Kept { std::uint32_t id;double at[4]; };
 void KeepInside(const unsigned char* h,const float* off,const Bounds& b,std::vector<Kept>& out) {
     constexpr float kRoom=2048.0f;
@@ -701,8 +701,8 @@ static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox) noexce
 
 bool StreamWorldMoveLocal(const float* off,ShiftDone* done) noexcept { return MoveEverything(off,done,true); }
 
-// --- the creeping tank probe (creep_probe_logic.h, docs/streamworld-re.md §14.9) ---
-// The car's own fields (0x673A40; docs/streamworld-re.md §14.9): its body's wrapper (+0xF0 the body's id, +0x100 -> +0x58 its world), the
+// --- the creeping tank probe (creep_probe_logic.h, docs/re/streamworld-re.md §14.9) ---
+// The car's own fields (0x673A40; docs/re/streamworld-re.md §14.9): its body's wrapper (+0xF0 the body's id, +0x100 -> +0x58 its world), the
 // wheels (0xE0 each, +0x80 whether the cast met ground), the grounded share, the gear, the spin its step left, the stick, and slot
 // 0x210: a turret under way keeps it from being put to rest.
 namespace {

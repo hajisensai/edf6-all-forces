@@ -1,4 +1,4 @@
-// Where the props probe sets off its burst at a building of storeys (`probe swprops storeys=1`, docs/streamworld-props.md
+// Where the props probe sets off its burst at a building of storeys (`probe swprops storeys=1`, docs/notes/streamworld-props.md
 // §7), pure part: in front of a wall the map's ray found, never on it nor under the middle of the outline. A building's
 // collision is its walls, a shell with no floor: a point under the middle of a wide one is further from all of them than the
 // burst reaches, and one on the wall's own triangle has no distance to it. tools/streamworld_props_check.cpp checks it.

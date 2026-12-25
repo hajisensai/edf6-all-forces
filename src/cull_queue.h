@@ -1,4 +1,4 @@
-// A build thread's own culling registrations (docs/streamworld-objects-re.md §3.4).
+// A build thread's own culling registrations (docs/re/streamworld-objects-re.md §3.4).
 //
 // A Preload's ctor does not register its render objects with umbra: it queues commands at MapMgr +0x1E8 (seven writers,
 // 0x10A0F0 .. 0x10A830), and the next step's start (0x705A60 -> 0x11D9C0) runs the queue on the game thread. The stock never

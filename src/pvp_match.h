@@ -1,4 +1,4 @@
-// A PvP match as data (docs/plan-2026-10-25-pvp-factions.md): named factions, each on its own native team; the
+// A PvP match as data (docs/plans/plan-2026-10-25-pvp-factions.md): named factions, each on its own native team; the
 // relations between factions (a preset or the host's own table); every member's faction, role and unit. No game access:
 // pvp_protocol.h carries it, pvp_native.cpp applies it (team_native.h writes the relations), tests/pvp_match_test.cpp
 // checks it.

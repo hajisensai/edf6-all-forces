@@ -1,5 +1,5 @@
 // The view distance (视距; the user, 2026-10-05: "raise the game's view distance a little").
-// The game draws the world with two cameras (docs/view-distance-re.md, src/view_clip.h): the near one from 0.1 m to
+// The game draws the world with two cameras (docs/re/view-distance-re.md, src/view_clip.h): the near one from 0.1 m to
 // the LightEnv's FarClipZ (env+0x1A0, 1000 m in every mission) draws the vehicles, soldiers, enemies and the near
 // ground; the far one from DistantViewNearClipZ (env+0x1A4, 500 m) to DistantViewFarClipZ (env+0x1A8, 20000 m) draws
 // only far-render nodes (the far-only scenery: the horizon's mountains, the far ground, the simulator's sky dome).

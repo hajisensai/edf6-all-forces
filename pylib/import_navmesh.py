@@ -16,7 +16,7 @@ import struct
 import numpy as np
 
 # Every mesh is made of faces of few sides, on ground that costs what the search takes it to (nvmd.GROUND): a search looks at up
-# to 10000 faces, and each costs it about the square of its sides (docs/npc-navmesh-re.md section 8).
+# to 10000 faces, and each costs it about the square of its sides (docs/re/npc-navmesh-re.md section 8).
 MAX_EDGES = 8                # the stock cities' faces have 3 to 5 sides, 13 at the 99th percentile
 THIN = 0.1                   # m: no face is cut into a piece thinner than this
 

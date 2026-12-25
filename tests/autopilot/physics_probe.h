@@ -1,6 +1,6 @@
 // The physics determinism probe of the test-only autopilot (tests/autopilot/physics_probe.cpp): every live non-static
 // hknp body's position and linear velocity, per scene tick from the mission's first tick, for comparing runs with
-// EDF6VehicleCrew's HavokMultithread on and off (net-10, docs/havok-mt-re.md §13 item 5).
+// EDF6VehicleCrew's HavokMultithread on and off (net-10, docs/re/havok-mt-re.md §13 item 5).
 #pragma once
 #include <Windows.h>
 

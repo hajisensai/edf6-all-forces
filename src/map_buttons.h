@@ -31,7 +31,7 @@ constexpr int kCount=static_cast<int>(Id::count);
 // The card (the user, 2026-11-27: 「感觉很多没用的指令。删一点或者整合一下，不然太复杂了」; Broken Arrow's card: the
 // moves, one switch a rule of engagement, the vehicles' orders folded into one, a kind's own only with that kind
 // selected): one row of at most kCardMostUsual for a usual selection (squads on foot: MOVE, ATTACK-MOVE, HOLD, HOLD FIRE,
-// STOP, FOLLOW, BOARD, DISMOUNT, WITHDRAW, SPRINT, FORMATION, SWEEP). Off it, their abilities kept (README 「指挥面板」):
+// STOP, FOLLOW, BOARD, DISMOUNT, WITHDRAW, SPRINT, FORMATION, SWEEP). Off it, their abilities kept (docs/manual 「指挥面板」):
 //  - GUARD: an attack-move guards its point once there (G gives one);
 //  - FAST MOVE: retired, a move judges its own pace (mapcmd_logic.h MoveRushes);
 //  - UNLOAD AT, ALL OUT: rows of DISMOUNT's menu (kDismountMenu below; U + a click unloads there, U twice everyone off

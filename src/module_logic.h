@@ -102,7 +102,7 @@ constexpr std::size_t FirstUnused(const Row (&)[N],const I (&installs)[A],const 
     return N;
 }
 
-// The fault policy (docs/module-registry.md): a tick or vehicle step that faults in kFaultLimit game frames in a row
+// The fault policy (docs/notes/module-registry.md): a tick or vehicle step that faults in kFaultLimit game frames in a row
 // takes its module off for the rest of the mission (every entry of it skipped; its reset run once, so what the faults
 // left half written is dropped, not read on). A frame counts as faulted when the entry faulted in it at least once
 // (a vehicle step runs once per vehicle: one bad vehicle each frame is a fault each frame); a frame it ran in with no

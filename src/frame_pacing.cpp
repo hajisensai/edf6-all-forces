@@ -1,4 +1,4 @@
-// The game's own two waits, made to wait (docs/frame-pacing-re.md).
+// The game's own two waits, made to wait (docs/re/frame-pacing-re.md).
 //
 // The window thread (0x1184460): `while(!quit){ 0x1183880(); Sleep(0); }`. 0x1183880 pumps the window's messages,
 // takes GetKeyboardState into 0x21360E0 and, with the mouse locked, the cursor's offset from the window's centre
@@ -19,7 +19,7 @@
 // The game thread's wait for the render thread (0x111CC20, every frame from 0x11A305A and some 40 load paths): it
 // records a signal command for a fresh auto-reset event, then `while(!0x50E00(&event)){ if(over 1 s) pump; Sleep(0); }`
 // where 0x50E00 is WaitForSingleObject(event, 0) == 0. A zero-timeout poll and Sleep(0): the game thread spins one
-// core the whole time it waits (docs/frame-pacing-re.md). The loop's call to 0x50E00 at 0x111CD49 now waits on the
+// core the whole time it waits (docs/re/frame-pacing-re.md). The loop's call to 0x50E00 at 0x111CD49 now waits on the
 // same event for up to kFenceWaitMs: it wakes as soon as the render thread signals, and the loop's own 1 s message
 // pump still runs (every kFenceWaitMs once past the second instead of every spin).
 //
@@ -55,7 +55,7 @@ const unsigned char kTickSig[]={0xFF,0x15,0xBD,0x27,0x5B,0x00};   // call [Sleep
 // The frame step's loop back to the tick count after the wait: `je 0x11A2F60` (frame_pacing_logic.h ForeignTickWait).
 constexpr unsigned kTickBranch=0x11A2F74;
 const unsigned char kTickBranchSig[]={0x74,0xEA};
-// 0x11DAE60 whole (docs/frame-pacing-re.md): the arithmetic frame_pacing_logic.h repeats, over kTickBase / kTickLast.
+// 0x11DAE60 whole (docs/re/frame-pacing-re.md): the arithmetic frame_pacing_logic.h repeats, over kTickBase / kTickLast.
 const unsigned char kTickCountSig[]={
     0x40,0x53,0x48,0x83,0xEC,0x20,0x48,0x8D,0x0D,0xA3,0xEE,0xF5,0x00,0xE8,0x5E,0xBE,0xE8,0xFE,0x48,0x8B,0xD8,0xE8,
     0xE6,0xBE,0xE8,0xFE,0x4C,0x8B,0x05,0x97,0xEE,0xF5,0x00,0x48,0x6B,0xC8,0x64,0x49,0x2B,0xD8,0x48,0xB8,0xC3,0x55,

@@ -1,4 +1,4 @@
-"""The streamed terrain's install grid is the plugin's (docs/streamworld-re.md 2). pylib/streamworld.py builds the
+"""The streamed terrain's install grid is the plugin's (docs/re/streamworld-re.md 2). pylib/streamworld.py builds the
 blocks' FMBs, height fields and STREAM header from its own copy of the numbers; src/streamworld_logic.h holds the run
 time's. Both are read here, so a change on one side alone turns this red. Source only, no game."""
 from __future__ import annotations

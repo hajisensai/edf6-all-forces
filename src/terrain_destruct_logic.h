@@ -2,7 +2,7 @@
 // checks it offline). No game, no Windows: everything a crater is made of is a function of the map's data (the
 // installed FMB / DESTRUCT / collision, the same bytes on every member of a room) and of the dig events in their order,
 // so a room that applies the same events in the same order gets the same ground on every machine.
-//  - DESTRUCT (docs/destruct-format.md, tools/make_destruct_data.py): Parse checks magic / version / every section's
+//  - DESTRUCT (docs/notes/destruct-format.md, tools/make_destruct_data.py): Parse checks magic / version / every section's
 //    bounds / the FNV-1a 64 of every byte but the hash's own (FileHash); NoDig: outside the dig rectangle (the boundary ring, nothing else);
 //    HardFootprint: inside a building's footprint box (it digs as hardness 3); Hardness: 0..3 of a piece's layer (out
 //    of range: 3, the hardest); GroundGap: how far one instance of a piece's ground compound lies over the underlay
@@ -73,11 +73,11 @@ constexpr std::uint32_t kInstanceTilted=1;   // Instance::flags bit 0: x / z til
 constexpr std::uint32_t kNoGaps=0xFFFFFFFFu;  // Piece::firstGap: the piece has no ground gap list
 constexpr float kGapMost=2.0f;   // m an instance of the ground compound may lie over the field and still be turned off (pylib/map_underlay.GAP_MOST: rocks, kerbs, low relief; the render is flattened with it, Carve)
 constexpr std::uint32_t kNoCover=0xFFFFFFFFu;   // Instance::cover: nothing lies over the placement's ground
-// A placement's covered field samples (Instance::cover, docs/destruct-format.md covers): runs along x, each `n` samples
+// A placement's covered field samples (Instance::cover, docs/notes/destruct-format.md covers): runs along x, each `n` samples
 // from sample index `at` (= j * resX + i0, all in one row), their ceilings (model y of the lowest other ground over
 // the piece's surface) the covers words from `first` on; ascending, apart.
 struct CoverRun { std::uint32_t at,n,first; };
-// A prop standing on a dug placement's ground (docs/destruct-format.md props): a decorative rock placed by the map
+// A prop standing on a dug placement's ground (docs/notes/destruct-format.md props): a decorative rock placed by the map
 // (kPropRock: its mapb record) or a model the FMB grows on the placement (kPropGrown: the placement's mapb record and
 // the model's ordinal among the kind-1 models GrowObjects places for it, in its order). `anchor`: where it stands
 // (world; a rock's mapb position, a grown model's root). It goes (Taken) as soon as a field sample it stands on is dug:
@@ -357,7 +357,7 @@ inline int Hardness(const Destruct& d,std::uint32_t piece,std::uint32_t layer) n
     return h>3 ? 3 : h;
 }
 
-// The layer that weighs most in one 1 m splat record (FMB mesh, docs/fmb-format.md: four 16-byte groups at +0x10..+0x4F,
+// The layer that weighs most in one 1 m splat record (FMB mesh, docs/notes/fmb-format.md: four 16-byte groups at +0x10..+0x4F,
 // the RGBA8 weights of the cell's four corners per slot), through the mesh's layer map (16 bytes: the global layer of
 // each slot, 0xFF unused). 0xFF when no slot has weight. Ties go to the lower slot.
 inline std::uint8_t DominantLayer(const unsigned char* record,const unsigned char* layerMap,std::uint32_t layerMapCount) noexcept {
@@ -377,7 +377,7 @@ struct Params {
     float damageRef=1000.0f;  // damage that digs the full depth (less digs in proportion)
     float minRadius=0.5f;     // a blast smaller than this digs nothing (a bullet's splash)
 };
-// GameDamageInfo +0x60, set by the projectile after applying its weapon overrides (docs/drill-re.md, section 3).
+// GameDamageInfo +0x60, set by the projectile after applying its weapon overrides (docs/re/drill-re.md, section 3).
 constexpr std::uint16_t kBreakBuilding=0x01;
 constexpr std::uint16_t kForceBreakBuilding=0x04;
 inline unsigned DemolitionStrength(std::uint16_t flags) noexcept {
@@ -1126,7 +1126,7 @@ bool Rebuild(const std::vector<Vertex>& verts,const std::vector<std::vector<std:
 }
 
 // ------------------------------------------------------------------------------------- model block meshes (MDB)
-// A city block's ground mesh as its MDB has it (docs/map-redesign-re-mdxground.md): vertices of `stride` bytes laid
+// A city block's ground mesh as its MDB has it (docs/re/map-redesign-re-mdxground.md): vertices of `stride` bytes laid
 // out by the layout's elements, a u16 triangle list. The run time copies it while the game builds it (0x1106050) and
 // uploads RebuildMdb's bytes as they are, so every element the shader reads survives the cut.
 namespace mdb {
@@ -1527,7 +1527,7 @@ inline bool GetEvent(const unsigned char* in,std::size_t n,Event& e) noexcept {
 
 // ------------------------------------------------------------------------------------------- Havok shape trees
 // The game merges the bodies of one model into an hknpCompoundShape when it builds them (0x142C40 -> 0x181420, more
-// than one shape: docs/map-redesign-re-underlay-crash.md §2.5; the TRAINCITY dump's body 1 a compound of 2 instances,
+// than one shape: docs/re/map-redesign-re-underlay-crash.md §2.5; the TRAINCITY dump's body 1 a compound of 2 instances,
 // instance 1 the underlay field). So a terrain piece's underlay (its own body `<model>.<node>_edf6underlay0` in the
 // MAD) is in the world as one instance of a compound next to the piece's ground compound, not as a body of its own:
 // the field is found by walking each body's shape tree (FindLeaves), and a ray's shape key is followed down the same

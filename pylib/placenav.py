@@ -1,4 +1,4 @@
-"""A real place's navigation mesh from its ground (docs/streamworld-data.md section 11).
+"""A real place's navigation mesh from its ground (docs/notes/streamworld-data.md section 11).
 
 The ground is a height field on the 4 m grid, so no voxel baker is needed: one right-triangulated irregular network over the
 whole square is conforming by construction (no cracks, no T junctions). An edge is left whole where the ground at its middle is
@@ -10,7 +10,7 @@ Water is walked in: every bed is at most 1.2 m down (pylib/worldsurface.py MAX_D
 The buildings and trees of the place's PROPS are in it the way the stock's are in a stock map's: the ground under each is cut along
 its outline (a building's own, else the hull its runtime obstacle has; grown by the agent's radius) and marked with a group of its
 own, and a path pays the
-group's toll to enter it (docs/aiworld-re.md). The group's record is the object's place in PROPS (src/streamworld_props.cpp); the
+group's toll to enter it (docs/re/aiworld-re.md). The group's record is the object's place in PROPS (src/streamworld_props.cpp); the
 runtime opens it when the object falls (src/ai_obstacle.h Open). The stock's toll is the building's height; here it is never less
 than the way round the row the building stands in, or a path would go through a low house that is long.
 

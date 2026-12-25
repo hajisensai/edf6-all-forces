@@ -1,4 +1,4 @@
-// The Vehicler's hover hulls at run time (the pure part src/zw_hover_logic.h; docs/newclass-re/vehicler-v4v9-plan.md):
+// The Vehicler's hover hulls at run time (the pure part src/zw_hover_logic.h; docs/re/newclass/vehicler-v4v9-plan.md):
 //  - V9 VZ-9 Avrocar (ZwBehavior::saucer, a 506 hull): its flight fields set once a hull to a level, quick-climbing,
 //    settling hover (zwhover::Saucer) on every machine that has it: the same values everywhere from the hull's own, no
 //    message (the stock heli replays its driver's stick on every machine, so every copy flies by the same fields);

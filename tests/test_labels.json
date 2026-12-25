@@ -7734,7 +7734,6 @@
   },
   "npc_backpack_guard": {
    "labels": [
-    "autoturret-tools",
     "docs-guard",
     "installer",
     "plugin-air",
@@ -7744,7 +7743,6 @@
     "plugin-support",
     "pylib-model",
     "test-data",
-    "testhub",
     "testrange",
     "tools-misc"
    ],
@@ -14410,8 +14408,10 @@
   },
   "cockpit_warnings_wired": {
    "labels": [
-    "autoturret-tools",
+    "cockpit",
     "docs-guard",
+    "edf41",
+    "edf5",
     "installer",
     "plugin-air",
     "plugin-core",
@@ -14423,10 +14423,11 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "sim",
     "test-data",
-    "testhub",
     "testrange",
-    "tools-misc"
+    "tools-misc",
+    "worldmap"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -14437,6 +14438,7 @@
     "cockpit_warnings_wired",
     "hud_parts",
     "hud_src",
+    "manual",
     "os",
     "re",
     "registry",
@@ -14530,8 +14532,10 @@
   },
   "damage_numbers_wired": {
    "labels": [
-    "autoturret-tools",
+    "cockpit",
     "docs-guard",
+    "edf41",
+    "edf5",
     "installer",
     "misc",
     "native-codec",
@@ -14540,10 +14544,11 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "sim",
     "test-data",
-    "testhub",
     "testrange",
-    "tools-misc"
+    "tools-misc",
+    "worldmap"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -14553,6 +14558,7 @@
     "_wrapper_body",
     "damage_numbers_wired",
     "installs",
+    "manual",
     "os",
     "re",
     "registry",
@@ -14563,8 +14569,10 @@
   },
   "damage_stats_wired": {
    "labels": [
-    "autoturret-tools",
+    "cockpit",
     "docs-guard",
+    "edf41",
+    "edf5",
     "installer",
     "misc",
     "native-codec",
@@ -14573,10 +14581,11 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "sim",
     "test-data",
-    "testhub",
     "testrange",
-    "tools-misc"
+    "tools-misc",
+    "worldmap"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -14586,6 +14595,7 @@
     "_wrapper_body",
     "damage_stats_wired",
     "installs",
+    "manual",
     "os",
     "re",
     "registry",
@@ -14671,17 +14681,20 @@
   },
   "drill_settings_documented": {
    "labels": [
-    "autoturret-tools",
+    "cockpit",
     "docs-guard",
+    "edf41",
+    "edf5",
     "installer",
     "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "sim",
     "test-data",
-    "testhub",
     "testrange",
-    "tools-misc"
+    "tools-misc",
+    "worldmap"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -14689,6 +14702,7 @@
    "uses": [
     "ROOT",
     "drill_settings_documented",
+    "manual",
     "os",
     "re",
     "src"
@@ -14953,6 +14967,7 @@
     "make_jets",
     "make_katyusha",
     "make_stock_stores_wanted",
+    "manual",
     "modfiles",
     "os",
     "patched",
@@ -18457,6 +18472,7 @@
     "hud_src",
     "installs",
     "ledger",
+    "manual",
     "os",
     "re",
     "registry",
@@ -18653,18 +18669,21 @@
   },
   "every_npc_aircraft_boardable": {
    "labels": [
-    "autoturret-tools",
+    "cockpit",
     "docs-guard",
+    "edf41",
+    "edf5",
     "installer",
     "plugin-air",
     "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "sim",
     "test-data",
-    "testhub",
     "testrange",
-    "tools-misc"
+    "tools-misc",
+    "worldmap"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -18672,6 +18691,7 @@
    "uses": [
     "ROOT",
     "every_npc_aircraft_boardable",
+    "manual",
     "os",
     "re",
     "src"
@@ -19132,8 +19152,10 @@
   },
   "gun_stabilizer_wired": {
    "labels": [
-    "autoturret-tools",
+    "cockpit",
     "docs-guard",
+    "edf41",
+    "edf5",
     "installer",
     "plugin-air",
     "plugin-core",
@@ -19145,10 +19167,11 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "sim",
     "test-data",
-    "testhub",
     "testrange",
-    "tools-misc"
+    "tools-misc",
+    "worldmap"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -19160,6 +19183,7 @@
     "hud_parts",
     "hud_src",
     "installs",
+    "manual",
     "os",
     "re",
     "registry",
@@ -19201,6 +19225,7 @@
     "__name__",
     "gunship_cannon_round",
     "make_jets",
+    "manual",
     "os",
     "re",
     "src"
@@ -19237,6 +19262,7 @@
     "ROOT",
     "gunship_gunner_seat",
     "make_jets",
+    "manual",
     "os",
     "re",
     "src",
@@ -19274,6 +19300,7 @@
     "ROOT",
     "gunship_muzzle_wired",
     "make_jets",
+    "manual",
     "os",
     "re",
     "src",
@@ -19416,8 +19443,10 @@
   },
   "heli_mouse_aim_wired": {
    "labels": [
-    "autoturret-tools",
+    "cockpit",
     "docs-guard",
+    "edf41",
+    "edf5",
     "installer",
     "plugin-air",
     "plugin-core",
@@ -19429,10 +19458,11 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "sim",
     "test-data",
-    "testhub",
     "testrange",
-    "tools-misc"
+    "tools-misc",
+    "worldmap"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -19442,6 +19472,7 @@
     "heli_mouse_aim_wired",
     "hud_parts",
     "hud_src",
+    "manual",
     "os",
     "re",
     "src"
@@ -19484,6 +19515,7 @@
     "ROOT",
     "_wrapper_body",
     "heli_sight_after_aim_lines",
+    "manual",
     "os",
     "re",
     "registry",
@@ -19589,6 +19621,7 @@
     "high_cam_wired",
     "make_artillery",
     "make_katyusha",
+    "manual",
     "os",
     "re",
     "src",
@@ -19623,8 +19656,10 @@
   },
   "hud_scale_one_source": {
    "labels": [
-    "autoturret-tools",
+    "cockpit",
     "docs-guard",
+    "edf41",
+    "edf5",
     "installer",
     "plugin-air",
     "plugin-core",
@@ -19636,10 +19671,11 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "sim",
     "test-data",
-    "testhub",
     "testrange",
-    "tools-misc"
+    "tools-misc",
+    "worldmap"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -19649,6 +19685,7 @@
     "hud_parts",
     "hud_scale_one_source",
     "hud_src",
+    "manual",
     "os",
     "re",
     "src"
@@ -19686,7 +19723,6 @@
   },
   "hud_text_localized": {
    "labels": [
-    "autoturret-tools",
     "cockpit",
     "docs-guard",
     "edf41",
@@ -19706,7 +19742,6 @@
     "pylib-model",
     "sim",
     "test-data",
-    "testhub",
     "testrange",
     "tools-misc",
     "worldmap"
@@ -19725,6 +19760,7 @@
     "hud_src",
     "hud_text_localized",
     "hudtext_entries",
+    "manual",
     "os",
     "re",
     "src",
@@ -19760,6 +19796,7 @@
    "uses": [
     "ROOT",
     "impact_charges_agree",
+    "manual",
     "os",
     "re",
     "src",
@@ -20162,6 +20199,7 @@
     "make_jets",
     "make_katyusha",
     "make_stock_stores_wanted",
+    "manual",
     "modfiles",
     "os",
     "patched",
@@ -20724,6 +20762,7 @@
     "ballistics",
     "lofted_arc_solver",
     "make_katyusha",
+    "manual",
     "os",
     "src"
    ]
@@ -20862,8 +20901,10 @@
   },
   "map_commands_wired": {
    "labels": [
-    "autoturret-tools",
+    "cockpit",
     "docs-guard",
+    "edf41",
+    "edf5",
     "installer",
     "plugin-air",
     "plugin-core",
@@ -20875,10 +20916,11 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "sim",
     "test-data",
-    "testhub",
     "testrange",
-    "tools-misc"
+    "tools-misc",
+    "worldmap"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -20888,6 +20930,7 @@
     "_wrapper_body",
     "hud_parts",
     "hud_src",
+    "manual",
     "map_commands_wired",
     "os",
     "re",
@@ -20980,7 +21023,6 @@
     "pylib-model",
     "sim",
     "test-data",
-    "testhub",
     "testrange",
     "tools-misc",
     "worldmap"
@@ -20994,6 +21036,7 @@
     "hud_parts",
     "hud_src",
     "installs",
+    "manual",
     "map_wired",
     "os",
     "re",
@@ -21194,8 +21237,10 @@
   },
   "nix_torso_wired": {
    "labels": [
-    "autoturret-tools",
+    "cockpit",
     "docs-guard",
+    "edf41",
+    "edf5",
     "installer",
     "misc",
     "native-codec",
@@ -21204,16 +21249,18 @@
     "plugin-ports",
     "plugin-support",
     "pylib-model",
+    "sim",
     "test-data",
-    "testhub",
     "testrange",
-    "tools-misc"
+    "tools-misc",
+    "worldmap"
    ],
    "scripts": [
     "tools/selftest.py"
    ],
    "uses": [
     "ROOT",
+    "manual",
     "nix_torso_wired",
     "os",
     "re",
@@ -21277,8 +21324,10 @@
   },
   "npc_ai_wired": {
    "labels": [
-    "autoturret-tools",
+    "cockpit",
     "docs-guard",
+    "edf41",
+    "edf5",
     "installer",
     "plugin-air",
     "plugin-core",
@@ -21290,10 +21339,11 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "sim",
     "test-data",
-    "testhub",
     "testrange",
-    "tools-misc"
+    "tools-misc",
+    "worldmap"
    ],
    "scripts": [
     "tests/npc_mobility_native_audit.py",
@@ -21305,6 +21355,7 @@
     "before_stock_input",
     "hud_parts",
     "hud_src",
+    "manual",
     "npc_ai_wired",
     "os",
     "re",
@@ -21319,24 +21370,28 @@
   },
   "npc_formation_wired": {
    "labels": [
-    "autoturret-tools",
+    "cockpit",
     "docs-guard",
+    "edf41",
+    "edf5",
     "installer",
     "plugin-core",
     "plugin-hud",
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "sim",
     "test-data",
-    "testhub",
     "testrange",
-    "tools-misc"
+    "tools-misc",
+    "worldmap"
    ],
    "scripts": [
     "tools/selftest.py"
    ],
    "uses": [
     "ROOT",
+    "manual",
     "npc_formation_wired",
     "os",
     "re",
@@ -21346,8 +21401,10 @@
   },
   "npc_pickup_wired": {
    "labels": [
-    "autoturret-tools",
+    "cockpit",
     "docs-guard",
+    "edf41",
+    "edf5",
     "installer",
     "plugin-air",
     "plugin-core",
@@ -21359,10 +21416,11 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "sim",
     "test-data",
-    "testhub",
     "testrange",
-    "tools-misc"
+    "tools-misc",
+    "worldmap"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -21371,6 +21429,7 @@
     "ROOT",
     "hud_parts",
     "hud_src",
+    "manual",
     "npc_pickup_wired",
     "os",
     "re",
@@ -21994,8 +22053,10 @@
   },
   "proteus_wired": {
    "labels": [
-    "autoturret-tools",
+    "cockpit",
     "docs-guard",
+    "edf41",
+    "edf5",
     "installer",
     "misc",
     "native-codec",
@@ -22006,10 +22067,11 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "sim",
     "test-data",
-    "testhub",
     "testrange",
-    "tools-misc"
+    "tools-misc",
+    "worldmap"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -22018,6 +22080,7 @@
     "ROOT",
     "_wrapper_body",
     "installs",
+    "manual",
     "os",
     "proteus_wired",
     "re",
@@ -22297,7 +22360,6 @@
   },
   "readme_counts": {
    "labels": [
-    "autoturret-tools",
     "cockpit",
     "docs-guard",
     "edf41",
@@ -22308,8 +22370,8 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "sim",
     "test-data",
-    "testhub",
     "testrange",
     "tools-misc",
     "worldmap"
@@ -22320,6 +22382,7 @@
    "uses": [
     "ROOT",
     "calls",
+    "manual",
     "os",
     "readme_counts",
     "src"
@@ -22764,18 +22827,21 @@
   },
   "sazabi_sound_wired": {
    "labels": [
-    "autoturret-tools",
+    "cockpit",
     "docs-guard",
+    "edf41",
+    "edf5",
     "installer",
     "plugin-air",
     "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "sim",
     "test-data",
-    "testhub",
     "testrange",
-    "tools-misc"
+    "tools-misc",
+    "worldmap"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -22783,6 +22849,7 @@
    "uses": [
     "ROOT",
     "_wrapper_body",
+    "manual",
     "os",
     "re",
     "registry",
@@ -22976,6 +23043,7 @@
     "make_jets",
     "make_katyusha",
     "make_stock_stores_wanted",
+    "manual",
     "modfiles",
     "os",
     "patched",
@@ -23094,6 +23162,7 @@
     "cw",
     "installs",
     "ledger",
+    "manual",
     "os",
     "re",
     "registry",
@@ -23135,8 +23204,10 @@
   },
   "sight_zoom_wired": {
    "labels": [
-    "autoturret-tools",
+    "cockpit",
     "docs-guard",
+    "edf41",
+    "edf5",
     "installer",
     "plugin-air",
     "plugin-core",
@@ -23148,10 +23219,11 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "sim",
     "test-data",
-    "testhub",
     "testrange",
-    "tools-misc"
+    "tools-misc",
+    "worldmap"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -23162,6 +23234,7 @@
     "hud_parts",
     "hud_src",
     "installs",
+    "manual",
     "os",
     "re",
     "registry",
@@ -23229,24 +23302,28 @@
   },
   "soft_edge_wired": {
    "labels": [
-    "autoturret-tools",
+    "cockpit",
     "docs-guard",
+    "edf41",
+    "edf5",
     "installer",
     "plugin-air",
     "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "sim",
     "test-data",
-    "testhub",
     "testrange",
-    "tools-misc"
+    "tools-misc",
+    "worldmap"
    ],
    "scripts": [
     "tools/selftest.py"
    ],
    "uses": [
     "ROOT",
+    "manual",
     "os",
     "re",
     "soft_edge_wired",
@@ -23730,8 +23807,10 @@
   },
   "stock_gauges_wired": {
    "labels": [
-    "autoturret-tools",
+    "cockpit",
     "docs-guard",
+    "edf41",
+    "edf5",
     "installer",
     "plugin-air",
     "plugin-core",
@@ -23743,10 +23822,11 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "sim",
     "test-data",
-    "testhub",
     "testrange",
-    "tools-misc"
+    "tools-misc",
+    "worldmap"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -23757,6 +23837,7 @@
     "hud_parts",
     "hud_src",
     "installs",
+    "manual",
     "os",
     "re",
     "registry",
@@ -23768,8 +23849,10 @@
   },
   "stock_guidance_wired": {
    "labels": [
-    "autoturret-tools",
+    "cockpit",
     "docs-guard",
+    "edf41",
+    "edf5",
     "installer",
     "plugin-air",
     "plugin-core",
@@ -23777,10 +23860,11 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "sim",
     "test-data",
-    "testhub",
     "testrange",
-    "tools-misc"
+    "tools-misc",
+    "worldmap"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -23789,6 +23873,7 @@
     "ROOT",
     "_wrapper_body",
     "installs",
+    "manual",
     "os",
     "re",
     "registry",
@@ -23889,6 +23974,7 @@
    "uses": [
     "ROOT",
     "ledger",
+    "manual",
     "os",
     "src",
     "stock_holds_wired"
@@ -23933,6 +24019,7 @@
     "hud_src",
     "installs",
     "ledger",
+    "manual",
     "os",
     "re",
     "registry",
@@ -23976,8 +24063,10 @@
   },
   "stock_vehicle_hud_wired": {
    "labels": [
-    "autoturret-tools",
+    "cockpit",
     "docs-guard",
+    "edf41",
+    "edf5",
     "installer",
     "misc",
     "native-codec",
@@ -23991,10 +24080,11 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "sim",
     "test-data",
-    "testhub",
     "testrange",
-    "tools-misc"
+    "tools-misc",
+    "worldmap"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -24005,6 +24095,7 @@
     "dsgo",
     "hud_parts",
     "hud_src",
+    "manual",
     "os",
     "re",
     "registry",
@@ -24489,6 +24580,7 @@
     "calls",
     "cw",
     "dsgo",
+    "manual",
     "os",
     "re",
     "src",
@@ -24498,17 +24590,21 @@
   "turret_aim_wired": {
    "labels": [
     "autoturret-tools",
+    "cockpit",
     "docs-guard",
+    "edf41",
+    "edf5",
     "installer",
     "plugin-core",
     "plugin-native",
     "plugin-ports",
     "plugin-support",
     "pylib-model",
+    "sim",
     "test-data",
-    "testhub",
     "testrange",
-    "tools-misc"
+    "tools-misc",
+    "worldmap"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -24516,6 +24612,7 @@
    "uses": [
     "ROOT",
     "_wrapper_body",
+    "manual",
     "os",
     "re",
     "registry",
@@ -24528,17 +24625,20 @@
   },
   "turret_cam_wired": {
    "labels": [
-    "autoturret-tools",
+    "cockpit",
     "docs-guard",
+    "edf41",
+    "edf5",
     "installer",
     "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "sim",
     "test-data",
-    "testhub",
     "testrange",
-    "tools-misc"
+    "tools-misc",
+    "worldmap"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -24547,6 +24647,7 @@
     "ROOT",
     "_wrapper_body",
     "installs",
+    "manual",
     "os",
     "re",
     "registry",
@@ -24715,17 +24816,20 @@
   },
   "vehicle_ram_wired": {
    "labels": [
-    "autoturret-tools",
+    "cockpit",
     "docs-guard",
+    "edf41",
+    "edf5",
     "installer",
     "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "sim",
     "test-data",
-    "testhub",
     "testrange",
-    "tools-misc"
+    "tools-misc",
+    "worldmap"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -24735,6 +24839,7 @@
     "_wrapper_body",
     "before_stock_input",
     "installs",
+    "manual",
     "os",
     "re",
     "registry",
@@ -24749,8 +24854,10 @@
   },
   "vehicle_sound_wired": {
    "labels": [
-    "autoturret-tools",
+    "cockpit",
     "docs-guard",
+    "edf41",
+    "edf5",
     "installer",
     "plugin-air",
     "plugin-core",
@@ -24758,10 +24865,11 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "sim",
     "test-data",
-    "testhub",
     "testrange",
-    "tools-misc"
+    "tools-misc",
+    "worldmap"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -24770,6 +24878,7 @@
     "ROOT",
     "_wrapper_body",
     "installs",
+    "manual",
     "os",
     "re",
     "registry",

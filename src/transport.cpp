@@ -56,7 +56,7 @@ constexpr float kHeliBeside=25.0f;                   // m from the squad a helic
 constexpr float kVehicleHold=1.0f;                   // m: a held vehicle's route post radius (npcpost.cpp)
 // The soldier's walk controller (playerjet.cpp: kHumanVel, kHumanSupport).
 constexpr std::size_t kHumanVel=0x6B0,kHumanSupport=0x711;
-// The soldier's intent block (docs/npc-ai-design.md §3.1): the jump pressed this frame / held.
+// The soldier's intent block (docs/notes/npc-ai-design.md §3.1): the jump pressed this frame / held.
 constexpr std::size_t kIntentJumpPress=0xD76,kIntentJumpHold=0xD77;
 // A rope: kRopeShare m (level) from where a jumper got out it is his (else a new one, kRopesPerHeli a helicopter); its top
 // kRopeTop m over the helicopter's origin; gone kRopeKeepMs after its last use.

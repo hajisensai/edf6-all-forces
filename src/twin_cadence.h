@@ -1,5 +1,5 @@
 // Twin barrels that fire in turn (the BMPT's two 2A42s: the user, 2026-10-21: 「bmpt应该是双炮管轮流开火的」;
-// docs/feedback-2026-10-21-bmpt-fire.md). The V603 pulls both of its gun holders on the one primary trigger (0x6214A4),
+// docs/feedback/feedback-2026-10-21-bmpt-fire.md). The V603 pulls both of its gun holders on the one primary trigger (0x6214A4),
 // so two loaded barrels with the same FireInterval fire in the same frame, every interval: a pair of rounds at once.
 // The real Terminator's two guns are worked one after the other. Here each barrel keeps its own native weapon (its own
 // rounds, FireInterval, muzzle, flash, casing, sound and network shot), and the cadence is read from the weapons' own

@@ -37,7 +37,7 @@ class PrepRuleTests(unittest.TestCase):
         self.assertEqual(prep.bone_of(b, 'wheel_l_top_02'), 'body')           # return rollers do not turn
         self.assertEqual(prep.bone_of(b, 'gun_barrel_02'), 'cannon_slide_l')  # +x is the vehicle's left
         self.assertEqual(prep.bone_of(b, 'bone_turret_03'), 'body')           # the hull's grenade launchers
-        # docs/feedback-2026-10-25-missiles.md: the Ataka launchers (tubes and brackets) elevate with the weapon module,
+        # docs/feedback/feedback-2026-10-25-missiles.md: the Ataka launchers (tubes and brackets) elevate with the weapon module,
         # the missiles' holder their bone: the rounds leave along the guns' line, not level with the hull
         for name in ('9m120_rocket', 'gun_mask_03', 'gun_mask_04'):
             self.assertEqual(prep.bone_of(b, name), 'cannon_l', name)
@@ -45,21 +45,21 @@ class PrepRuleTests(unittest.TestCase):
         for v in prep.VEHICLES.values():
             if v.missiles and v is not b:
                 self.assertEqual(prep.bone_of(v, v.missiles), v.missile_bone, v.kind)
-        # docs/feedback-2026-10-25-model-rigs.md: the PzH 2000's dust cover elevates with the gun, the Sturmtiger's
+        # docs/feedback/feedback-2026-10-25-model-rigs.md: the PzH 2000's dust cover elevates with the gun, the Sturmtiger's
         # roof hatches stay on the hull (its radar bones ride the mortar's traverse)
         z, s = prep.PZH2000, prep.STURMTIGER
         for name in ('bone_gun', 'ex_decor_04', 'ex_decor_05', 'ex_armor_05'):
             self.assertEqual(prep.bone_of(z, name), 'cannon_l', name)
         for name in ('hatch_01', 'hatch_02'):
             self.assertEqual(prep.bone_of(s, name), 'body', name)
-        # docs/feedback-2026-11-08-bmpt-lantern.md: the lamps on the BMPT's turret back turn with it, the hull's stay; the
+        # docs/feedback/feedback-2026-11-08-bmpt-lantern.md: the lamps on the BMPT's turret back turn with it, the hull's stay; the
         # PzH 2000's fitting on its turret's back face (under turret_box's floor) turns with the turret
         for name in ('ex_lantern_b', 'ex_lantern_b_01'):
             self.assertEqual(prep.bone_of(b, name), 'cannon_main', name)
         for name in ('ex_lantern_b_02', 'ex_lantern_b_03', 'ex_lantern_l_02', 'ex_lantern_r_02'):
             self.assertEqual(prep.bone_of(b, name), 'body', name)
         self.assertEqual(prep.bone_of(z, 'ex_decor_14'), 'cannon_main')
-        # docs/newclass-re/vehicler-plan.md §1.2: the Vehicler's cars. The HSTV-L's cradle (gun_mask) and the MG on it elevate
+        # docs/re/newclass/vehicler-plan.md §1.2: the Vehicler's cars. The HSTV-L's cradle (gun_mask) and the MG on it elevate
         # with the gun, its sprocket is the back station; the M247's twin guns each on its slide over one cradle; the
         # MBT-70's hull node is `root`
         h, y, t = prep.HSTVL, prep.M247, prep.MBT70
@@ -186,7 +186,7 @@ class WtRigTests(unittest.TestCase):
         self.assertEqual([f[0] for f in found], ['body.lamp'])
 
     def test_the_vehicler_folders_keep_their_fittings_on_the_turret(self) -> None:
-        # docs/newclass-re/vehicler-plan.md §1.2: shipped (RELEASE_MODELS), built by tools/make_zw_vehicles.py (not
+        # docs/re/newclass/vehicler-plan.md §1.2: shipped (RELEASE_MODELS), built by tools/make_zw_vehicles.py (not
         # make_tracked_combat): read straight from the repository's models/
         for kind, name in (('hstvl', 'wt_hstvl'), ('m247', 'wt_m247'), ('mbt70', 'wt_mbt70')):
             with self.subTest(kind=kind):
@@ -374,8 +374,8 @@ class WtAssetTests(unittest.TestCase):
                 self.assertTrue({'v603_kyata_L', 'v603_kyata_R'} <= names)
 
     def test_see_through_materials_sit_on_the_stock_hosts(self) -> None:
-        """docs/model-quality-1121-alpha.md: a model.json 'alpha' material is DXT5 on the reviewed Clip / Alpha host
-        (a track on its own material with alpha_clip), every other one BC7 (docs/model-quality-1121-bc7.md) on its template's shader."""
+        """docs/notes/model-quality-1121-alpha.md: a model.json 'alpha' material is DXT5 on the reviewed Clip / Alpha host
+        (a track on its own material with alpha_clip), every other one BC7 (docs/notes/model-quality-1121-bc7.md) on its template's shader."""
         import alpha_maps
         import texfile
         import texfile_accel

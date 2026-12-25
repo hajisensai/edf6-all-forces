@@ -1,4 +1,4 @@
-// The stock container airdrop as data (docs/airdrop-vehicle-re.md), and the plugin carrier's decisions. Pure: no game
+// The stock container airdrop as data (docs/re/airdrop-vehicle-re.md), and the plugin carrier's decisions. Pure: no game
 // memory is touched here (tools/airdrop_check.cpp runs it offline). EDF.dll TimeDateStamp 0x678CCB46.
 //
 // The stock chain: an Air Raider's vehicle request -> Transporter508's init (0x5E5070) makes a Transporter_Container

@@ -4,7 +4,7 @@ turned into placeholders on uninstall like those (see its doc).
 
 The registries (REGISTRIES, in the order they were released: edf5port/weapons.json and edf5port/models.json from
 tools/make_edf5_weapons.py, edf41port/weapons.json and edf41port/calls.json from tools/make_edf41_weapons.py;
-docs/edf5-weapons-plan.md): per
+docs/plans/edf5-weapons-plan.md): per
 weapon its id (EDF6VC_E5_* / EDF6VC_E41_*), category, level, star caps, the EDF6 template row, its texts in the five
 languages, the sound cues it needs swapped and the files it needs that EDF6 lacks ('assets': Mods path -> the file in
 its game, converted by pylib/legacy_assets.py: a model only EDF5 has). Its SGO comes from one of two places:

@@ -1,5 +1,5 @@
-// The map view (README 地图; the user, 2026-10-06: "M opens a map with the terrain, zoomed in and out like a normal 3D
-// map"). Design and RE: docs/camera-re.md §8. M (ini MapKey) or a pad button (MapButton, XInput bits) lifts the player's
+// The map view (docs/manual 地图; the user, 2026-10-06: "M opens a map with the terrain, zoomed in and out like a normal 3D
+// map"). Design and RE: docs/re/camera-re.md §8. M (ini MapKey) or a pad button (MapButton, XInput bits) lifts the player's
 // own camera into an overhead view of the real world: the game keeps drawing its terrain, buildings, vehicles and
 // enemies, WASD / the left stick pans it, the middle drag / right stick turns and tilts it, the wheel / +- / triggers
 // zoom it from 200 m to 3 km; hud.cpp lays 3D pins over it (a grid with distances, north, the player, the squad and
@@ -107,7 +107,7 @@ constexpr unsigned kMarkerVtable=0x17D4378,kMarkerDtor=0x5B0410,kMarkerUpdate=0x
 constexpr std::size_t kMarkerDtorSlot=1,kMarkerUpdateSlot=3,kMarkerAt=0x1F0;
 const unsigned char kMarkerUpdateCode[]={0x48,0x8D,0x91,0xC0,0x01,0x00,0x00,0x48,0x81,0xC1,0x20,0x01,0x00,0x00,0xE9};
 constexpr int kMarkers=16;
-// The stock HUD's switch (map_stock_hud.h, docs/hud-re.md §11): the camera's +0x200, written by 0x118DF30 (mov [rcx+200h],
+// The stock HUD's switch (map_stock_hud.h, docs/re/hud-re.md §11): the camera's +0x200, written by 0x118DF30 (mov [rcx+200h],
 // dl; ret) from the scripts' SetPlayerHudShow (0x1BA790, its call at kHudShowCall, once per viewport camera from the
 // viewport table 0x1195BE0 walks); read by the HUD draws (HUiHud*Object 0x8168B0, the crosshair 0x8039F0, the rescue line
 // 0x808410, each through its Hud's camera +0x18); the camera's per-frame call (0x118DF40) steps the camera through its

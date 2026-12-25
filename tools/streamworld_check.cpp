@@ -1,4 +1,4 @@
-// The streamed world's pure logic offline (src/streamworld_logic.h; docs/streamworld-re.md §9.2):
+// The streamed world's pure logic offline (src/streamworld_logic.h; docs/re/streamworld-re.md §9.2):
 //  - the base ground: bit-identical for the same input (fixed gold values), within +-153 m, the shared edge of neighbouring
 //    blocks bit-identical, its u16 values too;
 //  - the edit table: a dig survives its block being recycled and rebuilt, events in any order give the same hash and the

@@ -1,4 +1,4 @@
-"""The premises src/scene_pool.cpp (the xgs job pool's dispatch / join entries taken over, docs/scene-pool-re.md) rests
+"""The premises src/scene_pool.cpp (the xgs job pool's dispatch / join entries taken over, docs/re/scene-pool-re.md) rests
 on, checked against the real EDF.dll read as a file (never loaded). The constants come from src/scene_pool.cpp by name:
   - kProtocol: the four code ranges' FNV-1a 64 (dispatch 0x65E90, join 0x65F10, the two range loops), the same check
     the install makes;

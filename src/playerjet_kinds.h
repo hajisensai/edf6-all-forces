@@ -195,7 +195,7 @@ constexpr bool BoardableConsistent() noexcept {
 }
 static_assert(BoardableConsistent(),"kBoardable: rotor rows rotor craft, jet bodies of our side once each, flyable wings");
 
-// A rotor craft's height over the floor (docs/player-jet-re.md §14). The ground probe (body506.cpp GroundClearance)
+// A rotor craft's height over the floor (docs/re/player-jet-re.md §14). The ground probe (body506.cpp GroundClearance)
 // measures from the vehicle's position, which on a 506 is its collision box's centre (heli_rigid_body[0]), while the
 // drawn model's origin, its lowest point (pylib/jet_models.py grounded), is its mesh bone, `rest` m under it. The rotor
 // flight (HoverStep, HoverDone, RotorHail) reads "on the ground" as under kTouch (3 m): the carrier's position is

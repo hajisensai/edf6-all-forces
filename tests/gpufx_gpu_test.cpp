@@ -616,7 +616,7 @@ int main() {
         CHECK(centre(px)[0]==0.0f && st.drawn==0);
     }
     // 4b. The efs trails (Kind::trail*): drawn by the stock trail shaders. The game's bytecode is not in this repo, so
-    // the test compiles HLSL with the stock signatures and the stock math (docs/gpufx-re.md "trails": the VS of
+    // the test compiles HLSL with the stock signatures and the stock math (docs/re/gpufx-re.md "trails": the VS of
     // ":EFS_DUTIL:g_effect_ext_line" line by line, its PS tex * g_color * COLOR, alpha sat(a) * sat(FOG_FADE.y)).
     {
         static const char kStockTrail[]=R"(

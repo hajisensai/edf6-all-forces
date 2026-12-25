@@ -1,4 +1,4 @@
-// The Andryusha's fuse online (docs/andryusha-re.md §3.1; room protocol 10): the fuse is the weapon's own copy of the
+// The Andryusha's fuse online (docs/re/andryusha-re.md §3.1; room protocol 10): the fuse is the weapon's own copy of the
 // mark (andryusha.h kMarkImpactBits / kMarkAirburstBits at weapon +0x8C4), and every machine runs its own copy of the
 // vehicle and of its weapon, so a switch is sent to the vehicle's copies over the object message layer (object_net.h)
 // as an 'AFUZ' block: the weapon's holder in the vehicle's holder array (the same on every copy) and the fuse. A

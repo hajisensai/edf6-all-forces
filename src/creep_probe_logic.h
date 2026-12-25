@@ -1,4 +1,4 @@
-// The creeping tank probe's pure part (src/creep_probe.h; docs/streamworld-re.md §14.9): the conditions one launch goes through, where
+// The creeping tank probe's pure part (src/creep_probe.h; docs/re/streamworld-re.md §14.9): the conditions one launch goes through, where
 // the two tanks are put, and what a second of samples adds up to. No game, no Windows: tools/streamworld_shift_check.cpp drives it.
 #pragma once
 #include <cmath>
@@ -21,7 +21,7 @@ enum : unsigned {
 };
 constexpr unsigned kAll=kDrive|kSteps|kHeavy|kQuality|kWorkers|kPose|kStab|kAutoTurret;
 
-// In order. The launch of 2026-12-22 (docs/streamworld-re.md 14.9): a tank creeps where it was put with the first six off as well, and no
+// In order. The launch of 2026-12-22 (docs/re/streamworld-re.md 14.9): a tank creeps where it was put with the first six off as well, and no
 // more far from the origin. So: at home, what may turn the turret by itself and everything of ours, `home` (nothing off) between, so that
 // a creep that grows or dies by itself is seen; then the turret's say in the game's own test for rest, with ours on and off. `away`: m the
 // worlds are moved along x and z, whole blocks of the streamed ground: where the shift stage's tank crept, where the straight stage's.

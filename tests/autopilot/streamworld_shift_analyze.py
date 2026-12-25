@@ -1,4 +1,4 @@
-"""The origin shift probe's verdict (src/streamworld_shift.cpp, docs/streamworld-re.md §9.1): reads the SWSHIFT lines of
+"""The origin shift probe's verdict (src/streamworld_shift.cpp, docs/re/streamworld-re.md §9.1): reads the SWSHIFT lines of
 one run (EDF6VehicleCrew.log, from its last `SWSHIFT request queued` on) and prints a PASS / FAIL row a mode.
 
   python tests/autopilot/streamworld_shift_analyze.py LOG [LABEL]
@@ -18,7 +18,7 @@ A mode passes when (the thresholds are src/streamworld_shift_logic.h's):
   - pingpong (A) only: the tank, after each even count (a -d shift's post600), back at the mode's first pre but for what it drifts by
     itself (drift_limit), and |vy| <= 0.2 m/s at every post600 (B and C report both without failing on them: the bounds written back
     are the question there).
-An empty tank is never quite still, the plugin's or not (docs/streamworld-re.md §14.9: the same with everything of ours off, on the
+An empty tank is never quite still, the plugin's or not (docs/re/streamworld-re.md §14.9: the same with everything of ours off, on the
 stock plain): it trembles at up to 0.143 m/s and turns on the spot, its body's origin going round a point TANK_ARM ahead of it. So
 where it came back to is judged by the middle of its body's box, which that turn leaves alone, and against how far that middle goes
 with no shift at all.

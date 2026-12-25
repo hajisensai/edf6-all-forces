@@ -1,4 +1,4 @@
-// The game's glyph cache, made safe to share between threads (docs/hud-re.md §2.2).
+// The game's glyph cache, made safe to share between threads (docs/re/hud-re.md §2.2).
 // Every font keeps one glyph cache: an unordered_map of glyphs (character + scale), each in a cell of one of a
 // few atlas pages, the pages' CPU copies copied to their GPU textures when marked dirty, and a sweep (every
 // 0.3 s of wall clock, from the text renderer's End) that frees the cells of glyphs left unused. Stock EDF.dll

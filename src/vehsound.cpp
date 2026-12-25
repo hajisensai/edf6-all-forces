@@ -1,10 +1,10 @@
 // The vehicles' sounds (the user, 2026-10-06: "add or change the sounds: the engine and the turret turning, the shell
 // loading and the case thrown out, and a more powerful main gun", then "the vehicles' sounds: change the like ones too";
-// ini VehicleSound, docs/sound-re.md §9). Every vehicle the plugin sees (its input, crew.cpp InputHook) is heard through
+// ini VehicleSound, docs/re/sound-re.md §9). Every vehicle the plugin sees (its input, crew.cpp InputHook) is heard through
 // the plugin's own voices (jetaudio.cpp, the clips made in vsynth.h, the mix decided in vehmix.h), placed at the camera
 // as the jets' engines are (SoundAt: panned to the ears, the Doppler ratio, the air's dulling far off):
 //  - the engine (the CarBase classes: the tanks, the Kepler and the howitzer, the Titan, the Maser, the Grape and the
-//    trucks, the Naegling, the bikes and the sidecar): War Thunder's layered engines (sound_engine.h, docs/feature-wt-
+//    trucks, the Naegling, the bikes and the sidecar): War Thunder's layered engines (sound_engine.h, docs/plans/feature-wt-
 //    sound.md 「引擎」): a gas turbine, a diesel or a petrol engine by its class (engine::kDrives), its layers cross-faded
 //    over the rpm and the load (the rpm from its speed through a gearbox, the load the stock engine's own +0x1A80) and
 //    pitched with the rpm, the diesel's load switch and hiss, the petrol's revving; its running gear's (tracks or
@@ -88,11 +88,11 @@ constexpr std::size_t kEngineHandles[3]={0x1A40,0x1A50,0x1A60};
 constexpr std::size_t kAimTable=0x1A38,kAimTableData=0x1A48,kAimTableCount=0x1A58,kAimEntry=0xB0;
 constexpr unsigned kAimTableVtable=0x17DDEA8;
 constexpr int kMostAimSounds=6;
-// The weapon (docs/hud-re.md §7, vhud.cpp): FireSe's preset, the handle its loop plays on, FireInterval (frames), the
+// The weapon (docs/re/hud-re.md §7, vhud.cpp): FireSe's preset, the handle its loop plays on, FireInterval (frames), the
 // wait to the next shot (frames left, a float), ReloadTime and its frames left.
 constexpr std::size_t kFirePreset=0x380,kFireLoop=0xE28,kFireInterval=0x36C,kCooldown=0xE0C,kReloadTime=0x20C,kReloadLeft=0xE68;
 // ...and what stands for its calibre (vehmix.h GunFacts): FireBurstCount, AmmoDamage, AmmoExplosion; the factory of the
-// physical case it throws (ShellCase's class: null with none, docs/sound-re.md §9.5); the shot count it was sent
+// physical case it throws (ShellCase's class: null with none, docs/re/sound-re.md §9.5); the shot count it was sent
 // (+0x1544, stored by 0x690420) and the shots its own copy fired (+0xBD0: 0x690420 counts them up, a local shot sends it).
 constexpr std::size_t kFireBurst=0x370,kWeaponDamage=0x89C,kWeaponBlast=0x8B0,kCaseFactory=0x4E0,kWeaponShots=0x1544,kWeaponFired=0xBD0;
 // The seat's aim: its params {brake, accel, top rate} and each axis' rate (rad a frame), turretcam.h AxisStep.
@@ -167,7 +167,7 @@ bool sigOk=false,stopOk=false,broken=false;
 ULONGLONG frameDone=0;
 // The game's time as this step began (VehicleSoundAt's `ms`): one "now" for the whole step. GameMs reads the tick count,
 // which moves on whenever it likes: read again in the middle of a step (or after the recorder's work, trace_rec.cpp) a clip
-// due then is played a frame early or late, and the recording's replay cannot say which (docs/trace-replay.md).
+// due then is played a frame early or late, and the recording's replay cannot say which (docs/notes/trace-replay.md).
 ULONGLONG stepMs=0;
 
 struct Sig { unsigned rva; unsigned char bytes[16]; std::size_t size; };

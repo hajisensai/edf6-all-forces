@@ -9,7 +9,7 @@
 // the smoke leaves where the flame burns). A model with no nozzles (the Primer fighter, an old install's models made
 // before the nozzle bones) has neither.
 //
-// The Booster (docs/jet-model-re.md §8):
+// The Booster (docs/re/jet-model-re.md §8):
 //   op_new 0x12D85B0(0x410); ctor 0x2CB810(obj, &param) (vtable 0x17A6D58, written at 0x2CB851); the ctor
 //   attaches the booster to param+0x30 with 0x118AF20(parent, child) (child+0x38 = parent, child appended to
 //   the parent's list) and hands a shared reference back in *(param+0x20); the stock caller (0x5E4CA0) then

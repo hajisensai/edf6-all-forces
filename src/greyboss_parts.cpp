@@ -1,4 +1,4 @@
-// Humanoid_BigGreyBoss (E516) part events (docs/greyboss-parts-re.md). Steam 678CCB46.
+// Humanoid_BigGreyBoss (E516) part events (docs/re/greyboss-parts-re.md). Steam 678CCB46.
 //
 // The boss keeps its parts (SGO `parts`, built by the constructor 0x441040 at 0x442715) in an
 // unordered_map<wstring, weak_ptr<part>> at +0x17E0: the list's head (end node) at +0x17E8, its size at +0x17F0;
@@ -11,7 +11,7 @@
 // E516's own data hits that: its MAB has parts_action name=中心砲台 at frame 113.2 in attack_rollingLazer's (and
 // attack_generate's) events, and E516_BIGGREYBOSS.SGO's `parts` has no 中心砲台. What the head holds is whatever
 // the allocation left there: a boss built from reused heap (a mid-mission spawn) found stale bytes and the lock
-// faulted (EDF.dll+0x44464A, reading 0x7200000067: the crash of 2026-10-24, docs/greyboss-parts-re.md §1).
+// faulted (EDF.dll+0x44464A, reading 0x7200000067: the crash of 2026-10-24, docs/re/greyboss-parts-re.md §1).
 //
 // The three calls go through Lookup: the same find, over the same list, and the native call only for a name
 // the boss has; a name it lacks gives null, which every caller already handles. A list this cannot walk

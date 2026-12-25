@@ -51,7 +51,7 @@ constexpr float kPushAngle=0.35f;      // rad: a turn down by less than this is 
 constexpr float kLookAhead=2.5f;       // s: the ground and the ceiling are checked this far ahead too
 // Angle of attack (JetSteer, PitchBy): the nose rides kAoaPerG (1.5 deg) above the path per g pulled at cruise,
 // more as it slows (lift ~ aoa * speed^2), kAoaMin to kAoaMax (-3 to 10 deg), eased over kAoaTau s. Only pitch:
-// the body has no sideslip, and its control surfaces/vectoring are not bones it can move (see docs/jet-model-re.md).
+// the body has no sideslip, and its control surfaces/vectoring are not bones it can move (see docs/re/jet-model-re.md).
 constexpr float kAoaPerG=0.026f,kAoaMin=-0.05f,kAoaMax=0.17f,kAoaTau=0.3f;
 // The body is held back by what the plugin does not see (the map's edge, buildings, other jets): it is
 // blocked once for kBlockedMs it made less than kBlockedPart of the commanded way along it. The command
@@ -69,7 +69,7 @@ constexpr ULONGLONG kBlockedMs=250,kWallLifeMs=120000;
 // (RollToLift). With kReact alone a fighter diving inverted at an air target began to pull at 75 m, 92 m/s
 // down, and went through the ground (2026-10-03).
 constexpr float kReact=1.0f;
-// Elevons (EDF6VC_JET.MRAB, tools/mdb_jet.py, docs/mdb-format.md §3-4): the tailless bomber's outer
+// Elevons (EDF6VC_JET.MRAB, tools/mdb_jet.py, docs/notes/mdb-format.md §3-4): the tailless bomber's outer
 // trailing edges, bones elevon_L/R under bomber501, hinged along their local X. The model instance is at
 // veh+kModelInst (bone records at +kInstBones, kBoneStride each, name at +0, local 4x4 at +kBoneLocal,
 // count at +kInstBoneCount); local = Rx(theta) x bind (row vectors), theta > 0 = trailing edge up. Both up
@@ -80,7 +80,7 @@ constexpr std::size_t kModelInst=0xEE0,kInstBones=0x10,kBoneAuto=0x8,kBoneLocal=
 // kElevonMax ~29 deg, kElevonRate fast: an ordinary turn shows them deflected, not a degree or two.)
 constexpr float kElevonMax=0.5f,kElevonRate=4.0f,kElevonGain=3.0f;
 const wchar_t* const kElevonNames[2]={L"elevon_L",L"elevon_R"};
-// The carrier's thrusters (docs/jet-model-re.md §6): the V508 transport's four nacelles, bones boosterF_l/r and
+// The carrier's thrusters (docs/re/jet-model-re.md §6): the V508 transport's four nacelles, bones boosterF_l/r and
 // boosterB_l/r under body, each bound level (nose +z) at its mount, hinged along its local X like the elevons.
 // The stock Transporter508 tilts them only by its CAS clips (hover_start: 0 -> -90 deg about X, the nacelle's
 // nose up, its thrust along the body's up; hover_end back; fly level), which the carrier (the V506's CAS) never

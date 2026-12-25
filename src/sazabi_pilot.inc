@@ -1,4 +1,4 @@
-// The Sazabi's NPC pilot (sazabi.cpp includes this inside its anonymous namespace, after sazabi_arms.inc; docs/gundam-plan.md
+// The Sazabi's NPC pilot (sazabi.cpp includes this inside its anonymous namespace, after sazabi_arms.inc; docs/plans/gundam-plan.md
 // 阶段 4). Once the player has driven it and got out, crew.cpp's auto-crew seats an NPC in it (the stock RideAi, after
 // CrewDelayMs, within CrewRange of the player) and the plugin pilots it: what a player's stick and buttons would be is
 // worked out here each frame (Controls, ArmsInput) and goes through the same walk, flight and arms as the player's.

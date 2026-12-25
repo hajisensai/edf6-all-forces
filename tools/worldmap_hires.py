@@ -1,4 +1,4 @@
-"""Developer tool: hi-res surroundings of the mission places for the streaming world (docs/streamworld-data.md).
+"""Developer tool: hi-res surroundings of the mission places for the streaming world (docs/notes/streamworld-data.md).
 
   python -B tools/worldmap_hires.py plan                       the sites (overlapping places merged), blocks, estimates
   python -B tools/worldmap_hires.py coarse                     download ETOPO 2022 (60 arc-second) and cut the coarse heights
@@ -11,7 +11,7 @@
                                                                coarse layer in one file, a STREAM a place, their index
   python -B tools/worldmap_hires.py preview SITE [DIR]         a PNG: imagery with contour lines
 
-Sources (no account, no key; licences in docs/streamworld-data.md):
+Sources (no account, no key; licences in docs/notes/streamworld-data.md):
   Sentinel-2 L2A COGs   https://sentinel-cogs.s3.us-west-2.amazonaws.com/  (STAC: earth-search.aws.element84.com/v1)
   Copernicus DEM GLO-30 https://copernicus-dem-30m.s3.amazonaws.com/
   ETOPO 2022 60 arcsec  https://www.ngdc.noaa.gov/mgg/global/relief/ETOPO2022/

@@ -1,4 +1,4 @@
-// The module registry's tables (module.h, module_logic.h, docs/module-registry.md): every module's row and the four
+// The module registry's tables (module.h, module_logic.h, docs/notes/module-registry.md): every module's row and the four
 // passes' entries, in run order. A new feature adds its row and its entries here, in the phase it belongs to; plugin.cpp,
 // mission.cpp and crew.cpp list no feature themselves. Included by modules.cpp (the frame's passes, the faults) and
 // modules_load.cpp (the load's and the mission start's passes): each runs its own tables, and links only what they call.
@@ -443,7 +443,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kBeforeAppInit,Id::kRenderFence,&Install<&InstallRenderFence>},   // the game thread's spin on the render fence made a wait (frame_pacing.cpp)
     {IP::kBeforeAppInit,Id::kRenderArrays,&Install<&InstallRenderArrays>}, // the map models' shared arrays not freed under a running draw (render_arrays.cpp)
     {IP::kBeforeAppInit,Id::kFrameLatency,&Install<&InstallFrameLatency>}, // before the application's init makes the device: DXGI's queue to ini MaxFrameLatency
-    // ini FrameRateCap (docs/unlimited-fps-re.md): 0 the game's 59.94 Hz, nothing installed; otherwise frames between the
+    // ini FrameRateCap (docs/re/unlimited-fps-re.md): 0 the game's 59.94 Hz, nothing installed; otherwise frames between the
     // ticks, drawn with the camera and the player's root interpolated (the game's blt swap chain with sync interval 1;
     // the flip model only behind the developer switch FrameRateFlip). Not with EDF6VR (it paces frames itself).
     {IP::kBeforeAppInit,Id::kFrameRate,&Install<&InstallFrameRate>},

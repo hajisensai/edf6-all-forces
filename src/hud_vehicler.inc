@@ -1,4 +1,4 @@
-// The Vehicler's logistics block (vehicler_logistics.h VehiclerHudNow; docs/newclass-re/vehicler-plan.md §3.3): at the
+// The Vehicler's logistics block (vehicler_logistics.h VehiclerHudNow; docs/re/newclass/vehicler-plan.md §3.3): at the
 // right, above the stock weapon gauges. The title and the points against the gauge, the bar (green once the points
 // cover the vehicle picked), the vehicle picked and its price, the keys; a resupply on its way: how far; for a moment
 // what came of a call. Nothing unless this machine's player is a Vehicler.

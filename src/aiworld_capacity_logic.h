@@ -1,4 +1,4 @@
-// ai::World's pathfinding-agent capacity, as data (docs/aiworld-re.md). No game access: aiworld_capacity.cpp installs
+// ai::World's pathfinding-agent capacity, as data (docs/re/aiworld-re.md). No game access: aiworld_capacity.cpp installs
 // it, tests/aiworld_capacity_test.cpp and tests/aiworld_capacity_audit.py check it.
 //
 // Stock: the World (RTTI .?AVWorld@ai@@, vtable 0x1768A48, 0x2180 bytes, made only by 0xEBE40) keeps its agents in an

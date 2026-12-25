@@ -8,7 +8,7 @@ Usage:
 Every offset rule used here was read from EDF.dll (TimeDateStamp 0x678CCB46): the
 endian-fixup routines 0x11FA40 (MAPB) / 0x11FE90 (MAPO) enumerate every field, the
 MARC directory walk is at 0x1186E8, the record loop is 0x11E1E0 / 0x11A3F0.
-See docs/map-format.md.
+See docs/notes/map-format.md.
 """
 from __future__ import annotations
 

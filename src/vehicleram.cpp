@@ -1,4 +1,4 @@
-// The ground vehicles' ram (README 载具撞击伤害, docs/vehicle-ram-re.md; ini VehicleRam / VehicleRamDamage; the user,
+// The ground vehicles' ram (docs/manual 载具撞击伤害, docs/re/vehicle-ram-re.md; ini VehicleRam / VehicleRamDamage; the user,
 // 2026-10-06: "载具增加碰撞伤害，和飞机一样，要看质量和速度的关系。这里的速度指的是子部件，比如脚踩"): a driven tank, bike,
 // car or mech that drives a part of itself into an enemy deals that part's kinetic energy as damage, the jets' formula
 // (vehicleram.h ram::Damage: 1/2 m v^2 at 287 kJ a point, times the vehicle's tier and the ini), through the jets' impact
@@ -53,7 +53,7 @@ using ram::Profile;using ram::Part;using ram::kProfiles;using ram::kProfileCount
 // CarBase's total body mass: a step of the car's physics setup sums every part body's mass (0x11B13D0, over veh+0x13A8
 // parts) into veh+0x1710 (0x664380), and the next step, 0x664490 (called from the same setup, 0x65CA75), takes 1/m of it
 // (0x664859); mass overrides add their difference to it (0x6662AD, 0x6668CF). (M: the sum and its readers seen, the
-// getter not traced; docs/vehicle-ram-re.md §3.)
+// getter not traced; docs/re/vehicle-ram-re.md §3.)
 constexpr std::size_t kCarMass=0x1710;
 const unsigned char kCarMassStore[]={0xF3,0x41,0x0F,0x11,0xB6,0x10,0x17,0x00,0x00};   // 0x664380 movss [r14+0x1710],xmm6
 const unsigned char kCarMassRead[]={0xF3,0x41,0x0F,0x10,0x85,0x10,0x17,0x00,0x00};    // 0x664859 movss xmm0,[r13+0x1710]
@@ -250,7 +250,7 @@ void Strike(unsigned char* v,Rammer& r,const Contact& c,ULONGLONG ms) noexcept {
 }
 
 // Debug (kMissLogMs): a part moving fast enough to hit that passed an enemy's body by: how near, against its box and the
-// pad (what decides whether the box was right for the enemies it met: docs/vehicle-ram-re.md §5).
+// pad (what decides whether the box was right for the enemies it met: docs/re/vehicle-ram-re.md §5).
 void LogMiss(const unsigned char* v,Rammer& r,const Scan& sc,ULONGLONG ms) noexcept {
     if(!Cfg().debug || sc.nearestPart<0 || sc.nearest>kMissLogWithin || ms-r.missLogAt<kMissLogMs)return;
     const PartState& s=r.parts[sc.nearestPart];

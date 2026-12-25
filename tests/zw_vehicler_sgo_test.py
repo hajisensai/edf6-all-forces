@@ -1,7 +1,7 @@
-"""The Vehicler on foot's data (docs/newclass-re/vehicler-plan.md §5 M5; tools/zw_weapons.py, tools/make_zw_classes.py): the Gyrojet
+"""The Vehicler on foot's data (docs/re/newclass/vehicler-plan.md §5 M5; tools/zw_weapons.py, tools/make_zw_classes.py): the Gyrojet
 is six single shots that leave slowly and speed up, a thin short trail, and damage that grows with flight (AmmoDamageReduce
 [a > 1, b], the gate src/vehicler_foot_logic.h widens); the battle SGO is the Ranger's but for its class (the dash is no class SGO
-field: docs/newclass-re/motion.md §3, held back in the plugin instead). With Root.cpk at hand, the SGOs built are checked too.
+field: docs/re/newclass/motion.md §3, held back in the plugin instead). With Root.cpk at hand, the SGOs built are checked too.
 Plain asserts: python tests/zw_vehicler_sgo_test.py"""
 from pathlib import Path
 import re

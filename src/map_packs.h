@@ -1,4 +1,4 @@
-// Extra map resource packs mounted mid-mission (docs/streamworld-objects-re.md §5.6, §5.7): a pack is a MAC / RAB / MAD
+// Extra map resource packs mounted mid-mission (docs/re/streamworld-objects-re.md §5.6, §5.7): a pack is a MAC / RAB / MAD
 // triple in Mods\MAP laid out the way a stock map's are, with an index beside it (<name>.IDX: every name the pack
 // answers, tools/map_pack.py writes both), opened into a MapResource of its own by the map load's own open (0x190770) on a
 // worker thread, and found by every map resource lookup: the 40 calls of the lookup 0x18DD30 go through Find, which

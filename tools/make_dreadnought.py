@@ -1,4 +1,4 @@
-"""Writes the Dreadnought (src/dreadnought.cpp, docs/dreadnought-plan.md, pylib/vcobjects.py JETS[DREADNOUGHT_JET]) and its
+"""Writes the Dreadnought (src/dreadnought.cpp, docs/plans/dreadnought-plan.md, pylib/vcobjects.py JETS[DREADNOUGHT_JET]) and its
 hangar's fighters into <game>/Mods:
 
   Mods/OBJECT/EDF6VC_DN_<MODEL>.MRAB            the dreadnought and the four fighters: the model folder

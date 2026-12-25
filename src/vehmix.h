@@ -1,5 +1,5 @@
 // vehmix.h: what a ground vehicle sounds like, worked out from what it does (vehsound.cpp reads the game, jetaudio.cpp
-// plays; docs/sound-re.md §9). No game and no XAudio2 in here: tools/vsound_check.cpp checks these against cases.
+// plays; docs/re/sound-re.md §9). No game and no XAudio2 in here: tools/vsound_check.cpp checks these against cases.
 #pragma once
 #include "jetaudio.h"
 #include "sazabi_sound.h"
@@ -27,7 +27,7 @@ constexpr float kTurretMoving=0.35f,kTurretStill=0.05f;
 // (vehsound.cpp GunFor): its round's class (rounds.cpp's, the rail gun's SolidBullet01Rail apart from the other CANNON
 // rounds), guided or not, FireInterval (frames), FireBurstCount (+0x370), a looped fire sound and its volume (the drill's
 // is set silent: it is no gun), AmmoDamage (+0x89C, the SGO's: before the request's tier), AmmoExplosion (+0x8B0, m)
-// and AmmoSpeed (m a frame). docs/sound-re.md §9.5 has the stock weapons' numbers each case is drawn from.
+// and AmmoSpeed (m a frame). docs/re/sound-re.md §9.5 has the stock weapons' numbers each case is drawn from.
 enum class Round { cannon, rail, beam, grenade, gun, missile, other };
 struct GunFacts { Round round; bool homing,looped; int frames,burst; float volume,damage,blast,speed; };
 // The calibres, as ProfileOf tells them apart:
@@ -133,7 +133,7 @@ inline GunMix Gun(float d) noexcept {
     const float at=d>kGunRef ? kGunRef/d : 1.0f;
     return GunMix{at*std::sqrt(1.0f-f),at*std::sqrt(f)*1.2f,d/kSoundSpeed};
 }
-// A shot another machine fired (online, docs/online-re.md §10): the weapon's received shot count (+0x1544, stored by
+// A shot another machine fired (online, docs/re/online-re.md §10): the weapon's received shot count (+0x1544, stored by
 // 0x690540) went up past the shots its own copy fired (+0xBD0: 0x690420 fires them and counts them up only for a gun
 // whose operator is this machine's), so no round left this copy and its rounds and wait never moved. A copy that fires
 // its own shots copies +0xBD0 into +0x1544 to send it (0x6947AD): never past it.
@@ -181,7 +181,7 @@ inline float Falloff(float d,float ref,float fall) noexcept { return d>ref ? std
 constexpr float kFarAt=2500.0f;    // m: the air's dulling at its fullest (the jets'): audio::Heard's distance is d / kFarAt
 constexpr float kVehicleSize=8.0f;   // m: a tank's length, how wide its sounds are heard near (surround.h SpreadAt)
 
-// --- The Sazabi (sazabi_sound.cpp; docs/sound-re.md §10) ---
+// --- The Sazabi (sazabi_sound.cpp; docs/re/sound-re.md §10) ---
 // Each of its sounds: the ini group it is heard at (its movement the engine's, VehicleEngineVolume; its beams, cannon,
 // funnels and blade the main guns', VehicleGunVolume; its missiles the launches', VehicleMissileVolume), its share of
 // the mix, the distance it is heard at full within (m) and its fall beyond ((ref / d)^fall), and how much each play's

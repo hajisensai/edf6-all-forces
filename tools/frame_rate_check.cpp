@@ -1,4 +1,4 @@
-// The frame rate decoupling's pure parts (src/frame_rate_logic.h, docs/unlimited-fps-re.md), offline:
+// The frame rate decoupling's pure parts (src/frame_rate_logic.h, docs/re/unlimited-fps-re.md), offline:
 //  - FrameRateCap: off / no cap / clamped, and the slot period never letting the rate pass the cap;
 //  - the slots on a fake clock: a frame runs only at or after its slot, the rate stays at the cap over a long run with
 //    random frame costs, a late frame restarts the slots (no burst), the wait ends exactly at the slot;
@@ -394,7 +394,7 @@ void Scaled() {
     Expect(PoseSum(swapped,2)!=PoseSum(bones,2),"and bones swapped in place");
 }
 
-// The input across presentation frames (docs/unlimited-fps-re.md §2.4), the order frame_rate.cpp gives it. The game's
+// The input across presentation frames (docs/re/unlimited-fps-re.md §2.4), the order frame_rate.cpp gives it. The game's
 // wrapper update (0x1182BC0, one action here) clears the edges and sets them on a change since the last update; the
 // game runs it after System::Update, so the step reads the last frame's. With the frame gate the plugin runs it before
 // System::Update and only on a frame with ticks; a frame without clears the edges for the UI (ClearForUi). Control: the

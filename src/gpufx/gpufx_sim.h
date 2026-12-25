@@ -296,7 +296,7 @@ inline Thinned ThinToBudget(Instance* in,const std::uint32_t* ids,int n,const fl
     return t;
 }
 
-// ---- the stock particle card (docs/gpufx-re.md: VS 0x1968790, grid table 0x1AE0BA0) ----
+// ---- the stock particle card (docs/re/gpufx-re.md: VS 0x1968790, grid table 0x1AE0BA0) ----
 // The stock VS puts corner k (uv (0,0) (1,0) (0,1) (1,1)) at view-space offset size * (sin, cos)(rot + phi_k) with
 // phi = 0, pi/2, 3pi/2, pi. Ours puts corner c = (-1,1) (1,1) (-1,-1) (1,-1) at size * 0.7071 * c turned anticlockwise
 // by its own rot: the same corners when ours = -stock - pi/4.

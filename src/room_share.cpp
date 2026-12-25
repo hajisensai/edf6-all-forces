@@ -1,4 +1,4 @@
-// One-key room sharing, the game side (room_share.h; docs/room-share.md). The game keeps a Steam lobby beside the EOS
+// One-key room sharing, the game side (room_share.h; docs/notes/room-share.md). The game keeps a Steam lobby beside the EOS
 // room (the host's 0x7435C0 creates it, a guest joins it before the EOS lobby: 0x743740): its id is the Steam session's
 // +0x1580 (*(EDF+0x20B2AC8), read by the game through 0x784D60). A join is handed to the game's own
 // GameLobbyJoinRequested_t handler (0x7C5DD0, registered by steam_Invitation's ctor 0x7C5640: callback 333, its Run

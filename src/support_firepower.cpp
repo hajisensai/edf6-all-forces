@@ -11,7 +11,7 @@
 namespace crew {
 namespace {
 // GameStatus *(image+kGameStatus): +0x4C the difficulty (0xD8850 mov ebx,[rcx+4Ch], the cap's argument), and 0xD7B60(GS)
-// the mission's place in its list, 0..1 (+0x48 / (rows - 1), 0 with one row: docs/weapon-level-cap-re.md §1).
+// the mission's place in its list, 0..1 (+0x48 / (rows - 1), 0 with one row: docs/re/weapon-level-cap-re.md §1).
 constexpr std::size_t kGameStatus=0x20B2890,kDifficulty=0x4C;
 constexpr unsigned kProgress=0xD7B60;
 const unsigned char kProgressSig[]={0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83,0xEC,0x30,0x48,0x8B,0xD9,0x48,0x81,0xC1,0x30,0x01,0x00,0x00};

@@ -272,7 +272,7 @@ int main() {
     Check(st.issue && st.cmd.order==Order::none,"release");
     st=Decide(3,none,true,point,true);
     Check(!st.issue && st.why==Refusal::none,"no press: nothing");
-    // The squads' orders (docs/npc-ai-design.md §6.2): no point needed; focus needs a mark; vehicles take only three.
+    // The squads' orders (docs/notes/npc-ai-design.md §6.2): no point needed; focus needs a mark; vehicles take only three.
     Press engage{};engage.engage=true;
     st=Decide(2,engage,true,point,false);
     Check(st.issue && st.cmd.order==Order::engage,"engage needs no point");

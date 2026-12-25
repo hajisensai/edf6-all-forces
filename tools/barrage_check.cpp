@@ -1,5 +1,5 @@
 // The long-range barrages offline (src/barrage_plan.h as src/barrage.cpp plans and flies them;
-// docs/plan-2026-10-25-strikes.md §1.1):
+// docs/plans/plan-2026-10-25-strikes.md §1.1):
 //  - every kind plans its rounds, under kMaxRounds, none leaving before the call;
 //  - the replay: the same call (point, heading, seed) gives the same plan, another seed another scatter;
 //  - the curves: each round leaves its launcher and reaches its point, no jump between frames, shells over their chord;

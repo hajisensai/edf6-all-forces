@@ -1,4 +1,4 @@
-"""Split the stock bomber501 jet into control-surface bones (experimental; see docs/mdb-format.md).
+"""Split the stock bomber501 jet into control-surface bones (experimental; see docs/notes/mdb-format.md).
 
     python pylib/mdb.py jet [OUTDIR] [--png]          (default OUTDIR: build/jetmodel)
 

@@ -3,8 +3,8 @@
 // tests/aircraft_obstacle_test.cpp): a giant is the body the ray met measured whole, its world box (body_box.cpp
 // BodyWorldBox: the box the game's own heli check measures, 0x64FC1A), its widest side kBigBody or more. Not how far the
 // hit lies from its object's root (the old guess): there is no one size field across the enemy families
-// (docs/gravity-re.md: Humanoid's capsule fixed in code, Insect's from its SGO's CollisionSetting, Monster's fixed), the
-// body itself is what the jet would hit (docs/havok-group-filter-re.md §2).
+// (docs/re/gravity-re.md: Humanoid's capsule fixed in code, Insect's from its SGO's CollisionSetting, Monster's fixed), the
+// body itself is what the jet would hit (docs/re/havok-group-filter-re.md §2).
 #include <cstdint>
 
 namespace crew {

@@ -25,7 +25,7 @@ constexpr wchar_t kCrewDll[]=L"EDF6VehicleCrew.dll";
 // EDF6AutoTurret's export: the local player's turret, false with the player at none this moment.
 // One player turret aim since 2026-10-25 (the user: "这个自动瞄准是不是多余了一个版本，删掉一个"): EDF6AutoTurret's
 // switchable lead-circle mode (预瞄圈: the turret the player's, a circle where to put the gun's line) duplicated the
-// stock vehicle HUD's own lead mark (EDF6VehicleCrew hud.cpp StockMarks / roundaim GunSight, docs/hud-re.md §7.3) and,
+// stock vehicle HUD's own lead mark (EDF6VehicleCrew hud.cpp StockMarks / roundaim GunSight, docs/re/hud-re.md §7.3) and,
 // under the turret camera, the turret following the view; its toggle showed "auto-aim on" and "[key] auto-aim off" on one
 // HUD. It is gone: there is the lock (Q / pad X) and auto-aim onto it. The fields it used stay in the V1 / V4 layouts (a
 // changed struct would need a new export name; both DLLs ship together): `lead` / `inReach` false, `leadAt` / `boreAt`

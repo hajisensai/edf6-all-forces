@@ -1,5 +1,5 @@
 // The game's own dialog box with the plugin's buttons: room_dialog.h. EDF.dll TimeDateStamp 0x678CCB46, RVAs; the RE is
-// docs/room-native-dialog-re.md (every step below is what the soldier screen's outfit popup builder 0x8AB310 does, in
+// docs/re/room-native-dialog-re.md (every step below is what the soldier screen's outfit popup builder 0x8AB310 does, in
 // its order; tools/room_dialog_sigs.py checks the code, tests/room_dialog_native_audit.py the data and the call shapes).
 //
 // A button is a 0x90-byte item (game_dialog.h): built on the stack as the game builds its own (the tree's head node
@@ -39,7 +39,7 @@ constexpr std::size_t kLambdaVtable=0x1805CF0;   // the outfit popup's first ite
 // HUiDialogBox's vtable (RTTI .?AVHUiDialogBox@ui@@): slot 1 its OnUpdate(this, ctx) 0x810D10, as every HUi screen's.
 constexpr std::size_t kDialogVtable=0x17F7260,kDialogUpdate=0x810D10;
 constexpr int kDialogSlotUpdate=1;
-// The description dialog (2026-10-25, docs/feature-2026-10-25-room-menu-review.md §2): HUiDescriptionDialog
+// The description dialog (2026-10-25, docs/plans/feature-2026-10-25-room-menu-review.md §2): HUiDescriptionDialog
 // (vtable 0x17F6F70, RTTI .?AVHUiDescriptionDialog@ui@@, layout APP:/UI/LYT_HUIDESCDIALOGBOX.SGO) is an HUiDialogBox
 // with a text beside its buttons that names the focused one. Its InitParam (RTTI .?AUInitParam@HUiDescriptionDialog@ui@@,
 // vtable 0x1806FD8, 0x1C0 bytes) adds at +0x170 a std::function<std::wstring(int)>: the dialog copies it (ctor 0x80AF6A)

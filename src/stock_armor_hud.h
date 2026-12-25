@@ -1,5 +1,5 @@
 // The stock armor gauge while the player rides (the user, 2026-10-09: "上了载具以后，可以把原版的左上角的血条hud隐藏吧，
-// 我们已经有自制的hud了"; docs/hud-re.md §9.3). The gauge (HUiHudPowerGuage, lyt_HudPowerGuage01: the player's armor and
+// 我们已经有自制的hud了"; docs/re/hud-re.md §9.3). The gauge (HUiHudPowerGuage, lyt_HudPowerGuage01: the player's armor and
 // the vehicle's durability, top left) is one layout; its root node Guage_Root is the HUD object's +0x788 (the HUiHud base's
 // 0x816080 looks it up by that name), and a layout node's +0x1F8 is its shown flag (the node's constructor 0x7E999C sets
 // it 1; the stock weapon gauge's layout hides its panels by writing it 0, 0x832348). stockgauge.cpp holds the root's flag

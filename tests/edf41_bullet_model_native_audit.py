@@ -1,4 +1,4 @@
-"""EDF.dll facts src/edf41_bullet_model_logic.h relies on (docs/plugin-bullet-model-re.md).
+"""EDF.dll facts src/edf41_bullet_model_logic.h relies on (docs/re/plugin-bullet-model-re.md).
 
     python tests/edf41_bullet_model_native_audit.py <EDF.dll>     (exit 77: no supported EDF.dll given)
 

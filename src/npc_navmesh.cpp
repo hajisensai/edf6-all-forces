@@ -1,4 +1,4 @@
-// The soldiers walk the stock navmesh through their own navigation agent (docs/npc-navmesh-re.md). Each human has an
+// The soldiers walk the stock navmesh through their own navigation agent (docs/re/npc-navmesh-re.md). Each human has an
 // ai::Character at h+0x850 that the AI world steps every frame (0xE7C80): given a goal (0xE65A0) it finds a navmesh path
 // and steers along it (+0x150), and with flag 0x80 it keeps the path's corners (0xE7990: +0x290 / +0x2A0). The stock
 // soldier gives it its own goal every frame (MoveAndLook 0x5A2C6E, the route state 0x584F6D) and turns from walls by

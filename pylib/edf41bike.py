@@ -72,7 +72,7 @@ def car_drive(block41: object) -> list[float]:
 
 
 # The rider's pose per seat: the seat locator's MAB Animation, played by name on the rider's own CAS (HumanBase
-# 0x57AE8E -> 0x116C2D0, docs/all-classes-ride-re.md §3). The driver straddles the bike as on EDF6's own motorbike
+# 0x57AE8E -> 0x116C2D0, docs/re/all-classes-ride-re.md §3). The driver straddles the bike as on EDF6's own motorbike
 # (V503 Freed's seat: vehicle503_bike_driver, in the Ranger's and the Air Raider's CAS, the classes 4.1's driver seat
 # admits, mask 9); until 2026-10-25 it sat on the bench pose vehicle_striker_rear, legs forward through the tank and no
 # hands on the bars (feedback 「4.1摩托SDL1会出现驾驶姿势问题」). A class without the bike pose (Wing Diver, Fencer:
@@ -338,7 +338,7 @@ def joints(physics: bytes) -> list[tuple[str, str]]:
 
 def pinned(members: dict, physics: bytes) -> list[tuple[str, str]]:
     """The constraints that join a keyframed proxy to a dynamic one once CarBase has set the modes: what held the 408 in
-    the air (docs/edf41-bike-re.md 「悬空」). CarBase resets every proxy to dynamic mode 4 (0x6E40B0) and adds every
+    the air (docs/re/edf41-bike-re.md 「悬空」). CarBase resets every proxy to dynamic mode 4 (0x6E40B0) and adds every
     constraint between two bodies in the world (0x6E4A70), then walks car_base_simulation_node: a row value 1 makes that
     proxy keyframed (0x66428F -> 0x6ED480 mode 2: motion type 1, kept in the world) and leaves its constraint; a row value
     0 (0x6642A2 -> 0x6E94E0 -> 0x6E96C0, recursive) removes the constraint to its parent (0x6E9725 -> 0x6EC840) and takes
@@ -472,7 +472,7 @@ def build(games, root: str) -> dict[str, bytes]:
     # CarBase first resets ALL proxies to mode 4 (6E40B0); a row value 0 takes the proxy out of the world and removes
     # its constraint to the body (6E94E0 -> 6E96C0), as for the wheels and the stock V603's spinning radars. The gun was
     # row 1 (mode 2, keyframed) until 2026-10-21: still joined to the body by its ragdoll constraint it held the
-    # dynamic chassis where it was made, in the air (pinned(), docs/edf41-bike-re.md 「悬空」).
+    # dynamic chassis where it was made, in the air (pinned(), docs/re/edf41-bike-re.md 「悬空」).
     members['car_base_simulation_node'] = [[n, 0] for n in WHEELS] + [['gun', 0]]
     wheel = members['car_base_wheel'][0]
     members['car_base_wheel'] = []
@@ -498,7 +498,7 @@ def build(games, root: str) -> dict[str, bytes]:
                                        copy.deepcopy(source['spotlight'][3])]]
     for key in ('game_object_camera_setting', 'game_object_durability', 'game_sound', 'vehicle_damage_effect'):
         members[key] = copy.deepcopy(source[key])
-    # [4] is the seat's class mask (docs/all-classes-ride-re.md §1): 4.1's own, as EDF6's bikes (V503 / V613: 9) —
+    # [4] is the seat's class mask (docs/re/all-classes-ride-re.md §1): 4.1's own, as EDF6's bikes (V503 / V613: 9) —
     # the driver Ranger and Air Raider, whose CAS have the bike pose; AllClassesRide widens it at run time.
     members['vehicle_riding_position'] = [
         [*copy.deepcopy(seats41[0][:3]), '512_KEITRUCK_DRIVER', masks[0], 5.0, 0],

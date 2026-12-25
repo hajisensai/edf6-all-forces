@@ -9,7 +9,7 @@
 
 namespace crew {
 // The hull (the SGO's rigid box, testrange/gen.py 'edf6tr_sub_carrier_mission' rigid: centre (0, 178.08, -7.58),
-// half sizes (121, 15, 832), body frame): its top, the main deck the model has at y≈193 (docs/subcarrier-re.md
+// half sizes (121, 15, 832), body frame): its top, the main deck the model has at y≈193 (docs/re/subcarrier-re.md
 // §1.1), is kSubDeckTop over the origin.
 constexpr float kSubBoxCentreY=178.08f,kSubBoxHalfY=15.0f,kSubBoxCentreZ=-7.58f,kSubBoxHalfX=121.0f,kSubBoxHalfZ=832.0f;
 constexpr float kSubDeckTop=kSubBoxCentreY+kSubBoxHalfY;
@@ -49,7 +49,7 @@ namespace crew {
 void ResetSubs() noexcept;        // subcarrier.cpp
 bool SubBodyStep(unsigned char* v,float* lin,float* ang) noexcept;        // subcarrier.cpp
 
-// subcarrier.cpp: the submarine carrier (潜水母艦, docs/subcarrier-re.md), a 506 body from EDF6VC_SUB_CARRIER.SGO
+// subcarrier.cpp: the submarine carrier (潜水母艦, docs/re/subcarrier-re.md), a 506 body from EDF6VC_SUB_CARRIER.SGO
 // (tools/make_sub.py) driven by the plugin: it sits surfaced, follows the player at a ship's pace, turns its bow
 // on the nearest enemy, fires its turret guns and homing missiles, reloads aboard; its HP shows as a follower gauge.
 bool IsSub(const void* vehicle) noexcept;         // a 506 body with the carrier's mark

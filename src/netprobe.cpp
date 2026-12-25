@@ -1,4 +1,4 @@
-// The online probe (Debug=1 only; docs/online-re.md): for a two-machine test of the multi-crew gunship, once a
+// The online probe (Debug=1 only; docs/re/online-re.md): for a two-machine test of the multi-crew gunship, once a
 // second per helicopter-class vehicle (506 / 409 / 410 / base: the plugin's jets and gunship are 506 bodies) while a
 // session is on, which machine runs it and how its pose replication stands. Nothing is written.
 //   online   0x7748F0: a session is on (its member table has us); offline the probe says nothing
@@ -14,8 +14,8 @@
 //            weight (+0x1D70, 0.07 per frame, ramping to 1.0 after 15 frames), settled (+0x1D74), and how far the
 //            body is from the last received / sent position (+0x1D60)
 //   tx       the pose's send throttle (+0x1D80: countdown, interval, min, max frames; +0x1D90 the fast flag),
-//            the send rate statics could not find (docs/online-re.md section 4)
-// The ground vehicles (CarBase / TankBase: main slot 51 0x672AD0, docs/online-re.md section 4.6) get the same row as
+//            the send rate statics could not find (docs/re/online-re.md section 4)
+// The ground vehicles (CarBase / TankBase: main slot 51 0x672AD0, docs/re/online-re.md section 4.6) get the same row as
 // `NET ground`: auth / op / reg as above, ai = veh+0x1A bit 8 (the native AI list: the writer then sends no velocity),
 // seat0 = seat 0 rider's net word (-1 none), rx = how far the body is from the last received position (+0x2630) and
 // its settled flags (+0x2650 position, +0x2651 rotation; set once corrected, cleared by each packet), stale = slot 51's
@@ -222,7 +222,7 @@ void NetProbe(unsigned char* v) noexcept {
     }
     if(!checked) {
         checked=SigsMatch() ? 1 : -1;
-        if(checked<0)Log("NET probe off: the session functions do not match docs/online-re.md");
+        if(checked<0)Log("NET probe off: the session functions do not match docs/re/online-re.md");
     }
     if(checked<0)return;
     const bool due=Due(v,GetTickCount64());

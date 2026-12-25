@@ -1,4 +1,4 @@
-"""The world map's data (docs/plan-2026-11-10-worldmap.md §3): pylib/worldmap.py places, worldmap/missions.json,
+"""The world map's data (docs/plans/plan-2026-11-10-worldmap.md §3): pylib/worldmap.py places, worldmap/missions.json,
 src/worldmap.inc, tools/worldmap_basemap.py's sources and pyramid layout. With the game (EDF6 Root.cpk) also that the committed mission table is
 what tools/make_worldmap.py reads today."""
 from __future__ import annotations

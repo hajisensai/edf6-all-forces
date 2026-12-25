@@ -1,4 +1,4 @@
-// The Sazabi's sounds (sazabi_sound.h; docs/sound-re.md §10). sazabi.cpp says what sounds and where; this file hears it
+// The Sazabi's sounds (sazabi_sound.h; docs/re/sound-re.md §10). sazabi.cpp says what sounds and where; this file hears it
 // from the camera exactly as the ground vehicles' sounds are heard (vehsound.cpp): SoundAt's ears, distance and Doppler,
 // vmix::Falloff, the air's dulling to vmix::kFarAt, the game's master x effect volume and the pause's silence (jetaudio.cpp
 // Beat), the clips made in vsynth.h or the player's <dll name>_veh_sazabi_<name>.wav (jetaudio.cpp kClipName). The ini's

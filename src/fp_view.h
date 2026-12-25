@@ -1,4 +1,4 @@
-// The first person's arithmetic (firstperson.cpp; RE docs/fp-render-re.md §6, docs/fp-soldier-re.md §2.1), no game
+// The first person's arithmetic (firstperson.cpp; RE docs/re/fp-render-re.md §6, docs/re/fp-soldier-re.md §2.1), no game
 // state: tools/fp_view_check.cpp runs it offline.
 // Matrices are the game's: 16 floats, rows right, up, forward, position (a point p maps to p·M, row vectors).
 //  - The view transform T (the viewmodel): a bone's draw pose P (world) shown in front of the camera is P·T with
@@ -208,7 +208,7 @@ inline bool AnchoredTransform(const M4& weapon,const M4& camera,const float* gri
     return true;
 }
 
-// --- A shot's kick on the viewmodel (docs/fp-render-re.md §5.1) ---
+// --- A shot's kick on the viewmodel (docs/re/fp-render-re.md §5.1) ---
 // The firearm anchor above puts the weapon root at the grip every frame. The third person's firing motion is the arms'
 // animation, which 0x68FD00 copies onto the weapon root each frame (§4.1), so that anchor cancelled it whole (the user,
 // 2026-10-31: the rifle's muzzle never rose, the rocket launcher did not move). Around a shot the anchor is instead the
@@ -293,7 +293,7 @@ inline bool NativeView(const M4& camera,M4* out) noexcept {
     *out=inverse;return true;
 }
 
-// --- A weapon's size, in its own frame (docs/fp-render-re.md §17) ---
+// --- A weapon's size, in its own frame (docs/re/fp-render-re.md §17) ---
 // A skeleton instance keeps each bone's bounds in its bone record: a flag (+0x09), half sizes along the bone's own
 // axes (+0xF0, at least 0.001) and a centre in the bone's frame (+0x100). The model's Umbra box (instance +0x70 =
 // model+0x110) made of them by 0x11005E0 is, for a model of several meshes or a skinned one (every Ranger rifle and
@@ -499,7 +499,7 @@ inline bool ArmChain(const float* s0,const float* e0,const float* wrist,const fl
     return ArmChainTo(s0,e0,wrist,wrist,shoulderWant,pole,upperMove,foreMove);
 }
 
-// --- The free (support) hand's arm (docs/fp-render-re.md §17.4) ---
+// --- The free (support) hand's arm (docs/re/fp-render-re.md §17.4) ---
 // The view's frustum: the camera's axes in the world (right on screen, up, ahead), its eye, the projection's x and y
 // scales (1/tan of the half angles) and its near clip.
 struct Frustum { float right[3],up[3],ahead[3],eye[3],xs,ys,nearClip; };

@@ -4,7 +4,7 @@
 // moves while loading) into the next mission, whose objects may sit at the same addresses.
 // The preload is hooked here, not in the test-range loadout (loadout.cpp), so the mission's start (and with
 // it the jets', the carrier's and the laser's preloads) does not hang on the loadout's own checks: the
-// loadout only wraps the call when it is on (LoadoutPreload). Layout: docs/loadout-re.md.
+// loadout only wraps the call when it is on (LoadoutPreload). Layout: docs/re/loadout-re.md.
 #include "crash_dump.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
@@ -81,7 +81,7 @@ const unsigned char kSessionSig[]={0x48,0x89,0x5C,0x24,0x10,0x48,0x89,0x6C,0x24,
 PlayerPreloadFn preloadOrig=nullptr,sessionOrig=nullptr;
 
 // The script's MissionSync_Begin (AngelScript "int MissionSync_Begin(int)", its binding 0x7920E0: 0x78E9A0(edx)), the
-// first thing MAINSCRIPT's PlayMission_Common does online (docs/loadout-re.md: MissionSync("Sync") packs this machine's
+// first thing MAINSCRIPT's PlayMission_Common does online (docs/re/loadout-re.md: MissionSync("Sync") packs this machine's
 // member record from GS, the record the others create this machine's player from). Every machine, host and guests,
 // runs it before the load. Here, before the record is packed (2026-10-20 review of #218 / #226 / #222):
 //   - the EDF4.1 outfit's colours put into the block the record reads (outfit41.cpp), not left to the room's 0.5 s tick;
@@ -115,7 +115,7 @@ std::uintptr_t __fastcall SessionPreloadHook(std::uintptr_t a,std::uintptr_t b,s
     return result;
 }
 
-// The scene's end (docs/mission-cycle-re.md §1.1): the script's FreeResourceGroup(int) (0x70E330) releases a resource group
+// The scene's end (docs/re/mission-cycle-re.md §1.1): the script's FreeResourceGroup(int) (0x70E330) releases a resource group
 // through 0x7A2EE0(resource manager, group) at 0x70E35E, unless the thread context's vt+0x1A8 says no. Group 2 is the
 // scene's, released after Mission() returns (clear, withdraw, failure) and by InitializeAll (back to the title); a RETRY
 // keeps it and goes on to the preload (MissionStart). After it no scene traversal runs until the next mission's, so the

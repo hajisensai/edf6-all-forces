@@ -1,4 +1,4 @@
-// Every lock-on weapon's lock (src/lockon.h). Docs: docs/stores-re.md §7, docs/lockon-re.md. All addresses are RVAs into
+// Every lock-on weapon's lock (src/lockon.h). Docs: docs/re/stores-re.md §7, docs/re/lockon-re.md. All addresses are RVAs into
 // EDF.dll TimeDateStamp 0x678CCB46.
 //  - The weapon's lock: the list of locks (MSVC std::list: head at +0xC60, its count +0xC68; a node +0 next, +0x10 the
 //    entry, +0x18 its control block, +0x20 its hold timer), the lock in progress (+0xC70 entry, +0xC78 control block,
@@ -16,7 +16,7 @@
 //    mov [rsp+10],rdx; push rbx; push r15; sub rsp,48: no rip-relative) into a trampoline.
 //  - Who holds it: weapon +0x120 is its owner: a soldier (one of the four classes' vtables) whose own weapon it is
 //    (IsPlayer), or a vehicle, one of whose seats has it among its holders (seat +0xC8, count +0xD8, the weapon at
-//    holder +0x10) with the player in it (docs/lockon-re.md §5).
+//    holder +0x10) with the player in it (docs/re/lockon-re.md §5).
 #include "lockon.h"
 #include "soldier_factory.h"
 #include "edf_layout.h"

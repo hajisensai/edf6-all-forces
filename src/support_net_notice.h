@@ -1,4 +1,4 @@
-// The player's notice of an online channel that does not come up (docs/support-network.md 「玩家提示」): pure, no game
+// The player's notice of an online channel that does not come up (docs/notes/support-network.md 「玩家提示」): pure, no game
 // (tests/support_net_runtime_test.cpp drives it through support_net.cpp). Until 2026-12-15 only the log said why
 // ("SUPPORT NET transport: EDF6Coop extension room not ready"): the map's support, the Q marks, the commands and every
 // other online feature just did nothing, and the player could not tell which machine lacked what.

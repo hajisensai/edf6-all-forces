@@ -1,5 +1,5 @@
 // What the game itself puts into the scene's two Havok worlds once they are built, read back from the worlds
-// (docs/bigworld-re.md §5): no Windows, no game (tests/world_fit_test.cpp).
+// (docs/re/bigworld-re.md §5): no Windows, no game (tests/world_fit_test.cpp).
 //
 // The scene's reset 0x1193400 builds both worlds (0x11AD340) and then calls its listeners; the application's 0x704F20 is one of
 // them, and only it, once a reset, puts in

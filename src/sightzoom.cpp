@@ -1,4 +1,4 @@
-// The vehicle sight's magnification (src/sightzoom.h; docs/zoom-re.md): the toggle, kept per seat the player sits at
+// The vehicle sight's magnification (src/sightzoom.h; docs/re/zoom-re.md): the toggle, kept per seat the player sits at
 // (SightZoomFrame, from the seat's own frame: a stock vehicle's input, the gunship gunner's GunnerFrame), and the
 // camera: the player's CharacterGhostCamera step is chained after the native view. A model-authored optic bone
 // supplies the actual eye, the selected weapon supplies its bore direction, and native LookTo builds cam+0x220.
@@ -54,11 +54,11 @@ constexpr std::size_t kCamStepSlot=4,kCamTargetRef=0x350,kCamTarget=0x360,kCamFo
 constexpr unsigned kFovWrite=0xF8906;
 const unsigned char kFovWriteCode[]={0xF3,0x0F,0x10,0x05,0x12,0xD1,0x66,0x01,0xF3,0x0F,0x5E,0x87,0x10,0x04,0x00,0x00,0xF3,0x0F,0x11,0x47,0x24};
 const unsigned char kCamStepCode[]={0x48,0x89,0x5C,0x24,0x18,0x55,0x56,0x57,0x41,0x56,0x41,0x57,0x48,0x81,0xEC,0x90};
-// The seat's input (docs/stores-re.md §4): 1 = a pad (0 keyboard and mouse), the pad's button bits.
+// The seat's input (docs/re/stores-re.md §4): 1 = a pad (0 keyboard and mouse), the pad's button bits.
 constexpr std::size_t kSeatPad=0x2B0,kSeatButtons=0x2E8;
 constexpr std::uint16_t kDpadUp=0x0001,kDpadDown=0x0002;   // XInput's wButtons (XINPUT_GAMEPAD_DPAD_*)
 constexpr std::size_t kCamMatrix=0x220;
-// The seat aim's params {brake, accel, top} (docs/nix-re.md §3, stab.cpp kAimParams): top, rad/frame, at +8.
+// The seat aim's params {brake, accel, top} (docs/re/nix-re.md §3, stab.cpp kAimParams): top, rad/frame, at +8.
 constexpr std::size_t kAimParams=0x90,kAimNetwork=0xC0;   // +0xC0 non-zero: the network gives this aim its input
 constexpr unsigned kLookTo=0x4E220;
 const unsigned char kLookToCode[]={0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x81,0xEC,0x90,0x00,0x00,0x00,0x0F,0x10,0x0A};
@@ -296,7 +296,7 @@ bool InstallSightZoom() noexcept {
     if(installed)return true;
     if(!Matches(kCamStep,kCamStepCode,sizeof(kCamStepCode)) || !Matches(kFovWrite,kFovWriteCode,sizeof(kFovWriteCode)) ||
        !Matches(kLookTo,kLookToCode,sizeof(kLookToCode))) {
-        Log("SIGHTZOOM the camera's field of view is not set where docs/zoom-re.md has it: no sight zoom");
+        Log("SIGHTZOOM the camera's field of view is not set where docs/re/zoom-re.md has it: no sight zoom");
         return false;
     }
     auto slot=reinterpret_cast<void**>(image+kCamVtable)+kCamStepSlot;
@@ -449,7 +449,7 @@ void SightLayStep(unsigned char* aim,float before) noexcept {
     const Cue c=Snapshot();
     if(aim!=c.aim)return;   // every seat aim in the world comes here: only the player's magnified sight's is laid
     __try {
-        if(At<unsigned char>(aim,kAimNetwork)!=0)return;   // the network steps this aim (docs/nix-re.md §3): not ours
+        if(At<unsigned char>(aim,kAimNetwork)!=0)return;   // the network steps this aim (docs/re/nix-re.md §3): not ours
         Capability live{};
         const bool sighted=Up(c) && Current(c,&live) && live.mounted;
         AcquireSRWLockShared(&cueLock);

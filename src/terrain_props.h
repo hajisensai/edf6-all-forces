@@ -1,5 +1,5 @@
 // The props a crater takes (DESTRUCT v12 props, terraindig::Taken): the map's decorative rocks and the models the FMBs
-// grow, removed through the game's own destruction (terrain_props.cpp, docs/terrain-props-re.md). Game thread only,
+// grow, removed through the game's own destruction (terrain_props.cpp, docs/re/terrain-props-re.md). Game thread only,
 // outside the physics step; what is removed is f(map, events), the same on every machine of a room.
 #pragma once
 #include <cstdint>

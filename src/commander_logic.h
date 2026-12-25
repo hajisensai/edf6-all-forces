@@ -1,5 +1,5 @@
 // The commander mode's decisions, pure (no Windows, no game: tests/commander_logic_test.cpp). commander.cpp feeds them the
-// player's loadout, the friendly NPC soldiers it counts and the clock (docs/feature-2026-11-21-commander-mode.md).
+// player's loadout, the friendly NPC soldiers it counts and the clock (docs/plans/feature-2026-11-21-commander-mode.md).
 #pragma once
 #include "npc_tier.h"
 #include "support_call.h"
@@ -10,7 +10,7 @@ namespace crew::commander {
 // mission crews' 1023, above every map entry. Its plan is one soldier at the requester's player (commander.cpp).
 inline constexpr std::uint32_t kCatalog=1020;
 
-// GameStatus classes (docs/loadout-re.md): 0 Ranger, 1 Wing Diver, 2 Air Raider, 3 Fencer.
+// GameStatus classes (docs/re/loadout-re.md): 0 Ranger, 1 Wing Diver, 2 Air Raider, 3 Fencer.
 inline constexpr int kRanger=0,kWingDiver=1,kAirRaider=2,kFencer=3;
 // The soldier kinds (support_call.h) a class's NPC may be, its default first. The X-Morph infantry is no player's class.
 // An Air Raider's NPC is the Air Raider kind (support_call.h airRaider: the Engineer body the installer writes, its own

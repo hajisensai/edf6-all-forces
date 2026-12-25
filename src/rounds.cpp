@@ -1,4 +1,4 @@
-// A vehicle weapon's round as the game will fly it, read off the live weapon (vhud.h, rounds.h; docs/hud-re.md §7). The
+// A vehicle weapon's round as the game will fly it, read off the live weapon (vhud.h, rounds.h; docs/re/hud-re.md §7). The
 // user, 2026-10-06: "the rockets' point is worked out along a straight line: it is off from where they land; fix it".
 //  - The round's class: the weapon's AmmoClass factory (weapon+0x7F8, filled at 0x68D4D0 / 0x68D53A) is a Factory@<class>
 //    object; its vtable names the class (the RTTI is checked at load: kClasses).

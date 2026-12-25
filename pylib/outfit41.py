@@ -1,4 +1,4 @@
-"""EDF4.1's player soldiers as extra EDF6 outfits: one retargeting pipeline for every class (docs/edf41-outfits.md).
+"""EDF4.1's player soldiers as extra EDF6 outfits: one retargeting pipeline for every class (docs/notes/edf41-outfits.md).
 
 An EDF6 player model is played by its class's EDF6 CAS (EDF6ArmySoldier.cas, EDF6Engineer.cas, ...), whose clips store
 each bone's local transform (pylib/cas_pose.py), so a 4.1 mesh cannot keep 4.1's skeleton: its bones point another way

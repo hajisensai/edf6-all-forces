@@ -1,6 +1,6 @@
 #pragma once
-// The plugin screens' shared top / bottom bars and the stock frame's hiding (src/ui_chrome.h; docs/plan-2026-11-28-
-// armory-redesign.md §2 「外框重做」, docs/worldmap-select-re.md §11.3). Pure: no D3D, no game memory, so the offline test
+// The plugin screens' shared top / bottom bars and the stock frame's hiding (src/ui_chrome.h; docs/plans/plan-2026-11-28-
+// armory-redesign.md §2 「外框重做」, docs/re/worldmap-select-re.md §11.3). Pure: no D3D, no game memory, so the offline test
 // (tests/ui_chrome_logic_test.cpp) checks the geometry and the hiding rule. Design space 1920 x 1080 (the stock UI's).
 #include <cstdint>
 #include "ui_skin_logic.h"
@@ -158,7 +158,7 @@ inline int LayOutBottom(const Key* keys,const Measured* measured,int n,Placed* o
     return count;
 }
 
-// ---- the stock frame's hiding (HUiMainFrame, docs/worldmap-select-re.md §11.3) -------------------------------------
+// ---- the stock frame's hiding (HUiMainFrame, docs/re/worldmap-select-re.md §11.3) -------------------------------------
 // The frame is drawn once a frame (one object: MAINSCRIPT HQMain's g_main_frame). A plugin screen that painted the
 // whole screen marks the frame's next draw as hidden; that draw is the one of this frame when the frame is drawn after
 // the plugin screen, of the next frame when before (at most one frame late either way, and nothing hidden once the

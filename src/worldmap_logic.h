@@ -1,4 +1,4 @@
-// The world map mission select (docs/plan-2026-11-10-worldmap.md; test site #46): pure logic, no game memory, so it is
+// The world map mission select (docs/plans/plan-2026-11-10-worldmap.md; test site #46): pure logic, no game memory, so it is
 // checked offline (tests/worldmap_test.cpp). The data (src/worldmap.inc, tools/gen_worldmap.py): every mission key ->
 // one real place (pylib/worldmap.py: the map the mission loads -> a real location of that kind).
 //  - The base map is equirectangular (NASA Blue Marble, tools/worldmap_basemap.py): a place's (u, v) is linear in its
@@ -103,7 +103,7 @@ struct View {
     float zoom=1.f;          // map widths across the screen: 1 the whole world, more nearer
 };
 // The layout the map is drawn on (1920 x 1080 design units, src/hudscale.h); `px`: the width it is drawn at in real
-// pixels (the viewport, docs/worldmap-select-re.md §6), 0 when not known yet (then taken as `w`). Only the sharpness
+// pixels (the viewport, docs/re/worldmap-select-re.md §6), 0 when not known yet (then taken as `w`). Only the sharpness
 // (MostZoom, LevelFor) depends on it: positions are in design units.
 struct Screen { float w; float h; float px=0.f; };
 inline float PixelWidth(const Screen& s) noexcept { return s.px>0.f ? s.px : s.w; }
@@ -250,7 +250,7 @@ inline int Pick(const Pixel* p,int n,Pixel at,float radius) noexcept {
 }
 
 // --- Which rows show, which routes ---
-// The stock select builds one entry per row with a state (docs/mission-list-re.md, 0x8A1530: 0 cleared, 1 open, 2 open
+// The stock select builds one entry per row with a state (docs/re/mission-list-re.md, 0x8A1530: 0 cleared, 1 open, 2 open
 // branch, 3 shown locked, 4 hidden). The map shows 0..3 and routes from `from` (the current mission) to each of its
 // successors (MISSIONLIST field 3) that is open (1 / 2), or with `openOnly` false that is shown at all (0..3: the
 // select's draw; in a linear run the current mission is the newest open one, so its successors are still locked and
@@ -499,7 +499,7 @@ inline constexpr float kPinRadius=13.f;
 // marker: a group (a place's missions, and places too near to tell apart: Tokyo's are a few px apart even at the deepest
 // zoom) laid out on a golden-angle spiral round its centre in screen pixels, each mission on the free slot nearest its
 // own place, groups whose spirals would touch laid out as one. A gathered marker also opens its list (the stacked list
-// below: its missions as rows beside it, docs/worldmap-select-re.md §12.4); zooming in still splits it.
+// below: its missions as rows beside it, docs/re/worldmap-select-re.md §12.4); zooming in still splits it.
 inline constexpr float kGatherGap=44.f;    // gathered markers' centres nearer than this: one marker
 inline constexpr float kSpreadStep=16.f;   // spiral slot k at kSpreadStep * sqrt(k + 0.5) px from the centre
 inline constexpr float kSpreadPin=11.f;    // a spread marker's radius with its border
@@ -632,7 +632,7 @@ inline bool RouteClear(Pixel a,Pixel b,float radius,float* cut) noexcept {
     return true;
 }
 
-// --- The stacked list: a gathered marker's missions as rows beside it (src/worldmap.cpp Stack; docs/worldmap-select-re.md §12.4) ---
+// --- The stacked list: a gathered marker's missions as rows beside it (src/worldmap.cpp Stack; docs/re/worldmap-select-re.md §12.4) ---
 // Opened on a gathered marker (a click, Space / L3 on the cursor's), it lists the group's missions in StackEntries'
 // order in the stock window skin, beside the marker: to its right, else left, below, above, kept inside the map area
 // and never over the marker it belongs to nor the chosen one (StackPlace). Its rows are the cursor's own: a row picked
@@ -730,12 +730,12 @@ inline int LaunchPreset(int remembered,int current,int count) noexcept {
     if(remembered>=0 && remembered<count)return remembered;
     return current>=0 && current<count ? current : -1;
 }
-// --- Who is on screen while the select's windows slide (worldmap.cpp DrawHook; docs/worldmap-select-re.md §11) ---
+// --- Who is on screen while the select's windows slide (worldmap.cpp DrawHook; docs/re/worldmap-select-re.md §11) ---
 // The stock select opens and closes by sliding its layout 0.3 s (transition_slide, read through its transform 0x7F9E90
 // at each draw). Its windows move with it; the new screen does not, and covers all of what the stock draw put on screen
 // (moving or at rest); the motion only tells when 整备 waiting under a closing select is drawn. One translation per draw
 // and the seconds since the last draw: entering until it has stayed put kRestFor seconds (two draws at 60 Hz: the rule
-// the stock frame rate had; by time, not by draws, so frames above 60 Hz, docs/unlimited-fps-re.md, neither call a
+// the stock frame rate had; by time, not by draws, so frames above 60 Hz, docs/re/unlimited-fps-re.md, neither call a
 // slide's slow end at rest early nor a slide updated per tick at rest between its ticks), leaving once it moves after
 // that. Put means moving under kRestSpeed (0.01 a draw at 60 Hz). An unreadable transform counts as at rest (nothing
 // known to move).

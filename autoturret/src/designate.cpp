@@ -3,7 +3,7 @@
 // seat; the driver's seat of a gunner-seat tank too, whose gunners then fight the lock):
 //  - Auto-aim, one way (the user, 2026-10-25: "这个自动瞄准是不是多余了一个版本，删掉一个"). The switchable lead-circle
 //    mode (ini AimMode / AimModeKey / AimModeButton: the turret the player's, a circle drawn where to put the gun's line)
-//    is gone: the stock vehicle HUD's own lead mark (EDF6VehicleCrew, docs/hud-re.md §7.3) shows that for the gun the
+//    is gone: the stock vehicle HUD's own lead mark (EDF6VehicleCrew, docs/re/hud-re.md §7.3) shows that for the gun the
 //    player aims, and under EDF6VehicleCrew's turret camera the turret already follows the view; the toggle only put
 //    "auto-aim on" and "[key] auto-aim off" on one HUD. The turret aims itself (no turret camera) or goes onto the lock.
 //  - Off by default (the user, 2026-10-25: "怎么自动开启自动瞄准了，而且也没啥提示欸……自动瞄准不要开启，开启以后应该有被

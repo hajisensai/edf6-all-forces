@@ -1,4 +1,4 @@
-// EDF4.1's maps with 4.1's matte leaves (src/edf41_leaf.h says which shader and why; docs/edf41-leaf-shade.md).
+// EDF4.1's maps with 4.1's matte leaves (src/edf41_leaf.h says which shader and why; docs/notes/edf41-leaf-shade.md).
 //
 // The programs belong to the MapMgr, made anew for every mission (0x1146C2 in its constructor): *(MapMgr+0x38) is the map's draw
 // utility, +0xA0 the device wrapper the game made the programs with, +0xA8 their owner, whose +8 is the context the shaders are made in

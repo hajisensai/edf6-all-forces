@@ -1,5 +1,5 @@
 // The scoped weapons' spread for the player's own rounds: scope_spread.h (the rule: scope_spread_logic.h; the reading:
-// docs/scope-accuracy-re.md; why: docs/feedback-2026-11-21-scope-accuracy.md).
+// docs/re/scope-accuracy-re.md; why: docs/feedback/feedback-2026-11-21-scope-accuracy.md).
 #include "scope_spread.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
@@ -17,7 +17,7 @@ namespace {
 //    (the weapon made and appended to human+0x1950, its count +0x1960). esi is not written between: the row at the call.
 //    NPCs make theirs through 0x5944A9 (support_soldier.cpp), never here.
 //  - the weapon table: GameStatus (EDF+0x20B2890) +0x130, its rows at +0x188 (null: none yet); RowCount 0xE23F0,
-//    GetRow 0xE1CF0(table, out row, id), the row's category at +0x10 (docs/loadout-re.md §8.1).
+//    GetRow 0xE1CF0(table, out row, id), the row's category at +0x10 (docs/re/loadout-re.md §8.1).
 //  - every round's cone (0x691560, from the shot entry 0x696FD0 only): 0x691AFA movss xmm3,[rdi+0xE14];
 //    0x691B02 mulss xmm3,[rdi+0x378] (FireAccuracy), the polar angle's upper bound for 0x4E820.
 constexpr unsigned kMakeCtx=0x5A4479,kMakeSite=0x5A4484,kMakeWeapon=0x58F360,kConeRead=0x691AFA;

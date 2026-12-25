@@ -1,4 +1,4 @@
-// The jets' stores (stores.h, docs/stores-re.md). All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
+// The jets' stores (stores.h, docs/re/stores-re.md). All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 //  - The 506 builds its weapons in slot 46 (0x61B770) for exactly four holders (`cmp ebx,4` at 0x61B85F; one
 //    SetWeaponObject 0x633330 a holder, no bound check): a jet's fifth store and on had no weapon. The loop's end is
 //    redirected to a cave that compares with the vehicle's holder count (veh +0x648, vehicle_weapon_setting's rows,
@@ -36,7 +36,7 @@ const unsigned char kBuildSig[]={0x48,0x89,0x5C,0x24,0x18,0x55,0x56,0x57,0x41,0x
 const unsigned char kSetWeaponSig[]={0x40,0x55,0x53,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57};          // 0x633330
 bool storesOk=false;
 // The weapons' locks (their search order, the target cycle, reading them) are lockon.cpp's.
-// The HUD's lock marks (docs/stores-re.md §8): its two lock slots (0x1F0 bytes from HUD +0x720) each draw their weapon's
+// The HUD's lock marks (docs/re/stores-re.md §8): its two lock slots (0x1F0 bytes from HUD +0x720) each draw their weapon's
 // locks in 0xFA060(slot, ctx, camera): the snapshot of locked / fired-at marks (+0x1D0 vector, its count +0x1E8), the
 // lock in progress (+0x1B0) and the lock-range frame (+0x140), rebuilt every frame (0xFC620) from the weapon at slot
 // +0x90. For a store's weapon the plugin draws its own (hud.cpp LockMark): the detour clears what the slot would draw
@@ -159,7 +159,7 @@ void* BuildLoopCave() noexcept {
     return edf::AllocateNearCode(image+kLoopEnd,cave,sizeof(cave));
 }
 
-// The other stock classes' weapon builds (slot 46; docs/stock-payload-re.md §4): each calls SetWeaponObject for the
+// The other stock classes' weapon builds (slot 46; docs/re/stock-payload-re.md §4): each calls SetWeaponObject for the
 // holders its own weapons need (403 and the 503 a loop of three, 603 two written out, 404 six, 409 three, 402 / 505 /
 // 601 one), never past them; the Car's (the Grape) loops over the list and builds every entry itself. The stores the installer hangs on their requests (tools/make_stock_stores.py) are holders after those: the
 // hook lets the stock build run, then builds every holder still without a weapon from the same weapon list, as the

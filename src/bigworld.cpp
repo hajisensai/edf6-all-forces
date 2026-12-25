@@ -1,4 +1,4 @@
-// The physics world's size, by map (docs/bigworld-re.md, docs/streamworld-data.md §7):
+// The physics world's size, by map (docs/re/bigworld-re.md, docs/notes/streamworld-data.md §7):
 //  - the Havok world's broadphase box, hard coded +-3000 m (0x11AD340 loads it from the constant at 0x17BE0E0 at
 //    0x11AD395, for both worlds of every scene reset), is pointed at the plugin's own four floats (the disp32 of that
 //    movaps, 0x11AD398: the ctor takes the box from -v to +v an axis, x y z w). They hold the stock 3000, or ini BigWorld's; a
@@ -8,7 +8,7 @@
 //    bounds (+0x4F0 / +0x500) written anew (BigWorldForMap): the ctor's copy of the box is the only one, and every reader of
 //    it (0xE51FA7 the first of a step) takes it anew each step or query. Until 2026-12-23 both worlds were built again
 //    instead, by 0x11AD340 alone: without the group filter, the debris event and the contact modifiers the reset's listener
-//    0x704F20 had put into the ones before (world_fit_logic.h; docs/bigworld-re.md §5), so that on every streamed map
+//    0x704F20 had put into the ones before (world_fit_logic.h; docs/re/bigworld-re.md §5), so that on every streamed map
 //    everything met everything. A retry's reset builds them with the box the map left.
 //  - at a mission's first frame, on any map, what the game put into the worlds is read back from them (SayFit).
 //  - the map's collision pieces (Preload_Fmex, vtable 0x176BF88; slot 0 attaches their havok_Body at +0x1240,
@@ -56,7 +56,7 @@ float* boundsPage=nullptr;      // the four floats 0x11AD395 loads, null: the st
 // bodies +0x38, 0xB0 bytes each, flags +0x54 bits 0..1 a body in use; the count +0x40), made by 0x11AD340(owner, *0x20B30A0).
 constexpr std::size_t kSystem=0x20B2958,kOwners[2]={0x10,0x130},kOwnerWorld=0x58;
 // An hknpWorld's own bounds, four floats each, written by its ctor from the box (0xDA2A5C) and moved with it by a shift
-// (docs/streamworld-re.md §3.1); 0xE51FA7 hands them to a step's update of the bodies' boxes.
+// (docs/re/streamworld-re.md §3.1); 0xE51FA7 hands them to a step's update of the bodies' boxes.
 constexpr std::size_t kWorldLo=0x4F0,kWorldHi=0x500,kWorldBox=0xDA2A5C,kReadBox=0xE51FA7;
 const unsigned char kWorldBoxSig[]={0x0F,0x10,0x86,0x90,0x00,0x00,0x00,0x0F,0x11,0x83,0xF0,0x04,0x00,0x00,
                                     0x0F,0x10,0x8E,0xA0,0x00,0x00,0x00,0x0F,0x11,0x8B,0x00,0x05,0x00,0x00};
@@ -269,7 +269,7 @@ bool probed=false;
 int probeRow=0;   // the grid row the probe casts next
 }  // namespace
 
-// The move area (docs/map-edge-re.md §1): the map's own move_limit box (the test range +-999 m) clamps players, NPCs
+// The move area (docs/re/map-edge-re.md §1): the map's own move_limit box (the test range +-999 m) clamps players, NPCs
 // and vehicles; with the world raised (a streamed map, ini BigWorld) it is widened, once a mission when the probe runs, to the
 // world's bounds less kMoveMargin, its centre and height as the map set them (0x5AA5C0(manager, {centre, half})).
 constexpr std::size_t kMoveArea=0x20B2998,kMoveMin=0x10,kMoveMax=0x20;
@@ -286,7 +286,7 @@ bool MoveAreaBox(float* lo,float* hi) noexcept {
 }
 
 // The one way the plugin writes the box. The stock setter 0x5AA5C0 puts the box's bottom at -1000 m whatever it is asked
-// (docs/map-edge-re.md §1), and 0x5A9E50 throws a body under the bottom up to the box's top: a streamed map's ground lies
+// (docs/re/map-edge-re.md §1), and 0x5A9E50 throws a body under the bottom up to the box's top: a streamed map's ground lies
 // down to -2100 m, so the bottom asked for is written after it. A stock map's box has its -1000 already and keeps it.
 void SetMoveBox(unsigned char* m,const float* lo,const float* hi) noexcept {
     const float bottom=lo[1];   // lo may be the manager's own corner, which the setter writes

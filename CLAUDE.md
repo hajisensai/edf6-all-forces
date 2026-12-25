@@ -1,6 +1,6 @@
 # EDF 全军出击（edf6-all-forces）Agent 规则
 
-本文件只放每轮都要遵守的规则。项目介绍、安装说明见 [README.md](README.md)；展开的做法和背景见 [docs/agent-rules-detail.md](docs/agent-rules-detail.md)（下文写「见细则」的地方）。
+本文件只放每轮都要遵守的规则。项目介绍、安装说明见 [README.md](README.md)，功能手册见 [docs/manual/](docs/manual/README.md)；展开的做法和背景见 [docs/agent/agent-rules-detail.md](docs/agent/agent-rules-detail.md)（下文写「见细则」的地方）。
 
 ## 基本规则
 
@@ -25,13 +25,13 @@
 - `tools/`：安装链（`installer.py`、`build_release.py`）、生成器（`gen_calls.py` 等）、`*_check.cpp` 离线检查、`selftest.py`、`gamequeue.py`、`testhub.py`、`check.py`、`remote_check.py`（在 PVE 构建机上跑 check.py）。
 - `testrange/`：测试场启动器与 `run_test.py`。`tests/`：ctest 用例、`*_guard.py` 源码守卫、`tests/autopilot/`（测试专用插件 EDF6Autopilot，后台驱动游戏）。
 - `edf5port/`、`edf41port/`：EDF5 / EDF4.1 移植武器的登记表与资源。`edf5campaign/`：EDF5 战役任务文本。
-- `docs/`：逆向笔记（`*-re.md`）、`feedback-*`（用户原话）、`plan-*` / `feature-*`、`reviews/`。草稿放 `tmp/`（不入库），写完再挪进 `docs/`。
+- `docs/`（索引 [docs/README.md](docs/README.md)，根目录不放别的文件）：`manual/` 功能手册、`re/` 逆向笔记（`*-re.md`）、`notes/` 技术笔记、`plans/`（`plan-*` / `feature-*`）、`feedback/`（用户原话）、`reviews/`。功能说明和 ini 键写进 `manual/`，README 只留给玩家看的介绍，不往里堆细节。草稿放 `tmp/`（不入库），写完再挪进 `docs/`。
 - `testhub/`：测试站 https://edf6.fushi.moe（Cloudflare Worker + D1 + R2）。部署一律加 `--config wrangler.toml`；原版任务脚本只放测试站，不进公开仓库。
 
 ## 逆向
 
 - 静态逆向先查原版代码索引 `D:\APP\edf6-all-forces\vanilla-code`（入口 [README.md](../vanilla-code/README.md)；不在本仓库，本机独有）：`EDF.dll` / `EDF6.exe` 完整汇编、Ghidra 伪代码、`vanilla.sqlite`。在该目录运行 `python -B vanilla.py show|c|refs|notes|find|vtable <hex rva>`，再按需用 `tools/edfre.py` 手工反汇编。伪代码的类型和变量名是 Ghidra 猜的，结论以汇编为准。派做逆向的子代理时把这个索引告诉它。
-- 有新发现就向公开仓库 [hajisensai/edf6-vanilla-re](https://github.com/hajisensai/edf6-vanilla-re)（本机克隆 `D:\APP\edf6-vanilla-re`，主克隆留在 `main`，改动开分支或 worktree）提 PR，不只留在本仓库笔记里：函数名 → `shared/functions/<模块>.tsv`，全局变量 / vtable → `shared/data/`，结构体字段 → `shared/types/<类型>.tsv`，子系统笔记 → `shared/notes/*.md`。格式、命名、置信度、evidence 按它的 `CONTRIBUTING.zh-CN.md`，提交前跑 `python tools/lint_shared.py`。**禁止提交**汇编、伪代码、P-code、`.sqlite`、任务脚本正文和任何游戏文件内容，只写自己的结论；被 lint 拦下就改写，不绕过。本仓库的 `docs/*-re.md` 照常写。
+- 有新发现就向公开仓库 [hajisensai/edf6-vanilla-re](https://github.com/hajisensai/edf6-vanilla-re)（本机克隆 `D:\APP\edf6-vanilla-re`，主克隆留在 `main`，改动开分支或 worktree）提 PR，不只留在本仓库笔记里：函数名 → `shared/functions/<模块>.tsv`，全局变量 / vtable → `shared/data/`，结构体字段 → `shared/types/<类型>.tsv`，子系统笔记 → `shared/notes/*.md`。格式、命名、置信度、evidence 按它的 `CONTRIBUTING.zh-CN.md`，提交前跑 `python tools/lint_shared.py`。**禁止提交**汇编、伪代码、P-code、`.sqlite`、任务脚本正文和任何游戏文件内容，只写自己的结论；被 lint 拦下就改写，不绕过。本仓库的 `docs/re/` 照常写。
 
 ## 构建
 
@@ -64,7 +64,7 @@
 ## 测试站、反馈与合并
 
 - `tools/testhub.py`：`pull` 拉反馈、`reply` / `status` 回复与改状态、`case` 管测试用例、`decisions` 读写拍板台、`leftover` 登记 PR 遗留项、`publish ZIP --channel` 发包；认证用环境变量 `EDF6_TESTHUB_AUTH=user:password`。它只用标准库，会被打进安装器。
-- 合 PR、写更新说明前，对照 `docs/feedback-*` 里的用户原话核对意图，不要照抄 PR 标题。
+- 合 PR、写更新说明前，对照 `docs/feedback/` 里的用户原话核对意图，不要照抄 PR 标题。
 - **拍板台只放真正要用户定的**（[docs/agent/decision-board.md](docs/agent/decision-board.md)，网页 `/decisions`）：产品取向、玩法手感、要不要这个功能这类只有用户能定的，用 `python tools/testhub.py decisions add` 写成一条（ask 自洽、带建议）。**已经确定要做的、工程上有明确更优解的（先测再定、选更安全的实现）自己定，不进「待拍」**；拿不准时自己按建议做，在 PR 里写明取舍。按用户的决定做完 `decisions close`。
 - **PR 不留尾巴**：合并前，PR 描述里每一条「没做 / 未实测 / 后续 / 另开 PR / `- [ ]`」都要有去处——能在本 PR 做的就做完；做不了的（含只差实机或双机联机验收的）用 `python tools/testhub.py leftover "<逐条写要做什么、怎么验收>" --pr N` 登到拍板台（kind=leftover，直接进「待执行」，不让用户拍），把返回的事项 id 写回 PR 描述；用户明确否掉的注明原话出处。只写在 PR 描述里等于丢掉，审查时把没去处的条目当阻断项。
 - **开工先看拍板台**：动手或写计划前跑 `python tools/testhub.py decisions list`（默认列出等解释 + 待执行），按用户的决定做；和本次改动相关的遗留顺手做掉，做完 `decisions close ID "<哪个 PR>"`。玩家反馈仍用 `state` / `pull` 看，处理完 `reply` + `status`。实机验收类攒进下一次开游戏的同一批里跑。

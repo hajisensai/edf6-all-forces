@@ -5,7 +5,7 @@ Read only. Without the game only the source checks run. With it:
 - every SOLDIER_PRINT row is the code at its address, every SOLDIER_PATCH row's `from` is (and `to` has its length);
 - the three AssultSoldier vtables (0x17CDF28 94 slots, 0x17CE220 22, 0x17CE2D8 2) are the slot lists the clone is built from,
   each with a complete object locator before it (the clone copies it: the dynamic_cast at 0x5A4065 needs it);
-- the slot 83 (+0x298) calls the patches leave stock are the ones docs/newclass-re/inject.md §2 lists (no new one);
+- the slot 83 (+0x298) calls the patches leave stock are the ones docs/re/newclass/inject.md §2 lists (no new one);
 - the key config set index soldier+0xD40 is written by the class constructors only (AssultSoldier's writes 0)."""
 from __future__ import annotations
 
@@ -121,7 +121,7 @@ def audit(pe, img: bytes) -> None:
         if not decoded or a < end:
             a += 1
     check(not into, f'nothing jumps into a patched site: {[hex(x) for x in into]}')
-    # docs/newclass-re/inject.md §2: the 18 `call [reg+0x298]`, 14 of them SoldierBase slot 83.
+    # docs/re/newclass/inject.md §2: the 18 `call [reg+0x298]`, 14 of them SoldierBase slot 83.
     listed = {0x467ADD, 0x47E0D0, 0x65A514, 0x65A5D3, 0x1B5095, 0x222813, 0x59945C, 0x95F5EE, 0x5D9876, 0x5D9890,
               0x5D98AB, 0x5D98C6, 0x5DF7BC, 0x5DF7D1, 0x5DF7E7, 0x5DF7FD, 0x81F83E, 0x83107E}
     check(type_calls == listed, f'the slot 83 calls are the 18 reviewed: extra {sorted(hex(x) for x in type_calls - listed)}, '

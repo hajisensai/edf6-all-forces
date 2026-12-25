@@ -1,4 +1,4 @@
-// The Vehicler's V4..V9 at run time (docs/newclass-re/vehicler-v4v9-plan.md; the pure parts zw_unlock_logic.h and
+// The Vehicler's V4..V9 at run time (docs/re/newclass/vehicler-v4v9-plan.md; the pure parts zw_unlock_logic.h and
 // zw_heat_logic.h): the later vehicles' unlocks, V7's beam heat and V8's radiation zone. Module "vehicler gear"
 // (module_table.h).
 //

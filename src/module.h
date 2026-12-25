@@ -1,4 +1,4 @@
-// The module registry (docs/module-registry.md): every feature's install, mission reset, per-frame tick and per-vehicle
+// The module registry (docs/notes/module-registry.md): every feature's install, mission reset, per-frame tick and per-vehicle
 // step, listed once in src/modules.cpp as its module's entries, in phases (module_logic.h), each under the module's own
 // fault id. plugin.cpp's load, mission.cpp's mission start and crew.cpp's frame and vehicle hooks run the passes below
 // and list no feature themselves.
@@ -28,7 +28,7 @@ struct VehicleEntry { VehiclePhase phase; Id id; void (*run)(unsigned char* v,in
 
 void InstallAll(const LoadContext& context) noexcept;   // plugin.cpp EML6_Load, after the profile checks
 void ResetAll() noexcept;                                // mission.cpp MissionStart, before the mission's preloads (then ClearFaults)
-// The fault policy (module_logic.h FaultStreak, docs/module-registry.md): a module taken off mid-mission has its reset
+// The fault policy (module_logic.h FaultStreak, docs/notes/module-registry.md): a module taken off mid-mission has its reset
 // entries run at once, each under a guard (its state is what faulted): how many there were, how many faulted.
 struct ResetRun { int entries; int faulted; };
 ResetRun ResetModule(Id id) noexcept;

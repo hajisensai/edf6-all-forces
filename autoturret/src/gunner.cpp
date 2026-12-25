@@ -17,7 +17,7 @@
 // world rows and the muzzle's local matrix (the transform fire-time 0x6969A0 runs), so the aim does
 // not depend on where the gun's pivot sits or how its axes map, except for one sign per axis
 // (axis angle vs geometric angle), which is learned from how the barrel actually moves.
-// All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46; see docs/re-notes.md.
+// All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46; see autoturret/docs/re-notes.md.
 #include <cstdarg>
 #include <cstdio>
 #include "turret.h"

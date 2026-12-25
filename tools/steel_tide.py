@@ -685,7 +685,7 @@ def arsenal(game):
 
 # A flak mount left on the movable base fires a burst: rounds, damage each, steps between two. The rest of its cadence is
 # fortress_aa's. The 60 single-shot mounts of three stock bases put up as many rounds. Each hits harder, 80
-# for 24, because the thinned base also lost targets: the friendly missiles spread over what they see (docs/steel-tide.md).
+# for 24, because the thinned base also lost targets: the friendly missiles spread over what they see (docs/notes/steel-tide.md).
 FLAK_ROUNDS, FLAK_DAMAGE, FLAK_INTERVAL = 6, 80., 6
 
 

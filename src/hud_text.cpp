@@ -9,7 +9,7 @@
 namespace crew {
 namespace hudi {
 alignas(16) const float kTrail[4]={1.0f,0.95f,0.85f,0.75f};
-// The game's glyph cache (docs/hud-re.md §2.1) keys every glyph on its character and its font scale (as a half
+// The game's glyph cache (docs/re/hud-re.md §2.1) keys every glyph on its character and its font scale (as a half
 // float), so each scale is a set of glyphs of its own. A text scale that follows the view depth would rasterize a
 // new set nearly every frame and churn the shared atlas the menus draw from: the scale goes in on this grid.
 constexpr float kTextScaleStep=1.0f/32.0f;
@@ -121,7 +121,7 @@ Line* LineSink::Push(const char* who) const noexcept {
 float TextScale(float scale) noexcept { return worldtext::Snap(scale,kTextScaleStep); }
 alignas(16) const float kOutline[4]={0.0f,0.0f,0.0f,1.0f};
 // The font descriptor at `scale`: its outline `outline` `wide`; `clear` the bits of the manager's flags (+0x30) dropped
-// (1: draw writes the system constants; 2: begin turns the depth test off, docs/world-text-re.md §1.1 / §1.2).
+// (1: draw writes the system constants; 2: begin turns the depth test off, docs/re/world-text-re.md §1.1 / §1.2).
 void Font(Text& t,float scale,const float* outline=kOutline,float wide=1.7f,std::int32_t clear=0) noexcept {
     scale=TextScale(scale);
     std::memset(t.font,0,kFontSize);
@@ -147,7 +147,7 @@ void Measure(Text& t,Line& l) noexcept {
     l.w=std::isfinite(size[0]) && size[0]>0.0f ? size[0] : 0.0f;
     l.h=std::isfinite(size[1]) && size[1]>0.0f ? size[1] : 0.0f;
 }
-// The outline of the font begun (draw reads it from the font each time: docs/world-text-re.md §1.2, 0x113B7D0).
+// The outline of the font begun (draw reads it from the font each time: docs/re/world-text-re.md §1.2, 0x113B7D0).
 void Outline(Text& t,const float* outline,float wide) noexcept {
     std::memcpy(t.font+0x1C,outline,16);
     Put<float>(t.font,0x2C,wide);
@@ -345,7 +345,7 @@ void FitLine(Text* text,Line& row,float left,float right,bool shrink) noexcept {
 }
 alignas(16) const float kClear[4]={0.0f,0.0f,0.0f,0.0f};
 std::uint64_t worldDrawingKey=0;   // the key of the world line being drawn (for tools/hud_view's stand-in to tell plates apart)
-// A world line (docs/world-text-re.md §5.1 / §6): its plate laid out for the camera (from behind: the face the back side,
+// A world line (docs/re/world-text-re.md §5.1 / §6): its plate laid out for the camera (from behind: the face the back side,
 // the text mirrored along it so it reads left to right), begun once with its own font (the system constants written, the
 // depth test off), the renderer's view an identity and its projection the camera's viewProj, then its layers drawn from
 // the furthest to the face (no depth test: the nearer over the further), the ones behind darker and fainter with no
@@ -380,7 +380,7 @@ void DrawWorld(Text& t,const Line& l,ULONGLONG now,int labels) noexcept {
     t.begun=false;
     reinterpret_cast<TextEndFn>(image+kTextEnd)(t.renderer,t.ctx);
 }
-// After the world lines: the system constants (xgl_system, global, docs/world-text-re.md §1.4) the HUD's orthographic
+// After the world lines: the system constants (xgl_system, global, docs/re/world-text-re.md §1.4) the HUD's orthographic
 // again, as every plain text draw leaves them, for whatever the game draws after (§5.1 step 5): a begin of its own and a
 // non-empty, invisible string drawn (an empty one returns before it writes anything, 0x113B542): its colour and its
 // outline both clear and the outline no width (a black outline round an invisible "." is a dot at the top left). Run
@@ -539,7 +539,7 @@ void Label(Text* text,Line* lines,int* at,float x,float y,int align,float scale,
     l.x=x-(align==1 ? l.w*0.5f : align==2 ? l.w : 0.0f);l.y=y-l.h*0.5f;
 }
 
-// The world text (docs/world-text-re.md §5, src/world_text.h; the user, 2026-11-21: 「贴在3d世界的文字，不管什么视角都能看见，
+// The world text (docs/re/world-text-re.md §5, src/world_text.h; the user, 2026-11-21: 「贴在3d世界的文字，不管什么视角都能看见，
 // 和全息文字类似」): on while InstallHud found the renderer's matrices where they should be and the ini's WorldText3D is on.
 bool WorldText() noexcept { return worldTextOk && Cfg().worldText3D; }
 // The plates' orientations (world_text.h Facings): a label's key to the way it was made facing; the draw thread's own,
@@ -663,7 +663,7 @@ void WorldRing(void* drawer,void* ctx,const float* vp,float width,float height,c
     }
     WorldPolyline(drawer,ctx,vp,width,height,pts,kSides+1,t,rgba);
 }
-// The Balam's impact marker (barga_aim.cpp, docs/feature-barga-aim.md):
+// The Balam's impact marker (barga_aim.cpp, docs/plans/feature-barga-aim.md):
 //  - each fist: a small reticle (four ticks round a gap, its letter) at the reach of the attack its button would start
 //    now (L the LB side cyan, R the RB side green; bright when that button may start one, dim when not), red with
 //    corner brackets on the enemy when an enemy's lock point is inside that attack's hit sphere; off the screen or

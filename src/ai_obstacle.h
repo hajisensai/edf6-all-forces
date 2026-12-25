@@ -5,7 +5,7 @@
 //
 // A dynamic obstacle of the local avoidance (the world's +0x20D0, hkaiCollisionAvoidance::System: 0xF27C0 -> 0xEA7C0 ->
 // 0xD57780; the silhouettes that cut the graph are another system's): an agent whose path leads into one is pushed aside
-// within a few metres of it, no path is searched round it (docs/streamworld-props.md §5; the stock caller is the vehicles'
+// within a few metres of it, no path is searched round it (docs/notes/streamworld-props.md §5; the stock caller is the vehicles'
 // ai_obstacle, 0x62C990 -> 0x62D066):
 //   0xEBCE0(aiMgr [image+0x20B2AB8], std::shared_ptr<Obstacle>* out, int world, const Cinfo*) looks the world up
 //   (0xEC8C0; none: out null), makes the obstacle (0xF2630: 0x70 bytes, ctor 0xEA500 copies the transform and adds every

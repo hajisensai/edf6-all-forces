@@ -8,7 +8,7 @@ the ini on every save):
   SupportVehicle_<KEY>=MK82:6,MK82:6               a jet's pylons (the guns always aboard); GUNS: the guns alone
   SupportCrewColour_<KEY>=1E3A8A[:FFFFFF]          a support unit's real crew's colours (X stock; X alone: stock over the
   SupportCrewColour=...                            default); the default of every crew; SupportCrewColour_MISSION the
-                                                   mission vehicles' support crews (docs/feature-2026-10-12-room-loadout-menu.md)
+                                                   mission vehicles' support crews (docs/plans/feature-2026-10-12-room-loadout-menu.md)
 This module validates every value the way the plugin does (tests/support_loadout_ini_test.py keeps the tables equal to
 the C++ ones), so a value the editor writes is never one the plugin would refuse.
 
@@ -20,7 +20,7 @@ alone: a peer that lacked one in an online room listed it in Mods/Plugins/EDF6Ve
       kind (its _LEADER for a leader) with its soldier_color entries recoloured (change_color0 = primary, change_color1 =
       secondary; a face's own entry is kept) and the menu keys of a unified model file (tools/menu_preview.py
       unify_soldier: the 3D preview reads the same file). Nothing else changes: the same class, model, CAS, AI weapon. With a
-      backpack weapon (PACK its upper-case WEAPONTABLE name, docs/npc-backpack-re.md) the template also loads that
+      backpack weapon (PACK its upper-case WEAPONTABLE name, docs/re/npc-backpack-re.md) the template also loads that
       weapon after its own (soldier_load_weapon), its weapon sets keep only its own weapons (soldier_weapon_slot) and
       the new one is its sub weapon slot (soldier_sub_weapon_slot, as the player templates hold their backpack).
   OBJECT/EDF6VC_LO_<BODY>_<VARIANT>.SGO   a loaded vehicle (VARIANT: support_loadout.h LoadoutVariant, 16 hex digits):
@@ -841,7 +841,7 @@ def with_pack(data: bytes, carried: str) -> bytes:
     theirs: loaded after the template's own weapons (soldier_load_weapon), out of its weapon sets (soldier_weapon_slot keeps
     only the indices it loads) and in a sub weapon slot of its own (soldier_sub_weapon_slot [[index, 'weapon', 0]],
     P605_RANGER.SGO's form): the game's setup 0x592FA0 reads it into the soldier's sub weapons (+0x19F8), the only list
-    its backpack use reads (docs/npc-backpack-re.md). Every other value as it was."""
+    its backpack use reads (docs/re/npc-backpack-re.md). Every other value as it was."""
     if data[:4] != b'DSGO':
         raise ValueError('不是 DSGO 士兵模板')
     doc = dsgo.parse(data)
@@ -873,7 +873,7 @@ def soldier_file(game: rootcpk.Game, k: str, leader: bool, look: Look, carried: 
         data = recolour(data, look)
     if carried:
         data = with_pack(data, carried)
-    import menu_preview   # a unified model file as its template (docs/unified-model-re.md): the 3D preview reads it too
+    import menu_preview   # a unified model file as its template (docs/re/unified-model-re.md): the 3D preview reads it too
     return menu_preview.unify_soldier(game, template, data)
 
 
@@ -1051,7 +1051,7 @@ def _build_one(root: str | None, game: rootcpk.Game, file: str, out: dict[str, b
     tank = BODIES[l.body][2]
     made = tank_sgo(root, game, l) if tank else jet_sgo(root, game, l)
     check_vehicle(made, _source(root, game, 'OBJECT', BODIES[l.body][0]), l)
-    # A unified model file (docs/unified-model-re.md): a jet's base already is one (pylib/vcobjects.py jet_sgo).
+    # A unified model file (docs/re/unified-model-re.md): a jet's base already is one (pylib/vcobjects.py jet_sgo).
     if tank:
         one = {'OBJECT/' + file: menu_preview.unify_vehicle(game, file, made, root)}
     else:

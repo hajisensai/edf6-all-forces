@@ -1,6 +1,6 @@
 // The exhausts' frame (src/exhaust_pose.h) offline: a jet flown frame by frame in the order the game runs them (the
 // input step, where the plugin places the flames, reads the bone records the game posed the frame before; the game
-// then poses and draws the body where it is now; the physics step moves it on: docs/jet-model-re.md, the muzzle
+// then poses and draws the body where it is now; the physics step moves it on: docs/re/jet-model-re.md, the muzzle
 // lag measured in JetLog), the flame's root against its nozzle on the body as drawn, with the record as it is (before)
 // and carried to this frame (after), at 100 / 300 / 600 km/h and the arrival speeds (strike 215, fighter 235,
 // interceptor 245 m/s), flying straight and turning (20 deg/s, banked 60 deg, pitching 5 deg/s).

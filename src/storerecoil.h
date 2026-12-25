@@ -1,4 +1,4 @@
-// The Epsilon 403's store holders and its slot 48 (src/storerecoil.cpp, docs/recoil-re.md §3.1).
+// The Epsilon 403's store holders and its slot 48 (src/storerecoil.cpp, docs/re/recoil-re.md §3.1).
 #pragma once
 #include <cstdint>
 

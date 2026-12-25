@@ -2,7 +2,7 @@
 "操控怪物的时候没隐藏武器准星"). The crosshair's draw (HudPlayer_CrossHair slot 3, src/infantryscope.cpp
 CrossDrawHook) must return before the original for the soldier it is for (+0x580) while
 EnemyControlReplacesPlayerHud holds, the same predicate the hidden armor and weapon gauges use
-(src/stockgauge.cpp, docs/hud-re.md 9.3.1)."""
+(src/stockgauge.cpp, docs/re/hud-re.md 9.3.1)."""
 import pathlib
 import re
 import sys

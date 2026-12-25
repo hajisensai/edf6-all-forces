@@ -1,6 +1,6 @@
 // payload.cpp: the weapons of the seat the local player sits in on a stock vehicle, as a readout for the vehicle HUD,
-// and the stock helicopters' switchable stores (docs/stock-payload-re.md).
-// seatswitch.cpp: the player moving to another seat of the vehicle they are in (docs/stock-payload-re.md §5).
+// and the stock helicopters' switchable stores (docs/re/stock-payload-re.md).
+// seatswitch.cpp: the player moving to another seat of the vehicle they are in (docs/re/stock-payload-re.md §5).
 #pragma once
 #include "stores.h"
 #include <cstdint>
@@ -8,7 +8,7 @@
 namespace crew {
 // --- The seat's weapons (payload.cpp) ---
 constexpr int kMostPayload=8;
-// Which of the seat's controls fires a weapon, as the vehicle class's own input does (docs/stock-payload-re.md §2):
+// Which of the seat's controls fires a weapon, as the vehicle class's own input does (docs/re/stock-payload-re.md §2):
 // `primary` the seat's primary trigger (seat +0x2E4 >= 0.8), `secondary` its second fire control (the 506's / 409's
 // button bit 0x20, fire byte +0x2021; the Titan's left trigger +0x2E0), `store` one of the stores the secondary fires
 // when it is the one picked (any of the plugin's weapons hung on the seat: they ride the seat's secondary when a stock

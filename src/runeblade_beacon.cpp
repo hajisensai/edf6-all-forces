@@ -1,8 +1,8 @@
-// The Rune Blade's R4 Ether Barrage Beacon (runeblade_beacon.h; docs/airstrike-re.md 「以太炮击信标」).
+// The Rune Blade's R4 Ether Barrage Beacon (runeblade_beacon.h; docs/re/airstrike-re.md 「以太炮击信标」).
 //  - the landing: SmokeCandleBullet01's state function 0x2A9900 hands its InitParam P to IFC_Start 0x2B5DA0 at
 //    0x2A9B62 (rcx = the bullet +0x18D0, its IFC; P: +0x14 its damage, +0x50 where it lies). Redirected here: the stock
 //    IFC_Start runs, then a marked beacon's (its core's AmmoHitSizeAdjust, bullet +0x140+0xA34: runeblade::Mark::beacon)
-//    stock barrage is put out (IFC +0x80 = +0x84 = 0: no shell left to fire, docs/mission-airstrike-re.md's recipe) on
+//    stock barrage is put out (IFC +0x80 = +0x84 = 0: no shell left to fire, docs/re/mission-airstrike-re.md's recipe) on
 //    every machine, and the caller's machine (the bullet's owner, +0xAE8, this machine's player) starts the barrage kind
 //    ether there along the way the beacon flew (from its owner to where it lies), its damage the beacon's (a pillar each);
 //  - the light: every machine that plays an ether barrage (barrage.cpp Start) draws its rune circle and pillars from its

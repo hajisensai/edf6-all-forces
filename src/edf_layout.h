@@ -1,5 +1,5 @@
 // EDF.dll's layout as the plugin reads it: the image base, the vehicle / seat / human offsets and the
-// native functions' RVAs (EDF.dll TimeDateStamp 0x678CCB46; docs/re-notes.md), over common/edf/layout.h.
+// native functions' RVAs (EDF.dll TimeDateStamp 0x678CCB46; docs/re/re-notes.md), over common/edf/layout.h.
 #pragma once
 #include <cstddef>
 #include <cstdint>

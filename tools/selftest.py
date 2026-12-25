@@ -6,7 +6,7 @@ the tests run in up to 8 worker processes, -j 1 in this one in order):
     where it is (call_weapons.plan_rows / tail_start);
   - the copies kept by hand elsewhere agree with tools/calls.py and pylib/vcobjects.py (the player jets' marks
     in src/playerjet.cpp, the jets' marks and files in src/jet* and tools/make_jets.py,
-    the enum names in src/jet.h, the counts in README.md);
+    the enum names in src/jet.h, the counts in docs/manual);
   - the weapon table transaction (call_weapons.commit / recover) writes all or nothing, and rolls back a run
     that died half way;
   - the ownership ledger (pylib/ledger.py) deletes a file only when nobody needs it, and never one someone
@@ -77,6 +77,12 @@ def test(fn: Callable[[], None]) -> Callable[[], None]:
     return fn
 
 
+def manual() -> str:
+    """The feature manual (docs/manual/*.md), joined: every ini key and number the plugins ship is documented there."""
+    folder = os.path.join(ROOT, 'docs', 'manual')
+    return '\n'.join(src(f'docs/manual/{name}') for name in sorted(os.listdir(folder)) if name.endswith('.md'))
+
+
 def src(rel: str) -> str:
     """A source's text; config.h's and plugin.cpp's with the config.inc sections they include written out (the ini's keys,
     tools/config_keys.py via tools/gen_config.py), as the compiler sees them."""
@@ -104,7 +110,7 @@ def hud_src() -> str:
 
 def registry(table: str) -> list[tuple[str, str, str, str]]:
     """The module registry's pass `table` (src/module_table.h kInstalls, kResets, kTicks, kVehicleSteps;
-    docs/module-registry.md): its entries in run order, each (phase, module, what it runs, flags). The load, the mission's
+    docs/notes/module-registry.md): its entries in run order, each (phase, module, what it runs, flags). The load, the mission's
     start, the frame tick and each vehicle's input run these (plugin.cpp, mission.cpp, crew.cpp list no feature)."""
     text = srcscan.code(src('src/module_table.h'))
     start = text.index(f' {table}[]={{')
@@ -788,7 +794,7 @@ def release_models_whole_folders() -> None:
 
 @test
 def real_places_in_model_pack() -> None:
-    """The real places' data rides the model pack (docs/streamworld-buildings.md "安装"): both folders are RELEASE_MODELS
+    """The real places' data rides the model pack (docs/notes/streamworld-buildings.md "安装"): both folders are RELEASE_MODELS
     folders, each with its own ledger owner, installed terrain first and removed; the exe carries every module that makes a
     place's buildings; the sources' notices the licences ask for are in the zip."""
     import build_release
@@ -816,7 +822,7 @@ def real_places_in_model_pack() -> None:
 
 @test
 def worldmap_textures_in_model_pack() -> None:
-    """The world map's base map rides the model pack (docs/plan-2026-11-10-worldmap.md §2): its folder is a
+    """The world map's base map rides the model pack (docs/plans/plan-2026-11-10-worldmap.md §2): its folder is a
     RELEASE_MODELS folder (so pylib/modelpack.py's models/ part and its version cover it), the installer copies it under
     Mods as its own ledger owner and releases it on uninstall, and a model pack holding that folder installs the one
     tiles file (tests/test_worldmap_pack.py has the pyramid's contents and the refusals)."""
@@ -1110,7 +1116,7 @@ def boarding_gun_range_unlimited() -> None:
     """The boarding rifle shoots as far as anything can be (the user, 2026-10-11: "登车狙击枪的射击距离应该是无限远"):
     its reach (AmmoSpeed x AmmoAlive, its only range limit) is past the unlimited view distance at the largest
     BigWorld (src/view.h UnlimitedViewDistance) and the stock far pass, with half again to spare (a fire modifier
-    may scale a round's life, docs/boarding-re.md §2); its life stays a direct-fire round's (src/highcam.cpp, src/sightzoom.cpp: 600 frames is indirect fire) and
+    may scale a round's life, docs/re/boarding-re.md §2); its life stays a direct-fire round's (src/highcam.cpp, src/sightzoom.cpp: 600 frames is indirect fire) and
     flat (no drop). Only the boarding guns get it: GUN_LIFE is read by gun_sgo / gun_stats alone."""
     import ast
     plugin, crew_h = src('src/plugin.cpp'), src('src/view.h')
@@ -1233,7 +1239,7 @@ def thrown_drones_marked_and_wired() -> None:
         assert [s[0] for s in row[2]] == ['Number', 'Reload'], row[2]
         assert row[2][0][2][0] == c.count and abs(row[2][1][2][0] - c.reload / 60.0) < 1e-9, row[2]
         assert f'{{0x{calls.mark_bits(c):08X}u,ThrownDrone::{c.drone},{c.fuel_sec},' in inc, f'src/calls.inc kThrows: {c.id}'
-    plugin, ini, readme = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), src('README.md')
+    plugin, ini, readme = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), manual()
     assert 'L"ThrowDrones"' in plugin and re.search(r'^ThrowDrones=1', ini, re.M) and 'ThrowDrones' in readme
     assert 'kThrows' in src('src/airstrike.cpp') and 'JetLaunchThrown' in src('src/jet_spawn.cpp')
 
@@ -1750,7 +1756,7 @@ def store_looks() -> None:
                         [vc.SALVO_CHILD_SPEED, vc.SALVO_CHILD_ACCEL, vc.SALVO_CHILD_TURN, vc.SALVO_CHILD_TOP,
                          vc.SALVO_CHILD_HOMING_DELAY]), name
             assert near(cp[15][12], vc.SALVO_CHILD_COLOUR) and near(child[10], vc.SALVO_CHILD_SPREAD), name
-            # The rounds' glow declarations (docs/round-glow.md): past every entry their class reads, the last entry.
+            # The rounds' glow declarations (docs/notes/round-glow.md): past every entry their class reads, the last entry.
             # Set back onto the flame (the 6th number), both.
             assert near(cp[16], [vc.GLOW_MARK, *vc.SALVO_GLOW]) and len(cp[16]) == 7 and cp[16][6] > 0.0, cp[16]
             assert len(child) == 14 and child[12] == 0 and near(child[13], [vc.GLOW_MARK, *vc.SALVO_CHILD_GLOW]), child
@@ -2103,7 +2109,7 @@ def drill_copies_agree() -> None:
     bay = src('src/jet_bay.cpp')
     for name in ('kDrillChargeFile', 'kDrillChargeSgo'):   # vc.DRILL_CHARGE_FILE through src/py_consts.inc
         assert srcscan.takes(bay, name, f'pyconst::{name}'), f'src/jet_bay.cpp {name}'
-    assert vc.DRILL_CHARGE_RADIUS >= 3.0, 'a drill charge under 3 m breaks no building (docs/drill-re.md §3)'
+    assert vc.DRILL_CHARGE_RADIUS >= 3.0, 'a drill charge under 3 m breaks no building (docs/re/drill-re.md §3)'
     drills = [c for c in calls.CALLS if c.ground == 'drill']
     assert len(drills) == 1 and drills[0].vehicle == make_drill.VEHICLE.sgo and drills[0].mark == 0
     assert make_drill.OWNER in ledger.OWNERS and make_drill.VEHICLE.tool == 'make_drill'
@@ -2112,15 +2118,15 @@ def drill_copies_agree() -> None:
 
 @test
 def drill_settings_documented() -> None:
-    """Every Drill* key src/plugin.cpp reads is in the shipped ini and the README; the retired DrillHeatSec (its 12 s
+    """Every Drill* key src/plugin.cpp reads is in the shipped ini and the docs/manual; the retired DrillHeatSec (its 12 s
     default overheated too soon; an installed ini keeps the old value, so the longer default came as the new key
     DrillOverheatSec) is read by nobody, shipped by no ini and named in IgnoreRetired."""
-    plugin, ini, readme = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), src('README.md')
+    plugin, ini, readme = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), manual()
     keys = set(re.findall(r'Read\w+\(L"(Drill\w*)"', plugin))
     assert {'DrillOverheatSec', 'DrillKillCool', 'DrillLaunch', 'DrillLaunchKey', 'DrillLaunchButton'} <= keys, keys
     for key in keys:
         assert re.search(rf'^{key}=', ini, re.M), f'{key} not in EDF6VehicleCrew.ini'
-        assert key == 'Drill' or key in readme, f'{key} not in README.md'
+        assert key == 'Drill' or key in readme, f'{key} not in docs/manual'
     assert 'DrillHeatSec' not in keys and not re.search(r'^DrillHeatSec=', ini, re.M)
     assert '{L"DrillHeatSec",' in plugin.split('void IgnoreRetired', 1)[1].split('\n}', 1)[0]
 
@@ -2156,7 +2162,7 @@ def emc_copies_agree() -> None:
     lead, into, blast_lead = (float(m.group(i)) for i in (2, 3, 4))
     assert lead + into < vc.EMC_BREAK_SPEED * vc.EMC_BREAK_LIFE, 'a break charge must fly past the face it is aimed through'
     assert blast_lead + into < vc.EMC_BLAST_SPEED * vc.EMC_BLAST_LIFE, 'the blast charge must fly past the end it is aimed at'
-    assert vc.EMC_BREAK_RADIUS >= 3.0 and vc.EMC_BLAST_RADIUS >= 3.0, 'a blast under 3 m breaks no building (docs/drill-re.md §3)'
+    assert vc.EMC_BREAK_RADIUS >= 3.0 and vc.EMC_BLAST_RADIUS >= 3.0, 'a blast under 3 m breaks no building (docs/re/drill-re.md §3)'
     m = re.search(r'kBreakSpacing=([\d.]+)f', plan)
     assert m and float(m.group(1)) + into <= vc.EMC_BREAK_RADIUS, 'two buildings closer than the spacing are both in one blast'
     crew = src('src/crew.cpp')
@@ -2172,7 +2178,7 @@ def emc_copies_agree() -> None:
     assert resets('ResetEmc') and installs('InstallEmc')
     inst = src('tools/installer.py')
     assert "('emc', tr(" in inst and 'make_emc.install(game, emc)' in inst and 'make_emc.remove' in inst
-    plugin, ini, readme = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), src('README.md')
+    plugin, ini, readme = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), manual()
     for key in ('EmcBeam', 'EmcChargeSec', 'EmcBeamSec', 'EmcBlastRadius', 'EmcBlastShare', 'EmcBreak'):
         assert re.search(rf'^{key}=', ini, re.M) and f'L"{key}"' in plugin and key in readme, key
     cmake = src('CMakeLists.txt')
@@ -2233,7 +2239,7 @@ def ultimate_copies_agree() -> None:
 
 @test
 def barrage_copies_agree() -> None:
-    """The long-range barrages (src/barrage.cpp, src/barrage_plan.h, tools/make_barrage.py; docs/plan-2026-10-25-strikes.md):
+    """The long-range barrages (src/barrage.cpp, src/barrage_plan.h, tools/make_barrage.py; docs/plans/plan-2026-10-25-strikes.md):
     the kinds in one order in calls.py and barrage_plan.h (kStrikes carries the index), the round files the EMC table loads
     are make_barrage's, in EmcRound's order; the plugin is wired through (the radio call, the tick, the mission reset, the
     hook at load) and the install chain carries its files (ledger, build cache, installer, release); the offline check is
@@ -2280,7 +2286,7 @@ def barrage_copies_agree() -> None:
 
 @test
 def sortie_copies_agree() -> None:
-    """The sorties (src/jet_sortie.cpp, src/heli.cpp HeliSortie, src/sortie_plan.h; docs/plan-2026-10-25-strikes.md §1.2): the
+    """The sorties (src/jet_sortie.cpp, src/heli.cpp HeliSortie, src/sortie_plan.h; docs/plans/plan-2026-10-25-strikes.md §1.2): the
     passes in one order in calls.py and jet.h (kCalls carries 1 + the index), each sortie call a flown one with its catalog key
     and label (tools/support_config.py), the plugin wired through (the spec, the activation of jets and helis, the guidance, the
     bombs; 2026-11-27: no second waves), the offline check built."""
@@ -2312,7 +2318,7 @@ def sortie_copies_agree() -> None:
     assert 'SupportFollowUp' not in air + dispatch and not ticks('SupportFollowUpTick') and not resets('ResetSupportFollowUps')
     heli = src('src/heli.cpp')
     assert srcscan.has(heli, 'void HeliSortie(unsigned char* vehicle,SortiePass pass,const float* mark) noexcept') and srcscan.has(heli, 'SortieFly(h,s,w)')
-    # The salvo (pylib/vcobjects.py SALVO_*, docs/missile-re.md §MissileBullet02): locks about 80 deg off the nose and the
+    # The salvo (pylib/vcobjects.py SALVO_*, docs/re/missile-re.md §MissileBullet02): locks about 80 deg off the nose and the
     # AI fires inside it; a carrier never falls behind its launcher (own speed against the inherited velocity's x0.9 a
     # frame once lit) and hands its own speed at the split to its children; the C++ copies agree.
     salvo = vc.STORES['SALVO'].weapon
@@ -2402,7 +2408,7 @@ def sidecar_copies_agree() -> None:
     phys = src('src/physics.cpp')
     assert srcscan.has(phys, 'SidecarLevel(body,spin)') and '&ChassisSetAngVel' in phys and '&FinalAngProbe' not in phys
     assert 'src/sidecar.cpp' in src('CMakeLists.txt') and installs('InstallSidecar')
-    plugin, ini, readme = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), src('README.md')
+    plugin, ini, readme = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), manual()
     # The passengers' rounds pass their own bike by the bullets' hook (jet_hooks.cpp InstallBulletPass): installed on
     # its own, ahead of the heli profile's jets and the sidecar, never from InstallJets (a heli mismatch took it away),
     # and no part of the sidecar's switch.
@@ -2490,7 +2496,7 @@ def andryusha_marks_agree() -> None:
     enum = re.search(r'enum class EmcRound \{(.*?)\};', src('src/bay_rounds.h'), re.S).group(1)
     assert re.sub(r'\s', '', enum).endswith('barrage,barrageBurst,barrageMissile,andryushaBlast,andryushaFire'), enum
     # The fuse switch writes the weapon's template AmmoHitSizeAdjust: the template's AmmoSpeed / AmmoAlive offsets
-    # (common/edf/weapon.h) at the same distance from it as in the IFC's InitParam (docs/carrier-laser-re.md §3).
+    # (common/edf/weapon.h) at the same distance from it as in the IFC's InitParam (docs/re/carrier-laser-re.md §3).
     weapon = dict(re.findall(r'(kWeaponAmmo\w+)=(0x[0-9A-F]+)', src('common/edf/weapon.h')))
     adjust = int(re.search(r'kWeaponHitAdjust=(0x[0-9A-F]+)', src('src/andryusha.cpp')).group(1), 16)
     assert adjust - int(weapon['kWeaponAmmoSpeed'], 16) == 0x104 - 0xD4 and adjust - int(weapon['kWeaponAmmoAlive'], 16) == 0x104 - 0xD8
@@ -2538,11 +2544,11 @@ def cab_floor_katyusha_only() -> None:
 @test
 def sight_zoom_wired() -> None:
     """The vehicle sight's magnification (src/sightzoom.cpp): its ini keys are read, range-checked, shipped and
-    documented; it hooks the camera step docs/zoom-re.md names (CharacterGhostCamera slot 4, the field of view's
+    documented; it hooks the camera step docs/re/zoom-re.md names (CharacterGhostCamera slot 4, the field of view's
     write checked) by chaining (map.cpp hooks the same slot); the gunship gunner and every stock vehicle's input
     step it; the turret camera's rate is slowed by it; a new mission puts it back to 1x."""
-    code, ini, readme = src('src/sightzoom.cpp'), src('EDF6VehicleCrew.ini'), src('README.md')
-    plugin, doc = src('src/plugin.cpp'), src('docs/zoom-re.md')
+    code, ini, readme = src('src/sightzoom.cpp'), src('EDF6VehicleCrew.ini'), manual()
+    plugin, doc = src('src/plugin.cpp'), src('docs/re/zoom-re.md')
     for key in ('SightZoom', 'SightZoomKey', 'SightZoomButton'):
         assert f'L"{key}"' in plugin and re.search(rf'^{key}=', ini, re.M) and key in readme, key
     for key in ('SightZoomKey', 'SightZoomButton'):
@@ -2580,9 +2586,9 @@ def high_cam_wired() -> None:
     range said) and documented; the plugin takes the Katyusha's and the howitzer's weapons for indirect fire (rounds
     living kIndirectLife frames or more) and not the other ground-marked guns (EDF6AutoTurret's Bohr grenades, stock
     life); the raised own cameras of both look down onto the ground ahead; the toggle writes no camera block any more
-    (the riding camera never reads game_object_camera_setting: docs/camera-re.md §3b)."""
+    (the riding camera never reads game_object_camera_setting: docs/re/camera-re.md §3b)."""
     import rootcpk
-    code, ini, readme, doc = src('src/highcam.cpp'), src('EDF6VehicleCrew.ini'), src('README.md'), src('docs/camera-re.md')
+    code, ini, readme, doc = src('src/highcam.cpp'), src('EDF6VehicleCrew.ini'), manual(), src('docs/re/camera-re.md')
     plugin = src('src/plugin.cpp')
     for key in ('HighCam', 'HighCamKey', 'HighCamButton', 'HighCamHeight', 'HighCamBack', 'HighCamPitch', 'HighCamClass'):
         assert f'L"{key}"' in plugin and re.search(rf'^{key}=', ini, re.M) and key in readme, key
@@ -2606,12 +2612,12 @@ def high_cam_wired() -> None:
 
 @test
 def turret_cam_wired() -> None:
-    """The turret camera (src/turretcam.cpp, README 功能 12): its ini keys are read, range-checked, shipped and documented;
-    the hooks it patches are the ones docs/camera-re.md gives (the look-at fetch's call site, the seat aim's step and its
+    """The turret camera (src/turretcam.cpp, docs/manual 功能 12): its ini keys are read, range-checked, shipped and documented;
+    the hooks it patches are the ones docs/re/camera-re.md gives (the look-at fetch's call site, the seat aim's step and its
     vtable), with their signature checked; the camera offsets it writes agree with the doc; the offline check of its math
     (tools/turret_cam_check.cpp) is a CMake target and uses the header the plugin uses; it runs from every vehicle's input
     and is reset with the mission."""
-    plugin, ini, readme, doc = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), src('README.md'), src('docs/camera-re.md')
+    plugin, ini, readme, doc = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), manual(), src('docs/re/camera-re.md')
     code, cmake, crew, mission = src('src/turretcam.cpp'), src('CMakeLists.txt'), src('src/crew.cpp'), src('src/mission.cpp')
     for key in ('DecoupledTurretCam', 'TurretCamRate', 'FreeLookKey', 'FreeLookButton'):
         assert f'L"{key}"' in plugin and re.search(rf'^{key}=', ini, re.M) and key in readme, key
@@ -2633,7 +2639,7 @@ def turret_cam_wired() -> None:
 
 @test
 def gun_stabilizer_wired() -> None:
-    """The gun stabilizer (src/stab.cpp, README 功能 14, docs/camera-re.md §7): GunStabilizer is read, shipped on and
+    """The gun stabilizer (src/stab.cpp, docs/manual 功能 14, docs/re/camera-re.md §7): GunStabilizer is read, shipped on and
     documented; the EDF.dll code it relies on is the doc's and checked by signature (the plain aim step it chains, the axis
     step's end and the bone map it calls again, the angle / rate writes); the AddSe step reaches it through the turret
     camera's hook (StabStep in place of the next step), the plain one through its own chain; its seats are registered from
@@ -2641,7 +2647,7 @@ def gun_stabilizer_wired() -> None:
     held axes with the hull's part taken out (StabHeld, aimlink V3); the HUD shows its state; the offline check
     (tools/stab_check.cpp) is a CMake target on the header the plugin uses; the class table names only vtables crew.cpp
     hooks (their input is where the seats are registered), and excludes the artillery, the drill and the mechs' pilots."""
-    plugin, ini, readme, doc = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), src('README.md'), src('docs/camera-re.md')
+    plugin, ini, readme, doc = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), manual(), src('docs/re/camera-re.md')
     code, cmake, crew, mission = src('src/stab.cpp'), src('CMakeLists.txt'), src('src/crew.cpp'), src('src/mission.cpp')
     assert 'L"GunStabilizer"' in plugin and re.search(r'^GunStabilizer=1', ini, re.M) and 'GunStabilizer' in readme
     for name, rva in (('kPlainAimVtable', '0x17D8A68'), ('kPlainAimStep', '0x5FBDA0'), ('kAxisStepEnd', '0x5FBD78'),
@@ -2732,7 +2738,7 @@ def lofted_envelope_within_life() -> None:
 def lofted_arc_solver() -> None:
     """pylib/ballistics.py (the model common/weapon.cpp BallisticArc mirrors): the high and the low root both hit
     their point under the game's per-frame step (v += drop, p += v) within 5 cm, the high one above 45 deg and the low
-    one under; out of reach is None; the Katyusha's envelope is what README.md says."""
+    one under; out of reach is None; the Katyusha's envelope is what docs/manual says."""
     import math
     speed, drop = make_katyusha.ROCKETS['AmmoSpeed'], ballistics.drop_per_frame()
     for x, y in ((150.0, 0.0), (500.0, 0.0), (800.0, 30.0), (400.0, -50.0), (900.0, 0.0), (300.0, 60.0)):
@@ -2748,7 +2754,7 @@ def lofted_arc_solver() -> None:
             assert abs(miss) < 0.05, (x, y, high, miss)
     assert ballistics.arc(1200.0, 0.0, speed, drop, True) is None
     env = ballistics.envelope(speed, drop, math.radians(make_katyusha.PITCH_STOP_DEG))
-    readme = src('README.md')
+    readme = manual()
     for key, unit in (('max_range', '米'), ('high_min_range', '米'), ('max_range_time', '秒'), ('high_min_time', '秒')):
         said = f'{round(env[key])} {unit}' if unit == '米' else f'{env[key]:.1f} {unit}'
         assert said in readme, f'README.md: the Katyusha section should say {said} ({key}, pylib/ballistics.py)'
@@ -3072,7 +3078,7 @@ def turret_aim_wired() -> None:
     cam = src('src/turretcam.cpp')
     assert srcscan.has(cam, 'tcam::Foreign(AutoTurretSteers(s.v,0))') and srcscan.has(cam, 'tcam::BallisticAim(')
     assert srcscan.has(src('src/nix.cpp'), '!TurretCamSteers(v)'), 'nix.cpp: the hold stands aside for the turret camera'
-    plugin, vini, readme = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), src('README.md')
+    plugin, vini, readme = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), manual()
     for key in ('PlayerJetLockByView', 'PlayerLockByView', 'TurretAimHud'):
         assert f'L"{key}"' in plugin and re.search(rf'^{key}=1', vini, re.M) and key in readme, key
     # The lock order is lockon.cpp's, every weapon's: the jets' stores by PlayerJetLockByView, the stock weapons the
@@ -3122,7 +3128,7 @@ def every_npc_aircraft_boardable() -> None:
         else:
             assert body in boardable or boarded_as.get(body) in boardable, \
                 f'{body} (mark {mark}): no row in src/playerjet_kinds.h kBoardable'
-    plugin, ini, readme = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), src('README.md')
+    plugin, ini, readme = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), manual()
     for key in ('PlayerJetAll', 'PlayerJetHailKey'):
         assert f'L"{key}"' in plugin and re.search(rf'^{key}=', ini, re.M) and key in readme, key
 
@@ -3167,7 +3173,7 @@ def boardable_seats_take_every_class() -> None:
 @test
 def support_jets_wear_their_models() -> None:
     """The support deployment's strike jet, fighter, interceptor and multirole (the player 及开, 2026-11-07: 「飞机的模型换成
-    对应的模型」; 2026-12-11: 「召唤的飞机换成现实的那种飞机，不要用无畏舰的那几个」; docs/feature-support-jet-models.md §9) fly
+    对应的模型」; 2026-12-11: 「召唤的飞机换成现实的那种飞机，不要用无畏舰的那几个」; docs/plans/feature-support-jet-models.md §9) fly
     bodies of their own in the model pack's real aircraft (pylib/real_jet_model.py: an A-10, a J-20, a MiG-31, a J-16):
     src/jet_internal.h kLaunchRows sends each JetRole to its Body::sup* row, whose SGO, mark and role are
     pylib/vcobjects.py SUPPORT_JETS' (tools/make_real_jets.py writes those SGOs); each is its kind's durability and arms
@@ -3213,7 +3219,7 @@ def support_jets_wear_their_models() -> None:
 @test
 def support_c130_models() -> None:
     """The support's gunship (the gunship calls, guarding / following, and the guided strike) and paratroop plane fly the
-    model pack's C-130s (the maintainer, 2026-11-10: 「没有模型来源的支援机型 直接去网站上拿呗」; docs/feature-support-jet-
+    model pack's C-130s (the maintainer, 2026-11-10: 「没有模型来源的支援机型 直接去网站上拿呗」; docs/plans/feature-support-jet-
     models.md §6): src/jet_internal.h kLaunchRows sends JetRole::gunship to Body::c130Gunship, whose SGO, mark and role are
     pylib/vcobjects.py C130_JETS' (tools/make_c130.py writes the SGOs), and Body::transportPlane is the C-130's SGO under
     its own mark; each the arms and durability of what it replaced (the gunship's, the strike jet's), an AC-130's mass,
@@ -3258,7 +3264,7 @@ def support_c130_models() -> None:
 
 @test
 def support_helicarrier_models() -> None:
-    """The support's carrier and its blast / doll drone carriers fly the model pack's Helicarrier (docs/feature-support-jet-
+    """The support's carrier and its blast / doll drone carriers fly the model pack's Helicarrier (docs/plans/feature-support-jet-
     models.md §6): src/jet_internal.h kLaunchRows sends JetRole::carrier / blastCarrier / dollCarrier to Body::supCarrier /
     supBlastCarrier / supDollCarrier, whose SGOs, marks and roles are pylib/vcobjects.py HELICARRIER_JETS' and
     HELICARRIER_MARKS' (tools/make_helicarrier.py writes the SGOs), each its kind's arms, durability and mass, boardable
@@ -3390,7 +3396,7 @@ def every_boardable_aircraft_requested() -> None:
         assert '(Fly It)' in calls.call_name(c, 'EN') and '（自操縦）' in calls.call_name(c, 'JA'), c.id
         assert '自驾' in calls.call_name(c, 'SC') and '自駕' in calls.call_name(c, 'CN'), c.id
         assert 'EDF6VC_FLY_' in calls.call_description(c, 'SC'), c.id
-    # The air carriers say how big they are (the stock container makes the vehicle where it lands: docs/player-jet-re.md).
+    # The air carriers say how big they are (the stock container makes the vehicle where it lands: docs/re/player-jet-re.md).
     for c in fly:
         rotor = frames[next(b for b, m in marks.items() if m == c.mark and b in frames)] == 'rotor'
         assert ('59 x 77 m' in calls.call_description(c, 'EN')) == rotor, c.id
@@ -3575,7 +3581,7 @@ def installer_range_has_targets_and_no_enemy() -> None:
     assert friends == set(gen.RANGE_FRIENDS), f'NPC-placed {sorted(friends)}'
     hostile_jets = {s for s, j in gen.JETS.items() if j.mark in (7020.0, 7030.0)} | {s for s, _, _ in gen.ENEMIES}
     assert not {s for s, _ in gen.placements(plan)} & hostile_jets
-    # Ours, the player's to drive (README: the player's jets, every boardable kind parked, the ground vehicles our tools
+    # Ours, the player's to drive (docs/manual: the player's jets, every boardable kind parked, the ground vehicles our tools
     # make, the helicopters the range makes placeable, the Depth Crawler, the tanks and the flak EDF6AutoTurret arms,
     # and the stock vehicles the plugin reworks: EMC, Nix, Proteus).
     ours = ({'edf6tr_pjet_fighter_mission', 'edf6tr_pjet_strike_mission'} | set(gen.BOARDABLE_PARKED)
@@ -3660,7 +3666,7 @@ SPAWN_CATALOG_SHARDS = 8
 
 def spawn_catalog_archives(shard: int) -> None:
     """src/fsbudget.cpp adds one CriFsLoader per model archive the catalog's whole preload can hold open
-    (src/spawn_catalog_archives.h, from testrange/catalog_archives.json; docs/cri-fs-loaders-re.md): the header is the
+    (src/spawn_catalog_archives.h, from testrange/catalog_archives.json; docs/re/cri-fs-loaders-re.md): the header is the
     record's count (spawn_catalog_archives_counted), the record has every row and no other, and (with the game) the
     record is what the rows' SGOs name now, through every SGO they name, as a complete install of this version writes
     them (the same on every machine with the game and the model pack, whatever its Mods holds). The rows are measured in SPAWN_CATALOG_SHARDS tests side by side (2026-11-10:
@@ -3784,7 +3790,7 @@ def range_leaves_out_what_is_not_installed() -> None:
 @test
 def range_online_mode_has_no_weapon_level_cap() -> None:
     """The test range's online mode lifts the online weapon level cap (the user, 2026-10-17: 「测试场不限制武器等级」;
-    docs/weapon-level-cap-re.md): EDF.dll 0xE2710 reads the current mode's ModeList member 7 [difficulty][6] and a
+    docs/re/weapon-level-cap-re.md): EDF.dll 0xE2710 reads the current mode's ModeList member 7 [difficulty][6] and a
     negative value is no cap; the range writes EDF.dll's own [-1.0, -1.0] on every difficulty, the armour cap (element 7)
     and every other value the stock online story's; its offline mode and every other pack keep theirs. (The full
     CONFIG.SGO build is checked with the game in edf5_campaign_range_pack.)"""
@@ -3808,7 +3814,7 @@ def range_online_mode_has_no_weapon_level_cap() -> None:
 
 @test
 def support_level_tables_match_the_game() -> None:
-    """src/support_level.h's tables are the stock game's (docs/feature-npc-weapon-tier.md §4.1): the support level is the
+    """src/support_level.h's tables are the stock game's (docs/plans/feature-npc-weapon-tier.md §4.1): the support level is the
     online story's weapon level cap (CONFIG.SGO ModeList GameMode_OnlineScenario, member 7 [difficulty] element 6, as
     EDF.dll 0xE2710 reads it), the damage by level a request's (call_weapons.request_curve of the Eros's requests, the
     Blacker's line and the Grape's: each request's vehicle setup damage at its WEAPONTABLE level). Without the game
@@ -3846,7 +3852,7 @@ def support_level_tables_match_the_game() -> None:
 
 @test
 def range_weapon_cap_in_pack_definition() -> None:
-    """Each machine computes the online weapon cap from its own config.sgo (docs/weapon-level-cap-re.md), so a guest whose
+    """Each machine computes the online weapon cap from its own config.sgo (docs/re/weapon-level-cap-re.md), so a guest whose
     install predates the range's lifted cap keeps the stock cap in the host's room. The cap is part of the pack's
     definition (make_edf5_campaign.pack_digest, the AF_PACK digest the guest compares, src/mission_packs.h Admit): the
     same rows with the stock cap make another digest, so that guest is refused (pack-definition-differs) and told to
@@ -3909,7 +3915,7 @@ def footprint_covers_the_stock_models() -> None:
 
 @test
 def carrier_camera_and_ragdoll_on_its_box_centre() -> None:
-    """pylib/vcobjects.py seat_camera / sight_problem / _jet_ragdoll (docs/player-jet-re.md §14): the V506's seat camera
+    """pylib/vcobjects.py seat_camera / sight_problem / _jet_ragdoll (docs/re/player-jet-re.md §14): the V506's seat camera
     and ragdoll hang on the vehicle's position, the collision box's centre (`mdl`), and on the mesh bone, the model's
     origin. The carrier (2026-10-06, 「空母的视角在空母底下，包括碰撞体积也是」): the stock rig put its eye inside the hull
     and the heli's proxies sat under its belly. Now its rig is the stock one scaled with the model and sees it from
@@ -3959,7 +3965,7 @@ def jet_ragdoll_proxies_in_the_v506_rest_pose() -> None:
     """pylib/vcobjects.py V506_PROXY_LAYOUT is RAGDOLL_V506_HELI.SHKT's rest pose: every proxy's position less the body
     proxy's, every orientation the identity, the pose its hinges and slider hold. A jet's proxies all follow one bone; on
     one point (each still turned by its V506 binding) a destroyed jet's dynamic ragdoll was thrown apart by its own
-    constraints (docs/feedback-2026-10-12-ragdoll-twitch.md). A proxy the layout does not know is refused. The SHKT half
+    constraints (docs/feedback/feedback-2026-10-12-ragdoll-twitch.md). A proxy the layout does not know is refused. The SHKT half
     needs the game's Root.cpk."""
     import struct
     import rootcpk
@@ -3994,7 +4000,7 @@ def jet_ragdoll_proxies_in_the_v506_rest_pose() -> None:
 
 @test
 def jet_door_on_the_ground_beside_its_box() -> None:
-    """pylib/vcobjects.py move_door / check_door (docs/player-jet-re.md §12): a jet's boarding point (the V506's door
+    """pylib/vcobjects.py move_door / check_door (docs/re/player-jet-re.md §12): a jet's boarding point (the V506's door
     locator, read out of a MAB block by mab_locator) goes on the ground DOOR_OUT m outside its collision box's right side,
     with a radius that reaches a human DOOR_STEP m off it on the ground under its box (the door's parent `mdl` is the
     box's centre, so the ground is -hy on it: the DOOR log of 2026-10-06 read the carrier's y-0 door 8.52 m over the
@@ -4127,7 +4133,7 @@ def heli_sight_after_aim_lines() -> None:
     assert 0 <= lines < sight, 'src/module_table.h kVehicleSteps: AimLines must run before HeliSightFrame'
     aim = crew.split('void AimLines(', 1)[1].split('\n}\n', 1)[0]
     assert 'PlayerHeliOwnSight(vehicle)' in aim, 'src/crew.cpp AimLines: the heli sight hides the player\'s line'
-    plugin, ini, readme = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), src('README.md')
+    plugin, ini, readme = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), manual()
     assert re.search(r'^PlayerHeliGunSight=1', ini, re.M) and 'PlayerHeliGunSight' in readme
     modules = {path: src(path) for path, call in INI_MODULES.items()}
     for path, call in INI_MODULES.items():
@@ -4174,7 +4180,7 @@ def heli_mouse_aim_wired() -> None:
     since 2026-10-09 the player's heli flies the War Thunder instructor (aim::Instructor: W / S the collective, the nose
     pitch the cyclic) with its own collective (aim::CollectiveThrottle: the stock vertical law inverted, on the rotor
     PlayerMouseTune quickens) while the NPC keeps StockThrottle; the rotor craft still fly aim::Fly (HoverAim)."""
-    plugin, ini, readme = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), src('README.md')
+    plugin, ini, readme = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), manual()
     for key in ('HeliMouseAim', 'HeliFlightHud'):
         assert f'L"{key}"' in plugin and re.search(rf'^{key}=1', ini, re.M) and key in readme, key
     assert not re.search(r'^HeliMousePitch=', ini, re.M), 'HeliMousePitch is retired (HeliMouseAim)'
@@ -4240,11 +4246,11 @@ def heli_store_flies_its_own_arc() -> None:
 def nix_torso_wired() -> None:
     """The Nix's torso twist (src/nix.cpp, src/nix_twist.h): its ini key is read, shipped on and documented; it chains the
     Nix's own class (the vtable crew.cpp knows as 612_nix) and is built (its own target_sources line) with its offline
-    check target; every EDF.dll address it checks is in docs/nix-re.md; the open stops are 120 deg; with the game
-    present, V612_NIX.SGO is that class and its pilot class says the +-70 deg README.md gives as the stock twist limit."""
+    check target; every EDF.dll address it checks is in docs/re/nix-re.md; the open stops are 120 deg; with the game
+    present, V612_NIX.SGO is that class and its pilot class says the +-70 deg docs/manual gives as the stock twist limit."""
     import math
     import rootcpk
-    plugin, ini, readme, doc = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), src('README.md'), src('docs/nix-re.md')
+    plugin, ini, readme, doc = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), manual(), src('docs/re/nix-re.md')
     code, twist, crew, cmake = src('src/nix.cpp'), src('src/nix_twist.h'), src('src/crew.cpp'), src('CMakeLists.txt')
     assert 'L"NixTorsoTwist"' in plugin and re.search(r'^NixTorsoTwist=1', ini, re.M) and 'NixTorsoTwist' in readme
     vt = re.search(r'kVtNix=(0x[0-9A-F]+)', code).group(1)
@@ -4255,7 +4261,7 @@ def nix_torso_wired() -> None:
     rvas = re.findall(r'\{(0x[0-9A-F]+),\{', sigs)
     assert len(rvas) >= 8, rvas + [re.search(r'kUpdate=(0x[0-9A-F]+)', code).group(1), vt]
     for rva in rvas:
-        assert rva.upper().replace('0X', '0x') in doc, f'docs/nix-re.md does not mention {rva}'
+        assert rva.upper().replace('0X', '0x') in doc, f'docs/re/nix-re.md does not mention {rva}'
     assert re.search(r'kHeading=0x1720\+0x2B4', code) and '0x2B4' in doc
     open_twist = float(re.search(r'kOpenTwist=([0-9.]+)f', twist).group(1))
     assert abs(math.degrees(open_twist) - 120.0) < 1e-4 and '120' in readme
@@ -4284,19 +4290,19 @@ def embedded_seat_aim_wired() -> None:
 
 @test
 def proteus_wired() -> None:
-    """The Proteus rework (src/proteus.cpp and its .inc files, src/proteus_logic.h, README 普罗透斯, docs/proteus-re.md):
-    every Proteus* key the ini ships is read, range-checked (all but the two switches), and documented in README.md; the
+    """The Proteus rework (src/proteus.cpp and its .inc files, src/proteus_logic.h, docs/manual 普罗透斯, docs/re/proteus-re.md):
+    every Proteus* key the ini ships is read, range-checked (all but the two switches), and documented in docs/manual; the
     class crew.cpp chains for it (VehicleBigBegaruta, its native player update slot 4) is the one proteus.cpp reworks; it
     is built (its own target_sources line) with its offline check, which includes the rules' header alone; every EDF.dll
-    address it checks is in docs/proteus-re.md; the mission's reset, the per-frame step (before the plugin-off return: it
+    address it checks is in docs/re/proteus-re.md; the mission's reset, the per-frame step (before the plugin-off return: it
     gives the stock numbers back), the install, the turret camera's lift, the shield's SGO (the EMC table's last round,
     preloaded with the others) and the EDF6AutoTurret link (one export name, both turret pickers weighed) are wired; the
     weapons are the stock mounts only (no custom rounds, no damage hook); the HUD's layout check covers it. With the game
     present: every VehicleBigBegaruta SGO has the 5 m foot radius the code takes as a constant and four seats, and the
-    50 deg walkable slope whose 1.2 m step README.md quotes."""
+    50 deg walkable slope whose 1.2 m step docs/manual quotes."""
     import math
     import rootcpk
-    plugin, ini, readme, doc = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), src('README.md'), src('docs/proteus-re.md')
+    plugin, ini, readme, doc = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), manual(), src('docs/re/proteus-re.md')
     code, crew, cmake, check = src('src/proteus.cpp'), src('src/crew.cpp'), src('CMakeLists.txt'), src('tools/proteus_check.cpp')
     weapons, shield = src('src/proteus_weapons.inc'), src('src/proteus_shield.inc')
     keys = re.findall(r'^(Proteus\w+)=', ini, re.M)
@@ -4319,7 +4325,7 @@ def proteus_wired() -> None:
     rvas.update(re.findall(r'k\w+=(0x[0-9A-F]{6,7})', shield + weapons))
     assert len(rvas) >= 25, rvas
     for rva in sorted(rvas):
-        assert rva.upper().replace('0X', '0x') in doc or rva in doc, f'docs/proteus-re.md does not mention {rva}'
+        assert rva.upper().replace('0X', '0x') in doc or rva in doc, f'docs/re/proteus-re.md does not mention {rva}'
     assert resets('ResetProteus') and installs('InstallProteus')
     frame = crew.split('void __fastcall InputHook', 1)[1]
     assert runs_when_disabled('ProteusFrame'), 'the Proteus step must run with the plugin off'
@@ -4392,7 +4398,7 @@ def cockpit_warnings_wired() -> None:
     owner sounds the threats (warn.cpp, not playerjet.cpp any more); every warning has its annunciator text and every
     callout its file name, text and repeat; WarnTick runs before the HUD's publish carries what it decides; the offline
     checks are build targets."""
-    plugin, ini, readme = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), src('README.md')
+    plugin, ini, readme = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), manual()
     for key in ('WarnAudio', 'WarnVoice', 'WarnVolume'):
         assert f'L"{key}"' in plugin and re.search(rf'^{key}=', ini, re.M) and key in readme, key
     assert 'Fix("WarnVolume"' in plugin
@@ -4424,11 +4430,11 @@ def cockpit_warnings_wired() -> None:
 
 @test
 def hud_scale_one_source() -> None:
-    """The plugin HUD's size (src/hudscale.h, docs/hud-re.md §0.1): HudDraw takes its scale from hudscale::Of over the
+    """The plugin HUD's size (src/hudscale.h, docs/re/hud-re.md §0.1): HudDraw takes its scale from hudscale::Of over the
     game's screen (the read signature-checked) and the ini's HudScale, not from the viewport's own height; every line's
     font scale is times it (Measure and Draw); HudScale is read, range-checked on hudscale's limits, shipped and
     documented; the offline check (tools/hud_view.cpp) runs the scale cases and is a CTest."""
-    hud, plugin, ini, readme = hud_src(), src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), src('README.md')
+    hud, plugin, ini, readme = hud_src(), src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), manual()
     assert '#include "hudscale.h"' in hud
     assert '/1080' not in hud.replace(' ', ''), 'a size from the viewport height alone: hudscale::Of'
     draw = hud.split('void HudDraw(', 1)[1].split('\n}', 1)[0]
@@ -4447,14 +4453,14 @@ def hud_scale_one_source() -> None:
 
 @test
 def vehicle_sound_wired() -> None:
-    """The ground vehicles' sounds (src/vehsound.cpp, vsynth.h, vehmix.h; README 功能 16, docs/sound-re.md §9): their ini
+    """The ground vehicles' sounds (src/vehsound.cpp, vsynth.h, vehmix.h; docs/manual 功能 16, docs/re/sound-re.md §9): their ini
     keys are read, range-checked, shipped and documented; every clip jetaudio.cpp makes has a WAV name, a loop flag and a
-    peak, and README names every WAV a player may put next to the DLL; the stock presets silenced are the ones the doc
+    peak, and docs/manual names every WAV a player may put next to the DLL; the stock presets silenced are the ones the doc
     gives (car_base_se_table's idle / drive / turn and the turret's move / stop, the engine's loop handles, FireSe's
     preset) and every EDF.dll address the file reads is signature-checked; the step runs from every vehicle's input
     before the plugin's Enabled test (it gives the stock sounds back when off), is installed and reset with the mission;
     the offline check is a CMake target built from the headers the plugin uses, and the plugin builds the file."""
-    plugin, ini, readme, doc = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), src('README.md'), src('docs/sound-re.md')
+    plugin, ini, readme, doc = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), manual(), src('docs/re/sound-re.md')
     code, audio, audio_h, crew, mission, cmake = (src('src/vehsound.cpp'), src('src/jetaudio.cpp'), src('src/jetaudio.h'),
                                                   src('src/crew.cpp'), src('src/mission.cpp'), src('CMakeLists.txt'))
     keys = ('VehicleSound', 'VehicleEngineVolume', 'VehicleTurretVolume', 'VehicleReloadVolume', 'VehicleGunVolume', 'VehicleMgVolume',
@@ -4477,7 +4483,7 @@ def vehicle_sound_wired() -> None:
     assert 'kAimTableVtable=0x17DDEA8' in code and 'kFireLoop=0xE28' in code and 'kAimEntry=0xB0' in code
     for rva in ('0x676370', '0x1A20', '0x1A40', '0x1A80', '0x632BD0', '0x380', '0x36C', '0xE0C', '0xE68', '0x7A8CD0', '0x1A38',
                 '0x17DDEA8', '0x5F33F0', '0xE28', '0x698005'):
-        assert rva in doc, f'docs/sound-re.md: {rva}'
+        assert rva in doc, f'docs/re/sound-re.md: {rva}'
     # Every RVA the file names (a code address: 0x5..../0x6..../0x7....) is in its signature table or checked by name.
     sigs = code.split('const Sig kSigs[]={', 1)[1].split('};', 1)[0]
     for rva in set(re.findall(r'\b0x[5-7][0-9A-F]{5}\b', srcscan.code(code))):
@@ -4485,7 +4491,7 @@ def vehicle_sound_wired() -> None:
         assert rva in sigs or (named and (named.group(1) in sigs or f'Matches({named.group(1)},' in code)), f'{rva} is not checked'
     hook = crew.split('void __fastcall InputHook(', 1)[1]
     assert runs_when_disabled('SoundStep'), 'VehicleSound runs with the plugin off too (before the Enabled test)'
-    # One "now" for the step and its recording (docs/trace-replay.md): read once at the call, handed to both.
+    # One "now" for the step and its recording (docs/notes/trace-replay.md): read once at the call, handed to both.
     table = src('src/module_table.h')
     assert 'inline void SoundStep(unsigned char* v,int) noexcept { VehicleSoundAt(v,soundMs); }' in table
     assert 'TraceVehicleSound(v,soundMs);' in table and vehicle_phase('TraceSoundStep') == vehicle_phase('SoundStep') == 'kSound'
@@ -4509,7 +4515,7 @@ def vehicle_sound_wired() -> None:
 @test
 def vehicle_gun_calibres_wired() -> None:
     """The vehicle guns heard by calibre (src/vehmix.h ProfileOf / kProfiles, src/vehsound.cpp; the user, 2026-10-07:
-    "closer to the real thing, by calibre and round: the loading, the shot, the case landing"; docs/sound-re.md §9.5): the
+    "closer to the real thing, by calibre and round: the loading, the shot, the case landing"; docs/re/sound-re.md §9.5): the
     weapon's facts are read from the fields the doc gives (FireBurstCount +0x370, AmmoDamage +0x89C, AmmoExplosion +0x8B0,
     ShellCase's factory +0x4E0, the shot count sent +0x1544 and fired +0xBD0) at signature-checked stores; the rail gun is
     told apart by its round's class, not its HUD label; a weapon with a physical case of its own gets no case sound of
@@ -4517,15 +4523,15 @@ def vehicle_gun_calibres_wired() -> None:
     howitzer's own case lands with the stock game's biggest case's sound (tools/make_artillery.py CASE_SE, not the rifle
     case's it inherited), checked against the built SGO when the game is there; the offline check runs the calibres."""
     import rootcpk
-    code, mix, doc, check, rounds = (src('src/vehsound.cpp'), src('src/vehmix.h'), src('docs/sound-re.md'), src('tools/vsound_check.cpp'),
+    code, mix, doc, check, rounds = (src('src/vehsound.cpp'), src('src/vehmix.h'), src('docs/re/sound-re.md'), src('tools/vsound_check.cpp'),
                                      src('src/rounds.cpp'))
     assert 'kFireBurst=0x370,kWeaponDamage=0x89C,kWeaponBlast=0x8B0,kCaseFactory=0x4E0,kWeaponShots=0x1544,kWeaponFired=0xBD0' in code
     sigs = code.split('const Sig kSigs[]={', 1)[1].split('};', 1)[0]
     for rva in ('0x68CE85', '0x68D6EC', '0x68D82F', '0x68DC6D', '0x68DCA2', '0x690540', '0x690505', '0x690586', '0x6947AD'):
         assert '{' + rva + ',' in sigs, f'src/vehsound.cpp kSigs: {rva}'
-        assert rva in doc, f'docs/sound-re.md: {rva}'
+        assert rva in doc, f'docs/re/sound-re.md: {rva}'
     for field in ('+0x370', '+0x89C', '+0x8B0', '+0x4E0', '+0x1544', '+0xBD0'):
-        assert field in doc, f'docs/sound-re.md: {field}'
+        assert field in doc, f'docs/re/sound-re.md: {field}'
     assert '".?AVFactory@SolidBullet01Rail@@"' in code and '.?AVFactory@SolidBullet01Rail@@' in rounds and srcscan.has(rounds, 'm.rtti=c ? c->rtti')
     case_of = code.split('void CaseOf(', 1)[1].split('\n}', 1)[0]
     assert 'g.stockCase' in case_of and 'pf.casing.clip' in case_of, 'CaseOf: no case of ours over a physical one'
@@ -4556,11 +4562,11 @@ def vehicle_gun_calibres_wired() -> None:
 
 @test
 def sazabi_sound_wired() -> None:
-    """The Sazabi's sounds (src/sazabi_sound.cpp; docs/sound-re.md §10): its tick runs once a frame from every vehicle's
+    """The Sazabi's sounds (src/sazabi_sound.cpp; docs/re/sound-re.md §10): its tick runs once a frame from every vehicle's
     input before the plugin's Enabled test (it stops its loops when off) and is reset with the mission; its clips are
     jetaudio.cpp's (one table, kSazabiSfxClip / kSazabiLoopClip, used by the plugin and the offline check alike, sized
     against sazabi_sound.h's enums); it hears through the vehicles' switch and their group volumes; the offline check runs
-    its clips, rules and scenario; README and the doc describe it."""
+    its clips, rules and scenario; docs/manual and the doc describe it."""
     crew, mission, code, audio_h, check = (src('src/crew.cpp'), src('src/mission.cpp'), src('src/sazabi_sound.cpp'),
                                            src('src/jetaudio.h'), src('tools/vsound_check.cpp'))
     hook = crew.split('void __fastcall InputHook(', 1)[1]
@@ -4570,7 +4576,7 @@ def sazabi_sound_wired() -> None:
     assert srcscan.has(code, 'static_assert(sizeof(kSazabiSfxClip)') and 'kSfxClip[' not in code.replace('kSazabiSfxClip[', '')
     assert srcscan.has(code, 'Cfg().vehicleSound') and srcscan.has(code, 'SoundListening()') and srcscan.has(code, 'vmix::kSzSfx[') and srcscan.has(code, 'vmix::kFarAt')
     assert 'kSazabiSfxClip[' in check and srcscan.has(check, 'SazabiRules();') and srcscan.has(check, 'SazabiScenario(out);')
-    assert 'sazabi_sound.cpp' in src('README.md') and '## 10. 沙扎比的声音' in src('docs/sound-re.md')
+    assert 'sazabi_sound.cpp' in manual() and '## 10. 沙扎比的声音' in src('docs/re/sound-re.md')
 
 
 @test
@@ -4647,7 +4653,7 @@ def gunship_gunner_seat() -> None:
         raise AssertionError('check_gunner_seat took a gunship with one seat')
     m = re.search(r'constexpr unsigned kGunnerSeat=(\d+);', src('src/playerjet.h'))
     assert m and int(m.group(1)) == make_jets.GUNNER_SEAT, 'src/playerjet.h kGunnerSeat'
-    plugin, ini, readme = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), src('README.md')
+    plugin, ini, readme = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), manual()
     for key in ('GunshipBoardGunner', 'GunshipGunnerKey'):
         assert f'L"{key}"' in plugin and re.search(rf'^{key}=', ini, re.M) and key in readme, key
     assert srcscan.has(plugin, 'FixInt("GunshipGunnerKey"'), 'GunshipGunnerKey is range-checked'
@@ -4659,7 +4665,7 @@ def gunship_cannon_round() -> None:
     (the long-range cannon and the 25 mm gatling): its round is the stock gunship's solid round with the gun's numbers,
     nothing else changed, and the check refuses a round that falls short of the reach or penetrates. The C++ side fires
     the files the tool writes, with the tool's reach and speed (src/jet_bay.cpp kCannon* / kGatling*), as stores of the
-    gunship's (src/playerjet_board.inc CANNON, GATLING); the installer writes them (make_jets.names) and the README tells
+    gunship's (src/playerjet_board.inc CANNON, GATLING); the installer writes them (make_jets.names) and the docs/manual tells
     of them. The three guns carry the same damage a second (shells 300 / 2.5 s, cannon 60 x 2, gatling 12 x 10)."""
     import sgo
     stock = {'xgs_scene_object_class': 'DemoIndirectFire', 'indirect_fire_damage': 2000.0,
@@ -4672,7 +4678,7 @@ def gunship_cannon_round() -> None:
             assert (folder, name) == ('OBJECT', make_jets.IMPACT_STOCK), (folder, name)
             return sgo.write(0x102, stock)
 
-    bay, board, readme = src('src/jet_bay.cpp'), src('src/playerjet_board.inc'), src('README.md')
+    bay, board, readme = src('src/jet_bay.cpp'), src('src/playerjet_board.inc'), manual()
     for gun, cpp, name in ((make_jets.CANNON, 'Cannon', 'CANNON'), (make_jets.GATLING, 'Gatling', 'GATLING')):
         data = make_jets.gun_round(Game(), gun)
         make_jets.check_gun_round(data, gun)
@@ -4701,7 +4707,7 @@ def gunship_cannon_round() -> None:
         assert gun.file in readme, f'README.md: {gun.file}'
     assert make_jets.SIDE_GUNS == (make_jets.CANNON, make_jets.GATLING), 'src/jet_bay.cpp kSideGuns\' order'
     assert re.search(r'kSideGuns\[\]=\{\s*\{kCannonSgo,kCannonFile,[^}]*\},\s*\{kGatlingSgo,kGatlingFile,', bay), 'kSideGuns in that order'
-    assert 3.0 <= make_jets.CANNON_RADIUS <= 6.0, 'a few metres of blast (and >= 3 m: as the drill charge, docs/drill-re.md §3)'
+    assert 3.0 <= make_jets.CANNON_RADIUS <= 6.0, 'a few metres of blast (and >= 3 m: as the drill charge, docs/re/drill-re.md §3)'
     assert make_jets.GATLING_RADIUS < 3.0, 'the 25 mm round does not break buildings (under the drill charge\'s 3 m)'
     assert make_jets.GATLING_REACH < make_jets.CANNON_REACH and make_jets.GATLING_SIZE < make_jets.CANNON_SIZE
     num = r'([\d.]+)f'
@@ -4880,12 +4886,12 @@ def gunship_muzzle_wired() -> None:
     assert 'own round kept off its airframe' in hooks, 'the own round is logged'
     assert 'add_executable(own_round_check EXCLUDE_FROM_ALL tools/own_round_check.cpp)' in cmake
     assert 'own_round_check' in checks.split(), 'CTest runs own_round_check'
-    assert '炮舰机的炮口' in src('README.md'), 'README.md: the gunship muzzle'
+    assert '炮舰机的炮口' in manual(), 'README.md: the gunship muzzle'
 
 
 @test
 def readme_counts() -> None:
-    readme = src('README.md')
+    readme = manual()
     assert f'{len(calls.FLOWN)} 种呼叫' in readme, f'README.md: say {len(calls.FLOWN)} 种呼叫 (tools/calls.py FLOWN)'
     assert f'共 {len(calls.CALLS)} 行' in readme, f'README.md: say 共 {len(calls.CALLS)} 行 (tools/calls.py CALLS)'
 
@@ -4895,10 +4901,10 @@ def stock_vehicle_hud_wired() -> None:
     """The stock vehicles' HUD (src/vhud.cpp, src/rounds.cpp, hud.cpp StockVehicleHud): its ini key is read, shipped and
     documented; the input hook gathers it after AimLines, which hides the player's line for it; the HUD publishes and
     draws it; the helis' rockets are flown by the round model, not along a straight line (the user, 2026-10-06); every
-    round class rounds.cpp names is the one docs/hud-re.md §7 lists; the stock rockets tools/rounds_check.cpp flies are
+    round class rounds.cpp names is the one docs/re/hud-re.md §7 lists; the stock rockets tools/rounds_check.cpp flies are
     Root.cpk's (re-read when the game is there)."""
     import rootcpk
-    plugin, ini, readme = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), src('README.md')
+    plugin, ini, readme = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), manual()
     assert 'L"StockVehicleHud"' in plugin and re.search(r'^StockVehicleHud=1', ini, re.M) and 'StockVehicleHud' in readme
     crew = src('src/crew.cpp')
     hook = crew.split('void __fastcall InputHook(', 1)[1].split('\n}\n', 1)[0]
@@ -4913,7 +4919,7 @@ def stock_vehicle_hud_wired() -> None:
     assert 'StockVehicleHud(drawer' in dock and 'LoadoutDockOf(' in dock and 'LoadoutStrip(' in dock
     sight = src('src/helisight.cpp').split('bool SolveArm(', 1)[1].split('\n}\n', 1)[0]
     assert 'RoundLands(' in sight and 'kRocketStep' not in sight, 'src/helisight.cpp: the rockets flown as the game flies them'
-    rounds, doc = src('src/rounds.cpp'), src('docs/hud-re.md')
+    rounds, doc = src('src/rounds.cpp'), src('docs/re/hud-re.md')
     for vt, rtti in re.findall(r'\{(0x[0-9A-F]+),"\.\?AVFactory@(\w+)@@"', rounds):
         assert f'`{vt}`' in doc and rtti.split('_')[0] in doc, (vt, rtti)
     assert 'src/rounds.cpp' in src('CMakeLists.txt') and 'tools/rounds_check.cpp' in src('CMakeLists.txt')
@@ -4966,9 +4972,9 @@ def stock_gun_sight_ranged() -> None:
 def stock_gauges_wired() -> None:
     """The stock weapon gauges (src/stockgauge.cpp; the user, 2026-10-06: "删掉原版挂载和油料显示"): its ini key is read,
     shipped and documented; it is installed at load and only through the gauges' update slots (the weapon gauge's and
-    the armor gauge's slot 1; no draw call skipped); the HUD's publish says what it covers; every EDF.dll address it checks is in docs/hud-re.md §9; the fuel tank is no
+    the armor gauge's slot 1; no draw call skipped); the HUD's publish says what it covers; every EDF.dll address it checks is in docs/re/hud-re.md §9; the fuel tank is no
     weapon in the stock HUD's arms and is read where the stock FUEL panel was, LOW FUEL its warning."""
-    plugin, ini, readme = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), src('README.md')
+    plugin, ini, readme = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), manual()
     assert 'L"HideStockGauges"' in plugin and re.search(r'^HideStockGauges=1', ini, re.M) and 'HideStockGauges' in readme
     assert installs('InstallStockGauges')
     cmake = src('CMakeLists.txt')
@@ -4980,10 +4986,10 @@ def stock_gauges_wired() -> None:
     assert gauge.count('PatchVtableSlot(') == 2 and sorted(patched) == ['kArmorUpdateSlot', 'kUpdateSlot'] \
         and 'RedirectCall' not in gauge, f'stockgauge.cpp: the two gauges\' update slots only ({patched})'
     assert 'kUpdateSlot=kGaugeVtable+1*8' in gauge and 'kArmorUpdateSlot=kArmorVtable+1*8' in gauge, 'stockgauge.cpp: slot 1 (update)'
-    doc = src('docs/hud-re.md').split('## 9.', 1)[1]
+    doc = src('docs/re/hud-re.md').split('## 9.', 1)[1]
     rvas = set(re.findall(r'\b0x[0-9A-F]{6,7}\b', gauge))
     missing = sorted(r for r in rvas if f'`{r}`' not in doc and f'`{r} ' not in doc and r not in doc)
-    assert not missing, f'docs/hud-re.md §9 does not name {missing}'
+    assert not missing, f'docs/re/hud-re.md §9 does not name {missing}'
     hud = hud_src()
     assert 'SetStockGaugeCover(textOk' in hud.split('void HudPublish(', 1)[1].split('\n}\n', 1)[0]
     vhud = src('src/vhud.cpp').split('void StockHudFrame(', 1)[1].split('\n}\n', 1)[0]
@@ -6457,7 +6463,7 @@ def stock_payload_and_seats_wired() -> None:
     is opt-in (off in the shipped ini), installed after the jets' store weapons, removed, bundled and a ledger owner, and
     its stores are store weapons src/stores.inc knows, each written by make_jets (the jets carry it) or by itself."""
     import make_stock_stores as mss
-    plugin, ini, readme = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), src('README.md')
+    plugin, ini, readme = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), manual()
     keys = ('StockVehicleStores', 'SeatSwitch', 'SeatNextKey', 'SeatNumberKeys', 'SeatButton', 'SeatPilot', 'SeatSwitchOnline', 'SeatList')
     for key in keys:
         assert f'L"{key}"' in plugin and re.search(rf'^{key}=', ini, re.M) and key in readme, key
@@ -6506,7 +6512,7 @@ def stock_payload_and_seats_wired() -> None:
         kind = vc.store_of('app:/weapon/' + f.lower())[0]
         assert f'L"EDF6VC_{kind}_"' in stores_inc, f'{f}: src/stores.inc does not know its kind'
     # The seat switch's offsets agree with the RE notes.
-    doc = src('docs/stock-payload-re.md')
+    doc = src('docs/re/stock-payload-re.md')
     for rva in ('0x5763E0', '0x551C30', '0x56C9F0', '0x633FE0', '0x634940', '0x6346FC', '0x56D7CC', '0x572734'):
         assert rva in doc, rva
     seat = src('src/seatswitch.cpp')
@@ -6657,7 +6663,7 @@ def edf41_fortress_object_actions() -> None:
     0x1000000D) as 4.1 does (src/edf41fortress_action.h): 0..5 one part group on / off, 6 destroyed. EDF6's class numbers
     the same message otherwise, and its 1 spawns rubble at a locator 4.1's model has not: M117 (要塞破壊作戦) sends
     ObjectAction(fortress, 1) about two minutes after the dropped Ufo301 wave is cleared and EDF.dll crashed at 0x4C3A30
-    every time (2026-10-18, docs/feedback-2026-10-18-edf41-m16-crash.md). So: every ObjectAction a shipped 4.1 mission
+    every time (2026-10-18, docs/feedback/feedback-2026-10-18-edf41-m16-crash.md). So: every ObjectAction a shipped 4.1 mission
     sends a fortress is a constant 4.1 knows; the hook runs it before anything else and never hands 0x1000000D to the class;
     with the game present the class functions it calls are EDF.dll's, and the class's own action 1 is the rubble spawn whose
     locator lookup is unchecked (the reason none may reach it)."""
@@ -6757,7 +6763,7 @@ def edf41_mother_parts_default_migrates() -> None:
 
 @test
 def max_frame_latency_default_back_to_0() -> None:
-    """MaxFrameLatency shipped 1 (PR #369) and went back to 0 (docs/plan-2026-11-24-optimization.md B line: 2 of 3 heavy
+    """MaxFrameLatency shipped 1 (PR #369) and went back to 0 (docs/plans/plan-2026-11-24-optimization.md B line: 2 of 3 heavy
     launches at 1 ran slow): the shipped ini and the plugin's default agree, an old ini still at 1 is moved to 0 once by the
     11-24 defaults step, a value the player chose is kept, and a later install changes nothing."""
     import installer
@@ -6779,7 +6785,7 @@ def max_frame_latency_default_back_to_0() -> None:
 
 @test
 def frame_rate_cap_default_170() -> None:
-    """FrameRateCap ships 170 (the maintainer, 2026-11-27: 「默认开启170帧数上限」; docs/unlimited-fps-re.md §5): the
+    """FrameRateCap ships 170 (the maintainer, 2026-11-27: 「默认开启170帧数上限」; docs/re/unlimited-fps-re.md §5): the
     shipped ini and the plugin's default agree, and the 11-27 defaults step moves an old ini's 0 to 170 once (a value the
     player chose stays, a later install changes nothing)."""
     import installer
@@ -6828,7 +6834,7 @@ def high_cam_default_migrates() -> None:
 @test
 def fire4_pad_default_migrates() -> None:
     """Fire key 4's pad button went from 0 (none) to 512 (RB) when the Grape's coax moved off the Car's throttle onto it
-    (2026-11-08, docs/feedback-2026-11-08-grape-keys.md): the shipped ini and the plugin's default agree, an old ini still
+    (2026-11-08, docs/feedback/feedback-2026-11-08-grape-keys.md): the shipped ini and the plugin's default agree, an old ini still
     at 0 is moved once by the installer's 11-08 step, a button the player chose is kept, a later install changes nothing."""
     import installer
     ini, crew = src('EDF6VehicleCrew.ini'), src('src/config.h')
@@ -6854,7 +6860,7 @@ def fire4_pad_default_migrates() -> None:
 @test
 def free_look_key_default_migrates() -> None:
     """Free look went from the middle button to C, the high view from C to L (2026-11-10,
-    docs/feedback-2026-11-10-freeview-key.md: the middle button is the stock drive page's row that sounds the Grape's horn):
+    docs/feedback/feedback-2026-11-10-freeview-key.md: the middle button is the stock drive page's row that sounds the Grape's horn):
     the shipped ini, the plugin's defaults and the key config's slots agree; an old ini still on the old defaults is moved
     once by the 11-10 step, a key the player chose is kept, a later install changes nothing."""
     import installer
@@ -6881,7 +6887,7 @@ def free_look_key_default_migrates() -> None:
 @test
 def infantry_scope_pip_default_migrates() -> None:
     """InfantryScope went from a switch (1: the whole screen zoomed under the eyepiece) to a mode whose default is 2, the
-    picture in the picture (testhub #32, docs/feedback-2026-11-10-pip-scope.md): the shipped ini, the plugin's default and
+    picture in the picture (testhub #32, docs/feedback/feedback-2026-11-10-pip-scope.md): the shipped ini, the plugin's default and
     its range agree; an old ini still at 1 is moved once by the installer's 11-10 step, a 0 the player chose is kept, a
     later install changes nothing."""
     import installer
@@ -6957,7 +6963,7 @@ def stock_stores_build() -> None:
 def impact_charges_agree() -> None:
     """src/jet_bay.cpp's impact charges are tools/make_jets.py's IMPACT_FILES in its order (the 2 / 4 / 12 m ones appended
     after the four first shipped), each file named by its radius; the pick is the nearest in ratio (vehicleram.h
-    NearestCharge), not the first at least as wide; the jets' ram radius is half the model's size and README says the
+    NearestCharge), not the first at least as wide; the jets' ram radius is half the model's size and docs/manual says the
     numbers the code gives."""
     import make_jets
     bay = src('src/jet_bay.cpp')
@@ -6974,7 +6980,7 @@ def impact_charges_agree() -> None:
     pj = src('src/playerjet.cpp')
     assert srcscan.has(pj, 'ram::Damage(') and 'kRamJoulesPerDamage' not in pj, 'the jets take the one ram formula (vehicleram.h)'
     assert re.search(r'AeroWing\("fighter",7201\.0f,.*,8\.0f\)', pj) and re.search(r'AeroWing\("strike",7202\.0f,.*,12\.0f\)', pj), 'half of 16 m / 25 m'
-    readme = src('README.md')
+    readme = manual()
     assert '战斗机约 8 米、攻击机约 12 米' in readme and '约 10 米' not in readme.split('**撞击伤害**', 1)[1].split('\n', 1)[0]
 
 
@@ -7003,7 +7009,7 @@ def vehicle_ram_wired() -> None:
     assert 'target_sources(EDF6VehicleCrew PRIVATE src/vehicleram.cpp)' in cm
     assert re.search(r'add_executable\(vehicle_ram_check EXCLUDE_FROM_ALL tools/vehicle_ram_check\.cpp\)', cm)
     assert '#include "../src/vehicleram.h"' in src('tools/vehicle_ram_check.cpp')
-    plugin, ini, readme = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), src('README.md')
+    plugin, ini, readme = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), manual()
     for key, default in (('VehicleRam', '1'), ('VehicleRamDamage', '20')):
         assert f'L"{key}"' in plugin and re.search(rf'^{key}={re.escape(default)}\s*$', ini, re.M) and key in readme, key
     assert srcscan.has(plugin, 'Fix("VehicleRamDamage"'), 'VehicleRamDamage is range-checked'
@@ -7011,12 +7017,12 @@ def vehicle_ram_wired() -> None:
 
 @test
 def map_commands_wired() -> None:
-    """The map's NPC commands (src/mapcmd.cpp, README 地图 指挥 NPC): its keys are read only while the map is open (map.cpp
+    """The map's NPC commands (src/mapcmd.cpp, docs/manual 地图 指挥 NPC): its keys are read only while the map is open (map.cpp
     Frame calls it after its open test, its one key reader is ReadKeys), it is off online, it is reset with the map; each AI
     module takes the command where it picks what it works round (the jets' anchor, the helis' post as HeliCalled writes it,
     the crawlers' leader); the box (Ctrl + left drag) never pans the map; its offline check (tools/map_cmd_check.cpp) is
-    built and run by CTest; the README says the keys."""
-    code, mapc, cmake, readme = src('src/mapcmd.cpp'), src('src/map.cpp'), src('CMakeLists.txt'), src('README.md')
+    built and run by CTest; the docs/manual says the keys."""
+    code, mapc, cmake, readme = src('src/mapcmd.cpp'), src('src/map.cpp'), src('CMakeLists.txt'), manual()
     # Keys come through the plugin's input source (common/edf/input_source.h), so a background host's keyboard is read.
     assert code.count('edf::AsyncKey(') == 1 and 'GetAsyncKeyState' not in code
     reader = code.split('Keys ReadKeys(', 1)[1].split('\n}', 1)[0]
@@ -7076,7 +7082,7 @@ def map_commands_wired() -> None:
 
 @test
 def play_area_wired() -> None:
-    """The player-flown aircraft keep inside the map's ground (src/playarea.h, docs/player-jet-re.md §3): the walls are the
+    """The player-flown aircraft keep inside the map's ground (src/playarea.h, docs/re/player-jet-re.md §3): the walls are the
     measured play area's, not the physics square's (world.h PlayEdge, km out over the void on a stock map); the rotor craft
     are kept in too; it is measured every mission; a void within the walls is floored; the cockpit shows AREA; the offline
     check runs in CTest."""
@@ -7096,12 +7102,12 @@ def play_area_wired() -> None:
 
 @test
 def damage_stats_wired() -> None:
-    """The damage statistics (src/damagestats.cpp, README 伤害统计, docs/damage-stats-re.md): its ini keys are read,
+    """The damage statistics (src/damagestats.cpp, docs/manual 伤害统计, docs/re/damage-stats-re.md): its ini keys are read,
     range-checked, shipped and documented; the addresses it hooks are the doc's; it never touches the damage call
     0x54A586 (subcarrier.cpp's DamageCallReaches needs it stock); with the game present, 0x547C30's head is the bytes
     the detour copies and each call it redirects is an E8 to the function it expects; it is installed, reset with the
     mission, built, and its offline checks are wired."""
-    plugin, ini, readme, doc = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), src('README.md'), src('docs/damage-stats-re.md')
+    plugin, ini, readme, doc = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), manual(), src('docs/re/damage-stats-re.md')
     code, cmake, mission = src('src/damagestats.cpp'), src('CMakeLists.txt'), src('src/mission.cpp')
     for key in ('DamageStats', 'DamageStatsKey'):
         assert f'L"{key}"' in plugin and re.search(rf'^{key}=', ini, re.M) and key in readme, key
@@ -7131,11 +7137,11 @@ def damage_stats_wired() -> None:
 
 @test
 def damage_numbers_wired() -> None:
-    """The damage numbers' colours and the allies' numbers (src/dmgnum.cpp, README 伤害数字, docs/damage-numbers-re.md):
+    """The damage numbers' colours and the allies' numbers (src/dmgnum.cpp, docs/manual 伤害数字, docs/re/damage-numbers-re.md):
     its ini keys are read, range-checked, shipped and documented; the addresses it patches are the doc's; it is
     installed, built and its offline check is wired; with the game present every stock signature it checks is the
     bytes EDF.dll has there, the patched span holds no jump target, and the shim disassembles to the calls it means."""
-    plugin, ini, readme, doc = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), src('README.md'), src('docs/damage-numbers-re.md')
+    plugin, ini, readme, doc = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), manual(), src('docs/re/damage-numbers-re.md')
     code, header, cmake = src('src/dmgnum.cpp'), src('src/dmgnum.h'), src('CMakeLists.txt')
     for key in ('DamageNumberColors', 'DamageNumberWeakColor', 'DamageNumberFriendlyColor', 'DamageNumberAllies',
                 'DamageNumberAllyColor'):
@@ -7180,13 +7186,13 @@ def damage_numbers_wired() -> None:
 
 @test
 def map_wired() -> None:
-    """The map view (src/map.cpp, README 功能 17, docs/camera-re.md §8): its ini keys are read, range-checked, shipped and
+    """The map view (src/map.cpp, docs/manual 功能 17, docs/re/camera-re.md §8): its ini keys are read, range-checked, shipped and
     documented; the EDF.dll addresses it patches are the doc's, and with the game present its code signatures are the
     bytes EDF.dll has there; the shim the soldier pre-update jumps to branches where it means to (its jumps land on the
     no-pad jump, its absolute targets are where the code writes them); every key the plugin reads gives way to it; it
     is installed, reset with the mission, built, and its offline checks (tools/map_cam_check.cpp, hud_view's scenes)
     are wired."""
-    plugin, ini, readme, doc = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), src('README.md'), src('docs/camera-re.md')
+    plugin, ini, readme, doc = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), manual(), src('docs/re/camera-re.md')
     code, cmake, mission, hud = src('src/map.cpp'), src('CMakeLists.txt'), src('src/mission.cpp'), hud_src()
     # The pause menu over the open map (map_camera_state.h PauseClose, tools/map_cam_check.cpp): the camera step reports
     # it, Frame closes the map on the first step after it, a new mission drops it. All three wired.
@@ -7347,7 +7353,7 @@ def map_wired() -> None:
     assert '0x5E0D60' in doc and 'kMapEmpty' in hud and 'MapAircraft(' in hud
     assert 'ViewMapClip(true,' in code and 'ViewMapClip(false,' in code
     # The enemies: every one the radar's hostile walk finds; the large ones pins by HP (kMapLargeEnemies), the small ones
-    # dots by distance (kMapDots), the caps the README says; the
+    # dots by distance (kMapDots), the caps the docs/manual says; the
     # pin's height from map_cam.h (checked offline), drawn for every kind.
     mh = src('src/map.h')
     assert '0x82B8C3' in doc and 'HUiHudRader' in doc
@@ -7364,13 +7370,13 @@ def map_wired() -> None:
 
 @test
 def map_hides_stock_hud() -> None:
-    """The map hides the stock HUD (docs/hud-re.md §11): through the game's own switch (the camera's +0x200, the mission
+    """The map hides the stock HUD (docs/re/hud-re.md §11): through the game's own switch (the camera's +0x200, the mission
     scripts' SetPlayerHudShow), every EDF.dll byte it stands on checked at load (and, with the game present, the bytes
     EDF.dll has there); the switch is driven from the camera hook after its own step and fault handler, so a fault puts it
     back; the scripts' writes go through the record; the followers' bars (no reader of the switch) give way in the gauge
     hook; the plugin's HUD draws nothing while the map's view eases back; the offline checks are built and in CI."""
     code, h, hud, sub = src('src/map.cpp'), src('src/map_stock_hud.h'), hud_src(), src('src/subcarrier.cpp')
-    doc, cmake = src('docs/hud-re.md'), src('CMakeLists.txt')
+    doc, cmake = src('docs/re/hud-re.md'), src('CMakeLists.txt')
     for name, value in (('kHudShow', '0x118DF30'), ('kHudShowCall', '0x1BA811'), ('kCamHudShown', '0x200')):
         assert re.search(rf'\b{name}={value}\b', code), name
         assert value in doc, value
@@ -7385,7 +7391,7 @@ def map_hides_stock_hud() -> None:
     step = code.split('void __fastcall CamStepHook(void* cam,void* step) {', 1)[1].split('\n}\n', 1)[0]
     assert step.index('__except(EXCEPTION_EXECUTE_HANDLER){camSide=CamSide{};') < step.index('StockHud(static_cast<unsigned char*>(cam),generation);')
     assert 'maphud::Step(hudRecord,cam,generation,hide,cam+kCamHudShown,!mapHide)' in code
-    # The damage layer (docs/hud-re.md §12.3): its own wrapper's draw slot only, lent the switch under hudLock.
+    # The damage layer (docs/re/hud-re.md §12.3): its own wrapper's draw slot only, lent the switch under hudLock.
     assert re.search(r'\bkDamageObjectVtable=0x17FCA28\b', code) and '0x17FCA28' in doc
     assert '*slot!=image+kHudObjectDrawFn' in install, 'the damage slot is chained only while it is the stock draw'
     lend = code.split('void __fastcall DamageDrawHook(', 1)[1].split('\n}\n', 1)[0]
@@ -7426,12 +7432,12 @@ def map_hides_stock_hud() -> None:
 
 @test
 def game_clock_and_hud_stop_with_the_pause() -> None:
-    """The pause menu (docs/hud-re.md §10): the game clock stops while the game's own pause flag says paused (the camera
+    """The pause menu (docs/re/hud-re.md §10): the game clock stops while the game's own pause flag says paused (the camera
     step still reads it every frame of the pause), and the HUD draws nothing then. GameMs runs game_clock.h, the rule
     tools/pause_clock_check.cpp checks; the pause flag is read from the System the pause menu sets, its code checked at
     load and named in the doc."""
     crew, hud, plugin, clock, doc = (src('src/crew.cpp'), hud_src(), src('src/plugin.cpp'), src('src/game_clock.h'),
-                                     src('docs/hud-re.md'))
+                                     src('docs/re/hud-re.md'))
     assert '#include "game_clock.h"' in crew
     assert re.search(r'ULONGLONG GameMs\(\) noexcept \{ return gameclock::Read\(clock,GetTickCount64\(\),GamePaused\(\)\); \}', crew)
     assert 'if(c.wall && !paused)' in clock, 'game_clock.h: a paused read must not move the clock'
@@ -7439,7 +7445,7 @@ def game_clock_and_hud_stop_with_the_pause() -> None:
     draw = hud[hud.index('void HudDraw('):]
     assert draw.index('if(GamePaused())return;') < draw.index('MapScreen('), 'HudDraw must stop before it draws anything'
     for rva in ('0x20B2958', '0xCD8', '0xCDC', '0x934A46', '0x934ED3', '0x1196FC0', '0x11990C', '0x119953B'):
-        assert rva in doc, f'docs/hud-re.md §10 does not mention {rva}'
+        assert rva in doc, f'docs/re/hud-re.md §10 does not mention {rva}'
     cmake = src('CMakeLists.txt')
     assert 'add_executable(pause_clock_check EXCLUDE_FROM_ALL tools/pause_clock_check.cpp)' in cmake
     assert '#include "../src/game_clock.h"' in src('tools/pause_clock_check.cpp')
@@ -7482,7 +7488,7 @@ def hud_switch_cues_wired() -> None:
 def split_missile_wired() -> None:
     """MissileBullet02's split test (0x26CF00) is reached only through the flight state's call (0x26ED9C): the plugin
     redirects that call, shows the stock test the surface distance (split_fuse.h), defaults on, and CTest runs the
-    simulated flight (docs/split-missile-re.md)."""
+    simulated flight (docs/re/split-missile-re.md)."""
     sm = src('src/splitmissile.cpp')
     assert 'kSplitTest=0x26CF00,kSplitCall=0x26ED9C' in sm
     assert srcscan.has(sm, 'RedirectCall(image+kSplitCall,image+kSplitTest')
@@ -7493,7 +7499,7 @@ def split_missile_wired() -> None:
     assert 'SplitMissileSurface=1' in src('EDF6VehicleCrew.ini')
     assert 'src/splitmissile.cpp' in src('CMakeLists.txt')
     assert 'add_test(NAME split_fuse COMMAND split_fuse_test)' in src('CMakeLists.txt')
-    assert 'docs/split-missile-re.md' in sm and os.path.exists(os.path.join(ROOT, 'docs', 'split-missile-re.md'))
+    assert 'docs/re/split-missile-re.md' in sm and os.path.exists(os.path.join(ROOT, 'docs', 're', 'split-missile-re.md'))
 
 
 @test
@@ -7501,7 +7507,7 @@ def stock_guidance_wired() -> None:
     """Every stock homing round steers by PN at its own stock strength (guidance.cpp: the six steering calls of
     MissileBullet01/02 and HomingLaserBullet01 redirected, MissileBullet02's gate result kept); the lock code is one
     for every weapon (lockon.cpp, stores.cpp has none left); the Tempest's TV shares the map's one camera hook and one
-    soldier hold; the settings default on and are documented; CTest flies the law (docs/guidance-re.md)."""
+    soldier hold; the settings default on and are documented; CTest flies the law (docs/re/guidance-re.md)."""
     g = src('src/guidance.cpp')
     for site, target in (('0x26AA85', '0x269AF0'), ('0x26AA76', '0x269EE0'), ('0x26ECCA', '0x26D4B0'),
                          ('0x26ECBE', '0x26D8D0'), ('0x250918', '0x24FA60'), ('0x25090B', '0x24FE80')):
@@ -7532,7 +7538,7 @@ def stock_guidance_wired() -> None:
     ms_src = src('src/missile.cpp')
     assert ms_src.index('nextUpdate(b,a2,a3,a4);') < ms_src.index('TvAfter(static_cast<unsigned char*>(b));'), 'TV view after the step'
     assert srcscan.has(m, 'in.back=Down(VK_RBUTTON);'), 'the right button hands the TV back'
-    crew, vini, readme = src('src/config.h'), src('EDF6VehicleCrew.ini'), src('README.md')
+    crew, vini, readme = src('src/config.h'), src('EDF6VehicleCrew.ini'), manual()
     for field, key in (('stockMissilePN', 'StockMissilePN'), ('playerLockByView', 'PlayerLockByView'),
                        ('tempestTv', 'TempestTv')):
         assert f'bool {field}=true;' in crew and re.search(rf'^{key}=1', vini, re.M) and key in readme, key
@@ -7545,17 +7551,17 @@ def stock_guidance_wired() -> None:
         assert f in cm, f
     assert 'add_test(NAME pn COMMAND pn_test)' in cm
     for doc in ('guidance-re.md', 'lockon-re.md', 'tvguide-re.md'):
-        assert os.path.exists(os.path.join(ROOT, 'docs', doc)), doc
+        assert os.path.exists(os.path.join(ROOT, 'docs', 're', doc)), doc
 
 
 @test
 def npc_pickup_wired() -> None:
-    """The squad's box sweep (src/pickup.h, npcai.cpp SweepFrame / PickUp, docs/itembox-re.md): the run to a box
+    """The squad's box sweep (src/pickup.h, npcai.cpp SweepFrame / PickUp, docs/re/itembox-re.md): the run to a box
     after the lane move and before the combat spot; weapon / armour through the stock per-box Notify and Apply with the player as
     the one who picks, health boxes only offline, allowed and hurt; the code it calls checked at
     load; its ini keys read, range-checked, shipped and documented; pickup_check under CTest."""
     code, plugin, ini = src('src/npcai.cpp'), src('src/plugin.cpp'), src('EDF6VehicleCrew.ini')
-    readme, doc, cmake = src('README.md'), src('docs/npc-ai-design.md'), src('CMakeLists.txt')
+    readme, doc, cmake = manual(), src('docs/notes/npc-ai-design.md'), src('CMakeLists.txt')
     drive = code.split('Plan Drive(Soldier& s,', 1)[1].split('\n}\n', 1)[0]
     run = drive.index('PickUp(s,h,pos,ms)')
     assert drive.index('npc::LaneEscape(') < run < drive.index('Spot(s,t.e->object,eye,pos,targetAim')
@@ -7583,18 +7589,18 @@ def npc_pickup_wired() -> None:
         assert key in readme and key in doc, key
     for key in ('NpcPickupKey', 'NpcPickupRange', 'NpcPickupSec'):
         assert f'FixInt("{key}"' in plugin or f'Fix("{key}"' in plugin, key
-    assert '0x2C8AC0' in src('docs/itembox-re.md')
+    assert '0x2C8AC0' in src('docs/re/itembox-re.md')
     assert 'EXCLUDE_FROM_ALL tools/pickup_check.cpp' in cmake and 'pickup_check' in cmake.split('set(EDF6_OFFLINE_CHECKS', 1)[1]
 
 
 @test
 def npc_formation_wired() -> None:
-    """The squads' formations (src/formation.h, npcai.cpp FormationMove, docs/npc-ai-design.md §6.4): the formation move
+    """The squads' formations (src/formation.h, npcai.cpp FormationMove, docs/notes/npc-ai-design.md §6.4): the formation move
     only when the soldier has nothing to fight (after the evade / board / fall-back / lane moves), its ini keys read,
     range-checked, shipped and documented, the map's T and the on-foot key wired, the HUD names every shape, and
     formation_check runs under CTest."""
     code, plugin, ini = src('src/npcai.cpp'), src('src/plugin.cpp'), src('EDF6VehicleCrew.ini')
-    readme, doc, cmake = src('README.md'), src('docs/npc-ai-design.md'), src('CMakeLists.txt')
+    readme, doc, cmake = manual(), src('docs/notes/npc-ai-design.md'), src('CMakeLists.txt')
     drive = code.split('Plan Drive(Soldier& s,', 1)[1].split('\n}\n', 1)[0]
     form = drive.index('if(!t.e && FormationMove(')
     for before in ('Evade(s,h,c,pos,ms,&p.move)', 'Board(s,h,pos,ms)', 'FallBack(s,h,pos,served,ms)', 'npc::LaneEscape('):
@@ -7622,12 +7628,12 @@ def npc_formation_wired() -> None:
 
 @test
 def npc_ai_wired() -> None:
-    """The friendly soldiers' own AI (src/npcai.cpp, docs/npc-ai-design.md): its Think hook runs the stock Think first and
+    """The friendly soldiers' own AI (src/npcai.cpp, docs/notes/npc-ai-design.md): its Think hook runs the stock Think first and
     rewrites the intent block after it (§3.2), is installed with the inputs (after every plugin) and reset per mission;
     a script's unit (§4.3) keeps its stock moves (the scripted branch writes no move); only this machine's soldiers are
     driven; its ini keys are read, range-checked, shipped and documented; its offline check runs under CTest."""
     code, crew, mission, cmake = src('src/npcai.cpp'), src('src/crew.cpp'), src('src/mission.cpp'), src('CMakeLists.txt')
-    plugin, ini, readme, doc = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), src('README.md'), src('docs/npc-ai-design.md')
+    plugin, ini, readme, doc = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), manual(), src('docs/notes/npc-ai-design.md')
     hook = code.split('void __fastcall ThinkHook(void* human,const float* dt)', 1)[1].split('\n}', 1)[0]
     assert hook.index('nextThink[I](human,dt);') < hook.index('Think(static_cast<unsigned char*>(human),I)'), 'stock Think first'
     assert '!Cfg().customNpcAi' in hook, 'CustomNpcAi=0 must leave every soldier stock'
@@ -7657,7 +7663,7 @@ def npc_ai_wired() -> None:
     for key in ('NpcLaneWidth', 'NpcLaneLength', 'NpcFlankDeg', 'NpcEngageShare', 'NpcDangerRange', 'NpcGrabRange', 'NpcCrowd',
                 'NpcRollSec', 'NpcRetreatHp', 'NpcLeash', 'TankPostHold', 'TankReverseMax'):
         assert f'Fix("{key}"' in plugin, f'{key} is range-checked'
-    # The soldiers' own dashes (docs/npc-mobility-re.md): after Drive, never for a script's unit; each feature behind its
+    # The soldiers' own dashes (docs/re/npc-mobility-re.md): after Drive, never for a script's unit; each feature behind its
     # own signatures; keys read, range-checked, shipped and documented; the offline check runs under CTest.
     # SPRINT (the map's Z, 2026-11-27) shortens its rests while the squad's sprint lasts; a Ranger's / Air Raider's walk
     # is rolled with the stock side roll (the user, 2026-11-27: 「冲刺支持翻滚」): d76 and the stick, never a moved position.
@@ -7755,7 +7761,7 @@ def npc_ai_wired() -> None:
     for key, default in (('NpcGuardRadius', '15'), ('NpcFreeRange', '120'), ('NpcRecruitCooldownSec', '60')):
         assert f'L"{key}"' in plugin and f'Fix("{key}"' in plugin and re.search(rf'^{key}={re.escape(default)}\s*$', ini, re.M), key
         assert key in readme and key in doc, key
-    # The mark (§6.3): since 2026-10-10 it is the custom Q that replaces the stock spot (src/qmark.cpp, README「自制 Q 标记
+    # The mark (§6.3): since 2026-10-10 it is the custom Q that replaces the stock spot (src/qmark.cpp, docs/manual「自制 Q 标记
     # 取代原版 Q」): read on foot and riding alike, with or without the custom NPC AI (npcmark::MarkOn: the plugin on and the
     # key set; the NPCs' priority on it stays the AI's, npcmark::Enabled), drawn by the HUD; the focus order needs it.
     tick = code.split('void NpcMarkFrame(unsigned char* human,bool mapOpen)', 1)[1].split('\n}\n', 1)[0]
@@ -7829,7 +7835,7 @@ def npc_ai_wired() -> None:
 
 @test
 def npc_ai_asks_less() -> None:
-    """Readable asked only of pointers nothing has shown live (stress:100 2026-11-08, docs/npc-ai-design.md): the Think's
+    """Readable asked only of pointers nothing has shown live (stress:100 2026-11-08, docs/notes/npc-ai-design.md): the Think's
     own `human` (HideWalkUp) and an object the game's team walk hands over (Gather's FriendVisit, the ride prompt's
     visit) read without asking; ArmsOf's pages asked in two batches; MoveTo's floor rays only for a caller whose route
     turn it is. Each checked against the code before it offline (npc_core_check, common_host_check,
@@ -7882,7 +7888,7 @@ HUD_LITERAL_WORDS = {'LB', 'RB', 'LT', 'RT', 'km'}
 HUD_SPEC = re.compile(r'%[-+ #0]*\d*(?:\.\d+)?(?:hs|ls|l?[dufxXsc]|%)')
 
 
-# A msgid of src/i18n.h (EDF_TR(L"...") / N_(L"..."), docs/i18n.md): translated, so not a literal left behind.
+# A msgid of src/i18n.h (EDF_TR(L"...") / N_(L"..."), docs/notes/i18n.md): translated, so not a literal left behind.
 I18N_MSGID = re.compile(r'(?<![\w.:>])(?:EDF_TR|N_)\(\s*(?:L"(?:[^"\\]|\\.)*"\s*)+\)')
 
 
@@ -7913,7 +7919,7 @@ def hudtext_entries() -> list[tuple[str, list[str]]]:
 
 @test
 def hud_text_localized() -> None:
-    """The HUD's words in English, Simplified and Traditional Chinese and Japanese (src/hudtext.h, docs/hud-re.md §11):
+    """The HUD's words in English, Simplified and Traditional Chinese and Japanese (src/hudtext.h, docs/re/hud-re.md §11):
     no English or CJK literal left in the HUD's sources (every text a key of the table), every key four texts, each
     language's characters its own script's (zh-CN in GB2312, zh-TW in Big5, ja in Shift JIS: a Traditional character in
     the Simplified text, or a Simplified one in the Traditional, is caught), the run-time identifiers the HUD shows (a
@@ -7951,7 +7957,7 @@ def hud_text_localized() -> None:
     shown |= set(re.findall(r'ReadCommandUnit\(\w+\.ref,"(\w+)"', src('src/ground.cpp')))
     assert {'GUN', 'WPN', 'ROCKETS', 'RKT', 'fighter', 'turretA', 'heli', 'CRAWLER', 'base'} <= shown, shown
     assert shown <= ids, f'shown on the HUD without a word: {sorted(shown - ids)}'
-    hud, plugin, ini, readme = hud_src(), src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), src('README.md')
+    hud, plugin, ini, readme = hud_src(), src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), manual()
     assert 'kLangValue=0x20B2B30' in hud and 'CallsTo(0x963724,kLangGet) && CallsTo(0x96372E,kFontLoad)' in hud
     assert 'void UseTextLanguage() noexcept { i18n::Use(TextLanguage()); }' in hud
     # The mission and the room/HQ have separate frame loops. Neither is part of hud.cpp.
@@ -8035,14 +8041,14 @@ def soft_edge_wired() -> None:
         assert f'mark+sortie::{alt}' not in sortie and f'mark+mapcmd::JetOver(sortie::{alt},j.high)' in sortie, alt
     assert 'mark+mapcmd::JetOver(sortie::ClosingHeight(half,settle,preferred,planClose,floorOver),j.high)' in sortie
     assert '#include "../src/airbound.h"' in src('tools/airbound_check.cpp')
-    plugin, ini, readme = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), src('README.md')
+    plugin, ini, readme = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), manual()
     for key, default in (('AirSoftEdge', '600'), ('AirSoftTurns', '1'), ('AirSoftCeil', '150'), ('HeliSoftEdge', '150')):
         assert f'L"{key}"' in plugin and f'Fix("{key}"' in plugin, key
         assert re.search(rf'^{key}={re.escape(default)}\s*$', ini, re.M) and key in readme, key
 
 @test
 def support_arrives_from_off_the_map() -> None:
-    """The support's arrival (2026-10-10, the user: 「我叫的支援直接凭空出现了」; docs/feedback-2026-10-10-support-arrival.md).
+    """The support's arrival (2026-10-10, the user: 「我叫的支援直接凭空出现了」; docs/feedback/feedback-2026-10-10-support-arrival.md).
     The game-memory halves the offline tests cannot run: the move-area clamp held off as the hull is made (before the stock
     input's first clamp, which runs before the plugin's frame step) on every machine, and given back to a helicopter once
     inside; far rendering on the vehicle's AnimationModel node (its own vtable 0x17C4030 over umbra::Object's); the air
@@ -8148,7 +8154,7 @@ def air_chase_wired() -> None:
     assert srcscan.has(npcai, 'w.enemyGrid.Build(w.enemies,') and srcscan.has(npcai, 'w.friendGrid.Build(w.friends,'), 'the grids built with the lists in Gather'
     assert 'EXCLUDE_FROM_ALL tools/npc_grid_check.cpp' in src('CMakeLists.txt') and \
         'npc_grid_check' in src('CMakeLists.txt').split('set(EDF6_OFFLINE_CHECKS', 1)[1].split(')', 1)[0]
-    # Fire the game will not let hurt its target (docs/feedback-2026-10-12-ai-targeting.md): every AI asks WastedFire, the
+    # Fire the game will not let hurt its target (docs/feedback/feedback-2026-10-12-ai-targeting.md): every AI asks WastedFire, the
     # damage hook feeds it whatever the statistics' switch, and the offline check runs in CTest.
     assert srcscan.has(npcai, '[self](int k) noexcept { return !WastedFire(self,world.enemy[k].object); }')
     assert srcscan.has(npcai, 'HoldFireQ(h,t->object,eye,known ? a.speed[w]') and srcscan.has(npcai, 'bool GunnerUsable(void* ctx,const void* object) { const auto& g=*static_cast<const GunnerSeat*>(ctx); if(WastedFire(g.v,object))return false;')
@@ -8709,7 +8715,7 @@ def edf5_campaign_range_pack() -> None:
         assert len({(m[e5c.M_TYPE], m[e5c.M_CONTENT]) for m in modes}) == len(modes), 'GetModeNo(type, content) ambiguous'
         for m, kind in zip(ours, e5c.RANGE.kinds):
             like = next(x for x in stock if x[e5c.M_CONTENT] == 0 and x[e5c.M_TYPE] == m[e5c.M_TYPE])
-            # Online, no weapon level cap (the user, 2026-10-17: 「测试场不限制武器等级」; docs/weapon-level-cap-re.md):
+            # Online, no weapon level cap (the user, 2026-10-17: 「测试场不限制武器等级」; docs/re/weapon-level-cap-re.md):
             # every difficulty's element 6 is EDF.dll's own "no cap" [-1.0, -1.0], the rest the stock online story's.
             if kind == e5c.ONLINE:
                 assert all(row[e5c.LIMIT_WEAPON] == [-1.0, -1.0] for row in m[e5c.M_LIMITS]), m[e5c.M_LIMITS]
@@ -8824,7 +8830,7 @@ def edf5_campaign_refusals() -> None:
 
 @test
 def edf5_campaign_two_machines() -> None:
-    """A room publishes only its content id (DLC) and row (MISSION_NO) (docs/mod-room-isolation.md, feedback
+    """A room publishes only its content id (DLC) and row (MISSION_NO) (docs/notes/mod-room-isolation.md, feedback
     2026-10-15 「别人加的时候说未持有此内容」): from the real game, machine A (no other mod, every resource) and
     machine B (another mod's modes at 3 and 4, EDF5 Mission Pack 1's IG_DESERT508 not installed, a 4.1 map not
     converted) give every (online mode's content id, list row) the same mission. Before 2026-10-18 B's ids followed
@@ -9385,7 +9391,7 @@ def cpk_reads_compressed_entries_of_every_installed_archive() -> None:
 # ---------------------------------------------------------------- earlier games' weapons (tools/ported_weapons.py, pylib/edf5port.py)
 
 
-# The categories EDF6's slots take (DEFAULTPACKAGE/CONFIG.SGO SoldierInit, docs/loadout-re.md §1.2).
+# The categories EDF6's slots take (DEFAULTPACKAGE/CONFIG.SGO SoldierInit, docs/re/loadout-re.md §1.2).
 EDF6_SLOT_CATEGORIES = ({*range(0, 11), 20, 21, 22, 23} | {*range(100, 107), *range(110, 117), 120}
                         | {*range(200, 210)} | {302, 303, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 320,
                                                 330, 331, 332, 333, 334})
@@ -9814,7 +9820,7 @@ def edf41_weapon_conversion() -> None:
 
 # EDF.dll's weapon update draws a charge's energy from its owner (vtable slot 31, call 0x693E34) unless
 # EnergyChargeRequire[1] (+0x234, read at 0x68CAAA) is below this (comiss 0x693E1B); the amount is element 0 (+0x22C,
-# 0x68CA3D: a curve at the star, a plain number as it is). docs/stock-payload-re.md section 3.
+# 0x68CA3D: a curve at the star, a plain number as it is). docs/re/stock-payload-re.md section 3.
 WD_ENERGY_GATE = 0.0011
 
 
@@ -10270,7 +10276,7 @@ def ranger_hold_rifle_like() -> None:
 @test
 def stock_holds_wired() -> None:
     """tools/make_stock_holds.py (test site #32): a ledger owner, installed by the installer and removed by its uninstall,
-    bundled; the ported shotguns take the same set (tools/ported_weapons.py); the feedback, the RE note and the README
+    bundled; the ported shotguns take the same set (tools/ported_weapons.py); the feedback, the RE note and the docs/manual
     say so."""
     import make_stock_holds as msh
     assert msh.OWNER in ledger.OWNERS
@@ -10280,8 +10286,8 @@ def stock_holds_wired() -> None:
     rel = src('tools/build_release.py')
     assert "'make_stock_holds'" in rel and "'ranger_hold'" in rel
     assert 'ranger_hold.hold_like(doc.root, models.shotgun_hold())' in src('tools/ported_weapons.py')
-    assert '突击兵握持霰弹枪的姿势很怪' in src('docs/feedback-2026-11-10-shotgun-grip.md')
-    assert 'make_stock_holds' in src('docs/shotgun-grip-re.md') and 'make_stock_holds' in src('README.md')
+    assert '突击兵握持霰弹枪的姿势很怪' in src('docs/feedback/feedback-2026-11-10-shotgun-grip.md')
+    assert 'make_stock_holds' in src('docs/re/shotgun-grip-re.md') and 'make_stock_holds' in manual()
 
 
 @test
@@ -11409,7 +11415,7 @@ def edf41_robo_plugin_contract() -> None:
 
 @test
 def edf41_net_contract() -> None:
-    """The EDF4.1 classes online (src/edf41net.h, docs/edf41-classes.md 联机): the layer is built and switched by Edf41Net
+    """The EDF4.1 classes online (src/edf41net.h, docs/notes/edf41-classes.md 联机): the layer is built and switched by Edf41Net
     (shipped 1; the development loopback Edf41NetMirror shipped 0); every EDF.dll function it and the object message layer
     under it (object_net.cpp) call is fingerprinted; it is one kind (its own magic) of the object messages' tag 15, on the
     EventAnimationObject / UfoCarrier508 rows of object_net's class table; it asks online_authority, never the session
@@ -11471,7 +11477,7 @@ def edf41_net_contract() -> None:
 
 @test
 def edf41_robo_finish() -> None:
-    """UfoRobo phase 3 (docs/edf41-uforobo.md 2.2): the lock point is found where the shipped MAB keeps it (ロックオン in locator
+    """UfoRobo phase 3 (docs/notes/edf41-uforobo.md 2.2): the lock point is found where the shipped MAB keeps it (ロックオン in locator
     list 1, the lock-on list; the muzzles and the stomp points in list 0) and src/edf41robo.cpp asks that list; the death is
     OnDamaged's (slot 18) with EDF6's ragdoll activation; the stomps are EDF6's ApplyAreaDamage (no grenade stand-in); the
     bullets carry 4.1's hit sounds (FireSe, InitParam +0x100) whose presets edf41_se holds; the foot IK reads ik_control_info,
@@ -11637,7 +11643,7 @@ def edf41_mother401_plugin_contract() -> None:
     assert not re.search(r'0xD7480|0x53060|0x52DE0|0x52F30|0x551E0', code)   # the DSGO accessors fault on a plain SGO
     # online every machine runs it (edf41net; a guest's ObjectAction must not reach EventAnimationObject's OnMessage): edf41_net_contract
     assert 'OnlineRunsHere(self)' not in code and 'edf41net::Pump(self);' in cpp
-    # the finishing pass (2026-10-15, docs/edf41-ufomother401.md): material animations, bullet hit sounds, lock-on points, the
+    # the finishing pass (2026-10-15, docs/notes/edf41-ufomother401.md): material animations, bullet hit sounds, lock-on points, the
     # weak panel's light flashes, the charge glows and the hull's ragdoll out of the world; every new EDF.dll call fingerprinted
     for rva in ('kMatCtor', 'kMatBind', 'kMatAdd', 'kMatPlay', 'kMatUpdate', 'kMatFree'):
         assert re.search(rf'\{{{rva},\{{0x', shared), f'{rva} has no fingerprint'
@@ -11658,8 +11664,8 @@ def edf41_mother401_plugin_contract() -> None:
 
 @test
 def edf41_mother401_parts_collision_layer() -> None:
-    """The Earth Eater's parts sit on the EDF6 layers that stand for 4.1's (docs/feedback-2026-11-08-edf41-earth-eater.md,
-    docs/edf41-ufomother401.md 2.7): EventAnimationObject leaves every body on 0x11, a map layer EDF6's area damage (query layer 13)
+    """The Earth Eater's parts sit on the EDF6 layers that stand for 4.1's (docs/feedback/feedback-2026-11-08-edf41-earth-eater.md,
+    docs/notes/edf41-ufomother401.md 2.7): EventAnimationObject leaves every body on 0x11, a map layer EDF6's area damage (query layer 13)
     never meets, so rockets did nothing to them. 4.1 puts a panel's shell on 13, the core's (is_keyframe_ragdoll 1) on 7 and a
     battery's on the ragdoll default 6; src/edf41_hitlayer.h carries both games' CollisionFilter pair lists and picks the EDF6 layer
     that meets the body layers 1..8, the map ray and the area damage as 4.1's layer does (15 / 7 / 6). Checked here: the plugin reads
@@ -11712,12 +11718,12 @@ def edf41_mother401_parts_collision_layer() -> None:
     assert sees(t6, 22, 0x11) and not sees(t6, 13, 0x11), "EventAnimationObject's 0x11: map ray yes, area damage no"
     assert sees(t41, 19, 13), "4.1's own map ray meets its panels: the panels are map-like in 4.1 too"
     # The gravity gun's grab ray is layer 15 and does not meet 15: after the move it still misses the panels, the core (7) and the
-    # batteries (6) come into its reach (docs/feedback-2026-11-08-edf41-earth-eater.md). tests/edf41_hitlayer_test.cpp checks it on the
+    # batteries (6) come into its reach (docs/feedback/feedback-2026-11-08-edf41-earth-eater.md). tests/edf41_hitlayer_test.cpp checks it on the
     # same constant; both must follow src/gravity.cpp.
     grab = int(re.search(r'constexpr std::uint32_t kGrabLayer=(0x[0-9A-Fa-f]+);', src('src/gravity.cpp')).group(1), 0)
     assert f'constexpr int kGravityGrab=0x{grab:02X};' in src('tests/edf41_hitlayer_test.cpp'), 'the hit layer test follows kGrabLayer'
     assert not sees(t6, grab, pick[13]) and sees(t6, grab, pick[7]) and sees(t6, grab, pick[6]) and not sees(t6, grab, 0x11)
-    fb = src('docs/feedback-2026-11-08-edf41-earth-eater.md')
+    fb = src('docs/feedback/feedback-2026-11-08-edf41-earth-eater.md')
     assert '现在能打到面板' not in fb and '仍然打不到面板' in fb, 'the gravity gun line names the core and batteries, not the panels'
 
     import edf41_objects as eo
@@ -11792,7 +11798,7 @@ def edf41_mother401_parts_collision_layer() -> None:
 @test
 def edf41_mother401_parts_take_the_hull_level() -> None:
     """The Earth Eater's parts are as tough, and their guns as strong / accurate / fast, as the hull's level makes them
-    (docs/feedback-2026-10-17-eartheater.md): 4.1 gives every panel the hull's effective level (+0x490, which the hull's slot 3
+    (docs/feedback/feedback-2026-10-17-eartheater.md): 4.1 gives every panel the hull's effective level (+0x490, which the hull's slot 3
     copies from SetLevel's +0x25c) and Panel01 hands it to its batteries; HP = durability x level / 10 x the difficulty rows,
     the bullet blocks use the same s. The port once took s = 1 on every difficulty (its notes read +0x490 as never written):
     on Inferno a 16000 core had 16000 HP where 4.1 gives 260 000-450 000. The plugin records the hull's EDF6 level (+0x49C) on
@@ -12206,7 +12212,7 @@ def edf41_objects_install() -> None:
 
 @test
 def edf41_outfits_shipped() -> None:
-    """edf41port/outfits (tools/make_edf41_outfits.py, docs/edf41-outfits.md): the Ranger and Air Raider outfits ship (the
+    """edf41port/outfits (tools/make_edf41_outfits.py, docs/notes/edf41-outfits.md): the Ranger and Air Raider outfits ship (the
     Wing Diver and Fencer too, while the pipeline takes them); every class's files are shipped as registered and nothing
     else is; new names only (OBJECT/EDF41_P_*, MENUOBJECT/EDF41_P_*: no stock file replaced); each archive's models are
     EDF6's (0x20) and sound (pylib/outfit41.py check_archive: re-serialise, textures before the model, inverse binds,
@@ -12883,7 +12889,7 @@ def edf41_check_sounds_mab() -> None:
 
 @test
 def edf41_big_dragon_sounds() -> None:
-    """2026-11-08 (「Roars and sound effects do not play」, docs/feedback-2026-11-08-edf41-dragon-sound.md): the shipped
+    """2026-11-08 (「Roars and sound effects do not play」, docs/feedback/feedback-2026-11-08-edf41-dragon-sound.md): the shipped
     DragonBig401 carries what src/edf41dragon.cpp plays. edf41_dragon_se is the MAB's se / se_stop events per CAS state as
     edf41_sound.animation_events gives them (every MAB se name in it, each with a CAS state the class plays); every 4.1 name
     it plays (the events, the se_table slots that hold 4.1 names, the flame hit) is in edf41_se with 4.1's numbers;
@@ -12996,7 +13002,7 @@ def map_legacy_real() -> None:
     """pylib/map_legacy.py on the games: where EDF6 kept an EDF5 map's content its re-laid MAPO / MAPB is EDF6's byte for
     byte (IG_CAVE501/503/504 MAPO; IG_CAVE503 and IG_TESTLIGHTMAP (EDF5's) MAPB with EDF6's empty scene slots), and every EDF4.1
     mission map converts to a MAC bigmap reads and verifies, one MAPO entry per MAPB record. The other pairs differ in
-    content EDF6 changed (docs/edf41-map-mac-format.md)."""
+    content EDF6 changed (docs/notes/edf41-map-mac-format.md)."""
     import bigmap
     import map_legacy
     games = _legacy_games()
@@ -13024,7 +13030,7 @@ def map_legacy_real() -> None:
 def rmpa_legacy_real() -> None:
     """pylib/rmpa_legacy.py on the games. EDF6 ships EDF5's missions converted (MISSION/EDF5_OLD_SCRIPT): 65 of the 146
     come out of rmpa_from_legacy byte for byte, the rest differ only in content EDF6's editor changed
-    (docs/edf41-map-rmpa-format.md), and every output is a full EDF6 RMPA. EDF6's own files pass through unchanged. All
+    (docs/notes/edf41-map-rmpa-format.md), and every output is a full EDF6 RMPA. EDF6's own files pass through unchanged. All
     of EDF4.1's mission RMPAs (EDF5's MISSION/EDF4.1) and its mission maps' map.rmpa convert keeping every point's
     name, id, position and facing."""
     import map_legacy
@@ -13115,7 +13121,7 @@ def _edf41_friend_spawns() -> dict[tuple[str, str], list]:
 
 @test
 def edf41_friends_spawn_as_named() -> None:
-    """EDF4.1's friendly NPCs (feedback 2026-10-17 「npc好像也没搬过来」, docs/feedback-2026-10-17-edf41-npc.md): every
+    """EDF4.1's friendly NPCs (feedback 2026-10-17 「npc好像也没搬过来」, docs/feedback/feedback-2026-10-17-edf41-npc.md): every
     CreateFriend / CreateFriendSquad / CreateFriendGroup / transporter call the committed 4.1 scripts make names an SGO
     pylib/edf41friends.py FRIENDS accounts for (EDF6's own file at that path, or one tools/make_edf41_objects.py ships:
     4.1's soldiers at OBJECT/EDF41/, never the story path EDF6 holds for its own), and a point the mission's RMPA holds
@@ -15131,7 +15137,7 @@ def edf41_alias_dsgo_helpers() -> None:
 def edf41_shipped_textures_load_before_models() -> None:
     """Every model in every EDF4.1 archive the tools ship has each texture it names before it in the archive (the
     engine binds a texture only if it loaded before the model: mdb.insert_member). The Hectors' once had their guns'
-    and shield's textures after the body that carries those meshes: black guns, no shield (docs/feedback-2026-10-17-
+    and shield's textures after the body that carries those meshes: black guns, no shield (docs/feedback/feedback-2026-10-17-
     edf41-map-hector.md H2 / H5)."""
     import edf41_objects as eo
     import make_edf41_objects as m
@@ -15333,7 +15339,7 @@ def edf41_hector_alias() -> None:
 
 @test
 def edf41_hector_gait() -> None:
-    """A 4.1 Hector's legs play 4.1's animation (docs/feedback-2026-10-18-edf41-hector-walk.md; src/hector_ai.h PickGait /
+    """A 4.1 Hector's legs play 4.1's animation (docs/feedback/feedback-2026-10-18-edf41-hector-walk.md; src/hector_ai.h PickGait /
     GaitRate, src/edf41ai.cpp GaitStateHook / GaitRateHook): 4.1's rule (EDF41.exe 0x2220E0 / 0x2224E0) picks stand,
     turn_l / turn_r or walk_f / b / l / r from the yaw step, the eased velocity in the body's frame and the walk command,
     every frame; EDF6's WalkingEnemyBase never plays a turn while a Berserker's walking state stands it still (the stand
@@ -15489,7 +15495,7 @@ def edf41_hector_weapon_anim() -> None:
 
 @test
 def edf41_hector_weapons() -> None:
-    """The Hector's weapons are objects of their own, stored apart from the body (the user, 2026-11-21; docs/edf41-hector-
+    """The Hector's weapons are objects of their own, stored apart from the body (the user, 2026-11-21; docs/notes/edf41-hector-
     split-models.md): every generated variant (edf41port/objects, read back) names its two arms' weapon SGOs in
     edf41_hector_weapons with exactly its shield arms, and preloads every file of them (`resource`); the body archive holds
     4.1's two bodies and no weapon. Each weapon SGO is the plugin's class (Hector401_Shield for the shield, Hector41_Weapon
@@ -16294,7 +16300,7 @@ def edf5_dlc_shipped() -> None:
 
 @test
 def sent_crash_dump_is_this_runs() -> None:
-    """docs/feedback-2026-10-12-testhub.md 旁支问题: report #6 sent another run's dump with its logs. collect() keeps a
+    """docs/feedback/feedback-2026-10-12-testhub.md 旁支问题: report #6 sent another run's dump with its logs. collect() keeps a
     dump only of this install (dump_matches) and of the run the logs end with (dump_in_session: written after the
     plugins' last loading line, by a process that started then); the cases are in tests/testhub_dump_source_test.py."""
     import importlib.util
@@ -16311,7 +16317,7 @@ def sent_crash_dump_is_this_runs() -> None:
 @test
 def edf41_kill_counters_shipped() -> None:
     """The user, 2026-10-18: 「4.1导入单位的sgo里的gameobjectkillcount写入单独的类别」. Every shipped 4.1 object that counts
-    its kills counts into one of the port's own counters (pylib/edf41kills.py; docs/kill-counter-re.md), never into an
+    its kills counts into one of the port's own counters (pylib/edf41kills.py; docs/re/kill-counter-re.md), never into an
     EDF6 category or a name EDF6's counters lack: the Hectors, the quadruped, the Deroys, the dragons, the motherships
     and the Earth Eater's core (4.1's Brain) each their own; every counter is used. No game needed (CI)."""
     import edf41_objects as eo
@@ -16382,7 +16388,7 @@ def edf41_kill_counters_plugin_table() -> None:
 @test
 def edf41_kill_counters_save_slots() -> None:
     """TROPHY.DAT keeps the counters' values by position in the store's order (the names' UTF-16 order; 200 slots;
-    docs/kill-counter-re.md): every port counter sorts after every name an Achievement.sgo may hold (upper-case
+    docs/re/kill-counter-re.md): every port counter sorts after every name an Achievement.sgo may hold (upper-case
     initials), so the stock variables keep their slots and a save read without them loses nothing of EDF6's;
     add_variables appends them once, refuses a variable that would sort after them and a table over 200. With the
     game: the real Achievement.sgo and text tables as the installer writes them (stock rows untouched)."""
@@ -16656,7 +16662,7 @@ def testhub_decisions_cli_files_leftovers_on_the_board() -> None:
 
 @test
 def plugin_crash_dump_is_collected() -> None:
-    """docs/feedback-2026-10-18-crash-dump.md: reports #19 / #20 of a crash came with no dump. The plugin now writes
+    """docs/feedback/feedback-2026-10-18-crash-dump.md: reports #19 / #20 of a crash came with no dump. The plugin now writes
     its own (src/crash_dump.cpp) as <exe>.<pid>.plugin.dmp in %LOCALAPPDATA%'s CrashDumps; collect() finds it by the
     'EDF6*.dmp' glob and the .plugin.dmp ending, and reads the plugin's log lines to say why there is none. Both sides
     checked against each other here, so a renamed file or log line cannot silently stop the dump from being sent."""

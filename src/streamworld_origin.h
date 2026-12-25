@@ -1,4 +1,4 @@
-// The streamed world's origin, moved with the players (docs/streamworld-re.md §14; the pure part: tests/streamworld_origin_test.cpp).
+// The streamed world's origin, moved with the players (docs/re/streamworld-re.md §14; the pure part: tests/streamworld_origin_test.cpp).
 // Everything in the game is local, in float: local = world - origin. The physics world of a streamed map is +-65636 m wide,
 // so a whole flight fits without a shift; past kShiftFrom from the origin floats step by 4 mm, and past the box there is no
 // ground, so the host then moves the origin, for the whole room at once:

@@ -1,5 +1,5 @@
 // src/killcount_logic.h on made-up bytes: the battle record's row fill as the constructor encodes it, and the counter
-// store's tree lookup (docs/kill-counter-re.md). The real bytes: tests/killcount_native_audit.py.
+// store's tree lookup (docs/re/kill-counter-re.md). The real bytes: tests/killcount_native_audit.py.
 #include "killcount_logic.h"
 #include "edf41_kill_counters.h"
 
@@ -94,7 +94,7 @@ void Store() {
 }
 
 void Names() {
-    // every name sorts after every stock name (the save's slots: docs/kill-counter-re.md), is a *KillCount row
+    // every name sorts after every stock name (the save's slots: docs/re/kill-counter-re.md), is a *KillCount row
     for(const wchar_t* n:killcount::kEdf41Counters) {
         Check(std::wcsncmp(n,L"edf41_",6)==0,"the 4.1 prefix");
         const std::size_t len=std::wcslen(n);

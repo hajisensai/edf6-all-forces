@@ -1,4 +1,4 @@
-// The Balam's impact marker's pure part (src/barga_aim.h, docs/feature-barga-aim.md) offline:
+// The Balam's impact marker's pure part (src/barga_aim.h, docs/plans/feature-barga-aim.md) offline:
 //  - the cannon's sweep (0x6B4190): a(t) = sum of begin + (end - begin) t^pow; V605's numbers (begin.x 0.75, end 0,
 //    pow 0.25) give 0.75 rad at the burst's first round and none at its end; SweepDir turns a level direction down by
 //    it (kSweepSign +1), keeps the yaw, gives +Z for a zero direction, and the burst's progress (0x6B4080) is
@@ -156,7 +156,7 @@ void Combo() {
 
 void Fists() {
     // In the view from the cockpit: the eye the 2026-11-27 run logged ("eye at its cockpit (-295.45 42.27 158.07)", the
-    // vehicle at (-301,1,155) heading (0.86,0,0.51): 41.3 m up, 6.3 m ahead). The view is pi/4 high (docs/zoom-re.md:
+    // vehicle at (-301,1,155) heading (0.86,0,0.51): 41.3 m up, 6.3 m ahead). The view is pi/4 high (docs/re/zoom-re.md:
     // 0xF8906, fovY pi/4 over the zoom; the seat's camera is the soldier's), pi/8 either side of its middle. Looking level,
     // the idle rings' centres (the opening attacks' reach points, the jabs) are within it (a ring's lower edge may run
     // off it: V605's jab_r is 0.32 rad down, its ring 0.31 rad wide, drawn clipped by the screen). (The low follow-ups,

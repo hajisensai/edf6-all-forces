@@ -1,4 +1,4 @@
-// The measurement probes (perf_probe.h; docs/plan-2026-11-24-optimization.md section 3 A).
+// The measurement probes (perf_probe.h; docs/plans/plan-2026-11-24-optimization.md section 3 A).
 #include "perf_probe.h"
 #include "plugin_work_probe.h"
 

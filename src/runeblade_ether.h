@@ -1,4 +1,4 @@
-// The Rune Blade's ether gauge for the other modules (docs/newclass-re/runeblade-plan.md §1.1): R3 Seven Stars and M4
+// The Rune Blade's ether gauge for the other modules (docs/re/newclass/runeblade-plan.md §1.1): R3 Seven Stars and M4
 // Falling Star spend it, the HUD reads it. The gauge is the soldier's own energy fields (max +0x304, level +0x308, depleted
 // +0x2FC); its authority the machine the Rune Blade plays on. Only there does a spend take anything: on every other
 // machine's copy (written by the ZWRB channel, runeblade.cpp) each spend is refused and each read the last heard.

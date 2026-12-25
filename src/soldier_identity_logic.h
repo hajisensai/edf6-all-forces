@@ -4,10 +4,10 @@
 // checks the addresses at load.
 //
 // The stock four classes are their own vtables (npcai.cpp kSoldiers / IsSoldierClass: AssultSoldier, PaleWing,
-// HeavyArmor, Engineer). All Forces' two (docs/plan-2026-11-28-new-classes-impl.md: 4 Vehicler ZwVehicler, 5 Rune Blade
+// HeavyArmor, Engineer). All Forces' two (docs/plans/plan-2026-11-28-new-classes-impl.md: 4 Vehicler ZwVehicler, 5 Rune Blade
 // ZwRuneBlade) are AssultSoldier's constructor (0x54FF10) with a cloned vtable that keeps AssultSoldier's RTTI pointer at
 // vt[-1] (edf41classes.cpp BuildClone copies it), so their vptr is the plugin's own block and only vt[-1] names the class.
-// A player of class 4 / 5 joins a room as every member's MissionSync record says (docs/newclass-re/online.md): the
+// A player of class 4 / 5 joins a room as every member's MissionSync record says (docs/re/newclass/online.md): the
 // online code that names players (net_object_resolve.cpp, mission_participants.cpp, the PvP owners, enemy control's
 // requester) has to know it is a soldier like the others.
 #include <cstddef>

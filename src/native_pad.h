@@ -1,4 +1,4 @@
-// The game's own pad read (EDF.dll's one XInputGetState call, 0x11883D1 in the input callback 0x1188270; docs/room-ui-re.md
+// The game's own pad read (EDF.dll's one XInputGetState call, 0x11883D1 in the input callback 0x1188270; docs/re/room-ui-re.md
 // §7: the buttons feed the pad table's channels, the sticks the look). A plugin chord on the first local player's pad is
 // kept out of it while the plugin owns that chord (pad_chord_logic.h), so the game does not also act on the chord's
 // buttons as its own presses. Purely this machine's input: online the same as offline.

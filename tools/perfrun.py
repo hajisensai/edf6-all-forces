@@ -10,7 +10,7 @@ SCENARIO
   horde | blast                      heavier swarms (PRESETS): 400 ants; 300 ants under tank shells, rockets, artillery
   stress:N[:ENEMY]                   swarm times N (the user, 2026-11-07: "a hundred times the monsters and NPCs"):
                                      up to 160*N enemies, 3*N soldier squads (past ~1000 soldiers the plugin's
-                                     ai::World capacity patch is what keeps the game up, docs/aiworld-re.md),
+                                     ai::World capacity patch is what keeps the game up, docs/re/aiworld-re.md),
                                      blast's vehicles shelling them; the PERF OBJECTS rows say how many the game
                                      really held
   swarm[:ENEMY[:PER[:CAP[:LEVEL]]]]  the test range with waves of ENEMY (default giantant01): PER every 2 s while fewer
@@ -61,7 +61,7 @@ LEGS (more than one positional argument): one launch, the scenarios one after th
   the next leg: the range mission's files rewritten for it when it is a range scenario (gen.rewrite_scenario: the
   originals kept by the first write stay the ones put back), and the autopilot's `next` command (the mission left
   through the pause menu's withdraw, the result screen skipped, back in through HQMain as at the launch: no memory
-  written to skip the game's own way; docs/mission-cycle-re.md). A leg is entered when the autopilot logs that its
+  written to skip the game's own way; docs/re/mission-cycle-re.md). A leg is entered when the autopilot logs that its
   mission runs (the loading over: "RUNNING" for the first, "NEXT k entered" for the later ones), its warm-up counted
   from there, and only when the row, the difficulty and the mode's content id it logs are the leg's (a failure
   otherwise); a way in that fails (refused, the pack's mode not entered) ends the run at once, and one not in its

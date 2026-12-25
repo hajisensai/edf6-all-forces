@@ -1,5 +1,5 @@
 """The hi-res world data container (EDWH) and the integer maths the runtime must repeat bit for bit.
-The byte-level specification is docs/streamworld-data.md section 5; this file is its reference implementation
+The byte-level specification is docs/notes/streamworld-data.md section 5; this file is its reference implementation
 (tests/test_worldmap_hires.py).
 
 Everything is little-endian. Geometry, per SITE (one or several overlapping mission places merged):
@@ -493,7 +493,7 @@ def biased16(c: np.ndarray, bias_q: int) -> np.ndarray:
 
 
 class SiteGround:
-    """A place's ground as the game has it. The world frame (docs/streamworld-data.md section 3): the place at world (0, 0),
+    """A place's ground as the game has it. The world frame (docs/notes/streamworld-data.md section 3): the place at world (0, 0),
     x = -(east - e0), z = north - n0 (the game's north is +z, its east -x), y the real altitude in metres. (e0, n0) are whole
     multiples of 4 m from the rectangle's corner, so the world's 4 m grid falls on the upsampling's."""
 

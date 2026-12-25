@@ -1,6 +1,6 @@
 """Execute the native 505/601/Car slot 48 and the VehicleBase part 0x62EA10 against private buffers.
 
-The user, 2026-10-12: 「同轴机枪开火的时候主炮会伸缩」 (docs/feedback-2026-10-12-coax-recoil.md). Shows on the real
+The user, 2026-10-12: 「同轴机枪开火的时候主炮会伸缩」 (docs/feedback/feedback-2026-10-12-coax-recoil.md). Shows on the real
 EDF.dll what src/payload.cpp InstallCoaxMotion relies on:
 - the 505's and the 601's slot 48 play the class's firing motion 0x116BFC0(veh+0x1170, [veh+0x2AC0], [veh+0x2AC8], 1)
   once for a shot of any holder, a zero-recoil (coax) holder too; the Car's (Grape 401) plays none;

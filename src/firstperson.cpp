@@ -1,5 +1,5 @@
-// First person on foot (README 第一人称; plan: the user, 2026-10-12). RE: docs/fp-render-re.md (the draw, its passes,
-// the draw pose), docs/fp-soldier-re.md (the aim frame, the aim the network carries). Two hooks, both this machine's
+// First person on foot (docs/manual 第一人称; plan: the user, 2026-10-12). RE: docs/re/fp-render-re.md (the draw, its passes,
+// the draw pose), docs/re/fp-soldier-re.md (the aim frame, the aim the network carries). Two hooks, both this machine's
 // picture only (nothing here changes what the body does, where shots start or what the network sends):
 //  - The camera (H layout, camera-re.md §3): CharacterGhostCamera's per-frame slot 4 (0xF86A0) is chained; after it the
 //    eye row (+0x250) is moved to the local player's head, the rotation left as the stock step built it (the soldier's
@@ -148,7 +148,7 @@ constexpr std::size_t kLook=0x1240,kPos=0x90,kSupport=0x711,kGroundFrames=0x1264
                       kShotCount=0xBD0,kFireState=0xBD4,kReloadTime=0x20C,kFireRecoil=0x37C,
                       kReloadLeft=0xE68;
 constexpr int kMostSets=4,kMostReloadFrames=900;
-// A weapon the third person shows (H, docs/fp-soldier-re.md §8): 0x696150(weapon, shown) writes +0x78C and shows / hides its
+// A weapon the third person shows (H, docs/re/fp-soldier-re.md §8): 0x696150(weapon, shown) writes +0x78C and shows / hides its
 // model in Umbra (0x6C04B0 -> 0x11B3480). 1 = shown: the weapon switch hides every weapon with 0 and shows the chosen one
 // with 1 (0x590C2D / 0x590CEF), the ride's entry hides with 0 and its exit shows with 1 (0x5A16E4 / 0x5A18B4), an appeal
 // (0x59A880) hides each set's weapon only for its argument "0". A weapon at 0 is not in hand here.
@@ -233,7 +233,7 @@ struct KeyGesture {
     bool was=false,rode=false,cancelled=false;
 };
 // --- What the camera step leaves for the draws (State: game thread only; the draws read only DrawSnap) ---
-// What the draws read of a camera's state (docs/fp-render-re.md §17.5): the draws run on a render thread while the
+// What the draws read of a camera's state (docs/re/fp-render-re.md §17.5): the draws run on a render thread while the
 // game thread's camera step rewrites State, so the step publishes this as a whole (Publish, a sequence count: odd
 // while it is written) and each draw takes its own consistent copy (TakeSnapshot) instead of reading State fields
 // as they change under it. What a draw itself writes is DrawOwn's, never State's.
@@ -1195,7 +1195,7 @@ bool HookFlashLifetime(void* effect) noexcept {
     return false;   // an unknown/custom effect retains its native matrix and ownership
 }
 // The flash classes by their factory (the class object 0x1194280 gets: vtable Factory@<class>, slot 2 makes one) and
-// the layout of what each constructor reads from MuzzleFlash_CustomParameter (fp_flash.h; docs/fp-render-re.md §5.2).
+// the layout of what each constructor reads from MuzzleFlash_CustomParameter (fp_flash.h; docs/re/fp-render-re.md §5.2).
 // No layout: its sizes are not known to be read that way (EfsMuzzleFlash plays an effect file; the rail gun's and the
 // pile bunker's lists are colours and timings, not verified), so it stays native.
 struct FlashFactory { unsigned vtable; const char* name; const fpflash::Layout* layout; };
@@ -1285,7 +1285,7 @@ void* __fastcall FlashCreateHook(void* factory,void* a,void* cls,void* param) {
 // Debug=1: what the viewmodel is built from, every 5 s (every half second through a reload).
 void Probe(const bool* anchored,const M4* anchor,const M4& camera) noexcept {
     if(!Cfg().debug)return;
-    // The steadiness (docs/fp-render-re.md §17): each hand's weapon root in the camera's own frame (x left, y up, z
+    // The steadiness (docs/re/fp-render-re.md §17): each hand's weapon root in the camera's own frame (x left, y up, z
     // ahead) frame to frame, the most it moved in a frame over the window.
     M4 inverse;
     const bool invOk=fpview::InverseAffine(camera,&inverse);
@@ -1422,7 +1422,7 @@ bool NativeGrip(const unsigned char* weapon) noexcept {
            std::strcmp(name,".?AVWeapon_PileBanker@@")==0 || std::strcmp(name,".?AVWeapon_Shield@@")==0;
 }
 
-// The weapon `w`'s size along its own axes (fp_view.h FrameBounds, docs/fp-render-re.md §17): its model's skeleton
+// The weapon `w`'s size along its own axes (fp_view.h FrameBounds, docs/re/fp-render-re.md §17): its model's skeleton
 // instance (model+0xA0, the one whose +0x70 is the Umbra box model+0x110) keeps each bone's box in its bone record
 // (flag +0x09, half sizes +0xF0, centre +0x100, the world matrix +0xB0: the records 0x11005E0 reads); measured in
 // bone 0's frame (the weapon's root). False: no bone with a box.
@@ -1683,7 +1683,7 @@ void Watch(const unsigned char* h) noexcept {
 // runs (its secondary physics keep running, fp-render-re.md §3), and its shadow stays.
 // The game puts the rider's own weapons away; the near clip and the look smoothing are the stock ones in a vehicle.
 // False: no eye (no cockpit in this seat: the stock camera then).
-// The seat's sticks as the rider holds them (the seat block a player's HumanBase writes, docs/heli-input-re.md §4:
+// The seat's sticks as the rider holds them (the seat block a player's HumanBase writes, docs/re/heli-input-re.md §4:
 // +0x2C0 / +0x2C4 the left stick, +0x2D0 / +0x2D4 the right, each -1..1), followed for the seat's control sticks.
 void FollowSticks(const RideView& ride) noexcept {
     constexpr std::size_t kSeatSticks[4]={0x2C0,0x2C4,0x2D0,0x2D4};
@@ -2086,7 +2086,7 @@ ArmFit FitArm(const unsigned char* inst,const float* pose,const M4& t,int hand,c
         shoulder[i]=cam[12+i]+scale*(out*half*right+kShoulderDown*up+kShoulderBack*ahead);
         pole[i]=out*kElbowOut*right+kElbowDown*up;
     }
-    // The elbow bends the way the animation bends it (docs/fp-render-re.md §17): toward the native elbow as seen from
+    // The elbow bends the way the animation bends it (docs/re/fp-render-re.md §17): toward the native elbow as seen from
     // the wrist. A pole fixed in the camera (out and down) re-aimed the forearm while the hand kept its turn on the
     // gun: measured 48-80 degrees of added wrist bend (the user's support hand at a right angle to the forearm).
     if(Cfg().fpNativeElbow)for(int i=0;i<3;++i)pole[i]=e0[i]-h0[i];
@@ -2374,7 +2374,7 @@ fpview::Frustum DrawFrustum(const void* view,const M4& camera) noexcept {
     return f;
 }
 
-// The T of each hand for drawing the skeleton instance `inst` of a part (docs/fp-render-re.md §17): its anchor as this
+// The T of each hand for drawing the skeleton instance `inst` of a part (docs/re/fp-render-re.md §17): its anchor as this
 // draw's pose array has it (a weapon's root; the body's mount bone) put where the camera step placed it in the camera's
 // frame, seen from this draw's camera: T = anchor_now^-1 * L * C_draw. So the hold neither follows the update steps the
 // game took after the camera step (the walk's and the jump's twitch) nor a camera the draw does not use. False: no

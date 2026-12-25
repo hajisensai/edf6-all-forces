@@ -1,4 +1,4 @@
-"""The Dreadnought's ships (docs/dreadnought-plan.md): the dreadnought the player pilots and the four fighters its hangar
+"""The Dreadnought's ships (docs/plans/dreadnought-plan.md): the dreadnought the player pilots and the four fighters its hangar
 launches, each an archive EDF6VC_DN_<MODEL>.MRAB built at install from the model folder tools/prep_dreadnought.py makes
 out of the Dreadnought game's files (never in the repository) and the player's own Root.cpk.
 

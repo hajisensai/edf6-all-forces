@@ -26,7 +26,7 @@
 //    dead flags, the destroy state; what ApplyDamage + slot 18 0x4C60E0 do when the HP runs out). None of it reaches the
 //    class's table, whose 1 spawns rubble at a locator 4.1's model has not: M117 sends ObjectAction(1) about two minutes
 //    after the Ufo301 wave the fortress drops is cleared, and EDF.dll crashed at 0x4C3A30 every time
-//    (docs/feedback-2026-10-18-edf41-m16-crash.md).
+//    (docs/feedback/feedback-2026-10-18-edf41-m16-crash.md).
 //
 // The key is read the way the class reads its own (classic SGO): 0x528A0(&object+0xA0, name) gives the node or null.
 // Hooks: MovingFortress's vtable 0x17C6900, slot 4 (update 0x4C67E0) and slot 9 (messages 0x4C6240), EDF.dll

@@ -3,7 +3,7 @@
 python tests/allclass_native_audit.py /path/to/EDF.dll
 Does not load or execute the DLL. Missing input returns skip code 77.
 
-Holds, against the DLL itself (docs/all-classes-ride-re.md):
+Holds, against the DLL itself (docs/re/all-classes-ride-re.md):
   - every byte signature src/allclass.cpp checks before it hooks (read out of the source, so the two cannot drift);
   - the seat build call 0x629C47 is a rel32 call of 0x62B430 and the only one in .text; the ride state's call 0x57AE8E
     is a rel32 call of 0x116C2D0 whose name argument is seat+0x10 (r8 = [rsi+0x10], rsi = [rider+0x1540]);

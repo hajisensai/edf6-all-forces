@@ -10,7 +10,7 @@
 // the distance to the surface, its angle and its time mode (CP[12][0] = 1, Hell Storm) unchanged, then the round's
 // position is put back. A small target (surface beyond, or no hit) leaves the stock test as it was.
 // Each machine runs this test for its own copy of the round (no network ownership in 0x26CF00 or the split state;
-// docs/split-missile-re.md §5). Docs: docs/split-missile-re.md. All addresses are RVAs into EDF.dll 0x678CCB46.
+// docs/re/split-missile-re.md §5). Docs: docs/re/split-missile-re.md. All addresses are RVAs into EDF.dll 0x678CCB46.
 #include "edf_layout.h"
 #include "config.h"
 #include "plugin_log.h"
@@ -26,7 +26,7 @@ constexpr unsigned kSplitTest=0x26CF00,kSplitCall=0x26ED9C;
 constexpr std::size_t kPos=0x90,kLock=0xB10,kLockCtrl=0xB18,kLockObject=0x08,kLockAim=0x10,kLockValid=0x29,kCtrlUses=8;
 constexpr std::size_t kHavokGlobal=0x20B2958,kCastRay=0x11A7EE0,kHitVtbl=0x1768B78,kHitReset=0xFDF00;
 constexpr std::size_t kHitSlot0=0x978880,kHitAdd=0xD93980,kBodyObject=0x108260;
-constexpr std::uint32_t kUnitLayer=0x0B;   // layer 11: meets the unit layers {5..9, 14}, not the map (docs/bullet-pass-re.md §6)
+constexpr std::uint32_t kUnitLayer=0x0B;   // layer 11: meets the unit layers {5..9, 14}, not the map (docs/re/bullet-pass-re.md §6)
 constexpr ULONGLONG kLogMs=2000;
 
 struct Signature { std::size_t rva; unsigned char bytes[16]; std::size_t size; };
@@ -50,7 +50,7 @@ bool ready=false;
 
 struct alignas(16) RayInput { float from[4],to[4]; std::uint32_t filter,unk24; std::uint64_t pad; };
 static_assert(sizeof(RayInput)==0x30,"EdfRayInput");
-// The game's closest-hit collector (0xA0 bytes, docs/raycast-re.md §2.2) with the target after it: its vtable a copy of
+// The game's closest-hit collector (0xA0 bytes, docs/re/raycast-re.md §2.2) with the target after it: its vtable a copy of
 // the game's (kHitVtbl) with addHit (slot 4) TargetAddHit, which hands the game's addHit only a hit on the target.
 struct alignas(16) TargetHits { unsigned char raw[0xA0]; const void* target; unsigned char pad[8]; };
 static_assert(sizeof(TargetHits)==0xB0,"TargetHits");

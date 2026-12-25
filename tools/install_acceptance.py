@@ -63,7 +63,7 @@ THEIRS = 'edf6-install-acceptance.json'      # in a profile --keep copied: what 
 ROOT_FILES = (vanilla_launch.LAUNCHER, allforces_launch.INI_FILE)
 BIG = 256 << 20
 THREADS = 4
-FREE_NEEDED = 45 * 10 ** 9                   # bytes on the game's drive: a profile (21 GB) and its --keep (docs/streamworld-buildings.md 4.3)
+FREE_NEEDED = 45 * 10 ** 9                   # bytes on the game's drive: a profile (21 GB) and its --keep (docs/notes/streamworld-buildings.md 4.3)
 MINUTES = '用热 profile（--warm --profile）约 15–30 分钟；从旧版升级、缓存大半没有时约 2 小时；空 profile 冷装 4 核低优先级 7.5 小时'
 
 

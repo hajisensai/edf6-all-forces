@@ -1,4 +1,4 @@
-"""hknp 物理多线程（src/havok_mt_logic.h、docs/havok-mt-re.md）对真 EDF.dll 的静态审计（按文件读，不加载）：
+"""hknp 物理多线程（src/havok_mt_logic.h、docs/re/havok-mt-re.md）对真 EDF.dll 的静态审计（按文件读，不加载）：
 1. 头文件里三个调用点的原字节、全部指纹在 DLL 里逐字节一致；三个 vtable 槽（pool 4 / 8 / 10，队列子对象 13）指向
    头文件说的函数；三个 vtable 的 RTTI 名是 hkCpuThreadPool / hkDefaultTaskQueue；
 2. 调用点唯一：整个 .text 里以 rel32（call / jmp / lea / mov 等任何 rip 相对引用）指向 0x118F270 的只有 0x119932F，

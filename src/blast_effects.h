@@ -1,4 +1,4 @@
-// The explosion model's ground, fire and structure effects (blast_effects.cpp; docs/plan-2026-12-16-explosion-model.md
+// The explosion model's ground, fire and structure effects (blast_effects.cpp; docs/plans/plan-2026-12-16-explosion-model.md
 // §5 the fireball, §6 the crater and the ejecta, §9 a building's parts; the physics blast_effects_logic.h). With the model
 // in effect (blast_wave.h: ini ExplosionModel, online the host's word) a blast's crater is the model's (terrain_destruct.cpp
 // digs it: none for an airburst, a bowl on contact, the largest at the best burial, a mound or nothing deeper; its lip; the

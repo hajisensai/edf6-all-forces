@@ -1,6 +1,6 @@
 // The squad's sweep for item boxes (the user, 2026-10-08: "one key: spread out and pick up the boxes; health boxes
 // allowed or not (the player needs them too), and never taken at full health"), the pure part: which soldier goes for
-// which box. No game here (tools/pickup_check.cpp runs it offline); src/npcai.cpp reads the boxes (docs/itembox-re.md:
+// which box. No game here (tools/pickup_check.cpp runs it offline); src/npcai.cpp reads the boxes (docs/re/itembox-re.md:
 // DropItemManager's list, its kinds) and the soldiers, assigns them with Assign, walks each to its box and takes it.
 //  - Spread out: one box a soldier and one soldier a box, pairs made nearest first (the closest box and soldier of all
 //    the ones left, again and again), so the squad fans out over the boxes instead of running at one together.
@@ -13,7 +13,7 @@
 
 namespace npc {
 namespace pickup {
-// DropItemManager::Type (docs/itembox-re.md §1, the model table 0x1F57358).
+// DropItemManager::Type (docs/re/itembox-re.md §1, the model table 0x1F57358).
 enum Kind : int { kWeapon=0, kArmour=1, kHealSmall=2, kHealBig=3 };
 constexpr bool IsHeal(int kind) noexcept { return kind==kHealSmall || kind==kHealBig; }
 // The share of its full health a health box gives (Apply 0x2C7540: 0.15, 0.30); 0 for the others.

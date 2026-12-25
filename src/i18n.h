@@ -1,4 +1,4 @@
-// The plugins' words in every language (docs/i18n.md), gettext style: a text is written where it is used in its
+// The plugins' words in every language (docs/notes/i18n.md), gettext style: a text is written where it is used in its
 // source language, Simplified Chinese, and that text is its key (msgid). i18n/<code>.json holds each other language's
 // {"<zh-CN text>": "<translation>"}; tools/gen_i18n.py collects the msgids from the sources and generates
 // src/i18n_catalog.inc, each language's translations sorted by the msgid's hash.

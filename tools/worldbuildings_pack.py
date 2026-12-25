@@ -1,4 +1,4 @@
-"""The real places' buildings and woods made on the player's machine (docs/streamworld-buildings.md "安装").
+"""The real places' buildings and woods made on the player's machine (docs/notes/streamworld-buildings.md "安装").
 
 The model pack's folder MODEL_DIR (the developer's tools/worldmap_buildings.py pack) holds
   AF_PLACE_<ID>.BLDG      a place's buildings as a plan (pylib/building_plan.py): outlines, heights, places, far groups

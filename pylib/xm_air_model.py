@@ -1,4 +1,4 @@
-"""An X-Morph: Defense aircraft's model on the V506 (docs/xmorph-port.md 「直升机」): the archive EDF6VC_XM_<KEY>.MRAB and
+"""An X-Morph: Defense aircraft's model on the V506 (docs/notes/xmorph-port.md 「直升机」): the archive EDF6VC_XM_<KEY>.MRAB and
 its animation EDF6VC_XM_<KEY>.CAS, built at install from the unit's model folder (tools/prep_xmorph.py heli: models/
 xm_<key>/, the model pack's) and the player's own Root.cpk.
 

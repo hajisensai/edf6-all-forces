@@ -1,4 +1,4 @@
-// The streamed world's site props at run time (streamworld_props.h; docs/streamworld-props.md §3, §4, §8).
+// The streamed world's site props at run time (streamworld_props.h; docs/notes/streamworld-props.md §3, §4, §8).
 //
 // Per block of the table (a bucket), one record:
 //   kLeasing   the block is near (PrefetchBlocks) or published: its templates' names asked of the extra packs
@@ -466,7 +466,7 @@ bool PlaceWhole(const std::wstring& folder,const wchar_t* name,std::vector<std::
 }
 
 // --- state events ---
-// The room's block state events (streamworld_net.h StateChannel::objects, docs/streamworld-re.md §11.12): the host numbers
+// The room's block state events (streamworld_net.h StateChannel::objects, docs/re/streamworld-re.md §11.12): the host numbers
 // a post in the digs' sequence, applies it (StreamWorldPropsState) and broadcasts it; a late guest gets them all with the
 // table, a new run clears them (StreamWorldPropsStatesClear). 0: not numbered here (the map not streamed).
 constexpr std::uint16_t kObjectsChannel=1;
@@ -1081,7 +1081,7 @@ void WardStep() {
     }
     const std::size_t refusedNow=sp::GrantWards(asks);
     if(refusedNow && !wardsRefused)
-        Log("SWPROP wards over: %zu groups of buildings by living units are not kept standing, %zu singles are at most (docs/streamworld-props.md 8.4)",refusedNow,sp::kWardMost);
+        Log("SWPROP wards over: %zu groups of buildings by living units are not kept standing, %zu singles are at most (docs/notes/streamworld-props.md 8.4)",refusedNow,sp::kWardMost);
     wardsRefused=refusedNow;
     wardsOn=wardSingles=0;
     for(const sp::WardAsk& a:asks) {
@@ -1319,7 +1319,7 @@ double TickUs() noexcept { return UsSince(tickClock.start); }
 
 // --- who is in the place of a building about to come up ---
 // Its collision is its faces: one inside when they come up is shut in for good, and the stock, whose buildings are all there from the
-// mission's start, does nothing about it (docs/streamworld-props.md §3.6).
+// mission's start, does nothing about it (docs/notes/streamworld-props.md §3.6).
 struct OnFoot { std::uint64_t tick=0; unsigned char* human=nullptr; double x=0,y=0,z=0; } onFoot;   // this machine's player (world), alive and on foot
 void LookAtPlayer() noexcept {
     if(onFoot.tick==tickNo)return;
@@ -2963,7 +2963,7 @@ void ProbeFrame(double frameMs,double tickUs,double cpuUs,const threadwatch::Fra
             seen.render.run,seen.render.ready,seen.render.lock,seen.render.wait,seen.beside,why,drawnWhy);
     }
 }
-// `probe swprops room=1` (docs/streamworld-props.md section 7): five buildings near the player, one after the other, taken down, somebody put
+// `probe swprops room=1` (docs/notes/streamworld-props.md section 7): five buildings near the player, one after the other, taken down, somebody put
 // in their place and the building let come up again the usual way (RoomFor): a soldier, an empty tank, the player on foot, the player in a
 // tank (kept down over them, then their tank put beside it: up at once), an ant. A row each (SWROOM case=), read once what was put out has
 // moved and what came up stands (kRoomReadTicks), and a unit's place as it was put too (SWROOM put), judged by sp::RoomOf and again by tests/autopilot/bigworld_analyze.py room(). One that

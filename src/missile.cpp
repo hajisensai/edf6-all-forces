@@ -19,7 +19,7 @@
 //  - arms its warhead only while its burst cannot reach its launcher (fuze.h: the blast's own box query against the
 //    launcher's bodies, Launcher): unarmed, the proximity fuse holds and a hit is a dud: single-target damage, no burst,
 //    no blast sound, no fireball (fuze.h HitFlags / HitFireball).
-// Docs: docs/missile-re.md. All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
+// Docs: docs/re/missile-re.md. All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "edf_layout.h"
 #include "origin_shift.h"
 #include "config.h"
@@ -65,9 +65,9 @@ constexpr std::size_t kIgnition=0x13AC,kFlown=0x1400;   // CP[7][0] (frames befo
 constexpr std::size_t kOwn=0x13D0,kInherited=0x13E0,kAccel=0x13A0,kHomingDelay=0x13B8,kHomingFrames=0x13BC;
 constexpr std::size_t kCore=0x140,kPos=kCore+0xB80,kFlags=kCore+0xAF4,kAge=kCore+0xAF8,kLife=kCore+0xA08,kBlast=kCore+0x788;
 constexpr std::size_t kFireball=kCore+0xA20,kHits=kCore+0x6D8;
-// The friendly-fire flag (byte, from weapon+0x8B6; docs/swarm-team-re.md 友伤标志 A26): its burst has no team filter.
+// The friendly-fire flag (byte, from weapon+0x8B6; docs/re/swarm-team-re.md 友伤标志 A26): its burst has no team filter.
 constexpr std::size_t kFriendlyFire=kCore+0xA26;
-// Its owner (core+0x9A8 / +0x9B0, a weak reference: object, control block; docs/bullet-pass-re.md): the vehicle offline,
+// Its owner (core+0x9A8 / +0x9B0, a weak reference: object, control block; docs/re/bullet-pass-re.md): the vehicle offline,
 // online the player riding it (online_authority.h ShooterIsAttacker), whose ride is the human's +0x1548 (boarding.cpp).
 constexpr std::size_t kOwner=kCore+0x9A8,kOwnerCtrl=kCore+0x9B0,kHumanVehicle=0x1548;
 // A vehicle's bodies: its parts (veh+0x1398, count +0x13A8, 0xC0 each, the body wrapper at +0x50: vehicleram.cpp,

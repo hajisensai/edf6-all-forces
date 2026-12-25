@@ -7,7 +7,7 @@
 // says and hands each here (ScopeEnded, the game thread). Frames are the main loop's input sample (perf_probe.cpp's
 // frame anchor, FrameMarked): not the render scope, whose recording 0x11978D0 skips the end when a view has nothing to
 // draw. Every kPublishMs the period's means are published as one Readout under a lock the draw thread only tries
-// (Latest). Docs: docs/perf-hud.md.
+// (Latest). Docs: docs/notes/perf-hud.md.
 #pragma once
 #include <Windows.h>
 #include <cstdint>

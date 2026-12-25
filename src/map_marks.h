@@ -1,6 +1,6 @@
 // What the map marks of the friendly side, decided from what map.cpp reads off each object (pure: no game; checked by
 // tools/map_marks_check.cpp).
-//  - The sets walked (docs/camera-re.md §8.6): the team walk 0x5E11D0(manager, team, functor) visits every team friendly
+//  - The sets walked (docs/re/camera-re.md §8.6): the team walk 0x5E11D0(manager, team, functor) visits every team friendly
 //    to the player's (relation 1) -- not team 5, nobody's vehicles (an empty vehicle: the stock vehicle update puts it
 //    there, 0x6304C7..0x630591; the plugin's parked and delivered aircraft wait there, playerjet.cpp / boarding.cpp).
 //    The stock board prompt (0x56D700) walks team 5 on its own first (0x56D768: 0x5E0D60(manager, 5, functor), the

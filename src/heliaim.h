@@ -15,7 +15,7 @@
 // horizontal motion since 2026-11-30 heli_wt.h's War Thunder model, W / S / A / D tilting the rotor disk), through
 // heliwt::NativeStick, CollectiveThrottle and PlayerYawInput, the disk's tilt handed to its attitude function by heli.cpp
 // PlayerAttitudeHook.
-// Pure math (no EDF.dll): tools/heli_aim_check.cpp runs it against the stock heli's flight law (docs/aircraft-re.md) to
+// Pure math (no EDF.dll): tools/heli_aim_check.cpp runs it against the stock heli's flight law (docs/re/aircraft-re.md) to
 // show the signs.
 #pragma once
 #include "screen_view.h"
@@ -31,7 +31,7 @@ namespace aim {
 constexpr float kPerUnit=0.05f,kMaxEl=1.3f;
 
 // The level right of a heading `dir` (a heading angle a has its nose at (sin a, 0, cos a) and a right turn lowers a:
-// docs/player-jet-re.md §2).
+// docs/re/player-jet-re.md §2).
 inline void RightOf(const float* dir,float* right) noexcept {
     right[0]=-dir[2];right[1]=0.0f;right[2]=dir[0];
     if(!vec::Normalize(right)){right[0]=-1.0f;right[1]=0.0f;right[2]=0.0f;}
@@ -263,7 +263,7 @@ inline void Coast(float* want,const float* velocity,float dt) noexcept {
     want[2]=velocity[2]*remaining;
 }
 
-// --- A stock heli's input block for a want (the NPC pilot's law, heli.cpp Steer; docs/heli-input-re.md §2a) ---
+// --- A stock heli's input block for a want (the NPC pilot's law, heli.cpp Steer; docs/re/heli-input-re.md §2a) ---
 // The forward (veh+0x1548) and lateral (+0x1540) stick for the horizontal velocity `want`: full stick flies `top`
 // along the heading rows, plus `brake` per m/s it is off, the two at most a full stick together. The heading rows
 // (`fwd` row 2, `right` row 0, level units) carry the signs: + forward along row 2, + lateral along row 0.
@@ -375,7 +375,7 @@ inline float PlayerYawInput(float off,float rate,float rateLimit,float maxAngle,
 }
 
 // The rotor that holds a stock heli's height, for its lift per rotor `lift` (veh+0x1610, the SGO's heli_movement[0][1]
-// / 60: docs/aircraft-re.md) and mass factor `mass` (+0x161C): kHoverRotor at the 506's lift (34 / 60), as the NPC
+// / 60: docs/re/aircraft-re.md) and mass factor `mass` (+0x161C): kHoverRotor at the 506's lift (34 / 60), as the NPC
 // pilot learns it holding its height (the logs: 0.42-0.43), the less the more lift. The old guess took +0x1610 as 70
 // (an early note's reading): the 506 (0.567) fell to 0.5 and the 602 (70 / 60) clamped to 1.0, so the 602 the player
 // flew climbed on full throttle from 2 to 141 m and its hover was never learned (the user's log, 2026-10-06 15:00).
@@ -386,7 +386,7 @@ inline float HoverRotor(float lift,float mass) noexcept {
 }
 
 // The heli's yaw sign: slot 57 turns the heading by the yaw input times its max yaw rate (veh+0x1634, the SGO's
-// vehicle_setup[1][2]; docs/heli-input-re.md §2), so a craft whose SGO gives it a negative one turns the other way for
+// vehicle_setup[1][2]; docs/re/heli-input-re.md §2), so a craft whose SGO gives it a negative one turns the other way for
 // the same input. + grows the heading angle with a positive max yaw rate (every stock heli's: the 506's 23.5 deg).
 inline float YawSign(float maxYaw) noexcept { return maxYaw<0.0f ? -1.0f : 1.0f; }
 }  // namespace aim

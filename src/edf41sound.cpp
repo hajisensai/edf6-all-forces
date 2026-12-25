@@ -18,7 +18,7 @@
 // Without that optional bank (or if loading fails), reviewed source cues fall back to finite cues in EDF6's resident
 // SE bank. The generated table never substitutes an unbounded cue into a caller with no automatic-stop owner.
 //
-// Shutdown (the exit crash of 2026-10-15/16, docs/edf41-classes.md 12). The loader's reference is a counted one into EDF's static
+// Shutdown (the exit crash of 2026-10-15/16, docs/notes/edf41-classes.md 12). The loader's reference is a counted one into EDF's static
 // bank cache (EDF+0x20B38A0: std::map of 0xA0-byte nodes, the count at node+0x98, the bank at node+0x48 with its "registered with
 // the sound system" byte at +8). Every stock owner gives its reference back inside the application destructor 0x7021F0, before
 // that destructor deletes the sound system and nulls *(EDF+0x20B2948) (0x702493): measured at its entry 12 to 19 nodes, at the atexit 0 (with ours given back).

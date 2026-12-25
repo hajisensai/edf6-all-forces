@@ -1,4 +1,4 @@
-// A map object made mid-mission the map load's own way (docs/streamworld-objects-re.md §1-§5; the probe
+// A map object made mid-mission the map load's own way (docs/re/streamworld-objects-re.md §1-§5; the probe
 // streamworld_objects.cpp proved each step in game and keeps its own copy of these): a fragment's Preload (0x111020 ->
 // 0x1169B0, any thread with the Havok router up), the object (cinfo 0x125AF0, factory 0x111C50 -> a weak_ptr the scene
 // owns), its MapMgr +0xD8 entry (Preload -> object: the attach reads it back unchecked), the Preload attached (slot 0
@@ -42,7 +42,7 @@ inline constexpr unsigned char kModelTypeBytes[]={'m',0,'b',0,0,0};
 constexpr unsigned kInWorld=0x17E720;
 inline constexpr unsigned char kInWorldSig[]={0x40,0x53,0x48,0x83,0xEC,0x20,0x48,0x8B,0x81,0x00,0x01,0x00,0x00,0x48,0x8B,0xD9};
 using InWorldFn=bool(__fastcall*)(const void*);
-// The culling (docs/streamworld-objects-re.md §3): a Preload's ctor queues its three render objects' registration in
+// The culling (docs/re/streamworld-objects-re.md §3): a Preload's ctor queues its three render objects' registration in
 // MapMgr +0x1E8 (0x10A230 -> 0x10ACF0, 0x10A830 -> 0x10AEB0: raw pointers); each step's start runs the queue (0x705A60
 // -> 0x11D9C0(MapMgr), under its lock +0x198, not while +0x19C says a load is on); 0x11B2880 takes a render object out
 // (setCell(null), the user pointer cleared, released; nothing when not in), as the Preload's slot 1 does on each.

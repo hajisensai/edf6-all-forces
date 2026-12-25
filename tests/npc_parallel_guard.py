@@ -1,4 +1,4 @@
-"""Source guard: the soldiers' parallel Decide (src/npcai.cpp mt::Decide, docs/npc-ai-design.md「并行决策与串行提交」)
+"""Source guard: the soldiers' parallel Decide (src/npcai.cpp mt::Decide, docs/notes/npc-ai-design.md「并行决策与串行提交」)
 runs on the pool's threads during the stock AI pass, so everything it can reach must be a read of the frame's world.
 
 Its call graph (npcai.cpp's functions it calls, transitively; the grid / logic / reference / index headers they call
@@ -12,7 +12,7 @@ into, whole) must not
   - draw a random number (rand, std::mt19937, the game's LCG 0x705570);
   - call a native object's virtual function or an address of the game (a function pointer cast, a vtable).
 And each name it reaches outside these files is one of the known pure leaves (KNOWN). MapRay is the one native call:
-the Havok world's ray query (heli.h MapRay -> CastRay -> hknpWorld::castRay, docs/havok-mt-re.md), read-only, made
+the Havok world's ray query (heli.h MapRay -> CastRay -> hknpWorld::castRay, docs/re/havok-mt-re.md), read-only, made
 while nothing steps the world.
 
     python tests/npc_parallel_guard.py

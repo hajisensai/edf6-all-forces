@@ -1,6 +1,6 @@
 """EDF6 MDB0 model + RAB/MRAB archive reader/writer (experimental).
 
-Layout and semantics: docs/mdb-format.md. Everything here is checked against the stock files:
+Layout and semantics: docs/notes/mdb-format.md. Everything here is checked against the stock files:
 `python pylib/mdb.py verify` parses every .mdb inside every OBJECT/*.RAB|*.MRAB of the game's Root.cpk,
 re-serializes it and compares byte for byte (also re-encodes CMPL and rebuilds whole archives).
 

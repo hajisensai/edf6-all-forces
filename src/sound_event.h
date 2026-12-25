@@ -1,5 +1,5 @@
 #pragma once
-// The ground guns' shots as War Thunder layers them (docs/feature-wt-sound.md; the user, 2026-11-26: 「还有炮声呼啸声什么
+// The ground guns' shots as War Thunder layers them (docs/plans/feature-wt-sound.md; the user, 2026-11-26: 「还有炮声呼啸声什么
 // 的」「分层和距离混音，环绕声道之类的记得做好」): each shot an event of layers, each layer a group of recordings
 // (wt_clips.h, a variant picked at random, never the same twice running) with its own gain, its gain over the distance,
 // its low-pass over the distance, its start after the shot and whether it is a low layer sent to the LFE alone. The

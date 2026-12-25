@@ -1,5 +1,5 @@
 // src/tactical_target.h offline: the gun reach test, the attacker ledger, the score, holding a target, the help board and
-// the blast-among-friends rule (docs/feedback-1129-tactical-target.md).
+// the blast-among-friends rule (docs/feedback/feedback-1129-tactical-target.md).
 #include "tactical_target.h"
 #include "vehicle_candidates.h"
 #include <algorithm>

@@ -56,7 +56,7 @@ namespace crew::gpufx {
 namespace {
 using Microsoft::WRL::ComPtr;
 
-// ---- the stock ParticleRender's draw (docs/gpufx-re.md) ----
+// ---- the stock ParticleRender's draw (docs/re/gpufx-re.md) ----
 // Slot 1 of vtable 0x17A8F70: void Draw(obj, nativeCtx, pass, view); draws only passes 2 / 5 with obj+0x200 != 0.
 constexpr unsigned kParticleDrawSlot=0x17A8F78,kParticleDraw=0x302420;
 constexpr unsigned char kParticleDrawCode[]={0x48,0x89,0x5C,0x24,0x18,0x57,0x48,0x81,0xEC,0x90,0x00,0x00,0x00,0x48,0x8B,0xFA,
@@ -146,7 +146,7 @@ std::atomic<int> optTest{0};   // GpuFxTest: 1 the test cards, 2 the cards and t
 bool layersInstalled=false;   // Install: the Explosion hook and its particles' branches (game thread reads after)
 bool trailsInstalled=false;   // Install: the trail draws redirected and their slots hooked
 std::atomic<int> optNative{0};   // 0 stock, 1 ours, 2 the screen split (stock left, ours right)
-std::atomic<bool> optLitA{false};   // GpuFxLitA: the lit set 0xA40 taken over too (off: it stays stock, docs/gpufx-re.md)
+std::atomic<bool> optLitA{false};   // GpuFxLitA: the lit set 0xA40 taken over too (off: it stays stock, docs/re/gpufx-re.md)
 std::atomic<bool> anchorReady{false};
 float anchorShared[3]{};   // under publishLock
 
@@ -581,7 +581,7 @@ bool Split(const unsigned char* core,const NativeView& n,std::size_t start,int g
     return false;
 }
 
-// The probe's stock side (docs/gpufx-re.md "集 A 的开销"): once a probe log, one world view's stock particle and efs
+// The probe's stock side (docs/re/gpufx-re.md "集 A 的开销"): once a probe log, one world view's stock particle and efs
 // draws each wrapped in a timestamp pair and a pipeline statistics query, summed per bucket like Stats (1 unlit,
 // 2 lit 0xC08, 3 lit 0xA40, 4 efs, 5 the efs trails: their quads) and logged next to ours: the same cards' GPU time and
 // pixels, stock against ours.
@@ -790,7 +790,7 @@ bool InstallCoreDraw() noexcept {
     return false;
 }
 
-// ---- the efs renderer's Texture<quad> (docs/gpufx-re.md "efs", gpufx_efs.h) ----
+// ---- the efs renderer's Texture<quad> (docs/re/gpufx-re.md "efs", gpufx_efs.h) ----
 // Texture<quad>::Draw(self, ctx, world 4x4, desc) 0x10DD1F0, reached only through a vtable slot (EDF+1A09DC0 holds it):
 // one DrawIndexedInstanced of the material's quad (6 indices), `count` instances, from a shader set chosen by soft
 // (desc+0x10) and lighting (desc+0x20). Only the plain set (VS 0x2130 / PS 0x1D0: neither) is taken over.
@@ -856,7 +856,7 @@ int EfsDepth(const unsigned char* ctx) noexcept {
 
 // Keyed by the material's fetch (the quad's four corners, one object in EDF.dll's image shared by every efs quad
 // material seen): the meshes are per effect instance (a new one each spawn) and all hold the indices 0 1 2 3 1 2
-// (GPUFX efs quad logs, docs/gpufx-re.md), so the mesh would only split one quad into ever more entries.
+// (GPUFX efs quad logs, docs/re/gpufx-re.md), so the mesh would only split one quad into ever more entries.
 EfsGeom* FindGeom(const void* mesh,const void* fetch,bool add) noexcept {
     for(auto& g:efsGeoms)if(g.fetch==fetch)return &g;
     if(!add || efsGeoms.size()>=32)return nullptr;
@@ -1124,7 +1124,7 @@ bool InstallEfs() noexcept {
     return false;
 }
 
-// ---- the efs renderer's trails (docs/gpufx-re.md "trails", gpufx_trail.h) ----
+// ---- the efs renderer's trails (docs/re/gpufx-re.md "trails", gpufx_trail.h) ----
 // The RenderInfo kinds ExtLine, LocusExtendLine and EmittingExtendLine update and draw in their vtable slot 3 (one
 // call a trail and frame): the points into a vector, then one stock draw call (ExtLine 0x10C2240, Locus 0x10C1E20:
 // renderer, ctx, the trail's transform, the points, their count, the material byte (0 the plain trail material
@@ -1419,7 +1419,7 @@ JetWashDescs jetDescs{};
 Rng jetRng{0x7E7A5A11u};
 std::atomic<unsigned> jetReports{0},jetParticles{0};
 
-// Weapon fields (docs/gpufx-re.md, layers): the owner +0x120, the stock muzzle effect +0x480 (0x697F85 skips a null
+// Weapon fields (docs/re/gpufx-re.md, layers): the owner +0x120, the stock muzzle effect +0x480 (0x697F85 skips a null
 // one), AmmoExplosion +0x8B0, the muzzle list +0x1D0 / count +0x1E0, stride 0xF0, an entry's forward +0x70 and
 // position +0x80.
 // AmmoSpeed +0x894 (m a frame) and AmmoDamage +0x89C (the SGO's, vehmix.h) size the shot (gpufx_layers.h ShotPower).
@@ -1893,7 +1893,7 @@ bool PlaceAnchor() noexcept {
 }
 
 // GpuFxTest=2: the ultimate strike (the map bar's last strike, airstrike.cpp SupportStrikeAt) 60 m past the test anchor,
-// 4 s after it is placed and twice more 6 s apart: the stress picture for the frame rate (docs/gpufx-re.md).
+// 4 s after it is placed and twice more 6 s apart: the stress picture for the frame rate (docs/re/gpufx-re.md).
 int stressFired=0;
 ULONGLONG stressAt=0;
 void StressStrike(ULONGLONG now) noexcept {
@@ -1906,7 +1906,7 @@ void StressStrike(ULONGLONG now) noexcept {
     Log("GPUFX stress: ultimate strike %d (catalog strike %d) at %.1f %.1f %.1f: %s",stressFired,strike,at[0],at[1],at[2],ok ? "started" : "refused");
 }
 
-// ---- the bench (GpuFxTest 3 the look, 4 the load; docs/gpufx-re.md "定点对照台") ----
+// ---- the bench (GpuFxTest 3 the look, 4 the load; docs/re/gpufx-re.md "定点对照台") ----
 // One launch compares the stock draw and ours on the same effects from the same place: the effects are made at fixed
 // points ahead of the player on a fixed beat, and the renderer's switches (GpuFxNative / GpuFxLitA / GpuFxEfs /
 // GpuFxLayers) go round a cycle of phases, each logged ("GPUFX bench phase"), so pictures taken through the run pair
@@ -1934,7 +1934,7 @@ struct GameWString { const wchar_t* text;unsigned char pad[8];std::uint64_t size
 static_assert(sizeof(GameWString)==0x20);
 struct EfsSource { const wchar_t* file;const wchar_t* esb; };
 // The flashes (0, 1: efs quads) and the trails (2: ExtLine, the plant's smoke; 3: LocusExtendLine, the tank shell's
-// trail; docs/gpufx-re.md "trails").
+// trail; docs/re/gpufx-re.md "trails").
 constexpr EfsSource kBenchEfs[]={{L"app:/weapon/effect/v601_tank_cannon.efarc",L"fire01.esb"},
                                  {L"app:/weapon/effect/pale_laser_rifle01.efarc",L"muzzle_flash01.esb"},
                                  {L"app:/object/ev601_plant.efarc",L"smoke.esb"},
@@ -2092,7 +2092,7 @@ void BenchTick(ULONGLONG now) noexcept {
     }
 }
 
-// ---- the rounds that glow (gpufx_glow.h, docs/round-glow.md) ----
+// ---- the rounds that glow (gpufx_glow.h, docs/notes/round-glow.md) ----
 // Every live round is on the bullet system's list (blastsound.cpp Flyby: *(EDF+0x20B32F0), the sentinel node at +8,
 // each node {next, prev, core at +0x10}), the player's, the NPCs', the enemies' and a remote player's copies (replayed
 // through the same 0x696FD0, from the same SGO) alike. The round's class: its vtable at core-0x140; its

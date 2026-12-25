@@ -12,7 +12,7 @@
 //
 // Online: the machine that runs an AI decides for it (the host for its NPC vehicles and soldiers, online_authority.h
 // IsOnlineAuthority), and the stock's own replication carries what it aims and fires at. The board and the ledger are
-// that machine's: a call a client's own soldier raised is not seen on the host (docs/ground-ai-re.md).
+// that machine's: a call a client's own soldier raised is not seen on the host (docs/re/ground-ai-re.md).
 #pragma once
 #include <Windows.h>
 #include <cstdint>

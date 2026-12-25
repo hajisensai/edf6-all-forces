@@ -2,7 +2,7 @@
 
 The developer builds them from their own copy of X-Morph (pylib/xm_map.py reads a map, pylib/map_build.py writes it)
 into the model pack's `xm_maps` folder; the installer copies them into Mods/MAP with the donor EDF6 map's weather and
-navmesh read from the player's EDF6 (as tools/edf41_maps.py does for 4.1's maps). docs/xmorph-maps.md has the details.
+navmesh read from the player's EDF6 (as tools/edf41_maps.py does for 4.1's maps). docs/notes/xmorph-maps.md has the details.
 
     python tools/make_xm_maps.py build [--out DIR] [MAP ...]     the model pack folder (default: D:/APP/edf6-models)
     python tools/make_xm_maps.py install GAME | remove GAME

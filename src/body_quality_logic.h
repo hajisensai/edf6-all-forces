@@ -1,4 +1,4 @@
-// The hknp body quality upgrade's pure part (body_quality.cpp; docs/map-redesign-re-havok.md §2): the stock quality
+// The hknp body quality upgrade's pure part (body_quality.cpp; docs/re/map-redesign-re-havok.md §2): the stock quality
 // library as this EDF.dll builds it, which presets cast their motion continuously, the remap table ragdoll reads go
 // through, and the code the four ragdoll read sites are redirected to. No game memory here: tests/body_quality_test.cpp
 // checks it offline, and against EDF.dll's bytes when one is given.

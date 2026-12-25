@@ -1,5 +1,5 @@
 """The streamed props' tick (src/streamworld_props.cpp StreamWorldPropsTick) leaves no frame of nothing where a single
-should stand, and counts what the frame's draw shows (docs/streamworld-props.md §3.6, §9 `SWPTEST near`):
+should stand, and counts what the frame's draw shows (docs/notes/streamworld-props.md §3.6, §9 `SWPTEST near`):
 
 - the near singles not placed are counted after AttachStep, not in Wants: a prefetched block published this tick is
   attached in it (`SWPROP ready ... ticks=0`), so a count before the attach called its singles missing for a frame the
@@ -210,7 +210,7 @@ testground = open(os.path.join(ROOT, 'testrange', 'gen.py'), encoding='utf-8').r
 check(re.findall(r'CreatePlayer\("([^"]*)"\)', places) == ['player'] and 'L"player"' in points, 'the places start where mission_point.h looks')
 check("p.name == 'プレイヤー'" in testground and 'L"プレイヤー"' in points, 'the test range too')
 
-# --- a fall another machine reports (docs/streamworld-props.md §5): played on the one standing here ---
+# --- a fall another machine reports (docs/notes/streamworld-props.md §5): played on the one standing here ---
 # Marks once set `none` on it as well, which FollowStep passes over: a tree or a one-storey house felled elsewhere stood here on.
 follow = srcscan.function(src, 'FollowStep')
 check(follow and srcscan.calls(follow, 'RoomFall') and srcscan.calls(srcscan.function(src, 'RoomFall'), 'FallOf') and srcscan.calls(follow, 'ForceDestroy'), 'FollowStep asks sp::FallOf (the one rule, checked offline)')

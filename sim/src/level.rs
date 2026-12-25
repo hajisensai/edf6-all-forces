@@ -1,7 +1,7 @@
 //! 原版等级缩放（逆向结论，未经实机逐项验证）：
-//! - docs/edf41-classes.md 第 3 节：SetLevel 0x54E740，+0x49C = 有效等级，耐久 = SGO 耐久 × +0x49C / 10 × 0xD7720（难度耐久 × 人数系数）。
-//! - docs/feedback-2026-10-17-eartheater.md 第 3 节：EDF6 各难度 [lvMin, lvMax]，有效等级按关卡进度线性插值，s = 有效等级 / 10。
-//! - docs/feature-npc-weapon-tier.md 第 1 节：原版任务友军攻击系数 = 难度行系数 × s；第 2 节：插件援军步兵攻击系数固定 1；
+//! - docs/notes/edf41-classes.md 第 3 节：SetLevel 0x54E740，+0x49C = 有效等级，耐久 = SGO 耐久 × +0x49C / 10 × 0xD7720（难度耐久 × 人数系数）。
+//! - docs/feedback/feedback-2026-10-17-eartheater.md 第 3 节：EDF6 各难度 [lvMin, lvMax]，有效等级按关卡进度线性插值，s = 有效等级 / 10。
+//! - docs/plans/feature-npc-weapon-tier.md 第 1 节：原版任务友军攻击系数 = 难度行系数 × s；第 2 节：插件援军步兵攻击系数固定 1；
 //!   4.1 节：援军载具 / 飞机伤害按「界面等级」表（联机剧情 CONFIG.SGO 元素 6，×25 截断），血量仍按原版缩放。
 //!
 //! 场景里的全局旋钮（Knobs）是叠在这之上的额外乘数，见 [`Multipliers`]。

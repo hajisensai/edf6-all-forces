@@ -1,4 +1,4 @@
-"""src/soldier_mass.cpp against the real EDF.dll (docs/stores-re.md 12): the bytes it checks and patches, and what it relies on:
+"""src/soldier_mass.cpp against the real EDF.dll (docs/re/stores-re.md 12): the bytes it checks and patches, and what it relies on:
   - HumanBase's constructor hands the cinfo it wrote human_character_control_mass into (+0x34) to the body's creation;
   - 0x58F360's two callers are the only weapon loads of a soldier;
   - the weapon list lies where the plugin reads it, and a weapon's model is there when its constructor returns: the instance, its

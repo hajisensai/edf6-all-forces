@@ -1,4 +1,4 @@
-// The jets' engines mixed together (jetsound.cpp; docs/feature-wt-sound.md 「引擎的混音」, 2026-11-27): what the War
+// The jets' engines mixed together (jetsound.cpp; docs/plans/feature-wt-sound.md 「引擎的混音」, 2026-11-27): what the War
 // Thunder layers (sound_engine.h) are heard through once there are many jets, far ones, new ones and gone ones.
 // The user (2026-11-27): 「怎么突然有声，突然没声，距离限制这么死吗」. It was so for four reasons, each fixed here:
 //  - a jet's voices were opened at their full level the frame it was first seen (a support jet spawning 2 km off was

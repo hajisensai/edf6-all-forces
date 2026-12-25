@@ -20,7 +20,7 @@
 //    emplacement's round (jet_bay.cpp DreadnoughtRound: its speed, life, blast, tracer and damage) from that barrel's
 //    mouth, kGuns[k].barrel m to either side of the muzzle bone across its guns, at where the screen's centre meets the
 //    map (or kAimReach out along it), scattered as its emplacement's native gun scatters (Spread: the polar angle off the
-//    line even in 0 .. kGuns[k].spread, its FireAccuracy times weapon+0xE14, docs/feedback-2026-10-25-missiles.md); a map
+//    line even in 0 .. kGuns[k].spread, its FireAccuracy times weapon+0xE14, docs/feedback/feedback-2026-10-25-missiles.md); a map
 //    point past the gun's reach (kGuns[k].reach) it does not fire at (the sight says so), the sky it does
 //    (its round goes as far as it goes). It had been the gunship's cannon round from the one muzzle, every turret alike.
 //  - The commander on the bridge trains every turret nobody mans on their aim, and the primary trigger fires them all
@@ -55,8 +55,8 @@ constexpr float kBridgeUp=0.3f*kKeel+kKeel,kBridgeBack=2.2f*kReach;   // m: the 
 constexpr float kBridgePitch=-10.0f*kDeg;    // rad: the commander's view as they take the bridge
 constexpr float kEyeFloor=6.0f;              // m: a view's eye at least this over the ground under it
 constexpr float kAheadOut=0.5f*kLength+20.0f,kAheadUp=10.0f;   // m: the look ahead's eye past its centre, over it
-constexpr std::size_t kSeatAimStick=0x2D0;   // the rider's aim stick (the mouse's per-frame share), docs/camera-re.md §4
-constexpr std::size_t kSeatFire=0x2E4;       // the seat's primary trigger (docs/heli-input-re.md §3)
+constexpr std::size_t kSeatAimStick=0x2D0;   // the rider's aim stick (the mouse's per-frame share), docs/re/camera-re.md §4
+constexpr std::size_t kSeatFire=0x2E4;       // the seat's primary trigger (docs/re/heli-input-re.md §3)
 constexpr float kSeatFireOn=0.8f;
 constexpr ULONGLONG kSendMs=50;             // ms between a machine's aim blocks
 constexpr ULONGLONG kRemoteMs=600;          // ms a remote player's aim stays fresh

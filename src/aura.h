@@ -1,4 +1,4 @@
-// The aura vehicles (aura.cpp; the rules src/aura_logic.h; docs/feature-aura-vehicles.md): the command, repair and ammo
+// The aura vehicles (aura.cpp; the rules src/aura_logic.h; docs/plans/feature-aura-vehicles.md): the command, repair and ammo
 // trucks (tools/make_aura_vehicles.py), each told by its model's marker bone. Online the host decides which auras stand
 // and sends them (AFAU, state stream auraVehicles); every machine applies them.
 #pragma once

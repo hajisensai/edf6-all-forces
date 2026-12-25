@@ -1,5 +1,5 @@
 // src/sgo_build_logic.h and src/soldier_classes_logic.h: SGO node blocks read back the way the game's accessors read
-// them (docs/newclass-re/inject.md 1.2: E34D0 / E3550 / E3580 / E34E0 / E3470 / E34A0 / E3680 / E07D0 / E3420 / E1B60 /
+// them (docs/re/newclass/inject.md 1.2: E34D0 / E3550 / E3580 / E34E0 / E3470 / E34A0 / E3680 / E07D0 / E3420 / E1B60 /
 // E3520 / E2450 and the category loop 0xE2C50), the classes 4 / 5 against the plan's contract, the refusals, the play
 // count stub.
 //

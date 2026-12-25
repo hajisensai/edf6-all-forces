@@ -1,4 +1,4 @@
-"""贴图共享池（src/texture_pool_logic.h、docs/map-redesign-re-rabtex.md §3.1）对真 EDF.dll 的静态审计（按文件读，不加载）：
+"""贴图共享池（src/texture_pool_logic.h、docs/re/map-redesign-re-rabtex.md §3.1）对真 EDF.dll 的静态审计（按文件读，不加载）：
 1. 头文件里三个调用点（0x110F640 / 0x110F70F / 0x1907AC）的原字节、全部指纹在 DLL 里逐字节一致；
 2. 材质绑定 0x110F110（按 .pdata 的函数范围）里 call 0x195D30 恰好两处，就是头文件的两个调用点（只换其中一处会让
    另一处把本表 head 当节点读，审计保证没有第三处漏换）；两处都在同一对加锁 0x50BC0(&0x21358F8) / 解锁 0x50BE0

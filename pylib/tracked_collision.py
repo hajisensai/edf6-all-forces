@@ -358,7 +358,7 @@ def _reframe(md,raw,blob,targets,split):
 
 
 MESH_FITTED = True        # the collision fitted to the authored parts' mesh (False: the donor's hulls stretched over
-                          # each part's box, the earlier approximation); docs/model-pipeline-2026-10-20.md
+                          # each part's box, the earlier approximation); docs/notes/model-pipeline-2026-10-20.md
 
 
 def build(game,kind,md,parts,fitted=None,layout=None):

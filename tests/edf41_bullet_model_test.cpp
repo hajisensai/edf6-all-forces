@@ -1,5 +1,5 @@
 // Which plugin-made (model-less) bullets leave the per-frame model list (src/edf41_bullet_model_logic.h,
-// docs/plugin-bullet-model-re.md). No game needed.
+// docs/re/plugin-bullet-model-re.md). No game needed.
 #include "../src/edf41_bullet_model_logic.h"
 
 #include <cstdio>

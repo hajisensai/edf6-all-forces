@@ -2,7 +2,7 @@
 // The local player's class and weapons live in GameStatus; the game reads them in the per-player
 // preload (0x59DE50) and in offline player creation (0x591410). Both calls are wrapped: the wanted
 // loadout is written just before the call and the old values put back right after it, so nothing
-// forced is left for the menus or the autosave to see. Layout: docs/loadout-re.md.
+// forced is left for the menus or the autosave to see. Layout: docs/re/loadout-re.md.
 // The preload's call sites belong to the mission's start (mission.cpp), which hands the call to
 // LoadoutPreload; this file hooks only the player creation.
 // Refill=1 also fills every weapon of the new player at once (the developer command weapon_reload's

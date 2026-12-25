@@ -1,4 +1,4 @@
-// The damage numbers' colours and the allies' numbers (README 伤害数字, docs/damage-numbers-re.md), pure: no Windows, no
+// The damage numbers' colours and the allies' numbers (docs/manual 伤害数字, docs/re/damage-numbers-re.md), pure: no Windows, no
 // game (tools/dmgnum_check.cpp). src/dmgnum.cpp does the hooking.
 //
 // The stock: the one damage function 0x547C30 builds a 0x40-byte notice after it takes the HP off, {attacker, victim,
@@ -33,7 +33,7 @@ enum class Kind : std::uint8_t { normal, weak, friendly, noPen };
 // A part multiplier above this is a weak spot (a float written by the game: 1 exactly for no part; armour below 1).
 inline constexpr float kWeakAbove=1.001f;
 // The victims that are a weak spot as a whole: a separate part object the boss takes its weak-spot damage through,
-// whose slot 17 accepts the hit without scaling it (docs/damage-numbers-re.md §3: EDF6_GrandMotherParts_Weak 0x37C7A0).
+// whose slot 17 accepts the hit without scaling it (docs/re/damage-numbers-re.md §3: EDF6_GrandMotherParts_Weak 0x37C7A0).
 inline constexpr const char* kWeakPartClasses[]={".?AVEDF6_GrandMotherParts_Weak@@"};
 inline bool WeakPartClass(const char* rtti) noexcept {
     if(!rtti)return false;

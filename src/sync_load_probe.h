@@ -1,4 +1,4 @@
-// The synchronous loads on the game thread (debug only; docs/sync-load-re.md, hitch-2 of
+// The synchronous loads on the game thread (debug only; docs/re/sync-load-re.md, hitch-2 of
 // docs/reviews/2026-11-24-optimization-audit.md).
 //
 // The resource cache's get-or-load 0x84E80(cache 0x20B28D0, out, key) looks the key up (0x9C950 at 0x84ECF). A miss

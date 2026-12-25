@@ -1,12 +1,12 @@
-"""The Rune Blade's (ZwRuneBlade, type 5) look and motions (docs/newclass-re/runeblade-look-plan.md).
+"""The Rune Blade's (ZwRuneBlade, type 5) look and motions (docs/re/newclass/runeblade-look-plan.md).
 
   MODEL      the battle / menu model's source: None while the Ranger's stands in (make_zw_classes.ASSETS 'placeholder';
              no fitting model found, the plan's §1 lists what was searched and the pipeline still missing)
   CAS        the class's own CAS, generated: the Ranger's EDF6ArmySoldier.cas with the Fencer's (EDF6HeavyArmor.cas)
              melee posture and melee states grafted in, their clips with their real tracks (build_cas)
-  MOTIONS    each of the class's actions (docs/plan-2026-11-28-zero-worldline-gear.md §2: the combo, the lance's dash, the
+  MOTIONS    each of the class's actions (docs/plans/plan-2026-11-28-zero-worldline-gear.md §2: the combo, the lance's dash, the
              returning blades, the hammer, the draw, the circle-step) -> the CAS states it plays, the player (anmgroup)
-             they are in (docs/newclass-re/motion.md §4.1: the melee weapons have no hit code of their own, the MAB's
+             they are in (docs/re/newclass/motion.md §4.1: the melee weapons have no hit code of their own, the MAB's
              events 「武器 発射 / キャンセル」 on their clips drive them, so the motion is the stock state that carries them)
   FX         the shared effect objects each action shows (tools/make_runeblade_fx.py VARIANTS)
 

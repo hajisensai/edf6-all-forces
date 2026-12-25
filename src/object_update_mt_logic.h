@@ -1,5 +1,5 @@
 #pragma once
-// 对象更新里「骨骼 -> 碰撞代理」同步（0x6ED800）的多线程引擎（docs/object-update-mt-re.md）。
+// 对象更新里「骨骼 -> 碰撞代理」同步（0x6ED800）的多线程引擎（docs/re/object-update-mt-re.md）。
 // 纯逻辑：只依赖 Windows 与 SSE intrinsics，不碰插件的配置 / 日志 / 补丁，离线测试
 // （tests/object_update_mt_test.cpp）直接对私有映射的 EDF.dll 跑同一份代码。
 //

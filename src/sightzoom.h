@@ -1,6 +1,6 @@
 // A vehicle sight's magnification (the user, 2026-10-08: a sight HUD on every vehicle and weapon with a sight, tanks
 // and the gunship above all): a key (ini SightZoomKey, 'Z') or pad button (SightZoomButton, R3) steps it 1x -> 3x ->
-// 6x -> 1x while the player sits at a vehicle's gun. How the game zooms (docs/zoom-re.md, H): the player's camera
+// 6x -> 1x while the player sits at a vehicle's gun. How the game zooms (docs/re/zoom-re.md, H): the player's camera
 // (CharacterGhostCamera, slot 4 0xF86A0) sets its vertical field of view every frame from its zoom (cam+0x410: the
 // soldier's scope, 1 riding): cam+0x24 = (pi/4) / zoom, and builds the projection and the culling frustum from that;
 // A scope requires a real model-authored optic anchor for the selected weapon. sightzoom.cpp sets cam+0x220 to
@@ -118,7 +118,7 @@ inline float BallisticReach(float speed,float drop) noexcept {
 // sight: the gunner keeps the reticle on the target and the gun drive raises the barrel over it by the superelevation
 // for the set range (a sight on the mantlet rides up with it). So the setting is laid on the gun, not on the camera:
 // sightzoom.cpp SightLayStep turns the seat aim's own pitch axis (the native aim state the game maps onto the barrel's
-// bones, docs/nix-re.md §3) by the change at the drive's pace, and the camera looks along the bore lowered by what the
+// bones, docs/re/nix-re.md §3) by the change at the drive's pace, and the camera looks along the bore lowered by what the
 // gun carries now (`laid`), so the line of sight stays where it was while the barrel climbs. ---
 constexpr float kLayRate=0.00174533f;   // rad a frame (0.1 deg, 6 deg/s): a gun drive's elevation rate, at most the axis' own
 struct Lay { float angle,laid; };       // the pitch axis' angle to set, the superelevation the gun then carries

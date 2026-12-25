@@ -1,4 +1,4 @@
-// The player moving to another seat of the vehicle they are in (payload.h, docs/stock-payload-re.md §5; the user,
+// The player moving to another seat of the vehicle they are in (payload.h, docs/re/stock-payload-re.md §5; the user,
 // 2026-10-06: "载具内多位的情况可切换至空座"; ini SeatSwitch / SeatNextKey / SeatNumberKeys / SeatButton / SeatPilot /
 // SeatSwitchOnline). The stock game has no such move: a rider gets off and boards again. The move here is the stock
 // board button's own sequence (0x56D700 -> visitor 0x572610 -> FindSeat) without the walk to the door and its reach
@@ -58,7 +58,7 @@ constexpr std::size_t kHumanSeat=0x1540,kHumanRideBlend=0x15B0,kHumanRideBlend2=
 constexpr std::size_t kHumanActions=0x1150,kHumanSeatFlag=0x3F0,kHumanClass=0x31C;
 constexpr std::size_t kSeatClassMask=0x30,kSeatClassOn=0x34,kSeatKeyRow=0x2B4;
 using seatsw::kSeatPad;using seatsw::kSeatButtons;
-// The seat's input block (docs/heli-input-re.md §4): left stick +0x2C0 (x, y, 0, 1), right stick +0x2D0, the analog
+// The seat's input block (docs/re/heli-input-re.md §4): left stick +0x2C0 (x, y, 0, 1), right stick +0x2D0, the analog
 // triggers +0x2E0 / +0x2E4, the buttons' word +0x2E8.
 constexpr std::size_t kSeatLeft=0x2C0,kSeatRight=0x2D0,kSeatTriggers=0x2E0;
 constexpr unsigned kAnnounce=0x5763E0,kSetAction=0x551C30,kRideAction=0x56C9F0,kReserve=0x633FE0,kClear=0x634940;

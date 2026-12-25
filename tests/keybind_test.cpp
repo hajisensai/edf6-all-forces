@@ -4,7 +4,7 @@
 //   - the slot catalog: bytes, pages, rows, each page's keys unique (the stock in-page check would swap them), each
 //     slot's default the shipped ini's, every *Key of both inis a slot or listed as not one;
 //   - the conflict matrix: every two actions (the plugins' and the stock defaults') on one key in one situation, held
-//     against the list below (docs/plan-2026-10-25-keybinds.md §2 / §3.3: known, waiting on the user, or meant);
+//     against the list below (docs/plans/plan-2026-10-25-keybinds.md §2 / §3.3: known, waiting on the user, or meant);
 //   - every stub decoded: its jumps land on the stock jump table, the stock default and its join, its calls on the
 //     callbacks, its stack moves balanced and aligned.
 //
@@ -127,11 +127,11 @@ std::vector<Bind> Binds() {
     stock("stock WeaponSelect",0x0F,kFoot,1);stock("stock Reload",0x23,kFoot,1);stock("stock Dash/Boost",0x56,kFoot,1);
     stock("stock UseSub",0x2B,kFoot,1);stock("stock CallVehicle",0x17,kFoot,1);
     stock("stock DriveAccel",0x28,kGround,5);stock("stock DriveBrake",0x24,kGround,5);stock("stock HandBrake",0x63,kGround,5);
-    // the drive page's rows as the seat reads them (docs/keyconfig-re.md §8, 0x7A536): 「DriveHorn」 (right) is the seat's RB
+    // the drive page's rows as the seat reads them (docs/re/keyconfig-re.md §8, 0x7A536): 「DriveHorn」 (right) is the seat's RB
     // bit, nothing on the Car; 「TanksAttack2」 (middle) its L3 bit, the Car's horn: free look left the middle button for it
     stock("stock TanksAttack1",0x0C,kGround,5);stock("stock DriveHorn",0x0E,kGround,5);stock("stock TanksAttack2",0x0D,kGround,5);
     stock("stock HeliAttack1",0x0C,kHeli,7);stock("stock HeliAttack2",0x0E,kHeli,7);stock("stock HeliFlight",0x63,kHeli,7);
-    // the plugins' slots and where each is read (docs/plan-2026-10-25-keybinds.md §1)
+    // the plugins' slots and where each is read (docs/plans/plan-2026-10-25-keybinds.md §1)
     const unsigned ctx[kb::kSlotCount]={
         kFoot,kFoot,kFoot,kFoot|kVehicles,kFoot|kVehicles,kFoot|kVehicles,kRoom,kFoot,kTurret,
         kVehicles,kGround,kGround|kTurret,kGround|kTurret,kGround|kTurret,kVehicles,kVehicles,kVehicles,kGround|kProteus,kFoot,kGunship,
@@ -144,7 +144,7 @@ std::vector<Bind> Binds() {
     return b;
 }
 // Two actions on one key where both are read (as the defaults ship). Each one is a known overlap: the user's 「好多重叠」
-// (docs/feedback-2026-10-25-keybinds.md) waits on §3.3, or the two are meant to go together. A new pair fails here.
+// (docs/feedback/feedback-2026-10-25-keybinds.md) waits on §3.3, or the two are meant to go together. A new pair fails here.
 const char* const kKnown[]={
     // the common page's Shotcut T and RideRescue E against the plugins' (plan §3.3, the user 2026-10-26: the secondary switch keeps
     // T; the Dreadnought's strafe keeps Q / E)

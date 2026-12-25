@@ -1,5 +1,5 @@
 // The soldiers walk the stock navmesh through their own navigation agent (h+0x850, ai::Character): the plugin gives it
-// the goal, follows its steering and corners, and owns the wall slide / jump (0x58F7E0). docs/npc-navmesh-re.md;
+// the goal, follows its steering and corners, and owns the wall slide / jump (0x58F7E0). docs/re/npc-navmesh-re.md;
 // the decisions are src/npc_navmesh_logic.h's.
 #pragma once
 #include <Windows.h>

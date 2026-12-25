@@ -1,5 +1,5 @@
 // The jets a player summons with a vehicle request, loaded as SupportVehicle_OWN_* says (player_vehicle_logic.h: the
-// design, the decision and the wire; docs/feature-2026-10-25-room-menu-review.md §4). Game thread only.
+// design, the decision and the wire; docs/plans/feature-2026-10-25-room-menu-review.md §4). Game thread only.
 #pragma once
 #include "plugin_net_logic.h"
 
@@ -14,7 +14,7 @@ void PreloadPlayerVehicles() noexcept;
 // for the loaded jet when this request was decided so; `sgo` itself otherwise.
 const wchar_t* PlayerVehicleStepPath(const wchar_t* sgo) noexcept;
 // Right after that CreateObject (`vehicle` its result, nullptr when it failed): a custom mech's own setup applied in
-// place of the request's (docs/feature-2026-11-21-mech-custom.md); nothing for anything else.
+// place of the request's (docs/plans/feature-2026-11-21-mech-custom.md); nothing for anything else.
 void PlayerVehicleMade(unsigned char* vehicle) noexcept;
 // The PVEH channel (support_net.cpp registers it).
 plugin_net::Channel PlayerVehicleNetChannel() noexcept;

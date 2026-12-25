@@ -31,7 +31,7 @@ struct Args {
 
 const USAGE: &str = "用法：edf6sim <check|run|compare|sweep|suite> 场景.json|目录... [--runs N] [--seed S] [--jobs J] \
 [--players auto|on|off] [--set /路径=值]... [--sweep /路径=v1,v2,...] [--variant 名字] [--json 输出.json]\n\
-说明见 docs/feature-2026-12-14-balance-sim.md";
+说明见 docs/plans/feature-2026-12-14-balance-sim.md";
 
 fn parse_args() -> Result<Args, String> {
     let mut it = std::env::args().skip(1);

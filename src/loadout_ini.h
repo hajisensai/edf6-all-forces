@@ -3,7 +3,7 @@
 // BOM, CRLF or LF, comments, other keys and their order). The value is checked with the very parsers the plugin reads it
 // with (support_loadout.h ParseSupportPreset / ParseVehicleLoadout / ParseCrewColour, as support_config.cpp does) before anything is
 // written, so the menu never saves a value the plugin would refuse. src/loadout_store.cpp writes the result atomically
-// and reloads the config; tests/loadout_writer_test.cpp runs this offline. Design: docs/feature-2026-10-12-room-loadout-menu.md.
+// and reloads the config; tests/loadout_writer_test.cpp runs this offline. Design: docs/plans/feature-2026-10-12-room-loadout-menu.md.
 #pragma once
 #include "ini_text.h"
 #include "support_loadout.h"

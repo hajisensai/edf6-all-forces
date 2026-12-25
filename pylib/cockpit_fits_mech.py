@@ -4,7 +4,7 @@ A mech's pilot is hidden and his seat locator is either on the ground (Begaruta,
 globalSRT) or a chest bone's origin, so the pilots' eyes were searched for (the points in the torso round which a box
 stays enclosed by the armour, cockpits.exposed; tmp/mech_scratch/growbox.py) and each pod (pylib/cockpit_kits_mech.py
 PODS) is that box. Each pilot's cockpit rides the bone that carries the torso's aim, so it turns with the view:
-Begaruta / Nix `body` (under `spine`, the two aim bones of begaruta_pilot_class, docs/nix-re.md), the old robot and
+Begaruta / Nix `body` (under `spine`, the two aim bones of begaruta_pilot_class, docs/re/nix-re.md), the old robot and
 Balam `mune`, the crawler `body`, Proteus `neck`.
 
 Proteus's (407 and Mk2) gunners sit at remote weapons (the side cannons and the missile / rocket pod: nobody stands at

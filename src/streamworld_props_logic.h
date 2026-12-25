@@ -1,4 +1,4 @@
-// The streamed world's site props, pure part (docs/streamworld-props.md; the runtime is streamworld_props.cpp): no
+// The streamed world's site props, pure part (docs/notes/streamworld-props.md; the runtime is streamworld_props.cpp): no
 // Windows, no game, standard library only, so tools/streamworld_props_check.cpp drives all of it.
 //  - Table: the install-time props file Mods\MAP\<MAP>.PROPS (pylib/streamworld_props.py writes it, the same rules):
 //    templates (a stock record's def, SGO, map.mapo entry and parts), buckets by terrain block, props (id, world
@@ -12,7 +12,7 @@
 //  - PrefetchBlocks: the blocks whose props are made ready ahead (their packs opened, Preloads built) before the
 //    terrain block itself is published;
 //  - a template's structure (v4): the storeys of a generated building as a DSTR model (building_structure_data.h), a
-//    plain stack (storey k carries k + 1), that the plugin's storey-by-storey collapse runs on (docs/streamworld-props.md
+//    plain stack (storey k carries k + 1), that the plugin's storey-by-storey collapse runs on (docs/notes/streamworld-props.md
 //    §9); BuildFor rebuilds such a prop as the storeys still carried.
 #pragma once
 #include "building_structure_data.h"
@@ -42,7 +42,7 @@ constexpr int kWide=64;                        // UTF-16 units a name field, the
 constexpr std::size_t kRecordBytes=0x48;
 constexpr std::uint32_t kMostTemplates=65535,kMostParts=64,kMostSgo=1u<<20,kMostStructure=1u<<16,kMostBuckets=1u<<16,kMostProps=1u<<20,kMostFars=1u<<20;
 constexpr double kMostDy=1000.0,kMostCoord=1.0e8;
-// The template's hull (the AI's obstacle, docs/streamworld-props.md §5): 0 or 3..16 points in the template's own frame
+// The template's hull (the AI's obstacle, docs/notes/streamworld-props.md §5): 0 or 3..16 points in the template's own frame
 // (before the prop's yaw, from its base), |coordinate| <= 1000, the unused slots zero.
 constexpr std::uint32_t kMostHull=16;
 constexpr double kMostHullCoord=1000.0;
@@ -129,7 +129,7 @@ struct Prop {
     std::uint32_t group=0;              // its far group + 1 (0: none, seen near only)
 };
 struct Bucket { sw::BlockKey key; std::uint32_t first=0,count=0; };
-// A far group (docs/streamworld-props.md §8): one merged low model standing in for its members (the props naming it)
+// A far group (docs/notes/streamworld-props.md §8): one merged low model standing in for its members (the props naming it)
 // while none of them is near and none is destroyed or broken.
 struct Far {
     double x=0,dy=0,z=0;
@@ -421,7 +421,7 @@ private:
 
 // ---------------------------------------------------------------------------------------------------- the names
 // What the template's Preload asks the resource cache (0x18DD30) for: per part the model (+0x20), the LODs (+0x28 /
-// +0x30), the _hk model (+0x14), the collision (+4) and _hk collision (+0x18) (docs/streamworld-objects-re.md §5.3:
+// +0x30), the _hk model (+0x14), the collision (+4) and _hk collision (+0x18) (docs/re/streamworld-objects-re.md §5.3:
 // the model and LODs are read unchecked, a miss faults), and the entry's `_gr` model (+0x10) and collision (+0x14).
 // Each once, in that order; `collision` false for a model.
 struct NeedName { std::u16string name; bool collision=false; };
@@ -451,7 +451,7 @@ inline void TemplateNeeds(const TemplateView& t,std::vector<NeedName>& out) {
 }
 
 // ---------------------------------------------------------------------------------------------------- the fragment
-// The layouts are the stock ones (src/streamworld_objects_logic.h, docs/streamworld-objects-re.md §1).
+// The layouts are the stock ones (src/streamworld_objects_logic.h, docs/re/streamworld-objects-re.md §1).
 constexpr std::size_t kRecordSize=0x48,kDefSize=0x3C,kEntrySize=0x1C,kPartSize=0x3C;
 constexpr std::size_t kMapbRecords=0x20,kMapbRecordCount=0x24,kMapoEntries=8;
 constexpr std::size_t kRecDef=0,kRecPos=4,kRecRot=0x10;
@@ -598,7 +598,7 @@ inline void YawMatrix(float yaw,const float pos[3],float m[16]) noexcept {
 // ---------------------------------------------------------------------------------------------------- the states
 // A prop's destruction state. Built from events whose effect does not depend on their order (destroyed is sticky, hp
 // only goes down, broken parts only add), so the host's numbered events give every machine the same state however they
-// arrive (the room channel carries them beside the terrain edits: docs/streamworld-props.md §4).
+// arrive (the room channel carries them beside the terrain edits: docs/notes/streamworld-props.md §4).
 struct State { bool destroyed=false; float hp=-1.0f; std::uint64_t broken=0; };   // hp < 0: untouched (the def's)
 enum class EventKind : std::uint8_t { kHp=1,kBroken=2,kDestroyed=3 };
 struct StateEvent {
@@ -766,7 +766,7 @@ template<class Drawn,class Entry> std::uint64_t BrokenMask(std::uint32_t parts,s
 
 // What a prop is built as from its state: nothing (destroyed and the template has no `_gr` ground: nothing of it is
 // left standing), or the template with the parts in `omit` left out (destroyed: every part, the `_gr` ground alone --
-// the stock end state, docs/streamworld-props.md §3), and the hp to write after the object is made (< 0: the def's).
+// the stock end state, docs/notes/streamworld-props.md §3), and the hp to write after the object is made (< 0: the def's).
 // A template with a storey structure keeps the storeys still carried: from the lowest one broken off up, none is
 // (the collapse's end state, whatever of it was still falling when the block went); all of them gone is destroyed.
 // Its omit is so always the top storeys: the Preload's part j is the template's part j.
@@ -863,7 +863,7 @@ inline void PrefetchBlocks(double px,double pz,double vx,double vz,const LeadPar
 }
 
 // ---------------------------------------------------------------------------------------------------- tiers
-// docs/streamworld-props.md §8. A unit is a far group with its members, or a prop with none. Near (within `near` m of
+// docs/notes/streamworld-props.md §8. A unit is a far group with its members, or a prop with none. Near (within `near` m of
 // the mover's lead segment: where it is to where it will be `leadS` s on, its speed capped) a unit's members are the
 // single props (collision, destruction, the AI's obstacle); otherwise its far group's low model, unless a member is
 // destroyed or broken (then the singles stay, in their state); a prop with no far group is not there at all. A unit
@@ -990,7 +990,7 @@ inline std::size_t GrantWards(std::vector<WardAsk>& asks,std::size_t most=kWardM
 // just past the player's near radius: after what stands round the player, before what is only on its way.
 inline double TurnDist(double lead,double gap,double radius) noexcept { return gap<0.0 ? lead : (std::min)(lead,radius+gap); }
 
-// The stock AI's command ring (docs/npc-navmesh-re.md §7): 0x2800 bytes of 16 less 0x400 kept, so 576 cells, handed on and handed back 256 at
+// The stock AI's command ring (docs/re/npc-navmesh-re.md §7): 0x2800 bytes of 16 less 0x400 kept, so 576 cells, handed on and handed back 256 at
 // a time. The AI's thread takes nothing from it while it works out a step, and a push into a full one waits for it on the game's
 // thread (0x51D00): run 21, 1448 obstacles of 6 cells told at 64 a tick, each tick waiting 1 to 4.6 s. An obstacle is only told while
 // the ring has the room and kRingKeep besides for the game's own commands of the frame; the rest stay owed, and nobody waits.
@@ -1403,8 +1403,8 @@ inline bool StepMore(std::size_t done,std::size_t least,double tickUs,double bud
 // up on (failed / stuck). Counted after the frame's attaches (streamworld_props.cpp CountNearMissing).
 inline bool NearMissing(bool none,bool placed,bool givenUp) noexcept { return !none && !placed && !givenUp; }
 
-// What a let-go item leaves for the render thread (docs/streamworld-props.md §3.6). The render thread draws the frame
-// the game thread recorded last while the game thread runs the next one's steps (docs/frame-pacing-re.md: the frame's
+// What a let-go item leaves for the render thread (docs/notes/streamworld-props.md §3.6). The render thread draws the frame
+// the game thread recorded last while the game thread runs the next one's steps (docs/re/frame-pacing-re.md: the frame's
 // end 0x111CC20 records a signal and waits for it), and that draw walks the Preload's render units (Preload +0xC0 /
 // +0x180 / +0x240, RenderObject +0x30). A Preload released in the steps (its object gone this frame or the last) runs
 // its units' dtors under the draw: a unit's vptr set back to the abstract MapRenderer::ModelRenderer::RenderUnit

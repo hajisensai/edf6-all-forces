@@ -1,5 +1,5 @@
-// The RuneBlade's melee and special arms, the pure part (docs/plan-2026-11-28-zero-worldline-gear.md §2.2 / §2.3; the design
-// and its gaps: docs/newclass-re/runeblade-melee-plan.md). runeblade_melee.cpp feeds it one frame of the local RuneBlade's
+// The RuneBlade's melee and special arms, the pure part (docs/plans/plan-2026-11-28-zero-worldline-gear.md §2.2 / §2.3; the design
+// and its gaps: docs/re/newclass/runeblade-melee-plan.md). runeblade_melee.cpp feeds it one frame of the local RuneBlade's
 // facts (trigger, air, place, view, the arm in hand, its ether) and carries out what it says: strikes (area hits at points,
 // now or later, repeated), a velocity, ether to pay, the ring's place, marks to take, bolts to fire. tests/runeblade_melee_test.cpp
 // runs it.

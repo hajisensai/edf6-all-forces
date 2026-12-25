@@ -1,4 +1,4 @@
-// The Vehicler's V4..V9 at run time (zw_vehicle_gear.h; docs/newclass-re/vehicler-v4v9-plan.md).
+// The Vehicler's V4..V9 at run time (zw_vehicle_gear.h; docs/re/newclass/vehicler-v4v9-plan.md).
 #include "zw_vehicle_gear.h"
 #include "zw_heat_logic.h"
 #include "zw_hover.h"
@@ -55,7 +55,7 @@ unsigned char* LiveStatus() noexcept {
     return image && Readable(image+kGameStatus,8) ? At<unsigned char*>(image,kGameStatus) : nullptr;
 }
 
-// ---- the mission's end (docs/mission-cycle-re.md §2) ----
+// ---- the mission's end (docs/re/mission-cycle-re.md §2) ----
 // MissionMgr *(EDF+0x20B28A8): IsRunning 0x1F68B0 (impl +0x40 set and not ended); End 0x1F67F0 writes the result to +0x54
 // and the impl's +0x12C as it ends it; Update 0x1F6F40, the impl stopped, copies the impl's result to +0x50 / +0x54
 // (0x1F6FED) and releases it in the same call. Result 0x1F6820 (the script's Mission() return) reads the impl's (vt[0x38])

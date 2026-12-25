@@ -1,4 +1,4 @@
-"""Real-building generator (pylib/building_footprints.py, pylib/building_gen.py; docs/streamworld-buildings.md).
+"""Real-building generator (pylib/building_footprints.py, pylib/building_gen.py; docs/notes/streamworld-buildings.md).
 
 Offline, no download: built-in polygons. Footprints from an Overpass answer (ways, a multipolygon with a hole, the junk
 dropped) and from a closed mesh (a PLATEAU-style box); ear clipping keeps the area; every generated triangle is wound
@@ -305,7 +305,7 @@ def _row_fp(k: int, e: float, n: float, turn: float = 0.0, w: float = 12.0) -> b
 
 
 class Far(unittest.TestCase):
-    """SWPR v3 far groups (pylib/building_far.py, docs/streamworld-props.md §8.2)."""
+    """SWPR v3 far groups (pylib/building_far.py, docs/notes/streamworld-props.md §8.2)."""
 
     def test_merged_model_lands_on_the_members(self) -> None:
         import building_far
@@ -935,7 +935,7 @@ class PackCollision(unittest.TestCase):
 
 
 class Slabs(unittest.TestCase):
-    """A model is its storey slabs (pylib/building_gen.py slab_parts, structure_data; docs/streamworld-buildings.md)."""
+    """A model is its storey slabs (pylib/building_gen.py slab_parts, structure_data; docs/notes/streamworld-buildings.md)."""
 
     @staticmethod
     def shapes() -> list:

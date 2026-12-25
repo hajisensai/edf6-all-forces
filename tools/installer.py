@@ -121,7 +121,7 @@ NEW_DEFAULTS_1024: dict[str, dict[str, tuple[str, str]]] = {
 }
 DEFAULTS_MARK_1024 = '; edf6vc-defaults-2026-10-24：安装器已把仍是旧出厂值的高视角 HighCamHeight 45 / HighCamBack 35 ' \
                      '改成 90 / 55（想改就改，之后安装不会再改）'
-# Fire key 4 on a pad (2026-11-08, docs/feedback-2026-11-08-grape-keys.md): the Grape's coax moved off the Car's throttle
+# Fire key 4 on a pad (2026-11-08, docs/feedback/feedback-2026-11-08-grape-keys.md): the Grape's coax moved off the Car's throttle
 # (LT) onto fire key 4, whose pad button shipped 0 (none); RB now (src/config.h vehicleFire4Button). merge_ini keeps an old
 # ini's 0, which would leave the Grape's coax with no pad button at all.
 NEW_DEFAULTS_1108: dict[str, dict[str, tuple[str, str]]] = {
@@ -130,10 +130,10 @@ NEW_DEFAULTS_1108: dict[str, dict[str, tuple[str, str]]] = {
 DEFAULTS_MARK_1108 = ('; edf6vc-defaults-2026-11-08：安装器已把仍是旧出厂值 0 的 VehicleFire4Button 改成 512（手柄 RB：'
                       '格雷普的同轴机枪；想改就改，之后安装不会再改）')
 # Two flips at 2026-11-10, one step (one mark):
-# - Free look off the middle button (docs/feedback-2026-11-10-freeview-key.md): on the stock drive page the middle button
+# - Free look off the middle button (docs/feedback/feedback-2026-11-10-freeview-key.md): on the stock drive page the middle button
 #   is the row that sounds the Grape's horn, so free look (FreeLookKey) went to C and the high view (HighCamKey) from C to
 #   L. The game's key store (COMMON.CFG) takes the same move once (common/edf/keybind.h kCrewSteps); this is the ini's.
-# - The picture-in-picture scope (testhub #32, docs/feedback-2026-11-10-pip-scope.md): InfantryScope went from a switch
+# - The picture-in-picture scope (testhub #32, docs/feedback/feedback-2026-11-10-pip-scope.md): InfantryScope went from a switch
 #   (1 the whole-screen eyepiece) to a mode whose default is 2 (the lens only, src/scope_pip.h); merge_ini keeps an old
 #   ini's 1, which would never show the picture in the picture the maintainer asked for.
 NEW_DEFAULTS_1110: dict[str, dict[str, tuple[str, str]]] = {
@@ -142,7 +142,7 @@ NEW_DEFAULTS_1110: dict[str, dict[str, tuple[str, str]]] = {
 DEFAULTS_MARK_1110 = ('; edf6vc-defaults-2026-11-10：安装器已把仍是旧出厂值的观察键 FreeLookKey 0x04（鼠标中键，在格雷普上就是喇叭）'
                       '改成 0x43（C），高视角 HighCamKey 0x43（C）改成 0x4C（L），InfantryScope 1 改成 2（步兵开镜画中画：'
                       '镜外不放大、只放大镜片里；想要整屏放大就改回 1）（想改就改，之后安装不会再改）')
-# The DXGI queue (docs/plan-2026-11-24-optimization.md, B line): MaxFrameLatency shipped 1 (PR #369) and went back to 0
+# The DXGI queue (docs/plans/plan-2026-11-24-optimization.md, B line): MaxFrameLatency shipped 1 (PR #369) and went back to 0
 # (not set: the game's 3) after a heavy-scene A/B where 2 of 3 launches at 1 ran slow; merge_ini keeps an old ini's 1.
 NEW_DEFAULTS_1124: dict[str, dict[str, tuple[str, str]]] = {
     SECTION: {'MaxFrameLatency': ('1', '0')},
@@ -661,7 +661,7 @@ def install_autoturret(game: str, files: dict[str, bytes], force: bool) -> None:
                     source = rootcpk.Game(game)
                 data, _ = make_optics.range_vehicle(led, source, data, make_optics.OWNER)
             if rel.upper() == menu_preview.TANK_BASE:
-                # The support tank's base is a unified model file (docs/unified-model-re.md) made by its writer, so
+                # The support tank's base is a unified model file (docs/re/unified-model-re.md) made by its writer, so
                 # AutoTurret's manifest records the bytes on disk (no other hash is ever layered over its SGOs).
                 if source is None:
                     source = rootcpk.Game(game)
@@ -709,7 +709,7 @@ def build_assets(cache: Any, assets: list[Asset]) -> dict[str, Any]:
     build are built side by side, model_workers.group_workers() at a time, each in a process of its own
     (buildcache.build_group): they only read the game and the models (nothing is written before all are built), and one
     after the other they left all but two of the cores idle (a first install's generating: 29 minutes; 4 at a time on
-    16 cores, under 6, 2026-11-10, docs/feedback-2026-11-10-installer-en.md). One at a time (a small machine), here, in order, as before."""
+    16 cores, under 6, 2026-11-10, docs/feedback/feedback-2026-11-10-installer-en.md). One at a time (a small machine), here, in order, as before."""
     import buildcache
     out: dict[str, Any] = {}
     todo: list[Asset] = []

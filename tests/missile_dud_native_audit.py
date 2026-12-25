@@ -1,4 +1,4 @@
-"""Optional check of what an unarmed plugin missile's dud rests on (src/fuze.h, src/missile.cpp; docs/feedback-2026-11-21-
+"""Optional check of what an unarmed plugin missile's dud rests on (src/fuze.h, src/missile.cpp; docs/feedback/feedback-2026-11-21-
 missile-dud.md): a MissileBullet01 hit shows its damage, its sound and its fireball, each keyed on a field of the round
 the plugin writes before the stock step.
 

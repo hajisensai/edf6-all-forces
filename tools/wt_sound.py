@@ -9,7 +9,7 @@ Mods/Plugins/EDF6VehicleCrew_wt/<name>_<i>.wav (i from 1), which is where the pl
 The engines (ENGINES, src/sound_engine.h) are not among the modder project's assets: they are War Thunder's own banks
 (sound/aircraft_engines.assets.bank, sound/tanks_engines.assets.bank), each stream decoded by vgmstream to
 <engine-src>/<bank>.assets.bank/<subsong, 4 digits>_<stream name>.wav; the project's Metadata says which stream is which
-event's file (an AudioFile's assetPath and length against the bank's stream name and length, docs/feature-wt-sound.md).
+event's file (an AudioFile's assetPath and length against the bank's stream name and length, docs/plans/feature-wt-sound.md).
 
 The source is untrusted downloaded data: run with -I and pass the path as an argument.
 Each file: 16-bit PCM read, channels kept (the MONO set: mixed down to mono), resampled to 48 kHz, 20 Hz high-pass. No per-file

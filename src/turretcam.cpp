@@ -1,8 +1,8 @@
-// The turret camera (README 炮塔镜头; docs/camera-re.md §3b, §5): in a ground vehicle with a turret the player drives,
+// The turret camera (docs/manual 炮塔镜头; docs/re/camera-re.md §3b, §5): in a ground vehicle with a turret the player drives,
 // the mouse turns the camera and the turret follows at its own stock rate (War Thunder's way), a free-look key turns
 // the camera alone, and the camera sits where the vehicle does not fill the view; the high view (highcam.cpp's toggle)
 // observes the current weapon's real projectile endpoint.
-//  - Where the riding camera comes from (H, docs/camera-re.md §3b): the player's CharacterGhostCamera keeps the player
+//  - Where the riding camera comes from (H, docs/re/camera-re.md §3b): the player's CharacterGhostCamera keeps the player
 //    as its target; while they ride, its state 2 (0xFB9F0) places the camera at the seat's MAB camera locators (seat
 //    +0x208 the eye, +0x218 the look-at, each {locator, bone}; 0x6BB5A0 gives the point's matrix), both hung on turret
 //    bones (the Blacker's eye on `cannon`, its look-at on `cannon_main`): the camera turns with the turret because its
@@ -14,7 +14,7 @@
 //    the game's collision and look-at matrix work on them as on its own.
 //  - The view (decoupled): a heading and an elevation of the plugin's, world-held (the hull turning under it does not
 //    turn it). The seat's aim (VehicleWeaponAimAddSe, vtable 0x17D8A90 slot 2 0x5FCD80) gets the rider's stick each
-//    frame; the hook turns the view by the rider's own stick (seat+0x2D0, docs/camera-re.md §4: -1..1 a frame, the
+//    frame; the hook turns the view by the rider's own stick (seat+0x2D0, docs/re/camera-re.md §4: -1..1 a frame, the
 //    mouse's excess carried over by 0x56DBC0, handed to the aim as (-x, y)) and hands the aim the input that turns the
 //    turret onto the normal rig request's centre (seat/take-owned ray + MapRay, else kAimFar) at the stock rates
 //    (turretcam.h AxisCommand): the round's low ballistic arc through a real map hit, the bore line through the made-up
@@ -24,7 +24,7 @@
 //  - Free look (FreeLookKey / FreeLookButton held): the view turns, the turret holds the point it was on (decoupled) or
 //    stands still (coupled); let go, the view swings back to where it was (coupled: onto the stock camera's) and hands
 //    over again.
-//  - The rig (docs/camera-re.md §5): the stock locators' (A) or the vehicle's game_object_camera_setting (B, +0x170 /
+//  - The rig (docs/re/camera-re.md §5): the stock locators' (A) or the vehicle's game_object_camera_setting (B, +0x170 /
 //    +0x180, the authored third-person framing the riding camera never reads), whichever puts the eye farther back; the
 //    eye never under the rig's own height over its point. The high view looks down on the shot's predicted landing
 //    (ShotFocus) from HighCamHeight / HighCamBack (scaled up for a big vehicle), from behind along the gun's traverse
@@ -103,12 +103,12 @@ const unsigned char kAimStepCode[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24
 // point {locator, bone} at +0x208, the look-at's at +0x218; a bone's world rows at +0xB0 (translation +0xE0).
 constexpr std::size_t kSeatCamType=0x200,kSeatCamEye=0x208,kSeatCamLook=0x218,kPointBone=0x8,kBoneOrigin=0xE0;
 // The camera: its eased eye and look-at (state 2), the per-tick shares it eases them by (copied from the seat's +0x228
-// Param on entering state 2: docs/camera-re.md §3b), the soldier it follows (the player riding: firstperson.cpp).
+// Param on entering state 2: docs/re/camera-re.md §3b), the soldier it follows (the player riding: firstperson.cpp).
 constexpr std::size_t kCamEye=0x630,kCamLook=0x640,kCamEaseEye=0x650,kCamEaseLook=0x654,kCamCollisionMargin=0x528,kCamTarget=0x360;
 const unsigned char kCollisionMarginCode[]={0xC7,0x87,0x28,0x05,0,0,0xCD,0xCC,0xCC,0x3D}; // F5058: 0.1 m
 // game_object_camera_setting as the object holds it (0x54DDF0): look-at, eye, in its frame.
 constexpr std::size_t kObjCamLook=0x170,kObjCamEye=0x180;
-// The seat's input (docs/stores-re.md §4): 1 = a pad, its button bits; the rider's aim stick (0x572DF0 writes it, the
+// The seat's input (docs/re/stores-re.md §4): 1 = a pad, its button bits; the rider's aim stick (0x572DF0 writes it, the
 // game's inversion options applied), which the classes hand to the aim as (-x, y) (0x5FD948, 0x6214D8, 0x61AD38, ...).
 constexpr std::size_t kSeatPad=0x2B0,kSeatButtons=0x2E8,kSeatStick=0x2D0;
 constexpr float kMinTraverse=0.17f;            // rad of yaw stops: less is no turret
@@ -126,7 +126,7 @@ constexpr ULONGLONG kLogMs=1000;
 // The frame's / the aim hook's handoff to the camera step and the other modules: fresh within stepfresh::kEveryStep steps
 // (step_fresh.h; both run once a step). The pause menu: no step runs, the camera step keeps the last view as it did.
 // The chase follower's clock (chase_cam.h): the scene's steps (GameFrame), each 1/60 s of game time (System::Update adds
-// n / 60 to its time for n steps, docs/unlimited-fps-re.md §1), the camera stepped once in each. Not the wall clock: a
+// n / 60 to its time for n steps, docs/re/unlimited-fps-re.md §1), the camera stepped once in each. Not the wall clock: a
 // catch-up frame runs several steps within a millisecond and the clock's 16 / 17 ms reads are off the steps the vehicle
 // moved by; a sprung point on a fast vehicle would shake by the difference. The pause menu's camera steps add none.
 constexpr float kStepSeconds=1.0f/60.0f;
@@ -418,7 +418,7 @@ void Drop(const char* why) noexcept {
 // --- the turret, from the aim step (game thread) ---
 
 // The centre the seat's turret turns about: its look-at camera point's bone (seat +0x218 {locator, bone}), the turret's
-// yaw axis the stock camera orbits (StockRig takes it so too; docs/camera-re.md §3b: the Blacker's `cannon_main`, the
+// yaw axis the stock camera orbits (StockRig takes it so too; docs/re/camera-re.md §3b: the Blacker's `cannon_main`, the
 // Grape's `Barrel` whose origin is its trunnion on the bore line, 0.42 m ahead of the yaw axis). False when unreadable.
 bool TurretPivot(const unsigned char* seat,const float* muzzle,float* pivot) noexcept {
     const auto bone=At<const unsigned char*>(seat,kSeatCamLook+kPointBone);
@@ -808,7 +808,7 @@ void PublishObservation(const unsigned char* seat,bool observing) noexcept {
     ReleaseSRWLockExclusive(&lock);
 }
 
-// --- the chase follower (chase_cam.h; README 载具镜头跟随) ---
+// --- the chase follower (chase_cam.h; docs/manual 载具镜头跟随) ---
 // 2026-11-21 (「载具/玩家之类的视角优化一下」): every camera this hook places was on its vehicle's origin exactly each tick
 // (Place below writes the eased points too, so the native per-tick ease cam+0x650 / +0x654 did nothing), and the player's
 // jets kept the stock locators welded to `mdl` with no roll. The follower gives them inertia and roll:

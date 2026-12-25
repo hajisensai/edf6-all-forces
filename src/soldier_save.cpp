@@ -1,5 +1,5 @@
-// The new classes' save (the layout and the rules: src/soldier_save_logic.h; docs/plan-2026-11-28-new-classes-impl.md
-// 模块 D, docs/newclass-re/inject.md §4, architecture.md §3.3).
+// The new classes' save (the layout and the rules: src/soldier_save_logic.h; docs/plans/plan-2026-11-28-new-classes-impl.md
+// 模块 D, docs/re/newclass/inject.md §4, architecture.md §3.3).
 //
 // Save: MAIN.GST's save request 0x7BCD40 (only caller 0x7C2F66, the block GS+0x6E68) builds its job with 0x7BD910,
 // which memcpys the block into the job's own vector and points +0x90 / +0x98 at it (0x7BD9F4..0x7BDA1B), then queues

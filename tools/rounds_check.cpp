@@ -1,11 +1,11 @@
-// The round models of the vehicles' impact points (src/rounds.h), checked without the game (docs/hud-re.md §7):
+// The round models of the vehicles' impact points (src/rounds.h), checked without the game (docs/re/hud-re.md §7):
 //  - Arc against sight::RoundAfter's closed form (the per-frame step v += drop, p += v);
 //  - Motor (MissileBullet01 flying straight) against the sums its update gives in closed form: before ignition the
 //    inherited velocity h_n = k h_(n-1) + d, so the drop by ignition (a frames) is d/(1-k) (a - k (1 - k^a)/(1 - k)) + a d;
 //    the motor's speed climbs CP[4] a frame from the ignition to CP[6] and stays; after it the drop a frame is d and
 //    the inherited share, 0.9 a frame of what it had;
 //  - FirstHit against flat ground (a ray onto y = 0): where the arc / the rocket cross it, within the segment's chord;
-//  - the stock weapons' numbers (Root.cpk, docs/hud-re.md §7): the 409's rockets, the Depth Crawler's and the
+//  - the stock weapons' numbers (Root.cpk, docs/re/hud-re.md §7): the 409's rockets, the Depth Crawler's and the
 //    Begaruta's, against the straight line the helis' sight drew before: where each lands from 50 m up, level, and
 //    how far under its line it is when it gets there.
 // Exit code 1 when a check fails. Built on request only: cmake --build build --target rounds_check && build\rounds_check.exe
@@ -56,7 +56,7 @@ void ArcChecks() {
 }
 
 struct Rocket { const char* name; float speed,factor,accel,top,keepInh; int ignite,alive; };
-// Root.cpk WEAPON/*.SGO (docs/hud-re.md §7): AmmoSpeed, AmmoGravityFactor, Ammo_CustomParameter [4], [6], [7][1], [7][0],
+// Root.cpk WEAPON/*.SGO (docs/re/hud-re.md §7): AmmoSpeed, AmmoGravityFactor, Ammo_CustomParameter [4], [6], [7][1], [7][0],
 // AmmoAlive; [7][2] not given (1).
 const Rocket kRockets[]={
     {"V_409HELI_MISSILE01 (Nereid rockets)",0.5f,1.0f,0.03f,10.0f,0.98f,90,2400},

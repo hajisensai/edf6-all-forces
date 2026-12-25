@@ -1,5 +1,5 @@
 // The unified explosion model, phase 1: every area blast becomes a shock wave travelling out from its centre (the user,
-// 2026-12-16; docs/plan-2026-12-16-explosion-model.md, docs/explosion-re.md). A target is reached when the wave arrives
+// 2026-12-16; docs/plans/plan-2026-12-16-explosion-model.md, docs/re/explosion-re.md). A target is reached when the wave arrives
 // (Kinney-Graham's arrival for the charge the stock radius is), takes the damage the pressure-impulse criterion gives
 // it (the stock damage at half the stock radius on open ground, more nearer up to a cap, less further and behind cover:
 // blast_physics_logic.h), and is pushed by the wave's reflection and wind for its mass, area and drag instead of the
@@ -25,12 +25,12 @@
 //    slot 47 0x40AA60 with 1e-6 at 0x40AA8A: at 0 both flinch, neither launches) and no impulse (+0x40 xyz: the downed
 //    human's ragdoll push 0x57231D reads its length), go through `next` into this module's own queue and 0x543920
 //    (its flag a local; no hitSet: the wave's close did that test). ApplyDamage's online refusal applies as for any
-//    damage (docs/explosion-re.md §4).
+//    damage (docs/re/explosion-re.md §4).
 //  - The flag 0x543920 writes (0 first, then OR of each settled entry's GDI+0x13) for a wave's targets is the local one
 //    here, not the caller's: no caller of 0x542670 / 0x542490 / 0x5432E0 / 0x542860 reads its flag after the call
-//    (docs/explosion-re.md §7), so the targets the wave holds back need not set it.
+//    (docs/re/explosion-re.md §7), so the targets the wave holds back need not set it.
 //  - Threads: every caller of 0x542860's entries is an object's slot 4 / 5 update or a settle from one (game thread);
-//    Havok's contact callbacks only queue damage (0x541FF0) for those settles (docs/explosion-re.md §7).
+//    Havok's contact callbacks only queue damage (0x541FF0) for those settles (docs/re/explosion-re.md §7).
 //  - The push (gravity.h): only on the machine that settles the damage, as the stock knock-back (§4): a player, a
 //    vehicle (and a player's ride) on its own machine, anything else on its attacker's. The bodies' mass, area and
 //    drag: blast_physics_logic.h (vehicles their total mass, ragdolls and props the physics', characters by family).
@@ -95,7 +95,7 @@ constexpr unsigned char kEffectSig[]={0xF3,0x0F,0x10,0x9F,0xB0,0x00,0x00,0x00,0x
                                       0x48,0x8D,0x4F,0x20};                                                   // 0x240966
 constexpr unsigned char kRadiusSig[]={0x44,0x0F,0x28,0xC3};                                                   // 0x5428A3
 
-// The GDI (GameDamageInfo, 0x90 bytes; docs/explosion-re.md §1).
+// The GDI (GameDamageInfo, 0x90 bytes; docs/re/explosion-re.md §1).
 constexpr std::size_t kGdiSize=0x90,kGdiAttacker=0x10,kGdiAttackerCtrl=0x18,kGdiTeam=0x24,kGdiCentre=0x30,kGdiImpulse=0x40,
                       kGdiDamage=0x50,kGdiRadius=0x58,kGdiFlags=0x60,kGdiHits=0x70,kGdiHitData=0x78,kGdiHitCount=0x88;
 constexpr std::size_t kHitBody=0x20;
@@ -386,7 +386,7 @@ blast::Body ShapeFor(const gravity::Target& t) noexcept {
     return blast::MassBody(t.kg,vehicle);
 }
 
-// Whether the push is this machine's: the stock knock-back's rule (docs/explosion-re.md §4).
+// Whether the push is this machine's: the stock knock-back's rule (docs/re/explosion-re.md §4).
 bool PushesHere(const Group& g,const gravity::Target& t,const unsigned char* gdi) noexcept {
     if(!InSession())return true;
     if(gravity::IsPlayerOrRidden(t))return IsOnlineAuthority(t.obj.obj);

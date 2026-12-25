@@ -7,7 +7,7 @@
 //    single-part release hands it to MapObject_CrashModel, the building is marked for a support check);
 //  - every event ends in one global support check (building_structure_data.h Unsupported) whose losses go to the host's
 //    collapse queue: crack (a short wait), then the group comes loose (DetachBuildingGroup: it sags / tips and falls) and,
-//    in ini BuildingCollapseMode=shatter, breaks into the native pre-broken pieces where it is then (docs/building-collapse-re.md);
+//    in ini BuildingCollapseMode=shatter, breaks into the native pre-broken pieces where it is then (docs/re/building-collapse-re.md);
 //  - a group that cannot move (no movable collision binding) breaks in place instead.
 #include "building_structure_runtime.h"
 #include "blast_effects.h"
@@ -51,7 +51,7 @@ constexpr size_t kTable=0x176B818,kDamage=0x142E70,kDecision=0x126EF0,kRelease=0
 // r9 = obj+0x60. The request copies those 64 bytes at once (0x118E3E..0x118E5B, movaps: 16-byte aligned); the pieces
 // are built later from that copy times each descriptor's own local transform (0x1317E0).
 constexpr size_t kCrashRequest=0x118CD0,kCrashRequestCall=0x1434C5;
-// docs/building-collapse-re.md §2.1: the live native debris pieces (int) and the native load measure (float, % of a
+// docs/re/building-collapse-re.md §2.1: the live native debris pieces (int) and the native load measure (float, % of a
 // 60 fps frame); §3.1: the screen shake.
 constexpr size_t kDebrisPieces=0x20B2BD0,kDebrisLoad=0x2139B84,kQuake=0x2E9B30,kEffectGen=0x20B2980;
 constexpr float kDebrisLoadLimit=240.f;      // under the native's own kind 0 thresholds (300 / 270 / 260)
@@ -97,7 +97,7 @@ constexpr std::size_t kCrashPieces=0x240,kPieceBody=0x8;
 constexpr std::size_t kBodyPosition=0x11b15b0,kBodyVelocity=0x11b1300,kBodyMass=0x11b13d0,kBodyFilter=0x11b1240;
 constexpr ULONGLONG kWatchMs=4000;
 constexpr std::size_t kWatchPieces=4,kMostWatched=32;
-// The stock's own budget for debris (docs/building-collapse-re.md §2.2) as the two lines of the trace say it: over it the stock makes a
+// The stock's own budget for debris (docs/re/building-collapse-re.md §2.2) as the two lines of the trace say it: over it the stock makes a
 // part's CrashModel of nothing, or sinks the pieces that lie there.
 float DebrisLoad() noexcept { return At<float>(image,kDebrisLoad); }
 struct Watched { WeakRef crash;ULONGLONG since=0; };
@@ -163,7 +163,7 @@ void* __fastcall SpawnDebris(void* manager,const float* matrix,void* params) {
     const BuildingWreckScope wreck(group);
     void* const made=reinterpret_cast<Spawn>(image+0x112010)(manager,matrix,params);
     // The CrashModel made (0x1112F0 -> ctor 0x12C2C0): its pieces' vector +0x228..+0x230, 16 bytes each
-    // (docs/building-collapse-re.md §2). None means the stock destruction showed nothing of the part.
+    // (docs/re/building-collapse-re.md §2). None means the stock destruction showed nothing of the part.
     if(Traced()) {
         const auto* crash=static_cast<const Byte*>(made);
         const long long pieces=Readable(crash,0x238) ? (At<const Byte*>(crash,0x230)-At<const Byte*>(crash,0x228))/16 : -1;
@@ -1000,7 +1000,7 @@ void Quake(Vec3 pos,float weight,float speed) {
     if(!quakeReady || !(scale>0) || !(momentum>=200.f) || !std::isfinite(momentum) || !Readable(image+kEffectGen,8))return;
     void* egu=*reinterpret_cast<void* const*>(image+kEffectGen);
     if(!egu)return;
-    // Mode 1 shakes a receiver at distance d by strength - d / (radius * 800) (docs/building-collapse-re.md §3.2):
+    // Mode 1 shakes a receiver at distance d by strength - d / (radius * 800) (docs/re/building-collapse-re.md §3.2):
     // it reaches strength * radius * 800 m. Near the fall only, in the stock range of strengths (0.02-0.1).
     const float strength=std::clamp(0.02f+0.03f*(std::log10(momentum)-2.3f),0.02f,0.1f)*scale;
     const float reach=std::clamp(30.f+0.5f*std::sqrt(momentum),30.f,150.f);

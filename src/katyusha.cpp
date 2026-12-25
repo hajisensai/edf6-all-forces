@@ -1,4 +1,4 @@
-// The Katyusha's launcher pose (README 喀秋莎; tools/make_katyusha.py, pylib/katyusha_model.py; autoturret/docs/
+// The Katyusha's launcher pose (docs/manual 喀秋莎; tools/make_katyusha.py, pylib/katyusha_model.py; autoturret/docs/
 // re-notes.md "The Katyusha's camera and pose").
 //  - The camera. A Vehicle402_Rocket rider aims the launcher with the seat's aim (VehicleWeaponAim, seat+0xE0: the
 //    stick turns its yaw / pitch axes, 0x5FD948 -> +0x2AA0 -> slot 2 0x5FBDA0), and the camera follows those axes: when

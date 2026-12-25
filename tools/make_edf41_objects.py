@@ -1,5 +1,5 @@
 """Developer tool: EDF4.1's objects (enemies, NPCs) that the 4.1 missions name and EDF6 lacks, in the form EDF6 loads
--> edf41port/objects/<Mods path> and edf41port/objects.json (committed; plan P4, docs/edf5-weapons-plan.md).
+-> edf41port/objects/<Mods path> and edf41port/objects.json (committed; plan P4, docs/plans/edf5-weapons-plan.md).
 
   python -B tools/make_edf41_objects.py [--edf41 DIR] [--edf6 DIR]
 
@@ -150,7 +150,7 @@ class Gun:
     """One weapon of a ported robot (EDF4.1's Hector): 4.1 hangs a separate weapon object on an arm bone, and so does
     the port (hector_weapons: the weapon an object of its own, the plugin's, with its own model archive, placed on the
     arm bone every frame by src/edf41ai.cpp); the class's own gun_control entry fires from a locator at the barrel's
-    end on that arm bone (docs/edf41-hector-split-models.md)."""
+    end on that arm bone (docs/notes/edf41-hector-split-models.md)."""
     node: str                 # the arm bone the weapon hangs on: its +Z is the way the weapon points and fires
     mdb: str                  # 4.1's weapon model, a member of the object's model RAB (Hector301cannon.mdb)
     muzzle: str               # the MAB locator gun_control's muzzle.shape names; added at the barrel's end
@@ -828,7 +828,7 @@ ROOTS['ALIEN4LEGTANK301.SGO'] = 4
 #     capture state on the ground, 0x33599e) is DragonBig's ground_attack, the fire-breathing clip; glide_fly (the timed
 #     wing beat over the glide, 0x33a454) is glide_wingbeat; fly_damage_large (blown off in the air) is blow_off; damage_3 /
 #     fly_damage_3 (a third random hit clip) are damage_1 / fly_damage_1.
-#   - the sounds (2026-11-08, docs/feedback-2026-11-08-edf41-dragon-sound.md). Every sound 4.1's giant makes is a 4.1 SEPRESET
+#   - the sounds (2026-11-08, docs/feedback/feedback-2026-11-08-edf41-dragon-sound.md). Every sound 4.1's giant makes is a 4.1 SEPRESET
 #     name (ドラゴン大*, ドラゴン炎*) EDF6's SEPRESET lacks, so EDF6 played none of them: not the MAB's 25 se events (roars, breath,
 #     steps, wing beats, landing; EDF6 resolves them by name at load, 0x6B9740) nor its se_table. They are 4.1's SEPRESET entries
 #     in edf41_se (se41_table) and the plugin plays them by cue: the MAB's se / se_stop events on the clips' own clock
@@ -1230,7 +1230,7 @@ PATCHES: dict[str, Callable[[dict], None]] = {
 PATCHES.update(DLC_INSECT_PATCHES)
 
 
-# --- EDF4.1's own friendly soldiers (FRIEND_LOOKS; feedback 2026-10-17 「npc好像也没搬过来」, docs/feedback-2026-10-17-
+# --- EDF4.1's own friendly soldiers (FRIEND_LOOKS; feedback 2026-10-17 「npc好像也没搬过来」, docs/feedback/feedback-2026-10-17-
 # edf41-npc.md). The 4.1 missions' rangers, fencers and wing divers name story paths (OBJECT/AIARMYSOLDIER_AF.SGO ...)
 # that EDF6 holds for its own soldiers and its own missions spawn: those stay EDF6's, and 4.1's file of each ships at
 # OBJECT/EDF41/<name> (pylib/edf41friends.py LOOKS, look_rel), the story folder of edf41dlc.STORY_SHADOWED:
@@ -1897,8 +1897,8 @@ def check_materials(games: 'Games', files: dict[str, bytes], rel: str, need: dic
                 raise ValueError(f'{rel}: {key}[{i}] animates {mtab_materials(blob)}, the model has {sorted(mats)}')
 
 
-SE_KEYS = ('se_list', 'se_table', 'ufo_se', 'se_preset_list')   # object keys holding SEPRESET names (docs/sound-re.md section 2)
-RESIDENT_BANKS = ('TIKYUUX_SE.ACB',)           # loaded for every mission (docs/sound-re.md section 1)
+SE_KEYS = ('se_list', 'se_table', 'ufo_se', 'se_preset_list')   # object keys holding SEPRESET names (docs/re/sound-re.md section 2)
+RESIDENT_BANKS = ('TIKYUUX_SE.ACB',)           # loaded for every mission (docs/re/sound-re.md section 1)
 # Classes the plugin implements whose se_table no EDF6 code reads (EDF6's SEPRESET has none of their names): the plugin plays
 # the cues 4.1's SEPRESET gives them by cue name, from a key the build adds and checks against the banks (mother401_cues).
 PLUGIN_SOUND_CLASSES = {'UfoMother401': "4.1's Earth Eater: se_table names 4.1 presets (EE...), EDF6's SEPRESET has none; "
@@ -1923,7 +1923,7 @@ KNOWN_SILENT: dict[str, tuple[frozenset[str], str]] = {
                       "MAB hatch events; 301's cues are in no EDF6 bank, 401's in tikyuu4_en_UFOcarrier401 under no preset"),
     'Hector41_Weapon': (frozenset({'ヘクトルカノン開く', 'ヘクトルカノン閉じる', 'ヘクトルランチャ開く', 'ヘクトルランチャ閉じる'}),
                         "4.1's open / close clip events in the weapon's MAB; the weapon's CAS is still (the plugin poses its bones, "
-                        'docs/edf41-hector-split-models.md), so no clip that carries them plays; silent before the split as well'),
+                        'docs/notes/edf41-hector-split-models.md), so no clip that carries them plays; silent before the split as well'),
     'EDF6_Berserker_Large': (frozenset({'歩行メカ衝突', 'ヘクトル衝突'}),
                              'ragdoll_contact; its cue en_Hector_down is in tikyuu4_en_Hector, no EDF6 preset names it'),
     'UfoMother301': (frozenset({'母船UFO弱点収納', '母船UFO弱点収納完了', '母船UFOハッチ閉じる稼動', '母船UFOハッチ閉じる停止',
@@ -2331,7 +2331,7 @@ def stand_in(games: Games, s: StandIn) -> tuple[bytes, list[str]]:
     return sgo.write_depth_first(version, members), need
 
 
-# ---- UfoMother301, EDF4.1's mothership (docs/edf41-ufomother301.md) ------------------------------------------------------
+# ---- UfoMother301, EDF4.1's mothership (docs/notes/edf41-ufomother301.md) ------------------------------------------------------
 # EDF6 has no class that does its job: the plugin registers UfoMother301 and its four part classes (src/edf41mother.cpp: the
 # hull on UfoCarrier508's constructor, the parts on EventAnimationObject's, each under a cloned vtable). The hull SGO keeps
 # 4.1's class name and its mp_* part lists; what the two EDF6 constructors read unchecked is added here (mother301_fix).
@@ -2344,7 +2344,7 @@ MOTHER301_ALIAS = Alias('UfoMother301', 'E508_CARRIER.SGO', ('in_ring', 'out_rin
                          state_aliases=(('main', 'close_state', 'close'), ('main', 'open_state', 'open')),
                          # se_list names E508's cues (the bank of UFOCARRIER301.ACB): its bank joins the mothership's own
                          # The hull is 757 m across and flies 600 m up: past 1000 m from the camera the near pass clips it
-                         # (docs/view-distance-re.md section 3; the 2026-10-13 real run showed an empty sky). EDF6's own far
+                         # (docs/re/view-distance-re.md section 3; the 2026-10-13 real run showed an empty sky). EDF6's own far
                          # carrier E508_CARRIER_FAR.SGO differs from E508_CARRIER.SGO in exactly these two keys.
                          override=(('game_sound', ['app:/sound/adx/tikyuu4_en_MotherShip.acb',
                                                    'app:/sound/adx/tikyuu4_en_UFOcarrier301.acb']),
@@ -2428,7 +2428,7 @@ def mother_parts_fix(files: dict[str, bytes]) -> None:
 
 
 
-# ---- UfoMother401, EDF4.1's Earth Eater (docs/edf41-ufomother401.md) -------------------------------------------------------
+# ---- UfoMother401, EDF4.1's Earth Eater (docs/notes/edf41-ufomother401.md) -------------------------------------------------------
 # A hull with no model of its own that lays out up to 361 hexagonal panels (19 x 19, panel_layout_map*) by its action_list; the
 # panels (UfoMother401_Panel01 / _WeakPanel / _Core / _BigCannon01 / _Generator / _FinalCannon01 / _FinalGenerator) and the gun
 # batteries hung on Panel01's 砲台 locators (_GunBattery_SmallLaser / _Sniper / _PlasmaCannon / _RapidCannon) are real objects. The
@@ -2595,7 +2595,7 @@ def dragon_fix(games: 'Games', files: dict[str, bytes]) -> None:
 NATIVE_FIXES['DRAGONBIG401.SGO'] = dragon_fix   # after its alias (the giant dragon above)
 
 
-# ---- UfoRobo, EDF4.1's transforming ship / walking robot (docs/edf41-uforobo.md) -----------------------------------------
+# ---- UfoRobo, EDF4.1's transforming ship / walking robot (docs/notes/edf41-uforobo.md) -----------------------------------------
 # EDF6 has no class that flies and walks as one object (the script keeps one handle across the transformation: M007 registers
 # its durability events on it after ObjectAction 0). The plugin registers UfoRobo itself (src/edf41robo.cpp: the object on
 # EventAnimationObject's constructor, which reads only animation_model and ragdoll, under a cloned vtable) and runs 4.1's state
@@ -3766,8 +3766,8 @@ def hector_fire(games: 'Games', files: dict[str, bytes], mine: dict, out: dsgo.N
         out.set('edf41_se', dsgo_value(table))
 
 
-# The 4.1 Hector's weapons as the objects 4.1 makes of them (EDF41.exe, H; docs/edf41-hector-shield-re.md,
-# docs/edf41-hector-split-models.md): every arm weapon is an object of its own (Hector301_Cannon ... Hector401_Shield, the
+# The 4.1 Hector's weapons as the objects 4.1 makes of them (EDF41.exe, H; docs/re/edf41-hector-shield-re.md,
+# docs/notes/edf41-hector-split-models.md): every arm weapon is an object of its own (Hector301_Cannon ... Hector401_Shield, the
 # SGOs the Hector's hector_weapon names: [arm bone, attach bone, index, SGO]) on its arm bone, with its own model (4.1's
 # Hector.mrab member Hector301cannon.mdb ...), its own ragdoll (0x22A740 -> 0x3327E0, owner = the Hector), its own CAS
 # (401's: open / close / fire) and its own material_animation (the glow, looped from the start; the death block, played
@@ -4382,7 +4382,7 @@ def kill_counters(files: dict[str, bytes]) -> None:
     """Every SGO here that counts its kills (game_object_kill_counter) counts into the port's own counter for it
     (pylib/edf41kills.py ported: 4.1's name, or EDF6's AntHillKillCount a nest's template brought in), not into an EDF6
     category or into a name EDF6's counters lack (counted nowhere: EDF+0xCF640 adds only to a variable
-    APP:/ETC/Achievement.sgo has; docs/kill-counter-re.md). The user, 2026-10-18: each 4.1 unit a category of its own in
+    APP:/ETC/Achievement.sgo has; docs/re/kill-counter-re.md). The user, 2026-10-18: each 4.1 unit a category of its own in
     the battle record. ValueError for a counter with no category (edf41kills.COUNTERS is missing one)."""
     for rel in sorted(files):
         if not rel.upper().endswith('.SGO'):

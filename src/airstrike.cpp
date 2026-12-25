@@ -12,7 +12,7 @@
 //    others, barrage_net_protocol.h) or the ultimate (ultimate.cpp, ultimate_net_protocol.h), called by the local player
 //    from the bar onto the point clicked, heading from the player to it.
 //  - The rows still installed (kCallRows: the vehicle requests, the thrown drones, the guns) are owned from the start
-//    (docs/loadout-re.md section 8): before the game's own "grant the installed DLC weapons" step (0xDC550,
+//    (docs/re/loadout-re.md section 8): before the game's own "grant the installed DLC weapons" step (0xDC550,
 //    UnlockDownloadContents: after every save load, and in a new game's reset; its two entries, a call at 0xDC348 and the
 //    script thunk's jump at 0x70FF87, are redirected) every weapon table row of kCallRows gets the owned bit, as that step
 //    gives a DLC weapon its: NEW and 0 stars the first time, stars left alone after. Before it, so its "equipped but not
@@ -74,7 +74,7 @@ namespace crew {
 namespace {
 constexpr unsigned kDelete=0x118A1B0;
 constexpr float kAboveTarget=150.0f;
-// Ownership (docs/loadout-re.md 8): the game status, its weapon table (cfg = GS+0x130, the table loaded
+// Ownership (docs/re/loadout-re.md 8): the game status, its weapon table (cfg = GS+0x130, the table loaded
 // once cfg+0x188 is set) and per row a record of 12 bytes, u32 flags (bit0 owned, bit2 NEW) and 8 star
 // bytes: 0x800 of them at GS+0xEB50 natively, wrec::kSlots relocated (weapon_records.h WeaponRecord).
 constexpr unsigned kClampStars=0xD7930;   // (GS*): every star byte clamped to its weapon's cap (RowCount loop)
@@ -96,7 +96,7 @@ using DeleteFn=void(*)(void*);
 // What a support brings: jets (`role`), helis (`body`; both made by the support deployment) or the submarine carrier
 // (a planned hull plus its real pilot); the field of what it does not bring is empty.
 enum class Brings { jets, helis, sub };
-// A sortie (docs/plan-2026-10-25-strikes.md §1.2): `sortie` its pass (jet.h SortiePass, 0 none). `pt` its price on the
+// A sortie (docs/plans/plan-2026-10-25-strikes.md §1.2): `sortie` its pass (jet.h SortiePass, 0 none). `pt` its price on the
 // map's bar (tools/calls.py Call.pt).
 struct Call { float mark; Brings brings; std::optional<JetRole> role; std::optional<HeliBody> body; int count; DWORD fuelSec;
               bool follow; const char* name; const wchar_t* id; int sortie; std::uint32_t pt; };

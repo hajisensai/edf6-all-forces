@@ -1,6 +1,6 @@
 // The split missiles' (MissileBullet02, e.g. Blood Storm) split distance measured to the target's surface: the pure
 // part of splitmissile.cpp, no game memory (tests/split_fuse_test.cpp runs it against a simulated flight).
-// The stock split test (0x26CF00, docs/split-missile-re.md) splits when the distance from the round to its lock point
+// The stock split test (0x26CF00, docs/re/split-missile-re.md) splits when the distance from the round to its lock point
 // is under Ammo_CustomParameter[12][1] and the angle to it under [12][2]; the lock point is the target's one centre
 // bone, so a target bigger than that distance (the DLC egg) is hit on its surface before the round ever splits.
 #pragma once

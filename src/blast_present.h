@@ -1,4 +1,4 @@
-// The explosion model's travel as shown and felt (blast_present.cpp; docs/plan-2026-12-16-explosion-model.md §8; the pure
+// The explosion model's travel as shown and felt (blast_present.cpp; docs/plans/plan-2026-12-16-explosion-model.md §8; the pure
 // half blast_present_logic.h). With the model in effect (ini ExplosionModel; online the host's word, every member's build:
 // host_settings.h ExplosionModelInEffect) a burst's camera shake no longer jumps the camera the frame it goes off: it comes
 // when the front reaches the player, as strong as the wave there is, and a ring of the shock layers goes out at the front's

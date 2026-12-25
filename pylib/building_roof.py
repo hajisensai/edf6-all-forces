@@ -1,4 +1,4 @@
-"""A hipped roof on any simple outline: the faces of its straight skeleton (docs/streamworld-buildings.md "网格").
+"""A hipped roof on any simple outline: the faces of its straight skeleton (docs/notes/streamworld-buildings.md "网格").
 
 The outline shrinks inwards at 1 m of height a metre (scaled by the caller); every side sweeps a plane. A side ends where it
 has shrunk to nothing, a loop is cut in two where an inner corner reaches a side across it.

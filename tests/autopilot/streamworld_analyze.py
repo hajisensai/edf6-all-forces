@@ -1,4 +1,4 @@
-"""The streamed blocks' racetrack verdict (src/streamworld.cpp `probe streamworld racetrack`; docs/streamworld-re.md §9.8):
+"""The streamed blocks' racetrack verdict (src/streamworld.cpp `probe streamworld racetrack`; docs/re/streamworld-re.md §9.8):
 reads one run's SWRUN / SWPROBE / SWDIG / SWDIGPUB / SWREVISIT / SWTANK / SWDROP / SWPUB / SWMEM / SWLATE / MEMORY lines of EDF6VehicleCrew.log
 (from its last `SWRUN request queued` on) and prints a PASS / FAIL table.
 
@@ -619,7 +619,7 @@ def return_problems(rows: list[str]) -> list[str]:
                   for k, what in (('missing_ms', 'buildings'), ('bodies_ms', 'collision'), ('held_ms', 'buildings kept back for somebody in their place')) if not p.get(k, MOST_RETURN_MS + 1) <= MOST_RETURN_MS]
 
 
-# ms one step of the AI may take: both its worlds, the small agents' and the big ones' (docs/npc-navmesh-re.md section 8). READ in the
+# ms one step of the AI may take: both its worlds, the small agents' and the big ones' (docs/re/npc-navmesh-re.md section 8). READ in the
 # game, at normal priority as the big world's battle is: tests/autopilot/stock_ai_step.py on the stock NW_RINKAI01 with the four waves of
 # Sakae's own fight, run 25 of 2026-12-24. The worst of the four with the player in the town (wave bc), and out of the navigation's reach
 # (wave a): a place's AI may stand as long as the game's own city has it stand, no longer. The big world itself: 67 and 67 in that run.

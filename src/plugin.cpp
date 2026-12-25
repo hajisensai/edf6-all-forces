@@ -1,6 +1,6 @@
 // EDF6VehicleCrew: NPC drivers for empty friendly vehicles (helicopters flown by the plugin), and
 // the player can board any seat an NPC holds, bumping the NPC to a gunner seat.
-// All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46; see docs/re-notes.md.
+// All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46; see docs/re/re-notes.md.
 #include <Windows.h>
 #include <atomic>
 #include <cmath>

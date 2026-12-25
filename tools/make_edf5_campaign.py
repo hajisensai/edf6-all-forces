@@ -12,7 +12,7 @@ that does not establish native bytecode compatibility or completion of every mis
 EDF6 lacks (two maps, the DLC fortress): tools/edf5_dlc.py installs it, pre-generated; one whose part it leaves out
 is a placeholder row (not playable, says why).
 
-The packs are modes of the game's mode table (docs/mission-list-re.md §7, static): the mission-pack dialog
+The packs are modes of the game's mode table (docs/re/mission-list-re.md §7, static): the mission-pack dialog
 (RoomFilter_ContentsName, "任务包") lists every offline mode of DefaultPackage/config.sgo's ModeList, named by its
 first member's text key, and enables the ones whose content id the player owns. Each pack gets
   - ModeList entries appended, an offline and an online one (the pack's fixed content id, CONTENT; one save file
@@ -21,7 +21,7 @@ first member's text key, and enables the ones whose content id the player owns. 
     one row per mission of its definition (missions.json), every row's 11th member named "flags", a stock thumbnail
     of a mission on the map;
   - its name and description keys in ETC/TEXTTABLE_STEAM.<lang>.TXT_SGO (the dialog's and the mode screen's text).
-Every build also writes the EDF4.1 port's kill counters (pylib/edf41kills.py, docs/kill-counter-re.md): their variables
+Every build also writes the EDF4.1 port's kill counters (pylib/edf41kills.py, docs/re/kill-counter-re.md): their variables
 into ETC/ACHIEVEMENT.SGO (AchievementVariable, after the stock ones) and their battle record labels (StatusInfo_<name>)
 into the same text tables; the 4.1 objects count into them (tools/make_edf41_objects.py) and the plugin lists them in
 the battle record (src/killcount.cpp). Both files are another mod's or the game's with only these added, owned
@@ -31,7 +31,7 @@ The content ids are not DLC the platform knows: the plugin owns them (src/edf5ca
 EDF5CampaignContent = the first of the three, set here). Without the plugin the packs are listed but greyed out.
 
 A room publishes only its content id (DLC) and the row (MISSION_NO), so both are the same on every machine
-(docs/mod-room-isolation.md, 2026-10-18): the ids are fixed (CONTENT, whatever other mods or packs are installed; a
+(docs/notes/mod-room-isolation.md, 2026-10-18): the ids are fixed (CONTENT, whatever other mods or packs are installed; a
 mod already using one refuses the install, said why), and a mission whose resources this machine lacks keeps its row
 as a placeholder (locked by the plugin, skipped by the successors), so a row is its mission's place in the pack's
 definition everywhere. The packs' identity (PACKS_FILE: each pack's definition digest and placeholder rows) is what
@@ -137,7 +137,7 @@ BGM41, BGM41_MP01, BGM41_MP02 = 'BGM_E4S02_EDFHonbu', 'BGM_Sinkou_intermission',
 # (its original dark green; BG_BASE_EDF41 already overrides the background); EDF5 packs and the range write 0.
 UI_BLUE, UI_EDF41 = 0.0, 2.0
 FLAGS = 8.0
-# The packs' content ids: fixed, CONTENT_BASE + the pack's place in SLOTS (docs/mission-list-re.md §7). EDF.dll knows
+# The packs' content ids: fixed, CONTENT_BASE + the pack's place in SLOTS (docs/re/mission-list-re.md §7). EDF.dll knows
 # 0..2 (0xE3F80's names, MAINSCRIPT's endings); other mods append theirs after the highest (3, 4, ...), as this tool
 # did until 2026-10-18, when an id depended on the mods installed and two machines disagreed on a pack's id. The id is
 # an int everywhere it is read (the ModeList member at +0x74, the lobby's DLC attribute: movsxd), never indexed.
@@ -145,12 +145,12 @@ CONTENT_BASE = 65
 # The installed packs' identity for the plugin (src/mission_packs.h): one [Pack<id>] section per pack, written by every
 # build, owned through the manifest like the rest.
 PACKS_FILE = 'Plugins/EDF6VehicleCrew.packs.ini'
-# ModeList entry members (docs/mission-list-re.md §7): 0 name key, 1 description key, 5 save file, 6 [list, text,
+# ModeList entry members (docs/re/mission-list-re.md §7): 0 name key, 1 description key, 5 save file, 6 [list, text,
 # thumbnails], 8 online, 9 content id, 10 mode type (0 offline scenario, 1 online); 3 the mode's HQ music (the
 # fallback of a row without one, BGM5 above).
 M_NAME, M_DESC, M_BGM, M_MST, M_FILES, M_ONLINE, M_CONTENT, M_TYPE = 0, 1, 3, 5, 6, 8, 9, 10
 # Member 7: one row a difficulty; a row's element 6 the online weapon level cap, element 7 the armour cap
-# (docs/weapon-level-cap-re.md: EDF.dll 0xD8850 -> 0xE2710 reads [GS+0x148] member 7 [difficulty][6]: a list of floats
+# (docs/re/weapon-level-cap-re.md: EDF.dll 0xD8850 -> 0xE2710 reads [GS+0x148] member 7 [difficulty][6]: a list of floats
 # interpolated by the mission's place in the list, x25 the level; not a list, or negative: -1, no cap; 0xD8130 -> 0xE06B0
 # the same for element 7). The stock offline modes have 0 in both (no cap), the online ones lists ([0.1, 1.1] on Easy).
 M_LIMITS, LIMIT_WEAPON, LIMIT_ARMOR = 7, 6, 7
@@ -252,7 +252,7 @@ RANGE_ROW = {'group': 'range', 'key': f'EDF6/{RANGE_MISSION}', 'map': None, 'thu
                        'KR': '탁 트인 평원. 탈것은 시작 지점 근처에, 표적은 멀리(일부는 공중)에 있습니다.\n'
                              '이 미션은 끝나지 않습니다. 시험이 끝나면 일시 정지 메뉴에서 철수하십시오.',
                        'SC': '开阔的平原，载具停在出生点附近，靶子在远处（一部分在空中）。\n这一关不会结束：测完从暂停菜单撤退。'}}
-# The PvP presets (the user, 2026-10-25, on docs/plan-2026-10-23-pvp-modes.md: 「这个太复杂了，不适合初次测试，直接弄几个
+# The PvP presets (the user, 2026-10-25, on docs/plans/plan-2026-10-23-pvp-modes.md: 「这个太复杂了，不适合初次测试，直接弄几个
 # 预制关卡就行了」): rows 1.. of the range's pack, after the range (row 0 keeps its place: a save's clears are by row), each
 # a mission folder of its own (testrange/gen.py PVP_PLANS: empty vehicles by the start, no enemy, no target, never
 # ends). The sides are the M map's PvP panel's (the host turns it on, each player picks side 1 or 2: src/pvp.h). No row
@@ -506,7 +506,7 @@ def available(row: dict) -> bool:
 def successors(rows: list[dict]) -> list[list[int]]:
     """Each row's successor: the next row that is not a placeholder (none after the last one). A placeholder is never
     any row's successor, so clearing its predecessor opens the mission after it; the plugin keeps it locked
-    (src/edf5campaign.cpp, docs/mission-list-re.md §7)."""
+    (src/edf5campaign.cpp, docs/re/mission-list-re.md §7)."""
     out: list[list[int]] = []
     following: list[int] = []
     for i in range(len(rows) - 1, -1, -1):
@@ -983,7 +983,7 @@ def installed_keys(root: str, rel: str, manifest: dict) -> list[str] | None:
 
 def legacy_layouts(root: str, manifest: dict, packs: tuple[Pack, ...], by_pack: dict[str, list[dict]]) -> dict:
     """Each pack's rows as a save written before 2026-10-18 has them, where they differ from now (tag -> mission keys).
-    A mode's save (DEFP_<MST>) keys its clears by row (docs/mission-list-re.md §1: clear[class][row], the current row),
+    A mode's save (DEFP_<MST>) keys its clears by row (docs/re/mission-list-re.md §1: clear[class][row], the current row),
     and the older installs left out a mission whose resources were missing, so its rows after that one sat one higher
     up. The list this tool wrote last is that layout; once recorded it is kept (the manifest's 'legacy') for every
     later install, so a save first loaded after several installs is still moved right. The plugin moves an unmarked
@@ -1072,7 +1072,7 @@ def pack_digest(pack: Pack, rows: list[dict]) -> str:
 
     So is what the pack's modes change from the stock mode they copy where each machine reads its own copy: the online
     weapon level cap (mode_entry, weapon_cap=False: the test range). EDF.dll computes the cap from the local
-    config.sgo's ModeList (docs/weapon-level-cap-re.md), so a guest whose install predates the change keeps the stock
+    config.sgo's ModeList (docs/re/weapon-level-cap-re.md), so a guest whose install predates the change keeps the stock
     cap in the host's room; with it in the definition that guest is refused (pack-definition-differs) and told to
     reinstall. A pack that keeps the stock cap adds nothing: its digest (and so its saves' layout marker,
     src/mission_packs.h MigrateModeSave) is what it was."""

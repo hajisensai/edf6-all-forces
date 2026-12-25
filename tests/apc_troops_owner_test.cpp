@@ -1,4 +1,4 @@
-// apc_troops.cpp offline (docs/feature-apc-troops.md): the squad an APC lets off belongs to its container's requester.
+// apc_troops.cpp offline (docs/plans/feature-apc-troops.md): the squad an APC lets off belongs to its container's requester.
 // The container's requester (+0xB70 / +0xB78, airdrop.cpp ContainerRequester through the stub at 0x5E8FDC) reaches
 // ApcTroopsVehicleMade; in a session it is taken as that player's reference while it is alive and put in the squad's plan
 // (support_net::Plan requester: PvpRefreshSupportOwner gives the plan its team, tests/pvp_inherit_support_test.cpp), so PvP

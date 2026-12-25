@@ -62,7 +62,7 @@ class Jet:
     # durability and its weapons' damage): JET_TIER unless set.
     tier: tuple[float, float] | None = None
     # Its own animation set (animation_model[1]) in place of the V506's (None: the V506's). Not needed for bones the
-    # plugin poses: every bone's record world is drawn each frame (docs/sazabi-re.md §2).
+    # plugin poses: every bone's record world is drawn each frame (docs/re/sazabi-re.md §2).
     cas: str | None = None
     # Its seat camera (the MAB's eye and LookTarget locators, riding) given in its model's frame, in place of the
     # stock heli's rig fitted by seat_camera: a jet's camera must see over the plane, a mech's looks past its shoulder at
@@ -75,7 +75,7 @@ class Jet:
     locators_on_origin: bool = True
 
 
-# Jets (src/jet.cpp, docs/jet-model-re.md): the V506 heli body (rigid body, HP, weapons, crash) with the
+# Jets (src/jet.cpp, docs/re/jet-model-re.md): the V506 heli body (rigid body, HP, weapons, crash) with the
 # BOMBER501 model, flown by the plugin. The 506 fires 0x2020 -> weapons 0 and 1, 0x2021 -> weapon 2.
 # The guns are the 506's gatlings with a jet's reach (jet_guns): stock they fly 4 m a frame for 40 frames,
 # 160 m, inside every role's gun pass (src/jet.cpp kKinds gunOpen 350-500 m, Fire takes the nearer of the
@@ -94,13 +94,13 @@ _GUNS = tuple('app:/weapon/' + f.lower() for f in JET_GUN_FILES)
 # (tools/call_weapons.py request_tier). (2026-10-04 x25 and fixed Inferno values both stacked on that: far too strong.)
 JET_TIER = (1.0, 1.0)
 # The plugin's missiles (jet_guns): each the 506's homing missile (MissileBullet01) remade as a real class of missile,
-# guided by the plugin (src/missile.cpp, docs/missile-re.md): the stock steering is off (CP[8], its homing delay, never
+# guided by the plugin (src/missile.cpp, docs/re/missile-re.md): the stock steering is off (CP[8], its homing delay, never
 # comes) and CP[9] marks the round as the plugin's; it inherits the launcher's velocity vector (AmmoOwnerMove 1), no
 # drop. Each is modelled on a real missile: its motor's burn, acceleration and top speed, the g it pulls and its
 # navigation constant (CP[3], read by the plugin), its warhead, its seeker (lock range, cone, lock time), how it is
 # fired and how many a carrier holds (JETS: one missile type a carrier: the 506 body has one missile trigger). Lock
 # ranges are the real ones cut down to the game's world (+-2.4 km); the jets fire within them (src/jet_combat.cpp
-# MissileReach). Sounds (docs/sound-re.md §5): the air raid's missile launch for its shot, and a rocket motor's loop
+# MissileReach). Sounds (docs/re/sound-re.md §5): the air raid's missile launch for its shot, and a rocket motor's loop
 # for its flight, from the always loaded TIKYUUX_SE.ACB.
 JET_MISSILE_STOCK = 'V_506HELI_MISSILE01.SGO'
 JET_MISSILE_FIRE_SE = ('weapon_KUBAKU_missile_shot', 1.0, 80.0)            # cue, volume, metres heard at full
@@ -188,7 +188,7 @@ class Missile:
                 'FireAccuracy': self.spread, 'LockonRange': self.lock_range, 'LockonTime': self.lock_time,
                 # A lock lives while its target stays in the cone (Lockon_AutoTimeOut 0: the hold timer restarts
                 # there) and LockonHoldTime frames once it leaves: the nose on another, it locks that one
-                # (docs/stores-re.md §7; stock: 600 frames whatever the nose does, no switching).
+                # (docs/re/stores-re.md §7; stock: 600 frames whatever the nose does, no switching).
                 'Lockon_AutoTimeOut': 0.0, 'LockonHoldTime': 20.0, 'LockonFailedTime': 0.0,
                 **({} if self.guided else {'LockonType': 0.0, 'LockonRange': 0.0})}
 
@@ -218,9 +218,9 @@ class Bomb:
 
 
 ROUND_KINDS = ('ap', 'he', 'mg', 'heat', 'canister')
-# War Thunder's gun rounds (the user, 2026-11-26: 「抄抄战雷」; docs/feature-projectile-look.md): a bright tracer. A
+# War Thunder's gun rounds (the user, 2026-11-26: 「抄抄战雷」; docs/plans/feature-projectile-look.md): a bright tracer. A
 # RocketBullet01 round (the stock bursting tank and autocannon shells) trails white smoke, CP[2] frames a node (the stock
-# 105 mm's 100; white whatever AmmoColor), behind a flame CP[1] frames long in AmmoColor (docs/missile-re.md,
+# 105 mm's 100; white whatever AmmoColor), behind a flame CP[1] frames long in AmmoColor (docs/re/missile-re.md,
 # RocketBullet01): the flame made a short hot streak, its tracer; the smoke kept as the stock's. The smoke is what stays
 # after the burst (the user, 2026-11-27: 「炮弹爆炸以后尾烟会秒消失」): a dead round is kept until both rings are empty
 # (0x287E40: +0x10A0 and +0x1290 before 0x118A1B0) and its nodes fade on their own life, so with the smoke off (CP[2] 0,
@@ -244,7 +244,7 @@ def wt_tracer(r: dsgo.Node, where: str) -> None:
 
 
 # Real muzzle velocities (the user, 2026-11-26: 「真实初速」, the stock vehicles' own guns too: 「一块改」). The stock guns of
-# the vehicles with a real prototype (docs/feedback-2026-10-19-vehicle-ammo.md) leave at the speed of the real round of
+# the vehicles with a real prototype (docs/feedback/feedback-2026-10-19-vehicle-ammo.md) leave at the speed of the real round of
 # their class; the setting's own weapons (lasers, the railgun, acid, napalm, the Titan, the Varius' EfsBullet gun, the
 # DLC grenade cannons) keep theirs. Each round keeps its reach (AmmoSpeed x AmmoAlive: the AI's fire gates and the sights
 # read it) and its gravity: it gets there sooner and flatter. {the stock WEAPON file: (m/s, the real round, its tracer:
@@ -349,7 +349,7 @@ class Store:
     group: int = 0          # nonzero: the barrels of one selectable loadout (not separate R/LB choices)
     barrel: int = 0         # original native holder index this linked barrel replaces
     native_control: bool = False  # original native holder, selectable independently (two belts, one gun)
-    # The vehicle's own fire key for this weapon (FIRE_KEYS; docs/multi-weapon-keys.md): 0 none (it rides the primary's
+    # The vehicle's own fire key for this weapon (FIRE_KEYS; docs/notes/multi-weapon-keys.md): 0 none (it rides the primary's
     # cycle, or is native); FIRE_SECONDARY the seat's otherwise unread second trigger (the stores of one vehicle on it are
     # one launcher's rounds, cycled by VehicleSecondarySwitchKey); 3..6 VehicleFire<n>Key, one weapon a key on a
     # vehicle. Every key fires at once with the primary and the others (src/payload.cpp OwnKey).
@@ -359,9 +359,9 @@ class Store:
     # src/payload.cpp UnmannedTurretsFire). Only a turret that lays itself: a weapon on the driver's key fires along the
     # driver's aim, and pulling its trigger by itself whenever that aim happened onto an enemy or a lock was "an auto
     # turret" that never turned, firing its rounds off on its own (the player, 2026-11-21: 「载具的某些副炮塔能自动开火真的
-    # 对劲吗，怎么感觉怪怪的」; docs/feedback-2026-11-21-vehicle-weapons.md).
+    # 对劲吗，怎么感觉怪怪的」; docs/feedback/feedback-2026-11-21-vehicle-weapons.md).
     auto: bool = False
-    # The crew seat that mans it (docs/multi-weapon-keys.md「独立座位」; the user, 2026-10-30: 「一些应该是独立的座位」): 0 the
+    # The crew seat that mans it (docs/notes/multi-weapon-keys.md「独立座位」; the user, 2026-10-30: 「一些应该是独立的座位」): 0 the
     # seat its key is on (the driver's); n >= 1 its own gunner seat n (its holder on that seat: vehicle_weapon_setting
     # [bone, n]), fired by that seat's primary trigger (src/payload.cpp ControlOf: the V603 never reads it), aimed by its
     # rider; with nobody in it an auto turret aims and fires itself. Needs `turret` and no `key`.
@@ -437,7 +437,7 @@ def _local(en: str, ja: str, cn: str, sc: str, kr: str) -> tuple[tuple[str, str]
 # M1 Abrams, the LAV-25 and the Bradley; MG3 on the Leopard 2; PKT on the T-72; the Type 74 on the Type 10), locked
 # parallel to the main gun so it elevates and traverses with it. Outside, all that shows is the end of its barrel
 # and its flash hider standing out of a small port collar on the mantlet's face: the receiver, the feed and the
-# ammunition box are inside the turret. The 2026-10-11 model was none of that (docs/coax-feedback-2026-10-11.md): the
+# ammunition box are inside the turret. The 2026-10-11 model was none of that (docs/feedback/coax-feedback-2026-10-11.md): the
 # Begaruta mech's whole hand gun shrunk to a quarter, stock, grip and 0.3 m magazine and all, stuck outside the turret,
 # its bone's own 1.3 scale left in so it stood 1.25 m long and 30% further out than the muzzle point it was put on.
 @dataclass(frozen=True)
@@ -477,7 +477,7 @@ TYPE74 = CoaxGun('Type 74', interval=4.0, speed=855.0, reach=1100.0, barrel_r=0.
 class CoaxMount:
     """A coax on one stock tank: its gun, the centre of its port on the face of the elevating part of the mantlet
     (the holder bone's frame: +x the vehicle's left, so a port right of the gun is at -x; +z along the bore; measured
-    on each model by casting rays at the mantlet from ahead, docs/coax-feedback-2026-10-11.md §2), the port collar's
+    on each model by casting rays at the mantlet from ahead, docs/feedback/coax-feedback-2026-10-11.md §2), the port collar's
     radius and how far it stands proud of the face and reaches back into it (the faces slope), and its belt."""
     gun: CoaxGun
     port: tuple[float, float, float]
@@ -579,7 +579,7 @@ STORES: dict[str, Store] = {
                  accel=650.0, max_g=1.0, nav=1.0, life=6.0, damage=250.0, blast=6.0, lock_range=0.0, lock_cone=0.3, lock_time=0.0,
                  burst=4.0, burst_gap=4.0, interval=20.0, eject=0.6, spread=0.006, guided=False),
                  per_pylon=19, pylon_mass=40.0, pylon_drag=0.0247),
-    # --- the stock vehicles' rounds (tools/make_stock_stores.py LOADOUTS; docs/feedback-2026-10-09-loadcamp.md) ---
+    # --- the stock vehicles' rounds (tools/make_stock_stores.py LOADOUTS; docs/feedback/feedback-2026-10-09-loadcamp.md) ---
     # A main battle tank's armour-piercing round: the Blacker A's smooth-bore round (V_505TANK_CANNON01S:
     # SolidBullet01Rail, a tenth of gravity, penetrating, no blast, 350): the stock A series; at the M829A1's 1575 m/s
     # (MUZZLE_VELOCITY: the stock's 18 m a frame was 1080).
@@ -596,7 +596,7 @@ STORES: dict[str, Store] = {
                 _local('HE', 'HE（榴弾）', 'HE（高爆彈）', 'HE（高爆弹）', 'HE（고폭탄）')),
     # --- rounds the tanks' real prototypes fire and the stock game lacks (the user, 2026-10-19: 「坦克好像还有串联破甲弹
     # 或者破甲弹之类的弹种。你看看各种载具缺什么都补一下」; only a round the vehicle's prototype really carries:
-    # docs/feedback-2026-10-19-vehicle-ammo.md). Both from the Blacker's own gun files (their muzzle (0, 0, 2.8) is the
+    # docs/feedback/feedback-2026-10-19-vehicle-ammo.md). Both from the Blacker's own gun files (their muzzle (0, 0, 2.8) is the
     # 505's and the 601's main gun's), so they leave the barrel the stock rounds leave.
     # HEAT-MP: the multi-purpose shaped-charge round of a 120 mm smooth-bore (the Abrams' M830 / M830A1, the Type 10's
     # JM12A1). The Blacker E's bursting round (RocketBullet01) made one: a shaped charge's jet stops on the one thing
@@ -644,7 +644,7 @@ STORES: dict[str, Store] = {
                    _local('HE belt', 'HE弾帯（榴弾）', 'HE彈鏈（高爆）', 'HE弹链（高爆）', 'HE 탄띠（고폭）')),
     # The flak's high-explosive proximity round: the stock Volus' anti-aircraft explosive gun round
     # (V603_FLAK_GLGUN01_DLC_L: GrenadeBullet01_MapNoDamage, 300 m/s, a 4 m blast, 9). Its contact sphere is 4 m
-    # (AmmoSize 4 x AmmoHitSizeAdjust 1, docs/carrier-laser-re.md §3): passing within 4 m of an aircraft sets it off, a
+    # (AmmoSize 4 x AmmoHitSizeAdjust 1, docs/re/carrier-laser-re.md §3): passing within 4 m of an aircraft sets it off, a
     # proximity fuse in effect; it does not harm the map.
     'FLAK_AP': Store('AP', 'gun', 0.0, 0.0,
                      Shell('V603_FLAK_GUNH01_DLC_L.SGO', 'SolidBullet01', 'ap', (('AmmoDamage', 6.0),)),
@@ -748,8 +748,8 @@ JET_MISSILE_STOCK, JET_BOMB_STOCK = JET_MISSILE_STOCK, 'V_409HELI_BOMB01.SGO'
 @dataclass(frozen=True)
 class Plume:
     """How a missile store's round looks in flight (the user, 2026-11-26: 「所有导弹、炮弹之类都换得了。抄抄战雷、皇牌空战之类的
-    游戏」; docs/feature-projectile-look.md): Ace Combat's rail drop, white-hot motor and long white trail, on the stock
-    class's own fields (docs/missile-re.md, MissileBullet01):
+    游戏」; docs/plans/feature-projectile-look.md): Ace Combat's rail drop, white-hot motor and long white trail, on the stock
+    class's own fields (docs/re/missile-re.md, MissileBullet01):
       - `ignite`: frames an ejected round falls clear before its motor lights (CP[7][0]; CP[7][1] 1: the launcher's
         velocity kept while it drops); 0 for a rail or tube launch, lit at once (PLUMES). The drop itself is src/missile.cpp kDrop (AmmoGravityFactor stays 0: its readers take it for the
         whole flight); the motor's flame and trail emitters open at ignition (0x26AA02).
@@ -803,7 +803,7 @@ SALVO_CHILDREN = 4
 SALVO_VOLLEY = 8
 SALVO_VOLLEY_GAP = 3
 SALVO_MODEL = 'EDF6VC_SALVO_INTERCEPTOR.MRAB'
-# The Arsenal Bird (pylib/salvo_model.py, the model pack's arsenal_bird folder; docs/feedback-2026-11-28-arsenal-bird.md):
+# The Arsenal Bird (pylib/salvo_model.py, the model pack's arsenal_bird folder; docs/feedback/feedback-2026-11-28-arsenal-bird.md):
 # the carrier ARSENAL_CARRIER_JET in SALVO_MODEL (src/jet_internal.h Body::arsenalCarrier, Role::arsenal: a carrier of
 # its own kind under a mark of its own) firing the salvo from its VLS over its wing (_ARSENAL: ARSENAL_VLS_BONE,
 # src/jet_combat.cpp VlsFire) as it launches M101s (M101_JET, Body::m101Drone: the gun drone's durability and AI in the
@@ -822,7 +822,7 @@ M101_OBJECT = 'EDF6VC_JET_M101.SGO'
 # The salvo's launch, after Ace Combat's multi-missile volleys (the user, 2026-11-26: 「参照别的游戏做导弹发射效果…类似王牌空战」):
 # the rounds leave the four rails in volleys (SALVO_VOLLEY every SALVO_VOLLEY_GAP frames), drop clear of the launcher for a beat, light, fan out, then
 # turn onto their locks off the nose; each splits into four bright children. The carrier is MissileBullet02
-# (docs/missile-re.md §MissileBullet02): its CP[7] [frames, factor] the drop before ignition (the launcher's velocity
+# (docs/re/missile-re.md §MissileBullet02): its CP[7] [frames, factor] the drop before ignition (the launcher's velocity
 # times factor each frame plus AmmoGravityFactor's gravity; own speed AmmoSpeed and no trail), then the motor (own
 # speed + CP[4] a frame to CP[6], the inherited velocity x0.9 a frame and no gravity).
 # Then after Ace Combat 7's Arsenal Bird (the user, 2026-11-26: 「天顶截击机 要 飞行要塞武库鸟 那种…发射的导弹感觉不对劲，发光也
@@ -855,7 +855,7 @@ SALVO_CHILD_COLOUR = (1.15, 1.1, 1.05, 0.55)    # CP[15][12]: the children's Amm
 # The smoke trails' life (CP[2], frames, each node x0.9..1.1): long white smoke hanging in the sky after the rain.
 SALVO_TRAIL = 360.0
 SALVO_CHILD_TRAIL = 240.0
-# The rounds' own glow (docs/round-glow.md, drawn by the plugin while each is alive with its motor lit): (r, g, b,
+# The rounds' own glow (docs/notes/round-glow.md, drawn by the plugin while each is alive with its motor lit): (r, g, b,
 # intensity, size m, back m). Small and orange-white on the flame, set back along the nose so it hugs the motor
 # instead of lighting the whole round; the round's model untouched.
 SALVO_GLOW = (1.0, 0.75, 0.45, 5.0, 1.0, 0.5)
@@ -910,7 +910,7 @@ class Mounting:
 STOCK_MOUNTS: dict[str, dict[str, Mounting]] = {
     # The Grape's launcher beside its autocannon, and its coaxial gun: the Car's stock input reads the second trigger
     # (seat +0x2E0) as its throttle (0x65A548), where the tanks' coax is (src/payload.cpp FreeSecondary), so a key of its
-    # own (pad RB: VehicleFire4Button; the Car leaves RB unread, docs/stock-payload-re.md §2.1; the player, 2026-11-08:
+    # own (pad RB: VehicleFire4Button; the Car leaves RB unread, docs/re/stock-payload-re.md §2.1; the player, 2026-11-08:
     # 「you cannot move forward unless you keep firing the coaxial machine gun」).
     'ifv': {'AGM_L': Mounting(3), 'MG401': Mounting(4)},
     'railgun': {'AGM_L': Mounting(3)},          # the 403's missiles beside its rail gun
@@ -1005,7 +1005,7 @@ _SHIP = _load(('ESSM', 32))
 # The X-Morph jets' (XM_JETS): their gun pair (the jets' gatling with the game's numbers, XM_GUN_FILES; a unit with no gun
 # in the original game, Unit.air 'gun' empty, two empty holders: '' here, a bare 0.0 entry in its weapon list, which the
 # 506's SetWeaponObject 0x633330 leaves without a weapon as it does the stock Heron request's missile slot,
-# docs/stock-payload-re.md), then their stores.
+# docs/re/stock-payload-re.md), then their stores.
 XM_NO_GUN = ('', '')
 XM_GUN_FILES: dict[str, tuple[str, str]] = {f'EDF6VC_{u.key.upper()}_GUN_{s}.SGO': (stock, u.key)
                                             for u in xm_units.ported('jet') if u.air['gun']
@@ -1018,7 +1018,7 @@ HOMING_WEAPONS = tuple(w for jet_weapons in (_FIGHTER, _INTERCEPTOR, _ARSENAL, _
                        for w in jet_weapons if store_of(w) and STORES[store_of(w)[0]].role in ('air', 'ground'))
 _ARMS = _FIGHTER
 # The blast drones' charge (src/jet.cpp Detonate: weapon 2, fired by 0x2021 once next to the enemy): the
-# 409's unguided bomb (GrenadeBullet01) made a point charge (docs/decoy-blast-re.md 1.4): CP#0 = 1 bursts
+# 409's unguided bomb (GrenadeBullet01) made a point charge (docs/re/decoy-blast-re.md 1.4): CP#0 = 1 bursts
 # when its life runs out (0x26543E), CP#3 = 0 no bounce, CP#5 = 0 no random life; it barely moves, lives
 # JET_BLAST_ALIVE frames, so it goes off where the drone is. One round, one shot. (damage, radius m).
 JET_BLAST_STOCK = 'V_409HELI_BOMB01.SGO'
@@ -1032,7 +1032,7 @@ _BLAST = tuple('app:/weapon/' + f.lower() for f in JET_BLAST_FILES)
 # since 2026-11-29; src/jet_internal.h kLaunchRows, Body::supStrike .. supMultirole): each its kind's durability and arms
 # (JETS 'edf6tr_jet_<role>_mission') in a real aircraft of that kind the model pack has (pylib/real_jet_model.py; the
 # user, 2026-12-11: 「召唤的飞机换成现实的那种飞机，不要用无畏舰的那几个」, then 「来个歼-20、歼-16之类的？苏联的或者说俄罗斯的也
-# 来一个」, docs/feature-support-jet-models.md §9; the
+# 来一个」, docs/plans/feature-support-jet-models.md §9; the
 # Dreadnought's fighters they wore before, 7061-7064, are its hangar's alone again): the strike jet an A-10 (ground
 # attack: its sortie the gun run), the fighter a J-20, the interceptor a MiG-31, the multirole a J-16. Each under a
 # mark of its own (a mark names one body's model: its masses, stores, boarding; a new model a new mark, §6.3), crewed as
@@ -1062,7 +1062,7 @@ def realjet_file(model: str) -> str:
 # kg: a jet's mass without stores, by its mark (src/stores.inc kJetMasses: what its stores' mass is weighed against, and
 # the mass a player-flown aircraft rams with, src/playerjet.cpp RamDamage; src/support_loadout.h payloadKg 40 % of it).
 # Every jet mark has one (tools/selftest.py jet_masses_cover_every_jet). Each its real prototype's (the user, 2026-11-26:
-# 「重量全得重新做，全都还原一下」, by the real types; table: docs/feature-support-jet-models.md §8), all in one measure:
+# 「重量全得重新做，全都还原一下」, by the real types; table: docs/plans/feature-support-jet-models.md §8), all in one measure:
 # empty weight + full internal fuel, no external stores (they are weighed on top of it: Burden), crew left out; fuel
 # given as a volume at 0.8 kg/L; rounded to 100 kg. A role's prototype (strike, fighter, interceptor, multirole, the
 # gunship / transport) whatever stock model it wears; a body with none (sci-fi, X-Morph, the drones) the nearest real
@@ -1091,7 +1091,7 @@ JET_MASSES = {
     7041.0: 19300.0, 7042.0: 21200.0, 7043.0: 21600.0, 7044.0: 27200.0, 7601.0: 1.0e8}
 # ...the support aircraft weigh what their kinds do (SUPPORT_JETS: the same arms, the same payload; src/support_loadout.h
 # kVehicleBodies payloadKg), whatever real aircraft they wear (the A-10's own is 16.3 t, a MiG-31's over 40 t: kept to their
-# kinds' so that a call carries what it did, docs/feature-support-jet-models.md §9)
+# kinds' so that a call carries what it did, docs/plans/feature-support-jet-models.md §9)
 JET_MASSES.update({mark: JET_MASSES[kind_mark] for _n, mark, _m, _k, kind_mark in SUPPORT_JETS.values()})
 # ...the Arsenal Bird (200 x 27.9 x 42.8 m since 2026-11-28, salvo_model; weighed at 106.6 m across, kept): the
 # Stratolaunch the size it was (117 m across, 73 m long, 15 m high). Wikipedia gives no fuel figure: its 589,670 kg maximum takeoff weight less its 250,000 kg external
@@ -1111,7 +1111,7 @@ HELICARRIER_MARKS = {7005.0: 7067.0, 7009.0: 7068.0, 7010.0: 7069.0}
 JET_MASSES.update({mark: JET_MASSES[kind] for kind, mark in HELICARRIER_MARKS.items()})
 # ...and the X-Morph jets' (pylib/xm_units.py Unit.air 'mass': small airframes, a light jet's to a medium bomber's)
 JET_MASSES.update({u.air['mark']: u.air['mass'] for u in xm_units.ported('jet')})
-# The Primer creatures (src/primer.cpp, docs/primer-plan.md): enemies. Their guns are the 506 gatling made a glowing
+# The Primer creatures (src/primer.cpp, docs/plans/primer-plan.md): enemies. Their guns are the 506 gatling made a glowing
 # round (name -> damage, frames between rounds, m a frame, frames of life, round size, blast radius, colour, spread,
 # the share of the world's gravity it falls at). Damage is per round against the player (the stock gatling's is 10,
 # 20 a second). src/primer.cpp's reaches and the stinger's lob (kStingSpeed, kGravityLob) are these numbers.
@@ -1156,7 +1156,7 @@ _STOCK_OF = {'app:/weapon/' + d.lower(): 'app:/weapon/' + st.lower()
 # jet_sgo: the seat of an aircraft the player boards. vehicle_riding_position[i][3] is not a pose: it is the seat's
 # name key in the text table (0x7A3500; 505_TANK_DRIVER and 506_HELI_DRIVER both read "Pilot Seat"); the rider's pose
 # is the seat locator's own MAB parameters (Animation / DispCharacter, 0x62B62D), the 506's: rider hidden
-# (docs/all-classes-ride-re.md). Every class also takes every stock seat at run time (src/allclass.cpp).
+# (docs/re/all-classes-ride-re.md). Every class also takes every stock seat at run time (src/allclass.cpp).
 PLAYER_SEAT_POSE, PLAYER_SEAT_CLASSES = '505_TANK_DRIVER', 15
 # The marks of the plugin's aircraft the player boards (src/playerjet_kinds.h kBoardable, its bodies' marks in
 # src/jet_internal.h kBodies; tools/selftest.py boardable_seats_take_every_class holds them together): every SGO of one
@@ -1214,7 +1214,7 @@ def vehicle_fire_keys(vehicle: GroundVehicle) -> dict[int, list[str]]:
     return dict(sorted(out.items()))
 
 
-# A ground vehicle's own camera (game_object_camera_setting, docs/camera-re.md): [0] the point it looks at, [1] the
+# A ground vehicle's own camera (game_object_camera_setting, docs/re/camera-re.md): [0] the point it looks at, [1] the
 # eye, both points in the vehicle's frame (metres; x left-right, y up, z forward, from the vehicle's origin): the eye is
 # a position of its own, not an offset from [0]. The stock ground vehicles look level from 4 m (Naegling (0, 4, 0) /
 # (0, 4, -10.5), Kepler (0, 4, 0) / (0, 4, -15.5)); the artillery's (the user, 2026-10-05: "the view is too low")
@@ -1281,7 +1281,7 @@ SAZABI_CAMERA = (0.0, 26.0, -48.0)                 # over the 25.6 m mech's shou
 # simulated riding view, tools/sazabi_pose_view.py cam, 2026-10-07), the ground ahead above it.
 SAZABI_SEAT_CAMERA = ((-8.0, 28.0, -52.0), (0.0, 13.0, 10.0))
 
-# The Dreadnought (JETS[DREADNOUGHT_JET], src/dreadnought.cpp, docs/dreadnought-plan.md): the Dreadnought game's Jupiter
+# The Dreadnought (JETS[DREADNOUGHT_JET], src/dreadnought.cpp, docs/plans/dreadnought-plan.md): the Dreadnought game's Jupiter
 # Arms heavy dreadnought, 500 m bow to stern, the player pilots; its archives are pylib/dreadnought_model.py's (built
 # from the model folder by tools/make_dreadnought.py, which checks these names). Its bow gun on its prow's muzzle bone,
 # its missiles in their cells amidships (dreadnought_model.SHIP_MUZZLES). Marks 7601-7699 are its own (src/body506.cpp).
@@ -1326,13 +1326,13 @@ def dn_file(kind: str, ext: str) -> str:
 # wheels), the V607 truck under the Naegling's rack; its rockets are lobbed on the high arc and the EDF6AutoTurret
 # plugin aims them (LockonTargetType kMarkKatyusha); EDF6VehicleCrew shows its rider where they land.
 KATYUSHA_ROCKETS = 'EDF6VC_KATYUSHA_ROCKETS.SGO'
-# The Andryusha (test site #37, docs/andryusha-re.md; tools/make_katyusha.py builds it with the Katyusha): the same truck
+# The Andryusha (test site #37, docs/re/andryusha-re.md; tools/make_katyusha.py builds it with the Katyusha): the same truck
 # and model, fewer rockets, each an incendiary cluster carrier src/andryusha.cpp splits (ANDRYUSHA_BOMBLET_FILES).
 ANDRYUSHA_ROCKETS = 'EDF6VC_ANDRYUSHA_ROCKETS.SGO'
 GROUND_VEHICLES: dict[str, GroundVehicle] = {
     'sedan': GroundVehicle('EDF6VC_SEDAN', 'V512_KEITRUCK', 'EWEAPON401',
                            ('EWEAPON401',), (), 300., 'make_sedan', (.8, 30., .0075, .7, .075, .3, .6)),
-    # The aura trucks (tools/make_aura_vehicles.py, docs/feature-aura-vehicles.md): the stock kei truck, unarmed, its
+    # The aura trucks (tools/make_aura_vehicles.py, docs/plans/feature-aura-vehicles.md): the stock kei truck, unarmed, its
     # request the sedan's (the V512's handling).
     **{key: GroundVehicle(f'EDF6VC_{key.upper()}', 'V512_KEITRUCK', 'EWEAPON401', ('EWEAPON401',), (), 1000.,
                           'make_aura_vehicles', (.8, 30., .0075, .7, .075, .3, .6))
@@ -1492,12 +1492,12 @@ TRACKED: dict[str, str] = {
 }
 # The drill tank's bite (src/jet_bay.cpp kDrillChargeFile, DrillCharge): an impact charge (tools/make_jets.py
 # impact_charge) with a blast of DRILL_CHARGE_RADIUS m (3 m or more: the stock path that lets a blast break buildings,
-# docs/drill-re.md §3), DRILL_CHARGE_SPEED m a frame for DRILL_CHARGE_LIFE frames: from the drill's base it reaches
+# docs/re/drill-re.md §3), DRILL_CHARGE_SPEED m a frame for DRILL_CHARGE_LIFE frames: from the drill's base it reaches
 # what the drill touches (an enemy's lock point within ~6 m) and bursts there; meeting nothing it is gone without a burst.
 DRILL_CHARGE_FILE = 'EDF6VC_DRILL_CHARGE.SGO'
 DRILL_CHARGE_RADIUS, DRILL_CHARGE_SPEED, DRILL_CHARGE_LIFE = 4.0, 2.5, 4
 # The 506's heli_se_table rows a jet must not play (the user, 2026-11-26: 「喷气机的音效怎么用的螺旋桨的…把原版的砍掉吧」),
-# each with the SEPRESET name V506_HELI.SGO holds there (jet_sgo checks them). Its 16 rows (docs/sound-re.md §3):
+# each with the SEPRESET name V506_HELI.SGO holds there (jet_sgo checks them). Its 16 rows (docs/re/sound-re.md §3):
 # 0 ヘリ起動アイドリング, 1 ヘリローター, 2 ヘリ着陸, 3 ヘリダメージ, 4 ヘリ衝突, 5 ヘリローター衝突, 6-8 ヘリ爆発小/極小/大,
 # 9 ヘリ搭乗, 10 ヘリ降車, 11-13 ビークル水中移動/水中移動停止/水中落ちる, 14-15 ビークル燃料切れ警告/燃料切れ.
 # Silenced: the rotor's (0 start-up and idle, 1 its loop, 5 the rotor striking something) and what only a helicopter
@@ -1551,7 +1551,7 @@ JETS: dict[str, Jet] = {
                             'EDF6VC_DRONE.MRAB', 'body', 'body'),
     'edf6tr_jet_doll': Jet(7008.0, 800.0, _GUNS + (_BLAST[1],), ('app:/object/edf6vc_drone.mrab', 'pd607_Drone_airstrike.mdb'),
                            'EDF6VC_DRONE.MRAB', 'body', 'body'),
-    # The Primer creatures (src/primer.cpp, docs/primer-plan.md), enemies a mission places, in models of their own:
+    # The Primer creatures (src/primer.cpp, docs/plans/primer-plan.md), enemies a mission places, in models of their own:
     # the centipede, one segment a creature (pylib/centipede_model.py: 3 m of plate, in the giant pill bug's archive
     # and chitin; its box the plate's middle 2.2 m, so that linked ones 3 m apart do not touch), its weapons by its
     # place in a chain: [0, 1] the spit on its head (veh+0x2020), [2] the stinger on its tail (+0x2021), [3] the barbs
@@ -1577,7 +1577,7 @@ JETS: dict[str, Jet] = {
     'edf6tr_dragonfly_mission': Jet(7013.0, 600.0, (_PRIMER_NEEDLE,) * 3,
                                     ('app:/object/edf6vc_dragonfly.mrab', 'dragonfly.mdb'), 'EDF6VC_DRAGONFLY.MRAB',
                                     'body', 'body', rigid=((0.0, -0.241, -2.376), (2.752, 2.617, 12.672)), creature='dragonfly'),
-    # the submarine carrier (src/subcarrier.cpp, tools/make_sub.py, docs/subcarrier-re.md): the mission
+    # the submarine carrier (src/subcarrier.cpp, tools/make_sub.py, docs/re/subcarrier-re.md): the mission
     # object EV603_MARINE's model at its own size, 1664 m long; the box is the 30 m of hull under its main
     # deck (y 163.08..193.08 over the origin; the tower above is not solid). Not the whole hull: afloat its
     # keel is 340 m down and EDF's seas are some 30 m deep (M082, 2026-10-04): a hull box stuck in the seabed,
@@ -1591,7 +1591,7 @@ JETS: dict[str, Jet] = {
     'edf6tr_pjet_fighter_mission': Jet(7201.0, 1400.0, _ARMS, ('app:/object/edf6vc_interceptor.mrab', 'bomber501_2.mdb'),
                                        'EDF6VC_INTERCEPTOR.MRAB', 'bomber501', player=True, camera=(0.0, 6.0, -24.0)),
     'edf6tr_pjet_strike_mission': Jet(7202.0, 2200.0, _STRIKE, player=True, camera=(0.0, 8.0, -32.0)),
-    # The Sazabi (src/sazabi.cpp, docs/gundam-plan.md): a 25.6 m mobile suit the player pilots, on the V506 body like
+    # The Sazabi (src/sazabi.cpp, docs/plans/gundam-plan.md): a 25.6 m mobile suit the player pilots, on the V506 body like
     # the jets (the plugin walks and flies it and poses its bones); its own model (pylib/sazabi_model.py,
     # tools/make_sazabi.py) with the V506's own CAS, its weapons on its rifle bone. Marks 7401-7499 are its own (src/body506.cpp kMarks).
     SAZABI_JET: Jet(SAZABI_MARK, SAZABI_DURABILITY, SAZABI_WEAPONS, (f'app:/object/{_SAZABI_ARC.lower()}', _SAZABI_MDB),
@@ -1639,7 +1639,7 @@ GUNSHIP_MODEL = ('app:/object/' + GUNSHIP_MODEL_FILE.lower(), 'bomber401.mdb')
 JETS[GUNSHIP_JET] = replace(JETS['edf6tr_jet_strike_mission'], mark=7011.0, model=GUNSHIP_MODEL,
                             body='bomber401', box_model='bomber401')
 # The support's gunship and paratroop plane in the model pack's C-130s (pylib/c130_model.py, FlightGear's C-130 Hercules;
-# the maintainer, 2026-11-10: 「没有模型来源的支援机型 直接去网站上拿呗」, docs/feature-support-jet-models.md §6): the AC-130
+# the maintainer, 2026-11-10: 「没有模型来源的支援机型 直接去网站上拿呗」, docs/plans/feature-support-jet-models.md §6): the AC-130
 # (src/jet_internal.h Body::c130Gunship, C130_GUNSHIP_MARK: a mark of its own, so the plugin fires its rounds off this
 # airframe's box, src/gunmuzzle.h kC130Gunship, and not the bomber401 requested twin's) and the C-130 (Body::transportPlane,
 # C130_TRANSPORT_MARK: flown as a strike jet, its kind, but boarded as itself, not as the strike jet whose mark it had while
@@ -1656,7 +1656,7 @@ JETS[C130_TRANSPORT_JET] = Jet(C130_TRANSPORT_MARK, JETS['edf6tr_jet_strike_miss
                                ('app:/object/' + C130_JETS[C130_TRANSPORT_JET][0].lower(), C130_JETS[C130_TRANSPORT_JET][1]),
                                C130_JETS[C130_TRANSPORT_JET][0], 'body', 'body')
 # The support's air carrier and its blast / doll drone carriers in the model pack's Helicarrier (pylib/helicarrier_model.py,
-# the Sketchfab "Helicarrier", CC BY 4.0; docs/feature-support-jet-models.md §6): src/jet_internal.h Body::supCarrier /
+# the Sketchfab "Helicarrier", CC BY 4.0; docs/plans/feature-support-jet-models.md §6): src/jet_internal.h Body::supCarrier /
 # supBlastCarrier / supDollCarrier under marks of their own (HELICARRIER_MARKS: the plugin picks the fans' reach over the
 # ground by them, src/nacelle_reach.h), each the arms and durability of the carrier kind it replaces (its weapons on
 # `body`: the model has no hardpoints; a carrier fires none, its drones do). One model for the three (as the V508 one);
@@ -1687,7 +1687,7 @@ def request_name(kind: str) -> str:
 
 
 JETS.update({request_name(k): replace(JETS[k], parked=True, requested=True) for k in REQUEST_KINDS})
-# The X-Morph jets (pylib/xm_units.py family jet, docs/xmorph-port.md 「固定翼」): NPC kinds the plugin flies (src/jet_internal.h
+# The X-Morph jets (pylib/xm_units.py family jet, docs/notes/xmorph-port.md 「固定翼」): NPC kinds the plugin flies (src/jet_internal.h
 # kBodies, their marks) in their own models (pylib/xm_air_model.py: EDF6VC_XM_<KEY>.MRAB and its CAS, the model pack's
 # folder), each with its requested twin its request brings (tools/calls.py: Call.jet). Their gun pair on its holders
 # xm_gun_l / xm_gun_r, each store on xm_<arm> (pylib/xm_jet.py holders: the game's muzzles). Built by tools/make_xmorph.py
@@ -1707,7 +1707,7 @@ JET_ELEVON_FILE = 'EDF6VC_JET.MRAB'
 JET_ELEVON_MODEL = ['app:/object/edf6vc_jet.mrab', 'bomber501.mdb']
 JET_ROOT_BONE = 'mdl'
 # The V506 MAB block's locator parent names (UTF-16, block offsets), shortened in place to JET_ROOT_BONE:
-# the bomber has only `mdl` and `bomber501` (docs/jet-model-re.md §1, §3.3).
+# the bomber has only `mdl` and `bomber501` (docs/re/jet-model-re.md §1, §3.3).
 JET_MAB_BONES = ((0x360, 'body'), (0x372, 'rotor'), (0x37E, 'tailRotor'))
 # The fourth parent name, the root, stays: (0x36A, 'mdl') has no room for a longer name, so every jet model's
 # root bone is JET_ROOT_BONE (pylib/jet_models.py renames the drone's `pd607_Drone_airstrike`). A model
@@ -1731,9 +1731,9 @@ def on_origin(box) -> list[list[float]]:
     return [[cx, top / 2.0, cz], [hx, top / 2.0, hz]]
 
 
-# The boarding point (docs/player-jet-re.md §12). A seat's door is the MAB locator its vehicle_riding_position entry
+# The boarding point (docs/re/player-jet-re.md §12). A seat's door is the MAB locator its vehicle_riding_position entry
 # names first ([0], seat +0x1E0); CanRideSeat (0x6346D0) lets a human board when their position is within the locator's
-# radius (record +0x10) plus DOOR_SLACK (the float at EDF+0x1C36990) of it (docs/rescue-re.md). The V506's door
+# radius (record +0x10) plus DOOR_SLACK (the float at EDF+0x1C36990) of it (docs/re/rescue-re.md). The V506's door
 # (「搭乗口１」) is (2.15, 0, 1.8) on `mdl`, radius 1.8: at the ground, 0.65 m inside the stock heli's box side (2.8 m) --
 # a human against the hull is in reach. On a jet the same point is under the middle of the plane: the parked carrier's
 # was 4.9 m in from its fuselage box's side at the ground (no prompt anywhere round it: 「空母缺少登机口」, 2026-10-05),
@@ -1971,7 +1971,7 @@ def check_door(data: bytes, mdl=None, access_box=None) -> None:
         raise DoorError(f'站在上车点旁 {DOOR_STEP} m 的地面上够不着（要 {worst:.2f} m，能 {reach:.2f} m）')
 
 
-# The seat camera (docs/camera-re.md §3b, docs/player-jet-re.md §14). Riding, the game's camera is seat 0's MAB camera
+# The seat camera (docs/re/camera-re.md §3b, docs/re/player-jet-re.md §14). Riding, the game's camera is seat 0's MAB camera
 # locator (the eye, vehicle_riding_position[0][2][0], `カメラ１`) looking at its LookTarget
 # (`カメラ１注目`); both hang on `mdl`, the model origin after native phase 1.
 # The stock rig (eye (0,5.4,-14.45), look (0,2.75,1.1)) is inside the 77 m carrier.
@@ -2167,7 +2167,7 @@ def _jet_ragdoll(blob: bytes, body: str = JET_BODY_BONE, centre: list[float] | t
     (V506_PROXY_LAYOUT), upright: the SHKT's hinges and slider hold exactly that pose. The V506 gets it from bones of
     its own; one fuselage bone with the same offset for all put the eight proxies on one point, each still turned by its
     V506 binding, so the moment a destroyed aircraft's ragdoll went dynamic its constraints threw the parts apart: the
-    wreck left the ground within 6 frames (2026-10-12 probe, docs/feedback-2026-10-12-ragdoll-twitch.md; the user:
+    wreck left the ground within 6 frames (2026-10-12 probe, docs/feedback/feedback-2026-10-12-ragdoll-twitch.md; the user:
     「飞机炸的时候，尸体布娃娃会抽搐」). In the rest pose it lies still until the dead effect's steps."""
     version, inner = sgo.read(blob)
     up = None if centre is None else [float(c) for c in centre]
@@ -2323,7 +2323,7 @@ def jet_sgo(game: Game, name: str, model: list[str] | None = None, body: str = J
             se[i] = cue
         m['ragdoll_contact'][0] = contact
         m['vehicle_damage_effect'] = [0.0]   # the 506's damage smoke: none (a scale of 1.0 when the key is missing)
-    # A unified model file (pylib/menu_model.py, docs/unified-model-re.md): the room / HQ 3D preview reads this very file.
+    # A unified model file (pylib/menu_model.py, docs/re/unified-model-re.md): the room / HQ 3D preview reads this very file.
     # Every jet's CAS is the 506's or a retarget of it (pylib/jet_models.py animation, pylib/xm_air_model.py): `Roter` /
     # `Main`, not the menu's case-sensitive `main` (-1 index: test site #50), so its menu CAS is always
     # tools/menu_preview.py's copy with that one anmgroup renamed (menu_preview.jet_cas_sources lists them).
@@ -2712,7 +2712,7 @@ def coax_model(game: Game, name: str) -> bytes:
     return mdb.rab_write(rab)
 
 
-# A round's glow declaration (src/gpufx/gpufx_glow.h, docs/round-glow.md): one more Ammo_CustomParameter entry
+# A round's glow declaration (src/gpufx/gpufx_glow.h, docs/notes/round-glow.md): one more Ammo_CustomParameter entry
 # [GLOW_MARK, r, g, b, intensity, size(, back)] at the first index the class's constructor never reads (GLOW_FIRST_FREE: the
 # stock never looks there). MissileBullet01's CP[12] is read only when present (a bool, 0 when absent): padded with 0.
 GLOW_MARK = 7146.0
@@ -2834,7 +2834,7 @@ def _fire_from(game: Game, r: dsgo.Node, stock: str) -> None:
 
 
 def _bomb_sgo(game: Game, store: Store, rounds: int) -> bytes:
-    """The stock unguided bomb (GrenadeBullet01) with an impact fuse (CP[0] 0) and no bounce (CP[3] 0); docs/stores-re.md §5."""
+    """The stock unguided bomb (GrenadeBullet01) with an impact fuse (CP[0] 0) and no bounce (CP[3] 0); docs/re/stores-re.md §5."""
     bomb = store.weapon
     doc = dsgo.parse(game.read('WEAPON', JET_BOMB_STOCK))
     r = doc.root
@@ -2881,7 +2881,7 @@ def _look(game: Game, r: dsgo.Node, look: Look, stock: str) -> None:
 
 # The teleportation ships' portal laser (src/carrierlaser.cpp): two DemoIndirectFire objects (the class of
 # the missions' DEMOSATELLITELASER*: an IndirectFireControl at +0x170 that fires indirect_fire_param's
-# rounds at its own position, docs/carrier-laser-re.md), made from DEMOSATELLITELASER18.SGO. The plugin
+# rounds at its own position, docs/re/carrier-laser-re.md), made from DEMOSATELLITELASER18.SGO. The plugin
 # fires them from the ship's hatch (IFC +0x2F9 / +0x300) at its target and sets their damage itself.
 # indirect_fire_param (index: meaning, from the IFC's parser 0x2B5F40): 2 rounds, 3 frames between rounds,
 # 4 bullet class, 5 speed (m a frame), 6 gravity factor, 7 beam size, 8 hit size factor, 9 blast radius
@@ -2918,19 +2918,19 @@ def portal_lasers(game: Game) -> dict[str, bytes]:
     return out
 
 
-# The EMC's charged beam (src/emc.cpp, docs/emc-re.md; the user 2026-10-06: "蓄力 → 一道粗光束持续 2–3 秒 ... 贯穿，沿途建筑
+# The EMC's charged beam (src/emc.cpp, docs/re/emc-re.md; the user 2026-10-06: "蓄力 → 一道粗光束持续 2–3 秒 ... 贯穿，沿途建筑
 # ... 一起摧毁 ... 几百米范围的爆炸"): the EMC (V510_MASER, Vehicle510_Maser, the Air Raider's EMC / EMCS / EMCX requests)
 # fires its stock weapon EMC_STOCK_WEAPON as a 1000-round burst (FireBurstCount), a round a frame for 16.7 s. With the
 # plugin's EmcBeam on, the trigger charges instead and the burst's whole damage (AmmoDamage x FireBurstCount, times the
 # request's damage factor the game puts on the weapon) goes out as one beam. Four DemoIndirectFire SGOs (the IFC as the
-# portal laser's above; the plugin owns, aims and deletes them, docs/carrier-laser-re.md §2-3):
+# portal laser's above; the plugin owns, aims and deletes them, docs/re/carrier-laser-re.md §2-3):
 #   EMC_BEAM_FILE   the beam: the missions' satellite laser (LaserBullet02, penetrating: it passes through every enemy on
 #                   its line) remade thick in the maser's blue, a round a frame for up to EMC_BEAM_ROUNDS frames (the
 #                   plugin ends it at EmcBeamSec), each EMC_BEAM_SPEED m a frame for EMC_BEAM_LIFE frames: EMC_BEAM_RANGE,
 #                   the stock round's reach (AmmoSpeed x AmmoAlive, checked against the stock SGO). Its shot sound once.
 #   EMC_SIGHT_FILE  the charge's glow: the same beam thin and dim, silent, no damage (the plugin thickens it as it charges).
 #   EMC_BREAK_FILE  a break charge (tools/make_jets.py impact_charge's recipe, as the drill's): a EMC_BREAK_RADIUS m blast,
-#                   3 m or more so it takes its damage off the buildings it meets (docs/drill-re.md §3), fired at each
+#                   3 m or more so it takes its damage off the buildings it meets (docs/re/drill-re.md §3), fired at each
 #                   building on the beam's line; a short flight, so it bursts only on what it meets there.
 #   EMC_BLAST_FILE  the blast at the beam's end: the same, its radius EMC_BLAST_RADIUS (the plugin writes EmcBlastRadius over it).
 # The charges are thin and beam-coloured (they fly a few metres inside the beam); the SGOs' damage is 0 (the plugin's).
@@ -3034,7 +3034,7 @@ def check_emc(files: dict[str, bytes], game: Game | None = None) -> None:
 
 
 # ------------------------------------------------------------------------------------------ the ultimate strike
-# The ultimate strike's rounds (src/ultimate.cpp, src/ultimate_plan.h, docs/plan-2026-10-19-ultimate.md; the user,
+# The ultimate strike's rounds (src/ultimate.cpp, src/ultimate_plan.h, docs/plans/plan-2026-10-19-ultimate.md; the user,
 # 2026-10-19: 「特效拉满 昏天暗地」): DemoIndirectFire SGOs the plugin owns as the EMC's (jet_bay.cpp kEmcFiles, after the
 # Sazabi's and the Proteus's): the satellite laser (PORTAL_LASER_STOCK) remade into a lightning bolt, and the EMC's impact
 # charge for the bursts. Every damage 0 in the SGO: the plugin writes it (IFC +0xDC) from the weapon's. No lasers (a
@@ -3108,7 +3108,7 @@ def check_ult(files: dict[str, bytes]) -> None:
 
 
 # ------------------------------------------------------------------------------------------ the long-range barrages
-# The long-range barrages' rounds (src/barrage.cpp, src/barrage_plan.h, docs/plan-2026-10-25-strikes.md §1.1; written by
+# The long-range barrages' rounds (src/barrage.cpp, src/barrage_plan.h, docs/plans/plan-2026-10-25-strikes.md §1.1; written by
 # tools/make_barrage.py), fired through the EMC's table (src/jet_bay.cpp kEmcFiles: EmcRound::barrage, barrageBurst):
 #   BARRAGE_ROUND_FILE  one round: the missions' indirect fire rocket (BARRAGE_STOCK: DemoIndirectFire, a RocketBullet01 with
 #                       its smoke trail) with no gravity and a long life (the plugin flies it along its curve and writes its
@@ -3262,7 +3262,7 @@ def check_barrage(files: dict[str, bytes]) -> None:
 #     the fuel tank, src/stores.cpp).
 # The plugin pulls each one's trigger itself (src/sazabi.cpp: weapon +0x139), the stock fire bytes cleared.
 # Its beams the plugin fires as rounds of its own (src/jet_bay.cpp SazabiFire, the EMC's way: DemoIndirectFire objects
-# it owns, aims and grows, docs/emc-re.md), the satellite laser in the Sazabi's pink:
+# it owns, aims and grows, docs/re/emc-re.md), the satellite laser in the Sazabi's pink:
 #   SAZABI_MEGA_FILE    the chest's diffuse mega particle cannon: a fan of these, a round a frame for SAZABI_MEGA_ROUNDS
 #   SAZABI_CHARGE_FILE  its charge's glow at the chest (thin; the plugin thickens it as it charges), silent
 #   SAZABI_FUNNEL_FILE  a funnel's short burst

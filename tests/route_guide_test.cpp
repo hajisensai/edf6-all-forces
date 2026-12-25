@@ -11,7 +11,7 @@ void Check(bool ok,const char* why) {
     ++checks;if(!ok){std::fprintf(stderr,"FAIL: %s\n",why);std::exit(1);}
 }
 using namespace routeguide;
-// What the constructor leaves, the InitParam each caller builds (docs/route-guide-re.md §1): 15 m / 7 m drops,
+// What the constructor leaves, the InitParam each caller builds (docs/re/route-guide-re.md §1): 15 m / 7 m drops,
 // the curve, 0.04 smoothing (0.08 with the global 0x20 flag).
 Fields Stock(std::uint32_t mode,bool target) { return {mode,target,15.0f,7.0f,false,0.04f}; }
 bool Along(const Fields& f) {

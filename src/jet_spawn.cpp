@@ -1,7 +1,7 @@
 // The jets' bodies (jet.cpp): the SGOs (jet_internal.h kBodies), their preload for a mission, spawning a jet
 // (Launch: the gun drones, the carriers' drones; the airstrike takeovers) or a support aircraft (PrepareSupportAircraft), the body's fix-ups and its
 // far rendering.
-// Run-time spawning (docs/mission-airstrike-re.md §3): Launch makes a jet exactly like the script's
+// Run-time spawning (docs/re/mission-airstrike-re.md §3): Launch makes a jet exactly like the script's
 // CreateFriend: CreateObject on the preloaded SGO, team friend, RideAi(true). Only RideAi with true reads the
 // SGO's mission_setup (0x633063 -> slot 46), which is what writes the jet mark, the weapons and the heli
 // parameters; it then flies at its strike point from the first frame.
@@ -40,7 +40,7 @@ const unsigned char kPreloadSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x6C,0x24,
 const unsigned char kCreateObjectSig[]={0x40,0x55,0x53,0x56,0x57,0x41,0x54,0x41,0x56,0x41,0x57,0x48,0x8D,0x6C,0x24,0xD9};
 const unsigned char kSetTeamSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xEC,0x20,0x41};
 bool spawnOk=false;      // the spawn functions matched (InstallSpawn)
-// The level a script's CreateFriend gives what it spawns (docs/mission-airstrike-re.md §3b: 0x1D8900 calls
+// The level a script's CreateFriend gives what it spawns (docs/re/mission-airstrike-re.md §3b: 0x1D8900 calls
 // 0x54E740(object, ctx[0x280 + team * 4] * level) after SetTeam): its durability and firepower scaled to the mission's
 // difficulty (and its SGO's game_object_level_adjust). The team factors start at 1 (0x1D6301) and only a script
 // changes them (0x1BA190, the enemy's); the test range's level is 1: so 1, as there. Without it the plugin's jets
@@ -69,7 +69,7 @@ const unsigned char kBodyPartInitSig[]={0x49,0x8D,0x8C,0x24,0x20,0x13,0x00,0x00}
 bool bodyPartOk=false;
 using FindPartFn=std::int32_t(__fastcall*)(void*,const wchar_t*);
 
-// Far rendering (tmp/view-distance-re.md, docs/jet-model-re.md §8.4). The scene draws through two Umbra
+// Far rendering (tmp/view-distance-re.md, docs/re/jet-model-re.md §8.4). The scene draws through two Umbra
 // cameras: the near one 0.1 m to LightEnv FarClipZ (1000 m in every mission) for nodes with mask bit25|bit27,
 // the far one 500 m to 20 km for bit26 only. A vehicle's render node is made with 0x12000000, so a jet circling
 // past 1000 m stops being drawn. The game's own switch for that bit, the one SGO FarRender / use_far_render
@@ -285,7 +285,7 @@ SupportDroneRecord supportDrones[support_net::kMaxTransactions]{};
 // Made off the map (support_entry.h AirRoute), each one's arrival (SupportAircraftFrame): the move-area clamp held off
 // from its creation (`stockInset` its own inset, put back once inside: a helicopter; a jet keeps none, JetFrame), its far
 // rendering asked for until it is on (or off for good).
-// The clamp (docs/map-edge-re.md: slot 55's base 0x6543A0, in the stock input, which runs before the plugin's frame step:
+// The clamp (docs/re/map-edge-re.md: slot 55's base 0x6543A0, in the stock input, which runs before the plugin's frame step:
 // crew.cpp nextInput then HeliStep) teleports a body outside the move area (shrunk by veh+kAreaInset) back onto its edge
 // every frame. JetFrame wrote the jets' kNoInset from their first plugin frame on, after the clamp had already run once:
 // a gunship made at (-1000,209,-150) stood at (-276,211,-150), 454 m from its caller, 0.03 s later (2026-10-10 13:14:42,
@@ -630,7 +630,7 @@ void PreloadJets() noexcept {
         char line[768];
         int at=0;
         for(int k=0;k<kBodyCount;++k) {
-            // The hostile bodies only come from a mission, which preloads them itself (docs/primer-plan.md): the Primer
+            // The hostile bodies only come from a mission, which preloads them itself (docs/plans/primer-plan.md): the Primer
             // creatures, and the enemy and Primer fighters (no launch of the plugin's flies them; the Primer fighter alone
             // was 14 MB a mission, 2026-10-07 memory audit).
             const Body body=kBodies[k].body;

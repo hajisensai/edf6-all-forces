@@ -1,4 +1,4 @@
-"""BC7 colour maps (docs/model-quality-1121-bc7.md): native/bc7.cpp against pylib/bc7.py's reference encoder (the same
+"""BC7 colour maps (docs/notes/model-quality-1121-bc7.md): native/bc7.cpp against pylib/bc7.py's reference encoder (the same
 bytes for every image, however many threads), the blocks decoded by bc7.py and by Pillow alike, the quality against
 DXT1 (PSNR), texfile's DX10 headers and HD / .lod pairs, and the stock BC7 maps read back (Root.cpk, skipped without)."""
 from pathlib import Path

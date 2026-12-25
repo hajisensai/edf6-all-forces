@@ -1,10 +1,10 @@
 // The RuneBlade's melee and special arms at run time (runeblade_melee.h; what each arm does: runeblade_melee_logic.h; the
-// design, the facts it stands on and what is still to make: docs/newclass-re/runeblade-melee-plan.md).
+// design, the facts it stands on and what is still to make: docs/re/newclass/runeblade-melee-plan.md).
 //  - The frame: AssultSoldier's live vtable slot 5 chained (edf::ChainVtableSlot, after vehicler_foot.cpp's if that came
 //    first). The clones copy every slot they do not own from the live table before each object is made (soldier_factory.cpp),
 //    so the hook is the RuneBlade's too. Only the local player's RuneBlade (its vptr the RuneBlade clone's, and
 //    PlayerHuman) is stepped, after the stock frame: every other soldier passes through untouched.
-//  - The facts read (docs/fp-soldier-re.md §3-4, docs/gravity-re.md §6.3, docs/npc-mobility-re.md §2): the position +0x90,
+//  - The facts read (docs/re/fp-soldier-re.md §3-4, docs/re/gravity-re.md §6.3, docs/re/npc-mobility-re.md §2): the position +0x90,
 //    the smoothed look +0x1240 (pitch) / +0x1244 (yaw), the trigger +0xD70, frames off the ground +0x1264 (> 0: in the
 //    air), the weapons +0x1950 (count +0x1960; the one in hand has +0x13E set), a weapon's held secondary trigger +0x13C and
 //    its AmmoDamage +0x89C; the arms of the slots from the game status (wequip::ReadEquipped, player 0, class 5).
@@ -484,7 +484,7 @@ bool DriveGuarded(unsigned char* s) noexcept {
 // R3's own weapon (a HomingShoot row) must not fire: its bolts are the plugin's. The stock frame 0x550C30 runs the weapon
 // sets' loop 0x59ABB0 (call at 0x550C3C), which pulls a set's trigger (weapon +0x139 = 1, 0x59ADFB) only while the
 // soldier's fire key +0xD70+set is down (0x59ADE9); the player's input map 0x570757 (Think, before this slot) writes the
-// key afresh each frame (docs/npc-mobility-re.md §1). So for the local RuneBlade with R3 in hand the key is hidden from
+// key afresh each frame (docs/re/npc-mobility-re.md §1). So for the local RuneBlade with R3 in hand the key is hidden from
 // the stock frame and put back after it: the weapon never fires (nothing to replay on a peer either), Drive still reads it.
 void EnsureLocal(unsigned char* s) noexcept {
     if(s!=me.soldier){me=Local{};me.soldier=s;rb::Reset(me.m);}

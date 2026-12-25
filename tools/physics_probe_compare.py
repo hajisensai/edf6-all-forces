@@ -1,5 +1,5 @@
 """Compares runs of the autopilot's physics probe (tests/autopilot/physics_probe.cpp, `--cmd "probe physics"`): net-10,
-does HavokMultithread change what the physics computes (docs/havok-mt-re.md §13 item 5)?
+does HavokMultithread change what the physics computes (docs/re/havok-mt-re.md §13 item 5)?
 
   python tools/physics_probe_compare.py ST=run1.log ST=run2.log MT=run3.log ...
 

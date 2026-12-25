@@ -1,10 +1,10 @@
-// hud.cpp: the vehicle HUD (docs/hud-re.md), drawn from the follower gauge's call (subcarrier.cpp GaugeHook).
+// hud.cpp: the vehicle HUD (docs/re/hud-re.md), drawn from the follower gauge's call (subcarrier.cpp GaugeHook).
 #pragma once
 namespace crew {
 bool InstallHud() noexcept;                         // at load: checks the draw and text functions it calls
 void HudSee(unsigned char* vehicle) noexcept;       // from every vehicle's input hook (game thread): a readout's data
 // The game's text language (Option_Language: 0 ja, 1 en, 2 kr, 3 cn, 4 sc), -1 when its read did not check out at load
-// (docs/hud-re.md §11). The plugin's words follow it unless the ini's Language names a language (i18n_lang.h).
+// (docs/re/hud-re.md §11). The plugin's words follow it unless the ini's Language names a language (i18n_lang.h).
 int GameTextLanguage() noexcept;
 // The language the plugin's words are in now (i18n_lang.h index): the ini's Language over the game's text language.
 int TextLanguage() noexcept;

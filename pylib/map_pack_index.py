@@ -1,4 +1,4 @@
-"""The index of an extra map pack (src/map_packs.h; docs/streamworld-objects-re.md §5.7): every name the pack answers,
+"""The index of an extra map pack (src/map_packs.h; docs/re/streamworld-objects-re.md §5.7): every name the pack answers,
 by the lookup that finds it, so the plugin opens packs by the names its records ask for (mappacks::Ensure) and no
 caller names a pack.
 

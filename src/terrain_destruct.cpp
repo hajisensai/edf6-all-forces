@@ -1,5 +1,5 @@
 // Terrain destruction (ini TerrainDestruction; the pure part is terrain_destruct_logic.h, the data Mods\MAP\<NAME>.DESTRUCT
-// written by the installer, docs/destruct-format.md). A blast (the area damage 0x542860, its GDI in rcx: +0x30 centre,
+// written by the installer, docs/notes/destruct-format.md). A blast (the area damage 0x542860, its GDI in rcx: +0x30 centre,
 // +0x50 damage, +0x58 radius, +0x60 demolition flags) digs the terrain piece it lands on. The host computes
 // CentreDepth from the ability to break buildings, damage, radius and terrain hardness. Blasts without demolition
 // capability, damage or radius leave the terrain intact. A crater is f(map, event): the host numbers each piece's
@@ -8,7 +8,7 @@
 // periodic hash round repairs a guest's piece that differs with the host's grid (terrain_destruct_net.h, channel TDIG).
 //
 // What is changed, per placed piece (only pieces placed once on the map: TerrainShare draws every placement of an FMB
-// from one decode, docs/map-redesign-re-fmbrt.md conclusion 3):
+// from one decode, docs/re/map-redesign-re-fmbrt.md conclusion 3):
 //  - render: the leaf chunk L (0x10D8A0's block +0x10) is drawn through L+0xF8. The original geometry is copied on the
 //    CPU when the chunk is built (calls 0x10C940 / 0x10C9A0 into 0x10D8A0, the device in rdx); a dug leaf is rebuilt
 //    on the depth grid (Rebuild: subdivided, normals recomputed) into a new chunk image G (a copy of L with its own
@@ -110,7 +110,7 @@ constexpr std::size_t kChunkSize=0x190,kChunkSelf=0xF8,kChunkVb=0x140,kChunkMesh
 // OBB handed to umbra, the world matrix; 0x11B30C0 places a render object's umbra object by such an OBB.
 constexpr std::size_t kChunkBox=0x10,kChunkRender=0x30,kChunkObb=0xB0,kChunkWorld=0x100,kUmbraPlace=0x11B30C0;
 const unsigned char kUmbraPlaceSig[]={0x48,0x8B,0xC4,0x48,0x89,0x58,0x08,0x55,0x48,0x8D,0x68,0xA1,0x48,0x81,0xEC,0x90,0x00,0x00,0x00};
-// Havok (docs/raycast-re.md, pylib/hkheightfield.py for the field's native layout).
+// Havok (docs/re/raycast-re.md, pylib/hkheightfield.py for the field's native layout).
 constexpr std::size_t kHavokGlobal=0x20B2958;
 constexpr std::size_t kWorldWriteVtbl=0x18BC740,kRebuildBody=0xE4F1D0;   // hknpWorld write interface (+0x18) slot 47
 const unsigned char kRebuildBodySig[]={0x40,0x55,0x53,0x56,0x57,0x41,0x55,0x48,0x8D,0xAC,0x24,0x60,0xF8,0xFF,0xFF};
@@ -130,7 +130,7 @@ constexpr ULONGLONG kRetireFrames=3;     // frames a retired chunk image lives o
 // The game thread's share of a dig, per tick: the dug geometry built by the redraw worker published until its budget
 // is spent (at least one each tick: a large leaf's buffers take what they take).
 constexpr double kPublishBudgetMs=2.0;
-// City model blocks (docs/map-redesign-re-mdxground.md): each MDB mesh is built by 0x1106050(meshRec, device, p3,
+// City model blocks (docs/re/map-redesign-re-mdxground.md): each MDB mesh is built by 0x1106050(meshRec, device, p3,
 // material, MDB mesh header, p6) -> char, called from 0x1106360 alone (0x1106435). The mesh record (0x70): +0x18 the
 // index count, +0x58 the geometry object (0x140; +0x50 its shared_ptr control block, left alone), both read each frame
 // by the draw (DrawIndexed from index 0); +0x60 the topology (4 list, 5 strip). The geometry object: VB wrapper +0x00,
@@ -875,7 +875,7 @@ void* __fastcall BuildHook(void* task,void* device,const unsigned char* payload,
     return r;
 }
 
-// A model block's mesh as its MDB has it (the mesh header, docs/map-redesign-re-mdxground.md: flags[0] != 0 a strip,
+// A model block's mesh as its MDB has it (the mesh header, docs/re/map-redesign-re-mdxground.md: flags[0] != 0 a strip,
 // +0x0C the layout, +0x10 u16 stride, +0x12 u16 its element count, +0x14 vertices, +0x1C the vertex bytes, +0x20 u16
 // indices, +0x24 them, every offset from the header; a layout element 0x10: format, offset, channel, its name's offset
 // from the element), when it is one of meshFilter's: the counts, the stride and the decoded positions' box its MeshLeaf's.
@@ -1581,7 +1581,7 @@ int HardnessAt(const Placed& p,float x,float z) noexcept {
 
 // The leaf's culling box grown over its dug geometry. L's model-space box (+0x10 centre, +0x20 half extents) and the
 // umbra object's OBB (+0xB0, rows: half x / y / z times the world matrix's rows +0x100, then the centre placed) are
-// the stock build's, tight on the original vertices (docs/map-redesign-re-fmbrt.md 1.5): a crater below them (8 m
+// the stock build's, tight on the original vertices (docs/re/map-redesign-re-fmbrt.md 1.5): a crater below them (8 m
 // deep and more) is culled whenever only the crater is in view, the ground under the player not drawn at all while
 // its collision holds him (live 2026-12-10). The render object L+0x30 passes the OBB to umbra through 0x11B30C0
 // (Object::setObjectToCellMatrix, and the object's bounding sphere +0x50..+0x64), the call the game makes for every
@@ -2016,7 +2016,7 @@ void SetDepths(Placed& p,const terraindig::Depths& target,const char* why) noexc
 
 // ------------------------------------------------------------------------------------------------- the blast hook
 // Weapon overrides (0x23B45C, 0x23B550, 0x23B63E) have already set or cleared the native building-damage bits.
-// Use those final flags even for bullets sharing the same radius and damage (docs/drill-re.md, section 3).
+// Use those final flags even for bullets sharing the same radius and damage (docs/re/drill-re.md, section 3).
 extern "C" void OnArea(const unsigned char* gdi) noexcept {
     BlastEffectsArea(gdi);   // the explosion model's ejecta and thermal (blast_effects.cpp), whatever the dig does
     if((!Cfg().terrainDestruction && !StreamWorldTakesBlasts()) || !Readable(gdi,0x64))return;
@@ -2703,7 +2703,7 @@ void ResetTerrainDestruct() noexcept {
     // A retry keeps the map's shapes and pieces: every crater of the last run put back here, host and guest alike.
     if(installed)RestoreAll("mission start");
     navchanges::Reset();   // a retry can keep the map and skip its .mac preload
-    // The run's Map() makes the map's objects anew (rocks, the grown models: docs/terrain-props-re.md): none is gone.
+    // The run's Map() makes the map's objects anew (rocks, the grown models: docs/re/terrain-props-re.md): none is gone.
     ForgetProps();
     // The host's next run: its events numbered from 1 again under it, announced at once (TerrainDestructTick); a guest
     // drops the last run's ledger and asks its host for the run.

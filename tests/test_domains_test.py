@@ -96,7 +96,7 @@ class Select(unittest.TestCase):
         self.assertTrue(self.sel(['src/heli.cpp'], cmake=(set(), 'a CMake if() changed'))['full'])
 
     def test_every_domain_test_follows_any_change(self) -> None:
-        for f in ('docs/agent-rules-detail.md', 'pylib/mdb.py', 'testhub/src/a.ts', 'misc.txt'):
+        for f in ('docs/agent/agent-rules-detail.md', 'pylib/mdb.py', 'testhub/src/a.ts', 'misc.txt'):
             self.assertIn('reads_all', self.sel([f])['ctest'], f)
 
     def test_cmake_names_select_their_tests(self) -> None:
@@ -112,7 +112,7 @@ class Select(unittest.TestCase):
         self.assertEqual(self.sel([td.SELFTEST], names={'nobody'})['selftest'], ['uses_x', 'uses_y'])
 
     def test_docs_only(self) -> None:
-        r = self.sel(['docs/agent-rules-detail.md'])
+        r = self.sel(['docs/agent/agent-rules-detail.md'])
         self.assertEqual(r['ctest'], ['reads_all'])
         self.assertEqual(r['selftest'], [])
 

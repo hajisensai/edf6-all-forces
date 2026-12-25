@@ -12,7 +12,7 @@
 namespace buildingdata {
 struct Part { float lo[3],hi[3],centre[3],mass; std::uint32_t anchored; };
 struct Point { float x,z; };
-// DSTR v10 contact kinds (docs/destruct-format.md). A bearing contact carries the upper part's weight down to the
+// DSTR v10 contact kinds (docs/notes/destruct-format.md). A bearing contact carries the upper part's weight down to the
 // lower one; a side contact only touches. An attachment hangs a visual part without a solid contact on the nearest
 // solid part not above it: no support polygon (first=count=0) and no area.
 enum ContactKind : std::uint32_t { kSideContact=0,kACarriesB=1,kBCarriesA=2,kAttached=3 };
@@ -40,7 +40,7 @@ inline std::uint16_t BodyMode(std::uint16_t authored,bool enabled) noexcept {
 // rest. 0x158D40 files each record's mesh in the group its descriptor's byte 0 names while 0x156E40 builds the records
 // (the record keeps only an index into that group, rec+0x118), and every later lookup, 0x1594E0 (the body hit 0x142E70,
 // the release 0x1432E0, the wreck pieces 0x1422C0, CrashModel 0x141AB0), picks the group from the byte as it reads
-// then. docs/building-collapse-re.md §1.1.
+// then. docs/re/building-collapse-re.md §1.1.
 enum class DrawGroup { kRest, kType3, kType1 };
 inline DrawGroup DrawGroupOf(std::uint16_t mode) noexcept {
     const unsigned type=mode&255u;
@@ -132,7 +132,7 @@ public:
     std::size_t Remaining() const noexcept {return left;}
 };
 
-// One model as DSTR v10 stores it (docs/destruct-format.md): u32 parts, contacts, support points, anchors, then
+// One model as DSTR v10 stores it (docs/notes/destruct-format.md): u32 parts, contacts, support points, anchors, then
 // the four arrays. Also the streamed props' structure (streamworld_props_logic.h: a template's own model).
 inline bool ParseModel(Reader& r,Model& m) {
     std::uint32_t np=0,nc=0,ns=0,na=0;

@@ -1,5 +1,5 @@
 // EDF4.1 classes as the plugin's own scene object classes: the shared machinery (src/edf41classes.h).
-// The factory registration and the vtable clone come from the UfoMother301 prototype (docs/edf41-ufomother301.md phase 1, real
+// The factory registration and the vtable clone come from the UfoMother301 prototype (docs/notes/edf41-ufomother301.md phase 1, real
 // runs 2026-10-13 .. 10-15); the bullet from the dragon (edf41dragon.cpp, real runs 2026-10-14).
 // EDF.dll TimeDateStamp 0x678CCB46.
 #include "edf41classes.h"
@@ -390,7 +390,7 @@ float Random01(std::uint64_t& state) noexcept {
 namespace {
 void FillRawCue(unsigned char* preset,const wchar_t* cue,const SeParams& p) noexcept;
 // A plugin bullet has no model (FireMade's InitParam leaves +0x190 empty); a class whose slot 3 poses its model with no
-// null check (src/edf41_bullet_model_logic.h, docs/plugin-bullet-model-re.md) would write through null the frame the
+// null check (src/edf41_bullet_model_logic.h, docs/re/plugin-bullet-model-re.md) would write through null the frame the
 // manager's list pass (0x11978D0, list +0x420 = +0x1A bit 0) first calls it, so such a bullet leaves that list here,
 // before the pass can see it. Its damage, motion and explosion are its update (slot 5) and its core, not slot 3.
 constexpr unsigned kPoseCtor=0x2B3800,kPoseBind=0x11002D0,kPoseContext=0x2136FF0,kSizedDelete=0x12D85EC;
@@ -575,7 +575,7 @@ void DevShoot(const void* object,const float* point,unsigned salt,float startBac
     // a hit goes through the area damage only (0x232616 -> ApplyAreaDamage 0x542670; the direct-hit queue is cleared, 0x23268E), the
     // path every rocket and missile takes: what a part takes from them, seen in its class's own taken / refused counts.
     if(std::isfinite(Cfg().edf41DevShootBlast) && Cfg().edf41DevShootBlast>0.0f)b.explosion=Cfg().edf41DevShootBlast;
-    // LaserBullet02's constructor throws without its custom parameter (EDF+0x253F8B): [mode], 0 plain (docs/edf41-ufomother301.md
+    // LaserBullet02's constructor throws without its custom parameter (EDF+0x253F8B): [mode], 0 plain (docs/notes/edf41-ufomother301.md
     // 2.1; E510's mf_LaserCustomParameter). An SGO array node {0, 1 child, at +12} and its int node {1, -, value 0}.
     alignas(4) static const std::int32_t plain[6]={0,1,12,1,0,0};
     b.custom=reinterpret_cast<const SgoNode*>(plain);
@@ -1077,7 +1077,7 @@ bool Blast(void* owner,const float* pos,float radius,float damage) noexcept {
     return FireMade(owner,m,b,&made);
 }
 
-// ---- the quiet blast (docs/newclass-re/runeblade-fx-re.md 4): Blast without its stock explosion --------------------------
+// ---- the quiet blast (docs/re/newclass/runeblade-fx-re.md 4): Blast without its stock explosion --------------------------
 // GrenadeBullet01's update (vtable 0x17A17E0 slot 5, 0x264AB0), once its core is dead (+0x140+0xAF4 bit 0x1) and it was to
 // explode when its life ends (bits 0x22), draws EffectGenUtil::Explosion 0x2E5ED0 at 0x264BD9 (rcx: the EffectGenUtil,
 // rdx: the bullet +0xCC0, its position; r8: +0xCD0; xmm3: +0xB60 / 5) and plays its sound at 0x264BEF (blastsound.cpp:
@@ -1159,7 +1159,7 @@ bool QuietBlast(void* owner,const float* pos,float radius,float damage,std::int3
     }
     return true;
 }
-// ---- more EDF6 primitives (the 401 mothership; PRIMITIVES.md 1c, 7 and docs/view-distance-re.md) --------------------------
+// ---- more EDF6 primitives (the 401 mothership; PRIMITIVES.md 1c, 7 and docs/re/view-distance-re.md) --------------------------
 namespace {
 constexpr std::size_t kSkeletonFromMatrix=0x1100B90,kSetFarRender=0x11B3020;
 constexpr Print kMorePrints[]={

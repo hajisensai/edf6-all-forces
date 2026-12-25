@@ -1,5 +1,5 @@
 // The team manager's capacity sites and the relation overlay (src/team_native_logic.h) offline: every site changes only
-// its 7 / 0x188 immediate, to the capacity; the stock relations are the ones docs/team-manager-re.md reads from the
+// its 7 / 0x188 immediate, to the capacity; the stock relations are the ones docs/re/team-manager-re.md reads from the
 // constructor; an overlay keeps every diagonal friendly and the empty-vehicle / environment rows stock.
 // cmake --build build --target team_native_test && build\team_native_test.exe
 #include "../src/team_native_logic.h"

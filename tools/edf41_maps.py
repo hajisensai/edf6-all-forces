@@ -14,7 +14,7 @@ Per map (MAPS):
   <MAP>.RAB   pylib/legacy_assets.py, map parts
 
 The SK_* maps (their ground is a heightfield, .shfb, that EDF6 has no loader for) differ in three of those files
-(pylib/sk_map.py, docs/edf41-sk-terrain.md): the ground becomes an EDF6 terrain piece
+(pylib/sk_map.py, docs/notes/edf41-sk-terrain.md): the ground becomes an EDF6 terrain piece
   <PIECE>.FMB the field as a mesh (pylib/fmb_build.py: 4 m lattice, 20 x 20 cell leaves, the field's layers as EDF6
               terrain layers, normals from the heights), placed by the MAC as `<piece>.fmep` like EDF6's own pieces;
               the field's grass, flowers, trees, bushes and small objects as the piece's plants (pylib/fmex.py; their
@@ -69,7 +69,7 @@ from modfiles import load_json, sha256  # noqa: E402
 
 OWNER = 'edf41maps'   # pylib/ledger.py OWNERS
 VERSION = 8           # raise when a converter's output changes: installed maps are converted again
-# 2: wire textures in the MAC, cross-route wire links kept, SK grass, SK leaf shader records (docs/feedback-2026-10-17-edf41-maps.md)
+# 2: wire textures in the MAC, cross-route wire links kept, SK grass, SK leaf shader records (docs/feedback/feedback-2026-10-17-edf41-maps.md)
 # 3: .trb in EDF6's form, SK trees / bushes / small objects as plant groups
 # 4: optional SHFB multipliers use an explicit identity; all positive leaf layers retained (up to native 15)
 # 6: SK object collision converted from 4.1 hkt with baked body poses; hkcms_build drops degenerate/folded primitives
@@ -164,7 +164,7 @@ def with_wire_textures(mac: bigmap.Marc, rab: bytes) -> None:
     cable_init (0x15B3F0) drops a wire type whose texture its lookup (0x18DD30) does not find (0x15B865); that lookup
     goes through the same container (the MAC object + 0x60) as grass_init's grass.merge.dds, which EDF6 keeps only in
     the RAB (as the terrain's <map>_color.dds and 233 of EDF6's own tree textures), so the RAB copy is found as well:
-    this only follows EDF6's layout, it is not why wires would be missing (docs/feedback-2026-10-17-edf41-maps.md 3b)."""
+    this only follows EDF6's layout, it is not why wires would be missing (docs/feedback/feedback-2026-10-17-edf41-maps.md 3b)."""
     if not map_legacy.cable_graph(mac.get('map.mapb'))[1]:
         return
     want: list[str] = []

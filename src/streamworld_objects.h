@@ -1,4 +1,4 @@
-// The stream world objects probe (docs/streamworld-objects-re.md §4, §6): asked for by the autopilot alone
+// The stream world objects probe (docs/re/streamworld-objects-re.md §4, §6): asked for by the autopilot alone
 // (`probe swobj n=4 d=200 models=ab thread=both`, through the export EDF6VehicleCrew_StreamWorldObjectsV1), in the test
 // range. It places map buildings mid-mission the way the map load places them (0x1169B0 Preload, 0x111C50 object,
 // Preload slot 0), checks them (rays, render, Havok bodies), hits one, removes them all (Delete -> expiry -> Preload

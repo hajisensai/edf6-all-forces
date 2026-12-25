@@ -4,7 +4,7 @@
   python tools/worldmap_bldg_sample.py plateau sakae  [--ward URL] [--out DIR]
   python tools/worldmap_bldg_sample.py osm     prague [--out DIR]
 
-只做调研用的小样，不是安装链的一部分（见 docs/streamworld-data.md 「真实建模数据源」）。
+只做调研用的小样，不是安装链的一部分（见 docs/notes/streamworld-data.md 「真实建模数据源」）。
 
 * plateau：PLATEAU 3D Tiles（b3dm）。读 tileset.json，下载与 2 km 方框相交的瓦片，解 b3dm / glb，
   数楼栋（批次 id）、三角形、是否有高度属性和贴图，按楼高上色俯视图叠在 worldmap_hires 的影像小样上。

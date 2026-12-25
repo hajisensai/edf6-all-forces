@@ -1,4 +1,4 @@
-"""The unified model files (tools/menu_preview.py, pylib/menu_model.py, docs/unified-model-re.md): one file per unit
+"""The unified model files (tools/menu_preview.py, pylib/menu_model.py, docs/re/unified-model-re.md): one file per unit
 that both the battle loader and the room / HQ 3D preview's menu renderer read.
 
 Offline: the names the plugin builds (src/room_preview_logic.h kSoldierTemplates / kJetMenuCas / kMenuModelKey) match the
@@ -141,7 +141,7 @@ def check_wiring() -> None:
     check('menu_preview.build(rootcpk.Game(game)' in wmp, 'install builds them from Root.cpk')
     check('menu_preview.remove' in body['uninstall'], 'uninstall removes them')
     check('generate_menu_preview(game, errors)' in body['generate_variants'], 'loadout-generate makes missing ones')
-    # No menu-only model file path is left (docs/unified-model-re.md: no dual path, no fallback).
+    # No menu-only model file path is left (docs/re/unified-model-re.md: no dual path, no fallback).
     for path in ('tools/menu_preview.py', 'tools/installer.py', 'src/room_preview.cpp', 'src/room_preview_logic.h'):
         text = read(os.path.join(ROOT, *path.split('/'))).decode('utf-8')
         for gone in ('EDF6VC_MENU_RANGER', 'EDF6VC_MENU_V_', 'P505_RANGER.SGO"', 'MenuPathOf', 'VehicleMenuOf'):

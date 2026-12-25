@@ -1,5 +1,5 @@
 """The Air Raider support soldier's bodies (tools/make_air_raider_npc.py; src/support_call.h SupportWeapon::airRaider,
-src/support_soldier.cpp kBodies, src/room_preview_logic.h kSoldierTemplates; docs/air-raider-npc-re.md): the files the
+src/support_soldier.cpp kBodies, src/room_preview_logic.h kSoldierTemplates; docs/re/air-raider-npc-re.md): the files the
 plugin names are the tool's, the AI keys land on the player Air Raider and nothing else moves, a weapon that waits for a
 detonator is refused, the ledger lifecycle, and, when Root.cpk is at hand, the built bodies.
 Plain asserts: python tests/air_raider_npc_test.py"""

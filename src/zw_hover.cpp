@@ -16,10 +16,10 @@
 namespace crew {
 namespace {
 constexpr int kHullsMost=16;
-// A 506's flight block (docs/aircraft-re.md 2; zw_hover_logic.h): read by the slot 57 0x6519A0 every frame.
+// A 506's flight block (docs/re/aircraft-re.md 2; zw_hover_logic.h): read by the slot 57 0x6519A0 every frame.
 constexpr std::size_t kLift=0x1610,kVertDamp=0x1618,kMass=0x161C,kGround=0x163C,kTilt=0x1640,kRotorUp=0x1BCC,kRotorDown=0x1BD0;
 // A CarBase / TankBase hull's chassis body (physics.cpp: car_base_body_name, 0x663A70) and Havok's velocity calls
-// (docs/aircraft-re.md: GetLinearVelocity 0x11B1300 returns the body's vector, SetLinearVelocity 0x11B18F0).
+// (docs/re/aircraft-re.md: GetLinearVelocity 0x11B1300 returns the body's vector, SetLinearVelocity 0x11B18F0).
 constexpr std::size_t kChassisBody=0x1698;
 constexpr unsigned kGetLinVel=0x11B1300,kSetLinVel=0x11B18F0;
 // Its spin (body506.cpp: GetAngularVelocity 0x11B1060 (body, out) -> rad/s, SetAngularVelocity 0x11B1760), checked once
@@ -28,7 +28,7 @@ constexpr unsigned kGetAngVel=0x11B1060,kSetAngVel=0x11B1760;
 const unsigned char kGetAngSig[]={0x48,0x89,0x5C,0x24,0x18,0x57,0x48,0x83,0xEC,0x40};
 const unsigned char kSetAngSig[]={0x48,0x8B,0x81,0x00,0x01,0x00,0x00,0x4C,0x8B,0xC2,0x8B,0x91,0xF0,0x00,0x00,0x00,0x45,0x33,0xC9,
                                   0x4C,0x8B,0x50,0x58,0x49,0x8B,0x42,0x18,0x49,0x8D,0x4A,0x18,0x48,0xFF,0xA0,0xB0,0x00,0x00};
-// The driver's seat stick (docs/heli-input-re.md 4): +0x2C0 LX, +0x2C4 LY (W negative).
+// The driver's seat stick (docs/re/heli-input-re.md 4): +0x2C0 LX, +0x2C4 LY (W negative).
 constexpr std::size_t kSeatLX=0x2C0,kSeatLY=0x2C4;
 using GetVecFn=const float*(*)(void*);
 using GetVecOutFn=const float*(*)(void*,float*);

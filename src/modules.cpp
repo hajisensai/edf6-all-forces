@@ -1,5 +1,5 @@
 // The module registry's frame passes (module.h): the ticks and the vehicle steps of module_table.h, each under its
-// module's fault guard, and the fault policy (module_logic.h FaultStreak; docs/module-registry.md).
+// module's fault guard, and the fault policy (module_logic.h FaultStreak; docs/notes/module-registry.md).
 #include "module_table.h"
 #include "creep_probe.h"
 #include "plugin_work_probe.h"

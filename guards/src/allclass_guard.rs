@@ -8,10 +8,10 @@
 //!     the stock board button does; none tests a class by a fixed mask;
 //!   - the two hooks are installed at load (plugin.cpp, before a mission makes a vehicle), behind their signatures;
 //!   - the option: AllClassesRide=1 in the shipped ini with its Chinese comment (incl. online), read by plugin.cpp,
-//!     Cfg's allClassesRide default on, logged, in the README; the hooks test it (On()).
+//!     Cfg's allClassesRide default on, logged, in the manual; the hooks test it (On()).
 use crate::{re, repo::{base, find, installs, Repo, Res, SOURCES}, srcscan::Src};
 
-pub const READS: &[&str] = &["src/*", "EDF6VehicleCrew.ini", "README.md", "docs/all-classes-ride-re.md"];
+pub const READS: &[&str] = &["src/*", "EDF6VehicleCrew.ini", "docs/manual/vehicle-systems.md", "docs/re/all-classes-ride-re.md"];
 
 pub fn run(r: &Repo) -> Res {
     let allclass = r.src("src/allclass.cpp")?;
@@ -87,7 +87,7 @@ pub fn run(r: &Repo) -> Res {
     r.expect(comment.is_some(), "EDF6VehicleCrew.ini: AllClassesRide=1 with its comment above it");
     r.expect(comment.is_none_or(|c| ["职业", "联机", "普罗透斯"].iter().all(|w| c.contains(w))),
              "EDF6VehicleCrew.ini: the AllClassesRide comment tells the classes, the Proteus seats and online");
-    r.expect(r.text("README.md")?.contains("AllClassesRide"), "README.md: AllClassesRide is not documented");
-    r.expect(r.exists("docs/all-classes-ride-re.md")?, "docs/all-classes-ride-re.md is missing");
+    r.expect(r.text("docs/manual/vehicle-systems.md")?.contains("AllClassesRide"), "docs/manual/vehicle-systems.md: AllClassesRide is not documented");
+    r.expect(r.exists("docs/re/all-classes-ride-re.md")?, "docs/re/all-classes-ride-re.md is missing");
     Ok(())
 }

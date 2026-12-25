@@ -1,4 +1,4 @@
-"""Developer-only: the Arsenal Bird (武库鸟, docs/feature-support-jet-models.md §6.6) and its M101 drone out of the ACE COMBAT 7
+"""Developer-only: the Arsenal Bird (武库鸟, docs/plans/feature-support-jet-models.md §6.6) and its M101 drone out of the ACE COMBAT 7
 mod "Arsenal Bird (AIAS)" (its unpacked OBJ export: SOURCE.txt) into the model folder the installer builds them from
 (pylib/salvo_model.py):
 

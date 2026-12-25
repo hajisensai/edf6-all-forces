@@ -1,4 +1,4 @@
-// Online authority: the one place the plugin asks which machine an object's plugin work runs on (docs/online-re.md
+// Online authority: the one place the plugin asks which machine an object's plugin work runs on (docs/re/online-re.md
 // sections 2-3). EDF6 replicates inputs and events, not spawns: every machine runs its own copy of each object, and a
 // registered network object is run (its pose sent, its driver's stick sent) by one machine. What the plugin adds to an
 // object (an NPC driver, a flight controller, damage it deals) must run where that object is run, or each machine does
@@ -97,10 +97,10 @@ constexpr bool ShooterIsAttacker(const Facts& f,Shooter by) noexcept {
 // Whether a round passes through `target` because it is the vehicle its owner rides: online, a round ShooterIsAttacker
 // named a player for (`ownerIsPlayer`: this machine's) must spare that player's vehicle as the vehicle-owned round spares
 // it. The stock collector leaves out only the owner itself, by pointer (0x232AA0 step 1, core +0x9A8; its base's single
-// ignored object +0x30 is 0 for bullets: docs/bullet-pass-re.md section 3.2), nothing along the owner's ride: the round,
+// ignored object +0x30 is 0 for bullets: docs/re/bullet-pass-re.md section 3.2), nothing along the owner's ride: the round,
 // made at the muzzle inside the vehicle's own collision, would hit it. Blasts are not this test's: the IndirectFireUnit's
-// hurts only what is hostile to its team (+0xD0, the owner's +0x314: docs/carrier-laser-re.md), but a weapon a player
-// drives carries the friendly-fire flag (weapon+0x8B6, docs/swarm-team-re.md) and its round's blast takes its own vehicle
+// hurts only what is hostile to its team (+0xD0, the owner's +0x314: docs/re/carrier-laser-re.md), but a weapon a player
+// drives carries the friendly-fire flag (weapon+0x8B6, docs/re/swarm-team-re.md) and its round's blast takes its own vehicle
 // too (2026-10-26, the Apocalypse's missile: -175 a burst 6.8 m off); the plugin missiles hold their burst while it would
 // reach the launcher (fuze.h). Offline the owner is never the player (the vehicle stays it), and
 // the test is off besides, so the stock path is untouched.

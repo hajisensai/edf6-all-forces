@@ -1,5 +1,5 @@
 // The streamed world's site props at run time (streamworld_props.cpp; the pure part streamworld_props_logic.h;
-// docs/streamworld-props.md). A streamed map with Mods\MAP\<NAME>.PROPS (pylib/streamworld_props.py) gets its buildings
+// docs/notes/streamworld-props.md). A streamed map with Mods\MAP\<NAME>.PROPS (pylib/streamworld_props.py) gets its buildings
 // with their terrain block: made ready ahead (the extra packs opened by name, the Preloads built on a worker), attached
 // a few a frame once the block is published, taken down when the block is parked; what was destroyed or damaged stays
 // so (the state table, the room's block state events). ini StreamWorldProps (default 1). No PROPS file: nothing of it
@@ -43,7 +43,7 @@ void StreamWorldPropsHolds(int lap) noexcept;
 void StreamWorldPropsState(std::uint32_t seq,double x,double z,const unsigned char* data,std::size_t size) noexcept;
 void StreamWorldPropsStatesClear() noexcept;
 
-// The storey collapse (building_structure_runtime.cpp, docs/streamworld-props.md §9) on a laid-out prop whose template
+// The storey collapse (building_structure_runtime.cpp, docs/notes/streamworld-props.md §9) on a laid-out prop whose template
 // has a structure. Its Preload's record (+0x3C) is this machine's (the map's records + its slot): another machine's
 // differs, so the room names it by its prop id (BuildingId: 2^63 | id).
 struct StreamPropBuilding {

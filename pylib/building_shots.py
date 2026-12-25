@@ -1,4 +1,4 @@
-"""The orientation shots of generated buildings, judged (src/streamworld_objects.cpp Request::shot; docs/streamworld-buildings.md):
+"""The orientation shots of generated buildings, judged (src/streamworld_objects.cpp Request::shot; docs/notes/streamworld-buildings.md):
 the probe lays a row of a pack's models, each turned its own yaw, surveys each slot with down rays (a character a ray:
 streamworld_objects_logic.h SurveyChar) and photographs it from a fixed view (ShotView: from the south and above, the
 screen's right world +x) once empty, once built and (building 0) once hit. This module reads that back and asks, per
@@ -521,7 +521,7 @@ def fall(rows: list[str], hit: int, record: str, parts: int) -> dict:
 
 def over_budget(rows: list[str]) -> str | None:
     """What after the probe's hit says the stock's own budget for debris was exceeded, None when nothing does: over it the stock makes no
-    pieces of a part (pieces=-1) or sinks those that lie (docs/building-collapse-re.md 2.2), whatever fell. The load is the last frame's
+    pieces of a part (pieces=-1) or sinks those that lie (docs/re/building-collapse-re.md 2.2), whatever fell. The load is the last frame's
     update in percent of a 60th of a second; the levels are the highest of the stock's three, so past them it holds at any distance."""
     hit = next((i for i, r in enumerate(rows) if 'SWOBJ tag=burst_hit' in r), None)
     if hit is None:

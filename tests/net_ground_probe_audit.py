@@ -1,4 +1,4 @@
-"""Read-only native audit for the ground-vehicle rows of the NET probe (src/netprobe.cpp, docs/online-re.md 4.6).
+"""Read-only native audit for the ground-vehicle rows of the NET probe (src/netprobe.cpp, docs/re/online-re.md 4.6).
 
 Binds every offset the `NET ground` row reads to the instructions of the real EDF.dll that write or read it:
 the CarBase / TankBase network step (slot 51 0x672AD0), the replication writer (0x676B40 / 0x676F50) and reader

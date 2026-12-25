@@ -1,4 +1,4 @@
-"""The new player classes' resources and weapon rows (docs/plan-2026-11-28-new-classes-impl.md; tools/zw_weapons.py,
+"""The new player classes' resources and weapon rows (docs/plans/plan-2026-11-28-new-classes-impl.md; tools/zw_weapons.py,
 tools/make_zw_classes.py): the released row order, placeholders, slots and categories against the plugin's rule table
 (src/weapon_series.inc), the text keys in every language, the files' ledger lifecycle, and, when Root.cpk is at hand,
 the SGOs built from the Ranger's. Plain asserts: python tests/zw_classes_test.py"""
@@ -68,7 +68,7 @@ for k, slots in enumerate(zw.SLOTS):
         rule = '{%d,%d,%s,{%s}},   // %s' % (zw.FIRST_CLASS + k, i, 'true' if two else 'false', cells, name)
         check(rule in inc, f'{name}: slot rule generated')
 
-# hands and backpack (docs/newclass-re/preview-slots.md): the stock contract, hand slots = the support-0 slots of the
+# hands and backpack (docs/re/newclass/preview-slots.md): the stock contract, hand slots = the support-0 slots of the
 # class's table (src/soldier_classes_logic.h kClasses, SoldierInit [4][i][4]), backpack = the support-1 ones; the menu
 # preview hangs the row of slot menu_hands[edited % 3] on the hand by its animation_model, unchecked (0x940100 ->
 # 0x93AA00: a row without one throws on the preview thread, the crash of 11-28 with ZW_V9_VZ9 in the vehicle slot)
