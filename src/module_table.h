@@ -30,6 +30,7 @@
 #include "emc.h"
 #include "emplacement.h"
 #include "ground.h"
+#include "gunpunch_bench.h"
 #include "helisight.h"
 #include "terrain_destruct.h"
 #include "streamworld_shift.h"
@@ -323,6 +324,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kStreamWorld,"stream world",nullptr) \
     M(kStreamWorldObjects,"stream world objects",nullptr) \
     M(kStreamWorldProps,"stream world props",nullptr) \
+    M(kGunPunchBench,"gun punch bench",nullptr) \
     M(kCullQueue,"cull queue",kLoadOnly) \
     M(kMapPacks,"map packs","its hooks set once at load; an open pack is its user's (Request / Release), across missions") \
     M(kBlastWave,"blast wave",nullptr) \
@@ -726,6 +728,7 @@ constexpr ResetEntry kResets[]={
     {RP::kMissionState,Id::kStreamWorldShift,&Call<&ResetStreamWorldShift>},   // a probe run in progress dropped (streamworld_shift.cpp)
     {RP::kMissionState,Id::kStreamWorldObjects,&Call<&ResetStreamWorldObjects>},   // a probe run in progress dropped (streamworld_objects.cpp)
     {RP::kMissionState,Id::kStreamWorldProps,&Call<&ResetStreamWorldProps>},   // after the stream world's: the props left to the ended scene, the states cleared (streamworld_props.cpp)
+    {RP::kMissionState,Id::kGunPunchBench,&Call<&ResetGunPunchBench>},   // a set in progress dropped, its camera let go (gunpunch_bench.cpp)
     {RP::kMissionState,Id::kPlayArea,&Call<&ResetPlayArea>},
     {RP::kMissionState,Id::kEdf5Online,&Call<&ResetEdf5Online>},   // the EDF5 creation loop's online arguments (edf5online.cpp)
     {RP::kMissionState,Id::kVehicleWeapons,&Call<&ResetVehicleWeapons>},   // the mission's log count only: the queued list is the scene group's (vehicle_weapons.h)
@@ -789,6 +792,7 @@ constexpr TickEntry kTicks[]={
     {TP::kAfterHudPublish,Id::kMapPacks,PROFILE_WRAPPED(Call,mappacks::Tick)},   // packs no user holds closed once nothing holds their resources (map_packs.h)
     {TP::kAfterHudPublish,Id::kStreamWorldObjects,PROFILE_WRAPPED(Call,StreamWorldObjectsTick)},   // the autopilot's map objects probe, idle unless asked (streamworld_objects.cpp)
     {TP::kAfterHudPublish,Id::kStreamWorldProps,PROFILE_WRAPPED(Call,StreamWorldPropsTick)},   // after the stream world's: the blocks' props built, attached, watched, taken down (streamworld_props.cpp)
+    {TP::kAfterHudPublish,Id::kGunPunchBench,PROFILE_WRAPPED(Call,GunPunchBenchTick)},   // the bench's steps and log, the frame's guns fired (idle without the test plugin)
     {TP::kAfterHudPublish,Id::kAura,PROFILE_WRAPPED(Call,AuraTick)},               // the aura trucks' auras applied (aura.cpp)
     {TP::kAfterHudPublish,Id::kCombinedArms,PROFILE_WRAPPED(Call,CombinedArmsTick)},   // combined-arms plain mission (combined_arms.cpp)
 };
@@ -816,6 +820,8 @@ constexpr VehicleEntry kVehicleSteps[]={
     {VP::kBeforeGears,Id::kSeatTurrets,PROFILE_WRAPPED(Vehicle,SeatTurretsInput),kNone},   // a gunner seat's own turret: its local rider's aim stick the same way (seat_turret.cpp)
     // a fixed emplacement never drives: its drive stick cleared last, over every writer before (emplacement.cpp)
     {VP::kBeforeStockInput,Id::kEmplacement,PROFILE_WRAPPED(Vehicle,EmplacementInput),kNone},
+    // the gun-punch bench holds its gun's trigger where the NPC gunners do (gunpunch_bench.cpp; idle without the test plugin)
+    {VP::kBeforeStockInput,Id::kGunPunchBench,PROFILE_WRAPPED(Vehicle,GunPunchBenchInput),kNone},
     {VP::kAfterStockInput,Id::kJetSound,PROFILE_WRAPPED(TickInVehicle,JetSoundTick),kOff},   // once a frame, the plugin off too: it stops the sounds then
     {VP::kAfterStockInput,Id::kTurretCam,PROFILE_WRAPPED(Vehicle,TurretCamFrame),kOff},   // the plugin off too: it lets the camera go then
     {VP::kAfterStockInput,Id::kMechJump,PROFILE_WRAPPED(Vehicle,MechJumpFrame),kNone},    // the walking mechs' presses to their copies (mech_jump.cpp)

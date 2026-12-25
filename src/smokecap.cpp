@@ -11,6 +11,7 @@
 // One lock for both sides (the submit and the Present need not run on one thread: both log their thread once).
 #include "smokecap.h"
 #include "config.h"
+#include "frame_png.h"
 #include "hud.h"
 #include "launchers.h"   // RocketWatch / RocketWatchSay (trail_shrink.cpp)
 #include "plugin_log.h"
@@ -31,6 +32,7 @@
 #include "lazy_rows.h"
 namespace crew::smokecap {
 namespace {
+using framepng::Layout;using framepng::LayoutOf;using framepng::ToBgra;
 // The steps, in order: SmokeProbeHide's bits and TrailShrinkScale for the probe's round of each. With the smoke drawn
 // and hidden (4), the stock flame (scale 1) against the stretched one (4).
 struct Step { int hide,scale; };
@@ -135,29 +137,7 @@ Item* queueHead=nullptr;
 Item* queueTail=nullptr;
 
 bool WritePng(const Item& it) noexcept {
-    IWICImagingFactory* factory=nullptr;
-    IWICStream* stream=nullptr;
-    IWICBitmapEncoder* encoder=nullptr;
-    IWICBitmapFrameEncode* frame=nullptr;
-    HRESULT hr=CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory));
-    if(SUCCEEDED(hr))hr=factory->CreateStream(&stream);
-    if(SUCCEEDED(hr))hr=stream->InitializeFromFilename(it.path,GENERIC_WRITE);
-    if(SUCCEEDED(hr))hr=factory->CreateEncoder(GUID_ContainerFormatPng,nullptr,&encoder);
-    if(SUCCEEDED(hr))hr=encoder->Initialize(stream,WICBitmapEncoderNoCache);
-    if(SUCCEEDED(hr))hr=encoder->CreateNewFrame(&frame,nullptr);
-    if(SUCCEEDED(hr))hr=frame->Initialize(nullptr);
-    if(SUCCEEDED(hr))hr=frame->SetSize(it.w,it.h);
-    WICPixelFormatGUID format=GUID_WICPixelFormat32bppBGRA;
-    if(SUCCEEDED(hr))hr=frame->SetPixelFormat(&format);
-    if(SUCCEEDED(hr) && format!=GUID_WICPixelFormat32bppBGRA)hr=E_FAIL;
-    const UINT stride=it.w*4u;
-    if(SUCCEEDED(hr))hr=frame->WritePixels(it.h,stride,stride*it.h,it.pixels);
-    if(SUCCEEDED(hr))hr=frame->Commit();
-    if(SUCCEEDED(hr))hr=encoder->Commit();
-    if(frame)frame->Release();
-    if(encoder)encoder->Release();
-    if(stream)stream->Release();
-    if(factory)factory->Release();
+    const HRESULT hr=framepng::Write(it.path,it.w,it.h,it.pixels);
     if(FAILED(hr))Log("SMOKECAP %ls not written (0x%08X)",it.path,static_cast<unsigned>(hr));
     return SUCCEEDED(hr);
 }
@@ -195,34 +175,6 @@ void Push(Item* it) noexcept {
     queueTail=it;
     ReleaseSRWLockExclusive(&queueLock);
     WakeConditionVariable(&queueReady);
-}
-
-// --- Pixels ---
-enum class Layout : unsigned char { none,bgra,rgba,rgb10a2 };
-Layout LayoutOf(DXGI_FORMAT f) noexcept {
-    switch(f) {
-    case DXGI_FORMAT_B8G8R8A8_UNORM: case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB: case DXGI_FORMAT_B8G8R8A8_TYPELESS:
-    case DXGI_FORMAT_B8G8R8X8_UNORM: case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB: case DXGI_FORMAT_B8G8R8X8_TYPELESS:
-        return Layout::bgra;
-    case DXGI_FORMAT_R8G8B8A8_UNORM: case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: case DXGI_FORMAT_R8G8B8A8_TYPELESS:
-        return Layout::rgba;
-    case DXGI_FORMAT_R10G10B10A2_UNORM: case DXGI_FORMAT_R10G10B10A2_TYPELESS:
-        return Layout::rgb10a2;
-    default: return Layout::none;
-    }
-}
-void ToBgra(unsigned char* p,std::size_t n,Layout layout) noexcept {
-    for(std::size_t i=0;i<n;++i) {
-        unsigned char* const px=p+i*4;
-        if(layout==Layout::rgba){const unsigned char r=px[0];px[0]=px[2];px[2]=r;}
-        else if(layout==Layout::rgb10a2) {
-            std::uint32_t v;std::memcpy(&v,px,4);
-            px[2]=static_cast<unsigned char>((v&0x3FFu)>>2);
-            px[1]=static_cast<unsigned char>(((v>>10)&0x3FFu)>>2);
-            px[0]=static_cast<unsigned char>(((v>>20)&0x3FFu)>>2);
-        }
-        px[3]=0xFF;
-    }
 }
 
 // --- The rounds (under capLock) ---
@@ -360,15 +312,7 @@ ID3D11Texture2D* Resolve(ID3D11Device* device,ID3D11DeviceContext* ctx,ID3D11Tex
         if(FAILED(device->CreateTexture2D(&d,nullptr,&resolved)) || !resolved){resolved=nullptr;return nullptr;}
         resolvedDesc=d;
     }
-    DXGI_FORMAT typed=desc.Format;
-    switch(desc.Format) {
-    case DXGI_FORMAT_B8G8R8A8_TYPELESS: typed=DXGI_FORMAT_B8G8R8A8_UNORM; break;
-    case DXGI_FORMAT_B8G8R8X8_TYPELESS: typed=DXGI_FORMAT_B8G8R8X8_UNORM; break;
-    case DXGI_FORMAT_R8G8B8A8_TYPELESS: typed=DXGI_FORMAT_R8G8B8A8_UNORM; break;
-    case DXGI_FORMAT_R10G10B10A2_TYPELESS: typed=DXGI_FORMAT_R10G10B10A2_UNORM; break;
-    default: break;
-    }
-    ctx->ResolveSubresource(resolved,0,back,0,typed);
+    ctx->ResolveSubresource(resolved,0,back,0,framepng::ResolveFormat(desc.Format));
     return resolved;
 }
 
