@@ -9,9 +9,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import subprocess
 import time
 from typing import BinaryIO
+
+from processes import pids_of, processes
 
 AF_DIR = 'Mods-AllForces'
 PROCESS = 'EDF6.exe'
@@ -19,9 +20,7 @@ STEAM_APP = 2291060
 
 
 def game_running(process: str = PROCESS) -> bool:
-    r = subprocess.run(['tasklist', '/FI', f'IMAGENAME eq {process}', '/NH'],
-                       capture_output=True, text=True, errors='replace')
-    return process.lower() in r.stdout.lower()
+    return bool(pids_of(process, processes()))
 
 
 def steam_running_app() -> int:

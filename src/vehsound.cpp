@@ -63,6 +63,9 @@
 #include "layout.h"
 #include "surround.h"
 #include "sound_event.h"
+#include "autocannon_burst.h"
+#include "gun_punch_weapon.h"
+#include "stores.h"
 #include "memory.h"
 #include "vecmath.h"
 #include "edf/weapon.h"
@@ -118,6 +121,7 @@ struct Saved { unsigned char cues[kCueBytes]; bool held; const unsigned char* wh
 struct Gun {
     const unsigned char* w;
     vmix::Bore bore;
+    float calibre;            // mm: a sample gun's (gun_punch.h), 0: heard as before
     bool stockCase;           // it throws a physical case of its own (kCaseFactory): no case sound of ours
     Saved fire;
     std::int32_t ammo,shots;  // its rounds, the shot count it was sent (kWeaponShots)
@@ -149,6 +153,8 @@ struct Vehicle {
     bool moving;
     int guns;
     Gun gun[kMostGuns];
+    autocannon::Burst burst;              // its sample autocannons together
+    float burstCalibre;                   // mm: the last report's
 };
 Vehicle vehicles[kVehicles]{};
 // Each vehicle's past (vehicles[i]'s), for the speed of sound, 46 KB each: on the heap from the first engine heard,
@@ -404,7 +410,7 @@ void PlayEvent(const wtevent::Event& e,const float* at,const float* vel,float vo
         for(auto& f:pending)if(f.clip<0){q=&f;break;}
         if(!q)break;   // more on their way than kPending: the rest are not heard
         *q=Pending{h[i].clip,true,wtevent::Next(rotation,h[i].clip),
-                   audio::Heard{gain,p.side,p.front,spread,ratio*h[i].ratio,h[i].cutoff,h[i].sub},
+                   audio::Heard{gain,p.side,p.front,spread,ratio*h[i].ratio,h[i].cutoff,h[i].sub,h[i].play},
                    now+static_cast<ULONGLONG>((p.distance/vmix::kSoundSpeed+h[i].after)*1000.0f)};
         if(!queued++)first=q->heard;
     }
@@ -585,12 +591,21 @@ void TurretStep(unsigned char* v,Vehicle& s) noexcept {
 }
 
 // --- The guns ---
+// The calibre of weapon `w` when it is one of the sample guns (gun_punch.h), else 0.
+float SampleCalibre(const unsigned char* w) noexcept {
+    std::size_t length=0;
+    const wchar_t* const file=WeaponFile(w,&length);
+    RoundModel m{};
+    return file && ReadRound(w,&m) ? punch::CalibreOn(w,std::wstring_view(file,length),m.speed) : 0.0f;
+}
 Gun* GunFor(unsigned char* v,Vehicle& s,const unsigned char* w) noexcept {
     for(int i=0;i<s.guns;++i)if(s.gun[i].w==w)return &s.gun[i];
     if(s.guns>=kMostGuns)return nullptr;
     Gun& g=s.gun[s.guns++];
     g=Gun{};
-    g.w=w;g.bore=BoreOfWeapon(v,w);g.stockCase=At<const void*>(w,kCaseFactory)!=nullptr;
+    g.w=w;g.bore=BoreOfWeapon(v,w);
+    if(g.bore!=vmix::Bore::stock && (g.calibre=SampleCalibre(w))>0.0f)g.bore=vmix::PowderBore(g.bore);
+    g.stockCase=At<const void*>(w,kCaseFactory)!=nullptr;
     g.ammo=At<std::int32_t>(w,kWeaponAmmo);g.shots=At<std::int32_t>(w,kWeaponShots);g.wait=WaitOf(w);g.total=g.wait;g.since=1e9f;
     return &g;
 }
@@ -656,6 +671,37 @@ void Rapid(const unsigned char* w,Gun& g,const vmix::Profile& pf,const float* at
     Set(g.brass,pf.casing.clip,close,HeardAt(p,vol*vmix::kBrassShare*vmix::Falloff(p.distance,kReloadRef,1.3f),
                                              vmix::BurstRatio(frames,vsynth::kBrassRate)));
 }
+// The sample autocannons of a vehicle this frame: those there (their muzzles' mean: the echo's place) and those firing.
+struct Autocannons {
+    int guns=0,barrels=0;
+    float mean[3]{},firing[3]{};
+    float calibre=0.0f,interval=0.0f;
+    const Gun* first=nullptr;   // the first firing: its case
+    void Add(const Gun& g,const float* at,bool shot) noexcept {
+        ++guns;
+        for(int i=0;i<3;++i)mean[i]+=at[i];
+        if(!shot)return;
+        ++barrels;
+        for(int i=0;i<3;++i)firing[i]+=at[i];
+        const float wait=static_cast<float>(At<std::int32_t>(g.w,kFireInterval));
+        if(!first || wait<interval)interval=wait;
+        if(g.calibre>calibre)calibre=g.calibre;
+        if(!first)first=&g;
+    }
+};
+void AutocannonStep(Vehicle& s,const Autocannons& a,float frames) noexcept {
+    if(!a.guns)return;
+    const autocannon::Step step=autocannon::Next(s.burst,frames,a.barrels,a.interval);
+    if(!step.round && !step.tail)return;
+    const float n=static_cast<float>(step.round ? a.barrels : a.guns);
+    const float* const sum=step.round ? a.firing : a.mean;
+    const float at[3]={sum[0]/n,sum[1]/n,sum[2]/n};
+    if(step.round)s.burstCalibre=a.calibre;
+    wtevent::Event e=step.round ? wtevent::Autocannon(a.calibre,step.frames/60.0f) : wtevent::AutocannonTail(s.burstCalibre);
+    e.db+=step.db;
+    PlayEvent(e,at,s.vel,GroupVolume(vmix::Group::mg));
+    if(step.round)CaseOf(*a.first,vmix::ProfileFor(a.first->bore),at,s.vel);
+}
 void GunStep(unsigned char* v,Vehicle& s,float frames) noexcept {
     if(!WeaponStatusOk())return;
     const unsigned seats=SeatCount(v);
@@ -663,6 +709,7 @@ void GunStep(unsigned char* v,Vehicle& s,float frames) noexcept {
     constexpr int kBores=static_cast<int>(vmix::Bore::count);
     bool fired[kBores]{};
     float firedAt[kBores][3]{};
+    Autocannons autocannons{};
     for(unsigned si=0;si<seats && si<8;++si) {
         const unsigned char* const seat=SeatAt(v,si);
         const auto holders=At<unsigned char* const*>(seat,kSeatWeapons);
@@ -688,7 +735,10 @@ void GunStep(unsigned char* v,Vehicle& s,float frames) noexcept {
             g->ammo=ammo;g->shots=sent;g->wait=wait;
             float at[3],dir[3];
             if(!edf::MeanMuzzle(w,64,at,dir))std::memcpy(at,v+kPosition,12);
+            if(vol<=0.0f && g->calibre>0.0f)s.burst={};   // no echo owed for what was not heard
             if(vol<=0.0f){CloseLoop(g->burst);CloseLoop(g->brass);g->firing=false;continue;}
+            const bool layered=g->calibre>0.0f && pf.fire==vmix::Fire::round;   // a sample autocannon: AutocannonStep
+            if(layered)autocannons.Add(*g,at,shot);
             SoundPlace p{};
             switch(pf.fire) {
             case vmix::Fire::report:
@@ -698,14 +748,15 @@ void GunStep(unsigned char* v,Vehicle& s,float frames) noexcept {
                 Rapid(w,*g,pf,at,s.vel,vol,shot);
                 break;
             case vmix::Fire::round:
-                if(shot && SoundAt(at,s.vel,&p))Later(pf.nearClip,p,vol*pf.share*vmix::Falloff(p.distance,pf.ref,1.0f),0.0f);
+                if(shot && !layered && SoundAt(at,s.vel,&p))Later(pf.nearClip,p,vol*pf.share*vmix::Falloff(p.distance,pf.ref,1.0f),0.0f);
                 break;
             default: break;
             }
-            if(shot)CaseOf(*g,pf,at,s.vel);
+            if(shot && !layered)CaseOf(*g,pf,at,s.vel);
             Loader(w,*g,pf,at,s.vel,shot,before,sinceBefore);
         }
     }
+    AutocannonStep(s,autocannons,frames);
     const float gunVol=GroupVolume(vmix::Group::main);
     for(int b=0;b<kBores;++b)
         if(fired[b]) {

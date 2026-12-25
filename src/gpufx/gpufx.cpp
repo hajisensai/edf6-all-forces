@@ -21,14 +21,19 @@
 #include "gpufx_blastmodel.h"
 #include "gpufx_shapes.h"
 #include "gpufx_shockring.h"
+#include "gpufx_shot.h"
 #include "gpufx_sim.h"
 #include "gpufx_world.h"
+#include "../firstperson.h"
+#include "../gun_punch_weapon.h"
 #include "../heli.h"
 #include "../edf_layout.h"
 #include "../config.h"
 #include "../plugin_log.h"
 #include "../lazy_rows.h"
 #include "../scene.h"
+#include "../sightzoom_api.h"
+#include "../stores.h"
 #include "../terrain_destruct.h"
 #include "../infantryscope.h"
 #include "../support_call.h"
@@ -122,6 +127,11 @@ heat::Table heatTable;
 heat::Prim heatStaging[heat::kMostSources]{};
 heat::Prim publishedHeat[heat::kMostSources]{};   // under publishLock
 int publishedHeatCount=0;
+// The sample guns' blast rings and hot puffs (gpufx_shot.h; Fire from SpawnLayers, under eventLock) and this tick's.
+shot::Table shockTable;
+shot::Prim shockStaging[shot::kMostPrims]{};
+shot::Prim publishedShock[shot::kMostPrims]{};   // under publishLock
+int publishedShockCount=0;
 
 // The published frame: the game thread swaps a full vector in, the render thread copies it out.
 SRWLOCK publishLock=SRWLOCK_INIT;
@@ -141,7 +151,7 @@ constexpr float kFillPixels=50.0e6f;
 std::vector<Instance> publishedGlow;
 std::vector<std::uint32_t> publishedGlowIds;
 constexpr float kGlowFillPixels=8.0e6f;
-std::atomic<bool> optEnabled{false},optProbe{false},optLayers{false},optLights{false},optEfs{false},optTrails{false},optAir{false},optWorld{false},optHeat{false};
+std::atomic<bool> optEnabled{false},optProbe{false},optLayers{false},optLights{false},optEfs{false},optTrails{false},optAir{false},optWorld{false},optHeat{false},optPunch{false};
 std::atomic<int> optTest{0};   // GpuFxTest: 1 the test cards, 2 the cards and the stress (the ultimate strike, three times)
 bool layersInstalled=false;   // Install: the Explosion hook and its particles' branches (game thread reads after)
 bool trailsInstalled=false;   // Install: the trail draws redirected and their slots hooked
@@ -186,6 +196,8 @@ float renderCloud[4]{};
 float renderHaze[4]{},renderHazeColor[3]{};
 heat::Prim renderHeat[heat::kMostSources]{};
 int renderHeatCount=0;
+shot::Prim renderShock[shot::kMostPrims]{};
+int renderShockCount=0;
 int renderLive=0;
 bool simRefusedLogged=false;
 std::vector<Instance> renderGlow;
@@ -1334,6 +1346,7 @@ void PublishOptions() noexcept {
     optAir.store(c.enabled && c.gpuFx && c.gpuFxAir,std::memory_order_relaxed);
     optWorld.store(c.enabled && c.gpuFx && c.gpuFxWorld,std::memory_order_relaxed);
     optHeat.store(c.enabled && c.gpuFx && c.gpuFxHeatHaze,std::memory_order_relaxed);
+    optPunch.store(c.enabled && c.gpuFx && c.gpuFxLayers && c.gunPunchFx && layersInstalled,std::memory_order_relaxed);
     optTest.store(c.gpuFxTest,std::memory_order_relaxed);
     shapes::SetEnabled(c.enabled && c.gpuFx);
 }
@@ -1427,6 +1440,33 @@ constexpr std::size_t kWeaponOwner=0x120,kWeaponMuzzleEffect=0x480,kWeaponBlast=
     kWeaponMuzzleCount=0x1E0,kMuzzleStride=0xF0,kMuzzleForward=0x70,kMuzzlePosition=0x80,
     kWeaponDamage=0x89C,kWeaponInterval=0x36C;
 
+// The vehicle this machine's player looks out of through its sight or in first person, as of this tick (game thread);
+// RoundEvent, on whatever thread fires, only compares its owner with it.
+std::atomic<const void*> aimedVehicle{nullptr};
+shot::Descs shotDescs{};
+constexpr std::size_t kHumanVehicle=kHumanVehicleCtrl-sizeof(void*);
+const void* AimedVehicle() noexcept {
+    __try {
+        unsigned char* const human=PlayerHuman();
+        if(!human || !Readable(human,kHumanVehicle+8))return nullptr;
+        auto* const v=At<unsigned char*>(human,kHumanVehicle);
+        if(!v || !KnownVehicle(v))return nullptr;
+        if(SightZoomRaised(v) || SightZoomMounted(v))return v;
+        for(unsigned i=0;i<SeatCount(v);++i) {
+            const unsigned char* const seat=SeatAt(v,i);
+            if(SeatRider(seat)==Rider::player && At<void*>(seat,kSeatRider)==human)return FirstPersonVehicleView(v,i) ? v : nullptr;
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) {}
+    return nullptr;
+}
+
+// The calibre of a vehicle's sample gun (gun_punch.h); 0 for any other weapon, and with the setting off.
+float PunchCalibre(const unsigned char* weapon,float speed) noexcept {
+    if(!optPunch.load(std::memory_order_relaxed))return 0.0f;
+    std::size_t length=0;
+    const wchar_t* const file=WeaponFile(weapon,&length);
+    return file ? punch::CalibreOn(weapon,{file,length},speed) : 0.0f;
+}
 // The same factory names and game parameters as rounds.cpp and vehsound.cpp.
 // Never replace a laser, flame or maser's native muzzle with a powder burst.
 bool RoundEvent(const unsigned char* weapon,ShotEvent& e) noexcept {
@@ -1438,7 +1478,9 @@ bool RoundEvent(const unsigned char* weapon,ShotEvent& e) noexcept {
     const bool gun=std::strcmp(model.label,"GUN")==0;
     const bool shell=std::strcmp(model.label,"CANNON")==0 || model.lobbed;
     const bool motor=model.kind==RoundKind::rocket || model.kind==RoundKind::homing;
-    if(!(gun || shell || motor))return false;
+    // A sample gun is a gun whatever its round is called: the GDF-005's bursting shell is a "FLAK".
+    const float calibre=vehicle ? PunchCalibre(weapon,model.speed) : 0.0f;
+    if(!(gun || shell || motor || calibre>0.0f))return false;
     e.rail=std::strcmp(model.rtti,".?AVFactory@SolidBullet01Rail@@")==0;
     e.vehicle=vehicle || e.rail;
     e.blast=ShotPower(burst,damage,model.speed,vehicle,e.launch);
@@ -1450,6 +1492,12 @@ bool RoundEvent(const unsigned char* weapon,ShotEvent& e) noexcept {
     e.rapid=vehicle && !e.launch && !e.rail &&
         (At<std::int32_t>(weapon,kWeaponInterval)<=5 || (gun && e.blast<kCannonBlast));
     if(e.rapid)e.blast=std::clamp(e.blast,kCannonBlast,6.f);
+    // A sample gun (gun_punch.h): its fire and bend by its calibre alone (gpufx_shot.h), a slow shell a gun's shot too.
+    if(calibre>0.0f) {
+        e.calibre=calibre;e.launch=false;e.blast=(std::max)(e.blast,kCannonBlast);
+        e.cycle=static_cast<float>((std::max)(At<std::int32_t>(weapon,kWeaponInterval),0))/60.0f;
+        e.aimed=aimedVehicle.load(std::memory_order_relaxed)==At<const void*>(weapon,kWeaponOwner);
+    }
     return e.blast>=kCannonBlast;
 }
 
@@ -1767,8 +1815,24 @@ void SpawnLayers() noexcept {
             ++checks;
             const float x=e.pos[0]+2.f*e.dir[0],z=e.pos[2]+2.f*e.dir[2];
             float floorY=0.f,water=0.f;
-            if(ScorchGroundAt(x,e.pos[1],z,e.pos[1]-DustReach(e),&floorY) &&
+            if(ScorchGroundAt(x,e.pos[1],z,e.pos[1]-(e.calibre>0.f ? shot::DustReach(e.calibre) : DustReach(e)),&floorY) &&
                !(SeaAt(x,z,&water)==Sea::water && water>floorY))e.ground=floorY;
+        }
+        if(e.calibre>0.f) {
+            if(!shotDescs.Ready())shotDescs=shot::Register(*pool);
+            if(shotDescs.Ready())made+=static_cast<unsigned>(shot::Spawn(*pool,shotDescs,layerDescs,layerRng,e,lod));
+            const float seen=e.aimed ? shot::kAimedSize : 1.0f;
+            if(optHeat.load(std::memory_order_relaxed)) {
+                const ULONGLONG now=GameMs();
+                AcquireSRWLockExclusive(&eventLock);
+                shockTable.Fire(e.pos,e.dir,e.calibre,seen,now);
+                ReleaseSRWLockExclusive(&eventLock);
+            }
+            if(i<32 && lod>0.f && optLights.load(std::memory_order_relaxed)) {
+                const float col[3]={3.8f*seen,1.8f*seen,0.62f*seen};
+                QueueLight(e.pos,shot::LightRadius(e.calibre),col,shot::LightLife(e.calibre,e.cycle),static_cast<int>(lights::Curve::flash));
+            }
+            continue;
         }
         made+=static_cast<unsigned>(SpawnShot(*pool,layerDescs,layerRng,e,lod));
         if(i<32 && !e.launch && e.vehicle && lod>0.f) {
@@ -2392,6 +2456,7 @@ OriginShiftHook originShift([](const float* off) noexcept {
     for(std::size_t i=0;i<modelPuffCount;++i)AddOffset(modelPuffs[i].pos,off);
     for(JetImpact& i:impacts)if(i.live)AddOffset(i.e.at,off);
     heatTable.MoveOrigin(off);
+    shockTable.MoveOrigin(off);
     lightPool.MoveOrigin(off);
     ReleaseSRWLockExclusive(&eventLock);
     AcquireSRWLockExclusive(&publishLock);
@@ -2437,6 +2502,7 @@ void TickNative() noexcept {
     }
     // A light steady breeze: the stock has no wind field the smoke could follow.
     pool->SetWind(1.5f,0.0f,0.5f);
+    aimedVehicle.store(optPunch.load(std::memory_order_relaxed) ? AimedVehicle() : nullptr,std::memory_order_relaxed);
     if(optLayers.load(std::memory_order_relaxed)){SpawnLayers();SpawnModelPuffs();}
     SpawnJetWashes(dt);
     WorldTick(dt);
@@ -2455,10 +2521,11 @@ void TickNative() noexcept {
     bool cleared=false;
     pool->TakeRecords(recordStaging,cleared);
     const int airCount=GatherAir();
-    int heatCount=0,written=0;
+    int heatCount=0,written=0,shockCount=0;
     if(heatOn && haveListener) {
         AcquireSRWLockExclusive(&eventLock);
         heatCount=heatTable.Build(wakeEye,now,heatStaging,heat::kMostSources);
+        shockCount=shockTable.Build(wakeEye,now,shockStaging,shot::kMostPrims);
         ReleaseSRWLockExclusive(&eventLock);
         written=wakes.Append(heatStaging+heatCount,heat::kMostSources-heatCount);
         heatCount+=written;
@@ -2485,6 +2552,7 @@ void TickNative() noexcept {
     publishedHighWater=pool->HighWater();publishedLive=pool->Live();
     publishedAir.assign(airStaging,airStaging+airCount);
     std::memcpy(publishedHeat,heatStaging,sizeof(heat::Prim)*static_cast<std::size_t>(heatCount));publishedHeatCount=heatCount;
+    std::memcpy(publishedShock,shockStaging,sizeof(shot::Prim)*static_cast<std::size_t>(shockCount));publishedShockCount=shockCount;
     publishedGlow.swap(nextGlow);publishedGlowIds.swap(nextGlowIds);
     publishedLights.swap(nextLights);
     publishedSky=sky;
@@ -2740,6 +2808,7 @@ void Reset() noexcept {
     AcquireSRWLockExclusive(&eventLock);
     airBlastQueued=0;
     heatTable.Clear();
+    shockTable.Clear();
     lightPool.Clear();
     ReleaseSRWLockExclusive(&eventLock);
     air::Reset();
@@ -2750,7 +2819,7 @@ void Reset() noexcept {
     anchorReady.store(false,std::memory_order_release);
     AcquireSRWLockExclusive(&publishLock);
     publishedAir.clear();
-    publishedHeatCount=0;
+    publishedHeatCount=publishedShockCount=0;
     publishedGlow.clear();publishedGlowIds.clear();
     publishedLights.clear();
     publishedWater.clear();publishedSky={};sky={};waterGrid.reset();
@@ -2888,6 +2957,8 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         renderSim.highWater=publishedHighWater;renderLive=publishedLive;
         std::memcpy(renderHeat,publishedHeat,sizeof(heat::Prim)*static_cast<std::size_t>(publishedHeatCount));
         renderHeatCount=publishedHeatCount;
+        std::memcpy(renderShock,publishedShock,sizeof(shot::Prim)*static_cast<std::size_t>(publishedShockCount));
+        renderShockCount=publishedShockCount;
         std::memcpy(renderCloud,publishedCloud,sizeof(renderCloud));
         std::memcpy(renderHaze,publishedHaze,sizeof(renderHaze));std::memcpy(renderHazeColor,publishedHazeColor,sizeof(renderHazeColor));
         renderGlow.assign(publishedGlow.begin(),publishedGlow.end());
@@ -2933,7 +3004,7 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         batches.clear();
         // Ours: the GPU particles (simulated in the Draw: vp.sim), culled, thinned to the fill budget and sorted there.
         vp.sim=&renderSim;
-        vp.heat=renderHeat;vp.heatCount=renderHeatCount;vp.clock=renderSim.now;
+        vp.heat=renderHeat;vp.heatCount=renderHeatCount;vp.shock=renderShock;vp.shockCount=renderShockCount;vp.clock=renderSim.now;
         std::memcpy(vp.cloud,renderCloud,sizeof(renderCloud));
         std::memcpy(vp.haze,renderHaze,sizeof(vp.haze));std::memcpy(vp.hazeColor,renderHazeColor,sizeof(vp.hazeColor));
         if(renderSim.highWater>0 && flipGiven) {
@@ -2995,7 +3066,7 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         Stats st{};
         bool drew=false;
         vp.profile=optProbe.load(std::memory_order_relaxed);
-        if((!batches.empty() || !scarsHere.empty() || vp.heatCount>0 || vp.haze[3]>0.0f || vp.cloud[2]>0.f) && depth)
+        if((!batches.empty() || !scarsHere.empty() || vp.heatCount>0 || vp.shockCount>0 || vp.haze[3]>0.0f || vp.cloud[2]>0.f) && depth)
             drew=renderer.Draw(context,depth.Get(),format,vp,batches.data(),static_cast<int>(batches.size()),&st);
         laser.submitted=continuous::Submitted(drew,beforeLasers,renderShapes.size(),st.shapesDrawn);
         laser.idle=beforeLasers==renderShapes.size() && depth.Get()!=nullptr;

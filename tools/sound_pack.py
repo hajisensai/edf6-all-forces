@@ -32,7 +32,6 @@ import os
 import re
 import shutil
 import struct
-import subprocess
 import sys
 import tempfile
 import zipfile
@@ -40,6 +39,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 import numpy as np
+import processes
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 JETAUDIO = os.path.join(ROOT, 'src', 'jetaudio.cpp')
@@ -504,8 +504,7 @@ def check(out: str) -> list[str]:
 def game_running() -> bool:
     if os.name != 'nt':
         return False
-    out = subprocess.run(['tasklist', '/FI', 'IMAGENAME eq EDF6.exe', '/NH'], capture_output=True, text=True).stdout
-    return 'EDF6.exe' in out
+    return bool(processes.pids_of('EDF6.exe', processes.processes()))
 
 
 def pack_files() -> list[str]:

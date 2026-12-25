@@ -1126,6 +1126,24 @@ class ApiTests(unittest.TestCase):
             self.assertEqual((g / 'Mods' / 'OtherMod' / 'custom.txt').read_text(encoding='utf-8'), 'vanilla-mod')
             self.assertIn('LoadPlugins=False', (g / 'ModLoader.ini').read_text(encoding='utf-8'))
 
+            # A question that failed is no "it has exited": All Forces stays mounted until a clear answer.
+            answers = iter([False, OSError(5, 'snapshot'), True, OSError(5, 'snapshot'), True, False])
+            seen_mounted: list[bool] = []
+
+            def failing_running() -> bool:
+                seen_mounted.append(allforces_launch.is_mounted(game))
+                answer = next(answers)
+                if isinstance(answer, OSError):
+                    raise answer
+                return answer
+
+            allforces_launch.launch_and_wait(
+                game, start_fn=fake_start, running_fn=failing_running,
+                start_timeout=5.0, poll_interval=0.001, shipped={'EDF6VehicleCrew.dll': b'MZaf'},
+            )
+            self.assertEqual(seen_mounted, [False, True, True, True, True, True])
+            self.assertFalse(allforces_launch.is_mounted(game))
+
             # 4. Crash recovery: if process dies while mounted, recover() restores vanilla Mods & ModLoader.ini
             allforces_launch.mount(game, for_game=True)
             self.assertTrue(allforces_launch.is_mounted(game))

@@ -242,7 +242,7 @@ public:
 
     // Pool::Spawn: the slot or -1 (an unknown desc). A full pool takes the slot nearest its end (largest age / life;
     // one fading out first).
-    int Spawn(int desc,const float pos[3],const float vel[3],Rng& rng,float scale=1.0f) noexcept {
+    int Spawn(int desc,const float pos[3],const float vel[3],Rng& rng,float scale=1.0f,float lifeScale=1.0f) noexcept {
         const Desc* d=DescAt(desc);
         if(!d)return -1;
         int slot=FindFree();
@@ -258,7 +258,7 @@ public:
         GpuParticle p{};
         std::memcpy(p.pos,pos,sizeof(p.pos));std::memcpy(p.vel,vel,sizeof(p.vel));std::memcpy(p.home,pos,sizeof(p.home));
         p.born=now_;
-        p.life=(std::max)(0.05f,rng.Range(d->lifeMin,d->lifeMax));
+        p.life=(std::max)(0.05f,rng.Range(d->lifeMin,d->lifeMax)*lifeScale);
         p.size0=rng.Range(d->sizeMin,d->sizeMax)*scale;
         p.rot=rng.Range(0.0f,6.2831853f);
         p.spin=rng.Range(-d->spin,d->spin);

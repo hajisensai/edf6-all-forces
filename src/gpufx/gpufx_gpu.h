@@ -4,6 +4,7 @@
 // D3D11.1 context state (SwapDeviceContextState), so no native binding, shader constant or state object changes.
 #pragma once
 #include "gpufx_heat.h"
+#include "gpufx_shot.h"
 #include "gpufx_shapes.h"
 #include "gpufx_sim.h"
 #include "gpufx_trail.h"
@@ -135,6 +136,10 @@ struct ViewParams {
     // (the scene's colour copied once more): the nearest kMostHeat this view sees (heat::Visible).
     const heat::Prim* heat=nullptr;
     int heatCount=0;
+    // The guns' blast rings and hot puffs (gpufx_shot.h Table::Build, nearest first), drawn after the heat haze: the
+    // nearest shot::kMostSeen this view sees.
+    const shot::Prim* shock=nullptr;
+    int shockCount=0;
     float clock=0.0f;   // seconds, the haze's noise
 };
 
@@ -169,6 +174,7 @@ struct Stats {
     float sceneLuma=-1.0f,sceneLumaMax=-1.0f;
     int shapesDrawn=0;
     int heatDrawn=0;        // heat haze capsules drawn (0: none, or the colour target not copyable)      // Kind::shape primitives this Draw (timed in bucket 0, ours)
+    int shockDrawn=0;       // the guns' rings and puffs drawn
     bool sceneColor=false;  // a dark lens bent the scene's own colour (false: drawn with the approximation)
     bool reversed=false,lookNegZ=true;
     const char* refused=nullptr;   // why nothing was drawn (null when drawn)

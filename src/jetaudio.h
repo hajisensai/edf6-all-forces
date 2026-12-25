@@ -59,8 +59,8 @@ constexpr int kSazabiLoopClip[]={kClipSzThrusters,kClipSzSaberHum,kClipSzCharge}
 // How a sound is heard this frame: its gain (the caller's volume in it), where (surround.h Placing: `side` +1 right,
 // `front` +1 ahead of the camera, `spread` 0 a point .. 1 all around; `sub`: a low layer, the LFE channel's alone), its
 // playback rate (pitch and the Doppler ratio together) and the low-pass it is heard through (Hz: AirCutoff for the
-// air's dulling over a distance).
-struct Heard { float gain,side,front,spread; float ratio,cutoff; bool sub; };
+// air's dulling over a distance); `play`: a one-shot heard this long (s), faded out (shot_cut.h), 0: all of it.
+struct Heard { float gain,side,front,spread; float ratio,cutoff; bool sub; float play=0.0f; };
 // The air's dulling `away` (0 near .. 1 at vmix::kFarAt) off: the cutoff falling geometrically from 16 kHz to 1.2 kHz.
 inline float AirCutoff(float away) noexcept {
     const float d=away<0.0f || !(away==away) ? 0.0f : away>1.0f ? 1.0f : away;

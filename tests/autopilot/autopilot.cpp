@@ -268,6 +268,18 @@ void StreamWorldPropsForward() noexcept {
     Log("PROBE swprops handed over accepted=%d (%s)",props(swpropsArgs) ? 1 : 0,swpropsArgs);
     swpropsWaiting=false;
 }
+// "probe gunpunch <command>" (src/gunpunch_bench.h): the same hand-over to EDF6VehicleCrew_GunPunchBenchV1.
+char gunpunchArgs[160]{};
+bool gunpunchWaiting=false;
+void GunPunchForward() noexcept {
+    if(!gunpunchWaiting)return;
+    const HMODULE m=GetModuleHandleW(L"EDF6VehicleCrew.dll");
+    if(!m)return;
+    gunpunchWaiting=false;
+    const auto run=reinterpret_cast<StreamWorldShiftFn>(GetProcAddress(m,"EDF6VehicleCrew_GunPunchBenchV1"));
+    if(!run){Log("PROBE gunpunch: EDF6VehicleCrew.dll has no EDF6VehicleCrew_GunPunchBenchV1 (an older build)");return;}
+    Log("PROBE gunpunch handed over accepted=%d (%s)",run(gunpunchArgs) ? 1 : 0,gunpunchArgs);
+}
 ULONGLONG slotCheckAt=0;
 void PluginInputTick() noexcept {
     const ULONGLONG now=GetTickCount64();
@@ -1231,6 +1243,13 @@ void RunCommand(const char* text) noexcept {
             Log("PROBE swprops queued for EDF6VehicleCrew (%s)",swpropsArgs);
             StreamWorldPropsForward();
         }
+        else if(named && !std::strcmp(what,"gunpunch")) {   // "probe gunpunch shot row=<id> tag=<set>" ...
+            const char* args=std::strstr(text,"gunpunch")+8;
+            while(*args==' ')++args;
+            strncpy_s(gunpunchArgs,args,_TRUNCATE);
+            gunpunchWaiting=true;
+            GunPunchForward();
+        }
         else if(named && !std::strcmp(what,"heap")) {   // "probe heap [N]": counting from the Nth cycle left (default 2)
             int from=2;
             sscanf_s(text,"%*s %*s %d",&from);
@@ -1323,6 +1342,7 @@ DWORD WINAPI Loop(void*) {
         StreamWorldPropsForward();   // first: its walk holds a racetrack asked with it
         StreamWorldForward();
         StreamWorldObjectsForward();
+        GunPunchForward();
         autopilot::AirdropProbeTick();
         autopilot::WdEnergyProbeTick();
         autopilot::HectorProbeTick();

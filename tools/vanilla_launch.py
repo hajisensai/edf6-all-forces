@@ -13,7 +13,7 @@ plugin when the game next starts with the mod (restore_saves, before the game re
 One at a time, across processes (exclusive: a named mutex per save folder, released by Windows when its holder dies): a
 second 原版启动 while one runs, the installer's restore and the plugin's restore_saves are refused, never interleaved.
 
-Stdlib and pylib/modfiles only: frozen into the slim generator (tests/slim_generator_test.py).
+Stdlib and pylib/modfiles, processes only: frozen into the slim generator (tests/slim_generator_test.py).
 """
 from __future__ import annotations
 
@@ -24,12 +24,12 @@ import hashlib
 import os
 import re
 import shutil
-import subprocess
 import sys
 import threading
 import time
 
 import modfiles
+import processes
 import save_backup
 from i18n import tr
 
@@ -377,14 +377,7 @@ def restore_saves() -> int:
 
 
 def game_pids() -> set[int]:
-    r = subprocess.run(['tasklist', '/FI', f'IMAGENAME eq {modfiles.PROCESS}', '/FO', 'CSV', '/NH'],
-                       capture_output=True, text=True, errors='replace')
-    pids = set()
-    for line in r.stdout.splitlines():
-        cells = [c.strip('"') for c in line.split('","')]
-        if len(cells) > 1 and cells[0].lower() == modfiles.PROCESS.lower() and cells[1].isdigit():
-            pids.add(int(cells[1]))
-    return pids
+    return set(processes.pids_of(modfiles.PROCESS, processes.processes()))
 
 
 def _start() -> set[int]:

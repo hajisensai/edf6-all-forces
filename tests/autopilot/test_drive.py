@@ -6,7 +6,6 @@ import builtins
 import sys
 import importlib.util
 from pathlib import Path
-import subprocess
 import tempfile
 import unittest
 from contextlib import contextmanager, redirect_stdout
@@ -382,7 +381,7 @@ class DriverTest(unittest.TestCase):
             self.assertEqual(smokecap_run.options(['range:1', '--audible']), ('range:1', 480, [], True))
         root = Path(__file__).resolve().parents[2]
         for name, calls in (('tests/autopilot/live.py', 1), ('tests/autopilot/smokecap_run.py', 1),
-                            ('tests/autopilot/building_scenario.py', 1), ('tools/combined_bench.py', 1),
+                            ('tests/autopilot/building_scenario.py', 1), ('tests/autopilot/gunpunch_run.py', 1), ('tools/combined_bench.py', 1),
                             ('tools/perfrun.py', 2)):
             tree = ast.parse((root / name).read_text(encoding='utf-8'))
             runs = [c for c in ast.walk(tree) if isinstance(c, ast.Call) and ast.unparse(c.func) == 'drive.run']
@@ -897,8 +896,8 @@ class DriverTest(unittest.TestCase):
 
     def test_process_query_failure_is_not_game_closed(self):
         self.pid_patch.stop()
-        with patch.object(drive.subprocess, 'run', side_effect=subprocess.CalledProcessError(1, 'tasklist')):
-            with self.assertRaises(subprocess.CalledProcessError):
+        with patch.object(drive.gamelaunch, 'processes', side_effect=OSError(5, 'CreateToolhelp32Snapshot')):
+            with self.assertRaises(OSError):
                 drive.install(self.game)
         self.assertEqual(list(self.plugins.iterdir()), [])
 

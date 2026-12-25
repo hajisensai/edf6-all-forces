@@ -20,7 +20,6 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import time
 from typing import Callable, Iterator
 
@@ -35,7 +34,6 @@ PLUGIN_REL = os.path.join('Plugins', 'EDF6VehicleCrew.dll')
 STEAM_URL = 'steam://rungameid/2291060'
 START_TIMEOUT = 120.0
 POLL_INTERVAL = 1.5
-CREATE_NO_WINDOW = 0x08000000
 
 
 def _paths(game: str) -> tuple[str, str, str, str, str]:
@@ -52,16 +50,7 @@ def edf6_running() -> bool:
     """True when EDF6.exe is currently running on Windows."""
     if os.name != 'nt':
         return False
-    try:
-        out = subprocess.check_output(
-            ['tasklist', '/FI', 'IMAGENAME eq EDF6.exe', '/NH'],
-            stderr=subprocess.DEVNULL,
-            creationflags=CREATE_NO_WINDOW,
-            timeout=5,
-        ).decode('utf-8', 'replace')
-        return 'edf6.exe' in out.lower()
-    except (OSError, subprocess.SubprocessError):
-        return False
+    return modfiles.game_running()
 
 
 def is_mounted(game: str) -> bool:
@@ -297,16 +286,19 @@ def launch_and_wait(
             start_fn()
         else:
             os.startfile(STEAM_URL)  # type: ignore[attr-defined]
+        # Vanilla's files go back only on a clear "not running": a question that failed (None) is asked again.
+        def running() -> bool | None:
+            try:
+                return running_fn()
+            except OSError:
+                return None
+
         deadline = time.monotonic() + start_timeout
-        appeared = False
-        while time.monotonic() < deadline:
-            if running_fn():
-                appeared = True
-                break
+        while not (now := running()):
+            if now is False and time.monotonic() >= deadline:
+                return
             time.sleep(poll_interval)
-        if not appeared:
-            return
         report('running')
-        while running_fn():
+        while running() is not False:
             time.sleep(poll_interval)
         report('restoring')

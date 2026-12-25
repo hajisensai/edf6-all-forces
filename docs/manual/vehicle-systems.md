@@ -63,6 +63,15 @@
 - **旧版安装**：撞击装药 2 / 4 / 12 米是这次新增的，要重新运行安装器选「安装」才有；没有时用已装的里最接近的（日志 `JET impact ... a 8 m charge instead`）。
 - **待游戏内确认**：部件框的大小是否合适（敌人身体比锁定点大多少，`Debug=1` 时日志 `RAM ... missed` 记下擦过时离得多近）、巴尔加自己的每帧钩子和 Proteus 的输入钩子、各类车读到的质量（日志 `RAM v=... t (the game's body mass)`）。
 
+## 开火打击感（样板：GDF-005、BMPT、布莱克）
+
+炮口火、热扭曲、炮管后坐、画面抖动和机炮声都按炮的等效口径（弹重和初速算出）连续变大，设计与实测见 `docs/plans/feature-gun-punch.md`。其他载具暂时不变。
+
+- `GunShake`（默认 1.0，0 关，最大 2）：开火时的画面抖动。只抖自己坐的载具，附近友军开大炮时轻微带一下；不影响准星和弹道。
+- `GunBarrelRecoil`（默认 1）：炮管逐发后坐再复位。GDF-005 要装新模型才有。
+- `GunPunchFx`（默认 1）：炮口火球、火舌、火星和冲击热扭曲；热扭曲还受 `GpuFxHeatHaze` 控制。自己瞄准时火光会压低。
+- 全部是本机画面和声音，不发送联机数据。
+
 ## 载具音效
 
 （`src/vehsound.cpp` 决定、`src/vsynth.h` 合成、`src/jetaudio.cpp` 播放，ini `VehicleSound` / `VehicleEngineVolume` / `VehicleTurretVolume` / `VehicleReloadVolume` / `VehicleGunVolume` / `VehicleMgVolume` / `VehicleMissileVolume`，逆向笔记 `docs/re/sound-re.md` §9；2026-10-06 用户：「加点或者修改下音效：引擎声和炮塔旋转的声音，还有炮弹装填和退壳的声音，炮声换得更有力一些」，随后「载具音效 类似的你都可以改」）：地面载具（玩家和 NPC 的都算）的下面几种声音由插件自己播放、替换原版的同类声音，和喷气机引擎声一样按镜头位置分声道、远处变小变闷、开过时有多普勒变调，跟随游戏的主音量 × 效果音量，暂停时静音：

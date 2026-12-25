@@ -1231,6 +1231,81 @@ float4 PsHeat(HeatV i) : SV_Target0 {
     float2 px = clamp(i.pos.xy + n * amp * ViewPort.zw, ViewPort.xy, ViewPort.xy + ViewPort.zw - 1.0);
     return SceneColor.Load(int3(int2(px), 0));
 }
+
+// A gun's blast on the air (gpufx_shot.h Prim): a ring running out from the muzzle that pushes what is behind it
+// outwards, and a puff of hot air that stirs it. A card a primitive bounds the pixels; each pixel sums every primitive's
+// push (the same sum under every card: no seam where two overlap), m at the primitive's distance turned into pixels, and
+// reads the scene's copy there. Nothing where the scene stands in front, never the other view's pixels, and never a
+// near object dragged over the far scene.
+struct ShockPrim { float4 a; float4 b; };
+StructuredBuffer<ShockPrim> Shocks : register(t18);
+float ShockReach(ShockPrim s) { return max(s.b.y > 0.0 ? s.a.w + s.b.x : 0.0, s.b.w > 0.0 ? s.b.z : 0.0); }
+struct ShockV { float4 pos : SV_Position; float3 vpos : TEXCOORD0; };
+ShockV ShockVs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
+    ShockPrim s = Shocks[iid];
+    float3 c = mul(float4(s.a.xyz, 1.0), View).xyz;
+    float reach = ShockReach(s);
+    float2 corner = float2((vid & 1u) ? 1.0 : -1.0, (vid & 2u) ? -1.0 : 1.0);
+    float zs = Proj._34 < 0.0 ? -1.0 : 1.0;
+    ShockV o;
+    o.vpos = 0.0;
+    if (c.z * zs + reach <= 0.0) {
+        o.pos = float4(0.0, 0.0, 0.5, 1.0);   // wholly behind
+    } else if (c.z * zs < reach * 2.0) {
+        o.pos = float4(corner, 0.5, 1.0);     // round the camera or nearly: no card bounds it
+        o.vpos = float3(corner.x / Proj._11, corner.y / Proj._22, zs);
+    } else {
+        o.vpos = float3(c.xy + corner * reach * 1.2 * length(c) / (c.z * zs), c.z);
+        o.pos = mul(float4(o.vpos, 1.0), Proj);
+    }
+    return o;
+}
+float4 ShockScene(float2 px) {   // between the four texels
+    float2 lo = ViewPort.xy, hi = ViewPort.xy + ViewPort.zw - 1.0;
+    float2 p = clamp(px - 0.5, lo, hi), f = frac(p);
+    int2 i = int2(p), j = int2(min(p + 1.0, hi));
+    return lerp(lerp(SceneColor.Load(int3(i, 0)), SceneColor.Load(int3(j.x, i.y, 0)), f.x),
+                lerp(SceneColor.Load(int3(i.x, j.y, 0)), SceneColor.Load(int3(j, 0)), f.x), f.y);
+}
+float4 PsShock(ShockV v) : SV_Target0 {
+    float3 r = normalize(v.vpos);
+    float scene = SceneDistance(v.pos.xy);
+    float2 push = 0.0;
+    float front = 1e9;   // (the loop: gpufx_shot.h kMostSeen)
+    for (uint k = 0; k < 16u; ++k) {
+        ShockPrim s = Shocks[k];
+        if (!(s.b.y > 0.0) && !(s.b.w > 0.0)) break;
+        float3 c = mul(float4(s.a.xyz, 1.0), View).xyz;
+        float reach = ShockReach(s);
+        float t = max(dot(c, r), 0.0);
+        float3 q = t * r - c;
+        float d = length(q);
+        if (!(d < reach)) continue;
+        float plane = max(t * abs(r.z), 0.5);
+        float open = saturate((scene - plane) / (0.5 * reach) - 0.1);   // only what lies behind it: the gun's own barrel stays straight
+        if (!(open > 0.0)) continue;
+        float2 m = 0.0;
+        if (s.b.y > 0.0) {
+            float x = (d - s.a.w) / max(s.b.x, 0.01);
+            float w = saturate(1.0 - x * x);
+            m -= q.xy / max(d, 0.01) * s.b.y * w * w;
+        }
+        if (s.b.w > 0.0) {
+            float w = saturate(1.0 - d / s.b.z);
+            float tt = HeatTime.x;
+            float2 n = q.xy * (9.0 / s.b.z) - float2(0.0, tt * 5.0);
+            m += float2(sin(n.x * 1.7 + sin(n.y * 2.3 + tt * 7.0)), cos(n.y * 1.9 + sin(n.x * 1.3 - tt * 5.3))) * s.b.w * w * (2.0 - w);
+        }
+        push += m * open * float2(Proj._11 * ViewPort.z, -Proj._22 * ViewPort.w) * (0.5 / plane);
+        front = min(front, plane + 0.05 * reach);
+    }
+    float len = length(push), most = 0.045 * ViewPort.w;   // a muzzle in the gunner's face: ~49 px at 1080p at most
+    if (!(len > 0.25)) discard;
+    push *= min(1.0, most / len);
+    float2 px = clamp(v.pos.xy + push, ViewPort.xy + 0.5, ViewPort.xy + ViewPort.zw - 0.5);
+    if (SceneDistance(px) < front) discard;
+    return ShockScene(px);
+}
 )hlsl";
 
 using CompileFunction=HRESULT(WINAPI*)(LPCVOID,SIZE_T,LPCSTR,const D3D_SHADER_MACRO*,ID3DInclude*,LPCSTR,LPCSTR,UINT,UINT,
@@ -1362,6 +1437,10 @@ struct Renderer::Impl final {
     ComPtr<ID3D11PixelShader> heatPs;
     ComPtr<ID3D11Buffer> heatBuffer;
     ComPtr<ID3D11ShaderResourceView> heatView;
+    ComPtr<ID3D11VertexShader> shockVs;
+    ComPtr<ID3D11PixelShader> shockPs;
+    ComPtr<ID3D11Buffer> shockBuffer;
+    ComPtr<ID3D11ShaderResourceView> shockView;
     ComPtr<ID3D11PixelShader> shapePs;
     ComPtr<ID3D11Buffer> shapeBuffer,shapeCb;
     ComPtr<ID3D11ShaderResourceView> shapeView;
@@ -1515,6 +1594,14 @@ struct Renderer::Impl final {
             hv.Buffer.FirstElement=0;hv.Buffer.NumElements=static_cast<UINT>(heat::kMostHeat);
             if(FAILED(device->CreateBuffer(&hb,nullptr,&heatBuffer)) ||
                FAILED(device->CreateShaderResourceView(heatBuffer.Get(),&hv,&heatView)))return false;
+            ComPtr<ID3DBlob> shockVsCode,shockPsCode;
+            if(!Compile("ShockVs","vs_5_0",shockVsCode) || !Compile("PsShock","ps_5_0",shockPsCode) ||
+               FAILED(device->CreateVertexShader(shockVsCode->GetBufferPointer(),shockVsCode->GetBufferSize(),nullptr,&shockVs)) ||
+               FAILED(device->CreatePixelShader(shockPsCode->GetBufferPointer(),shockPsCode->GetBufferSize(),nullptr,&shockPs)))return false;
+            hb.ByteWidth=static_cast<UINT>(sizeof(shot::Prim))*shot::kMostSeen;hb.StructureByteStride=sizeof(shot::Prim);
+            hv.Buffer.NumElements=static_cast<UINT>(shot::kMostSeen);
+            if(FAILED(device->CreateBuffer(&hb,nullptr,&shockBuffer)) ||
+               FAILED(device->CreateShaderResourceView(shockBuffer.Get(),&hv,&shockView)))return false;
         }
         D3D11_BLEND_DESC b{};
         auto& rt=b.RenderTarget[0];
@@ -2248,14 +2335,19 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
         int n=0;
         for(int i=0;view.heat && i<(std::min)(view.heatCount,heat::kMostSources) && n<heat::kMostHeat;++i)
             if(heat::Visible(view.heat[i],view.view,view.proj))seen[n++]=view.heat[i];
-        if(n>0 && s.PrepareScene(cd,rtvDesc)) {
-            if(SUCCEEDED(context->Map(s.heatBuffer.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map))) {
-                std::memcpy(map.pData,seen,sizeof(heat::Prim)*static_cast<std::size_t>(n));
-                context->Unmap(s.heatBuffer.Get(),0);
+        // One refraction pass over what is drawn so far: `count` cards of `buffer` (its SRV at `slot`), the colour copied.
+        auto refract=[&](ID3D11Buffer* buffer,ID3D11ShaderResourceView* prims,UINT slot,const void* data,std::size_t bytes,
+                         ID3D11VertexShader* vs,ID3D11PixelShader* ps,int count) noexcept {
+            if(count>0 && s.PrepareScene(cd,rtvDesc) && SUCCEEDED(context->Map(buffer,0,D3D11_MAP_WRITE_DISCARD,0,&map))) {
+                std::memcpy(map.pData,data,bytes);
+                context->Unmap(buffer,0);
+                ID3D11ShaderResourceView* none[1]{};
+                context->PSSetShaderResources(16,1,none);
                 context->CopyResource(s.sceneCopy.Get(),color.Get());
-                ID3D11ShaderResourceView* hv[]={s.sceneView.Get(),s.heatView.Get()};
-                context->VSSetShaderResources(16,2,hv);
-                context->PSSetShaderResources(16,2,hv);
+                ID3D11ShaderResourceView* scene=s.sceneView.Get();
+                context->PSSetShaderResources(16,1,&scene);
+                context->VSSetShaderResources(slot,1,&prims);
+                context->PSSetShaderResources(slot,1,&prims);
                 ID3D11ShaderResourceView* depthSrv=s.depthView.Get();
                 context->PSSetShaderResources(2,1,&depthSrv);
                 ID3D11Buffer* frame=s.frameCb.Get();
@@ -2264,14 +2356,24 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                 context->IASetInputLayout(nullptr);
                 context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
                 context->RSSetState(s.raster.Get());
-                context->VSSetShader(s.heatVs.Get(),nullptr,0);
-                context->PSSetShader(s.heatPs.Get(),nullptr,0);
+                context->VSSetShader(vs,nullptr,0);
+                context->PSSetShader(ps,nullptr,0);
                 context->OMSetBlendState(nullptr,nullptr,0xFFFFFFFFu);
                 context->OMSetDepthStencilState(s.noDepth.Get(),0);
-                context->DrawInstanced(4,static_cast<UINT>(n),0,0);
-                st.heatDrawn=n;
+                context->DrawInstanced(4,static_cast<UINT>(count),0,0);
+                return count;
             }
-        }
+            return 0;
+        };
+        st.heatDrawn=refract(s.heatBuffer.Get(),s.heatView.Get(),17,seen,sizeof(heat::Prim)*static_cast<std::size_t>(n),
+                             s.heatVs.Get(),s.heatPs.Get(),n);
+        // The guns' blasts over it (gpufx_shot.h); the whole buffer written: an empty primitive ends the shader's loop.
+        static_assert(shot::kMostSeen==16,"PsShock's loop");
+        shot::Prim bent[shot::kMostSeen]{};
+        int shocks=0;
+        for(int i=0;view.shock && i<(std::min)(view.shockCount,shot::kMostPrims) && shocks<shot::kMostSeen;++i)
+            if(shot::Visible(view.shock[i],view.view,view.proj))bent[shocks++]=view.shock[i];
+        st.shockDrawn=refract(s.shockBuffer.Get(),s.shockView.Get(),18,bent,sizeof(bent),s.shockVs.Get(),s.shockPs.Get(),shocks);
         // Nothing of the native frame stays referenced by the private state.
         context->ClearState();
     }

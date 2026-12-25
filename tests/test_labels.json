@@ -511,6 +511,15 @@
     "tools/terrain_check.py"
    ]
   },
+  "autocannon_sound": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-native",
+    "plugin-sound"
+   ],
+   "scripts": []
+  },
   "autopilot_driver": {
    "labels": [
     "autoturret-tools",
@@ -542,10 +551,16 @@
     "tests/autopilot/_paths_autopilot.py",
     "tests/autopilot/building_scenario.py",
     "tests/autopilot/drive.py",
+    "tests/autopilot/gunpunch_analyze.py",
+    "tests/autopilot/gunpunch_run.py",
+    "tests/autopilot/launch_log.py",
     "tests/autopilot/live.py",
     "tests/autopilot/smokecap_analyze.py",
     "tests/autopilot/smokecap_run.py",
+    "tests/autopilot/streamworld_analyze.py",
+    "tests/autopilot/streamworld_props_analyze.py",
     "tests/autopilot/test_drive.py",
+    "tests/autopilot/world_fit.py",
     "tools/terrain_check.py"
    ]
   },
@@ -5203,6 +5218,14 @@
    ],
    "scripts": []
   },
+  "gpufx_shot": {
+   "labels": [
+    "plugin-hud",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
   "gpufx_sim": {
    "labels": [
     "plugin-hud",
@@ -5356,6 +5379,23 @@
     "tools/terrain_check.py"
    ]
   },
+  "gun_punch": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "gun_shake": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
   "gunner_aim_object_test": {
    "labels": [
     "plugin-native"
@@ -5369,6 +5409,53 @@
     "plugin-native",
     "plugin-net",
     "plugin-support"
+   ],
+   "scripts": []
+  },
+  "gunpunch_analyze": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "guards",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/autopilot/_paths_autopilot.py",
+    "tests/autopilot/drive.py",
+    "tests/autopilot/gunpunch_analyze.py",
+    "tests/autopilot/gunpunch_run.py",
+    "tests/autopilot/launch_log.py",
+    "tests/autopilot/streamworld_analyze.py",
+    "tests/autopilot/streamworld_props_analyze.py",
+    "tests/autopilot/test_gunpunch_analyze.py",
+    "tests/autopilot/world_fit.py",
+    "tools/terrain_check.py"
+   ]
+  },
+  "gunpunch_bench": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
    ],
    "scripts": []
   },

@@ -50,7 +50,8 @@ src/barrage_net_protocol.h	Msg	heading	vector	来袭方向，与原点无关
 src/barrage_plan.h	Round	from,to	moved	barrage.cpp 的钩子平移 shows 里在演的每一发 from、to，巡航与弹出高度加 y；runeblade_beacon.cpp 的 rounds 是同类型的另一份，归该文件
 src/barrage_plan.h	Setup	target	scratch	排弹道用的函数局部输入，算完即弃，结果在 Round
 src/barrage_plan.h	Setup	heading	vector	来袭方向，与原点无关
-src/barrel_recoil.h	Bone	written,base	local	炮管骨骼的局部矩阵（写入值和原值），相对父骨骼
+src/barrel_recoil.cpp	Vehicle	bind	local	两根炮管骨骼的绑定局部矩阵，相对父骨骼
+src/barrel_recoil.h	Bone	written,base,rest	local	炮管骨骼的局部矩阵（写入值、原值和静止值），相对父骨骼
 src/blackhole.cpp	Show	at	moved	黑洞地面目标点（及 core）整场演出都在用，blackhole.cpp 的钩子移 on 的那几场
 src/blackhole.cpp	Show	normal	vector	吸积盘法线，是方向
 src/blackhole_net_protocol.h	Msg	at	net	发送当帧编码、收到当帧抄进 Show；通道是 local，跨搬移由 OriginTag 换算，存下的那份由 blackhole.cpp 钩子移
@@ -355,6 +356,7 @@ src/ground_scorch.h	Field.Grid	x,z,step	scratch	生成贴片时临时取的格�
 src/ground_scorch.h	Field.Cell	h	moved	焦痕格的高度和 x0..z1 由 Field::MoveOrigin 平移并重新分格，ground_scorch_runtime.cpp 钩子调用并立即重出贴片
 src/ground_scorch_runtime.cpp	BlastMark	at,radius	moved	排队的爆点和正在采样的爆点，ground_scorch_runtime.cpp 钩子平移并重建合并格；radius 是长度
 src/ground_scorch_runtime.cpp	Probe	x,z,y	moved	分几帧采样的地面探点，ground_scorch_runtime.cpp 钩子平移前 count 个
+src/gun_shake.cpp	Written	before,shown	frame	渲染记录期间写进相机的矩阵和原值，记录一返回就还原并清掉
 src/gunmuzzle.h	Airframe	centre,half	local	机体坐标里的包围盒
 src/gunmuzzle.h	Motion	vel,spin	vector	速度和角速度
 src/gunsight.h	Ladder	at	frame	每帧由枪口重算的分划点，随 StockHudReadout 发布
@@ -1083,6 +1085,11 @@ src/gpufx/gpufx_shapes.h	GroundCrack	center	moved	ShapeSet::MoveOrigin，由 gpu
 src/gpufx/gpufx_shapes.h	GroundCrack	normal	vector	法线
 src/gpufx/gpufx_shapes.h	RibbonPoint	pos	moved	拖尾带的历史点，ShapeSet::MoveOrigin，由 gpufx_shapes.cpp 的钩子在 setLock 下调
 src/gpufx/gpufx_shockring.h	ShockRingEvent	pos	moved	排队等模拟步的事件，gpufx.cpp 的钩子在 eventLock 下移队列
+src/gpufx/gpufx_shot.h	Prim	a	frame	每步由开火冲击表重建的绘制图元（shockStaging / publishedShock / renderShock）
+src/gpufx/gpufx_shot.h	Prim	b	vector	环与热团的尺寸和偏折量，不是位置
+src/gpufx/gpufx_shot.h	Ring	at	moved	开火冲击表 shockTable，Table::MoveOrigin，由 gpufx.cpp 的钩子在 eventLock 下调
+src/gpufx/gpufx_shot.h	Ring	dir	vector	炮口方向
+src/gpufx/gpufx_shot.h	Puff	at	moved	开火冲击表 shockTable 里的热团，Table::MoveOrigin，由 gpufx.cpp 的钩子在 eventLock 下调
 src/gpufx/gpufx_sim.h	Instance	pos	frame	每次绘制重建的实例
 src/gpufx/gpufx_sim.h	Particle	pos,vel	type	CPU 参考实现的粒子，插件里没有实例，只给离线检查用
 src/gpufx/gpufx_sim.h	Pool	wind_	vector	风速
@@ -1091,6 +1098,12 @@ src/gpufx/gpufx_trail.h	TrailVertex	pos	frame	每次绘制重建的顶点
 src/gpufx/gpufx_trail.h	TrailVertex	front	vector	朝向
 src/gpufx/gpufx_world.h	Puff	pos	scratch	生成云 / 雾团时的临时值，写进粒子记录后由粒子那边移
 src/gpufx/history_transition.h	Frame	origin	moved	上一帧的变换原点，gpufx.cpp 的钩子移
+src/gunpunch_bench.cpp	Bench	at,ahead	mission	开炮打击感对比工具在空测试场里的开发数据，流式地图上不跑
+src/gunpunch_bench.cpp	Other	at	mission	开炮打击感对比工具在空测试场里的开发数据，流式地图上不跑
+src/gunpunch_bench.cpp	Bench	hull	mission	开炮打击感对比工具在空测试场里的开发数据，流式地图上不跑
+src/gunpunch_bench.cpp	Bench	aim	vector	上一帧的俯仰与转向角，只看它停没停
+src/gunpunch_bench.cpp	Bench	eye,look	mission	开炮打击感对比工具在空测试场里的开发数据，流式地图上不跑
+src/gunpunch_bench.cpp	Capture	muzzle	mission	开炮打击感对比工具在空测试场里的开发数据，流式地图上不跑
 autoturret/src/designate.cpp	Pilot	previewAt	moved	预瞄点，designate.cpp 的钩子移（经 EDF6AutoTurret_OriginShiftedV1）
 autoturret/src/designate.cpp	Pilot	lockLast,lockVel	moved	锁定目标的上一位置，designate.cpp 的钩子移；lockVel 是速度，不移
 autoturret/src/designate.cpp	Seen	pos	frame	一次扫描的结果，本帧用完
@@ -1102,3 +1115,5 @@ autoturret/src/turret.h	Enemy	pos	frame	世界锁定点快照，每帧在载具�
 autoturret/src/turret.h	Enemy	origin	frame	世界锁定点快照，每帧在载具输入阶段重取
 autoturret/src/turret.h	Track	last	moved	目标上一帧位置，autoturret/src/plugin.cpp 的钩子移（tracks[].last）
 autoturret/src/turret.h	Track	vel	vector	目标速度
+src/gunpunch_bench.cpp	-	drawn	mission	开炮打击感对比工具在空测试场里的开发数据，流式地图上不跑
+src/vehsound.cpp	Autocannons	mean,firing	frame	GunStep 的局部变量，一帧内累加炮口位置并用完

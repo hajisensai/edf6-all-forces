@@ -522,6 +522,8 @@ void FrameRateCameraCut(const void* camera) noexcept {
     }
 }
 
+float FrameRateAlpha() noexcept { return on ? alphaNow : 1.0f; }
+
 bool FrameRateDrawnEye(const void* camera,float eye[3]) noexcept {
     if(!on || alphaNow>=1.0f || !camera || !eye)return false;
     const Camera* const c=Find(camera);

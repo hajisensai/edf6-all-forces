@@ -53,6 +53,9 @@ struct ShotEvent {
     bool rapid=false;    // a machine gun / autocannon
     bool rail=false;     // electric discharge, no powder smoke
     bool repeat=false;   // within the same gun's smoke holdoff
+    float calibre=0.0f;  // gun_punch.h CalibreOf, mm; > 0: the sample guns' own fire and bend (gpufx_shot.h)
+    float cycle=0.0f;    // the gun's firing interval, s (with calibre)
+    bool aimed=false;    // this machine's player looks through this vehicle's sight or in first person (with calibre)
 };
 
 // One per native call, including nested shots. Temporarily suppress a stock

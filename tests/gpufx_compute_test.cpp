@@ -348,6 +348,100 @@ int main() {
         CHECK(left>20 && right==0);
         vpt.Width=static_cast<float>(kSize);
     }
+    // 5b. The guns' blast rings and hot puffs (gpufx_shot.h) at 1080p, 60 degrees tall, 25 m ahead, over a scene whose
+    // colour is its own pixel's place: what a pixel shows minus where it is, is the bend in pixels.
+    {
+        constexpr UINT kW=1920,kH=1080;
+        ComPtr<ID3D11Texture2D> color,depth,read;ComPtr<ID3D11RenderTargetView> rtv;ComPtr<ID3D11DepthStencilView> dsv;
+        D3D11_TEXTURE2D_DESC d{};d.Width=kW;d.Height=kH;d.MipLevels=d.ArraySize=1;d.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;
+        d.SampleDesc.Count=1;d.Usage=D3D11_USAGE_DEFAULT;d.BindFlags=D3D11_BIND_RENDER_TARGET;
+        CHECK(SUCCEEDED(device->CreateTexture2D(&d,nullptr,&color)) && SUCCEEDED(device->CreateRenderTargetView(color.Get(),nullptr,&rtv)));
+        D3D11_TEXTURE2D_DESC r=d;r.Usage=D3D11_USAGE_STAGING;r.BindFlags=0;r.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        CHECK(SUCCEEDED(device->CreateTexture2D(&r,nullptr,&read)));
+        D3D11_TEXTURE2D_DESC z=d;z.Format=DXGI_FORMAT_R24G8_TYPELESS;z.BindFlags=D3D11_BIND_DEPTH_STENCIL;
+        CHECK(SUCCEEDED(device->CreateTexture2D(&z,nullptr,&depth)));
+        D3D11_DEPTH_STENCIL_VIEW_DESC v{};v.Format=DXGI_FORMAT_D24_UNORM_S8_UINT;v.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;
+        CHECK(SUCCEEDED(device->CreateDepthStencilView(depth.Get(),&v,&dsv)));
+        std::vector<float> place(static_cast<std::size_t>(kW)*kH*4,1.0f);
+        for(UINT y=0;y<kH;++y)for(UINT x=0;x<kW;++x){float* p=&place[(static_cast<std::size_t>(y)*kW+x)*4];p[0]=static_cast<float>(x);p[1]=static_cast<float>(y);}
+        Renderer renderer;
+        ViewParams vp{};
+        Identity(vp.view);Perspective(vp.proj,0.5f,1000.0f);
+        vp.proj[5]=1.7320508f;vp.proj[0]=vp.proj[5]*9.0f/16.0f;
+        D3D11_VIEWPORT vpt{0.0f,0.0f,static_cast<float>(kW),static_cast<float>(kH),0.0f,1.0f};
+        struct Bent { float most=0.0f;int pixels=0,outside=0,drawn=0;float leftmost=1e9f; };
+        // The largest bend, how many pixels over half a pixel, and those of them right of `edge`.
+        auto draw=[&](const shot::Prim* prims,int count,float wall,UINT edge) {
+            Bent b{};Stats st{};
+            vp.shock=prims;vp.shockCount=count;vp.clock=1.3f;
+            context->UpdateSubresource(color.Get(),0,nullptr,place.data(),kW*16,0);
+            const float zv=-wall;
+            context->ClearDepthStencilView(dsv.Get(),D3D11_CLEAR_DEPTH,wall>0.0f ? (zv*vp.proj[10]+vp.proj[14])/(zv*vp.proj[11]) : 1.0f,0);
+            ID3D11RenderTargetView* t=rtv.Get();
+            context->OMSetRenderTargets(1,&t,dsv.Get());
+            context->RSSetViewports(1,&vpt);
+            CHECK(renderer.Draw(context.Get(),depth.Get(),DXGI_FORMAT_D24_UNORM_S8_UINT,vp,nullptr,0,&st));
+            context->CopyResource(read.Get(),color.Get());
+            D3D11_MAPPED_SUBRESOURCE m{};
+            if(SUCCEEDED(context->Map(read.Get(),0,D3D11_MAP_READ,0,&m))) {
+                for(UINT y=0;y<kH;++y) {
+                    const float* row=reinterpret_cast<const float*>(static_cast<const unsigned char*>(m.pData)+static_cast<std::size_t>(y)*m.RowPitch);
+                    for(UINT x=0;x<kW;++x) {
+                        const float dx=row[x*4]-static_cast<float>(x),dy=row[x*4+1]-static_cast<float>(y),l=std::sqrt(dx*dx+dy*dy);
+                        b.most=(std::max)(b.most,l);
+                        if(l>0.0f)b.leftmost=(std::min)(b.leftmost,row[x*4]);
+                        if(l>0.5f){++b.pixels;b.outside+=x>=edge ? 1 : 0;}
+                    }
+                }
+                context->Unmap(read.Get(),0);
+            }
+            b.drawn=st.shockDrawn;
+            return b;
+        };
+        const float eye[3]{},dir[3]{1.0f,0.0f,0.0f},muzzle[3]{0.0f,0.0f,-25.0f};
+        shot::Prim prims[shot::kMostPrims];
+        const float calibres[4]{31.4f,35.2f,115.0f,120.0f};
+        float peak[4]{},before=0.0f;
+        for(int c=0;c<4;++c) {
+            shot::Table table;
+            CHECK(table.Fire(muzzle,dir,calibres[c],1.0f,1000));
+            for(std::uint64_t ms=0;ms<=160;ms+=20)peak[c]=(std::max)(peak[c],draw(prims,table.Build(eye,1000+ms,prims,shot::kMostPrims),0.0f,kW).most);
+            const float left=draw(prims,table.Build(eye,1250,prims,shot::kMostPrims),0.0f,kW).most;
+            shot::Table burst;
+            for(int k=0;k<20;++k)burst.Fire(muzzle,dir,calibres[c],1.0f,1000+static_cast<std::uint64_t>(k)*100);
+            const float hot=draw(prims,burst.Build(eye,2900+200,prims,shot::kMostPrims),0.0f,kW).most;
+            std::printf("shot %.1f mm at 25 m, 1080p: ring %.1f px at most, %.1f px 0.25 s on, %.1f px after 20 shots\n",static_cast<double>(calibres[c]),
+                        static_cast<double>(peak[c]),static_cast<double>(left),static_cast<double>(hot));
+            CHECK(peak[c]>before && left<peak[c]*0.4f && left>0.5f && hot>left && hot<peak[c]);
+            before=peak[c];
+        }
+        CHECK(peak[1]>=6.0f && peak[1]<=10.0f && peak[3]>=15.0f && peak[3]<=25.0f);
+        shot::Table table;
+        table.Fire(muzzle,dir,115.0f,1.0f,1000);
+        int n=table.Build(eye,1040,prims,shot::kMostPrims);
+        CHECK(n==2);
+        const Bent open=draw(prims,n,0.0f,kW),wall=draw(prims,n,10.0f,kW),behindWall=draw(prims,n,60.0f,kW);
+        std::printf("shot 115 mm at 40 ms: %d pixels bent, %d behind a wall at 10 m, %d before one at 60 m\n",open.pixels,wall.pixels,behindWall.pixels);
+        CHECK(open.drawn==2 && open.pixels>5000 && wall.pixels==0 && behindWall.pixels==open.pixels);
+        // split screen: the right half's viewport bends only its own pixels and reads only them
+        vpt.TopLeftX=static_cast<float>(kW/2);vpt.Width=static_cast<float>(kW/2);
+        const Bent half=draw(prims,n,0.0f,kW/2);
+        CHECK(half.pixels>1000 && half.outside==half.pixels && half.leftmost>=static_cast<float>(kW/2));
+        vpt.TopLeftX=0.0f;vpt.Width=static_cast<float>(kW);
+        // behind the camera: culled; the muzzle in the gunner's face: the whole screen, no more than 4.5% of its height
+        const float back[3]{0.0f,0.0f,25.0f},face[3]{0.3f,-0.2f,-1.5f};
+        table.Clear();table.Fire(back,dir,115.0f,1.0f,1000);
+        CHECK(draw(prims,table.Build(eye,1040,prims,shot::kMostPrims),0.0f,kW).drawn==0);
+        table.Clear();table.Fire(face,dir,115.0f,1.0f,1000);
+        const Bent close=draw(prims,table.Build(eye,1040,prims,shot::kMostPrims),0.0f,kW);
+        std::printf("shot 115 mm in the face: %.1f px at most, %d pixels\n",static_cast<double>(close.most),close.pixels);
+        CHECK(close.drawn==2 && close.most<=1080.0f*0.045f+0.6f && close.pixels>100000);
+        // more than a view draws: the nearest kMostSeen
+        table.Clear();
+        for(int k=0;k<shot::kMostRings;++k){const float at[3]{static_cast<float>(k%8)*4.0f-14.0f,static_cast<float>(k/8)*4.0f-6.0f,-40.0f};table.Fire(at,dir,35.0f,1.0f,1000);}
+        n=table.Build(eye,1040,prims,shot::kMostPrims);
+        CHECK(n>shot::kMostSeen && draw(prims,n,0.0f,kW).drawn==shot::kMostSeen);
+    }
     // 6. NaN on the GPU: sources not finite past the gatherers (a NaN bound, a NaN end, an infinite blast) move no
     // particle to NaN, and NaN puffs (written straight into slots) cover nothing: the fill budget's cap holds.
     {

@@ -464,6 +464,7 @@ int NetSpawn(int row,const float* at,wchar_t* noteOut,std::size_t noteSize) noex
 // one way every spawn goes, the debug spawn tool's (Spawn) and the M map's 「摆放」 (PlaceRow). Online an object row goes
 // to every peer (NetSpawn: a native object made here alone would exist on this machine only, the other players' games
 // never seeing it); a support call's row is that call, which has its own online transaction.
+const void* placedVehicle=nullptr;int placedRow=-1;   // TakePlacedVehicle
 int MakeRow(int row,const float* at,const float* heading,const float* look,wchar_t* noteOut,std::size_t noteSize) noexcept {
     if(row<0 || row>=kEntryCount)return kDebugSpawnFailed;
     const Entry& e=kEntries[row];
@@ -520,6 +521,7 @@ int MakeRow(int row,const float* at,const float* heading,const float* look,wchar
     }
     }
     if(made) {
+        if(e.how==How::vehicle){placedVehicle=made;placedRow=row;}
         Say(kDebugSpawnDone,row,nullptr,"%s: spawned %p at (%.1f,%.1f,%.1f) heading (%.2f,%.2f)%s",e.id,made,at[0],at[1],at[2],heading[0],heading[2],
             (e.how==How::enemy || e.category==Category::lab) ? " team enemy" : e.how==How::vehicle ? " team friend, empty" : "");
         return kDebugSpawnDone;
@@ -922,6 +924,11 @@ RowState SpawnRowState(int row) noexcept {
     return StateOf(row);
 }
 
+const void* TakePlacedVehicle(int row) noexcept {
+    const void* const v=row==placedRow ? placedVehicle : nullptr;
+    placedVehicle=nullptr;placedRow=-1;
+    return v;
+}
 int PlaceRow(int row,const float* ground,wchar_t* note,std::size_t size) noexcept {
     if(note && size)note[0]=0;
     if(row<0 || row>=kEntryCount || !ground || !std::isfinite(ground[0]+ground[1]+ground[2]))return kDebugSpawnNoPlace;
