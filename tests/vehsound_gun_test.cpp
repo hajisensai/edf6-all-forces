@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <map>
 #include <string>
+#include <cwchar>
 
 namespace fixture {
 bool primer=false;
@@ -24,6 +25,9 @@ unsigned char* holderList[2]{};   // the seat's weapons: pointers to their holde
 unsigned char stockCue[crew::kCueBytes]{};   // the FireSe's {bank, cue} as the game made it
 std::map<std::string,int> notes;             // Debug's tally: audio::Note's event, a count per call
 std::map<int,int> played;                    // the one-shots played (audio::PlayOnce), by clip
+const wchar_t* file=nullptr;                 // the weapons' SGO; nullptr: none read
+const char* label="CANNON";const char* rtti=".?AVFactory@SolidBullet01Rail@@";float speed=40.0f;   // their round
+int wtPlayed=0;float wtLongest=0.0f;
 int fails=0,checks=0;
 void Check(bool ok,const char* what){++checks;if(!ok){++fails;std::printf("FAIL: %s\n",what);}}
 int Note(const char* n){const auto i=notes.find(n);return i==notes.end() ? 0 : i->second;}
@@ -85,10 +89,11 @@ bool IsPrimerVehicle(const void*) noexcept{return fixture::primer;}
 bool IsPlayerJet(const void*) noexcept{return false;}
 bool IsSub(const void*) noexcept{return false;}
 bool ReadRound(const unsigned char*,RoundModel* out) noexcept{
-    *out=RoundModel{};out->kind=RoundKind::arc;out->label="CANNON";out->rtti=".?AVFactory@SolidBullet01Rail@@";
-    out->speed=40.0f;out->alive=60;
+    *out=RoundModel{};out->kind=RoundKind::arc;out->label=fixture::label;out->rtti=fixture::rtti;
+    out->speed=fixture::speed;out->alive=60;
     return true;
 }
+const wchar_t* WeaponFile(const unsigned char*,std::size_t* length) noexcept{*length=fixture::file ? std::wcslen(fixture::file) : 0;return fixture::file;}
 bool SoundAt(const float* pos,const float*,SoundPlace* out) noexcept{
     float d[3];for(int i=0;i<3;++i)d[i]=pos[i]-fixture::listener[i];
     *out=SoundPlace{};out->distance=std::sqrt(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]);out->left=out->right=0.7f;out->doppler=1.0f;out->front=1.0f;
@@ -105,7 +110,7 @@ void SetLoop(int,const Heard&) noexcept{}
 void CloseLoop(int) noexcept{}
 void PlayOnce(int clip,const Heard& h) noexcept{if(h.gain>0.0f)++fixture::played[clip];}
 bool WtThere(int) noexcept{return true;}
-void PlayWt(int,int,const Heard&) noexcept{}
+void PlayWt(int,int,const Heard& h) noexcept{++fixture::wtPlayed;fixture::wtLongest=std::fmax(fixture::wtLongest,h.play);}
 void Note(const char* event,int layers,float,const Heard&) noexcept{fixture::notes[event]+=layers;}
 }  // namespace crew::audio
 
@@ -178,6 +183,40 @@ int main(){
     // VehicleSound=0: everything given back.
     Reset(100.0f);Step();config.vehicleSound=false;Step();
     Check(!Held(weapon[0]),"VehicleSound=0: the stock FireSe given back");
+
+    // The sample guns (gun_punch.h). The Blacker's APFSDS version, a rail round to the game: the 120 mm's layers.
+    file=L"V_505TANK_CANNON01S.SGO";speed=18.0f;
+    Reset(100.0f);Step();Fire(weapon[0]);Run(181);
+    Check(crew::vehicles[0].gun[0].bore==vmix::Bore::tank && Note("122mm_d25t_ai")>0 && Note("report_rail")==0,
+          "the Blacker's 01S: a powder gun's report, not a rail gun's");
+    // The GDF-005: two barrels every 6 frames, its shells the game's grenades.
+    const auto pair=[&](const wchar_t* name,float distance){
+        file=name;label="GREN";rtti="";speed=17.5f;
+        Reset(distance,2);wtPlayed=0;wtLongest=0.0f;
+        for(auto& w:weapon){edf::Put<std::int32_t>(w,crew::kFireInterval,6);edf::Put<std::int32_t>(w,crew::kWeaponAmmo,100);
+                            edf::Put<float>(w,crew::kWeaponDamage,30.0f);edf::Put<float>(w,crew::kWeaponBlast,3.0f);}
+        Step();
+    };
+    pair(L"EDF6VC_GDF005_L.SGO",20.0f);
+    Check(crew::vehicles[0].guns==2 && crew::vehicles[0].gun[0].bore==vmix::Bore::autocannon && crew::vehicles[0].gun[0].calibre>30.0f,
+          "the GDF-005: autocannons of their calibre");
+    for(int s=0;s<10;++s){Fire(weapon[0]);Fire(weapon[1]);Run(6);}
+    const crew::wtevent::Event round=crew::wtevent::Autocannon(crew::vehicles[0].burstCalibre,0.1f);
+    crew::wtevent::Heard heard[crew::wtevent::kMostLayers];
+    const int layers=crew::wtevent::Hear(round,20.0f,heard);
+    Check(layers>=5 && Note("autocannon_round")==10*layers,"ten salvos of the two barrels: ten reports, not twenty");
+    Check(Played(audio::kClipGrenadeShot)==0 && Played(audio::kClipAutocannon)==0,"...none of the synthesised shots under them");
+    Check(wtLongest>0.0f && wtLongest<0.2f,"...each cut to about the gun's interval");
+    Check(Note("autocannon_tail")==0,"no echo while it fires");
+    Run(60);
+    Check(Note("autocannon_tail")>0 && Note("autocannon_tail")<=3 && crew::vehicles[0].burst.rounds==0,"one echo once it stops");
+    Check(Played(audio::kClipCaseSmall)==10,"a case a report");
+    // Any other gun of the same numbers: as before, a synthesised thump a barrel.
+    pair(L"EDF6VC_GEPARD_L.SGO",20.0f);
+    for(int s=0;s<10;++s){Fire(weapon[0]);Fire(weapon[1]);Run(6);}
+    Run(60);
+    Check(crew::vehicles[0].gun[0].bore==vmix::Bore::grenade && crew::vehicles[0].gun[0].calibre==0.0f &&
+          Played(audio::kClipGrenadeShot)==20 && wtPlayed==0,"a gun outside the sample: twenty thumps as before, no layer");
 
     std::printf("vehsound_gun: %d of %d checks passed\n",checks-fails,checks);
     return fails ? 1 : 0;

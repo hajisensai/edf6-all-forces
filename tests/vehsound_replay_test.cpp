@@ -123,6 +123,11 @@ bool ReadRound(const unsigned char* w,RoundModel* out) noexcept{
     *out=r.m;out->label=replay::StringOf(w,"round.label");out->rtti=replay::StringOf(w,"round.rtti");
     return true;
 }
+const wchar_t* WeaponFile(const unsigned char* w,std::size_t* length) noexcept{
+    const std::string* s=replay::ValueOf(w,"file");
+    *length=s ? s->size()/sizeof(wchar_t) : 0;
+    return *length ? reinterpret_cast<const wchar_t*>(s->data()) : nullptr;
+}
 void Log(const char* fmt,...) noexcept{va_list a;va_start(a,fmt);std::vprintf(fmt,a);va_end(a);std::printf("\n");}
 }  // namespace crew
 namespace crew::audio {

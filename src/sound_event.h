@@ -58,6 +58,7 @@ struct Layer {
     float after;    // s after the shot (its MultiSound's start)
     bool sub;       // a low layer: the LFE channel's alone (surround.h)
     float ratio=1.0f;   // its playback rate (a MultiSound's pitch: 2^(semitones / 12))
+    float play=0.0f;    // s: heard this long, faded out (shot_cut.h); 0: the whole recording
 };
 // Ours: past kHold m the mix is WT's at kHold, falling as 1 / d (6 dB a doubling, the old reports' falloff), the
 // low-pass still the distance's. WT's events end at their spatialiser's maximum distance, 2000 m, their Far and Premaster
@@ -77,7 +78,7 @@ struct Event {
 
 // What a layer is heard as at a distance: its gain (linear), its low-pass and how long after the shot it starts (the
 // sound's travel time is the caller's). Those under kQuietDb are left out.
-struct Heard { int clip; float gain,cutoff,after; bool sub; float ratio=1.0f; };
+struct Heard { int clip; float gain,cutoff,after; bool sub; float ratio=1.0f,play=0.0f; };
 inline int Hear(const Event& e,float distance,Heard* out) noexcept {
     const float d=std::isfinite(distance) && distance>0.0f ? distance : 0.0f;
     const float hold=e.hold>0.0f ? e.hold : kHold;
@@ -87,7 +88,7 @@ inline int Hear(const Event& e,float distance,Heard* out) noexcept {
         const Layer& l=e.layer[i];
         const float db=e.db+At(e.master,mixAt)+l.db+At(l.gain,mixAt)+spread;
         if(db<kQuietDb)continue;
-        out[n++]=Heard{l.clip,std::pow(10.0f,db/20.0f),CutoffAt(l.cutoff,d),l.after,l.sub,l.ratio};
+        out[n++]=Heard{l.clip,std::pow(10.0f,db/20.0f),CutoffAt(l.cutoff,d),l.after,l.sub,l.ratio,l.play};
     }
     return n;
 }
@@ -231,6 +232,52 @@ constexpr Mg kMg42{
 // one (the gatlings' buzz): ours, WT has no gatling.
 constexpr float kFastFrames=4.0f;
 inline const Mg& MgFor(float frames) noexcept { return frames>0.0f && frames<kFastFrames ? kMg42 : kM2; }
+
+// --- The autocannons (20-40 mm; the user, 2026-12-25: 「咱们的没劲」「具体效果大小根据口径定，不要固定大小」) -----------------
+// Ours: WT's project has no autocannon, so one is made between the two it has either side: the M2's 12.7 mm grain and
+// the 75 mm's shot, blended at equal power by where the calibre lies between them in log (kBoreLow .. kBoreHigh), each
+// played at the rate that brings it to this calibre (a longer, wider column of gas rings lower: (its bore / ours)^k).
+// Under both the round's low end (the explosions' rumble, which speaks within 10 ms where the cannons' own bass and sub
+// take 80 and more), in the speakers and on the LFE, heavier and lower with the calibre; the breech's metal after it,
+// near only; and the M2's far grain for the distance. A round is cut to the time the gun gives it (`seconds`, to the
+// next one: autocannon_burst.h), so a burst holds a round's voices and a little more, not a pile of them.
+constexpr float kBoreLow=12.7f,kBoreHigh=75.0f;
+constexpr float kRoundRing=1.3f;       // of the time to the next round: its fade under the next one's crack
+constexpr float kAutocannonDb=-9.0f;   // the GDF-005's two barrels within full scale at 3 m, before the limiter (tools/autocannon_render.cpp)
+constexpr Curve kLowEnd{3,{{0.0f,0.0f},{100.0f,-6.0f},{500.0f,-16.0f}}};
+constexpr Curve kAutoFar{3,{{0.0f,-18.0f},{100.0f,0.0f},{500.0f,-2.0f}}};
+constexpr float kClack=0.03f;          // s: the metal after the shot
+inline float Between(float mm) noexcept {
+    const float t=std::log(mm/kBoreLow)/std::log(kBoreHigh/kBoreLow);
+    return !(t>0.0f) ? 0.0f : t>1.0f ? 1.0f : t;
+}
+inline float Decibels(float gain) noexcept { return gain>1e-4f ? 20.0f*std::log10(gain) : -80.0f; }
+inline float Pitched(float from,float mm,float power) noexcept { return std::pow(from/mm,power); }
+inline Event Autocannon(float mm,float seconds) noexcept {
+    const float t=Between(mm),play=seconds*kRoundRing;
+    const float grain=Decibels(std::cos(1.5707963f*t)),shot=Decibels(std::sin(1.5707963f*t));
+    const float fine=Pitched(kBoreLow,mm,0.3f),big=Pitched(kBoreHigh,mm,0.45f),low=Pitched(kBoreHigh,mm,0.6f);
+    return {6,{
+        {k_m2_close,grain-1.0f,kMgClose,kMgCloseEq,0.0f,false,fine,play},
+        {k_shot_mid,shot-1.0f,kShot,kCannonEq,0.0f,false,big,play},
+        {k_ex_sub,-18.0f+22.0f*t,kLowEnd,kAir,0.0f,false,low*1.25f,play},
+        {k_dull_small,6.0f,kMetalMid,kAir,kClack,false,1.0f/fine,play},
+        {k_m2_far,4.0f,kAutoFar,kMgFarEq,0.0f,false,fine,play},
+        {k_ex_sub,-18.0f+22.0f*t,kSub,kOpen,0.0f,true,low,play},
+    }, kAutocannonDb, kPremaster, kCannonSize, kCannonLeast, kDopplerScale, kHold, "autocannon_round"};
+}
+// The field's echo once a burst stops: the 75 mm's tail and the M2's last round's, brought to the calibre as the round.
+constexpr float kEchoSeconds=1.8f;
+inline Event AutocannonTail(float mm) noexcept {
+    const float t=Between(mm);
+    const float grain=Decibels(std::cos(1.5707963f*t)),shot=Decibels(std::sin(1.5707963f*t));
+    const float fine=Pitched(kBoreLow,mm,0.3f),big=Pitched(kBoreHigh,mm,0.45f);
+    return {3,{
+        {k_tail_mid,shot-2.0f,kOpen,kAir,0.0f,false,big,kEchoSeconds},
+        {k_m2_last_close,grain-12.0f,kMgClose,kMgCloseEq,0.0f,false,fine,kEchoSeconds},
+        {k_m2_last_far,grain-6.0f,kOpen,kMgFarEq,0.0f,false,fine,kEchoSeconds},
+    }, kAutocannonDb, kPremaster, kCannonSize, kCannonLeast, kDopplerScale, kHold, "autocannon_tail"};
+}
 
 // --- The explosions (explosion_ground_20_37, explosion_ground, art_explosion_ground, bomb_explosion_ground) -----------
 // A round's explosion by its blast radius (BlastTier): a small one's (under 3 m: the autocannons' and the explosive

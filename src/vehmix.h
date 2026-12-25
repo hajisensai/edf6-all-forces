@@ -123,6 +123,10 @@ inline float BurstRatio(float frames,float madeRate) noexcept {
     const float r=frames>0.5f ? 60.0f/frames/madeRate : kBurstRatioHi;
     return r<kBurstRatioLo ? kBurstRatioLo : r>kBurstRatioHi ? kBurstRatioHi : r;
 }
+// The sample guns (gun_punch.h) whose round's class tells them wrong: the GDF-005's 35 mm shells are the game's grenades
+// (read as a launcher's thump), the Blacker's APFSDS versions (V_505TANK_CANNON01S / 02S) its rail rounds (read as a
+// rail gun's discharge), and both are powder guns.
+inline Bore PowderBore(Bore b) noexcept { return b==Bore::grenade ? Bore::autocannon : b==Bore::rail ? Bore::tank : b; }
 inline bool Firing(float sinceRound,float frames) noexcept { return sinceRound<=(frames>1.0f ? frames : 1.0f)+kBurstHold; }
 // The report's mix at `d` m: near (the crack and the punch) within kGunNear, far (the rumble) from kGunFar, the two
 // faded across in log distance; heard at full within kGunRef, ref / d beyond; it arrives d / kSoundSpeed s late.

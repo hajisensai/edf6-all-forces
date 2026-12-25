@@ -6,12 +6,14 @@
 // the rounds' 6 dB down, the fast guns the MG42's grains. The explosions: their tiers by blast radius, the near layers
 // near and the far ones far, the rumble alone to the LFE, no Doppler, a bomb carrying farthest; the voice budgets.
 // The flybys: the calibres, the crack only supersonic, the chances, the 120 m limit; the closest point; where a round
-// lands; the incoming whistle by where it lands.
+// lands; the incoming whistle by where it lands. The autocannons: between the M2 and the 75 mm by their calibre with no
+// step, their low end heavier and lower the bigger, each round cut to its time, the echo's layers and its length.
 //
 //   cmake --build build --target sound_event_check && build\sound_event_check.exe
 #include "../src/sound_event.h"
 #include <cmath>
 #include <cstdio>
+#include <initializer_list>
 #include <cstring>
 
 namespace {
@@ -111,6 +113,45 @@ void Machine() {
     Check(n==2,"20 m from an M2: its close and far grains");
     n=Hear(kM2.round,600.0f,h);
     Check(n==1 && h[0].clip==crew::wt::k_m2_far,"600 m off: the far grain alone");
+}
+
+void Autocannons() {
+    namespace w=crew::wt;
+    bool clips=true,subs=true,cut=true,smooth=true,heavier=true,lower=true,finite=true;
+    const auto of=[](const Event& e,int clip,bool sub)->const Layer& {
+        for(int i=0;i<e.layers;++i)if(e.layer[i].clip==clip && e.layer[i].sub==sub)return e.layer[i];
+        return e.layer[0];
+    };
+    for(float mm=20.0f;mm<=40.0f;mm+=0.25f) {
+        const Event e=Autocannon(mm,0.1f),up=Autocannon(mm+0.25f,0.1f),tail=AutocannonTail(mm);
+        int lows=0;
+        for(const Event* v:{&e,&tail})for(int i=0;i<v->layers;++i) {
+            const Layer& l=v->layer[i];
+            clips=clips && l.clip>=0 && l.clip<w::kCount && w::kVariants[l.clip]>0;
+            finite=finite && std::isfinite(l.db) && l.ratio>0.4f && l.ratio<4.0f;
+            lows+=l.sub;
+        }
+        for(int i=0;i<e.layers;++i) {
+            cut=cut && Near(e.layer[i].play,0.1f*kRoundRing);
+            smooth=smooth && std::fabs(e.layer[i].db-up.layer[i].db)<0.3f && std::fabs(e.layer[i].ratio/up.layer[i].ratio-1.0f)<0.01f;
+        }
+        subs=subs && lows==1 && of(e,w::k_ex_sub,true).sub;
+        for(const bool sub:{false,true})heavier=heavier && of(up,w::k_ex_sub,sub).db>of(e,w::k_ex_sub,sub).db;
+        for(const int c:{w::k_m2_close,w::k_shot_mid,w::k_m2_far,w::k_ex_sub})lower=lower && of(up,c,false).ratio<of(e,c,false).ratio;
+    }
+    Check(clips && finite,"20-40 mm: every layer a recording group, its level and rate finite");
+    Check(subs,"...one low layer to the LFE");
+    Check(cut,"...every layer cut to the round's time");
+    Check(smooth,"...no step anywhere between two calibres a quarter mm apart");
+    Check(heavier && lower,"...the bigger the heavier its low end and the lower its pitch");
+    Heard h[kMostLayers];
+    int n=Hear(Autocannon(35.0f,0.1f),10.0f,h);
+    Check(Has(h,n,w::k_m2_close) && Has(h,n,w::k_shot_mid) && Has(h,n,w::k_ex_sub) && Has(h,n,w::k_dull_small),"10 m off: crack, shot, low end and metal");
+    n=Hear(Autocannon(35.0f,0.1f),400.0f,h);
+    Check(Has(h,n,w::k_m2_far) && !Has(h,n,w::k_m2_close) && !Has(h,n,w::k_dull_small),"400 m off: the far grain, the near ones and the metal gone");
+    for(int i=0;i<kM2.round.layers;++i)cut=cut && kM2.round.layer[i].play==0.0f;
+    for(int i=0;i<kTank.layers;++i)cut=cut && kTank.layer[i].play==0.0f;
+    Check(cut,"the other guns' recordings played whole");
 }
 
 void Blasts() {
@@ -284,6 +325,7 @@ int main() {
     Layers();
     Distances();
     Machine();
+    Autocannons();
     Rotations();
     Blasts();
     Flybys();
