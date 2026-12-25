@@ -1,4 +1,4 @@
-// The blast wave's physics (blast_wave.cpp; docs/plan-2026-12-16-explosion-model.md §1 §2 §7): what a stock explosion of
+// The blast wave's physics (blast_wave.cpp; docs/plans/plan-2026-12-16-explosion-model.md §1 §2 §7): what a stock explosion of
 // radius R0 is as a real charge, the free-field shock at a range (peak overpressure, impulse, duration, arrival), its
 // modified Friedlander waveform, the wind behind it (Rankine-Hugoniot), the damage it deals by the pressure-impulse (P-I)
 // criterion calibrated on the stock damage, and the push a body of a mass, a projected area and a drag coefficient takes
@@ -176,7 +176,7 @@ struct PropagationSample {
 };
 // Phase 1's shadow: a target the straight line from the centre does not reach (terrain, a building) takes this part of
 // the free-field pressure and impulse, a little later (diffraction round an edge: a loss of about 10 dB and a longer
-// path; L: a placeholder until phase 2's fast-marching diffraction, docs/plan-2026-12-16-explosion-model.md §3.2).
+// path; L: a placeholder until phase 2's fast-marching diffraction, docs/plans/plan-2026-12-16-explosion-model.md §3.2).
 constexpr float kShadowScale=0.3f;
 constexpr float kShadowDelay=1.15f;
 
@@ -280,7 +280,7 @@ inline double ReflectedPressure(double ps) noexcept {
 enum class PushClass : std::uint8_t { human, insect, vehicle, body };
 struct Body { float kg=0,area=0,cd=1,depth=0; PushClass push=PushClass::body; };
 // The most velocity one burst may give a body (m/s, every wave and every frame of it together), by its kind: the
-// order of the stock throw (docs/explosion-re.md §2.3), so a bad sample (a reflection piled up in a corner, a body read
+// order of the stock throw (docs/re/explosion-re.md §2.3), so a bad sample (a reflection piled up in a corner, a body read
 // far too light) never flings a target off the map. Tuning constants, not physics (as kDamageMostRatio):
 //  - a man: the stock HumanBase slot 18 throws the downed body at 8 ln(R) whatever its distance: 27 m/s for a common
 //    large blast (R 30 m; 18 at R 10, 31 at R 50).
@@ -339,7 +339,7 @@ inline double PushImpulse(const Wave& w,const Body& b,double t0,double t1) noexc
     return b.area*(integrate(a,split)+integrate(split,e));
 }
 
-// The bodies the game keeps no mass or size for (docs/plan-2026-12-16-explosion-model.md §2 「家族 → 质量/投影面积/Cd」).
+// The bodies the game keeps no mass or size for (docs/plans/plan-2026-12-16-explosion-model.md §2 「家族 → 质量/投影面积/Cd」).
 // The giant insects are sized by their collision sphere (the cling controller's radius r, from their SGO): their mass is
 // chitin-and-tissue density (about 1100 kg/m^3, insect bodies are slightly denser than water) times the part of that
 // sphere the body fills, their area the part of the sphere's disc the silhouette covers. The fill parts follow each

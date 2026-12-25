@@ -1,4 +1,4 @@
-"""A vehicle gun mount's body recoil, and making a mission vehicle's mounts the player's (docs/recoil-re.md).
+"""A vehicle gun mount's body recoil, and making a mission vehicle's mounts the player's (docs/re/recoil-re.md).
 
 Every gun mount in a vehicle setup is [weapon SGO, recoil, turret parameters, ...]; `recoil` is the BodyRecoil (or,
 tagged, ['BodyRecoil' / 'AimRecoil', [...]]) spec [push, kick]. A call carries the setup the player's vehicle gets

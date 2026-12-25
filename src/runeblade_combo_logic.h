@@ -1,4 +1,4 @@
-// The Rune Blade's melee combo state machine (docs/newclass-re/runeblade-plan.md §1.2), pure (tests/runeblade_test.cpp).
+// The Rune Blade's melee combo state machine (docs/re/newclass/runeblade-plan.md §1.2), pure (tests/runeblade_test.cpp).
 // RB-CORE owns the machine and one state a soldier (runeblade_combo.h); a melee weapon (RB-MELEE) describes itself with a
 // Spec and feeds each frame's input, and does what the Output says (its animation, its damage round). Frames are game
 // frames (60 a second).

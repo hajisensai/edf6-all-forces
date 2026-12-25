@@ -1,4 +1,4 @@
-// The Proteus rework (README 普罗透斯, docs/proteus-re.md; ini Proteus*; the user, 2026-10-06: "重构普罗透斯：行走时是快速
+// The Proteus rework (docs/manual 普罗透斯, docs/re/proteus-re.md; ini Proteus*; the user, 2026-10-06: "重构普罗透斯：行走时是快速
 // 转移的指挥平台，架设后变成能保护周围友军的火力据点。座位：两。"; 2026-10-09: "护盾用原版的护盾样式" "完全重做"). The Proteus is the
 // stock VehicleBigBegaruta (vtable 0x17DEC40: V614_PROTEUS_MK2*, VEHICLE407_BIGBEGARUTA*) on its stock model and weapons:
 // the class alone is not the Proteus, a plugin unit built on it (the X-Morph heavy mech, pylib/xm_walker.py) is told
@@ -61,13 +61,13 @@ constexpr unsigned kVtBig=0x17DEC40;
 // 16 characters: this is 16). A VehicleBigBegaruta whose model has it is that walker, not the Proteus.
 constexpr wchar_t kWalkerMarker[]=L"edf6vc_xm_walker";
 static_assert(sizeof(kWalkerMarker)/sizeof(kWalkerMarker[0])==17,"16 characters: BoneRecord506 compares 16");
-// The legs (vehicle; docs/proteus-re.md §2).
+// The legs (vehicle; docs/re/proteus-re.md §2).
 constexpr std::size_t kMove=0x1950,kTurnNow=0x1974,kWalk=0x1978,kWalkEase=0x197C,kTurn=0x1980;
 constexpr std::size_t kCtrl=0x1720,kJump=kCtrl+0x290,kStepNormal=kCtrl+0xD4;
 constexpr float kFootRadius=5.0f;   // m: begaruta_rigid_body[1] of every VehicleBigBegaruta SGO (the capsule's, 0x63FE86)
 constexpr std::size_t kSeatClassMask=0x30,kSeatPad=0x2B0,kSeatButtons=0x2E8,kSeatFire=0x2E4,kSeatFire2=0x2E0;
 constexpr float kTriggerOn=0.8f;
-// A weapon (docs/proteus-re.md §5): the trigger latch and its held copy, the shot countdown, its rate, the cone's scale.
+// A weapon (docs/re/proteus-re.md §5): the trigger latch and its held copy, the shot countdown, its rate, the cone's scale.
 constexpr std::size_t kPull=0x139,kHeld=0x13A,kRate=0xE10,kSpread=0xE14;
 constexpr unsigned kPullFn=0x62C000;
 constexpr unsigned kAxisApply=0x5FC280;

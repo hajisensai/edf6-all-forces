@@ -1,4 +1,4 @@
-// The explosion model's own effects (blast_effects.cpp; docs/plan-2026-12-16-explosion-model.md §5 §6), the pure half:
+// The explosion model's own effects (blast_effects.cpp; docs/plans/plan-2026-12-16-explosion-model.md §5 §6), the pure half:
 // each event is a few puffs of one of the existing blast layers (gpufx_layers.h) at a place, a velocity and a size the
 // model's physics gave (a block of ejecta on its ballistic arc, a clod of the dirt column, the fireball at its radius,
 // the thermal's cap and stem as it rises, the dust the inflow drags along the ground), so what is seen is as big and as

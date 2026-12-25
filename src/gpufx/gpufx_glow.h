@@ -1,9 +1,9 @@
 // The rounds that glow: any ammo whose SGO declares a glow gets an additive halo drawn at its head each frame by our
 // renderer (gpufx.cpp WalkGlows -> WorldEnd, Kind::glow), the round's own model and its stock trail untouched.
-// The pure half, kept apart from the game so it can be checked off it (tests/gpufx_glow_test.cpp); docs/round-glow.md.
+// The pure half, kept apart from the game so it can be checked off it (tests/gpufx_glow_test.cpp); docs/notes/round-glow.md.
 //
 // The declaration: the round's Ammo_CustomParameter (the list every round's bullet core keeps a copy of, core+0xA58,
-// tag word core+0xA68; docs/missile-re.md) gets one more entry at its end, a list
+// tag word core+0xA68; docs/re/missile-re.md) gets one more entry at its end, a list
 //     [kMark, r, g, b, intensity, size(, back)]
 // r g b the halo's colour (linear, 0..1 each, normalised by the largest), intensity its HDR scale (the colour times it,
 // like the stock glowing trails' AmmoColor above 1), size the halo's half width in metres, back (optional, 0 when

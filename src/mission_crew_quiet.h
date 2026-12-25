@@ -1,5 +1,5 @@
 // A mission AI vehicle's real crew keeps quiet while it sits in that vehicle (测试站 #41, the maintainer's choice A,
-// 2026-11-08: docs/feedback-2026-11-08-mission-crew-quiet.md, docs/mission-crew-quiet-re.md). Pure logic, no game, no
+// 2026-11-08: docs/feedback/feedback-2026-11-08-mission-crew-quiet.md, docs/re/mission-crew-quiet-re.md). Pure logic, no game, no
 // Windows: tests/mission_crew_support_test.cpp drives it through mission_crew_support.cpp.
 //  - The soldier's own talk (its random / event lines, the subtitle naming it, a Talk_Add* script pick) is the stock
 //    TalkManager's: 0x5DF050 returns at once when the speaker's GameObject +0x380 bit 18 is clear (0x5DF08C), and the

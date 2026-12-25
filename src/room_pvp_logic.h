@@ -1,4 +1,4 @@
-// The room's PvP setup (docs/plan-2026-10-25-pvp-factions.md §3), the pure side: tests/room_pvp_test.cpp runs it.
+// The room's PvP setup (docs/plans/plan-2026-10-25-pvp-factions.md §3), the pure side: tests/room_pvp_test.cpp runs it.
 //
 // In the room every member says what they want and the host fixes the match before it starts:
 //   - each member publishes their pick (EDF6Coop member attribute EDF6X_PVPSEL: faction, role, unit);

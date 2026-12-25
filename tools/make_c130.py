@@ -1,4 +1,4 @@
-"""The support's gunship and paratroop plane in the model pack's C-130s (docs/feature-support-jet-models.md §6; the
+"""The support's gunship and paratroop plane in the model pack's C-130s (docs/plans/feature-support-jet-models.md §6; the
 maintainer, 2026-11-10: 「没有模型来源的支援机型 直接去网站上拿呗，不用管授权」): built at install from the model folder
 `c130/` (tools/prep_c130.py made it out of FlightGear's C-130 Hercules, GPL v2: its SOURCE.txt) and the player's own
 Root.cpk (only read):

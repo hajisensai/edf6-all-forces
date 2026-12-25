@@ -1,5 +1,5 @@
 // EDF4.1's maps draw their leaves matte (src/edf41leaf.cpp hooks nothing: it reloads one of the game's own programs; checked
-// on the real EDF.dll by tests/edf41_leaf_native_test.cpp). No game state, no Windows. docs/edf41-leaf-shade.md.
+// on the real EDF.dll by tests/edf41_leaf_native_test.cpp). No game state, no Windows. docs/notes/edf41-leaf-shade.md.
 //
 // EDF.dll keeps the map's leaf / particle programs as SGOs in its image, listed by a table of four {name, input elements,
 // count, SGO} (0x178BAA0). map::LeafRenderer's leaves draw with the first, "particle_lighting", its billboards with the

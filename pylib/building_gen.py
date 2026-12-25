@@ -1,4 +1,4 @@
-"""Building footprints -> destructible map objects in extra map packs (docs/streamworld-buildings.md).
+"""Building footprints -> destructible map objects in extra map packs (docs/notes/streamworld-buildings.md).
 
 A footprint (pylib/building_footprints.py: rings in the site frame, heights, roof) becomes
   * a MODEL: walls (one quad per ring edge, a concrete skirt below the ground line for slopes), a roof (flat: the polygon
@@ -14,7 +14,7 @@ Footprints of the same shape (rings quantised in their own rectangle frame, heig
 model inside a pack. Packs are cut by the 1024 m stream blocks (pylib/streamworld.py BLOCK), every pack its own textures
 (they bind inside the RAB that opens) and its own name prefix (a name two packs' indexes have is the first pack's).
 
-Frame (docs/streamworld-data.md §3, the ground's: pylib/hires_format.py SiteGround): EDF x = -east (west), y = up,
+Frame (docs/notes/streamworld-data.md §3, the ground's: pylib/hires_format.py SiteGround): EDF x = -east (west), y = up,
 z = north, of the place's origin (right-handed, y up); yaw degrees counter-clockwise seen from above (from +x towards
 -z), the mapb rotation's right-handed R_y; model local (a, b) (east-like, north-like in the rectangle frame) -> (x, z) =
 (a, -b), so a model unturned in the rectangle frame is turned half round in the world: yaw = angle + 180.
@@ -762,7 +762,7 @@ def durability(p: Placed) -> float:
 
 
 def stable_id(cx: int, cz: int, k: int) -> int:
-    """docs/streamworld-objects-re.md §3.6: FNV-1a 64 of (data version, cx, cz, index in the block), little-endian i32s."""
+    """docs/re/streamworld-objects-re.md §3.6: FNV-1a 64 of (data version, cx, cz, index in the block), little-endian i32s."""
     h = 0xCBF29CE484222325
     for b in struct.pack('<4i', DATA_VERSION, cx, cz, k):
         h = ((h ^ b) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
@@ -883,7 +883,7 @@ def build_pack(name: str, placed: list[Placed], donor_mad: bytes, log=print,  # 
         for s, stem in stems.items():
             # a model is its storey slabs, a template part each: the slab's walls / floor / ceiling (roof on the top), its
             # own collision body and its own `_hk` piece. No LOD: far away the far group stands in (the props runtime,
-            # docs/streamworld-buildings.md "部件"); a LOD on one part would draw the whole building again
+            # docs/notes/streamworld-buildings.md "部件"); a LOD on one part would draw the whole building again
             d = building_hk.pieces(s, stem)
             slabs[stem] = d.ys
             for k, sd in enumerate(building_hk.slab_debris(d, stem)):
@@ -1176,7 +1176,7 @@ def validate(res: Result) -> list[str]:
 
 
 def _validate_far(res: Result, owner: dict[tuple[str, str], str]) -> list[str]:
-    """SWPR v3 far (docs/streamworld-props.md §8.2): every member an object of one block, in one group at most; each
+    """SWPR v3 far (docs/notes/streamworld-props.md §8.2): every member an object of one block, in one group at most; each
     low model its own (no building's stem), its mdb in its pack, no _lod / hkt."""
     problems: list[str] = []
     block_of_id = {o['id']: (blk['cx'], blk['cz']) for blk in res.table['blocks'] for o in blk['objects']}

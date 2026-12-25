@@ -1,4 +1,4 @@
-// The float guns (floatgun.h; docs/gravity-re.md §7, static RE 2026-10-20). What happens, and through what:
+// The float guns (floatgun.h; docs/re/gravity-re.md §7, static RE 2026-10-20). What happens, and through what:
 //  - The mission (FloatGunsMissionStart): the game status' row snapshot (GS+0x15000, written once at the mission's start,
 //    0x70F103) and the mode table's field 1 of that row (0xE1560: the mission's directory, "app:/Mission/EDF5_OLD_SCRIPT/M099"
 //    for EDF5's last); FloatGuns 1 takes that one alone, 2 every mission.
@@ -12,7 +12,7 @@
 //      between shots, spread, frames after a burst) and its SGO (+0x100). A wrecked vehicle leaves nothing: the game keeps
 //      its wreck whole (no turret comes off), and the gravity gun can pick that up.
 //  - The drop: a colonist's gun is put down the game's own way, SetEnabled 0x4A4C80(gun, 0), what the game does when a
-//    colonist's arm is shot off (docs/gravity-re.md §7.2.3, §12 B; static RE 2026-10-20): it hides the gun in the hand on
+//    colonist's arm is shot off (docs/re/gravity-re.md §7.2.3, §12 B; static RE 2026-10-20): it hides the gun in the hand on
 //    every machine, and on the colonist's owner (offline: this machine; online: the host, the colonist's +0x128 bit 0
 //    clear) also counts the gun's drops (+0xCC0), sends them (0x473E10) and makes the drop (0x4A4FC0: the factory 0x49CE80,
 //    HumanoidWeaponBase::Drop, then 0x474F90 registers it in the owner's network state); a guest's copy makes its own on

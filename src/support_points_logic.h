@@ -1,6 +1,6 @@
 // The map's support pt (the user, 2026-10-26: 「所有插件支援改成m里面消耗pt召唤」): pure, no game (tests/support_points_test.cpp
 // drives it offline; support_points.cpp feeds it the game's numbers).
-// Where the pt come from (docs/plan-2026-10-26-map-support-pt.md §1, H: EDF.dll 0x693E8D..0x693F1E): a stock weapon whose
+// Where the pt come from (docs/plans/plan-2026-10-26-map-support-pt.md §1, H: EDF.dll 0x693E8D..0x693F1E): a stock weapon whose
 // ReloadType (+0x208) is 2 (the Air Raider's calls and requests, text "$0pt") is reloaded each frame by its owner's TEAM
 // score: the float at row +0x30 of the team manager's (*(0x20B2978)) row array (+0x38, 0x38 a row) for the owner's team
 // (+0x314, rows 0..6). The weapon keeps the score it last saw (+0xE80; taken when it is made, 0x68FC85 / 0x69823C) and takes

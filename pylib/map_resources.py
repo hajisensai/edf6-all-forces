@@ -1,4 +1,4 @@
-"""What a map's records make the game load, derived from the records themselves (docs/streamworld-re.md §11.6).
+"""What a map's records make the game load, derived from the records themselves (docs/re/streamworld-re.md §11.6).
 
 The user, 2026-12-14: "地图的资源清单弄成自动加载呢，或者全自动写入，不然到时候跨世界不是得崩溃". So no generator keeps a
 hand-written list of the files its records need: this module reads them off the MAC (map.mapb defs, map.mapo parts) by

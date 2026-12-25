@@ -1455,7 +1455,7 @@ int main() {
         teamMarkCount=0;ResetNpcAi();
         Put<void*>(other,kSelfCtrl,nullptr);
     }
-    // The backpack (docs/npc-backpack-re.md; the user, 2026-10-18: 「让npc可以使用背包位武器如突击的手雷，飞翼的短剑等」):
+    // The backpack (docs/re/npc-backpack-re.md; the user, 2026-10-18: 「让npc可以使用背包位武器如突击的手雷，飞翼的短剑等」):
     // production ArmsOf leaves the sub slot's weapon out of the arms it picks, fires and fights at; production Drive throws
     // it at a group in its reach once its look is on the arc, through NpcPackUse, then holds the look, the main trigger and
     // the picks while the throw goes on; it rests between throws; never at a lone small one, never with a friend where it
@@ -1940,7 +1940,7 @@ int main() {
             reinterpret_cast<const void*>(static_cast<std::uintptr_t>(0x5010)),reinterpret_cast<const void*>(static_cast<std::uintptr_t>(0x5020))};
         Expect(watchedTargets==all,"Gather watches every enemy of the frame, once an object");
     }
-    // The parallel Decide (NpcParallelThink, docs/npc-ai-design.md「并行决策与串行提交」): its answers are kept by what
+    // The parallel Decide (NpcParallelThink, docs/notes/npc-ai-design.md「并行决策与串行提交」): its answers are kept by what
     // they are about (the same object and weapon, from within mt::kNear of where the Decide asked), so the behaviour is
     // the same as with every ask made at Drive (off) up to a step's lateness, not bit for bit. The frames go through what
     // turns kept answers stale, unused or late: fire and holds, a hand switched (its arms changed), the walk to a combat

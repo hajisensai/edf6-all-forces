@@ -1,4 +1,4 @@
-// The sample guns' shot (docs/feature-gun-punch.md; src/gun_punch.h's effective calibre, ShotEvent::calibre > 0): the
+// The sample guns' shot (docs/plans/feature-gun-punch.md; src/gun_punch.h's effective calibre, ShotEvent::calibre > 0): the
 // muzzle's fire in the tokusatsu manner and the blast's bend of the air. Pure: tests/gpufx_shot_test.cpp runs it.
 //   - the fire, a few layers of the one Pool: a white-hot core for 3 frames, an orange-red ball that rolls, tongues along
 //     the bore, sparks that fly and fall; a tank gun also a little black smoke and a dust ring where the ground is near;
@@ -179,7 +179,7 @@ constexpr float kPuffBend=0.25f;                 // the puff's bend a shot's hea
 constexpr float kFarPerMetre=1600.0f;            // past bend x this the bend is under ~0.6 px at 1080p: not drawn
 
 // m, at the muzzle's distance: how far the ring moves what is behind it. Calibrated on the WARP device
-// (tests/gpufx_compute_test.cpp section 5b; docs/gpufx-re.md): 1080p, 60 degrees tall, 25 m.
+// (tests/gpufx_compute_test.cpp section 5b; docs/re/gpufx-re.md): 1080p, 60 degrees tall, 25 m.
 inline float Bend(float calibre) noexcept { return 0.19f*std::pow(Ratio(calibre),0.74f); }
 inline float RingRadius(float calibre) noexcept { return 1.7f*std::pow(Ratio(calibre),0.85f); }       // m, at its end: 1.7, 4.7
 inline float RingSeconds(float calibre) noexcept { return 0.15f*std::pow(Ratio(calibre),0.12f); }     // 0.15, 0.17

@@ -702,7 +702,7 @@ bool SubmitRequest(int catalogId,const float* target,wchar_t* note,std::size_t s
         Note(note,size,running ? EDF_TR(L"支援自动握手尚未完成：联机通道已连接，但部署协议未就绪") :
             EDF_TR(L"支援联机通道未就绪：当前参与者或认证直连尚未同步"));return false;
     }
-    // This player's soldier weapons (docs/feature-npc-weapon-tier.md), decided here and carried by the request: the sea
+    // This player's soldier weapons (docs/plans/feature-npc-weapon-tier.md), decided here and carried by the request: the sea
     // rescue's crew too (2026-11-10, offline as online: support_dispatch.cpp RescueHere); none for the test range's rows.
     support_net::RequesterArms arms{};
     const auto catalog=static_cast<std::uint32_t>(catalogId);

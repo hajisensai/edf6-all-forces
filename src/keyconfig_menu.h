@@ -1,5 +1,5 @@
 // The pure part of src/keyconfig.cpp: the plugin's pages 11..16 put into the game's own key config (HUiHQKeyConfig,
-// docs/keyconfig-re.md §7): the sites it patches, the extended page table and the stubs. No Windows, no game:
+// docs/re/keyconfig-re.md §7): the sites it patches, the extended page table and the stubs. No Windows, no game:
 // tests/keyconfig_menu_test.cpp builds every stub and checks its jumps; tests/keyconfig_native_audit.py checks every
 // site against EDF.dll (TimeDateStamp 0x678CCB46).
 //

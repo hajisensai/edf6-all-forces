@@ -1,14 +1,14 @@
-"""A height field under every terrain piece of a map (map redesign task A3, docs/plan-2026-11-29-map-redesign.md).
+"""A height field under every terrain piece of a map (map redesign task A3, docs/plans/plan-2026-11-29-map-redesign.md).
 
-EDF6's ground collision is the terrain mesh itself (docs/map-redesign-re-colerr.md: render = collision), and its
+EDF6's ground collision is the terrain mesh itself (docs/re/map-redesign-re-colerr.md: render = collision), and its
 triangles are two-sided and have no thickness: whatever gets pushed through them keeps falling. The underlay is one
 hknpHeightFieldShape body per terrain piece (pylib/hkheightfield.py), added to the map's own MAD (collision.hkt) at
-install time so that the stock loader builds it like every other map body (docs/map-redesign-re-addbody.md). Its
+install time so that the stock loader builds it like every other map body (docs/re/map-redesign-re-addbody.md). Its
 dispatch type is COMPOSITE, the stock composites' (compressed mesh, compound): the field collides as the surface of its
 quads, CLEAR under the ground. It must not be DISTANCE_FIELD: the game merges a placed model's bodies into one
 hknpCompoundShape at load (0x142C40 -> 0x181420), the compound walks only into COMPOSITE children (0xDC59FB) and hands
 any other child on as a convex leaf, whose face clipping calls the height field's unimplemented
-convertVertexIdsToVertices (0xE30450) and asserts: the crash of 01ee82bb (docs/map-redesign-re-underlay-crash.md).
+convertVertexIdsToVertices (0xE30450) and asserts: the crash of 01ee82bb (docs/re/map-redesign-re-underlay-crash.md).
 `verify` rejects such a shape anywhere in the MAD (`dispatch_problems`).
 
   underlay(mad, lookup) -> mad      the pure entry point (MAD bytes in, MAD bytes out); `build` also returns a Report
@@ -41,9 +41,9 @@ their basements are not seen here. A map with neither (an underground map) gets 
 (tools/make_map_underlay.py says so).
 
 Writing: one body per terrain model named `<model>.<node of the model's ground body>_edf6underlay0` (the map loader
-splits body names at '.', the model part picks the placed object: docs/map-format.md), with the model's ground body
+splits body names at '.', the model part picks the placed object: docs/notes/map-format.md), with the model's ground body
 cinfo as the template: static (motionType / qualityId as the stock ground), materialId of the ground,
-collisionFilterInfo FILTER_INFO (layer 17 in bits 0-4, the 0xD929F0 layout; docs/map-redesign-re-havok.md),
+collisionFilterInfo FILTER_INFO (layer 17 in bits 0-4, the 0xD929F0 layout; docs/re/map-redesign-re-havok.md),
 orientation identity and position 0. Its shape is an hknpCompoundShape of one instance, the field, translated to
 (x0, 0, z0), the grid's first sample in the model space (a height field's own space starts at its first sample): the
 loader merges a model's bodies into one compound and drops every body's own position on the way (0x142C40 calls the
@@ -153,7 +153,7 @@ class MapLookup:
 
     def diggable(self, model: str) -> bool:
         """A ground block is dug only when it is placed once: a model placed twice is one shared ModelResource, so a pit in
-        one placement would be in all of them (docs/map-redesign-re-mdxground.md); and only when its ground bodies are
+        one placement would be in all of them (docs/re/map-redesign-re-mdxground.md); and only when its ground bodies are
         compounds of cells (`build` retiles them; one it cannot, it puts in `refused`): a field lying on the ground
         needs the run time to close the pit's cells in the collision."""
         return self.block_places.get(model, 1) == 1 and model not in self.refused
@@ -1280,7 +1280,7 @@ def build(mad: bytes, lookup: MapLookup, stats: bool = False,
           stop: Callable[[MapLookup], bool] | None = None) -> tuple[bytes | None, Report]:
     """The MAD with an underlay body under every terrain piece, and what was done (`stats`: the gap between the
     surfaces and the field per sample, for --check). A MAD that has underlay bodies already is built again from its
-    stripped self, so an older writer's underlay (the DISTANCE_FIELD one that crashed, docs/map-redesign-re-underlay-
+    stripped self, so an older writer's underlay (the DISTANCE_FIELD one that crashed, docs/re/map-redesign-re-underlay-
     crash.md) is replaced; `already` says the result is the same bytes. `stop` is asked once `lookup.refused` holds
     every block this build refuses (the dug blocks' fields solved, before the others'): True ends the build there,
     (None, the report so far) returned, `lookup` as a whole build leaves it."""

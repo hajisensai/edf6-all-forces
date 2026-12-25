@@ -1,11 +1,11 @@
 // The backpack weapons a support soldier may carry (the user, 2026-10-18: 「让npc可以使用背包位武器如突击的手雷，飞翼的短剑
-// 等」; docs/npc-backpack-re.md). Pure data: src/support_loadout.h (the preset grammar, the variant, the file name),
+// 等」; docs/re/npc-backpack-re.md). Pure data: src/support_loadout.h (the preset grammar, the variant, the file name),
 // src/room_menu.h (the in-game menu), src/npc_backpack.h (when a soldier uses one) and tools/support_loadout.py (the
 // generator; tests/support_loadout_ini_test.py keeps its PACKS equal to this table and, with the game, checks every row
 // against WEAPON/WEAPONTABLE.SGO and the weapon's own SGO).
 //
 // A player's backpack is the class's sub weapon slots (CONFIG.SGO SoldierInit, the player templates' soldier_sub_weapon_slot,
-// docs/loadout-re.md §1.2): the Ranger's slot 2 (Weapon_SlotSupport2, categories 20-23) and the Wing Diver's slot 2
+// docs/re/loadout-re.md §1.2): the Ranger's slot 2 (Weapon_SlotSupport2, categories 20-23) and the Wing Diver's slot 2
 // (PaleSupport2, 110-116) are the weapons its backpack button throws or swings. The table holds the base game's ones whose
 // use an AI can judge from the target alone:
 //   thrown  a ballistic round thrown at a group (Ranger 20 hand grenades, 23 thermite / binary rounds; Wing Diver 110 the

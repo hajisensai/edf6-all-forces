@@ -1,4 +1,4 @@
-// src/step_fresh.h: handoff freshness by the scene step (docs/step-freshness.md). A publisher stamps Now(); a reader takes
+// src/step_fresh.h: handoff freshness by the scene step (docs/notes/step-freshness.md). A publisher stamps Now(); a reader takes
 // the data while the stamp is within `lag` steps. Checked here: a slow frame (a step longer than any old wall window) does
 // not age it, a publisher that stopped does within kEveryStep, the draw-thread lag (kFromDraw), a stamp read ahead of
 // the reader's Now(), "never published", and a new mission making every old stamp stale.

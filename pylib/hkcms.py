@@ -1,5 +1,5 @@
 """hknpCompressedMeshShape (the terrain collision in <map>.MAD) decoded and its vertex heights edited in place.
-Format notes: docs/map-collision.md. Every rule below was checked against all 995 compressed meshes of
+Format notes: docs/notes/map-collision.md. Every rule below was checked against all 995 compressed meshes of
 IG_HEIGEN601.MAD (selftest in tools/make_bigmap.py --check).
 
 Compact layouts used (pylib/hktag.py reads them from TBDY; the offsets are looked up, not hard coded):
@@ -415,7 +415,7 @@ class Transform:
     (0x98F400), and the context's scale becomes parent scale * instance scale (0xDCC013..0xDCC052), applied to the
     child's own vertices: a vertex of the child lands at rot @ (scale * v) + translation in the compound. The flags
     byte: bit 2 (0x04) rotated, bit 1 (0x02) translated; the contact collector skips what its bit does not announce
-    (docs/destruct-format.md, the builder sets them), the AABB / ray queries use the vectors regardless: here the
+    (docs/notes/destruct-format.md, the builder sets them), the AABB / ray queries use the vectors regardless: here the
     geometry is the vectors'."""
     rot: np.ndarray            # (3, 3)
     translation: np.ndarray    # (3,)

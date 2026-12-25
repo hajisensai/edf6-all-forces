@@ -63,7 +63,7 @@ bool Current(const Look& s,const void* v) noexcept {
 // Sazabi already uses middle-click/R3 for its own lock. Rebinding free look to
 // another key/button enables it there without consuming that existing action.
 // On a pad the stock vehicle keeps the buttons its own input tests in that seat (StockPadReads): a Grape with a horn
-// keeps L3 for it in the driver's seat (docs/feedback-2026-11-10-grape-l3.md), as the rotor craft keeps its descend.
+// keeps L3 for it in the driver's seat (docs/feedback/feedback-2026-11-10-grape-l3.md), as the rotor craft keeps its descend.
 bool VehicleLookOffered(const void* vehicle,unsigned seat,bool keys) noexcept {
     const Config& c=Cfg();
     const int binding=keys ? c.freeLookKey : c.freeLookButton;

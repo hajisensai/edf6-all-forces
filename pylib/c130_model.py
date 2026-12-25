@@ -1,4 +1,4 @@
-"""The C-130s (docs/feature-support-jet-models.md §6): the support gunship (an AC-130) and the paratroop plane, each an
+"""The C-130s (docs/plans/feature-support-jet-models.md §6): the support gunship (an AC-130) and the paratroop plane, each an
 archive EDF6VC_C130_<MODEL>.MRAB built at install from the model folder tools/prep_c130.py makes out of FlightGear's
 C-130 (GPL v2; never in the repository) and the player's own Root.cpk.
 

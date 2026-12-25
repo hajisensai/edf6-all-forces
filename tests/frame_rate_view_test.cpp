@@ -1,4 +1,4 @@
-// The frame rate view's state machine (src/frame_rate_view.cpp, docs/unlimited-fps-re.md §4.3) run on heap fixtures laid
+// The frame rate view's state machine (src/frame_rate_view.cpp, docs/re/unlimited-fps-re.md §4.3) run on heap fixtures laid
 // out as the file reads them: the camera (+0x220 world, +0x24 field, +0x360 soldier), the soldier, the vehicle, their
 // models, skeleton instances and pose arrays. The camera step's and the frame end fence's game calls (image+kCameraStep,
 // image+kFence, image+kRecordDraw) land on local stand-ins: `image` is set so that image+rva is the stand-in for the call

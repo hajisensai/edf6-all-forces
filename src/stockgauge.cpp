@@ -1,5 +1,5 @@
 // The stock weapon gauges where our HUD lists the weapons (the user, 2026-10-06: "删掉原版挂载和油料显示。选择挂载等改成
-// 我们自己的hud显示"; ini HideStockGauges), and the fuel tank they showed (docs/hud-re.md §9).
+// 我们自己的hud显示"; ini HideStockGauges), and the fuel tank they showed (docs/re/hud-re.md §9).
 //
 // The stock vehicle gauge is a HUiHudWeapon of its own (layout lyt_HudWeaponGuageVehicle: a pool of 5 "WeaponGuage"
 // panels, each a name, rounds and magazine; the instance's +0xC60 set by its constructor, 0x82DBEF). Its update (vtable
@@ -20,7 +20,7 @@
 // the update casts it) must be in that vehicle: a second local player's gauge is left alone.
 //
 // The armor gauge (the user, 2026-10-09: "上了载具以后，可以把原版的左上角的血条hud隐藏吧，我们已经有自制的hud了";
-// docs/hud-re.md §9.3): HUiHudPowerGuage (vtable 0x17FCC98; the player's armor and the vehicle's durability, top left)
+// docs/re/hud-re.md §9.3): HUiHudPowerGuage (vtable 0x17FCC98; the player's armor and the vehicle's durability, top left)
 // is hidden as one layout while the same cover holds for its player (the HUD of ours lists the vehicle they ride, and
 // draws its durability), by its root node's shown flag: stock_armor_hud.h. Its update (slot 1, 0x827010) is chained and
 // the flag written after it, on its own thread: no draw call skipped, nothing else in the layout touched. The player's

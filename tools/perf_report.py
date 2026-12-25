@@ -12,7 +12,7 @@
 RUN_DIR holds what perfrun left: run.json (scenario, DLL, the windows as wall-clock seconds), cpu.txt (rip_sampler with
 interval 0: each thread's CPU over the clean window, nothing suspended), stacks.txt (rip_sampler stacks), gpu.csv
 (typeperf GPU engines over the clean window) and vehiclecrew.log (the plugin's Debug=1 PERF rows, one per 5 s).
-Addresses are EDF.dll RVAs, as in docs/*-re.md. A report also writes RUN_DIR/metrics.json: the same numbers as data
+Addresses are EDF.dll RVAs, as in docs/re/. A report also writes RUN_DIR/metrics.json: the same numbers as data
 (frames, the frame split, each phase's ms a step, the plugin's own work, render, Umbra visible / skinned, the object
 census, the population a bench leg was to hold).
 """
@@ -33,7 +33,7 @@ import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# EDF.dll functions that name a thread (docs/frame-pacing-re.md): its frame loop, the window thread's loop.
+# EDF.dll functions that name a thread (docs/re/frame-pacing-re.md): its frame loop, the window thread's loop.
 SYSTEM_UPDATE = 0x1198DA0
 WINDOW_LOOP = 0x1184460
 APP_FRAME = 0x705530
@@ -54,16 +54,16 @@ STEP_PHASES = ('setup2', 'ai_update', 'pre_update', 'havok_update', 'object_upda
 # The draw recording's parts (cpu-1): the camera's projection and Umbra, the xgs pool's flush, the rest.
 DRAW_PARTS = ((0x118DFF0, 'camera / Umbra 0x118DFF0'), (0x1197090, 'pool flush 0x1197090'))
 POOL_WAIT = 0x65F10   # the xgs pool's join: each phase ends waiting on its workers here (docs/reviews cpu-7)
-# With ScenePool on, 0x65F10's entry jumps to the plugin's join (src/scene_pool.cpp, docs/scene-pool-re.md): no frame
+# With ScenePool on, 0x65F10's entry jumps to the plugin's join (src/scene_pool.cpp, docs/re/scene-pool-re.md): no frame
 # of 0x65F10 is on the stack then, the plugin's HookJoin is (named from the run's PDB). The time in it (waiting, or with
 # ScenePoolHelp running the batch's chunks) is the same phase's wait on the pool, so it keeps the same key.
 POOL_JOIN_HOOK = 'crew::HookJoin'
-# Thread roles by a function on the stack (docs/frame-pacing-re.md, havok-mt-re.md section 12, aiworld-re.md), the
+# Thread roles by a function on the stack (docs/re/frame-pacing-re.md, havok-mt-re.md section 12, aiworld-re.md), the
 # first that matches. 0x3E630 last: every xgs thread starts there (the game thread too, M001 2026-11-24), so it only
 # says "an xgs thread" when nothing more specific is on the stacks.
 ROLES = ((0x130FE20, 'Havok worker (processTaskQueue)'), (0x111B8E0, 'render thread'), (0x1118AF0, 'render thread'),
          (0xF3AA0, 'ai::World thread'), (0xF3E60, 'ai::World thread'), (0x3E630, 'xgs thread (pool worker or other)'))
-# Application::Update 0x705530's calls by return address, the lowest of each bucket (docs/unlimited-fps-re.md 2.2).
+# Application::Update 0x705530's calls by return address, the lowest of each bucket (docs/re/unlimited-fps-re.md 2.2).
 APP_BUCKETS = ((0x705530, 'app: start'), (0x705627, 'app: network / Steam / EOS'), (0x7056B4, 'app: MapMgr 0x1230A0'),
                (0x7056C0, 'app: before System::update'), (0x70571B, 'app: after System::update'),
                (0x7058B0, 'app: HUD 0x11977F0'), (0x7058BD, 'app: input wrapper 0x77320'), (0x7058CD, 'app: rest'))
@@ -776,7 +776,7 @@ def pacing_note(p: dict | None) -> str | None:
     and out of the foreground; there a sync interval 1 run can pace far below the display (2026-12-01, live run 4: at
     FrameRateCap=0 16 fps on an idle machine, three ~265 ms frames of 3 steps each, then the game's 8 catch-up frames
     at sync interval 0; at cap 170, sync interval 0, 170 fps in the same window). The game has no background throttle
-    of its own (its WndProc handles no WM_ACTIVATEAPP, its loop sleeps 1 ms at most; docs/frame-pacing-re.md)."""
+    of its own (its WndProc handles no WM_ACTIVATEAPP, its loop sleeps 1 ms at most; docs/re/frame-pacing-re.md)."""
     if not p or p['sync'] != 1:
         return None
     how = "FrameRateCap=0, the game's own pacing" if p['cap'] == 0 else f'cap {p["cap"]} at a {p["hz"]} Hz display'

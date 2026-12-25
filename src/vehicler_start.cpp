@@ -1,4 +1,4 @@
-// The Vehicler's start seat (vehicler_start.h; docs/newclass-re/vehicler-plan.md §2.1, §2.2, §5 M3).
+// The Vehicler's start seat (vehicler_start.h; docs/re/newclass/vehicler-plan.md §2.1, §2.2, §5 M3).
 //  - Who asks: this machine's players (firstperson.h LocalPlayers: split screen two offline; online PlayerHuman() alone,
 //    as RequestZwStart takes only it), each object once a mission. Local: +0x128 bit 0 clear and a pad at +0x340. Its
 //    equipment is the game status's player +0x338 (the pad index 0x54ED40 writes: 0 / 1 offline), online player 0's.

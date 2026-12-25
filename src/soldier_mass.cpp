@@ -1,4 +1,4 @@
-// A soldier's collision mass with its weapons in it (soldier_mass.h; the formulas crew_mass.h; docs/stores-re.md §12).
+// A soldier's collision mass with its weapons in it (soldier_mass.h; the formulas crew_mass.h; docs/re/stores-re.md §12).
 // RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 //  - The body: HumanBase's constructor (0x56A5C0) reads human_character_control_mass into its cinfo's +0x34 and makes the
 //    walk controller at human+0x680 (0x56AEEC call 0x11B8E10; rcx the controller, rdx the world, r8 the cinfo), the only

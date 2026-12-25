@@ -40,7 +40,7 @@ enum class Posts : std::uint8_t { none, three, duplex };
 struct Traits {
     bool homing=false,rocket=false,lobbed=false,energy=false;
     bool sprayer=false;      // a flamethrower, acid, napalm (rounds.cpp FLAME / ACID / NAPALM)
-    bool scoped=false;       // SecondaryFire_Type 1 (weapon+0x690): the game's own scope (docs/zoom-re.md §3)
+    bool scoped=false;       // SecondaryFire_Type 1 (weapon+0x690): the game's own scope (docs/re/zoom-re.md §3)
     bool antiAir=false;      // the vehicle's role is anti-aircraft (AntiAirClass)
     bool shellClass=false;   // a gun shell's factory (SolidBullet01Rail, RocketBullet01, SolidExpBullet01: "CANNON")
     int interval=0;          // FireInterval, frames (weapon+0x36C)
@@ -122,7 +122,7 @@ inline float LeadAngle(float target,float round) noexcept { return round>0.0f ? 
 // The direction `bore` (unit) turned `angle` rad to its right about the world's up: exactly `angle` off it. False when
 // the bore is straight up or down (no right to turn to).
 inline bool Turned(const float* bore,float angle,float* out) noexcept {
-    float side[3]={-bore[2],0.0f,bore[0]};   // bore x up, up = +Y: the bore's level right (docs/player-jet-re.md §2)
+    float side[3]={-bore[2],0.0f,bore[0]};   // bore x up, up = +Y: the bore's level right (docs/re/player-jet-re.md §2)
     const float l=std::sqrt(side[0]*side[0]+side[2]*side[2]);
     if(!(l>1e-6f))return false;
     side[0]/=l;side[2]/=l;

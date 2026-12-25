@@ -1,13 +1,13 @@
 // The stock ground vehicles' War Thunder cruise gears (drive_gear.h; ini VehicleGears). The player's own driver seat on
 // the keyboard only (seat+0x2B0 0; a pad's stick is left as it is): the gears are two keys of their own (ini
 // VehicleCruiseUpKey / VehicleCruiseDownKey, like War Thunder's); the keys' stick the human wrote this frame
-// (docs/heli-input-re.md §4: HumanBase slot 4, W -> seat+0x2C4 negative) is W / S in hand: it cancels the cruise (N) and
+// (docs/re/heli-input-re.md §4: HumanBase slot 4, W -> seat+0x2C4 negative) is W / S in hand: it cancels the cruise (N) and
 // goes to the stock input untouched. Otherwise, in a gear, for the stock input that follows (crew.cpp InputHook) the
 // stick is the gear's; after it the seat holds the keys' own again, so the next frame reads the keys and never what
 // the gear wrote. Which vehicles: those with CarBase's engine and a class of its
 // tracks / wheels / two wheels (vehsound.cpp's BodyOfVehicle, the same names), not the plugin's bodies, not an
 // emplacement (it never drives), not the mechs (their W / S walk). Each one's gears are shares of its own top: the
-// native drive's top gear speed as its setup left it (docs/vehicle-top-speed-re.md); a vehicle whose gear table cannot
+// native drive's top gear speed as its setup left it (docs/re/vehicle-top-speed-re.md); a vehicle whose gear table cannot
 // be read gets no gears (one log line), never a stand-in speed.
 #include "edf/input_source.h"
 #include "edf_layout.h"
@@ -39,7 +39,7 @@ constexpr std::size_t kSeatLY=0x2C4;
 constexpr ULONGLONG kStaleMs=500;     // the vehicle not driven this long: a fresh start (N) next time
 constexpr float kSpeedTau=0.15f;      // s: the measured speed's smoothing (the frame's jitter out)
 constexpr float kPressed=0.5f;        // the keys' stick past this: W or S held
-// CarBase's forward gear table (docs/vehicle-top-speed-re.md; tests/drive_gear_native_audit.py): a vector of 16-byte rows
+// CarBase's forward gear table (docs/re/vehicle-top-speed-re.md; tests/drive_gear_native_audit.py): a vector of 16-byte rows
 // {speed m/s, up-shift speed, down-shift speed, drive force}, begin at +0x1760, row count (64-bit) at +0x1770. The
 // setup (slot 46: TankBase 0x67FB00 / BikeBase 0x658F10 / Car 0x65A910) scales every row by setup[1][1] (0x66E1A0), so
 // the last row's speed is this vehicle's own top: the native getter 0x66CF00 reads the same row.

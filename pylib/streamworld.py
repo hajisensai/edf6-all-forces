@@ -1,4 +1,4 @@
-"""Streamed terrain, the install side (docs/streamworld-re.md conclusion 1 option (a), 1.4, section 2, section 9.3, and
+"""Streamed terrain, the install side (docs/re/streamworld-re.md conclusion 1 option (a), 1.4, section 2, section 9.3, and
 its "安装数据格式" section): a pool of POOL generic terrain blocks pre-placed in the test range's map (ig_Heigen601), so
 the plugin never has to add a model at run time, only to change the blocks' heights and move them.
 
@@ -45,7 +45,7 @@ OWNER = 'streamworld'
 MAP_FILE = 'IG_HEIGEN601.MAC'
 COLLISION_FILE = 'IG_HEIGEN601.MAD'
 STREAM_FILE = 'IG_HEIGEN601.STREAM'
-# The stock ground the pool replaces (docs/streamworld-re.md 11): its records are sunk, its bodies dropped.
+# The stock ground the pool replaces (docs/re/streamworld-re.md 11): its records are sunk, its bodies dropped.
 TERRAIN_DEFS = ('ig_heigen507_2.fmep', 'ig_heigen601_enkeiup.fmep', 'ig_heigen601_enkeibottom.fmep',
                 'ig_heigen601_enkeileft.fmep', 'ig_heigen601_enkeiright.fmep',
                 'ig_far_heigen507_2.mdx', 'ig_farmt_heigen507_2_out.mdx')
@@ -73,7 +73,7 @@ LEAF_CELLS = 32                           # 128 m leaves: 8 x 8 per block
 # the ring slots on a 5 x 5 grid of the block side at PARK_Y, three additional layers SPARE_STEP apart from SPARE_Y. All of them
 # below SPAWN_RAY_END: the script's CreatePlayer / CreateFriend / CreateEnemy stand what they make on the first thing under its point down
 # to y -1000 (0x1DC870), and that happens before the pool is laid. A layer parked at -600 took every player 600 m under the
-# world (docs/streamworld-re.md 11.2). The runtime refuses a file with a higher slot (src/streamworld_logic.h ParseStream).
+# world (docs/re/streamworld-re.md 11.2). The runtime refuses a file with a higher slot (src/streamworld_logic.h ParseStream).
 PARK_ORIGIN = -2560.0
 PARK_Y = -2400.0
 SPARE_Y = -2000.0
@@ -85,7 +85,7 @@ MODEL_FMT = 'edf6sw_blk_{:02d}'
 FILE_FMT = 'EDF6SW_BLK_{:02d}.FMB'
 BODY_FMT = '{m}.{m}' + map_underlay.TAG + '0'
 
-# IG_HEIGEN601.STREAM (docs/streamworld-re.md "安装数据格式"), little-endian
+# IG_HEIGEN601.STREAM (docs/re/streamworld-re.md "安装数据格式"), little-endian
 MAGIC = b'EDSW'
 VERSION = 3                                 # a pool's, src/streamworld_logic.h kPoolVersion (2: parked at y -600, over the spawn ray's end)
 PLACE_VERSION = 2                           # a place's, kPlaceVersion: published in the packs, unchanged
@@ -235,7 +235,7 @@ def add_records(mac: bytes) -> bytes:
 
 
 # The pool's FMBs reach externals.sgo the way every MAC's do: bigmap.Marc.build completes it from the records
-# (map_resources.completed; an FMB named by neither it nor a member crashes the load at 0x1170B7, docs/streamworld-re.md
+# (map_resources.completed; an FMB named by neither it nor a member crashes the load at 0x1170B7, docs/re/streamworld-re.md
 # 11.3 / 11.6).
 collision_key = map_resources.collision_key
 collision_groups = map_resources.collision_groups

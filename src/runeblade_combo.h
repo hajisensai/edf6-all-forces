@@ -1,4 +1,4 @@
-// The Rune Blade's melee combo for the melee weapons (docs/newclass-re/runeblade-plan.md §1.2; the machine:
+// The Rune Blade's melee combo for the melee weapons (docs/re/newclass/runeblade-plan.md §1.2; the machine:
 // runeblade_combo_logic.h). One combo state a Rune Blade (the plugin's extension of the object, runeblade.cpp); a weapon
 // feeds it each frame and does what comes back. A stage started on this machine's Rune Blade is told to the room (ZWRB
 // stage); on the other machines the weapon module's RemoteStageFn plays it on their copy. Game thread.

@@ -1,4 +1,4 @@
-"""Custom mech loadouts (docs/feature-2026-11-21-mech-custom.md; the player, 2026-11-21: "机甲弄成自定义化的 四个武器槽位+
+"""Custom mech loadouts (docs/plans/feature-2026-11-21-mech-custom.md; the player, 2026-11-21: "机甲弄成自定义化的 四个武器槽位+
 一个机体槽位+加一个核心"): the parts and the rules, the one Python source.
 
   SupportVehicle_OWN_MECH=<request>,<frame>,<right arm>,<left arm>,<right shoulder>,<left shoulder>,<core>

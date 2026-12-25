@@ -1,4 +1,4 @@
-// The explosion model's travelling shock ring (src/blast_present.cpp; docs/plan-2026-12-16-explosion-model.md §8): one ring
+// The explosion model's travelling shock ring (src/blast_present.cpp; docs/plans/plan-2026-12-16-explosion-model.md §8): one ring
 // of the shot layers' pale fast puffs (l.ring) in the horizontal plane at the front's radius, and when the burst is low a
 // ring of the ground dust layer (l.groundDust) on the ground there. The caller asks for one of these each time the real
 // front (the arrival table: blast_present_logic.h FrontRadius) has gone a step out; the front's passing is the rings in

@@ -26,17 +26,17 @@
 //    air at the speed the NPC flew it, playerjet.cpp SeedMeasured) is no leaving: no parachute, no ejection
 //    (AboardElsewhere); the NPC in the seat taken changes places.
 constexpr ULONGLONG kGunnerCentreMs=30000;   // the pylon turn stays round the point last shelled this long
-constexpr std::size_t kSeatFire=0x2E4;       // the seat's primary trigger (docs/heli-input-re.md §3: >= kSeatFireOn fires)
+constexpr std::size_t kSeatFire=0x2E4;       // the seat's primary trigger (docs/re/heli-input-re.md §3: >= kSeatFireOn fires)
 constexpr float kSeatFireOn=0.8f;
-// The gatling's button on a pad: RB, the seat button word's bit 0x20 (docs/heli-input-re.md §3). On the keyboard the
+// The gatling's button on a pad: RB, the seat button word's bit 0x20 (docs/re/heli-input-re.md §3). On the keyboard the
 // ini's GunshipGatlingKey (the right mouse button), read as the switch key is (GunnerPick): which keys the gun seat's
 // button row takes from the keyboard is not traced.
 constexpr std::uint16_t kButtonRB=0x20;
 constexpr ULONGLONG kGunnerLogMs=2000;
-constexpr std::size_t kSeatAimStick=0x2D0;   // the rider's aim stick (the mouse's per-frame share), docs/camera-re.md §4
+constexpr std::size_t kSeatAimStick=0x2D0;   // the rider's aim stick (the mouse's per-frame share), docs/re/camera-re.md §4
 
 // The gunner's view (the user, 2026-10-12: "从座位1切换到座位2以后无法开火，并且视野无法动"). The gun seat shares the pilot
-// seat's camera locators (docs/player-jet-re.md §11.1), so the stock Type-1 seat camera only follows the airframe: the
+// seat's camera locators (docs/re/player-jet-re.md §11.1), so the stock Type-1 seat camera only follows the airframe: the
 // rider's mouse turned nothing, and the screen's centre -- the gun's aim (GroundSight) -- stayed wherever the hull
 // pointed, often at no ground within reach, so the trigger fired nothing. The view is the rider's own: a world-held
 // heading and elevation (turretcam.h's convention), turned by their aim stick at TurretCamRate as the turret camera turns

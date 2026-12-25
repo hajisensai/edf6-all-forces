@@ -9,7 +9,7 @@
 #include <cstring>
 
 namespace crew::blastshift {
-// The GDI (0x90 bytes, docs/explosion-re.md §1): the blast's centre, and its hit records (0x30 each, the place first).
+// The GDI (0x90 bytes, docs/re/explosion-re.md §1): the blast's centre, and its hit records (0x30 each, the place first).
 constexpr std::size_t kCentre=0x30,kHitData=0x78,kHitCount=0x88,kHitSize=0x30;
 inline void MoveBytes(unsigned char* at,const float* off) noexcept {
     float p[3];

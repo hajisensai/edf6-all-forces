@@ -1,10 +1,10 @@
 // The loadouts of the jets a player summons with a vehicle request (2026-10-25, the user: "换载具要能换自己召唤的啊，
-// 不只是npc的载具"; docs/feature-2026-10-25-room-menu-review.md §4): pure, no game, no Windows, no transport
+// 不只是npc的载具"; docs/plans/feature-2026-10-25-room-menu-review.md §4): pure, no game, no Windows, no transport
 // (tests/player_vehicle_test.cpp runs several machines of it against each other).
 //
 // The game makes such a vehicle on every machine of the room by itself: the request's transporter (0x5E5070) configures
 // its container (0x5E8B40) with the vehicle's SGO path, and the container, once landed, makes it from that path
-// (CreateObject at 0x5E8FDC) and registers it under the network ID it derives (docs/airdrop-vehicle-re.md §1, H). A
+// (CreateObject at 0x5E8FDC) and registers it under the network ID it derives (docs/re/airdrop-vehicle-re.md §1, H). A
 // loaded jet is another SGO (EDF6VC_LO_<BODY>_<variant>.SGO, support_loadout.h VehicleVariantFile, built on the request's
 // twin), so the path is swapped where the container makes it: and every machine must swap it the same way, or the one
 // network vehicle has other weapons on each machine. Hence:
@@ -109,8 +109,8 @@ inline bool ParseValue(const char* value,Variant* out,int* count) noexcept {
 // The requester is the player's requester ID (net_object_ref.h: its mission slot, the same on every machine; a stock mission numbers the players' NetIds per machine).
 // Version 2 (2026-10-31): that ID; version 1 sent the NetId, which a guest did not find for the host's player.
 // Version 3 (2026-10-31): the requester is its object reference (net_object_ref.h: its slot, the tag at bytes 20..23).
-// Version 4 (2026-11-21): the mech (body 11, support_loadout.h VehicleBody::mech; docs/feature-2026-11-21-mech-custom.md).
-// Version 5 (2026-12-01): the ground vehicle and the crawler (bodies 12 / 13; docs/feature-2026-12-01-ground-custom.md).
+// Version 4 (2026-11-21): the mech (body 11, support_loadout.h VehicleBody::mech; docs/plans/feature-2026-11-21-mech-custom.md).
+// Version 5 (2026-12-01): the ground vehicle and the crawler (bodies 12 / 13; docs/plans/feature-2026-12-01-ground-custom.md).
 inline constexpr std::uint32_t kMagic=0x48455650u;   // "PVEH"
 inline constexpr std::uint32_t kVersion=6;             // stock parts requests no longer advance the shared sequence
 inline constexpr std::size_t kHead=16;                // magic, version, kind @8, origin @12

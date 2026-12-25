@@ -1,4 +1,4 @@
-"""X-Morph: Defense's units (docs/xmorph-port.md): the Ogre reader (pylib/ogre_mesh.py) and EXOR's text format
+"""X-Morph: Defense's units (docs/notes/xmorph-port.md): the Ogre reader (pylib/ogre_mesh.py) and EXOR's text format
 (pylib/xm_pack.py) on synthetic data, the frame change and the tracked rig rules (pylib/xm_model.py,
 tools/prep_xmorph.py) on a synthetic unit; with the game installed (the developer's machine: CI has no X-Morph), one
 unit read from the packs and prepared into a temporary folder, and with EDF6's Root.cpk too, that folder built and
@@ -206,7 +206,7 @@ class JetHolderTests(unittest.TestCase):
 
 
 class TextureSideTests(unittest.TestCase):
-    """Every X-Morph family resamples its maps to xm_units.TEXTURE_MIN_SIDE before block compression (docs/xmorph-names.md
+    """Every X-Morph family resamples its maps to xm_units.TEXTURE_MIN_SIDE before block compression (docs/notes/xmorph-names.md
     「贴图」): the aircraft's (xm_air_model) and the walkers' (xm_rig) as the ground units' (prep_xmorph MIN_SIDE)."""
 
     @staticmethod
@@ -236,7 +236,7 @@ class TextureSideTests(unittest.TestCase):
 
 class SurfaceMapTests(unittest.TestCase):
     """Every family's materials read the X-Morph specular map as per-texel roughness / metalness (wt_tracked.SPECULAR_RM)
-    and a lit emissive map as the light material's mask (docs/xmorph-redo-1121.md): the aircraft's (xm_air_model), the
+    and a lit emissive map as the light material's mask (docs/notes/xmorph-redo-1121.md): the aircraft's (xm_air_model), the
     walkers' (xm_rig) and the car's (car_model, wt_tracked.material_textures) as the tracked ones'."""
 
     @staticmethod
@@ -314,7 +314,7 @@ class SurfaceMapTests(unittest.TestCase):
 
 
 class RotorBlurTests(unittest.TestCase):
-    """A heli rotor's see-through blur (docs/xmorph-redo-1121.md 「旋翼盘」): its animated texture's frames
+    """A heli rotor's see-through blur (docs/notes/xmorph-redo-1121.md 「旋翼盘」): its animated texture's frames
     (xm_model.anim_frames) averaged into one RGBA albedo (prep_xmorph.blur_average) with a blend 'alpha', its mesh seen
     from both sides (two_sided), drawn by xm_air_model on the stock Alpha host (wt_tracked.add_surface_material)."""
 
@@ -920,7 +920,7 @@ def _walkers_here() -> bool:
 @unittest.skipUnless(_walkers_here(), 'the model pack (xm_small_mech, xm_large_mech, xm_small_infantry) or EDF6 '
                      'Root.cpk unavailable (the developer machine only)')
 class WalkerAssetTests(unittest.TestCase):
-    """The three folders built on their hosts and posed through the hosts' clips (docs/xmorph-port.md 「步行单位」:
+    """The three folders built on their hosts and posed through the hosts' clips (docs/notes/xmorph-port.md 「步行单位」:
     the measured gaps; a rig change that opens a joint or sinks a foot fails here)."""
     # the worst joint gap (m) and the floor range (m) over the rig's clips, as measured 2026-10-30, with a margin
     LIMITS = {'xm_small_mech': (0.4, -0.45), 'xm_large_mech': (0.4, -0.2), 'xm_small_infantry': (0.12, -0.15)}

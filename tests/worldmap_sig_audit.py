@@ -148,7 +148,7 @@ want = consts['kSetDifficulty']
 callers = [m.start() for m in re.finditer(rb'\xE8', img[lo:hi]) if lo + m.start() + 5 <= hi and
            rel(lo + m.start(), 5, 1) == want]
 check(len(callers) >= 1, f'0xDC0A0 is called ({len(callers)} call sites)')
-# The mission's look (docs/worldmap-select-re.md §12): 0x840A30(row) reads column 7 (0xE0950 on [GS]+0x130) and posts it
+# The mission's look (docs/re/worldmap-select-re.md §12): 0x840A30(row) reads column 7 (0xE0950 on [GS]+0x130) and posts it
 # to HUiBG as UI message 0x14; 0x8406E0(row,1) fades its BGM in. The HQ menu and the select's refresh call both so.
 look = consts['kMissionLook']
 check(rel(look + 6, 7, 3) == consts['kGameStatus'] and struct.unpack_from('<I', img, look + 16)[0] == consts['kModeCfg'] and

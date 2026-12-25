@@ -1,5 +1,5 @@
 """Far groups: a street block of generated buildings merged into one collision-free low model (SWPR v3,
-docs/streamworld-props.md §8.2; docs/streamworld-buildings.md §far).
+docs/notes/streamworld-props.md §8.2; docs/notes/streamworld-buildings.md §far).
 
 A group is the buildings of one grid cell (FAR_CELL m) of one stream block, cut in halves along its longer side while
 it has more than FAR_MOST members or its footprints span more than FAR_DIAG_MAX. Its low model is one .mdb in the group's frame: origin at the group's pos (the

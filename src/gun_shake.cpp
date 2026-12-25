@@ -105,7 +105,7 @@ void GunShakeShot(const unsigned char* weapon) noexcept {
             const unsigned char* const human=humans[i];
             if(!Readable(human,ride_native::kHumanRidingCtrl+8))continue;
             // Any seat: the vehicle the player rides, its own guns in full, a friend's big gun beside it a little (FriendGain).
-            // On foot nothing (docs/feature-gun-punch.md).
+            // On foot nothing (docs/plans/feature-gun-punch.md).
             const auto vehicle=At<const unsigned char*>(human,ride_native::kHumanRiding);
             if(!vehicle)continue;
             float gain=1.0f;

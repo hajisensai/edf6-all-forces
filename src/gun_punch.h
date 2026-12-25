@@ -1,5 +1,5 @@
 // How hard a vehicle gun's shot hits the senses: the one measure the camera's kick, the barrel's run-back, the report and
-// the muzzle's fire and heat all scale by (docs/feature-gun-punch.md). Pure: tests/gun_punch_test.cpp runs it offline.
+// the muzzle's fire and heat all scale by (docs/plans/feature-gun-punch.md). Pure: tests/gun_punch_test.cpp runs it offline.
 // The measure is an effective calibre in mm from the round's mass and muzzle speed (physical_recoil.h Projectile, the
 // table the hull's own recoil uses), continuous: no size by kind. 43 mm x cbrt(kg) gives 20 for a 0.102 kg round, 31
 // for 0.39 kg, 35 for 0.55 kg, 115 for a 19 kg shell; a round faster than 900 m/s counts for more by the root of it (a

@@ -1,8 +1,8 @@
 """The EDF4.1 port's own kill counters: each enemy the port brings over counts into a category of its own in EDF6's
-battle record (戦績 / 战斗记录), not into an EDF6 one (docs/kill-counter-re.md). The user, 2026-10-18: 「4.1导入单位的
+battle record (戦績 / 战斗记录), not into an EDF6 one (docs/re/kill-counter-re.md). The user, 2026-10-18: 「4.1导入单位的
 sgo里的gameobjectkillcount写入单独的类别，同时把新添加的怪物击杀计数写入战斗记录里」.
 
-How EDF6 counts and shows a kill (docs/kill-counter-re.md):
+How EDF6 counts and shows a kill (docs/re/kill-counter-re.md):
   - the counters are the variables of APP:/ETC/Achievement.sgo's AchievementVariable list ([name, 'int', 0]), held in a
     std::map keyed by the name (EDF+0xCDD30); a kill adds 1 to the variable the dead object's SGO names in
     game_object_kill_counter (EDF+0x5499F0 -> 0xCF640), and a name the map lacks counts nowhere;

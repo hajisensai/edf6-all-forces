@@ -1,5 +1,5 @@
 // The props a crater takes (terrain_props.h), removed through the game's own destruction. Reverse engineering:
-// docs/terrain-props-re.md. All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
+// docs/re/terrain-props-re.md. All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 //
 // Rocks (a mapb record of a .mdx model): the mission's Map() (script binding 0x1B62A0 -> 0x118A10 -> 0x121470 ->
 // 0x11A3F0) makes one MapObject_Model (vtable 0x176B6A8) per record, its MapObject_Base +0x1A8 the record (0x125E26),

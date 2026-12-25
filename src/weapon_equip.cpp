@@ -1,4 +1,4 @@
-// 整备界面武器页的游戏侧：weapon_equip.h（逆向：docs/weapon-select-re.md）。
+// 整备界面武器页的游戏侧：weapon_equip.h（逆向：docs/re/weapon-select-re.md）。
 #include "weapon_equip.h"
 #include "weapon_drop_band.h"
 #include "mission_armor_floor.h"
@@ -78,7 +78,7 @@ bool GetRowRaw(int row,unsigned char* buffer) noexcept {
         return true;
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
-// 线下模式（ModeList 成员 8「是否在线」为 0，docs/weapon-level-cap-re.md §4b）的玩家武器等级上限。线下原版缺两层：
+// 线下模式（ModeList 成员 8「是否在线」为 0，docs/re/weapon-level-cap-re.md §4b）的玩家武器等级上限。线下原版缺两层：
 // 数据（成员 7 的元素 6 是整数 0，0xE2710 返回 -1）和生效判定。数据这层在 PreviousDropCap 里换成与房间规则同一套的
 // 「上一关掉落上限」。生效判定不借原版标志 GS+0x14FC8：它只由原版的房间 / 会话代码写（0x8F2747 / 0x9016FF / 0x786A62
 // / 0x786A80），插件去写就要和这些写入抢时序（进房时冲掉原版置的值、谓词先读标志后算上限）。改为把读这个标志的两处
@@ -435,7 +435,7 @@ bool ReadSpec(int row,wlist::WeaponSpec* out) {
 int LevelCap() noexcept { return ready ? LevelCapRaw() : -1; }
 
 bool SplitScreen() noexcept {
-    // HUiHQ3DModel creates one view per local player (docs/room-3d-preview-re.md).
+    // HUiHQ3DModel creates one view per local player (docs/re/room-3d-preview-re.md).
     constexpr std::size_t kGsLocalPlayers=0x14FF4;
     unsigned char* gs=ready ? Gs() : nullptr;
     return gs && Readable(gs+kGsLocalPlayers,4) && At<std::int32_t>(gs,kGsLocalPlayers)==kPlayers;

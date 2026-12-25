@@ -1,5 +1,5 @@
 """Developer-only: an X-Morph: Defense unit drawn offline, the game's own mesh beside the model folder
-tools/prep_xmorph.py made of it (docs/xmorph-port.md), so the conversion is checked by eye before anything goes into the
+tools/prep_xmorph.py made of it (docs/notes/xmorph-port.md), so the conversion is checked by eye before anything goes into the
 game: the textures and their mapping, the normals and the normal map's sense, the running gear, the scale.
 
     python tools/xmorph_view.py OUT_DIR [unit ...] [--views side,top,front,back,quarter,rear3q] [--size PX]

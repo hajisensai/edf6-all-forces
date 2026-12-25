@@ -47,7 +47,7 @@ inline constexpr std::uint32_t kNoteColour=0xFFF0B060u;
 inline constexpr std::uint32_t kRuleOffColour=0xFFE05A3Cu;     // the host refuses the call
 
 // ---- the callouts over the 3D (design units, inside the page's view `v`) ------------------------------------------------
-// The callouts in the viewport (docs/room-3d-preview-re.md section 6.3): a mech's six (its four slots, frame, core), a
+// The callouts in the viewport (docs/re/room-3d-preview-re.md section 6.3): a mech's six (its four slots, frame, core), a
 // jet's pylons. On the model (the preview drawn and its callouts file read: CalloutSpots) each box sits in the column on
 // its point's side, as near the point's height as the others allow, a leader line to the point; else a mech's stand
 // in their schematic places (its left on the left) and a jet's pylons are listed.
@@ -85,7 +85,7 @@ struct Env {
     roomui::CrewKinds kinds{};
     std::vector<HostRule> rule;   // by the menu's unit index
     bool rulesKnown=true;              // a guest: the host's rules have arrived (host_settings.h SupportRulesInEffect)
-    // The fire keys a pylon's store is on (docs/multi-weapon-keys.md): the runtime fills them from the stores' own
+    // The fire keys a pylon's store is on (docs/notes/multi-weapon-keys.md): the runtime fills them from the stores' own
     // StoreSpec::fireKey (stores.inc) and this machine's bindings. On the support tank (payload.cpp ControlOfSpec, a
     // tank class): 3..kOwnKeysLast its own VehicleFire<n>Key, anything else (0; the second trigger, read on the V603
     // alone) the main gun's cycle. A jet's stores (jet_combat.cpp: no StoreSpec::fireKey there) always the main weapon's
@@ -592,7 +592,7 @@ public:
         default:break;
         }
     }
-    // The key a pylon's store fires with is shown, not stepped (docs/multi-weapon-keys.md: a jet's stores cycle with its
+    // The key a pylon's store fires with is shown, not stepped (docs/notes/multi-weapon-keys.md: a jet's stores cycle with its
     // main weapon; a tank's extra rounds ride its main gun's control, src/payload.cpp).
     bool Step(const ar::Pos& p,int delta) noexcept {
         const rm::Unit* u0=UnitAt(p.row);

@@ -1,4 +1,4 @@
-// The NPC soldiers' own dashes (src/npc_mobility.h, docs/npc-mobility-re.md) checked offline: the Wing Diver's gates,
+// The NPC soldiers' own dashes (src/npc_mobility.h, docs/re/npc-mobility-re.md) checked offline: the Wing Diver's gates,
 // energy budget, the route's straight run on routes ground_navigation.h's Navigate searches and the reasons to dash (the 2026-11-21 drive.py
 // walks: falling back 37 m while firing, to its combat spot, keeping up); the Fencer's hands (SecondaryFire_Type and the swap flags), the choice of
 // dash-jump / dash / boost / nothing by distance, rise, walls, uses left and the reserve, the dash-jump's timing (the

@@ -48,7 +48,7 @@ def audit_code(img: bytes, base: int) -> None:
         disp = struct.unpack_from('<i', img, site + 3)[0]
         check(site + 7 + disp == vt, f'the job at {site:#x} is the std::function {vt:#x}')
     check(struct.unpack_from('<i', img, 0x938A77 + 3)[0] + 0x938A77 + 7 == 0x20B2890, 'GameStatus global')
-    # The unified model file's hook (docs/unified-model-re.md §2): the menu's one model-load call, the key it passes, and
+    # The unified model file's hook (docs/re/unified-model-re.md §2): the menu's one model-load call, the key it passes, and
     # the member-lookup table MenuModelLoad asks whether a document has menu_animation_model.
     site, target = sigs.MENU_MODEL_CALL
     check(img[site] == 0xE8 and site + 5 + struct.unpack_from('<i', img, site + 1)[0] == target,
@@ -65,7 +65,7 @@ def audit_code(img: bytes, base: int) -> None:
     for const, value in (('kMenuModelCall', site), ('kModelLoad', target), ('kFindMember', sigs.FIND_MEMBER)):
         check(re.search(const + r'=0x([0-9A-Fa-f]+)', cpp) is not None and
               int(re.search(const + r'=0x([0-9A-Fa-f]+)', cpp).group(1), 16) == value, f'room_preview.cpp {const} = {value:#x}')
-    # The placement (docs/room-3d-preview-re.md section 6.2): the model matrix call, msg 4 / 7 in the jump table, the cpp.
+    # The placement (docs/re/room-3d-preview-re.md section 6.2): the model matrix call, msg 4 / 7 in the jump table, the cpp.
     wsite, wtarget = sigs.WORLD_MATRIX_CALL
     check(img[wsite] == 0xE8 and wsite + 5 + struct.unpack_from('<i', img, wsite + 1)[0] == wtarget,
           f'{wsite:#x} is call {wtarget:#x} (SetWorldMatrix; the placement hook redirects it)')
@@ -89,7 +89,7 @@ def audit_code(img: bytes, base: int) -> None:
     check(body is not None and 'At<CRITICAL_SECTION*>(view,kViewAsync)' in body.group(0) and
           'TryEnterCriticalSection(async)' in body.group(0) and 'LeaveCriticalSection(async)' in body.group(0),
           'PoseHands poses only under the Async lock (try-lock, as the handoff 0x93D0DB)')
-    # The squad's views (docs/room-3d-preview-re.md section 6.3): HUiHQ3DModel's own view creation, the cpp's copy of it.
+    # The squad's views (docs/re/room-3d-preview-re.md section 6.3): HUiHQ3DModel's own view creation, the cpp's copy of it.
     isite, info = sigs.VIEW_CREATE_INFO
     check(img[isite + 1] == 0x8D and img[isite] in (0x48, 0x4C) and
           isite + 7 + struct.unpack_from('<i', img, isite + 3)[0] == info, f'{isite:#x} is lea r, [rip+{info:#x}] (the createInfo type)')

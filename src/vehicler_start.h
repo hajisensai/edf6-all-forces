@@ -1,4 +1,4 @@
-// The Vehicler's start seat (docs/newclass-re/vehicler-plan.md §2, §5 M3; the pure part vehicler_start_logic.h): a local
+// The Vehicler's start seat (docs/re/newclass/vehicler-plan.md §2, §5 M3; the pure part vehicler_start_logic.h): a local
 // Vehicler (soldier::ZwType 4) asks once a mission for the vehicle its slot 0 holds (zw_vehicle_dispatch.h RequestZwStart:
 // the host plans it, every machine makes the same hull), and once that is ready is seated in its driver seat by the stock
 // RideVehicle 0x5765E0, the ride announced to the room by 0x5763E0 (every peer's copy replays it: 0x577661). Refused,

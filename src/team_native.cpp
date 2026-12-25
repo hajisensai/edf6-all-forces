@@ -1,4 +1,4 @@
-// The native TeamManager with room for the PvP factions (docs/team-manager-re.md, team_native_logic.h):
+// The native TeamManager with room for the PvP factions (docs/re/team-manager-re.md, team_native_logic.h):
 //  - the constructor's 7 and the every-team walk's 7 rows become kTeamCapacity before the application's init builds
 //    the manager, so the game itself makes and frees every row with its own containers;
 //  - a match's relations are written under the manager's lock and again after each stock reset (mission start /

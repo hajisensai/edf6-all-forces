@@ -43,7 +43,7 @@ constexpr bool SupportVehicleEnvironmentAllowed(SupportVehicleKind kind,SupportE
     const auto row=SupportVehicleInfo(kind);
     return row && (env==SupportEnvironment::surface || (env==SupportEnvironment::wasteland && row->wasteland));
 }
-// The drill transport (docs/insertion-re.md §5; the user: 「地底可以用钻地坦克」): underground the infantry calls come in a
+// The drill transport (docs/re/insertion-re.md §5; the user: 「地底可以用钻地坦克」): underground the infantry calls come in a
 // drill tank (support_dispatch.cpp), the Air Raider's drill tank with passenger seats (tools/make_drill.py
 // TRANSPORT_SGO_FILE: Vehicle505_Tank, the driver's seat and TRANSPORT_PASSENGERS more on its locators). Not a
 // SupportVehicleKind: a kind more would add two ground calls and an airdrop to the bar and move every later entry (the
@@ -62,7 +62,7 @@ bool SupportDrillTransportReady() noexcept;
 // An empty drill transport at the verified entry, as SpawnSupportVehicle makes a stock hull (the same class and seats
 // required of what the game made); rolled back by DeleteSupportVehicle.
 unsigned char* SpawnSupportDrillTransport(const float* entry,const float* heading,const void* owner) noexcept;
-// The Vehicler's vehicles (zw_vehicle_catalog.h; docs/newclass-re/vehicler-plan.md §2.2): the installer's files (Mods/OBJECT,
+// The Vehicler's vehicles (zw_vehicle_catalog.h; docs/re/newclass/vehicler-plan.md §2.2): the installer's files (Mods/OBJECT,
 // tools/make_zw_vehicles.py), preloaded when this mission's set has their item (preload_set_logic.h Item::zwVehicle0 + kind),
 // checked against the generated class and seats. The empty vehicle's setup (CreateVehicle2, team 5, level 1)
 // leaves control to whoever boards. Firepower uses its curve. Not wasteland-capable, armed.

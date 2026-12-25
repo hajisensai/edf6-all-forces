@@ -1,6 +1,6 @@
 """The M163 VADS (M113 hull and six-barrel M61 Vulcan).
 
-When the War Thunder model folder is there (models/wt_m163: pylib/wt_tracked.py, docs/wt-tracked-models.md) every
+When the War Thunder model folder is there (models/wt_m163: pylib/wt_tracked.py, docs/notes/wt-tracked-models.md) every
 function below builds from it; else the procedural exterior that follows, not a downloaded asset or a stock vehicle
 renamed M163.
 Reference proportions: MCIA Saudi Arabia Country Handbook, M163 entry (4.86 x

@@ -1,5 +1,5 @@
-// damagestats.cpp: the damage statistics (README 伤害统计, src/damage_stats.h). Every hit the game takes off an object's HP
-// passes the one damage call (0x54A586 -> 0x547C30, docs/subcarrier-re.md §8.1); the hook there reads the HP before and
+// damagestats.cpp: the damage statistics (docs/manual 伤害统计, src/damage_stats.h). Every hit the game takes off an object's HP
+// passes the one damage call (0x54A586 -> 0x547C30, docs/re/subcarrier-re.md §8.1); the hook there reads the HP before and
 // after, sorts the hit out (who dealt it with what, what it hit) and books it for the mission. The page is drawn over the
 // map (hud_stats.inc) and worked with the map's pointer: its STATS tab, or the stats key (ini DamageStatsKey) opens the
 // map on it.
@@ -23,7 +23,7 @@ float TargetHp(const void* o) noexcept;
 const void* RoundWeapon(const unsigned char* roundGdi) noexcept;
 // Whether `victim` is a weak spot as a whole (its class is one of dmgnum::kWeakPartClasses). Game thread.
 bool WeakPartObject(const unsigned char* victim) noexcept;
-// dmgnum.cpp (README 伤害数字, docs/damage-numbers-re.md): the damage notice's colours (a weak spot, friendly fire) and the
+// dmgnum.cpp (docs/manual 伤害数字, docs/re/damage-numbers-re.md): the damage notice's colours (a weak spot, friendly fire) and the
 // NPCs' and support units' hits handed to the player's HUD. At load; off (logged) when the stock bytes differ.
 bool InstallDamageNumbers() noexcept;
 void LogDamageNumbers() noexcept;     // ResetDamageStats (mission start, game thread): the last mission's counts, then zero

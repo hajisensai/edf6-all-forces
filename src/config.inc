@@ -88,20 +88,20 @@
     int ragdollQuality=13;          // the hknp quality preset ragdolls are moved to while BodyQualityUpgrade is on (13 FULL_CAST)
     int chassisQuality=9;           // the hknp quality preset the car chassis is moved to while BodyQualityUpgrade is on (9 VEHICLE)
     bool bodyFlipBackface=false;    // experimental: body flag 0x2000 on the chassis while BodyQualityUpgrade is on; where the engine reads it is not known
-    bool havokMultithread=true;     // the game's Havok worker pool processes the physics task queue (havok_mt.cpp); sampled at physics reset; on since the game tests (docs/havok-mt-re.md §13)
-    int havokWorkers=0;             // the Havok worker pool's thread count set through the pool's own setNumThreads 0x130FF70 before a step (havok_mt.cpp); 0 the stock count (physical cores - 1, hkHardwareInfo 0x20B8470+0x18); read every step (docs/havok-mt-re.md §14)
+    bool havokMultithread=true;     // the game's Havok worker pool processes the physics task queue (havok_mt.cpp); sampled at physics reset; on since the game tests (docs/re/havok-mt-re.md §13)
+    int havokWorkers=0;             // the Havok worker pool's thread count set through the pool's own setNumThreads 0x130FF70 before a step (havok_mt.cpp); 0 the stock count (physical cores - 1, hkHardwareInfo 0x20B8470+0x18); read every step (docs/re/havok-mt-re.md §14)
     bool havokCastCull=true;        // ...exact conservative separation at the solve-finalization convex cast site
-    int objectUpdateMT=1;           // slot5's bones-to-collision-proxy sync (0x6ED800) computed on worker threads, committed in registration order (object_update_mt.cpp); sampled per update window (docs/object-update-mt-re.md)
-    bool scenePool=true;            // the stock xgs job pool's batches (0x65E90 dispatch / 0x65F10 join) run on the plugin's pool: one wake, a short spin before sleeping, chunked claims (scene_pool.cpp); installed at start only when on (or LivePerf), then read every batch (docs/scene-pool-re.md)
+    int objectUpdateMT=1;           // slot5's bones-to-collision-proxy sync (0x6ED800) computed on worker threads, committed in registration order (object_update_mt.cpp); sampled per update window (docs/re/object-update-mt-re.md)
+    bool scenePool=true;            // the stock xgs job pool's batches (0x65E90 dispatch / 0x65F10 join) run on the plugin's pool: one wake, a short spin before sleeping, chunked claims (scene_pool.cpp); installed at start only when on (or LivePerf), then read every batch (docs/re/scene-pool-re.md)
     bool scenePoolHelp=true;        // with ScenePool: the dispatching thread claims chunks itself before waiting (help-first join); 0 it only waits; read every batch
-    bool expandCull=true;           // the bullets' broadphase group expansion (addBody 0x109DA0's walk) appends only the parts whose world box the sweep touches (bullet_expand_cull.cpp); read every cast (docs/bullet-expand-cull-re.md)
+    bool expandCull=true;           // the bullets' broadphase group expansion (addBody 0x109DA0's walk) appends only the parts whose world box the sweep touches (bullet_expand_cull.cpp); read every cast (docs/re/bullet-expand-cull-re.md)
     bool soldierSearchFlat=true;    // the stock soldiers' own enemy search (AssultSoldier slot 7, 0x59777B) scans each hostile set's objects from a flat copy of its order instead of the tree walk, the same answer bit for bit (target_grid.cpp Members); read every search
     int targetGridCell=32;          // the cell (m) of the nearest-enemy pick's team grids (target_grid.h; the grid doubles it when the members spread); read at each step's build
-    bool sweepIndex=true;           // the bullets' casts trust a group's flat copy within its generation until the group list's hooked writers or the ragdoll's hooked on byte writes run (bullet_expand_cull.cpp): no walk of the live list on each use, a trusted use checked with chance 1/64; needs ExpandCull; read every use (docs/bullet-sweep-index-re.md)
+    bool sweepIndex=true;           // the bullets' casts trust a group's flat copy within its generation until the group list's hooked writers or the ragdoll's hooked on byte writes run (bullet_expand_cull.cpp): no walk of the live list on each use, a trusted use checked with chance 1/64; needs ExpandCull; read every use (docs/re/bullet-sweep-index-re.md)
     bool particleThrottle=true;     // high-load decimation and emitter cap for stock pure visual particles (ParticleObject / LineParticleObject; particle_throttle.cpp); read live
     int particleSoftCap=600;        // visual particle objects per step above which updates decimate (2x/3x/4x stride); 0 disables decimation
     int particleHardCap=1800;       // visual particle objects per step above which excess emitters stop emitting new particles; 0 disables hard cap
-    int frameRateCap=170;           // ini FrameRateCap (frame_rate_logic.h FixCap): 170 shipped (the maintainer, 2026-11-27), 0 the game's 59.94 Hz, 1 the display's refresh rate, -1 no cap, 61..1000; live when the gate is installed (frame_rate.cpp, docs/unlimited-fps-re.md)
+    int frameRateCap=170;           // ini FrameRateCap (frame_rate_logic.h FixCap): 170 shipped (the maintainer, 2026-11-27), 0 the game's 59.94 Hz, 1 the display's refresh rate, -1 no cap, 61..1000; live when the gate is installed (frame_rate.cpp, docs/re/unlimited-fps-re.md)
     bool frameRateFlip=false;       // ini FrameRateFlip (developer, not in the shipped ini): the flip swap chain, tearing, the waitable object (swap_flip.cpp); untested on the real game
     int maxFrameLatency=0;          // ini MaxFrameLatency: IDXGIDevice1::SetMaximumFrameLatency after the device init (frame_pacing.cpp); 0 leaves DXGI's 3; read at start only
     bool splitMissileSurface=true;  // split missiles (Blood Storm) measure their split distance to the target's surface (splitmissile.cpp)
@@ -127,7 +127,7 @@
     int vehicleFire4Key=0x05;
     int vehicleFire5Key=0x06;
     int vehicleFire6Key=0x48;
-    // XInput bits: 3 the d-pad left, 4 RB (the Grape's coax: the Car leaves RB unread, docs/stock-payload-re.md §2.1)
+    // XInput bits: 3 the d-pad left, 4 RB (the Grape's coax: the Car leaves RB unread, docs/re/stock-payload-re.md §2.1)
     int vehicleFire3Button=4;
     int vehicleFire4Button=512;
     int vehicleFire5Button=0;
@@ -208,7 +208,7 @@
     float drillResumeHeat=0.3f;     // ...overheated, it turns again once cooled to this share of its heat
     bool drillLaunch=true;          // ...the launch: the drill flies out on its jet and back like a boomerang
     int drillLaunchKey=0x52;        // ...its key ('R'; a Windows virtual-key code, 0: none)
-    int drillLaunchButton=0x08;     // ...and pad button (the seat's button bits, docs/stores-re.md §4: 0x08 Y; 0 none)
+    int drillLaunchButton=0x08;     // ...and pad button (the seat's button bits, docs/re/stores-re.md §4: 0x08 Y; 0 none)
     float drillLaunchRange=60.0f;   // ...m it flies out before it turns back (sooner when it meets the map)
     float drillLaunchSpeed=70.0f;   // ...m/s it leaves at (slowing to a stop at the range) and comes back at, at most
     float drillLaunchDamage=800.0f; // ...damage of each bite in flight (one every kFlightBiteSec while it touches an enemy)
@@ -227,17 +227,17 @@
     float turretCamRate=90.0f;      // ...the camera's turn at a full stick, deg/s (never slower than the turret's own)
     bool chaseCam=true;             // the vehicle cameras' chase follower: inertia, a jet's / heli's partial roll (turretcam.cpp, chase_cam.h)
     int freeLookKey=0x43;           // ...free look while held: the camera turns, the turret holds ('C'; 0 none). Not the
-                                    // middle button: on the drive page that is the Grape's horn (docs/keyconfig-re.md §8)
-    int freeLookButton=64;          // ...and pad button (seat button bits, docs/stores-re.md §4: 0x40 L3; 0 none)
+                                    // middle button: on the drive page that is the Grape's horn (docs/re/keyconfig-re.md §8)
+    int freeLookButton=64;          // ...and pad button (seat button bits, docs/re/stores-re.md §4: 0x40 L3; 0 none)
     bool gunStabilizer=true;        // stab.cpp: the guns that should have one hold their world line on the move
     bool highCam=true;              // the high camera toggle (highcam.cpp; placed by turretcam.cpp)
     int highCamClass=2;             // ...offered in: 1 indirect-fire vehicles, 2 + big ones, 3 every turret turretcam.cpp serves
     int highCamKey=0x4C;            // ...its key ('L' since 2026-11-10, C went to free look; a Windows virtual-key code, 0: none)
-    int highCamButton=128;          // ...and pad button (the seat's button bits, docs/stores-re.md §4: 0x80 R3; 0 none)
+    int highCamButton=128;          // ...and pad button (the seat's button bits, docs/re/stores-re.md §4: 0x80 R3; 0 none)
     float highCamHeight=90.0f;      // ...the high eye: m over the vehicle's origin
     float highCamBack=55.0f;        // ...m behind it
     float highCamPitch=40.0f;       // ...looking down this many degrees ahead
-    bool sightZoom=true;            // a vehicle gun's sight magnifies: 1x -> 3x -> 6x (sightzoom.cpp, docs/zoom-re.md)
+    bool sightZoom=true;            // a vehicle gun's sight magnifies: 1x -> 3x -> 6x (sightzoom.cpp, docs/re/zoom-re.md)
     int sightZoomKey=0x5A;          // ...its key ('Z'; a Windows virtual-key code, 0: none)
     int sightZoomButton=128;        // ...and pad button (seat button bits: 0x80 R3, the high view keeps it where offered but in first person on a mounted optic; 0 none)
     int sightRangeUpKey=0x21;       // the magnified sight's range a step farther ('Page Up'; the wheel up too; 0 none)
@@ -264,7 +264,7 @@
     int gpuFxNative=1;              // ...the stock ParticleRender cards drawn by the GPU renderer instead of the stock draw (2: the
                                     // screen split, stock left and ours right: the A/B picture)
     bool gpuFxLitA=true;            // ...and the lit set 0xA40 (the middle-distance lit smoke, per pixel point lights) too
-                                    // (docs/gpufx-re.md: under the ultimate strike ours about half the stock's GPU time)
+                                    // (docs/re/gpufx-re.md: under the ultimate strike ours about half the stock's GPU time)
     bool gpuFxLayers=true;          // ...War Thunder style layered smoke for big guns' shots and blasts (gpufx_layers.h); the stock
                                     // blast particles and vehicle guns' muzzle effects off
     bool gpuFxLights=true;          // ...inject dynamic point lights into EDF6's clustered DeferredRenderSystem for muzzle flashes, thermobaric/incendiary/thermal blasts, lasers, afterburners and sparks
@@ -320,7 +320,7 @@
     float fpHoldArc=60.0f;          // ...a free hand on the other hand's weapon slides round it this far from below, deg
     float fpWristMax=30.0f;         // ...and its forearm turns about the wrist at most this much, deg
     bool fpCulling=true;            // ...the arms and weapon handed to Umbra around the eye (never culled)
-    bool commanderMode=false;       // the commander mode (commander.cpp, docs/feature-2026-11-21-commander-mode.md): no
+    bool commanderMode=false;       // the commander mode (commander.cpp, docs/plans/feature-2026-11-21-commander-mode.md): no
                                     // player soldier to play, an NPC of the player's class and weapon at its start, the M
                                     // map the only view; every friendly NPC soldier dead = the mission lost. Online the
                                     // host's (host_settings.h CommanderModeInEffect)
@@ -362,17 +362,17 @@
     bool seatSwitch=true;           // the player moves to another seat of the vehicle they are in (seatswitch.cpp)
     int seatNextKey=0x46;           // ...the next free seat ('F'; a Windows virtual-key code, 0: none)
     bool seatNumberKeys=true;       // ...the number keys 1-9 pick that seat (an NPC in it changes places with the player)
-    int seatButton=2;               // ...on a pad: the seat's button bit (docs/stores-re.md §4: 0x02 B; 0 none)
+    int seatButton=2;               // ...on a pad: the seat's button bit (docs/re/stores-re.md §4: 0x02 B; 0 none)
     bool seatPilot=true;            // ...out of a stock helicopter's pilot seat (or a ground vehicle's with the stock driving
                                     // AI: the tanks, the Titan, the Grape): an NPC (the stock RideAi) takes the stick
     bool seatSwitchOnline=true;     // ...in an online room too (off: offline only)
     bool seatList=true;             // the seats line shown the whole ride in a vehicle with more than one seat (who holds
                                     // which), not only a moment after boarding / a move; with SeatSwitch off and online too
-    // proteus.cpp: the Proteus rework (README 普罗透斯, docs/proteus-re.md), while a local player rides one.
+    // proteus.cpp: the Proteus rework (docs/manual 普罗透斯, docs/re/proteus-re.md), while a local player rides one.
     bool proteus=true;              // two stances (walk / deployed), two seats, the stock barrier as its shield, the field; off: the stock Proteus
     int proteusModeKey=0x47;        // ...the driver's stance key ('G', the 形态 family with the landing gear: plan §3.3 A; ini
                                     // ProteusStanceKey; a Windows virtual-key code, 0: none)
-    int proteusModeButton=32;       // ...and pad button (the seat's button bits, docs/stores-re.md §4: 0x20 RB; 0 none)
+    int proteusModeButton=32;       // ...and pad button (the seat's button bits, docs/re/stores-re.md §4: 0x20 RB; 0 none)
     int proteusShieldKey=0x42;      // ...the shield's switch ('B')
     int proteusShieldButton=16;     // ...(0x10 LB)
     int proteusSalvoKey=0x02;       // ...deployed, the driver fires the stock missile launcher (VK_RBUTTON; on a pad the second trigger, LT)
@@ -403,7 +403,7 @@
     float proteusFieldPower=25.0f;  // ...an Air Raider's calls charge this many points a second more
     float proteusPriority=0.3f;     // ...walking with the shield up: the allies weigh enemies near it or after it this share of their distance (1: off)
     float proteusPriorityRadius=100.0f; // ...within this of it (m)
-    int mechJumpKey=0x04;           // the walking mechs' jump (mech_jump.cpp, docs/mech-jump-re.md): its key (Middle Mouse as stock; a Windows virtual-key code, 0: none)
+    int mechJumpKey=0x04;           // the walking mechs' jump (mech_jump.cpp, docs/re/mech-jump-re.md): its key (Middle Mouse as stock; a Windows virtual-key code, 0: none)
     int mechJumpButton=0x01;        // ...and pad button (the seat's button bits: 0x01 A; 0 none)
     bool npcMechJump=true;          // ...NPC drivers jump a ledge, a drop or an obstacle they are held up by (mech_jump_logic.h NpcStep)
     float viewDistance=-1.0f;       // the near camera's far clip, m (view.cpp; stock 1000; 0: as the mission has it; -1: unlimited)
@@ -426,14 +426,14 @@
     bool antBurrow=true;            // host-driven underground movement on surveyed map surfaces
     bool antBurrowGround=true;      // surface traces of burrowing, independent of the movement switch
     bool terrainDestruction=true;   // explosions dig the map's terrain pieces (terrain_destruct.cpp): render and collision sink together, host-ordered online
-    bool explosionModel=true;       // explosions as a real blast wave (blast_wave.cpp, docs/plan-2026-12-16-explosion-model.md): the shock reaches each target
+    bool explosionModel=true;       // explosions as a real blast wave (blast_wave.cpp, docs/plans/plan-2026-12-16-explosion-model.md): the shock reaches each target
                                     // at its own time, its damage by pressure and impulse (the stock damage kept at half the stock radius), its push by
                                     // its mass, area and drag; off: every explosion is the stock one. Online the host's word decides, for every member
     float terrainDestructScale=0.08f; // base excavation strength per metre of blast radius on soft ground at full damage
     float terrainDestructDamageRef=1000.0f; // blast damage that digs the full depth (less digs in proportion)
     int terrainDestructDebugKey=0;  // development: a dig blast (8 m, full damage) where the crosshair meets the ground (virtual-key code, 0: none)
     bool streamWorldProps=true;     // a streamed map with Mods/MAP/<name>.PROPS: its buildings brought in with their terrain block and taken out with it, what was destroyed staying so (streamworld_props.cpp)
-    int streamWorldPropsNear=500;   // metres around the player (and the way ahead) inside which the buildings stand one by one, with collision; past it a street block shows as one merged far model (streamworld_props.cpp, docs/streamworld-props.md §8)
+    int streamWorldPropsNear=500;   // metres around the player (and the way ahead) inside which the buildings stand one by one, with collision; past it a street block shows as one merged far model (streamworld_props.cpp, docs/notes/streamworld-props.md §8)
     int streamWorldPropsTickUs=1500; // microseconds a frame the streamed buildings may take in all: attaching (the nearest first) and taking down get what the frame has left of it (at least one building a frame goes in)
     int terrainDestructHashSeconds=10; // online: seconds between the host's crater checks (each dug piece's hash; a guest that differs gets the host's grid; 0: none)
     int terrainDestructDesyncKey=0; // development, a guest's: every dug piece put back whole on this machine alone, for the host's next check to repair (virtual-key code, 0: none)
@@ -487,7 +487,7 @@
     float edf41Mother401DevKill=60.0f;
     int edf41Mother401DevAction=0;  // development only (bit 32 of edf41Mother401Dev): the ObjectAction run at edf41Mother401DevKill seconds
     float edf41Mother401Place=0.0f; // development only: the 401 hull held this many m above the player (0 = where the script put it)
-    // ---- the EDF4.1 classes online (edf41net.cpp; docs/edf41-classes.md 联机) ----
+    // ---- the EDF4.1 classes online (edf41net.cpp; docs/notes/edf41-classes.md 联机) ----
     bool edf41Net=true;             // the 4.1 classes' parts / spawns get the game's child identity, the host's decisions travel to the guests
     bool edf41NetMirror=false;      // development only, offline: a second UfoRobo follows the first through the game's own stream code (a guest copy)
     bool jetSound=true;             // the jets' engine sound (jetsound.cpp)
@@ -528,18 +528,18 @@
     float centipedeLinkRange=150.0f; // ...m a centipede goes to join another's tail from
     float centipedeWoundDamage=3.0f; // ...a split's headless front takes this many times the damage until its head is back
     float primerBlood=1.0f;         // ...their blood splash (hit and death) times the giant ant's size; 0: none
-    // npcai.cpp: the plugin's own AI for the friendly NPC soldiers (docs/npc-ai-design.md §3, §4).
+    // npcai.cpp: the plugin's own AI for the friendly NPC soldiers (docs/notes/npc-ai-design.md §3, §4).
     bool customNpcAi=true;          // the master switch (off: every soldier's AI is the stock one)
     bool npcFireLane=true;          // ...they keep out of the player's line of fire (the camera's centre line)
     float npcLaneWidth=2.5f;        // ...m either side of that line
     float npcLaneLength=150.0f;     // ...m along it (shorter where it meets the map)
     float npcFlankDeg=45.0f;        // ...their combat spot this many degrees off the player's own line to the target
     bool npcWeaponSwitch=true;      // ...they switch weapons for the target's range and kind
-    int npcParallelThink=1;         // ...the soldiers' combat queries (target pick, line of sight, friends in the shot) worked out on worker threads, applied on the game thread (npcai.cpp, docs/npc-ai-design.md)
-    bool npcGoals=true;             // ...the friendly squads and ground vehicles keep goals of their own (hold, advance, hunt, support, regroup: src/npc_goal_logic.h, docs/feature-2026-12-14-npc-goal.md); a map order goes over the goal, STOP gives it back; read live
+    int npcParallelThink=1;         // ...the soldiers' combat queries (target pick, line of sight, friends in the shot) worked out on worker threads, applied on the game thread (npcai.cpp, docs/notes/npc-ai-design.md)
+    bool npcGoals=true;             // ...the friendly squads and ground vehicles keep goals of their own (hold, advance, hunt, support, regroup: src/npc_goal_logic.h, docs/plans/feature-2026-12-14-npc-goal.md); a map order goes over the goal, STOP gives it back; read live
     float npcGoalLeash=120.0f;      // ...m past a hold's radius (an advance's point's, a ground vehicle's post's) its own goals reach: a friend under pressure is helped only inside it, a squad out of it goes back (npc_goal_logic.h Anchor)
     bool npcAiStagger=true;         // ...staggered gunner target re-pick and high-load hull-clear pacing to cut per-step AI and ray overhead (npcai.cpp); read live
-    bool npcBackpack=true;          // ...a support soldier made with a backpack weapon uses it (npc_backpack.h, docs/npc-backpack-re.md)
+    bool npcBackpack=true;          // ...a support soldier made with a backpack weapon uses it (npc_backpack.h, docs/re/npc-backpack-re.md)
     float npcEngageShare=0.85f;     // ...they fight at this share of their longest weapon's true reach (the stock: half, at least 25 m)
     bool npcEvade=true;             // ...crowded, they back off, side-step and roll
     float npcDangerRange=15.0f;     // ...m: enemies this near press on them
@@ -547,7 +547,7 @@
     float npcCrowd=1.5f;            // ...the pressure (enemies near, nearer weigh more) they back off from
     float npcRollSec=2.5f;          // ...s between two rolls
     bool npcNavmesh=true;           // the soldiers walk the stock navmesh through their own navigation agent; the grid router where it has no path (npc_navmesh.cpp)
-    // Their own dashes (npcai.cpp Mobility, docs/npc-mobility-re.md):
+    // Their own dashes (npcai.cpp Mobility, docs/re/npc-mobility-re.md):
     bool npcWingDash=true;          // ...a Wing Diver dashes (the stock dash): out of a crowd, to a far goal, to keep up
     float npcWingDashFar=25.0f;     // ...m: a fight's / order's walk with more than this left is dashed (keeping up: twice)
     float npcWingDashSec=1.5f;      // ...s between two of her dashes
@@ -593,7 +593,7 @@
                                     // taken x0.01, dealt x0.1; npcai.cpp CoverRoot): false = no squad has it (the user
                                     // 2026-10-19: "暂时取消这个掩护设定吧"), true = kept by its top NPC before and after recruiting
     bool vehicleGears=true;         // drivegear.cpp: the player driving a stock ground vehicle on the keyboard, two keys of their own shift War Thunder's cruise gears; W / S override them
-    int vehicleCruiseUpKey=0x09;    // ...the gear-up / gear-down keys (Tab / F1: no other binding in the ground vehicles, no sprint Shift or Chat Ctrl, no sticky-keys Shift x5; docs/feedback-2026-10-31-gears-lock-tone.md)
+    int vehicleCruiseUpKey=0x09;    // ...the gear-up / gear-down keys (Tab / F1: no other binding in the ground vehicles, no sprint Shift or Chat Ctrl, no sticky-keys Shift x5; docs/feedback/feedback-2026-10-31-gears-lock-tone.md)
     int vehicleCruiseDownKey=0x70;
     bool tankReturnToPost=true;     // npcpost.cpp: an NPC tank pushed off its post (recoil, a ram) drives back to it
     float tankPostHold=6.0f;        // ...m off its post before it does
@@ -603,7 +603,7 @@
     bool commanderAdaptivePt=true;
     int supportPtMost=30000;        // the pool holds no more
     float supportPtScale=1.0f;      // every price times this (0: free)
-    // The Sazabi (sazabi.cpp, docs/gundam-plan.md): walked and flown by the plugin with the player in it.
+    // The Sazabi (sazabi.cpp, docs/plans/gundam-plan.md): walked and flown by the plugin with the player in it.
     bool sazabi=true;
     float sazabiWalk=12.0f;         // m/s ...the stick half forward (a walk)
     float sazabiRun=26.0f;          // m/s ...full forward (a run)
@@ -623,7 +623,7 @@
     float sazabiAssistPull=4.0f;    // 1/s: the camera eased onto the picked enemy (a pad's lock-on feel; 0: the shots alone)
     bool sazabiAssistMousePull=false; // ...the camera eased with the mouse too (off: on the mouse the shots alone)
     int sazabiLockKey=4;            // the lock-on (Sekiro's): pressed, the enemy nearest the reticle held, the camera on it (VK_MBUTTON; 0 none)
-    int sazabiLockButton=128;       // ...and pad button (the seat's button bits, docs/stores-re.md §4: 0x80 R3; 0 none)
+    int sazabiLockButton=128;       // ...and pad button (the seat's button bits, docs/re/stores-re.md §4: 0x80 R3; 0 none)
     int sazabiDashKey=16;           // ...on the keyboard: the dash (VK_SHIFT; a pad's is A)
     int sazabiDescendKey=17;        // ...on the keyboard: down faster in the air (VK_CONTROL)
     // the specials each on their own key, usable together (the user, 2026-10-09: 「这几个浮游炮之类的应该能一块使用吧」): the
@@ -642,7 +642,7 @@
     float sazabiCannonDamage=300.0f; // a mega particle beam's round at full charge (90 rounds a beam, 5 beams)
     float sazabiFunnelDamage=500.0f; // a funnel beam's round (6 rounds a shot)
     bool sazabiTestBoard=false;     // tests (testrange/run_test.py): the player put into the first empty Sazabi seen
-    // The Dreadnought (dreadnought.cpp, docs/dreadnought-plan.md): flown by the plugin with the player in it.
+    // The Dreadnought (dreadnought.cpp, docs/plans/dreadnought-plan.md): flown by the plugin with the player in it.
     bool dreadnought=true;
     float dreadnoughtSpeed=45.0f;   // m/s at its throttle full ahead
     float dreadnoughtBoost=1.8f;    // ...times that, and its acceleration, with the boost on
@@ -654,12 +654,12 @@
     int dreadnoughtDescendKey=17;   // ...on the keyboard: down (VK_CONTROL)
     int dreadnoughtStrafeLeftKey=0x51; // ...on the keyboard: sideways to its left ('Q'; 0 none)
     int dreadnoughtStrafeRightKey=0x45; // ...and to its right ('E'; 0 none)
-    // ...on a pad: the seat's button bits (docs/stores-re.md §4): the boost (0x01 A), down (0x10 LB); 0 none
+    // ...on a pad: the seat's button bits (docs/re/stores-re.md §4): the boost (0x01 A), down (0x10 LB); 0 none
     int dreadnoughtBoostButton=1;
     int dreadnoughtDescendButton=16;
     int dreadnoughtSeatButton=32;   // ...its seats round on a pad (RB: its B gets out of it; SeatNextKey on the keyboard)
     int dreadnoughtHangarKey=0x48;  // the commander launches an escort flight from its hangar (H; 0 none)
-    int dreadnoughtHangarButton=8;  // ...and pad button (the seat's button bits, docs/stores-re.md §4: 0x08 Y; 0 none)
+    int dreadnoughtHangarButton=8;  // ...and pad button (the seat's button bits, docs/re/stores-re.md §4: 0x08 Y; 0 none)
     // Held, any seat's view looks out ahead of its bow (dreadnought_turrets.inc: round the ship the hull fills the screen's
     // middle; the user, 2026-10-25: 「整个身体挡面前看不到了，可以右键的时候往前看」): the right mouse button, L3 on a pad
     int dreadnoughtAheadKey=2;      // VK_RBUTTON; 0 none
@@ -693,7 +693,7 @@
     int roomLoadoutButton=192;      // ...and pad combination (XInput button bits, all held: 0xC0 L3 + R3; 0 none)
     bool autoSortiePrep=true;       // the offline HQ and the online room are drawn as 整备 from their first frame (room_ui.cpp HomeOn / KeepArmory;
                                     // needs RoomLoadout; 0: the stock menu, 整备 from its button / the toggle)
-    bool auraVehicles=true;         // aura.cpp: the command / repair / ammo trucks' auras (docs/feature-aura-vehicles.md)
+    bool auraVehicles=true;         // aura.cpp: the command / repair / ammo trucks' auras (docs/plans/feature-aura-vehicles.md)
     float auraRadius=60.0f;         // ...an aura's radius (m)
     float auraCommandAttack=0.3f;   // ...the command truck: the attack bonus (0.3 = +30%)
     float auraRepairShare=0.02f;    // ...the repair truck: the share of max HP healed a second
@@ -1718,7 +1718,7 @@
     {L"PlayerJetGearButton","superseded by PlayerJetGearPadButton (the d-pad down held, since 2026-10-26: L3 is the free look)"},
     {L"HqAutoMissionSelect","superseded by AutoSortiePrep (2026-11-29: the HQ and the room open 出击准备, not the mission map)"},
     {L"StreamWorldPropsFrameUs","superseded by StreamWorldPropsTickUs (the whole tick of the buildings, not the attaching alone)"},
-    {L"HudLanguage","superseded by Language (2026-12-11: one language for all the plugin's text, docs/i18n.md)"},
+    {L"HudLanguage","superseded by Language (2026-12-11: one language for all the plugin's text, docs/notes/i18n.md)"},
 #else
 #error define one of EDF6_CONFIG_FIELDS / _LOAD / _VALIDATE / _RETIRED before including config.inc
 #endif

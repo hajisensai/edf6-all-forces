@@ -65,7 +65,7 @@ def curve_at(c, s: float = 1.0) -> float:
 
 
 def humanoid_weapon(load, path: str, notes: list[str]) -> dict | None:
-    """A HumanoidWeapon_Basic / _Heavy object SGO: bullet_setting / fire_setting (docs/gravity-re.md 7.2.2, H)."""
+    """A HumanoidWeapon_Basic / _Heavy object SGO: bullet_setting / fire_setting (docs/re/gravity-re.md 7.2.2, H)."""
     name = path.rsplit('/', 1)[-1].split('.')[0]
     d = load(name)
     if d is None or 'bullet_setting' not in d:

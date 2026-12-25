@@ -1,5 +1,5 @@
 // The bullets' broadphase group expansion cut to the parts the sweep can reach (bullet_expand_cull.h,
-// docs/bullet-expand-cull-re.md): the cave at addBody's walk 0x109F6F, the bullet step's three cast calls, the batch
+// docs/re/bullet-expand-cull-re.md): the cave at addBody's walk 0x109F6F, the bullet step's three cast calls, the batch
 // step's call (the box cache's generation), step 1's damage settle call (chained at the load's end: a new generation
 // after a settle with entries) and, with debug, the step-3 build's and the ray build's calls (the shadow checks).
 #include "bullet_expand_cull.h"

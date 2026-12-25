@@ -1,6 +1,6 @@
-"""Read the stock key configuration (原版按键设置) contract from the supported EDF.dll; no game execution (docs/keyconfig-re.md).
+"""Read the stock key configuration (原版按键设置) contract from the supported EDF.dll; no game execution (docs/re/keyconfig-re.md).
 
-What the key-binding plan (docs/plan-2026-10-25-keybinds.md) builds on: the HQ key-config menu (HUiHQKeyConfig, 0x896870)
+What the key-binding plan (docs/plans/plan-2026-10-25-keybinds.md) builds on: the HQ key-config menu (HUiHQKeyConfig, 0x896870)
 has 11 compiled pages with immediate row counts and compiled row labels; each page's actions come from a fixed table of
 11 x 13 action bytes (0x4E ends a page); the bindings themselves live in the input manager, one int32 per
 (player, class, action byte), 0xFF actions per class, so the actions the stock game uses (up to 0x4D) leave spare slots.
@@ -103,7 +103,7 @@ b = ins(0x8969FB, 0xE8)
 ok(b[0x8969FB] == ('mov', 'dword ptr [rsi + 0x7b0], r15d') and b[0x896AD2] == ('mov', 'dword ptr [rsi + 0x804], 0x15'),
    'menu edit buffer this+0x7B0..0x804: 22 dwords')
 
-# ---- Stage 3 (docs/keyconfig-re.md §5..§7): the codes, the defaults, COMMON.CFG, and every site src/keyconfig.cpp patches.
+# ---- Stage 3 (docs/re/keyconfig-re.md §5..§7): the codes, the defaults, COMMON.CFG, and every site src/keyconfig.cpp patches.
 import re  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 import srcscan  # noqa: E402  (the one C++ reader)

@@ -83,7 +83,7 @@ int main() {
         Check(c.stockReceive==object_net::kVehicleReceive || c.stockReceive==object_net::kObjectReceive,"a vehicle's or GameObjectBase's receiver");
         for(std::size_t j=i+1;j<object_net::kClassCount;++j)Check(object_net::kClasses[j].table!=c.table,"one row a table");
     }
-    // The slots the kinds chained by hand before (docs/drill-re.md 8.5, docs/proteus-online.md, docs/sazabi-online.md;
+    // The slots the kinds chained by hand before (docs/re/drill-re.md 8.5, docs/notes/proteus-online.md, docs/notes/sazabi-online.md;
     // edf41net's copies of 0x17D4E90 / 0x17C9F50).
     Check(object_net::SlotRva(*object_net::ClassOf(object_net::Class::drill505),object_net::kReceiveSlot)==0x17DB0D0,"505 slot 17");
     Check(object_net::SlotRva(*object_net::ClassOf(object_net::Class::bigBegaruta),object_net::kReceiveSlot)==0x17DEE98,"BigBegaruta slot 17");

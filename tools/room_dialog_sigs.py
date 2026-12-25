@@ -1,4 +1,4 @@
-"""The code the room / HQ menu's native dialogs rest on (src/room_dialog.cpp, docs/room-native-dialog-re.md), as byte
+"""The code the room / HQ menu's native dialogs rest on (src/room_dialog.cpp, docs/re/room-native-dialog-re.md), as byte
 signatures read from EDF.dll (TimeDateStamp 0x678CCB46): writes src/room_dialog_signatures.inc.
 tests/room_dialog_native_audit.py checks the .inc against the game's EDF.dll, and the call shapes and data it relies on.
 

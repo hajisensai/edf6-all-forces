@@ -21,13 +21,13 @@
 namespace crew::gpufx::air {
 namespace {
 
-// The classes (MSVC RTTI type descriptors, docs/gravity-re.md §1; the same as gravity.cpp's) and their sizes.
+// The classes (MSVC RTTI type descriptors, docs/re/gravity-re.md §1; the same as gravity.cpp's) and their sizes.
 constexpr std::uint32_t kTdInsect=0x202A270,kTdHumanoid=0x203B5B0,kTdMonster=0x203E308,
                         kTdWalkingEnemy=0x202A678,kTdVehicle=0x2006480;
 // The cling controller's sphere radius (gravity.cpp kClingRadius at the controller: +0xE00 an insect, +0x1160 a
 // walking enemy), a CarBase's mass (gravity.cpp kCarMass).
 constexpr std::size_t kInsectCling=0xE00,kWalkerCling=0x1160,kClingRadius=0xB0,kCarMass=0x1710;
-// The team manager's every-team walk (docs/team-manager-re.md 3; commander.cpp WalkTeams): every object a side holds,
+// The team manager's every-team walk (docs/re/team-manager-re.md 3; commander.cpp WalkTeams): every object a side holds,
 // whatever it is (this machine's and the remote players, their NPCs, every vehicle and aircraft, a support's, the
 // enemies lockable or not; team 5, the unmanned vehicles, too). The visitor is {vtable {dtor, Visit(visitor, object)}}.
 constexpr unsigned kEnumAllTeams=0x5E0C80,kTeamManager=0x20B2978;

@@ -1,4 +1,4 @@
-// The stream world objects probe's pure part (src/streamworld_objects.cpp, docs/streamworld-objects-re.md §4): the
+// The stream world objects probe's pure part (src/streamworld_objects.cpp, docs/re/streamworld-objects-re.md §4): the
 // request the autopilot's `probe swobj ...` passes on, the grid the buildings are laid on, the map fragment a spawned
 // building is read from (a fake mapb / mapo pair with one record, its def, its mapo entry and one part), and the verdict
 // on each of the five unknowns (§6) that the analyzer (tests/autopilot/streamworld_objects_analyze.py) reads back.
@@ -46,7 +46,7 @@ struct Request {
     // memory has settled (Settle; not settled in time: no cycles, logged), then this many cycles of the same pack asked for / model b's round built, hit, deleted, released / the pack let go
     // and closed, the memory logged after each close (0: none).
     int cycles=0;
-    // A row of model b's (docs/streamworld-buildings.md, the orientation shots): slot i is rowStem[i] turned rowYaw[i]
+    // A row of model b's (docs/notes/streamworld-buildings.md, the orientation shots): slot i is rowStem[i] turned rowYaw[i]
     // degrees (record +0x14, the same matrix the factory gets: PlaceMatrix), the slots along world +x (RowOffset), not
     // the grid. n is the row's length. 0: no row (every slot stemB, unturned, on the grid).
     int rowCount=0;
@@ -310,7 +310,7 @@ inline void GridPoint(int i,int n,float spacing,float* across,float* along) noex
     *along=(static_cast<float>(row)-static_cast<float>(rows-1)*0.5f)*spacing;
 }
 
-// The record numbers (docs/streamworld-objects-re.md §2): `local` is what 0x1169B0 is given (the fragment's own
+// The record numbers (docs/re/streamworld-objects-re.md §2): `local` is what 0x1169B0 is given (the fragment's own
 // index: at or past the map's record count, so building_structure_runtime's Find(Preload +0x3C) has no entry and the
 // object stays on the stock destruction path); `external` goes to cinfo +0x58 -> MapObject +0x1A8 (0xEC160's hkai
 // obstacle lookup misses it: never a stock record number).
@@ -319,7 +319,7 @@ inline std::uint32_t LocalIndex(std::uint32_t stockRecords,int slot) noexcept { 
 inline std::uint32_t ExternalId(int slot) noexcept { return kExternalFlag|static_cast<std::uint32_t>(slot); }
 
 // --- the fragment ---
-// Layouts (docs/streamworld-objects-re.md §1, offline dumps of IG_HEIGEN601 / NW_KOUSOUBLD601):
+// Layouts (docs/re/streamworld-objects-re.md §1, offline dumps of IG_HEIGEN601 / NW_KOUSOUBLD601):
 //   mapb header: +0x20 int32 = records' offset from the header (0x1169B0 reads no other header field).
 //   record 0x48: +0 def (relative to the record), +4 position, +0x10 rotation (3 floats, degrees: PlaceMatrix), +0x20 (3 on a linked record,
 //     unread here), +0x2C linked list (relative: {+0 the record numbers, +4 their count}; 0 = none: 0x1278F0 reads it
@@ -481,7 +481,7 @@ inline void StemNames(const char* stem,Part& p,bool lod=true) noexcept {
 }
 
 // The part names of slab k of a generated building (tools/worldmap_buildings.py: one part a storey slab, `<stem>_sK`):
-// the same suffixes, no LOD (the far group draws the building from afar; docs/streamworld-buildings.md).
+// the same suffixes, no LOD (the far group draws the building from afar; docs/notes/streamworld-buildings.md).
 inline void SlabNames(const char* stem,int k,Part& p) noexcept {
     char name[kStemMax+8];
     std::snprintf(name,sizeof name,"%s_s%d",stem,k);
@@ -494,7 +494,7 @@ inline void SlabNames(const char* stem,int k,Part& p) noexcept {
 // > 0, 0x158E40..0x158E71: the setting is not the part's, so any LOD name present counts) and the collision (+4, "hkt": a miss
 // is checked, 0x157E8C, and leaves the part without a body). (The "<model>.mab" lookup at 0x15818B is checked as well and
 // optional: not asked here.) Every one must be in the open map's pack for the building to be whole
-// (docs/streamworld-objects-re.md §5.3). Returns how many were written to `out` (names[] indices; the type each).
+// (docs/re/streamworld-objects-re.md §5.3). Returns how many were written to `out` (names[] indices; the type each).
 enum class Res : std::uint8_t { kModel,kCollision };
 struct Need { int name; Res type; };
 constexpr int kMostNeeds=4;
@@ -507,7 +507,7 @@ inline int PreloadNeeds(const Part& p,Need (&out)[kMostNeeds]) noexcept {
     return n;
 }
 
-// --- the verdicts (docs/streamworld-objects-re.md §6; the analyzer's PASS set is the first word of each) ---
+// --- the verdicts (docs/re/streamworld-objects-re.md §6; the analyzer's PASS set is the first word of each) ---
 struct RoundStats {
     int asked=0,built=0,placed=0,attached=0;   // Preloads made, objects made, slot 0 called
     // Buildings hit by a building-layer ray from above (the hit higher than the ground under it: the ground may be on that
@@ -528,7 +528,7 @@ struct RoundStats {
 struct ModelStats {
     bool asked=false,lookupHkt=false;   // 0x18DD30 found "<part>.hkt" by name before the spawn
     // A name of the model's part (.mdb as "mb", .hkt as "hkt") the open map's resource cache does not have: nothing built
-    // (the Preload would take its null model, docs/streamworld-objects-re.md §5.3), the model's rounds not run.
+    // (the Preload would take its null model, docs/re/streamworld-objects-re.md §5.3), the model's rounds not run.
     bool notInPack=false;
     // the model's names asked of the packs' indexes (Request::pack set) / the pack expected chosen and opened before the
     // model's lookups
@@ -614,7 +614,7 @@ inline const char* VerdictU4(const ModelStats* models,int count) noexcept {
     }
     return any ? "safe" : "no_damage_run";
 }
-// U5: no network group (the MapMgr +0xD8 entry is made: the attach reads it, docs/streamworld-objects-re.md §5.2): the run
+// U5: no network group (the MapMgr +0xD8 entry is made: the attach reads it, docs/re/streamworld-objects-re.md §5.2): the run
 // reached its end.
 inline const char* VerdictU5(bool reachedEnd) noexcept { return reachedEnd ? "safe" : "no_end"; }
 }  // namespace swobj

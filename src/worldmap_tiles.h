@@ -1,4 +1,4 @@
-// The world map's base map tiles (docs/plan-2026-11-10-worldmap.md §2): the JPEG tile pyramid file
+// The world map's base map tiles (docs/plans/plan-2026-11-10-worldmap.md §2): the JPEG tile pyramid file
 // (pylib/worldmap.py TILES_FILE: b'EDWM', u32 format, u32 tile, u32 levels, then per tile u64 offset + u32 size, then
 // the JPEGs) read and decoded to BGRA on one background thread with WIC, so the render thread only uploads what is
 // ready. No game memory: checked offline (tests/worldmap_tiles_test.cpp).

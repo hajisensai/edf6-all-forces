@@ -1,5 +1,5 @@
 // The mission load's measurement and the shader caches' keys, the parts without the game (src/loadtime.h,
-// docs/loadtime-re.md). Header only: tests/loadtime_test.cpp runs it.
+// docs/re/loadtime-re.md). Header only: tests/loadtime_test.cpp runs it.
 #pragma once
 #include <algorithm>
 #include <cstddef>
@@ -9,7 +9,7 @@
 
 namespace crew::loadtime {
 
-// ---- the shader caches' keys (docs/loadtime-re.md §1) ----
+// ---- the shader caches' keys (docs/re/loadtime-re.md §1) ----
 //
 // The renderer keeps every vertex shader, pixel shader and input layout it made in a vector searched front to back by
 // a key the game builds on the caller's stack: 0x1117AA0 writes the bytecode's hash at +0 and its size at +8 and

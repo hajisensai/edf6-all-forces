@@ -1,6 +1,6 @@
 // The EDF4.1 Hector walk probe of the test-only autopilot (tests/autopilot/hector_probe.cpp): every Hector's position,
 // facing, walk vector, velocity and main CAS state, sampled each frame from its own update, for comparing its walk with
-// EDF4.1's (docs/feedback-2026-10-18-edf41-hector-walk.md).
+// EDF4.1's (docs/feedback/feedback-2026-10-18-edf41-hector-walk.md).
 #pragma once
 #include <Windows.h>
 

@@ -1,6 +1,6 @@
 #pragma once
 // The plugin's own UI drawing on the game's D3D11 context (shared by the world map, src/worldmap.cpp, and the 整备 screen,
-// src/armory.cpp; docs/worldmap-select-re.md §1, §6). Render-thread only (a UI screen's Draw, vtable slot 2).
+// src/armory.cpp; docs/re/worldmap-select-re.md §1, §6). Render-thread only (a UI screen's Draw, vtable slot 2).
 //  - Begin swaps the native pipeline out for a private one (D3D11.1 SwapDeviceContextState, as the scope's lens pass
 //    scope_pip_gpu.cpp does): xgl caches its state in the context object (ctx+0x80..), so every native binding comes
 //    back whole at End. The colour target is the one the native UI draw has bound (never a target of ours), the

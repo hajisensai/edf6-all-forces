@@ -11,7 +11,7 @@
 //  - the stock models flown as they are (the bombers a strike jet takes over, the gunship's) cannot carry bones of ours:
 //    tools/gen_nozzles.py measures them the same way into nozzles_gen.h (kStockNozzles), a model known by a bone of its own
 //    name and its bone count.
-// The game's bone records (docs/mdb-format.md, the instance's 0x110-byte records at inst+0x10; EDF.dll 0x1110FC0 fills
+// The game's bone records (docs/notes/mdb-format.md, the instance's 0x110-byte records at inst+0x10; EDF.dll 0x1110FC0 fills
 // them): +0x00 the name, +0x10 the parent's index, +0x70 the local matrix, +0xB0 the world matrix (local x the parent's
 // world, made by the game's update after the input step: a frame old there, exhaust_pose.h), +0xF0 the half extents.
 // A nozzle's world this frame is its local on its parent's pose this frame: the parent's record carried by the body's

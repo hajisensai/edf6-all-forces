@@ -1,4 +1,4 @@
-// The new classes' save (src/soldier_save_logic.h; docs/plan-2026-11-28-new-classes-impl.md 模块 D): MAIN.GST never
+// The new classes' save (src/soldier_save_logic.h; docs/plans/plan-2026-11-28-new-classes-impl.md 模块 D): MAIN.GST never
 // holds a class past the stock four; the real one comes back after a load.
 #pragma once
 

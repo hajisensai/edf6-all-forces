@@ -1,4 +1,4 @@
-// The stock vehicles' HUD (vhud.cpp gathers it, hud.cpp StockVehicleHud draws it; docs/hud-re.md §7) and the round
+// The stock vehicles' HUD (vhud.cpp gathers it, hud.cpp StockVehicleHud draws it; docs/re/hud-re.md §7) and the round
 // models it shares with the helis' sight (rounds.cpp, rounds.h).
 #pragma once
 #include <Windows.h>
@@ -152,7 +152,7 @@ struct VehicleSensorReadout {
 // At most 32 terrain/building rays per frame. Contacts are hostile, alive and currently lockable in the native registry.
 bool PlayerVehicleContacts(VehicleSensorReadout* out) noexcept;
 
-// --- stockgauge.cpp: the stock weapon gauges and the fuel tank (docs/hud-re.md §9) ---
+// --- stockgauge.cpp: the stock weapon gauges and the fuel tank (docs/re/hud-re.md §9) ---
 // At load: the stock vehicle weapon gauge's update (HUiHudWeapon slot 1) chained, the FuelTank reads checked; each part
 // off on its own when its EDF.dll code is not as expected.
 bool InstallStockGauges() noexcept;

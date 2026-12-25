@@ -27,22 +27,22 @@ struct SimFrame;   // gpufx_compute.h
 
 // How a batch's texels and colours become light. Ours (smoke) is premultiplied (ONE, INV_SRC_ALPHA, the target's alpha
 // untouched), so lit smoke and glow sort and draw together. The stock kinds keep the stock blend's effect exactly,
-// the target's alpha included (docs/gpufx-re.md, forward PS 0x19670A0): blend 1 SRC_ALPHA/INV_SRC_ALPHA with alpha
+// the target's alpha included (docs/re/gpufx-re.md, forward PS 0x19670A0): blend 1 SRC_ALPHA/INV_SRC_ALPHA with alpha
 // ONE/ZERO (drawn premultiplied, the same result), blend 2 ONE/ONE on colour and alpha.
 enum class Kind : std::uint32_t {
     smoke=0,          // the procedural flipbook: rg normal, b thickness, a density; lit by sun + ambient
     nativeAlpha=1,    // a stock texture with blend 1: rgb = texel * particle colour, a = sat(texel.a * colour.a) * fade
     nativeAdditive=2, // a stock texture with blend 2: the same rgb and a, added
-    // The stock lit particle sets (docs/gpufx-re.md, PS 0x196BA60 / VS 0x19848A0): the same rgb and a, the rgb times
+    // The stock lit particle sets (docs/re/gpufx-re.md, PS 0x196BA60 / VS 0x19848A0): the same rgb and a, the rgb times
     // the stock light sum (four directional lights, the first shadowed, the ambient, the clustered point lights).
     nativeLitAlpha=3,
     nativeLitAdditive=4,
-    // The efs renderer's Texture<quad> (docs/gpufx-re.md "efs", gpufx_efs.h): two instances a quad (EfsQuad), the
+    // The efs renderer's Texture<quad> (docs/re/gpufx-re.md "efs", gpufx_efs.h): two instances a quad (EfsQuad), the
     // stock fog / glow / distance alpha from the system constants (ViewParams::efsSystem), its blends 0 / 1 / 2.
     efsAlpha=5,
     efsAdditive=6,
     efsSubtract=7,
-    // The efs RenderInfo trails (docs/gpufx-re.md "trails", gpufx_trail.h): quads drawn by the stock trail shaders
+    // The efs RenderInfo trails (docs/re/gpufx-re.md "trails", gpufx_trail.h): quads drawn by the stock trail shaders
     // themselves (Renderer::PrepareTrails), the efs blends 0 / 1 / 2, the stock draw's own depth compare.
     trailAlpha=8,
     trailAdditive=9,

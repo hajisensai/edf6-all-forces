@@ -21,9 +21,9 @@
 //    the mode is switched first the way the script's SetMode(int) does it (EnterRangeMode).
 //  - "cycle N [STAY] [reboot|retry]" (with the mission, or once in it): withdraw from the mission STAY seconds (default 20)
 //    after it runs, the pause menu's way, and enter the same mission again, N times in one launch (CYCLE rows; for
-//    the Havok worker reset on the way out: docs/mission-cycle-re.md).
+//    the Havok worker reset on the way out: docs/re/mission-cycle-re.md).
 //    Each entry and way out also logs MEMMAP / HEAPS (where the commit sits); "probe heap N" adds the live allocations
-//    born since the Nth way out, by call path (heap_probe.cpp; mem-3, docs/memloop-re.md).
+//    born since the Nth way out, by call path (heap_probe.cpp; mem-3, docs/re/memloop-re.md).
 //  - "next <row|RM015|M001|range|...> [difficulty] [reboot]" (once in a mission): leave it at once, the cycle's way, and
 //    enter the mission named instead (tools/perfrun.py's legs: several scenarios in one launch). Back in through
 //    HQMain the "mission" way (or ReBoot with "reboot"): the pack's mode switched when it is another one (SetMode), the
@@ -196,7 +196,7 @@ bool QueueProbeArgs(const char* text,const char* name,char* out,std::size_t size
     return false;
 }
 
-// "probe swshift <args>" (docs/streamworld-re.md §9.1): handed to EDF6VehicleCrew's EDF6VehicleCrew_StreamWorldShiftV1,
+// "probe swshift <args>" (docs/re/streamworld-re.md §9.1): handed to EDF6VehicleCrew's EDF6VehicleCrew_StreamWorldShiftV1,
 // which queues it for its own game-thread tick. The command file may be read before that plugin is loaded: the arguments
 // wait here and Loop hands them over once its export is there (Loop's thread only).
 using StreamWorldShiftFn=bool(__cdecl*)(const char*);
@@ -234,7 +234,7 @@ void StreamWorldForward() noexcept {
     Log("PROBE streamworld handed over accepted=%d (%s)",fn(streamworldArgs) ? 1 : 0,streamworldArgs);
     streamworldWaiting=false;
 }
-// "probe swobj <args>" (docs/streamworld-objects-re.md §4): the same hand-over to EDF6VehicleCrew_StreamWorldObjectsV1.
+// "probe swobj <args>" (docs/re/streamworld-objects-re.md §4): the same hand-over to EDF6VehicleCrew_StreamWorldObjectsV1.
 char swobjArgs[autopilot::kProbeArgsMax]{};
 bool swobjWaiting=false,swobjNoExportLogged=false;
 void StreamWorldObjectsForward() noexcept {
@@ -251,7 +251,7 @@ void StreamWorldObjectsForward() noexcept {
     Log("PROBE swobj handed over accepted=%d (%s)",objects(swobjArgs) ? 1 : 0,swobjArgs);
     swobjWaiting=false;
 }
-// "probe swprops <args>" (docs/streamworld-props.md §7): the same hand-over to EDF6VehicleCrew_StreamWorldPropsV1.
+// "probe swprops <args>" (docs/notes/streamworld-props.md §7): the same hand-over to EDF6VehicleCrew_StreamWorldPropsV1.
 char swpropsArgs[160]{};
 bool swpropsWaiting=false,swpropsNoExportLogged=false;
 void StreamWorldPropsForward() noexcept {
@@ -777,7 +777,7 @@ bool EnterRangeMode(unsigned char* gs) noexcept {
 }
 
 // --- "cycle N [STAY] [reboot|retry]": leave the mission and enter the same one again, N times in one launch, the way a
-// player withdraws (docs/mission-cycle-re.md). For the Havok worker reset (EDF6VehicleCrew's HavokMultithread): the
+// player withdraws (docs/re/mission-cycle-re.md). For the Havok worker reset (EDF6VehicleCrew's HavokMultithread): the
 // mission's end frees the scene's resource group (MAINSCRIPT.AS PlayMission_Common: FreeGroup(RESOURCE_GROUP_SCENE)
 // -> FreeResourceGroup(2), EDF+0x70E330), which rebuilds Havok's thread pool (0x118F0A0 at 0x70E38E).
 //  - leaving: the pause menu's "withdraw" (HUiPause, 0x935340) is MissionMgr::End(mgr, MISSION_RESULT_ABORT = 2)

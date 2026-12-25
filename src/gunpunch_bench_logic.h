@@ -1,4 +1,4 @@
-// The gun-punch bench's pure half (gunpunch_bench.h, docs/feature-gun-punch.md): the command line, the picture schedule,
+// The gun-punch bench's pure half (gunpunch_bench.h, docs/plans/feature-gun-punch.md): the command line, the picture schedule,
 // the side camera's place, the picture's box and the camera / aim angles its log carries.
 // tests/gunpunch_bench_test.cpp runs it offline.
 #pragma once

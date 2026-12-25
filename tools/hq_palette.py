@@ -1,5 +1,5 @@
 """The colours the game's own HQ colour-select screen offers (HUiHQColorSelect, vtable 0x1800C40), as the room / HQ loadout
-menu's palette (src/room_menu.h kDefaultPalette, docs/feature-2026-10-12-room-loadout-menu.md 阶段 4b).
+menu's palette (src/room_menu.h kDefaultPalette, docs/plans/feature-2026-10-12-room-loadout-menu.md 阶段 4b).
 
 Where they come from (EDF.dll 0x678CCB46, static RE):
   DEFAULTPACKAGE/CONFIG.SGO SoldierInit[class][5][0]  the class's colour file, App:/DefaultPackage/CustomColor<Class>.sgo (0xE07D0)

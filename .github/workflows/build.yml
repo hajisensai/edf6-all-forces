@@ -66,7 +66,7 @@ jobs:
         shell: cmd
         run: call build.cmd
 
-      # The balance simulator (sim/, docs/feature-2026-12-14-balance-sim.md): plain Rust, no game. The runner image ships
+      # The balance simulator (sim/, docs/plans/feature-2026-12-14-balance-sim.md): plain Rust, no game. The runner image ships
       # rustup's stable toolchain; Cargo.lock is committed, so --locked fails on an unpinned dependency change.
       - name: Rust tests (balance simulator, source guards)
         shell: pwsh
@@ -107,9 +107,9 @@ jobs:
           python tools/gen_config.py --check
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           # src/i18n_languages.inc / src/i18n_catalog.inc from i18n/*.json and the sources' EDF_TR( / N_( msgids; every C++ msgid
-          # has its English, every translation keeps its msgid's printf conversions (docs/i18n.md).
+          # has its English, every translation keeps its msgid's printf conversions (docs/notes/i18n.md).
           python tools/gen_i18n.py --check
-          if ($LASTEXITCODE) { Write-Error 'i18n is stale or incomplete: see the FAIL lines, run python tools/gen_i18n.py and commit it (docs/i18n.md)'; exit 1 }
+          if ($LASTEXITCODE) { Write-Error 'i18n is stale or incomplete: see the FAIL lines, run python tools/gen_i18n.py and commit it (docs/notes/i18n.md)'; exit 1 }
           python tools/gen_stores.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           git diff --exit-code -- src/stores.inc
@@ -121,7 +121,7 @@ jobs:
           python tools/gen_spawn_catalog.py --check
           if ($LASTEXITCODE) { Write-Error 'src/spawn_catalog.inc / src/spawn_catalog_archives.h is stale: run python tools/gen_spawn_catalog.py (--archives with the game when the catalog changed) and commit it'; exit 1 }
           python tools/gen_npc_tiers.py --check
-          if ($LASTEXITCODE) { Write-Error 'src/npc_tiers.inc / docs/npc-weapon-tiers.md is stale: run python tools/gen_npc_tiers.py and commit it'; exit 1 }
+          if ($LASTEXITCODE) { Write-Error 'src/npc_tiers.inc / docs/notes/npc-weapon-tiers.md is stale: run python tools/gen_npc_tiers.py and commit it'; exit 1 }
           # src/pvp_units.inc: no game here, so it re-derives from the classes the committed file records.
           python tools/gen_pvp_units.py --check
           if ($LASTEXITCODE) { Write-Error 'src/pvp_units.inc is stale: run python tools/gen_pvp_units.py (with the game) and commit it'; exit 1 }
@@ -251,7 +251,9 @@ jobs:
           New-Item -ItemType Directory -Force "$root/build/pylib" | Out-Null
           Copy-Item build/pylib/edf6cmpl.dll "$root/build/pylib/"
           Copy-Item third_party/recastnavigation/License.txt "$root/LICENSE.recastnavigation.txt"
-          Copy-Item README.md, autoturret/LICENSE $root
+          Copy-Item README.md, README.ja.md, README.zh-CN.md, autoturret/LICENSE $root
+          New-Item -ItemType Directory -Force "$root/docs" | Out-Null
+          Copy-Item -Recurse docs/manual "$root/docs/"
           Copy-Item autoturret/README.md "$root/README.autoturret.md"
           Copy-Item autoturret/README.zh-CN.md "$root/README.autoturret.zh-CN.md"
           Compress-Archive -Path "$root/*" -DestinationPath "build/$name.zip"

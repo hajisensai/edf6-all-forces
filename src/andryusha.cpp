@@ -1,11 +1,11 @@
-// The Andryusha's incendiary cluster rockets (test site #37; README 安德柳沙; docs/andryusha-re.md; the pure part
+// The Andryusha's incendiary cluster rockets (test site #37; docs/manual 安德柳沙; docs/re/andryusha-re.md; the pure part
 // src/andryusha.h, checked offline by tools/andryusha_check.cpp). The truck is the Katyusha's (tools/make_katyusha.py:
 // its model, its pose, its HUD and EDF6AutoTurret's aim all ride kMarkKatyusha); its weapon fires carriers that split:
 //  - Which rounds. Its rockets are the Katyusha's GrenadeBullet01 with AmmoHitSizeAdjust set to one of the two marks
 //    (andryusha.h kMarkImpactBits / kMarkAirburstBits). The core copies it at the round's birth (core +0xA34, read at
 //    0x231EEF, barrage.cpp's mark; H), so every carrier names the fuse it was fired with. The weapon's template InitParam
-//    is at weapon +0x830 (fire 0x696FD0 copies it to +0xA10 for each shot, docs/bullet-pass-re.md §3.3) with
-//    AmmoHitSizeAdjust at its +0x94 (the IFC's InitParam at IFC +0x70 has it at IFC +0x104, docs/carrier-laser-re.md
+//    is at weapon +0x830 (fire 0x696FD0 copies it to +0xA10 for each shot, docs/re/bullet-pass-re.md §3.3) with
+//    AmmoHitSizeAdjust at its +0x94 (the IFC's InitParam at IFC +0x70 has it at IFC +0x104, docs/re/carrier-laser-re.md
 //    §3; AmmoExplosion, AmmoSpeed and AmmoAlive sit at the same distances in both: weapon +0x8B0 / +0x894 / +0x898, IFC
 //    +0xF0 / +0xD4 / +0xD8), so the rider's fuse switch writes weapon +0x8C4 (M: the layout holds for four fields, the
 //    write's effect on the next round is not seen in the game yet). The switch only ever writes over one of the two marks.

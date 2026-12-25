@@ -784,7 +784,7 @@ int RunSupportDispatch() {
               "no way past kStuckMs: the squad let go to hold the point as its own goal");
         routeResult=npc::navigation::Result::pending;
     }
-    // 2026-11-09 review F4 (docs/feature-npc-weapon-tier.md): offline, each soldier carries this player's weapon of its
+    // 2026-11-09 review F4 (docs/plans/feature-npc-weapon-tier.md): offline, each soldier carries this player's weapon of its
     // kind (LocalRequesterArms), the plan is made once and kept while those weapons load (NpcArmsLoaded pending), then made.
     {
         // Two packings per kind: the first and the last tier row of it (the second tells a re-plan from the kept plan).
@@ -1325,7 +1325,7 @@ int RunSupportDispatch() {
         apc.units[1].resourceId=kSoldier;apc.count=7;apc.units[6]=apc.units[5];check(!Validate(apc),"six aboard a five-seat APC is refused");
     }
     {
-        // Out-of-game loadouts (support_loadout.h, docs/feature-2026-10-09-loadout-editor.md), from a real ini.
+        // Out-of-game loadouts (support_loadout.h, docs/plans/feature-2026-10-09-loadout-editor.md), from a real ini.
         wchar_t path[MAX_PATH];TestIniPath(path,L"edf6_support_loadout_test");
         FILE* out=nullptr;_wfopen_s(&out,path,L"wb");check(out!=nullptr,"loadout ini written");
         const char loadText[]="[VehicleCrew]\r\nSupportPreset_SQUAD=lance@1E3A8A*2,cannon,rifle@X:FFFFFF\r\n"
@@ -1500,7 +1500,7 @@ int RunSupportDispatch() {
         airJet=savedJet;airHeli=savedHeli;airCount=savedCount;airSortie=savedSortie;airFollow=savedFollow;
     }
     {
-        // Stage 5 (docs/feature-2026-10-12-room-loadout-menu.md): every support unit's real crew wears SupportCrewColour_<KEY>
+        // Stage 5 (docs/plans/feature-2026-10-12-room-loadout-menu.md): every support unit's real crew wears SupportCrewColour_<KEY>
         // (else SupportCrewColour) - the tank's / transport's / truck's driver and crew, every aircraft's pilot and gunners,
         // the transports' and airdrops' pilots, the mission vehicles' support crews - each seat its own look variant.
         wchar_t path[MAX_PATH];TestIniPath(path,L"edf6_crew_colour_test");
@@ -1609,7 +1609,7 @@ int RunSupportDispatch() {
         check(none,"no crew colour configured: no variant on any crew seat (the plan as it always was)");
         ResetSupportDispatch();
     }
-    // 2026-11-21 (docs/feature-npc-weapon-tier.md 2.5): a Fencer's two hands. Offline, a soldier whose preset names them
+    // 2026-11-21 (docs/plans/feature-npc-weapon-tier.md 2.5): a Fencer's two hands. Offline, a soldier whose preset names them
     // (#R:L) carries those (PresetHandArms) and keeps them past GiveLocalArms; every other Fencer this player's own two
     // (its kind's main hand and the slot beside it), a Ranger only its main hand.
     {
@@ -1685,7 +1685,7 @@ int RunSupportDispatch() {
      check(Validate(rp),"a peer accepts the host's rescue plan");}
     // The map's call and the rescue do not hold each other up (2026-10-10, the user: 「不用受限制吧」).
     check(SupportRescueAt(sea,note,128) && rescueDeployed==2,"a second rescue right after: no cooldown");
-    // 2026-11-10 (the maintainer: 海上救援机组 "改成拿玩家武器"; docs/feature-npc-weapon-tier.md 2.4): offline, the
+    // 2026-11-10 (the maintainer: 海上救援机组 "改成拿玩家武器"; docs/plans/feature-npc-weapon-tier.md 2.4): offline, the
     // rescue's crew carries this player's (the swimmer's) weapon of its kind, loaded before it is made.
     {
         support_net::RequesterArms arms{};
@@ -1735,7 +1735,7 @@ int RunSupportDispatch() {
     check(!SupportCallAt(0,target,note,128) && !offlinePending && std::wcsstr(status,L"地下"),"an air call underground: refused, said why");
     check(!SupportCallAt(GroundStart(),target,note,128) && !offlinePending && std::wcsstr(status,L"地下"),"a tank underground: refused");
     check(SupportCallAt(AirCount(),target,note,128) && offlinePending,"the infantry underground: planned");
-    // Underground the infantry calls come in the drill transport (the user: 「地底可以用钻地坦克」; docs/insertion-re.md §5):
+    // Underground the infantry calls come in the drill transport (the user: 「地底可以用钻地坦克」; docs/re/insertion-re.md §5):
     // planned as its hull, its driver and the call's soldiers (a leader every four), made beside it and boarded, driven in;
     // at the point its passengers are up to three squads handed to it (TransportDeliver), and then it drives back to its
     // entry, where its driver and the hull are deleted (never the soldiers it delivered).

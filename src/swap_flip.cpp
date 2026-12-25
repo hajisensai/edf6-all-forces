@@ -1,4 +1,4 @@
-// The swap chain in the flip model (the review's latency-5 / gpu-3; docs/frame-pacing-re.md), with the frame rate's
+// The swap chain in the flip model (the review's latency-5 / gpu-3; docs/re/frame-pacing-re.md), with the frame rate's
 // gate (ini FrameRateCap other than 0). The Present is counted on the render thread (PresentHook) and the chain's frame
 // statistics read there once a second: the frames the display was actually given, not the loop's count.
 //
@@ -251,7 +251,7 @@ bool callTo(unsigned rva,const void* to,const unsigned char* expected) noexcept 
 bool InstallPresent() noexcept {
     if(presentInstalled)return true;
     if(!edf::Matches(image,kPresentFlags,kPresentSig,sizeof(kPresentSig))) {
-        Log("FLIP the swap chain's Present is not where docs/frame-pacing-re.md has it: not hooked");
+        Log("FLIP the swap chain's Present is not where docs/re/frame-pacing-re.md has it: not hooked");
         return false;
     }
     unsigned char leaf[]={0x48,0xB8,0,0,0,0,0,0,0,0,0x45,0x33,0xC0,0x66,0x41,0x0F,0x3A,0x16,0xC2,0x02,0x45,0x85,0xD2,
@@ -299,7 +299,7 @@ void SwapFlipWait() noexcept {
 bool InstallSwapFlip(bool flipModel) noexcept {
     if(!edf::Matches(image,kCreateCall,kCreateSig,sizeof(kCreateSig)) ||
        !edf::Matches(image,kPresentFlags,kPresentSig,sizeof(kPresentSig))) {
-        Log("FLIP the swap chain's creation or Present is not where docs/frame-pacing-re.md has them: blt model kept");
+        Log("FLIP the swap chain's creation or Present is not where docs/re/frame-pacing-re.md has them: blt model kept");
         return false;
     }
     // The creation: `movabs rax,hook; jmp rax`, called in place of `mov rax,[rcx]; call [rax+50h]` (the hook returns to

@@ -219,7 +219,7 @@ for bad in ('EDF6VC_NPC_RIFLE_X_X.SGO', 'EDF6VC_LO_TANK_C000000000000C81.SGO', '
             'EDF6VC_NPC_RIFLE_X_X_AWEAPON261.SGO', 'EDF6VC_NPC_RIFLE_X_X_.SGO'):
     check(sl.decode_name(bad) is None, f'{bad} makes no file')
 
-# Backpack weapons (src/npc_pack_table.h; docs/npc-backpack-re.md): the same table, grammar, names and verdicts.
+# Backpack weapons (src/npc_pack_table.h; docs/re/npc-backpack-re.md): the same table, grammar, names and verdicts.
 pack_table = read('src/npc_pack_table.h')
 rows = re.findall(r'\{(\d+),L"(\w+)",(\d),PackUse::(\w+),(\d+),([\d.]+)f,([\d.]+)f,L"([^"]+)"\}', pack_table)
 check([(int(c), n, int(k), u, int(cat), float(lift), float(area), label) for c, n, k, u, cat, lift, area, label in rows] ==
@@ -242,7 +242,7 @@ check(sl.decode_name('edf6vc_npc_thunderbow_l_1e3a8a_x_pweapon216.sgo') == ('npc
 check(wanted('[VehicleCrew]\r\nSupportPreset_SQUAD=rifle+aHandGrenade01*4,lance+pWeapon216\r\n') ==
       ['EDF6VC_NPC_RIFLE_L_X_X_AHANDGRENADE01.SGO', 'EDF6VC_NPC_RIFLE_X_X_AHANDGRENADE01.SGO', 'EDF6VC_NPC_LANCE_L_X_X_PWEAPON216.SGO'],
       'a pack alone wants its file (a leader every four)')
-# A Fencer's two hands (#R:L, 2026-11-21; docs/feature-npc-weapon-tier.md 2.5): the same rows, grammar and verdicts as the
+# A Fencer's two hands (#R:L, 2026-11-21; docs/plans/feature-npc-weapon-tier.md 2.5): the same rows, grammar and verdicts as the
 # plugin (tests/support_loadout_test.cpp FencerHands), and no file for them (they are weapon words, not a look).
 inc_hands = sorted(int(r) for r in re.findall(r'^\s*\{(\d+),L"\w+"\},', read('src/npc_tiers.inc').split('kFencerHands')[1], re.M))
 check(len(inc_hands) == 216 and [r for r in range(2000) if sl.fencer_hand(r)] == inc_hands,
@@ -299,7 +299,7 @@ shipped = read('EDF6VehicleCrew.ini')
 check(re.search(r'SupportPreset_[A-Z_]+=[a-z]', shipped) and re.search(r'SupportVehicle_[A-Z_]+=[A-Z]', shipped) and
       'SupportTankRounds' not in shipped, 'the shipped ini documents both keys (and no retired one)')
 
-# Crew colours (stage 5; docs/feature-2026-10-12-room-loadout-menu.md): the same keys, grammar, files and editor rows.
+# Crew colours (stage 5; docs/plans/feature-2026-10-12-room-loadout-menu.md): the same keys, grammar, files and editor rows.
 menu = read('src/room_menu.h')
 crew_specs = re.findall(r'\{(L"[A-Z_]*"|kCrewMissionKey),(?:N_\()?L"[^"]+"\)?,\d+,true\}', menu)
 check([s[2:-1] if s.startswith('L"') else sl.MISSION for s in crew_specs] == list(sl.CREW_KEYS),

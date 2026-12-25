@@ -1,4 +1,4 @@
-// Frames above the game's 59.94 Hz, stage 3: the camera between two steps (docs/unlimited-fps-re.md §4.3; the review's
+// Frames above the game's 59.94 Hz, stage 3: the camera between two steps (docs/re/unlimited-fps-re.md §4.3; the review's
 // fps-5, fps-6, fps-8). Installed with the frame gate (frame_rate.cpp, ini FrameRateCap other than 0).
 //
 // The snapshot (fps-5). In the step loop of System::Update, each viewport's camera steps through 0x118DF40 (called at
@@ -24,7 +24,7 @@
 // radians in one tick). A plugin camera switch is a smaller jump (first person to over the shoulder is a metre or two;
 // a scope's field) that a blend would smear over a tick: FrameRateCameraCut makes the step at the switch draw as it is.
 //
-// The player's root (fps-7, docs/unlimited-fps-re.md §4.3.2). A camera blended a part of a tick behind would draw the
+// The player's root (fps-7, docs/re/unlimited-fps-re.md §4.3.2). A camera blended a part of a tick behind would draw the
 // player's soldier, who moves only on ticks, sliding back and forth against the picture: the root goes with the camera.
 // The camera step comes after every object's phase in the tick (0x11995A6 is the last call of the loop), so the camera
 // step's hook knows the root after the tick and counts its ticks: the soldier's body skeleton ([h+0x900]; h =
@@ -41,7 +41,7 @@
 // takes its anchor from the drawn pose, so D cancels there. Riding it is no gap: firstperson.cpp sets the riding view
 // to the identity and hides the body bones, so the riding stepT moves nothing and the vehicle's D written here stays.
 // Other soldiers in the same vehicle get the vehicle's D through the riders path (#395). Frames with ticks are not
-// touched. The render thread does draw the recording while the ticks run (R1, docs/unlimited-fps-re.md §4.3.2): the one
+// touched. The render thread does draw the recording while the ticks run (R1, docs/re/unlimited-fps-re.md §4.3.2): the one
 // tick-side copy over a drawn pose found, the hit reaction's (0x571E40), waits for the end fence (frame_rate_tick_pose.cpp).
 #include "frame_rate_view.h"
 #include "soldier_factory.h"
@@ -67,11 +67,11 @@ constexpr unsigned kFenceCall=0x11A305A,kFence=0x111CC20;
 // System::Update's render recording (System_RecordDraw 0x11978D0, its call 0x1198FA4 after the object deletion
 // 0x1195F20 and before the tick loop): the frame rate's turn of render_record.cpp (the call site's single owner; the
 // first person places its boxes after) opens the recording; a frame without ticks poses at its first projection
-// (docs/unlimited-fps-re.md §4.3.2).
+// (docs/re/unlimited-fps-re.md §4.3.2).
 // lea rdx,[rsp+38h]; call 0x118DF40
 const unsigned char kCameraStepSig[]={0x48,0x8D,0x54,0x24,0x38,0xE8,0x95,0x49,0xFF,0xFF};
 constexpr unsigned kWorld=0x220,kFov=0x24;
-// The HUD marks' camera (docs/unlimited-fps-re.md §4.3.1): CharacterGhostCamera's slot 3 (0xF8210, called by the
+// The HUD marks' camera (docs/re/unlimited-fps-re.md §4.3.1): CharacterGhostCamera's slot 3 (0xF8210, called by the
 // recording at 0x11979B4, before its projections) copies the world matrix +0x220..+0x25F to +0xB00..+0xB3F (and +0x530
 // to +0xB40); its slot 5 (0xF7B80: 0xF7C7D, 0xF8156 -> 0xF6CF0) reads that copy on the render thread (0x11977F0, from
 // Application::Update 0x7058B7, records {0x118D810, camera} through 0x118E500; 0x118D810 calls slot 5), after this
@@ -486,7 +486,7 @@ bool Install() noexcept {
         return false;
     }
     if(!edf::Matches(image,kCameraStepCall-5,kCameraStepSig,sizeof(kCameraStepSig))) {
-        Log("FRAMERATE the camera step's call (0x%X) is not where docs/unlimited-fps-re.md has it: no interpolation",kCameraStepCall);
+        Log("FRAMERATE the camera step's call (0x%X) is not where docs/re/unlimited-fps-re.md has it: no interpolation",kCameraStepCall);
         return false;
     }
     if(!renderrecord::Install()) {

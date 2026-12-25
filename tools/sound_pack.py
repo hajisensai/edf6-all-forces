@@ -67,7 +67,7 @@ class Layer:
 class Recipe:
     """A clip made of `layers`. A loop: `loop` s long (a whole number of shots for a gun's burst: `shots` at `rate`
     per second), its end crossfaded into its start. A one-shot: faded out over its last `fade` s, the silence after
-    it cut. `why`: the reason it was picked, for the review table (docs/feedback-2026-10-12-sound.md)."""
+    it cut. `why`: the reason it was picked, for the review table (docs/feedback/feedback-2026-10-12-sound.md)."""
     clip: str
     layers: tuple[Layer, ...]
     why: str
@@ -75,7 +75,7 @@ class Recipe:
     fade: float = 0.03
 
 
-# The recordings picked for each clip (docs/feedback-2026-10-12-sound.md has the table and the measures behind it).
+# The recordings picked for each clip (docs/feedback/feedback-2026-10-12-sound.md has the table and the measures behind it).
 # Clips not here keep the sound the plugin makes: the archive has no recording of their kind (turret motors,
 # breech work, cases, the bikes, the Sazabi's blade and funnels' moves, the Q mark's UI cues).
 MAPPING: tuple[Recipe, ...] = (

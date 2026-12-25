@@ -1,4 +1,4 @@
-// The launched drill (2026-10-09 feedback, docs/feedback-2026-10-09-ground.md) through the production DrillInput /
+// The launched drill (2026-10-09 feedback, docs/feedback/feedback-2026-10-09-ground.md) through the production DrillInput /
 // DrillFrame with fake vehicle memory: it bites a ground enemy on its way OUT (its reach is the hull's box carried
 // along, not a cylinder round an axis 4.21 m up), its spin is the launch's and never the trigger's, and the weapon's
 // live round count stays at its one drill (1), launched or not, whatever takes a round off it.

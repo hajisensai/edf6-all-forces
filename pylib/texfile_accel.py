@@ -215,7 +215,7 @@ def dxt1_dds(image: texfile.Image) -> bytes:
 
 # ------------------------------------------------------------------------------------------ DXT5 (BC3) colour + alpha
 #
-# The colour maps of the external models' see-through materials (docs/model-quality-1121-alpha.md): the stock
+# The colour maps of the external models' see-through materials (docs/notes/model-quality-1121-alpha.md): the stock
 # Alpha / Clip shaders read the albedo's A (snd_BRDF_Common_Alpha: alpha = A x diffuse.w x fall-off; the *_Clip
 # family and snd_BRDF_Mech_Catapillar: discard where A - alpha_clip < 0). A DXT5 block is BC4 of A (8 bytes) then a
 # DXT1 colour block (8 bytes) the decoder always reads in four-colour mode; _level's blocks are colour0 >= colour1
@@ -284,7 +284,7 @@ def dxt5_dds(image: texfile.Image, cutoff: float | None = None) -> bytes:
 
 # ------------------------------------------------------------------------------------------ BC7 colour maps
 #
-# The external models' colour maps (docs/model-quality-1121-bc7.md): BC7_UNORM behind a DX10 header, as 179 stock model
+# The external models' colour maps (docs/notes/model-quality-1121-bc7.md): BC7_UNORM behind a DX10 header, as 179 stock model
 # textures are, albedo maps among them. native/bc7.cpp encodes (pylib/bc7.py's encoder, the same bytes); there is no
 # Python fallback for installing: bc7.py takes hours on a model's maps, and an install without edf6cmpl.dll is broken.
 

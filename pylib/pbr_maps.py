@@ -1,12 +1,12 @@
 """A source material's per-texel roughness, metalness and occlusion as the game's parameter map wants them (the prep
-tools: tools/prep_glb_model.py, tools/glb_to_wt_obj.py, tools/prep_wt_tracked.py; docs/model-quality-1110.md 1).
+tools: tools/prep_glb_model.py, tools/glb_to_wt_obj.py, tools/prep_wt_tracked.py; docs/notes/model-quality-1110.md 1).
 
     roughness_metal(mat) -> (h, w, 3) uint8     R roughness, G metalness (0..255 for 0..1), B 0
     occlusion(mat, floor) -> (h, w) uint8 | None    the occlusion map, its black lifted to OCC_FLOOR
     occlusion_floor(grey) -> uint8              that lift of a grey map (the War Thunder maps')
 
 The game's parameter map (param_r_m_occ_hr) is R roughness, G metalness, B occlusion, all linear 0..1 as bytes: the
-deferred combine takes m = t3.x, F0 = S (0.04 + 0.96 m), the diffuse times (1 - m) (docs/edf41-material-shader-
+deferred combine takes m = t3.x, F0 = S (0.04 + 0.96 m), the diffuse times (1 - m) (docs/notes/edf41-material-shader-
 contract.md), and EDF6's own gold coat writes glTF-style roughness / metallic values straight into R / G
 (pylib/goldcoat.py). So a glTF material's maps go over as they are:
     metallic-roughness   roughness = G x roughnessFactor, metalness = B x metallicFactor (textures linear)

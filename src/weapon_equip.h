@@ -1,4 +1,4 @@
-// 整备界面武器页的游戏侧：读武器表 / 持有位 / 等级上限 / 当前装备，写一个槽（docs/weapon-select-re.md）。
+// 整备界面武器页的游戏侧：读武器表 / 持有位 / 等级上限 / 当前装备，写一个槽（docs/re/weapon-select-re.md）。
 // 列表与判定的纯逻辑在 weapon_list_logic.h；这里只取运行时事实、按同一判定写 GS。
 // 玩家装备（GS+0x6E98）与兵种（GS+0x6E90）只经这里写（整备武器页、整备方案切换）；3D 预览的消息 4 只经
 // roompreview::ShowPlayerWeapon 发（调用方写成功后自己叫它），这里不发。
@@ -16,7 +16,7 @@ bool InstallWeaponEquip() noexcept;
 bool Ready() noexcept;
 
 inline constexpr int kPlayers=2;   // GS 里的两份装备（1P / 分屏 2P，步长 0x3E60）
-inline constexpr int kClassesMost=10;   // GS 每名玩家留的兵种格数（docs/newclass-re/count.md §0）
+inline constexpr int kClassesMost=10;   // GS 每名玩家留的兵种格数（docs/re/newclass/count.md §0）
 
 // 兵种表（模式对象 GS+0x130 的 SoldierInit，原生 0xE34D0 / 0xE3680 / 0x959170）。每次调用现读：插件兵种 4/5 由
 // soldier_classes 在模式载入时注入，注入前 / 失败时这里就是原版的 4。-1 / nullptr：未就绪、表不在、兵种越界。
@@ -35,7 +35,7 @@ struct RowFacts {
 bool ReadRow(int row,RowFacts* out) noexcept;
 
 bool Owned(int row) noexcept;                             // WeaponRecord flags bit0（weapon_records.h，含搬家后的行）
-// WeaponRecord flags 的 NEW / UP（原版选择界面同一判定，wlist::BadgeOf）。只读：原版只在出击时清（docs/weapon-select-re.md §5）。
+// WeaponRecord flags 的 NEW / UP（原版选择界面同一判定，wlist::BadgeOf）。只读：原版只在出击时清（docs/re/weapon-select-re.md §5）。
 wlist::Badge Badge(int row) noexcept;
 // 原版说明栏 0xD8A90 的属性：WEAPONTEXT text_table[row] 的属性表，每个参数由原生 0xD7CE0 按该行 WeaponRecord 的星级
 // 求值（与原版界面显示的数一致；格式化见 wlist::FormatSpecLine）。文字表未载入时像原版一样先调 0xD9350 载入。
@@ -65,7 +65,7 @@ struct EquipResult {
 // 写一个槽：就是只要这一槽的 SetClassSlots（GS+0x6E98 只有一条写路径）。按表里读到的类别 / 等级、持有位、上限、
 // 本兵种其它槽，用 wlist::CheckEquipRow 判定（规则同原版 HUiHQWeaponSelect），ok 才写
 // GS+0x6E98+player*0x3E60+cls*0x18+slot*4。3D 预览由调用方经 ShowPlayerWeapon 通知。
-// 不存档：原版确认路径上也没有存档 / 脏标记（docs/weapon-select-re.md §4），装备随游戏自己的下一次存档写盘。
+// 不存档：原版确认路径上也没有存档 / 脏标记（docs/re/weapon-select-re.md §4），装备随游戏自己的下一次存档写盘。
 EquipResult Equip(int player,int cls,int slot,int row) noexcept;
 
 // 一次写一个兵种的几个槽（整备方案切换）：want[s] -1 不动；判定见 wlist::PlanClassSlots（同 Equip 的规则，重复按写完

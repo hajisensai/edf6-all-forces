@@ -1,4 +1,4 @@
-"""The ultimate strike's magic circles (src/ultimate.cpp; docs/plan-2026-10-19-ultimate.md; the user, 2026-10-19: 「魔法阵是必须有，
+"""The ultimate strike's magic circles (src/ultimate.cpp; docs/plans/plan-2026-10-19-ultimate.md; the user, 2026-10-19: 「魔法阵是必须有，
 原版的东西如果不合适也要换，反正做到最好」): flat glowing discs the plugin spawns over the marked point, spins, opens and
 closes. Each layer is its own model and object (EDF6VC_ULT_CIRCLE_<LAYER>.MRAB / .SGO), so each has its own material.
 
@@ -8,7 +8,7 @@ closes. Each layer is its own model and object (EDF6VC_ULT_CIRCLE_<LAYER>.MRAB /
     check(arc, layer) -> None            raises CircleCheckError on any self-check failure
 
 The material is the stock mothership barrier's (OBJECT/E511_MOTHERSHIP.MRAB, e511_barrier_energy.mdb, shader snd_BeamShield):
-two textures lit by two colours, a transparent pass (docs/plan-2026-10-19-ultimate.md §魔法阵). light0_tex carries the
+two textures lit by two colours, a transparent pass (docs/plans/plan-2026-10-19-ultimate.md §魔法阵). light0_tex carries the
 sharp lines, light1_tex their wide glow; light0_color / light1_color are the layer's colours, the scrolls stopped (the plugin
 turns the object instead). Its mesh layout (position / normal half4, three texcoords) is the donor's; every texcoord is the
 disc's planar map. Two quads, one facing up and one down, so the circle shows from either side; the object on a kind-1 bone

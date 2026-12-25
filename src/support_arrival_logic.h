@@ -1,4 +1,4 @@
-// The support units' arrival and departure as they are seen (docs/support-deployment.md "入场 / 离场"): the pure part,
+// The support units' arrival and departure as they are seen (docs/notes/support-deployment.md "入场 / 离场"): the pure part,
 // no game memory (tests/support_arrival_test.cpp flies it offline). The user, 2026-12-12: 「现在场外入场的飞机和载具之类的，
 // 是不是凭空出现的，看看能不能加个动画」, the realistic route chosen: 「地表地面载具的话降落伞不错吧 乘员改用 NpcSeatCrewNow
 // 直接坐进车里出场是肯定的」; 「战机和直升机从云层里穿出来……这个云层不一定有，不用强求」.

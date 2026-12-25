@@ -85,7 +85,7 @@ void Setup() {
 void Button(unsigned short mask){Put<unsigned short>(seats,kSeatButtons,mask);SightZoomStock(vehicle);}
 void Zoom(){Button(0);Button(0x80);Check(SightZoomNow(vehicle)==3.0f,"pad release/press selects 3x");}
 float Fov(){CamStepHook(camera,nullptr);return At<float>(camera,kCamFov);}
-// Seat 0's aim (seat+0xE0): its pitch axis {min, max, angle, rate} and the params' top rate, as docs/nix-re.md §3 has them.
+// Seat 0's aim (seat+0xE0): its pitch axis {min, max, angle, rate} and the params' top rate, as docs/re/nix-re.md §3 has them.
 unsigned char* Aim(){return seats+kSeatAim;}
 float* Pitch(){return reinterpret_cast<float*>(Aim()+kAimAxes+kAxisStride);}
 void Axis(float lo,float hi,float top){Pitch()[0]=lo;Pitch()[1]=hi;Pitch()[2]=0.0f;Put<float>(Aim(),kAimParams+8,top);}

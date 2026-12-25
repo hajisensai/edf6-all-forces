@@ -20,7 +20,7 @@ bool HumanOnFoot(const unsigned char* human) noexcept;
 // false when they cannot be read.
 bool SeatPoint(const unsigned char* v,unsigned seat,float* at,float* reach) noexcept;
 // The player's helicopter on the ground, for the cockpit's takeoff cue: its rotor speed and the rotor speed whose
-// lift holds it up (docs/aircraft-re.md: hover = g M / (60 L), 0.288 for the stock lift L 70, M 1).
+// lift holds it up (docs/re/aircraft-re.md: hover = g M / (60 L), 0.288 for the stock lift L 70, M 1).
 struct HeliCue { float rotor,hover; };
 void HeliCueStep(unsigned char* vehicle) noexcept;   // each vehicle's frame
 bool PlayerHeliCue(HeliCue* out) noexcept;           // the player's, as of the last frame; false: none on the ground
@@ -52,7 +52,7 @@ bool MapRayReady() noexcept;
 // map.cpp's eye: the same ray past the hits on moving bodies (map_floor.h Fixed: the scene objects' ragdolls on the map
 // layers, an Earth Eater's parts over the field), so only the fixed world (terrain, buildings, cave rock) is found.
 float MapFixedRay(const float* a,const float* b,float* hit) noexcept;
-// The same with the hit's normal (collector +0x40: either side, docs/raycast-re.md §2.2): the blast's reflections
+// The same with the hit's normal (collector +0x40: either side, docs/re/raycast-re.md §2.2): the blast's reflections
 // (blast_propagation.cpp).
 float MapFixedRayBody(const float* a,const float* b,float* hit,std::uint32_t* body) noexcept;
 float MapFixedRayNormal(const float* a,const float* b,float* hit,float* normal) noexcept;
@@ -81,10 +81,10 @@ bool HavokBodyAt(std::uint32_t id,HavokBody* out) noexcept;
 bool HavokBodyAdded(std::uint32_t id) noexcept;
 // How many body slots that world has (its ids run under it), 0: not as read.
 std::uint32_t HavokBodyCount() noexcept;
-// gravity.cpp: the same on another collision layer's filter (`filter`: the layer number, docs/raycast-re.md §3; layer 15 meets
-// the ragdolls, vehicles, containers and debris, docs/gravity-re.md §4), metres or -1; `body` its id.
+// gravity.cpp: the same on another collision layer's filter (`filter`: the layer number, docs/re/raycast-re.md §3; layer 15 meets
+// the ragdolls, vehicles, containers and debris, docs/re/gravity-re.md §4), metres or -1; `body` its id.
 float LayerRay(const float* a,const float* b,std::uint32_t filter,float* hit,std::uint32_t* body) noexcept;
-// Whether there is water at (x, z) (docs/water-re.md): the game's own water areas; `surface` gets the
+// Whether there is water at (x, z) (docs/re/water-re.md): the game's own water areas; `surface` gets the
 // highest surface there. unknown: the probe is off (EDF.dll differs) or the map's areas are not there.
 enum class Sea { unknown, land, water };
 Sea SeaAt(float x,float z,float* surface) noexcept;
@@ -111,7 +111,7 @@ void HeliReap(const void* self) noexcept;
 // its weapons are not refilled, and out of ammo, after `fuelSec` or badly damaged it flies off away from the
 // player and is deleted far from them.
 void HeliCalled(unsigned char* vehicle,bool guard,const float* post,DWORD fuelSec) noexcept;
-// A called heli's sortie (after HeliCalled; docs/plan-2026-10-25-strikes.md §1.2): one pass of `pass` at `mark` from where it
+// A called heli's sortie (after HeliCalled; docs/plans/plan-2026-10-25-strikes.md §1.2): one pass of `pass` at `mark` from where it
 // is (the strafing pass along its heading, the circle round it), then it
 // leaves as a called heli does.
 void HeliSortie(unsigned char* vehicle,SortiePass pass,const float* mark) noexcept;

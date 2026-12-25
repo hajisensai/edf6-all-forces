@@ -1,4 +1,4 @@
-"""Vehicle shields (docs/feature-vehicle-shield.md): which vehicles carry a shield, how much, and how it comes back.
+"""Vehicle shields (docs/plans/feature-vehicle-shield.md): which vehicles carry a shield, how much, and how it comes back.
 
 A hit spends the shield first and the hull's durability only after it is gone (src/vehicle_shield.cpp patches the stock
 damage sum, EDF.dll+0x54815F). The shield comes back after the vehicle has gone `delay_ms` without a hit, `regen` points a
@@ -29,7 +29,7 @@ class Shield:
     dome_pool: float = 0.0     # the dome's own durability, shared by everyone inside
 
 
-# The X-Morph units the original gives a shield (docs/xmorph-names.md): the advanced tank's own shield, and the Tortuga's
+# The X-Morph units the original gives a shield (docs/notes/xmorph-names.md): the advanced tank's own shield, and the Tortuga's
 # (its dome over nearby ground units is the dome_* columns, not this vehicle shield). Half the hull again, so a shielded
 # tank shrugs off a few hits and then is an ordinary tank until it gets a breather. The Tortuga's dome: radius 32 m (the
 # shield mesh's bounds in 00_win32_data.zip meshes/shield/medium_shield_generator_shield.mesh: x, y +-32.3, z 0..23.1),

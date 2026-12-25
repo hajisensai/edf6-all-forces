@@ -1,5 +1,5 @@
 // The plugin screens' chrome: ui_chrome.h. EDF.dll TimeDateStamp 0x678CCB46 RVAs; the RE is
-// docs/worldmap-select-re.md §11.3.
+// docs/re/worldmap-select-re.md §11.3.
 #include "ui_chrome.h"
 #include "ui_fit.h"
 

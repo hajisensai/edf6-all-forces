@@ -1,4 +1,4 @@
-"""The real places' ground from the model pack into Mods (docs/streamworld-data.md section 4.10).
+"""The real places' ground from the model pack into Mods (docs/notes/streamworld-data.md section 4.10).
 
 The model pack's folder MODEL_DIR (the developer's tools/worldmap_hires.py pack) holds
   PACK_FILE               the hi-res world data (EDWH): every site's imagery and ground heights, the coarse world

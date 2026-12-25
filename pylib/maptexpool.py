@@ -1,8 +1,8 @@
-"""The map texture pool (docs/plan-2026-11-29-map-redesign.md B1): the installer's last step over Mods/MAP.
+"""The map texture pool (docs/plans/plan-2026-11-29-map-redesign.md B1): the installer's last step over Mods/MAP.
 
 A texture two or more of the installed map archives carry byte for byte the same is kept once, in one of the pool's
 group archives MAP/_SHARED_<KK>.RAB; each archive loses its copy and its models name the pool's instead. The plugin's
-texture lookup (EDF.dll 0x110F640 / 0x110F70F, docs/map-redesign-re-rabtex.md) looks a key the archive does not have up
+texture lookup (EDF.dll 0x110F640 / 0x110F70F, docs/re/map-redesign-re-rabtex.md) looks a key the archive does not have up
 in its group's TEXTURE map when the key starts with PREFIX.
 
 Groups: opening a pool archive creates every member's texture and queues every HD read (the engine's own streaming,

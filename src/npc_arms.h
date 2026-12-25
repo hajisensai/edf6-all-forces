@@ -1,4 +1,4 @@
-// The requesting player's side of a support soldier's weapon (npc_tier.h; docs/feature-npc-weapon-tier.md): what this
+// The requesting player's side of a support soldier's weapon (npc_tier.h; docs/plans/feature-npc-weapon-tier.md): what this
 // machine's player would give each soldier kind it calls, and the loads of the weapons a plan's soldiers carry.
 #pragma once
 #include "support_net.h"
@@ -7,7 +7,7 @@
 
 namespace crew {
 // This machine's player (its live soldier's class and weapons, PlayerLoadout; its weapon records' stars and owned bits
-// and its Fencer hand slots from GameStatus slot 0: docs/loadout-re.md) as the requester: for each soldier kind
+// and its Fencer hand slots from GameStatus slot 0: docs/re/loadout-re.md) as the requester: for each soldier kind
 // the weapon one tier below its own (npc_tier.h PickArms), packed (npctier::PackArms). All zero when the soldiers' weapon
 // hooks are not in (support_soldier.cpp: the profile did not match, logged), the resource preload is not as read (logged
 // at the mission start), the game status or the live player soldier (PlayerHuman, logged once a mission) is not

@@ -1,4 +1,4 @@
-// NPC jets (docs/jet-plan.md). The game has no fighter, so a jet is a Vehicle506_Helicopter body (rigid
+// NPC jets (docs/plans/jet-plan.md). The game has no fighter, so a jet is a Vehicle506_Helicopter body (rigid
 // body and .cas collision, HP, weapons on the "body" bone, the stock crash and wreck) spawned from a
 // derived SGO (testrange/gen.py: edf6tr_jet_*, tools/make_jets.py: EDF6VC_JET_*), told apart by its speed gain k
 // (veh+0x162C), which the derived SGO sets to its body's mark (jet_internal.h kBodies, 7001-7011: no stock heli is
@@ -78,7 +78,7 @@ constexpr float kThrownHover=12.0f;    // m a thrown charge drone hovers over wh
 // Below this share of its HP it withdraws (Leave; the way out and the delete: jet_flight.cpp Away).
 constexpr float kWithdrawHp=0.25f;
 constexpr float kFerryAlt=150.0f;   // m over its point a ferry (the paratroop plane) flies: the stick under canopies ~25 s
-// The map's edge (docs/map-edge-re.md): the heli input (slot 55, 0x6543A0) clamps the body into the
+// The map's edge (docs/re/map-edge-re.md): the heli input (slot 55, 0x6543A0) clamps the body into the
 // mission's move area shrunk by veh+kAreaInset (0x5A9E50) and teleports it back, every frame, so a jet at
 // the edge stopped dead and slid flank first. A jet's inset is set to kNoInset (the box grown 1e6 m: no
 // clamp; the stock bombers are never clamped either). Out there the Havok broadphase ends at 3000 m a

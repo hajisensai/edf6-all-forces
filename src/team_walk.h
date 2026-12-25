@@ -1,4 +1,4 @@
-// The native every-team walk 0x5E0C80 (docs/team-manager-re.md 3): it visits the manager's row array (+0x38) up to the
+// The native every-team walk 0x5E0C80 (docs/re/team-manager-re.md 3): it visits the manager's row array (+0x38) up to the
 // byte bound of its `cmp rsi,imm32` at 0x5E0D28, stock 0x188 (7 rows), kCapRows once team_native.cpp has installed
 // the capacity (team_native_logic.h kSites). Every caller checks that array before it runs the walk: the rows the
 // walk visits, 0 when its bound is not whole rows within kTeamCapacity, is not the manager's live row count (+0x48:

@@ -12,7 +12,7 @@ constexpr std::size_t kWeaponMark=0x6B4,kWeaponAccuracy=0x378,kWeaponAccuracySca
 constexpr std::size_t kWeaponAmmoSpeed=0x894,kWeaponAmmoAlive=0x898,kWeaponAmmoGravity=0x8E0;
 // AmmoOwnerMove (float, filled at 0x68C59A) and the shooter's velocity (m/s, hkVector4: the holder update 0x633DD0
 // copies it in each frame, 0x633E50). 0x691FA0 hands a round velocity x AmmoOwnerMove / 60 (m/frame) on top of its
-// direction x AmmoSpeed (docs/stores-re.md, autoturret/docs/re-notes.md "Rounds in flight").
+// direction x AmmoSpeed (docs/re/stores-re.md, autoturret/docs/re-notes.md "Rounds in flight").
 constexpr std::size_t kWeaponAmmoOwnerMove=0x24C,kWeaponOwnerVel=0x190;
 // The mod's marks in LockonTargetType (tools/build.py MARK_*, tools/make_*.py): the only stock reader of the field is
 // the lock query (0x696792), which a range-0, type-0 gun never makes, so a mark changes nothing in the stock game.
@@ -79,7 +79,7 @@ bool BallisticArc(double x,double y,double speed,double drop,bool high,float& el
 // one; the user, 2026-11-21: 「重型导弹这种开启俯瞰视角应该高抛弹道」): the elevation (rad, up) that drops its round on a
 // point `x` across and `y` up. The high arc while it is within the launcher's stops [`lowest`, `highest`] and the round
 // still flies when it comes down there (frames <= `alive`: a round whose life ends in the air vanishes without
-// bursting, docs/carrier-laser-re.md), else the low arc while the round lives to land (the stops are the caller's to
+// bursting, docs/re/carrier-laser-re.md), else the low arc while the round lives to land (the stops are the caller's to
 // clamp it to), else (out of reach, or past the round's life) LoftFarthest's elevation. Which of the three it is.
 enum class LoftArc : unsigned char { high, low, farthest };
 LoftArc LoftElevation(double x,double y,double speed,double drop,std::int32_t alive,float lowest,float highest,

@@ -1,4 +1,4 @@
-"""多语言目录（docs/i18n.md、tools/gen_i18n.py）：C++ msgid 的收集（EDF_TR( / N_( 的宽字面量、相邻拼接、转义、注释与成员调用
+"""多语言目录（docs/notes/i18n.md、tools/gen_i18n.py）：C++ msgid 的收集（EDF_TR( / N_( 的宽字面量、相邻拼接、转义、注释与成员调用
 不算、非字面量报错），哈希与生成的 static_assert 一致，printf 转换序列的比较，以及仓库现在的 --check 通过（生成文件最新、
 每个 C++ msgid 有英文、译文转换一致、无哈希碰撞）。纯文本，不需要游戏文件。"""
 from __future__ import annotations

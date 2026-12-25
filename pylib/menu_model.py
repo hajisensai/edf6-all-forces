@@ -1,5 +1,5 @@
 """The unified model file: one SGO a unit's battle loader and the room / HQ 3D preview's menu renderer both read
-(docs/unified-model-re.md). The battle file stays as it is; the keys only the menu reads are added:
+(docs/re/unified-model-re.md). The battle file stays as it is; the keys only the menu reads are added:
 
   menu_animation_model   the menu's [[archive, model], menu CAS, MAB]: the one key both sides read with different values
                          is animation_model (the menu needs a CAS with the menu poses and an anmgroup named exactly
@@ -30,7 +30,7 @@ ADDED = (MENU_MODEL, 'change_color', 'random_animation')   # what a soldier's ba
 VEHICLE_ADDED = (*ADDED, *SOLDIER_KEYS)   # what a vehicle's battle file gains (vehicle_menu_keys)
 MENU_NEEDS = (MENU_MODEL, 'change_color', 'random_animation', 'soldier_weapon_slot')
 MENU_ANMGROUP = 'main'   # the anmgroup the menu plays, looked up case-sensitively (EDF.dll 0x93FB85; -1 crashes it)
-# How many soldier_weapon_slot groups the menu renderer reads, by the shown class (docs/room-3d-preview-re.md 6.1): the
+# How many soldier_weapon_slot groups the menu renderer reads, by the shown class (docs/re/room-3d-preview-re.md 6.1): the
 # async build 0x93F910 pushes each entry's anmgroup number (entry[1] looked up in the menu CAS, 0x93FD3D) only when
 # found, then 0x93FEF5 writes the slot count 1 (2 at 0x93FF07 for Desc+0x20 == 3, the Fencer) unconditionally, and the
 # view update 0x93D640 reads that many numbers (0x93ED2E) with no size check: one short reads past the vector (an

@@ -1,4 +1,4 @@
-// The blast wave over the real ground (docs/plan-2026-12-16-explosion-model.md §3; the runtime blast_propagation.cpp):
+// The blast wave over the real ground (docs/plans/plan-2026-12-16-explosion-model.md §3; the runtime blast_propagation.cpp):
 // what reaches a target from a burst once the terrain and the buildings have reflected, focused and shadowed it. It
 // replaces phase 1's free field with a straight-line cover test (blast_physics_logic.h ShadowSample). Pure: no Windows,
 // no game memory; the ground comes in through a cast functor (the game's Havok ray at run time, planes and boxes in
@@ -181,7 +181,7 @@ constexpr double kSteepUp=0.45;
 constexpr double kLeastShare=0.005;
 
 // The share of the energy a face gives back, by its material (plume_material.h's surfaces: the ground terrain_destruct
-// knows; docs/feedback-2026-10-19-terrain-materials.md for the maps' layers). Rigid faces return nearly all of it,
+// knows; docs/feedback/feedback-2026-10-19-terrain-materials.md for the maps' layers). Rigid faces return nearly all of it,
 // porous ground swallows part in its pores and in the crater it throws (Kinney & Graham 1985 ch. 8: a surface burst on
 // rock acts as about 1.8-2 W, on soil 1.6 W, on sand less): concrete, rock, paving 0.9, metal 0.95, water 0.8 (§3.1),
 // soil 0.6, grass 0.55, frozen / snow-covered ground 0.6, sand 0.4. A steep face is a wall or a cliff: 0.9.

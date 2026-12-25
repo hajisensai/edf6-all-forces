@@ -1,4 +1,4 @@
-"""One command for the guns' punch, before against after (docs/feature-gun-punch.md; plugin side src/gunpunch_bench.cpp):
+"""One command for the guns' punch, before against after (docs/plans/feature-gun-punch.md; plugin side src/gunpunch_bench.cpp):
 takes the game queue, mounts All Forces, puts this build's EDF6VehicleCrew.dll in, enters the empty test range in the
 background as a Fencer with the 30 mm Gallic cannon and, in that one launch,
 

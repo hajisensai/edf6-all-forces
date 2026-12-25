@@ -1,4 +1,4 @@
-"""The test range's site props (docs/streamworld-props.md §2): a deterministic scatter of stock city buildings round the
+"""The test range's site props (docs/notes/streamworld-props.md §2): a deterministic scatter of stock city buildings round the
 test range's streamed ground, as the props table (pylib/streamworld_props.py) and the extra map packs (tools/map_pack.py)
 holding what the buildings are made of. The stand-in for the real-data generator (OSM / PLATEAU): that one writes the
 same two things.
@@ -15,11 +15,11 @@ same two things.
              cell order.
   far groups the props (all but every FAR_LONE-th id: those stand near only) grouped by cells of a third of a block
              (FAR_CELL m: a cell never straddles two blocks), one far group a cell at its members' centroid (dy 0, yaw
-             0); each district one far template `far_<d>` (docs/streamworld-props.md §8.1): its first template's root
+             0); each district one far template `far_<d>` (docs/notes/streamworld-props.md §8.1): its first template's root
              part with only its model named (the LOD1 when it has one), no entry names, no hull, no collision; a group's
              template its first member's district's. The stand-in for the real merged street-block model: it runs the
              tiers' chain (lease, build, attach, hand over) on names the district's pack already answers.
-  hulls      each template's AI obstacle (docs/streamworld-props.md §5): an upright box round the readable extents of its
+  hulls      each template's AI obstacle (docs/notes/streamworld-props.md §5): an upright box round the readable extents of its
              `_gr` and its parts' models (a part's model at its offset, the root part's at the origin), from the base to
              the highest top (at least STOREY over the highest part's offset); no readable model: no hull (the
              template blocks no path).

@@ -44,7 +44,7 @@ bool ShatterBuildingParts(unsigned char* object,const std::vector<std::uint32_t>
 // Guest: the host's shatter. The group is put at the host's pose first (no easing), then its parts go to the native
 // CrashModel there (seed: the host's +0x1f0); `removed`: the parts that went. False: nothing went (not there yet).
 bool ReplayBuildingShatter(const buildingnet::Group& pose,std::uint32_t seed,std::vector<std::uint32_t>& removed) noexcept;
-// Whether the native debris has room for `parts` more parts this frame (docs/building-collapse-re.md §2.5).
+// Whether the native debris has room for `parts` more parts this frame (docs/re/building-collapse-re.md §2.5).
 bool BuildingDebrisRoom(std::size_t parts) noexcept;
 // ini BuildingCollapseMode: shatter (the native pre-broken pieces) or rigid (whole parts fall).
 bool BuildingShatterMode() noexcept;

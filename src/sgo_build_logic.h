@@ -1,6 +1,6 @@
 // SGO node blocks built in memory (pure logic; src/soldier_classes.cpp, tests/soldier_classes_test.cpp).
 //
-// A node is 12 bytes {int32 type, int32 a, int32 rel} (pylib/sgo.py; docs/newclass-re/inject.md 1.2): 0 array (a
+// A node is 12 bytes {int32 type, int32 a, int32 rel} (pylib/sgo.py; docs/re/newclass/inject.md 1.2): 0 array (a
 // children of 12 bytes at node + rel), 1 int (the value at +8), 2 float (at +8), 3 UTF-16 string (a characters at
 // node + rel, NUL-terminated), 4 raw block (a bytes at node + rel). The game reads rel signed (movsxd) and always from
 // the node's own address, so a block written here is position independent: it is built into a vector and can be copied

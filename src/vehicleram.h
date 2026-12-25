@@ -5,8 +5,8 @@
 //  - the impact charge a ram's blast is picked from (jet_bay.cpp ImpactDamage): the one nearest the hitting part's size;
 //  - the ground vehicles' parts that hit (a hull's front and back, a mech's feet, the Barga's fists), per vehicle class,
 //    and the contact math: a part's box against an enemy's body, the closing speed along the line between them.
-// Sizes are the stock models' (Root.cpk, read offline: the bones' bind boxes, docs/vehicle-ram-re.md §2); masses the stock
-// SGOs' car_base_all_rigid_body[0] where the class has one, else estimates (L, docs/vehicle-ram-re.md §3).
+// Sizes are the stock models' (Root.cpk, read offline: the bones' bind boxes, docs/re/vehicle-ram-re.md §2); masses the stock
+// SGOs' car_base_all_rigid_body[0] where the class has one, else estimates (L, docs/re/vehicle-ram-re.md §3).
 #pragma once
 #include <cmath>
 #include <cstdint>

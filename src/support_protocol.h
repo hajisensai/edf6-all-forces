@@ -3,7 +3,7 @@
 #include <array>
 
 namespace crew::support_net {
-// v3 (2026-11-21, docs/feature-npc-weapon-tier.md 2.5): kWireSize 176 -> 200, the tail carrying a Fencer's second hand
+// v3 (2026-11-21, docs/plans/feature-npc-weapon-tier.md 2.5): kWireSize 176 -> 200, the tail carrying a Fencer's second hand
 // (support_net.h Unit::offhand, RequesterArms::offhand). Older builds are kept out by the room protocol (mod_room.h 11).
 constexpr std::uint32_t kMagic=0x54525053,kVersion=4;
 // A hello's `index` is 0. Until room protocol 55 (2026-12-15) it carried four capability bits (kCapSoldierVariants,

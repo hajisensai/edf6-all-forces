@@ -176,7 +176,7 @@ XM_DIR = Path(r'D:\APP\edf6-models\xm_maps')
 @unittest.skipUnless(GAME is not None, 'EDF6 needed (the developer machine)')
 class StockCity(unittest.TestCase):
     def test_city_ground_sits_on_its_collision(self) -> None:
-        """docs/map-redesign-re-colerr.md: the city ground blocks' render is not 0.3 m over their collision (the 6 to
+        """docs/re/map-redesign-re-colerr.md: the city ground blocks' render is not 0.3 m over their collision (the 6 to
         12 % of vertices that looked so are convex-edge vertices; by area, at triangle centroids, it is 0.01 % at most)."""
         rep = tc.check_map('NW_KOUSOUBLD601', tc.stock_reader(GAME))
         by = {p.stem: p for p in rep.pieces}

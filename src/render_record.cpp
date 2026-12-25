@@ -76,7 +76,7 @@ bool Install() noexcept {
     if(recordState)return recordState>0;
     recordState=-1;
     if(!edf::Matches(image,kRecordCall-14,kRecordSig,sizeof(kRecordSig))) {
-        Log("RENDER the render recording's call (0x%X) is not where docs/unlimited-fps-re.md has it: nothing hooked there",
+        Log("RENDER the render recording's call (0x%X) is not where docs/re/unlimited-fps-re.md has it: nothing hooked there",
             kRecordCall);
         return false;
     }

@@ -1,6 +1,6 @@
 // The exhaust plume's physics (plume_heat.cpp): what leaves a nozzle at the throttle it burns at, how the free jet
 // carries it, what it does where it strikes, and how the struck face heats, gives way and cools. Pure, no game memory;
-// tests/plume_logic_test.cpp drives it offline. docs/plume-heat.md: the model and its sources.
+// tests/plume_logic_test.cpp drives it offline. docs/notes/plume-heat.md: the model and its sources.
 //
 // The user (2026-12-12): 「按喷口类型自动区分吗，不能根据实际的温度和大小之类的吗，比如我全力和80力的烟尘和温度肯定不一样？」.
 // Nothing here is looked up per nozzle model: the exit temperature, speed and thrust follow the throttle actually burnt
@@ -250,7 +250,7 @@ inline float CraterDepth(float pending,float area,float radius) noexcept {
 
 // ------------------------------------------------------------------------------------------------- the stock area hit
 // Both of plume_heat.cpp's hits are a GrenadeBullet01 area hit (edf41c::QuietBlast); who they reach is the stock rule,
-// read off EDF.dll (docs/plume-heat.md 5):
+// read off EDF.dll (docs/notes/plume-heat.md 5):
 // - GDI +0x24 is the bullet's team (InitParam +0x90 → core+0xA00, 0x232015). The friendly-fire bit GDI +0x60 0x20 comes
 //   from InitParam +0xB6 (core+0xA26, 0x23206C..0x2320CD): FireMade leaves it 0 (the InitParam ctor 0x1001D0 zeroes it).
 // - Without 0x20 and with a team other than -1, the area query (0x542490 / 0x542670) filters with 0x543DD0: a game

@@ -1,5 +1,5 @@
-// The Epsilon 403's store holders on its slot 48 (testhub #12, docs/feedback-2026-11-08-403-store-recoil.md;
-// docs/recoil-re.md §3.1).
+// The Epsilon 403's store holders on its slot 48 (testhub #12, docs/feedback/feedback-2026-11-08-403-store-recoil.md;
+// docs/re/recoil-re.md §3.1).
 //
 // VehicleBase slot 5 0x630250 calls the class's slot 48 for each holder (veh+0x638, 0x48 each, count +0x648) whose gun
 // fired this frame (0x630471). The 403's slot 48 (Vehicle403_Tank 0x5FED60) runs the VehicleBase part 0x62EA10, then

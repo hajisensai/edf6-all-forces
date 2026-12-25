@@ -1,4 +1,4 @@
-// The plugins' keys in the game's own key config (docs/plan-2026-10-25-keybinds.md §4, docs/keyconfig-re.md §6..§7).
+// The plugins' keys in the game's own key config (docs/plans/plan-2026-10-25-keybinds.md §4, docs/re/keyconfig-re.md §6..§7).
 //
 // The keys live in the game's key store (common/edf/keybind.h): slots 0x4F.. no code of the game reads, saved raw with
 // the rest of COMMON.CFG. This plugin

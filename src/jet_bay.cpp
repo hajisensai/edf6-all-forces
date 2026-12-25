@@ -58,7 +58,7 @@ constexpr std::size_t kInstBones=0x10;   // the bone count and record size: body
 struct BomberModel { const wchar_t* bone; JetBody body; };
 const BomberModel kBomberModels[]={{L"bomber501_2",JetBody::bomber501_2},{L"bomber401",JetBody::bomber401}};
 
-// Shells (Shell): a DemoIndirectFire object (docs/mission-airstrike-re.md, docs/carrier-laser-re.md §2-3) made
+// Shells (Shell): a DemoIndirectFire object (docs/re/mission-airstrike-re.md, docs/re/carrier-laser-re.md §2-3) made
 // with CreateObject as carrierlaser.cpp's beams are, and fired once by the plugin's aircraft: owned by it (its IFC
 // takes the owner's team every step: team, kills, its own hull not hit), started from where it says (+0x2F9 /
 // +0x300) and aimed (+0x20), its damage written (+0xDC). The object deletes itself when done. The IFC calls are
@@ -77,13 +77,13 @@ constexpr float kGunshipReach=1800.0f;    // m from the gunship to its target at
 constexpr float kGunshipDamage=300.0f;    // a shell's damage at the base tier, times the gunship's (Tier; the SGO's own is the missions' 250)
 const wchar_t kGunshipSgo[]=L"app:/object/demogunshipfiree25.sgo";
 bool gunshipReady=false;                  // the shell SGO was preloaded for this mission (PreloadShells)
-// The gunship's long-range side cannon (CannonShot; README 炮舰机的机炮, the user 2026-10-05: "炮舰机应该加装远距离
+// The gunship's long-range side cannon (CannonShot; docs/manual 炮舰机的机炮, the user 2026-10-05: "炮舰机应该加装远距离
 // 机炮", an AC-130's 30-40 mm side gun): tools/make_jets.py's EDF6VC_GUNSHIP_CANNON.SGO, an impact charge (the stock
 // gunship's solid round, one round, no wait) made a 40 mm HE round: 16 m a frame (kCannonSpeed), no fall, 170 frames
 // (2720 m, past kCannonReach), a 4 m blast, a thin orange tracer. Fired straight (IFC +0x2F8 = 0) from the gunship at
 // its aim, a round every kCannonGapMs: 2 a second, at kCannonDamage a round at the base tier times the gunship's tier
 // (Tier: the same factor the ram's damage takes, playerjet.cpp RamDamage, and the shells': every weapon of the plugin's
-// grows with the mission's difficulty / the call's tier as the stock ones do, README), so 5 rounds in a shell's 2.5 s gap
+// grows with the mission's difficulty / the call's tier as the stock ones do, docs/manual), so 5 rounds in a shell's 2.5 s gap
 // carry a shell's damage at any tier: as strong as the shells, but far, quick and exact where they are slow and wide. Its own
 // gap: the shells and the cannon are two guns. Without the file (an install from before) there is no cannon: the
 // gunship has its shells alone, as before.
@@ -93,12 +93,12 @@ constexpr float kCannonDamage=60.0f;      // a round's at the base tier
 constexpr float kCannonSpeed=960.0f;      // m/s: the round's (make_jets.py CANNON_SPEED, 16 m a frame), for the NPCs' lead
 const wchar_t kCannonSgo[]=L"app:/object/edf6vc_gunship_cannon.sgo";
 const wchar_t kCannonFile[]=L"EDF6VC_GUNSHIP_CANNON.SGO";
-// The gunship's 25 mm gatling (README 炮舰机的机炮, the user 2026-10-07: 「炮舰机的机炮等」应该有的挂载都要有; an AC-130's
+// The gunship's 25 mm gatling (docs/manual 炮舰机的机炮, the user 2026-10-07: 「炮舰机的机炮等」应该有的挂载都要有; an AC-130's
 // third gun, the GAU-12/U 25 mm, beside the 40 mm and the 105 mm): tools/make_jets.py's EDF6VC_GUNSHIP_GATLING.SGO, the
 // cannon's impact charge made a 25 mm HEI round: 17 m a frame (kGatlingSpeed: 1020 m/s, the GAU-12's ~1040), no fall, 100
 // frames (1700 m, past kGatlingReach), a 2 m blast (under the drill's 3 m: it does not break buildings, a 25 mm shell does
 // not), a thinner, yellower tracer. A round every kGatlingGapMs (10 a second: the real gun's 1800 a minute is 30, but each
-// round is one game object, docs/carrier-laser-re.md §3; 10 keeps a held trigger at ~16 rounds in the air) at
+// round is one game object, docs/re/carrier-laser-re.md §3; 10 keeps a held trigger at ~16 rounds in the air) at
 // kGatlingDamage, a fifth of the cannon's: 12 x 10 = 120 a second, as the cannon's 60 x 2 and the shells' 300 / 2.5 s: the
 // three guns carry the same damage over time at any tier and trade it for reach and spread (shells 1800 m, wide; cannon
 // 2500 m, exact; gatling 1500 m, quick, kGatlingSpread scattered). Its own gap: three guns, three gaps. Without the file
@@ -155,7 +155,7 @@ int missionCount=0;                       // PreloadShells calls: the missing-ch
 constexpr float kImpactDrop=2.0f;
 // The drill tank's charge (DrillCharge, drill.cpp): tools/make_drill.py's EDF6VC_DRILL_CHARGE.SGO, the impact charges'
 // recipe with a small blast (pylib/vcobjects.py DRILL_CHARGE: 4 m, at least the 3 m from which a blast breaks buildings,
-// docs/drill-re.md §3) and a short flight (from the drill's base along its axis, it meets what the drill touches).
+// docs/re/drill-re.md §3) and a short flight (from the drill's base along its axis, it meets what the drill touches).
 using pyconst::kDrillChargeSgo;
 using pyconst::kDrillChargeFile;
 bool drillReady=false;                    // preloaded this mission (PreloadShells)
@@ -205,7 +205,7 @@ bool dnRoundReady[kDnRoundCount]{};       // preloaded this mission (PreloadShel
 int dnRoundSaid=-1;                       // the mission (missionCount) a missing round was said in
 // The IFC's own copy of the round's AmmoSize (#7), AmmoHitSizeAdjust (#8) and AmmoExplosion (#9), as its config 0x2B5F40
 // writes them (r14 = the IFC: 0x2B6A15 movss [r14+0x100],xmm0; 0x2B6AC7 movss [r14+0x104],xmm0; 0x2B68C5 movss
-// [r14+0xF0],xmm0; docs/carrier-laser-re.md §3): a round takes its InitParam (IFC +0x70 on) when it is fired, so a write here
+// [r14+0xF0],xmm0; docs/re/carrier-laser-re.md §3): a round takes its InitParam (IFC +0x70 on) when it is fired, so a write here
 // changes the rounds fired after it (RoundSize, RoundBlast; BarrageFire's mark).
 constexpr std::size_t kIfcAmmoSize=0x100,kIfcAmmoHit=0x104,kIfcAmmoBlast=0xF0;
 const Sig kIfcAmmoSigs[]={

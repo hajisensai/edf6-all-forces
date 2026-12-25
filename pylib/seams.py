@@ -2,7 +2,7 @@
 
 The block (ig_Heigen601: the 2500 m ground and the 500 m ring round it) was never meant to repeat: its east edge
 (x = +1750) and west edge (x = -1750), and its north and south edges, have different heights, so neighbouring
-copies meet in steps of up to 33 m (measured on the collision, docs/map-collision.md) that you can see through.
+copies meet in steps of up to 33 m (measured on the collision, docs/notes/map-collision.md) that you can see through.
 
 `Field` is a height correction that makes the block periodic. On each edge it moves the height to the mean of
 that edge and the opposite one (the corners to the mean of the four corners); inside, the correction fades to zero

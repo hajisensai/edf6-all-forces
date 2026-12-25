@@ -1,5 +1,5 @@
 // The camera's kick from the player's own vehicle's guns, by calibre (the user, 2026-12-25: 「人家有抖动」「具体效果大小根据口径定，
-// 不要固定大小」; docs/feature-gun-punch.md). A big gun: one hard jolt (the nose up, the camera back) that springs back and is
+// 不要固定大小」; docs/plans/feature-gun-punch.md). A big gun: one hard jolt (the nose up, the camera back) that springs back and is
 // still again in 0.35-0.5 s. An autocannon: a fine continuous rattle that builds with its fire, is bounded however many
 // rounds it fires, and is gone soon after it stops. The two blend by calibre (BigShare), no size by kind.
 //

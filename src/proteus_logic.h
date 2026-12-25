@@ -1,5 +1,5 @@
 // The Proteus rework's rules, the pure part (src/proteus.cpp runs them each frame; tools/proteus_check.cpp checks them
-// offline, including this header alone: no game, no Windows). README 普罗透斯, docs/proteus-re.md.
+// offline, including this header alone: no game, no Windows). docs/manual 普罗透斯, docs/re/proteus-re.md.
 //  - Two stances. walk: the quick command platform (faster legs, a higher step, the cannons loose and slow, the
 //    launcher idle). deployed: the fire base (planted; the cannons tight and quick; the field; the launcher). Between
 //    them deploying / stowing, a fixed stagger each way in which it neither walks nor turns and the toggle is not taken
@@ -120,7 +120,7 @@ inline float TurnShare(const State& s,float shieldSlow,float deployTurn) noexcep
     return LegShare(s,shieldSlow);
 }
 
-// The ground normal's least height (the character's walkable test, docs/proteus-re.md §3) for a step of `step` m onto
+// The ground normal's least height (the character's walkable test, docs/re/proteus-re.md §3) for a step of `step` m onto
 // a ledge under a capsule foot of radius `r`: a ledge's edge `step` m up touches the foot's sphere where its normal's
 // height is 1 - step / r; the step is climbed when that is still walkable. Clamped to [0.2, 0.99].
 inline float StepNormal(float step,float r) noexcept {

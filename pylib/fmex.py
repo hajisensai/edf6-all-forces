@@ -2,7 +2,7 @@
 trailing table 2 says what grows in which cell, the map's mapo says how high each one stands. Written for the SK maps of
 EDF4.1 (pylib/sk_map.py), whose field carried its own vegetation table that EDF6 has no reader for.
 
-Layout (EDF6's 46 stock FMBs; docs/fmb-format.md "Plants"):
+Layout (EDF6's 46 stock FMBs; docs/notes/fmb-format.md "Plants"):
 
   FMB table 2 (header +0x14):  {u32 groups, i32 0x08} then per group 0x28:
       i32 name (UTF-16, from the group), f32 cell, u32 cols, u32 rows, f32 origin x, f32 origin z, u32 types,

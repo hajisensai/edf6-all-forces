@@ -1,4 +1,4 @@
-// The explosion model's travel as shown and felt (docs/plan-2026-12-16-explosion-model.md §8; the pure half
+// The explosion model's travel as shown and felt (docs/plans/plan-2026-12-16-explosion-model.md §8; the pure half
 // blast_present_logic.h, tests/blast_present_logic_test.cpp; the sound's half is blastsound.cpp, which reads the same
 // first arrival, blast_propagation.h BlastArrivalAt).
 //
@@ -15,7 +15,7 @@
 // Model off: the call is made as it was. Only this machine's own effects call these sites: no message.
 // Threads: both sites are reached only from the game thread (the burst effects' callers are bullets' slot 5, slot 18 / 48
 // from the damage settles of objects' slot 4 / 5, the mission script; Havok's contact callbacks only queue damage:
-// docs/explosion-re.md §10). Keep still casts nothing: the ground under a burst is looked for by the tick.
+// docs/re/explosion-re.md §10). Keep still casts nothing: the ground under a burst is looked for by the tick.
 #include "blast_present.h"
 #include "blast_present_logic.h"
 #include "blast_propagation.h"
@@ -72,7 +72,7 @@ struct Burst {
 Burst bursts[kMostBursts];
 float lastEye[3]{};          // the camera at the last tick (the slots' worth)
 bool haveEye=false;
-SRWLOCK lock=SRWLOCK_INIT;   // the hook is called from the game thread (docs/explosion-re.md §10); the lock all the same
+SRWLOCK lock=SRWLOCK_INIT;   // the hook is called from the game thread (docs/re/explosion-re.md §10); the lock all the same
 OriginShiftHook originShift([](const float* off) noexcept {
     AcquireSRWLockExclusive(&lock);
     for(Burst& b:bursts) {

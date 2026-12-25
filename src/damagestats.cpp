@@ -1,5 +1,5 @@
-// The damage statistics (damagestats.h; README 伤害统计). Every HP change the damage pipeline makes ends in one function,
-// 0x547C30(obj, GameDamageInfo*) (docs/damage-stats-re.md §5; the only call 0x54A586): hooked at its head, it reads the
+// The damage statistics (damagestats.h; docs/manual 伤害统计). Every HP change the damage pipeline makes ends in one function,
+// 0x547C30(obj, GameDamageInfo*) (docs/re/damage-stats-re.md §5; the only call 0x54A586): hooked at its head, it reads the
 // object's HP and death byte before and after and books the difference against its source and target (damage_stats.h).
 //  - The target: the object; an enemy by its SGO name (obj+0x08's resource key; the RTTI class when it has none), the
 //    player's side by group (me, my vehicle, the other players, allied soldiers, allied vehicles).
@@ -42,7 +42,7 @@ namespace {
 using hudtext::Tr;
 using hudtext::Tx;
 
-// EDF.dll (TimeDateStamp 0x678CCB46, docs/damage-stats-re.md).
+// EDF.dll (TimeDateStamp 0x678CCB46, docs/re/damage-stats-re.md).
 constexpr unsigned kDamage=0x547C30,kSpawn=0x1194280,kSpawnCall=0x69799F,kSettle=0x543920,kArea=0x542860;
 constexpr unsigned kSettleCalls[]={0x232702,0x23426F},kAreaCalls[]={0x23250E,0x5425D6,0x5427BF};
 // 0x547C30's first 14 bytes (mov rax,rsp; mov [rax+18h],rbx; push rbp/rsi/rdi/r12/r13): whole instructions, nothing
@@ -435,7 +435,7 @@ float TargetHp(const void* o) noexcept {
     const float hp=o ? At<float>(o,kHp) : 0.0f;
     return std::isfinite(hp) && hp>0.0f ? hp : 0.0f;
 }
-// The stock's spawner classes (0x5E1960's dynamic casts, docs/ground-ai-re.md): the motherships that drop the swarm,
+// The stock's spawner classes (0x5E1960's dynamic casts, docs/re/ground-ai-re.md): the motherships that drop the swarm,
 // the nests and hills, the generators, the teleportation ships' anchors, the egg sacs. A cache by vtable (game thread:
 // npcai.cpp Gather is its only asker), the class's hierarchy walked once.
 bool KeyTarget(const void* o) noexcept {

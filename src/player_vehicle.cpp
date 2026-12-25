@@ -1,5 +1,5 @@
 // The jets a player summons with a vehicle request, loaded before the battle (player_vehicle.h; the design, the decision
-// and the wire: player_vehicle_logic.h). EDF.dll TimeDateStamp 0x678CCB46, RVAs (docs/airdrop-vehicle-re.md §1, H):
+// and the wire: player_vehicle_logic.h). EDF.dll TimeDateStamp 0x678CCB46, RVAs (docs/re/airdrop-vehicle-re.md §1, H):
 //   0x5E5070  Transporter508's init: its container made, then configured at 0x5E5687: call 0x5E8B40(container,
 //             shared_ptr<requester>* rdx, const wchar_t* vehicle SGO r8, VehicleSetup* r9, float level [rsp+20h]): the
 //             one call site of the configure (watched here, a rel32 redirect; the plugin's own airdrops call 0x5E8B40
@@ -9,10 +9,10 @@
 //   0x5E9048  right after: the vehicle's level from the container's (+0xBA0 -> vehicle +0x67C), then the request's setup:
 //             a setup text (std::wstring +0xC38, its size +0xC48) parsed (0x62D890), else the setup variant +0xC58 (its
 //             type +0xC68, 0xFFFF none) handed to the vehicle's slot 46 (vtable +0x170). A mech (2026-11-21,
-//             docs/feature-2026-11-21-mech-custom.md) brings its own setup (its file's mission_setup), so PlayerVehicleMade
+//             docs/plans/feature-2026-11-21-mech-custom.md) brings its own setup (its file's mission_setup), so PlayerVehicleMade
 //             empties the container's variant (destroyed by its type through 0x1765220, set 0xFFFF: the stock step and the
 //             container's destructor skip it) and applies the vehicle's own, the level written first as the stock does.
-//             A custom ground vehicle / crawler (2026-12-01, docs/feature-2026-12-01-ground-custom.md) the same way.
+//             A custom ground vehicle / crawler (2026-12-01, docs/plans/feature-2026-12-01-ground-custom.md) the same way.
 // Every machine of the room runs its own transporter and container for every member's request (the vehicle is then
 // registered under the ID the container derives, the same everywhere): every machine swaps the path the same way, by the
 // requester machine's decision (player_vehicle_logic.h Engine). Game thread only (the transporter's init, the container's

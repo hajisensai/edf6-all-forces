@@ -1,4 +1,4 @@
-// The bullets' broadphase group expansion cut to the parts the sweep can reach (docs/bullet-expand-cull-re.md).
+// The bullets' broadphase group expansion cut to the parts the sweep can reach (docs/re/bullet-expand-cull-re.md).
 // Stock: a bullet's sweep (xgs World::CastShape 0x11A70B0 from the bullet step's three move types) hands each body
 // the broadphase overlaps to the collector's addBody 0x109DA0; a body of a group (an enemy's parts) puts every active
 // part of the group in the collector's list (core+0x818), whether the sweep goes near the part or not. That list is
@@ -23,7 +23,7 @@
 // recorded at the cast, and its ray build (0x238014) and step-3 build (0x2382B6) run the ray / the narrowphase on the
 // whole list and on the cut one and compare the hit fields the game reads (EXPANDCULL MISMATCH; the whole list
 // used). PerfProbe: the PERF EXPANDCULL row.
-// SweepIndex (docs/bullet-sweep-index-re.md): a copy is trusted, without the per-use walk of the live list (Same),
+// SweepIndex (docs/re/bullet-sweep-index-re.md): a copy is trusted, without the per-use walk of the live list (Same),
 // while the group's write counter is as it was: within one generation (a copy is never used across one), bumped by
 // the list's writers (the constructor, destructor, Init, Clear, AddInstance; their six call sites hooked) and by the
 // ragdoll's direct writes of a part's on byte through its part record (the mode switch 0x6ED480 and five more sites,

@@ -1,4 +1,4 @@
-// The jets' stores (src/stores.cpp, docs/stores-re.md): the missiles and bombs a jet carries besides its guns, each in
+// The jets' stores (src/stores.cpp, docs/re/stores-re.md): the missiles and bombs a jet carries besides its guns, each in
 // a holder of its own (pylib/vcobjects.py JETS: guns L / R, the stores, the fuel tank). The plugin tells them apart by
 // their weapon's SGO, picks and fires them itself (the 506 fires only holders 0-2 from its two fire bytes), and
 // weighs them: a jet with stores aboard is heavier and draggier, and the pylons they hang on stay when they are gone
@@ -40,7 +40,7 @@ struct StoreSpec {
     unsigned barrel=0;       // original native holder index for that linked barrel
     bool nativeControl=false; // a native trigger source, independently selectable (alternate ammunition)
     StoreShell shell=StoreShell::native;
-    // Its own fire key (pylib/vcobjects.py Store.key, docs/multi-weapon-keys.md): 0 none (the primary's cycle, or native);
+    // Its own fire key (pylib/vcobjects.py Store.key, docs/notes/multi-weapon-keys.md): 0 none (the primary's cycle, or native);
     // kSecondTriggerKey the seat's otherwise unread second trigger (the BMPT's missiles: their own switch, T / the d-pad
     // right, payload.cpp Switch, cycles the weapons on it, never R / LB); 3..kFireLastKey VehicleFire<n>Key, one weapon
     // a key. Each fires at once with the primary and the other keys.
@@ -120,6 +120,6 @@ const wchar_t* WeaponFile(const unsigned char* w,std::size_t* length) noexcept;
 // EDF6VC_*: the jets' stores, tools/make_stock_stores.py's copies): the stock vehicles' switch goes round them.
 bool IsLoadoutWeapon(const unsigned char* w) noexcept;
 // The 506's weapon build made one weapon a holder, the other stock classes' build their holders past their own (stores.cpp,
-// docs/stock-payload-re.md §4): at load. The stores' locks: lockon.h.
+// docs/re/stock-payload-re.md §4): at load. The stores' locks: lockon.h.
 bool InstallStores() noexcept;
 }  // namespace crew

@@ -1,4 +1,4 @@
-// The aura vehicles (README 光环载具, docs/feature-aura-vehicles.md; ini Aura*; the rules aura_logic.h). Three trucks
+// The aura vehicles (docs/manual 光环载具, docs/plans/feature-aura-vehicles.md; ini Aura*; the rules aura_logic.h). Three trucks
 // built on V512_KEITRUCK (tools/make_aura_vehicles.py), each told by its model's marker bone (aura::kMarkers): the
 // command truck (attack), the repair truck (HP back), the ammo truck (rounds back). An aura stands while its truck is
 // whole and driven (a player or an NPC in seat 0) or parked; its friends (the player's side: soldiers, NPCs, vehicles)

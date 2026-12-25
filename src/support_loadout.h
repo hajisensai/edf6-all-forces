@@ -2,20 +2,20 @@
 // corrected the same day: "我说的是战前配置载具的挂载分布。比如我飞机可以全带炸弹，或者全带导弹，或者带机炮"). Pure logic, no
 // Windows or game: tests/support_loadout_test.cpp runs it offline, tools/support_loadout.py (the installer's editor and
 // the SGO generator) mirrors it and tests/support_loadout_ini_test.py keeps the two equal. Feasibility and evidence:
-// docs/feature-2026-10-09-loadout-editor.md.
+// docs/plans/feature-2026-10-09-loadout-editor.md.
 //
 // EDF6VehicleCrew.ini [VehicleCrew], the one source of truth (the plugin rereads it on every save):
 //   SupportPreset_<KEY>=rifle@1E3A8A*2,rocket,sniper   a seated entry's soldiers in seat order (a leader every four):
 //       kind      one of kSupportKindNames (the 17 kinds: 5 Ranger, 5 Wing Diver, 4 Fencer weapons, the X-Morph infantry, the Vehicler, the Rune Blade)
 //       @RRGGBB   its primary colour (soldier_color change_color0); @RRGGBB:RRGGBB primary and secondary (change_color1);
 //                 X a colour left stock (@X:FFFFFF). No @: the stock look.
-//       #R:L      a Fencer's two hands (2026-11-21, docs/feature-npc-weapon-tier.md 2.5): weapon table row ids of any
+//       #R:L      a Fencer's two hands (2026-11-21, docs/plans/feature-npc-weapon-tier.md 2.5): weapon table row ids of any
 //                 Fencer hand weapons (npc_tier.h kFencerHands), R in WeaponSet 0 (the template's main weapon), L in
 //                 WeaponSet 1 (in place of its AI shield), e.g. pilebanker#715:773; with the planning machine's player's
 //                 stars, each one less (npc_tier.h PresetHand). No #: the requester's own pick (npc_tier.h PickHands).
 //                 Not a look: no file is generated for it, it travels in the plan unit's weapon words.
 //       +PACK     its backpack weapon (npc_pack_table.h kPackWeapons: the WEAPONTABLE name, e.g. +aHandGrenade01,
-//                 +pWeapon216), one of its class's; none: no backpack (docs/npc-backpack-re.md)
+//                 +pWeapon216), one of its class's; none: no backpack (docs/re/npc-backpack-re.md)
 //       *n        n soldiers of that spec (1-12)
 //   SupportVehicle_<KEY>=...                            the vehicle's pylons, before the battle (kVehicleKeys):
 //       a tank (TANK_CREWED / TANK_DELIVERY): its main gun HE or AP, then the rounds it carries besides, each a pylon:
@@ -82,7 +82,7 @@ struct SupportLook {
     }
 };
 // A preset Fencer's two hands (#R:L): weapon table rows of Fencer hand weapons (npc_tier.h HandOf), both or neither
-// (-1: the requester's own pick). The interface a preset editor sets (docs/feature-npc-weapon-tier.md 2.5).
+// (-1: the requester's own pick). The interface a preset editor sets (docs/plans/feature-npc-weapon-tier.md 2.5).
 struct FencerHands {
     std::int32_t right=-1,left=-1;
     constexpr bool On() const noexcept { return right>=0; }
@@ -243,7 +243,7 @@ constexpr FencerHands PresetHandsFor(const SupportPreset& p,const SupportLoadout
     return i>=0 && i<p.count && i<load.count && load.soldier[i]==p.kind[i] ? p.hands[i] : FencerHands{};
 }
 
-// --- Crew colours (docs/feature-2026-10-12-room-loadout-menu.md 阶段 5) ---
+// --- Crew colours (docs/plans/feature-2026-10-12-room-loadout-menu.md 阶段 5) ---
 // Every support unit's real crew (a vehicle's driver and crew, an aircraft's pilot and door gunners, a transport's pilot,
 // the mission vehicles' support crews) wears one look, the same generated soldier file a preset's soldier would:
 //   SupportCrewColour_<KEY>=RRGGBB[:RRGGBB]   that unit's crew (X a colour left stock; X alone: stock, whatever the default)
@@ -349,9 +349,9 @@ static_assert(EveryLoadStoreHasSpec(),"every kLoadStores name is a kStores EDF6V
 // The last five (2026-10-25, the user: "换载具要能换自己召唤的啊，不只是npc的载具"): the jets a player summons
 // with a vehicle request (tools/calls.py: the player fighter / strike jet, the requested twins of the fighter, the
 // interceptor and the multirole jet), the twin the request brings their base (player_vehicle_logic.h).
-// The mech (2026-11-21, docs/feature-2026-11-21-mech-custom.md): a player's mech request, its four weapon slots, frame
+// The mech (2026-11-21, docs/plans/feature-2026-11-21-mech-custom.md): a player's mech request, its four weapon slots, frame
 // and core (mech_loadout.h) instead of pylons; its base is whichever frame the loadout names.
-// The ground vehicles (2026-12-01, docs/feature-2026-12-01-ground-custom.md): a player's tank / AA vehicle / rocket
+// The ground vehicles (2026-12-01, docs/plans/feature-2026-12-01-ground-custom.md): a player's tank / AA vehicle / rocket
 // vehicle request (ground) or Depth Crawler request (crawler), its hull, four weapon slots and engine (ground_loadout.h),
 // the two families apart.
 enum class VehicleBody : std::uint8_t { none, tank, strike, fighter, interceptor, multirole,

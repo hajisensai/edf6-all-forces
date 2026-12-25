@@ -1,4 +1,4 @@
-"""The sites src/object_update_mt.cpp (slot5 bones -> collision proxies on worker threads, docs/object-update-mt-re.md)
+"""The sites src/object_update_mt.cpp (slot5 bones -> collision proxies on worker threads, docs/re/object-update-mt-re.md)
 patches, checked against the real EDF.dll read as a file (never loaded). Every constant comes from
 src/object_update_mt_logic.h by name: the code fingerprints the install checks, the update window's lock / unlock calls
 (System::update) and their targets, the InsectBase / HumanBase calls to 0x6ED800 and the 0x6EDCA0 call before each, the

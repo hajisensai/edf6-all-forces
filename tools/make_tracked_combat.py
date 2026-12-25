@@ -160,7 +160,7 @@ HOWITZERS = ('pzh2000', 'sturmtiger')      # built on make_artillery.howitzer_sg
 # A kind whose turret hinge (and its seat's yaw axis) has stops (make_artillery.turret_constraint): [1, min, max] deg.
 TURRET_LIMITS = {'sturmtiger': [1.0, -10.0, 10.0]}
 # A kind whose gun elevates past the V603's 60 deg (its pitch hinge PITCH_CONSTRAINT, where the seat's pitch axis takes
-# its stops: docs/artillery-re.md §6.1, constraint 1 -> aim axis 1): [1, -up, down] deg, negative up. The X-Morph
+# its stops: docs/re/artillery-re.md §6.1, constraint 1 -> aim axis 1): [1, -up, down] deg, negative up. The X-Morph
 # missile launcher's rack lofts its missiles (xm_units Unit.elevation).
 PITCH_CONSTRAINT = ('cannon_r', 'cannon_main')
 V603_PITCH_LIMIT = [1.0, -60.0, 5.0]
@@ -604,7 +604,7 @@ def vehicle_sgo(game: vc.Game, kind: str) -> bytes:
                 raise ValueError(f'{kind}: the {side} muzzles ride {sorted(bones)}: one holder bone needs them on one')
             (holders[side],) = bones
     # A store on its own gunner seat (vcobjects Store.seat): its holder on that seat ([bone, seat]: VehicleBase
-    # 0x62A52E puts it in that seat's list; stores.cpp Fill builds its weapon, docs/independent-seat-re.md §1).
+    # 0x62A52E puts it in that seat's list; stores.cpp Fill builds its weapon, docs/re/independent-seat-re.md §1).
     setting.items = [copy.deepcopy(guns[side == 'right']) if side in GUN_SLOTS else
                      _node([holders[side], float(store_seat(vehicle.weapons[i]))]) for i, side in enumerate(sides)]
     gunner_seats(r, vehicle, md)
@@ -647,7 +647,7 @@ GUNNER_LOOK = (0.0, 1.0, 6.0)           # ...and the point it looks at, ahead al
 
 
 def gunner_seats(r, vehicle: vc.GroundVehicle, md) -> None:  # noqa: ANN001 - dsgo node, mdb.Mdb
-    """The vehicle's gunner seats (vcobjects Store.seat, docs/multi-weapon-keys.md「独立座位」): seat n a copy of the
+    """The vehicle's gunner seats (vcobjects Store.seat, docs/notes/multi-weapon-keys.md「独立座位」): seat n a copy of the
     driver's seat row (its door, its class mask and its numbers) with its own seat and camera locators on its turret's
     bones (Store.turret: the rider on the yaw bone, the camera and its look-at on the pitch bone; the local gunner's view
     is the plugin's own, src/seat_turret.cpp SeatTurretCamera, these the stock camera's when it is not). Seats in order,

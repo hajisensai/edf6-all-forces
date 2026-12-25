@@ -1,5 +1,5 @@
 // The plugin's online channels counted for the PERF NET CHANNELS line (perf_probe.cpp reports and zeroes them every
-// 5 s; net-1 of docs/plan-2026-11-24-optimization.md). Only counts: what is sent or received is not touched. Header
+// 5 s; net-1 of docs/plans/plan-2026-11-24-optimization.md). Only counts: what is sent or received is not touched. Header
 // only, so the offline tests that build plugin_net.cpp / net_object_resolve.cpp need nothing more.
 #pragma once
 #include <Windows.h>

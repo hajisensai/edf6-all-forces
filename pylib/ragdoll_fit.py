@@ -8,7 +8,7 @@ parent). The SGO's `ragdoll` entry binds them to the model by name (the blob aft
   animation_from_ragdoll  proxy -> bone, an offset:        bone = proxy o offset
 (o: compose; (t, q) applied as p -> t + q p). In every stock vehicle these agree with the model's bind pose (checked:
 problems() of the stock model and ragdoll is empty). The game keeps them in step every frame (EDF.dll, RVAs of
-TimeDateStamp 0x678CCB46; docs/artillery-re.md): 0x6EDCA0 writes each dynamic proxy's world o offset into its bones'
+TimeDateStamp 0x678CCB46; docs/re/artillery-re.md): 0x6EDCA0 writes each dynamic proxy's world o offset into its bones'
 world rows; 0x6ED800 moves each animation-driven proxy to its bone o offset; the vehicle's constructor poses the
 proxies from the bind pose (0x6EB760 -> slot 45 -> 0x6ED800) and CarBase's car_base_constraint_data constraints keep
 the relative pose they find then (0x6676C1..0x667746). A model whose bones moved while the ragdoll stayed stock has

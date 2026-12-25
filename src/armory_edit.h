@@ -1,5 +1,5 @@
 #pragma once
-// 出击准备's one save rule (docs/plan-2026-11-28-armory-redesign.md, the design board Flow.dc.html: "所有修改立刻生效"),
+// 出击准备's one save rule (docs/plans/plan-2026-11-28-armory-redesign.md, the design board Flow.dc.html: "所有修改立刻生效"),
 // pure: no game, no Windows. tests/armory_edit_test.cpp runs it offline.
 //
 // Every change takes effect at once: a weapon or the class is written into GameStatus as it is chosen (weapon_equip), a

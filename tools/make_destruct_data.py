@@ -1,5 +1,5 @@
-"""Offline terrain-destruction data, one Mods/MAP/<NAME>.DESTRUCT per map (docs/plan-2026-11-29-map-redesign.md layer D,
-docs/map-redesign-re-fmbrt.md; format: docs/destruct-format.md).
+"""Offline terrain-destruction data, one Mods/MAP/<NAME>.DESTRUCT per map (docs/plans/plan-2026-11-29-map-redesign.md layer D,
+docs/re/map-redesign-re-fmbrt.md; format: docs/notes/destruct-format.md).
 
 Per map (stock maps from the game's archives, mod maps from what the installer left in Mods/MAP, which wins over the
 archives; imported maps: Mods/MAP/<NAME>.MAPINFO.JSON beside them):

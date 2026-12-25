@@ -1,4 +1,4 @@
-// The RuneBlade's arms online (docs/newclass-re/runeblade-melee-plan.md §4): plugin_net.h channel "runeblade melee", magic
+// The RuneBlade's arms online (docs/re/newclass/runeblade-melee-plan.md §4): plugin_net.h channel "runeblade melee", magic
 // 'ZWRM'. Pure (wire.h, little-endian, one size for every kind); tests/runeblade_melee_test.cpp round-trips it.
 // The machine of the RuneBlade's player runs the arms (runeblade_melee_logic.h Step) and deals their damage (the plugin's
 // rule for a player's own rounds, online_authority.h ShotCounts: Shooter::localPlayer counts on that player's machine and no

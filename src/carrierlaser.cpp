@@ -7,7 +7,7 @@
 // Afterwards the ship is let go: a routed ship flies on along its route (its explorer only waited), an unrouted
 // one stays hovering where it fired, which is what an unrouted 508 does anyway.
 //
-// Both beams are DemoIndirectFire objects (the missions' satellite laser class, docs/carrier-laser-re.md) from
+// Both beams are DemoIndirectFire objects (the missions' satellite laser class, docs/re/carrier-laser-re.md) from
 // tools/make_jets.py's EDF6VC_PORTAL_SIGHT.SGO / EDF6VC_PORTAL_LASER.SGO, made with the game's CreateObject:
 //   DemoIndirectFire (vtable 0x17D4B20, ctor 0x5B55F0, Update slot 5 0x5B5C50): its IndirectFireControl at +0x170
 //   is opened by the ctor (aim +0x20 = its own position) and stepped by Update (0x2B95A0), which deletes the
@@ -25,7 +25,7 @@
 // E508_CARRIER.MRAB: the portal (in_ring) at the body origin round the vertical axis, its core catapult_A 5 m
 // under it on the axis (kCoreBelow), the hatch_A..H ring 16.8 m under it (radius ~35 m); the hull ~44 m deep. (H)
 //
-// The flight (docs/carrier-laser-re.md §6): the ship flies itself. UfoCarrier's AI (slot 7, 0x4F6D70, run each
+// The flight (docs/re/carrier-laser-re.md §6): the ship flies itself. UfoCarrier's AI (slot 7, 0x4F6D70, run each
 // frame before its Update) zeroes the wanted move +0xB40 and, on a route, points it at the route's next point;
 // its Update (0x4F74D0) eases the velocity +0x5C0 toward it (x0.01 a frame) and moves the ship by it (m/frame)
 // while +0xDF0 is 0. The plugin wraps slot 7 of UfoCarrier508's vtable: after the stock AI, a ship being sent

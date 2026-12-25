@@ -1,4 +1,4 @@
-// The Rune Blade online (docs/newclass-re/runeblade-plan.md §2.2): plugin_net.h channel "runeblade", magic 'ZWRB'. Pure
+// The Rune Blade online (docs/re/newclass/runeblade-plan.md §2.2): plugin_net.h channel "runeblade", magic 'ZWRB'. Pure
 // (wire.h, little-endian, one fixed size); tests/runeblade_test.cpp round-trips it.
 // The authority is the machine the Rune Blade plays on (its ether is a movement resource the game simulates there, as it
 // does the jump: plan §2.3); every other machine takes only that player's own word (plugin_net.h SenderIsPlayer).

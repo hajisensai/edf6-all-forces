@@ -1,4 +1,4 @@
-// The offline replay's recording (docs/trace-replay.md; the user, 2026-11-26: "不能全自动吗，为什么每次要重写"): with
+// The offline replay's recording (docs/notes/trace-replay.md; the user, 2026-11-26: "不能全自动吗，为什么每次要重写"): with
 // TraceFile set in the ini, every call of the vehicles' sounds (vehsound.cpp VehicleSound) from the first mission begun
 // on is recorded for TraceSeconds game seconds: the game's memory the step reads, as it is when the step begins (the
 // vehicle, its seats, their riders, holders, weapons and muzzles, its sound presets and the vtable slot it compares),

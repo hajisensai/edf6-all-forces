@@ -1,4 +1,4 @@
-"""Give the stock NPC / mission ground vehicles the player's body recoil (docs/recoil-re.md).
+"""Give the stock NPC / mission ground vehicles the player's body recoil (docs/re/recoil-re.md).
 
 Every gun mount in a vehicle setup is [weapon SGO, recoil, turret parameters, ...]; `recoil` is the
 BodyRecoil (or, tagged, AimRecoil) spec [push, kick]. On a shot the vehicle adds FireRecoil x push to the

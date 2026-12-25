@@ -673,7 +673,7 @@ static void TestFmbIsPiece() {
 
 // ------------------------------------------------------------------------------------------- Havok shape trees
 // One arena of fake game memory: a model's merged compound (what the game builds of a terrain piece's two MAD bodies,
-// docs/map-redesign-re-underlay-crash.md §2.4) of instance 0 the ground compound (3 mesh instances) and instance 1 the
+// docs/re/map-redesign-re-underlay-crash.md §2.4) of instance 0 the ground compound (3 mesh instances) and instance 1 the
 // underlay field at (-1000, 0, -1000). The runtime used to look for the field only as a body's top shape, so a field
 // inside the compound was never found ("no height field underlay found", IG_CRATER601 2026-11-30).
 struct Arena {

@@ -2,12 +2,12 @@
 // seems missing": no impact point for the 409's gun or any heli's missiles / rockets; ini PlayerHeliGunSight). While
 // the player flies or mans a stock helicopter (heli.cpp IsHelicopter with no plugin body: the N9 Eros 506, the Nereid
 // 409, the Brute 410's door guns, the 602), its gun's red aim line is hidden (crew.cpp AimLines) and the HUD draws this
-// instead (hud.cpp HeliGunSight, docs/hud-re.md §6). A stock heli has no weapon to select: its input fires the guns on
-// the primary trigger and the missile holder on the secondary button (506 slot 55, docs/heli-input-re.md §2b; the 409
+// instead (hud.cpp HeliGunSight, docs/re/hud-re.md §6). A stock heli has no weapon to select: its input fires the guns on
+// the primary trigger and the missile holder on the secondary button (506 slot 55, docs/re/heli-input-re.md §2b; the 409
 // the same), so the sight shows both at once, the gun's and the other weapon's (Weapons sorts the seat's weapons by
 // heli.cpp Arms's rule for the NPC: homing, the slow rockets, the guns):
 //  - The gun: the first weapons of the player's seat with a stock aim line, that line hidden now (crew.cpp
-//    HiddenAimGuns; the line is what a Weapon_VehicleShoot gun has, docs/aim-line-re.md), the second only when its
+//    HiddenAimGuns; the line is what a Weapon_VehicleShoot gun has, docs/re/aim-line-re.md), the second only when its
 //    real muzzles are flown independently (the 506's left and right guns are never averaged). A seat whose gun makes no line (the 409's
 //    turret gatling: custom_parameter []) gets its fastest gun instead (until 2026-10-05 it got no sight at all).
 //  - The boresight: the first actual muzzle direction (common/edf/weapon.h MuzzleFrame, the frame fire builds a shot from:
@@ -21,7 +21,7 @@
 //    the muzzle goes next to it. No lead: the stock heli guns lock nothing.
 //  - The missile (the 506's and 602's: LockonType 1, a MissileBullet01 homing on what the weapon's own lock list
 //    holds): the lock as the jets' stores read it (lockon.h WeaponLock: the weapon's lock list +0xC60 and the lock in
-//    progress +0xC70, the same in every weapon, docs/stores-re.md §7), on the target's lock point; with no lock, its
+//    progress +0xC70, the same in every weapon, docs/re/stores-re.md §7), on the target's lock point; with no lock, its
 //    boresight and LockonRange (+0x6D0), the reach it locks within. It homes: no impact point to show.
 //  - The stores (the jets' rocket pod, Hellfires and AIM-9X the installer gives the helis' requests, ini StockVehicleStores): the
 //    secondary fires the one picked (payload.cpp), and that one is the other weapon here (PayloadPicked), a Hellfire's lock

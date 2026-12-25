@@ -1,4 +1,4 @@
-// Development bench for the guns' punch (docs/feature-gun-punch.md; tests/autopilot/gunpunch_run.py drives it): one shot
+// Development bench for the guns' punch (docs/plans/feature-gun-punch.md; tests/autopilot/gunpunch_run.py drives it): one shot
 // of a vehicle's real gun seen from abeam of its muzzle, and the player's own view through a burst, in the test range.
 //
 // Off unless EDF6VehicleCrew_GunPunchBenchV1 is called; only the test plugin EDF6Autopilot does ("probe gunpunch ..."), so

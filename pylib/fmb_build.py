@@ -1,6 +1,6 @@
 """A new EDF6 .FMB terrain piece from a heightfield (the SK maps of EDF4.1, tools/edf41_maps.py).
 
-Layout and evidence: docs/fmb-format.md (the reader / editor is pylib/fmb.py), docs/edf41-sk-terrain.md (what this
+Layout and evidence: docs/notes/fmb-format.md (the reader / editor is pylib/fmb.py), docs/notes/edf41-sk-terrain.md (what this
 writer adds). The file is built the way EDF6's own regular-grid pieces are (IG_HAIKYOPLANE01 is the template: every
 leaf a square block of grid cells, one draw batch, the splat "mass" grid, the layer list), so nothing here invents a
 field: each is either computed (AABBs, counts, offsets), copied from the donor piece (the two constant trailing
@@ -103,7 +103,7 @@ def _lzss_items(data: bytes, tries: int = 24) -> list[fmb.Item]:
 
 
 def cmpl_fast(data: bytes) -> bytes:
-    """A CMPL stream (the game's LZSS, docs/fmb-format.md) of `data`: greedy matches, not Okumura's choice; it
+    """A CMPL stream (the game's LZSS, docs/notes/fmb-format.md) of `data`: greedy matches, not Okumura's choice; it
     decodes to exactly `data` with the game's decoder (fmb.cmpl_decode, mdb.cmpl_decompress: checked by selftest).
     cmpl_fast_py's bytes, natively when native/lzss_greedy.cpp's DLL is there (pylib/edf6native.py)."""
     import edf6native

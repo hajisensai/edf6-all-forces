@@ -1,5 +1,5 @@
-// The ground vehicles' real speed (ground_drive_logic.h computes it; docs/feature-2026-12-01-ground-custom.md §3). EDF.dll
-// TimeDateStamp 0x678CCB46 (docs/vehicle-top-speed-re.md):
+// The ground vehicles' real speed (ground_drive_logic.h computes it; docs/plans/feature-2026-12-01-ground-custom.md §3). EDF.dll
+// TimeDateStamp 0x678CCB46 (docs/re/vehicle-top-speed-re.md):
 //   CarBase (the tanks, 402 / 403 / 404 / 505 / 510 / 601 / 603: TankBase): the forward gear rows {speed, up, down, k} at
 //   [+0x1760] (count +0x1770), the reverse row +0x1788, the gear index +0x1B24 (-1 reverse, -2 neutral); each frame
 //   0x674074 reads the body's (+0x1698) Havok velocity (0x11B1300), its speed along the heading +0x1B00, and moves it

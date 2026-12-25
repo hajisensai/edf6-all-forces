@@ -15,7 +15,7 @@
 //    half the time a pass over the target breathing (fly_glide_attack), half the time a hover breathing (fly_attack:
 //    EDF41 0x1f0fc0). The call at 0x3359CA does that instead: a pass plays fly_glide_attack on the main player (and glide
 //    again once it ends), a hover enters the class's own fly_attack state (0x33A320, as the call next to it does).
-//  - The sounds (docs/feedback-2026-11-08-edf41-dragon-sound.md). Every sound of 4.1's giant is a 4.1 SEPRESET name EDF6's
+//  - The sounds (docs/feedback/feedback-2026-11-08-edf41-dragon-sound.md). Every sound of 4.1's giant is a 4.1 SEPRESET name EDF6's
 //    SEPRESET lacks; the SGO carries 4.1's entries (edf41_se: [name, cue, volume, pitch, three distances]) and the installer
 //    ships 4.1's dragon bank (tools/edf41_sounds.py OBJECT_BANKS), which game_sound loads with the object. Three players:
 //    (1) the MAB's se / se_stop events (edf41_dragon_se: per CAS state, [time, kind, name, channel, bone, trace]) on the main

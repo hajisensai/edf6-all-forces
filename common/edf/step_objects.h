@@ -1,8 +1,8 @@
 // The scene's objects this period (common/step_objects.cpp): which pointers are objects the game's System holds alive
 // now, so a caller can read them without asking edf::Readable (a working-set call per page each tick: stress:100 asked
-// ~63,000 times a step, 4.6-8.2 ms a frame, docs/step-objects-re.md).
+// ~63,000 times a step, 4.6-8.2 ms a frame, docs/re/step-objects-re.md).
 //
-// Why an object in the System's list is safe to read (docs/step-objects-re.md, H):
+// Why an object in the System's list is safe to read (docs/re/step-objects-re.md, H):
 //   - System (*(EDF+0x20B2958)) owns every scene object by a strong shared_ptr in one of its std::lists: +0x3B0 (added,
 //     moved into +0x3D0 by 0x1195A80 / the tick loop 0x1199020), +0x3D0 (the scene's objects), +0x3C0 (Deleted, the
 //     strong copy taken by 0x11975A0 before it leaves +0x3B0 / +0x3D0's turn). Nodes {next, prev, object, control block}.
@@ -27,7 +27,7 @@
 #include <cstdint>
 
 namespace stepobj {
-// The System's layout (docs/step-objects-re.md).
+// The System's layout (docs/re/step-objects-re.md).
 constexpr std::size_t kLock=0x308,kAdded=0x3B0,kObjects=0x3D0,kScene=0x68;
 constexpr std::size_t kNodeObject=0x10,kNodeCtrl=0x18;
 constexpr std::size_t kObjectFlags=0x18;

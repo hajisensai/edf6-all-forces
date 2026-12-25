@@ -5,7 +5,7 @@ Every run is silent (the user, 2026-12-22: "测试的时候不要放出来声音
 plugins' audio silent (audio_mute.h) and reads the process's peak all along; a run whose peak was not 0 throughout, or
 that cannot show it, fails. --audible (install, run, and every script that goes through run) plays: ask the user first.
 
-  python tests/autopilot/live.py [CASE.json]        stay in one launch and rerun on save (docs/live-tests.md)
+  python tests/autopilot/live.py [CASE.json]        stay in one launch and rerun on save (docs/notes/live-tests.md)
   python tests/autopilot/drive.py install [--audible]  copy build/tools/EDF6Autopilot.dll into <game>/Mods/Plugins
   python tests/autopilot/drive.py launch             start the game (LaunchGame.exe from its folder, never through Steam's
                                                      launch: pylib/gamelaunch.py), its window off screen, at the back
@@ -75,7 +75,7 @@ that cannot show it, fails. --audible (install, run, and every script that goes 
                            --ini AutoSortiePrep=... is given (=1: to see 出击准备 open by itself)
           --cycle N        leave the mission and enter the same one again N times in this one launch (the plugin's
                            `cycle` command: the pause menu's withdraw on the game thread, the result screen skipped,
-                           nothing saved; docs/mission-cycle-re.md), then quit as soon as the plugin logs
+                           nothing saved; docs/re/mission-cycle-re.md), then quit as soon as the plugin logs
                            "CYCLE done"; SECONDS is then the deadline for all of it (failed when it passes first,
                            or on "CYCLE failed" / "CYCLE refused")
           --cycle-stay S   seconds in each mission before it is left (default 20)

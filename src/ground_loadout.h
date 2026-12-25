@@ -1,4 +1,4 @@
-// Custom ground vehicles (docs/feature-2026-12-01-ground-custom.md; the player, 2026-12-01: "地面载具（蜘蛛车，坦克和我们
+// Custom ground vehicles (docs/plans/feature-2026-12-01-ground-custom.md; the player, 2026-12-01: "地面载具（蜘蛛车，坦克和我们
 // 新加的坦克，放空车，排除x系列）全弄成自定义和机甲一样，分成车体，武器/炮塔这样的，按类别来，车辆是车辆的，蜘蛛车是蜘蛛车的"):
 // the parts (src/ground_parts.inc, generated from pylib/ground_parts.py) and the rules. Pure, no game, no Windows.
 // support_loadout.h parses SupportVehicle_OWN_GROUND / OWN_CRAWLER into a GroundLoadout and packs it into the player

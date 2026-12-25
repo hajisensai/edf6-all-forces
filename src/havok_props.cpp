@@ -1,4 +1,4 @@
-// hknpEventDispatcher's indexes widened to uint32 (docs/havok-props-re.md, havok_props_logic.h): 137 same-length
+// hknpEventDispatcher's indexes widened to uint32 (docs/re/havok-props-re.md, havok_props_logic.h): 137 same-length
 // rewrites inside the dispatcher's own functions. Nothing of the plugin runs afterwards; the game's code makes, uses
 // and frees every dispatcher.
 #include "havok_props.h"

@@ -2,7 +2,7 @@
 // user, 2026-11-30: 「完全可以重新设计。抄一下战雷的速度之类的，还有阻力什么的。直升机也是」, then 「你要弄成那种根据
 // 机体具体的速度和重量来吧，为什么是固定的值。还有不同机体的阻力之类的都不同吧」: each flies as its real prototype,
 // heli_aero.h).
-// Before, W / S set a speed and the stock velocity law (docs/aircraft-re.md §2: v' = d v + b (k stick - d v)) was
+// Before, W / S set a speed and the stock velocity law (docs/re/aircraft-re.md §2: v' = d v + b (k stick - d v)) was
 // steered straight at it: no inertia, no drag, the nose's tilt only a picture. Now the rotor disk's tilt is the force:
 //  - the disk tilts (W / S, A / D, the coordinated bank of a turn, the hover mode's brake) at most its prototype's
 //    maxTilt forward, easing to it with the stock attitude's own lag (+0x1644, the same lerp 0x654E69 runs on the nose);
@@ -82,7 +82,7 @@ inline float Authority(float d,float b,const Rotorcraft& r) noexcept {
 }
 
 // The disk's tilt (rad): `fore` + nose down (accelerating along the nose), `right` + accelerating along the heading's
-// row 0 (the stock lateral channel's +, whose roll is -maxTilt x it: docs/aircraft-re.md §2).
+// row 0 (the stock lateral channel's +, whose roll is -maxTilt x it: docs/re/aircraft-re.md §2).
 struct Tilt { float fore,right; };
 // The keys and the flight's state for the tilt wanted (Ask).
 struct Ask {

@@ -19,7 +19,7 @@ Job = tuple[Callable[..., bytes], tuple[Any, ...], str]
 # models and its own model jobs' results (run_jobs: up to two more processes of its own). A first install, 4 at a time:
 # 5.4 GB private memory for the installer and all its processes at the peak, 4.5 GB of it the installer's own (every
 # group's files held until they are written), so 3 GiB a group leaves room (2026-11-10,
-# docs/feedback-2026-11-10-installer-en.md); at most 4 at a time, one for every 4 cores.
+# docs/feedback/feedback-2026-11-10-installer-en.md); at most 4 at a time, one for every 4 cores.
 GROUP_CAP = 4
 GROUP_MEMORY = 3 * 1024**3
 

@@ -158,7 +158,7 @@ def _compound(tf, boxes, magic=0):
 
 # 'cells' (the default): the 24 x 32 height field of solid boxes above. 'pieces': the model's own connected pieces,
 # each cut until nearly convex and wrapped in a hull (pylib/model_pieces.py): tighter round the wings' sweep and the
-# fuselage's curves, but untested in the game (docs/model-pipeline-2026-10-20.md has the offline comparison).
+# fuselage's curves, but untested in the game (docs/notes/model-pipeline-2026-10-20.md has the offline comparison).
 MODE = 'cells'
 PIECE_TOLERANCE = 0.05     # m: how deep a model vertex may stand inside its piece's hull
 PIECE_LIMIT = 512          # compound children at most (the cells reach 466)

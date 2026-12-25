@@ -3,7 +3,7 @@
 //    (the banner: "a switch I can see happen", the user, 2026-10-06). The first value seen is no change: boarding, or a
 //    readout coming back, shows none.
 //  - StoreIcon: the drawing a store gets on the loadout strip (the user, 2026-10-06: "切换挂载应该有图片显示，而非仅文字").
-//    The HUD draws only flat quads with the drawer's white texture and text (docs/hud-re.md §1, §2: no texture of the
+//    The HUD draws only flat quads with the drawer's white texture and text (docs/re/hud-re.md §1, §2: no texture of the
 //    game's is reachable from it), so the pictures are vector silhouettes drawn with those quads, one per kind of store.
 #pragma once
 #include "cockpit_fields.inc"

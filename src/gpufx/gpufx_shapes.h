@@ -9,7 +9,7 @@
 //
 // This header is the pure half (descriptions, lifetimes, the primitives a shape becomes), free of Windows and Direct3D
 // so tests/gpufx_shapes_test.cpp checks it offline. The game glue is gpufx_shapes.cpp (the functions at the end).
-// Usage and the shading are in docs/gpufx-re.md "shapes".
+// Usage and the shading are in docs/re/gpufx-re.md "shapes".
 #pragma once
 #include <cmath>
 #include <cstdint>

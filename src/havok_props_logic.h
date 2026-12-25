@@ -1,4 +1,4 @@
-// hknpEventDispatcher's uint16 indexes widened to uint32, as data (docs/havok-props-re.md). No game access:
+// hknpEventDispatcher's uint16 indexes widened to uint32, as data (docs/re/havok-props-re.md). No game access:
 // havok_props.cpp installs it, tests/havok_props_test.cpp, tests/havok_props_audit.py and tests/havok_props_sim.py
 // check it.
 //

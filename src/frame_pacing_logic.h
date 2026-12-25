@@ -1,4 +1,4 @@
-// The game's tick clock (0x11DAE60, docs/frame-pacing-re.md) read the way the game reads it, to know how long the frame
+// The game's tick clock (0x11DAE60, docs/re/frame-pacing-re.md) read the way the game reads it, to know how long the frame
 // step has to wait for the next tick (frame_pacing.cpp TickWait). Pure arithmetic, checked offline by
 // tools/frame_pacing_check.cpp.
 //

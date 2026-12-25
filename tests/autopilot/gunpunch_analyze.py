@@ -30,7 +30,7 @@ SAMPLES = ('EDF6TR_GDF005_MISSION', 'EDF6TR_BMPT_MISSION', 'V505_TANK_MISSION')
 NAMES = {'EDF6TR_GDF005_MISSION': 'GDF-005', 'EDF6TR_BMPT_MISSION': 'BMPT', 'V505_TANK_MISSION': 'Blacker',
          'V601_TANK_AI': 'Varius', 'FOOT': 'Gallic'}
 PICTURES = 2 + 13                 # gunpunch_bench_logic.h: kBeforeCount and kAfter
-# What a pass needs. The design's own words where it has them (docs/feature-gun-punch.md); the rest is what tells a
+# What a pass needs. The design's own words where it has them (docs/plans/feature-gun-punch.md); the rest is what tells a
 # working effect from none.
 WHITE_HOT = 235                   # 「前 2～3 帧白热」: the fire's peak within three frames
 FLAME_LAST = 22                   # frames: fire still in the picture after this is the "too much flame" complaint

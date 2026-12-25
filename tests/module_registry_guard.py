@@ -1,4 +1,4 @@
-"""The module registry (src/module.h, src/module_table.h, docs/module-registry.md) is where the plugin's lifecycle is
+"""The module registry (src/module.h, src/module_table.h, docs/notes/module-registry.md) is where the plugin's lifecycle is
 listed: plugin.cpp and mission.cpp hold no list of features' installs / resets of their own, and every module of the
 table keeps the reset rule (a stateful one has its one reset entry; a stateless one says why, and has none). The rule is
 static_asserted on the real tables when the plugin builds; this reads them again from the source, so a table edit that
@@ -112,7 +112,7 @@ check(hook.index('VehiclePhase::kAfterSound,') < off < tick < hook.index('module
 shared = body(crew, 'void SharedFrameTick()')
 check(shared.count('modules::RunTicks();') == 1, 'the shared frame tick runs kTicks once')
 
-# The fault policy (module_logic.h FaultStreak, docs/module-registry.md): both frame passes skip a module taken off and
+# The fault policy (module_logic.h FaultStreak, docs/notes/module-registry.md): both frame passes skip a module taken off and
 # count each entry's runs; taking one off resets it, writes the log at once and tells the HUD; the mission's start puts
 # every module back on after the resets; the HUD draws the notice.
 passes = code(read('src', 'modules.cpp'))

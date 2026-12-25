@@ -6,7 +6,7 @@ constexpr float kStockHalf=3000.0f;    // EDF.dll's own box, +-3000 m
 // A streamed map's box, each side. No physics depends on it but a body's own box having to touch it (0xE53A97: an overlap test;
 // one wholly outside is not updated any more): no grid is spanned over it and nothing in it is quantised, so its size costs
 // neither memory nor precision; precision is a float's at the place (2 mm at 32 km, 4 mm at 65 km). The parked vehicle that fell
-// through the ground at +-10000 (2026-10-04) fell from the origin's own jet box, not from the size (docs/streamworld-re.md §14.1).
+// through the ground at +-10000 (2026-10-04) fell from the origin's own jet box, not from the size (docs/re/streamworld-re.md §14.1).
 //  - open ground: 64 blocks each way and the margin the flyers' walls stand in: 65 km out before the origin has to move
 //    (streamworld_origin.h);
 //  - a real place: its own data's +-20480 m (tools/worldmap_hires.py PLACE_SIDE_M) and the margin: it has no more ground;

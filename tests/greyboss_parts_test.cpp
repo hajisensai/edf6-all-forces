@@ -1,6 +1,6 @@
 // src/greyboss_parts.cpp on a private image: the three event handlers' calls of 0x4444B0 are real rel32 calls in
 // stand-in functions, 0x4444B0 a jump to a stand-in that counts. A boss's parts map is laid out as the native one
-// (docs/greyboss-parts-re.md): a name the map lacks gives null without the native lookup (the crash of
+// (docs/re/greyboss-parts-re.md): a name the map lacks gives null without the native lookup (the crash of
 // 2026-10-24 read past the map's end there); a name it has, or a list that cannot be walked, goes to the native call.
 #include "../src/greyboss_parts.cpp"
 #include <cstdio>

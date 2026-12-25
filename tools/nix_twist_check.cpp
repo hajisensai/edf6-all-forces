@@ -1,5 +1,5 @@
 // The Nix's torso hold (src/nix_twist.h, as src/nix.cpp runs it) against a stand-in of the stock update's order,
-// without the game (docs/nix-re.md §2-3):
+// without the game (docs/re/nix-re.md §2-3):
 //  - the frame begins with the vehicle's matrix built from the heading h (0x645530): the frame is drawn at h;
 //  - the plugin's hold moves the yaw axis back by the heading's change since the last update (nix.cpp Before);
 //  - the stock aim step adds the mouse (stand-in: the input times a rate, no smoothing) and clamps at the axis' stops

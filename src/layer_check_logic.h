@@ -1,6 +1,6 @@
 // The probe's rays against the group filter's rules (streamworld_props.cpp SaySides / SayGroups), the pure part
 // (tests/layer_check_test.cpp): what each collision layer's ray met before a wall, against EDF.dll's layer table, and a body of a
-// system group against rays in and out of it (docs/havok-group-filter-re.md §1, docs/bigworld-re.md §5).
+// system group against rays in and out of it (docs/re/havok-group-filter-re.md §1, docs/re/bigworld-re.md §5).
 #pragma once
 #include "collision_group_logic.h"
 #include "edf41_hitlayer.h"

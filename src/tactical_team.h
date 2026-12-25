@@ -1,6 +1,6 @@
 // The side's tactical layer over the single shooter's pick (src/tactical_target.h): who fires on what, whom the side
 // guards, what the mission needs dead, where a shooter that cannot fight from where it stands goes. The user,
-// 2026-11-29 (docs/feedback-1129-tactical-target.md): 「NPC 索敌和战术目标 我只是举例，你自己想一下」. Pure logic, no
+// 2026-11-29 (docs/feedback/feedback-1129-tactical-target.md): 「NPC 索敌和战术目标 我只是举例，你自己想一下」. Pure logic, no
 // game memory: tests/tactical_team_test.cpp runs it offline (a big battle among them); src/tactical.h holds this
 // machine's state, src/npcai.cpp (the soldiers' pick, Gather), src/vehicle_target.cpp (the vehicles' pick) and
 // src/npcpost.cpp (the vehicles' back-off) feed it and read it.
@@ -11,7 +11,7 @@
 //   the side spreads over the swarm instead of all on the nearest. A help call (a vehicle's close enemy its guns cannot
 //   be laid on) is covered only at twice that: it takes its share first.
 // - Guarding the player: an enemy biting the player, or behind them, weighs up (GuardFactor).
-// - The mission's key targets (the spawners: the stock's own list, 0x5E1960, docs/ground-ai-re.md): a share of the side
+// - The mission's key targets (the spawners: the stock's own list, 0x5E1960, docs/re/ground-ai-re.md): a share of the side
 //   (kKeyShare of the shooters) is kept on them while they stand (KeyFactor).
 // - TeamWeight joins them; the soldiers' pick takes it as metres off the distance (PullMetres), the vehicles' as a
 //   factor of their score (tactical_target.h Score).

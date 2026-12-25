@@ -1,5 +1,5 @@
 """Source guard of the plugin's launched aircraft and their crews: python tests/unmanned_launch_guard.py [--root DIR],
-exit 1 on a failure. Since the real crews (2026-10-08, docs/real-npc-crew.md) no soldier is made inside a vehicle and none
+exit 1 on a failure. Since the real crews (2026-10-08, docs/notes/real-npc-crew.md) no soldier is made inside a vehicle and none
 can walk aboard one made in the air; the plugin's launches waited for a pilot that never came, and fell (2026-10-09 log:
 six doll drones driver=0, seats=[-], under the ground and on down from 40 km). What it holds in place:
   - jet_internal.h Unmanned is the drones' roles (drone, blast, doll) and nothing crewed; a body row is unmanned by its role

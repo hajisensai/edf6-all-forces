@@ -1,4 +1,4 @@
-"""pylib/streamworld.py (streamed terrain, install side; docs/streamworld-re.md "安装数据格式").
+"""pylib/streamworld.py (streamed terrain, install side; docs/re/streamworld-re.md "安装数据格式").
 The first classes need no game files: the STREAM file round trip and its refusals, the parking layout (inside the
 physics world, a gapless 5 x 5 ring), the render lattice's fold against the height field's fold 0 on a rough surface,
 the grid against the plugin's constants (tests/streamworld_guard.py reads the header), and the ledger side (the range's

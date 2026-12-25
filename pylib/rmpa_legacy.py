@@ -1,7 +1,7 @@
 """EDF5 / EDF4.1 RMPA -> EDF6 RMPA (MISSION.RMPA, and a MAC's map.rmpa).
 
 rmpa_from_legacy(old) converts; decode5() / decode6() read both formats completely; encode6() writes EDF6's
-layout byte for byte. The format tables are in docs/edf41-map-rmpa-format.md.
+layout byte for byte. The format tables are in docs/notes/edf41-map-rmpa-format.md.
 """
 from __future__ import annotations
 

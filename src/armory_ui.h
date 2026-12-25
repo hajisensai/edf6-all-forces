@@ -1,5 +1,5 @@
 #pragma once
-// The 整备 pages' shared controls (docs/design-2026-12-22-armory-ui.md): the grid, the type scale, the states and every
+// The 整备 pages' shared controls (docs/plans/design-2026-12-22-armory-ui.md): the grid, the type scale, the states and every
 // control a page draws (tabs, rows, buttons, steppers, section heads, badges, scroll bars). A page lays out and hit
 // tests with the rects here and draws only through these functions, so all pages look and answer alike. Pure (quads and
 // texts into a Layer); tests/armory_ui_test.cpp.

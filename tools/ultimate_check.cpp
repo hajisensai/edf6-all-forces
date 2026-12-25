@@ -1,4 +1,4 @@
-// The ultimate strike's show without the game (src/ultimate_plan.h as the plugin replays it; docs/plan-2026-10-19-ultimate.md):
+// The ultimate strike's show without the game (src/ultimate_plan.h as the plugin replays it; docs/plans/plan-2026-10-19-ultimate.md):
 //  - the timeline: the phases in order, each frame in exactly one, every ring inside the cannon phase;
 //  - the replay: the same seed gives the same bolts, rings and fires on any frame whatever was replayed before it (a late
 //    joiner starts mid-show), another seed another storm;

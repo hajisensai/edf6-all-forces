@@ -1,6 +1,6 @@
-// The Rune Blade's ether gauge and rune steps (docs/newclass-re/runeblade-plan.md §1.1, §1.3; src/runeblade.cpp), the pure
+// The Rune Blade's ether gauge and rune steps (docs/re/newclass/runeblade-plan.md §1.1, §1.3; src/runeblade.cpp), the pure
 // part (tests/runeblade_test.cpp). No game, no transport.
-//  - The gauge lives in the soldier's own GameObject energy fields (docs/newclass-re/gauge.md §1: every soldier has them,
+//  - The gauge lives in the soldier's own GameObject energy fields (docs/re/newclass/gauge.md §1: every soldier has them,
 //    only the Wing Diver's code writes them): max +0x304, level +0x308, depleted +0x2FC. The stock energy supply round
 //    (0x5478A0: add to +0x308, min +0x304) refills it too.
 //  - A frame (StepFrame): on the ground after kRefillDelay frames it refills; in the air a jump press is a rune step (costs

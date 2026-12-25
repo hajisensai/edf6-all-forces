@@ -31,7 +31,7 @@ RUNTIME_CLASS = 'Vehicle601_Tank'
 # pitch is applied once. A bone without a track keeps last frame's turned local and turns by the pitch again every frame:
 # the barrel spins while the gun is laid off level, float error grows its matrix past 1e20 in about a second, and
 # Umbra, handed that box (0x11B30C0 -> Object::setObjectToCellMatrix), culls the whole scene down to the sky (the user,
-# 2026-10-25: 4.1 mission 1 turning into a grey map; docs/feedback-2026-10-25-greymap.md). Each needs its own rest track.
+# 2026-10-25: 4.1 mission 1 turning into a grey map; docs/feedback/feedback-2026-10-25-greymap.md). Each needs its own rest track.
 CLASS_POSED = frozenset({'cannon'})
 
 

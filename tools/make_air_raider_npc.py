@@ -1,4 +1,4 @@
-"""Writes the Air Raider support soldier's bodies (src/support_call.h SupportWeapon::airRaider; docs/air-raider-npc-re.md)
+"""Writes the Air Raider support soldier's bodies (src/support_call.h SupportWeapon::airRaider; docs/re/air-raider-npc-re.md)
 into <game>/Mods:
   Mods/OBJECT/EDF6VC_AIRRAIDER.SGO, EDF6VC_AIRRAIDER_LEADER.SGO   the member and the leader (src/support_soldier.cpp kBodies)
 
@@ -12,7 +12,7 @@ than guessed at. The weapon the body loads is the stock Limpet Detector (WEAPON)
 enemy comes near (SecondaryFire_Type 0), so the AI, which never presses a detonator, still uses it as made; build()
 refuses a weapon that needs one. The second load is the stock Autocannon B marker, whose primary shot calls the Whale.
 
-Each file is also a unified model file (docs/unified-model-re.md, tools/menu_preview.py): the stock menu Air Raider's
+Each file is also a unified model file (docs/re/unified-model-re.md, tools/menu_preview.py): the stock menu Air Raider's
 (SoldierInit[2][5][1][0], MENUOBJECT/P508_AIRRADER) menu CAS, MAB and idle poses on the body's own model, so the room / HQ
 preview (src/room_preview_logic.h kSoldierTemplates) shows the very file the battle loads; menu_preview.check refuses a
 file either loader would lack something in.

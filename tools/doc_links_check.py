@@ -4,8 +4,8 @@ testrange/, native/) must too. Run by tools/check.py's gen step and ctest (doc_l
 
 A doc's path counts when it is a tracked file or directory, the stem of one (src/gravity: src/gravity_*.cpp; the
 "src/x.h/.cpp" pair form), or a module's attribute (pylib/mdb.encode: pylib/mdb.py). Not checked: the archives of
-the maintainer's own words and of reviews (docs/feedback-*, docs/reviews/), whose text is kept as it was written,
-and the plans (docs/plan-*, docs/*-plan.md), which name files still to be written; "native/<word>" with no extension
+the maintainer's own words and of reviews (docs/feedback/, docs/reviews/), whose text is kept as it was written,
+and the plans (docs/plans/), which name files still to be written; "native/<word>" with no extension
 is prose (native/script checks), not a path. A path of another repository is written with its name in front
 (edf-coop-stable:docs/x.md, multislot/src/x.cpp), a deleted file as git names it (c9e917dc^:tests/x.cpp): the
 patterns skip a path after ':' or '/'.
@@ -20,7 +20,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CODE_DIRS = ('src/', 'common/', 'tools/', 'tests/', 'pylib/', 'autoturret/', 'testrange/', 'native/')
 CODE_EXT = ('.h', '.hpp', '.cpp', '.inc', '.py', '.cmake', '.cmd', '.txt')
-NOT_CHECKED = ('docs/feedback-', 'docs/reviews/', 'docs/plan-')
+NOT_CHECKED = ('docs/feedback/', 'docs/reviews/', 'docs/plans/')
 DOC_REF = re.compile(r'(?<![\w/.:-])docs/[\w./-]+?\.md')
 PATH_REF = re.compile(r'(?<![\w/.:\-])((?:%s)[\w./-]*\w)' % '|'.join(d.rstrip('/') + '/' for d in CODE_DIRS))
 

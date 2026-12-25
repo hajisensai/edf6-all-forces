@@ -1,4 +1,4 @@
-// A recording of the vehicles' sounds in the real game (src/trace_rec.cpp, ini TraceFile; docs/trace-replay.md) played
+// A recording of the vehicles' sounds in the real game (src/trace_rec.cpp, ini TraceFile; docs/notes/trace-replay.md) played
 // back through src/vehsound.cpp as built (the production source): every recorded call's memory put back at the address
 // it had in the game (its pointers are its own), the rest it asks for (the listener, the config, a class's name, a
 // weapon's round) answered from the recording, the real edf readers (SeatCount, SeatRider, MeanMuzzle, Readable) run on

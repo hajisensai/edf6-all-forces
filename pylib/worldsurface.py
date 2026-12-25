@@ -1,4 +1,4 @@
-"""What covers the ground of a real place (docs/streamworld-data.md section 10): the pure part, no network.
+"""What covers the ground of a real place (docs/notes/streamworld-data.md section 10): the pure part, no network.
 
 World frame (pylib/hires_format.py SiteGround): the place at (0, 0), x = -(east - e0), z = north - n0, metres.
 

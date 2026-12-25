@@ -179,7 +179,7 @@ float3 StockLight(float3 v, float3 n, float2 px) {
     return l + PointLights(v, n, px);
 }
 
-// The efs renderer's Texture<quad> (its VS 0x2130, docs/gpufx-re.md "efs"): a quad is a pair of instances
+// The efs renderer's Texture<quad> (its VS 0x2130, docs/re/gpufx-re.md "efs"): a quad is a pair of instances
 // (gpufx_efs.h EfsQuad), its corner from the stock fetch, moved along the view ray by zbias (no nearer than `near`),
 // the stock fog, alpha and glow terms from its distance; in the stock system constants' own view and projection.
 V EfsVs(uint vid, uint iid) {
@@ -1614,7 +1614,7 @@ struct Renderer::Impl final {
         ra.SrcBlendAlpha=D3D11_BLEND_ONE;ra.DestBlendAlpha=D3D11_BLEND_ZERO;ra.RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_ALL;
         D3D11_BLEND_DESC bd=ba;auto& rd=bd.RenderTarget[0];
         rd.SrcBlend=rd.DestBlend=rd.SrcBlendAlpha=rd.DestBlendAlpha=D3D11_BLEND_ONE;
-        // The efs blends (the ctx table 0x10FAEE0, docs/gpufx-re.md): 1 SRC_ALPHA/ONE ADD, 2 SRC_ALPHA/ONE REV_SUBTRACT,
+        // The efs blends (the ctx table 0x10FAEE0, docs/re/gpufx-re.md): 1 SRC_ALPHA/ONE ADD, 2 SRC_ALPHA/ONE REV_SUBTRACT,
         // both with alpha ONE/ZERO; drawn premultiplied. (Its blend 0 is blendStockAlpha.)
         D3D11_BLEND_DESC be=ba;auto& re=be.RenderTarget[0];
         re.DestBlend=D3D11_BLEND_ONE;
@@ -1689,7 +1689,7 @@ struct Renderer::Impl final {
         const D3D11_SUBRESOURCE_DATA colorData{color,0,0};
         if(FAILED(device->CreateBuffer(&vb,nullptr,&trailVertices)) || FAILED(device->CreateBuffer(&ib,&indexData,&trailIndices)) ||
            FAILED(device->CreateBuffer(&tb,&identityData,&trailTransform)) || FAILED(device->CreateBuffer(&cb,&colorData,&trailColor)))return false;
-        // The ctx blend table 0x10FAEE0 as the stock applies it (docs/gpufx-re.md "efs"): alpha SRC_ALPHA/INV_SRC_ALPHA,
+        // The ctx blend table 0x10FAEE0 as the stock applies it (docs/re/gpufx-re.md "efs"): alpha SRC_ALPHA/INV_SRC_ALPHA,
         // add SRC_ALPHA/ONE, subtract SRC_ALPHA/ONE REV_SUBTRACT; alpha ONE/ZERO ADD; all four channels written.
         for(int k=0;k<3;++k) {
             D3D11_BLEND_DESC b{};auto& rt=b.RenderTarget[0];

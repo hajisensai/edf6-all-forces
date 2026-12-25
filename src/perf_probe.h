@@ -1,4 +1,4 @@
-// The measurement probes (debug only; docs/plan-2026-11-24-optimization.md section 3 A, tools/perf_report.py reads them).
+// The measurement probes (debug only; docs/plans/plan-2026-11-24-optimization.md section 3 A, tools/perf_report.py reads them).
 //
 // The plugin's per-step hook (crew.cpp SharedFrameTick, from the player soldier's pre-update) runs once a simulation
 // STEP, not once a frame: System::update (0x1198DA0) draws once, then steps the scene n times, n = the whole ticks due,

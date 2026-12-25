@@ -1,4 +1,4 @@
-"""map.mapo's +0x58 table: the debris pieces' support points, per `_hk.hkt` body (docs/building-collapse-re.md §碎块点集).
+"""map.mapo's +0x58 table: the debris pieces' support points, per `_hk.hkt` body (docs/re/building-collapse-re.md §碎块点集).
 
 The table (header +0x58 offset, +0x5C count) has one 0xC-byte item per `<model>_hk.hkt`: {+0 name, +4 child count,
 +8 children}, offsets relative to the field's item. A child (0x14 bytes) is one body of that hkt: {+0 the body's name

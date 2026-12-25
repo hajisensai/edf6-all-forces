@@ -28,7 +28,7 @@ constexpr float kHeavyBlast=12.0f;   // m: a blast of at least this radius adds 
 // round), its AmmoDamage / kDamagePerBlast: a tank's AP shot as big as its HE (8 m, 350), an autocannon's AP (40) or a
 // machine gun's none. A round that leaves slower than kLaunchSpeed (m a frame: a missile off its rail, a rocket out of
 // its tube, 0.3..2) is a launch, not a gun's blast: no flash, no shock ring, its puffs blown back out of the tube, and
-// off the ground nothing (Ace Combat's rail launch: the round drops, then its own motor lights; docs/feature-projectile-look.md).
+// off the ground nothing (Ace Combat's rail launch: the round drops, then its own motor lights; docs/plans/feature-projectile-look.md).
 constexpr float kDamagePerBlast=40.0f,kLaunchSpeed=2.5f;
 inline float ShotPower(float blast,float damage,float speed,bool vehicle,bool& launch) noexcept {
     launch=std::isfinite(speed) && speed<kLaunchSpeed;

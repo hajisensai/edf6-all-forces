@@ -72,10 +72,10 @@ using namespace hudi;
 namespace hudi {
 using hudtext::Tr;
 using hudtext::Tx;
-// The quad (docs/hud-re.md §1): (drawer, ctx, row-major 4x4 transform, RGBA, topology, xyz vertices, count, texture).
+// The quad (docs/re/hud-re.md §1): (drawer, ctx, row-major 4x4 transform, RGBA, topology, xyz vertices, count, texture).
 constexpr unsigned kQuad=0xC2FB0;
 constexpr std::int32_t kStrip=5;
-// The text (docs/hud-re.md §2): a renderer made from the font manager's factory, begun with a font descriptor,
+// The text (docs/re/hud-re.md §2): a renderer made from the font manager's factory, begun with a font descriptor,
 // measured, drawn at a transform, ended, freed.
 constexpr unsigned kTextMake=0x11517A0,kTextBegin=0x113B4A0,kTextMeasure=0x1139790,kTextDraw=0x113C520,kTextEnd=0x113C6F0,
                    kTextFree=0x1138630;
@@ -89,7 +89,7 @@ using TextDrawFn=void(__fastcall*)(void*,void*,const float*,const float*,const w
 using TextEndFn=void(__fastcall*)(void*,void*);
 using TextFreeFn=void(__fastcall*)(void*);
 
-// The world text (docs/world-text-re.md §5, src/world_text.h) leans on the text renderer's Core (*(renderer+0x18)) keeping
+// The world text (docs/re/world-text-re.md §5, src/world_text.h) leans on the text renderer's Core (*(renderer+0x18)) keeping
 // its projection at +0x2F0 and its view at +0x330, begin writing both and draw reading them, and draw writing the system
 // constants unless the font's +0x30 has bit 0 (§1.1, §1.2, §5.2). Any of these off: 2D labels only.
 constexpr std::size_t kRendererCore=0x18,kCoreProjection=0x2F0,kCoreView=0x330,kFontOwnFlags=0x30;
@@ -448,7 +448,7 @@ namespace hudi {
 alignas(16) const float kMapBand[4]={0.0f,0.0f,0.0f,0.45f};
 void HideLinesUnder(Line* lines,int prior,float x0,float y0,float x1,float y1) noexcept;
 
-// The NPC commands (mapcmd.cpp, README 地图 → 指挥 NPC): the mouse pointer (where G sends the selection; with a pad a
+// The NPC commands (mapcmd.cpp, docs/manual 地图 → 指挥 NPC): the mouse pointer (where G sends the selection; with a pad a
 // crosshair at the screen's centre) and the box being dragged from it, each commandable unit ringed (white brackets:
 // selected), a guard order's line from the unit to its point (its slot of the formation) and a ring there, FOLLOW under a
 // unit following the player, and a band over the keys: how many are selected, the keys, the last command's word.

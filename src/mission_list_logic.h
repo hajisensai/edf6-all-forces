@@ -1,5 +1,5 @@
 #pragma once
-// The world map's mission list (docs/plan-2026-11-28-armory-redesign.md §2 选关, the design board Map.dc.html): the left
+// The world map's mission list (docs/plans/plan-2026-11-28-armory-redesign.md §2 选关, the design board Map.dc.html): the left
 // column is the select's main control. The stock display list (HUiHQMissionSelect +0x798, one entry a mission in list
 // order) cut into chapters of kChapterSize, a chapter's missions shown in three sections (已通关 / 接下来 / 未开放),
 // filtered by not cleared, and searched by mission and place name as the player types. ↑↓ walk the rows
@@ -12,7 +12,7 @@
 
 namespace worldmap::list {
 
-// The top bar's filters (全部 / 未通关). A display list is one mission pack's (the current mode's: docs/mission-list-re.md),
+// The top bar's filters (全部 / 未通关). A display list is one mission pack's (the current mode's: docs/re/mission-list-re.md),
 // so the packs are not filters: the 任务包 menu beside them switches the mode (pack_switch.cpp AskMissionPack).
 enum class Filter : std::uint8_t { all, open };
 inline constexpr int kFilterCount=2;

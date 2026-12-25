@@ -5,7 +5,7 @@
 // moved them ("seat 1 refused" right after "moved seat 0 -> 1": the line then reads "SEAT 2 TAKEN", the seat just taken).
 // The seat a player has never sat in holds no input of theirs yet: its input mode byte (+0x2B0, 1 pad / 0 keys) is what
 // was there (the GUNNER line logged "(pad)" for a keyboard player on the move's frame), its button word what was there.
-// The rider writes both only in its own step (HumanBase slot 4, docs/heli-input-re.md §4), after the vehicles' input this
+// The rider writes both only in its own step (HumanBase slot 4, docs/re/heli-input-re.md §4), after the vehicles' input this
 // frame. The press tracking read the keys through that byte: the keyboard read as up for a frame ("not keys"), so the key
 // still held came back as a new press. Two fixes, one each side:
 //  - the rider's input mode and buttons go with them to the new seat at the move (CarryRiderInput: what the rider would
@@ -22,7 +22,7 @@
 
 namespace crew {
 namespace seatsw {
-// The seat's input block (docs/heli-input-re.md §4): 1 = a pad (0 keyboard and mouse), the buttons' word.
+// The seat's input block (docs/re/heli-input-re.md §4): 1 = a pad (0 keyboard and mouse), the buttons' word.
 constexpr std::size_t kSeatPad=0x2B0,kSeatButtons=0x2E8;
 
 // A key's press this frame: down now, up last frame. `held` is the key's own state, kept every frame whatever reads it.
@@ -74,7 +74,7 @@ constexpr bool ChordOwns(std::uint16_t buttons,unsigned chord,unsigned button) n
     return ButtonCount(chord)>=2 && (chord&button)!=0 && ChordHeld(buttons,chord);
 }
 
-// The seat buttons a stock class's own player input tests (docs/stock-payload-re.md §2.1). The Car's player path
+// The seat buttons a stock class's own player input tests (docs/re/stock-payload-re.md §2.1). The Car's player path
 // (slot 55 0x65A390: the Car, the 607 and 60X trucks) reads the driver's seat (`[veh+0x608]`, seat 0) only: A the
 // handbrake, LB the brake, and L3 the horn when the vehicle has one (`veh+0x29B0`, 0x65A5FC). Every other class: 0
 // (none read, or not reversed). Pinned by tests/car_input_native_audit.py.

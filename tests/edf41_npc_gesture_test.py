@@ -1,4 +1,4 @@
-"""EDF4.1 soldiers play EDF4.1's talk and script gestures, on EDF4.1's skeleton (docs/edf41-reference-comparison.md).
+"""EDF4.1 soldiers play EDF4.1's talk and script gestures, on EDF4.1's skeleton (docs/notes/edf41-reference-comparison.md).
 
 EDF6's own soldier files name EDF6's gestures (npc_ap029_merge when a squad joins), whose body bones are bound 90..150 degrees
 from 4.1's bones of the same names: a 4.1 soldier playing one folds up. tools/make_edf41_objects.py soldier_gestures gives

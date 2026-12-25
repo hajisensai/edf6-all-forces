@@ -1,4 +1,4 @@
-// TV guidance for the Air Raider's Tempest cruise missiles (src/tvguide.cpp, docs/tvguide-re.md): the player's own
+// TV guidance for the Air Raider's Tempest cruise missiles (src/tvguide.cpp, docs/re/tvguide-re.md): the player's own
 // Tempest, once it is out, is flown from its nose; the camera rides it, the soldier stands still (the map's hold),
 // mouse / right stick steer it at its own stock turn, fire boosts it (for good), the right button switches between the
 // missile's view and the player's (the round flies straight on meanwhile, the soldier free), Esc / B hand it back to its

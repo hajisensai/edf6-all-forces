@@ -1,5 +1,5 @@
 // Frames above the game's 59.94 Hz, stage 3: what a frame without a step draws (frame_rate_view.cpp,
-// docs/unlimited-fps-re.md §4.3). With the frame gate (frame_rate.cpp).
+// docs/re/unlimited-fps-re.md §4.3). With the frame gate (frame_rate.cpp).
 #pragma once
 #include <cstdint>
 

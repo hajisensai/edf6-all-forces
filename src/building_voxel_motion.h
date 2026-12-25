@@ -137,7 +137,7 @@ public:
     void Clear() {entries.clear();}
 };
 
-// The native request copies its matrix and its sound origin separately (docs/building-collapse-re.md §4).
+// The native request copies its matrix and its sound origin separately (docs/re/building-collapse-re.md §4).
 // Only touch the stack parameter of this part's own release, and only during that synchronous copy.
 struct CrashPose {
     const float* placed;

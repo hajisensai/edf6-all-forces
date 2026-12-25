@@ -1,13 +1,13 @@
-// 整备方案 at run time (docs/plan-2026-11-24-ui-rewrite.md stage 1; the pure part is loadout_preset.h, the player's slot
+// 整备方案 at run time (docs/plans/plan-2026-11-24-ui-rewrite.md stage 1; the pure part is loadout_preset.h, the player's slot
 // rules player_slots.h): the book file beside the plugin's ini, EDF6VehicleCrew.presets.ini, read once per open and
 // written atomically (loadout_file.h ReplaceFileAtomic) after every change, and a preset switched in:
 //   - the support keys of EDF6VehicleCrew.ini made exactly the preset's (loadout_preset.h SwitchEdits) by one
 //     loadout_store.h SaveSupportLoadouts (all or none, each value checked by the plugin's parsers, the config reloaded),
 //     then the variant generator started (StartVariantGeneration); room_sync.cpp encodes SupportCfg() on its next tick,
 //     so the room hears the new loadout without a call from here;
-//   - the player's class and weapons written into GameStatus +0x6E90 / +0x6E98 (docs/loadout-re.md §1): only rows the
+//   - the player's class and weapons written into GameStatus +0x6E90 / +0x6E98 (docs/re/loadout-re.md §1): only rows the
 //     installed weapon table has by that name (0xE1BA0), the player owns (record flags bit 0) and the slot takes
-//     (player_slots.h). The UI thread only, where the stock weapon select writes them (docs/armory-re.md §4).
+//     (player_slots.h). The UI thread only, where the stock weapon select writes them (docs/re/armory-re.md §4).
 // Every call: the UI thread (room_ui.cpp's screen frames, through armory.cpp).
 #pragma once
 #include "armory_edit.h"

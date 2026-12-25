@@ -3,13 +3,13 @@
 // picture and the plugin cannot see the screen:
 //  - the eye off the map: no ground under it, only the far pass's scenery and the fog remain;
 //  - the eye under the ground: the ground is culled from below;
-//  - the near pass not drawing (docs/view-distance-re.md: it draws everything but the far-only scenery, 0.1 m to its far
+//  - the near pass not drawing (docs/re/view-distance-re.md: it draws everything but the far-only scenery, 0.1 m to its far
 //    clip): its clip planes broken (near >= far, a far clip too short).
 // Every kDiagMs in a mission whose ground is measured (playarea.cpp), the view's eye (hud.cpp CameraRay) is classed by
 // map rays straight down and up, and camera 0's and the env's clip planes (view.cpp's fields) are checked; a change of
 // class is logged once with the numbers (VIEWDIAG), so a player's log tells which of them it was. Reads only.
 //
-// None of the three was it (the real cause, 2026-10-25, docs/feedback-2026-10-25-greymap.md): a fourth way to the same
+// None of the three was it (the real cause, 2026-10-25, docs/feedback/feedback-2026-10-25-greymap.md): a fourth way to the same
 // picture is Umbra's spatial database. Every object's box reaches umbra_sandlot.dll as a matrix (0x11B30C0 ->
 // Object::setObjectToCellMatrix through the import 0x17567D0; 0x11B30C0 clamps the box's axes to 1e6 but neither a
 // NaN nor the centre). One box out of any map's reach (a V301 gun bone whose matrix had grown past 1e20) wrecks the

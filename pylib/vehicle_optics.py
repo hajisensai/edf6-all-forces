@@ -26,7 +26,7 @@ from mdb_jet import link
 # What the gunner looks through at a marker, by its name's prefix (src/optic_mount.h kFamilies, sightzoom.h Eyepiece;
 # the user, 2026-10-30: "有些瞄具周围不应该是全黑的，有些是单眼看的瞄具"): a biocular eyepiece (both eyes in its cups:
 # black round the field), a monocular telescope (one eye at its cup: the view round it dimmed, not black), an unmanned
-# station's gun camera (its operator's monitor: no eyepiece). docs/feedback-2026-10-30-sights.md lists every lens's.
+# station's gun camera (its operator's monitor: no eyepiece). docs/feedback/feedback-2026-10-30-sights.md lists every lens's.
 EYEPIECES = {'vc_optic_': 'binocular', 'vc_monoc_': 'monocular', 'vc_camera_': 'camera'}
 
 

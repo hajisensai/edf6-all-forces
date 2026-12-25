@@ -1,4 +1,4 @@
-// 游戏对象引用与存活判定：整个插件只有这一份（docs/objref-re.md；设计审查 docs/reviews/design-review-1126.md 第 2 步）。
+// 游戏对象引用与存活判定：整个插件只有这一份（docs/re/objref-re.md；设计审查 docs/reviews/design-review-1126.md 第 2 步）。
 //
 // 游戏对象由 MSVC shared_ptr 管：对象 +0x28 / +0x30 是它自己的 weak-this {对象, 控制块}，控制块是 _Ref_count_base
 // （vtable [0] _Destroy、[1] _Delete_this，+8 use count，+0xC weak count；所有 use 合起来另占 1 个 weak）。
@@ -7,7 +7,7 @@
 //     判定时只能靠 Readable 兜底，所以跨帧持有一律用 WeakRef。
 //   - WeakRef：持有控制块的 1 个 weak count 的 ObjRef（RAII：复制加 1，覆盖 / Reset / 析构减 1，减到 0 时按控制块
 //     vtable [1] 删掉它）。持有期间控制块不会被释放，判定读到的一定是这个对象自己的块。
-//   - Exists / Alive：唯一的存活判定，条件以汇编为准（docs/objref-re.md 第 2 节）：
+//   - Exists / Alive：唯一的存活判定，条件以汇编为准（docs/re/objref-re.md 第 2 节）：
 //       Exists = 控制块 use count > 0、对象 +0x30 仍是这个控制块、对象 +0x18 bit 2（Delete 0x118A1B0 的「已移除」）未置；
 //       Alive  = Exists 且 +0x2E8（受伤 0x547C30 写的死亡字节）为 0。死亡字节只属于有耐久的 GameObject 一族，
 //       纯场景对象（特效、DemoIndirectFire、远景物体等）的 +0x2E8 是别的字段，它们只问 Exists。
@@ -33,7 +33,7 @@ struct ObjRef {
 };
 
 namespace objref {
-// 控制块布局（MSVC _Ref_count_base）与对象字段：docs/objref-re.md 第 1、2 节。
+// 控制块布局（MSVC _Ref_count_base）与对象字段：docs/re/objref-re.md 第 1、2 节。
 constexpr std::size_t kCtrlUses=edf::kCtrlUses,kCtrlWeaks=0xC,kCtrlSize=0x10;
 constexpr std::size_t kObjectFlags=0x18;
 constexpr unsigned char kRemoved=4;            // +0x18 bit 2：Delete 0x118A1B0 置位（0x118A273），之后管理器才放手

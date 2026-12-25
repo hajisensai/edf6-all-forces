@@ -1,4 +1,4 @@
-// Helicopter pilot. EDF.dll has no helicopter flight AI (docs/heli-input-re.md): a heli with the
+// Helicopter pilot. EDF.dll has no helicopter flight AI (docs/re/heli-input-re.md): a heli with the
 // stock NPC rider in seat 0 just sits there. So for every heli with an NPC pilot (crewed by this plugin
 // or spawned with one by the mission), after the
 // stock input (slot 55) has filled the input block, we overwrite it:
@@ -144,7 +144,7 @@ constexpr float kBulletSpeed=240.0f; // m/s: a gun's round speed when its weapon
 // leaves margin for the ~1.5 s (kStopLag) it travels before the nose comes up and the brake bites.
 constexpr float kTopSpeed=17.0f;
 constexpr float kStopDecel=1.2f,kStopLag=1.5f;
-// Tune: slot 57 reads the flight params every frame (docs/aircraft-re.md): per frame the horizontal
+// Tune: slot 57 reads the flight params every frame (docs/re/aircraft-re.md): per frame the horizontal
 // velocity goes v = d*(1-b)*v + b*k*stick, so full stick tops out at b*k/(1-d*(1-b)) and gets there with a
 // time constant of 1/(1-d*(1-b)) frames (the 506: 18.5 m/s, 12.8 s, so ~1.3 m/s^2 at most: too slow to
 // circle anything). With heliSpeed above that, b and k are rewritten for heliSpeed m/s with a
@@ -154,7 +154,7 @@ constexpr float kStopDecel=1.2f,kStopLag=1.5f;
 constexpr std::size_t kDamp=0x1614,kSpeedGain=0x162C,kBlend=0x1630,kMaxYaw=0x1634,kYawSmooth=0x1638;
 // The vertical damping (heli_movement [0][2]), the tilt smoothing (vehicle_setup[1][6]) and the rotor's up / down rates
 // (heli_roter [1] / [2], R+4 / R+8 of the rotor at +0x1BC8: 0x656744 / 0x656770), its idle (R+0xC, 0x651EE1):
-// docs/aircraft-re.md §1.
+// docs/re/aircraft-re.md §1.
 constexpr std::size_t kVertDamp=0x1618,kTiltSmooth=0x1644,kRotorUp=0x1BCC,kRotorDown=0x1BD0,kRotorIdle=0x1BD4;
 constexpr float kTunedYawSmooth=0.005f,kStopShare=0.8f;
 // Attack: strafing runs. The guns are fixed along the nose, the nose dips 35 deg * forward stick, and
@@ -182,7 +182,7 @@ constexpr float kAimOff=0.6f;        // rad (35 deg): it aims only with the nose
 constexpr float kAimWall=25.0f,kLosSlack=3.0f,kLosClimb=4.0f,kLosSink=1.5f,kLosMax=40.0f;
 // Contact: veh+0x1580 bit 1 is set by any contact whose normal points up, not only the ground: a heli
 // sitting on another one has it too, and slot 57 then ignores its tilt, yaw and horizontal input (see
-// docs/heli-input-re.md 2a). In the 15:44 round a 506 and a 409 running in on one target at heights 3 m
+// docs/re/heli-input-re.md 2a). In the 15:44 round a 506 and a 409 running in on one target at heights 3 m
 // apart met at 30 m and hung there together for 45 s. So the runs stack like the formation (kGroupStep
 // per flight, kWingLift per wing), targets are shared out (kShareTarget), and a heli in contact more than
 // kGroundContact above the ground (a ray) is perched on another body: the higher of the two climbs
@@ -208,7 +208,7 @@ constexpr float kTurretReach=70.0f;
 // dry. Short of that the guns fire kBurstMs bursts with kBurstRest between.
 constexpr ULONGLONG kReloadGunMs=8000,kReloadAltMs=15000,kBurstMs=2000,kBurstRest=1000;
 constexpr float kMissileMin=50.0f;   // m: no missile closer than this
-// The store: an unguided weapon on the missile byte (holder 2, docs/heli-input-re.md 2b) of a nose-gun heli that strafes:
+// The store: an unguided weapon on the missile byte (holder 2, docs/re/heli-input-re.md 2b) of a nose-gun heli that strafes:
 // the N9 Eros Blaze's, Vulture ZA's and ZAM's twin napalm gun (V_506HELI_NAPALM01: a NapalmBullet01 at 3 m/frame,
 // AmmoGravityFactor 1, FireAccuracy 0.2 rad, bursts of 6) and the Eros No. 6's napalm drop pod (V_506HELI_UNDER_NAPALM01:
 // 0.1 m/frame along FireVector (0,-1,0), AmmoGravityFactor 2, AmmoOwnerMove 1). Until 2026-10-06 it was fired as if it
@@ -289,7 +289,7 @@ constexpr float kGunshipRadius=90.0f,kGunshipHeight=40.0f,kGunshipSpeed=10.0f;
 // circle it flies round a target, how far below it its turret gun fires on its own (0: no turret), and how it
 // fires (the nose bytes veh+0x2020/0x2021, or the 410's door gun blocks), and its rotor's radius (rotor_clear.h: the
 // walls it keeps its blades off).
-// Rotor radii: the 506's disc 4.76 m (docs/player-jet-re.md, its ragdoll); the 410's 20 m across (kReach410); the 409's
+// Rotor radii: the 506's disc 4.76 m (docs/re/player-jet-re.md, its ragdoll); the 410's 20 m across (kReach410); the 409's
 // is not measured, taken a little over the 506's.
 constexpr float kRotor506=4.8f,kRotor409=5.0f,kRotor410=10.0f;
 // Its clean mass (store_burden.h kHeliMass*: what its stores weigh it against, HeliMass).
@@ -326,7 +326,7 @@ using sigs::kHeliSignatures;   // profile_sigs.h
 bool profileOk=false;
 bool deleteOk=false;   // HeliReap may delete with the game's Delete (CheckHeliProfile)
 
-// Obstacle avoidance casts rays at the map: terrain and buildings, never units (docs/raycast-re.md).
+// Obstacle avoidance casts rays at the map: terrain and buildings, never units (docs/re/raycast-re.md).
 // EDF.dll's wrapper of the Havok ray cast takes the world wrapper *(image+kHavokGlobal)+0x10, the ray
 // (filter 0x16: layer 22, the game's map layer) and a stack collector: count at +0x0C, point at +0x30,
 // fraction of the segment at +0x50, flags at +0x9C. Layer 22 also meets other bodies (the 15:06 round:
@@ -354,7 +354,7 @@ struct alignas(16) RayHits { unsigned char raw[0xA0]; };
 constexpr std::uint32_t kMapLayer=0x16;
 constexpr std::uint32_t kObjectLayer=0x0B;   // the bullets' object layer (ObjectRay)
 // `normal`: the hit's normal (collector +0x40; whose side it faces: map_floor.h Learn). `body`: the hit body's id
-// (collector +0x78, docs/raycast-re.md §2.2).
+// (collector +0x78, docs/re/raycast-re.md §2.2).
 float CastRay(const float* a,const float* b,float* hit=nullptr,bool any=false,std::uint32_t* flags=nullptr,
               std::uint32_t filter=kMapLayer,float* normal=nullptr,std::uint32_t* body=nullptr) noexcept {
     if(!rayOk)return -1.0f;
@@ -377,7 +377,7 @@ float CastRay(const float* a,const float* b,float* hit=nullptr,bool any=false,st
 }
 
 // What a hit body is (map_floor.h Body): its flags read from hknpWorld's body array. The world is *(g+0x68)+0x20
-// (docs/raycast-re.md §1), checked by its vtable (hknpWorld 0x18BC9C0) whose slot 16 must still be the body getter
+// (docs/re/raycast-re.md §1), checked by its vtable (hknpWorld 0x18BC9C0) whose slot 16 must still be the body getter
 // 0xDAB170 (kBodySignatures); the body must be live (flags & 3) and carry the id asked for (slot 13 0xDAC200's test).
 // Anything else is unknown (map_floor.h Fixed takes it as the map, the old answer).
 constexpr std::size_t kWorldVtbl=0x18BC9C0,kWorldGetBody=0xDAB170,kBodyMotionType=0x11B19AD;
@@ -410,7 +410,7 @@ mapfloor::Body BodyKind(std::uint32_t id) noexcept {
     return b ? mapfloor::BodyOf(At<std::uint32_t>(b,kBodyFlags)) : mapfloor::Body::unknown;
 }
 
-// Water (docs/water-re.md): not map geometry (a layer-22 ray over the sea finds the seabed) but trigger
+// Water (docs/re/water-re.md): not map geometry (a layer-22 ray over the sea finds the seabed) but trigger
 // bodies on layer 25 that the map load makes, one per water area, kept in MoveAreaManager's std::list at
 // mgr+0x30 (mgr = *(image+kMoveAreas)-8; a node: +0 next, +0x10 the area; the area's body id at
 // *(area+0x58)+0xF0). Each frame the game finds a soldier's water surface with a vertical ray cast against
@@ -568,7 +568,7 @@ struct Heli {
     // A squad's transport (HeliKeep, transport.cpp): it stays theirs until WITHDRAW; out of fuel or ammo (its door guns
     // are the squad's to fire) it does not leave on its own, only badly damaged.
     bool keep;
-    // A sortie (HeliSortie, docs/plan-2026-10-25-strikes.md §1.2; SortieFly): its pass at the mark (sortieLine through it),
+    // A sortie (HeliSortie, docs/plans/plan-2026-10-25-strikes.md §1.2; SortieFly): its pass at the mark (sortieLine through it),
     // begun at sortieAt, at whom its missiles went (seen by holder 2's rounds, sortieMissileLeft last frame; struck: each
     // another), the circle counted (sortieLap, turning sortieTurn); this frame's nose point (sortieFace).
     SortiePass sortie;
@@ -766,10 +766,10 @@ template<class F> bool ForEachEnemy(const unsigned char* v,F&& f,const bool* sto
 // hit it first: a heal for the enemy, or nothing; not checked which).
 // Friends: the soldiers (the four classes, the player's and the NPCs') of every team friendly to the heli's, through the
 // game's own walk 0x5E11D0(team manager, team, functor): under the manager's lock (EnterCriticalSection: reentrant), slot 1
-// (functor, object) for each object of each team whose relation to `team` is 1 (the board button's walk, docs/rescue-re.md).
+// (functor, object) for each object of each team whose relation to `team` is 1 (the board button's walk, docs/re/rescue-re.md).
 // On foot only (a soldier in a vehicle takes no rounds, the vehicle does), alive, below kHurt of its HP (GameObjectBase
 // +0x2F4 / +0x2F8, as a vehicle's). Walked once a frame for every medic (FriendsNow).
-constexpr std::size_t kWeaponDamage=0x89C;   // AmmoDamage (the SGO reader 0x68A920 at 0x68D6E3, docs/boarding-re.md)
+constexpr std::size_t kWeaponDamage=0x89C;   // AmmoDamage (the SGO reader 0x68A920 at 0x68D6E3, docs/re/boarding-re.md)
 constexpr unsigned kVisitFriends=0x5E11D0;
 const unsigned char kVisitFriendsSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x6C,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x57};
 constexpr unsigned kSoldierVts[]={0x17CDF28,0x17D0FF8,0x17CF5B8,0x17CF100};   // Ranger, Wing Diver, Fencer, Air Raider
@@ -777,7 +777,7 @@ constexpr float kHurt=0.97f;        // below this share of its HP a friend is hu
 constexpr float kAimOver=0.3f;      // m over a soldier's origin (its feet) the gunners aim: the healing round bursts there
 constexpr float kHurtWeight=200.0f; // m a friend counts farther per share of its HP it still has (the most hurt first)
 constexpr float kEnemyClear=5.0f;   // m: no healing round passes this near an enemy's lock point (plus the round's blast)
-constexpr std::size_t kWeaponBlast=0x8B0;   // AmmoExplosion, the blast radius (0x68D82F, docs/heli-input-re.md)
+constexpr std::size_t kWeaponBlast=0x8B0;   // AmmoExplosion, the blast radius (0x68D82F, docs/re/heli-input-re.md)
 bool visitOk=false;                  // 0x5E11D0 is the walk read above (CheckHeliProfile)
 
 struct Friend { const void* object; float aim[3]; float share; };
@@ -1784,7 +1784,7 @@ const char* LeaveReason(const Heli& h,const unsigned char* v,const Loadout& l) n
     return !h.keep && armed && left==0 ? "out of ammo" : nullptr;
 }
 
-// ---- Sea rescue (docs/rescue-re.md) ----
+// ---- Sea rescue (docs/re/rescue-re.md) ----
 // A local player on foot below Cfg().rescueBelow for kWetMs, with a submarine carrier out (SubDeck): this machine
 // asks for the support catalog's rescue entry at the swimmer (support_call.h SupportRescueAt, 2026-10-09, the user:
 // 「给救援加一个支援目录项，走正规的呼叫支援流程」). The support deployment plans it as any air support (an entry at
@@ -2684,7 +2684,7 @@ bool IsHelicopter(const void* vehicle) noexcept { return TypeOf(vehicle)!=nullpt
 // while it took +0x1610 for 70).
 namespace {
 
-// ---- A stock helicopter's stores weigh it (test hub #39; store_burden.h, docs/aircraft-re.md §2「挂载重量」) ----
+// ---- A stock helicopter's stores weigh it (test hub #39; store_burden.h, docs/re/aircraft-re.md §2「挂载重量」) ----
 // Its mass over clean: seat 0's stores (stores.cpp ReadStores: the rounds left and the pylons they were loaded on) and
 // the soldiers aboard (SeatedCrewMass) over its class's clean mass (HeliType::mass). 1 for a plugin body (jet.cpp and the others weigh their own: BurdenOf), a
 // craft that is no stock helicopter, or an empty one.
@@ -2708,7 +2708,7 @@ burden::HeliFlight FlightNow(const unsigned char* v) noexcept {
     f.lift*=AirLift(v);
     return f;
 }
-// The real rotorcraft the mouse flight flies it as (heli_aero.h; docs/aircraft-re.md「玩家鼠标飞行」's table): the 409
+// The real rotorcraft the mouse flight flies it as (heli_aero.h; docs/re/aircraft-re.md「玩家鼠标飞行」's table): the 409
 // Nereid an AH-64D, the 410 Brute a CH-47F, the 506 class by its lift (heli_movement: the Eros 34, the Heron 602 70) a
 // light MD 530F or a heavy Mi-24V.
 constexpr float kHeavyLift=52.0f/60.0f;   // +0x1610 (lift / 60) between the Eros's 34 and the Heron's 70
@@ -2935,7 +2935,7 @@ void PlayerAssist(unsigned char* v,bool hoverMode=false,bool mouse=false) noexce
 //  2. the attitude controller: the yaw onto the aim's heading through the native yaw lag's inverse (aim::PlayerYawInput;
 //     + grows the heading angle with a positive max yaw rate, aim::YawSign), the pitch and roll the disk's tilt
 //     (PlayerAttitudeHook hands them to the attitude function alone);
-//  3. the native input block: forward / lateral the stick that makes the stock velocity law (docs/aircraft-re.md §2) take
+//  3. the native input block: forward / lateral the stick that makes the stock velocity law (docs/re/aircraft-re.md §2) take
 //     the model's step (heliwt::Accel: the tilt's thrust, the drag, the climb's trade; heliwt::NativeStick), the throttle
 //     the collective through the rotor lag's inverse (aim::CollectiveThrottle), on the actuators PlayerMouseTune quickens.
 // PlayerAssist runs first (its k the model's authority). On the ground (OnGround:
@@ -3066,7 +3066,7 @@ bool InstallPlayerAttitude() noexcept {
 // The stock helicopters' physics step (HelicopterBase 0x6519A0, H: the 506's slot 57 0x61B710, the 409's 0x64AF90 and the
 // 410's 0x64D870 each call it first; HelicopterBase's own slot 57 is it). It reads the lift per rotor speed +0x1610
 // (0x651F29: vy' = lerp(1, +0x1618, t) vy + rotor x +0x1610) and the blend +0x1630 (0x651E91: v' = d v + b (k stick - d v))
-// each frame and writes neither (docs/aircraft-re.md §1-2), so a craft's stores weigh it for the step alone
+// each frame and writes neither (docs/re/aircraft-re.md §1-2), so a craft's stores weigh it for the step alone
 // (store_burden.h Weighed): the fields hold its own again as the step returns. Prologue (15 bytes, no rip-relative
 // operand): mov rax,rsp; mov [rax+10h],rbx; mov [rax+18h],rsi; mov [rax+20h],rdi.
 constexpr std::size_t kHeliPhysics=0x6519A0,kHeliPhysicsCopied=15;
@@ -3430,7 +3430,7 @@ void PlayerHeli(unsigned char* v) noexcept {
     }
     if(Cfg().heliFlightHud || p->flying || Cfg().warnAudio)PublishHud(*p,v,pos,grounded,clear,keys);   // the aim's square drawn either way
 }
-// ---- Online: the NPC pilot's flight where the heli's authority is, its stick everywhere (docs/online-re.md §4-5) ----
+// ---- Online: the NPC pilot's flight where the heli's authority is, its stick everywhere (docs/re/online-re.md §4-5) ----
 // The heli's replication sends seat 0's stick block (mask 4, slot 7 0x6559D0) from the machine that runs it, and every
 // other machine's copy flies on that stick through the stock flight law (slot 55 copies it to the input block while seat
 // 0 has a rider, slot 51 0x651F90 pulls the body to the pose it was sent). The plugin's pilot writes the input block
@@ -4368,9 +4368,9 @@ float MapFixedRayBody(const float* a,const float* b,float* hit,std::uint32_t* bo
     if(body)*body=d<0.0f ? 0xFFFFFFFFu : last;
     return d;
 }
-// The nearest object body along a->b: layer 11, the one the bullets' object query filters with (docs/bullet-pass-re.md
+// The nearest object body along a->b: layer 11, the one the bullets' object query filters with (docs/re/bullet-pass-re.md
 // §2 step 1b), with the plain nearest-hit collector (kHitVtbl: every hit, not the ground filter's). Metres to it, -1 with
-// none; `hit` the point, `body` its id (collector +0x78, 24 bits; docs/raycast-re.md §2.2).
+// none; `hit` the point, `body` its id (collector +0x78, 24 bits; docs/re/raycast-re.md §2.2).
 float ObjectRay(const float* a,const float* b,float* hit,std::uint32_t* body) noexcept {
     return LayerRay(a,b,kObjectLayer,hit,body);
 }
@@ -4486,7 +4486,7 @@ float FloorHit(const float* from,const float* to,float* hit,float* normal) noexc
 }
 // The same past the hits on moving bodies (map_floor.h FixedHit): the map ray (layer 22) also meets layer 17, where the
 // scene objects' ragdolls, an Earth Eater's parts, a UfoRobo's corpse lie (map_floor.h Body); none of them is ground to
-// stand a unit on or to lift a soldier onto (docs/map-redesign-re-spawns.md G2).
+// stand a unit on or to lift a soldier onto (docs/re/map-redesign-re-spawns.md G2).
 float GroundHit(const float* from,const float* to,float* hit,float* normal) noexcept {
     return mapfloor::FixedHit(from,to,
         [](const float* a,const float* b,float* p,float* n,std::uint32_t* body){ return CastRay(a,b,p,false,nullptr,kMapLayer,n,body); },
@@ -4531,8 +4531,8 @@ bool MapGroundNear(float x,float z,float y,float* h,bool standable) noexcept {
     return mapfloor::Near(top,bottom,y,mapNormals,&GroundHit,room,h) && std::isfinite(*h);
 }
 // Layer 27 (filter 0x1B) collides with layers 15, 16, 17, 18 and 20 alone (the CollisionFilter ctor 0x105510's pair
-// table, docs/emc-re.md §3): the layers the map objects' creation code puts buildings on and, 17, the ground
-// (Preload_Fmex 0x152EA7), not 19 / 26 (docs/raycast-re.md §3). With the plain nearest-hit collector: every hit on those layers.
+// table, docs/re/emc-re.md §3): the layers the map objects' creation code puts buildings on and, 17, the ground
+// (Preload_Fmex 0x152EA7), not 19 / 26 (docs/re/raycast-re.md §3). With the plain nearest-hit collector: every hit on those layers.
 float BuildingRay(const float* a,const float* b,float* hit) noexcept { return CastRay(a,b,hit,true,nullptr,0x1B); }
 Sea SeaAt(float x,float z,float* surface) noexcept { return SeaProbe(x,z,surface); }
 

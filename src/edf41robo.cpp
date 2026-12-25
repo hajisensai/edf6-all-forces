@@ -1,6 +1,6 @@
 // EDF4.1's UfoRobo (OBJECT/UFOROBO401.SGO, the story's M007 "巨神船" / M411 "アルゴ", DLC M415 / M416 / M010) as the plugin's own
 // class: a flying ship that turns into a walking robot, one object for both (the scripts keep one handle across the change:
-// M007 registers its durability events on it after ObjectAction 0). Spec: docs/edf41-uforobo.md (EDF41.exe RE: jobs/14618f05/
+// M007 registers its durability events on it after ObjectAction 0). Spec: docs/notes/edf41-uforobo.md (EDF41.exe RE: jobs/14618f05/
 // tmp/rerobo/SPEC.md). RVAs: EDF41.exe for 4.1 (the port's specification), EDF.dll TimeDateStamp 0x678CCB46 for EDF6.
 //
 // The object. Built by EventAnimationObject's constructor (EDF.dll 0x5B5FB0, 0xC90 bytes: a model, the CAS player "main"
@@ -2152,7 +2152,7 @@ void CreateRobo(void* info) noexcept {
     Log("EDF41ROBO create #%d: UfoRobo %p built by EventAnimationObject's constructor, vtable -> clone",++created,obj);
 }
 
-// ---- online (src/edf41net.h; docs/edf41-uforobo.md 2.4, docs/edf41-classes.md 联机) -------------------------------------------
+// ---- online (src/edf41net.h; docs/notes/edf41-uforobo.md 2.4, docs/notes/edf41-classes.md 联机) -------------------------------------------
 // The robot is the script's own object (CreateEnemy: it has the game's network identity, the host's). Its copy on the host
 // decides as before and tells the guests:
 //  - kNetBody on each body state change (the state, the clip of a step / an attack, the backward chain, the dying frames, the

@@ -1,7 +1,7 @@
-// The game's own dialog pages' pure side (docs/room-native-dialog-re.md): a page is one native HUiDialogBox
+// The game's own dialog pages' pure side (docs/re/room-native-dialog-re.md): a page is one native HUiDialogBox
 // (APP:/UI/LYT_HUIDIALOGBOX.SGO) with a title and a list of buttons, each carrying a Choice packed into its 8 bytes. The
 // room's 对战 pages (room_pvp_dialog.h) are built as such pages; room_dialog.h opens them.
-// 2026-11-24 (docs/plan-2026-11-24-ui-rewrite.md 阶段 2): the support loadout pages that were built here (units / unit /
+// 2026-11-24 (docs/plans/plan-2026-11-24-ui-rewrite.md 阶段 2): the support loadout pages that were built here (units / unit /
 // soldier / pylon / crew / value pages) are gone, replaced by 整备 (armory.h); the unit and soldier lines stay (整备's
 // placeholder lists and room_ui_logic.h use them).
 // No game memory, no Windows API. tests/room_dialog_test.cpp.

@@ -1,7 +1,7 @@
-// hknp 物理步进多线程（havok_mt_logic.h、docs/havok-mt-re.md）：游戏按物理核数 − 1 建好了 worker（8 核上 7 个）却从不让它们处理任务队列，
+// hknp 物理步进多线程（havok_mt_logic.h、docs/re/havok-mt-re.md）：游戏按物理核数 − 1 建好了 worker（8 核上 7 个）却从不让它们处理任务队列，
 // 这里每帧在步进前把 pool 接到队列上，复位释放它们之前先 close 队列并等 worker 退出。
 // 挂接与复位由游戏线程执行。原生查询任务还可计算战舰地面采样，worker 只读物理世界，写独立结果。
-// 回调的串行性由 Havok 的世界级任务（单实例）保证，见 docs/havok-mt-re.md §1、§3、§11。
+// 回调的串行性由 Havok 的世界级任务（单实例）保证，见 docs/re/havok-mt-re.md §1、§3、§11。
 #include "havok_mt.h"
 #include "creep_probe.h"
 #include "object_update_mt.h"
@@ -147,7 +147,7 @@ const char* RefusalText(StepAction a) noexcept {
 // 这里的 0 就是同一个式子；N 封顶到逻辑核数 − 1（Havok 的每线程静态表 0x20BEA00 / 0x20C43C0 各 32 项，线程序号 ≤ 31）。
 // 改动走原版 setNumThreads 0x130FF70（pool vt 槽 10）：close → waitForCompletion → 增删线程 → reopen → processTaskQueue，
 // 与原版自己改线程数的顺序相同。只在步进前、pool 正处理本队列时调：此刻队列里没有任务（上一步的图已跑完，
-// 地面采样批次同步完成），worker 都睡在队列信号量上。docs/havok-mt-re.md §14。
+// 地面采样批次同步完成），worker 都睡在队列信号量上。docs/re/havok-mt-re.md §14。
 using SetThreadsFn=void(*)(void* pool,int threads);
 int StockHavokWorkers() noexcept {
     __try {

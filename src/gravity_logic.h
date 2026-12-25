@@ -1,6 +1,6 @@
 // The gravity operations, the pure part (no game, no Windows: tools/gravity_check.cpp includes it alone). gravity.cpp moves
 // the game's objects with it; the gravity gun (gravitygun.cpp) and anything else that grabs, holds or throws goes through
-// gravity.h (docs/gravity-re.md). World metres, seconds, kg, y up.
+// gravity.h (docs/re/gravity-re.md). World metres, seconds, kg, y up.
 //  - Hold: a velocity-level spring onto a goal point (the goal's own motion fed forward), its speed capped by the mass: a
 //    light thing snaps to the goal, a heavy one is dragged there, past kMostLiftKg not at all (HoldVelocity).
 //  - Throw: the speed falls with the mass's fourth root (ThrowSpeed): a heavier throw flies slower but carries more energy,
@@ -8,13 +8,13 @@
 //  - Impact: what a thrown thing loses in a frame beyond its gravity, or the speed it lands with (Flight::Step); its damage is
 //    the rams' formula (vehicleram.h ram::Damage: 1/2 m dv^2 at 287 kJ a point) times the ini's GravityDamage.
 //  - Mass: the physics' own for a rigid body or a ragdoll; estimates for the characters the game moves without one
-//    (docs/gravity-re.md §4: an insect's collision sphere, the families' fixed weights), CharacterKg.
+//    (docs/re/gravity-re.md §4: an insect's collision sphere, the families' fixed weights), CharacterKg.
 #pragma once
 #include "vehicleram.h"
 #include <cmath>
 
 namespace gravmath {
-constexpr float kWorldGravity=14.7f;    // m/s^2: EDF.dll's hknp world (1.5 g, docs/gravity-re.md §2)
+constexpr float kWorldGravity=14.7f;    // m/s^2: EDF.dll's hknp world (1.5 g, docs/re/gravity-re.md §2)
 // Hold (HoldVelocity):
 constexpr float kHoldTau=0.12f;         // s: the spring's time to close the gap by e (a critically damped feel at 60 fps)
 constexpr float kHoldMostSpeed=60.0f;   // m/s: the fastest a light thing is carried
@@ -108,12 +108,12 @@ struct Flight {
     }
 };
 
-// The characters' weights where the game keeps none (docs/gravity-re.md §4). An insect / berserker: its collision sphere's
+// The characters' weights where the game keeps none (docs/re/gravity-re.md §4). An insect / berserker: its collision sphere's
 // radius (its cling controller's, from its SGO) at kClingDensity (a sphere round a leggy body is mostly air: a giant ant of
 // r 1.5 m comes to about 2 t). The walkers' are fixed per family (the game's own capsule mass is 100 for every humanoid
 // and monster alike, which tells nothing): a colonist (EDF5's Primer infantry, three times a man's height) 1.5 t, a
 // kaiju (Monster501/504) past kMostLiftKg. A human is not here: its body has a mass, its weapons included (soldier_mass.h).
-constexpr float kClingDensity=150.0f;   // kg/m^3 of the bounding sphere (L: a feel, docs/gravity-re.md §4)
+constexpr float kClingDensity=150.0f;   // kg/m^3 of the bounding sphere (L: a feel, docs/re/gravity-re.md §4)
 constexpr float kPi=3.14159265f;
 inline float ClingKg(float radius) noexcept {
     if(!(radius>0.05f) || !std::isfinite(radius))return 1000.0f;

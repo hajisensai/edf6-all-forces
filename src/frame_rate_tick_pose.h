@@ -1,4 +1,4 @@
-// R1 (docs/unlimited-fps-re.md §4.3.2): a tick must not rewrite a draw pose the render thread may be drawing
+// R1 (docs/re/unlimited-fps-re.md §4.3.2): a tick must not rewrite a draw pose the render thread may be drawing
 // (frame_rate_tick_pose.cpp). Driven by frame_rate_view.cpp only: installed with it, flushed at its frame end fence.
 #pragma once
 

@@ -1,9 +1,9 @@
-// The sidecar motorcycle (边三轮摩托, docs/sidecar-re.md): EDF6VC_SIDECAR.SGO (tools/make_sidecar.py), the Freed bike's
+// The sidecar motorcycle (边三轮摩托, docs/re/sidecar-re.md): EDF6VC_SIDECAR.SGO (tools/make_sidecar.py), the Freed bike's
 // class (Vehicle503_Bike) on the bike's model with a sidecar (pylib/sidecar_model.py), told from a stock bike by the
 // marker bone kMarkerBone. One rider drives (the stock seat: the bike, its two machine guns); the other stands in the
 // sidecar and fires their OWN weapons.
 //
-// Why the gunner is no seat (docs/sidecar-re.md §1): a human in any vehicle seat runs the ride state (SoldierBase
+// Why the gunner is no seat (docs/re/sidecar-re.md §1): a human in any vehicle seat runs the ride state (SoldierBase
 // slot 79, 0x5A1660 -> HumanBase 0x57ADF0), whose entry hides and disables every hand weapon (weapon+0xE6C = 0,
 // 0x696150(weapon, 0)) and sets the human's state word +0x5D0 = 0xCD; the weapon loop of the soldier's update
 // (0x59ADD6) pulls a weapon's trigger (weapon+0x139) only with (+0x5D0 & 0x84) == 0, so a seated human never fires
@@ -16,7 +16,7 @@
 //     +0xD50 (a pad's, or an NPC AI's) into the walk's velocity in one call, 0x56D350 at 0x573B72; that call is
 //     redirected here and the stick zeroed first for a held gunner (MoveIntent). The player's stick is kept as an
 //     order to the bike (below);
-//   - they ride along through the walk controller's own one-step velocity (docs/sidecar-re.md §3a): in the same
+//   - they ride along through the walk controller's own one-step velocity (docs/re/sidecar-re.md §3a): in the same
 //     pre-update the game adds a step's velocity to the controller (0x11B8D90: ctrl+0x60 += v, the stock call at
 //     0x573E3A moves a human to a target as (target - position) x 60), the controller's step (0x11B9890, in the
 //     human's update) adds it to the character's velocity for this physics step and clears it (0x11B9A92,
@@ -28,7 +28,7 @@
 //     a gunner who has still drifted kHold off (a snag, a bike moved by other means);
 //   - the tub's floor is solid (the ragdoll's body hull tools/make_sidecar.py moves under it), so they stand on it;
 //     its walls are drawn only (a hollow is no one convex hull; walls round a soldier's capsule would squeeze it),
-//     the hold keeps them inside (docs/sidecar-re.md §2).
+//     the hold keeps them inside (docs/re/sidecar-re.md §2).
 // Getting in: the player's board button by the bike (crew.cpp FindSeatHook asks SidecarBoard first) takes the
 // sidecar when they stand nearer its tub than the saddle's door, or the saddle is not theirs to take. Getting
 // out: the board button again (taken off the button then, so it does not board the saddle) steps them off beside the
@@ -84,13 +84,13 @@ const unsigned char kBikePadSig[]={0x8B,0x80,0xE4,0x00,0x00,0x00,0x33,0xD2,0x41,
 // The human (on foot): the move stick +0xD50 (vec4: -LX, 0, -LY, 1: 0x5706D7), the board button +0xD78 (pad
 // +0x479: 0x57082B; the soldier's update boards on it at 0x59B417, after the pre-update), the character controller
 // +0x680 (warped by 0x11B9870 with an hkTransform, as the ride exit does: 0x57B17C..0x57B187), its carried velocity
-// +0x6B0 (m/s; docs/player-jet-re.md §7), attached / ragdolled +0x39C, a remote copy +0x128 bit 0.
+// +0x6B0 (m/s; docs/re/player-jet-re.md §7), attached / ragdolled +0x39C, a remote copy +0x128 bit 0.
 constexpr std::size_t kHumanMove=0xD50,kHumanBoard=0xD78,kHumanCtrl=0x680,kHumanCarry=0x6B0,kHumanAttach=0x39C,kNetFlags=0x128;
 constexpr std::size_t kHumanState=0x5D0;
 constexpr unsigned kControllerPosition=0x11B8DD0;
 const unsigned char kPositionSig[]={0x40,0x53,0x48,0x83,0xEC,0x20,0x33,0xC0,0xC7,0x42,0x0C,0x00,0x00,0x80,0x3F};
 constexpr unsigned kMoveIntent=0x56D350,kMoveIntentCall=0x573B72,kWarp=0x11B9870;
-// The walk controller's one-step velocity (docs/sidecar-re.md §3a): 0x11B8D90(ctrl, v) adds v (xyz, m/s) to
+// The walk controller's one-step velocity (docs/re/sidecar-re.md §3a): 0x11B8D90(ctrl, v) adds v (xyz, m/s) to
 // ctrl+0x60; the step 0x11B9890 adds ctrl+0x60 to this step's velocity (0x11B9A92) and clears it (0x11B9CB7). The
 // stock pre-update moves a human to a target by it as (target - position) x kStepRate (0x573E10, the 60.0s at
 // 0x1768E20); the step's gravity is per 1/60 s too (0x11B98EA).
@@ -332,7 +332,7 @@ void Hold(Sidecar& s,unsigned char* v) noexcept {
     const bool rising=height-s.lastHeight>kJumpRise;
     s.lastHeight=height;
     if(s.gunnerPlayer && height>kJumpOut && rising) {
-        // In the air the carried velocity keeps its x and z (docs/player-jet-re.md §7): off with the bike's way on.
+        // In the air the carried velocity keeps its x and z (docs/re/player-jet-re.md §7): off with the bike's way on.
         float* carry=reinterpret_cast<float*>(h+kHumanCarry);
         const float* vel=reinterpret_cast<const float*>(v+kChassisVel);
         carry[0]=vel[0];carry[2]=vel[2];

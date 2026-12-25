@@ -1,7 +1,7 @@
 """Model archives that are always loaded together, merged into one archive with one copy of each texture (mem-2).
 
 The engine builds a texture map per archive and a model binds its material textures by filename in its own archive's
-map only (docs/mdb-format.md §1: EDF.dll 0x110b03b hands the loader the archive's own TEXTURE map, 0x110f640 looks the
+map only (docs/notes/mdb-format.md §1: EDF.dll 0x110b03b hands the loader the archive's own TEXTURE map, 0x110f640 looks the
 filename up there, a miss is a null texture; there is no lookup in another archive's map). So two models can share a
 texture only by living in the same archive: one archive with several models and one copy of the textures, each SGO
 naming its own model in it (as the stock BOMBER501.MRAB: bomber501.mdb and bomber501_2.mdb, or MOB.MRAB's five people).

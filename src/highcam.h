@@ -6,7 +6,7 @@
 
 namespace crew {
 // highcam.cpp: the artillery's high camera (an indirect-fire vehicle the player drives: its key / pad button switches
-// the vehicle's camera block between its own points and a high view, docs/camera-re.md). From every vehicle's input,
+// the vehicle's camera block between its own points and a high view, docs/re/camera-re.md). From every vehicle's input,
 // the plugin off too (it gives the block back then). PlayerHighCam (hud.cpp): whether the toggle is offered this
 // moment, the view's state and whether the player is on keys (else a pad).
 void HighCamFrame(unsigned char* vehicle) noexcept;

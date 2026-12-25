@@ -1,6 +1,6 @@
 """EDF6 .FMB terrain-piece reader / height editor.
 
-Layout and evidence: docs/fmb-format.md.  Short version: an FMB is a post-order binary AABB tree of
+Layout and evidence: docs/notes/fmb-format.md.  Short version: an FMB is a post-order binary AABB tree of
 chunks.  Every leaf (kind 2) holds one CMPL blob; inside it the *render geometry* is a plain triangle
 list -- float32 position + float32 normal per vertex (stride 0x18) and u16 indices -- plus a large
 1 m splat (texture blend-weight) grid that has nothing to do with heights.  So heights are edited by

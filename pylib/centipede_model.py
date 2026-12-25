@@ -23,7 +23,7 @@ SIZE = 2.0
 HALF = 1.45   # m: half a segment's plate along it (the chain's 3 m spacing leaves a little soft between plates)
 
 # bone -> (parent, position): depth-first preorder (every stock model's order, which the engine's depth_delta walk
-# relies on: docs/mdb-format.md §4.2)
+# relies on: docs/notes/mdb-format.md §4.2)
 JOINTS = [('mdl', -1, (0.0, 0.0, 0.0)), ('centipede', 0, (0.0, 0.0, 0.0)), ('globalSRT', 0, (0.0, 0.0, 0.0)),
           ('body', 2, (0.0, 0.0, 0.0)), ('leg_l', 3, (-1.3, -0.1, 0.0)), ('leg_r', 3, (1.3, -0.1, 0.0)),
           ('gun', 3, (0.0, 0.95, 0.0)), ('head', 3, (0.0, 0.1, HALF)), ('tail', 3, (0.0, 0.1, -HALF)),

@@ -2,7 +2,7 @@
 // tools/sazabi_pose_view.py renders what it writes onto the real model). Every sz_ bone of pylib/sazabi_model.py's
 // skeleton is bound level (identity rotation at its joint), so the local matrix the plugin writes (bone record +0x70)
 // is a rotation's three rows over the bind translation, or a translation of its own (Pose::pos). The engine composes
-// world = local x parent's world (docs/sazabi-re.md §2).
+// world = local x parent's world (docs/re/sazabi-re.md §2).
 //
 // Conventions (row vectors, v' = v M, the rows of M the images of x, y, z; the model's axes x left, y up, z forward):
 //   a child's model rotation = its local rotation x its parent's model rotation (applied first, then the parent's);

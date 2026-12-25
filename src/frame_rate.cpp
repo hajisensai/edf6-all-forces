@@ -1,8 +1,8 @@
-// Frames above the game's 59.94 Hz, stage 2 (docs/unlimited-fps-re.md §4): the frame gate, the pacing guards, the input
+// Frames above the game's 59.94 Hz, stage 2 (docs/re/unlimited-fps-re.md §4): the frame gate, the pacing guards, the input
 // on tick frames and the swap chain's sync interval. ini FrameRateCap: 0 (the game's 59.94 Hz) installs nothing; 1 (the
 // display's refresh rate, shipped) or a cap
 // installs everything below, the camera and the player's root interpolation (frame_rate_view.cpp) and the Present's
-// statistics (swap_flip.cpp; its flip swap chain only under the developer switch FrameRateFlip). Other objects still move at the tick rate (docs/unlimited-fps-re.md §4.3, stage 4).
+// statistics (swap_flip.cpp; its flip swap chain only under the developer switch FrameRateFlip). Other objects still move at the tick rate (docs/re/unlimited-fps-re.md §4.3, stage 4).
 //
 // The gate (fps-1). The main loop counts its ticks at 0x11A2F4F / 0x11A2F6B (`call 0x11DAE60; mov ebx,eax; test eax,eax`)
 // and waits (0x11A2F65, frame_pacing.cpp TickWait) while the count is 0. Both calls go to a near stub that returns
@@ -116,7 +116,7 @@ unsigned seedMoved=0,seedFrames=0;
 
 std::uint64_t tickPeriod=0;
 constexpr unsigned kTickBase=0x2139D10,kTickLast=0x2139D18;
-// The game's load count (docs/unlimited-fps-re.md §4.1.1): 0x1133FC0(obj, dl) adds +1 (dl 1) / -1 (dl 0) to obj+0x34 by
+// The game's load count (docs/re/unlimited-fps-re.md §4.1.1): 0x1133FC0(obj, dl) adds +1 (dl 1) / -1 (dl 0) to obj+0x34 by
 // `lock xadd`; with obj 0x2139AB0 the mission scripts' BeginLoading / EndLoading (0x1ACC03 / 0x1B4A69) and the script
 // natives 0x0A / 0x0B (0x21070F / 0x210889) call it, and the game's job thread holds its queue while it is above 0
 // (0x1133993: `lock xadd [rbp+34h],0`, then Sleep). Read once a frame by the gate: while loading every frame steps.

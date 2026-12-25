@@ -1,4 +1,4 @@
-"""Custom ground vehicles (docs/feature-2026-12-01-ground-custom.md; the player, 2026-12-01: "地面载具（蜘蛛车，坦克和我们新加
+"""Custom ground vehicles (docs/plans/feature-2026-12-01-ground-custom.md; the player, 2026-12-01: "地面载具（蜘蛛车，坦克和我们新加
 的坦克，放空车，排除x系列）全弄成自定义和机甲一样，分成车体，武器/炮塔这样的，按类别来，车辆是车辆的，蜘蛛车是蜘蛛车的。同时把速度改成
 和飞机一样的实际速度，要根据实际马力，重量，阻力等计算"): the parts, the rules and the real numbers, the one Python source.
 

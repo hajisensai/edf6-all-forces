@@ -1,5 +1,5 @@
 #pragma once
-// 整备的「武器」数据与编辑（docs/plan-2026-11-24-ui-rewrite.md 阶段 5），纯逻辑：游戏侧（读装备 / 写一格 / 3D
+// 整备的「武器」数据与编辑（docs/plans/plan-2026-11-24-ui-rewrite.md 阶段 5），纯逻辑：游戏侧（读装备 / 写一格 / 3D
 // 预览 / 存收藏）经 Game 接口，运行时 src/armory.cpp 接 wequip / roompreview / ini，离线测试
 // tests/weapon_page_logic_test.cpp 接假的。列表、判定、搜索、收藏、光标归位都是 weapon_list_logic.h 的。抽屉的光标与
 // 画面是 src/weapon_view_logic.h 的 WeaponView，出击准备的武器卡读 Rows / RowLine。
@@ -31,7 +31,7 @@
 namespace crew::armory::wpage {
 
 // 页面最多几个兵种页（GS 兵种号）：原版 0 Ranger、1 Wing Diver、2 Air Raider、3 Fencer，插件 4 载具手、5 刻印剑士
-// （docs/plan-2026-11-28-new-classes-impl.md §1）。实际显示几个按 Game::Classes()（游戏的 SoldierInit 现有几个）。
+// （docs/plans/plan-2026-11-28-new-classes-impl.md §1）。实际显示几个按 Game::Classes()（游戏的 SoldierInit 现有几个）。
 inline constexpr int kClasses=6;
 inline constexpr int kStockClasses=4;
 inline constexpr std::size_t kSearchMost=32;

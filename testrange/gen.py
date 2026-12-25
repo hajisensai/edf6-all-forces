@@ -208,7 +208,7 @@ def makeable(sgo_name: str) -> bool:
     repository only with that folder here (the Sazabi and the Dreadnought: MODEL_FOLDERS; an X-Morph unit: its model
     pack's folder, make_xmorph.deployable). Every other one is made from the game's own files. One test for both what
     install writes besides the plan (placeable_derived) and what a plan may hold (without_missing): a unit this machine
-    cannot make is left out and said so, never stops the install (test site #35, docs/feedback-2026-11-08-testrange-xm.md).
+    cannot make is left out and said so, never stops the install (test site #35, docs/feedback/feedback-2026-11-08-testrange-xm.md).
     The M map's panel lists every row whatever the machine (src/spawn_catalog.inc is generated in CI) and shows a row
     whose Mods files install did not write as not installed (src/debug_spawn.cpp ModRowLacks: catalog.files_of)."""
     if sgo_name in RANGE_AIRFRAMES:
@@ -259,7 +259,7 @@ def enemy_row(sgo_name: str) -> catalog.Row | None:
     """A waves' enemy whose files the installer writes (EDF5's fortress, EDF4.1's): its catalog row; None: a stock one
     or the Primers'."""
     return next((r for r in (*catalog.edf5dlc_rows(), *catalog.edf41_rows()) if r.sgo == sgo_name), None)
-# The Primer creatures (src/primer.cpp, docs/primer-plan.md) are placed like a jet (CreateFriend; the plugin turns
+# The Primer creatures (src/primer.cpp, docs/plans/primer-plan.md) are placed like a jet (CreateFriend; the plugin turns
 # them to the enemy's side). Their SGOs are the installer's (tools/make_jets.py), which the range only uses
 # (PRIMER_FILES). per_wave of them (at most PRIMER_KINDS' first) come once no enemy is left, at most its second
 # in all: without the plugin they stay friends and would pile up.
@@ -363,7 +363,7 @@ GRAND_SKY_SPAWNS = 2
 # The enemies are mortal but all but unkillable: NOT invincible (an invincible one made the plugin's WastedFire call
 # every enemy 'cannot be hurt', so the soldiers' target choice fell back to a full scan and the NPC parallel think hit
 # nothing -- not a real fight). Their level is BENCH_ENEMY_LEVEL times the mission's: an enemy's HP is its SGO durability
-# x level / 10 (SetLevel 0x54E740 -> +0x49C, docs/edf41-classes.md section 3), so 1000x the stock HP outlasts the
+# x level / 10 (SetLevel 0x54E740 -> +0x49C, docs/notes/edf41-classes.md section 3), so 1000x the stock HP outlasts the
 # window (a few hundred soldiers' fire over minutes does not get through it; one that dies anyway is refilled). Every
 # soldier squad takes no damage from the enemy (SetTeamDamageAdjust_Squad 0; the stock M017 uses 2) and comes back
 # should one fall anyway (the stock M045's SetAutoResurrectionSquad), the player invincible: the fight goes on at full
@@ -399,7 +399,7 @@ def grand_battle(plan: Plan) -> Plan:
                      'edf6tr_v506_heli_mission': 1, 'edf6tr_vehicle409_heli_mission': 1, 'edf6tr_vehicle410_heli_mission': 1,
                      'edf6tr_v602_heli_mission': 1, 'vehicle403_tank_mission': 1, 'vehicle404_bigtank': 1,
                      'v603_flak_mission': 1, 'edf6tr_vehicle502_groundrobo_mission': 1}
-    # Our NPC-flown jets in the battle (H calls the nearest down to the player, README); the multirole and the carrier
+    # Our NPC-flown jets in the battle (H calls the nearest down to the player, docs/manual); the multirole and the carrier
     # are parked above instead (they were here only for the player to fly).
     plan.friends = {'edf6tr_jet_fighter_mission': 2, 'edf6tr_jet_interceptor_mission': 1, 'edf6tr_jet_strike_mission': 2,
                     'vehicle403_tank_mission': 3}
@@ -423,8 +423,8 @@ def grand_battle(plan: Plan) -> Plan:
 # carrier keeps 50 m clear, a jet 15-22 m: footprint). On the real plain (tools/selftest.py
 # target_range_fits_the_real_plain) the grand battle's 37 placements and these three overlap by up to 6.2 m, so the
 # range keeps one of each ground vehicle the grand battle has two of (the player's jets stay four and three: one a
-# player online), leaves out the NPC tanks (an empty tank gets an NPC driver anyway, README 「NPC 自动上车」) and keeps one
-# NPC-flown fighter of five (H calls it down, README; a second one overlaps the Nix by 2.3 m).
+# player online), leaves out the NPC tanks (an empty tank gets an NPC driver anyway, docs/manual 「NPC 自动上车」) and keeps one
+# NPC-flown fighter of five (H calls it down, docs/manual; a second one overlaps the Nix by 2.3 m).
 # The stock vehicles the plugin reworks while the player rides them: the EMC's charged beam (src/emc.cpp), the Nix's
 # torso (src/nix.cpp), the Proteus's two seats and modes (src/proteus.cpp).
 RANGE_REWORKED = ('v510_maser_mission', 'v612_nix_g_mission', 'v614_proteus_mk2_mission')
@@ -469,7 +469,7 @@ def pvp_plan(site: str, vehicles: dict[str, int], enemies: dict[str, int] | None
 PVP_FIGHTER, PVP_EROS, PVP_BRUTE = 'edf6tr_pjet_fighter_mission', 'edf6tr_v506_heli_mission', 'edf6tr_vehicle410_heli_mission'
 PVP_TANK, PVP_BALAM, PVP_BEGARUTA = 'vehicle403_tank_mission', 'v515_retrobalam_mission', 'v504_begaruta_mission'
 # Erginus (the user, 2026-10-25: 「巴尔加直接对战埃尔基努斯呢」, as EDF4.1's 「巨人的战场」): the native enemy team, which
-# is PvP side 1 (docs/feedback-2026-10-18-pvp.md: sides 1 / 2 are the native teams 1 / 2, 2 the players'). Without
+# is PvP side 1 (docs/feedback/feedback-2026-10-18-pvp.md: sides 1 / 2 are the native teams 1 / 2, 2 the players'). Without
 # PvP both players fight them in Balams; with it, a side-1 player takes one over (M map 「操控此单位」) and the other
 # stays the game's AI on that side.
 PVP_ERGINUS = 'monster501'
@@ -1152,7 +1152,7 @@ def range_files(sgo_name: str) -> tuple[str, ...]:
 # The stock ground vehicles the range makes placeable from their call-in SGO (DERIVED), and the player call whose gun
 # mounts they take (the first tier: its guns are the call-in SGO's). The call-in OBJECT's own vehicle_setup is not what
 # the player gets (the call carries its own setup), and its recoil is not the call's: the Grape's [0.3, 5.5] against
-# the call's [0.01, 0.1]; the helis' [0.0001, 0.1] / [0.01, 0.1] against [0, 0] (docs/recoil-re.md). The Nereid (409)
+# the call's [0.01, 0.1]; the helis' [0.0001, 0.1] / [0.01, 0.1] against [0, 0] (docs/re/recoil-re.md). The Nereid (409)
 # already agrees; the Depth Crawler's mounts carry no recoil.
 PLAYER_CALLS: dict[str, str] = {
     'edf6tr_vehicle401_striker_mission': 'EVEHICLE_STRIKER01',     # Grape
@@ -1358,7 +1358,7 @@ def _make_ground_sgos(game: Game, names: list[str]) -> dict[str, bytes]:
     """ground_sgo of every one of `names`, side by side (model_workers.group_workers at a time; here, one after the
     other, on a small machine). Each tracked vehicle's SGO carries its fitted collision's binding (make_tracked_combat
     _assets: its model and collision built, a few seconds to a minute each): one after the other, 31 of them were most
-    of every install's range step (2026-11-10, docs/feedback-2026-11-10-installer-en.md). They read only Root.cpk and the
+    of every install's range step (2026-11-10, docs/feedback/feedback-2026-11-10-installer-en.md). They read only Root.cpk and the
     model folders, so the same bytes in any process."""
     import model_workers
     workers = model_workers.group_workers()
@@ -1500,7 +1500,7 @@ def _write_derived(game_root: str, game: Game, wanted: set[str], uses: tuple[str
         # The installer's files when its build cache says they are what this generator and its inputs make now (pylib/
         # buildcache.py Cache.current, as the Dreadnought's above): every one of these was built again here, one after
         # the other, on every install, the installer's cockpits grafted again too (2026-11-10: about 3 of an update's 13
-        # minutes, docs/feedback-2026-11-10-installer-en.md), else built here.
+        # minutes, docs/feedback/feedback-2026-11-10-installer-en.md), else built here.
         # its tool's build-cache group and ledger owner: the kind's own, the Dreadnought's three emplacements' one
         # (tools/make_emp.py, which builds all three: what this row needs of it is `expected`)
         kind = name.removeprefix(DERIVED_PREFIX).removesuffix('_mission')

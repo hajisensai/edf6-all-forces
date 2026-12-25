@@ -1,5 +1,5 @@
 """What covers a dug terrain piece: per sample of its underlay field, the lowest other ground over its own surface
-(docs/destruct-format.md, the covers section; tools/make_destruct_data.py writes it, src/terrain_destruct.cpp reads it).
+(docs/notes/destruct-format.md, the covers section; tools/make_destruct_data.py writes it, src/terrain_destruct.cpp reads it).
 
 A blast digs a placed piece only where a ray shot down from over the blast (the top of its sphere: centre y + radius)
 meets that piece first: ground of another terrain record lying over the piece there (a street block laid over the FMB

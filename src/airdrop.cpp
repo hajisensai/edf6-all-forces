@@ -1,5 +1,5 @@
 // A support vehicle delivered by the plugin's transport helicopter in the game's own container (airdrop.h; the stock chain
-// and its parameters: airdrop_logic.h, docs/airdrop-vehicle-re.md). The helicopter is the carrier the stock
+// and its parameters: airdrop_logic.h, docs/re/airdrop-vehicle-re.md). The helicopter is the carrier the stock
 // Transporter508 is:
 //  - made under it at once: CreateObject of the container's SGO with ContainerInitParam (offline the derived id is the
 //    empty one, the counter unset; in a session the identity derived from the registered helicopter's, kBoxOrdinal, and

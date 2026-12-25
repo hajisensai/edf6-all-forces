@@ -15,7 +15,7 @@ bool DreadnoughtTakesBack(const unsigned char* fighter) noexcept;
 // for them: dreadnought_hangar.inc HangarBoard), no seat of the ship's.
 bool DreadnoughtHangarBoard(unsigned char* vehicle,unsigned char* human) noexcept;
 bool DreadnoughtBodyStep(unsigned char* v,float* lin,float* ang) noexcept;   // dreadnought.cpp
-// dreadnought.cpp: the Dreadnought (docs/dreadnought-plan.md), a 506 body with its mark (7601-7699): never crewed, never
+// dreadnought.cpp: the Dreadnought (docs/plans/dreadnought-plan.md), a 506 body with its mark (7601-7699): never crewed, never
 // flown as a heli; with the player in seat 0 the plugin flies it, empty after that it settles on the ground.
 bool IsDreadnought(const void* vehicle) noexcept;
 // `human` at a Dreadnought's bridge on the keyboard, and `vk` one of its strafe keys (dreadnought.cpp): the bridge holds the

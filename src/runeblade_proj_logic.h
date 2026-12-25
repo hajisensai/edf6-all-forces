@@ -1,4 +1,4 @@
-// The RuneBlade's projectiles the plugin flies itself, the pure part (docs/newclass-re/runeblade-melee-plan.md §6; the
+// The RuneBlade's projectiles the plugin flies itself, the pure part (docs/re/newclass/runeblade-melee-plan.md §6; the
 // runtime src/runeblade_proj.cpp; tests/runeblade_proj_test.cpp).
 //   R3 Septenary  each raised array's bolt leaves outward from its place in the Dipper (LaunchDir: up and away from the
 //                 shoulders, a seeded spread), then turns toward its enemy at a rate that grows with its age (TurnRate),
