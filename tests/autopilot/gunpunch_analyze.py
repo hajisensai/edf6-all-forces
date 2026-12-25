@@ -39,8 +39,10 @@ BARREL_MIN = 5.0                  # mm a sample's barrel must run back more than
 BARREL_BACK = 0.2                 # of its run left at frame 90 at most
 SHAKE_MIN = 0.02                  # degrees the shake must add over the same burst with the switch off
 SETTLE_MAX = 1000.0               # ms after the last round, or as long as it rocks with the switches off (the hull's own recoil)
-AIM_MAX = 0.05                    # degrees the aim may move more than with the switches off
-AIM_APART = 1.0                  # degrees between the two shots' muzzles: more, and one round bursts near by, the other far off
+AIM_MAX = 0.15                    # degrees the aim may move more than with the switches off (the same set twice: up to 0.11)
+AIM_FRAMES = 10                   # frames from the first round that is judged over: the shake is at its largest there; later
+                                  # the hull rocks on its springs apart from run to run, a round more or less fired
+AIM_APART = 3.0                  # degrees between the two shots' muzzles: more, and one round bursts near by, the other far off
 HAZE_REACH = 16                  # pixels the heat haze can bend the background by
 LUMA = np.array([0.299, 0.587, 0.114], dtype=np.float32)
 
@@ -72,14 +74,15 @@ def change(before: list[np.ndarray], after: np.ndarray) -> tuple[np.ndarray, np.
     return np.abs(after - base).max(axis=2) > limit, after @ LUMA
 
 
-def fire(before: list[np.ndarray], after: np.ndarray) -> float:
+def fire(before: list[np.ndarray], after: np.ndarray, white_hot: bool = True) -> float:
     """The part of the picture that is fire: far brighter than before, and white-hot or orange (sunlit dust and smoke
-    are as bright, but grey or tan). What the heat haze only moved is not: a pixel must beat all that was within its reach."""
+    are as bright, but grey or tan). What the heat haze only moved is not: a pixel must beat all that was within its reach.
+    white_hot False: orange only (a flame cools through it; the round's own white trail and sunlit cloud come later)."""
     last = before[-1]
     luma, red = after @ LUMA, after[..., 0] - after[..., 2]
     white = (luma > 245) & (luma - around(last @ LUMA) > 30)
     orange = (red > 110) & (after[..., 0] > 200) & (luma - last @ LUMA > 50) & (red - around(last[..., 0] - last[..., 2]) > 30)
-    return float((white | orange).mean())
+    return float((white | orange if white_hot else orange).mean())
 
 
 def around(x: np.ndarray) -> np.ndarray:
@@ -156,7 +159,7 @@ def shot(folder: str, one: dict) -> dict:
         out['peak_all'] = max(out['peak_all'], light)
         if want <= 3:
             out['peak'] = max(out['peak'], light)
-        if fire(before, shots[want]) > 2e-4:
+        if fire(before, shots[want], want <= FLAME_LAST) > 2e-4:
             out['flame'] = rel[want]
         if want in (2, 4, 6, 8):
             value, blocks = bend(before[-1], shots[want])
@@ -194,7 +197,7 @@ def burst(one: dict) -> dict:
     first = next((i for i, f in enumerate(one['frames']) if f['shot']), None)
     if first is not None:
         still = aims[max(0, first - 10):first + 1]
-        out['aim'] = float(np.degrees(np.abs(np.unwrap(aims, axis=0) - still[0])[first:].max()))
+        out['aim'] = float(np.degrees(np.abs(np.unwrap(aims, axis=0) - still[0])[first:first + AIM_FRAMES + 1].max()))
     if len(frames) < 60 or first is None:
         return out
     turn = angles(frames)

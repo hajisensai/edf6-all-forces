@@ -47,6 +47,8 @@ SECONDS = 420          # the longest stay; it quits as soon as the sets are thro
 BURST = 300            # game frames logged in a burst: the pad held the first HOLD_MS of them, the rest is the settling
 HOLD_MS = 2800
 INI = 'Plugins/EDF6VehicleCrew.ini'
+# The turret stays as it is: decoupled, it goes after what the side camera looks at, and the sets fire apart.
+BENCH_INI = ('RangePlace=1', 'DecoupledTurretCam=0')
 LOADOUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'loadouts', 'fencer_gallic.ini')
 
 
@@ -227,7 +229,7 @@ def main(argv: list[str]) -> int:
                     problems.append(str(e))
 
             rc = drive.run(game, 'range', 1, SECONDS, None, place=(f'{crew}=Plugins/EDF6VehicleCrew.dll', *model_places(o['models'], game)),
-                           ini=('RangePlace=1', *settings(False)), loadout=LOADOUT, during=during, gate=gate,
+                           ini=(*BENCH_INI, *settings(False)), loadout=LOADOUT, during=during, gate=gate,
                            audible=audible)
             problems += session.failed
             rows = launch.launch_rows(log, start)

@@ -75,7 +75,7 @@ class Bench:
             shake = 0.0
             if since is not None and tag == 'on' and not self.odd.get('no_shake'):
                 shake = peak * math.exp(-since / (400.0 if self.odd.get('long_shake') else 6.0)) * math.cos(since * 2.2)
-            aim = math.radians(0.4) if self.odd.get('aim_moves') and tag == 'on' and 60 < i < 90 else 0.0
+            aim = math.radians(0.4) if self.odd.get('aim_moves') and tag == 'on' and 20 < i < 90 else 0.0
             self.frame(tag, i - 20 if i >= 20 else -1, int(20 <= i <= 160 and (i - 20) % 20 == 0), 0.0, shake + 0.002 * i, aim)
 
     def write(self) -> None:
