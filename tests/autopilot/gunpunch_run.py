@@ -11,8 +11,10 @@ background as a Fencer with the 30 mm Gallic cannon and, in that one launch,
 Then the game is quit, everything put back, the pictures moved out of the game's folder to build/gunpunch/<time>/, and
 gunpunch_analyze.py prints the verdict and writes the before / after sheets beside them.
 
-  python tests/autopilot/gunpunch_run.py [--only GDF005,BMPT,BLACKER,VARIUS] [--no-foot] [--audible]
+  python tests/autopilot/gunpunch_run.py [--only GDF005,BMPT,BLACKER,VARIUS] [--no-foot] [--models DIR] [--audible]
 
+--models: files a generator's --out wrote (make_gdf005.py: the barrels' own bones), put in for this run where they differ
+from the installed ones and put back after it.
 Silent throughout (drive.py's check fails the run otherwise); --audible plays the sound: ask the user first.
 Needs build.cmd's build/Mods/Plugins/EDF6VehicleCrew.dll and build/tools/EDF6Autopilot.dll. The game must be closed.
 Exit code: 0 when it passed, else 1.
@@ -20,6 +22,7 @@ Exit code: 0 when it passed, else 1.
 from __future__ import annotations
 
 import _paths_autopilot  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
+import filecmp
 import glob
 import os
 import shutil
@@ -50,7 +53,7 @@ def settings(on: bool) -> tuple[str, ...]:
 
 
 def options(argv: list[str]) -> dict:
-    o: dict = {'only': list(VEHICLES), 'foot': True, 'audible': False}
+    o: dict = {'only': list(VEHICLES), 'foot': True, 'audible': False, 'models': None}
     rest = list(argv)
     while rest:
         a = rest.pop(0)
@@ -58,6 +61,10 @@ def options(argv: list[str]) -> dict:
             o['audible'] = True
         elif a == '--no-foot':
             o['foot'] = False
+        elif a == '--models' and rest:
+            o['models'] = os.path.abspath(rest.pop(0))
+            if not os.path.isdir(o['models']):
+                raise SystemExit(f'--models: no directory {o["models"]}')
         elif a == '--only' and rest:
             o['only'] = rest.pop(0).upper().split(',')
             unknown = [n for n in o['only'] if n not in VEHICLES]
@@ -141,6 +148,19 @@ class Session:
             self.ini(what) if kind == 'ini' else self.probe(what)
 
 
+def model_places(directory: str | None, game: str) -> tuple[str, ...]:
+    """`directory`'s files as drive.run placements, those the mounted Mods already has byte for byte left out."""
+    out = []
+    for at, _, names in os.walk(directory) if directory else ():
+        for name in names:
+            path = os.path.join(at, name)
+            dest = os.path.relpath(path, directory).replace(os.sep, '/')
+            installed = os.path.join(game, 'Mods', *dest.split('/'))
+            if not os.path.isfile(installed) or not filecmp.cmp(path, installed, shallow=False):
+                out.append(f'{path}={dest}')
+    return tuple(sorted(out))
+
+
 def captures(game: str) -> set[str]:
     return set(glob.glob(os.path.join(game, 'Captures', 'gunpunch_*')))
 
@@ -189,7 +209,7 @@ def main(argv: list[str]) -> int:
                 except (OSError, RuntimeError) as e:
                     problems.append(str(e))
 
-            rc = drive.run(game, 'range', 1, SECONDS, None, place=(f'{crew}=Plugins/EDF6VehicleCrew.dll',),
+            rc = drive.run(game, 'range', 1, SECONDS, None, place=(f'{crew}=Plugins/EDF6VehicleCrew.dll', *model_places(o['models'], game)),
                            ini=('RangePlace=1', *settings(False)), loadout=LOADOUT, during=during, gate=gate,
                            audible=audible)
             problems += session.failed
