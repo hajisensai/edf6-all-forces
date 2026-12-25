@@ -11,10 +11,11 @@ namespace renderrecord {
 // callback keeps its own __try.
 using Before=void(*)() noexcept;
 // The order they run in (see render_record.cpp): the unlimited frame rate first (frame_rate_view.cpp: at the first
-// projection the samples and, on frames without ticks, the poses; each projection's camera blend), then the guns' shake of that camera (gun_shake.cpp), then the first person
+// projection the samples and, on frames without ticks, the poses; each projection's camera blend), then the guns' shake of that camera (gun_shake.cpp),
+// then the gun-punch bench reading it as drawn (gunpunch_bench.cpp, only while it logs), then the first person
 // (firstperson.cpp: its session before the recording, its Umbra boxes around the eye this frame draws at the first
 // projection).
-enum class Slot { kFrameRate,kViewDistance,kGunShake,kFirstPerson,kCount };
+enum class Slot { kFrameRate,kViewDistance,kGunShake,kGunPunchBench,kFirstPerson,kCount };
 // At load, by each feature that registers: the call site checked and redirected once (later calls: whether it is in).
 // False (logged here once): the site is not as read or could not be redirected; nothing registers.
 bool Install() noexcept;

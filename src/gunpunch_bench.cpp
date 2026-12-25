@@ -16,6 +16,7 @@
 #include "memory.h"
 #include "objref.h"
 #include "plugin_log.h"
+#include "render_record.h"
 #include "ride_native.h"
 #include "scene.h"
 #include "screen_view.h"
@@ -66,6 +67,22 @@ struct Bench {
     ULONGLONG shotFrame=0;
     bool native=false;
 } bench;
+
+// The player's camera as the picture is projected from it (+0x220, after gun_shake.cpp's turn): the HUD's view-projection
+// is built from the camera's own unshaken copy, so it cannot show the shake. Game thread.
+constexpr unsigned kGhostCameraVt=0x1768C10;                       // CharacterGhostCamera (docs/camera-re.md)
+constexpr std::size_t kCamTarget=0x360,kCamWorld=0x220;
+float drawn[16]{};
+bool hasDrawn=false;
+void Drawn(void* camera,const int*,bool) noexcept {
+    if(bench.phase!=Phase::burst || !camera)return;
+    __try {
+        const auto* const c=static_cast<const unsigned char*>(camera);
+        if(At<const unsigned char*>(c,0)!=image+kGhostCameraVt || At<const unsigned char*>(c,kCamTarget)!=PlayerHuman())return;
+        std::memcpy(drawn,c+kCamWorld,sizeof(drawn));
+        hasDrawn=true;
+    } __except(EXCEPTION_EXECUTE_HANDLER) {}
+}
 
 // --- The pictures (under capLock where both threads read) ---
 constexpr int kPool=8;
@@ -510,9 +527,11 @@ void LogFrame(const unsigned char* h) noexcept {
     line.Add("%c",']');
     float pos[3],dir[3];
     if(const auto* const m=edf::MuzzleAt(bench.gun[0].weapon,0);m && edf::MuzzleFrame(bench.gun[0].weapon,m,pos,dir)){line.Row("muzzle",pos,3);line.Row("dir",dir,3);}
-    float vp[16],eye[3],look[3],topEye[3],top[3];
-    if(LastShownViewProj(vp) && screenview::Ray(vp,0.0,0.0,eye,look) && screenview::Ray(vp,0.0,0.5,topEye,top)) {
-        line.Row("eye",eye,3);line.Row("look",look,3);line.Row("top",top,3);
+    float vp[16],eye[3],look[3];
+    if(hasDrawn) {
+        const float top[3]={drawn[8]+drawn[4],drawn[9]+drawn[5],drawn[10]+drawn[6]};
+        line.Row("eye",drawn+12,3);line.Row("look",drawn+8,3);line.Row("top",top,3);
+        hasDrawn=false;
     }
     if(LastViewProj(vp) && screenview::Ray(vp,0.0,0.0,eye,look))line.Row("sight",look,3);   // the ray the plugin's own aims start on
     float aim[4]={At<float>(h,kHumanAimPitch),At<float>(h,kHumanAimYaw),0.0f,0.0f};
@@ -664,6 +683,8 @@ bool Start(const Command& c) noexcept {
     if(!RangePlaceOn()){Log("GUNPUNCH FAILED not the test range with RangePlace=1");return false;}
     if(c.verb!=Verb::clear && c.verb!=Verb::finish && bench.phase!=Phase::idle){Log("GUNPUNCH FAILED a set is still running");return false;}
     if(!Open())return false;
+    if(!renderrecord::Install()){Log("GUNPUNCH FAILED the render recording is not hooked: no drawn camera to log");return false;}
+    renderrecord::SetProject(renderrecord::Slot::kGunPunchBench,&Drawn);
     live.store(true,std::memory_order_release);
     if(c.verb==Verb::clear || c.verb==Verb::finish) {
         CaptureOff();ViewOff();
