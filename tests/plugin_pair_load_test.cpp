@@ -47,10 +47,14 @@ const char* const kCrewExports[]={
     "EDF6VehicleCrew_PayloadAimV1",                                             // src/turretaim.cpp
     "EDF6VehicleCrew_TeamPullV1","EDF6VehicleCrew_TeamStakeV1",                // src/vehicle_target.cpp
     "EDF6VehicleCrew_StreamWorldV1",                                            // src/streamworld.cpp: the autopilot's stream probe
+    "EDF6VehicleCrew_StreamWorldObjectsV1",                                     // src/streamworld_objects.cpp: probe swobj
+    "EDF6VehicleCrew_StreamWorldPropsV1",                                       // src/streamworld_props.cpp: probe swprops
+    "EDF6VehicleCrew_StreamWorldShiftV1","EDF6VehicleCrew_ProbeGunnersOffV1",   // src/streamworld_shift.cpp: probe swshift
 };
 const char* const kTurretExports[]={
     "EML6_Load","EDF6AutoTurret_SetInputSourceV1","EDF6AutoTurret_SteersV2",   // plugin.cpp
     "EDF6AutoTurret_CrashFlushLogV1",                                           // plugin.cpp: common/log.h kCrashFlush
+    "EDF6AutoTurret_OriginShiftedV1",                                           // plugin.cpp: the streamed world moved the origin
     "EDF6AutoTurret_TurretReadoutV1","EDF6AutoTurret_PlayerAimV4","EDF6AutoTurret_TurretLockV1","EDF6AutoTurret_MissionResetV1",   // designate.cpp
 };
 
@@ -60,8 +64,10 @@ const Link kLinks[]={
     {aimlink::kViewRay,true},{aimlink::kMapRay,true},{aimlink::kCameraTurret,true},
     {aimlink::kTurretObserver,true},{aimlink::kStabilizer,true},{aimlink::kPriorityZone,true},{aimlink::kInputHeld,true},
     {aimlink::kAimsTurret,true},{aimlink::kPayloadAim,true},{aimlink::kTeamPull,true},{aimlink::kTeamStake,true},
+    {aimlink::kGunnersOff,true},
     {aimlink::kTurretReadout,false},{aimlink::kSteers,false},
     {aimlink::kPlayerAim,false},
+    {aimlink::kOriginShifted,false},
     {edf::logfile::kCrashFlush,false},   // EDF6VehicleCrew's crash dump flushes EDF6AutoTurret's log through it (crash_dump.cpp)
 };
 using AnyFn=void(__cdecl*)();
