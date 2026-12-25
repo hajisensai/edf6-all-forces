@@ -121,6 +121,27 @@ int main() {
         Check(pa.cancelNow && !s.active,"rolling interrupts reload");
     }
 
+    // Manual reload already starts the animation in ReloadHook, so first StepPost does not re-pulse restartAnim.
+    {
+        State s{};
+        PreInput pre{};
+        pre.enabled=pre.isTarget=pre.localPlayer=pre.equipped=pre.allowReload=true;
+        pre.ammo=3;pre.cap=8;pre.reloadTime=240;
+        Check(StartManual(s,pre),"manual reload starts");
+        const PostAction po=StepPost(s,PostInput{pre,0.0f,0,s.rem});
+        Check(po.keepReloading && !po.restartAnim,"first StepPost after manual start does not re-pulse anim");
+    }
+
+    // Dead player with empty mag must not suppress stock reload.
+    {
+        State s{};
+        PreInput pre{};
+        pre.enabled=pre.isTarget=pre.localPlayer=pre.equipped=pre.allowReload=true;
+        pre.dead=true;pre.ammo=0;pre.cap=8;pre.reloadTime=240;
+        const PreAction pa=StepPre(s,pre);
+        Check(!pa.suppressStock,"dead player does not suppress stock reload");
+    }
+
     std::printf("pump_reload_test: %d/%d checks passed\n",checks-failed,checks);
     return failed ? 1 : 0;
 }
