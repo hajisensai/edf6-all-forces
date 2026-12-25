@@ -40,6 +40,8 @@ BARREL_BACK = 0.2                 # of its run left at frame 90 at most
 SHAKE_MIN = 0.02                  # degrees the shake must add over the same burst with the switch off
 SETTLE_MAX = 1000.0               # ms after the last round, or as long as it rocks with the switches off (the hull's own recoil)
 AIM_MAX = 0.05                    # degrees the aim may move more than with the switches off
+AIM_APART = 1.0                  # degrees between the two shots' muzzles: more, and one round bursts near by, the other far off
+HAZE_REACH = 16                  # pixels the heat haze can bend the background by
 LUMA = np.array([0.299, 0.587, 0.114], dtype=np.float32)
 
 
@@ -72,10 +74,28 @@ def change(before: list[np.ndarray], after: np.ndarray) -> tuple[np.ndarray, np.
 
 def fire(before: list[np.ndarray], after: np.ndarray) -> float:
     """The part of the picture that is fire: far brighter than before, and white-hot or orange (sunlit dust and smoke
-    are as bright, but grey or tan)."""
-    base, luma = before[-1] @ LUMA, after @ LUMA
-    hot = (luma > 245) | ((after[..., 0] - after[..., 2] > 110) & (after[..., 0] > 200))
-    return float((hot & (luma - base > 50)).mean())
+    are as bright, but grey or tan). What the heat haze only moved is not: a pixel must beat all that was within its reach."""
+    last = before[-1]
+    luma, red = after @ LUMA, after[..., 0] - after[..., 2]
+    white = (luma > 245) & (luma - around(last @ LUMA) > 30)
+    orange = (red > 110) & (after[..., 0] > 200) & (luma - last @ LUMA > 50) & (red - around(last[..., 0] - last[..., 2]) > 30)
+    return float((white | orange).mean())
+
+
+def around(x: np.ndarray) -> np.ndarray:
+    """The largest of `x` within HAZE_REACH of each pixel (a square)."""
+    for axis in (0, 1):
+        pad = [(HAZE_REACH, HAZE_REACH) if a == axis else (0, 0) for a in (0, 1)]
+        x = np.lib.stride_tricks.sliding_window_view(np.pad(x, pad, mode='edge'), 2 * HAZE_REACH + 1, axis=axis).max(axis=-1)
+    return x
+
+
+def apart(a: dict, b: dict) -> float:
+    """Degrees between the muzzles of two sets at their first shots (NaN: one has none)."""
+    d = [next((np.array(f['dir'], dtype=float) for f in one['frames'] if f['shot'] and f.get('dir')), None) for one in (a, b)]
+    if d[0] is None or d[1] is None:
+        return math.nan
+    return math.degrees(math.acos(min(1.0, float(d[0] @ d[1]) / float(np.linalg.norm(d[0]) * np.linalg.norm(d[1])))))
 
 
 def bend(before: np.ndarray, after: np.ndarray, block: int = 32, reach: int = 8) -> tuple[float, int]:
@@ -298,6 +318,9 @@ def report(folder: str, vehicles: list[str], foot: bool, problems: list[str] | N
             bad.append(f'{name}: its gun is not of the sample set')
         if len(s) == 2:
             to += judge_shot(name, s['off'], s['on']) if judged else []
+            off_aim = apart(pair['off'], pair['on'])
+            if off_aim > AIM_APART:
+                to.append(f'{name}: the two shots went {off_aim:.1f} deg apart: their pictures do not compare')
             path = sheet(folder, row, pair)
             sheets += [path] if path else []
         else:

@@ -45,6 +45,7 @@ constexpr float kAhead=30.0f,kApart=35.0f;   // m: the first vehicle off the pla
 constexpr float kClear=30.0f;                // m the vehicles there already stand off a made one's point
 constexpr float kFalling=0.05f;              // m a frame down: the range's own vehicles still drop onto the map
 constexpr float kStill=0.003f;               // m a frame: the hull at rest
+constexpr float kSetPitch=-0.05f;            // rad, negative up: every set fires alike, its round off far from the pictures
 constexpr float kAimStill=2e-5f;             // rad a frame: the turret and the look at rest (0.07 deg/s)
 constexpr int kOthers=96;
 
@@ -685,6 +686,9 @@ void Tick() noexcept {
         if(!objref::Alive(bench.vehicle)){Fail("the vehicle is gone");return;}
         if(bench.phase!=Phase::ride && At<const void*>(h,kHumanRiding)!=v){Fail("the player left the vehicle");return;}
     }
+    // The player's own look, the same for every set until it starts: a recoil or a round's hit moves it from set to set.
+    if(!foot && (bench.phase==Phase::settle || bench.phase==Phase::view))
+        *reinterpret_cast<float*>(h+kHumanAimPitch)=kSetPitch;
     switch(bench.phase) {
     case Phase::find:
         if(bench.vehicle){strcpy_s(bench.row,bench.cmd.row);Go(Phase::ride);}

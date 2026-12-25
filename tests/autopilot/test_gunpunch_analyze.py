@@ -47,7 +47,8 @@ class Bench:
         look = [math.sin(yaw), 0.0, math.cos(yaw)]
         top = [look[0] * math.cos(up), math.sin(up), look[2] * math.cos(up)]
         self.rows.append({'k': 'f', 'set': self.set, 'gf': len(self.rows), 'ms': len(self.rows) * 16.667, 'shot': shot, 'rel': rel, 'ini': on,
-                          'bone': [[0.0, 1.0, 2.0 - back]], 'eye': [0.0, 3.0, 0.0], 'look': look, 'top': top, 'aim': [0.1, 3.1415 + aim, 0.0, 0.0]})
+                          'bone': [[0.0, 1.0, 2.0 - back]], 'eye': [0.0, 3.0, 0.0], 'look': look, 'top': top, 'aim': [0.1, 3.1415 + aim, 0.0, 0.0],
+                          'dir': [0.0, math.sin(tilt := 0.1 if self.odd.get('other_way') and tag == 'on' else 0.0), math.cos(tilt)]})
 
     def shot(self, row: str, tag: str) -> None:
         self.head(row, 'shot', tag)
@@ -104,7 +105,8 @@ class Verdict(unittest.TestCase):
     def test_each_fault_is_named(self):
         for odd, said in (('no_recoil', 'the barrel ran'), ('dim', 'not white-hot'), ('long_fire', 'fire still there'),
                           ('no_shake', 'the drawn camera shakes'), ('long_shake', 'the shake is not over'),
-                          ('aim_moves', 'the aim moved'), ('ini_stuck', 'the switches were')):
+                          ('aim_moves', 'the aim moved'), ('ini_stuck', 'the switches were'),
+                          ('other_way', 'deg apart')):
             with self.subTest(odd), mock.patch.object(ga, 'bend', return_value=(math.nan, 0)):   # not judged, and slow
                 rc, out, _ = verdict(**{odd: 1})
                 self.assertEqual(rc, 1)
@@ -125,6 +127,14 @@ class Measures(unittest.TestCase):
         self.assertAlmostEqual(ga.bend(base, np.roll(base, (3, 4), axis=(0, 1)))[0], 5.0, places=5)
         self.assertEqual(ga.bend(base, base)[0], 0.0)
         self.assertEqual(ga.bend(np.zeros_like(base), base)[1], 0)   # no texture: nothing to match
+
+    def test_a_highlight_the_haze_moved_is_no_fire(self):
+        base = ground(3)
+        base[80:90, 100:110] = 255.0
+        moved = np.roll(base, 9, axis=1)
+        self.assertEqual(ga.fire([base], moved), 0.0)
+        moved[20:40, 200:220] = (255.0, 180.0, 60.0)
+        self.assertGreater(ga.fire([base], moved), 2e-4)
 
     def test_noise_is_not_a_change(self):
         rng = np.random.default_rng(2)
