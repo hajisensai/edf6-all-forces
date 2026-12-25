@@ -65,19 +65,19 @@ Descs Register(P& pool) noexcept {
     {   // the ball: orange to deep red, turning over as it swells
         Desc d{};d.lifeMin=0.75f;d.lifeMax=1.0f;d.sizeMin=0.8f;d.sizeMax=1.15f;
         d.size=Keys({{0.0f,0.5f},{0.25f,1.0f},{1.0f,1.35f}});d.alpha=Keys({{0.0f,1.0f},{0.45f,0.75f},{1.0f,0.0f}});
-        Rgb(d.color0,11.0f,4.6f,1.1f);Rgb(d.color1,2.6f,0.5f,0.07f);d.colorMix=Keys({{0.0f,0.0f},{0.7f,1.0f}});
+        Rgb(d.color0,6.0f,2.3f,0.5f);Rgb(d.color1,1.5f,0.45f,0.1f);d.colorMix=Keys({{0.0f,0.0f},{0.7f,1.0f}});
         d.drag=0.95f;d.buoyancy=2.0f;d.windFollow=0.0f;d.spin=5.0f;d.emissive=1.0f;d.soft=0.4f;d.stir=0.2f;
         both(d,d_.ball,d_.ballDim);
     }
     {   // the tongues along the bore: yellow, thinning to nothing
         Desc d{};d.lifeMin=0.6f;d.lifeMax=0.9f;d.sizeMin=0.85f;d.sizeMax=1.1f;
-        d.size=Keys({{0.0f,0.7f},{0.3f,1.0f},{1.0f,0.25f}});d.alpha=Keys({{0.0f,1.0f},{0.5f,0.8f},{1.0f,0.0f}});
-        Rgb(d.color0,14.0f,7.5f,2.2f);Rgb(d.color1,4.5f,1.0f,0.12f);d.colorMix=Keys({{0.0f,0.0f},{1.0f,1.0f}});
+        d.size=Keys({{0.0f,0.8f},{0.3f,1.0f},{1.0f,0.75f}});d.alpha=Keys({{0.0f,1.0f},{0.5f,0.8f},{1.0f,0.0f}});
+        Rgb(d.color0,9.0f,4.4f,1.1f);Rgb(d.color1,2.6f,0.75f,0.12f);d.colorMix=Keys({{0.0f,0.0f},{1.0f,1.0f}});
         d.drag=0.8f;d.buoyancy=0.5f;d.windFollow=0.0f;d.spin=2.0f;d.emissive=1.0f;d.soft=0.2f;d.stir=0.0f;
         both(d,d_.tongue,d_.tongueDim);
     }
     {   // the sparks: small, bright, falling
-        Desc d{};d.lifeMin=0.6f;d.lifeMax=1.0f;d.sizeMin=0.07f;d.sizeMax=0.12f;
+        Desc d{};d.lifeMin=0.6f;d.lifeMax=1.0f;d.sizeMin=0.045f;d.sizeMax=0.075f;
         d.size=Keys({{0.0f,1.0f},{1.0f,0.5f}});d.alpha=Keys({{0.0f,1.0f},{0.6f,0.9f},{1.0f,0.0f}});
         Rgb(d.color0,16.0f,8.0f,2.2f);Rgb(d.color1,6.0f,1.3f,0.1f);d.colorMix=Keys({{0.0f,0.0f},{1.0f,1.0f}});
         d.drag=0.35f;d.buoyancy=-9.8f;d.windFollow=0.0f;d.spin=0.0f;d.emissive=1.0f;d.soft=0.05f;d.stir=0.0f;
@@ -148,7 +148,7 @@ int Spawn(P& pool,const Descs& d,const LayerDescs& l,Rng& rng,const ShotEvent& e
     }
     for(int i=0;i<c.tongue;++i) {
         const float u=(static_cast<float>(i)+1.0f)/static_cast<float>(c.tongue);
-        put(e.aimed ? d.tongueDim : d.tongue,(1.2f+3.8f*u)*s,0.0f,0.0f,(6.0f+14.0f*u)*s,0.0f,(0.85f-0.5f*u)*s,life);
+        put(e.aimed ? d.tongueDim : d.tongue,(1.2f+3.0f*u)*s,0.0f,0.0f,(6.0f+4.0f*u)*s,0.0f,(0.95f-0.55f*u)*s,life);   // one tapering tongue: each overlaps the next all its life
     }
     // The sparks' speeds and sizes grow slower than the flame's: a spark is a spark.
     const float throwing=std::pow(Ratio(e.calibre),0.35f);

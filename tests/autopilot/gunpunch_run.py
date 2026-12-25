@@ -133,10 +133,11 @@ class Session:
         drive.command(self.game, 'probe gunpunch ' + command, self.gate)
         verb = command.split()[0]
         ends = ('GUNPUNCH done', 'GUNPUNCH FAILED', 'GUNPUNCH all pictures written')
-        row = self.wait((f'GUNPUNCH ready {verb}', *ends), 75)
+        row = self.wait((f'GUNPUNCH ready {verb}', *ends), 110)
         if row is not None and 'GUNPUNCH ready' in row:
             # The game's own input path: the autopilot's pad, its right trigger (the primary fire on foot and aboard).
-            drive.key(self.game, 'pad_rt', HOLD_MS if verb == 'burst' else 400, self.gate)
+            # On foot the left one: gunpunch_run.py's loadout has the Gallic cannon in that hand (the set after the shield's).
+            drive.key(self.game, 'pad_lt' if verb == 'foot' else 'pad_rt', HOLD_MS if verb == 'burst' else 400, self.gate)
             row = self.wait(ends, 30)
         if row is None:
             raise RuntimeError(f'no answer to "{command}" (see PROBE gunpunch in the autopilot log)')
@@ -144,6 +145,8 @@ class Session:
             self.failed.append(f'{command}: {row.split("GUNPUNCH FAILED", 1)[1].strip()}')
 
     def run(self, steps: list[tuple[str, str]]) -> None:
+        if self.wait(('DEBUGSPAWN on (the test range',), 120) is None:   # the mission runs before the range's panel is up
+            raise RuntimeError('the test range did not come up in 120 s')
         for kind, what in steps:
             self.ini(what) if kind == 'ini' else self.probe(what)
 

@@ -1282,7 +1282,7 @@ float4 PsShock(ShockV v) : SV_Target0 {
         float d = length(q);
         if (!(d < reach)) continue;
         float plane = max(t * abs(r.z), 0.5);
-        float open = saturate((scene - plane) / (0.5 * reach) + 1.0);   // the scene in front of it by half its reach: none
+        float open = saturate((scene - plane) / (0.5 * reach) - 0.1);   // only what lies behind it: the gun's own barrel stays straight
         if (!(open > 0.0)) continue;
         float2 m = 0.0;
         if (s.b.y > 0.0) {
@@ -1297,7 +1297,7 @@ float4 PsShock(ShockV v) : SV_Target0 {
             m += float2(sin(n.x * 1.7 + sin(n.y * 2.3 + tt * 7.0)), cos(n.y * 1.9 + sin(n.x * 1.3 - tt * 5.3))) * s.b.w * w * (2.0 - w);
         }
         push += m * open * float2(Proj._11 * ViewPort.z, -Proj._22 * ViewPort.w) * (0.5 / plane);
-        front = min(front, plane - reach);
+        front = min(front, plane + 0.05 * reach);
     }
     float len = length(push), most = 0.045 * ViewPort.w;   // a muzzle in the gunner's face: ~49 px at 1080p at most
     if (!(len > 0.25)) discard;

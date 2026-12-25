@@ -1099,7 +1099,9 @@ src/gpufx/gpufx_trail.h	TrailVertex	front	vector	朝向
 src/gpufx/gpufx_world.h	Puff	pos	scratch	生成云 / 雾团时的临时值，写进粒子记录后由粒子那边移
 src/gpufx/history_transition.h	Frame	origin	moved	上一帧的变换原点，gpufx.cpp 的钩子移
 src/gunpunch_bench.cpp	Bench	at,ahead	mission	开炮打击感对比工具在空测试场里的开发数据，流式地图上不跑
-src/gunpunch_bench.cpp	Bench	spot,hull	mission	开炮打击感对比工具在空测试场里的开发数据，流式地图上不跑
+src/gunpunch_bench.cpp	Other	at	mission	开炮打击感对比工具在空测试场里的开发数据，流式地图上不跑
+src/gunpunch_bench.cpp	Bench	hull	mission	开炮打击感对比工具在空测试场里的开发数据，流式地图上不跑
+src/gunpunch_bench.cpp	Bench	aim	vector	上一帧的俯仰与转向角，只看它停没停
 src/gunpunch_bench.cpp	Bench	eye,look	mission	开炮打击感对比工具在空测试场里的开发数据，流式地图上不跑
 src/gunpunch_bench.cpp	Capture	muzzle	mission	开炮打击感对比工具在空测试场里的开发数据，流式地图上不跑
 autoturret/src/designate.cpp	Pilot	previewAt	moved	预瞄点，designate.cpp 的钩子移（经 EDF6AutoTurret_OriginShiftedV1）

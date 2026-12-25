@@ -41,10 +41,14 @@ constexpr std::size_t kHumanSets=0x1970,kHumanSetCount=0x1980,kSetStride=0x150,k
 constexpr std::size_t kHumanAimPitch=0x1230,kHumanAimYaw=0x1234;   // the look's target (npcai.cpp)
 constexpr int kGuns=4;
 constexpr float kAhead=30.0f,kApart=35.0f;   // m: the first vehicle off the player, each next one beyond the last
-constexpr float kFound=10.0f;                // m from its point a made vehicle is looked for
+constexpr float kClear=16.0f;                // m the vehicles there already stand off a made one's point
+constexpr float kFalling=0.05f;              // m a frame down: the range's own vehicles still drop onto the map
 constexpr float kStill=0.003f;               // m a frame: the hull at rest
+constexpr float kAimStill=2e-5f;             // rad a frame: the turret and the look at rest (0.07 deg/s)
+constexpr int kOthers=96;
 
 enum class Phase : unsigned char { idle,begin,find,ride,settle,before,fire,after,view,burst,finish };
+struct Other { const unsigned char* v=nullptr;float at[3]={};ULONGLONG seen=0; };   // `v` never read through
 struct Gun { unsigned char* weapon=nullptr; float calibre=0.0f; Ammo ammo; };
 struct Bench {
     Phase phase=Phase::idle;
@@ -58,8 +62,12 @@ struct Bench {
     bool origin=false;
     float at[3]={},ahead[3]={};    // the first vehicle's point and the line the others stand on
     int placed=0;
-    float spot[3]={},hull[3]={};   // this one's point; its hull's position last frame
+    float hull[3]={};              // its hull's position last frame
     int still=0;
+    float aim[4]={};int aimStill=0;
+    Other other[kOthers];          // the vehicles of the map, where each last was
+    ULONGLONG fell=0;              // GameFrame one of them last fell
+    const void* made=nullptr;
     bool side=false;               // the side view worked out for this vehicle
     float eye[3]={},look[3]={};
     bool held=false;               // the script camera is ours
@@ -437,6 +445,36 @@ int RowOf(const char* id) noexcept {
     for(int i=0;i<debugspawn::kEntryCount;++i)if(!std::strcmp(debugspawn::kEntries[i].id,id))return i;
     return -1;
 }
+// Every vehicle the game steps, by its input (GunPunchBenchInput).
+void See(const unsigned char* v) noexcept {
+    const float* const p=reinterpret_cast<const float*>(v+kPosition);
+    const ULONGLONG now=GameFrame();
+    Other* free=nullptr;
+    // A jet diving far off is no matter: the ground the bench uses is within 200 m of the player.
+    const auto* const h=PlayerHuman();
+    const float* const me=h ? reinterpret_cast<const float*>(h+kPosition) : p;
+    const bool near_=(p[0]-me[0])*(p[0]-me[0])+(p[2]-me[2])*(p[2]-me[2])<200.0f*200.0f;
+    for(Other& o:bench.other) {
+        if(o.v==v) {
+            if(near_ && o.at[1]-p[1]>kFalling)bench.fell=now;
+            std::memcpy(o.at,p,12);o.seen=now;
+            return;
+        }
+        if(!free && (!o.v || now-o.seen>120))free=&o;
+    }
+    if(!free)return;
+    free->v=v;std::memcpy(free->at,p,12);free->seen=now;
+    if(near_)bench.fell=now;   // a new one: a frame to tell whether it falls
+}
+bool Occupied(const float* p) noexcept {
+    const ULONGLONG now=GameFrame();
+    for(const Other& o:bench.other) {
+        if(!o.v || now-o.seen>120)continue;
+        const float dx=o.at[0]-p[0],dz=o.at[2]-p[2];
+        if(dx*dx+dz*dz<kClear*kClear)return true;
+    }
+    return false;
+}
 // The row asked for made on the line ahead of where the player first stood, on the ground there.
 bool Place(unsigned char* h) noexcept {
     const int row=RowOf(bench.cmd.row);
@@ -452,16 +490,22 @@ bool Place(unsigned char* h) noexcept {
     }
     const float out=kAhead+kApart*static_cast<float>(bench.placed);
     float p[3]={bench.at[0]+bench.ahead[0]*out,bench.at[1]+2.0f,bench.at[2]+bench.ahead[2]*out};
+    // One of the map's own vehicles there: beside the line, to one side and the other.
+    for(int i=1;Occupied(p) && i<=16;++i) {
+        const float side=10.0f*static_cast<float>((i+1)/2)*(i&1 ? 1.0f : -1.0f);
+        p[0]=bench.at[0]+bench.ahead[0]*out-bench.ahead[2]*side;p[2]=bench.at[2]+bench.ahead[2]*out+bench.ahead[0]*side;
+    }
+    if(Occupied(p)){Fail("no clear ground for the vehicle");return false;}
     const float over=GroundClearance(p);
     if(over==kNoGround){Fail("no ground at the vehicle's point");return false;}
     p[1]-=over;
     wchar_t note[160]={};
+    (void)TakePlacedVehicle(row);bench.made=nullptr;
     const int state=PlaceRow(row,p,note,_countof(note));
     if(state!=kDebugSpawnDone && state!=kDebugSpawnLoading) {
         Log("GUNPUNCH the row was not made (%d): %ls",state,note);
         Fail("the row was not made");return false;
     }
-    std::memcpy(bench.spot,p,12);
     ++bench.placed;
     bench.vehicle.Reset();bench.side=false;bench.row[0]=0;
     return true;
@@ -492,6 +536,26 @@ void BeginPictures(const char* name) noexcept {
     ReleaseSRWLockExclusive(&capLock);
 }
 
+// The look's target and the seat's own axes, radians; how many. False motion of either would read as the shot's.
+int Aim(const unsigned char* h,float* aim) noexcept {
+    aim[0]=At<float>(h,kHumanAimPitch);aim[1]=At<float>(h,kHumanAimYaw);aim[2]=aim[3]=0.0f;
+    int axes=2;
+    if(bench.cmd.verb!=Verb::foot) {
+        auto* const v=bench.vehicle.Obj();
+        const auto* const seat=edf::SeatAt(v,static_cast<unsigned>(bench.seat));
+        const unsigned char* const axis=seat+kSeatAim+kAimAxes;
+        aim[2]=At<float>(axis,kAxisAngle);aim[3]=At<float>(axis+kAxisStride,kAxisAngle);
+        axes=4;
+    }
+    return axes;
+}
+bool AimStill(const unsigned char* h) noexcept {
+    float aim[4];
+    Aim(h,aim);
+    bool still=true;
+    for(int k=0;k<4;++k){still=still && std::fabs(aim[k]-bench.aim[k])<kAimStill;bench.aim[k]=aim[k];}
+    return still;
+}
 // One frame of the running set: what the shot did to the barrel, the drawn camera and the aim.
 void LogFrame(const unsigned char* h) noexcept {
     LARGE_INTEGER t,f;
@@ -534,14 +598,10 @@ void LogFrame(const unsigned char* h) noexcept {
         hasDrawn=false;
     }
     if(LastViewProj(vp) && screenview::Ray(vp,0.0,0.0,eye,look))line.Row("sight",look,3);   // the ray the plugin's own aims start on
-    float aim[4]={At<float>(h,kHumanAimPitch),At<float>(h,kHumanAimYaw),0.0f,0.0f};
-    int axes=2;
-    if(bench.cmd.verb!=Verb::foot) {
-        auto* const v=bench.vehicle.Obj();
-        const auto* const seat=edf::SeatAt(v,static_cast<unsigned>(bench.seat));
-        const unsigned char* const axis=seat+kSeatAim+kAimAxes;
-        aim[2]=At<float>(axis,kAxisAngle);aim[3]=At<float>(axis+kAxisStride,kAxisAngle);
-        axes=4;
+    float aim[4];
+    const int axes=Aim(h,aim);
+    if(axes==4) {
+        const auto* const v=bench.vehicle.Obj();
         line.Row("hull",reinterpret_cast<const float*>(v+kMatrix),12);
         line.Row("at",reinterpret_cast<const float*>(v+kPosition),3);
     }
@@ -572,6 +632,10 @@ void Begin(unsigned char* h) noexcept {
     if(!bench.native){Fail("the stock ride is not the expected one");return;}
     if(!std::strcmp(bench.row,c.row) && objref::Alive(bench.vehicle)){bench.still=0;Go(Phase::settle);return;}
     ViewOff();
+    if(!bench.origin) {   // the range drops its own vehicles from the sky: none may land on the bench's
+        if(In()<120 || (GameFrame()-bench.fell<60 && In()<2400))return;
+        if(GameFrame()-bench.fell<60)Log("GUNPUNCH vehicles still fall after 40 s: the run goes on all the same");
+    }
     if(Place(h))Go(Phase::find);
 }
 
@@ -624,6 +688,7 @@ void Tick() noexcept {
         const float d=std::fabs(p[0]-bench.hull[0])+std::fabs(p[1]-bench.hull[1])+std::fabs(p[2]-bench.hull[2]);
         std::memcpy(bench.hull,p,12);
         bench.still=d<kStill ? bench.still+1 : 0;
+        if(bench.cmd.verb==Verb::burst)ViewOff();   // the turret turns back to the player's own look
         if(In()<60 || (bench.still<30 && In()<600))break;
         if(bench.still<30)Log("GUNPUNCH the hull still moves after 10 s (%.4f m a frame): the set runs all the same",static_cast<double>(d));
         if(bench.cmd.verb==Verb::burst){ViewOff();Go(Phase::view);break;}
@@ -642,7 +707,11 @@ void Tick() noexcept {
         break;
     }
     case Phase::view:
-        if(In()<45)break;   // the camera's own easing, the exposure's
+        // The camera's own easing, the exposure's; then the turret and the look at rest, or their way there reads as the shot's.
+        bench.aimStill=AimStill(h) ? bench.aimStill+1 : 0;
+        if(In()<45 || (bench.aimStill<30 && In()<900))break;
+        if(bench.aimStill<30)Log("GUNPUNCH the aim still moves after 15 s: the set runs all the same");
+        bench.aimStill=0;
         BeginSet(foot ? "FOOT" : bench.row);
         if(bench.cmd.verb==Verb::burst){Log("GUNPUNCH ready burst row=%s tag=%s",bench.row,bench.cmd.tag);Go(Phase::burst);break;}
         BeginPictures(foot ? "FOOT" : bench.row);
@@ -709,10 +778,10 @@ bool GunPunchBench(const char* args) noexcept {
 void GunPunchBenchInput(unsigned char* v) noexcept {
     if(!live.load(std::memory_order_relaxed) || bench.phase==Phase::idle)return;
     __try {
+        See(v);
         if(bench.phase==Phase::find && !bench.vehicle && !v[kDead]) {
-            const float* const p=reinterpret_cast<const float*>(v+kPosition);
-            const float dx=p[0]-bench.spot[0],dz=p[2]-bench.spot[2];
-            if(dx*dx+dz*dz<kFound*kFound)bench.vehicle=ObjRef::Of(v);
+            if(!bench.made)bench.made=TakePlacedVehicle(RowOf(bench.cmd.row));
+            if(bench.made==v)bench.vehicle=ObjRef::Of(v);
             return;
         }
         if(bench.cmd.verb!=Verb::shot || !bench.vehicle.Is(v) || bench.seat<0)return;

@@ -34,7 +34,8 @@ PICTURES = 2 + 13                 # gunpunch_bench_logic.h: kBeforeCount and kAf
 # working effect from none.
 WHITE_HOT = 235                   # 「前 2～3 帧白热」: the fire's peak within three frames
 FLAME_LAST = 22                   # frames: fire still in the picture after this is the "too much flame" complaint
-BARREL_MIN = 8.0                  # mm a sample's barrel must run back more than with the switch off
+BARREL_MIN = 5.0                  # mm a sample's barrel must run back more than with the switch off (the BMPT's twin
+                                  # barrels run a fixed 120 mm without it, 127 by the calibre)
 BARREL_BACK = 0.2                 # of its run left at frame 90 at most
 SHAKE_MIN = 0.02                  # degrees the shake must add over the same burst with the switch off
 SETTLE_MAX = 1000.0               # ms after the last round
@@ -70,9 +71,11 @@ def change(before: list[np.ndarray], after: np.ndarray) -> tuple[np.ndarray, np.
 
 
 def fire(before: list[np.ndarray], after: np.ndarray) -> float:
-    """The part of the picture that is fire: bright, and far brighter than before."""
+    """The part of the picture that is fire: far brighter than before, and white-hot or orange (sunlit dust and smoke
+    are as bright, but grey or tan)."""
     base, luma = before[-1] @ LUMA, after @ LUMA
-    return float(((luma > 190) & (luma - base > 50)).mean())
+    hot = (luma > 245) | ((after[..., 0] - after[..., 2] > 110) & (after[..., 0] > 200))
+    return float((hot & (luma - base > 50)).mean())
 
 
 def bend(before: np.ndarray, after: np.ndarray, block: int = 32, reach: int = 8) -> tuple[float, int]:

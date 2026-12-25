@@ -218,6 +218,9 @@ enum class RowState : std::uint8_t {
 bool RangePlaceOn() noexcept;
 debugspawn::RowState SpawnRowState(int row) noexcept;
 int PlaceRow(int row,const float* ground,wchar_t* note,std::size_t size) noexcept;
+// The vehicle the last making made if it was `row`'s (else null), once: compared as an address, not to be read through
+// (gunpunch_bench.cpp). Game thread.
+const void* TakePlacedVehicle(int row) noexcept;
 // edf5campaign.cpp: the current mode is the test range pack's (its content id TestRangeContent, as the game's own
 // GetContentID reads it). Any thread; false when there is none to read.
 bool TestRangeMode() noexcept;
