@@ -1,4 +1,5 @@
 #include "gpufx_gpu.h"
+#include "../mech_worm.h"
 #include "gpufx_compute.h"
 
 #ifndef NOMINMAX
@@ -282,6 +283,30 @@ struct BurnVertex {
     float cameraZ : TEXCOORD1;
     nointerpolation uint sampled : TEXCOORD2;
 };
+)hlsl"
+R"hlsl(
+cbuffer WormObject : register(b5) { row_major float4x4 WormTransform; };
+struct WormVertex { float4 clip:SV_Position; float3 n:NORMAL; float3 eye:TEXCOORD0; nointerpolation uint mat:TEXCOORD1; };
+WormVertex WormVs(float3 v:POSITION,float3 n:NORMAL,float mat:COLOR){
+    WormVertex o;
+    o.eye=mul(float4(mul(float4(v,1),WormTransform).xyz,1),View).xyz;
+    o.clip=mul(float4(o.eye,1),Proj);
+    o.n=mul(float4(mul(float4(n,0),WormTransform).xyz,0),View).xyz;
+    o.mat=WormTransform[3].w>1.5?7u:uint(mat);
+    return o;
+}
+float4 WormPs(WormVertex i):SV_Target0 {
+    float3 n=normalize(i.n),v=-normalize(i.eye);
+    float3 albedo=i.mat==0?float3(.55,.59,.66):i.mat==1?float3(.048,.052,.068):
+      i.mat==2?float3(.84,.41,.09):i.mat==3?float3(.48,.51,.55):i.mat==4?float3(.34,.15,.045):float3(.018,.019,.027);
+    float spec=pow(saturate(dot(n,normalize(SunView.xyz+v))),44.0);
+    float rim=pow(1.0-saturate(dot(n,v)),3.0);
+    float3 c=albedo*(.16+Ambient.rgb+SunColor.rgb*(.18+.72*saturate(dot(n,SunView.xyz))))+SunColor.rgb*spec*.65+rim*.14;
+    if(i.mat>=6)c=i.mat==7?float3(10,1.2,.1):float3(5,.065,.02);
+    return float4(c*max(.33,SunColor.w),1);
+}
+)hlsl"
+R"hlsl(
 BurnVertex BurnVs(float4 v : POSITION) {
     BurnVertex o;
     float4 eye=mul(float4(v.xyz,1.0),View);
@@ -1460,6 +1485,7 @@ struct Renderer::Impl final {
     ComPtr<ID3D11InputLayout> burnLayout;
     ComPtr<ID3D11Buffer> movingSoil;
 
+#include "mech_worm_gpu.inc"
     void DrawScars(ID3D11DeviceContext* ctx,const scars::Visible& patches) {
         if(!burnTried) {
             burnTried=true;
@@ -1753,11 +1779,11 @@ struct Renderer::Impl final {
 
     bool PrepareDepth(const D3D11_TEXTURE2D_DESC& desc,DXGI_FORMAT viewFormat) noexcept {
         if(depthCopy && depthDesc.Width==desc.Width && depthDesc.Height==desc.Height && depthViewFormat==viewFormat)return true;
-        depthCopy.Reset();depthView.Reset();
+        wormDS.Reset();depthCopy.Reset();depthView.Reset();
         DXGI_FORMAT resource=DXGI_FORMAT_UNKNOWN,shader=DXGI_FORMAT_UNKNOWN;
         if(!DepthFormats(viewFormat,resource,shader))return false;
         D3D11_TEXTURE2D_DESC d{};d.Width=desc.Width;d.Height=desc.Height;d.MipLevels=d.ArraySize=1;d.Format=resource;
-        d.SampleDesc.Count=1;d.Usage=D3D11_USAGE_DEFAULT;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        d.SampleDesc.Count=1;d.Usage=D3D11_USAGE_DEFAULT;d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_DEPTH_STENCIL;
         D3D11_SHADER_RESOURCE_VIEW_DESC v{};v.Format=shader;v.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;v.Texture2D.MipLevels=1;
         if(FAILED(device->CreateTexture2D(&d,nullptr,&depthCopy)) ||
            FAILED(device->CreateShaderResourceView(depthCopy.Get(),&v,&depthView))) {depthCopy.Reset();depthView.Reset();return false;}
@@ -2147,6 +2173,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
         context->PSSetConstantBuffers(0,2,cbs);
         ID3D11ShaderResourceView* pv=s.particleView.Get();
         context->VSSetShaderResources(0,1,&pv);
+        if(worm::Active())s.DrawWorm(context,target,st.reversed);
         ID3D11ShaderResourceView* dv=s.depthView.Get();
         context->PSSetShaderResources(2,1,&dv);
         if(view.scars && !view.scars->empty())s.DrawScars(context,*view.scars);

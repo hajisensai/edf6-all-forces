@@ -5,6 +5,7 @@
 //  - Rear Airfield CSAR rescue helicopter (HeliFerry out & back) + Forward FARP shuttle transfer.
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "combined_arms.h"
+#include "mech_worm.h"
 #include "steel_tide_support.h"
 #include "../native/landship_layout.h"
 #include "strikes.h"
@@ -571,6 +572,7 @@ bool InstallCombinedArms() noexcept {
 }
 
 void ResetCombinedArms() noexcept {
+    worm::Reset();
     fleetescort::enabled=false;
     for(auto& h:fleetescort::hulls)h={};
     active = false;
@@ -736,6 +738,8 @@ void CombinedArmsTick() noexcept {
         const float* pos = (veh && Readable(veh, kPosition + 12))
                                ? reinterpret_cast<const float*>(veh + kPosition)
                                : reinterpret_cast<const float*>(human + kPosition);
+        if (!snap.online) worm::Tick(human, pos, onFoot, alive);
+        else if (worm::Active()) worm::Reset();
         snap.alive = alive;
         snap.onFoot = onFoot;
         std::memcpy(snap.playerPos, pos, 12);
