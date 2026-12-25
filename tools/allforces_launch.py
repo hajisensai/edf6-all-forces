@@ -50,9 +50,7 @@ def edf6_running() -> bool:
     """True when EDF6.exe is currently running on Windows."""
     if os.name != 'nt':
         return False
-    # Not tasklist: it asks WMI, and when that hangs its timeout read as "not running" (Mods swapped under a running game).
-    import gamelaunch
-    return bool(gamelaunch.pids_of('EDF6.exe', gamelaunch.processes()))
+    return modfiles.game_running()
 
 
 def is_mounted(game: str) -> bool:

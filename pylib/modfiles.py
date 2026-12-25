@@ -12,15 +12,15 @@ import os
 import time
 from typing import BinaryIO
 
+from processes import pids_of, processes
+
 AF_DIR = 'Mods-AllForces'
 PROCESS = 'EDF6.exe'
 STEAM_APP = 2291060
 
 
 def game_running(process: str = PROCESS) -> bool:
-    # The system's own process snapshot: tasklist asks WMI, and when that hangs its failure read as "not running".
-    import gamelaunch
-    return bool(gamelaunch.pids_of(process, gamelaunch.processes()))
+    return bool(pids_of(process, processes()))
 
 
 def steam_running_app() -> int:
