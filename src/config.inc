@@ -513,6 +513,9 @@
     float vehicleReloadVolume=1.0f;
     float vehicleGunVolume=1.0f;    // ...the main guns' reports
     float vehicleMgVolume=1.0f;     // ...the machine guns', autocannons' and flak's (their bursts, rounds and cases)
+    float gunShake=1.0f;            // gun_shake.cpp: the player's own vehicle's guns shake its camera by calibre, 0 none..2
+    bool gunBarrelRecoil=true;      // barrel_recoil.cpp: each shot runs its barrel back by calibre
+    bool gunPunchFx=true;           // gpufx: the muzzle's fireball, sparks and blast refraction by calibre (gun_punch.h)
     float vehicleMissileVolume=1.0f; // ...the missiles' and rockets' launches
     float explosionVolume=1.0f;     // the rounds' explosions as War Thunder layers them (blastsound.cpp), times the game's; 0: the stock ones
     float flybyVolume=1.0f;         // the rounds going by and coming down (their whiz, crack, incoming whistle; blastsound.cpp); 0: none
@@ -1143,6 +1146,9 @@
     n.vehicleReloadVolume=ReadFloat(L"VehicleReloadVolume",n.vehicleReloadVolume);
     n.vehicleGunVolume=ReadFloat(L"VehicleGunVolume",n.vehicleGunVolume);
     n.vehicleMgVolume=ReadFloat(L"VehicleMgVolume",n.vehicleMgVolume);
+    n.gunShake=ReadFloat(L"GunShake",n.gunShake);
+    n.gunBarrelRecoil=ReadBool(L"GunBarrelRecoil",n.gunBarrelRecoil);
+    n.gunPunchFx=ReadBool(L"GunPunchFx",n.gunPunchFx);
     n.vehicleMissileVolume=ReadFloat(L"VehicleMissileVolume",n.vehicleMissileVolume);
     n.explosionVolume=ReadFloat(L"ExplosionVolume",n.explosionVolume);
     n.flybyVolume=ReadFloat(L"FlybyVolume",n.flybyVolume);
@@ -1575,6 +1581,7 @@
     Fix("VehicleReloadVolume",n.vehicleReloadVolume,0.0f,4.0f);
     Fix("VehicleGunVolume",n.vehicleGunVolume,0.0f,4.0f);
     Fix("VehicleMgVolume",n.vehicleMgVolume,0.0f,4.0f);
+    Fix("GunShake",n.gunShake,0.0f,2.0f);
     Fix("VehicleMissileVolume",n.vehicleMissileVolume,0.0f,4.0f);
     Fix("ExplosionVolume",n.explosionVolume,0.0f,4.0f);
     Fix("FlybyVolume",n.flybyVolume,0.0f,4.0f);
