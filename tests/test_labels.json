@@ -5212,6 +5212,14 @@
    ],
    "scripts": []
   },
+  "gpufx_shot": {
+   "labels": [
+    "plugin-hud",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
   "gpufx_sim": {
    "labels": [
     "plugin-hud",

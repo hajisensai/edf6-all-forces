@@ -3421,6 +3421,13 @@ target_compile_options(autocannon_sound_test PRIVATE /W4 /WX /utf-8 /permissive-
 add_dependencies(offline_checks autocannon_sound_test)
 add_test(NAME autocannon_sound COMMAND autocannon_sound_test)
 set_tests_properties(autocannon_sound PROPERTIES TIMEOUT 60)
+# The sample guns' muzzle fire and blast bend (gpufx_shot.h): counts, sizes and lives by calibre, the rings' ages, the heat's ceiling.
+add_executable(gpufx_shot_test EXCLUDE_FROM_ALL tests/gpufx_shot_test.cpp)
+target_include_directories(gpufx_shot_test PRIVATE src)
+target_compile_options(gpufx_shot_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks gpufx_shot_test)
+add_test(NAME gpufx_shot COMMAND gpufx_shot_test)
+set_tests_properties(gpufx_shot PROPERTIES TIMEOUT 60)
 add_executable(gpufx_gpusim_test EXCLUDE_FROM_ALL tests/gpufx_gpusim_test.cpp)
 target_include_directories(gpufx_gpusim_test PRIVATE src)
 target_compile_options(gpufx_gpusim_test PRIVATE /W4 /WX /utf-8 /permissive-)
