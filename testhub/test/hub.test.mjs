@@ -11,6 +11,7 @@ import worker, { REPORT_STATUSES } from '../src/worker.js';
 function r2() {
   const objects = new Map();
   const uploads = new Map();
+  const uploaded = new Map();   // key -> Date, for list(); a test ages an object by setting it
   let next = 0;
   const handle = (key, uploadId) => ({
     uploadId,
@@ -32,16 +33,18 @@ function r2() {
       for (const c of chunks) { all.set(c, at); at += c.length; }
       uploads.delete(uploadId);
       objects.set(key, all);
+      uploaded.set(key, new Date());
       return { key, size: all.length };
     },
     async abort() { uploads.delete(uploadId); },
   });
   return {
-    objects, uploads,
+    objects, uploads, uploaded,
     async put(key, data, options = {}) {
       const bytes = new Uint8Array(data instanceof ArrayBuffer ? data : await new Response(data).arrayBuffer());
       if (options.onlyIf?.get('If-None-Match') === '*' && objects.has(key)) return null;
       objects.set(key, bytes);
+      uploaded.set(key, new Date());
       return { key, size: bytes.length };
     },
     async head(key) {
@@ -55,7 +58,12 @@ function r2() {
       const body = r ? v.slice(r.offset, r.offset + r.length) : v;
       return { body, size: v.length, httpMetadata: {}, httpEtag: `"etag-${key}-${v.length}"` };
     },
-    async delete(key) { objects.delete(key); },
+    async delete(keys) { for (const k of [].concat(keys)) objects.delete(k); },
+    async list({ prefix = '', cursor } = {}) {   // two keys a page: callers must follow the cursor
+      const keys = [...objects.keys()].filter((k) => k.startsWith(prefix) && (!cursor || k > cursor)).sort();
+      const page = keys.slice(0, 2);
+      return { objects: page.map((key) => ({ key, uploaded: uploaded.get(key) })), truncated: keys.length > 2, cursor: page.at(-1) };
+    },
     async createMultipartUpload(key) {
       const id = 'u' + (++next);
       uploads.set(id, { key, parts: new Map() });
@@ -508,4 +516,36 @@ test('build receipt survives failed retention, metadata errors still fail and th
   assert.equal((await put('last')).status, 200);
   assert.equal(e.DB.raw.prepare('SELECT name FROM builds').get().name, 'last.zip');
   assert.equal(e.FILES.objects.has('builds/first.zip'), false);
+});
+
+test('retention keeps the newest builds of each channel, and never empties one', async () => {
+  const put = async (e, name, channel) => assert.equal((await call(e, `/api/build?name=${name}.zip&version=v&channel=${channel}`, {
+    method: 'PUT', raw: new Uint8Array([1]),
+  })).status, 200);
+  const kept = (e) => [...e.FILES.objects.keys()].sort();
+  for (const [keep, nightlies] of [['2', ['n4', 'n5']], ['-1', ['n5']], [undefined, ['n3', 'n4', 'n5']]]) {
+    const e = env();
+    e.KEEP_BUILDS = keep;
+    await put(e, 'fix', 'test');
+    for (const n of ['n1', 'n2', 'n3', 'n4', 'n5']) await put(e, n, 'nightly');
+    const want = ['fix', ...nightlies].map((n) => `builds/${n}.zip`);
+    assert.deepEqual(kept(e), want, `KEEP_BUILDS=${keep}`);
+    assert.deepEqual(e.DB.raw.prepare('SELECT name FROM builds ORDER BY name').all().map((r) => 'builds/' + r.name), want);
+    assert.equal((await (await call(e, '/api/latest?channel=test')).json()).name, 'fix.zip');
+  }
+});
+
+test('retention sweeps day-old leftovers of failed publishes, and touches nothing else', async () => {
+  const e = env();
+  const old = new Date(Date.now() - 25 * 3600 * 1000);
+  const publish = (name) => call(e, `/api/build?name=${name}&version=v`, { method: 'PUT', raw: new Uint8Array([1]) });
+  await publish('live.zip');
+  e.FILES.uploaded.set('builds/live.zip', old);
+  const aged = ['builds/lost1.zip', 'builds/lost2.zip', 'builds/lost3.zip', 'build-uploads/t/x.zip'];
+  const others = ['prebuilt/blob/a', 'ci/release-models/a.zip', 'share/models/v1/0/part-000', 'reports/1/log.zip'];
+  for (const key of [...aged, ...others]) { await e.FILES.put(key, new Uint8Array([1]).buffer); e.FILES.uploaded.set(key, old); }
+  const fresh = ['builds/publishing.zip', 'build-uploads/u/y.zip'];
+  for (const key of fresh) await e.FILES.put(key, new Uint8Array([1]).buffer);
+  assert.equal((await publish('next.zip')).status, 200);
+  assert.deepEqual([...e.FILES.objects.keys()].sort(), ['builds/live.zip', 'builds/next.zip', ...others, ...fresh].sort());
 });

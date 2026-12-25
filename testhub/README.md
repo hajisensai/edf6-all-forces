@@ -162,7 +162,9 @@ node node_modules/wrangler/bin/wrangler.js deploy --config wrangler.toml
 关卡策划上线：执行 schema → 部署 → `python tools/make_level_list.py`（只在游戏更新、关卡列表变了时）→
 `python tools/make_mission_digest.py` → `EDF6_TESTHUB_AUTH=dev:… python tools/testhub.py digests` → 给 `ACCOUNTS` 里的人加组名。
 
-限制：单次上传（附件合计）≤ 95 MB（Workers 请求上限 100 MB）；R2 只保留最近 15 个测试版（`KEEP_BUILDS`）。
+限制：单次上传（附件合计）≤ 95 MB（Workers 请求上限 100 MB）；R2 里每个频道（`nightly` / `test`）各保留最近 3 个测试版（`KEEP_BUILDS`，至少 1）。
+每次发布测试版后自动清理：删掉超出份数的旧包，以及超过一天、没有登记的 `builds/` 对象和中断上传留在 `build-uploads/` 的临时对象。
+只动这两个前缀；`share/`、`ci/`、`prebuilt/`、反馈附件不在内。更早的 CI 构建在 GitHub Actions 的 artifact 里（未过期时）。
 测试版超过 95 MB（2026-10-10 起安装包约 113 MB，CI 镜像一直 413）时 `testhub.py publish` 自动改走分块：
 `POST /api/build/start` → 每块 32 MB 一次 `PUT /api/build/part` → `POST /api/build/finish`（带各块 etag、总大小和上传方算的整包 SHA-256，
 大小对不上就丢弃）；中途失败调 `/api/build/abort`。整包 SHA-256 由上传方计算（Worker 的 CPU 预算算不完 100 MB+），安装器下载后按它校验。
