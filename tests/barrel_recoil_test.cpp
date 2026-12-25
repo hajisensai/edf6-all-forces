@@ -14,6 +14,7 @@ unsigned pairs[4]={1,1,2,2};
 const wchar_t* files[4]{};   // null: not a sample gun
 unsigned char aim[0x110]{},leaf[2][0x110]{};bool leaves=false,aimIsBone=false;
 float leafBind[2][16]={{1,0,0,0,0,1,0,0,0,0,1,0,.13f,0,2.9f,1},{1,0,0,0,0,1,0,0,0,0,1,0,-.13f,0,2.9f,1}};
+unsigned char base[0x10]{};
 int fails=0,checks=0;
 void Check(bool ok,const char* what){++checks;if(!ok){++fails;std::printf("FAIL: %s\n",what);}}
 // The slides' locals as the CAS leaves them each frame: the bind (barrel along +z, at the slide's pivot).
@@ -26,7 +27,7 @@ void Reset(){
     edf::Put<void*>(vehicle,crew::kSelfCtrl,vehicle+0x2F00);edf::Put<int>(vehicle+0x2F00,8,1);
     for(int i=0;i<4;++i) {
         edf::Put<void*>(holders+i*0x48,crew::kHolderWeapon,weapon[i]);
-        std::memset(weapon[i],0,sizeof weapon[i]);edf::Put<int>(weapon[i],crew::kWeaponAmmo,425);
+        std::memset(weapon[i],0,sizeof weapon[i]);edf::Put<void*>(weapon[i],crew::punch::kOwner,vehicle);edf::Put<int>(weapon[i],crew::kWeaponAmmo,425);
         // HE L / HE R / APDS L / APDS R: each its side's slide (vehicle_weapon_setting), one muzzle.
         edf::Put<void*>(weapon[i],edf::kMuzzles,muzzles[i]);edf::Put<std::uint64_t>(weapon[i],edf::kMuzzleCount,1);
         edf::Put<void*>(muzzles[i],0,bones[i%2]);
@@ -57,7 +58,7 @@ bool BoneBind506(const unsigned char*,const unsigned char* r,float* bind) noexce
     for(int i=0;i<2;++i)if(r==fixture::leaf[i]){std::memcpy(bind,fixture::leafBind[i],64);return true;}
     return false;
 }
-unsigned char* image=nullptr;
+unsigned char* image=fixture::base;
 void Log(const char*,...) noexcept{}
 }  // namespace crew
 
@@ -106,12 +107,24 @@ void Samples(){
         Check(Z(0)==kBind[0][14],"the bone the muzzles hang on does not move: the feed, the cradle and the rounds' start stay");
         for(int i=0;i<5;++i)Frame();
     }
+    Fire(0);Frame();Check(leafZ(0)<2.8f,"back by the shot");
+    vehicle[crew::kDead]=1;Frame();Check(leafZ(0)==2.9f && leafZ(1)==2.9f,"dead in the middle of a kick: back in battery");
+    vehicle[crew::kDead]=0;for(int i=0;i<10;++i)Frame();
+    Fire(0);Frame();config.gunBarrelRecoil=false;Frame();Check(leafZ(0)==2.9f,"the setting off in the middle of a kick: back in battery");
+    config.gunBarrelRecoil=true;for(int i=0;i<10;++i)Frame();
     Fire(1);Frame();Check(leafZ(0)==2.9f && leafZ(1)<2.8f,"the right round alone: the right barrel, by the muzzle's side");
     Model(false);Reset();Model(false);Frame();Fire(0);Fire(1);Frame();
     Check(Z(0)==kBind[0][14],"two barrels on one bone and no leaves: the whole mass is not run back");
     for(int i=0;i<4;++i)edf::Put<float>(muzzles[i],edf::kMuzzleLocal+48,0);
     // The Blacker: one barrel, its CAS 'fire' 17 cm back and out over 80 frames.
+    // The same gun on another vehicle (the 4.1 V301, a custom one): no sample.
     Reset();Model(false);Guns(L"V_505TANK_CANNON01.SGO",nullptr,3,120);for(int i=0;i<30;++i)Frame();
+    Fire(0);Frame();Check(Z(0)==kBind[0][14],"the Blacker's gun on another vehicle keeps its own animation");
+    const auto blacker=[&](bool onAim){
+        Reset();Model(false,onAim);Guns(L"V_505TANK_CANNON01.SGO",nullptr,3,120);
+        edf::Put<const void*>(vehicle,0,crew::image+crew::punch::kVt505);
+    };
+    blacker(false);for(int i=0;i<30;++i)Frame();
     const auto native=[](int f){return f<0 ? 0.0f : 0.17f*std::exp(-static_cast<float>(f)/22.0f)*(f<80 ? 1.0f : 0.0f);};
     float deepest=0,previous=0;int reach=0;
     for(int round=0;round<3;++round)for(int f=0;f<120;++f){
@@ -125,7 +138,8 @@ void Samples(){
         previous=back;
     }
     Check(deepest>0.38f && reach<=3,"the shell's run back");
-    Reset();Model(false,true);Frame();Fire(0);Frame();
+    blacker(true);Frame();Fire(0);Frame();
+    Check(crew::CalibreOfWeapon(weapon[0])>0.0f,"...a sample gun all the same");
     Check(Z(0)==kBind[0][14],"a muzzle on the pitching bone: the gun is not dragged back by it");
     Reset();Model(false);files[0]=L"EDF6VC_DRILL_BIT.SGO";Frame();Fire(0);Frame();
     Check(Z(0)==kBind[0][14],"the same class with another gun (the drill tank): untouched");

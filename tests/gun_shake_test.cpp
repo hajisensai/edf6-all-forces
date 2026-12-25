@@ -24,6 +24,7 @@ void Reset() {
         edf::Put<void*>(human[i],0x1548,vehicle[i]);
         edf::Put<void*>(vehicle[i],crew::kHolders,holders[i]);edf::Put<std::uint64_t>(vehicle[i],crew::kHolderCount,1);
         edf::Put<void*>(holders[i],crew::kHolderWeapon,weapon[i]);
+        edf::Put<const void*>(vehicle[i],0,crew::image+crew::punch::kVt505);edf::Put<void*>(weapon[i],crew::punch::kOwner,vehicle[i]);
         edf::Put<float>(weapon[i],crew::kWeaponSpeed,i ? 17.5f : 3.0f);
         edf::Put<const void*>(camera[i],0,crew::image+0x1768C10);edf::Put<void*>(camera[i],0x360,human[i]);
         edf::Put<float>(camera[i],0x24,3.14159265f/4);std::memcpy(camera[i]+0x220,world,64);

@@ -15,6 +15,7 @@ int main() {
     using namespace crew::punch;
     Check(Sample(L"EDF6VC_GDF005_L.SGO") && Sample(L"edf6vc_bmpt_ap_l.sgo") && Sample(L"EDF6VC_BMPT_R.SGO") && Sample(L"V_505TANK_CANNON01.SGO"),
           "the samples' guns, whatever the case");
+    Check(BlackerGun(L"V_505TANK_DLC_CANNON01.SGO") && BlackerGun(L"v_505_tank_ai_cannon01.sgo") && !BlackerGun(L"EDF6VC_GDF005_L.SGO"),"every Blacker gun");
     Check(!Sample(L"") && !Sample(L"EDF6VC_BMPT") && !Sample(L"V_403TANK_CANNON.SGO") && !Sample(L"EDF6VC_BMPT_ATAKA.SGO"),
           "no other weapon, the BMPT's missiles neither");
     Check(CalibreOf(L"V_403TANK_CANNON.SGO",20.0f)==0.0f,"no calibre outside the samples");

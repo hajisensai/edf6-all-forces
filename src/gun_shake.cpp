@@ -8,7 +8,7 @@
 #include "memory.h"
 #include "firstperson.h"
 #include "frame_rate_view.h"
-#include "gun_punch.h"
+#include "gun_punch_weapon.h"
 #include "gun_shake.h"
 #include "heli.h"
 #include "map.h"
@@ -96,7 +96,7 @@ void GunShakeShot(const unsigned char* weapon) noexcept {
         std::size_t length=0;
         const wchar_t* const file=WeaponFile(weapon,&length);
         if(!file)return;
-        const float mm=punch::CalibreOf({file,length},At<float>(weapon,kWeaponSpeed));
+        const float mm=punch::CalibreOn(weapon,{file,length},At<float>(weapon,kWeaponSpeed));
         if(!(mm>0.0f))return;
         unsigned char* humans[kPlayers]{};
         const int n=LocalPlayers(humans,kPlayers);
@@ -104,7 +104,8 @@ void GunShakeShot(const unsigned char* weapon) noexcept {
         for(int i=0;i<n;++i) {
             const unsigned char* const human=humans[i];
             if(!Readable(human,ride_native::kHumanRidingCtrl+8))continue;
-            // Any seat: the vehicle the player rides. On foot nothing (docs/feature-gun-punch.md: the player's own vehicle).
+            // Any seat: the vehicle the player rides, its own guns in full, a friend's big gun beside it a little (FriendGain).
+            // On foot nothing (docs/feature-gun-punch.md).
             const auto vehicle=At<const unsigned char*>(human,ride_native::kHumanRiding);
             if(!vehicle)continue;
             float gain=1.0f;

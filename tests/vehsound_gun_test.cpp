@@ -186,7 +186,10 @@ int main(){
 
     // The sample guns (gun_punch.h). The Blacker's APFSDS version, a rail round to the game: the 120 mm's layers.
     file=L"V_505TANK_CANNON01S.SGO";speed=18.0f;
-    Reset(100.0f);Step();Fire(weapon[0]);Run(181);
+    Reset(100.0f);Step();
+    Check(crew::vehicles[0].gun[0].bore==vmix::Bore::rail,"the same gun on another vehicle: as it was");
+    static const void* blacker=crew::image+crew::punch::kVt505;
+    Reset(100.0f);edf::Put<void*>(weapon[0],crew::punch::kOwner,&blacker);Step();Fire(weapon[0]);Run(181);
     Check(crew::vehicles[0].gun[0].bore==vmix::Bore::tank && Note("122mm_d25t_ai")>0 && Note("report_rail")==0,
           "the Blacker's 01S: a powder gun's report, not a rail gun's");
     // The GDF-005: two barrels every 6 frames, its shells the game's grenades.

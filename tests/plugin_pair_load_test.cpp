@@ -49,6 +49,7 @@ const char* const kCrewExports[]={
     "EDF6VehicleCrew_StreamWorldV1",                                            // src/streamworld.cpp: the autopilot's stream probe
     "EDF6VehicleCrew_StreamWorldObjectsV1",                                     // src/streamworld_objects.cpp: probe swobj
     "EDF6VehicleCrew_StreamWorldPropsV1",                                       // src/streamworld_props.cpp: probe swprops
+    "EDF6VehicleCrew_GunPunchBenchV1",                                          // src/gunpunch_bench.cpp: probe gunpunch
     "EDF6VehicleCrew_StreamWorldShiftV1","EDF6VehicleCrew_ProbeGunnersOffV1",   // src/streamworld_shift.cpp: probe swshift
 };
 const char* const kTurretExports[]={

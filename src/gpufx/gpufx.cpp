@@ -25,7 +25,7 @@
 #include "gpufx_sim.h"
 #include "gpufx_world.h"
 #include "../firstperson.h"
-#include "../gun_punch.h"
+#include "../gun_punch_weapon.h"
 #include "../heli.h"
 #include "../edf_layout.h"
 #include "../config.h"
@@ -1487,7 +1487,7 @@ bool RoundEvent(const unsigned char* weapon,ShotEvent& e) noexcept {
     if(vehicle && optPunch.load(std::memory_order_relaxed)) {
         std::size_t length=0;
         const wchar_t* const file=WeaponFile(weapon,&length);
-        e.calibre=file ? punch::CalibreOf({file,length},model.speed) : 0.0f;
+        e.calibre=file ? punch::CalibreOn(weapon,{file,length},model.speed) : 0.0f;
         if(e.calibre>0.0f) {
             e.launch=false;e.blast=(std::max)(e.blast,kCannonBlast);
             e.cycle=static_cast<float>((std::max)(At<std::int32_t>(weapon,kWeaponInterval),0))/60.0f;

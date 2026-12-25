@@ -64,7 +64,7 @@
 #include "surround.h"
 #include "sound_event.h"
 #include "autocannon_burst.h"
-#include "gun_punch.h"
+#include "gun_punch_weapon.h"
 #include "stores.h"
 #include "memory.h"
 #include "vecmath.h"
@@ -596,7 +596,7 @@ float SampleCalibre(const unsigned char* w) noexcept {
     std::size_t length=0;
     const wchar_t* const file=WeaponFile(w,&length);
     RoundModel m{};
-    return file && ReadRound(w,&m) ? punch::CalibreOf(std::wstring_view(file,length),m.speed) : 0.0f;
+    return file && ReadRound(w,&m) ? punch::CalibreOn(w,std::wstring_view(file,length),m.speed) : 0.0f;
 }
 Gun* GunFor(unsigned char* v,Vehicle& s,const unsigned char* w) noexcept {
     for(int i=0;i<s.guns;++i)if(s.gun[i].w==w)return &s.gun[i];
@@ -735,6 +735,7 @@ void GunStep(unsigned char* v,Vehicle& s,float frames) noexcept {
             g->ammo=ammo;g->shots=sent;g->wait=wait;
             float at[3],dir[3];
             if(!edf::MeanMuzzle(w,64,at,dir))std::memcpy(at,v+kPosition,12);
+            if(vol<=0.0f && g->calibre>0.0f)s.burst={};   // no echo owed for what was not heard
             if(vol<=0.0f){CloseLoop(g->burst);CloseLoop(g->brass);g->firing=false;continue;}
             const bool layered=g->calibre>0.0f && pf.fire==vmix::Fire::round;   // a sample autocannon: AutocannonStep
             if(layered)autocannons.Add(*g,at,shot);

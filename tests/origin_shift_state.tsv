@@ -1113,3 +1113,5 @@ autoturret/src/turret.h	Enemy	pos	frame	世界锁定点快照，每帧在载具�
 autoturret/src/turret.h	Enemy	origin	frame	世界锁定点快照，每帧在载具输入阶段重取
 autoturret/src/turret.h	Track	last	moved	目标上一帧位置，autoturret/src/plugin.cpp 的钩子移（tracks[].last）
 autoturret/src/turret.h	Track	vel	vector	目标速度
+src/gunpunch_bench.cpp	-	drawn	mission	开炮打击感对比工具在空测试场里的开发数据，流式地图上不跑
+src/vehsound.cpp	Autocannons	mean,firing	frame	GunStep 的局部变量，一帧内累加炮口位置并用完

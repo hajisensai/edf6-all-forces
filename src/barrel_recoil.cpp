@@ -11,7 +11,7 @@
 #include "transport.h"
 #include "barrel_recoil.h"
 #include "body506.h"
-#include "gun_punch.h"
+#include "gun_punch_weapon.h"
 #include "layout.h"
 #include "memory.h"
 #include "plugin_log.h"
@@ -38,6 +38,7 @@ struct Barrel { recoil::Counters prior{};std::uint64_t shotFrame=0;bool shot=fal
 struct Vehicle {
     ObjRef ref{};ULONGLONG seen=0;std::uint64_t frame=0;Barrel barrel[kBarrels]{};recoil::Bone bone[kBones]{};
     const void* bones=nullptr;unsigned char* aim[kAims]{};unsigned char* leaf[2]{};float bind[2][16]{};bool leaves=false;
+    bool out=false;   // a leaf stands back of its bind
 };
 Vehicle vehicles[kVehicles]{};
 
@@ -51,7 +52,7 @@ float CalibreOfWeapon(const unsigned char* weapon) noexcept {
     if(!Cfg().gunBarrelRecoil || !Readable(weapon,kWeaponReceived+4))return 0.0f;
     std::size_t n=0;
     const wchar_t* const file=WeaponFile(weapon,&n);
-    return file ? punch::CalibreOf({file,n},At<float>(weapon,kWeaponSpeed)) : 0.0f;
+    return file ? punch::CalibreOn(weapon,{file,n},At<float>(weapon,kWeaponSpeed)) : 0.0f;
 }
 void Skeleton(const unsigned char* v,Vehicle& x) noexcept {
     const unsigned char* const inst=v+kModelInst506;
@@ -87,6 +88,17 @@ unsigned char* BarrelBone(const unsigned char* holders,std::uint64_t count,const
 }
 struct Kick { unsigned char* record=nullptr;float back=0.0f;int leaf=-1;bool sample=false,recent=false; };
 
+// The plugin's own barrels back in battery: nothing else writes them, so a kick cut short (the vehicle dead, the setting
+// off, the guns gone) would leave them back.
+void InBattery(const unsigned char* v) noexcept {
+    for(auto& x:vehicles) {
+        if(!x.out || !x.ref.Is(v))continue;
+        x.out=false;
+        Skeleton(v,x);
+        if(x.leaves)for(int i=0;i<2;++i){std::memcpy(x.leaf[i]+kBoneLocal,x.bind[i],64);Put<std::int32_t>(x.leaf[i],8,1);}
+    }
+}
+
 void __fastcall Build505(void* inst,const void* matrix) {
     if(inst)BarrelRecoilPose(static_cast<unsigned char*>(inst)-kModelInst506);
     reinterpret_cast<void(__fastcall*)(void*,const void*)>(image+kBuildWorld)(inst,matrix);   // exactly once
@@ -94,9 +106,9 @@ void __fastcall Build505(void* inst,const void* matrix) {
 }  // namespace
 
 void BarrelRecoilPose(unsigned char* v) noexcept {
-    if(!Cfg().enabled)return;
     __try {
-        if(!v || v[kDead] || !Readable(v,kHolderCount+8))return;
+        if(!v || !Readable(v,kHolderCount+8))return;
+        if(!Cfg().enabled || v[kDead]){InBattery(v);return;}
         const auto holders=At<const unsigned char*>(v,kHolders);
         const auto count=At<std::uint64_t>(v,kHolderCount);
         if(!holders || !count || count>16 || !Readable(holders,count*kHolderStride))return;
@@ -107,6 +119,7 @@ void BarrelRecoilPose(unsigned char* v) noexcept {
             twin[i]=TwinPairOf(weapon)!=0;mm[i]=CalibreOfWeapon(weapon);
             sampled=sampled || mm[i]>0.0f;any=any || twin[i] || sampled;
         }
+        if(!sampled)InBattery(v);
         if(!any)return;
         const ULONGLONG now=GameMs();
         const std::uint64_t frame=GameFrame();
@@ -159,6 +172,7 @@ void BarrelRecoilPose(unsigned char* v) noexcept {
                 if(!recoil::Back(x->bind[kick.leaf],kick.back,out))continue;
                 std::memcpy(kick.record+kBoneLocal,out,64);
                 Put<std::int32_t>(kick.record,8,1);
+                x->out=x->out || kick.back>0.0f;
                 continue;
             }
             recoil::Bone* bone=nullptr;

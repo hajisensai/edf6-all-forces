@@ -14,18 +14,21 @@
 namespace crew::punch {
 // The sample set (the user, 2026-12-25: 「先做三辆样板」): the GDF-005, the BMPT's autocannons, the Blacker's main gun.
 // Every other gun keeps what it had until the look is agreed; then this gate goes and Projectile's table is the set.
-inline bool Sample(std::wstring_view file) noexcept {
-    constexpr std::wstring_view kSet[]={L"EDF6VC_GDF005_",L"EDF6VC_BMPT_AP_",L"EDF6VC_BMPT_L.",L"EDF6VC_BMPT_R.",L"V_505TANK_CANNON"};
-    for(const auto prefix:kSet) {
-        if(prefix.size()>file.size())continue;
-        bool same=true;
-        for(std::size_t i=0;i<prefix.size() && same;++i) {
-            const wchar_t c=file[i];
-            same=(c>=L'a' && c<=L'z' ? static_cast<wchar_t>(c-L'a'+L'A') : c)==prefix[i];
-        }
-        if(same)return true;
+// By the gun's file alone; the Blacker's guns are on other vehicles too, which gun_punch_weapon.h CalibreOn tells apart.
+inline bool Starts(std::wstring_view file,std::wstring_view prefix) noexcept {
+    if(prefix.size()>file.size())return false;
+    for(std::size_t i=0;i<prefix.size();++i) {
+        const wchar_t c=file[i];
+        if((c>=L'a' && c<=L'z' ? static_cast<wchar_t>(c-L'a'+L'A') : c)!=prefix[i])return false;
     }
-    return false;
+    return true;
+}
+inline bool BlackerGun(std::wstring_view file) noexcept {
+    return Starts(file,L"V_505TANK_CANNON") || Starts(file,L"V_505TANK_DLC_CANNON") || Starts(file,L"V_505_TANK_AI_CANNON");
+}
+inline bool Sample(std::wstring_view file) noexcept {
+    return Starts(file,L"EDF6VC_GDF005_") || Starts(file,L"EDF6VC_BMPT_AP_") || Starts(file,L"EDF6VC_BMPT_L.") ||
+           Starts(file,L"EDF6VC_BMPT_R.") || BlackerGun(file);
 }
 
 // mm; 0: no mass or no speed.
