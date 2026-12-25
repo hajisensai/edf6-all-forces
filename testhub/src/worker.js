@@ -592,7 +592,7 @@ async function recordBuild(env, b) {
   // publish scans the entire surplus, including anything left this time.
   const result = { name: b.name, sha256: b.sha, size: b.size };
   try {
-    await pruneBuilds(env, Math.max(1, Math.trunc(Number(env.KEEP_BUILDS)) || 3));
+    await pruneBuilds(env, Math.max(1, Math.trunc(Number(env.KEEP_BUILDS)) || 2));
   } catch (error) {
     console.warn('Published build, retention pending', error?.message);
     result.warning = 'Build recorded. Retention cleanup deferred until next publication.';

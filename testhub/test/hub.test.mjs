@@ -523,7 +523,7 @@ test('retention keeps the newest builds of each channel, and never empties one',
     method: 'PUT', raw: new Uint8Array([1]),
   })).status, 200);
   const kept = (e) => [...e.FILES.objects.keys()].sort();
-  for (const [keep, nightlies] of [['2', ['n4', 'n5']], ['-1', ['n5']], [undefined, ['n3', 'n4', 'n5']]]) {
+  for (const [keep, nightlies] of [['3', ['n3', 'n4', 'n5']], ['-1', ['n5']], [undefined, ['n4', 'n5']]]) {
     const e = env();
     e.KEEP_BUILDS = keep;
     await put(e, 'fix', 'test');
