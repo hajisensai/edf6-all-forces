@@ -129,7 +129,9 @@ bool InstallScenePool() noexcept {
     }
     const DWORD cores=GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
     // 与原版 System 池相同：逻辑核数 − 1（0x1191845，_Thrd_hardware_concurrency() − 1）
-    const unsigned workers=cores>1 ? (cores-1<64 ? cores-1 : 64) : 0;
+    const unsigned maximum=cores>1 ? (cores-1<64 ? cores-1 : 64) : 0;
+    const unsigned requested=static_cast<unsigned>(Cfg().sceneWorkers);
+    const unsigned workers=requested && requested<maximum ? requested : maximum;
     if(!workers){Log("SCENEPOOL off: one processor");return false;}
     stockDispatch=reinterpret_cast<DispatchFn>(Trampoline(kDispatch));
     stockJoin=reinterpret_cast<JoinFn>(Trampoline(kJoin));

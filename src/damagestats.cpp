@@ -204,7 +204,7 @@ void TagRound(unsigned char* round,const unsigned char* w) noexcept {
     if(Cfg().debug)t.dronePass=M101PassOfGun(w,&t.drone);
     const auto owner=At<unsigned char*>(round,kRoundOwner);
     if(owner && Readable(owner,kTeam+4))t.side=EnemyTeam(At<std::int32_t>(owner,kTeam)) ? dmgstat::Side::enemy : SideOf(owner,w);
-    if(Cfg().debug && Cfg().perfProbe && Cfg().perfHud) {
+    if(Cfg().debug && (Cfg().perfCombat || (Cfg().perfProbe && Cfg().perfHud))) {
         auto& events=perfprobe::work::combat;
         switch(t.side) {
         case dmgstat::Side::me:
@@ -355,7 +355,7 @@ void Record(unsigned char* obj,const unsigned char* gdi,const Before& b,const Af
         }
         const dmgstat::Group group=GroupOf(obj,objTeam,target,_countof(target));
         // Bites, webs and other non-weapon attacks need not have a tagged round.
-        if(Cfg().debug && Cfg().perfProbe && Cfg().perfHud && !b.dead && change>0.0f && side==dmgstat::Side::enemy &&
+        if(Cfg().debug && (Cfg().perfCombat || (Cfg().perfProbe && Cfg().perfHud)) && !b.dead && change>0.0f && side==dmgstat::Side::enemy &&
            group!=dmgstat::Group::enemy && group!=dmgstat::Group::neutral)
             perfprobe::work::combat.enemyHits.fetch_add(1,std::memory_order_relaxed);
         const dmgstat::Hit h{side,source,group,target,change>0.0f ? change : -change,change<0.0f,!b.dead && a.dead,

@@ -730,8 +730,16 @@ CpuMark CpuNow() noexcept {
 constexpr double kHitchMs=1000.0;
 unsigned cores=1;   // logical processors (Install)
 
-struct Frame { LONGLONG begin,inputEnd,update,draw,resolve,fenceBegin,fence,present; const void* scene; std::uint32_t step; bool open; CpuMark cpu; };
+struct Frame { LONGLONG begin,inputEnd,update,draw,resolve,fenceBegin,fence,present; const void* scene; std::uint32_t step; bool open; CpuMark cpu;
+    LONGLONG phase[perfhud::kStepScopes]; };
 Frame cur{};
+// Keep deadline misses separate. Attribute a miss to the first boundary crossing
+// the budget, not to the largest component (the render thread overlaps the step).
+struct Deadline {
+    unsigned frames=0,gameLate=0,fenceLate=0,tailLate=0;
+    double ms=0,preFence=0,fence=0,tail=0,app=0,draw=0,step=0,phase[perfhud::kStepScopes]{};
+};
+Deadline deadlines[2][2]{};
 // Count exact thresholds before histogram rounding. Separate presentation-only
 // frames from frames that ran simulation, including catch-up and long stalls.
 struct FrameBudget {
@@ -810,6 +818,20 @@ void CloseFrame(LONGLONG now) noexcept {
         fence=static_cast<double>(cur.fence)*tickMs;
         const double input=static_cast<double>(cur.inputEnd-cur.begin)*tickMs,present=static_cast<double>(cur.present)*tickMs;
         tail=static_cast<double>(now-cur.fenceBegin-cur.fence-cur.present)*tickMs;
+        if(Cfg().perfCombat) {
+            constexpr double budget=1000.0/170.0;
+            const double before=static_cast<double>(cur.fenceBegin-cur.begin)*tickMs;
+            auto& row=deadlines[steps!=0][ms>budget];
+            ++row.frames;
+            row.ms+=ms;row.preFence+=before;row.fence+=fence;row.tail+=tail+present;
+            row.app+=app+input;row.draw+=draw;row.step+=stepMs;
+            for(unsigned i=0;i<perfhud::kStepScopes;++i)row.phase[i]+=cur.phase[i]*tickMs;
+            if(ms>budget) {
+                if(before>budget)++row.gameLate;
+                else if(before+fence>budget)++row.fenceLate;
+                else ++row.tailLate;
+            }
+        }
         if(ms<1000.0) {
             ++parts.frames;parts.noStep+=steps==0;parts.input+=input;parts.app+=app;parts.draw+=draw;
             parts.resolve+=static_cast<double>(cur.resolve)*tickMs;parts.steps+=stepMs;parts.stepCount+=steps;
@@ -1125,6 +1147,7 @@ template<unsigned I> void* __fastcall ScopeEndAt(void* scope) {
     long long begin=0,end=0;
     std::memcpy(&begin,p+0x10,sizeof(begin));std::memcpy(&end,p+0x18,sizeof(end));
     perfhud::ScopeEnded(I,end-begin);
+    if constexpr(I<perfhud::kStepScopes)cur.phase[I]+=end-begin;
     // These boundaries are active with and without diagnostic logging.
     // No frame or step waits for the speculative OS query.
     if constexpr(I==perfhud::kSafe || I==perfhud::kRender)edf::FinishStepPrefetch();
@@ -1167,7 +1190,7 @@ void Install() noexcept {
     if(!Cfg().debug)return;
     Log("PERF QPC %lld Hz; frame anchor %d (the main loop's input sample: frame times, steps a frame, SLOW FRAME)",
         hz.QuadPart,anchor);
-    if(!anchor || !Cfg().perfProbe)return;
+    if(!anchor || (!Cfg().perfProbe && !Cfg().perfCombat))return;
     // The frame split: all or none (a frame's parts must add up).
     const bool whole=Chain(kUpdateCall,kUpdate,reinterpret_cast<void*>(&UpdateHook),reinterpret_cast<void**>(&nextUpdate)) &&
         Chain(kDrawCall,kDraw,reinterpret_cast<void*>(&DrawHook),reinterpret_cast<void**>(&nextDraw)) &&
@@ -1175,6 +1198,10 @@ void Install() noexcept {
         Chain(kFenceCall,kFence,reinterpret_cast<void*>(&FenceHook),reinterpret_cast<void**>(&nextFence)) &&
         Chain(kPresentCall,kPresentCmd,reinterpret_cast<void*>(&PresentCmdHook),reinterpret_cast<void**>(&nextPresentCmd));
     split=whole;
+    if(!Cfg().perfProbe) {
+        Log("HOOK perf split=%d (combat timing only)",whole);
+        return;
+    }
     // a site chained before one failed stays chained: its hook only times and calls through
     void* const submitHooks[]={reinterpret_cast<void*>(&SubmitAt<0>),reinterpret_cast<void*>(&SubmitAt<1>),
                                reinterpret_cast<void*>(&SubmitAt<2>),reinterpret_cast<void*>(&SubmitAt<3>),
@@ -1238,6 +1265,16 @@ Frames TakeFrames() noexcept {
 }
 
 void Report(unsigned frames) noexcept {
+    for(unsigned step=0;step<2;++step)for(unsigned late=0;late<2;++late) {
+        auto& d=deadlines[step][late];
+        if(!d.frames)continue;
+        const double n=d.frames;
+        Log("PERF LIMIT step=%u late=%u n=%u crossed=%u/%u/%u ms=%.4f before=%.4f fence=%.4f tail=%.4f "
+            "app=%.4f draw=%.4f step_ms=%.4f phases=%.4f/%.4f/%.4f/%.4f/%.4f",step,late,d.frames,
+            d.gameLate,d.fenceLate,d.tailLate,d.ms/n,d.preFence/n,d.fence/n,d.tail/n,d.app/n,d.draw/n,d.step/n,
+            d.phase[0]/n,d.phase[1]/n,d.phase[2]/n,d.phase[3]/n,d.phase[4]/n);
+        d={};
+    }
     if(Cfg().debug && split && parts.frames) {
         const double n=parts.frames;
         Log("PERF FRAME %u frames split, %u without a step: a frame input %.2f, app %.2f, draw %.2f (umbra resolve %.2f), "

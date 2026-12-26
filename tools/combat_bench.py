@@ -144,7 +144,8 @@ def quiet_start():
     return round(time.monotonic() - began, 2)
 
 
-def collect(game, out, seconds, crew, *, quick=False, scale=1, stacks=0, headroom=False, assets=None, soldier='ranger'):
+def collect(game, out, seconds, crew, *, quick=False, scale=1, stacks=0, headroom=False, assets=None, soldier='ranger',
+            lean=False, scene_workers=None, havok_workers=None):
     import drive
     import gen
 
@@ -178,14 +179,21 @@ def collect(game, out, seconds, crew, *, quick=False, scale=1, stacks=0, headroo
     log = perfrun.plugin_log(game)
     mark = perfrun.log_mark(log)
     gate = drive.Gate()
-    settings = SETTINGS
+    settings = SETTINGS + ('PerfCombat=1',)
+    if lean:
+        settings = tuple(s for s in settings if not s.startswith(('GpuFxProbe=', 'PerfProbe=', 'PerfHud=')))
+        settings += ('GpuFxProbe=0', 'PerfProbe=0', 'PerfHud=0')
+    if scene_workers is not None:
+        settings += (f'SceneWorkers={scene_workers}',)
+    if havok_workers is not None:
+        settings += (f'HavokWorkers={havok_workers}',)
     if quick:
         # The scripted actors do not need the interactive placement menu. Keep all combat preloads.
         settings += ('RangePlace=0', 'DebugSpawn=0', 'PreloadMode=0')
     if headroom:
         settings += ('FrameRateCap=200',)
     data = dict(scenario='combat', groups={g[0]: g[1]*scale for g in GROUPS}, requested_s=seconds,
-                ini=settings, quick=quick, headroom=headroom, sha256=targets['Plugins/EDF6VehicleCrew.dll'], files=targets,
+                ini=settings, quick=quick, headroom=headroom, lean=lean, sha256=targets['Plugins/EDF6VehicleCrew.dll'], files=targets,
                 started=started, drive_rc=-1, soldier=soldier, engine_sha256=digest(Path(game) / 'EDF.dll'))
     # Release the trigger before leaving, even on a sampler error. Only the autopilot's virtual pad is used.
     def fire():
@@ -483,6 +491,9 @@ def main():
     parser.add_argument('--scale', type=int, choices=(1, 2, 3, 4), default=1, help='enemy count multiplier')
     parser.add_argument('--quick', action='store_true', help='skip placement-menu preloads for this fixture only')
     parser.add_argument('--headroom', action='store_true', help='use a temporary 200 FPS cap for this measurement')
+    parser.add_argument('--lean', action='store_true', help='keep frame/attack counts, omit detailed task and GPU timing')
+    parser.add_argument('--scene-workers', type=int, choices=range(0, 65), metavar='0..64')
+    parser.add_argument('--havok-workers', type=int, choices=range(0, 16), metavar='0..15')
     args = parser.parse_args()
     if args.report:
         return report(args.report)
@@ -502,7 +513,8 @@ def main():
     def capture(assets):
         with gamelease.lease(game, 'combat_bench (silent)'), drive.test_mount(game):
             return collect(game, out, args.seconds, args.dll.resolve(), quick=args.quick, scale=args.scale,
-                           stacks=args.stacks, headroom=args.headroom, assets=assets, soldier=args.soldier)
+                           stacks=args.stacks, headroom=args.headroom, assets=assets, soldier=args.soldier,
+                           lean=args.lean, scene_workers=args.scene_workers, havok_workers=args.havok_workers)
     if args.pve:
         if args.range_assets or args.collect_only or args.dll != Path(perfrun.DEFAULT_DLL):
             parser.error('--pve supplies its own map and binaries and includes analysis')

@@ -3078,8 +3078,8 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         const double ms=NowMs()-t0;
         probe.cpuMs+=ms;++probe.cpuSamples;
         for(int a=0;a<2;++a){const float j=vp.proj[8+a];probe.jitterMin[a]=(std::min)(probe.jitterMin[a],j);probe.jitterMax[a]=(std::max)(probe.jitterMax[a],j);}
-        if(!wantProbe)return;
-        if(!probe.lightLogged){probe.lightLogged=true;LogLight();}
+        if(!wantProbe && !Cfg().perfCombat)return;
+        if(wantProbe && !probe.lightLogged){probe.lightLogged=true;LogLight();}
         const ULONGLONG now=GetTickCount64();
         if(probe.loggedAt && now-probe.loggedAt<5000)return;
         probe.loggedAt=now;
@@ -3089,6 +3089,13 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
             probe.cpuSamples ? probe.cpuMs/probe.cpuSamples : 0.0,st.gpuMs,
             st.pixelsShaded>=0.0 && st.viewport[2]>0.0f ? st.pixelsShaded/(static_cast<double>(st.viewport[2])*st.viewport[3]) : -1.0);
         Log("GPUFX   upload: instances=%d capacity=%d",st.uploadInstances,st.uploadCapacity);
+        if(!wantProbe) {
+            Log("GPUFX   layers %s: shots %u blasts %u -> particles %u, queue full %u",optLayers.load(std::memory_order_relaxed) ? "on" : "off",
+                layerShots.load(std::memory_order_relaxed),layerBlasts.load(std::memory_order_relaxed),
+                layerParticles.load(std::memory_order_relaxed),layerQueueFull.load(std::memory_order_relaxed));
+            probe.cpuMs=0.0;probe.cpuSamples=0;
+            return;
+        }
         Log("GPUFX   gpu by bucket (ms, instances): ours %.3f %d, stock %.3f %d, lit 0xC08 %.3f %d, lit 0xA40 %.3f %d, efs %.3f %d, trails %.3f %d",
             st.bucketMs[0],st.bucketDrawn[0],st.bucketMs[1],st.bucketDrawn[1],st.bucketMs[2],st.bucketDrawn[2],st.bucketMs[3],st.bucketDrawn[3],
             st.bucketMs[4],st.bucketDrawn[4],st.bucketMs[5],st.bucketDrawn[5]);

@@ -46,7 +46,7 @@ void Publish(ULONGLONG now) noexcept {
             static_cast<double>(p.scope[2])*tickMs,static_cast<double>(p.scope[3])*tickMs,
             static_cast<double>(p.scope[4])*tickMs,static_cast<double>(p.scope[5])*tickMs,
             static_cast<double>(p.scope[6])*tickMs);
-        if(Cfg().perfProbe) {
+        if(Cfg().perfProbe || Cfg().perfCombat) {
             auto& events=perfprobe::work::combat;
             Log("PERFCOMBAT frames=%u steps=%u ms=%.4f worst=%.4f enemies=%d team=%d friends=%d "
                 "rounds_player=%u rounds_squad=%u rounds_support=%u rounds_enemy=%u enemy_hits=%u",
@@ -85,7 +85,7 @@ void FrameMarked(long long now) noexcept {
     const ULONGLONG at=GetTickCount64();
     if(!periodAt){periodAt=at;cpuAt=ProcessCpu100ns();period=Period{};return;}
     if(at-periodAt<kPublishMs)return;
-    if(Cfg().perfHud)Publish(at);
+    if(Cfg().perfHud || Cfg().perfCombat)Publish(at);
     else cpuAt=ProcessCpu100ns();
     periodAt=at;
     period=Period{};
