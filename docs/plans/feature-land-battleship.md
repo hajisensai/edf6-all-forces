@@ -25,7 +25,7 @@ python tools/landship_report.py <land-battleship.glb> <空目录> --old <旧包�
 
 ### 修订号
 
-资源包不在主安装器里，更新主插件不会更新它。舰体、炮位和两个插件共用一份实测坐标，所以三者带同一个修订号 `pylib/landship_revision.py`，写在清单 `battleship.json`、舰体 SGO 的 `edf6vc_land_battleship` 和 `EDF6LandBattleship.dll` 里。修订号不同或没有时：
+主安装器随正常更新部署舰体、插件和两关任务。下文的独立工具供开发时重建模型使用。舰体、炮位和两个插件共用一份实测坐标，所以三者带同一个修订号 `pylib/landship_revision.py`，写在清单 `battleship.json`、舰体 SGO 的 `edf6vc_land_battleship` 和 `EDF6LandBattleship.dll` 里。修订号不同或没有时：
 
 - `check`、`install`、`fleet`、`launch` 以 `REFUSED` 退出，并打印重建和安装命令。启动器同样拒绝启动。
 - 刷新测试场任务包时打印 `NOT MOUNTED`，不挂载这一关和钢铁洪流。

@@ -2,7 +2,7 @@
 
 The hull, its guns and the two plugins share measured positions (native/landship_layout.h). Raise REVISION with any
 change to that contract, then run tools/gen_landship_layout.py: every tool and both plugins refuse a pack of another
-revision. It is separate from the main installer, which neither contains nor updates the pack."""
+revision. Published installers carry the matching model assets and companion plugin."""
 
 REVISION = 1223
 REBUILD = ('Rebuild and install it: build.cmd; python tools/hydrate_steel_tide.py <new dir> --motion-only; '

@@ -222,7 +222,12 @@ def others(game: str, run: str) -> dict[str, bytes]:
     return out
 
 
-SEPARATE = {'land-battleship'}               # tools/land_battleship_mission.py: installed and removed by its own command
+def separate(rel, who):
+    # Legacy tool-only outputs outside the current fleet remain independent.
+    import install_landship
+    return who == {'land-battleship'} and rel not in {p.upper() for p in install_landship.PATHS}
+
+
 POOL_RECORDS = ('.edf6vc_mappool.json', '.edf6vc_mappool_memo.json')   # of every map in the profile, whoever's
 
 
@@ -264,7 +269,7 @@ def recorded(profile: str, files: dict[str, Entry]) -> set[str]:
         if name.lower().endswith('.json') and name not in POOL_RECORDS:
             names(modfiles.load_json(os.path.join(profile, name), None))
     plugins = tuple(f'PLUGINS/{name}{end}'.upper() for name, _ in installer.PLUGINS for end in ('.', '_'))
-    theirs = {rel for rel, (who, _) in owned.items() if who <= SEPARATE} | {rel.upper() for rel in installer.KEPT_CHOICES} | {
+    theirs = {rel for rel, (who, _) in owned.items() if separate(rel, who)} | {rel.upper() for rel in installer.KEPT_CHOICES} | {
         f.upper() for f in files if re.fullmatch(rf'Plugins/{installer.PLUGIN}_(ult|veh)_\w+\.wav', f, re.I)}
     ranges = tuple(f.upper().rpartition('/')[0] + '/' for f in files if f.endswith('/' + gen.MARKER))
     return {f for f in files if not f.endswith('/') and f.upper() not in theirs and (f in records or f.upper() in named or f.upper().startswith(
@@ -297,7 +302,7 @@ def residue(profile: str, other: dict[str, str], stock_ids: list[str], ours: set
         held = {'/'.join(f.upper().split('/')[:n]) for f in ours for n in range(1, f.count('/') + 1)}
         folders |= {f.rstrip('/').upper() for f in folders_before} - held
     old = {rel.upper() for rel in ours or ()}
-    if owned and all(who <= SEPARATE for who, _ in owned.values()):      # the ledger stays for the separate tool's files
+    if owned and all(separate(rel, who) for rel, (who, _) in owned.items()):
         design |= {f for f in now if f.startswith(ledger.JOURNAL_PREFIX) and '/' not in f}
     for rel in sorted(now):
         if rel.endswith('/'):

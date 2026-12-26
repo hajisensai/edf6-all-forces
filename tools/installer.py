@@ -1112,6 +1112,10 @@ def install(game: str, campaign_requested: bool = False) -> None:
     check_loader(game)
     plugins = plugin_files()
     wt_sounds = wt_sound_files()
+    import install_landship
+    include_fleet = install_landship.supplied()
+    if include_fleet:
+        install_landship.preflight(game)
     planned = player_ini_text(game, plugins[PLUGIN][1])
     stock_stores = make_stock_stores.wanted(planned)
     material_compat = material_compat_wanted(planned)
@@ -1213,6 +1217,8 @@ def install(game: str, campaign_requested: bool = False) -> None:
         print(tr('  跳过', '  Skipped'), name, why)
     clock.lap(tr('真实地点的建筑和树林', 'Real places\' buildings and woods'))
     campaign = build_packs(game, want_campaign, root41, skip41, underlaid)
+    if include_fleet and campaign is None:
+        raise make_edf5_campaign.Refused('Land Battleship Support and Steel Tide require a writable test range')
     clock.lap(tr('生成任务包', 'Mission packs'))
     room = build_room_layouts(game)
     clock.lap(tr('房间界面布局', 'Room layouts'))
@@ -1376,6 +1382,8 @@ def install(game: str, campaign_requested: bool = False) -> None:
         print(tr('  4.1 的地图或敌人没有装全，重新生成 4.1 本篇任务包（不含用到它们的任务）……',
                  '  Not every 4.1 map or enemy was installed: regenerating the 4.1 story pack without the missions that use them...'))
         campaign = build_packs(game, want_campaign, root41, left_out41, underlaid)
+        if include_fleet and campaign is None:
+            raise make_edf5_campaign.Refused('Could not register the updated test range')
     clock.lap(tr('重建 4.1 任务包', 'Rebuilding the 4.1 pack'))
     print((tr('转换 EDF4.1 的武器音效、语音和字幕（4.1 的武器与任务无线电要用；从{p0}转换，语音约 1.6 GB，'
               '已转换且未变的跳过）……',
@@ -1464,7 +1472,14 @@ def install(game: str, campaign_requested: bool = False) -> None:
     if make_edf5_campaign.range_installed(game):
         for line in gen.install(game, gen.target_range(gen.Plan())):
             print('  ', line)
+        if include_fleet:
+            print(tr('正在安装陆地战舰支援和钢铁洪流……',
+                     'Installing Land Battleship Support and Steel Tide...'), flush=True)
+            install_landship.install(game)
+            clock.lap(tr('陆地战舰支援和钢铁洪流', 'Land Battleship Support and Steel Tide'))
     else:   # build_packs refused it (said why above): the mode table and the range as they were
+        if include_fleet:
+            raise make_edf5_campaign.Refused('Land Battleship Support and Steel Tide require the test range')
         print(tr('！ 测试场任务包这次没有注册（原因见上），测试场保持原样；补齐上面缺的资源后再运行安装器。',
                  '! The test range\'s pack was not registered this time (see why above) and the range stays as it was; '
                  'run the installer again once the missing resources above are there.'))
@@ -1750,6 +1765,12 @@ def uninstall(game: str) -> None:
     import maptexpool   # with 1 and 2: the pooled archives need the plugin's lookup; back to their originals
     for path in maptexpool.remove(game):
         print(tr('还原/删除', 'Restoring / deleting'), path)
+    import install_landship
+    deleted, kept = install_landship.remove(game)
+    for path in deleted:
+        print(tr('删除', 'Deleting'), path)
+    for path in kept:
+        print(tr('保留（之后被别的工具改过）', 'Kept (changed by another tool since)'), path)
     if choice == '1':
         for path in make_optics.remove(game)[0]:
             print(tr('还原/删除瞄具资源', 'Restoring / deleting sight files'), path)
@@ -1789,6 +1810,9 @@ def check_range(game: str) -> bool:
                if not modfiles.read(os.path.join(gen.mission_dir(game, mission), name))]
     if not make_edf5_campaign.range_installed(game):
         missing.append(tr('任务包（模式表里没有测试场）', 'the mission pack (no test range in the mode table)'))
+    import install_landship
+    if install_landship.supplied() and not install_landship.check(game):
+        missing.append(tr('陆地战舰支援和钢铁洪流', 'Land Battleship Support and Steel Tide'))
     legacy = [m for m in gen.LEGACY_SLOTS if gen.ours(game, m)]
     print(tr('\n测试场关卡：', '\nTest range missions: ')
           + (tr('缺失或为空：{join_missing}',
@@ -2377,6 +2401,11 @@ def check_package() -> int:
     import importlib
     if getattr(sys, 'frozen', False):
         import install_assets
+        import install_landship
+        if install_landship.supplied():
+            install_landship.payload()
+        elif os.environ.get('EDF6VC_VEHICLES'):
+            raise RuntimeError('Missing Land Battleship resource in the frozen installer')
         for prefix in ('edf41port/objects/', 'edf41port/outfits/', 'edf5port/dlc/', 'sounds/'):
             sample = next(n for n in install_assets.archive().namelist() if n.startswith(prefix))
             install_assets.read(sample)
