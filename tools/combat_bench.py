@@ -264,8 +264,10 @@ UPDATE = re.compile(r'PERF SLOT5 update=\S+ rva=([\dA-Fa-f]+) samples=(\d+) samp
 LIMIT = re.compile(r'PERF LIMIT step=(\d) late=(\d) n=(\d+) crossed=(\d+)/(\d+)/(\d+) '
                    r'ms=([\d.]+) before=([\d.]+) fence=([\d.]+) tail=([\d.]+) app=([\d.]+) draw=([\d.]+) '
                    r'step_ms=([\d.]+) phases=([\d.]+)/([\d.]+)/([\d.]+)/([\d.]+)/([\d.]+)'
-                   r'(?: game_cpu=(\d+)/(\d+)/([\d.]+) views=(\d+)/([\d.]+)/([\d.]+))?')
+                   r'(?: game_cpu=(\d+)/(\d+)/([\d.]+) views=(\d+)/([\d.]+)/([\d.]+))?'
+                   r'(?: detail=([\d.]+)/([\d.]+)/([\d.]+)/([\d.]+)/([\d.]+)/([\d.]+))?')
 LIMIT_FIELDS = ('ms', 'before', 'fence', 'tail', 'app', 'draw', 'step_ms', 'ai', 'pre', 'physics', 'objects', 'camera')
+DETAIL_FIELDS = ('bullet_batch', 'nan_watch', 'modules', 'animation_pool', 'scene_pool', 'perf_report')
 
 
 def activity(lines, start_tod, duration):
@@ -320,6 +322,10 @@ def activity(lines, start_tod, duration):
                 for name, value, samples in (('game_cpu', m[21], m[19]), ('view_wall', m[23], m[22]),
                                              ('view_cpu', m[24], m[22])):
                     item[name] = item.get(name, 0.) + float(value)*int(samples)
+            if m[25] is not None:
+                item['detailed'] = item.get('detailed', 0) + count
+                for name, value in zip(DETAIL_FIELDS, m.groups()[24:]):
+                    item[name] = item.get(name, 0.) + float(value)*count
         elif end >= 5 and (m := UPDATE.match(body)):
             rva = int(m[1], 16)
             if rva < 0x10000000:  # ignore redirected addresses outside the executable image
@@ -329,6 +335,9 @@ def activity(lines, start_tod, duration):
     for item in limits.values():
         for key in LIMIT_FIELDS:
             item[key] = round(item[key] / max(1, item['n']), 4)
+        if item.get('detailed'):
+            for key in DETAIL_FIELDS:
+                item[key] = round(item[key] / item['detailed'], 4)
         for name, samples in (('game_cpu', 'game_samples'), ('view_wall', 'view_samples'), ('view_cpu', 'view_samples')):
             if name in item:
                 item[name] = round(item[name] / item[samples], 4) if item[samples] else None
@@ -504,6 +513,16 @@ def report(out):
                     if item.get('game_samples'):
                         summary.append(('| ' + label + ' | {game_samples} | {before:.3f} | {game_cpu:.3f} | '
                                         '{game_cpu_late} | {view_samples} | {view_wall} | {view_cpu} |').format(**item))
+            if any(item.get('detailed') for item in observed['limits'].values()):
+                summary += ['', '## 主线程分项耗时', '',
+                            '单位为毫秒。各项可能嵌套，已包含在上面的阶段时间内。', '',
+                            '| 类型 | 弹道批处理 | 异常数值检查 | 插件更新 | 动画池 | 场景池 | 计时与统计 |',
+                            '|---|---:|---:|---:|---:|---:|---:|']
+                for key, label in (('step_late','模拟超时'), ('step_on_time','模拟按时'),
+                                   ('draw_late','纯渲染超时'), ('draw_on_time','纯渲染按时')):
+                    item = observed['limits'].get(key, {})
+                    if item.get('detailed'):
+                        summary.append('| ' + label + ' | ' + ' | '.join(f'{item[k]:.3f}' for k in DETAIL_FIELDS) + ' |')
         if observed['uploads']:
             summary.extend(['', '## 粒子上传采样', '', '| 时间（秒） | 实例数 | 映射容量（KiB） |', '|---:|---:|---:|'])
             for sample in observed['uploads']:

@@ -7,6 +7,7 @@
 #include "config.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
+#include "plugin_work_probe.h"
 #include "edf/memory.h"
 #include "edf/patch.h"
 #include <Windows.h>
@@ -489,9 +490,12 @@ std::uintptr_t __fastcall BulletCast(unsigned char* collector,void* world,float*
 
 // The batch step (0x237CF0 from 0x704ED4): a new generation of body boxes for its casts.
 std::uintptr_t __fastcall Step(void* a,void* b) {
+    const auto t=Cfg().perfCombat && perfprobe::work::gameThread ? perfprobe::work::Now() : 0;
     stepNo.fetch_add(1,std::memory_order_relaxed);
     stepStart.store(Bump(),std::memory_order_relaxed);
-    return reinterpret_cast<StepFn>(image+kStep)(a,b);
+    const auto result=reinterpret_cast<StepFn>(image+kStep)(a,b);
+    if(t)perfprobe::work::detail.bullets+=perfprobe::work::Now()-t;
+    return result;
 }
 
 // Step 1's damage settle (0x23426F; the queue core+0x6E0). One with entries may have changed bodies (a death:

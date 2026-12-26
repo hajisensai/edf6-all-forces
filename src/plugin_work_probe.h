@@ -62,6 +62,12 @@ struct WorldCosts {
     std::atomic<LONGLONG> ticks{0};
 };
 inline WorldCosts views{};
+// Subsets of the existing phase times, only on the frame anchor's thread.
+// A nested native call can contribute to more than one column.
+struct Detail {
+    LONGLONG bullets=0,watch=0,modules=0,animation=0,scene=0,report=0;
+};
+inline thread_local Detail detail{};
 inline SRWLOCK workerLock=SRWLOCK_INIT;
 
 inline Cost TakeWorkerWalks() noexcept {

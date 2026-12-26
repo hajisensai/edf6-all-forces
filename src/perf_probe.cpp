@@ -743,6 +743,7 @@ struct Deadline {
     unsigned frames=0,gameLate=0,fenceLate=0,tailLate=0;
     unsigned cpuFrames=0,cpuLate=0,viewFrames=0;
     double gameCpu=0,viewCpu=0,viewWall=0;
+    work::Detail detail{};
     double ms=0,preFence=0,fence=0,tail=0,app=0,draw=0,step=0,phase[perfhud::kStepScopes]{};
 };
 Deadline deadlines[2][2]{};
@@ -831,6 +832,13 @@ void CloseFrame(LONGLONG now) noexcept {
             ++row.frames;
             row.ms+=ms;row.preFence+=before;row.fence+=fence;row.tail+=tail+present;
             row.app+=app+input;row.draw+=draw;row.step+=stepMs;
+            const auto& cost=work::detail;
+            row.detail.bullets+=cost.bullets;
+            row.detail.watch+=cost.watch;
+            row.detail.modules+=cost.modules;
+            row.detail.animation+=cost.animation;
+            row.detail.scene+=cost.scene;
+            row.detail.report+=cost.report;
             if(cyclesPerMs>0. && cur.preFenceCycles) {
                 const double cpu=static_cast<double>(cur.preFenceCycles)/cyclesPerMs;
                 ++row.cpuFrames;
@@ -911,6 +919,7 @@ void __fastcall InputHook(void* input) {
     const SceneStep s=SceneStepNow();
     cur=Frame{};cur.begin=now;cur.scene=s.scene;cur.step=s.count;cur.open=true;
     cur.startCycles=cycles;
+    if(Cfg().perfCombat)work::detail={};
     if(Cfg().debug)cur.cpu=CpuNow();
     inputs[2]=inputs[1];inputs[1]=inputs[0];inputs[0]=now;
     {   // a new frame's skinned instances (generation 0 is the empty slot's)
@@ -1299,11 +1308,13 @@ void Report(unsigned frames) noexcept {
         const double n=d.frames;
         Log("PERF LIMIT step=%u late=%u n=%u crossed=%u/%u/%u ms=%.4f before=%.4f fence=%.4f tail=%.4f "
             "app=%.4f draw=%.4f step_ms=%.4f phases=%.4f/%.4f/%.4f/%.4f/%.4f "
-            "game_cpu=%u/%u/%.4f views=%u/%.4f/%.4f",step,late,d.frames,
+            "game_cpu=%u/%u/%.4f views=%u/%.4f/%.4f detail=%.4f/%.4f/%.4f/%.4f/%.4f/%.4f",step,late,d.frames,
             d.gameLate,d.fenceLate,d.tailLate,d.ms/n,d.preFence/n,d.fence/n,d.tail/n,d.app/n,d.draw/n,d.step/n,
             d.phase[0]/n,d.phase[1]/n,d.phase[2]/n,d.phase[3]/n,d.phase[4]/n,
             d.cpuFrames,d.cpuLate,d.cpuFrames ? d.gameCpu/d.cpuFrames : 0.,
-            d.viewFrames,d.viewFrames ? d.viewWall/d.viewFrames : 0.,d.viewFrames ? d.viewCpu/d.viewFrames : 0.);
+            d.viewFrames,d.viewFrames ? d.viewWall/d.viewFrames : 0.,d.viewFrames ? d.viewCpu/d.viewFrames : 0.,
+            d.detail.bullets*tickMs/n,d.detail.watch*tickMs/n,d.detail.modules*tickMs/n,
+            d.detail.animation*tickMs/n,d.detail.scene*tickMs/n,d.detail.report*tickMs/n);
         d={};
     }
     if(Cfg().debug && split && parts.frames) {

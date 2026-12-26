@@ -3089,10 +3089,10 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
             probe.cpuSamples ? probe.cpuMs/probe.cpuSamples : 0.0,st.gpuMs,
             st.pixelsShaded>=0.0 && st.viewport[2]>0.0f ? st.pixelsShaded/(static_cast<double>(st.viewport[2])*st.viewport[3]) : -1.0);
         Log("GPUFX   upload: instances=%d capacity=%d",st.uploadInstances,st.uploadCapacity);
+        Log("GPUFX   layers %s: shots %u blasts %u -> particles %u, queue full %u",optLayers.load(std::memory_order_relaxed) ? "on" : "off",
+            layerShots.load(std::memory_order_relaxed),layerBlasts.load(std::memory_order_relaxed),
+            layerParticles.load(std::memory_order_relaxed),layerQueueFull.load(std::memory_order_relaxed));
         if(!wantProbe) {
-            Log("GPUFX   layers %s: shots %u blasts %u -> particles %u, queue full %u",optLayers.load(std::memory_order_relaxed) ? "on" : "off",
-                layerShots.load(std::memory_order_relaxed),layerBlasts.load(std::memory_order_relaxed),
-                layerParticles.load(std::memory_order_relaxed),layerQueueFull.load(std::memory_order_relaxed));
             probe.cpuMs=0.0;probe.cpuSamples=0;
             return;
         }
@@ -3153,9 +3153,6 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
             trailProbe.refusedRoom,trailProbe.splitStock,trailProbe.systemChanged,trailTextureChain,trailProbe.textureMismatch);
         Log("GPUFX   lit taken over=%u (set 0xC08 %u); lighting captured in %u views, incomplete %u",probe.litReplaced,probe.litSetB,
             probe.litCaptures,probe.litCaptureFailed);
-        Log("GPUFX   layers %s: shots %u blasts %u -> particles %u, queue full %u",optLayers.load(std::memory_order_relaxed) ? "on" : "off",
-            layerShots.load(std::memory_order_relaxed),layerBlasts.load(std::memory_order_relaxed),
-            layerParticles.load(std::memory_order_relaxed),layerQueueFull.load(std::memory_order_relaxed));
         Log("GPUFX   scene luma median %.3f max %.3f -> exposure %.3f; stock fade (b0 %u bytes, %s) mul %.6f add %.4f",st.sceneLuma,st.sceneLumaMax,
             exposure,fade.bytes,fade.known ? "read" : "not yet",fade.mul,fade.add);
         if(probe.views)Log("GPUFX   coalesced: %u stock draws taken in %u views -> %u draws (%.1f -> %.1f a view)",probe.records,probe.views,

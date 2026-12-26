@@ -1234,11 +1234,12 @@ def combat_capture() -> None:
     limit = ('PERF LIMIT step=1 late=1 n=2 crossed=1/1/0 ms=6.7 before=5.8 fence=0.8 tail=0.1 app=0.9 draw=0.2 '
              'step_ms=4.7 phases=0.2/1.5/0.9/1.9/0.2')
     stamps = ['[23:59:59.550] PERF170 frames=900', '[23:59:59.551] ' + limit, '[00:00:04.550] PERF170 frames=900',
-              '[00:00:04.551] ' + limit + ' game_cpu=2/1/5.0 views=1/4.0/3.9',
+              '[00:00:04.551] ' + limit + ' game_cpu=2/1/5.0 views=1/4.0/3.9 detail=0.7/0.1/0.6/0.2/0.3/0.01',
               '[00:00:09.550] PERF170 frames=900', '[00:00:09.552] ' + limit + ' game_cpu=1/0/3.5 views=0/0.0/0.0']
     cost = cb.activity(stamps, 86399.5, 11)['limits']['step_late']
     check(cost['n'] == 4 and cost['game_late'] == 2 and cost['game_samples'] == 3 and cost['game_cpu_late'] == 1
-          and cost['game_cpu'] == 4.5 and cost['view_cpu'] == 3.9 and cost['view_wall'] == 4.0,
+          and cost['game_cpu'] == 4.5 and cost['view_cpu'] == 3.9 and cost['view_wall'] == 4.0
+          and cost['detailed'] == 2 and cost['bullet_batch'] == .7 and cost['perf_report'] == .01,
           'only full periods with weighted CPU observations, including missing views')
     legacy = cb.activity(stamps[:3] + ['[00:00:04.552] ' + limit], 86399.5, 11)['limits']['step_late']
     check(legacy['physics'] == .9 and 'view_cpu' not in legacy, 'original frame splits remain readable')

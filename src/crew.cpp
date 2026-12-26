@@ -940,14 +940,23 @@ void SharedFrameTick() noexcept {
     if(tickFrame==GameFrame())return;
     tickFrame=GameFrame();
     UseTextLanguage();   // the words follow the language setting / the game's options (docs/notes/i18n.md)
+    const auto report=Cfg().perfCombat && perfprobe::work::gameThread ? perfprobe::work::Now() : 0;
     PerfTick();
+    const auto watch=report ? perfprobe::work::Now() : 0;
     nanwatch::Tick();   // Debug=1: the first non-finite place / speed of a team object (nan_watch.h)
+    const auto tick=watch ? perfprobe::work::Now() : 0;
     const auto& cfg=Cfg();
     const bool timed=cfg.debug && cfg.perfProbe;
     const LONGLONG start=timed ? perfprobe::work::Now() : 0;
     KeyConfigTick();   // the keys follow the game's key config (keyconfig.cpp): seeded once, republished when changed
     if(timed)perfprobe::work::keyConfig.Add(perfprobe::work::Now()-start);
     modules::RunTicks();   // the modules' ticks (modules.cpp kTicks), each under its module's guard
+    if(report) {
+        auto& d=perfprobe::work::detail;
+        d.report+=watch-report;
+        d.watch+=tick-watch;
+        d.modules+=perfprobe::work::Now()-tick;
+    }
 }
 
 // The vehicle's input: the modules' vehicle steps (modules.cpp kVehicleSteps) at this hook's seams, each under its
