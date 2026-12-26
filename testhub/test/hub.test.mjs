@@ -542,7 +542,7 @@ test('retention sweeps day-old leftovers of failed publishes, and touches nothin
   await publish('live.zip');
   e.FILES.uploaded.set('builds/live.zip', old);
   const aged = ['builds/lost1.zip', 'builds/lost2.zip', 'builds/lost3.zip', 'build-uploads/t/x.zip'];
-  const others = ['prebuilt/blob/a', 'ci/release-models/a.zip', 'share/models/v1/0/part-000', 'reports/1/log.zip'];
+  const others = ['prebuilt/blob/a', 'ci/release-models/a.zip', 'ci/coop-assets/a.zip', 'share/models/v1/0/part-000', 'reports/1/log.zip'];
   for (const key of [...aged, ...others]) { await e.FILES.put(key, new Uint8Array([1]).buffer); e.FILES.uploaded.set(key, old); }
   const fresh = ['builds/publishing.zip', 'build-uploads/u/y.zip'];
   for (const key of fresh) await e.FILES.put(key, new Uint8Array([1]).buffer);
