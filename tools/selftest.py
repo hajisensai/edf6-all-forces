@@ -8146,7 +8146,10 @@ def air_chase_wired() -> None:
     # A pick's noes are bounded (mostRejects, kPickRejects from npcai.cpp), and the targets wasted on every shooter (the
     # invincible flag) are left out of the picks' grid once a frame in Gather (bench:4000, 2026-11-28).
     assert 'if(!usable(i))return ++rejects>=mostRejects;' in pick
-    assert srcscan.has(npcai, 'constexpr int kPickRejects=') and srcscan.has(npcai, 'eye,anchor,scope,reach,kPickRejects, pull,tactic::kPullMax);')
+    assert srcscan.has(npcai, 'constexpr int kPickRejects=') and srcscan.has(npcai, 'eye,anchor,scope,reach,kPickRejects, pull,maxPull);')
+    assert srcscan.has(npcai, 'w.maxPull=(std::max)(w.maxPull,std::fabs(w.pull[k]));')
+    assert srcscan.has(npcai, 'const float maxPull=(std::max)(world.maxPull,std::fabs(own));')
+    assert srcscan.has(npcai, 'return pull(rows[i]); },maxPull);')
     assert srcscan.has(npcai, 'IndexPicks(w,[&w](int k) noexcept { return WastedOnEveryShooter(')
     assert srcscan.has(npcai, 'npc::grid::PickTarget(world.pickGrid,world.picks,')
     assert 'squared>distanceLimit[current]' in pick and 'TargetDistanceLimitSquared(bestScore,reach,kKeepTarget+maxPull)' in pick

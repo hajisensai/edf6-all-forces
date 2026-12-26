@@ -72,6 +72,9 @@ public:
             cell*=2.0f;
         }
         inv=1.0f/cell;
+        // Even a perfectly centred square this small cannot touch a fifth of the grid.
+        // A conservative hint only: the exact padded clip below decides between two equivalent scans.
+        scanRadius=(std::max)(1.0f,0.5f*std::sqrt(0.2f*static_cast<float>(nx)*static_cast<float>(nz))-1.0f)*cell;
         const std::size_t cells=static_cast<std::size_t>(nx)*static_cast<std::size_t>(nz);
         start.assign(cells+1,0);
         if(where.size()<static_cast<std::size_t>(count))where.resize(static_cast<std::size_t>(count));
@@ -122,10 +125,23 @@ public:
         return AnyInBox(c[0]-r,c[2]-r,c[0]+r,c[2]+r,match);
     }
 
-    // The lowest point indices accepted by keep(), in scan order. Each cell and the apart list are already ordered.
+    // The lowest point indices accepted by keep(), in scan order. As in a full scan, keep must be a
+    // pure range test (reject everything outside the box). In a crowded box scan the original order
+    // directly: no sorting, and the first 64 threats are often found after only a few dozen more tests.
     template<class Keep> void FirstAround(const float* c,float r,int most,Keep keep,std::vector<int>& out) const {
         out.clear();
-        if(most<=0)return;
+        if(most<=0 || !count)return;
+        if(count>=96 && r>=scanRadius) {
+            const Clip box=Within(c[0],c[2],r);
+            const auto area=static_cast<std::int64_t>(box.cx1-box.cx0+1)*(box.cz1-box.cz0+1);
+            if(area*5>=static_cast<std::int64_t>(nx)*nz) {
+                for(int i=0;i<count;++i)if(keep(i)) {
+                    out.push_back(i);
+                    if(out.size()==static_cast<std::size_t>(most))break;
+                }
+                return;
+            }
+        }
         Around(c,r,[&](int i){ if(keep(i))out.push_back(i); });
         if(out.size()>static_cast<std::size_t>(most)) {
             std::nth_element(out.begin(),out.begin()+most,out.end());
@@ -207,7 +223,7 @@ public:
 
 private:
     int count=0,nx=0,nz=0;
-    float minX=0.0f,minZ=0.0f,cell=16.0f,inv=1.0f/16.0f;
+    float minX=0.0f,minZ=0.0f,cell=16.0f,inv=1.0f/16.0f,scanRadius=0.0f;
     int oddCount=0;
     std::vector<int> start,item,where,apart;
     std::vector<float> xs,zs;   // Build's scratch

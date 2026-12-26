@@ -317,8 +317,11 @@ struct World {
     npc::Lane laneOf{};
     // What the side's tactical layer makes of each row this frame (tactical.h WeighRows: its weight, a help call, the
     // fire board's cover), read once in Gather: every soldier's pick (Decide off the game thread, PickTarget on it) sees
-    // the same rows, so a kept pick is the pick made now (RowPull).
+    // the same rows, so a kept pick is the pick made now (CachePulls and HeldPull).
     std::vector<tactical::RowWeigh> weigh=std::vector<tactical::RowWeigh>(kFirstEnemies);
+    // All soldiers but a row's holder see the same pull. Keep this frame's value and its absolute bound.
+    std::vector<float> pull=std::vector<float>(kFirstEnemies);
+    float maxPull=0.0f;
     std::vector<float> hp=std::vector<float>(kFirstEnemies);   // each row's HP (TargetHp), read before the lock
     std::vector<unsigned char> key=std::vector<unsigned char>(kFirstEnemies);   // a spawner (KeyTarget), the same
 };
@@ -642,7 +645,11 @@ void IndexWorld(World& w) noexcept {
     // Every row weighed as the layer's "nothing known" (weight 1, uncovered, no call) until WeighWorld reads the layer
     // (Gather, after the player's look): a row is never read past what this frame wrote.
     Room(w.weigh,w.enemies);Room(w.hp,w.enemies);Room(w.key,w.enemies);
-    for(int i=0;i<w.enemies;++i)w.weigh[static_cast<std::size_t>(i)]=tactical::RowWeigh{1.0f,0.0f,0.0f,false};
+    Room(w.pull,w.enemies);w.maxPull=0.0f;
+    for(int i=0;i<w.enemies;++i) {
+        w.weigh[static_cast<std::size_t>(i)]=tactical::RowWeigh{1.0f,0.0f,0.0f,false};
+        w.pull[static_cast<std::size_t>(i)]=0.0f;
+    }
 }
 // The rows the picks may take (World::pickRow): every row but those `out(k)` leaves out, and their grid (none left out:
 // pickAll, no grid made). After IndexWorld.
@@ -653,10 +660,24 @@ template<class Out> void IndexPicks(World& w,Out out) {
     w.picks=n;w.pickAll=n==w.enemies;
     if(!w.pickAll)w.pickGrid.Build(n,[&w](int j) noexcept { return w.enemy[static_cast<std::size_t>(w.pickRow[static_cast<std::size_t>(j)])].aim; },kEnemyCell);
 }
+float PullAtCover(const tactical::RowWeigh& r,float covered) noexcept {
+    const float weight=tactic::TeamWeight(r.weight,1.0f,tactic::CrowdFactor(covered,r.help));
+    const bool help=r.help && covered<tactic::kHelpCover;
+    return weight==1.0f && !help ? 0.0f : tactic::PullMetres(weight,help);
+}
+void CachePulls(World& w) noexcept {
+    w.maxPull=0.0f;
+    for(int i=0;i<w.enemies;++i) {
+        const auto k=static_cast<std::size_t>(i);
+        const auto& r=w.weigh[k];
+        w.pull[k]=PullAtCover(r,r.with);
+        w.maxPull=(std::max)(w.maxPull,std::fabs(w.pull[k]));
+    }
+}
 // The side's layer for the frame's rows (tactical_team.h), after the player's look is read (PlayerLane):
 //  - every tactic::kRebuildMs the weights: guarding the player (the enemy's bites on a player of any machine, behind
 //    the local one), the key targets (a spawner while fewer than KeyQuota of the side fire on it), a help call on it;
-//  - every frame each row's weight and cover (WeighRows), the snapshot the picks pull by (RowPull).
+//  - every frame each row's weight and cover (WeighRows), the snapshot the picks pull by (CachePulls).
 // No game object is read under the tactical lock (a fault there would leave it held): the HP and the key classes first.
 void WeighWorld(World& w) noexcept {
     const std::uint64_t now=GameMs();
@@ -679,6 +700,7 @@ void WeighWorld(World& w) noexcept {
     }
     tactical::WeighRows(w.enemies,[&w](int k) noexcept { return w.enemy[static_cast<std::size_t>(k)].object; },
         [&w](int k) noexcept { return w.hp[static_cast<std::size_t>(k)]; },w.weigh.data());
+    CachePulls(w);
 }
 // The frame's lists. A fault in the walks (the game's tables, its objects) is the caller's handler's (ThinkHook's Fault),
 // as before; the lists then hold what was walked until it, and __finally makes the grids from them on the way out (a
@@ -1062,24 +1084,26 @@ struct Pick { const Enemy* e; float dist; };
 // the row's weight times the crowding its cover makes (the others' fire on it, a help call's at half), off the frame's
 // snapshot (World::weigh) alone, so Decide's pick and the game thread's are one. The holder of an overcovered row stays
 // on it by its lot (HolderCovered: about as many as kill it in the horizon stay, the same ones every frame).
-float RowPull(const void* self,int held,int k) noexcept {
+float HeldPull(const void* self,int k) noexcept {
+    if(k<0 || k>=world.enemies)return 0.0f;
     const tactical::RowWeigh& r=world.weigh[static_cast<std::size_t>(k)];
-    const float covered=k==held ? tactic::HolderCovered(r.with,r.others,tactic::Lot(self,world.enemy[static_cast<std::size_t>(k)].object)) : r.with;
-    return tactic::PullMetres(tactic::TeamWeight(r.weight,1.0f,tactic::CrowdFactor(covered,r.help)),
-                              r.help && covered<tactic::kHelpCover);
+    const float covered=tactic::HolderCovered(r.with,r.others,tactic::Lot(self,world.enemy[static_cast<std::size_t>(k)].object));
+    return PullAtCover(r,covered);
 }
 template<class Usable>
 int PickRow(const void* self,int held,const float* eye,const float* anchor,float scope,float reach,Usable usable) noexcept {
-    const auto pull=[self,held](int k) noexcept { return RowPull(self,held,k); };
+    const float own=HeldPull(self,held);
+    const float maxPull=(std::max)(world.maxPull,std::fabs(own));
+    const auto pull=[held,own](int k) noexcept { return k==held ? own : world.pull[static_cast<std::size_t>(k)]; };
     if(world.pickAll)
         return npc::grid::PickTarget(world.enemyGrid,world.enemies,[](int k) noexcept { return world.enemy[k].aim; },
                                      [held](int k) noexcept { return k==held; },usable,eye,anchor,scope,reach,kPickRejects,
-                                     pull,tactic::kPullMax);
+                                     pull,maxPull);
     const int* const rows=&world.pickRow[0];   // (never empty: kFirstEnemies rows at least)
     const int j=npc::grid::PickTarget(world.pickGrid,world.picks,[rows](int i) noexcept { return world.enemy[rows[i]].aim; },
                                       [rows,held](int i) noexcept { return rows[i]==held; },
                                       [rows,&usable](int i) noexcept { return usable(rows[i]); },eye,anchor,scope,reach,kPickRejects,
-                                      [rows,&pull](int i) noexcept { return pull(rows[i]); },tactic::kPullMax);
+                                      [rows,&pull](int i) noexcept { return pull(rows[i]); },maxPull);
     return j<0 ? -1 : rows[j];
 }
 int PickRowNow(const void* self,int held,const float* eye,const float* anchor,float scope,float reach) noexcept {
@@ -2958,7 +2982,7 @@ Plan Drive(Soldier& s,unsigned char* h,const SoldierClass& c,const Arms& a,const
         const bool focus=commandTarget!=nullptr;
         if(focus || npc::MarkInReach(eye,m->aim,reach,o.leash)){t=Pick{m,npc::Dist(eye,m->aim)};markTaken=true;}
     }
-    // A vehicle's call for help (tactical.h: a close enemy its guns cannot be laid on) is the pick's own (RowPull: a
+    // A vehicle's call for help (tactical.h: a close enemy its guns cannot be laid on) is the pick's own (PullAtCover: a
     // help call pulls kHelpPull m while the side's fire does not cover it twice over), not every soldier's in reach: the
     // calls' share goes first and the rest fight on (the side's fire board, tactical_team.h).
     s.target=t.e ? ObjRef::Of(t.e->object) : ObjRef{};
