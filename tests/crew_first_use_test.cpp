@@ -151,6 +151,8 @@ namespace loadtime { void Frame() noexcept {} }   // the load time probe's frame
 void BigWorldProbe(void) noexcept{unexpectedHook();return;}
 void JetSound(unsigned char *) noexcept{unexpectedHook();return;}
 void JetSoundTick(void) noexcept{unexpectedHook();return;}
+void GunPunchBenchInput(unsigned char*) noexcept{unexpectedHook();}
+void GunPunchBenchTick() noexcept{unexpectedHook();}
 void JetLeverFrame(unsigned char *) noexcept{unexpectedHook();return;}
 void LockSound(unsigned char *) noexcept{unexpectedHook();return;}
 void VehicleSoundAt(unsigned char *,ULONGLONG) noexcept{unexpectedHook();return;}
