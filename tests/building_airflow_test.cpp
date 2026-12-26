@@ -155,6 +155,46 @@ void State() {
     job.models.reset();
     CHECK(go()->scene->openings.empty());
     CHECK(!compiler.Build(job,[]{return true;}));
+
+    // Streamed buildings use their own immutable archive, even when a
+    // same-named static wall exists or the mission has no static DSTR.
+    auto opened=object(3,0);
+    opened->streamed=true;
+    auto remote=std::make_shared<geo::Shapes>(*src);
+    opened->shapes=remote;
+    job.records={opened};
+    auto on=go();
+    CHECK(on->streams==1 && on->parts==2 && on->measured==2);
+    CHECK(on->probes.size()==1 && !on->scene->openings[0].open);
+    if(!on->probes.empty())on->probes[0].check->clear=true;
+    CHECK(go()->scene->openings[0].open);
+    job.records.clear();
+    std::weak_ptr<const geo::Shapes> held=remote;
+    opened.reset();remote.reset();
+    CHECK(go()->scene->blocks.empty() && held.expired());
+    // A different pack with the same part names reuses the native slot.
+    // A sealed wall must not inherit identification or probe results.
+    auto solid=std::make_shared<geo::Shapes>(*src);
+    Quad(solid->physical[L"shell"],-1,1,1,2.5f,0);
+    auto next=object(3,0);next->streamed=true;next->shapes=solid;
+    job.records={next};job.models=src;
+    const auto blocked=go();
+    CHECK(blocked->measured==2 && blocked->probes.empty());
+    auto missing=object(3,0);missing->streamed=true;
+    job.records={missing};
+    CHECK(go()->probes.empty() && go()->measured==0);
+    // Only a genuinely separate below-slab skirt on the ground floor can
+    // extend the measured envelope. No change to the actual support datum.
+    auto skirt=wall;
+    Quad(skirt,-1,1,-3,0,0);
+    CHECK(Close(geo::SkirtDepth(L"home_s0",skirt),-3));
+    CHECK(geo::SkirtDepth(L"home_s1",skirt)==0);
+    const auto base=(*data)[0].bounds;
+    solid->skirts[L"home_s0"]=-3;
+    const auto envelope=geo::MeshEnvelope(*solid,L"home_s0",{},base);
+    CHECK(Close(envelope.lo[1],-3) && Close(base.lo[1],0));
+    Quad(skirt,-1,1,-2,1,0);
+    CHECK(geo::SkirtDepth(L"home_s0",skirt)==0);
 }
 }
 int main() {

@@ -45,6 +45,11 @@
 // tick-side copy over a drawn pose found, the hit reaction's (0x571E40), waits for the end fence (frame_rate_tick_pose.cpp).
 #include "frame_rate_view.h"
 #include "distant_pose.h"
+#if defined(EDF6VehicleCrew_EXPORTS)
+#include "frame_model_probe.h"
+#include "config.h"
+#include "firstperson.h"
+#endif
 #include "soldier_factory.h"
 #include "frame_rate_objects.h"
 #include "frame_rate_tick_pose.h"
@@ -316,12 +321,43 @@ void RestoreFrame() noexcept {
     RestorePoses();
 }
 
+#if defined(EDF6VehicleCrew_EXPORTS)
+// Unlike a distance estimate from the camera, this is the colour draw's
+// own measurement. Sample once per half second, only on the game thread.
+void ProbeLocalBody() noexcept {
+    if(!Cfg().debug || !root.human || !root.humanCtrl)return;
+    static ULONGLONG last=0;
+    const auto now=GetTickCount64();
+    if(now-last<500)return;
+    last=now;
+    __try {
+        unsigned char* players[2]{};
+        const int n=LocalPlayers(players,2);
+        const auto* h=root.human;
+        if(!IsSoldier(h) || At<const void*>(h,kSelfCtrl)!=root.humanCtrl ||
+           At<const void*>(h,kSelf)!=h || h[kDead])return;
+        const int slot=n>0 && players[0]==h ? 1 : (n>1 && players[1]==h ? 2 : 0);
+        if(!slot)return;
+        const auto s=modelprobe::Read(h+kBodyModel);
+        if(!s.valid) {
+            Log("SWMODEL player=%d drawn=%u valid=0",slot,static_cast<unsigned>(s.drawn));
+            return;
+        }
+        Log("SWMODEL player=%d drawn=1 valid=1 lod=%u levels=%u metric=%.3f firstSwitch=%.2f bones=%u "
+            "opaque=%u translucent=%u indices=%u indicesValid=%u views=%d",
+            slot,s.lod,s.levels,s.distance,s.firstSwitch,s.bones,s.opaque,s.translucent,s.indices,
+            static_cast<unsigned>(s.indicesValid),n);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {Log("SWMODEL unavailable");}
+}
+#endif
+
 using FenceFn=void*(*)(void*,void*,void*,void*);
 // The frame end's fence: once the render thread has drawn the frame, the blends go (the review of #386, 3).
 void* FrameEndHook(void* a,void* b,void* c,void* d) {
     void* const r=reinterpret_cast<FenceFn>(image+kFence)(a,b,c,d);
 #if defined(EDF6VehicleCrew_EXPORTS)
     distant::End();
+    if(on)ProbeLocalBody();
 #endif
     poseDue=false;
     if(on) {

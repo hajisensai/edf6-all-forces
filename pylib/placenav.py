@@ -220,7 +220,7 @@ def block(cut: list[dict], standing: list[nav_buildings.Building]) -> bytes:
     nav_obstacles.partition(cut, standing, 0.0, reach=np.inf)          # one ground, on however steep a slope the building stands
     tolls = {b.record: b.height for b in standing}
     used = sorted({int(v) for t in cut if 'records' in t for v in np.unique(t['records']) if v >= 0})
-    meta, states = nvmd.obstacles(len(cut), {i: tolls[i] for i in used})
+    meta, states = nvmd.obstacles(nm.section_count(cut), {i: tolls[i] for i in used})
     for t in cut:
         records = t.pop('records', None)
         if records is not None:

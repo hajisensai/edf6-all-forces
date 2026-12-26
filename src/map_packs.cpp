@@ -21,6 +21,7 @@
 // member, handed back as an entry whose +8 is the member's data (what 0x11708E reads of a 0x18F720 hit).
 #include "map_packs.h"
 #include "streamworld_atlas.h"
+#include "gpufx/gpufx_world_mesh.h"
 #include "streamworld_packs.h"   // before Windows.h: std::min in its headers
 #include "edf41classes.h"        // AtGameShutdown
 #include "edf_layout.h"
@@ -126,6 +127,8 @@ struct Pack {
     ULONGLONG closingSince=0,lastCount=0,lastNote=0;
     wchar_t mac[64]{},rab[64]{};
     Cost cost;
+    std::shared_ptr<const gpufx::worldgeo::StreamNames> wanted;
+    std::shared_ptr<const gpufx::worldgeo::Shapes> models;
 };
 Pack packs[kSlots];
 
@@ -134,7 +137,10 @@ LiveList<kSlots> live;
 bool hooked=false;
 
 // The packs' indexes (<name>.IDX beside each, read once at install): per kind, a name -> the pack answering it.
-struct Known { char name[kNameMost+1]{}; };
+struct Known {
+    char name[kNameMost+1]{};
+    std::shared_ptr<gpufx::worldgeo::StreamNames> wanted;
+};
 std::vector<Known> known;
 std::size_t always=0;           // the first of them: every map's (the rest are the loaded place's, PlacePacks)
 // Keyed by the name ASCII-folded to lower case: the cache lookup 0x18DD30 matches regardless of case (a stock record asks
@@ -304,6 +310,7 @@ DWORD WINAPI OpenThread(void* arg) {
         LARGE_INTEGER t0;
         QueryPerformanceCounter(&t0);
         unsigned char* const res=p->block+kObject;
+        gpufx::worldgeo::StreamCapture geometry(p->wanted.get());
         reinterpret_cast<OpenFn>(image+kOpen)(res,p->mac,p->rab,true);
         p->cost.openUs=UsSince(t0);
         p->opened=At<const void*>(res,kMacData)!=nullptr && At<std::uint8_t>(res,kRabOk)!=0;
@@ -311,6 +318,10 @@ DWORD WINAPI OpenThread(void* arg) {
             QueryPerformanceCounter(&t0);
             reinterpret_cast<CtorFn>(image+kWarm)(res);
             p->cost.warmUs=UsSince(t0);
+            p->models=geometry.Finish();
+            if(p->models)Log("MAPPACK geometry name=%s expected=%zu physical=%zu surfaces=%zu skirts=%zu bytes=%zu ignored=%u rejected=%u",
+                              p->name,p->wanted->expected.size(),p->models->physical.size(),p->models->names.size(),
+                              p->models->skirts.size(),geometry.Retained(),geometry.ignored,geometry.rejected);
         }
         RouterDown(router);
     }
@@ -345,6 +356,7 @@ void Close(Pack& p,int refs) noexcept {
     p.cost.wsBefore=before.ws;p.cost.privBefore=before.priv;p.cost.wsAfter=after.ws;p.cost.privAfter=after.priv;
     p.cost.heapBefore=before.heap;p.cost.heapAfter=after.heap;
     p.block=nullptr;
+    p.wanted.reset();p.models.reset();
     p.state=State::kNone;
     p.users=0;
     p.closingSince=0;
@@ -689,6 +701,7 @@ bool Installed() noexcept { return hooked; }
 void PlacePacks(const std::vector<std::string>& packNames) noexcept {
     if(!hooked)return;
     try {
+        for(auto& k:known)k.wanted.reset();
         if(known.size()>always) {
             for(auto& map:byName) {
                 for(auto it=map.begin();it!=map.end();)it=static_cast<std::size_t>(it->second)>=always ? map.erase(it) : std::next(it);
@@ -747,6 +760,8 @@ int Request(const char* name) noexcept {
     p.kept=OfPlace(name);
     p.opened=false;p.router=false;p.published=false;
     p.closingSince=0;p.lastCount=0;p.lastNote=0;
+    p.models.reset();p.wanted.reset();
+    for(const auto& k:known)if(k.wanted && _stricmp(k.name,name)==0){p.wanted=k.wanted;break;}
     p.state=State::kOpening;
     p.worker=threadwatch::MakeWorker(threadwatch::watch,threadwatch::kPack,&OpenThread,&p);
     if(!p.worker) {
@@ -818,6 +833,24 @@ void MeasureHeap(bool on) noexcept { measureHeap=on; }
 Cost CostOf(int id) noexcept { return id>=0 && id<kSlots ? packs[id].cost : Cost{}; }
 
 int PackNumber(Kind kind,const wchar_t* name) noexcept { return PackIndexOf(kind,name); }
+
+void WantGeometry(int number,const wchar_t* name,bool render) noexcept {
+    if(number<0 || static_cast<std::size_t>(number)>=known.size())return;
+    try {
+        auto& filter=known[static_cast<std::size_t>(number)].wanted;
+        if(!filter)filter=std::make_shared<gpufx::worldgeo::StreamNames>();
+        // An open already in flight always retains its own immutable list.
+        else if(filter.use_count()>1)filter=std::make_shared<gpufx::worldgeo::StreamNames>(*filter);
+        filter->render=render;
+        filter->Want(name);
+    } catch(...) {}
+}
+std::shared_ptr<const gpufx::worldgeo::Shapes> Geometry(int number) noexcept {
+    if(number<0 || static_cast<std::size_t>(number)>=known.size())return {};
+    const auto* name=known[static_cast<std::size_t>(number)].name;
+    for(const auto& p:packs)if(p.state==State::kOpen && !_stricmp(p.name,name))return p.models;
+    return {};
+}
 
 int Ensure(const Name* names,int count) noexcept {
     int want[kSlots];   // the known packs asked (an index's position)

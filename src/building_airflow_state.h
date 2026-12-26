@@ -14,6 +14,8 @@ struct Observation {
     geo::Placement world{}; // stable room coordinates
     std::shared_ptr<const std::vector<Part>> parts;
     std::vector<unsigned char> present;
+    bool streamed=false;
+    std::shared_ptr<const geo::Shapes> shapes; // this block's own archive, never another map's
 };
 // A probe is private to one generation of one building. Only the game
 // thread updates its collision result. Replacement starts closed again.
@@ -29,6 +31,7 @@ struct Ref {
 };
 struct Parcel {
     std::shared_ptr<const Observation> source;
+    std::size_t measured=0;
     std::vector<Block> blocks;
     std::vector<Opening> openings;
     std::vector<Ref> probes;
@@ -37,6 +40,7 @@ struct Published {
     std::uint64_t epoch=0;
     std::shared_ptr<const Scene> scene;
     std::vector<Ref> probes;
+    std::size_t streams=0,parts=0,measured=0;
 };
 inline Vec3 Rotate(const geo::Placement& tr,Vec3 v) noexcept {
     return tr.axes.x*v.x+tr.axes.y*v.y+tr.axes.z*v.z;
@@ -113,7 +117,9 @@ inline Parcel Assemble(const std::shared_ptr<const Observation>& owner,Lookup lo
         }
         if(p.name.empty())continue;
         const Profile* profile=lookup(p.name);
-        if(!profile || !geo::Fits(profile->bounds,p.frame,p.bounds))continue;
+        if(!profile || !geo::Fits(profile->bounds,p.frame,b.shapes ?
+                geo::MeshEnvelope(*b.shapes,p.name.c_str(),p.frame,p.bounds) : p.bounds))continue;
+        ++result.measured;
         Gap g{};
         if(profile->panel && Place(profile->fitting,p.frame,g))fittings.emplace_back(k,g);
         if(b.present[k]!=(drawn|body))continue;
@@ -127,7 +133,8 @@ inline Parcel Assemble(const std::shared_ptr<const Observation>& owner,Lookup lo
                 const auto model=original(neighbor.name);
                 if(model) {
                     const Profile* other=lookup(neighbor.name);
-                    if(other && geo::Fits(other->bounds,neighbor.frame,neighbor.bounds) &&
+                    if(other && geo::Fits(other->bounds,neighbor.frame,b.shapes ?
+                           geo::MeshEnvelope(*b.shapes,neighbor.name.c_str(),neighbor.frame,neighbor.bounds) : neighbor.bounds) &&
                        !SealedBy(g,neighbor,*model,budget))continue;
                 }
                 if(b.present[j])blocked=true;

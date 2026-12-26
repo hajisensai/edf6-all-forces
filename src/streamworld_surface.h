@@ -457,7 +457,7 @@ inline void LayRoad(const Road& r,Draper& d) {
 // ---------------------------------------------------------------------------------------------------- a near block
 // The water's surface at a block's 8 m nodes, world m: over a wet node its heights less kWaterDrop, over a dry one the lowest
 // wet neighbour's (so the sheet runs level into its bank and is lost in it). NaN: no water near.
-inline void WaterLevel(const Edits& ed,const Surface& s,const BlockKey& k,std::vector<double>& out) {
+inline void WaterLevel(const GroundState& ed,const Surface& s,const BlockKey& k,std::vector<double>& out) {
     constexpr int side=kNodes+2;
     const double ox=BlockOriginX(k),oz=BlockOriginZ(k);
     std::vector<double> wet(static_cast<std::size_t>(side)*side,std::numeric_limits<double>::quiet_NaN());
@@ -514,7 +514,7 @@ inline bool InAtlas(double x,double z) noexcept {
 }
 // The near block's splat, water and roads over its built ground. Both
 // optional inputs null: the procedural range. A real site takes precedence.
-inline void Dress(const Edits& ed,const Surface* s,const BlockKey& k,double originY,const BlockBuild& b,Dressing& out,
+inline void Dress(const GroundState& ed,const Surface* s,const BlockKey& k,double originY,const BlockBuild& b,Dressing& out,
                   const fringe::Landscape* land=nullptr) {
     if(s || (land && !land->Valid()))land=nullptr;
     originY+=b.heightShift;
@@ -524,7 +524,7 @@ inline void Dress(const Edits& ed,const Surface* s,const BlockKey& k,double orig
     std::vector<std::uint8_t> wetMask;
     if(coastal)wetMask.resize(static_cast<std::size_t>(kNodes)*kNodes);
     const double ox=BlockOriginX(k),oz=BlockOriginZ(k);
-    const bool dug=ed.EventsIn(k)!=nullptr;
+    const bool dug=ed.MayHaveEdits(k);
     out.cells=kSplatCells;out.cell=kNode;
     std::vector<Corner> corners(static_cast<std::size_t>(kNodes)*kNodes);
     for(int j=0;j<kNodes;++j)
@@ -617,20 +617,18 @@ inline FarTile FarAt(int n,double px,double pz) noexcept {
     return t;
 }
 // The dig a coarse vertex shows: the deepest its half cell reaches, craters under half a cell across left out (a few pixels).
-inline double FarDig(const Edits& ed,double wx,double wz,double cell) noexcept {
-    if(!ed.Count())return 0.0;
-    const auto& ground=ed.BaseTerrain();
-    if(ground && ground->Native(wx,wz))return 0.0;
+inline double FarDig(const GroundState& ed,double wx,double wz,double cell) noexcept {
     double sum=0,bank=0;
-    for(const auto& kv:ed.All()) {
-        const Event& e=kv.second;
-        if(e.radius<cell*0.5)continue;
-        const double dx=wx-e.x,dz=wz-e.z,d=std::max(0.0,std::sqrt(dx*dx+dz*dz)-cell*0.5)/e.radius;
-        if(!(d<1.0))continue;
+    ed.Near(wx,wz,cell*.5,[&](const Event& e) {
+        if(e.radius<cell*0.5)return;
+        const double dx=wx-e.x,dz=wz-e.z;
+        if(std::fabs(dx)>e.radius+.5*cell || std::fabs(dz)>e.radius+.5*cell)return;
+        const double d=std::max(0.0,std::sqrt(dx*dx+dz*dz)-cell*0.5)/e.radius;
+        if(!(d<1.0))return;
         const double add=e.depth*static_cast<double>(terraindig::Falloff(static_cast<float>(d)));
         if(e.shape&kRidge)bank=(std::max)(bank,RidgeHeight(add));
         else sum+=add;
-    }
+    });
     return !sum && bank>0 ? -bank : sum;
 }
 inline bool FarTouched(const FarTile& t,const Event& e) noexcept {
@@ -657,7 +655,7 @@ inline void FarLook(const Surface* s,double wx,double wz,int cell,int* cls,std::
 // The tile's ground: BlockBuild's vertices on the tile's cells (heights not quantised: it has no collision; the water's own
 // surface where there is water), its splat a record a cell, and a skirt round every leaf (kMeshSplat: a cell's depth down,
 // both ways round), so finer ground beside it shows no gap.
-inline void BuildFar(const Edits& ed,const Surface* s,const FarTile& t,double originY,BlockBuild& b,Dressing& out,
+inline void BuildFar(const GroundState& ed,const Surface* s,const FarTile& t,double originY,BlockBuild& b,Dressing& out,
                      const fringe::Landscape* land=nullptr) {
     if(s || (land && !land->Valid()))land=nullptr;
     b.heightShift=0.;

@@ -24,6 +24,7 @@ import streamworld_manifest as manifest
 OWNER = 'streamworld_fringe'
 ROOT = '.EDF6FRINGE'
 SHARED = '_COMMON'
+STEEL = streamworld.STEEL_MAP
 PROPS = 'MAP/AF_FRINGE.PROPS'
 ATLAS = 'MAP/STREAM/FIELD.RAB'
 VERSION = 1
@@ -69,7 +70,15 @@ def _names(maps: make_map_underlay.Maps) -> tuple[str, ...]:
     return tuple(sorted(names))
 
 
-def _check_set(name: str, names) -> None:
+def _extra(name: str) -> set[str]:
+    return {'MAP/' + streamworld.file_name(i) for i in range(streamworld.POOL, streamworld.pool_count(name))}
+
+
+def _pool(name: str) -> bytes:
+    return streamworld.pack_stream(streamworld.default_stream(streamworld.pool_count(name)))
+
+
+def _check_set(name: str, names, *, legacy=False) -> None:
     paths = set(names)
     if name == SHARED:
         others = paths - {PROPS, ATLAS}
@@ -81,7 +90,11 @@ def _check_set(name: str, names) -> None:
     else:
         indoor = {f'MAP/{name}.FRINGE'}
         outdoor = indoor | {f'MAP/{name}.{ext}' for ext in ('MAC', 'MAD', 'STREAM')}
-        if paths != indoor and paths != outdoor:
+        if name == STEEL:
+            # Existing 100-slot receipts remain valid for rollback only.
+            if paths != outdoor | _extra(name) and not (legacy and paths == outdoor):
+                raise ValueError(f'{name}: missing or unexpected terrain block templates')
+        elif paths != indoor and paths != outdoor:
             raise ValueError(f'{name}: incomplete or unexpected map resources')
 
 
@@ -93,7 +106,7 @@ def _check_map(name: str, files: dict[str, bytes], props_hash: int) -> None:
         if len(files) != 1:
             raise ValueError(f'{name}: an underground map cannot carry an outdoor pool')
     elif (info['props_hash'] != props_hash or
-          files.get(f'MAP/{name}.STREAM') != manifest.bind_pool(streamworld.pack_stream(), profile)):
+          files.get(f'MAP/{name}.STREAM') != manifest.bind_pool(_pool(name), profile)):
         raise ValueError(f'{name}: streaming pool or shared building table mismatch')
 
 
@@ -179,11 +192,19 @@ class Context:
         profile = manifest.pack(name, terrain, props_hash=self.props_hash if outside else 0)
         files = {f'MAP/{name}.FRINGE': profile}
         if outside:
-            result = streamworld_extend.extend(mac, mad, donor=self._template(),
+            count = streamworld.pool_count(name)
+            result = streamworld_extend.extend(mac, mad, donor=self._template(), pool_count=count,
                                                remove_ground=terrain.remove_ground if terrain.streamed_core else ())
+            if result.pool_count != count:
+                raise ValueError(f'{name}: unexpected collision pool size')
             files[f'MAP/{name}.MAD'] = result.mad
             files[f'MAP/{name}.MAC'] = result.mac
-            files[f'MAP/{name}.STREAM'] = manifest.bind_pool(streamworld.pack_stream(), profile)
+            if extras := _extra(name):
+                template = self.maps.read(streamworld.file_name(0))
+                if not template:
+                    raise ValueError(f'{name}: shared streaming block not available')
+                files.update(dict.fromkeys(sorted(extras), template))
+            files[f'MAP/{name}.STREAM'] = manifest.bind_pool(_pool(name), profile)
         return files
 
     def prepare(self, name: str) -> dict[str, bytes]:
@@ -273,7 +294,7 @@ def _receipt(book, name):
         raise ValueError(f'{path}: incompatible streaming receipt')
     rows = data['files']
     inventories = _inventories()
-    _check_set(name, rows.keys() - set(inventories.values()))
+    _check_set(name, rows.keys() - set(inventories.values()), legacy=True)
     for rel, row in rows.items():
         owner = row['owner']
         if owner not in ledger.OWNERS or (row['before'] is None) != (owner == OWNER):
@@ -285,6 +306,7 @@ def _receipt(book, name):
 
 def _plan(book, name, files):
     _check_set(name, files)
+    _check_templates(book, name, files)
     writers = {}
     for rel in files:
         state = book.state(rel)
@@ -337,7 +359,7 @@ def _commit(book, name, files, written, *, sources=None):
     # activation sidecar is the last file published, regardless of input order.
     record = _record(name)
     _save_undo(book, record, _encode(dict(version=VERSION, name=name, files=rows, sources=sources)))
-    for rel in sorted(files, key=lambda r: (r.endswith('.STREAM'), r)):
+    for rel in sorted(files, key=lambda r: (r.endswith('.STREAM'), not r.endswith('.FMB'), r)):
         row = rows[rel]
         if sha256_file(book.disk(rel)) != row['before']:
             raise ValueError(f'{rel} changed while applying streaming extension')
@@ -392,7 +414,11 @@ def _undo(book, name, rows):
                     raise ValueError(f'{rel}: streaming asset has another owner')
                 book.record(OWNER, rel, row['after'])
             generated.append(rel)
-    deleted, kept = book.release(OWNER, sorted(generated, key=lambda r: not r.endswith('.STREAM')))
+    # Keep the model templates until every referencing MAC is back to
+    # its original layout, even if removal is interrupted between files.
+    blocks = [rel for rel in generated if rel.endswith('.FMB')]
+    other = [rel for rel in generated if not rel.endswith('.FMB')]
+    deleted, kept = book.release(OWNER, sorted(other, key=lambda r: not r.endswith('.STREAM')))
     for rel, row in rows.items():
         if row['owner'] == OWNER:
             continue
@@ -405,6 +431,10 @@ def _undo(book, name, rows):
             del raw
         elif disk == row['before'] and not book.written_by(row['owner'], rel):
             book.record(row['owner'], rel, disk)
+    if blocks:
+        dropped, left = book.release(OWNER, blocks)
+        deleted.extend(dropped)
+        kept.extend(left)
     # Discard the receipt only after the original map files and ledger are
     # durable. A second remove can then clean up any orphaned backup files.
     book.release(OWNER, [_record(name)])
@@ -425,12 +455,22 @@ def _verify_pool(game_dir, book):
         raise ValueError('Streaming block templates disagree')
 
 
+def _check_templates(book, name, files):
+    extras = _extra(name)
+    if extras:
+        expected = book.files[ledger.key('MAP/' + streamworld.file_name(0))]['sha']
+        if any(sha256(files[rel]) != expected for rel in extras):
+            raise ValueError(f'{name}: added block does not match the verified common pool')
+
+
 def _current(book, ctx, common, prepared):
     names = _record_names(book)
     if not names or set(names) != {SHARED, *ctx.names()}:
         return False
     for name in names:
         rows = _receipt(book, name)
+        if name == STEEL and not _extra(name) <= rows.keys():
+            return False
         desired = None
         if name == SHARED:
             desired = _hashes(common)
@@ -541,8 +581,200 @@ def run(game_dir):
     return install(game_dir, workers=model_workers.group_workers())
 
 
+_SWAP = f'{ROOT}/UPGRADE/{STEEL}'
+_CHECKPOINT = _SWAP + '/UNDO.JSON'
+
+
+def _shadow(rel):
+    return f'{_SWAP}/OLD/{rel}'
+
+
+def _require_committed(book, name, rows):
+    for rel, row in rows.items():
+        if (book.owners(rel) != [row['owner']] or not book.written_by(row['owner'], rel)
+                or book.files[ledger.key(rel)]['sha'] != row['after']):
+            raise ValueError(f'{name}: edited or missing resource {rel}')
+        if row['before']:
+            old = _backup(name, rel)
+            if not book.written_by(OWNER, old) or book.files[ledger.key(old)]['sha'] != row['before']:
+                raise ValueError(f'{name}: damaged original {rel}')
+
+
+def _retire_shadow(book):
+    # Once the checkpoint is gone all remaining backups are unreachable.
+    if OWNER in book.owners(_CHECKPOINT):
+        book.release(OWNER, [_CHECKPOINT])
+    orphans = [rel for rel in book.owned_by(OWNER) if rel.startswith(_SWAP + '/OLD/')]
+    if orphans:
+        book.release(OWNER, orphans)
+
+
+def _pending(book):
+    if OWNER not in book.owners(_CHECKPOINT):
+        return None
+    if not os.path.exists(book.disk(_CHECKPOINT)):
+        # release() removes a file immediately before its journal write.
+        # Recognize this interruption only with the retired receipt intact.
+        prior = _shadow(_record(STEEL))
+        if (book.written_by(OWNER, prior) and book.written_by(OWNER, _record(STEEL)) and
+                book.files[ledger.key(prior)]['sha'] == book.files[ledger.key(_record(STEEL))]['sha']):
+            _require_committed(book, STEEL, _receipt(book, STEEL))
+            _retire_shadow(book)
+            return None
+    if not book.written_by(OWNER, _CHECKPOINT):
+        raise ValueError('Unreadable or modified Steel Tide upgrade checkpoint')
+    previous = json.loads(Path(book.disk(_CHECKPOINT)).read_bytes())
+    if previous.get('version') != VERSION or previous.get('name') != STEEL:
+        raise ValueError('Unrecognized Steel Tide checkpoint')
+    rows = previous['files']
+    allowed = {f'MAP/{STEEL}.{ext}' for ext in ('MAC', 'MAD', 'FRINGE', 'STREAM')}
+    allowed |= _extra(STEEL) | {_record(STEEL), _inventories()['land-battleship']}
+    if _record(STEEL) not in rows or not rows.keys() <= allowed:
+        raise ValueError('Unexpected file in Steel Tide checkpoint')
+    return rows
+
+
+def _restore_upgrade(book, changes):
+    extras = _extra(STEEL)
+    # Preflight every destination and original before changing the first byte.
+    for rel, row in changes.items():
+        if row['owner'] not in (OWNER, 'land-battleship') or book.owners(rel) not in ([], [row['owner']]):
+            raise ValueError(f'{rel}: unexpected writer during Steel Tide rollback')
+        disk = sha256_file(book.disk(rel))
+        if disk not in (row['before'], row['after']):
+            raise ValueError(f'{rel}: modified after the Steel Tide update')
+        if row['before'] is None:
+            if rel not in extras:
+                raise ValueError(f'{rel}: invalid new block path')
+        elif not book.written_by(OWNER, _shadow(rel)) or book.files[ledger.key(_shadow(rel))]['sha'] != row['before']:
+            raise ValueError(f'{rel}: missing or altered rollback copy')
+    restored = []
+    for rel, row in changes.items():
+        if row['before'] is None:
+            continue
+        original = Path(book.disk(_shadow(rel))).read_bytes()
+        book.put(row['owner'], rel, original, written=restored)
+        del original
+    # Retire only new FMBs. The common 00..99 range and the original
+    # per-map undo files are never touched by this transaction.
+    added = []
+    for rel, row in changes.items():
+        if row['before'] is None:
+            if not book.owners(rel) and sha256_file(book.disk(rel)) == row['after']:
+                book.record(OWNER, rel, row['after'])
+            added.append(rel)
+    if added:
+        dropped, kept = book.release(OWNER, added)
+        if kept:
+            raise ValueError(f'{kept}: modified while retiring the streaming extension')
+        restored.extend(dropped)
+    _retire_shadow(book)
+    return restored
+
+
+def rollback_map(game_dir, name=STEEL):
+    """Restore the pre-upgrade Steel Tide pool, keeping all other maps live."""
+    if name != STEEL:
+        raise ValueError('Only Steel Tide has a private pool upgrade')
+    book = ledger.Ledger(os.fspath(game_dir))
+    previous = _pending(book)
+    if previous:
+        return _restore_upgrade(book, previous)
+    _retire_shadow(book)
+    return []
+
+
+def _upgrade_files(book, name, rows, sources, files):
+    """Plan against the current owner while retaining the very first uninstall baseline."""
+    files = dict(files)
+    _check_set(name, files)
+    _check_templates(book, name, files)
+    writers = {rel: rows[rel]['owner'] if rel in rows else OWNER for rel in files}
+    _inventory(book, name, files, writers)
+    if not rows.keys() <= files.keys() or not files.keys() - rows.keys() <= _extra(name):
+        raise ValueError(f'{name}: incompatible prior map inventory')
+    target = {}
+    changes = {}
+    for rel, data in files.items():
+        old = rows.get(rel)
+        if not old and (book.owners(rel) or book.state(rel) != ledger.ABSENT):
+            raise FileExistsError(f'{rel}: existing block is not part of this map')
+        digest = sha256(data)
+        target[rel] = dict(owner=writers[rel], before=old['before'] if old else None, after=digest)
+        if not old or old['after'] != digest:
+            changes[rel] = dict(owner=writers[rel], before=old['after'] if old else None, after=digest)
+    if changes:
+        receipt = _record(name)
+        files[receipt] = _encode(dict(version=VERSION, name=name, files=target, sources=sources))
+        changes[receipt] = dict(owner=OWNER, before=book.files[ledger.key(receipt)]['sha'], after=sha256(files[receipt]))
+    return files, changes
+
+
+def install_map(game_dir, name=STEEL, *, prepared=None):
+    """Upgrade one installed map with rollback under the normal game lock.
+
+    Keep the 100-slot deployment as a durable recovery point. No other
+    map, navigation mesh, user setting or shared template is rewritten.
+    """
+    if name != STEEL:
+        raise ValueError('Only Steel Tide has a private pool upgrade')
+    root = os.fspath(game_dir)
+    book = ledger.Ledger(root)
+    _verify_pool(root, book)
+    previous = _pending(book)
+    receipt = _record(name)
+    if previous and (not book.written_by(OWNER, receipt) or
+                     book.files[ledger.key(receipt)]['sha'] != previous[receipt]['after']):
+        _restore_upgrade(book, previous)
+        previous = None
+    shared = _receipt(book, SHARED)
+    _require_committed(book, SHARED, shared)
+    rows = _receipt(book, name)
+    _require_committed(book, name, rows)
+    ctx = Context(root)
+    ctx._props_hash = manifest.fnv(Path(book.disk(PROPS)).read_bytes())
+    source = ctx._source(name)
+    inputs = ctx._identity(source)
+    files = _load_stage(prepared, name, inputs) if prepared is not None else ctx._build(name, source)
+    del source
+    _check_map(name, files, ctx.props_hash)
+    targets, changes = _upgrade_files(book, name, rows, inputs, files)
+    if not changes:
+        return []
+    if previous:
+        # Replace an existing upgrade while preserving the same first
+        # rollback point, not a chain of progressively larger backups.
+        _restore_upgrade(book, previous)
+        rows = _receipt(book, name)
+        targets, changes = _upgrade_files(book, name, rows, inputs, files)
+        if not changes:
+            return []
+    written = []
+    try:
+        for rel, row in changes.items():
+            if row['before']:
+                original = Path(book.disk(rel)).read_bytes()
+                if sha256(original) != row['before']:
+                    raise ValueError(f'{rel}: changed during upgrade preparation')
+                _save_undo(book, _shadow(rel), original)
+                del original
+        _save_undo(book, _CHECKPOINT, _encode(dict(version=VERSION, name=name, files=changes)))
+        # The new blocks must exist before their MAC records can be loaded.
+        ordered = sorted(changes, key=lambda r: (r == receipt, r.endswith('.STREAM'), not r.endswith('.FMB'), r))
+        for rel in ordered:
+            if sha256_file(book.disk(rel)) != changes[rel]['before']:
+                raise ValueError(f'{rel}: changed while upgrading {name}')
+            book.put(changes[rel]['owner'], rel, targets[rel], written=written)
+        _require_committed(book, name, _receipt(book, name))
+    except BaseException:
+        rollback_map(root, name)
+        raise
+    return written
+
+
 def remove(game_dir) -> tuple[list[str], list[str]]:
     """Restore all original writers before navigation, regeneration or uninstall."""
+    rollback_map(game_dir)
     book = ledger.Ledger(os.fspath(game_dir))
     groups = [(name, _receipt(book, name)) for name in _record_names(book)]
     for name, rows in groups:

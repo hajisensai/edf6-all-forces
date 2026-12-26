@@ -1,6 +1,7 @@
 // Included once, at file scope by streamworld.cpp. The route planner and
 // spawn checks run on the game thread, in advance of the streaming pass.
 #include "stream_navigation.h"
+#include "stream_navigation_domain.h"
 #include "streamworld.h"
 #include "streamworld_logic.h"
 #include "streamworld_props.h"

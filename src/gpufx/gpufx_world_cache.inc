@@ -96,6 +96,7 @@ std::shared_ptr<const geo::Shapes> Snapshot(std::uint64_t stamp) {
     return immutable;
 }
 void Drop(const void* res) noexcept {
+    if(auto* active=geo::streamedLoad){active->Gone(res);return;}
     if(!capturing.load(std::memory_order_acquire))return;
     const auto build=std::atomic_load(&collecting);
     if(!build)return;
@@ -153,6 +154,11 @@ void Bind(Builder& build,const void* res,std::unique_lock<std::mutex>& lock) {
     build.pending.erase(current);
 }
 void Name(const void* res,const wchar_t* name) noexcept {
+    if(auto* active=geo::streamedLoad) {
+        wchar_t key[128]{};
+        if(active->Reading() && res && name && geo::ListName(name,key))active->Hold(res,key);
+        return;
+    }
     if(!capturing.load(std::memory_order_acquire))return;
     try {
         const auto build=std::atomic_load(&collecting);
@@ -208,6 +214,13 @@ bool Copy(const unsigned char* hdr,std::uint32_t nv,std::uint32_t ni,Piece& out)
     return true;
 }
 void Capture(const void* res,const unsigned char* hdr) noexcept {
+    if(auto* active=geo::streamedLoad) {
+        if(active->Reading() && res && Readable(hdr,kMdbHeader)) {
+            const auto nv=Rd<std::uint32_t>(hdr,0x14),ni=Rd<std::uint32_t>(hdr,0x20);
+            active->Mesh(res,nv,ni,hdr[2]<=1,[&](Piece& out){return Copy(hdr,nv,ni,out);});
+        }
+        return;
+    }
     if(!capturing.load(std::memory_order_acquire))return;
     try {
         const auto build=std::atomic_load(&collecting);

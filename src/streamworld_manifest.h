@@ -40,7 +40,7 @@ inline bool Binding(const std::vector<unsigned char>& stream,std::uint64_t& chec
     const auto* p=stream.data();
     if(stream.size()<56 || std::memcmp(p,"EDSW",4) || Get<std::uint16_t>(p,38)!=kStreamPool)return false;
     const std::size_t count=Get<std::uint32_t>(p,8);
-    if(count>kPoolSlots || stream.size()!=56+count*112)return false;
+    if(count>kFleetPoolSlots || stream.size()!=56+count*112)return false;
     const auto* tail=p+stream.size()-16;
     if(std::memcmp(tail,"AFEX",4) || Get<std::uint32_t>(tail,4)!=1)return false;
     checksum=Get<std::uint64_t>(tail,8);

@@ -96,7 +96,9 @@ struct AirState {
         unsigned actual=0;
         if(!Record(ref.object,actual) || actual!=record || !Readable(ref.object,0x1f8) ||
            At<Byte>(ref.object,0x188))return false;
-        const auto found=ModelOf(map,record);
+        StreamPropView prop;
+        if(!placed && !StreamPropViewOf(record,prop))return false;
+        const auto found=placed ? ModelOf(map,record) : Found{prop.model,prop.built};
         if(!found.model || !found.built || found.built>4096)return false;
         Vec3 at{};float yaw=0;
         if(!Placement(ref.object,at,yaw))return false;
@@ -107,13 +109,15 @@ struct AirState {
         if(!Readable(event.preload,0x328) || event.Match(*found.model,false,&live))return false;
         ExcludeMovingBuildingParts(ref.object,live);
         live.resize(found.built);
-        const auto id=placed ? std::uint64_t{record}+1 : BuildingId(record);
+        const auto id=placed ? std::uint64_t{record}+1 : (kStreamedBuilding|prop.id);
         auto old=slot.data;
-        if(slot.owner!=ref.control || (old && (old->id!=id || old->present.size()!=found.built)))old.reset();
+        if(slot.owner!=ref.control || (old && (old->id!=id || old->present.size()!=found.built ||
+                                                old->shapes!=prop.shapes)))old.reset();
         if(old && old->present==live && airgeo::Distance2(old->world.offset,world.offset)<.0001f &&
            airgeo::Distance2(old->world.axes.x,world.axes.x)<1.e-8f)return true;
         auto current=std::make_shared<air::Observation>();
         current->present=std::move(live);current->world=world;current->id=id;
+        current->streamed=!placed;current->shapes=std::move(prop.shapes);
         if(old)current->parts=old->parts;
         else {
             auto descriptors=std::make_shared<std::vector<air::Part>>(found.built);
@@ -201,8 +205,8 @@ std::vector<unsigned> airStreaming;
 std::vector<unsigned> airDamage;
 void AirStreaming(unsigned record) noexcept {
     try {
-        StreamPropBuilding prop;
-        if(!StreamPropBuildingOf(record,prop) || !prop.model)return;
+        StreamPropView prop;
+        if(!StreamPropViewOf(record,prop) || !prop.model)return;
         std::lock_guard<std::mutex> guard(airStreamLock);
         if(airStreaming.size()<16384)airStreaming.push_back(record);
     } catch(...) {}
@@ -279,6 +283,8 @@ std::shared_ptr<const buildingair::Scene> buildingair::Update(const float* eye0,
             }
             Log("AIR buildings: %zu indexed, %zu blocks, %zu openings and fittings, %zu clear of %zu collision candidates",
                 state.slots.size(),result->scene->blocks.size(),result->scene->openings.size(),clear,result->probes.size());
+            if(result->streams)Log("AIR streamed buildings=%zu parts=%zu verified_mdb=%zu",
+                                    result->streams,result->parts,result->measured);
             Log("AIR passages pending=%zu invalid=%zu jamb_missing=%zu jamb_offset=%zu blocked=%zu partial=%zu clear=%zu",
                 counts[0],counts[1],counts[2],counts[3],counts[4],counts[5],counts[6]);
         }

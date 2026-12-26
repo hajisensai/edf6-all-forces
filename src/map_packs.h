@@ -15,10 +15,16 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
+namespace crew::gpufx::worldgeo {struct Shapes;}
 namespace crew::mappacks {
+// Game thread. Select only primary building parts before asking for a pack.
+// Its worker captures the original CPU meshes while the game opens it.
+void WantGeometry(int knownPack,const wchar_t* name,bool render) noexcept;
+std::shared_ptr<const gpufx::worldgeo::Shapes> Geometry(int knownPack) noexcept;
 // A shared_ptr as the game lays it out.
 struct Ref { void* ptr; unsigned char* ctrl; };
 

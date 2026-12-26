@@ -423,18 +423,19 @@ void Impacts() {
 void PutU32(std::vector<unsigned char>& b,std::uint32_t v) { for(int s=0;s<32;s+=8)b.push_back(static_cast<unsigned char>(v>>s)); }
 void PutF32(std::vector<unsigned char>& b,float f) { std::uint32_t v;std::memcpy(&v,&f,4);PutU32(b,v); }
 // pylib/streamworld.py pack_stream's layout, written here by hand.
-std::vector<unsigned char> StreamBytes() {
+std::vector<unsigned char> StreamBytes(int count=kPoolSlots) {
     std::vector<unsigned char> b={'E','D','S','W'};
-    PutU32(b,kPoolVersion);PutU32(b,kPoolSlots);PutU32(b,25);PutF32(b,1024.0f);PutF32(b,4.0f);PutU32(b,kSamples);
+    PutU32(b,kPoolVersion);PutU32(b,static_cast<unsigned>(count));PutU32(b,25);PutF32(b,1024.0f);PutF32(b,4.0f);PutU32(b,kSamples);
     PutF32(b,kHeightOffset);PutF32(b,kHeightScale);b.push_back(0xFF);b.push_back(0x1F);b.push_back(0);b.push_back(0);
-    for(int k=0;k<kPoolSlots;++k) {
+    for(int k=0;k<count;++k) {
         char model[32]={},body[64]={};
         std::snprintf(model,sizeof model,"edf6sw_blk_%02d",k);
         std::snprintf(body,sizeof body,"edf6sw_blk_%02d.edf6sw_blk_%02d_edf6underlay0",k,k);
         b.insert(b.end(),model,model+32);b.insert(b.end(),body,body+64);
         const bool ring=k<25;
         PutF32(b,ring ? -2560.0f+1024.0f*static_cast<float>(k/5) : -2560.0f+1024.0f*static_cast<float>(k%5));
-        PutF32(b,-2400.0f+400.0f*static_cast<float>(k/25));
+        PutF32(b,k<kPoolSlots ? -2400.0f+400.0f*static_cast<float>(k/25)
+                              : -2200.0f+400.0f*static_cast<float>((k-kPoolSlots)/25));
         PutF32(b,ring ? -2560.0f+1024.0f*static_cast<float>(k%5) : -2560.0f+1024.0f*static_cast<float>((k%25)/5));
         PutU32(b,0);
     }
@@ -553,6 +554,13 @@ void WinWaveChecks() {
 
 void Runtime() {
     // The STREAM file: the installer's layout reads, anything else is refused with a reason.
+    {
+        const auto full=StreamBytes(kFleetPoolSlots), invalid=StreamBytes(kFleetPoolSlots-1);
+        StreamFile fleet;const char* detail="";
+        Check(ParseStream(full.data(),full.size(),fleet,&detail) && fleet.slots.size()==144 &&
+              std::strcmp(fleet.slots.back().model,"edf6sw_blk_143")==0,"extended battle slots read",detail);
+        Check(!ParseStream(invalid.data(),invalid.size(),fleet,&detail),"unsupported intermediate pool size rejected");
+    }
     std::vector<unsigned char> s=StreamBytes();
     StreamFile f;const char* why="";
     Check(s.size()==40+112*kPoolSlots && ParseStream(s.data(),s.size(),f,&why),"the installer's STREAM file reads",why);
@@ -770,6 +778,8 @@ void Runtime() {
     Check(ParseProbe("straight",q,&why) && q.kind==ProbeRequest::kStraight && q.dist==50000.0 && q.alt==30.0 && q.shiftAt==8192.0 &&
           ParseProbe("straight dist=20000 speed=300 alt=100 shiftat=4096",q,&why) && q.dist==20000.0 && q.speed==300.0 && q.alt==100.0 &&
           q.shiftAt==4096.0,"probe straight: defaults and options");
+    Check(ParseProbe("straight terrain=1",q,&why) && q.terrainOnly && ParseProbe("straight",q,&why) && !q.terrainOnly &&
+          !ParseProbe("straight terrain=2",q,&why),"explicit surface-only traversal leaves range vehicles alone");
     Check(!ParseProbe("straight dist=70000",q,&why) && !ParseProbe("straight shiftat=100",q,&why) && !ParseProbe("straight xh=5",q,&why) &&
           !ParseProbe("straight 5",q,&why),"bad straight flights refused");
 }
@@ -880,6 +890,78 @@ void RangeGrass() {
     Check(h==kRangeGrass,"the range's samples are those its grass is set on");
 }
 
+// The worker sees only a spatial snapshot. Compare both sampling paths
+// to a full sequence-ordered walk, including negative subcells and the
+// half-cell footprint of distant vertices. Keep old views across writes.
+double ReferenceCut(const Edits& edits,double x,double z,double cell) {
+    std::int64_t fixed=0;
+    double sum=0,bank=0;
+    for(const auto& item:edits.All()) {
+        const auto& e=item.second;
+        if(e.radius<cell*.5)continue;
+        const double dx=x-e.x,dz=z-e.z;
+        const double t=std::max(0.,std::sqrt(dx*dx+dz*dz)-cell*.5)/e.radius;
+        if(!(t<1.))continue;
+        const double d=e.depth*static_cast<double>(terraindig::Falloff(static_cast<float>(t)));
+        if(e.shape&kRidge)bank=std::max(bank,RidgeHeight(d));
+        else if(!cell)fixed+=static_cast<std::int64_t>(std::llround(d*65536.));
+        else sum+=d;
+    }
+    if(!cell)sum=double(fixed)/65536.;
+    return !sum && bank>0 ? -bank : sum;
+}
+void IndexedGround() {
+    Edits ed;
+    GroundState previous;
+    std::vector<double> saved;
+    std::uint32_t state=113;
+    auto random=[&](){state=state*1664525u+1013904223u;return state;};
+    for(unsigned i=1;i<=2048;++i) {
+        Event e{};
+        e.seq=i%2 ? (i+1)/2 : 2049-i/2;
+        e.x=int(random()%4097)-2048;e.z=int(random()%4097)-2048;
+        if(i%33==0)e.x=-1024;
+        if(i%47==0)e.z=0;
+        e.radius=i%19==0 ? 1000. : (2.+(random()%80));
+        e.depth=(1.+random()%31)/16.;
+        if(i%7==0)e.shape=kRidge;
+        Check(ed.Apply(e),"accept unordered unique edits");
+        if(i==1024) {
+            previous=ed;
+            for(int j=-32;j<33;++j)saved.push_back(ed.Dig(j*64.,-1024.));
+        }
+    }
+    for(int j=-32;j<33;++j)
+        Check(Same(previous.Dig(j*64.,-1024.),saved[static_cast<unsigned>(j+32)]),"old snapshot frozen after more edits");
+    const GroundState snapshot=ed;
+    for(int i=0;i<2500;++i) {
+        const double x=i%5 ? double(int(random()%8192)-4096)+.25 : 64.*(i%65-32);
+        const double z=i%4 ? double(int(random()%8192)-4096)-.125 : 1024.*(i%5-2);
+        Check(Same(snapshot.Dig(x,z),ReferenceCut(ed,x,z,0)),"fine cut equals full sequence");
+        for(const double cell:{32.,128.})
+            Check(Same(surface::FarDig(snapshot,x,z,cell),ReferenceCut(ed,x,z,cell)),"distant cut equals full sequence");
+    }
+    const auto bytes=ed.Serialize();
+    ed.Clear();
+    Check(!ed.Count() && !ed.Dig(-512,0) && snapshot.Count()==2048,"clear leaves queued builds valid");
+    Check(ed.Deserialize(bytes.data(),bytes.size()) && ed.Serialize()==bytes,"snapshot did not change wire bytes");
+    for(unsigned n:{0u,1u,8u,64u,65u,110u,1500u}) {
+        Window w{};w.half=65536.;w.origin.x=-65536.;
+        Occupancy reference,tail;
+        FootingScan scan;
+        for(unsigned k=0;k<n;++k) {
+            const double x=k%2 ? -65536.+(int(random()%121)-60)*kBlock : -65536.;
+            const double z=(int(random()%121)-60)*kBlock;
+            const bool player=k%31==0;
+            reference.Add(w,x,z,player);
+            scan.Add(tail,w,x,z,player);
+        }
+        scan.Add(tail,w,NAN,0,true);
+        Check(scan.AllLive(tail,[](const BlockKey&){return false;})==reference.actors.empty(),"only empty grounding can skip every missing key");
+        scan.Materialize(tail);
+        Check(tail.actors==reference.actors && tail.players==reference.players,"player and NPC pins match even on overflow");
+    }
+}
 }  // namespace
 
 int main(int argc,char** argv) {
@@ -889,6 +971,7 @@ int main(int argc,char** argv) {
     Levels();
     Edges();
     EditsTests();
+    IndexedGround();
     Ring();
     Impacts();
     FarShellTests();

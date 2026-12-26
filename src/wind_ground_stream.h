@@ -24,7 +24,7 @@ inline float CoverDrag(int kind) noexcept {
         default: return .22f;
     }
 }
-inline Result StreamCell(const streamworld::Edits& edits,const streamworld::surface::Surface* cover,
+inline Result StreamCell(const streamworld::GroundState& edits,const streamworld::surface::Surface* cover,
                          double datum,double x,double z,Cell& out) noexcept {
     namespace sw=streamworld;
     namespace sf=streamworld::surface;

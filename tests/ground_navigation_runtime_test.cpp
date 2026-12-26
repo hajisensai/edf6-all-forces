@@ -405,6 +405,55 @@ void VehicleRoute() {
     std::printf("one frame's budget: %d nodes without the vehicles' query, %d with it\n",blind,seeing);
     Check(blind>0 && seeing*100>=blind*50,"the vehicles' unspent rays given back to the frame's shared budget");
 }
+void GraphDomain() {
+    namespace nav=crew::streamnav;
+    using Bytes=std::vector<unsigned char>;
+    const auto put=[](Bytes& dst,std::size_t index,auto value) {std::memcpy(dst.data()+index,&value,sizeof value);};
+    const auto chunk=[](const char* tag,const Bytes& bytes) {
+        Bytes block(8);
+        const auto n=static_cast<unsigned>(8+bytes.size());
+        for(unsigned i=0;i<4;++i)block[i]=static_cast<unsigned char>(n>>(24-8*i));
+        std::memcpy(block.data()+4,tag,4);
+        block.insert(block.end(),bytes.begin(),bytes.end());return block;
+    };
+    // A single triangular walkable face in an otherwise much larger
+    // square. There are no files, installed game or native calls involved.
+    Bytes meta(48),data(288),items(96);
+    std::memcpy(meta.data(),"DMVN",4);
+    put(meta,4,0x130u);put(meta,36,44u);put(meta,40,1u);
+    const auto item=[&](unsigned id,unsigned where,unsigned length) {
+        put(items,12*id+4,where);put(items,12*id+8,length);
+    };
+    item(1,0,1);item(2,4,3);item(3,40,1);item(4,152,9);
+    item(5,164,1);item(6,180,3);item(7,240,3);
+    put(data,0,2u);put(data,4,4u);put(data,12,3u);
+    put(data,40,5u);put(data,44,6u);put(data,48,7u);
+    std::memcpy(data.data()+152,"NavMesh0",9);
+    put(data,172,3u);
+    for(unsigned i=0;i<3;++i) {
+        put(data,180+i*20,i);put(data,184+i*20,(i+1)%3);
+        put(data,240+i*16,i==1 ? 96.f : 0.f);
+        put(data,248+i*16,i==2 ? 96.f : 0.f);
+    }
+    const auto read=[&](const std::wstring& file,std::size_t) {
+        if(file.find(L".NVMD")!=std::wstring::npos)return meta;
+        auto contents=chunk("DATA",data);
+        const auto index=chunk("INDX",chunk("ITEM",items));
+        contents.insert(contents.end(),index.begin(),index.end());
+        return chunk("TAG0",contents);
+    };
+    nav::SetDomain(nav::LoadDomain(L"test",L"small",read));
+    Check(nav::BakedAt(20,30) && !nav::BakedAt(80,80) && !nav::BakedAt(97,0) && !nav::BakedAt(-.01,0),
+          "the graph's projected faces, not the larger terrain bounds, choose the router");
+    put(meta,44,1024u);
+    nav::SetDomain(nav::LoadDomain(L"test",L"other",read));
+    Check(!nav::BakedAt(20,30),"an incompatible section map never inherits the previous graph");
+    put(meta,44,0u);
+    nav::SetDomain(nav::LoadDomain(L"test",L"small",read));
+    Check(nav::BakedAt(20,30),"a later compatible map re-enables its own native paths");
+    nav::SetDomain({});
+    Check(!nav::BakedAt(20,30),"missing graph hands a streamed route to the checked physical grid");
+}
 void StreamRoutes() {
     namespace nav=crew::streamnav;
     namespace sw=crew::streamworld;
@@ -571,4 +620,4 @@ void StreamRoutes() {
     nav::access={};nav::requests={};
 }
 }
-int main(){Water();Corners();LongSearch();Fairness();SupportBeforeNpcs();DeferredTurn();HullRoute();VehicleRoute();SquadAhead();CoastHull();ChangedGround();StreamRoutes();std::printf("ground navigation runtime: %d checks, %d failures\n",cases,failures);return failures ? 1 : 0;}
+int main(){Water();Corners();LongSearch();Fairness();SupportBeforeNpcs();DeferredTurn();HullRoute();VehicleRoute();SquadAhead();CoastHull();ChangedGround();GraphDomain();StreamRoutes();std::printf("ground navigation runtime: %d checks, %d failures\n",cases,failures);return failures ? 1 : 0;}

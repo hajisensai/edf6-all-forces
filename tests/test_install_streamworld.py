@@ -44,12 +44,13 @@ def profile(name, mac, mad, *, destruct, maps):
                            cols=2, rows=2, core=points * 2)
 
 
-def extend(mac, mad, *, donor, remove_ground):
+def extend(mac, mad, *, donor, remove_ground, pool_count):
     if 'HEIGEN601' in mac.decode() or 'STEELTIDE' in mac.decode():
         assert remove_ground == (7,)
     else:
         assert not remove_ground
-    return SimpleNamespace(mac=b'extended' + mac, mad=b'extended' + mad)
+    suffix = b'.144' if pool_count == 144 else b''
+    return SimpleNamespace(mac=b'extended' + mac + suffix, mad=b'extended' + mad + suffix, pool_count=pool_count)
 
 
 def quiet(_):
@@ -66,8 +67,6 @@ class Overlay(unittest.TestCase):
         self.stage = self.top / 'stage'
         self.book = ledger.Ledger(self.root)
         self.scope.enter_context(patch.object(underlay, 'Maps', Maps))
-        pool = streamworld.pack_stream()
-        self.scope.enter_context(patch.object(streamworld, 'POOL', 3))
         self.scope.enter_context(patch.object(streamworld, 'range_problem', return_value=None))
         self.scope.enter_context(patch.object(streamworld_extend, 'template', return_value=True))
         self.scope.enter_context(patch.object(streamworld_extend, 'extend', side_effect=extend))
@@ -76,8 +75,7 @@ class Overlay(unittest.TestCase):
         props = {f'AF_FRINGE_HOUSES.{ext}': b'asset' for ext in ('IDX', 'MAC', 'MAD', 'RAB')}
         props['AF_FRINGE.PROPS'] = b'props'
         self.scope.enter_context(patch.object(streamworld_fringe_props, 'build', return_value=props))
-        self.scope.enter_context(patch.object(streamworld, 'pack_stream', return_value=pool))
-        for i in range(3):
+        for i in range(streamworld.POOL):
             self.book.put(streamworld.OWNER, 'MAP/' + streamworld.file_name(i), b'block')
         self.book.put('bigmap', 'MAP/IG_HEIGEN601.MAC', b'bigmap HEIGEN601')
         self.book.put('mapunderlay', 'MAP/NW_DANTI01.MAD', b'city-underlay')
@@ -292,6 +290,112 @@ class Overlay(unittest.TestCase):
         self.assertEqual(hashes, {r: sha256((self.mods / r).read_bytes()) for r in rels})
         sw.remove(self.root)
         self.assertEqual(self.snapshot(), before)
+
+    def _hundred(self):
+        # A deployed version used a shared 100-slot pool for this mission too.
+        with patch.object(streamworld, 'STEEL_POOL', streamworld.POOL):
+            self.install()
+        path = sw._record(sw.STEEL)
+        old = json.loads((self.mods / path).read_bytes())
+        old.pop('sources', None)
+        self.book.put(sw.OWNER, path, sw._encode(old))
+        self.assertFalse((self.mods / 'MAP/EDF6SW_BLK_100.FMB').exists())
+        return self.snapshot()
+
+    def test_steel_only_upgrade_preserves_all_other_maps_and_rolls_back(self):
+        baseline = self._hundred()
+        ctx = sw.Context(self.root)
+        ctx.stage(sw.STEEL, self.stage)
+        before = (self.mods / 'MAP/NW_DANTI01.MAC').stat().st_mtime_ns
+        written = sw.install_map(self.root, prepared=self.stage)
+        self.assertEqual(len([p for p in written if p.endswith('.FMB')]), 44)
+        self.assertEqual(streamworld.HEAD.unpack_from((self.mods / 'MAP/AF_STEELTIDE.STREAM').read_bytes())[2], 144)
+        self.assertEqual(streamworld.HEAD.unpack_from((self.mods / 'MAP/NW_DANTI01.STREAM').read_bytes())[2], 100)
+        for path in sw._extra(sw.STEEL):
+            self.assertEqual((self.mods / path).read_bytes(), b'block')
+        self.assertEqual(sw.install_map(self.root, prepared=self.stage), [])
+        self.assertEqual((self.mods / 'MAP/NW_DANTI01.MAC').stat().st_mtime_ns, before)
+        for rel, digest in json.loads((self.mods / self.ship_record).read_bytes())['files'].items():
+            self.assertEqual(digest, sha256((self.mods / rel).read_bytes()))
+        self.assertTrue(sw.rollback_map(self.root))
+        self.assertEqual(self.snapshot(), baseline)
+        self.assertFalse((self.mods / 'MAP/EDF6SW_BLK_143.FMB').exists())
+        sw.remove(self.root)
+        self.assertEqual(self.snapshot(), self.base)
+
+    def test_upgrade_blocks_missing_or_tampered_fmb(self):
+        baseline = self._hundred()
+        ctx = sw.Context(self.root)
+        ctx.stage(sw.STEEL, self.stage)
+        (self.stage / 'MAP/EDF6SW_BLK_113.FMB').write_bytes(b'not the template')
+        with self.assertRaisesRegex(ValueError, 'staging'):
+            sw.install_map(self.root, prepared=self.stage)
+        self.assertEqual(self.snapshot(), baseline)
+        stamp = self.stage / sw._record(sw.STEEL)
+        bad = json.loads(stamp.read_bytes())
+        bad['outputs']['MAP/EDF6SW_BLK_113.FMB'] = sha256(b'not the template')
+        stamp.write_bytes(sw._encode(bad))
+        with self.assertRaisesRegex(ValueError, 'common pool'):
+            sw.install_map(self.root, prepared=self.stage)
+        self.assertEqual(self.snapshot(), baseline)
+        path = self.mods / 'MAP/EDF6SW_BLK_128.FMB'
+        path.write_bytes(b'foreign')
+        with self.assertRaises(FileExistsError):
+            sw.install_map(self.root)
+        self.assertEqual(path.read_bytes(), b'foreign')
+        self.assertEqual(self.snapshot(), baseline)
+
+    def test_interrupted_steel_upgrade_restores_entire_previous_deployment(self):
+        baseline = self._hundred()
+        original = ledger.Ledger.put
+        for trigger in ('MAP/EDF6SW_BLK_121.FMB', 'MAP/AF_STEELTIDE.MAC', sw._record(sw.STEEL)):
+            errors = []
+
+            def fail_once(book, owner, rel, data, **kw):
+                if rel == trigger and not errors:
+                    atomic_write(book.disk(rel), data)
+                    errors.append(rel)
+                    raise OSError('power loss before ledger')
+                return original(book, owner, rel, data, **kw)
+
+            with patch.object(ledger.Ledger, 'put', fail_once):
+                with self.assertRaisesRegex(OSError, 'power loss'):
+                    sw.install_map(self.root)
+            self.assertEqual(errors, [trigger])
+            self.assertEqual(self.snapshot(), baseline)
+            self.assertFalse((self.mods / 'MAP/EDF6SW_BLK_121.FMB').exists())
+
+    def test_no_steel_no_extra_blocks_and_direct_uninstall(self):
+        self.book.release('land-battleship')
+        baseline = self.snapshot()
+        self.install()
+        self.assertFalse((self.mods / 'MAP/EDF6SW_BLK_100.FMB').exists())
+        self.assertFalse((self.mods / sw._record(sw.STEEL)).exists())
+        sw.remove(self.root)
+        self.assertEqual(self.snapshot(), baseline)
+
+    def test_uninstall_after_successful_upgrade(self):
+        self._hundred()
+        sw.install_map(self.root)
+        sw.remove(self.root)
+        self.assertEqual(self.snapshot(), self.base)
+
+    def test_checkpoint_retirement_interruption(self):
+        baseline = self._hundred()
+        sw.install_map(self.root)
+        original_release = ledger.Ledger.release
+
+        def fail_at_retirement(book, owner, rels, **kw):
+            if rels == [sw._CHECKPOINT]:
+                Path(book.disk(sw._CHECKPOINT)).unlink()
+                raise OSError('power loss after checkpoint unlink')
+            return original_release(book, owner, rels, **kw)
+
+        with patch.object(ledger.Ledger, 'release', fail_at_retirement):
+            with self.assertRaisesRegex(OSError, 'power loss'):
+                sw.rollback_map(self.root)
+        sw.rollback_map(self.root)
+        self.assertEqual(self.snapshot(), baseline)
 
     def test_corrupt_backup_is_detected_before_removal(self):
         self.install()

@@ -183,6 +183,11 @@ check(srcscan.order(tick, 'UnseenStep', 'WardStep', 'Wants') and re.search(r'Uni
 owed = srcscan.function(src, 'ObstacleStep')
 check(src.count('aiobstacle::Register(') == 1 and owed and srcscan.before(srcscan.code(owed), 'RingTakes(', 'Register('), 'an obstacle is told only while the AI\'s ring has room')
 check(srcscan.order(tick, 'AttachStep', 'ObstacleStep') and 'it.owed' in srcscan.function(src, 'ObstacleGone'), 'told after the attaches; one gone before is not told')
+check(srcscan.order(owed, 'Alive', 'ObstacleGone', 'Register') and
+      srcscan.before(srcscan.code(owed), 'kObjDestroyed', 'Register('),
+      'a previously queued hull is rechecked after waiting for space in the AI ring')
+check('groundRun' in srcscan.code(srcscan.function(src, 'GraphsOf')),
+      'graph metadata is looked up again on a restart even if the frame number was reused')
 look = srcscan.function(src, 'LookAtPlayer')
 check(look and srcscan.calls(look, 'StreamWorldAboard') and 'kDead' in srcscan.masked(look) and '0x380' not in src,
       'aboard by the vehicle itself, not the flag the command view sets on foot too; the dead are not moved')

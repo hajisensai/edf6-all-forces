@@ -14,21 +14,25 @@ struct Job {
 class Compiler {
     std::uint64_t epoch=0;
     std::shared_ptr<const geo::Shapes> models;
-    Library library;
+    // The CPU archive is immutable from Warm until the pack and every
+    // published observation have let it go. Cache analysis only for meshes
+    // actually requested, scoped by that identity rather than by name.
+    using Source=std::weak_ptr<const geo::Shapes>;
+    std::map<Source,Library,std::owner_less<>> libraries;
     std::unordered_map<std::uint64_t,Parcel> cache;
-    const Profile* Find(const std::wstring& key) {
-        if(!models)return nullptr;
-        const auto model=models->physical.find(key);
-        if(model==models->physical.end() || model->second.empty())return nullptr;
-        const auto old=library.find(key);
-        if(old!=library.end())return &old->second;
-        return &library.try_emplace(key,Inspect(key,model->second)).first->second;
+    static const Profile* Find(const geo::Shapes& src,Library& lib,const std::wstring& key) {
+        if(key.empty())return nullptr;
+        const auto old=lib.find(key);
+        if(old!=lib.end())return &old->second;
+        const auto model=src.physical.find(key);
+        if(model==src.physical.end() || model->second.empty())return nullptr;
+        return &lib.try_emplace(key,Inspect(key,model->second)).first->second;
     }
 public:
     template<class Aborted>
     std::shared_ptr<const Published> Build(const Job& job,Aborted aborted) {
         if(epoch!=job.epoch || models!=job.models) {
-            cache.clear();library.clear();models=job.models;epoch=job.epoch;
+            cache.clear();libraries.clear();models=job.models;epoch=job.epoch;
         }
         auto out=std::make_shared<Published>();
         out->epoch=job.epoch;
@@ -43,15 +47,29 @@ public:
             auto& parcel=next[b->id];
             const auto it=cache.find(b->id);
             if(it!=cache.end() && it->second.source==b)parcel=std::move(it->second);
-            else parcel=Assemble(b,[&](const std::wstring& key){return Find(key);},
-              [&](const std::wstring& name) -> const geo::PhysicalModel* {
-                if(!models || name.empty())return nullptr;
-                const auto it=models->physical.find(name);
-                return it==models->physical.end() || it->second.empty() ? nullptr : &it->second;
-              });
+            else {
+                const auto& src=b->streamed ? b->shapes : models;
+                auto* lib=src ? &libraries[src] : nullptr;
+                parcel=Assemble(b,[&](const std::wstring& key){return lib ? Find(*src,*lib,key) : nullptr;},
+                  [&](const std::wstring& name) -> const geo::PhysicalModel* {
+                    if(!src || name.empty())return nullptr;
+                    const auto it=src->physical.find(name);
+                    return it==src->physical.end() || it->second.empty() ? nullptr : &it->second;
+                  });
+            }
+            if(b->streamed) {
+                ++out->streams;
+                if(b->parts)out->parts+=b->parts->size();
+                out->measured+=parcel.measured;
+            }
             blocks+=parcel.blocks.size();openings+=parcel.openings.size();probes+=parcel.probes.size();
         }
         cache.swap(next);
+        next.clear();
+        for(auto it=libraries.begin();it!=libraries.end();) {
+            if(it->first.expired())it=libraries.erase(it);
+            else ++it;
+        }
         scene->blocks.reserve(blocks);scene->openings.reserve(openings);out->probes.reserve(probes);
         for(const auto& b:job.records) {
             if(aborted())return {};

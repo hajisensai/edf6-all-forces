@@ -149,6 +149,9 @@ struct Shapes {
     std::map<std::wstring,Surface,std::less<>> names;
     std::map<std::wstring,PhysicalModel,std::less<>> physical;
     std::uint64_t stamp=0;
+    // Generated buildings have an additional separate ground skirt mesh
+    // below their lowest DSTR slab. Keep the structural model unchanged.
+    std::map<std::wstring,float,std::less<>> skirts;
 };
 inline bool NormalizeName(const wchar_t* source,wchar_t (&key)[128]) noexcept {
     if(!source)return false;
@@ -167,3 +170,5 @@ inline bool NormalizeName(const wchar_t* source,wchar_t (&key)[128]) noexcept {
 std::shared_ptr<const Shapes> BuildingMeshes(std::uint64_t stamp) noexcept;
 bool ListName(const wchar_t* source,wchar_t (&key)[128]) noexcept;
 }
+
+#include "gpufx_world_stream.h"

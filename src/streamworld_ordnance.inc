@@ -2,64 +2,113 @@
 // No game pointer or local position survives this invocation. The only
 // persistent selection state is an ordinal in the eligible rounds.
 namespace volley {
-constexpr unsigned kBins=256;
+constexpr unsigned kSide=128;  // 2 * 65536 m local window / 1024 m tiles
 constexpr unsigned kBudget=static_cast<unsigned>(kMostShells);
 constexpr double kNear=.8;        // seconds of guaranteed corridor look-ahead at normal flight speeds
 constexpr unsigned kSweepMax=12;  // bound speculative work for extreme velocities
-static_assert(kBudget>0 && (kBins&(kBins-1))==0 && kBins>=2*sw::kPoolSlots);
+static_assert(kBudget>0 && kSide*sw::kBlock==131072.);
 struct Counters {
     unsigned map=0,cursor=0;
     unsigned ticks=0,rounds=0,bursts=0,locked=0,urgent=0,forecasts=0,requests=0,excess=0;
-    unsigned truncated=0;
+    unsigned truncated=0,peakTiles=0,reused=0,mergedProps=0;
     double totalUs=0,peakUs=0;
     ULONGLONG start=0;
 };
 Counters totals;
 
-// Deduplicate by the actual set of tiles, including every edge of the
-// blast footprint. A tight volley in one field then costs Plan one focus.
-// The first pass is always given to near flight and impact tiles.
+// The set of addressable tiles is independent of the number of resident
+// physics slots. Every reachable block has one exact bit. The planner can
+// see the entire demand and still awards its slots by its normal rules.
 struct Requests {
-    struct Bin { sw::BlockKey block;bool used=false; };
-    Bin bins[kBins]{};
-    unsigned used=0;
+    std::uint64_t bits[kSide][kSide/64]{};
+    std::vector<sw::BlockKey> outside; // future wider windows, allocated only on demand
+    struct Prop { int col,row;double radius; };
+    Prop props[64]{};
+    unsigned used=0,reused=0,merged=0;
+    int x0=0,x1=0,z0=0,z1=0;
     std::vector<sw::Focus>& foci;
     double lo[2]{},hi[2]{};
+    const sw::fringe::Landscape* native=nullptr;
     explicit Requests(std::vector<sw::Focus>& list,const sw::Window& w) noexcept:foci(list) {
         sw::WindowRect(w,lo,hi);
+        x0=sw::BlockIndex(lo[0]+origin.x);x1=sw::BlockIndex(hi[0]+origin.x);
+        z0=sw::BlockIndex(lo[1]+origin.z);z1=sw::BlockIndex(hi[1]+origin.z);
+        if(landscape && !landscape->Data().streamedCore)native=landscape.get();
     }
-    bool NewTile(const sw::BlockKey& key) noexcept {
-        unsigned i=(static_cast<unsigned>(key.x)*0x9E3779B9u+static_cast<unsigned>(key.z)*0x85EBCA77u)&(kBins-1);
-        while(bins[i].used) {
-            if(bins[i].block==key)return false;
-            i=(i+1)&(kBins-1);
-        }
-        if(used>=sw::kPoolSlots){++totals.excess;return false;}
-        bins[i]={key,true};++used;return true;
-    }
-    bool Contact(double x,double z,double radius) {
-        // World-space arguments. Clip before converting to signed tile
-        // indices, even if a malformed velocity produces a huge extrapolation.
-        if(!(x>=lo[0]+origin.x-radius && x<=hi[0]+origin.x+radius &&
-             z>=lo[1]+origin.z-radius && z<=hi[1]+origin.z+radius))return false;
-        // Use the destruction system's coverage test. Five sample
-        // points alone can miss an inlet along a concave native rim.
-        if(sw::fringe::WhollyNative(landscape.get(),x,z,radius))return false;
-        const auto a=sw::BlockOf(x-radius,z-radius),b=sw::BlockOf(x+radius,z+radius);
-        const sw::Focus f{x,z,radius,sw::kShell};
-        bool needed=false;
-        for(int i=a.x;i<=b.x;++i)for(int j=a.z;j<=b.z;++j) {
-            const sw::BlockKey key{i,j};
-            if((a==b || sw::detail::NearestDistance(f,key)<=radius) && NewTile(key))needed=true;
-        }
-        if(needed){foci.push_back(f);++totals.requests;}
+    bool Seen(sw::BlockKey key) noexcept {
+        if(key.x<x0 || key.x>=x1 || key.z<z0 || key.z>=z1)return true;
+        const auto x=static_cast<unsigned>(key.x-x0),z=static_cast<unsigned>(key.z-z0);
+        if(x<kSide && z<kSide) {
+            const auto mask=std::uint64_t(1)<<(x&63u);
+            if(!(bits[z][x>>6]&mask))return false;
+        } else if(std::find(outside.begin(),outside.end(),key)==outside.end())return false;
+        ++reused;
         return true;
     }
+    void Add(sw::BlockKey key,double x,double z) {
+        const auto column=static_cast<unsigned>(key.x-x0),row=static_cast<unsigned>(key.z-z0);
+        if(column<kSide && row<kSide)bits[row][column>>6]|=std::uint64_t(1)<<(column&63u);
+        else {outside.push_back(key);++totals.excess;}
+        ++used;
+        // Each footprint has already been expanded to the exact set of
+        // touched blocks. Keep its nearest point inside this block so Plan
+        // cannot expand duplicate requests around a second time.
+        const auto sx=sw::BlockOriginX(key),sz=sw::BlockOriginZ(key);
+        foci.push_back({std::clamp(x,sx+.01,sx+sw::kBlock-.01),
+                        std::clamp(z,sz+.01,sz+sw::kBlock-.01),0.,sw::kShell});
+    }
+    void Props(double x,double z,double radius) noexcept {
+        // Same 64 m bucket and padded footprint as swprops::ImpactAreas.
+        // Suppress only an existing *larger* request this step. A hash
+        // collision just costs another queue insertion. Each lock has
+        // already been independently validated against the active object.
+        const int a=static_cast<int>(std::floor(x/64.)),b=static_cast<int>(std::floor(z/64.));
+        auto& prev=props[(static_cast<unsigned>(a)*17u+static_cast<unsigned>(b))&63u];
+        if(prev.col==a && prev.row==b && prev.radius>=radius){++merged;return;}
+        prev={a,b,radius};StreamWorldPropsImpact(x,z,radius);
+    }
     void Target(double x,double z,double radius) {
-        // A point inside a native district can still reach the outer
-        // side of the seam. Submit a footprint even when another shot
-        // in the same kilometre tile already requested the terrain.
-        if(Contact(x,z,radius))StreamWorldPropsImpact(x,z,radius);
+        if(!(x>=lo[0]+origin.x-radius && x<=hi[0]+origin.x+radius &&
+             z>=lo[1]+origin.z-radius && z<=hi[1]+origin.z+radius))return;
+        if(native && sw::fringe::WhollyNative(native,x,z,radius))return;
+        const auto a=sw::BlockOf(x-radius,z-radius),b=sw::BlockOf(x+radius,z+radius);
+        const sw::Focus f{x,z,radius,sw::kShell};
+        for(int i=a.x;i<=b.x;++i)for(int j=a.z;j<=b.z;++j) {
+            const sw::BlockKey key{i,j};
+            if(!Seen(key) && (a==b || sw::detail::NearestDistance(f,key)<=radius))Add(key,x,z);
+        }
+        Props(x,z,radius);
+    }
+    // A sphere swept along an arc is enclosed by a capsule about its
+    // chord, thickened by the quadratic sag |a| * dt^2 / 8. Test the
+    // expanded axes and line normal instead of a circle as wide as the
+    // whole swept segment. A corner graze is always kept.
+    void Capsule(double ax,double az,double bx,double bz,double radius) {
+        const double x=(ax+bx)*.5,z=(az+bz)*.5;
+        const double dx=bx-ax,dz=bz-az,hx=.5*std::fabs(dx),hz=.5*std::fabs(dz);
+        const double rx=hx+radius,rz=hz+radius;
+        if(!(x>=lo[0]+origin.x-rx && x<=hi[0]+origin.x+rx &&
+             z>=lo[1]+origin.z-rz && z<=hi[1]+origin.z+rz))return;
+        const auto a=sw::BlockOf(x-rx,z-rz),b=sw::BlockOf(x+rx,z+rz);
+        if(a==b) {
+            if(!Seen(a) && (!native || !sw::fringe::WhollyNative(native,x,z,(std::max)(rx,rz))))Add(a,x,z);
+            return;
+        }
+        if(native && sw::fringe::WhollyNative(native,x,z,(std::max)(rx,rz)))return;
+        const double half=.5*sw::kBlock;
+        const double band=sw::kBlock*(hx+hz);
+        const double normal2=radius*radius*(dx*dx+dz*dz);
+        for(int i=a.x;i<=b.x;++i)for(int j=a.z;j<=b.z;++j) {
+            const sw::BlockKey key{i,j};
+            if(Seen(key))continue;
+            const double cx=sw::BlockCentreX(key)-x,cz=sw::BlockCentreZ(key)-z;
+            const double u=(std::max)(0.,std::fabs(cx)-half-hx);
+            const double w=(std::max)(0.,std::fabs(cz)-half-hz);
+            if(u*u+w*w>radius*radius)continue;
+            const double gap=std::fabs(dx*cz-dz*cx)-band;
+            if(gap>0. && gap*gap>normal2)continue;
+            Add(key,x,z);
+        }
     }
     // Conservative bound over the full step. An interior round cannot be
     // taken by FarShellCall, even if its distant prediction changes. At
@@ -75,16 +124,17 @@ struct Requests {
     void Path(const double* p,const double* v,const double* a,double radius) {
         const auto extent=[&](unsigned axis){return std::fabs(v[axis])+kNear*std::fabs(a[axis]);};
         const double span=kNear*(extent(0)+extent(2));
-        // Each sub-arc fits in the circle about its midpoint by the
-        // integral of the componentwise speed bound. This includes diagonal
-        // grazes and a reversal within a single update.
-        const double n=std::ceil(span/(.5*sw::kBlock));
-        const unsigned count=static_cast<unsigned>(std::clamp(n,1.,double(kSweepMax)));
-        const double dt=kNear/(std::max)(1.,n);
-        const double reach=radius+.5*dt*(extent(0)+extent(2));
+        // No divisions for the common single segment.
+        const double n=span<=.5*sw::kBlock ? 1. : std::ceil(span/(.5*sw::kBlock));
+        const unsigned count=static_cast<unsigned>((std::min)(n,double(kSweepMax)));
+        const double dt=n==1. ? kNear : kNear/n;
+        const double reach=radius+.125*dt*dt*(std::fabs(a[0])+std::fabs(a[2]));
+        double ax=p[0],az=p[2];
         for(unsigned i=0;i<count;++i) {
-            const double t=(i+.5)*dt;
-            Contact(p[0]+t*(v[0]+.5*t*a[0]),p[2]+t*(v[2]+.5*t*a[2]),reach);
+            const double t=(i+1)*dt;
+            const double bx=p[0]+t*(v[0]+.5*t*a[0]),bz=p[2]+t*(v[2]+.5*t*a[2]);
+            Capsule(ax,az,bx,bz,reach);
+            ax=bx;az=bz;
         }
     }
 };
@@ -149,7 +199,15 @@ void Forecast(const Path& r,Requests& demand) {
             // planner, so a terrain-hugging round cannot claim its entire
             // path for every forecast. Include both sides of a tile seam.
             if(above<=0. || (!lowPass && above<=150.)) {
-                demand.Target(x,z,r.radius+speed*(t-from));
+                // The previous forecast used a disc around the last
+                // sample as long as the whole interval. A capsule bounds
+                // all of that motion without claiming nearby parallel
+                // streets. The building disc is centred on the chord.
+                const double ax=r.p[0]+from*(r.v[0]+.5*from*r.a[0]);
+                const double az=r.p[2]+from*(r.v[2]+.5*from*r.a[2]);
+                const double sag=.125*(t-from)*(t-from)*(std::fabs(r.a[0])+std::fabs(r.a[2]));
+                demand.Capsule(ax,az,x,z,r.radius+sag);
+                demand.Props((ax+x)*.5,(az+z)*.5,r.radius+.5*speed*(t-from));
                 if(above<=0.)return;
                 lowPass=true;
             }
@@ -180,6 +238,65 @@ struct Rotation {
     }
 };
 
+// Stage only data belonging to this simulation step. Nodes are read
+// through the usual permission checks, then the disjoint body pages
+// are requested together. The batch never grants access: each real
+// dereference still requires its own current Readable answer.
+struct Rounds {
+    static constexpr unsigned kBatch=24;
+    static constexpr std::size_t bytes=kBulletCore+kCorePos+0x30;
+    const unsigned char* stop=nullptr;
+    const unsigned char* node=nullptr;
+    int walked=0;
+    unsigned count=0,read=0;
+    bool batchPages=true;
+    const void* pending[kBatch];
+    explicit Rounds(const unsigned char* sentinelNode) noexcept:stop(sentinelNode),node(At<const unsigned char*>(sentinelNode,0)) {
+#if defined(PF_TEMPORAL_LEVEL_1)
+        // The page cache also expires on GetTickCount64. An optional
+        // warm batch in that same OS tick is rarely useful; skip the
+        // speculation then, never the per-body validation.
+        static thread_local ULONGLONG previous=~ULONGLONG(0);
+        const auto now=GetTickCount64();
+        batchPages=now!=previous;previous=now;
+#endif
+    }
+    bool Full() const noexcept {return walked==kMostWalked && node && node!=stop;}
+    bool Fill() noexcept {
+        count=read=0;
+        while(node && node!=stop && walked<kMostWalked && count<kBatch) {
+            if(!Readable(node,kNodeCore+8)){node=nullptr;break;}
+            const auto* core=At<const unsigned char*>(node,kNodeCore);
+            node=At<const unsigned char*>(node,0);
+            ++walked;
+            if(reinterpret_cast<std::uintptr_t>(core)>=kBulletCore)pending[count++]=core-kBulletCore;
+        }
+        if(!count)return false;
+        if(batchPages && count>=8)edf::PrefetchReadable(pending,bytes,static_cast<int>(count));
+        for(unsigned i=0;i<count;++i) {
+            const auto* body=static_cast<const unsigned char*>(pending[i]);
+            if(!Readable(body,bytes)){pending[i]=nullptr;continue;}
+#if defined(PF_TEMPORAL_LEVEL_1)
+            // These five cache lines are on a serial pointer walk in
+            // the engine's list. Stage them together, without stores.
+            PreFetchCacheLine(PF_TEMPORAL_LEVEL_1,body);
+            PreFetchCacheLine(PF_TEMPORAL_LEVEL_1,body+kBulletCore+kCoreFlags);
+            PreFetchCacheLine(PF_TEMPORAL_LEVEL_1,body+kBulletCore+kCoreBurst);
+            PreFetchCacheLine(PF_TEMPORAL_LEVEL_1,body+kBulletCore+kCoreBlast);
+            PreFetchCacheLine(PF_TEMPORAL_LEVEL_1,body+kBulletCore+kCorePos);
+#endif
+        }
+        return true;
+    }
+    unsigned char* Next() noexcept {
+        while(read<count || Fill()) {
+            const void* body=pending[read++];
+            if(body)return static_cast<unsigned char*>(const_cast<void*>(body));
+        }
+        return nullptr;
+    }
+};
+
 void Report(double begin) noexcept {
     const double elapsed=(NowMs()-begin)*1000.;
     totals.totalUs+=elapsed;
@@ -187,9 +304,9 @@ void Report(double begin) noexcept {
     const auto now=GameMs();
     if(!totals.start || now<totals.start)totals.start=now;
     if(now-totals.start<5000)return;
-    Log("SWORDNANCE ticks=%u rounds=%u bursts=%u locked=%u edge=%u forecasts=%u requests=%u saturated=%u capped=%u mean_us=%.2f peak_us=%.2f",
+    Log("SWORDNANCE ticks=%u rounds=%u bursts=%u locked=%u edge=%u forecasts=%u requests=%u saturated=%u capped=%u mean_us=%.2f peak_us=%.2f peak_tiles=%u duplicate=%u merged_props=%u",
         totals.ticks,totals.rounds,totals.bursts,totals.locked,totals.urgent,totals.forecasts,totals.requests,totals.excess,
-        totals.truncated,totals.totalUs/(std::max)(totals.ticks,1u),totals.peakUs);
+        totals.truncated,totals.totalUs/(std::max)(totals.ticks,1u),totals.peakUs,totals.peakTiles,totals.reused,totals.mergedProps);
     const auto cursor=totals.cursor;
     totals={};totals.map=mapLoads;totals.cursor=cursor;totals.start=now;
 }
@@ -212,19 +329,12 @@ void AddShells(std::vector<sw::Focus>& foci) noexcept {
     volley::Requests demand(foci,window);
     volley::Rotation rotation;
     ++counts.ticks;
-    int walked=0;
-    const unsigned char* n=At<const unsigned char*>(sentinel,0);
-    for(;n && n!=sentinel && walked<kMostWalked;n=At<const unsigned char*>(n,0),++walked) {
-        if(!Readable(n,kNodeCore+8))break;
-        const unsigned char* const core=At<const unsigned char*>(n,kNodeCore);
-        // First and last byte enclose the body, fuse, lock and motion.
-        // These fields cover at most two adjacent pages. Check them
-        // together once; no foreign page or adjacent object is sampled.
-        static_assert(kCoreDamage<kCoreBurst && kCoreBurst<kCoreDemolition && kCoreDemolition<kCoreBlast &&
-                      kCoreBlast<kCoreFlags && kCoreFlags<kCorePos && kBulletCore+kCorePos+0x30<=4096);
-        if(reinterpret_cast<std::uintptr_t>(core)<kBulletCore)continue;
-        auto* const bullet=const_cast<unsigned char*>(core)-kBulletCore;
-        if(!Readable(bullet,kBulletCore+kCorePos+0x30))continue;
+    static_assert(kCoreDamage<kCoreBurst && kCoreBurst<kCoreDemolition && kCoreDemolition<kCoreBlast &&
+                  kCoreBlast<kCoreFlags && kCoreFlags<kCorePos && volley::Rounds::bytes<=4096);
+    const double maxSpeed=2.*window.half/(std::max)(tick,.001);
+    volley::Rounds rounds(sentinel);
+    while(auto* const bullet=rounds.Next()) {
+        const unsigned char* const core=bullet+kBulletCore;
         ++lastRounds;
         const bool missile=At<const void*>(bullet,0)==image+volley::missileTable;
         const bool bursts=Bursts(core);
@@ -235,7 +345,6 @@ void AddShells(std::vector<sw::Focus>& foci) noexcept {
         if(!std::isfinite(p[0]+p[1]+p[2]+v[0]+v[1]+v[2]+a[0]+a[1]+a[2]))continue;
         // Do not march corrupt data forever. A velocity requiring more
         // than one complete physics window in one tick cannot be streamed.
-        const double maxSpeed=2.*window.half/(std::max)(tick,.001);
         if(std::fabs(v[0])>maxSpeed || std::fabs(v[1])>maxSpeed || std::fabs(v[2])>maxSpeed)continue;
         const float radius=At<float>(core,kCoreBurst);
         const double reach=std::isfinite(radius) ? std::clamp(double(radius),kShellRadius,.25*sw::kBlock) : kShellRadius;
@@ -260,8 +369,10 @@ void AddShells(std::vector<sw::Focus>& foci) noexcept {
         TakeShell(bullet,im,std::isfinite(radius) ? radius : 0.0f,std::isfinite(damage) ? damage : 0.0f,At<std::uint16_t>(core,kCoreDemolition));
     }
     rotation.Finish(demand);
+    counts.requests+=demand.used;counts.reused+=demand.reused;counts.mergedProps+=demand.merged;
+    counts.peakTiles=(std::max)(counts.peakTiles,demand.used);
     counts.rounds+=static_cast<unsigned>(lastRounds);
-    if(walked==kMostWalked && n && n!=sentinel)++counts.truncated;
+    if(rounds.Full())++counts.truncated;
     if(timed)volley::Report(begin);
     // the probe's shot, stepped as a round
     if(farProbe.stage==1) {

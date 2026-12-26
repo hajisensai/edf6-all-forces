@@ -32,6 +32,7 @@ def main() -> None:
         check(rva, b"\xe8" + struct.pack("<i", target - rva - 5), f"call {target:x}")
 
     for rva, name in (
+        (0x6C0829, "kOutfitCall"), (0x6B6040, "kOutfitStart"),
         (0x11B8DD0, "kPositionSig"), (0x11B9870, "kWarpSig"),
         (0x57B17C, "kExitWarpSig"), (0x573B6F, "kMoveCallSig"),
         (0x11B8D90, "kAddStepSig"), (0x11B9A92, "kStepUseSig"),
@@ -46,6 +47,7 @@ def main() -> None:
     # while pre-update only refreshes that transform AFTER the plugin's MoveIntent hook.
     check(0x57B12F, bytes.fromhex("0f108790000000"), "ride exit reads the body/foot transform")
     call(0x57B187, 0x11B9870)
+    call(0x6C0836, 0x6B6040)
     check(0x573D88, bytes.fromhex("488d5660488d8e80060000"), "refresh into human+0x60")
     call(0x573D93, 0x11AF6F0)
     call(0x11B8DE8, 0x11AF720)

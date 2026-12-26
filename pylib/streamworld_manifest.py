@@ -125,10 +125,17 @@ def inspect(name: str, data: bytes) -> dict:
 
 def bind_pool(pool: bytes, manifest: bytes) -> bytes:
     """Bind exact profile to legacy pool. A missing sidecar must fail closed."""
+    import streamworld as sw
+
     if pool[:4] != b'EDSW' or len(pool) < 40 or pool[38:40] != b'\0\0':
         raise ValueError('requires a streaming block pool')
     if len(pool) != 40 + struct.unpack_from('<I', pool, 8)[0] * 112:
         raise ValueError('mismatched block pool length')
     if len(manifest) < HEADER.size + 8 or manifest[:4] != b'AFGR' or struct.unpack_from('<I', manifest, 8)[0] == 5:
         raise ValueError('requires an outdoor terrain manifest')
+    # Slot names, parking, geometry and count form one contract. A large
+    # plain by itself is not a reason to load the Steel Tide-only resources.
+    expected = sw.STEEL_POOL if HEADER.unpack_from(manifest)[-2] == _name(sw.STEEL_MAP) else sw.POOL
+    if pool != sw.pack_stream(sw.default_stream(expected)):
+        raise ValueError(f'map profile requires the canonical {expected}-slot pool')
     return pool + TRAILER.pack(b'AFEX', VERSION, CHECKSUM.unpack_from(manifest, -8)[0])

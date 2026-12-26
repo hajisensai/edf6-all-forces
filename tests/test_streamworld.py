@@ -27,6 +27,7 @@ import map_underlay
 import sgo
 import streamworld as sw
 import streamworld_extend as ext
+import streamworld_manifest as manifest
 
 GAME = gamedir.find()
 LAYER = fmb_build.Layer(color=0, multip=1, tile_color=8.0, tile_multip=128.0)
@@ -40,6 +41,60 @@ def fake_files() -> dict[str, bytes]:
 
 
 class Stream(unittest.TestCase):
+    def test_steel_expands_only_its_own_v3_pool(self):
+        before = sw.pack_stream()
+        self.assertEqual(sw.pool_count('af_steeltide'), 144)
+        for other in (sw.RANGE_MAP, 'IG_HEIGEN601', 'AF_PLACE_SHINJUKU', 'AF_STEELTIDE_TEST', 'NW_DANTI01'):
+            self.assertEqual(sw.pool_count(other), 100)
+        extra = sw.default_stream(sw.STEEL_POOL)
+        data = sw.pack_stream(extra)
+        self.assertEqual(sw.parse_stream(data), extra)
+        self.assertEqual((extra.count, extra.ring, extra.count - 5), (144, 25, 139))
+        self.assertEqual(len(data) - len(before), 44 * sw.ENTRY.size)
+        self.assertEqual(before[:8], data[:8])
+        self.assertEqual(before[12:], data[12:len(before)])
+        self.assertEqual(len({s.model for s in extra.slots}), 144)
+        self.assertEqual(len({s.body for s in extra.slots}), 144)
+        self.assertEqual(len({(s.x, s.y, s.z) for s in extra.slots}), 144)
+        for i, slot in enumerate(extra.slots[sw.POOL:], sw.POOL):
+            self.assertEqual(slot.model, f'edf6sw_blk_{i}')
+            self.assertEqual(sw.file_name(i), f'EDF6SW_BLK_{i}.FMB')
+            self.assertEqual(slot.body, f'{slot.model}.{slot.model}_edf6underlay0')
+            self.assertLess(len(slot.body), sw.NAME_BODY)
+            self.assertEqual(slot.y, -2200. if i < 125 else -1800.)
+            self.assertGreaterEqual(slot.y + sw.HEIGHT_MIN, -sw.WORLD_HALF)
+            self.assertLessEqual(slot.y + sw.HEIGHT_MAX, sw.WORLD_HALF)
+            self.assertLess(slot.y, sw.SPAWN_RAY_END)
+            for n in (slot.x, slot.z):
+                self.assertLessEqual(-sw.WORLD_HALF, n)
+                self.assertLessEqual(n + sw.BLOCK, sw.WORLD_HALF)
+            for s in extra.slots[:i]:
+                if (s.x, s.z) == (slot.x, slot.z):
+                    self.assertGreaterEqual(abs(s.y - slot.y), 200.)
+        with self.assertRaises(IndexError):
+            sw.parking(144, sw.STEEL_POOL)
+        for count in (99, 101, 143, 145):
+            with self.assertRaises(ValueError):
+                sw.default_stream(count)
+            with self.assertRaises(ValueError):
+                ext.extend(b'', b'', donor=None, pool_count=count)
+
+    def test_bound_profile_checks_slots_and_geometry(self):
+        rim = [0] * 3
+        profile = SimpleNamespace(kind=2, streamed_core=True, seed=1, x0=-4., x1=4., z0=-4., z1=4., sea=0.,
+                                  west=rim, east=rim, south=rim, north=rim, cols=3, rows=3, core=[0] * 9, mask=None)
+        small, big = sw.pack_stream(), sw.pack_stream(sw.default_stream(sw.STEEL_POOL))
+        for name, valid, wrong in ((sw.STEEL_MAP, big, small), ('IG_HEIGEN601', small, big)):
+            raw = manifest.pack(name, profile)
+            data = manifest.bind_pool(valid, raw)
+            self.assertEqual(data[:-manifest.TRAILER.size], valid)
+            self.assertEqual(data[-8:], raw[-8:])
+            tampered = bytearray(valid)
+            tampered[-8] ^= 1
+            for bad in (wrong, tampered, valid[:-1]):
+                with self.assertRaises(ValueError):
+                    manifest.bind_pool(bad, raw)
+
     def test_round_trip(self) -> None:
         s = sw.default_stream()
         data = sw.pack_stream(s)
@@ -327,6 +382,38 @@ class Stock(unittest.TestCase):
     def test_check_passes(self) -> None:
         self.assertEqual(sw.problems(self.files), [])
         self.assertEqual(len(self.files), sw.POOL + 3)
+
+    def test_steel_extra_slots_resolve_their_own_collision_and_shared_file(self):
+        donor = ext.template(self.mac, self.mad)
+        mb = bigmap.MapB(bigmap.Marc.parse(self.mac).get('map.mapb'))
+        terrain = [i for i in range(mb.rec_n) if mb.def_name(mb.def_index(i)).endswith('.fmep')]
+        small, big = (ext.extend(self.mac, self.mad, donor=donor, remove_ground=terrain, pool_count=n)
+                      for n in (sw.POOL, sw.STEEL_POOL))
+        self.assertEqual((small.pool_count, big.pool_count), (100, 144))
+        self.assertEqual(small.replaced_records, big.replaced_records)
+        old = bigmap.MapB(bigmap.Marc.parse(small.mac).get('map.mapb'))
+        arc = bigmap.Marc.parse(big.mac)
+        new = bigmap.MapB(arc.get('map.mapb'))
+        self.assertEqual(new.rec_n - old.rec_n, 44)
+        self.assertEqual(bigmap.verify(big.mac), [])
+        for i in range(old.rec_n):
+            self.assertEqual((old.guid(i), old.pos(i), old.def_index(i)), (new.guid(i), new.pos(i), new.def_index(i)))
+        groups = sw.collision_groups(big.mad)
+        self.assertEqual(map_resources.unresolved_resources(big.mac, mad=groups), [])
+        filenames = set(map_resources._externals(arc))
+        buffers = set()
+        for k, slot in enumerate(sw.default_stream(sw.STEEL_POOL).slots):
+            index = big.first_slot + k
+            self.assertIn(sw.file_name(k).lower(), filenames)
+            self.assertEqual(new.pos(index), (slot.x, slot.y, slot.z))
+            definition = new.def_name(new.def_index(index))
+            self.assertEqual(definition, slot.model + '.fmep')
+            body, = groups[sw.fmex_key(definition)]
+            self.assertEqual(body.name, slot.body)
+            field, x, z = map_underlay.field_of(body.shape)
+            self.assertEqual((x, z), (0., 0.))
+            buffers.add(field.value['geometry'].target.value['storage'].target)
+        self.assertEqual(len(buffers), sw.STEEL_POOL)
 
     def test_extension_keeps_or_explicitly_replaces_original_ground(self):
         import hkfile

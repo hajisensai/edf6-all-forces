@@ -7,6 +7,7 @@
 // frame without ticks poses at that first projection), the projection (BeforeProject's turn), the steps
 // (CameraStepHook), the fence (FrameEndHook).
 #include "../src/frame_rate_view.cpp"
+#include "../src/frame_model_probe.h"
 #include "../src/render_record.cpp"
 #include <cmath>
 #include <cstdio>
@@ -799,6 +800,57 @@ void HudMarks() {
     Check(Same(cam+kMarks,b.m,64),"marks: only CharacterGhostCamera's copy");
     Fence();
 }
+// All three installed EDF4.1 Wing Diver levels have 99 bones. Colour
+// draw distance and the selected meshes' index counts distinguish them.
+void ModelProbe() {
+    unsigned char model[0x4E0]{},levels[2][0xF0]{},inst[0x30]{};
+    unsigned char descriptor[3][9][0x20]{},mesh[3][9][16]{},entry[3][9][16]{};
+    const unsigned char* records[3][9]{};
+    constexpr unsigned indices[3][9]={
+        {25428,2412,3846,16668,534,504,4224,9798,660},
+        {6552,750,1302,4704,339,132,585,2196,306},
+        {6189,672,1224,4341,87,585,1470,306,0}};
+    Put<void*>(model,0x250,levels);
+    Put<std::uint64_t>(model,0x260,2);
+    Put<std::uint64_t>(inst,0x20,99);
+    for(unsigned i=0;i<3;++i) {
+        const auto opaque=i==2 ? 7u : 8u;
+        auto* lod=i ? levels[i-1] : model+0x160;
+        Put<float>(lod,0xE8,i==2 ? 900.f : 225.f);
+        Put<void*>(lod,0x58,inst);
+        Put<void*>(lod,0xB0,records[i]);
+        Put<std::uint64_t>(lod,0xC0,opaque);
+        Put<void*>(lod,0xD0,records[i]+opaque);
+        Put<std::uint64_t>(lod,0xE0,1);
+        for(unsigned j=0;j<=opaque;++j) {
+            Put<unsigned>(descriptor[i][j],0x18,indices[i][j]);
+            Put<void*>(mesh[i][j],0,descriptor[i][j]);
+            Put<void*>(entry[i][j],8,mesh[i][j]);
+            records[i][j]=entry[i][j];
+        }
+    }
+    Check(!modelprobe::Read(model).drawn,"SWMODEL ignores stale undrawn distance");
+    model[0x4D0]=1;
+    Put<float>(model,0x24,120.f);   // later observer's value must not replace the colour minimum
+    auto sample=[&](float metric2){Put<float>(model,0x4D4,metric2);return modelprobe::Read(model);};
+    auto s=sample(4.f);
+    Check(s.drawn && s.valid && s.lod==0 && s.levels==3 && s.distance==2.f && s.firstSwitch==15.f &&
+          s.bones==99 && s.indicesValid && s.indices==64074,"SWMODEL base detail, common skeleton and split views");
+    Check(sample(224.99f).lod==0,"SWMODEL below first threshold");
+    s=sample(225.f);
+    Check(s.lod==1 && s.bones==99 && s.indices==16866,"SWMODEL equality selects first LOD");
+    s=sample(900.f);
+    Check(s.lod==2 && s.bones==99 && s.indices==14874 && s.opaque==7 && s.translucent==1,"SWMODEL second threshold");
+    Check(!sample(-1.f).valid && !sample(NAN).valid,"SWMODEL invalid distances");
+    records[0][0]=nullptr;
+    s=sample(1.f);
+    Check(s.valid && !s.indicesValid && !s.indices,"SWMODEL missing mesh does not invent a count");
+    Put<std::uint64_t>(model,0x260,9);
+    Check(!sample(4.f).valid,"SWMODEL invalid LOD range");
+    Put<std::uint64_t>(model,0x260,0);
+    s=sample(900.f);
+    Check(s.lod==0 && s.levels==1 && !s.firstSwitch,"SWMODEL single level body");
+}
 }  // namespace
 }  // namespace crew
 
@@ -817,6 +869,7 @@ int main() {
     RootIdentity();
     Off();
     HudMarks();
+    ModelProbe();
     std::printf("frame_rate_view: %d checks, %d failed\n",checks,failures);
     return failures ? 1 : 0;
 }

@@ -3,7 +3,8 @@
 An original record keeps its index, GUID, children, MAPO parts, plants and
 transform. The only opt-in exception is a complete replacement of selected
 terrain pieces, after their surface has been transferred to the streaming
-profile. The pool's FMB names and slot order are those of AF_STREAM_RANGE.
+profile. The first 100 FMB names and slot order are those of AF_STREAM_RANGE.
+The 44 additional independent slots are reserved for AF_STEELTIDE.
 
 All operations are on bytes. The installer owns discovery, resource checks,
 the terrain profile, the STREAM descriptor and reversible file placement.
@@ -41,14 +42,11 @@ class Extension:
     original_bodies: int
     removed_bodies: int
     replaced_records: tuple[int, ...]
+    pool_count: int = sw.POOL
 
     @property
     def first_slot(self) -> int:
         return self.original_records
-
-    @property
-    def pool_count(self) -> int:
-        return sw.POOL
 
 
 def _collision(archive: bigmap.Marc) -> hkfile.Tagfile:
@@ -133,7 +131,8 @@ def _replacement(mb: bigmap.MapB, remove_ground: Iterable[int]) -> tuple[set[int
     return selected, {sw.fmex_key(name) for name in names}, redirect
 
 
-def _append_mapb(mb: bigmap.MapB, donor: Template, replaced: set[int], redirect: dict[int, int]) -> bytes:
+def _append_mapb(mb: bigmap.MapB, donor: Template, replaced: set[int], redirect: dict[int, int],
+                 pool_count: int = sw.POOL) -> bytes:
     """Append the new tables, retaining relative links to all source data."""
     b = bytearray(mb.raw)
     old_strings, length = struct.unpack_from('<ii', b, 8)
@@ -145,9 +144,9 @@ def _append_mapb(mb: bigmap.MapB, donor: Template, replaced: set[int], redirect:
     param = bigmap._align(len(b))
     b += bytes(param - len(b)) + donor.parameters
     defs = bigmap._align(len(b))
-    ndefs = mb.def_n + sw.POOL
+    ndefs = mb.def_n + pool_count
     records = bigmap._align(defs + ndefs * bigmap.DEF)
-    nrecords = mb.rec_n + sw.POOL
+    nrecords = mb.rec_n + pool_count
     strings = records + nrecords * bigmap.REC
     b += bytes(strings - len(b))
     b += mb.raw[old_strings:old_end]
@@ -174,7 +173,7 @@ def _append_mapb(mb: bigmap.MapB, donor: Template, replaced: set[int], redirect:
             struct.pack_into('<f', r, 8, min(sw.SINK_FAR, mb.pos(i)[1] + sw.SINK_FAR))
         b[pos:pos + bigmap.REC] = r
         taken.add(mb.guid(i))
-    for k in range(sw.POOL):
+    for k in range(pool_count):
         d = defs + (mb.def_n + k) * bigmap.DEF
         b[d:d + bigmap.DEF] = donor.definition
         bigmap._put(b, d + 4, param - d - 4)
@@ -182,20 +181,20 @@ def _append_mapb(mb: bigmap.MapB, donor: Template, replaced: set[int], redirect:
         b += (sw.model_name(k) + '.fmep\0').encode('utf-16le')
         slot = mb.rec_n + k
         pos = records + slot * bigmap.REC
-        xyz = sw.parking(k)
+        xyz = sw.parking(k, pool_count)
         struct.pack_into('<i3f', b, pos, d - pos, *xyz)
         b[pos + 0x34:pos + 0x44] = bigmap._new_guid(b'streamworld', slot, xyz, taken)
     struct.pack_into('<ii', b, 8, strings, (len(b) - strings) // 2)
     return bytes(b)
 
 
-def _append_mapo(mo: bigmap.MapO, count: int, redirect: dict[int, int]) -> bytes:
+def _append_mapo(mo: bigmap.MapO, count: int, redirect: dict[int, int], pool_count: int = sw.POOL) -> bytes:
     if (mo.ent_n, mo.obj_n) != (count, count):
         raise ValueError('MAPO entry count differs from MAPB')
     b = bytearray(mo.raw)
     names = []
     b += bytes(-len(b) % 2)
-    for i in range(count, count + sw.POOL):
+    for i in range(count, count + pool_count):
         names.append(len(b))
         b += (str(i) + '\0').encode('utf-16le')
     # As in make_tiled, only extend a terminal pool. Non-terminal pools
@@ -203,11 +202,11 @@ def _append_mapo(mo: bigmap.MapO, count: int, redirect: dict[int, int]) -> bytes
     if mo.pool_off + mo.pool_n * 2 == names[0]:
         bigmap._put(b, 0x4C, (len(b) - mo.pool_off) // 2)
     ent = bigmap._align(len(b))
-    obj = bigmap._align(ent + (count + sw.POOL) * bigmap.ENT)
-    pair = obj + (count + sw.POOL) * bigmap.OBJ
+    obj = bigmap._align(ent + (count + pool_count) * bigmap.ENT)
+    pair = obj + (count + pool_count) * bigmap.OBJ
     b += bytes(pair - len(b)) + struct.pack('<ii', 0, 8)
-    struct.pack_into('<ii', b, 8, ent, count + sw.POOL)
-    struct.pack_into('<ii', b, 0x50, obj, count + sw.POOL)
+    struct.pack_into('<ii', b, 8, ent, count + pool_count)
+    struct.pack_into('<ii', b, 0x50, obj, count + pool_count)
     for i in range(count):
         e = ent + i * bigmap.ENT
         o = obj + i * bigmap.OBJ
@@ -241,7 +240,7 @@ def _copy_field(tf: hkfile.Tagfile, source: hkfile.Block) -> hkfile.Block:
     return clone(source)
 
 
-def _append_mad(mad: bytes, donor: Template, groups: set[str]) -> tuple[bytes, int, int]:
+def _append_mad(mad: bytes, donor: Template, groups: set[str], pool_count: int) -> tuple[bytes, int, int]:
     archive = bigmap.Marc.parse(mad)
     tf = _collision(archive)
     system, old = map_underlay._cinfos(tf)
@@ -264,12 +263,12 @@ def _append_mad(mad: bytes, donor: Template, groups: set[str]) -> tuple[bytes, i
                       'hknpShapeProperties::Property', 'hknpCompoundShape', 'hkcdSimdTree::Node'):
         if tf.types.find(type_name) is None:
             tf.types.import_type(src.types.get(type_name))
-    new = tf.new(old.type, len(keep) + sw.POOL)
+    new = tf.new(old.type, len(keep) + pool_count)
     for i, j in enumerate(keep):
         old.copy_element(j, new, i)
     base = tf.new(old.type, 1, src.root.data)
     flat = src.root.value['shape'].target
-    for k in range(sw.POOL):
+    for k in range(pool_count):
         i = len(keep) + k
         name = sw.body_name(k)
         base.copy_element(0, new, i)
@@ -281,19 +280,22 @@ def _append_mad(mad: bytes, donor: Template, groups: set[str]) -> tuple[bytes, i
     return archive.build(), old.count, removed
 
 
-def extend(mac: bytes, mad: bytes, *, donor: Template, remove_ground: Iterable[int] = ()) -> Extension:
+def extend(mac: bytes, mad: bytes, *, donor: Template, remove_ground: Iterable[int] = (),
+           pool_count: int = sw.POOL) -> Extension:
     """Append standard pool entries to any compatible loaded map, without I/O.
 
     remove_ground identifies only complete groups of FMEX records and the
     optional wide steel terrain annulus supplied by a full-core terrain
     profile. Leave it empty for all ordinary maps.
     """
+    if pool_count not in (sw.POOL, sw.STEEL_POOL):
+        raise ValueError(f'unsupported stream pool size: {pool_count}')
     archive = bigmap.Marc.parse(mac)
     mb = bigmap.MapB(archive.get('map.mapb'))
     mo = bigmap.MapO(archive.get('map.mapo'))
     replaced, groups, redirect = _replacement(mb, remove_ground)
-    archive.put('map.mapb', _append_mapb(mb, donor, replaced, redirect))
-    archive.put('map.mapo', _append_mapo(mo, mb.rec_n, redirect))
+    archive.put('map.mapb', _append_mapb(mb, donor, replaced, redirect, pool_count))
+    archive.put('map.mapo', _append_mapo(mo, mb.rec_n, redirect, pool_count))
     result = archive.build()  # map_resources.completed supplies each FMB external
-    after, count, removed = _append_mad(mad, donor, groups)
-    return Extension(result, after, mb.rec_n, count, removed, tuple(sorted(replaced)))
+    after, count, removed = _append_mad(mad, donor, groups, pool_count)
+    return Extension(result, after, mb.rec_n, count, removed, tuple(sorted(replaced)), pool_count)

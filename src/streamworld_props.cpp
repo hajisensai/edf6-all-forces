@@ -27,6 +27,7 @@
 #include "boarding.h"
 #include "building_structure_runtime.h"
 #include "gpufx/gpufx_world_geometry.h"
+#include "gpufx/gpufx_world_mesh.h"
 #include "camcorder.h"
 #include "config.h"
 #include "debug_spawn.h"
@@ -277,6 +278,8 @@ std::shared_ptr<sp::LiveTable> table;              // the open map's (null: no p
 std::wstring mapName;
 std::vector<std::vector<sp::NeedName>> needs;      // per template
 std::vector<std::vector<int>> packsOf;              // per template: the packs its names are in (mappacks::PackNumber)
+std::vector<int> meshPack;
+std::vector<std::shared_ptr<const buildingdata::Model>> singleViews;
 int districtLease=-1;     // the same three packs for every generated block
 SRWLOCK impactLock=SRWLOCK_INIT;
 sp::ImpactAreas impacts,forecast;
@@ -527,6 +530,8 @@ std::uint64_t ItemId(const Item& it) noexcept { return it.isFar ? 0 : table->Pro
 struct Reg {
     std::shared_ptr<sp::Table> table;        // keeps the model alive
     const buildingdata::Model* model=nullptr;
+    std::shared_ptr<const gpufx::worldgeo::Shapes> shapes;
+    bool geometryOnly=false;
     std::uint64_t id=0;
     std::uint32_t record=0,built=0;
     ms::Shared object{};                     // weak (the item's own weak reference: cleared before the item drops it)
@@ -570,10 +575,12 @@ void RegDrop(std::uint32_t slot) noexcept {
 void RegLay(const Item& it,const ms::Map& map,std::uint64_t omit) noexcept {
     if(it.isFar || !it.slot)return;
     const std::uint32_t tpl=table->PropAt(it.index).tpl;
-    const buildingdata::Model* const model=table->Structure(tpl);
+    const auto* structure=table->Structure(tpl);
+    const auto* model=structure ? structure : singleViews[tpl].get();
     const std::uint32_t built=model ? RegBuilt(table->Template(tpl),omit) : 0;
     if(!built){RegDrop(it.slot);return;}
     const std::uint32_t record=map.records+it.slot;
+    const auto shapes=mappacks::Geometry(meshPack[tpl]);
     bool fresh=false;
     try {
         AcquireSRWLockExclusive(&regLock);
@@ -582,6 +589,7 @@ void RegLay(const Item& it,const ms::Map& map,std::uint64_t omit) noexcept {
         if(fresh && r.model)regById.erase(r.id);
         regBase=map.records;
         r.table=table;r.model=model;r.id=ItemId(it);r.record=record;r.built=built;
+        r.shapes=shapes;r.geometryOnly=!structure;
         if(fresh)r.object=ms::Shared{};
         regById[r.id]=it.slot-kSlotBase;
         ReleaseSRWLockExclusive(&regLock);
@@ -764,7 +772,11 @@ std::uint32_t HullOf(const Item& it,float* pts,float box[4]) noexcept {
 const aiobstacle::Graphs& GraphsOf() noexcept {   // this tick's
     static aiobstacle::Graphs graphs;
     static std::uint64_t at=~0ull;
-    if(at!=GameFrame()){at=GameFrame();graphs=aiobstacle::GraphsNow();}
+    // A retry or a new map can reuse a frame number. The metadata
+    // pointers still belong to the previous AI world in that case.
+    static std::uint32_t run=0;
+    const auto now=GameFrame();
+    if(at!=now || run!=groundRun){at=now;run=groundRun;graphs=aiobstacle::GraphsNow();}
     return graphs;
 }
 // One record's ground as the graphs that have it are to take it; `again` said even when it was said before (graphs new since).
@@ -1600,6 +1612,20 @@ void ObstacleStep() noexcept {
     for(auto& kv:blocks)
         for(Item& it:kv.second->items) {
             if(!it.owed || OtherOrigin(it))continue;   // the second: about to be taken down
+            // The native queue can be full for many frames. A pending
+            // owner may already have fallen or expired since attachment,
+            // even if its periodic WatchStep has not reached it yet.
+            if(it.st!=St::kPlaced || it.fell || it.build.destroyed || !ms::Alive(it.object.ctrl)) {
+                ObstacleGone(it,!it.fell && !it.build.destroyed);
+                continue;
+            }
+            auto* const owner=static_cast<const unsigned char*>(it.object.ptr);
+            if(!Readable(owner,ms::kObjSpan))continue;
+            const bool destroyed=At<unsigned char>(owner,ms::kObjDestroyed)!=0;
+            if(destroyed || (owner[scene::kObjFlags]&scene::kObjDeleted)) {
+                ObstacleGone(it,!destroyed);
+                continue;
+            }
             if(!sp::RingTakes(aiobstacle::RingRoom()))return;
             it.owed=false;
             --obstaclesOwed;
@@ -2241,7 +2267,7 @@ void TakeTable() noexcept {
     ReleaseSRWLockExclusive(&pendingLock);
     acceptingImpacts.store(bool(table),std::memory_order_release);
     mappacks::PlacePacks(packs);
-    needs.clear();
+    needs.clear();meshPack.clear();singleViews.clear();
     groundAsk.clear();
     groundWhole=true;
     ++groundRun;
@@ -2252,8 +2278,25 @@ void TakeTable() noexcept {
         needs.resize(table->Templates());
         ground.Reset(table->Props());
         packsOf.assign(table->Templates(),{});
+        meshPack.assign(table->Templates(),-1);
+        singleViews.resize(table->Templates());
         for(std::size_t i=0;i<table->Templates();++i) {
-            sp::TemplateNeeds(table->Template(i),needs[i]);
+            const auto& t=table->Template(i);
+            singleViews[i]=sp::SingleStoreyView(t);
+            // Near, structural models only. Every slab in one generated
+            // building belongs to the same checked pack. Never request an
+            // additional archive, a distant merged mesh or flying debris.
+            if(Cfg().enabled && (table->Structure(i) || singleViews[i])) {
+                for(std::uint32_t k=0;k<t.parts;++k) {
+                    const auto u16=sp::WideString(t.PartName(k,sp::kNameMdb));
+                    const auto* key=reinterpret_cast<const wchar_t*>(u16.c_str());
+                    const int id=mappacks::PackNumber(mappacks::Kind::kModel,key);
+                    if(id<0 || (k && meshPack[i]!=id)){meshPack[i]=-1;break;}
+                    meshPack[i]=id;
+                    mappacks::WantGeometry(id,key,Cfg().gpuFx && Cfg().gpuFxRayTracing);
+                }
+            }
+            sp::TemplateNeeds(t,needs[i]);
             for(const sp::NeedName& n:needs[i]) {
                 const int p=mappacks::PackNumber(n.collision ? mappacks::Kind::kCollision : mappacks::Kind::kModel,
                                                  reinterpret_cast<const wchar_t*>(n.name.c_str()));
@@ -3604,15 +3647,24 @@ void gpufx::worldgeo::OfferStreamed(buildingmotion::Vec3 eye,gpufx::worldgeo::Ca
 bool StreamPropBuildingOf(std::uint32_t record,StreamPropBuilding& out) noexcept {
     bool found=false;
     AcquireSRWLockShared(&regLock);
-    if(const Reg* r=RegAt(record)){out={r->model,r->built,r->id};found=true;}
+    if(const Reg* r=RegAt(record);r && !r->geometryOnly){out={r->model,r->built,r->id};found=true;}
     ReleaseSRWLockShared(&regLock);
     return found;
+}
+bool StreamPropViewOf(std::uint32_t record,StreamPropView& out) noexcept {
+    StreamPropView view{};
+    AcquireSRWLockShared(&regLock);
+    if(const Reg* r=RegAt(record)) {
+        view.model=r->model;view.built=r->built;view.id=r->id;view.shapes=r->shapes;
+    }
+    ReleaseSRWLockShared(&regLock);
+    out=std::move(view);return out.model!=nullptr;
 }
 bool StreamPropRecordOf(std::uint64_t id,std::uint32_t& record) noexcept {
     bool found=false;
     AcquireSRWLockShared(&regLock);
     const auto it=regById.find(id);
-    if(it!=regById.end()){record=regs[it->second].record;found=true;}
+    if(it!=regById.end() && !regs[it->second].geometryOnly){record=regs[it->second].record;found=true;}
     else if(const Reg* r=ProbeOf(id)){record=r->record;found=true;}
     ReleaseSRWLockShared(&regLock);
     return found;

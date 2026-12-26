@@ -67,9 +67,13 @@ inline bool IsSlot(std::wstring_view model) noexcept {
     model=Leaf(model);
     constexpr std::wstring_view prefix=L"edf6sw_blk_";
     if(model.size()<prefix.size()+2 || !Equal(model.substr(0,prefix.size()),prefix))return false;
-    const auto tail=model.substr(prefix.size());
-    return tail[0]>=L'0' && tail[0]<=L'9' && tail[1]>=L'0' && tail[1]<=L'9' &&
-           (tail.size()==2 || Equal(tail.substr(2),L".fmep"));
+    auto tail=model.substr(prefix.size());
+    if(tail.size()>=5 && Equal(tail.substr(tail.size()-5),L".fmep"))tail.remove_suffix(5);
+    const auto digit=[](wchar_t c){return c>=L'0' && c<=L'9';};
+    if(tail.size()==2)return digit(tail[0]) && digit(tail[1]);
+    if(tail.size()!=3 || tail[0]!=L'1' || !digit(tail[1]) || !digit(tail[2]))return false;
+    const unsigned n=100u+10u*unsigned(tail[1]-L'0')+unsigned(tail[2]-L'0');
+    return n<144u;
 }
 inline bool UsesPrivate(std::wstring_view model,std::wstring_view map) noexcept {
     if(!IsSlot(model))return false;

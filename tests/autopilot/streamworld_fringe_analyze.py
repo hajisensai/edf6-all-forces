@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import math
 
 import atmosphere_run
 
@@ -62,7 +63,8 @@ def lifecycle(result: dict, text: str) -> bool:
     spans = []
     for line in text.splitlines():
         if m := re.search(r'\bSTREAMWORLD map ([\w-]+):', line):
-            spans.append({'map': m[1], 'loaded': 0, 'released': []})
+            pool = POOL.search(line)
+            spans.append({'map': m[1], 'pool': int(pool[2]) if pool else 0, 'loaded': 0, 'released': []})
         elif spans and 'SWATLAS loaded ' in line:
             spans[-1]['loaded'] += 1
         elif spans and (m := ATLAS_RELEASE.search(line)):
@@ -74,27 +76,75 @@ def lifecycle(result: dict, text: str) -> bool:
         problems.append('preload sequence differs from the requested maps')
     for i, obs in enumerate(result['entries']):
         target = obs['target']
-        if i >= len(spans) or spans[i]['map'] != target['map']:
+        if i >= len(spans) or i >= len(targets) or spans[i]['map'] != target['map']:
+            problems.append(f'{i}: no matching preload for observed map')
             continue
         span = spans[i]
+        # Keep historical releases reviewable after a pool grows. The
+        # plan and actual preload for that launch must agree independently
+        # of the slot count in today's installer.
+        slots = targets[i].get('pool', 0)
+        if target.get('pool', 0) != slots or span['pool'] != slots:
+            problems.append(f"{i}: {target['map']} requested {slots} slots, loaded {span['pool']}")
+            continue
         meta = target.get('profile')
         if not meta or meta['kind'] == 5:
             if span['loaded'] or span['released']:
                 problems.append(f"{i}: unexpected private atlas on {target['map']}")
             continue
-        expected = [[target['pool'], target['pool']]]
+        expected = [[slots, slots]]
         if span['loaded'] == 1 and span['released'] == expected:
             if ATLAS_PENDING in obs['problems']:
                 obs['problems'].remove(ATLAS_PENDING)
                 obs['binding_evidence'] = 'complete release counts'
         elif span['released'] or span['loaded'] != 1 or i + 1 < len(spans):
-            problems.append(f"{i}: incomplete shared atlas lifetime on {target['map']}")
+            problems.append(f"{i}: incomplete shared atlas lifetime on {target['map']}, "
+                            f"expected {slots}/{slots}, observed {span['released']}")
     result['lifecycle_problems'] = problems
     result['ok'] = bool(targets) and not (
         problems or result.get('rc', 1) or result.get('error') or result.get('unrestored', True)
         or result.get('game_running', True) or result.get('placed_files_remaining', True)
         or len(result['entries']) != len(targets) or any(e['problems'] for e in result['entries']))
     return result['ok']
+
+
+def outfit_stats(rows: list[str]) -> dict:
+    """Check the close-up Wing Diver rig without assuming all soldiers share its bone indices."""
+    problems = []
+    samples, jumps, model, hd = [], [], [], {}
+    current = None
+    for row in rows:
+        if 'SWMODEL player=1 ' in row and 'valid=1' in row:
+            model.append(_values(row))
+        elif m := re.search(r'HDSTREAM (actor|ground|weapon|facade|other) count=(\d+) dequeued=(\d+) '
+                            r'applied=(\d+) take_ms=\d+\.\.\d+ ready_ms=\d+\.\.(\d+)', row):
+            hd[m[1]] = dict(count=int(m[2]),applied=int(m[4]),ready_ms=int(m[5]))
+        elif 'OUTFIT rebase step=' in row:
+            current = []
+            jumps.append(current)
+        elif current is not None and 'OUTFIT pose step=' in row:
+            m = re.search(r'head_gap_m=(\S+)',row)
+            if m:
+                try:
+                    value = float(m[1])
+                except ValueError:
+                    value = math.nan
+                if not math.isfinite(value) or value < 0:
+                    problems.append('nonfinite or negative head-to-hair displacement')
+                    continue
+                current.append((value, 'hold=0 active=1' in row))
+                samples.append(value)
+    views = [s for s in model if s.get('bones') == 99 and s.get('drawn') and
+             s.get('indicesValid') and s.get('indices') in (64074,16866,14874)]
+    if samples and any('SWBATTLE departure to ' in r for r in rows):
+        if max(samples) > .5:
+            problems.append('hair detached after a position jump')
+        if not all(v and any(active for _,active in v) for v in jumps):
+            problems.append('missing jump sample or no resumption of secondary physics')
+    return dict(jumps=len(jumps),samples=len(samples),max_gap_m=max(samples,default=None),
+                first_gap_m=[group[0][0] for group in jumps if group],
+                close_views=len(views),lods=sorted({s['lod'] for s in views if 'lod' in s}),
+                indices=sorted({s['indices'] for s in views}),hd=hd,problems=problems)
 
 
 def analyze(text: str, target: dict) -> dict:
@@ -185,5 +235,49 @@ def analyze(text: str, target: dict) -> dict:
         problems.append('wind solver errors, source losses or inconsistent openings')
     if meta.get('kind') == 1 and not buildings:
         problems.append('no building airflow index for the city')
+    info['outfit'] = outfit_stats(scene)
+    problems.extend(info['outfit']['problems'])
     info['problems'] = list(dict.fromkeys(problems))
     return info
+
+
+def crossing_stats(text: str, require_tank: bool) -> dict:
+    """Use a hit on the actual ground, not a count of live blocks elsewhere."""
+    end = re.search(r'SWRUN straight done flown=([\d.]+) shifts=(\d+) epoch=(\d+) samples=(\d+)', text)
+    start = text.find('SWRUN straight start')
+    if start < 0 or not end or end.start() <= start:
+        raise ValueError('missing a complete crossing')
+    lines = text[start:end.start()].splitlines()
+    rows = [_values(line) for line in lines if 'SWLINE t=' in line]
+    errors = []
+    if float(end[1]) < 54000 or not int(end[2]) or len(rows) + 1 != int(end[4]):
+        errors.append('incomplete traversal, epoch or ground sample history')
+    missing = 0
+    largest = 0.
+    hits = 0
+    epochs = set()
+    displacement = 0.
+    for row in rows:
+        if not {'x','z','put_x','put_z','epoch','ray','surf','pool','live'} <= row.keys() or not row['live']:
+            missing += 1
+            continue
+        epochs.add(row['epoch'])
+        displacement = max(displacement,abs(row['x']-row['put_x']),abs(row['z']-row['put_z']))
+        if row['pool']:
+            hits += 1
+            largest = max(largest,abs(row['ray']-row['surf']))
+        elif row['ray'] < row['surf'] - 1.:
+            # A real tree, building, bridge or preserved core can sit above
+            # the bed. A hit on a parked layer cannot count as this floor.
+            missing += 1
+    if missing or not hits or largest > .12:
+        errors.append('gap or height disagreement on the streamed flight path')
+    if len(epochs) < 2 or int(end[3]) not in epochs:
+        errors.append('origin change not present in flight samples')
+    if 'SWLINE landed ground=1' not in text[start:end.start()]:
+        errors.append('no supported landing')
+    if require_tank and 'SWLINE tank there=1' not in text[start:end.start()]:
+        errors.append('departure vehicle missing after rebase')
+    return dict(metres=float(end[1]), shifts=int(end[2]), epoch=int(end[3]), samples=int(end[4]),
+                checked=len(rows), pool_hits=hits, missing=missing, max_pool_error=round(largest,5),
+                largest_position_change=round(displacement,4), problems=errors)

@@ -25,7 +25,9 @@ int main(int argc,char** argv) {
     Check(!UsesPrivate(L"town.fmep",L"IG_HEIGEN601.MAC"),"town kept");
     Check(!UsesPrivate(L"edf6sw_blk_01.fmep",L""),"map absent");
     Check(!IsSlot(L"edf6sw_blk_01.hkt"),"no collision name");
-    Check(!IsSlot(L"edf6sw_blk_100.fmep"),"outside pool");
+    Check(IsSlot(L"edf6sw_blk_100.fmep") && IsSlot(L"EDF6SW_BLK_143"),"last Steel Tide slots");
+    Check(!IsSlot(L"edf6sw_blk_144.fmep") && !IsSlot(L"edf6sw_blk_099"),"outside pool or noncanonical number");
+    Check(!IsSlot(L"edf6sw_blk_10a.fmep") && !IsSlot(L"edf6sw_blk_100.fmep.fmep"),"invalid extended slot");
     Check(!IsSlot(L"edf6sw_blk_0A.fmep"),"alphabetic");
     Check(!IsSlot(L"map_edf6sw_blk_99.fmep"),"prefix");
     Check(IsSlot(L"MAP\\EDF6SW_BLK_99.FMEP"),"upper case");

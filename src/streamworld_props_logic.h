@@ -454,6 +454,30 @@ inline void TemplateNeeds(const TemplateView& t,std::vector<NeedName>& out) {
     add(t.EntryName(1),true);
 }
 
+// Single-slab generated buildings have no storey graph. Their template's
+// true hull still bounds the descriptor, independently of any parsed MDB.
+// This one-part view is strictly for air and reflection, never for damage.
+inline std::shared_ptr<const buildingdata::Model> SingleStoreyView(const TemplateView& t) {
+    if(t.parts!=1 || t.structureBytes || t.stems || t.hull<3 || t.defType!=1 ||
+       detail::WideField(t.PartName(0,kNameHkt))<=0 || detail::WideField(t.PartName(0,kNameMdb))<=0)return {};
+    buildingdata::Part p{};
+    for(std::uint32_t i=0;i<t.hull;++i) {
+        float q[3]{};t.HullPoint(i,q);
+        for(unsigned j=0;j<3;++j) {
+            p.lo[j]=i ? (std::min)(p.lo[j],q[j]) : q[j];
+            p.hi[j]=i ? (std::max)(p.hi[j],q[j]) : q[j];
+        }
+    }
+    for(unsigned j=0;j<3;++j) {
+        if(!(p.hi[j]>p.lo[j]))return {};
+        p.centre[j]=(p.lo[j]+p.hi[j])*.5f;
+    }
+    p.mass=1.f;p.anchored=1;
+    auto view=std::make_shared<buildingdata::Model>();
+    view->parts.push_back(p);
+    return view;
+}
+
 // ---------------------------------------------------------------------------------------------------- the fragment
 // The layouts are the stock ones (src/streamworld_objects_logic.h, docs/re/streamworld-objects-re.md §1).
 constexpr std::size_t kRecordSize=0x48,kDefSize=0x3C,kEntrySize=0x1C,kPartSize=0x3C;

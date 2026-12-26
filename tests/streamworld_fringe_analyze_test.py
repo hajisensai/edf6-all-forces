@@ -7,7 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'autopilot'))
 import streamworld_fringe_run as tour  # noqa: E402
-from streamworld_fringe_analyze import FAULT, analyze, ready  # noqa: E402
+from streamworld_fringe_analyze import ATLAS_PENDING, FAULT, analyze, lifecycle, ready, outfit_stats  # noqa: E402
 
 CITY = dict(map='NW_DANTI01', pool=100, ring=25, profile=dict(kind=1, streamed_core=False, cols=8, rows=7,
                                                             mask_size=56, bounds=[-120., -110., 120., 110., 0.]))
@@ -77,6 +77,54 @@ class Mission(unittest.TestCase):
         self.assertEqual(evidence['tiles'][0]['surveyed'], 4608)
         self.assertEqual(evidence['air'][-1]['flowing'], 11)
 
+    def test_release_only_certifies_its_own_map_when_every_binding_is_accounted_for(self):
+        log = LOG.replace(BIND, 'SWATLAS loaded app:/Map/STREAM/FIELD.RAB')
+        release = '\nSWATLAS released colour=100 normal=100\n'
+        cave = dict(map='IG_CAVE604_2', profile=dict(kind=5))
+        switch = 'STREAMWORLD map IG_CAVE604_2: no IG_CAVE604_2.STREAM: not streamed\n'
+
+        def capture():
+            return dict(targets=[CITY, cave], entries=[dict(target=CITY, **analyze(log, CITY)), dict(target=cave, problems=[])],
+                        rc=0, unrestored=[], game_running=False, placed_files_remaining=False)
+
+        result = capture()
+        self.assertEqual(result['entries'][0]['problems'], [ATLAS_PENDING])
+        self.assertTrue(lifecycle(result, log + release + switch))
+        self.assertEqual(result['entries'][0]['binding_evidence'], 'complete release counts')
+        for invalid in (log + switch, log + switch + release, log + release.replace('normal=100', 'normal=99') + switch,
+                        log + release * 2 + switch, log + release + switch + switch):
+            self.assertFalse(lifecycle(capture(), invalid))
+        # A balanced release must never excuse another fault, including restoration.
+        dirty = capture()
+        dirty['unrestored'].append('Plugins/EDF6VehicleCrew.ini')
+        self.assertFalse(lifecycle(dirty, log + release + switch))
+        broken = capture()
+        broken['entries'][0]['problems'].append('SWPROP CreateThread failed')
+        self.assertFalse(lifecycle(broken, log + release + switch))
+
+    def test_pool_sizes_are_paired_per_load_in_mixed_and_historical_tours(self):
+        steel = dict(map='AF_STEELTIDE', profile=dict(kind=2, streamed_core=True), pool=144, ring=25)
+
+        def fixture(targets, counts):
+            out = dict(targets=targets, entries=[dict(target=t, problems=[ATLAS_PENDING]) for t in targets],
+                       rc=0, unrestored=[], game_running=False, placed_files_remaining=False)
+            text = '\n'.join(f"STREAMWORLD map {t['map']}: map.STREAM, {count} blocks (25 in the ring), room data 01\n"
+                             f"SWATLAS loaded app:/Map/STREAM/FIELD.RAB\n"
+                             f"SWATLAS released colour={count} normal={count}"
+                             for t, count in zip(targets, counts))
+            return out, text
+
+        plan = [CITY, steel, CITY]
+        result, text = fixture(plan, [100, 144, 100])
+        self.assertTrue(lifecycle(result, text))
+        self.assertEqual([s['pool'] for s in result['atlas_lifetimes']], [100, 144, 100])
+        for bad in (text.replace('normal=144', 'normal=143'), text.replace('colour=144', 'colour=100'),
+                    text.replace('colour=100 normal=100', 'colour=144 normal=144'),
+                    text.replace('144 blocks', '100 blocks')):
+            self.assertFalse(lifecycle(fixture(plan, [100, 144, 100])[0], bad))
+        self.assertTrue(lifecycle(*fixture([dict(steel, pool=100)], [100])))
+        self.assertFalse(lifecycle(*fixture([steel], [100])))
+
     def test_cannot_inherit_previous_maps_evidence(self):
         old = '\n'.join([BIND, TILES, HIT, AIR]) + '\n'
         for token in (BIND, TILES, HIT, AIR):
@@ -91,6 +139,35 @@ class Mission(unittest.TestCase):
                     LOG + '\nSWATLAS unavailable: invalid field package', LOG + '\nCRASH unhandled',
                     LOG + '\nSTREAMWORLD map OTHER: no OTHER.STREAM: not streamed'):
             self.assertTrue(analyze(bad, CITY)['problems'])
+
+    def test_jump_checks_first_pose_and_reactivation(self):
+        lines = ['SWMODEL player=1 drawn=1 valid=1 lod=0 bones=99 indices=64074 indicesValid=1',
+                 'OUTFIT rebase step=305 bodies=14','SWBATTLE departure to (1,2,3)',
+                 'OUTFIT pose step=305 hold=1 active=0 head_gap_m=0.081',
+                 'OUTFIT pose step=308 hold=0 active=1 head_gap_m=0.105']
+        out = outfit_stats(lines)
+        self.assertEqual((out['samples'], out['indices'], out['problems']), (2,[64074],[]))
+        self.assertTrue(outfit_stats(lines[:-1])['problems'])
+        for gap in ('nan', '6929.125', 'inf'):
+            modified = [l.replace('0.081', gap) for l in lines]
+            self.assertTrue(outfit_stats(modified)['problems'])
+        self.assertEqual(outfit_stats(['SWBATTLE departure to (1,2,3)'])['problems'], [])
+
+    def test_crossing_checks_actual_collision_on_both_sides_of_shift(self):
+        trace = """SWRUN straight start
+SWLINE t=1 s=40 x=40 y=1 z=-2 put_x=40 put_z=-2 epoch=0 ray=3.00 surf=3.00 pool=1 live=25
+SWLINE t=90 s=53900 x=53900 y=0 z=-2 put_x=53900 put_z=-2 epoch=1 ray=5.01 surf=5.00 pool=1 live=95
+SWLINE landed ground=1
+SWLINE tank there=1
+SWRUN straight done flown=54000 shifts=1 epoch=1 samples=3"""
+        valid = tour.crossing_stats(trace, True)
+        self.assertEqual((valid['pool_hits'], valid['problems']), (2, []))
+        for bad in (trace.replace('5.01', '5.50'), trace.replace('3.00 surf', 'nan surf'),
+                    trace.replace('live=25', 'live=0'), trace.replace('epoch=0', 'epoch=1'),
+                    trace.replace('ground=1', 'ground=0'), trace.replace('there=1', 'there=0'),
+                    trace.replace('samples=3', 'samples=5')):
+            self.assertTrue(tour.crossing_stats(bad, True)['problems'])
+        self.assertFalse(tour.crossing_stats(trace.replace('there=1', 'there=0'), False)['problems'])
 
     def test_underground_is_not_a_failed_surface_map(self):
         cave = dict(map='IG_CAVE604_2', profile=dict(kind=5))

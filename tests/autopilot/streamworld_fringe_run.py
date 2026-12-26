@@ -1,6 +1,7 @@
 """Offline, muted map-transition and streaming checks on the installed mission lists.
 
 python tests/autopilot/streamworld_fringe_run.py build/fringe-tour --installed --rows 14,63,range:8,33,31,44,range:0
+python tests/autopilot/streamworld_fringe_run.py build/round-trip --installed --rows 14 --excursion --shots
 python tests/autopilot/streamworld_fringe_run.py --list --rows 14,edf41:1,range:8,place:shinjuku
 python tests/autopilot/streamworld_fringe_run.py build/place --crew build/Mods/Plugins/EDF6VehicleCrew.dll --rows place:shinjuku
 
@@ -27,7 +28,7 @@ import rootcpk
 import sgo
 import streamworld as sw
 import streamworld_manifest as manifest
-from streamworld_fringe_analyze import FAULT, analyze, lifecycle, ready
+from streamworld_fringe_analyze import FAULT, analyze, crossing_stats, lifecycle, ready
 
 DEFAULT = '14,63,range:8,33,31,44,range:0'
 LISTS = {'': '', 'range': '_EDF6TR', 'edf41': '_EDF41', 'edf41mp01': '_EDF41MP01',
@@ -61,6 +62,8 @@ def manifest_for(directory: Path, name: str) -> dict:
             if place.base != sw.RANGE_MAP or sw.place_map(place.place) != name:
                 raise ValueError(f'{name}: wrong real-world binding')
         pool = sw.parse_stream((directory / (sw.RANGE_MAP + '.STREAM')).read_bytes())
+        if pool != sw.default_stream():
+            raise ValueError(f'{name}: base range has an unexpected pool layout')
         return {'pool': pool.count, 'ring': pool.ring}
     raw = (directory / (name + '.FRINGE')).read_bytes()
     meta = manifest.inspect(name, raw)
@@ -72,7 +75,7 @@ def manifest_for(directory: Path, name: str) -> dict:
     data = path.read_bytes()
     original = data[:-manifest.TRAILER.size]
     pool = sw.parse_stream(original)
-    if manifest.bind_pool(original, raw) != data:
+    if pool.count != sw.pool_count(name) or manifest.bind_pool(original, raw) != data:
         raise ValueError(f'{name}: pool and profile disagree')
     return {'profile': meta, 'pool': pool.count, 'ring': pool.ring}
 
@@ -165,10 +168,14 @@ def prepare(game: str, mods: Path, rows: list[str], out: Path | None) -> tuple[l
     if out is not None:
         # An external FMB is dereferenced by the map loader itself, before
         # runtime diagnostics can report a failed pool. Catch omissions here.
-        for k in range(max(t.get('pool', 0) for t in targets)):
+        count = max(t.get('pool', 0) for t in targets)
+        reference = digest(mods / 'MAP' / sw.file_name(0)) if count > sw.POOL else None
+        for k in range(count):
             fmb = mods / 'MAP' / sw.file_name(k)
             if not fmb.is_file() or not fmb.stat().st_size:
                 raise ValueError(f'missing streamed terrain piece {fmb.name}')
+            if k >= sw.POOL and digest(fmb) != reference:
+                raise ValueError(f'Steel Tide block differs from shared FMB: {fmb.name}')
     return targets, files
 
 
@@ -180,6 +187,9 @@ def report(out: Path) -> int:
         target = row['target']
         file = out / f'{i:02d}-{target["map"]}.log'
         previous = row['problems']
+        if result.get('crossing'):
+            result['crossing'] = crossing_stats(file.read_text(encoding='utf-8', errors='replace'),target['map'] == sw.RANGE_MAP)
+            previous = previous + result['crossing']['problems']
         row.update(analyze(file.read_text(encoding='utf-8', errors='replace'), target))
         row['problems'] = list(dict.fromkeys(previous + row['problems']))
     lifecycle(result, text)
@@ -191,15 +201,76 @@ def report(out: Path) -> int:
     return int(not result['ok'])
 
 
+def excursion(game, gate, read, timeout: float) -> dict:
+    """The built-in offline departure, quick return and terrain replay probe.
+
+    The check never holds the input queue while waiting for a map or a ray.
+    Only this launch's log is used. The probe edits one disposable world
+    cell before the second visit, not a resource or save file.
+    """
+    def send(text):
+        drive.command(game, 'probe streamworld ' + text, gate)
+
+    def wait(expr, start=0, seconds=timeout):
+        until = time.monotonic() + seconds
+        while time.monotonic() < until and gate.state == drive.Gate.OPEN:
+            lines = read().decode('utf-8', 'replace')
+            match = re.search(expr, lines[start:])
+            if match:
+                return match, len(lines)
+            failure = re.search(r'SWRUN (?:stop:|refused:)[^\n]*|CRASH unhandled[^\n]*', lines[start:])
+            if failure:
+                raise RuntimeError(failure[0])
+            time.sleep(.18)
+        raise RuntimeError('excursion did not observe ' + expr)
+
+    send('status')
+    _, mark = wait(r'STREAMWORLD under the player')
+    send('away')
+    depart, mark = wait(r'SWBATTLE departure to \(([-.\d]+),[-.\d]+,([-.\d]+)\)', mark)
+    x, z = float(depart[1]), float(depart[2])
+    if max(abs(x), abs(z)) < 3000:
+        raise RuntimeError('excursion did not leave the original district')
+    # Allow the occupancy and prop queues to observe the new window.
+    time.sleep(3)
+    send('status')
+    _, mark = wait(r'STREAMWORLD under the player', mark)
+    send(f'dig {x:.1f} {z:.1f} 12 1.5')
+    edit, mark = wait(r'SWDIG seq=([1-9]\d*) x=[-.\d]+ z=[-.\d]+ radius=12.00 depth=1.50 live=1 '
+                      r'surf_before=([-.\d]+) surf_after=([-.\d]+)', mark)
+    before, after = float(edit[2]), float(edit[3])
+    if not 1.40 <= before - after <= 1.60:
+        raise RuntimeError(f'incorrect crater {before} to {after}')
+    time.sleep(3)
+    send('status')
+    changed, mark = wait(r'STREAMWORLD under the player .*?surface ([-.\d]+):', mark)
+    _, mark = wait(r'SWBATTLE return to ', mark)
+    time.sleep(3)
+    send('status')
+    _, mark = wait(r'STREAMWORLD under the player', mark)
+    revisit, mark = wait(r'SWBATTLE quick out to \(([-.\d]+),[-.\d]+,([-.\d]+)\)', mark)
+    send('status')
+    recovered, mark = wait(r'STREAMWORLD under the player .*?surface ([-.\d]+):', mark)
+    _, mark = wait(r'SWBATTLE over', mark)
+    if (float(revisit[1]), float(revisit[2])) != (x, z) or abs(float(recovered[1])-after) > .15:
+        raise RuntimeError('the second visit did not retain the excavated surface')
+    return dict(x=x,z=z,sequence=int(edit[1]),original=before,excavated=after,
+                first_surface=float(changed[1]),return_surface=float(recovered[1]))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('output', nargs='?', type=Path)
     ap.add_argument('--out', type=Path)
     ap.add_argument('--rows', default=DEFAULT, help='comma-separated zero-based rows on installed offline packs')
     ap.add_argument('--list', action='store_true', help='inspect rows without mounting or launching')
+    ap.add_argument('--crossing', action='store_true', help='one offline 54 km high-speed crossing and origin rebase')
+    ap.add_argument('--excursion', action='store_true', help='one offline surface mission, move out and back twice and verify an ephemeral crater')
     ap.add_argument('--report', action='store_true', help='review a completed launch and its atlas releases offline')
     ap.add_argument('--stay', type=int, default=26, help='observation seconds per map once ready')
     ap.add_argument('--timeout', type=int, default=180, help='maximum entry and terrain load time per map')
+    ap.add_argument('--native-shots', action='store_true', help='retain the complete game-window resolution for visual comparisons')
+    ap.add_argument('--shot-interval', default=8., type=float, help='seconds between captures, at least 1')
     ap.add_argument('--shots', action='store_true', help='off-screen captures of the game window only')
     ap.add_argument('--ini', action='append', default=[])
     group = ap.add_mutually_exclusive_group()
@@ -210,6 +281,8 @@ def main() -> int:
         if bool(args.out) == bool(args.output) or args.list:
             ap.error('use --report with one existing output directory')
         return report((args.out or args.output).resolve())
+    if not 1. <= args.shot_interval < 3600.:
+        ap.error('choose a capture interval of 1..3599 seconds')
     game = gamedir.find_or_dev()
     rows = [r.strip().lower() for r in args.rows.split(',')]
     if not all(ROW.fullmatch(r) or PLACE.fullmatch(r) or r == 'range' for r in rows):
@@ -223,6 +296,10 @@ def main() -> int:
         return 0
     if bool(args.out) == bool(args.output) or not (args.installed or args.crew):
         ap.error('use one output directory and --installed or --crew PATH')
+    if args.crossing and (len(rows) != 1 or args.excursion):
+        ap.error('crossing requires one ground mission, separate from the excursion')
+    if args.excursion and (len(rows) != 1 or args.report):
+        ap.error('excursion requires a single offline mission')
     if args.crew and not args.crew.is_file():
         ap.error('missing crew DLL')
     if args.stay < 8 or args.timeout < 10:
@@ -285,6 +362,32 @@ def main() -> int:
                         else:
                             raise RuntimeError(f'{target["mission"]}: no entered map with live terrain and wind')
                         print(f'{number+1}/{len(result["targets"])} {target["mission"]} {target["map"]} active', flush=True)
+                        if args.crossing:
+                            if cave or target['map'].startswith('AF_PLACE_'):
+                                raise ValueError('choose a map with a movable origin')
+                            mode = '' if target['map'] == sw.RANGE_MAP else ' terrain=1'
+                            drive.command(game, 'probe streamworld straight dist=54000 speed=600 alt=110 shiftat=24576' + mode, gate)
+                            finish = time.monotonic()+args.timeout
+                            while gate.state == drive.Gate.OPEN and time.monotonic() < finish:
+                                text = read().decode('utf-8','replace')
+                                stop = re.search(r'SWRUN (?:stop:|refused:)[^\n]+|CRASH unhandled[^\n]*',text)
+                                if stop:
+                                    raise RuntimeError(stop[0])
+                                end = re.search(r'SWRUN straight done flown=([\d.]+) shifts=(\d+) epoch=(\d+) samples=(\d+)',text)
+                                if end:
+                                    result['crossing'] = crossing_stats(text, target['map'] == sw.RANGE_MAP)
+                                    if result['crossing']['problems']:
+                                        raise RuntimeError(f"incomplete crossing {result['crossing']}")
+                                    print('validated crossing',result['crossing'],flush=True)
+                                    break
+                                time.sleep(.65)
+                            else:
+                                raise RuntimeError('crossing interrupted')
+                        if args.excursion:
+                            if cave or not target.get('profile') or target['profile']['streamed_core']:
+                                raise ValueError('use an original district with a generated exterior for the round trip')
+                            result['excursion'] = excursion(game,gate,read,args.timeout)
+                            print('excursion', result['excursion'], flush=True)
                         end = time.monotonic() + args.stay
                         sent = False
                         while gate.state == drive.Gate.OPEN and time.monotonic() < end:
@@ -321,14 +424,15 @@ def main() -> int:
                          *('Plugins/' + drive.NAME + ext for ext in (*drive.SESSION_EXTS, '.session.json')),
                          *(item.partition('=')[2] for item in files)]
                 before = {key: digest(mods / key) for key in dict.fromkeys(paths)}
-                settings = ('Debug=1', 'GpuFxProbe=1', 'PerfProbe=0', 'WindSound=1',
+                settings = ('Debug=1', *(('RangePlace=1',) if args.crossing else ()), 'GpuFxProbe=1', 'PerfProbe=0', 'WindSound=1',
                             'TerrainDestruction=1', 'StreamWorldProps=1', *args.ini)
                 result['ini'] = settings
                 mark = perfrun.log_mark(log)
-                result['rc'] = drive.run(game, targets[0]['mission'], 0, (args.timeout + args.stay + 30) * len(targets),
+                result['rc'] = drive.run(game, targets[0]['mission'], 0, (args.timeout + args.stay + (175 if args.excursion or args.crossing else 30)) * len(targets),
                                          str(out / 'autopilot.log'), extra=('running',), place=tuple(files), ini=settings,
                                          during=tour, gate=gate, nudge=False, audible=False,
-                                         shots=str(out / 'shots') if args.shots else None, every=8)
+                                         shots=str(out / 'shots') if args.shots or args.native_shots else None,
+                                         every=args.shot_interval, native_shots=args.native_shots)
             except (Exception, SystemExit) as exc:
                 result['error'] = str(exc)
             finally:

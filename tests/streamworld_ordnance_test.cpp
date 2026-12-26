@@ -6,6 +6,9 @@
 #include <chrono>
 #include <cstdio>
 
+namespace edf {
+void PrefetchReadable(const void* const*,std::size_t,int) noexcept {}
+}
 namespace crew {
 namespace {
 namespace sw=streamworld;
@@ -217,6 +220,55 @@ void Homing() {
     Reset(1);Put(fixtures[0].node,0,fixtures[0].node);
     Collect();Check(lastRounds==kMostWalked && volley::totals.truncated==1,"cyclic list stops at the safety limit and reports it");
 }
+void IndexAndReach() {
+    Reset(0);
+    origin={-512.*1024.,0.,961.*1024.};
+    std::vector<sw::Focus> list;
+    volley::Requests all(list,CurrentWindow());
+    const auto before=volley::totals.excess;
+    for(int n=0;n<2;++n)for(int row=-64;row<64;++row)for(int col=-64;col<64;++col) {
+        const double x=origin.x+(col+.5)*sw::kBlock,z=origin.z+(row+.5)*sw::kBlock;
+        all.Capsule(x,z,x,z,48.);
+    }
+    Check(all.used==16384 && list.size()==all.used && all.reused==all.used && all.outside.empty() &&
+          volley::totals.excess==before,"every tile in the full rebased window exactly once, including all aliases");
+    std::set<sw::BlockKey> keys;
+    for(const auto& f:list)keys.insert(sw::BlockOf(f.x,f.z));
+    Check(keys.size()==16384,"actual scheduler requests contain no duplicate terrain keys");
+    Reset(0);list.clear();props.clear();
+    volley::Requests merge(list,CurrentWindow());
+    merge.Target(33,47,48);merge.Target(34,45,40);merge.Target(33,47,128);
+    merge.Target(33+4096,47,48);
+    Check(props.size()==3 && merge.merged==1 && props[1].radius==128.,"only redundant building requests coalesce; larger and aliased targets survive");
+    list.clear();
+    volley::Requests diagonal(list,CurrentWindow());
+    diagonal.Capsule(144.,700.,628.,700.,48.);
+    Check(list.size()==1 && Includes(list,330.,700.),"fast horizontal round never requests a parallel row");
+    list.clear();
+    volley::Requests corner(list,CurrentWindow());
+    corner.Capsule(800.,800.,1250.,1250.,48.);
+    Check(list.size()==4,"diagonal crossing includes both side blocks at the corner");
+    std::uint32_t seed=813402;
+    const auto u=[&](){seed=1664525u*seed+1013904223u;return double(seed)/4294967296.;};
+    for(int n=0;n<1800;++n) {
+        const double p[3]={u()*32000.-16000.,0.,u()*32000.-16000.};
+        const double v[3]={u()*6400.-3200.,0.,u()*6400.-3200.};
+        const double a[3]={u()*1720.-860.,0.,u()*1720.-860.};
+        const double radius=48.+u()*208.;
+        list.clear();volley::Requests needs(list,CurrentWindow());
+        needs.Path(p,v,a,radius);
+        bool ok=true;
+        for(int j=0;j<=20 && ok;++j) {
+            const double t=j*.04;
+            const double x=p[0]+t*(v[0]+.5*t*a[0]),z=p[2]+t*(v[2]+.5*t*a[2]);
+            for(int angle=0;angle<16 && ok;++angle) {
+                const double dir=angle*(6.283185307179586/16.);
+                ok=Includes(list,x+radius*std::cos(dir),z+radius*std::sin(dir));
+            }
+        }
+        Check(ok,"the current ballistic swept disc is covered through the entire near look-ahead");
+    }
+}
 void Truth() {
     Reset(1);windowHalf=2148;
     std::vector<sw::Focus> list;volley::Requests demand(list,CurrentWindow());
@@ -240,7 +292,7 @@ void Truth() {
 }
 void Run() {
     edits->SetBase(std::make_shared<Terrain>());
-    Salvo();Sweep();Homing();Truth();
+    Salvo();Sweep();Homing();IndexAndReach();Truth();
 }
 } // namespace
 } // namespace crew

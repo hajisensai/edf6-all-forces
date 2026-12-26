@@ -1155,21 +1155,23 @@ void RayBuildings(Vec3 eye,gpufx::worldgeo::Mesh& out) {
     const auto limit=(std::min)(out.size()+geo::kParts*geo::kBoxTriangles,std::size_t(gpufx::rays::kMaxExtra));
     std::size_t budget=geo::kParts;
     const auto before=out.size();
-    unsigned exact=0;
+    unsigned exact=0,dynamic=0;
     for(unsigned i=0;i<candidates.count && budget && out.size()+geo::kBoxTriangles<=limit;++i) {
         const auto id=candidates.rows[i].record;
         Strong held;
+        StreamPropView streamed;
         if(map && map->buildings.Find(id)) {
             if(!rayIndex.Lock(id,held))continue;
         } else {
             unsigned actual=0;
-            if(!StreamPropObject(id,held.object,held.control) || !Record(held.object,actual) || actual!=id)continue;
+            if(!StreamPropObject(id,held.object,held.control) || !Record(held.object,actual) || actual!=id ||
+               !StreamPropViewOf(id,streamed))continue;
         }
         Byte* object=held.object;
         if(!Readable(object,0x1f8) || At<Byte>(object,0x188))continue;
         Vec3 pos{};float yaw=0;
         if(!Placement(object,pos,yaw) || geo::Distance2(eye,pos)>geo::kReach*geo::kReach)continue;
-        const auto found=ModelOf(map,id);
+        const auto found=streamed.model ? Found{streamed.model,streamed.built} : ModelOf(map,id);
         if(!found.model || !found.built || found.built>budget || Rejected(map,found.model))continue;
         Event e{};e.object=object;e.preload=At<Byte*>(object,0x190);e.built=found.built;
         if(!Readable(e.preload,0x328) || At<std::size_t>(e.preload,0x320)>budget+1)continue;
@@ -1181,18 +1183,29 @@ void RayBuildings(Vec3 eye,gpufx::worldgeo::Mesh& out) {
         ExcludeMovingBuildingParts(object,standing);
         const geo::Placement transform{pos,buildingmotion::Orientation({0,yaw,0})};
         const auto original=[&](unsigned k,const buildingmotion::RigidMove* move) {
-            if(!surfaces || surfaces->names.empty())return false;
+            const auto& src=streamed.model ? streamed.shapes : surfaces;
+            if(!src || src->names.empty())return false;
             geo::PartFrame frame{};wchar_t name[128]{};
             if(!RayDescriptor(e.native[k],frame,name))return false;
-            const auto it=surfaces->names.find(name);
-            if(it==surfaces->names.end() ||
-               !geo::ExactPart(it->second,frame,found.model->parts[k],transform,move,eye,out,limit))return false;
+            const auto it=src->names.find(name);
+            if(it==src->names.end() ||
+               !geo::ExactPart(it->second,frame,geo::MeshEnvelope(*src,name,frame,found.model->parts[k]),
+                               transform,move,eye,out,limit))return false;
+            if(streamed.model)++dynamic;
             ++exact;return true;
         };
         geo::AppendBuilding(eye,transform,*found.model,e.built,e.present,standing,
             [object](unsigned k,buildingmotion::RigidMove& move){return BuildingPartPose(object,k,move);},out,limit,original);
     }
-    if(Cfg().debug && surfaces && !rayIndex.reported && out.size()>before) {
+    if(Cfg().debug && dynamic) {
+        static ULONGLONG last=0;
+        const auto now=GameMs();
+        if(!last || now<last || now-last>=5000) {
+            last=now;
+            Log("GPUFX DXR streamed candidates=%u verified_mdb=%u",candidates.count,dynamic);
+        }
+    }
+    if(Cfg().debug && (surfaces || dynamic) && !rayIndex.reported && out.size()>before) {
         Log("GPUFX DXR buildings: %u candidates, %zu parts checked, %u MDB matches, %zu triangles",
             candidates.count,geo::kParts-budget,exact,out.size()-before);
         rayIndex.reported=true;

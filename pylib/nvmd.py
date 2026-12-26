@@ -21,6 +21,17 @@ import struct
 
 HEADER = struct.Struct('<4s10I')
 GROUND = 1                     # third state slot, of everything made here: 1 a metre
+# The runtime key holds a section in its high ten bits and an index in
+# its remaining 22 bits. Leave the all-ones section for invalid keys.
+# Metadata itself uses u32 IDs, so structural validation alone misses this.
+MAX_SECTIONS = (1 << 10) - 1
+
+
+def check_sections(count: int) -> int:
+    count = operator.index(count)
+    if not 1 <= count <= MAX_SECTIONS:
+        raise ValueError(f'navigation requires 1..{MAX_SECTIONS} sections, got {count}')
+    return count
 
 
 @dataclass(frozen=True)
@@ -54,9 +65,7 @@ def read(data: bytes) -> Index:
 
 def sections(count: int) -> bytes:
     """`count` NavMesh/Graph sections (IDs 0..count-1) with ordinary static ground at face state 1."""
-    count = operator.index(count)
-    if count < 1 or 66 + count * 4 > 0x7fffffff:
-        raise ValueError('NVMD requires at least one section')
+    count = check_sections(count)
     return (HEADER.pack(b'DMVN', 0x130, 1, 0, 44, 1, 46, 2, 54, 66, count) +
             struct.pack('<h2I6H', -1, 0, 0, 0xffff, 0xffff, 0xffff, 0, 0, GROUND) +
             struct.pack(f'<{count}I', *range(count)))
@@ -74,10 +83,10 @@ def obstacles(count: int, heights: Mapping[int, float]) -> tuple[bytes, dict[int
     Record ordinals index the sparse links table. Group 0 and face state 1 are ordinary
     ground. A state index is a 32-bit word even though its two group IDs are 16-bit.
     """
-    count = operator.index(count)
+    count = check_sections(count)
     if not heights:
         return sections(count), {}
-    if count < 1 or len(heights) >= 0xffff:
+    if len(heights) >= 0xffff:
         raise ValueError('invalid NVMD section or obstacle count')
     records = sorted(map(operator.index, heights))
     last = records[-1]
@@ -106,8 +115,8 @@ def obstacles(count: int, heights: Mapping[int, float]) -> tuple[bytes, dict[int
 
 
 def _validate(index: Index, expected_sections: int | None) -> int:
-    count = len(index.section_ids)
-    if count < 1 or (expected_sections is not None and count != expected_sections):
+    count = check_sections(len(index.section_ids))
+    if expected_sections is not None and count != expected_sections:
         raise ValueError(f'unexpected NVMD section count: {count}')
     if index.section_ids != tuple(range(count)):
         raise ValueError('expected NVMD section IDs 0..N-1')

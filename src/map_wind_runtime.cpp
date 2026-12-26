@@ -94,7 +94,7 @@ Area active{};
 float moved[3]{};
 std::shared_ptr<const Snapshot> current;
 SourceBatch batch;
-unsigned submissions=0,submittedForces=0,joined=0;
+unsigned submissions=0,submittedForces=0,joined=0,restored=0,retained=0;
 double foreground=0,peak=0;
 unsigned calls=0;
 
@@ -125,7 +125,7 @@ void Renew() noexcept {
         std::atomic_store(&engine->published,std::shared_ptr<const Snapshot>{});
     }
     active={};current.reset();lastDispatch=lastReport=0;
-    batch.Clear();batch.skipped=0;submissions=submittedForces=joined=calls=0;foreground=peak=0;
+    batch.Clear();batch.skipped=0;submissions=submittedForces=joined=calls=restored=retained=0;foreground=peak=0;
     windground::Reset();tileSurvey.Reset();
 }
 Area Bounds() noexcept {
@@ -161,6 +161,9 @@ void Step(std::uint64_t now,const wind::Vec& wind,float rain,const float* first,
     auto fresh=std::atomic_load(&engine->published);
     if(fresh && fresh->mission==generation && (!current || current->grid->serial!=fresh->grid->serial)) {
         current=std::move(fresh);
+        // Transfers happen for one solve only. A periodic diagnostic that
+        // reports the last solve alone misses almost all block crossings.
+        restored+=current->stats.tileRestored;retained+=current->stats.tileRetained;
         ++joined;
     }
     if(lastDispatch && now-lastDispatch<kStepMs)return;
@@ -194,7 +197,7 @@ void Report(std::uint64_t now,const float* eye) noexcept {
         d.hot,d.maxHeat,d.divergenceBefore,d.divergenceAfter,joined,submissions,submittedForces,batch.skipped,engine->failures.load(),
         d.costMs,foreground/(std::max)(calls,1u),peak,d.intake,d.outflow);
     if(d.tileRegions)Log("WIND tiles regions=%u active=%u surveyed=%u asleep=%u restored=%u retained=%u work_ms=%.3f",
-        d.tileRegions,d.tileActive,d.tileSurveyed,d.tileAsleep,d.tileRestored,d.tileRetained,d.tileMs);
+        d.tileRegions,d.tileActive,d.tileSurveyed,d.tileAsleep,restored,retained,d.tileMs);
     if(!current->vents.empty()) {
         const auto& release=*std::max_element(current->vents.begin(),current->vents.end(),[](const Released& a,const Released& b) {
             return std::fabs(a.jet.speed)<std::fabs(b.jet.speed);
@@ -206,7 +209,7 @@ void Report(std::uint64_t now,const float* eye) noexcept {
             static_cast<unsigned long long>(release.building),release.part,j.center[0],j.center[1],j.center[2],j.normal[0],j.normal[2],
             2.f*j.halfWidth,2.f*j.halfHeight,j.speed,j.reach,dist);
     }
-    calls=joined=submissions=submittedForces=batch.skipped=0;foreground=peak=0.;
+    calls=joined=submissions=submittedForces=batch.skipped=restored=retained=0;foreground=peak=0.;
 }
 } // namespace
 

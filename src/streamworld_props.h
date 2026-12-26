@@ -7,6 +7,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 
 namespace buildingdata { struct Model; }
 namespace crew {
@@ -60,6 +61,13 @@ struct StreamPropBuilding {
 };
 // Any thread (the Preload ctor runs on a worker): the prop laid out under `record`, false none (or no structure).
 bool StreamPropBuildingOf(std::uint32_t record,StreamPropBuilding& out) noexcept;
+namespace gpufx::worldgeo {struct Shapes;}
+// Renderer/air only. Includes a single-slab building whose stock breakage
+// is not owned by the storey simulation. The returned mesh set is immutable.
+struct StreamPropView : StreamPropBuilding {
+    std::shared_ptr<const gpufx::worldgeo::Shapes> shapes;
+};
+bool StreamPropViewOf(std::uint32_t record,StreamPropView& out) noexcept;
 // Any thread: the record the prop is laid out under here (false: not laid out now).
 bool StreamPropRecordOf(std::uint64_t id,std::uint32_t& record) noexcept;
 // The prop's storey count from the table (0: no such prop, or no structure).

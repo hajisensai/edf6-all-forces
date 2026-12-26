@@ -12,8 +12,10 @@ import ctypes
 from dataclasses import dataclass, field
 import itertools
 import struct
+from typing import NamedTuple
 
 import numpy as np
+import nvmd
 
 # Every mesh is made of faces of few sides, on ground that costs what the search takes it to (nvmd.GROUND): a search looks at up
 # to 10000 faces, and each costs it about the square of its sides (docs/re/npc-navmesh-re.md section 8).
@@ -800,6 +802,136 @@ def split_borders(tiles: list[dict], cfg: BakeConfig) -> tuple[list[tuple[int, i
     return pairs, plane_tol, climb_tol
 
 
+class _SectionBase(NamedTuple):
+    section: int
+    face: int
+    edge: int
+    cluster: int
+
+
+def _layout(coords: list[tuple[int, int]], limit: int) -> list[tuple[int, int]]:
+    """Keep Recast's resolution and align groups to its actual tile lattice."""
+    if len(coords) <= limit:
+        return coords
+    x, z = zip(*coords)
+    x0, z0 = min(x), min(z)
+    width, depth = max(x) - x0 + 1, max(z) - z0 + 1
+    step_x = step_z = 1
+    while True:
+        if width * step_z >= depth * step_x:
+            step_x *= 2
+        else:
+            step_z *= 2
+        layout = [((a - x0) // step_x, (b - z0) // step_z) for a, b in coords]
+        if len(set(layout)) <= limit:
+            return layout
+
+
+def section_count(tiles: list[dict]) -> int:
+    """The same layout the paired HKT will use, before assigning face data."""
+    if len(tiles) <= nvmd.MAX_SECTIONS:
+        return len(tiles)
+    return len(set(_layout([(t['tx'], t['tz']) for t in tiles], nvmd.MAX_SECTIONS)))
+
+
+def compact_sections(tiled: TiledNavMesh, limit: int = nvmd.MAX_SECTIONS) -> TiledNavMesh:
+    """Coalesce neighbouring sections without rasterising or simplifying anything.
+
+    Face loops and cluster membership stay as baked. A portal that becomes
+    internal is a pair of reciprocal edges sharing *only* its matched endpoints.
+    Separate floors with coincident vertices must not become connected.
+    """
+    limit = nvmd.check_sections(limit)
+    sections = tiled.sections
+    if len(sections) <= limit:
+        return tiled
+    groups: dict[tuple[int, int], list[int]] = {}
+    for i, key in enumerate(_layout([(s.tx, s.tz) for s in sections], limit)):
+        groups.setdefault(key, []).append(i)
+    # Original section -> destination section, face, edge and cluster bases.
+    bases = {}
+    for k, members in enumerate(groups.values()):
+        nf = ne = nc = 0
+        for i in members:
+            bases[i] = _SectionBase(k, nf, ne, nc)
+            nf += sections[i].nfaces
+            ne += len(sections[i].edge_a)
+            nc += len(sections[i].centres)
+        if nf > 32768 or nc > 32768 or ne >= 1 << 22:
+            raise ValueError(f'packed navigation section {k} exceeds Havok face, edge or cluster capacity')
+
+    result = TiledNavMesh([])
+    portals: list[list[tuple[int, int]]] = [[] for _ in groups]
+    contacts: list[list[tuple[int, int]]] = [[] for _ in groups]
+    for (a, b), pairs in tiled.mesh_connections.items():
+        ka, fa, ea, _ = bases[a]
+        kb, fb, eb, _ = bases[b]
+        for f, e, g, h in pairs:
+            if ka == kb:
+                portals[ka].append((e + ea, h + eb))
+            elif ka < kb:
+                result.mesh_connections.setdefault((ka, kb), []).append((f + fa, e + ea, g + fb, h + eb))
+            else:
+                result.mesh_connections.setdefault((kb, ka), []).append((g + fb, h + eb, f + fa, e + ea))
+    for (a, b), pairs in tiled.graph_connections.items():
+        ka, _, _, ca = bases[a]
+        kb, _, _, cb = bases[b]
+        for left, right, cost in pairs:
+            u, v = left + ca, right + cb
+            if ka == kb:
+                contacts[ka].extend(((u, v), (v, u)))
+            elif ka < kb:
+                result.graph_connections.setdefault((ka, kb), []).append((u, v, cost))
+            else:
+                result.graph_connections.setdefault((kb, ka), []).append((v, u, cost))
+
+    for k, ((tx, tz), members) in enumerate(groups.items()):
+        group = [sections[i] for i in members]
+        offsets = [bases[i] for i in members]
+        vertices = np.concatenate([s.vertices for s in group])
+        vb = np.cumsum([0] + [len(s.vertices) for s in group[:-1]], dtype='<i4')
+        starts = np.concatenate([s.poly_starts + p.edge for s, p in zip(group, offsets)])
+        counts = np.concatenate([s.poly_nverts for s in group])
+        a = np.concatenate([s.edge_a + base for s, base in zip(group, vb)])
+        b = np.concatenate([s.edge_b + base for s, base in zip(group, vb)])
+        faces = np.concatenate([s.edge_face + p.face for s, p in zip(group, offsets)])
+        opp = np.concatenate([np.where(s.opposite >= 0, s.opposite + p.edge, -1) for s, p in zip(group, offsets)])
+        cluster = np.concatenate([s.cluster.astype('<i4') + p.cluster for s, p in zip(group, offsets)]).astype('<i2')
+        centres = np.concatenate([s.centres for s in group])
+        links = np.concatenate([s.links + p.cluster for s, p in zip(group, offsets)] +
+                               [np.asarray(contacts[k], dtype='<i4').reshape(-1, 2)])
+        if len(links):
+            links = links[np.lexsort((links[:, 1], links[:, 0]))]
+        data = None
+        if any(s.face_data is not None for s in group):
+            data = np.concatenate([s.face_data if s.face_data is not None else np.ones(s.nfaces, dtype='<i4')
+                                   for s in group])
+        if portals[k]:
+            parent = np.arange(len(vertices), dtype='<i4')
+
+            def root(i):
+                while parent[i] != i:
+                    i = parent[i]
+                return i
+
+            for left, right in portals[k]:
+                if opp[left] != -1 or opp[right] != -1:
+                    raise ValueError('navigation portal was already connected')
+                opp[left], opp[right] = right, left
+                for u, v in ((a[left], b[right]), (b[left], a[right])):
+                    if not np.array_equal(vertices[u], vertices[v]):
+                        raise ValueError('navigation portal endpoints differ after stitching')
+                    parent[root(v)] = root(u)
+            while not np.array_equal(parent, parent[parent]):
+                parent = parent[parent]
+            keep, remap = np.unique(parent, return_inverse=True)
+            vertices = vertices[keep]
+            a, b = remap[a].astype('<i4'), remap[b].astype('<i4')
+        result.sections.append(Section(tx, tz, vertices, starts, counts, a, b, faces, opp, cluster, centres, links,
+                                       vertices.min(axis=0), vertices.max(axis=0), data))
+    return result
+
+
 def assemble_tiles(tiles: list[dict], cfg: BakeConfig) -> TiledNavMesh:
     """The baker's tiles (_parse_nvbk: verts, polys, tx, tz, bmin, bmax) stitched across their shared borders into
     sections and their streamingSet connections."""
@@ -841,7 +973,8 @@ def assemble_tiles(tiles: list[dict], cfg: BakeConfig) -> TiledNavMesh:
                 gconns.append((ca, cb, dist))
             graph_connections[(a_sec, b_sec)] = gconns
 
-    return TiledNavMesh(sections=sections, mesh_connections=mesh_connections, graph_connections=graph_connections)
+    return compact_sections(TiledNavMesh(sections=sections, mesh_connections=mesh_connections,
+                                         graph_connections=graph_connections))
 
 
 def scene_triangles(scene) -> tuple[np.ndarray, np.ndarray]:
@@ -1089,8 +1222,7 @@ def hkt(template: bytes, mesh: Mesh | TiledNavMesh) -> bytes:
 
     tiled = _mesh_to_tiled(mesh) if isinstance(mesh, Mesh) else mesh
     n_sec = len(tiled.sections)
-    if n_sec < 1:
-        raise ValueError('cannot write an empty navigation mesh')
+    nvmd.check_sections(n_sec)
 
     tf = hkfile.read(template)
     variants = tf.root.value['namedVariants']
@@ -1220,7 +1352,7 @@ def verify(blob: bytes) -> int:
     variants = tf.root.value['namedVariants'].target
     if variants is None or variants.count < 3 or variants.count % 3 != 0:
         raise ValueError('navigation file must contain 3*N named variants (NavMesh/Graph/Mediator)')
-    n_sec = variants.count // 3
+    n_sec = nvmd.check_sections(variants.count // 3)
 
     sec_verts: list[np.ndarray] = []
     sec_edges: list[np.ndarray] = []

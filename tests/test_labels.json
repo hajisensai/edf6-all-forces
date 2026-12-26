@@ -4972,7 +4972,8 @@
     "plugin-air",
     "plugin-core",
     "plugin-hud",
-    "plugin-native"
+    "plugin-native",
+    "plugin-support"
    ],
    "scripts": []
   },
@@ -5395,7 +5396,8 @@
     "plugin-core",
     "plugin-native",
     "plugin-net",
-    "plugin-support"
+    "plugin-support",
+    "test-data"
    ],
    "scripts": []
   },
@@ -5700,6 +5702,14 @@
    "scripts": [
     "tests/havok_props_sim.py"
    ]
+  },
+  "hd_stream": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
   },
   "heap_probe": {
    "labels": [
@@ -8426,6 +8436,13 @@
     "tests/outfit41_palette_native_test.py"
    ]
   },
+  "outfit_motion": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "own_round_check": {
    "labels": [
     "plugin-core",
@@ -10919,6 +10936,44 @@
    ],
    "scripts": []
   },
+  "streamworld_fringe_analyze": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "guards",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/autopilot/_paths_autopilot.py",
+    "tests/autopilot/atmosphere_run.py",
+    "tests/autopilot/drive.py",
+    "tests/autopilot/streamworld_fringe_analyze.py",
+    "tests/autopilot/streamworld_fringe_run.py",
+    "tests/autopilot/streamworld_place.py",
+    "tests/streamworld_fringe_analyze_test.py",
+    "tools/terrain_check.py"
+   ]
+  },
   "streamworld_fringe_install": {
    "labels": [
     "autoturret-tools",
@@ -11131,18 +11186,27 @@
   },
   "streamworld_profiles": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
+    "guards",
     "installer",
     "misc",
     "native-codec",
+    "plugin-native",
+    "plugin-support",
     "pylib-model",
+    "sim",
     "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
-    "tests/test_streamworld_profiles.py"
+    "tests/test_streamworld_profiles.py",
+    "tools/terrain_check.py"
    ]
   },
   "streamworld_props": {

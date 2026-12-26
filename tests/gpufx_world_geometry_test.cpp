@@ -352,6 +352,55 @@ void Capture() {
     if(first && !first->names.empty())CHECK(first->names.begin()->second.faces.size()==1);
     raycache::Capture(&handle,bytes.data());raycache::Name(&handle,L"LATE.mdb");
     CHECK(!first->names.count(L"late"));
+    // A real place has no static city snapshot. Simulate its independent
+    // pack loads, the model's later name binding and the scene unloading.
+    const auto memoryBefore=StreamCapture::Total();
+    std::shared_ptr<const Shapes> pack;
+    StreamNames request;request.render=true;
+    CHECK(request.Want(L"Office.MDB"));
+    {
+        StreamCapture capture(&request);
+        int other=8;
+        raycache::Capture(&handle,bytes.data());
+        raycache::Capture(&other,bytes.data());
+        raycache::Name(&other,L"office_hk.mdb");
+        raycache::Name(&handle,L"OFFICE.mdb");
+        pack=capture.Finish();
+        CHECK(pack && pack->names.size()==1 && pack->physical.size()==1 && pack->names.count(L"office"));
+        CHECK(capture.ignored==1 && !capture.rejected && capture.Retained()>0);
+        CHECK(!first->names.count(L"office")); // independent of static capture
+    }
+    CHECK(StreamCapture::Total()>memoryBefore && !streamedLoad);
+    auto air=pack;
+    pack.reset();
+    CHECK(air->physical.at(L"office").front().indices.size()==3);
+    air.reset();CHECK(StreamCapture::Total()==memoryBefore);
+    {
+        request.render=false;
+        StreamCapture capture(&request);
+        raycache::Capture(&handle,bytes.data());
+        raycache::Drop(&handle);raycache::Name(&handle,L"office.mdb");
+        raycache::Capture(&handle,bytes.data());raycache::Name(&handle,L"office.mdb");
+        const auto physical=capture.Finish();
+        CHECK(physical && physical->physical.at(L"office").size()==1 && physical->names.empty());
+    }
+    {
+        StreamCapture capture(&request);
+        for(int i=0;i<2;++i) {
+            raycache::Capture(&handle,bytes.data());raycache::Name(&handle,L"Office.mdb");
+        }
+        const auto ambiguous=capture.Finish();
+        CHECK(ambiguous && ambiguous->physical.at(L"office").empty() && !ambiguous->names.count(L"office"));
+    }
+    {
+        StreamCapture capture(&request);
+        raycache::Capture(&handle,bytes.data());
+        put(20,std::uint32_t(kResourceVertices+1));
+        raycache::Capture(&handle,bytes.data());raycache::Name(&handle,L"office.mdb");
+        put(20,3);
+        CHECK(capture.Finish()->physical.empty()); // never interpret an incomplete surface as a hole
+    }
+    CHECK(StreamCapture::Total()==memoryBefore && !streamedLoad);
     raycache::Begin(39);
     raycache::Capture(&handle,bytes.data());
     raycache::Drop(&handle);raycache::Name(&handle,L"OLD.mdb");
