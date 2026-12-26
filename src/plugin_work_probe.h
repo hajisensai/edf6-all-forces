@@ -2,6 +2,7 @@
 // workers. Keep their total separate so parallel wall times cannot inflate the game's per-frame budget.
 #pragma once
 #include <Windows.h>
+#include <atomic>
 
 namespace crew::perfprobe::work {
 struct Cost {
@@ -40,6 +41,19 @@ inline Cost keyConfig{},gameWalks{},workerWalks{};
 // Only the frame anchor's thread records these. The two scopes are disjoint:
 // damage observers surround the native handler, numbers run inside it.
 inline Cost damageObservers{},damageNumbers{};
+// Spawn and damage hooks can run on workers. Count completed events, never attempts to fire.
+// The game thread drains each counter once per performance panel period.
+struct Combat {
+    std::atomic<unsigned> player{0},squad{0},support{0},enemy{0},enemyHits{0};
+    void Clear() noexcept {
+        player.store(0,std::memory_order_relaxed);
+        squad.store(0,std::memory_order_relaxed);
+        support.store(0,std::memory_order_relaxed);
+        enemy.store(0,std::memory_order_relaxed);
+        enemyHits.store(0,std::memory_order_relaxed);
+    }
+};
+inline Combat combat{};
 inline SRWLOCK workerLock=SRWLOCK_INIT;
 
 inline Cost TakeWorkerWalks() noexcept {

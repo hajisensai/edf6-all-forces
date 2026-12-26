@@ -5,6 +5,7 @@
 
 #include "config.h"
 #include "plugin_log.h"
+#include "plugin_work_probe.h"
 
 namespace crew::perfhud {
 
@@ -45,6 +46,15 @@ void Publish(ULONGLONG now) noexcept {
             static_cast<double>(p.scope[2])*tickMs,static_cast<double>(p.scope[3])*tickMs,
             static_cast<double>(p.scope[4])*tickMs,static_cast<double>(p.scope[5])*tickMs,
             static_cast<double>(p.scope[6])*tickMs);
+        if(Cfg().perfProbe) {
+            auto& events=perfprobe::work::combat;
+            Log("PERFCOMBAT frames=%u steps=%u ms=%.4f worst=%.4f enemies=%d team=%d friends=%d "
+                "rounds_player=%u rounds_squad=%u rounds_support=%u rounds_enemy=%u enemy_hits=%u",
+                p.frames,p.steps,static_cast<double>(p.frameSum)*tickMs,r.worstMs,r.enemies,r.team,r.friends,
+                events.player.exchange(0,std::memory_order_relaxed),events.squad.exchange(0,std::memory_order_relaxed),
+                events.support.exchange(0,std::memory_order_relaxed),events.enemy.exchange(0,std::memory_order_relaxed),
+                events.enemyHits.exchange(0,std::memory_order_relaxed));
+        }
     }
     AcquireSRWLockExclusive(&lock);
     shown=r;
