@@ -175,6 +175,12 @@ int main() {
         double v=0.0;
         for(int i=0;i<200;++i)v+=InflowDvRelative(10.0,v,soldier,0.2);
         Check(v<=10.0+1e-9 && v>5.0,"twenty seconds of it: drawn in at the wind's speed at most");
+        // Standing booted soldier holds ground against normal thermal inflow (5-25 m/s), only shoves under extreme gale.
+        const blast::Body stood=blast::SoldierBody(80.0f);
+        Check(InflowGroundedShove(10.0,stood)==0.0 && InflowGroundedShove(25.0,stood)==0.0,
+              "grounded soldier resists normal thermal surface inflow");
+        const double gale=InflowGroundedShove(50.0,stood);
+        Check(gale>0.0 && gale<=blast::kHumanShoveMaxSpeed,"extreme hurricane inflow shoves grounded soldier within bound");
     }
 
     // ---- a building part

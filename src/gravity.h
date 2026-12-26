@@ -62,6 +62,8 @@ void Frame() noexcept;          // once a frame (crew.cpp SharedFrameTick): the 
 bool TargetOf(const void* object,std::uint32_t body,Target* out) noexcept;
 // A live human soldier lying knocked down (its ragdoll on, +0x1180): its ragdoll, as its corpse's would be. False: not one.
 bool DownedTarget(const void* object,Target* out) noexcept;
+// A live HumanBase attached to a vehicle or grabbed by an enemy (+0x39C != 0): must not receive blast walk impulses.
+bool IsAttachedHuman(const void* object) noexcept;
 // The first thing along a->b gravity can move, `self` (and what it rides) never; `hit` the point the ray met it at (or its
 // own place for one found near the ray: an enemy's lock point within a few metres of it counts, the aim's help). False:
 // nothing there.
@@ -111,6 +113,9 @@ bool SetVelocity(const Target& t,const float* vel) noexcept;
 // SetVelocity now, or (a dying character, `settling`) once its corpse's ragdoll is on, within kSettleMs. False: gone.
 bool Launch(const Target& t,const float* vel) noexcept;
 bool AddVelocity(const Target& t,const float* dv) noexcept;
+// Single-frame grounded shove for a walk controller (walk+0x60 via 0x11B8D90): shifts velocity for this step without
+// detaching from the ground or latching +0xD0. False: not a live walk target.
+bool ShoveWalk(const Target& t,const float* vel) noexcept;
 bool Impulse(const Target& t,const float* impulse) noexcept;   // N s: dv = impulse / kg
 // One frame of carrying it to `goal` (moving at `goalVel`, may be null): gravity_logic.h HoldVelocity for its mass. False:
 // too heavy to move, or gone.

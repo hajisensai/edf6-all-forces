@@ -37,8 +37,8 @@ namespace {
 using ::gravmath::Family;
 constexpr std::size_t kHavokGlobal=0x20B2958;   // g; the world wrapper W = g+0x10, the hknp world *(g+0x68)
 constexpr unsigned kGetBody=0x11AD2E0,kBodyObject=0x108260,kMotionType=0x11B14A0,kMass=0x11B13D0,kGetVel=0x11B1300,
-                   kSetVel=0x11B18F0,kSetAngVel=0x11B1760,kGetPos=0x11B15B0,kClingLaunch=0x6DAA10,kWalkDetach=0x11B9880,kRagdollSetVel=0x6ECF20,
-                   kRagdollBody=0x6EA430;
+                   kSetVel=0x11B18F0,kSetAngVel=0x11B1760,kGetPos=0x11B15B0,kClingLaunch=0x6DAA10,kWalkDetach=0x11B9880,
+                   kWalkAddShove=0x11B8D90,kRagdollSetVel=0x6ECF20,kRagdollBody=0x6EA430;
 const unsigned char kGetBodySig[]={0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83,0xEC,0x20,0x48,0x8B,0xF9,0x8B,0xDA,0x48,0x8B,0x49,0x58,
                                    0x48,0x83,0xC1,0x20,0x48,0x8B,0x01,0xFF,0x50,0x68,0x85,0xC0,0x74};
 const unsigned char kBodyObjectSig[]={0x48,0x83,0xEC,0x28,0x48,0x8B,0x05,0xED,0xA6,0xFA,0x01,0x8B,0xD1,0x48,0x8D,0x48};
@@ -60,6 +60,7 @@ const unsigned char kGetPosSig[]={0x48,0x83,0xEC,0x28,0x48,0x8B,0x81,0x00,0x01,0
                                   0x58,0x48,0x8B,0x41,0x20,0x48,0x83,0xC1,0x20,0xFF,0x90,0x80,0x00,0x00,0x00,0x48,0x83,0xC0,0x30};
 const unsigned char kClingLaunchSig[]={0xC6,0x41,0x70,0x00,0x44,0x89,0x81,0xB8,0x00,0x00,0x00,0x0F,0x10,0x02,0x0F,0x11};
 const unsigned char kWalkDetachSig[]={0xC6,0x81,0x91,0x00,0x00,0x00,0x00,0xC6,0x81,0xD0,0x00,0x00,0x00,0x01,0xC3};
+const unsigned char kWalkAddShoveSig[]={0x48,0x83,0xEC,0x18,0x0F,0x10,0x49,0x60,0x0F,0x58,0x0A,0xF3,0x0F,0x10,0x41,0x6C};
 const unsigned char kRagdollSetVelSig[]={0x48,0x89,0x5C,0x24,0x10,0x48,0x89,0x6C,0x24,0x18,0x48,0x89,0x74,0x24,0x20,0x41,0x56,0x48,
                                          0x83,0xEC,0x20,0x4C,0x8B,0xF1,0x48,0x8B,0xEA,0x48,0x8B,0x89,0xC0,0x00};
 const unsigned char kRagdollBodySig[]={0x4C,0x8B,0x41,0x78,0x45,0x33,0xC9,0x48,0x8B,0x81,0x88,0x00,0x00,0x00,0x4C,0x8D};
@@ -83,8 +84,8 @@ struct Walker { unsigned vtable; std::size_t walk; };   // the other walk users,
 constexpr Walker kWalkers[]={{0x17B5370,0x1800},{0x17B6270,0x10F0},{0x17B8898,0xF90},{0x17AFEE0,0xFF0},{0x17A9650,0xAE0}};
 // Cling: mode +0x00 (set: its velocity skipped), body +0x10, landed +0x70, ballistic velocity +0x80, sphere radius +0xB0.
 constexpr std::size_t kClingMode=0x00,kClingBody=0x10,kClingCentre=0x20,kClingLanded=0x70,kClingVel=0x80,kClingRadius=0xB0;
-// Walk: body +0x08, the launched velocity +0x30, support +0x91 (2: standing).
-constexpr std::size_t kWalkBody=0x08,kWalkVel=0x30,kWalkSupport=0x91;
+// Walk: body +0x08, the launched velocity +0x30, single-frame shove +0x60, support +0x91 (2: standing), detach latch +0xD0.
+constexpr std::size_t kWalkBody=0x08,kWalkVel=0x30,kWalkSupport=0x91,kWalkDetached=0xD0;
 // Ragdoll: entries +0x78 (0xC0 each, the Body* at +0x50), count +0x88.
 constexpr std::size_t kRagEntries=0x78,kRagCount=0x88,kRagStride=0xC0,kRagEntryBody=0x50;
 constexpr std::size_t kBodyIdAt=0xF0;   // xgs::havok::Body: its hknp body id
@@ -94,8 +95,8 @@ constexpr int kDynamic=2;               // GetMotionType: 0 static, 1 keyframed,
 constexpr std::uint32_t kGrabLayer=0x0F;// layer 15's filter: ragdolls, vehicles, containers, debris (docs/re/gravity-re.md §4.1)
 constexpr std::uint32_t kNoBody=0xFFFFFFu;
 // A live HumanBase knocked down: its ragdoll drives it (+0x1180 byte; the blow handler 0x5717D0 adds its push to the
-// ragdoll 0x6E6110(obj+0xD90) while it is set, 0x57231D).
-constexpr std::size_t kHumanDowned=0x1180;
+// ragdoll 0x6E6110(obj+0xD90) while it is set, 0x57231D). +0x39C != 0: attached / aboard vehicle / grabbed.
+constexpr std::size_t kHumanDowned=0x1180,kHumanAttached=0x39C;
 // The characters' own setters of their place: the cling's 0x6DB060(ctrl, point), the walk's transform read and written (sidecar.cpp Warp).
 constexpr unsigned kClingPlace=0x6DB060,kWalkRead=0x11AF6F0,kWalkPlace=0x11B9870;
 const unsigned char kClingPlaceSig[]={0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83,0xEC,0x40,0x0F,0x28,0x05,0xBF,0xAA,0x08,0x01,0x48,0x8B,0xDA,0x48,0x8D,0x51,0x40};
@@ -380,6 +381,7 @@ bool Install() noexcept {
        Matches(kGetVel,kBodyLookup,sizeof(kBodyLookup)) && Matches(kGetVel+sizeof(kBodyLookup),kGetVelTail,sizeof(kGetVelTail)) &&
        Matches(kSetVel,kSetVelSig,sizeof(kSetVelSig)) && Matches(kGetPos,kGetPosSig,sizeof(kGetPosSig)) &&
        Matches(kClingLaunch,kClingLaunchSig,sizeof(kClingLaunchSig)) && Matches(kWalkDetach,kWalkDetachSig,sizeof(kWalkDetachSig)) &&
+       Matches(kWalkAddShove,kWalkAddShoveSig,sizeof(kWalkAddShoveSig)) &&
        Matches(kRagdollSetVel,kRagdollSetVelSig,sizeof(kRagdollSetVelSig)) && Matches(kRagdollBody,kRagdollBodySig,sizeof(kRagdollBodySig));
     Log("HOOK gravity: %s",ok ? "on (bodies, ragdolls, cling and walk controllers)" : "the physics code is not as expected: off");
     return ok;
@@ -442,6 +444,15 @@ bool DownedTarget(const void* object,Target* out) noexcept {
     } __except(EXCEPTION_EXECUTE_HANDLER){*out=Target{};return false;}
 }
 
+bool IsAttachedHuman(const void* object) noexcept {
+    if(!object)return false;
+    __try {
+        const auto* o=static_cast<const unsigned char*>(object);
+        if(!Readable(o,kHumanAttached+4) || !IsA(o,kTdHuman))return false;
+        return At<std::int32_t>(o,kHumanAttached)!=0;
+    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
+
 bool Live(const Target& t) noexcept {
     if(!t || !ok)return false;
     __try {
@@ -474,9 +485,24 @@ Liveness Update(Target& t) noexcept {
             std::memcpy(t.lastAt,at,12);t.lastAtMs=ms;
             return Liveness::live;
         }
+        if(t.kind==Kind::ragdoll && t.obj.obj) {
+            const auto* o=static_cast<const unsigned char*>(t.obj.obj);
+            if(!o[kDead] && Readable(o,kHumanDowned+1) && IsA(o,kTdHuman) && !o[kHumanDowned]) {
+                Target stood;
+                if(TargetOf(o,kNoBody,&stood)){t=stood;return Liveness::live;}
+            }
+            return Liveness::live;
+        }
         if(t.kind!=Kind::cling && t.kind!=Kind::walk)return Liveness::live;
         const auto* o=static_cast<const unsigned char*>(t.obj.obj);
-        if(!o[kDead]){t.settlingSince=0;return Liveness::live;}
+        if(!o[kDead]) {
+            t.settlingSince=0;
+            if(t.kind==Kind::walk && t.family==Family::human && Readable(o,kHumanDowned+1) && o[kHumanDowned]) {
+                Target downed;
+                if(DownedTarget(o,&downed)){t=downed;return Liveness::live;}
+            }
+            return Liveness::live;
+        }
         Target corpse;
         if(CorpseTarget(o,t.body,&corpse)){t=corpse;return Liveness::live;}
         // Dead, its ragdoll not on yet (its ground body already out of the world): kept a while, moved by nobody.
@@ -799,7 +825,12 @@ bool SetVelocity(const Target& t,const float* vel) noexcept {
         }
         case Kind::walk: {
             unsigned char* w=o+t.ctrl;
-            std::memcpy(w+kWalkVel,v,16);
+            alignas(16) float wv[4]={v[0],v[1],v[2],0.0f};
+            // WalkStep (0x11B9890) only clears +0xD0 when +0x34 < 0 strictly; a grounded horizontal push with vy == 0
+            // latches +0xD0 == 1 forever (frictionless skating). Nudge grounded non-lifting vy slightly negative so
+            // +0xD0 clears on the very next step.
+            if(w[kWalkSupport]==2 && wv[1]<=0.0f && wv[1]>-0.05f)wv[1]=-0.05f;
+            std::memcpy(w+kWalkVel,wv,16);
             reinterpret_cast<DetachFn>(image+kWalkDetach)(w);
             return true;
         }
@@ -823,10 +854,35 @@ bool Launch(const Target& t,const float* vel) noexcept {
 }
 
 bool AddVelocity(const Target& t,const float* dv) noexcept {
+    if(!dv || !std::isfinite(dv[0]+dv[1]+dv[2]) || !Live(t))return false;
+    if(t.kind==Kind::walk) {
+        // WalkStep adds +0x30 (external velocity) to +0x20 (walk/dash/flight velocity) every frame to produce the body
+        // velocity (+0x40). Adding onto the body velocity double-counts +0x20 into +0x30 on every tick. Read only +0x30.
+        float v[3]={0.0f,0.0f,0.0f};
+        __try {
+            const auto* const w=static_cast<const unsigned char*>(t.obj.obj)+t.ctrl;
+            if(w[kWalkSupport]!=2 || w[kWalkDetached]!=0) {
+                std::memcpy(v,w+kWalkVel,12);
+                if(!std::isfinite(v[0]+v[1]+v[2]))v[0]=v[1]=v[2]=0.0f;
+            }
+        } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+        for(int k=0;k<3;++k)v[k]+=dv[k];
+        return SetVelocity(t,v);
+    }
     float v[3];
-    if(!dv || !Velocity(t,v))return false;
+    if(!Velocity(t,v))return false;
     for(int k=0;k<3;++k)v[k]+=dv[k];
     return SetVelocity(t,v);
+}
+
+bool ShoveWalk(const Target& t,const float* vel) noexcept {
+    if(!vel || !std::isfinite(vel[0]+vel[1]+vel[2]) || t.kind!=Kind::walk || !Live(t))return false;
+    alignas(16) const float v[4]={vel[0],vel[1],vel[2],0.0f};
+    __try {
+        auto* const w=static_cast<unsigned char*>(const_cast<void*>(t.obj.obj))+t.ctrl;
+        reinterpret_cast<BodySetFn>(image+kWalkAddShove)(w,v);
+        return true;
+    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 
 bool Impulse(const Target& t,const float* impulse) noexcept {

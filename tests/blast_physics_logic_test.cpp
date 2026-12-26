@@ -163,18 +163,129 @@ int main() {
         Check(ant.area<3.15f*1.5f*1.5f && ant.area>1.0f,"the ant's silhouette");
         Check(MassBody(0.0f,false).kg==0.0f && PushDv(FreeField(5.0,10.0),Body{},0.0,1.0)==0.0,"no mass: no push");
     }
-    // The cap on one burst's push, by kind, of the stock throw's order (docs/re/explosion-re.md §2.3).
+    // The cap on blast push, by kind, and the redesigned human biomechanical translation model.
     {
-        Check(HumanBody(100.0f).push==PushClass::human && InsectBody(Shape::ant,1.5f).push==PushClass::insect &&
+        Check(HumanBody(100.0f).push==PushClass::human && SoldierBody(80.0f).push==PushClass::human &&
+              InsectBody(Shape::ant,1.5f).push==PushClass::insect &&
               MassBody(40000.0f,true).push==PushClass::vehicle && MassBody(80.0f,false).push==PushClass::body,"the kinds");
-        Check(Within(kMostDvHuman,8.0*std::log(30.0),0.01),"a man: 8 ln R at R 30 m (HumanBase slot 18)");
+        Check(Within(kMostDvHuman,13.5,1e-9),"a man: saturated whole-body translation ceiling 13.5 m/s");
         Check(Within(kMostDvInsect,2.0*15.0,1e-9),"an insect: 2 R at R 15 m (slot 47)");
-        Check(kMostDvVehicle<kMostDvHuman && kMostDvBody>=kMostDvHuman,"a hull least, a loose body as an insect");
+        Check(kMostDvVehicle<kMostDvHuman && kMostDvBody>kMostDvHuman,"vehicle < human < insect/body");
         Check(MostPushDv(PushClass::human)==kMostDvHuman && MostPushDv(PushClass::vehicle)==kMostDvVehicle,"by kind");
-        // A man 1 m from a 30 m blast is pushed at about 62 m/s, twice the cap; capped, every step together stays within it.
+        // Shocked density satisfies exact Rankine-Hugoniot identity q = 0.5 * rho * u^2 (within ISA constant rounding).
+        for(double p:{10.0e3,kP0,5.0*kP0,20.0*kP0}) {
+            const double u=WindSpeed(p);
+            Check(Within(0.5*ShockedDensity(p)*u*u,DynamicPressure(p),1e-4),"ShockedDensity matches DynamicPressure");
+        }
+        Check(ShockedDensity(-5.0e3)==kRho0,"ambient density in suction phase");
+
+        // SoldierBody: heavy armour/exoskeleton increases density far more than silhouette (Fencer much harder to push than Ranger).
+        const Body wd=SoldierBody(70.0f),ranger=SoldierBody(80.0f),fencer=SoldierBody(260.0f);
+        Check(wd.dragArea>0.0f && ranger.dragArea>0.0f && fencer.dragArea>0.0f,"soldiers use tumbling/boundary-layer drag area");
+        Check(EffectiveDragArea(ranger)<ranger.area && EffectiveDragArea(ranger)>0.4f,"tumbling drag area smaller than upright silhouette");
+        Check((fencer.area/fencer.kg)<0.5f*(ranger.area/ranger.kg),"Fencer area/mass less than half of Ranger's");
+        Check((wd.area/wd.kg)>(ranger.area/ranger.kg),"Wing Diver lighter per area than Ranger");
+
+        // Relative-velocity drag: never accelerates a body past peak wind speed, and shrinks when already moving with the wind.
+        {
+            const Wave w=FreeField(5.0,10.0);
+            const Body light=Body{0.05f,1.0f,1.2f,0.0f,PushClass::body,1.0f};
+            const double uPk=WindSpeed(w.ps);
+            const double dvLight=PushStepDv(w,light,0.0,w.ta,w.ta+w.td);
+            Check(dvLight>0.0 && dvLight<=uPk+1e-3,"relative-velocity drag never accelerates past wind speed");
+            const double dvRest=PushStepDv(w,ranger,0.0,w.ta,w.ta+w.td);
+            const double dvMoving=PushStepDv(w,ranger,30.0,w.ta,w.ta+w.td);
+            Check(dvRest>dvMoving && dvMoving>0.0,"already moving with the wind reduces drag impulse");
+            const double dvFaster=PushStepDv(w,light,uPk+50.0,w.ta,w.ta+w.td);
+            Check(dvFaster<0.0,"moving faster than the wind brakes the body in pure drag");
+            Check(PeakPushDv(w,fencer)<0.55*PeakPushDv(w,ranger),"Fencer takes far less impulse than Ranger");
+        }
+
+        // Launch direction shaping: ground-level blasts produce low-angle tumbling arcs, not 45-60 deg mortar launches.
+        {
+            const Vec3 steep=ShapeHumanLaunchDir(Vec3{0.6f,0.8f,0.0f});
+            Check(steep.y>=0.14f-1e-5f && steep.y<=0.30f+1e-5f && steep.x>0.9f,"steep ground blast flattened to low tumble angle");
+            const Vec3 flat=ShapeHumanLaunchDir(Vec3{1.0f,0.0f,0.0f});
+            Check(flat.y>=0.14f-1e-5f && flat.y<=0.30f+1e-5f,"horizontal ground blast gets modest lift off boots");
+            const Vec3 over=ShapeHumanLaunchDir(Vec3{0.6f,-0.8f,0.0f});
+            Check(over.y<=0.08f+1e-5f && over.y>=-0.25f-1e-5f,"overhead airburst pushes outward/downward, never skyward");
+        }
+
+        // 3-tier human biomechanical response: brace -> grounded horizontal shove -> soft-saturated low-angle knockdown.
+        {
+            const Vec3 dir{0.8f,0.6f,0.0f};
+            const HumanPushPlan t0=PlanHumanPush(1.0,dir,true,false,false);
+            Check(t0.tier==HumanTier::brace && !t0.requestKnockdown && t0.vel.x==0.0f && t0.slideVel.x==0.0f,"Tier 0: braced holds ground");
+
+            const HumanPushPlan t1=PlanHumanPush(3.2,dir,true,false,false);
+            Check(t1.tier==HumanTier::shove && !t1.requestKnockdown && t1.slideVel.y==0.0f &&
+                  t1.slideVel.x>0.5f && t1.slideVel.x<=static_cast<float>(kHumanShoveMaxSpeed)+1e-5f,
+                  "Tier 1 grounded: horizontal friction stagger, no knockdown");
+
+            const HumanPushPlan t1Air=PlanHumanPush(3.2,dir,false,false,false);
+            Check(t1Air.tier==HumanTier::shove && !t1Air.requestKnockdown && t1Air.vel.x>0.5f &&
+                  t1Air.vel.x<=static_cast<float>(kHumanAirNudgeMax)+1e-5f && std::fabs(t1Air.vel.y)<=2.0f+1e-5f,
+                  "Tier 1 airborne: bounded midair nudge");
+
+            const HumanPushPlan t2=PlanHumanPush(12.0,dir,true,false,false);
+            const double t2Spd=std::sqrt(t2.vel.x*t2.vel.x+t2.vel.y*t2.vel.y+t2.vel.z*t2.vel.z);
+            Check(t2.tier==HumanTier::knockdown && t2.requestKnockdown &&
+                  t2Spd>6.0 && t2Spd<=kMostDvHuman+1e-5 && t2.vel.y>0.5f && t2.vel.y<=static_cast<float>(kHumanMaxUpSpeed)+1e-5f,
+                  "Tier 2: requests native ragdoll knockdown with bounded low-angle speed");
+
+            // Even a massive R0=100m point-blank blast saturates cleanly (no orbital launches).
+            const Wave huge=FreeField(15.0,100.0);
+            const HumanPushPlan tHuge=PlanHumanPush(PeakPushDv(huge,ranger),Vec3{0.7f,0.7f,0.0f},true,false,false);
+            const double hSpd=std::sqrt(tHuge.vel.x*tHuge.vel.x+tHuge.vel.y*tHuge.vel.y+tHuge.vel.z*tHuge.vel.z);
+            Check(tHuge.tier==HumanTier::knockdown && hSpd<=kMostDvHuman+1e-4 && tHuge.vel.y<=static_cast<float>(kHumanMaxUpSpeed)+1e-4f,
+                  "R0=100m close blast saturates cleanly within human bounds");
+            // Ballistic air distance + ground tumble stays realistic (~10-13 m, never 50+ m).
+            const double vh=std::sqrt(tHuge.vel.x*tHuge.vel.x+tHuge.vel.z*tHuge.vel.z);
+            const double tAir=(tHuge.vel.y+std::sqrt(tHuge.vel.y*tHuge.vel.y+2.0*14.7*0.7))/14.7;
+            Check(vh*tAir<12.0,"max airborne horizontal carry stays under 12 m");
+
+            // Already downed ragdoll does not re-request knockdown and stays bounded.
+            const HumanPushPlan downed=PlanHumanPush(8.0,dir,false,true,false);
+            Check(downed.tier==HumanTier::knockdown && !downed.requestKnockdown && downed.vel.x>3.0f,"downed ragdoll pushed without re-request");
+        }
+
+        // Multi-blast target-velocity saturation: 10 overlapping blasts do not stack velocity.
+        {
+            Vec3 vel{0.0f,0.0f,0.0f};
+            const HumanPushPlan hit=PlanHumanPush(25.0,Vec3{0.8f,0.6f,0.0f},true,false,false);
+            for(int i=0;i<10;++i) {
+                const Vec3 dv=BoundHumanBlastDv(vel,hit.vel);
+                vel.x+=dv.x;vel.y+=dv.y;vel.z+=dv.z;
+            }
+            const double vh=std::sqrt(vel.x*vel.x+vel.z*vel.z);
+            Check(vh<=kMostDvHuman+1e-4 && vel.y<=static_cast<float>(kHumanMaxUpSpeed)+1e-4f,
+                  "10 overlapping blasts saturate within human speed ceiling");
+            // Opposite blast brakes/reverses naturally.
+            const Vec3 opp=BoundHumanBlastDv(vel,Vec3{-10.0f,2.0f,0.0f});
+            Check(opp.x<-5.0f,"opposite blast brakes outward motion");
+            // Pre-existing faster flight (e.g. 22 m/s Wing Diver) is not accelerated past 22 nor snapped down.
+            const Vec3 fast{22.0f,0.0f,0.0f};
+            const Vec3 nudge=BoundHumanBlastDv(fast,Vec3{3.0f,0.0f,0.0f},kHumanAirNudgeMax,2.0);
+            Check(std::fabs(nudge.x)<1e-4f,"faster pre-existing flight in same direction is untouched by weaker nudge");
+        }
+
+        // Grounded slide merge and friction decay: total slide distance stays <= ~1.13 m.
+        {
+            Vec3 slide{};
+            for(int i=0;i<5;++i)slide=MergeHumanSlide(slide,Vec3{4.0f,0.0f,0.0f});
+            Check(slide.x<=static_cast<float>(kHumanShoveMaxSpeed)+1e-4f,"overlapping shoves saturate within max slide speed");
+            double dist=0.0;
+            for(int step=0;step<60;++step) {
+                dist+=slide.x*(1.0/60.0);
+                slide=DecayHumanSlide(slide,1.0/60.0);
+            }
+            Check(slide.x==0.0f && dist>0.5 && dist<1.3,"grounded stagger slides ~0.9-1.1 m and stops cleanly");
+        }
+
+        // CapPushDv and BoundTargetPushDv still bound per-burst and multi-burst non-human pushes.
         const Wave w=FreeField(1.0,30.0);
         const Body man=HumanBody(100.0f);
-        Check(PushDv(w,man,0.0,1.0)>kMostDvHuman,"uncapped, a man at 1 m of a 30 m blast flies off");
+        Check(PushDv(w,man,0.0,1.0)>kMostDvHuman,"uncapped, a man at 1 m of a 30 m blast exceeds the cap");
         double given=0.0;
         float sum=0.0f;
         for(int i=0;i<200;++i) {
@@ -189,6 +300,13 @@ int main() {
         double g3=kMostDvHuman;
         const Vec3 none=CapPushDv(Vec3{3.0f,4.0f,0.0f},kMostDvHuman,&g3);
         Check(none.x==0.0f && none.y==0.0f,"the cap spent: nothing more");
+        // Non-human multi-burst velocity bound.
+        Vec3 antV{0.0f,0.0f,0.0f};
+        for(int i=0;i<5;++i) {
+            const Vec3 dv=BoundTargetPushDv(antV,Vec3{20.0f,0.0f,0.0f},kMostDvInsect);
+            antV.x+=dv.x;antV.y+=dv.y;antV.z+=dv.z;
+        }
+        Check(Within(antV.x,kMostDvInsect,1e-4),"5 overlapping blasts on an insect cap at kMostDvInsect");
     }
     std::printf("blast_physics_logic: %d checks passed\n",checks);
     return 0;

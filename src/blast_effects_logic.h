@@ -314,7 +314,7 @@ inline double InflowSpeed(const Thermal& s,double r) noexcept {
 // The velocity change the inflow gives a body over dt (m/s toward the centre): its drag 1/2 rho Cd A u^2 over its mass.
 inline double InflowDv(double u,const blast::Body& b,double dt) noexcept {
     if(!(b.kg>0.0f) || !(u>0.0) || !(dt>0.0))return 0.0;
-    return 0.5*blast::kRho0*b.cd*b.area*u*u*dt/b.kg;
+    return 0.5*blast::kRho0*b.cd*blast::EffectiveDragArea(b)*u*u*dt/b.kg;
 }
 // The same on a body already moving `toward` m/s toward the centre: the drag is on its speed through the air (u less
 // that), and never takes it past the wind itself (nor, in a step, past its kind's cap, blast_physics_logic.h
@@ -323,6 +323,18 @@ inline double InflowDvRelative(double u,double toward,const blast::Body& b,doubl
     const double rel=u-toward;
     if(!(rel>0.0) || !std::isfinite(rel))return 0.0;
     return (std::min)((std::min)(InflowDv(rel,b,dt),rel),blast::MostPushDv(b.push));
+}
+// Grounded standing soldier in a steady surface inflow wind `u` (m/s): boot-ground friction (mu = 0.65) holds the
+// soldier in place until wind drag exceeds mu m g (~30 m/s for an 80 kg soldier). Past that, returns a bounded
+// horizontal slide speed for grounded shove (walk+0x60), never detaching into frictionless flight.
+constexpr double kHumanInflowFriction=0.65;
+inline double InflowGroundedShove(double u,const blast::Body& b) noexcept {
+    if(!(b.kg>0.0f) || !(u>0.0) || !std::isfinite(u))return 0.0;
+    const double drag=0.5*blast::kRho0*b.cd*blast::EffectiveDragArea(b)*u*u;
+    const double brace=kHumanInflowFriction*b.kg*kG;
+    if(!(drag>brace))return 0.0;
+    const double excess=std::sqrt(2.0*(drag-brace)/(blast::kRho0*b.cd*blast::EffectiveDragArea(b)));
+    return (std::min)(0.25*excess,blast::kHumanShoveMaxSpeed);
 }
 
 // --------------------------------------------------------------------------------------------------- a building part

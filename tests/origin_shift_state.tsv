@@ -69,6 +69,8 @@ src/blast_fragments_logic.h	Motion	axis	vector	碎片散布的轴，只是方向
 src/blast_fragments_logic.h	Aim	dir	vector	一枚碎片的方向
 src/blast_physics_logic.h	Vec3	x,y,z	type	数学类型本身；存着位置的成员各自列行
 src/blast_physics_logic.h	PropagationSample	wind_dir	vector	到达时的风向，只是方向
+src/blast_physics_logic.h	HumanPushPlan	vel	vector	冲击波给人体的目标初速，不含坐标
+src/blast_physics_logic.h	HumanPushPlan	slideVel	vector	站立人体地面踉跄滑移速度，不含坐标
 src/blast_present.cpp	Burst	centre	moved	还在扩散的爆炸画面，blast_present.cpp 的钩子在 lock 内移（ground 高度一起）
 src/blast_present.cpp	-	lastEye	moved	上一 tick 的相机，blast_present.cpp 的钩子移
 src/blast_propagation.cpp	Receiver	p	local	追踪的一部分：由旧原点的地面算出，blast_propagation.cpp 的钩子整批丢弃（Reset），波在新位置重新请求
@@ -78,6 +80,7 @@ src/blast_propagation.cpp	GridSet	centre	local	追踪的一部分：搬移时随
 src/blast_propagation.cpp	Trace	centre,lifted	local	追踪本身：搬移时随 Reset 整批丢弃，blast_wave.cpp 的钩子同时放掉波手里的引用
 src/blast_propagation.cpp	-	listener	moved	声音听者（相机），blast_propagation.cpp 的钩子在 stateLock 内移
 src/blast_propagation_logic.h	LaterWaves	dir	vector	后续波的到达方向
+src/blast_propagation_logic.h	CombinedPush	dir	vector	合波初推方向，只是方向
 src/blast_propagation_logic.h	D3	x,y,z	type	数学类型本身；用它存的追踪数据搬移时随 Reset 丢弃
 src/blast_propagation_logic.h	SurfaceHit	point	local	追踪的一部分：搬移时随 Reset 整批丢弃
 src/blast_propagation_logic.h	SurfaceHit	normal	vector	面的法线
@@ -90,6 +93,7 @@ src/blast_propagation_logic.h	Grid	source	local	追踪的一部分：搬移时�
 src/blast_wave.cpp	Group	point	moved	在途冲击波已记下的命中点，blast_wave.cpp 的钩子经 blast_shift.h MoveWave 移
 src/blast_wave.cpp	Group	dir	vector	推的方向
 src/blast_wave.cpp	Group	pending	vector	等着给出的速度
+src/blast_wave.cpp	HumanSlide	vel	vector	站立人体地面摩擦滑移的当前速度，不含坐标（mover.lastAt 由钩子移）
 src/blast_wave.cpp	Wave	centre	moved	在途冲击波的爆心，blast_wave.cpp 的钩子经 blast_shift.h MoveWave 移
 src/blast_wave.cpp	Seen	centre,point	frame	钩子里读出的栈上副本，同一次调用用完
 src/blastsound.cpp	Burst	pos	moved	等着到达耳边的爆炸（queue、waiting），blastsound.cpp 的钩子移

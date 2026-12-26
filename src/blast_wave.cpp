@@ -158,16 +158,24 @@ struct Group {
     float range=0.0f;
     std::uint32_t body=0xFFFFFFu;
     bool sampled=false,settled=false,pushing=false,dropped=false;
+    bool isHuman=false,humanInitialDone=false;
+    std::uint8_t humanEchoDone=0;
     blast::Wave wave{};
     blast::Body shape{};
     blast::Vec3 dir{};
     blast::LaterWaves later{};   // the echoes parted from the first wave (blast_propagation.h)
+    blast::HumanPushPlan humanPlan{};
     gravity::Target mover{};
     double pushedTo=0.0;   // the push given up to this age (s)
     double dvGiven=0.0;    // m/s given so far (blast_physics_logic.h CapPushDv: at most MostPushDv for its kind)
     float pending[3]{};    // a dying target's push waiting for its ragdoll (gravity::Launch)
     blastfrag::Hit frag{}; // its armour and the pieces that reach it (blast_fragments.h), sampled with the wave
     double fragDealt=0.0;  // the pieces' damage settled ahead of the shock (against the burst's whole cap: TotalWithin)
+};
+// Active grounded stagger/shove slide on a standing human (applied via walk+0x60 without detaching, decayed by friction).
+struct HumanSlide {
+    gravity::Target mover;
+    blast::Vec3 vel{};
 };
 struct Wave {
     void* stockQueue=nullptr;   // the invocation it came from (open while that one runs)
@@ -187,6 +195,8 @@ struct Wave {
 
 SRWLOCK lock=SRWLOCK_INIT;
 std::vector<std::unique_ptr<Wave>> waves;   // under lock
+std::vector<HumanSlide> humanSlides;        // game thread only
+ULONGLONG lastSlideMs=0;                    // game thread only
 // Its trace is of the old places (blast_propagation.cpp drops them all): begun again at the new ones by the next tick, for the
 // targets it had not answered yet.
 OriginShiftHook originShift([](const float* off) noexcept {
@@ -196,6 +206,7 @@ OriginShiftHook originShift([](const float* off) noexcept {
         blastprop::Drop(w->trace);
         w->trace.reset();
     }
+    for(auto& s:humanSlides)AddOffset(s.mover.lastAt,off);
     ReleaseSRWLockExclusive(&lock);
 });
 std::uint32_t generation=1;                 // under lock: the tick's count
@@ -364,12 +375,28 @@ bool Chain(unsigned rva,unsigned stock,void* hook,void** next) noexcept {
 
 // ---- the tick ----------------------------------------------------------------------------------------------------
 
+bool IsHumanObject(const void* o) noexcept {
+    if(!o)return false;
+    __try { return gravity::IsA(o,0x2016A98); } __except(EXCEPTION_EXECUTE_HANDLER){return false;}   // HumanBase
+}
+bool IsDeadObject(const void* o) noexcept {
+    if(!o)return false;
+    __try {
+        const auto* p=static_cast<const unsigned char*>(o);
+        return Readable(p,kDead+1) && p[kDead]!=0;
+    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
+
 blast::Body ShapeFor(const gravity::Target& t) noexcept {
     using gravity::Kind;
     const auto* o=static_cast<const unsigned char*>(t.obj.obj);
     if(t.kind==Kind::cling && o) {
         blast::Shape s=blast::Shape::insect;
-        if(t.family==::gravmath::Family::berserker)return blast::HumanBody(t.kg);
+        if(t.family==::gravmath::Family::berserker) {
+            blast::Body b=blast::HumanBody(t.kg);
+            b.push=blast::PushClass::insect;
+            return b;
+        }
         __try {
             if(gravity::IsA(o,0x2039D60))s=blast::Shape::ant;              // GiantAnt
             else if(gravity::IsA(o,0x203AED8) || gravity::IsA(o,0x2040380))s=blast::Shape::spider;   // GiantSpider, Nephila
@@ -377,13 +404,49 @@ blast::Body ShapeFor(const gravity::Target& t) noexcept {
         } __except(EXCEPTION_EXECUTE_HANDLER){}
         return blast::InsectBody(s,t.radius);
     }
-    if(t.kind==Kind::walk)return blast::HumanBody(t.kg);
-    __try {   // a downed soldier's ragdoll: still a man to the wind
-        if(o && gravity::IsA(o,0x2016A98))return blast::HumanBody(t.kg);   // HumanBase
-    } __except(EXCEPTION_EXECUTE_HANDLER){}
+    if(IsHumanObject(o))return blast::SoldierBody(t.kg);
+    if(t.kind==Kind::walk) {
+        blast::Body b=blast::HumanBody(t.kg);   // alien humanoid / monster / walker
+        b.push=blast::PushClass::body;
+        return b;
+    }
     bool vehicle=false;
     __try { vehicle=o && gravity::IsA(o,0x2006480); } __except(EXCEPTION_EXECUTE_HANDLER){}   // VehicleBase
     return blast::MassBody(t.kg,vehicle);
+}
+
+void AddHumanSlide(const gravity::Target& mover,blast::Vec3 incoming) noexcept {
+    const float mag2=incoming.x*incoming.x+incoming.z*incoming.z;
+    if(!(mag2>1e-6f) || !std::isfinite(mag2))return;
+    for(HumanSlide& s:humanSlides) {
+        if(s.mover.obj.obj==mover.obj.obj && s.mover.obj.ctrl==mover.obj.ctrl) {
+            s.mover=mover;
+            s.vel=blast::MergeHumanSlide(s.vel,incoming);
+            return;
+        }
+    }
+    if(humanSlides.size()>=64)humanSlides.erase(humanSlides.begin());
+    humanSlides.push_back(HumanSlide{mover,blast::MergeHumanSlide(blast::Vec3{},incoming)});
+}
+
+void StepHumanSlides(double dt) noexcept {
+    if(humanSlides.empty())return;
+    for(std::size_t i=0;i<humanSlides.size();) {
+        HumanSlide& s=humanSlides[i];
+        if(gravity::Update(s.mover)!=gravity::Liveness::live || s.mover.kind!=gravity::Kind::walk ||
+           gravity::IsAttachedHuman(s.mover.obj.obj) || !gravity::Landed(s.mover)) {
+            humanSlides.erase(humanSlides.begin()+static_cast<std::ptrdiff_t>(i));
+            continue;
+        }
+        const float v[3]={s.vel.x,0.0f,s.vel.z};
+        gravity::ShoveWalk(s.mover,v);
+        s.vel=blast::DecayHumanSlide(s.vel,dt);
+        if(!(s.vel.x*s.vel.x+s.vel.z*s.vel.z>1e-6f)) {
+            humanSlides.erase(humanSlides.begin()+static_cast<std::ptrdiff_t>(i));
+            continue;
+        }
+        ++i;
+    }
 }
 
 // Whether the push is this machine's: the stock knock-back's rule (docs/re/explosion-re.md §4).
@@ -433,22 +496,91 @@ void FlushAll() noexcept {
     Queue(due);
 }
 
+void ApplyHumanPush(Group& g,const blast::HumanPushPlan& plan) noexcept {
+    if(plan.tier==blast::HumanTier::brace)return;
+    const gravity::Liveness l=gravity::Update(g.mover);
+    if(l==gravity::Liveness::gone || gravity::IsAttachedHuman(g.mover.obj.obj)){g.pushing=false;return;}
+    if(l==gravity::Liveness::settling) {
+        const blast::Vec3 want=plan.tier==blast::HumanTier::knockdown ? plan.vel : plan.slideVel;
+        const float v[3]={want.x,want.y,want.z};
+        if(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]>1e-6f)gravity::Launch(g.mover,v);
+        return;
+    }
+    if(g.mover.kind==gravity::Kind::ragdoll) {
+        // Knocked down, already downed, or killed corpse: apply bounded low-angle ragdoll velocity without stacking.
+        float nowV[3]={0.0f,0.0f,0.0f};
+        gravity::Velocity(g.mover,nowV);
+        const blast::Vec3 vNow{nowV[0],nowV[1],nowV[2]};
+        const blast::Vec3 want=plan.tier==blast::HumanTier::knockdown ? plan.vel : plan.slideVel;
+        const blast::Vec3 dv=blast::BoundHumanBlastDv(vNow,want,blast::kMostDvHuman,blast::kHumanMaxUpSpeed);
+        const float add[3]={dv.x,dv.y,dv.z};
+        if(add[0]*add[0]+add[1]*add[1]+add[2]*add[2]>1e-6f)gravity::AddVelocity(g.mover,add);
+        return;
+    }
+    if(g.mover.kind==gravity::Kind::walk) {
+        if(gravity::Landed(g.mover)) {
+            // Standing grounded stagger (Tier 1, or Tier 2 when game refused knockdown due to immunity/FF):
+            // grounded friction slide via walk+0x60 without detaching into ballistic flight.
+            AddHumanSlide(g.mover,plan.slideVel);
+            return;
+        }
+        // Already airborne (e.g. flying Wing Diver / jumping Ranger) and not knocked down: bounded midair nudge.
+        float nowV[3]={0.0f,0.0f,0.0f};
+        gravity::Velocity(g.mover,nowV);
+        const blast::Vec3 vNow{nowV[0],nowV[1],nowV[2]};
+        const double maxH=plan.tier==blast::HumanTier::knockdown ? blast::kHumanRefusedAirMax : blast::kHumanAirNudgeMax;
+        const double maxUp=plan.tier==blast::HumanTier::knockdown ? 2.5 : 2.0;
+        const blast::Vec3 dv=blast::BoundHumanBlastDv(vNow,plan.vel,maxH,maxUp);
+        const float add[3]={dv.x,dv.y,dv.z};
+        if(add[0]*add[0]+add[1]*add[1]+add[2]*add[2]>1e-6f)gravity::AddVelocity(g.mover,add);
+    }
+}
+
 void Push(Group& g,double age) noexcept {
+    if(g.isHuman) {
+        if(!g.humanInitialDone) {
+            g.humanInitialDone=true;
+            ApplyHumanPush(g,g.humanPlan);
+        }
+        bool anyLeft=false;
+        for(int i=0;i<g.later.n;++i) {
+            const std::uint8_t bit=static_cast<std::uint8_t>(1u<<i);
+            if((g.humanEchoDone&bit)!=0)continue;
+            if(age<g.later.w[i].ta){anyLeft=true;continue;}
+            g.humanEchoDone|=bit;
+            const gravity::Liveness l=gravity::Update(g.mover);
+            if(l==gravity::Liveness::gone || gravity::IsAttachedHuman(g.mover.obj.obj)){g.pushing=false;return;}
+            const void* obj=g.mover.obj.obj;
+            const bool dead=IsDeadObject(obj);
+            const bool downed=!dead && g.mover.kind==gravity::Kind::ragdoll;
+            const bool grounded=g.mover.kind==gravity::Kind::walk && gravity::Landed(g.mover);
+            const double dvPeak=blast::PeakPushDv(g.later.w[i],g.shape);
+            const blast::HumanPushPlan echoPlan=blast::PlanHumanPush(dvPeak,g.later.dir[i],grounded,downed,dead);
+            ApplyHumanPush(g,echoPlan);
+        }
+        if(!anyLeft)g.pushing=false;
+        return;
+    }
     const double tail=blast::TrainTail(g.wave,g.later);   // every wave that reaches it, each along its own wind
     const double from=g.pushedTo,to=(std::min)(age,tail);
     if(!(to>from)){if(age>=tail)g.pushing=false;return;}
     g.pushedTo=to;
-    const blast::Vec3 raw=blast::TrainPushDv(g.wave,g.dir,g.later,g.shape,from,to);
+    const gravity::Liveness l=gravity::Update(g.mover);
+    if(l==gravity::Liveness::gone){g.pushing=false;return;}
+    float nowV[3]={0.0f,0.0f,0.0f};
+    if(l==gravity::Liveness::live)gravity::Velocity(g.mover,nowV);
+    const blast::Vec3 vNow{nowV[0],nowV[1],nowV[2]};
+    const blast::Vec3 raw=blast::TrainPushStepDv(g.wave,g.dir,g.later,g.shape,vNow,from,to);
     if(age>=tail)g.pushing=false;
     const float rawSpeed=std::sqrt(raw.x*raw.x+raw.y*raw.y+raw.z*raw.z);
     if(!(rawSpeed>1e-4f) || !std::isfinite(rawSpeed))return;
-    // The burst's whole push on it within its kind's cap (the stock throw's order: blast_physics_logic.h MostPushDv).
-    const blast::Vec3 dv=blast::CapPushDv(raw,blast::MostPushDv(g.shape.push),&g.dvGiven);
+    // Cap both per-burst total and target-side velocity across overlapping salvos.
+    const double cap=blast::MostPushDv(g.shape.push);
+    const blast::Vec3 dvBurst=blast::CapPushDv(raw,cap,&g.dvGiven);
+    const blast::Vec3 dv=blast::BoundTargetPushDv(vNow,dvBurst,cap);
     const float v[3]={dv.x,dv.y,dv.z};
     const float speed=std::sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]);
-    if(!(speed>1e-4f)){g.pushing=false;return;}   // the cap reached: nothing more from this burst
-    const gravity::Liveness l=gravity::Update(g.mover);
-    if(l==gravity::Liveness::gone){g.pushing=false;return;}
+    if(!(speed>1e-4f))return;
     if(l==gravity::Liveness::live) {
         if(g.pending[0]!=0.0f || g.pending[1]!=0.0f || g.pending[2]!=0.0f) {
             for(int k=0;k<3;++k)g.pending[k]+=v[k];
@@ -506,15 +638,18 @@ void BlastWaveTick() noexcept {
     AcquireSRWLockExclusive(&lock);
     ++generation;
     for(auto& w:waves)if(w->open && w->gen!=generation)w->open=false;   // its close never came: closed now, untested
-    const bool any=!waves.empty();
+    const bool any=!waves.empty() || !humanSlides.empty();
     ReleaseSRWLockExclusive(&lock);
     float ear[3];
     if(on && ListenerAt(ear))SetBlastListener(ear);   // every trace begun takes the listener as a point (the sound, the shake)
     blastprop::Step();   // the traces' casts (game thread), within the frame's share
     if(!any)return;
-    if(!on){FlushAll();return;}
+    if(!on){humanSlides.clear();lastSlideMs=0;FlushAll();return;}
 
     const ULONGLONG now=GameMs();
+    const double slideDt=lastSlideMs && now>lastSlideMs ? (std::min)(static_cast<double>(now-lastSlideMs)*0.001,0.05) : kFirstAge;
+    lastSlideMs=now;
+    StepHumanSlides(slideDt);
     std::vector<Due> due;
     AcquireSRWLockExclusive(&lock);
     // Too many travelling: the oldest closed ones settle now, stock (an open one is a pass still running: never taken).
@@ -593,11 +728,25 @@ void BlastWaveTick() noexcept {
             if(!objref::ExistsHeld(g.target)){g.gdis.clear();continue;}
             // What moves it: a downed soldier's ragdoll, else what gravity makes of it (a body the physics moves).
             const void* obj=g.target.ObjPtr();
+            const bool attached=gravity::IsAttachedHuman(obj);
             gravity::Target t;
-            const bool movable=gravity::DownedTarget(obj,&t) || gravity::TargetOf(obj,g.body,&t);
+            const bool movable=!attached && (gravity::DownedTarget(obj,&t) || gravity::TargetOf(obj,g.body,&t));
+            const bool human=movable && IsHumanObject(obj);
             const unsigned char* first=g.gdis.empty() ? nullptr : g.gdis.front().p;
             if(movable && first && PushesHere(g,t,first)) {
-                g.mover=t;g.shape=ShapeFor(t);g.pushing=g.shape.kg>0.0f;g.pushedTo=0.0;
+                g.mover=t;g.shape=ShapeFor(t);g.isHuman=human;g.pushedTo=0.0;
+                if(human) {
+                    const bool dead=IsDeadObject(obj);
+                    const bool downed=!dead && t.kind==gravity::Kind::ragdoll;
+                    const bool grounded=t.kind==gravity::Kind::walk && gravity::Landed(t);
+                    const blast::CombinedPush init=blast::TrainInitialHumanPush(g.wave,g.dir,g.later,g.shape);
+                    g.humanEchoDone=init.mergedMask;
+                    g.humanPlan=blast::PlanHumanPush(init.dvPeak,init.dir,grounded,downed,dead);
+                    const std::uint8_t allEchoes=g.later.n>0 ? static_cast<std::uint8_t>((1u<<g.later.n)-1u) : 0u;
+                    g.pushing=g.humanPlan.tier!=blast::HumanTier::brace || g.humanEchoDone!=allEchoes;
+                } else {
+                    g.pushing=g.shape.kg>0.0f;
+                }
             }
             bool spallQueued=false;
             for(auto& c:g.gdis) {
@@ -646,8 +795,9 @@ void BlastWaveTick() noexcept {
                        d.fragments<=0.0 && total>0.0)AmmoNoteNoPenHit(obj);
                 }
                 Put<float>(c.p,kGdiDamage,static_cast<float>(total));
-                if(movable) {   // the model pushes it: the stock knock-back off (a building keeps its GDI)
-                    Put<float>(c.p,kGdiRadius,0.0f);
+                if(movable) {   // the model pushes it: stock knock-back off (except native zero-speed knockdown trigger for severe human blasts)
+                    const float gdiRad=(human && g.humanPlan.requestKnockdown) ? blast::kHumanKnockdownGdiRadius : 0.0f;
+                    Put<float>(c.p,kGdiRadius,gdiRad);
                     Put<float>(c.p,kGdiImpulse,0.0f);Put<float>(c.p,kGdiImpulse+4,0.0f);Put<float>(c.p,kGdiImpulse+8,0.0f);
                 }
             }
@@ -689,6 +839,8 @@ void ResetBlastWave() noexcept {
     AcquireSRWLockExclusive(&lock);
     ++generation;    // any thread's open entry is stale now: never followed to a wave freed here
     waves.clear();   // every target's weak count and every GDI copy released
+    humanSlides.clear();
+    lastSlideMs=0;
     ReleaseSRWLockExclusive(&lock);
     openHere.clear();
     blastprop::Reset();
