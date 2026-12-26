@@ -59,6 +59,17 @@ class PackTest(unittest.TestCase):
             self.assertEqual(get.call_args.args[0], '/api/ci/release-models/'+'f'*64+'.zip')
             self.assertEqual(pack.call_args.args[0], get.call_args.args[1])
 
+    def test_published_input(self):
+        # Exercise the real pin on PRs, before a release gets access to private inputs.
+        path = Path(__file__).resolve().parents[1] / 'data/landship-release-input.txt'
+        pin = path.read_text(encoding='ascii').strip()
+        with patch('hydrate_release_models.fetch') as get, patch.object(vp, 'package') as pack:
+            vp.ci(pin, self.path)
+        size, digest = pin.split(':')
+        get.assert_called_once_with(f'/api/ci/release-models/{digest}.zip',
+                                    get.call_args.args[1], int(size), digest, private=True)
+        pack.assert_called_once_with(get.call_args.args[1], self.path)
+
 
 if __name__ == '__main__':
     unittest.main()
