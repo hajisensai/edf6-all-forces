@@ -1195,6 +1195,29 @@ def wave_ready() -> None:
 def combat_capture() -> None:
     from pathlib import Path
     import combat_bench as cb
+    import combat_remote as remote
+    import hashlib
+    payload = {name: name.encode() for name in remote.BINARIES}
+    hashes = remote.binary_hashes('\n'.join(f'{hashlib.sha256(b).hexdigest()}  build/{name}' for name, b in payload.items()))
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        def fetch(paths, tmp):
+            for name in paths:
+                (Path(tmp)/Path(name).name).write_bytes(payload[name])
+        check(remote.publish(root, hashes, fetch) == list(payload)
+              and not remote.publish(root, hashes, None), 'PVE verifies all binaries before reuse, no duplicate transfer')
+        first, second = remote.BINARIES[:2]
+        (root/first).write_bytes(b'local')
+        (root/second).write_bytes(b'local')
+        payload[second] = b'bad'
+        try:
+            remote.publish(root, hashes, fetch)
+        except RuntimeError:
+            check((root/first).read_bytes() == b'local', 'a partial transfer publishes no mixed DLLs')
+        else:
+            check(False, 'PVE refused a corrupt cached build')
+        payload[second] = second.encode()
+        check(remote.publish(root, hashes, fetch) == [first, second], 'PVE repairs only changed local files')
     text = 'STREAMWORLD live on AF_STREAM_RANGE: laid\nVEH v=001 403_Tank team=2 seats=[ooo] pos=(18,1,-7)'
     check(not cb.ground_fault(text) and cb.ground_fault(text.replace(',1,', ',-598,'))
           and cb.ground_fault('') and cb.ground_fault(text + '\nSTREAMWORLD refused'),
