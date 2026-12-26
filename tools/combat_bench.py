@@ -194,7 +194,7 @@ def collect(game, out, seconds, crew, *, quick=False, scale=1, stacks=0, headroo
         settings += (f'FrameRateCap={cap if cap is not None else 200}',)
     if flip:
         settings += ('FrameRateFlip=1',)
-    data = dict(scenario='combat', groups={g[0]: g[1]*scale for g in GROUPS}, requested_s=seconds,
+    data = dict(scenario='combat', checks=2, groups={g[0]: g[1]*scale for g in GROUPS}, requested_s=seconds,
                 ini=settings, quick=quick, headroom=headroom, lean=lean, sha256=targets['Plugins/EDF6VehicleCrew.dll'], files=targets,
                 started=started, drive_rc=-1, soldier=soldier, engine_sha256=digest(Path(game) / 'EDF.dll'),
                 normal_priority=normal_priority, flip=flip)
@@ -259,6 +259,8 @@ def collect(game, out, seconds, crew, *, quick=False, scale=1, stacks=0, headroo
 STAMP = re.compile(r'^\[(\d+):(\d+):([\d.]+)\] (.*)$')
 VIEW = re.compile(r'GPUFX view=.*?rt (\d+)x(\d+).*?drawn=(\d+).*?cpu=([\d.]+) ms gpu=(-?[\d.]+) ms')
 LAYERS = re.compile(r'GPUFX +layers on: shots (\d+) blasts (\d+) -> particles (\d+), queue full (\d+)')
+PARTICLE = re.compile(r'PERF PARTICLE (\d+) frames: (\d+) updates \([\d.]+/frame, peak (\d+)/step\), '
+                      r'(\d+) ran, (\d+) skipped \([\d.]+%\), (\d+) emitters capped')
 UPLOAD = re.compile(r'GPUFX +upload: instances=(\d+) capacity=(\d+)')
 UPDATE = re.compile(r'PERF SLOT5 update=\S+ rva=([\dA-Fa-f]+) samples=(\d+) sampled_ms=([\d.]+)')
 LIMIT = re.compile(r'PERF LIMIT step=(\d) late=(\d) n=(\d+) crossed=(\d+)/(\d+)/(\d+) '
@@ -275,6 +277,7 @@ def activity(lines, start_tod, duration):
     import perf_report
     periods, views, layers, slow, uploads = [], [], [], [], []
     updates, limits = {}, {}
+    native_fx = dict(frames=0, total=0, peak=0, ran=0, skipped=0, capped=0)
     previous_budget = None
     full_period = False
     last = None
@@ -308,6 +311,9 @@ def activity(lines, start_tod, duration):
         elif (m := perf_report.SLOW.match(body)) and m[5] and float(m[3]) <= end * 1000:
             slow.append(dict(end_s=round(end, 3), ms=float(m[3]), steps=int(m[4]), app_ms=float(m[5]),
                              draw_ms=float(m[6]), simulation_ms=float(m[7]), fence_ms=float(m[8]), tail_ms=float(m[9])))
+        elif full_period and (m := PARTICLE.match(body)):
+            for key, value in zip(native_fx, map(int, m.groups())):
+                native_fx[key] = max(value, native_fx[key]) if key == 'peak' else native_fx[key] + value
         elif full_period and (m := LIMIT.match(body)):
             step, late, count, game, wait, tail = map(int, m.groups()[:6])
             key = ('step' if step else 'draw') + ('_late' if late else '_on_time')
@@ -344,7 +350,7 @@ def activity(lines, start_tod, duration):
             if name in item:
                 item[name] = round(item[name] / item[samples], 4) if item[samples] else None
     changes = [sum(max(0, b[k] - a[k]) for a, b in zip(layers, layers[1:])) for k in range(4)]
-    return dict(periods=periods, views=views, slow=slow, uploads=uploads, limits=limits,
+    return dict(periods=periods, views=views, slow=slow, uploads=uploads, limits=limits, native_fx=native_fx,
                 updates=sorted(updates.values(), key=lambda u: -u['sampled_ms']),
                 layers=dict(zip(('shots', 'blasts', 'particles', 'overflow'), changes)),
                 events={key: sum(p[key] for p in periods) for key in FIELDS},
@@ -401,6 +407,18 @@ def load_profile(periods, cores):
     return bins
 
 
+def render_setup(text):
+    """Measure the presentation surface separately from the single-sample effects target."""
+    mode = re.findall(r'FRAMERATE display (\d+) Hz, cap (-?\d+)', text)
+    samples = re.findall(r'PERF RENDER swap chain .*?windowed \d+, samples (\d+)', text)
+    resolve = re.findall(r'FLIP resolved \d+x\d+ MSAA (\d+) to presentation buffer', text)
+    scene = re.findall(r'SCENEPOOL installed: (\d+) worker threads', text)
+    havok = re.findall(r'HAVOKMT (?:worker threads \d+ -> (\d+)|(\d+) worker threads process)', text)
+    return dict(display_hz=int(mode[-1][0]) if mode else None, cap=int(mode[-1][1]) if mode else None,
+                swap_samples=int(samples[-1]) if samples else None, resolve_samples=int(resolve[-1]) if resolve else None,
+                scene_workers=int(scene[-1]) if scene else None, havok_workers=int(''.join(havok[-1])) if havok else None)
+
+
 def report(out):
     import combined_bench
     import perf_report
@@ -433,6 +451,16 @@ def report(out):
         missing.append('存在呈现失败或窗口被遮挡')
     raw = text.splitlines()
     observed = activity(raw, run['start_tod'], seconds)
+    setup = render_setup(text)
+    for setting, field in (('SceneWorkers','scene_workers'), ('HavokWorkers','havok_workers'), ('FrameRateCap','cap')):
+        want = next((int(s.split('=', 1)[1]) for s in run['ini'] if s.startswith(setting+'=')), None)
+        if want and setup[field] != want:
+            missing.append(f'未确认 {setting}={want} 生效')
+    fx = observed['native_fx']
+    if fx['ran'] + fx['skipped'] != fx['total']:
+        missing.append('原生粒子更新计数不符')
+    if fx['skipped'] or fx['capped']:
+        missing.append('原生粒子已触发既有跳步或发射限额，不能作为全效果结果')
     evt = observed['events']
     census = perf_report.read_census(log, window)
     actual = {name.lower().split('/')[-1]: top for name, (_, top) in census.get('teams', {}).get(1, {}).items()}
@@ -464,6 +492,11 @@ def report(out):
         missing.append('没有完整的 5 秒帧率窗口')
     elif run.get('lean') and not covers_budget(observed['limits'], budget):
         missing.append('轻量帧耗时分解与完整窗口帧数不符')
+    if run.get('checks', 0) >= 2 and budget:
+        if not fx['total'] or fx['frames'] != budget['frames']:
+            missing.append('原生粒子更新记录未覆盖完整窗口')
+        if not setup['swap_samples']:
+            missing.append('缺少交换链采样数')
     npc = perf_report.read_npc_parallel(log, window)
     if npc.get('faults') or npc.get('differs'):
         missing.append('NPC 并行决策存在异常或与主线程结果不符')
@@ -487,7 +520,7 @@ def report(out):
         ('launch', 'launch', 'entered'), ('load_and_spawn', 'entered', 'deployed'),
         ('sample', 'deployed', 'done'), ('restore', 'done', 'returned'), ('total', 'started', 'returned')) if a in run and b in run}
     load = load_profile(observed['periods'], run['machine']['cores']) if run.get('machine') else {}
-    data = dict(valid=not missing, missing=missing, load_profile=load,
+    data = dict(valid=not missing, missing=missing, load_profile=load, setup=setup,
                 stable170=bool(not missing and budget and budget['periods']==budget['passed_periods']),
                 timings_s=times, budget=budget, sha256=run['sha256'], enemies=actual, other_busy_cores=others, **observed,
                 gpu=perf_report.gpu_summary(out / 'gpu.csv'), scene=census.get('scene', {}),
@@ -501,6 +534,13 @@ def report(out):
     summary += [f"分辨率 {', '.join(sizes) or '未知'}，限帧设置 {cap[-1] if cap else '未知'}，"
                 f"兵种 {run.get('soldier', 'ranger')}，快测预加载{'开启' if run.get('quick') else '关闭'}。",
                 f"插件 SHA-256 `{run['sha256']}`。", '']
+    if setup['display_hz']:
+        summary += [f"显示器报告 {setup['display_hz']} Hz。帧率按引擎输入间隔计。交换链采样数 {setup['swap_samples'] or '未知'}，"
+                    f"场景线程 {setup['scene_workers'] or '未知'}，物理线程 {setup['havok_workers'] or '未知'}。", '']
+    if fx['total']:
+        summary += ['原生粒子在完整窗口内更新 {ran}/{total} 次，跳过 {skipped} 次，单步峰值 {peak}，限制发射器 {capped} 次。'.format(**fx), '']
+    else:
+        summary += ['缺少完整窗口的原生粒子更新计数。', '']
     summary += [f"采样模式{'轻量' if run.get('lean') else '详细'}，游戏优先级{'普通' if run.get('normal_priority') else '低于普通'}。"
                 + '本轮临时设置 ' + '、'.join(run['ini']) + '。', '']
     if others is not None:

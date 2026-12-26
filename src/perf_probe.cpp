@@ -1137,9 +1137,9 @@ void TryPresentHook() noexcept {
     presentTried=true;
     DXGI_SWAP_CHAIN_DESC d{};
     if(SUCCEEDED(chain->GetDesc(&d)))
-        Log("PERF RENDER swap chain %ux%u %u/%u Hz, %u buffer(s), swap effect %d, flags 0x%X, windowed %d",d.BufferDesc.Width,
+        Log("PERF RENDER swap chain %ux%u %u/%u Hz, %u buffer(s), swap effect %d, flags 0x%X, windowed %d, samples %u",d.BufferDesc.Width,
             d.BufferDesc.Height,d.BufferDesc.RefreshRate.Numerator,d.BufferDesc.RefreshRate.Denominator,d.BufferCount,
-            static_cast<int>(d.SwapEffect),d.Flags,static_cast<int>(d.Windowed));
+            static_cast<int>(d.SwapEffect),d.Flags,static_cast<int>(d.Windowed),d.SampleDesc.Count);
     IDXGIDevice* device=nullptr;
     if(SUCCEEDED(chain->GetDevice(__uuidof(IDXGIDevice),reinterpret_cast<void**>(&device))) && device) {
         IDXGIAdapter* adapter=nullptr;

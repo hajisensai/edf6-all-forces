@@ -1248,6 +1248,16 @@ def combat_capture() -> None:
           'only full periods with weighted CPU observations, including missing views')
     legacy = cb.activity(stamps[:3] + ['[00:00:04.552] ' + limit], 86399.5, 11)['limits']['step_late']
     check(legacy['physics'] == .9 and 'view_cpu' not in legacy, 'original frame splits remain readable')
+    particles = 'PERF PARTICLE 900 frames: 782 updates (0.9/frame, peak 21/step), 780 ran, 2 skipped (0.3%), 1 emitters capped'
+    fx = cb.activity(stamps[:1] + ['[23:59:59.552] ' + particles] + stamps[2:4] +
+                     ['[00:00:04.570] ' + particles], 86399.5, 11)['native_fx']
+    check(fx == dict(frames=900, total=782, peak=21, ran=780, skipped=2, capped=1),
+          'read actual particle skips for complete frame windows')
+    setup = cb.render_setup('FRAMERATE display 160 Hz, cap 200:\nSCENEPOOL installed: 4 worker threads\n'
+                            'PERF RENDER swap chain 3840x2160 0/0 Hz, 2 buffer(s), swap effect 0, flags 0x0, windowed 1, samples 8\n'
+                            'HAVOKMT 7 worker threads process the physics task queue\nHAVOKMT worker threads 7 -> 4 (ini HavokWorkers=4, stock 7)')
+    check(setup['scene_workers'] == setup['havok_workers'] == 4 and setup['swap_samples'] == 8
+          and setup['display_hz'] == 160 and setup['cap'] == 200, 'actual worker counts, display refresh and swap chain samples')
     import combined_bench
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
