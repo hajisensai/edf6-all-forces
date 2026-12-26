@@ -156,6 +156,20 @@ async function route(request, env) {
     } });
   }
 
+  const coopAssets = /^\/api\/ci\/coop-assets\/([0-9a-f]{64})\.zip$/.exec(path);
+  if (coopAssets && (method === 'GET' || method === 'HEAD')) {
+    const auth = request.headers.get('authorization');
+    if (!auth?.startsWith('Bearer ')) throw new HttpError(401, 'coop assets reader token required');
+    if (!env.EDF6COOP_ASSETS_TOKEN || !secretMatches(auth.slice(7), env.EDF6COOP_ASSETS_TOKEN))
+      throw new HttpError(403, 'invalid coop assets reader token');
+    const key = 'ci/coop-assets/' + coopAssets[1] + '.zip';
+    const obj = method === 'HEAD' ? await env.FILES.head(key) : await env.FILES.get(key);
+    if (!obj) throw new HttpError(404, 'no such coop assets input');
+    return new Response(method === 'HEAD' ? null : obj.body, { headers: {
+      'content-type': 'application/zip', 'content-length': String(obj.size), 'cache-control': 'private, no-store',
+    } });
+  }
+
   const me = await who(request, env, accounts);
   if (path === '/api/review' || path.startsWith('/api/review/')) {
     const out = await reviewRoute(request, env, me, path);

@@ -117,6 +117,24 @@ test('CI-only inputs require their scoped reader token and pin only their immuta
   assert.equal((await (await call(e, '/share/models/manifest.json')).json()).version, 'new');
 });
 
+test('CI-only coop assets require their own scoped reader token and stay isolated from release-models', async () => {
+  const e = env(), zip = zipOf(24, 53), sha = await sha256(zip);
+  const path = `/api/ci/coop-assets/${sha}.zip`;
+  await e.FILES.put(`ci/coop-assets/${sha}.zip`, zip);
+  e.EDF6_MODEL_INPUT_TOKEN = 'model-token';
+  assert.equal((await call(e, path)).status, 401);
+  assert.equal((await call(e, path, { headers: { authorization: 'Bearer model-token' } })).status, 403);
+  e.EDF6COOP_ASSETS_TOKEN = 'coop-token';
+  const headers = { authorization: 'Bearer coop-token' };
+  assert.equal((await call(e, `/api/ci/release-models/${sha}.zip`, { headers })).status, 403);
+  assert.equal((await call(e, '/api/decisions', { headers })).status, 401);
+  const good = await call(e, path, { headers });
+  assert.equal(good.status, 200);
+  assert.equal(good.headers.get('cache-control'), 'private, no-store');
+  assert.deepEqual(new Uint8Array(await good.arrayBuffer()), zip);
+  assert.equal((await call(e, path, { method: 'HEAD', headers })).headers.get('content-length'), '24');
+});
+
 test('stable installer requires a matching release zip, repeats safely and preserves the previous download and staged parts', async () => {
   const e = env(), zip = zipOf(32), hash = await sha256(zip);
   const path = (version) => `/api/share/part?slot=installer&version=${version}&file=0&name=part-000&sha256=${hash}`;
