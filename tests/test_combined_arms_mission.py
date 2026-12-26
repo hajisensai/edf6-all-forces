@@ -43,6 +43,26 @@ class CombinedArmsMissionTest(unittest.TestCase):
             self.assertEqual(run['machine'], dict(busy_cores=8.56, game_cores=2.32,
                                                   other_cores=6.24, run_min_free_mb=1119))
 
+    def test_commit_pressure_between_driver_samples(self):
+        import tempfile
+        from pathlib import Path
+        from combined_bench import memory_context
+
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            self.assertEqual(memory_context(out), {})
+            (out/'autopilot.log').write_text(
+                '[  0.1 s] MEM load commit 10 MB (peak 10) ram 21 MB | machine ram free 8279 / 65156, commit free 11363 / 119471\n'
+                '[ 95.1 s] MEM tick commit 14511 MB (peak 16736) ram 3010 MB | machine ram free 3402 / 65156, commit free 337 / 127763\n')
+            (out/'vehiclecrew.log').write_text(
+                '[23:14:25.038] MEMORY streamworld laid: the game 11934 MB committed (peak 11934), 4780 MB in RAM; '
+                'the machine 4034 of 65156 MB RAM free, 266 of 121570 MB commit free\n'
+                'partial log: commit free 0 / 0\n')
+            self.assertEqual(memory_context(out), dict(game_peak_commit_mb=16736, run_min_free_mb=3402,
+                             run_min_commit_free_mb=266, run_min_commit_limit_mb=119471, run_max_commit_limit_mb=127763))
+            (out/'autopilot.log').write_text('machine ram free 99 / 400, commit free 0 / 800\n')
+            self.assertEqual(memory_context(out)['run_min_commit_free_mb'], 0)
+
     def test_170_budget_uses_raw_intervals(self):
         from pathlib import Path
         import json

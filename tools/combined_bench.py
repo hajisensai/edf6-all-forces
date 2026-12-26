@@ -51,6 +51,43 @@ def burrow_scene():
     return {ca.SCRIPT: source.encode('utf-8-sig'), ca.POINTS: field.encode()}
 
 
+def memory_context(out):
+    """Run-wide observations, including loader peaks outside the scored frame windows."""
+    info = {}
+    low_commit = 'run_min_commit_free_mb'
+    low_ram = 'run_min_free_mb'
+    peak = 'game_peak_commit_mb'
+    # The driver samples once a second. Loading checkpoints in the game
+    # can catch a much smaller commit margin between two driver samples.
+    sources = (
+        ('autopilot.log', 'machine ram free', r'machine ram free (\d+) / \d+(?:, commit free (\d+) / (\d+))?',
+         r'\bcommit \d+ MB \(peak (\d+)\)'),
+        ('vehiclecrew.log', '] MEMORY ', r'the machine (\d+) of \d+ MB RAM free, (\d+) of (\d+) MB commit free',
+         r'the game \d+ MB committed \(peak (\d+)\)'),
+    )
+    for name, marker, system, game in sources:
+        try:
+            with (out/name).open(encoding='utf8', errors='replace') as log:
+                for line in log:
+                    if marker not in line:
+                        continue
+                    if m := re.search(game, line):
+                        value = int(m[1])
+                        info[peak] = max(info.get(peak, value), value)
+                    if not (m := re.search(system, line)):
+                        continue
+                    ram = int(m[1])
+                    info[low_ram] = min(info.get(low_ram, ram), ram)
+                    if m[2] is not None:
+                        free, limit = int(m[2]), int(m[3])
+                        info[low_commit] = min(info.get(low_commit, free), free)
+                        for key, choose in (('run_min_commit_limit_mb', min), ('run_max_commit_limit_mb', max)):
+                            info[key] = choose(info.get(key, limit), limit)
+        except OSError:
+            continue
+    return info
+
+
 def record_load(out, run):
     """Keep context for comparisons. Never remove a slow frame or change a pass result."""
     machine = run.get('machine')
@@ -65,16 +102,7 @@ def record_load(out, run):
             machine['other_cores'] = round(machine['busy_cores'] - game, 2)
     except OSError:
         pass
-    # Autopilot times are relative to process launch. Include loading,
-    # diagnostics and shutdown, and label this separately from CPU timing.
-    try:
-        with (out/'autopilot.log').open(encoding='utf8', errors='replace') as log:
-            lowest = min((int(m[1]) for line in log
-                          if (m := re.search(r'\bmachine ram free (\d+) /', line))), default=None)
-        if lowest is not None:
-            machine['run_min_free_mb'] = lowest
-    except OSError:
-        pass
+    machine.update(memory_context(out))
 
 
 def summarize(out):
@@ -379,8 +407,13 @@ def summarize160(out):
         issues.append('not the full Steel Tide scenario')
     if not run.get('sha256') or run.get('sha256') != run.get('plugins', {}).get('Plugins/EDF6VehicleCrew.dll'):
         issues.append('measured plugin differs from the tested build')
+    # Offline replays of older runs can recover the memory context without
+    # rewriting their run.json or changing the timing decision.
+    machine = dict(run.get('machine') or {})
+    if 'run_min_commit_free_mb' not in machine:
+        machine.update(memory_context(out))
     result.update(valid=not issues, issues=issues, surface=surfaces[0] if surfaces else None,
-                  msaa=msaa[0] if msaa else None, sha256=run.get('sha256'), machine=run.get('machine'),
+                  msaa=msaa[0] if msaa else None, sha256=run.get('sha256'), machine=machine or None,
                   stable160=not issues and result['passed_periods'] == len(rows),
                   present_stable160=not issues and result['present']['passed_periods'] == len(rows))
     report = dict(result, windows=rows, phases=_phase_budgets(rows, scopes, 160))
@@ -407,6 +440,17 @@ def report160(out):
     if p:
         rows.append(f'| 两次 Present 返回之间 | {p["fps"]} | {p["late"]}/{p["gaps"]} | '
                     f'{p["passed_periods"]}/{result["periods"]} |')
+    machine = result.get('machine') or {}
+    if 'run_min_commit_free_mb' in machine:
+        rows.extend(['', '以下为整个进程期间的内存采样，含加载和退出阶段。', ''])
+        for key, label in (('run_min_free_mb', '系统可用物理内存最低值'),
+                           ('run_min_commit_free_mb', '系统可用提交额度最低值'),
+                           ('game_peak_commit_mb', '游戏进程提交峰值')):
+            if key in machine:
+                rows.append(f'- {label} {machine[key]:,} MB')
+        lo, hi = (machine.get(f'run_{kind}_commit_limit_mb') for kind in ('min', 'max'))
+        if lo is not None and hi is not None and lo != hi:
+            rows.append(f'- 系统提交上限在 {lo:,} 到 {hi:,} MB 之间变化。')
     rows.extend(['', *[f'- {issue}' for issue in result['issues']],
                  f'本轮插件哈希为 `{result["sha256"]}`。',
                  '[逐窗数据与场景负载](budget160.json) · [测试设置和还原记录](run.json) · [原始日志](vehiclecrew.log)'])
