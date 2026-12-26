@@ -362,6 +362,15 @@ def stack_report(out, run, image):
     return True
 
 
+def covers_budget(limits, budget):
+    steps, late = budget['stepped'], budget['late_stepped']
+    expected = dict(step_late=late, step_on_time=steps-late, draw_late=budget['late']-late,
+                    draw_on_time=budget['frames']-steps-budget['late']+late)
+    return all(limits.get(key, {}).get('n', 0) == count for key, count in expected.items()) and all(
+        sum(item[k] for k in ('game_late', 'fence_late', 'tail_late')) == (item['n'] if key.endswith('_late') else 0)
+        for key, item in limits.items())
+
+
 def report(out):
     import combined_bench
     import perf_report
@@ -423,7 +432,7 @@ def report(out):
     budget = combined_bench.summarize170(out)
     if not budget:
         missing.append('没有完整的 5 秒帧率窗口')
-    elif run.get('lean') and sum(v['n'] for v in observed['limits'].values()) != sum(w['frames'] for w in budget['windows']):
+    elif run.get('lean') and not covers_budget(observed['limits'], budget):
         missing.append('轻量帧耗时分解与完整窗口帧数不符')
     npc = perf_report.read_npc_parallel(log, window)
     if npc.get('faults') or npc.get('differs'):

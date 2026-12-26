@@ -190,7 +190,8 @@ def summarize170(out):
         return round(100*misses/frames, 2) if frames else None
     frames, ms, late = total('frames'), total('ms'), total('late')
     stepped, missed = total('stepped'), total('late_stepped')
-    result = dict(seconds=round(ms/1000, 3), fps=round(1000*frames/ms, 2),
+    result = dict(frames=frames, late=late, stepped=stepped, late_stepped=missed,
+                  seconds=round(ms/1000, 3), fps=round(1000*frames/ms, 2),
                   min_fps=min(r['fps'] for r in rows), worst_ms=max(r['worst'] for r in rows),
                   missed_pct=pct(late, frames), stepped_missed_pct=pct(missed, stepped),
                   render_only_missed_pct=pct(late-missed, frames-stepped), catchup_frames=total('catchup'),

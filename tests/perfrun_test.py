@@ -1193,6 +1193,7 @@ def wave_ready() -> None:
 
 
 def combat_capture() -> None:
+    from pathlib import Path
     import combat_bench as cb
     text = 'STREAMWORLD live on AF_STREAM_RANGE: laid\nVEH v=001 403_Tank team=2 seats=[ooo] pos=(18,1,-7)'
     check(not cb.ground_fault(text) and cb.ground_fault(text.replace(',1,', ',-598,'))
@@ -1218,6 +1219,16 @@ def combat_capture() -> None:
           'only full periods with weighted CPU observations, including missing views')
     legacy = cb.activity(stamps[:3] + ['[00:00:04.552] ' + limit], 86399.5, 11)['limits']['step_late']
     check(legacy['physics'] == .9 and 'view_cpu' not in legacy, 'original frame splits remain readable')
+    import combined_bench
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        (root/'run.json').write_text(json.dumps(dict(windows=dict(cpu=[0, 11]), start_tod=86399.5, deployed=0)))
+        (root/'vehiclecrew.log').write_text('\n'.join(stamps).replace('frames=900',
+            'frames=2 late=2 elapsed_ms=13.4 stepped=2 late_stepped=2 stepped_ms=13.4 catchup=0 max=6.7'))
+        budget = combined_bench.summarize170(root)
+        check(cb.covers_budget({'step_late': cost}, budget) and not cb.covers_budget({'draw_late': cost}, budget)
+              and not cb.covers_budget({'step_late': dict(cost, tail_late=1)}, budget),
+              'complete frames, step classification and crossing counts must agree with the compact budget')
     slow = 'SLOW FRAME 123 456 71.4 ms, 3 steps: app 0.4, draw 0.8, steps 13.4, fence 56.6, tail 0.0'
     events = cb.activity(['[23:59:59.520] ' + slow, '[00:00:00.500] ' + slow, '[00:00:01.500] ' + slow], 86399.5, 1.5)
     check(len(events['slow']) == 1 and events['slow'][0]['fence_ms'] == 56.6,
