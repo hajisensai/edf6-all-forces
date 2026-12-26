@@ -142,6 +142,36 @@ int main() {
     Expect(!NpcRequestCrew(vehicle),"automatic recruitment does not pull soldiers from arbitrary map distance");
     CrewSetup();unsigned char* explicitCrew[]={human,other};
     Expect(NpcBoardCrew(vehicle,explicitCrew,2)==2,"support supplied real crew uses same priority and walking path");
+    {
+        CrewSetup();
+        Expect(!Reserved(vehicle,0,now),"an unassigned seat starts open");
+        Expect(AssignBoard(vehicle,human,now) && Reserved(vehicle,0,now) && !Reserved(vehicle,0,now,human),
+               "an order issued after a same-step query immediately reserves its seat for this soldier only");
+        auto* order=Entry(human,now);
+        Expect(Reserved(vehicle,0,now+kBoardMs) && !Reserved(vehicle,0,now+kBoardMs+1),"expiry is evaluated on every query");
+        human[kDead]=1;
+        Expect(!Reserved(vehicle,0,now),"a dead soldier drops the reservation before the next step");
+        human[kDead]=0;
+        Put<void*>(human,kSelfCtrl,other+0x2100);
+        Expect(!Reserved(vehicle,0,now),"a reused soldier address cannot hold an old reservation");
+        Put<void*>(human,kSelfCtrl,human+0x2100);
+        Put<void*>(vehicle,kSelfCtrl,other+0x2100);
+        Expect(!Reserved(vehicle,0,now),"a replacement vehicle at the same address does not inherit a booking");
+        Put<void*>(vehicle,kSelfCtrl,ctrl);
+        order->boardV={};
+        Expect(!Reserved(vehicle,0,now),"same-step cancellation is immediately visible");
+        // Overflow must preserve even the final order; no occupancy cap.
+        for(unsigned i=0;i<=BoardingOrders::kCapacity;++i) {
+            soldiers.emplace_back();
+            auto& orderRow=soldiers.back();orderRow.ref=ObjRef::Of(other);
+            boardingOrders.Assign(orderRow,vehicle,i==BoardingOrders::kCapacity ? 0 : 1,now);
+        }
+        Expect(Reserved(vehicle,0,now) && !Reserved(vehicle,0,now,other),"overflow retains the last walker and the except rule");
+        ++frame;
+        Expect(Reserved(vehicle,0,now) && Reserved(vehicle,1,now),"next step rebuild falls back to every live order");
+        CrewSetup();
+        Expect(!Reserved(vehicle,0,now) && !Reserved(vehicle,1,now),"mission reset releases every reservation before deque reuse");
+    }
     CrewSetup();Put<void*>(seats,kSeatRider,human);Put<void*>(seats,kSeatRiderCtrl,human+0x2100);
     Expect(NpcDriver(vehicle),"real soldier driver activates vehicle pilot routines");
     human[edf::kHumanPlayer]=1;Put<void*>(human,edf::kHumanPad,human);

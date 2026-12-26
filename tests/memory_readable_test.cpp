@@ -40,6 +40,56 @@ void WaitTick() {
     while (GetTickCount64() == t) Sleep(1);
 }
 
+// Four live entries in the same PageCache bucket, then a fifth to force
+// eviction. Only the five pages under test need committed storage.
+void CheckBucket() {
+    constexpr unsigned buckets=4096, pages=4*buckets+1;
+    auto* region=static_cast<unsigned char*>(VirtualAlloc(nullptr,pages*kPage,MEM_RESERVE,PAGE_NOACCESS));
+    if(!region){Check(false,"reserve page-cache collision range");return;}
+    auto bucket=[](const void* p) {
+        return (reinterpret_cast<std::uintptr_t>(p)/kPage)*0x9E3779B97F4A7C15ull>>52;
+    };
+    unsigned counts[buckets]{},target=0;
+    for(unsigned i=0;i<pages;++i) {
+        target=static_cast<unsigned>(bucket(region+i*kPage));
+        if(++counts[target]==5)break;
+    }
+    const void* aliases[5]{};
+    DWORD old=0;
+    unsigned n=0;
+    for(unsigned i=0;i<pages && n<5;++i) {
+        auto* p=region+i*kPage;
+        if(bucket(p)!=target)continue;
+        if(!VirtualAlloc(p,kPage,MEM_COMMIT,PAGE_READWRITE))break;
+        p[0]=1;
+        if(n%2 && !VirtualProtect(p,kPage,PAGE_READONLY,&old))break;
+        aliases[n++]=p;
+    }
+    Check(n==5,"five private pages hash to the same four-way bucket");
+    if(n==5) {
+        bool stable=false,ok=true;
+        for(int attempt=0;attempt<4 && !stable;++attempt) {
+            WaitTick();
+            const auto start=GetTickCount64();
+            edf::PrefetchReadable(aliases,8,4);
+            edf::TakeReadableStats();
+            for(unsigned i=0;i<4;++i) {
+                ok&=edf::Readable(aliases[i],8);
+                ok&=edf::Readable(aliases[i],8,true)==(i%2==0);
+            }
+            const auto stats=edf::TakeReadableStats();
+            stable=start==GetTickCount64();
+            if(stable)ok&=stats.asks==8 && stats.pageHits==8 && !stats.wsCalls && !stats.vqCalls;
+        }
+        Check(stable && ok,"all four same-tick ways hit and retain distinct access bits");
+        bool exact=true;
+        for(unsigned i=0;i<20;++i)exact&=edf::Readable(aliases[(i+4)%5],8,true)==(((i+4)%5)%2==0);
+        Check(exact,"a fifth page cannot inherit an evicted page's permission");
+    }
+    VirtualFree(region,0,MEM_RELEASE);
+    WaitTick();
+}
+
 // The old Readable: VirtualQuery per region, no cache (its cache hardly ever hit, see memory.cpp).
 bool OldReadable(const void* ptr, std::size_t size) {
     auto at = reinterpret_cast<std::uintptr_t>(ptr);
@@ -57,6 +107,7 @@ bool OldReadable(const void* ptr, std::size_t size) {
 
 int main() {
     using edf::Readable;
+    CheckBucket();
     {
         // Synthesize two addresses sharing the 14-bit prediction hash.
         // No synthetic page is queried or dereferenced in this check.

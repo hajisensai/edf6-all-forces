@@ -20,10 +20,17 @@ namespace {
 constexpr std::size_t kMdbHeader=0x28;
 std::array<unsigned char,40000> bytes{};
 std::size_t readableBytes=148;
+void (*duringCopy)()=nullptr;
+int overlapHandle=0;
 template<class T> T Rd(const unsigned char* data,std::size_t offset) {
     T v;std::memcpy(&v,data+offset,sizeof(v));return v;
 }
 bool Readable(const void* p,std::size_t n) {
+    if(duringCopy && p==bytes.data()+40) {
+        auto hook=duringCopy;
+        duringCopy=nullptr;
+        hook();
+    }
     const auto at=reinterpret_cast<std::uintptr_t>(p);
     const auto start=reinterpret_cast<std::uintptr_t>(bytes.data());
     return at>=start && n<=readableBytes && at-start<=readableBytes-n;
@@ -422,6 +429,27 @@ void Capture() {
     raycache::Capture(&handle,bytes.data());raycache::Name(&handle,L"after.mdb");
     const auto after=settle(46);
     CHECK(after && after->names.size()==1 && after->names.count(L"after"));
+    // A deterministic overlap. Suspend the copy after the slot has
+    // been claimed and inject the other loader's calls at that point.
+    raycache::Begin(47);
+    duringCopy=[]() {
+        raycache::Name(&overlapHandle,L"ready.mdb");
+        std::atomic_load(&raycache::collecting)->firstRequest=0;
+        CHECK(!raycache::Snapshot(47));
+    };
+    raycache::Capture(&overlapHandle,bytes.data());
+    const auto overlap=settle(47);
+    CHECK(overlap && overlap->names.size()==1 && overlap->names.count(L"ready"));
+    raycache::Begin(48);
+    duringCopy=[]() {
+        raycache::Name(&overlapHandle,L"gone.mdb");
+        raycache::Drop(&overlapHandle);
+        raycache::Capture(&overlapHandle,bytes.data());
+        raycache::Name(&overlapHandle,L"reused.mdb");
+    };
+    raycache::Capture(&overlapHandle,bytes.data());
+    const auto reuse=settle(48);
+    CHECK(reuse && reuse->names.size()==1 && reuse->names.count(L"reused"));
     // Preserve the 1.5M hard cap while protecting late small structures
     // from an expensive run of early named scenery. Count entire models
     // even when each piece would individually fit.

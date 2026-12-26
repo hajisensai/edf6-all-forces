@@ -30,7 +30,11 @@ def summary(rows: list[str]) -> dict:
                 (m := re.search(r'\b' + key + r'=(-?[\d.]+)', row))]
     rays = [(int(m[1]), int(m[2]), int(m[3]), int(m[4])) for row in rows
             if (m := re.search(r'GPUFX DXR mode=\d+ view=\d+ frames=(\d+) queued=(\d+) composed=(\d+) ageSum=\d+ extra=(\d+)', row))]
+    geometry = [tuple(map(int, m.groups())) for row in rows
+                if (m := re.search(r'GPUFX DXR buildings: (\d+) candidates, (\d+) parts checked, (\d+) MDB matches, (\d+) triangles', row))]
     return {
+        'geometry': [{'candidates': c, 'parts': p, 'matches': m, 'triangles': n} for c,p,m,n in geometry],
+        'models': [row for row in rows if 'GPUFX DXR map surfaces:' in row],
         'maps': [m[1] for row in rows if (m := re.search(r'GPUFX world map (\w+):', row))],
         'listener_updates': len(values('rel')), 'field_samples': sum(values('gpu')),
         'range': {key: (min(arr), max(arr)) for key in ('rel', 'velocity', 'q', 'side', 'front', 'roof', 'wake', 'rain', 'blast', 'fire', 'excess')
@@ -48,6 +52,8 @@ def main():
     ap.add_argument('out', type=Path)
     ap.add_argument('--rows', default='14,51,120')
     ap.add_argument('--crew', type=Path, default=Path(perfrun.DEFAULT_DLL))
+    ap.add_argument('--require-geometry', action='store_true',
+                    help='require active ray composition and a resolved MDB building for each selected urban map')
     ap.add_argument('--stay', type=int, default=22)
     ap.add_argument('--ini', action='append', default=[])
     args = ap.parse_args()
@@ -90,6 +96,11 @@ def main():
                         time.sleep(max(2, args.stay-7))
                         data = (perfrun.run_log(log, mark) or b'').decode('utf-8', errors='replace')
                         evidence = summary(data.splitlines())
+                        if args.require_geometry:
+                            if not evidence['dxr_observed'] or not evidence['offscreen_triangles']:
+                                evidence['problems'].append('no DXR frames or offscreen triangles')
+                            if not any(g['matches'] for g in evidence['geometry']):
+                                evidence['problems'].append('no exact MDB matches for this map')
                         result['entries'].append({'row': int(row), **evidence})
                         print(row, evidence['maps'], evidence['range'], flush=True)
                 except Exception as exc:

@@ -142,6 +142,12 @@ int main(){
             sample.World(air,1.f,600.f,ground);
         }
         if(ground[0]!=123 || ground[1]!=5 || ground[2]!=6)return 21;
+        float heading[3]{};
+        if(AirMotion{}.Course(runway,100.f,heading)!=runway || side.Course(runway,2.f,heading)!=runway)return 23;
+        const auto* airHeading=side.Course(runway,100.f,heading);
+        side.World(airHeading,100.f,500.f,ground);
+        if(!(airHeading[2]<0.f && std::fabs(ground[2])<1.e-5f &&
+             std::fabs(crew::wind::Vector(airHeading).Speed()-1.f)<1.e-5f))return 24;
         tail.World(runway,100.f,102.f,ground);
         if(std::fabs(ground[0]-102.f)>1.e-4f)return 22;
     }

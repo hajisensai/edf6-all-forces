@@ -2412,6 +2412,7 @@ unsigned worldMapSeen=~0u;
 const world::Preset* worldPresetHere=&world::kGeneric;   // game thread
 world::GroundLevel worldGround;                          // game thread: the haze's ground
 world::SkyFrame skyMotion;  // game thread
+wind::Vec mapAir{};  // computed once per simulation tick, shared by both players and the formation
 world::CloudQuery publishedSkyQuery{}; // under publishLock with the same step's particles
 float publishedCloud[4]{};
 float publishedHaze[4]{},publishedHazeColor[3]{};       // under publishLock
@@ -2448,6 +2449,8 @@ void WeatherTick() noexcept {
             worldPresetHere->map ? worldPresetHere->map : "generic",worldPresetHere->cloudCover,worldPresetHere->cloudBase,
             worldPresetHere->fog,worldPresetHere->mist,worldPresetHere->haze);
     }
+    const auto flow=world::Breeze(*worldPresetHere,SkyClockSync::Seconds());
+    mapAir={flow.x,0.f,flow.z};
     skyMotion.travel=world::Drift(*worldPresetHere,SkyClockSync::Seconds());
     skyMotion.billow=float(SkyClockSync::Seconds()*.32);
 }
@@ -2839,10 +2842,7 @@ void RainSoundAt(const float* pos,float& uncoveredRain,float& drips) noexcept {
 
 // Authoritative motion may only use map weather. Camera-local heat grids,
 // presentation timing and the listener's render settings cannot steer a plane.
-wind::Vec FlightWind() noexcept {
-    const auto flow=world::Breeze(*worldPresetHere,SkyClockSync::Seconds());
-    return {flow.x,0.f,flow.z};
-}
+wind::Vec FlightWind() noexcept {return mapAir;}
 
 #include "wind_reading.inc"
 
@@ -3010,7 +3010,7 @@ void Reset() noexcept {
     if(pool)pool->Clear();
     if(worldStream)worldStream->Forget();   // the pool emptied them: the cells stream back in
     worldOn=false;worldMapSeen=~0u;worldGround.Reset();
-    skyMotion={};SkyClockSync::Reset();
+    skyMotion={};mapAir={};SkyClockSync::Reset();
     for(BlastAir& b:blastAir)b.live=false;
     AcquireSRWLockExclusive(&eventLock);
     airBlastQueued=0;

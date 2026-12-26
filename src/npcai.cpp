@@ -283,6 +283,55 @@ struct Soldier {
 };
 // Every soldier the plugin has driven this mission (a deque: Soldier* stays valid as it grows) and their index by object.
 std::deque<Soldier> soldiers;
+
+// The game thread's boarding and control records share a vehicle hash.
+// A bucket is only a filter. Check the live object and owner on every hit.
+constexpr unsigned kCrewBucketBits=5;
+constexpr std::size_t kCrewBuckets=1u<<kCrewBucketBits;
+std::size_t CrewBucket(const void* vehicle) noexcept {
+    const auto key=reinterpret_cast<std::uintptr_t>(vehicle)>>4;
+    return (key*0x9E3779B97F4A7C15ull)>>(64-kCrewBucketBits);
+}
+
+// Most soldiers have no boarding order. Collect candidates on the first
+// reservation question of a step, then append each new assignment. The
+// deque keeps addresses stable until reset. Rows left over after cancellation
+// or a slot reuse never decide the result: test reads the current order.
+struct BoardingOrders {
+    static constexpr unsigned kCapacity=128;
+    struct Row { const Soldier* soldier; const Row* next; };
+    Row rows[kCapacity]{};
+    const Row* heads[kCrewBuckets]{};
+    unsigned count=0;
+    ULONGLONG frame=~0ull;
+
+    void Add(const Soldier& s) noexcept {
+        if(count>=kCapacity){count=kCapacity+1;return;}
+        auto& chain=heads[CrewBucket(s.boardV.obj)];
+        rows[count]={&s,chain};
+        chain=&rows[count++];
+    }
+    void Assign(Soldier& s,const void* v,int seat,ULONGLONG ms) noexcept {
+        s.seen=ms;s.boardV=ObjRef::Of(v);s.boardSeat=seat;s.boardAt=ms;s.boardBest=FLT_MAX;
+        Add(s);
+    }
+    template<class Test> bool Any(const void* v,Test test) noexcept {
+        const auto step=GameFrame();
+        if(step!=frame) {
+            count=0;
+            for(auto& chain:heads)chain=nullptr;
+            for(const Soldier& s:soldiers)if(s.boardV)Add(s);
+            frame=step;
+        }
+        if(count>kCapacity) { // no order limit: full roster beyond the scratch space
+            for(const Soldier& s:soldiers)if(test(s))return true;
+        } else {
+            for(auto r=heads[CrewBucket(v)];r;r=r->next)if(test(*r->soldier))return true;
+        }
+        return false;
+    }
+};
+BoardingOrders boardingOrders;
 edf::PtrIndex soldierIndex;
 ULONGLONG listLoggedAt=0;
 
@@ -4137,6 +4186,7 @@ OriginShiftHook originShift([](const float* off) noexcept {
 void ResetNpcAi() noexcept {
     ResetCommandSnapshots();
     ResetGunnerInputs();ResetDriverPayload();ResetVehicleAi();
+    boardingOrders=BoardingOrders{};
     soldiers.clear();soldierIndex.Clear();
     for(auto& q:squads){npcmark::Assign(q.commandFocus,{});npcmark::Assign(q.goalEscort,{});}
     squads.clear();squadIndex.Clear();goalFriends.clear();goalFriendsAt=0;lastSquadNumber=0;
@@ -4779,10 +4829,10 @@ unsigned char* BoardTarget(unsigned char* top,const unsigned char* requester,ULO
 // Pending walkers reserve their seats across squads and automatic recruitment. Stale/dead/reused
 // soldiers cannot reserve a seat, and a seat occupied before arrival cancels the pending order.
 bool Reserved(const unsigned char* v,unsigned seat,ULONGLONG ms,const void* except) noexcept {
-    for(const auto& s:soldiers)
-        if(s.ref.obj!=except && s.boardV.Is(v) && s.boardSeat==static_cast<int>(seat) && ms-s.boardAt<=kBoardMs &&
-           stepobj::Reads(s.ref.obj,kDead+1) && s.ref.Is(s.ref.obj) && !At<unsigned char>(s.ref.obj,kDead))return true;
-    return false;
+    return boardingOrders.Any(v,[&](const Soldier& s) noexcept {
+        return s.ref.obj!=except && s.boardV.Is(v) && s.boardSeat==static_cast<int>(seat) && ms-s.boardAt<=kBoardMs &&
+               stepobj::Reads(s.ref.obj,kDead+1) && s.ref.Is(s.ref.obj) && !At<unsigned char>(s.ref.obj,kDead);
+    });
 }
 
 int SeatPriority(const unsigned char* v,unsigned seat) noexcept {
@@ -4805,7 +4855,7 @@ bool AssignBoard(unsigned char* v,unsigned char* h,ULONGLONG ms) noexcept {
         ms-s->boardAt<=kBoardMs && SeatTakes(v,static_cast<unsigned>(s->boardSeat),h);
     for(int priority=0;priority<3;++priority)for(unsigned k=0;k<SeatCount(v) && k<edf::kMaxSeats;++k) {
         if(SeatPriority(v,k)!=priority || Reserved(v,k,ms,h) || !SeatTakes(v,k,h))continue;
-        s->seen=ms;s->boardV=ObjRef::Of(v);s->boardSeat=static_cast<int>(k);s->boardAt=ms;s->boardBest=FLT_MAX;
+        boardingOrders.Assign(*s,v,static_cast<int>(k),ms);
         if(Cfg().debug)Log("NPCAI soldier %p: board order v=%p seat %u",h,v,k);
         return true;
     }
@@ -4854,7 +4904,7 @@ int BoardInto(unsigned char* v,unsigned char* top,ULONGLONG ms,const int* roles,
     for(int i=0;i<n;++i) {
         if(!who[i] || seat[i]<0)continue;
         Soldier& s=*who[i];
-        s.seen=ms;s.boardV=ObjRef::Of(v);s.boardSeat=seat[i];s.boardAt=ms;s.boardBest=FLT_MAX;++given;
+        boardingOrders.Assign(s,v,seat[i],ms);++given;
         if(Cfg().debug)Log("NPCAI soldier %p: board order v=%p seat %d (%.1f m)",m[i],v,seat[i],o.distance[i][seat[i]]);
     }
     return given+already;
@@ -4962,9 +5012,7 @@ bool NpcRequestCrew(unsigned char* v,bool /*spawned*/) noexcept {
     if(!ok || !rideOk || !Cfg().enabled || !Cfg().customNpcAi || !Cfg().npcBoarding || !v ||
        !stepobj::Reads(v,kDead+1) || v[kDead] || !OnlineMaySeatNpc(v))return false;
     const ULONGLONG ms=GameMs();
-    bool pending=false;
-    for(const auto& s:soldiers)pending=pending || (s.boardV.Is(v) && ms-s.boardAt<=kBoardMs);
-    if(pending)return true;
+    if(boardingOrders.Any(v,[&](const Soldier& s) noexcept {return s.boardV.Is(v) && ms-s.boardAt<=kBoardMs;}))return true;
     if(world.frame!=GameFrame())Gather(At<std::int32_t>(v,kTeam)==kTeamVehicle ? player.team : At<std::int32_t>(v,kTeam));
     int given=0;
     for(int i=0;i<world.friends;++i) {
@@ -5797,7 +5845,25 @@ namespace {
 // Only inputs written by this module are reclaimed, including switch-off and authority transfer. Human seats
 // and a new rider at a reused address are never cleared. No-target frames cannot retain the NPC's last trigger.
 struct GunnerWrite { ObjRef vehicle,rider; unsigned seat; float values[4]; };
-std::vector<GunnerWrite> gunnerWrites;
+// A vehicle may release only its own writes. Partition by vehicle so
+// empty seats and unrelated vehicles do not scan the whole crew list.
+// Collisions are harmless: the caller still checks object and control block.
+template<class Write> struct SeatWrites {
+    std::vector<Write> rows[kCrewBuckets];
+    std::size_t count=0;
+    auto& For(const void* v) noexcept {return rows[CrewBucket(v)];}
+    void clear() noexcept {for(auto& r:rows)r.clear();count=0;}
+    bool empty() const noexcept {return count==0;}
+    void Add(const Write& write) {
+        For(write.vehicle.obj).push_back(write);
+        ++count;
+    }
+    // Swap with the last entry. A release never relies on traversal order.
+    void Drop(std::vector<Write>& group,std::size_t i) noexcept {
+        group[i]=group.back();group.pop_back();--count;
+    }
+};
+SeatWrites<GunnerWrite> gunnerWrites;
 constexpr std::size_t kGunnerInputs[4]={0x2D0,0x2D4,0x2E4,0x2E0};
 // Per-(vehicle, seat) staggered target cache: avoids full enemy grid scans every step when the previous target
 // is still alive, in reach, and usable. Immediate full re-pick whenever the target dies, moves out of reach, or blocks.
@@ -5832,28 +5898,26 @@ void ResetGunnerInputs() noexcept {
 template<class Write> bool StaleWrite(const Write& w) noexcept {
     return !stepobj::Reads(w.vehicle.obj,kSelfCtrl+8) || !w.vehicle.Is(w.vehicle.obj);
 }
-// Swap-with-back: the entries' order means nothing.
-template<class Write> void DropWrite(std::vector<Write>& writes,std::size_t i) noexcept {
-    writes[i]=writes.back();writes.pop_back();
-}
 void ReleaseGunnerInputs(unsigned char* v) noexcept {
     // Only v's own entries are tested here (staleness too); the others' stale ones go once a frame (PurgeStaleWrites).
-    for(std::size_t i=0;i<gunnerWrites.size();) {
-        const GunnerWrite& w=gunnerWrites[i];
+    if(gunnerWrites.empty())return;
+    auto& writes=gunnerWrites.For(v);
+    for(std::size_t i=0;i<writes.size();) {
+        const GunnerWrite& w=writes[i];
         if(w.vehicle.obj!=v){++i;continue;}
         if(!StaleWrite(w)) {
             unsigned char* seat=w.seat<SeatCount(v) ? SeatAt(v,w.seat) : nullptr;
             if(seat && !AnyPlayerIn(seat) && stepobj::Reads(w.rider.obj,kSelfCtrl+8) && w.rider.Is(At<const void*>(seat,kSeatRider)))
                 for(int k=0;k<4;++k)if(At<float>(seat,kGunnerInputs[k])==w.values[k])Put<float>(seat,kGunnerInputs[k],0.0f);
         }
-        DropWrite(gunnerWrites,i);
+        gunnerWrites.Drop(writes,i);
     }
 }
 void RememberGunnerInputs(unsigned char* v,unsigned index,const unsigned char* seat) {
     GunnerWrite write{ObjRef::Of(v),ObjRef::Of(At<const void*>(seat,kSeatRider)),index,{}};
     bool any=false;
     for(int k=0;k<4;++k){write.values[k]=At<float>(seat,kGunnerInputs[k]);any=any || write.values[k]!=0.0f;}
-    if(any)gunnerWrites.push_back(write);
+    if(any)gunnerWrites.Add(write);
 }
 } // namespace
 
@@ -5961,16 +6025,21 @@ constexpr unsigned char kDriverAimContext[2][17]={
     {0x48,0x8B,0x03,0x45,0x33,0xC0,0x33,0xD2,0x48,0x8B,0xCB,0xFF,0x90,0x30,0x02,0,0}};
 bool driverPayloadReady=false;
 struct DriverWrite { ObjRef vehicle,rider; float fire[2]; ULONGLONG at; };
-std::vector<DriverWrite> driverWrites;
+SeatWrites<DriverWrite> driverWrites;
 ULONGLONG writesPurged=~0ull;   // the GameFrame whose first NpcGunnersInput dropped the stale entries of both lists
 void ResetDriverPayload() noexcept { driverWrites.clear();writesPurged=~0ull; }
 // Once a frame, the stale entries of vehicles no Release call matches (gone ones): the lists stay as long as the
 // crewed vehicles, without every vehicle's call testing every entry.
 void PurgeStaleWrites() noexcept {
-    if(writesPurged==GameFrame())return;
-    writesPurged=GameFrame();
-    for(std::size_t i=0;i<gunnerWrites.size();)if(StaleWrite(gunnerWrites[i]))DropWrite(gunnerWrites,i);else ++i;
-    for(std::size_t i=0;i<driverWrites.size();)if(StaleWrite(driverWrites[i]))DropWrite(driverWrites,i);else ++i;
+    const auto frame=GameFrame();
+    if(writesPurged==frame)return;
+    writesPurged=frame;
+    auto purge=[](auto& entries) noexcept {
+        if(entries.empty())return;
+        for(auto& writes:entries.rows)
+            for(std::size_t i=0;i<writes.size();)if(StaleWrite(writes[i]))entries.Drop(writes,i);else ++i;
+    };
+    purge(gunnerWrites);purge(driverWrites);
 }
 bool RealPayloadDriver(unsigned char* v) noexcept {
     return Cfg().enabled && (Cfg().stockStores || NativePayloadControl(v,0)) && !v[kDead] && SeatCount(v)>0 &&
@@ -5978,8 +6047,10 @@ bool RealPayloadDriver(unsigned char* v) noexcept {
 }
 void ReleaseDriverPayload(unsigned char* v,bool replace) noexcept {
     // As ReleaseGunnerInputs: v's own entries only, the stale test on those.
-    for(std::size_t i=0;i<driverWrites.size();) {
-        const DriverWrite& w=driverWrites[i];
+    if(driverWrites.empty())return;
+    auto& writes=driverWrites.For(v);
+    for(std::size_t i=0;i<writes.size();) {
+        const DriverWrite& w=writes[i];
         if(w.vehicle.obj!=v){++i;continue;}
         if(!StaleWrite(w)) {
             if(!replace && RealPayloadDriver(v) && GameMs()-w.at<=200){++i;continue;}
@@ -5989,12 +6060,12 @@ void ReleaseDriverPayload(unsigned char* v,bool replace) noexcept {
                 for(int k=0;k<2;++k)if(At<float>(seat,offsets[k])==w.fire[k])Put<float>(seat,offsets[k],0.0f);
             }
         }
-        DropWrite(driverWrites,i);
+        driverWrites.Drop(writes,i);
     }
 }
 void RememberDriverPayload(unsigned char* v) {
     const auto seat=SeatAt(v,0);
-    driverWrites.push_back({ObjRef::Of(v),ObjRef::Of(At<const void*>(seat,kSeatRider)),
+    driverWrites.Add({ObjRef::Of(v),ObjRef::Of(At<const void*>(seat,kSeatRider)),
                            {At<float>(seat,0x2E4),At<float>(seat,0x2E0)},GameMs()});
 }
 void __fastcall DriverPayloadAim(unsigned char* v,int index,const void* target) noexcept {

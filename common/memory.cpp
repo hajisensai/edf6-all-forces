@@ -56,14 +56,31 @@ struct PageCache {
     static_assert(kSize/kWays==(1<<12),"page bucket hash uses the top twelve bits");
     struct Entry { std::uintptr_t pageAllows; ULONGLONG tick; };
     Entry e[kSize];
-    __forceinline Entry& Slot(std::uintptr_t page) noexcept {
+    __forceinline Entry* Bucket(std::uintptr_t page) noexcept {
         const auto first=((page/kPage)*0x9E3779B97F4A7C15ull >> 52)*kWays;
-        auto* set=e+first;
+        return e+first;
+    }
+    // Search without ranking replacement candidates. Slot zero dominates
+    // dense walks. For a collision, pick the first matching way in reverse
+    // order so MSVC can use conditional moves on the same cache line.
+    __forceinline Entry* Find(std::uintptr_t page) noexcept {
+        static_assert(kWays==4,"the unrolled lookup must cover the entire bucket");
+        auto* set=Bucket(page);
+        if((set[0].pageAllows&~(kPage-1))==page)return set;
+        Entry* hit=(set[3].pageAllows&~(kPage-1))==page ? set+3 : nullptr;
+        if((set[2].pageAllows&~(kPage-1))==page)hit=set+2;
+        if((set[1].pageAllows&~(kPage-1))==page)hit=set+1;
+        return hit;
+    }
+    __forceinline Entry* Current(std::uintptr_t page,ULONGLONG now) noexcept {
+        auto* hit=Find(page);
+        return hit && hit->tick==now ? hit : nullptr;
+    }
+    __forceinline Entry& Slot(std::uintptr_t page) noexcept {
+        if(auto* hit=Find(page))return *hit;
+        auto* set=Bucket(page);
         auto* oldest=set;
-        for(int i=0;i<kWays;++i) {
-            if((set[i].pageAllows&~(kPage-1))==page)return set[i];
-            if(set[i].tick<oldest->tick)oldest=&set[i];
-        }
+        for(int i=1;i<kWays;++i)if(set[i].tick<oldest->tick)oldest=&set[i];
         return *oldest;
     }
     // Adjacent queries in last tick's traversal are candidates for a batch
@@ -106,7 +123,7 @@ struct PageCacheOwner {
     bool tried=false;
     ~PageCacheOwner() { if(pages) VirtualFree(pages,0,MEM_RELEASE); }
 };
-PageCache* Pages() noexcept {
+__forceinline PageCache* Pages() noexcept {
     thread_local PageCacheOwner owner;
     if(!owner.pages && !owner.tried) {
         owner.tried=true;
@@ -299,7 +316,7 @@ PrefetchStats TakePrefetchStats() noexcept {
 }
 
 namespace {
-inline void NoteHit(PageCache& cache,PageCache::Entry& hit,std::uintptr_t page,ULONGLONG now) noexcept {
+__forceinline void NoteHit(PageCache& cache,PageCache::Entry& hit,std::uintptr_t page,ULONGLONG now) noexcept {
     if(!(hit.pageAllows&4u)){
         if(hit.pageAllows&8u)++cache.prefetched.hits;
         hit.pageAllows|=4u;cache.Observe(page,now);
@@ -317,10 +334,9 @@ __declspec(noinline) bool QueryPages(PageCache* cache,std::uintptr_t first,std::
     PSAPI_WORKING_SET_EX_INFORMATION ask[kPrefetchPages];
     int asked=0;
     for(std::uintptr_t page=first;;page+=kPage) {
-        auto& hit=cache->Slot(page);
-        if((hit.pageAllows&~(kPage-1))==page && hit.tick==now) {
-            NoteHit(*cache,hit,page,now);
-            if((hit.pageAllows&need)!=need) return false;
+        if(auto* hit=cache->Current(page,now)) {
+            NoteHit(*cache,*hit,page,now);
+            if((hit->pageAllows&need)!=need) return false;
         } else {
             cache->Observe(page,now);
             ask[asked]={};
@@ -340,8 +356,7 @@ __declspec(noinline) bool QueryPages(PageCache* cache,std::uintptr_t first,std::
         while(cache->cursor<stop && asked<maxAsk) {
             const auto candidate=cache->Candidate(cache->cursor++);
             if(candidate>=first && candidate<=last)continue;
-            const auto& slot=cache->Slot(candidate);
-            if(slot.tick==now && (slot.pageAllows&~(kPage-1))==candidate)continue;
+            if(cache->Current(candidate,now))continue;
             ask[asked]={};
             ask[asked++].VirtualAddress=reinterpret_cast<void*>(candidate);
         }
@@ -367,15 +382,14 @@ bool Readable(const void* ptr,std::size_t size,bool writable) noexcept {
     const unsigned char need=writable ? kRead|kWrite : kRead;
     const ULONGLONG now=GetTickCount64();
     const std::uintptr_t first=at&~(kPage-1),last=(end-1)&~(kPage-1);
-    const std::uintptr_t pages=(last-first)/kPage+1;
     PageCache* cache=Pages();
-    if(pages>kMaxPages || !cache) return ReadableByRegion(at,end,need,now);
+    if(last-first>=kMaxPages*kPage || !cache) return ReadableByRegion(at,end,need,now);
     for(std::uintptr_t page=first;;page+=kPage) {
-        auto& hit=cache->Slot(page);
-        if(hit.tick!=now || (hit.pageAllows&~(kPage-1))!=page)
+        auto* hit=cache->Current(page,now);
+        if(!hit)
             return QueryPages(cache,page,last,at,end,need,now);
-        NoteHit(*cache,hit,page,now);
-        if((hit.pageAllows&need)!=need)return false;
+        NoteHit(*cache,*hit,page,now);
+        if((hit->pageAllows&need)!=need)return false;
         if(page==last)return true;
     }
 }
@@ -393,8 +407,7 @@ public:
         const std::uintptr_t first=at&~(kPage-1),last=(at+size-1)&~(kPage-1);
         if((last-first)/kPage+1>kMaxPages) return;   // Readable asks such a span by region
         for(std::uintptr_t page=first;;page+=kPage) {
-            const auto& hit=cache_.Slot(page);
-            bool queued=(hit.pageAllows&~(kPage-1))==page && hit.tick==now_;
+            bool queued=cache_.Current(page,now_)!=nullptr;
             for(int i=0;i<asked_ && !queued;++i) queued=reinterpret_cast<std::uintptr_t>(ask_[i].VirtualAddress)==page;
             if(!queued) {
                 if(asked_==kPrefetchPages) Flush();
