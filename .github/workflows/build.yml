@@ -178,6 +178,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python tests/test_hydrate_release_models.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tests/test_vehicle_pack.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python tools/selftest.py
 
       - name: Verify stable release tag before using private inputs
@@ -250,6 +252,8 @@ jobs:
           # Source tools load the same Recast-enabled native helper as the frozen installer.
           New-Item -ItemType Directory -Force "$root/build/pylib" | Out-Null
           Copy-Item build/pylib/edf6cmpl.dll "$root/build/pylib/"
+          New-Item -ItemType Directory -Force "$root/build/tools" | Out-Null
+          Copy-Item build/tools/EDF6LandBattleship.dll "$root/build/tools/"
           Copy-Item third_party/recastnavigation/License.txt "$root/LICENSE.recastnavigation.txt"
           Copy-Item README.md, README.ja.md, README.zh-CN.md, autoturret/LICENSE $root
           New-Item -ItemType Directory -Force "$root/docs" | Out-Null
@@ -259,6 +263,27 @@ jobs:
           Compress-Archive -Path "$root/*" -DestinationPath "build/$name.zip"
           "TOOLS=build/$name.zip" >> $env:GITHUB_ENV
           "TOOLS_NAME=$name" >> $env:GITHUB_ENV
+
+      # Only a main or stable release may consume the separately pinned vehicle models.
+      - name: Additional vehicle pack
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag')
+        shell: pwsh
+        env:
+          EDF6_MODEL_INPUT_TOKEN: ${{ secrets.EDF6_MODEL_INPUT_TOKEN }}
+        run: |
+          $name = $env:INSTALLER_NAME -replace '^EDF6VehicleCrew-', 'EDF6AdditionalVehicles-'
+          python tools/vehicle_pack.py ci (Get-Content -Raw data/landship-release-input.txt).Trim() "build/$name.zip"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "VEHICLES_NAME=$name" >> $env:GITHUB_ENV
+          "VEHICLES=build/$name.zip" >> $env:GITHUB_ENV
+
+      - uses: actions/upload-artifact@v4
+        if: env.VEHICLES != ''
+        with:
+          name: ${{ env.VEHICLES_NAME }}
+          path: ${{ env.VEHICLES }}
+          if-no-files-found: error
+          compression-level: 0
 
       - uses: actions/upload-artifact@v4
         with:
@@ -284,6 +309,8 @@ jobs:
           "DEBUG_SETUP=$setup" >> $env:GITHUB_ENV
           "DEBUG_VERSION=$debugVersion" >> $env:GITHUB_ENV
           $debugAssets = @(Get-ChildItem -File -LiteralPath build/debug-assets | ForEach-Object FullName)
+          if (-not $env:VEHICLES) { throw 'Additional vehicles missing' }
+          $debugAssets += $env:VEHICLES
           gh release delete nightly --cleanup-tag --yes 2>$null
           $global:LASTEXITCODE = 0
           $notes = "main 最新 Debug 构建（$($env:GITHUB_SHA.Substring(0,7))），每次推送 main 自动更新。正式版见 v* 版本。玩家可用 EDF6AllForces-Setup.exe 切换正式版 / Debug 版，或直接下载 EDF6VehicleCrew-*.zip。`n`n$(git log -1 --pretty=%s)"
@@ -320,6 +347,8 @@ jobs:
           python tools/mirror_installer.py --prepare $env:GITHUB_REF_NAME $env:INSTALLER $setup build/stable-assets
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $assets = @(Get-ChildItem -File -LiteralPath build/stable-assets | ForEach-Object FullName)
+          if (-not $env:VEHICLES) { throw 'Additional vehicles missing' }
+          $assets += $env:VEHICLES
           gh release create $env:GITHUB_REF_NAME @assets $env:TOOLS --verify-tag --title $env:GITHUB_REF_NAME --generate-notes --latest
 
   mirror-stable:
