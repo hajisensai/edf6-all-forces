@@ -729,14 +729,14 @@ void SetLevel(Robo& r) noexcept {
     const float k=0.015f*r.level;
     const float smc[4]={1.0f*k,0.25f*k,0.5f*k,1.0f*k};
     std::memcpy(sm.bullet.color,smc,sizeof(smc));
-    sm.aimLimit=0.5f; sm.spread=(std::max)(0.05f,0.25f/s); sm.interval=5; sm.duration=300; sm.charge=180;
+    sm.aimLimit=0.5f; sm.spread=(std::max)(0.05f,0.25f/s); sm.interval=4; sm.duration=300; sm.charge=180;
     sm.shotLoops=true;
     sm.chargeSe=L"ロボ小ビームチャージ"; sm.shotSe=L"ロボ小ビーム発射"; sm.look=kChargeSmall; sm.hitSe=L"ロボビーム着弾小"; sm.flashLife=10; sm.flashOffset=0.0f;
     Gun& md=r.gun[kMiddle];
     md.bullet.speed=2.0f; md.bullet.life=600; md.bullet.damage=(std::max)(1.0f,30.0f*s); md.bullet.explosion=9.0f+s; md.bullet.size=40.0f;
     const float mdc[4]={0.25f,0.5f,1.5f,1.0f};
     std::memcpy(md.bullet.color,mdc,sizeof(mdc));
-    md.aimLimit=0.2f; md.spread=0.1f; md.interval=2; md.duration=1;
+    md.aimLimit=0.2f; md.spread=0.1f; md.interval=1; md.duration=1;
     md.charge=(std::max)(20,static_cast<int>(180.0f*(1.0f+0.1f*(s-1.0f))));
     md.chargeSe=L"ロボ飛行形態中型キャノンチャージ"; md.shotSe=L"ロボ肩ビーム発射"; md.look=kChargeMiddle; md.hitSe=L"ロボビーム着弾中"; md.flashLife=35; md.flashOffset=0.0f;
     Gun& lg=r.gun[kLarge];
@@ -744,7 +744,7 @@ void SetLevel(Robo& r) noexcept {
     lg.bullet.size=40.0f;
     const float lgc[4]={0.5f,0.5f,2.0f,1.0f};
     std::memcpy(lg.bullet.color,lgc,sizeof(lgc));
-    lg.aimLimit=0.0f; lg.spread=0.1f; lg.interval=31; lg.duration=600; lg.charge=300;
+    lg.aimLimit=0.0f; lg.spread=0.1f; lg.interval=30; lg.duration=600; lg.charge=300;
     lg.chargeSe=nullptr; lg.shotSe=L"ロボバスター砲発射"; lg.look=kChargeLarge; lg.hitSe=L"ロボビーム着弾大"; lg.flashLife=60; lg.flashOffset=5.0f;
     Gun& gn=r.gun[kGenocide];
     gn.bullet.speed=0.1f; gn.bullet.life=6000; gn.bullet.damage=(std::max)(1.0f,80.0f*s); gn.bullet.explosion=100.0f; gn.bullet.size=120.0f;
@@ -1029,7 +1029,8 @@ void BodyEnter(Robo& r,int s) noexcept {
         r.flags=8;
         PlaySe(r,L"ロボ飛行形態バスター砲チャージ",r.pos);
         Gun& g=r.gun[kLarge];
-        g.charge=300; g.interval=31; g.duration=600; g.aimLimit=0.65f; g.spread=0.1f; g.look=kChargeLarge;
+        // 4.1 0x2784CC..0x2784F2: ship S3 buster fires straight ahead (aimLimit 0, interval 30).
+        g.charge=300; g.interval=30; g.duration=600; g.aimLimit=0.0f; g.spread=0.1f; g.look=kChargeLarge;
         GunEnter(r,g,kG1);
         break;
     }
@@ -1173,11 +1174,12 @@ void BodyTick(Robo& r) noexcept {
 void ToRobot(Robo& r) noexcept {
     if(r.form==1)return;
     r.form=1;
-    const float k=Cfg().edf41RoboGunEvery>0 ? 0.0f : 1.0f;   // dev: the guns' own short timers below
+    // 4.1 0x2780FE..0x278183: robot auto-fire timers scale inversely with s = level/10.
+    auto per=[s=r.s](float x) { const int v=static_cast<int>(x/(s>0.01f ? s : 1.0f)); return v>0 ? v : 1; };
     Gun& sm=r.gun[kSmall];
     Gun& md=r.gun[kMiddle];
-    sm.autoFire=true; sm.autoCount=0; sm.autoMin=static_cast<int>(900*k); sm.autoMax=static_cast<int>(1200*k);
-    md.autoFire=true; md.autoCount=0; md.autoMin=static_cast<int>(300*k); md.autoMax=static_cast<int>(480*k);
+    sm.autoFire=true; sm.autoCount=0; sm.autoMin=per(900.0f); sm.autoMax=per(1200.0f);
+    md.autoFire=true; md.autoCount=0; md.autoMin=per(300.0f); md.autoMax=per(480.0f);
     if(Cfg().edf41RoboGunEvery>0) { sm.autoMin=sm.autoMax=md.autoMin=md.autoMax=Cfg().edf41RoboGunEvery; }
     r.vel[0]=r.vel[1]=r.vel[2]=0.0f;
     r.roll=0.0f;
@@ -1830,10 +1832,15 @@ void Tick(Robo& r) noexcept {
     if(r.body==kS9)r.playerAttack=-1;
     Move(r);
     NetPose(r);   // online: a guest copy pulled to the host's pose
-    for(int g=0;g<4;++g)GunTick(r,r.gun[g],g);
     WriteMatrix(r);
     MoveSound(r.drive,r.pos);
     r.eventSounds.MoveAll([&](SoundHandle& handle) { MoveSound(handle,r.pos); });
+}
+
+// 4.1 0x277629..0x27770B: run the four gun groups after AimBones + the second skeleton rebuild so
+// FireOne, ChargeTick and MuzzleFlash see the rotated muzzle world matrices of this frame.
+void PostTick(Robo& r) noexcept {
+    for(int g=0;g<4;++g)GunTick(r,r.gun[g],g);
     NetOut(r);    // online: the deciding copy's periodic state
     if(r.ticks%600==0) {
         float durability=0.0f;
@@ -1863,12 +1870,29 @@ bool Inverse(const float* m,float* out) noexcept {
     return true;
 }
 
-// 4.1 0x27AC20 (angles) + 0x27BB70 (bones), the knee and shoulder groups only, after the stock Update (the CAS has written this
-// frame's local matrices, bone record +0x70; the skeleton is built from them at the start of the next Update, 0x1100010):
-//  - the target, seen from the aim bone's position in its muzzle locator's frame as the animation alone would have it (4.1's
-//    rows of 0x3232D0), gives a pitch -atan2(y, |xz|) and a yaw atan2(x, z) (0x51B490); the angles move 5 % of the way there a
-//    frame, at most 0.01 rad (the step's length); no target / the S3 buster (+0x15F4 bit 3) / the dying: back to 0;
-//  - the bone's local becomes Rx(pitch) Ry(yaw) x the CAS's local (0xE5810 on bone +0x60 in 4.1).
+// Defensive restore before orig_Update: if CAS did not overwrite an aim bone's local matrix
+// (+0x70) this frame, restore the unrotated base local so orig_Update builds a pure CAS world pose.
+void RestoreAimBones(Robo& r) noexcept {
+    char* skel=static_cast<char*>(r.obj)+kEaoSkeleton;
+    if(!Readable(skel,0x28))return;
+    char* recs=*reinterpret_cast<char**>(skel+0x10);
+    const std::int64_t count=*reinterpret_cast<const std::int64_t*>(skel+0x20);
+    if(!recs || count<=0 || count>512 || !Readable(recs,static_cast<std::size_t>(count)*0x110))return;
+    for(int k=kSmall;k<=kMiddle;++k)
+        for(int i=0;i<r.gun[k].muzzles;++i) {
+            Muzzle& z=r.gun[k].muzzle[i];
+            if(!z.haveWritten || z.bone<0 || z.bone>=count)continue;
+            char* rec=recs+static_cast<std::size_t>(z.bone)*0x110;
+            if(std::memcmp(rec+0x70,z.written,64)==0)std::memcpy(rec+0x70,z.base,64);
+        }
+}
+
+// 4.1 0x277450 -> 0x27AC20 (angles) + 0x27BB70 (bones) + second BuildSkeleton (0x50AED0 -> EDF6 0x1100B90):
+// In EDF6, App slot 7 (0x1165B40) overwrites rec+0x70 from CAS before slot 5 on every frame, so writing rec+0x70
+// after orig_Update without rebuilding the skeleton (ModelMatrix) left rec+0xB0 permanently unrotated.
+// Here orig_Update just ran the first BuildSkeleton on pure CAS locals; we compute angles from that pure CAS pose,
+// write Rx(pitch)*Ry(yaw)*base into rec+0x70, and immediately rebuild the skeleton via ModelMatrix so both the
+// following GunTick and slot-3 rendering see the rotated gun bones.
 // muzzle_small_l sits on small_gun_r while its aim bone is small_gun_l (and the other way): 4.1's data, kept.
 void AimBones(Robo& r) noexcept {
     char* skel=static_cast<char*>(r.obj)+kEaoSkeleton;
@@ -1877,35 +1901,14 @@ void AimBones(Robo& r) noexcept {
     const std::int64_t count=*reinterpret_cast<const std::int64_t*>(skel+0x20);
     if(!recs || count<=0 || count>512 || !Readable(recs,static_cast<std::size_t>(count)*0x110))return;
     const bool on=r.haveTarget && !(r.flags&8) && !r.ragdoll && r.body<kS10;
-    // pass 1: the wanted angles, from the frames the skeleton now holds with last frame's base locals put back
+    // pass 1: wanted angles from the pure CAS animation pose orig_Update just built into rec+0xB0
     float want[2][2][2]={};
     for(int k=kSmall;k<=kMiddle;++k)
         for(int i=0;i<r.gun[k].muzzles;++i) {
             Muzzle& z=r.gun[k].muzzle[i];
             if(z.bone<0 || z.bone>=count || !on || !z.found)continue;
-            float mz[16];
-            if(!LocatorMatrix(z.loc,mz))continue;
-            // the muzzle's own bone: its world without this file's rotation = base x parent world
-            const std::ptrdiff_t mb=(static_cast<const char*>(z.loc.bone)-recs)/0x110;
-            const Muzzle* owner=nullptr;
-            for(int kk=kSmall;kk<=kMiddle && !owner;++kk)
-                for(int ii=0;ii<r.gun[kk].muzzles;++ii)
-                    if(r.gun[kk].muzzle[ii].bone==mb && r.gun[kk].muzzle[ii].haveWritten)owner=&r.gun[kk].muzzle[ii];
             float m0[16];
-            std::memcpy(m0,mz,sizeof(m0));
-            if(owner && mb>=0 && mb<count) {
-                const char* rec=recs+mb*0x110;
-                const std::int32_t parent=*reinterpret_cast<const std::int32_t*>(rec+0x10);
-                float wc[16],inv[16],w0[16],tmp[16];
-                std::memcpy(wc,rec+0xB0,64);
-                if(parent>=0 && parent<count && Inverse(wc,inv)) {
-                    float pw[16];
-                    std::memcpy(pw,recs+static_cast<std::size_t>(parent)*0x110+0xB0,64);
-                    Multiply(owner->base,pw,w0);
-                    Multiply(mz,inv,tmp);
-                    Multiply(tmp,w0,m0);
-                }
-            }
+            if(!LocatorMatrix(z.loc,m0))continue;
             const float* bp=reinterpret_cast<const float*>(recs+static_cast<std::size_t>(z.bone)*0x110+0xE0);
             const float d[3]={r.target[0]-bp[0],r.target[1]-bp[1],r.target[2]-bp[2]};
             float l[3];
@@ -1917,7 +1920,8 @@ void AimBones(Robo& r) noexcept {
             want[k][i][0]=-std::atan2(l[1],std::sqrt(l[0]*l[0]+l[2]*l[2]));
             want[k][i][1]=(l[0]==0.0f && l[2]==0.0f) ? 0.0f : std::atan2(l[0],l[2]);
         }
-    // pass 2: ease the angles, write the locals
+    // pass 2: ease the angles, write rotated locals, and rebuild bone world matrices immediately (4.1 0x277555)
+    bool rotated=false;
     for(int k=kSmall;k<=kMiddle;++k)
         for(int i=0;i<r.gun[k].muzzles;++i) {
             Muzzle& z=r.gun[k].muzzle[i];
@@ -1939,7 +1943,16 @@ void AimBones(Robo& r) noexcept {
             std::memcpy(rec+0x70,out,64);
             std::memcpy(z.written,out,64);
             z.haveWritten=true;
+            rotated=true;
         }
+    if(rotated && !r.ragdoll) {
+        const char* o=static_cast<const char*>(r.obj);
+        if(Readable(o+kMatrixAt,64)) {
+            float now[16];
+            std::memcpy(now,o+kMatrixAt,sizeof(now));
+            ModelMatrix(r.obj,now);
+        }
+    }
 }
 
 // 4.1 0x278190: in the robot form each foot's IK target (CAS variable v_ik_target_l / _r) is its toe's world matrix; EDF6's
@@ -2014,6 +2027,7 @@ std::uint64_t __fastcall UpdateWrap(void* self,void* dt) {
             if(!r.broken) {
                 NetIn(r);   // online (edf41net)
                 Tick(r);
+                RestoreAimBones(r);
                 // the foot IK targets for the skeleton the stock Update builds now from the matrix just written
                 const char* o=static_cast<const char*>(self);
                 if(Readable(o+kMatrixAt,64)) {
@@ -2035,6 +2049,7 @@ std::uint64_t __fastcall UpdateWrap(void* self,void* dt) {
             Robo& r=it->second;
             Events(r);
             AimBones(r);
+            PostTick(r);
             p6::LightsStep(r.lights,dt);
             WriteMatrix(r);   // the class's update leaves the matrix alone; keep ours for the next frame's draw
             // the lock point on ロックオン (on hara1's origin when the model has no such locator)
