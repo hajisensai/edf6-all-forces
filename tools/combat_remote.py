@@ -14,7 +14,7 @@ import tempfile
 import threading
 import uuid
 
-import remote_check as rc
+import build_vm as rc
 
 ROOT = Path(rc.ROOT)
 BINARIES = ('Mods/Plugins/EDF6VehicleCrew.dll', 'Mods/Plugins/EDF6AutoTurret.dll',
@@ -56,7 +56,7 @@ def execute(args, out, capture):
     if not config.is_file() and not args.pve_config:
         config = Path(rc.CONFIG)
     if not config.is_file():
-        raise SystemExit('Use --pve-config with a remote-check.json as described in tools/remote_check.py')
+        raise SystemExit('Use --pve-config with the project remote-check.json')
     cfg = json.loads(config.read_text(encoding='utf-8-sig'))
     vm, repo = cfg['ssh'], cfg['repo']
     name = 'combat-' + hashlib.sha256(str(ROOT).encode()).hexdigest()[:12]

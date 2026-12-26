@@ -131,6 +131,19 @@ def ground_fault(text):
     return None
 
 
+def quiet_start():
+    """Wait briefly for unrelated work to subside, before EDF6 has been launched."""
+    began = time.monotonic()
+    a = perfrun.machine_times()
+    while a and time.monotonic() - began < 30:
+        time.sleep(.75)
+        b = perfrun.machine_times()
+        if not b or b[1] <= a[1] or (b[0] - a[0]) * 3 < b[1] - a[1]:
+            break
+        a = b
+    return round(time.monotonic() - began, 2)
+
+
 def collect(game, out, seconds, crew, *, quick=False, scale=1, stacks=0, headroom=False, assets=None, soldier='ranger'):
     import drive
     import gen
@@ -216,6 +229,7 @@ def collect(game, out, seconds, crew, *, quick=False, scale=1, stacks=0, headroo
 
     drive.BELOW_NORMAL = True
     try:
+        data['before_launch_wait'] = quiet_start()
         data['launch'] = time.time()
         data['drive_rc'] = drive.run(game, 'range', 1, seconds + stacks + 165, str(out / 'autopilot.log'),
                                      place=tuple(place), ini=settings, loadout=str(loadout), extra=('running',),
@@ -350,10 +364,13 @@ def report(out):
     if not observed['layers']['particles'] or not any(view['drawn'] for view in observed['views']):
         missing.append('未检测到新增分层粒子和特效绘制')
     cpu_ms = perf_report.read_cpu(out / 'cpu.txt').get('total')
+    others = None
     if cpu_ms is None or not run.get('machine'):
         missing.append('缺少 CPU 负载采样')
-    elif why := perfrun.contention(run, cpu_ms / (10 * seconds)):
-        missing.append(why)
+    else:
+        others = round(max(0, run['machine']['busy_cores'] - cpu_ms / (1000 * seconds)), 2)
+        if why := perfrun.contention(run, cpu_ms / (10 * seconds)):
+            missing.append(why)
     budget = combined_bench.summarize170(out)
     if not budget:
         missing.append('没有完整的 5 秒帧率窗口')
@@ -380,7 +397,7 @@ def report(out):
         ('launch', 'launch', 'entered'), ('load_and_spawn', 'entered', 'deployed'),
         ('sample', 'deployed', 'done'), ('restore', 'done', 'returned'), ('total', 'started', 'returned')) if a in run and b in run}
     data = dict(valid=not missing, missing=missing, stable170=bool(not missing and budget and budget['periods']==budget['passed_periods']),
-                timings_s=times, budget=budget, sha256=run['sha256'], enemies=actual, **observed,
+                timings_s=times, budget=budget, sha256=run['sha256'], enemies=actual, other_busy_cores=others, **observed,
                 gpu=perf_report.gpu_summary(out / 'gpu.csv'), scene=census.get('scene', {}),
                 npc=npc, frame=perf_report.read_frame_split(log, window), render=perf_report.read_render(log, window),
                 work_ms_per_step={f'{kind}/{name}': round(ms/steps, 5)
@@ -392,6 +409,9 @@ def report(out):
     summary += [f"分辨率 {', '.join(sizes) or '未知'}，限帧设置 {cap[-1] if cap else '未知'}，"
                 f"兵种 {run.get('soldier', 'ranger')}，快测预加载{'开启' if run.get('quick') else '关闭'}。",
                 f"插件 SHA-256 `{run['sha256']}`。", '']
+    if others is not None:
+        note = '后台负载偏高，避免与空闲时的成绩直接比较。' if others * 3 >= run['machine']['cores'] else ''
+        summary += [f"实测期间其他进程平均占用约 {others} 个逻辑核。{note}", '']
     if budget and not missing:
         summary += [f"完整窗口平均 {budget['fps']} FPS，最长帧 {budget['worst_ms']} ms。"
                     f"超过 170 Hz 帧预算的比例为 {budget['missed_pct']}%，达标窗口 {budget['passed_periods']}/{budget['periods']}。", '']
@@ -405,7 +425,7 @@ def report(out):
             summary.extend(['', '## 粒子上传采样', '', '| 时间（秒） | 实例数 | 映射容量（KiB） |', '|---:|---:|---:|'])
             for sample in observed['uploads']:
                 summary.append(f"| {sample['end_s']} | {sample['instances']} | {sample['capacity']*48/1024:g} |")
-            summary.append('表中容量是动态缓冲区的大小。实际传输量和驱动分配量未测。')
+            summary.extend(['', '表中容量是动态缓冲区的大小。实际传输量和驱动分配量未测。'])
         summary += ['', '## 游戏线程耗时', '', '| 阶段 | 毫秒/帧 |', '|---|---:|']
         for field, label in (('steps', '模拟步合计'), ('draw', '录制绘制命令'), ('fence wait', '等待渲染线程'), ('tail', '帧尾及限帧等待')):
             summary.append(f"| {label} | {data['frame'][field]:.3f} |")

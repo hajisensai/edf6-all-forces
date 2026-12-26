@@ -45,17 +45,9 @@ import threading
 
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CONFIG = os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~'), 'EDF6AllForces', 'remote-check.json')
-RENEW_S = 240
-SSH_OPTS = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=30']
+from build_vm import BUSY, CONFIG, RENEW_S, ROOT, SSH_OPTS, _git, ssh
+
 LABELS = ('tests/test_labels.json', 'cmake/test_labels.cmake')
-BUSY = 3   # the host's acquire: the build machine may not start now (it does not queue)
-
-
-def _git(*args: str, env: dict | None = None) -> str:
-    return subprocess.run(['git', '-C', ROOT, *args], check=True, capture_output=True, text=True,
-                          env=env).stdout.strip()
 
 
 def snapshot() -> str:
@@ -76,10 +68,6 @@ def snapshot() -> str:
     if tree == _git('rev-parse', 'HEAD^{tree}'):
         return head
     return _git('commit-tree', tree, '-p', head, '-m', 'remote-check snapshot')
-
-
-def ssh(target: str, command: str, **kw) -> subprocess.CompletedProcess:
-    return subprocess.run(['ssh', *SSH_OPTS, target, command], **kw)
 
 
 def run_here(labels: bool, argv: list[str]) -> int:
