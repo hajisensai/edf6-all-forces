@@ -20,6 +20,13 @@ bool StreamWorldPropsOpenGround(double x,double z,double& ox,double& oz) noexcep
 // stream's); the tick takes them.
 void StreamWorldPropsBlockIn(std::int32_t bx,std::int32_t bz,double originX,double originY,double originZ) noexcept;
 void StreamWorldPropsBlockOut(std::int32_t bx,std::int32_t bz) noexcept;
+// The terrain worker has finished cooking this block. Warm only the
+// matching landscape's immutable rows. A stale worker cannot seed a new map.
+namespace streamworld::fringe {class Landscape;}
+void StreamWorldPropsPrime(const streamworld::fringe::Landscape* land,std::int32_t bx,std::int32_t bz) noexcept;
+// Predicted impacts, including support targets. Persistent world coordinates.
+// No terrain access, so callers may still hold the stream lock.
+void StreamWorldPropsImpact(double worldX,double worldZ,double radius,unsigned holdMs=2000) noexcept;
 // TP::kAfterHudPublish after StreamWorldTick (game thread).
 void StreamWorldPropsTick() noexcept;
 // RP::kMissionState after ResetStreamWorld: the run's props let go (their objects are the ended map's scene's), the

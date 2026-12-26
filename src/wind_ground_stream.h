@@ -32,7 +32,9 @@ inline Result StreamCell(const streamworld::Edits& edits,const streamworld::surf
     int kind=sf::kGrass;
     std::uint8_t tint[3]{};
     double bed=0;
+    const double ground=edits.Base(x,z);
     if(!cover)sf::RangeLook(x,z,&kind,tint);
+    else if(!sf::InAtlas(x,z))sf::ElevationLook(ground,&kind,tint);
     else if(const auto* tile=cover->At(sw::BlockOf(x,z))) {
         const auto k=sw::BlockOf(x,z);
         const auto a=static_cast<unsigned>((x-sw::BlockOriginX(k))/sf::kNode);
@@ -48,7 +50,7 @@ inline Result StreamCell(const streamworld::Edits& edits,const streamworld::surf
     // This is a static map-wide boundary. Use the shipped base terrain,
     // including exteriors beyond the live block ring. Walking the unbounded
     // per-block edit history here would stall a long artillery barrage.
-    const double y=edits.Base(x,z)-datum+(std::max)(0.0,bed-sf::kWaterDrop);
+    const double y=ground-datum+(std::max)(0.0,bed-sf::kWaterDrop);
     if(!std::isfinite(y) || std::fabs(y)>1.e6)return Result::missing;
     out={static_cast<float>(y),CoverDrag(kind),true};
     return Result::found;

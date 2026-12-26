@@ -33,6 +33,7 @@
 #include "wind_ground_sources.h"
 #include "blast_effects.h"
 #include "streamworld.h"
+#include "streamworld_fringe.h"
 #include "streamworld_props.h"
 #include "edf41.h"
 #include "terrain_destruct_logic.h"
@@ -42,6 +43,7 @@
 #include "gpufx/foliage_render.h"
 #include "terrain_destruct_net.h"
 #include "terrain_scars.h"
+#include "terrain_placement.h"
 #include "gpufx/gpufx_world_geometry.h"
 #include "gpufx/gpufx_world_mesh.h"
 #include "terrain_props.h"
@@ -232,6 +234,14 @@ struct BuildingGround {
     explicit BuildingGround(std::shared_ptr<const terraindig::Destruct> owner):map(std::move(owner)),index(*map) {}
 };
 std::shared_ptr<BuildingGround> buildingGround;
+// Game-thread snapshot. This is acquired at the same time as PlaceBlocks,
+// before taking placeLock. A sample on a concave coastline can be in the
+// DESTRUCT rectangle yet outside the actual authored ground.
+std::shared_ptr<const terraindig::Destruct> blocksOf;
+std::shared_ptr<const streamworld::fringe::Landscape> nativeTerrain;
+bool PlacedSample(const terraindig::Destruct& d,float x,float z) noexcept {
+    return !nativeTerrain || blocksOf.get()!=&d || nativeTerrain->Native(x,z);
+}
 struct FloorRect {float x0,z0,x1,z1;};
 std::vector<FloorRect> changedFloors;   // game thread; wake settled rubble after releasing placeLock
 
@@ -270,7 +280,7 @@ struct Placed {
     std::uint32_t instance=0,piece=0;
     float m[16]={};
     std::shared_ptr<const terraindig::Destruct> d;
-    bool resolved=false,usable=false;
+    bool resolved=false,usable=false,fieldAway=false;
     bool block=false;   // a city model block (no Fmex: placed from the DESTRUCT instance, PlaceBlocks)
     std::vector<unsigned char*> chunks;   // a block: its mesh records
     std::vector<std::shared_ptr<const LeafCopy>> leaves;
@@ -426,8 +436,34 @@ std::map<std::pair<std::uint64_t,std::size_t>,std::list<RedrawJob>::iterator> qu
 std::vector<Redrawn> done;
 bool workerUp=false;
 using ScarKey=std::pair<std::uint64_t,std::size_t>;
-std::map<ScarKey,std::shared_ptr<const scars::Patch>> scarPatches;
+std::map<ScarKey,terraindig::PlacedScar> scarPatches;
 std::mutex scarLock;
+// Game thread. The renderer also reads this under scarLock. Placement
+// matrices, DESTRUCT box tests, damage messages, jobs and the building
+// foundation index never change coordinate systems when the room moves.
+terraindig::PlacementFrame terrainFrame;
+void MoveTerrainFrame(const float* off) noexcept {
+    // A late peer may first see a placed field while its fixed body is
+    // parked at the edge of the physics window. A lookup at that time
+    // must not permanently consume the ledger's events. Retry once at
+    // the next origin, never on each tick. Resolved fields keep their
+    // original samples and their progress.
+    if(!terrainFrame.AtHome()) {
+        AcquireSRWLockExclusive(&placeLock);
+        for(auto& entry:placed) {
+            auto& p=entry.second;
+            if(!p.fieldAway || p.usable)continue;
+            p.resolved=p.fieldAway=false;
+            p.chunks.clear();p.leaves.clear();p.blocks.clear();
+            p.applied={};
+        }
+        ReleaseSRWLockExclusive(&placeLock);
+    }
+    const std::lock_guard<std::mutex> lock(scarLock);
+    if(off)terrainFrame.MoveOrigin(off);
+    else terrainFrame={};
+    for(auto& entry:scarPatches)entry.second.local.reset();
+}
 
 // Rebuild only emits new vertices for ground that was cut. Take the exact rendered triangles (including MDB's
 // rounded vertex positions). Interpolate the burn depth on the very same grid diagonal as the excavation.
@@ -696,9 +732,10 @@ struct Muted { float centre[3]; ULONGLONG frame; };
 std::vector<Muted> muted;
 constexpr ULONGLONG kMutedFrames=3;
 constexpr float kMutedReach=0.1f;   // m: the bullet's centre against the asked one (a still bullet moves 0.001 m a frame)
-// The room's origin moved (origin_shift.h): what was heard and not yet dug. The placed pieces, their craters and scars are
-// an ordinary map's, whose origin never moves (a streamed map has no .DESTRUCT: tools/make_destruct_data.py).
+// The queued hits and the stream API are local. A host converts a hit to
+// map coordinates only as it enters the placed terrain ledger.
 OriginShiftHook originShift([](const float* off) noexcept {
+    MoveTerrainFrame(off);
     AcquireSRWLockExclusive(&heardLock);
     for(Heard& h:heard)AddOffset(h.centre,off);
     for(terraindig::Seen& s:seen)AddOffset(s.centre,off);
@@ -1294,8 +1331,9 @@ bool FindField(Placed& p,FieldSearch* fs) noexcept {
             bool aligned=true;
             for(int col=0;col<3;++col)for(int e=0;e<3;++e)aligned=aligned && std::fabs(at.r[col*4+e]-p.m[col*4+e])<1e-3f;
             if(!aligned)return;
-            float local[3];
-            ToModel(p.m,at.t,local);
+            float local[3],room[3];
+            terrainFrame.ToRoom(at.t,room);
+            ToModel(p.m,room,local);
             if(std::fabs(local[1])>1.0f)return;
             ++fs->aligned;
             if(!terraindig::FieldIs(want,local[0],local[2],s[0],s[2],resX,resZ)) {
@@ -1372,13 +1410,14 @@ bool ResolveBlockMeshes(Placed& p) noexcept {
 }
 bool Resolve(Placed& p) noexcept {
     if(p.resolved)return p.usable;
-    p.resolved=true;
+    p.resolved=true;p.fieldAway=false;
     const double t0=NowMs();
     const terraindig::Piece& c=p.d->pieces[p.piece];
     if(p.block) {
         if(!ResolveBlockMeshes(p))return false;
         FieldSearch fs;
         if(!FindField(p,&fs)) {
+            p.fieldAway=!terrainFrame.AtHome();
             char what[96];
             std::snprintf(what,sizeof what," (block %s)",terraindig::PieceName(*p.d,c));
             LogNoField(p,what,fs);
@@ -1415,6 +1454,7 @@ bool Resolve(Placed& p) noexcept {
     }
     FieldSearch fs;
     if(!FindField(p,&fs)) {
+        p.fieldAway=!terrainFrame.AtHome();
         LogNoField(p,"",fs);
         return false;
     }
@@ -1856,7 +1896,10 @@ std::size_t Commit(Placed& p,const std::vector<std::uint32_t>& surfaceKeys,Commi
             r.x0=(std::min)(r.x0,world[0]);r.x1=(std::max)(r.x1,world[0]);
             r.z0=(std::min)(r.z0,world[2]);r.z1=(std::max)(r.z1,world[2]);
         }
-        navchanges::Changed(r.x0,r.z0,r.x1,r.z1);   // collision changed on guests and snapshot repairs too
+        // Navigation uses the current local bounds. The foundation index
+        // below, like the installed grids it refers to, is in room space.
+        navchanges::Changed(terrainFrame.Local(0,r.x0),terrainFrame.Local(2,r.z0),
+                            terrainFrame.Local(0,r.x1),terrainFrame.Local(2,r.z1));
         const auto foundation=std::atomic_load(&buildingGround);
         if(foundation && foundation->map==p.d && OnlineHostOnly()) {
             foundation->index.Mark(r.x0,r.z0,r.x1,r.z1);
@@ -1914,7 +1957,7 @@ void PublishRedrawn() noexcept {
         } else drawn=p->block ? PublishBlock(*p,r.leaf,r.b,r.draw.front()) : Publish(*p,r.leaf,r.v,r.draw);
         if(drawn) {
             const std::lock_guard<std::mutex> lock(scarLock);
-            if(r.scar)scarPatches[{r.epoch,r.leaf}]=std::move(r.scar);
+            if(r.scar)scarPatches[{r.epoch,r.leaf}]={std::move(r.scar),{}};
             else scarPatches.erase({r.epoch,r.leaf});
         }
         if(!drawn || Cfg().debug)
@@ -1967,7 +2010,7 @@ bool Apply(const terraindig::Event& e) noexcept {
             const int j=static_cast<int>(std::round((z-p.grid.z0)/p.grid.sz));
             if(GridSurface(p,i,j,x,z)==-INFINITY && !p.brokenPaving.count(terraindig::Key(i,j)))return true;
         }
-        const bool no=terraindig::NoDig(*p.d,w[0],w[2]);
+        const bool no=terraindig::NoDig(*p.d,w[0],w[2]) || !PlacedSample(*p.d,w[0],w[2]);
         why.noDig+=no ? 1 : 0;
         return no;
     };
@@ -2035,7 +2078,7 @@ void SetDepths(Placed& p,const terraindig::Depths& target,const char* why) noexc
 // Use those final flags even for bullets sharing the same radius and damage (docs/re/drill-re.md, section 3).
 extern "C" void OnArea(const unsigned char* gdi) noexcept {
     BlastEffectsArea(gdi);   // the explosion model's ejecta and thermal (blast_effects.cpp), whatever the dig does
-    if((!Cfg().terrainDestruction && !StreamWorldTakesBlasts()) || !Readable(gdi,0x64))return;
+    if(!Cfg().terrainDestruction || !Readable(gdi,0x64))return;
     Heard h{};
     h.model=BlastModelOwnsCrater(gdi);
     std::memcpy(h.centre,gdi+0x30,12);
@@ -2108,6 +2151,8 @@ bool Receive(std::uint32_t peer,const char*,const void* bytes,std::size_t size,s
     const terraindig::net::Stats before=node.Counts();
     node.Receive(peer,bytes,size);
     const terraindig::net::Stats& after=node.Counts();
+    if(after.otherData!=before.otherData && logs++<kMostLogs)
+        Log("TERRAINDIG message from peer %u belongs to a different map: current ground and run unchanged",peer);
     if(after.mismatches!=before.mismatches)
         Log("TERRAINDIG hash round: %u placed pieces differ from the host's: their grids asked for",after.mismatches-before.mismatches);
     if(after.snapshots!=before.snapshots)Log("TERRAINDIG snapshot from the host taken (%u so far)",after.snapshots);
@@ -2136,6 +2181,7 @@ void NetReset() noexcept { node.RoomReset();StreamWorldNetReset(); }
 void BringAll() noexcept {
     for(auto& entry:placed) {
         Placed& p=entry.second;
+        if(p.fieldAway)continue;
         node.Bring(p.instance,p.applied,[&p](const terraindig::Depths& d){ SetDepths(p,d,d.empty() ? "whole again" : "the host's grid"); },
                    [](const terraindig::Event& e){ Apply(e); });
         if(p.usable)node.Book().Checkpoint(p.instance,p.applied,p.depths);
@@ -2211,6 +2257,9 @@ void DesyncKey() noexcept {
 void HostModelBlast(const Heard& h) noexcept {
     BlastGround g;
     if(!BlastModelCrater(h.centre,h.radius,&g))return;
+    // BlastModelCrater casts in the current physics world. Every event
+    // from this charge (bowl, lip and collapse) shares its map position.
+    terrainFrame.ToRoom(g.ground,g.ground);
     const auto d=CurrentDestruct();
     if(!d)return;
     auto dig=[&](const terraindig::Event& t) {
@@ -2267,8 +2316,9 @@ void HostBlasts(std::vector<Heard>& blasts) noexcept {
     if(!d)return;
     terraindig::Params params;
     params.scale=Cfg().terrainDestructScale;params.damageRef=Cfg().terrainDestructDamageRef;
-    for(const Heard& h:blasts) {
+    for(Heard h:blasts) {
         if(h.model){HostModelBlast(h);continue;}
+        terrainFrame.ToRoom(h.centre,h.centre);
         AcquireSRWLockExclusive(&placeLock);
         for(auto& entry:placed) {
             Placed& p=entry.second;
@@ -2308,7 +2358,8 @@ void HostBlasts(std::vector<Heard>& blasts) noexcept {
 void HostMelts(const std::vector<Melt>& list) noexcept {
     const auto d=CurrentDestruct();
     if(!d)return;
-    for(const Melt& m:list) {
+    for(Melt m:list) {
+        terrainFrame.ToRoom(m.centre,m.centre);
         AcquireSRWLockExclusive(&placeLock);
         for(auto& entry:placed) {
             Placed& p=entry.second;
@@ -2417,22 +2468,40 @@ void scars::InView(const float* view,const float* proj,Visible& out) {
     scorch::AppendVisible(frustum,out);
     VisibleAntDebris(frustum,out);
     const std::lock_guard<std::mutex> lock(scarLock);
-    for(const auto& entry:scarPatches)if(frustum.Contains(*entry.second))out.push_back(entry.second);
+    const auto room=terraindig::RoomFrustum(frustum,terrainFrame);
+    for(auto& entry:scarPatches)
+        if(room.Contains(*entry.second.room))out.push_back(entry.second.ForView(terrainFrame));
 }
 
 bool TerrainBuildingGround(float x,float y,float z,float& height) noexcept {
+    float current=0,base=0;int kind=0;
+    if(StreamWorldTakesBlasts() && StreamWorldSurfaceAt(x,z,current,base,kind)) {
+        height=current;
+        return true;
+    }
     const auto ground=std::atomic_load(&buildingGround);
     if(!ground)return false;
+    terrainFrame.ToRoom(x,y,z);
+    if(!PlacedSample(*ground->map,x,z))return false;
     const auto* candidates=ground->index.Terrain(x,z);
     if(!candidates)return false;
     AcquireSRWLockShared(&placeLock);
     const int sampled=FoundationAt(*ground->map,{x,y,z},y,*candidates,&height);
     ReleaseSRWLockShared(&placeLock);
+    if(sampled>=0)height=terrainFrame.Local(1,height);
     return sampled>=0;
 }
 static int QuerySurface(float x,float z,float y,bool strict,float* original=nullptr) noexcept {
+    if(!installed)return strict ? -1 : plume::kSoil;
+    // Query the active pool before taking a placement lock. On an
+    // extended map the stream rejects the whole authored region.
+    float current=0,base=0;int kind=0;
+    if(StreamWorldTakesBlasts() && StreamWorldSurfaceAt(x,z,current,base,kind))
+        return terraindig::StreamMaterial(y,current,base,kind,strict,original,kFieldMismatch);
     const auto d=CurrentDestruct();
-    if(!d || !installed)return strict ? -1 : plume::kSoil;
+    if(!d)return strict ? -1 : plume::kSoil;
+    terrainFrame.ToRoom(x,y,z);
+    if(!PlacedSample(*d,x,z))return strict ? -1 : plume::kSoil;
     if(strict && terraindig::NoDig(*d,x,z))return -1;
     const bool footprint=terraindig::HardFootprint(*d,x,z);
     if(footprint && !strict)return plume::kConcrete;
@@ -2453,7 +2522,7 @@ static int QuerySurface(float x,float z,float y,bool strict,float* original=null
         const float gap=Surface(p,m[0],m[2],&top) ? std::fabs(top-dug-m[1]) : 1e6f;
         if(gap>=bestGap)continue;
         bestGap=gap;
-        if(original)*original=y+top-m[1];
+        if(original)*original=terrainFrame.Local(1,y+top-m[1]);
         best=plume::SurfaceFromTerrain(HardnessAt(p,m[0],m[2]),p.block,footprint);
     }
     ReleaseSRWLockExclusive(&placeLock);
@@ -2481,6 +2550,10 @@ bool gpufx::worldgeo::ListName(const wchar_t* source,wchar_t (&key)[128]) noexce
 // the redraw worker or touch any GPU buffer to prepare secondary rays.
 void gpufx::worldgeo::AppendTerrain(Vec3 eye,Mesh& out,std::size_t limit) {
     if(!installed || out.size()>=limit)return;
+    // Broad-phase culling is in map coordinates. Only the submitted
+    // triangles are translated into the local camera's coordinates.
+    Vec3 roomEye=eye;
+    terrainFrame.ToRoom(roomEye.x,roomEye.y,roomEye.z);
     struct Leaf {
         std::shared_ptr<const LeafCopy> copy;
         float matrix[16]{};
@@ -2489,14 +2562,14 @@ void gpufx::worldgeo::AppendTerrain(Vec3 eye,Mesh& out,std::size_t limit) {
     };
     std::array<Leaf,24> nearby{};
     unsigned count=0,checks=0;
-    float world[3];Store(world,eye);
+    float world[3];Store(world,roomEye);
     if(TryAcquireSRWLockShared(&placeLock)) {
         for(const auto& e:placed) {
             const auto& p=e.second;
             if(++checks>2048)break;
             if(!p.usable || !p.layers || !p.d || p.instance>=p.d->instances.size())continue;
             const auto& in=p.d->instances[p.instance];
-            if(Gap2(eye,Point(in.wlo),Point(in.whi))>128.f*128.f)continue;
+            if(Gap2(roomEye,Point(in.wlo),Point(in.whi))>128.f*128.f)continue;
             float at[3];ToModel(p.m,world,at);
             for(std::size_t k=0;k<p.leaves.size() && k<p.chunks.size();++k) {
                 if(++checks>2048)break;
@@ -2513,6 +2586,7 @@ void gpufx::worldgeo::AppendTerrain(Vec3 eye,Mesh& out,std::size_t limit) {
                 }
                 auto& leaf=nearby[index];leaf.copy=copy;leaf.local=Point(at);leaf.d2=d2;
                 std::memcpy(leaf.matrix,p.m,sizeof(leaf.matrix));
+                terrainFrame.ToLocal(leaf.matrix+12);
             }
         }
         ReleaseSRWLockShared(&placeLock);
@@ -2525,19 +2599,22 @@ void gpufx::worldgeo::AppendTerrain(Vec3 eye,Mesh& out,std::size_t limit) {
     {
         const std::unique_lock<std::mutex> lock(scarLock,std::try_to_lock);
         if(lock.owns_lock())for(const auto& item:scarPatches) {
-            const auto& p=item.second;
-            if(p && Gap2(eye,Point(p->lo.data()),Point(p->hi.data()))<=128.f*128.f)scarsHere[n++]=p;
+            const auto& p=item.second.room;
+            if(p && Gap2(roomEye,Point(p->lo.data()),Point(p->hi.data()))<=128.f*128.f)scarsHere[n++]=p;
             if(n==scarsHere.size())break;
         }
     }
     const auto stop=(std::min)(limit,out.size()+512);
+    const auto localPoint=[](const float* p) {
+        return Vec3{terrainFrame.Local(0,p[0]),terrainFrame.Local(1,p[1]),terrainFrame.Local(2,p[2])};
+    };
     std::size_t scanned=0;
     for(unsigned k=0;k<n && out.size()<stop;++k) {
         const auto& p=*scarsHere[k];
         for(std::size_t j=0;j+2<p.indices.size() && out.size()<stop && ++scanned<=2048;j+=3) {
             const auto a=p.indices[j],b=p.indices[j+1],c=p.indices[j+2];
             if(a>=p.vertices.size() || b>=p.vertices.size() || c>=p.vertices.size())continue;
-            GroundFace(eye,p.vertices[a].xyz,p.vertices[b].xyz,p.vertices[c].xyz,Point,{.09f,.072f,.057f},out);
+            GroundFace(eye,p.vertices[a].xyz,p.vertices[b].xyz,p.vertices[c].xyz,localPoint,{.09f,.072f,.057f},out);
         }
     }
     for(unsigned i=0;i<count && out.size()<limit && scanned<8192;++i) {
@@ -2574,10 +2651,11 @@ void gpufx::worldgeo::AppendTerrain(Vec3 eye,Mesh& out,std::size_t limit) {
 // the dig. If there is no such copy the caller samples static collision.
 windground::Result windground::PlacedFloor(float x,float z,float& y,int& material) noexcept {
     if(!installed)return Result::missing;
+    x=terrainFrame.Room(0,x);z=terrainFrame.Room(2,z);
     if(!TryAcquireSRWLockShared(&dataLock))return Result::busy;
     const auto active=destruct;
     ReleaseSRWLockShared(&dataLock);
-    if(!active)return Result::missing;
+    if(!active || !PlacedSample(*active,x,z))return Result::missing;
     if(!TryAcquireSRWLockShared(&placeLock))return Result::busy;
     float highest=-INFINITY;
     // A map with more instances than this uses the fixed-world acceleration
@@ -2612,13 +2690,21 @@ windground::Result windground::PlacedFloor(float x,float z,float& y,int& materia
     }
     ReleaseSRWLockShared(&placeLock);
     if(!std::isfinite(highest))return Result::missing;
-    y=highest;
+    y=terrainFrame.Local(1,highest);
     return Result::found;
 }
 
 bool TerrainGroundAt(float x,float z,float y,float* groundY,int* surface) noexcept {
+    if(!installed || !groundY || !surface)return false;
+    float current=0,base=0;int kind=0;
+    if(StreamWorldTakesBlasts() && StreamWorldSurfaceAt(x,z,current,base,kind)) {
+        *groundY=current;*surface=kind;
+        return true;
+    }
     const auto d=CurrentDestruct();
-    if(!d || !installed || !groundY || !surface)return false;
+    if(!d)return false;
+    terrainFrame.ToRoom(x,y,z);
+    if(!PlacedSample(*d,x,z))return false;
     const bool footprint=terraindig::HardFootprint(*d,x,z);
     float bestGap=INFINITY;
     AcquireSRWLockExclusive(&placeLock);
@@ -2636,7 +2722,7 @@ bool TerrainGroundAt(float x,float z,float y,float* groundY,int* surface) noexce
         const float gap=std::fabs(now-m[1]);
         if(gap>=bestGap)continue;
         bestGap=gap;
-        *groundY=y+now-m[1];
+        *groundY=terrainFrame.Local(1,y+now-m[1]);
         *surface=plume::SurfaceFromTerrain(HardnessAt(p,m[0],m[2]),p.block,footprint);
     }
     ReleaseSRWLockExclusive(&placeLock);
@@ -2712,10 +2798,10 @@ namespace {
 // The map's model blocks placed (the game thread; no object of the game's stands for one: each DESTRUCT instance of a
 // block placed once, upright, at its record's pos and yaw, the map loader's convention 0x1169B0 that
 // tools/terrain_check.place has: x' = c x + s z, z' = -s x + c z). Done once per loaded DESTRUCT.
-std::shared_ptr<const terraindig::Destruct> blocksOf;
 void PlaceBlocks() noexcept {
     const auto d=CurrentDestruct();
     if(d==blocksOf)return;
+    nativeTerrain=d ? StreamWorldFringeLoading() : nullptr;
     AcquireSRWLockExclusive(&placeLock);
     for(auto it=placed.begin();it!=placed.end();) {
         if(!it->second.block){++it;continue;}
@@ -2811,6 +2897,7 @@ void TakeProps() noexcept {
                 r.centre[0]=world[0];r.centre[2]=world[2];
             }
             if(std::hypot(r.centre[0]-r.anchor[0],r.centre[2]-r.anchor[2])<0.5f)r.centre[0]=r.anchor[0]-1.0f;
+            terrainFrame.ToLocal(r.anchor);terrainFrame.ToLocal(r.centre);
             asks.push_back(r);
             which.push_back(index);
         }
@@ -2850,6 +2937,10 @@ void TakeProps() noexcept {
 void TerrainDestructSceneOver() noexcept {
     raycache::Begin(0);
     changedFloors.clear();
+    MoveTerrainFrame(nullptr);
+    AcquireSRWLockExclusive(&heardLock);
+    heard.clear();seen.clear();melts.clear();muted.clear();
+    ReleaseSRWLockExclusive(&heardLock);
     if(auto g=std::atomic_load(&buildingGround))g->index.Reset();
     buildingnet::Clear();
     ResetBuildingMotion(true);
@@ -2861,11 +2952,12 @@ void TerrainDestructSceneOver() noexcept {
     AcquireSRWLockExclusive(&placeLock);
     placed.clear();byFmex.clear();
     ReleaseSRWLockExclusive(&placeLock);
-    blocksOf.reset();
+    blocksOf.reset();nativeTerrain.reset();
 }
 
 void ResetTerrainDestruct() noexcept {
     changedFloors.clear();
+    MoveTerrainFrame(nullptr);
     if(auto g=std::atomic_load(&buildingGround))g->index.Reset();
     buildingnet::Clear();
     ResetBuildingMotion(true);
@@ -2910,16 +3002,20 @@ void TerrainDestructTick() noexcept {
     // The host digs what it heard (its ini on); a guest drops its own blasts (the host's events dig them everywhere).
     // Online with the room's dig data check not holding, nothing digs and no round goes out (RoomRefuses).
     const bool refused=RoomRefuses();
-    // A streamed map: its ground is the stream's blocks (streamworld.cpp's edit table, the room's: streamworld_net.h), the
-    // placed pieces' dig is not run; the room refusing, nothing of it digs either.
-    if(StreamWorldTakesBlasts()) {
-        if(!refused) {
-            for(const Heard& h:blasts)StreamWorldBlast(h.centre,h.radius,h.damage,h.demolitionFlags);
-            for(const Melt& m:melted)StreamWorldMelt(m.centre,m.radius,m.depth);
-        }
-        StreamWorldFarShells(!refused);   // the shells taken over past the window: their craters, when they would have landed
-        blasts.clear();melted.clear();
+    if(!refused)node.RefreshData(); // the map can finish loading after the room announced its run
+    // A blast can straddle the authored map and its streamed extension.
+    // Route the full radius to both owners, each clips to its terrain. No
+    // centre-only test and no consumption of the other owner's event.
+    const bool streaming=StreamWorldTakesBlasts();
+    const auto targets=terraindig::Targets(streaming,streaming && StreamWorldKeepsPlacedTerrain(),
+                                           Cfg().terrainDestruction,OnlineHostOnly(),refused);
+    if(targets.streamed) {
+        for(const Heard& h:blasts)StreamWorldBlast(h.centre,h.radius,h.damage,h.demolitionFlags);
+        for(const Melt& m:melted)StreamWorldMelt(m.centre,m.radius,m.depth,m.ridge);
     }
+    // Still drain shells when disabled or refused, so old impacts never
+    // replay on re-enabling the map or admitting a new peer.
+    if(streaming)StreamWorldFarShells(targets.streamed);
     const auto buildingRun=node.Book().Of();
     if(!refused && buildingRun.data==env.Data())buildingnet::Tick(buildingRun.data,buildingRun.run);
     else buildingnet::Suspend();
@@ -2928,13 +3024,13 @@ void TerrainDestructTick() noexcept {
     // the run and the dug pieces, and one that lacks some asks for their grids (terrain_destruct_net.h).
     const bool reopened=wasRefused && !refused;
     wasRefused=refused;
-    if(OnlineHostOnly() && Cfg().terrainDestruction && !refused){HostBlasts(blasts);HostMelts(melted);}
+    if(targets.placed){HostBlasts(blasts);HostMelts(melted);}
     AcquireSRWLockExclusive(&placeLock);
     BringAll();
     RefreshGrass();
     PublishRedrawn();
     const auto foundation=std::atomic_load(&buildingGround);
-    const bool hostGround=foundation && OnlineHostOnly() && !refused && Cfg().terrainDestruction;
+    const bool hostGround=foundation && targets.placed;
     if(hostGround) {
         const double stop=NowMs()+0.2;
         for(unsigned i=0;i<64 && NowMs()<stop;++i)
@@ -2942,7 +3038,9 @@ void TerrainDestructTick() noexcept {
     }
     ReleaseSRWLockExclusive(&placeLock);
     TakeProps();
-    for(const auto& r:changedFloors)WakeBuildingFloor(r.x0,r.z0,r.x1,r.z1);
+    for(const auto& r:changedFloors)
+        WakeBuildingFloor(terrainFrame.Local(0,r.x0),terrainFrame.Local(2,r.z0),
+                          terrainFrame.Local(0,r.x1),terrainFrame.Local(2,r.z1));
     changedFloors.clear();
     if(hostGround)foundation->index.Deliver(4,&ApplyBuildingGroundChange);
     // The host's hash round: its run (even with nothing dug) and each dug piece's (seq, hash) to every guest, which

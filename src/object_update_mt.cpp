@@ -205,6 +205,8 @@ void ReportObjectUpdateMT(unsigned frames) noexcept {
         Log("PERF PREFETCH submitted=%u ready=%u discarded=%u installed=%u hits=%u",warm.submitted,warm.ready,
             warm.dropped,warm.installed,warm.hits);
     if(Cfg().perfProbe && warm.during)Log("PERF PREFETCH input+object launches=%u accepted=%u",warm.during,warm.accepted);
+    if(Cfg().perfProbe && warm.historyInstalled)
+        Log("PERF PREFETCH history installed=%u hits=%u",warm.historyInstalled,warm.historyHits);
     if(Cfg().perfProbe && s.registered+s.inlineCalls) {
         char reasons[512];
         int at=0;

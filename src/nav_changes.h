@@ -1,6 +1,6 @@
 #pragma once
 // The baked Havok graph is immutable while its world jobs run. Keep the physical
-// edits as a sparse, mission-local XZ overlay. Cells carry the last collision
+// edits as a sparse, world-keyed XZ overlay. Cells carry the last collision
 // commit, never a guessed height: the grid walker samples the actual floor near
 // the walker's Y (bridges/caves may share a cell). No physics calls under this lock.
 #include <algorithm>
@@ -23,7 +23,8 @@ struct Overlay {
     std::shared_mutex lock;
     std::unordered_map<std::uint64_t,Tile> tiles;
     std::atomic<std::uint64_t> latest{1};
-    std::uint64_t base=1;
+    std::uint64_t base=1,frame=1;
+    int tileOffset[2]{};  // local tile + offset = persistent mission tile
     std::atomic<bool> any{false};
     bool all=false;
 };
@@ -41,10 +42,10 @@ struct Bounds {
         z0=Cell((std::min)(az,bz));z1=Cell((std::max)(az,bz));
         return static_cast<std::int64_t>(Block(x1)-Block(x0)+1)*(Block(z1)-Block(z0)+1)<=16384;
     }
-    template<class Fn> void Visit(Fn fn) const {
+    template<class Fn> void Visit(const Overlay& d,Fn fn) const {
         for(int tz=Block(z0);tz<=Block(z1);++tz)for(int tx=Block(x0);tx<=Block(x1);++tx) {
             const int x=tx*kSide,z=tz*kSide;
-            fn(Key(tx,tz),(std::max)(0,x0-x),(std::max)(0,z0-z),
+            fn(Key(tx+d.tileOffset[0],tz+d.tileOffset[1]),(std::max)(0,x0-x),(std::max)(0,z0-z),
                (std::min)(kSide-1,x1-x),(std::min)(kSide-1,z1-z));
         }
     }
@@ -64,9 +65,34 @@ inline void Reset() noexcept {
     auto& d=detail::Data();
     std::unique_lock<std::shared_mutex> guard(d.lock);
     d.tiles.clear();d.all=false;
-    d.base=Latest()+1;
+    d.base=d.frame=Latest()+1;
+    d.tileOffset[0]=d.tileOffset[1]=0;
     d.latest.store(d.base,std::memory_order_release);
     d.any.store(false,std::memory_order_release);
+}
+// Moving the origin invalidates every search using old local coordinates.
+// It must not mark every piece of real terrain as permanently damaged.
+// Use integral tile offsets after local float-to-cell conversion, preserving
+// negative cell boundaries even hundreds of kilometres from the start.
+inline void MoveOrigin(const float* off) noexcept {
+    if(!off || (!off[0] && !off[1] && !off[2]))return;
+    using namespace detail;
+    auto& d=Data();
+    std::unique_lock<std::shared_mutex> guard(d.lock);
+    constexpr double side=kSide*kCell;
+    const double tx=d.tileOffset[0]-double(off[0])/side;
+    const double tz=d.tileOffset[1]-double(off[2])/side;
+    if(off[1]!=0 || !(std::fabs(tx)<1.e9/side && std::fabs(tz)<1.e9/side) ||
+       std::floor(tx)!=tx || std::floor(tz)!=tz) {
+        d.all=true;  // unsupported translation, recheck until the next run
+    } else {
+        d.tileOffset[0]=static_cast<int>(tx);
+        d.tileOffset[1]=static_cast<int>(tz);
+    }
+    d.frame=Latest()+1;
+    d.any.store(d.all || !d.tiles.empty() || d.tileOffset[0] || d.tileOffset[1],std::memory_order_release);
+    d.latest.store(d.frame,std::memory_order_release);
+    GraphChanged();
 }
 inline void Changed(float minX,float minZ,float maxX,float maxZ) noexcept {
     using namespace detail;
@@ -76,7 +102,7 @@ inline void Changed(float minX,float minZ,float maxX,float maxZ) noexcept {
     Bounds b;
     if(!b.Set(minX,minZ,maxX,maxZ))d.all=true;
     if(!d.all)try {
-        b.Visit([&](std::uint64_t key,int x0,int z0,int x1,int z1) {
+        b.Visit(d,[&](std::uint64_t key,int x0,int z0,int x1,int z1) {
             auto& t=d.tiles[key];
             t.newest=version;
             for(int z=z0;z<=z1;++z)for(int x=x0;x<=x1;++x)t.cells[z*kSide+x]=version;
@@ -93,7 +119,7 @@ inline std::uint64_t Read(const Overlay& d,float x0,float z0,float x1,float z1) 
     Bounds b;
     if(d.all || !b.Set(x0,z0,x1,z1))return Latest();
     std::uint64_t version=d.base;
-    b.Visit([&](std::uint64_t key,int ax,int az,int bx,int bz) {
+    b.Visit(d,[&](std::uint64_t key,int ax,int az,int bx,int bz) {
         const auto it=d.tiles.find(key);
         if(it==d.tiles.end() || it->second.newest<=version)return;
         const Tile& t=it->second;
@@ -106,12 +132,13 @@ inline std::uint64_t Read(const Overlay& d,float x0,float z0,float x1,float z1) 
 inline std::uint64_t Version(float x0,float z0,float x1,float z1) noexcept {
     auto& d=detail::Data();
     std::shared_lock<std::shared_mutex> guard(d.lock);
-    return detail::Read(d,x0,z0,x1,z1);
+    return (std::max)(d.frame,detail::Read(d,x0,z0,x1,z1));
 }
 inline bool Affected(float x,float z,float endX,float endZ,float radius) noexcept {
     if(!Any())return false;
     auto& d=detail::Data();
     std::shared_lock<std::shared_mutex> guard(d.lock);
+    if(d.tileOffset[0] || d.tileOffset[1])return true;  // the immutable navmesh is at the original origin
     // Short overlapping rectangles follow the corridor rather than marking every
     // route in the diagonal's enclosing rectangle. Long/invalid legs are rechecked.
     const float dx=endX-x,dz=endZ-z;

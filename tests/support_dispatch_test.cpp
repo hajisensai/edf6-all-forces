@@ -460,7 +460,13 @@ int protocolTicks=0;
 void SupportNetTick() noexcept {++protocolTicks;}
 void SeeFrame(const void*) noexcept {}
 void PlayAreaTick() noexcept {}
-void StreamWorldHoldLocal(const float*,float,unsigned) noexcept {}   // the streamed world (streamworld.cpp, not linked here)
+int holdCalls=0;
+float holdXs[5]{},holdRadii[5]{};
+void StreamWorldHoldLocal(const float* point,float radius,unsigned) noexcept {
+    if(streamnav::access.ready && holdCalls<5) {
+        holdRadii[holdCalls]=radius;holdXs[holdCalls++]=point[0];
+    }
+}
 void ResetSupportNet() noexcept {creationSeen=false;}
 bool ValidateMissionCrewPlan(const SupportPlan&) noexcept {return false;}
 bool ApplyMissionCrewPlan(std::uint64_t,const SupportPlan&,bool) noexcept {return false;}
@@ -916,6 +922,46 @@ int RunSupportDispatch() {
     check(SupportCallAt(0,target,note,128) && netRequests==1 && !made,"online click uses reliable request rather than local spawn");
     ResetSupportDispatch();made=boardRequests=0;held=0;seatNow=0;registered=0;registeredBeforeSeat=0;activated=0;SupportPlan networkPlan;
     pvpLifecycle=pvpAttachOrder=pvpSeatOrder=pvpActivateOrder=0;
+    {
+        using support_net::PlanResult;
+        auto& requests=streamnav::requests;
+        requests={};
+        streamnav::access.frame=[]() noexcept {return streamnav::MapFrame{9,20,-3};};
+        streamnav::access.ready=[](const float* p,bool*) noexcept {return p[0]>-1024.f;};
+        SupportPlan waiting{};
+        check(Plan(0,target,0,&waiting)==PlanResult::pending && !made && requests.count>0,
+              "aircraft wait for actual entry terrain before committing a plan");
+        check(requests.needs[0].column==18,"corridor loading requests absolute tiles after a rebase");
+        streamnav::access.ready=[](const float*,bool*) noexcept {return true;};
+        check(Plan(0,target,0,&waiting)==PlanResult::ready && !made,"the same pending flight may proceed when terrain is resident");
+        check(configuredHooks.prepare && configuredHooks.prepare(waiting)==PlanResult::ready,"the same terrain check runs on each peer");
+        waiting.run={1.f,0.f,1200.f};
+        requests={};
+        streamnav::access.ready=[](const float* p,bool*) noexcept {return p[0]<1024.f;};
+        check(configuredHooks.prepare(waiting)==PlanResult::pending && requests.count && requests.needs[0].column==21,
+              "peer waits for the run beyond the centre of the strike");
+        holdCalls=0;HoldAirSupport(waiting);
+        const auto covers=[&](float width) {
+            for(int x=-1200;x<=1200;++x) {
+                bool found=false;
+                for(int i=0;i<holdCalls;++i) {
+                    if(holdRadii[i]>512.f)return false;
+                    if(std::hypot(static_cast<float>(x)-holdXs[i],width)<=holdRadii[i])found=true;
+                }
+                if(!found)return false;
+            }
+            return true;
+        };
+        check(holdCalls==3 && holdXs[0]==0.f && covers(spread::RunHalfWidth(1)),
+              "the committed aim, run and both ends get continuous world-space leases");
+        for(unsigned i=1;i<8;++i)waiting.units[i]=waiting.units[0];
+        waiting.count=8;holdCalls=0;HoldAirSupport(waiting);
+        check(holdCalls==5 && covers(spread::RunHalfWidth(8)),"wide formation covers the full strike band");
+        streamnav::access.ready=[](const float* p,bool*) noexcept {return !(p[0]>-3072.f && p[0]<-2048.f);};
+        const float remoteEntry[3]={-5300.f,110.f,1.f};
+        check(!AirCorridorLoaded(remoteEntry,target,fixtureMs),"missing terrain halfway through a long approach delays admission");
+        streamnav::access={};requests={};
+    }
     check(Plan(0,target,0,&networkPlan)==support_net::PlanResult::ready && Spawn(10,networkPlan,false),"committed online plan creates registered stand-ins");
     check(pvpAttachSawEveryObject && pvpAttachedCount==networkPlan.count && pvpAttachOrder &&
           pvpAttachOrder<pvpSeatOrder && pvpSeatOrder<pvpActivateOrder,

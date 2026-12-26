@@ -212,9 +212,9 @@ def durability(kind: int) -> float:
     return DUR_TREE * len(members(kind, 0))
 
 
-def _debris(kind: int, slope: int) -> building_hk.Debris:
+def _debris(kind: int, slope: int, *, stem: str | None = None) -> building_hk.Debris:
     """A piece a tree, its body the box of the trunk and the crown's core."""
-    name = f'{building_hk.part_stem(stem_of(kind, slope), 0)}_hk'
+    name = f'{building_hk.part_stem(stem or stem_of(kind, slope), 0)}_hk'
     bones, bodies, children, parts = [], [], [], []
     for k, (foot, one) in enumerate(members(kind, slope)):
         bone = f'{name}{k:03d}'

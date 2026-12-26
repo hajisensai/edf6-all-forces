@@ -125,6 +125,17 @@ Sample WindowFlow(const Jet& jet,float x,float y,float z) noexcept {
 Sample Snapshot::At(float x,float y,float z,bool windows) const noexcept {
     if(!grid || !std::isfinite(x+y+z))return {};
     Sample s{SampleGrid(*grid,x,y,z),0};
+    // All interior tile seams are ordinary adjacent cells. At just the
+    // outside of a refined region blend into the continuing parent field.
+    if(detail[0])for(const auto& patch:detail) {
+        if(!patch)continue;
+        const float a=(x-patch->minX)/patch->dx,b=(z-patch->minZ)/patch->dz;
+        const float edge=(std::min)((std::min)(a,float(patch->nx)-a),(std::min)(b,float(patch->nz)-b));
+        if(edge<=0.f)continue;
+        const float w=Sat(edge*.5f);
+        s.flow=Mix(s.flow,SampleGrid(*patch,x,y,z),w*w*(3.f-2.f*w));
+        break;
+    }
     if(!windows || vents.empty())return s;
     // Use the most influential stream at an overlap. The upper/lower
     // halves of one opening are alternate streamline samples, not impulses
@@ -184,7 +195,7 @@ struct Obstacle {
     std::uint64_t key=0;
 };
 struct Stencil {
-    float linear[6]{}; // normalised neighbour coefficients
+    float linear[6]{}; // four lateral weights and two factored column coefficients
     float rhs=0;
 };
 inline Value SamplePlane(const Value* p,unsigned i,unsigned sx,float x,float z) noexcept {
@@ -233,7 +244,7 @@ struct Solver::State {
         floor.assign(plane,{});pore.assign(total,1.f);
         pressure.assign(total,0.f);nextPressure.assign(total,0.f);
         tentative.assign(total,{});conductance.assign(total,{});
-        exterior.resize(surface*kLevels);stencils.resize(total);
+        exterior.resize(surface*kLevels);stencils.assign(total,{});
         prepared=false;vents=VentSolver{};
         for(unsigned k=0;k<kLevels;++k) {
             Layer& m=strata[k];
@@ -356,9 +367,19 @@ struct Solver::State {
                 s.linear[0]=conductance[i-1].u*ix;s.linear[1]=r.u*ix;
                 s.linear[2]=conductance[i-plane].v*l.invY;s.linear[3]=r.v*l.invY;
                 s.linear[4]=conductance[i-row].w*iz;s.linear[5]=r.w*iz;
-                float degree=0;for(float w:s.linear)degree+=w;
-                s.rhs=degree>1.e-10f ? 1.f/degree : 0.f;
+                // Eliminate the row immediately below. For long maps the
+                // ground cells can be 340 times wider than high. A point
+                // iteration then leaves nearly the entire column coupled.
+                // Write the pivot as a sum of non-negative terms so a nearly
+                // sealed column does not lose its small horizontal aperture.
+                const float side=(s.linear[0]+s.linear[1])+(s.linear[4]+s.linear[5]);
+                const float below=k ? stencils[i-plane].linear[3] : 0.f;
+                const float pivot=side+s.linear[3]+s.linear[2]*(1.f-below);
+                // A fully isolated segment has an arbitrary pressure datum.
+                // Fix its top value at zero, retaining no flux to a solid.
+                s.rhs=pivot>1.e-15f ? 1.f/pivot : 0.f;
                 for(auto& w:s.linear)w*=s.rhs;
+                s.linear[3]=Sat(s.linear[3]);
             }
         }
     }
@@ -386,7 +407,59 @@ struct Solver::State {
         std::copy_n(fluid.data()+plane,plane,fluid.data());
         std::fill_n(fluid.data()+(kLevels+1)*plane,plane,ambient[kLevels-1]);
     }
-    void Advect(const Input& in,float dt) {
+    void Refine(const Refinement& detail,const Input& in,bool first) noexcept {
+        const Grid* g=detail.exterior && detail.exterior->Valid() ? detail.exterior : nullptr;
+        const bool resume=detail.initial && detail.initial->size()==surface*kLevels &&
+                          detail.timeAway && detail.timeAway->size()==surface;
+        const float rain=Safe(in.rain,0.f,1.f);
+        // Import one cell of the coarse field all around the child.
+        // Return to terrain coordinates before advection. Copying world
+        // lift as a second vertical wind would make a slope pump heat.
+        const auto outside=[&](unsigned x,unsigned z,unsigned k) {
+            if(!g)return ambient[k];
+            const float wx=domain.minX+(float(x)-.5f)*dx,wz=domain.minZ+(float(z)-.5f)*dz;
+            const float u=(wx-g->minX)/g->dx,v=(wz-g->minZ)/g->dz;
+            if(u<0 || u>g->nx || v<0 || v>g->nz)return ambient[k];
+            const SquareSample q(Span(u-.5f,g->nx),Span(v-.5f,g->nz),g->nx);
+            const auto* data=g->values.data();
+            Value wind=q.Interpolate(data+(k+1)*g->nx*g->nz);
+            const float sx=Mix(data[q.b].x-data[q.a].x,data[q.d].x-data[q.c].x,q.z)/g->dx;
+            const float sz=Mix(data[q.c].x-data[q.a].x,data[q.d].x-data[q.b].x,q.x)/g->dz;
+            wind.y-=strata[k].skin*(wind.x*Safe(sx,-.82f,.82f)+wind.z*Safe(sz,-.82f,.82f));
+            return Limit(wind);
+        };
+        const unsigned nx=domain.nx,nz=domain.nz;
+        for(unsigned k=0;k<kLevels;++k) {
+            const unsigned base=(k+1)*plane;
+            if(g) {
+                for(unsigned z=1;z<=nz;++z) {
+                    fluid[base+z*row]=outside(0,z,k);
+                    fluid[base+z*row+nx+1]=outside(nx+1,z,k);
+                }
+                for(unsigned x=0;x<=nx+1;++x) {
+                    fluid[base+x]=outside(x,0,k);
+                    fluid[base+(nz+1)*row+x]=outside(x,nz+1,k);
+                }
+            }
+            if(!first)continue;
+            const auto& l=strata[k];
+            for(unsigned z=0;z<nz;++z)for(unsigned x=0;x<nx;++x) {
+                const unsigned slot=z*nx+x;
+                const float age=resume ? (*detail.timeAway)[slot] : -1.f;
+                if(age<0.f) {fluid[At(x,k,z)]=outside(x+1,z+1,k);continue;}
+                const Value old=(*detail.initial)[k*surface+slot];
+                if(age==0.f) {fluid[At(x,k,z)]=old;continue;}
+                const Value env=outside(x+1,z+1,k);
+                const float drag=l.skin*(.012f+.14f*floor[(z+1)*row+x+1].rough);
+                const float speed=std::exp(-age*(1.f/(6.f+l.skin*4.f)+drag));
+                Value a=Mix(env,old,speed);
+                a.heat=Mix(env.heat,old.heat,std::exp(-age*(.041f+.21f*rain)));
+                fluid[At(x,k,z)]=Limit(a);
+            }
+        }
+        std::copy_n(fluid.data()+plane,plane,fluid.data());
+    }
+    void Advect(const Input& in,float dt,bool conservative) {
         const float rain=Safe(in.rain,0.f,1.f);
         for(unsigned k=0;k<kLevels;++k) {
             const Layer& l=strata[k];
@@ -410,7 +483,9 @@ struct Solver::State {
                     a.x=Mix(a.x,w.x,l.steering)*keep;
                     a.z=Mix(a.z,w.z,l.steering)*keep;
                     a.y=Mix(a.y,w.y,l.steering)*keep;
-                    a.heat=Mix(w.heat,a.heat,l.loss);
+                    // Detail transports heat once through the projected
+                    // faces below, after the new sources have contributed.
+                    a.heat=Mix(w.heat,conservative ? old.heat : a.heat,l.loss);
                     if(!k) {
                         // Wet ground cools the lowest layer by evaporation.
                         a.heat-=dt*rain*.065f;
@@ -472,15 +547,14 @@ struct Solver::State {
             }
         }
         for(unsigned k=0;k<kLevels;++k) {
-            const auto& w=ambient[k];
             const auto& layer=strata[k];
             for(unsigned z=0;z<nz;++z)for(unsigned i=At(0,k,z),x=0;x<nx;++x,++i) {
                 const auto& a=transport[i];
                 auto& face=tentative[i];
-                if(!x)tentative[i-1].u=w.x*pore[i];
-                if(!z)tentative[i-row].w=w.z*pore[i];
-                face.u=x+1==nx ? w.x*pore[i] : .5f*(a.x+transport[i+1].x)*(std::min)(pore[i],pore[i+1]);
-                face.w=z+1==nz ? w.z*pore[i] : .5f*(a.z+transport[i+row].z)*(std::min)(pore[i],pore[i+row]);
+                if(!x)tentative[i-1].u=fluid[i-1].x*pore[i];
+                if(!z)tentative[i-row].w=fluid[i-row].z*pore[i];
+                face.u=x+1==nx ? fluid[i+1].x*pore[i] : .5f*(a.x+transport[i+1].x)*(std::min)(pore[i],pore[i+1]);
+                face.w=z+1==nz ? fluid[i+row].z*pore[i] : .5f*(a.z+transport[i+row].z)*(std::min)(pore[i],pore[i+row]);
                 face.v=k+1==kLevels ? a.y*pore[i] : .5f*(a.y+transport[i+plane].y)*(std::min)(pore[i],pore[i+plane]);
                 const float div=Divergence(i,layer);
                 stats.divergenceBefore+=div*div;
@@ -492,17 +566,26 @@ struct Solver::State {
     void Project(float dt,Diagnostics& stats) {
         const auto nx=domain.nx,nz=domain.nz;
         std::fill(pressure.begin(),pressure.end(),0.f);
-        // Damped Jacobi with an open pressure boundary and impermeable ground.
-        // Pressure gradients use the same face area as the continuity equation.
-        constexpr unsigned iterations=12;
+        // Block Jacobi across columns, exact vertical Thomas solve within
+        // each one. Factorisation is shared until the terrain/structure changes.
+        // Keep the open side/top boundary and the closed floor in the halo.
+        constexpr unsigned iterations=8;
+        constexpr float relax=.78f;
         for(unsigned iter=0;iter<iterations;++iter) {
             const float* p=pressure.data();
             for(unsigned k=0;k<kLevels;++k)for(unsigned z=0;z<nz;++z) {
                 for(unsigned i=At(0,k,z),end=i+nx;i<end;++i) {
                     const auto* w=stencils[i].linear;
-                    const float a=w[0]*p[i-1]+w[1]*p[i+1]+w[2]*p[i-plane]+
-                                  w[3]*p[i+plane]+w[4]*p[i-row]+w[5]*p[i+row];
-                    nextPressure[i]=Mix(p[i],a-fluid[i].x,.78f);
+                    const float a=(w[0]*p[i-1]+w[1]*p[i+1])+(w[4]*p[i-row]+w[5]*p[i+row]);
+                    nextPressure[i]=a-fluid[i].x+w[2]*nextPressure[i-plane];
+                }
+            }
+            for(unsigned k=kLevels;k-->0;)for(unsigned z=0;z<nz;++z) {
+                for(unsigned i=At(0,k,z),end=i+nx;i<end;++i) {
+                    // The upper row has already been relaxed. Remove the
+                    // retained old pressure before back substitution.
+                    const float upper=nextPressure[i+plane]-(1.f-relax)*p[i+plane];
+                    nextPressure[i]=Mix(p[i],nextPressure[i],relax)+stencils[i].linear[3]*upper;
                 }
             }
             pressure.swap(nextPressure);
@@ -529,6 +612,90 @@ struct Solver::State {
         stats.cells=surface*kLevels;
         stats.divergenceBefore=std::sqrt(stats.divergenceBefore/stats.cells);
         stats.divergenceAfter=std::sqrt(stats.divergenceAfter/stats.cells);
+    }
+    void TransportHeat(float dt) noexcept {
+        // Upwind finite-volume transport. The two cells sharing a face
+        // see precisely the same rate in opposite directions, even at
+        // 1024 m block boundaries and between unequal vertical layers.
+        // Bound the donor's total outflow to its accessible volume.
+        const unsigned nx=domain.nx,nz=domain.nz;
+        const auto pos=[](float v){return (std::max)(0.f,v);};
+        for(unsigned k=0;k<kLevels;++k) {
+            const auto& l=strata[k];
+            for(unsigned z=0;z<nz;++z)for(unsigned i=At(0,k,z),end=i+nx;i<end;++i) {
+                const auto& f=tentative[i];
+                const float loss=dt*((pos(f.u)+pos(-tentative[i-1].u))*ix+
+                                     (pos(f.w)+pos(-tentative[i-row].w))*iz+
+                                     (pos(f.v)+pos(-tentative[i-plane].v))*l.invY);
+                // transport.x is spent. Keep the boundary halos readable,
+                // independent of which cells have already received heat.
+                transport[i].x=transport[i].heat*(loss>pore[i] ? pore[i]/loss : 1.f);
+            }
+        }
+        for(unsigned k=0;k<kLevels;++k) {
+            const float h=strata[k].invY;
+            for(unsigned z=0;z<nz;++z) {
+                const unsigned first=At(0,k,z);
+                transport[first-1].x=fluid[first-1].heat;
+                transport[first+nx].x=fluid[first+nx].heat;
+            }
+            for(unsigned x=0;x<nx;++x) {
+                const auto first=At(x,k,0),back=At(x,k,nz-1);
+                transport[first-row].x=fluid[first-row].heat;
+                transport[back+row].x=fluid[back+row].heat;
+            }
+            for(unsigned z=0;z<nz;++z)for(unsigned i=At(0,k,z),end=i+nx;i<end;++i) {
+                if(pore[i]<=.00001f)continue;
+                if(k+1u==kLevels)transport[i+plane].x=fluid[i+plane].heat;
+                const auto rate=[&](float flux,unsigned a,unsigned b) {
+                    return flux*(flux>=0.f ? transport[a].x : transport[b].x);
+                };
+                const auto& f=tentative[i];
+                const float hOut=(rate(f.u,i,i+1)-rate(tentative[i-1].u,i-1,i))*ix+
+                                 (rate(f.w,i,i+row)-rate(tentative[i-row].w,i-row,i))*iz+
+                                 (rate(f.v,i,i+plane)-rate(tentative[i-plane].v,i-plane,i))*h;
+                fluid[i].heat=Safe(transport[i].heat-dt*hOut/pore[i],-30.f,60.f);
+            }
+        }
+    }
+    // Couple a room back to the surrounding atmosphere. The current
+    // publication is already projected. Mix into persistent state for the
+    // *next* advection and pressure solve, never into the read-only grid.
+    // These are aperture fluxes and scale with air volume, not another
+    // copy of the high-speed plume sampled by a listener near the sill.
+    void MixVents(float dt,Diagnostics& stats,const std::vector<Released>& openings) noexcept {
+        for(const auto& r:openings) {
+            const auto& j=r.jet;
+            if(!(std::fabs(j.speed)>.00001f))continue;
+            const float nx=j.normal[0],nz=j.normal[2];
+            const float x=j.center[0]+.65f*nx-domain.minX,z=j.center[2]+.65f*nz-domain.minZ;
+            if(!(x>=0.f && x<domain.width && z>=0.f && z<domain.depth))continue;
+            const auto col=Cell(x*ix,domain.nx),rowZ=Cell(z*iz,domain.nz);
+            const float base=floor[(rowZ+1)*row+col+1].ground;
+            const float low=j.center[1]-base-j.halfHeight,high=low+2.f*j.halfHeight;
+            const float swept=2.f*j.halfWidth*std::fabs(j.speed)*dt;
+            for(unsigned k=0;k<kLevels;++k) {
+                const Layer& l=strata[k];
+                const float bottom=l.dy-4.f;
+                if(bottom>=high)break;
+                const float height=AreaOverlap(bottom,bottom+l.dy,low,high);
+                const auto i=At(col,k,rowZ);
+                if(!(height>0.f && pore[i]>.00001f))continue;
+                auto& a=fluid[i];
+                const float volume=swept*height;
+                const float ratio=volume*ix*iz*l.invY/pore[i];
+                const float massRatio=j.speed>0.f ? ratio*(l.temp+a.heat)/(l.temp+j.heat) : ratio;
+                const float mix=-std::expm1(-massRatio);
+                const float normal=a.x*nx+a.z*nz;
+                const float change=mix*(j.speed-normal);
+                a.x+=nx*change;a.z+=nz*change;
+                if(j.speed>0.f) {
+                    a.heat=Mix(a.heat,j.heat,mix);
+                    stats.outflow+=volume;
+                } else stats.intake+=volume;
+                a=Limit(a);
+            }
+        }
     }
     void Store(Grid& out,Diagnostics& stats) const {
         out.minX=domain.minX;out.minZ=domain.minZ;out.nx=domain.nx;out.nz=domain.nz;
@@ -557,10 +724,18 @@ struct Solver::State {
 
 Solver::Solver():state_(std::make_unique<State>()) {}
 Solver::~Solver()=default;
-std::shared_ptr<const Snapshot> Solver::Step(const Input& in) {
+bool Solver::CopyFlow(unsigned x,unsigned z,unsigned side,Value* out) const noexcept {
+    const auto& s=*state_;
+    if(!out || !s.prepared || !side || side>s.domain.nx || side>s.domain.nz ||
+       x>s.domain.nx-side || z>s.domain.nz-side)return false;
+    for(unsigned k=0;k<kLevels;++k)for(unsigned j=0;j<side;++j)
+        std::copy_n(s.fluid.data()+s.At(x,k,z+j),side,out+(k*side+j)*side);
+    return true;
+}
+std::shared_ptr<const Snapshot> Solver::Step(const Input& in,const Refinement* detail) {
     if(!in.bounds.Valid() || !in.serial || !std::isfinite(in.seconds) || !std::isfinite(in.dt))return {};
     auto& s=*state_;
-    const bool first=!in.bounds.SameDomain(s.domain) || in.mission!=s.mission || !s.prepared;
+    const bool first=(detail && detail->initial) || !in.bounds.SameDomain(s.domain) || in.mission!=s.mission || !s.prepared;
     if(!(in.dt>0.f) || (!first && in.seconds<=s.last->seconds))return first ? nullptr : s.last;
     const auto begin=std::chrono::steady_clock::now();
     if(first)s.Init(in);
@@ -576,14 +751,21 @@ std::shared_ptr<const Snapshot> Solver::Step(const Input& in) {
     result->structureStamp=s.stamp;result->structureRevision=s.revision;
     auto grid=std::make_shared<Grid>();grid->serial=in.serial;
     s.Weather(in,dt,first);
-    s.Advect(in,dt);
+    if(detail)s.Refine(*detail,in,first);
+    s.Advect(in,dt,detail!=nullptr);
     s.Sources(in);
     s.Flux(dt,result->stats);
     s.Project(dt,result->stats);
+    if(detail)s.TransportHeat(dt);
     s.Store(*grid,result->stats);
     result->grid=std::move(grid);
-    s.vents.Step(in,s.exterior,*result);
-    IndexVents(*result);
+    if(detail) {
+        if(detail->vents)s.MixVents(dt,result->stats,*detail->vents);
+    } else {
+        s.vents.Step(in,s.exterior,*result);
+        s.MixVents(dt,result->stats,result->vents);
+        IndexVents(*result);
+    }
     result->stats.costMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();
     s.prepared=true;s.last=result;
     return result;

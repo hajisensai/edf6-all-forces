@@ -52,12 +52,20 @@ float SupportRunIn(const SupportAircraft&,float) noexcept { return supportRunIn;
 // Ground height under (x, z): flat by default; `supportSlope` m per m rising from the map's centre; `supportStep` a
 // ledge every 30 m outward (no flat ground anywhere). Vertical rays meet that same ground.
 float supportSlope=0,supportStep=0;
+bool absentFloor=false;
+int predictedFloors=0;
+bool StreamWorldForecastHeight(float,float,float& ground) noexcept {
+    ++predictedFloors;
+    if(!absentFloor)return false;
+    ground=440.f;return true;
+}
 float SupportGround(float x,float z) noexcept {
     const float r=std::sqrt(x*x+z*z);
     return r*supportSlope+(static_cast<int>(r/30.0f)%2 ? supportStep : 0.0f);
 }
 float MapRay(const float* from,const float* to,float* hit) noexcept {
     if(!supportSky && from[1]<10 && to[1]>10){hit[0]=from[0];hit[1]=10;hit[2]=from[2];return 0.5f;}
+    if(absentFloor && to[1]<from[1])return -1;
     const float g=SupportGround(from[0],from[2]);
     if(to[1]<from[1] && to[1]<g && from[1]>g){hit[0]=from[0];hit[1]=g;hit[2]=from[2];return 0.5f;}
     return -1;
@@ -219,6 +227,13 @@ int main() {
      Check(PreviewAirRoute(call0,supportTarget,observer,&preview)==support::Refusal::none &&
            !std::memcmp(preview.from,route.from,12) && !std::memcmp(preview.heading,route.heading,12),
            "the preview's entry is the planner's");}
+    predictedFloors=0;
+    Check(PlanAirSupport(four,supportTarget,observer,&route)==support::Refusal::none && predictedFloors==0,
+          "actual vertical terrain intersections are authoritative");
+    absentFloor=true;
+    Check(PlanAirSupport(four,supportTarget,observer,&route)==support::Refusal::none && route.from[1]>=515.f && predictedFloors>0,
+          "a distant unloaded ridge contributes to the provisional formation altitude");
+    absentFloor=false;
     supportSlope=0.05f;supportStep=2.0f;   // a hillside of ledges: no flat ground anywhere
     Check(PlanAirSupport(four,supportTarget,observer,&route)==support::Refusal::none,"air support needs no flat ground at all");
     {float slot[3];support::AirFormationSlot(route,3,1.0f,slot);float g=0;MapGroundNear(slot[0],slot[2],0,&g,true);

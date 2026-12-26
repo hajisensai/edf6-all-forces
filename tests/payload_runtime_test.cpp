@@ -64,9 +64,11 @@ bool ReadRound(const unsigned char* w,RoundModel* m) noexcept {
     *m={};m->kind=w[0x101]==1 || w[0x101]==2 || w[0x101]==10 || w[0x101]==13 || w[0x101]==21 ? RoundKind::homing : RoundKind::arc;m->lobbed=w[0x101]==3 || w[0x101]==4;m->speed=2;m->alive=300;return true;
 }
 namespace audio { void LockTone(int,float,const void*,const void*) noexcept {} }
-namespace blastfrag { Armour ClassifyTarget(const void*) noexcept { return Armour::none; } }
-bool AmmoBallisticsActive() noexcept { return false; }
-ammo::Profile AmmoProfileOfWeapon(const unsigned char*) noexcept { return {}; }
+bool useScore=false;
+int armourReads=0,profileReads=0,airProbes=0;
+namespace blastfrag { Armour ClassifyTarget(const void*) noexcept { ++armourReads;return Armour::none; } }
+bool AmmoBallisticsActive() noexcept { return useScore; }
+ammo::Profile AmmoProfileOfWeapon(const unsigned char*) noexcept { ++profileReads;return {}; }
 bool AmmoWeaponFuzeTag(const void*,bool,wchar_t*,std::size_t) noexcept { return false; }
 bool AmmoCycleWeaponFuze(unsigned char*,unsigned,unsigned char*) noexcept { return false; }
 bool AmmoCycleWeaponGroupFuze(unsigned char*,unsigned,unsigned char* const*,int) noexcept { return false; }
@@ -83,7 +85,7 @@ const void* lockObject=nullptr;
 const void* WeaponLockObject(const unsigned char*) noexcept { return lockObject; }
 const void* WeaponLockingObject(const unsigned char*) noexcept { return nullptr; }
 bool airTarget=false;
-bool GunnerAirTarget(const void*) noexcept { return airTarget; }
+bool GunnerAirTarget(const void*) noexcept { ++airProbes;return airTarget; }
 const void* enemyObject=nullptr;
 bool VisitEnemies(const unsigned char*,EnemyVisitor visit,void* ctx) noexcept {
     if(enemyObject){const float* p=reinterpret_cast<const float*>(static_cast<const unsigned char*>(enemyObject)+kPosition);visit(ctx,enemyObject,p);}
@@ -166,6 +168,62 @@ int main() {
         check(!NpcOwnWeaponsFire(v,0,target) && !catalogueReads,"expired rider or holders cannot fire stale weapons");
         Put<int>(ctrl[0],8,1);
         ResetPayload();
+    }
+    {
+        // A single eligible round wins without its numeric score. Check
+        // the sentinel against every armour and warhead branch.
+        bool selectable=true;
+        for(int i=0;i<=static_cast<int>(ammo::Warhead::kineticMissile);++i)
+            for(int j=0;j<=static_cast<int>(blastfrag::Armour::vehicleHeavy);++j)
+                for(float range:{40.f,175.f,310.f,925.f})for(bool air:{false,true})for(bool guided:{false,true})
+                    for(float blast:{0.f,6.f,24.f})for(int crowd:{0,3})for(int prefer:{-1,0,1}) {
+                        ammo::Profile prof{};prof.warhead=static_cast<ammo::Warhead>(i);
+                        const auto score=ammo::NpcAmmoScore(prof,static_cast<blastfrag::Armour>(j),range,air,crowd,guided,blast,prefer);
+                        if(!(score>-1.0f))selectable=false;
+                    }
+        check(selectable,"a lone eligible round always beats the empty selection");
+        auto* v=vehicles[0];
+        auto* seat=SeatAt(v,0);
+        unsigned char obj[0x500]{};
+        Put<float>(obj,kPosition,100.f);
+        Put<std::uint64_t>(seat,kSeatWeaponCount,1);
+        useScore=true;airTarget=true;airProbes=armourReads=profileReads=0;
+        NpcShotTarget straight{obj};
+        check(NpcPayloadSelect(v,0,75,straight)==weapons[0][0] && airProbes==0 && !profileReads && !armourReads,
+              "direct gun ignores unused air and scoring inputs");
+        catalogueReads=fileQueries=0;
+        check(!NpcSecondarySelect(v,0,75,straight) && !catalogueReads && !fileQueries && !airProbes,
+              "no independent trigger on the native tank");
+        weapons[0][0][0x101]=4; // uncatalogued lobbed round
+        NpcShotTarget high{obj};
+        check(!NpcPayloadSelect(v,0,75,high) && airProbes==1,"lone lobbed round still checks airborne targets");
+        airTarget=false;
+        NpcShotTarget low{obj};
+        check(NpcPayloadSelect(v,0,75,low)==weapons[0][0] && airProbes==2,"the next seat decision rechecks current ground");
+        airProbes=0;
+        check(!HasShot(v,weapons[0][0],obj,nullptr) && !airProbes,"off-axis target cannot require a terrain ray");
+        weapons[0][0][0x101]=0;
+        Put<std::uint64_t>(seat,kSeatWeaponCount,2);
+        Put<int>(weapons[0][0],kWeaponAmmo,0);
+        NpcShotTarget ground{obj};
+        check(!NpcPayloadSelect(v,0,250,ground) && airProbes==1,"an air-only store cannot engage ground targets");
+        airTarget=true;
+        NpcShotTarget sky{obj};
+        check(NpcPayloadSelect(v,0,250,sky)==weapons[0][1] && airProbes==2 && !profileReads && !armourReads,
+              "a single air-only store still requires an air target, without a ranking pass");
+        Put<int>(weapons[0][0],kWeaponAmmo,10);
+        NpcShotTarget choice{obj};
+        check(NpcPayloadSelect(v,0,400,choice)==weapons[0][1] && airProbes==3 && profileReads==2 && armourReads==1,
+              "both live choices score against the same observed target");
+        Put<void*>(v,0,image+kVt603);
+        weapons[0][1][0x101]=10;airTarget=false;
+        NpcShotTarget pair{obj};
+        check(NpcPayloadSelect(v,0,75,pair)==weapons[0][0] && airProbes==4,"secondary gets a pre-aim air sample");
+        airTarget=true; // even if the fixture changes between native aim and the secondary decision
+        check(NpcSecondarySelect(v,0,75,pair)==weapons[0][1] && airProbes==4,"both triggers share one target observation");
+        Put<void*>(v,0,image+kVt403);
+        Put<std::uint64_t>(seat,kSeatWeaponCount,3);weapons[0][1][0x101]=1;
+        useScore=false;airTarget=false;ResetPayload();
     }
     check(NpcPayloadSelect(vehicles[0],0,75,false)==weapons[0][0],"driver uses loaded main cannon at close ground range");
     check(NpcPayloadSelect(vehicles[0],0,800,false)==weapons[0][2],"driver uses ground missile beyond cannon lifetime range");

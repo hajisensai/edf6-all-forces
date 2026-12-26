@@ -5,6 +5,7 @@
 #pragma once
 
 namespace crew {
+namespace streamworld {struct OriginEpoch;}
 // Game thread (TP::kAfterHudPublish, outside both physics steps): one atomic load while no request is queued.
 void StreamWorldShiftTick() noexcept;
 // The mission's end: a run in progress is dropped (logged); a queued request stays for the next mission.
@@ -13,13 +14,23 @@ void ResetStreamWorldShift() noexcept;
 // The runtime shift's game side (streamworld.cpp ShiftOrigin; the same code the probe measures).
 // Whether this EDF.dll's shift is what this was written for and world 0 is there.
 bool StreamWorldShiftReady() noexcept;
+// Scripts request named RMPA points as a fresh pose. In a shifted mission
+// convert that pose only, never the shared RMPA or an existing actor.
+bool InstallStreamWorldMissionPoints() noexcept;
+bool StreamWorldMissionPointsReady() noexcept;
+// Original FMEX instances only. Called with the stream's lock, including
+// the callbacks from the loader/destructor. The map owns their lifetime.
+void StreamWorldTrackPlaced(unsigned char* fmex,bool attached) noexcept;
+void StreamWorldClearPlaced() noexcept;
 struct ShiftDone { double us=0;unsigned objects=0,rounds=0,kept=0,out=0,boxes=0; };   // out: bodies outside the box after it (0 is right); boxes: swshift::ShiftWorldBox
 // Everything of the game moved by `off` (m) at once: both physics worlds (their box written back round the new origin; a fixed
 // body that would leave it stays where it was), the GameObjects, the cameras, the rounds in flight, and every module's own
 // positions (origin_shift.h). Not the move area (it is the box's: the same round every origin), nor what streamworld.cpp draws
 // (its blocks' chunks). Game thread, outside the
 // physics steps. False: nothing was moved.
-bool StreamWorldMoveLocal(const float* off,ShiftDone* done) noexcept;
+// A mission with a native core supplies the current origin so that fixed
+// shapes parked beyond the active window can return to their true positions.
+bool StreamWorldMoveLocal(const float* off,ShiftDone* done,const streamworld::OriginEpoch* from=nullptr) noexcept;
 // Every GameObject's local position, handed to `see`; how many.
 unsigned StreamWorldEachObject(void* ctx,void(*see)(void*,const float*)) noexcept;
 // Where a car's hull stands in world 0 (its body's origin, local) and which way it points (radians about up): the probes'. False: unread.

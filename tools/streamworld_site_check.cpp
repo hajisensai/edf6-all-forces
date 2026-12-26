@@ -8,6 +8,7 @@
 //   streamworld_site_check up NODES W H PX PY NX NY OUT            Upsample (u16) on a raw u16 grid
 //   streamworld_site_check inflate IN SIZE OUT                     a zlib stream
 //   streamworld_site_check fingerprint PACK
+//   streamworld_site_check tiles PACK STREAM       check every tile and interpolation halo, including cold tiles
 // Exit 0 done, 1 refused (the reason on stdout), 2 usage.
 #define _CRT_SECURE_NO_WARNINGS
 #include "streamworld_site.h"
@@ -85,6 +86,15 @@ int main(int argc,char** argv) {
     const site::Loaded got=site::LoadSite(pack.Read(),pack.size,place.place);
     if(!got.terrain)return Refused(got.why);
     const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
+    if(cmd=="tiles" && argc==4) {
+        int failed=0;
+        if(!got.terrain->CheckTiles(true,failed)) {
+            std::printf("tile %d could not be decoded or neighbouring nodes disagree\n",failed);
+            return 1;
+        }
+        std::printf("tiles %zu warm %d shift %.6f\n",got.terrain->tiles.size(),got.terrain->warmed,got.terrain->HeightShift());
+        return 0;
+    }
     if(cmd=="grid" && argc==10) {
         std::vector<std::int64_t> out;
         for(long long j=0;j<n(7);++j)for(long long i=0;i<n(6);++i)out.push_back(got.terrain->Grid16(n(4)+i*n(8),n(5)+j*n(8)));
@@ -113,7 +123,7 @@ int main(int argc,char** argv) {
         for(int j=0;j<kSamples;++j)for(int i=0;i<kSamples;++i) {
             const std::uint16_t q=b[0].q[static_cast<std::size_t>(j)*kSamples+i];
             clamped+=q==0 || q==65535;
-            off=std::max(off,std::fabs(StoredLocal(q)+place.place.originY-ed.Sample(BlockOriginX(a)+i*kCell,BlockOriginZ(a)+j*kCell)));
+            off=std::max(off,std::fabs(StoredLocal(q)+b[0].heightShift+place.place.originY-ed.Sample(BlockOriginX(a)+i*kCell,BlockOriginZ(a)+j*kCell)));
         }
         std::printf("seam %d clamped %d stored %.4f build %.1f\n",worst,clamped,off,build);
         return 0;

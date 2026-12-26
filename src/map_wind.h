@@ -22,6 +22,7 @@ struct Force {
     Value impulse{};        // integrated velocity change, integrated K
     float expansion=0.f;    // radial impulse from a pressure pulse
 };
+struct TileRequest;
 struct Input {
     Area bounds{};
     std::uint64_t mission=0,serial=0;
@@ -32,12 +33,17 @@ struct Input {
     std::shared_ptr<const windground::Map> ground;
     std::shared_ptr<const buildingair::Scene> buildings;
     std::vector<Force> forces;
+    std::shared_ptr<const TileRequest> tiles; // only populated for streaming domains
 };
 struct Diagnostics {
     unsigned cells=0,known=0,obstructed=0,hot=0,buildings=0,apertures=0,open=0,flowing=0;
     float divergenceBefore=0.f,divergenceAfter=0.f,peakSpeed=0.f,maxHeat=0.f;
     float maxWindowSpeed=0.f,maxImbalance=0.f;
+    // Air volume exchanged with the exterior over this solver step, m^3.
+    double intake=0,outflow=0;
     double costMs=0;
+    unsigned tileRegions=0,tileActive=0,tileSurveyed=0,tileAsleep=0,tileRestored=0,tileRetained=0;
+    double tileMs=0;
 };
 struct Sample {
     Value flow{};
@@ -55,6 +61,9 @@ struct Snapshot {
     double seconds=0;
     Diagnostics stats{};
     std::vector<Released> vents;
+    // Camera regions occupy slots 0 and 1. A separate optional activity
+    // patch is for a remote fire or detonation, never a display selector.
+    std::array<std::shared_ptr<const Grid>,3> detail{};
     std::vector<unsigned> starts; // flattened horizontal grid -> [first,last)
     // All arguments and results in persistent room space except explicitly
     // local coordinates in Nearby. Doesn't allocate or touch the simulation.
@@ -71,7 +80,21 @@ public:
     ~Solver();
     Solver(const Solver&)=delete;
     Solver& operator=(const Solver&)=delete;
-    std::shared_ptr<const Snapshot> Step(const Input& in);
+    // Only a nested solve uses these borrowed buffers. The exterior
+    // supplies the previous ambient state. Openings are solved exactly
+    // once by the parent field, including their indoor mass balance.
+    struct Refinement {
+        const Grid* exterior=nullptr;
+        const std::vector<Released>* vents=nullptr;
+        // When the active footprint changes, resume the old cells.
+        // timeAway < 0 marks new ground that takes ambient conditions.
+        const std::vector<Value>* initial=nullptr;  // y,z,x
+        const std::vector<float>* timeAway=nullptr; // z,x
+    };
+    std::shared_ptr<const Snapshot> Step(const Input& in,const Refinement* detail=nullptr);
+    // Copies the next step's internal air state after room exchange,
+    // before adding the terrain-following velocity correction for display.
+    bool CopyFlow(unsigned x,unsigned z,unsigned side,Value* out) const noexcept;
 private:
     struct State;
     std::unique_ptr<State> state_;

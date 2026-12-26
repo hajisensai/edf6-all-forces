@@ -1504,8 +1504,12 @@ rotorclear::Result RotorClear(const float* pos,const float* vel,float rotor,floa
         [top](const float* at){ return RoofBelow(at,top); },push);
 }
 
-Avoidance AvoidMap(const float* pos,const float* vel,float* want,float* height,bool land,float stopDecel,float rotor) noexcept {
+Avoidance AvoidMap(const float* pos,const float* vel,float* want,float* height,bool land,float stopDecel,float rotor,
+                   bool logDue) noexcept {
     Avoidance r{-1.0f,-1.0f,-1e9f,-1e9f,0,{-1.0f,{0.0f,0.0f},0,-1e9f}};
+    // Landing uses the downward hit only for FlyLog. SenseFrame still checks contact
+    // and Avoid still runs the rotor wall rays on every step, including low rescues.
+    if(land && !logDue)return r;
     const float down[3]={pos[0],pos[1]-kRoofProbe*2.0f,pos[2]};
     float hit[3];
     if(CastRay(pos,down,hit)>=0.0f) {
@@ -1525,7 +1529,7 @@ Avoidance AvoidMap(const float* pos,const float* vel,float* want,float* height,b
     const float ahead[3]={pos[0]+dir[0]*look,0,pos[2]+dir[2]*look};
     const float roof=RoofBelow(ahead,top);
     r.roof=roof;
-    if(Cfg().debug)r.anyRoof=RoofBelow(ahead,top,true,&r.anyFlags);
+    if(logDue)r.anyRoof=RoofBelow(ahead,top,true,&r.anyFlags);
     if(*height<roof+kGroundClear)*height=roof+kGroundClear;
     // Walls: straight ahead and to both sides.
     float dist[3];
@@ -1563,9 +1567,9 @@ Avoidance AvoidMap(const float* pos,const float* vel,float* want,float* height,b
 // does not climb over them; `push`: the share of the rotor's push out of them it takes (rotorclear::PushShare: none
 // landing or lifting off).
 Avoidance Avoid(const float* pos,const float* vel,float* want,float* height,bool land,float stopDecel,float rotor,
-                float push) noexcept {
+                float push,bool logDue) noexcept {
     if(!Cfg().heliAvoid || !rayOk)return Avoidance{-1.0f,-1.0f,-1e9f,-1e9f,0,{-1.0f,{0.0f,0.0f},0,-1e9f}};
-    Avoidance r=AvoidMap(pos,vel,want,height,land,stopDecel,rotor);
+    Avoidance r=AvoidMap(pos,vel,want,height,land,stopDecel,rotor,logDue);
     r.rotor=RotorClear(pos,vel,rotor,stopDecel,want,height,!land,push);
     return r;
 }
@@ -2013,7 +2017,7 @@ struct Sense {
 // the guard orbit its state (the log's).
 struct Want { float vel[3],height,off; Orbit orbit; float orbitShift; };
 // What the controller gave the inputs, for the fire and the log.
-struct Control { float stickF,stickL,throttle,rotor,yaw,offYaw; Avoidance avoid; };
+struct Control { float stickF,stickL,throttle,rotor,yaw,offYaw; Avoidance avoid; bool logDue; };
 // What the guns did, for the log.
 struct Shot { bool gun,missile; float miss,cone; };
 
@@ -2430,10 +2434,11 @@ Control Steer(Heli& h,const Sense& s,Mode mode,Want& w) noexcept {
         w.height=pos[1]+(above ? kUnstick : -kUnstick);
     }
     Control c{};
+    c.logDue=Cfg().debug && s.ms-h.loggedAt>1000;
     // The rotor's push out of a wall: none landing, on the ground or lifting off, eased in after (rotor_clear.h PushShare).
     const float push=rotorclear::PushShare(land,s.grounded ? 0 : s.ms-h.groundAt,kLiftOffMs);
     c.avoid=Avoid(pos,h.vel,w.vel,&w.height,land || (mode==Mode::rescue && s.rescueLow),h.stopDecel,
-                  h.type ? h.type->rotor : kRotor506,push);
+                  h.type ? h.type->rotor : kRotor506,push,c.logDue);
     if((s.follow || s.engage) && !Guard(h) && !Leaving(h))std::memcpy(h.hold,pos,12);
 
     // Horizontal: the stick for the wanted velocity (full stick flies h.top) plus kBrakeGain per m/s it is
@@ -2582,7 +2587,7 @@ void FlyLog(Heli& h,const Sense& s,Mode mode,const Want& w,const Control& c,cons
             w.orbit.angle*180.0f/kPi,w.orbit.want*180.0f/kPi,w.orbit.place,w.orbit.count,std::sqrt(Dot2(h.vel,h.vel)),w.orbit.speed,pos[1],
             w.height,s.engage ? h.target.obj : nullptr,s.engage ? Dist2(pos,s.aim) : 0.0f);
     }
-    if(!Cfg().debug || ms-h.loggedAt<=1000)return;
+    if(!c.logDue)return;
     h.loggedAt=ms;
     const float speed=std::sqrt(Dot2(h.vel,h.vel)),aimedLead=Dist2(s.aim,s.lead);
     const Avoidance& a=c.avoid;

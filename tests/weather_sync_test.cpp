@@ -71,5 +71,31 @@ int main(){
     Sky::Tick(18100);if(Sky::Synced() || Sky::Seconds()!=12.)return 27;
     Sky::Apply({8000});clock.reset();if(Sky::Synced())return 28;
     Sky::Reset();if(Sky::Read().elapsedMs || Sky::Seconds()!=0)return 29;
+    // A drier host is authoritative, even when the local script last
+    // observed rain. A peer's own weather is used again after departure.
+    Weather::rain=89;Weather::shower=1;
+    if(Weather::Rain()!=89 || Weather::Shower(2.f)!=2.f)return 30;
+    p.state={0,0};
+    if(!c.receive(1,"",&p,sizeof(p),0) || Weather::Rain()!=0 || Weather::Shower(2.f)!=0.f)return 31;
+    if(Weather::Read().rain!=89 || Weather::Read().shower!=1)return 32;
+    p.state={19,1};
+    if(!c.receive(1,"",&p,sizeof(p),0) || Weather::Rain()!=19 || Weather::Shower(0.f)!=1.f)return 33;
+    p.state.shower=2;
+    if(c.receive(1,"",&p,sizeof(p),0) || Weather::Rain()!=19 || Weather::Shower(0.f)!=1.f)return 34;
+    c.left(1);
+    if(Weather::Rain()!=89 || Weather::Shower(.5f)!=.5f)return 35;
+    // Reset on the receiving machine without a disconnect. An unchanged
+    // host refreshes a 16-byte weather packet, not every other schema.
+    server=true;c.reset();clock.reset();c.joined(1);clock.joined(1);
+    calls[1]=0;c.update({},100);clock.update({},100);
+    if(calls[1]!=2)return 36;
+    Weather::Clear();c.update({},99+Weather::RefreshMs);
+    if(calls[1]!=2)return 37;
+    c.update({},100+Weather::RefreshMs);clock.update({},100+Weather::RefreshMs);
+    if(calls[1]!=3 || Sync::last.state.rain!=89)return 38;
+    server=false;Weather::rain=0;
+    const auto recovered=Sync::last;
+    if(!c.receive(1,"",&recovered,sizeof(recovered),0) || Weather::Rain()!=89)return 39;
+    c.reset();if(Weather::Rain()!=0)return 40;
     return 0;
 }

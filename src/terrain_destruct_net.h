@@ -364,7 +364,7 @@ public:
 };
 
 struct Stats { std::uint32_t events=0,snapshots=0,requests=0,mismatches=0,dropped=0,joinEvents=0,joinSnapshots=0,hellos=0,
-                       behind=0,
+                       behind=0,otherData=0,
                        early=0,   // the host: hellos of a guest that left the host's current run (not answered)
                        stale=0;   // a guest: the host's messages of the run it left (refused)
 };
@@ -380,6 +380,7 @@ public:
     // first since its last mission start (that mission's) and asks its host for the next run (hello).
     void Mission(std::uint32_t run) {
         assembler_.Clear();answered_.clear();
+        loaded_=env_.Data();helloPending_=false;roundDue_=false;
         if(env_.Host()) {
             run_=run ? run : 1;
             if(run_==ledger_.Of().run)run_=run_+1 ? run_+1 : 1;
@@ -390,7 +391,27 @@ public:
         if(played_.run)left_=played_;
         played_=RunKey{};
         ledger_.Start(RunKey{});
-        if(env_.Online())env_.SendHost(EncodeHello(RunKey{env_.Data(),1},left_.run));
+        helloPending_=true;
+        Hello();
+    }
+    // Preload and mission reset are independent. Receive can stage a
+    // catch-up before the map is present. Keep that ledger only if the
+    // loaded data agrees. Otherwise request the correct map once more.
+    // Call outside the placement lock, on the transport's game thread.
+    void RefreshData() noexcept {
+        const std::uint64_t data=env_.Data();
+        if(!data){loaded_=0;return;}
+        if(loaded_!=data) {
+            if(env_.Host()) {
+                ledger_.Start({data,run_});answered_.clear();roundDue_=true;
+            } else if(ledger_.Of().data!=data) {
+                ledger_.Start({});assembler_.Clear();played_={};helloPending_=true;
+            } else if(played_.data!=data)played_=ledger_.Of();
+            loaded_=data;
+        }
+        if(helloPending_ && !env_.Host()) {
+            try {Hello();} catch(...) {}  // leave it pending for a later tick
+        }
     }
     // A guest: the run it refuses (the one its last mission left; run 0: none).
     const RunKey& Left() const noexcept { return left_; }
@@ -449,6 +470,12 @@ public:
     void Receive(std::uint32_t peer,const void* bytes,std::size_t size) {
         Message m;
         if(!peer || !Decode(bytes,size,m)){++stats_.dropped;return;}
+        const auto data=env_.Data();
+        // The empty data id in a guest's hello means "still loading".
+        // No other foreign map can replace the ledger or shift its epoch.
+        if(data && data!=m.key.data && !(m.kind==Kind::hello && !m.key.data)) {
+            ++stats_.otherData;return;
+        }
         if(env_.Host()) {
             if(m.kind==Kind::hello) {   // a guest's mission started: what a joining peer gets, then the run's round
                 ++stats_.hellos;
@@ -469,11 +496,14 @@ public:
             return;
         }
         if(peer!=env_.HostPeer() || m.kind==Kind::request || m.kind==Kind::hello){++stats_.dropped;return;}
+        if(!data && ledger_.Of().data && m.key.data!=ledger_.Of().data) {
+            ++stats_.otherData;return; // do not overwrite a staged preload
+        }
         if(m.key!=ledger_.Of()) {
             if(left_.run && m.key==left_){++stats_.stale;return;}   // the run its last mission left: never again
             ledger_.Start(m.key);assembler_.Clear();
         }
-        if(!played_.run)played_=m.key;   // the first run taken since its mission start: this mission's
+        if(!played_.run || played_.data!=m.key.data)played_=m.key;   // the first run taken since its mission start: this mission's
         switch(m.kind) {
         case Kind::event:
             if(ledger_.Take(m.event))++stats_.events;
@@ -508,8 +538,10 @@ public:
     // must be the loaded map's.
     template<class Set,class ApplyFn>
     bool Bring(std::uint32_t instance,Applied& a,Set set,ApplyFn apply) const {
-        if(ledger_.Of().data!=env_.Data() && a.epoch==ledger_.Epoch())return false;
-        if(ledger_.Of().data!=env_.Data()) {
+        const auto data=env_.Data();
+        if(!data)return false; // no map can own a deferred grid yet
+        if(ledger_.Of().data!=data && a.epoch==ledger_.Epoch())return false;
+        if(ledger_.Of().data!=data) {
             if(a.seq || a.gen)set(Depths{});
             a=Applied{ledger_.Epoch(),0,0};
             return false;
@@ -518,6 +550,12 @@ public:
         return true;
     }
 private:
+    void Hello() {
+        if(helloPending_ && env_.Online()) {
+            const auto left=!loaded_ || loaded_==left_.data ? left_.run : 0u;
+            if(env_.SendHost(EncodeHello(RunKey{loaded_,1},left)))helloPending_=false;
+        }
+    }
     void HostKey() { if(env_.Host())ledger_.Start(RunKey{env_.Data(),run_}); }
     // The host's dug pieces at their head here: (instance, seq, hash).
     std::vector<HashRow> Rows() {
@@ -529,7 +567,8 @@ private:
         }
         return rows;
     }
-    bool roundDue_=false;
+    bool roundDue_=false,helloPending_=false;
+    std::uint64_t loaded_=0;
     Env& env_;
     Ledger ledger_;
     Assembler assembler_;

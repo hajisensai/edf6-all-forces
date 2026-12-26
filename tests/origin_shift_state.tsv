@@ -804,6 +804,9 @@ src/streamworld_objects.cpp	Run	player	mission	地图物体探针（开发命令
 src/streamworld_objects_logic.h	Request	rowYaw	vector	朝向角
 src/streamworld_objects_logic.h	Part	v3,v4	local	部件在模型里的向量
 src/streamworld_objects_logic.h	FragmentIn	pos	scratch	拼片段时的入参，写进片段后即弃
+src/streamworld_anchor.h	Fixed	world	world	原放置件的世界坐标，换原点、移出物理窗口与回程都由此重算位置
+src/streamworld_anchor.h	Fixed	local	elsewhere	streamworld_shift.cpp 在移动世界之前通过 anchor::Project 重算并与 Havok 一起提交，仅供后续核对
+src/streamworld_anchor.h	Draw	first	world	原生 FMEX 绘制件的任务坐标，每次搬移直接换算并重建当前剔除盒
 src/streamworld_origin.h	OriginEpoch	x,z	world	每次换原点的世界坐标记录，用来换算旧消息
 src/streamworld_outer.cpp	Corner	x,z	mission	outer 探针（开发命令启动）在盒子两角放测试盒，几个 tick 就写完日志收掉
 src/streamworld_outer_logic.h	Half	x,y,z	vector	盒的半长
@@ -894,9 +897,10 @@ src/tactical_team.h	BackStep	goal	scratch	后退步的返回值，调用方当�
 src/terrain_destruct.cpp	MeshGrid	cx,cz,ox,oz	local	地形片模型坐标系里的格网 / 叶子盒 / 块盒
 src/terrain_destruct.cpp	LeafCopy	lo,hi	local	地形片模型坐标系里的格网 / 叶子盒 / 块盒
 src/terrain_destruct.cpp	BlockCopy	lo,hi	local	地形片模型坐标系里的格网 / 叶子盒 / 块盒
-src/terrain_destruct.cpp	Placed	m	world	普通地图 .DESTRUCT 里地形片的摆放矩阵；流式地图不生成 .DESTRUCT 且本模块在其上提前返回，原点不会动
+src/terrain_destruct.cpp	Placed	m	world	安装时的地图坐标，与 .DESTRUCT 和弹坑账本对齐。物理查询、建筑锚点和绘制调用处用 terrainFrame 换算
 src/terrain_destruct.cpp	Placed.GroundInstance	box	local	地形片模型坐标系里的盒 / 封口
-src/terrain_destruct.cpp	RedrawJob	world	world	普通地图 .DESTRUCT 里地形片的摆放矩阵；流式地图不生成 .DESTRUCT 且本模块在其上提前返回，原点不会动
+src/terrain_destruct.cpp	RedrawJob	world	world	异步重绘在原地图坐标中完成。显示时取当前原点对应的焦痕副本
+src/terrain_placement.h	PlacementFrame	displacement	moved	terrain_destruct.cpp 的原点钩子在 scarLock 下更新累计平移并撤销旧绘制副本，重试和离场归零
 src/terrain_destruct.cpp	RedrawJob	closed	local	地形片模型坐标系里的盒 / 封口
 src/terrain_destruct.cpp	Heard	centre	moved	排队的爆点 / 熔坑 / 静音点，terrain_destruct.cpp 钩子在 heardLock 下平移
 src/terrain_destruct.cpp	Melt	centre	moved	排队的爆点 / 熔坑 / 静音点，terrain_destruct.cpp 钩子在 heardLock 下平移
@@ -1195,3 +1199,5 @@ src/wind_grid.h	Grid	minX,minZ,dx,dz	world	Fixed room corner and grid spacing. E
 src/wind_grid.h	Jet	center,halfWidth	moved	gpufx.cpp calls Environment::MoveOrigin on both frame copies. Snapshot::vents stays in room space and Nearby rebases when handing off.
 src/wind_grid.h	Jet	normal,halfHeight	vector	Outward direction and aperture half span.
 src/wind_grid.h	Environment	moved	moved	gpufx.cpp moves both published and pending weather. Lookup subtracts this cumulative translation.
+src/streamworld_ordnance.inc	Path	p,v,a,radius	frame	The world path is local to AddShells. Only the scheduling cursor persists.
+src/streamworld_fringe.h	Lot	x,z,yaw,radius	world	Deterministic lot centres remain in mission metres. Rotation and radius are independent of local origin.

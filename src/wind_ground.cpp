@@ -49,7 +49,8 @@ std::shared_ptr<const Map> Update(float minX,float minZ,float sizeX,float sizeZ,
     const Domain d{minX,minZ,sizeX,sizeZ,nx,nz,streamed};
     const auto begin=Clock::now();
     const auto deadline=begin+kTime;
-    Probe ray{!streamed && MapRayReady(),6};
+    const bool mixed=streamed && StreamWorldKeepsPlacedTerrain();
+    Probe ray{(!streamed || mixed) && MapRayReady(),6};
     // Even on a client without the ray profile, use all available DSTR
     // cells. A late physics world must re-survey the earlier misses.
     if(!survey.Covers(d) || (!coverage.ready && ray.ready))Reset();
@@ -58,14 +59,15 @@ std::shared_ptr<const Map> Update(float minX,float minZ,float sizeX,float sizeZ,
     auto sample=[&](double x,double z,Cell& out) noexcept {
         const unsigned before=ray.remaining;
         // Use a single ray budget across all tiles in this simulation step.
-        const auto status=streamed ? StreamFloor(x,z,out) : LocalSample(x,z,moved,out,PlacedFloor,[&](float lx,float lz,float& y,int& kind) noexcept {
+        const bool fromStream=streamed && (!mixed || !StreamWorldPlacedAt(x,z));
+        const auto status=fromStream ? StreamFloor(x,z,out) : LocalSample(x,z,moved,out,PlacedFloor,[&](float lx,float lz,float& y,int& kind) noexcept {
             return ray(lx,lz,y,kind);
         });
         // Count independent fine measurements only, never their coarser
         // representatives, retries or revisions after the first full sweep.
         if(collecting && survey.Fine() && status!=Result::busy) {
             if(status==Result::missing)++coverage.missing;
-            else if(streamed)++coverage.streamed;
+            else if(fromStream)++coverage.streamed;
             else if(ray.remaining!=before)++coverage.collision;
             else ++coverage.resident;
         }

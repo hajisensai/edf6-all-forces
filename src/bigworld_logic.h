@@ -9,10 +9,10 @@ constexpr float kStockHalf=3000.0f;    // EDF.dll's own box, +-3000 m
 // through the ground at +-10000 (2026-10-04) fell from the origin's own jet box, not from the size (docs/re/streamworld-re.md §14.1).
 //  - open ground: 64 blocks each way and the margin the flyers' walls stand in: 65 km out before the origin has to move
 //    (streamworld_origin.h);
-//  - a real place: its own data's +-20480 m (tools/worldmap_hires.py PLACE_SIDE_M) and the margin: it has no more ground;
+//  - a real place: its own data's +-61440 m (calibrated site plus coarse elevation tiles) and the margin: it has no more ground;
 //  - up: the whole of the layered air (atmosphere.h), 32 km.
 constexpr float kStreamMargin=100.0f;
-constexpr float kStreamHalf=65536.0f+kStreamMargin,kPlaceHalf=20480.0f+kStreamMargin,kStreamTop=32768.0f;
+constexpr float kStreamHalf=65536.0f+kStreamMargin,kPlaceHalf=61440.0f+kStreamMargin,kStreamTop=32768.0f;
 enum class Map { kStock,kStream,kPlace };
 struct Box { float half,top; };
 constexpr bool operator==(const Box& a,const Box& b) noexcept { return a.half==b.half && a.top==b.top; }

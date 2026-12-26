@@ -92,25 +92,28 @@ struct PageCache {
     bool renderHistory;
     // Heavy steps straddle two OS ticks. If the last tick only saw
     // post-physics pages, the one before it still has the input pages.
-    // Retain addresses from both in traversal order. All permissions
-    // still come from a fresh query on this tick.
-    std::uintptr_t recent[3][kTrace];
-    unsigned writing,count,previous,older,cursor;
-    ULONGLONG traceTick,priorTick;
+    // Keep a third history for large battles. A fixed step spanning
+    // several OS ticks can otherwise forget the input phase before
+    // the next one. It is consumed by the worker only, at lower priority.
+    // Every permission still comes from this tick's working-set query.
+    std::uintptr_t recent[4][kTrace];
+    unsigned writing,count,previous,older,third,cursor;
+    ULONGLONG traceTick,priorTick,thirdTick;
     void Rotate(ULONGLONG now) noexcept {
         if(traceTick==now)return;
         // At 20 fps one render can be 50 ms after the previous one.
         // Keep only the addresses longer, never access flags or data.
+        third=!renderHistory && now-thirdTick<=80u ? older : 0;
         older=now-priorTick<=(renderHistory ? 256u : 48u) ? previous : 0;
         previous=now-traceTick<=(renderHistory ? 128u : 32u) ? count : 0;
-        priorTick=traceTick;traceTick=now;
+        thirdTick=priorTick;priorTick=traceTick;traceTick=now;
         cursor=count=0;
-        writing=writing==2 ? 0 : writing+1;
+        writing=(writing+1)&3u;
     }
     unsigned Available() const noexcept {return previous+older;}
     std::uintptr_t Candidate(unsigned i) const noexcept {
-        return i<previous ? recent[writing==0 ? 2 : writing-1][i]
-                          : recent[writing==2 ? 0 : writing+1][i-previous];
+        return i<previous ? recent[(writing+3)&3u][i]
+                          : recent[(writing+2)&3u][i-previous];
     }
     void Observe(std::uintptr_t page,ULONGLONG now) noexcept {
         Rotate(now);
@@ -202,13 +205,13 @@ namespace {
 // Private storage, never a reference to the producing thread's TLS. The
 // query only transfers page addresses and OS-reported access bits.
 struct StepPrefetch {
-    std::uintptr_t candidates[2*PageCache::kTrace]{};
+    std::uintptr_t candidates[3*PageCache::kTrace]{};
     PSAPI_WORKING_SET_EX_INFORMATION pages[PageCache::kTrace]{};
-    unsigned length=0,count=0;
+    unsigned length=0,primary=0,count=0,primaryCount=0;
     ULONGLONG stamp=0,scheduled=0;
     std::future<bool> issued;
     bool Query() noexcept {
-        count=prediction::Collect(candidates,length,pages);
+        count=prediction::Collect(candidates,length,pages,primary,&primaryCount);
         stamp=GetTickCount64();
         const DWORD bytes=static_cast<DWORD>(sizeof(pages[0])*count);
         return K32QueryWorkingSetEx(GetCurrentProcess(),pages,bytes)!=0;
@@ -224,15 +227,20 @@ void BeginPrediction(PageCache* cache,ULONGLONG now,StepPrefetch& q) noexcept {
     }
     cache->Rotate(now);
     if(q.scheduled==now || cache->Available()<512 || cache->cursor+128>cache->Available())return;
-    // Two contiguous copies instead of a random walk through the live
+    // Contiguous copies instead of a random walk through the live
     // page cache on the calling thread. No pointer into TLS leaves the thread.
     const unsigned first=(std::min)(cache->cursor,cache->previous);
     const unsigned second=cache->cursor-first;
     const unsigned w=cache->writing;
     q.length=cache->previous-first;
-    std::memcpy(q.candidates,cache->recent[w==0 ? 2 : w-1]+first,q.length*sizeof(std::uintptr_t));
-    std::memcpy(q.candidates+q.length,cache->recent[w==2 ? 0 : w+1]+second,(cache->older-second)*sizeof(std::uintptr_t));
+    std::memcpy(q.candidates,cache->recent[(w+3)&3u]+first,q.length*sizeof(std::uintptr_t));
+    std::memcpy(q.candidates+q.length,cache->recent[(w+2)&3u]+second,(cache->older-second)*sizeof(std::uintptr_t));
     q.length+=cache->older-second;
+    q.primary=q.length;
+    if(cache->third && q.length<2*PageCache::kTrace && &q==&stepPrefetch) {
+        std::memcpy(q.candidates+q.length,cache->recent[(w+1)&3u],cache->third*sizeof(std::uintptr_t));
+        q.length+=cache->third;
+    }
     try {
         q.issued=std::async(std::launch::async,&StepPrefetch::Query,&q);
         q.scheduled=now;
@@ -255,7 +263,9 @@ void AcceptPrediction(PageCache* cache,ULONGLONG now,StepPrefetch& q) noexcept {
         // Never evict a fresh answer to install a prediction.
         if(slot.tick==q.stamp)continue;
         const auto allows=Allows(static_cast<DWORD>(answer.VirtualAttributes.Win32Protection));
-        slot={page|allows|8u,q.stamp};
+        const bool history=i>=q.primaryCount;
+        slot={page|allows|(history ? 24u : 8u),q.stamp};
+        cache->prefetched.historyInstalled+=history;
         ++cache->prefetched.installed;
     }
 }
@@ -318,7 +328,10 @@ PrefetchStats TakePrefetchStats() noexcept {
 namespace {
 __forceinline void NoteHit(PageCache& cache,PageCache::Entry& hit,std::uintptr_t page,ULONGLONG now) noexcept {
     if(!(hit.pageAllows&4u)){
-        if(hit.pageAllows&8u)++cache.prefetched.hits;
+        if(hit.pageAllows&8u) {
+            ++cache.prefetched.hits;
+            cache.prefetched.historyHits+=(hit.pageAllows&16u)!=0;
+        }
         hit.pageAllows|=4u;cache.Observe(page,now);
     }
     ++stats.pageHits;

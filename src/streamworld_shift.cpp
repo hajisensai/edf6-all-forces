@@ -1,5 +1,6 @@
-// The origin shift probe (docs/re/streamworld-re.md §3.1, §9.1 step 0; streamworld_shift.h). Asked for by the autopilot
-// alone (EDF6VehicleCrew_StreamWorldShiftV1): nothing of it runs otherwise but one atomic load a frame.
+// Origin shifts and the standalone autopilot probe (docs/re/streamworld-re.md
+// §3.1, §9.1 step 0; streamworld_shift.h). Only the standalone experiment
+// needs EDF6VehicleCrew_StreamWorldShiftV1. The live room uses MoveEverything.
 //
 // shiftWorld (H, docs/re/streamworld-re.md §3.1): the write interface (holder +0x18, vtable 0x18BC740) slot 76 = 0xDAF740
 // (this, const hkVector4* offset; the offset read with MOVAPS: 16-byte aligned). It records command 0x380200 when a
@@ -13,12 +14,15 @@
 //
 // The game side moved with it (§3.2): every GameObject on System's update list (+0x448, count +0x458) its position
 // +0x90 (the matrix's last row; children are not on the list and follow their parent), the four cameras' eye +0x250
-// and, for a CharacterGhostCamera (vtable 0x1768C10), its eased eye / look +0x630 / +0x640, the move area's box
-// (0x5AA5C0 with the centre moved). Not moved, each logged once a run as `SWSHIFT skip`: the mission point, the map
-// pieces' render chunks and umbra boxes, bullets in flight, sounds playing, particles / fog, the navmesh (§3.2: their
-// fields unconfirmed or not movable; none of them is in the pass criteria).
+// and, for a CharacterGhostCamera (vtable 0x1768C10), its eased eye / look +0x630 / +0x640. Only the probe moves the
+// move-area box. The live room also moves the rounds and calls TellOriginShifted. For converted missions the live
+// path reprojects original FMEX leaves and point lookups. The standalone probe logs its own omissions.
 #include "streamworld_shift.h"
 #include "streamworld_shift_logic.h"
+#include "streamworld_anchor.h"
+#include "streamworld_point.h"
+#include "mission_point.h"
+#include "edf/patch.h"
 #include "creep_probe.h"
 #include "streamworld.h"
 #include "mapbounds.h"
@@ -411,6 +415,118 @@ double UsSince(LARGE_INTEGER from) noexcept {
 // them; a live block out there is parked by its owner after this), with where they are now: put back after it. A body outside
 // the bounds keeps a stale broadphase entry (docs/re/streamworld-re.md §3.1), so none is ever left there.
 struct Kept { std::uint32_t id;double at[4]; };
+namespace anchor=streamworld::anchor;
+struct Anchors {
+    const void* holder=nullptr;
+    std::vector<anchor::Fixed> items;
+};
+struct PlacedField {
+    unsigned char* fmex;
+    std::vector<anchor::Draw> draws;
+};
+Anchors anchors[2];
+std::vector<PlacedField> placedFields;
+namespace point=streamworld::point;
+std::atomic<std::uint64_t> pointOrigin{0};
+std::atomic<bool> pointsReady{false};
+void* pointStock[2]{};
+unsigned __fastcall MissionDistance(const unsigned char* factor) {
+    const auto evaluate=reinterpret_cast<unsigned(__fastcall*)(const unsigned char*)>(image+point::kDistanceEntry);
+    return point::Distance(pointOrigin.load(std::memory_order_acquire),factor,evaluate);
+}
+template<unsigned Entry>
+bool __fastcall ScriptPoint(const void* list,float* matrix,const void* name) {
+    const auto stock=reinterpret_cast<bool(__fastcall*)(const void*,float*,const void*)>(pointStock[Entry]);
+    if(!stock(list,matrix,name))return false;
+    const auto origin=pointOrigin.load(std::memory_order_acquire);
+    if(origin) {
+        auto* mgr=At<const unsigned char*>(image,missionpoint::kMissionMgr);
+        if(mgr)point::Local(origin,mgr+missionpoint::kPoints,list,matrix);
+    }
+    return true;
+}
+
+// The old KeepInside freezes a body in its old local coordinates. That
+// works for a disposable pool slot; on a city map it leaves a second city
+// behind, and does not put it back at the original location on the return.
+// Record only fixed shapes. New id, shape, or position means a new placement.
+// The lists are ordered by the low 24 bits of the Havok id (the slot).
+void KeepMission(const unsigned char* h,const streamworld::OriginEpoch& from,const float* off,const Bounds& b,
+                 const Anchors& previous,Anchors& next,std::vector<Kept>& out) {
+    next.holder=h;
+    const auto& old=previous.items;
+    std::size_t j=previous.holder==h ? 0 : old.size();
+    next.items.reserve(old.size());
+    const std::uint32_t n=BodyCount(h);
+    for(std::uint32_t i=0;i<n;++i) {
+        const unsigned char* const body=BodyAt(h,i);
+        if(!body || !(At<std::uint32_t>(body,kBodyFlags)&1u) || WorldBoxOf(body))continue;
+        const auto shape=At<const void*>(body,kBodyShape);
+        if(!shape)continue;
+        const auto id=At<std::uint32_t>(body,kBodyId);
+        const float* p=reinterpret_cast<const float*>(body+kBodyPos);
+        const float* q=reinterpret_cast<const float*>(body+kBodyShift);
+        const double at[]={double(p[0])+q[0],double(p[1])+q[1],double(p[2])+q[2]};
+        if(!std::isfinite(at[0]+at[1]+at[2]))continue;
+        while(j<old.size() && (old[j].id&0xFFFFFFu)<i)++j;
+        auto& rec=next.items.emplace_back();
+        if(anchor::Project(rec,j<old.size() ? &old[j] : nullptr,id,shape,at,from,off,b.lo,b.hi))
+            out.push_back({id,{rec.local[0],rec.local[1],rec.local[2],0.}});
+    }
+}
+
+// Same layout checked by streamworld.cpp's Resolve and terrain_destruct.
+// Leave the original FMEX transform in mission coordinates for placement
+// lookup. Only its own world row, current cull box and Umbra object move.
+// +0xF8 may belong to a shared donor or a replacement draw for a crater.
+// Never change the geometry pointer or any of the donor's matrices.
+constexpr unsigned kPlacedUmbra=0x11B30C0,kPlacedW=0x1765B90;
+const unsigned char kPlacedSig[]={0x48,0x8B,0xC4,0x48,0x89,0x58,0x08,0x55,0x48,0x8D,0x68,0xA1,0x48,0x81,0xEC,0x90,0x00,0x00,0x00};
+constexpr std::size_t kFieldRender=0x10D8,kChunkSize=0x190,kBox=0x10,kRender=0x30,kObb=0xB0,kWorld=0x100;
+bool FieldRows(const PlacedField& f,unsigned char*& rows,std::size_t& count) noexcept {
+    unsigned char* const fr=f.fmex+kFieldRender;
+    if(!Readable(fr,0x20))return false;
+    rows=At<unsigned char*>(fr,8);
+    count=At<std::size_t>(fr,0x18);
+    return rows && count && count<=0x100000 && Readable(rows,count*16);
+}
+void PreparePlaced() {
+    for(auto& f:placedFields) {
+        unsigned char* rows=nullptr;
+        std::size_t count=0;
+        if(FieldRows(f,rows,count))f.draws.resize(count);
+    }
+}
+void RebasePlaced(const streamworld::OriginEpoch& from,const float* by,const Bounds& b) noexcept {
+    if(placedFields.empty())return;
+    const auto w=reinterpret_cast<const float*>(image+kPlacedW);
+    if(!Matches(kPlacedUmbra,kPlacedSig,sizeof kPlacedSig) || !Readable(w,16))return;
+    unsigned moved=0,skipped=0;
+    for(auto& f:placedFields) {
+        unsigned char* rows=nullptr;
+        std::size_t count=0;
+        if(!FieldRows(f,rows,count) || f.draws.size()!=count){++skipped;continue;}
+        for(std::size_t i=0;i<count;++i) {
+            auto* chunk=At<unsigned char*>(rows,16*i);
+            if(!chunk || !Readable(chunk,kChunkSize,true)){++skipped;continue;}
+            const int type=At<int>(chunk,0);
+            if(type!=1 && type!=2)continue;
+            const float* box=reinterpret_cast<const float*>(chunk+kBox);
+            float* matrix=reinterpret_cast<float*>(chunk+kWorld);
+            float* obb=reinterpret_cast<float*>(chunk+kObb);
+            float dest[16],shape[16];
+            if(!anchor::ProjectDraw(f.draws[i],chunk,box,matrix,obb,w,from.x-by[0],from.z-by[2],b.lo,b.hi,dest,shape)) {
+                ++skipped;continue;
+            }
+            std::memcpy(matrix+12,dest+12,3*sizeof(float));
+            std::memcpy(obb,shape,sizeof shape);
+            if(At<const void*>(chunk,kRender+0x10))
+                reinterpret_cast<void(__fastcall*)(void*,const float*)>(image+kPlacedUmbra)(chunk+kRender,obb);
+            ++moved;
+        }
+    }
+    Log("SWORIGIN placed fields=%zu moved=%u skipped=%u",placedFields.size(),moved,skipped);
+}
 void KeepInside(const unsigned char* h,const float* off,const Bounds& b,std::vector<Kept>& out) {
     constexpr float kRoom=2048.0f;
     const std::uint32_t n=BodyCount(h);
@@ -521,8 +637,8 @@ bool Shift(const std::vector<WorldBox>* boxes) noexcept {
 }
 
 void LogSkipped() noexcept {
-    Log("SWSHIFT skip mission point *(0x20B28A8)+0x10: the field is M (unconfirmed), not in the pass criteria");
-    Log("SWSHIFT skip map pieces' render chunks (L+0x100) and umbra boxes: not the physics; a wrong umbra write corrupts the culling");
+    Log("SWSHIFT skip mission points: the isolated probe does not change the room origin");
+    Log("SWSHIFT skip original FMEX draw matrices and Umbra boxes: evaluated separately on extended missions");
     Log("SWSHIFT skip sounds playing, particles, fog / shadow centres: no field found (L)");
     Log("SWSHIFT skip navmesh: not movable (H); camera +0x3B0 interpolation block: M, unconfirmed");
     Log("SWSHIFT skip children of listed objects: not on the update list, they follow their parent's matrix");
@@ -659,9 +775,54 @@ static void SayOutside(const Oob& o) noexcept {
 
 bool StreamWorldShiftReady() noexcept { return PrintsOk() && Holder(0)!=nullptr; }
 
+bool StreamWorldMissionPointsReady() noexcept { return pointsReady.load(std::memory_order_acquire); }
+bool InstallStreamWorldMissionPoints() noexcept {
+    if(StreamWorldMissionPointsReady())return true;
+    void* hooks[]={reinterpret_cast<void*>(&ScriptPoint<0>),reinterpret_cast<void*>(&ScriptPoint<1>)};
+    void** const distance=reinterpret_cast<void**>(image+point::kDistanceTable)+2;
+    if(!Matches(point::kDistanceEntry,point::kDistanceHead,sizeof point::kDistanceHead) ||
+       *distance!=image+point::kDistanceEntry) {
+        Log("SWORIGIN distance factor differs, keeping native mission origin");
+        return false;
+    }
+    for(unsigned i=0;i<2;++i)if(!Matches(point::kEntry[i],point::kHead[i],sizeof point::kHead[i])) {
+        Log("SWORIGIN script point signatures differ, keeping native mission origin");
+        return false;
+    }
+    for(unsigned i=0;i<2;++i)
+        if(!edf::DetourEntry(image+point::kEntry[i],point::kHead[i],point::kCopy,hooks[i],&pointStock[i])) {
+            Log("SWORIGIN script point hook %u unavailable, keeping native mission origin",i);
+            return false;
+        }
+    if(!edf::PatchVtableSlot(distance,image+point::kDistanceEntry,reinterpret_cast<void*>(&MissionDistance))) {
+        Log("SWORIGIN distance factor unavailable, keeping native mission origin");
+        return false;
+    }
+    pointsReady.store(true,std::memory_order_release);
+    Log("SWORIGIN script point transforms ready");
+    return true;
+}
+
+void StreamWorldTrackPlaced(unsigned char* fmex,bool attached) noexcept {
+    if(!fmex)return;
+    const auto it=std::find_if(placedFields.begin(),placedFields.end(),[fmex](const auto& f){return f.fmex==fmex;});
+    if(!attached) {
+        if(it!=placedFields.end())placedFields.erase(it);
+        return;
+    }
+    if(it!=placedFields.end())return;
+    try {placedFields.push_back({fmex,{}});}
+    catch(...) {Log("SWORIGIN placed registration out of memory");}
+}
+void StreamWorldClearPlaced() noexcept {
+    pointOrigin.store(0,std::memory_order_release);
+    placedFields.clear();
+    for(auto& world:anchors)world={};
+}
+
 // `keepBox`: the worlds' boxes stay round the new origin (the runtime's); false: they go with everything, the move area too (the
 // probe's, on a map whose box is no wider than its ground).
-static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox) noexcept {
+static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox,const streamworld::OriginEpoch* from=nullptr) noexcept {
     unsigned char* const holders[2]={Holder(0),Holder(1)};
     if(!PrintsOk() || !holders[0])return false;
     alignas(16) const float by[4]={off[0],off[1],off[2],0.0f};
@@ -671,8 +832,15 @@ static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox) noexce
     Bounds bounds[2]{};
     std::vector<Kept> kept[2];
     std::vector<WorldBox> boxes[2];
+    Anchors next[2];
     try {
-        for(int w=0;w<2;++w)if(holders[w]){bounds[w]=BoundsOf(holders[w]);if(keepBox)KeepInside(holders[w],by,bounds[w],kept[w]);FindWorldBoxes(holders[w],boxes[w]);}
+        for(int w=0;w<2;++w)if(holders[w]) {
+            bounds[w]=BoundsOf(holders[w]);
+            if(from)KeepMission(holders[w],*from,by,bounds[w],anchors[w],next[w],kept[w]);
+            else if(keepBox)KeepInside(holders[w],by,bounds[w],kept[w]);
+            FindWorldBoxes(holders[w],boxes[w]);
+        }
+        if(from)PreparePlaced();
     } catch(...) { return false; }   // no memory: nothing moved yet
     const auto shift=reinterpret_cast<void(__fastcall*)(void*,const float*)>(image+kShiftWorld);
     Moved m;
@@ -688,6 +856,12 @@ static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox) noexce
         MoveWorldBoxes(holders[w],by,boxes[w]);
         m.boxes+=static_cast<unsigned>(boxes[w].size());
     }
+    if(from) {
+        for(int w=0;w<2;++w)anchors[w]=std::move(next[w]);
+        RebasePlaced(*from,by,bounds[0]);
+        if(StreamWorldMissionPointsReady())
+            pointOrigin.store(point::Origin(from->x-by[0],from->z-by[2]),std::memory_order_release);
+    }
     MoveGameSide(by,m,!keepBox);
     TellOriginShifted(by);
     if(done) {
@@ -699,7 +873,9 @@ static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox) noexce
     return true;
 }
 
-bool StreamWorldMoveLocal(const float* off,ShiftDone* done) noexcept { return MoveEverything(off,done,true); }
+bool StreamWorldMoveLocal(const float* off,ShiftDone* done,const streamworld::OriginEpoch* from) noexcept {
+    return MoveEverything(off,done,true,from);
+}
 
 // --- the creeping tank probe (creep_probe_logic.h, docs/re/streamworld-re.md §14.9) ---
 // The car's own fields (0x673A40; docs/re/streamworld-re.md §14.9): its body's wrapper (+0xF0 the body's id, +0x100 -> +0x58 its world), the
@@ -1033,6 +1209,7 @@ void StreamWorldShiftTick() noexcept {
 }
 
 void ResetStreamWorldShift() noexcept {
+    pointOrigin.store(0,std::memory_order_release);
     if(run.phase!=Phase::kIdle)Log("SWSHIFT stop: the mission ended during the run");
     run=Run{};
     CreepStop(creepRun.phase!=CreepPhase::kIdle ? "the mission ended during the run" : nullptr);

@@ -12,10 +12,12 @@
 #include "streamworld_logic.h"
 
 #include <array>
+#include <atomic>
 #include <cstdarg>
 #include <cstdio>
 #include <functional>
 #include <memory>
+#include <mutex>
 
 namespace crew::streamworld::site {
 
@@ -169,6 +171,14 @@ inline bool Inflate(const unsigned char* p,std::size_t n,unsigned char* out,std:
 // ---------------------------------------------------------------------------------------------------- the maths
 constexpr std::int32_t kBlockM=5120,kNodeM=32,kBlockCells=kBlockM/kNodeM,kChunkNodes=kBlockCells+3;
 constexpr std::int32_t kMaxSiteBlocks=20;
+// The bundled TM-to-ETOPO fit covers each merged site's rectangle and
+// 40,960 m on every side. Every member has at least a 20,480 m margin
+// inside its site (pylib/hires_format.py fit_geo, tools/worldmap_hires.py).
+constexpr std::int32_t kPlaceReach=61440;
+// The last visible tile can be centred 2,048 m past the player and
+// extend a further 16,384 m. Include that halo in the coarse reader.
+constexpr std::int32_t kCoarseReach=kPlaceReach+20480;
+constexpr std::int32_t kWarmReach=8192;
 constexpr double kGeoScale=131072.0;
 
 // 4 * the Catmull-Rom weights * 256 at k / 8 of a cell (they sum to 1024).
@@ -225,18 +235,80 @@ inline double EvalGeo(const double c[kGeoTerms],double e,double n) noexcept {
 // (heights under 0 are the sea's floor in the file: kept as its surface, 0)
 struct Coarse { std::int32_t c0=0,r0=0,cols=0,rows=0; std::vector<std::int16_t> m; };   // cells, their first cell's place
 
+// One packed height tile owns the three boundary nodes shared with its
+// neighbours. Verify the *whole* site's compressed data hash on load.
+// Unpack the mission centre then, but materialise a remote tile only on
+// the first request for it. The reader and the file may already be gone:
+// the block worker and ground queries need no disk or native callbacks.
+class HeightTile {
+public:
+    explicit HeightTile(std::vector<unsigned char> bytes)
+        : compressed_(std::move(bytes)),nodes_(new std::uint16_t[kChunkNodes*kChunkNodes]) {}
+    const std::uint16_t* Nodes() const noexcept {
+        if(valid_.load(std::memory_order_acquire))return nodes_.get();
+        std::call_once(once_,[this]() noexcept {
+            auto* const data=nodes_.get();
+            auto* const bytes=reinterpret_cast<unsigned char*>(data);
+            if(!Inflate(compressed_.data(),compressed_.size(),bytes,kChunkNodes*kChunkNodes*2u))return;
+            for(int y=0;y<kChunkNodes;++y) {
+                std::uint16_t sum=0;
+                for(int x=0;x<kChunkNodes;++x) {
+                    const auto at=y*kChunkNodes+x;
+                    sum=static_cast<std::uint16_t>(sum+(bytes[2*at]|bytes[2*at+1]<<8));
+                    data[at]=sum;
+                }
+            }
+            valid_.store(true,std::memory_order_release);
+        });
+        return valid_.load(std::memory_order_acquire) ? nodes_.get() : nullptr;
+    }
+private:
+    std::vector<unsigned char> compressed_;
+    std::unique_ptr<std::uint16_t[]> nodes_;
+    mutable std::once_flag once_;
+    mutable std::atomic<bool> valid_{false};
+};
+
 class SiteTerrain final : public Terrain {
 public:
     // [the pack's site] east / north of its south-west corner, blocks, blend band, bias (q)
     std::int32_t eMin=0,nMin=0,nx=0,ny=0,feather=0,rimBias=0;
     std::int32_t e0=0,n0=0;                  // the place, site frame
     double col[kGeoTerms]={},row[kGeoTerms]={};
-    std::vector<std::uint16_t> q;            // (ny * 160 + 3) x (nx * 160 + 3) nodes
+    std::vector<std::unique_ptr<HeightTile>> tiles;
+    int warmed=0;
+    double lift=0;
     Coarse coarse;
     std::uint64_t hash=0;
 
-    std::int32_t Width() const noexcept { return nx*kBlockCells+3; }
-    std::int32_t Height() const noexcept { return ny*kBlockCells+3; }
+    double HeightShift() const noexcept override {return lift;}
+    // Compare each shared edge in full, including the interpolation halo.
+    // Also used by the pack check to verify every deferred tile offline.
+    bool CheckTiles(bool all,int& failed) const noexcept {
+        for(int y=0;y<ny;++y)for(int x=0;x<nx;++x) {
+            const int i=y*nx+x;
+            if(!all && !Warm(x,y))continue;
+            failed=i;
+            if(!tiles[i])return false;
+            const auto* here=tiles[i]->Nodes();
+            if(!here)return false;
+            if(x && (all || Warm(x-1,y))) {
+                const auto* left=tiles[i-1]->Nodes();
+                if(!left)return false;
+                for(int j=0;j<kChunkNodes;++j)
+                    if(std::memcmp(here+j*kChunkNodes,left+j*kChunkNodes+kBlockCells,3*sizeof(*here)))return false;
+            }
+            if(y && (all || Warm(x,y-1))) {
+                const auto* above=tiles[i-nx]->Nodes();
+                if(!above || std::memcmp(here,above+kBlockCells*kChunkNodes,3*kChunkNodes*sizeof(*here)))return false;
+            }
+        }
+        return true;
+    }
+    bool Warm(int x,int y) const noexcept {
+        const int west=eMin+x*kBlockM-e0,south=nMin+(ny-1-y)*kBlockM-n0;
+        return west<=kWarmReach && west+kBlockM>=-kWarmReach && south<=kWarmReach && south+kBlockM>=-kWarmReach;
+    }
     // The coarse world at whole metres (e, n), with the rim bias on its land, 2^-16 m.
     std::int64_t Coarse16(std::int64_t e,std::int64_t n) const noexcept {
         const auto at=[&](const double c[],std::int32_t first,std::int32_t count) {
@@ -259,9 +331,18 @@ public:
         const std::int64_t px=(static_cast<std::int64_t>(e0)-eMin)/4-gx,py=(nMax-n0)/4-gz;   // 4 m steps east / south of the corner
         const std::int64_t w4=static_cast<std::int64_t>(nx)*(kBlockM/4),h4=static_cast<std::int64_t>(ny)*(kBlockM/4);
         const std::int64_t w=FeatherWeight(4*std::min(std::min(px,w4-px),std::min(py,h4-py)),feather);
-        if(w==65536)return Upsample16(q.data(),Width(),Height(),px+8,py+8);   // node 1 is the corner
-        const std::int64_t c=Coarse16(eMin+4*px,nMax-4*py);
-        return w==0 ? c : (c*(65536-w)+Upsample16(q.data(),Width(),Height(),px+8,py+8)*w)>>16;
+        if(w!=0) {
+            constexpr std::int64_t span=kBlockM/4;
+            const auto bx=px/span,by=py/span;
+            const auto* q=tiles[static_cast<std::size_t>(by*nx+bx)]->Nodes();
+            if(q) {
+                const auto h=Upsample16(q,kChunkNodes,kChunkNodes,px%span+8,py%span+8);
+                if(w==65536)return h;
+                const auto c=Coarse16(eMin+4*px,nMax-4*py);
+                return (c*(65536-w)+h*w)>>16;
+            }
+        }
+        return Coarse16(eMin+4*px,nMax-4*py);
     }
     double At(double wx,double wz) const noexcept override {
         const double gx=std::floor(wx/kCell),gz=std::floor(wz/kCell),fx=wx/kCell-gx,fz=wz/kCell-gz;
@@ -307,7 +388,32 @@ inline bool PackFingerprint(const Reader& read,std::uint64_t fileSize,std::uint6
     }
     if(!mix(u64(h+40),kCoarseBytes) || !(detail::GetU32(h+16)&1))return false;
     const std::uint64_t cols=detail::GetU32(b.data()),rows=detail::GetU32(b.data()+4),chunk=detail::GetU32(b.data()+8);
+    const auto arcsec=detail::GetU32(b.data()+12);
     if(!chunk || cols>(1u<<20) || rows>(1u<<20) || !mix(u64(h+40)+kCoarseBytes,(cols+chunk-1)/chunk*((rows+chunk-1)/chunk)*kIndexBytes))return false;
+    // The old place digest covers only the coarse chunks beneath its
+    // high-resolution rectangle. The enlarged exterior can use a
+    // neighbouring chunk. Include those payloads in the room fingerprint
+    // even when an edit changed contents but not compressed length.
+    if(cols==21600 && rows==10800 && chunk==256 && arcsec==60) {
+        const auto index=b;
+        constexpr int across=85,down=43;
+        bool touched[across*down]{};
+        for(std::uint32_t i=0;i<sites;++i) {
+            const auto* rec=table.data()+i*kSiteBytes;
+            const double lat=detail::GetF64(rec+32),lon=detail::GetF64(rec+40);
+            if(!(std::fabs(lat)<=90.0 && std::fabs(lon)<=180.0))return false;
+            const int x=static_cast<int>((lon+180.0)*60/256),y=static_cast<int>((90.0-lat)*60/256);
+            for(int yy=std::max(0,y-1);yy<=std::min(down-1,y+1);++yy)
+                for(int xx=std::max(0,x-1);xx<=std::min(across-1,x+1);++xx) {
+                    const int at=yy*across+xx;
+                    if(touched[at])continue;
+                    touched[at]=true;
+                    const auto* item=index.data()+at*kIndexBytes;
+                    const std::uint32_t n=detail::GetU32(item+8);
+                    if(n && (n>(1u<<22) || !mix(u64(item),n)))return false;
+                }
+        }
+    }
     *out=v;
     return true;
 }
@@ -355,10 +461,8 @@ inline Loaded LoadSite(const Reader& read,std::uint64_t fileSize,const PlaceBind
     const std::uint32_t blocks=static_cast<std::uint32_t>(t->nx*t->ny);
     std::vector<unsigned char> index;
     if(!take(u64(rec+96),blocks*kIndexBytes,index))return fail("site %s's height index cannot be read",place.site);
-    const std::int32_t w=t->Width(),hh=t->Height();
-    t->q.assign(static_cast<std::size_t>(w)*hh,0);
-    std::vector<char> seen(t->q.size(),0);
-    std::vector<unsigned char> raw(static_cast<std::size_t>(kChunkNodes)*kChunkNodes*2);
+    t->tiles.reserve(blocks);
+    std::vector<unsigned char> raw;
     const auto part=[&](std::uint32_t size) {
         unsigned char m[8];
         const std::uint32_t crc=Crc32(b.data(),b.size());
@@ -371,18 +475,18 @@ inline Loaded LoadSite(const Reader& read,std::uint64_t fileSize,const PlaceBind
         const int bx=static_cast<int>(k)%t->nx,by=static_cast<int>(k)/t->nx;
         if(!size || size>(1u<<20) || !take(off,size,b))return fail("site %s's height block (%d, %d) is missing",place.site,bx,by);
         part(size);
-        if(!Inflate(b.data(),b.size(),raw.data(),raw.size()))return fail("site %s's height block (%d, %d) does not unpack",place.site,bx,by);
-        for(std::int32_t y=0;y<kChunkNodes;++y) {
-            std::uint16_t sum=0;
-            for(std::int32_t x=0;x<kChunkNodes;++x) {
-                const unsigned char* d=raw.data()+(static_cast<std::size_t>(y)*kChunkNodes+x)*2;
-                sum=static_cast<std::uint16_t>(sum+(d[0]|d[1]<<8));
-                const std::size_t at=static_cast<std::size_t>(by*kBlockCells+y)*w+bx*kBlockCells+x;
-                if(seen[at] && t->q[at]!=sum)return fail("site %s's height block (%d, %d) disagrees with its neighbour on a shared node",place.site,bx,by);
-                t->q[at]=sum;seen[at]=1;
-            }
-        }
+        t->tiles.push_back(std::make_unique<HeightTile>(std::move(b)));
+        if(t->Warm(bx,by))++t->warmed;
     }
+    int failed=0;
+    if(!t->CheckTiles(false,failed))
+        return fail("site %s's height block (%d, %d) does not unpack or has a mismatched shared node",place.site,failed%t->nx,failed/t->nx);
+    // The place origin came from the original 6 km play area. Mt Fuji
+    // and other peaks beyond it can exceed +2,000 m relative to that
+    // origin. Move only the height field's storage, by whole sample
+    // steps, retaining the old quantisation phase and 100 m below sea.
+    const double shift=std::floor((1900.0-place.originY)/kHeightScale+0.5);
+    t->lift=shift*static_cast<double>(kHeightScale);
 
     if(!(detail::GetU32(h.data()+16)&1) || !take(u64(h.data()+40),kCoarseBytes,s))return fail("it has no coarse heights");
     const std::int32_t cols=i32(s.data()),rows=i32(s.data()+4),chunk=i32(s.data()+8);
@@ -406,18 +510,37 @@ inline Loaded LoadSite(const Reader& read,std::uint64_t fileSize,const PlaceBind
     const std::int32_t head[8]={cols,rows,chunk,i32(s.data()+12),x0,y0,x1,y1};
     for(int k=0;k<8;++k)for(int m=0;m<4;++m)words[k*4+m]=static_cast<unsigned char>(static_cast<std::uint32_t>(head[k])>>(8*m));
     v=Fnv(v,words,sizeof words);
+    // Keep the existing site digest unchanged. Extend the *loaded* coarse
+    // rectangle only for the global ETOPO data. Include the 128 m far
+    // tiles' visual halo and the 4 m sample required by edge normals.
+    int left=x0,top=y0,right=x1,bottom=y1;
+    if(cols==21600 && rows==10800 && chunk==256 && i32(s.data()+12)==60) {
+        const double lat=detail::GetF64(rec+32),lon=detail::GetF64(rec+40);
+        if(!(std::fabs(lat)<=90. && std::fabs(lon)<=180.))return fail("site %s has no usable geographic centre",place.site);
+        const int cx=static_cast<int>((lon+180.0)*60/256),cy=static_cast<int>((90.0-lat)*60/256);
+        for(int k=-4;k<=4;++k)for(int m=-4;m<=4;++m) {
+            const double e=t->e0+k*(kCoarseReach/4+1),n=t->n0+m*(kCoarseReach/4+1);
+            const double c=EvalGeo(t->col,e,n),r0=EvalGeo(t->row,e,n);
+            if(!(c>=0 && c<cols-1 && r0>=0 && r0<rows-1))return fail("place %s is outside its projected height data",place.place);
+            const int u=static_cast<int>(c),r1=static_cast<int>(r0);
+            left=std::min(left,cut(u-1,cols));right=std::max(right,cut(u+2,cols));
+            top=std::min(top,cut(r1-1,rows));bottom=std::max(bottom,cut(r1+2,rows));
+        }
+        if(left<cx-1 || right>cx+1 || top<cy-1 || bottom>cy+1)
+            return fail("place %s is beyond its verified geographic neighbourhood",place.place);
+    }
     const std::int32_t per=(cols+chunk-1)/chunk;
     Coarse& c=t->coarse;
-    c.c0=x0*chunk;c.r0=y0*chunk;
-    c.cols=std::min((x1+1)*chunk,cols)-c.c0;c.rows=std::min((y1+1)*chunk,rows)-c.r0;
+    c.c0=left*chunk;c.r0=top*chunk;
+    c.cols=std::min((right+1)*chunk,cols)-c.c0;c.rows=std::min((bottom+1)*chunk,rows)-c.r0;
     if(c.cols<2 || c.rows<2)return fail("its coarse chunk is too narrow");
     c.m.assign(static_cast<std::size_t>(c.cols)*c.rows,0);
-    for(std::int32_t cy=y0;cy<=y1;++cy)
-        for(std::int32_t cx=x0;cx<=x1;++cx) {
-            if(!take(u64(h.data()+40)+kCoarseBytes+static_cast<std::uint64_t>(cy*per+cx)*kIndexBytes,kIndexBytes,index))return fail("its coarse index cannot be read");
+    for(std::int32_t cy=top;cy<=bottom;++cy)
+        for(std::int32_t cx=left;cx<=right;++cx) {
+            if(!take(u64(h.data()+40)+kCoarseBytes+(static_cast<std::uint64_t>(cy)*per+cx)*kIndexBytes,kIndexBytes,index))return fail("its coarse index cannot be read");
             const std::uint32_t size=detail::GetU32(index.data()+8);
             if(!size || size>(1u<<22) || !take(u64(index.data()),size,b))return fail("coarse chunk (%d, %d) is missing",cx,cy);
-            part(size);
+            if(cx>=x0 && cy>=y0 && cx<=x1 && cy<=y1)part(size);
             const std::int32_t cw=std::min(chunk,cols-cx*chunk),ch=std::min(chunk,rows-cy*chunk);
             raw.resize(static_cast<std::size_t>(cw)*ch*2);
             if(!Inflate(b.data(),b.size(),raw.data(),raw.size()))return fail("coarse chunk (%d, %d) does not unpack",cx,cy);
@@ -426,7 +549,7 @@ inline Loaded LoadSite(const Reader& read,std::uint64_t fileSize,const PlaceBind
                 for(std::int32_t x=0;x<cw;++x) {
                     const unsigned char* d=raw.data()+(static_cast<std::size_t>(y)*cw+x)*2;
                     sum=static_cast<std::uint16_t>(sum+(d[0]|d[1]<<8));
-                    c.m[static_cast<std::size_t>((cy-y0)*chunk+y)*c.cols+(cx-x0)*chunk+x]=std::max<std::int16_t>(static_cast<std::int16_t>(sum),0);
+                    c.m[static_cast<std::size_t>((cy-top)*chunk+y)*c.cols+(cx-left)*chunk+x]=std::max<std::int16_t>(static_cast<std::int16_t>(sum),0);
                 }
             }
         }

@@ -6,12 +6,26 @@ namespace crew::gpufx {
 struct WeatherSync {
     static constexpr const char* Name="weather";
     static constexpr std::uint32_t Magic=0x31584657,Version=1;
+    // A guest can reset its map locally after the last reliable packet
+    // without leaving the room. Refresh even constant (including dry) weather.
+    static constexpr std::uint64_t RefreshMs=3000;
     struct State {std::uint32_t rain,shower;};
     inline static std::atomic<unsigned> rain{0},shower{0},remoteRain{0},remoteShower{0};
     static State Read() noexcept {return {rain.load(),shower.load()};}
     static bool Valid(State s) noexcept {return s.rain<=100 && s.shower<=1;}
-    static void Apply(State s) noexcept {remoteRain=s.rain;remoteShower=s.shower;}
-    static void Clear() noexcept {remoteRain=0;remoteShower=0;}
+    // Zero rain is an authoritative clear sky, distinct from no host
+    // weather yet. The script still records its own weather for fallback.
+    inline static std::atomic<bool> remote{false};
+    static void Apply(State s) noexcept {
+        if(!Valid(s))return;
+        remoteRain=s.rain;remoteShower=s.shower;remote=true;
+    }
+    static void Clear() noexcept {remote=false;remoteRain=0;remoteShower=0;}
+    static unsigned Rain() noexcept {return remote ? remoteRain.load() : rain.load();}
+    static float Shower(float local) noexcept {
+        if(!remote)return local;
+        return remoteShower ? (local>1.f ? local : 1.f) : 0.f;
+    }
 };
 inline std::atomic<bool> meteorPublished{false};
 

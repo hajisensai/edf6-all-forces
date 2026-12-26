@@ -163,6 +163,15 @@ class Terrain {
 public:
     virtual ~Terrain()=default;
     virtual double At(double wx,double wz) const noexcept=0;
+    // Mixed areas keep one edit owner per sample. The precise DSTR
+    // surface, including its craters, belongs to the original map.
+    virtual bool Native(double,double) const noexcept {return false;}
+    // A native mission keeps its own interior floor. Its surrounding
+    // height field has to pass below that floor at the overlap.
+    virtual double Deck(double wx,double wz) const noexcept {return At(wx,wz);}
+    // Presentation and collision can translate their 4 km height field
+    // together without changing any actor, mission or navigation coordinate.
+    virtual double HeightShift() const noexcept {return 0.0;}
 };
 inline double GroundOf(const Terrain* t,double wx,double wz) noexcept { return t ? t->At(wx,wz) : Ground(wx,wz); }
 
@@ -184,12 +193,20 @@ inline void QuantizeGrid(const std::vector<double>& h,std::vector<std::uint16_t>
 
 // ---------------------------------------------------------------------------------------------------- the edit table
 constexpr double kMaxEditRadius=1000.0;
+constexpr std::uint8_t kRidge=2u; // same bit as a placed terrain TDIG event
 struct Event {
     std::uint32_t seq=0;     // the host's running number (applied in this order, never twice)
-    std::uint8_t shape=0;    // terraindig opening / ridge / paving bits (carried, not used by the base ground)
+    std::uint8_t shape=0;    // terraindig opening / ridge / paving bits
     double x=0,z=0;          // world centre
     double radius=0,depth=0; // m; depth at the centre
 };
+// Same four-layer cap and nearest quarter metre as a raised column in
+// terraindig::DigGrid. A later bank never fills a hole or stacks on an
+// earlier bank. All normal (lowering) event depths retain their old bits.
+inline double RidgeHeight(double add) noexcept {
+    const int layers=std::clamp(static_cast<int>(static_cast<float>(add)/terraindig::kVoxelHeight+.5f),0,4);
+    return static_cast<double>(layers)*terraindig::kVoxelHeight;
+}
 constexpr std::size_t kEventBytes=4+1+8*4;
 constexpr char kEditMagic[4]={'S','W','E','D'};
 constexpr std::uint32_t kEditVersion=1;
@@ -213,6 +230,7 @@ public:
     // Serialize and Hash leave it out (the room's messages carry the map's own hash, streamworld_net.h).
     void SetBase(std::shared_ptr<const Terrain> t) noexcept { base_=std::move(t); }
     const std::shared_ptr<const Terrain>& BaseTerrain() const noexcept { return base_; }
+    double HeightShift() const noexcept {return base_ ? base_->HeightShift() : 0.0;}
     double Base(double wx,double wz) const noexcept { return GroundOf(base_.get(),wx,wz); }
     // Registers the event in every block its box touches. False (nothing done) when invalid or its seq was applied.
     bool Apply(const Event& e) {
@@ -236,19 +254,22 @@ public:
         const auto it=byBlock_.find(k);
         return it==byBlock_.end() ? nullptr : &it->second;
     }
-    // The total dig at a world point, m (>= 0).
+    // The total dig at a world point in metres. Raised earth is negative.
     double Dig(double wx,double wz) const {
         const auto it=byBlock_.find(BlockOf(wx,wz));
         if(it==byBlock_.end())return 0.0;
+        if(base_ && base_->Native(wx,wz))return 0.0;
         std::int64_t sum=0;   // 2^-16 m, per event rounded, so the sum does not depend on the order
+        double bank=0;
         for(const Event& e:it->second) {
             const double dx=wx-e.x,dz=wz-e.z;
             const double t=std::sqrt(dx*dx+dz*dz)/e.radius;
             if(!(t<1.0))continue;
             const double d=e.depth*static_cast<double>(terraindig::Falloff(static_cast<float>(t)));
+            if(e.shape&kRidge){bank=(std::max)(bank,RidgeHeight(d));continue;}
             sum+=static_cast<std::int64_t>(std::llround(d*65536.0));
         }
-        return static_cast<double>(sum)*(1.0/65536.0);
+        return !sum && bank>0 ? -bank : static_cast<double>(sum)*(1.0/65536.0);
     }
     // The final ground: base - digs.
     double Sample(double wx,double wz) const { return Base(wx,wz)-Dig(wx,wz); }
@@ -561,6 +582,7 @@ inline double FoldHeight(double a,double b,double c,double d,double fx,double fz
 // The streamed ground's world height at (wx, wz) as a ray finds it: the four samples around (each the final ground,
 // stored as the block stores it under this origin's y), the cell's fold. The samples are on the world's 4 m grid.
 inline double SurfaceY(const Edits& ed,double originY,double wx,double wz) {
+    originY+=ed.HeightShift();
     const double gx=std::floor(wx/kCell),gz=std::floor(wz/kCell);
     const double x0=gx*kCell,z0=gz*kCell;
     const auto at=[&](double x,double z) { return StoredLocal(QuantizeNear(ed.Sample(x,z)-originY))+originY; };
@@ -767,18 +789,25 @@ constexpr int kLeafCells=32,kLeafSide=kLeafCells+1,kLeavesPerSide=kCells/kLeafCe
 constexpr int kLeafVerts=kLeafSide*kLeafSide;
 struct BlockBuild {
     BlockKey key;
+    double heightShift=0.0;                       // Y offset of the whole block, shared by all its leaves and body
     std::vector<std::uint16_t> q;                 // kSamples^2, row-major (j * kSamples + i): the height field's storage
     std::vector<terraindig::Vertex> verts;        // kLeaves * kLeafVerts, leaf lr*8+lc first
     float lo[kLeaves]={},hi[kLeaves]={};          // each leaf's model y range
 };
 inline void BuildBlock(const Edits& ed,const BlockKey& k,double originY,BlockBuild& out) {
     out.key=k;
+    out.heightShift=ed.HeightShift();
+    originY+=out.heightShift;
     constexpr int kRing=kSamples+2;   // one sample more on each side for the normals
     std::vector<double> h(static_cast<std::size_t>(kRing)*kRing);
     const double ox=BlockOriginX(k),oz=BlockOriginZ(k);
     for(int j=0;j<kRing;++j)
         for(int i=0;i<kRing;++i)
-            h[static_cast<std::size_t>(j)*kRing+i]=ed.Sample(ox+(i-1)*kCell,oz+(j-1)*kCell)-originY;
+        {
+            const double x=ox+(i-1)*kCell,z=oz+(j-1)*kCell;
+            const auto* land=ed.BaseTerrain().get();
+            h[static_cast<std::size_t>(j)*kRing+i]=(land ? land->Deck(x,z)-ed.Dig(x,z) : ed.Sample(x,z))-originY;
+        }
     out.q.resize(static_cast<std::size_t>(kSamples)*kSamples);
     for(int j=0;j<kSamples;++j)
         for(int i=0;i<kSamples;++i)

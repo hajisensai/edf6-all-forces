@@ -106,6 +106,12 @@ struct Actor {
         std::memcpy(dst,data,static_cast<std::size_t>(n)*48);
     }
     bool Visual(float* out) noexcept {return Submit(Inst(),records.data(),pose.data(),count,out,&UploadCheck);}
+    static void __fastcall Reenter(unsigned char*,void* ctx,const float* data) {
+        float nested[48*12]{};
+        auto* actor=static_cast<Actor*>(ctx);
+        const float first=data[3];
+        Check(!actor->Visual(nested) && data[3]==first,"nested upload uses private scratch");
+    }
 };
 
 void VerifyKernels() {
@@ -183,6 +189,7 @@ void Verify() {
     Check(a.pose==before,"draw pose is read only");
     const auto stored=out;
     Check(a.Visual(out.data()) && stored==out,"identical repeat pass");
+    Check(Submit(a.Inst(),a.records.data(),a.pose.data(),a.count,&a,&Actor::Reenter),"outer upload succeeds");
     a.pose[16+13]=1.75f;
     a.Raw(raw.data());
     Check(!a.Visual(out.data()),"private per-pass pose takes native fallback");
@@ -222,6 +229,14 @@ void Verify() {
     a.pose[12]=240.f;a.pose[0]=1.f;a.Raw(raw.data());
     ++tick.count;
     Check(draw(eyes) && out==raw,"fresh exact after rebase");
+    ++tick.count;Put<void*>(a.Inst(),0,a.human+160);a.pose[16+13]=.625f;a.Raw(raw.data());
+    Check(draw(eyes) && out==raw,"replaced skeleton definition invalidates both endpoints");
+    ++tick.count;Put<int>(a.ctrl,8,0);
+    Check(!draw(eyes),"expired ownership never reused");
+    crowd=0;
+    for(int i=0;i<8;++i){++tick.count;draw(eyes);}
+    Check(At<int>(a.ctrl,12)==1,"roster and palette release disappeared owner");
+    Put<int>(a.ctrl,8,1);
     Reset();crowd=0;
     Actor swarm(48,350.f);
     swarm.Creature(0x17ABA40,L"DRAGONSMALL401.sgo");
@@ -260,7 +275,17 @@ void Verify() {
     Put<const wchar_t*>(swarm.human,8,L"DRAGONSMALL401.sgo");
     Reset();Eyes focus{};camera[8]=1;camera[10]=0;
     Check(focus.Add(camera,.785f) && !drawSmall(focus),"reticle protects a distant small target");
-    Reset();crowd=0;
+    Reset();
+    for(auto type:{0x17BB798u,0x17BE120u,0x17BCEE0u}) {
+        Put<void*>(swarm.human,0,image+type);
+        Put<const wchar_t*>(swarm.human,8,type==0x17BB798u ? L"E650_giantant02B.sgo" :
+                           (type==0x17BE120u ? L"E651_SPIDER01_LIGHT.sgo" : L"GIANTBEE01CHARGE.sgo"));
+        Check(drawSmall(eyes),"ordinary swarms use confirmed resource and matching class");
+        Put<void*>(swarm.human,0,image+0x17BC648);
+        Check(!drawSmall(eyes),"elite, clone and controlled body excluded immediately");
+        Reset();
+    }
+    crowd=0;
     std::printf("distant pose: %d checks passed\n",checks);
 }
 

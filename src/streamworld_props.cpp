@@ -19,6 +19,7 @@
 #include "streamworld_props.h"
 #include "streamworld_packs.h"   // before Windows.h: std::min in its headers
 #include "streamworld_props_logic.h"
+#include "streamworld_fringe_props.h"
 #include "thread_cpu.h"
 #include "thread_watch.h"
 #include "worker_end.h"
@@ -33,6 +34,7 @@
 #include "cull_queue.h"
 #include "edf41classes.h"
 #include "edf_layout.h"
+#include "firstperson.h"
 #include "frame_pacing.h"
 #include "gravity.h"
 #include "gravity_net.h"
@@ -146,6 +148,8 @@ struct Unit {
     std::int32_t farItem=-1;              // the item of its far model; -1: none
     std::uint32_t first=0,count=0;    // its singles: Block::members[first, first + count)
     bool isNear=false,marked=false;
+    std::uint64_t impactUntil=0;     // wait out the detonation and subsequent watch
+    bool visibleFar=false;          // outer district distance hysteresis
     bool prep=false;                  // its singles built ahead (sp::PrepNow): ready, placed once near
     bool held=false;                  // near when the player jumped away: kept until Block::heldUntil
     bool walls=false;                 // some of it Hollow: warded (WardStep) while a living unit is by it
@@ -262,17 +266,22 @@ struct Job {
 SRWLOCK pendingLock=SRWLOCK_INIT;
 std::vector<std::string> pendingPacks;              // its place's own map packs (PlaceWhole)
 std::shared_ptr<const sp::OpenGround> openGround;   // of the same map, for the scripts' threads
-std::shared_ptr<sp::Table> pendingTable;           // MapLoading's (the loader's thread), taken on the game thread
+std::shared_ptr<sp::LiveTable> pendingTable;           // MapLoading's (the loader's thread), taken on the game thread
 std::wstring pendingName;
 std::atomic<bool> pendingFresh{false};              // the mission's reset may run before or after the preload
 struct Hook { bool in; sw::BlockKey key; double origin[3]; };
 SRWLOCK hookLock=SRWLOCK_INIT;
 std::vector<Hook> hooks;                           // the stream's publishes / parks, taken by the tick
 
-std::shared_ptr<sp::Table> table;                  // the open map's (null: no props)
+std::shared_ptr<sp::LiveTable> table;              // the open map's (null: no props)
 std::wstring mapName;
 std::vector<std::vector<sp::NeedName>> needs;      // per template
 std::vector<std::vector<int>> packsOf;              // per template: the packs its names are in (mappacks::PackNumber)
+int districtLease=-1;     // the same three packs for every generated block
+SRWLOCK impactLock=SRWLOCK_INIT;
+sp::ImpactAreas impacts,forecast;
+bool impactReplay=false;
+std::atomic<bool> acceptingImpacts{false};
 int startLease=-1;                                 // the start's packs' (LeaseStart)
 sp::States states;
 std::uint32_t statesGen=1;                         // bumped with every state applied or cleared (the marks redone)
@@ -314,6 +323,14 @@ constexpr double kOverEdge=128.0;                  // m a block's buildings may 
 constexpr ULONGLONG kDropMs=2000;                  // an unpublished block out of `keep` this long let go (not at once:
                                                    // a turn's lead swing would drop and lease it again)
 struct Lead { bool have=false; double x=0,z=0,ax=0,az=0; } lead;   // world; the lead segment's end
+Lead secondLead;
+sp::Motion secondMotion;
+double secondAltitude=0;
+double LeadDistance(const double* box) noexcept {
+    const auto d=sp::SegmentBoxDistance(lead.x,lead.z,lead.ax,lead.az,box);
+    if(!secondLead.have)return d;
+    return (std::min)(d,sp::SegmentBoxDistance(secondLead.x,secondLead.z,secondLead.ax,secondLead.az,box));
+}
 // The summary's counts since the last one; the obstacles' in / out since the map (in - out = the ones held).
 int sumReady=0,sumTorn=0,sumEvents=0,sumAttached=0,sumFarIn=0,sumNearMissFrames=0,sumNearMissMost=0;
 double sumWorstReadyMs=0.0,sumWorstFrameUs=0.0;
@@ -417,7 +434,7 @@ void LeftStep(const ms::Map& map) noexcept {
 }
 
 // --- the table ---
-std::shared_ptr<sp::Table> ReadTable(const std::wstring& file,bool* there) {
+std::shared_ptr<sp::LiveTable> ReadTable(const std::wstring& file,bool* there) {
     *there=false;
     FILE* f=nullptr;
     if(_wfopen_s(&f,file.c_str(),L"rb") || !f)return nullptr;
@@ -433,7 +450,7 @@ std::shared_ptr<sp::Table> ReadTable(const std::wstring& file,bool* there) {
     }
     fclose(f);
     if(!ok){Log("SWPROP table %ls: not read (empty, over 256 MB, or a read error): no props",file.c_str());return nullptr;}
-    auto t=std::make_shared<sp::Table>();
+    auto t=std::make_shared<sp::LiveTable>();
     const char* why=nullptr;
     if(!t->Parse(std::move(bytes),&why)) {
         Log("SWPROP table %ls refused: %s (no props: rewrite it with pylib/streamworld_props.py)",file.c_str(),why ? why : "?");
@@ -889,9 +906,23 @@ void Attach(Block& b,Item& it,const ms::Map& map) noexcept {
     else if(it.build.destroyed || it.build.omit || it.build.hp>=0.0f)LogReplay(b,it,ok);
 }
 
+// Leave no unsampled damage between two periodic watches when crossing a
+// tier or block boundary. Read before Delete can hide parts or change HP.
+std::uint64_t BrokenParts(const Item& it) noexcept;
+void FinalWatch(Item& it) noexcept {
+    if(it.fell || it.unseen || it.build.destroyed || !it.preload.ptr || !Records() || !ms::Alive(it.object.ctrl))return;
+    const auto* o=static_cast<const unsigned char*>(it.object.ptr);
+    if(!Readable(o,ms::kObjSpan) || (At<unsigned char>(o,scene::kObjFlags)&scene::kObjDeleted))return;
+    const auto& p=table->PropAt(it.index);
+    const bool destroyed=At<unsigned char>(o,ms::kObjDestroyed)!=0;
+    const sp::Seen last{destroyed,At<float>(o,ms::kObjHp),destroyed ? 0 : BrokenParts(it)};
+    sp::StateEvent ev[2];
+    const int n=sp::NewEvents(states.Of(p.id),last,ItemTemplate(it).durability,0.f,ev);
+    for(int i=0;i<n;++i){ev[i].id=p.id;Post(p,ev[i]);}
+}
 // Delete asked (its obstacle let go first); freed once its object expired.
 void TakeDown(Item& it) noexcept {
-    if(!it.isFar)ObstacleGone(it,!it.fell && !it.build.destroyed);
+    if(!it.isFar){FinalWatch(it);ObstacleGone(it,!it.fell && !it.build.destroyed);}
     it.st=St::kGoing;
     it.unseen=false;
     it.goneAt=GameMs();
@@ -931,6 +962,18 @@ void PacksOf(const sw::BlockKey& key,std::vector<int>& out) {
 }
 // The block's lease of them. False (logged): a pack could not be asked.
 bool AskLease(Block& b) {
+    // The stream can publish 100 different keys, but the map pack registry
+    // admits 64 simultaneous leases. These keys all use the same catalog.
+    if(table->Generated()) {
+        if(districtLease<0) {
+            std::vector<int> all;
+            for(const auto& ids:packsOf)for(const int p:ids)
+                if(std::find(all.begin(),all.end(),p)==all.end())all.push_back(p);
+            if(!all.empty())districtLease=mappacks::EnsurePacks(all.data(),static_cast<int>(all.size()));
+            Log("SWPROP district shared packs=%zu lease=%d",all.size(),districtLease);
+        }
+        return districtLease>=0;
+    }
     std::vector<int> packs;
     PacksOf(b.key,packs);
     b.lease=mappacks::EnsurePacks(packs.data(),static_cast<int>(packs.size()));
@@ -942,6 +985,7 @@ bool AskLease(Block& b) {
 // no motion foretells the start, so its blocks waited out the packs' opens with the player already looking at them (5.8 s
 // of the live run's (0,0), of it 5.2 s the open). Held until the blocks themselves have asked (the first tick with a player: Prefetch).
 void LeaseStart() {
+    if(table->Generated())return; // a shared lease starts on first approach
     float at[3];
     if(!missionpoint::Player(at)) {
         Log("SWPROP start: the mission names no player point, no packs asked while it loads");
@@ -1021,6 +1065,7 @@ Block& NewBlock(const sw::BlockKey& key,bool published) {
     Block& r=*b;
     blocks[key]=std::move(b);
     Populate(r);
+    impactReplay=true;
     if(!AskLease(r)){r.stage=Stage::kFailed;}
     return r;
 }
@@ -1093,17 +1138,44 @@ void WardStep() {
     }
 }
 
+// Promote actual colliders in predicted impact zones, including locations
+// with neither a camera nor a living unit nearby. The stream pins the ground.
+// The hold lasts through the strike, even when a block first appears later.
+void ImpactStep() noexcept {
+    static sp::ImpactAreas batch; // single simulation-thread handoff
+    AcquireSRWLockExclusive(&impactLock);
+    batch.used=impacts.used;
+    std::copy_n(impacts.regions.data(),batch.used,batch.regions.data());
+    impacts.used=0;
+    ReleaseSRWLockExclusive(&impactLock);
+    forecast.Advance(batch,GameMs(),impactReplay);
+    impactReplay=false;
+    for(unsigned i=0;i<forecast.used;++i) {
+        const auto& a=forecast.regions[i];
+        if(!a.changed)continue;
+        const auto reach=a.radius+kOverEdge;
+        const auto lo=sw::BlockOf(a.X()-reach,a.Z()-reach),hi=sw::BlockOf(a.X()+reach,a.Z()+reach);
+        for(auto bx=lo.x;bx<=hi.x;++bx)for(auto bz=lo.z;bz<=hi.z;++bz) {
+            const auto b=blocks.find({bx,bz});
+            if(b==blocks.end())continue;
+            for(auto& u:b->second->units)if(u.impactUntil<a.until && a.Touches(u.box))u.impactUntil=a.until;
+        }
+    }
+}
+
 // Each unit's distances and near, each item's want (UnitShow).
 // The probe's building (RoomTick): not wanted (taken down), then built but not attached until who is to be in its place is.
 struct RoomHold { std::uint64_t off=0,back=0,out=0; } roomHold;   // ids; `out`: the last somebody was put out for
 void RoomOver(const char* why) noexcept;
 void Wants(Block& b,const sp::NearParams& np) {
     Marks(b);
-    const bool holding=GameMs()<b.heldUntil;
+    const auto now=GameMs();
+    const bool holding=now<b.heldUntil;
     for(Unit& u:b.units) {
         if(lead.have) {
-            u.dist=sp::SegmentBoxDistance(lead.x,lead.z,lead.ax,lead.az,u.box);
+            u.dist=LeadDistance(u.box);
             u.distNow=sp::PointBoxDistance(lead.x,lead.z,u.box);
+            if(secondLead.have)u.distNow=(std::min)(u.distNow,sp::PointBoxDistance(secondLead.x,secondLead.z,u.box));
         } else u.dist=u.distNow=kFarAway;
         const bool wasNear=u.isNear;
         u.isNear=sp::NearNow(u.isNear,u.dist,np);
@@ -1116,7 +1188,12 @@ void Wants(Block& b,const sp::NearParams& np) {
         }
         const bool hasFar=u.farItem>=0;
         const bool farIn=hasFar && b.items[static_cast<std::size_t>(u.farItem)].st==St::kPlaced;
-        const sp::Show s=sp::UnitShow(hasFar,u.isNear || u.warded,u.marked,singlesIn,farIn,holding && u.held);
+        const bool strike=u.impactUntil>now;
+        // One low model per outer lot. Limit these visuals to the surrounding
+        // neighbourhood. Simulation and impact pins always take precedence.
+        u.visibleFar=!table->Generated() || u.dist<=np.radius+(u.visibleFar ? 1250. : 1024.);
+        const sp::Show s=sp::UnitShow(hasFar && u.visibleFar,u.isNear || u.warded || strike,
+                                      u.marked,singlesIn,farIn,holding && u.held);
         for(std::uint32_t m=u.first;m<u.first+u.count;++m) {
             Item& it=b.items[b.members[m]];
             const sp::ItemUse use=sp::UseOf(s,it.st==St::kPlaced,u.prep,roomHold.off && ItemId(it)==roomHold.off);
@@ -1124,7 +1201,7 @@ void Wants(Block& b,const sp::NearParams& np) {
             if(!it.want){it.stood=false;it.waits=it.alone=it.putAt=0;}
             it.dist=u.dist;
             it.here=u.distNow<=np.radius;
-            it.ward=u.warded && !u.isNear ? u.gap : -1.0;
+            it.ward=strike ? 0.0 : u.warded && !u.isNear ? u.gap : -1.0;
         }
         if(hasFar){Item& it=b.items[static_cast<std::size_t>(u.farItem)];it.want=s.farModel;it.dist=u.dist;}
     }
@@ -1170,7 +1247,7 @@ void Settle(Block& b,const ms::Map& map) noexcept {
 // One to build or attach, by its own distance to the lead segment (a group's members stand up to its whole breadth apart).
 struct Want { double dist; Block* block; Item* item; };
 double OwnDist(const Item& it) noexcept {
-    return sp::TurnDist(it.isFar || !lead.have ? it.dist : sp::SegmentBoxDistance(lead.x,lead.z,lead.ax,lead.az,it.foot),it.ward,
+    return sp::TurnDist(it.isFar || !lead.have ? it.dist : LeadDistance(it.foot),it.ward,
                         static_cast<double>(Cfg().streamWorldPropsNear));
 }
 // What fell while nobody was there (BringBack), out of the draw already, taken down by the tick's share before anything else is, the
@@ -1554,10 +1631,13 @@ void FeetStep(const ms::Map& map) {
                 Item& it=b.items[b.members[m]];
                 if(!it.want || it.none || (it.st!=St::kIdle && it.st!=St::kQueued && it.st!=St::kReady))continue;
                 const double d=sp::PointBoxDistance(lead.x,lead.z,it.foot);
-                if(d>sp::kFootReach)continue;
+                const double d2=secondLead.have ? sp::PointBoxDistance(secondLead.x,secondLead.z,it.foot) : kFarAway;
+                if((std::min)(d,d2)>sp::kFootReach)continue;
                 const sp::Prop& p=table->PropAt(it.index);
-                if(y>StreamWorldBaseGround(p.x,p.z)+p.dy+sp::FootprintOf(ItemTemplate(it),p).top+sp::kFootReach)continue;   // flown over
-                feet.push_back({d,&b,&it});
+                const double top=StreamWorldBaseGround(p.x,p.z)+p.dy+sp::FootprintOf(ItemTemplate(it),p).top+sp::kFootReach;
+                const double close=(std::min)(y<=top ? d : kFarAway,secondAltitude<=top ? d2 : kFarAway);
+                if(close>sp::kFootReach)continue; // each camera can independently fly above it
+                feet.push_back({close,&b,&it});
                 building=building || it.st!=St::kReady;
             }
         }
@@ -1914,7 +1994,7 @@ void TakeHooks() noexcept {
                 // Held, one being let go would stand on where the old origin had it, seen where the player now is.
                 for(auto& kv:blocks)kv.second->heldUntil=0;
             }
-            if(!table->Find(h.key).count)continue;
+            if(!table->Prepare(h.key))continue;
             auto it=blocks.find(h.key);
             if(it==blocks.end()){NewBlock(h.key,true);continue;}
             Block& b=*it->second;
@@ -1978,7 +2058,7 @@ void BackBegin(double fromX,double fromZ,double x,double z,ULONGLONG now) noexce
 // The player (world) and the lead segment; the blocks ahead made ready; the records of blocks never published, now out
 // of reach, let go.
 void Prefetch() noexcept {
-    lead.have=false;
+    lead.have=secondLead.have=false;
     unsigned char* const human=PlayerHuman();
     if(!human || !originKnown || !Readable(human,kPosition+12))return;
     const float* const p=reinterpret_cast<const float*>(human+kPosition);
@@ -1999,20 +2079,54 @@ void Prefetch() noexcept {
     lead.have=true;
     lead.x=wx;lead.z=wz;
     sp::LeadPoint(wx,wz,motion.vx,motion.vz,np,lead.ax,lead.az);
+    // In split screen, the second local player has a full surrounding
+    // neighbourhood and an independent velocity, not just an AI ward.
+    unsigned char* players[2]{};
+    const int n=LocalPlayers(players,2);
+    for(int i=0;i<n;++i) {
+        const auto* other=players[i];
+        if(other==human || !other || !Readable(other,kPosition+12))continue;
+        const auto* q=reinterpret_cast<const float*>(other+kPosition);
+        const double x=double(q[0])+origin[0],z=double(q[2])+origin[2];
+        if(!std::isfinite(x+z+q[1]) || std::fabs(x)>=sp::kMostCoord || std::fabs(z)>=sp::kMostCoord)continue;
+        secondLead.have=true;secondLead.x=x;secondLead.z=z;secondAltitude=double(q[1])+origin[1];
+        sp::TrackMotion(secondMotion,x,z,now,sp::MotionParams{});
+        sp::LeadPoint(x,z,secondMotion.vx,secondMotion.vz,np,secondLead.ax,secondLead.az);
+        break;
+    }
+    if(!secondLead.have)secondMotion={};
+    const auto extend=[&](const sp::LeadParams& lp,std::vector<sw::BlockKey>& keys) {
+        if(!secondLead.have)return;
+        std::vector<sw::BlockKey> extra;
+        sp::PrefetchBlocks(secondLead.x,secondLead.z,secondMotion.vx,secondMotion.vz,lp,extra);
+        for(const auto& k:extra)
+            if(std::find(keys.begin(),keys.end(),k)==keys.end())keys.push_back(k);
+    };
     sp::LeadParams lp;
     std::vector<sw::BlockKey> want;
     sp::PrefetchBlocks(wx,wz,motion.vx,motion.vz,lp,want);
+    extend(lp,want);
+    unsigned cooked=0;
     for(const sw::BlockKey& k:want) {
-        if(!table->Find(k).count)continue;
         const auto had=blocks.find(k);
-        if(had==blocks.end())NewBlock(k,false);
-        else if(had->second->stage==Stage::kTearing)BringBack(*had->second);
+        if(had!=blocks.end()) {
+            if(had->second->stage==Stage::kTearing)BringBack(*had->second);
+            continue;
+        }
+        if(table->Generated()) {
+            // Cold look-ahead must not consume an entire frame on a jump.
+            // Ground already published is handled first in TakeHooks.
+            if(table->Vacant(k) || (cooked && TickUs()>=TickBudget()*.45))continue;
+            ++cooked;
+        }
+        if(table->Prepare(k))NewBlock(k,false);
     }
     DropStart();   // the blocks hold what they want of it now
     sp::LeadParams wide=lp;
     wide.reach+=kDropMargin;
     std::vector<sw::BlockKey> keep;
     sp::PrefetchBlocks(wx,wz,motion.vx,motion.vz,wide,keep);
+    extend(wide,keep);
     for(auto& kv:blocks) {
         Block& b=*kv.second;
         if(b.published || b.stage==Stage::kTearing)continue;
@@ -2028,6 +2142,7 @@ void Summary() noexcept {
     summaryAt=now;
     int counts[4]{};
     std::size_t singles=0,fars=0,going=0,obstacles=0;
+    std::size_t houses=0,trees=0,atImpact=0;
     std::vector<std::uint64_t> held;   // per slot: the id of the near item holding it (~0: none)
     try{held.assign(kMostLive,~std::uint64_t{0});}catch(...){return;}
     for(const auto& kv:blocks) {
@@ -2035,10 +2150,17 @@ void Summary() noexcept {
         for(const Item& it:kv.second->items) {
             if(!it.isFar && it.slot>=kSlotBase && it.slot-kSlotBase<kMostLive)held[it.slot-kSlotBase]=ItemId(it);
             if(it.st==St::kPlaced)++(it.isFar ? fars : singles);
+            if(!it.isFar && it.st==St::kPlaced && !it.fell && !it.unseen && !it.build.destroyed) {
+                ++(ItemTemplate(it).stems ? trees : houses);
+                if(kv.second->units[it.unit].impactUntil>now)++atImpact;
+            }
             if(it.st==St::kGoing)++going;
             if(aiobstacle::Held(it.obstacle))++obstacles;
         }
     }
+    if(table->Generated() && Cfg().debug)
+        Log("SWPROP district houses=%zu trees=%zu lod=%zu support=%u nearby=%zu split=%d",
+            houses,trees,fars,forecast.used,atImpact,secondLead.have ? 1 : 0);
     const RegCounts rc=RegCount(held);
     Log("SWPROP summary blocks leasing=%d live=%d tearing=%d failed=%d stuck=%zu singles=%zu fars=%zu going=%zu attached=%d awayin=%d "
         "ready=%d worst_ready_ms=%.0f worst_frame_us=%.0f torn=%d events=%d states=%zu obstacles_live=%zu obstacles_in=%lld "
@@ -2082,6 +2204,12 @@ void LetGoAll(const char* why) noexcept {
     }
     const std::size_t had=blocks.size();
     blocks.clear();
+    if(table)table->LeaveAll();
+    forecast.used=0;impactReplay=false;
+    if(districtLease>=0){mappacks::ReleaseLease(districtLease);districtLease=-1;}
+    AcquireSRWLockExclusive(&impactLock);
+    impacts.used=0;
+    ReleaseSRWLockExclusive(&impactLock);
     if(open) {
         LeftStep(map);
         std::uint64_t fences=0;
@@ -2111,6 +2239,7 @@ void TakeTable() noexcept {
     const std::vector<std::string> packs=std::move(pendingPacks);
     pendingPacks.clear();
     ReleaseSRWLockExclusive(&pendingLock);
+    acceptingImpacts.store(bool(table),std::memory_order_release);
     mappacks::PlacePacks(packs);
     needs.clear();
     groundAsk.clear();
@@ -2151,10 +2280,24 @@ void StreamWorldPropsMapLoading(const wchar_t* dir,const wchar_t* name) noexcept
         bool there=false;
         const std::wstring folder=std::wstring(dir)+L"\\Mods\\MAP\\";
         std::vector<std::string> packs;
-        std::shared_ptr<sp::Table> t;
-        if(StreamWorldIsPlace(name) && !PlaceWhole(folder,name,packs))StreamWorldObjectsBad();
-        else t=ReadTable(folder+name+L".PROPS",&there);
-        auto open=t && StreamWorldIsPlace(name) ? std::make_shared<const sp::OpenGround>(t) : nullptr;
+        std::shared_ptr<sp::LiveTable> t;
+        const auto land=StreamWorldFringeLoading();
+        std::shared_ptr<const sp::OpenGround> open;
+        if(land) {
+            t=ReadTable(folder+L"AF_FRINGE.PROPS",&there);
+            if(!t || !t->Bind(land)) {
+                Log("SWPROP district %ls: missing or incompatible AF_FRINGE.PROPS",name);
+                t.reset();StreamWorldObjectsBad();
+            } else {
+                open=std::make_shared<const sp::OpenGround>(t,[t](const sw::BlockKey& key,std::vector<sp::Prop>& out) {
+                    t->Copies(key,out);
+                });
+            }
+        } else {
+            if(StreamWorldIsPlace(name) && !PlaceWhole(folder,name,packs))StreamWorldObjectsBad();
+            else t=ReadTable(folder+name+L".PROPS",&there);
+            if(t && StreamWorldIsPlace(name))open=std::make_shared<const sp::OpenGround>(t);
+        }
         AcquireSRWLockExclusive(&pendingLock);
         openGround=std::move(open);
         pendingTable=std::move(t);
@@ -2170,12 +2313,24 @@ void StreamWorldPropsMapLoading(const wchar_t* dir,const wchar_t* name) noexcept
 bool StreamWorldPropsOpenGround(double x,double z,double& ox,double& oz) noexcept {
     try {
         AcquireSRWLockShared(&pendingLock);
-        const std::shared_ptr<const sp::OpenGround> open=openGround;
+        const auto open=pendingTable && pendingTable->Authored(x,z) ? nullptr : openGround;
         ReleaseSRWLockShared(&pendingLock);
         return open && open->Of(x,z,ox,oz);
     } catch(...) { return false; }
 }
 
+void StreamWorldPropsPrime(const streamworld::fringe::Landscape* land,std::int32_t bx,std::int32_t bz) noexcept {
+    if(!land || !TryAcquireSRWLockShared(&pendingLock))return;
+    const auto source=pendingTable;
+    ReleaseSRWLockShared(&pendingLock);
+    try {if(source)source->Prime(land,{bx,bz});} catch(...) {} // optional, Prepare fills misses
+}
+void StreamWorldPropsImpact(double x,double z,double radius,unsigned holdMs) noexcept {
+    if(!acceptingImpacts.load(std::memory_order_acquire))return;
+    AcquireSRWLockExclusive(&impactLock);
+    impacts.Add(x,z,radius,holdMs);
+    ReleaseSRWLockExclusive(&impactLock);
+}
 void StreamWorldPropsBlockIn(std::int32_t bx,std::int32_t bz,double originX,double originY,double originZ) noexcept {
     try {
         AcquireSRWLockExclusive(&hookLock);
@@ -2198,7 +2353,7 @@ void StreamWorldPropsState(std::uint32_t seq,double x,double z,const unsigned ch
         return;
     }
     try {
-        if(states.Apply(e) && e.kind!=sp::EventKind::kHp)groundAsk.push_back(e.id);
+        if(states.Apply(e) && onPlace && e.kind!=sp::EventKind::kHp)groundAsk.push_back(e.id);
     } catch(...) { Log("SWPROP state seq=%u: out of memory",seq); }
     ++statesGen;
 }
@@ -3364,10 +3519,12 @@ void StreamWorldPropsTick() noexcept {
         nearMissing=0;
         UnseenStep();
         WardStep();
+        ImpactStep();
         for(auto& kv:blocks) {
             Block& b=*kv.second;
             if(b.stage==Stage::kLeasing) {
-                const mappacks::LeaseState ls=b.lease>=0 ? mappacks::PollLease(b.lease) : mappacks::LeaseState::kFailed;
+                const int lease=table->Generated() ? districtLease : b.lease;
+                const mappacks::LeaseState ls=lease>=0 ? mappacks::PollLease(lease) : mappacks::LeaseState::kFailed;
                 if(ls==mappacks::LeaseState::kWaiting) {
                     if(GameMs()-b.since>kLeaseMs){Log("SWPROP block=(%d,%d): its packs not open in %llu s",b.key.x,b.key.z,kLeaseMs/1000);b.stage=Stage::kFailed;}
                     continue;
@@ -3398,6 +3555,7 @@ void StreamWorldPropsTick() noexcept {
             if(b.stage==Stage::kActive && b.published){ReadyCheck(b);FollowStep(b);WatchStep(b,map);}
             else if(b.stage==Stage::kFailed && !b.published)BeginTeardown(b);
             if(b.stage==Stage::kTearing && TeardownStep(b,map)) {
+                table->Release(b.key);
                 it=blocks.erase(it);
                 continue;
             }
@@ -3422,6 +3580,11 @@ void gpufx::worldgeo::OfferStreamed(buildingmotion::Vec3 eye,gpufx::worldgeo::Ca
     for(const auto& pair:blocks) {
         const auto& block=*pair.second;
         if(block.stage!=Stage::kActive || !block.published)continue;
+        // Generated lots never leave the owning 1024 m tile. Reject whole
+        // distant tiles before a per-object walk for the reflection camera.
+        if(table->Generated() && originKnown &&
+           (std::fabs(sw::BlockCentreX(block.key)-origin[0]-eye.x)>sw::kBlock*.5+kReach+1. ||
+            std::fabs(sw::BlockCentreZ(block.key)-origin[2]-eye.z)>sw::kBlock*.5+kReach+1.))continue;
         for(const auto& it:block.items) {
             if(it.st!=St::kPlaced || it.isFar || it.fell || it.unseen || !it.object.ctrl ||
                it.slot<kSlotBase || it.slot-kSlotBase>=kMostLive)continue;
@@ -3463,10 +3626,7 @@ std::uint32_t StreamPropStoreys(std::uint64_t id) noexcept {
         if(n)return n;
     }
     if(!table)return 0;
-    const std::int64_t i=table->PropNamed(id);
-    if(i<0)return 0;
-    const buildingdata::Model* const m=table->Structure(table->PropAt(static_cast<std::size_t>(i)).tpl);
-    return m ? static_cast<std::uint32_t>(m->parts.size()) : 0;
+    try {return table->Storeys(id);} catch(...) {return 0;}
 }
 bool StreamPropObject(std::uint32_t record,unsigned char*& object,unsigned char*& control) noexcept {
     ms::Shared o{};
@@ -3537,8 +3697,8 @@ void ResetStreamWorldProps() noexcept {
     ++groundRun;
     originKnown=false;
     refused=false;
-    motion=sp::Motion{};
-    lead=Lead{};
+    motion=sp::Motion{};secondMotion={};
+    lead=Lead{};secondLead={};secondAltitude=0;
     jumpAt=0;jumpD=0.0;landed=Landed{};
     leaving=Leaving{};returned=Return{};
     nearMissing=0;

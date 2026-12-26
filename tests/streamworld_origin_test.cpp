@@ -8,6 +8,8 @@
 //    support protocol's positions moved instead.
 #include "plugin_net_logic.h"
 #include "streamworld_net.h"
+#include "streamworld_anchor.h"
+#include "nav_changes.h"
 #include "support_protocol.h"
 #include <cstdio>
 #include <cstring>
@@ -60,6 +62,162 @@ void Plans() {
     CHECK(!ShiftWanted(F{40000,3,0,false},kShiftFrom) && !ShiftWanted(F{40000,0,1,false},kShiftFrom) && !ShiftWanted(F{60000,0,0,true},kShiftFrom));
     CHECK(ShiftWanted(F{49153,3,9,false},kShiftFrom) && kShiftFrom*kShiftUrgent<kHalf-kShiftRoom);
     CHECK(!ShiftWanted(F{NAN,0,0,false},kShiftFrom));
+}
+
+void MissionAnchors() {
+    Extent core;
+    core.Add(-5112,-6144);core.Add(5112,5112);
+    double sx=0,sz=0;
+    MissionSpawnOffset(core,sx,sz);
+    Extent spawn;spawn.Add(sx,sz);
+    CHECK(!MissionNear(spawn,core,0,0,kMissionNear));
+    CHECK(spawn.Reach(0,0)<kShiftFrom);
+    // A player can fly in any cardinal direction, turn around and return.
+    // Every epoch chosen by the host keeps other members inside the box.
+    for(int axis=0;axis<2;++axis)for(int sign:{-1,1}) {
+        OriginEpoch now{};
+        unsigned shifts=0;
+        for(int k=0;k<=1000;++k) {
+            const double travel=(k<=500 ? k : 1000-k)*1000.*sign;
+            Extent players;
+            players.Add(axis ? 150.5 : travel,axis ? travel : -750.25);
+            players.Add(axis ? -450.5 : travel+750,axis ? travel-750 : 500.75);
+            Extent all=players;all.Add(axis ? 0 : travel-2000,axis ? travel-2000 : 0);
+            const Field f{players.Reach(now.x,now.z),1,2,false,1};
+            OriginEpoch next;
+            const auto s=DecideMission({players,true,false},f,all,now,core,kHalf,kShiftFrom,&next);
+            CHECK(s!=Shift::kNoRoom);
+            if(s==Shift::kMove) {
+                CHECK(ValidOrigin(next) && next.epoch==now.epoch+1);
+                CHECK(KeepsIn(all,next.x,next.z,kHalf));
+                ++shifts;now=next;
+                const Field again{players.Reach(now.x,now.z),1,2,false,1};
+                CHECK(!MissionShiftWanted(players,again,now,core,kShiftFrom));
+            }
+            if(now.x!=0. || now.z!=0.)CHECK(!MissionNear(players,core,now.x,now.z,kMissionNear));
+            if(std::fabs(travel)<10000)CHECK(now.x==0 && now.z==0);
+        }
+        CHECK(shifts>=15 && shifts<=90);
+        CHECK(now.x==0 && now.z==0);
+    }
+    Extent p;p.Add(25,350);
+    OriginEpoch shifted{12,44032,0},out;
+    Field returning{p.Reach(shifted.x,shifted.z),4,1,false,1};
+    CHECK(DecideMission({p,true,false},returning,p,shifted,core,kHalf,kShiftFrom,&out)==Shift::kMove &&
+          out.x==0 && out.z==0 && out.epoch==13);
+    returning.calls=true;
+    CHECK(DecideMission({p,true,false},returning,p,shifted,core,kHalf,kShiftFrom,&out)==Shift::kStay);
+    returning.calls=false;
+    CHECK(DecideMission({p,true,true},returning,p,shifted,core,kHalf,kShiftFrom,&out)==Shift::kStay);
+    CHECK(DecideMission({p,false,false},returning,p,shifted,core,kHalf,kShiftFrom,&out)==Shift::kStay);
+    Extent both=p;both.Add(180000,0);
+    CHECK(DecideMission({p,true,false},returning,both,shifted,core,kHalf,kShiftFrom,&out)==Shift::kNoRoom);
+    // A split party: retain original city meshes for the member on foot.
+    Extent split=p;split.Add(54800,800);
+    const Field flying{split.Reach(0,0)};
+    CHECK(ShiftWanted(flying,kShiftFrom) && !MissionShiftWanted(split,flying,{},core,kShiftFrom));
+    CHECK(DecideMission({split,true,false},{split.Reach(shifted.x,shifted.z)},split,shifted,core,kHalf,kShiftFrom,&out)
+          ==Shift::kMove && out.x==0 && out.z==0);
+    split.Add(58700,800);
+    CHECK(!MissionShiftWanted(split,{split.Reach(0,0)},{},core,kShiftFrom));
+    split.Add(62300,800);
+    CHECK(MissionShiftWanted(split,{split.Reach(0,0)},{},core,kShiftFrom));
+    CHECK(DecideMission({split,true,false},{split.Reach(0,0)},split,{},core,kHalf,kShiftFrom,&out)==Shift::kMove &&
+          KeepsIn(split,out.x,out.z,kHalf) && !MissionNear(split,core,out.x,out.z,kMissionNear));
+    // The shape leaves the active window, stays out on a diagonal leg,
+    // comes back, and returns to the exact original double position.
+    const float lo[]={-65636,-32768,-65636},hi[]={65636,32768,65636};
+    const double start[]={-525.1122334455,4.4,733.333333333333};
+    double at[]={start[0],start[1],start[2]};
+    int shape=0,replacement=0;
+    anchor::Fixed prev{};
+    OriginEpoch old{};
+    for(const auto& next:{OriginEpoch{1,45056,0},OriginEpoch{2,82944,40960},
+                           OriginEpoch{3,132096,81920},OriginEpoch{4,46080,15360},OriginEpoch{5,0,0}}) {
+        float by[4];ShiftOffset(old,next,by);
+        anchor::Fixed cur;
+        const bool replace=anchor::Project(cur,&prev,0x1000021,&shape,at,old,by,lo,hi);
+        if(next.epoch==2 || next.epoch==3) {
+            CHECK(cur.parked && replace);
+            CHECK(cur.local[1]<-2048 && cur.local[0]>=lo[0]+kShiftRoom && cur.local[2]>=lo[2]+kShiftRoom);
+        } else {
+            CHECK(!cur.parked && cur.local[0]==start[0]-next.x && cur.local[2]==start[2]-next.z);
+            if(next.epoch==4)CHECK(replace);
+        }
+        for(int i=0;i<3;++i)at[i]=cur.local[i];
+        CHECK(anchor::Current(cur,0x1000021,&shape,at));
+        CHECK(!anchor::Current(cur,0x2000021,&shape,at));
+        CHECK(!anchor::Current(cur,0x1000021,&replacement,at));
+        at[0]+=1;CHECK(!anchor::Current(cur,0x1000021,&shape,at));at[0]=cur.local[0];
+        prev=cur;old=next;
+    }
+    CHECK(at[0]==start[0] && at[1]==start[1] && at[2]==start[2]);
+    // A rotated FMEX leaf, including a box enlarged after the first shift.
+    const float matrix[]={0,0,1,0, 0,1,0,0, -1,0,0,0, 51.123f,4.5f,-63.882f,1};
+    float model[]={15,2,25,0, 17,5,32,0};
+    const float w[]={1,1,1,1};
+    float obb[16]{},world[16]{},dest[16]{},calc[16]{};
+    unsigned char identity=0;
+    anchor::Draw draw;
+    std::memcpy(world,matrix,sizeof world);
+    for(double x:{40960.,122880.,49152.,0.}) {
+        CHECK(ObbOf(model,model+4,world,w,obb));
+        CHECK(anchor::ProjectDraw(draw,&identity,model,world,obb,w,x,0,lo,hi,dest,calc));
+        if(x>kHalf)CHECK(dest[13]<-2048.f);
+        else CHECK(dest[12]==static_cast<float>(matrix[12]-x));
+        CHECK(std::memcmp(matrix,dest,12*sizeof(float))==0);
+        CHECK(ObbOf(model,model+4,dest,w,obb) && std::memcmp(obb,calc,sizeof obb)==0);
+        std::memcpy(world,dest,sizeof dest);
+        model[1]-=2.f;model[5]+=2.f;
+    }
+    CHECK(std::memcmp(matrix,world,sizeof world)==0);
+    CHECK(ObbOf(model,model+4,world,w,obb));
+    obb[0]+=1;
+    CHECK(!anchor::ProjectDraw(draw,&identity,model,world,obb,w,0,0,lo,hi,dest,calc));
+}
+
+void NavigationEdits() {
+    namespace nav=crew::navchanges;
+    nav::Reset();
+    const auto initial=nav::Latest(),graph=nav::Graph();
+    const float zero[3]{},away[]={-32768,0,16384},back[]={32768,0,-16384};
+    nav::MoveOrigin(zero);
+    CHECK(nav::Graph()==graph && nav::Latest()==initial && !nav::Any());
+    nav::MoveOrigin(away);
+    const auto shifted=nav::Latest();
+    CHECK(shifted>initial && nav::Graph()>graph && nav::Any());
+    CHECK(nav::Version(1,1,1,1)==shifted && nav::Affected(1,1,1,1,0));
+    nav::MoveOrigin(back);
+    CHECK(!nav::Any() && !nav::Affected(1,1,1,1,0) && nav::Version(1,1,1,1)>shifted);
+
+    nav::Changed(-65,-1,-64,0);  // across a negative tile and cell boundary
+    CHECK(nav::Affected(-65,-1,-65,-1,0) && !nav::Affected(4,4,4,4,0));
+    nav::MoveOrigin(away);
+    const auto frame=nav::Latest();
+    nav::Changed(-.5f,63.f,.5f,64.f);
+    CHECK(nav::Version(.25f,64.f,.25f,64.f)>frame);
+    CHECK(nav::Version(4.f,64.f,4.f,64.f)==frame);
+    nav::MoveOrigin(back);
+    CHECK(nav::Affected(-65,-1,-65,-1,0) && nav::Affected(-64,0,-64,0,0));
+    CHECK(nav::Affected(32767.5f,-16321,32767.5f,-16321,0));
+    CHECK(nav::Affected(32768.5f,-16320,32768.5f,-16320,0));
+    CHECK(!nav::Affected(0,64,0,64,0) && !nav::Affected(4,4,4,4,0));
+    CHECK(nav::Version(4,4,4,4)==nav::Latest());
+    // No float accumulation at a far origin. The two cells on either
+    // side of zero survive a trip without folding into one world key.
+    const float farOut[]={-536870912.f,0,536870912.f},farBack[]={536870912.f,0,-536870912.f};
+    nav::MoveOrigin(farOut);
+    const auto farFrame=nav::Latest();
+    nav::Changed(-.25f,-.25f,-.25f,-.25f);
+    CHECK(nav::Version(-.25f,-.25f,-.25f,-.25f)>farFrame &&
+          nav::Version(.25f,.25f,.25f,.25f)==farFrame);
+    nav::MoveOrigin(farBack);
+    CHECK(!nav::Affected(.25f,.25f,.25f,.25f,0));
+    const float invalid[]={.125f,0,0};
+    nav::MoveOrigin(invalid);
+    CHECK(nav::Affected(100,100,100,100,0));
+    nav::Reset();
+    CHECK(!nav::Any() && !nav::Affected(-65,-1,-65,-1,0));
 }
 
 // The game's ticks round a shift that leaves the player outside the new box (2026-12-22, the live run's epochs 9 to 97): it is put
@@ -311,6 +469,8 @@ void Gate() {
 
 int main() {
     Plans();
+    MissionAnchors();
+    NavigationEdits();
     PutBack();
     unsigned a=0,b=0;
     Flight(kShiftFrom,500000,&a);

@@ -380,6 +380,8 @@ BIAS_FULL_M = 16            # m: coarse16 (the shift by 20 is this and the 16.16
 GEO_SCALE_M = 131072.0      # the polynomial's argument is metres / 2^17 (exact)
 GEO_TERMS = 15              # every e^i n^j with i + j <= 4, in geo_terms() order
 GEO_MARGIN_M = 40960        # the fit covers the site rectangle and this much around it
+PLACE_REACH_M = 61440       # 20,480 m of member margin + the fitted 40,960 m exterior, src/streamworld_site.h
+COARSE_REACH_M = PLACE_REACH_M + 20480  # distant visual tiles and their snapping past the physical edge
 FNV_OFFSET, FNV_PRIME = 0xCBF29CE484222325, 0x100000001B3
 
 
@@ -425,8 +427,7 @@ def eval_geo(c: list[float], e, n):
 
 
 def coarse_rect(col: list[float], row: list[float], site: dict, coarse: dict) -> tuple[int, int, int, int]:
-    """(cx0, cy0, cx1, cy1), inclusive: the coarse chunks the rectangle needs (its corners' and sides' cells and one more). Past
-    them the ground is their edge's."""
+    """Coarse chunks of the original site digest, inclusive. Keep this bound stable for existing place files."""
     e0, n0, w, h = site['e_min'], site['n_min'], site['nx'] * BLOCK_M, site['ny'] * BLOCK_M
     cs, rs = [], []
     for k in range(9):
@@ -440,6 +441,22 @@ def coarse_rect(col: list[float], row: list[float], site: dict, coarse: dict) ->
         return min(max(v, 0), most - 1) // chunk
     return (cut(min(cs) - 1, coarse['cols']), cut(min(rs) - 1, coarse['rows']),
             cut(max(cs) + 2, coarse['cols']), cut(max(rs) + 2, coarse['rows']))
+
+
+def projected_rect(col, row, coarse: dict, e0: int, n0: int,
+                   original: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+    """Include the ETOPO tiles across the playable area, including edge normals."""
+    if (coarse['cols'], coarse['rows'], coarse['chunk'], coarse['arcsec']) != (21600, 10800, 256, 60):
+        return original
+    steps = np.arange(-4, 5) * (COARSE_REACH_M // 4 + 1)
+    e, n = np.meshgrid(e0 + steps, n0 + steps)
+    x, y = np.floor(eval_geo(col, e, n)), np.floor(eval_geo(row, e, n))
+    if not (0 <= x.min() <= x.max() < coarse['cols'] - 1 and 0 <= y.min() <= y.max() < coarse['rows'] - 1):
+        raise ValueError('place is outside its projected height data')
+    return (min(original[0], max(0, int(x.min()) - 1) // 256),
+            min(original[1], max(0, int(y.min()) - 1) // 256),
+            max(original[2], min(coarse['cols'] - 1, int(x.max()) + 2) // 256),
+            max(original[3], min(coarse['rows'] - 1, int(y.max()) + 2) // 256))
 
 
 def _fnv(v: int, data: bytes) -> int:
@@ -520,9 +537,10 @@ class SiteGround:
                 q[cut], seen[cut] = b, True
         self.q = q
         chunk = c['chunk']
-        self.c0, self.r0 = self.rect[0] * chunk, self.rect[1] * chunk
-        self.coarse = np.concatenate([np.concatenate([pack.coarse_chunk(cx, cy) for cx in range(self.rect[0], self.rect[2] + 1)],
-                                                     axis=1) for cy in range(self.rect[1], self.rect[3] + 1)]).astype(np.int64)
+        area = self.loaded_rect = projected_rect(self.col, self.row, c, e0, n0, self.rect)
+        self.c0, self.r0 = area[0] * chunk, area[1] * chunk
+        self.coarse = np.concatenate([np.concatenate([pack.coarse_chunk(cx, cy) for cx in range(area[0], area[2] + 1)],
+                                                     axis=1) for cy in range(area[1], area[3] + 1)]).astype(np.int64)
         self.coarse = np.maximum(self.coarse, 0)       # the layer keeps the sea's floor; the ground the game shows is its surface
 
     def coarse16(self, e, n) -> np.ndarray:

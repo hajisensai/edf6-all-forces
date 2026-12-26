@@ -43,13 +43,17 @@ def summary(rows: list[str]) -> dict:
         data = dict(nx=int(m[1]),ny=int(m[2]),nz=int(m[3]),bounds=[float(t) for t in m[4].split(',')],
                     surveyed=int(m[5]),total=int(m[6]),obstacles=int(m[7]),buildings=int(m[8]),
                     open=int(m[9]),ports=int(m[10]),flowing=int(m[11]))
-        for key in ('serial','jet','imbalance','speed','heated','dT','impulses','lost','failures','work_ms','collect_us'):
+        for key in ('serial','jet','imbalance','speed','heated','dT','impulses','lost','failures','work_ms','collect_us','peak_us','intake_m3','out_m3'):
             number=re.search(r'\b'+key+r'=([0-9.]+)',row)
             if number:
                 data[key]=float(number[1])
+        divergence=re.search(r'\bdivergence=([0-9.]+)/([0-9.]+)',row)
+        if divergence:
+            data['divergence_before'],data['divergence_after']=map(float,divergence.groups())
         fields.append(data)
     return {
         'air': fields,
+        'passages': [{k:int(v) for k,v in re.findall(r'([a-z_]+)=(\d+)',row)} for row in rows if 'AIR passages ' in row],
         'vents': [line for line in rows if 'WIND opening building=' in line],
         'geometry': [{'candidates': c, 'parts': p, 'matches': m, 'triangles': n} for c,p,m,n in geometry],
         'models': [row for row in rows if 'GPUFX DXR map surfaces:' in row],
@@ -142,7 +146,8 @@ def main():
                     ini=('Debug=1', 'GpuFxProbe=1', 'WindSound=1', 'PerfProbe=1', *args.ini), during=during,
                     gate=gate, shots=str(out/'shots'), every=5, audible=False, nudge=False)
             finally:
-                if args.require_vent and not any(entry['vents'] and any(c['flowing'] and c.get('jet',0)>0 for c in entry['air']) for entry in result['entries']):
+                if args.require_vent and not any(entry['vents'] and any(c['flowing'] and c.get('jet',0)>0 and c.get('intake_m3',0)+c.get('out_m3',0)>0
+                                                 for c in entry['air']) for entry in result['entries']):
                     result.setdefault('error','no verified open aperture carried air')
                 result['unrestored'] = [p.name for p, old in zip(paths, before) if digest(p)!=old]
                 (out/'vehiclecrew.log').write_bytes(perfrun.run_log(log, start) or b'')

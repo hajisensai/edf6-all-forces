@@ -139,6 +139,14 @@ int main() {
         for(unsigned i=0;i<count;++i)ordered=ordered &&
             reinterpret_cast<std::uintptr_t>(pages[i].VirtualAddress)==(i+1)*kPage && !pages[i].VirtualAttributes.Flags;
         Check(ordered,"worker caps at one trace in demand order, with no old protection bits");
+        unsigned priority=0;
+        count=Collect(trace.data(),static_cast<unsigned>(trace.size()),pages,kTrace,&priority);
+        Check(priority==3*kTrace/4 && count==priority+kExtra,
+              "optional older traversal excludes duplicates and has a distinct page limit");
+        count=Collect(trace.data(),5,pages,5,&priority);
+        Check(priority==count && count==5,"ordinary traces stay primary");
+        count=Collect(trace.data(),0,pages,0,&priority);
+        Check(!priority && !count,"empty history has no active entries");
     }
     DWORD old0 = 0;
     unsigned char* rw = Alloc(4, PAGE_READWRITE);

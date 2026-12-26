@@ -21,6 +21,7 @@ struct ModelPuffEvent {
     int count=1;
     ModelPuff kind=ModelPuff::clod;
     bool ornament=false;   // explicit non-attack wing glints / extra scales only
+    bool secondary=false;  // companion reflection of a primary glint on this wing
 };
 
 inline int ModelPuffLayer(const LayerDescs& l,ModelPuff k) noexcept {
@@ -81,7 +82,10 @@ int SpawnModelPuff(P& pool,const LayerDescs& l,Rng& rng,const ModelPuffEvent& e,
         // The very same fleck texture is used in a damaging cloud.
         // Never infer eligibility from the material alone.
         if(e.ornament && (e.kind==ModelPuff::mist || e.kind==ModelPuff::fleck) &&
-           scales.Omit(static_cast<unsigned>(i))) {
+           // The distance LOD already collapses each glint to one card.
+           // Rank both members of a reflection together, so the primary
+           // survives and the companion can actually be omitted.
+           scales.Omit(static_cast<unsigned>(i)+(e.secondary && e.kind==ModelPuff::mist ? unsigned(n) : 0u))) {
             decor::Skip(pool,rng);
             continue;
         }

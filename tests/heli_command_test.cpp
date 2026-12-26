@@ -109,6 +109,26 @@ int main() {
     int checks=0;
     auto check=[&](bool ok,const char* what){++checks;if(!ok){std::printf("FAIL %s\n",what);std::exit(1);}};
     {
+        // The optional roof and landing probes share FlyLog's exact interval.
+        alignas(16) unsigned char body[0x2100]{};
+        Heli pilot{};pilot.top=32.0f;pilot.loggedAt=4000;
+        Sense sample{};sample.v=body;sample.pos=reinterpret_cast<const float*>(body+kPosition);
+        sample.dt=1.0f/60.0f;sample.grounded=true;
+        const bool debug=commandConfig.debug;
+        auto report=[&](ULONGLONG ms,bool enabled) {
+            commandConfig.debug=enabled;sample.ms=ms;
+            Want want{};
+            const Control c=Steer(pilot,sample,Mode::land,want);
+            FlyLog(pilot,sample,Mode::land,want,c,Shot{});
+            return c.logDue;
+        };
+        check(!report(5000,true) && pilot.loggedAt==4000,"flight log waits past its exact interval");
+        check(!report(5001,false) && pilot.loggedAt==4000,"debug off leaves the flight report pending");
+        check(report(5002,true) && pilot.loggedAt==5002,"the next flight report takes its diagnostic probes");
+        check(!report(5002,true),"catch-up at the same time does not repeat a report");
+        commandConfig.debug=debug;
+    }
+    {
         LandingCheck landing;
         const float atRange[]={player.pos[0]+commandConfig.heliRange,0.0f,player.pos[2]};
         const float overhead[]={player.pos[0],player.pos[1]+2.0f*commandConfig.heliRange,player.pos[2]};

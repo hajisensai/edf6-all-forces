@@ -5972,8 +5972,9 @@ void AimSelectedGunner(unsigned char* v,unsigned index,const void* target,unsign
 bool WeaponHoldsFire(unsigned char* v,const void* target,const unsigned char* w) noexcept {
     return HoldFire(v,target,Pos(v),At<float>(w,0x894)*60.0f,At<float>(w,0x8E0)*14.7f);
 }
-void AimIndependentSecondary(unsigned char* v,unsigned index,const void* target,float distance,bool airborne,bool primaryAim) {
-    const auto weapon=NpcSecondarySelect(v,index,distance,airborne);
+void AimIndependentSecondary(unsigned char* v,unsigned index,NpcShotTarget& current,float distance,bool primaryAim) {
+    const void* target=current.object;
+    const auto weapon=NpcSecondarySelect(v,index,distance,current);
     if(!weapon || WeaponHoldsFire(v,target,weapon))return;
     const auto seat=SeatAt(v,index);
     const float saved[4]={At<float>(seat,0x2D0),At<float>(seat,0x2D4),At<float>(seat,0x2E4),At<float>(seat,0x2E0)};
@@ -5992,18 +5993,20 @@ void AimIndependentSecondary(unsigned char* v,unsigned index,const void* target,
 // A seat's crew against `target` (the driver's seat 0 and the gunners' alike): the main gun or store NpcPayloadSelect
 // picks, laid and fired by the native seat aim (AimSelectedGunner); nullptr when none would hurt it (with no target: the
 // old pick's redirect cleared). The seat's inputs zeroed first by the caller.
-unsigned char* CrewMainGun(unsigned char* v,unsigned index,const void* target,float distance,bool airborne) {
+unsigned char* CrewMainGun(unsigned char* v,unsigned index,NpcShotTarget& current,float distance) {
+    const void* target=current.object;
     PayloadFire fire=PayloadFire::other;
-    if(!target){NpcPayloadSelect(v,index,0.0f,false,&fire);return nullptr;}   // the old pick's redirect cleared
-    unsigned char* w=NpcPayloadSelect(v,index,distance,airborne,&fire,AimOf(target),target);
+    if(!target){NpcPayloadSelect(v,index,0.0f,current,&fire);return nullptr;}   // the old pick's redirect cleared
+    unsigned char* w=NpcPayloadSelect(v,index,distance,current,&fire,AimOf(target));
     if(w && WeaponHoldsFire(v,target,w))w=nullptr;
     if(w)AimSelectedGunner(v,index,target,w,fire);
     return w;
 }
 // ...and the seat's own weapons alongside it: the own secondary planned apart (AimIndependentSecondary), the coax and the
 // extra keys' weapons on their own shots (payload.cpp NpcOwnWeaponsFire, the auto turrets' rule).
-void CrewOwnWeapons(unsigned char* v,unsigned index,const void* target,float distance,bool airborne,bool primaryAim) {
-    AimIndependentSecondary(v,index,target,distance,airborne,primaryAim);
+void CrewOwnWeapons(unsigned char* v,unsigned index,NpcShotTarget& current,float distance,bool primaryAim) {
+    const void* target=current.object;
+    AimIndependentSecondary(v,index,current,distance,primaryAim);
     SeatTurretsTrain(v,index,target);   // a gunner seat's own turret turns to it (seat_turret.h)
     NpcOwnWeaponsFire(v,index,target,&FriendInLine);
 }
@@ -6085,13 +6088,13 @@ void __fastcall DriverPayloadAim(unsigned char* v,int index,const void* target) 
         Put<float>(seat,0x2E4,0.0f);Put<float>(seat,0x2E0,0.0f);
         if(target && !stepobj::Reads(target,kPosition+12))target=nullptr;
         const float distance=target ? npc::Dist(Pos(v),Pos(static_cast<const unsigned char*>(target))) : 0.0f;
-        const bool airborne=target && GunnerAirTarget(target);
-        unsigned char* const weapon=CrewMainGun(v,0,target,distance,airborne);   // with no target: the old redirect cleared
+        NpcShotTarget current{target};
+        unsigned char* const weapon=CrewMainGun(v,0,current,distance);   // with no target: the old redirect cleared
         if(!weapon) {
             native(v,0,target); // keep native tracking/idle behavior, but no unavailable shot
             Put<float>(seat,0x2E4,0.0f);Put<float>(seat,0x2E0,0.0f);
         }
-        if(target)CrewOwnWeapons(v,0,target,distance,airborne,weapon!=nullptr);
+        if(target)CrewOwnWeapons(v,0,current,distance,weapon!=nullptr);
         RememberDriverPayload(v);
     } __except(EXCEPTION_EXECUTE_HANDLER) {
         // The selected-list helper restores its temporary pointer in __finally.
@@ -6198,8 +6201,9 @@ void NpcGunnersInput(unsigned char* v) noexcept {
         tactical::StakeFire(seat,nullptr,p.best,GameMs());   // the seat's claim (its hits are booked under the vehicle)
         if(p.best) {
             if(Cfg().stockStores || NativePayloadControl(v,i)) {
-                const bool airborne=GunnerAirTarget(p.best);
-                CrewOwnWeapons(v,i,p.best,p.bestD,airborne,CrewMainGun(v,i,p.best,p.bestD,airborne)!=nullptr);
+                NpcShotTarget current{p.best};
+                const bool primaryAim=CrewMainGun(v,i,current,p.bestD)!=nullptr;
+                CrewOwnWeapons(v,i,current,p.bestD,primaryAim);
             } else reinterpret_cast<SeatFireFn>(image+kSeatFire)(v,static_cast<int>(i),p.best);
             RememberGunnerInputs(v,i,seat);
             step=At<float>(seat,0x2E4)!=0.0f || At<float>(seat,0x2E0)!=0.0f ? GunnerStep::trigger : GunnerStep::noShot;

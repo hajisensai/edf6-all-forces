@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <memory>
 #include <vector>
 
 namespace crew {
@@ -22,6 +23,16 @@ void StreamWorldMapLoading(const wchar_t* dir,const wchar_t* name) noexcept;
 std::wstring StreamWorldPlaceLoading();
 // Whether the map last loaded is streamed (its STREAM read): what the physics world's size goes by (world.h BigWorldForMap).
 bool StreamWorldStreams() noexcept;
+// A native mission can share its outer blocks with the streaming pool.
+// Only the original inner surface is authoritative within a placed area.
+bool StreamWorldKeepsPlacedTerrain() noexcept;
+bool StreamWorldPlacedAt(double wx,double wz) noexcept;
+bool StreamWorldForecastHeight(float localX,float localZ,float& currentY) noexcept;
+bool StreamWorldSurfaceAt(float localX,float localZ,float& currentY,float& baseY,int& surface) noexcept;
+bool StreamWorldRouteReady(const float* local,bool* blockReady=nullptr) noexcept;
+bool StreamWorldNativeRoute(const float* local) noexcept;
+namespace streamworld::fringe { class Landscape; }
+std::shared_ptr<const streamworld::fringe::Landscape> StreamWorldFringeLoading() noexcept;
 // The creep probe's (creep_probe.h): the origin asked (x, z) m on from where it is, whole blocks, by the room's own way; done at the next
 // tick. False: this map's origin does not move, or a player would stand outside the box there. `ask` false: only whether it could.
 bool StreamWorldProbeOrigin(double x,double z,bool ask) noexcept;
@@ -54,7 +65,7 @@ void StreamWorldSawDevice(void* device) noexcept;
 // here (StreamWorldBlast / StreamWorldMelt) instead of the placed pieces' dig.
 bool StreamWorldTakesBlasts() noexcept;
 void StreamWorldBlast(const float centre[3],float radius,float damage,std::uint16_t demolitionFlags) noexcept;
-void StreamWorldMelt(const float centre[3],float radius,float depth) noexcept;
+void StreamWorldMelt(const float centre[3],float radius,float depth,bool ridge=false) noexcept;
 // The bursting shells taken over past the physics window (docs/re/streamworld-re.md §11.14) whose time to land has come: their
 // craters dug as the host's events (`dig`: terrain_destruct's tick, the room not refusing and this machine the host; else
 // dropped). Game thread.

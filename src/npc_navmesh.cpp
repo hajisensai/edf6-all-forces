@@ -6,6 +6,7 @@
 // keeps the plugin's goal, and its wall slide is stepped once a frame by the plugin (Slide), on the plugin's heading.
 // All addresses are RVAs into EDF.dll 0x678CCB46.
 #include "npc_navmesh.h"
+#include "stream_navigation.h"
 #include "ai_obstacle.h"
 #include "nav_changes.h"
 #include "edf_layout.h"
@@ -266,6 +267,13 @@ Outcome Walk(unsigned char* h,npc::navmesh::Track& t,const float* pos,const floa
     unsigned char* agent=nullptr;
     if(!ReadAgent(h,&agent))return Outcome::grid;
     if(agent!=t.agent)t=Track{};
+    float baked[3];
+    if(!streamnav::BakedGoal(pos,to,stop,baked)) {
+        Hold(agent);
+        t.hasSent=false;
+        return Outcome::grid;
+    }
+    to=baked;
     if(GoalMoved(t.hasSent,t.asked,to,pos)) {
         float goal[3];
         floor(to,goal);
@@ -348,7 +356,7 @@ Outcome Walk(unsigned char* h,npc::navmesh::Track& t,const float* pos,const floa
 
 bool Slide(unsigned char* h,const float* pos,float* dir,bool* jump) noexcept {
     *jump=false;
-    if(!ready || !Cfg().npcNavmesh)return false;
+    if(!ready || !Cfg().npcNavmesh || !streamnav::Native(pos))return false;
     const void* agent=nullptr;
     __try { agent=At<const void*>(h,kAgent); } __except(EXCEPTION_EXECUTE_HANDLER){agent=nullptr;}
     if(!agent || !Claimed(agent))return false;

@@ -93,6 +93,88 @@ inline Shift Decide(const Reading& r,const Field& f,const Extent& all,const Orig
     if(!r.complete || r.put || !r.players.any || !ShiftWanted(f,begin))return Shift::kStay;
     return PlanShift(r.players,all,now,half,begin,next);
 }
+// Some script points, static city meshes and stock navigation remain in
+// mission coordinates. Bring the origin home before returning to their
+// neighbourhood. Away from home, leave that local rectangle outside the
+// player bubble. Distinct enter and leave distances prevent ping-pong at
+// the edge. These are room decisions; clients consume the normal epoch.
+constexpr double kMissionNear=8*kBlock,kMissionClear=13*kBlock;
+inline bool MissionNear(const Extent& players,const Extent& core,double x,double z,double margin) noexcept {
+    if(!players.any || !core.any)return false;
+    return players.lo[0]-x<=core.hi[0]+margin && players.hi[0]-x>=core.lo[0]-margin &&
+           players.lo[1]-z<=core.hi[1]+margin && players.hi[1]-z>=core.lo[1]-margin;
+}
+inline void MissionSpawnOffset(const Extent& core,double& x,double& z) noexcept {
+    x=z=0;
+    if(!core.any)return;
+    double best=1.e10;
+    for(int axis=0;axis<2;++axis)for(int side:{-1,1}) {
+        const double edge=side<0 ? -core.lo[axis] : core.hi[axis];
+        const double offset=(std::max)(0.,std::ceil((edge+kMissionClear)/kShiftStep))*kShiftStep;
+        if(offset>=best)continue;
+        best=offset;x=axis ? 0. : side*offset;z=axis ? side*offset : 0.;
+    }
+}
+inline bool MissionShiftWanted(const Extent& players,const Field& f,const OriginEpoch& now,
+                               const Extent& core,double begin) noexcept {
+    if(!players.any || f.calls)return false;
+    const bool home=MissionNear(players,core,0,0,kMissionClear);
+    // A pilot can keep flying while an ally holds the original city. The
+    // stock instance transforms there still need the mission's true origin.
+    // At the ordinary 32 km threshold, 60 km leaves 3 km before the least
+    // permitted wall clearance. Allow another 4 km before asking to return.
+    if(now.x==0. && now.z==0.)
+        return (!home || f.reach>begin*1.875) && ShiftWanted(f,begin);
+    return ShiftWanted(f,begin) || MissionNear(players,core,now.x,now.z,kMissionNear) ||
+           (home && players.Reach(0,0)<=begin*1.75);
+}
+inline Shift DecideMission(const Reading& r,const Field& f,const Extent& all,const OriginEpoch& now,
+                           const Extent& core,double half,double begin,OriginEpoch* next) noexcept {
+    if(!core.any)return Decide(r,f,all,now,half,begin,next);
+    const auto& players=r.players;
+    if(!r.complete || r.put || !(half>kShiftRoom) || !MissionShiftWanted(players,f,now,core,begin))return Shift::kStay;
+    const bool away=now.x!=0. || now.z!=0.;
+    const bool home=MissionNear(players,core,0,0,kMissionClear);
+    const bool overlap=away && MissionNear(players,core,now.x,now.z,kMissionNear);
+    const bool fitsHome=KeepsIn(all,0,0,half) && KeepsIn(players,0,0,half);
+    if((home || overlap) && fitsHome && players.Reach(0,0)<=begin*(home ? 1.75 : 1.)) {
+        if(!away)return Shift::kStay;
+        *next={now.epoch+1,0,0};
+        return Shift::kMove;
+    }
+    // Choose an origin closest to the players subject to both the physics
+    // bounds and the exclusion rectangle. On each axis only the nearest
+    // lattice point and the two sides of the forbidden interval are needed.
+    const double room=half-kShiftRoom;
+    double choices[2][3]{};
+    for(int a=0;a<2;++a) {
+        const double low=all.any ? (std::min)(all.lo[a],players.lo[a]) : players.lo[a];
+        const double high=all.any ? (std::max)(all.hi[a],players.hi[a]) : players.hi[a];
+        const double least=std::ceil((high-room)/kShiftStep)*kShiftStep;
+        const double most=std::floor((low+room)/kShiftStep)*kShiftStep;
+        if(least>most)return Shift::kNoRoom;
+        const double mid=.5*(players.lo[a]+players.hi[a]);
+        choices[a][0]=std::clamp(std::round(mid/kShiftStep)*kShiftStep,least,most);
+        choices[a][1]=std::clamp(std::floor((players.lo[a]-core.hi[a]-kMissionClear)/kShiftStep)*kShiftStep,least,most);
+        choices[a][2]=std::clamp(std::ceil((players.hi[a]-core.lo[a]+kMissionClear)/kShiftStep)*kShiftStep,least,most);
+    }
+    OriginEpoch pick{};
+    double best=1.e10,travel=1.e10;
+    const double enough=players.Reach(now.x,now.z)-(std::min)(kShiftGain,begin*.5);
+    for(double x:choices[0])for(double z:choices[1]) {
+        const OriginEpoch candidate{now.epoch+1,x,z};
+        if((x==now.x && z==now.z) || !ValidOrigin(candidate))continue;
+        if(MissionNear(players,core,x,z,kMissionClear-kShiftStep*.5))continue;
+        const double reach=players.Reach(x,z);
+        if(!overlap && reach>enough)continue;
+        const double delta=std::fabs(x-now.x)+std::fabs(z-now.z);
+        if(reach>best || (reach==best && delta>=travel))continue;
+        best=reach;travel=delta;pick=candidate;
+    }
+    if(!pick.epoch)return Shift::kNoRoom;
+    *next=pick;
+    return Shift::kMove;
+}
 // What is added to a local position: old origin - new.
 inline void ShiftOffset(const OriginEpoch& from,const OriginEpoch& to,float out[4]) noexcept {
     out[0]=static_cast<float>(from.x-to.x);out[1]=0.0f;out[2]=static_cast<float>(from.z-to.z);out[3]=0.0f;

@@ -10,6 +10,7 @@
 //
 //   cmake --build build --target streamworld_check && build\streamworld_check.exe
 #include "streamworld_logic.h"
+#include "streamworld_surface.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -129,6 +130,80 @@ std::vector<Event> Sequence() {
 }
 
 void EditsTests() {
+    {
+        // A concave map with a bay inside the DESTRUCT rectangle. A blast
+        // centred on the placed shore crosses into streamed terrain.
+        fringe::Profile p;
+        p.x0=p.z0=-80.;p.x1=p.z1=80.;p.cols=p.rows=9;
+        p.core.assign(81,4.f);p.mask.assign(81,1);
+        for(unsigned j=3;j<=5;++j)for(unsigned i=5;i<9;++i)p.mask[j*9+i]=0;
+        auto coast=std::make_shared<fringe::Landscape>(p);
+        Check(coast->Valid() && coast->Native(0,0) && !coast->Native(20,0),"concave mixed perimeter");
+        struct LiveTile { bool live; BlockKey at; const std::uint16_t* storage; };
+        std::vector<std::uint16_t> samples(kSamples*kSamples,QuantizeNear(4.0));
+        std::array<LiveTile,1> active{{{true,{0,0},samples.data()}}};
+        Check(fringe::WhollyNative(coast.get(),-40,0,12) && !fringe::WhollyNative(coast.get(),-4,0,16),
+              "interior fast rejection respects the bay");
+        const auto reaches=[&](double x,double y,double r) {
+            return fringe::ReachesPool(active,coast.get(),65.,x,y,0.,r);
+        };
+        Check(reaches(-4,69,16),"a blast over native ground reaches the live block across a seam");
+        Check(!reaches(-40,69,12) && !reaches(-2,69,3),"the lowered native underlay is not editable");
+        Check(!reaches(-4,95,16) && !reaches(-4,42,16),"no phantom edit from an air burst or a cave below the pool");
+        Check(!reaches(-11,78,16),"a sphere grazing a coast does not dig the full horizontal cylinder");
+        Check(!reaches(-4,69,-16) && !reaches(20,69,std::nan("")),"malformed radius rejected before indexing");
+        active[0].live=false;
+        Check(!reaches(-4,69,16),"parked blocks receive no live-ground impact");
+        active[0].live=true;
+        active[0].storage=nullptr;
+        Check(!reaches(-4,69,16),"a lost field is never read");
+        Edits mixed;mixed.SetBase(coast);
+        Check(mixed.Apply(Ev(1,0,0,64.,3.)),"an overlapping event keeps its full radius");
+        Check(mixed.Dig(0,0)==0. && mixed.Sample(0,0)==mixed.Base(0,0) &&
+              surface::FarDig(mixed,0,0,32.)==0.,"native ground has only its placed edit owner");
+        Check(mixed.Dig(20,0)>0 && surface::FarDig(mixed,20,0,32.)>0,
+              "both grids dig the bay inside the original bounding box");
+        Event nearBay=Ev(2,44.,0.,48.,1.);nearBay.shape=kRidge;
+        Check(mixed.Apply(nearBay) && mixed.Dig(20,0)>0 && !mixed.Dig(0,0),
+              "a raised bank on the streamed side cannot cross onto native soil");
+        Edits visitor;visitor.SetBase(coast);
+        const auto bytes=mixed.Serialize();
+        Check(visitor.Deserialize(bytes.data(),bytes.size()) && visitor.Hash()==mixed.Hash() &&
+              Same(visitor.Dig(20,0),mixed.Dig(20,0)) && !visitor.Dig(0,0),"join restores the same two owners");
+        p.mask.clear();p.streamedCore=true;
+        auto apron=std::make_shared<fringe::Landscape>(p);
+        mixed.SetBase(apron);
+        Check(apron->Valid() && mixed.Dig(0,0)==3. && surface::FarDig(mixed,0,0,32.)==3.,
+              "a fully streamed core remains editable");
+    }
+    {
+        Edits earth;
+        Event ridge=Ev(1,1024.0,-108.0,40.0,.64);
+        ridge.shape=kRidge;
+        Check(earth.Apply(ridge) && earth.Dig(1024,-108)==-.75,"an ant's bank raises by three layers");
+        Check(earth.Sample(1024,-108)==earth.Base(1024,-108)+.75,"a bank is above its original grade");
+        Check(surface::FarDig(earth,1024,-108,32)==-.75,"the coarse grid raises the same bank");
+        std::vector<double> left,right;
+        earth.FinalGrid({0,-1},left);earth.FinalGrid({1,-1},right);
+        const std::size_t line=static_cast<std::size_t>(kCells-27)*kSamples;
+        Check(Same(left[line+kCells],right[line]) && Same(left[line+kCells],earth.Sample(1024,-108)),
+              "a raised seam is shared by both blocks");
+        ridge.seq=2;
+        Check(earth.Apply(ridge) && earth.Dig(1024,-108)==-.75,"repeat banks do not stack");
+        ridge.seq=3;ridge.depth=3.5;
+        Check(earth.Apply(ridge) && earth.Dig(1024,-108)==-1.,"historical shape bytes cannot raise more than a metre");
+        const auto bytes=earth.Serialize();
+        Edits guest;
+        Check(guest.Deserialize(bytes.data(),bytes.size()) && guest.Hash()==earth.Hash() && guest.Dig(1024,-108)==-1.,
+              "the received table rebuilds the bank");
+        Check(earth.Apply(Ev(4,1024,-108,40,2.5)) && earth.Dig(1024,-108)==2.5,"an impact removes a bank");
+        ridge.seq=5;
+        Check(earth.Apply(ridge) && earth.Dig(1024,-108)==2.5 && surface::FarDig(earth,1024,-108,32)==2.5,
+              "fresh banks cannot fill an existing hole");
+        Event mouth=Ev(6,1200,-108,40,3.25);mouth.shape=1;
+        Check(earth.Apply(mouth) && earth.Dig(1200,-108)==3.25 && surface::FarDig(earth,1200,-108,32)==3.25,
+              "mouths still dig");
+    }
     Edits ref;
     const std::vector<Event> seq=Sequence();
     for(const Event& e:seq)Check(ref.Apply(e),"event accepted");

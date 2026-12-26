@@ -231,5 +231,5 @@ int main(int argc,char** argv) {
     BuildBlock(ed,k,originY,b);
     sf::Dress(ed,range ? nullptr : p.cover.get(),k,originY,b,d);
     std::printf("dropped %d\n",d.dropped);
-    return Dump(argv[range ? 4 : 7],BlockOriginX(k),originY+kBodyY,BlockOriginZ(k),b,d) ? 0 : 2;
+    return Dump(argv[range ? 4 : 7],BlockOriginX(k),originY+kBodyY+b.heightShift,BlockOriginZ(k),b,d) ? 0 : 2;
 }

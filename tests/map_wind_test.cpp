@@ -87,6 +87,8 @@ void Facade() {
     Solver solve;
     const auto before=Advance(solve,in,4);
     Check(before->stats.open==2 && before->stats.flowing==2,"paired apertures exchange air");
+    Check(before->stats.intake>0.01 && before->stats.outflow>0.01,"ventilated rooms couple both faces to the outer cells");
+    Check(std::abs(before->stats.intake-before->stats.outflow)<.001,"isothermal room has equal inward and outward volume");
     Check(before->stats.obstructed>0 && before->stats.buildings==1,"volume acknowledges the structure");
     Check(before->At(-4,2,0).whistle>0 && before->At(4,2,5).whistle==0,"localised whistle excludes closed aperture");
     Check(before->vents.size()==4 && before->stats.maxImbalance<.001f,"balanced mass");
@@ -108,9 +110,34 @@ void Facade() {
     for(auto& w:shut->openings)w.open=false;
     ++shut->revision;in.buildings=shut;
     const auto closed=Advance(solve,in);
+    Check(closed->stats.intake==0. && closed->stats.outflow==0.,"no exchange through closed panes");
     Check(closed->stats.open==0 && closed->vents.empty() && !closed->At(4,2,0).whistle,"closing seals immediately on publication");
     auto rubble=std::make_shared<buildingair::Scene>();rubble->stamp=4;rubble->revision=3;in.buildings=rubble;
     Check(Advance(solve,in)->stats.obstructed==0,"destroyed structure clears its obstruction");
+}
+void HeatExchange() {
+    // Identical outdoor heating in both scenes. Only ventilation can
+    // change the published outdoor solution after the first step.
+    auto room=std::make_shared<buildingair::Scene>();
+    room->stamp=900;room->revision=3;
+    room->blocks={{25,0,{0,4,0},{4,4,4}}};
+    room->openings={{25,1,{-4,2,0},{-1,0,0},2,3,true,false},
+                    {25,2,{4,2,0},{1,0,0},2,3,true,false}};
+    auto sealed=std::make_shared<buildingair::Scene>(*room);
+    for(auto& p:sealed->openings)p.open=false;
+    Solver open,closed;
+    Input a=Start();a.buildings=room;a.inflow.x=7;
+    a.forces.push_back({{0,2,0},3.5f,{0,0,0,20},0});
+    Input b=a;b.buildings=sealed;
+    const auto first=Advance(open,a),control=Advance(closed,b);
+    Check(first->grid->values.size()==control->grid->values.size() &&
+          std::memcmp(first->grid->values.data(),control->grid->values.data(),first->grid->values.size()*sizeof(Value))==0,
+          "room pressure never modifies an already projected publication");
+    const float initial=first->At(4,2,0,false).flow.heat;
+    const auto opened=Advance(open,a,3),shut=Advance(closed,b,3);
+    const float exhaust=opened->At(4,2,0,false).flow.heat,unventilated=shut->At(4,2,0,false).flow.heat;
+    Check(exhaust>unventilated+.0001f,"warm exhaust changes the exterior grid with point jets disabled");
+    Check(first->At(4,2,0,false).flow.heat==initial,"published outdoor temperatures are immutable");
 }
 void Wide() {
     Solver solver;Input in=Start();
@@ -118,13 +145,18 @@ void Wide() {
     const auto full=Advance(solver,in);
     Check(full->stats.cells==92160,"full 131 km window covered");
     for(const float edge:{-65535.f,0.f,65535.f})Check(full->At(edge,10,edge).flow.z>3.f,"boundary cell coverage");
+    in.inflow.y=.4f;
     const auto last=Advance(solver,in,4);
+    Check(last->stats.divergenceBefore>1e-6f && last->stats.divergenceAfter<last->stats.divergenceBefore*.3f,
+          "pressure projects vertical flow even with very wide surface cells");
+    Check(std::isfinite(last->stats.peakSpeed) && last->stats.peakSpeed<15.f,"large-domain projection stays bounded");
+    std::printf("wide divergence %.8g -> %.8g\n",last->stats.divergenceBefore,last->stats.divergenceAfter);
     std::printf("full grid %u cells, last solve %.3f ms, peak speed %.2f m/s\n",last->stats.cells,last->stats.costMs,double(last->stats.peakSpeed));
 }
 } // namespace
 
 int main() {
-    Field();Facade();Wide();
+    Field();Facade();HeatExchange();Wide();
     std::printf("map wind: %d checks passed\n",tests);
     return 0;
 }

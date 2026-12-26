@@ -20,6 +20,7 @@
 // (the externals table, then its MAC members by 0x1198D0, which the stock path asks next), else an open pack's MAC
 // member, handed back as an entry whose +8 is the member's data (what 0x11708E reads of a 0x18F720 hit).
 #include "map_packs.h"
+#include "streamworld_atlas.h"
 #include "streamworld_packs.h"   // before Windows.h: std::min in its headers
 #include "edf41classes.h"        // AtGameShutdown
 #include "edf_layout.h"
@@ -661,7 +662,10 @@ bool InstallMapPacks() noexcept {
     struct Site { unsigned at,stock; void* to; };
     Site sites[std::size(kLookupSites)+1];
     std::size_t count=0;
-    for(const unsigned at:kLookupSites)sites[count++]=Site{at,kLookup,reinterpret_cast<void*>(&Hook)};
+    for(const unsigned at:kLookupSites) {
+        const auto target=streamatlas::IsArraySite(at) ? &streamatlas::ResolveArray : &Hook;
+        sites[count++]=Site{at,kLookup,reinterpret_cast<void*>(target)};
+    }
     sites[count++]=Site{kTerrainSite,kTerrainFind,reinterpret_cast<void*>(&TerrainLookup)};
     std::size_t done=0;
     for(const Site& s:sites) {

@@ -316,7 +316,7 @@ bool nativePayloadFixture=false;
 bool NativePayloadControl(const void*,unsigned) noexcept {return nativePayloadFixture;}
 unsigned char* chosenGunnerWeapon=nullptr;
 unsigned char* chosenSecondaryWeapon=nullptr;const void* lastIndependentWeapon=nullptr;int independentPulls=0;
-unsigned char* NpcSecondarySelect(unsigned char*,unsigned,float,bool) noexcept {return chosenSecondaryWeapon;}
+unsigned char* NpcSecondarySelect(unsigned char*,unsigned,float,NpcShotTarget&) noexcept {return chosenSecondaryWeapon;}
 bool FireIndependentSecondary(unsigned char* v,unsigned seat,const unsigned char* expectedWeapon) noexcept {
     if(!chosenSecondaryWeapon || (expectedWeapon && expectedWeapon!=chosenSecondaryWeapon) ||
        At<float>(SeatAt(v,seat),0x2E0)<0.8f)return false;
@@ -402,7 +402,7 @@ MiniDumpWriteDumpFn MiniDumpWriter() noexcept { return nullptr; }   // crash_dum
 int coaxCalls=0;   // payload.cpp NpcOwnWeaponsFire: called beside every crew aim (no coax or keyed weapons on these fixtures)
 bool NpcOwnWeaponsFire(unsigned char*,unsigned,const void*,LineBlocked) noexcept { ++coaxCalls;return false; }
 void SeatTurretsTrain(unsigned char*,unsigned,const void*) noexcept {}   // seat_turret.cpp: no gunner seat turrets on these fixtures
-unsigned char* NpcPayloadSelect(unsigned char* v,unsigned seat,float,bool,PayloadFire* fire,const float*,const void*) noexcept {
+unsigned char* NpcPayloadSelect(unsigned char* v,unsigned seat,float,NpcShotTarget&,PayloadFire* fire,const float*) noexcept {
     if(fire)*fire=chosenGunnerFire;
     if(suppressGunnerChoice)return nullptr;
     if(chosenGunnerWeapon)return chosenGunnerWeapon;

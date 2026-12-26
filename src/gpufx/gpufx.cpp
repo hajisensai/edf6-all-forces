@@ -2694,7 +2694,7 @@ void TickNative(ULONGLONG now,float dt) noexcept {
             }
         }
     }
-    const float rain=0.01f*(std::max)(WeatherSync::rain.load(),WeatherSync::remoteRain.load());
+    const float rain=0.01f*WeatherSync::Rain();
     if(!waterGrid)waterGrid=std::make_unique<WetGrid>();
     waterGrid->rain=water::Unit(rain);
     waterGrid->stores.Step(dt,rain);
@@ -2806,7 +2806,7 @@ void TickNative(ULONGLONG now,float dt) noexcept {
     publishedGlow.swap(glowStaging);publishedGlowIds.swap(glowStagingIds);
     publishedLights.swap(lightStaging);publishedBounce.swap(bounceStaging);
     publishedSky=sky;
-    if(WeatherSync::remoteShower.load())publishedSky.shower=(std::max)(1.f,sky.shower);
+    publishedSky.shower=WeatherSync::Shower(sky.shower);
     publishedWater=waterGrid->tiles;
     publishedSocks=socks;
     ReleaseSRWLockExclusive(&publishLock);
@@ -2902,7 +2902,7 @@ void Tick() noexcept {
     float anchorEye[3]{};
     const float* primary=ListenerPosition(anchorEye) ? anchorEye : nullptr;
     const auto* other=localWeather && localWeather->count==2 ? localWeather->nearField[1].pos : nullptr;
-    const float precipitation=.01f*(std::max)(WeatherSync::rain.load(),WeatherSync::remoteRain.load());
+    const float precipitation=.01f*WeatherSync::Rain();
     windflow::runtime::Tick(now,mapAir,precipitation,primary,other);
     if(!optEnabled.load(std::memory_order_relaxed)) {
         SpawnLayers(false);
@@ -2922,7 +2922,7 @@ void water::Touch(const float* at,float strength) noexcept {
 }
 
 void RainSoundAt(const float* pos,float& uncoveredRain,float& drips) noexcept {
-    uncoveredRain=.01f*(std::max)(WeatherSync::rain.load(),WeatherSync::remoteRain.load());
+    uncoveredRain=.01f*WeatherSync::Rain();
     drips=0.f;
     if(!pos || !std::isfinite(pos[0]+pos[1]+pos[2])){uncoveredRain=0;return;}
     if(waterGrid && waterGrid->count && optEnabled.load(std::memory_order_relaxed)) {

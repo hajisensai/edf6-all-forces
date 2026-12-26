@@ -100,6 +100,16 @@ bool NativePayloadControl(const void* vehicle,unsigned seat) noexcept;
 // friend stands near it (tactical.h BlastAmongFriendsAt: another weapon fires instead; the user, 2026-11-29).
 unsigned char* NpcPayloadSelect(unsigned char* vehicle,unsigned seat,float distance,bool airborne,PayloadFire* fire=nullptr,
                                 const float* targetAt=nullptr,const void* target=nullptr) noexcept;
+// One seat's current decision only. A straight, lone gun can accept
+// either kind of target. Resolve the map-floor ray only for an actual
+// air/ground restriction or a comparison, once for both trigger groups.
+struct NpcShotTarget {
+    const void* object=nullptr;
+    bool airborne=false,measured=false;
+    bool Airborne() noexcept;
+};
+unsigned char* NpcPayloadSelect(unsigned char* vehicle,unsigned seat,float distance,NpcShotTarget& target,
+                                PayloadFire* fire=nullptr,const float* targetAt=nullptr) noexcept;
 // locked: whether a burst from -> to would pass a friend (heli.h FriendInLine); nullptr none checked.
 using LineBlocked=bool(*)(const float* from,const float* to,const void* self) noexcept;
 // An NPC crew's own weapons, fired alongside the main gun / store NpcPayloadSelect chose (payload.cpp FireSeat, the same
@@ -126,6 +136,7 @@ inline bool PayloadControlsShown(const PayloadReadout& p) noexcept {
 }
 // Intrinsic secondary weapon: plan separately from the primary; the NPC caller must run native seat aim/lock/safety.
 unsigned char* NpcSecondarySelect(unsigned char* vehicle,unsigned seat,float distance,bool airborne) noexcept;
+unsigned char* NpcSecondarySelect(unsigned char* vehicle,unsigned seat,float distance,NpcShotTarget& target) noexcept;
 // Pull the live intrinsic secondary from its real seat input; local player or authoritative NPC only.
 // NPCs pass the exact weapon whose native lock/safety evaluation approved this intent.
 bool FireIndependentSecondary(unsigned char* vehicle,unsigned seat,const unsigned char* expectedWeapon=nullptr) noexcept;

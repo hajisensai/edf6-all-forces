@@ -116,7 +116,7 @@ void Glimmer(const float* pos,const float* basis,float beat,float progress,bool 
         gpufx::QueueModelPuff(e);
         if(frenzy)continue;
         for(int i=0;i<3;++i)e.pos[i]=pos[i]+basis[i]*sign*1.1f-basis[i+8]*(1.f+6.f*progress);
-        e.count=2;e.spread=.58f;e.size=1.35f;
+        e.count=2;e.spread=.58f;e.size=1.35f;e.secondary=true;
         gpufx::QueueModelPuff(e);
     }
 }

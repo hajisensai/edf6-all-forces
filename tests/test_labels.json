@@ -606,6 +606,7 @@
   "barrage_check": {
    "labels": [
     "plugin-air",
+    "plugin-core",
     "plugin-native"
    ],
    "scripts": []
@@ -5311,6 +5312,7 @@
     "plugin-core",
     "plugin-hud",
     "plugin-native",
+    "plugin-support",
     "test-data"
    ],
    "scripts": []
@@ -5391,7 +5393,9 @@
    "labels": [
     "plugin-air",
     "plugin-core",
-    "plugin-native"
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
    ],
    "scripts": []
   },
@@ -10880,6 +10884,26 @@
     "tools/terrain_check.py"
    ]
   },
+  "streamworld_atlas": {
+   "labels": [
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "streamworld_atlas_archive": {
+   "labels": [
+    "misc",
+    "native-codec",
+    "pylib-model",
+    "test-data"
+   ],
+   "scripts": [
+    "tests/test_streamworld_atlas.py"
+   ]
+  },
   "streamworld_check": {
    "labels": [
     "plugin-core",
@@ -10887,6 +10911,68 @@
     "tools-misc"
    ],
    "scripts": []
+  },
+  "streamworld_fringe": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "streamworld_fringe_install": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "guards",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-native",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_install_streamworld.py",
+    "tools/terrain_check.py"
+   ]
+  },
+  "streamworld_fringe_props": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_streamworld_fringe_props.py",
+    "tools/terrain_check.py"
+   ]
   },
   "streamworld_guard": {
    "labels": [
@@ -10964,6 +11050,38 @@
     "tools/terrain_check.py"
    ]
   },
+  "streamworld_manifest": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "guards",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_streamworld_manifest.py",
+    "tools/terrain_check.py"
+   ]
+  },
   "streamworld_net": {
    "labels": [
     "plugin-core",
@@ -10993,6 +11111,13 @@
    ],
    "scripts": []
   },
+  "streamworld_ordnance": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "streamworld_origin": {
    "labels": [
     "plugin-air",
@@ -11003,6 +11128,22 @@
     "plugin-support"
    ],
    "scripts": []
+  },
+  "streamworld_profiles": {
+   "labels": [
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "pylib-model",
+    "test-data",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_streamworld_profiles.py"
+   ]
   },
   "streamworld_props": {
    "labels": [
@@ -12818,6 +12959,14 @@
     "plugin-core",
     "plugin-native",
     "test-data"
+   ],
+   "scripts": []
+  },
+  "wind_tiles": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-support"
    ],
    "scripts": []
   },

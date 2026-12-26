@@ -391,13 +391,15 @@ constexpr std::uint16_t SwitchButton(Class c) noexcept { return c==Class::car ? 
 // pulled by any class's own fire (only the plugin's redirect reaches it), so its latch is the key's alone on every class.
 enum class Source : std::uint8_t { cycle, coax, second, key };
 struct Control { Source source=Source::cycle; unsigned char key=0; bool autoTurret=false; };
+// Only the V603 leaves its secondary trigger free for an independent launcher.
+bool CanAimSecondary(Class c) noexcept {return c==Class::flak603;}
 // `spec`: the weapon's StoreOf (ReadSeat looks it up once a weapon, not once a question).
 Control ControlOfSpec(Class c,const StoreSpec* spec) noexcept {
     if(!spec || spec->nativeControl)return {};
     // A gunner seat's own weapon (its own turret, seat_turret.cpp): that seat's primary trigger, which the V603 reads on
     // seat 0 alone (docs/re/independent-seat-re.md).
     if(spec->seat && c==Class::flak603)return {Source::key,kSeatTriggerKey,spec->autoTurret};
-    if(spec->fireKey==kSecondTriggerKey && c==Class::flak603)return {Source::second,kSecondTriggerKey,false};
+    if(spec->fireKey==kSecondTriggerKey && CanAimSecondary(c))return {Source::second,kSecondTriggerKey,false};
     if(spec->fireKey>kSecondTriggerKey && spec->fireKey<=kFireLastKey)return {Source::key,spec->fireKey,false};
     if(spec->role==StoreRole::coax)return {Source::coax,0,false};
     return {};
@@ -715,16 +717,18 @@ bool PlayerKeyHeld(const unsigned char* seat,int vk,int mask) noexcept {
 // muzzle's line and no friend in that line: `target`, or with none (an auto turret) any enemy of the vehicle's. A coax's
 // reach is its own, at most kCoaxNpcM (a 7.62 mm's point-target reach), any target; another gun's is NpcWeaponCandidate's.
 // It aims nothing: it fires along its holder's bone, which the seat's turret turns.
-bool NpcWeaponCandidate(const unsigned char* w,float distance,bool airborne,float* rank,
+bool NpcWeaponCandidate(const unsigned char* w,float distance,NpcShotTarget& target,float* rank,
                         blastfrag::Armour targetArmour=blastfrag::Armour::none,int crowdCount=0) noexcept;
 struct LaidOn { const unsigned char* v; const unsigned char* w; float muzzle[3],dir[3]; LineBlocked blocked; float cone,reach; bool hit; };
 bool Laid(LaidOn& l,const void* object,const float* aim) noexcept {
     const float to[3]={aim[0]-l.muzzle[0],aim[1]-l.muzzle[1],aim[2]-l.muzzle[2]};
     const float d=std::sqrt(to[0]*to[0]+to[1]*to[1]+to[2]*to[2]);
-    float rank=0.0f;
     if(!(d>1.0f))return false;
-    if(l.reach>0.0f ? d>l.reach : !NpcWeaponCandidate(l.w,d,GunnerAirTarget(object),&rank))return false;
+    // An off-axis target cannot pass. Test the same cone before the floor
+    // ray, especially for an unmanned turret walking every enemy.
     if((to[0]*l.dir[0]+to[1]*l.dir[1]+to[2]*l.dir[2])/d<std::cos(l.cone))return false;
+    NpcShotTarget candidate{object};
+    if(l.reach>0.0f ? d>l.reach : !NpcWeaponCandidate(l.w,d,candidate,nullptr))return false;
     return !(l.blocked && l.blocked(l.muzzle,aim,l.v));
 }
 void LaidVisit(void* ctx,const void* object,const float* aim) {
@@ -738,10 +742,11 @@ bool HasShot(const unsigned char* v,const unsigned char* w,const void* target,Li
         const void* const locked=WeaponLockObject(w);
         if(!locked || !Readable(locked,kPosition+12))return false;
         const auto at=reinterpret_cast<const float*>(static_cast<const unsigned char*>(locked)+kPosition);
-        float muzzle[3],dir[3],rank=0.0f;
+        float muzzle[3],dir[3];
         if(!edf::MeanMuzzle(w,64,muzzle,dir))return false;
         const float d=std::sqrt((at[0]-muzzle[0])*(at[0]-muzzle[0])+(at[1]-muzzle[1])*(at[1]-muzzle[1])+(at[2]-muzzle[2])*(at[2]-muzzle[2]));
-        return NpcWeaponCandidate(w,d,GunnerAirTarget(locked),&rank);
+        NpcShotTarget candidate{locked};
+        return NpcWeaponCandidate(w,d,candidate,nullptr);
     }
     float reach=0.0f;
     if(coax) {
@@ -1067,7 +1072,7 @@ void PayloadFrame(unsigned char* v) noexcept {
 }
 
 namespace {
-bool NpcWeaponCandidate(const unsigned char* w,float distance,bool airborne,float* rank,
+bool NpcWeaponCandidate(const unsigned char* w,float distance,NpcShotTarget& target,float* rank,
                         blastfrag::Armour targetArmour,int crowdCount) noexcept {
     if(!(At<float>(w,0x89C)>0.0f))return false; // healers never target enemies
     float muzzle[3],dir[3];RoundModel m{};
@@ -1091,13 +1096,16 @@ bool NpcWeaponCandidate(const unsigned char* w,float distance,bool airborne,floa
     const float blast=At<float>(w,0x8B0);
     if(!std::isfinite(blast))return false;
     const StoreSpec* const spec=StoreOf(w);
-    const edf::GunRole role=edf::RoleOf(At<std::int32_t>(w,edf::kWeaponMark));   // EDF6AutoTurret's table too
-    if(spec && ((airborne && (spec->role==StoreRole::ground || spec->role==StoreRole::bomb || spec->role==StoreRole::rocket)) ||
-                (!airborne && spec->role==StoreRole::air)))return false;
+    if(spec && (spec->role==StoreRole::ground || spec->role==StoreRole::bomb || spec->role==StoreRole::rocket) &&
+       target.Airborne())return false;
+    if(spec && spec->role==StoreRole::air && !target.Airborne())return false;
     // A catalogued gun round (StoreRole::gun, vcobjects.Shell) is a direct-fire round whatever class carries it: the
     // flak's proximity HE flies the stock grenade class (rounds.cpp calls it lobbed) and is meant for aircraft.
     const bool lobbed=m.lobbed && !(spec && spec->role==StoreRole::gun);
-    if(airborne && lobbed)return false;   // a lobbed round cannot meet an aircraft
+    if(lobbed && target.Airborne())return false;   // a lobbed round cannot meet an aircraft
+    if(!rank)return true; // eligibility-only callers still run every rejection test above
+    const bool airborne=target.Airborne();
+    const edf::GunRole role=edf::RoleOf(At<std::int32_t>(w,edf::kWeaponMark));   // EDF6AutoTurret's table too
     // Score using ammo ballistics when active and target armour is known; fallback to the legacy blast-bias rank.
     if(AmmoBallisticsActive()) {
         const ammo::Profile prof=AmmoProfileOfWeapon(w);
@@ -1116,21 +1124,30 @@ bool NpcWeaponCandidate(const unsigned char* w,float distance,bool airborne,floa
 
 // Select only loaded weapons already attached to this seat. The native caller owns
 // aiming/firing; no shot or weapon object is fabricated here.
+bool NpcShotTarget::Airborne() noexcept {
+    if(!measured){airborne=object && GunnerAirTarget(object);measured=true;}
+    return airborne;
+}
+
 namespace {
-unsigned char* NpcPayloadPick(unsigned char* v,unsigned seat,float distance,bool airborne,PayloadFire* fire,
-                              const float* targetAt,const void* target) noexcept {
+unsigned char* NpcPayloadPick(unsigned char* v,unsigned seat,float distance,NpcShotTarget& target,PayloadFire* fire,
+                              const float* targetAt) noexcept {
     if(fire)*fire=PayloadFire::other;
     if(!pullOk || !Cfg().enabled || !Cfg().npcGunners || !v || v[kDead] ||
        BodyOf(v)!=PluginBody::none || seat>=SeatCount(v))return nullptr;
     const auto s=SeatAt(v,seat);
     if(!AiGunner(v,s))return nullptr;
+    // The second trigger is evaluated after the native seat aim. Preserve
+    // its view of the target before that call, even with a lone primary.
+    const Class c=ClassOf(v);
+    if(CanAimSecondary(c))target.Airborne();
     Pick* const p=PickFor(v,seat,stepfresh::Now());
     if(!p)return nullptr;
     const auto previous=p->remote ? nullptr : p->weapon;
     p->seen=stepfresh::Now();p->npc=true;p->remote=false;p->nativeControl=NativePayloadControl(v,seat);p->redirects=0;p->weapon=nullptr;p->secondary=nullptr;
     if(!std::isfinite(distance) || distance<=0.0f)return nullptr;
     PayloadReadout r{};unsigned char* ws[kMostPayload]{};
-    r.count=ReadSeat(v,seat,ClassOf(v),ws,r,false);
+    r.count=ReadSeat(v,seat,c,ws,r,false);
     if(!Cfg().stockStores) {
         bool native=false;
         for(int i=0;i<r.count;++i) {const auto spec=StoreOf(ws[i]);native=native || (spec && spec->nativeControl);}
@@ -1140,18 +1157,24 @@ unsigned char* NpcPayloadPick(unsigned char* v,unsigned seat,float distance,bool
     for(int i=0;i<r.count;++i)if(r.entry[i].coax || r.entry[i].key)r.entry[i].fire=PayloadFire::other;
     PayloadFire ride=PayloadFire::primary;
     for(int i=0;i<r.count;++i)if(r.entry[i].fire==PayloadFire::secondary)ride=PayloadFire::secondary;
-    const blastfrag::Armour targetArmour=(target && AmmoBallisticsActive()) ? blastfrag::ClassifyTarget(target) : blastfrag::Armour::none;
     int usableChoices=0;
     for(int i=0;i<r.count;++i)
         if(r.entry[i].fire!=PayloadFire::other && r.entry[i].rounds>0 && (Cfg().stockStores || r.entry[i].fire!=PayloadFire::store))++usableChoices;
-    const int crowd=(usableChoices>=2 && targetAt && !airborne && AmmoBallisticsActive()) ?
+    // Every eligible round beats the -1 sentinel. NpcAmmoScore bottoms
+    // out at 2 - 0.8 - 2 = -0.8; the stock ranking at 2 - 2 = 0.
+    // A lone candidate never needs a profile, armour read or comparison.
+    const bool compare=usableChoices>=2;
+    const auto targetArmour=(compare && target.object && AmmoBallisticsActive()) ?
+        blastfrag::ClassifyTarget(target.object) : blastfrag::Armour::none;
+    const int crowd=(compare && targetAt && !target.Airborne() && AmmoBallisticsActive()) ?
         AmmoCountNearbyEnemies(targetAt,At<std::int32_t>(v,kTeam),10.0f) : 0;
     int best=-1;float score=-1.0f;
     for(int i=0;i<r.count;++i) {
         if(r.entry[i].fire==PayloadFire::other || r.entry[i].rounds<=0 || (!Cfg().stockStores && r.entry[i].fire==PayloadFire::store))continue;
         float rank=0.0f;
-        if(!NpcWeaponCandidate(ws[i],distance,airborne,&rank,targetArmour,crowd))continue;
+        if(!NpcWeaponCandidate(ws[i],distance,target,compare ? &rank : nullptr,targetArmour,crowd))continue;
         if(targetAt && tactical::BlastAmongFriendsAt(v,At<std::int32_t>(v,kTeam),ws[i],targetAt))continue;
+        if(!compare){best=i;break;}
         if(ws[i]==previous)rank+=0.1f;
         if(rank>score){score=rank;best=i;}
     }
@@ -1174,7 +1197,12 @@ unsigned char* NpcPayloadPick(unsigned char* v,unsigned seat,float distance,bool
 // machine sends it to the vehicle's copies (SendPick), so their pulls land on the same weapon.
 unsigned char* NpcPayloadSelect(unsigned char* v,unsigned seat,float distance,bool airborne,PayloadFire* fire,
                                 const float* targetAt,const void* target) noexcept {
-    unsigned char* const picked=NpcPayloadPick(v,seat,distance,airborne,fire,targetAt,target);
+    NpcShotTarget current{target,airborne,true};
+    return NpcPayloadSelect(v,seat,distance,current,fire,targetAt);
+}
+unsigned char* NpcPayloadSelect(unsigned char* v,unsigned seat,float distance,NpcShotTarget& target,
+                                PayloadFire* fire,const float* targetAt) noexcept {
+    unsigned char* const picked=NpcPayloadPick(v,seat,distance,target,fire,targetAt);
     __try {
         if(pickNetOk && v && !v[kDead] && seat<SeatCount(v) && AiGunner(v,SeatAt(v,seat)))SendPick(v,seat,picked,true);
     } __except(EXCEPTION_EXECUTE_HANDLER) {}
@@ -1182,18 +1210,24 @@ unsigned char* NpcPayloadSelect(unsigned char* v,unsigned seat,float distance,bo
 }
 
 unsigned char* NpcSecondarySelect(unsigned char* v,unsigned seat,float distance,bool airborne) noexcept {
+    NpcShotTarget current{nullptr,airborne,true};
+    return NpcSecondarySelect(v,seat,distance,current);
+}
+unsigned char* NpcSecondarySelect(unsigned char* v,unsigned seat,float distance,NpcShotTarget& target) noexcept {
     if(!pullOk || !Cfg().enabled || !Cfg().npcGunners || !v || v[kDead] || BodyOf(v)!=PluginBody::none ||
        seat>=SeatCount(v) || !AiGunner(v,SeatAt(v,seat)) || !std::isfinite(distance) || distance<=0.0f)return nullptr;
     unsigned char* ws[kMostPayload]{};
     const Class c=ClassOf(v);
-    const int count=ReadWeapons(v,seat,ws);
+    // Even an unsupported vehicle must forget the preceding intent. Skip
+    // only the holder scan, not the authority, freshness or pick update.
+    const int count=CanAimSecondary(c) ? ReadWeapons(v,seat,ws) : 0;
     Pick* const p=PickFor(v,seat,stepfresh::Now());
     const unsigned char* const previous=p && p->npc && !p->remote ? p->secondary : nullptr;
     unsigned char* best=nullptr;float score=-1.0f;
     for(int i=0;i<count;++i) {
         if(!IndependentSecondary(c,ws[i]) || At<std::int32_t>(ws[i],kWeaponAmmo)<=0)continue;
         float rank=0.0f;
-        if(!NpcWeaponCandidate(ws[i],distance,airborne,&rank))continue;
+        if(!NpcWeaponCandidate(ws[i],distance,target,&rank))continue;
         if(ws[i]==previous)rank+=0.1f;   // stay on the round already locking
         if(rank>score){best=ws[i];score=rank;}
     }

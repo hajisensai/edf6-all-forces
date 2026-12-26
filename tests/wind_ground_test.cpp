@@ -143,6 +143,12 @@ void Stream() {
     tile.depth.assign(sf::kNodes*sf::kNodes,100);
     CHECK(StreamCell(ground,cover.get(),570,16,8,c)==Result::found);
     CHECK(std::fabs(c.y-3.10f)<1.e-4f && c.roughness==CoverDrag(sf::kWater));
+    // The elevation grid extends beyond the colour map. Its edge texel
+    // cannot describe both a distant inlet and an inland hillside.
+    CHECK(StreamCell(ground,cover.get(),570,-60000,0,c)==Result::found);
+    CHECK(c.roughness==CoverDrag(sf::kWater));
+    CHECK(StreamCell(ground,cover.get(),570,60000,0,c)==Result::found);
+    CHECK(c.roughness==CoverDrag(sf::kGrass));
 }
 } // namespace
 int main() {

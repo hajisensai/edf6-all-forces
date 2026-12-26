@@ -21,6 +21,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -174,6 +175,9 @@ public:
     }
     void Clear() { bytes_.clear();templates_.clear();buckets_.clear();props_.clear();fars_.clear();structures_.clear();byId_.clear(); }
     bool Empty() const noexcept { return bytes_.empty(); }
+    bool VisualOnly(std::size_t i) const noexcept {
+        return i<templates_.size() && !CheckFarTemplate(templates_[i]);
+    }
     std::size_t Templates() const noexcept { return templates_.size(); }
     std::size_t Props() const noexcept { return props_.size(); }
     const std::vector<Bucket>& Buckets() const noexcept { return buckets_; }
@@ -1306,7 +1310,11 @@ template<class Round,class Floor> Spot WayOutRound(double x,double y,double z,Ro
 // within kWayEnd). A place's ground is one height a point, its bridges embankments (pylib/worldsurface.py), so the point is all there is to it.
 class OpenGround {
 public:
-    explicit OpenGround(std::shared_ptr<const Table> table) : table_(std::move(table)),reach_(table_->Templates()) {
+    // A generated landscape supplies a private batch per request. A loader
+    // thread must never look into the game thread's resident block cache.
+    using Resolve=std::function<void(const sw::BlockKey&,std::vector<Prop>&)>;
+    explicit OpenGround(std::shared_ptr<const Table> table,Resolve resolve={}) :
+        table_(std::move(table)),reach_(table_->Templates()),resolve_(std::move(resolve)) {
         for(std::size_t i=0;i<reach_.size();++i) {
             EachSolid(table_->Template(i),Prop{},[&](const Footprint& f){
                 for(const double u:{f.lo[0],f.hi[0]})for(const double v:{f.lo[1],f.hi[1]})reach_[i]=(std::max)(reach_[i],std::hypot(u,v));});
@@ -1317,12 +1325,19 @@ public:
     std::vector<Solid> Round(double x,double z,double reach) const {
         std::vector<Solid> solid;
         const sw::BlockKey lo=sw::BlockOf(x-reach-most_,z-reach-most_),hi=sw::BlockOf(x+reach+most_,z+reach+most_);
+        const auto consider=[&](const Prop& p) {
+            if(reach_[p.tpl]>0.0 && std::hypot(p.x-x,p.z-z)<=reach_[p.tpl]+reach)
+                EachSolid(table_->Template(p.tpl),p,[&](const Footprint& f){solid.push_back({f,false});});
+        };
+        std::vector<Prop> batch;
         for(std::int32_t bx=lo.x;bx<=hi.x;++bx)for(std::int32_t bz=lo.z;bz<=hi.z;++bz) {
-            const Bucket b=table_->Find({bx,bz});
-            for(std::uint32_t i=b.first;i<b.first+b.count;++i) {
-                const Prop& p=table_->PropAt(i);
-                if(reach_[p.tpl]>0.0 && std::hypot(p.x-x,p.z-z)<=reach_[p.tpl]+reach)
-                    EachSolid(table_->Template(p.tpl),p,[&](const Footprint& f){solid.push_back({f,false});});
+            if(resolve_) {
+                batch.clear();
+                resolve_({bx,bz},batch);
+                for(const auto& p:batch)consider(p);
+            } else {
+                const Bucket b=table_->Find({bx,bz});
+                for(std::uint32_t i=b.first;i<b.first+b.count;++i)consider(table_->PropAt(i));
             }
         }
         return solid;
@@ -1337,6 +1352,7 @@ public:
 private:
     std::shared_ptr<const Table> table_;
     std::vector<double> reach_;
+    Resolve resolve_;
     double most_=0.0;
 };
 // Who of `bodies` is where a building comes up (in(u)): units, and people: the soldier of a player of any machine, or the vehicle one is

@@ -1,6 +1,7 @@
 // The mission's player point as the game's own lookup finds it (src/mission_point.h), over RMPA files laid out here as the
 // lookup reads them, in a private EDF.dll mapping; and the first packs asked for round it, not round the world's middle.
 #include "../src/streamworld_props_logic.h"   // before Windows.h: std::min in its headers
+#include "../src/streamworld_point.h"
 #include "../src/mission_point.h"
 #include <Windows.h>
 #include <cstdio>
@@ -33,6 +34,80 @@ std::vector<unsigned char> File(const std::vector<Point>& points) {
 }
 struct Data { void* pad[3]; const unsigned char* file; };   // the file at +0x18
 struct Node { Node* next; Node* prev; void* handle; const Data* data; };
+// The private mapping does not resolve imports. Both stock matrix helpers
+// use the same four math imports as tests/camera_frame_native_test.cpp.
+bool PointMath() {
+    const auto bind=[](unsigned thunk,unsigned slot,float(*fn)(float),float(*atan)(float,float)=nullptr) {
+        std::int32_t offset=0;
+        std::memcpy(&offset,image+thunk+2,sizeof offset);
+        if(image[thunk]!=0xFF || image[thunk+1]!=0x25 || std::int64_t(thunk)+6+offset!=slot)return false;
+        DWORD old=0;
+        if(!VirtualProtect(image+slot,sizeof fn,PAGE_READWRITE,&old))return false;
+        if(fn)std::memcpy(image+slot,&fn,sizeof fn);
+        else std::memcpy(image+slot,&atan,sizeof atan);
+        DWORD ignored=0;
+        return VirtualProtect(image+slot,sizeof fn,old,&ignored)!=0;
+    };
+    return bind(0x12DA90C,0x1756450,nullptr,[](float y,float x){return std::atan2(y,x);}) &&
+           bind(0x12DA8BE,0x1756438,[](float v){return std::sqrt(v);}) &&
+           bind(0x12DA8B8,0x1756408,[](float v){return std::sin(v);}) &&
+           bind(0x12DA8B2,0x1756400,[](float v){return std::cos(v);});
+}
+void Poses(const void* mission,const void* other) {
+    namespace spoint=crew::streamworld::point;
+    const auto origin=spoint::Origin(-49152,12288);
+    Check(origin && !spoint::Origin(0,0) && !spoint::Origin(999,0),"whole-block origin");
+    const std::wstring name=L"player",absent=L"absent";
+    for(unsigned i=0;i<2;++i) {
+        const auto* entry=image+spoint::kEntry[i];
+        if(std::memcmp(entry,spoint::kHead[i],sizeof spoint::kHead[i])) {Check(false,"stock matrix signature");continue;}
+        const auto call=reinterpret_cast<bool(__fastcall*)(const void*,float*,const void*)>(entry);
+        alignas(16) float stock[16]{},shifted[16]{};
+        Check(!call(mission,stock,&absent),"unknown name");
+        Check(call(mission,stock,&name) && stock[12]==68 && stock[13]==2.01f && stock[14]==-168,"stock pose");
+        std::memcpy(shifted,stock,sizeof stock);
+        spoint::Local(origin,mission,other,shifted);
+        spoint::Local(0,mission,mission,shifted);
+        Check(std::memcmp(shifted,stock,sizeof stock)==0,"other point lists and unshifted matrices stay unchanged");
+        spoint::Local(origin,mission,mission,shifted);
+        Check(std::memcmp(shifted,stock,12*sizeof(float))==0 && shifted[12]==68+49152 && shifted[13]==stock[13] &&
+              shifted[14]==-168-12288 && shifted[15]==stock[15],"only horizontal translation changes");
+        Check(call(mission,shifted,&name) && std::memcmp(shifted,stock,sizeof stock)==0,"raw point is intact on return");
+    }
+}
+void DistanceEvents() {
+    namespace spoint=crew::streamworld::point;
+    const auto* code=image+spoint::kDistanceEntry;
+    if(std::memcmp(code,spoint::kDistanceHead,sizeof spoint::kDistanceHead) ||
+       reinterpret_cast<const void* const*>(image+spoint::kDistanceTable)[2]!=code) {
+        Check(false,"distance factor native profile");return;
+    }
+    const auto call=reinterpret_cast<unsigned(__fastcall*)(const unsigned char*)>(code);
+    alignas(16) unsigned char actor[0xB0]{},factor[0x70]{};
+    struct Block {void* vtable=nullptr;int strong=1,weak=1;} ctrl;
+    struct Ref {const void* object;Block* block;} ref{actor,&ctrl};
+    const auto put=[](unsigned char* data,unsigned at,auto v){std::memcpy(data+at,&v,sizeof v);};
+    put(factor,0x20,&ref);put(factor,0x30,std::size_t{1});
+    put(factor,0x50,101.f);put(factor,0x58,-53.f);put(factor,0x60,5.f);
+    unsigned char original[sizeof factor];
+    std::memcpy(original,factor,sizeof factor);
+    for(const double x:{0.,49152.,-32768.})for(const double z:{0.,-10240.,24576.}) {
+        const auto origin=spoint::Origin(x,z);
+        put(actor,0x90,static_cast<float>(101.-x+3.));
+        put(actor,0x98,static_cast<float>(-53.-z+4.));
+        Check(spoint::Distance(origin,factor,call)==1,"exactly on the point-distance threshold");
+        if(origin)Check(call(factor)==0,"raw local coordinates miss a shifted RMPA point");
+        put(actor,0x98,static_cast<float>(-53.-z+4.5));
+        Check(spoint::Distance(origin,factor,call)==0,"beyond the original radius");
+        Check(ctrl.strong==1 && ctrl.weak==1 && !std::memcmp(factor,original,sizeof factor),
+              "evaluation preserves ownership and the persistent event");
+    }
+    ctrl.strong=0;
+    Check(spoint::Distance(spoint::Origin(1024,0),factor,call)==3,"expired actor uses the native result");
+    put(factor,0x10,1u);
+    Check(spoint::Distance(spoint::Origin(1024,0),factor,[&](const void* p){return p==factor ? 1u : 0u;})==1,
+          "object-to-object mode uses the original factor");
+}
 }  // namespace
 
 int wmain(int argc,wchar_t** argv) {
@@ -66,6 +141,11 @@ int wmain(int argc,wchar_t** argv) {
     Node second{&end,nullptr,nullptr,&missionData},first{&second,&end,nullptr,&mapData};
     second.prev=&first;end.next=&first;end.prev=&second;
     Check(crew::missionpoint::Player(at) && at[0]==68.0f && at[1]==2.01f && at[2]==-168.0f,"a place's start");
+    if(nt->OptionalHeader.SizeOfImage==0x22CE000 && PointMath()) {
+        Poses(mgr+crew::missionpoint::kPoints,&end);
+        DistanceEvents();
+    }
+    else Check(false,"supported point matrix math");
     std::vector<sp::sw::BlockKey> start,middle;
     sp::PrefetchBlocks(at[0],at[2],0.0,0.0,sp::LeadParams{},start);
     sp::PrefetchBlocks(0.0,0.0,0.0,0.0,sp::LeadParams{},middle);

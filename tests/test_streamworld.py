@@ -10,6 +10,7 @@ import os
 import struct
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -20,9 +21,12 @@ import fmb_build
 import gamedir
 import ledger
 import make_bigmap
+import map_build
+import map_resources
 import map_underlay
 import sgo
 import streamworld as sw
+import streamworld_extend as ext
 
 GAME = gamedir.find()
 LAYER = fmb_build.Layer(color=0, multip=1, tile_color=8.0, tile_multip=128.0)
@@ -246,6 +250,72 @@ class Installed(unittest.TestCase):
         self.assertIn(sw.OWNER, ledger.OWNERS)
 
 
+class ExtendedTables(unittest.TestCase):
+    @staticmethod
+    def scene(*names):
+        return SimpleNamespace(edf_name='test', models={n: SimpleNamespace(name=n, ground=True) for n in names},
+                               placements=[SimpleNamespace(model=n, pos=(i * 10., 2., 8.), yaw=.15)
+                                           for i, n in enumerate(names)])
+
+    def test_model_only_city_retains_original_records_and_resource_links(self):
+        scene = self.scene('street', 'house', 'street')
+        old = bigmap.Marc(1, [('map.mapb', map_build.mapb(scene, {})), ('map.mapo', map_build.mapo(scene)),
+                              ('map.rmpa', b'mission boundaries')])
+        src = bigmap.MapB(old.get('map.mapb'))
+        mo = bigmap.MapO(old.get('map.mapo'))
+        template = ext.Template(src.raw[src.def_off:src.def_off + bigmap.DEF], sgo.write(258, {}), b'')
+        with patch.object(ext, '_append_mad', return_value=(b'dummy', 2, 0)):
+            result = ext.extend(old.build(), b'dummy', donor=template)
+        self.assertFalse(result.replaced_records)
+        self.assertEqual((result.first_slot, result.pool_count), (3, sw.POOL))
+        self.assertEqual(bigmap.verify(result.mac), [])
+        after = bigmap.Marc.parse(result.mac)
+        self.assertEqual(after.get('map.rmpa'), b'mission boundaries')
+        self.assertEqual(sgo.load(data=after.get('externals.sgo'))['resource'],
+                         [sw.file_name(k).lower() for k in range(sw.POOL)])
+        self.assertEqual(map_resources.unresolved_resources(result.mac, {'street.mdb', 'house.mdb'},
+                                                            {'street.hkt': [], 'house.hkt': []}), [])
+        mb = bigmap.MapB(after.get('map.mapb'))
+        new = bigmap.MapO(after.get('map.mapo'))
+        for i in range(src.rec_n):
+            self.assertEqual((mb.def_index(i), mb.pos(i), mb.guid(i)), (src.def_index(i), src.pos(i), src.guid(i)))
+            self.assertEqual(map_resources._parts(mo, i), map_resources._parts(new, i))
+        for k in range(sw.POOL):
+            i = k + result.first_slot
+            self.assertEqual(mb.def_name(mb.def_index(i)), sw.model_name(k) + '.fmep')
+            self.assertEqual(mb.pos(i), sw.parking(k))
+            self.assertEqual(new.ent(i)[4:], bytes(bigmap.ENT - 4))
+            e = new.ent_off + i * bigmap.ENT
+            self.assertEqual(struct.unpack_from('<ii', new.raw, e + bigmap._i32(new.raw, e)), (0, 8))
+        with self.assertRaisesRegex(ValueError, 'already declares'):
+            ext.extend(result.mac, b'', donor=template)
+        with self.assertRaisesRegex(ValueError, 'not terrain'):
+            ext.extend(old.build(), b'', donor=template, remove_ground=(1,))
+
+    def test_wide_annulus_requires_replacing_the_whole_plane(self):
+        # Make a group of two FMEX placements and two real model records.
+        scene = self.scene('ig_heigen507_2', 'ig_heigen507_2', 'st36_outer', 'st36_forward')
+        b = bytearray(map_build.mapb(scene, {}))
+        field = bigmap.MapB(b).def_off
+        struct.pack_into('<i', b, field + 12, len(b) - field - 12)
+        b += (sw.GROUND_MODEL + '.fmep\0').encode('utf-16le')
+        mb = bigmap.MapB(bytes(b))
+        for ids in ((0,), (2,), (0, 1, 3), (4,)):
+            with self.assertRaises(ValueError):
+                ext._replacement(mb, ids)
+        removed, groups, redirect = ext._replacement(mb, (0, 1, 2))
+        self.assertEqual(removed, {0, 1, 2})
+        self.assertEqual(groups, {'ig_heigen507_2.hkt', 'st36_outer.hkt'})
+        self.assertEqual(redirect, {2: 0})
+        empty = ext.Template(b[field:field + bigmap.DEF], sgo.write(258, {}), b'')
+        after = bigmap.MapB(ext._append_mapb(mb, empty, removed, redirect))
+        self.assertEqual(after.def_index(2), 0)
+        self.assertEqual(after.pos(3), mb.pos(3))
+        mo = bigmap.MapO(ext._append_mapo(bigmap.MapO(map_build.mapo(scene)), 4, redirect))
+        self.assertEqual(map_resources._parts(mo, 2), [])
+        self.assertEqual(len(map_resources._parts(mo, 3)), 1)
+
+
 @unittest.skipUnless(GAME, 'needs the game (Chunk02.cpk)')
 class Stock(unittest.TestCase):
     @classmethod
@@ -257,6 +327,40 @@ class Stock(unittest.TestCase):
     def test_check_passes(self) -> None:
         self.assertEqual(sw.problems(self.files), [])
         self.assertEqual(len(self.files), sw.POOL + 3)
+
+    def test_extension_keeps_or_explicitly_replaces_original_ground(self):
+        import hkfile
+        donor = ext.template(self.mac, self.mad)
+        original = bigmap.MapB(bigmap.Marc.parse(self.mac).get('map.mapb'))
+        grounds = [i for i in range(original.rec_n) if original.def_name(original.def_index(i)).endswith('.fmep')]
+        old_bodies = [b.name for b in hkfile.Physics(hkfile.read(bigmap.Marc.parse(self.mad).get('collision.hkt'))).bodies()]
+        for replace in (False, True):
+            result = ext.extend(self.mac, self.mad, donor=donor, remove_ground=grounds if replace else ())
+            self.assertEqual(bigmap.verify(result.mac), [])
+            self.assertEqual(map_resources.unresolved_resources(result.mac, mad=result.mad), [])
+            self.assertEqual(result.removed_bodies, len(grounds) if replace else 0)
+            self.assertEqual(len(result.replaced_records), len(sw.TERRAIN_DEFS) if replace else 0)
+            mb = bigmap.MapB(bigmap.Marc.parse(result.mac).get('map.mapb'))
+            for i in range(original.rec_n):
+                self.assertEqual(mb.guid(i), original.guid(i))
+                self.assertEqual(bigmap.children(mb, i), bigmap.children(original, i))
+                if i in result.replaced_records:
+                    self.assertLessEqual(mb.pos(i)[1], sw.SINK_FAR)
+                else:
+                    self.assertEqual(mb.pos(i), original.pos(i))
+            tf = hkfile.read(bigmap.Marc.parse(result.mad).get('collision.hkt'))
+            bodies = list(hkfile.Physics(tf).bodies())
+            keep = [name for name in old_bodies if not replace or not name.lower().startswith(sw.TERRAIN_BODY_PREFIXES)]
+            self.assertEqual([b.name for b in bodies], keep + [sw.body_name(k) for k in range(sw.POOL)])
+            storage = set()
+            for b in bodies[len(keep):]:
+                self.assertEqual((b.filter_info, b.motion_type), (map_underlay.FILTER_INFO, 0))
+                field, x, z = map_underlay.field_of(b.shape)
+                self.assertEqual((x, z), (0., 0.))
+                storage.add(field.value['geometry'].target.value['storage'].target)
+            self.assertEqual(len(storage), sw.POOL)
+            with self.assertRaisesRegex(ValueError, 'already declares'):
+                ext.extend(self.mac, result.mad, donor=donor)
 
     def test_every_block_is_one_flat_surface_and_the_ring_has_no_seam(self) -> None:
         import hkfile

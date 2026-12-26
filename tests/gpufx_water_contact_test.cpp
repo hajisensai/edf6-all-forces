@@ -155,6 +155,16 @@ int main() {
         if(SpawnModelPuff(*local,layers,seed,mist,1.f,nullptr,glints)!=23)++failures; // untagged attack
         mist.ornament=true;
         SpawnModelPuff(*local,layers,seed,mist,1.f,nullptr,glints);
+        {
+            ModelPuffEvent glint{};
+            glint.kind=ModelPuff::mist;glint.ornament=true;glint.count=2;
+            const float farLod=LayerLod(490.f,0,0);
+            if(SpawnModelPuff(*local,layers,seed,glint,farLod,nullptr,glints)!=1)++failures;
+            glint.secondary=true;
+            if(SpawnModelPuff(*local,layers,seed,glint,farLod,nullptr,glints)!=(thin && !second ? 0 : 1))++failures;
+            glint.ornament=false;
+            if(SpawnModelPuff(*local,layers,seed,glint,farLod,nullptr,glints)!=1)++failures;
+        }
         mist.kind=ModelPuff::fireball;
         if(SpawnModelPuff(*local,layers,seed,mist,1.f,nullptr,glints)!=23)++failures; // never thin fire
         JetWashEvent jet{};jet.normal[1]=1.f;jet.flow[1]=-25.f;

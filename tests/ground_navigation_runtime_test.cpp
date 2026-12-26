@@ -1,5 +1,9 @@
 // Execute the actual GroundNavigate world adapter. Only EDF scene boundaries are
 // fixtures; water policy, budget, A*, cache and waypoint advancement are production.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include "../src/stream_navigation.inc"
 #include "../src/scene.h"
 #include "../src/heli.h"
 #include "../src/ground_navigation.h"
@@ -18,6 +22,25 @@ void Scene(float floor,crew::Sea water,float waterAt=0){++frame;queries=floors=w
 void Next(){++frame;queries=0;}
 }
 namespace crew {
+namespace plugin_net {
+OriginTag testOrigin{};
+const OriginTag& CurrentOrigin() noexcept {return testOrigin;}
+}
+bool outsideReady=true;
+bool StreamWorldStreams() noexcept {return true;}
+bool StreamWorldPropsOpenGround(double x,double z,double& outX,double& outZ) noexcept {
+    if(x!=3272. || z!=-4096.)return false;
+    outX=x+15.;outZ=z-5.;return true;
+}
+bool StreamWorldNativeRoute(const float* point) noexcept {
+    return !plugin_net::testOrigin.epoch && std::fabs(point[0])<=500.f && std::fabs(point[2])<=500.f;
+}
+unsigned readyCalls=0;
+bool StreamWorldRouteReady(const float* point,bool* whole) noexcept {
+    ++readyCalls;
+    if(whole)*whole=outsideReady;
+    return outsideReady || (std::fabs(point[0])<1024.f && std::fabs(point[2])<1024.f);
+}
 ULONGLONG GameFrame() noexcept{return frame;}
 float MapFloorRay(const float* a,const float* b,float* hit) noexcept {
     ++queries;++floors;
@@ -382,5 +405,170 @@ void VehicleRoute() {
     std::printf("one frame's budget: %d nodes without the vehicles' query, %d with it\n",blind,seeing);
     Check(blind>0 && seeing*100>=blind*50,"the vehicles' unspent rays given back to the frame's shared budget");
 }
+void StreamRoutes() {
+    namespace nav=crew::streamnav;
+    namespace sw=crew::streamworld;
+    Settle();Scene(0,crew::Sea::land);
+    auto& origin=crew::plugin_net::testOrigin;
+    origin={37,0,0,0};
+    nav::Install();
+    const float center[3]={0,-30,0},cave[3]={31,-27,0},edge[3]={489,0,0},outside[3]={5200,0,0};
+    float goal[3]{};
+    Check(nav::BakedGoal(center,cave,1,goal) && goal[0]==31 && goal[1]==-27,"authored floors retain the exact native goal");
+    Check(nav::BakedGoal(center,outside,1,goal) && goal[0]>492 && goal[0]<496,
+          "a goal past the district first uses its authored exit streets");
+    Check(!nav::BakedGoal(edge,outside,1,goal) && !nav::BakedGoal(outside,cave,1,goal),
+          "both directions hand the seam over to the rolling physical grid");
+    {
+        const float a[3]={1022,0,1022},b[3]={1026,0,1026};
+        nav::Resident live;
+        crew::readyCalls=0;
+        for(int pass=0;pass<8;++pass)
+            Check(nav::Segment(a,b,.65f,frame*16,live),"an installed diagonal is usable");
+        Check(crew::readyCalls==4,"the four corner blocks are each consulted once per search call");
+        nav::Resident fresh;
+        nav::access.ready=[](const float* p,bool* whole) noexcept {
+            if(whole)*whole=false;
+            return (p[0]<1024.f)==(p[2]<1024.f);
+        };
+        Check(!nav::Segment(a,b,.65f,frame*16,fresh),"unloaded sides of a diagonal prevent cutting the corner");
+        const float inside[3]={501,0,25},beyond[3]={502,0,25};
+        nav::access.ready=[](const float* p,bool* whole) noexcept {
+            if(whole)*whole=false;
+            return p[0]<501.5f;
+        };
+        Check(nav::Ready(inside,frame*16,&fresh) && !nav::Ready(beyond,frame*16,&fresh),
+              "one ready native point is never mistaken for an entire resident block");
+        nav::Install();nav::requests={};
+    }
+    origin={37,1,3,-4};
+    Check(!nav::BakedGoal(center,cave,1,goal),"never sample an unmoved graph after the room moves");
+    {
+        crew::PlayArea bounds{};
+        bounds.ground=true;
+        for(int i=0;i<2;++i){bounds.lo[i]=-500;bounds.hi[i]=500;}
+        float entrance[3]={200,7,0};
+        Check(nav::ClearEntry(entrance,center,bounds,30,100) && entrance[0]==215.f && entrance[1]==7.f && entrance[2]==-5.f,
+              "deferred reinforcement avoids future solid geometry in the correct world frame");
+        entrance[0]=200.f;entrance[2]=0.f;bounds.hi[0]=240.f;
+        Check(!nav::ClearEntry(entrance,center,bounds,30,100) && entrance[0]==200.f,
+              "a replacement outside the safe field inset is rejected");
+        const float targetNear[3]={308.f,0,0};bounds.hi[0]=500.f;
+        Check(!nav::ClearEntry(entrance,targetNear,bounds,30,100) && entrance[2]==0.f,
+              "avoiding a tree cannot shorten the journey below its original minimum");
+    }
+    crew::outsideReady=false;
+    const float entry[3]={1023,0,-1023},target[3]={1010,0,-1010};
+    Check(!nav::Admission(entry,target,frame*16),"an arrival straddling a corner waits for all adjacent ground");
+    // Change the local origin between a route request and its streaming
+    // pass. All requested absolute tiles must stay put.
+    origin={37,2,-2,5};
+    sw::Occupancy occupied{};
+    std::vector<sw::Focus> foci;
+    const sw::Window window{{-2048,0,5120},65636.,150.};
+    nav::Approaches({},window,occupied,foci,frame*16);
+    const auto contains=[&](int col,int row){
+        for(const auto& f:foci)if(f.priority==sw::kLive && sw::BlockOf(f.x,f.z)==sw::BlockKey{col,row})return true;
+        return false;
+    };
+    Check(foci.size()==3 && contains(4,-5) && contains(4,-6) && contains(3,-6),
+          "all missing footprint blocks requested exactly once in persistent room coordinates");
+    foci.clear();nav::Approaches({},window,occupied,foci,frame*16+nav::kKeepMs);
+    Check(foci.empty(),"old route requests expire");
+    Check(!nav::Landing(entry,16.f,frame*16+nav::kKeepMs+10),"landing reissues a request after expiry");
+    origin={38,0,0,0};
+    nav::Approaches({},window,occupied,foci,frame*16+nav::kKeepMs+11);
+    Check(foci.empty(),"no request crosses a mission change");
+    std::vector<crew::StreamBody> swarm(1500,{1020.,1.,1020.,nullptr,false});
+    occupied.Add(window,1020,1020,false);
+    nav::Approaches(swarm,window,occupied,foci,frame*16);
+    Check(foci.size()==3 && contains(1,0) && contains(0,1) && contains(1,1),
+          "a swarm requests the next three native movement blocks once at a corner");
+    foci.clear();swarm[0]={-1022.,1.,-1022.,nullptr,false};swarm.resize(1);
+    nav::Approaches(swarm,window,occupied,foci,frame*16);
+    Check(foci.size()==3 && contains(-2,-2) && contains(-1,-2) && contains(-2,-1),
+          "negative seams use floor rather than truncation");
+    auto foot=std::make_unique<State>();float at[3]={1023.8f,0,10},next[3]{},here[3]={1025.8f,0,10};
+    Profile walking{};walking.horizon=48;walking.ahead=true;
+    const auto r=Advance(*foot,at,here,next,walking,8);
+    Check(r==Result::pending && !foot->failed && floors==0,"an unlaid first edge cannot be labelled impassable or raycast");
+    crew::outsideReady=true;
+    Check(Advance(*foot,at,here,next,walking)==Result::moving && foot->checked,"the pending edge resumes when the block arrives");
+    crew::outsideReady=false;
+    Check(crew::GroundCoast(*foot,at,here,.1f,frame*16+8,next)==Result::pending && !foot->checked,
+          "a cached edge cannot coast onto recycled terrain");
+    crew::outsideReady=true;
+    auto route=std::make_unique<RouteState>();
+    Profile driving{};driving.cell=4;driving.greed=kRouteGreed;driving.waypointRadius=1.f;
+    bool arrived=false,progress=false,good=true;
+    float vehicle[3]={2,0,120},to[3]={5150,0,120};
+    nav::access.native=[](const float*) noexcept {return true;};
+    Next();crew::GroundNavigate(*route,vehicle,to,.5f,frame*16,next,driving);
+    Check(route->profile.horizon>0 && route->profile.ahead,
+          "even within the original multi-kilometre apron a vehicle does not need one unbounded search");
+    const auto command=crew::GroundVehicleProfile();
+    Next();crew::GroundNavigate(*route,vehicle,to,.5f,frame*16,next,command);
+    Check(route->profile.horizon==command.horizon && route->profile.ahead,
+          "long driver orders retain their existing horizon and preplan the next leg");
+    auto admission=driving;admission.horizon=2.f*admission.cell;
+    Next();crew::GroundNavigate(*route,vehicle,to,.5f,frame*16,next,admission);
+    Check(route->profile.horizon==admission.horizon && !route->profile.ahead,
+          "the short admission proof keeps its original search policy");
+    nav::Install();
+    // Use the actual block planner with only three slots, one new
+    // publication every eight steps. A long route cannot be resident
+    // all at once. Advance the world's foci only after the actor asks.
+    static std::vector<sw::Slot> road;
+    road={{true,{0,0}},{},{}};
+    nav::requests={};
+    nav::access.ready=[](const float* point,bool* whole) noexcept {
+        const auto key=sw::BlockOf(point[0],point[2]);
+        for(const auto& tile:road)if(tile.used && tile.key==key) {
+            if(whole)*whole=true;
+            return true;
+        }
+        return false;
+    };
+    const sw::Window field{{},65636.,150.};
+    int loaded=0,recycled=0;
+    bool allSupported=true;
+    for(int tick=0;tick<12000;++tick) {
+        Next();
+        // A distant moving quarry bobs up and down. A search restarted
+        // for every such change would never finish a leg.
+        to[1]=vehicle[0]<4500.f && (tick&1) ? 2.f : 0.f;
+        const auto result=crew::GroundNavigate(*route,vehicle,to,.5f,frame*16,next,driving);
+        if(result==Result::arrived){arrived=true;break;}
+        if(result==Result::blocked || queries>4096){good=false;break;}
+        if(result==Result::moving) {
+            const float dx=next[0]-vehicle[0],dz=next[2]-vehicle[2];
+            const float len=std::hypot(dx,dz);
+            if(len>0.f) {
+                const float scale=(std::min)(1.f,1.5f/len);
+                vehicle[0]+=dx*scale;vehicle[2]+=dz*scale;
+            }
+            if(vehicle[0]>1024.f && route->partial)progress=true;
+        }
+        if(!nav::access.ready(vehicle,nullptr))allSupported=false;
+        if(tick%8==0) {
+            sw::Occupancy hereNow{};
+            hereNow.Add(field,vehicle[0],vehicle[2],false);
+            std::set<sw::BlockKey> held;
+            std::vector<sw::BlockKey> standing;
+            foci.clear();
+            hereNow.Append(foci,held,standing);
+            nav::Approaches({{vehicle[0],0,vehicle[2],nullptr,false}},field,hereNow,foci,frame*16);
+            const auto plan=sw::Plan(foci,road,held,sw::PlanParams{1,512.},&field);
+            for(const auto& op:plan.ops){++loaded;if(op.hadOld)++recycled;}
+            sw::ApplyOps(road,plan.ops);
+        }
+    }
+    Check(good && arrived && progress && vehicle[0]>5149.f,
+          "a live vehicle follows a moving goal over five outdoor blocks with the same query budget");
+    Check(allSupported && loaded>=5 && recycled>=3,
+          "forward streaming and recycling never unload the pursuing vehicle's floor");
+    road.clear();
+    nav::access={};nav::requests={};
 }
-int main(){Water();Corners();LongSearch();Fairness();SupportBeforeNpcs();DeferredTurn();HullRoute();VehicleRoute();SquadAhead();CoastHull();ChangedGround();std::printf("ground navigation runtime: %d checks, %d failures\n",cases,failures);return failures ? 1 : 0;}
+}
+int main(){Water();Corners();LongSearch();Fairness();SupportBeforeNpcs();DeferredTurn();HullRoute();VehicleRoute();SquadAhead();CoastHull();ChangedGround();StreamRoutes();std::printf("ground navigation runtime: %d checks, %d failures\n",cases,failures);return failures ? 1 : 0;}

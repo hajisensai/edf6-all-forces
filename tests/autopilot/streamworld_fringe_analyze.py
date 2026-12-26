@@ -1,0 +1,189 @@
+"""Read back one offline map load. No game dependencies or desktop controls."""
+from __future__ import annotations
+
+import re
+
+import atmosphere_run
+
+# Data left by the previous mission between NEXT and PreloadMap cannot
+# stand in for a new solution or a new material binding.
+BEGIN = re.compile(r'\bSTREAMWORLD (?:map|footprint|underground) ([\w-]+)(?=:| )')
+LIVE = re.compile(r'\bSTREAMWORLD live on ([\w-]+):')
+POOL = re.compile(r'\bSTREAMWORLD map ([\w-]+): .*?, (\d+) blocks \((\d+) in the ring\)')
+ATLAS_RELEASE = re.compile(r'\bSWATLAS released colour=(\d+) normal=(\d+)')
+ATLAS_PENDING = 'no verified streaming colour/normal binding'
+FOOTPRINT = re.compile(r'\bSTREAMWORLD footprint ([\w-]+) kind=(\d+) full=(\d+) region=\(([^)]+)\) '
+                       r'samples=(\d+)x(\d+) mask=(\d+)')
+RAY = re.compile(r'STREAMWORLD under the player \(([-.\d]+), ([-.\d]+)\): ray ([-.\d]+) '
+                 r'\((a pool block|not a pool block)\) sample ([-.\d]+) surface ([-.\d]+): '
+                 r'ray-sample ([-.\d]+) ray-surface ([-.\d]+).*?feet ([-.\d]+)')
+# Bare diagnostics and numeric counters are different kinds of evidence.
+# In particular "wards_refused=0", "failed=0" and "0 refused" occur
+# in healthy sessions, even before the first terrain survey completes.
+FAULT = re.compile(
+    r'CRASH unhandled|SWATLAS (?:unavailable|archive release failed)|'
+    r'STREAMWORLD (?:refused|.*?(?:\bfailed\b(?![= ]0)|unusable|cannot load|incomplete conversion|'
+    r'private atlas hook unavailable|building plan differs|could not be built|could not be put on|'
+    r'no slot this tick|out of memory|not in world|already registered, refused|[1-9]\d* refused, the queue full))|'
+    r'SWPROP .*?(?:\b(?:failed|stuck|leaked_bodies|reg_orphans|wards_refused)=[1-9]\d*|'
+    r'missing or incompatible|\brefused\b(?![= ]0)|not attached|install is broken|could not be laid out|'
+    r'CreateThread failed|are lost|not read \(|no props \(install|not recorded|no room among the leftovers|'
+    r'stands though the room has it destroyed|out of memory)|SWRUN (?:request )?refused|'
+    r'TERRAINDIG instance \d+.*?none of \d+ height fields|GPUFX .*device lost')
+
+
+def _values(line: str) -> dict:
+    return {name: float(v) if '.' in v else int(v) for name, v in re.findall(r'\b(\w+)=(-?\d+(?:\.\d+)?)', line)}
+
+
+def _scene(rows: list[str]) -> list[str]:
+    start = next((i for i, line in enumerate(rows) if BEGIN.search(line)), None)
+    return rows[start:] if start is not None else []
+
+
+def ready(text: str, name: str, cave: bool) -> bool:
+    """Wait for the expected map's own wind sample, never the outgoing scene."""
+    start = next((m.start() for m in BEGIN.finditer(text) if m[1].upper() == name), None)
+    if start is None:
+        return False
+    marker = f'STREAMWORLD underground {name}:' if cave else f'STREAMWORLD live on {name}:'
+    return text.find(marker, start) >= 0 and text.find('WIND map serial=', start) >= 0
+
+
+def lifecycle(result: dict, text: str) -> bool:
+    """An atlas release occurs *after* the per-scene observation, during NEXT.
+
+    Attribute that release to the interval between its map's own preload
+    and the next one. An early constructor count can miss the exact (1,1)
+    pair when two colour requests finish first. A loaded archive followed
+    by an exact count of both arrays for all slots is definitive evidence.
+    No other issue can be cleared, and a partial release is always a fault.
+    """
+    spans = []
+    for line in text.splitlines():
+        if m := re.search(r'\bSTREAMWORLD map ([\w-]+):', line):
+            spans.append({'map': m[1], 'loaded': 0, 'released': []})
+        elif spans and 'SWATLAS loaded ' in line:
+            spans[-1]['loaded'] += 1
+        elif spans and (m := ATLAS_RELEASE.search(line)):
+            spans[-1]['released'].append([int(m[1]), int(m[2])])
+    result['atlas_lifetimes'] = spans
+    problems = []
+    targets = result['targets']
+    if [s['map'] for s in spans] != [t['map'] for t in targets]:
+        problems.append('preload sequence differs from the requested maps')
+    for i, obs in enumerate(result['entries']):
+        target = obs['target']
+        if i >= len(spans) or spans[i]['map'] != target['map']:
+            continue
+        span = spans[i]
+        meta = target.get('profile')
+        if not meta or meta['kind'] == 5:
+            if span['loaded'] or span['released']:
+                problems.append(f"{i}: unexpected private atlas on {target['map']}")
+            continue
+        expected = [[target['pool'], target['pool']]]
+        if span['loaded'] == 1 and span['released'] == expected:
+            if ATLAS_PENDING in obs['problems']:
+                obs['problems'].remove(ATLAS_PENDING)
+                obs['binding_evidence'] = 'complete release counts'
+        elif span['released'] or span['loaded'] != 1 or i + 1 < len(spans):
+            problems.append(f"{i}: incomplete shared atlas lifetime on {target['map']}")
+    result['lifecycle_problems'] = problems
+    result['ok'] = bool(targets) and not (
+        problems or result.get('rc', 1) or result.get('error') or result.get('unrestored', True)
+        or result.get('game_running', True) or result.get('placed_files_remaining', True)
+        or len(result['entries']) != len(targets) or any(e['problems'] for e in result['entries']))
+    return result['ok']
+
+
+def analyze(text: str, target: dict) -> dict:
+    """Evaluate runtime evidence against the bound map profile resolved before launch."""
+    rows = text.splitlines()
+    scene = _scene(rows)
+    info = atmosphere_run.summary(scene)
+    problems = info['problems']
+    problems.extend(r for r in rows if FAULT.search(r))
+    name = target['map']
+    meta = target.get('profile', {})
+    cave = meta.get('kind') == 5
+    world = name == 'AF_STREAM_RANGE'
+    place = name.startswith('AF_PLACE_')
+    markers = sorted({m[1].upper() for row in scene if (m := BEGIN.search(row))})
+    if markers != [name]:
+        problems.append(f'expected {name}, observed {markers or "no map marker"}')
+    observed = [m[1] for row in scene if (m := LIVE.search(row))]
+    pools = [dict(map=m[1], size=int(m[2]), ring=int(m[3])) for row in scene if (m := POOL.search(row))]
+    footprints = [dict(map=m[1], kind=int(m[2]), full=int(m[3]), bounds=[float(v) for v in m[4].split(',')],
+                       cols=int(m[5]), rows=int(m[6]), mask_size=int(m[7]))
+                  for row in scene if (m := FOOTPRINT.search(row))]
+    rays = [dict(x=float(m[1]), z=float(m[2]), y=float(m[3]), pool=m[4] == 'a pool block',
+                 sample=float(m[5]), surface=float(m[6]), delta=float(m[8]), feet=float(m[9]))
+            for row in scene if (m := RAY.search(row))]
+    props = [row for row in scene if 'SWPROP table ' in row or 'SWPROP district ' in row]
+    prop_blocks = [_values(row) for row in scene if 'SWPROP ready block=' in row]
+    prop_stats = [_values(row) for row in scene if 'SWPROP summary blocks ' in row]
+    atlas = [row for row in scene if 'SWATLAS ' in row]
+    tiles = [_values(row) for row in scene if 'WIND tiles ' in row]
+    ground = [_values(row) for row in scene if 'WIND ground ' in row]
+    terrain = [row for row in scene if 'TERRAINDIG map ' in row]
+    buildings = [row for row in scene if 'AIR buildings:' in row]
+    rings = [int(m[1]) for row in scene if (m := re.search(r'STREAMWORLD the ring filled: (\d+) blocks live', row))]
+    stats = [row for row in scene if 'STREAMWORLD status:' in row]
+    info.update(markers=markers, live=observed, pools=pools, footprints=footprints, atlas=atlas, rays=rays,
+                props=props, prop_blocks=prop_blocks, prop_stats=prop_stats, buildings=buildings, tiles=tiles,
+                ground=ground, terrain=terrain,
+                rings=rings, status=stats)
+    if not any(f'TERRAINDIG map {name}:' in row for row in terrain):
+        problems.append('terrain system did not load the expected map')
+    if cave:
+        if not any(f'STREAMWORLD underground {name}: original cave collision' in row for row in scene):
+            problems.append('missing independent cave handling')
+        if observed or pools or footprints or any('first streaming FMEX' in row for row in atlas):
+            problems.append('surface streaming unexpectedly active inside cave')
+    else:
+        if not pools or any(p['map'] != name or p['size'] != target['pool'] or p['ring'] != target['ring'] for p in pools):
+            problems.append('missing or mismatched pool')
+        if name not in observed or any(n != name for n in observed):
+            problems.append('expected streaming terrain did not enter live state')
+        if not rings or min(rings) < 1:
+            problems.append('no completed streaming ring')
+        if not stats or not rays:
+            problems.append('missing player collision status or finite hit')
+        if any(' unresolved at ' in row for row in scene if 'STREAMWORLD slot ' in row):
+            problems.append('unresolved pool slot')
+        for r in rays:
+            if r['pool'] and abs(r['delta']) > .12:
+                problems.append('collision diverges from sampled stream surface')
+            if r['pool'] and r['y'] < r['feet'] - 500:
+                problems.append('player ray hit a buried streaming layer')
+        if not world and not place:
+            if not footprints:
+                problems.append('no bound terrain profile')
+            for f in footprints:
+                if (f['map'] != name or f['full'] != int(meta['streamed_core']) or
+                    any(f[k] != meta[k] for k in ('kind', 'cols', 'rows', 'mask_size')) or
+                    len(f['bounds']) != 4 or any(abs(v - t) > .06 for v, t in zip(f['bounds'], meta['bounds']))):
+                    problems.append('runtime footprint disagrees with the installed profile')
+            if not any('SWATLAS first streaming FMEX bound both private arrays' in row for row in atlas):
+                problems.append(ATLAS_PENDING)
+            if not any(f'SWPROP table {name} ' in row and 'on=1' in row for row in props):
+                problems.append('no active shared surface object table')
+            if not meta['streamed_core'] and rays and all(r['pool'] for r in rays):
+                problems.append('no native hit at the original mission spawn')
+        if place:
+            place_rows = [row for row in rows if 'STREAMWORLD place ' in row and 'heights and cover read in' in row]
+            info['place_data'] = place_rows
+            if not place_rows or not any('a real place on site ' in row for row in scene):
+                problems.append('real height and cover layers were not loaded')
+        if not any(t.get('active') and t.get('regions') and t.get('surveyed') for t in tiles):
+            problems.append('no active surveyed wind tiles')
+    fields = info['air']
+    if len({c.get('serial') for c in fields}) < 2 or not any(c['surveyed'] and c['total'] == c['nx'] * c['nz'] for c in fields):
+        problems.append('incomplete terrain or no evolving wind field')
+    if any(c.get('failures', 1) or c.get('lost') or c['flowing'] > c['open'] or c['open'] > c['ports'] for c in fields):
+        problems.append('wind solver errors, source losses or inconsistent openings')
+    if meta.get('kind') == 1 and not buildings:
+        problems.append('no building airflow index for the city')
+    info['problems'] = list(dict.fromkeys(problems))
+    return info

@@ -1,6 +1,7 @@
 // Offline checks of src/terrain_destruct_logic.h: the DESTRUCT parser, no-dig / hardness, the crater (falloff, the
 // local collision floor, determinism, order), height field quantisation, the leaf rebuild (subdivision, sinking, normals).
 #include "terrain_destruct_logic.h"
+#include "terrain_placement.h"
 #include "ant_surface.h"
 #include "building_ground_index.h"
 #include "building_voxel_motion.h"
@@ -1484,7 +1485,59 @@ static void TestBuildingGroundIndex() {
     while(index.Sample(probe)){}
     index.Deliver(4,check);CHECK(delivered==3);
 }
+static void TestExtendedMap() {
+    for(unsigned flags=0;flags<32;++flags) {
+        const bool live=flags&1,keeps=flags&2,on=flags&4,host=flags&8,refused=flags&16;
+        const auto route=Targets(live,keeps,on,host,refused);
+        if(!on || !host || refused)CHECK(!route.placed && !route.streamed);
+        else if(!live)CHECK(route.placed && !route.streamed);
+        else if(!keeps)CHECK(!route.placed && route.streamed);
+        else CHECK(route.placed && route.streamed);
+    }
+    PlacementFrame basis;
+    CHECK(basis.AtHome());
+    const float away[]={-2048.f,0.f,4096.f},back[]={2048.f,0.f,-4096.f};
+    basis.MoveOrigin(away);
+    float centre[]={4.5f,20.f,-9.75f};
+    basis.ToLocal(centre);
+    CHECK(centre[0]==-2043.5f && centre[1]==20.f && centre[2]==4086.25f);
+    basis.ToRoom(centre,centre);
+    CHECK(centre[0]==4.5f && centre[1]==20.f && centre[2]==-9.75f);
+    // Frustum culling and uploaded positions must use the same shift, even
+    // if the immutable redraw was produced under an older origin.
+    using namespace crew::scars;
+    const float identity[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
+    const Frustum view(identity,identity);
+    auto patch=std::make_shared<Patch>();
+    patch->Add({{2048.f,0.f,-4095.5f},2.f});
+    patch->Add({{2048.5f,0.f,-4095.5f},2.f});
+    patch->Add({{2048.f,.5f,-4095.5f},3.f});
+    patch->indices={0,1,2};
+    PlacedScar scar{patch,{}};
+    CHECK(!view.Contains(*patch) && RoomFrustum(view,basis).Contains(*patch));
+    const auto translated=scar.ForView(basis);
+    CHECK(view.Contains(*translated) && translated==scar.ForView(basis));
+    CHECK(translated->vertices[2].depth==3.f && translated->indices==patch->indices);
+    CHECK(translated->lo[0]==0.f && translated->hi[0]==.5f && translated->lo[2]==.5f);
+    CHECK(!translated->gpu && patch->lo[0]==2048.f);
+    basis.MoveOrigin(back);
+    scar.local.reset();
+    CHECK(basis.AtHome() && scar.ForView(basis)==patch && !view.Contains(*scar.ForView(basis)));
+    CHECK(translated->lo[0]==0.f && translated->lo[2]==.5f); // still in the draw queue
+    basis.MoveOrigin(away);
+    basis={}; // retry on the same map
+    CHECK(basis.AtHome() && basis.Local(0,12.f)==12.f && basis.Room(2,23.f)==23.f);
+    float original=77.f;
+    CHECK(StreamMaterial(4.f,4.f,9.f,3,true,nullptr,.5f)==3);
+    CHECK(StreamMaterial(10.f,4.f,9.f,3,true,nullptr,.5f)==-1);
+    CHECK(StreamMaterial(4.f,4.f,9.f,3,true,&original,.5f)==-1 && original==77.f);
+    CHECK(StreamMaterial(9.2f,4.f,9.f,3,true,&original,.5f)==3 && original==9.f);
+    CHECK(StreamMaterial(235.f,4.f,9.f,3,false,nullptr,.5f)==3);
+    CHECK(StreamMaterial(NAN,4.f,9.f,3,true,nullptr,.5f)==-1);
+    CHECK(StreamMaterial(1.f,NAN,4.f,3,false,nullptr,.5f)==-1);
+}
 int main() {
+    TestExtendedMap();
     TestBuildingGroundIndex();
     TestBuildings();
     TestBuildingTower();
