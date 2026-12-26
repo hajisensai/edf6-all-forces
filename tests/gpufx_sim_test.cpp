@@ -209,6 +209,17 @@ static void StockCard() {
 static void Layers() {
     static Pool<4096> pool;
     const LayerDescs l=RegisterLayers(pool);
+    CHECK(l.gunDust>=0 && l.gunDust!=l.groundDust);
+    const Desc* gunDust=pool.DescAt(l.gunDust);
+    if(gunDust) {
+        const auto opticalMass=[&](float t) {
+            const float radius=gunDust->size.Eval(t);
+            return radius*radius*gunDust->alpha.Eval(t);
+        };
+        CHECK(opticalMass(.30f)<1.1f*opticalMass(.05f));
+        CHECK(opticalMass(.60f)<opticalMass(.30f));
+        CHECK(gunDust->alpha.Eval(.30f)<pool.DescAt(l.groundDust)->alpha.Eval(.30f)*.3f);
+    }
     CHECK(l.Ready() && l.flash==0 && l.bigDust==9 && l.collapseDust==10);
     Rng rng(11);
     ShotEvent rifle{{0.0f,1.5f,0.0f},{0.0f,0.0f,1.0f},0.0f,0.0f,false};
@@ -220,7 +231,7 @@ static void Layers() {
     malformed.dir[2]=3.f;malformed.pos[1]=std::numeric_limits<float>::quiet_NaN();CHECK(!PrepareShot(malformed));
     malformed.pos[1]=2.f;CHECK(PrepareShot(malformed) && Near(malformed.dir[2],1.f));
     const ShotCounts tc=CountShot(tank,1.0f);
-    CHECK(tc.flash==8 && tc.ring==14 && tc.dust==18 && tc.smoke==16);
+    CHECK(tc.flash==8 && tc.ring==14 && tc.dust==18 && tc.smoke==5);
     ShotEvent rapid=tank;rapid.rapid=true;rapid.blast=2.f;
     CHECK(ShotScale(rapid)<ShotScale(tank) && CountShot(rapid,1.f).flash>0);
     CHECK(CountShot(rapid,1.f).smoke<tc.smoke && CountShot(rapid,1.f).ring==0);
@@ -277,17 +288,22 @@ static void Layers() {
     }
     const int made=SpawnShot(pool,l,rng,tank,1.0f);
     CHECK(made==tc.flash+tc.ring+tc.dust+tc.smoke && pool.Live()==made);
-    // The flash and the ring are gone within a second; the smoke ball lives 8-20 s.
+    // The flash and the ring are gone within a second; separate ground dust from smoke before testing its 3-5 s lifetime.
     pool.Step(1.0f);
     CHECK(pool.Live()==tc.dust+tc.smoke);
-    pool.Step(6.5f);
+    pool.Step(5.1f);
+    CHECK(pool.Live()==0);
+    pool.Clear();
+    ShotEvent raised=tank;raised.ground=-100.f;
+    SpawnShot(pool,l,rng,raised,1.f);
+    pool.Step(2.9f);
     CHECK(pool.Live()==tc.smoke);
     std::vector<Instance> out(4096);
     int n=pool.Build(out.data(),4096,1);
     float low=1e9f;
     for(int i=0;i<n;++i)low=(std::min)(low,out[static_cast<std::size_t>(i)].pos[1]);
     CHECK(n==tc.smoke && low>2.5f);   // risen
-    pool.Step(12.5f);
+    pool.Step(2.2f);
     CHECK(pool.Live()==0);
     pool.Clear();
 
@@ -321,6 +337,18 @@ static void Layers() {
         CHECK(plume>wet.black && contacts.Live()==plume);
         CHECK(contact::Emit(contacts,desc,wash,seeded,hit,1.0f,kSurfMetal)>0);
         CHECK(contact::Emit(contacts,desc,wash,seeded,hit,0.0f,kSurfMetal)==0);
+        const auto dry=contact::Smoke(full,kSurfDirt),damp=contact::Smoke(full,kSurfDirt,1.f);
+        CHECK(damp.dirt<dry.dirt && damp.residual==0 && dry.black==damp.black);
+        JetWashEvent impact{};impact.tempK=800.f;
+        const auto dust=jetwash::RatesOf(impact),film=jetwash::RatesOf(impact,1.f);
+        CHECK(dust.dust>0 && dust.spray==0 && film.dust==0 && film.spray>0 && film.steam>0);
+        impact.surface=kSurfWater;
+        const auto waterWash=jetwash::RatesOf(impact,1.f);
+        CHECK(waterWash.spray>film.spray && waterWash.dust==0);
+        CHECK(contact::MuzzleSpray(contacts,wash,seeded,tank,0,1,1)>0);
+        CHECK(contact::MuzzleSpray(contacts,wash,seeded,tank,0,0,1)==0);
+        ShotEvent held=tank;held.repeat=true;
+        CHECK(contact::MuzzleSpray(contacts,wash,seeded,held,0,1,1)==0);
     }
 
     // Blasts: the heavy one adds the wide dust; the lod cuts counts, never to nothing.

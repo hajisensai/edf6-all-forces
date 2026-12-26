@@ -35,6 +35,7 @@
 #include "plugin_log.h"
 #include "scene.h"
 #include "heli.h"
+#include "aircraft_class.h"
 #include "vhud.h"
 #include "npcai.h"
 #include "support_call.h"
@@ -273,7 +274,7 @@ bool AllMatch(const Sig* sigs,std::size_t n) noexcept {
 }
 
 std::size_t TankOf(const void* v) noexcept {
-    if(IsHelicopter(v))return kHeliTank;   // the plugin's aircraft are 506 bodies: helicopters too
+    if(IsHelicopter(v) || aircraft::Dedicated(v))return kHeliTank;   // the fuel layout is shared
     const void* const vt=At<const void*>(v,0);
     return vt==image+kVt503 ? kBike503Tank : vt==image+kVt511 ? kBike511Tank : 0;
 }
@@ -364,9 +365,9 @@ void ResetStockGauges() noexcept {
     SetStockGaugeCover(false);
 }
 
-// The display weapon has one round. The actual supply lives on the 506 body.
+// The display weapon has one round. The fuel tank is shared by both airframe layouts.
 bool RefillAircraftFuel(unsigned char* v) noexcept {
-    if(!fuelOk || !v || !IsHelicopter(v) || !Readable(v,kHeliTank+kTankLeft+4))return false;
+    if(!fuelOk || !v || (!IsHelicopter(v) && !aircraft::Dedicated(v)) || !Readable(v,kHeliTank+kTankLeft+4))return false;
     unsigned char* const tank=v+kHeliTank;
     const float capacity=At<float>(tank,kTankCapacity);
     if(!tank[kTankOn] || !std::isfinite(capacity) || !(capacity>0.0f))return false;

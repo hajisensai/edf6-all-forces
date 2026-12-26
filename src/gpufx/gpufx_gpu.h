@@ -4,6 +4,8 @@
 // D3D11.1 context state (SwapDeviceContextState), so no native binding, shader constant or state object changes.
 #pragma once
 #include "gpufx_heat.h"
+#include "gpufx_rays.h"
+#include "../wind_runtime.h"
 #include "gpufx_shot.h"
 #include "gpufx_shapes.h"
 #include "gpufx_sim.h"
@@ -129,7 +131,16 @@ struct ViewParams {
     const SimFrame* sim=nullptr;
     // The aerial perspective (gpufx_world.h Preset): x extinction at the height z (1/m), y 1 / scale height, w the
     // distance the sky counts as (0: none drawn); hazeColor the scattered light's tint. Also fades our own particles.
+    // Up to four diffuse secondary emitters on blast contact patches.
+    float bounce[4][8]{}; // world pos/radius and reflected radiance/pad
+    unsigned bounceCount=0;
+    int rayMode=0; // 0 DX11, 1 asynchronous, 2 same-frame diagnostic
+    unsigned eyeIndex=0;
+    float wetness=0.f;
+    const rays::Triangle* geometry=nullptr;
+    unsigned triangleCount=0;
     float cloud[4]{}; // layer base, depth, coverage, feature size
+    float cloudMotion[4]{}; // translated x/z, origin y, vertical billow phase in metres
     float haze[4]{};
     float hazeColor[3]{};
     // The heat haze (gpufx_heat.h Table::Build): its capsules (nearest first, at most heat::kMostSources), drawn last
@@ -172,6 +183,10 @@ struct Stats {
     // The scene's luminance before our draw (the median of five 16x16 blocks of the colour target, read back a few
     // frames late without a stall; -1: none yet) and the brightest block's.
     float sceneLuma=-1.0f,sceneLumaMax=-1.0f;
+    bool rayQueued=false,rayComposed=false;
+    unsigned rayAge=0;
+    const char* rayFailure=nullptr;
+    long rayError=0;
     int shapesDrawn=0;
     int heatDrawn=0;        // heat haze capsules drawn (0: none, or the colour target not copyable)      // Kind::shape primitives this Draw (timed in bucket 0, ours)
     int shockDrawn=0;       // the guns' rings and puffs drawn
@@ -180,6 +195,7 @@ struct Stats {
     const char* refused=nullptr;   // why nothing was drawn (null when drawn)
     // The GPU particles: ViewParams::sim applied; the slots in use; why there are none (no cs_5_0: logged once, our
     // particles stay off; no CPU fallback).
+    AirReading air{};
     bool simulated=false;
     int gpuSlots=0;
     int uploadInstances=0,uploadCapacity=0;  // CPU cards and the size of the discarded buffer, in instances

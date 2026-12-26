@@ -44,6 +44,7 @@
 #include "thermal.h"
 #include "native_pad.h"
 #include "gpufx/gpufx.h"
+#include "gpufx/gpufx_rays.h"
 #include "pvp.h"
 #include "havok_props.h"
 #include "aiworld_capacity.h"
@@ -642,9 +643,10 @@ extern "C" __declspec(dllexport) bool EDFMLAPI EML6_Load(PluginInfo* info) {
     return true;
 }
 
-BOOL WINAPI DllMain(HINSTANCE instance,DWORD reason,LPVOID) {
+BOOL WINAPI DllMain(HINSTANCE instance,DWORD reason,LPVOID reserved) {
     if(reason==DLL_PROCESS_ATTACH){crew::module=instance;DisableThreadLibraryCalls(instance);}
     else if(reason==DLL_PROCESS_DETACH) {
+        if(reserved)crew::gpufx::rays::ProcessExit();
         crew::StopBlastPropagation();   // its worker out of its loop (an event set: nothing waited for under the loader lock)
         edf::logfile::Flush();          // process exit: the last kFlushMs of lines (log.h)
     }

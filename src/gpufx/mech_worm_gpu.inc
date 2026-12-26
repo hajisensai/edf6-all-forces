@@ -30,7 +30,7 @@ bool PrepareWorm() {
         ds.DepthFunc=k?D3D11_COMPARISON_GREATER_EQUAL:D3D11_COMPARISON_LESS_EQUAL;
         if(FAILED(device->CreateDepthStencilState(&ds,&wormDepth[k])))return false;
     }
-    ComPtr<ID3DBlob> v,p;
+    dxbc::Code v,p;
     const D3D11_INPUT_ELEMENT_DESC elements[]={
         {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
         {"NORMAL",0,DXGI_FORMAT_R32G32B32_FLOAT,0,12,D3D11_INPUT_PER_VERTEX_DATA,0},

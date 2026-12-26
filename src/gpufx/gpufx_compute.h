@@ -10,6 +10,7 @@
 // indirect draw's arguments (CsGather): the Renderer draws them with its own VS / PsOurs (DrawInstancedIndirect).
 #pragma once
 #include "gpufx_disturb.h"
+#include "../wind_runtime.h"
 #include "gpufx_gpusim.h"
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -35,6 +36,7 @@ public:
     bool Prepare(ID3D11DeviceContext* c,const float view[16],const float proj[16],bool lookNegZ,float budget) noexcept;
     ID3D11ShaderResourceView* Instances() const noexcept { return outSrv_.Get(); }
     ID3D11Buffer* Args() const noexcept { return args_.Get(); }
+    const AirReading& Reading() const noexcept {return lastAir_;}
     int HighWater() const noexcept { return highWater_; }
     float Clock() const noexcept { return now_; }
     // Tests and probes: the slots and the last Prepare's drawn instances read back (a stall: never in the frame).
@@ -52,8 +54,21 @@ private:
     ComPtr<ID3D11Buffer> simCb_,viewCb_,sortCb_;
     ComPtr<ID3D11UnorderedAccessView> particlesUav_,instUav_,coverUav_,keysUav_,outUav_,histUav_,miscUav_,argsUav_;
     ComPtr<ID3D11ShaderResourceView> outSrv_,recordsSrv_,descsSrv_,disturbersSrv_;
+    ComPtr<ID3D11ComputeShader> advect_,diverge_,jacobi_,project_;
+    ComPtr<ID3D11Buffer> flowBuffers_[4];
+    ComPtr<ID3D11UnorderedAccessView> flow_[4];
+    float flowOrigin_[2][3]{},flowAt_=0,flowUntil_=0;
+    unsigned domains_=0;
+    ComPtr<ID3D11Buffer> walls_;
+    struct Readback {ComPtr<ID3D11Buffer> staging;AirReading reading;};
+    Readback ears_[4];
+    AirReading lastAir_;
+    void ReadWind(ID3D11DeviceContext* c,bool stepped) noexcept;
+
+    bool flowLive_=false;
     unsigned descVersion_=~0u;
     float now_=0.0f;
+    Advection sky_{};
     float moved_[3]{};   // SimFrame::moved as far as the slots have followed it
     int highWater_=0,sortN_=0;
     bool ready_=false,tried_=false,fresh_=false;

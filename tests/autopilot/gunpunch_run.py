@@ -13,6 +13,7 @@ gunpunch_analyze.py prints the verdict and writes the before / after sheets besi
 
   python tests/autopilot/gunpunch_run.py [--only GDF005,BMPT,BLACKER,VARIUS] [--no-foot] [--split] [--models DIR] [--audible]
 
+--thermal: after the last vehicle burst, test white/black hot in first person on an equipped seat.
 --split: each vehicle also one shot with only the fire (fx), only the shake and recoil (kick) and the fire without its
 heat haze (cold), to look at; not judged.
 --models: files a generator's --out wrote (make_gdf005.py: the barrels' own bones), put in for this run where they differ
@@ -188,7 +189,8 @@ def main(argv: list[str]) -> int:
     if any(a in ('-h', '--help') for a in argv):
         print(__doc__)
         return 0
-    o = options(argv)
+    thermal = '--thermal' in argv
+    o = options([a for a in argv if a != '--thermal'])
     audible = o['audible']
     crew = os.path.join(drive.ROOT, 'build', 'Mods', 'Plugins', 'EDF6VehicleCrew.dll')
     pilot = os.path.join(drive.ROOT, 'build', 'tools', drive.NAME + '.dll')
@@ -222,15 +224,38 @@ def main(argv: list[str]) -> int:
 
             def during() -> None:
                 try:
-                    session.run(steps)
+                    if thermal:
+                        session.run(steps[:-1])
+                        drive.key(game, '56', 180, gate)
+                        time.sleep(.8)
+                        for label in ('optical', 'white', 'black', 'return'):
+                            if label != 'optical':
+                                drive.key(game, '4E+pad_ls+pad_rs', 180, gate)
+                            if label == 'white':
+                                time.sleep(.4)
+                                drive.key(game, 'pad_rt', 300, gate)
+                            time.sleep(.25 if label == 'white' else 1.2)
+                            os.makedirs(out, exist_ok=True)
+                            drive.shot(os.path.join(out, f'thermal_{label}.png'))
+                        session.probe('finish')
+                        rows = launch.rows_since(log, start)
+                        presses = [row.split('requested=')[-1].strip() for row in rows if 'THERMAL input ' in row]
+                        if presses != ['1','2','0']:
+                            problems.append(f'thermal input cycle {presses}')
+                        for mode in (1, 2):
+                            if not any(f'THERMAL active mode={mode} ' in row for row in rows):
+                                problems.append(f'thermal mode {mode} was never composited')
+                    else:
+                        session.run(steps)
                 except drive.RunEnded:
                     problems.append('the run ended before its sets were through')
                 except (OSError, RuntimeError) as e:
                     problems.append(str(e))
 
             rc = drive.run(game, 'range', 1, SECONDS, None, place=(f'{crew}=Plugins/EDF6VehicleCrew.dll', *model_places(o['models'], game)),
-                           ini=(*BENCH_INI, *settings(False)), loadout=LOADOUT, during=during, gate=gate,
-                           audible=audible)
+                           ini=(*BENCH_INI, *settings(False), *(('FirstPerson=1', 'FirstPersonStart=0','FirstPersonKey=0x56',
+                                'VehicleThermal=1','VehicleThermalKey=0x4E','VehicleThermalButton=192') if thermal else ())), loadout=LOADOUT, during=during, gate=gate,
+                           audible=audible, nudge=False)
             problems += session.failed
             rows = launch.launch_rows(log, start)
         finally:

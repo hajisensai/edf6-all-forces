@@ -3,15 +3,18 @@
 // alpha and every native binding survive the draw, a stock-texture batch draws with its own texture, and the efs
 // trails draw through the stock trail shaders' pipeline (blends, compares, batching, order against cards).
 #include "gpufx/gpufx_efs.h"
+#include "gpufx/dx12_device.h"
 #include "gpufx/gpufx_efs_pool.h"
 #include "gpufx/gpufx_gpu.h"
 #include "gpufx/gpufx_world.h"
+#include "gpufx/gpufx_windsock.h"
 #include <windows.h>
 #include <d3d11.h>
 #include "gpufx/gpufx_efs_d3d.h"
 #include <d3dcommon.h>
 #include <wrl/client.h>
 #include <cmath>
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -30,11 +33,15 @@ struct Rig {
     ComPtr<ID3D11Texture2D> color,depth,readColor;
     ComPtr<ID3D11RenderTargetView> rtv;
     ComPtr<ID3D11DepthStencilView> dsv;
-    bool Make() {
+    bool Make(bool hardware=false,bool translated=false) {
         D3D_FEATURE_LEVEL level{};
-        if(FAILED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&device,&level,&context)))return false;
+        if(translated) {
+            const D3D_FEATURE_LEVEL want=D3D_FEATURE_LEVEL_11_0;
+            const auto hr=crew::dx12::Device(nullptr,0,&want,1,&device,&level,&context);
+            if(FAILED(hr)){std::printf("D3D11On12 device refused %08lX\n",hr);return false;}
+        } else if(FAILED(D3D11CreateDevice(nullptr,hardware ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&device,&level,&context)))return false;
         if(level<D3D_FEATURE_LEVEL_11_0)return false;
-        D3D11_TEXTURE2D_DESC d{};d.Width=d.Height=kSize;d.MipLevels=d.ArraySize=1;d.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;
+        D3D11_TEXTURE2D_DESC d{};d.Width=hardware ? 3840 : kSize;d.Height=hardware ? 2160 : kSize;d.MipLevels=d.ArraySize=1;d.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;
         d.SampleDesc.Count=1;d.Usage=D3D11_USAGE_DEFAULT;d.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
         if(FAILED(device->CreateTexture2D(&d,nullptr,&color)) || FAILED(device->CreateRenderTargetView(color.Get(),nullptr,&rtv)))return false;
         D3D11_TEXTURE2D_DESC r=d;r.Usage=D3D11_USAGE_STAGING;r.BindFlags=0;r.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
@@ -174,7 +181,107 @@ void Perspective(float p[16],float zn,float zf) {
 }
 }  // namespace
 
-int main() {
+#include "gpufx_paced_timing.inc"
+
+// Opt-in, offline 4K GPU timestamps, not a game benchmark. Same geometry
+// throughout, adding the contact lighting and puddle in separate passes.
+static int HardwareTiming(bool translated=false,unsigned hz=0,unsigned frames=0) {
+    Rig rig;
+    if(!rig.Make(true,translated))return 77;
+    ComPtr<IDXGIDevice> dxgi;ComPtr<IDXGIAdapter> adapter;DXGI_ADAPTER_DESC desc{};
+    if(SUCCEEDED(rig.device.As(&dxgi)) && SUCCEEDED(dxgi->GetAdapter(&adapter)) &&
+       SUCCEEDED(adapter->GetDesc(&desc)))std::printf("adapter %ls, 3840x2160 HDR\n",desc.Description);
+    auto* c=rig.context.Get();
+    Renderer r;
+    std::vector<std::uint8_t> flip(static_cast<std::size_t>(kFlipSide)*kFlipSide*4);
+    GenerateSmokeFlipbook(flip.data());r.SetFlipbook(flip.data());
+    ViewParams view{};
+    std::memset(view.view,0,sizeof(view.view));
+    view.view[0]=view.view[5]=view.view[10]=view.view[15]=1;
+    Perspective(view.proj,.5f,1000.f);
+    view.proj[0]*=9.f/16.f;
+    view.haze[0]=.0002f;view.haze[1]=.001f;view.haze[3]=8000;
+    Instance puff{};puff.pos[2]=-10;puff.size=3;puff.frame=20;puff.soft=2;
+    for(float& v:puff.color)v=.7f;
+    const float pos[]={0,-1,-4};
+    auto tile=shapes::Blank(ShapeType::liquid,pos,0,1);
+    tile.u[0]=tile.v[2]=2;tile.p[0]=tile.p[2]=1;
+    Batch b[2]{};b[0].instances=&puff;b[0].count=1;
+    b[1].kind=Kind::shape;b[1].shapes=&tile;b[1].count=1;
+    ID3D11RenderTargetView* rt=rig.rtv.Get();
+    c->OMSetRenderTargets(1,&rt,rig.dsv.Get());
+    D3D11_VIEWPORT vp{0,0,3840,2160,0,1};c->RSSetViewports(1,&vp);
+    c->ClearDepthStencilView(rig.dsv.Get(),D3D11_CLEAR_DEPTH,DepthFromViewZ(view.proj,-12.f),0);
+    if(hz)return PacedTiming(rig,r,view,b,hz,frames);
+    ComPtr<ID3D11Query> disjoint,begin,end;
+    D3D11_QUERY_DESC q{D3D11_QUERY_TIMESTAMP_DISJOINT,0};
+    if(FAILED(rig.device->CreateQuery(&q,&disjoint)))return 2;
+    q.Query=D3D11_QUERY_TIMESTAMP;
+    if(FAILED(rig.device->CreateQuery(&q,&begin)) || FAILED(rig.device->CreateQuery(&q,&end)))return 2;
+    const char* labels[]={"haze+smoke","cloud shadow","+4 bounces","+puddle SSR","+DXR synchronous","+DXR async"};
+    for(int pass=0;pass<6;++pass) {
+        view.rayMode=pass==4 ? 2 : pass==5 ? 1 : 0;
+        int submitted=0,composed=0;
+        view.cloud[0]=300;view.cloud[1]=180;view.cloud[2]=pass ? -.6f : 0;view.cloud[3]=1100;
+        view.bounceCount=pass>=2 ? 4 : 0;
+        for(auto& p:view.bounce){p[2]=-9;p[3]=9;p[4]=.6f;p[5]=.3f;p[6]=.1f;}
+        if(pass==4) {
+            const int result=WarmDxr(rig,r,view,b,170);
+            if(result)return result;
+        }
+        std::vector<double> times;
+        for(int sample=0;sample<12;++sample) {
+            const float black[4]{};c->ClearRenderTargetView(rt,black);
+            c->Begin(disjoint.Get());c->End(begin.Get());
+            for(int draw=0;draw<8;++draw) {
+                Stats stats{};
+                if(!r.Draw(c,rig.depth.Get(),DXGI_FORMAT_D24_UNORM_S8_UINT,view,b,pass>=3 ? 2 : 1,&stats))return 3;
+                if(stats.rayFailure) {
+                    std::printf("DXR unavailable %s (0x%08lX)\n",stats.rayFailure,stats.rayError);
+                    return 77;
+                }
+                submitted+=stats.rayQueued;composed+=stats.rayComposed;
+                if(view.rayMode==1)c->Flush();
+            }
+            c->End(end.Get());c->End(disjoint.Get());c->Flush();
+            auto get=[&](ID3D11Query* query,void* dst,UINT size) {
+                for(int i=0;i<5000;++i) {
+                    HRESULT hr=c->GetData(query,dst,size,0);
+                    if(hr!=S_FALSE)return hr==S_OK;
+                    Sleep(1);
+                }
+                return false;
+            };
+            D3D11_QUERY_DATA_TIMESTAMP_DISJOINT clock{};UINT64 first=0,last=0;
+            if(!get(disjoint.Get(),&clock,sizeof(clock)) || !get(begin.Get(),&first,sizeof(first)) ||
+                !get(end.Get(),&last,sizeof(last)))return 4;
+            if(sample>=2 && !clock.Disjoint && clock.Frequency)
+                times.push_back(125.*static_cast<double>(last-first)/static_cast<double>(clock.Frequency));
+        }
+        if(view.rayMode) {
+            std::printf("DXR queued %d composed %d of 96\n",submitted,composed);
+            if(!submitted || !composed)return 6;
+        }
+        if(times.empty())return 5;
+        std::sort(times.begin(),times.end());
+        std::printf("%s median %.4f ms (n=%zu)\n",labels[pass],times[times.size()/2],times.size());
+    }
+    return 0;
+}
+
+int main(int argc,char** argv) {
+    if(argc>1) {
+        const bool translated=std::strcmp(argv[1],"--dx12-timing")==0;
+        if(translated || std::strcmp(argv[1],"--hardware-timing")==0) {
+            if(argc==2)return HardwareTiming(translated);
+            unsigned hz=170,frames=120;
+            if(argc<=5 && std::strcmp(argv[2],"--paced")==0 &&
+               (argc<4 || ReadCount(argv[3],30,360,hz)) &&
+               (argc<5 || ReadCount(argv[4],8,1200,frames)))return HardwareTiming(translated,hz,frames);
+        }
+        std::printf("usage: gpufx_gpu_test [--hardware-timing|--dx12-timing [--paced [Hz=30..360 [frames=8..1200]]]]\n");
+        return 2;
+    }
     Rig rig;
     if(!rig.Make()){std::printf("gpufx_gpu: no WARP device; skipped\n");return 77;}
     CheckNativePool(rig);
@@ -205,6 +312,35 @@ int main() {
     Renderer r;
     r.SetFlipbook(flip.data());
     const float clear[4]{0.0f,0.0f,0.0f,0.25f};
+    {
+        ViewParams sky=vp;
+        sky.cloud[0]=100.f;sky.cloud[1]=300.f;sky.cloud[2]=-1.f;sky.cloud[3]=1950.f;
+        const float white[]={1.f,1.f,1.f,1.f};
+        auto surface=[&](float depth,float sun) {
+            sky.sunWorld[1]=sun;
+            rig.context->ClearRenderTargetView(rig.rtv.Get(),white);
+            rig.context->ClearDepthStencilView(rig.dsv.Get(),D3D11_CLEAR_DEPTH,depth,0);
+            bindNative();Stats stats{};
+            CHECK(r.Draw(rig.context.Get(),rig.depth.Get(),DXGI_FORMAT_D24_UNORM_S8_UINT,sky,nullptr,0,&stats));
+            auto pixels=rig.Read();return centre(pixels)[0];
+        };
+        CHECK(surface(.5f,.8f)<.99f);
+        CHECK(surface(1.f,.8f)>.99f && surface(.5f,-.8f)>.99f);
+        // Moving the bank changes its ground shadow. Translate the eye
+        // together with the bank and the same point is in shadow again.
+        const float before=surface(.5f,.8f);
+        sky.cloud[2]=-.42f;
+        float low=1.f,high=0.f;
+        for(int i=0;i<20;++i) {
+            sky.cloudMotion[0]=i*541.f;
+            const float brightness=surface(.5f,.8f);
+            low=(std::min)(low,brightness);high=(std::max)(high,brightness);
+        }
+        CHECK(high-low>.04f);
+        sky.cloud[2]=-1.f;
+        sky.view[12]=-sky.cloudMotion[0];
+        CHECK(std::fabs(surface(.5f,.8f)-before)<.002f);
+    }
     // From below and above, the same opaque bank hides distant geometry
     // but must not bleed over a foreground surface. No particle batches.
     for(float side:{-1.f,1.f}) {
@@ -285,6 +421,25 @@ int main() {
             CHECK(st.uploadInstances==n && st.uploadCapacity==(n<=1024 ? 1024 : 65536));
             CHECK(st.drawn==n && rig.Read()==px);
         }
+    }
+    {
+        ViewParams bounce=vp;
+        bounce.bounceCount=1;
+        auto& patch=bounce.bounce[0];
+        patch[2]=-8.f;patch[3]=8.f;patch[4]=.72f;patch[5]=.21f;patch[6]=.08f;
+        auto sample=[&](float z,bool smoke) {
+            rig.context->ClearRenderTargetView(rig.rtv.Get(),clear);
+            rig.context->ClearDepthStencilView(rig.dsv.Get(),D3D11_CLEAR_DEPTH,z,0);
+            bindNative();
+            CHECK(r.Draw(rig.context.Get(),rig.depth.Get(),DXGI_FORMAT_D24_UNORM_S8_UINT,bounce,
+                         smoke ? &batch : nullptr,smoke ? 1 : 0,&st));
+            auto frame=rig.Read();return centre(frame)[0];
+        };
+        const float reflected=sample(DepthFromViewZ(vp.proj,-10.f),false);
+        const float scatter=sample(1.f,true);
+        CHECK(sample(1.f,false)==0.f && sample(DepthFromViewZ(vp.proj,-25.f),false)==0.f);
+        std::printf("blast bounce %.3f smoke %.3f -> %.3f\n",reflected,lit,scatter);
+        CHECK(reflected>.05f && scatter>lit+.01f);
     }
     // 2. Scene 5 m ahead (in front of the card): nothing drawn.
     const float z5=DepthFromViewZ(vp.proj,-5.0f);
@@ -505,7 +660,7 @@ int main() {
         ComPtr<ID3D11ShaderResourceView> masks[3];
         for(int i=0;i<3;++i)masks[i]=structured(mask.data(),260,129,mb[i]);
         ComPtr<ID3D11ShaderResourceView> points=structured(point,64,1,pb);
-        D3D11_TEXTURE2D_DESC sd{};sd.Width=sd.Height=4;sd.MipLevels=1;sd.ArraySize=2;sd.Format=DXGI_FORMAT_R32_FLOAT;sd.SampleDesc.Count=1;
+        D3D11_TEXTURE2D_DESC sd{};sd.Width=sd.Height=16;sd.MipLevels=1;sd.ArraySize=2;sd.Format=DXGI_FORMAT_R32_FLOAT;sd.SampleDesc.Count=1;
         sd.Usage=D3D11_USAGE_DEFAULT;sd.BindFlags=D3D11_BIND_SHADER_RESOURCE;
         ComPtr<ID3D11Texture2D> shadowTex;ComPtr<ID3D11ShaderResourceView> shadowMap;
         CHECK(SUCCEEDED(rig.device->CreateTexture2D(&sd,nullptr,&shadowTex)) && SUCCEEDED(rig.device->CreateShaderResourceView(shadowTex.Get(),nullptr,&shadowMap)));
@@ -526,6 +681,21 @@ int main() {
         px=drawLit(lv);
         std::printf("lit set A %.3f %.3f %.3f a=%.3f\n",centre(px)[0],centre(px)[1],centre(px)[2],centre(px)[3]);
         CHECK(std::fabs(centre(px)[0]-0.5f)<0.01f && std::fabs(centre(px)[1]-0.25f)<0.01f && std::fabs(centre(px)[2]-1.125f)<0.01f);
+        {
+            // Same central shadow sample, different outer taps.
+            sh[17*4]=sh[8*4]=100.f;sh[6*4+2]=-1.f;sh[6*4+3]=.5f;sh[8*4+2]=.1f;
+            rig.context->UpdateSubresource(shCb.Get(),0,nullptr,sh,0,0);
+            auto penumbra=[&](float outer) {
+                float tex[16*16];std::fill_n(tex,16*16,outer);
+                tex[8*16+8]=.45f;
+                rig.context->UpdateSubresource(shadowTex.Get(),0,nullptr,tex,16*sizeof(float),0);
+                auto frame=drawLit(lv);return centre(frame)[0];
+            };
+            const float dark=penumbra(.1f),bright=penumbra(.9f);
+            std::printf("shadow edge %.3f -> %.3f\n",dark,bright);
+            CHECK(dark>0 && bright>dark && bright<.5f);
+            sh[17*4]=sh[8*4]=0.f;rig.context->UpdateSubresource(shCb.Get(),0,nullptr,sh,0,0);
+        }
         b.litSet=2;
         px=drawLit(lv);
         std::printf("lit set B %.3f %.3f %.3f\n",centre(px)[0],centre(px)[1],centre(px)[2]);
@@ -807,6 +977,9 @@ RWStructuredBuffer<Element> result:register(u0);
         b=trailBatch(Kind::trailAlpha,quads.data(),n,0);
         px=drawTrails(&b,1,nullptr,clear,1.0f);
         CHECK(centre(px)[0]==0.0f && st.drawn==0);
+        // These blobs belong to the test's compiler module. An embedded
+        // renderer need not hold any reference to that module on its own.
+        vsCode.Reset();psCode.Reset();errors.Reset();
         if(compiler)FreeLibrary(compiler);
     }
     // 4c. The shapes (Kind::shape, gpufx_shapes.h): drawn from their StructuredBuffer by the shape VS / PS, additive
@@ -830,10 +1003,51 @@ RWStructuredBuffer<Element> result:register(u0);
             return drawPrims(prims,bg,sceneZ);
         };
         {
+            sock::Socket sleeve{};
+            sleeve.planted=true;sleeve.foot={0,-3,-8};
+            auto fabric=[&](float wind,float sceneZ) {
+                for(int i=0;i<120;++i)sleeve.Advance(1.f/60.f,{wind,0,0});
+                std::vector<ShapePrim> mesh;
+                sleeve.Draw(2,1,true,mesh);
+                return drawPrims(mesh,clear,sceneZ);
+            };
+            auto leftward=fabric(-9,1),rightward=fabric(9,1),behind=fabric(9,DepthFromViewZ(vp.proj,-3.f));
+            int leftPixels=0,rightPixels=0,leaks=0;
+            for(std::size_t k=0;k<leftward.size();k+=4) {
+                const auto x=(k/4)%kSize;
+                if(x<kSize/2 && leftward[k]>2*leftward[k+1] && leftward[k]>.03f)++leftPixels;
+                if(x>kSize/2 && rightward[k]>2*rightward[k+1] && rightward[k]>.03f)++rightPixels;
+                if(behind[k]>.001f)++leaks;
+            }
+            std::printf("windsock orange left %d right %d occluded leaks %d\n",leftPixels,rightPixels,leaks);
+            CHECK(leftPixels>8 && rightPixels>8 && leaks==0);
+        }
+        {
             const float pos[]={0,-1,-4};
             auto tile=Blank(ShapeType::liquid,pos,0,1);
             tile.u[0]=tile.v[2]=2;tile.p[0]=1;tile.p[2]=1;
             auto wet=drawPrims({tile},clear,1.0f);
+            auto draining=tile;draining.fade=.5f;
+            auto drained=drawPrims({draining},clear,1.f);
+            int half=0;
+            for(std::size_t j=0;j<wet.size();j+=4)
+                if(wet[j]>.01f && std::fabs(wet[j]*.5f-drained[j])<.001f)++half;
+            std::printf("water receding at half opacity %d pixels\n",half);
+            CHECK(half>50);
+            auto calm=tile;calm.p[2]=0;
+            auto stillWater=drawPrims({calm},clear,1.f);
+            calm.p[1]=1.2f;
+            auto standing=drawPrims({calm},clear,1.f);
+            calm.p[3]=.7f;calm.soft=-1.f;
+            auto drifting=drawPrims({calm},clear,1.f);
+            CHECK(standing!=stillWater && drifting!=standing);
+            const float redWall[4]{1,0,0,.25f};
+            auto skyOnly=drawPrims({tile},redWall,1.f);
+            auto mirror=drawPrims({tile},redWall,DepthFromViewZ(vp.proj,-8.f));
+            int hits=0;
+            for(std::size_t j=0;j<mirror.size();j+=4)if(mirror[j]>skyOnly[j]+.005f)++hits;
+            std::printf("puddle reflection hits %d\n",hits);
+            CHECK(hits>50);
             tile.p[1]=0.65f;
             auto later=drawPrims({tile},clear,1.0f);
             tile.color[0]=0;tile.color[1]=-4;tile.color[2]=0.25f;tile.color[3]=1;

@@ -128,11 +128,11 @@ void Log(const char* format,...) noexcept {
 }
 void SetObjectTeam(unsigned char* object,std::int32_t team) noexcept { Put<std::int32_t>(object,kTeam,team); }
 // The map ray (heli.cpp CastRay): metres along a->b to the nearest of the ground and the boxes, -1 with none.
-float MapRay(const float* a,const float* b,float* hit) noexcept {
+static float SceneRay(const float* a,const float* b,float* hit,bool moving) noexcept {
     const float d[3]={b[0]-a[0],b[1]-a[1],b[2]-a[2]};
     float best=2.0f;
     if(a[1]>0.0f && b[1]<=0.0f)best=a[1]/(a[1]-b[1]);
-    for(const auto& bx:platformBoxes) {
+    if(moving)for(const auto& bx:platformBoxes) {
         const float t=RayBox(a,d,bx);
         if(t>=0.f && t<best)best=t;
     }
@@ -144,6 +144,10 @@ float MapRay(const float* a,const float* b,float* hit) noexcept {
     for(int i=0;i<3;++i)hit[i]=a[i]+d[i]*best;
     return best*std::sqrt(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]);
 }
+float MapRay(const float* a,const float* b,float* hit) noexcept {return SceneRay(a,b,hit,true);}
+// Jet target-height and line-of-sight queries ignore moving hulls on
+// the map layer. Terrain and static buildings still occlude the ray.
+float MapFixedRay(const float* a,const float* b,float* hit) noexcept {return SceneRay(a,b,hit,false);}
 float AircraftObstacleRay(const float* a,const float* b,const void*,const void*,float* hit) noexcept {
     const float d[3]={b[0]-a[0],b[1]-a[1],b[2]-a[2]};
     float best=2.0f;
@@ -850,6 +854,13 @@ int SelfTest(const char* outDir) {
         // The usual low map check passes under this hull. Only a moving map body at flight height can see it.
         const Box fortress{{-90.f,90.f,160.f},{90.f,160.f,260.f}};
         platformBoxes.push_back(fortress);
+        const float beyond[3]={0.f,100.f,500.f};
+        float contact[3]{};
+        boxes.push_back({{-20.f,0.f,360.f},{20.f,140.f,370.f}});
+        const bool fixed=std::fabs(MapRay(here,beyond,contact)-160.f)<.01f &&
+                         std::fabs(MapFixedRay(here,beyond,contact)-360.f)<.01f;
+        boxes.pop_back();
+        if(!fixed){std::printf("FAIL: map ray must see the hull, fixed ray the building beyond it\n");++bad;}
         aircraft.m.sweep=0;
         Wing(aircraft,kind,mem.data(),here,100.f,heading,want,180.f,kDt,3000);
         const bool platform=aircraft.m.obstHull && aircraft.m.obstUntil>3000 && aircraft.m.obstTop==160.f;

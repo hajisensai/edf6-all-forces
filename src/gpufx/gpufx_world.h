@@ -4,7 +4,7 @@
 // (GpuFxCloudCover answers from it, the same on every machine), and the streaming of the cells around the eye into a
 // gpufx_gpusim.h SlotPool (the GPU simulation then pushes them about: a jet leaves a hole, the home spring and the
 // stir's recovery fill it back). The ground comes from a callback (gpufx.cpp: heli.h MapGroundRay; the test: a
-// function), so tests/gpufx_world_test.cpp runs it offline. Visual only: each machine streams its own (no network).
+// function), so tests/gpufx_world_test.cpp runs it offline. Only the weather clock travels between machines.
 //
 // Budget: the clouds kMostClouds puffs (500 m cells out to 4 km), the fog kMostFog (80 m cells out to 800 m), at most
 // kMostWorld together of the 65536 slots (gpufx.cpp keeps its effects to kEffectsBudget below the rest). Far cells
@@ -78,6 +78,35 @@ inline constexpr Preset kPresets[]={
     {"NW_SEIYU_NIGHT*",500.0f,240.0f,0.25f,1100.0f,0.20f,0.15f,25.0f,0.18f,700.0f,{0.35f,0.40f,0.55f}},
 };
 
+struct WindXZ {float x,z;};
+inline WindXZ MeanWind(const Preset& p) noexcept {
+    if(p.cloudThick<=0 && p.haze<=0)return {};
+    unsigned seed=2166136261u;
+    for(const char* c=p.map;c && *c;++c)seed=(seed^static_cast<unsigned char>(*c))*16777619u;
+    const float angle=static_cast<float>(seed%6283u)*0.001f;
+    const auto named=[&](const char* name){return p.map && std::strcmp(p.map,name)==0;};
+    const float mean=named("IG_KAIGAN*") || named("NW_RINKAI*") ? 5.5f :
+        named("IG_HEIGEN*") || named("IG_DESERT*") || named("AF_STEELTIDE*") ? 3.5f :
+        named("IG_SANGAKU*") || named("IG_TERRACEMOUNTAIN*") ? 2.2f : 1.5f;
+    return {mean*std::cos(angle),mean*std::sin(angle)};
+}
+inline WindXZ Breeze(const Preset& p,double seconds) noexcept {
+    const WindXZ v=MeanWind(p);
+    const float speed=float(1.+.27*std::sin(seconds*.71)+.11*std::sin(seconds*1.31));
+    const float turn=float(.21*std::sin(seconds*.19));
+    return {v.x*speed-v.z*turn,v.z*speed+v.x*turn};
+}
+// Integral of the low-frequency wind over mission time. Higher layers
+// run faster and have a smaller gust component. No accumulated local
+// frame errors, even for a late join or a reset of the GPU simulation.
+inline Advection Drift(const Preset& p,double seconds) noexcept {
+    if(!(seconds>0 && seconds<=604800) || !(p.cloudThick>0))return {};
+    const auto v=MeanWind(p);
+    const double fast=1.6+.0015*p.cloudBase;
+    const double along=fast*seconds+.12*(1.-std::cos(seconds*.71))/.71+.04*(1.-std::cos(seconds*1.31))/1.31;
+    const double across=.16*(1.-std::cos(seconds*.19))/.19;
+    return {float(v.x*along-v.z*across),float(v.z*along+v.x*across)};
+}
 // The preset of `name` (upper case, no extension; empty: generic).
 inline const Preset& PresetFor(const char* name) noexcept {
     if(!name || !*name)return kGeneric;
@@ -125,12 +154,39 @@ inline float CloudAmount(const Preset& p,float cover,float x,float z) noexcept {
 }
 // Whether `pos` is inside a cloud bank: within the layer, under the bank's dome (its top rises with the amount, its
 // bottom flat). GpuFxCloudCover's answer (the field, not the drawn puffs: the same everywhere, no GPU read back).
-inline bool CloudCover(const Preset& p,const Scales& s,const float pos[3]) noexcept {
-    const float a=CloudAmount(p,p.cloudCover*s.cloud,pos[0],pos[2]);
+struct SkyFrame {
+    float shift[3]{}; // sum of room-origin moves this mission
+    Advection travel{};
+    float billow=0;
+    void MoveOrigin(const float* delta) noexcept {for(int i=0;i<3;++i)shift[i]+=delta[i];}
+};
+inline bool CloudCover(const Preset& p,const Scales& s,const float pos[3],const SkyFrame& frame={}) noexcept {
+    if(!pos || !std::isfinite(pos[0]+pos[1]+pos[2]))return false;
+    const float x=pos[0]-frame.shift[0]-frame.travel.x,z=pos[2]-frame.shift[2]-frame.travel.z;
+    if(!(std::fabs(x)<1.e9f && std::fabs(z)<1.e9f))return false;
+    const float a=CloudAmount(p,p.cloudCover*s.cloud,x,z);
     if(!(a>0.35f))return false;
     const float top=p.cloudBase+p.cloudThick*(0.35f+0.65f*a);
-    return pos[1]>=p.cloudBase && pos[1]<=top;
+    const float y=pos[1]-frame.shift[1];
+    return y>=p.cloudBase && y<=top;
 }
+enum class Query { visual,support };
+struct CloudQuery {
+    const Preset* preset=nullptr;
+    SkyFrame motion{};
+    float visibleScale=0.f;
+    bool Cover(const float* pos,Query mode) const noexcept {
+        if(!preset)return false;
+        // Support planning and NPC flight lifetimes share the mission
+        // preset, even if the deciding machine disabled local clouds.
+        // Keep the local-origin transform, but omit visual advection.
+        Scales s{};
+        auto local=motion;
+        if(mode==Query::visual)s.cloud=visibleScale;
+        else local.travel={};
+        return CloudCover(*preset,s,pos,local);
+    }
+};
 
 // ---- the cells ----
 enum class Layer { cloud=0,fog=1 };
@@ -255,9 +311,22 @@ public:
     int Fog() const noexcept { return fog_live_; }
 
     template<class Ground>
-    void Tick(Pool& slots,const Descs& d,const Preset& p,const Scales& s,const float eye[3],Ground&& ground) noexcept {
-        if(s.cloud>0.f || clouds_live_)Stream(slots,d.cloud,Layer::cloud,kCloudSpec,clouds_,clouds_live_,kMostClouds,p,s,eye,ground);
-        if(p.fogDepth>0.f || fog_live_)Stream(slots,d.fog,Layer::fog,kFogSpec,fog_,fog_live_,kMostFog,p,s,eye,ground);
+    void Tick(Pool& slots,const Descs& d,const Preset& p,const Scales& s,const float eye[3],Ground&& ground,
+              const SkyFrame& frame={}) noexcept {
+        // Density can change while the camera and all cell indices stay
+        // still. Replace just that layer, retaining its ordinary fade.
+        if(s.cloud!=cloudScale_) {
+            for(Entry& e:clouds_)Drop(slots,e,kFadeOut);
+            clouds_live_=0;cloudScale_=s.cloud;
+        }
+        if(s.fog!=fogScale_) {
+            for(Entry& e:fog_)Drop(slots,e,kFadeOut);
+            fog_live_=0;fogScale_=s.fog;
+        }
+        const float cloudEye[3]{eye[0]-frame.shift[0]-frame.travel.x,eye[1]-frame.shift[1],eye[2]-frame.shift[2]-frame.travel.z};
+        if(s.cloud>0.f || clouds_live_)Stream(slots,d.cloud,Layer::cloud,kCloudSpec,clouds_,clouds_live_,kMostClouds,p,s,cloudEye,ground,frame.shift);
+        const float fogEye[3]{eye[0]-frame.shift[0],eye[1]-frame.shift[1],eye[2]-frame.shift[2]};
+        if(p.fogDepth>0.f || fog_live_)Stream(slots,d.fog,Layer::fog,kFogSpec,fog_,fog_live_,kMostFog,p,s,fogEye,ground,frame.shift);
     }
 
 private:
@@ -280,7 +349,7 @@ private:
 
     template<class Ground,int N>
     void Stream(Pool& slots,int desc,Layer layer,const LayerSpec& spec,Entry (&table)[N],int& live,int most,const Preset& p,
-                const Scales& s,const float eye[3],Ground& ground) noexcept {
+                const Scales& s,const float eye[3],Ground& ground,const float* shift) noexcept {
         const float keep=spec.reach*1.1f,keep2=keep*keep,reach2=spec.reach*spec.reach;
         // out of reach: gone
         for(Entry& e:table) {
@@ -322,14 +391,17 @@ private:
             int n=0;
             if(layer==Layer::cloud)n=CloudPuffs(p,s,q.i,q.j,q.band,puffs);
             else {
-                const float cx=(static_cast<float>(q.i)+0.5f)*spec.cell,cz=(static_cast<float>(q.j)+0.5f)*spec.cell,o=spec.cell*2.0f;
+                const float cx=(static_cast<float>(q.i)+0.5f)*spec.cell+shift[0],cz=(static_cast<float>(q.j)+0.5f)*spec.cell+shift[2],o=spec.cell*2.0f;
                 float g=0.0f,a0=0.0f,a1=0.0f,a2=0.0f,a3=0.0f;
                 if(ground(cx,cz,g) && ground(cx+o,cz,a0) && ground(cx-o,cz,a1) && ground(cx,cz+o,a2) && ground(cx,cz-o,a3))
-                    n=FogPuffs(p,q.i,q.j,q.band,g,FogAmount(p,s,g,0.25f*(a0+a1+a2+a3)),puffs);
+                    n=FogPuffs(p,q.i,q.j,q.band,g-shift[1],FogAmount(p,s,g,0.25f*(a0+a1+a2+a3)),puffs);
             }
             e.used=true;e.i=q.i;e.j=q.j;e.band=q.band;e.count=0;
             for(int k=0;k<n && live<most;++k) {
                 Rng rng(puffs[k].seed);
+                // The GPU keeps both position and home in the same moving
+                // frame. Only the local origin is baked into a spawn.
+                for(int axis=0;axis<3;++axis)puffs[k].pos[axis]+=shift[axis];
                 const float still[3]{0.0f,0.0f,0.0f};
                 const int slot=slots.Spawn(desc,puffs[k].pos,still,rng,puffs[k].size);
                 if(slot<0)break;
@@ -342,6 +414,7 @@ private:
     Entry clouds_[kCloudCells];
     Entry fog_[kFogCells];
     int clouds_live_=0,fog_live_=0;
+    float cloudScale_=0.f,fogScale_=0.f;
 };
 
 // The world descs: sizes 1 (the puff's own size passed as the spawn's scale), lives past any mission, fading in,

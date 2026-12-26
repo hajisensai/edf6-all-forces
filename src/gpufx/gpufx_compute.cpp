@@ -2,6 +2,8 @@
 // gpufx_disturb.h's formulas in their order (the CPU reference the offline tests check); their tuning constants are
 // handed in as macros written from the C++ ones, so the two cannot drift apart.
 #include "gpufx_compute.h"
+#include "gpufx_compile_defs.h"
+#include "../embedded_dxbc.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -34,11 +36,22 @@ struct Disturber {
 cbuffer SimCb : register(b0) {
     float Now; float Prev; uint Count; uint RecordCount;
     float3 Wind; uint DisturberCount;
+    float3 Origin; float FlowDt;
+    float3 Offset; uint SourceCount;
+    float4 HeatSpots[72];
+    float3 SecondOrigin;uint Domains;
+    float3 SecondOffset;float SimPad;
+    float2 SkyTravel;float2 SkyPad;
+};
+struct BarrierGrid {float3 base;uint count;uint4 bits[128];};
+cbuffer Boundaries : register(b3) {
+    BarrierGrid Grids[2];
 };
 cbuffer ViewCb : register(b1) {
     row_major float4x4 View;
     float ProjScale; uint LookNegZ; float Budget; uint N;
     uint Frames; uint Live; float ViewNow; uint ViewPad;
+    float2 ViewTravel;float2 TravelPad;
 };
 cbuffer SortCb : register(b2) { uint SortK; uint SortJ; uint SortPad0; uint SortPad1; };
 
@@ -212,6 +225,101 @@ void CsSpawn(uint3 id : SV_DispatchThreadID) {
     if (r.op == 0u) P[r.slot] = r.p;
     else { P[r.slot].kill = r.p.kill; P[r.slot].killFade = r.p.killFade; }
 }
+)hlsl"
+R"hlsl(
+// Local residual velocity (m/s) and excess temperature (K). Open boundaries.
+// Separate dispatches are the global barriers between advection and projection.
+RWStructuredBuffer<float4> Air : register(u1);
+RWStructuredBuffer<float4> Transport : register(u2);
+RWStructuredBuffer<float2> PressureIn : register(u3);
+RWStructuredBuffer<float2> PressureOut : register(u4);
+static const int3 Dims=int3(32,16,32);
+static const int3 X=int3(1,0,0),Y=int3(0,1,0),Z=int3(0,0,1);
+static uint Domain=0;
+int3 LocalCell(uint3 id) {
+    Domain=id.z/32u;
+    return int3(id.x,id.y,id.z%32u);
+}
+float3 BaseOfFlow() {return Domain==0 ? Origin : SecondOrigin;}
+uint Cell(int3 q) {return uint(q.x+32*(q.y+16*q.z))+16384u*Domain;}
+bool Inside(int3 q) {return all(q>=0) && all(q<Dims);}
+bool Solid(int3 q) {
+    if(!Inside(q) || Grids[Domain].count==0u)return false;
+    uint row=uint(q.y+q.z*16);
+    uint word=Grids[Domain].bits[row/4u][row%4u];
+    return (word & (1u<<uint(q.x)))!=0u;
+}
+float3 OpenFaces(int3 q) {
+    return float3(Solid(q+X) ? 0:1,Solid(q+Y) ? 0:1,Solid(q+Z) ? 0:1);
+}
+float4 FetchAir(int3 q) {if(!Inside(q))return 0;return Air[Cell(q)];}
+float4 SampleAir(float3 p) {
+    int3 q=int3(floor(p));float3 f=frac(p);
+    return lerp(lerp(lerp(FetchAir(q),FetchAir(q+X),f.x),lerp(FetchAir(q+Y),FetchAir(q+Y+X),f.x),f.y),
+                lerp(lerp(FetchAir(q+Z),FetchAir(q+Z+X),f.x),lerp(FetchAir(q+Z+Y),FetchAir(q+X+Y+Z),f.x),f.y),f.z);
+}
+[numthreads(8,4,4)]
+void CsAdvect(uint3 id:SV_DispatchThreadID) {
+    int3 q=LocalCell(id);
+    if(Solid(q)){Transport[Cell(q)]=0;return;}
+    float3 old=float3(q)+(Domain==0 ? Offset : SecondOffset);
+    float3 v=SampleAir(old).xyz+Wind;
+    float3 back=v*FlowDt;
+    // Never backtrace a hot plume through a thin boundary. Clamp each
+    // axis to the last open face before interpolation.
+    if(Grids[Domain].count!=0u) {
+        int3 side=int3(sign(-back));
+        if(Solid(q+X*side.x))back.x=0;
+        if(Solid(q+Y*side.y))back.y=0;
+        if(Solid(q+Z*side.z))back.z=0;
+        if(Solid(q-int3(round(back*.5))) || Solid(q-int3(round(back))))back=0;
+    }
+    float4 a=SampleAir(old-back)*exp(-FlowDt*float4(.6,.6,.6,1.1));
+    [loop] for(uint i=0;i<SourceCount;i++) {
+        float4 s=HeatSpots[3*i];
+        float3 d=(float3(q)+BaseOfFlow()-s.xyz)/max(1.5,s.w);
+        float gain=saturate(1-dot(d,d))*HeatSpots[3*i+1].x*FlowDt;
+        a.w+=gain*100;
+        a.xyz+=gain*HeatSpots[3*i+2].xyz;
+    }
+    a.w=min(60,a.w);
+    a.xyz=clamp(a.xyz,-12.0,12.0);
+    a.y+=FlowDt*9.81*a.w/293.0;
+    a.xyz+=Wind;
+    if(Grids[Domain].count!=0u)a.xyz*=OpenFaces(q);
+    Transport[Cell(q)]=a;
+}
+float3 Velocity(int3 q){if(!Inside(q))return Wind;return Transport[Cell(q)].xyz;}
+float Pressure(int3 q){if(!Inside(q))return 0;return PressureIn[Cell(q)].x;}
+[numthreads(8,4,4)]
+void CsDiverge(uint3 id:SV_DispatchThreadID) {
+    int3 q=LocalCell(id);
+    if(Solid(q)){PressureIn[Cell(q)]=0;return;}
+    float3 v=Velocity(q);
+    float div=v.x-Velocity(q-X).x+v.y-Velocity(q-Y).y+v.z-Velocity(q-Z).z;
+    PressureIn[Cell(q)]=float2(0,div);
+}
+[numthreads(8,4,4)]
+void CsJacobi(uint3 id:SV_DispatchThreadID) {
+    int3 q=LocalCell(id);
+    if(Solid(q)){PressureOut[Cell(q)]=0;return;}
+    float div=PressureIn[Cell(q)].y;
+    float sum=Pressure(q+X)+Pressure(q-X)+Pressure(q+Y)+Pressure(q-Y)+Pressure(q+Z)+Pressure(q-Z);
+    float degree=6;
+    if(Grids[Domain].count!=0u)
+        degree-=float(Solid(q+X))+float(Solid(q-X))+float(Solid(q+Y))+float(Solid(q-Y))+float(Solid(q+Z))+float(Solid(q-Z));
+    PressureOut[Cell(q)]=float2((sum-div)/max(1.0,degree),div);
+}
+[numthreads(8,4,4)]
+void CsProject(uint3 id:SV_DispatchThreadID) {
+    int3 q=LocalCell(id);
+    if(Solid(q)){Air[Cell(q)]=0;return;}
+    float4 a=Transport[Cell(q)];
+    a.xyz-=float3(Pressure(q+X),Pressure(q+Y),Pressure(q+Z))-Pressure(q);
+    if(Grids[Domain].count!=0u)a.xyz*=OpenFaces(q);
+    a.xyz-=Wind; // store the residual only, as for open air
+    Air[Cell(q)]=a;
+}
 [numthreads(SIMGROUP, 1, 1)]
 void CsSimulate(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
     if (gi < DisturberCount) Shared[gi] = Disturbers[gi];
@@ -223,26 +331,68 @@ void CsSimulate(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
     if (!(dt > 0.0)) return;
     GpuDesc d = Descs[p.desc];
     float3 u = 0.0;
-    if (d.stir > 0.0 && DisturberCount > 0u) u = Induced(p.pos, PuffSize(p, d, Now), p.born, Now) * d.stir;
+    // A cloud's home and position are both co-moving. Wakes, unlike
+    // the spring, are sampled at the actual point in the scene.
+    float3 worldPos=p.pos;
+    if(d.emissive<0)worldPos.xz+=SkyTravel;
+    if (d.stir > 0.0 && DisturberCount > 0u) u = Induced(worldPos, PuffSize(p, d, Now), p.born, Now) * d.stir;
+    float3 relative=worldPos-Origin;
+    if(Domains>1u) {
+        float3 second=worldPos-SecondOrigin;
+        float3 centre=float3(16,6,16);
+        if(dot(second-centre,second-centre)<dot(relative-centre,relative-centre)){
+            Domain=1;relative=second;
+        }
+    }
+    bool local=FlowDt>0 && d.windFollow>0 && Inside(int3(floor(relative+.5)));
     float ul = length(u);
+    if(local) {
+        float3 border=min(relative+.5,float3(Dims)-relative-.5);
+        float weight=saturate(min(border.x,min(border.y,border.z))*.5);
+        float3 field=SampleAir(relative).xyz;
+        // Shear mixes smoke. A uniform translation does not dilute it.
+        float3 shear=SampleAir(relative+float3(0,1,0)).xyz-field;
+        u+=field*weight*d.windFollow;
+        ul+=length(shear)*weight*d.windFollow;
+    }
     float keep = pow(max(0.0, 1.0 - d.drag), dt) * exp(-COUPLE * saturate(ul * 0.5) * dt);
-    float3 target = Wind * d.windFollow + u;
+    float3 target = Wind * (d.emissive<0 ? 0 : d.windFollow) + u;
     p.vel = target + (p.vel - target) * keep;
     p.vel.y += d.buoyancy * dt;
     if (d.home > 0.0) p.vel += (p.home - p.pos) * d.home * dt;
-    p.pos += p.vel * dt;
+    if(local && Grids[Domain].count!=0u && !Solid(int3(floor(relative+.5)))) {
+        // Segment sweep at half-cell spacing, slide on open axes.
+        float3 move=p.vel*dt;
+        float farthest=max(abs(move.x),max(abs(move.y),abs(move.z)));
+        int steps=clamp(int(ceil(farthest*2)),1,64);
+        float3 at=relative;
+        [loop] for(int k=0;k<steps;k++) {
+            float3 delta=move/float(steps);
+            if(Solid(int3(floor(at+delta+.5)))) {
+                [unroll] for(int axis=0;axis<3;axis++) {
+                    float3 next=at;next[axis]+=delta[axis];
+                    if(Solid(int3(floor(next+.5)))){p.vel[axis]=0;move[axis]=0;}
+                    else at=next;
+                }
+            } else at+=delta;
+        }
+        p.pos+=at-relative;
+    } else p.pos+=p.vel*dt;
     p.rot += p.spin * dt;
     float g = ul / STIRSPEED;
     p.stir = min(STIRMOST, p.stir + g * g * dt) * exp(-d.recover * dt);
     P[id.x] = p;
 }
 
+)hlsl"
+R"hlsl(
 // ---- the view ----
 Instance BuildInstance(GpuParticle p, GpuDesc d, float now) {
     Instance o;
     float age = now - p.born;
     float t = age / p.life;
     o.pos = p.pos;
+    if(d.emissive<0)o.pos.xz+=ViewTravel;
     float spread = 1.0 + p.stir;
     o.size = p.size0 * CurveAt(d.sizeT, d.sizeV, d.sizeN, t) * spread;
     float m = saturate(CurveAt(d.mixT, d.mixV, d.mixN, t));
@@ -396,28 +546,26 @@ void CsGather(uint3 id : SV_DispatchThreadID) {
 }
 )hlsl";
 
-struct SimConstants { float now,prev;std::uint32_t count,records;float wind[3];std::uint32_t disturbers; };
+struct SimConstants { float now,prev;std::uint32_t count,records;float wind[3];std::uint32_t disturbers;
+    float origin[3],flowDt,offset[3];std::uint32_t sources;
+    heatfield::Spot spots[24];
+    float second[3];unsigned domains;
+    float shift2[3],pad;
+    Advection travel;float travelPad[2];
+};
 struct ViewConstants {
     float view[16];
     float projScale;std::uint32_t lookNegZ;float budget;std::uint32_t n;
     std::uint32_t frames,live;float now;std::uint32_t pad;
+    Advection travel;float travelPad[2];
 };
 struct SortConstants { std::uint32_t k,j,pad[2]; };
-static_assert(sizeof(SimConstants)==32 && sizeof(ViewConstants)==96 && sizeof(SortConstants)==16,"constant buffer sizes");
+static_assert(sizeof(SimConstants)==1264 && sizeof(ViewConstants)==112 && sizeof(SortConstants)==16,"constant buffer sizes");
 constexpr int kRecordChunk=8192;
 // CsSimulate's group: each thread loads at most one disturber into groupshared Shared[MOSTDISTURBERS] (both handed to
 // the HLSL as macros from here), so every disturber must have its thread, and Shared must fit cs_5_0's 32 KB.
-constexpr int kSimGroup=256;
 static_assert(kMostDisturbers<=kSimGroup,"CsSimulate loads one disturber a thread");
 static_assert(kMostDisturbers*sizeof(Disturber)<=32768,"groupshared Shared[] within cs_5_0's 32 KB");
-
-std::string Literal(float v) {
-    char b[48];
-    std::snprintf(b,sizeof b,"%.9g",static_cast<double>(v));
-    std::string s(b);
-    if(s.find_first_of(".eE")==std::string::npos)s+=".0";
-    return s;
-}
 
 template<class T> bool Upload(ID3D11DeviceContext* c,ID3D11Buffer* b,const T& v) noexcept {
     D3D11_MAPPED_SUBRESOURCE m{};
@@ -454,34 +602,38 @@ void ComputeSim::Reset() noexcept {
 
 bool ComputeSim::Make(ID3D11Device* device,CompileFn compile) noexcept {
     try {
+#ifdef EDF6_EMBED_DXBC
+        (void)compile;
+        if(!device){failure_="no device";return false;}
+#else
         if(!device || !compile){failure_="no device or compiler";return false;}
+#endif
         if(device->GetFeatureLevel()<D3D_FEATURE_LEVEL_11_0){failure_="feature level below 11_0 (no cs_5_0)";return false;}
         device_=device;
-        // The tuning from the C++ headers.
-        const std::pair<const char*,float> tune[]={{"NEAR0",disturb::kNearFall0},{"NEAR1",disturb::kNearFall1},
-            {"WAKELEN",disturb::kWakeLength},{"WAKESHARE",disturb::kWakeShare},{"VFROM",disturb::kVortexFrom},
-            {"VFULL",disturb::kVortexFull},{"VMOST",disturb::kVortexMost},{"SHELL",disturb::kBlastShell},
-            {"MOSTAIR",disturb::kMostAir},{"STIRMOST",kStirMost},{"STIRSPEED",kStirSpeed},{"COUPLE",kCouple}};
-        std::vector<std::string> values;
-        for(const auto& t:tune)values.push_back(Literal(t.second));
-        const std::string simGroup=std::to_string(kSimGroup),mostDisturbers=std::to_string(kMostDisturbers);
-        std::vector<D3D_SHADER_MACRO> macros;
-        for(std::size_t i=0;i<values.size();++i)macros.push_back(D3D_SHADER_MACRO{tune[i].first,values[i].c_str()});
-        macros.push_back(D3D_SHADER_MACRO{"SIMGROUP",simGroup.c_str()});
-        macros.push_back(D3D_SHADER_MACRO{"MOSTDISTURBERS",mostDisturbers.c_str()});
-        macros.push_back(D3D_SHADER_MACRO{nullptr,nullptr});
+#ifndef EDF6_EMBED_DXBC
+        const ComputeDefines defines;
+#endif
         struct Entry { const char* name;ComPtr<ID3D11ComputeShader>* cs; };
-        const Entry entries[]={{"CsClear",&clear_},{"CsShift",&shift_},{"CsSpawn",&spawn_},{"CsSimulate",&simulate_},{"CsCull",&cull_},{"CsCap",&cap_},
+        const Entry entries[]={{"CsAdvect",&advect_},{"CsDiverge",&diverge_},{"CsJacobi",&jacobi_},{"CsProject",&project_},
+            {"CsClear",&clear_},{"CsShift",&shift_},{"CsSpawn",&spawn_},{"CsSimulate",&simulate_},{"CsCull",&cull_},{"CsCap",&cap_},
             {"CsSortLocal",&sortLocal_},{"CsSortGlobal",&sortGlobal_},{"CsSortMerge",&sortMerge_},{"CsGather",&gather_}};
         for(const Entry& e:entries) {
-            ComPtr<ID3DBlob> code,errors;
-            if(FAILED(compile(kCompute,sizeof(kCompute)-1,"gpufx_compute",macros.data(),nullptr,e.name,"cs_5_0",
-                              D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_WARNINGS_ARE_ERRORS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors))) {
+            dxbc::Code code;
+#ifdef EDF6_EMBED_DXBC
+            if(!dxbc::Get("gpufx_compute",e.name,"cs_5_0",code)) {
+                failure_="missing embedded compute shader";
+                return false;
+            }
+#else
+            ComPtr<ID3DBlob> errors;
+            if(FAILED(compile(kCompute,sizeof(kCompute)-1,"gpufx_compute",defines.macros.data(),nullptr,e.name,"cs_5_0",
+                              dxbc::kFlags,0,&code,&errors))) {
                 if(errors)std::fprintf(stderr,"gpufx_compute %s: %.*s\n",e.name,static_cast<int>(errors->GetBufferSize()),
                                        static_cast<const char*>(errors->GetBufferPointer()));
                 failure_="a compute shader did not compile";
                 return false;
             }
+#endif
             if(FAILED(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,e.cs->GetAddressOf()))) {
                 failure_="a compute shader was refused";
                 return false;
@@ -523,8 +675,16 @@ bool ComputeSim::Make(ID3D11Device* device,CompileFn compile) noexcept {
             structured(sizeof(GpuDesc),kDescs,srv,descs_) && srvOf(descs_.Get(),kDescs,descsSrv_) &&
             structured(sizeof(Disturber),kMostDisturbers,srv,disturbers_,D3D11_USAGE_DYNAMIC) &&
             srvOf(disturbers_.Get(),kMostDisturbers,disturbersSrv_);
+        for(int i=0;i<4;++i) {
+            constexpr UINT cells=2*32*16*32;
+            if(!structured(i<2 ? 16u : 8u,cells,uav,flowBuffers_[i]) || !uavOf(flowBuffers_[i].Get(),cells,flow_[i])) {
+                failure_="local air buffer";return false;
+            }
+        }
         if(!ok){failure_="a compute buffer was refused";return false;}
         D3D11_BUFFER_DESC cb{};cb.Usage=D3D11_USAGE_DYNAMIC;cb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;cb.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+        cb.ByteWidth=sizeof(boundary::Mask)*2;
+        if(FAILED(device->CreateBuffer(&cb,nullptr,&walls_))){failure_="boundary buffer";return false;}
         cb.ByteWidth=sizeof(SimConstants);
         if(FAILED(device->CreateBuffer(&cb,nullptr,&simCb_))){failure_="a constant buffer was refused";return false;}
         cb.ByteWidth=sizeof(ViewConstants);
@@ -540,9 +700,48 @@ void ComputeSim::Unbind(ID3D11DeviceContext* c) noexcept {
     c->CSSetUnorderedAccessViews(0,8,none,nullptr);
     ID3D11ShaderResourceView* noSrv[3]{};
     c->CSSetShaderResources(0,3,noSrv);
-    ID3D11Buffer* noCb[3]{};
-    c->CSSetConstantBuffers(0,3,noCb);
+    ID3D11Buffer* noCb[4]{};
+    c->CSSetConstantBuffers(0,4,noCb);
     c->CSSetShader(nullptr,nullptr,0);
+}
+
+// Pull only the 16-byte cell by each local ear, not the field. Poll
+// old copies with DO_NOT_WAIT. A missed copy leaves the acoustic model on
+// its last valid sample and never inserts a CPU/GPU synchronization.
+void ComputeSim::ReadWind(ID3D11DeviceContext* c,bool stepped) noexcept {
+    Readback* freeSlot=nullptr;
+    for(auto& r:ears_) {
+        if(r.reading.count) {
+            D3D11_MAPPED_SUBRESOURCE m{};
+            const auto hr=c->Map(r.staging.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m);
+            if(hr==DXGI_ERROR_WAS_STILL_DRAWING)continue;
+            if(SUCCEEDED(hr)) {
+                if(r.reading.when>lastAir_.when) {
+                    for(unsigned i=0;i<r.reading.count;++i)
+                        std::memcpy(r.reading.rows[i].sample,static_cast<unsigned char*>(m.pData)+i*16,16);
+                    lastAir_=r.reading;
+                }
+                c->Unmap(r.staging.Get(),0);
+            }
+            r.reading={};
+        }
+        if(!freeSlot)freeSlot=&r;
+    }
+    if(!stepped || !freeSlot || !domains_)return;
+    auto& r=*freeSlot;
+    if(!r.staging) {
+        D3D11_BUFFER_DESC d{};
+        d.ByteWidth=32;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        if(FAILED(device_->CreateBuffer(&d,nullptr,&r.staging)))return;
+    }
+    r.reading.when=flowAt_;r.reading.count=domains_;
+    constexpr unsigned local[3]{16,7,16};
+    for(unsigned i=0;i<domains_;++i) {
+        for(int j=0;j<3;++j)r.reading.rows[i].cell[j]=flowOrigin_[i][j]+float(local[j]);
+        const UINT at=16u*(i*16384+local[0]+32*(local[1]+16*local[2]));
+        const D3D11_BOX region{at,0,0,at+16,1,1};
+        c->CopySubresourceRegion(r.staging.Get(),0,i*16,0,0,flowBuffers_[0].Get(),0,&region);
+    }
 }
 
 bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
@@ -554,8 +753,10 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
     }
     // A new device's slots hold nothing the pool wrote (the particles it still counts are lost: never drawn, their
     // slots rewritten when reused).
+    bool steppedAir=false;
     const bool clear=f.clear || fresh_;
     SimConstants k{};
+    k.travel=f.sky;
     k.now=f.now;k.prev=clear ? 0.0f : now_;k.count=static_cast<std::uint32_t>(kGpuParticles);
     std::memcpy(k.wind,f.wind,sizeof(k.wind));
     k.disturbers=static_cast<std::uint32_t>(std::clamp(f.disturberCount,0,kMostDisturbers));
@@ -571,6 +772,9 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
         if(!Upload(c,simCb_.Get(),k))return fail();
         c->CSSetShader(clear_.Get(),nullptr,0);
         c->Dispatch(Groups(kGpuParticles,256),1,1);
+        flowLive_=false;flowUntil_=0;flowAt_=0;domains_=0;
+        for(auto& r:ears_){r.reading={};r.staging.Reset();}
+        lastAir_={};
         fresh_=false;now_=0.0f;highWater_=0;
         std::memcpy(moved_,f.moved,sizeof(moved_));
     } else if(std::memcmp(moved_,f.moved,sizeof(moved_))!=0) {
@@ -579,6 +783,9 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
         SimConstants s=k;
         for(int i=0;i<3;++i)s.wind[i]=f.moved[i]-moved_[i];
         if(!Upload(c,simCb_.Get(),s))return fail();
+        for(auto& r:ears_)r.reading.MoveOrigin(s.wind);
+        lastAir_.MoveOrigin(s.wind);
+        for(auto& origin:flowOrigin_)for(int i=0;i<3;++i)origin[i]+=s.wind[i];
         c->CSSetShader(shift_.Get(),nullptr,0);
         c->Dispatch(Groups(kGpuParticles,256),1,1);
         std::memcpy(moved_,f.moved,sizeof(moved_));
@@ -598,6 +805,46 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
         c->Dispatch(Groups(n,256),1,1);
     }
     highWater_=std::clamp(f.highWater,0,kGpuParticles);
+    const unsigned fields=std::clamp(f.fields,1u,2u);
+    if(f.sources.count || (f.fields && (f.walls[0].count || (fields==2 && f.walls[1].count))))
+        flowUntil_=f.now+4.f;
+    if(f.now>=flowUntil_)flowLive_=false;
+    if(f.now<flowUntil_ && f.now>now_) {
+        ID3D11UnorderedAccessView* air[4]={flow_[0].Get(),flow_[1].Get(),flow_[2].Get(),flow_[3].Get()};
+        c->CSSetUnorderedAccessViews(1,4,air,nullptr);
+        ID3D11Buffer* walls=walls_.Get();
+        c->CSSetConstantBuffers(3,1,&walls);
+        if(!flowLive_ || f.now-flowAt_>=.04999f || fields!=domains_) {
+            const float step=flowLive_ ? (std::min)(.1f,f.now-flowAt_) : .05f;
+            k.flowDt=step;
+            k.sources=(std::min)(24u,f.sources.count);
+            std::memcpy(k.spots,f.sources.spots,k.sources*sizeof(heatfield::Spot));
+            if(!Upload(c,walls_.Get(),f.walls))return fail();
+            for(unsigned eye=0;eye<fields;++eye)for(int i=0;i<3;++i) {
+                auto& origin=eye ? k.second[i] : k.origin[i];
+                origin=f.fields ? f.walls[eye].base[i] : std::floor(f.eye[i])-(i==1 ? 6.f : 16.f);
+                (eye ? k.shift2[i] : k.offset[i])=flowLive_ && eye<domains_ ? origin-flowOrigin_[eye][i] : 100.f;
+            }
+            k.domains=fields;
+            if(!Upload(c,simCb_.Get(),k))return fail();
+            auto run=[&](ID3D11ComputeShader* cs){c->CSSetShader(cs,nullptr,0);c->Dispatch(4,4,8*fields);};
+            run(advect_.Get());run(diverge_.Get());
+            for(int i=0;i<10;++i) {
+                run(jacobi_.Get());
+                std::swap(air[2],air[3]);
+                c->CSSetUnorderedAccessViews(3,2,air+2,nullptr);
+            }
+            run(project_.Get());
+            steppedAir=true;flowLive_=true;flowAt_=f.now;
+            domains_=fields;
+            std::memcpy(flowOrigin_[0],k.origin,sizeof(k.origin));
+            std::memcpy(flowOrigin_[1],k.second,sizeof(k.second));
+        }
+        k.domains=domains_;
+        std::memcpy(k.origin,flowOrigin_[0],sizeof(k.origin));
+        std::memcpy(k.second,flowOrigin_[1],sizeof(k.second));
+        k.flowDt=.05f;
+    }
     if(f.now>now_ && highWater_>0) {
         if(k.disturbers>0) {
             D3D11_MAPPED_SUBRESOURCE m{};
@@ -614,7 +861,9 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
         c->Dispatch(Groups(highWater_,kSimGroup),1,1);
     }
     now_=(std::max)(now_,f.now);
+    sky_=f.sky;
     Unbind(c);
+    ReadWind(c,steppedAir);
     return true;
 }
 
@@ -624,6 +873,7 @@ bool ComputeSim::Prepare(ID3D11DeviceContext* c,const float view[16],const float
     while(n<highWater_)n<<=1;
     sortN_=n;
     ViewConstants v{};
+    v.travel=sky_;
     std::memcpy(v.view,view,sizeof(v.view));
     v.projScale=std::fabs(proj[0]*proj[5]);v.lookNegZ=lookNegZ ? 1u : 0u;v.budget=budget;v.n=static_cast<std::uint32_t>(n);
     v.frames=static_cast<std::uint32_t>(kFlipFrames);v.live=static_cast<std::uint32_t>(highWater_);v.now=now_;

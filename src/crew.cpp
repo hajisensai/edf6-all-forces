@@ -29,6 +29,7 @@
 #include "scene.h"
 #include "boarding.h"
 #include "plugin_body.h"
+#include "aircraft_class.h"
 #include "carrierlaser.h"
 #include "dreadnought.h"
 #include "ground.h"
@@ -194,9 +195,23 @@ const VehicleClass kClasses[]={
     {0x17DB590,0x61BFD0,"507_Rescuetank",0x61D310},
 };
 constexpr int kClassCount=static_cast<int>(sizeof(kClasses)/sizeof(kClasses[0]));
+// Only native vtables are patched above. The wing has its own dispatch
+// index and calls the game's seat and weapon routines directly.
+constexpr int kFixedWingClass=kClassCount;
+constexpr unsigned kWingInput=0x61B8F0;
+const char* ClassLabel(int cls) noexcept {
+    if(cls==kFixedWingClass)return aircraft::kVehicleClass;
+    return cls>=0 && cls<kClassCount ? kClasses[cls].name : "vehicle";
+}
+int RuntimeClass(const void* vehicle,int native) noexcept {
+    return native>=0 && native<kClassCount && kClasses[native].vtable==kVt506 &&
+           aircraft::Dedicated(vehicle) ? kFixedWingClass : native;
+}
 // The next function in each patched input slot: the stock one, or another plugin's hook
 // (EDF6AutoTurret hooks 403/404/603) that ran its patch before ours.
-InputFn nextInput[kClassCount]{};
+// The extra entry always points straight at the native seat/weapon input.
+// InstallInputs only chains the original module's kClassCount entries.
+InputFn nextInput[kClassCount+1]{};
 // Each class's own slot 49, which our FindSeat hook calls through (null: that class not hooked).
 FindSeatFn originalFindSeat_[kClassCount]{};
 PromptFn originalPrompt=nullptr;   // null: the prompt hook is not in (the prompt features are off)
@@ -279,12 +294,13 @@ State* StateFor(const void* vehicle,ULONGLONG now) noexcept {
 }
 
 int ClassOfVtable(const void* vtable) noexcept {
+    if(aircraft::OwnTable(vtable))return kFixedWingClass;
     for(int i=0;i<kClassCount;++i)if(vtable==image+kClasses[i].vtable)return i;
     return -1;
 }
 int ClassOf(const void* object) noexcept {
     if(!Readable(object,8))return -1;
-    return ClassOfVtable(At<const unsigned char*>(object,0));
+    return RuntimeClass(object,ClassOfVtable(At<const unsigned char*>(object,0)));
 }
 
 const void* RiderObject(const unsigned char* seat) noexcept { return At<const void*>(seat,kSeatRider); }
@@ -376,6 +392,7 @@ void SetLine(State& st,unsigned char* line,LineWant want,const float* at) noexce
 aimline::Holder LineHolder(const unsigned char* seat) noexcept {
     switch(SeatRider(seat)) {
         case Rider::none: return aimline::Holder::empty;
+        case Rider::dummy: return aimline::Holder::npc;
         case Rider::player: return aimline::Holder::player;
         default: return NpcInSeat(seat) ? aimline::Holder::npc : aimline::Holder::other;
     }
@@ -398,13 +415,22 @@ void AimLines(unsigned char* vehicle) noexcept {
     };
     for(unsigned i=0;i<count && i<16;++i) {
         auto seat=SeatAt(vehicle,i);
-        const auto holder=enabled ? LineHolder(seat) : aimline::Holder::other;
-        const LineWant want=enabled ? aimline::Want(holder,holder==aimline::Holder::player && ownSight()) : LineWant::show;
         const auto holders=At<unsigned char* const*>(seat,kSeatWeapons);
         const auto n=At<std::uint64_t>(seat,kSeatWeaponCount);
-        if(want==LineWant::keep || n>16 || !Readable(holders,n*8))continue;
-        for(std::uint64_t w=0;w<n;++w)
-            if(auto line=AimLineOf(holders,w))SetLine(*st,line,want,reinterpret_cast<const float*>(vehicle+kPosition));
+        if(!n || n>16 || !Readable(holders,n*8))continue;
+        // No line means no rider, controller or HUD queries. Still inspect
+        // every holder each frame: a weapon can be swapped under this seat.
+        LineWant want=LineWant::keep;
+        for(std::uint64_t w=0;w<n;++w) {
+            auto* line=AimLineOf(holders,w);
+            if(!line)continue;
+            if(want==LineWant::keep) {
+                const auto holder=enabled ? LineHolder(seat) : aimline::Holder::other;
+                want=enabled ? aimline::Want(holder,holder==aimline::Holder::player && ownSight()) : LineWant::show;
+                if(want==LineWant::keep)break;
+            }
+            SetLine(*st,line,want,reinterpret_cast<const float*>(vehicle+kPosition));
+        }
     }
 }
 
@@ -538,7 +564,8 @@ unsigned char* GunshipSeat(unsigned char* v,void* human) noexcept {
 unsigned char* __fastcall FindSeatHook(void* vehicle,void* human) {
     EnsureInputs();   // the board button in the first mission (with no prompt hook nor mission start hooked)
     const int cls=ClassOf(vehicle);
-    const FindSeatFn originalFindSeat=cls>=0 && originalFindSeat_[cls] ? originalFindSeat_[cls] : reinterpret_cast<FindSeatFn>(image+kFindSeat);
+    const FindSeatFn originalFindSeat=cls>=0 && cls<kClassCount && originalFindSeat_[cls] ?
+        originalFindSeat_[cls] : reinterpret_cast<FindSeatFn>(image+kFindSeat);
     // The boarding gun's press (boarding.cpp): the vehicle its round hit, no other the visitor comes to first.
     if(const void* only=BoardingOnly(); only && only!=vehicle)return nullptr;
     // A Dreadnought's hangars (dreadnought_hangar.inc HangarBoard): the local player standing over a fitted one takes a
@@ -667,15 +694,21 @@ bool testBoarded=false;
 int testBoardTries=0;
 ULONGLONG testBoardSeen=0;
 bool TestBoardMatches(const unsigned char* vehicle,int cls,const char* want) noexcept {
-    // Several unrelated models (stock heli, fighters, Sazabi) share 506_Helicopter. An optional @bone filter makes
-    // a background acceptance run select the intended model instead of whichever object updates first.
+    // A pre-split SGO keeps its old test selector too. A new wing must
+    // never be mistaken for a 506 by a helicopter acceptance run.
+    cls=RuntimeClass(vehicle,cls);
+    const auto matches=[&](const char* name) noexcept {
+        return std::strstr(ClassLabel(cls),name)!=nullptr ||
+            (cls==kFixedWingClass && At<const void*>(vehicle,0)==image+kVt506 &&
+             std::strstr("506_Helicopter",name)!=nullptr);
+    };
     const char* separator=std::strchr(want,'@');
-    if(!separator)return std::strstr(kClasses[cls].name,want)!=nullptr;
+    if(!separator)return matches(want);
     char className[32]{};
     const auto length=static_cast<std::size_t>(separator-want);
     if(!length || length>=sizeof(className) || !separator[1])return false;
     std::memcpy(className,want,length);
-    if(!std::strstr(kClasses[cls].name,className))return false;
+    if(!matches(className))return false;
     const auto inst=vehicle+0xEE0;
     if(!Readable(inst,0x24))return false;
     const auto n=At<std::int32_t>(inst,0x20);
@@ -701,7 +734,7 @@ void TestBoard(unsigned char* vehicle,int cls) noexcept {
     if(BoardingUnderway() || BoardButtonBlocked(human))return;
     if(testBoardTries>=kTestBoardTries){testBoarded=true;Log("TESTBOARD: not aboard after %d requests, given up",testBoardTries);return;}
     ++testBoardTries;
-    Log("TESTBOARD v=%p %s: the player put into it (request %d)",vehicle,kClasses[cls].name,testBoardTries);
+    Log("TESTBOARD v=%p %s: the player put into it (request %d)",vehicle,ClassLabel(cls),testBoardTries);
     BoardingRequest(vehicle);
 }
 
@@ -733,13 +766,13 @@ void Crew(unsigned char* vehicle,int cls) noexcept {
         char riders[17]{};
         for(unsigned i=0;i<count && i<16;++i)riders[i]="-dPo"[static_cast<int>(SeatRider(SeatAt(vehicle,i)))];
         const float* p=reinterpret_cast<const float*>(vehicle+kPosition);
-        Log("VEH v=%p %s team=%d playerTeam=%d seats=[%s] pos=(%.0f,%.0f,%.0f) dist=%.0f",vehicle,kClasses[cls].name,
+        Log("VEH v=%p %s team=%d playerTeam=%d seats=[%s] pos=(%.0f,%.0f,%.0f) dist=%.0f",vehicle,ClassLabel(cls),
             At<std::int32_t>(vehicle,kTeam),player.team,riders,p[0],p[1],p[2],player.at ? std::sqrt(Distance2(vehicle,player.pos)) : -1.0f);
     }
     if(anyPlayer){if(SeatRider(SeatAt(vehicle,0))==Rider::player)st.playerAt=now;st.emptySince=0;return;}
     // A player jet waits for the player, and so does one of the plugin's aircraft the player holds (playerjet.cpp).
     // A sidecar passenger does not grant driver authority; an existing real driver is assigned separately.
-    if(driver || !Cfg().autoCrew || IsPlayerJet(vehicle) || PlayerJetHolds(vehicle) || SidecarHoldsPlayer(vehicle) || IsPrimerVehicle(vehicle) ||
+    if(driver || !Cfg().autoCrew || cls==kFixedWingClass || IsPlayerJet(vehicle) || PlayerJetHolds(vehicle) || SidecarHoldsPlayer(vehicle) || IsPrimerVehicle(vehicle) ||
        JetFliesItself(vehicle) || IsDreadnought(vehicle)){st.emptySince=0;return;}   // a drone of the plugin's: no one is ever seated in it; the Dreadnought waits for the player
     // Online, the host coordinates recruitment for registered vehicles. Real soldiers keep their native
     // network identities and announce boarding; each vehicle copy follows the resulting native authority.
@@ -762,7 +795,7 @@ void Crew(unsigned char* vehicle,int cls) noexcept {
     if(!SeatNpcRider(vehicle,false))return;
     st.crewedAt=now;st.emptySince=0;st.ownTeam=team;
     // HeliFrame starts piloting only after the assigned real soldier actually boards.
-    Log("CREW v=%p %s seats=%u driver=%d",vehicle,kClasses[cls].name,count,SeatRider(SeatAt(vehicle,0))==Rider::dummy);
+    Log("CREW v=%p %s seats=%u driver=%d",vehicle,ClassLabel(cls),count,SeatRider(SeatAt(vehicle,0))==Rider::dummy);
 }
 
 // A vehicle's input step that took kSlowMs or more (the stock one, the plugin's) is logged (Debug=1, once a
@@ -777,7 +810,7 @@ void SlowLog(int cls,const void* v,LONGLONG stock,LONGLONG plugin) noexcept {
     const ULONGLONG now=GetTickCount64();
     if(now-at<1000)return;
     at=now;
-    Log("SLOW v=%p %s: stock input %.1f ms, plugin %.1f ms",v,kClasses[cls].name,s,p);
+    Log("SLOW v=%p %s: stock input %.1f ms, plugin %.1f ms",v,ClassLabel(RuntimeClass(v,cls)),s,p);
 }
 
 // Once a game frame, from the first vehicle input of the frame: what is no one vehicle's (the sea rescue,
@@ -873,7 +906,7 @@ void ExitGroundTick() noexcept {
 
 void UnderVehicle(unsigned char* v) noexcept {
     const int c=ClassOf(v);
-    WatchUnder(v,c>=0 ? kClasses[c].name : "vehicle",nullptr);
+    WatchUnder(v,ClassLabel(c),nullptr);
 }
 
 // The live objects of a team as the mission scripts count them: the game's own GetTeamObjectCount (0x1B5260 ->
@@ -1008,17 +1041,42 @@ void InstallInputs() noexcept {
 }  // namespace
 int TeamObjectCount(std::int32_t team) noexcept { return TeamObjects(team); }
 
+bool CrewInstalled() noexcept { return nextInput[kFixedWingClass]!=nullptr; }
+
+#if defined(EDF6VehicleCrew_EXPORTS) || defined(EDF6_TEST_AIRCRAFT_CLASS)
+namespace aircraft {
+void __fastcall FixedWingInput(void* v,std::uintptr_t hasInput,void* a3,void* a4) noexcept {
+    if(!CrewInstalled()) {
+        reinterpret_cast<InputFn>(image+kWingInput)(v,hasInput,a3,a4);
+        return;
+    }
+    // The installed input hook also runs the cleanup passes on Enabled=0.
+    // They return the native lines, magnification and sounds to this craft.
+    if(!inputsHooked && Cfg().enabled)EnsureInputs();
+    InputHook<kFixedWingClass>(v,hasInput,a3,a4);
+}
+
+unsigned char* __fastcall FixedWingSeat(void* v,void* human) noexcept {
+    if(!CrewInstalled() || !Cfg().enabled)return reinterpret_cast<FindSeatFn>(image+kFindSeat)(v,human);
+    return FindSeatHook(v,human);
+}
+}  // namespace aircraft
+#endif
+
 // Both the local Soldier pre-update and vehicle inputs use this one scene-clock boundary. In a mission with no
 // vehicles, the local player still advances PVP, thermal cleanup, HUD publication and support; repeated actors do not.
 void FrameTick() noexcept { SharedFrameTick(); }
 
 // crew.cpp's own steps of the registry's passes (crew_frame.h).
 namespace frame {
-void CrewVehicle(unsigned char* v,int cls) noexcept { Crew(v,cls); }
+void CrewVehicle(unsigned char* v,int cls) noexcept { Crew(v,RuntimeClass(v,cls)); }
 void AimLinesVehicle(unsigned char* v) noexcept { AimLines(v); }
 void JetReapVehicle(unsigned char* v) noexcept { JetReap(v); }
 void HeliReapVehicle(unsigned char* v) noexcept { HeliReap(v); }
 void HeliVehicle(unsigned char* v) noexcept {
+    // The player controller has already run. Publish only the wing's
+    // position for separation, including remote pilots, never rotor input.
+    if(aircraft::Dedicated(v)){NoteAirTraffic(v,false);return;}
     if(!IsHelicopter(v))return;
     if(!Cfg().perfProbe || !perfprobe::work::gameThread){HeliFrame(v);return;}
     static unsigned seed=16127;
@@ -1078,6 +1136,7 @@ bool InstallCrew() noexcept {
         prompt=PatchVtableSlot(promptSlot,image+kPromptVisit,reinterpret_cast<void*>(&PromptHook));
         if(!prompt){originalPrompt=nullptr;Log("HOOK crew: prompt patch failed: no prompt for an NPC's seat");}
     }
+    nextInput[kFixedWingClass]=reinterpret_cast<InputFn>(image+kWingInput);
     Log("HOOK crew findSeat=%d/%d prompt=%d (inputs at the mission's start or the first prompt / board)",seats,kClassCount,prompt);
     return true;
 }
@@ -1094,8 +1153,12 @@ int HiddenAimGuns(const unsigned char* seat,const unsigned char** out,int most) 
     return found;
 }
 
-bool KnownVehicle(const void* object) noexcept { return ClassOf(object)>=0; }
 bool KnownVehicleVtable(const void* vtable) noexcept { return ClassOfVtable(vtable)>=0; }
+bool KnownVehicle(const void* object) noexcept {
+    // Both the new table and pre-split 506s are vehicles. A yes/no query
+    // (e.g. a team visitor) does not need to fetch the model's body mark.
+    return Readable(object,8) && KnownVehicleVtable(At<const void*>(object,0));
+}
 
 bool PlayerBoardingEntrance(BoardingEntrance* out) noexcept {
     if(!out || !Cfg().enabled || !(Cfg().playerJet || Cfg().dreadnought))return false;
@@ -1147,8 +1210,7 @@ bool PlayerBoardingEntrance(BoardingEntrance* out) noexcept {
 }
 
 const char* VehicleClassName(const void* vehicle) noexcept {
-    const int c=ClassOf(vehicle);
-    return c>=0 ? kClasses[c].name : "vehicle";
+    return ClassLabel(ClassOf(vehicle));
 }
 
 
@@ -1175,7 +1237,7 @@ void ResetCrew() noexcept {
 int VehicleClassOf(const void* object) noexcept { return ClassOf(object); }
 unsigned StockPadReads(const void* vehicle,unsigned seat) noexcept {
     const int c=ClassOf(vehicle);
-    if(c<0 || kClasses[c].input!=seatsw::kCarInputFn)return 0;
+    if(c<0 || c>=kClassCount || kClasses[c].input!=seatsw::kCarInputFn)return 0;
     constexpr std::size_t kHorn=0x29B0;   // the Car's horn flag (setup 0x659F72 from its SGO; read at 0x65A5FC)
     return seatsw::CarPadReads(seat,Readable(vehicle,kHorn+1) && At<unsigned char>(vehicle,kHorn)!=0);
 }

@@ -12,6 +12,7 @@
 #include "../src/flight_spread.h"
 #include <cmath>
 #include <cstdio>
+#include <initializer_list>
 
 namespace {
 using namespace crew;
@@ -200,6 +201,20 @@ void OnePoint() {
     const Mate wingman{{70,300,0},{0,0,kSpeed},1};
     float want[3]={0,0,1},share=0.0f;
     Check(!Separate(a,v,0,&wingman,1,want,&share) && share==1.0f && want[2]==1.0f,"the formation abreast is let be");
+    // A head-on aircraft travelling fast enough to meet within the
+    // horizon even at the cut. The cut is strict on rounded distance.
+    for(float room:{kSepWant,kSepWant+160.f}) {
+        const float edge=kSepLook+(room-kSepWant);
+        bool exact=true;
+        for(float z:{std::nextafter(edge,0.f),edge,std::nextafter(edge,2.f*edge)}) {
+            const float p[3]={0,300,z},incoming[3]={0,0,-360};
+            Separation pass(a,v,0);
+            pass.Consider(p,incoming,1,room);
+            float goal[3]={0,0,1},throttle=0;
+            exact=exact && pass.Finish(goal,&throttle)==(z<edge);
+        }
+        Check(exact,"separation retains the near side of the range boundary only");
+    }
 }
 
 // The claims (jet_combat.cpp VisitTarget): each in turn the least distance + ClaimScore of those its mates are on.

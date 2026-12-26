@@ -7,6 +7,7 @@
 #include <d3d11_1.h>
 #include <d3dcompiler.h>
 #include <wrl/client.h>
+#include "embedded_dxbc.h"
 
 #include <array>
 #include <cmath>
@@ -24,8 +25,8 @@ constexpr UINT kInterfaces = D3D11_SHADER_MAX_INTERFACES;
 constexpr char kShaders[] = R"hlsl(
 // This PS consumes only the native rasterizer's SV_Position. Native transforms
 // and clipping therefore produce the same pixels as the original opaque draw.
-float2 Capture(float4 position : SV_Position) : SV_Target0 {
-    return float2(position.z, position.z);
+float4 Capture(float4 position : SV_Position) : SV_Target0 {
+    return position.zzzz;
 }
 
 float4 Fullscreen(uint vertex : SV_VertexID) : SV_Position {
@@ -34,31 +35,65 @@ float4 Fullscreen(uint vertex : SV_VertexID) : SV_Position {
 }
 
 Texture2D<float4> Scene : register(t0);
-Texture2D<float2> Heat : register(t1);
+Texture2D<float4> Heat : register(t1);
 Texture2D<float> Depth : register(t2);
 
+cbuffer SurfaceHeat : register(b1) {
+    row_major float4x4 WorldView;
+    row_major float4x4 Projection;
+    float4 Sources[72];
+    uint SourceCount; uint SceneLinear;
+};
 float4 Shade(float4 position, bool blackHot, bool depth16, bool depth24) {
     int3 pixel = int3(int2(position.xy), 0);
     float4 scene = Scene.Load(pixel);
-    float2 heat = Heat.Load(pixel);
+    float4 heat = Heat.Load(pixel);
+    bool4 valid = (heat >= 0.0) & (heat <= 1.0);
     float depth = Depth.Load(pixel);
+    float rawDepth=depth;
     // Compare exact UNORM codes, avoiding a second normalization whose float
     // rounding can differ from the SRV's integer-to-normalized conversion.
     if (depth16) {
-        heat.y = round(saturate(heat.y) * 65535.0);
+        heat = round(saturate(heat) * 65535.0);
         depth = round(saturate(depth) * 65535.0);
     } else if (depth24) {
-        heat.y = round(saturate(heat.y) * 16777215.0);
+        heat = round(saturate(heat) * 16777215.0);
         depth = round(saturate(depth) * 16777215.0);
     }
     float value = 0.1 + 0.35 * saturate(dot(scene.rgb, float3(0.2126, 0.7152, 0.0722)));
     // Compare the native stored representation, including reversed depth. A
     // perspective-depth epsilon would admit distant, nearer occluders. Prefer
     // a conservative missed hot pixel over admitting a different depth value.
-    if (heat.x >= 0.0 && heat.x <= 1.0 && heat.y == depth)
-        value = 0.95;
-    if (blackHot)
-        value = 1.0 - value;
+    // Each channel holds its own closest depth. Never blend temperature
+    // independently of depth: a hotter object behind a cool one must not leak.
+    float luma=max(0.0,dot(scene.rgb,float3(0.2126,0.7152,0.0722)));
+    float detail=sqrt(luma/(.35+luma));
+    if (valid.x && heat.x == depth) value = 0.30 + 0.19 * detail;
+    if (valid.y && heat.y == depth) value = 0.46 + 0.24 * detail;
+    if (valid.z && heat.z == depth) value = 0.63 + 0.24 * detail;
+    if (valid.w && heat.w == depth) value = 0.91 + 0.09 * detail;
+    if (SourceCount && rawDepth>0 && rawDepth<1) {
+        uint w,h;Scene.GetDimensions(w,h);
+        float2 ndc=position.xy/float2(w,h)*float2(2,-2)+float2(-1,1);
+        float z=(Projection._43-rawDepth*Projection._44)/(rawDepth*Projection._34-Projection._33);
+        float2 xy=(ndc*(z*Projection._34+Projection._44)-z*Projection._31_32-Projection._41_42)/Projection._11_22;
+        float3 world=mul((float3(xy,z)-WorldView[3].xyz),transpose((float3x3)WorldView));
+        float power=0;
+        [loop] for(uint j=0;j<SourceCount;j++) {
+            float4 s=Sources[3*j];
+            float3 d=(world-s.xyz)/s.w;
+            power=max(power,saturate(1-dot(d,d))*Sources[3*j+1].x);
+        }
+        value=lerp(value,1.0,saturate(power));
+    }
+    // The game's linear world still passes through exposure and bloom.
+    // Compress before that stage to preserve the skin of a hot target.
+    if (SceneLinear!=0) {
+        // A bright solid mask saturates after the stock exposure. Retain
+        // local contrast within each band, especially on dark armour.
+        float response=saturate(.54*value+.46*detail);
+        value=blackHot ? .025+.45*pow(1-response,1.8) : .025+.31*response;
+    } else if (blackHot) value=1.0-value;
     return float4(value, value, value, scene.a);
 }
 
@@ -270,7 +305,7 @@ struct Renderer::Impl final {
     ComPtr<ID3D11PixelShader> whiteShader24;
     ComPtr<ID3D11PixelShader> blackShader24;
     ComPtr<ID3D11PixelShader> nightShader;
-    ComPtr<ID3D11Buffer> nightConstants;
+    ComPtr<ID3D11Buffer> nightConstants, surfaceConstants;
     // Night vision's copies of the world colour: two sizes kept (a soldier's main view and the scope lens's own view
     // alternate every frame under InfantryScope=2; one copy would be recreated twice a frame).
     struct ColorSlot {
@@ -283,8 +318,8 @@ struct Renderer::Impl final {
     std::array<ColorSlot, 2> nightColor;
     std::uint64_t nightUses = 0;
     ComPtr<ID3D11BlendState> overwriteBlend;
-    ComPtr<ID3D11BlendState> nearestMinBlend;
-    ComPtr<ID3D11BlendState> nearestMaxBlend;
+    std::array<ComPtr<ID3D11BlendState>,4> nearestMinBlend;
+    std::array<ComPtr<ID3D11BlendState>,4> nearestMaxBlend;
     ComPtr<ID3D11DepthStencilState> captureDepthState;
     D3D11_DEPTH_STENCIL_DESC captureDepthDesc{};
     ComPtr<ID3D11DepthStencilState> noDepthState;
@@ -321,13 +356,14 @@ struct Renderer::Impl final {
         sceneDepth.Reset();
     }
 
-    bool Compile(const char* entry, const char* profile, ComPtr<ID3DBlob>& blob) noexcept {
+    bool Compile(const char* entry, const char* profile, dxbc::Code& blob) noexcept {
+#ifdef EDF6_EMBED_DXBC
+        return dxbc::Get("thermal_gpu",entry,profile,blob);
+#else
         ComPtr<ID3DBlob> errors;
         return SUCCEEDED(compile(kShaders, sizeof(kShaders) - 1, "thermal_gpu",
-            nullptr, nullptr, entry, profile,
-            D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_WARNINGS_ARE_ERRORS |
-                D3DCOMPILE_OPTIMIZATION_LEVEL3,
-            0, &blob, &errors));
+            nullptr, nullptr, entry, profile, dxbc::kFlags, 0, &blob, &errors));
+#endif
     }
 
     bool Initialize(ID3D11DeviceContext* value) noexcept {
@@ -340,7 +376,7 @@ struct Renderer::Impl final {
         constexpr UINT requiredMaskSupport = D3D11_FORMAT_SUPPORT_TEXTURE2D |
             D3D11_FORMAT_SUPPORT_RENDER_TARGET | D3D11_FORMAT_SUPPORT_BLENDABLE |
             D3D11_FORMAT_SUPPORT_SHADER_LOAD;
-        if (FAILED(device->CheckFormatSupport(DXGI_FORMAT_R32G32_FLOAT, &maskSupport)) ||
+        if (FAILED(device->CheckFormatSupport(DXGI_FORMAT_R32G32B32A32_FLOAT, &maskSupport)) ||
             (maskSupport & requiredMaskSupport) != requiredMaskSupport) return false;
         ComPtr<ID3D11Device1> device1;
         if (FAILED(device.As(&device1))) return false;
@@ -350,14 +386,16 @@ struct Renderer::Impl final {
         if (FAILED(device1->CreateDeviceContextState(flags, &level, 1,
             D3D11_SDK_VERSION, __uuidof(ID3D11Device1), nullptr, &isolatedState))) return false;
 
+#ifndef EDF6_EMBED_DXBC
         compilerModule = LoadLibraryExW(L"d3dcompiler_47.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
         if (!compilerModule) return false;
         const FARPROC address = GetProcAddress(compilerModule, "D3DCompile");
         static_assert(sizeof(address) == sizeof(compile), "Windows function pointer size");
         std::memcpy(&compile, &address, sizeof(compile));
         if (!compile) return false;
-        ComPtr<ID3DBlob> captureCode, fullscreenCode, whiteCode, blackCode;
-        ComPtr<ID3DBlob> whiteCode16, blackCode16, whiteCode24, blackCode24, nightCode;
+#endif
+        dxbc::Code captureCode, fullscreenCode, whiteCode, blackCode;
+        dxbc::Code whiteCode16, blackCode16, whiteCode24, blackCode24, nightCode;
         if (!Compile("Capture", "ps_5_0", captureCode) ||
             !Compile("NightVision", "ps_5_0", nightCode) ||
             !Compile("Fullscreen", "vs_5_0", fullscreenCode) ||
@@ -391,6 +429,8 @@ struct Renderer::Impl final {
         constantsDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         constantsDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
         if (FAILED(device->CreateBuffer(&constantsDesc, nullptr, &nightConstants))) return false;
+        constantsDesc.ByteWidth = (sizeof(HeatView)+15u)&~15u;
+        if (FAILED(device->CreateBuffer(&constantsDesc,nullptr,&surfaceConstants))) return false;
         D3D11_BLEND_DESC blendDesc{};
         blendDesc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
         if (FAILED(device->CreateBlendState(&blendDesc, &overwriteBlend))) return false;
@@ -402,10 +442,13 @@ struct Renderer::Impl final {
         blendTarget.SrcBlendAlpha = D3D11_BLEND_ONE;
         blendTarget.DestBlendAlpha = D3D11_BLEND_ONE;
         blendTarget.BlendOpAlpha = D3D11_BLEND_OP_MIN;
-        if (FAILED(device->CreateBlendState(&blendDesc, &nearestMinBlend))) return false;
-        blendTarget.BlendOp = D3D11_BLEND_OP_MAX;
-        blendTarget.BlendOpAlpha = D3D11_BLEND_OP_MAX;
-        if (FAILED(device->CreateBlendState(&blendDesc, &nearestMaxBlend))) return false;
+        for (unsigned i=0;i<4;++i) {
+            blendTarget.RenderTargetWriteMask = static_cast<UINT8>(1u<<i);
+            blendTarget.BlendOp = blendTarget.BlendOpAlpha = D3D11_BLEND_OP_MIN;
+            if (FAILED(device->CreateBlendState(&blendDesc, &nearestMinBlend[i]))) return false;
+            blendTarget.BlendOp = blendTarget.BlendOpAlpha = D3D11_BLEND_OP_MAX;
+            if (FAILED(device->CreateBlendState(&blendDesc, &nearestMaxBlend[i]))) return false;
+        }
         D3D11_DEPTH_STENCIL_DESC disabled{};
         disabled.DepthFunc = D3D11_COMPARISON_ALWAYS;
         if (FAILED(device->CreateDepthStencilState(&disabled, &noDepthState))) return false;
@@ -444,7 +487,7 @@ struct Renderer::Impl final {
         if (FAILED(device->CreateTexture2D(&copyDesc, nullptr, &nextDepth)) ||
             FAILED(device->CreateShaderResourceView(nextDepth.Get(), &resourceDesc,
                 &nextDepthResource))) return false;
-        copyDesc.Format = DXGI_FORMAT_R32G32_FLOAT;
+        copyDesc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
         copyDesc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
         if (FAILED(device->CreateTexture2D(&copyDesc, nullptr, &nextMask)) ||
             FAILED(device->CreateRenderTargetView(nextMask.Get(), nullptr, &nextMaskTarget)) ||
@@ -663,7 +706,8 @@ bool Renderer::ObserveSurface(ID3D11DeviceContext* context) noexcept {
 }
 
 bool Renderer::CaptureIndexed(ID3D11DeviceContext* context, unsigned count,
-                             unsigned first, int base) noexcept {
+                             unsigned first, int base, unsigned band) noexcept {
+    if (band>=4) { Invalidate(); return false; }
     if (!impl_ || !impl_->Match(context)) {
         if (impl_) impl_->Invalidate();
         return false;
@@ -708,14 +752,14 @@ bool Renderer::CaptureIndexed(ID3D11DeviceContext* context, unsigned count,
     context->OMSetRenderTargetsAndUnorderedAccessViews(1, &target, native.depth,
         0, D3D11_KEEP_UNORDERED_ACCESS_VIEWS, nullptr, nullptr);
     context->OMSetBlendState(convention == Impl::DepthConvention::greater ?
-        state.nearestMaxBlend.Get() : state.nearestMinBlend.Get(), nullptr, native.sampleMask);
+        state.nearestMaxBlend[band].Get() : state.nearestMinBlend[band].Get(), nullptr, native.sampleMask);
     context->OMSetDepthStencilState(state.captureDepthState.Get(), native.stencil);
     context->PSSetShader(state.captureShader.Get(), nullptr, 0);
     context->DrawIndexed(count, first, base);
     return true;
 }
 
-bool Renderer::Composite(ID3D11DeviceContext* context, Polarity polarity) noexcept {
+bool Renderer::Composite(ID3D11DeviceContext* context, Polarity polarity,const HeatView* heat) noexcept {
     if (!impl_ || !impl_->Match(context) || !impl_->observed) {
         if (impl_) impl_->Invalidate();
         return false;
@@ -755,6 +799,21 @@ bool Renderer::Composite(ID3D11DeviceContext* context, Polarity polarity) noexce
     // queries are not isolated: the header makes that a call-site constraint.
     ScopedContextState restore(state.context1.Get(), state.isolatedState.Get());
     context->ClearState();
+    static_assert(sizeof(heatfield::Spot)==48 && offsetof(HeatView,sources)==128);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if(FAILED(context->Map(state.surfaceConstants.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))return fail();
+    HeatView data{};
+    if(heat && std::isfinite(heat->proj[0]) && std::isfinite(heat->proj[5]) &&
+       std::abs(heat->proj[0])>1e-6f && std::abs(heat->proj[5])>1e-6f) data=*heat;
+    data.sources.count=(std::min)(24u,data.sources.count);
+    std::memcpy(mapped.pData,&data,sizeof(data));
+    const UINT linear=targetDesc.Format==DXGI_FORMAT_R16G16B16A16_FLOAT ||
+        targetDesc.Format==DXGI_FORMAT_R11G11B10_FLOAT || targetDesc.Format==DXGI_FORMAT_R32G32B32A32_FLOAT;
+    static_assert(sizeof(HeatView)%16==4);
+    std::memcpy(static_cast<unsigned char*>(mapped.pData)+sizeof(data),&linear,sizeof(linear));
+    context->Unmap(state.surfaceConstants.Get(),0);
+    ID3D11Buffer* cb=state.surfaceConstants.Get();
+    context->PSSetConstantBuffers(1,1,&cb);
     context->CopyResource(state.colorCopy.Get(), color.Get());
     context->CopyResource(state.depthCopy.Get(), state.sceneDepth.Get());
     ID3D11RenderTargetView* target = targets[0].Get();

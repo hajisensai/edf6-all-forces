@@ -1,6 +1,7 @@
 // stepobj (common/step_objects.cpp) against a stand-in System: its two std::lists of {object, control block}, its
 // CRITICAL_SECTION, its scene pointer. No game is loaded.
 #include <Windows.h>
+#include "edf/hash_index.h"
 #include "edf/step_objects.h"
 #include <cstddef>
 #include <cstdint>
@@ -166,6 +167,41 @@ int main() {
     const stepobj::Stats s=stepobj::TakeStats();
     Check(s.copies>0 && s.copied>=5000,"the copies are counted");
 
+    // All these keys start in the last bucket of a table up to 32K slots.
+    // ControlOf only compares addresses, never dereferences synthetic keys.
+    {
+        constexpr int n=96;
+        Node chain[n+1]{},duplicate{};
+        std::uintptr_t next=0x10000;
+        for(int i=0;i<=n;++i) {
+            do {
+                next+=16;
+                if(next>=0x10000000){std::puts("FAIL: cannot construct colliding scene keys");return 1;}
+                chain[i].object=reinterpret_cast<void*>(next);
+            } while((edf::HashOf(chain[i].object)&32767u)!=32767u);
+            chain[i].ctrl=&chain[i];
+            if(i<n)objects.Add(&chain[i]);
+        }
+        duplicate.object=chain[n/2].object;duplicate.ctrl=&duplicate;
+        added.Add(&duplicate);Bind();Frame();
+        bool matches=true;
+        for(int i=0;i<n;++i)matches=matches && stepobj::ControlOf(chain[i].object)==chain[i].ctrl;
+        Check(matches && !stepobj::Trusted(chain[n].object),"wrapped probe chain: exact keys, first control block, miss");
+        const auto after=stepobj::TakeStats();
+        Check(after.copies==1 && after.copied==objects.size+added.size-1,"two lists share one key without double counting");
+
+        // A partially populated table is never visible and must be cleared
+        // before the following period, even after the broken link is fixed.
+        Node* saved=chain[n/2].next;chain[n/2].next=nullptr;Frame();
+        Check(!stepobj::Trusted(chain[0].object) && !stepobj::Trusted(a.bytes),"no partial copy on a broken list");
+        chain[n/2].next=saved;
+        Check(!stepobj::Trusted(chain[0].object),"no retry within the failed period");
+        added.Remove(&duplicate);
+        for(int i=0;i<n;++i)objects.Remove(&chain[i]);
+        Bind();Frame();
+        Check(!stepobj::Trusted(chain[0].object) && stepobj::ControlOf(a.bytes)==a.ctrl,
+              "next period clears all keys left by the broken list");
+    }
     stepobj::Install(nullptr);
     Check(!stepobj::Has(a.bytes),"uninstalled: nothing");
     std::printf("step_objects_test: %d checks, %d failed\n",checks,failures);

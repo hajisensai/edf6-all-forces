@@ -45,6 +45,8 @@ def main() -> int:
     root = args.source_root
     held = production_function((root / 'src/playerjet_board.inc').read_text(encoding='utf-8'),
                                'bool Held(const unsigned char* v) noexcept')
+    rescue = production_function((root / 'src/playerjet.cpp').read_text(encoding='utf-8'),
+                                 'Bailout* RescueFor(const unsigned char* v) noexcept')
     objref = (root / 'src/objref.h').read_text(encoding='utf-8')
     ref = re.search(r'struct ObjRef \{.*?\n\};', objref, re.S)
     if not ref:
@@ -74,14 +76,29 @@ bool haveEntry=false;
 const PJet* Find(const unsigned char* v) noexcept {
     return haveEntry && entry.ref.Is(v) ? &entry : nullptr;
 }
-struct { const unsigned char* v=nullptr; } catchFlight;
-struct { ObjRef caught; } bail;
+struct HeldRef : ObjRef {
+    HeldRef& operator=(const ObjRef& r) noexcept {obj=r.obj;ctrl=r.ctrl;return *this;}
+    const ObjRef& Ref() const noexcept {return *this;}
+};
+namespace objref { bool ExistsHeld(const ObjRef& r) noexcept {return r.Is(r.obj);} }
+enum class Eject { none,chute };
+struct Bailout {
+    struct {const unsigned char* v=nullptr;} flight;
+    HeldRef caught;
+    Eject state=Eject::chute;
+    struct { bool valid=true;bool Current() const noexcept {return valid;} } owner;
+} bailouts[2];
+@RESCUE@
 @HELD@
 int main() {
+    auto& bail=bailouts[1];
+    auto& catchFlight=bail.flight;
     // A new same-kind catch: the original failure, before Make can allocate its PJet.
     catchFlight.v=&vehicle;bail.caught=ObjRef::Of(&vehicle);
     if(!Held(&vehicle))return 1;
     if(Held(&other))return 2;
+    bail.owner.valid=false;if(Held(&vehicle))return 11;bail.owner.valid=true;
+    bail.state=Eject::none;if(Held(&vehicle))return 12;bail.state=Eject::chute;
     // A recycled vehicle address must not inherit the catch from the previous control block.
     currentControl=&nextControl;
     if(Held(&vehicle))return 3;
@@ -99,7 +116,7 @@ int main() {
     if(!Held(&vehicle))return 10;
     return 0;
 }
-'''.replace('@REF@', ref.group()).replace('@HELD@', held)
+'''.replace('@REF@', ref.group()).replace('@RESCUE@', rescue).replace('@HELD@', held)
     with tempfile.TemporaryDirectory(prefix='edf6-catch-check-') as temp:
         directory = Path(temp)
         source, binary = directory / 'check.cpp', directory / 'check.exe'
@@ -111,7 +128,7 @@ int main() {
         result = subprocess.run([str(binary)], check=False)
         if result.returncode:
             raise AssertionError(f'production Held regression case {result.returncode} failed')
-    print('playerjet catch: 10 production ownership cases passed')
+    print('playerjet catch: 12 production ownership cases passed')
     return 0
 
 

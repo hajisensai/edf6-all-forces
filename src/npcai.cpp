@@ -27,6 +27,7 @@
 #include "edf/input_source.h"
 #include "step_fresh.h"
 #include "edf_layout.h"
+#include "aircraft_class.h"
 #include "config.h"
 #include "plugin_log.h"
 #include "scene.h"
@@ -3870,13 +3871,21 @@ void DriveVehicleAi(unsigned char* h,const float* dt) noexcept {
     SeeDriveStep(v,h,step,owner);
 }
 
+// After SeatRider has classified a non-dummy rider. The driver diagnostic
+// and NpcInSeat share the same live soldier test without reading twice.
+bool LiveNpcRider(const unsigned char* seat) noexcept {
+    const auto* h=At<const unsigned char*>(seat,kSeatRider);
+    return IsSoldierClass(h) && !IsAnyPlayer(h) && !h[kDead];
+}
+
 // Each frame of each vehicle (NpcGunnersInput): an NPC driver whose Think has not come for kVehicleAiThinkMs is named
 // (the soldier's own Think did not run: nothing above ran for its vehicle), and the periodic log of a vehicle whose
 // only NPCs are gunners.
-void SeeVehicleAiFrame(unsigned char* v) noexcept {
-    if(!Cfg().debug || v[kDead] || SeatCount(v)==0)return;
+void SeeVehicleAiFrame(unsigned char* v,unsigned seats) noexcept {
+    if(!Cfg().debug || !seats)return;
     const ULONGLONG ms=GameMs();
-    const bool npcDriver=NpcDriver(v) && SeatRider(SeatAt(v,0))==Rider::other;
+    const auto* driver=SeatAt(v,0);
+    const bool npcDriver=SeatRider(driver)==Rider::other && LiveNpcRider(driver);
     NpcVehicleAi* const r=VehicleAiOf(v,npcDriver);
     if(!r)return;
     if(npcDriver) {
@@ -4696,7 +4705,7 @@ bool FriendlyVehicle(const unsigned char* v,const unsigned char* member) noexcep
 // NpcBoardable): one the plugin knows (crew.cpp KnownVehicle), alive, not a fighter (jet.cpp IsJet: its pilot's alone),
 // with a seat some soldier's class fits. Not whether a seat is free now, nor whether this machine seats NPCs in it.
 bool Boardable(const unsigned char* v) noexcept {
-    if(!v || !stepobj::Reads(v,kSeatCount+8) || v[kDead] || !KnownVehicle(v) || IsJet(v))return false;
+    if(!v || !stepobj::Reads(v,kSeatCount+8) || v[kDead] || !KnownVehicle(v) || IsJet(v) || aircraft::Dedicated(v))return false;
     auto* const seats=const_cast<unsigned char*>(v);
     for(unsigned seat=0;seat<SeatCount(seats) && seat<edf::kMaxSeats;++seat)
         if((At<std::uint32_t>(SeatAt(seats,seat),kSeatClass)&At<std::uint32_t>(SeatAt(seats,seat),kSeatEnable))!=0)return true;
@@ -5032,8 +5041,7 @@ bool NpcInSeat(const unsigned char* seat) noexcept {
     if(!seat)return false;
     const Rider who=SeatRider(seat);
     if(who==Rider::dummy)return true; // original mission-script crew, never fabricated here
-    const auto* h=At<const unsigned char*>(seat,kSeatRider);
-    return who==Rider::other && IsSoldierClass(h) && !IsAnyPlayer(h) && !h[kDead];
+    return who==Rider::other && LiveNpcRider(seat);
 }
 
 bool NpcDriver(const unsigned char* v) noexcept {
@@ -6049,13 +6057,17 @@ void NpcGunnersInput(unsigned char* v) noexcept {
     ReleaseDriverPayload(v,false); // never erase this frame's still-valid stock driver aim
     ReleaseGunnerInputs(v);
     if(!ok || !Cfg().enabled || !Cfg().npcGunners || v[kDead])return;
-    SeeVehicleAiFrame(v);   // the diagnosis (Debug): an NPC driver whose Think does not come
+    // A vehicle's seat array is built with it and never regrown (seat.cpp).
+    // Release stale inputs first, including on vehicles with no gunner now.
+    const unsigned seats=SeatCount(v);
+    SeeVehicleAiFrame(v,seats);   // the diagnosis (Debug): an NPC driver whose Think does not come
+    if(seats<=1)return;
     static int sig=0;
     if(!sig)sig=Matches(kSeatFire,kSeatFireSig,sizeof(kSeatFireSig)) ? 1 : -1;
     if(sig<0)return;
     const auto vt=At<void* const*>(v,0);
     if(!(edf::InImage(image,vt,(kSlotSeatFire+1)*8) || Readable(vt,(kSlotSeatFire+1)*8)) || vt[kSlotSeatFire]!=image+kSeatFire)return;
-    for(unsigned i=1;i<SeatCount(v);++i) {
+    for(unsigned i=1;i<seats;++i) {
         unsigned char* const seat=SeatAt(v,i);
         GunnerStep step=GunnerStep::notAi;   // each test below that passes moves it on (the diagnosis: SeeGunnerStep)
         struct Seen { unsigned char* v;unsigned i;GunnerStep& step;~Seen(){SeeGunnerStep(v,i,step);} } seen{v,i,step};

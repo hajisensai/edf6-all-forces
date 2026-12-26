@@ -100,19 +100,33 @@ constexpr float kSepVertical=0.5f;    // the push's up / down share (a turn apar
 // flight_plan.h TrafficWant); its floor kSepMin's share of it.
 struct Mate { float pos[3],vel[3]; int wing; float want=kSepWant; };
 
-// `want` (unit) turned off every mate's closest approach, `speedShare` (1: as it was) its speed's share. True when any
-// mate pushed it.
-inline bool Separate(const float* pos,const float* vel,int wing,const Mate* mates,int count,float* want,float* speedShare) noexcept {
+// One pass in flight order. Consume a mate immediately so a distant
+// aircraft never needs its velocity fetched or a temporary row written.
+class Separation {
+    const float* pos;
+    const float* vel;
+    int wing;
+    float speed;
     float push[3]={0.0f,0.0f,0.0f};
     float slow=1.0f;
     bool any=false;
-    const float speed=std::sqrt(vel[0]*vel[0]+vel[1]*vel[1]+vel[2]*vel[2]);
-    for(int m=0;m<count;++m) {
-        const Mate& o=mates[m];
-        const float r[3]={o.pos[0]-pos[0],o.pos[1]-pos[1],o.pos[2]-pos[2]};
-        const float d=std::sqrt(r[0]*r[0]+r[1]*r[1]+r[2]*r[2]);
-        if(!(d<kSepLook+(o.want>kSepWant ? o.want-kSepWant : 0.0f)))continue;
-        const float rv[3]={o.vel[0]-vel[0],o.vel[1]-vel[1],o.vel[2]-vel[2]};
+public:
+    Separation(const float* p,const float* v,int rank) noexcept
+        :pos(p),vel(v),wing(rank),speed(std::sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2])) {}
+
+    // Keep the far cull in the caller's loop; an out-of-line call per
+    // neighbour cost more than the scratch array it replaced on MSVC.
+#ifdef _MSC_VER
+    __forceinline
+#endif
+    void Consider(const float* at,const float* motion,int otherWing,float room) noexcept {
+        const float r[3]={at[0]-pos[0],at[1]-pos[1],at[2]-pos[2]};
+        const float range=kSepLook+(room>kSepWant ? room-kSepWant : 0.0f);
+        const float d2=r[0]*r[0]+r[1]*r[1]+r[2]*r[2];
+        if(d2>range*range)return;
+        const float d=std::sqrt(d2);
+        if(!(d<range))return; // original rounded-distance comparison at the boundary
+        const float rv[3]={motion[0]-vel[0],motion[1]-vel[1],motion[2]-vel[2]};
         const float vv=rv[0]*rv[0]+rv[1]*rv[1]+rv[2]*rv[2];
         float t=vv>1e-3f ? -(r[0]*rv[0]+r[1]*rv[1]+r[2]*rv[2])/vv : 0.0f;
         if(t<0.0f)t=0.0f;
@@ -120,13 +134,13 @@ inline bool Separate(const float* pos,const float* vel,int wing,const Mate* mate
         float c[3]={r[0]+rv[0]*t,r[1]+rv[1]*t,r[2]+rv[2]*t};   // the mate from it at the closest approach
         float dc=std::sqrt(c[0]*c[0]+c[1]*c[1]+c[2]*c[2]);
         if(d<dc){c[0]=r[0];c[1]=r[1];c[2]=r[2];dc=d;}           // nearer now than then (opening): now's
-        const float wantM=o.want>1.0f ? o.want : kSepWant,minM=wantM*(kSepMin/kSepWant);
-        if(!(dc<wantM))continue;
+        const float wantM=room>1.0f ? room : kSepWant,minM=wantM*(kSepMin/kSepWant);
+        if(!(dc<wantM))return;
         // Away from it there; met dead on (no side to it), off to the side its wing takes (the lower wing left).
         float away[3]={-c[0],-c[1]*kSepVertical,-c[2]};
         float n=std::sqrt(away[0]*away[0]+away[1]*away[1]+away[2]*away[2]);
         if(n<1.0f) {
-            const float side=wing<o.wing ? -1.0f : 1.0f;
+            const float side=wing<otherWing ? -1.0f : 1.0f;
             const float vx=speed>1.0f ? vel[0]/speed : 0.0f,vz=speed>1.0f ? vel[2]/speed : 1.0f;
             away[0]=vz*side;away[1]=0.0f;away[2]=-vx*side;n=1.0f;
         }
@@ -134,7 +148,7 @@ inline bool Separate(const float* pos,const float* vel,int wing,const Mate* mate
         const float closeness=(wantM-dc)/(wantM-minM*0.5f);
         const float soon=1.0f-0.5f*t/kSepHorizon;
         float urgency=(closeness>1.0f ? 1.0f+(closeness-1.0f)*2.0f : closeness)*soon;
-        const float share=wing>o.wing ? 1.0f : 0.5f;   // the higher wing gives way most
+        const float share=wing>otherWing ? 1.0f : 0.5f;   // the higher wing gives way most
         urgency*=share;
         for(int i=0;i<3;++i)push[i]+=away[i]*urgency*kSepGain;
         // Behind it and closing (it ahead along its path): ease off.
@@ -147,12 +161,24 @@ inline bool Separate(const float* pos,const float* vel,int wing,const Mate* mate
         }
         any=true;
     }
-    if(!any){*speedShare=1.0f;return false;}
-    float w[3]={want[0]+push[0],want[1]+push[1],want[2]+push[2]};
-    const float n=std::sqrt(w[0]*w[0]+w[1]*w[1]+w[2]*w[2]);
-    if(n>1e-4f)for(int i=0;i<3;++i)want[i]=w[i]/n;
-    *speedShare=slow;
-    return true;
+    bool Finish(float* want,float* speedShare) const noexcept {
+        if(!any){*speedShare=1.0f;return false;}
+        float w[3]={want[0]+push[0],want[1]+push[1],want[2]+push[2]};
+        const float n=std::sqrt(w[0]*w[0]+w[1]*w[1]+w[2]*w[2]);
+        if(n>1e-4f)for(int i=0;i<3;++i)want[i]=w[i]/n;
+        *speedShare=slow;
+        return true;
+    }
+};
+
+// `want` (unit) turned off every mate's closest approach, `speedShare` (1: as it was) its speed's share.
+inline bool Separate(const float* pos,const float* vel,int wing,const Mate* mates,int count,float* want,float* speedShare) noexcept {
+    Separation pass(pos,vel,wing);
+    for(int m=0;m<count;++m) {
+        const Mate& o=mates[m];
+        pass.Consider(o.pos,o.vel,o.wing,o.want);
+    }
+    return pass.Finish(want,speedShare);
 }
 
 }  // namespace spread

@@ -45,6 +45,7 @@
 #include "jet_hearing.h"
 #include "edf/step_objects.h"
 #include "jet_air.h"
+#include "wind_runtime.h"
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -134,7 +135,7 @@ struct Passby {
 };
 Passby passbys[jetair::kMostPassbys];
 unsigned passbyTurn=0;
-int airVoice[3]{};                           // the own jet's wind (low, high) and airframe loops + 1
+int airVoice[wind::kEars][3]{};              // wind low/high and airframe loops + 1 per local cockpit
 constexpr int kAirClip[3]={wt::k_jet_wind_low,wt::k_jet_wind_high,wt::k_jet_overload};
 
 struct Sig { unsigned rva; unsigned char bytes[12]; std::size_t size; };
@@ -172,7 +173,7 @@ void ClosePassby(Passby& b) noexcept {
 }
 void CloseAir() noexcept {
     for(Passby& b:passbys)ClosePassby(b);
-    for(int& l:airVoice){if(l)CloseVoice(l-1);l=0;}
+    for(auto& bank:airVoice)for(int& l:bank){if(l)CloseVoice(l-1);l=0;}
 }
 // A -0.5..0.5 pick (xorshift: the pitch randomizers', ours).
 float Pick() noexcept {
@@ -202,7 +203,7 @@ void Recover() noexcept {
     inAudio=false;
     for(int i=0;i<rowCount;++i){Sound& s=rows[i]->s;if(voicesOk)CloseVoices(s);s=Sound{};}
     if(voicesOk)CloseAir();
-    else{for(Passby& b:passbys)b=Passby{};for(int& l:airVoice)l=0;}
+    else{for(Passby& b:passbys)b=Passby{};for(auto& bank:airVoice)for(int& l:bank)l=0;}
 }
 
 void Silence(Sound& s) noexcept {
@@ -347,21 +348,40 @@ float PassbyDuck() noexcept {
 }
 
 // The own jet's wind and airframe (jetair), at the camera (all round), from `s` (nullptr: none flown now).
-void AirVoices(const Sound* s,const engine::Sample* x) noexcept {
+void AirVoices(unsigned bank,const Sound* s,const engine::Sample* x,const wind::Cue* field,float mix) noexcept {
     float g[3]{};
     if(s && x) {
-        const float k=Cfg().jetSoundVolume*Cfg().jetSoundAirVolume*jetmix::Gain(s->presence);
+        const float k=mix*Cfg().jetSoundVolume*Cfg().jetSoundAirVolume*jetmix::Gain(s->presence);
         if(Cfg().jetSoundWind) {
-            const jetair::Wind w=jetair::WindAt(x->in.v[engine::kSpeedShare],x->in.v[engine::kSpeed]);
-            g[0]=k*w.low;g[1]=k*w.high;
+            // A viewport may become available one frame after the aircraft.
+            // Keep altitude and ambient wind on that transition as well.
+            const float top=x->in.v[engine::kSpeedShare]>.01f ?
+                (std::max)(50.f,x->in.v[engine::kSpeed]*100.f/x->in.v[engine::kSpeedShare]) : 3.6f*kJetTop;
+            const float eas=field ? field->Equivalent() :
+                (wind::Vector(x->vel)-gpufx::FlightWind()).Speed()*atmo::AtWorld(x->pos[1]).root;
+            const float kmh=3.6f*eas,share=std::clamp(kmh*100.f/top,0.f,100.f);
+            const jetair::Wind w=jetair::WindAt(share,kmh);
+            if(field && Cfg().gpuFxProbe) {
+                static ULONGLONG reported[wind::kEars]{};
+                const auto now=GameMs();
+                if(now-reported[bank]>=1000) {
+                    reported[bank]=now;
+                    Log("WIND jet loops EAS=%.1f km/h share=%.1f q=%.1f exposure=%.2f side=%.2f listener=%u",
+                        kmh,share,field->q,field->exposure,field->side,bank);
+                }
+            }
+            const float airGain=k*(field ? field->exposure : 1.f);
+            g[0]=airGain*w.low;g[1]=airGain*w.high;
         }
         if(Cfg().jetSoundOverload)g[2]=k*jetair::OverloadAt(x->in.v[engine::kG]);
     }
     for(int i=0;i<3;++i) {
-        int& l=airVoice[i];
+        int& l=airVoice[bank][i];
         if(l && !(g[i]>=engine::kCloseGain)){CloseVoice(l-1);l=0;continue;}
         if(!l && g[i]>engine::kOpenGain)l=OpenVoice(kAirClip[i])+1;
-        if(l)SetVoice(l-1,audio::Heard{g[i],0.0f,1.0f,1.0f,1.0f,22000.0f,false});
+        if(l && field && i<2)
+            SetVoice(l-1,audio::Heard{g[i],field->side,field->front,.42f,1.f,22000.f-19000.f*field->muffle,false});
+        else if(l)SetVoice(l-1,audio::Heard{g[i],0.0f,1.0f,1.0f,1.0f,22000.0f,false});
     }
 }
 
@@ -451,13 +471,18 @@ void SonicPass(Sound& s,const float* pos,bool wing,float dt,ULONGLONG ms) noexce
         s.supersonic=s.insideCone=false;
         return;
     }
-    const float sound=atmo::AtWorld(pos[1]).sound;   // the local one (atmosphere.h), as its wave drag takes it
-    if(s.speed<sound-8.0f)s.supersonic=s.insideCone=false;
-    if(s.speed<sound)return;
+    const auto air=atmo::AtWorld(pos[1]);
+    const auto travel=wind::Vector(s.vel)-gpufx::FlightWind();
+    const float speed=travel.Speed();
+    if(!(air.rho>0 && air.sound>0 && std::isfinite(speed)) || speed<air.sound-8.0f) {
+        s.supersonic=s.insideCone=false;
+        return;
+    }
+    if(speed<air.sound)return;
     const float delta[3]={pos[0]-listener[0],pos[1]-listener[1],pos[2]-listener[2]};
-    const float along=Dot(delta,s.vel)/s.speed;
+    const float along=wind::Vector(delta).Dot(travel)/speed;
     const float lateral2=std::fmax(0.0f,Dot(delta,delta)-along*along);
-    const float mach=s.speed/sound;
+    const float mach=speed/air.sound;
     const bool inside=along>0.0f && along*along>=lateral2*(mach*mach-1.0f);
     const bool crossing=s.own ? !s.supersonic : (inside && !s.insideCone);
     s.supersonic=true;
@@ -465,7 +490,8 @@ void SonicPass(Sound& s,const float* pos,bool wing,float dt,ULONGLONG ms) noexce
     if(!crossing || (s.lastBoom && ms-s.lastBoom<3500))return;
     SoundPlace p{};
     constexpr float still[3]{};
-    if(!Place(pos,still,&p) || p.distance>=1800.0f)return;
+    if(s.own)p.front=1.0f; // a second local cockpit may be kilometres from listener zero
+    else if(!Place(pos,still,&p) || p.distance>=1800.0f)return;
     const float gain=Cfg().jetSoundVolume*(s.own ? .52f : 1.0f-p.distance/1800.0f);
     const audio::Heard h{gain,s.own ? 0.0f : p.side,p.front,.6f,1.0f,
                          audio::AirCutoff(p.distance/1800.0f),false};
@@ -523,15 +549,21 @@ void Step(unsigned char* v) noexcept {
         // The game moves a body 1/60 s of its velocity a frame: the frames between, not the clock, give its speed.
         const float k=60.0f/static_cast<float>(frame-s->lastFrame);
         dt=1.0f/k;
-        float accel[3];
-        for(int i=0;i<3;++i) {
-            const float was=s->vel[i];
-            s->vel[i]+=((pos[i]-s->last[i])*k-s->vel[i])*0.3f;
-            accel[i]=(s->vel[i]-was)*k;
+        const auto raw=(wind::Vector(pos)-wind::Vector(s->last))*k;
+        if(!wind::Continuous(raw) || dt>.25f) {
+            // A placement/respawn is neither a Mach crossing nor a g-load.
+            std::memset(s->vel,0,sizeof s->vel);s->speed=0;s->g=1;
+            dt=10.0f;
+        } else {
+            float accel[3];
+            for(int i=0;i<3;++i) {
+                const float was=s->vel[i];
+                s->vel[i]+=((pos[i]-s->last[i])*k-s->vel[i])*0.3f;
+                accel[i]=(s->vel[i]-was)*k;
+            }
+            s->speed=std::sqrt(Dot(s->vel,s->vel));
+            s->g+=(jetair::LoadFactor(accel)-s->g)*0.2f;
         }
-        const float speed=std::sqrt(Dot(s->vel,s->vel));
-        s->speed=speed;
-        s->g+=(jetair::LoadFactor(accel)-s->g)*0.2f;   // ours: the overload's input smoothed over a few frames
     } else if(s->lastFrame==frame)return;   // heard this frame already
     std::memcpy(s->last,pos,12);s->lastFrame=frame;
     s->seen=ms;
@@ -629,8 +661,9 @@ void Mix() noexcept {
     }
     jetmix::Rank(loud,was,need,rowCount,m.most,budget,engine::kOpenGain,mixOrder,in);
     const float duck=PassbyDuck();
-    const Sound* own=nullptr;
-    const engine::Sample* ownNow=nullptr;
+    const Sound* own[wind::kEars]{};
+    const engine::Sample* ownNow[wind::kEars]{};
+    const wind::Cue* fields[wind::kEars]{};
     for(int i=0;i<rowCount;++i) {
         Sound& s=rows[i]->s;
         const Hearing& h=rows[i]->h;
@@ -643,7 +676,20 @@ void Mix() noexcept {
         if(s.caught && !(s.presence>0.0f)){Silence(s);continue;}   // heard out: its entry free
         const float gain=s.level*h.farGain*jetmix::Gain(s.presence)*(s.own ? 1.0f : duck);
         Voices(s,h.h,h.n,h.p,gain,h.doppler);
-        if(s.own && !s.gone){own=&s;ownNow=&rows[i]->trail.s[rows[i]->trail.head];}
+        if(s.own && !s.gone) {
+            const auto* sample=&rows[i]->trail.s[rows[i]->trail.head];
+            bool found=false;
+            for(unsigned j=0;j<wind::kEars;++j) {
+                const auto& pilot=wind::flight[j];
+                if(pilot.Matches(s.ref.obj,s.ref.ctrl)) {
+                    own[j]=&s;ownNow[j]=sample;fields[j]=&pilot.cue;found=true;
+                }
+            }
+            // Before the first sensor sample, or with only overload
+            // enabled, keep the airframe. Never steal another pilot's cue.
+            if(!found)for(unsigned j=0;j<wind::kEars;++j)
+                if(!own[j] && !wind::flight[j].craft){own[j]=&s;ownNow[j]=sample;break;}
+        }
         if(s.jetPass && !s.own && !s.gone && s.presence>0.0f && Cfg().jetSoundPassby) {
             float r[3];
             for(int k=0;k<3;++k)r[k]=h.r->pos[k]-listener[k];
@@ -680,7 +726,8 @@ void Mix() noexcept {
         }
     }
     PassbyVoices(dt);
-    AirVoices(own,ownNow);
+    const float mix=own[0] && own[1] ? (own[0]==own[1] ? .5f : .70710678f) : 1.f;
+    for(unsigned j=0;j<wind::kEars;++j)AirVoices(j,own[j],ownNow[j],fields[j],mix);
 }
 
 // Once a frame: the camera's place, matrix and velocity, and the beat (at the game's volume).
@@ -847,7 +894,7 @@ void JetSoundTick() noexcept {
         // The camera is the ground vehicles' and the explosions' listener too (vehsound.cpp, blastsound.cpp SoundAt):
         // kept while any sounds. The jets need it from their first jet on (started); the others from their switch alone,
         // a mission with no jet in it too.
-        const bool others=Cfg().vehicleSound || Cfg().explosionVolume>0.0f || Cfg().flybyVolume>0.0f;
+        const bool others=Cfg().windSound || Cfg().vehicleSound || Cfg().explosionVolume>0.0f || Cfg().flybyVolume>0.0f;
         if((jets && started) || (Cfg().enabled && others))Tick();
         else hasListener=false;   // not kept: never a stale camera's place for a consumer switched on later
         if(jets && started && hasListener)Mix();   // every jet heard together (no camera: their voices held as they are)

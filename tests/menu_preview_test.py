@@ -20,6 +20,7 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 import installer  # noqa: E402
+import fixed_wing  # noqa: E402
 import ledger  # noqa: E402
 import menu_model as mm  # noqa: E402
 import menu_preview as mp  # noqa: E402
@@ -347,6 +348,17 @@ def check_real(game: object, game_dir: str) -> None:
     for name in vcobjects.JETS:
         made = vcobjects.jet_sgo(game, name)
         m = mm.members_of(made)
+        # Dedicated player aircraft have their own factory in the battle
+        # SGO. Every other recipe, including parked boardable jets and the
+        # two non-aircraft player bodies, keeps the original host class.
+        expected = fixed_wing.MARKS.get(name)
+        cls = fixed_wing.FACTORY if expected is not None else fixed_wing.LEGACY
+        check(m['xgs_scene_object_class'] == cls, f'jet {name}: factory {cls}')
+        if expected is not None:
+            check(all(sgo.plain(m[k][1][0]) == expected for k in ('mission_setup', 'vehicle_setup')),
+                  f'jet {name}: same mission and call-in mark')
+            check(m['vehicle_riding_position'][0][3:5] == [vcobjects.PLAYER_SEAT_POSE, vcobjects.PLAYER_SEAT_CLASSES],
+                  f'jet {name}: every player class still has the pilot seat')
         check(m[mm.MENU_MODEL][1] == mm.menu_cas_path(m['animation_model'][1]), f'jet {name}: the renamed menu CAS')
         if sources.get(m['animation_model'][1].lower(), b'') is None:   # an X-Morph jet not installed on this machine
             unchecked.append(name)

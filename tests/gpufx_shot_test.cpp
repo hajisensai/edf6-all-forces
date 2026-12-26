@@ -92,10 +92,10 @@ static void Fire() {
     }
     std::printf("35 mm, 10 shots/s: %d particles alive at most\n",most);
     CHECK(most<80);
-    // The shooter's own sight: the dim descriptions, smaller, less smoke, no black; far: fewer, never none.
+    // The shooter's own sight: the dim descriptions, smaller, same smoke; far: fewer, never none.
     ShotEvent aimed=Gun(115.0f,2.0f);aimed.aimed=true;
     const shot::Counts ac=shot::Count(aimed,1.0f);
-    CHECK(ac.smoke<all.smoke && ac.black==0 && ac.ball==all.ball);
+    CHECK(ac.smoke==all.smoke && ac.black==all.black && ac.ball==all.ball);
     auto brightest=[&](const ShotEvent& e,float& size) {
         pool.Clear();shot::Spawn(pool,d,l,rng,e,1.0f);
         std::vector<Instance> out(4096);

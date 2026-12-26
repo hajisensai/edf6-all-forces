@@ -6484,7 +6484,8 @@ def stock_payload_and_seats_wired() -> None:
     want = sorted(c.replace('Vehicle', '', 1).lstrip('_') if c != 'VehicleHelicopter409' else 'Helicopter409'
                   for c in mss.BUILT_CLASSES if c != 'Vehicle506_Helicopter')
     assert sorted(builds) == want, (builds, want)
-    assert 'if(store && !(spec && spec->nativeControl))' in payload and 'stores[i]=IsStoreWeapon(ws[i]);' in payload
+    assert 'if(store && !(spec && spec->nativeControl))' in payload
+    assert srcscan.has(payload, 'specs[i]=StoreOf(ws[i]);stores[i]=specs[i]!=nullptr || IsStoreWeapon(ws[i]);')
     assert 'if(playerSeat && IsCoaxSpec(spec))return FreeSecondary(c) ? PayloadFire::secondary : PayloadFire::other;' in payload and 'return StoreOf(w)!=nullptr;' in stores
     # The frame steps' order (src/module_table.h kVehicleSteps, all kFrame: after the stock input and the Enabled test).
     steps = ('Crew', 'SeatSwitchFrame', 'AimLines', 'PlayerJetFrame', 'PayloadFrame', 'HeliSightFrame')
@@ -6497,8 +6498,8 @@ def stock_payload_and_seats_wired() -> None:
     for name in ('struct PayloadReadout', 'struct PayloadEntry', 'bool PlayerPayload(', 'struct SeatPrompt'):
         assert name in header, name
     pj = src('src/playerjet.cpp')
-    assert 'if(j.driven && AboardElsewhere(v,0))Moved(j,v);' in pj, 'playerjet.cpp: a move to the gun is no ejection'
-    assert 'AboardElsewhere(v,kGunnerSeat)' in src('src/playerjet_crew.inc'), 'playerjet_crew.inc: a move to the stick is no bail-out'
+    assert 'if(AboardElsewhere(v,0,j.pilot))Moved(j,v);' in pj, 'playerjet.cpp: only that pilot moving to the gun avoids ejection'
+    assert 'AboardElsewhere(v,kGunnerSeat,old.owner)' in src('src/playerjet_crew.inc'), 'playerjet_crew.inc: only that gunner moving to the stick avoids ejection'
     for f in ('src/payload.cpp', 'src/seatswitch.cpp'):
         assert f in src('CMakeLists.txt'), f
     assert mss.OWNER in ledger.OWNERS

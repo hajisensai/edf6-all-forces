@@ -31,6 +31,7 @@
 #include "seats.h"
 #include "fuze.h"
 #include "heli.h"
+#include "aircraft_class.h"
 #include "memory.h"
 #include "pn.h"
 #include "tvguide.h"
@@ -246,7 +247,7 @@ bool LauncherInReach(const unsigned char* b,const float* const (&at)[2],float bl
     const auto count=At<std::size_t>(v,kPartCount);
     if(parts && count<=kMostParts && Readable(parts,count*kPartStride))
         for(std::size_t i=0;i<count;++i)Body(At<const void*>(parts+i*kPartStride,kPartBody));
-    if(IsHelicopter(v))Body(At<const void*>(v,kHeliBody));
+    if(IsHelicopter(v) || aircraft::Dedicated(v))Body(At<const void*>(v,kHeliBody));
     return reached;
 }
 

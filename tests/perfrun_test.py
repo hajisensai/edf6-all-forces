@@ -573,6 +573,8 @@ def probe_parsing() -> None:
         p = perf_report.presentmon_summary(pm)
         check(p['presents'] == 3 and p['dropped'] == 1 and abs(p['change_mean'] - 25.0) < 1e-9 and
               p['modes'] == {'Hardware: Independent Flip': 3}, 'PresentMon: display changes, not displayed (latency-2)')
+        check(p['until_count'] == 2 and p['until_p95'] == 30 and p['until_p99'] == 30 and
+              p['issued_p95'] is None, 'PresentMon only counts valid display observations')
         img = perf_report.Image.__new__(perf_report.Image)
         img.names = {}
         img.pdata = sorted([(0x111B8E0, 0x111B9E0), (perf_report.APP_FRAME, perf_report.APP_FRAME + 0x400),
@@ -1235,6 +1237,35 @@ def combat_capture() -> None:
                         '[23:59:59.900] PERFHIT enemy=app:/object/GIANTANT01.sgo', lines[2],
                         '[00:00:00.501] PERFHIT enemy=partial'], 86399.5, 1.5)
     check(tags['enemy_hits_by_kind'] == {'giantant01': 1}, 'attribute real hits only within completed combat periods')
+    grouped = cb.activity([lines[0], '[23:59:59.900] PERFHIT enemy=app:/object/GIANTANT01.sgo',
+                           '[23:59:59.911] PERFHIT enemy=giantant01 n=3', lines[2]], 86399.5, 1.5)
+    check(grouped['enemy_hits_by_kind'] == {'giantant01': 4}, 'legacy grouped hit count')
+    first = lines[0]+' period=10 unlisted=4 sources=-'
+    second = lines[2]+' period=11 unlisted=1 sources=giantant01:3'
+    third = '[00:00:00.550] '+row+' period=12 unlisted=2 sources=giantspider01:2'
+    clean = cb.activity([first, second, third], 86399.5, 1.5)
+    check(clean['events']['enemy_hits'] == 8 and clean['enemy_hits_by_kind'] == {'giantant01': 3, 'giantspider01': 2}
+          and clean['unlisted_hits'] == 3 and clean['hit_batches'] == 2 and clean['invalid_hit_batches'] == 0,
+          'two complete batches agree across midnight')
+    for roster, groups in cb.ROSTERS.items():
+        names = ','.join(f'{kind}:{count}' for kind, count, *_ in groups)
+        all_hits = cb.activity([first, lines[2].replace('enemy_hits=4','enemy_hits=97')+' period=11 unlisted=0 sources='+names],
+                               86399.5, 1.5)
+        check(all_hits['enemy_hits_by_kind'] == {kind: count for kind, count, *_ in groups}
+              and all_hits['unlisted_hits'] == all_hits['invalid_hit_batches'] == 0, f'attribution of five groups in {roster}')
+    missing = cb.activity([first, third], 86399.5, 1.5)
+    check(not missing['periods'] and missing['invalid_hit_batches'] == 1, 'no carryover across missing boundary')
+    for broken in ('', 'bad', 'giantant01:2', 'giantant01:1,giantant01:2', 'giantant01:4'):
+        invalid = cb.activity([first, second.replace('giantant01:3', broken), third], 86399.5, 1.5)
+        check(invalid['invalid_hit_batches'] == 1 and invalid['events']['enemy_hits'] == 8
+              and invalid['enemy_hits_by_kind'] == {'giantspider01': 2}, 'opaque or incomplete sources '+broken)
+    duplicate = cb.activity([first, second, second, third], 86399.5, 1.5)
+    check(duplicate['events']['enemy_hits'] == 8 and duplicate['enemy_hits_by_kind'] == clean['enemy_hits_by_kind'],
+          'same-timestamp duplicate cannot double count a batch')
+    outside = cb.activity([first, second, third], 86400., .6)
+    check(outside['events']['enemy_hits'] == 4 and outside['enemy_hits_by_kind'] == {'giantspider01': 2},
+          'first row is a boundary even when its source names are present')
+
     load = cb.activity([lines[0], lines[2]+' late=2 cpu=1.25 other=1.5',
                         '[00:00:00.550] '+row+' late=15 cpu=1.50 other=6.25'], 86399.5, 1.5)
     profile = cb.load_profile(load['periods'], 16)
@@ -1264,6 +1295,17 @@ def combat_capture() -> None:
           and setup['display_hz'] == 160 and setup['cap'] == 200, 'actual worker counts, display refresh and swap chain samples')
     check(cb.render_setup('PERF CORE game=14 previous=6\nPERF CORE render=12 previous=5')['hints']
           == {'game': 14, 'render': 12}, 'verify both soft scheduler hints independently')
+    game_hint = '[15:08:33.173] PERF CORE game=14 previous=10'
+    render_hint = '[15:08:33.176] PERF CORE render=12 previous=1'
+    def both_hints(*rows):
+        return len(set(cb.render_setup('\r\n'.join(rows))['hints'].values())) == 2
+    check(both_hints(game_hint, '[15:08:33.176] HOOK perf present=1', render_hint)
+          and both_hints(render_hint, game_hint.replace('=14 ', '=0 ')), 'timestamped startup hints, either order, including CPU zero')
+    check(not both_hints(game_hint) and not both_hints(game_hint, 'PERF CORE no hint for render')
+          and not both_hints(game_hint, render_hint.replace('=12 ', '=14 ')), 'missing, denied or identical hints cannot pass')
+    check(not both_hints(game_hint, render_hint, game_hint) and not both_hints(game_hint, render_hint, 'PERF CORE no hint for game')
+          and all(not both_hints(game_hint, render_hint.replace('=12 ', '=' + bad + ' ')) for bad in ('d', '12x', '-1', '64')),
+          'ambiguous or malformed scheduler evidence cannot pass')
     import combined_bench
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)

@@ -86,10 +86,16 @@ struct Sample {
 struct Cast {
     unsigned char* collector;
     Bodies bodies;
+    Sweep::Input segment;
     Sweep sweep;
-    bool cut;                 // false: left whole (ExpandCull=0, a blast, no world, not armed, a shadow sample)
-    Sample* record;           // a shadow sample's: the cut's decisions recorded, the list left whole
-    unsigned dropped;         // the record's positions the cut would have left out so far
+    Sample* record=nullptr;   // a shadow sample's: the cut's decisions recorded, the list left whole
+    unsigned dropped=0;       // the record's positions the cut would have left out so far
+    bool cut=false;           // false: left whole (ExpandCull=0, a blast, no world, not armed, a shadow sample)
+    bool prepared=false;
+    const Sweep& ForWalk() noexcept {
+        if(!prepared){sweep.Prepare(segment);prepared=true;}
+        return sweep;
+    }
 };
 
 constexpr unsigned kSamples=16;
@@ -234,6 +240,9 @@ struct Gather {
     unsigned char* collector;
     unsigned pending=0;
     unsigned chunk[256];
+    // Only [0,pending) is ever read. Aggregate initialization otherwise
+    // clears all 1 KiB on every group, even when no part survives.
+    explicit Gather(unsigned char* c) noexcept : collector(c) {}
     void operator()(unsigned v) {
         chunk[pending++]=v;
         if(pending==256){AppendIds(collector,chunk,pending);pending=0;}
@@ -331,6 +340,7 @@ const FlatGroup* FlatOf(Thread& t,const Bodies& b,const unsigned char* group,uns
 // keep-one as the cut list would take it (its count: the whole one's less the positions dropped).
 void RecordWalk(Thread& t,Cast& c,unsigned char* collector,const unsigned char* group) {
     Sample& m=*c.record;
+    const auto& sweep=c.ForWalk();
     const int before=Rd<int>(collector,kCollectorCount);
     if(before<0 || static_cast<std::size_t>(before)<m.keep.size())m.bad=true;
     else m.keep.resize(static_cast<std::size_t>(before),1);
@@ -340,7 +350,7 @@ void RecordWalk(Thread& t,Cast& c,unsigned char* collector,const unsigned char* 
     unsigned parts=0,kept=0;
     Walk(group,[&](unsigned v) {
         const BoxEntry& b=BoxOf(t,c.bodies,v,gen);
-        const bool k=c.sweep.Touches(b.lo,b.hi);
+        const bool k=sweep.Touches(b.lo,b.hi);
         if(!parts)first=m.keep.size();
         ++parts;kept+=k ? 1u : 0u;
         m.keep.push_back(k ? 1 : 0);
@@ -353,7 +363,7 @@ void RecordWalk(Thread& t,Cast& c,unsigned char* collector,const unsigned char* 
         ++t.stats.flatChecked;
         std::size_t at=first,i=0;
         bool same=f->active==parts;
-        const unsigned cut=f->Cut(c.sweep,[&](unsigned v) {
+        const unsigned cut=f->Cut(sweep,[&](unsigned v) {
             while(same && at<m.keep.size() && !m.keep[at]){++at;++i;}
             same=same && at<m.keep.size() && v==f->ids[i];
             ++at;++i;
@@ -396,6 +406,7 @@ void __fastcall Expand(unsigned char* collector,const unsigned char* group,unsig
         return;
     }
     Stats& s=t->stats;
+    const auto& sweep=c->ForWalk();
     const unsigned long long t0=counting ? __rdtsc() : 0;
     const unsigned gen=boxGen.load(std::memory_order_relaxed);
     Gather out{collector};
@@ -404,13 +415,13 @@ void __fastcall Expand(unsigned char* collector,const unsigned char* group,unsig
         parts=f->active;
         if(parts)first=f->ids[0];
         bool groupRejected=false;
-        kept=f->Cut(c->sweep,out,&groupRejected);
+        kept=f->Cut(sweep,out,&groupRejected);
         if(groupRejected)++s.flatGroupCulled;
     } else {
         Walk(group,[&](unsigned v) {
             if(!parts++)first=v;
             const BoxEntry& b=BoxOf(*t,c->bodies,v,gen);
-            if(c->sweep.Touches(b.lo,b.hi)){out(v);++kept;}
+            if(sweep.Touches(b.lo,b.hi)){out(v);++kept;}
         });
         s.lookups+=parts;
     }
@@ -446,10 +457,10 @@ std::uintptr_t __fastcall BulletCast(unsigned char* collector,void* world,float*
     ++s.casts;
     const bool afterSettle=t->afterSettle;
     t->afterSettle=false;
-    Cast c{};
+    Cast c;
     c.collector=collector;
     unsigned char* const core=collector-kCollectorCore;
-    if(!Cfg().expandCull || !from || !to || !extent || !BodiesOf(world,c.bodies) || !c.sweep.Set(from,to,extent))++s.off;
+    if(!Cfg().expandCull || !from || !to || !extent || !BodiesOf(world,c.bodies) || !c.segment.Capture(from,to,extent))++s.off;
     else if(Rd<unsigned>(core,kCoreFlags)&kFlagBlast)++s.blast;
     else if(!armed.load(std::memory_order_relaxed))++s.unarmed;
     else {

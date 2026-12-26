@@ -42,17 +42,18 @@ constexpr std::size_t kSeatAimStick=0x2D0;   // the rider's aim stick (the mouse
 // heading and elevation (turretcam.h's convention), turned by their aim stick at TurretCamRate as the turret camera turns
 // (slower by the sight's magnification, sightzoom.h), written here once a game frame; the camera hook (GunnerCamera,
 // turretcam.cpp LookHook) places the eye just out of the airframe along it, so the gunship never hides the cross.
-struct GunnerView { ObjRef ref; const unsigned char* vehicle; const unsigned char* seat; float yaw,pitch; ULONGLONG frame; };
-GunnerView gunnerView{};
+struct GunnerView { WeakRef ref; LocalRider owner; const unsigned char* vehicle; const unsigned char* seat; float yaw,pitch; ULONGLONG frame; };
+GunnerView gunnerViews[LocalRider::kCount]{};
 SRWLOCK gunnerViewLock=SRWLOCK_INIT;
-struct GunnerRig { const unsigned char* seat; float out,up; } gunnerRig{};   // the camera hook's own (its thread)
+struct GunnerRig { const unsigned char* seat; float out,up; } gunnerRigs[LocalRider::kCount]{};   // the camera hook's own (its thread)
 
-void GunnerViewOff() noexcept {
-    AcquireSRWLockExclusive(&gunnerViewLock);gunnerView=GunnerView{};ReleaseSRWLockExclusive(&gunnerViewLock);
+void GunnerViewOff(int slot) noexcept {
+    AcquireSRWLockExclusive(&gunnerViewLock);gunnerViews[slot]=GunnerView{};ReleaseSRWLockExclusive(&gunnerViewLock);
 }
 
 // A frame of the gunner's view: begun on the view as it is drawn, then turned by the rider's stick.
-void GunnerLook(unsigned char* v) noexcept {
+void GunnerLook(unsigned char* v,const LocalRider& owner) noexcept {
+    auto& gunnerView=gunnerViews[owner.index];
     const unsigned char* const seat=SeatAt(v,kGunnerSeat);
     AcquireSRWLockShared(&gunnerViewLock);const GunnerView was=gunnerView;ReleaseSRWLockShared(&gunnerViewLock);
     float yaw=was.yaw,pitch=was.pitch;
@@ -68,12 +69,13 @@ void GunnerLook(unsigned char* v) noexcept {
         pitch=vec::Clamp(pitch-y*rate,-tcam::kPitchMost,tcam::kPitchMost);
     }
     AcquireSRWLockExclusive(&gunnerViewLock);
-    gunnerView=GunnerView{ObjRef::Of(v),v,seat,yaw,pitch,GameFrame()};
+    gunnerView=GunnerView{ObjRef::Of(v),owner,v,seat,yaw,pitch,GameFrame()};
     ReleaseSRWLockExclusive(&gunnerViewLock);
 }
 
 struct Gunner {
-    ObjRef ref;                  // the gunship the player sits at the gun of
+    WeakRef ref;                 // gunship and gunner, independent of the pilot
+    LocalRider owner;
     unsigned char* vehicle;
     float home[3];               // where they boarded
     float centre[3];             // the point they last shelled (centred: within kGunnerCentreMs)
@@ -85,9 +87,10 @@ struct Gunner {
     GunnerGun gun;               // the gun picked (GunnerPick)
     bool switchHeld;             // the switch key / LB down last frame
     GunnerReadout hud;
-} gunner{};
+};
+Gunner gunners[LocalRider::kCount]{};
 OriginShiftHook gunnerShift([](const float* off) noexcept {
-    if(gunner.ref){AddOffset(gunner.home,off);AddOffset(gunner.centre,off);}
+    for(auto& gunner:gunners)if(gunner.ref){AddOffset(gunner.home,off);AddOffset(gunner.centre,off);}
 });
 
 bool GunshipSeats(const unsigned char* v) noexcept {
@@ -113,36 +116,42 @@ void CrewGunner(const PJet& j,unsigned char* v,float dt,ULONGLONG ms) noexcept {
 
 // The player left the gun (`alive`: the gunship can still be read): over kEjectFrom they go out under the parachute
 // (EjectStart with no jet of theirs: no catch, kCatchNone); the gunship back on its NPC pilot's team.
-void GunnerLeft(bool alive,const char* how) noexcept {
+void ForgetGunner(Gunner& gunner) noexcept {
+    if(gunner.owner.index>=0)GunnerViewOff(gunner.owner.index);
+    gunner=Gunner{};
+}
+void GunnerLeft(Gunner& gunner,bool alive,const char* how) noexcept {
     unsigned char* const v=gunner.vehicle;
     const bool live=alive && !v[kDead];   // `v` read only when it can be
     const bool high=gunner.clear==kNoGround || gunner.clear>kEjectFrom;
     if(high) {
-        PJet t{};
+        PJet t{};t.pilot=gunner.owner;
         std::memcpy(t.vel,gunner.vel,12);
-        EjectStart(t,v,live);
-        bail.catchWith=pjet::kCatchNone;
+        EjectStart(t,v,live);   // no airframe of their own, so CatchOf returns kCatchNone
     }
     if(live && NpcDriver(v) && At<std::int32_t>(v,kTeam)!=jet::kTeamFriend)
         SetObjectTeam(v,jet::kTeamFriend);
     Log("GUNNER v=%p the player left the gun: %s (%.0f m over the ground)%s",v,how,gunner.clear==kNoGround ? -1.0f : gunner.clear,
         high ? ": out under the parachute" : "");
-    gunner=Gunner{};
-    GunnerViewOff();
+    ForgetGunner(gunner);
 }
 
-void GunnerBoarded(unsigned char* v) noexcept {
-    gunner=Gunner{};
+bool GunnerBoarded(Gunner& gunner,unsigned char* v,const ObjRef& rider) noexcept {
+    ForgetGunner(gunner);
+    if(!gunner.owner.Bind(rider))return false;
     gunner.ref=ObjRef::Of(v);gunner.vehicle=v;
+    if(!gunner.ref){ForgetGunner(gunner);return false;}
+    FinishBoarding(gunner.owner);
     std::memcpy(gunner.home,v+kPosition,12);
     // Called down for them, or left parked by them: its NPC pilot takes it back (seated if the seat is empty) and flies
     // its call on from here (jet.cpp ResumeNpc: off the ground it takes off).
     if(PJet* j=Find(v);j && j->board && (j->hail.phase!=kHailNone || j->keep || j->autopilot))HandBack(*j,v,"the player took its gun");
     Log("GUNNER v=%p the player at the gun, its pilot seat %s",v,NpcDriver(v) ? "an NPC's" : "empty");
+    return true;
 }
 
 // An empty pilot seat requests a real soldier once. Flight resumes only after a real pilot actually boards.
-void EnsurePilot(unsigned char* v) noexcept {
+void EnsurePilot(Gunner& gunner,unsigned char* v) noexcept {
     if(SeatRider(SeatAt(v,0))!=Rider::none){
         if(gunner.pilotTried && CrewedPilot(v))jet::ResumeNpc(v,gunner.vel);
         gunner.pilotTried=false;return;
@@ -172,8 +181,8 @@ bool GunFire(unsigned char* v,GunnerGun g,const float* at,ULONGLONG ms) noexcept
 
 // The gun picked (see the file comment): the switch key's press (pad LB) goes to the next gun that is there, round from
 // the gatling to the shells; a gun no longer there falls back to the shells.
-void GunnerPick(unsigned char* v,const unsigned char* seat) noexcept {
-    const bool keys=At<unsigned char>(seat,kSeatPad)==0;
+void GunnerPick(Gunner& gunner,unsigned char* v,const unsigned char* seat) noexcept {
+    const bool keys=gunner.owner.First() && At<unsigned char>(seat,kSeatPad)==0;
     const bool down=keys ? KeyDown(Cfg().playerJetSwitchKey) : (At<std::uint16_t>(seat,kSeatButtons)&kButtonLB)!=0;
     const bool press=down && !gunner.switchHeld;
     gunner.switchHeld=down;
@@ -192,15 +201,15 @@ void GunnerPick(unsigned char* v,const unsigned char* seat) noexcept {
 // was fired at. The secondary fire held fires the gatling, whatever gun is picked (the user, 2026-10-14: 「炮舰机的炮火位
 // 没办法用机枪开火，只能用炮」: the gatling was only behind the switch key, which the HUD did not name; asked, 「副射击=
 // 加特林」): GunshipGatlingKey (the right mouse button; a pad's RB), the shells / cannon the primary trigger.
-void GunnerFire(unsigned char* v,const float* pos,ULONGLONG ms) noexcept {
+void GunnerFire(Gunner& gunner,unsigned char* v,const float* pos,ULONGLONG ms) noexcept {
     const unsigned char* const seat=SeatAt(v,kGunnerSeat);
     const float trigger=At<float>(seat,kSeatFire);
-    const bool keys=At<unsigned char>(seat,kSeatPad)==0;
+    const bool keys=gunner.owner.First() && At<unsigned char>(seat,kSeatPad)==0;
     const bool held=keys ? KeyDown(Cfg().gunshipGatlingKey) :
                            (At<std::uint16_t>(seat,kSeatButtons)&kButtonRB)!=0;
     const bool gatling=held && GunThere(GunnerGun::gatling);
     const bool pull=gatling || (std::isfinite(trigger) && trigger>=kSeatFireOn);
-    GunnerPick(v,seat);
+    GunnerPick(gunner,v,seat);
     const GunnerGun gun=gatling ? GunnerGun::gatling : gunner.gun;
     GunnerReadout& r=gunner.hud;
     r=GunnerReadout{};
@@ -232,28 +241,32 @@ void GunnerFire(unsigned char* v,const float* pos,ULONGLONG ms) noexcept {
 // gun of a gunship with both seats.
 void GunnerFrame(unsigned char* v) noexcept {
     if(!Cfg().playerJetAll || !GunshipSeats(v))return;
-    const bool mine=gunner.ref.Is(v);
-    const bool aboard=!v[kDead] && SeatRider(SeatAt(v,kGunnerSeat))==Rider::player;
-    // Moved to the stick (seatswitch.cpp): not out of the gunship, no parachute; the pilot's path (Fly: Board) takes it.
-    if(mine && !aboard && !v[kDead] && AboardElsewhere(v,kGunnerSeat)){Log("GUNNER v=%p the player moved to another seat",v);gunner=Gunner{};GunnerViewOff();return;}
-    if(mine && !aboard){GunnerLeft(true,v[kDead] ? "the gunship destroyed" : "got out");return;}
-    if(!aboard)return;
-    if(!mine)GunnerBoarded(v);
-    SightZoomFrame(v,kGunnerSeat,true);   // the gun's sight magnified (sightzoom.cpp): no high view on this seat
+    const ObjRef rider=v[kDead] ? ObjRef{} : LocalSeat(SeatAt(v,kGunnerSeat));
+    for(auto& old:gunners)if(old.ref.Is(v) && (!old.owner.Matches(rider) || !old.owner.Current())) {
+        if(!v[kDead] && AboardElsewhere(v,kGunnerSeat,old.owner))ForgetGunner(old);
+        else GunnerLeft(old,true,v[kDead] ? "the gunship destroyed" : "got out");
+    }
+    const int slot=LocalRider::Slot(rider);
+    if(slot<0)return;
+    auto& gunner=gunners[slot];
+    if(!gunner.ref.Is(v) && !GunnerBoarded(gunner,v,rider))return;
+    SightZoomFrame(v,kGunnerSeat,true);
     const ULONGLONG ms=GameMs();
     const float* pos=reinterpret_cast<const float*>(v+kPosition);
     gunner.frame=GameFrame();
     if(const jet::Jet* e=jet::FindJet(v))std::memcpy(gunner.vel,e->m.vel,12);
     gunner.clear=GroundClearance(pos);
-    EnsurePilot(v);
-    GunnerLook(v);
-    GunnerFire(v,pos,ms);
+    EnsurePilot(gunner,v);
+    GunnerLook(v,gunner.owner);
+    GunnerFire(gunner,v,pos,ms);
 }
 
-// Once a frame: a gunship gone with the player at its gun (deleted, its wreck gone, no frame of it since): they left.
+// A gunship can disappear without another input frame. Never eject the
+// player in the other seat, or a new local soldier reusing this pad.
 void GunnerTick() noexcept {
-    if(!gunner.ref || gunner.frame+2>GameFrame())return;
-    bool gone=true;
-    __try { gone=!gunner.ref.Is(gunner.vehicle) || gunner.vehicle[kDead]; } __except(EXCEPTION_EXECUTE_HANDLER) {}
-    if(gone)GunnerLeft(false,"the gunship gone");
+    for(auto& gunner:gunners) {
+        if(!gunner.ref)continue;
+        if(!Cfg().playerJetAll || !gunner.owner.Current()){ForgetGunner(gunner);continue;}
+        if(gunner.frame+2<=GameFrame() && !objref::Alive(gunner.ref))GunnerLeft(gunner,false,"the gunship gone");
+    }
 }

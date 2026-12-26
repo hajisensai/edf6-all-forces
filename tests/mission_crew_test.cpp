@@ -1,3 +1,4 @@
+#define EDF6_TEST_AIRCRAFT_CLASS
 #include "../src/mission_crew.cpp"
 #include <cstdio>
 #include <cstdlib>
@@ -6,6 +7,8 @@ unsigned char* image=nullptr;Config config{};
 const Config& Cfg() noexcept {return config;}
 void Log(const char*,...) noexcept {}
 void EnsureInputs() noexcept {}
+bool crewReady=false;
+bool CrewInstalled() noexcept {return crewReady;}
 bool nativeReady=true,setupWorks=true;int preparations=0;
 bool RealDriverNativeReady() noexcept {return nativeReady;}
 bool PrepareNpcVehicle(unsigned char*,bool) noexcept {++preparations;return setupWorks;}
@@ -20,6 +23,11 @@ int requests=0,checks=0;
 bool Factory(unsigned char*,bool) noexcept {++requests;return true;}
 bool Id(const unsigned char* v,unsigned char* out) noexcept {std::memset(out,0,32);std::memcpy(out,&v,sizeof(v));return true;}
 void Check(bool b,const char* why){++checks;if(!b){std::fprintf(stderr,"FAIL %s\n",why);std::exit(1);}}
+void* stockVehicle=nullptr;int stockRides=0;
+void __fastcall StockRide(void* v,bool spawned) {
+    Check(v==stockVehicle && spawned==(stockRides==0),"inactive wing calls the stock ride with unchanged arguments");
+    ++stockRides;
+}
 }
 int main() {
  using namespace crew;
@@ -87,5 +95,19 @@ int main() {
  unsigned char replacement[16]{};
  Put<void*>(vehicle,kSelfCtrl,replacement);
  Check(Observe(vehicle)==first && !first->dispatched && !first->requested,"reused address starts with fresh intent");
+ ResetMissionCrew();requests=preparations=0;alreadyCrewed=false;
+ void* wingTable[80]{};wingTable[kRideSlot]=reinterpret_cast<void*>(&aircraft::FixedWingRide);
+ Put<void*>(vehicle,0,wingTable);Put<void*>(vehicle,kSelfCtrl,ctrl);
+ const auto wingRide=reinterpret_cast<RideFn>(wingTable[kRideSlot]);
+ auto* const mem=image;stockVehicle=vehicle;
+ image=reinterpret_cast<unsigned char*>(reinterpret_cast<std::uintptr_t>(&StockRide)-kStockRide);
+ wingRide(vehicle,true);
+ crewReady=true;config.enabled=false;wingRide(vehicle,false);
+ image=mem;config.enabled=true;
+ Check(stockRides==2 && !preparations && !MissionAiVehicle(vehicle),"inactive wing uses stock RideAi without recording plugin intent");
+ MissionCrewVehicleFrame(vehicle);
+ Check(!preparations && !requests,"ordinary player wing has no automatic mission crew");
+ wingRide(vehicle,true);MissionCrewVehicleFrame(vehicle);MissionCrewVehicleFrame(vehicle);
+ Check(stockRides==2 && preparations==1 && requests==1 && MissionAiVehicle(vehicle),"wing handles one explicit mission request through its own table");
  VirtualFree(image,0,MEM_RELEASE);std::printf("mission_crew: %d checks passed\n",checks);
 }

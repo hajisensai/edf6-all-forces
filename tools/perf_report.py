@@ -928,13 +928,18 @@ def presentmon_summary(path: str) -> dict:
 
     def pct(v: list[float], q: float) -> float:
         v = sorted(v)
-        return v[min(len(v) - 1, int(len(v) * q))] if v else 0.0
-    change = [v for v in col('MsBetweenDisplayChange', 'DisplayedTime') if v > 0]
-    until = [v for v in col('MsUntilDisplayed', 'DisplayLatency') if v > 0]
+        return v[max(0, math.ceil(len(v)*q)-1)] if v else 0.0
+    change = [v for v in col('MsBetweenDisplayChange', 'DisplayedTime') if math.isfinite(v) and v > 0]
+    issued = [v for v in col('MsBetweenPresents', 'CPUFrameTime') if math.isfinite(v) and v > 0]
+    until = [v for v in col('MsUntilDisplayed', 'DisplayLatency') if math.isfinite(v) and v > 0]
     dropped = sum(1 for r in rows if str(r.get('Dropped', r.get('FrameType', ''))).strip() in ('1', 'NotDisplayed'))
     return {'presents': len(rows), 'change_mean': statistics.mean(change) if change else 0.0,
             'change_p95': pct(change, 0.95), 'change_p99': pct(change, 0.99), 'dropped': dropped,
             'until_mean': statistics.mean(until) if until else 0.0,
+            'change_count': len(change), 'until_count': len(until),
+            'until_p95': pct(until, .95) if until else None, 'until_p99': pct(until, .99) if until else None,
+            'issued_count': len(issued), 'issued_p95': pct(issued, .95) if issued else None,
+            'issued_p99': pct(issued, .99) if issued else None,
             'modes': dict(collections.Counter(r.get('PresentMode', '?') for r in rows))}
 
 
@@ -1393,8 +1398,11 @@ def report(run_dir: str, top: int = 20, img: Image | None = None) -> str:
     pm = presentmon_summary(os.path.join(run_dir, 'presentmon.csv'))
     if pm:
         out += ['', f'## Display (PresentMon, {pm["presents"]} presents)', '',
-                f'- between display changes {pm["change_mean"]:.2f} ms (95th {pm["change_p95"]:.2f}, 99th '
-                f'{pm["change_p99"]:.2f}); not displayed {pm["dropped"]}; until displayed {pm["until_mean"]:.2f} ms',
+                (f'- between display changes {pm["change_mean"]:.2f} ms (95th {pm["change_p95"]:.2f}, 99th '
+                 f'{pm["change_p99"]:.2f}, n={pm["change_count"]})' if pm["change_count"] else '- display changes N/A'),
+                (f'- until displayed {pm["until_mean"]:.2f} ms (95th {pm["until_p95"]:.2f}, 99th '
+                 f'{pm["until_p99"]:.2f}, n={pm["until_count"]})' if pm["until_count"] else '- until displayed N/A'),
+                f'- not displayed {pm["dropped"]}',
                 '- present modes: ' + ', '.join(f'{k} {v}' for k, v in pm['modes'].items())]
     net = read_net(log, cw, secs)
     coop = read_coop(os.path.join(run_dir, 'coop.log'), cw)

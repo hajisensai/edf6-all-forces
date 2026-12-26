@@ -1,0 +1,166 @@
+// Collision samples shared by local air, shelter acoustics and the DXR
+// off-camera mesh. The renderer receives only a mask and owned triangles.
+// Static collision only: never query the game from a GPU callback.
+#pragma once
+#include "gpufx_rays.h"
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <vector>
+
+namespace crew::gpufx::boundary {
+inline constexpr unsigned kWidth=32,kHeight=16,kDepth=32;
+inline constexpr int kViews=2;
+struct Mask {
+    float base[3]{}; // cell-centre coordinates in the current local world
+    unsigned count=0;
+    std::uint32_t bits[kWidth*kHeight*kDepth/32]{};
+    static constexpr bool Inside(int x,int y,int z) noexcept {
+        return x>=0 && x<int(kWidth) && y>=0 && y<int(kHeight) && z>=0 && z<int(kDepth);
+    }
+    bool Solid(int x,int y,int z) const noexcept {
+        return Inside(x,y,z) && (bits[y+z*kHeight]&(1u<<x))!=0;
+    }
+    void Mark(int x,int y,int z) noexcept {
+        if(!Inside(x,y,z))return;
+        auto& word=bits[y+z*kHeight];
+        const auto bit=1u<<x;
+        if(!(word&bit)){word|=bit;++count;}
+    }
+    void MoveOrigin(const float* off) noexcept {for(int j=0;j<3;++j)base[j]+=off[j];}
+    bool Contains(const float* p) const noexcept {
+        int cell[3];
+        for(int j=0;j<3;++j) {
+            const float n=p[j]-base[j]+.5f;
+            if(!(n>=0 && n<32))return false;
+            cell[j]=static_cast<int>(n);
+        }
+        return Solid(cell[0],cell[1],cell[2]);
+    }
+};
+static_assert(sizeof(Mask)==2064);
+struct Sample {
+    float hit[3]{},normal[3]{},at=-100.f;
+    bool valid=false;
+};
+struct Environment {
+    float roof=0,windBreak=0;
+    bool ready=false;
+};
+inline void Panel(const Sample& s,int axis,std::vector<rays::Triangle>& out) {
+    // One tangent patch per hit. Never connect unrelated depths across
+    // a doorway. Grazing surfaces are sampled by the other two scans.
+    if(std::fabs(s.normal[axis])<.62f || out.size()+2>rays::kMaxExtra)return;
+    const int a=(axis+1)%3,b=(axis+2)%3;
+    float v[4][3]{};
+    for(int corner=0;corner<4;++corner) {
+        const float u=(corner&1) ? 1.f : -1.f,w=(corner&2) ? 1.f : -1.f;
+        v[corner][a]=s.hit[a]+u;v[corner][b]=s.hit[b]+w;
+        v[corner][axis]=s.hit[axis]-(u*s.normal[a]+w*s.normal[b])/s.normal[axis];
+    }
+    for(int i=0;i<2;++i) {
+        rays::Triangle triangle{};
+        for(int j=0;j<3;++j) {
+            triangle.a[j]=v[0][j];triangle.b[j]=v[i ? 3 : 1][j];triangle.c[j]=v[i ? 2 : 3][j];
+            triangle.albedo[j]=axis==1 ? .23f-.04f*j : .32f;
+        }
+        out.push_back(triangle);
+    }
+}
+class Survey {
+    static constexpr unsigned kSamples=1024;
+    std::array<Sample,kSamples> samples_{};
+    unsigned cursor_=0;
+    float previous_[3]{};
+    bool initialized_=false;
+    static int Axis(unsigned i) noexcept {return i<256 ? 0 : i<768 ? 1 : 2;}
+    static void Segment(unsigned index,const float* eye,float* start,float* end) noexcept {
+        const int axis=Axis(index),a=(axis+1)%3,b=(axis+2)%3;
+        const unsigned k=(index-(axis==0 ? 0u : axis==1 ? 256u : 768u))/2;
+        const unsigned stride=a==1 ? 8u : 16u;
+        for(int j=0;j<3;++j)start[j]=std::floor(eye[j]/2.f)*2.f;
+        start[a]+=2.f*float(k%stride)-(a==1 ? 5.f : 15.f);
+        start[b]+=2.f*float(k/stride)-(b==1 ? 5.f : 15.f);
+        if(axis==1)start[axis]+=1.5f;
+        for(int j=0;j<3;++j)end[j]=start[j];
+        end[axis]+=(index&1u) ? (axis==1 ? 48.f : 17.f) : (axis==1 ? -9.f : -17.f);
+    }
+public:
+    void Clear() noexcept {
+        for(auto& s:samples_)s.valid=false;
+        cursor_=0;initialized_=false;
+    }
+    void MoveOrigin(const float* off) noexcept {
+        for(int j=0;j<3;++j)previous_[j]+=off[j];
+        for(auto& s:samples_)if(s.valid)for(int j=0;j<3;++j)s.hit[j]+=off[j];
+    }
+    void Invalidate(const float* at,float radius) noexcept {
+        for(auto& s:samples_)if(s.valid) {
+            const float dx=s.hit[0]-at[0],dz=s.hit[2]-at[2];
+            if(dx*dx+dz*dz<=radius*radius)s.valid=false;
+        }
+    }
+    template<class Ray>
+    void SampleRays(const float* eye,float now,unsigned budget,Ray ray) noexcept {
+        for(int j=0;j<3;++j) {
+            if(!std::isfinite(eye[j])){Clear();return;}
+            if(initialized_ && std::fabs(eye[j]-previous_[j])>18.f)Clear();
+            previous_[j]=eye[j];
+        }
+        initialized_=true;
+        for(unsigned i=0;i<budget;++i) {
+            // Odd stride permutes every direction over each refresh cycle.
+            const unsigned index=(cursor_++*269u)&(kSamples-1);
+            float a[3]{},b[3]{};Segment(index,eye,a,b);
+            auto& s=samples_[index];s.valid=false;s.at=now;
+            if(!ray(a,b,s.hit,s.normal))continue;
+            const int axis=Axis(index);
+            float n=0;bool good=true;
+            for(int j=0;j<3;++j) {
+                n+=s.normal[j]*s.normal[j];
+                if(!(s.hit[j]>=(std::min)(a[j],b[j])-.2f && s.hit[j]<=(std::max)(a[j],b[j])+.2f))good=false;
+            }
+            if(!good || !(n>.25f && n<4.f))continue;
+            const float sign=s.normal[axis]*(b[axis]-a[axis])>0 ? -1.f : 1.f;
+            for(auto& v:s.normal)v*=sign/std::sqrt(n);
+            s.valid=true;
+        }
+    }
+    Environment Build(const float* eye,float now,const float* wind,Mask& out,std::vector<rays::Triangle>* mesh) const {
+        out={};
+        for(int j=0;j<3;++j)out.base[j]=std::floor(eye[j])-(j==1 ? 6.f : 16.f);
+        Environment environment{};
+        if(!initialized_)return environment;
+        if(mesh)mesh->clear();
+        unsigned ceilings=0,obstacles=0;
+        const float speed=std::sqrt(wind[0]*wind[0]+wind[2]*wind[2]);
+        for(unsigned i=0;i<kSamples;++i) {
+            const auto& s=samples_[i];
+            if(!s.valid || now<s.at || now-s.at>2.5f)continue;
+            const int axis=Axis(i);
+            if(std::fabs(s.normal[axis])<.46f)continue;
+            const float x=s.hit[0]-eye[0],y=s.hit[1]-eye[1],z=s.hit[2]-eye[2];
+            if(std::fabs(x)>18.f || std::fabs(z)>18.f || std::fabs(y)>50.f)continue;
+            if(axis==1 && y>1.65f && x*x+z*z<14.f)++ceilings;
+            if(axis!=1 && std::fabs(y)<3.5f && x*x+z*z<81.f && x*wind[0]+z*wind[2]<-speed)++obstacles;
+            if(mesh)Panel(s,axis,*mesh);
+            if(y>11.f || y<-8.f)continue;
+            const int a=(axis+1)%3,b=(axis+2)%3;
+            for(int k=0;k<4;++k) {
+                int q[3]{};
+                q[a]=int(std::floor(s.hit[a]-out.base[a]))-(k&1);
+                q[b]=int(std::floor(s.hit[b]-out.base[b]))-((k>>1)&1);
+                const float u=out.base[a]+q[a]-s.hit[a],v=out.base[b]+q[b]-s.hit[b];
+                const float plane=s.hit[axis]-(u*s.normal[a]+v*s.normal[b])/s.normal[axis];
+                q[axis]=int(std::floor(plane-out.base[axis]+(s.normal[axis]>0 ? .01f : .99f)));
+                out.Mark(q[0],q[1],q[2]);
+            }
+        }
+        environment.roof=std::clamp(float(ceilings)/7.f,0.f,1.f);
+        environment.windBreak=std::clamp(float(obstacles)/10.f,0.f,1.f);
+        environment.ready=cursor_>=128;
+        return environment;
+    }
+};
+} // namespace crew::gpufx::boundary

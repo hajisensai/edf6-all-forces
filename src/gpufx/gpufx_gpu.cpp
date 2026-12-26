@@ -9,6 +9,7 @@
 #include <d3d11_1.h>
 #include <d3dcompiler.h>
 #include <wrl/client.h>
+#include "../embedded_dxbc.h"
 
 #include <algorithm>
 #include <array>
@@ -47,6 +48,10 @@ cbuffer Frame : register(b0) {
     float4 HeatTime;   // x: seconds (the heat haze's noise), yz: inverse cloud viewport
     float4 ViewPort;   // the bound viewport: x, y, width, height (target pixels; split screen: this view's rectangle)
     float4 Clouds;
+    float4 CloudMotion;
+    row_major float4x4 RayView;
+    float4 RayLens;
+    float4 Bounce[8]; // view-space patch/radius and RGB, count in HeatTime.w
 };
 cbuffer BatchConstants : register(b1) {
     uint Base;
@@ -135,6 +140,17 @@ float ShadowAt(float3 v) {
     m = saturate((m - ref) / range + 1.0);
     float2 row = lerp(m.xz, m.yw, f.x);
     float lit = lerp(row.x, row.y, f.y);
+    // Four extra PCF taps at dynamic cascade edges.
+    if (lit>.001 && lit<.999 && w>8 && h>8 && abs(range)>1e-8) {
+        int radius=1+int(2.0*(1.0-lit));
+        float sum=0;
+        [unroll] for(int tap=0;tap<4;tap++) {
+            int2 delta=int2((tap&1)!=0 ? radius : -radius,(tap&2)!=0 ? radius : -radius);
+            int2 texel=clamp(i+delta,int2(0,0),int2(w,h)-1);
+            sum+=saturate((ShadowMap.Load(int4(texel,slice,0)).x-ref)/range+1.0);
+        }
+        lit=lerp(lit,sum*.25,.5);
+    }
     float away = saturate((z - Sh[18].x) * Sh[18].y);
     return lit + away * (1.0 - lit);
 }
@@ -454,6 +470,25 @@ float4 PsGroup(V i, const uint group) {
         float hg = 0.6975 / pow(max(1.3025 - 1.1 * cosT, 1e-3), 1.5);
         float trans = hg * (1.0 - thick) * 0.22;
         float3 light = amb * (1.0 - 0.55 * thick) + sunRgb * sunShadow * (wrap * shadow + trans) + extra * (1.0 - 0.5 * thick);
+        // Integrate single scattering along the visible puff column.
+        if (HeatTime.w>0 && i.basis.z<.5) {
+            float3 eyeRay=normalize(i.vpos.xyz);
+            float span=clamp(i.misc.z,.25,5.0);
+            float absorb=exp(-thick*.85);
+            [loop] for(uint j=0;j<uint(HeatTime.w);j++) {
+                float4 emitter=Bounce[2*j];
+                float3 delta=emitter.xyz-i.vpos.xyz;
+                if(dot(delta,delta)>(emitter.w+span)*(emitter.w+span))continue;
+                float transmission=1,scatter=0;
+                [unroll] for(int layer=0;layer<3;layer++) {
+                    float3 q=(delta+eyeRay*((1-layer)*span))/emitter.w;
+                    float fall=saturate(1-dot(q,q));
+                    scatter+=transmission*(1-absorb)*fall*fall;
+                    transmission*=absorb;
+                }
+                light+=Bounce[2*j+1].rgb*scatter*2.2;
+            }
+        }
         float3 rgb = i.color.rgb * light;
         return float4(rgb * a, a * (1.0 - i.basis.z));
     }
@@ -613,9 +648,13 @@ float Billow(float3 p) {
 // `detail` 0..1: how much of the fine erosion (three more noises); a distant bank keeps its broad shape only.
 float CloudMass(float3 p, float detail) {
     float y = (p.y-Clouds.x)/Clouds.y;
+    // Look up the travelling shelf at its material coordinate. Both
+    // cloud self-shadow and the shadow cast onto the scene use this.
+    p.xz-=CloudMotion.xy;
+    p.y+=CloudMotion.w-CloudMotion.z;
     float2 q = p.xz/Clouds.w;
     float n = .68*CloudNoise(q,0xC10D5u)+.32*CloudNoise(q*2.7+float2(17.3,-5.1),0xC10D6u);
-    float edge = 1.0-saturate(Clouds.z);
+    float edge = 1.0-saturate(abs(Clouds.z));
     float bank = smoothstep(edge-.08,edge+.12,n);
     if (bank<=0.0 || y>=1.0) return 0.0;
     float b = Billow(p/203.0);
@@ -683,12 +722,91 @@ float4 PsCloud(float4 pos : SV_Position) : SV_Target0 {
     }
     return sum;
 }
+Texture2D<float4> RayInput : register(t19);
+Texture2D<float4> RayResult : register(t20);
+float4 PackRays(float4 position:SV_Position):SV_Target0 {
+    float2 px=ViewPort.xy+position.xy/float2(640,360)*ViewPort.zw;
+    int3 pixel=int3(int2(px),0);
+    float z=Depth.Load(pixel);
+    float depth=z>0 && z<1 ? SceneDistance(px) : 0;
+    return float4(min(max(RayInput.Load(pixel).rgb,0),32),depth<6000 ? depth : 0);
+}
+// Reprojection rejects a changed surface, an old image behind the eye or
+// another local player's viewport. Never apply a late shadow over the HUD.
+float4 HistoryLight(float3 v) {
+    float3 p=mul(v-View[3].xyz,transpose((float3x3)View));
+    float3 local=mul(float4(p,1),RayView).xyz;
+    float z=local.z*(Proj._34<0 ? -1 : 1);
+    if(z<=.03 || z>=2400)return 0;
+    float2 uv=((local.xy*RayLens.xy+local.z*RayLens.zw)/z)*float2(.5,-.5)+.5;
+    if(any(uv<=0) || any(uv>=1))return 0;
+    float ref=RayInput.SampleLevel(Linear,uv,0).w;
+    float error=abs(ref-z)/max(.04,z*.012);
+    return RayResult.SampleLevel(Linear,uv,0)*(1-smoothstep(.25,1,error));
+}
+bool ProjectSample(float3 p,out float2 px) {
+    float4 q=mul(float4(p,1),Proj);
+    float2 uv=q.xy/max(q.w,.0001)*float2(.5,-.5)+.5;
+    px=ViewPort.xy+uv*ViewPort.zw;
+    return q.w>.001 && all(uv>.001) && all(uv<.999);
+}
+float3 BounceLight(float3 v) {
+    float3 sum=0;
+    float3 normal=cross(ddx(v),ddy(v));
+    normal*=rsqrt(max(dot(normal,normal),1e-16));
+    if(dot(normal,v)>0)normal=-normal;
+    [loop] for(uint j=0;j<uint(HeatTime.w);j++) {
+        float4 emitter=Bounce[2*j];
+        float3 toward=emitter.xyz-v;
+        float r2=dot(toward,toward);
+        if(r2>=emitter.w*emitter.w)continue;
+        float fall=saturate(1-r2/(emitter.w*emitter.w));
+        float facing=saturate(.28+.72*dot(normal,toward*rsqrt(max(.01,r2))));
+        float occlusion=0;
+        [unroll] for(int k=1;k<=4;k++) {
+            float3 samplePos=v+toward*(.2*k);
+            float2 pixel;
+            if(ProjectSample(samplePos,pixel)) {
+                float gap=abs(samplePos.z)-SceneDistance(pixel);
+                occlusion+=smoothstep(.08,.5,gap)*(1-smoothstep(2,6,gap));
+            }
+        }
+        sum+=Bounce[2*j+1].rgb*fall*fall*facing*exp(-occlusion)*.55;
+    }
+    return min(sum,.4);
+}
 float4 PsHaze(float4 pos : SV_Position) : SV_Target0 {
     float2 uv = (pos.xy-ViewPort.xy)/ViewPort.zw;
     float3 ray = SkyRay(uv);
     float d = SceneDistance(pos.xy);
     float a = HazeAlpha(ray*(d<Haze.w ? d : Haze.w));
     float4 air = float4(HazeLight(normalize(ray))*a,a);
+    if(Fade.w>0 && d<2400) {
+        float rawZ=Depth.Load(int3(int2(pos.xy),0));
+        if(rawZ>0 && rawZ<1) {
+            float4 traced=HistoryLight(ray*d);
+            air+=(1-a)*traced;
+        }
+    }
+    if(HeatTime.w>0 && Fade.w==0) {
+        float3 indirect=BounceLight(ray*min(d,8000));
+        float rawDepth=Depth.Load(int3(int2(pos.xy),0));
+        if(rawDepth>0 && rawDepth<1)air.rgb+=(1-a)*indirect;
+    }
+    // Project the same macro cloud field towards the scene sun. Only affect
+    // surfaces below the deck, never the clear-depth sky or the HUD.
+    if (Clouds.z!=0 && Clouds.y>0 && Clouds.w>0 && d>0 && d<8000) {
+        float raw=Depth.Load(int3(int2(pos.xy),0)).x;
+        float3x3 invR=transpose((float3x3)View);
+        float3 sun=mul(SunView.xyz,invR);
+        float3 world=mul(ray*d-View[3].xyz,invR);
+        float light=smoothstep(.06,.65,dot(SunColor.rgb,float3(.21,.72,.07)));
+        if (raw>0 && raw<1 && sun.y>.08 && world.y<Clouds.x && light>0) {
+            float3 sampleAt=world+sun*((Clouds.x+.25*Clouds.y-world.y)/sun.y);
+            float shade=saturate(CloudMass(sampleAt,0))*light*smoothstep(.08,.35,sun.y);
+            air.a+=(1-air.a)*.19*shade;
+        }
+    }
     if (Clouds.z<=0.0) return air;
     // Recheck the full-resolution depth along silhouettes before upsampling.
     float3 up = View[1].xyz;
@@ -763,7 +881,10 @@ SV ShapeVs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         o.vpos=cv;
         return o;
     }
-    if (s.type == 1u || s.type == 5u || s.type == 6u || s.type == 9u) {
+    if (s.type == 11u) {
+        vp = ShapeView(s.pos+c.x*s.u+c.y*s.v+(c.x*c.y)*s.core.xyz);
+        o.local=float4(c,0,0);
+    } else if (s.type == 1u || s.type == 5u || s.type == 6u || s.type == 9u) {
         // In the shape's own plane; the rune's and the arc's glow reach a little past their radius.
         float g = (s.type == 5u || s.type == 9u) ? 1.0 : 1.12;
         vp = ShapeView(s.pos + (c.x * s.u + c.y * s.v) * g);
@@ -1082,10 +1203,14 @@ float2 ImpactWave(float2 xz, float4 wave) {
     float height=wave.w*exp(-abs(front)*3.5-wave.z*1.6)*sin(front*17.0);
     return offset*(height/max(0.01,r));
 }
-float3 Liquid(float2 worldXZ, float seconds, float rain, float3 ray, Shape s) {
-    float p1 = seconds*1.8 + dot(worldXZ, float2(0.7, 0.5));
-    float p2 = seconds*(-2.3) + dot(worldXZ, float2(-0.6, 0.85));
-    float2 w = cos(p2)*float2(-0.022,0.03) + cos(p1)*float2(0.03,0.02);
+float3 Liquid(float3 world, float seconds, float rain, float3 ray, Shape s) {
+    float2 worldXZ=world.xz;
+    // Same ambient wind as the airborne puffs. A residual standing
+    // oscillation survives in a calm or sheltered pool.
+    float p1 = dot(worldXZ, float2(0.7, 0.5))-s.p.w;
+    float p2 = dot(worldXZ, float2(-0.6, 0.85))-s.soft;
+    float2 w = cos(p2)*(.6+.4*cos(seconds*2.3))*float2(-0.022,0.03)
+             + cos(p1)*(.6+.4*cos(seconds*1.8))*float2(0.03,0.02);
     float2 uv = worldXZ*1.6;
     float2 cell = floor(uv);
     float2 h = frac(sin(float2(dot(cell,float2(127.1,311.7)),dot(cell,float2(269.5,183.3))))*43758.5453);
@@ -1101,7 +1226,28 @@ float3 Liquid(float2 worldXZ, float seconds, float rain, float3 ray, Shape s) {
     float f = 0.035 + 0.965*pow(saturate(1.0+dot(ray,n)),4.0);
     float3 baseCol = float3(0.015,0.038,0.049);
     float3 skyCol = lerp(float3(0.36,0.49,0.63),float3(0.18,0.22,0.27),rain)*Ambient.rgb;
-    float spec = pow(saturate(dot(mul(float4(reflected,0),View).xyz,SunView.xyz)),96.0);
+    float3 reflectedView=mul(float4(reflected,0),View).xyz;
+    float spec = pow(saturate(dot(reflectedView,SunView.xyz)),96.0);
+    // Trace only visible puddles. Misses, off-screen rays and clear
+    // depth retain the environment reflection.
+    if(ShapeFlags.x>0 && s.p.x>0 && reflected.y>0) {
+        float3 start=mul(float4(world+float3(0,.05,0),1),View).xyz;
+        float prior=0;
+        [loop] for(int k=1;k<=10;k++) {
+            float3 pt=start+(.14*k*k)*reflectedView;
+            float2 px;
+            if(!ProjectSample(pt,px))break;
+            float gap=abs(pt.z)-SceneDistance(px);
+            if(gap>0 && prior<=0 && gap<.35+.28*k) {
+                float raw=Depth.Load(int3(int2(px),0));
+                float2 edgeUV=abs((px-ViewPort.xy)/ViewPort.zw*2-1);
+                float weight=(1-smoothstep(.72,.99,max(edgeUV.x,edgeUV.y)))*(.9-.36*rain);
+                if(raw>0 && raw<1)skyCol=lerp(skyCol,min(SceneColor.Load(int3(int2(px),0)).rgb,3.0),weight);
+                break;
+            }
+            prior=gap;
+        }
+    }
     float edge = envelope*envelope*0.36 + 0.018*abs(sin(p1*3.1+p2)*cos(p2*2.3));
     return (spec*SunColor.rgb+lerp(baseCol,skyCol,f)+skyCol*edge)*max(0.25,SunColor.w);
 }
@@ -1113,8 +1259,8 @@ float4 ShapeWater(Shape s, SV i) {
     float delta = SceneDistance(i.pos.xy)-depth;
     float wet = saturate(delta*30.0) * (1.0-smoothstep(11.0,15.0,dist));
     if (wet<=0 || ray.y>=0) discard;
-    float3 col=Liquid(world.xz,s.p.y,s.p.z,ray/max(dist,0.01),s);
-    float a=wet*lerp(0.39,0.72,s.p.x);
+    float3 col=Liquid(world,s.p.y,s.p.z,ray/max(dist,0.01),s);
+    float a=wet*lerp(0.39,0.72,s.p.x)*saturate(s.fade);
     return float4(col*a,a);
 }
 
@@ -1171,6 +1317,18 @@ float4 ShapePs(SV i) : SV_Target0 {
     Shape s = Shapes[i.id];
     float aa = length(fwidth(i.local.xy));   // outside the branches (one gradient for all kinds)
     float4 o = 0.0;
+    if(s.type==11u) {
+        // A real scene surface at the interpolated fabric depth. Draw
+        // both sides of the open tube. Cloth transmits a little sunlight.
+        float visible=s.fade*ShapeVisible(i.pos.xy,abs(i.vpos.z),s.soft);
+        if(visible<=0)discard;
+        float3 n=mul(float4(s.p.xyz,0),View).xyz;
+        n=dot(n,i.vpos)>0 ? -n : n;
+        float direct=dot(n,SunView.xyz);
+        float3 light=Ambient.rgb*.84+SunColor.rgb*(saturate(direct)+s.p.w*.32*saturate(-direct));
+        float hem=1-.12*s.p.w*smoothstep(.84,.99,abs(i.local.y));
+        return float4(s.color.rgb*light*SunColor.w*hem*visible,visible);
+    }
     if(s.type==10u)return HistoryPs(s,i);
     if(s.type==9u)return ShapeWater(s,i);
     if(s.type==8u)return ShapeShield(s,i);
@@ -1353,10 +1511,10 @@ struct FrameConstants {
     float haze[4],hazeColor[4];
     float heatTime[4];
     float viewport[4];
-    float clouds[4];
+    float clouds[4],cloudMotion[4],oldView[16],oldLens[4],bounce[4][8];
 };
-// The HLSL cbuffer Frame: two float4x4 and ten float4, the same order.
-static_assert(sizeof(FrameConstants)==2*64+10*16,"FrameConstants is the HLSL cbuffer Frame");
+// The HLSL cbuffer Frame: two float4x4 and twenty-four float4, the same order.
+static_assert(sizeof(FrameConstants)==2*64+24*16,"FrameConstants is the HLSL cbuffer Frame");
 struct BatchConstants {
     std::uint32_t base,gridX,gridY,frames,kind;
     float cornerScale,uInset;
@@ -1457,7 +1615,8 @@ struct Renderer::Impl final {
     // the colour target a dark lens bends (made at the first lens of a Draw).
     ComPtr<ID3D11VertexShader> shapeVs;
     ComPtr<ID3D11VertexShader> hazeVs;
-    ComPtr<ID3D11PixelShader> hazePs,cloudPs;
+    ComPtr<ID3D11PixelShader> hazePs,cloudPs,rayPack;
+    rays::Bridge rayBridge[2];
     ComPtr<ID3D11RenderTargetView> cloudTarget;
     ComPtr<ID3D11ShaderResourceView> cloudView;
     static constexpr UINT cloudW=640,cloudH=360;
@@ -1492,7 +1651,7 @@ struct Renderer::Impl final {
     void DrawScars(ID3D11DeviceContext* ctx,const scars::Visible& patches) {
         if(!burnTried) {
             burnTried=true;
-            ComPtr<ID3DBlob> v,p;
+            dxbc::Code v,p;
             const D3D11_INPUT_ELEMENT_DESC elem={"POSITION",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0};
             if(Compile("BurnVs","vs_5_0",v) && Compile("BurnPs","ps_5_0",p) &&
                SUCCEEDED(device->CreateVertexShader(v->GetBufferPointer(),v->GetBufferSize(),nullptr,&burnVs)) &&
@@ -1556,10 +1715,14 @@ struct Renderer::Impl final {
 
     ~Impl() noexcept { if(compilerModule)FreeLibrary(compilerModule); }
 
-    bool Compile(const char* entry,const char* profile,ComPtr<ID3DBlob>& blob) noexcept {
+    bool Compile(const char* entry,const char* profile,dxbc::Code& blob) noexcept {
+#ifdef EDF6_EMBED_DXBC
+        return dxbc::Get("gpufx",entry,profile,blob);
+#else
         ComPtr<ID3DBlob> errors;
         return SUCCEEDED(compile(kShaders,sizeof(kShaders)-1,"gpufx",nullptr,nullptr,entry,profile,
-            D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_WARNINGS_ARE_ERRORS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&blob,&errors));
+            dxbc::kFlags,0,&blob,&errors));
+#endif
     }
 
     bool Initialize(ID3D11DeviceContext* value) noexcept {
@@ -1574,29 +1737,33 @@ struct Renderer::Impl final {
             D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED : 0;
         if(FAILED(device1->CreateDeviceContextState(flags,&level,1,D3D11_SDK_VERSION,__uuidof(ID3D11Device1),nullptr,&isolated)))
             return false;
+#ifndef EDF6_EMBED_DXBC
         compilerModule=LoadLibraryExW(L"d3dcompiler_47.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
         if(!compilerModule)return false;
         const FARPROC address=GetProcAddress(compilerModule,"D3DCompile");
         static_assert(sizeof(address)==sizeof(compile),"Windows function pointer size");
         std::memcpy(&compile,&address,sizeof(compile));
         if(!compile)return false;
-        ComPtr<ID3DBlob> vsCode;
+#endif
+        dxbc::Code vsCode;
         if(!Compile("Vs","vs_5_0",vsCode))return false;
         static constexpr const char* kPs[5]={"PsOurs","PsStock","PsStockLit","PsEfs","PsStockLitA"};
         for(int k=0;k<5;++k) {
-            ComPtr<ID3DBlob> psCode;
+            dxbc::Code psCode;
             if(!Compile(kPs[k],"ps_5_0",psCode) ||
                FAILED(device->CreatePixelShader(psCode->GetBufferPointer(),psCode->GetBufferSize(),nullptr,&ps[k])))return false;
         }
         if(FAILED(device->CreateVertexShader(vsCode->GetBufferPointer(),vsCode->GetBufferSize(),nullptr,&vs)))return false;
         {
-            ComPtr<ID3DBlob> shapeVsCode,shapePsCode;
+            dxbc::Code shapeVsCode,shapePsCode;
             if(!Compile("ShapeVs","vs_5_0",shapeVsCode) || !Compile("ShapePs","ps_5_0",shapePsCode) ||
                FAILED(device->CreateVertexShader(shapeVsCode->GetBufferPointer(),shapeVsCode->GetBufferSize(),nullptr,&shapeVs)) ||
                FAILED(device->CreatePixelShader(shapePsCode->GetBufferPointer(),shapePsCode->GetBufferSize(),nullptr,&shapePs)))return false;
         }
         {
-            ComPtr<ID3DBlob> hazeVsCode,hazePsCode,cloudCode;
+            dxbc::Code hazeVsCode,hazePsCode,cloudCode,rayCode;
+            if(Compile("PackRays","ps_5_0",rayCode))
+                device->CreatePixelShader(rayCode->GetBufferPointer(),rayCode->GetBufferSize(),nullptr,&rayPack);
             D3D11_TEXTURE2D_DESC desc{};
             desc.Width=cloudW;desc.Height=cloudH;desc.MipLevels=1;desc.ArraySize=1;
             desc.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;desc.SampleDesc.Count=1;
@@ -1612,7 +1779,7 @@ struct Renderer::Impl final {
                FAILED(device->CreatePixelShader(hazePsCode->GetBufferPointer(),hazePsCode->GetBufferSize(),nullptr,&hazePs)))return false;
         }
         {
-            ComPtr<ID3DBlob> heatVsCode,heatPsCode;
+            dxbc::Code heatVsCode,heatPsCode;
             if(!Compile("HeatVs","vs_5_0",heatVsCode) || !Compile("PsHeat","ps_5_0",heatPsCode) ||
                FAILED(device->CreateVertexShader(heatVsCode->GetBufferPointer(),heatVsCode->GetBufferSize(),nullptr,&heatVs)) ||
                FAILED(device->CreatePixelShader(heatPsCode->GetBufferPointer(),heatPsCode->GetBufferSize(),nullptr,&heatPs)))return false;
@@ -1623,7 +1790,7 @@ struct Renderer::Impl final {
             hv.Buffer.FirstElement=0;hv.Buffer.NumElements=static_cast<UINT>(heat::kMostHeat);
             if(FAILED(device->CreateBuffer(&hb,nullptr,&heatBuffer)) ||
                FAILED(device->CreateShaderResourceView(heatBuffer.Get(),&hv,&heatView)))return false;
-            ComPtr<ID3DBlob> shockVsCode,shockPsCode;
+            dxbc::Code shockVsCode,shockPsCode;
             if(!Compile("ShockVs","vs_5_0",shockVsCode) || !Compile("PsShock","ps_5_0",shockPsCode) ||
                FAILED(device->CreateVertexShader(shockVsCode->GetBufferPointer(),shockVsCode->GetBufferSize(),nullptr,&shockVs)) ||
                FAILED(device->CreatePixelShader(shockPsCode->GetBufferPointer(),shockPsCode->GetBufferSize(),nullptr,&shockPs)))return false;
@@ -1903,7 +2070,10 @@ struct Renderer::Impl final {
 };
 
 Renderer::Renderer() noexcept=default;
-Renderer::~Renderer() noexcept=default;
+Renderer::~Renderer() noexcept {
+    // No COM releases, queue waits or runtime unloads during process teardown.
+    if(rays::processExiting.load(std::memory_order_acquire))(void)impl_.release();
+}
 
 void Renderer::SetFlipbook(const std::uint8_t* rgba) noexcept {
     if(!rgba || (impl_ && impl_->flipView))return;
@@ -2092,6 +2262,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                     std::memcpy(prims+used,batch.shapes,sizeof(ShapePrim)*static_cast<std::size_t>(n));
                 }
                 for(int i=0;i<n && !lensWanted;++i)lensWanted=batch.shapes[i].type==static_cast<std::uint32_t>(ShapeType::darkLens) ||
+                    (batch.shapes[i].type==static_cast<std::uint32_t>(ShapeType::liquid) && batch.shapes[i].p[0]>0.f) ||
                     (batch.shapes[i].type==static_cast<std::uint32_t>(ShapeType::history) && batch.shapes[i].p[1]>=0);
                 used+=n;
             }
@@ -2126,8 +2297,17 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
     f.screen[2]=1.0f/f.screen[0];f.screen[3]=1.0f/f.screen[1];
     std::memcpy(f.haze,view.haze,sizeof(f.haze));std::memcpy(f.hazeColor,view.hazeColor,12);
     f.heatTime[0]=view.clock;
+    const unsigned bounceCount=(std::min)(4u,view.bounceCount);
+    f.heatTime[3]=static_cast<float>(bounceCount);
+    for(unsigned j=0;j<bounceCount;++j) {
+        const float* src=view.bounce[j];
+        for(unsigned k=0;k<3;++k)f.bounce[j][k]=src[0]*view.view[k]+src[1]*view.view[4+k]+
+            src[2]*view.view[8+k]+view.view[12+k];
+        std::memcpy(f.bounce[j]+3,src+3,5*sizeof(float));
+    }
     f.heatTime[1]=1.f/s.cloudW;f.heatTime[2]=1.f/s.cloudH;
     std::memcpy(f.clouds,view.cloud,sizeof(f.clouds));
+    std::memcpy(f.cloudMotion,view.cloudMotion,sizeof(f.cloudMotion));
     f.viewport[0]=vp.TopLeftX;f.viewport[1]=vp.TopLeftY;f.viewport[2]=vp.Width;f.viewport[3]=vp.Height;
     if(FAILED(context->Map(s.frameCb.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map)))return refuse("constant map failed");
     std::memcpy(map.pData,&f,sizeof(f));
@@ -2158,7 +2338,8 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
         bool gpuReady=false;
         if(view.sim || gpuBatch>=0) {
             if(s.sim.Init(s.device.Get(),s.compile)) {
-                if(view.sim)st.simulated=s.sim.Simulate(context,*view.sim);   // false: the records kept for the next Draw
+                if(view.sim)st.simulated=s.sim.Simulate(context,*view.sim);
+                st.air=s.sim.Reading();   // false: the records kept for the next Draw
                 if(gpuBatch>=0) {
                     const auto prepare=[&]() noexcept {
                         gpuReady=s.sim.Prepare(context,view.view,view.proj,st.lookNegZ,batches[gpuBatch].fillBudget);
@@ -2201,8 +2382,76 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
         ID3D11ShaderResourceView* dv=s.depthView.Get();
         context->PSSetShaderResources(2,1,&dv);
         if(view.scars && !view.scars->empty())s.DrawScars(context,*view.scars);
+        // Pack the opaque scene and queue DXR on the same adapter. Read
+        // the most recent finished sample, never pause for the async path.
+        if(!view.rayMode && view.eyeIndex<2)s.rayBridge[view.eyeIndex].CancelStartup();
+        if(view.rayMode && view.eyeIndex<2 && s.rayPack && std::abs(view.proj[11])>.5f) {
+            auto& bridge=s.rayBridge[view.eyeIndex];
+            auto* packed=bridge.Prepare(context);
+            if(packed) {
+                ComPtr<ID3D11ShaderResourceView> shared;
+                if(cd.BindFlags&D3D11_BIND_SHADER_RESOURCE) {
+                    D3D11_SHADER_RESOURCE_VIEW_DESC source{};
+                    source.Format=rtvDesc.Format;source.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;
+                    source.Texture2D.MipLevels=1;source.Texture2D.MostDetailedMip=rtvDesc.Texture2D.MipSlice;
+                    s.device->CreateShaderResourceView(color.Get(),&source,&shared);
+                }
+                if(!shared && s.PrepareScene(cd,rtvDesc)) {
+                    context->CopyResource(s.sceneCopy.Get(),color.Get());
+                    shared=s.sceneView;
+                }
+                if(shared) {
+                    D3D11_VIEWPORT low{0,0,float(rays::kWidth),float(rays::kHeight),0,1};
+                    context->OMSetRenderTargets(1,&packed,nullptr);
+                    context->OMSetBlendState(nullptr,nullptr,0xffffffffu);
+                    context->OMSetDepthStencilState(s.noDepth.Get(),0);
+                    context->RSSetViewports(1,&low);
+                    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                    context->VSSetShader(s.hazeVs.Get(),nullptr,0);
+                    context->PSSetShader(s.rayPack.Get(),nullptr,0);
+                    context->PSSetShaderResources(19,1,shared.GetAddressOf());
+                    context->Draw(3,0);
+                    ID3D11ShaderResourceView* empty=nullptr;
+                    context->PSSetShaderResources(19,1,&empty);
+                    context->OMSetRenderTargets(1,&target,s.testView.Get());
+                    context->OMSetBlendState(s.blend.Get(),nullptr,0xffffffffu);
+                    context->RSSetViewports(1,&vp);
+                    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+                    context->VSSetShader(s.vs.Get(),nullptr,0);
+                    context->PSSetShader(nullptr,nullptr,0);
+                    context->OMSetDepthStencilState(nullptr,0);
+                    rays::Camera camera{};
+                    camera.projection[0]=view.proj[0];camera.projection[1]=view.proj[5];
+                    camera.projection[2]=view.proj[8];camera.projection[3]=view.proj[9];
+                    std::memcpy(camera.light,f.sun,12);
+                    camera.light[3]=std::clamp(view.sunColor[1]*2.f,0.f,1.f);
+                    std::memcpy(camera.up,view.view+4,12);camera.up[3]=st.lookNegZ ? -1.f : 1.f;
+                    std::memcpy(camera.view,view.view,sizeof(camera.view));
+                    for(int k=0;k<3;++k)camera.environment[k]=view.ambient[k];
+                    camera.environment[3]=view.wetness;
+                    camera.time=view.clock;
+                    if(view.sim)std::memcpy(camera.originDelta,view.sim->moved,sizeof(camera.originDelta));
+                    camera.additional=view.triangleCount;camera.bounces=bounceCount;
+                    std::memcpy(camera.flash,f.bounce,sizeof(f.bounce));
+                    st.rayQueued=bridge.Trace(camera,view.geometry,view.rayMode==1);
+                    const auto* history=bridge.History();
+                    if(st.rayQueued && history && history->time<=camera.time && camera.time-history->time<.18f &&
+                       std::memcmp(camera.originDelta,history->originDelta,sizeof(camera.originDelta))==0 &&
+                       SUCCEEDED(context->Map(s.frameCb.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map))) {
+                        std::memcpy(f.oldView,history->view,sizeof(f.oldView));
+                        std::memcpy(f.oldLens,history->projection,sizeof(f.oldLens));f.fade[3]=1;
+                        std::memcpy(map.pData,&f,sizeof(f));context->Unmap(s.frameCb.Get(),0);
+                        ID3D11ShaderResourceView* previous[]={bridge.Input(),bridge.Result()};
+                        context->PSSetShaderResources(19,2,previous);
+                        context->PSSetSamplers(0,1,s.sampler.GetAddressOf());
+                        st.rayComposed=true;st.rayAge=bridge.Age();
+                    }
+                }
+            }
+            st.rayFailure=bridge.Failure();st.rayError=bridge.Error();
+        }
         // The aerial perspective over the scene (and its scars), before any particle: one triangle, no depth test.
-        if((view.haze[3]>0.0f && view.haze[0]>0.0f) || view.cloud[2]>0.f) {
+        if(st.rayComposed || bounceCount || (view.haze[3]>0.0f && view.haze[0]>0.0f) || view.cloud[2]!=0.f) {
             context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             context->VSSetShader(s.hazeVs.Get(),nullptr,0);
             context->OMSetDepthStencilState(s.noDepth.Get(),0);
@@ -2224,6 +2473,10 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
             context->PSSetShader(s.hazePs.Get(),nullptr,0);
             context->Draw(3,0);
             if(view.cloud[2]>0.f)context->PSSetShaderResources(1,1,&empty);
+            if(st.rayComposed) {
+                ID3D11ShaderResourceView* none[2]{};
+                context->PSSetShaderResources(19,2,none);
+            }
             context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
             context->VSSetShader(s.vs.Get(),nullptr,0);
             context->PSSetShader(nullptr,nullptr,0);

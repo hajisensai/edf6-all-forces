@@ -1,0 +1,185 @@
+#include "wind_runtime.h"
+#include "config.h"
+#include "edf_layout.h"
+#include "firstperson.h"
+#include "heli.h"
+#include "jet.h"
+#include "playerjet.h"
+#include "plugin_body.h"
+#include "jetaudio.h"
+#include "map.h"
+#include "memory.h"
+#include "origin_shift.h"
+#include "plugin_log.h"
+#include "scene.h"
+#include "sightzoom_api.h"
+#include "sound.h"
+#include "vhud.h"
+#include "edf/input_source.h"
+#include <cstring>
+
+namespace crew {
+namespace {
+struct Motion {
+    const void* owner=nullptr;
+    const void* control=nullptr;
+    const void* rider=nullptr;
+    float last[3]{};
+    wind::Vec velocity{};
+    ULONGLONG frame=0;
+    std::uint32_t history=0;
+    bool vent=false,pressed=true,sampled=false;
+};
+Motion listenerMotion[wind::kEars]{};
+std::uint32_t generation=0,nextHistory=0;
+ULONGLONG lastReport=0;
+bool streamActive=false,tracking=false;
+OriginShiftHook moveWind([](const float* off) noexcept {
+    for(auto& m:listenerMotion)if(m.owner)AddOffset(m.last,off);
+});
+
+// Read velocity from the actual body, not the orbiting third-person camera.
+// A seat change, teleport, or lost control block starts a new history.
+wind::Vec Follow(Motion& m,const unsigned char* owner,const void* rider,const float* at) noexcept {
+    const auto now=GameFrame();
+    const auto ctrl=At<const void*>(owner,kSelfCtrl);
+    if(m.owner!=owner || m.control!=ctrl || m.rider!=rider) {
+        m={};m.owner=owner;m.control=ctrl;m.rider=rider;m.history=++nextHistory;
+    } else if(!m.frame || now<m.frame || now-m.frame>12) {
+        m.velocity={};m.history=++nextHistory;
+    } else if(now!=m.frame) {
+        const float delta=float(now-m.frame);
+        const auto v=(wind::Vector(at)-wind::Vector(m.last))*(60.f/delta);
+        if(wind::Continuous(v))m.velocity=m.velocity+(v-m.velocity)*wind::Unit(.42f*delta);
+        else {m.velocity={};m.history=++nextHistory;}
+    }
+    m.frame=now;std::memcpy(m.last,at,sizeof(m.last));
+    return m.velocity;
+}
+bool VentPressed() noexcept {
+    const int key=Cfg().windCanopyKey;
+    if(key<=0 || key>255)return false;
+    DWORD pid=0;GetWindowThreadProcessId(edf::ForegroundWindow(),&pid);
+    return pid==GetCurrentProcessId() && (edf::AsyncKey(key)&0x8000)!=0;
+}
+bool HearOne(unsigned char* human,const float* cam,unsigned i,wind::Cue& out,bool report) noexcept {
+    if(!human || !Readable(human,kHumanVehicleCtrl+8) || human[kDead])return false;
+    unsigned char* vehicle=nullptr;
+    unsigned seat=0;
+    if(!HumanOnFoot(human)) {
+        auto* v=At<unsigned char*>(human,kHumanVehicleCtrl-8);
+        auto* control=At<const void*>(human,kHumanVehicleCtrl);
+        if(!v || !control || !Readable(v,kSeatCount+8) || At<const void*>(v,kSelfCtrl)!=control ||
+           !KnownVehicle(v) || v[kDead])return false;
+        for(unsigned k=0;k<SeatCount(v);++k) {
+            auto* station=SeatAt(v,k);
+            if(SeatRider(station)==Rider::player && At<const void*>(station,kSeatRider)==human) {
+                vehicle=v;seat=k;break;
+            }
+        }
+        if(!vehicle)return false;
+    }
+    const auto* body=vehicle ? vehicle : human;
+    const auto* pos=reinterpret_cast<const float*>(body+kPosition);
+    if(!std::isfinite(pos[0]+pos[1]+pos[2]))return false;
+    auto& m=listenerMotion[i];
+    wind::Listener listener;
+    listener.velocity=Follow(m,body,human,pos);
+    listener.altitude=atmo::Altitude(pos[1]);
+    listener.volume=Cfg().windVolume;
+    listener.right={-cam[4],-cam[8],-cam[12]};listener.front={cam[6],cam[10],cam[14]};
+    const float width=listener.right.Speed(),depth=listener.front.Speed();
+    if(!(width>.1f && depth>.1f && width<4.f && depth<4.f))return false;
+    listener.right=listener.right*(1.f/width);listener.front=listener.front*(1.f/depth);
+    float at[3]{pos[0],pos[1]+1.45f,pos[2]};
+    bool aircraft=false;
+    if(vehicle) {
+        // Dedicated player wings have their own factory. Legacy bodies
+        // and boardable NPC jets share the same air stream.
+        const PluginBody kind=BodyOf(vehicle);
+        aircraft=kind==PluginBody::playerJet || kind==PluginBody::jet;
+        listener.aircraft=aircraft && Cfg().jetSound && Cfg().jetSoundWind &&
+                          Cfg().jetSoundVolume>0 && Cfg().jetSoundAirVolume>0;
+        const bool cockpit=FirstPersonVehicleView(vehicle,seat) || SightZoomMounted(vehicle);
+        const bool pressed=i==0 && VentPressed();
+        if(pressed && !m.pressed && !MapHoldsKeys() && !GamePaused()) {
+            m.vent=!m.vent;Log("WIND acoustic canopy %s",m.vent ? "open" : "closed");
+        }
+        m.pressed=pressed;
+        if(cockpit) {
+            RideView view{};float eye[3]{};
+            const bool marked=VehicleEye(human,eye,&view) && view.vehicle==vehicle && view.seat==int(seat);
+            if(marked && std::isfinite(eye[0]+eye[1]+eye[2]))std::memcpy(at,eye,sizeof(eye));
+            const char* name=VehicleClassName(vehicle);
+            const bool open=(marked && view.gaze) || (name && (std::strstr(name,"Bike") || std::strstr(name,"Sidecar")));
+            listener.openness=open || m.vent ? 1.f : (std::max)(Cfg().windCanopy,(kind==PluginBody::none && IsHelicopter(vehicle)) || (aircraft && PlayerRotorCraft(vehicle)) ? .14f : 0.f);
+        }
+    }
+    auto field=gpufx::WindAt(at,human,vehicle);
+    out=wind::Resolve(listener,field);
+    if(aircraft) {
+        wind::flight[i]={vehicle,out,m.control};
+        if(!Cfg().jetSoundWind)out.gust=out.edge=out.wake=0.f;
+    }
+    if(report)Log("WIND listener=%u air=%.2f,%.2f,%.2f gpu=%d excess=%.1f velocity=%.1f rel=%.2f rho=%.3f q=%.1f "
+        "side=%.2f front=%.2f open=%.2f aircraft=%d blast=%.2f wake=%.2f fire=%.2f roof=%.2f rain=%.2f",
+        i,field.air.x,field.air.y,field.air.z,int(field.sampled),field.excess,listener.velocity.Speed(),out.speed,
+        out.rho,out.q,out.side,out.front,listener.openness,int(aircraft),out.pressure,out.wake,out.heat,field.roof,out.rain);
+    return true;
+}
+void Collect(wind::Frame& f) noexcept {
+    if(!SoundListening() || !image)return;
+    // Verified by InstallJetSound. Entry +4 is the first row of the
+    // inverse camera, +X left. A split viewport has its own row.
+    const auto* ss=At<const unsigned char*>(image,0x20B2948);
+    if(!Readable(ss,0x70))return;
+    const auto* list=At<const float*>(ss,0x58);
+    const auto count=At<std::uint64_t>(ss,0x68);
+    if(!count || !Readable(list,(std::min)(count,std::uint64_t{2})*80))return;
+    unsigned char* humans[2]{};
+    int n=LocalPlayers(humans,2);
+    if(!n && (humans[0]=PlayerHuman()))n=1;
+    const bool report=Cfg().gpuFxProbe && GameMs()-lastReport>1000;
+    for(unsigned i=0;i<unsigned(n) && i<count;++i) {
+        if(HearOne(humans[i],list+20*i,i,f.ears[f.listeners],report)) {
+            listenerMotion[i].sampled=true;
+            f.history[f.listeners++]=listenerMotion[i].history;
+        }
+    }
+    if(report)lastReport=GameMs();
+}
+} // namespace
+void ResetWind() noexcept {
+    for(auto& m:listenerMotion)m={};
+    for(auto& jet:wind::flight)jet={};
+    ++generation;lastReport=0;
+    if(streamActive)audio::SubmitWind({});
+    streamActive=tracking=false;
+}
+void WindTick() noexcept {
+    // A disabled procedural bed can still be tracking the two legacy jet
+    // loops. Invalidate those readings even when no PCM voice was open.
+    for(auto& jet:wind::flight)jet={};
+    if(!Cfg().enabled || (!Cfg().windSound && !Cfg().jetSoundWind)) {
+        if(tracking)ResetWind();
+        return;
+    }
+    if(GamePaused()) {
+        // Preserve the pilot's acoustic canopy choice across the pause.
+        if(streamActive){audio::SubmitWind({});streamActive=false;++generation;}
+        for(auto& m:listenerMotion){m.frame=0;m.pressed=true;}
+        return;
+    }
+    tracking=true;
+    wind::Frame f{};
+    f.generation=generation;
+    for(auto& m:listenerMotion)m.sampled=false;
+    __try {Collect(f);}
+    __except(EXCEPTION_EXECUTE_HANDLER){ResetWind();return;}
+    for(auto& m:listenerMotion)if(!m.sampled)m={};
+    if(!Cfg().windSound || Cfg().windVolume<=0.f)f.listeners=0;
+    if(f.listeners || streamActive)audio::SubmitWind(f);
+    if(streamActive && !f.listeners)++generation;
+    streamActive=f.listeners!=0;
+}
+} // namespace crew

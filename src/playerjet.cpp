@@ -37,6 +37,7 @@
 #include "origin_shift.h"
 #include "preload_set.h"
 #include "body506.h"
+#include "aircraft_class.h"
 #include "ground_snap.h"
 #include "lockon.h"
 #include "edf/weapon.h"
@@ -58,6 +59,8 @@
 #include "pjet_catch.h"
 #include "pjet_handling.h"
 #include "fixed_wing.h"
+#include "flight_wind.h"
+#include "wind_runtime.h"
 #include "hail_glide.h"
 #include "vecmath.h"
 #include "warn.h"
@@ -68,6 +71,7 @@
 #include "plugin_log.h"
 #include "bay_rounds.h"
 #include "boarding.h"
+#include "local_rider.h"
 #include "plugin_body.h"
 #include "booster.h"
 #include "dreadnought.h"
@@ -238,7 +242,8 @@ const char* const kPhaseNames[]={"parked","rolling","air"};
 
 struct PJet {
     fixedwing::Solver flightSolver{};
-    ObjRef ref;                  // the object (a new one at the address is not this one)
+    WeakRef ref;                 // the airframe and the pilot both outlive a single input frame
+    LocalRider pilot;
     unsigned char* vehicle;
     const Kind* kind;
     bool driven;                 // the player holds seat 0
@@ -339,7 +344,8 @@ struct PJet {
 };
 // playerjet_board.inc (any of the plugin's aircraft under the player): what the flight steps above call.
 void Boarded(PJet& j,unsigned char* v,const float* pos,float clear) noexcept;
-void Left(PJet& j,unsigned char* v,float clear,bool alive,bool eject) noexcept;
+struct Bailout;
+void Left(PJet& j,unsigned char* v,float clear,bool alive,Bailout* eject) noexcept;
 void HandBack(PJet& j,unsigned char* v,const char* why) noexcept;
 jet::Jet* CatchChoice(const float* pos) noexcept;
 // Whether it flies on its own here (the hail, the catch, the hand-back): its real NPC pilot at the stick, or a drone of
@@ -365,6 +371,10 @@ OriginShiftHook originShift([](const float* off) noexcept {
 });
 
 bool flyOk=false;
+bool FlightFor(const unsigned char* v) noexcept {
+    if(!v || !flyOk)return false;
+    return aircraft::OwnTable(At<const void*>(v,0)) ? aircraft::FlightReady() : Body506Ok();
+}
 
 float Axis(const unsigned char* seat,std::size_t at) noexcept {
     const float x=At<float>(seat,at);
@@ -391,8 +401,10 @@ PJet* Find(const unsigned char* v) noexcept {
 // A new entry for `v`: a free one, or one whose jet is dead or gone. nullptr: kMaxJets live (said once).
 PJet* Make(unsigned char* v,const Kind* kind) noexcept {
     for(auto& j:jets) {
-        if(j.vehicle && Live(j))continue;
-        j=PJet{};j.ref=ObjRef::Of(v);j.vehicle=v;j.kind=kind;j.flares=Cfg().playerJetFlares;
+        if(j.vehicle && (j.driven || Live(j)))continue;   // a lost pilot still needs Leave at the next tick
+        j=PJet{};j.ref=ObjRef::Of(v);
+        if(!j.ref)return nullptr;
+        j.vehicle=v;j.kind=kind;j.flares=Cfg().playerJetFlares;
         return &j;
     }
     static const void* refused=nullptr;
@@ -473,17 +485,17 @@ float Raw(const unsigned char* seat,std::size_t at) noexcept {
     return std::isfinite(x) ? Clamp(x,-1.0f,1.0f) : 0.0f;
 }
 
-Stick ReadStick(const unsigned char* seat) noexcept {
+Stick ReadStick(const unsigned char* seat,bool first) noexcept {
     Stick s{};
     s.lx=Axis(seat,kSeatLX);s.ly=Axis(seat,kSeatLY);s.rx=Axis(seat,kSeatRX);s.ry=Axis(seat,kSeatRY);
     const float a=At<float>(seat,kSeatAscend);
     s.ascend=std::isfinite(a) ? Clamp(a,0.0f,1.0f) : 0.0f;
     s.turn=Clamp(s.rx+s.lx,-1.0f,1.0f);
     s.roll=s.lx;
-    s.keys=At<unsigned char>(seat,kSeatPad)==0;
+    s.keys=first && At<unsigned char>(seat,kSeatPad)==0;
     s.switchStore=s.keys ? KeyDown(Cfg().playerJetSwitchKey) : (At<std::uint16_t>(seat,kSeatButtons)&kButtonLB)!=0;
     s.nextTarget=s.keys ? KeyDown(Cfg().playerJetTargetKey) : (At<std::uint16_t>(seat,kSeatButtons)&kButtonX)!=0;
-    s.flare=KeyDown(Cfg().playerJetFlareKey);   // the keyboard's (a pad's buttons are the game's)
+    s.flare=first && KeyDown(Cfg().playerJetFlareKey);   // the keyboard's (a pad's buttons are the game's)
     if(s.keys) {
         // The mouse steers only with ini PlayerJetMouseFlight; off, the keys fly the plane alone (SPACE pull, the brake
         // key push, A / D roll, let go it levels) and the mouse is left to the camera (the user's ask, 2026-10-04).
@@ -634,6 +646,13 @@ void Lever(PJet& j,const unsigned char* v,const Stick& s,float dt) noexcept {
 // with the throttle and brakes with it closed; it lifts off at its rotate speed with the stick back, or kAutoRotate
 // faster. Its velocity along the ground and its yaw are the plugin's; across the ground and its pitch and roll its
 // contacts' (PlayerJetBodyStep, pjet_handling.h GroundContact): parked it is held still on them.
+fixedwing::AirMotion FlightAir() noexcept {
+#if defined(EDF6VehicleCrew_EXPORTS)
+    return {gpufx::FlightWind()};
+#else
+    return {};  // stock still-air fixtures
+#endif
+}
 void Ground(PJet& j,const unsigned char* v,const Stick& s,float clear,float dt) noexcept {
     const Kind& k=*j.kind;
     const float* m=reinterpret_cast<const float*>(v+kMatrix);
@@ -657,7 +676,9 @@ void Ground(PJet& j,const unsigned char* v,const Stick& s,float clear,float dt) 
     if(!handling::AlongPlane(turned,up,along))std::memcpy(along,turned,12);   // its nose along that plane
     const float yaw=a/dt;   // the turn about the up (a heading angle a grows about +Y: turned = nose turned by a)
     for(int i=0;i<3;++i){j.vel[i]=along[i]*speed;j.omega[i]=up[i]*yaw;}
-    if(!belly && j.throttle>0.02f && speed>=k.rotate && (s.pitch>0.2f || (speed>=k.rotate+kAutoRotate && j.throttle>=kAutoThrottle))) {
+    const float eas=(!belly && j.throttle>0.02f) ?
+        FlightAir().Runway(speed,along,atmo::AtWorld(m[13]).root) : 0.f;
+    if(eas>=k.rotate && j.throttle>0.02f && !belly && (s.pitch>0.2f || (eas>=k.rotate+kAutoRotate && j.throttle>=kAutoThrottle))) {
         j.phase=Phase::air;j.vel[1]=kLiftOffClimb;j.hasAim=false;
         j.liftOffAt=GameMs();j.liftedOff=true;   // its wheels' contact for kLiftOffGraceMs is not a landing (ReconcileGround)
         Log("PJET v=%p takeoff at %.0f m/s (throttle %.2f, stick %.2f)",v,speed,j.throttle,s.pitch);
@@ -902,7 +923,8 @@ void Air(PJet& j,unsigned char* v,const Stick& s,const float* pos,float clear,bo
     const Kind& k=*j.kind;
     j.air=atmo::AtWorld(pos[1]);   // the air it flies in (atmosphere.h): its lift, thrust, drag and Vne all take it
     const float* m=reinterpret_cast<const float*>(v+kMatrix);
-    float dir[3]={j.vel[0],j.vel[1],j.vel[2]};
+    const auto airMotion=FlightAir();
+    float dir[3];airMotion.Relative(j.vel,dir);
     float speed=Len(dir);
     if(!Normalize(dir)){dir[0]=m[8];dir[1]=m[9];dir[2]=m[10];if(!Normalize(dir)){dir[0]=0;dir[1]=0;dir[2]=1;}}
     if(speed<kStallFloor)speed=kStallFloor;
@@ -951,7 +973,7 @@ void Air(PJet& j,unsigned char* v,const Stick& s,const float* pos,float clear,bo
     speed+=aero::Along(air,speed,j.throttle,g,mass,j.burden.drag+GearDragShare(v),airbrake,next[1],j.air)*dt;
     const float vne=aero::Vne(air,j.air);   // its Vne's equivalent airspeed or its limiting Mach, here
     speed=Clamp(speed,kStallFloor,vne<kBodyTop ? vne : kBodyTop);   // never past its Vne
-    for(int i=0;i<3;++i)j.vel[i]=next[i]*speed;
+    airMotion.World(next,speed,kBodyTop,j.vel);
     // The nose above the path by what the wing needs (its equivalent airspeed's), pitched about the body's right only.
     const float easNow=speed*j.air.root,mid=0.5f*(k.minAir+k.top),past=mid/(easNow>1.0f ? easNow : 1.0f);
     const float aoaWant=Clamp(kAoaPerG*g*past*past,kAoaMin,kAoaMax);
@@ -1304,12 +1326,12 @@ void Proximity(PJet& j,const float* pos,float clear) noexcept {
 // heading): a jet at 100+ m/s took a new speed and direction in one frame and slid sideways and down under the player
 // (test hub #42, docs/feedback/feedback-2026-11-21-landing-slide.md).
 // `extending`: going straight on to have room to turn in (pjet_catch.h CatchAim).
-struct CatchFlight { const void* v; float target[3]; bool hasDoor=false,extending=false; } catchFlight{};
-OriginShiftHook catchShift([](const float* off) noexcept { if(catchFlight.v)AddOffset(catchFlight.target,off); });
+struct CatchFlight { const void* v; float target[3]; bool hasDoor=false,extending=false; };
+void ReleaseCatch(const unsigned char* v) noexcept;
+void FinishBoarding(const LocalRider& rider) noexcept;
 // The board press is retried; a refusal says which of the stock button's gates holds (docs/re/rescue-re.md: +0x128
 // bit 0, +0x5D0 bit 2, +0x39C) every kCatchSayMs.
 constexpr ULONGLONG kCatchSayMs=2000;
-ULONGLONG catchSaidAt=0,catchReachAt=0;
 
 // `measured` for a record with no frame of its own yet: the velocity jet.cpp's flight gave the airframe (m/s; none known:
 // left as it is, at rest).
@@ -1319,9 +1341,34 @@ void SeedMeasured(PJet& j,const unsigned char* v) noexcept {
     std::memcpy(j.measured,e->m.vel,12);
 }
 
-void Board(PJet& j,unsigned char* v,const float* pos,float clear) noexcept {
-    j.driven=true;j.blockedSince=0;
+// The seat carries the rider's own weak_ptr. Do not reconstruct it from a
+// potentially recycled soldier address when the stock seat has gone stale.
+ObjRef LocalSeat(const unsigned char* seat) noexcept {
+    if(SeatRider(seat)!=Rider::player)return {};
+    return {At<const void*>(seat,kSeatRider),At<const void*>(seat,kSeatRiderCtrl)};
+}
+void TakeControls(PJet& j,unsigned char* v) noexcept {
     if(!j.insetSaved){j.savedInset=At<float>(v,kAreaInset);j.insetSaved=true;}
+    Put<float>(v,kInLateral,0.0f);Put<float>(v,kInForward,0.0f);Put<float>(v,kInYaw,0.0f);
+    Put<float>(v,kInThrottle,0.0f);Put<float>(v,kInW,1.0f);
+    Put<float>(v,kAreaInset,kNoInset);
+}
+void ReleaseControls(PJet& j,bool alive) noexcept {
+    // The input block is supplied anew by stock before PlayerJetFrame. Never
+    // replay old stick values over it. Only the persistent area clamp is ours.
+    if(j.insetSaved && alive && j.vehicle && objref::Exists(j.ref) &&
+       Readable(j.vehicle+kAreaInset,sizeof(float),true) && At<float>(j.vehicle,kAreaInset)==kNoInset)
+        Put<float>(j.vehicle,kAreaInset,j.savedInset);
+    j.insetSaved=false;
+    j.active=j.driven=false;j.turnIn=j.pitchIn=j.yawIn=j.rollIn=0.0f;j.hasUp=j.hasAim=false;
+    j.gearPadSec=0;j.switchHeld=j.targetHeld=j.flareHeld=j.specialHeld=false;
+    j.pilot=LocalRider{};
+}
+
+bool Board(PJet& j,unsigned char* v,const float* pos,float clear,const ObjRef& rider) noexcept {
+    if(!j.pilot.Bind(rider))return false;
+    FinishBoarding(j.pilot);
+    j.driven=true;j.blockedSince=0;
     // A record made this very frame has measured nothing yet (fresh false: Measure needs a frame before it). An NPC's
     // aircraft has no record until the player sits at its stick (Held / Forget), so taking one over in the air -- the
     // boarding gun's round, the gunship's seat key -- read 0 m/s and stalled it on the spot (the user, 2026-10-12:
@@ -1336,12 +1383,13 @@ void Board(PJet& j,unsigned char* v,const float* pos,float clear) noexcept {
     if(j.autopilot) {   // the catch's jet: the player takes it over in flight, at the velocity its own flight left it
         std::memcpy(j.vel,j.sent,12);
         j.phase=Phase::air;j.throttle=1.0f;j.autopilot=false;
-        catchFlight=CatchFlight{};
     }
+    ReleaseCatch(v);
     j.autopilot=false;
     Boarded(j,v,pos,clear);   // any of the plugin's other aircraft: its own (playerjet_board.inc)
     Log("PJET v=%p boarded: %s, hp %.0f/%.0f, %s at (%.0f,%.0f,%.0f), %.0f m over the ground, %.0f m/s",v,j.kind->name,
         At<float>(v,kHp),At<float>(v,kHpMax),kPhaseNames[static_cast<int>(j.phase)],pos[0],pos[1],pos[2],clear,speed);
+    return true;
 }
 
 // Getting out in the air (the user, 2026-10-05): the player is thrown up as by an ejection seat and comes down under a
@@ -1372,7 +1420,16 @@ constexpr ULONGLONG kCatchAfterMs=4000,kCatchMostMs=45000;
 constexpr float kCatchClear=40.0f,kCatchBelow=2.0f,kCatchFloor=30.0f;
 constexpr float kCatchHoming=250.0f;
 constexpr float kCatchEase=150.0f;   // m of run over which its dive toward the player eases off onto kCatchFloor
+struct Chute {
+    WeakRef ref;
+    bool tried;
+    float face[2];
+};
 struct Bailout {
+    LocalRider owner;
+    CatchFlight flight;
+    Chute canopy;
+    ULONGLONG catchSaidAt,catchReachAt;
     Eject state; ULONGLONG at; float carry[2],vy;
     float heading[3],speed;          // the jet left: its nose, its speed (the catch)
     // The jet the catch makes (pjet::kCatchFiles, kCatchNone: none), why that one, and what was left (the log). Made
@@ -1380,20 +1437,40 @@ struct Bailout {
     // when it can, and if it is lost on the way, this one is made after all (`self`).
     int catchWith=pjet::kCatchNone; const char* catchWhy; const char* left;
     bool self;                       // `caught` is the jet they left, flying back for them
-    ObjRef caught; ULONGLONG caughtAt;
+    WeakRef caught; ULONGLONG caughtAt;
     bool open;                       // past the top: the parachute is open (the canopy shows: Chute)
     const char* why;                 // how it ended (state none), for the canopy's CHUTE line
     bool cutUp;                      // the cut key seen up since the ejection (see EjectTick)
-} bail{};
+};
+Bailout bailouts[LocalRider::kCount]{};
+OriginShiftHook catchShift([](const float* off) noexcept {
+    for(auto& b:bailouts)if(b.flight.v)AddOffset(b.flight.target,off);
+});
 
-// The ejection over (state none), `why` kept for the canopy's line (ChuteTick): its one exit. Caught (the player in
-// the catch's jet): Board takes the catch over (its speed, its pilot). Any other end (landed, dead, attached, cut,
-// never out, too long) lets the catch go here: its jet, no one aboard, ends its autopilot in Fly (a player jet flies
-// on, empty, and comes down; one of the plugin's other aircraft goes back to its NPC pilot). It used to keep circling
-// the spot to the mission's end.
-void BailEnd(const char* why,bool caught=false) noexcept {
+Bailout* RescueFor(const unsigned char* v) noexcept {
+    for(auto& bail:bailouts)
+        if(bail.flight.v==v && bail.caught.obj==v && objref::ExistsHeld(bail.caught.Ref()) &&
+           bail.state!=Eject::none && bail.owner.Current())return &bail;
+    return nullptr;
+}
+void DropCatch(Bailout& bail) noexcept {
+    if(bail.caught)CancelBoardingFor(bail.owner,bail.caught.Ref());
+    bail.flight=CatchFlight{};bail.caught.Reset();bail.self=false;
+    bail.catchReachAt=bail.catchSaidAt=0;
+}
+void ReleaseCatch(const unsigned char* v) noexcept {
+    for(auto& bail:bailouts)if(bail.flight.v==v && bail.caught.Is(v))DropCatch(bail);
+}
+void BailEnd(Bailout& bail,const char* why) noexcept {
     bail.state=Eject::none;bail.why=why;
-    if(!caught){catchFlight=CatchFlight{};bail.caught=ObjRef{};bail.self=false;}
+    DropCatch(bail);
+    bail.owner=LocalRider{};
+}
+// A new seat is conclusive, even before the old exit has cleared the
+// riding bit. A short ride must not launch the old pending eject on exit.
+void FinishBoarding(const LocalRider& rider) noexcept {
+    auto& bail=bailouts[rider.index];
+    if(bail.owner.Matches(rider.soldier.Ref()))BailEnd(bail,"boarded a new seat");
 }
 // The catch's SGOs (playerjet_kinds.h kCatchFiles), each preloaded for this mission (PreloadPlayerJets).
 bool playerJetPreloaded[pjet::kCatchFileCount]{};
@@ -1413,7 +1490,11 @@ int CatchOf(const PJet& j,const char** why) noexcept {
 constexpr unsigned kPreloadFn=0x7A3780;
 constexpr std::size_t kPreloadMgrAt=0x20B29A8,kObjectMgrAt=0x20B2958;
 
-void Catch(unsigned char* h,ULONGLONG ms) noexcept {
+void Catch(Bailout& bail,unsigned char* h,ULONGLONG ms) noexcept {
+    if(!Cfg().playerJetCatch){DropCatch(bail);return;}
+    auto& catchFlight=bail.flight;
+    auto& catchReachAt=bail.catchReachAt;
+    auto& catchSaidAt=bail.catchSaidAt;
     const float* p=reinterpret_cast<const float*>(h+kPosition);
     const float* hv=reinterpret_cast<const float*>(h+kHumanVel);
     if(!bail.caught) {
@@ -1435,20 +1516,22 @@ void Catch(unsigned char* h,ULONGLONG ms) noexcept {
         bail.catchWith=pjet::kCatchNone;
         if(!rescue){Log("PJET catch: no existing crewed aircraft available; parachute continues");return;}
         unsigned char* const v=rescue->Vehicle();
+        bail.caught=ObjRef::Of(v);
+        if(!bail.caught)return;
         catchFlight=CatchFlight{v,{p[0],p[1]-kCatchBelow,p[2]}};
-        catchReachAt=0;bail.caught=ObjRef::Of(v);bail.caughtAt=ms;
+        catchReachAt=0;bail.caughtAt=ms;
         Log("PJET catch: existing crewed aircraft %p sent to the parachuting player",v);
         return;
     }
-    unsigned char* const v=const_cast<unsigned char*>(static_cast<const unsigned char*>(bail.caught.obj));
-    if(!bail.caught.Is(v) || v[kDead] || !CrewedPilot(v)) {
+    auto* const v=bail.caught.Obj();
+    if(!objref::Alive(bail.caught) || !CrewedPilot(v)) {
         Log("PJET catch: aircraft or real pilot unavailable; parachute continues");
-        Forget(v);bail.caught=ObjRef{};bail.self=false;catchFlight=CatchFlight{};
+        DropCatch(bail);
         return;
     }
     if(ms-bail.caughtAt>kCatchMostMs) {
         Log("PJET catch: given up, the player not aboard in %.0f s",static_cast<float>(kCatchMostMs)*0.001f);
-        bail.caught=ObjRef{};bail.catchWith=pjet::kCatchNone;bail.self=false;catchFlight=CatchFlight{};
+        DropCatch(bail);bail.catchWith=pjet::kCatchNone;
         return;
     }
     // Only the native boarding point is a valid rendezvous: the body's target is where its door is on the player, one
@@ -1480,9 +1563,9 @@ void Catch(unsigned char* h,ULONGLONG ms) noexcept {
     // riding point and the board button pressed, until seated or its try is out), the jet flying on as it flies.
     if(!catchReachAt){catchReachAt=ms;Log("PJET catch: the door passes %.1f m from the player (capture %.1f m): boarding",gap,
                                           std::fmax(reach,pjet::kCaptureRange));}
-    if(!BoardingUnderway() && !BoardingRequest(v)) {   // refused (logged by boarding.cpp): nothing will take them in
+    if(!BoardingUnderwayFor(bail.owner) && !BoardingRequestFor(v,bail.owner)) {   // refused (logged by boarding.cpp): nothing will take them in
         Log("PJET catch: the capture was refused; the catch is off, the parachute goes on");
-        bail.caught=ObjRef{};bail.catchWith=pjet::kCatchNone;bail.self=false;catchFlight=CatchFlight{};
+        DropCatch(bail);bail.catchWith=pjet::kCatchNone;
         return;
     }
     if(ms-catchReachAt>1000 && ms-catchSaidAt>kCatchSayMs) {
@@ -1493,8 +1576,14 @@ void Catch(unsigned char* h,ULONGLONG ms) noexcept {
 }
 
 // `alive`: the jet still there to read (a shot-down one may be deleted already: its kind and its path from the PJet).
-void EjectStart(const PJet& j,const unsigned char* v,bool alive) noexcept {
-    bail=Bailout{};
+void ChuteFree(Chute& chute,const char* why) noexcept;
+Bailout* EjectStart(const PJet& j,const unsigned char* v,bool alive) noexcept {
+    if(!Cfg().enabled || !Cfg().playerJet || !j.pilot.Current())return nullptr;
+    auto& bail=bailouts[j.pilot.index];
+    if(bail.state!=Eject::none && bail.owner.Current() && !bail.owner.Matches(j.pilot.soldier.Ref()))return nullptr;
+    DropCatch(bail);
+    if(bail.canopy.ref)ChuteFree(bail.canopy,"a new ejection");
+    bail=Bailout{};bail.owner=j.pilot;
     bail.state=Eject::pending;bail.at=GameMs();bail.carry[0]=j.vel[0]*kEjectCarry;bail.carry[1]=j.vel[2]*kEjectCarry;
     bail.catchWith=CatchOf(j,&bail.catchWhy);
     bail.left=j.kind ? j.kind->name : nullptr;
@@ -1503,22 +1592,21 @@ void EjectStart(const PJet& j,const unsigned char* v,bool alive) noexcept {
     else if(!Normalize(nose)){nose[0]=0.0f;nose[1]=0.0f;nose[2]=1.0f;}
     std::memcpy(bail.heading,nose,12);
     bail.speed=Len(j.vel);
+    return &bail;
 }
-void EjectTick() noexcept {
+void EjectTick(Bailout& bail) noexcept {
     if(bail.state==Eject::none)return;
-    unsigned char* const h=PlayerHuman();
+    auto* const h=bail.owner.Current();
     const ULONGLONG ms=GameMs();
-    if(!h || h[kDead] || At<std::int32_t>(h,kHumanAttach)!=0) {
-        // It used to end here without a word: the parachute and the catch stopped unseen (2026-10-05: "no plane
-        // came for me", no line after the catch's).
-        Log("PJET ejection over: %s (state %d)",!h ? "no player found" : h[kDead] ? "the player died" : "the player attached/ragdolled",
-            static_cast<int>(bail.state));
-        BailEnd(!h ? "no player found" : h[kDead] ? "the player died" : "the player attached/ragdolled");return;
+    if(!h || !Readable(h,kJumpSpeed+4,true) || !Readable(h+kHumanVehicleCtrl,8) ||
+       At<std::int32_t>(h,kHumanAttach)!=0 || ms<bail.at) {
+        BailEnd(bail,"pilot gone, attached or no longer local");return;
     }
+    const bool aboard=(At<std::uint32_t>(h,kHumanFlags)&kRiding)!=0 || !HumanOnFoot(h);
     float* const vel=reinterpret_cast<float*>(h+kHumanVel);
     if(bail.state==Eject::pending) {
-        if(At<std::uint32_t>(h,kHumanFlags)&kRiding) {   // the stock exit not through yet
-            if(ms-bail.at>kEjectWaitMs){BailEnd("the player never left the seat");Log("PJET ejection over: the player never left the seat");}
+        if(aboard) {   // the stock exit not through yet
+            if(ms-bail.at>kEjectWaitMs){BailEnd(bail,"the player never left the seat");Log("PJET ejection over: the player never left the seat");}
             return;
         }
         Put<float>(h,kJumpSpeed,kEjectUp);h[kJumpFlag]=1;
@@ -1528,9 +1616,8 @@ void EjectTick() noexcept {
             std::sqrt(bail.carry[0]*bail.carry[0]+bail.carry[1]*bail.carry[1]));
         return;
     }
-    if(At<std::uint32_t>(h,kHumanFlags)&kRiding) {   // caught: in the new jet
-        Log("PJET catch: the player is in");
-        BailEnd("caught: the player is in the catch jet",true);
+    if(aboard) {
+        BailEnd(bail,"the player boarded a vehicle");
         return;
     }
     const unsigned char support=h[kHumanSupport];
@@ -1539,13 +1626,13 @@ void EjectTick() noexcept {
     // A press made after the ejection cuts it, not one held through it: the cut key is the flare key (X both), and X
     // held for flares through a bail-out under a missile cut the parachute 0.5 s in, the catch with it (the log of
     // 2026-10-05 22:35 has a cut 2.4 s into an ejection, before any catch: a held key is the likely one).
-    const bool cutKey=KeyDown(Cfg().playerJetChuteCutKey);
+    const bool cutKey=bail.owner.First() && KeyDown(Cfg().playerJetChuteCutKey);
     if(!cutKey)bail.cutUp=true;
     const bool cut=ms-bail.at>kChuteCutAfterMs && bail.cutUp && cutKey;
     if(ms-bail.at>kChuteMostMs || landed || cut || vel[1]>bail.vy+kChuteBoost) {
         const char* const why=landed ? "landed" : cut ? "cut by the player" : vel[1]>bail.vy+kChuteBoost ? "flying by itself" : "too long";
         Log("PJET parachute: %s",why);
-        BailEnd(why);
+        BailEnd(bail,why);
         return;
     }
     if(!bail.open && vel[1]<=0.0f) {   // past the top: the canopy shows (ChuteTick)
@@ -1561,7 +1648,7 @@ void EjectTick() noexcept {
         push[0]*=keep;push[2]*=keep;shove[0]*=keep;shove[2]*=keep;
     }
     bail.vy=vel[1];
-    Catch(h,ms);   // guide with the parachute's clamped velocity actually sent to the next physics step
+    Catch(bail,h,ms);   // guide with the parachute's clamped velocity actually sent to the next physics step
 }
 
 // The parachute's canopy (the user, 2026-10-05: the parachute "only slows the fall, no model"): from the parachute's
@@ -1578,27 +1665,22 @@ constexpr float kChuteUp=4.0f,kChuteTurnSpeed=0.5f;
 const unsigned char kFarEventUpdateSig[]={0x40,0x53,0x48,0x83,0xEC,0x70,0x48,0x8B,0xD9,0xE8};
 const wchar_t* const kChuteSgo=L"app:/object/edf6vc_chute.sgo";
 const wchar_t* const kChuteFile=L"EDF6VC_CHUTE.SGO";
-struct Chute {
-    ObjRef ref;
-    bool tried;                      // made (or failed to be) for this ejection: not tried again every frame
-    float face[2];                   // its front (x, z)
-} chute{};
-alignas(16) float chuteMatrix[16];   // where it is put (ChutePose)
 bool chuteOk=false,chutePreloaded=false;
 
 
 // Its matrix: upright, kChuteUp over the feet at `p`, its front along the drift `v` (held when slow).
-void ChutePose(const float* p,const float* v) noexcept {
+void ChutePose(Chute& chute,const float* p,const float* v,float* matrix) noexcept {
     float f[3]={v[0],0.0f,v[2]};
     if(Len(f)>=kChuteTurnSpeed && Normalize(f)){chute.face[0]=f[0];chute.face[1]=f[2];}
     const float x=chute.face[0],z=chute.face[1];
     const float pose[16]={z,0,-x,0, 0,1,0,0, x,0,z,0, p[0],p[1]+kChuteUp,p[2],1};
-    std::memcpy(chuteMatrix,pose,sizeof(pose));
+    std::memcpy(matrix,pose,sizeof(pose));
 }
 
-void ChuteMake(const unsigned char* h) noexcept {
+void ChuteMake(Bailout& bail,const unsigned char* h) noexcept {
+    auto& chute=bail.canopy;
     chute.tried=true;
-    if(!chuteOk || !chutePreloaded || !jet::SpawnReady() || !At<void*>(image,kObjectMgrAt)) {
+    if(!chuteOk || !chutePreloaded || !jet::PlayerSpawnReady() || !At<void*>(image,kObjectMgrAt)) {
         Log("CHUTE not made: %s",!chuteOk ? "FarEventObject profile mismatch" : !chutePreloaded ? "EDF6VC_CHUTE.SGO not preloaded (not installed?)" :
             "no object manager");
         return;
@@ -1607,46 +1689,49 @@ void ChuteMake(const unsigned char* h) noexcept {
     if(!Normalize(f)){f[0]=0.0f;f[2]=1.0f;}
     chute.face[0]=f[0];chute.face[1]=f[2];
     const float* p=reinterpret_cast<const float*>(h+kPosition);
-    ChutePose(p,reinterpret_cast<const float*>(h+kHumanVel));
+    alignas(16) float matrix[16];
+    ChutePose(chute,p,reinterpret_cast<const float*>(h+kHumanVel),matrix);
     farobj::Made why=farobj::Made::none;
-    chute.ref=farobj::Make(kChuteSgo,chuteMatrix,&why);
+    chute.ref=farobj::Make(kChuteSgo,matrix,&why);
     if(why==farobj::Made::faulted){chutePreloaded=false;Log("CHUTE not made: the game faulted building it: off this mission");return;}
     if(!chute.ref){Log("CHUTE not made: %s",farobj::MadeText(why));return;}
     Log("CHUTE made: %p over the player at (%.0f,%.0f,%.0f), team %d",chute.ref.obj,p[0],p[1],p[2],
         At<std::int32_t>(chute.ref.obj,kTeam));
 }
 
-void ChuteFree(const char* why) noexcept {
-    const void* const o=chute.ref.obj;
-    if(!farobj::Drop(chute.ref))Log("CHUTE %p: already gone",o);
+void ChuteFree(Chute& chute,const char* why) noexcept {
+    ObjRef ref=chute.ref.Ref();
+    if(!objref::ExistsHeld(ref) || !farobj::Drop(ref))Log("CHUTE %p: already gone",chute.ref.obj);
+    chute.ref.Reset();
     Log("CHUTE gone: %s",why ? why : "the ejection ended");
 }
 
 // A frame (after EjectTick): the canopy made at the parachute's opening, kept over the player while it is open,
 // deleted once it is not.
-void ChuteTick() noexcept {
+void ChuteTick(Bailout& bail) noexcept {
+    auto& chute=bail.canopy;
     const bool open=bail.state==Eject::chute && bail.open;
     if(!open) {
-        if(chute.ref)ChuteFree(bail.state==Eject::none ? bail.why : "a new ejection");
+        if(chute.ref)ChuteFree(chute,bail.state==Eject::none ? bail.why : "a new ejection");
         if(bail.state!=Eject::chute)chute.tried=false;
         return;
     }
-    const unsigned char* const h=PlayerHuman();
-    if(!h)return;   // EjectTick ends it next frame
+    const unsigned char* const h=bail.owner.Current();
+    if(!h){BailEnd(bail,"pilot unavailable");if(chute.ref)ChuteFree(chute,bail.why);return;}
     if(!chute.ref) {
-        if(!chute.tried)ChuteMake(h);
+        if(!chute.tried)ChuteMake(bail,h);
         return;
     }
-    if(!farobj::Live(chute.ref)){chute.ref=ObjRef{};Log("CHUTE gone: deleted by the game");return;}
-    __try { ChutePose(reinterpret_cast<const float*>(h+kPosition),reinterpret_cast<const float*>(h+kHumanVel)); }
-    __except(EXCEPTION_EXECUTE_HANDLER){chute.ref=ObjRef{};Log("CHUTE gone: the game faulted reading the player");return;}
-    if(!farobj::Move(chute.ref,chuteMatrix)){chute.ref=ObjRef{};Log("CHUTE gone: the game faulted moving it");}
+    if(!objref::ExistsHeld(chute.ref.Ref()) || !farobj::Live(chute.ref)){chute.ref=ObjRef{};Log("CHUTE gone: deleted by the game");return;}
+    alignas(16) float matrix[16];
+    __try { ChutePose(chute,reinterpret_cast<const float*>(h+kPosition),reinterpret_cast<const float*>(h+kHumanVel),matrix); }
+    __except(EXCEPTION_EXECUTE_HANDLER){ChuteFree(chute,"the game faulted reading the player");return;}
+    if(!farobj::Move(chute.ref,matrix))ChuteFree(chute,"the game faulted moving it");
 }
 
 // A mission's start: the last mission's canopy went with its objects.
 void ChuteForget() noexcept {
-    if(chute.ref)Log("CHUTE gone: a new mission (forgotten with the last one's objects)");
-    chute=Chute{};
+    for(auto& bail:bailouts)bail=Bailout{};
 }
 
 // The player out of the jet: got out, or the jet destroyed under them (the user, 2026-10-05: "a shot-down one should
@@ -1657,20 +1742,18 @@ void Leave(PJet& j,unsigned char* v,float clear,bool alive,const char* how) noex
     // putting them out onto the bridge: dreadnought.cpp DreadnoughtTakesBack, dreadnought_deck.h): no parachute. Anywhere
     // else, near or over it too, they eject.
     const bool home=alive && !v[kDead] && DreadnoughtTakesBack(v);
-    const bool eject=!home && j.phase==Phase::air && (clear==kNoGround || clear>kEjectFrom);
-    if(eject)EjectStart(j,v,alive);
-    j.driven=false;j.active=false;j.turnIn=j.pitchIn=j.yawIn=j.rollIn=0.0f;j.hasUp=false;j.hasAim=false;
-    if(j.insetSaved && alive)Put<float>(v,kAreaInset,j.savedInset);
-    j.insetSaved=false;
+    Bailout* const eject=!home && j.phase==Phase::air && (clear==kNoGround || clear>kEjectFrom) ?
+        EjectStart(j,v,alive) : nullptr;
+    ReleaseControls(j,alive);
     Log("PJET v=%p left: %s (%s, %.0f m/s, %.0f m over the ground)%s",v,how,kPhaseNames[static_cast<int>(j.phase)],Len(j.vel),
         clear==kNoGround ? -1.0f : clear,eject ? ": ejected" : "");
     Left(j,v,clear,alive,eject);   // any of the plugin's other aircraft: parked, caught or handed back (playerjet_board.inc)
 }
 
 // Whether a local player sits in a seat of `v` other than `seat` (seatswitch.cpp moves them between the gunship's seats).
-bool AboardElsewhere(unsigned char* v,unsigned seat) noexcept {
+bool AboardElsewhere(unsigned char* v,unsigned seat,const LocalRider& who) noexcept {
     const unsigned count=SeatCount(v);
-    for(unsigned i=0;i<count;++i)if(i!=seat && SeatRider(SeatAt(v,i))==Rider::player)return true;
+    for(unsigned i=0;i<count;++i)if(i!=seat && who.Matches(LocalSeat(SeatAt(v,i))) && who.Current())return true;
     return false;
 }
 
@@ -1678,9 +1761,7 @@ bool AboardElsewhere(unsigned char* v,unsigned seat) noexcept {
 // no ejection and no catch; the flight given up as Leave gives it up, its NPC pilot flying on (HandBack: one seated by
 // the stock RideAi when the gunner's EnsurePilot has not already).
 void Moved(PJet& j,unsigned char* v) noexcept {
-    j.driven=false;j.active=false;j.turnIn=j.pitchIn=j.yawIn=j.rollIn=0.0f;j.hasUp=false;j.hasAim=false;
-    if(j.insetSaved)Put<float>(v,kAreaInset,j.savedInset);
-    j.insetSaved=false;
+    ReleaseControls(j,true);
     Log("PJET v=%p the player moved to another seat (%s, %.0f m/s): no ejection",v,kPhaseNames[static_cast<int>(j.phase)],Len(j.vel));
     if(j.board)HandBack(j,v,"the player moved to another seat");
 }
@@ -1711,8 +1792,8 @@ float Measure(PJet& j,const float* pos,ULONGLONG ms) noexcept {
 // them at its own speed, the player captured into its seat as it goes by (Catch), round again if it misses. Never under
 // kCatchFloor over the ground. The flight all the way, its terrain, stall and crash with it: never a frame without one,
 // and never a velocity it did not fly to (its first frame goes on from the velocity its NPC flight had, jet.cpp's entry).
-void AutoFly(PJet& j,unsigned char* v,const float* pos,float dt,ULONGLONG ms) noexcept {
-    if(!CrewedPilot(v)){j.autopilot=false;j.active=false;return;}
+void AutoFly(PJet& j,unsigned char* v,const float* pos,float dt,ULONGLONG ms,CatchFlight& catchFlight) noexcept {
+    if(!CrewedPilot(v)){ReleaseControls(j,true);j.autopilot=false;return;}
     if(!j.autopilot) {
         j.autopilot=true;j.driven=false;j.phase=Phase::air;j.hasUp=false;
         // An NPC's aircraft: the velocity its flight gave it (a player jet the player just left keeps the one it flew).
@@ -1749,9 +1830,7 @@ void AutoFly(PJet& j,unsigned char* v,const float* pos,float dt,ULONGLONG ms) no
     j.throttle=onIt && dist>kCatchHoming ? 1.0f : corner;
     Stick s{};
     s.keys=true;
-    Put<float>(v,kInLateral,0.0f);Put<float>(v,kInForward,0.0f);Put<float>(v,kInYaw,0.0f);
-    Put<float>(v,kInThrottle,0.0f);Put<float>(v,kInW,1.0f);
-    Put<float>(v,kAreaInset,kNoInset);
+    TakeControls(j,v);
     j.clear=clear;j.climb=j.vel[1];
     Air(j,v,s,pos,clear,water,dt,ms);
     j.active=!v[kDead];
@@ -1769,7 +1848,7 @@ void PilotGear(PJet& j,unsigned char* v,float dt) noexcept {
     else {
         const std::uint16_t mask=static_cast<std::uint16_t>(Cfg().playerJetGearPad);
         std::uint16_t buttons=0;std::uint8_t lt=0,rt=0;
-        const bool down=mask && !MapHoldsKeys() && MapPadState(&buttons,&lt,&rt) && (buttons&mask)==mask;
+        const bool down=j.pilot.First() && mask && !MapHoldsKeys() && MapPadState(&buttons,&lt,&rt) && (buttons&mask)==mask;
         held=HeldLong(down,dt,&j.gearPadSec,kGearPadHoldSec);
     }
     PlayerGear(v,held,j.keys,j.phase==Phase::air,Len(j.vel),j.clear,j.climb,dt);
@@ -1783,20 +1862,22 @@ void Fly(PJet& j,unsigned char* v,ULONGLONG ms) noexcept {
     const float* pos=reinterpret_cast<const float*>(v+kPosition);
     const float dt=Measure(j,pos,ms);
     const bool wet=j.wetFrame && j.wetFrame+1>=GameFrame();   // a water message this frame or the last
-    const bool driven=SeatCount(v)>0 && SeatRider(SeatAt(v,0))==Rider::player;
-    if(!driven && catchFlight.v==v && !v[kDead]){AutoFly(j,v,pos,dt,ms);return;}
-    if(!driven && j.hail.phase!=kHailNone && !v[kDead] && CrewedPilot(v)){HailFly(j,v,pos,dt,ms);return;}   // called down for the player
-    if(!driven) {
-        if(j.autopilot){j.autopilot=false;j.active=false;if(j.board)HandBack(j,v,"the catch is over");}
-        if(j.driven && AboardElsewhere(v,0))Moved(j,v);
-        else if(j.driven)Leave(j,v,FloorClear(j,v,pos,GroundClearance(pos)),true,"got out");
+    const ObjRef rider=SeatCount(v) ? LocalSeat(SeatAt(v,0)) : ObjRef{};
+    if(j.driven && (!j.pilot.Matches(rider) || !j.pilot.Current())) {
+        if(AboardElsewhere(v,0,j.pilot))Moved(j,v);
+        else Leave(j,v,FloorClear(j,v,pos,GroundClearance(pos)),true,"got out");
+    }
+    if(!rider) {
+        if(auto* rescue=RescueFor(v)){AutoFly(j,v,pos,dt,ms,rescue->flight);return;}
+        if(j.hail.phase!=kHailNone && CrewedPilot(v)){HailFly(j,v,pos,dt,ms);return;}
+        if(j.autopilot){ReleaseControls(j,true);j.autopilot=false;if(j.board)HandBack(j,v,"the catch is over");}
         if(wet)Crash(j,v,0.0f,0.0f,0.0f,false,ms,nullptr);   // empty and afloat: it breaks up
         return;
     }
     bool water=false;
     const float clear=FloorClear(j,v,pos,Clear(pos,&water));   // every airframe's actual bottom, not its rigid-body centre
-    if(!j.driven)Board(j,v,pos,clear);
-    Stick s=ReadStick(SeatAt(v,0));
+    if(!j.driven && !Board(j,v,pos,clear,rider))return;
+    Stick s=ReadStick(SeatAt(v,0),j.pilot.First());
     SmoothStick(j,s,dt);
     j.keys=s.keys;
     Stores(j,v,s,pos);
@@ -1806,9 +1887,7 @@ void Fly(PJet& j,unsigned char* v,ULONGLONG ms) noexcept {
     SpecialFrame(j,v,s,pos,ms);
     CrewGunner(j,v,dt,ms);   // the gunship's NPC gunner (playerjet_crew.inc)
     // The heli stays out of it: no rotor lift, no heli stick (docs/re/heli-input-re.md §2a).
-    Put<float>(v,kInLateral,0.0f);Put<float>(v,kInForward,0.0f);Put<float>(v,kInYaw,0.0f);
-    Put<float>(v,kInThrottle,0.0f);Put<float>(v,kInW,1.0f);
-    Put<float>(v,kAreaInset,kNoInset);
+    TakeControls(j,v);
     // Held by a Dreadnought's hangar (dreadnought_hangar.inc: at its bay's mouth, thrown off it, brought home): its
     // motion is the hangar's whole (jet.cpp JetHangarHold, body506.cpp JetHeldStep): no flight of its own, no crash test
     // against a motion it did not ask for, nothing mirrored back over the hangar's; its own flight takes over from that
@@ -1873,7 +1952,7 @@ void CanopyPose(const float* feet,float x,float z,float* m) noexcept {
 }
 }  // namespace
 ObjRef ChuteCanopyMake(const float* feet,const float* drift) noexcept {
-    if(!feet || !chuteOk || !chutePreloaded || !jet::SpawnReady() || !At<void*>(image,kObjectMgrAt))return {};
+    if(!feet || !chuteOk || !chutePreloaded || !jet::PlayerSpawnReady() || !At<void*>(image,kObjectMgrAt))return {};
     float f[3]={drift ? drift[0] : 0.0f,0.0f,drift ? drift[2] : 1.0f};
     if(!Normalize(f)){f[0]=0.0f;f[2]=1.0f;}
     alignas(16) float m[16];CanopyPose(feet,f[0],f[2],m);
@@ -1912,7 +1991,7 @@ void RopePose(const float* top,float* m) noexcept {
 }
 }  // namespace
 ObjRef RopeMake(const float* top) noexcept {
-    if(!top || !chuteOk || !ropePreloaded || !jet::SpawnReady() || !At<void*>(image,kObjectMgrAt))return {};
+    if(!top || !chuteOk || !ropePreloaded || !jet::PlayerSpawnReady() || !At<void*>(image,kObjectMgrAt))return {};
     alignas(16) float m[16];RopePose(top,m);
     farobj::Made why=farobj::Made::none;
     const ObjRef r=farobj::Make(kRopeSgo,m,&why);
@@ -1932,7 +2011,7 @@ void RopeFree(const ObjRef& rope) noexcept {
     farobj::Drop(r);
 }
 
-// The 506 physics step (body506.cpp), after the stock one: the player jet's velocity and spin.
+// Both the dedicated class and legacy airframes feed their solver results here.
 bool fixedwing::Wing(const unsigned char* v) noexcept {
     const auto* kind=KindOf(v);
     return kind && kind->air;
@@ -1978,19 +2057,50 @@ bool PlayerJetMessage(unsigned char* v,std::uint32_t msg,void* data,MessageResto
     return true;
 }
 
-// A jet the player flew that is dead or gone without its frame having seen it (its object deleted at once, or no
-// input frame for a wreck): the same as PlayerJetFrame's, from the last frame's clearance.
-bool Gone(const PJet& j) noexcept {
-    __try { return !j.ref.Is(j.vehicle) || j.vehicle[kDead]; } __except(EXCEPTION_EXECUTE_HANDLER){return true;}
+namespace {
+// Disabling or losing the physics path is a handoff, never an in-air exit.
+// A mission reset has a different lifetime and must not touch the old scene.
+void StopFlight(PJet& j) noexcept {
+    const bool live=Live(j);
+    if(live && j.board && (j.autopilot || j.hail.phase!=kHailNone || j.keep) && CrewedPilot(j.vehicle))
+        jet::ResumeNpc(j.vehicle,j.vel);
+    ReleaseControls(j,live);
+    ForgetAircraftPayload(j.vehicle);
+    j=PJet{};
 }
+void StopEjections() noexcept {
+    for(auto& bail:bailouts) {
+        if(!bail.owner.soldier && !bail.canopy.ref && !bail.caught)continue;
+        BailEnd(bail,"player flight disabled");
+        ChuteTick(bail);
+        bail=Bailout{};
+    }
+    for(auto& gunner:gunners)if(gunner.ref)ForgetGunner(gunner);
+}
+}  // namespace
 
 void PlayerEjectTick() noexcept {
-    if(flyOk && Cfg().playerJet)
-        for(auto& j:jets)if(j.driven && j.vehicle && Gone(j))Leave(j,j.vehicle,j.clear,false,"destroyed");
-    EjectTick();
-    ChuteTick();
-    FlaresStep();
-    if(flyOk && Cfg().playerJet){HailTick();GunnerTick();}
+    const auto& c=Cfg();
+    if(c.enabled)FlaresStep();
+    if(!flyOk || !c.enabled || !c.playerJet) {
+        StopEjections();
+        for(auto& j:jets)if(j.vehicle)StopFlight(j);
+        return;
+    }
+    for(auto& j:jets)if(j.vehicle) {
+        if(j.board && !c.playerJetAll){StopFlight(j);continue;}
+        // The game can delete a wreck before its next input frame.
+        if(!objref::Alive(j.ref)) {
+            if(j.driven)Leave(j,j.vehicle,j.clear,false,"destroyed");
+            j=PJet{};
+        } else if(j.driven && !j.pilot.Current())StopFlight(j);
+    }
+    GunnerTick();
+    for(auto& bail:bailouts) {
+        EjectTick(bail);
+        ChuteTick(bail);
+    }
+    HailTick();
 }
 
 // The catch's SGOs (pjet::kCatchFiles) for this mission: the player jets' whenever installed, the requested twins of the
@@ -2004,7 +2114,7 @@ void PreloadPlayerJets() noexcept {
         const pjet::CatchFile& f=pjet::kCatchFiles[i];
         playerJetPreloaded[i]=false;
         const auto mgr=At<void*>(image,kPreloadMgrAt);
-        if((f.player || twins) && preload::Want(preload::Catch(i)) && mgr && jet::SpawnReady() && jet::ModFileThere(f.file)) {
+        if((f.player || twins) && preload::Want(preload::Catch(i)) && mgr && jet::PlayerSpawnReady() && jet::ModFileThere(f.file)) {
             __try {
                 reinterpret_cast<void(*)(void*,const wchar_t*,std::int32_t,std::int32_t)>(image+kPreloadFn)(mgr,f.sgo,2,-1);
                 playerJetPreloaded[i]=true;
@@ -2014,20 +2124,20 @@ void PreloadPlayerJets() noexcept {
         if(n>0)at+=n;
     }
     chutePreloaded=false;   // the parachute's canopy (ChuteMake), when installed
-    if(const auto mgr=At<void*>(image,kPreloadMgrAt);chuteOk && preload::Want(preload::Item::chute) && mgr && jet::SpawnReady() && jet::ModFileThere(kChuteFile)) {
+    if(const auto mgr=At<void*>(image,kPreloadMgrAt);chuteOk && preload::Want(preload::Item::chute) && mgr && jet::PlayerSpawnReady() && jet::ModFileThere(kChuteFile)) {
         __try {
             reinterpret_cast<void(*)(void*,const wchar_t*,std::int32_t,std::int32_t)>(image+kPreloadFn)(mgr,kChuteSgo,2,-1);
             chutePreloaded=true;
         } __except(EXCEPTION_EXECUTE_HANDLER){}
     }
     ropePreloaded=false;   // a helicopter's rope (RopeMake: transport.cpp's rope descent), when installed
-    if(const auto mgr=At<void*>(image,kPreloadMgrAt);chuteOk && preload::Want(preload::Item::rope) && mgr && jet::SpawnReady() && jet::ModFileThere(kRopeFile)) {
+    if(const auto mgr=At<void*>(image,kPreloadMgrAt);chuteOk && preload::Want(preload::Item::rope) && mgr && jet::PlayerSpawnReady() && jet::ModFileThere(kRopeFile)) {
         __try {
             reinterpret_cast<void(*)(void*,const wchar_t*,std::int32_t,std::int32_t)>(image+kPreloadFn)(mgr,kRopeSgo,2,-1);
             ropePreloaded=true;
         } __except(EXCEPTION_EXECUTE_HANDLER){}
     }
-    bail=Bailout{};catchFlight=CatchFlight{};
+    ChuteForget();
     Log("PJET preload for the catch: %s (twins %s); the parachute's canopy=%d, the rope=%d",line,twins ? "on" : "off: PlayerJetAll / PlayerJetCatch",
         chutePreloaded,ropePreloaded);
 }
@@ -2056,7 +2166,7 @@ void PumpAircraftPayloadUi(unsigned char* v) noexcept {
     __try {
         PJet* const j=Find(v);
         if(!flyOk || !Cfg().enabled || !Cfg().playerJet || !j || !j->driven || !j->kind || !j->ref.Is(v) || v[kDead] ||
-           SeatCount(v)==0 || SeatRider(SeatAt(v,0))!=Rider::player || At<const void*>(SeatAt(v,0),kSeatRider)!=PlayerHuman()) {
+           SeatCount(v)==0 || !j->pilot.Matches(LocalSeat(SeatAt(v,0))) || !j->pilot.Current() || j->pilot.soldier.obj!=PlayerHuman()) {
             ForgetAircraftPayload(v);return;
         }
         if(MapHoldsKeys()){j->switchHeld=AircraftSwitchHeld(v,false);v[kFireStore]=0;}
@@ -2073,8 +2183,10 @@ void PumpAircraftPayloadUi(unsigned char* v) noexcept {
 
 bool PlayerJetHud(PlayerJetReadout* out) noexcept {
     if(!flyOk || !Cfg().enabled || !Cfg().playerJet)return false;
+    const auto* const human=PlayerHuman();
+    if(!human)return false;
     for(const auto& j:jets) {
-        if(!j.ref || !j.driven || !j.kind)continue;
+        if(!j.ref || !j.driven || !j.kind || j.pilot.Current()!=human)continue;
         const unsigned char* v=j.vehicle;
         __try {
             if(!j.ref.Is(v) || v[kDead])continue;
@@ -2146,7 +2258,7 @@ bool PlayerJetBoardable(const void* vehicle) noexcept {
 }
 
 bool GunshipCrewSeats(const void* vehicle) noexcept {
-    if(!flyOk || !Cfg().playerJet || !Cfg().playerJetAll)return false;
+    if(!flyOk || !Cfg().enabled || !Cfg().playerJet || !Cfg().playerJetAll)return false;
     __try { return GunshipSeats(static_cast<const unsigned char*>(vehicle)); }
     __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
@@ -2156,21 +2268,29 @@ unsigned GunshipBoardSeat() noexcept {
 }
 
 bool PlayerGunnerOrder(const void* vehicle,GunnerOrder* out) noexcept {
-    __try {
-        if(!gunner.ref.Is(vehicle) || gunner.frame+1<GameFrame())return false;
-    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
-    out->centred=gunner.centred;
-    std::memcpy(out->at,gunner.centre,12);std::memcpy(out->home,gunner.home,12);
-    return true;
+    if(!Cfg().enabled || !Cfg().playerJet || !Cfg().playerJetAll)return false;
+    for(const auto& gunner:gunners) {
+        if(gunner.ref.obj!=vehicle || !objref::Alive(gunner.ref) || !gunner.owner.Current() || gunner.frame+1<GameFrame())continue;
+        out->centred=gunner.centred;
+        std::memcpy(out->at,gunner.centre,12);std::memcpy(out->home,gunner.home,12);
+        return true;
+    }
+    return false;
 }
 
 // The camera hook's side of the gunner's view (playerjet_crew.inc GunnerLook). The eye stands out of the airframe along
 // the view by the stock camera's own distance from its look-at (a distance the native rig keeps clear of the model), the
 // look-at one radius further on: the screen's centre is the rider's direction, the gunship off it.
 bool GunshipGunnerCamera(const unsigned char* seat,const float* stockEye,const float* stockLook,float* eye,float* look) noexcept {
-    AcquireSRWLockShared(&gunnerViewLock);const GunnerView view=gunnerView;ReleaseSRWLockShared(&gunnerViewLock);
-    if(!Cfg().enabled || !view.seat || seat!=view.seat || view.frame+2<GameFrame() || !view.ref.Is(view.vehicle) ||
-       view.vehicle[kDead] || SeatRider(seat)!=Rider::player || At<const void*>(seat,kSeatRider)!=PlayerHuman()) {
+    if(!seat || !Cfg().enabled || !Cfg().playerJet || !Cfg().playerJetAll)return false;
+    GunnerView view{};
+    AcquireSRWLockShared(&gunnerViewLock);
+    for(const auto& candidate:gunnerViews)if(candidate.seat==seat){view=candidate;break;}
+    ReleaseSRWLockShared(&gunnerViewLock);
+    if(!view.seat || view.owner.index<0)return false;
+    auto& gunnerRig=gunnerRigs[view.owner.index];
+    if(view.frame+2<GameFrame() || !objref::Alive(view.ref) || !view.owner.Current() ||
+       !view.owner.Matches(LocalSeat(seat))) {
         gunnerRig=GunnerRig{};return false;
     }
     const float* pos=reinterpret_cast<const float*>(view.vehicle+kMatrix)+12;   // the model's origin, as the stock camera
@@ -2193,14 +2313,20 @@ bool GunshipGunnerCamera(const unsigned char* seat,const float* stockEye,const f
 }
 
 bool PlayerGunnerHud(GunnerReadout* out) noexcept {
-    if(!gunner.ref || gunner.frame+1<GameFrame())return false;
-    *out=gunner.hud;
-    out->zoom=SightZoomNow(gunner.vehicle);
-    return true;
+    if(!Cfg().enabled || !Cfg().playerJet || !Cfg().playerJetAll)return false;
+    const auto* const human=PlayerHuman();
+    if(!human)return false;
+    for(const auto& gunner:gunners) {
+        if(!gunner.ref || gunner.frame+1<GameFrame() || gunner.owner.Current()!=human || !objref::Alive(gunner.ref))continue;
+        *out=gunner.hud;
+        out->zoom=SightZoomNow(gunner.vehicle);
+        return true;
+    }
+    return false;
 }
 
 bool jetsound::PlayerState(const unsigned char* v,jetsound::State* out) noexcept {
-    if(!flyOk || !Cfg().playerJet)return false;
+    if(!flyOk || !Cfg().enabled || !Cfg().playerJet)return false;
     const PJet* const j=Find(v);
     if(!j || j->frame!=GameFrame())return false;
     // A record can survive getting out; its old phase/throttle must not start an empty engine.
@@ -2212,7 +2338,7 @@ bool jetsound::PlayerState(const unsigned char* v,jetsound::State* out) noexcept
 }
 
 bool PlayerJetHolds(const void* vehicle) noexcept {
-    if(!flyOk || !Cfg().playerJet)return false;
+    if(!flyOk || !Cfg().enabled || !Cfg().playerJet)return false;
     __try { return BodyOf(vehicle)==PluginBody::jet && Held(static_cast<const unsigned char*>(vehicle)); }
     __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
@@ -2242,9 +2368,10 @@ bool PlayerRotorCraft(const void* vehicle) noexcept {
 
 bool PlayerJetMarkTarget(const unsigned char* human,const void** object,float* at) noexcept {
     *object=nullptr;
+    if(!Cfg().enabled || !Cfg().playerJet || !human)return false;
     __try {
         for(const PJet& j:jets) {
-            if(!j.vehicle || !Live(j) || SeatCount(j.vehicle)==0)continue;
+            if(!j.driven || !j.vehicle || !Live(j) || j.pilot.Current()!=human || SeatCount(j.vehicle)==0)continue;
             const unsigned char* seat=SeatAt(j.vehicle,0);
             if(SeatRider(seat)!=Rider::player || At<const unsigned char*>(seat,kSeatRider)!=human)continue;
             if(j.lock==2 && j.lockWeapon){*object=WeaponLockObject(j.lockWeapon);std::memcpy(at,j.lockAt,12);}
@@ -2262,7 +2389,10 @@ bool PlayerJetCraft(const void* vehicle) noexcept {
 bool PlayerJetOwnSight(const void* vehicle) noexcept {
     // KindOf, not IsPlayerJet: the plugin's other aircraft the player boards fly this path too (playerjet_kinds.h).
     if(!flyOk || !Cfg().enabled || !Cfg().playerJet || !Cfg().playerJetGunSight)return false;
-    __try { return KindOf(static_cast<const unsigned char*>(vehicle))!=nullptr; }
+    __try {
+        const auto* v=static_cast<const unsigned char*>(vehicle);
+        return KindOf(v)!=nullptr && FlightFor(v);
+    }
     __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 
@@ -2271,7 +2401,7 @@ bool PlayerJetOwnSight(const void* vehicle) noexcept {
 void CatchWhy(const unsigned char* v,int why) noexcept {
     static const void* saidFor=nullptr;
     static int said=-1;
-    if(v!=catchFlight.v || (v==saidFor && why==said))return;
+    if(!RescueFor(v) || (v==saidFor && why==said))return;
     saidFor=v;said=why;
     static const char* const kWhy[]={"no kind (mark %.0f, body %d)","dead","no table entry","to its flight"};
     char text[96];
@@ -2280,9 +2410,13 @@ void CatchWhy(const unsigned char* v,int why) noexcept {
 }
 
 void PlayerJetFrame(unsigned char* v) noexcept {
-    if(!flyOk || !Cfg().playerJet || v[kDead] || SeatCount(v)==0 || SeatRider(SeatAt(v,0))!=Rider::player ||
+    if(!v)return;
+    if(!Cfg().enabled || !Cfg().playerJet || !FlightFor(v)) {
+        if(auto* old=Find(v))StopFlight(*old);
+        return;
+    }
+    if(v[kDead] || SeatCount(v)==0 || SeatRider(SeatAt(v,0))!=Rider::player ||
        At<const void*>(SeatAt(v,0),kSeatRider)!=PlayerHuman())ForgetAircraftPayload(v);
-    if(!flyOk || !Cfg().playerJet)return;
     GunnerFrame(v);   // the gunship's gunner seat (playerjet_crew.inc): before Held, which taking the gun may end
     // An NPC aircraft is the player's only while they fly it, it comes down for them, catches them or waits for them
     // (Held); its entry let go of once it is not (playerjet_board.inc).
@@ -2305,8 +2439,11 @@ void PlayerJetFrame(unsigned char* v) noexcept {
 }
 
 bool InstallPlayerJets() noexcept {
-    flyOk=Body506Ok();
-    if(!flyOk)Log("PJET: no 506 physics hook (body506): player jets off");
+    flyOk=Body506Ok() || aircraft::FlightReady();
+    if(!jet::PlayerSpawnReady())jet::CheckPlayerSpawn();
+    if(!jet::SpawnReady())InstallJetProps(); // no NPC installer, still check player speed limits
+    Log("HOOK player aircraft dedicated=%d legacy=%d preload=%d",aircraft::FlightReady(),Body506Ok(),jet::PlayerSpawnReady());
+    if(!flyOk)Log("PJET: no aircraft dynamics available: player jets off");
     chuteOk=Matches(kFarEventUpdate,kFarEventUpdateSig,sizeof(kFarEventUpdateSig)) &&
             Readable(image+kFarEventVtable,(kVtableUpdate+1)*8) &&
             At<const void*>(image+kFarEventVtable,kVtableUpdate*8)==image+kFarEventUpdate;
@@ -2325,6 +2462,7 @@ bool InstallPlayerJets() noexcept {
 void ResetPlayerJets() noexcept {
     ForgetAircraftPayload();
     for(auto& j:jets)j=PJet{};
+    for(auto& gunner:gunners)ForgetGunner(gunner);
     ChuteForget();
 }
 }  // namespace crew

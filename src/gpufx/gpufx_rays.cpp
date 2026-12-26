@@ -1,0 +1,489 @@
+#include "gpufx_rays.h"
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#include <d3d11_4.h>
+#include <wrl/client.h>
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <new>
+#ifdef EDF6_DXR
+#include <d3d12.h>
+#include "ray_Mesh.h"
+#include "ray_Trace.h"
+#endif
+
+namespace crew::gpufx::rays {
+using Microsoft::WRL::ComPtr;
+#ifdef EDF6_DXR
+namespace {
+constexpr UINT kFrames=4;
+constexpr UINT64 kUpload=512+sizeof(Triangle)*kMaxExtra;
+struct Surface {
+    ComPtr<ID3D12Resource> texture;
+    ComPtr<ID3D11Texture2D> alias;
+    ComPtr<ID3D11ShaderResourceView> read;
+};
+struct Slot {
+    ComPtr<ID3D12CommandAllocator> allocator;
+    ComPtr<ID3D12Resource> source;
+    Surface input,output;
+    ComPtr<ID3D11RenderTargetView> pack;
+    D3D12_GPU_DESCRIPTOR_HANDLE sourceTable{},resultTable{};
+    Camera camera{};
+    UINT64 complete=0;
+};
+D3D12_RESOURCE_BARRIER Change(ID3D12Resource* r,D3D12_RESOURCE_STATES from,D3D12_RESOURCE_STATES to) noexcept {
+    D3D12_RESOURCE_BARRIER b{};
+    b.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    b.Transition={r,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,from,to};
+    return b;
+}
+void Ordered(ID3D12GraphicsCommandList4* list,ID3D12Resource* r) noexcept {
+    D3D12_RESOURCE_BARRIER b{};
+    b.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;
+    b.UAV.pResource=r;
+    list->ResourceBarrier(1,&b);
+}
+struct Library {
+    HMODULE dll=nullptr;
+    ~Library(){if(dll)FreeLibrary(dll);}
+};
+}
+struct Bridge::Impl {
+    Library library;  // destroyed last
+    ComPtr<ID3D11Device5> graphics;
+    ComPtr<ID3D11DeviceContext4> context;
+    ComPtr<ID3D12Device5> device;
+    ComPtr<ID3D12CommandQueue> queue;
+    ComPtr<ID3D12Fence> fence,producer;
+    ComPtr<ID3D11Fence> sharedFence,produced;
+    ComPtr<ID3D12GraphicsCommandList4> list;
+    ComPtr<ID3D12DescriptorHeap> descriptors;
+    ComPtr<ID3D12RootSignature> root;
+    ComPtr<ID3D12PipelineState> buildMesh,trace;
+    Slot slots[kFrames];
+    Slot* shown=nullptr;
+    ComPtr<ID3D12Resource> vertices,blas,tlas,workspace,instances;
+    D3D12_RAYTRACING_GEOMETRY_DESC geometry{};
+    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS bottom{},top{};
+    unsigned attached=0;
+    UINT64 serial=0;
+    const char* failure=nullptr;
+    HRESULT reason=S_OK;
+    bool packed=false,valid=false;
+    ~Impl() {
+        // The host owns the immediate context. Its completion fence also
+        // protects the cross-device resource lifetimes at a mission change.
+        if(!serial || !fence || fence->GetCompletedValue()>=serial)return;
+        if((graphics && FAILED(graphics->GetDeviceRemovedReason())) ||
+           (device && FAILED(device->GetDeviceRemovedReason())))return;
+        if(context)context->Flush();
+        HANDLE done=CreateEventW(nullptr,FALSE,FALSE,nullptr);
+        if(done) {
+            if(SUCCEEDED(fence->SetEventOnCompletion(serial,done)))WaitForSingleObject(done,2500);
+            CloseHandle(done);
+        }
+    }
+    bool Ok(HRESULT hr,const char* stage) noexcept {
+        if(SUCCEEDED(hr))return true;
+        reason=hr;failure=stage;valid=false;return false;
+    }
+    bool Buffer(UINT64 size,D3D12_HEAP_TYPE heap,D3D12_RESOURCE_STATES state,ComPtr<ID3D12Resource>& dst) noexcept {
+        D3D12_HEAP_PROPERTIES props{};props.Type=heap;props.CreationNodeMask=props.VisibleNodeMask=1;
+        D3D12_RESOURCE_DESC d{};
+        d.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;d.Width=size;d.Height=d.DepthOrArraySize=d.MipLevels=1;
+        d.SampleDesc.Count=1;d.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        if(heap==D3D12_HEAP_TYPE_DEFAULT)d.Flags=D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        return Ok(device->CreateCommittedResource(&props,D3D12_HEAP_FLAG_NONE,&d,state,nullptr,IID_PPV_ARGS(&dst)),"DXR buffer");
+    }
+    bool Texture(Surface& dst,bool writeBy11) noexcept {
+        D3D12_HEAP_PROPERTIES props{};props.Type=D3D12_HEAP_TYPE_DEFAULT;props.CreationNodeMask=props.VisibleNodeMask=1;
+        D3D12_RESOURCE_DESC d{};
+        d.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;d.Width=kWidth;d.Height=kHeight;
+        d.DepthOrArraySize=d.MipLevels=1;d.SampleDesc.Count=1;d.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;
+        d.Flags=D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET |
+            (writeBy11 ? D3D12_RESOURCE_FLAG_NONE : D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        return Ok(device->CreateCommittedResource(&props,D3D12_HEAP_FLAG_SHARED,&d,D3D12_RESOURCE_STATE_COMMON,
+                nullptr,IID_PPV_ARGS(&dst.texture)),"DXR shared texture");
+    }
+    bool Import(Surface& dst,bool writeBy11) noexcept {
+        HANDLE handle=nullptr;
+        if(!Ok(device->CreateSharedHandle(dst.texture.Get(),nullptr,GENERIC_ALL,nullptr,&handle),"DXR texture handle"))return false;
+        const HRESULT opened=graphics->OpenSharedResource1(handle,IID_PPV_ARGS(&dst.alias));
+        CloseHandle(handle);
+        return Ok(opened,writeBy11 ? "DX11 input import" : "DX11 output import") && Ok(graphics->CreateShaderResourceView(dst.alias.Get(),nullptr,&dst.read),"DX11 shared SRV");
+    }
+    bool Scene() noexcept {
+        constexpr UINT count=(kVisibleTriangles+kMaxExtra)*3;
+        if(!Buffer(count*12,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,vertices))return false;
+        geometry.Type=D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
+        geometry.Flags=D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
+        auto& tri=geometry.Triangles;
+        tri.VertexFormat=DXGI_FORMAT_R32G32B32_FLOAT;tri.VertexCount=count;
+        tri.VertexBuffer={vertices->GetGPUVirtualAddress(),12};
+        bottom.Type=D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
+        bottom.Flags=D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
+        bottom.NumDescs=1;bottom.DescsLayout=D3D12_ELEMENTS_LAYOUT_ARRAY;bottom.pGeometryDescs=&geometry;
+        top.Type=D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
+        top.Flags=bottom.Flags;top.NumDescs=1;top.DescsLayout=D3D12_ELEMENTS_LAYOUT_ARRAY;
+        D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO bi{},ti{};
+        device->GetRaytracingAccelerationStructurePrebuildInfo(&bottom,&bi);
+        device->GetRaytracingAccelerationStructurePrebuildInfo(&top,&ti);
+        const auto state=D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE;
+        if(!Buffer(bi.ResultDataMaxSizeInBytes,D3D12_HEAP_TYPE_DEFAULT,state,blas) ||
+           !Buffer(ti.ResultDataMaxSizeInBytes,D3D12_HEAP_TYPE_DEFAULT,state,tlas) ||
+           !Buffer((std::max)(bi.ScratchDataSizeInBytes,ti.ScratchDataSizeInBytes),D3D12_HEAP_TYPE_DEFAULT,
+                   D3D12_RESOURCE_STATE_UNORDERED_ACCESS,workspace) ||
+           !Buffer(sizeof(D3D12_RAYTRACING_INSTANCE_DESC),D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ,instances))return false;
+        D3D12_RAYTRACING_INSTANCE_DESC instance{};
+        instance.Transform[0][0]=instance.Transform[1][1]=instance.Transform[2][2]=1.f;
+        instance.InstanceMask=255;instance.AccelerationStructure=blas->GetGPUVirtualAddress();
+        void* data=nullptr;
+        D3D12_RANGE read{0,0};
+        if(!Ok(instances->Map(0,&read,&data),"DXR instance upload"))return false;
+        std::memcpy(data,&instance,sizeof(instance));instances->Unmap(0,nullptr);
+        top.InstanceDescs=instances->GetGPUVirtualAddress();
+        return true;
+    }
+    // Worker thread. No graphics device, immediate context or owner object is
+    // available here. A reset can abandon the whole result at any point.
+    bool Build(IDXGIAdapter* adapter,const std::atomic<bool>& cancelled) noexcept {
+        if(cancelled.load(std::memory_order_relaxed))return false;
+        library.dll=LoadLibraryExW(L"d3d12.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if(!library.dll)return Ok(E_NOINTERFACE,"D3D12 runtime");
+        const FARPROC symbol=GetProcAddress(library.dll,"D3D12CreateDevice");
+        decltype(&D3D12CreateDevice) create=nullptr;
+        static_assert(sizeof(symbol)==sizeof(create));
+        std::memcpy(&create,&symbol,sizeof(create));
+        if(!create)return Ok(E_NOINTERFACE,"D3D12CreateDevice entry");
+        if(!Ok(create(adapter,D3D_FEATURE_LEVEL_12_0,IID_PPV_ARGS(&device)),"DX12 same adapter") ||
+           cancelled.load(std::memory_order_relaxed))return false;
+        D3D12_FEATURE_DATA_D3D12_OPTIONS5 options{};
+        if(!Ok(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5,&options,sizeof(options)),"DXR tier"))return false;
+        if(options.RaytracingTier<D3D12_RAYTRACING_TIER_1_1)return Ok(DXGI_ERROR_UNSUPPORTED,"DXR 1.1 unavailable");
+        D3D12_COMMAND_QUEUE_DESC q{};q.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
+        if(!Ok(device->CreateCommandQueue(&q,IID_PPV_ARGS(&queue)),"DXR queue") ||
+           !Ok(device->CreateFence(0,D3D12_FENCE_FLAG_SHARED,IID_PPV_ARGS(&fence)),"DXR fence"))return false;
+        if(!Ok(device->CreateFence(0,D3D12_FENCE_FLAG_SHARED,IID_PPV_ARGS(&producer)),"DXR producer fence"))return false;
+        D3D12_DESCRIPTOR_HEAP_DESC heapDesc{};
+        heapDesc.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;heapDesc.NumDescriptors=2*kFrames;
+        heapDesc.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+        if(!Ok(device->CreateDescriptorHeap(&heapDesc,IID_PPV_ARGS(&descriptors)),"DXR descriptors"))return false;
+        const UINT increment=device->GetDescriptorHandleIncrementSize(heapDesc.Type);
+        auto handle=descriptors->GetCPUDescriptorHandleForHeapStart();
+        auto table=descriptors->GetGPUDescriptorHandleForHeapStart();
+        for(auto& slot:slots) {
+            if(cancelled.load(std::memory_order_relaxed) || !Texture(slot.input,true) || !Texture(slot.output,false))return false;
+            slot.sourceTable=table;
+            device->CreateShaderResourceView(slot.input.texture.Get(),nullptr,handle);
+            handle.ptr+=increment;table.ptr+=increment;
+            slot.resultTable=table;
+            device->CreateUnorderedAccessView(slot.output.texture.Get(),nullptr,nullptr,handle);
+            handle.ptr+=increment;table.ptr+=increment;
+        }
+        if(!Ok(device->CreateRootSignature(0,gMesh,sizeof(gMesh),IID_PPV_ARGS(&root)),"DXR root signature"))return false;
+        D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};desc.pRootSignature=root.Get();desc.CS={gMesh,sizeof(gMesh)};
+        if(cancelled.load(std::memory_order_relaxed) ||
+           !Ok(device->CreateComputePipelineState(&desc,IID_PPV_ARGS(&buildMesh)),"DXR mesh pipeline"))return false;
+        desc.CS={gTrace,sizeof(gTrace)};
+        if(cancelled.load(std::memory_order_relaxed) ||
+           !Ok(device->CreateComputePipelineState(&desc,IID_PPV_ARGS(&trace)),"DXR tracing pipeline"))return false;
+        for(auto& s:slots) {
+            if(cancelled.load(std::memory_order_relaxed) ||
+               !Ok(device->CreateCommandAllocator(q.Type,IID_PPV_ARGS(&s.allocator)),"DXR allocator") ||
+               !Buffer(kUpload,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ,s.source))return false;
+        }
+        return Ok(device->CreateCommandList1(0,q.Type,D3D12_COMMAND_LIST_FLAG_NONE,IID_PPV_ARGS(&list)),"DXR list") &&
+               Scene() && !cancelled.load(std::memory_order_relaxed) && Prime();
+    }
+    // Some drivers defer the costly part of shader setup until the first
+    // ExecuteCommandLists. Exercise a real mesh, BLAS/TLAS and trace on the
+    // private queue before publication. This dispatch neither advances the
+    // shared fences nor seeds history with a synthetic frame.
+    bool Prime() noexcept {
+        ComPtr<ID3D12DescriptorHeap> targets;
+        D3D12_DESCRIPTOR_HEAP_DESC desc{};
+        desc.Type=D3D12_DESCRIPTOR_HEAP_TYPE_RTV;desc.NumDescriptors=1;
+        ComPtr<ID3D12Fence> done;
+        if(!Ok(device->CreateDescriptorHeap(&desc,IID_PPV_ARGS(&targets)),"DXR warmup RTV heap") ||
+           !Ok(device->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&done)),"DXR warmup fence"))return false;
+        const auto target=targets->GetCPUDescriptorHandleForHeapStart();
+        device->CreateRenderTargetView(slots[0].input.texture.Get(),nullptr,target);
+        Camera sample{};
+        sample.projection[0]=.5625f;sample.projection[1]=1.f;
+        sample.light[0]=.6f;sample.light[2]=.8f;sample.light[3]=1.f;
+        sample.up[1]=1.f;sample.up[3]=-1.f;
+        for(unsigned i=0;i<16;i+=5)sample.view[i]=1.f;
+        if(!Record(slots[0],sample,nullptr,target))return false;
+        ID3D12CommandList* commands[]{list.Get()};
+        queue->ExecuteCommandLists(1,commands);
+        // Only the private worker waits. This queue has no outside dependency.
+        if(!Ok(queue->Signal(done.Get(),1),"DXR warmup signal") ||
+           !Ok(done->SetEventOnCompletion(1,nullptr),"DXR warmup completion"))return false;
+        return Ok(device->GetDeviceRemovedReason(),"DXR device lost during warmup");
+    }
+    // Render thread, after the worker has transferred exclusive ownership.
+    // Even a SINGLETHREADED D3D11 device stays entirely on this thread.
+    bool AttachFences() noexcept {
+        if(!Ok(graphics->GetDeviceRemovedReason(),"DX11 device lost") ||
+           !Ok(device->GetDeviceRemovedReason(),"DXR device lost"))return false;
+        HANDLE share=nullptr;
+        if(!Ok(device->CreateSharedHandle(fence.Get(),nullptr,GENERIC_ALL,nullptr,&share),"DXR fence handle"))return false;
+        const HRESULT opened=graphics->OpenSharedFence(share,IID_PPV_ARGS(&sharedFence));CloseHandle(share);
+        if(!Ok(opened,"DX11 fence import") ||
+           !Ok(device->CreateSharedHandle(producer.Get(),nullptr,GENERIC_ALL,nullptr,&share),"DXR producer handle"))return false;
+        const HRESULT imported=graphics->OpenSharedFence(share,IID_PPV_ARGS(&produced));CloseHandle(share);
+        return Ok(imported,"DX11 producer import");
+    }
+    // D3D11On12 imports can cost a millisecond per pair. Spread them over
+    // frames and leave the first actual pack + producer signal its own slot.
+    void AttachNext() noexcept {
+        reason=S_FALSE;
+        if(!attached && !AttachFences())return;
+        auto& slot=slots[attached];
+        if(Import(slot.input,true) && Import(slot.output,false) &&
+           Ok(graphics->CreateRenderTargetView(slot.input.alias.Get(),nullptr,&slot.pack),"DX11 packing RTV"))++attached;
+    }
+    bool Record(Slot& s,const Camera& camera,const Triangle* triangles,D3D12_CPU_DESCRIPTOR_HANDLE clear={}) noexcept {
+        D3D12_RANGE read{};
+        void* data=nullptr;
+        if(!Ok(s.source->Map(0,&read,&data),"camera upload"))return false;
+        std::memcpy(data,&camera,sizeof(camera));
+        if(camera.additional)std::memcpy(static_cast<unsigned char*>(data)+512,triangles,camera.additional*sizeof(Triangle));
+        const D3D12_RANGE written{0,512+camera.additional*sizeof(Triangle)};
+        s.source->Unmap(0,&written);
+        if(!Ok(s.allocator->Reset(),"DXR allocator reset") ||
+           !Ok(list->Reset(s.allocator.Get(),buildMesh.Get()),"DXR list reset"))return false;
+        const auto common=D3D12_RESOURCE_STATE_COMMON;
+        const auto uav=D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        const auto readOnly=D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        auto inputState=common;
+        if(clear.ptr) {
+            inputState=D3D12_RESOURCE_STATE_RENDER_TARGET;
+            const auto draw=Change(s.input.texture.Get(),common,inputState);
+            list->ResourceBarrier(1,&draw);
+            constexpr float color[]={.36f,.4f,.47f,12.f};
+            list->ClearRenderTargetView(clear,color,0,nullptr);
+        }
+        const D3D12_RESOURCE_BARRIER begin[]={Change(s.input.texture.Get(),inputState,readOnly),Change(s.output.texture.Get(),common,uav)};
+        list->ResourceBarrier(2,begin);
+        ID3D12DescriptorHeap* heaps[]{descriptors.Get()};
+        list->SetDescriptorHeaps(1,heaps);
+        list->SetComputeRootSignature(root.Get());
+        list->SetComputeRootConstantBufferView(0,s.source->GetGPUVirtualAddress());
+        list->SetComputeRootShaderResourceView(1,tlas->GetGPUVirtualAddress());
+        list->SetComputeRootShaderResourceView(2,s.source->GetGPUVirtualAddress()+512);
+        list->SetComputeRootDescriptorTable(3,s.sourceTable);
+        list->SetComputeRootUnorderedAccessView(4,vertices->GetGPUVirtualAddress());
+        list->SetComputeRootDescriptorTable(5,s.resultTable);
+        const UINT count=kVisibleTriangles+camera.additional;
+        list->Dispatch((count+127)/128,1,1);
+        auto ready=Change(vertices.Get(),uav,readOnly);list->ResourceBarrier(1,&ready);
+        geometry.Triangles.VertexCount=count*3;
+        D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC make{};
+        make.ScratchAccelerationStructureData=workspace->GetGPUVirtualAddress();
+        make.Inputs=bottom;make.DestAccelerationStructureData=blas->GetGPUVirtualAddress();
+        list->BuildRaytracingAccelerationStructure(&make,0,nullptr);
+        Ordered(list.Get(),nullptr); // the BLAS and the shared scratch space
+        make.Inputs=top;make.DestAccelerationStructureData=tlas->GetGPUVirtualAddress();
+        list->BuildRaytracingAccelerationStructure(&make,0,nullptr);
+        Ordered(list.Get(),tlas.Get());
+        list->SetPipelineState(trace.Get());
+        list->Dispatch((kWidth+7)/8,(kHeight+7)/8,1);
+        const D3D12_RESOURCE_BARRIER end[]={Change(s.input.texture.Get(),readOnly,common),Change(s.output.texture.Get(),uav,common),
+            Change(vertices.Get(),readOnly,uav)};
+        list->ResourceBarrier(3,end);
+        return Ok(list->Close(),"DXR close");
+    }
+    bool Dispatch(const Camera& camera,const Triangle* triangles,bool asynchronous) noexcept {
+        if(!packed || failure)return false;
+        packed=false;valid=false;
+        if(camera.width!=kWidth || camera.height!=kHeight || camera.additional>kMaxExtra ||
+           (camera.additional && !triangles) || camera.bounces>4 || !(std::abs(camera.projection[0])>1.e-6f) ||
+           !(std::abs(camera.projection[1])>1.e-6f))return false;
+        Slot& s=slots[serial%kFrames];
+        if(!Record(s,camera,triangles))return false;
+        // Each queue owns one fence. Reusing a slot cannot regress the
+        // consumer fence even when DX11 is several frames ahead.
+        if(!Ok(context->Signal(produced.Get(),serial+1),"DX11 signal"))return false;
+        if(!asynchronous)context->Flush();
+        if(!Ok(queue->Wait(producer.Get(),serial+1),"DXR wait"))return false;
+        ID3D12CommandList* commands[]{list.Get()};queue->ExecuteCommandLists(1,commands);
+        if(!Ok(queue->Signal(fence.Get(),serial+1),"DXR signal"))return false;
+        s.complete=++serial;
+        s.camera=camera;
+        if(asynchronous) {
+            const UINT64 done=fence->GetCompletedValue();
+            if(done==UINT64_MAX)return Ok(DXGI_ERROR_DEVICE_REMOVED,"DXR device lost");
+            shown=nullptr;
+            for(auto& slot:slots)
+                if(slot.complete && slot.complete<=done && (!shown || slot.complete>shown->complete))shown=&slot;
+            // A cold start, slow device or busy ring still presents the
+            // current frame. Never queue a DX11 wait for a late ray pass.
+            valid=shown && serial-shown->complete<=2;
+        } else {
+            if(!Ok(context->Wait(sharedFence.Get(),serial),"DX11 wait"))return false;
+            shown=&s;valid=true;
+        }
+        return true;
+    }
+};
+
+// Each eye owns a startup ticket. The worker has a separate reference to its
+// private job, never a pointer to the ticket or renderer. Cancelling a ticket
+// cannot block on a driver call, and a late completion has no new owner.
+struct Bridge::Pending {
+    struct Job {
+        std::atomic<unsigned> refs{1};
+        std::atomic<bool> cancelled{false},ready{false};
+        ComPtr<IDXGIAdapter> adapter;
+        std::unique_ptr<Impl> result;
+        HMODULE module=nullptr;
+        void Release() noexcept {
+            if(refs.fetch_sub(1,std::memory_order_acq_rel)==1)delete this;
+        }
+        static DWORD WINAPI Run(void* data) noexcept {
+            auto* self=static_cast<Job*>(data);
+            const HMODULE module=self->module;
+            self->result->Build(self->adapter.Get(),self->cancelled);
+            self->adapter.Reset();
+            // No further access to result. The render thread may move it now.
+            self->ready.store(true,std::memory_order_release);
+            self->Release();
+            // Hold the plugin while running, including cleanup after a reset.
+            // No wait for this thread is necessary during DLL detach.
+            FreeLibraryAndExitThread(module,0);
+        }
+    };
+    ComPtr<ID3D11Device5> graphics;
+    ComPtr<ID3D11DeviceContext4> context;
+    Job* job=new(std::nothrow) Job();
+    ~Pending() {
+        if(job) {
+            job->cancelled.store(true,std::memory_order_relaxed);
+            job->Release();
+        }
+    }
+    bool Start(ID3D11DeviceContext* c,std::unique_ptr<Impl>& state) noexcept {
+        if(!job)return state->Ok(E_OUTOFMEMORY,"DXR startup job");
+        ComPtr<ID3D11Device> base;
+        ComPtr<IDXGIDevice> dxgi;
+        c->GetDevice(&base);
+        if(!state->Ok(c->QueryInterface(IID_PPV_ARGS(&context)),"DX11 fence context") ||
+           !state->Ok(base.As(&graphics),"DX11 fence device") ||
+           !state->Ok(graphics->GetDeviceRemovedReason(),"DX11 device lost") ||
+           !state->Ok(base.As(&dxgi),"DXGI device") ||
+           !state->Ok(dxgi->GetAdapter(&job->adapter),"DXGI adapter"))return false;
+        if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,reinterpret_cast<LPCWSTR>(&Job::Run),&job->module))
+            return state->Ok(HRESULT_FROM_WIN32(GetLastError()),"DXR worker module");
+        job->result=std::move(state);
+        job->refs.fetch_add(1,std::memory_order_relaxed);
+        HANDLE thread=CreateThread(nullptr,0,&Job::Run,job,0,nullptr);
+        if(!thread) {
+            const HRESULT error=HRESULT_FROM_WIN32(GetLastError());
+            state=std::move(job->result);
+            FreeLibrary(job->module);
+            job->Release();
+            return state->Ok(error,"DXR worker thread");
+        }
+        CloseHandle(thread);
+        return true;
+    }
+};
+#else
+struct Bridge::Impl {};
+struct Bridge::Pending {};
+#endif
+Bridge::Bridge() noexcept=default;
+Bridge::~Bridge() noexcept=default;
+void Bridge::CancelStartup() noexcept {
+    pending_.reset();
+#ifdef EDF6_DXR
+    if(state_ && state_->reason==S_FALSE)state_.reset();
+#endif
+}
+void Bridge::Reset() noexcept {pending_.reset();state_.reset();}
+ID3D11RenderTargetView* Bridge::Prepare(ID3D11DeviceContext* c) noexcept {
+#ifdef EDF6_DXR
+    if(!c || c->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE)return nullptr;
+    if((pending_ && pending_->context.Get()!=c) ||
+       (state_ && state_->context && state_->context.Get()!=c))Reset();
+    if(pending_) {
+        if(!pending_->job->ready.load(std::memory_order_acquire))return nullptr;
+        state_=std::move(pending_->job->result);
+        state_->context=std::move(pending_->context);
+        state_->graphics=std::move(pending_->graphics);
+        pending_.reset();
+    }
+    if(!state_) {
+        state_.reset(new(std::nothrow) Impl());
+        if(!state_)return nullptr;
+        pending_.reset(new(std::nothrow) Pending());
+        if(!pending_)state_->Ok(E_OUTOFMEMORY,"DXR startup");
+        else if(!pending_->Start(c,state_))pending_.reset();
+        return nullptr;
+    }
+    auto& s=*state_;
+    s.packed=s.valid=false;
+    if(s.failure || s.context.Get()!=c)return nullptr;
+    if(s.attached<kFrames){s.AttachNext();return nullptr;}
+    s.reason=S_OK;
+    const UINT64 done=s.fence->GetCompletedValue();
+    if(done==UINT64_MAX){s.Ok(DXGI_ERROR_DEVICE_REMOVED,"DXR device lost");return nullptr;}
+    if(s.slots[s.serial%kFrames].complete>done)return nullptr;
+    s.packed=true;
+    return s.slots[s.serial%kFrames].pack.Get();
+#else
+    (void)c;return nullptr;
+#endif
+}
+bool Bridge::Trace(const Camera& camera,const Triangle* extra,bool asynchronous) noexcept {
+#ifdef EDF6_DXR
+    return state_ && state_->Dispatch(camera,extra,asynchronous);
+#else
+    (void)camera;(void)extra;(void)asynchronous;return false;
+#endif
+}
+ID3D11ShaderResourceView* Bridge::Result() const noexcept {
+#ifdef EDF6_DXR
+    if(state_ && state_->valid)return state_->shown->output.read.Get();
+#endif
+    return nullptr;
+}
+ID3D11ShaderResourceView* Bridge::Input() const noexcept {
+#ifdef EDF6_DXR
+    if(state_ && state_->valid)return state_->shown->input.read.Get();
+#endif
+    return nullptr;
+}
+const Camera* Bridge::History() const noexcept {
+#ifdef EDF6_DXR
+    if(state_ && state_->valid)return &state_->shown->camera;
+#endif
+    return nullptr;
+}
+unsigned Bridge::Age() const noexcept {
+#ifdef EDF6_DXR
+    if(state_ && state_->valid)return static_cast<unsigned>(state_->serial-state_->shown->complete);
+#endif
+    return 0;
+}
+const char* Bridge::Failure() const noexcept {
+#ifdef EDF6_DXR
+    if(pending_)return nullptr;
+    return state_ ? state_->failure : "no DXR bridge";
+#else
+    return "built without DXC";
+#endif
+}
+long Bridge::Error() const noexcept {
+#ifdef EDF6_DXR
+    if(pending_)return S_FALSE;
+    if(state_)return state_->reason;
+#endif
+    return E_NOINTERFACE;
+}
+} // namespace crew::gpufx::rays

@@ -2,11 +2,13 @@
 
 #include <cstdint>
 #include <memory>
+#include "surface_heat.h"
 
 struct ID3D11DeviceContext;
 
 namespace crew::thermal {
 
+struct HeatView { float view[16]{},proj[16]{}; heatfield::Sources sources{}; };
 enum class Polarity { whiteHot, blackHot };
 
 // A soldier's night vision (thermal.h NightVision): the world colour's luminance amplified (gain, a soft knee that
@@ -18,7 +20,7 @@ struct NightLook {
     float vignette = 0.35f; // the darkening at the viewport's corners (0 none)
 };
 
-// Render-thread only. The caller identifies opaque enemy draws; this module never
+// Render-thread only. The caller identifies opaque heat-source draws; this module never
 // changes the native IA/VS/HS/DS/GS transforms, reads pixels on the CPU, or hooks COM.
 // Capture and Composite submit extra draws. Their call sites must be outside
 // native occlusion/pipeline-statistics query intervals whose results matter;
@@ -52,14 +54,14 @@ public:
     // Mixing LESS and GREATER depth conventions within one view is unsupported.
     // Unsupported draws invalidate the view so Composite preserves the image.
     bool CaptureIndexed(ID3D11DeviceContext* context, unsigned count,
-                        unsigned first, int base) noexcept;
+                        unsigned first, int base, unsigned band=3) noexcept;
 
     // Call after scene rendering and before the HUD, with exactly one color RTV.
     // It may differ from the capture MRT; its dimensions must match scene depth.
     // The original DSV need not remain bound. A view is consumed only once, and
     // a view with no successfully observed surface preserves the image. An
     // observed view with no enemy captures still receives grayscale.
-    bool Composite(ID3D11DeviceContext* context, Polarity polarity) noexcept;
+    bool Composite(ID3D11DeviceContext* context, Polarity polarity,const HeatView* heat=nullptr) noexcept;
 
     // Night vision on the bound world colour (one RTV, no other target; any viewport: a split screen's half or the scope
     // lens's own view), before the post stage and the HUD. It needs no BeginView, observation or capture and leaves the

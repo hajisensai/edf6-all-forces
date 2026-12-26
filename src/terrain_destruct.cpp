@@ -36,8 +36,12 @@
 #include "edf41.h"
 #include "terrain_destruct_logic.h"
 #include "terrain_grass.h"
+#include "gpufx/gpufx_foliage.h"
+#include "gpufx/foliage_render.h"
 #include "terrain_destruct_net.h"
 #include "terrain_scars.h"
+#include "gpufx/gpufx_world_geometry.h"
+#include "gpufx/gpufx_world_mesh.h"
 #include "terrain_props.h"
 #include "building_structure_runtime.h"
 #include "building_ground_index.h"
@@ -719,6 +723,9 @@ bool Upright(const float* m) noexcept {
     return std::fabs(d01)<1e-3f && std::fabs(d02)<1e-3f && std::fabs(m[5]-1.0f)<1e-3f && std::isfinite(m[12]+m[13]+m[14]);
 }
 
+template<class T> T Rd(const unsigned char* p,std::size_t off) noexcept { T v;std::memcpy(&v,p+off,sizeof v);return v; }
+#include "gpufx/gpufx_world_cache.inc"
+
 // ------------------------------------------------------------------------------------------- the map's preload
 std::wstring GameDir() {
     wchar_t path[MAX_PATH]={};
@@ -790,6 +797,8 @@ void MapLoading(const wchar_t* path) {
     if(load==terraindig::Load::ok){destruct=d;filter.swap(leaves);meshFilter.swap(meshes);}
     else{destruct.reset();filter.clear();meshFilter.clear();}
     ReleaseSRWLockExclusive(&dataLock);
+    raycache::Begin(load==terraindig::Load::ok && !d->buildings.placements.empty() &&
+        Cfg().enabled && Cfg().gpuFx && Cfg().gpuFxRayTracing ? d->hash : 0);
     if(load==terraindig::Load::ok)
         Log("TERRAINDIG map %ls: %zu FMB pieces (%zu placed once, dug), %zu model blocks (%zu placed once, dug), %zu placements, "
             "hash %016llx",name.c_str(),fmb,fmbOnce,blocks,blocksOnce,d->instances.size(),static_cast<unsigned long long>(d->hash));
@@ -808,7 +817,6 @@ void __fastcall PreloadHook(void* mgr,const wchar_t* path,std::int32_t group,std
 bool Digging() noexcept { return Cfg().terrainDestruction || (plugin_net::Ready() && !OnlineHostOnly()); }
 
 // ------------------------------------------------------------------------------------- the chunk build: a CPU copy
-template<class T> T Rd(const unsigned char* p,std::size_t off) noexcept { T v;std::memcpy(&v,p+off,sizeof v);return v; }
 
 std::shared_ptr<LeafCopy> CopyLeaf(void* device,const unsigned char* payload) {
     if(!Readable(payload,0x30))return nullptr;
@@ -938,6 +946,7 @@ std::shared_ptr<BlockCopy> CopyBlock(unsigned char* rec,void* device,unsigned ch
 }
 char __fastcall MeshBuildHook(unsigned char* rec,void* device,void* a3,void* a4,const unsigned char* hdr,void* a6) {
     const char r=reinterpret_cast<MeshBuildFn>(image+kMeshBuild)(rec,device,a3,a4,hdr,a6);
+    if(r==1 && a4)raycache::Capture(static_cast<unsigned char*>(a4)-kMeshBuildResOff,hdr);
     AcquireSRWLockShared(&dataLock);
     const bool wanted=!meshFilter.empty(),held=blockCopies.count(rec)!=0;
     ReleaseSRWLockShared(&dataLock);
@@ -956,6 +965,7 @@ char __fastcall MeshBuildHook(unsigned char* rec,void* device,void* a3,void* a4,
 void* __fastcall HolderHook(void* holder,void* archive,unsigned char* res,const wchar_t* name) {
     void* r=reinterpret_cast<HolderCtorFn>(image+kHolderCtor)(holder,archive,res,name);
     if(!res || !name)return r;
+    raycache::Name(res,name);
     AcquireSRWLockShared(&dataLock);
     const bool ours=!blockCopies.empty() && std::any_of(blockCopies.begin(),blockCopies.end(),
                                                          [&](const auto& e){ return e.second->res==res; });
@@ -1171,6 +1181,7 @@ void* __fastcall DtorHook(unsigned char* self,unsigned flags) {
 // is put back whole first (its records and their geometry go with it), its Havok undo handed to the tick, and it is
 // resolved again on its next dig (a model loaded again builds new records); the records' copies go.
 void* __fastcall ModelResDtorHook(unsigned char* self,unsigned flags) {
+    raycache::Drop(self);
     AcquireSRWLockShared(&dataLock);
     const bool any=!blockCopies.empty(),named=resNames.count(self)!=0;
     ReleaseSRWLockShared(&dataLock);
@@ -1460,7 +1471,8 @@ void UpdateGrass(Placed& p,const std::vector<std::uint32_t>& changedSurfaceKeys)
 // replaces the renderer's storage, replay the current terrain state on its new IDs.
 void RefreshGrass() {
     if(!grassWanted) {
-        if(!grassHook || placed.empty() || !Digging())return;
+        const auto& cfg=Cfg();
+        if(!grassHook || ((placed.empty() || !Digging()) && !(cfg.enabled && cfg.windSound)))return;
         grassWanted=true;   // start reading roots during the map's first frames, before the first crater
     }
     const auto root=At<const unsigned char*>(image,0x20B2990);
@@ -2376,6 +2388,15 @@ std::atomic<std::uint64_t> fingerprint{0};
 std::atomic<bool> fingerprintComputed{false};
 }  // namespace
 
+#include "gpufx/foliage_native.inc"
+
+float gpufx::foliage::Density(const float* position) noexcept {
+    // Read only from the game thread. A partial index would make wind
+    // volume change with the order in which a map happened to load.
+    const float tips=grass && grass->indexed==grass->count ? grass->index.Density(position) : 0.f;
+    return tips>=1.f ? 1.f : tips+(1.f-tips)*terrainprops::TreeDensity(position);
+}
+
 std::uint64_t TerrainDestructFingerprint() noexcept {
     if(!fingerprintComputed.load(std::memory_order_acquire)) {
         const std::uint64_t v=ComputeFingerprint();
@@ -2444,6 +2465,105 @@ int TerrainSurfaceAt(float x,float z,float y) noexcept {
 }
 int SurveyedSurfaceAt(float x,float z,float y) noexcept {
     return QuerySurface(x,z,y,true);
+}
+std::shared_ptr<const gpufx::worldgeo::Shapes> gpufx::worldgeo::BuildingMeshes(std::uint64_t stamp) noexcept {
+    try {return raycache::Snapshot(stamp);} catch(...) {return {};}
+}
+bool gpufx::worldgeo::ListName(const wchar_t* source,wchar_t (&key)[128]) noexcept {
+    return source && Readable(source,sizeof(key)) && NormalizeName(source,key);
+}
+
+// Only already-resident CPU copies. Do not resolve a physics field, wait for
+// the redraw worker or touch any GPU buffer to prepare secondary rays.
+void gpufx::worldgeo::AppendTerrain(Vec3 eye,Mesh& out,std::size_t limit) {
+    if(!installed || out.size()>=limit)return;
+    struct Leaf {
+        std::shared_ptr<const LeafCopy> copy;
+        float matrix[16]{};
+        Vec3 local{};
+        float d2=0;
+    };
+    std::array<Leaf,24> nearby{};
+    unsigned count=0,checks=0;
+    float world[3];Store(world,eye);
+    if(TryAcquireSRWLockShared(&placeLock)) {
+        for(const auto& e:placed) {
+            const auto& p=e.second;
+            if(++checks>2048)break;
+            if(!p.usable || !p.layers || !p.d || p.instance>=p.d->instances.size())continue;
+            const auto& in=p.d->instances[p.instance];
+            if(Gap2(eye,Point(in.wlo),Point(in.whi))>128.f*128.f)continue;
+            float at[3];ToModel(p.m,world,at);
+            for(std::size_t k=0;k<p.leaves.size() && k<p.chunks.size();++k) {
+                if(++checks>2048)break;
+                const auto& copy=p.leaves[k];
+                if(!copy || p.published.count(p.chunks[k]))continue;  // a crater replaced this leaf
+                const float d2=Gap2(Point(at),Point(copy->lo),Point(copy->hi));
+                if(!(d2<=128.f*128.f))continue;
+                unsigned index=count;
+                if(count<nearby.size())++count;
+                else {
+                    index=0;
+                    for(unsigned j=1;j<count;++j)if(nearby[j].d2>nearby[index].d2)index=j;
+                    if(d2>=nearby[index].d2)continue;
+                }
+                auto& leaf=nearby[index];leaf.copy=copy;leaf.local=Point(at);leaf.d2=d2;
+                std::memcpy(leaf.matrix,p.m,sizeof(leaf.matrix));
+            }
+        }
+        ReleaseSRWLockShared(&placeLock);
+    }
+    std::sort(nearby.begin(),nearby.begin()+count,[](const Leaf& a,const Leaf& b){return a.d2<b.d2;});
+    // Replacement surfaces contain the actual post-dig triangles and are
+    // in world space. A removed patch is never held for the next view.
+    std::array<std::shared_ptr<const scars::Patch>,24> scarsHere{};
+    unsigned n=0;
+    {
+        const std::unique_lock<std::mutex> lock(scarLock,std::try_to_lock);
+        if(lock.owns_lock())for(const auto& item:scarPatches) {
+            const auto& p=item.second;
+            if(p && Gap2(eye,Point(p->lo.data()),Point(p->hi.data()))<=128.f*128.f)scarsHere[n++]=p;
+            if(n==scarsHere.size())break;
+        }
+    }
+    const auto stop=(std::min)(limit,out.size()+512);
+    std::size_t scanned=0;
+    for(unsigned k=0;k<n && out.size()<stop;++k) {
+        const auto& p=*scarsHere[k];
+        for(std::size_t j=0;j+2<p.indices.size() && out.size()<stop && ++scanned<=2048;j+=3) {
+            const auto a=p.indices[j],b=p.indices[j+1],c=p.indices[j+2];
+            if(a>=p.vertices.size() || b>=p.vertices.size() || c>=p.vertices.size())continue;
+            GroundFace(eye,p.vertices[a].xyz,p.vertices[b].xyz,p.vertices[c].xyz,Point,{.09f,.072f,.057f},out);
+        }
+    }
+    for(unsigned i=0;i<count && out.size()<limit && scanned<8192;++i) {
+        const auto& leaf=nearby[i];const auto& copy=*leaf.copy;
+        const auto& s=copy.surface;
+        if(!s.nx || !s.nz)continue;
+        auto transform=[&](const float* p){float v[3];ToWorld(leaf.matrix,p,v);return Point(v);};
+        auto visit=[&](int x,int z) {
+            if(x<0 || x>=s.nx || z<0 || z>=s.nz || out.size()>=limit || scanned>=8192)return;
+            const auto cell=static_cast<std::size_t>(z)*s.nx+x;
+            for(auto j=s.first[cell];j<s.first[cell+1] && out.size()<limit && ++scanned<=8192;++j) {
+                const auto& r=s.refs[j];
+                const auto& indices=copy.meshes[r.mesh];
+                const auto* a=copy.verts[indices[r.at]].p;
+                const auto* b=copy.verts[indices[r.at+1]].p;
+                const auto* c=copy.verts[indices[r.at+2]].p;
+                // The surface index repeats a triangle in every touched
+                // cell. Visit it exactly once, in its centroid's cell.
+                if(s.Cell((a[0]+b[0]+c[0])/3.f,s.x0,s.cx,s.nx)!=x ||
+                   s.Cell((a[2]+b[2]+c[2])/3.f,s.z0,s.cz,s.nz)!=z)continue;
+                GroundFace(eye,a,b,c,transform,leaf.copy->hardness>=2 ? Vec3{.24f,.23f,.21f} : Vec3{.19f,.15f,.1f},out);
+            }
+        };
+        const int x=s.Cell(leaf.local.x,s.x0,s.cx,s.nx),z=s.Cell(leaf.local.z,s.z0,s.cz,s.nz);
+        visit(x,z);
+        for(int r=1;r<=16 && r<(std::max)(s.nx,s.nz) && out.size()<limit && scanned<8192;++r) {
+            for(int u=-r;u<=r;++u){visit(x+u,z-r);visit(x+u,z+r);}
+            for(int v=1-r;v<r;++v){visit(x-r,z+v);visit(x+r,z+v);}
+        }
+    }
 }
 bool TerrainGroundAt(float x,float z,float y,float* groundY,int* surface) noexcept {
     const auto d=CurrentDestruct();
@@ -2531,6 +2651,7 @@ bool InstallTerrainDestruct() noexcept {
     grassHook=area && Matches(kGrassSubmitSite-sizeof kGrassArgs,kGrassArgs,sizeof kGrassArgs) &&
         edf::RedirectCall(image+kGrassSubmitSite,image+kGrassSubmit,reinterpret_cast<void*>(&GrassSubmitHook),changed);
     if(area && !grassHook)Log("TERRAINDIG grass visibility hook unavailable on this build");
+    if(grassHook)Log("FOLIAGE grass render hook=%d",gpufx::foliage::Install());
     Log("HOOK terrain destruct=%d (attach=%d dtor=%d build=%d blocks=%d preload=%d area=%d)",installed,attach,dtor,build,blocks,
         preload,area);
     return installed;
@@ -2676,6 +2797,7 @@ void TakeProps() noexcept {
 }  // namespace
 
 void TerrainDestructSceneOver() noexcept {
+    raycache::Begin(0);
     changedFloors.clear();
     if(auto g=std::atomic_load(&buildingGround))g->index.Reset();
     buildingnet::Clear();
@@ -2717,6 +2839,7 @@ void TerrainDestructTick() noexcept {
     BuildingMotionTick();
     scorch::Tick();
     if(!installed){DebugKey();DesyncKey();return;}   // a press says why nothing digs
+    terrainprops::RetireFallenTrees();
     // What leaving pieces left in Havok, put back before anything digs again.
     AcquireSRWLockExclusive(&placeLock);
     PutBackPending();

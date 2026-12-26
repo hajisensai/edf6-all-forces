@@ -86,10 +86,11 @@ def main() -> int:
          'std::memcpy(j.vel,j.sent,12);\n        j.phase=Phase::air;j.throttle=1.0f;j.autopilot=false;',
          'j.vel[0]=0.0f;j.vel[1]=0.0f;j.vel[2]=150.0f;\n        j.phase=Phase::air;j.throttle=1.0f;j.autopilot=false;'),
         ('capture-never-boards', 'src/playerjet.cpp',
-         'if(!BoardingUnderway() && !BoardingRequest(v)) {', 'if(false) {(void)v;'),
+         'if(!BoardingUnderwayFor(bail.owner) && !BoardingRequestFor(v,bail.owner)) {', 'if(false) {(void)v;'),
         # review 2026-11-21: a refused capture (or no boarding hook) waited out kCatchMostMs in silence
         ('catch-refusal-waits', 'src/playerjet.cpp',
-         'if(!BoardingUnderway() && !BoardingRequest(v)) {', 'if(!BoardingUnderway() && !BoardingRequest(v) && false) {'),
+         'if(!BoardingUnderwayFor(bail.owner) && !BoardingRequestFor(v,bail.owner)) {',
+         'if(!BoardingUnderwayFor(bail.owner) && !BoardingRequestFor(v,bail.owner) && false) {'),
         ('catch-sent-without-boarding', 'src/playerjet.cpp',
          'if(!BoardingReady()) {', 'if(false) {'),
         # review 2026-11-21: the catch jet pursuing straight at the player circled one inside its turn, looped over one

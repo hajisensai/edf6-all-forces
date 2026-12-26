@@ -2,6 +2,7 @@
 // apart: only one had the region cache and the E9 tail-jump redirect).
 #include "edf/memory.h"
 #include "edf/step_prefetch.h"
+#include "edf/page_prediction.h"
 #include <future>
 #include <atomic>
 #include <psapi.h>
@@ -68,7 +69,7 @@ struct PageCache {
     // Adjacent queries in last tick's traversal are candidates for a batch
     // on the next miss. Save addresses only, never access rights. No touching
     // the pages and no VirtualQuery for speculative addresses.
-    static constexpr unsigned kTrace=8192;
+    static constexpr unsigned kTrace=prediction::kTrace;
     PrefetchStats prefetched;
     StepPrefetch* window;
     bool renderHistory;
@@ -159,7 +160,8 @@ constexpr std::uintptr_t kMaxPages=16;
 constexpr int kPrefetchPages=64;
 
 // What a page asked of the working set allows, kept in `cache` for the tick `now`.
-unsigned char Record(PageCache& cache,const PSAPI_WORKING_SET_EX_INFORMATION& ask,ULONGLONG now) noexcept {
+unsigned char Record(PageCache& cache,const PSAPI_WORKING_SET_EX_INFORMATION& ask,ULONGLONG now,
+                     unsigned char need=0) noexcept {
     const auto page=reinterpret_cast<std::uintptr_t>(ask.VirtualAddress);
     unsigned char allows=0;
     if(ask.VirtualAttributes.Valid) {
@@ -171,7 +173,10 @@ unsigned char Record(PageCache& cache,const PSAPI_WORKING_SET_EX_INFORMATION& as
         MEMORY_BASIC_INFORMATION mbi{};
         if(Query(page,mbi,now) && mbi.State==MEM_COMMIT) allows=Allows(mbi.Protect);
     }
-    cache.Slot(page)={page|allows,now};
+    // A successful demand check already called Observe for this page.
+    // Mark it in the same slot write; speculative and denied pages stay unmarked.
+    const auto observed=need && (allows&need)==need ? 4u : 0u;
+    cache.Slot(page)={page|allows|observed,now};
     return allows;
 }
 }  // namespace
@@ -186,18 +191,7 @@ struct StepPrefetch {
     ULONGLONG stamp=0,scheduled=0;
     std::future<bool> issued;
     bool Query() noexcept {
-        // Build the OS request on this worker. A collision only omits a
-        // prediction, and the normal demand check will handle that page.
-        std::uint64_t seen[256]{};
-        count=0;
-        for(unsigned i=0;i<length && count<PageCache::kTrace;++i) {
-            const auto page=candidates[i];
-            const auto bit=((page/kPage)*0x9E3779B97F4A7C15ull)>>50;
-            const auto mask=1ull<<(bit&63);
-            if(seen[bit/64]&mask)continue;
-            seen[bit/64]|=mask;
-            pages[count++]={reinterpret_cast<void*>(page),{}};
-        }
+        count=prediction::Collect(candidates,length,pages);
         stamp=GetTickCount64();
         const DWORD bytes=static_cast<DWORD>(sizeof(pages[0])*count);
         return K32QueryWorkingSetEx(GetCurrentProcess(),pages,bytes)!=0;
@@ -358,10 +352,8 @@ __declspec(noinline) bool QueryPages(PageCache* cache,std::uintptr_t first,std::
     if(!got) return ReadableByRegion(at,end,need,now);
     for(int i=required;i<asked;++i)
         if(ask[i].VirtualAttributes.Valid)Record(*cache,ask[i],now);
-    for(int i=0;i<required;++i) {
-        if((Record(*cache,ask[i],now)&need)!=need) return false;
-        cache->Slot(reinterpret_cast<std::uintptr_t>(ask[i].VirtualAddress)).pageAllows|=4u;
-    }
+    for(int i=0;i<required;++i)
+        if((Record(*cache,ask[i],now,need)&need)!=need)return false;
     return true;
 }
 }  // namespace

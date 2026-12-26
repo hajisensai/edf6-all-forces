@@ -1,5 +1,6 @@
 // The measurement probes (perf_probe.h; docs/plans/plan-2026-11-24-optimization.md section 3 A).
 #include "perf_probe.h"
+#include "present_timing.h"
 #include "plugin_work_probe.h"
 #include "thread_cpu.h"
 
@@ -9,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <iterator>
+#include <memory>
 #include <new>
 
 #include "edf_layout.h"
@@ -811,7 +813,8 @@ struct FrameBudget {
 } frameBudget;
 struct Base { unsigned frames,steps,over20,over33,slowLines,slowDropped; double sum,worst; } base{};
 struct Split { unsigned frames,noStep; double input,app,draw,resolve,steps,stepCount,fence,present,tail,without; } parts{};
-// the input samples' QPC of the last three frames (the Present pairs with the one its scene was stepped with)
+// The current frame and the historical two-frames-back proxy. A render-only
+// frame need not have stepped a scene; this is not a tracked pose timestamp.
 LONGLONG inputs[3]={};
 
 // The render thread's Present pairs with the frame whose Present command was queued: a single-producer ring.
@@ -820,11 +823,11 @@ constexpr unsigned kRing=64;
 Queued ring[kRing];
 std::atomic<unsigned> ringHead{0},ringTail{0};
 
-// What the render thread and the draw submits count (whichever thread they run on): relaxed atomics, taken each period.
-std::atomic<unsigned> presents{0},unpaired{0};
-std::atomic<long long> presentTicks{0},presentWorst{0},gapTicks{0},gapWorst{0},ownTicks{0},steppedTicks{0},steppedWorst{0};
-std::atomic<unsigned> paired{0};
-LONGLONG lastPresent=0;   // render thread only
+timing::Tick presentHz=0;
+timing::Inbox presentInbox;
+timing::Window presentWindow;
+std::unique_ptr<timing::Histograms> latency;
+// What the draw submits count (whichever thread they run on): relaxed atomics, taken each period.
 std::atomic<unsigned> submits[kPasses]={},meshes{0};
 // The occlusion query reads (calls, not in yet, the waiting ones and their time) and the skin palettes (calls, time).
 std::atomic<unsigned> queries{0},queriesPending{0},queryWaits{0},palettes{0};
@@ -966,6 +969,7 @@ void __fastcall InputHook(void* input) {
     }
     nextInput(input);
     cur.inputEnd=Qpc();
+    if(split)presentInbox.Drain(presentWindow,latency.get(),presentHz);
     if(split && !presentTried)TryPresentHook();
 }
 void __fastcall UpdateHook(void* system,float dt,std::uint32_t steps) {
@@ -1138,20 +1142,13 @@ HRESULT STDMETHODCALLTYPE PresentHook(IDXGISwapChain* chain,UINT sync,UINT flags
     const LONGLONG t=Qpc();
     const HRESULT hr=nextPresent(chain,sync,flags);
     const LONGLONG done=Qpc();
-    presents.fetch_add(1,std::memory_order_relaxed);
-    presentTicks.fetch_add(done-t,std::memory_order_relaxed);Max(presentWorst,done-t);
-    if(lastPresent){gapTicks.fetch_add(done-lastPresent,std::memory_order_relaxed);Max(gapWorst,done-lastPresent);}
-    lastPresent=done;
+    Queued q{};
     const unsigned tail=ringTail.load(std::memory_order_relaxed);
     if(tail!=ringHead.load(std::memory_order_acquire)) {
-        const Queued q=ring[tail%kRing];
+        q=ring[tail%kRing];
         ringTail.store(tail+1,std::memory_order_release);
-        if(q.own && q.stepped) {
-            paired.fetch_add(1,std::memory_order_relaxed);
-            ownTicks.fetch_add(done-q.own,std::memory_order_relaxed);
-            steppedTicks.fetch_add(done-q.stepped,std::memory_order_relaxed);Max(steppedWorst,done-q.stepped);
-        }
-    } else unpaired.fetch_add(1,std::memory_order_relaxed);
+    }
+    presentInbox.Push(t,done,q.own,q.stepped);
     return hr;
 }
 
@@ -1258,6 +1255,7 @@ bool InstallScopes() noexcept {
 
 void Install() noexcept {
     LARGE_INTEGER hz;QueryPerformanceFrequency(&hz);
+    presentHz=hz.QuadPart;
     tickMs=1000.0/static_cast<double>(hz.QuadPart);
     {SYSTEM_INFO si{};GetSystemInfo(&si);cores=si.dwNumberOfProcessors ? si.dwNumberOfProcessors : 1u;}
     if(Cfg().debug && Cfg().perfCombat && Cfg().perfPreferCores)preferred=PreferredCores();
@@ -1275,6 +1273,7 @@ void Install() noexcept {
         Chain(kFenceCall,kFence,reinterpret_cast<void*>(&FenceHook),reinterpret_cast<void**>(&nextFence)) &&
         Chain(kPresentCall,kPresentCmd,reinterpret_cast<void*>(&PresentCmdHook),reinterpret_cast<void**>(&nextPresentCmd));
     split=whole;
+    if(split)latency.reset(new(std::nothrow) timing::Histograms);
     if(!Cfg().perfProbe) {
         Log("HOOK perf split=%d (combat timing only)",whole);
         return;
@@ -1408,15 +1407,15 @@ void Report(unsigned frames) noexcept {
     ReportBulletExpandCull(frames);
     ReportParticleThrottle(frames);
     for(auto& graphs:havokGraphs)graphs={};
-    const unsigned p=presents.exchange(0,std::memory_order_relaxed),u=unpaired.exchange(0,std::memory_order_relaxed);
-    const unsigned pr=paired.exchange(0,std::memory_order_relaxed);
-    const double pt=static_cast<double>(presentTicks.exchange(0,std::memory_order_relaxed))*tickMs;
-    const double pw=static_cast<double>(presentWorst.exchange(0,std::memory_order_relaxed))*tickMs;
-    const double gt=static_cast<double>(gapTicks.exchange(0,std::memory_order_relaxed))*tickMs;
-    const double gw=static_cast<double>(gapWorst.exchange(0,std::memory_order_relaxed))*tickMs;
-    const double ot=static_cast<double>(ownTicks.exchange(0,std::memory_order_relaxed))*tickMs;
-    const double st=static_cast<double>(steppedTicks.exchange(0,std::memory_order_relaxed))*tickMs;
-    const double sw=static_cast<double>(steppedWorst.exchange(0,std::memory_order_relaxed))*tickMs;
+    presentInbox.Drain(presentWindow,latency.get(),presentHz);
+    const unsigned p=presentWindow.presents,u=presentWindow.unpaired,pr=presentWindow.paired;
+    const unsigned dropped=presentInbox.TakeDropped();
+    const double pt=static_cast<double>(presentWindow.callTicks)*tickMs;
+    const double pw=static_cast<double>(presentWindow.callWorst)*tickMs;
+    const double gw=static_cast<double>(presentWindow.gapWorst)*tickMs;
+    const double ot=static_cast<double>(presentWindow.ownTicks)*tickMs;
+    const double st=static_cast<double>(presentWindow.prev2Ticks)*tickMs;
+    const double sw=static_cast<double>(presentWindow.prev2Worst)*tickMs;
     unsigned sub[kPasses];
     for(unsigned i=0;i<kPasses;++i)sub[i]=submits[i].exchange(0,std::memory_order_relaxed);
     const unsigned me=meshes.exchange(0,std::memory_order_relaxed);
@@ -1425,9 +1424,17 @@ void Report(unsigned frames) noexcept {
         Log("PERF RENDER %u presents: the call %.2f ms (worst %.2f), %.2f ms apart (worst %.2f); input to present %.1f ms "
             "(the frame's own sample), %.1f ms (worst %.1f; the sample its scene was stepped with, two frames back), %u "
             "unpaired; submits a frame by pass %.0f %.0f %.0f %.0f %.0f, other %.0f; mesh draws a frame %.0f",p,pt/p,pw,
-            p>1 ? gt/(p-1) : 0.0,gw,pr ? ot/pr : 0.0,pr ? st/pr : 0.0,sw,u,sub[0]/f,sub[1]/f,sub[2]/f,sub[3]/f,sub[4]/f,
+            presentWindow.GapMs(tickMs),gw,pr ? ot/pr : 0.0,pr ? st/pr : 0.0,sw,u,sub[0]/f,sub[1]/f,sub[2]/f,sub[3]/f,sub[4]/f,
             sub[5]/f,me/f);
+        const unsigned gaps=presentWindow.gapCount;
+        Log("PERF LATENCY presents=%u gaps=%u gap_p95=%.1f gap_p99=%.1f paired=%u own_p95=%.1f own_p99=%.1f "
+            "prev2_p95=%.1f prev2_p99=%.1f dropped=%u",p,gaps,
+            latency ? latency->gap.Percentile(gaps,95) : -1.,latency ? latency->gap.Percentile(gaps,99) : -1.,pr,
+            latency ? latency->own.Percentile(pr,95) : -1.,latency ? latency->own.Percentile(pr,99) : -1.,
+            latency ? latency->prev2.Percentile(pr,95) : -1.,latency ? latency->prev2.Percentile(pr,99) : -1.,dropped);
     }
+    if(latency && p)latency->Clear();
+    presentWindow={};
     const unsigned q=queries.exchange(0,std::memory_order_relaxed),qp=queriesPending.exchange(0,std::memory_order_relaxed);
     const unsigned qw=queryWaits.exchange(0,std::memory_order_relaxed),pa=palettes.exchange(0,std::memory_order_relaxed);
     const double qt=static_cast<double>(queryTicks.exchange(0,std::memory_order_relaxed))*tickMs;

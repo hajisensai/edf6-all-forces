@@ -12,6 +12,8 @@
 // tests compare them with gpufx_sim.h Pool (no air: the same motion) and gpufx_gpu_test with the GPU's (WARP) result.
 #pragma once
 #include "gpufx_disturb.h"
+#include "gpufx_boundary.h"
+#include "../surface_heat.h"
 #include "gpufx_sim.h"
 #include <algorithm>
 #include <cmath>
@@ -24,6 +26,10 @@
 #endif
 
 namespace crew::gpufx {
+
+// Horizontal travel of the high deck. Its local-origin moves continue
+// through CsShift like every other particle, independently of this.
+struct Advection {float x=0,z=0;};
 
 // The slots: up to this many particles at once (the dispatch covers the high-water mark, rounded up).
 constexpr int kGpuParticles=65536;
@@ -110,16 +116,20 @@ inline float PuffSize(const GpuParticle& p,const GpuDesc& d,float now) noexcept 
 }
 // Integrates one particle from `prev` (the last simulated clock) to `now` (a particle born in between: from its birth).
 // No air (n 0) and no spring: exactly gpufx_sim.h Pool::Step.
-inline void StepParticle(GpuParticle& p,const GpuDesc& d,const float wind[3],const Disturber* ds,int n,float prev,float now) noexcept {
+inline void StepParticle(GpuParticle& p,const GpuDesc& d,const float wind[3],const Disturber* ds,int n,float prev,float now,
+                         Advection sky={}) noexcept {
     using namespace disturb;
     if(!Alive(p,now))return;
     const float dt=now-(std::max)(prev,p.born);
     if(!(dt>0.0f))return;
     F3 u{0.0f,0.0f,0.0f};
-    if(d.stir>0.0f && n>0)u=Induced(ds,n,Make(p.pos),PuffSize(p,d,now),p.born,now)*d.stir;
+    F3 at=Make(p.pos);
+    if(d.emissive<0.f){at.x+=sky.x;at.z+=sky.z;}
+    if(d.stir>0.0f && n>0)u=Induced(ds,n,at,PuffSize(p,d,now),p.born,now)*d.stir;
     const float ul=Len(u);
     const float keep=std::pow((std::max)(0.0f,1.0f-d.drag),dt)*std::exp(-kCouple*Saturate(ul*0.5f)*dt);
-    const float target[3]{wind[0]*d.windFollow+u.x,wind[1]*d.windFollow+u.y,wind[2]*d.windFollow+u.z};
+    const float follow=d.emissive<0.f ? 0.f : d.windFollow;
+    const float target[3]{wind[0]*follow+u.x,wind[1]*follow+u.y,wind[2]*follow+u.z};
     for(int a=0;a<3;++a)p.vel[a]=target[a]+(p.vel[a]-target[a])*keep;
     p.vel[1]+=d.buoyancy*dt;
     if(d.home>0.0f)for(int a=0;a<3;++a)p.vel[a]+=(p.home[a]-p.pos[a])*d.home*dt;
@@ -130,11 +140,12 @@ inline void StepParticle(GpuParticle& p,const GpuDesc& d,const float wind[3],con
 }
 // The drawable state of a live particle at `now` (false: dead). Size and alpha carry its stir (a stirred puff spreads:
 // wider by 1 + stir, its alpha over the square: the same smoke over a larger area), its fade-in and its kill fade.
-inline bool BuildInstance(const GpuParticle& p,const GpuDesc& d,float now,int frames,Instance& o) noexcept {
+inline bool BuildInstance(const GpuParticle& p,const GpuDesc& d,float now,int frames,Instance& o,Advection sky={}) noexcept {
     if(!Alive(p,now))return false;
     const float age=now-p.born;
     const float t=age/p.life;
     std::memcpy(o.pos,p.pos,sizeof(o.pos));
+    if(d.emissive<0.f){o.pos[0]+=sky.x;o.pos[2]+=sky.z;}
     const float spread=1.0f+p.stir;
     o.size=p.size0*CurveAt(d.sizeT,d.sizeV,d.sizeN,t)*spread;
     const float m=std::clamp(CurveAt(d.mixT,d.mixV,d.mixN,t),0.0f,1.0f);
@@ -486,6 +497,12 @@ private:
 // One frame's input to the GPU simulation (gpufx_compute.h ComputeSim::Simulate): gpufx.cpp publishes it from the game
 // thread, the render thread hands it to its Draws (gpufx_gpu.h ViewParams::sim).
 struct SimFrame {
+    Advection sky{}; // absolute displacement of clouds; unmodified by an origin shift
+    heatfield::Sources sources{};
+    boundary::Mask walls[boundary::kViews]{};
+    unsigned fields=0; // 0: source-only test field centred at eye
+
+    float eye[3]{};
     const GpuDesc* descs=nullptr;int descCount=0;unsigned descVersion=0;
     const SpawnRecord* records=nullptr;int recordCount=0;
     bool clear=false;   // empty every slot before the records (SlotPool::Clear ran)

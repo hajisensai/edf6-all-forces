@@ -299,7 +299,7 @@ OriginShiftHook airTrafficShift([](const float* off) noexcept { for(AirCraft& a:
 bool AirTrafficLive(const AirCraft& a,ULONGLONG frame) noexcept { return a.v && a.frame+1>=frame; }
 }  // namespace
 void FlightSeparation(const Jet& j,const float* pos,float* want,float* speed,ULONGLONG ms) noexcept {
-    spread::Mate mates[kMaxJets+kMaxAirTraffic];int count=0;
+    spread::Separation pass(pos,j.m.vel,static_cast<int>(&j-jets));
     const bool hostile=j.hostileBody;
     const bool planned=PlannedRun(j),locked=j.sortie.locked && !j.sortie.done;
     const flightplan::Size mine=j.trafficSize;
@@ -316,20 +316,17 @@ void FlightSeparation(const Jet& j,const float* pos,float* want,float* speed,ULO
             room=flightplan::TrafficWant(mine,o.trafficSize);
         }
         const float* p=reinterpret_cast<const float*>(o.Vehicle()+kPosition);
-        spread::Mate& m=mates[count++];
-        std::memcpy(m.pos,p,12);std::memcpy(m.vel,o.m.vel,12);m.wing=i;m.want=room;
+        pass.Consider(p,o.m.vel,i,room);
     }
     // The helicopters and the players' aircraft: traffic, kept off by both sizes; below every jet's wing, so it gives way
     // in full (Separate's share).
     const ULONGLONG frame=GameFrame();
     for(const auto& a:airTraffic) {
         if(!AirTrafficLive(a,frame) || a.v==j.ref.obj)continue;
-        spread::Mate& m=mates[count++];
-        std::memcpy(m.pos,a.pos,12);std::memcpy(m.vel,a.vel,12);m.wing=-1;m.want=flightplan::TrafficWant(mine,a.size);
+        pass.Consider(a.pos,a.vel,-1,flightplan::TrafficWant(mine,a.size));
     }
-    if(!count)return;
     float share=1.0f;
-    if(spread::Separate(pos,j.m.vel,static_cast<int>(&j-jets),mates,count,want,&share))*speed*=share;
+    if(pass.Finish(want,&share))*speed*=share;
 }
 
 // s a charge drone leads its target by (Rotor): 1 / Hover's vertical gain (its wantV[1]: half the gap a second).

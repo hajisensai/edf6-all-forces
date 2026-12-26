@@ -1,6 +1,7 @@
 """The plugin's generated objects, made on this machine from the player's own Root.cpk: the jets (src/jet.cpp,
-src/playerjet.cpp, src/subcarrier.cpp) as V506 heli SGOs with their own models, their guns and charges, the
-portal laser (src/carrierlaser.cpp) and script-placeable call-in vehicles. Shared by tools/make_jets.py,
+src/playerjet.cpp, src/subcarrier.cpp) using V506 source data and a dedicated factory for the two player fixed wings,
+their models, guns and charges, the portal laser (src/carrierlaser.cpp) and script-placeable call-in vehicles.
+Shared by tools/make_jets.py,
 tools/make_sub.py, tools/call_weapons.py and the test range (testrange/gen.py); builders only: what gets
 written where, and who owns it, is pylib/ledger.py.
 """
@@ -15,6 +16,7 @@ from dataclasses import dataclass, replace
 from functools import lru_cache
 
 import dsgo
+import fixed_wing
 import sgo
 import xm_units
 import xm_walker
@@ -2260,6 +2262,8 @@ def jet_sgo(game: Game, name: str, model: list[str] | None = None, body: str = J
     if jet.player or jet.requested:
         import copy
         m['vehicle_setup'] = copy.deepcopy(setup)
+    if name in fixed_wing.MARKS:
+        fixed_wing.assign(m, fixed_wing.MARKS[name])
     if jet.player:
         cam = m['game_object_camera_setting']
         if jet.camera is not None:

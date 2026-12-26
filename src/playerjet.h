@@ -138,7 +138,9 @@ bool PlayerJetOwnSight(const void* vehicle) noexcept;
 // Whether `vehicle` is one of the plugin's aircraft the player-jet flight flies (a kind in playerjet_kinds.h), whatever
 // the ini says (firstperson.cpp: a flown craft's pilot monitor is no gun camera).
 bool PlayerJetCraft(const void* vehicle) noexcept;
-void PlayerEjectTick() noexcept;   // playerjet.cpp: the player's ejection and parachute, a frame
+// Per local soldier, including both split-screen pilots. Also runs when
+// disabled to stop pending rescues and return live aircraft to stock input.
+void PlayerEjectTick() noexcept;
 // playerjet.cpp: a parachute canopy over anyone (transport.cpp's paratroopers): made over `feet` (its front along `drift`),
 // moved there each frame, deleted. An empty ref: not made (EDF6VC_CHUTE.SGO not installed, or the game made nothing).
 ObjRef ChuteCanopyMake(const float* feet,const float* drift) noexcept;
@@ -151,5 +153,5 @@ ObjRef RopeMake(const float* top) noexcept;
 bool RopeMove(const ObjRef& rope,const float* top) noexcept;
 void RopeFree(const ObjRef& rope) noexcept;
 void PreloadPlayerJets() noexcept; // playerjet.cpp: at a mission's start, the player jets' SGOs (the catch)
-bool InstallPlayerJets() noexcept;                      // after InstallSub (it chains onto the 506 physics slot)
+bool InstallPlayerJets() noexcept;                      // independent aircraft and legacy boarding after air body checks
 }  // namespace crew

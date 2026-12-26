@@ -1,0 +1,93 @@
+// Included in gpufx.cpp after ListenerPosition. Only simulation touches
+// the physics world. The render thread holds an immutable copy per view.
+using Occluders=std::vector<rays::Triangle>;
+struct LocalWeather {
+    struct Eye {
+        boundary::Survey survey;
+        boundary::Mask mask;
+        boundary::Environment weather;
+        float pos[3]{};
+        std::shared_ptr<const Occluders> geometry;
+        float rebuilt=-1;
+        worldgeo::Focus focus{};
+        void Forget() noexcept {
+            survey.Clear();geometry.reset();weather={};mask={};rebuilt=-1;focus={};
+        }
+        void Follow(const unsigned char* human,const float* next) noexcept {
+            const worldgeo::Focus incoming{human,At<const void*>(human,edf::kSelfCtrl)};
+            if(focus.Changed(incoming,worldgeo::Point(pos),worldgeo::Point(next)))Forget();
+            focus=incoming;
+            std::memcpy(pos,next,sizeof(pos));
+        }
+    };
+    Eye nearField[boundary::kViews];
+    unsigned count=0;
+    void MoveOrigin(const float* delta) noexcept {
+        for(auto& e:nearField) {
+            e.survey.MoveOrigin(delta);e.mask.MoveOrigin(delta);AddOffset(e.pos,delta);
+            e.geometry.reset();e.rebuilt=-1;
+        }
+    }
+    void Broken(const float* p) noexcept {
+        for(auto& e:nearField){e.survey.Invalidate(p,24.f);e.rebuilt=-1;}
+    }
+    void Step(float now,bool rayTracing) {
+        auto& first=nearField[0];
+        const auto* primary=PlayerHuman();
+        float at[3]{};
+        if(!primary || !ListenerPosition(at) || !worldgeo::Finite(worldgeo::Point(at))) {
+            if(count)for(auto& field:nearField)field.Forget();
+            count=0;return;
+        }
+        first.Follow(primary,at);
+        count=1;
+        unsigned char* players[2]{};
+        const int n=LocalPlayers(players,2);
+        for(int i=0;i<n && count<2;++i) {
+            const auto* h=players[i];
+            if(h==primary || !Readable(h,edf::kPosition+12))continue;
+            std::memcpy(at,h+edf::kPosition,sizeof(at));
+            if(!worldgeo::Finite(worldgeo::Point(at)))continue;
+            if(worldgeo::Distance2(worldgeo::Point(at),worldgeo::Point(first.pos))>36.f) {
+                nearField[1].Follow(h,at);count=2;
+            }
+        }
+        const bool ready=MapRayReady();
+        for(unsigned i=0;i<count;++i) {
+            auto& e=nearField[i];
+            if(ready)e.survey.SampleRays(e.pos,now,count==1 ? 16u : 12u,
+              [](const float* a,const float* b,float* hit,float* normal) noexcept {
+                return MapFixedRayNormal(a,b,hit,normal)>=0.f;
+              });
+            else e.survey.Clear();
+            const bool rebuild=rayTracing && (now-e.rebuilt>=.2f || now<e.rebuilt || !e.geometry);
+            auto mesh=rebuild ? std::make_shared<Occluders>() : nullptr;
+            if(mesh)mesh->reserve(1024);
+            e.weather=e.survey.Build(e.pos,now,pool->Wind(),e.mask,mesh.get());
+            if(mesh) {
+                worldgeo::Append(e.pos,*mesh);
+                e.geometry=std::move(mesh);e.rebuilt=now;
+            }
+            if(!rayTracing)e.geometry.reset();
+        }
+        if(count==1 && nearField[1].focus.human)nearField[1].Forget();
+    }
+};
+std::unique_ptr<LocalWeather> localWeather;
+struct WeatherFrame {
+    boundary::Mask field[boundary::kViews]{};
+    std::shared_ptr<const Occluders> mesh[boundary::kViews];
+    unsigned count=0;
+    void MoveOrigin(const float* delta) noexcept {
+        for(unsigned i=0;i<count;++i){field[i].MoveOrigin(delta);mesh[i].reset();}
+    }
+};
+WeatherFrame publishedWeather;
+float DistanceToEither(const float* position,const float* first) noexcept {
+    const auto squared=[&](const float* eye){
+        const float x=position[0]-eye[0],y=position[1]-eye[1],z=position[2]-eye[2];return x*x+y*y+z*z;
+    };
+    float d=squared(first);
+    if(localWeather && localWeather->count==2)d=(std::min)(d,squared(localWeather->nearField[1].pos));
+    return d;
+}

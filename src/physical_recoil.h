@@ -52,6 +52,7 @@ inline bool Shot(float kg,float relativeSpeed,const float* dir,const float* muzz
     }
     return true;
 }
+void __fastcall FixedWingFire(unsigned char* vehicle,unsigned char* holder) noexcept;
 void SideGun(const unsigned char* vehicle,const float* muzzle,const float* target,float kg,float speed) noexcept;
 void Install() noexcept;
 }  // namespace crew::kick

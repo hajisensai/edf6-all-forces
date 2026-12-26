@@ -95,7 +95,7 @@ inline int ShapeOf(const BodyPose& b,Disturber* out) noexcept {
 // Game thread: the bodies near `eye` (at most `most`, the nearest; every one within kReach) into `out`; how many. `now`
 // the particle clock (s: the velocities' time base).
 constexpr float kReach=1500.0f;
-int Gather(const float eye[3],float now,Disturber* out,int most) noexcept;
+int Gather(const float eye[3],float now,Disturber* out,int most,const float* other=nullptr,const void** owners=nullptr) noexcept;
 // Game thread, before the next Gather. Use the same GPU descriptors as the engine wash,
 // but never occupy or overwrite a hot contact in the engine's merge table.
 int SpawnContacts(SlotPool<kGpuParticles>& pool,const JetWashDescs& desc,Rng& rng,float dt,float lod) noexcept;

@@ -52,6 +52,7 @@
 #include "shield.h"
 #include "sidecar.h"
 #include "soldier_factory.h"
+#include "aircraft_class.h"
 #include "soldier_type_patches.h"
 #include "sightzoom_api.h"
 #include "sound.h"
@@ -74,6 +75,8 @@
 #include "soldier_identity.h"
 #include "crash_dump.h"
 #include "frame_pacing.h"
+#include "gpufx/dx12_device.h"
+#include "wind_runtime.h"
 #include "render_arrays.h"
 #include "perf_probe.h"
 #include "nan_watch.h"
@@ -181,6 +184,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kFramePacing,"frame pacing",kLoadOnly) \
     M(kRenderFence,"render fence",kLoadOnly) \
     M(kRenderArrays,"render arrays",kLoadOnly) \
+    M(kDx12Renderer,"DX12 frame backend",kLoadOnly) \
     M(kFrameLatency,"frame latency",kLoadOnly) \
     M(kFrameRate,"frame rate",kLoadOnly) \
     M(kNativePerformance,"native performance",kLoadOnly) \
@@ -195,6 +199,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kModRoom,"mod room",kLoadOnly) \
     M(kSupportSoldiers,"support soldiers","its table is dropped by its own preload at each mission (support_soldier.cpp PreloadSupportSoldiers)") \
     M(kSupportFirepower,"support firepower",nullptr) \
+    M(kFixedWingClass,"fixed wing class",kLoadOnly) \
     M(kBody506,"body506",kLoadOnly) \
     M(kBodyBox,"body box",kLoadOnly) \
     M(kBulletPass,"bullet pass",kLoadOnly) \
@@ -271,6 +276,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kPortedMissions,"ported missions",kLoadOnly) \
     M(kEdf41MenuBg,"edf41 menu bg",kLoadOnly) \
     M(kEdf5Online,"edf5 online",nullptr) \
+    M(kWindSound,"wind sound",nullptr) \
     M(kJetSound,"jet sound",nullptr) \
     M(kVehicleSound,"vehicle sound",nullptr) \
     M(kBlastSound,"blast sound",nullptr) \
@@ -432,6 +438,7 @@ constexpr InstallEntry kInstalls[]={
     // (edf41classes AddFactory: only its own fingerprints and the scene system not yet made, so the game's start-up
     // registration 0x701859 still to come); and the per-type tables made to hold types 4 / 5 (soldier_type_patches.cpp).
     // Both before the classes: the SoldierInit read adds 4 / 5 only when they and the save's stand-in are in.
+    {IP::kBeforeGameStatus,Id::kFixedWingClass,&Install<&aircraft::Install>},
     {IP::kBeforeGameStatus,Id::kSoldierFactory,&Install<&InstallSoldierFactory>},
     {IP::kBeforeGameStatus,Id::kSoldierTypePatches,&Install<&InstallSoldierTypePatches>},
     // the Vehicler on foot (vehicler_foot.cpp): its dash held back over AssultSoldier's live frame slot (the clones copy it),
@@ -446,6 +453,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kBeforeAppInit,Id::kFramePacing,&Install<&InstallFramePacing>},   // the window thread's spin and the frame step's Sleep(1) made real waits (frame_pacing.cpp)
     {IP::kBeforeAppInit,Id::kRenderFence,&Install<&InstallRenderFence>},   // the game thread's spin on the render fence made a wait (frame_pacing.cpp)
     {IP::kBeforeAppInit,Id::kRenderArrays,&Install<&InstallRenderArrays>}, // the map models' shared arrays not freed under a running draw (render_arrays.cpp)
+    {IP::kBeforeAppInit,Id::kDx12Renderer,&Install<&InstallDx12Renderer>},
     {IP::kBeforeAppInit,Id::kFrameLatency,&Install<&InstallFrameLatency>}, // before the application's init makes the device: DXGI's queue to ini MaxFrameLatency
     // ini FrameRateCap (docs/re/unlimited-fps-re.md): 0 the game's 59.94 Hz, nothing installed; otherwise frames between the
     // ticks, drawn with the camera and the player's root interpolated (the game's blt swap chain with sync interval 1;
@@ -480,7 +488,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kAirdrop,[](const LoadContext&) noexcept {Log("AIRDROP container step watched=%d",InstallAirdrop());}},   // the transport planes' container airdrops
     {IP::kFeatures,Id::kPlayerVehicles,[](const LoadContext&) noexcept {Log("PLAYERVEH loaded requested jets=%d",InstallPlayerVehicles());}},   // after the airdrop: its vehicle step swaps the path
     {IP::kFeatures,Id::kVehicleWeapons,&Install<&InstallScriptPreload>},   // the scripts' Preload / LoadResource: a placed vehicle's weapons queued with it (script_preload.cpp)
-    {IP::kFeatures,Id::kPlayerJet,&Install<&InstallPlayerJets>},   // its frame is the vehicles' own input; it needs only the 506 physics hook
+    {IP::kFeatures,Id::kPlayerJet,&Install<&InstallPlayerJets>},   // independent wings and backwards-compatible boardable aircraft
     {IP::kFeatures,Id::kSazabi,&Install<&InstallSazabi>},          // the same: the 506 physics hook and the vehicles' own input
     {IP::kFeatures,Id::kDreadnought,&Install<&InstallDreadnought>},   // the same
     {IP::kFeatures,Id::kRam,&Install<&InstallVehicleRam>},         // the ground vehicles' ram (its charges are the jets' impact charges: jet_bay.cpp)
@@ -698,6 +706,7 @@ constexpr ResetEntry kResets[]={
     {RP::kMissionState,Id::kGear,&Call<&ResetGear>},
     {RP::kMissionState,Id::kGroundDrive,&Call<&ResetGroundDrive>},
     {RP::kMissionState,Id::kJetSound,&Call<&ResetJetSound>},
+    {RP::kMissionState,Id::kWindSound,&Call<&ResetWind>},
     {RP::kMissionState,Id::kVehicleSound,&Call<&ResetVehicleSound>},
     {RP::kMissionState,Id::kTrace,&Call<&TraceReset>},   // after it: the replay resets where the game did (trace_rec.cpp)
     {RP::kMissionState,Id::kBlastSound,&Call<&ResetBlastSound>},
@@ -780,6 +789,7 @@ constexpr TickEntry kTicks[]={
     // The listener (once a frame: a vehicle's input may have placed it already), then the explosions heard from it: on
     // foot with no vehicle about too (blastsound.cpp).
     {TP::kAfterHudPublish,Id::kJetSound,PROFILE_WRAPPED(Call,JetSoundTick)},
+    {TP::kAfterHudPublish,Id::kWindSound,PROFILE_WRAPPED(Call,WindTick)},
     {TP::kAfterHudPublish,Id::kBlastSound,PROFILE_WRAPPED(Call,BlastSoundTick)},
     {TP::kAfterHudPublish,Id::kMapQueue,PROFILE_WRAPPED(Call,MapCommandQueueTick)},   // the Shift-queued points of this machine's units (mapcmd.cpp)
     {TP::kAfterHudPublish,Id::kStreamWorld,PROFILE_WRAPPED(Call,StreamWorldTick)},   // the blocks moved and rebuilt; before terrain destruct (it hands the frame's blasts here) (streamworld.cpp)
@@ -818,10 +828,10 @@ constexpr VehicleEntry kVehicleSteps[]={
     // a Dreadnought's local rider's aim stick as the observation reads it, before the stock input (dreadnought_turrets.inc)
     {VP::kBeforeGears,Id::kDreadnought,PROFILE_WRAPPED(Vehicle,DreadnoughtInput),kNone},
     {VP::kBeforeGears,Id::kSeatTurrets,PROFILE_WRAPPED(Vehicle,SeatTurretsInput),kNone},   // a gunner seat's own turret: its local rider's aim stick the same way (seat_turret.cpp)
-    // a fixed emplacement never drives: its drive stick cleared last, over every writer before (emplacement.cpp)
-    {VP::kBeforeStockInput,Id::kEmplacement,PROFILE_WRAPPED(Vehicle,EmplacementInput),kNone},
     // the gun-punch bench holds its gun's trigger where the NPC gunners do (gunpunch_bench.cpp; idle without the test plugin)
     {VP::kBeforeStockInput,Id::kGunPunchBench,PROFILE_WRAPPED(Vehicle,GunPunchBenchInput),kNone},
+    // a fixed emplacement never drives: its drive stick cleared last, over every writer before (emplacement.cpp)
+    {VP::kBeforeStockInput,Id::kEmplacement,PROFILE_WRAPPED(Vehicle,EmplacementInput),kNone},
     {VP::kAfterStockInput,Id::kJetSound,PROFILE_WRAPPED(TickInVehicle,JetSoundTick),kOff},   // once a frame, the plugin off too: it stops the sounds then
     {VP::kAfterStockInput,Id::kTurretCam,PROFILE_WRAPPED(Vehicle,TurretCamFrame),kOff},   // the plugin off too: it lets the camera go then
     {VP::kAfterStockInput,Id::kMechJump,PROFILE_WRAPPED(Vehicle,MechJumpFrame),kNone},    // the walking mechs' presses to their copies (mech_jump.cpp)
@@ -839,7 +849,7 @@ constexpr VehicleEntry kVehicleSteps[]={
     {VP::kFrame,Id::kSightZoom,PROFILE_WRAPPED(Vehicle,SightZoomStock),kOff},      // the player's seat's sight magnification (sightzoom.cpp); the plugin off too
     {VP::kFrame,Id::kJets,PROFILE_WRAPPED(Vehicle,frame::JetReapVehicle),kNone},
     {VP::kFrame,Id::kHeliReap,PROFILE_WRAPPED(Vehicle,frame::HeliReapVehicle),kNone},
-    {VP::kFrame,Id::kPlayerJet,PROFILE_WRAPPED(Vehicle,PlayerJetFrame),kNone},
+    {VP::kFrame,Id::kPlayerJet,PROFILE_WRAPPED(Vehicle,PlayerJetFrame),kOff},
     {VP::kFrame,Id::kSazabi,PROFILE_WRAPPED(Vehicle,SazabiFrame),kNone},
     {VP::kFrame,Id::kDreadnought,PROFILE_WRAPPED(Vehicle,DreadnoughtFrame),kNone},
     // the submarine carrier is the plugin's own (subcarrier.cpp's registry), driven whoever sits in it: not from

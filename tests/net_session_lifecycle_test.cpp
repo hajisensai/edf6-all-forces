@@ -1,5 +1,7 @@
 // Production public session predicate, private image and original native predicate bytes. No game process.
+#define EDF6_TEST_AIRCRAFT_CLASS
 #include "../src/netprobe.cpp"
+#include "aircraft_dispatch_fixture.h"
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -10,7 +12,7 @@ unsigned char* image=nullptr;
 Config config{};
 unsigned hostQueries=0;
 const Config& Cfg() noexcept {return config;}
-bool IsHelicopter(const void*) noexcept {return true;}
+bool IsHelicopter(const void* v) noexcept {return !aircraft::Dedicated(v);}
 void Log(const char*,...) noexcept {}
 }
 namespace {
@@ -83,6 +85,9 @@ int main() {
     NetProbe(vehicle);Check(hostQueries==1,"teardown probe never calls host after the singleton is cleared");
     Put<void*>(image,kGameStatus,second.manager);
     Check(InSession() && InSession()==native(nullptr),"recreated online manager is observed without retry or delay");
+    unsigned char wing[0x1DA0]{};
+    Put<const void*>(wing,0,aircraft::fixtureTable);
+    NetProbe(wing);Check(hostQueries==2,"dedicated wing keeps the aircraft network probe without a helicopter class");
     Put<void*>(image,kGameStatus,first.manager);Put<int>(first.raw[1],kRawOnline,0);
     Check(!InSession(),"replaced singleton does not retain the previous manager's online result");
     Put<void*>(image,kGameStatus,second.manager);

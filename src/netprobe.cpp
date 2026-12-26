@@ -27,6 +27,7 @@
 #include "netprobe.h"
 #include "gunnerrecoil.h"
 #include "heli.h"
+#include "aircraft_class.h"
 #include "memory.h"
 #include "edf/step_objects.h"
 #include "edf/host.h"
@@ -213,8 +214,8 @@ bool InSession() noexcept { return stepobj::Once(session,&ReadSession); }
 
 void NetProbe(unsigned char* v) noexcept {
     if(!Cfg().debug)return;
-    const bool heli=IsHelicopter(v);
-    if(!heli && !IsGround(v))return;
+    const bool air=IsHelicopter(v) || aircraft::Dedicated(v);
+    if(!air && !IsGround(v))return;
     const bool online=InSession();
     if(!online) {
         if(lastOnline!=0){lastOnline=0;Log("NET session off");}
@@ -233,8 +234,8 @@ void NetProbe(unsigned char* v) noexcept {
         const bool host=reinterpret_cast<IsHostFn>(image+kIsHost)(nullptr);
         if(!InSession())return;
         if(lastOnline!=1){lastOnline=1;Log("NET session on, this machine %s the host",host ? "is" : "is not");}
-        if(due && heli && Readable(v+kTxFast,1))Report(v,host);
-        if(due && !heli && Readable(v+kGroundTxPos,16))ReportGround(v,host);
+        if(due && air && Readable(v+kTxFast,1))Report(v,host);
+        if(due && !air && Readable(v+kGroundTxPos,16))ReportGround(v,host);
     } __except(SessionReadFault(GetExceptionCode())) {}
 }
 }  // namespace crew

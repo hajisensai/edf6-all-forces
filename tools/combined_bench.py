@@ -12,6 +12,7 @@ import drive
 import edf41_objects
 import fortress_aa
 import gamelease
+import make_land_battleship
 import gamedir
 import perfrun
 import perf_report
@@ -209,6 +210,7 @@ def main():
     parser.add_argument('--stacks', type=int, default=0)
     parser.add_argument('--ini', action='append', default=[])
     parser.add_argument('--crew-build', type=Path, help='compare a saved EDF6VehicleCrew.dll against the same companion plugins')
+    parser.add_argument('--presentmon', help='Optional path to a local PresentMon executable for this game PID')
     parser.add_argument('--shots', action='store_true')
     parser.add_argument('--burrow', action='store_true')
     parser.add_argument('--audible', action='store_true', help='play the sound (default: silent); ask the user first')
@@ -216,6 +218,9 @@ def main():
     crew = (args.crew_build or Path(perfrun.DEFAULT_DLL)).resolve()
     if crew.name != 'EDF6VehicleCrew.dll' or not crew.is_file():
         parser.error('Expected an existing EDF6VehicleCrew.dll')
+    # Fail before mounting: a stale build/tools DLL can replace a good
+    # installed fleet and strand the benchmark before deployment.
+    make_land_battleship.plugin()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
     game = gamedir.find_or_dev()
@@ -277,7 +282,10 @@ def main():
                 def wait_log(row, limit):
                     deadline = time.monotonic()+limit
                     while time.monotonic()<deadline and gate.state == drive.Gate.OPEN:
-                        if row in (perfrun.run_log(log, start) or b''):
+                        current = perfrun.run_log(log, start) or b''
+                        if b'COMBINED_ARMS REFUSED' in current:
+                            raise RuntimeError('mission pack mismatch, see COMBINED_ARMS REFUSED in vehiclecrew.log')
+                        if row in current:
                             return True
                         time.sleep(.5)
                     return False
@@ -289,7 +297,7 @@ def main():
                     raise RuntimeError('deployment did not complete')
                 marks['deployed'] = time.time()
                 print('Measuring', marks, flush=True)
-                perfrun.sample(str(out), args.warm, args.seconds, args.stacks, 3, marks, fixed_start=True)
+                perfrun.sample(str(out), args.warm, args.seconds, args.stacks, 3, marks, args.presentmon, fixed_start=True)
             except Exception as exc:
                 marks['error'] = str(exc)
                 print('measurement error', exc, flush=True)
@@ -315,6 +323,10 @@ def main():
         print(marks)
         print('90 Hz:', summarize(out))
         print('170 Hz:', summarize170(out))
+        if args.presentmon:
+            timing = perf_report.presentmon_summary(str(out / 'presentmon.csv'))
+            print('Display:', timing or marks.get('presentmon', 'no display samples'))
+            (out/'display.json').write_text(json.dumps(timing, indent=2), encoding='utf-8')
         return int(bool(marks.get('error') or marks['drive_rc'] or marks['unrestored'] or 'windows' not in marks))
 
 

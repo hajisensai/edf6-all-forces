@@ -6,6 +6,8 @@
 namespace enemypoints { struct FlightFilter; }
 namespace crew {
 enum class SortiePass : std::uint8_t;   // jet.h (sortie_pass.inc)
+// The stock helicopter dispatch family, including legacy NPC aircraft.
+// Player fixed wings have their own class even on legacy 7201/7202 assets.
 bool IsHelicopter(const void* vehicle) noexcept;
 // The player's board button pressed for them (the stock button's code: the nearest seat they may take in reach).
 void PressBoardButton(unsigned char* human) noexcept;

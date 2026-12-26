@@ -39,7 +39,8 @@ constexpr std::size_t kPreloadMgr=0x20B29A8;
 const unsigned char kPreloadSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x6C,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x48};
 const unsigned char kCreateObjectSig[]={0x40,0x55,0x53,0x56,0x57,0x41,0x54,0x41,0x56,0x41,0x57,0x48,0x8D,0x6C,0x24,0xD9};
 const unsigned char kSetTeamSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xEC,0x20,0x41};
-bool spawnOk=false;      // the spawn functions matched (InstallSpawn)
+bool spawnOk=false;      // NPC aircraft admitted by the pilot/rotor profile
+bool playerSpawnOk=false; // scene ABI only, independent of the NPC pilot
 // The level a script's CreateFriend gives what it spawns (docs/re/mission-airstrike-re.md §3b: 0x1D8900 calls
 // 0x54E740(object, ctx[0x280 + team * 4] * level) after SetTeam): its durability and firepower scaled to the mission's
 // difficulty (and its SGO's game_object_level_adjust). The team factors start at 1 (0x1D6301) and only a script
@@ -253,10 +254,16 @@ bool LevelVehicle(unsigned char* v) noexcept {
 }
 
 namespace jet {
-bool InstallSpawn() noexcept {
-    spawnOk=Matches(kDelete,scene::kDeleteObjectEntry,sizeof(scene::kDeleteObjectEntry)) && Matches(kPreload,kPreloadSig,sizeof(kPreloadSig)) &&
+bool PlayerSpawnReady() noexcept {return playerSpawnOk;}
+bool CheckPlayerSpawn() noexcept {
+    playerSpawnOk=Matches(kDelete,scene::kDeleteObjectEntry,sizeof(scene::kDeleteObjectEntry)) && Matches(kPreload,kPreloadSig,sizeof(kPreloadSig)) &&
             Matches(kCreateObject,kCreateObjectSig,sizeof(kCreateObjectSig)) && Matches(kSetTeam,kSetTeamSig,sizeof(kSetTeamSig)) &&
             Readable(image+kInitParamVtable,8);
+    return playerSpawnOk;
+}
+
+bool InstallSpawn() noexcept {
+    spawnOk=CheckPlayerSpawn();
     bodyPartOk=spawnOk && Matches(kFindPart,kFindPartSig,sizeof(kFindPartSig)) &&
                Matches(kBodyPartUse,kBodyPartUseSig,sizeof(kBodyPartUseSig)) && Matches(kBodyPartInit,kBodyPartInitSig,sizeof(kBodyPartInitSig));
     if(!bodyPartOk)spawnOk=false;   // a jet without its body part crashes online: none at all

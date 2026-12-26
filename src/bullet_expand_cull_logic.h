@@ -131,17 +131,27 @@ struct Sweep {
     double s[3],inv[3];
     bool flat[3];
     double e;
-    // False (do not cut) for a non-finite input.
-    bool Set(const float from[3],const float to[3],const float extent[3]) noexcept {
-        double m=0;
-        for(int k=0;k<3;++k) {
-            if(!std::isfinite(from[k]) || !std::isfinite(to[k]) || !std::isfinite(extent[k]))return false;
-            const double radius=std::fabs(static_cast<double>(extent[k]));
-            if(radius>m)m=radius;
+    // Take the inputs before the native cast. It can run nested casts and
+    // modify the passed arrays, and many casts never expand a single group.
+    struct Input {
+        float from[3],to[3];
+        double radius;
+        bool Capture(const float a[3],const float b[3],const float extent[3]) noexcept {
+            double m=0;
+            for(int k=0;k<3;++k) {
+                if(!std::isfinite(a[k]) || !std::isfinite(b[k]) || !std::isfinite(extent[k]))return false;
+                from[k]=a[k];to[k]=b[k];
+                const double r=std::fabs(static_cast<double>(extent[k]));
+                if(r>m)m=r;
+            }
+            radius=m+kMargin;
+            return true;
         }
-        e=m+kMargin;
+    };
+    void Prepare(const Input& in) noexcept {
+        e=in.radius;
         for(int k=0;k<3;++k) {
-            const double a=from[k],b=to[k];
+            const double a=in.from[k],b=in.to[k];
             lo[k]=(a<b ? a : b)-e;hi[k]=(a>b ? a : b)+e;
             s[k]=a;
             const double d=b-a;
@@ -152,11 +162,20 @@ struct Sweep {
             fhi[k]=static_cast<float>(hi[k]);
             if(static_cast<double>(fhi[k])<hi[k])fhi[k]=std::nextafter(fhi[k],std::numeric_limits<float>::infinity());
         }
+    }
+    bool Set(const float from[3],const float to[3],const float extent[3]) noexcept {
+        Input in;
+        if(!in.Capture(from,to,extent))return false;
+        Prepare(in);
         return true;
     }
     bool Touches(const float blo[3],const float bhi[3]) const noexcept {
         // The boxes' overlap in floats (flo <= lo, fhi >= hi: never refuses what the doubles keep); most parts end here.
         if(!((blo[0]<=fhi[0]) & (bhi[0]>=flo[0]) & (blo[1]<=fhi[1]) & (bhi[1]>=flo[1]) & (blo[2]<=fhi[2]) & (bhi[2]>=flo[2])))return false;
+        return Exact(blo,bhi);
+    }
+    // Scalar and packed paths have already done the same six float comparisons.
+    bool Exact(const float blo[3],const float bhi[3]) const noexcept {
         for(int k=0;k<3;++k)
             if(!(static_cast<double>(blo[k])<=hi[k] && static_cast<double>(bhi[k])>=lo[k]))return false;
         double t0=0.0,t1=1.0;
@@ -330,7 +349,7 @@ struct FlatGroup {
     }
 
     // The active parts the sweep touches, in order, each to `out(id)`; the count kept. Touches' first test (the float
-    // overlap, the same comparisons) 4 boxes at a time, then Touches itself on each box that passes it: the same parts.
+    // overlap, the same comparisons) 4 boxes at a time, then the double tests on each surviving box.
     template<class Out> unsigned Cut(const Sweep& sw,Out&& out,bool* groupRejected=nullptr) const {
         if(!GroupTouches(sw)) {
             if(groupRejected && active)*groupRejected=true;
@@ -351,7 +370,7 @@ struct FlatGroup {
                 const unsigned i=at+static_cast<unsigned>(k);
                 if(i>=active)break;   // a sweep rounded to +/-infinity can overlap padding
                 const float lo[3]{b[i],b[st+i],b[2*st+i]},hi[3]{b[3*st+i],b[4*st+i],b[5*st+i]};
-                if(sw.Touches(lo,hi)){out(ids[i]);++kept;}
+                if(sw.Exact(lo,hi)){out(ids[i]);++kept;}
             }
         }
         return kept;

@@ -105,6 +105,7 @@
     int particleSoftCap=600;        // visual particle objects per step above which updates decimate (2x/3x/4x stride); 0 disables decimation
     int particleHardCap=1800;       // visual particle objects per step above which excess emitters stop emitting new particles; 0 disables hard cap
     int frameRateCap=170;           // ini FrameRateCap (frame_rate_logic.h FixCap): 170 shipped (the maintainer, 2026-11-27), 0 the game's 59.94 Hz, 1 the display's refresh rate, -1 no cap, 61..1000; live when the gate is installed (frame_rate.cpp, docs/re/unlimited-fps-re.md)
+    bool frameD3D12=false;          // Optional D3D11On12 whole-frame backend. Read once during initialization, before swap-chain creation.
     bool frameRateFlip=false;       // ini FrameRateFlip (developer, not in the shipped ini): the flip swap chain, tearing, the waitable object (swap_flip.cpp); untested on the real game
     int maxFrameLatency=0;          // ini MaxFrameLatency: IDXGIDevice1::SetMaximumFrameLatency after the device init (frame_pacing.cpp); 0 leaves DXGI's 3; read at start only
     bool splitMissileSurface=true;  // split missiles (Blood Storm) measure their split distance to the target's surface (splitmissile.cpp)
@@ -277,6 +278,7 @@
     bool gpuFxTrails=true;          // ...the efs renderer's trails (ExtLine / LocusExtendLine / EmittingExtendLine: smoke trails,
                                     // tracers) drawn by the GPU renderer with the stock trail shaders, batched (with GpuFxNative 1 / 2)
     bool continuousLaser=true;      // Render sustained attack lasers as a continuous beam anchored to the current emitter. Visual only.
+    int gpuFxRayTracing=1;          // DXR 1.1 ray queries for scene shadows, diffuse bounce and wet reflections. DX11 fallback without DXR.
     bool gpuFxAir=true;             // ...the GPU smoke, dust and clouds pushed by what moves through them (gpufx_air.h: soldiers, vehicles,
                                     // creatures, jets' wing vortices, helicopters' downwash; blasts' shock waves); local visuals only
     bool gpuFxHeatHaze=true;        // ...the heat haze (gpufx_heat.h): the scene bent over hot exhaust (plume_heat.cpp) and over a jet-heated
@@ -500,7 +502,11 @@
     int jetSoundMostHeard=0;        // ...jets heard at once, the loudest (a margin for the ones heard: no swapping), the rest faded out; 0: every one
     bool jetSoundPassby=true;       // ...a jet going by within 300 m whooshes (War Thunder's jet_plane_passby, jet_air.h): at most 3 at once
     bool jetSoundPassbyDuck=true;   // ...a passby ducks the other jets' engines 23 dB for its 2 s (War Thunder's engines_ai snapshot)
-    bool jetSoundWind=true;         // ...the wind over the player's own jet (War Thunder's wind: two loops by the speed)
+    bool windSound=true;            // Shared local air for foot, ground, rotor and fixed-wing listeners.
+    float windVolume=0.8f;          // Gain of the stereo wind, rain, leaves and pressure layer.
+    float windCanopy=0.0f;          // First-person enclosure opening, 0 closed to 1 fully open. Open rider stations stay open.
+    int windCanopyKey=0;            // Optional key toggling the local acoustic canopy, unset by default.
+    bool jetSoundWind=true;         // ...the wind over the player's own jet (two loops by local equivalent airspeed)
     bool jetSoundOverload=true;     // ...the airframe's strain under g in the player's own jet (War Thunder's vibration_overload)
     float jetSoundAirVolume=1.0f;   // ...the own jet's wind and airframe times this (ours; 1: War Thunder's mix, about 39 dB under the engine outside)
     bool jetSoundWtLowpass=true;    // ...the engines' low-passes War Thunder's (their EQs over the distance, the cone, the load); 0: ours, the air's alone
@@ -804,6 +810,7 @@
     n.particleThrottle=ReadBool(L"ParticleThrottle",n.particleThrottle);
     n.particleSoftCap=ReadInt(L"ParticleSoftCap",static_cast<DWORD>(n.particleSoftCap));
     n.particleHardCap=ReadInt(L"ParticleHardCap",static_cast<DWORD>(n.particleHardCap));
+    n.frameD3D12=ReadBool(L"FrameD3D12",n.frameD3D12);
     n.frameRateFlip=ReadBool(L"FrameRateFlip",n.frameRateFlip);
     n.maxFrameLatency=ReadInt(L"MaxFrameLatency",static_cast<DWORD>(n.maxFrameLatency));
     n.splitMissileSurface=ReadBool(L"SplitMissileSurface",n.splitMissileSurface);
@@ -951,6 +958,7 @@
     n.gpuFxEfsPool=ReadBool(L"GpuFxEfsPool",n.gpuFxEfsPool);
     n.gpuFxTrails=ReadBool(L"GpuFxTrails",n.gpuFxTrails);
     n.continuousLaser=ReadBool(L"ContinuousLaser",n.continuousLaser);
+    n.gpuFxRayTracing=ReadInt(L"GpuFxRayTracing",static_cast<DWORD>(n.gpuFxRayTracing));
     n.gpuFxAir=ReadBool(L"GpuFxAir",n.gpuFxAir);
     n.gpuFxHeatHaze=ReadBool(L"GpuFxHeatHaze",n.gpuFxHeatHaze);
     n.gpuFxWorld=ReadBool(L"GpuFxWorld",n.gpuFxWorld);
@@ -1136,6 +1144,10 @@
     n.jetSoundMostHeard=ReadInt(L"JetSoundMostHeard",static_cast<DWORD>(n.jetSoundMostHeard));
     n.jetSoundPassby=ReadBool(L"JetSoundPassby",n.jetSoundPassby);
     n.jetSoundPassbyDuck=ReadBool(L"JetSoundPassbyDuck",n.jetSoundPassbyDuck);
+    n.windSound=ReadBool(L"WindSound",n.windSound);
+    n.windVolume=ReadFloat(L"WindVolume",n.windVolume);
+    n.windCanopy=ReadFloat(L"WindCanopy",n.windCanopy);
+    n.windCanopyKey=ReadInt(L"WindCanopyKey",static_cast<DWORD>(n.windCanopyKey));
     n.jetSoundWind=ReadBool(L"JetSoundWind",n.jetSoundWind);
     n.jetSoundOverload=ReadBool(L"JetSoundOverload",n.jetSoundOverload);
     n.jetSoundAirVolume=ReadFloat(L"JetSoundAirVolume",n.jetSoundAirVolume);
@@ -1461,6 +1473,7 @@
     n.trailShrinkScale=static_cast<int>(FixInt("TrailShrinkScale",n.trailShrinkScale,1,16));
     n.gpuFxTest=static_cast<int>(FixInt("GpuFxTest",n.gpuFxTest,0,5));
     n.gpuFxNative=static_cast<int>(FixInt("GpuFxNative",n.gpuFxNative,0,2));
+    n.gpuFxRayTracing=static_cast<int>(FixInt("GpuFxRayTracing",n.gpuFxRayTracing,0,2));
     Fix("GpuFxCloudDensity",n.gpuFxCloudDensity,0.0f,3.0f);
     Fix("GpuFxFogDensity",n.gpuFxFogDensity,0.0f,3.0f);
     Fix("GpuFxHaze",n.gpuFxHaze,0.0f,3.0f);
@@ -1579,6 +1592,9 @@
     Fix("JetSoundFade",n.jetSoundFade,0.0f,10.0f);
     Fix("JetSoundFar",n.jetSoundFar,0.0f,30000.0f);
     n.jetSoundMostHeard=static_cast<int>(FixInt("JetSoundMostHeard",n.jetSoundMostHeard,0,1024));
+    Fix("WindVolume",n.windVolume,0.0f,2.0f);
+    Fix("WindCanopy",n.windCanopy,0.0f,1.0f);
+    n.windCanopyKey=static_cast<int>(FixInt("WindCanopyKey",n.windCanopyKey,0,255));
     Fix("JetSoundAirVolume",n.jetSoundAirVolume,0.0f,30.0f);
     Fix("WarnVolume",n.warnVolume,0.0f,4.0f);
     n.lockToneBeeps=static_cast<int>(FixInt("LockToneBeeps",n.lockToneBeeps,0,100));

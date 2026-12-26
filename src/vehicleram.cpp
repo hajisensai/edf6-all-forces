@@ -194,12 +194,15 @@ struct Contact { const void* object; int part; float at[3],closing; };
 struct Scan {
     const unsigned char* v; const Rammer* r; Contact found[kMostContacts]; int count;
     float nearest; int nearestPart;   // Debug: the nearest enemy body to a moving part's centre (m), that part (-1: none)
+    ram::BodyBounds bounds;
+    bool logMiss;
 };
 
 void SeeEnemy(void* ctx,const void* object,const float* lock) noexcept {
     auto& sc=*static_cast<Scan*>(ctx);
     const float* root=reinterpret_cast<const float*>(static_cast<const unsigned char*>(object)+kPosition);
     if(!std::isfinite(root[0]+root[1]+root[2]))root=lock;
+    if(sc.bounds.Apart(root,lock))return;
     const float* m=reinterpret_cast<const float*>(sc.v+kMatrix);
     const Rammer& r=*sc.r;
     for(int i=0;i<r.p->count && sc.count<kMostContacts;++i) {
@@ -207,6 +210,7 @@ void SeeEnemy(void* ctx,const void* object,const float* lock) noexcept {
         if(!s.moving)continue;
         float at[3];
         if(!ram::Touches(m,s.at,r.p->parts[i].box,kBodyPad,root,lock,at)) {
+            if(!sc.logMiss || sc.count)continue;
             const float gap=ram::Gap(s.at,root,lock);
             if(sc.nearestPart<0 || gap<sc.nearest){sc.nearest=gap;sc.nearestPart=i;}
             continue;
@@ -306,7 +310,11 @@ void VehicleRamFrame(unsigned char* v) noexcept {
     Bones(*r,v);
     Move(*r,v,dt,fresh);
     if(!AnyPartFast(*r))return;
-    Scan sc{v,r,{},0,0.0f,-1};
+    static_assert(kMissLogWithin+1.f<=ram::BodyBounds::kExtent);
+    Scan sc{v,r,{},0,0.0f,-1,ram::BodyBounds(reinterpret_cast<const float*>(v+kMatrix)),
+            cfg.debug && ms-r->missLogAt>=kMissLogMs};
+    for(int i=0;i<p->count;++i)
+        if(r->parts[i].moving)sc.bounds.Include(r->parts[i].at,p->parts[i].box,kBodyPad);
     VisitEnemies(v,&SeeEnemy,&sc);
     for(int i=0;i<sc.count;++i)Strike(v,*r,sc.found[i],ms);
     if(!sc.count)LogMiss(v,*r,sc,ms);

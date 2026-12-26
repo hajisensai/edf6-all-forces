@@ -1,9 +1,11 @@
 // Compare the read-only rocket predictor against the production missile.cpp Guide, followed by the separately
 // tested native MissileBullet01 motor/core step. No game process. Covers inherited velocity, ignition and burnout.
 #include "../src/rounds.h"
+#define EDF6_TEST_AIRCRAFT_CLASS
 #define rounds trackedRounds
 #include "../src/missile.cpp"
 #undef rounds
+#include "aircraft_dispatch_fixture.h"
 #include <cstdio>
 #include <initializer_list>
 namespace crew {
@@ -16,9 +18,13 @@ void Log(const char*,...) noexcept{}
 bool TvSteer(unsigned char*) noexcept{return false;}
 void TvAfter(unsigned char*) noexcept{}
 void ResetTv() noexcept{}
-// The warhead safety's launcher lookup (missile.cpp Launcher): these rounds have no owner and no blast.
-bool BodyWorldBox(const void*,float*) noexcept{return false;}
-int VehicleClassOf(const void*) noexcept{return -1;}
+unsigned char wing[0x1700]{};
+const float wingBox[6]={-4,-1,-6,4,2,6};
+bool BodyWorldBox(const void* body,float* box) noexcept{
+    if(body!=wingBox)return false;
+    std::memcpy(box,wingBox,sizeof wingBox);return true;
+}
+int VehicleClassOf(const void* v) noexcept{return v==wing ? 1 : -1;}
 bool IsHelicopter(const void*) noexcept{return false;}
 }
 static_assert(crew::kDrop==crew::rounds::kRailDrop,"missile.cpp's rail drop is the predictor's");
@@ -28,6 +34,22 @@ int main(){
     image=static_cast<unsigned char*>(VirtualAlloc(nullptr,0x1800000,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
     if(!image)return 2;
     config.debug=false;
+    {
+        unsigned char round[0x1500]{},ctrl[16]{};
+        Put<int>(ctrl,8,1);Put<const void*>(round,kOwner,wing);Put<const void*>(round,kOwnerCtrl,ctrl);
+        Put<const void*>(wing,kHeliBody,wingBox);
+        const float nearWing[3]={5,0,0},clear[3]={100,0,0};
+        const float* at[2]={clear,nearWing};
+        for(int i=0;i<3;++i) {
+            Put<const void*>(wing,0,i ? static_cast<const void*>(image+kVt506) : aircraft::fixtureTable);
+            Put<float>(wing,0x162C,i==1 ? 7201.f : 7202.f);
+            int bodies=0;
+            at[1]=nearWing;
+            if(!LauncherInReach(round,at,2.f,&bodies) || bodies!=1)return 1;
+            at[1]=clear;
+            if(LauncherInReach(round,at,2.f,&bodies) || bodies!=1)return 1;
+        }
+    }
     int samples=0;float worst=0;
     for(int ignite:{0,12})for(float burn:{0.0f,66.0f,180.0f})for(float inherited:{0.0f,3.0f,-1.0f}) {
         unsigned char bullet[0x1500]{};

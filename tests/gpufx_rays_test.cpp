@@ -1,0 +1,148 @@
+// A real inline-ray integration test. The occluder behind the camera cannot
+// appear in scene depth. Only the hardware traversal can find it.
+#include "gpufx/gpufx_rays.h"
+#include <Windows.h>
+#include <d3d11.h>
+#include <wrl/client.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+using namespace crew::gpufx::rays;
+using Microsoft::WRL::ComPtr;
+namespace {
+float Half(unsigned short bits) {
+    const int exponent=(bits>>10)&31;
+    const float fraction=static_cast<float>(bits&1023)/1024.f;
+    return exponent ? std::ldexp(1.f+fraction,exponent-15) : std::ldexp(fraction,-14);
+}
+struct Runner {
+    ComPtr<ID3D11Device> d;
+    ComPtr<ID3D11DeviceContext> c;
+    Bridge gpu;
+    ComPtr<ID3D11Texture2D> read;
+    Camera camera{};
+    bool starts(Bridge& bridge,ID3D11DeviceContext* context) {
+        // The cold call cannot submit or expose stale history in either mode.
+        return !bridge.Prepare(context) && !bridge.Failure() && bridge.Error()==S_FALSE &&
+               !bridge.Trace(camera,nullptr,true) && !bridge.Trace(camera,nullptr,false) &&
+               !bridge.Result() && !bridge.Input() && !bridge.History();
+    }
+    bool ready(Bridge& bridge) {
+        const auto start=GetTickCount64();
+        while(GetTickCount64()-start<15000) {
+            if(bridge.Prepare(c.Get()))return !bridge.Failure() && bridge.Error()==S_OK;
+            if(bridge.Failure() || bridge.Error()!=S_FALSE)return false;
+            Sleep(2);
+        }
+        std::puts("DXR background creation timed out");
+        return false;
+    }
+    bool init() {
+        if(FAILED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,D3D11_CREATE_DEVICE_SINGLETHREADED,
+                nullptr,0,D3D11_SDK_VERSION,&d,nullptr,&c)))return false;
+        camera.projection[0]=.5625f;camera.projection[1]=1.f;
+        camera.light[0]=.6f;camera.light[2]=.8f;camera.light[3]=1.f;
+        camera.up[2]=1;camera.up[3]=-1;
+        for(int i=0;i<16;i+=5)camera.view[i]=1;
+        return starts(gpu,c.Get()) && ready(gpu);
+    }
+    bool render(const Triangle* extra,unsigned count,float depth=10.f) {
+        auto* rt=gpu.Prepare(c.Get());
+        if(!rt)return false;
+        const float packed[4]={.36f,.36f,.36f,depth};
+        c->ClearRenderTargetView(rt,packed);
+        camera.additional=count;
+        return gpu.Trace(camera,extra) && gpu.Result() && gpu.Input();
+    }
+    bool pixel(float* out) {
+        if(!gpu.Result())return false;
+        ComPtr<ID3D11Resource> texture;
+        gpu.Result()->GetResource(&texture);
+        if(!read) {
+            D3D11_TEXTURE2D_DESC desc{};desc.Width=kWidth;desc.Height=kHeight;
+            desc.MipLevels=desc.ArraySize=1;desc.SampleDesc.Count=1;
+            desc.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;
+            desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+            if(FAILED(d->CreateTexture2D(&desc,nullptr,&read)))return false;
+        }
+        c->CopyResource(read.Get(),texture.Get());
+        D3D11_MAPPED_SUBRESOURCE data{};
+        if(FAILED(c->Map(read.Get(),0,D3D11_MAP_READ,0,&data)))return false;
+        const auto* center=reinterpret_cast<const unsigned short*>(static_cast<unsigned char*>(data.pData)+kHeight/2*data.RowPitch)+kWidth/2*4;
+        for(int j=0;j<4;++j)out[j]=Half(center[j]);
+        c->Unmap(read.Get(),0);
+        return true;
+    }
+    int run() {
+        if(!init()) {
+            const char* reason=gpu.Failure();
+            const bool skip=!d || gpu.Error()==DXGI_ERROR_UNSUPPORTED || gpu.Error()==E_NOINTERFACE;
+            std::printf("DXR %s: %s (0x%08lX)\n",skip ? "skip" : "failure",reason ? reason : "no adapter",gpu.Error());
+            return skip ? 77 : 1;
+        }
+        const Triangle box[]={
+            {{-20,-6.75f,2},{20,6.75f,2},{20,-6.75f,2},{1,.08f,.01f}},
+            {{-20,-6.75f,2},{-20,6.75f,2},{20,6.75f,2},{1,.08f,.01f}}};
+        float clear[4]{},blocked[4]{},wet[4]{},sky[4]{};
+        camera.environment[0]=camera.environment[1]=camera.environment[2]=.5f;
+        if(!render(nullptr,0) || !pixel(clear) || !render(box,2) || !pixel(blocked))return 2;
+        camera.environment[3]=1.f;
+        float covered[4]{};
+        if(!render(box,2) || !pixel(covered) || covered[0]!=blocked[0])return 9;
+        // Sloped wet surface: vertical rain misses the wall, reflection hits.
+        camera.up[1]=.52f;camera.up[2]=std::sqrt(1.f-.52f*.52f);
+        if(!render(box,2) || !pixel(wet) || !render(box,2,0.f) || !pixel(sky))return 3;
+        std::printf("DXR: shadow %.5f -> %.5f, diffuse %.5f/%.5f, wet red %.5f, sky %.5f\n",
+            clear[3],blocked[3],blocked[0],blocked[1],wet[0],sky[3]);
+        if(!(clear[3]<.001f && blocked[3]>.25f && blocked[0]>blocked[1]+.005f && wet[0]>blocked[0]+.02f && sky[3]==0))return 4;
+        // Invalid input is refused and cannot replay the last frame.
+        if(!gpu.Prepare(c.Get()))return 5;
+        camera.additional=kMaxExtra+1;
+        if(gpu.Trace(camera,nullptr) || gpu.Result())return 6;
+        for(int i=0;i<20;++i) {
+            if(!render(box,(i%2)*2) || !pixel(wet) || (wet[3]>.25f)!=(i%2!=0))return 7;
+        }
+        // Reset before completion, abandon an eye on mode-off, and replace an
+        // immediate context mid-build. No late result may populate a new eye.
+        gpu.Reset();
+        if(!starts(gpu,c.Get()))return 10;
+        gpu.Reset();
+        if(!starts(gpu,c.Get()))return 11;
+        gpu.CancelStartup();
+        {
+            Bridge abandoned;
+            if(!starts(abandoned,c.Get()))return 12;
+        }
+        {
+            ComPtr<ID3D11Device> oldDevice;
+            ComPtr<ID3D11DeviceContext> oldContext;
+            if(FAILED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,nullptr,0,D3D11_SDK_VERSION,
+                                        &oldDevice,nullptr,&oldContext)) ||
+               !starts(gpu,oldContext.Get()) || !starts(gpu,c.Get()))return 13;
+        }
+        Bridge second;
+        if(!starts(second,c.Get()) || !ready(gpu) || !ready(second))return 14;
+        if(!render(box,2) || !pixel(wet) || wet[3]<.25f)return 8;
+        auto* right=second.Prepare(c.Get());
+        if(!right)return 15;
+        const float packed[]={.36f,.36f,.36f,10.f};
+        c->ClearRenderTargetView(right,packed);
+        Camera other=camera;
+        other.time=123.f;other.additional=0;
+        if(!second.Trace(other,nullptr) || !second.History() || second.History()->time!=other.time ||
+           !gpu.History() || gpu.History()->time!=camera.time || gpu.Input()==second.Input())return 16;
+        second.Reset();
+        if(!render(box,2) || !pixel(wet) || wet[3]<.25f)return 17;
+        std::puts("DXR hit, occlusion, GI, reflection, clear depth, cold start, cancellation, reset and split views passed");
+        return 0;
+    }
+};
+}
+int main() {
+    Runner r;const int result=r.run();
+    if(result && result!=77)std::printf("failed at %d, %s (0x%08lX), DX11 removed=%08lX\n",result,
+        r.gpu.Failure() ? r.gpu.Failure() : "unexpected sample",r.gpu.Error(),r.d ? r.d->GetDeviceRemovedReason() : 0L);
+    return result;
+}

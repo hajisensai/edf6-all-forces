@@ -15,8 +15,11 @@
 #include <thread>
 #include <cstdint>
 #include <cstdio>
+#include <memory>
+#include <vector>
 
 #include "edf/memory.h"
+#include "edf/page_prediction.h"
 #include "edf/step_prefetch.h"
 
 namespace {
@@ -54,6 +57,38 @@ bool OldReadable(const void* ptr, std::size_t size) {
 
 int main() {
     using edf::Readable;
+    {
+        // Synthesize two addresses sharing the 14-bit prediction hash.
+        // No synthetic page is queried or dereferenced in this check.
+        using namespace edf::prediction;
+        std::vector<std::uintptr_t> first(kBuckets,0),trace;
+        for(std::uintptr_t i=1;i<=kBuckets+1;++i) {
+            const auto bucket=i*0x9E3779B97F4A7C15ull>>50;
+            if(first[bucket]) {
+                trace={first[bucket],i*kPage,first[bucket],i*kPage};
+                break;
+            }
+            first[bucket]=i*kPage;
+        }
+        struct Request { PSAPI_WORKING_SET_EX_INFORMATION pages[kTrace]; };
+        auto request=std::make_unique<Request>();
+        auto& pages=request->pages;
+        unsigned count=Collect(trace.data(),static_cast<unsigned>(trace.size()),pages);
+        Check(count==2 && reinterpret_cast<std::uintptr_t>(pages[0].VirtualAddress)==trace[0] &&
+              reinterpret_cast<std::uintptr_t>(pages[1].VirtualAddress)==trace[1],
+              "worker keeps both colliding pages and discards only exact repeats");
+        trace.clear();
+        // Each trace repeats some pages and the two traces overlap. The
+        // last quarter of the accepted request must come from trace two.
+        for(unsigned pass=0;pass<2;++pass)for(std::uintptr_t i=0;i<kTrace;++i)
+            trace.push_back((1+i%(3*kTrace/4)+pass*kTrace/2)*kPage);
+        for(auto& entry:pages)entry.VirtualAttributes.Flags=~std::uintptr_t(0);
+        count=Collect(trace.data(),static_cast<unsigned>(trace.size()),pages);
+        bool ordered=count==kTrace;
+        for(unsigned i=0;i<count;++i)ordered=ordered &&
+            reinterpret_cast<std::uintptr_t>(pages[i].VirtualAddress)==(i+1)*kPage && !pages[i].VirtualAttributes.Flags;
+        Check(ordered,"worker caps at one trace in demand order, with no old protection bits");
+    }
     DWORD old0 = 0;
     unsigned char* rw = Alloc(4, PAGE_READWRITE);
     rw[0] = 1;

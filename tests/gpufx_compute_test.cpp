@@ -5,6 +5,7 @@
 // records kept by a refused Draw applied by the next.
 #include "gpufx/gpufx_gpu.h"
 #include "gpufx/gpufx_compute.h"
+#include "gpufx/gpufx_world.h"
 #include <windows.h>
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -42,7 +43,7 @@ struct Reference {
             for(int i=0;i<f.highWater;++i) {
                 GpuParticle& p=slots[static_cast<std::size_t>(i)];
                 if(p.desc==kNoDesc)continue;
-                StepParticle(p,f.descs[p.desc],f.wind,f.disturbers,f.disturberCount,now,f.now);
+                StepParticle(p,f.descs[p.desc],f.wind,f.disturbers,f.disturberCount,now,f.now,f.sky);
             }
         now=(std::max)(now,f.now);
     }
@@ -545,6 +546,109 @@ int main() {
             }
             CHECK(stable);
         }
+    }
+    {
+        // One cloud in material coordinates. A new view must see exactly
+        // the current drift (not one step per viewport) after a rebase.
+        auto bank=std::make_unique<SlotPool<1024>>();
+        const int id=bank->Register(world::CloudDesc());
+        const float point[3]{2,0,-600},zero[3]{};
+        Rng r{73};
+        bank->Spawn(id,point,zero,r,1.f);
+        std::vector<SpawnRecord> recs;
+        SimFrame f{};bank->TakeRecords(recs,f.clear);
+        f.records=recs.data();f.recordCount=static_cast<int>(recs.size());f.clear=true;f.highWater=1;
+        f.descs=bank->GpuDescs();f.descCount=bank->DescCount();f.descVersion=bank->DescVersion()+100;
+        f.wind[0]=4;f.now=7;f.sky={100,22};
+        Identity(view);Perspective(proj,.5f,2000.f);
+        for(int tick=0;tick<3;++tick) {
+            CHECK(sim.Simulate(context.Get(),f) && sim.Prepare(context.Get(),view,proj,true,0));
+            std::vector<Instance> cloudDraw;
+            CHECK(sim.ReadDrawn(context.Get(),cloudDraw) && cloudDraw.size()==1);
+            if(cloudDraw.size()==1) {
+                const auto* at=cloudDraw[0].pos;
+                CHECK(std::fabs(at[0]-(2+f.moved[0]+f.sky.x))<.001f);
+                CHECK(std::fabs(at[2]-(-600+f.moved[2]+f.sky.z))<.001f);
+            }
+            CHECK(sim.ReadParticles(context.Get(),got));
+            if(!got.empty())CHECK(std::fabs(got[0].home[0]-(2+f.moved[0]))<.001f);
+            f.clear=false;f.recordCount=0;
+            if(tick==0){f.sky={158,-30};f.moved[0]=-192;f.moved[2]=120;f.now+=1;}
+        }
+    }
+    {
+        // A cold passive puff rises only with the air; an out-of-grid control stays put.
+        ComputeSim flow;
+        CHECK(flow.Init(device.Get(),compile));
+        auto local=std::make_unique<SlotPool<1024>>();
+        const int id=local->Register(Smoke(.95f,0.f,0.f,0.f,0.f,0.f));
+        Rng seed{23u};
+        const float zero[3]{},outside[3]{40,0,0};
+        local->Spawn(id,zero,zero,seed,1.f);local->Spawn(id,outside,zero,seed,1.f);
+        SimFrame f{};std::vector<SpawnRecord> recs;
+        local->TakeRecords(recs,f.clear);f.records=recs.data();f.recordCount=2;f.highWater=2;
+        f.descs=local->GpuDescs();f.descCount=local->DescCount();f.descVersion=local->DescVersion();
+        f.sources.Add(zero,3.f,1.f,1.f);
+        for(int i=1;i<=20;++i) {
+            f.now=.05f*i;CHECK(flow.Simulate(context.Get(),f));
+            f.clear=false;f.recordCount=0;f.sources.Advance(.05f);
+        }
+        CHECK(flow.ReadParticles(context.Get(),got));
+        if(got.size()>=2) {
+            std::printf("thermal flow: passive puff rise %.5f m, control %.5f m\n",double(got[0].pos[1]),double(got[1].pos[1]));
+            CHECK(got[0].pos[1]>.005f && got[1].pos[1]==0.f);
+        }
+    }
+    {
+        using namespace boundary;
+        // An occupied closed room. Every direction is covered in a
+        // deterministic cycle with no more than 16 static rays in a tick.
+        Survey room;Mask mask{};std::vector<rays::Triangle> mesh;
+        const float eye[]{0.f,0.f,0.f},wind[]{-3.f,0.f,0.f};
+        unsigned count=0;
+        auto cast=[&](const float* a,const float* b,float* hit,float* normal) noexcept {
+            ++count;
+            for(int k=0;k<3;++k){hit[k]=a[k];normal[k]=0;}
+            if(b[0]>a[0]){hit[0]=3;normal[0]=-1;return true;}
+            if(b[1]>a[1]){hit[1]=4;normal[1]=-1;return true;}
+            return false;
+        };
+        for(int i=0;i<64;++i)room.SampleRays(eye,i/60.f,16,cast);
+        auto weather=room.Build(eye,1.1f,wind,mask,&mesh);
+        CHECK(count==1024 && weather.roof>.99f && weather.windBreak>.5f);
+        CHECK(mask.count>400 && mesh.size()>500);
+        const float wall[]={3,0,0};CHECK(mask.Contains(wall) && !mask.Contains(eye));
+        const float shifted[]{256,0,-256};
+        room.MoveOrigin(shifted);
+        room.Build(shifted,1.2f,wind,mask,&mesh);
+        const float movedWall[]={259,0,-256};
+        CHECK(mask.Contains(movedWall) && !mask.Contains(wall));
+        room.Invalidate(shifted,48.f);room.Build(shifted,1.3f,wind,mask,&mesh);
+        CHECK(!mask.count && mesh.empty());
+        // Two listeners, identical particle trajectories. A wall only
+        // in viewport 0 must not block the other player's trajectory.
+        ComputeSim flow;CHECK(flow.Init(device.Get(),compile));
+        auto local=std::make_unique<SlotPool<1024>>();
+        const int id=local->Register(Smoke(0.f,0.f,0.f,0.f,0.f,0.f));
+        Rng rng2{84u};const float outside[]{100,0,0},push[]{12,0,0};
+        local->Spawn(id,eye,push,rng2,1.f);local->Spawn(id,outside,push,rng2,1.f);
+        SimFrame f{};std::vector<SpawnRecord> recs;
+        local->TakeRecords(recs,f.clear);f.records=recs.data();f.recordCount=2;f.highWater=2;
+        f.descs=local->GpuDescs();f.descCount=local->DescCount();f.descVersion=local->DescVersion();
+        f.sources.Add(outside,3.f,1.f,2.f);
+        f.fields=2;
+        for(int i=0;i<2;++i){f.walls[i].base[0]=float(i*100-16);f.walls[i].base[1]=-6;f.walls[i].base[2]=-16;}
+        for(int z=0;z<32;++z)for(int y=0;y<16;++y)f.walls[0].Mark(18,y,z);
+        for(int i=1;i<=8;++i) {
+            f.now=.05f*i;CHECK(flow.Simulate(context.Get(),f));f.clear=false;f.recordCount=0;
+        }
+        CHECK(flow.ReadParticles(context.Get(),got));
+        CHECK(flow.Simulate(context.Get(),f));
+        CHECK(got.size()>=2 && got[0].pos[0]<1.51f && got[1].pos[0]>104.f);
+        const auto& probe=flow.Reading();
+        std::printf("two listeners: %.3f / %.3f m, heat %.2f / %.2f K\n",
+            double(got[0].pos[0]),double(got[1].pos[0]-100),double(probe.rows[0].sample[3]),double(probe.rows[1].sample[3]));
+        CHECK(probe.count==2 && probe.rows[0].sample[3]==0 && probe.rows[1].sample[3]>.1f);
     }
     FreeLibrary(compiler);
     if(failures){std::printf("gpufx_compute: %d failure(s)\n",failures);return 1;}

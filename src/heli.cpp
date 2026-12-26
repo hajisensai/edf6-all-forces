@@ -33,6 +33,7 @@
 // dropped at a new mission (ResetHelis, with the player's track and the rescue) and reused only once its heli
 // has not been flown for kStaleMs: a full table takes on no new heli rather than drop a live one.
 #include "edf/input_source.h"
+#include "edf/step_objects.h"
 #include "origin_shift.h"
 #include "soldier_factory.h"
 #include "step_fresh.h"
@@ -41,6 +42,7 @@
 #include "plugin_log.h"
 #include "scene.h"
 #include "plugin_body.h"
+#include "aircraft_class.h"
 #include "dreadnought.h"
 #include "heli.h"
 #include "insect_effects.h"
@@ -314,7 +316,12 @@ const HeliType kHeliTypes[]={
 const HeliType* TypeOf(const void* vehicle) noexcept {
     if(!Readable(vehicle,8))return nullptr;
     const auto vtable=At<const unsigned char*>(vehicle,0);
-    for(const auto& t:kHeliTypes)if(vtable==image+t.vtable)return &t;
+    for(const auto& t:kHeliTypes)if(vtable==image+t.vtable) {
+        // The separate wing table never matches. Old 7201/7202 aircraft
+        // still use the 506 table and need the same rotor exclusion.
+        if(t.vtable==kVt506 && aircraft::Dedicated(vehicle))return nullptr;
+        return &t;
+    }
     return nullptr;
 }
 
@@ -733,7 +740,8 @@ StepPoints* SidePoints(std::int32_t team) noexcept {
     });
     return &s;
 }
-template<class F> bool ForEachEnemyOf(std::int32_t team,const void* v,F&& f,const bool* stop=nullptr) noexcept {
+template<bool Flight=false,class F> bool ForEachEnemyOf(std::int32_t team,const void* v,F&& f,const bool* stop=nullptr,
+                                      const enemypoints::HelicopterFilter* flight=nullptr) noexcept {
     const unsigned char* head=nullptr;
     const std::int32_t* relation=nullptr;
     std::uint64_t nodes=0;
@@ -742,8 +750,15 @@ template<class F> bool ForEachEnemyOf(std::int32_t team,const void* v,F&& f,cons
         // Workers and early-out queries retain the live walk. A short probe should not
         // force a complete collection. Full scans share the gunners' native-step key.
         if(sceneStepOwner && !stop) {
-            if(const auto* s=SidePoints(team)) {
+            if(auto* s=SidePoints(team)) {
                 if(!s->ok)return false;
+                if constexpr(Flight) {
+                    if(flight && s->points.size()>=8) {
+                        s->EnsurePacked();
+                        enemypoints::FlightCandidates(s->points,s->blocks,v,*flight,static_cast<F&&>(f));
+                        return true;
+                    }
+                }
                 enemypoints::Visit(s->points,v,static_cast<F&&>(f));
                 return true;
             }
@@ -787,17 +802,23 @@ struct FriendList { std::vector<Friend> f; int n=0; };
 struct FriendVisitor { const void* const* vtable; FriendList* list; };
 using VisitFriendsFn=void(__fastcall*)(void*,std::int32_t,FriendVisitor*);
 
-bool IsSoldier(const unsigned char* o) noexcept {
-    if(!Readable(o,8))return false;
+bool IsSoldier(const unsigned char* o,bool held) noexcept {
+    if(!held && !Readable(o,8))return false;
     const auto vt=At<const unsigned char*>(o,0);
     for(const auto r:kSoldierVts)if(vt==image+r)return true;
     return soldier::IsZwVtable(vt);   // classes 4 / 5 (their own vtables, src/soldier_factory.h)
 }
 
 void AddFriend(FriendList& l,const unsigned char* o) noexcept {
-    if(!IsSoldier(o) || !Readable(o,kHumanVehicleCtrl+8) || o[kDead])return;
+    // The System holds the soldier's own fields until the next release.
+    // The separate ride weak pointer still needs a live control-block check.
+    const bool held=stepobj::Trusted(o);
+    if(!IsSoldier(o,held) || (!held && !Readable(o,kHumanVehicleCtrl+8)) || o[kDead])return;
     const auto ride=At<const unsigned char*>(o,kHumanVehicleCtrl);
-    if(ride && Readable(ride,0x10) && At<std::int32_t>(ride,8)!=0)return;   // in a vehicle (0x56D700's own test)
+    if(ride) {
+        const auto vehicle=At<const void*>(o,kHumanVehicleCtrl-sizeof(void*));
+        if((stepobj::ControlOf(vehicle)==ride || Readable(ride,0x10)) && At<std::int32_t>(ride,8)!=0)return;
+    }
     const float hp=At<float>(o,kHp),max=At<float>(o,kHpMax);
     if(!std::isfinite(hp) || !std::isfinite(max) || !(max>0.0f) || !(hp>0.0f) || hp>=max*kHurt)return;
     const float* p=reinterpret_cast<const float*>(o+kPosition);
@@ -980,11 +1001,13 @@ bool Medic(const unsigned char* v) noexcept {
 // any other: the enemies. held() says whether it is no target of its after all: an enemy its fire is wasted on
 // (WastedFire). Asked by f only after its own cheap range checks: HoldFire costs region scans, a lock and maybe a
 // plan's raycasts, and nearly every enemy is out of range.
-template<class F> bool ForEachTarget(bool medic,const unsigned char* v,F&& f) noexcept {
+template<class F> bool ForEachTarget(bool medic,const unsigned char* v,const enemypoints::HelicopterFilter& flight,F&& f) noexcept {
     if(medic)return ForEachHurtFriend(v,[&](const void* o,const float* a,float share) noexcept {
         f(o,a,share*kHurtWeight,[]() noexcept { return false; });
     });
-    return ForEachEnemy(v,[&](const void* o,const float* a) noexcept { f(o,a,0.0f,[&]() noexcept { return HoldFire(v,o); }); });
+    return ForEachEnemyOf<true>(At<std::int32_t>(v,kTeam),v,[&](const void* o,const float* a) noexcept {
+        f(o,a,0.0f,[&]() noexcept { return HoldFire(v,o); });
+    },nullptr,&flight);
 }
 
 // Would a healing round of `weapon` from `from` to `to` pass within kEnemyClear of an enemy, or burst with one in its blast?
@@ -1028,7 +1051,10 @@ bool PickTarget(Heli& h,const unsigned char* v,const float* around,const float* 
     for(const auto& o:helis)if(&o!=&h && o.ref && now-o.seen<2000 && o.target)claimed[claims++]=o.target;
     const bool turning=!circler && speed>3.0f;
     const float heading=turning ? std::atan2(h.vel[0],h.vel[2]) : 0.0f;
-    const bool walked=ForEachTarget(h.medic,v,[&](const void* object,const float* a,float extra,auto&& held) noexcept {
+    const float landingRange=landing ? Cfg().heliRange : 0.0f;
+    const enemypoints::HelicopterFilter flight{{from,around,range*range,h.target.obj,h.focus.obj,&bestObject,&best},
+        player.pos,landingRange*landingRange,landing ? &landing->nearby : nullptr};
+    const bool walked=ForEachTarget(h.medic,v,flight,[&](const void* object,const float* a,float extra,auto&& held) noexcept {
         if(landing)landing->Visit(a);
         if(focusSeen)return;
         // The map's focus order (Heli::focus): this one, past its post's range and before any other (a held one dropped).
@@ -1683,8 +1709,10 @@ void DoorGun(Door& g,const ObjRef& share,bool refill,unsigned char* v,int i,bool
     float gravity=At<float>(weapon,kWeaponGravity);
     if(!std::isfinite(gravity) || gravity<0.0f)gravity=0.0f;
     const void* best=nullptr;float bestScore=0.0f,bestAt[3]{};
+    const enemypoints::HelicopterFilter flight{{gp,nullptr,0.0f,g.target.obj,share.obj,&best,&bestScore},
+        nullptr,0.0f,nullptr,range};
     if(std::isfinite(speed) && speed>1.0f)
-        ForEachTarget(heals,v,[&](const void* object,const float* p,float extra,auto&& held) noexcept {
+        ForEachTarget(heals,v,flight,[&](const void* object,const float* p,float extra,auto&& held) noexcept {
             const float d[3]={p[0]-gp[0],p[1]-gp[1],p[2]-gp[2]};
             const float dist=std::sqrt(Dot3(d,d));
             float err[2],axis[2];
@@ -3514,7 +3542,7 @@ unsigned char* PilotViewDir(const unsigned char* seat,const float* start) noexce
     const ULONGLONG ms=GameMs();
     const unsigned char* const pilot=view.seat;
     if(!Cfg().enabled || !Cfg().heliMouseAim || !v || !pilot || ms-view.ms>250 ||
-       !view.ref.Is(v) || v[kDead] || !SeatCount(v) || SeatAt(v,0)!=pilot || SeatRider(pilot)!=Rider::player ||
+       !view.ref.Is(v) || v[kDead] || aircraft::Dedicated(v) || !SeatCount(v) || SeatAt(v,0)!=pilot || SeatRider(pilot)!=Rider::player ||
        At<unsigned char>(pilot,kSeatPad)!=0 || edf::RemoteRider(At<const unsigned char*>(pilot,kSeatRider))) {
         pilotCamera={};return nullptr;
     }
@@ -4549,9 +4577,11 @@ StepPoints* PointsThisStep(const unsigned char* vehicle) noexcept {
     auto* const side=SidePoints(At<std::int32_t>(vehicle,kTeam));
     if(!side)return nullptr;
     auto& s=*side;
-    if(s.ok && !s.packed) {
-        enemypoints::Pack(s.points,s.blocks);
-        s.packed=true;
+    if(s.ok && !s.watched) {
+        // A heli may already have packed the copy. Keep the first gunner's
+        // or jet's WatchTarget calls at exactly the same point in the step.
+        s.EnsurePacked();
+        s.watched=true;
         // every enemy's window watched each step, not only the would-be best a seat asks of (damagestats.h)
         for(const enemypoints::Point& p:s.points)WatchTarget(p.object);
     }
@@ -4673,6 +4703,7 @@ bool CheckHeliProfile() noexcept {
 // A new mission (mission.cpp MissionStart): the last mission's helis are gone, the player's track with them (a
 // new map), and the rescue (its heli was the last mission's).
 void ResetHelis() noexcept {
+    friendsCache.ok=false;friendsCache.list.n=0;
     ClearHelicopterWebs();
     for(auto& h:helis)h=Heli{};
     for(auto& a:assists)a=Assist{};

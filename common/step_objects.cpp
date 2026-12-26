@@ -46,6 +46,7 @@ bool CopyList(const ListHead& l) noexcept {
     for(std::uint64_t i=0;i<=l.size;++i) {
         if(!node)return false;
         if(node==l.head)return true;
+        const auto next=edf::At<const unsigned char*>(node,0);
         const void* o=edf::At<const void*>(node,kNodeObject);
         const void* c=edf::At<const void*>(node,kNodeCtrl);
         if(o && c) {
@@ -53,7 +54,7 @@ bool CopyList(const ListHead& l) noexcept {
             while(slots[s].object && slots[s].object!=o)s=(s+1)&slotMask;
             if(!slots[s].object){slots[s]={o,c};++slotCount;}
         }
-        node=edf::At<const unsigned char*>(node,0);
+        node=next;
     }
     return false;   // longer than its size: changed under us
 }
@@ -62,15 +63,23 @@ bool CopyUnderLock(const ListHead& objects,const ListHead& added) noexcept {
         return CopyList(objects) && CopyList(added);
     } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
-// Room for `n` objects at most half full, every cell empty.
-bool Reserve(std::size_t n) noexcept {
-    std::size_t size=64;
-    while(size<n*2+2)size*=2;
+bool Grow(std::size_t size) noexcept {
     try {
         if(slots.size()<size)slots.resize(size);
     } catch(const std::bad_alloc&) { return false; }
-    std::memset(slots.data(),0,slots.size()*sizeof(Slot));
-    slotMask=slots.size()-1;slotCount=0;
+    return true;
+}
+// Empty cleared the previous copy before taking the list lock. resize
+// value-initializes new slots. No second full-table clear under the lock.
+bool Reserve(std::size_t n) noexcept {
+    std::size_t size=64;
+    while(size<n*2+2)size*=2;
+    // A sparser table shortens probe chains on both insertion and Lookup.
+    // Limit the extra room to one doubling up to 512 KiB. Larger scenes
+    // and allocation failures retain the original half-full sizing.
+    const auto preferred=size<32768 ? size*2 : size;
+    if(!Grow(preferred) && (preferred==size || !Grow(size)))return false;
+    slotMask=slots.size()-1;
     return true;
 }
 void Empty() noexcept {

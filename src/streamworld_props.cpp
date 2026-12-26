@@ -25,6 +25,7 @@
 #include "ai_obstacle.h"
 #include "boarding.h"
 #include "building_structure_runtime.h"
+#include "gpufx/gpufx_world_geometry.h"
 #include "camcorder.h"
 #include "config.h"
 #include "debug_spawn.h"
@@ -3411,6 +3412,29 @@ void StreamWorldPropsTick() noexcept {
     } catch(...) {
         refused=true;
         Log("SWPROP refused: out of memory (the props left as they are)");
+    }
+}
+
+// Game thread. Only the placed singles that still own their registrations
+// can cast a shadow. Their position follows the world's local origin.
+void gpufx::worldgeo::OfferStreamed(buildingmotion::Vec3 eye,gpufx::worldgeo::Candidates& nearby) noexcept {
+    if(!table || blocks.empty())return;
+    for(const auto& pair:blocks) {
+        const auto& block=*pair.second;
+        if(block.stage!=Stage::kActive || !block.published)continue;
+        for(const auto& it:block.items) {
+            if(it.st!=St::kPlaced || it.isFar || it.fell || it.unseen || !it.object.ctrl ||
+               it.slot<kSlotBase || it.slot-kSlotBase>=kMostLive)continue;
+            const auto d2=Distance2(eye,Point(it.pos));
+            if(!(d2<=kReach*kReach))continue;
+            // The registry is shared with the preload worker. Never keep
+            // its object beyond this lock; LockBuilding takes its own ref.
+            AcquireSRWLockShared(&regLock);
+            const auto& r=regs[it.slot-kSlotBase];
+            if(r.model && r.built && r.object.ctrl==it.object.ctrl && r.object.ptr==it.object.ptr)
+                nearby.Offer(r.record,d2);
+            ReleaseSRWLockShared(&regLock);
+        }
     }
 }
 

@@ -3,6 +3,7 @@
 #include "thermal_models.h"
 #include <array>
 #include <limits>
+#include <string_view>
 
 namespace crew::thermal {
 namespace {
@@ -218,6 +219,21 @@ std::size_t EnemyModelsLive(const void* object,const void** out,std::size_t capa
 }
 const void* EnemyModelLive(const void* object) noexcept {
     const void* model=nullptr;Models(object,&model,1,true);return model;
+}
+Signature SignatureLive(const void* object) noexcept {
+    if(!object)return Signature::unknown;
+    Binding scratch{};
+    const auto* binding=BindingOf(object,scratch,true);
+    if(!binding || binding->rule<0)return Signature::unknown;
+    const std::string_view name=kRules[binding->rule].type;
+    if(name==".?AVHumanBase@@" || name==".?AVMonsterBase@@" || name==".?AVBasicAnimationCharacter@@")
+        return Signature::organic;
+    if(name==".?AVInsectBase@@" || name==".?AVNephila@@" || name==".?AVGiantAntEgg@@")return Signature::insect;
+    if(name==".?AVHumanoidBase@@" || name==".?AVHumanoid_BigGreyBoss_PartsBase@@")return Signature::armour;
+    if(name==".?AVEventAnimationObject@@" || name==".?AVFarEventObject@@" || name==".?AVShootingTarget@@" ||
+       name==".?AVTransporter_Container@@" || name==".?AVMovingFortress_Debris@@" || name==".?AVAntHill@@" ||
+       name==".?AVBigNest@@")return Signature::inert;
+    return Signature::machinery;
 }
 Family EnemyFamilyLive(const void* object) noexcept {
     return FamilyOf(object,true);

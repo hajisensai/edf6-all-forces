@@ -242,7 +242,7 @@ def sample(out: str, warm: float, cpu_s: int, stacks_s: int, interval: int, mark
 def presentmon_args(exe: str, pid: int, secs: int, csv: str) -> list[str]:
     """PresentMon over the clean window: the game's presents only, v1 columns (perf_report.presentmon_summary)."""
     return [exe, '--process_id', str(pid), '--output_file', csv, '--timed', str(secs), '--terminate_after_timed',
-            '--v1_metrics', '--no_console_stats']
+            '--v1_metrics', '--no_console_stats', '--session_name', f'EDF6_{pid}']
 
 
 def machine_times() -> tuple[int, int] | None:
@@ -306,8 +306,11 @@ def _sample(out: str, warm: float, cpu_s: int, stacks_s: int, interval: int, mar
     gpu = subprocess.Popen(['typeperf', rf'\GPU Engine(pid_{pid}_*)\Utilization Percentage', '-si', '1', '-sc',
                             str(cpu_s), '-f', 'CSV', '-o', os.path.join(out, 'gpu.csv'), '-y'],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    pm = (subprocess.Popen(presentmon_args(presentmon, pid, cpu_s, os.path.join(out, 'presentmon.csv')),
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) if presentmon else None)
+    pm = None
+    if presentmon:
+        with open(os.path.join(out, 'presentmon-console.log'), 'wb') as diagnostics:
+            pm = subprocess.Popen(presentmon_args(presentmon, pid, cpu_s, os.path.join(out, 'presentmon.csv')),
+                                  stdout=diagnostics, stderr=subprocess.STDOUT)
     before = machine_times()
     r = subprocess.run([SAMPLER, str(pid), str(cpu_s), '0', os.path.join(out, 'cpu.txt')], capture_output=True, text=True)
     end = time.time()

@@ -357,10 +357,19 @@ void Record(unsigned char* obj,const unsigned char* gdi,const Before& b,const Af
         // Bites, webs and other non-weapon attacks need not have a tagged round.
         if(Cfg().debug && (Cfg().perfCombat || (Cfg().perfProbe && Cfg().perfHud)) && !b.dead && change>0.0f && side==dmgstat::Side::enemy &&
            group!=dmgstat::Group::enemy && group!=dmgstat::Group::neutral) {
-            perfprobe::work::combat.enemyHits.fetch_add(1,std::memory_order_relaxed);
-            // Only a live attacker identified by the existing damage pipeline.
-            // Never attribute an anonymous blast to a nearby actor or a weapon tag.
-            if(Cfg().perfCombat && named==2 && attacker)Log("PERFHIT enemy=%ls",source);
+            // A tagged projectile names its weapon, not the enemy. Only identify
+            // the live owner verified by TagOf. The ordinary damage page keeps
+            // the weapon name and anonymous blasts stay unattributed.
+            wchar_t owner[dmgstat::kNameLen]{};
+            const wchar_t* kind=nullptr;
+            if(Cfg().perfCombat && attacker) {
+                if(named==2)kind=source;
+                else if(tag && tag->owner==attacker) {
+                    __try { KindName(attacker,owner,_countof(owner));kind=owner; }
+                    __except(EXCEPTION_EXECUTE_HANDLER) {}
+                }
+            }
+            perfprobe::work::combat.Hit(kind);
         }
         const dmgstat::Hit h{side,source,group,target,change>0.0f ? change : -change,change<0.0f,!b.dead && a.dead,
                              static_cast<std::uint32_t>(GameMs()-missionAt)};

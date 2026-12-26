@@ -1,0 +1,146 @@
+// The CPU-side part of the DXR building mesh. Retain only whole faces
+// of the source model. Dropping a small face can miss a thin shadow,
+// but it cannot bridge an opening in a frame, window or doorway.
+#pragma once
+#include "gpufx_world_geometry.h"
+#include <functional>
+#include <cwchar>
+#include <map>
+#include <memory>
+#include <string>
+
+namespace crew::gpufx::worldgeo {
+struct Facet {
+    Vec3 a,b,c;
+    float weight;
+    bool operator<(const Facet& other) const noexcept {return weight>other.weight;}
+};
+constexpr std::size_t kMeshFaces=96,kResources=3072;
+constexpr std::size_t kMaxVertices=1500000,kMaxIndices=4500000;
+// The whole map must not spend its building budget on a handful of
+// multi-mesh ground resources, which already have a terrain path.
+constexpr std::size_t kResourceVertices=65535,kResourceIndices=196608;
+// Before the first map holder, most requests can be unrelated mission
+// units. Leave the bulk of each budget for the actual map archive.
+constexpr std::size_t kAnonymousVertices=98304,kAnonymousIndices=294912,kAnonymousSlots=128;
+constexpr float kMinWeight=.04f; // (2*area)^2, i.e. 0.1 square metres
+constexpr float kTolerance=.07f; // DSTR samples are quantised to 1/16 m
+
+struct Bounds {
+    Vec3 low{},high{};
+    bool set=false;
+    void Add(Vec3 v) noexcept {
+        if(!set){low=high=v;set=true;return;}
+        low={(std::min)(low.x,v.x),(std::min)(low.y,v.y),(std::min)(low.z,v.z)};
+        high={(std::max)(high.x,v.x),(std::max)(high.y,v.y),(std::max)(high.z,v.z)};
+    }
+};
+
+struct Surface {
+    Bounds bounds;
+    std::vector<Facet> faces;
+    bool invalid=false;
+    void Offer(const Facet& f) {
+        if(!(f.weight>=kMinWeight) || !std::isfinite(f.weight))return;
+        if(faces.size()==kMeshFaces) {
+            if(f.weight<=faces.front().weight)return;
+            std::pop_heap(faces.begin(),faces.end());faces.pop_back();
+        }
+        faces.push_back(f);std::push_heap(faces.begin(),faces.end());
+    }
+    void Include(const Surface& other) {
+        invalid=invalid || other.invalid;
+        if(!other.bounds.set)return;
+        bounds.Add(other.bounds.low);bounds.Add(other.bounds.high);
+        for(const auto& face:other.faces)Offer(face);
+    }
+    void Finish() {std::sort_heap(faces.begin(),faces.end());}
+    // Both triangles and strips with restart markers. The tracked bounds
+    // include even subthreshold faces so validation is independent of LOD.
+    bool Add(const std::vector<Vec3>& vertices,const std::uint16_t* indices,std::size_t n,bool strip) {
+        if(!indices || n<3 || (!strip && n%3!=0))return false;
+        std::size_t start=0;
+        for(std::size_t i=2;i<n;i+=strip ? 1 : 3) {
+            unsigned a=indices[i-2],b=indices[i-1],c=indices[i];
+            if(strip && (a==0xffffu || b==0xffffu || c==0xffffu)) {
+                start=c==0xffffu ? i+1 : b==0xffffu ? i : i-1;continue;
+            }
+            if(a>=vertices.size() || b>=vertices.size() || c>=vertices.size())return false;
+            if(a==b || a==c || b==c)continue;
+            if(strip && (i-start)%2!=0)std::swap(a,b);
+            const auto x=vertices[a],y=vertices[b],z=vertices[c];
+            if(!Finite(x) || !Finite(y) || !Finite(z))return false;
+            bounds.Add(x);bounds.Add(y);bounds.Add(z);
+            const Vec3 normal=Cross(y-x,z-x);
+            Offer({x,y,z,Dot(normal,normal)});
+        }
+        return true;
+    }
+};
+
+struct PartFrame {
+    Vec3 local{};
+    buildingmotion::Quaternion attitude{};
+    bool Normalize() noexcept {
+        auto& q=attitude;
+        const float square=q.x*q.x+q.y*q.y+q.z*q.z+q.w*q.w;
+        if(!(square>1.e-10f) || !std::isfinite(square) || !Finite(local))return false;
+        const float inv=1.f/std::sqrt(square);
+        q.x*=inv;q.y*=inv;q.z*=inv;q.w*=inv;
+        return true;
+    }
+    Vec3 Place(Vec3 v) const noexcept {return buildingmotion::Turn(attitude,v)+local;}
+};
+inline bool Matches(const Surface& model,const PartFrame& part,const buildingdata::Part& expected) noexcept {
+    if(model.invalid || !model.bounds.set || model.faces.empty())return false;
+    const Vec3 lo=model.bounds.low,hi=model.bounds.high;
+    Bounds placed;
+    for(unsigned j=0;j<8;++j) {
+        const auto p=part.Place({j&1 ? hi.x : lo.x,j&2 ? hi.y : lo.y,j&4 ? hi.z : lo.z});
+        if(!Finite(p))return false;
+        placed.Add(p);
+    }
+    const auto close=[](Vec3 d){return std::fabs(d.x)<=kTolerance && std::fabs(d.y)<=kTolerance && std::fabs(d.z)<=kTolerance;};
+    return close(placed.low-Point(expected.lo)) && close(placed.high-Point(expected.hi));
+}
+
+inline bool ExactPart(const Surface& model,const PartFrame& part,const buildingdata::Part& expected,
+                      const Placement& transform,const RigidMove* motion,Vec3 eye,Mesh& out,std::size_t limit) {
+    if(!Matches(model,part,expected))return false;
+    const auto project=[&](Vec3 p) {
+        const Vec3 world=transform.World(part.Place(p));
+        return motion ? motion->Point(world) : world;
+    };
+    auto centre=transform.World(Point(expected.centre));
+    if(motion)centre=motion->Point(centre);
+    const float distance=Distance2(eye,centre);
+    if(!(distance<=kReach*kReach))return true;
+    const auto budget=distance<100.f*100.f ? kMeshFaces : distance<220.f*220.f ? 48u : 24u;
+    const auto end=(std::min)({limit,out.size()+budget,std::size_t(rays::kMaxExtra)});
+    for(const auto& face:model.faces) {
+        if(out.size()>=end)break;
+        Triangle(out,project(face.a),project(face.b),project(face.c),{.29f,.286f,.27f});
+    }
+    return true;
+}
+struct Shapes {
+    std::map<std::wstring,Surface,std::less<>> names;
+    std::uint64_t stamp=0;
+};
+inline bool NormalizeName(const wchar_t* source,wchar_t (&key)[128]) noexcept {
+    if(!source)return false;
+    unsigned n=0;
+    for(;n<127 && source[n];++n) {
+        const auto c=source[n];
+        key[n]=(c>=L'A' && c<=L'Z') ? static_cast<wchar_t>(c+32) : c;
+    }
+    if(n==0 || source[n])return false;
+    key[n]=0;
+    if(n>4 && std::wcscmp(key+n-4,L".mdb")==0)key[n-4]=0;
+    return true;
+}
+// Immutable load-time cache. An unavailable model, a missing map or an
+// ownership mismatch leaves only the conservative DSTR representation.
+std::shared_ptr<const Shapes> BuildingMeshes(std::uint64_t stamp) noexcept;
+bool ListName(const wchar_t* source,wchar_t (&key)[128]) noexcept;
+}

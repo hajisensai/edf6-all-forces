@@ -42,7 +42,9 @@ const StoreSpec airSpec{L"AA", "AA", StoreRole::air,0,0},groundSpec{L"AG", "AG",
                 xmAa{L"XM_AA", "AA", StoreRole::gun,0,0,0,0,false,StoreShell::native,4},
                 // a gunner seat's own turret gun (StoreSpec::seat 1), an auto turret with nobody in that seat
                 xmSeatGun{L"XM_TG", "TG", StoreRole::gun,0,0,0,0,false,StoreShell::native,0,true,1};
+int catalogueReads=0;
 const StoreSpec* StoreOf(const unsigned char* w) noexcept {
+    ++catalogueReads;
     if(w[0x101]==23)return &xmSeatGun;
     if(w[0x101]==14)return &carCoax;
     if(w[0x101]>=20 && w[0x101]<=22)return w[0x101]==20 ? &xmMg : w[0x101]==21 ? &xmAam : &xmAa;
@@ -130,6 +132,40 @@ int main() {
             Put<const wchar_t*>(w,0x08,i ? L"EDF6VC_AAM_S_2.SGO" : L"V_403TANK_CANNON01.SGO");
         }
         Put<void*>(seat,kSeatWeapons,seatHolders[j]);Put<std::uint64_t>(seat,kSeatWeaponCount,3);
+    }
+    {
+        auto* v=vehicles[0];
+        unsigned char* ws[kMostPayload]{};
+        PayloadReadout r{};
+        const auto c=ClassOf(v);
+        r.count=ReadSeat(v,0,c,ws,r,false);
+        check(r.count==3 && r.entry[0].rounds==10 && r.entry[0].fire==PayloadFire::primary &&
+              r.entry[1].fire==PayloadFire::store && !r.entry[0].name[0] && !r.entry[1].name[0],
+              "NPC selection reads live rounds and controls without formatting a HUD");
+        r.count=ReadSeat(v,0,c,ws,r);
+        check(r.count==3 && !std::wcscmp(r.entry[0].name,L"cannon") && r.entry[0].capacity==10 &&
+              !std::wcscmp(r.entry[1].name,L"missile") && r.entry[0].ready==1.0f,
+              "the player's next read on the same seat still includes all display fields");
+        unsigned char target[0x500]{};
+        catalogueReads=0;
+        check(!NpcOwnWeaponsFire(v,0,target) && catalogueReads==3,
+              "crew checks each live control once when no weapon has a separate trigger");
+        catalogueReads=0;
+        check(!NpcSecondarySelect(v,0,75,false) && catalogueReads<=3,
+              "secondary search does not rebuild the primary controls");
+        // All queries are in the same step. Neither a new weapon nor a retired
+        // loadout may reuse the preceding read's list, even at the same address.
+        weapons[0][1][0x100]=3;
+        Put<const wchar_t*>(weapons[0][2],0x08,L"EDF6VC_COAX_MG.SGO");
+        catalogueReads=0;
+        check(!NpcOwnWeaponsFire(v,0,target) && catalogueReads==1,
+              "a fuel tank and a retired attachment never reach crew controls");
+        weapons[0][1][0x100]=2;
+        Put<const wchar_t*>(weapons[0][2],0x08,L"EDF6VC_AAM_S_2.SGO");
+        Put<int>(ctrl[0],8,0);catalogueReads=0;
+        check(!NpcOwnWeaponsFire(v,0,target) && !catalogueReads,"expired rider or holders cannot fire stale weapons");
+        Put<int>(ctrl[0],8,1);
+        ResetPayload();
     }
     check(NpcPayloadSelect(vehicles[0],0,75,false)==weapons[0][0],"driver uses loaded main cannon at close ground range");
     check(NpcPayloadSelect(vehicles[0],0,800,false)==weapons[0][2],"driver uses ground missile beyond cannon lifetime range");

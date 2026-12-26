@@ -32,6 +32,8 @@
 #include "streamworld_props.h"
 #include "gpufx/gpufx.h"
 #include "gpufx/gpufx_layers.h"
+#include "gpufx/gpufx_world_geometry.h"
+#include "gpufx/gpufx_world_mesh.h"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -453,7 +455,7 @@ struct Event {
     }
     // null when every installed part has exactly one live record of this placement; else what differs. The parts past
     // `built` are not laid out: no record, never present.
-    const char* Match(const buildingdata::Model& candidate) {
+    const char* Match(const buildingdata::Model& candidate,bool forRays=false) {
         Byte* entry=At<Byte*>(object,0x1b8);
         if(!Readable(entry,0x1c) || At<int>(entry,8)!=static_cast<int>(built))return "descriptor count differs";
         Byte* descriptors=entry+At<int>(entry,4);
@@ -483,8 +485,9 @@ struct Event {
             const bool body=reinterpret_cast<bool(__fastcall*)(Byte*)>(image+0x17e7a0)(rec);
             if(candidate.VisualOnly(k) && body)return "a visual part has a body (other physics installed)";
             const bool drawn=(At<unsigned short>(draw,0x24)&1u)!=0;
-            present[k]=buildingmotion::PartPresent(candidate.VisualOnly(k),drawn,body);
-            if(!drawn && body && Cfg().debug) {
+            present[k]=forRays ? gpufx::worldgeo::LivePart(candidate.VisualOnly(k),drawn,body) :
+                                 buildingmotion::PartPresent(candidate.VisualOnly(k),drawn,body);
+            if(!forRays && !drawn && body && Cfg().debug) {
                 static unsigned reports=0;
                 if(reports++<16)Log("BUILDING live collision with hidden draw record=%u part=%u",Record(),k);
             }
@@ -959,6 +962,57 @@ bool Record(Byte* object,unsigned& value) {
     if(!Readable(preload,0x40))return false;
     value=At<unsigned>(preload,0x3c);return true;
 }
+// MapMgr's weak slots in bounded slices. Looking up an unrecognised
+// building through LockBuilding's synchronous gameplay fallback would
+// scan the whole city in one frame. A slot carries no native reference
+// and must be locked and checked afresh before use.
+struct RayIndex {
+    const Byte* table=nullptr;
+    std::size_t count=0,cursor=0;
+    ULONGLONG scanned=0;
+    bool reported=false;
+    std::unordered_map<unsigned,std::size_t> slots;
+    void Clear() noexcept {table=nullptr;count=cursor=0;scanned=0;reported=false;slots.clear();}
+    bool Current() {
+        const auto* manager=At<const Byte*>(image,0x20b2990);
+        if(!Readable(manager,0x158)){Clear();return false;}
+        const auto* data=At<const Byte*>(manager,0x140);
+        const auto size=At<std::size_t>(manager,0x150);
+        if(!data || !size || size>0x100000){Clear();return false;}
+        if(data!=table || size<count)Clear();
+        table=data;count=size;
+        return true;
+    }
+    void Tick() {
+        if(!ready.load() || !currentMap || !Cfg().gpuFxRayTracing || !Cfg().gpuFx || !Cfg().enabled)return;
+        const auto map=currentMap();
+        if(!map || map->buildings.placements.empty() || !Current())return;
+        if(cursor==count) {
+            if(GetTickCount64()-scanned<1000)return;
+            cursor=0;
+        }
+        const auto end=(std::min)(count,cursor+48);
+        if(!Readable(table+cursor*16,(end-cursor)*16)){Clear();return;}
+        for(;cursor<end;++cursor) {
+            Strong held;
+            reinterpret_cast<Strong*(__fastcall*)(Strong*,const Byte*)>(image+0x113a70)(&held,table+cursor*16);
+            unsigned id=0;
+            if(Record(held.object,id) && map->buildings.Find(id))
+                gpufx::worldgeo::ObserveSlot(slots,id,cursor,!At<Byte>(held.object,0x188));
+        }
+        if(cursor==count)scanned=GetTickCount64();
+    }
+    bool Lock(unsigned record,Strong& out) {
+        auto it=slots.find(record);
+        if(it==slots.end())return false;
+        if(it->second>=count || !Readable(table+it->second*16,16)){slots.erase(it);return false;}
+        reinterpret_cast<Strong*(__fastcall*)(Strong*,const Byte*)>(image+0x113a70)(&out,table+it->second*16);
+        unsigned id=0;
+        if(Record(out.object,id) && id==record && !At<Byte>(out.object,0x188))return true;
+        slots.erase(it);return false;
+    }
+};
+RayIndex rayIndex;
 bool LockBuilding(unsigned record,Strong& out) {
     // A streamed prop is not in MapMgr+0x140: its object is streamworld_props' (already the MapObject_Base).
     if(StreamPropObject(record,out.object,out.control)) {
@@ -1040,6 +1094,101 @@ void LoosenDue(unsigned record,std::vector<Pending>& due,std::vector<Pending>& l
     }
     FinishEvent(e);
 }
+}
+
+namespace {
+// MAPO part record, the same relative offsets and transform order as
+// pylib/building_geometry.py descriptors / placed. The DSTR bounds must
+// independently agree before any triangle is used.
+bool RayDescriptor(const Byte* rec,gpufx::worldgeo::PartFrame& part,wchar_t (&name)[128]) {
+    const auto* descriptor=At<const Byte*>(rec,0x110);
+    if(!Readable(descriptor,0x24))return false;
+    const auto pos=At<int>(descriptor,12),rotation=At<int>(descriptor,8),filename=At<int>(descriptor,0x20);
+    constexpr int range=64*1024*1024;
+    if(!filename || pos<=-range || pos>=range || rotation<=-range || rotation>=range ||
+       filename<=-range || filename>=range || (filename&1))return false;
+    if(pos) {
+        if(!Readable(descriptor+pos,sizeof(part.local)))return false;
+        std::memcpy(&part.local,descriptor+pos,sizeof(part.local));
+    }
+    if(rotation) {
+        if(!Readable(descriptor+rotation,sizeof(part.attitude)))return false;
+        std::memcpy(&part.attitude,descriptor+rotation,sizeof(part.attitude));
+    }
+    return part.Normalize() && gpufx::worldgeo::ListName(reinterpret_cast<const wchar_t*>(descriptor+filename),name);
+}
+void RayBuildings(Vec3 eye,gpufx::worldgeo::Mesh& out) {
+    namespace geo=gpufx::worldgeo;
+    const auto map=currentMap();
+    geo::Candidates candidates;
+    if(map && !map->buildings.placements.empty() && rayIndex.Current()) {
+        for(const auto& p:map->buildings.placements) {
+            const float d2=geo::Distance2(eye,V(p.pos));
+            if(d2<=geo::kReach*geo::kReach && rayIndex.slots.count(p.record))candidates.Offer(p.record,d2);
+        }
+    }
+    geo::OfferStreamed(eye,candidates);
+    candidates.Order();
+    if(!candidates.count)return;
+    const auto surfaces=map ? geo::BuildingMeshes(map->hash) : nullptr;
+    const auto limit=(std::min)(out.size()+geo::kParts*geo::kBoxTriangles,std::size_t(gpufx::rays::kMaxExtra));
+    std::size_t budget=geo::kParts;
+    const auto before=out.size();
+    unsigned exact=0;
+    for(unsigned i=0;i<candidates.count && budget && out.size()+geo::kBoxTriangles<=limit;++i) {
+        const auto id=candidates.rows[i].record;
+        Strong held;
+        if(map && map->buildings.Find(id)) {
+            if(!rayIndex.Lock(id,held))continue;
+        } else {
+            unsigned actual=0;
+            if(!StreamPropObject(id,held.object,held.control) || !Record(held.object,actual) || actual!=id)continue;
+        }
+        Byte* object=held.object;
+        if(!Readable(object,0x1f8) || At<Byte>(object,0x188))continue;
+        Vec3 pos{};float yaw=0;
+        if(!Placement(object,pos,yaw) || geo::Distance2(eye,pos)>geo::kReach*geo::kReach)continue;
+        const auto found=ModelOf(map,id);
+        if(!found.model || !found.built || found.built>budget || Rejected(map,found.model))continue;
+        Event e{};e.object=object;e.preload=At<Byte*>(object,0x190);e.built=found.built;
+        if(!Readable(e.preload,0x328) || At<std::size_t>(e.preload,0x320)>budget+1)continue;
+        budget-=found.built;
+        // Read-only match. A renderer miss must never call Reject, loosen
+        // a part, change a collision binding, or affect a guest replay.
+        if(e.Match(*found.model,true))continue;
+        auto standing=e.present;
+        ExcludeMovingBuildingParts(object,standing);
+        const geo::Placement transform{pos,buildingmotion::Orientation({0,yaw,0})};
+        const auto original=[&](unsigned k,const buildingmotion::RigidMove* move) {
+            if(!surfaces || surfaces->names.empty())return false;
+            geo::PartFrame frame{};wchar_t name[128]{};
+            if(!RayDescriptor(e.native[k],frame,name))return false;
+            const auto it=surfaces->names.find(name);
+            if(it==surfaces->names.end() ||
+               !geo::ExactPart(it->second,frame,found.model->parts[k],transform,move,eye,out,limit))return false;
+            ++exact;return true;
+        };
+        geo::AppendBuilding(eye,transform,*found.model,e.built,e.present,standing,
+            [object](unsigned k,buildingmotion::RigidMove& move){return BuildingPartPose(object,k,move);},out,limit,original);
+    }
+    if(Cfg().debug && !rayIndex.reported && out.size()>before) {
+        Log("GPUFX DXR buildings: %u candidates, %zu parts checked, %u MDB matches, %zu triangles",
+            candidates.count,geo::kParts-budget,exact,out.size()-before);
+        rayIndex.reported=true;
+    }
+}
+}
+
+void gpufx::worldgeo::Append(const float* eye,Mesh& out) noexcept {
+    if(!eye || !Finite(Point(eye)) || out.size()>=rays::kMaxExtra || !image)return;
+    const auto before=out.size();
+    try {
+        if(ready.load() && currentMap && BuildingModeInEffect())RayBuildings(Point(eye),out);
+        AppendTerrain(Point(eye),out,(std::min)(out.size()+kGround,std::size_t(rays::kMaxExtra)));
+    } catch(...) {
+        // Preserve the caller's already completed close-range survey.
+        out.resize(before);
+    }
 }
 
 bool BuildingModeInEffect() noexcept {
@@ -1253,6 +1402,7 @@ void ReplayBuildingCollapseFx(const buildingnet::Fx& f) noexcept {
 
 void BuildingCollapseTick() noexcept {
     TraceDebris();
+    try {rayIndex.Tick();} catch(...) {rayIndex.Clear();}
     if(pending.empty())return;
     if(InSession() && !buildingnet::Authoritative()) {   // the room's host decides from now on
         pending.clear();
@@ -1285,6 +1435,7 @@ void BuildingCollapseTick() noexcept {
     for(auto& p:later)pending.push_back(std::move(p));
 }
 void ResetBuildingCollapse() noexcept {
+    rayIndex.Clear();
     {
         std::lock_guard<std::mutex> lock(debrisLock);
         debris.Clear();

@@ -116,7 +116,12 @@ bool JetHeldStep(unsigned char* v,float* lin,float* ang) noexcept;        // jet
 // a carrier's drone launches left (-1: not a carrier), whether it is withdrawing; false when it does not fly it.
 struct JetHudInfo { const char* role; float fuelSec; int drones; bool leaving; };
 bool JetHud(const void* vehicle,JetHudInfo* out) noexcept;
-namespace jet { bool SpawnReady() noexcept; bool PassThrough() noexcept;   // jet_hooks.cpp: the addBody hook is in
+namespace jet {
+// The scene factory and preloader can serve a player jet, parachute or
+// rope even if NPC aircraft on the legacy helicopter profile are off.
+bool CheckPlayerSpawn() noexcept;
+bool PlayerSpawnReady() noexcept;
+bool SpawnReady() noexcept; bool PassThrough() noexcept;   // jet_hooks.cpp: the addBody hook is in
  bool ModFileThere(const wchar_t* file) noexcept; bool LockingOn(const void* target) noexcept;
 // jet.cpp: the jets locking on to `target` lose their lock with `chance` each (a flare drop); how many did
 int BreakLocks(const void* target,float chance) noexcept;

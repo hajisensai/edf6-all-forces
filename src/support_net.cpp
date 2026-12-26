@@ -301,6 +301,7 @@ void RegisterPluginChannels() noexcept {
     c.update=&UpdateCarrierDroneNetwork;c.reset=&ResetCarrierDroneNetwork;c.joined=&CarrierDroneNetworkJoined;
     put(c,plugin_net::laneSupport);
     put(plugin_net::AutoSnapshot<gpufx::WeatherSync>::Describe(),plugin_net::laneOther);
+    put(plugin_net::AutoSnapshot<gpufx::SkyClockSync>::Describe(),plugin_net::laneOther);
     put(GravityNetChannel(),plugin_net::laneInput);
     put(FloatGunNetChannel(),plugin_net::laneOther);
     put(UltimateNetChannel(),plugin_net::laneOther);

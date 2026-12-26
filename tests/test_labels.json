@@ -82,6 +82,14 @@
    ],
    "scripts": []
   },
+  "aircraft_class_native": {
+   "labels": [
+    "test-data"
+   ],
+   "scripts": [
+    "tests/aircraft_class_native_audit.py"
+   ]
+  },
   "aircraft_collision": {
    "labels": [
     "autoturret-tools",
@@ -173,6 +181,7 @@
     "plugin-air",
     "plugin-core",
     "plugin-native",
+    "plugin-ports",
     "plugin-support"
    ],
    "scripts": []
@@ -460,6 +469,7 @@
   },
   "atmosphere": {
    "labels": [
+    "plugin-core",
     "plugin-hud",
     "plugin-native"
    ],
@@ -776,6 +786,7 @@
    "labels": [
     "plugin-air",
     "plugin-core",
+    "plugin-enemy",
     "plugin-native",
     "plugin-support"
    ],
@@ -5176,6 +5187,16 @@
    ],
    "scripts": []
   },
+  "gpufx_foliage": {
+   "labels": [
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "test-data"
+   ],
+   "scripts": []
+  },
   "gpufx_glow": {
    "labels": [
     "plugin-core",
@@ -5190,12 +5211,14 @@
     "plugin-core",
     "plugin-hud",
     "plugin-native",
+    "plugin-net",
     "test-data"
    ],
    "scripts": []
   },
   "gpufx_gpusim": {
    "labels": [
+    "plugin-core",
     "plugin-hud",
     "plugin-native",
     "test-data"
@@ -5203,6 +5226,14 @@
    "scripts": []
   },
   "gpufx_lights": {
+   "labels": [
+    "plugin-hud",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "gpufx_rays": {
    "labels": [
     "plugin-hud",
     "plugin-native",
@@ -5228,14 +5259,38 @@
   },
   "gpufx_sim": {
    "labels": [
+    "plugin-core",
     "plugin-hud",
     "plugin-native",
     "test-data"
    ],
    "scripts": []
   },
+  "gpufx_water_contact": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
   "gpufx_world": {
    "labels": [
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "gpufx_world_geometry": {
+   "labels": [
+    "plugin-core",
     "plugin-hud",
     "plugin-native",
     "test-data"
@@ -6188,6 +6243,16 @@
    ],
    "scripts": []
   },
+  "jet_lever_dispatch_test": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
   "jet_lever_net": {
    "labels": [
     "plugin-air",
@@ -6273,6 +6338,7 @@
     "plugin-air",
     "plugin-core",
     "plugin-enemy",
+    "plugin-hud",
     "plugin-native",
     "plugin-net",
     "plugin-sound",
@@ -8862,6 +8928,13 @@
     "plugin-core",
     "plugin-native",
     "plugin-support"
+   ],
+   "scripts": []
+  },
+  "present_timing": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
    ],
    "scripts": []
   },
@@ -11747,6 +11820,7 @@
   },
   "thermal_gpu": {
    "labels": [
+    "plugin-core",
     "plugin-hud",
     "plugin-native"
    ],
@@ -12698,6 +12772,15 @@
     "plugin-native",
     "plugin-net",
     "plugin-support"
+   ],
+   "scripts": []
+  },
+  "wind_sound": {
+   "labels": [
+    "misc",
+    "plugin-core",
+    "plugin-native",
+    "test-data"
    ],
    "scripts": []
   },

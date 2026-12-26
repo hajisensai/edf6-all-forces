@@ -1,6 +1,8 @@
 // Production AimFly and PlayerAttitudeHook against a stand-in vehicle and recording stock attitude function.
 // The NPC/rescue dependencies below are unavailable stubs: reaching any of them aborts this player-input fixture.
+#define EDF6_TEST_AIRCRAFT_CLASS
 #include "../src/heli.cpp"
+#include "aircraft_dispatch_fixture.h"
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
@@ -317,6 +319,17 @@ int main() {
     constexpr std::size_t imageSize=0x1800000;
     image=static_cast<unsigned char*>(VirtualAlloc(nullptr,imageSize,MEM_COMMIT|MEM_RESERVE,PAGE_EXECUTE_READWRITE));
     Check(image!=nullptr,"stand-in image allocated");
+    Put<const void*>(inputVehicle,0,aircraft::fixtureTable);
+    Check(!IsHelicopter(inputVehicle),"dedicated wing never enters rotor classification");
+    Put<const void*>(inputVehicle,0,image+kVt506);
+    for(float mark:{7201.f,7202.f}) {
+        Put<float>(inputVehicle,0x162C,mark);
+        Check(!IsHelicopter(inputVehicle) && !TypeOf(inputVehicle),"legacy player wing also bypasses rotor tuning");
+    }
+    for(float mark:{7001.f,0.f}) {
+        Put<float>(inputVehicle,0x162C,mark);
+        Check(IsHelicopter(inputVehicle),"stock 506 and existing NPC bridge retain their pilot entry");
+    }
     CheckMedicPermission();
     Check(!InstallPlayerAttitude() && !playerAttitudeNext,"unknown attitude entry leaves the hook off");
     std::memcpy(image+kPlayerAttitude,kPlayerAttitudeSig,sizeof(kPlayerAttitudeSig));
@@ -622,6 +635,20 @@ int main() {
     inputHuman[0x128]=1;Check(!PlayerHeliCamera(inputSeat,stockEye,stockLook,cameraEye,cameraLook),"remote player's camera is untouched");inputHuman[0x128]=0;
     inputConfig.heliMouseAim=false;Check(!PlayerHeliCamera(inputSeat,stockEye,stockLook,cameraEye,cameraLook),"disabled flight releases camera");inputConfig.heliMouseAim=true;
     inputTime+=251;Check(!PlayerHeliCamera(inputSeat,stockEye,stockLook,cameraEye,cameraLook),"stale flight never owns camera");inputTime-=251;
+    {
+        const auto* oldTable=At<const void*>(inputVehicle,0);
+        const float oldMark=At<float>(inputVehicle,0x162C);
+        for(int installed=0;installed<2;++installed) {
+            Put<const void*>(inputVehicle,0,installed ? static_cast<const void*>(aircraft::fixtureTable) : image+kVt506);
+            Put<float>(inputVehicle,0x162C,7201.f);
+            PublishPilotView({pilot.ref,inputSeat,inputTime,{down[0],down[1],down[2]}});
+            std::memcpy(fpFrame,cockpit,64);
+            Check(!PlayerHeliFirstPersonFrame(inputVehicle,0,fpFrame) && std::memcmp(fpFrame,cockpit,64)==0 &&
+                  !PlayerHeliCamera(inputSeat,stockEye,stockLook,cameraEye,cameraLook),
+                  "a stale rotor pilot cannot steer either camera on a dedicated or legacy wing");
+        }
+        Put<const void*>(inputVehicle,0,oldTable);Put<float>(inputVehicle,0x162C,oldMark);
+    }
     {
         const aim::Rotor rotor{0.56f,0.95f,0.1f,0.05f,0.05f};
         const float hover=0.42f;

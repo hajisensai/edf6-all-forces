@@ -66,12 +66,17 @@ void Publish(ULONGLONG now) noexcept {
             static_cast<double>(p.scope[6])*tickMs);
         if(Cfg().perfProbe || Cfg().perfCombat) {
             auto& events=perfprobe::work::combat;
+            const auto hits=events.TakeHits();
+            char sources[perfprobe::work::HitCounts::bytes];
+            const unsigned anonymous=hits.Format(sources);
+            static unsigned serial=0;
             Log("PERFCOMBAT frames=%u steps=%u ms=%.4f worst=%.4f enemies=%d team=%d friends=%d "
-                "rounds_player=%u rounds_squad=%u rounds_support=%u rounds_enemy=%u enemy_hits=%u late=%u cpu=%.3f other=%.3f",
+                "rounds_player=%u rounds_squad=%u rounds_support=%u rounds_enemy=%u enemy_hits=%u late=%u cpu=%.3f other=%.3f "
+                "period=%u unlisted=%u sources=%s",
                 p.frames,p.steps,static_cast<double>(p.frameSum)*tickMs,r.worstMs,r.enemies,r.team,r.friends,
                 events.player.exchange(0,std::memory_order_relaxed),events.squad.exchange(0,std::memory_order_relaxed),
                 events.support.exchange(0,std::memory_order_relaxed),events.enemy.exchange(0,std::memory_order_relaxed),
-                events.enemyHits.exchange(0,std::memory_order_relaxed),late170,r.cpuCores,OtherCores(now,r.cpuCores));
+                hits.total,late170,r.cpuCores,OtherCores(now,r.cpuCores),++serial,anonymous,sources);
         }
     }
     AcquireSRWLockExclusive(&lock);

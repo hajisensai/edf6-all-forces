@@ -9,6 +9,7 @@
 // of spray instead), and from ~900 K a glow of the hot spot and sparks.
 #pragma once
 #include "gpufx_sim.h"
+#include "gpufx_water.h"
 #include <algorithm>
 #include <cmath>
 
@@ -50,16 +51,18 @@ inline float Smooth(float a,float b,float x) noexcept {
 }
 // What an impact emits a second (each continuous in its inputs).
 struct Rates { float dust,steam,spray,glow,sparks; };
-inline Rates RatesOf(const JetWashEvent& e) noexcept {
+inline Rates RatesOf(const JetWashEvent& e,float wetness=0.f) noexcept {
     const float s=std::clamp(e.strength,0.0f,4.0f);
     const float area=std::clamp(e.radius/3.0f,0.2f,6.0f);
     Rates r{};
     const Surface& m=SurfaceOf(e.surface);
-    r.dust=e.surface==kSurfWater ? 0.0f : 40.0f*s*m.lift*std::sqrt(area);
+    const auto moisture=water::Response(wetness,e.surface==kSurfWater,e.tempK>373.f);
+    r.dust=40.f*s*m.lift*std::sqrt(area)*moisture.dust;
+    r.spray=50.f*s*std::sqrt(area)*moisture.water;
     if(e.surface==kSurfWater) {
         r.steam=60.0f*s*std::sqrt(area)*std::clamp((e.tempK-373.0f)/600.0f,0.0f,1.0f)+8.0f*s*std::sqrt(area);
-        r.spray=50.0f*s*std::sqrt(area);
-    }
+    } else if(e.tempK>373.f)
+        r.steam=36.f*s*std::sqrt(area)*moisture.mist*water::Unit((e.tempK-373.f)/350.f);
     const float hot=Smooth(900.0f,1700.0f,e.tempK);
     if(e.surface!=kSurfWater) {
         r.glow=8.0f*hot*std::sqrt(area);
@@ -129,9 +132,9 @@ JetWashDescs RegisterJetWash(P& pool) noexcept {
 // thins it (the distance, the pool's fill).
 struct JetWashDebt { float dust=0.0f,steam=0.0f,spray=0.0f,glow=0.0f,sparks=0.0f; };
 template<class P>
-int SpawnJetWash(P& pool,const JetWashDescs& l,Rng& rng,const JetWashEvent& e,float dt,float lod,JetWashDebt& debt) noexcept {
+int SpawnJetWash(P& pool,const JetWashDescs& l,Rng& rng,const JetWashEvent& e,float dt,float lod,JetWashDebt& debt,float wetness=0.f) noexcept {
     if(!l.Ready() || !(dt>0.0f))return 0;
-    const jetwash::Rates r=jetwash::RatesOf(e);
+    const jetwash::Rates r=jetwash::RatesOf(e,wetness);
     float n[3]{e.normal[0],e.normal[1],e.normal[2]};
     float nl=std::sqrt(n[0]*n[0]+n[1]*n[1]+n[2]*n[2]);
     if(!(nl>1e-4f)){n[0]=0.0f;n[1]=1.0f;n[2]=0.0f;nl=1.0f;}

@@ -209,7 +209,7 @@ def collect(game, out, seconds, crew, *, quick=False, scale=1, stacks=0, headroo
         settings += ('FrameRateFlip=1',)
     if prefer_cores:
         settings += ('PerfPreferCores=1',)
-    data = dict(scenario='combat', checks=3, roster=roster, groups={g[0]: g[1]*scale for g in ROSTERS[roster]}, requested_s=seconds,
+    data = dict(scenario='combat', checks=4, roster=roster, groups={g[0]: g[1]*scale for g in ROSTERS[roster]}, requested_s=seconds,
                 ini=settings, quick=quick, headroom=headroom, lean=lean, sha256=targets['Plugins/EDF6VehicleCrew.dll'], files=targets,
                 started=started, drive_rc=-1, soldier=soldier, engine_sha256=digest(Path(game) / 'EDF.dll'),
                 normal_priority=normal_priority, flip=flip, prefer_cores=prefer_cores)
@@ -287,12 +287,29 @@ LIMIT_FIELDS = ('ms', 'before', 'fence', 'tail', 'app', 'draw', 'step_ms', 'ai',
 DETAIL_FIELDS = ('bullet_batch', 'nan_watch', 'modules', 'animation_pool', 'scene_pool', 'perf_report')
 
 
+def _hit_sources(body, values):
+    """Decode one complete combat row. A lost or truncated list cannot be used for attribution."""
+    field = re.search(r' sources=(\S+)$', body)
+    if not field or 'unlisted' not in values or not values['unlisted'].isdigit():
+        return None
+    sources = {}
+    if field[1] != '-':
+        for entry in field[1].split(','):
+            pair = re.fullmatch(r'([a-z0-9_]{1,39}):([1-9][0-9]{0,9})', entry)
+            if not pair or pair[1] in sources:
+                return None
+            sources[pair[1]] = int(pair[2])
+    return sources if sum(sources.values()) + int(values['unlisted']) == int(values['enemy_hits']) else None
+
+
 def activity(lines, start_tod, duration):
     """Only whole combat intervals. A cumulative particle count alone is not evidence of new particles."""
     import perf_report
     periods, views, layers, slow, uploads = [], [], [], [], []
     updates, limits = {}, {}
-    pending_hits, hits = [], {}
+    pending_hits, hits = {}, {}
+    invalid_hits = batched = 0
+    last_period = None
     native_fx = dict(frames=0, total=0, peak=0, ran=0, skipped=0, capped=0)
     previous_budget = None
     full_period = False
@@ -308,23 +325,40 @@ def activity(lines, start_tod, duration):
         if end < 0 or end > duration:
             continue
         body = row[4]
-        if body.startswith('PERFHIT enemy='):
-            kind = body.partition('=')[2].strip().replace('\\', '/').split('/')[-1].lower().removesuffix('.sgo')
+        # Before checks=4 the plugin wrote individual hit rows, and a
+        # short-lived build wrote n events per row. Never mix formats.
+        if m := re.fullmatch(r'PERFHIT enemy=(\S+)(?: n=([1-9][0-9]{0,9}))?', body):
+            kind = m[1].replace('\\', '/').split('/')[-1].lower().removesuffix('.sgo')
             if re.fullmatch('[a-z0-9_]+', kind):
-                pending_hits.append(kind)
+                pending_hits[kind] = pending_hits.get(kind, 0) + int(m[2] or 1)
         elif body.startswith('PERFCOMBAT '):
             values = dict(re.findall(r'(\w+)=(-?[\d.]+)', body))
+            period = int(values['period']) if values.get('period', '').isdigit() else None
             if last is not None and 0 < end - last < 1.5 and all(k in values for k in (*FIELDS, 'enemies', 'frames', 'steps', 'ms', 'worst')):
                 p = {k: int(values[k]) for k in (*FIELDS, 'enemies', 'frames', 'steps')}
                 p.update(end_s=round(end, 3), ms=float(values['ms']), worst=float(values['worst']))
                 if all(k in values for k in ('late','cpu','other')) and float(values['other']) >= 0:
                     p.update(late=int(values['late']), game_cores=float(values['cpu']), other_cores=float(values['other']))
                 if p['frames'] > 0 and p['ms'] > 0 and p['steps'] > 0 and p['enemies'] >= 0:
+                    if period is not None:
+                        sources = _hit_sources(body, values)
+                        if last_period is None or period != last_period + 1:
+                            # A lost boundary makes this interval incomplete.
+                            invalid_hits += 1
+                            pending_hits.clear()
+                            last, last_period = end, period
+                            continue
+                        batched += 1
+                    else:
+                        sources = pending_hits
                     periods.append(p)
-                    for kind in pending_hits:
-                        hits[kind] = hits.get(kind, 0) + 1
+                    if sources is None or sum(sources.values()) > p['enemy_hits']:
+                        invalid_hits += 1
+                    else:
+                        for kind, count in sources.items():
+                            hits[kind] = hits.get(kind, 0) + count
             pending_hits.clear()
-            last = end
+            last, last_period = end, period
         elif m := VIEW.match(body):
             views.append(dict(end_s=round(end, 3), size=f'{m[1]}x{m[2]}', drawn=int(m[3]), cpu_ms=float(m[4]), gpu_ms=float(m[5])))
         elif m := LAYERS.match(body):
@@ -374,7 +408,8 @@ def activity(lines, start_tod, duration):
                 item[name] = round(item[name] / item[samples], 4) if item[samples] else None
     changes = [sum(max(0, b[k] - a[k]) for a, b in zip(layers, layers[1:])) for k in range(4)]
     return dict(periods=periods, views=views, slow=slow, uploads=uploads, limits=limits, native_fx=native_fx,
-                enemy_hits_by_kind=hits,
+                enemy_hits_by_kind=hits, hit_batches=batched, invalid_hit_batches=invalid_hits,
+                unlisted_hits=sum(p['enemy_hits'] for p in periods)-sum(hits.values()),
                 updates=sorted(updates.values(), key=lambda u: -u['sampled_ms']),
                 layers=dict(zip(('shots', 'blasts', 'particles', 'overflow'), changes)),
                 events={key: sum(p[key] for p in periods) for key in FIELDS},
@@ -431,6 +466,20 @@ def load_profile(periods, cores):
     return bins
 
 
+def _core_hints(text):
+    """Prefer logs on the input and Present threads, once each at startup."""
+    hints = {}
+    for row in re.findall(r'^(?:\[\d\d:\d\d:\d\d\.\d{3}\] )?PERF CORE ([^\r\n]*)', text, re.M):
+        match = re.fullmatch(r'(game|render)=([0-9]{1,2}) previous=[0-9]{1,3}', row)
+        if not match:
+            return {}  # includes "no hint for ..." and truncated records
+        role, logical = match.groups()
+        if role in hints or int(logical) >= 64:
+            return {}  # ambiguous capture or outside the single group supported by ChooseCores
+        hints[role] = int(logical)
+    return hints
+
+
 def render_setup(text):
     """Measure the presentation surface separately from the single-sample effects target."""
     mode = re.findall(r'FRAMERATE display (\d+) Hz, cap (-?\d+)', text)
@@ -438,7 +487,7 @@ def render_setup(text):
     resolve = re.findall(r'FLIP resolved \d+x\d+ MSAA (\d+) to presentation buffer', text)
     scene = re.findall(r'SCENEPOOL installed: (\d+) worker threads', text)
     havok = re.findall(r'HAVOKMT (?:worker threads \d+ -> (\d+)|(\d+) worker threads process)', text)
-    hints = {role: int(cpu) for role, cpu in re.findall(r'PERF CORE (game|render)=(d+)', text)}
+    hints = _core_hints(text)
     return dict(display_hz=int(mode[-1][0]) if mode else None, cap=int(mode[-1][1]) if mode else None, hints=hints,
                 swap_samples=int(samples[-1]) if samples else None, resolve_samples=int(resolve[-1]) if resolve else None,
                 scene_workers=int(scene[-1]) if scene else None, havok_workers=int(''.join(havok[-1])) if havok else None)
@@ -477,7 +526,7 @@ def report(out):
     raw = text.splitlines()
     observed = activity(raw, run['start_tod'], seconds)
     setup = render_setup(text)
-    if run.get('prefer_cores') and len(set(setup['hints'].values())) != 2:
+    if run.get('prefer_cores') and ('PerfPreferCores=1' not in run['ini'] or len(set(setup['hints'].values())) != 2):
         missing.append('未确认游戏和渲染线程收到不同的首选处理器提示')
     for setting, field in (('SceneWorkers','scene_workers'), ('HavokWorkers','havok_workers'), ('FrameRateCap','cap')):
         want = next((int(s.split('=', 1)[1]) for s in run['ini'] if s.startswith(setting+'=')), None)
@@ -494,6 +543,8 @@ def report(out):
     for kind in run['groups']:
         if not actual.get(kind):
             missing.append(f'未检测到 {kind}')
+    if run.get('checks', 0) >= 4 and (observed['invalid_hit_batches'] or observed['hit_batches'] != len(observed['periods'])):
+        missing.append('伤害来源记录缺失或与当期总数不符')
     if observed['measured_s'] < .85*seconds:
         missing.append('战斗计数覆盖不足')
     if not evt['rounds_player']:
@@ -564,6 +615,10 @@ def report(out):
     if setup['display_hz']:
         summary += [f"显示器报告 {setup['display_hz']} Hz。帧率按引擎输入间隔计。交换链采样数 {setup['swap_samples'] or '未知'}，"
                     f"场景线程 {setup['scene_workers'] or '未知'}，物理线程 {setup['havok_workers'] or '未知'}。", '']
+    if run.get('prefer_cores'):
+        hints = setup['hints']
+        summary += [f"首选逻辑处理器提示记录为游戏线程 {hints.get('game', '未确认')}，渲染线程 {hints.get('render', '未确认')}。"
+                    "调度器仍可迁移线程。", '']
     if fx['total']:
         summary += ['原生粒子在完整窗口内更新 {ran}/{total} 次，跳过 {skipped} 次，单步峰值 {peak}，限制发射器 {capped} 次。'.format(**fx), '']
     else:
@@ -584,6 +639,8 @@ def report(out):
         hits = observed['enemy_hits_by_kind'].get(key, 0) if run.get('checks', 0) >= 3 else '未采集'
         summary.append(f'| {key} | {n} | {actual.get(key, 0)} | {hits} |')
     summary += ['', '只归类有明确攻击者且确实扣血的记录。零次表示未确认该类型造成伤害，无法由此推断它没有攻击。']
+    if run.get('checks', 0) >= 4:
+        summary += [f"有效伤害中有 {observed['unlisted_hits']} 次未能归类，来源记录异常 {observed['invalid_hit_batches']} 期。"]
     if load:
         summary += ['', '## 后台负载与帧时间', '',
                     '按约半秒的战斗记录分组，和完整 5 秒窗口的起止时间不同。只用于观察，所有窗口仍参与验收。', '',

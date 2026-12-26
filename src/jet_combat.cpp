@@ -488,7 +488,10 @@ Arms ReadArms(unsigned char* v) noexcept {
     for(std::uint64_t i=0;i<count;++i) {
         if(!Readable(holders[i],kHolderWeapon+8))continue;
         const auto w=At<unsigned char*>(holders[i],kHolderWeapon);
-        if(!Readable(w,kWeaponLocked+8))continue;
+        // Vehicle weapons are themselves System objects. A live holder
+        // names the weapon; use this step's strong-list copy only for its
+        // own fields. ReadCheckedStore still checks the external node/key.
+        if(!stepobj::Reads(w,kWeaponLocked+8))continue;
         if(a.storeCount<kNpcStores && ReadCheckedStore(w,a.stores[a.storeCount]))++a.storeCount;
         const std::int32_t ammo=At<std::int32_t>(w,kWeaponAmmo);
         if(At<std::int32_t>(w,kWeaponLockon)==kHoming) {

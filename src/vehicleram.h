@@ -125,6 +125,46 @@ constexpr int kProfileCount=static_cast<int>(sizeof(kProfiles)/sizeof(kProfiles[
 // The blast's radius for a part: its footprint's larger half (the part's size; a hull's slab: the hull's half width).
 inline float BlastRadius(const Box& b) noexcept { return b.half[0]>b.half[2] ? b.half[0] : b.half[2]; }
 
+// Broad phase for one rammer. Test the *whole* root-to-lock segment against
+// a conservative union of the moving parts before clipping it in each part's
+// axes. A near miss can matter to the log, so retain those segments too.
+struct BodyBounds {
+    static constexpr float kExtent=16.f,kLimit=262144.f;
+    float lo[3]{kLimit,kLimit,kLimit},hi[3]{-kLimit,-kLimit,-kLimit};
+    bool usable=true;
+
+    explicit BodyBounds(const float* m) noexcept {
+        // Rows of a rigid pose are orthonormal. Even allowing .1 drift
+        // per entry in M M^T, its least eigenvalue is >= .7. Thus any
+        // point in a padded box of diagonal radius <= 10 m is within
+        // 10/sqrt(.7) < 12 m of the centre. Scaled, invalid or otherwise
+        // atypical matrices fall through to the exact test.
+        for(int i=0;i<3;++i)for(int j=0;j<=i;++j)
+            if(!(std::fabs(Dot(m+4*i,m+4*j)-(i==j ? 1.f : 0.f))<=.1f))usable=false;
+    }
+    void Include(const float* centre,const Box& box,float pad) noexcept {
+        float radius2=0.f;
+        for(int j=0;j<3;++j) {
+            const float r=box.half[j]+pad;
+            radius2+=r*r;
+            if(!(std::fabs(centre[j])<=kLimit))usable=false;
+            if(centre[j]-kExtent<lo[j])lo[j]=centre[j]-kExtent;
+            if(centre[j]+kExtent>hi[j])hi[j]=centre[j]+kExtent;
+        }
+        if(!(radius2<=100.f))usable=false;
+    }
+    bool Apart(const float* root,const float* lock) const noexcept {
+        if(!usable)return false;
+        // Beyond the local-world range keep the original floating-point
+        // slab calculations, including for a segment spanning a huge gap.
+        for(int j=0;j<3;++j)
+            if(!(std::fabs(root[j])<=kLimit && std::fabs(lock[j])<=kLimit))return false;
+        for(int j=0;j<3;++j)
+            if((root[j]<lo[j] && lock[j]<lo[j]) || (root[j]>hi[j] && lock[j]>hi[j]))return true;
+        return false;
+    }
+};
+
 // An enemy's body (the segment from its root to its lock point, world) against a part's box at `centre` (world) in the
 // vehicle's axes `m` (veh+0x60's rows), grown `pad` each way (a lock point sits inside the body, the body reaches past it).
 // True when it is in the box; `at` gets the body's point nearest the part's centre (where the blast goes).

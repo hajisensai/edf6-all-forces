@@ -1,5 +1,7 @@
 // Run the production auto-crew and boarding-entrance paths against native-layout seats.
+#define EDF6_TEST_AIRCRAFT_CLASS
 #include "../src/crew.cpp"
+#include "aircraft_dispatch_fixture.h"
 #include "../src/modules.cpp"   // the passes crew.cpp's frame tick runs (module.h); /Gw drops the load's tables it never runs
 #include <cstdio>
 #include <cstdlib>
@@ -72,6 +74,16 @@ float testFloor=groundsnap::kNoFloor,warpedTo[3]{};int warpCount=0;   // ExitGro
 float testLower=groundsnap::kNoFloor;
 void Check(bool value,const char* why){++checks;if(!value){++failures;std::printf("FAIL %s\n",why);}}
 void __fastcall Ride(void*,bool){++calls;}
+int wingInputs=0,wingSeats=0;
+int wingAudioStops=0,wingSightResets=0,wingEngineStops=0;
+void __fastcall WingInput(void* v,std::uintptr_t active,void* a3,void* a4) {
+    Check(v==testVehicle && active==0x123456789ULL && a3==testHuman && a4==testCtrl,"native input receives all four arguments intact");
+    ++wingInputs;
+}
+unsigned char* __fastcall WingSeat(void* v,void* human) {
+    Check(v==testVehicle && human==testHuman,"native seat receives the player and aircraft");
+    ++wingSeats;return testSeats;
+}
 void Time(unsigned ms){clock.game=3600000+ms;clock.wall=GetTickCount64();player.at=clock.game;}
 void Occupy(unsigned seat,unsigned char* rider){Put<void*>(testSeats+seat*kSeatStride,kSeatRider,rider);Put<void*>(testSeats+seat*kSeatStride,kSeatRiderCtrl,rider ? testCtrl : nullptr);}
 void Setup(){
@@ -104,6 +116,11 @@ bool PlayerJetHolds(const void*) noexcept{return false;}
 bool SidecarHoldsPlayer(const void*) noexcept{return false;}
 bool IsPrimerVehicle(const void*) noexcept{return false;}
 bool IsHelicopter(const void*) noexcept{return false;}
+int trafficCalls=0;
+void NoteAirTraffic(const unsigned char* v,bool npcHeli) noexcept {
+    Check(v==testVehicle && !npcHeli,"a dedicated wing only reports traffic for separation");
+    ++trafficCalls;
+}
 bool HeliCrewed(const void*) noexcept{return false;}
 // The body tests as body506.cpp / jet.cpp / subcarrier.cpp answer them: BodyMark reads the mark (+0x162C) of a 506
 // vtable alone, 0 (no body) for any other; IsJet is BodyOf's jet range, IsSub its sub mark. testJet: the boarding
@@ -148,10 +165,13 @@ namespace gpufx { void Tick() noexcept {} }
 namespace loadtime { void Frame() noexcept {} }   // the load time probe's frame (loadtime.cpp, not linked here)
 void BigWorldProbe(void) noexcept{unexpectedHook();return;}
 void JetSound(unsigned char *) noexcept{unexpectedHook();return;}
-void JetSoundTick(void) noexcept{unexpectedHook();return;}
+void JetSoundTick(void) noexcept{unexpectedHook();if(!Cfg().enabled)++wingEngineStops;}
+void WindTick() noexcept{unexpectedHook();}
+void GunPunchBenchInput(unsigned char*) noexcept{unexpectedHook();}
+void GunPunchBenchTick() noexcept{unexpectedHook();}
 void JetLeverFrame(unsigned char *) noexcept{unexpectedHook();return;}
 void LockSound(unsigned char *) noexcept{unexpectedHook();return;}
-void VehicleSoundAt(unsigned char *,ULONGLONG) noexcept{unexpectedHook();return;}
+void VehicleSoundAt(unsigned char* v,ULONGLONG) noexcept{unexpectedHook();if(v==testVehicle && !Cfg().enabled)++wingAudioStops;}
 void TraceVehicleSound(unsigned char *,ULONGLONG) noexcept{unexpectedHook();return;}
 void TraceEnd() noexcept{}
 void TraceReset() noexcept{}
@@ -172,7 +192,7 @@ void SidecarFrame(unsigned char *) noexcept{unexpectedHook();return;}
 void AuraVehicleFrame(unsigned char *) noexcept{unexpectedHook();return;}
 bool SidecarBoard(unsigned char *,unsigned char *) noexcept{unexpectedHook();return {};}
 void HighCamFrame(unsigned char *) noexcept{unexpectedHook();return;}
-void SightZoomStock(unsigned char *) noexcept{unexpectedHook();return;}
+void SightZoomStock(unsigned char* v) noexcept{unexpectedHook();if(v==testVehicle && !Cfg().enabled)++wingSightResets;}
 void TurretCamFrame(unsigned char *) noexcept{unexpectedHook();return;}
 void StabFrame(unsigned char *) noexcept{unexpectedHook();return;}
 bool IsSub(void const * o) noexcept{return TestMark(o)==7101.0f;}
@@ -266,6 +286,30 @@ int main(){
     Put<const wchar_t*>(modelBones,0,L"body");
     Check(!TestBoardMatches(testVehicle,heliClass,"506_Helicopter@bomber501"),"another model sharing the helicopter class is excluded");
     Check(TestBoardMatches(testVehicle,heliClass,"506_Helicopter"),"the existing class-only boarding filter stays compatible");
+    {
+        Setup();
+        Put<const void*>(testVehicle,0,aircraft::fixtureTable);
+        Check(KnownVehicleVtable(aircraft::fixtureTable) && KnownVehicle(testVehicle),"wing accepted as a real vehicle");
+        Check(VehicleClassOf(testVehicle)!=heliClass && VehicleClassOf(testVehicle)>=0 &&
+              !std::strcmp(VehicleClassName(testVehicle),"EDF6VC_FixedWing"),"wing has its own class and label");
+        Check(TestBoardMatches(testVehicle,heliClass,"EDF6VC_FixedWing") &&
+              !TestBoardMatches(testVehicle,heliClass,"506_Helicopter"),"inherited input dispatches on the wing class");
+        Check(StockPadReads(testVehicle,0)==0,"wing has no ground-vehicle button claims");
+        frame::HeliVehicle(testVehicle);
+        Check(trafficCalls==1,"the rotor pilot is bypassed without losing air traffic");
+        Put<const void*>(testVehicle,0,image+kVt506);
+        for(float mark:{7201.f,7202.f}) {
+            Put<float>(testVehicle,0x162C,mark);
+            Check(VehicleClassOf(testVehicle)==kFixedWingClass &&
+                  TestBoardMatches(testVehicle,heliClass,"EDF6VC_FixedWing") &&
+                  TestBoardMatches(testVehicle,heliClass,"506_Helicopter"),"older fighter and strike files retain both test selectors");
+        }
+        for(float mark:{0.f,7001.f,7101.f,7203.f,7401.f,7601.f}) {
+            Put<float>(testVehicle,0x162C,mark);
+            Check(VehicleClassOf(testVehicle)==heliClass && !TestBoardMatches(testVehicle,heliClass,"EDF6VC_FixedWing"),
+                  "stock, NPC and unrelated 506s keep their original dispatch");
+        }
+    }
     Setup();Crew(testVehicle,0);Time(10000);Crew(testVehicle,0);
     Check(calls==0,"unused parked ground vehicle stays empty after crew delay");
     Occupy(1,testHuman);Time(11000);Crew(testVehicle,0);Occupy(1,nullptr);Time(20000);Crew(testVehicle,0);
@@ -351,6 +395,18 @@ int main(){
         Time(100+kExitWatchMs+500);Put<float>(testHuman,kPosition+4,-1.0f);ExitGroundTick();
         testFloor=groundsnap::kNoFloor;
         Check(warpCount==0,"past the exit watch the soldier is the game's again");
+    }
+    {   // With no line the owned sight stubs (unexpectedHook) must not be called.
+        Setup();Crew(testVehicle,0);Occupy(0,testHuman);
+        unsigned char weapon[0x2000]{},holder[0x100]{};
+        unsigned char* holders[]={holder};
+        Put<void*>(holder,kHolderWeapon,weapon);
+        Put<void*>(testSeats,kSeatWeapons,holders);Put<std::uint64_t>(testSeats,kSeatWeaponCount,1);
+        AimLines(testVehicle);
+        unsigned char line[0x200]{};
+        Put<void*>(line,0,image+kAimLineVtable);Put<int>(line,kAimLineSegments,6);
+        Put<void*>(weapon,kWeaponAimLine,line);Occupy(0,testDummy);AimLines(testVehicle);
+        Check(At<int>(line,kAimLineSegments)==0,"new line on the same holder is seen on the next pass");
     }
     {   // Turning off the plugin must give back its own line counts even in empty seats.
         Setup();Crew(testVehicle,0);
@@ -460,6 +516,43 @@ int main(){
         }
         Check(compared==12,"prompt gate: every case run");
         testBoardable=false;originalPrompt=nullptr;inputsHooked=0;unexpectedHook=&std::abort;
+    }
+    {
+        Setup();
+        Put<const void*>(testVehicle,0,aircraft::fixtureTable);
+        // Only a single native destination is needed for each fallback. Rebase
+        // its RVA to a local function, without running code in the fake image.
+        auto* const mem=image;
+        unexpectedHook=&NoopGlobalTick;inputsHooked=1;
+        unsigned char line[0x200]{},weapon[0x2000]{},holder[0x100]{};
+        unsigned char* holders[]={holder};float points[8*4]{};
+        Put<void*>(line,0,image+kAimLineVtable);Put<int>(line,kAimLineSegments,8);
+        Put<void*>(line,kAimLinePoints+8,points);Put<std::uint64_t>(line,kAimLinePoints+0x10,8);
+        Put<void*>(weapon,kWeaponAimLine,line);Put<void*>(holder,kHolderWeapon,weapon);
+        Put<void*>(testSeats,kSeatWeapons,holders);Put<std::uint64_t>(testSeats,kSeatWeaponCount,1);
+        for(int mode=0;mode!=3;++mode) {
+            nextInput[kFixedWingClass]=mode ? &WingInput : nullptr;
+            testConfig.enabled=mode!=1;
+            testConfig.bump=false;
+            image=reinterpret_cast<unsigned char*>(reinterpret_cast<std::uintptr_t>(&WingSeat)-kFindSeat);
+            Check(aircraft::FixedWingSeat(testVehicle,testHuman)==testSeats,"wing uses the native seat with or without crew");
+            image=mode ? mem : reinterpret_cast<unsigned char*>(reinterpret_cast<std::uintptr_t>(&WingInput)-kWingInput);
+            aircraft::FixedWingInput(testVehicle,0x123456789ULL,testHuman,testCtrl);
+            image=mem;
+            Check(wingInputs==mode+1 && wingSeats==mode+1,"wing input and board run exactly once without a 506 hook");
+        }
+        Check(trafficCalls==2 && !calls,"active wing input runs the flight pass once without an automatic pilot");
+        Check(At<int>(line,kAimLineSegments)==0 && HiddenOf(*FindState(testVehicle),line),"wing input hides an unused line while enabled");
+        wingAudioStops=wingSightResets=wingEngineStops=0;
+        testConfig.enabled=false;
+        aircraft::FixedWingInput(testVehicle,0x123456789ULL,testHuman,testCtrl);
+        Check(wingInputs==4 && trafficCalls==2 && !calls,"disabled wing still forwards exactly one input without flight or pilot updates");
+        Check(At<int>(line,kAimLineSegments)==8 && !HiddenOf(*FindState(testVehicle),line),"disabled wing gives back its own native line");
+        Check(wingAudioStops==1 && wingEngineStops==1 && wingSightResets==1,"disabled wing dispatches sound and zoom cleanup once");
+        testConfig.enabled=true;
+        aircraft::FixedWingInput(testVehicle,0x123456789ULL,testHuman,testCtrl);
+        Check(wingInputs==5 && trafficCalls==3 && At<int>(line,kAimLineSegments)==0,"same wing resumes the flight pass and sight after re-enabling");
+        inputsHooked=0;unexpectedHook=&std::abort;nextInput[kFixedWingClass]=nullptr;
     }
     std::printf("crew_first_use_test: %d checks, %d failed\n",checks,failures);
     VirtualFree(image,0,MEM_RELEASE);return failures ? 1 : 0;

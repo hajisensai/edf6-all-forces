@@ -83,6 +83,12 @@ bool boardRefuses=false,boardReady=true;
 bool BoardingRequest(unsigned char*) noexcept { ++boardRequests;return !boardRefuses; }
 bool BoardingReady() noexcept { return boardReady; }
 bool BoardingUnderway() noexcept { return false; }
+bool BoardingUnderwayFor(const LocalRider&) noexcept {return false;}
+bool BoardingRequestFor(unsigned char* v,const LocalRider& rider) noexcept {return rider.Current() && BoardingRequest(v);}
+void CancelBoardingFor(const LocalRider&,const ObjRef&) noexcept {}
+bool IsSoldierClass(const void*) noexcept {return true;}
+bool HumanOnFoot(const unsigned char* h) noexcept {return !At<const void*>(h,kHumanVehicleCtrl);}
+bool InstallJetProps() noexcept {return false;}
 // Unrelated stores, weapons, spawning and NPC paths must not be reached by these recovery scenarios.
 void MissingRecoveryDependency() noexcept { void(*volatile stop)()=std::abort;stop(); }
 int ReadStores(unsigned char*,Store* out,int most) noexcept {
@@ -120,7 +126,7 @@ bool RoundImpact(const float*,const float*,const float*,int,float*,float*) noexc
 bool MissileHoming(const float*,float) noexcept { if(!payloadScenario)MissingRecoveryDependency();return false; }
 int MissilesHomingAt(const float*,float,float (*)[3],int) noexcept { MissingRecoveryDependency();return 0; }
 void FlareDrop(const void*,const float*,const float*,const float*,bool) noexcept { MissingRecoveryDependency(); }
-void FlaresStep() noexcept { MissingRecoveryDependency(); }
+void FlaresStep() noexcept {}
 int FlaresOf(const void*,float (*)[3],float (*)[3],int) noexcept { if(!payloadScenario)MissingRecoveryDependency();return 0; }
 void FlareFlames(const unsigned char*,const float (*)[3],const float (*)[3],int,ULONGLONG) noexcept { if(!payloadScenario)MissingRecoveryDependency(); }
 unsigned char* PlayerHuman() noexcept { if(payloadScenario)return payloadHuman;MissingRecoveryDependency();return nullptr; }
@@ -148,6 +154,8 @@ namespace audio { void LockTone(int,float,const void*,const void*) noexcept { if
 namespace jet {
 Jet jets[kMaxJets]{};
 bool SpawnReady() noexcept { MissingRecoveryDependency();return false; }
+bool PlayerSpawnReady() noexcept {return false;}
+bool CheckPlayerSpawn() noexcept {return false;}
 bool ModFileThere(const wchar_t*) noexcept { MissingRecoveryDependency();return false; }
 bool LockingOn(const void*) noexcept { if(!payloadScenario)MissingRecoveryDependency();return false; }
 int BreakLocks(const void*,float) noexcept { MissingRecoveryDependency();return 0; }
@@ -247,11 +255,96 @@ TakeoffRun Takeoff(PJet& j,float boost) {
 }
 }
 
+namespace {
+void CheckSplitEjections() {
+    alignas(16) unsigned char v[2][0x3000]{},h[2][0x1600]{},ctrl[6][16]{},canopies[2][0x400]{};
+    alignas(16) unsigned char seats[2][2*edf::kSeatStride]{};
+    for(auto& c:ctrl){Put<int>(c,8,1);Put<int>(c,12,1);}
+    recoveryConfig.enabled=recoveryConfig.playerJet=true;
+    recoveryConfig.playerJetChuteCutKey=0;
+    recoveryConfig.playerJetCatch=false;
+    flyOk=true;
+    auto prepare=[&](int i) {
+        Put<void*>(v[i],kSelfCtrl,ctrl[i]);Put<void*>(v[i],kSeats,seats[i]);Put<std::uint64_t>(v[i],kSeatCount,2);
+        Put<float>(v[i],kAreaInset,7.0f+i);Put<float>(v[i],kMatrix+10*4,1.0f);
+        Put<void*>(h[i],kSelfCtrl,ctrl[i+2]);Put<void*>(h[i],kHumanPad,h[i]);
+        Put<int>(h[i],enemy_control::kHumanLocalPad,i);h[i][kHumanPlayer]=1;
+        Put<float>(h[i],kPosition+4,100.0f+30.0f*i);
+        Put<void*>(seats[i],kSeatRider,h[i]);Put<void*>(seats[i],kSeatRiderCtrl,ctrl[i+2]);
+        PJet& j=jets[i];j=PJet{};j.ref=ObjRef::Of(v[i]);j.vehicle=v[i];j.kind=&kKinds[0];
+        j.fresh=true;j.measured[0]=i ? -40.f : 60.f;j.clear=100.f;
+        Check(Board(j,v[i],reinterpret_cast<const float*>(v[i]+kPosition),100.f,LocalSeat(seats[i])),
+              "board holds exactly the native seat's local soldier");
+        TakeControls(j,v[i]);
+    };
+    prepare(0);prepare(1);
+    Put<void*>(SeatAt(v[0],1),kSeatRider,h[1]);Put<void*>(SeatAt(v[0],1),kSeatRiderCtrl,ctrl[3]);
+    Check(!AboardElsewhere(v[0],0,jets[0].pilot),"another local gunner cannot hide pilot exit");
+    Put<void*>(SeatAt(v[0],1),kSeatRider,h[0]);Put<void*>(SeatAt(v[0],1),kSeatRiderCtrl,ctrl[2]);
+    Check(AboardElsewhere(v[0],0,jets[0].pilot),"moving that pilot to the gun is not an ejection");
+    Put<void*>(SeatAt(v[0],1),kSeatRiderCtrl,nullptr);
+    Check(!jets[1].pilot.First() && jets[0].pilot.First(),"only the first slot receives global keyboard/XInput reads");
+    // No PlayerHuman fallback exists in this fixture. Each chute must use its pilot.
+    h[1][kHumanFlags]=static_cast<unsigned char>(kRiding);
+    Leave(jets[1],v[1],100.f,true,"second player");
+    EjectTick(bailouts[1]);
+    Check(!h[0][kJumpFlag] && !h[1][kJumpFlag],"wait until native ride actually ends");
+    h[1][kHumanFlags]=0;
+    EjectTick(bailouts[1]);
+    Check(!h[0][kJumpFlag] && h[1][kJumpFlag] && std::fabs(At<float>(h[1],kHumanVel)+12.f)<.001f,
+          "second player's exit launches only the second soldier");
+    Leave(jets[0],v[0],100.f,true,"first player");
+    EjectTick(bailouts[0]);
+    Check(bailouts[0].state==Eject::chute && bailouts[1].state==Eject::chute &&
+          std::fabs(At<float>(h[0],kHumanVel)-18.f)<.001f,"overlapping ejections retain both velocities");
+    for(int i=0;i<2;++i) {
+        Put<float>(h[i],kHumanVel+4,-30.f);
+        Put<void*>(canopies[i],kSelfCtrl,ctrl[4+i]);Put<void*>(canopies[i],0,image+farobj::kVtable);
+        bailouts[i].canopy.ref=ObjRef::Of(canopies[i]);
+        EjectTick(bailouts[i]);ChuteTick(bailouts[i]);
+        Check(At<float>(h[i],kHumanVel+4)==-kChuteSink &&
+              At<float>(canopies[i],farobj::kMatrixAt+13*4)==At<float>(h[i],kPosition+4)+kChuteUp,
+              "each canopy follows its own owner and caps that owner's fall");
+        canopies[i][objref::kObjectFlags]|=objref::kRemoved;
+    }
+    Put<void*>(h[1],kHumanPad,h[0]);Put<float>(h[1],kHumanVel+4,-40.f);
+    EjectTick(bailouts[1]);ChuteTick(bailouts[1]);
+    Check(bailouts[1].state==Eject::none && At<float>(h[1],kHumanVel+4)==-40.f &&
+          bailouts[0].state==Eject::chute,"pad rebound stops only that parachute");
+    Put<void*>(h[0],kSelfCtrl,ctrl[3]);Put<float>(h[0],kHumanVel+4,-35.f);
+    EjectTick(bailouts[0]);ChuteTick(bailouts[0]);
+    Check(bailouts[0].state==Eject::none && At<float>(h[0],kHumanVel+4)==-35.f,
+          "a recycled soldier address receives no cached velocity");
+    for(int i=0;i<2;++i) {
+        prepare(i);h[i][kJumpFlag]=0;
+        recoveryConfig.enabled=i==0;recoveryConfig.playerJet=i!=0;
+        PlayerEjectTick();
+        Check(!jets[i].vehicle && At<float>(v[i],kAreaInset)==7.0f+i && !h[i][kJumpFlag],
+              "disabling player flight or the plugin releases the clamp without ejection");
+        recoveryConfig.enabled=recoveryConfig.playerJet=true;
+    }
+    prepare(1);Leave(jets[1],v[1],100.f,true,"quick exit");prepare(1);
+    Check(bailouts[1].state==Eject::none && !h[1][kJumpFlag],"boarding again cancels an unconsumed ejection");
+    Leave(jets[1],v[1],100.f,true,"mission transition");ResetPlayerJets();
+    EjectTick(bailouts[1]);
+    Check(!h[1][kJumpFlag] && !bailouts[1].owner.soldier,"mission reset cannot launch a stale pending pilot");
+    for(auto& c:ctrl)Check(At<int>(c,12)==1,"weak count returned to the native owner's baseline");
+}
+}
 int main() {
     using namespace crew;
     image=static_cast<unsigned char*>(VirtualAlloc(nullptr,0x2100000,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE));
     Check(image!=nullptr,"stand-in image allocated");
     Put<const void*>(recoveryVehicle,kSelfCtrl,recoveryCtrl);Put<int>(recoveryCtrl,8,1);
+    Put<int>(recoveryCtrl,12,1);
+    alignas(16) unsigned char humanCtrl[16]{};
+    Put<int>(humanCtrl,8,1);Put<int>(humanCtrl,12,1);
+    Put<void*>(recoveryHuman,kSelfCtrl,humanCtrl);Put<void*>(recoveryHuman,kHumanPad,recoveryHuman);
+    recoveryHuman[kHumanPlayer]=1;
+    auto& bail=bailouts[0];
+    auto& catchFlight=bail.flight;
+    auto& gunner=gunners[0];
+    recoveryConfig.enabled=recoveryConfig.playerJet=recoveryConfig.playerJetCatch=true;
     float* mat=reinterpret_cast<float*>(recoveryVehicle+kMatrix);mat[0]=mat[5]=mat[10]=mat[15]=1.0f;
     PJet& j=jets[0];ResetJet(j);
     Touch(j,recoveryVehicle,55.0f,false,recoveryTime);
@@ -313,11 +406,11 @@ int main() {
     {
         const float zero[3]={0,0,0};
         std::memcpy(recoveryHuman+kPosition,zero,12);
-        bail=Bailout{};bail.state=Eject::chute;bail.catchWith=pjet::kCatchPlayerFighter;bail.at=recoveryTime-kCatchAfterMs-1;
-        boardReady=false;Catch(recoveryHuman,recoveryTime);boardReady=true;
+        bail=Bailout{};bail.owner.Bind(ObjRef::Of(recoveryHuman));bail.state=Eject::chute;bail.catchWith=pjet::kCatchPlayerFighter;bail.at=recoveryTime-kCatchAfterMs-1;
+        boardReady=false;Catch(bail,recoveryHuman,recoveryTime);boardReady=true;
         Check(!bail.caught && !catchFlight.v && bail.catchWith==pjet::kCatchNone,"no boarding hook: no catch jet sent");
-        bail=Bailout{};bail.state=Eject::chute;bail.catchWith=pjet::kCatchPlayerFighter;bail.at=recoveryTime-kCatchAfterMs-1;
-        Catch(recoveryHuman,recoveryTime);
+        bail=Bailout{};bail.owner.Bind(ObjRef::Of(recoveryHuman));bail.state=Eject::chute;bail.catchWith=pjet::kCatchPlayerFighter;bail.at=recoveryTime-kCatchAfterMs-1;
+        Catch(bail,recoveryHuman,recoveryTime);
         Check(bail.caught && catchFlight.v==recoveryVehicle,"with the boarding hook: the catch jet is sent");
         bail=Bailout{};catchFlight=CatchFlight{};
     }
@@ -328,9 +421,9 @@ int main() {
     ResetJet(j);j.board=&pjet::kBoardable[0];npcResumes=crewRequests=0;
     HandBack(j,recoveryVehicle,"test empty handback");
     Check(npcResumes==0 && crewRequests==1,"handback requests real crew but does not resume empty aircraft");
-    gunner.pilotTried=false;EnsurePilot(recoveryVehicle);
+    gunner.pilotTried=false;EnsurePilot(gunner,recoveryVehicle);
     Check(npcResumes==0,"gunner waiting for a real pilot does not resume flight");
-    Put<void*>(recoverySeat,kSeatRiderCtrl,recoveryCtrl);EnsurePilot(recoveryVehicle);
+    Put<void*>(recoverySeat,kSeatRiderCtrl,recoveryCtrl);EnsurePilot(gunner,recoveryVehicle);
     Check(npcResumes==1,"a real pilot who actually boarded completes delayed handback");
     jet::jets[0]=jet::Jet{};rescueChoiceScenario=false;
     // Descending parachute and an offset native door (test hub #42: no velocity out of nowhere): the catch jet is a wing
@@ -342,16 +435,16 @@ int main() {
     float* body=reinterpret_cast<float*>(recoveryVehicle+kPosition);body[0]=-900;body[1]=300;body[2]=40;
     float* human=reinterpret_cast<float*>(recoveryHuman+kPosition);human[0]=0;human[1]=300;human[2]=0;
     float* humanVelocity=reinterpret_cast<float*>(recoveryHuman+kHumanVel);humanVelocity[1]=-6.0f;
-    bail=Bailout{};bail.state=Eject::chute;bail.caught=ObjRef::Of(recoveryVehicle);bail.caughtAt=recoveryTime;
+    bail=Bailout{};bail.owner.Bind(ObjRef::Of(recoveryHuman));bail.state=Eject::chute;bail.caught=ObjRef::Of(recoveryVehicle);bail.caughtAt=recoveryTime;
     catchFlight=CatchFlight{recoveryVehicle,{0,300,0}};
     boardRequests=0;
     float slowest=1e9f,hardest=0.0f,capturedGap=-1.0f;
     for(int frame=0;frame<60*30 && !boardRequests;++frame) {
         Put<float>(recoveryBone,kBoneWorld506+0x34,body[1]-1.38f);
-        Catch(recoveryHuman,recoveryTime);
+        Catch(bail,recoveryHuman,recoveryTime);
         if(boardRequests){float at[3],r=0.0f;SeatPoint(recoveryVehicle,0,at,&r);capturedGap=vec::Dist(at,human);break;}
         const float was[3]={j.vel[0],j.vel[1],j.vel[2]};
-        AutoFly(j,recoveryVehicle,body,1.0f/60.0f,recoveryTime);
+        AutoFly(j,recoveryVehicle,body,1.0f/60.0f,recoveryTime,catchFlight);
         slowest=std::fmin(slowest,vec::Len(j.vel));
         const float dv[3]={j.vel[0]-was[0],j.vel[1]-was[1],j.vel[2]-was[2]};
         hardest=std::fmax(hardest,vec::Len(dv)*60.0f);
@@ -375,19 +468,19 @@ int main() {
         CatchRun r;
         ResetJet(j);j.autopilot=true;j.driven=false;j.stall=false;
         for(int i=0;i<3;++i){body[i]=bodyAt[i];j.vel[i]=bodyVel[i];human[i]=humanAt[i];humanVelocity[i]=humanVel0[i];}
-        bail=Bailout{};bail.state=Eject::chute;bail.caught=ObjRef::Of(recoveryVehicle);bail.caughtAt=recoveryTime;
+        bail=Bailout{};bail.owner.Bind(ObjRef::Of(recoveryHuman));bail.state=Eject::chute;bail.caught=ObjRef::Of(recoveryVehicle);bail.caughtAt=recoveryTime;
         catchFlight=CatchFlight{recoveryVehicle,{human[0],human[1]-kCatchBelow,human[2]}};
         boardRequests=0;
         float heading=std::atan2(j.vel[2],j.vel[0]);
         const ULONGLONG start=recoveryTime;
         for(int frame=0;frame<60*50;++frame) {
             Put<float>(recoveryBone,kBoneWorld506+0x34,body[1]-1.38f);
-            Catch(recoveryHuman,recoveryTime);
+            Catch(bail,recoveryHuman,recoveryTime);
             r.seconds=static_cast<float>(recoveryTime-start)*0.001f;
             if(boardRequests){float at[3],reach=0.0f;SeatPoint(recoveryVehicle,0,at,&reach);r.gap=vec::Dist(at,human);r.captured=true;break;}
             if(!bail.caught){r.gaveUp=true;break;}
             const float was[3]={j.vel[0],j.vel[1],j.vel[2]};
-            AutoFly(j,recoveryVehicle,body,1.0f/60.0f,recoveryTime);
+            AutoFly(j,recoveryVehicle,body,1.0f/60.0f,recoveryTime,catchFlight);
             r.slowest=std::fmin(r.slowest,vec::Len(j.vel));
             const float dv[3]={j.vel[0]-was[0],j.vel[1]-was[1],j.vel[2]-was[2]};
             r.hardest=std::fmax(r.hardest,vec::Len(dv)*60.0f);
@@ -501,7 +594,7 @@ int main() {
         jet::Jet flying{};flying.m.vel[0]=120.0f;flying.m.vel[1]=-2.0f;flying.m.vel[2]=0.0f;
         jet::seedScenario=true;jet::seedJet=&flying;
         catchFlight=CatchFlight{recoveryVehicle,{0,300,0}};
-        AutoFly(j,recoveryVehicle,body,1.0f/60.0f,recoveryTime);
+        AutoFly(j,recoveryVehicle,body,1.0f/60.0f,recoveryTime,catchFlight);
         jet::seedScenario=false;jet::seedJet=nullptr;
         Check(j.autopilot && vec::Dist(j.vel,flying.m.vel)<(j.kind->maxG+2.0f)*kG/60.0f,
               "the autopilot's first frame flies on from the NPC flight's velocity");
@@ -513,7 +606,7 @@ int main() {
         std::memcpy(j.sent,flown,12);std::memcpy(j.measured,flown,12);
         jet::seedScenario=true;jet::seedJet=nullptr;
         const float at[3]={0.0f,400.0f,0.0f};
-        Board(j,recoveryVehicle,at,400.0f);
+        Board(j,recoveryVehicle,at,400.0f,ObjRef::Of(recoveryHuman));
         jet::seedScenario=false;
         Check(vec::Dist(j.vel,flown)<0.001f && j.phase==Phase::air && !j.autopilot,"taken over at the velocity it flew");
     }
@@ -522,26 +615,28 @@ int main() {
     for(int i=0;i<3;++i)catchFlight.target[i]=body[i];
     {
         const float stale[3]={j.vel[0],j.vel[1],j.vel[2]};
-        AutoFly(j,recoveryVehicle,body,1.0f/60.0f,recoveryTime);
+        AutoFly(j,recoveryVehicle,body,1.0f/60.0f,recoveryTime,catchFlight);
         Check(j.active && vec::Dist(j.vel,stale)>0.001f,"zero catch error still runs the wing's flight");
     }
     const float pilotVelocity[3]={j.vel[0],j.vel[1],j.vel[2]};
+    bail.owner.Bind(ObjRef::Of(recoveryHuman));bail.state=Eject::chute;
+    bail.caught=ObjRef::Of(recoveryVehicle);bail.caughtAt=recoveryTime;catchFlight.v=recoveryVehicle;
     Put<void*>(recoverySeat,kSeatRiderCtrl,nullptr);
-    AutoFly(j,recoveryVehicle,body,1.0f/60.0f,recoveryTime);
+    AutoFly(j,recoveryVehicle,body,1.0f/60.0f,recoveryTime,catchFlight);
     Check(!j.autopilot && !j.active && vec::Dist(j.vel,pilotVelocity)==0,
           "empty pilot seat cannot continue catch guidance or invent acceleration");
-    Catch(recoveryHuman,recoveryTime);
+    Catch(bail,recoveryHuman,recoveryTime);
     Check(!bail.caught && !catchFlight.v && bail.state==Eject::chute,
           "pilot loss cancels only the catch and keeps the parachute active");
     bail.catchWith=pjet::kCatchPlayerFighter;bail.at=recoveryTime-kCatchAfterMs-1;
-    Catch(recoveryHuman,recoveryTime);
+    Catch(bail,recoveryHuman,recoveryTime);
     Check(!bail.caught && bail.state==Eject::chute,
           "no crewed rescue aircraft means no aircraft is spawned in the air");
     Put<void*>(recoverySeat,kSeatRiderCtrl,recoveryCtrl);
     bail.caught=ObjRef::Of(recoveryVehicle);bail.caughtAt=recoveryTime;
     catchFlight=CatchFlight{recoveryVehicle,{0,300,0}};
     for(int i=0;i<3;++i)body[i]=human[i];   // the body on the player: only an unreadable door keeps it from boarding
-    testDoor=false;const int presses=boardPresses,requests=boardRequests;Catch(recoveryHuman,recoveryTime);
+    testDoor=false;const int presses=boardPresses,requests=boardRequests;Catch(bail,recoveryHuman,recoveryTime);
     Check(!catchFlight.hasDoor && boardPresses==presses && boardRequests==requests,
           "an unreadable door never falls back to boarding by body centre");
     Check(vec::Dist(catchFlight.target,human)>kCatchBelow-0.001f && vec::Dist(catchFlight.target,human)<kCatchBelow+0.001f &&
@@ -552,10 +647,10 @@ int main() {
     body[0]=0;body[1]=300;body[2]=0;
     catchFlight=CatchFlight{recoveryVehicle,{-1500,300,0}};
     const float stale[3]={j.vel[0],j.vel[1],j.vel[2]};
-    AutoFly(j,recoveryVehicle,body,1.0f/60.0f,recoveryTime);
+    AutoFly(j,recoveryVehicle,body,1.0f/60.0f,recoveryTime,catchFlight);
     Check(!catchFlight.hasDoor && vec::Dist(j.vel,stale)>0.001f,"no door: the first frame already runs the flight");
     for(int frame=0;frame<600;++frame) {
-        AutoFly(j,recoveryVehicle,body,1.0f/60.0f,recoveryTime);
+        AutoFly(j,recoveryVehicle,body,1.0f/60.0f,recoveryTime,catchFlight);
         for(int i=0;i<3;++i)body[i]+=j.vel[i]/60.0f;
         recoveryTime+=16;
     }
@@ -643,22 +738,25 @@ int main() {
     const float seedPos[3]={0.0f,400.0f,0.0f};
     j=PJet{};j.vehicle=recoveryVehicle;j.ref=ObjRef::Of(recoveryVehicle);j.kind=&kKinds[0];
     jet::seedJet=&flying;
-    Board(j,recoveryVehicle,seedPos,400.0f);
+    Board(j,recoveryVehicle,seedPos,400.0f,ObjRef::Of(recoveryHuman));
     Check(j.phase==Phase::air && j.vel[2]==120.0f && j.vel[1]==-2.0f && j.measured[2]==120.0f,
           "taken over in the air: it flies on at the NPC flight's velocity");
     j=PJet{};j.vehicle=recoveryVehicle;j.ref=ObjRef::Of(recoveryVehicle);j.kind=&kKinds[0];
     j.fresh=true;j.measured[2]=80.0f;
-    Board(j,recoveryVehicle,seedPos,400.0f);
+    Board(j,recoveryVehicle,seedPos,400.0f,ObjRef::Of(recoveryHuman));
     Check(j.vel[2]==80.0f,"a record with a frame of its own keeps its measured velocity");
     j=PJet{};j.vehicle=recoveryVehicle;j.ref=ObjRef::Of(recoveryVehicle);j.kind=&kKinds[0];
     jet::seedJet=nullptr;
-    Board(j,recoveryVehicle,seedPos,400.0f);
+    Board(j,recoveryVehicle,seedPos,400.0f,ObjRef::Of(recoveryHuman));
     Check(j.vel[0]==0.0f && j.vel[1]==0.0f && j.vel[2]==0.0f,"no flight entry: nothing made up");
     flying.m.vel[2]=std::nanf("");jet::seedJet=&flying;
     j=PJet{};j.vehicle=recoveryVehicle;j.ref=ObjRef::Of(recoveryVehicle);j.kind=&kKinds[0];
-    Board(j,recoveryVehicle,seedPos,400.0f);
+    Board(j,recoveryVehicle,seedPos,400.0f,ObjRef::Of(recoveryHuman));
     Check(std::isfinite(j.vel[2]) && j.vel[2]==0.0f,"a flight velocity not finite is not taken");
     jet::seedScenario=false;jet::seedJet=nullptr;
+    ResetPlayerJets();
+    Check(At<int>(humanCtrl,12)==1,"mission reset releases the pilot's weak references");
+    CheckSplitEjections();
     VirtualFree(image,0,MEM_RELEASE);
     std::printf("playerjet_recovery: %d production-path checks passed; takeoff%s\n",checks,takeoffLine);
     return 0;
