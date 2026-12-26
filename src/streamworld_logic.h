@@ -401,6 +401,33 @@ inline std::vector<BlockKey> BlocksFor(const Focus& f) {
     return out;
 }
 
+// Most steps already have every requested block. Test that case without allocating,
+// building ordered maps or ranking the requests. The cache is local to the call:
+// neither moving the window nor recycling a slot can leave an old positive answer.
+inline bool Covered(const std::vector<Focus>& foci,const std::vector<Slot>& slots,const Window* window) noexcept {
+    if(foci.empty() || slots.empty())return foci.empty();
+    // A direct-mapped set. Store the actual key too: a conflict only costs a full plan.
+    const Slot* keys[256]{};
+    const auto index=[](BlockKey k) {
+        return (static_cast<unsigned>(k.x)&15u) | ((static_cast<unsigned>(k.z)&15u)<<4);
+    };
+    for(const auto& s:slots)if(s.used)keys[index(s.key)]=&s;
+    for(const auto& f:foci) {
+        if(!std::isfinite(f.x) || !std::isfinite(f.z) || !(f.radius>=0.0 && f.radius<=4*kBlock))return false;
+        const auto x0=BlockIndex(f.x-f.radius),x1=BlockIndex(f.x+f.radius);
+        const auto z0=BlockIndex(f.z-f.radius),z1=BlockIndex(f.z+f.radius);
+        const auto under=BlockOf(f.x,f.z);
+        for(std::int64_t x=x0;x<=x1;++x)for(std::int64_t z=z0;z<=z1;++z) {
+            const BlockKey k{static_cast<std::int32_t>(x),static_cast<std::int32_t>(z)};
+            const Slot* s=keys[index(k)];
+            if(s && s->key==k)continue;
+            if(window && !InWindow(*window,k))continue;
+            if(k==under || detail::NearestDistance(f,k)<=f.radius)return false;
+        }
+    }
+    return true;
+}
+
 // What to do this frame. `slots`: the pool (its size is the budget). `pinned`: assigned blocks with something alive on
 // them (never recycled). Needed blocks are ranked (priority, the focus's own block first, nearest); each missing one
 // takes a free slot, else the farthest unpinned block outside every focus's keep range, else the farthest in a keep
@@ -409,6 +436,7 @@ inline PlanResult Plan(const std::vector<Focus>& foci,const std::vector<Slot>& s
                        const Window* window=nullptr) {
     using detail::Rank;
     PlanResult res;
+    if(Covered(foci,slots,window))return res;
     std::map<BlockKey,Rank> need;
     for(const Focus& f:foci) {
         const BlockKey under=BlockOf(f.x,f.z);

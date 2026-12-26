@@ -216,6 +216,19 @@ int CountUsed(const std::vector<Slot>& slots) { int n=0;for(const Slot& s:slots)
 
 void Ring() {
     const PlanParams pp;
+    {
+        const std::vector<Focus> f{{-512.0,-512.0,0.0,kPlayer},{-1.0,-1.0,1.0,kShell}};
+        std::vector<Slot> slots{{true,{-1,-1}},{true,{0,-1}},{true,{-1,0}},{false,{0,0}}};
+        Check(Covered(f,slots,nullptr),"already covered: a circle misses the corner of its bounding box");
+        slots[1]={true,{16,-1}};
+        Check(!Covered(f,slots,nullptr) && !Plan(f,slots,{},pp).ops.empty(),"a hash collision cannot cover a missing block on the seam");
+        Window window{};
+        window.origin.x=-2*kBlock;
+        window.half=2*kBlock;window.margin=0;
+        Check(Covered(f,slots,&window),"blocks wholly beyond the physics window need no assignment");
+        slots[0].used=false;
+        Check(!Covered(f,slots,&window),"an unused slot is not ground under a focus");
+    }
     // One focus flown 50 km: its own block is always assigned, the cap holds.
     {
         std::vector<Slot> slots(kPoolSlots);

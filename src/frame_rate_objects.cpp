@@ -310,7 +310,7 @@ void RestoreAll() noexcept {
                         std::memcpy(p.pose+b*16,&posedBefore[p.at+b*16],64);
         } __except(EXCEPTION_EXECUTE_HANDLER) {}
     }
-    posed.clear();posedBefore.clear();posedAfter.clear();posedIndex.Clear();
+    posed.clear();posedBefore.clear();posedIndex.Clear();
 }
 
 // Every instance of `part`'s model times d. False when one did not fit the frame's tables (left as stepped; they grow
@@ -326,7 +326,7 @@ bool PoseModel(const Who& who,const Part& part,const float* d) noexcept {
         if(!pose || posedIndex.Find(pose)>=0)continue;
         const std::size_t floats=static_cast<std::size_t>(n)*16;
         if(posed.size()>=posed.capacity() || posedBefore.size()+floats>posedBefore.capacity() ||
-           posedAfter.size()+floats>posedAfter.capacity() || (posedIndex.Size()+1)*2>posedIndex.Capacity()) {
+           posedBefore.size()+floats>posedAfter.size() || (posedIndex.Size()+1)*2>posedIndex.Capacity()) {
             if(posed.size()+1>posedWant)posedWant=posed.size()+1;
             if(posedBefore.size()+floats>posedFloatsWant)posedFloatsWant=posedBefore.size()+floats;
             fit=false;
@@ -334,8 +334,9 @@ bool PoseModel(const Who& who,const Part& part,const float* d) noexcept {
         }
         const std::size_t at=posedBefore.size();
         posedBefore.insert(posedBefore.end(),pose,pose+floats);
-        posedAfter.insert(posedAfter.end(),pose,pose+floats);
-        framerate::MulBones(&posedAfter[at],n,d);
+        // The backup is already an exact copy. Produce the transformed pose directly
+        // into reusable storage before touching the game's array.
+        framerate::MulBonesTo(&posedBefore[at],&posedAfter[at],n,d);
         posedIndex.Set(pose,1);
         posed.push_back(Posed{who,part,insts[i],pose,n,at});
         std::memcpy(pose,&posedAfter[at],floats*sizeof(float));
@@ -441,7 +442,7 @@ bool Grow(std::size_t want) noexcept {
         riders.Reserve(bodies.capacity());
         if(posedWant>posed.capacity())posed.reserve(posedWant+posedWant/4);
         if(posedFloatsWant>posedBefore.capacity())posedBefore.reserve(posedFloatsWant+posedFloatsWant/4);
-        if(posedFloatsWant>posedAfter.capacity())posedAfter.reserve(posedFloatsWant+posedFloatsWant/4);
+        if(posedFloatsWant>posedAfter.size())posedAfter.resize(posedFloatsWant+posedFloatsWant/4);
         posedIndex.Reserve(posed.capacity());
         return true;
     } catch(const std::bad_alloc&) {
@@ -649,7 +650,7 @@ bool InstallTables() noexcept {
         riders.Reserve(kFirstBodies);
         posed.reserve(kFirstPoses);
         posedBefore.reserve(kFirstPoseFloats);
-        posedAfter.reserve(kFirstPoseFloats);
+        posedAfter.resize(kFirstPoseFloats);
         posedIndex.Reserve(kFirstPoses);
         return true;
     } catch(const std::bad_alloc&) {

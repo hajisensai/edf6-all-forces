@@ -1168,8 +1168,11 @@ void AddShells(std::vector<sw::Focus>& foci) noexcept {
         n=At<const unsigned char*>(n,0),++walked) {
         if(!Readable(n,kNodeCore+8))break;
         const unsigned char* const core=At<const unsigned char*>(n,kNodeCore);   // the node holds a pointer to the core
-        if(!core || !Readable(core+kCoreBurst,4) || !Readable(core+kCoreBlast,4) || !Readable(core+kCoreFlags,4) ||
-           !Readable(core+kCorePos,0x30))continue;
+        // These four reads span less than a page, so the first and last always
+        // touch every page in the span. Validate the same pages in one request.
+        static_assert(kCoreBurst<kCoreBlast && kCoreBlast<kCoreFlags && kCoreFlags<kCorePos &&
+                      kCorePos+0x30-kCoreBurst<=4096);
+        if(!core || !Readable(core+kCoreBurst,kCorePos+0x30-kCoreBurst))continue;
         ++lastRounds;
         if(!Bursts(core))continue;
         const float* p=reinterpret_cast<const float*>(core+kCorePos);
@@ -1338,16 +1341,17 @@ void SeeUnit(void* ctx,const void*,const float* aim) {
     auto& scan=*static_cast<BattleScan*>(ctx);
     scan.ground.Add(scan.window,aim[0]+origin.x,aim[2]+origin.z,false);
 }
-std::vector<StreamBody> bodiesNow;
+std::vector<StreamBody> bodiesNow,bodiesNext;
 void AddUnits(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& held) {
     BattleScan scan{};
-    std::vector<StreamBody> bodies;
-    bodies.reserve(bodiesNow.size()+16);
-    scan.bodies=&bodies;
+    bodiesNext.clear();
+    if(bodiesNext.capacity()<bodiesNow.size())bodiesNext.reserve(bodiesNow.size()+16);
+    scan.bodies=&bodiesNext;
     scan.window=CurrentWindow();
     const bool complete=ScanBattle(scan);
-    if(complete)bodiesNow=std::move(bodies);
+    if(complete)bodiesNow.swap(bodiesNext);
     else for(StreamBody& u:bodiesNow)u.object=nullptr;   // the last ones' places: what they were may be gone
+    bodiesNext.clear();
     VisitLockPoints(&SeeUnit,&scan); // multi-part targets may span a block edge
     if(!complete) {
         scan.ground.actors.insert(lastGround.actors.begin(),lastGround.actors.end());
@@ -2955,6 +2959,7 @@ void LiveTick() noexcept {
     else if(probe.run!=Run::kIdle)TankStep(foci,pinned);
     // The plan over the active slots.
     std::vector<sw::Slot> slots;
+    slots.reserve(activeSlots.size());
     for(int s:activeSlots)slots.push_back(planSlots[static_cast<std::size_t>(s)]);
     const sw::Window w=CurrentWindow();
     held.insert(pinned.begin(),pinned.end());

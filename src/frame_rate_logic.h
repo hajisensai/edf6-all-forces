@@ -15,6 +15,7 @@
 #pragma once
 #include <cmath>
 #include <cstdint>
+#include <xmmintrin.h>
 
 namespace crew::framerate {
 // ini FrameRateCap (170 shipped): 0 the game's own 59.94 Hz (nothing installed), 1 the display's refresh rate (
@@ -233,15 +234,22 @@ inline Refusal ScaledRefusal(const float previous[16],const float current[16],fl
     return RigidRefusal(p,c,alpha,maxMove,maxTurn);
 }
 
-// A pose's bones (`count` world matrices of 16 floats, row vectors) each times `d` on the right: bone * d.
-inline void MulBones(float* bones,std::uint64_t count,const float d[16]) noexcept {
-    for(std::uint64_t b=0;b<count;++b) {
-        float* const m=bones+b*16;
-        float r[16];
-        for(int i=0;i<4;++i)for(int j=0;j<4;++j)
-            r[i*4+j]=m[i*4]*d[j]+m[i*4+1]*d[4+j]+m[i*4+2]*d[8+j]+m[i*4+3]*d[12+j];
-        for(int k=0;k<16;++k)m[k]=r[k];
+// Transform four columns together. Preserve all four products and their order,
+// including the fourth column of non-affine matrices. Source may equal output.
+inline void MulBonesTo(const float* bones,float* out,std::uint64_t count,const float d[16]) noexcept {
+    if(!count)return;
+    const __m128 a=_mm_loadu_ps(d),b=_mm_loadu_ps(d+4),c=_mm_loadu_ps(d+8),e=_mm_loadu_ps(d+12);
+    for(std::uint64_t i=0;i<count*16;i+=4) {
+        const __m128 v=_mm_loadu_ps(bones+i);
+        const __m128 x=_mm_mul_ps(_mm_shuffle_ps(v,v,0x00),a);
+        const __m128 y=_mm_mul_ps(_mm_shuffle_ps(v,v,0x55),b);
+        const __m128 z=_mm_mul_ps(_mm_shuffle_ps(v,v,0xaa),c);
+        const __m128 w=_mm_mul_ps(_mm_shuffle_ps(v,v,0xff),e);
+        _mm_storeu_ps(out+i,_mm_add_ps(_mm_add_ps(_mm_add_ps(x,y),z),w));
     }
+}
+inline void MulBones(float* bones,std::uint64_t count,const float d[16]) noexcept {
+    MulBonesTo(bones,bones,count,d);
 }
 // A pose's contents in 64 bits (Fletcher over the 32-bit words: position matters, any rewrite of a bone changes it),
 // what a frame wrote kept so the next one puts back only a pose nothing has written since.

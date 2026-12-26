@@ -448,6 +448,23 @@ void InputEdges() {
 }  // namespace
 
 int main() {
+    {
+        std::mt19937 random(20261226);
+        std::uniform_real_distribution<float> value(-500.0f,500.0f);
+        float source[16*64+1],expected[16*64],output[16*64+1],d[16];
+        bool exact=true;
+        for(int trial=0;trial<256;++trial) {
+            for(float& x:source)x=value(random);
+            for(float& x:d)x=value(random);
+            const float* m=source+1;
+            for(int i=0;i<64*16;i+=4)for(int j=0;j<4;++j)
+                expected[i+j]=m[i]*d[j]+m[i+1]*d[4+j]+m[i+2]*d[8+j]+m[i+3]*d[12+j];
+            crew::framerate::MulBonesTo(m,output+1,64,d);
+            crew::framerate::MulBones(source+1,64,d);
+            if(std::memcmp(expected,output+1,sizeof(expected)) || std::memcmp(expected,source+1,sizeof(expected)))exact=false;
+        }
+        Expect(exact,"out-of-place and in-place presentation pose transforms match the scalar rows byte for byte");
+    }
     CapSettings();
     Slots();
     Loop();
