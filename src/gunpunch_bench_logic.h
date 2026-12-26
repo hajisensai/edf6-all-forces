@@ -24,6 +24,13 @@ constexpr int Due(int next,long long since) noexcept {
     return due;
 }
 
+// Record the first scheduled post-shot time for which no matching
+// Present exists. Never duplicate a rendered picture to fill this hole.
+constexpr int MissedOffset(int next,int due,long long since) noexcept {
+    if(next<0 || next>=kAfterCount || due<next || due>=kAfterCount)return 0;
+    return due>next || since!=kAfter[next] ? kAfter[next] : 0;
+}
+
 // --- The command: "<verb> key=value ..." ---
 enum class Verb : unsigned char { none,shot,burst,foot,clear,finish };
 struct Command {

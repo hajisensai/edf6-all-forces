@@ -111,7 +111,7 @@ struct Slot {
 };
 struct Capture {
     bool on=false;
-    int set=0,before=0,next=0;
+    int set=0,before=0,next=0,missed=0;
     ULONGLONG lastBefore=0,shot=0;
     char name[64]={};              // <row>_<tag>
     float muzzle[3]={};
@@ -300,7 +300,10 @@ void PresentLocked(IDXGISwapChain* chain) noexcept {
                 lost.fetch_add(1,std::memory_order_relaxed);
                 Log("GUNPUNCH picture %s %d lost: no free staging texture",cap.name,want);
             }
-            if(cap.shot)cap.next=index+1;
+            if(cap.shot) {
+                if(!cap.missed)cap.missed=MissedOffset(cap.next,index,static_cast<long long>(now-cap.shot));
+                cap.next=index+1;
+            }
             else{++cap.before;cap.lastBefore=now;}
         }
     }
@@ -350,10 +353,12 @@ bool Open() noexcept {
 // --- The game thread ---
 void Go(Phase p) noexcept { bench.phase=p;bench.since=GameFrame(); }
 ULONGLONG In() noexcept { return GameFrame()-bench.since; }
-void CaptureOff() noexcept {
+int CaptureOff() noexcept {
     AcquireSRWLockExclusive(&capLock);
+    const int missed=cap.on ? cap.missed : 0;
     cap.on=false;
     ReleaseSRWLockExclusive(&capLock);
+    return missed;
 }
 void ViewOff() noexcept {
     if(bench.held)CamcorderScriptOff();
@@ -369,8 +374,8 @@ void Fail(const char* why) noexcept {
     Go(Phase::idle);
 }
 void Done() noexcept {
-    CaptureOff();
-    Log("GUNPUNCH done %s row=%s tag=%s set=%d shots=%d",VerbName(),bench.cmd.row[0] ? bench.cmd.row : "-",bench.cmd.tag,bench.set,bench.shots);
+    const int gap=CaptureOff();
+    Log("GUNPUNCH done %s row=%s tag=%s set=%d shots=%d gap=%d",VerbName(),bench.cmd.row[0] ? bench.cmd.row : "-",bench.cmd.tag,bench.set,bench.shots,gap);
     Go(Phase::idle);
 }
 

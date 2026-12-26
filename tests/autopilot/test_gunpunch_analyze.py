@@ -160,6 +160,44 @@ class Measures(unittest.TestCase):
 
 
 class Runner(unittest.TestCase):
+    def test_gaps_are_replaced_by_one_complete_new_set(self):
+        cmd = 'shot row=V505_TANK_MISSION tag=off'
+        session = gr.Session('unused', None, 'unused', 0)
+        session._probe_once = mock.Mock(side_effect=['GUNPUNCH done shot row=V505_TANK_MISSION tag=off set=1 shots=1 gap=4',
+                                                     'GUNPUNCH done shot row=V505_TANK_MISSION tag=off set=2 shots=1 gap=0'])
+        with contextlib.redirect_stdout(io.StringIO()):
+            session.probe(cmd)
+        self.assertEqual(session._probe_once.call_args_list, [mock.call(cmd), mock.call(cmd)])
+        self.assertFalse(session.failed)
+
+    def test_failed_sets_and_unrecoverable_gaps_are_not_accepted(self):
+        session = gr.Session('unused', None, 'unused', 0)
+        session._probe_once = mock.Mock(return_value='GUNPUNCH done shot row=X tag=on set=3 shots=1 gap=3')
+        with contextlib.redirect_stdout(io.StringIO()):
+            session.probe('shot row=X tag=on')
+        self.assertEqual(session._probe_once.call_count, 3)
+        self.assertIn('no distinct Present at +3', session.failed[0])
+        session._probe_once = mock.Mock(return_value='GUNPUNCH FAILED shot row=X tag=on: no shots')
+        session.probe('shot row=X tag=on')
+        self.assertEqual(session._probe_once.call_count, 1)
+        self.assertEqual(len(session.failed), 2)
+        session._probe_once = mock.Mock(return_value='GUNPUNCH all pictures written: 119 (1 lost) in X')
+        session.probe('finish')
+        self.assertEqual(len(session.failed), 3)
+
+    def test_offsets_are_checked_even_for_reference_vehicles(self):
+        self.assertEqual(ga.OFFSETS, (-2, -1, *AFTER))
+        seq = [{'want': n, 'rel': n} for n in ga.OFFSETS]
+        group = {'set': 11, 'pictures': seq}
+        self.assertIsNone(ga.coverage_problem(group))
+        group['pictures'] = [p for p in seq if p['want'] != 3]
+        self.assertIn('missing [3]', ga.coverage_problem(group))
+        group['pictures'] = seq
+        seq[-1]['rel'] = 92
+        self.assertIn('(90, 92)', ga.coverage_problem(group))
+        seq[-1] = seq[-2]
+        self.assertIn('missing [90]', ga.coverage_problem(group))
+
     def test_the_plan_pairs_every_set(self):
         state, seen = 'off', []
         for kind, what in gr.plan(list(gr.VEHICLES), True):

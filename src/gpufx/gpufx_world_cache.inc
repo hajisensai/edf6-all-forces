@@ -156,7 +156,11 @@ void Bind(Builder& build,const void* res,std::unique_lock<std::mutex>& lock) {
 void Name(const void* res,const wchar_t* name) noexcept {
     if(auto* active=geo::streamedLoad) {
         wchar_t key[128]{};
-        if(active->Reading() && res && name && geo::ListName(name,key))active->Hold(res,key);
+        if(active->Reading()) {
+            if(!res || !name)++active->nullHolder;
+            else if(geo::ListName(name,key))active->Hold(res,key);
+            else ++active->badName;
+        }
         return;
     }
     if(!capturing.load(std::memory_order_acquire))return;
@@ -215,7 +219,8 @@ bool Copy(const unsigned char* hdr,std::uint32_t nv,std::uint32_t ni,Piece& out)
 }
 void Capture(const void* res,const unsigned char* hdr) noexcept {
     if(auto* active=geo::streamedLoad) {
-        if(active->Reading() && res && Readable(hdr,kMdbHeader)) {
+        if(active->Reading()) {
+            if(!res || !Readable(hdr,kMdbHeader)){active->FailedHeader(res);return;}
             const auto nv=Rd<std::uint32_t>(hdr,0x14),ni=Rd<std::uint32_t>(hdr,0x20);
             active->Mesh(res,nv,ni,hdr[2]<=1,[&](Piece& out){return Copy(hdr,nv,ni,out);});
         }

@@ -319,9 +319,24 @@ DWORD WINAPI OpenThread(void* arg) {
             reinterpret_cast<CtorFn>(image+kWarm)(res);
             p->cost.warmUs=UsSince(t0);
             p->models=geometry.Finish();
-            if(p->models)Log("MAPPACK geometry name=%s expected=%zu physical=%zu surfaces=%zu skirts=%zu bytes=%zu ignored=%u rejected=%u",
-                              p->name,p->wanted->expected.size(),p->models->physical.size(),p->models->names.size(),
-                              p->models->skirts.size(),geometry.Retained(),geometry.ignored,geometry.rejected);
+            if(p->models) {
+                const auto& physical=p->models->physical;
+                Log("MAPPACK geometry name=%s expected=%zu physical=%zu surfaces=%zu skirts=%zu bytes=%zu ignored=%u rejected=%u "
+                    "bad_name=%u null_holder=%u bad_header=%u build_failed=%u no_draft=%u unbound=%u dropped=%u ambiguous=%u",
+                    p->name,p->wanted->expected.size(),physical.size(),p->models->names.size(),
+                    p->models->skirts.size(),geometry.Retained(),geometry.ignored,geometry.rejected,geometry.badName,
+                    geometry.nullHolder,geometry.badHeader,geometry.failedBuild,geometry.noDraft,geometry.unbound,
+                    geometry.dropped,geometry.ambiguous);
+                if(physical.size()!=p->wanted->expected.size() || geometry.ambiguous) {
+                    unsigned shown=0;
+                    for(const auto& key:p->wanted->expected) {
+                        const auto found=physical.find(key);
+                        if(found!=physical.end() && !found->second.empty())continue;
+                        Log("MAPPACK missing geometry name=%s key=%ls reason=%s",p->name,key.c_str(),geometry.MissingWhy(key));
+                        if(++shown>=8)break;
+                    }
+                }
+            }
         }
         RouterDown(router);
     }

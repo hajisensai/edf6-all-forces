@@ -988,6 +988,8 @@ std::shared_ptr<BlockCopy> CopyBlock(unsigned char* rec,void* device,unsigned ch
 char __fastcall MeshBuildHook(unsigned char* rec,void* device,void* a3,void* a4,const unsigned char* hdr,void* a6) {
     const char r=reinterpret_cast<MeshBuildFn>(image+kMeshBuild)(rec,device,a3,a4,hdr,a6);
     if(r==1 && a4)raycache::Capture(static_cast<unsigned char*>(a4)-kMeshBuildResOff,hdr);
+    else if(auto* active=gpufx::worldgeo::streamedLoad)
+        active->FailedBuild(a4 ? static_cast<unsigned char*>(a4)-kMeshBuildResOff : nullptr);
     AcquireSRWLockShared(&dataLock);
     const bool wanted=!meshFilter.empty(),held=blockCopies.count(rec)!=0;
     ReleaseSRWLockShared(&dataLock);
@@ -1005,7 +1007,10 @@ char __fastcall MeshBuildHook(unsigned char* rec,void* device,void* a3,void* a4,
 // part before the last dot, lower case), what ResolveBlockMeshes matches a piece by.
 void* __fastcall HolderHook(void* holder,void* archive,unsigned char* res,const wchar_t* name) {
     void* r=reinterpret_cast<HolderCtorFn>(image+kHolderCtor)(holder,archive,res,name);
-    if(!res || !name)return r;
+    if(!res || !name) {
+        if(auto* active=gpufx::worldgeo::streamedLoad)++active->nullHolder;
+        return r;
+    }
     raycache::Name(res,name);
     AcquireSRWLockShared(&dataLock);
     const bool ours=!blockCopies.empty() && std::any_of(blockCopies.begin(),blockCopies.end(),
@@ -2543,7 +2548,7 @@ std::shared_ptr<const gpufx::worldgeo::Shapes> gpufx::worldgeo::BuildingMeshes(s
     try {return raycache::Snapshot(stamp);} catch(...) {return {};}
 }
 bool gpufx::worldgeo::ListName(const wchar_t* source,wchar_t (&key)[128]) noexcept {
-    return source && Readable(source,sizeof(key)) && NormalizeName(source,key);
+    return ReadName(source,key,[](const wchar_t* p,std::size_t n) noexcept {return Readable(p,n);});
 }
 
 // Only already-resident CPU copies. Do not resolve a physics field, wait for

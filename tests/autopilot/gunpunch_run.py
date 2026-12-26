@@ -149,6 +149,29 @@ class Session:
             raise RuntimeError(f'the ini ({tag}) was not reloaded in 15 s')
 
     def probe(self, command: str) -> None:
+        # A rendering gap is the only reason to re-fire. Keep each attempt
+        # under a different set id, with its own two before-pictures.
+        # Never retry based on the apparent quality of the shot.
+        verb = command.split()[0]
+        for attempt in range(1, 4):
+            row = self._probe_once(command)
+            if 'GUNPUNCH FAILED' in row:
+                self.failed.append(f'{command}: {row.split("GUNPUNCH FAILED", 1)[1].strip()}')
+                return
+            if verb == 'finish' and re.search(r'\([1-9]\d* lost\)', row):
+                self.failed.append(row)
+            if verb not in ('shot', 'foot') or f'GUNPUNCH done {verb} ' not in row:
+                return
+            gap = re.search(r'\bgap=(\d+)\b', row)
+            if not gap or int(gap[1]) == 0:
+                return
+            note = f'{command}, attempt {attempt}: no distinct Present at +{gap[1]}'
+            if attempt == 3:
+                self.failed.append(note)
+                return
+            print(note + ', repeating this complete shot', flush=True)
+
+    def _probe_once(self, command: str) -> str:
         drive.command(self.game, 'probe gunpunch ' + command, self.gate)
         verb = command.split()[0]
         ends = ('GUNPUNCH done', 'GUNPUNCH FAILED', 'GUNPUNCH all pictures written')
@@ -160,8 +183,7 @@ class Session:
             row = self.wait(ends, 30)
         if row is None:
             raise RuntimeError(f'no answer to "{command}" (see PROBE gunpunch in the autopilot log)')
-        if 'FAILED' in row:
-            self.failed.append(f'{command}: {row.split("GUNPUNCH FAILED", 1)[1].strip()}')
+        return row
 
     def run(self, steps: list[tuple[str, str]]) -> None:
         if self.wait(('DEBUGSPAWN on (the test range',), 120) is None:   # the mission runs before the range's panel is up

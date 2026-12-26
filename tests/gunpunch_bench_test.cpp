@@ -26,6 +26,14 @@ static void Commands() {
     CHECK(!Parse("shot row=A tag=abcdefghijklmnopqrstuvwxyz",&c));
 }
 static void Schedule() {
+    CHECK(MissedOffset(0,Due(0,0),0)==0);
+    CHECK(MissedOffset(0,Due(0,1),1)==0);
+    CHECK(MissedOffset(2,Due(2,4),4)==3);
+    CHECK(MissedOffset(3,Due(3,5),5)==4);
+    CHECK(MissedOffset(11,Due(11,61),61)==60);
+    CHECK(MissedOffset(12,Due(12,92),92)==90);
+    CHECK(MissedOffset(kAfterCount,-1,99)==0);
+    for(int i=0;i<kAfterCount;++i)CHECK(!MissedOffset(i,Due(i,kAfter[i]),kAfter[i]));
     for(const int step:{1,2,3}) {
         int next=0,taken=0,last=0;
         for(int f=0;f<=kLast+step;f+=step) {

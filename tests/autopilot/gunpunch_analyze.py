@@ -29,7 +29,8 @@ LOG = 'bench.jsonl'
 SAMPLES = ('EDF6TR_GDF005_MISSION', 'EDF6TR_BMPT_MISSION', 'V505_TANK_MISSION')
 NAMES = {'EDF6TR_GDF005_MISSION': 'GDF-005', 'EDF6TR_BMPT_MISSION': 'BMPT', 'V505_TANK_MISSION': 'Blacker',
          'V601_TANK_AI': 'Varius', 'FOOT': 'Gallic'}
-PICTURES = 2 + 13                 # gunpunch_bench_logic.h: kBeforeCount and kAfter
+OFFSETS = (-2, -1, 1, 2, 3, 4, 5, 6, 8, 11, 15, 22, 30, 60, 90)  # kBeforeCount and kAfter
+PICTURES = len(OFFSETS)
 # What a pass needs. The design's own words where it has them (docs/plans/feature-gun-punch.md); the rest is what tells a
 # working effect from none.
 WHITE_HOT = 235                   # 「前 2～3 帧白热」: the fire's peak within three frames
@@ -308,6 +309,16 @@ def sheet(folder: str, name: str, pair: dict[str, dict], wide: int = 300) -> str
     return path
 
 
+def coverage_problem(one: dict) -> str | None:
+    pictures = one['pictures']
+    wants = sorted(p['want'] for p in pictures)
+    late = [(p['want'], p['rel']) for p in pictures if p['want'] != p['rel']]
+    if wants == list(OFFSETS) and not late:
+        return None
+    missing = sorted(set(OFFSETS) - set(wants))
+    return f"set {one['set']} has {len(wants)} of {PICTURES} pictures, missing {missing}, timing mismatches {late}"
+
+
 def report(folder: str, vehicles: list[str], foot: bool, problems: list[str] | None = None) -> int:
     """Prints the table and the verdict; 0 when it passed."""
     sets = load(folder)
@@ -325,6 +336,10 @@ def report(folder: str, vehicles: list[str], foot: bool, problems: list[str] | N
         pair = {tag: last[(row, mode, tag)] for tag in ('off', 'on') if (row, mode, tag) in last}
         s = {tag: shot(folder, one) for tag, one in pair.items()}
         for tag in s:
+            # Reference guns have no visual threshold, but still need a
+            # full, correctly timed sequence to support a comparison.
+            if gap := coverage_problem(pair[tag]):
+                bad.append(f'{name} {tag}: {gap}')
             one, why = s[tag], ini_problem(pair[tag])
             if why:
                 bad.append(f'{name}: {why}')

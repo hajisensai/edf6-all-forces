@@ -153,17 +153,37 @@ struct Shapes {
     // below their lowest DSTR slab. Keep the structural model unchanged.
     std::map<std::wstring,float,std::less<>> skirts;
 };
-inline bool NormalizeName(const wchar_t* source,wchar_t (&key)[128]) noexcept {
-    if(!source)return false;
-    unsigned n=0;
-    for(;n<127 && source[n];++n) {
+// Only read the already validated segment. Keeping the unfinished prefix
+// in key lets the next page start exactly where the previous one ended.
+inline bool NameSegment(const wchar_t* source,wchar_t (&key)[128],unsigned first,unsigned end) noexcept {
+    unsigned n=first;
+    for(;n<end && source[n];++n) {
         const auto c=source[n];
         key[n]=(c>=L'A' && c<=L'Z') ? static_cast<wchar_t>(c+32) : c;
     }
-    if(n==0 || source[n])return false;
+    if(n==end)return false;
     key[n]=0;
-    if(n>4 && std::wcscmp(key+n-4,L".mdb")==0)key[n-4]=0;
-    return true;
+    if(n>4 && !std::memcmp(key+n-4,L".mdb",4*sizeof(wchar_t)))key[n-4]=0;
+    return n!=0;
+}
+inline bool NormalizeName(const wchar_t* source,wchar_t (&key)[128]) noexcept {
+    return source && NameSegment(source,key,0,128);
+}
+// The page size used by edf::Readable on Windows x64. A name shorter
+// than 128 code units never needs a permission on the page after its NUL.
+template<class Read>
+inline bool ReadName(const wchar_t* source,wchar_t (&key)[128],Read read) noexcept {
+    constexpr std::size_t page=4096;
+    static_assert(sizeof(key)<page && page%sizeof(wchar_t)==0);
+    const auto at=reinterpret_cast<std::uintptr_t>(source);
+    if(!source || at%alignof(wchar_t))return false;
+    const auto room=page-(at&(page-1));
+    if(room>=sizeof(key))return read(source,sizeof(key)) && NameSegment(source,key,0,128);
+    if(!read(source,room))return false;
+    const auto split=static_cast<unsigned>(room/sizeof(wchar_t));
+    if(NameSegment(source,key,0,split))return true;
+    if(!key[0])return false; // empty name
+    return read(source+split,sizeof(key)-room) && NameSegment(source,key,split,128);
 }
 // Immutable load-time cache. An unavailable model, a missing map or an
 // ownership mismatch leaves only the conservative DSTR representation.

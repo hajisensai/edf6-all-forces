@@ -328,6 +328,53 @@ void Bounded() {
     CHECK(a.faces.size()==kMeshFaces);
     for(unsigned i=0;i<kMeshFaces;++i)CHECK(Close(a.faces[i].weight,(1000-i)*.1f));
 }
+void ReadModelNames() {
+    constexpr std::size_t page=4096,n=page/sizeof(wchar_t);
+    alignas(page) static wchar_t pages[2*n]{};
+    auto* boundary=pages+n;
+    wchar_t key[128]{};
+    struct Query {const wchar_t* start;std::size_t length;};
+    std::array<Query,4> seen{};
+    std::size_t calls=0;
+    bool first=true,second=false;
+    auto validate=[&](const wchar_t* at,std::size_t length) noexcept {
+        if(calls==seen.size())return false;
+        seen[calls++]={at,length};
+        if(at<boundary)return first && at>=pages && length<=std::size_t(boundary-at)*sizeof(wchar_t);
+        return second && at==boundary && length<=page;
+    };
+    auto run=[&](const wchar_t* p){calls=0;return ReadName(p,key,validate);};
+    CHECK(!run(nullptr) && !calls);
+    constexpr wchar_t name[]=L"OFFICE.MdB";
+    std::memcpy(pages,name,sizeof(name));
+    CHECK(run(pages) && calls==1 && seen[0].length==sizeof(key) && !std::wcscmp(key,L"office"));
+    // Last readable wide character is the NUL. The next page rejects all reads.
+    auto* end=boundary-std::size(name);
+    std::memcpy(end,name,sizeof(name));
+    CHECK(run(end) && !std::wcscmp(key,L"office") && calls==1 && seen[0].length==sizeof(name));
+    CHECK(!run(boundary-1) && calls==1); // an empty short name must not probe again
+    first=false;CHECK(!run(end) && calls==1);
+    first=true;
+    auto* split=boundary-8;
+    std::memcpy(split,name,sizeof(name));
+    CHECK(!run(split) && calls==2 && seen[0].start==split && seen[0].length==8*sizeof(wchar_t));
+    CHECK(seen[1].start==boundary && seen[1].length==sizeof(key)-seen[0].length);
+    second=true;
+    CHECK(run(split) && calls==2 && !std::wcscmp(key,L"office"));
+    // Replacing a previously checked byte on the second query cannot
+    // change the saved prefix: no read overlaps an earlier segment.
+    CHECK(ReadName(split,key,[&](const wchar_t* p,std::size_t) noexcept {
+        if(p==boundary)split[0]=L'X';
+        return true;
+    }) && !std::wcscmp(key,L"office"));
+    std::fill_n(split,129,L'Z');split[128]=0;
+    CHECK(!run(split) && calls==2 && seen[0].length+seen[1].length==sizeof(key));
+    split[127]=0;
+    CHECK(run(split) && calls==2 && key[126]==L'z' && !key[127]);
+    std::fill_n(pages,128,L'N');
+    CHECK(!run(pages) && calls==1);
+}
+
 void Capture() {
     using namespace crew;
     auto settle=[](unsigned id) {
@@ -383,6 +430,8 @@ void Capture() {
         raycache::Capture(&handle,bytes.data());raycache::Name(&handle,L"office.mdb");
         const auto physical=capture.Finish();
         CHECK(physical && physical->physical.at(L"office").size()==1 && physical->names.empty());
+        CHECK(capture.noDraft==1 && capture.dropped==1 && !capture.unbound);
+        CHECK(!std::strcmp(capture.MissingWhy(L"office"),"no_draft"));
     }
     {
         StreamCapture capture(&request);
@@ -391,6 +440,7 @@ void Capture() {
         }
         const auto ambiguous=capture.Finish();
         CHECK(ambiguous && ambiguous->physical.at(L"office").empty() && !ambiguous->names.count(L"office"));
+        CHECK(capture.ambiguous==1 && !std::strcmp(capture.MissingWhy(L"office"),"ambiguous"));
     }
     {
         StreamCapture capture(&request);
@@ -399,6 +449,26 @@ void Capture() {
         raycache::Capture(&handle,bytes.data());raycache::Name(&handle,L"office.mdb");
         put(20,3);
         CHECK(capture.Finish()->physical.empty()); // never interpret an incomplete surface as a hole
+    }
+    {
+        StreamCapture capture(&request);
+        raycache::Capture(&handle,bytes.data());
+        raycache::Capture(&handle,bytes.data()+bytes.size()-1);
+        raycache::Name(&handle,L"office.mdb");
+        CHECK(capture.Finish()->physical.empty() && capture.badHeader==1);
+        CHECK(!std::strcmp(capture.MissingWhy(L"office"),"incomplete"));
+    }
+    {
+        StreamCapture capture(&request);
+        raycache::Capture(&handle,bytes.data());
+        capture.FailedBuild(&handle);raycache::Name(&handle,L"office.mdb");
+        CHECK(capture.Finish()->physical.empty() && capture.failedBuild==1);
+    }
+    {
+        StreamCapture capture(&request);
+        raycache::Capture(&handle,bytes.data());
+        raycache::Name(&handle,L"");raycache::Name(nullptr,L"office.mdb");
+        CHECK(capture.Finish()->physical.empty() && capture.unbound==1 && capture.badName==1 && capture.nullHolder==1);
     }
     CHECK(StreamCapture::Total()==memoryBefore && !streamedLoad);
     raycache::Begin(39);
@@ -546,7 +616,7 @@ void Capture() {
 }
 } // namespace
 int main() {
-    Parts();Lifecycle();Selection();Ownership();SplitViews();Ground();IndexedModel();Bounded();Capture();
+    Parts();Lifecycle();Selection();Ownership();SplitViews();Ground();IndexedModel();Bounded();ReadModelNames();Capture();
     std::printf("DXR world geometry: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;
 }
