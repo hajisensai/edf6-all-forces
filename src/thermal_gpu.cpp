@@ -42,7 +42,8 @@ cbuffer SurfaceHeat : register(b1) {
     row_major float4x4 WorldView;
     row_major float4x4 Projection;
     float4 Sources[72];
-    uint SourceCount; uint SceneLinear;
+    uint SourceCount; uint SceneLinear; float2 Reserved;
+    float4 SensorViewport;
 };
 float4 Shade(float4 position, bool blackHot, bool depth16, bool depth24) {
     int3 pixel = int3(int2(position.xy), 0);
@@ -73,8 +74,7 @@ float4 Shade(float4 position, bool blackHot, bool depth16, bool depth24) {
     if (valid.z && heat.z == depth) value = 0.63 + 0.24 * detail;
     if (valid.w && heat.w == depth) value = 0.91 + 0.09 * detail;
     if (SourceCount && rawDepth>0 && rawDepth<1) {
-        uint w,h;Scene.GetDimensions(w,h);
-        float2 ndc=position.xy/float2(w,h)*float2(2,-2)+float2(-1,1);
+        float2 ndc=(position.xy-SensorViewport.xy)/SensorViewport.zw*float2(2,-2)+float2(-1,1);
         float z=(Projection._43-rawDepth*Projection._44)/(rawDepth*Projection._34-Projection._33);
         float2 xy=(ndc*(z*Projection._34+Projection._44)-z*Projection._31_32-Projection._41_42)/Projection._11_22;
         float3 world=mul((float3(xy,z)-WorldView[3].xyz),transpose((float3x3)WorldView));
@@ -202,15 +202,22 @@ bool ColorFormat(DXGI_FORMAT format) noexcept {
     }
 }
 
-bool FullViewport(ID3D11DeviceContext* context, UINT width, UINT height) noexcept {
-    std::array<D3D11_VIEWPORT, D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE> views{};
-    UINT count = static_cast<UINT>(views.size());
-    context->RSGetViewports(&count, views.data());
-    return count == 1 && views[0].TopLeftX == 0.0f && views[0].TopLeftY == 0.0f &&
-        views[0].Width == static_cast<float>(width) &&
-        views[0].Height == static_cast<float>(height) &&
-        views[0].MinDepth == 0.0f && views[0].MaxDepth == 1.0f;
+// A split camera may render into a tile of a shared color/depth pair.
+// Require the same single viewport for every draw and for the final pass.
+bool SensorRect(ID3D11DeviceContext* context,UINT width,UINT height,D3D11_VIEWPORT& out) noexcept {
+    std::array<D3D11_VIEWPORT,D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE> views{};
+    UINT count=static_cast<UINT>(views.size());
+    context->RSGetViewports(&count,views.data());
+    if(count!=1)return false;
+    out=views[0];
+    return out.TopLeftX>=0.f && out.TopLeftY>=0.f && out.Width>=1.f && out.Height>=1.f &&
+           out.TopLeftX+out.Width<=static_cast<float>(width) && out.TopLeftY+out.Height<=static_cast<float>(height) &&
+           out.MinDepth==0.f && out.MaxDepth==1.f;
 }
+bool SameRect(const D3D11_VIEWPORT& a,const D3D11_VIEWPORT& b) noexcept {
+    return a.TopLeftX==b.TopLeftX && a.TopLeftY==b.TopLeftY && a.Width==b.Width && a.Height==b.Height;
+}
+constexpr UINT kSensorRectAt=(sizeof(HeatView)+15u)&~15u;
 
 void ClearMask(ID3D11DeviceContext* context, ID3D11RenderTargetView* target,
                FLOAT value) noexcept {
@@ -342,6 +349,7 @@ struct Renderer::Impl final {
     bool active = false;
     bool observed = false;
     bool provisionalObservation = false;
+    D3D11_VIEWPORT sensorRect{};
     DepthConvention depthConvention = DepthConvention::unset;
 
     ~Impl() noexcept {
@@ -429,7 +437,7 @@ struct Renderer::Impl final {
         constantsDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         constantsDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
         if (FAILED(device->CreateBuffer(&constantsDesc, nullptr, &nightConstants))) return false;
-        constantsDesc.ByteWidth = (sizeof(HeatView)+15u)&~15u;
+        constantsDesc.ByteWidth = kSensorRectAt+16;
         if (FAILED(device->CreateBuffer(&constantsDesc,nullptr,&surfaceConstants))) return false;
         D3D11_BLEND_DESC blendDesc{};
         blendDesc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
@@ -649,6 +657,7 @@ bool Renderer::Ready(ID3D11DeviceContext* context) noexcept {
 }
 
 bool Renderer::BeginView(ID3D11DeviceContext* context, std::uint64_t frameToken) noexcept {
+    failureStage_="capture";
     if (impl_) impl_->Invalidate();
     if (!Ready(context)) return false;
     impl_->frameToken = frameToken;
@@ -665,6 +674,12 @@ bool Renderer::ObserveSurface(ID3D11DeviceContext* context) noexcept {
         return false;
     }
     auto& state = *impl_;
+    // A pass-1 callback is also issued for native transparent effects after
+    // the opaque pass. Those draws bind a temporary D32 target. Never replace
+    // the view's first authoritative DSV or invalidate completed captures on
+    // a passive observation. Every actual heat draw still verifies identity
+    // in CaptureIndexed before it writes a pixel.
+    if (state.observed && !state.provisionalObservation) return true;
     auto fail = [&state]() noexcept {
         if (state.observed) state.Invalidate();
         return false;
@@ -684,18 +699,14 @@ bool Renderer::ObserveSurface(ID3D11DeviceContext* context) noexcept {
     if (FAILED(resource.As(&texture))) return fail();
     D3D11_TEXTURE2D_DESC desc{};
     texture->GetDesc(&desc);
-    if (!SimpleTexture(desc)) return fail();
+    if (!SimpleTexture(desc) || !SensorRect(context,desc.Width,desc.Height,state.sensorRect)) return fail();
     if (state.observed) {
         if (state.sceneDepth.Get() == texture.Get() && state.depthViewFormat == viewDesc.Format) {
             state.provisionalObservation = false;
             return true;
         }
-        // Begin can run before this camera binds its scene DSV. Its opportunistic
-        // observation must not lock out the first authoritative mesh callback.
-        if (!state.provisionalObservation) {
-            state.Invalidate();
-            return false;
-        }
+        // Begin can precede the actual camera DSV. Replace only that
+        // provisional observation, before anything has reached the mask.
     }
     if (!state.PrepareDepth(desc, viewDesc.Format)) return fail();
     ClearMask(context, state.maskTarget.Get(), 2.0f);
@@ -727,7 +738,9 @@ bool Renderer::CaptureIndexed(ID3D11DeviceContext* context, unsigned count,
     if (FAILED(resource.As(&texture))) return fail();
     D3D11_TEXTURE2D_DESC desc{};
     texture->GetDesc(&desc);
-    if (!SimpleTexture(desc) || !FullViewport(context, desc.Width, desc.Height)) return fail();
+    D3D11_VIEWPORT activeRect{};
+    if (!SimpleTexture(desc) || !SensorRect(context,desc.Width,desc.Height,activeRect)) return fail();
+    if (state.observed && !state.provisionalObservation && !SameRect(activeRect,state.sensorRect))return fail();
     if (state.observed && !state.provisionalObservation && (state.sceneDepth.Get() != texture.Get() ||
         state.depthViewFormat != viewDesc.Format)) return fail();
     std::array<ID3D11Buffer*, D3D11_SO_BUFFER_SLOT_COUNT> streamOutput{};
@@ -760,39 +773,42 @@ bool Renderer::CaptureIndexed(ID3D11DeviceContext* context, unsigned count,
 }
 
 bool Renderer::Composite(ID3D11DeviceContext* context, Polarity polarity,const HeatView* heat) noexcept {
+    failureStage_="no-observed-depth";
     if (!impl_ || !impl_->Match(context) || !impl_->observed) {
         if (impl_) impl_->Invalidate();
         return false;
     }
     auto& state = *impl_;
-    auto fail = [&state]() noexcept { state.Invalidate(); return false; };
-    if (polarity != Polarity::whiteHot && polarity != Polarity::blackHot) return fail();
+    auto fail = [&](const char* reason) noexcept { failureStage_=reason;state.Invalidate();return false; };
+    if (polarity != Polarity::whiteHot && polarity != Polarity::blackHot) return fail("polarity");
     std::array<ComPtr<ID3D11RenderTargetView>, kTargets> targets;
     std::array<ID3D11RenderTargetView*, kTargets> rawTargets{};
     ComPtr<ID3D11DepthStencilView> boundDepth;
     context->OMGetRenderTargets(kTargets, rawTargets.data(), &boundDepth);
     for (UINT i = 0; i < kTargets; ++i) targets[i].Attach(rawTargets[i]);
-    if (!targets[0]) return fail();
-    for (UINT i = 1; i < kTargets; ++i) if (targets[i]) return fail();
+    if (!targets[0]) return fail("no-color");
+    for (UINT i = 1; i < kTargets; ++i) if (targets[i]) return fail("multiple-targets");
     if (boundDepth) {
         ComPtr<ID3D11Resource> depth;
         boundDepth->GetResource(&depth);
-        if (depth.Get() != static_cast<ID3D11Resource*>(state.sceneDepth.Get())) return fail();
+        if (depth.Get() != static_cast<ID3D11Resource*>(state.sceneDepth.Get())) return fail("depth-switched");
     }
     D3D11_RENDER_TARGET_VIEW_DESC targetDesc{};
     targets[0]->GetDesc(&targetDesc);
     if (targetDesc.ViewDimension != D3D11_RTV_DIMENSION_TEXTURE2D ||
-        targetDesc.Texture2D.MipSlice != 0 || !ColorFormat(targetDesc.Format)) return fail();
+        targetDesc.Texture2D.MipSlice != 0 || !ColorFormat(targetDesc.Format)) return fail("color-format");
     ComPtr<ID3D11Resource> resource;
     ComPtr<ID3D11Texture2D> color;
     targets[0]->GetResource(&resource);
-    if (FAILED(resource.As(&color))) return fail();
+    if (FAILED(resource.As(&color))) return fail("color-resource");
     D3D11_TEXTURE2D_DESC desc{};
     color->GetDesc(&desc);
-    if (!SimpleTexture(desc) || desc.Width != state.depthDesc.Width ||
-        desc.Height != state.depthDesc.Height ||
-        !FullViewport(context, desc.Width, desc.Height) ||
-        !state.PrepareColor(desc, targetDesc.Format)) return fail();
+    if (!SimpleTexture(desc)) return fail("color-layout");
+    if (desc.Width != state.depthDesc.Width || desc.Height != state.depthDesc.Height) return fail("size");
+    D3D11_VIEWPORT viewport{};
+    if (!SensorRect(context,desc.Width,desc.Height,viewport) || !SameRect(viewport,state.sensorRect))
+        return fail("viewport");
+    if (!state.PrepareColor(desc, targetDesc.Format)) return fail("color-allocation");
 
     // Isolate pipeline bindings, including shader CB ranges, predication, UAVs
     // and stream output offsets. Native UAV counters are never touched. Active
@@ -801,7 +817,7 @@ bool Renderer::Composite(ID3D11DeviceContext* context, Polarity polarity,const H
     context->ClearState();
     static_assert(sizeof(heatfield::Spot)==48 && offsetof(HeatView,sources)==128);
     D3D11_MAPPED_SUBRESOURCE mapped{};
-    if(FAILED(context->Map(state.surfaceConstants.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))return fail();
+    if(FAILED(context->Map(state.surfaceConstants.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))return fail("constant-map");
     HeatView data{};
     if(heat && std::isfinite(heat->proj[0]) && std::isfinite(heat->proj[5]) &&
        std::abs(heat->proj[0])>1e-6f && std::abs(heat->proj[5])>1e-6f) data=*heat;
@@ -811,6 +827,8 @@ bool Renderer::Composite(ID3D11DeviceContext* context, Polarity polarity,const H
         targetDesc.Format==DXGI_FORMAT_R11G11B10_FLOAT || targetDesc.Format==DXGI_FORMAT_R32G32B32A32_FLOAT;
     static_assert(sizeof(HeatView)%16==4);
     std::memcpy(static_cast<unsigned char*>(mapped.pData)+sizeof(data),&linear,sizeof(linear));
+    const float rectangle[]{viewport.TopLeftX,viewport.TopLeftY,viewport.Width,viewport.Height};
+    std::memcpy(static_cast<unsigned char*>(mapped.pData)+kSensorRectAt,rectangle,sizeof rectangle);
     context->Unmap(state.surfaceConstants.Get(),0);
     ID3D11Buffer* cb=state.surfaceConstants.Get();
     context->PSSetConstantBuffers(1,1,&cb);
@@ -821,8 +839,6 @@ bool Renderer::Composite(ID3D11DeviceContext* context, Polarity polarity,const H
     context->OMSetBlendState(state.overwriteBlend.Get(), nullptr, 0xFFFFFFFFu);
     context->OMSetDepthStencilState(state.noDepthState.Get(), 0);
     context->RSSetState(state.fullscreenRasterizer.Get());
-    const D3D11_VIEWPORT viewport{0.0f, 0.0f, static_cast<float>(desc.Width),
-        static_cast<float>(desc.Height), 0.0f, 1.0f};
     context->RSSetViewports(1, &viewport);
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     context->VSSetShader(state.fullscreenShader.Get(), nullptr, 0);

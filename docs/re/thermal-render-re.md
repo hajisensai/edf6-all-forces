@@ -10,6 +10,14 @@
 - 载具开火另外记录炮管余热。仅在当前车体控制块、武器持有者和炮口索引匹配时，从本帧骨骼重建炮口。连续开火累积，停火按 5 秒时间常数衰减。炮管热斑只影响显示。
 - 排障日志中 THERMAL input 表示收到按键边沿，active 表示 GPU 已合成，surface refused 表示渲染条件未通过。日志给出实际模式、模型数和网格绘制数。
 
+## 热源和特效开关
+
+即使关闭 `GpuFx` 或 `GpuFxLayers`，热像仍接收成功射击、喷火、喷流和爆炸事件。冷却使用游戏时间。恢复特效时不会补发关闭期间的可见烟火。观察者的车身不进入目标遮罩，自己的炮管单独按武器、控制块和当前炮口位置登记。切换时的 `ownBarrel` 数值记录本次实际参与合成的本人炮管热斑数。
+
+第一次进入热像时，只接收当前模式完成采样后的快照。采用首个可信的不透明场景深度。原生特效晚于模型绘制，可能换到同样大小的另一份深度。被动观察不再因此丢掉已经采集的目标。每次真正绘制热像目标仍会核对深度资源和视口，最终合成时再次校验。分屏子视口按自己的左上角和宽高重建世界坐标，不改动另一侧的像素。
+
+`python tests/autopilot/gunpunch_run.py --no-foot --only BMPT --thermal-isolate` 连续验证正常、关闭粒子层、关闭 GPU 特效三组状态。两次切换设置后各等 21 秒使旧炮管自然冷却。每轮依次进入白热、开火、黑热、光学。关闭特效时要求开火前没有本车炮管余热，开火后必须重新采集。D3D11 WARP 测试另覆盖同尺寸临时深度切换、捕获错用其他深度必须失败、分屏亮点投影和另一侧像素不变。
+
 ## 原生入口与身份
 
 以下 RVA 仅支持 Steam EDF.dll TimeDateStamp `0x678CCB46`；安装前逐字节校验调用点、参数准备和目标函数头，失配保留光学画面。
@@ -39,7 +47,7 @@
 
 官方契约：资源复制要求尺寸与 DXGI 类型组兼容（[CopyResource](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-id3d11devicecontext-copyresource)）；SRV 与输出资源不能同时冲突绑定（[OMSetRenderTargets](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-id3d11devicecontext-omsetrendertargets)）；插件可通过 [SwapDeviceContextState](https://learn.microsoft.com/en-us/windows/win32/api/d3d11_1/nf-d3d11_1-id3d11devicecontext1-swapdevicecontextstate) 保存和恢复完整上下文状态。
 
-当前支持单采样、单全尺寸视口、二维单 mip / 单 array 表面及 D16 / D24S8 / D32 / D32S8 深度。多采样、混用深度方向、stream output、存在单 draw 内条件 stencil 写依赖、资源或格式失配时，整帧保留原画面并报告热像不可用。透明 pass 不伪造不透明热源；alpha discard / 自定义像素深度与普通不透明网格的覆盖差异仍需实机检查。
+当前支持单采样、每次绘制一个完整或分屏子视口、二维单 mip / 单 array 表面及 D16 / D24S8 / D32 / D32S8 深度。多采样、混用深度方向、stream output、存在单 draw 内条件 stencil 写依赖、资源或格式失配时，整帧保留原画面并报告热像不可用。透明 pass 不伪造不透明热源；alpha discard / 自定义像素深度与普通不透明网格的覆盖差异仍需实机检查。
 
 Commander 的遮挡查询只在 cmd5 成对 Begin / End，正常 cmd1 / pass1 不处于 Umbra 活动查询中。没有全局证明外层性能统计 query 完全不存在；追加采集 draw 会计入这类外层统计。
 

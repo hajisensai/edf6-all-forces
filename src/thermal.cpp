@@ -52,6 +52,9 @@ struct Snapshot {
     bool enabled=false,eligible=false,inSight=false;
     bool night=false;          // night vision drawn on this player's world views (on foot, switched on, not the map's view)
     float nightGain=6.0f;      // ini InfantryNightVisionGain
+    // The UI can request thermal before the simulation finishes walking
+    // the scene. Only consume the snapshot made for that exact request.
+    Mode sampledMode=Mode::optical;
     unsigned count=0;
     const void* model[kModels]{};
     unsigned char band[kModels]{};
@@ -161,11 +164,33 @@ Player* ViewPlayer(const void* view) noexcept {
     return MainView(view) ? Find(PlayerHuman()) : nullptr;
 }
 ID3D11DeviceContext* Context(void* native) noexcept {return native ? At<ID3D11DeviceContext*>(native,8) : nullptr;}
-void Failed() noexcept {
+void Failed(ID3D11DeviceContext* context,const char* operation) noexcept {
     frame.failed=true;
     if(frame.player) {
-        if(frame.player->reason.load()!=Reason::unsupportedSurface)
-            Log("THERMAL surface refused after %u captured draws, %u models",frame.captured,frame.shot.count);
+        if(frame.player->reason.load()!=Reason::unsupportedSurface) {
+            Log("THERMAL surface refused after %u captured draws, %u models op=%s stage=%s",frame.captured,frame.shot.count,operation,frame.gpu.FailureStage());
+            if(context && Cfg().debug) {
+                ID3D11RenderTargetView* targets[8]{};
+                ID3D11DepthStencilView* depth=nullptr;
+                context->OMGetRenderTargets(8,targets,&depth);
+                D3D11_DEPTH_STENCIL_VIEW_DESC dd{};
+                if(depth){depth->GetDesc(&dd);depth->Release();}
+                D3D11_VIEWPORT vp{};UINT count=1;context->RSGetViewports(&count,&vp);
+                Log("THERMAL final viewport %.0f,%.0f %.0fx%.0f depth=%u dim=%u",vp.TopLeftX,vp.TopLeftY,vp.Width,vp.Height,
+                    static_cast<unsigned>(dd.Format),static_cast<unsigned>(dd.ViewDimension));
+                for(unsigned i=0;i<8;++i)if(targets[i]) {
+                    D3D11_RENDER_TARGET_VIEW_DESC d{};targets[i]->GetDesc(&d);
+                    ID3D11Resource* res=nullptr;targets[i]->GetResource(&res);targets[i]->Release();
+                    ID3D11Texture2D* tex=nullptr;D3D11_TEXTURE2D_DESC desc{};
+                    if(res) {
+                        if(SUCCEEDED(res->QueryInterface(IID_PPV_ARGS(&tex)))){tex->GetDesc(&desc);tex->Release();}
+                        res->Release();
+                    }
+                    Log("THERMAL final RTV%u fmt=%u dim=%u %ux%u samples=%u",i,static_cast<unsigned>(d.Format),
+                        static_cast<unsigned>(d.ViewDimension),desc.Width,desc.Height,desc.SampleDesc.Count);
+                }
+            }
+        }
         frame.player->effective.store(Mode::optical,std::memory_order_release);
         frame.player->reason.store(Reason::unsupportedSurface,std::memory_order_release);
     }
@@ -191,12 +216,12 @@ void ViewBegin(void* native,const void* view) noexcept {
         frame.gpu.Invalidate();frame.night=true;frame.used=true;return;
     }
     if(!frame.shot.night)p->nightShown.store(false,std::memory_order_release);
-    if(frame.mode==Mode::optical || !frame.shot.enabled || !frame.shot.eligible || !frame.shot.inSight ||
+    if(frame.mode==Mode::optical || frame.shot.sampledMode!=frame.mode || !frame.shot.enabled || !frame.shot.eligible || !frame.shot.inSight ||
        !stepfresh::Fresh(frame.shot.at)) {frame.gpu.Invalidate();return;}
     frame.captured=0;
     frame.active=frame.gpu.BeginView(Context(native),++frame.serial);
     if(frame.active)frame.used=true;
-    else Failed();
+    else Failed(Context(native),"begin");
 }
 void __fastcall BeginHook(void* manager,void* native,const void* view) {
     reinterpret_cast<StageFn>(image+kViewBegin)(manager,native,view);
@@ -232,7 +257,7 @@ void ThermalEnd(void* native,const void* view) noexcept {
                     frame.shot.count,frame.captured,heat.sources.count,own);
             }
             p.effective.store(frame.mode,std::memory_order_release);p.reason.store(Reason::active,std::memory_order_release);
-        } else Failed();
+        } else Failed(Context(native),"composite");
     }
     frame.active=false;frame.target=false;
 }
@@ -501,6 +526,7 @@ void TickPlayer(Player& p,unsigned char* human,bool enabled,unsigned toggleKey) 
         if(was==Reason::notInSight || was==Reason::optical || was==Reason::hooksUnavailable)
             p.reason.store(Reason::waitingFrame,std::memory_order_release);
         VisitEnemies(vehicle,&Gather,&shot);GatherWorld(shot,human,vehicle);
+        shot.sampledMode=want;
     }
     Publish(p,shot);
 }
@@ -568,11 +594,11 @@ void Reset() noexcept {
 }
 bool WantsCapture() noexcept {return frame.active && frame.target && !frame.failed;}
 void ObserveSurface(ID3D11DeviceContext* context,int pass) noexcept {
-    if(frame.active && !frame.failed && pass==1 && !frame.gpu.ObserveSurface(context))Failed();
+    if(frame.active && !frame.failed && pass==1 && !frame.gpu.ObserveSurface(context))Failed(context,"observe");
 }
 void CaptureIndexed(ID3D11DeviceContext* context,unsigned count,unsigned first,int base) noexcept {
     if(!WantsCapture())return;
-    if(!frame.gpu.CaptureIndexed(context,count,first,base,frame.band))Failed();
+    if(!frame.gpu.CaptureIndexed(context,count,first,base,frame.band))Failed(context,"mesh");
     else ++frame.captured;
 }
 } // namespace crew::thermal

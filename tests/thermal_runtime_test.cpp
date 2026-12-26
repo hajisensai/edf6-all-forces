@@ -168,6 +168,23 @@ int main() {
     const auto step=[&](bool key){testKey=key;++testFrame;Tick(true,0x4E);};
     step(false);check(!InSession() && GetStatus().eligible,"offline local thermal seat remains eligible");
     check(GetStatus().requested==Mode::optical,"new seat starts optical");
+    {
+        alignas(16) unsigned char view[0x100]{};
+        testViewOwner=human;
+        check(SetMode(Mode::whiteHot),"render race fixture requests white hot");
+        ViewBegin(nullptr,view);
+        check(!frame.active && GetStatus().effective==Mode::optical,"an old optical snapshot cannot produce an empty thermal frame");
+        step(false);ViewBegin(nullptr,view);
+        check(frame.active && frame.shot.sampledMode==Mode::whiteHot,"the first complete snapshot starts capture");
+        check(SetMode(Mode::blackHot),"switch polarity while capture runs");
+        ThermalEnd(nullptr,view);
+        check(GetStatus().effective==Mode::optical,"a stale in-flight capture is never displayed");
+        ViewBegin(nullptr,view);check(!frame.active,"black hot waits for a matching snapshot");
+        step(false);ViewBegin(nullptr,view);ThermalEnd(nullptr,view);
+        check(GetStatus().effective==Mode::blackHot,"matching empty scenes are still legitimate thermal views");
+        check(SetMode(Mode::optical),"fixture resets mode");
+        testViewOwner=nullptr;step(false);
+    }
     step(true);check(GetStatus().requested==Mode::whiteHot,"actual configured key enters white-hot offline");
     step(true);check(GetStatus().requested==Mode::whiteHot,"held key is one edge");
     step(false);step(true);check(GetStatus().requested==Mode::blackHot,"second key edge enters black-hot");
