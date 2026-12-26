@@ -63,6 +63,8 @@
 #include "boarding_entrance.h"
 #include "mission_crew.h"
 #include "ground_snap.h"
+#include "origin_shift.h"
+#include "underground_recover_logic.h"
 #include "body506.h"
 #include "game_clock.h"
 #include "edf/game_frame.h"
@@ -797,6 +799,55 @@ struct UnderWatch { const void* object; float y; ULONGLONG ms,loggedAt; bool und
 // slot 0 whenever none was stale: past 64 objects the newcomers and slot 0 took each other's place every frame,
 // each time with no probe time, so they cast both rays every frame, 2026-10-07 CPU audit).
 UnderWatch underWatch[256]{};
+underground::State playerRecover{};
+underground::State vehicleRecover{};
+ULONGLONG playerRecoverProbeMs=0,vehicleRecoverProbeMs=0;
+OriginShiftHook undergroundOriginShift([](const float* off) noexcept {
+    underground::ShiftOrigin(playerRecover,off);
+    underground::ShiftOrigin(vehicleRecover,off);
+});
+
+bool HumanInVehicle(const unsigned char* human) noexcept {
+    const auto ctrl=At<const unsigned char*>(human,kHumanVehicleCtrl);
+    return ctrl && Readable(ctrl,0x10) && At<std::int32_t>(ctrl,8)!=0;
+}
+
+bool PlayerRidesVehicle(unsigned char* v) noexcept {
+    const unsigned count=SeatCount(v);
+    for(unsigned i=0;i<count;++i)if(SeatRider(SeatAt(v,i))==Rider::player)return true;
+    return false;
+}
+
+underground::Sample SampleUnderground(const unsigned char* obj,bool isHuman,ULONGLONG ms) noexcept {
+    underground::Sample s{};
+    const float* p=reinterpret_cast<const float*>(obj+kPosition);
+    if(!std::isfinite(p[0]+p[1]+p[2]))return s;
+    s.object=obj;
+    s.pos[0]=p[0];s.pos[1]=p[1];s.pos[2]=p[2];
+    s.valid=true;
+    s.ms=ms;
+    const float down[3]={p[0],p[1]-3000.0f,p[2]};
+    float belowHit[3]{};
+    if(MapGroundRay(p,down,belowHit)>=0.0f && std::isfinite(belowHit[1])) {
+        s.hasGroundBelow=true;
+        s.groundClearance=p[1]-belowHit[1];
+    }
+    const float upFrom[3]={p[0],p[1]+kProbeUp,p[2]},upTo[3]={p[0],p[1]-1.0f,p[2]};
+    float aboveHit[3]{};
+    if(MapGroundRay(upFrom,upTo,aboveHit)>=0.0f && std::isfinite(aboveHit[1])) {
+        s.hasSurfaceAbove=true;
+        s.surfaceAboveY=aboveHit[1];
+    }
+    const bool overhead=s.hasSurfaceAbove && (s.surfaceAboveY>p[1]+underground::kUnderOverhead);
+    s.grounded=isHuman ? (At<unsigned char>(obj,kHumanSupport)==2)
+                       : (s.hasGroundBelow && !overhead && s.groundClearance>=underground::kSafeClearanceMin &&
+                          s.groundClearance<=underground::kSafeClearanceMax);
+    const PlayArea pa=MapPlayArea();
+    s.hasPlayFloor=pa.hasFloor;
+    s.playFloorY=pa.floor;
+    s.insidePlayArea=!pa.ground || (p[0]>=pa.lo[0] && p[0]<=pa.hi[0] && p[2]>=pa.lo[1] && p[2]<=pa.hi[1]);
+    return s;
+}
 
 UnderWatch& WatchOf(const void* object) noexcept {
     UnderWatch* oldest=&underWatch[0];
@@ -836,7 +887,24 @@ void WatchUnder(const unsigned char* object,const char* what,const unsigned char
 }
 
 void UnderPlayer() noexcept {
-    if(const auto human=PlayerHuman())WatchUnder(human,"player",human);
+    unsigned char* const human=PlayerHuman();
+    if(!human)return;
+    WatchUnder(human,"player",human);
+    if(!Cfg().enabled || !Cfg().undergroundRecover)return;
+    if(human[kDead] || (At<std::uint8_t>(human,0x128)&1)!=0 || HumanInVehicle(human)) {
+        playerRecover.underSince=0;
+        return;
+    }
+    const ULONGLONG ms=GameMs();
+    if(playerRecoverProbeMs && ms>=playerRecoverProbeMs && ms-playerRecoverProbeMs<kUnderEveryMs)return;
+    playerRecoverProbeMs=ms;
+    const underground::Sample sample=SampleUnderground(human,true,ms);
+    const underground::Decision d=underground::Step(playerRecover,sample,0.5f);
+    if(d.action==underground::Action::none)return;
+    const char* const mode=d.action==underground::Action::toSurface ? "surface" : "safePos";
+    if(RecoverHuman(human,d.target))
+        Log("UNDERGROUND RECOVER player %p (%s) (%.1f,%.1f,%.1f) -> (%.1f,%.1f,%.1f)",human,mode,
+            sample.pos[0],sample.pos[1],sample.pos[2],d.target[0],d.target[1],d.target[2]);
 }
 
 // The player off a vehicle onto the floor (ground_snap.h Correct): from the frame they are on foot, kExitWatchMs in which the
@@ -873,7 +941,28 @@ void ExitGroundTick() noexcept {
 
 void UnderVehicle(unsigned char* v) noexcept {
     const int c=ClassOf(v);
-    WatchUnder(v,c>=0 ? kClasses[c].name : "vehicle",nullptr);
+    const char* const name=c>=0 ? kClasses[c].name : "vehicle";
+    WatchUnder(v,name,nullptr);
+    if(!Cfg().enabled || !Cfg().undergroundRecover || !v || v[kDead])return;
+    if((At<std::uint8_t>(v,0x128)&1)!=0 || !PlayerRidesVehicle(v))return;
+    const ULONGLONG ms=GameMs();
+    if(vehicleRecoverProbeMs && ms>=vehicleRecoverProbeMs && ms-vehicleRecoverProbeMs<kUnderEveryMs)return;
+    vehicleRecoverProbeMs=ms;
+    const underground::Sample sample=SampleUnderground(v,false,ms);
+    float lift=2.0f;
+    float mid[3]{},half[3]{};
+    if(gravity::VehicleBox(v,mid,half,nullptr) && std::isfinite(half[1]) && half[1]>0.5f && half[1]<20.0f)
+        lift=half[1]+0.5f;
+    const underground::Decision d=underground::Step(vehicleRecover,sample,lift);
+    if(d.action==underground::Action::none)return;
+    const float by[3]={d.target[0]-sample.pos[0],d.target[1]-sample.pos[1],d.target[2]-sample.pos[2]};
+    const char* why=nullptr;
+    const char* const mode=d.action==underground::Action::toSurface ? "surface" : "safePos";
+    if(gravity::RecoverVehicle(v,by,&why))
+        Log("UNDERGROUND RECOVER %s %p (%s) (%.1f,%.1f,%.1f) -> (%.1f,%.1f,%.1f)",name,v,mode,
+            sample.pos[0],sample.pos[1],sample.pos[2],d.target[0],d.target[1],d.target[2]);
+    else
+        Log("UNDERGROUND RECOVER %s %p failed: %s",name,v,why ? why : "unknown");
 }
 
 // The live objects of a team as the mission scripts count them: the game's own GetTeamObjectCount (0x1B5260 ->
@@ -1022,7 +1111,12 @@ void SubVehicle(unsigned char* v) noexcept { if(BodyOf(v)==PluginBody::sub){SubF
 void GroundVehicle(unsigned char* v) noexcept { if(IsGroundRobo(v))GroundFrame(v); }
 void UnderPlayerTick() noexcept { UnderPlayer(); }
 void UnderVehicleStep(unsigned char* v) noexcept { UnderVehicle(v); }
-void UnderReset() noexcept { for(auto& w:underWatch)w=UnderWatch{}; }   // the last mission's objects: their addresses may be the new ones
+void UnderReset() noexcept {
+    for(auto& w:underWatch)w=UnderWatch{};
+    underground::Reset(playerRecover);
+    underground::Reset(vehicleRecover);
+    playerRecoverProbeMs=vehicleRecoverProbeMs=0;
+}   // the last mission's objects: their addresses may be the new ones
 void ExitGroundWatchTick() noexcept { ExitGroundTick(); }
 }  // namespace frame
 

@@ -21,6 +21,8 @@ bool SidecarHoldsPlayer(const void* vehicle) noexcept;
 bool SidecarBulletPass(const void* owner,const void* target,const void* ownerCtrl) noexcept;
 // The game's warp of a human's character controller to `pos` (sidecar.cpp, as the ride exit does); false: not known.
 bool WarpHuman(unsigned char* human,const float* pos) noexcept;
+// Underground fall recovery for a human: warps to `pos` and zeroes carried fall velocity so they settle on the ground.
+bool RecoverHuman(unsigned char* human,const float* pos) noexcept;
 // A test's walk (streamworld.cpp NudgeStep): `human`'s move stick (x, z: -1..1, the camera's right and ahead or against them) in its next
 // pre-update, as the pad would give it; once. ProbeWalked: how many were taken in all.
 bool ProbeWalk(const void* human,float x,float z) noexcept;   // false: the stock's stick is not as read

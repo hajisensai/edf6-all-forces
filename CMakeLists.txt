@@ -1862,6 +1862,10 @@ add_test(NAME testhub_dump_source COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURC
 add_executable(rescue_logic_test tests/rescue_logic_test.cpp)
 target_compile_options(rescue_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME rescue_logic COMMAND rescue_logic_test)
+# Automatic underground fall recovery state machine (pure: src/underground_recover_logic.h).
+add_executable(underground_recover_test tests/underground_recover_test.cpp)
+target_compile_options(underground_recover_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME underground_recover COMMAND underground_recover_test)
 add_executable(sync_load_logic_test tests/sync_load_logic_test.cpp)
 target_compile_options(sync_load_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME sync_load_logic COMMAND sync_load_logic_test)

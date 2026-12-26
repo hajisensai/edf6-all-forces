@@ -37,7 +37,7 @@ namespace {
 using ::gravmath::Family;
 constexpr std::size_t kHavokGlobal=0x20B2958;   // g; the world wrapper W = g+0x10, the hknp world *(g+0x68)
 constexpr unsigned kGetBody=0x11AD2E0,kBodyObject=0x108260,kMotionType=0x11B14A0,kMass=0x11B13D0,kGetVel=0x11B1300,
-                   kSetVel=0x11B18F0,kGetPos=0x11B15B0,kClingLaunch=0x6DAA10,kWalkDetach=0x11B9880,kRagdollSetVel=0x6ECF20,
+                   kSetVel=0x11B18F0,kSetAngVel=0x11B1760,kGetPos=0x11B15B0,kClingLaunch=0x6DAA10,kWalkDetach=0x11B9880,kRagdollSetVel=0x6ECF20,
                    kRagdollBody=0x6EA430;
 const unsigned char kGetBodySig[]={0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83,0xEC,0x20,0x48,0x8B,0xF9,0x8B,0xDA,0x48,0x8B,0x49,0x58,
                                    0x48,0x83,0xC1,0x20,0x48,0x8B,0x01,0xFF,0x50,0x68,0x85,0xC0,0x74};
@@ -54,6 +54,8 @@ const unsigned char kMassTail[]={0x0F,0x57,0xD2,0xF2,0x0F,0x10,0x40,0x40};   // 
 const unsigned char kGetVelTail[]={0x48,0x83,0xC0,0x60};                     // ...then &motion+0x60
 const unsigned char kSetVelSig[]={0x48,0x8B,0x81,0x00,0x01,0x00,0x00,0x4C,0x8B,0xC2,0x8B,0x91,0xF0,0x00,0x00,0x00,0x45,0x33,0xC9,0x4C,
                                   0x8B,0x50,0x58,0x49,0x8B,0x42,0x18,0x49,0x8D,0x4A,0x18,0x48,0xFF,0xA0,0xA8,0x00,0x00};  // slot 21 (+0xA8)
+const unsigned char kSetAngVelSig[]={0x48,0x8B,0x81,0x00,0x01,0x00,0x00,0x4C,0x8B,0xC2,0x8B,0x91,0xF0,0x00,0x00,0x00,0x45,0x33,0xC9,0x4C,
+                                     0x8B,0x50,0x58,0x49,0x8B,0x42,0x18,0x49,0x8D,0x4A,0x18,0x48,0xFF,0xA0,0xB0,0x00,0x00}; // slot 22 (+0xB0)
 const unsigned char kGetPosSig[]={0x48,0x83,0xEC,0x28,0x48,0x8B,0x81,0x00,0x01,0x00,0x00,0x8B,0x91,0xF0,0x00,0x00,0x00,0x48,0x8B,0x48,
                                   0x58,0x48,0x8B,0x41,0x20,0x48,0x83,0xC1,0x20,0xFF,0x90,0x80,0x00,0x00,0x00,0x48,0x83,0xC0,0x30};
 const unsigned char kClingLaunchSig[]={0xC6,0x41,0x70,0x00,0x44,0x89,0x81,0xB8,0x00,0x00,0x00,0x0F,0x10,0x02,0x0F,0x11};
@@ -111,6 +113,9 @@ constexpr std::size_t kFlightBody=0x1650,kPlace=0x90;
 // The vehicles a walk controller carries, by their exact class (504, 612 Nix, Begaruta, Proteus; Barga): its ctor 0x11B8B90 on it at
 // 0x635763 / 0x60170E.
 constexpr Walker kWalkingVehicles[]={{0x17DA960,0x1720},{0x17DD440,0x1720},{0x17DE0A8,0x1720},{0x17DEC40,0x1720},{0x17D98C8,0x1F60}};
+// Vehicle502_GroundRobo (Depth Crawler): clings via 0x6DB060 on +0x1810, smoothed move velocity at +0x1AD0.
+constexpr unsigned kVtGroundRobo=0x17DA028;
+constexpr std::size_t kGroundRoboCling=0x1810,kGroundRoboVel=0x1AD0;
 constexpr float kSameMass=0.01f;        // an ownerless body's mass within this share of its own: still the same body
 constexpr float kMostJump=5.0f;         // m an ownerless body may be off its last place beyond its speed...
 constexpr float kMostBodySpeed=300.0f;  // ...m/s at most (a throw is at most 90 m/s, a blast's debris less)
@@ -680,6 +685,56 @@ bool ShiftVehicle(const void* vehicle,const float* by,const char** why) noexcept
             reinterpret_cast<BodySetFn>(image+kSetPosition)(bodies[i],to);
         }
         if(IsA(o,kTdHelicopter))for(int i=0;i<3;++i)Put<float>(o,kPlace+4*static_cast<std::size_t>(i),At<float>(o,kPlace+4*static_cast<std::size_t>(i))+by[i]);   // as its own clamp does (0x65449B)
+        return true;
+    } __except(EXCEPTION_EXECUTE_HANDLER){return Refused(why,"a fault as it was read or moved");}
+}
+bool RecoverVehicle(const void* vehicle,const float* by,const char** why) noexcept {
+    if(!Ready())return Refused(why,"the gravity operations are not in");
+    if(!vehicle || !by || !std::isfinite(by[0]+by[1]+by[2]))return Refused(why,"no vehicle, or nowhere to put it");
+    __try {
+        auto* const o=static_cast<unsigned char*>(const_cast<void*>(vehicle));
+        if(!Readable(o,0x320) || !IsA(o,kTdVehicle))return Refused(why,"not a vehicle");
+        if(o[kDead])return Refused(why,"a wreck");
+        alignas(16) static constexpr float kZero[4]{0.0f,0.0f,0.0f,0.0f};
+        const bool canStopAng=Matches(kSetAngVel,kSetAngVelSig,sizeof(kSetAngVelSig));
+        // Depth Crawler (502_GroundRobo): cling controller at +0x1810 (0x614510 -> 0x6DB060).
+        if(VtIs(o,kVtGroundRobo)) {
+            if(!Matches(kClingPlace,kClingPlaceSig,sizeof(kClingPlaceSig)) || !Readable(o+kGroundRoboCling,kClingRadius+4,true))
+                return Refused(why,"its cling controller cannot be moved");
+            auto* const ctrl=o+kGroundRoboCling;
+            alignas(16) float to[4]={At<float>(o,kPlace)+by[0],At<float>(o,kPlace+4)+by[1],At<float>(o,kPlace+8)+by[2],0.0f};
+            if(!std::isfinite(to[0]+to[1]+to[2]))return Refused(why,"cling position is not finite");
+            reinterpret_cast<BodySetFn>(image+kClingPlace)(ctrl,to);
+            std::memset(ctrl+kClingVel,0,12);
+            if(Readable(o+kGroundRoboVel,12,true))std::memset(o+kGroundRoboVel,0,12);
+            if(void* b=At<void*>(ctrl,kClingBody); b && Readable(b,0x110))
+                reinterpret_cast<BodySetFn>(image+kSetVel)(b,kZero);
+            for(int i=0;i<3;++i)Put<float>(o,kPlace+4*static_cast<std::size_t>(i),to[i]);
+            return true;
+        }
+        // Walking mechs (504, 612 Nix, Begaruta, Proteus, Barga): walk controller + zeroed fall speed.
+        for(const Walker& w:kWalkingVehicles) {
+            if(!VtIs(o,w.vtable))continue;
+            auto* const ctrl=o+w.walk;
+            if(!WalkTo(ctrl,by,true))return Refused(why,"its walk controller cannot be put");
+            if(Readable(ctrl+kWalkVel,16,true))std::memset(ctrl+kWalkVel,0,16);
+            if(void* b=At<void*>(ctrl,kWalkBody); b && Readable(b,0x110))
+                reinterpret_cast<BodySetFn>(image+kSetVel)(b,kZero);
+            return true;
+        }
+        if(!VehicleCode())return Refused(why,"unexpected EDF.dll code at 0x11B1A00 or 0x17E720");
+        void* bodies[kMostRagdollBodies+1];
+        const int n=VehicleBodies(o,true,bodies,static_cast<int>(kMostRagdollBodies)+1,why);
+        if(!n)return false;
+        float at[kMostRagdollBodies+1][4]{};
+        for(int i=0;i<n;++i)if(!Vec(bodies[i],kGetPos,at[i]))return Refused(why,"a body of it is nowhere (not a number)");
+        for(int i=0;i<n;++i) {
+            alignas(16) const float to[4]={at[i][0]+by[0],at[i][1]+by[1],at[i][2]+by[2],1.0f};
+            reinterpret_cast<BodySetFn>(image+kSetPosition)(bodies[i],to);
+            reinterpret_cast<BodySetFn>(image+kSetVel)(bodies[i],kZero);
+            if(canStopAng)reinterpret_cast<BodySetFn>(image+kSetAngVel)(bodies[i],kZero);
+        }
+        if(IsA(o,kTdHelicopter))for(int i=0;i<3;++i)Put<float>(o,kPlace+4*static_cast<std::size_t>(i),At<float>(o,kPlace+4*static_cast<std::size_t>(i))+by[i]);
         return true;
     } __except(EXCEPTION_EXECUTE_HANDLER){return Refused(why,"a fault as it was read or moved");}
 }

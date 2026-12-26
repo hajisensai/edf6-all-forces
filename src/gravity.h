@@ -100,6 +100,10 @@ bool Round(const Target& t,float* middle,float* radius,float* tall) noexcept;
 // them, as its clamp 0x65449B does. False: not one that can be, `why` (may be null) set to what stops it. Whether it may be is the caller's
 // to ask (OnlineRunsHere, StreamBody::player, Holding).
 bool ShiftVehicle(const void* vehicle,const float* by,const char** why=nullptr) noexcept;
+// Underground fall recovery: moves any vehicle (including Depth Crawler cling controller, walking mechs, wheeled/tracked
+// hulls, stock helicopters, and player-ridden 506 aircraft) by `by` (m) and zeroes its linear and angular fall velocity
+// so it settles cleanly instead of immediately punching through the ground again. False: `why`.
+bool RecoverVehicle(const void* vehicle,const float* by,const char** why=nullptr) noexcept;
 // The box round the shapes of all its bodies in the world (body_box.cpp) along the game's axes: its middle and half its size. False: `why`.
 // Not the ragdoll's own 0x6E9F90: that is the box round its bodies' centres of mass, a tank's 0.8 m short of its tracks.
 bool VehicleBox(const void* vehicle,float* middle,float* half,const char** why=nullptr) noexcept;

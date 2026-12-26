@@ -12117,6 +12117,13 @@
    ],
    "scripts": []
   },
+  "underground_recover": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "underlay_writer_settled": {
    "labels": [
     "autoturret-tools",

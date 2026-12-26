@@ -623,6 +623,11 @@ K('SupportUnitOnAllies', 'supportUnitOnAllies', BOOL, True,
 K('RouteGuidePath', 'routeGuidePath', BOOL, True,
   note=("the stock route guide strip along the navmesh route's corners, not through walls (route_guide.cpp)",),
   ini=('; 原版的引导路线（任务里从玩家脚下指向目的地、一串滚动箭头连成的线）：原版把寻路找到的路线拐点删掉一部分、再画成切过拐角的曲线，所以线会穿进墙里；EDF5 任务的引导线还会指向地图原点。开启后沿寻路拐点画折线、不删拐点，EDF5 任务的线跟着脚本点名的目标。0 = 原版',)),
+K('UndergroundRecover', 'undergroundRecover', BOOL, True,
+  note=('auto-recover local player or their ridden vehicle when fallen under the terrain into the void (crew.cpp)',),
+  ini=(
+      '; 掉地下自动复位：本地玩家步行或驾驶载具穿模掉进地形下方虚空时，自动复位回正上方地面（或最近安全落脚点）并清零下落速度，',
+      '; 避免每次掉地下只能重开任务。仅在脚下无任何固定地面时触发，洞穴、隧道、桥下、室内均不会误触。0 = 关闭（仅保留日志诊断）。默认 1',)),
 K('StockMissilePN', 'stockMissilePN', BOOL, True,
   note=("every stock homing round (anyone's) steers by proportional navigation at its own strength (guidance.cpp)",),
   ini=(

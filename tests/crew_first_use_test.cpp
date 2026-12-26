@@ -131,6 +131,8 @@ float MapGroundRay(const float* a,const float* b,float* hit) noexcept {
     hit[0]=a[0];hit[1]=y;hit[2]=a[2];return a[1]-y;
 }
 bool WarpHuman(unsigned char* h,const float* p) noexcept{std::memcpy(warpedTo,p,12);std::memcpy(h+kPosition,p,12);++warpCount;return true;}
+bool RecoverHuman(unsigned char* h,const float* p) noexcept{return WarpHuman(h,p);}
+PlayArea MapPlayArea() noexcept{return PlayArea{{-2000.0f,-2000.0f},{2000.0f,2000.0f},false,0.0f,false};}
 void NpcPostInput(unsigned char*) noexcept{}
 void NpcGunnersInput(unsigned char*) noexcept{}
 // Unrelated production hooks are linked but must never run in this fixture.
@@ -195,7 +197,7 @@ void BarrageTick() noexcept{}   // ...and the barrages' rounds (barrage.cpp, not
 void AndryushaTick() noexcept{}   // ...and the Andryusha's carriers (andryusha.cpp, not linked here)
 void SupportPointsTick() noexcept{}    // ...the map's support pt (support_points.cpp, not linked here)
 void SupportWarningTick() noexcept{}   // ...the supports' warnings (support_warning.cpp, not linked here)
-namespace gravity { void Frame() noexcept{} namespace net { void Frame() noexcept{} } }   // crew.cpp's GravityTick calls these (gravity.cpp, gravitygun.cpp, floatgun.cpp, not linked here)
+namespace gravity { void Frame() noexcept{} bool VehicleBox(const void*,float*,float*,const char**) noexcept{return false;} bool RecoverVehicle(const void*,const float*,const char**) noexcept{return false;} namespace net { void Frame() noexcept{} } }   // crew.cpp's GravityTick calls these (gravity.cpp, gravitygun.cpp, floatgun.cpp, not linked here)
 void GravityGunTick() noexcept{}
 void MapCommandQueueTick() noexcept{}   // crew.cpp's SharedFrameTick advances the map's queues (mapcmd.cpp, not linked here)
 void AuraTick() noexcept{}   // crew.cpp's SharedFrameTick applies the aura trucks (aura.cpp, not linked here)
