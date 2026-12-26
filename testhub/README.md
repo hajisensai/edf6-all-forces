@@ -194,6 +194,8 @@ node node_modules/wrangler/bin/wrangler.js deploy --config wrangler.toml
 
 将同一个随机只读凭据配置为 Worker secret 和 GitHub Actions secret `EDF6_MODEL_INPUT_TOKEN`。它只允许对 `/api/ci/release-models/<sha256>.zip` 发起 GET 或 HEAD。tag 与默认分支验证通过后，CI 恢复模型并校验每个文件。完整安装器封包后，CI 再从 ZIP 核对清单中的全部模型。
 
+EDF6Coop 自动发版走独立前缀与独立只读凭据：`EDF6COOP_ASSETS_TOKEN` 仅允许对 `/api/ci/coop-assets/<sha256>.zip`（R2 键 `ci/coop-assets/<sha256>.zip`）发起 GET 或 HEAD，用于 CI 恢复 `LYT_MAINFRAME.SGO` 与 `ONLINEHUDTEXTURE.RAB`，与 `EDF6_MODEL_INPUT_TOKEN` 互不互通。
+
 整合包分两个槽位：
 `main` 主包、`models` 模型包（主包的 `models-required.json` 写明要哪一版模型包）。
 一版可以有多个文件：模型包按 QQ 群 4 GB 上限分成 `…-1of2.zip`、`…-2of2.zip` 等（即 `models-required.json` 的 `model_packs`），
