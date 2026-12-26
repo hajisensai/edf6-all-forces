@@ -394,16 +394,28 @@ void ThermalPush(const Thermal& th,const blastfx::Thermal& s,double dt) noexcept
     std::vector<const unsigned char*> around;
     Near(th.foot,static_cast<float>(blastfx::kInflowReach*s.radius),around);
     for(const unsigned char* o:around) {
+        if(gravity::IsAttachedHuman(o))continue;
         gravity::Target t;
-        if(!gravity::TargetOf(o,0xFFFFFFu,&t) && !gravity::DownedTarget(o,&t))continue;
+        if(!gravity::DownedTarget(o,&t) && !gravity::TargetOf(o,0xFFFFFFu,&t))continue;
         if(IsVehicle(o) || !(t.kg>=kInflowLeastKg && t.kg<=kInflowMostKg) || !PushesHere(t,th))continue;
         float at[3];
         if(!gravity::Position(t,at))continue;
         const float dx=th.foot[0]-at[0],dz=th.foot[2]-at[2],r=std::sqrt(dx*dx+dz*dz);
         if(!(r>0.5f))continue;
+        const blast::Body shape=BlastWaveShape(t);
+        const double wind=blastfx::InflowSpeed(s,r);
+        if(t.kind==gravity::Kind::walk && shape.push==blast::PushClass::human && gravity::Landed(t)) {
+            // Grounded standing soldier braces against surface inflow; only extreme winds shove via walk+0x60 without detaching.
+            const double shove=blastfx::InflowGroundedShove(wind,shape);
+            if(shove>1e-3 && std::isfinite(shove) && gravity::Update(t)==gravity::Liveness::live && t.kind==gravity::Kind::walk) {
+                const float sv[3]={static_cast<float>(shove*dx/r),0.0f,static_cast<float>(shove*dz/r)};
+                gravity::ShoveWalk(t,sv);
+            }
+            continue;
+        }
         float vel[3]={0.0f,0.0f,0.0f};
         const double toward=gravity::Velocity(t,vel) ? (vel[0]*dx+vel[2]*dz)/r : 0.0;   // its speed toward the foot already
-        const double dv=blastfx::InflowDvRelative(blastfx::InflowSpeed(s,r),toward,BlastWaveShape(t),dt);
+        const double dv=blastfx::InflowDvRelative(wind,toward,shape,dt);
         if(!(dv>1e-3) || !std::isfinite(dv))continue;
         const float v[3]={static_cast<float>(dv*dx/r),0.0f,static_cast<float>(dv*dz/r)};
         if(gravity::Update(t)==gravity::Liveness::live)gravity::AddVelocity(t,v);

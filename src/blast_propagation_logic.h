@@ -108,6 +108,43 @@ inline Vec3 TrainPushDv(const Wave& first,Vec3 dir,const LaterWaves& l,const Bod
     for(int i=0;i<l.n;++i)add(l.w[i],l.dir[i]);
     return v;
 }
+// Relative-velocity push across the wave train given current world velocity `vNow`: each wave integrates drag against
+// (u(t) - vAlong) so moving bodies never accelerate past the wind.
+inline Vec3 TrainPushStepDv(const Wave& first,Vec3 dir,const LaterWaves& l,const Body& b,Vec3 vNow,double t0,double t1) noexcept {
+    Vec3 v{};
+    const auto add=[&](const Wave& w,Vec3 d) noexcept {
+        if(!w)return;
+        const double vAlong=static_cast<double>(vNow.x)*d.x+static_cast<double>(vNow.y)*d.y+static_cast<double>(vNow.z)*d.z;
+        const double dv=PushStepDv(w,b,vAlong,t0,t1);
+        if(!std::isfinite(dv))return;
+        v.x+=static_cast<float>(dv*d.x);v.y+=static_cast<float>(dv*d.y);v.z+=static_cast<float>(dv*d.z);
+    };
+    add(first,dir);
+    for(int i=0;i<l.n;++i)add(l.w[i],l.dir[i]);
+    return v;
+}
+// Combined initial blast impulse (magnitude + wind direction) for the first arrival and any near-simultaneous echoes
+// arriving within `mergeWindowSec` of `first.ta` (sets bit i in `mergedMask` for each merged echo).
+struct CombinedPush { double dvPeak=0.0; Vec3 dir{}; std::uint8_t mergedMask=0; };
+inline CombinedPush TrainInitialHumanPush(const Wave& first,Vec3 dir,const LaterWaves& l,const Body& b,double mergeWindowSec=0.06) noexcept {
+    CombinedPush out{};
+    if(!first)return out;
+    double vx=0.0,vy=0.0,vz=0.0;
+    const double d0=PeakPushDv(first,b);
+    vx+=d0*dir.x;vy+=d0*dir.y;vz+=d0*dir.z;
+    for(int i=0;i<l.n;++i) {
+        if(l.w[i].ta-first.ta>mergeWindowSec)continue;
+        const double di=PeakPushDv(l.w[i],b);
+        vx+=di*l.dir[i].x;vy+=di*l.dir[i].y;vz+=di*l.dir[i].z;
+        out.mergedMask|=static_cast<std::uint8_t>(1u<<i);
+    }
+    const double mag=std::sqrt(vx*vx+vy*vy+vz*vz);
+    if(mag>1e-5 && std::isfinite(mag)) {
+        out.dvPeak=mag;
+        out.dir=Vec3{static_cast<float>(vx/mag),static_cast<float>(vy/mag),static_cast<float>(vz/mag)};
+    }
+    return out;
+}
 // The stand-in for a trace that cannot answer in time (dropped from a full queue, its wave gone, or past the wait
 // below) or is not made (a listener too far for one): the free field when the straight line is clear, the shadow's
 // (phase 1's kShadowScale) when it is not. One wave, along the straight line's wind.

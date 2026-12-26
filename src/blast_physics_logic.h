@@ -77,6 +77,12 @@ inline double WindSpeed(double p) noexcept {
     if(p<=0.0)return p/(kRho0*kC0);
     return 5.0*p/(7.0*kP0)*kC0/std::sqrt(1.0+6.0*p/(7.0*kP0));
 }
+// Shocked air density behind a normal shock in gamma 1.4 air (kg/m^3); ambient for non-positive overpressure.
+// Satisfies 0.5 * ShockedDensity(p) * WindSpeed(p)^2 == DynamicPressure(p) identically for p > 0.
+inline double ShockedDensity(double p) noexcept {
+    if(p<=0.0)return kRho0;
+    return kRho0*(7.0*kP0+6.0*p)/(7.0*kP0+p);
+}
 // The dynamic pressure, signed as the wind (negative: blowing back toward the centre).
 inline double DynamicPressure(double p) noexcept {
     if(p<=0.0)return -p*p/(2.0*kGamma*kP0);
@@ -277,17 +283,31 @@ inline double ReflectedPressure(double ps) noexcept {
 // What a body is to the wind: its mass (kg), the area it shows the blast (m^2), its drag coefficient and its size across
 // the wind (m: the reflection on its front face clears in 3 size / U, Glasstone & Dolan 1977 §4.06).
 // `push`: the kind of target it is, for the cap on what one burst may give it (MostPushDv).
+// `dragArea`: effective drag cross-section (m^2) during translation (0 => use `area`). For a tumbling human in the
+// ground boundary layer this is ~0.58 of the upright standing area (Baker et al. 1983 ch. 9).
 enum class PushClass : std::uint8_t { human, insect, vehicle, body };
-struct Body { float kg=0,area=0,cd=1,depth=0; PushClass push=PushClass::body; };
-// The most velocity one burst may give a body (m/s, every wave and every frame of it together), by its kind: the
-// order of the stock throw (docs/re/explosion-re.md §2.3), so a bad sample (a reflection piled up in a corner, a body read
-// far too light) never flings a target off the map. Tuning constants, not physics (as kDamageMostRatio):
-//  - a man: the stock HumanBase slot 18 throws the downed body at 8 ln(R) whatever its distance: 27 m/s for a common
-//    large blast (R 30 m; 18 at R 10, 31 at R 50).
+struct Body { float kg=0,area=0,cd=1,depth=0; PushClass push=PushClass::body; float dragArea=0.0f; };
+inline float EffectiveDragArea(const Body& b) noexcept { return b.dragArea>0.0f ? b.dragArea : b.area; }
+// The most velocity a blast may give a body (m/s), by its kind:
+//  - a man (HumanBase): real ground-hugging blasts knock a soldier over and tumble them low across the ground rather
+//    than launching them upright at 45 degrees. Baker et al. 1983 ch. 9: whole-body translation above ~13-16 m/s is
+//    already severe/lethal; saturating at 13.5 m/s with low lift (<= 4.2 m/s upward) yields ~3-13 m knockdowns.
 //  - a giant insect: the stock slot 47 launches it at about 2 R: 30 m/s for R 15.
 //  - a vehicle: the stock gives none; a hull of tonnes takes little from the wave anyway: 10 m/s.
 //  - anything else (a corpse's ragdoll, a crate, debris): as an insect, 30 m/s.
-constexpr double kMostDvHuman=27.0,kMostDvInsect=30.0,kMostDvVehicle=10.0,kMostDvBody=30.0;
+constexpr double kMostDvHuman=13.5,kMostDvInsect=30.0,kMostDvVehicle=10.0,kMostDvBody=30.0;
+// Human biomechanical blast response thresholds and limits (PlanHumanPush / BoundHumanBlastDv).
+constexpr double kHumanBraceDv=1.5;        // m/s: grounded soldier holds stance below this impulse
+constexpr double kHumanKnockdownDv=5.0;    // m/s: standing soldier is blown off feet into ragdoll at/above this
+constexpr double kHumanShoveMaxSpeed=4.5;  // m/s: peak grounded horizontal stagger speed (Tier 1)
+constexpr double kHumanSlideDecel=9.0;     // m/s^2: boot-ground friction decelerating a grounded stagger
+constexpr double kHumanAirNudgeMax=4.5;    // m/s: bounded midair nudge for Tier 1
+constexpr double kHumanRefusedAirMax=6.0;  // m/s: bounded midair knockback when game refuses knockdown (immunity/FF)
+constexpr double kHumanSatScale=14.0;      // m/s: tanh saturation scale for Tier 2 launch speed
+constexpr double kHumanMaxUpSpeed=4.2;     // m/s: ceiling on upward blast launch velocity (~0.6 m peak lift at g=14.7)
+constexpr double kHumanDownedMinDv=1.5;    // m/s: minimum impulse to push an already-downed ragdoll
+constexpr double kHumanCorpseMinDv=1.0;    // m/s: minimum impulse to push a dead human corpse
+constexpr float kHumanKnockdownGdiRadius=0.5f;   // > 1e-6 triggers HumanBase ragdoll; ln(0.5) < 0 => 0 stock speed
 inline double MostPushDv(PushClass c) noexcept {
     switch(c) {
     case PushClass::human:return kMostDvHuman;
@@ -383,7 +403,18 @@ inline Body InsectBody(Shape s,float r) noexcept {
 inline Body HumanBody(float kg) noexcept {
     const float m=kg>0.0f ? kg : 100.0f;
     const float scale=std::cbrt(m/100.0f);
-    return Body{m,0.8f*scale*scale,1.2f,0.3f*scale,PushClass::human};
+    return Body{m,0.8f*scale*scale,1.2f,0.3f*scale,PushClass::human,0.0f};
+}
+// A human soldier or civilian (HumanBase): `kg` includes kit/exoskeleton (soldier_mass.h SoldierKg; 80 when unread).
+// Heavy armour and weapons raise density far more than silhouette (a 260 kg Fencer is ~1.3x wider, not 2x): area
+// scales weakly with mass. `dragArea` is the effective tumbling / ground-boundary-layer drag area (~0.58 of standing
+// silhouette; Baker et al. 1983 ch. 9 whole-body translation: Cd A ~ 0.50-0.55 m^2 for an adult).
+inline Body SoldierBody(float kg) noexcept {
+    const float m=kg>0.0f ? kg : 80.0f;
+    const double ratio=static_cast<double>(m)/80.0;
+    const float area=static_cast<float>(std::clamp(0.80*std::pow(ratio,0.25),0.68,1.12));
+    const float depth=static_cast<float>(0.30*std::clamp(std::pow(ratio,0.20),0.90,1.25));
+    return Body{m,area,1.2f,depth,PushClass::human,0.58f*area};
 }
 // Anything else of a known mass: a vehicle (its total mass), a corpse's ragdoll, a container, a debris piece. Its
 // envelope from a bulk density (a vehicle's hull is mostly air: a 40 t tank's 7 x 3.5 x 2.5 m envelope is about 300
@@ -393,12 +424,205 @@ inline Body MassBody(float kg,bool vehicle) noexcept {
     if(!(kg>0.0f))return Body{};
     const double rho=vehicle ? 300.0 : 600.0;
     const double side=std::cbrt(kg/rho);
-    return Body{kg,static_cast<float>(side*side),1.05f,static_cast<float>(side),vehicle ? PushClass::vehicle : PushClass::body};
+    return Body{kg,static_cast<float>(side*side),1.05f,static_cast<float>(side),vehicle ? PushClass::vehicle : PushClass::body,0.0f};
 }
 // The velocity change of a body from the wave between t0 and t1 (m/s along the wind; negative: toward the centre).
 inline double PushDv(const Wave& w,const Body& b,double t0,double t1) noexcept {
     if(!(b.kg>0.0f))return 0.0;
     return PushImpulse(w,b,t0,t1)/b.kg;
+}
+// Relative-velocity velocity change (m/s along the wind) over [t0, t1] starting from existing velocity `vAlong` along
+// the wind direction: drag uses 0.5 rho(P) Cd A_drag (u(P) - v) |u(P) - v| so a moving body never accelerates past
+// the wind and overlapping waves naturally diminish as the target approaches wind speed.
+inline double PushStepDv(const Wave& w,const Body& b,double vAlong,double t0,double t1) noexcept {
+    if(!w || !(b.kg>0.0f) || !(b.area>0.0f) || !(t1>t0) || !std::isfinite(vAlong))return 0.0;
+    const double a=(std::max)(t0,w.ta),e=(std::min)(t1,TailEnd(w));
+    if(!(e>a))return 0.0;
+    const double clearing=3.0*(std::max)(0.0,static_cast<double>(b.depth))/ShockSpeed(w.ps);
+    const double excess=ReflectedPressure(w.ps)-w.ps;
+    const double dragArea=static_cast<double>(EffectiveDragArea(b));
+    const double invMass=1.0/static_cast<double>(b.kg);
+    double v=vAlong;
+    constexpr int kSteps=96;
+    const auto stepRange=[&](double from,double to) noexcept {
+        if(!(to>from))return;
+        const double h=(to-from)/kSteps;
+        for(int i=0;i<kSteps;++i) {
+            const double t=from+(i+0.5)*h;
+            const double p=Pressure(w,t);
+            const double u=WindSpeed(p);
+            const double rho=ShockedDensity(p);
+            const double du=u-v;
+            double f=0.5*rho*b.cd*dragArea*du*std::fabs(du);
+            const bool inClearing=clearing>0.0 && t-w.ta<clearing;
+            if(inClearing)f+=b.area*excess*FriedlanderShape((t-w.ta)/w.td,w.decay)*(1.0-(t-w.ta)/clearing);
+            double dv=f*invMass*h;
+            if(!inClearing) {
+                if(du>0.0 && dv>du)dv=du;
+                else if(du<0.0 && dv<du)dv=du;
+            }
+            v+=dv;
+        }
+    };
+    const double split=std::clamp(w.ta+clearing,a,e);
+    stepRange(a,split);
+    stepRange(split,e);
+    return v-vAlong;
+}
+// Peak outward velocity impulse (m/s) a wave gives a body initially at rest across its positive phase [ta, ta + td].
+inline double PeakPushDv(const Wave& w,const Body& b) noexcept {
+    if(!w)return 0.0;
+    return (std::max)(0.0,PushStepDv(w,b,0.0,w.ta,w.ta+w.td));
+}
+
+// ---- Human biomechanical blast translation model ------------------------------------------------------------------
+enum class HumanTier : std::uint8_t { brace, shove, knockdown };
+struct HumanPushPlan {
+    HumanTier tier=HumanTier::brace;
+    bool requestKnockdown=false;   // pass kHumanKnockdownGdiRadius in GDI so HumanBase enters native ragdoll
+    Vec3 vel{};                    // target launch velocity (ragdoll/corpse) or airborne nudge
+    Vec3 slideVel{};               // grounded horizontal stagger velocity (walk+0x60 friction slide)
+};
+inline Vec3 HorizontalUnit(Vec3 rawDir) noexcept {
+    const double h=std::sqrt(static_cast<double>(rawDir.x)*rawDir.x+static_cast<double>(rawDir.z)*rawDir.z);
+    if(!(h>1e-5) || !std::isfinite(h))return Vec3{0.0f,0.0f,0.0f};
+    return Vec3{static_cast<float>(rawDir.x/h),0.0f,static_cast<float>(rawDir.z/h)};
+}
+// Shapes a blast wind direction for a human knockdown/ragdoll launch: surface blasts run along the ground (Mach stem)
+// rather than shooting upright soldiers skyward at 45-60 degrees. Limits upward elevation to a realistic low tumble
+// (~8..17.5 deg) so the ragdoll lifts cleanly off the boots, lands quickly, and tumbles instead of soaring.
+inline Vec3 ShapeHumanLaunchDir(Vec3 rawDir) noexcept {
+    const double rx=rawDir.x,ry=rawDir.y,rz=rawDir.z;
+    const double len=std::sqrt(rx*rx+ry*ry+rz*rz);
+    if(!(len>1e-5) || !std::isfinite(len))return Vec3{0.0f,0.0f,0.0f};
+    const double nx=rx/len,ny=ry/len,nz=rz/len;
+    const double hlen=std::sqrt(nx*nx+nz*nz);
+    if(hlen<0.15) {
+        const double sy=ny>=0.0 ? 0.55 : -0.25;
+        const double hx=hlen>1e-5 ? nx/hlen : 1.0;
+        const double hz=hlen>1e-5 ? nz/hlen : 0.0;
+        const double ch=std::sqrt((std::max)(0.0,1.0-sy*sy));
+        return Vec3{static_cast<float>(hx*ch),static_cast<float>(sy),static_cast<float>(hz*ch)};
+    }
+    const double hx=nx/hlen,hz=nz/hlen;
+    const double sy=ny>=-0.10 ? std::clamp(ny*0.45,0.14,0.30) : std::clamp(ny*0.50,-0.25,0.08);
+    const double ch=std::sqrt((std::max)(0.0,1.0-sy*sy));
+    return Vec3{static_cast<float>(hx*ch),static_cast<float>(sy),static_cast<float>(hz*ch)};
+}
+inline HumanPushPlan PlanHumanPush(double dvPeak,Vec3 rawDir,bool grounded,bool alreadyDowned,bool dead) noexcept {
+    HumanPushPlan p{};
+    if(!(dvPeak>0.0) || !std::isfinite(dvPeak))return p;
+    if(dead || alreadyDowned) {
+        const double minDv=dead ? kHumanCorpseMinDv : kHumanDownedMinDv;
+        if(dvPeak<minDv)return p;
+        p.tier=HumanTier::knockdown;
+        const double speed=kMostDvHuman*std::tanh(dvPeak/kHumanSatScale);
+        const Vec3 d=ShapeHumanLaunchDir(rawDir);
+        double vy=speed*d.y;
+        if(vy>kHumanMaxUpSpeed)vy=kHumanMaxUpSpeed;
+        const double vh=std::sqrt((std::max)(0.0,speed*speed-vy*vy));
+        const Vec3 h=HorizontalUnit(d);
+        p.vel=Vec3{static_cast<float>(h.x*vh),static_cast<float>(vy),static_cast<float>(h.z*vh)};
+        return p;
+    }
+    if(grounded && dvPeak<kHumanBraceDv)return p;
+    if(dvPeak<kHumanKnockdownDv) {
+        p.tier=HumanTier::shove;
+        if(grounded) {
+            const double frac=std::clamp((dvPeak-kHumanBraceDv)/(kHumanKnockdownDv-kHumanBraceDv),0.0,1.0);
+            const double slideSpeed=frac*kHumanShoveMaxSpeed;
+            const Vec3 h=HorizontalUnit(rawDir);
+            p.slideVel=Vec3{static_cast<float>(h.x*slideSpeed),0.0f,static_cast<float>(h.z*slideSpeed)};
+        } else {
+            const double speed=kHumanAirNudgeMax*std::tanh(dvPeak/kHumanKnockdownDv);
+            const Vec3 d=ShapeHumanLaunchDir(rawDir);
+            const double vy=std::clamp(speed*d.y,-2.0,2.0);
+            const double vh=std::sqrt((std::max)(0.0,speed*speed-vy*vy));
+            const Vec3 h=HorizontalUnit(d);
+            p.vel=Vec3{static_cast<float>(h.x*vh),static_cast<float>(vy),static_cast<float>(h.z*vh)};
+        }
+        return p;
+    }
+    p.tier=HumanTier::knockdown;
+    p.requestKnockdown=true;
+    const double speed=kMostDvHuman*std::tanh(dvPeak/kHumanSatScale);
+    const Vec3 d=ShapeHumanLaunchDir(rawDir);
+    double vy=speed*d.y;
+    if(vy>kHumanMaxUpSpeed)vy=kHumanMaxUpSpeed;
+    const double vh=std::sqrt((std::max)(0.0,speed*speed-vy*vy));
+    const Vec3 h=HorizontalUnit(d);
+    p.vel=Vec3{static_cast<float>(h.x*vh),static_cast<float>(vy),static_cast<float>(h.z*vh)};
+    const Vec3 sh=HorizontalUnit(rawDir);
+    p.slideVel=Vec3{static_cast<float>(sh.x*kHumanShoveMaxSpeed),0.0f,static_cast<float>(sh.z*kHumanShoveMaxSpeed)};
+    return p;
+}
+// Incremental velocity change to add to a human moving at `vNow` toward blast target `want`: overlapping blasts in the
+// same direction saturate smoothly rather than stacking, and total speed never exceeds max(|vNow_h|, maxHoriz) horizontally
+// or max(vNow.y, maxUp) vertically.
+inline Vec3 BoundHumanBlastDv(Vec3 vNow,Vec3 want,double maxHoriz=kMostDvHuman,double maxUp=kHumanMaxUpSpeed) noexcept {
+    const double wh=std::sqrt(static_cast<double>(want.x)*want.x+static_cast<double>(want.z)*want.z);
+    double dvx=0.0,dvz=0.0;
+    if(wh>1e-5) {
+        const double hx=want.x/wh,hz=want.z/wh;
+        const double vAlong=vNow.x*hx+vNow.z*hz;
+        const double add=(std::max)(0.0,wh-(std::max)(0.0,vAlong));
+        dvx=hx*add;
+        dvz=hz*add;
+        const double nowH=std::sqrt(static_cast<double>(vNow.x)*vNow.x+static_cast<double>(vNow.z)*vNow.z);
+        const double capH=(std::max)(nowH,maxHoriz);
+        const double nextX=vNow.x+dvx,nextZ=vNow.z+dvz;
+        const double nextH=std::sqrt(nextX*nextX+nextZ*nextZ);
+        if(nextH>capH && nextH>1e-5) {
+            const double s=capH/nextH;
+            dvx=nextX*s-vNow.x;
+            dvz=nextZ*s-vNow.z;
+        }
+    }
+    double dvy=0.0;
+    if(want.y>0.0f) {
+        const double targetY=(std::min)(static_cast<double>(want.y),maxUp);
+        if(vNow.y<targetY)dvy=targetY-vNow.y;
+    } else if(want.y<0.0f) {
+        const double targetY=(std::max)(static_cast<double>(want.y),-maxUp);
+        if(vNow.y>targetY)dvy=targetY-vNow.y;
+    }
+    return Vec3{static_cast<float>(dvx),static_cast<float>(dvy),static_cast<float>(dvz)};
+}
+// Bounds a general (non-human) blast push delta `dv` against current velocity `vNow` so simultaneous salvos never stack
+// velocity past max(|vNow|, maxSpeed).
+inline Vec3 BoundTargetPushDv(Vec3 vNow,Vec3 dv,double maxSpeed) noexcept {
+    if(!(maxSpeed>0.0))return Vec3{};
+    const double nowLen=std::sqrt(static_cast<double>(vNow.x)*vNow.x+static_cast<double>(vNow.y)*vNow.y+static_cast<double>(vNow.z)*vNow.z);
+    const double cap=(std::max)(nowLen,maxSpeed);
+    const double nx=vNow.x+dv.x,ny=vNow.y+dv.y,nz=vNow.z+dv.z;
+    const double nextLen=std::sqrt(nx*nx+ny*ny+nz*nz);
+    if(!(nextLen>cap) || !(nextLen>1e-5))return dv;
+    const double s=cap/nextLen;
+    return Vec3{static_cast<float>(nx*s-vNow.x),static_cast<float>(ny*s-vNow.y),static_cast<float>(nz*s-vNow.z)};
+}
+// Merges a new grounded stagger velocity into an active slide, saturating along the same direction and capping at kHumanShoveMaxSpeed.
+inline Vec3 MergeHumanSlide(Vec3 current,Vec3 incoming) noexcept {
+    const double ih=std::sqrt(static_cast<double>(incoming.x)*incoming.x+static_cast<double>(incoming.z)*incoming.z);
+    if(!(ih>1e-5))return current;
+    const double hx=incoming.x/ih,hz=incoming.z/ih;
+    const double along=current.x*hx+current.z*hz;
+    const double add=(std::max)(0.0,ih-(std::max)(0.0,along));
+    double nx=current.x+hx*add,nz=current.z+hz*add;
+    const double len=std::sqrt(nx*nx+nz*nz);
+    if(len>kHumanShoveMaxSpeed) {
+        const double s=kHumanShoveMaxSpeed/len;
+        nx*=s;nz*=s;
+    }
+    return Vec3{static_cast<float>(nx),0.0f,static_cast<float>(nz)};
+}
+// Advances a grounded stagger slide by `dt` seconds under boot-ground friction `kHumanSlideDecel`.
+inline Vec3 DecayHumanSlide(Vec3 slide,double dt) noexcept {
+    const double len=std::sqrt(static_cast<double>(slide.x)*slide.x+static_cast<double>(slide.z)*slide.z);
+    if(!(len>1e-4) || !(dt>0.0))return Vec3{};
+    const double next=(std::max)(0.0,len-kHumanSlideDecel*dt);
+    if(!(next>1e-4))return Vec3{};
+    const double s=next/len;
+    return Vec3{static_cast<float>(slide.x*s),0.0f,static_cast<float>(slide.z*s)};
 }
 
 }  // namespace crew::blast
