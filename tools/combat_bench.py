@@ -145,7 +145,7 @@ def quiet_start():
 
 
 def collect(game, out, seconds, crew, *, quick=False, scale=1, stacks=0, headroom=False, assets=None, soldier='ranger',
-            lean=False, scene_workers=None, havok_workers=None):
+            lean=False, scene_workers=None, havok_workers=None, cap=None, normal_priority=False):
     import drive
     import gen
 
@@ -190,11 +190,12 @@ def collect(game, out, seconds, crew, *, quick=False, scale=1, stacks=0, headroo
     if quick:
         # The scripted actors do not need the interactive placement menu. Keep all combat preloads.
         settings += ('RangePlace=0', 'DebugSpawn=0', 'PreloadMode=0')
-    if headroom:
-        settings += ('FrameRateCap=200',)
+    if cap is not None or headroom:
+        settings += (f'FrameRateCap={cap if cap is not None else 200}',)
     data = dict(scenario='combat', groups={g[0]: g[1]*scale for g in GROUPS}, requested_s=seconds,
                 ini=settings, quick=quick, headroom=headroom, lean=lean, sha256=targets['Plugins/EDF6VehicleCrew.dll'], files=targets,
-                started=started, drive_rc=-1, soldier=soldier, engine_sha256=digest(Path(game) / 'EDF.dll'))
+                started=started, drive_rc=-1, soldier=soldier, engine_sha256=digest(Path(game) / 'EDF.dll'),
+                normal_priority=normal_priority)
     # Release the trigger before leaving, even on a sampler error. Only the autopilot's virtual pad is used.
     def fire():
         try:
@@ -235,7 +236,7 @@ def collect(game, out, seconds, crew, *, quick=False, scale=1, stacks=0, headroo
         except Exception as exc:
             data['error'] = str(exc)
 
-    drive.BELOW_NORMAL = True
+    drive.BELOW_NORMAL = not normal_priority
     try:
         data['before_launch_wait'] = quiet_start()
         data['launch'] = time.time()
@@ -258,19 +259,28 @@ VIEW = re.compile(r'GPUFX view=.*?rt (\d+)x(\d+).*?drawn=(\d+).*?cpu=([\d.]+) ms
 LAYERS = re.compile(r'GPUFX +layers on: shots (\d+) blasts (\d+) -> particles (\d+), queue full (\d+)')
 UPLOAD = re.compile(r'GPUFX +upload: instances=(\d+) capacity=(\d+)')
 UPDATE = re.compile(r'PERF SLOT5 update=\S+ rva=([\dA-Fa-f]+) samples=(\d+) sampled_ms=([\d.]+)')
+LIMIT = re.compile(r'PERF LIMIT step=(\d) late=(\d) n=(\d+) crossed=(\d+)/(\d+)/(\d+) '
+                   r'ms=([\d.]+) before=([\d.]+) fence=([\d.]+) tail=([\d.]+) app=([\d.]+) draw=([\d.]+) '
+                   r'step_ms=([\d.]+) phases=([\d.]+)/([\d.]+)/([\d.]+)/([\d.]+)/([\d.]+)')
+LIMIT_FIELDS = ('ms', 'before', 'fence', 'tail', 'app', 'draw', 'step_ms', 'ai', 'pre', 'physics', 'objects', 'camera')
 
 
 def activity(lines, start_tod, duration):
     """Only whole combat intervals. A cumulative particle count alone is not evidence of new particles."""
     import perf_report
     periods, views, layers, slow, uploads = [], [], [], [], []
-    updates = {}
+    updates, limits = {}, {}
+    previous_budget = None
+    full_period = False
     last = None
     for line in lines:
         row = STAMP.match(line)
         if not row:
             continue
         end = (int(row[1])*3600 + int(row[2])*60 + float(row[3]) - start_tod + 43200) % 86400 - 43200
+        if row[4].startswith('PERF170 '):
+            full_period = previous_budget is not None and 0 <= previous_budget < end <= duration
+            previous_budget = end
         if end < 0 or end > duration:
             continue
         body = row[4]
@@ -291,14 +301,27 @@ def activity(lines, start_tod, duration):
         elif (m := perf_report.SLOW.match(body)) and m[5] and float(m[3]) <= end * 1000:
             slow.append(dict(end_s=round(end, 3), ms=float(m[3]), steps=int(m[4]), app_ms=float(m[5]),
                              draw_ms=float(m[6]), simulation_ms=float(m[7]), fence_ms=float(m[8]), tail_ms=float(m[9])))
+        elif full_period and (m := LIMIT.match(body)):
+            step, late, count, game, wait, tail = map(int, m.groups()[:6])
+            key = ('step' if step else 'draw') + ('_late' if late else '_on_time')
+            item = limits.setdefault(key, dict(n=0, game_late=0, fence_late=0, tail_late=0))
+            item['n'] += count
+            item['game_late'] += game
+            item['fence_late'] += wait
+            item['tail_late'] += tail
+            for name, value in zip(LIMIT_FIELDS, m.groups()[6:]):
+                item[name] = item.get(name, 0.0) + float(value)*count
         elif end >= 5 and (m := UPDATE.match(body)):
             rva = int(m[1], 16)
             if rva < 0x10000000:  # ignore redirected addresses outside the executable image
                 u = updates.setdefault(rva, dict(rva=rva, samples=0, sampled_ms=0.0))
                 u['samples'] += int(m[2])
                 u['sampled_ms'] += float(m[3])
+    for item in limits.values():
+        for key in LIMIT_FIELDS:
+            item[key] = round(item[key] / max(1, item['n']), 4)
     changes = [sum(max(0, b[k] - a[k]) for a, b in zip(layers, layers[1:])) for k in range(4)]
-    return dict(periods=periods, views=views, slow=slow, uploads=uploads,
+    return dict(periods=periods, views=views, slow=slow, uploads=uploads, limits=limits,
                 updates=sorted(updates.values(), key=lambda u: -u['sampled_ms']),
                 layers=dict(zip(('shots', 'blasts', 'particles', 'overflow'), changes)),
                 events={key: sum(p[key] for p in periods) for key in FIELDS},
@@ -429,6 +452,16 @@ def report(out):
                 '', '| 敌方种类 | 计划数量 | 采样峰值 |', '|---|---:|---:|']
     summary += [f'| {key} | {n} | {actual.get(key, 0)} |' for key, n in run['groups'].items()]
     if data['frame'] and not missing:
+        if observed['limits']:
+            summary += ['', '## 超过 170 FPS 帧预算的位置', '',
+                        '按首次超出预算的阶段计数。各行耗时是相应帧的平均值，单位为毫秒。', '',
+                        '| 类型 | 帧数 | 等待前超时 | 等渲染时超时 | 帧尾超时 | 总计 | 模拟 | 等渲染 | 帧尾 |',
+                        '|---|---:|---:|---:|---:|---:|---:|---:|---:|']
+            for key, label in (('step_late','模拟超时'), ('draw_late','纯渲染超时'),
+                               ('step_on_time','模拟按时'), ('draw_on_time','纯渲染按时')):
+                if key in observed['limits']:
+                    summary.append(('| ' + label + ' | {n} | {game_late} | {fence_late} | {tail_late} | '
+                                    '{ms:.3f} | {step_ms:.3f} | {fence:.3f} | {tail:.3f} |').format(**observed['limits'][key]))
         if observed['uploads']:
             summary.extend(['', '## 粒子上传采样', '', '| 时间（秒） | 实例数 | 映射容量（KiB） |', '|---:|---:|---:|'])
             for sample in observed['uploads']:
@@ -491,6 +524,8 @@ def main():
     parser.add_argument('--scale', type=int, choices=(1, 2, 3, 4), default=1, help='enemy count multiplier')
     parser.add_argument('--quick', action='store_true', help='skip placement-menu preloads for this fixture only')
     parser.add_argument('--headroom', action='store_true', help='use a temporary 200 FPS cap for this measurement')
+    parser.add_argument('--cap', type=int, choices=range(170, 241), metavar='170..240', help='override the cap for this test')
+    parser.add_argument('--normal-priority', action='store_true', help='measure at normal game priority, never above normal')
     parser.add_argument('--lean', action='store_true', help='keep frame/attack counts, omit detailed task and GPU timing')
     parser.add_argument('--scene-workers', type=int, choices=range(0, 65), metavar='0..64')
     parser.add_argument('--havok-workers', type=int, choices=range(0, 16), metavar='0..15')
@@ -514,7 +549,8 @@ def main():
         with gamelease.lease(game, 'combat_bench (silent)'), drive.test_mount(game):
             return collect(game, out, args.seconds, args.dll.resolve(), quick=args.quick, scale=args.scale,
                            stacks=args.stacks, headroom=args.headroom, assets=assets, soldier=args.soldier,
-                           lean=args.lean, scene_workers=args.scene_workers, havok_workers=args.havok_workers)
+                           lean=args.lean, scene_workers=args.scene_workers, havok_workers=args.havok_workers,
+                           cap=args.cap, normal_priority=args.normal_priority)
     if args.pve:
         if args.range_assets or args.collect_only or args.dll != Path(perfrun.DEFAULT_DLL):
             parser.error('--pve supplies its own map and binaries and includes analysis')
