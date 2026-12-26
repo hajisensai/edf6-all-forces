@@ -12,7 +12,8 @@ namespace crew { ULONGLONG GetTickCount64() noexcept; }   // the production file
 #include <cwchar>
 
 namespace fixture {
-int checks=0,ai=0,spawned=0,constructed=0,destroyed=0,played=0,dtors=0,soundStops=0;
+int checks=0,ai=0,postUpdates=0,spawned=0,constructed=0,destroyed=0,played=0,speedSets=0,dtors=0,soundStops=0;
+float lastSpeed=0.0f;int hitSeCount=0;
 unsigned dtorFlags=0;ULONGLONG fakeClock=1000;void(*shutdownFn)() noexcept=nullptr;
 alignas(16) unsigned char object[0x1D40]{},clipRecord[0x160]{};
 crew::Config config{};
@@ -25,6 +26,8 @@ float actualSpeed=0,actualSize=0;int actualLife=0;
 void Check(bool value,const char* why){++checks;if(!value){std::fprintf(stderr,"FAIL: %s\n",why);std::exit(1);}}
 void Jump(std::size_t at,void* destination){unsigned char code[14]={0xFF,0x25,0,0,0,0};std::memcpy(code+6,&destination,8);std::memcpy(crew::image+at,code,sizeof(code));}
 std::uint64_t __fastcall Ai(void*,void*){++ai;return 99;}
+void __fastcall NativePostUpdate(void*,void*){++postUpdates;}
+void __fastcall CasSetSpeed(void*,int,float speed){++speedSets;lastSpeed=speed;}
 // The object's SGO keys: none (an unmarked dragon) unless a Configure case below sets the two 4.1 keys.
 const crew::Node* keyWindows=nullptr;const crew::Node* keyFlame=nullptr;int stateLookups=0;
 const crew::Node* __fastcall Key(void*,const wchar_t* name){return std::wcscmp(name,L"edf41_dragon")==0 ? keyWindows : std::wcscmp(name,L"edf41_flame")==0 ? keyFlame : nullptr;}
@@ -55,7 +58,7 @@ void* __fastcall Locator(void*,float* matrix){for(int i=0;i<16;++i)matrix[i]=(i%
 void* __fastcall Construct(void* param){++constructed;std::memset(param,0,0x1E0);return param;}
 void __fastcall Destroy(void*){++destroyed;}
 void* __fastcall Weak(void* out,const void*){return out;}
-void* __fastcall Spawn(void*,const float* matrix,void*,void* param){++spawned;std::memcpy(lastMatrix,matrix,64);std::memcpy(&damage,static_cast<char*>(param)+0x9C,4);std::memcpy(&seed,static_cast<char*>(param)+0x1A0,4);std::memcpy(&actualSpeed,static_cast<char*>(param)+0x94,4);std::memcpy(&actualLife,static_cast<char*>(param)+0x98,4);std::memcpy(&actualSize,static_cast<char*>(param)+0xC0,4);return nullptr;}
+void* __fastcall Spawn(void*,const float* matrix,void*,void* param){++spawned;std::memcpy(lastMatrix,matrix,64);std::memcpy(&damage,static_cast<char*>(param)+0x9C,4);std::memcpy(&seed,static_cast<char*>(param)+0x1A0,4);std::memcpy(&actualSpeed,static_cast<char*>(param)+0x94,4);std::memcpy(&actualLife,static_cast<char*>(param)+0x98,4);std::memcpy(&actualSize,static_cast<char*>(param)+0xC0,4);if(static_cast<unsigned char*>(param)[crew::kParamHitSe]==0xAB)++hitSeCount;return nullptr;}
 bool __fastcall Play(void*,int,int,int){++played;return true;}
 std::uint64_t __fastcall NativeDtor(void* self,unsigned flags){++dtors;dtorFlags=flags;return reinterpret_cast<std::uint64_t>(self);}
 }
@@ -111,49 +114,62 @@ bool RegisterControlledAiExtension(std::uint32_t vt,std::uint32_t original,OwnsA
 int main(){
  using namespace fixture;using namespace crew;
  image=static_cast<unsigned char*>(VirtualAlloc(nullptr,0x2100000,MEM_RESERVE|MEM_COMMIT,PAGE_EXECUTE_READWRITE));Check(image!=nullptr,"private test native image allocated");
- Jump(kTick,reinterpret_cast<void*>(&Ai));Jump(kKeyNode,reinterpret_cast<void*>(&fixture::Key));
+ Jump(kPostUpdate,reinterpret_cast<void*>(&NativePostUpdate));Jump(kTick,reinterpret_cast<void*>(&Ai));Jump(kKeyNode,reinterpret_cast<void*>(&fixture::Key));
  Jump(kFactoryByName,reinterpret_cast<void*>(&Factory));Jump(kLocatorMatrix,reinterpret_cast<void*>(&Locator));
  Jump(kParamCtor,reinterpret_cast<void*>(&Construct));Jump(kParamDtor,reinterpret_cast<void*>(&Destroy));
- Jump(kWeakAssign,reinterpret_cast<void*>(&Weak));Jump(kSpawn,reinterpret_cast<void*>(&Spawn));Jump(kPlayState,reinterpret_cast<void*>(&Play));Jump(kDtor,reinterpret_cast<void*>(&NativeDtor));
+ Jump(kWeakAssign,reinterpret_cast<void*>(&Weak));Jump(kSpawn,reinterpret_cast<void*>(&Spawn));Jump(kPlayState,reinterpret_cast<void*>(&Play));Jump(kCasSetSpeed,reinterpret_cast<void*>(&CasSetSpeed));Jump(kDtor,reinterpret_cast<void*>(&NativeDtor));
  *reinterpret_cast<void**>(image+kBulletMgr)=reinterpret_cast<void*>(1);
- auto* table=reinterpret_cast<void**>(image+kVtable);table[kSlotTick]=image+kTick;table[kSlotDtor]=image+kDtor;config.edf41Ai=true;
+ auto* table=reinterpret_cast<void**>(image+kVtable);table[kSlotPostUpdate]=image+kPostUpdate;table[kSlotTick]=image+kTick;table[kSlotDtor]=image+kDtor;config.edf41Ai=true;
  *reinterpret_cast<const void**>(image+kVtable-8)=image+0x2000;*reinterpret_cast<const void**>(object)=image+kVtable;
  crew::enemy_weapon_aim::ready=true;crew::enemy_weapon_aim::admittedImage=image;crew::enemy_weapon_aim::CacheProfileCols();
  Check(InstallEdf41Dragon() && owns && controlled && onSeed,"production install registers its exact own-chain lifecycle and seed callbacks");
+ Check(table[kSlotPostUpdate]==reinterpret_cast<void*>(&PostUpdateHook),"slot 5 post-update is hooked so skeleton/muzzle are current-frame");
  Check(table[kSlotDtor]==reinterpret_cast<void*>(&DtorHook) && shutdownFn==&ShutdownDragons,"the dragon's lifecycle ends its sounds: destructor slot wrapped, shutdown callback registered");
  Check(owns(table[kSlotTick]),"only the actual installed wrapper over the verified original is admitted");
  Check(!owns(image+kTick) && !owns(reinterpret_cast<void*>(&Ai)),"unknown hooks and bare native originals cannot impersonate the wrapper");
  const auto installed=table[kSlotTick];table[kSlotTick]=reinterpret_cast<void*>(&Ai);
  Check(!owns(installed),"later replacement of the global chain invalidates owned-hook admission");table[kSlotTick]=installed;
+ const auto postUpdate=reinterpret_cast<PostUpdateFn>(table[kSlotPostUpdate]);
  Check(controlled(object,nullptr)==0 && ai==0 && spawned==0,"ordinary unmarked native DragonSmall never runs AI through the controlled extension");
+ postUpdate(object,nullptr);Check(postUpdates==1 && spawned==0,"unmarked DragonSmall forwards slot 5 post-update without breathing");
  dragons[object]=Dragon{};auto& dragon=dragons[object];dragon.marked=dragon.ok=true;dragon.windowCount=1;dragon.windows[0]={99,3,20};dragon.rng=7;
+ dragon.flameHitOk=true;dragon.flameHit[0]=0xAB;
  *reinterpret_cast<char**>(object+kCasAt+kPlayers)=reinterpret_cast<char*>(clipRecord);*reinterpret_cast<int*>(object+kMainPlayerAt)=0;
  *reinterpret_cast<int*>(clipRecord+kPlayerState)=99;*reinterpret_cast<float*>(clipRecord+kPlayerTime)=10;*reinterpret_cast<float*>(clipRecord+kPlayerLength)=100;
  *reinterpret_cast<float*>(object+kHpAt)=100;*reinterpret_cast<float*>(object+kLevelAt)=20;
  Check(onSeed(object,12345) && dragon.rng==12345,"approved skill seed reaches the actual EDF4.1 flame RNG without pointer/time remixing");
- Check(controlled(object,nullptr)==0 && ai==0 && spawned==1,"controlled wrapper retains the real MAB flame window but never autonomous AI");
+ Check(controlled(object,nullptr)==0 && ai==0 && spawned==0,"controlled slot 7 suppresses autonomous AI; slot 5 drives current-frame flame");
+ postUpdate(object,nullptr);Check(postUpdates==2 && ai==0 && spawned==1 && hitSeCount==1,"slot 5 post-update runs native pose first, then breathes and attaches hit SE on shot 0");
  Check(constructed==1 && destroyed==1 && std::fabs(damage-0.075f)<1e-7f,"original bullet parameter construction/destruction and level damage remain intact");
  Check(lastMatrix[12]==5 && lastMatrix[13]==6 && lastMatrix[14]==7,"flame comes from the actual muzzle locator");
  const auto firstSeed=seed;float firstDirection[3]={lastMatrix[8],lastMatrix[9],lastMatrix[10]};
- onSeed(object,12345);controlled(object,nullptr);
+ onSeed(object,12345);postUpdate(object,nullptr);
  Check(seed==firstSeed && lastMatrix[8]==firstDirection[0] && lastMatrix[9]==firstDirection[1] && lastMatrix[10]==firstDirection[2],"same source skill seed produces the same actual flame direction and native bullet seed");
- *reinterpret_cast<float*>(clipRecord+kPlayerTime)=21;controlled(object,nullptr);Check(spawned==2,"outside the authored MAB window no flame is fabricated");
- *reinterpret_cast<float*>(clipRecord+kPlayerTime)=10;*reinterpret_cast<float*>(object+kHpAt)=0;controlled(object,nullptr);Check(spawned==2,"dead controlled dragon emits no flame");
- *reinterpret_cast<float*>(object+kHpAt)=100;dragon.glidePass=true;dragon.glideAttack=99;*reinterpret_cast<float*>(clipRecord+kPlayerTime)=100;
- controlled(object,nullptr);Check(!dragon.glidePass && played==1,"real glide-attack clip completion remains active under clipRecord control");
+ Check(hitSeCount==1,"shot 1 does not attach flame hit SE (4.1 attaches only on shots % 10 == 0)");
+ *reinterpret_cast<float*>(clipRecord+kPlayerTime)=21;postUpdate(object,nullptr);Check(spawned==2,"outside the authored MAB window no flame is fabricated");
+ *reinterpret_cast<float*>(clipRecord+kPlayerTime)=10;*reinterpret_cast<float*>(object+kHpAt)=0;postUpdate(object,nullptr);Check(spawned==2,"dead controlled dragon emits no flame");
+ *reinterpret_cast<float*>(object+kHpAt)=100;dragon.glidePass=true;dragon.glideAttack=99;*reinterpret_cast<float*>(clipRecord+kPlayerTime)=50;
+ postUpdate(object,nullptr);Check(dragon.glidePass && speedSets==1 && lastSpeed==1.0f,"fly_glide_attack locks CAS rate to 1.0f every frame after slot 5");
+ *reinterpret_cast<float*>(clipRecord+kPlayerTime)=100;
+ postUpdate(object,nullptr);Check(!dragon.glidePass && played==1 && speedSets==2,"real glide-attack clip completion remains active under clipRecord control");
  *reinterpret_cast<float*>(clipRecord+kPlayerTime)=21;Check(TickHook(object,nullptr)==99 && ai==1,"uncontrolled wrapper still runs and forwards the original native AI exactly once");
  *reinterpret_cast<float*>(clipRecord+kPlayerTime)=10;aimOwned=true;onSeed(object,12345);const auto beforeAim=spawned;
- controlled(object,nullptr);
+ postUpdate(object,nullptr);
  const float elevation=lastMatrix[9],toward=(lastMatrix[9]+lastMatrix[10])*0.70710678118f;
  Check(spawned==beforeAim+1 && elevation>0.6f && toward>std::cos(kCone)-0.0001f,"actual FlameBullet02 cone follows a nonzero-pitch canonical aim through the production Breathe path");
  Check(lastMatrix[12]==5 && lastMatrix[13]==6 && lastMatrix[14]==7 && seed==firstSeed,"controlled flame preserves the actual muzzle and all three original RNG consumptions");
  Check(actualSpeed==dragon.speed && actualLife==dragon.life && actualSize==dragon.size && std::fabs(damage-0.075f)<1e-7f,"controlled flame preserves native source speed/lifetime/size and damage");
- aimOwned=false;onSeed(object,12345);controlled(object,nullptr);
+ aimOwned=false;onSeed(object,12345);postUpdate(object,nullptr);
  Check(lastMatrix[8]==firstDirection[0] && lastMatrix[9]==firstDirection[1] && lastMatrix[10]==firstDirection[2] && seed==firstSeed,"released/uncontrolled actual flame immediately returns to the unchanged native locator cone");
+ // Verify shot 10 attaches flameHit again (shots % 10 == 0).
+ while(dragon.shots<10)postUpdate(object,nullptr);
+ Check(hitSeCount==1,"shots 1..9 do not attach flame hit SE");
+ postUpdate(object,nullptr);
+ Check(dragon.shots==11 && hitSeCount==2,"shot 10 attaches flame hit SE again");
  // The breath's channel 0 is held: only se_stop, replacement, a state exit or the object's lifecycle ends it (edf41_sound_channels.h).
  const auto hold=[&](Dragon& d){d.channels.Start(0,[](BoneSound* sound){sound->handle.instance=reinterpret_cast<void*>(0x55);return true;},[](BoneSound& sound,int frames){edf41c::StopSound(sound.handle,frames);});};
  hold(dragon);const auto shotsBefore=spawned;fakeClock+=60000;   // a pause of a minute: no object updated, the wall clock went on
- controlled(object,nullptr);
+ postUpdate(object,nullptr);
  Check(dragons.size()==1 && &dragons.at(object)==&dragon && soundStops==0 && !dragon.channels.Empty() && spawned==shotsBefore+1,
        "a long pause keeps the same entry: its held breath is not cut and its clip's sounds are not fired again from a new timeline");
  alignas(16) static unsigned char stranger[0x1D40]{};*reinterpret_cast<const void**>(stranger)=image+0x100;
