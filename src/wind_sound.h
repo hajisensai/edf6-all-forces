@@ -45,13 +45,8 @@ struct Cue {
 };
 inline float AirDensity(float altitude,float excess) noexcept {
     if(!std::isfinite(altitude+excess))return 0.f;
-    const float rho=atmo::Density(altitude);
-    if(!excess || !rho)return rho;
-    // Treat the local plume as an isobaric perturbation of the same ISA
-    // column the aircraft uses. The starting temperature falls with height
-    // in the troposphere, so use local Kelvin rather than a fixed ground value.
-    const float base=atmo::Temperature(altitude);
-    return rho*base/(base+std::clamp(excess,-30.f,120.f));
+    if(!excess)return atmo::Density(altitude);
+    return atmo::LayerAt(altitude).DensityAt(excess);
 }
 inline Cue Resolve(const Listener& ear,const Field& f) noexcept {
     const Vec air=f.air+f.wake+f.blast;

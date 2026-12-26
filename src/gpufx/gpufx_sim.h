@@ -61,7 +61,20 @@ struct Desc {
     float recover=0.0f;
     float home=0.0f;
     float fadeIn=0.0f;
+    // A finite volume of aerosol. A positive value is the optical depth
+    // over the birth area and alpha then describes remaining mass.
+    float opticalMass=0.0f;
 };
+
+// Divide by the total expansion once, including turbulence. The scale
+// passed to Spawn scales both source area and injected mass equally.
+inline float PuffOpacity(float weight,float expansion,float spread,float opticalMass) noexcept {
+    const float a=std::clamp(weight,0.0f,1.0f);
+    if(!(opticalMass>0.f))return a/(spread*spread);
+    const float radius=expansion*spread;
+    const float depth=opticalMass*a/(std::max)(radius*radius,1.e-5f);
+    return -std::expm1(-depth);
+}
 
 // What the render thread draws: 48 bytes, the HLSL StructuredBuffer's element (gpufx_gpu.cpp keeps the same order).
 struct Instance {
@@ -174,10 +187,11 @@ public:
             const float t=p.age/p.life;
             Instance& o=out[n++];
             std::memcpy(o.pos,p.pos,sizeof(o.pos));
-            o.size=p.size0*d.size.Eval(t);
+            const float expansion=d.size.Eval(t);
+            o.size=p.size0*expansion;
             const float m=std::clamp(d.colorMix.Eval(t),0.0f,1.0f);
             for(int c=0;c<3;++c)o.color[c]=d.color0[c]+(d.color1[c]-d.color0[c])*m;
-            o.color[3]=std::clamp(d.alpha.Eval(t),0.0f,1.0f);
+            o.color[3]=PuffOpacity(d.alpha.Eval(t),expansion,1.f,d.opticalMass);
             o.rot=p.rot;
             o.frame=FrameAt(p,d,t,frames);
             o.soft=d.soft;o.emissive=d.emissive;

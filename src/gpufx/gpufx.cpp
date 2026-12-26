@@ -170,6 +170,7 @@ std::atomic<int> optRayMode{0};
 float publishedWetness=0;
 std::atomic<int> optTest{0};   // GpuFxTest: 1 the test cards, 2 the cards and the stress (the ultimate strike, three times)
 bool layersInstalled=false;   // Install: the Explosion hook and its particles' branches (game thread reads after)
+std::atomic<bool> optSenseHeat{false};
 bool trailsInstalled=false;   // Install: the trail draws redirected and their slots hooked
 std::atomic<int> optNative{0};   // 0 stock, 1 ours, 2 the screen split (stock left, ours right)
 std::atomic<bool> optLitA{false};   // GpuFxLitA: the lit set 0xA40 taken over too (off: it stays stock, docs/re/gpufx-re.md)
@@ -1350,6 +1351,7 @@ bool InstallTrails() noexcept {
 void PublishOptions() noexcept {
     const Config& c=Cfg();
     optEnabled.store(c.enabled && c.gpuFx,std::memory_order_relaxed);
+    optSenseHeat.store(c.enabled && (c.thermal || (c.gpuFx && c.gpuFxAir)),std::memory_order_relaxed);
     optLayers.store(c.enabled && c.gpuFx && c.gpuFxLayers && layersInstalled,std::memory_order_relaxed);
     optLights.store(c.enabled && c.gpuFx && c.gpuFxLights,std::memory_order_relaxed);
     optNative.store(c.gpuFxNative,std::memory_order_relaxed);
@@ -1375,9 +1377,11 @@ void PublishOptions() noexcept {
 // is replayed through 0x696FD0 (replay 1), a remote blast is this machine's own bullet's.
 SRWLOCK eventLock=SRWLOCK_INIT;
 constexpr std::size_t kQueueMost=256;
-ShotEvent shotQueue[kQueueMost];std::size_t shotQueued=0,shotReserved=0;
+// A sensor-only event cannot spawn a second flash on a later option change.
+template<class T> struct LayerInput { T event;bool heatOnly; };
+LayerInput<ShotEvent> shotQueue[kQueueMost];std::size_t shotQueued=0,shotReserved=0;
 unsigned shotEpoch=0;   // eventLock: a reservation never crosses a mission reset
-BlastEvent blastQueue[kQueueMost];std::size_t blastQueued=0;
+LayerInput<BlastEvent> blastQueue[kQueueMost];std::size_t blastQueued=0;
 constexpr std::size_t kRingQueueMost=64;
 ShockRingEvent ringQueue[kRingQueueMost];std::size_t ringQueued=0;   // the explosion model's travelling rings (QueueShockRing)
 contact::Queue strikeQueue{};
@@ -1488,7 +1492,7 @@ float PunchCalibre(const unsigned char* weapon,float speed) noexcept {
 }
 // The same factory names and game parameters as rounds.cpp and vehsound.cpp.
 // Never replace a laser, flame or maser's native muzzle with a powder burst.
-bool RoundEvent(const unsigned char* weapon,ShotEvent& e) noexcept {
+bool RoundEvent(const unsigned char* weapon,ShotEvent& e,bool& heatOnly) noexcept {
     RoundModel model{};
     if(!ReadRound(weapon,&model) || EnergyWeapon(model.style) || !model.label || !model.rtti)return false;
     const bool vehicle=KnownVehicle(At<const void*>(weapon,kWeaponOwner));
@@ -1506,6 +1510,13 @@ bool RoundEvent(const unsigned char* weapon,ShotEvent& e) noexcept {
     const bool motor=model.kind==RoundKind::rocket || model.kind==RoundKind::homing;
     // A sample gun is a gun whatever its round is called: the GDF-005's bursting shell is a "FLAK".
     const float calibre=vehicle ? PunchCalibre(weapon,model.speed) : 0.0f;
+    // Identification of an anti-air barrel cannot depend on the optional
+    // gun-punch flash profile. Leave its native effect exactly as it was.
+    if(vehicle && !calibre && !std::strcmp(model.label,"FLAK") && optSenseHeat.load(std::memory_order_relaxed)) {
+        heatOnly=true;e.vehicle=true;e.blast=kCannonBlast;
+        e.rapid=At<std::int32_t>(weapon,kWeaponInterval)<=5;
+        return true;
+    }
     if(!(gun || shell || motor || calibre>0.0f))return false;
     e.rail=std::strcmp(model.rtti,".?AVFactory@SolidBullet01Rail@@")==0;
     e.vehicle=vehicle || e.rail;
@@ -1529,7 +1540,8 @@ bool RoundEvent(const unsigned char* weapon,ShotEvent& e) noexcept {
 
 // Consolidate only the long-lived layers. Never read through source; the
 // queue and smoke budget contain no pointer to a live game object to follow.
-void PushShotLocked(ShotEvent& e,const void* source,unsigned emitter,ULONGLONG now) noexcept {
+void PushShotLocked(ShotEvent& e,const void* source,unsigned emitter,ULONGLONG now,bool heatOnly) noexcept {
+    if(heatOnly){shotQueue[shotQueued++]={e,true};return;}
     RecentShot* slot=&recentShots[0];
     for(auto& r:recentShots) {
         if(r.source==source && r.emitter==emitter){slot=&r;break;}
@@ -1538,14 +1550,14 @@ void PushShotLocked(ShotEvent& e,const void* source,unsigned emitter,ULONGLONG n
     e.repeat=source && slot->source==source && slot->emitter==emitter &&
         now-slot->ms<static_cast<ULONGLONG>(kShotRefire*1000.0f);
     if(!e.repeat)*slot=RecentShot{source,emitter,now};
-    shotQueue[shotQueued++]=e;
+    shotQueue[shotQueued++]={e,false};
 }
 
 void QueueShot(ShotEvent& e,const void* source,unsigned emitter) noexcept {
     if(!PrepareShot(e))return;
     const ULONGLONG now=GameMs();
     AcquireSRWLockExclusive(&eventLock);
-    if(shotQueued+shotReserved<kQueueMost)PushShotLocked(e,source,emitter,now);
+    if(shotQueued+shotReserved<kQueueMost)PushShotLocked(e,source,emitter,now,!optLayers.load(std::memory_order_relaxed));
     else layerQueueFull.fetch_add(1,std::memory_order_relaxed);
     ReleaseSRWLockExclusive(&eventLock);
 }
@@ -1554,7 +1566,7 @@ void QueueShot(ShotEvent& e,const void* source,unsigned emitter) noexcept {
 // accepted matrix and BulletCreateInfo; use only reviewed solid/shell classes
 // (rounds.cpp kClasses, enemy_control_projectile_native.h kProjectileScalar32).
 void EnemyShot(const float* matrix,const void* factory,const void* descriptor) noexcept {
-    if(!optLayers.load(std::memory_order_relaxed))return;
+    if(!optLayers.load(std::memory_order_relaxed) && !optSenseHeat.load(std::memory_order_relaxed))return;
     __try {
         if(!Readable(factory,8) || !Readable(matrix,64) || !Readable(descriptor,0xB4))return;
         const auto table=At<const unsigned char*>(factory,0);
@@ -1641,9 +1653,10 @@ void QueueBlast(const float* pos,float radius) noexcept {
         if(airBlastQueued<kMostBlastAir)airBlastQueue[airBlastQueued++]=blast;
         ReleaseSRWLockExclusive(&eventLock);
     }
-    if(!optLayers.load(std::memory_order_relaxed))return;
+    const bool heatOnly=!optLayers.load(std::memory_order_relaxed);
+    if(heatOnly && !optSenseHeat.load(std::memory_order_relaxed))return;
     AcquireSRWLockExclusive(&eventLock);
-    if(blastQueued<kQueueMost)blastQueue[blastQueued++]=blast;
+    if(blastQueued<kQueueMost)blastQueue[blastQueued++]={blast,heatOnly};
     else layerQueueFull.fetch_add(1,std::memory_order_relaxed);
     ReleaseSRWLockExclusive(&eventLock);
 }
@@ -1768,15 +1781,15 @@ int StrikeSurface(const contact::Strike& hit) noexcept {
     return TerrainSurfaceAt(hit.pos[0],hit.pos[2],hit.pos[1]);
 }
 
-void SpawnLayers() noexcept {
-    if(!layerDescs.Ready())layerDescs=RegisterLayers(*pool);
-    if(!layerDescs.Ready())return;
-    ShotEvent shots[kQueueMost];BlastEvent blasts[kQueueMost];CollapseEvent collapses[kCollapseQueueMost];
+void SpawnLayers(bool draw) noexcept {
+    if(draw && !layerDescs.Ready())layerDescs=RegisterLayers(*pool);
+    draw=draw && layerDescs.Ready();
+    LayerInput<ShotEvent> shots[kQueueMost];LayerInput<BlastEvent> blasts[kQueueMost];CollapseEvent collapses[kCollapseQueueMost];
     AcquireSRWLockExclusive(&eventLock);
-    const std::size_t ns=shotQueued,nb=blastQueued;
+    std::size_t ns=shotQueued,nb=blastQueued;
     const contact::Queue strikes=strikeQueue;
     strikeQueue.count=0;
-    std::memcpy(shots,shotQueue,ns*sizeof(ShotEvent));std::memcpy(blasts,blastQueue,nb*sizeof(BlastEvent));
+    std::memcpy(shots,shotQueue,ns*sizeof(*shots));std::memcpy(blasts,blastQueue,nb*sizeof(*blasts));
     shotQueued=blastQueued=0;
     const std::size_t nc=collapseQueue.Take(collapses);
     ShockRingEvent rings[kRingQueueMost];
@@ -1784,7 +1797,6 @@ void SpawnLayers() noexcept {
     std::memcpy(rings,ringQueue,nr*sizeof(ShockRingEvent));ringQueued=0;
     ReleaseSRWLockExclusive(&eventLock);
     if(ns==0 && nb==0 && nc==0 && nr==0 && !strikes.count)return;
-    if(!jetDescs.Ready())jetDescs=RegisterJetWash(*pool);
     float eye[3]{};
     const bool haveEye=ListenerPosition(eye);
     auto lodAt=[&](const float* p){
@@ -1798,12 +1810,34 @@ void SpawnLayers() noexcept {
     const auto closeToEye=[&](const float* p,float reach){
         return !haveEye || DistanceToEither(p,eye)<=reach*reach;
     };
+    // Consume heat even when the renderer, a layer or the descriptor pool
+    // is unavailable. Only visible events count against the visual budgets.
+    std::size_t visible=0;
+    for(std::size_t i=0;i<nb;++i) {
+        const BlastEvent& blast=blasts[i].event;
+        if(closeToEye(blast.pos,500.f))
+            heatfield::current.Add(blast.pos,std::clamp(blast.radius,1.f,30.f),1.f,3.f,nullptr,0,heatfield::Source::blast);
+        if(draw && !blasts[i].heatOnly) {
+            if(i!=visible)blasts[visible]=blasts[i];
+            ++visible;
+        }
+    }
+    nb=visible;visible=0;
+    for(std::size_t i=0;i<ns;++i) {
+        const ShotEvent& e=shots[i].event;
+        heatfield::Radiation(e,closeToEye(e.pos,e.flame ? 160.f : 300.f));
+        if(draw && !shots[i].heatOnly) {
+            if(i!=visible)shots[visible]=shots[i];
+            ++visible;
+        }
+    }
+    ns=visible;
+    if(!draw)return;
+    if(!jetDescs.Ready())jetDescs=RegisterJetWash(*pool);
     const bool sample=(nb || strikes.count) && jetDescs.Ready() && MapRayReady();
     int blastBudget=12,hitBudget=12;
     for(std::size_t i=0;i<nb;++i) {
-        const BlastEvent& blast=blasts[i];
-        if(closeToEye(blast.pos,500.f))
-            heatfield::current.Add(blast.pos,std::clamp(blast.radius,1.f,30.f),1.f,3.f,nullptr,0,heatfield::Source::blast);
+        const BlastEvent& blast=blasts[i].event;
         float lod=lodAt(blast.pos);
         if(i>=24)lod*=0.35f;
         float surfaceY=blast.pos[1];
@@ -1856,22 +1890,13 @@ void SpawnLayers() noexcept {
     // on the game thread, with a bounded number of short static-world queries.
     unsigned checks=0;
     for(std::size_t i=0;i<ns;++i) {
-        ShotEvent& e=shots[i];
+        ShotEvent& e=shots[i].event;
         if(e.flame) {
             // Keep the native stream and damage. Its first metres heat and push air.
-            if(closeToEye(e.pos,160.f)) {
+            if(closeToEye(e.pos,160.f))
                 GpuFxQueueHeatHaze(e.pos,e.dir,1.1f,5.f,1480.f);
-                for(int step=1;step<=3;++step) {
-                    float tip[3]{};
-                    for(int j=0;j<3;++j)tip[j]=e.pos[j]+e.dir[j]*(1.5f*step);
-                    heatfield::current.Add(tip,1.5f,.8f,.45f,e.dir,14.f,heatfield::Source::flame);
-                }
-            }
             continue;
         }
-        if(!e.launch)heatfield::barrels.Fire(e.hull,e.control,e.gun,e.muzzle,e.rapid ? .14f : .58f);
-        if(closeToEye(e.pos,300.f))
-            heatfield::current.Add(e.pos,e.rapid ? 1.3f : 2.6f,e.rapid ? .45f : .9f,0.8f,e.dir,e.rapid ? 3.f : 10.f,heatfield::Source::barrel);
         float lod=lodAt(e.pos);
         if(i>=24)lod*=0.35f;
         if(!e.repeat && (e.vehicle || e.launch) && checks<24 && lod>0.f) {
@@ -1894,6 +1919,7 @@ void SpawnLayers() noexcept {
                 const int mat=TerrainSurfaceAt(x,z,floorY);
                 const float loose=mat==kSurfSand ? 1.35f : contact::Hard(mat) ? .16f : mat==kSurfGrass ? .4f : 1.f;
                 e.dustYield=mat==kSurfWater ? 0.f : loose*water::DryDust(local.film);
+                e.dustLife=DustLifetime(mat==kSurfSand,contact::Hard(mat),local.film);
                 const float film=water::Response(local.film,false).water;
                 const float gap=water::Unit(1.f-(e.pos[1]-floorY)/(std::max)(reach,.1f));
                 if(film>0.f)made+=static_cast<unsigned>(contact::MuzzleSpray(*pool,jetDescs,jetRng,e,floorY,film*gap,lod));
@@ -2562,8 +2588,8 @@ OriginShiftHook originShift([](const float* off) noexcept {
         if(sequence.locator || sequence.frame.age>=0)AddOffset(sequence.frame.origin,off);
     }
     AcquireSRWLockExclusive(&eventLock);
-    for(std::size_t i=0;i<shotQueued;++i){AddOffset(shotQueue[i].pos,off);shotQueue[i].ground+=off[1];}
-    for(std::size_t i=0;i<blastQueued;++i)AddOffset(blastQueue[i].pos,off);
+    for(std::size_t i=0;i<shotQueued;++i){AddOffset(shotQueue[i].event.pos,off);shotQueue[i].event.ground+=off[1];}
+    for(std::size_t i=0;i<blastQueued;++i)AddOffset(blastQueue[i].event.pos,off);
     for(int i=0;i<airBlastQueued;++i)AddOffset(airBlastQueue[i].pos,off);
     for(std::size_t i=0;i<ringQueued;++i){AddOffset(ringQueue[i].pos,off);ringQueue[i].ground+=off[1];}
     for(int i=0;i<strikeQueue.count;++i)AddOffset(strikeQueue.hits[i].pos,off);
@@ -2589,11 +2615,21 @@ OriginShiftHook originShift([](const float* off) noexcept {
     ReleaseSRWLockExclusive(&publishLock);
 });
 
-void TickNative() noexcept {
-    const ULONGLONG now=GameMs();
-    const float dt=lastMs && now>lastMs ? (std::min)(0.1f,static_cast<float>(now-lastMs)*0.001f) : 0.0f;
-    lastMs=now;
-    if(GamePaused())return;
+// Exhaust and hot ground feed both the sensor and the optical shimmer.
+// Keep the optics work out of the sensor-only path.
+int SampleHeat(const float eye[3],ULONGLONG now,int* shockCount) noexcept {
+    AcquireSRWLockExclusive(&eventLock);
+    const int n=heatTable.Build(eye,now,heatStaging,heat::kMostSources);
+    if(shockCount)*shockCount=shockTable.Build(eye,now,shockStaging,shot::kMostPrims);
+    ReleaseSRWLockExclusive(&eventLock);
+    for(int i=0;i<n && i<8;++i) {
+        const auto& h=heatStaging[i];
+        heatfield::current.Add(h.a,std::clamp(h.a[3]*1.5f,1.f,8.f),h.b[3],.32f,nullptr,0,heatfield::Source::jet);
+    }
+    return n;
+}
+
+void TickNative(ULONGLONG now,float dt) noexcept {
     if(!pool){pool=std::make_unique<SlotPool<kGpuParticles>>();recordStaging.reserve(kGpuParticles);}
     if(optTest.load(std::memory_order_relaxed)) {
         RegisterDescs();
@@ -2623,7 +2659,6 @@ void TickNative() noexcept {
             }
         }
     }
-    heatfield::current.Advance(dt);heatfield::barrels.Advance(dt);
     const float rain=0.01f*(std::max)(WeatherSync::rain.load(),WeatherSync::remoteRain.load());
     if(!waterGrid)waterGrid=std::make_unique<WetGrid>();
     waterGrid->rain=water::Unit(rain);
@@ -2636,7 +2671,9 @@ void TickNative() noexcept {
         if(dt>0)localWeather->Step(pool->Now(),optRayMode.load(std::memory_order_relaxed)!=0);
     } else localWeather.reset();
     aimedVehicle.store(optPunch.load(std::memory_order_relaxed) ? AimedVehicle() : nullptr,std::memory_order_relaxed);
-    if(optLayers.load(std::memory_order_relaxed)){SpawnLayers();SpawnModelPuffs();}
+    const bool drawLayers=optLayers.load(std::memory_order_relaxed);
+    SpawnLayers(drawLayers);
+    if(drawLayers)SpawnModelPuffs();
     SpawnJetWashes(dt);
     WorldTick(dt);
     if(dt>0.0f)pool->Advance(dt);
@@ -2679,14 +2716,7 @@ void TickNative() noexcept {
     } else socks={};
     int heatCount=0,written=0,shockCount=0;
     if(haveListener) {
-        AcquireSRWLockExclusive(&eventLock);
-        heatCount=heatTable.Build(wakeEye,now,heatStaging,heat::kMostSources);
-        shockCount=shockTable.Build(wakeEye,now,shockStaging,shot::kMostPrims);
-        ReleaseSRWLockExclusive(&eventLock);
-        for(int i=0;i<heatCount && i<8;++i) {
-            const auto& h=heatStaging[i];
-            heatfield::current.Add(h.a,std::clamp(h.a[3]*1.5f,1.f,8.f),h.b[3],.32f,nullptr,0,heatfield::Source::jet);
-        }
+        heatCount=SampleHeat(wakeEye,now,&shockCount);
         if(!heatOn)heatCount=shockCount=0;
         written=heatOn ? wakes.Append(heatStaging+heatCount,heat::kMostSources-heatCount) : 0;
         heatCount+=written;
@@ -2814,8 +2844,18 @@ void Tick() noexcept {
     BenchOverride();
     ApplyLayerPatches(optLayers.load(std::memory_order_relaxed));
     WeatherTick();
-    if(!optEnabled.load(std::memory_order_relaxed))return;
-    try { TickNative(); } catch(...) {}
+    const ULONGLONG now=GameMs();
+    const float elapsed=lastMs && now>lastMs ? static_cast<float>(now-lastMs)*.001f : 0.f;
+    lastMs=now;
+    if(GamePaused())return;
+    heatfield::Cool(elapsed);
+    if(!optEnabled.load(std::memory_order_relaxed)) {
+        SpawnLayers(false);
+        float eye[3]{};
+        if(optSenseHeat.load(std::memory_order_relaxed) && ListenerPosition(eye))SampleHeat(eye,now,nullptr);
+        return;
+    }
+    try { TickNative(now,(std::min)(.1f,elapsed)); } catch(...) {}
 }
 
 water::Surface water::SurfaceAt(float x,float y,float z) noexcept {
@@ -2850,9 +2890,10 @@ bool ExplosionHooked() noexcept { return explosionNext!=nullptr; }
 bool ExplosionBigHooked() noexcept { return explosionBigNext!=nullptr; }
 
 void ShotBegin(unsigned char* weapon,unsigned muzzle,PendingShot& shot) noexcept {
-    if(!optLayers.load(std::memory_order_relaxed))return;
+    shot.heatOnly=!optLayers.load(std::memory_order_relaxed);
+    if(shot.heatOnly && !optSenseHeat.load(std::memory_order_relaxed))return;
     __try {
-        if(!Readable(weapon,kWeaponBlast+4) || !RoundEvent(weapon,shot.event))return;
+        if(!Readable(weapon,kWeaponBlast+4) || !RoundEvent(weapon,shot.event,shot.heatOnly))return;
         const auto list=At<const unsigned char*>(weapon,kWeaponMuzzles);
         const auto count=At<std::uint64_t>(weapon,kWeaponMuzzleCount);
         if(!list || count==0 || count>64 || !Readable(list,count*kMuzzleStride))return;
@@ -2863,7 +2904,7 @@ void ShotBegin(unsigned char* weapon,unsigned muzzle,PendingShot& shot) noexcept
         std::memcpy(event.dir,m+kMuzzleForward,sizeof(event.dir));
         if(!PrepareShot(event))return;
         event.muzzle=shot.emitter;
-        const bool replace=event.vehicle && !event.launch && !event.flame;
+        const bool replace=!shot.heatOnly && event.vehicle && !event.launch && !event.flame;
         if(replace && !Readable(weapon+kWeaponMuzzleEffect,sizeof(void*),true))return;
         AcquireSRWLockExclusive(&eventLock);
         if(shotQueued+shotReserved<kQueueMost) {
@@ -2893,7 +2934,7 @@ void ShotEnd(unsigned char* weapon,const PendingShot& shot,bool completed) noexc
     AcquireSRWLockExclusive(&eventLock);
     if(shot.epoch==shotEpoch) {
         --shotReserved;
-        if(completed)PushShotLocked(event,weapon,shot.emitter,now);
+        if(completed)PushShotLocked(event,weapon,shot.emitter,now,shot.heatOnly);
     }
     ReleaseSRWLockExclusive(&eventLock);
 }
@@ -2908,7 +2949,8 @@ void QueueStrike(const float* point,const float* normal,const float* velocity,bo
 }
 
 void DirectCannon(const void* source,const float* from,const float* to,float size,bool rapid) noexcept {
-    if(!optLayers.load(std::memory_order_relaxed) || !from || !to || !std::isfinite(size) || size<2.f || size>16.f)return;
+    if((!optLayers.load(std::memory_order_relaxed) && !optSenseHeat.load(std::memory_order_relaxed)) ||
+       !from || !to || !std::isfinite(size) || size<2.f || size>16.f)return;
     ShotEvent e{};
     for(int i=0;i<3;++i){e.pos[i]=from[i];e.dir[i]=to[i]-from[i];}
     e.vehicle=true;e.rapid=rapid;e.blast=size;
@@ -2961,13 +3003,18 @@ bool GpuFxVisualCloudCover(const float pos[3]) noexcept {return CloudAt(pos,worl
 
 void GpuFxQueueJetWash(const float at[3],const float normal[3],const float flow[3],float radius,float strength,float tempK,
                        int surface) noexcept {
-    if(!optEnabled.load(std::memory_order_relaxed) || !at || !normal || !flow)return;
+    const bool draw=optEnabled.load(std::memory_order_relaxed);
+    if((!draw && !optSenseHeat.load(std::memory_order_relaxed)) || !at || !normal || !flow)return;
     JetWashEvent e{};
     for(int a=0;a<3;++a){e.at[a]=at[a];e.normal[a]=normal[a];e.flow[a]=flow[a];}
     for(int a=0;a<3;++a)if(!std::isfinite(e.at[a]) || !std::isfinite(e.normal[a]) || !std::isfinite(e.flow[a]))return;
     if(!(radius>0.0f) || !std::isfinite(radius) || !(strength>0.0f) || !std::isfinite(strength) || !std::isfinite(tempK))return;
     e.radius=radius;e.strength=strength;e.tempK=tempK;e.surface=surface>=0 && surface<kSurfaces ? surface : kSurfDirt;
     const ULONGLONG ms=GameMs();
+    if(!draw) {
+        GpuFxQueueHeatHaze(e.at,e.normal,e.radius*.8f,heat::SurfaceLength(e.radius),e.tempK);
+        return;
+    }
     jetReports.fetch_add(1,std::memory_order_relaxed);
     AcquireSRWLockExclusive(&eventLock);
     // The same impact: one of this surface within half its footprint (a sweeping jet moves its impact along).

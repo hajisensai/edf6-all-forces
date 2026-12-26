@@ -1,5 +1,6 @@
 // Production sound dispatch with stand-in vehicle memory and recording audio voices.
 // No game process, audio device or installed files are used.
+#include "../src/fp_vehicle.cpp"
 #include "../src/wind_runtime.cpp"
 #include "../src/jetsound.cpp"
 #include <cmath>
@@ -22,6 +23,10 @@ crew::jetsound::State flight{};
 crew::wind::Vec ambient{};
 crew::wind::Frame submitted{};
 unsigned char* pilots[2]{};
+crew::wind::Vec sampledAt[2]{};
+unsigned stations=1;
+const char* className="EDF6VC_FixedWing";
+bool inCabin=true,sightUp=false;
 bool paused=false;
 bool playerState=false,npcState=false,occupied=false,leverHeard=false;
 float vehicleMark=0.0f;
@@ -54,13 +59,16 @@ int Run(TaskFn fn,void* ctx,int count,Fault* fault) noexcept {
 namespace edf {
 bool Readable(const void* p,std::size_t,bool) noexcept {return p!=nullptr;}
 bool Matches(const unsigned char*,std::size_t,const unsigned char*,std::size_t) noexcept {return true;}
-unsigned SeatCount(const unsigned char*) noexcept {return 1;}
+unsigned SeatCount(const unsigned char*) noexcept {return stations;}
 Rider SeatRider(const unsigned char*,const unsigned char*) noexcept {return occupied ? Rider::player : Rider::none;}
 }
 namespace crew {
 namespace gpufx {
 wind::Vec FlightWind() noexcept {return ambient;}
-wind::Field WindAt(const float*,const void*,const void*) noexcept {wind::Field f{};f.air=ambient;return f;}
+wind::Field WindAt(const float* at,const void* rider,const void*) noexcept {
+    sampledAt[rider==pilots[1] ? 1 : 0]=wind::Vector(at);
+    wind::Field f{};f.air=ambient;return f;
+}
 }
 int LocalPlayers(unsigned char** out,int most) noexcept {
     int i=0;
@@ -74,10 +82,9 @@ bool KnownVehicle(const void*) noexcept {return true;}
 bool IsHelicopter(const void*) noexcept {return false;}
 bool HumanOnFoot(const unsigned char* h) noexcept {return !At<const void*>(h,kHumanVehicleCtrl);}
 bool PlayerRotorCraft(const void*) noexcept {return false;}
-bool FirstPersonVehicleView(const void*,unsigned) noexcept {return true;}
-bool SightZoomMounted(const void*) noexcept {return false;}
-bool VehicleEye(unsigned char*,float*,RideView*) noexcept {return false;}
-const char* VehicleClassName(const void*) noexcept {return "EDF6VC_FixedWing";}
+bool FirstPersonVehicleView(const void*,unsigned) noexcept {return inCabin;}
+bool SightZoomMounted(const void*) noexcept {return sightUp;}
+const char* VehicleClassName(const void*) noexcept {return className;}
 unsigned char* image=nullptr;
 const Config& Cfg() noexcept {return config;}
 ULONGLONG GameMs() noexcept {return nowMs;}
@@ -129,7 +136,7 @@ int VoicesOf(unsigned char* p) noexcept {
 }
 int main() {
     using namespace crew;
-    std::vector<unsigned char> fakeImage(0x20B3000),vehicle(0x3000),seat(kSeatStride),soundSystem(0x100);
+    std::vector<unsigned char> fakeImage(0x20B3000),vehicle(0x3000),seat(2*kSeatStride),soundSystem(0x100);
     image=fakeImage.data();
     // The camera (Tick): the sound system's listener 0 at the origin, looking down its rows.
     float cam[kListenerFloats*2]{};
@@ -169,6 +176,52 @@ int main() {
         update();
         Check(submitted.listeners==2 && wind::flight[0].Matches(v,seat.data()) &&
               submitted.ears[0].exposure<.3f,"the seat owns the sealed cockpit");
+        {
+            // Real VehicleEye and VehicleScreens over the installer markers.
+            // Both views follow a gun, but only the second seat is exposed.
+            stations=2;
+            std::vector<unsigned char> bones(6*0x110);
+            auto marker=[&](int id,const wchar_t* name,float x) {
+                auto* p=bones.data()+0x110*id;
+                Put<const wchar_t*>(p,0,name);
+                for(int k=0;k<4;++k)Put<float>(p,0xB0+20*k,1.f);
+                Put<float>(p,0xB0+48,x);
+            };
+            marker(0,L"vc_eye_0",15.f);marker(1,L"vc_gaze_0",15.f);
+            marker(2,L"vc_scr_0_sensor_400x300",15.f);
+            marker(3,L"vc_eye_1",-3.f);marker(4,L"vc_gaze_1",-3.f);
+            marker(5,L"vc_scr_1_status_160x100",-3.f);
+            Put<void*>(v,0xEE0+0x10,bones.data());Put<int>(v,0xEE0+0x20,6);
+            Put<void*>(pilots[1],kHumanVehicleCtrl-8,v);Put<void*>(pilots[1],kHumanVehicleCtrl,seat.data());
+            Put<void*>(seat.data()+kSeatStride,kSeatRider,pilots[1]);
+            update();
+            Check(submitted.listeners==2 && submitted.ears[0].exposure<.3f && submitted.ears[1].exposure>.99f,
+                  "remote station operator stays inside, open gunner hears the outside on the same hull");
+            Check(sampledAt[0].x==0.f && sampledAt[1].x==-3.f,
+                  "remote operator hears cabin air instead of the distant gun camera's muzzle blast");
+            listenerMotion[1].vent=true;
+            const auto old=listenerMotion[1].history;
+            Put<void*>(seat.data(),kSeatRider,pilots[1]);Put<void*>(seat.data()+kSeatStride,kSeatRider,pilots[0]);
+            update();
+            Check(submitted.ears[0].exposure>.99f && submitted.ears[1].exposure<.3f &&
+                  listenerMotion[1].history!=old && !listenerMotion[1].vent,"seat swap resets canopy and wind history");
+            marker(4,L"vc_other",-3.f);marker(5,L"vc_scr_1_weapons_160x110",-3.f);
+            update();
+            Check(submitted.ears[0].exposure>.99f && submitted.ears[1].exposure<.3f,
+                  "legacy shield and grips open station recognized without a gaze marker");
+            marker(5,L"vc_scr_1_weapons_160x100",-3.f);update();
+            Check(submitted.ears[0].exposure<.3f,"a regular weapons dashboard is enclosed");
+            inCabin=false;sightUp=true;update();
+            Check(submitted.ears[0].exposure<.3f && submitted.ears[1].exposure>.99f,
+                  "one rider's mounted optic leaves the other rider's external camera alone");
+            inCabin=true;sightUp=false;
+            Put<void*>(v,0xEE0+0x10,nullptr);Put<int>(v,0xEE0+0x20,0);
+            Put<void*>(seat.data(),kSeatRider,pilots[0]);Put<void*>(seat.data()+kSeatStride,kSeatRider,nullptr);
+            Put<void*>(pilots[1],kHumanVehicleCtrl-8,nullptr);Put<void*>(pilots[1],kHumanVehicleCtrl,nullptr);
+            stations=1;className="503_Bike";update();
+            Check(submitted.ears[0].exposure>.99f,"old bike stays exposed without a cockpit kit");
+            className="EDF6VC_FixedWing";update();
+        }
         listenerMotion[0].vent=true;update();
         Check(submitted.ears[0].exposure>.99f,"the pilot opened the canopy");
         paused=true;update();

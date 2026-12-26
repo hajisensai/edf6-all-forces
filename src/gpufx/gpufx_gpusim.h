@@ -56,7 +56,7 @@ struct GpuDesc {
     float color0[3],color1[3];
     float drag,buoyancy,windFollow,frameRate,emissive,soft;
     float stir,recover,home,fadeIn;
-    float pad;
+    float opticalMass;
 };
 static_assert(sizeof(GpuDesc)==224,"the HLSL struct is 224 bytes");
 
@@ -71,7 +71,7 @@ inline GpuDesc PackDesc(const Desc& d) noexcept {
     PackCurve(d.colorMix,g.mixT,g.mixV,g.mixN);
     std::memcpy(g.color0,d.color0,sizeof(g.color0));std::memcpy(g.color1,d.color1,sizeof(g.color1));
     g.drag=d.drag;g.buoyancy=d.buoyancy;g.windFollow=d.windFollow;g.frameRate=d.frameRate;g.emissive=d.emissive;g.soft=d.soft;
-    g.stir=d.stir;g.recover=d.recover;g.home=d.home;g.fadeIn=d.fadeIn;
+    g.stir=d.stir;g.recover=d.recover;g.home=d.home;g.fadeIn=d.fadeIn;g.opticalMass=d.opticalMass;
     return g;
 }
 // Curve::Eval over packed keys (the HLSL's CurveAt).
@@ -147,10 +147,11 @@ inline bool BuildInstance(const GpuParticle& p,const GpuDesc& d,float now,int fr
     std::memcpy(o.pos,p.pos,sizeof(o.pos));
     if(d.emissive<0.f){o.pos[0]+=sky.x;o.pos[2]+=sky.z;}
     const float spread=1.0f+p.stir;
-    o.size=p.size0*CurveAt(d.sizeT,d.sizeV,d.sizeN,t)*spread;
+    const float expansion=CurveAt(d.sizeT,d.sizeV,d.sizeN,t);
+    o.size=p.size0*expansion*spread;
     const float m=std::clamp(CurveAt(d.mixT,d.mixV,d.mixN,t),0.0f,1.0f);
     for(int c=0;c<3;++c)o.color[c]=d.color0[c]+(d.color1[c]-d.color0[c])*m;
-    float a=std::clamp(CurveAt(d.alphaT,d.alphaV,d.alphaN,t),0.0f,1.0f)/(spread*spread);
+    float a=PuffOpacity(CurveAt(d.alphaT,d.alphaV,d.alphaN,t),expansion,spread,d.opticalMass);
     if(d.fadeIn>0.0f)a*=std::clamp(age/d.fadeIn,0.0f,1.0f);
     if(p.kill<kNever && p.killFade>0.0f)a*=std::clamp((p.kill-now)/p.killFade,0.0f,1.0f);
     o.color[3]=a;

@@ -6,7 +6,7 @@
 namespace crew::heatfield {
 // All updates on the simulation thread. A view gets its own value copy.
 // Kelvin is not available for native meshes. Power is a normalized visual proxy.
-enum class Source : std::uint32_t { local,blast,jet,flame,barrel };
+enum class Source : std::uint32_t { local,blast,jet,flame,barrel,ownBarrel };
 struct Spot { float p[3],radius,power,life,remaining;Source kind;float drive[4]; };
 struct Sources {
     Spot spots[24]{};
@@ -70,4 +70,27 @@ struct Barrels {
     }
 };
 inline Barrels barrels;
+
+// Game time, not particle simulation time. Pausing doesn't age sources.
+// A stalled frame still cools them for its full elapsed game interval.
+inline void Cool(float dt) noexcept {
+    if(!(dt>0.f) || !std::isfinite(dt))return;
+    current.Advance(dt);
+    barrels.Advance(dt);
+}
+
+template<class Shot>
+inline void Radiation(const Shot& e,bool nearby) noexcept {
+    if(!e.flame && !e.launch)barrels.Fire(e.hull,e.control,e.gun,e.muzzle,e.rapid ? .14f : .58f);
+    if(!nearby)return;
+    if(e.flame) {
+        for(int step=1;step<=3;++step) {
+            float tip[3]{};
+            for(int j=0;j<3;++j)tip[j]=e.pos[j]+e.dir[j]*(1.5f*step);
+            current.Add(tip,1.5f,.8f,.45f,e.dir,14.f,Source::flame);
+        }
+    } else {
+        current.Add(e.pos,e.rapid ? 1.3f : 2.6f,e.rapid ? .45f : .9f,.8f,e.dir,e.rapid ? 3.f : 10.f,Source::barrel);
+    }
+}
 } // namespace crew::heatfield

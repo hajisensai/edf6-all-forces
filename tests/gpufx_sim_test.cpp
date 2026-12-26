@@ -212,13 +212,37 @@ static void Layers() {
     CHECK(l.gunDust>=0 && l.gunDust!=l.groundDust);
     const Desc* gunDust=pool.DescAt(l.gunDust);
     if(gunDust) {
+        const auto opacity=[&](float t) {
+            return PuffOpacity(gunDust->alpha.Eval(t),gunDust->size.Eval(t),1.f,gunDust->opticalMass);
+        };
         const auto opticalMass=[&](float t) {
             const float radius=gunDust->size.Eval(t);
-            return radius*radius*gunDust->alpha.Eval(t);
+            return -radius*radius*std::log1p(-opacity(t));
         };
         CHECK(opticalMass(.30f)<1.1f*opticalMass(.05f));
         CHECK(opticalMass(.60f)<opticalMass(.30f));
-        CHECK(gunDust->alpha.Eval(.30f)<pool.DescAt(l.groundDust)->alpha.Eval(.30f)*.3f);
+        CHECK(opacity(.30f)<pool.DescAt(l.groundDust)->alpha.Eval(.30f)*.3f);
+        CHECK(opacity(.05f)>.59f && opacity(.05f)<.64f && opacity(.3f)>.12f && opacity(.3f)<.14f);
+        CHECK(l.gas>=0 && l.gas!=l.muzzleSmoke && l.gas!=l.gunDust);
+        const auto* gas=pool.DescAt(l.gas);
+        CHECK(gas && gas->lifeMin>=.2f && gas->lifeMax*2.f<=.6f && gas->opticalMass>0.f);
+        const auto* smoke=pool.DescAt(l.muzzleSmoke);
+        CHECK(smoke && smoke->lifeMin>=2.f && smoke->lifeMax<=5.f);
+        if(smoke) {
+            const auto visible=[&](float age,float spread) {
+                return PuffOpacity(smoke->alpha.Eval(age),smoke->size.Eval(age),spread,smoke->opticalMass);
+            };
+            CHECK(visible(.025f,1.f)>.37f && visible(.025f,1.f)<.43f);
+            CHECK(visible(.18f,1.f)<.12f && visible(.5f,1.f)>.01f && visible(1.f,1.f)==0.f);
+            // Scattering over twice the radius keeps the same optical mass.
+            const float tau=-std::log1p(-visible(.18f,1.f));
+            CHECK(Near(-4.f*std::log1p(-visible(.18f,2.f)),tau));
+            CHECK(Near(PuffOpacity(.8f,1.8f,2.f,0.f),.2f)); // unaffected legacy emitter
+        }
+        CHECK(DustLifetime(true,false,0.f)>DustLifetime(false,false,0.f));
+        CHECK(DustLifetime(true,false,.8f)<DustLifetime(true,false,.2f));
+        CHECK(DustLifetime(false,true,0.f)<DustLifetime(false,false,0.f));
+        CHECK(DustLifetime(true,false,0.f)*gunDust->lifeMax<=15.f);
     }
     CHECK(l.Ready() && l.flash==0 && l.bigDust==9 && l.collapseDust==10);
     Rng rng(11);
@@ -287,12 +311,19 @@ static void Layers() {
         lives.Step(0.5f);CHECK(lives.Live()==0);
     }
     const int made=SpawnShot(pool,l,rng,tank,1.0f);
-    CHECK(made==tc.flash+tc.ring+tc.dust+tc.smoke && pool.Live()==made);
+    CHECK(tc.gas==2 && uc.gas==0 && CountShot(electric,1.f).gas==0 && lc.gas==0);
+    CHECK(made==tc.flash+tc.ring+tc.dust+tc.smoke+tc.gas && pool.Live()==made);
     // The flash and the ring are gone within a second; separate ground dust from smoke before testing its 3-5 s lifetime.
     pool.Step(1.0f);
     CHECK(pool.Live()==tc.dust+tc.smoke);
     pool.Step(5.1f);
     CHECK(pool.Live()==0);
+    pool.Clear();
+    ShotEvent sand=tank;sand.dustLife=DustLifetime(true,false,0.f);
+    SpawnShot(pool,l,rng,sand,1.f);
+    pool.Step(6.f);
+    CHECK(pool.Live()==tc.dust);   // long-lived sand, smoke already gone
+    pool.Step(7.f);CHECK(pool.Live()==0);
     pool.Clear();
     ShotEvent raised=tank;raised.ground=-100.f;
     SpawnShot(pool,l,rng,raised,1.f);

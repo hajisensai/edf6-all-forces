@@ -24,6 +24,8 @@ struct Motion {
     const void* owner=nullptr;
     const void* control=nullptr;
     const void* rider=nullptr;
+    const void* riderControl=nullptr;
+    unsigned seat=0;
     float last[3]{};
     wind::Vec velocity{};
     ULONGLONG frame=0;
@@ -40,11 +42,13 @@ OriginShiftHook moveWind([](const float* off) noexcept {
 
 // Read velocity from the actual body, not the orbiting third-person camera.
 // A seat change, teleport, or lost control block starts a new history.
-wind::Vec Follow(Motion& m,const unsigned char* owner,const void* rider,const float* at) noexcept {
+wind::Vec Follow(Motion& m,const unsigned char* owner,const unsigned char* rider,unsigned seat,const float* at) noexcept {
     const auto now=GameFrame();
     const auto ctrl=At<const void*>(owner,kSelfCtrl);
-    if(m.owner!=owner || m.control!=ctrl || m.rider!=rider) {
-        m={};m.owner=owner;m.control=ctrl;m.rider=rider;m.history=++nextHistory;
+    const auto riderCtrl=At<const void*>(rider,kSelfCtrl);
+    if(m.owner!=owner || m.control!=ctrl || m.rider!=rider || m.riderControl!=riderCtrl || m.seat!=seat) {
+        m={};m.owner=owner;m.control=ctrl;m.rider=rider;m.riderControl=riderCtrl;
+        m.seat=seat;m.history=++nextHistory;
     } else if(!m.frame || now<m.frame || now-m.frame>12) {
         m.velocity={};m.history=++nextHistory;
     } else if(now!=m.frame) {
@@ -61,6 +65,23 @@ bool VentPressed() noexcept {
     if(key<=0 || key>255)return false;
     DWORD pid=0;GetWindowThreadProcessId(edf::ForegroundWindow(),&pid);
     return pid==GetCurrentProcessId() && (edf::AsyncKey(key)&0x8000)!=0;
+}
+enum class SeatAir { cabin,open,remote };
+SeatAir Exposure(const RideView& view,const float* eye) noexcept {
+    // vc_gaze controls aim. Both the open_rider kit and an external
+    // remote_display camera follow the bore. The latter puts a sensor
+    // screen on this seat, and the rider stays inside the vehicle.
+    CockpitScreens screens{};
+    VehicleScreens(view.vehicle,view.seat,eye,&screens);
+    for(int k=0;k<screens.n;++k)
+        if(screens.s[k].kind==ScreenKind::sensor)return SeatAir::remote;
+    if(view.gaze)return SeatAir::open;
+    // The legacy gun_station has no gaze marker. Its only screen is
+    // the 160 x 110 mm ammunition readout on the open gun shield.
+    if(screens.n==1 && screens.s[0].kind==ScreenKind::weapons &&
+       std::fabs(screens.s[0].w-.160f)<.0005f && std::fabs(screens.s[0].h-.110f)<.0005f)
+        return SeatAir::open;
+    return SeatAir::cabin;
 }
 bool HearOne(unsigned char* human,const float* cam,unsigned i,wind::Cue& out,bool report) noexcept {
     if(!human || !Readable(human,kHumanVehicleCtrl+8) || human[kDead])return false;
@@ -84,7 +105,7 @@ bool HearOne(unsigned char* human,const float* cam,unsigned i,wind::Cue& out,boo
     if(!std::isfinite(pos[0]+pos[1]+pos[2]))return false;
     auto& m=listenerMotion[i];
     wind::Listener listener;
-    listener.velocity=Follow(m,body,human,pos);
+    listener.velocity=Follow(m,body,human,seat,pos);
     listener.altitude=atmo::Altitude(pos[1]);
     listener.volume=Cfg().windVolume;
     listener.right={-cam[4],-cam[8],-cam[12]};listener.front={cam[6],cam[10],cam[14]};
@@ -100,7 +121,10 @@ bool HearOne(unsigned char* human,const float* cam,unsigned i,wind::Cue& out,boo
         aircraft=kind==PluginBody::playerJet || kind==PluginBody::jet;
         listener.aircraft=aircraft && Cfg().jetSound && Cfg().jetSoundWind &&
                           Cfg().jetSoundVolume>0 && Cfg().jetSoundAirVolume>0;
-        const bool cockpit=FirstPersonVehicleView(vehicle,seat) || SightZoomMounted(vehicle);
+        // The mounted sight cue belongs to PlayerHuman (sightzoom.cpp
+        // Current). A passenger sharing this hull can still look outside.
+        const bool cockpit=FirstPersonVehicleView(vehicle,seat) ||
+                           (SightZoomMounted(vehicle) && human==PlayerHuman());
         const bool pressed=i==0 && VentPressed();
         if(pressed && !m.pressed && !MapHoldsKeys() && !GamePaused()) {
             m.vent=!m.vent;Log("WIND acoustic canopy %s",m.vent ? "open" : "closed");
@@ -109,9 +133,13 @@ bool HearOne(unsigned char* human,const float* cam,unsigned i,wind::Cue& out,boo
         if(cockpit) {
             RideView view{};float eye[3]{};
             const bool marked=VehicleEye(human,eye,&view) && view.vehicle==vehicle && view.seat==int(seat);
-            if(marked && std::isfinite(eye[0]+eye[1]+eye[2]))std::memcpy(at,eye,sizeof(eye));
+            const auto seatAir=marked ? Exposure(view,eye) : SeatAir::cabin;
+            // Sample a covered remote operator at the hull. The gun camera
+            // may be several metres away, in its own muzzle blast or wake.
+            if(marked && seatAir!=SeatAir::remote && std::isfinite(eye[0]+eye[1]+eye[2]))std::memcpy(at,eye,sizeof(eye));
             const char* name=VehicleClassName(vehicle);
-            const bool open=(marked && view.gaze) || (name && (std::strstr(name,"Bike") || std::strstr(name,"Sidecar")));
+            const bool open=seatAir==SeatAir::open || (seatAir!=SeatAir::remote && name &&
+                (std::strstr(name,"Bike") || std::strstr(name,"Sidecar")));
             listener.openness=open || m.vent ? 1.f : (std::max)(Cfg().windCanopy,(kind==PluginBody::none && IsHelicopter(vehicle)) || (aircraft && PlayerRotorCraft(vehicle)) ? .14f : 0.f);
         }
     }

@@ -224,9 +224,13 @@ void ThermalEnd(void* native,const void* view) noexcept {
             heat.sources=frame.shot.sources;
         }
         if(frame.gpu.Composite(Context(native),frame.mode==Mode::blackHot ? Polarity::blackHot : Polarity::whiteHot,&heat)) {
-            if(p.effective.load()!=frame.mode)
-                Log("THERMAL active mode=%u models=%u draws=%u heat=%u",static_cast<unsigned>(frame.mode),
-                    frame.shot.count,frame.captured,heat.sources.count);
+            if(p.effective.load()!=frame.mode) {
+                unsigned own=0;
+                for(unsigned i=0;i<heat.sources.count;++i)
+                    if(heat.sources.spots[i].kind==heatfield::Source::ownBarrel)++own;
+                Log("THERMAL active mode=%u models=%u draws=%u heat=%u ownBarrel=%u",static_cast<unsigned>(frame.mode),
+                    frame.shot.count,frame.captured,heat.sources.count,own);
+            }
             p.effective.store(frame.mode,std::memory_order_release);p.reason.store(Reason::active,std::memory_order_release);
         } else Failed();
     }
@@ -275,7 +279,7 @@ OriginShiftHook shiftBodies([](const float* off) noexcept {
     for(auto& local:players)local.published.sources.Move(off);
     ReleaseSRWLockExclusive(&snapshotLock);
 });
-void HotBarrels(Snapshot& shot,const unsigned char* vehicle,const void* control) noexcept {
+void HotBarrels(Snapshot& shot,const unsigned char* vehicle,const void* control,bool local=false) noexcept {
     for(const auto& b:heatfield::barrels.entries) {
         if(!b.weapon || b.owner!=vehicle || b.control!=control)continue;
         for(unsigned i=0;i<SeatCount(vehicle);++i) {
@@ -292,7 +296,7 @@ void HotBarrels(Snapshot& shot,const unsigned char* vehicle,const void* control)
                 if(!m || !edf::MuzzleFrame(w,m,pos,axis))continue;
                 float tip[3]{};
                 for(int k=0;k<3;++k)tip[k]=pos[k]-.45f*axis[k];
-                shot.sources.Add(tip,1.15f,b.power,5.f);
+                shot.sources.Add(tip,1.15f,b.power,5.f,nullptr,0.f,local ? heatfield::Source::ownBarrel : heatfield::Source::barrel);
             }
         }
     }
@@ -334,6 +338,13 @@ void SampleBody(Snapshot& shot,const unsigned char* obj,const void* human,const 
 }
 void GatherWorld(Snapshot& shot,const void* human,const void* vehicle) noexcept {
     shot.sources=heatfield::current;
+    // Keep the observer's hull out of the target mask. Its own cannon
+    // still radiates from the current muzzle bone, even if the scene list
+    // is missing or the local hull is not among the other tracked bodies.
+    if(vehicle) {
+        __try {HotBarrels(shot,static_cast<const unsigned char*>(vehicle),At<const void*>(vehicle,kSelfCtrl),true);}
+        __except(EXCEPTION_EXECUTE_HANDLER) {}
+    }
     const auto* sys=static_cast<const unsigned char*>(scene::ObjectManager());
     if(!sys || !Readable(sys,0x460))return;
     const auto list=At<const unsigned char* const*>(sys,0x448);

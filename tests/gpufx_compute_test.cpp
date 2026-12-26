@@ -6,6 +6,7 @@
 #include "gpufx/gpufx_gpu.h"
 #include "gpufx/gpufx_compute.h"
 #include "gpufx/gpufx_world.h"
+#include "gpufx/gpufx_layers.h"
 #include <windows.h>
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -548,6 +549,39 @@ int main() {
         }
     }
     {
+        // Same mass, radius, age and turbulent spread as the CPU reference.
+        // Treat depth discontinuities as sorting concerns, not opacity.
+        auto bank=std::make_unique<SlotPool<1024>>();
+        const LayerDescs layers=RegisterLayers(*bank);
+        CHECK(layers.Ready());
+        const int kinds[]={layers.gas,layers.muzzleSmoke,layers.gunDust};
+        Rng r{41};
+        const float zero[3]{};
+        for(int k=0;k<3;++k) {
+            const float pos[3]={0.f,0.f,-50.f+float(k)*10.f};
+            bank->Spawn(kinds[k],pos,zero,r);
+        }
+        std::vector<SpawnRecord> mass;
+        SimFrame f{};bank->TakeRecords(mass,f.clear);
+        CHECK(mass.size()==3);
+        f.clear=true;f.highWater=3;f.recordCount=3;f.records=mass.data();
+        f.descs=bank->GpuDescs();f.descCount=bank->DescCount();f.descVersion=bank->DescVersion()+205;
+        for(auto& rec:mass)rec.p.born=-.08f;
+        Identity(view);Perspective(proj,.5f,2000.f);
+        for(int i=0;i<3;++i) {
+            for(auto& rec:mass)rec.p.stir=.5f*float(i);
+            CHECK(sim.Simulate(context.Get(),f) && sim.Prepare(context.Get(),view,proj,true,0));
+            std::vector<Instance> output;
+            CHECK(sim.ReadDrawn(context.Get(),output) && output.size()==3);
+            if(output.size()==3 && mass.size()==3)for(int k=0;k<3;++k) {
+                Instance expected{};
+                CHECK(BuildInstance(mass[k].p,f.descs[kinds[k]],f.now,kFlipFrames,expected));
+                CHECK(std::fabs(output[k].color[3]-expected.color[3])<.0001f);
+                CHECK(std::fabs(output[k].size-expected.size)<.0001f);
+            }
+        }
+    }
+    {
         // One cloud in material coordinates. A new view must see exactly
         // the current drift (not one step per viewport) after a rebase.
         auto bank=std::make_unique<SlotPool<1024>>();
@@ -649,6 +683,40 @@ int main() {
         std::printf("two listeners: %.3f / %.3f m, heat %.2f / %.2f K\n",
             double(got[0].pos[0]),double(got[1].pos[0]-100),double(probe.rows[0].sample[3]),double(probe.rows[1].sample[3]));
         CHECK(probe.count==2 && probe.rows[0].sample[3]==0 && probe.rows[1].sample[3]>.1f);
+
+        // Two isolated, near-uniform air parcels, so the pressure projection
+        // does not mask their initial acceleration. The same perturbation
+        // at 11 km and at sea level must produce different buoyancy.
+        for(const float sign:{1.f,-1.f}) {
+            SimFrame column{};
+            column.fields=2;column.now=.05f;column.clear=true;
+            for(unsigned i=0;i<2;++i) {
+                const float y=i ? 11000.f : 0.f;
+                const float point[]{0,y,0};
+                auto& grid=column.walls[i];
+                grid.base[0]=grid.base[2]=-16.f;grid.base[1]=y-7.f;
+                column.sources.Add(point,4000.f,1.f,1.f);
+                // Inject a signed thermal anomaly directly for the cooling
+                // case. The normal muzzle and fire collectors only add heat.
+                column.sources.spots[i].power=sign;
+            }
+            CHECK(flow.Simulate(context.Get(),column));
+            CHECK(flow.ReadParticles(context.Get(),got)); // finish the queued wind copy
+            column.clear=false;
+            CHECK(flow.Simulate(context.Get(),column));
+            const auto& readings=flow.Reading();
+            CHECK(readings.count==2);
+            for(unsigned i=0;i<2;++i) {
+                const auto& row=readings.rows[i];
+                const auto layer=crew::atmo::LayerAt(i ? 11000.f : 0.f);
+                const float target=.05f*layer.Buoyancy(5.f*sign);
+                CHECK(std::fabs(row.sample[3]-5.f*sign)<.0001f);
+                CHECK(std::fabs(row.sample[1]-target)<.00002f);
+            }
+            std::printf("flow dT=%+.0f K sea=%.6f 11km=%.6f m/s\n",
+                double(5*sign),double(readings.rows[0].sample[1]),double(readings.rows[1].sample[1]));
+            CHECK(sign*readings.rows[1].sample[1]>sign*readings.rows[0].sample[1]);
+        }
     }
     FreeLibrary(compiler);
     if(failures){std::printf("gpufx_compute: %d failure(s)\n",failures);return 1;}

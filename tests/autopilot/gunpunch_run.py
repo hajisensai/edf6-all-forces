@@ -14,6 +14,7 @@ gunpunch_analyze.py prints the verdict and writes the before / after sheets besi
   python tests/autopilot/gunpunch_run.py [--only GDF005,BMPT,BLACKER,VARIUS] [--no-foot] [--split] [--models DIR] [--audible]
 
 --thermal: after the last vehicle burst, test white/black hot in first person on an equipped seat.
+--thermal-isolate: also collect the sight cycle after cooldown with layers off, then with GPU effects off.
 --split: each vehicle also one shot with only the fire (fx), only the shake and recoil (kick) and the fire without its
 heat haze (cold), to look at; not judged.
 --models: files a generator's --out wrote (make_gdf005.py: the barrels' own bones), put in for this run where they differ
@@ -28,6 +29,7 @@ import _paths_autopilot  # noqa: F401  直接运行时补上 PYTHONPATH 的目�
 import filecmp
 import glob
 import os
+import re
 import shutil
 import sys
 import time
@@ -189,8 +191,9 @@ def main(argv: list[str]) -> int:
     if any(a in ('-h', '--help') for a in argv):
         print(__doc__)
         return 0
-    thermal = '--thermal' in argv
-    o = options([a for a in argv if a != '--thermal'])
+    isolate = '--thermal-isolate' in argv
+    thermal = '--thermal' in argv or isolate
+    o = options([a for a in argv if a not in ('--thermal','--thermal-isolate')])
     audible = o['audible']
     crew = os.path.join(drive.ROOT, 'build', 'Mods', 'Plugins', 'EDF6VehicleCrew.dll')
     pilot = os.path.join(drive.ROOT, 'build', 'tools', drive.NAME + '.dll')
@@ -228,23 +231,43 @@ def main(argv: list[str]) -> int:
                         session.run(steps[:-1])
                         drive.key(game, '56', 180, gate)
                         time.sleep(.8)
-                        for label in ('optical', 'white', 'black', 'return'):
-                            if label != 'optical':
-                                drive.key(game, '4E+pad_ls+pad_rs', 180, gate)
-                            if label == 'white':
-                                time.sleep(.4)
-                                drive.key(game, 'pad_rt', 300, gate)
-                            time.sleep(.25 if label == 'white' else 1.2)
-                            os.makedirs(out, exist_ok=True)
-                            drive.shot(os.path.join(out, f'thermal_{label}.png'))
+                        passes = (('', 1, 1), ('layers_off_', 1, 0), ('fx_off_', 0, 0)) if isolate else (('', 1, 1),)
+                        for prefix, gpu, layers in passes:
+                            if prefix:
+                                print('Thermal isolation', prefix, flush=True)
+                                with gate.writing():
+                                    with open(os.path.join(game,'Mods',INI),'rb') as f:
+                                        raw = f.read()
+                                    edits = (f'GpuFx={gpu}',f'GpuFxLayers={layers}')
+                                    drive.replace_placed(game,INI,drive.ini_text_with(raw,edits))
+                                if session.wait(('CONFIG reloaded',),15) is None:
+                                    raise RuntimeError('thermal configuration did not reload')
+                                # Full heat at t=0 reaches the 2.5% removal
+                                # threshold at 18.45 s. Never reset it by hand.
+                                time.sleep(21)
+                            loop_start = len(launch.rows_since(log,start))
+                            for label in ('optical', 'white', 'black', 'return'):
+                                if label != 'optical':
+                                    drive.key(game, '4E+pad_ls+pad_rs', 180, gate)
+                                if label == 'white':
+                                    time.sleep(.4)
+                                    drive.key(game, 'pad_rt', 300, gate)
+                                time.sleep(.25 if label == 'white' else 1.2)
+                                os.makedirs(out, exist_ok=True)
+                                drive.shot(os.path.join(out, f'thermal_{prefix}{label}.png'))
+                            captured = launch.rows_since(log,start)[loop_start:]
+                            presses = [row.split('requested=')[-1].strip() for row in captured if 'THERMAL input ' in row]
+                            if presses != ['1','2','0']:
+                                problems.append(f'thermal {prefix}input cycle {presses}')
+                            for mode in (1, 2):
+                                active = [row for row in captured if f'THERMAL active mode={mode} ' in row]
+                                if not active:
+                                    problems.append(f'thermal {prefix}mode {mode} was never composited')
+                                elif prefix:
+                                    match = re.search(r'ownBarrel=(\d+)', active[0])
+                                    if not match or (int(match[1])>0) != (mode==2):
+                                        problems.append(f'wrong cooled/fired barrel state {prefix}mode={mode}: {active[0]}')
                         session.probe('finish')
-                        rows = launch.rows_since(log, start)
-                        presses = [row.split('requested=')[-1].strip() for row in rows if 'THERMAL input ' in row]
-                        if presses != ['1','2','0']:
-                            problems.append(f'thermal input cycle {presses}')
-                        for mode in (1, 2):
-                            if not any(f'THERMAL active mode={mode} ' in row for row in rows):
-                                problems.append(f'thermal mode {mode} was never composited')
                     else:
                         session.run(steps)
                 except drive.RunEnded:

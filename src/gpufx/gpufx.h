@@ -64,6 +64,7 @@ struct ShotEvent {
     unsigned muzzle=0;
     float dustYield=1.f; // dry loose ground = 1, water = 0
     bool aimed=false;    // this machine's player looks through this vehicle's sight or in first person (with calibre)
+    float dustLife=1.f;   // settling time multiplier from loose material and surface film
 };
 
 // One per native call, including nested shots. Temporarily suppress a stock
@@ -73,6 +74,7 @@ struct PendingShot {
     void* effect=nullptr;
     unsigned emitter=0,epoch=0;
     bool reserved=false;
+    bool heatOnly=false;   // never suppress or replay a stock flash for a sensor sample
 };
 void ShotBegin(unsigned char* weapon,unsigned muzzle,PendingShot& shot) noexcept;
 void ShotEnd(unsigned char* weapon,const PendingShot& shot,bool completed) noexcept;

@@ -4,6 +4,7 @@
 #include "gpufx_compute.h"
 #include "gpufx_compile_defs.h"
 #include "../embedded_dxbc.h"
+#include "../atmosphere.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -26,7 +27,7 @@ struct GpuDesc {
     int sizeN; int alphaN; int mixN;
     float3 color0; float3 color1;
     float drag; float buoyancy; float windFollow; float frameRate; float emissive; float soft;
-    float stir; float recover; float home; float fadeIn; float pad;
+    float stir; float recover; float home; float fadeIn; float opticalMass;
 };
 struct SpawnRecord { GpuParticle p; uint slot; uint op; uint pad0; uint pad1; };
 struct Disturber {
@@ -46,6 +47,7 @@ cbuffer SimCb : register(b0) {
 struct BarrierGrid {float3 base;uint count;uint4 bits[128];};
 cbuffer Boundaries : register(b3) {
     BarrierGrid Grids[2];
+    float4 AirLayers[32]; // temperature K, rho kg/m3, gravity, g/rho
 };
 cbuffer ViewCb : register(b1) {
     row_major float4x4 View;
@@ -282,9 +284,14 @@ void CsAdvect(uint3 id:SV_DispatchThreadID) {
         a.w+=gain*100;
         a.xyz+=gain*HeatSpots[3*i+2].xyz;
     }
-    a.w=min(60,a.w);
+    a.w=clamp(a.w,-30.0,60.0);
     a.xyz=clamp(a.xyz,-12.0,12.0);
-    a.y+=FlowDt*9.81*a.w/293.0;
+    // Same isobaric density as atmo::AirLayer and the wind mixer. Avoid
+    // cancellation for small temperature differences by forming the
+    // density deficit directly. No ambient air means no convection.
+    float4 layer=AirLayers[Domain*16u+uint(q.y)];
+    float deficit=layer.y*(a.w/(layer.x+a.w));
+    a.y+=FlowDt*layer.w*deficit;
     a.xyz+=Wind;
     if(Grids[Domain].count!=0u)a.xyz*=OpenFaces(q);
     Transport[Cell(q)]=a;
@@ -394,10 +401,15 @@ Instance BuildInstance(GpuParticle p, GpuDesc d, float now) {
     o.pos = p.pos;
     if(d.emissive<0)o.pos.xz+=ViewTravel;
     float spread = 1.0 + p.stir;
-    o.size = p.size0 * CurveAt(d.sizeT, d.sizeV, d.sizeN, t) * spread;
+    float expansion = CurveAt(d.sizeT, d.sizeV, d.sizeN, t);
+    o.size = p.size0 * expansion * spread;
     float m = saturate(CurveAt(d.mixT, d.mixV, d.mixN, t));
     o.color.rgb = d.color0 + (d.color1 - d.color0) * m;
-    float a = saturate(CurveAt(d.alphaT, d.alphaV, d.alphaN, t)) / (spread * spread);
+    float a = saturate(CurveAt(d.alphaT, d.alphaV, d.alphaN, t));
+    [branch] if (d.opticalMass > 0.0) {
+        float radius = expansion * spread;
+        a = 1.0 - exp(-d.opticalMass * a / max(radius * radius, 1.e-5));
+    } else a /= spread * spread;
     if (d.fadeIn > 0.0) a *= saturate(age / d.fadeIn);
     if (p.kill < NEVER && p.killFade > 0.0) a *= saturate((p.kill - now) / p.killFade);
     o.color.a = a;
@@ -560,6 +572,11 @@ struct ViewConstants {
     Advection travel;float travelPad[2];
 };
 struct SortConstants { std::uint32_t k,j,pad[2]; };
+struct BoundaryConstants {
+    boundary::Mask grids[boundary::kViews];
+    atmo::AirLayer layers[boundary::kViews][boundary::kHeight];
+};
+static_assert(sizeof(BoundaryConstants)==2*2064+32*16,"HLSL Boundaries b3 layout");
 static_assert(sizeof(SimConstants)==1264 && sizeof(ViewConstants)==112 && sizeof(SortConstants)==16,"constant buffer sizes");
 constexpr int kRecordChunk=8192;
 // CsSimulate's group: each thread loads at most one disturber into groupshared Shared[MOSTDISTURBERS] (both handed to
@@ -683,7 +700,7 @@ bool ComputeSim::Make(ID3D11Device* device,CompileFn compile) noexcept {
         }
         if(!ok){failure_="a compute buffer was refused";return false;}
         D3D11_BUFFER_DESC cb{};cb.Usage=D3D11_USAGE_DYNAMIC;cb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;cb.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
-        cb.ByteWidth=sizeof(boundary::Mask)*2;
+        cb.ByteWidth=sizeof(BoundaryConstants);
         if(FAILED(device->CreateBuffer(&cb,nullptr,&walls_))){failure_="boundary buffer";return false;}
         cb.ByteWidth=sizeof(SimConstants);
         if(FAILED(device->CreateBuffer(&cb,nullptr,&simCb_))){failure_="a constant buffer was refused";return false;}
@@ -819,12 +836,21 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
             k.flowDt=step;
             k.sources=(std::min)(24u,f.sources.count);
             std::memcpy(k.spots,f.sources.spots,k.sources*sizeof(heatfield::Spot));
-            if(!Upload(c,walls_.Get(),f.walls))return fail();
             for(unsigned eye=0;eye<fields;++eye)for(int i=0;i<3;++i) {
                 auto& origin=eye ? k.second[i] : k.origin[i];
                 origin=f.fields ? f.walls[eye].base[i] : std::floor(f.eye[i])-(i==1 ? 6.f : 16.f);
                 (eye ? k.shift2[i] : k.offset[i])=flowLive_ && eye<domains_ ? origin-flowOrigin_[eye][i] : 100.f;
             }
+            // Upload with the existing mask, only on a solver tick. The
+            // field origins can be kilometres apart in split screen.
+            BoundaryConstants environment{};
+            for(unsigned eye=0;eye<fields;++eye) {
+                environment.grids[eye]=f.walls[eye];
+                const float bottom=eye ? k.second[1] : k.origin[1];
+                for(unsigned y=0;y<boundary::kHeight;++y)
+                    environment.layers[eye][y]=atmo::LayerAt(atmo::Altitude(bottom+float(y)));
+            }
+            if(!Upload(c,walls_.Get(),environment))return fail();
             k.domains=fields;
             if(!Upload(c,simCb_.Get(),k))return fail();
             auto run=[&](ID3D11ComputeShader* cs){c->CSSetShader(cs,nullptr,0);c->Dispatch(4,4,8*fields);};

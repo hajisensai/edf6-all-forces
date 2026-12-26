@@ -98,6 +98,16 @@ int main(int argc,char** argv) {
     const auto warm=Resolve(ear,f);
     const float base=crew::atmo::Temperature(ear.altitude);
     CHECK(std::fabs(warm.q/thin.q-base/(base+40.f))<1.e-5f);
+    const auto sea=crew::atmo::LayerAt(0.f),high=crew::atmo::LayerAt(ear.altitude);
+    CHECK(high.rho<sea.rho && high.kelvin<sea.kelvin && high.g<sea.g);
+    CHECK(high.DensityAt(40.f)==warm.rho && warm.rho<high.rho && high.Buoyancy(40.f)>sea.Buoyancy(40.f));
+    CHECK(sea.Buoyancy(0.f)==0 && high.Buoyancy(0.f)==0);
+    f.excess=-20.f;
+    const auto cold=Resolve(ear,f);
+    CHECK(high.DensityAt(-20.f)==cold.rho && cold.rho>thin.rho && cold.q>thin.q && high.Buoyancy(-20.f)<0.f);
+    CHECK(std::fabs(high.Buoyancy(-20.f)-high.g*(1.f-cold.q/thin.q))<1.e-5f);
+    const auto vacuum=crew::atmo::LayerAt(crew::atmo::kAirTop);
+    CHECK(vacuum.rho==0.f && vacuum.Buoyancy(40.f)==0.f && vacuum.Buoyancy(-20.f)==0.f);
     f.excess=0;
     ear.altitude=100000;
     CHECK(Measure(Resolve(ear,f)).Total()==0);

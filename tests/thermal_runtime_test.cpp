@@ -129,6 +129,39 @@ int main() {
               "cooling barrel follows actual bone pose");
         Snapshot replaced{};HotBarrels(replaced,vehicle,riderControl);
         check(!replaced.sources.count,"a new generation cannot inherit the old barrel");
+        Snapshot own{};
+        GatherWorld(own,human,vehicle);
+        check(own.count==0 && own.sources.count==1 && own.sources.spots[0].p[0]==20.f,
+              "the real sensor keeps the observer's own hot muzzle but never marks the hull");
+        Put<void*>(vehicle,kSelfCtrl,riderControl);
+        GatherWorld(replaced,human,vehicle);
+        check(!replaced.sources.count,"the own hull path also checks the controller generation");
+        Put<void*>(vehicle,kSelfCtrl,control);
+        heatfield::barrels={};
+        gpufx::ShotEvent event{};
+        event.hull=vehicle;event.control=control;event.gun=weapon;
+        event.pos[0]=20.f;event.dir[2]=1.f;event.vehicle=true;
+        heatfield::Radiation(event,true);
+        check(heatfield::current.count==1 && heatfield::current.spots[0].kind==heatfield::Source::barrel &&
+              heatfield::current.spots[0].drive[2]>0.f,"gun gas feeds shared thermal and air data with no particle pool");
+        heatfield::Cool(0.f);
+        check(heatfield::current.spots[0].power==.9f && heatfield::barrels.entries[0].power==.58f,
+              "paused thermal data does not decay");
+        heatfield::Cool(1.f);
+        GatherWorld(own,human,vehicle);
+        check(heatfield::current.count==0 && own.sources.count==1 && own.sources.spots[0].power<.58f &&
+              own.sources.spots[0].power>.45f,"muzzle gas expires while the barrel retains heat on the game clock");
+        heatfield::Cool(30.f);GatherWorld(own,human,vehicle);
+        check(own.sources.count==0,"a long interval with effects disabled does not freeze old muzzle heat");
+        event.flame=true;
+        heatfield::Radiation(event,true);
+        check(heatfield::current.count==3 && heatfield::current.spots[0].kind==heatfield::Source::flame &&
+              heatfield::current.spots[2].p[2]==4.5f && !heatfield::barrels.entries[0].weapon,
+              "flame jets warm three parts of the plume without adding a fictitious gun barrel");
+        heatfield::Cool(.5f);event.flame=false;event.launch=true;
+        heatfield::Radiation(event,false);
+        check(!heatfield::current.count && !heatfield::barrels.entries[0].weapon,
+              "expired flame and distant rocket leave no thermal residue");
         heatfield::barrels={};Put<void*>(seats,kSeatWeapons,nullptr);Put<std::uint64_t>(seats,kSeatWeaponCount,0);
     }
     installed.store(true);Reset();

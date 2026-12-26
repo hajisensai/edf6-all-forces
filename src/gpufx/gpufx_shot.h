@@ -39,9 +39,9 @@ inline float LightLife(float calibre,float cycle) noexcept {
 }
 
 struct Descs {
-    int core=-1,ball=-1,tongue=-1,spark=-1,smoke=-1,black=-1;
+    int core=-1,ball=-1,tongue=-1,spark=-1,black=-1;
     int coreDim=-1,ballDim=-1,tongueDim=-1;   // the shooter's own sight up: the same, darker
-    bool Ready() const noexcept { return core>=0 && ball>=0 && tongue>=0 && spark>=0 && smoke>=0 && black>=0 && coreDim>=0 && ballDim>=0 && tongueDim>=0; }
+    bool Ready() const noexcept { return core>=0 && ball>=0 && tongue>=0 && spark>=0 && black>=0 && coreDim>=0 && ballDim>=0 && tongueDim>=0; }
 };
 
 // The flame's and the sparks' lives are 1 s here: Spawn's lifeScale sets each shot's.
@@ -83,10 +83,11 @@ Descs Register(P& pool) noexcept {
         d.drag=0.35f;d.buoyancy=-9.8f;d.windFollow=0.0f;d.spin=0.0f;d.emissive=1.0f;d.soft=0.05f;d.stir=0.0f;
         d_.spark=pool.Register(d);
     }
-    d_.smoke=pool.Register(MuzzleSmoke());
     {   // the black smoke a big charge leaves in its fire
         Desc d{};d.lifeMin=1.1f;d.lifeMax=1.9f;d.sizeMin=0.65f;d.sizeMax=0.95f;
-        d.size=Keys({{0.0f,0.5f},{0.2f,1.2f},{1.0f,2.2f}});d.alpha=Keys({{0.0f,0.0f},{0.08f,0.7f},{0.5f,0.4f},{1.0f,0.0f}});
+        d.size=Keys({{0.0f,0.5f},{0.2f,1.2f},{1.0f,2.2f}});
+        d.opticalMass=.73f;
+        d.alpha=Keys({{0.f,0.f},{.08f,1.f},{.50f,.65f},{1.f,0.f}});
         Rgb(d.color0,0.055f,0.05f,0.046f);Rgb(d.color1,0.24f,0.23f,0.22f);d.colorMix=Keys({{0.0f,0.0f},{1.0f,1.0f}});
         d.drag=0.9f;d.buoyancy=1.4f;d.windFollow=0.8f;d.spin=0.9f;d.soft=1.0f;
         d_.black=pool.Register(d);
@@ -94,7 +95,7 @@ Descs Register(P& pool) noexcept {
     return d_;
 }
 
-struct Counts { int core=0,ball=0,tongue=0,spark=0,smoke=0,black=0,dust=0; int Total() const noexcept { return core+ball+tongue+spark+smoke+black+dust; } };
+struct Counts { int core=0,ball=0,tongue=0,spark=0,smoke=0,black=0,dust=0,gas=0; int Total() const noexcept { return core+ball+tongue+spark+smoke+black+dust+gas; } };
 inline Counts Count(const ShotEvent& e,float lod) noexcept {
     Counts c{};
     if(!(e.calibre>0.0f) || !std::isfinite(e.calibre) || !(lod>0.0f) || !std::isfinite(lod))return c;
@@ -106,6 +107,7 @@ inline Counts Count(const ShotEvent& e,float lod) noexcept {
     c.tongue=(std::max)(1,n(2.6f*std::pow(r,0.70f)*lod));
     c.spark=lod<0.4f ? 0 : n(6.0f*std::pow(r,1.1f)*lod*(e.repeat ? 0.6f : 1.0f));
     if(e.repeat)return c;
+    c.gas=e.calibre<50.f || lod<.5f ? 1 : 2;
     // World-space smoke is identical in every sight.
     c.smoke=(std::max)(1,n(1.3f*std::pow(r,1.2f)*lod));
     c.black=n(std::clamp((e.calibre-55.0f)/20.0f,0.0f,8.0f)*lod);
@@ -152,7 +154,7 @@ int Spawn(P& pool,const Descs& d,const LayerDescs& l,Rng& rng,const ShotEvent& e
             0.6f*throwing*(e.aimed ? kAimedSize : 1.0f),SparkLife(e.calibre));
     for(int i=0;i<c.smoke;++i) {
         const float f=c.smoke>1 ? static_cast<float>(i)/static_cast<float>(c.smoke-1) : 0.5f;
-        put(d.smoke,0.8f*full,0.0f,kTurn*rng.Unit(),(16.0f-11.0f*f)*full,rng.Range(0.5f,2.5f)*full,1.2f*full,1.0f);
+        put(l.muzzleSmoke,0.8f*full,0.0f,kTurn*rng.Unit(),(16.0f-11.0f*f)*full,rng.Range(0.5f,2.5f)*full,1.2f*full,1.0f);
     }
     for(int i=0;i<c.black;++i)
         put(d.black,(1.0f+0.5f*i)*full,0.3f*full*rng.Unit(),kTurn*rng.Unit(),rng.Range(4.0f,10.0f)*full,rng.Range(0.5f,2.0f)*full,1.1f*full,1.0f);
@@ -160,9 +162,9 @@ int Spawn(P& pool,const Descs& d,const LayerDescs& l,Rng& rng,const ShotEvent& e
         const float t=kTurn*(static_cast<float>(i)+rng.Unit())/static_cast<float>(c.dust),speed=rng.Range(9.0f,15.0f)*full;
         const float v[3]{std::cos(t)*speed,rng.Range(0.4f,1.4f),std::sin(t)*speed};
         const float at[3]{e.pos[0]+e.dir[0]*2.0f*full,e.ground+0.5f*full,e.pos[2]+e.dir[2]*2.0f*full};
-        made+=pool.Spawn(l.gunDust,at,v,rng,g*1.1f*full,0.6f)>=0;
+        made+=pool.Spawn(l.gunDust,at,v,rng,g*1.1f*full,e.dustLife)>=0;
     }
-    return made;
+    return made+SpawnGas(pool,l,rng,e,full,lod,c.gas);
 }
 
 // ---- the bend ----

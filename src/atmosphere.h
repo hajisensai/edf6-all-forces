@@ -135,6 +135,25 @@ constexpr float Gravity(float h) noexcept {
     return static_cast<float>(kG0*k*k);
 }
 
+// A hot or cool puff mixes at the pressure of its current altitude. The
+// shared CPU / GPU layer is one HLSL float4, sampled once per metre of
+// height in each local grid. g / rho is zero above the atmospheric limit.
+struct AirLayer {
+    float kelvin,rho,g,gravityOverDensity;
+    constexpr float DensityAt(float excess) const noexcept {
+        const float dt=excess<-30.f ? -30.f : excess>120.f ? 120.f : excess;
+        return !dt || !(rho>0.f) ? rho : rho*kelvin/(kelvin+dt);
+    }
+    constexpr float Buoyancy(float excess) const noexcept {
+        return (rho-DensityAt(excess))*gravityOverDensity;
+    }
+};
+static_assert(sizeof(AirLayer)==16,"one cbuffer register per grid row");
+constexpr AirLayer LayerAt(float altitude) noexcept {
+    const float rho=Density(altitude),g=Gravity(altitude);
+    return {Temperature(altitude),rho,g,rho>0.f ? g/rho : 0.f};
+}
+
 // The tropopause's density ratio: the engines' lapse turns from sigma^0.7 to proportional there (see the top).
 inline constexpr float kSigmaTropo=static_cast<float>(detail::DensityOf(detail::Isa(11019.0))/kRho0);
 // A gas turbine's thrust / shaft power at density ratio `sigma` over sea level's (see the top).

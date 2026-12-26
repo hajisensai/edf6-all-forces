@@ -39,10 +39,10 @@ inline float ShotPower(float blast,float damage,float speed,bool vehicle,bool& l
 
 struct LayerDescs {
     int pollen=-1,amber=-1,fleck=-1,flame=-1,mist=-1,crimson=-1;
-    int flash=-1,ring=-1,groundDust=-1,gunDust=-1,muzzleSmoke=-1,hot=-1,ion=-1,wisp=-1;
+    int flash=-1,ring=-1,groundDust=-1,gunDust=-1,muzzleSmoke=-1,hot=-1,ion=-1,wisp=-1,gas=-1;
     int fireball=-1,dirt=-1,black=-1,debris=-1,residual=-1,bigDust=-1;
     int collapseDust=-1,collapsePlume=-1,chips=-1,crackPuff=-1;   // a building's collapse (CollapseEvent)
-    bool Ready() const noexcept { return flash>=0 && hot>=0 && ion>=0 && wisp>=0 && bigDust>=0 && collapseDust>=0 && collapsePlume>=0 && chips>=0 && crackPuff>=0; }
+    bool Ready() const noexcept { return flash>=0 && gas>=0 && muzzleSmoke>=0 && hot>=0 && ion>=0 && wisp>=0 && bigDust>=0 && collapseDust>=0 && collapsePlume>=0 && chips>=0 && crackPuff>=0; }
 };
 
 namespace layers_detail {
@@ -51,12 +51,13 @@ inline void Rgb(float* c,float r,float g,float b) noexcept { c[0]=r;c[1]=g;c[2]=
 }
 
 // Shared by ordinary cannon and the three punch guns. The plume expands
-// while its optical thickness falls. Stir adds its own area correction.
+// while its optical thickness falls. Expansion and stir share one area.
 inline Desc MuzzleSmoke() noexcept {
     using namespace layers_detail;
     Desc d{};d.lifeMin=3.f;d.lifeMax=5.f;d.sizeMin=0.8f;d.sizeMax=1.1f;
     d.size=Keys({{0.f,0.6f},{0.15f,1.5f},{1.f,2.6f}});
-    d.alpha=Keys({{0.f,0.f},{0.025f,0.4f},{0.18f,0.12f},{1.f,0.f}});
+    d.opticalMass=.29f;
+    d.alpha=Keys({{0.f,0.f},{.025f,1.f},{.18f,.95f},{.68f,.52f},{1.f,0.f}});
     Rgb(d.color0,0.5f,0.48f,0.45f);Rgb(d.color1,0.66f,0.66f,0.65f);
     d.colorMix=Keys({{0.f,0.f},{0.6f,1.f}});
     d.drag=0.9f;d.buoyancy=0.12f;d.windFollow=1.f;d.spin=0.5f;d.soft=1.2f;
@@ -92,7 +93,9 @@ LayerDescs RegisterLayers(P& pool) noexcept {
         // A finite puff from one gun. As its projected area grows, dilute
         // it. Keep the continuously fed blast inflow and shock ring intact.
         gunDust=d;
-        gunDust.alpha=Keys({{0.f,0.f},{.05f,.62f},{.15f,.30f},{.3f,.13f},{.6f,.055f},{1.f,0.f}});
+        gunDust.lifeMin=3.f;gunDust.lifeMax=5.f;
+        gunDust.opticalMass=1.f;
+        gunDust.alpha=Keys({{0.f,0.f},{.05f,1.f},{.15f,.80f},{.3f,.67f},{.6f,.44f},{1.f,0.f}});
     }
     l.muzzleSmoke=pool.Register(MuzzleSmoke());
     {   // the fireball: additive, a third of a second
@@ -229,6 +232,18 @@ LayerDescs RegisterLayers(P& pool) noexcept {
     }
     l.gunDust=pool.Register(gunDust);
     if(l.gunDust<0)l.gunDust=l.groundDust;
+    // Short pressure-driven gas, distinct from the additive flash and
+    // the cold white tail. Share one description across both gun paths.
+    Desc gas{};
+    gas.lifeMin=.20f;gas.lifeMax=.30f;
+    gas.sizeMin=.72f;gas.sizeMax=.97f;
+    gas.size=Keys({{0.f,.44f},{.16f,1.f},{.54f,1.94f},{1.f,2.6f}});
+    gas.alpha=Keys({{0.f,.16f},{.06f,1.f},{.38f,.88f},{1.f,0.f}});
+    gas.opticalMass=.22f;
+    Rgb(gas.color0,.86f,.79f,.66f);Rgb(gas.color1,.55f,.56f,.57f);
+    gas.colorMix=Keys({{0.f,0.f},{.36f,1.f}});
+    gas.drag=.996f;gas.buoyancy=.22f;gas.windFollow=1.f;gas.spin=1.8f;gas.soft=.62f;
+    l.gas=pool.Register(gas);
     return l;
 }
 
@@ -281,7 +296,32 @@ inline float DustReach(const ShotEvent& e) noexcept {
     return e.launch ? 5.f : std::clamp(6.f*ShotScale(e),1.4f,8.f);
 }
 // How many particles of each layer after LOD, for the budget and the tests.
-struct ShotCounts { int flash,ring,dust,smoke; };
+// Stock movement and the pressure grid carry each parcel after injection.
+// Only the initial impulse is along the bore. No camera basis is involved.
+template<class P>
+int SpawnGas(P& pool,const LayerDescs& layers_,Rng& rng,const ShotEvent& e,
+             float scale,float lod,int count) noexcept {
+    const float grow=1.f/std::sqrt(std::clamp(lod,.2f,1.f));
+    const float lifetime=std::clamp(.86f+.82f*scale,1.f,2.f);
+    int made=0;
+    for(int i=0;i<count;++i) {
+        const float u=(static_cast<float>(i)+.5f)/static_cast<float>(count);
+        float p[3],v[3];
+        for(int k=0;k<3;++k) {
+            p[k]=e.pos[k]+e.dir[k]*scale*(.35f+u);
+            v[k]=e.dir[k]*scale*(17.f+18.f*u);
+        }
+        made+=pool.Spawn(layers_.gas,p,v,rng,grow*scale*(1.18f-.27f*u),lifetime)>=0;
+    }
+    return made;
+}
+inline float DustLifetime(bool sand,bool hard,float moisture) noexcept {
+    const float dry=std::isfinite(moisture) ? 1.f-std::clamp(moisture,0.f,1.f) : 0.f;
+    // Fine sand stays suspended. A wet film binds loose grains and
+    // suppresses their initial release independently of the settling time.
+    return hard ? .65f : .65f+dry*(sand ? 1.85f : .35f);
+}
+struct ShotCounts { int flash,ring,dust,smoke,gas=0; };
 inline ShotCounts CountShot(const ShotEvent& e,float lod) noexcept {
     ShotCounts c{0,0,0,0};
     if(!(e.blast>=kCannonBlast) || !std::isfinite(e.blast) || !(lod>0.f) || !std::isfinite(lod))return c;
@@ -296,6 +336,7 @@ inline ShotCounts CountShot(const ShotEvent& e,float lod) noexcept {
         return c;
     }
     if(e.vehicle) {
+        if(!e.rail && !e.repeat)c.gas=e.rapid || lod<.5f ? 1 : 2;
         if(e.rapid) {
             c.flash=lod>0.35f ? 3 : 1;
             if(!e.repeat) {
@@ -414,7 +455,7 @@ int SpawnShot(P& pool,const LayerDescs& l,Rng& rng,const ShotEvent& e,float lod)
         const float fwd=0.5f+0.5f*(std::cos(t)*e.dir[0]+std::sin(t)*e.dir[2]);
         const float v[3]{std::cos(t)*speed*(0.6f+0.8f*fwd),rng.Range(0.5f,2.0f),std::sin(t)*speed*(0.6f+0.8f*fwd)};
         const float at[3]{e.pos[0]+e.dir[0]*2.0f,e.ground+0.6f*s,e.pos[2]+e.dir[2]*2.0f};
-        made+=pool.Spawn(e.launch ? l.groundDust : l.gunDust,at,v,rng,g*1.6f*s)>=0;
+        made+=pool.Spawn(e.launch ? l.groundDust : l.gunDust,at,v,rng,g*1.6f*s,e.launch ? 1.f : e.dustLife)>=0;
     }
     for(int i=0;i<c.smoke;++i) {
         // Along the bore, the first puffs fastest (they travel furthest before the drag stops them).
@@ -423,7 +464,7 @@ int SpawnShot(P& pool,const LayerDescs& l,Rng& rng,const ShotEvent& e,float lod)
         float v[3];for(int k=0;k<3;++k)v[k]=e.dir[k]*speed+(a[k]*rng.Range(-1.0f,1.0f)+b[k]*rng.Range(-1.0f,1.0f))*2.5f*s;
         made+=pool.Spawn(e.rapid ? l.wisp : l.muzzleSmoke,e.pos,v,rng,g*1.5f*s)>=0;
     }
-    return made;
+    return made+SpawnGas(pool,l,rng,e,s,lod,c.gas);
 }
 
 // A blast's layers into the pool; returns the particles spawned.
