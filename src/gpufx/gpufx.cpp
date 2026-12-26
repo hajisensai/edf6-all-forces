@@ -1367,6 +1367,7 @@ ShockRingEvent ringQueue[kRingQueueMost];std::size_t ringQueued=0;   // the expl
 contact::Queue strikeQueue{};
 lights::Pool lightPool{};
 std::vector<lights::Packed> publishedLights;   // under publishLock
+std::vector<lights::Packed> lightStaging;      // game thread, swapped with the published list each tick
 std::vector<lights::Packed> renderLights;      // render thread scratch (heap, zero .data)
 bool lightsHooked=false;
 
@@ -2230,27 +2231,24 @@ int WalkGlows(GlowHit* hits,int most,ULONGLONG now,wake::Batch& wakes,const floa
     return n;
 }
 
-// This frame's halos into glowStaging / glowStagingIds (their count).
-int BuildGlows(ULONGLONG now,wake::Batch& wakes,const float* eye) {
+// Build directly in the game thread's half of the pair, in publication order.
+void BuildGlows(ULONGLONG now,wake::Batch& wakes,const float* eye) {
     if(glowHits.size()!=static_cast<std::size_t>(kMostWalked))glowHits.resize(kMostWalked);
-    if(glowStaging.size()!=static_cast<std::size_t>(glow::kMostGlows)) {
-        glowStaging.resize(glow::kMostGlows);glowStagingIds.resize(glow::kMostGlows);
-    }
+    glowStaging.clear();glowStagingIds.clear();
     const int hits=WalkGlows(glowHits.data(),kMostWalked,now,wakes,eye);
     const float share=glow::KeepShare(hits);
-    int n=0;
-    for(int i=0;i<hits && n<glow::kMostGlows;++i) {
+    const int most=(std::min)(hits,glow::kMostGlows);
+    glowStaging.reserve(most);glowStagingIds.reserve(most);
+    for(int i=0;i<hits && glowStaging.size()<glow::kMostGlows;++i) {
         const GlowHit& h=glowHits[static_cast<std::size_t>(i)];
         if(!glow::Kept(h.id,share))continue;
-        Instance& card=glowStaging[static_cast<std::size_t>(n)];
-        card=h.card;
+        glowStaging.push_back(h.card);
+        Instance& card=glowStaging.back();
         if(share<1.0f)for(int c=0;c<3;++c)card.color[c]/=share;
-        glowStagingIds[static_cast<std::size_t>(n)]=h.id;
-        ++n;
+        glowStagingIds.push_back(h.id);
     }
     glowSeen.store(static_cast<unsigned>(hits),std::memory_order_relaxed);
-    glowKept.store(static_cast<unsigned>(n),std::memory_order_relaxed);
-    return n;
+    glowKept.store(static_cast<unsigned>(glowStaging.size()),std::memory_order_relaxed);
 }
 
 // ---- the world's clouds (gpufx_world.h) ----
@@ -2514,7 +2512,7 @@ void TickNative() noexcept {
     float wakeEye[3]{};
     const bool haveListener=(heatOn || vapourOn) && ListenerPosition(wakeEye);
     wake::Batch wakes{};
-    const int glows=BuildGlows(now,wakes,haveListener ? wakeEye : nullptr);
+    BuildGlows(now,wakes,haveListener ? wakeEye : nullptr);
     const int made=vapourOn ? wakes.Emit(*pool,vapourDesc,dt,static_cast<std::uint32_t>(now)) : 0;
     wakePuffs.store(made,std::memory_order_relaxed);
     poolDropped.store(pool->Dropped(),std::memory_order_relaxed);
@@ -2532,16 +2530,14 @@ void TickNative() noexcept {
         heatCount+=written;
     }
     wakeHeat.store(written,std::memory_order_relaxed);
-    std::vector<lights::Packed> nextLights;
+    lightStaging.clear();
     if(optLights.load(std::memory_order_relaxed)) {
         const float* camAt=haveListener ? wakeEye : (player.at ? player.pos : nullptr);
         AcquireSRWLockExclusive(&eventLock);
         lightPool.Step(dt);
-        lightPool.BuildSnapshot(camAt,NearDrawDistance(),lights::kDefaultMaxOut,nextLights);
+        lightPool.BuildSnapshot(camAt,NearDrawDistance(),lights::kDefaultMaxOut,lightStaging);
         ReleaseSRWLockExclusive(&eventLock);
     }
-    std::vector<Instance> nextGlow(glowStaging.begin(),glowStaging.begin()+glows);
-    std::vector<std::uint32_t> nextGlowIds(glowStagingIds.begin(),glowStagingIds.begin()+glows);
     AcquireSRWLockExclusive(&publishLock);
     if(!publishedRecords)publishedRecords=std::make_unique<RecordBacklog>();
     publishedRecords->Add(recordStaging.data(),recordStaging.size(),cleared);
@@ -2554,8 +2550,8 @@ void TickNative() noexcept {
     publishedAir.assign(airStaging,airStaging+airCount);
     std::memcpy(publishedHeat,heatStaging,sizeof(heat::Prim)*static_cast<std::size_t>(heatCount));publishedHeatCount=heatCount;
     std::memcpy(publishedShock,shockStaging,sizeof(shot::Prim)*static_cast<std::size_t>(shockCount));publishedShockCount=shockCount;
-    publishedGlow.swap(nextGlow);publishedGlowIds.swap(nextGlowIds);
-    publishedLights.swap(nextLights);
+    publishedGlow.swap(glowStaging);publishedGlowIds.swap(glowStagingIds);
+    publishedLights.swap(lightStaging);
     publishedSky=sky;
     if(WeatherSync::remoteShower.load())publishedSky.shower=(std::max)(1.f,sky.shower);
     publishedWater=waterGrid->tiles;

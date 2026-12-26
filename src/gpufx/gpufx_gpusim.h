@@ -19,6 +19,9 @@
 #include <cstring>
 #include <limits>
 #include <vector>
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
 
 namespace crew::gpufx {
 
@@ -210,7 +213,7 @@ public:
     static_assert(Capacity>0 && Capacity<=kGpuParticles && Capacity%64==0,"slots");
     // The records never outnumber the slots (one per slot, the later one written over it): reserved here, so a
     // spawn never allocates.
-    SlotPool() : slots_(Capacity),used_(Capacity/64,0),pending_(Capacity,-1) {
+    SlotPool() : slots_(Capacity),used_(Capacity/64,0),due_(Capacity/kGroup,kNever),pending_(Capacity,-1) {
         records_.reserve(Capacity);victims_.reserve(kVictims);order_.resize(Capacity);frac_.resize(Capacity);
     }
 
@@ -235,6 +238,7 @@ public:
     void Clear() noexcept {
         for(auto& s:slots_)s=Slot{};
         std::fill(used_.begin(),used_.end(),0ull);
+        std::fill(due_.begin(),due_.end(),kNever);
         for(const SpawnRecord& r:records_)pending_[r.slot]=-1;
         records_.clear();victims_.clear();
         live_=highWater_=0;replaced_=0;lowWord_=0;now_=0.0f;cleared_=true;
@@ -267,6 +271,8 @@ public:
         p.desc=static_cast<std::uint32_t>(desc);p.serial=++serial_;
         Slot& s=slots_[static_cast<std::size_t>(slot)];
         s.born=p.born;s.life=p.life;s.kill=kNever;s.serial=p.serial;s.live=true;
+        float& due=due_[static_cast<std::size_t>(slot)/kGroup];
+        due=(std::min)(due,s.born+s.life);
         SpawnRecord r{};r.p=p;r.slot=static_cast<std::uint32_t>(slot);r.op=kRecordWrite;
         Put(r);
         return slot;
@@ -283,6 +289,8 @@ public:
         const float end=now_+over;
         if(!(end<s.kill))return true;
         s.kill=end;
+        float& due=due_[static_cast<std::size_t>(slot)/kGroup];
+        due=(std::min)(due,end);
         const std::int32_t at=pending_[static_cast<std::size_t>(slot)];
         if(at>=0){records_[static_cast<std::size_t>(at)].p.kill=end;records_[static_cast<std::size_t>(at)].p.killFade=over;return true;}
         SpawnRecord r{};r.p=EmptyParticle();r.p.kill=end;r.p.killFade=over;r.slot=static_cast<std::uint32_t>(slot);r.op=kRecordKill;
@@ -293,25 +301,41 @@ public:
     void Advance(float dt) noexcept {
         if(!(dt>0.0f))return;
         now_+=dt;
-        int high=0;
-        for(int i=0;i<highWater_;++i) {
-            Slot& s=slots_[static_cast<std::size_t>(i)];
-            if(!s.live)continue;
-            if(now_-s.born>=s.life || now_>=s.kill) {
-                s.live=false;--live_;
-                used_[static_cast<std::size_t>(i)>>6]&=~(1ull<<(i&63));
-                lowWord_=(std::min)(lowWord_,i>>6);
-                continue;
+        // Skip a group until its first death. Allow one ULP: if rounded (now-born)
+        // reaches life, the exact difference is at most one ULP of now below life
+        // (0 <= born <= now), so rounded (born+life) is at most the next float after now.
+        // The original subtraction still decides every death, including exact ties.
+        const float next=std::nextafter(now_,std::numeric_limits<float>::infinity());
+        for(std::size_t g=0;g<static_cast<std::size_t>(highWater_+kGroup-1)/kGroup;++g) {
+            if(due_[g]>next)continue;
+            const std::size_t w=g*kGroup/64;
+            float due=kNever;
+            auto kept=used_[w];
+            const auto mask=((1ull<<kGroup)-1)<<(g*kGroup%64);
+            for(auto bits=kept&mask;bits;bits&=bits-1) {
+                Slot& s=slots_[w*64+FirstBit(bits)];
+                if(now_-s.born>=s.life || now_>=s.kill) {
+                    s.live=false;--live_;
+                    kept&=~(bits & (0ull-bits));
+                    lowWord_=(std::min)(lowWord_,static_cast<int>(w));
+                } else {
+                    due=(std::min)(due,(std::min)(s.born+s.life,s.kill));
+                }
             }
-            high=i+1;
+            used_[w]=kept;
+            due_[g]=due;
         }
-        highWater_=high;
+        while(highWater_ && !slots_[static_cast<std::size_t>(highWater_-1)].live) {
+            const int w=(highWater_-1)>>6;
+            highWater_=used_[static_cast<std::size_t>(w)] ? highWater_-1 : w*64;
+        }
     }
     // The records since the last take, appended to `out`; `cleared`: Clear ran since (the GPU empties every slot
     // before it writes them).
     void TakeRecords(std::vector<SpawnRecord>& out,bool& cleared) {
         for(const SpawnRecord& r:records_)pending_[r.slot]=-1;
-        out.insert(out.end(),records_.begin(),records_.end());
+        if(out.empty() && out.capacity()>=Capacity)out.swap(records_);
+        else out.insert(out.end(),records_.begin(),records_.end());
         records_.clear();
         cleared=cleared_;cleared_=false;
     }
@@ -326,15 +350,27 @@ private:
         at=static_cast<std::int32_t>(records_.size());
         records_.push_back(r);
     }
+    static unsigned FirstBit(std::uint64_t bits) noexcept {   // nonzero
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_ARM64))
+        unsigned long index;
+        _BitScanForward64(&index,bits);
+        return index;
+#elif defined(_MSC_VER)
+        unsigned long index;
+        const auto low=static_cast<unsigned long>(bits);
+        _BitScanForward(&index,low ? low : static_cast<unsigned long>(bits>>32));
+        return low ? index : index+32;
+#else
+        return static_cast<unsigned>(__builtin_ctzll(bits));
+#endif
+    }
     int FindFree() noexcept {
         if(live_>=Capacity)return -1;
         for(int w=lowWord_;w<Capacity/64;++w) {
             const std::uint64_t bits=used_[static_cast<std::size_t>(w)];
             if(bits==~0ull)continue;
             lowWord_=w;
-            int b=0;
-            while(bits&(1ull<<b))++b;
-            return w*64+b;
+            return w*64+static_cast<int>(FirstBit(~bits));
         }
         return -1;
     }
@@ -376,6 +412,8 @@ private:
     struct Victim_ { int slot;std::uint32_t serial; };
     std::vector<Slot> slots_;
     std::vector<std::uint64_t> used_;
+    static constexpr int kGroup=8;    // independently expiring groups within a 64-slot occupancy word
+    std::vector<float> due_;   // replacing a victim may leave an earlier bound
     std::vector<std::int32_t> pending_;
     std::vector<SpawnRecord> records_;
     std::vector<Victim_> victims_;
@@ -410,7 +448,18 @@ public:
     }
     // Everything of `other` after ours (its clear first); `other` left empty.
     void Take(RecordBacklog& other) {
-        Add(other.records_.data(),other.records_.size(),other.clear_);
+        if(other.Empty())return;
+        if(other.clear_)Drop();
+        if(records_.empty()) {
+            // The usual handoff after a successful draw. Keep the slot index with its records;
+            // an earlier, not yet submitted clear must survive even if the new batch has none.
+            records_.swap(other.records_);
+            at_.swap(other.at_);
+            clear_=clear_ || other.clear_;
+            other.clear_=false;
+            return;
+        }
+        Add(other.records_.data(),other.records_.size(),false);
         other.Drop();
     }
     // Applied: empty again.
