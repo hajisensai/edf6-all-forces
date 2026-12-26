@@ -173,7 +173,7 @@ def collect(game, out, seconds, crew, *, quick=False, scale=1, stacks=0, headroo
         settings += ('FrameRateCap=200',)
     data = dict(scenario='combat', groups={g[0]: g[1]*scale for g in GROUPS}, requested_s=seconds,
                 ini=settings, quick=quick, headroom=headroom, sha256=targets['Plugins/EDF6VehicleCrew.dll'], files=targets,
-                started=started, drive_rc=-1, soldier=soldier)
+                started=started, drive_rc=-1, soldier=soldier, engine_sha256=digest(Path(game) / 'EDF.dll'))
     # Release the trigger before leaving, even on a sampler error. Only the autopilot's virtual pad is used.
     def fire():
         try:
@@ -234,11 +234,15 @@ def collect(game, out, seconds, crew, *, quick=False, scale=1, stacks=0, headroo
 STAMP = re.compile(r'^\[(\d+):(\d+):([\d.]+)\] (.*)$')
 VIEW = re.compile(r'GPUFX view=.*?rt (\d+)x(\d+).*?drawn=(\d+).*?cpu=([\d.]+) ms gpu=(-?[\d.]+) ms')
 LAYERS = re.compile(r'GPUFX +layers on: shots (\d+) blasts (\d+) -> particles (\d+), queue full (\d+)')
+UPLOAD = re.compile(r'GPUFX +upload: instances=(\d+) capacity=(\d+)')
+UPDATE = re.compile(r'PERF SLOT5 update=\S+ rva=([\dA-Fa-f]+) samples=(\d+) sampled_ms=([\d.]+)')
 
 
 def activity(lines, start_tod, duration):
     """Only whole combat intervals. A cumulative particle count alone is not evidence of new particles."""
-    periods, views, layers = [], [], []
+    import perf_report
+    periods, views, layers, slow, uploads = [], [], [], [], []
+    updates = {}
     last = None
     for line in lines:
         row = STAMP.match(line)
@@ -260,20 +264,32 @@ def activity(lines, start_tod, duration):
             views.append(dict(end_s=round(end, 3), size=f'{m[1]}x{m[2]}', drawn=int(m[3]), cpu_ms=float(m[4]), gpu_ms=float(m[5])))
         elif m := LAYERS.match(body):
             layers.append(tuple(map(int, m.groups())))
+        elif m := UPLOAD.match(body):
+            uploads.append(dict(end_s=round(end, 3), instances=int(m[1]), capacity=int(m[2])))
+        elif (m := perf_report.SLOW.match(body)) and m[5] and float(m[3]) <= end * 1000:
+            slow.append(dict(end_s=round(end, 3), ms=float(m[3]), steps=int(m[4]), app_ms=float(m[5]),
+                             draw_ms=float(m[6]), simulation_ms=float(m[7]), fence_ms=float(m[8]), tail_ms=float(m[9])))
+        elif end >= 5 and (m := UPDATE.match(body)):
+            rva = int(m[1], 16)
+            if rva < 0x10000000:  # ignore redirected addresses outside the executable image
+                u = updates.setdefault(rva, dict(rva=rva, samples=0, sampled_ms=0.0))
+                u['samples'] += int(m[2])
+                u['sampled_ms'] += float(m[3])
     changes = [sum(max(0, b[k] - a[k]) for a, b in zip(layers, layers[1:])) for k in range(4)]
-    return dict(periods=periods, views=views, layers=dict(zip(('shots', 'blasts', 'particles', 'overflow'), changes)),
+    return dict(periods=periods, views=views, slow=slow, uploads=uploads,
+                updates=sorted(updates.values(), key=lambda u: -u['sampled_ms']),
+                layers=dict(zip(('shots', 'blasts', 'particles', 'overflow'), changes)),
                 events={key: sum(p[key] for p in periods) for key in FIELDS},
                 measured_s=round(sum(p['ms'] for p in periods)/1000, 3),
                 enemies_max=max((p['enemies'] for p in periods), default=0))
 
 
-def stack_report(out, run):
+def stack_report(out, run, image):
     """Stacks are taken *after* the timing window. Report shares, never convert them using the earlier FPS."""
     import perf_report as perf
     samples = perf.read_samples(out / 'stacks.txt')
     if not samples:
         return False
-    image = perf.Image(perf.edf_dll())
     plugin = perf.Plugins(perfrun.DEFAULT_DLL, run['sha256'])
     rows = ['# 战斗后的独立调用栈采样', '', '下列比例包含等待时间。各层可能重叠，不能相加。', '']
     if not plugin.dll:
@@ -344,17 +360,29 @@ def report(out):
     npc = perf_report.read_npc_parallel(log, window)
     if npc.get('faults') or npc.get('differs'):
         missing.append('NPC 并行决策存在异常或与主线程结果不符')
-    if 'stacks' in run['windows'] and (not (out / 'stacks.txt').is_file() or not stack_report(out, run)):
-        missing.append('缺少请求的调用栈采样')
+    if observed['updates'] or 'stacks' in run['windows']:
+        engine = Path(perf_report.edf_dll())
+        if not engine.is_file() or (run.get('engine_sha256') and digest(engine) != run['engine_sha256']):
+            missing.append('分析机游戏版本不匹配，未解析对象更新函数')
+        else:
+            image = perf_report.Image(str(engine), names='stacks' in run['windows'])
+            for item in observed['updates']:
+                item['name'] = image.name(item['rva'])
+            if 'stacks' in run['windows'] and (not (out / 'stacks.txt').is_file() or not stack_report(out, run, image)):
+                missing.append('缺少请求的调用栈采样')
+    if any('TARGETGRID MISMATCH' in line or 'TARGETGRID SEARCH MISMATCH' in line for line in raw):
+        missing.append('原生目标搜索与索引结果不一致')
     if observed['layers']['overflow']:
         missing.append('粒子事件队列溢出')
+    if any(sample['instances'] > sample['capacity'] for sample in observed['uploads']):
+        missing.append('粒子上传容量异常')
     times = {key: round(run[b] - run[a], 2) for key, a, b in (
         ('launch', 'launch', 'entered'), ('load_and_spawn', 'entered', 'deployed'),
         ('sample', 'deployed', 'done'), ('restore', 'done', 'returned'), ('total', 'started', 'returned')) if a in run and b in run}
     data = dict(valid=not missing, missing=missing, stable170=bool(not missing and budget and budget['periods']==budget['passed_periods']),
                 timings_s=times, budget=budget, sha256=run['sha256'], enemies=actual, **observed,
                 gpu=perf_report.gpu_summary(out / 'gpu.csv'), scene=census.get('scene', {}),
-                npc=npc, frame=perf_report.read_frame_split(log, window),
+                npc=npc, frame=perf_report.read_frame_split(log, window), render=perf_report.read_render(log, window),
                 work_ms_per_step={f'{kind}/{name}': round(ms/steps, 5)
                                   for (kind, name), (_, ms, _, steps) in perf_report.read_plugin_work(log, window).items() if steps})
     dump(out / 'combat.json', data)
@@ -372,10 +400,33 @@ def report(out):
                 f"两个或更多特效采样点间新增分层粒子 {observed['layers']['particles']}，队列溢出 {observed['layers']['overflow']}。",
                 '', '| 敌方种类 | 计划数量 | 采样峰值 |', '|---|---:|---:|']
     summary += [f'| {key} | {n} | {actual.get(key, 0)} |' for key, n in run['groups'].items()]
-    if data['frame']:
+    if data['frame'] and not missing:
+        if observed['uploads']:
+            summary.extend(['', '## 粒子上传采样', '', '| 时间（秒） | 实例数 | 映射容量（KiB） |', '|---:|---:|---:|'])
+            for sample in observed['uploads']:
+                summary.append(f"| {sample['end_s']} | {sample['instances']} | {sample['capacity']*48/1024:g} |")
+            summary.append('表中容量是动态缓冲区的大小。实际传输量和驱动分配量未测。')
         summary += ['', '## 游戏线程耗时', '', '| 阶段 | 毫秒/帧 |', '|---|---:|']
         for field, label in (('steps', '模拟步合计'), ('draw', '录制绘制命令'), ('fence wait', '等待渲染线程'), ('tail', '帧尾及限帧等待')):
             summary.append(f"| {label} | {data['frame'][field]:.3f} |")
+        if data['render']:
+            render = data['render']
+            summary += ['', f"Present 平均 {render['call_ms']:.3f} ms，最长 {render['call_worst']:.2f} ms。"
+                        '它和游戏线程等待可能重叠。']
+        if observed['slow']:
+            summary += ['', '## 采样内的长帧', '', '按耗时列出最长的 10 帧，各阶段单位为毫秒。', '',
+                        '| 结束时间（秒） | 整帧 | 步数 | 应用 | 绘制 | 模拟 | 等渲染 | 帧尾 |',
+                        '|---:|---:|---:|---:|---:|---:|---:|---:|']
+            for item in sorted(observed['slow'], key=lambda p: -p['ms'])[:10]:
+                summary.append('| {end_s} | {ms} | {steps} | {app_ms} | {draw_ms} | {simulation_ms} | {fence_ms} | {tail_ms} |'.format(**item))
+    if observed['updates'] and not missing:
+        summary += ['', '## 对象更新采样', '', '每 16 次更新约抽查 1 次，每期只记录耗时最高的 12 个入口。'
+                    '名称依据虚表推断，共用同一函数的对象会合计。样本合计不代表整帧耗时。', '',
+                    '| 更新入口 | 样本 | 合计（ms） | 单次均值（μs） |', '|---|---:|---:|---:|']
+        for item in observed['updates'][:12]:
+            n, ms = item['samples'], item['sampled_ms']
+            if n:
+                summary.append(f"| {item['name']} | {n} | {ms:.3f} | {1000*ms/n:.2f} |")
     summary += ['', '## 场景内弹体和粒子', '', '| 类型 | 平均数量 | 峰值 |', '|---|---:|---:|']
     for name, (mean, peak) in data['scene'].items():
         if re.search('bullet|particle|shellcase|explosion|debris', name, re.I):

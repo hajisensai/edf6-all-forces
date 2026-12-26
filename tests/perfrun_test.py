@@ -1207,6 +1207,10 @@ def combat_capture() -> None:
     check(seen['measured_s'] == .5 and seen['events']['rounds_player'] == 8 and seen['events']['enemy_hits'] == 4
           and seen['layers']['particles'] == 102, 'whole combat periods and particle deltas across midnight')
     check(cb.activity(lines[:2], 86399.5, 1.5)['layers']['particles'] == 0, 'a pre-existing particle total proves no new emission')
+    slow = 'SLOW FRAME 123 456 71.4 ms, 3 steps: app 0.4, draw 0.8, steps 13.4, fence 56.6, tail 0.0'
+    events = cb.activity(['[23:59:59.520] ' + slow, '[00:00:00.500] ' + slow, '[00:00:01.500] ' + slow], 86399.5, 1.5)
+    check(len(events['slow']) == 1 and events['slow'][0]['fence_ms'] == 56.6,
+          'slow frame split excludes loading and subsequent stack sampling')
     for scale in (1, 2, 4):
         mission = cb.mission(scale)
         script = mission['MISSION.AC'].decode('utf-8-sig')
