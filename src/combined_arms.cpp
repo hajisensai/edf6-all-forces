@@ -738,8 +738,6 @@ void CombinedArmsTick() noexcept {
         const float* pos = (veh && Readable(veh, kPosition + 12))
                                ? reinterpret_cast<const float*>(veh + kPosition)
                                : reinterpret_cast<const float*>(human + kPosition);
-        if (!snap.online) worm::Tick(human, pos, onFoot, alive);
-        else if (worm::Active()) worm::Reset();
         snap.alive = alive;
         snap.onFoot = onFoot;
         std::memcpy(snap.playerPos, pos, 12);
@@ -827,6 +825,17 @@ void CombinedArmsTick() noexcept {
         }
         snap.farpTransferActive = farpTransfer.active;
         snap.farpTransferProgress = farpTransfer.progress;
+        // Last use of the rider and vehicle this frame: native damage can dismount or kill them.
+        if (!snap.online) {
+            const int previous=worm::TransitPulse();
+            worm::Tick(human, snap.playerPos, onFoot, alive);
+            const int pulse=worm::TransitPulse();
+            if (pulse!=previous && pulse) {
+                wchar_t msg[96]{};
+                swprintf_s(msg,L"机械世吞  ·  %d / 5",pulse);
+                SetBanner(msg,1050);
+            }
+        } else if (worm::Active()) worm::Reset();
     }
 
     if (bannerUntilMs > now) {

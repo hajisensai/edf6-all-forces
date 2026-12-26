@@ -13,9 +13,29 @@ struct V {
     V cross(V b)const{return {y*b.z-z*b.y,z*b.x-x*b.z,x*b.y-y*b.x};}
 };
 constexpr int segments=22;
-constexpr float pathLength=312;
-inline float biteDamage(float maxHp){return maxHp*.8f;}
-inline float sizeAt(int i){return (std::min)(1.f,.72f+.28f*(segments-1-i)/9);}
+
+// Percent of the max HP captured on entry. One crossing = one damage event.
+constexpr int crushPercent[]={40,18,12,7,3};
+constexpr float crushAt[]={0,60,120,180,240};
+constexpr int crushCount=sizeof(crushPercent)/sizeof(int);
+static_assert(sizeof(crushAt)/sizeof(float)==crushCount);
+inline bool fits(float x,float y,float z){
+    return x>0 && y>0 && z>0 && (std::max)({x,y,z})<=42 && y<=18 && (std::min)(x,z)<=20;
+}
+inline float cutDepth(float mouthY,float ground){
+    return (std::clamp)(ground+11.f-mouthY,0.f,16.f);
+}
+constexpr float sizeAt(int i){return (std::min)(1.f,.72f+.28f*(segments-1-i)/9);}
+// GLB origins are joint centres. Advance by each tapered plate's real pitch.
+constexpr float joint(int i){
+    float d=1;
+    for(int n=0;n<i;++n)d+=13*sizeAt(n);
+    return d;
+}
+constexpr float segmentCentre(int i){return joint(i)+6.5f*sizeAt(i);}
+constexpr float tailJoint=joint(segments);
+constexpr float pathLength=28+tailJoint;
+static_assert(pathLength>crushAt[crushCount-1] && tailJoint+24<510);
 inline float hit(V a,V b,V p,float r){
     const V d=b-a,q=a-p;
     float len=d.dot(d),along=-q.dot(d),c=q.dot(q)-r*r;
@@ -69,15 +89,22 @@ struct Health {
 struct Transit {
     bool held=false;
     float distance=0,cooldown=0;
-    bool take(){
-        if(held || cooldown>0)return false;
+    int pulse=0;
+    float startingMax=0;
+    float nextDamage(){
+        if(!held || pulse>=crushCount || distance<crushAt[pulse])return 0;
+        return startingMax*float(crushPercent[pulse++])/100.f;
+    }
+    bool take(float maxHp){
+        if(held || cooldown>0 || !(maxHp>0) || !std::isfinite(maxHp))return false;
+        pulse=0;startingMax=maxHp;
         held=true;distance=0;return true;
     }
     bool step(float dt,bool clear){
         cooldown=(std::max)(0.f,cooldown-dt);
         if(!held)return false;
         distance=(std::min)(pathLength,distance+dt*55);
-        if(distance<pathLength || !clear)return false;
+        if(distance<pathLength || !clear || pulse<crushCount)return false;
         held=false;cooldown=6;return true;
     }
 };

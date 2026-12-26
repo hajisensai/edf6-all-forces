@@ -11,5 +11,6 @@ void Reset() noexcept;
 void Shot(unsigned char* round) noexcept;
 bool Active() noexcept;
 void Snapshot(Frame& frame) noexcept;
+int TransitPulse() noexcept;
 void Drawn() noexcept;
 }

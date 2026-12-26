@@ -3,6 +3,16 @@
 // frames of spawning, killing, slot reuse and moving air; a view's instances all there, back to front; past the fill
 // budget a stable subset with its opacity raised; the Renderer drawing them (DrawInstancedIndirect) where they are, the
 // records kept by a refused Draw applied by the next.
+#include "mech_worm.h"
+namespace crew::worm {
+bool showTestWorm=false, submitted=false;
+bool Active() noexcept {return showTestWorm;}
+void Snapshot(Frame& f) noexcept {
+    f.count=1;
+    f.list[0]={{.3f,0,0,0},{0,.3f,0,0},{0,0,.3f,0},{-3,0,-12,1},Head};
+}
+void Drawn() noexcept {submitted=true;}
+}
 #include "gpufx/gpufx_gpu.h"
 #include "gpufx/gpufx_compute.h"
 #include <windows.h>
