@@ -2,6 +2,7 @@
 from __future__ import annotations
 import argparse
 import json
+import hashlib
 from pathlib import Path
 import re
 import time
@@ -21,9 +22,12 @@ def main() -> int:
     group.add_argument('--installed', action='store_true', help='do not place a test DLL')
     ap.add_argument('--aircraft',choices=('fighter','strike','heli'),default='fighter')
     ap.add_argument('--assets',type=Path,help='temporarily place new player SGOs from this OBJECT folder')
+    ap.add_argument('--eject',action='store_true',help='exit in flight and check the real pilot and canopy')
     ap.add_argument('--mixed',action='store_true',help='park the selected plane with an Eros, or both planes for the Eros test')
     ap.add_argument('--legacy',action='store_true',help='verify the installed old 506 assets')
     ns = ap.parse_args()
+    if ns.eject and ns.aircraft=='heli':
+        ap.error('ejection requires a player jet')
     if ns.legacy and ns.mixed and ns.aircraft=='heli':
         ap.error('legacy selector also matches parked helicopters')
     heli=ns.aircraft=='heli'
@@ -54,6 +58,16 @@ def main() -> int:
             raise RuntimeError('another game is running')
         out.mkdir(parents=True, exist_ok=False)
         with drive.test_mount(game):
+            watched=['Plugins/EDF6VehicleCrew.dll','Plugins/EDF6VehicleCrew.ini','Plugins/EDF6Autopilot.dll']
+            watched.extend(item.partition('=')[2] for item in place if item.partition('=')[2] not in watched)
+            def checksums():
+                current={}
+                for rel in watched:
+                    p=Path(game)/'Mods'/rel
+                    current[rel]=hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None
+                return current
+            before=checksums()
+            build_sha=before[watched[0]] if ns.installed else hashlib.sha256(crew.read_bytes()).hexdigest()
             plan = gen.Plan(vehicles=vehicles)
             plan.waves.enabled = False
             log = perfrun.plugin_log(game)
@@ -72,7 +86,7 @@ def main() -> int:
                     else:
                         errors.append('did not board the requested aircraft')
                         return
-                    print('Boarded. Throttle up, then open and close the acoustic canopy.', flush=True)
+                    print('Boarded. Testing rotor climb.' if heli else 'Boarded. Testing throttle and acoustic canopy.', flush=True)
                     # The streamed range loads the parked fighter above the
                     # apron. Let the stock settling finish before counting speed.
                     time.sleep(6)
@@ -90,6 +104,17 @@ def main() -> int:
                     time.sleep(3)
                     drive.key(game,'56',200,gate)
                     time.sleep(3)
+                    if ns.eject:
+                        # Use one input device per attempt. Never send another
+                        # exit edge after we've already left the vehicle.
+                        for button in ('45','pad_b'):
+                            drive.key(game,button,190,gate)
+                            time.sleep(1.1)
+                            if re.search(rb'PJET v=\S+ left:',perfrun.run_log(log,start) or b''):
+                                break
+                        time.sleep(5)
+                        drive.key(game,'58',200,gate)
+                        time.sleep(2)
                 except Exception as exc:
                     errors.append(str(exc))
 
@@ -109,13 +134,15 @@ def main() -> int:
                     errors.append('still running; range backup retained')
                 data=perfrun.run_log(log,start) or b''
                 (out/'vehiclecrew.log').write_bytes(data)
+                after=checksums()
+                errors.extend(f'not restored: {rel}' for rel in watched if before[rel]!=after[rel])
     text=data.decode('utf8',errors='replace')
     samples=[{k:float(v) for k,v in re.findall(r'(\w+)=(-?[\d.]+)',s)}
              for s in text.splitlines() if 'WIND listener=' in s]
     fast=[s for s in samples if s['velocity']>50 and s.get('aircraft')==1]
     if not re.search(r'TESTBOARD v=\S+ '+re.escape(selector)+r':',text):
         errors.append('wrong vehicle class')
-    if 'registered EDF6VC_FixedWing:' not in text or not re.search(r'registered EDF6VC_FixedWing: .* -> OK',text):
+    if not re.search(r'registered EDF6VC_FixedWing: .* -> OK',text):
         errors.append('factory registration failed')
     if 'FIXEDWING physics fault' in text:
         errors.append('physics fault')
@@ -143,6 +170,15 @@ def main() -> int:
             errors.append('wrong aircraft model')
         if (ns.assets or ns.installed) and not ns.legacy and f'FIXEDWING own dynamics mark={mark} ' not in text:
             errors.append('missing independent dynamics')
+        if ns.installed and not ns.legacy:
+            fired=set(re.findall(rf'PHYSICAL RECOIL EDF6VC_JET_GUN_([LR])\.SGO mark={mark}\b', text))
+            if fired!={'L','R'}:
+                errors.append('left or right cannon had no firing notification')
+        if ns.eject:
+            if 'PJET ejected:' not in text or not re.search(r'PJET v=\S+ left: got out',text):
+                errors.append('pilot did not eject')
+            if 'CHUTE made:' not in text or 'CHUTE gone:' not in text:
+                errors.append('missing parachute lifecycle')
         if 'WIND jet loops EAS=' not in text:
             errors.append('jet loops did not consume the air sample')
         if 'takeoff at' not in text or not fast:
@@ -153,9 +189,9 @@ def main() -> int:
             errors.append('no enclosure change at speed')
     if any(abs(.5*s['rho']*s['rel']**2-s['q'])>max(.2,.002*s['q']) for s in samples):
         errors.append('dynamic pressure mismatch')
-    result={'rc':rc,'errors':errors,'samples':samples}
+    result={'rc':rc,'sha256':build_sha,'aircraft':ns.aircraft,'legacy':ns.legacy,'errors':errors,'samples':samples}
     (out/'wind.json').write_text(json.dumps(result,indent=2),encoding='utf8')
-    print(len(samples),'wind samples,',len(fast),'in flight,',errors)
+    print(len(samples),'wind samples,',len(fast),'fast fixed-wing samples,',errors)
     return int(bool(rc or errors))
 
 

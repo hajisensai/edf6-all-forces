@@ -1166,3 +1166,4 @@ src/gpufx/local_atmosphere.inc	LocalWeather.Eye	pos	moved	gpufx.cpp moves both g
 src/gpufx/gpufx_rays.h	Camera	originDelta,time	vector	accumulated displacement key, compared to SimFrame::moved
 src/flight_wind.h	AirMotion	flow	vector	大气相对地面的速度，平移地图原点后各分量保持不变
 src/bullet_expand_cull_logic.h	Sweep.Input	from,to	scratch	单次碰撞投射调用前复制端点，调用返回后释放，不跨帧
+src/gpufx/gpufx.cpp	-	mapAir	vector	任务时钟下的空气流速，方向和速度均不受场景原点平移影响

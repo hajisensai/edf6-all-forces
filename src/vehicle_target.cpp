@@ -102,6 +102,32 @@ const float* LockPoint(const unsigned char* o) noexcept {
     return reinterpret_cast<const float*>(bones[0]+0x10);
 }
 
+// Prime page permissions only for the first dense search in a Readable
+// cache tick. Several vehicles can ask about the same enemies. Keep no
+// scene pointer, eligibility decision or pose between visits: LockPoint
+// still reads the current table and validates both spans at point of use.
+void PrefetchLockPoints(const tactic::VehicleCandidates<kMaxEnemies>& candidates) noexcept {
+    if(candidates.count<32)return;
+    static thread_local ULONGLONG prepared=~0ull;
+    const auto tick=GetTickCount64();
+    if(prepared==tick)return;
+    prepared=tick;
+    const void* ptrs[kMaxEnemies];
+    int n=0;
+    for(std::size_t i=0;i<candidates.count;++i) {
+        const auto* o=candidates.items[i].obj;
+        if(At<std::uint64_t>(o,kObjBoneCount))ptrs[n++]=At<const void*>(o,kObjBones);
+    }
+    if(n<16)return;
+    // Demand a page first so the ordinary miss path can collect any ready
+    // background answers before PrefetchReadable batches outstanding pages.
+    (void)Readable(ptrs[0],sizeof(void*));
+    edf::PrefetchReadable(ptrs,sizeof(void*),n);
+    int out=0;
+    for(int i=0;i<n;++i)if(Readable(ptrs[i],sizeof(void*)))ptrs[out++]=At<const void*>(ptrs[i],0);
+    edf::PrefetchReadable(ptrs,0x20,out);
+}
+
 // --- A seat's guns, as the seat aim lays them ---
 // Each weapon of the seat (seat 0 the one the stock AI aims, 0x661440 -> 0x65F6F0 with 0; a gunner's its own index): its muzzles' mean and direction
 // (edf::MeanMuzzle, as the shot leaves), its pitch pivot (weapon_mount.h AxisPivot: the root-most bone of its mount the
@@ -256,6 +282,7 @@ void* TacticalPick(unsigned char* v) noexcept {
     reinterpret_cast<VisitFn>(image+kVisitEnemies)(teams,At<std::int32_t>(v,kTeam),&w);
     const std::uint64_t now=GameMs();
     Guns guns;ReadGuns(v,0,guns);
+    PrefetchLockPoints(w.candidates);
     HoldSlot& hold=HoldOf(v,now);hold.seen=now;
     Ranked r[kMaxEnemies];int n=0;
     int heldAt=-1;
