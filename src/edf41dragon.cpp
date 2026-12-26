@@ -58,6 +58,8 @@
 namespace crew {
 namespace {
 constexpr std::size_t kVtable=0x17ABA40;
+constexpr std::size_t kSlotPostUpdate=5;
+constexpr std::size_t kPostUpdate=0x3352D0;     // state machine + 0x4A9800 -> 0x1100B90 (rebuilds skeleton & muzzle locator)
 constexpr std::size_t kSlotTick=7;
 constexpr std::size_t kTick=0x334930;
 // Slot 1, the deleting destructor (0x32FBA0: it writes this vtable back at +0, stops the class's own sound at +0x1B38, flags in r14d).
@@ -73,6 +75,7 @@ constexpr std::size_t kBodyMachineAt=0x1CD0;
 constexpr std::size_t kKeyNode=0x528A0;
 constexpr std::size_t kStateByName=0x11664F0;    // (cas, player, name, 1) -> state or -1
 constexpr std::size_t kPlayState=0x116BFC0;      // (cas, player, state, 0)
+constexpr std::size_t kCasSetSpeed=0x116DF20;    // (cas, player, speed): sets player +0x100 (locks fly_glide_attack rate to 1.0)
 constexpr std::size_t kLocatorMatrix=0x6BB5A0;   // (locator handle*, out 4x4)
 constexpr std::size_t kFactoryByName=0x1195C50;
 constexpr std::size_t kParamCtor=0x1001D0,kParamDtor=0x100C90,kWeakAssign=0x6CEBB0,kSpawn=0x1194280;
@@ -126,6 +129,7 @@ static_assert(sizeof(Node)==sizeof(edf41c::SgoNode) && offsetof(Node,type)==offs
 struct Handle {
     void* sgo;
 };
+using PostUpdateFn=void(__fastcall*)(void*,void*);
 using TickFn=std::uint64_t(__fastcall*)(void*,void*);
 using DtorFn=std::uint64_t(__fastcall*)(void*,unsigned);
 using TargetOfFn=char*(__fastcall*)(void*);
@@ -135,6 +139,7 @@ using FireballFn=void(__fastcall*)(void*);
 using KeyNodeFn=const Node*(__fastcall*)(void*,const wchar_t*);
 using StateByNameFn=int(__fastcall*)(void*,int,const wchar_t*,bool);
 using PlayStateFn=bool(__fastcall*)(void*,int,int,int);
+using CasSetSpeedFn=void(__fastcall*)(void*,int,float);
 using SetStateFn=void(__fastcall*)(void*,const void*,int);
 using LocatorMatrixFn=void*(__fastcall*)(void*,float*);
 using FactoryByNameFn=void*(__fastcall*)(void*,const wchar_t*);
@@ -170,6 +175,7 @@ struct Dragon {
     unsigned char flameHit[kPresetSize]{};   // a SePreset (0x7B3200 reads and writes it unaligned, movups)
 };
 
+PostUpdateFn nextPostUpdate=nullptr;
 TickFn nextTick=nullptr;
 DtorFn nextDtor=nullptr;
 std::mutex lock;
@@ -388,7 +394,8 @@ void Breathe(char* self,Dragon& d) noexcept {
                                    muzzle[12],muzzle[13],muzzle[14],1.0f};
     alignas(16) unsigned char param[kParamSize];
     reinterpret_cast<ParamCtorFn>(image+kParamCtor)(param);
-    if(d.flameHitOk)std::memcpy(param+kParamHitSe,d.flameHit,kPresetSize);   // the hit sound (top of the file)
+    // 4.1 (EDF41.exe 0x1ED607..0x1ED62B) attaches the flame hit sound only on every 10th shot.
+    if(d.flameHitOk && (d.shots%10)==0)std::memcpy(param+kParamHitSe,d.flameHit,kPresetSize);
     const float damage=*reinterpret_cast<float*>(self+kLevelAt)*kDamagePerLevel;
     std::memcpy(param+0x94,&d.speed,4);
     std::memcpy(param+0x98,&d.life,4);
@@ -465,9 +472,55 @@ char* MainPlayer(char* self) noexcept {
     return index<0 || !players ? nullptr : players+static_cast<std::size_t>(index)*kPlayerSize;
 }
 
-// Post-AI work belongs to the real action lifecycle: flame windows, the
-// glide clip's completion, damage recovery and bookkeeping continue under player
-// input. Only the native autonomous tick is omitted by ControlledTick.
+// Post-update work runs in slot 5 right after 0x3352D0 (-> 0x4A9800 -> 0x1100B90), so the skeleton bones and the
+// muzzle locator are current-frame (not 1 frame stale from slot 7), 0x33A3D0's per-frame glide-speed overwrite of
+// fly_glide_attack is locked back to 1.0f, and both AI-driven and player-controlled dragons share one action lifecycle.
+void PostUpdateMaintenance(void* self) {
+    std::lock_guard<std::mutex> hold(lock);
+    Dragon* d=Find(self);
+    if(!d)return;
+    char* me=static_cast<char*>(self);
+    char* clip=MainPlayer(me);
+    if(!clip)return;
+    const int state=*reinterpret_cast<int*>(clip+kPlayerState);
+    const float time=*reinterpret_cast<float*>(clip+kPlayerTime);
+    if(state!=d->lastState && d->logged<200) {   // the first states each dragon plays (the windows' indices above)
+        ++d->logged;
+        Log("EDF41DRAGON %p state %d -> %d (length %.1f)",self,d->lastState,state,*reinterpret_cast<float*>(clip+kPlayerLength));
+    }
+    d->lastState=state;
+    if(d->glidePass && state==d->glideAttack) {
+        const int mainPlayer=*reinterpret_cast<int*>(me+kMainPlayerAt);
+        // 0x33A3D0 overwrites main player speed with |vel|/60 every frame in glide; 4.1 (0x1EEF60) locks rate to 1.0f.
+        reinterpret_cast<CasSetSpeedFn>(image+kCasSetSpeed)(me+kCasAt,mainPlayer,1.0f);
+        if(time>=*reinterpret_cast<float*>(clip+kPlayerLength)) {
+            d->glidePass=false;   // 4.1: the pass ends in the glide (0x1eef60)
+            reinterpret_cast<PlayStateFn>(image+kPlayState)(me+kCasAt,mainPlayer,*reinterpret_cast<int*>(me+kGlideStateAt),0);
+        }
+    }
+    if(d->sounds)StepSounds(me,*d,state,time);
+    const bool alive=*reinterpret_cast<float*>(me+kHpAt)>0.0f;
+    for(int i=0;i<d->windowCount;++i) {
+        const Window& w=d->windows[i];
+        if(w.state>=0 && state==w.state && d->logged<240 && (++d->probe%20)==0) {
+            ++d->logged;
+            Log("EDF41DRAGON %p attack state %d time %.1f window %.1f..%.1f hp %.0f",self,state,time,w.from,w.to,
+                *reinterpret_cast<float*>(me+kHpAt));
+        }
+        if(alive && w.state>=0 && state==w.state && time>=w.from && time<=w.to) {
+            Breathe(me,*d);
+            break;
+        }
+    }
+}
+
+void __fastcall PostUpdateHook(void* self,void* arg) {
+    nextPostUpdate(self,arg);
+    PostUpdateMaintenance(self);
+}
+
+// Autonomous AI bookkeeping kept on slot 7 (suppressed by ControlledTick while a player drives the dragon; slot 5
+// continues to run sounds, glide-pass completion and flame windows under player control).
 std::uint64_t TickMaintenance(void* self,std::uint64_t r) {
     std::lock_guard<std::mutex> hold(lock);
     Dragon* d=Find(self);
@@ -479,12 +532,6 @@ std::uint64_t TickMaintenance(void* self,std::uint64_t r) {
     if(!clip)return r;
     const int state=*reinterpret_cast<int*>(clip+kPlayerState);
     const float time=*reinterpret_cast<float*>(clip+kPlayerTime);
-    if(state!=d->lastState && d->logged<200) {   // the first states each dragon plays (the windows' indices above)
-        ++d->logged;
-        Log("EDF41DRAGON %p state %d -> %d (length %.1f)",self,d->lastState,state,*reinterpret_cast<float*>(clip+kPlayerLength));
-    }
-    d->lastState=state;
-    if(d->sounds)StepSounds(me,*d,state,time);
     const bool knocked=state>=0 && (state==*reinterpret_cast<int*>(me+kKnockStateAt) || state==*reinterpret_cast<int*>(me+kDownStateAt));
     if(!knocked)d->knockTicks=0;
     else if(d->knockTicks++%kKnockEvery==0 && d->knockLogged<kKnockLines) {   // why it stays down (edf41dragon_wake.h)
@@ -510,24 +557,6 @@ std::uint64_t TickMaintenance(void* self,std::uint64_t r) {
         Log("EDF41DRAGON %p track: pos %.0f %.0f %.0f state %d time %.0f hp %.0f target %p range %.0f",self,pos[0],pos[1],
             pos[2],state,time,*reinterpret_cast<float*>(me+kHpAt),static_cast<const void*>(target),range);
     }
-    if(d->glidePass && state==d->glideAttack && time>=*reinterpret_cast<float*>(clip+kPlayerLength)) {
-        d->glidePass=false;   // 4.1: the pass ends in the glide (0x1eef60)
-        reinterpret_cast<PlayStateFn>(image+kPlayState)(me+kCasAt,*reinterpret_cast<int*>(me+kMainPlayerAt),
-                                                        *reinterpret_cast<int*>(me+kGlideStateAt),0);
-    }
-    const bool alive=*reinterpret_cast<float*>(me+kHpAt)>0.0f;
-    for(int i=0;i<d->windowCount;++i) {
-        const Window& w=d->windows[i];
-        if(w.state>=0 && state==w.state && d->logged<240 && (++d->probe%20)==0) {
-            ++d->logged;
-            Log("EDF41DRAGON %p attack state %d time %.1f window %.1f..%.1f hp %.0f",self,state,time,w.from,w.to,
-                *reinterpret_cast<float*>(me+kHpAt));
-        }
-        if(alive && w.state>=0 && state==w.state && time>=w.from && time<=w.to) {
-            Breathe(me,*d);
-            break;
-        }
-    }
     return r;
 }
 
@@ -535,7 +564,9 @@ std::uint64_t __fastcall TickHook(void* self,void* arg) {
     return TickMaintenance(self,nextTick(self,arg));
 }
 std::uint64_t __fastcall ControlledTick(void* self,void*) {
-    return TickMaintenance(self,0);
+    std::lock_guard<std::mutex> hold(lock);
+    Find(self);
+    return 0;
 }
 bool OwnsControlledTick(const void* current) noexcept {
     const auto* slot=reinterpret_cast<void* const*>(image+kVtable)+kSlotTick;
@@ -573,8 +604,9 @@ void __fastcall GlideFireHook(void* self) {
         Log("EDF41DRAGON %p glide attack: %s",self,pass ? "pass (fly_glide_attack)" : "hover (fly_attack)");
         if(pass) {
             d->glidePass=true;
-            reinterpret_cast<PlayStateFn>(image+kPlayState)(me+kCasAt,*reinterpret_cast<int*>(me+kMainPlayerAt),
-                                                            d->glideAttack,0);
+            const int mainPlayer=*reinterpret_cast<int*>(me+kMainPlayerAt);
+            reinterpret_cast<PlayStateFn>(image+kPlayState)(me+kCasAt,mainPlayer,d->glideAttack,0);
+            reinterpret_cast<CasSetSpeedFn>(image+kCasSetSpeed)(me+kCasAt,mainPlayer,1.0f);
         }
     }
     if(!pass) {
@@ -590,12 +622,15 @@ bool InstallEdf41Dragon() noexcept {
         return false;
     }
     void** vtable=reinterpret_cast<void**>(image+kVtable);
+    void* const postUpdate=vtable[kSlotPostUpdate];
     void* const tick=vtable[kSlotTick];
     void* const dtor=vtable[kSlotDtor];
-    if(tick!=image+kTick || dtor!=image+kDtor) {
-        Log("EDF41DRAGON DragonSmall vtable slot 7 is %p (want EDF+%zX), slot 1 is %p (want EDF+%zX): not hooked",tick,kTick,dtor,kDtor);
+    if(postUpdate!=image+kPostUpdate || tick!=image+kTick || dtor!=image+kDtor) {
+        Log("EDF41DRAGON DragonSmall vtable slot 5 is %p (want EDF+%zX), slot 7 is %p (want EDF+%zX), slot 1 is %p (want EDF+%zX): not hooked",
+            postUpdate,kPostUpdate,tick,kTick,dtor,kDtor);
         return false;
     }
+    nextPostUpdate=reinterpret_cast<PostUpdateFn>(postUpdate);
     nextTick=reinterpret_cast<TickFn>(tick);
     nextDtor=reinterpret_cast<DtorFn>(dtor);
     // the destructor first: an entry is made only once it is there to drop it
@@ -605,6 +640,7 @@ bool InstallEdf41Dragon() noexcept {
         return false;
     }
     edf41c::AtGameShutdown(&ShutdownDragons);   // the dragons' sounds stopped while the sound system still exists
+    const bool p=PatchVtableSlot(vtable+kSlotPostUpdate,postUpdate,reinterpret_cast<void*>(&PostUpdateHook));
     const bool t=PatchVtableSlot(vtable+kSlotTick,tick,reinterpret_cast<void*>(&TickHook));
     const bool control=t && enemy_native::RegisterControlledAiExtension(static_cast<std::uint32_t>(kVtable),static_cast<std::uint32_t>(kTick),
         &OwnsControlledTick,&ControlledTick,&ControlledSeed);
@@ -613,7 +649,7 @@ bool InstallEdf41Dragon() noexcept {
     for(const std::size_t site:kCruiseSites)
         cruise+=RedirectCall(image+site,image+kCruise,reinterpret_cast<void*>(&CruiseHook),changed) ? 1 : 0;
     const bool glide=RedirectCall(image+kGlideFireSite,image+kFireball,reinterpret_cast<void*>(&GlideFireHook),changed);
-    Log("EDF41DRAGON hooked: dtor=1 tick=%d cruise=%d/2 glide fire=%d controlled lifecycle=%d",t ? 1 : 0,cruise,glide ? 1 : 0,control ? 1 : 0);
-    return t && cruise==2 && glide && control;
+    Log("EDF41DRAGON hooked: dtor=1 postUpdate=%d tick=%d cruise=%d/2 glide fire=%d controlled lifecycle=%d",p ? 1 : 0,t ? 1 : 0,cruise,glide ? 1 : 0,control ? 1 : 0);
+    return p && t && cruise==2 && glide && control;
 }
 }  // namespace crew

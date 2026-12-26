@@ -180,6 +180,7 @@ class Alias:
     cas_donors: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = ()   # (EDF6 CAS, players, variables)
                               # grafted after the template's own: what the template's CAS lacks (its sibling has)
     state_aliases: tuple[tuple[str, str, str], ...] = ()   # (player, new state, existing state): cas_graft.alias_states
+    clip_states: tuple[tuple[str, str, str, str], ...] = ()  # (player, new state, CANM clip, template state): cas_graft.clip_state
     drop: tuple[str, ...] = ()    # template keys not copied (a weak point makes the robot 5x tougher; an optional
                                   # key the template sets but 4.1's object does not, e.g. Deiroi's level_adjust 0.7;
                                   # the SGO path too: the keys of a template's look that 4.1's object does not share)
@@ -692,21 +693,28 @@ PART_ALIASES: dict[str, Alias] = {
 # What the port sets (the rest is 4.1's file, the class's other keys E510's):
 #   generators: 4.1 has one generator, at 発生位置; the class needs two (gen[0] drives a generator hatch 4.1's fortress does
 #     not have, gen[1] the core hatch). Both at 発生位置; the plugin (src/edf41fortress.cpp) routes the mission's drop to gen[1].
-#   ai_battle_config: 4.1's first walk is 3600 + rand(3600) frames ([0] = [rand, base]); groups 0 (cannons) and 1 (gatling)
-#     start as the fight starts (4.1 0x1cc5c0: enabled on entry; a threshold of 1.0 is met at full health) and group 2 (the
-#     bits) at half health (4.1: HP / HPmax <= 0.5, once).
-#   ai_move_limit: 4.1 turns back toward the map's centre 150 inside its bounds (0x1cc110) when facing > 60 deg off.
+#   ai_battle_config: 4.1's first walk is 3600 + rand(3600) frames ([0] = [rand, base]), then subsequent walks are
+#     900 + rand(1800) frames (4.1 0x1cc749..0x1cc759; src/edf41fortress.cpp switches [0] to [1800, 900] once the first
+#     walk timer is drawn); groups 0 (cannons) and 1 (gatling) start as the fight starts (4.1 0x1cc5c0: enabled on entry;
+#     a threshold of 1.0 is met at full health) and group 2 (the bits) at half health (4.1: HP / HPmax <= 0.5, once).
+#   ai_move_limit: [outer_curve_margin, inner_hard_turn_margin] = [320, 230]. 4.1's walk clip advances 132 m (vs E510's
+#     65 m) and turn_rr shifts +30 m forward / -53 m right; at [150, 150] a fortress at 151 m walked straight out of a
+#     500 m PlayArea. With [320, 230] (plus src/edf41fortress.cpp normalizing MovingFortress 0x4C2FF0's unnormalized
+#     outer-margin (±1, 0, 1) vector so 0x4C4700 picks ±30 deg walk_fwd_l/r instead of straight walk_f), a step from
+#     231 m lands at 99 m and a subsequent turn_rr stays >= 69 m inside the wall while leaving a 385 m inner box on
+#     NW_KASENJIKI01 (half-extent 422.6 m).
 #   parts_setting: 4.1's [group, locator, SGO] as the class's [mode mask 3 (standing or not), 0 (stored, unread), group,
 #     locator, SGO].
 #   collision_patches, moving_collision_setting_sp, orthotic: E510's name its own locators; 4.1 has none: empty (the class
 #     loops over them).
 #   CAS: 4.1's player hatch is the class's core_hatch; 4.1's clips under the class's state names (walk -> walk_f, turn_l /
 #     turn_r (a turn while walking) -> walk_fwd_l / walk_fwd_r, turn_ll / turn_rr (a turn on the spot) -> turn_l / turn_r,
-#     down -> destroy); the states the class plays that 4.1 has no clip for alias 4.1's stand (ground, wakeup, walk_start,
-#     walk_end: the class waits for them to end, stand ends in 20 frames) or walk (walk_b / walk_l / walk_r, a controller's
-#     only); core_hatch open_state (held open while dropping) replays open, 4.1 holds the opened pose without a clip. The
-#     players generator_hatch and circle (E510's ring), which the class plays unchecked, are grafted from E510 with clips that
-#     move nothing, with v_circle_animation_speed.
+#     down -> destroy); main/walk_start binds 4.1's real 520-frame (8.67 s) walk_start CANM clip via clip_states (aliasing
+#     walk_start to 20-frame stand caused MovingFortress to skip the entire leg-raising startup before walking); the
+#     remaining states 4.1 has no clip for alias 4.1's stand (ground, wakeup, walk_end: stand ends in 20 frames) or walk
+#     (walk_b / walk_l / walk_r, a controller's only); core_hatch open_state (held open while dropping) replays open, 4.1
+#     holds the opened pose without a clip. The players generator_hatch and circle (E510's ring), which the class plays
+#     unchecked, are grafted from E510 with clips that move nothing, with v_circle_animation_speed.
 #   se_table / blow_se: 4.1's fortress sounds ("４足歩行メカ*") have no name in EDF6's SEPRESET.SGO: E510's (the same roles in
 #     EDF5's remake: core hit, core destroyed, explosion, running; footfall), from E510's bank, which game_sound adds.
 FORTRESS_BANKS = ['app:/sound/adx/tikyuu4_en_4LegTank.acb', 'app:/sound/adx/tikyuu5_en_fortress.acb']
@@ -717,7 +725,7 @@ FORTRESS_PARTS_SETTING = [[3, 0, 0, 'キャノン右', 'app:/object/Alien4LegTan
 FORTRESS_OVERRIDE: tuple[tuple[str, object], ...] = (
     ('generators', [['発生位置'], ['発生位置']]),
     ('ai_battle_config', [[3600, 3600], [[2400, 1200], [4500, 2400]], [[0, 1.0], [1, 1.0], [2, 0.5]]]),
-    ('ai_move_limit', [150.0, 150.0]),
+    ('ai_move_limit', [320.0, 230.0]),
     ('parts_setting', FORTRESS_PARTS_SETTING),
     ('collision_patches', []), ('moving_collision_setting_sp', []), ('orthotic', []),
     ('game_sound', FORTRESS_BANKS),
@@ -730,9 +738,10 @@ FORTRESS_ALIAS = Alias(
     rename_players=(('hatch', 'core_hatch'),),
     rename_states=(('main', 'walk', 'walk_f'), ('main', 'turn_l', 'walk_fwd_l'), ('main', 'turn_r', 'walk_fwd_r'),
                    ('main', 'turn_ll', 'turn_l'), ('main', 'turn_rr', 'turn_r'), ('main', 'down', 'destroy')),
-    state_aliases=(('main', 'ground', 'stand'), ('main', 'wakeup', 'stand'), ('main', 'walk_start', 'stand'),
+    state_aliases=(('main', 'ground', 'stand'), ('main', 'wakeup', 'stand'),
                    ('main', 'walk_end', 'stand'), ('main', 'walk_b', 'walk_f'), ('main', 'walk_l', 'walk_f'),
-                   ('main', 'walk_r', 'walk_f'), ('core_hatch', 'open_state', 'open')))
+                   ('main', 'walk_r', 'walk_f'), ('core_hatch', 'open_state', 'open')),
+    clip_states=(('main', 'walk_start', 'walk_start', 'stand'),))
 # debris (E510's rubble at the locator 瓦礫基準点, which 4.1's MAB has not) stays, though its locator is missing: the class reads
 # it only for its own ObjectAction 1 (0x1000000d / 1, 0x4C37E0, which derefs the locator lookup unchecked), and every stock SGO
 # of the class has it (class_keys). 4.1's missions DO send ObjectAction 1 (M117: group 0 off; 2026-10-18, EDF+0x4C3A30 crash):
@@ -4081,6 +4090,8 @@ def graft_cas(games: 'Games', a: Alias, files: dict[str, bytes], cas: str | None
         for player, new, old in a.state_aliases:
             aliases.setdefault(player, []).append((new, old))
         files[cas] = cas_graft.alias_states(files[cas], aliases)
+    for player, new, clip_name, template_state in a.clip_states:
+        files[cas] = cas_graft.clip_state(files[cas], player, new, clip_name, template_state)
 
 
 def has_bone(md: mdb.Mdb, name: str) -> bool:

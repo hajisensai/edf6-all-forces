@@ -11,6 +11,7 @@
 // Every machine computes the same from the object's file: nothing to send.
 #include "ground_drive.h"
 #include "ground_drive_logic.h"
+#include "config.h"
 #include "creep_probe.h"
 #include "edf41classes.h"
 #include "edf_layout.h"
@@ -35,8 +36,15 @@ constexpr std::size_t kGearRows=0x1760,kGearCount=0x1770,kReverseRow=0x1788,kGea
 constexpr std::size_t kBody=0x1698,kHeading=0x1B00;
 constexpr std::size_t kLegSpeed=0x17E8,kLegVelocity=0x1AD0;
 constexpr unsigned kGetLinVel=0x11B1300;
+// CarBase::slot5 (0x674B00, called by all tracked hulls via 0x680180): 0x674B65 mov rdx,rbx; mov rcx,rdi; call 0x630250.
+// Running composite turret sync/hide right after 0x630250 guarantees 0x1100B90 has built current-frame worlds and all
+// weapon holders / ragdoll physics have already read the real turret bone, while zeroing the stock turret subtree sticks
+// through slot 3 rendering (0x680130).
+constexpr unsigned kPostPoseSite=0x674B65,kPostPoseCall=0x674B6B,kVehicleBaseSlot5=0x630250;
+constexpr unsigned char kPostPoseCode[]={0x48,0x8B,0xD3,0x48,0x8B,0xCF,0xE8,0xE0,0xB6,0xFB,0xFF};
 constexpr std::size_t kMostRows=32;
 using GetVecFn=const float*(*)(void*);
+using VehicleSlot5Fn=void(__fastcall*)(void*,void*);
 
 enum class Kind : std::uint8_t { none, tracked, legged };
 struct Seen {
@@ -55,7 +63,9 @@ struct Seen {
     float stockK[kMostRows+1]{};   // each row's own k as the game made it, the reverse row's last
 };
 std::unordered_map<const void*,Seen> seen;
+SRWLOCK seenLock=SRWLOCK_INIT;
 ULONGLONG lastSweep=0;
+bool postPoseInstalled=false;
 void ReleaseTurret(Seen& s) noexcept;
 
 bool Named(const char* name,std::initializer_list<const char*> names) noexcept {
@@ -150,8 +160,10 @@ void ReleaseTurret(Seen& s) noexcept {
     s.turret=ObjRef{};
 }
 
-void UpdateTurret(unsigned char* v,Seen& s) noexcept {
-    if(!s.turretBone || !s.turretPath[0])return;
+// Main-thread turret spawn (GroundDriveInput): creates the EAO once so PostVehicleUpdate (which may run on an MT
+// object-update worker) only poses an existing EAO and hides the hull's stock turret bone subtree.
+void EnsureTurret(unsigned char* v,Seen& s) noexcept {
+    if(!s.turretBone || !s.turretPath[0] || s.turretTried)return;
     const auto* const skel=v+weaponmount::kVehicleModel;
     if(!Readable(skel,0x28))return;
     auto* const bones=At<unsigned char*>(skel,0x10);
@@ -164,16 +176,30 @@ void UpdateTurret(unsigned char* v,Seen& s) noexcept {
     float m[16];
     std::memcpy(m,bones+static_cast<std::size_t>(bi)*exhaust::kRecStride+exhaust::kRecWorld,sizeof(m));
     for(float f:m)if(!std::isfinite(f))return;
-    if(!s.turretTried) {
-        s.turretTried=true;
-        if(void* obj=edf41c::CreateFromPath(m,s.turretPath))s.turret=ObjRef::Of(obj);
-    }
-    if(!objref::Exists(s.turret))return;
+    s.turretTried=true;
+    if(void* obj=edf41c::CreateFromPath(m,s.turretPath))s.turret=ObjRef::Of(obj);
+}
+
+// Post-0x630250 (after slot 45 -> 0x1100B90 has built current-frame worlds and weapon muzzles have read the real bone):
+// poses the replacement turret EAO onto the fresh ring bone world and zeros the stock turret subtree's world axes.
+void SyncTurretPose(unsigned char* v,const Seen& s) noexcept {
+    if(!s.turretBone || !objref::Exists(s.turret))return;
+    const auto* const skel=v+weaponmount::kVehicleModel;
+    if(!Readable(skel,0x28))return;
+    auto* const bones=At<unsigned char*>(skel,0x10);
+    const auto count64=At<std::int64_t>(skel,0x20);
+    if(!bones || count64<=0 || count64>4096)return;
+    const int count=static_cast<int>(count64);
+    const auto nameOk=[](const wchar_t* nm) noexcept { return nm && Readable(nm,32); };
+    const int bi=exhaust::BoneIndex(bones,count,s.turretBone,nameOk);
+    if(bi<0)return;
+    float m[16];
+    std::memcpy(m,bones+static_cast<std::size_t>(bi)*exhaust::kRecStride+exhaust::kRecWorld,sizeof(m));
+    for(float f:m)if(!std::isfinite(f))return;
     char* const obj=static_cast<char*>(const_cast<void*>(s.turret.obj));
     edf41c::DisableRagdoll(obj+edf41c::kEaoRagdoll);
     std::memcpy(obj+edf41c::kMatrixAt,m,sizeof(m));
     edf41c::ModelMatrix(obj,m);
-    // Hide the hull's original baked turret subtree now that the replacement turret is posed on its ring.
     static constexpr float kZero[12]{};
     for(int b=0;b<count;++b) {
         int cur=b;
@@ -184,6 +210,25 @@ void UpdateTurret(unsigned char* v,Seen& s) noexcept {
         }
         if(inSub)std::memcpy(bones+static_cast<std::size_t>(b)*exhaust::kRecStride+exhaust::kRecWorld,kZero,sizeof(kZero));
     }
+}
+
+void __fastcall PostVehicleUpdate(void* vehicle,void* dt) {
+    reinterpret_cast<VehicleSlot5Fn>(image+kVehicleBaseSlot5)(vehicle,dt);
+    if(!postPoseInstalled || !vehicle || !Cfg().enabled)return;
+    auto* const v=static_cast<unsigned char*>(vehicle);
+    Seen copy{};
+    bool sync=false;
+    AcquireSRWLockShared(&seenLock);
+    const auto it=seen.find(v);
+    if(it!=seen.end() && it->second.ref.Is(v) && it->second.kind==Kind::tracked && it->second.turretBone && it->second.turret) {
+        copy=it->second;
+        sync=true;
+    }
+    ReleaseSRWLockShared(&seenLock);
+    if(!sync)return;
+    __try {
+        if(!v[kDead])SyncTurretPose(v,copy);
+    } __except(EXCEPTION_EXECUTE_HANDLER){}
 }
 
 void Tracked(unsigned char* v,const Machine& m,const float* stockK) noexcept {
@@ -215,9 +260,20 @@ void Legged(unsigned char* v,const Machine& m) noexcept {
 }
 }  // namespace
 
-void GroundDriveInput(unsigned char* v) noexcept {
+bool InstallGroundDrive() noexcept {
+    if(postPoseInstalled)return true;
+    if(!Matches(kPostPoseSite,kPostPoseCode,sizeof(kPostPoseCode))) {
+        Log("GROUNDDRIVE post-pose call site 0x%X differs: composite turret post-pose sync off",kPostPoseCall);
+        return false;
+    }
+    bool changed=false;
+    postPoseInstalled=RedirectCall(image+kPostPoseCall,image+kVehicleBaseSlot5,reinterpret_cast<void*>(&PostVehicleUpdate),changed);
+    Log("GROUNDDRIVE composite turret post-pose hook=%d",postPoseInstalled ? 1 : 0);
+    return postPoseInstalled;
+}
+
+void GroundDriveInputLocked(unsigned char* v) noexcept {
     __try {
-        if(!v)return;
         if(v[kDead]) {
             const auto it=seen.find(v);
             if(it!=seen.end() && it->second.ref.Is(v))ReleaseTurret(it->second);
@@ -232,13 +288,24 @@ void GroundDriveInput(unsigned char* v) noexcept {
             if(s->kind==Kind::tracked)ScaleRows(v,grounddrive::TrackTop(s->loaded));
             s->crewKg=crewKg;
         }
-        if(s->kind==Kind::tracked){Tracked(v,s->loaded,s->stockK);UpdateTurret(v,*s);}
-        else Legged(v,s->loaded);
+        if(s->kind==Kind::tracked) {
+            Tracked(v,s->loaded,s->stockK);
+            EnsureTurret(v,*s);
+        } else Legged(v,s->loaded);
     } __except(EXCEPTION_EXECUTE_HANDLER){}
 }
 
+void GroundDriveInput(unsigned char* v) noexcept {
+    if(!v)return;
+    AcquireSRWLockExclusive(&seenLock);
+    GroundDriveInputLocked(v);
+    ReleaseSRWLockExclusive(&seenLock);
+}
+
 void ResetGroundDrive() noexcept {
+    AcquireSRWLockExclusive(&seenLock);
     for(auto& entry:seen)ReleaseTurret(entry.second);
     seen.clear();lastSweep=0;
+    ReleaseSRWLockExclusive(&seenLock);
 }
 }  // namespace crew

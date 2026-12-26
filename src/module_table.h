@@ -563,6 +563,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kEdf41Bike,[](const LoadContext&) noexcept {Log("EDF41 original sidecar hooks=%d",InstallEdf41Bike());}},
     {IP::kFeatures,Id::kVulcanRotor,[](const LoadContext&) noexcept {Log("M163 visual rotor=%d",InstallVulcanRotor());}},
     {IP::kFeatures,Id::kBarrelRecoil,&Install<&InstallBarrelRecoil>},   // the Blacker's class posed at its own world build (the 603's comes from the rotor's hook)
+    {IP::kFeatures,Id::kGroundDrive,&Install<&InstallGroundDrive>},     // CarBase slot 5 post-0x630250 composite turret sync & stock turret hide (ground_drive.cpp)
     {IP::kFeatures,Id::kGunShake,&Install<&InstallGunShake>},   // after the first person: the shot entry's hook, a turn of the render recording
     {IP::kFeatures,Id::kSeatTurrets,&Install<&InstallSeatTurrets>},   // the gunner seats' own turrets, posed at the same world build
     {IP::kFeatures,Id::kPayload,&Install<&InstallPayload>},        // the stock vehicles' stores: the holder pull lands on the one picked

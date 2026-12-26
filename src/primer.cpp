@@ -212,6 +212,7 @@ void Pose(Jet& j,unsigned char* v,const primer::PoseBone* bones,int n,const floa
         primer::TurnLocal2(s.poseBind[i],bones[i].axis,angle[i],bones[i].axis2,angle2 ? angle2[i] : 0.0f,local,
                            scale ? scale[i] : 1.0f);
         std::memcpy(s.poseRec[i]+kBoneLocal506,local,64);
+        Put<std::int32_t>(s.poseRec[i],8,1);
     }
 }
 
@@ -220,13 +221,14 @@ void Pose(Jet& j,unsigned char* v,const primer::PoseBone* bones,int n,const floa
 void AimPart(Jet& j,const unsigned char* v,int k,const float* dir) noexcept {
     PrimerState& s=j.primer;
     if(!s.posed || !s.poseRec[k])return;
-    if(!dir){std::memcpy(s.poseRec[k]+kBoneLocal506,s.poseBind[k],64);return;}
+    if(!dir){std::memcpy(s.poseRec[k]+kBoneLocal506,s.poseBind[k],64);Put<std::int32_t>(s.poseRec[k],8,1);return;}
     const float* m=reinterpret_cast<const float*>(v+kMatrix);
     const float local[3]={dir[0]*m[0]+dir[1]*m[1]+dir[2]*m[2],dir[0]*m[4]+dir[1]*m[5]+dir[2]*m[6],
                           dir[0]*m[8]+dir[1]*m[9]+dir[2]*m[10]};
     alignas(16) float out[16];
     primer::AimLocal(s.poseBind[k],local,out);
     std::memcpy(s.poseRec[k]+kBoneLocal506,out,64);
+    Put<std::int32_t>(s.poseRec[k],8,1);
 }
 
 // The splash functions, checked once (their heads, and the hit's texture name where its lea r8 reads it);
@@ -1146,6 +1148,8 @@ bool PrimerCorpseStep(unsigned char* v,float* lin,float* ang) noexcept {
             alignas(16) float local[16];
             primer::TurnLocal2(c.bind[i],bones[i].axis,a[i],bones[i].axis2,b[i],local,scale[i]);
             std::memcpy(c.rec[i]+kBoneLocal506,local,64);
+            // 0x1100010 requires rec+8 == 1 to rebuild bone world from local * parent.world in 0x62E7D0 -> 0x1100B90.
+            Put<std::int32_t>(c.rec[i],8,1);
         }
         return true;
     }
