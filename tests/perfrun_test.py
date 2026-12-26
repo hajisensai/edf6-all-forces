@@ -630,9 +630,39 @@ def probe_parsing() -> None:
         caved = ['EDF.dll+575bd0', 'EDF6VehicleCrew.dll+40', '?+7ffd1cd8000e']
         check(perf_report.phase_of(img, caved, Cave())[0] == 'object_update',
               "a walk ended at target_grid's slot-5 cave: object_update, not outside the frame loop")
+        check(not perf_report.plugin_owns(Cave(), caved)
+              and perf_report.plugin_owns(Cave(), caved[1:])
+              and perf_report.plugin_owns(Cave(), ['EDF6VehicleCrew.dll+30'] + caved),
+              'the grid wrapper owns its own bookkeeping and nested plugin work, not the native virtual')
+        img.pdata.append((0x575bd0, 0x575c00))
+        img.pdata.sort()
+        img.starts = [b for b, _ in img.pdata]
+        img.slot_class[0x575bd0] = 'Soldier#5'
+        lines = perf_report.phases(img, [caved], 10, Cave())
+        check(any(line.endswith('Soldier#5') for line in lines), 'the class under the slot-5 wrapper remains visible')
         check(perf_report.phase_of(img, caved)[0] == 'outside the frame loop' and
               perf_report.phase_of(img, ['EDF6VehicleCrew.dll+30', '?+7ffd1cd8000e'], Cave())[0] == 'outside the frame loop',
               'without the plugin names, or under another plugin function: still outside')
+
+        with tempfile.TemporaryDirectory() as r:
+            epoch = time.mktime((2026, 11, 7, 13, 0, 0, 0, 0, -1))
+            with open(os.path.join(r, 'stacks.txt'), 'w', encoding='utf-8') as f:
+                f.write('T 1 10 EDF.dll+575bd0 EDF.dll+1199400\n' * 24)
+            with open(os.path.join(r, 'vehiclecrew.log'), 'w', encoding='utf-8') as f:
+                f.write('[13:00:06.000] ' + perf % (500, 300, 10., 100, 16., 0, 20, 0, 33, 16.7, 60, 17.) + '\n')
+                f.write('[13:00:17.000] ' + perf % (100, 200, 50., 20, 65., 90, 20, 80, 33, 25., 40, 30.) + '\n')
+            for start, end in [(11, 18), (19, 21)]:
+                windows = dict(cpu=[epoch, epoch+10], stacks=[epoch+start, epoch+end])
+                with open(os.path.join(r, 'run.json'), 'w', encoding='utf-8') as f:
+                    json.dump(dict(scenario='range:8', warm=0, windows=windows), f)
+                text = perf_report.report(r, img=img)
+                with open(os.path.join(r, 'metrics.json'), encoding='utf-8') as f:
+                    phases = json.load(f)['phases']
+                if start == 11:
+                    check(phases.get('object_update ms/step') == 25. and '50.00 ms/frame' in text,
+                          'stack attribution follows the wave when sampled, not the earlier clean window')
+                else:
+                    check(not phases and 'Only sample shares' in text, 'a short stack window cannot borrow earlier times')
 
 
 def census_scaling() -> None:

@@ -156,6 +156,43 @@ bool LauncherAt(float x) {
     LauncherReadout r{};
     return PlayerLauncher(&r) && r.reach && std::fabs(r.impact[0]-x)<0.001f && std::fabs(r.impact[1])<0.001f && r.range>10 && r.flight>0 && r.rings>0;
 }
+void CheckFlightStores() {
+    NativeWeapon first{},second{},invalid{};
+    first.Set(L"WEAPON/EDF6VC_RKT_19.SGO",0);
+    second.Set(L"WEAPON/EDF6VC_AAM_M_6.SGO",0);
+    invalid.Set(L"WEAPON/V_FUEL01.SGO",0);
+    Store result[kStoreHolderLimit]{};
+    unsigned char* weapons[kStoreHolderLimit]{};
+    weapons[0]=first.data;weapons[1]=invalid.data;weapons[2]=second.data;
+    weapons[kStoreHolderLimit-1]=first.data;
+    auto compare=[&](int count) {
+        const int found=ReadFlightStores(weapons,count,result);
+        int n=0;
+        for(int i=0;i<count;++i) {
+            Store one{};
+            if(!weapons[i] || !ReadCheckedStore(weapons[i],one))continue;
+            if(n>=found)return false;
+            const Store& s=result[n++];
+            if(s.weapon!=one.weapon || s.spec!=one.spec || s.ammo!=one.ammo || s.locked!=one.locked ||
+               s.lockRange!=one.lockRange || s.rounds!=one.rounds)return false;
+        }
+        return n==found;
+    };
+    Check(compare(0) && compare(1) && compare(2),"small flight loadouts match individual reads");
+    Check(compare(kStoreHolderLimit) && result[2].weapon==first.data,"full flight batch preserves holes, order and duplicates");
+    Check(ReadFlightStores(weapons,kStoreHolderLimit+1,result)==0,"excess holder count is rejected before the scan");
+    Put<int>(second.data,kWeaponAmmo,3);Put<std::uint64_t>(second.data,0xC68,2);Put<float>(second.data,0x6D0,555.f);
+    Put<void*>(second.data,8,first.node);
+    Check(compare(3) && result[1].ammo==3 && result[1].locked==2 && result[1].lockRange==555.f &&
+          result[1].rounds==19,"a new node and current lock and ammunition data take effect immediately");
+    Put<std::size_t>(first.node,0x30,261);
+    Check(ReadFlightStores(weapons,3,result)==0,"overlong node key cannot be scanned");
+    Put<std::size_t>(first.node,0x30,6);Put<std::size_t>(first.node,0x38,7);
+    std::memcpy(first.node+0x20,L"XX.SGO",12);
+    Check(compare(3),"inline key is read from its node");
+    Put<void*>(first.data,8,nullptr);Put<const wchar_t*>(first.node,0x20,nullptr);Put<std::size_t>(first.node,0x38,32);
+    Check(ReadFlightStores(weapons,3,result)==0,"missing node and missing external key are skipped");
+}
 void CheckNativeLifecycle(unsigned vt,const wchar_t* path,bool lofted,bool custom=true) {
     VehicleFixture v(vt,path,lofted);Reset(v);
     std::size_t size=0;const wchar_t* file=WeaponFile(v.native.data,&size);
@@ -282,6 +319,7 @@ void CheckSeatedCrewMass() {
 }
 void Run() {
     CheckCatalogue();
+    CheckFlightStores();
     config.enabled=true;config.stockStores=true;config.debug=false;config.playerJetSwitchKey=0;config.freeLookKey=0;config.freeLookButton=0;
     std::vector<unsigned char> module(0x20B2960);image=module.data();
     unsigned char world[0x80]{},physics[0x30]{};void* gravityTable[]={reinterpret_cast<void*>(&Gravity)};

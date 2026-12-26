@@ -40,6 +40,29 @@ void WaitTick() {
     while (GetTickCount64() == t) Sleep(1);
 }
 
+// Two game-thread phases can start a prediction within a single tick.
+// A duplicate start must neither consume nor discard the worker's reply.
+void CheckRepeatedStart(unsigned char* heap) {
+    bool stable=false,kept=false;
+    for(int attempt=0;attempt<4 && !stable;++attempt) {
+        WaitTick();
+        for(unsigned i=0;i<1024;++i)edf::Readable(heap+i*kPage,4);
+        WaitTick();
+        edf::FinishStepPrefetch();
+        edf::TakePrefetchStats();
+        const auto tick=GetTickCount64();
+        edf::StartStepPrefetch();
+        // Unrelated demand outside a window gives the worker time to finish.
+        for(unsigned i=0;i<1024;++i)edf::Readable(heap+(i+4096)*kPage,4);
+        edf::StartStepPrefetch();
+        const auto stats=edf::TakePrefetchStats();
+        stable=tick==GetTickCount64() && stats.submitted!=0;
+        kept=stats.submitted==1 && !stats.ready && !stats.dropped;
+        edf::FinishStepPrefetch();
+    }
+    Check(stable && kept,"repeated same-tick start keeps the first request for its consumer");
+}
+
 // Four live entries in the same PageCache bucket, then a fifth to force
 // eviction. Only the five pages under test need committed storage.
 void CheckBucket() {
@@ -278,6 +301,7 @@ int main() {
         const double usOld = std::chrono::duration<double, std::micro>(t2 - t1).count() / kOldAsks;
         std::printf("     cost per ask in a 256 MB region: %.2f us now, %.2f us the old way (x%.0f)\n", us, usOld,
                     us > 0 ? usOld / us : 0.0);
+        CheckRepeatedStart(heap);
         // A worker queries residency only. A later tick must not trust
         // its stale permissions even if the batch is still in flight.
         WaitTick();

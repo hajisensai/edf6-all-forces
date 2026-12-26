@@ -1,7 +1,7 @@
 // The streamed world's terrain blocks at run time (streamworld.h; docs/re/streamworld-re.md §1.2, §1.3, §9.4, §9.7, §9.8).
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 //
-// The pool: up to 100 Preload_Fmex placed by the installer's records (pylib/streamworld.py) at their STREAM parking places,
+// The pool: up to 144 Preload_Fmex placed by the installer's records (pylib/streamworld.py) at their STREAM parking places,
 // each a flat 1024 m render piece of 8 x 8 leaves (chunks) and one static body whose shape is a compound of one
 // 257 x 257 height field. A block is moved and re-shaped, never made or freed:
 //  - collision: the field's u16 storage (geom +0x18) written, updateRegion 0xE3C530(shape, 0, 0, 256, 256), the body
@@ -368,11 +368,12 @@ std::vector<Done>& done=*new std::vector<Done>;   // as `blocks`
 
 void BuildBuffers(Built& b,const surface::Dressing& d);
 // A block's (or a far tile's) ground, what covers it and its buffers; `ok` when all of it is there. Any thread.
-void BuildAll(const Job& j,Built& b) noexcept {
+void BuildAll(const Job& j,Built& b,surface::UploadScratch& work) noexcept {
     LARGE_INTEGER f,t0,t1;
     QueryPerformanceFrequency(&f);QueryPerformanceCounter(&t0);
     try {
         auto d=std::make_unique<surface::Dressing>();
+        work.Exchange(b.ground,*d);
         // The immutable terrain follows its queued build, including a
         // build still finishing while the next mission is preloaded.
         const auto* fringe=dynamic_cast<const sw::fringe::Landscape*>(j.edits->BaseTerrain().get());
@@ -380,20 +381,26 @@ void BuildAll(const Job& j,Built& b) noexcept {
             b.tile=j.tile;
             surface::BuildFar(*j.edits,j.cover.get(),j.tile,j.originY,b.ground,*d,fringe);
         } else {
-            sw::BuildBlock(*j.edits,j.key,j.originY,b.ground);
-            surface::Dress(*j.edits,j.cover.get(),j.key,j.originY,b.ground,*d,fringe);
+            sw::BuildBlock(*j.edits,j.key,j.originY,b.ground,work.samples);
+            surface::Dress(*j.edits,j.cover.get(),j.key,j.originY,b.ground,*d,fringe,&work.samples);
             surface::Cover3(b.ground,*d);
             if(fringe)StreamWorldPropsPrime(fringe,j.key.x,j.key.z);
         }
         BuildBuffers(b,*d);
+        work.Exchange(b.ground,*d);
     } catch(...) { b.ok=false; }
     QueryPerformanceCounter(&t1);
     b.ms=static_cast<double>(t1.QuadPart-t0.QuadPart)*1000.0/static_cast<double>(f.QuadPart);
+}
+void BuildAll(const Job& j,Built& b) noexcept {
+    surface::UploadScratch once;
+    BuildAll(j,b,once);
 }
 
 std::atomic<bool> workerBusy{false};   // from a block asked for to nothing left to build (thread_watch.h)
 DWORD WINAPI Worker(void*) {
     threadwatch::watch.Standing(threadwatch::kGround,workerBusy);
+    surface::UploadScratch work;
     for(;;) {
         // Not below the game's threads: a block's arrays are large, and the heap's lock is held over each (thread_watch.h Level).
         SetThreadPriority(GetCurrentThread(),threadwatch::LevelOf(threadwatch::kGround));
@@ -406,7 +413,7 @@ DWORD WINAPI Worker(void*) {
         jobs.pop_front();
         ReleaseSRWLockExclusive(&jobLock);
         auto b=std::make_unique<Built>();
-        BuildAll(j,*b);   // a failed one goes back too: its buffers are the game thread's to release
+        BuildAll(j,*b,work);   // a failed one goes back too: its buffers are the game thread's to release
         AcquireSRWLockExclusive(&jobLock);
         done.push_back(Done{j.slot,j.gen,std::move(b)});
         ReleaseSRWLockExclusive(&jobLock);

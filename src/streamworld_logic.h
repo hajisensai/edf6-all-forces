@@ -266,6 +266,36 @@ class GroundState {
         if(v.empty() || v.back().seq<e.seq)v.push_back(e);
         else v.insert(std::upper_bound(v.begin(),v.end(),e,[](const Event& a,const Event& b){return a.seq<b.seq;}),e);
     }
+    struct Cut {
+        std::int64_t sum=0;
+        double bank=0;
+        void Add(const Event& e,double x,double z) noexcept {
+            const double dx=x-e.x,dz=z-e.z;
+            if(std::fabs(dx)>e.radius || std::fabs(dz)>e.radius)return;
+            const double t=std::sqrt(dx*dx+dz*dz)/e.radius;
+            if(!(t<1.0))return;
+            const double d=e.depth*static_cast<double>(terraindig::Falloff(static_cast<float>(t)));
+            if(e.shape&kRidge)bank=(std::max)(bank,RidgeHeight(d));
+            else sum+=static_cast<std::int64_t>(std::llround(d*65536.0));
+        }
+        double Depth() const noexcept {
+            return !sum && bank>0 ? -bank : static_cast<double>(sum)*(1.0/65536.0);
+        }
+    };
+    template<class Visit>
+    static void Ordered(const List* narrow,const List* broad,Visit&& visit) noexcept {
+        if(!narrow || !broad) {
+            for(const auto& e:*(narrow ? narrow : broad))visit(e);
+            return;
+        }
+        auto a=narrow->begin(),b=broad->begin();
+        while(a!=narrow->end() && b!=broad->end()) {
+            if(a->seq<b->seq)visit(*a++);
+            else visit(*b++);
+        }
+        while(a!=narrow->end())visit(*a++);
+        while(b!=broad->end())visit(*b++);
+    }
 protected:
     void ResetIndex() noexcept {
         count_=0;
@@ -311,31 +341,49 @@ public:
         const auto* narrow=row ? row->cells[CellOf(x-BlockOriginX(key))].get() : nullptr;
         const auto* broad=t->broad.get();
         if((!narrow && !broad) || (base_ && base_->Native(x,z)))return;
-        if(!narrow || !broad) {
-            for(const auto& e:*(narrow ? narrow : broad))visit(e);
-            return;
-        }
-        auto a=narrow->begin(),b=broad->begin();
-        while(a!=narrow->end() && b!=broad->end()) {
-            if(a->seq<b->seq)visit(*a++);
-            else visit(*b++);
-        }
-        while(a!=narrow->end())visit(*a++);
-        while(b!=broad->end())visit(*b++);
+        Ordered(narrow,broad,visit);
     }
     double Dig(double wx,double wz) const noexcept {
-        std::int64_t sum=0;
-        double bank=0;
-        Near(wx,wz,0.,[&](const Event& e) {
-            const double dx=wx-e.x,dz=wz-e.z;
-            if(std::fabs(dx)>e.radius || std::fabs(dz)>e.radius)return;
-            const double t=std::sqrt(dx*dx+dz*dz)/e.radius;
-            if(!(t<1.0))return;
-            const double d=e.depth*static_cast<double>(terraindig::Falloff(static_cast<float>(t)));
-            if(e.shape&kRidge)bank=(std::max)(bank,RidgeHeight(d));
-            else sum+=static_cast<std::int64_t>(std::llround(d*65536.0));
-        });
-        return !sum && bank>0 ? -bank : static_cast<double>(sum)*(1.0/65536.0);
+        Cut cut;
+        Near(wx,wz,0.,[&](const Event& e){cut.Add(e,wx,wz);});
+        return cut.Depth();
+    }
+    // The near block needs one extra sample on each side for normals. Visit
+    // the same ordered lists as Dig once per 64 m cell, including the cells
+    // across the four seams. Each grid point belongs to just one such cell.
+    void BlockDepths(BlockKey key,std::vector<double>& depths) const {
+        if(!count_){depths.clear();return;}
+        constexpr int stride=kSamples+2,side=kCells/static_cast<int>(kSplit);
+        static_assert(side*kCell==kWidth,"the edit index must align with the height grid");
+        depths.assign(stride*stride,0.);
+        const double ox=BlockOriginX(key),oz=BlockOriginZ(key);
+        for(int row=-side;row<=kCells;row+=side)for(int col=-side;col<=kCells;col+=side) {
+            const int left=(std::max)(col,-1),right=(std::min)(col+side-1,kSamples);
+            const int top=(std::max)(row,-1),bottom=(std::min)(row+side-1,kSamples);
+            const double x=ox+left*kCell,z=oz+top*kCell;
+            const auto k=BlockOf(x,z);
+            const auto* t=Find(k);
+            if(!t)continue;
+            const auto* r=t->rows[CellOf(z-BlockOriginZ(k))].get();
+            const auto* local=r ? r->cells[CellOf(x-BlockOriginX(k))].get() : nullptr;
+            if(!local && !t->broad)continue;
+            Cut cells[side][side]{};
+            Ordered(local,t->broad.get(),[&](const Event& e) {
+                // Round outwards. The exact double-precision circle test is
+                // shared with scalar queries even right next to the rim.
+                const int x0=(std::max)(left,static_cast<int>(std::floor((e.x-ox-e.radius)/kCell)));
+                const int x1=(std::min)(right,static_cast<int>(std::ceil((e.x-ox+e.radius)/kCell)));
+                const int z0=(std::max)(top,static_cast<int>(std::floor((e.z-oz-e.radius)/kCell)));
+                const int z1=(std::min)(bottom,static_cast<int>(std::ceil((e.z-oz+e.radius)/kCell)));
+                for(int j=z0;j<=z1;++j)for(int i=x0;i<=x1;++i)
+                    cells[j-top][i-left].Add(e,ox+i*kCell,oz+j*kCell);
+            });
+            for(int j=top;j<=bottom;++j)for(int i=left;i<=right;++i) {
+                const double d=cells[j-top][i-left].Depth();
+                if(d!=0. && (!base_ || !base_->Native(ox+i*kCell,oz+j*kCell)))
+                    depths[static_cast<std::size_t>(j+1)*stride+(i+1)]=d;
+            }
+        }
     }
     double Sample(double wx,double wz) const {return Base(wx,wz)-Dig(wx,wz);}
 };
@@ -528,11 +576,14 @@ struct Rank {
         return key<o.key;
     }
 };
-inline double NearestDistance(const Focus& f,const BlockKey& k) noexcept {
+inline double NearestSquared(const Focus& f,const BlockKey& k) noexcept {
     const double x0=BlockOriginX(k),z0=BlockOriginZ(k);
     const double dx=f.x<x0 ? x0-f.x : f.x>x0+kBlock ? f.x-(x0+kBlock) : 0.0;
     const double dz=f.z<z0 ? z0-f.z : f.z>z0+kBlock ? f.z-(z0+kBlock) : 0.0;
-    return std::sqrt(dx*dx+dz*dz);
+    return dx*dx+dz*dz;
+}
+inline double NearestDistance(const Focus& f,const BlockKey& k) noexcept {
+    return std::sqrt(NearestSquared(f,k));
 }
 inline double CentreDistance(const Focus& f,const BlockKey& k) noexcept {
     const double dx=f.x-BlockCentreX(k),dz=f.z-BlockCentreZ(k);
@@ -551,101 +602,186 @@ inline std::vector<BlockKey> BlocksFor(const Focus& f) {
     return out;
 }
 
-// Most steps already have every requested block. Test that case without allocating,
-// building ordered maps or ranking the requests. The cache is local to the call:
-// neither moving the window nor recycling a slot can leave an old positive answer.
-inline bool Covered(const std::vector<Focus>& foci,const std::vector<Slot>& slots,const Window* window) noexcept {
-    if(foci.empty() || slots.empty())return foci.empty();
-    // A direct-mapped set. Store the actual key too: a conflict only costs a full plan.
-    const Slot* keys[256]{};
-    const auto index=[](BlockKey k) {
-        return (static_cast<unsigned>(k.x)&15u) | ((static_cast<unsigned>(k.z)&15u)<<4);
-    };
-    for(const auto& s:slots)if(s.used)keys[index(s.key)]=&s;
+namespace detail {
+// Index a snapshot of the assigned slots, including negative world keys.
+// A collision probes the next bucket, so blocks sixteen tiles apart no
+// longer evict one another. Unusually large test pools use a linear lookup.
+class SlotIndex {
+    static constexpr unsigned kBuckets=512;
+    static_assert(kFleetPoolSlots<kBuckets/2);
+    const std::vector<Slot>& slots_;
+    std::uint16_t rows_[kBuckets]{};
+    static unsigned Hash(BlockKey k) noexcept {
+        return (static_cast<unsigned>(k.x)*0x9E3779B9u+static_cast<unsigned>(k.z)*0x85EBCA77u)>>23;
+    }
+public:
+    explicit SlotIndex(const std::vector<Slot>& slots) noexcept:slots_(slots) {
+        if(slots.size()>kBuckets/2)return;
+        for(std::size_t s=0;s<slots.size();++s)if(slots[s].used) {
+            unsigned i=Hash(slots[s].key);
+            while(rows_[i])i=(i+1)&(kBuckets-1);
+            rows_[i]=static_cast<std::uint16_t>(s+1);
+        }
+    }
+    bool Has(BlockKey k) const noexcept {
+        if(slots_.size()>kBuckets/2) {
+            for(const auto& s:slots_)if(s.used && s.key==k)return true;
+            return false;
+        }
+        for(unsigned i=Hash(k);rows_[i];i=(i+1)&(kBuckets-1))
+            if(slots_[rows_[i]-1].key==k)return true;
+        return false;
+    }
+};
+
+inline bool AllCovered(const std::vector<Focus>& foci,const SlotIndex& slots,const Window* window) noexcept {
     for(const auto& f:foci) {
         if(!std::isfinite(f.x) || !std::isfinite(f.z) || !(f.radius>=0.0 && f.radius<=4*kBlock))return false;
+        const auto under=BlockOf(f.x,f.z);
+        if(f.radius==0.) {
+            if(!slots.Has(under) && (!window || InWindow(*window,under)))return false;
+            continue;
+        }
         const auto x0=BlockIndex(f.x-f.radius),x1=BlockIndex(f.x+f.radius);
         const auto z0=BlockIndex(f.z-f.radius),z1=BlockIndex(f.z+f.radius);
-        const auto under=BlockOf(f.x,f.z);
         for(std::int64_t x=x0;x<=x1;++x)for(std::int64_t z=z0;z<=z1;++z) {
             const BlockKey k{static_cast<std::int32_t>(x),static_cast<std::int32_t>(z)};
-            const Slot* s=keys[index(k)];
-            if(s && s->key==k)continue;
-            if(window && !InWindow(*window,k))continue;
-            if(k==under || detail::NearestDistance(f,k)<=f.radius)return false;
+            if(slots.Has(k) || (window && !InWindow(*window,k)))continue;
+            if(k==under || NearestDistance(f,k)<=f.radius)return false;
         }
     }
     return true;
 }
 
-// What to do this frame. `slots`: the pool (its size is the budget). `pinned`: assigned blocks with something alive on
-// them (never recycled). Needed blocks are ranked (priority, the focus's own block first, nearest); each missing one
-// takes a free slot, else the farthest unpinned block outside every focus's keep range, else the farthest in a keep
-// range but not needed, else a needed block of lower rank. Nothing left: it is unmet.
+// Empty slots are used first. For occupied slots the ordering is independent
+// of which request we are processing. A requested block may only be recycled
+// for a strictly better request. Stable ties go to the lowest slot number.
+struct Reclaim {
+    int slot;
+    bool keep;
+    double distance;
+    const Rank* wanted;
+    // All zero-radius requests have the same keep threshold. Taking
+    // sqrt on their minimum squared distance preserves rounding and ties.
+    void Measure(BlockKey key,const std::vector<Focus>& foci,double hysteresis) noexcept {
+        double point2=std::numeric_limits<double>::infinity();
+        bool point=false;
+        for(const auto& f:foci) {
+            if(f.radius==0.) {
+                point2=(std::min)(point2,NearestSquared(f,key));
+                point=true;
+            } else {
+                const double d=NearestDistance(f,key);
+                distance=(std::min)(distance,d);
+                if(d<=f.radius+hysteresis)keep=true;
+            }
+        }
+        if(point) {
+            const double d=std::sqrt(point2);
+            distance=(std::min)(distance,d);
+            if(d<=hysteresis)keep=true;
+        }
+    }
+    bool operator<(const Reclaim& b) const noexcept {
+        if(wanted || b.wanted) {
+            if(!wanted || !b.wanted)return !wanted;
+            if(*wanted<*b.wanted)return false;
+            if(*b.wanted<*wanted)return true;
+        } else {
+            if(keep!=b.keep)return !keep;
+            if(distance!=b.distance)return distance>b.distance;
+        }
+        return slot<b.slot;
+    }
+};
+} // namespace detail
+
+inline bool Covered(const std::vector<Focus>& foci,const std::vector<Slot>& slots,const Window* window) noexcept {
+    if(foci.empty() || slots.empty())return foci.empty();
+    return detail::AllCovered(foci,detail::SlotIndex(slots),window);
+}
+
+// Make one plan from the initial slots. Reserving a slot for a deferred
+// move also consumes it. Keep all distance comparisons in metres, including
+// the rounding at exact hysteresis and priority ties.
 inline PlanResult Plan(const std::vector<Focus>& foci,const std::vector<Slot>& slots,const std::set<BlockKey>& pinned,const PlanParams& pp,
                        const Window* window=nullptr) {
     using detail::Rank;
     PlanResult res;
-    if(Covered(foci,slots,window))return res;
-    std::map<BlockKey,Rank> need;
+    if(foci.empty())return res;
+    const detail::SlotIndex assigned(slots);
+    if(detail::AllCovered(foci,assigned,window))return res;
+    std::vector<Rank> need;
+    need.reserve(foci.size()+32);
     for(const Focus& f:foci) {
+        if(!std::isfinite(f.x) || !std::isfinite(f.z))continue;
         const BlockKey under=BlockOf(f.x,f.z);
-        std::vector<BlockKey> bs=BlocksFor(f);
-        if(std::find(bs.begin(),bs.end(),under)==bs.end() && std::isfinite(f.x) && std::isfinite(f.z))bs.push_back(under);
-        for(const BlockKey& k:bs) {
-            if(window && !InWindow(*window,k))continue;   // nothing can be placed there
-            Rank r;r.priority=f.priority;r.notUnder=k==under ? 0 : 1;r.nearest=detail::NearestDistance(f,k);r.centre=detail::CentreDistance(f,k);r.key=k;
-            const auto it=need.find(k);
-            if(it==need.end())need.emplace(k,r);else if(r<it->second)it->second=r;
+        const auto request=[&](BlockKey k,double distance) {
+            if(window && !InWindow(*window,k))return;
+            const Rank r{f.priority,k==under ? 0 : 1,distance,detail::CentreDistance(f,k),k};
+            need.push_back(r);
+        };
+        // BlocksFor plus the block under the focus, without a temporary
+        // vector for each subject. Even an invalid radius keeps its centre.
+        if(!(f.radius>0. && f.radius<=1.e6)) {
+            request(under,detail::NearestDistance(f,under));
+            continue;
+        }
+        const auto a=BlockOf(f.x-f.radius,f.z-f.radius),b=BlockOf(f.x+f.radius,f.z+f.radius);
+        for(std::int64_t x=a.x;x<=b.x;++x)for(std::int64_t z=a.z;z<=b.z;++z) {
+            const BlockKey k{static_cast<std::int32_t>(x),static_cast<std::int32_t>(z)};
+            const double distance=detail::NearestDistance(f,k);
+            if(distance<=f.radius || k==under)request(k,distance);
         }
     }
+    // First per key is its highest priority request. The vector stays
+    // fixed from here on, so resident ranks can be referenced directly.
+    std::sort(need.begin(),need.end(),[](const Rank& a,const Rank& b) {
+        return a.key==b.key ? a<b : a.key<b.key;
+    });
+    need.erase(std::unique(need.begin(),need.end(),[](const Rank& a,const Rank& b){return a.key==b.key;}),need.end());
     std::vector<Rank> order;
-    for(const auto& kv:need)order.push_back(kv.second);
+    order.reserve(need.size());
+    for(const auto& r:need)if(!assigned.Has(r.key))order.push_back(r);
     std::sort(order.begin(),order.end());
-
-    std::map<BlockKey,int> held;
-    for(std::size_t s=0;s<slots.size();++s)if(slots[s].used)held.emplace(slots[s].key,static_cast<int>(s));
-    // The distance of a held block to the nearest focus, and whether any keep range reaches it.
-    const auto farness=[&](const BlockKey& k,bool* keep) {
-        double best=std::numeric_limits<double>::infinity();
-        bool kept=false;
-        for(const Focus& f:foci) {
-            const double d=detail::NearestDistance(f,k);
-            best=std::min(best,d);
-            if(d<=f.radius+pp.hysteresis)kept=true;
-        }
-        *keep=kept;
-        return best;
-    };
-    std::vector<char> reserved(slots.size(),0);
-    for(const Rank& m:order) {
-        if(held.count(m.key))continue;
-        int pick=-1;
-        for(std::size_t s=0;s<slots.size() && pick<0;++s)if(!slots[s].used && !reserved[s])pick=static_cast<int>(s);
-        if(pick<0) {
-            int bestClass=3;double bestFar=-1.0;Rank bestRank;
-            for(std::size_t s=0;s<slots.size();++s) {
-                if(!slots[s].used || reserved[s] || pinned.count(slots[s].key))continue;
-                const BlockKey& k=slots[s].key;
-                bool keep=false;
-                const double far=farness(k,&keep);
-                const auto nit=need.find(k);
-                int cls=nit!=need.end() ? 2 : keep ? 1 : 0;
-                if(cls==2 && !(m<nit->second))continue;   // only a needed block ranked below the wanted one may go
-                bool better=false;
-                if(pick<0 || cls<bestClass)better=true;
-                else if(cls==bestClass) {
-                    if(cls==2)better=bestRank<nit->second;
-                    else better=far>bestFar;
+    std::size_t freeSlot=0,next=0;
+    bool ranked=false;
+    std::vector<detail::Reclaim> reclaim;
+    for(std::size_t i=0;i<order.size();++i) {
+        const auto& m=order[i];
+        while(freeSlot<slots.size() && slots[freeSlot].used)++freeSlot;
+        int pick;
+        if(freeSlot<slots.size())pick=static_cast<int>(freeSlot++);
+        else {
+            if(!ranked) {
+                ranked=true;
+                reclaim.reserve(slots.size());
+                for(std::size_t s=0;s<slots.size();++s) {
+                    const auto& slot=slots[s];
+                    if(!slot.used || pinned.count(slot.key))continue;
+                    const auto it=std::lower_bound(need.begin(),need.end(),slot.key,
+                        [](const Rank& a,BlockKey key){return a.key<key;});
+                    detail::Reclaim row{static_cast<int>(s),false,std::numeric_limits<double>::infinity(),
+                                        it==need.end() || it->key!=slot.key ? nullptr : &*it};
+                    // A resident request is compared only by rank. For the
+                    // other blocks compute the closest focus once per plan.
+                    if(!row.wanted)row.Measure(slot.key,foci,pp.hysteresis);
+                    reclaim.push_back(row);
                 }
-                if(better) {pick=static_cast<int>(s);bestClass=cls;bestFar=far;if(cls==2)bestRank=nit->second;}
+                const auto take=(std::min)(reclaim.size(),order.size()-i);
+                std::partial_sort(reclaim.begin(),reclaim.begin()+take,reclaim.end());
             }
+            // Once the best remaining slot is ineligible, all subsequent
+            // (lower-priority) requests will be ineligible as well.
+            if(next>=reclaim.size() || (reclaim[next].wanted && !(m<*reclaim[next].wanted))) {
+                res.unmet.push_back(m.key);
+                continue;
+            }
+            pick=reclaim[next++].slot;
         }
-        if(pick<0) {res.unmet.push_back(m.key);continue;}
-        reserved[static_cast<std::size_t>(pick)]=1;
-        if(static_cast<int>(res.ops.size())>=pp.maxOps) {res.deferred.push_back(m.key);continue;}
-        Op op;op.slot=pick;op.hadOld=slots[static_cast<std::size_t>(pick)].used;op.from=slots[static_cast<std::size_t>(pick)].key;op.to=m.key;
-        res.ops.push_back(op);
+        if(static_cast<int>(res.ops.size())>=pp.maxOps){res.deferred.push_back(m.key);continue;}
+        const auto& prior=slots[static_cast<std::size_t>(pick)];
+        res.ops.push_back({pick,prior.used,prior.key,m.key});
     }
     return res;
 }
@@ -923,19 +1059,26 @@ struct BlockBuild {
     std::vector<terraindig::Vertex> verts;        // kLeaves * kLeafVerts, leaf lr*8+lc first
     float lo[kLeaves]={},hi[kLeaves]={};          // each leaf's model y range
 };
-inline void BuildBlock(const GroundState& ed,const BlockKey& k,double originY,BlockBuild& out) {
+struct BlockScratch {
+    std::vector<double> heights,depths;
+};
+inline void BuildBlock(const GroundState& ed,const BlockKey& k,double originY,BlockBuild& out,BlockScratch& work) {
     out.key=k;
     out.heightShift=ed.HeightShift();
     originY+=out.heightShift;
     constexpr int kRing=kSamples+2;   // one sample more on each side for the normals
-    std::vector<double> h(static_cast<std::size_t>(kRing)*kRing);
+    auto& h=work.heights;
+    h.resize(static_cast<std::size_t>(kRing)*kRing);
+    ed.BlockDepths(k,work.depths);
+    const auto* land=ed.BaseTerrain().get();
     const double ox=BlockOriginX(k),oz=BlockOriginZ(k);
     for(int j=0;j<kRing;++j)
         for(int i=0;i<kRing;++i)
         {
             const double x=ox+(i-1)*kCell,z=oz+(j-1)*kCell;
-            const auto* land=ed.BaseTerrain().get();
-            h[static_cast<std::size_t>(j)*kRing+i]=(land ? land->Deck(x,z)-ed.Dig(x,z) : ed.Sample(x,z))-originY;
+            const auto at=static_cast<std::size_t>(j)*kRing+i;
+            const double dig=work.depths.empty() ? 0. : work.depths[at];
+            h[at]=(land ? land->Deck(x,z) : ed.Base(x,z))-dig-originY;
         }
     out.q.resize(static_cast<std::size_t>(kSamples)*kSamples);
     for(int j=0;j<kSamples;++j)
@@ -960,6 +1103,10 @@ inline void BuildBlock(const GroundState& ed,const BlockKey& k,double originY,Bl
                 }
             out.lo[leaf]=lo;out.hi[leaf]=hi;
         }
+}
+inline void BuildBlock(const GroundState& ed,const BlockKey& k,double originY,BlockBuild& out) {
+    BlockScratch work;
+    BuildBlock(ed,k,originY,out,work);
 }
 // A leaf's place in the block from its model box (the chunk's L+0x10 centre, +0x20 half): -1 when it is not one.
 inline int LeafOf(float cx,float cz,float hx,float hz) noexcept {

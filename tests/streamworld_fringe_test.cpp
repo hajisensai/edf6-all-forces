@@ -183,6 +183,69 @@ void Seams() {
     Check(first.q==next.q,"same ground after eviction and replay");
     std::printf("city block with crater: %.2f ms, %zu pavement and %zu paint triangles\n",took,pavement,paint);
 }
+void EditsAndUploads() {
+    sw::Edits edits;
+    // Both sides of a boundary, the 4 m ring, 64 m edit buckets, broad
+    // events, coincident ridges and craters, and the native city floor.
+    edits.SetBase(std::make_shared<const fg::Landscape>(City()));
+    for(const auto& ev:std::initializer_list<sw::Event>{
+            {14,sw::kRidge,-1024,64,64,1.5},{13,0,-1024.5,63.5,64.001,2.4},
+            {87,0,-4,1028,.001,5},{90,0,1028,-4,1.,1.5},{41,0,-4,0,60.,2.},
+            {51,0,0,0,1000.,2.},{3,sw::kRidge,-68,-64,340.,1.2},
+            {20,sw::kRidge,1024,1024,5.,.45},{6,0,1024,1024,1.,.0000001},
+            {4,0,999999996.,-999999996.,8.,4.}})Check(edits.Apply(ev),"accepted edit grid fixture");
+    const sw::GroundState before=edits;
+    Check(edits.Apply({35,0,1024.,1024.,11.,2.}),"later event registered");
+    constexpr int side=sw::kSamples+2;
+    std::vector<double> depths;
+    auto agrees=[&](const sw::GroundState& state,sw::BlockKey key) {
+        state.BlockDepths(key,depths);
+        if(depths.size()!=side*side)return false;
+        for(int j=0;j<side;++j)for(int i=0;i<side;++i) {
+            const auto x=sw::BlockOriginX(key)+(i-1)*sw::kCell;
+            const auto z=sw::BlockOriginZ(key)+(j-1)*sw::kCell;
+            if(depths[static_cast<std::size_t>(j)*side+i]!=state.Dig(x,z))return false;
+        }
+        return true;
+    };
+    for(auto key:std::initializer_list<sw::BlockKey>{{-2,0},{-1,-1},{-1,0},{0,-1},{0,0},{1,1},
+                                                  sw::BlockOf(999999996.,-999999996.)})
+        Check(agrees(edits,key),"block and point edits agree including the entire normal ring");
+    Check(agrees(before,{0,0}),"a waiting worker retains its old edit table");
+    sw::Edits clear;
+    clear.BlockDepths({0,0},depths);
+    Check(depths.empty(),"old depths cannot leak to an unedited mission");
+
+    sf::UploadScratch reusable;
+    const terraindig::Vertex* storage=nullptr;
+    for(int pass=0;pass<4;++pass) {
+        sw::BlockBuild staged,reference;
+        sf::Dressing a,b;
+        const auto& state=pass==3 ? clear : edits;
+        const auto* land=dynamic_cast<const fg::Landscape*>(state.BaseTerrain().get());
+        reusable.Exchange(staged,a);
+        if(pass==1) {
+            const auto tile=sf::FarAt(0,-512,1152);
+            sf::BuildFar(state,nullptr,tile,0.,staged,a,land);
+            sf::BuildFar(state,nullptr,tile,0.,reference,b,land);
+        } else {
+            const sw::BlockKey key{pass-2,0};
+            sw::BuildBlock(state,key,0.,staged,reusable.samples);
+            sf::Dress(state,nullptr,key,0.,staged,a,land,&reusable.samples);
+            sw::BuildBlock(state,key,0.,reference);
+            sf::Dress(state,nullptr,key,0.,reference,b,land);
+        }
+        if(!storage)storage=staged.verts.data();
+        Check(storage==staged.verts.data(),"worker retains the upload allocation for near and far jobs");
+        Check(staged.q==reference.q && staged.verts.size()==reference.verts.size() &&
+              std::memcmp(staged.verts.data(),reference.verts.data(),reference.verts.size()*sizeof(terraindig::Vertex))==0,
+              "reused vertices match a fresh block including all normals");
+        Check(a.splat==b.splat && std::memcmp(a.mixed,b.mixed,sizeof(a.mixed))==0,"same ground material bytes");
+        reusable.Exchange(staged,a);
+        Check(staged.verts.empty() && a.splat.empty() && staged.q==reference.q,
+              "only staging arrays return to the worker, collision remains with the publisher");
+    }
+}
 void Biomes() {
     auto p=City();p.kind=fg::Kind::Plain;const fg::Landscape plain(p);
     p.kind=fg::Kind::Mountain;const fg::Landscape mountain(p);
@@ -285,7 +348,7 @@ void BoundaryBlasts() {
 }
 }
 int main() {
-    Inputs();Rim();Buildings();Seams();Biomes();Geographical();BoundaryBlasts();
+    Inputs();Rim();Buildings();Seams();EditsAndUploads();Biomes();Geographical();BoundaryBlasts();
     std::printf("streaming outskirts: %u checks passed\n",checks);
     return 0;
 }

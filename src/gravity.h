@@ -58,7 +58,7 @@ void Reset() noexcept;          // a new mission (mission.cpp): nothing is follo
 void Frame() noexcept;          // once a frame (crew.cpp SharedFrameTick): the followed throws' impacts and contacts
 
 // What `object` is to gravity (false: nothing it can move: the map, a static body, an unknown class). `body`: the body a ray
-// hit on it (0xFFFFFF: none; a ragdoll's place is then its first body's).
+// hit on it (0xFFFFFF means no hit, so a ragdoll uses its heaviest dynamic body).
 bool TargetOf(const void* object,std::uint32_t body,Target* out) noexcept;
 // A live human soldier lying knocked down (its ragdoll on, +0x1180): its ragdoll, as its corpse's would be. False: not one.
 bool DownedTarget(const void* object,Target* out) noexcept;

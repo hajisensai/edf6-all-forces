@@ -516,6 +516,21 @@ void Missile(Jet& j,const float* pos,float range,bool guns,ULONGLONG ms,float* w
 }
 }  // namespace
 
+// Aircraft with the same loadout share their SGO nodes. Batch the first set
+// of each holder count per Readable tick, so a row of drones doesn't keep
+// warming the same pages. A count is only a prefetch hint, never an identity.
+static __forceinline bool BatchStores(unsigned count) noexcept {
+    if(count<3)return false;
+    static_assert(kStoreHolderLimit<32);
+    static thread_local struct { ULONGLONG tick; unsigned seen; } batch{};
+    const auto now=GetTickCount64();
+    if(now!=batch.tick)batch={now,0};
+    const unsigned bit=1u<<count;   // checked against kStoreHolderLimit in ReadArms
+    if(batch.seen&bit)return false;
+    batch.seen|=bit;
+    return true;
+}
+
 Arms ReadArms(unsigned char* v) noexcept {
     Arms a{};
     a.gunSpeed=240.0f;a.gunRange=400.0f;a.pick=-1;
@@ -525,7 +540,11 @@ Arms ReadArms(unsigned char* v) noexcept {
     const auto count=At<std::uint64_t>(seat,kSeatWeaponCount);
     // Same native holder bound as ReadStores and lockon.cpp. The six
     // deck cells, guns, secondary store and fuel use ten distinct slots.
-    if(count>16 || !Readable(holders,count*8))return a;
+    static_assert(kNpcStores==kStoreHolderLimit);
+    if(count>kStoreHolderLimit || !Readable(holders,count*8))return a;
+    const bool batch=BatchStores(static_cast<unsigned>(count));
+    unsigned char* weapons[kNpcStores];
+    int used=0;
     for(std::uint64_t i=0;i<count;++i) {
         if(!Readable(holders[i],kHolderWeapon+8))continue;
         const auto w=At<unsigned char*>(holders[i],kHolderWeapon);
@@ -533,7 +552,8 @@ Arms ReadArms(unsigned char* v) noexcept {
         // names the weapon; use this step's strong-list copy only for its
         // own fields. ReadCheckedStore still checks the external node/key.
         if(!stepobj::Reads(w,kWeaponLocked+8))continue;
-        if(a.storeCount<kNpcStores && ReadCheckedStore(w,a.stores[a.storeCount]))++a.storeCount;
+        if(batch)weapons[used++]=w;
+        else if(ReadCheckedStore(w,a.stores[a.storeCount]))++a.storeCount;
         const std::int32_t ammo=At<std::int32_t>(w,kWeaponAmmo);
         if(At<std::int32_t>(w,kWeaponLockon)==kHoming) {
             a.hasMissile=true;a.missiles+=ammo>0 ? ammo : 0;
@@ -554,6 +574,7 @@ Arms ReadArms(unsigned char* v) noexcept {
             a.gunRange=std::isfinite(reach) && reach>0.0f ? reach : 400.0f;
         }
     }
+    if(used)a.storeCount=ReadFlightStores(weapons,used,a.stores);
     a.rocket=-1;
     for(int i=0;i<a.storeCount;++i) {
         if(a.stores[i].spec->role==StoreRole::bomb)a.bombs+=a.stores[i].ammo;

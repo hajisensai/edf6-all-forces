@@ -1115,6 +1115,7 @@ def phases(img: Image, stacks: list[list[str]], top: int, plug: Plugins | None =
         # the outermost plugin frame when the phase reached the plugin before any EDF.dll function: the plugin's
         # time, not the phase's own (the measurement probes, perf_probe.cpp, only time and call through)
         hook = None
+        below_end = i
         for j in range(i - 1, -1, -1):
             if rvas[j] is not None:
                 break
@@ -1122,13 +1123,18 @@ def phases(img: Image, stacks: list[list[str]], top: int, plug: Plugins | None =
                 name = plug.func(st[j], j == 0)[1]
                 if 'perfprobe' in name:
                     continue
+                # The slot-5 wrapper calls the object's original virtual before maintaining
+                # its grid entry. Keep the native class visible for that part of the call.
+                if name == 'crew::UpdateObject' and j > 0 and rvas[j - 1] is not None:
+                    below_end = j
+                    break
                 hook = '[plugin] ' + name
                 break
         chain = [img.name(s) for s in reversed(starts[:i]) if s is not None][:2]
         if hook:
             label = hook
         elif chain:
-            label = ' > '.join(chain) + (' [plugin below]' if any(is_plugin(f) for f in st[:i]) else '')
+            label = ' > '.join(chain) + (' [plugin below]' if any(is_plugin(f) for f in st[:below_end]) else '')
         else:
             label = '(in the phase itself / system code)'
         below[key][label] += 1
@@ -1152,7 +1158,8 @@ def plugin_owns(plug: 'Plugins', st: list[str]) -> bool:
         name = plug.func(f, j == 0)[1]
         if 'perfprobe' in name:
             continue
-        return not ('Hook' in name and j > 0 and frame_rva(st[j - 1]) is not None)
+        forwards = 'Hook' in name or name == 'crew::UpdateObject'
+        return not (forwards and j > 0 and frame_rva(st[j - 1]) is not None)
     return False
 
 
@@ -1453,17 +1460,27 @@ def report(run_dir: str, top: int = 20, img: Image | None = None) -> str:
     if samples:
         total_n = sum(len(s) for s in samples.values())
         out += ['', f'## Stacks ({total_n} samples)', '']
+        # The profiler attaches after the clean FPS run. A new wave may have arrived
+        # in between, and sampling itself can also change the number of steps per frame.
+        stack_window = run['windows'].get('stacks')
+        stack_fs = frame_summary(read_perf(log, tuple(stack_window))) if stack_window else {}
+        metrics['stack_frames'] = stack_fs
+        stack_ms = stack_fs.get('mean_ms') if stack_fs.get('unit') == 'frame' else None
+        spf = stack_fs.get('steps_per_frame')
+        if stack_ms:
+            out += [f"Stack estimates use the {stack_fs['frames']} {stack_fs['unit']}s in the sampling window "
+                    f"({stack_ms:.2f} ms per {stack_fs['unit']}).", '']
+        else:
+            out += ['Frame timing is unavailable for the stack window. Only sample shares are available.', '']
         for t in sorted(samples, key=lambda t: -len(samples[t]))[:4]:
             s = samples[t]
             out += [f'### thread {t}: {len(s)} samples ({len(s) / total_n * 100:.0f}%), {roles.get(t, "")}', '']
             if roles.get(t, '').startswith('game thread'):
-                spf = fs.get('steps_per_frame') if fs else None
-                out += ['by phase (ms/frame: the share times the mean frame; ms/step: a step phase\'s over the steps a '
-                        'frame):', ''] + phases(img, s, top, plug, fs['mean_ms'] if fs else None, spf) + ['']
-                if fs and not metrics['phases']:
-                    metrics['phases'] = phase_metrics(img, s, plug, fs['mean_ms'], spf)
+                out += ['Phase estimates', ''] + phases(img, s, top, plug, stack_ms, spf) + ['']
+                if stack_ms and not metrics['phases']:
+                    metrics['phases'] = phase_metrics(img, s, plug, stack_ms, spf)
                 out += ['#### Plugin functions (game thread)', ''] + plugin_functions(
-                    plug, s, top, fs['mean_ms'] if fs else None) + ['']
+                    plug, s, top, stack_ms) + ['']
                 slow = read_slow(log)
                 hitches = read_hitches(log)
                 if hitches:

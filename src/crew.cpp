@@ -311,6 +311,26 @@ HiddenLine* HiddenOf(State& st,const unsigned char* line) noexcept {
     return nullptr;
 }
 
+// The ends of adjacent ranges must be less than one page apart, so
+// the combined check cannot include an unrelated page. Stay within
+// Readable's 16-page fast path even when the first byte is unaligned.
+template<std::size_t bytes>
+inline bool ReadableAimGroup(unsigned char* const* objects,std::uint64_t n) noexcept {
+    static_assert(bytes<=15*4096);
+    auto low=reinterpret_cast<std::uintptr_t>(objects[0]),high=low;
+    for(std::uint64_t i=1;i<n;++i) {
+        const auto at=reinterpret_cast<std::uintptr_t>(objects[i]);
+        if(at<low) {
+            if(low-at>=bytes+4096)return false;
+            low=at;
+        } else if(at>high) {
+            if(at-high>=bytes+4096)return false;
+            high=at;
+        }
+    }
+    return high-low<=15*4096-bytes && Readable(reinterpret_cast<const void*>(low),high-low+bytes);
+}
+
 // The current line address is only a candidate. No read of a line, even
 // its vtable, before WritableAimLine checks the whole segment field.
 unsigned char* LineCandidate(unsigned char* const* holders,std::uint64_t i) noexcept {
@@ -427,16 +447,26 @@ void AimLines(unsigned char* vehicle) noexcept {
         // No line means no rider, controller or HUD queries. Still inspect
         // every holder each frame: a weapon can be swapped under this seat.
         // Loaded aircraft often have several independent allocations.
-        // Batch just this seat's current line pages. Revalidate every line
+        // Batch just this seat's current pages. Revalidate every line
         // in order, and reacquire the holder after a restoration (which
         // can call the game's allocator). No cross-frame pointer cache.
         unsigned char* lines[16];
         const bool batch=n>=3 && enabled;
         if(batch) {
+            // Snapshot only this seat. A failed group check falls back
+            // per member so one unreadable mount cannot mask its neighbours.
+            std::memcpy(lines,holders,n*sizeof(*holders));
+            const bool mounts=ReadableAimGroup<kHolderWeapon+8>(lines,n);
+            for(std::uint64_t w=0;w<n;++w) {
+                auto* const holder=lines[w];
+                lines[w]=mounts || Readable(holder,kHolderWeapon+8) ? At<unsigned char*>(holder,kHolderWeapon) : nullptr;
+            }
+            const bool weapons=ReadableAimGroup<kWeaponAimLine+8>(lines,n);
             const void* pages[16];
             int found=0;
             for(std::uint64_t w=0;w<n;++w) {
-                lines[w]=LineCandidate(holders,w);
+                auto* const weapon=lines[w];
+                lines[w]=weapons || Readable(weapon,kWeaponAimLine+8) ? At<unsigned char*>(weapon,kWeaponAimLine) : nullptr;
                 if(lines[w])pages[found++]=lines[w];
             }
             if(found>=2)edf::PrefetchReadable(pages,kAimLineSegments+4,found);

@@ -48,14 +48,20 @@ const unsigned char kMarkDrawSig[]={0x4C,0x8B,0xDC,0x49,0x89,0x5B,0x18,0x55,0x56
 using MarkDrawFn=void(__fastcall*)(unsigned char*,void*,void*);
 MarkDrawFn markNext=nullptr;
 
-// The file name of the weapon's SGO (after the last separator of its key), or nullptr.
-const wchar_t* FileOf(const unsigned char* weapon,std::size_t* length) noexcept {
-    const auto node=At<const unsigned char*>(weapon,kWeaponNode);
-    if(!Readable(node,kKeyCapacity+8))return nullptr;
+// Never inspect the external string until the node and its bounds have been checked.
+__forceinline edf::ReadSpan StoreKey(const unsigned char* node) noexcept {
+    if(!Readable(node,kKeyCapacity+8))return {};
     const std::size_t n=At<std::size_t>(node,kKeyLength),cap=At<std::size_t>(node,kKeyCapacity);
-    if(n==0 || n>260 || cap<n)return nullptr;
+    if(n==0 || n>260 || cap<n)return {};
     const wchar_t* key=cap>=8 ? At<const wchar_t*>(node,kNodeKey) : reinterpret_cast<const wchar_t*>(node+kNodeKey);
-    if(!Readable(key,n*sizeof(wchar_t)))return nullptr;
+    return {key,n*sizeof(wchar_t)};
+}
+
+// The file name of the weapon's SGO (after the last separator of its key), or nullptr.
+__forceinline const wchar_t* FileOf(edf::ReadSpan span,std::size_t* length) noexcept {
+    if(!span.ptr || !Readable(span.ptr,span.size))return nullptr;
+    const auto key=static_cast<const wchar_t*>(span.ptr);
+    const auto n=span.size/sizeof(wchar_t);
     std::size_t at=n;
     while(at>0 && key[at-1]!=L'\\' && key[at-1]!=L'/')--at;
     *length=n-at;
@@ -112,7 +118,7 @@ const StoreSpec* SpecOf(const wchar_t* name,std::size_t length,std::int32_t* rou
 
 const wchar_t* WeaponFile(const unsigned char* w,std::size_t* length) noexcept {
     *length=0;
-    return Readable(w,kWeaponNode+8) ? FileOf(w,length) : nullptr;
+    return Readable(w,kWeaponNode+8) ? FileOf(StoreKey(At<const unsigned char*>(w,kWeaponNode)),length) : nullptr;
 }
 
 const StoreSpec* StoreOf(const unsigned char* w) noexcept {
@@ -269,9 +275,9 @@ bool IsLoadoutWeapon(const unsigned char* w) noexcept {
     return name && length>7 && _wcsnicmp(name,L"EDF6VC_",7)==0;
 }
 
-bool ReadCheckedStore(unsigned char* w,Store& out) noexcept {
+static __forceinline bool StoreFromKey(unsigned char* w,edf::ReadSpan key,Store& out) noexcept {
     std::size_t length=0;
-    const wchar_t* name=FileOf(w,&length);
+    const wchar_t* name=FileOf(key,&length);
     std::int32_t rounds=0;
     const StoreSpec* spec=name ? SpecOf(name,length,&rounds) : nullptr;
     if(!spec)return false;
@@ -284,12 +290,31 @@ bool ReadCheckedStore(unsigned char* w,Store& out) noexcept {
     return true;
 }
 
+bool ReadCheckedStore(unsigned char* w,Store& out) noexcept {
+    return StoreFromKey(w,StoreKey(At<const unsigned char*>(w,kWeaponNode)),out);
+}
+
+int ReadFlightStores(unsigned char* const* weapons,int count,Store* out) noexcept {
+    if(!weapons || !out || count<=0 || count>kStoreHolderLimit)return 0;
+    if(count==1)return weapons[0] && ReadCheckedStore(weapons[0],out[0]) ? 1 : 0;
+    const void* nodes[kStoreHolderLimit];
+    static_assert(kWeaponNode+8<=kWeaponLocked+8);
+    for(int i=0;i<count;++i)nodes[i]=weapons[i] ? At<const void*>(weapons[i],kWeaponNode) : nullptr;
+    edf::PrefetchReadable(nodes,kKeyCapacity+8,count);
+    edf::ReadSpan keys[kStoreHolderLimit];
+    for(int i=0;i<count;++i)keys[i]=StoreKey(static_cast<const unsigned char*>(nodes[i]));
+    edf::PrefetchReadableSpans(keys,count);
+    int n=0;
+    for(int i=0;i<count;++i)if(StoreFromKey(weapons[i],keys[i],out[n]))++n;
+    return n;
+}
+
 int ReadStores(unsigned char* v,Store* out,int most) noexcept {
     if(SeatCount(v)==0)return 0;   // without the loop patch the first four holders still have their weapons
     const auto seat=SeatAt(v,0);
     const auto holders=At<unsigned char* const*>(seat,kSeatWeapons);
     const auto count=At<std::uint64_t>(seat,kSeatWeaponCount);
-    if(count>16 || !Readable(holders,count*8))return 0;
+    if(count>kStoreHolderLimit || !Readable(holders,count*8))return 0;
     int n=0;
     for(std::uint64_t i=0;i<count && n<most;++i) {
         if(!Readable(holders[i],kHolderWeapon+8))continue;

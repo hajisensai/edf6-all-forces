@@ -26,6 +26,22 @@ bool Near(double a,double b,double tol) { return std::fabs(a-b)<=tol; }
 
 void CarryChecks() {
     using namespace gravmath;
+    RagdollAnchor field(RagdollAnchor::none),ray(0xAB000005u),miss(42);
+    field.Consider(0xFFFFFFFFu,100.f);
+    field.Consider(4,NAN);
+    field.Consider(7,0.f);
+    field.Consider(1,INFINITY);
+    Expect(field.body==RagdollAnchor::none,"no anchor without a usable dynamic body");
+    for(auto* a:{&field,&ray,&miss}) {
+        a->Consider(0,7.f);
+        Expect(a->body==0,"body zero is a valid fallback");
+        a->Consider(0xCD000005u,2.f);
+        a->Consider(8,10.f);
+        a->Consider(9,10.f);
+        a->Consider(0xFFFFFFu,200.f);
+    }
+    Expect(field.body==8 && miss.body==8,"pressure and absent ray hits use the first heaviest valid body");
+    Expect(ray.body==5,"the requested part wins regardless of mass or later parts");
     Expect(HoldCap(500.0f)==kHoldMostSpeed && HoldCap(kHoldRefKg)==kHoldMostSpeed,"light things carried at full speed");
     float last=HoldCap(kHoldRefKg);
     for(float kg=3000.0f;kg<=kMostLiftKg;kg*=1.5f) {

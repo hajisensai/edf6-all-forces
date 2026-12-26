@@ -394,9 +394,10 @@ void ThermalPush(const Thermal& th,const blastfx::Thermal& s,double dt) noexcept
     std::vector<const unsigned char*> around;
     Near(th.foot,static_cast<float>(blastfx::kInflowReach*s.radius),around);
     for(const unsigned char* o:around) {
+        if(IsVehicle(o))continue;
         gravity::Target t;
         if(!gravity::TargetOf(o,0xFFFFFFu,&t) && !gravity::DownedTarget(o,&t))continue;
-        if(IsVehicle(o) || !(t.kg>=kInflowLeastKg && t.kg<=kInflowMostKg) || !PushesHere(t,th))continue;
+        if(!(t.kg>=kInflowLeastKg && t.kg<=kInflowMostKg) || !PushesHere(t,th))continue;
         float at[3];
         if(!gravity::Position(t,at))continue;
         const float dx=th.foot[0]-at[0],dz=th.foot[2]-at[2],r=std::sqrt(dx*dx+dz*dz);

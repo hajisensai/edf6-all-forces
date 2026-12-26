@@ -90,7 +90,7 @@ constexpr std::size_t kVehicleRagdoll=0x1320,kCarMass=0x1710,kHumanoidRagdollPtr
 constexpr std::uint64_t kMostRagdollBodies=128;
 constexpr int kDynamic=2;               // GetMotionType: 0 static, 1 keyframed, 2 dynamic
 constexpr std::uint32_t kGrabLayer=0x0F;// layer 15's filter: ragdolls, vehicles, containers, debris (docs/re/gravity-re.md §4.1)
-constexpr std::uint32_t kNoBody=0xFFFFFFu;
+constexpr std::uint32_t kNoBody=::gravmath::RagdollAnchor::none;
 // A live HumanBase knocked down: its ragdoll drives it (+0x1180 byte; the blow handler 0x5717D0 adds its push to the
 // ragdoll 0x6E6110(obj+0xD90) while it is set, 0x57231D).
 constexpr std::size_t kHumanDowned=0x1180;
@@ -206,19 +206,17 @@ bool RagdollTarget(const unsigned char* o,std::size_t at,bool ptr,std::uint32_t 
     const unsigned char* rg=RagdollOf(t);
     void* bodies[32];
     const int n=RagdollBodies(rg,bodies,32);
-    float sum=0.0f,heaviest=0.0f;
-    std::uint32_t read=kNoBody;
+    float sum=0.0f;
+    ::gravmath::RagdollAnchor anchor(hit);
     for(int i=0;i<n;++i) {
         if(!Dynamic(bodies[i]))continue;
         const float m=MassOf(bodies[i]);
         if(!(m>0.0f) || !std::isfinite(m))continue;
         sum+=m;
-        const std::uint32_t id=IdOf(bodies[i]);
-        if(id==(hit&kNoBody))read=id;
-        else if(m>heaviest && read!=(hit&kNoBody)){heaviest=m;read=id;}
+        anchor.Consider(IdOf(bodies[i]),m);
     }
-    if(read==kNoBody || !(sum>0.0f))return false;
-    t.body=read;
+    if(anchor.body==kNoBody || !(sum>0.0f))return false;
+    t.body=anchor.body;
     t.kg=kg>0.0f ? kg : sum;
     t.radius=SizeOf(t.kg);
     *out=t;

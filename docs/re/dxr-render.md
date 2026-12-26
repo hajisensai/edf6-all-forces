@@ -27,4 +27,4 @@ D3D11On12 不能把主程序的模拟步移到 GPU。钢铁洪流同地图、同
 
 单独运行 `build/gpufx_gpu_test.exe --hardware-timing --paced 170 120` 和 `--dx12-timing --paced 170 120`。核对光追改变像素、同步与异步的采样行、每组提交数和实际合成数。异步的 GPU 时间戳只覆盖主图形路径，后台光追不在这个数里。离屏恒定场景不能代替实战帧时。
 
-游戏内使用 `tools/combat_bench.py` 记录混战和攻击来源，`tools/combined_bench.py` 记录钢铁洪流。完整窗口应同时检查 170 FPS 和 5.88 毫秒预算超时比例。日志中的输入时间止于 Present 返回，显示器扫描和真实操作到发光延迟需要额外观测。
+游戏内使用 `tools/combat_bench.py` 记录混战和攻击来源，`tools/combined_bench.py` 记录钢铁洪流。混战保留 170 FPS 和 5.88 毫秒预算报告。钢铁洪流按[160 FPS 验收](../notes/steel-tide-160.md)，每个完整窗口均需达到 160 FPS，超过 6.25 毫秒的帧最多占 1%。日志中的输入时间止于 Present 返回，显示器扫描和真实操作到发光延迟需要额外观测。

@@ -289,6 +289,76 @@ bool Assigned(const std::vector<Slot>& slots,const BlockKey& k) {
 }
 int CountUsed(const std::vector<Slot>& slots) { int n=0;for(const Slot& s:slots)n+=s.used;return n; }
 
+void PlanOrder() {
+    const auto point=[](int x,int priority) {return Focus{(x+.5)*kBlock,.5*kBlock,0.,priority};};
+    {
+        // Every key below would map to one bucket with x & 15 and z & 15.
+        // All are actually resident, including the negative half of the ring.
+        std::vector<Slot> slots;
+        std::vector<Focus> foci;
+        for(int i=0;i<kFleetPoolSlots;++i) {
+            const BlockKey key{16*(i%12-6),16*(i/12-6)};
+            slots.push_back({true,key});
+            foci.push_back({BlockCentreX(key),BlockCentreZ(key),0.,kShell});
+        }
+        Check(Covered(foci,slots,nullptr),"all 144 aliased fleet keys remain visible");
+        const auto missing=slots[17].key;
+        slots[17]={false,{-301,404}};
+        const auto r=Plan(foci,slots,{missing},{});
+        Check(!Covered(foci,slots,nullptr) && r.ops.size()==1 && r.ops[0].slot==17 && !r.ops[0].hadOld &&
+              r.ops[0].from==slots[17].key && r.ops[0].to==missing,"a vacant slot keeps its old key and is never pinned");
+        ApplyOps(slots,r.ops);
+        Check(Covered(foci,slots,nullptr),"a published key is visible on the next invocation");
+        for(int i=0;i<200;++i)slots.push_back({true,{-13,i}});
+        Check(Covered(foci,slots,nullptr),"oversized pools still resolve all keys");
+        slots[17].used=false;
+        Check(!Covered(foci,slots,nullptr),"an oversized pool does not cover an absent key");
+    }
+    {
+        const std::vector<Slot> slots{{true,{-9,0}},{false,{4,2}},{true,{6,0}},{true,{7,0}}};
+        const std::vector<Focus> foci{point(3,kShell),point(7,kCamera),point(-2,kPlayer),point(0,kLive),
+                                      point(-4,kFooting),point(-2,kCamera)};
+        const std::set<BlockKey> pins{{-9,0}};
+        const auto limited=Plan(foci,slots,pins,{1,512.});
+        Check(limited.ops.size()==1 && limited.ops[0].slot==1 && limited.ops[0].to==BlockKey{-4,0} &&
+              limited.deferred==std::vector<BlockKey>{{-2,0},{0,0}} && limited.unmet==std::vector<BlockKey>{{3,0}},
+              "deferred reservations consume slots in focus order before unmet requests");
+        const auto all=Plan(foci,slots,pins,{9,512.});
+        Check(all.ops.size()==3 && all.ops[0].slot==1 && all.ops[1].slot==2 && all.ops[2].slot==3 &&
+              all.ops[2].from==BlockKey{7,0} && all.ops[2].to==BlockKey{0,0} && all.deferred.empty() &&
+              all.unmet==limited.unmet,"free then unrequested then lower-priority resident slot");
+        for(const int cap:{0,-1}) {
+            const auto none=Plan(foci,slots,pins,{cap,512.});
+            Check(none.ops.empty() && none.deferred==std::vector<BlockKey>{{-4,0},{-2,0},{0,0}} &&
+                  none.unmet==limited.unmet,"non-positive caps preserve reservations and unmet order");
+        }
+        const auto empty=Plan(foci,{},pins,{});
+        Check(empty.ops.empty() && empty.deferred.empty() &&
+              empty.unmet==std::vector<BlockKey>{{-4,0},{-2,0},{0,0},{3,0},{7,0}},
+              "an empty pool reports every unique request in priority order");
+    }
+    {
+        // A focus wholly outside the window still contributes to the keep
+        // test, exactly at its radius plus hysteresis.
+        const Window w{{},1024.,0.};
+        const std::vector<Slot> slots{{true,{1,0}},{true,{-5,0}}};
+        std::vector<Focus> foci{point(0,kPlayer),point(-7,kCamera)};
+        foci[1].radius=1036.;
+        const auto held=Plan(foci,slots,{},{2,500.},&w);
+        foci[1].radius=std::nextafter(1036.,0.);
+        const auto released=Plan(foci,slots,{},{2,500.},&w);
+        Check(held.ops.size()==1 && held.ops[0].slot==0 && released.ops.size()==1 && released.ops[0].slot==1,
+              "exact keep radius and its preceding double select different slots");
+        const auto tied=Plan({point(0,kLive)},{{true,{3,0}},{true,{-3,0}}},{},{});
+        Check(tied.ops.size()==1 && tied.ops[0].slot==0,"equal distances preserve the first slot");
+        const auto identical=Plan({point(0,kPlayer),point(-7,kCamera)},{{true,{-7,0}},{true,{-7,0}}},{},{});
+        Check(identical.ops.size()==1 && identical.ops[0].slot==0,"duplicate resident ranks preserve the first slot");
+        const auto higher=Plan({point(0,kCamera),point(-7,kPlayer)},{{true,{-7,0}}},{},{});
+        Check(higher.ops.empty() && higher.unmet==std::vector<BlockKey>{{0,0}},
+              "only a better request can displace a required resident");
+    }
+}
+
 void Ring() {
     const PlanParams pp;
     {
@@ -973,6 +1043,7 @@ int main(int argc,char** argv) {
     EditsTests();
     IndexedGround();
     Ring();
+    PlanOrder();
     Impacts();
     FarShellTests();
     Runtime();

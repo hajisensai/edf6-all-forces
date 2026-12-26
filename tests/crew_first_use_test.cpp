@@ -456,6 +456,50 @@ int main(){
         for(int i=0;i<4;++i)Check(At<int>(lines[i],kAimLineSegments)==i+2 &&
             !HiddenOf(*FindState(testVehicle),lines[i]),"each owned count is restored once, including a repeated holder");
     }
+    {   // A denied middle holder or weapon must not prevent hiding its two valid neighbours.
+        auto* const pages=static_cast<unsigned char*>(VirtualAlloc(nullptr,0x9000,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
+        Check(pages!=nullptr,"allocate mixed seat group");
+        if(pages) {
+            unsigned char* splitHolders[]={pages+0xF00,pages+0xFF0,pages+0x2000};
+            unsigned char* splitWeapons[]={pages+0x3000,pages+0x49C4,pages+0x7000};
+            unsigned char holders[3][0x48]{},weapons[3][0x1800]{},lines[3][0x200]{};
+            for(int i=0;i<3;++i) {
+                Put<void*>(splitHolders[i],kHolderWeapon,weapons[i]);
+                Put<void*>(splitWeapons[i],kWeaponAimLine,lines[i]);
+                Put<void*>(holders[i],kHolderWeapon,splitWeapons[i]);
+                Put<void*>(weapons[i],kWeaponAimLine,lines[i]);
+                Put<void*>(lines[i],0,image+kAimLineVtable);
+            }
+            DWORD was=0;
+            const bool guarded=VirtualProtect(pages+0x1000,0x1000,PAGE_NOACCESS,&was) &&
+                               VirtualProtect(pages+0x6000,0x1000,PAGE_NOACCESS,&was);
+            Check(guarded,"protect the end of the middle holder and weapon");
+            // The allocator may return the preceding test's just-freed
+            // range. Let that test's cached page permissions expire.
+            const auto previousTick=GetTickCount64();
+            while(GetTickCount64()==previousTick)Sleep(1);
+            if(guarded)for(int mode=0;mode<2;++mode) {
+                Setup();Crew(testVehicle,0);Occupy(0,testDummy);
+                unsigned char* refs[3];
+                for(int i=0;i<3;++i) {
+                    refs[i]=mode ? holders[i] : splitHolders[i];
+                    Put<int>(lines[i],kAimLineSegments,5);
+                }
+                Put<void*>(testSeats,kSeatWeapons,refs);Put<std::uint64_t>(testSeats,kSeatWeaponCount,3);
+                AimLines(testVehicle);
+                Check(!At<int>(lines[0],kAimLineSegments) && At<int>(lines[1],kAimLineSegments)==5 &&
+                      !At<int>(lines[2],kAimLineSegments),"failed group check falls back per holder and weapon");
+                for(int i=0;i<3;++i) {
+                    refs[i]=holders[i];
+                    Put<void*>(holders[i],kHolderWeapon,weapons[i]);
+                }
+                AimLines(testVehicle);
+                Check(!At<int>(lines[1],kAimLineSegments),"replaced holder and weapon are checked again on the next pass");
+                for(int i=0;i<3;++i)Put<void*>(holders[i],kHolderWeapon,splitWeapons[i]);
+            }
+            VirtualFree(pages,0,MEM_RELEASE);
+        }
+    }
     {   // Turning off the plugin must give back its own line counts even in empty seats.
         Setup();Crew(testVehicle,0);
         unsigned char line[0x200]{}, weapon[0x2000]{}, holder[0x100]{};

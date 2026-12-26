@@ -221,6 +221,9 @@ std::atomic_flag renderBusy=ATOMIC_FLAG_INIT;
 
 void BeginPrediction(PageCache* cache,ULONGLONG now,StepPrefetch& q) noexcept {
     if(q.issued.valid()) {
+        // A second start in this tick cannot launch another request.
+        // Leave the first reply for the next finish or demand check.
+        if(q.scheduled==now)return;
         if(q.issued.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
         q.issued.get();
         ++cache->prefetched.dropped;

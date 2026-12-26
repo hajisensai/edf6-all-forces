@@ -293,6 +293,19 @@ struct Dressing {
     int dropped=0;                               // polygons a leaf had no index left for
 };
 
+// CPU staging only. The worker uploads the vertices and material records
+// synchronously, then keeps these allocations for its next job. Published
+// height storage, leaf bounds and render resources never enter the cache.
+struct UploadScratch {
+    BlockScratch samples;
+    std::vector<terraindig::Vertex> vertices;
+    std::vector<std::uint8_t> splat;
+    void Exchange(BlockBuild& b,Dressing& d) noexcept {
+        b.verts.swap(vertices);
+        d.splat.swap(splat);
+    }
+};
+
 // ---------------------------------------------------------------------------------------------------- the corners' look
 constexpr double kCraterDeep=0.3;                // m dug: bare earth from here on
 constexpr double kSteep=0.75;                    // rise over run: a slope no plant holds
@@ -515,7 +528,7 @@ inline bool InAtlas(double x,double z) noexcept {
 // The near block's splat, water and roads over its built ground. Both
 // optional inputs null: the procedural range. A real site takes precedence.
 inline void Dress(const GroundState& ed,const Surface* s,const BlockKey& k,double originY,const BlockBuild& b,Dressing& out,
-                  const fringe::Landscape* land=nullptr) {
+                  const fringe::Landscape* land=nullptr,const BlockScratch* work=nullptr) {
     if(s || (land && !land->Valid()))land=nullptr;
     originY+=b.heightShift;
     const Cover* c=s ? s->At(k) : nullptr;
@@ -544,7 +557,10 @@ inline void Dress(const GroundState& ed,const Surface* s,const BlockKey& k,doubl
             else RangeLook(x,z,&cls,rgb);
             const double ny=v.n[1],slope=ny>0.0 ? std::sqrt(std::max(0.0,1.0-ny*ny))/ny : 10.0;
             // an edge's node reads the crater of either block: Dig looks the point's own block up, whose events reach it
-            corners[static_cast<std::size_t>(j)*kNodes+i]=Look(cls,rgb,dug || i==kNodes-1 || j==kNodes-1 ? ed.Dig(x,z) : 0.0,slope);
+            const double depth=work ? (work->depths.empty() ? 0. :
+                work->depths[static_cast<std::size_t>(j*2+1)*(kSamples+2)+(i*2+1)]) :
+                (dug || i==kNodes-1 || j==kNodes-1 ? ed.Dig(x,z) : 0.0);
+            corners[static_cast<std::size_t>(j)*kNodes+i]=Look(cls,rgb,depth,slope);
         }
     Splat(corners,out.cells,out.splat,out.mixed);
     if(!c && !land)return;

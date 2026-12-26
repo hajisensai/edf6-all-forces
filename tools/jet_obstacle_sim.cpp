@@ -186,6 +186,7 @@ bool WastedFire(const void*,const void* target) noexcept { return target && targ
 bool HoldFire(const void*,const void* target,const float*,float,float,float*) noexcept { return target && target==simWasted; }
 bool GunBarrel(const unsigned char*,const unsigned char*,float*,float*) noexcept { return false; }
 bool ReadCheckedStore(unsigned char*,Store&) noexcept { return false; }
+int ReadFlightStores(unsigned char* const*,int,Store*) noexcept { return 0; }
 unsigned char *simReleased=nullptr,*simBomb=nullptr;
 const float *bombPos=nullptr,*bombVel=nullptr;
 void TriggerStore(const Store& s) noexcept { simReleased=s.weapon; }
