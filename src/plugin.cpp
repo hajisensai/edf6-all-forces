@@ -643,10 +643,10 @@ extern "C" __declspec(dllexport) bool EDFMLAPI EML6_Load(PluginInfo* info) {
     return true;
 }
 
-BOOL WINAPI DllMain(HINSTANCE instance,DWORD reason,LPVOID reserved) {
+BOOL WINAPI DllMain(HINSTANCE instance,DWORD reason,LPVOID) {
     if(reason==DLL_PROCESS_ATTACH){crew::module=instance;DisableThreadLibraryCalls(instance);}
     else if(reason==DLL_PROCESS_DETACH) {
-        if(reserved)crew::gpufx::rays::ProcessExit();
+        crew::gpufx::rays::BeginDetach();
         crew::StopBlastPropagation();   // its worker out of its loop (an event set: nothing waited for under the loader lock)
         edf::logfile::Flush();          // process exit: the last kFlushMs of lines (log.h)
     }

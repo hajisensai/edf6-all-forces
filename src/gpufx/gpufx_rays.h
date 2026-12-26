@@ -9,10 +9,10 @@ struct ID3D11RenderTargetView;
 struct ID3D11ShaderResourceView;
 
 namespace crew::gpufx::rays {
-// Process termination only. The CRT will still destroy the global renderer
-// under the loader lock, after the GPU driver threads have been stopped.
-inline std::atomic<bool> processExiting{false};
-inline void ProcessExit() noexcept {processExiting.store(true,std::memory_order_release);}
+// The CRT destroys the global renderer under the loader lock on both process
+// exit and forced DLL unload. Keep this inline for the non-DXR plugin builds.
+inline std::atomic<bool> moduleDetaching{false};
+inline void BeginDetach() noexcept {moduleDetaching.store(true,std::memory_order_release);}
 
 constexpr unsigned kWidth=640,kHeight=360,kCellsX=160,kCellsY=90;
 constexpr unsigned kVisibleTriangles=2*kCellsX*kCellsY,kMaxExtra=32768;

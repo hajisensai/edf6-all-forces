@@ -1297,8 +1297,10 @@ def combat_capture() -> None:
           == {'game': 14, 'render': 12}, 'verify both soft scheduler hints independently')
     game_hint = '[15:08:33.173] PERF CORE game=14 previous=10'
     render_hint = '[15:08:33.176] PERF CORE render=12 previous=1'
-    def both_hints(*rows):
-        return len(set(cb.render_setup('\r\n'.join(rows))['hints'].values())) == 2
+
+    def both_hints(*rows, settings=('PerfPreferCores=1',)):
+        return cb.core_hints_confirmed(settings, cb.render_setup('\r\n'.join(rows))['hints'])
+
     check(both_hints(game_hint, '[15:08:33.176] HOOK perf present=1', render_hint)
           and both_hints(render_hint, game_hint.replace('=14 ', '=0 ')), 'timestamped startup hints, either order, including CPU zero')
     check(not both_hints(game_hint) and not both_hints(game_hint, 'PERF CORE no hint for render')
@@ -1306,6 +1308,9 @@ def combat_capture() -> None:
     check(not both_hints(game_hint, render_hint, game_hint) and not both_hints(game_hint, render_hint, 'PERF CORE no hint for game')
           and all(not both_hints(game_hint, render_hint.replace('=12 ', '=' + bad + ' ')) for bad in ('d', '12x', '-1', '64')),
           'ambiguous or malformed scheduler evidence cannot pass')
+    check(not both_hints(game_hint, render_hint, settings=())
+          and not both_hints(game_hint, render_hint, settings=('PerfPreferCores=1', 'PerfPreferCores=0')),
+          'scheduler A/B needs the requested setting and matching log evidence')
     import combined_bench
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)

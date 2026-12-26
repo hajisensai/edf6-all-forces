@@ -10,6 +10,7 @@
 #include <limits>
 #include <vector>
 #include <array>
+#include <unordered_set>
 
 // Exercise production parsing, capture limits, name binding and teardown
 // against small synthetic CPU mesh records. No process memory is read.
@@ -389,12 +390,46 @@ void Capture() {
     raycache::Name(&anonymous[452],L"first.map.mdb");
     CHECK(stage->seenHolder);
     put(20,3);
+    // A second piece of a previously deferred model can arrive after
+    // somebody else's holder. It must not pass as a complete model.
+    CHECK(stage->incomplete.count(&anonymous[451]));
+    raycache::Capture(&anonymous[451],bytes.data());raycache::Name(&anonymous[451],L"tail.mdb");
+    CHECK(!stage->incomplete.count(&anonymous[451]));
+    raycache::Drop(&anonymous[450]);
+    CHECK(!stage->incomplete.count(&anonymous[450]));
     raycache::Capture(&handle,bytes.data());raycache::Name(&handle,L"after.mdb");
     const auto late=raycache::Snapshot(44);
     CHECK(late && late->names.size()==1 && late->names.count(L"after"));
+    // Preserve the 1.5M hard cap while protecting late small structures
+    // from an expensive run of early named scenery. Count entire models
+    // even when each piece would individually fit.
+    CHECK(!LargeBurst(0,kBurstVertices,3,3000,3));
+    CHECK(LargeBurst(0,kBurstVertices+1,3,3000,3));
+    CHECK(LargeBurst(0,3,kBurstVertices*3+1,3,kSmallVertices*3+1));
+    CHECK(!LargeBurst(1,kBurstVertices+1,3,3000,3));
+    CHECK(!LargeBurst(0,kBurstVertices+1,3,kSmallVertices,3));
+    raycache::Begin(45);
+    const auto burst=std::atomic_load(&raycache::collecting);
+    raycache::Name(&handle,L"start.mdb");
+    burst->vertices=kBurstVertices;
+    put(20,1100);
+    raycache::Capture(&handle,bytes.data());
+    raycache::Capture(&handle,bytes.data());
+    raycache::Name(&handle,L"large.mdb");
+    CHECK(burst->burstSkips==1 && burst->holders==1 && burst->vertices==kBurstVertices+1100);
+    put(20,3);
+    raycache::Capture(&handle,bytes.data());raycache::Name(&handle,L"small.mdb");
+    raycache::Name(&handle,L"duplicated.mdb");
+    CHECK(burst->holders==2);
+    put(20,2500);
+    raycache::Capture(&handle,bytes.data());raycache::Name(&handle,L"still.large.mdb");
+    CHECK(burst->burstSkips==2);
+    raycache::Capture(&handle,bytes.data());raycache::Name(&handle,L"large.again.mdb");
+    const auto balanced=raycache::Snapshot(45);
+    CHECK(balanced && balanced->names.size()==2 && balanced->names.count(L"small") && balanced->names.count(L"large.again"));
     readableBytes=148;
     raycache::Begin(0);
-    CHECK(!raycache::Snapshot(44));
+    CHECK(!raycache::Snapshot(45));
 }
 } // namespace
 int main() {

@@ -81,7 +81,7 @@ struct Sound {
     unsigned turn=0;                         // the one-shots' variants in turn
     float last[3]{},vel[3]{},speed=0.0f;
     ULONGLONG lastFrame=0,seen=0,logAt=0;
-    bool supersonic=false,insideCone=false;
+    bool supersonic=false,insideCone=false,velocityKnown=false;
     ULONGLONG lastBoom=0;
     bool jetPass=false;
     // The mix (Mix, jet_mix.h): what it is heard at, and whether at all.
@@ -351,7 +351,7 @@ float PassbyDuck() noexcept {
 void AirVoices(unsigned bank,const Sound* s,const engine::Sample* x,const wind::Cue* field,float mix) noexcept {
     float g[3]{};
     if(s && x) {
-        const float k=mix*Cfg().jetSoundVolume*Cfg().jetSoundAirVolume*jetmix::Gain(s->presence);
+        const float k=Cfg().jetSoundVolume*Cfg().jetSoundAirVolume*jetmix::Gain(s->presence);
         if(Cfg().jetSoundWind) {
             // A viewport may become available one frame after the aircraft.
             // Keep altitude and ambient wind on that transition as well.
@@ -379,9 +379,11 @@ void AirVoices(unsigned bank,const Sound* s,const engine::Sample* x,const wind::
         int& l=airVoice[bank][i];
         if(l && !(g[i]>=engine::kCloseGain)){CloseVoice(l-1);l=0;continue;}
         if(!l && g[i]>engine::kOpenGain)l=OpenVoice(kAirClip[i])+1;
+        // Two listeners share the speakers. Keep each pilot's start/stop
+        // threshold independent of the other pilot entering a cockpit.
         if(l && field && i<2)
-            SetVoice(l-1,audio::Heard{g[i],field->side,field->front,.42f,1.f,22000.f-19000.f*field->muffle,false});
-        else if(l)SetVoice(l-1,audio::Heard{g[i],0.0f,1.0f,1.0f,1.0f,22000.0f,false});
+            SetVoice(l-1,audio::Heard{mix*g[i],field->side,field->front,.42f,1.f,22000.f-19000.f*field->muffle,false});
+        else if(l)SetVoice(l-1,audio::Heard{mix*g[i],0.0f,1.0f,1.0f,1.0f,22000.0f,false});
     }
 }
 
@@ -466,28 +468,29 @@ const engine::Event& VoiceFor(float mark,bool own) noexcept {
 // The jet's frame: its engine, its velocity and its sample pushed on its trail. What is heard of it is Mix's.
 // The listener crosses a moving Mach cone after the jet passes. In the
 // player's own aircraft give a quieter pressure cue at the transonic crossing.
-void SonicPass(Sound& s,const float* pos,bool wing,float dt,ULONGLONG ms) noexcept {
+void SonicPass(Sound& s,const float* pos,bool wing,float dt,ULONGLONG ms,bool baseline=false) noexcept {
     if(!wing || !hasListener || dt>.25f || !std::isfinite(s.speed) || s.speed>650.0f) {
         s.supersonic=s.insideCone=false;
         return;
     }
-    const auto air=atmo::AtWorld(pos[1]);
+    const float altitude=atmo::Altitude(pos[1]);
+    const float sound=atmo::Sound(altitude);
     const auto travel=wind::Vector(s.vel)-gpufx::FlightWind();
     const float speed=travel.Speed();
-    if(!(air.rho>0 && air.sound>0 && std::isfinite(speed)) || speed<air.sound-8.0f) {
+    if(!(altitude<atmo::kAirTop && sound>0 && std::isfinite(speed)) || speed<sound-8.0f) {
         s.supersonic=s.insideCone=false;
         return;
     }
-    if(speed<air.sound)return;
+    if(speed<sound)return;
     const float delta[3]={pos[0]-listener[0],pos[1]-listener[1],pos[2]-listener[2]};
     const float along=wind::Vector(delta).Dot(travel)/speed;
     const float lateral2=std::fmax(0.0f,Dot(delta,delta)-along*along);
-    const float mach=speed/air.sound;
+    const float mach=speed/sound;
     const bool inside=along>0.0f && along*along>=lateral2*(mach*mach-1.0f);
     const bool crossing=s.own ? !s.supersonic : (inside && !s.insideCone);
     s.supersonic=true;
     s.insideCone=inside;
-    if(!crossing || (s.lastBoom && ms-s.lastBoom<3500))return;
+    if(baseline || !crossing || (s.lastBoom && ms-s.lastBoom<3500))return;
     SoundPlace p{};
     constexpr float still[3]{};
     if(s.own)p.front=1.0f; // a second local cockpit may be kilometres from listener zero
@@ -544,6 +547,7 @@ void Step(unsigned char* v) noexcept {
     if(at<0)return;
     Sound* const s=&rows[at]->s;
     const float* pos=reinterpret_cast<const float*>(v+kPosition);
+    const bool baseline=!s->velocityKnown;
     float dt=10.0f;   // a jet first heard: its engine already where its power is
     if(s->lastFrame && frame>s->lastFrame) {
         // The game moves a body 1/60 s of its velocity a frame: the frames between, not the clock, give its speed.
@@ -552,8 +556,12 @@ void Step(unsigned char* v) noexcept {
         const auto raw=(wind::Vector(pos)-wind::Vector(s->last))*k;
         if(!wind::Continuous(raw) || dt>.25f) {
             // A placement/respawn is neither a Mach crossing nor a g-load.
-            std::memset(s->vel,0,sizeof s->vel);s->speed=0;s->g=1;
+            std::memset(s->vel,0,sizeof s->vel);s->speed=0;s->g=1;s->velocityKnown=false;
             dt=10.0f;
+        } else if(baseline) {
+            // The first displacement measures velocity, not acceleration.
+            s->vel[0]=raw.x;s->vel[1]=raw.y;s->vel[2]=raw.z;
+            s->speed=raw.Speed();s->velocityKnown=true;
         } else {
             float accel[3];
             for(int i=0;i<3;++i) {
@@ -575,7 +583,7 @@ void Step(unsigned char* v) noexcept {
     const engine::Event& e=prism && prism->primer.provoked ? kFrenzy : voice;
     const bool creature=&e==&kVeil || &e==&kFrenzy || &e==&kDragon || &e==&kFeet || &e==&kHawk || &e==&kRoyal;
     s->jetPass=!creature && &e!=&kArsenalProps && &e!=&kM101Fan && &e!=&kTransport && &e!=&kLift;
-    SonicPass(*s,pos,s->jetPass && state.commanded && !state.rotor && !state.parked,dt,ms);
+    SonicPass(*s,pos,s->jetPass && state.commanded && !state.rotor && !state.parked,dt,ms,baseline);
     if(s->event!=&e) {
         CloseVoices(*s);s->event=&e;s->hasHeard=false;s->armed=true;
         if(Cfg().debug)Log("SOUND airframe %.0f clip=%d turbine=%d",BodyMark(v),e.g[0].layer[0].clip,s->jetPass);

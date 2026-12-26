@@ -398,7 +398,11 @@ struct Bridge::Impl {};
 struct Bridge::Pending {};
 #endif
 Bridge::Bridge() noexcept=default;
-Bridge::~Bridge() noexcept=default;
+Bridge::~Bridge() noexcept {
+    if(moduleDetaching.load(std::memory_order_acquire)) {
+        (void)pending_.release();(void)state_.release();
+    }
+}
 void Bridge::CancelStartup() noexcept {
     pending_.reset();
 #ifdef EDF6_DXR

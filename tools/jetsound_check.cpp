@@ -484,6 +484,10 @@ int main() {
         frameOn();
         Check(rows[0]->s.speed==0.f && rows[0]->s.g==1.f && !rows[0]->s.supersonic,
               "a position reset adds neither overload nor an apparent Mach crossing");
+        rows[0]->s.lastBoom=0;
+        Put<float>(v,kPosition+8,6.f);frameOn();
+        Check(rows[0]->s.speed==360.f && rows[0]->s.g==1.f && !rows[0]->s.lastBoom,
+              "the first real velocity after a placement is a baseline, not a crossing");
     }
     {
         ResetJetSound();

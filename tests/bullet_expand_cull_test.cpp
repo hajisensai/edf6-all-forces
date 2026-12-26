@@ -93,7 +93,8 @@ void __fastcall FakeAabb(const void*,const void* body,float* out) {
     ++aabbCalls;
     float box[6];
     std::memcpy(box,static_cast<const unsigned char*>(body)+kBodyBox,sizeof(box));
-    out[0]=box[0];out[1]=box[1];out[2]=box[2];out[3]=0;out[4]=box[3];out[5]=box[4];out[6]=box[5];out[7]=0;
+    out[0]=box[0];out[1]=box[1];out[2]=box[2];out[4]=box[3];out[5]=box[4];out[6]=box[5];
+    out[3]=out[7]=std::numeric_limits<float>::quiet_NaN();   // the fourth words are not coordinates
 }
 
 bool WriteGlobal(unsigned char* at,unsigned rva,const void* value,std::size_t size) noexcept {
@@ -242,6 +243,43 @@ void Geometry() {
     unsigned copied=0;
     Check(s.Set(neg,all,all) && group.Cut(s,[&](unsigned){++copied;})==3 && copied==3,
           "an extreme sweep never appends the padded lane");
+    // Do not access the original arrays again. A broadphase callback may nest
+    // another cast or modify them before the first unfiltered group is reached.
+    crew::Cast captured;
+    float start[3]{-10,0,0},end[3]{10,0,0},radius[3]{.3f,.1f,.2f};
+    const float left[3]{-.2f,.2f,-.1f},right[3]{.2f,.3f,.1f};
+    Check(captured.segment.Capture(start,end,radius) && !captured.prepared,"capture without computing a sweep");
+    start[0]=end[0]=700.f;radius[0]=radius[1]=radius[2]=0;
+    const Sweep& earlier=captured.ForWalk();
+    Check(captured.prepared && earlier.Touches(left,right) && !earlier.Touches(spaced.lo,spaced.hi),
+          "deferred sweep uses the original endpoints and extent");
+    Check(&captured.ForWalk()==&earlier && earlier.e==static_cast<double>(.3f)+kMargin,
+          "same sweep for every group in a cast");
+    // Compare the packed broadphase and its exact follow-up to the scalar
+    // path. Include the last incomplete group and unbounded cache misses.
+    std::vector<BoxEntry> chunks;
+    for(unsigned n=0;n<=66;++n) {
+        chunks.resize(n);
+        for(unsigned j=0;j<n;++j) {
+            auto& part=chunks[j];
+            part.id=0xFF800001u+j;part.gen=0x7F800100u+j;
+            if(j%11==5)BoxCache::Unbounded(part);
+            else RandomBoxNear(rng,z,one,5.f,part.lo,part.hi);
+        }
+        Check(group.Build({},chunks),"flat copy build");
+        for(unsigned run=0;run<64;++run) {
+            float a[3],b[3],extent[3];
+            RandomSegment(rng,a,b,25.f);RandomExtent(rng,extent);
+            if(run%2==0)for(int axis=0;axis<3;++axis) {
+                a[axis]=rng.U(-4.f,4.f);b[axis]=run%4 ? rng.U(-6.f,6.f) : a[axis];
+            }
+            Check(s.Set(a,b,extent),"sweep for scalar/packed comparison");
+            std::vector<unsigned> scalar,packed;
+            for(const auto& part:chunks)if(s.Touches(part.lo,part.hi))scalar.push_back(part.id);
+            const auto count=group.Cut(s,[&](unsigned id){packed.push_back(id);});
+            Check(scalar==packed && count==scalar.size(),"packed and scalar filters keep the same ids in the same order");
+        }
+    }
 }
 
 // ---- the fake world ----
@@ -279,6 +317,31 @@ void NewBody(Fake& f,Rng& rng,unsigned id,float field) {
     PlaceBox(b,rng,field);
     f.bodies.push_back(b);bodyById[id]=b;
     invalidId[id]=rng.N(40)==0 ? 1 : 0;
+}
+void CheckBoxes() {
+    Fake f;
+    Rng rng(193);
+    Bodies reader;
+    if(!Check(BodiesOf(world,reader),"box reader"))return;
+    bodyById.assign(2,nullptr);invalidId.assign(2,0);
+    NewBody(f,rng,1,1.f);
+    invalidId[1]=0;
+    Wr<void*>(bodyById[1],kBodyShape,fakeShape);
+    const float inf=std::numeric_limits<float>::infinity(),nan=std::numeric_limits<float>::quiet_NaN();
+    const float largest=(std::numeric_limits<float>::max)();
+    float lo[3],hi[3];
+    for(unsigned axis=0;axis<3;++axis)for(float low:{-inf,-largest,-1.f,-0.f,0.f,1.f,largest,inf,nan}) {
+        for(float high:{-inf,-largest,-1.f,-0.f,0.f,1.f,largest,inf,nan}) {
+            float values[6]={-1.f,-1.f,-1.f,1.f,1.f,1.f};
+            values[axis]=low;values[axis+3]=high;
+            std::memcpy(bodyById[1]+kBodyBox,values,sizeof(values));
+            const bool ok=ComputeBox(reader,1,lo,hi);
+            Check(ok==(std::isfinite(low) && std::isfinite(high) && low<=high),"finite ordered bounds only");
+            if(ok)Check(!std::memcmp(lo,values,sizeof(lo)) && !std::memcmp(hi,values+3,sizeof(hi)),
+                        "all coordinate bits preserved");
+        }
+    }
+    bodyById.assign(1,nullptr);invalidId.assign(1,0);
 }
 void Build(Fake& f,Rng& rng,unsigned nBodies,unsigned nGroups,unsigned mostList,unsigned groupedPct,unsigned onPct,float field) {
     bodyById.assign(nBodies+1,nullptr);
@@ -893,7 +956,10 @@ void TimingJudge(unsigned enemies) {
     sw.Set(from,to,ext);
     // Groups' walks (an enemy's 40 parts, ids together, enemies at random) and, the worst, ids at random.
     std::vector<unsigned> groups(1u<<20),scatter(1u<<20);
-    for(std::size_t k=0;k<groups.size();k+=40){const unsigned e=rng.N(enemies);for(unsigned p=0;p<40;++p)groups[k+p]=1+e*40+p;}
+    for(std::size_t k=0;k<groups.size();k+=40) {
+        const unsigned e=rng.N(enemies);
+        for(unsigned p=0;p<40 && k+p<groups.size();++p)groups[k+p]=1+e*40+p;
+    }
     for(auto& id:scatter)id=1+rng.N(kIds);
     const bool wasCounting=counting;
     counting=false;
@@ -1075,14 +1141,19 @@ bool Records() {
     return Check(recorded==1200 && totals.settleSampled.load()==ss0+afterSettles && differing>100,"the records");
 }
 
-bool LoadStockCopy(const char* dll) {
+struct StockCopy {
+    char path[MAX_PATH]{};
+    ~StockCopy() {
+        if(stock)FreeLibrary(reinterpret_cast<HMODULE>(stock));
+        if(path[0])DeleteFileA(path);
+    }
+};
+bool LoadStockCopy(const char* dll,StockCopy& copy) {
     char dir[MAX_PATH];
-    if(!GetTempPathA(MAX_PATH,dir))return false;
-    const std::string path=std::string(dir)+"edf6_expand_cull_"+std::to_string(GetCurrentProcessId())+"_EDF.dll";
-    if(!CopyFileA(dll,path.c_str(),FALSE))return false;
-    stock=reinterpret_cast<unsigned char*>(LoadLibraryExA(path.c_str(),nullptr,DONT_RESOLVE_DLL_REFERENCES));
-    // The mapping holds the file open; deleted when the process ends.
-    if(stock)MoveFileExA(path.c_str(),nullptr,MOVEFILE_DELAY_UNTIL_REBOOT);
+    const auto length=GetTempPathA(MAX_PATH,dir);
+    if(!length || length>=MAX_PATH || !GetTempFileNameA(dir,"exp",0,copy.path))return false;
+    if(!CopyFileA(dll,copy.path,FALSE))return false;
+    stock=reinterpret_cast<unsigned char*>(LoadLibraryExA(copy.path,nullptr,DONT_RESOLVE_DLL_REFERENCES));
     return stock && stock!=image;
 }
 }  // namespace
@@ -1098,7 +1169,8 @@ int main(int argc,char** argv) {
     if(!image)return 1;
     const auto* nt=reinterpret_cast<const IMAGE_NT_HEADERS64*>(image+reinterpret_cast<const IMAGE_DOS_HEADER*>(image)->e_lfanew);
     if(nt->FileHeader.TimeDateStamp!=0x678CCB46)return 1;
-    if(!LoadStockCopy(argv[1])){std::puts("FAIL: a second (stock) mapping");return 1;}
+    StockCopy copy;
+    if(!LoadStockCopy(argv[1],copy)){std::puts("FAIL: a second (stock) mapping");return 1;}
     functorVtable[2]=reinterpret_cast<void*>(&FunctorCall);
     testConfig.sweepIndex=true;
     if(!SetUpStore(image) || !SetUpStore(stock)){std::puts("FAIL: the reader");return 1;}
@@ -1117,6 +1189,7 @@ int main(int argc,char** argv) {
     for(const WriterSite& w:kWriterSites)
         if(CallsTo(w.site,w.target)){std::printf("FAIL: the writer call %X not redirected\n",w.site);return 1;}
     if(!writersHooked){std::puts("FAIL: the group list writers not hooked");return 1;}
+    CheckBoxes();
     Unarmed();
     if(!SettleChain() || failures){std::printf("FAIL: %d checks\n",failures);return 1;}
     Records();

@@ -23,6 +23,16 @@ constexpr std::size_t kResourceVertices=65535,kResourceIndices=196608;
 // Before the first map holder, most requests can be unrelated mission
 // units. Leave the bulk of each budget for the actual map archive.
 constexpr std::size_t kAnonymousVertices=98304,kAnonymousIndices=294912,kAnonymousSlots=128;
+// An archive can start with hundreds of high-poly scenery assets. If
+// capture is spending the whole budget faster than one city of ~1000
+// models, keep only small resources until the average has recovered.
+constexpr std::size_t kBurstVertices=262144,kPerHolder=1536,kSmallVertices=2048;
+inline bool LargeBurst(std::size_t holders,std::size_t vertices,std::size_t indices,
+                       std::size_t modelVertices,std::size_t modelIndices) noexcept {
+    const auto allowance=kBurstVertices+(std::min)(holders,kResources)*kPerHolder;
+    return (vertices>allowance || indices>allowance*3) &&
+           (modelVertices>kSmallVertices || modelIndices>kSmallVertices*3);
+}
 constexpr float kMinWeight=.04f; // (2*area)^2, i.e. 0.1 square metres
 constexpr float kTolerance=.07f; // DSTR samples are quantised to 1/16 m
 

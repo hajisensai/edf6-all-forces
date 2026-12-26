@@ -467,7 +467,7 @@ def load_profile(periods, cores):
 
 
 def _core_hints(text):
-    """Prefer logs on the input and Present threads, once each at startup."""
+    """Read the two successful startup hints from the input and Present threads."""
     hints = {}
     for row in re.findall(r'^(?:\[\d\d:\d\d:\d\d\.\d{3}\] )?PERF CORE ([^\r\n]*)', text, re.M):
         match = re.fullmatch(r'(game|render)=([0-9]{1,2}) previous=[0-9]{1,3}', row)
@@ -478,6 +478,11 @@ def _core_hints(text):
             return {}  # ambiguous capture or outside the single group supported by ChooseCores
         hints[role] = int(logical)
     return hints
+
+
+def core_hints_confirmed(settings, hints):
+    requested = [s for s in settings if s.startswith('PerfPreferCores=')]
+    return requested == ['PerfPreferCores=1'] and set(hints) == {'game', 'render'} and hints['game'] != hints['render']
 
 
 def render_setup(text):
@@ -526,7 +531,7 @@ def report(out):
     raw = text.splitlines()
     observed = activity(raw, run['start_tod'], seconds)
     setup = render_setup(text)
-    if run.get('prefer_cores') and ('PerfPreferCores=1' not in run['ini'] or len(set(setup['hints'].values())) != 2):
+    if run.get('prefer_cores') and not core_hints_confirmed(run['ini'], setup['hints']):
         missing.append('未确认游戏和渲染线程收到不同的首选处理器提示')
     for setting, field in (('SceneWorkers','scene_workers'), ('HavokWorkers','havok_workers'), ('FrameRateCap','cap')):
         want = next((int(s.split('=', 1)[1]) for s in run['ini'] if s.startswith(setting+'=')), None)

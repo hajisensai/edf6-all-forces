@@ -2071,8 +2071,9 @@ struct Renderer::Impl final {
 
 Renderer::Renderer() noexcept=default;
 Renderer::~Renderer() noexcept {
-    // No COM releases, queue waits or runtime unloads during process teardown.
-    if(rays::processExiting.load(std::memory_order_acquire))(void)impl_.release();
+    // Never wait on driver threads under the loader lock. A forced DLL
+    // unload without a prior Reset leaves live resources to process teardown.
+    if(rays::moduleDetaching.load(std::memory_order_acquire))(void)impl_.release();
 }
 
 void Renderer::SetFlipbook(const std::uint8_t* rgba) noexcept {

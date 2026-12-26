@@ -179,10 +179,17 @@ bool ComputeBox(const Bodies& b,unsigned id,float lo[3],float hi[3]) noexcept {
     if(!aabb)return false;
     alignas(16) float box[8]{};
     aabb(shape,body,box);
-    for(int k=0;k<3;++k) {
-        lo[k]=box[k];hi[k]=box[4+k];
-        if(!std::isfinite(lo[k]) || !std::isfinite(hi[k]) || lo[k]>hi[k])return false;
-    }
+    // Each axis is valid iff -FLT_MAX <= lo <= hi <= FLT_MAX.
+    // Ordered comparisons also reject NaNs. The fourth words are not
+    // coordinates, so mask them before any float comparisons.
+    const __m128 xyz=_mm_castsi128_ps(_mm_set_epi32(0,-1,-1,-1));
+    const __m128 l=_mm_and_ps(_mm_load_ps(box),xyz);
+    const __m128 h=_mm_and_ps(_mm_load_ps(box+4),xyz);
+    constexpr float limit=(std::numeric_limits<float>::max)();
+    const __m128 range=_mm_and_ps(_mm_cmple_ps(_mm_set1_ps(-limit),l),_mm_cmple_ps(h,_mm_set1_ps(limit)));
+    if(_mm_movemask_ps(_mm_and_ps(range,_mm_cmple_ps(l,h)))!=15)return false;
+    std::memcpy(lo,box,3*sizeof(float));
+    std::memcpy(hi,box+4,3*sizeof(float));
     return true;
 }
 
@@ -193,7 +200,8 @@ __declspec(noinline) const BoxEntry& FillBox(Thread& t,const Bodies& b,BoxEntry&
     Stats& s=t.stats;
     const bool again=e.id==id && e.gen && e.gen!=gen &&
                      static_cast<int>(e.gen-stepStart.load(std::memory_order_relaxed))>=0;
-    const BoxEntry old=e;
+    BoxEntry old;
+    if(again)old=e;
     const unsigned long long a=counting ? __rdtsc() : 0;
     const bool ok=ComputeBox(b,id,e.lo,e.hi);
     if(counting)s.boxTicks+=__rdtsc()-a;

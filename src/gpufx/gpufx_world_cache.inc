@@ -20,9 +20,12 @@ struct Builder {
     std::mutex lock;
     std::shared_ptr<geo::Shapes> shapes;
     std::unordered_map<const void*,Pending> pending;
+    // If a model's first mesh missed a speculative budget, its later
+    // pieces cannot become a seemingly complete model after a holder.
+    std::unordered_set<const void*> incomplete;
     std::vector<GroundMesh> terrain;
-    std::size_t vertices=0,indices=0,submitted=0;
-    unsigned serial=0,working=0,skippedGround=0,oversized=0,deferred=0;
+    std::size_t vertices=0,indices=0,submitted=0,holders=0;
+    unsigned serial=0,working=0,skippedGround=0,oversized=0,deferred=0,burstSkips=0;
     double spentMs=0;
     bool closed=false,seenHolder=false;
     explicit Builder(std::uint64_t stamp):shapes(std::make_shared<geo::Shapes>()) {
@@ -70,9 +73,9 @@ std::shared_ptr<const geo::Shapes> Snapshot(std::uint64_t stamp) {
     std::shared_ptr<const geo::Shapes> immutable=build->shapes;
     std::atomic_store(&published,immutable);
     std::atomic_store(&collecting,std::shared_ptr<Builder>{});
-    if(Cfg().debug)Log("GPUFX DXR map surfaces: %zu named, %zu vertices, %zu indices, %zu meshes, %.3f ms decoded, %u terrain and %u oversized resources skipped, %u pre-map meshes deferred",
+    if(Cfg().debug)Log("GPUFX DXR map surfaces: %zu named, %zu vertices, %zu indices, %zu meshes, %.3f ms decoded, %u terrain and %u oversized resources skipped, %u pre-map meshes deferred, %u large models skipped during bursts",
                        immutable->names.size(),build->vertices,build->indices,build->submitted,build->spentMs,
-                       build->skippedGround,build->oversized,build->deferred);
+                       build->skippedGround,build->oversized,build->deferred,build->burstSkips);
     return immutable;
 }
 void Drop(const void* res) noexcept {
@@ -81,6 +84,7 @@ void Drop(const void* res) noexcept {
     if(!build)return;
     std::lock_guard<std::mutex> lock(build->lock);
     build->pending.erase(res);
+    build->incomplete.erase(res);
 }
 void Name(const void* res,const wchar_t* name) noexcept {
     if(!capturing.load(std::memory_order_acquire))return;
@@ -94,8 +98,10 @@ void Name(const void* res,const wchar_t* name) noexcept {
         // This callback belongs to the map's holder constructor even
         // when the first model was too large or its mesh was deferred.
         build->seenHolder=true;
+        if(build->incomplete.erase(res))return;
         const auto it=build->pending.find(res);
         if(it==build->pending.end())return;
+        ++build->holders;
         auto& item=it->second;
         if(!item.working && !item.model.invalid && !item.model.faces.empty() && build->shapes->names.size()<geo::kResources) {
             item.model.Finish();
@@ -150,14 +156,16 @@ void Capture(const void* res,const unsigned char* hdr) noexcept {
         {
             std::lock_guard<std::mutex> lock(build->lock);
             if(build->closed)return;
+            if(build->incomplete.count(res))return;
             // An early asset burst on the mission's workers can exhaust
-            // the entire frame before the first named model (NW_RINKAI02).
+            // the entire budget before the first named model (NW_RINKAI02).
             // Keep the first small resource but bound all unnamed work.
             if(!build->seenHolder && (build->vertices+nv>geo::kAnonymousVertices ||
                 build->indices+ni>geo::kAnonymousIndices || build->pending.size()>=geo::kAnonymousSlots ||
                 build->spentMs>=8.0 || build->submitted>=512)) {
                 const auto old=build->pending.find(res);
                 if(old!=build->pending.end())old->second.model.invalid=true;
+                else if(build->incomplete.size()<geo::kResources)build->incomplete.insert(res);
                 ++build->deferred;
                 return;
             }
@@ -167,6 +175,11 @@ void Capture(const void* res,const unsigned char* hdr) noexcept {
             if(terrain || !nv || ni<3 || nv>geo::kResourceVertices-item.vertices || ni>geo::kResourceIndices-item.indices) {
                 if(terrain)++build->skippedGround;
                 else ++build->oversized;
+                item.model.invalid=true;
+                return;
+            }
+            if(geo::LargeBurst(build->holders,build->vertices+nv,build->indices+ni,item.vertices+nv,item.indices+ni)) {
+                ++build->burstSkips;
                 item.model.invalid=true;
                 return;
             }
