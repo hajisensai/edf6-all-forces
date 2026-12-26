@@ -22,7 +22,9 @@ struct LocalWeather {
     };
     Eye nearField[boundary::kViews];
     unsigned count=0;
+    windflow::Environment ambient;
     void MoveOrigin(const float* delta) noexcept {
+        ambient.MoveOrigin(delta);
         for(auto& e:nearField) {
             e.survey.MoveOrigin(delta);e.mask.MoveOrigin(delta);AddOffset(e.pos,delta);
             e.geometry.reset();e.rebuilt=-1;
@@ -37,6 +39,7 @@ struct LocalWeather {
         float at[3]{};
         if(!primary || !ListenerPosition(at) || !worldgeo::Finite(worldgeo::Point(at))) {
             if(count)for(auto& field:nearField)field.Forget();
+            ambient={};
             count=0;return;
         }
         first.Follow(primary,at);
@@ -52,6 +55,7 @@ struct LocalWeather {
                 nearField[1].Follow(h,at);count=2;
             }
         }
+        if(count==1)ambient.windows[1].count=0;
         const bool ready=MapRayReady();
         for(unsigned i=0;i<count;++i) {
             auto& e=nearField[i];
@@ -63,7 +67,11 @@ struct LocalWeather {
             const bool rebuild=rayTracing && (now-e.rebuilt>=.2f || now<e.rebuilt || !e.geometry);
             auto mesh=rebuild ? std::make_shared<Occluders>() : nullptr;
             if(mesh)mesh->reserve(1024);
-            e.weather=e.survey.Build(e.pos,now,pool->Wind(),e.mask,mesh.get());
+            windflow::runtime::View(e.pos,i,ambient);
+            const auto velocity=FlightWind(e.pos);
+            const float flow[3]{velocity.x,velocity.y,velocity.z};
+            e.weather=e.survey.Build(e.pos,now,flow,e.mask,mesh.get());
+            e.mask.Open(ambient.windows[i]);
             if(mesh) {
                 worldgeo::Append(e.pos,*mesh);
                 e.geometry=std::move(mesh);e.rebuilt=now;
@@ -75,10 +83,12 @@ struct LocalWeather {
 };
 std::unique_ptr<LocalWeather> localWeather;
 struct WeatherFrame {
+    windflow::Environment ambient;
     boundary::Mask field[boundary::kViews]{};
     std::shared_ptr<const Occluders> mesh[boundary::kViews];
     unsigned count=0;
     void MoveOrigin(const float* delta) noexcept {
+        ambient.MoveOrigin(delta);
         for(unsigned i=0;i<count;++i){field[i].MoveOrigin(delta);mesh[i].reset();}
     }
 };

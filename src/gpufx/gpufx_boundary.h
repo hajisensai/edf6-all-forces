@@ -3,6 +3,7 @@
 // Static collision only: never query the game from a GPU callback.
 #pragma once
 #include "gpufx_rays.h"
+#include "../wind_grid.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -27,6 +28,38 @@ struct Mask {
         auto& word=bits[y+z*kHeight];
         const auto bit=1u<<x;
         if(!(word&bit)){word|=bit;++count;}
+    }
+    // A coarse collision patch may cover a sub-cell passage. Only the
+    // physically verified throat of an opening overrides that patch. A jet
+    // behind it must still encounter the next wall normally.
+    unsigned Open(const windflow::Ventilation& vents) noexcept {
+        const unsigned before=count;
+        for(unsigned i=0;i<vents.count && i<windflow::kMaxJets && count;++i) {
+            const auto& j=vents.jets[i];
+            const float x=j.center[0]-base[0],y=j.center[1]-base[1],z=j.center[2]-base[2];
+            const float a=j.normal[0],b=j.normal[2];
+            if(!std::isfinite(x+y+z+a+b+j.halfWidth+j.halfHeight) ||
+               !(a*a+b*b>.96f && a*a+b*b<1.04f && j.halfWidth>0.f && j.halfHeight>0.f))continue;
+            const float normal=.52f*(std::fabs(a)+std::fabs(b))+.03f;
+            const float lateral=j.halfWidth+.49f,vertical=j.halfHeight+.49f;
+            const float ex=normal*std::fabs(a)+lateral*std::fabs(b);
+            const float ez=normal*std::fabs(b)+lateral*std::fabs(a);
+            const auto lower=[](float n,int extent){return static_cast<int>(std::ceil(std::clamp(n,0.f,float(extent))));};
+            const auto upper=[](float n,int extent){return static_cast<int>(std::floor(std::clamp(n,-1.f,float(extent-1))));};
+            const int x0=lower(x-ex,kWidth),x1=upper(x+ex,kWidth);
+            const int y0=lower(y-vertical,kHeight),y1=upper(y+vertical,kHeight);
+            const int z0=lower(z-ez,kDepth),z1=upper(z+ez,kDepth);
+            for(int iz=z0;iz<=z1;++iz)for(int ix=x0;ix<=x1;++ix) {
+                const float u=float(ix)-x,v=float(iz)-z;
+                if(std::fabs(u*a+v*b)>normal || std::fabs(u*b-v*a)>lateral)continue;
+                for(int iy=y0;iy<=y1;++iy) {
+                    auto& w=bits[iy+iz*kHeight];
+                    const auto bit=1u<<ix;
+                    if(w&bit){w&=~bit;--count;}
+                }
+            }
+        }
+        return before-count;
     }
     void MoveOrigin(const float* off) noexcept {for(int j=0;j<3;++j)base[j]+=off[j];}
     bool Contains(const float* p) const noexcept {

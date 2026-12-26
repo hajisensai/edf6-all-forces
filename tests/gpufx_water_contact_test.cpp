@@ -3,6 +3,8 @@
 #define EDF6_TEST_AIRCRAFT_CLASS
 #include "../src/gpufx/gpufx_air.cpp"
 #include "aircraft_dispatch_fixture.h"
+#include "../src/gpufx/gpufx_blastmodel.h"
+#include "../src/gpufx/gpufx_contacts.h"
 #include <cstdio>
 #include <memory>
 #include <vector>
@@ -63,7 +65,7 @@ int main() {
     }
     enum class Expected { quiet,dust,film,ripples };
     auto run=[&](const char* name,Body body,float height,float speed,float landing,Expected expected){
-        Reset();
+        air::Reset();
         water::waves=0;
         BodyPose p{};
         p.body=body;p.pos[1]=height;p.vel[2]=speed;
@@ -121,7 +123,7 @@ int main() {
 
     // Even with every eligible surface occupied, ray budget is per
     // gather, not per body. Contacts cannot be consumed twice.
-    Reset();calls=0;
+    air::Reset();calls=0;
     ContactBudget budget{};
     for(int i=0;i<32;++i) {
         BodyPose p{};p.body=Body::vehicle;p.vel[2]=24.f;p.radius=2.f;
@@ -129,6 +131,83 @@ int main() {
     }
     const auto made=SpawnContacts(*pool,desc,rng,.1f,1.f);
     if(calls>kProbeBudget || made<=0 || made>48 || SpawnContacts(*pool,desc,rng,.1f,1.f)!=0)++failures;
+    // Deliberately keep secondary effects and real shots in the same
+    // pool with the same generator. A dropped decoration must not change
+    // one byte of any remaining particle, even after a subsequent blast.
+    const float nearEye[3]{0,0,0},farEye[3]{-490,10,0};
+    auto effects=[&](bool thin,bool second,std::vector<SpawnRecord>& output) {
+        auto local=std::make_unique<SlotPool<4096>>();
+        const auto layers=RegisterLayers(*local);
+        const auto wash=RegisterJetWash(*local);
+        Rng seed(7182);
+        decor::Stats counts{};
+        decor::Views cameras{};
+        cameras.stats=&counts;
+        if(thin)cameras.cameras.Add(farEye);
+        if(second)cameras.cameras.Add(nearEye);
+        const auto filter=[&](decor::Tally decor::Stats::* field){return cameras.At(nearEye,10.f,field);};
+        BlastEvent blast{{0,2,0},16.f};
+        contact::Blast(*local,layers,wash,seed,blast,1.f,kSurfDirt,0.f,0.f,filter(&decor::Stats::grit));
+        CollapseEvent fall{};fall.mass=1.e5f;fall.kind=CollapseKind::impact;fall.speed=18.f;
+        SpawnCollapse(*local,layers,seed,fall,1.f,filter(&decor::Stats::chips));
+        ModelPuffEvent mist{};mist.kind=ModelPuff::fleck;mist.count=23;mist.spread=.5f;
+        const auto glints=filter(&decor::Stats::scales);
+        if(SpawnModelPuff(*local,layers,seed,mist,1.f,nullptr,glints)!=23)++failures; // untagged attack
+        mist.ornament=true;
+        SpawnModelPuff(*local,layers,seed,mist,1.f,nullptr,glints);
+        mist.kind=ModelPuff::fireball;
+        if(SpawnModelPuff(*local,layers,seed,mist,1.f,nullptr,glints)!=23)++failures; // never thin fire
+        JetWashEvent jet{};jet.normal[1]=1.f;jet.flow[1]=-25.f;
+        jet.surface=kSurfWater;jet.radius=5.f;jet.strength=2.f;jet.tempK=1260.f;
+        JetWashDebt debt{};
+        for(int i=0;i<60;++i)SpawnJetWash(*local,wash,seed,jet,1.f/60.f,1.f,debt,0.f,&cameras);
+        ShotEvent gun{{0.f,2.f,0.f},{0.f,0.f,1.f},10.f,0.f,true};
+        SpawnShot(*local,layers,seed,gun,1.f);
+        bool cleared=false;local->TakeRecords(output,cleared);
+        for(auto& group:{counts.grit,counts.chips,counts.scales,counts.spray}) {
+            if(group.candidates==0 || group.skipped>=group.candidates || (group.skipped>0)!=(thin && !second))++failures;
+        }
+        return seed.s;
+    };
+    std::vector<SpawnRecord> dense,distant,split;
+    const auto a=effects(false,false,dense),b=effects(true,false,distant),c=effects(true,true,split);
+    if(a!=b || b!=c || distant.size()>=dense.size() || split.size()!=dense.size())++failures;
+    for(auto* list:{&distant,&split})for(const auto& record:*list) {
+        const auto id=record.p.serial;
+        if(!id || id>dense.size() || std::memcmp(&record.p,&dense[id-1].p,sizeof(GpuParticle)))++failures;
+    }
+    std::printf("decoration baseline=%zu far=%zu split-near=%zu\n",dense.size(),distant.size(),split.size());
+    // The actual water-contact producer must retain side alternation,
+    // ripple strength & timing, the landing cue, and dry dust. New
+    // births return immediately on approaching a previously distant wake.
+    for(int mode=0;mode<3;++mode) {
+        auto local=std::make_unique<SlotPool<kGpuParticles>>();const auto wash=RegisterJetWash(*local);
+        Rng seed(93);
+        decor::Views views{};views.cameras.Add(farEye);
+        air::Reset();water::waves=0;
+        unsigned sides[2]{},dry=0,wakes=0;
+        for(int i=0;i<120;++i) {
+            Contact& emitter=contacts[0];emitter.live=true;emitter.drive=20.f;emitter.radius=2.f;
+            emitter.dir[1]=1.f;emitter.surface=mode==2 ? kSurfDirt : kSurfWater;
+            emitter.burst=mode==1 ? 8.f : 0.f;
+            const int n=SpawnContacts(*local,wash,seed,1.f/60.f,1.f,views);
+            if(n<0 || n>48)++failures;
+            bool cleared=false;std::vector<SpawnRecord> puffs;local->TakeRecords(puffs,cleared);
+            for(const auto& p:puffs) {
+                if(p.p.desc==static_cast<unsigned>(wash.spray))++sides[p.p.pos[0]<0];
+                else ++dry;
+            }
+            if(i==59) {
+                if(mode==0 && (!sides[0] || !sides[1] || sides[0]+sides[1]>=54))++failures;
+                if(mode==1 && sides[0]+sides[1]<480)++failures;
+                if(mode==2 && dry<53)++failures;
+                wakes=water::waves;views.cameras.Add(nearEye);
+                sides[0]=sides[1]=dry=0;
+            }
+        }
+        if(mode==0 && (!wakes || water::waves<=wakes || sides[0]+sides[1]<53))++failures;
+        if(mode==2 && dry<53)++failures;
+    }
     std::printf("contact checks: %d failures\n",failures);
     return failures ? 1 : 0;
 }

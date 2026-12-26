@@ -84,10 +84,10 @@ inline BlastCounts Smoke(const BlastCounts& full,int material,float film=0.f) no
 
 template<class P>
 int Blast(P& pool,const LayerDescs& layers,const JetWashDescs& wash,Rng& rng,
-          const BlastEvent& e,float lod,int material,float surfaceY,float film=0.f) noexcept {
+          const BlastEvent& e,float lod,int material,float surfaceY,float film=0.f,decor::Filter grit={}) noexcept {
     if(!(lod>0.0f) || !(e.radius>0.2f) || !std::isfinite(e.radius))return 0;
     const BlastCounts full=CountBlast(e,lod),smoke=Smoke(full,material,film);
-    int made=SpawnBlast(pool,layers,rng,e,lod,&smoke);
+    int made=SpawnBlast(pool,layers,rng,e,lod,&smoke,grit);
     if(material<0 || material>=kSurfaces || !std::isfinite(surfaceY))return made;
 
     const bool wet=material==kSurfWater;

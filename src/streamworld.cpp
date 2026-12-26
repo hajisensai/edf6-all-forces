@@ -23,6 +23,7 @@
 // and logs. Everything the game owns is touched only on the game thread under `lock` (the attach / destructor hooks
 // take it too: they may run on the loader's threads).
 #include "streamworld.h"
+#include "wind_ground_stream.h"
 #include "streamworld_packs.h"
 #include "streamworld_logic.h"
 #include "streamworld_site.h"
@@ -3435,6 +3436,16 @@ bool StreamWorldStreams() noexcept {
 }
 
 double StreamWorldBaseGround(double x,double z) noexcept { return edits->Base(x,z); }
+windground::Result windground::StreamFloor(double x,double z,Cell& out) noexcept {
+    if(!TryAcquireSRWLockShared(&lock))return Result::busy;
+    const bool live=phase==Phase::kLive;
+    const auto terrain=edits;
+    const auto cover=placeSurface;
+    const double datum=origin.y;
+    ReleaseSRWLockShared(&lock);
+    if(!live || !terrain)return Result::busy;
+    return StreamCell(*terrain,cover.get(),datum,x,z,out);
+}
 bool StreamWorldAboard(const unsigned char* human) noexcept { return PlayerVehicle(human)!=nullptr; }
 const std::vector<StreamBody>& StreamWorldBodies() noexcept { return bodiesNow; }
 

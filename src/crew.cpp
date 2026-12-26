@@ -311,14 +311,20 @@ HiddenLine* HiddenOf(State& st,const unsigned char* line) noexcept {
     return nullptr;
 }
 
-// The aim line of a seat's weapon `i`, or nullptr.
-unsigned char* AimLineOf(unsigned char* const* holders,std::uint64_t i) noexcept {
+// The current line address is only a candidate. No read of a line, even
+// its vtable, before WritableAimLine checks the whole segment field.
+unsigned char* LineCandidate(unsigned char* const* holders,std::uint64_t i) noexcept {
     if(!Readable(holders[i],kHolderWeapon+8))return nullptr;
     const auto weapon=At<unsigned char*>(holders[i],kHolderWeapon);
     if(!Readable(weapon,kWeaponAimLine+8))return nullptr;
-    const auto line=At<unsigned char*>(weapon,kWeaponAimLine);
-    if(!Readable(line,kAimLineSegments+4,true) || At<const unsigned char*>(line,0)!=image+kAimLineVtable)return nullptr;
+    return At<unsigned char*>(weapon,kWeaponAimLine);
+}
+unsigned char* WritableAimLine(unsigned char* line) noexcept {
+    if(!line || !Readable(line,kAimLineSegments+4,true) || At<const unsigned char*>(line,0)!=image+kAimLineVtable)return nullptr;
     return line;
+}
+unsigned char* AimLineOf(unsigned char* const* holders,std::uint64_t i) noexcept {
+    return WritableAimLine(LineCandidate(holders,i));
 }
 
 // The line's points: a std::vector<hkVector4> at line+kAimLinePoints (begin +8, capacity +0x10, size +0x18),
@@ -420,9 +426,24 @@ void AimLines(unsigned char* vehicle) noexcept {
         if(!n || n>16 || !Readable(holders,n*8))continue;
         // No line means no rider, controller or HUD queries. Still inspect
         // every holder each frame: a weapon can be swapped under this seat.
+        // Loaded aircraft often have several independent allocations.
+        // Batch just this seat's current line pages. Revalidate every line
+        // in order, and reacquire the holder after a restoration (which
+        // can call the game's allocator). No cross-frame pointer cache.
+        unsigned char* lines[16];
+        const bool batch=n>=3 && enabled;
+        if(batch) {
+            const void* pages[16];
+            int found=0;
+            for(std::uint64_t w=0;w<n;++w) {
+                lines[w]=LineCandidate(holders,w);
+                if(lines[w])pages[found++]=lines[w];
+            }
+            if(found>=2)edf::PrefetchReadable(pages,kAimLineSegments+4,found);
+        }
         LineWant want=LineWant::keep;
         for(std::uint64_t w=0;w<n;++w) {
-            auto* line=AimLineOf(holders,w);
+            auto* line=batch && want!=LineWant::show ? WritableAimLine(lines[w]) : AimLineOf(holders,w);
             if(!line)continue;
             if(want==LineWant::keep) {
                 const auto holder=enabled ? LineHolder(seat) : aimline::Holder::other;

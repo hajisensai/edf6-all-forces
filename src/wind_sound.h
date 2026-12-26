@@ -25,6 +25,7 @@ struct Field {
     Vec air{},wake{},blast{},fireDirection{};
     float excess=0,roof=0,lee=0,rain=0,fire=0,foliage=0,drips=0,thunder=0;
     bool sampled=false;
+    float opening=0.f; // aperture speed, width and distance, independent of obstacle count
 };
 struct Listener {
     Vec velocity{},right{1,0,0},front{0,0,1};
@@ -75,7 +76,10 @@ inline Cue Resolve(const Listener& ear,const Field& f) noexcept {
     out.muffle=Unit(.84f*(1.f-open)+.28f*roof+.12f*(1.f-out.front));
     const float local=Unit(ambient/8.f)*std::sqrt(density/atmo::kRho0);
     out.leaves=gain*open*Unit(f.foliage)*local*(1.f-roof);
-    out.whistle=gain*out.exposure*Unit(f.lee*1.8f)*Unit((ambient-1.f)/5.f);
+    // The narrow jet at an aperture can be audible even in a completely
+    // sheltered interior. Street-canyon noise is a separate, softer layer.
+    const float street=.62f*Unit(f.lee*1.8f)*Unit((ambient-1.f)/5.f);
+    out.whistle=gain*out.exposure*(std::max)(street,Unit(f.opening));
     const float wake=f.wake.Speed();
     out.wake=gain*Unit(wake/22.f)*(.65f+.35f*open)*std::sqrt(density/atmo::kRho0);
     out.wakeSide=Pan(-ear.right.Dot(f.wake)/(std::max)(.1f,wake));

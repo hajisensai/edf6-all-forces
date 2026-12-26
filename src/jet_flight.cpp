@@ -183,14 +183,14 @@ float SteerTau(const Kind& k,float maxG,float least) noexcept {
 // is only along the body's up as it is (`bodyUp`), at most maxG and kNegG pushing: so it banks first and
 // then turns, like a wing, instead of sliding round. The speed closes on `speed` at thrust/brake, while
 // gravity along the path takes it off climbing and adds it diving.
-void JetSteer(Jet& j,const Kind& k,const float* fwd,const float* bodyUp,const float* want,float speed,float dt,float* up) noexcept {
+void JetSteer(Jet& j,const Kind& k,const float* fwd,const float* bodyUp,const float* want,float speed,float dt,float* up,
+              const fixedwing::AirMotion& airMotion) noexcept {
     const bool bombing=j.mode==Mode::bomb;
     // Its stores (BurdenOf): the same wing lifts fewer g of a heavier jet, the same engine speeds it up less, and
     // their drag takes off top speed (drag ~ v^2: the speed it can hold falls as the root of 1 + their share).
     const float mass=j.flightSolver.Load(j.burden.mass);
     const float maxG=(bombing ? kBombG : k.maxG)/mass,tau=SteerTau(k,maxG,bombing ? kBombTau : kSteerTau);
     speed=HeldSpeed(j.burden,speed);
-    const auto airMotion=fixedwing::CurrentAir();
     float heading[3]{};
     want=airMotion.Course(want,speed,heading);
     float dir[3];airMotion.Relative(j.m.vel,dir);
@@ -1169,8 +1169,9 @@ void Wing(Jet& j,const Kind& k,unsigned char* v,const float* pos,float clear,con
     float up[3];
     float bodyUp[3]={m[4],m[5],m[6]};
     if(!Normalize(bodyUp)){bodyUp[0]=0;bodyUp[1]=1;bodyUp[2]=0;}
-    JetSteer(j,k,nose,bodyUp,want,speed,dt,up);
-    float dir[3];fixedwing::CurrentAir().Relative(j.m.vel,dir);
+    const auto airMotion=fixedwing::CurrentAir(pos);
+    JetSteer(j,k,nose,bodyUp,want,speed,dt,up,airMotion);
+    float dir[3];airMotion.Relative(j.m.vel,dir);
     if(!Normalize(dir))std::memcpy(dir,nose,12);
     PitchBy(j.m.aoa,dir,up);
     Attitude(j,k,v,dir,up);

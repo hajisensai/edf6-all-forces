@@ -8,13 +8,14 @@ wind::Field WindAt(const float* at,const void* rider,const void* vehicle) noexce
     float drips=0.f;
     RainSoundAt(at,field.rain,drips);field.drips=drips;
     field.foliage=foliage::Density(at);
-    if(!pool || !optEnabled.load(std::memory_order_relaxed)) {
-        field.air=FlightWind();
-        return field;
-    }
+    const auto background=windflow::runtime::At(at,mapAir,false);
+    const auto resolved=windflow::runtime::At(at,mapAir,true);
+    field.opening=resolved.whistle;
+    field.air={resolved.flow.x,resolved.flow.y,resolved.flow.z};
+    field.excess=resolved.flow.heat;
+    if(!pool || !optEnabled.load(std::memory_order_relaxed))return field;
     const float now=pool->Now();
     const F3 p=Make(at);
-    field.air=wind::Vector(pool->Wind());
     float nearest=1e10f;
     if(localWeather)for(unsigned i=0;i<localWeather->count;++i) {
         const auto& e=localWeather->nearField[i];
@@ -35,8 +36,15 @@ wind::Field WindAt(const float* at,const void* rider,const void* vehicle) noexce
             if(!std::isfinite(u[0]+u[1]+u[2]+u[3]))continue;
             best=d;
             const float w=1.f-Smoothstep(.11f,.28f,now-read.when);
-            field.air=wind::Vector(pool->Wind())+wind::Vector(u)*w;
-            field.excess=u[3]*w;field.sampled=true;
+            // The GPU residual includes each jet and thermal perturbation.
+            // Cross-fade between the two estimates, never add a window twice.
+            const wind::Vec base{background.flow.x,background.flow.y,background.flow.z};
+            const wind::Vec fallback{resolved.flow.x,resolved.flow.y,resolved.flow.z};
+            const float spatial=1.f-Smoothstep(1.5f,9.f,d);
+            const float mix=w*spatial;
+            field.air=fallback*(1.f-mix)+(base+wind::Vector(u))*mix;
+            field.excess=resolved.flow.heat*(1.f-mix)+(background.flow.heat+u[3])*mix;
+            field.sampled=mix>0;
         }
     }
     if(optAir.load(std::memory_order_relaxed)) {

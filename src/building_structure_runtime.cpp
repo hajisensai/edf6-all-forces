@@ -9,7 +9,15 @@
 //    collapse queue: crack (a short wait), then the group comes loose (DetachBuildingGroup: it sags / tips and falls) and,
 //    in ini BuildingCollapseMode=shatter, breaks into the native pre-broken pieces where it is then (docs/re/building-collapse-re.md);
 //  - a group that cannot move (no movable collision binding) breaks in place instead.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include "building_structure_runtime.h"
+#include "building_airflow_compile.h"
+#include "edf41classes.h"
+#include "heli.h"
+#include "origin_shift.h"
+#include "worker_end.h"
 #include "blast_effects.h"
 #include "building_blast_push.h"
 #include "building_index.h"
@@ -36,6 +44,7 @@
 #include "gpufx/gpufx_world_mesh.h"
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -71,6 +80,8 @@ using Release=void(__fastcall*)(Byte*,Hit*,Byte*,bool,bool);
 using FindHit=void(__fastcall*)(Hit*,Byte*,Byte*);
 using CrashRequestFn=void(__fastcall*)(Byte*,std::uint32_t,void*,const float*,void*,unsigned char);
 BuildingMap currentMap=nullptr;
+void AirStreaming(unsigned record) noexcept;
+void AirDirty(unsigned record) noexcept;
 std::atomic<bool> ready{false};
 bool quakeReady=false;
 
@@ -332,6 +343,7 @@ void __fastcall PreloadRegisterGroups(Byte* manager,Byte* group,unsigned char fl
     auto* preload=group-0xC0;
     if(preload==preloadBuild.preload) {
         ApplyPreloadModes(preload,preloadBuild.separate,buildingdata::PreloadPhase::kBuilt);
+        if(Readable(preload,0x40))AirStreaming(At<unsigned>(preload,0x3c));
         preloadBuild={};
     }
     reinterpret_cast<void(__fastcall*)(Byte*,Byte*,unsigned char)>(image+0x10a830)(manager,group,flag);
@@ -455,7 +467,8 @@ struct Event {
     }
     // null when every installed part has exactly one live record of this placement; else what differs. The parts past
     // `built` are not laid out: no record, never present.
-    const char* Match(const buildingdata::Model& candidate,bool forRays=false) {
+    const char* Match(const buildingdata::Model& candidate,bool forRays=false,
+                      std::vector<unsigned char>* air=nullptr) {
         Byte* entry=At<Byte*>(object,0x1b8);
         if(!Readable(entry,0x1c) || At<int>(entry,8)!=static_cast<int>(built))return "descriptor count differs";
         Byte* descriptors=entry+At<int>(entry,4);
@@ -466,6 +479,7 @@ struct Event {
         records=table;partOf.assign(count,kNoPart);
         native.assign(candidate.parts.size(),nullptr);
         present.assign(native.size(),0);
+        if(air)air->assign(native.size(),0);
         const auto ordinals=DescriptorIndex(descriptors,built);
         for(std::size_t i=0;i<count;++i) {
             Byte* rec=table+i*kRecord;
@@ -485,9 +499,10 @@ struct Event {
             const bool body=reinterpret_cast<bool(__fastcall*)(Byte*)>(image+0x17e7a0)(rec);
             if(candidate.VisualOnly(k) && body)return "a visual part has a body (other physics installed)";
             const bool drawn=(At<unsigned short>(draw,0x24)&1u)!=0;
+            if(air)(*air)[k]=static_cast<unsigned char>((drawn ? 1 : 0)|(body ? 2 : 0));
             present[k]=forRays ? gpufx::worldgeo::LivePart(candidate.VisualOnly(k),drawn,body) :
                                  buildingmotion::PartPresent(candidate.VisualOnly(k),drawn,body);
-            if(!forRays && !drawn && body && Cfg().debug) {
+            if(!forRays && !air && !drawn && body && Cfg().debug) {
                 static unsigned reports=0;
                 if(reports++<16)Log("BUILDING live collision with hidden draw record=%u part=%u",Record(),k);
             }
@@ -781,6 +796,7 @@ void RootOnly(Byte* object,Byte* gdi) {
     reinterpret_cast<Release>(image+kRelease)(object,&hit,root,true,true);
 }
 void FinishEvent(Event& e) {
+    if(e.changed && e.model)AirDirty(e.Record());
     if(!e.changed || !e.model || At<Byte>(e.object,0x188))return;
     e.Settle();
     UpdateBuildingVisualParts(e.object,*e.model,e.native,e.present);
@@ -969,10 +985,10 @@ bool Record(Byte* object,unsigned& value) {
 struct RayIndex {
     const Byte* table=nullptr;
     std::size_t count=0,cursor=0;
-    ULONGLONG scanned=0;
+    ULONGLONG scanned=0,lastStep=~ULONGLONG{0};
     bool reported=false;
     std::unordered_map<unsigned,std::size_t> slots;
-    void Clear() noexcept {table=nullptr;count=cursor=0;scanned=0;reported=false;slots.clear();}
+    void Clear() noexcept {table=nullptr;count=cursor=0;scanned=0;lastStep=~ULONGLONG{0};reported=false;slots.clear();}
     bool Current() {
         const auto* manager=At<const Byte*>(image,0x20b2990);
         if(!Readable(manager,0x158)){Clear();return false;}
@@ -984,9 +1000,10 @@ struct RayIndex {
         return true;
     }
     void Tick() {
-        if(!ready.load() || !currentMap || !Cfg().gpuFxRayTracing || !Cfg().gpuFx || !Cfg().enabled)return;
+        if(!ready.load() || !currentMap || !Cfg().enabled || lastStep==GameMs())return;
         const auto map=currentMap();
         if(!map || map->buildings.placements.empty() || !Current())return;
+        lastStep=GameMs();
         if(cursor==count) {
             if(GetTickCount64()-scanned<1000)return;
             cursor=0;
@@ -997,8 +1014,12 @@ struct RayIndex {
             Strong held;
             reinterpret_cast<Strong*(__fastcall*)(Strong*,const Byte*)>(image+0x113a70)(&held,table+cursor*16);
             unsigned id=0;
-            if(Record(held.object,id) && map->buildings.Find(id))
-                gpufx::worldgeo::ObserveSlot(slots,id,cursor,!At<Byte>(held.object,0x188));
+            if(Record(held.object,id) && map->buildings.Find(id)) {
+                const bool live=!At<Byte>(held.object,0x188);
+                const auto before=slots.size();
+                gpufx::worldgeo::ObserveSlot(slots,id,cursor,live);
+                if(!live && slots.size()<before)AirDirty(id);
+            }
         }
         if(cursor==count)scanned=GetTickCount64();
     }
@@ -1009,7 +1030,7 @@ struct RayIndex {
         reinterpret_cast<Strong*(__fastcall*)(Strong*,const Byte*)>(image+0x113a70)(&out,table+it->second*16);
         unsigned id=0;
         if(Record(out.object,id) && id==record && !At<Byte>(out.object,0x188))return true;
-        slots.erase(it);return false;
+        slots.erase(it);AirDirty(record);return false;
     }
 };
 RayIndex rayIndex;
@@ -1191,6 +1212,8 @@ void gpufx::worldgeo::Append(const float* eye,Mesh& out) noexcept {
     }
 }
 
+#include "building_airflow_runtime.inc"
+
 bool BuildingModeInEffect() noexcept {
     return !InSession() || OnlineHostOnly() ? Cfg().terrainDestruction : HostBuildingPhysicsEnabled();
 }
@@ -1219,6 +1242,7 @@ bool BuildingCollapseTraced() noexcept { return traced.load(std::memory_order_re
 std::size_t BuildingCollapseStates() noexcept { return collapses.size(); }
 
 void BuildingRecordGone(std::uint32_t record) noexcept {
+    AirDirty(record);
     collapses.erase(record);
     holds.erase(record);
     BuildingWreckGone(record);
@@ -1436,6 +1460,7 @@ void BuildingCollapseTick() noexcept {
 }
 void ResetBuildingCollapse() noexcept {
     rayIndex.Clear();
+    ClearAirBuildings();
     {
         std::lock_guard<std::mutex> lock(debrisLock);
         debris.Clear();
@@ -1557,6 +1582,7 @@ bool InstallBuildingStructure(BuildingMap map) noexcept {
     quakeReady=Matches(kQuake,quake,sizeof quake);
     if(!quakeReady)Log("BUILDING Quake 0x%zx does not match: collapses do not shake the screen",kQuake);
     currentMap=map;
+    edf41c::AtGameShutdown(&StopAirBuildings);
     ready=PatchVtableSlot(reinterpret_cast<void**>(image+kTable)+16,image+kPartPath,reinterpret_cast<void*>(&PartPathHook)) &&
           PatchVtableSlot(reinterpret_cast<void**>(image+kTable)+13,image+kDamage,reinterpret_cast<void*>(&DamageHook));
     return ready.load();

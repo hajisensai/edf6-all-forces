@@ -669,7 +669,7 @@ void Ground(PJet& j,const unsigned char* v,const Stick& s,float clear,float dt) 
     const float yaw=a/dt;   // the turn about the up (a heading angle a grows about +Y: turned = nose turned by a)
     for(int i=0;i<3;++i){j.vel[i]=along[i]*speed;j.omega[i]=up[i]*yaw;}
     const float eas=(!belly && j.throttle>0.02f) ?
-        fixedwing::CurrentAir().Runway(speed,along,atmo::AtWorld(m[13]).root) : 0.f;
+        fixedwing::CurrentAir(m+12).Runway(speed,along,atmo::AtWorld(m[13]).root) : 0.f;
     if(eas>=k.rotate && j.throttle>0.02f && !belly && (s.pitch>0.2f || (eas>=k.rotate+kAutoRotate && j.throttle>=kAutoThrottle))) {
         j.phase=Phase::air;j.vel[1]=kLiftOffClimb;j.hasAim=false;
         j.liftOffAt=GameMs();j.liftedOff=true;   // its wheels' contact for kLiftOffGraceMs is not a landing (ReconcileGround)
@@ -915,7 +915,7 @@ void Air(PJet& j,unsigned char* v,const Stick& s,const float* pos,float clear,bo
     const Kind& k=*j.kind;
     j.air=atmo::AtWorld(pos[1]);   // the air it flies in (atmosphere.h): its lift, thrust, drag and Vne all take it
     const float* m=reinterpret_cast<const float*>(v+kMatrix);
-    const auto airMotion=fixedwing::CurrentAir();
+    const auto airMotion=fixedwing::CurrentAir(pos);
     float dir[3];airMotion.Relative(j.vel,dir);
     float speed=Len(dir);
     if(!Normalize(dir)){dir[0]=m[8];dir[1]=m[9];dir[2]=m[10];if(!Normalize(dir)){dir[0]=0;dir[1]=0;dir[2]=1;}}

@@ -358,7 +358,7 @@ void AirVoices(unsigned bank,const Sound* s,const engine::Sample* x,const wind::
             const float top=x->in.v[engine::kSpeedShare]>.01f ?
                 (std::max)(50.f,x->in.v[engine::kSpeed]*100.f/x->in.v[engine::kSpeedShare]) : 3.6f*kJetTop;
             const float eas=field ? field->Equivalent() :
-                (wind::Vector(x->vel)-gpufx::FlightWind()).Speed()*atmo::AtWorld(x->pos[1]).root;
+                (wind::Vector(x->vel)-gpufx::FlightWind(x->pos)).Speed()*atmo::AtWorld(x->pos[1]).root;
             const float kmh=3.6f*eas,share=std::clamp(kmh*100.f/top,0.f,100.f);
             const jetair::Wind w=jetair::WindAt(share,kmh);
             if(field && Cfg().gpuFxProbe) {
@@ -475,7 +475,7 @@ void SonicPass(Sound& s,const float* pos,bool wing,float dt,ULONGLONG ms,bool ba
     }
     const float altitude=atmo::Altitude(pos[1]);
     const float sound=atmo::Sound(altitude);
-    const auto travel=wind::Vector(s.vel)-gpufx::FlightWind();
+    const auto travel=wind::Vector(s.vel)-gpufx::FlightWind(pos);
     const float speed=travel.Speed();
     if(!(altitude<atmo::kAirTop && sound>0 && std::isfinite(speed)) || speed<sound-8.0f) {
         s.supersonic=s.insideCone=false;

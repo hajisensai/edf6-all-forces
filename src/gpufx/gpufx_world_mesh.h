@@ -102,9 +102,9 @@ struct PartFrame {
     }
     Vec3 Place(Vec3 v) const noexcept {return buildingmotion::Turn(attitude,v)+local;}
 };
-inline bool Matches(const Surface& model,const PartFrame& part,const buildingdata::Part& expected) noexcept {
-    if(model.invalid || !model.bounds.set || model.faces.empty())return false;
-    const Vec3 lo=model.bounds.low,hi=model.bounds.high;
+inline bool Fits(const Bounds& bounds,const PartFrame& part,const buildingdata::Part& expected) noexcept {
+    if(!bounds.set)return false;
+    const Vec3 lo=bounds.low,hi=bounds.high;
     Bounds placed;
     for(unsigned j=0;j<8;++j) {
         const auto p=part.Place({j&1 ? hi.x : lo.x,j&2 ? hi.y : lo.y,j&4 ? hi.z : lo.z});
@@ -113,6 +113,9 @@ inline bool Matches(const Surface& model,const PartFrame& part,const buildingdat
     }
     const auto close=[](Vec3 d){return std::fabs(d.x)<=kTolerance && std::fabs(d.y)<=kTolerance && std::fabs(d.z)<=kTolerance;};
     return close(placed.low-Point(expected.lo)) && close(placed.high-Point(expected.hi));
+}
+inline bool Matches(const Surface& model,const PartFrame& part,const buildingdata::Part& expected) noexcept {
+    return !model.invalid && !model.faces.empty() && Fits(model.bounds,part,expected);
 }
 
 inline bool ExactPart(const Surface& model,const PartFrame& part,const buildingdata::Part& expected,
@@ -134,8 +137,17 @@ inline bool ExactPart(const Surface& model,const PartFrame& part,const buildingd
     }
     return true;
 }
+// Preserve the original indexed positions for physical wall tests.
+// A missing face in the reduced ray mesh must never become an air inlet.
+struct IndexedPiece {
+    std::vector<Vec3> vertices;
+    std::vector<std::uint16_t> indices;
+    bool strip=false;
+};
+using PhysicalModel=std::vector<IndexedPiece>;
 struct Shapes {
     std::map<std::wstring,Surface,std::less<>> names;
+    std::map<std::wstring,PhysicalModel,std::less<>> physical;
     std::uint64_t stamp=0;
 };
 inline bool NormalizeName(const wchar_t* source,wchar_t (&key)[128]) noexcept {

@@ -9,6 +9,7 @@
 // of spray instead), and from ~900 K a glow of the hot spot and sparks.
 #pragma once
 #include "gpufx_sim.h"
+#include "gpufx_decoration.h"
 #include "gpufx_water.h"
 #include <algorithm>
 #include <cmath>
@@ -130,9 +131,13 @@ JetWashDescs RegisterJetWash(P& pool) noexcept {
 
 // One impact's emission over dt (the debts carry the fractions between frames): returns the particles made. `lod`
 // thins it (the distance, the pool's fill).
-struct JetWashDebt { float dust=0.0f,steam=0.0f,spray=0.0f,glow=0.0f,sparks=0.0f; };
+struct JetWashDebt {
+    float dust=0.0f,steam=0.0f,spray=0.0f,glow=0.0f,sparks=0.0f;
+    unsigned sprayOrdinal=0;
+};
 template<class P>
-int SpawnJetWash(P& pool,const JetWashDescs& l,Rng& rng,const JetWashEvent& e,float dt,float lod,JetWashDebt& debt,float wetness=0.f) noexcept {
+int SpawnJetWash(P& pool,const JetWashDescs& l,Rng& rng,const JetWashEvent& e,float dt,float lod,JetWashDebt& debt,
+                 float wetness=0.f,const decor::Views* views=nullptr) noexcept {
     if(!l.Ready() || !(dt>0.0f))return 0;
     const jetwash::Rates r=jetwash::RatesOf(e,wetness);
     float n[3]{e.normal[0],e.normal[1],e.normal[2]};
@@ -159,7 +164,17 @@ int SpawnJetWash(P& pool,const JetWashDescs& l,Rng& rng,const JetWashEvent& e,fl
         int k=static_cast<int>(d);
         d-=static_cast<float>(k);
         k=(std::min)(k,64);
+        if(k<=0)return;
+        const bool liquid=desc==l.spray;
+        const auto drops=liquid && views ? views->At(e.at,1.1f*R,&decor::Stats::spray) : decor::Filter{};
         for(int i=0;i<k;++i) {
+            // Sacrifice only fine droplets. The steam, soil, sparks, hot
+            // spot, ripples and all fractional emission debts remain intact.
+            if(liquid && drops.Omit(debt.sprayOrdinal++ >> 1)) {
+                for(int j=0;j<6;++j)rng.Next(); // angle, radius, speed, 3 velocity draws
+                decor::Skip(pool,rng);
+                continue;
+            }
             const float a=rng.Range(0.0f,6.2831853f);
             const float c=std::cos(a),sn=std::sin(a);
             const float rr=R*rng.Range(rMin,rMax);

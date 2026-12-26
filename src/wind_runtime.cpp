@@ -150,9 +150,9 @@ bool HearOne(unsigned char* human,const float* cam,unsigned i,wind::Cue& out,boo
         if(!Cfg().jetSoundWind)out.gust=out.edge=out.wake=0.f;
     }
     if(report)Log("WIND listener=%u air=%.2f,%.2f,%.2f gpu=%d excess=%.1f velocity=%.1f rel=%.2f rho=%.3f q=%.1f "
-        "side=%.2f front=%.2f open=%.2f aircraft=%d blast=%.2f wake=%.2f fire=%.2f roof=%.2f rain=%.2f",
+        "side=%.2f front=%.2f open=%.2f aircraft=%d blast=%.2f wake=%.2f fire=%.2f roof=%.2f rain=%.2f window=%.3f",
         i,field.air.x,field.air.y,field.air.z,int(field.sampled),field.excess,listener.velocity.Speed(),out.speed,
-        out.rho,out.q,out.side,out.front,listener.openness,int(aircraft),out.pressure,out.wake,out.heat,field.roof,out.rain);
+        out.rho,out.q,out.side,out.front,listener.openness,int(aircraft),out.pressure,out.wake,out.heat,field.roof,out.rain,field.opening);
     return true;
 }
 void Collect(wind::Frame& f) noexcept {

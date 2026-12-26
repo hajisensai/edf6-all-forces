@@ -13,6 +13,9 @@ constexpr double tickMs=1000./hz;
 bool Near(double a,double b) {return std::fabs(a-b)<1e-8;}
 
 void Boundaries() {
+    static_assert(!Over160(62500,10000000) && Over160(62501,10000000));
+    static_assert(!Over160(62500,10000001) && Over160(62501,10000001));
+    static_assert(!Over160(62499,9999999) && Over160(62500,9999999));
     Inbox q;
     Window w;
     Histograms h;
@@ -23,7 +26,7 @@ void Boundaries() {
     q.Push(14000,15000,13000,0);
     q.Push(19000,20000,18000,8000);
     q.Drain(w,&h,hz);
-    CHECK(w.presents==3 && w.gapCount==2 && w.paired==1 && !w.unpaired);
+    CHECK(w.presents==3 && w.gapCount==2 && w.paired==1 && !w.unpaired && w.late160==0);
     CHECK(Near(w.GapMs(tickMs),5) && w.callTicks==3000 && w.callWorst==1000);
     CHECK(w.ownTicks==2000 && w.prev2Ticks==12000 && w.prev2Worst==12000);
     CHECK(Near(h.own.Percentile(w.paired,95),2) && Near(h.prev2.Percentile(w.paired,99),12));
@@ -36,7 +39,7 @@ void Boundaries() {
     CHECK(Near(h.gap.Percentile(w.gapCount,99),8));
     q.Push(34000,35000,0,0); // unpaired: count only call and gap
     q.Drain(w,&h,hz);
-    CHECK(w.presents==2 && w.paired==1 && w.unpaired==1 && w.gapCount==2);
+    CHECK(w.presents==2 && w.paired==1 && w.unpaired==1 && w.gapCount==2 && w.late160==2);
     CHECK(Near(w.GapMs(tickMs),7.5) && w.gapWorst==8000);
     CHECK(Near(h.prev2.Percentile(w.paired,95),15) && !q.TakeDropped());
 }

@@ -7,6 +7,7 @@
 // Pure local visuals: nothing goes over the network (each machine gathers what it sees).
 #pragma once
 #include "gpufx_gpusim.h"
+#include "gpufx_decoration.h"
 #include <algorithm>
 #include <cmath>
 
@@ -98,7 +99,8 @@ constexpr float kReach=1500.0f;
 int Gather(const float eye[3],float now,Disturber* out,int most,const float* other=nullptr,const void** owners=nullptr) noexcept;
 // Game thread, before the next Gather. Use the same GPU descriptors as the engine wash,
 // but never occupy or overwrite a hot contact in the engine's merge table.
-int SpawnContacts(SlotPool<kGpuParticles>& pool,const JetWashDescs& desc,Rng& rng,float dt,float lod) noexcept;
+int SpawnContacts(SlotPool<kGpuParticles>& pool,const JetWashDescs& desc,Rng& rng,float dt,float lod,
+                  const decor::Views& views={}) noexcept;
 void Reset() noexcept;   // a new mission: no velocity carried over
 
 }  // namespace crew::gpufx::air

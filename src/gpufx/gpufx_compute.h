@@ -12,6 +12,7 @@
 #include "gpufx_disturb.h"
 #include "../wind_runtime.h"
 #include "gpufx_gpusim.h"
+#include "gpufx_wind_texture.h"
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <wrl/client.h>
@@ -37,6 +38,7 @@ public:
     ID3D11ShaderResourceView* Instances() const noexcept { return outSrv_.Get(); }
     ID3D11Buffer* Args() const noexcept { return args_.Get(); }
     const AirReading& Reading() const noexcept {return lastAir_;}
+    std::uint64_t GridUploads() const noexcept {return gridUploads_;}
     int HighWater() const noexcept { return highWater_; }
     float Clock() const noexcept { return now_; }
     // Tests and probes: the slots and the last Prepare's drawn instances read back (a stall: never in the frame).
@@ -55,6 +57,19 @@ private:
     ComPtr<ID3D11UnorderedAccessView> particlesUav_,instUav_,coverUav_,keysUav_,outUav_,histUav_,miscUav_,argsUav_;
     ComPtr<ID3D11ShaderResourceView> outSrv_,recordsSrv_,descsSrv_,disturbersSrv_;
     ComPtr<ID3D11ComputeShader> advect_,diverge_,jacobi_,project_;
+    // One trilinear sample for the ground and one for the velocity/heat.
+    // Alternate textures on publication, never overwrite the last frame's.
+    struct Volume {
+        ComPtr<ID3D11Texture3D> texture;
+        ComPtr<ID3D11ShaderResourceView> view;
+        unsigned nx=0,nz=0;
+    };
+    Volume volumes_[2];
+    std::shared_ptr<windtexture::Binding> publishedGrid_;
+    ComPtr<ID3D11SamplerState> gridSampler_;
+    std::uint64_t gridSerial_=0,gridUploads_=0;
+    unsigned gridSlot_=0;
+    bool BindGrid(ID3D11DeviceContext* context,const windflow::Grid& grid) noexcept;
     ComPtr<ID3D11Buffer> flowBuffers_[4];
     ComPtr<ID3D11UnorderedAccessView> flow_[4];
     float flowOrigin_[2][3]{},flowAt_=0,flowUntil_=0;

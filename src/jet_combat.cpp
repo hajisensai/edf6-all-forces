@@ -90,28 +90,72 @@ constexpr float kDogfightKeep=1.5f;
 // The target: as the role prefers (Kind::prefer), nearest to the jet among those within `range` of
 // `anchor`, the current one counting nearer (kKeepScale, kKeepTarget).
 constexpr float kSweepLocked=1e6f;   // m: an air sweep's locked enemy before the rest (VisitTarget)
+constexpr float kOtherRoleCost=2000.f;
+template<unsigned Bits>
+inline unsigned PilotBucket(const void* ptr) noexcept {
+    return static_cast<unsigned>((reinterpret_cast<std::uintptr_t>(ptr)*0x9E3779B97F4A7C15ull)>>(64-Bits));
+}
+
+// Index only this pass's flight claims. A hash collision costs another
+// exact comparison. Links use one-based indices so only heads need clearing.
+class ClaimList {
+    static_assert(kMaxJets<=255);
+    const void* item[kMaxJets];
+    unsigned char link[kMaxJets];
+    static constexpr unsigned kBits=6;
+    unsigned char heads[1u<<kBits];
+    int count;
+public:
+    ClaimList() noexcept:heads{},count(0){}
+    void Add(const void* object) noexcept {
+        auto& head=heads[PilotBucket<kBits>(object)];
+        item[count]=object;link[count]=head;
+        head=static_cast<unsigned char>(++count);
+    }
+    int Count(const void* object) const noexcept {
+        int mates=0;
+        for(int i=heads[PilotBucket<kBits>(object)];i;i=link[i-1])mates+=item[i-1]==object;
+        return mates;
+    }
+};
 struct Pick { Jet* j; const float* pos; const float* anchor; float range; ULONGLONG ms; bool charges;
              const void* best; float score,aim[3]; bool flyer,focus,focusSeen;
-             const void* claimed[kMaxJets]={}; int claims=0; airbound::Box box{},held{};   // its flight-mates' targets (flight_spread.h Claims)
-             const Arms* sweepArms=nullptr; };   // an air sweep's stores (Arms::sweepLock), else null
+             ClaimList claims; airbound::Box box{},held{};   // its flight-mates' targets (flight_spread.h Claims)
+             const Arms* sweepArms=nullptr;   // an air sweep's stores (Arms::sweepLock), else null
+             bool sweep=false; Prefer prefer=Prefer::any; };
 // Whether `object` (lock point `p`) flies: its root more than kFlyerClear over the ground, or no ground
 // under it (see kFlyerProbe); one ray per object per kFlyerMemoMs, shared by every jet.
 // A set of four slots thrashed on repeated sweeps of the same formation.
 // Keep every observed identity through the entire sampling interval. No
-// retained pointer is dereferenced: only the current lock-list entry is read.
+// retained game pointer is dereferenced: the lock list gives the live entry.
 struct FlyerMemo { const void* control; ULONGLONG at; bool flyer; };
 std::unordered_map<const void*,FlyerMemo> flyerMemo;
+// Every pilot considers much the same roster. Keep one direct index
+// into the existing 500 ms memo. Pruning, replacement and world resets
+// still use that memo; a collision only costs the original lookup.
+// Unordered map nodes stay put when buckets grow. Clear every slot
+// before either erasure site so no entry can outlive its backing node.
+struct FlyerSlot { const void* object; const FlyerMemo* entry; };
+constexpr unsigned kFlyerBits=10;
+FlyerSlot recentFlyers[1u<<kFlyerBits]{};
 ULONGLONG nextPrune=0;
 const FlyerMemo& Probe(const void* object,const float* p,ULONGLONG ms) noexcept {
     if(ms>=nextPrune) {
+        std::memset(recentFlyers,0,sizeof recentFlyers);
         for(auto it=flyerMemo.begin();it!=flyerMemo.end();)
             if(ms-it->second.at>4*kFlyerMemoMs)it=flyerMemo.erase(it);
             else ++it;
         nextPrune=ms+2*kFlyerMemoMs;
     }
     const auto control=At<const void*>(object,kSelfCtrl);
+    auto& slot=recentFlyers[PilotBucket<kFlyerBits>(object)];
+    if(slot.object==object) {
+        const auto& recent=*slot.entry;
+        if(recent.control==control && ms-recent.at<kFlyerMemoMs)return recent;
+    }
     auto [it,inserted]=flyerMemo.try_emplace(object);
     auto& m=it->second;
+    slot={object,&m};
     const bool first=inserted || m.control!=control;
     if(!first && ms-m.at<kFlyerMemoMs)return m;
     const auto o=static_cast<const unsigned char*>(object);
@@ -153,7 +197,7 @@ void VisitTarget(void* ctx,const void* object,const float* p) noexcept {
     // An air sweep (jet_sortie.cpp airSweep) takes the flyers about its mark alone (sortie_plan.h SweepTakes), the one it
     // fights as well: it never chases one out of there, never goes for the ground.
     const Sortie& run=k.j->sortie;
-    const bool sweep=run.pass==SortiePass::airSweep && !run.done;
+    const bool sweep=k.sweep;
     if(sweep && !sortie::SweepWithin(run.mark,p))return;
     // A map order bounds the current target too; an uncommanded jet keeps its ordinary pursuit, but a charge drone (or its
     // carrier) is bound by its range always: it does not chase one it cannot catch out of it.
@@ -167,9 +211,7 @@ void VisitTarget(void* ctx,const void* object,const float* p) noexcept {
     // new one every few seconds, never a dive (the game log read 2026-11-30).
     if(object==k.j->t.target && !k.j->t.flyer && (k.j->mode==Mode::dive || k.j->mode==Mode::pull || k.j->mode==Mode::extend))
         score=-1e29f;
-    // A sortie strikes the ground (jet_sortie.cpp), each missile at another target (SortieStruck); an air sweep its flyers.
-    const Prefer prefer=sweep ? Prefer::air : k.j->sortie.pass!=SortiePass::none ? Prefer::ground :
-                        k.j->loadSet ? k.j->loadPrefer : KindOf(*k.j).prefer;
+    const Prefer prefer=k.prefer;
     // On an air sweep an enemy one of the stores already holds a lock on goes before every other (feedback #132), whatever
     // the distances: the bonus outweighs any cost below, so the pruning by score still holds.
     if(k.sweepArms)
@@ -180,17 +222,16 @@ void VisitTarget(void* ctx,const void* object,const float* p) noexcept {
     if(k.best && score>=k.score)return;
     const bool flyer=Flies(object,p,k.ms);
     if(sweep && !sortie::SweepTakes(run.mark,p,flyer))return;
-    if(SortieStruck(*k.j,object))score+=4000.0f;
+    const bool mismatch=prefer!=Prefer::any && flyer!=(prefer==Prefer::air);
+    // A gunless jet cannot hit the other class. For the rest its penalty
+    // alone can rule out a point. Winners still add all terms in the original
+    // floating-point order (previous strike, claims, mismatch).
+    if(mismatch && ((k.j->gunless && run.pass==SortiePass::none) || (k.best && score+kOtherRoleCost>=k.score)))return;
+    if(run.struckCount && SortieStruck(*k.j,object))score+=4000.0f;
     // One a flight-mate is on counts farther (flight_spread.h): each its own while there are others to go round.
-    int mates=0;
-    for(int i=0;i<k.claims;++i)if(k.claimed[i]==object)++mates;
+    const int mates=k.claims.Count(object);
     score+=spread::ClaimScore(mates);
-    if(prefer!=Prefer::any && flyer!=(prefer==Prefer::air)) {
-        // A gunless jet (the X-Morph fighter, its air-to-air missiles alone; the gunship, its rockets) cannot hit the other
-        // kind at all: it leaves those to others rather than fly at them with nothing to fire.
-        if(k.j->gunless && k.j->sortie.pass==SortiePass::none)return;
-        score+=2000.0f;   // the other kind: only with none of its own
-    }
+    if(mismatch)score+=kOtherRoleCost;
     // Only a candidate which can win needs a native damage-window
     // query. A fortress can contribute hundreds of lock points.
     if(k.best && score>=k.score)return;
@@ -570,8 +611,12 @@ void PickTarget(Jet& j,unsigned char* v,const float* pos,const float* anchor,flo
     const bool hostile=j.hostileBody;   // a mission's placed flight holds both sides: only its own side's claims
     for(const Jet& o:jets)
         if(&o!=&j && o.flight==j.flight && o.t.target && Flown(o,ms) && !jetphase::Leaving(o.phase) && o.hostileBody==hostile)
-            pick.claimed[pick.claims++]=o.t.target;
+            pick.claims.Add(o.t.target);
     const bool sweep=j.sortie.pass==SortiePass::airSweep && !j.sortie.done;
+    // Every point visited here sees the same order and loadout.
+    pick.sweep=sweep;
+    pick.prefer=sweep ? Prefer::air : j.sortie.pass!=SortiePass::none ? Prefer::ground :
+                  j.loadSet ? j.loadPrefer : KindOf(j).prefer;
     // The filter prunes by distance against the best score: not for a sweep with locks, where a farther locked one wins.
     static const void* const unranked=nullptr;
     VisitFlightEnemies(v,&VisitTarget,&pick,{pos,sweep ? nullptr : anchor,range*range,j.t.target,j.focus.obj,
@@ -821,6 +866,7 @@ bool JetBarrelLog(const unsigned char* v,const float* pos) noexcept {
 
 // A new mission: the flyer memo's objects were the last mission's.
 void ResetTargets() noexcept {
+    std::memset(recentFlyers,0,sizeof recentFlyers);
     flyerMemo.clear();nextPrune=0;
 }
 }  // namespace jet

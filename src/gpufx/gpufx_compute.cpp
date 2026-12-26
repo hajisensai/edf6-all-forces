@@ -43,11 +43,17 @@ cbuffer SimCb : register(b0) {
     float3 SecondOrigin;uint Domains;
     float3 SecondOffset;float SimPad;
     float2 SkyTravel;float2 SkyPad;
+    float4 MapCorner; // xyz: lower horizontal corner and vertical reference in local space
+    float4 MapScale;  // reciprocal width, length, layer count and last air layer index
 };
 struct BarrierGrid {float3 base;uint count;uint4 bits[128];};
 cbuffer Boundaries : register(b3) {
     BarrierGrid Grids[2];
     float4 AirLayers[32]; // temperature K, rho kg/m3, gravity, g/rho
+    // Each 8 x 4 x 4 thread group visits just the openings that intersect
+    // its cells. The two halves of a uint4 each describe one group.
+    uint4 WindowBits[128];
+    float4 Windows[240]; // 2 domains x 40 jets x 3 vectors
 };
 cbuffer ViewCb : register(b1) {
     row_major float4x4 View;
@@ -60,6 +66,8 @@ cbuffer SortCb : register(b2) { uint SortK; uint SortJ; uint SortPad0; uint Sort
 StructuredBuffer<SpawnRecord> Records : register(t0);
 StructuredBuffer<GpuDesc> Descs : register(t1);
 StructuredBuffer<Disturber> Disturbers : register(t2);
+Texture3D<float4> MapWind : register(t3);
+SamplerState WindSampler : register(s0);
 RWStructuredBuffer<GpuParticle> P : register(u0);
 RWStructuredBuffer<Instance> Inst : register(u1);
 RWStructuredBuffer<float> Cover : register(u2);
@@ -74,6 +82,22 @@ static const float NEVER = 3.0e38;
 // Finite by the bits (an exponent not all ones): no compare the compiler may fold under its no-NaN assumptions.
 bool Finite(float x) { return (asuint(x) & 0x7F800000u) != 0x7F800000u; }
 bool Finite3(float3 v) { return Finite(v.x) && Finite(v.y) && Finite(v.z); }
+
+// X/Z are the horizontal texture axes. Plane 0 contains terrain elevations.
+// Every air plane i+1 lies 6*2^i-4 metres above that same terrain. Coordinate
+// clamping at the texture edges matches the CPU's outermost cell rule.
+float4 Background(float3 p) {
+    float4 result=float4(Wind,0.0);
+    [branch] if(MapScale.x>0.0) {
+        float2 uv=saturate((p.xz-MapCorner.xz)*MapScale.xy);
+        float ground=MapWind.SampleLevel(WindSampler,float3(uv,.5*MapScale.z),0).x;
+        float h=p.y-MapCorner.y-ground;
+        float layer=min(MapScale.w,log2(max(1.0,(h+4.0)/6.0)));
+        float4 field=MapWind.SampleLevel(WindSampler,float3(uv,(layer+1.5)*MapScale.z),0);
+        if (Finite3(field.xyz) && Finite(field.w))result=field;
+    }
+    return result;
+}
 
 // ---- gpufx_gpusim.h ----
 float CurveAt(float kt[6], float kv[6], int n, float x) {
@@ -260,12 +284,53 @@ float4 SampleAir(float3 p) {
     return lerp(lerp(lerp(FetchAir(q),FetchAir(q+X),f.x),lerp(FetchAir(q+Y),FetchAir(q+Y+X),f.x),f.y),
                 lerp(lerp(FetchAir(q+Z),FetchAir(q+Z+X),f.x),lerp(FetchAir(q+Z+Y),FetchAir(q+X+Y+Z),f.x),f.y),f.z);
 }
+// Fraction of a one-metre cell that intersects a finite aperture.
+float Aperture(float coord,float halfSpan) {
+    return saturate(min(2.0*halfSpan,halfSpan+.5-abs(coord)));
+}
+// Inject signed normal flux only at the opening. Subsequent cells obtain
+// their motion through the masked pressure solve and advection, so a long
+// throw cannot jump a second wall. Overlapping half-openings share a cell.
+void Ventilate(uint3 id,float3 pos,float4 ambient,inout float4 local) {
+    uint tile=(id.x>>3u)+4u*((id.y>>2u)+4u*(id.z>>2u));
+    uint4 pair=WindowBits[tile>>1u];
+    uint2 mask=(tile&1u)!=0u ? pair.zw : pair.xy;
+    float4 change=0;
+    float weight=0;
+    [loop] while((mask.x|mask.y)!=0u) {
+        uint bit;
+        if(mask.x!=0u) {bit=firstbitlow(mask.x);mask.x&=mask.x-1u;}
+        else {bit=32u+firstbitlow(mask.y);mask.y&=mask.y-1u;}
+        uint base=3u*(40u*Domain+bit);
+        float4 opening=Windows[base],axis=Windows[base+1],flow=Windows[base+2];
+        float3 d=pos-opening.xyz;
+        float along=dot(d,axis.xyz);
+        float across=d.x*axis.z-d.z*axis.x;
+        float area=Aperture(across,opening.w)*Aperture(d.y,axis.w);
+        float w=area*saturate(1.0-abs(along)/clamp(flow.z,.5,1.0));
+        if(w<=0)continue;
+        // A window inside another wall (or newly closed by destruction)
+        // cannot force the cells on either side of the still-solid panel.
+        if(Solid(int3(floor(pos-along*axis.xyz-BaseOfFlow()+.5))))continue;
+        float exchange=w*saturate(abs(flow.x)*FlowDt);
+        float delta=flow.x-dot(ambient.xyz+local.xyz,axis.xyz);
+        change.xyz+=axis.xyz*delta*w;
+        // The room solver supplies outdoor temperature on inflow and room
+        // temperature on outflow. Subtract this cell's ambient just once.
+        float entering=flow.y-ambient.w;
+        change.w+=(entering-local.w)*exchange;
+        weight+=w;
+    }
+    local+=change/max(1.0,weight);
+}
 [numthreads(8,4,4)]
 void CsAdvect(uint3 id:SV_DispatchThreadID) {
     int3 q=LocalCell(id);
     if(Solid(q)){Transport[Cell(q)]=0;return;}
     float3 old=float3(q)+(Domain==0 ? Offset : SecondOffset);
-    float3 v=SampleAir(old).xyz+Wind;
+    float3 pos=float3(q)+BaseOfFlow();
+    float4 ambient=Background(pos);
+    float3 v=SampleAir(old).xyz+ambient.xyz;
     float3 back=v*FlowDt;
     // Never backtrace a hot plume through a thin boundary. Clamp each
     // axis to the last open face before interpolation.
@@ -279,24 +344,34 @@ void CsAdvect(uint3 id:SV_DispatchThreadID) {
     float4 a=SampleAir(old-back)*exp(-FlowDt*float4(.6,.6,.6,1.1));
     [loop] for(uint i=0;i<SourceCount;i++) {
         float4 s=HeatSpots[3*i];
-        float3 d=(float3(q)+BaseOfFlow()-s.xyz)/max(1.5,s.w);
+        float3 d=(pos-s.xyz)/max(1.5,s.w);
         float gain=saturate(1-dot(d,d))*HeatSpots[3*i+1].x*FlowDt;
         a.w+=gain*100;
         a.xyz+=gain*HeatSpots[3*i+2].xyz;
     }
-    a.w=clamp(a.w,-30.0,60.0);
+    Ventilate(id,pos,ambient,a);
+    float backgroundHeat=clamp(ambient.w,-30.0,120.0);
+    a.w=clamp(a.w,-30.0-backgroundHeat,min(60.0,120.0-backgroundHeat));
     a.xyz=clamp(a.xyz,-12.0,12.0);
     // Same isobaric density as atmo::AirLayer and the wind mixer. Avoid
     // cancellation for small temperature differences by forming the
     // density deficit directly. No ambient air means no convection.
     float4 layer=AirLayers[Domain*16u+uint(q.y)];
-    float deficit=layer.y*(a.w/(layer.x+a.w));
+    // The coarse solution already integrated ambient buoyancy. Difference
+    // the two isobaric densities to accelerate only the local anomaly.
+    float airK=layer.x+backgroundHeat;
+    float deficit=layer.y*(layer.x/airK)*(a.w/(airK+a.w));
     a.y+=FlowDt*layer.w*deficit;
-    a.xyz+=Wind;
+    a.xyz+=ambient.xyz;
     if(Grids[Domain].count!=0u)a.xyz*=OpenFaces(q);
     Transport[Cell(q)]=a;
 }
-float3 Velocity(int3 q){if(!Inside(q))return Wind;return Transport[Cell(q)].xyz;}
+float3 Velocity(int3 q){
+    float3 v=Wind;
+    [branch] if(Inside(q))v=Transport[Cell(q)].xyz;
+    else v=Background(float3(q)+BaseOfFlow()).xyz;
+    return v;
+}
 float Pressure(int3 q){if(!Inside(q))return 0;return PressureIn[Cell(q)].x;}
 [numthreads(8,4,4)]
 void CsDiverge(uint3 id:SV_DispatchThreadID) {
@@ -324,7 +399,7 @@ void CsProject(uint3 id:SV_DispatchThreadID) {
     float4 a=Transport[Cell(q)];
     a.xyz-=float3(Pressure(q+X),Pressure(q+Y),Pressure(q+Z))-Pressure(q);
     if(Grids[Domain].count!=0u)a.xyz*=OpenFaces(q);
-    a.xyz-=Wind; // store the residual only, as for open air
+    a.xyz-=Background(float3(q)+BaseOfFlow()).xyz; // store the residual only
     Air[Cell(q)]=a;
 }
 [numthreads(SIMGROUP, 1, 1)]
@@ -363,7 +438,14 @@ void CsSimulate(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         ul+=length(shear)*weight*d.windFollow;
     }
     float keep = pow(max(0.0, 1.0 - d.drag), dt) * exp(-COUPLE * saturate(ul * 0.5) * dt);
-    float3 target = Wind * (d.emissive<0 ? 0 : d.windFollow) + u;
+    // Macro cloud motion is already in SkyTravel. Only local differences
+    // can move its constituent particles relative to their cloud bank.
+    float3 airSpeed=0;
+    [branch] if(d.windFollow!=0.0) {
+        airSpeed=Background(worldPos).xyz;
+        if(d.emissive<0)airSpeed-=Wind;
+    }
+    float3 target = airSpeed*d.windFollow+u;
     p.vel = target + (p.vel - target) * keep;
     p.vel.y += d.buoyancy * dt;
     if (d.home > 0.0) p.vel += (p.home - p.pos) * d.home * dt;
@@ -564,6 +646,7 @@ struct SimConstants { float now,prev;std::uint32_t count,records;float wind[3];s
     float second[3];unsigned domains;
     float shift2[3],pad;
     Advection travel;float travelPad[2];
+    float mapCorner[4],mapScale[4];
 };
 struct ViewConstants {
     float view[16];
@@ -575,9 +658,43 @@ struct SortConstants { std::uint32_t k,j,pad[2]; };
 struct BoundaryConstants {
     boundary::Mask grids[boundary::kViews];
     atmo::AirLayer layers[boundary::kViews][boundary::kHeight];
+    std::uint32_t windowBits[2][128][2];
+    windflow::Jet windows[2][windflow::kMaxJets];
 };
-static_assert(sizeof(BoundaryConstants)==2*2064+32*16,"HLSL Boundaries b3 layout");
-static_assert(sizeof(SimConstants)==1264 && sizeof(ViewConstants)==112 && sizeof(SortConstants)==16,"constant buffer sizes");
+static_assert(windflow::kMaxJets==40 && sizeof(BoundaryConstants)==2*2064+32*16+128*16+240*16,"HLSL Boundaries b3 layout");
+static_assert(sizeof(SimConstants)==1296 && sizeof(ViewConstants)==112 && sizeof(SortConstants)==16,"constant buffer sizes");
+
+// Broad phase for the small local grid. One bit per aperture and thread
+// group, updated alongside the existing solid mask on a solver tick only.
+void BinWindows(BoundaryConstants& out,const windflow::Ventilation& vents,
+                unsigned eye,const float* origin) noexcept {
+    for(unsigned i=0;i<(std::min)(vents.count,windflow::kMaxJets);++i) {
+        const auto& jet=vents.jets[i];
+        const float nx=jet.normal[0],nz=jet.normal[2];
+        const float norm=nx*nx+nz*nz;
+        if(!(norm>.99f && norm<1.01f && std::abs(jet.normal[1])<.01f &&
+             jet.halfWidth>0.f && jet.halfHeight>0.f && jet.reach>0.f && std::abs(jet.speed)>.0001f) ||
+           !std::isfinite(jet.center[0]+jet.center[1]+jet.center[2]+jet.halfWidth+jet.halfHeight+jet.speed+jet.heat+jet.reach))continue;
+        // Tangent support = half width + 0.5 m, along-normal support <= 1 m.
+        // Extra half-cell covers roundoff near an oblique cell boundary.
+        const float side=jet.halfWidth+.5f;
+        const float radius[]={side*std::abs(nz)+1.5f,jet.halfHeight+1.f,side*std::abs(nx)+1.5f};
+        constexpr unsigned tile[]={8,4,4},cells[]={32,16,32};
+        unsigned lo[3]{},hi[3]{};
+        bool outside=false;
+        for(unsigned j=0;j<3;++j) {
+            const float c=jet.center[j]-origin[j];
+            const float last=static_cast<float>(cells[j]-1);
+            if(!(c+radius[j]>=0.f && c-radius[j]<=last)){outside=true;break;}
+            lo[j]=static_cast<unsigned>(std::clamp(c-radius[j],0.f,last))/tile[j];
+            hi[j]=static_cast<unsigned>(std::clamp(c+radius[j],0.f,last))/tile[j];
+        }
+        if(outside)continue;
+        out.windows[eye][i]=jet;
+        for(unsigned z=lo[2];z<=hi[2];++z)for(unsigned y=lo[1];y<=hi[1];++y)for(unsigned x=lo[0];x<=hi[0];++x)
+            out.windowBits[eye][x+4*(y+4*z)][i>>5]|=1u<<(i&31);
+    }
+}
 constexpr int kRecordChunk=8192;
 // CsSimulate's group: each thread loads at most one disturber into groupshared Shared[MOSTDISTURBERS] (both handed to
 // the HLSL as macros from here), so every disturber must have its thread, and Shared must fit cs_5_0's 32 KB.
@@ -712,11 +829,44 @@ bool ComputeSim::Make(ID3D11Device* device,CompileFn compile) noexcept {
     } catch(...) { failure_="out of memory";return false; }
 }
 
+bool ComputeSim::BindGrid(ID3D11DeviceContext* c,const windflow::Grid& g) noexcept {
+    if(!gridSampler_) {
+        D3D11_SAMPLER_DESC d{};
+        d.Filter=D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
+        d.AddressU=d.AddressV=d.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
+        d.MaxAnisotropy=1;d.ComparisonFunc=D3D11_COMPARISON_NEVER;
+        if(FAILED(device_->CreateSamplerState(&d,&gridSampler_)))return false;
+    }
+    if(gridSerial_!=g.serial) {
+        const unsigned next=gridSlot_^1u;
+        Volume& volume=volumes_[next];
+        if(volume.nx!=g.nx || volume.nz!=g.nz) {
+            D3D11_TEXTURE3D_DESC desc{};
+            desc.Width=g.nx;desc.Height=g.nz;desc.Depth=windflow::kLevels+1;
+            desc.MipLevels=1;desc.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;
+            desc.Usage=D3D11_USAGE_DEFAULT;desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+            Volume fresh;
+            if(FAILED(device_->CreateTexture3D(&desc,nullptr,&fresh.texture)) ||
+               FAILED(device_->CreateShaderResourceView(fresh.texture.Get(),nullptr,&fresh.view)))return false;
+            fresh.nx=g.nx;fresh.nz=g.nz;
+            volume=std::move(fresh);
+        }
+        const UINT pitch=static_cast<UINT>(sizeof(windflow::Value))*g.nx;
+        c->UpdateSubresource(volume.texture.Get(),0,nullptr,g.values.data(),pitch,pitch*g.nz);
+        gridSlot_=next;gridSerial_=g.serial;++gridUploads_;
+    }
+    c->CSSetShaderResources(3,1,volumes_[gridSlot_].view.GetAddressOf());
+    c->CSSetSamplers(0,1,gridSampler_.GetAddressOf());
+    return true;
+}
+
 void ComputeSim::Unbind(ID3D11DeviceContext* c) noexcept {
     ID3D11UnorderedAccessView* none[8]{};
     c->CSSetUnorderedAccessViews(0,8,none,nullptr);
-    ID3D11ShaderResourceView* noSrv[3]{};
-    c->CSSetShaderResources(0,3,noSrv);
+    ID3D11ShaderResourceView* noSrv[4]{};
+    c->CSSetShaderResources(0,4,noSrv);
+    ID3D11SamplerState* noSampler=nullptr;
+    c->CSSetSamplers(0,1,&noSampler);
     ID3D11Buffer* noCb[4]{};
     c->CSSetConstantBuffers(0,4,noCb);
     c->CSSetShader(nullptr,nullptr,0);
@@ -772,6 +922,8 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
     // slots rewritten when reused).
     bool steppedAir=false;
     const bool clear=f.clear || fresh_;
+    const auto gridEpoch=windtexture::Epoch();
+    if(clear || !f.ambient.grid || !f.ambient.grid->Valid())publishedGrid_.reset();
     SimConstants k{};
     k.travel=f.sky;
     k.now=f.now;k.prev=clear ? 0.0f : now_;k.count=static_cast<std::uint32_t>(kGpuParticles);
@@ -780,7 +932,7 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
     // Any upload refused: false, the clock not advanced and nothing stepped. The caller keeps the frame's records and
     // hands them in again (merged with the next frame's): a write record rewrites its slot's birth state and a kill
     // record its kill, so applying one twice is applying it once, and the next step starts from the old clock.
-    const auto fail=[&]() noexcept { Unbind(c);return false; };
+    const auto fail=[&]() noexcept { publishedGrid_.reset();Unbind(c);return false; };
     ID3D11Buffer* cbs[1]={simCb_.Get()};
     ID3D11UnorderedAccessView* u0=particlesUav_.Get();
     c->CSSetUnorderedAccessViews(0,1,&u0,nullptr);
@@ -823,7 +975,19 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
     }
     highWater_=std::clamp(f.highWater,0,kGpuParticles);
     const unsigned fields=std::clamp(f.fields,1u,2u);
-    if(f.sources.count || (f.fields && (f.walls[0].count || (fields==2 && f.walls[1].count))))
+    if(const auto* grid=f.ambient.grid.get();grid && grid->Valid() && f.now>now_ &&
+       std::isfinite(grid->dx+grid->dz+grid->minX+grid->minZ+f.ambient.moved[0]+f.ambient.moved[1]+f.ambient.moved[2]) &&
+       BindGrid(c,*grid)) {
+        k.mapCorner[0]=grid->minX+f.ambient.moved[0];
+        k.mapCorner[1]=f.ambient.moved[1];
+        k.mapCorner[2]=grid->minZ+f.ambient.moved[2];
+        k.mapScale[0]=1.f/(static_cast<float>(grid->nx)*grid->dx);
+        k.mapScale[1]=1.f/(static_cast<float>(grid->nz)*grid->dz);
+        k.mapScale[2]=1.f/static_cast<float>(windflow::kLevels+1);
+        k.mapScale[3]=static_cast<float>(windflow::kLevels-1);
+    }
+    if(f.sources.count || f.ambient.windows[0].count || (fields==2 && f.ambient.windows[1].count) ||
+       (f.fields && (f.walls[0].count || (fields==2 && f.walls[1].count))))
         flowUntil_=f.now+4.f;
     if(f.now>=flowUntil_)flowLive_=false;
     if(f.now<flowUntil_ && f.now>now_) {
@@ -848,7 +1012,8 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
                 environment.grids[eye]=f.walls[eye];
                 const float bottom=eye ? k.second[1] : k.origin[1];
                 for(unsigned y=0;y<boundary::kHeight;++y)
-                    environment.layers[eye][y]=atmo::LayerAt(atmo::Altitude(bottom+float(y)));
+                    environment.layers[eye][y]=atmo::LayerAt(atmo::Altitude(bottom+float(y)-f.ambient.moved[1]));
+                BinWindows(environment,f.ambient.windows[eye],eye,eye ? k.second : k.origin);
             }
             if(!Upload(c,walls_.Get(),environment))return fail();
             k.domains=fields;
@@ -886,9 +1051,16 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
         c->CSSetShader(simulate_.Get(),nullptr,0);
         c->Dispatch(Groups(highWater_,kSimGroup),1,1);
     }
+    const bool advanced=f.now>now_;
     now_=(std::max)(now_,f.now);
     sky_=f.sky;
     Unbind(c);
+    // Publish only a successful, complete pass. A second view can
+    // reuse it without stepping the volume or uploading a second copy.
+    if(k.mapScale[0]>0.f)
+        windtexture::Publish(publishedGrid_,gridEpoch,c,volumes_[gridSlot_].view.Get(),gridSampler_.Get(),
+                             k.mapCorner,k.mapScale,gridSerial_,now_);
+    else if(advanced)publishedGrid_.reset();
     ReadWind(c,steppedAir);
     return true;
 }

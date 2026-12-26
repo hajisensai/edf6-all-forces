@@ -1,4 +1,8 @@
-"""Background Steel Tide benchmark. Restores the current install after each run."""
+"""Background Steel Tide benchmark. Restores the current install after each run.
+
+The exit status measures capture validity. Read budget160.json for the 160 Hz
+input interval decision, separate Present timings and every five-second row.
+"""
 import argparse
 import hashlib
 import json
@@ -111,7 +115,7 @@ def summarize(out):
     return result
 
 
-def _phase_budgets(windows, scopes):
+def _phase_budgets(windows, scopes, target=170):
     """Group by report end since deployment. The five simulation scopes
     are per fixed step, the two recording scopes per drawn frame. Their
     wall times include waits. Never add concurrent render-thread replay.
@@ -142,8 +146,8 @@ def _phase_budgets(windows, scopes):
             frames=int(drawn), steps=int(steps),
             ms_per_step=dict(zip(('ai', 'pre', 'physics', 'objects', 'camera'),
                                  (round(t/steps, 4) for t in totals[:5]))),
-            step_ms=round(step, 4), recording_ms=round(draw, 4),
-            projected_ms_per_second_at_170=round(59.94*step + 170*draw, 2))
+            step_ms=round(step, 4), recording_ms=round(draw, 4))
+        phase['main_thread'][f'projected_ms_per_second_at_{target}'] = round(59.94*step + target*draw, 2)
     return phases
 
 
@@ -202,9 +206,239 @@ def summarize170(out):
     return result
 
 
+_STAMP = re.compile(r'^\[(\d+):(\d+):([\d.]+)\] (.*)$')
+_FRAME160 = re.compile(r'PERF160 frames=(\d+) late=(\d+) ticks=(\d+) hz=(\d+) stepped=(\d+) '
+                       r'late_stepped=(\d+) stepped_ticks=(\d+) steps=(\d+) catchup=(\d+) max_ticks=(\d+) '
+                       r'crossed=(\d+)/(\d+)/(\d+) period=(\d+)')
+_PRESENT160 = re.compile(r'PERF PRESENT160 period=(\d+) presents=(\d+) gaps=(\d+) late=(\d+) gap_ticks=(\d+) '
+                         r'max_ticks=(\d+) paired=(\d+) own_ticks=(\d+) prev2_ticks=(\d+) dropped=(\d+)')
+_PHASES = re.compile(r'PERFHUD frames=(\d+) steps=(\d+) calls [\d/]+ '
+                     r'ms ([\d.]+)/([\d.]+)/([\d.]+)/([\d.]+)/([\d.]+)/([\d.]+)/([\d.]+)')
+_CPU = re.compile(r'PERF FRAME (\d+) frames split, (\d+) without a step: a frame input ([\d.]+), app ([\d.]+), '
+                  r'draw ([\d.]+) \(umbra resolve [\d.]+\), steps ([\d.]+) \(([\d.]+) a step\), fence wait ([\d.]+)')
+_ACTORS = re.compile(r'PERF OBJECTS enemies (\d+), player team (\d+), friends (\d+)')
+_PARTICLES = re.compile(r'PERF PARTICLE (\d+) frames: (\d+) updates \([^)]*peak (\d+)/step\), (\d+) ran, (\d+) skipped '
+                        r'\([^)]*\), (\d+) emitters capped')
+_SWAP = re.compile(r'PERF RENDER swap chain (\d+)x(\d+) .+ samples (\d+)')
+_MSAA = re.compile(r'PERF MSAA requested=(\d+) original=(\d+) actual=(\d+) quality=(\d+)')
+
+
+def _budget160(match, end_s):
+    """Compare integer ticks with no rounding at the 160 Hz or 1% boundary."""
+    (count, late, ticks, hz, stepped, step_late, step_ticks, steps, catchup,
+     worst, game, fence, tail, seq) = map(int, match.groups())
+    if not (hz > 0 and ticks > 0 and count > 0 and 0 <= step_late <= min(late, stepped)
+            and 0 <= late-step_late <= count-stepped and catchup <= stepped and steps >= stepped+catchup
+            and 0 <= step_ticks <= ticks and 0 < worst <= ticks <= worst*count and game+fence+tail <= late
+            and bool(late) == (worst*160 > hz)):
+        raise ValueError(f'inconsistent PERF160 counters in period {seq}')
+    return dict(period=seq, end_s=round(end_s, 3), frames=count, late=late, ticks=ticks, hz=hz,
+                ms=ticks*1000/hz, fps=round(count*hz/ticks, 3), stepped=stepped, late_stepped=step_late,
+                stepped_ticks=step_ticks, stepped_ms=step_ticks*1000/hz, steps=steps, catchup=catchup,
+                worst_ticks=worst, worst=worst*1000/hz, crossed=dict(game=game, fence=fence, tail=tail,
+                unknown=late-game-fence-tail), passed=count*hz >= 160*ticks and late*100 <= count)
+
+
+def _evidence(row, body):
+    if m := _PRESENT160.fullmatch(body):
+        seq, count, gaps, late, ticks, worst, paired, own, prev2, dropped = map(int, m.groups())
+        if not (seq == row['period'] and late <= gaps <= count and paired <= count and worst <= ticks <= worst*gaps
+                and 'present' not in row and bool(late) == (worst*160 > row['hz'])):
+            raise ValueError(f'inconsistent PERF PRESENT160 counters in period {seq}')
+        row['present'] = dict(presents=count, gaps=gaps, late=late, ticks=ticks, worst_ticks=worst, paired=paired,
+                              own_ticks=own, prev2_ticks=prev2, dropped=dropped,
+                              fps=round(gaps*row['hz']/ticks, 3) if ticks else None,
+                              passed=bool(ticks and gaps and not dropped and gaps*row['hz'] >= 160*ticks and late*100 <= gaps))
+    elif m := _CPU.match(body):
+        frames, idle, *times = m.groups()
+        row['cpu'] = dict(frames=int(frames), render_only=int(idle), **dict(zip(
+            ('input_ms', 'app_ms', 'draw_ms', 'simulation_ms', 'step_ms', 'fence_ms'), map(float, times))))
+    elif m := _ACTORS.fullmatch(body):
+        row['objects'] = dict(zip(('enemies', 'player_team', 'friends'), map(int, m.groups())))
+    elif m := _PARTICLES.fullmatch(body):
+        frames, total, peak, ran, skipped, capped = map(int, m.groups())
+        if total != ran + skipped:
+            raise ValueError(f'inconsistent particle counters in period {row["period"]}')
+        row['particles'] = dict(frames=frames, total=total, peak=peak, ran=ran, skipped=skipped, capped=capped)
+    elif body.startswith('PERF LATENCY '):
+        row['latency'] = {k: float(v) for k, v in re.findall(r'(\w+)=([-\d.]+)', body)}
+
+
+def _totals160(rows, hz):
+    def total(field):
+        return sum(row[field] for row in rows)
+    def pct(part, count):
+        return round(100*part/count, 3) if count else None
+    frames, ticks, late, stepped, missed = map(total, ('frames', 'ticks', 'late', 'stepped', 'late_stepped'))
+    summary = dict(frames=frames, ticks=ticks, hz=hz, seconds=round(ticks/hz, 4),
+                   fps=round(frames*hz/ticks, 3), min_fps=min(r['fps'] for r in rows),
+                   late=late, missed_pct=pct(late, frames), worst_ms=round(max(r['worst'] for r in rows), 4),
+                   stepped=stepped, late_stepped=missed, stepped_missed_pct=pct(missed, stepped),
+                   render_only_missed_pct=pct(late-missed, frames-stepped), catchup_frames=total('catchup'),
+                   steps=total('steps'), steps_per_s=round(total('steps')*hz/ticks, 3),
+                   passed_periods=sum(r['passed'] for r in rows), periods=len(rows))
+    summary['crossed'] = {k: sum(r['crossed'][k] for r in rows) for k in rows[0]['crossed']}
+    if all('present' in r for r in rows):
+        p = {k: sum(r['present'][k] for r in rows) for k in
+             ('presents', 'gaps', 'late', 'ticks', 'paired', 'own_ticks', 'prev2_ticks', 'dropped')}
+        p['fps'] = round(p['gaps']*hz/p['ticks'], 3) if p['ticks'] else None
+        p['missed_pct'] = pct(p['late'], p['gaps'])
+        p['passed_periods'] = sum(r['present']['passed'] for r in rows)
+        for name in ('own', 'prev2'):
+            p[name+'_ms'] = round(1000*p[name+'_ticks']/hz/p['paired'], 4) if p['paired'] else None
+        summary['present'] = p
+    if all('particles' in r for r in rows):
+        summary['particles'] = {k: sum(r['particles'][k] for r in rows) for k in ('total', 'ran', 'skipped', 'capped')}
+        summary['particles']['peak'] = max(r['particles']['peak'] for r in rows)
+    if all('objects' in r for r in rows):
+        summary['peak_objects'] = {k: max(r['objects'][k] for r in rows) for k in rows[0]['objects']}
+    if all('cpu' in r for r in rows):
+        samples = [r['cpu'] for r in rows]
+        count = sum(sample['frames'] for sample in samples)
+        if count:
+            summary['cpu'] = {key: round(sum(s['frames']*s[key] for s in samples)/count, 4)
+                              for key in ('input_ms', 'app_ms', 'draw_ms', 'simulation_ms', 'fence_ms')}
+            summary['cpu']['frames'] = count
+            # PERF FRAME excludes >1 s hitches. The deadline counter never
+            # excludes a frame. Don't combine the two denominators.
+            if count == frames and summary['steps']:
+                summary['cpu']['step_ms'] = round(sum(s['frames']*s['simulation_ms'] for s in samples)/summary['steps'], 4)
+    return summary
+
+
+def summarize160(out):
+    """A separate QPC measurement. PERF170 cannot distinguish 6.0 ms from 6.5 ms."""
+    run = json.loads((out/'run.json').read_text(encoding='utf8'))
+    if 'cpu' not in run.get('windows', {}):
+        return None
+    start, end = run['windows']['cpu']
+    local = time.localtime(start)
+    base = run.get('start_tod', local.tm_hour*3600+local.tm_min*60+local.tm_sec+start%1)
+    rows, scopes, surfaces, msaa, issues = [], [], [], [], []
+    previous = row = None
+    with (out/'vehiclecrew.log').open(encoding='utf8', errors='replace') as log:
+        for raw in log:
+            if not (m := _STAMP.match(raw)):
+                continue
+            h, minute, seconds, body = m.groups()
+            elapsed = (int(h)*3600+int(minute)*60+float(seconds)-base+43200)%86400-43200
+            rel = elapsed+start-run['deployed']
+            if body.startswith('PERF160 '):
+                if not (matched := _FRAME160.fullmatch(body)):
+                    raise ValueError('malformed PERF160 row')
+                row = None
+                if previous is not None and 0 <= previous < elapsed <= end-start:
+                    row = _budget160(matched, rel)
+                    if not 4.75 <= elapsed-previous <= 5.25:
+                        issues.append(f'period {row["period"]}: unexpected report interval')
+                    if rows and row['period'] != rows[-1]['period']+1:
+                        issues.append('missing or duplicate interval')
+                    rows.append(row)
+                previous = elapsed
+            elif match := _SWAP.fullmatch(body):
+                surfaces.append(tuple(map(int, match.groups())))
+            elif body.startswith('PERF MSAA '):
+                if match := _MSAA.fullmatch(body):
+                    msaa.append(tuple(map(int, match.groups())))
+                else:
+                    issues.append('invalid MSAA measurement: ' + body[:150])
+            elif sample := _PHASES.fullmatch(body):
+                if 0 <= elapsed <= end-start:
+                    scopes.append((rel, list(map(float, sample.groups()))))
+            elif row is not None and body.startswith('PERF '):
+                _evidence(row, body)
+    if not rows:
+        return None
+    hz = rows[0]['hz']
+    if any(r['hz'] != hz for r in rows):
+        raise ValueError('QPC frequency changed during the capture')
+    result = _totals160(rows, hz)
+    requested = run.get('requested_msaa')
+    requests = [v.strip().lower() for v in run.get('ini', []) if v.partition('=')[0].strip().lower() == 'perfmsaa']
+    if requested is not None:
+        if (requested not in (4, 8) or len(msaa) != 1 or msaa[0][:3] != (requested, 8, requested)
+                or requests != [f'perfmsaa={requested}'] or not surfaces or any(surface[2] != requested for surface in surfaces)):
+            issues.append('MSAA request, observed creation and swap chain differ')
+    elif msaa or requests:
+        issues.append('MSAA override without --msaa')
+    if run.get('error') or run.get('drive_rc', 0) or run.get('unrestored'):
+        issues.append('run, exit or restoration failed')
+    if not surfaces or len(set(surfaces)) != 1:
+        issues.append('missing or inconsistent swap chain')
+    if result['seconds'] < end-start-10.5:
+        issues.append('incomplete sample coverage')
+    if not result.get('present') or result['present']['dropped'] or not result['present']['paired']:
+        issues.append('missing or dropped Present measurements')
+    if not result.get('peak_objects') or not all(result['peak_objects'][k] for k in ('enemies', 'friends')):
+        issues.append('missing active battle population')
+    if not result.get('particles') or not result['particles']['total']:
+        issues.append('missing native particle evidence')
+    if not all(r.get('cpu') and r['steps'] for r in rows):
+        issues.append('missing simulation timing')
+    if run.get('scenario') != 'range:8':
+        issues.append('not the full Steel Tide scenario')
+    if not run.get('sha256') or run.get('sha256') != run.get('plugins', {}).get('Plugins/EDF6VehicleCrew.dll'):
+        issues.append('measured plugin differs from the tested build')
+    result.update(valid=not issues, issues=issues, surface=surfaces[0] if surfaces else None,
+                  msaa=msaa[0] if msaa else None, sha256=run.get('sha256'), machine=run.get('machine'),
+                  stable160=not issues and result['passed_periods'] == len(rows),
+                  present_stable160=not issues and result['present']['passed_periods'] == len(rows))
+    report = dict(result, windows=rows, phases=_phase_budgets(rows, scopes, 160))
+    (out/'budget160.json').write_text(json.dumps(report, indent=2), encoding='utf8')
+    return result
+
+
+def report160(out):
+    result = summarize160(out)
+    if not result:
+        print('160 Hz: no full raw 160 Hz window. Use the instrumented build.')
+        return 1
+    print('160 Hz:', result)
+    p = result.get('present', {})
+    status = '数据不完整' if not result['valid'] else '全部达标' if result['stable160'] else '存在超预算窗口'
+    device = result.get('surface')
+    surface = f'{device[0]}×{device[1]}，{device[2]}× MSAA' if device else '交换链缺测'
+    rows = ['# 钢铁洪流 160 FPS', '', f'{surface}。主循环输入间隔{status}。', '',
+            '每个完整窗口均须达到 160 FPS，且大于 6.25 毫秒的帧不超过 1%。通过与否按原始计数判定。',
+            'Present 返回只表示程序已提交画面。显示扫描和实际输入到发光延迟未测。', '',
+            '| 计时位置 | 平均 FPS | 超预算帧 | 达标窗口 |', '|---|---:|---:|---:|',
+            f'| 两次输入采样之间 | {result["fps"]} | {result["late"]}/{result["frames"]} | '
+            f'{result["passed_periods"]}/{result["periods"]} |']
+    if p:
+        rows.append(f'| 两次 Present 返回之间 | {p["fps"]} | {p["late"]}/{p["gaps"]} | '
+                    f'{p["passed_periods"]}/{result["periods"]} |')
+    rows.extend(['', *[f'- {issue}' for issue in result['issues']],
+                 f'本轮插件哈希为 `{result["sha256"]}`。',
+                 '[逐窗数据与场景负载](budget160.json) · [测试设置和还原记录](run.json) · [原始日志](vehiclecrew.log)'])
+    (out/'summary160.md').write_text('\n'.join(rows)+'\n', encoding='utf8')
+    return int(not result['valid'])
+
+
+def compare_msaa(first, second):
+    """Pair two fresh captures only when the static inputs match. Variable
+    background load, population and work remain visible side by side."""
+    runs = [json.loads((folder/'run.json').read_text(encoding='utf8')) for folder in (first, second)]
+    scores = [summarize160(folder) for folder in (first, second)]
+    if any(not s or not s['valid'] for s in scores):
+        raise ValueError('both full battle runs must pass the measurement checks')
+    if {r.get('requested_msaa') for r in runs} != {4, 8}:
+        raise ValueError('need one verified 4x and one verified 8x run')
+    for key in ('scenario', 'warm', 'requested_s', 'plugins', 'map_sha256', 'mission_sha256', 'points_sha256',
+                'setup_sha256', 'content_sha256', 'shots', 'presentmon_enabled', 'autopilot_sha256', 'engine_sha256'):
+        if any(run.get(key) is None for run in runs) or runs[0][key] != runs[1][key]:
+            raise ValueError(f'unmatched MSAA runs: {key}')
+    if (runs[0]['scenario'] != 'range:8' or scores[0]['surface'][:2] != scores[1]['surface'][:2] or
+            scores[0]['msaa'][3] != scores[1]['msaa'][3]):
+        raise ValueError('unmatched scenario, resolution or sample quality')
+    return {r['requested_msaa']: s for r, s in zip(runs, scores)}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('out', type=Path)
+    parser.add_argument('--msaa', type=int, choices=(4, 8), help='request and verify 4x or 8x for this run only')
+    parser.add_argument('--report', action='store_true', help='analyze existing raw PERF160 logs without launching')
+    parser.add_argument('--compare-msaa', type=Path, metavar='OTHER', help='compare these two result folders, no launch')
     parser.add_argument('--warm', type=int, default=25)
     parser.add_argument('--seconds', type=int, default=150)
     parser.add_argument('--stacks', type=int, default=0)
@@ -215,6 +449,25 @@ def main():
     parser.add_argument('--burrow', action='store_true')
     parser.add_argument('--audible', action='store_true', help='play the sound (default: silent); ask the user first')
     args = parser.parse_args()
+    if args.report or args.compare_msaa:
+        if args.msaa is not None or args.ini:
+            parser.error('the report uses the settings that were actually recorded')
+        if args.compare_msaa:
+            print(json.dumps(compare_msaa(args.out, args.compare_msaa), indent=2))
+            return 0
+        return report160(args.out.resolve())
+    if any(v.partition('=')[0].strip().lower() == 'perfmsaa' for v in args.ini):
+        parser.error('use --msaa for the isolated sample count comparison')
+    if args.msaa is not None:
+        if args.burrow:
+            parser.error('--msaa requires the full battle')
+        for key in ('FrameRateFlip', 'FrameD3D12'):
+            values = [v for v in args.ini if v.partition('=')[0].strip().lower() == key.lower()]
+            if any(v.partition('=')[2].strip() != '0' for v in values):
+                parser.error(f'--msaa requires {key}=0')
+            for value in values:
+                args.ini.remove(value)
+        args.ini.extend(('PerfMsaa=' + str(args.msaa), 'FrameRateFlip=0', 'FrameD3D12=0'))
     crew = (args.crew_build or Path(perfrun.DEFAULT_DLL)).resolve()
     if crew.name != 'EDF6VehicleCrew.dll' or not crew.is_file():
         parser.error('Expected an existing EDF6VehicleCrew.dll')
@@ -227,7 +480,7 @@ def main():
     build = Path(perfrun.ROOT) / 'build'
     drive.BELOW_NORMAL = False
     launch_wait = round(perfrun.wait_quiet(), 1)  # outside the game lease and before the mission starts
-    with gamelease.lease(game, 'Steel Tide 170Hz'), drive.test_mount(game):
+    with gamelease.lease(game, 'Steel Tide 160Hz'), drive.test_mount(game):
         mods = Path(game) / 'Mods'
         if not (mods / 'MAP/AF_STEELTIDE.MAC').is_file():
             raise SystemExit('Steel Tide must already be installed')
@@ -257,12 +510,22 @@ def main():
             src.parent.mkdir(parents=True, exist_ok=True)
             src.write_bytes(data)
             place.append(f'{src}={dest}')
-        touched = [p.split('=', 1)[1] for p in place] + ['Plugins/EDF6VehicleCrew.ini']
+        touched = [p.split('=', 1)[1] for p in place] + [perfrun.INI_DEST, 'Plugins/EDF6Autopilot.dll']
         before = {p: digest(mods / p) for p in touched}
         log = perfrun.plugin_log(game)
         start = perfrun.log_mark(log)
         gate = drive.Gate()
+        settings = ('Debug=1', 'PerfProbe=1', *args.ini)
+        effective = drive.ini_with(game, settings)
+        common = drive.ini_text_with(effective, ('PerfMsaa=0',)) if args.msaa is not None else effective
+        content = {path: hashlib.sha256(data).hexdigest() for path, data in files.items()}
         marks = dict(scenario='burrow' if args.burrow else 'range:8', warm=args.warm, launch_wait=launch_wait, edf_dll=str(Path(game) / 'EDF.dll'),
+                     requested_msaa=args.msaa, requested_s=args.seconds, shots=args.shots,
+                     engine_sha256=digest(Path(game)/'EDF.dll'), autopilot_sha256=digest(Path(perfrun.AUTOPILOT)),
+                     presentmon_enabled=bool(args.presentmon), setup_sha256=hashlib.sha256(common).hexdigest(),
+                     content_sha256=hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest(),
+                     mission_sha256=hashlib.sha256(files[ca.SCRIPT]).hexdigest(),
+                     points_sha256=hashlib.sha256(files[ca.POINTS]).hexdigest(),
                      dll=perfrun.keep_symbols(str(crew), str(out)), ini=args.ini,
                      map_rebuilt=rebuild, map_sha256=hashlib.sha256(mission_map).hexdigest(),
                      installed_map_sha256=hashlib.sha256(installed_map).hexdigest(),
@@ -279,6 +542,9 @@ def main():
                     if digest(Path(src)) != digest(mods / dest):
                         raise RuntimeError('unexpected installed file ' + dest)
                 marks['sha256'] = digest(mods / 'Plugins/EDF6VehicleCrew.dll')
+                if (digest(mods/perfrun.INI_DEST) != hashlib.sha256(effective).hexdigest() or
+                        digest(mods/'Plugins/EDF6Autopilot.dll') != marks['autopilot_sha256']):
+                    raise RuntimeError('controller or active plugin settings differ from the requested run')
                 def wait_log(row, limit):
                     deadline = time.monotonic()+limit
                     while time.monotonic()<deadline and gate.state == drive.Gate.OPEN:
@@ -304,7 +570,7 @@ def main():
         try:
             marks['drive_rc'] = drive.run(game, 'range:8', 1, args.warm+args.seconds+args.stacks+320,
                 str(out / 'autopilot.log'), place=tuple(place), extra=('running', 'cycle 1 800'), during=measure, gate=gate,
-                ini=('Debug=1', 'PerfProbe=1', *args.ini), shots=str(out/'shots') if args.shots else None,
+                ini=settings, shots=str(out/'shots') if args.shots else None,
                 every=.45 if args.burrow else 15., nudge=False, audible=args.audible)
         finally:
             (out/'vehiclecrew.log').write_bytes(perfrun.run_log(log, start) or b'')
@@ -314,7 +580,10 @@ def main():
             if 'game_cores' in machine:
                 marks['contention'] = perfrun.contention(marks, machine['game_cores'] * 100)
             if 'cpu' in marks.get('windows', {}):
-                marks['sample_offset_s'] = round(marks['windows']['cpu'][0]-marks['deployed'], 3)
+                sample_start = marks['windows']['cpu'][0]
+                lt = time.localtime(sample_start)
+                marks['start_tod'] = lt.tm_hour*3600 + lt.tm_min*60 + lt.tm_sec + sample_start%1
+                marks['sample_offset_s'] = round(sample_start-marks['deployed'], 3)
             (out/'run.json').write_text(json.dumps(marks, indent=2), encoding='utf8')
             for path in files:
                 temp = out/'temporary'/path
@@ -323,11 +592,12 @@ def main():
         print(marks)
         print('90 Hz:', summarize(out))
         print('170 Hz:', summarize170(out))
+        status = 0 if args.burrow else report160(out)
         if args.presentmon:
             timing = perf_report.presentmon_summary(str(out / 'presentmon.csv'))
             print('Display:', timing or marks.get('presentmon', 'no display samples'))
             (out/'display.json').write_text(json.dumps(timing, indent=2), encoding='utf-8')
-        return int(bool(marks.get('error') or marks['drive_rc'] or marks['unrestored'] or 'windows' not in marks))
+        return int(bool(status or marks.get('error') or marks['drive_rc'] or marks['unrestored'] or 'windows' not in marks))
 
 
 if __name__ == '__main__':

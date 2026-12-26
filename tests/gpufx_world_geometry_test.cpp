@@ -3,6 +3,7 @@
 #include "gpufx/gpufx_world_geometry.h"
 #include "gpufx/gpufx_world_mesh.h"
 #include "gpufx/gpufx_boundary.h"
+#include "map_wind_runtime.h"
 #include "terrain_destruct_logic.h"
 #include <atomic>
 #include <mutex>
@@ -46,6 +47,15 @@ double NowMs() {return timeMs;}
 }
 }
 
+namespace crew::windflow::runtime {
+void View(const float* eye,unsigned slot,Environment& out) noexcept {
+    auto& w=out.windows[slot];
+    w.count=1;
+    std::memcpy(w.jets[0].center,eye,sizeof(w.jets[0].center));
+    w.jets[0].normal[2]=1.f;
+    w.jets[0].halfWidth=w.jets[0].halfHeight=1.f;
+}
+}
 // Exercise the production split-view collector under real calls to Step,
 // substituting only two synthetic actors and their static scene.
 namespace crew::gpufx {
@@ -72,8 +82,7 @@ template<class T> T At(const unsigned char* p,std::size_t off) {T v;std::memcpy(
 void AddOffset(float* pos,const float* delta) {for(int i=0;i<3;++i)pos[i]+=delta[i];}
 bool MapRayReady() {return false;}
 float MapFixedRayNormal(const float*,const float*,float*,float*) {return -1;}
-struct Pool {float wind[3]{};const float* Wind(){return wind;}} fixturePool;
-Pool* pool=&fixturePool;
+wind::Vec FlightWind(const float* p) noexcept {return {p[0]*.01f,0.f,1.f};}
 #include "gpufx/local_atmosphere.inc"
 }
 }
@@ -217,6 +226,8 @@ void SplitViews() {
     CHECK(second && second->front().a[0]==80.f);
     secondActor.position[0]=200;
     w.Step(1.02f,true);
+    CHECK(w.ambient.windows[0].count==1 && w.ambient.windows[1].count==1);
+    CHECK(w.ambient.windows[0].jets[0].center[0]==0.f && w.ambient.windows[1].jets[0].center[0]==200.f);
     CHECK(w.nearField[1].geometry!=second && w.nearField[1].geometry->front().a[0]==200.f);
     CHECK(second->front().a[0]==80.f && w.nearField[0].geometry==first);
     CHECK(DistanceToEither(secondActor.position,primaryActor.position)==0.f);
@@ -227,6 +238,7 @@ void SplitViews() {
     const float delta[]={-100,0,25};
     w.MoveOrigin(delta);AddOffset(primaryActor.position,delta);AddOffset(secondActor.position,delta);
     CHECK(!w.nearField[0].geometry && !w.nearField[1].geometry);
+    CHECK(w.ambient.windows[0].jets[0].center[0]==-100.f && w.ambient.windows[1].jets[0].center[0]==100.f);
     w.Step(1.04f,true);
     CHECK(w.nearField[0].geometry->front().a[0]==-100.f && w.nearField[1].geometry->front().a[0]==100.f);
     publishedWeather.count=2;
@@ -234,8 +246,10 @@ void SplitViews() {
     publishedWeather.MoveOrigin(delta);
     CHECK(!publishedWeather.mesh[0] && !publishedWeather.mesh[1]);
     secondHere=false;w.Step(1.05f,true);
+    CHECK(!w.ambient.windows[1].count);
     CHECK(w.count==1 && !w.nearField[1].geometry && !w.nearField[1].focus.human);
     primaryHere=false;w.Step(1.06f,true);
+    CHECK(!w.ambient.windows[0].count && !w.ambient.grid);
     CHECK(!w.count && !w.nearField[0].geometry && !w.nearField[0].focus.human);
     localWeather.reset();
 }

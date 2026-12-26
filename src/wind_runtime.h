@@ -9,7 +9,7 @@ void SubmitWind(const wind::Frame& f) noexcept;
 }
 namespace gpufx {
 // Simulation wind, independent of the local graphics and sound switches.
-wind::Vec FlightWind() noexcept;
+wind::Vec FlightWind(const float* local=nullptr) noexcept;
 // Game-thread snapshot only. No game pointer is dereferenced on audio.
 wind::Field WindAt(const float* at,const void* rider,const void* vehicle) noexcept;
 struct AirReading {

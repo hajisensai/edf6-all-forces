@@ -7,6 +7,7 @@
     int perfProbe=0;                // with debug: 1 frame and graph probes, 2 also samples collision and solver tasks
     bool perfCombat=false;          // offline measurement: frame/attack/FX totals without per-draw or task instrumentation
     bool perfPreferCores=false;     // offline measurement: prefer separate physical cores for game and render threads (startup)
+    int perfMsaa=0;                 // offline comparison only, request 4 or 8 swap-chain samples without editing the game profile
     int sceneWorkers=0;             // developer: explicit size of the scene job pool (startup, 0 automatic)
     bool perfHud=false;             // the performance panel in a mission: frame rate, the step's phases, the population, CPU, memory (perf_hud.h); read live
     int preloadMode=0;              // a measurement's switch: 0 the mission's set, 1 everything installed, 2 nothing (preload_set_logic.h)
@@ -105,6 +106,8 @@
     int particleSoftCap=600;        // visual particle objects per step above which updates decimate (2x/3x/4x stride); 0 disables decimation
     int particleHardCap=1800;       // visual particle objects per step above which excess emitters stop emitting new particles; 0 disables hard cap
     int frameRateCap=170;           // ini FrameRateCap (frame_rate_logic.h FixCap): 170 shipped (the maintainer, 2026-11-27), 0 the game's 59.94 Hz, 1 the display's refresh rate, -1 no cap, 61..1000; live when the gate is installed (frame_rate.cpp, docs/re/unlimited-fps-re.md)
+    bool distantPose=true;          // interpolate distant secondary visual skin poses only
+    bool distantDecoration=true;    // thin non-combat decorative particles at long range
     bool frameD3D12=false;          // Optional D3D11On12 whole-frame backend. Read once during initialization, before swap-chain creation.
     bool frameRateFlip=false;       // ini FrameRateFlip (developer, not in the shipped ini): the flip swap chain, tearing, the waitable object (swap_flip.cpp); untested on the real game
     int maxFrameLatency=0;          // ini MaxFrameLatency: IDXGIDevice1::SetMaximumFrameLatency after the device init (frame_pacing.cpp); 0 leaves DXGI's 3; read at start only
@@ -719,6 +722,7 @@
     n.perfProbe=ReadInt(L"PerfProbe",static_cast<DWORD>(n.perfProbe));
     n.perfCombat=ReadBool(L"PerfCombat",n.perfCombat);
     n.perfPreferCores=ReadBool(L"PerfPreferCores",n.perfPreferCores);
+    n.perfMsaa=ReadInt(L"PerfMsaa",static_cast<DWORD>(n.perfMsaa));
     n.sceneWorkers=ReadInt(L"SceneWorkers",static_cast<DWORD>(n.sceneWorkers));
     n.perfHud=ReadBool(L"PerfHud",n.perfHud);
     n.preloadMode=ReadInt(L"PreloadMode",static_cast<DWORD>(n.preloadMode));
@@ -810,6 +814,8 @@
     n.particleThrottle=ReadBool(L"ParticleThrottle",n.particleThrottle);
     n.particleSoftCap=ReadInt(L"ParticleSoftCap",static_cast<DWORD>(n.particleSoftCap));
     n.particleHardCap=ReadInt(L"ParticleHardCap",static_cast<DWORD>(n.particleHardCap));
+    n.distantPose=ReadBool(L"DistantPose",n.distantPose);
+    n.distantDecoration=ReadBool(L"DistantDecoration",n.distantDecoration);
     n.frameD3D12=ReadBool(L"FrameD3D12",n.frameD3D12);
     n.frameRateFlip=ReadBool(L"FrameRateFlip",n.frameRateFlip);
     n.maxFrameLatency=ReadInt(L"MaxFrameLatency",static_cast<DWORD>(n.maxFrameLatency));
@@ -1330,6 +1336,7 @@
 #elif defined(EDF6_CONFIG_VALIDATE)
 #undef EDF6_CONFIG_VALIDATE
     n.perfProbe=static_cast<int>(FixInt("PerfProbe",n.perfProbe,0,2));
+    n.perfMsaa=static_cast<int>(FixInt("PerfMsaa",n.perfMsaa,0,8));
     n.sceneWorkers=static_cast<int>(FixInt("SceneWorkers",n.sceneWorkers,0,64));
     n.preloadMode=static_cast<int>(FixInt("PreloadMode",n.preloadMode,0,2));
     n.crewDelayMs=FixInt("CrewDelayMs",static_cast<int>(n.crewDelayMs),0,600000);

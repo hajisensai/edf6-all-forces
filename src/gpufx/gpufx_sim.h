@@ -105,6 +105,8 @@ struct Rng {
     std::uint32_t Next() noexcept { s^=s<<13;s^=s>>17;s^=s<<5;return s; }
     float Unit() noexcept { return static_cast<float>(Next()>>8)*(1.0f/16777216.0f); }   // [0,1)
     float Range(float a,float b) noexcept { return a+(b-a)*Unit(); }
+    // The exact life, size, rotation, spin and frame draws in both pools.
+    void SkipBirth() noexcept {for(int i=0;i<5;++i)Next();}
 };
 
 // ---- the pool ----
@@ -115,6 +117,7 @@ template<int Capacity>
 class Pool {
 public:
     static_assert(Capacity>0 && Capacity<=65536,"budget");
+    void SkipDecoration(Rng& rng) noexcept {rng.SkipBirth();++serial_;}
     int Register(const Desc& d) noexcept {
         if(descCount_>=kDescs)return -1;
         desc_[descCount_]=d;return descCount_++;

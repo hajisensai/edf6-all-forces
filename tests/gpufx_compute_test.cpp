@@ -61,16 +61,309 @@ Desc Smoke(float drag,float buoyancy,float stir,float home,float recover,float f
     d.stir=stir;d.home=home;d.recover=recover;d.fadeIn=fadeIn;
     return d;
 }
+
+void WorldWind(ID3D11Device* device,ID3D11DeviceContext* context,pD3DCompile compile) {
+    using namespace crew::windflow;
+    ComputeSim sim;CHECK(sim.Init(device,compile));
+    if(!sim.Ready())return;
+    auto grid=std::make_shared<Grid>();
+    grid->serial=11;grid->nx=3;grid->nz=4;grid->dx=20.f;grid->dz=12.f;
+    grid->minX=1200.f;grid->minZ=-2300.f;
+    grid->values.resize((kLevels+1)*12);
+    for(unsigned z=0;z<4;++z)for(unsigned x=0;x<3;++x) {
+        const unsigned i=z*3+x;
+        grid->values[i].x=20.f+4.f*x+6.f*z;
+        for(unsigned y=0;y<kLevels;++y)grid->values[i+(y+1)*12]=
+            {1.f+2.f*x+3.f*z+.5f*y,.125f*y,-5.f+float(x),4.f};
+    }
+    auto store=std::make_unique<SlotPool<64>>();
+    Desc parcel=Smoke(1.f,0.f,0.f,0.f,0.f,0.f);
+    parcel.windFollow=1.f;
+    const int passive=store->Register(parcel);
+    parcel.emissive=-1.f;
+    const int cloud=store->Register(parcel);
+    parcel.windFollow=0.f;
+    const int fixed=store->Register(parcel);
+    const auto layers=RegisterLayers(*store);
+    // .75 and 1.25 in horizontal cell coordinates. Bilinear ground 30.5.
+    const float point[]={1225.f,30.5f+6.f*std::exp2(2.5f)-4.f,-2279.f},zero[3]{};
+    const float corner[]={-8000.f,-60.f,-8000.f},high[]={9000.f,12000.f,4000.f};
+    const float skyPoint[]={point[0]-120.f,point[1],point[2]-200.f};
+    Rng rngLocal{811};
+    store->Spawn(passive,point,zero,rngLocal);store->Spawn(passive,corner,zero,rngLocal);
+    store->Spawn(passive,high,zero,rngLocal);store->Spawn(cloud,skyPoint,zero,rngLocal);
+    store->Spawn(fixed,point,zero,rngLocal);
+    store->Spawn(layers.debris,point,zero,rngLocal);
+    store->Spawn(layers.debris,corner,zero,rngLocal);
+    store->Spawn(layers.chips,point,zero,rngLocal);
+    std::vector<SpawnRecord> records;
+    SimFrame f{};f.wind[0]=2.f;f.sky={120.f,200.f};
+    store->TakeRecords(records,f.clear);f.clear=true;
+    f.highWater=f.recordCount=8;f.records=records.data();f.now=.05f;
+    f.descs=store->GpuDescs();f.descCount=store->DescCount();f.descVersion=store->DescVersion();
+    f.ambient.grid=grid;
+    CHECK(sim.Simulate(context,f));
+    std::vector<GpuParticle> got;
+    CHECK(sim.ReadParticles(context,got));
+    CHECK(got.size()>=8);
+    if(got.size()<8)return;
+    CHECK(std::abs(got[0].vel[0]-7.5f)<.012f && std::abs(got[0].vel[1]-.3125f)<.005f);
+    CHECK(std::abs(got[0].vel[2]+4.25f)<.01f && got[0].stir==0.f);
+    CHECK(std::abs(got[1].vel[0]-1.f)<.001f && std::abs(got[2].vel[0]-18.5f)<.001f);
+    CHECK(std::abs(got[3].vel[0]-5.5f)<.012f && got[4].vel[0]==0.f);
+    // Visual debris follows each particle's map wind. A separate birth
+    // impulse here would double the drift, especially beside windows.
+    const float drift=(1.f-std::pow(.81f,.05f))*.48f;
+    CHECK(std::abs(got[5].vel[0]-7.5f*drift)<.0003f && std::abs(got[6].vel[0]-drift)<.0001f);
+    CHECK(got[7].vel[0]>0 && got[7].vel[0]<got[5].vel[0] && got[5].vel[1]< -.48f && got[7].vel[1]< -.48f);
+    std::printf("map debris: %.5f / %.5f m/s, concrete %.5f m/s\n",
+                double(got[5].vel[0]),double(got[6].vel[0]),double(got[7].vel[0]));
+    {
+        const auto b=windtexture::Read(context,f.now);
+        CHECK(b && b->serial==grid->serial && b->parameters.corner[0]==grid->minX);
+    }
+    std::printf("map wind: trilinear %.4f, outside %.4f / %.4f, cloud relative %.4f\n",
+        double(got[0].vel[0]),double(got[1].vel[0]),double(got[2].vel[0]),double(got[3].vel[0]));
+    CHECK(sim.GridUploads()==1);
+    // Move the whole mission, including Y, without uploading a new volume.
+    const float shift[]={-1024.f,300.f,4096.f};
+    f.ambient.MoveOrigin(shift);
+    windtexture::Invalidate();
+    CHECK(!windtexture::Read(context,f.now));
+    for(int i=0;i<3;++i)f.moved[i]=shift[i];
+    f.clear=false;f.recordCount=0;f.now+=.001f;
+    CHECK(sim.Simulate(context,f) && sim.GridUploads()==1);
+    {
+        const auto b=windtexture::Read(context,f.now);
+        CHECK(b && b->parameters.corner[0]==grid->minX+shift[0] && b->parameters.corner[1]==shift[1]);
+    }
+    CHECK(sim.ReadParticles(context,got));
+    CHECK(std::abs(got[0].vel[0]-7.5f)<.05f && got[0].pos[0]>200 && got[0].pos[0]<202);
+    auto changed=std::make_shared<Grid>(*grid);changed->serial=12;
+    for(unsigned i=12;i<changed->values.size();++i)changed->values[i]={-3,0,0,5};
+    f.ambient.grid=changed;f.now+=.05f;
+    CHECK(sim.Simulate(context,f) && sim.GridUploads()==2 && sim.ReadParticles(context,got));
+    CHECK(std::abs(got[0].vel[0]+3.f)<.001f);
+    f.ambient.grid.reset();f.now+=.05f;
+    CHECK(sim.Simulate(context,f) && sim.GridUploads()==2 && sim.ReadParticles(context,got));
+    CHECK(std::abs(got[0].vel[0]-2.f)<.001f);
+    CHECK(!windtexture::Read(context,f.now));
+    ComPtr<ID3D11ShaderResourceView> view;ComPtr<ID3D11SamplerState> sampler;
+    context->CSGetShaderResources(3,1,&view);context->CSGetSamplers(0,1,&sampler);
+    CHECK(!view && !sampler);
+
+    // A hot but uniform background has already undergone buoyancy on the
+    // map. A local solver step must report zero residual, including heat.
+    SimFrame ducts{};
+    ducts.fields=2;ducts.clear=true;ducts.now=.05f;
+    ducts.ambient.grid=changed;
+    ducts.sources.Add(high,1.f,1.f,1.f); // keeps both solver domains active
+    for(int i=0;i<2;++i) {
+        auto& walls=ducts.walls[i];
+        walls.base[0]=float(i*100-16);walls.base[1]=-7;walls.base[2]=-16;
+    }
+    auto sample=[&]() {
+        CHECK(sim.Simulate(context,ducts));ducts.clear=false;ducts.recordCount=0;
+        CHECK(sim.ReadParticles(context,got)); // stand-in GPU completion in test only
+        CHECK(sim.Simulate(context,ducts));
+        return sim.Reading();
+    };
+    const auto steady=sample();
+    CHECK(steady.count==2 && sim.GridUploads()==2);
+    for(const auto& row:steady.rows)for(float v:row.sample)CHECK(std::abs(v)<.001f);
+    // A local +5 K pulse on a +5 K background accelerates the residual by
+    // b(+10 K)-b(+5 K), not b(+10 K) again. No radius gradient at the probe.
+    ducts.clear=true;ducts.sources={};
+    ducts.sources.Add(zero,4000.f,1.f,1.f);
+    const auto warmer=sample();
+    const auto baseAir=crew::atmo::LayerAt(0.f);
+    const float extra=.05f*(baseAir.Buoyancy(10.f)-baseAir.Buoyancy(5.f));
+    CHECK(std::abs(warmer.rows[0].sample[3]-5.f)<.0001f && std::abs(warmer.rows[0].sample[1]-extra)<.00005f);
+    // Two openings, with opposite signed flow on the upper/lower mask words.
+    // A solid wall one cell behind the opening may not receive injected heat.
+    ducts.ambient.grid.reset();ducts.sources={};
+    for(int i=0;i<2;++i) {
+        auto& vents=ducts.ambient.windows[i];
+        vents.count=i ? kMaxJets : 1;
+        auto& j=vents.jets[vents.count-1];
+        j.center[0]=float(i*100);j.normal[0]=1.f;
+        j.halfWidth=j.halfHeight=1.5f;j.reach=8.f;
+        j.speed=i ? -6.f : 6.f;j.heat=i ? -5.f : 12.f;
+        for(int y=0;y<16;++y)for(int z=0;z<32;++z)
+            if(std::abs(y-7)>1 || std::abs(z-16)>1)ducts.walls[i].Mark(16,y,z);
+    }
+    ducts.clear=true;ducts.now=.1f;
+    const auto open=sample();
+    CHECK(open.count==2 && open.rows[0].sample[0]>.1f && open.rows[1].sample[0]<-.1f);
+    CHECK(open.rows[0].sample[3]>1.f && open.rows[1].sample[3]<-1.f);
+    std::printf("two windows: exhaust %.4f m/s %.4f K, inlet %.4f m/s %.4f K\n",
+        double(open.rows[0].sample[0]),double(open.rows[0].sample[3]),
+        double(open.rows[1].sample[0]),double(open.rows[1].sample[3]));
+    // Close both apertures even while the old room publication is in flight.
+    // A solid cell remains impermeable regardless of its last vent record.
+    for(auto& walls:ducts.walls)for(int y=6;y<=8;++y)for(int z=15;z<=17;++z)walls.Mark(16,y,z);
+    ducts.now=.16f;
+    const auto closed=sample();
+    CHECK(closed.count==2);
+    for(const auto& row:closed.rows)for(float v:row.sample)CHECK(v==0.f);
+
+    // Verify that actual GPU smoke, not only the readback probe, follows
+    // the signed flux. Compare identical incoming parcels at an aperture
+    // and its adjacent jamb. Move the room in all three axes in mid-flight.
+    store->Clear();parcel.emissive=0;parcel.windFollow=1;parcel.drag=.9f;
+    const int tracer=store->Register(parcel);
+    for(int i=0;i<2;++i) {
+        auto& wall=ducts.walls[i];
+        wall={};wall.base[0]=float(i*100-16);wall.base[1]=-7;wall.base[2]=-16;
+        for(int y=0;y<16;++y)for(int z=0;z<32;++z)
+            if(std::abs(y-7)>1 || std::abs(z-16)>1)wall.Mark(16,y,z);
+        const float sign=i ? -1.f:1.f;
+        const float center[]={float(i*100),0,0},toward[]={sign*6.f,0,0};
+        const float front[]={center[0]-sign*.8f,0,0},beside[]={front[0],0,4};
+        store->Spawn(passive,center,zero,rngLocal);
+        store->Spawn(tracer,front,toward,rngLocal);
+        store->Spawn(tracer,beside,toward,rngLocal);
+    }
+    records.clear();store->TakeRecords(records,ducts.clear);
+    CHECK(ducts.clear && records.size()==6);
+    if(records.size()!=6)return;
+    ducts.clear=true;ducts.now=.05f;
+    ducts.descs=store->GpuDescs();ducts.descVersion=store->DescVersion();ducts.descCount=store->DescCount();
+    ducts.highWater=ducts.recordCount=6;ducts.records=records.data();
+    const auto pressure=sample();
+    if(got.size()<6)return;
+    CHECK(got[0].pos[0]>.05f && got[3].pos[0]<99.95f);
+    CHECK(std::abs(got[0].vel[0]-pressure.rows[0].sample[0])<.001f &&
+          std::abs(got[3].vel[0]-pressure.rows[1].sample[0])<.001f);
+    for(int i=0;i<3;++i)ducts.moved[i]=shift[i];
+    ducts.ambient.MoveOrigin(shift);
+    for(auto& m:ducts.walls)m.MoveOrigin(shift);
+    for(int i=2;i<=6;++i) {
+        ducts.now=float(i)*.05f;
+        CHECK(sim.Simulate(context,ducts));
+    }
+    CHECK(sim.ReadParticles(context,got));
+    for(int i=0;i<2;++i) {
+        const float sign=i ? -1.f:1.f;
+        const float hole=(got[i*3+1].pos[0]-shift[0]-100.f*i)*sign;
+        const float jamb=(got[i*3+2].pos[0]-shift[0]-100.f*i)*sign;
+        CHECK(hole>.15f && jamb<=-.49f);
+        std::printf("window tracer %d: through plane %.4f m, adjacent solid %.4f m after rebase\n",i,double(hole),double(jamb));
+    }
+    // The same ducts with an external -3 m/s wind and +5 K air. The CPU
+    // reader adds this background to the local sample exactly once.
+    ducts.clear=true;ducts.now=.05f;ducts.ambient.grid=changed;
+    for(auto& r:records)for(int j=0;j<3;++j)r.p.pos[j]+=shift[j];
+    ducts.recordCount=6;
+    const auto shifted=sample();
+    CHECK(sim.GridUploads()==2 && shifted.count==2);
+    for(int i=0;i<2;++i) {
+        CHECK(std::abs(got[i*3].vel[0]-(shifted.rows[i].sample[0]-3.f))<.001f);
+        const float anomaly=(i ? -5.f:12.f)-5.f;
+        CHECK(std::abs(shifted.rows[i].sample[3]-anomaly*.3f)<.0001f);
+    }
+    CHECK(windtexture::Read(context,ducts.now));
+    sim.Reset();
+    CHECK(!windtexture::Read(context,ducts.now));
+}
+
+// Optional hardware-only comparison: same two local pressure solves and
+// 4096 live parcels each time. Timestamp reads stay out of production.
+int WindTiming(ID3D11Device* device,ID3D11DeviceContext* context,pD3DCompile compile) {
+    using namespace crew::windflow;
+    ComputeSim sim;
+    if(!sim.Init(device,compile))return 1;
+    auto grid=std::make_shared<Grid>();
+    grid->serial=1;grid->nx=kMaxX;grid->nz=kMaxZ;grid->dx=grid->dz=24;
+    grid->minX=grid->minZ=-1152.f;
+    grid->values.resize((kLevels+1)*kMaxX*kMaxZ);
+    for(unsigned i=kMaxX*kMaxZ;i<grid->values.size();++i)
+        grid->values[i]={2.f+float(i%32)*.04f,0.f,.25f,1.f};
+    auto pool=std::make_unique<SlotPool<kSlots>>();
+    Desc d=Smoke(.88f,.1f,1.f,0.f,0.f,0.f);d.lifeMin=d.lifeMax=1000.f;
+    const int id=pool->Register(d);
+    Rng random{719};
+    for(int i=0;i<kSlots;++i) {
+        const float p[]={random.Range(-900,900),random.Range(0,1200),random.Range(-900,900)},zero[3]{};
+        pool->Spawn(id,p,zero,random);
+    }
+    SimFrame f{};
+    std::vector<SpawnRecord> records;
+    pool->TakeRecords(records,f.clear);
+    f.records=records.data();f.recordCount=f.highWater=kSlots;f.now=.05f;f.fields=2;f.wind[0]=2.f;
+    f.descs=pool->GpuDescs();f.descCount=pool->DescCount();f.descVersion=pool->DescVersion();
+    for(int i=0;i<2;++i) {
+        auto& m=f.walls[i];m.base[0]=600.f*i-16;m.base[1]=-6;m.base[2]=-16;
+        for(int x=0;x<32;++x)for(int z=0;z<32;++z)m.Mark(x,1,z);
+        for(unsigned j=0;j<kMaxJets;++j) {
+            auto& jet=f.ambient.windows[i].jets[j];
+            jet.center[0]=float(i*600);jet.center[1]=3.f*float(j/8)-3.f;jet.center[2]=4.f*float(j%8)-14.f;
+            jet.normal[0]=1.f;jet.speed=(j&1) ? 5.f:-5.f;jet.heat=4.f;jet.reach=8.f;
+            jet.halfHeight=jet.halfWidth=.85f;
+        }
+    }
+    if(!sim.Simulate(context,f))return 1;
+    f.clear=false;f.recordCount=0;
+    ComPtr<ID3D11Query> first,last,epoch;
+    D3D11_QUERY_DESC spec{D3D11_QUERY_TIMESTAMP,0};
+    if(FAILED(device->CreateQuery(&spec,&first)) || FAILED(device->CreateQuery(&spec,&last)))return 1;
+    spec.Query=D3D11_QUERY_TIMESTAMP_DISJOINT;
+    if(FAILED(device->CreateQuery(&spec,&epoch)))return 1;
+    const auto read=[&](ID3D11Query* q,auto& value) {
+        const auto end=GetTickCount64()+3000;
+        HRESULT status=S_FALSE;
+        do { status=context->GetData(q,&value,sizeof(value),0); }
+        while(status==S_FALSE && GetTickCount64()<end);
+        return status==S_OK;
+    };
+    LARGE_INTEGER hz{};QueryPerformanceFrequency(&hz);
+    for(int mode=0;mode<4;++mode) {
+        std::vector<double> gpu,cpu;
+        if(mode==1)f.ambient.grid=grid;
+        for(auto& domain:f.ambient.windows)domain.count=mode>=2 ? kMaxJets : 0;
+        const auto uploads=sim.GridUploads();
+        constexpr int burst=6,warm=4,rounds=24;
+        for(int step=-warm;step<rounds;++step) {
+            if(mode==3)++grid->serial;
+            context->Begin(epoch.Get());context->End(first.Get());
+            LARGE_INTEGER t0{},t1{};QueryPerformanceCounter(&t0);
+            for(int tick=0;tick<burst;++tick) {
+                f.now+=.0501f;
+                if(!sim.Simulate(context,f))return 1;
+            }
+            QueryPerformanceCounter(&t1);
+            context->End(last.Get());context->End(epoch.Get());
+            D3D11_QUERY_DATA_TIMESTAMP_DISJOINT time{};UINT64 a=0,b=0;
+            if(!read(epoch.Get(),time) || !read(first.Get(),a) || !read(last.Get(),b))return 1;
+            if(step<0 || time.Disjoint || !time.Frequency || b<a)continue;
+            gpu.push_back(double(b-a)*1000./double(time.Frequency)/burst);
+            cpu.push_back(double(t1.QuadPart-t0.QuadPart)*1000./double(hz.QuadPart)/burst);
+        }
+        if(gpu.size()<20)return 1;
+        std::sort(gpu.begin(),gpu.end());std::sort(cpu.begin(),cpu.end());
+        const char* names[]={"constant","map","map+80 windows","map+80 windows, upload every six steps"};
+        std::printf("wind %s: %zu samples GPU p50/p95 %.4f/%.4f ms, CPU p50/p95 %.4f/%.4f ms, uploads=%llu\n",
+            names[mode],cpu.size(),gpu[gpu.size()/2],gpu[gpu.size()*19/20],cpu[cpu.size()/2],cpu[cpu.size()*19/20],
+            sim.GridUploads()-uploads);
+    }
+    return sim.GridUploads()==29 ? 0:1;
+}
 }  // namespace
 
-int main() {
+int main(int argc,char** argv) {
+    const bool hardware=argc==2 && !std::strcmp(argv[1],"--wind-timing");
+    if(argc!=1 && !hardware)return 2;
     ComPtr<ID3D11Device> device;ComPtr<ID3D11DeviceContext> context;
     D3D_FEATURE_LEVEL level{};
-    if(FAILED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&device,&level,&context)) ||
-       level<D3D_FEATURE_LEVEL_11_0){std::printf("gpufx_compute: no WARP device; skipped\n");return 77;}
+    if(FAILED(D3D11CreateDevice(nullptr,hardware ? D3D_DRIVER_TYPE_HARDWARE:D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&device,&level,&context)) ||
+       level<D3D_FEATURE_LEVEL_11_0){std::printf("gpufx_compute: no %s device; skipped\n",hardware ? "hardware":"WARP");return 77;}
     HMODULE compiler=LoadLibraryExW(L"d3dcompiler_47.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
     if(!compiler){std::printf("gpufx_compute: no d3dcompiler_47; skipped\n");return 77;}
     const auto compile=reinterpret_cast<pD3DCompile>(reinterpret_cast<void*>(GetProcAddress(compiler,"D3DCompile")));
+    if(hardware) {
+        const int result=WindTiming(device.Get(),context.Get(),compile);
+        FreeLibrary(compiler);return result;
+    }
     ComputeSim sim;
     CHECK(sim.Init(device.Get(),compile));
     if(!sim.Ready()){std::printf("gpufx_compute: %s\n",sim.Failure() ? sim.Failure() : "not ready");return 1;}
@@ -718,6 +1011,7 @@ int main() {
             CHECK(sign*readings.rows[1].sample[1]>sign*readings.rows[0].sample[1]);
         }
     }
+    WorldWind(device.Get(),context.Get(),compile);
     FreeLibrary(compiler);
     if(failures){std::printf("gpufx_compute: %d failure(s)\n",failures);return 1;}
     std::printf("gpufx_compute: ok\n");

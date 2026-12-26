@@ -806,6 +806,14 @@
    ],
    "scripts": []
   },
+  "building_airflow": {
+   "labels": [
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "building_collapse_motion": {
    "labels": [
     "plugin-core",
@@ -2536,6 +2544,15 @@
    "labels": [
     "plugin-core",
     "plugin-native"
+   ],
+   "scripts": []
+  },
+  "distant_pose": {
+   "labels": [
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-support"
    ],
    "scripts": []
   },
@@ -5193,6 +5210,7 @@
     "plugin-hud",
     "plugin-native",
     "plugin-net",
+    "plugin-support",
     "test-data"
    ],
    "scripts": []
@@ -6968,6 +6986,16 @@
     "tools/terrain_check.py"
    ]
   },
+  "map_wind": {
+   "labels": [
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-support",
+    "test-data"
+   ],
+   "scripts": []
+  },
   "mapcache": {
    "labels": [
     "autoturret-tools",
@@ -7644,7 +7672,9 @@
   "native_bone_update": {
    "labels": [
     "plugin-core",
-    "plugin-native"
+    "plugin-hud",
+    "plugin-native",
+    "plugin-support"
    ],
    "scripts": []
   },
@@ -12775,12 +12805,27 @@
    ],
    "scripts": []
   },
+  "wind_ground": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "wind_sound": {
    "labels": [
     "misc",
     "plugin-core",
     "plugin-native",
     "test-data"
+   ],
+   "scripts": []
+  },
+  "wind_vents": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-support"
    ],
    "scripts": []
   },

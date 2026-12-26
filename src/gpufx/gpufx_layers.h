@@ -12,6 +12,7 @@
 // crowded blast is fewer, bigger puffs, never a cut. Everything is visual and made on each machine from its own events.
 #pragma once
 #include "gpufx_sim.h"
+#include "gpufx_decoration.h"
 #include "gpufx.h"
 
 #include <algorithm>
@@ -469,7 +470,8 @@ int SpawnShot(P& pool,const LayerDescs& l,Rng& rng,const ShotEvent& e,float lod)
 
 // A blast's layers into the pool; returns the particles spawned.
 template<class P>
-int SpawnBlast(P& pool,const LayerDescs& l,Rng& rng,const BlastEvent& e,float lod,const BlastCounts* selected=nullptr) noexcept {
+int SpawnBlast(P& pool,const LayerDescs& l,Rng& rng,const BlastEvent& e,float lod,const BlastCounts* selected=nullptr,
+               decor::Filter grit={}) noexcept {
     const BlastCounts c=selected ? *selected : CountBlast(e,lod);
     const float g=LodGrow(lod);
     const float r=e.radius;
@@ -499,6 +501,13 @@ int SpawnBlast(P& pool,const LayerDescs& l,Rng& rng,const BlastEvent& e,float lo
         made+=pool.Spawn(l.black,p,v,rng,g*sLow)>=0;
     }
     for(int i=0;i<c.debris;++i) {
+        // Only the tiny decorative dark specks. Neither the tracked
+        // ejecta blocks nor any smoke/thermal layer goes through here.
+        if(grit.Omit(static_cast<unsigned>(i))) {
+            for(int k=0;k<5;++k)rng.Next(); // x,z, angle, elevation, speed
+            decor::Skip(pool,rng);
+            continue;
+        }
         at(0.1f*s,0.1f*s,p);
         const float t=rng.Range(0.0f,6.2831853f),out=rng.Range(0.2f,0.8f);
         const float speed=rng.Range(14.0f,30.0f)*up;
@@ -524,7 +533,7 @@ int SpawnBlast(P& pool,const LayerDescs& l,Rng& rng,const BlastEvent& e,float lo
 // A collapse event's layers into the pool; returns the particles spawned. Puffs are sized by the footprint's square
 // root (BlastScale), so a wide slab is a wide low cloud, not a wall.
 template<class P>
-int SpawnCollapse(P& pool,const LayerDescs& l,Rng& rng,const CollapseEvent& e,float lod) noexcept {
+int SpawnCollapse(P& pool,const LayerDescs& l,Rng& rng,const CollapseEvent& e,float lod,decor::Filter chips={}) noexcept {
     const CollapseCounts c=CountCollapse(e,lod);
     const float g=LodGrow(lod);
     const float fx=std::clamp(std::isfinite(e.footprint[0]) ? e.footprint[0] : 4.0f,0.5f,200.0f);
@@ -565,6 +574,11 @@ int SpawnCollapse(P& pool,const LayerDescs& l,Rng& rng,const CollapseEvent& e,fl
         made+=pool.Spawn(l.collapsePlume,p,v,rng,g*s*0.8f)>=0;
     }
     for(int i=0;i<c.chips;++i) {
+        if(chips.Omit(static_cast<unsigned>(i))) {
+            for(int k=0;k<5;++k)rng.Next();
+            decor::Skip(pool,rng);
+            continue;
+        }
         at(0.9f,e.pos[1],0.3f,p);
         const float t=rng.Range(0.0f,6.2831853f),out=rng.Range(0.3f,0.9f),speed=rng.Range(5.0f,14.0f)*sp*0.7f;
         const float v[3]{std::cos(t)*out*speed,speed*std::sqrt(1.0f-out*out),std::sin(t)*out*speed};

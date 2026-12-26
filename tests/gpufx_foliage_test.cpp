@@ -21,6 +21,62 @@ using foliage::Renderer;
 using foliage::Shaders;
 constexpr UINT W=160,H=96;
 
+unsigned mapReads=0,windowReads=0;
+crew::windflow::Sample AtPlant(const float* p,crew::wind::Vec,bool windows) noexcept {
+    ++mapReads;
+    if(windows)++windowReads;
+    if(p[1]>4.f)return {{-4.f,0,3.f,0.f},0.f};
+    if(p[0]>50.f)return {{-6.f,-22.f,0.f,70.f},0.f};
+    return windows ? crew::windflow::Sample{{8,0,0,0},.8f} : crew::windflow::Sample{{2,0,0,0},0};
+}
+void LocalWeather() {
+    const float first[]{0,0,0},second[]{100,0,0},wind[]{1,0,0};
+    foliage::Air samples{};samples.sample=AtPlant;
+    foliage::Field field;
+    CHECK(field.Advance(0,.05f,wind,first,second,nullptr,0,samples));
+    const int mid=8*16+8;
+    const auto& f=field.Data();
+    CHECK(f.local[0][mid].grassX==8 && f.local[0][mid].crownX== -4 && f.local[0][mid].crownZ==3);
+    CHECK(f.local[1][mid].grassX< -4.f && f.local[1][mid].grassX> -5.f);
+    CHECK(f.bend[1][mid].down>.1f && f.leaf[1][mid].down==0);
+    const unsigned firstReads=mapReads;
+    samples.probe.count=1;samples.probe.when=.05f;
+    samples.probe.rows[0].sample[0]= -5.f;
+    CHECK(field.Advance(.05f,.05f,wind,first,second,nullptr,0,samples));
+    // Probe contains opening velocity. Its base is +2, not +8.
+    CHECK(f.local[0][mid].grassX== -3.f && f.local[1][mid].grassX< -4.f);
+    CHECK(mapReads-firstReads<firstReads/2);
+    CHECK(field.Advance(.40f,.05f,wind,first,nullptr,nullptr,0,samples));
+    CHECK(f.local[0][mid].grassX==8 && f.focus[1].valid==0);
+    const float backward[]{-4,0,-2};
+    CHECK(field.Advance(.5f,.1f,wind,backward,nullptr,nullptr,0,samples));
+    CHECK(f.local[0][mid+18].grassX==8 && f.local[0][mid+18].crownX== -4.f);
+    crew::windflow::Environment nearby{};
+    auto& vents=nearby.windows[0];vents.count=1;
+    auto& jet=vents.jets[0];
+    jet.speed=-8;jet.normal[0]=1;jet.center[0]=2;
+    jet.halfWidth=jet.halfHeight=1;jet.reach=8;
+    samples.ambient=&nearby;
+    samples.probe={};
+    field.Clear();windowReads=0;
+    CHECK(field.Advance(1.f,.05f,wind,first,second,nullptr,0,samples));
+    CHECK(f.local[0][mid].grassX==8 && f.local[0][mid-3].grassX==8 && f.local[0][mid+3].grassX==2);
+    CHECK(windowReads>0 && windowReads<24);
+    const auto few=windowReads;
+    jet.center[1]=6.25f;
+    jet.normal[0]=jet.normal[2]=.70710678f;
+    foliage::Apertures projected;
+    projected.Mark(jet,-16,.23f,-16);
+    CHECK(!projected.Covers(mid,0) && projected.Covers(mid,1) && projected.Covers(mid-34,1));
+    for(int i=1;i<=3;++i) {
+        const float advancing[]{2.f*i,0,0};
+        CHECK(field.Advance(1.f+i*.05f,.05f,wind,advancing,nullptr,nullptr,0,samples));
+    }
+    CHECK(f.local[0][mid-3].grassX==2);
+    std::printf("map sites: %u opening queries for one inlet over two views\n",few);
+    std::printf("map sites: %u initial reads, two views, window +8 / residual -3 / crown -4 m/s\n",firstReads);
+}
+
 void Wind() {
     const float eye[]{0.f,0.f,0.f},other[]{100.f,0.f,0.f},still[]{0.f,0.f,0.f};
     const float speed[]{17.f,0.f,0.f},hub[]{0.f,6.f,0.f},down[]{0.f,-1.f,0.f};
@@ -300,6 +356,68 @@ float Centre(const std::vector<unsigned char>& image,UINT y) {
     return count ? sum/count : -1;
 }
 
+bool Volume(Rig& rig,ComPtr<ID3D11ShaderResourceView>& view,ComPtr<ID3D11SamplerState>& sampler) {
+    constexpr unsigned depth=crew::windflow::kLevels+1;
+    crew::windflow::Value voxels[depth*4]{};
+    for(unsigned i=4;i<depth*4;++i)voxels[i].x=i<8 ? -5.f : 5.f;
+    D3D11_TEXTURE3D_DESC d{};d.Width=d.Height=2;d.Depth=depth;d.MipLevels=1;
+    d.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;d.Usage=D3D11_USAGE_IMMUTABLE;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+    const D3D11_SUBRESOURCE_DATA data{voxels,32,64};
+    ComPtr<ID3D11Texture3D> t;
+    D3D11_SAMPLER_DESC sd{};sd.Filter=D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
+    sd.AddressU=sd.AddressV=sd.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
+    sd.MaxAnisotropy=1;sd.ComparisonFunc=D3D11_COMPARISON_NEVER;
+    return SUCCEEDED(rig.d->CreateTexture3D(&d,&data,&t)) &&
+           SUCCEEDED(rig.d->CreateShaderResourceView(t.Get(),nullptr,&view)) &&
+           SUCCEEDED(rig.d->CreateSamplerState(&sd,&sampler));
+}
+void MapTexture(Rig& rig) {
+    // Same GS draw at the first two heights of an otherwise uniform map.
+    // Change the coordinate origin instead of moving the plant on screen.
+    constexpr unsigned depth=crew::windflow::kLevels+1;
+    ComPtr<ID3D11ShaderResourceView> view;
+    ComPtr<ID3D11SamplerState> sampler,sentinel;
+    if(!Volume(rig,view,sampler)){CHECK(false);return;}
+    D3D11_SAMPLER_DESC sd{};sampler->GetDesc(&sd);
+    sd.Filter=D3D11_FILTER_MIN_MAG_MIP_POINT;
+    CHECK(SUCCEEDED(rig.d->CreateSamplerState(&sd,&sentinel)));
+    if(!view || !sampler || !sentinel)return;
+    rig.c->GSSetSamplers(7,1,sentinel.GetAddressOf());
+    std::shared_ptr<windtexture::Binding> owner;
+    float corner[4]{-1,0,-1,0};const float extent[]{.5f,.5f,1.f/depth,float(depth-2)};
+    Frame frame{};frame.active=1;frame.time=2;
+    const auto publish=[&](unsigned serial) {
+        windtexture::Publish(owner,windtexture::Epoch(),rig.c.Get(),view.Get(),sampler.Get(),corner,extent,serial,2.f);
+    };
+    const auto still=rig.Picture(2,frame,101);
+    publish(1);
+    const auto low=rig.Picture(2,frame,101);
+    CHECK(Centre(low,17)<Centre(still,17)-8 && std::fabs(Centre(low,83)-Centre(still,83))<=1.f);
+    CHECK(!windtexture::Read(nullptr,2.f) && !windtexture::Read(rig.c.Get(),2.6f));
+    windtexture::Invalidate();
+    CHECK(!windtexture::Read(rig.c.Get(),2.f));
+    CHECK(rig.Picture(2,frame,101)==still);
+    corner[1]=-8.f;publish(1);
+    const auto high=rig.Picture(2,frame,101);
+    CHECK(Centre(high,17)>Centre(still,17)+8);
+    frame.focus[0]={-16,0,-16,2};
+    for(auto& v:frame.local[0])v={-5,0,5,0};
+    const auto local=rig.Picture(2,frame,102);
+    CHECK(Centre(local,17)<Centre(still,17)-8);
+    frame.focus[0]={84,-6,-16,2};frame.focus[1]={-16,-6,-16,2};
+    for(auto& v:frame.local[1])v={5,0,-5,0};
+    const auto crown=rig.Picture(2,frame,103,true);
+    CHECK(Centre(crown,17)<Centre(still,17)-3 && std::fabs(Centre(crown,83)-Centre(still,83))<=1.f);
+    ComPtr<ID3D11ShaderResourceView> after;ComPtr<ID3D11SamplerState> actual;
+    rig.c->GSGetShaderResources(7,1,&after);rig.c->GSGetSamplers(7,1,&actual);
+    CHECK(!after && actual.Get()==sentinel.Get());
+    owner.reset();
+    CHECK(!windtexture::Read(rig.c.Get(),2.f));
+    std::printf("map GS: %.1f px at 2 m, %.1f px at 8 m, %.1f px in the local jet\n",
+        double(Centre(low,17)-Centre(still,17)),double(Centre(high,17)-Centre(still,17)),
+        double(Centre(local,17)-Centre(still,17)));
+}
+
 // Opt-in only. Interleave the same grid with and without the added
 // geometry stage. No readback, query polling or scene setup in the window.
 int HardwareTiming() {
@@ -324,8 +442,17 @@ int HardwareTiming() {
     };
     constexpr int repeats=16;
     LARGE_INTEGER frequency{};QueryPerformanceFrequency(&frequency);
-    Frame f{};f.active=1;f.windX=5;f.focus[0]={-16,0,-16,1};
+    Frame f{};f.active=1;f.windX=5;f.focus[0]={-16,0,-16,2};
     for(auto& cell:f.bend[0])cell={.16f,.02f,.21f,0};
+    for(auto& cell:f.leaf[0])cell={.16f,.02f,.21f,0};
+    for(auto& site:f.local[0])site={3,0,-4,0};
+    ComPtr<ID3D11ShaderResourceView> view;ComPtr<ID3D11SamplerState> sampler;
+    if(!Volume(rig,view,sampler))return 7;
+    constexpr unsigned depth=crew::windflow::kLevels+1;
+    const float corner[]{-1,0,-1,0},extent[]{.5f,.5f,1.f/depth,float(depth-2)};
+    std::shared_ptr<windtexture::Binding> owner;
+    windtexture::Publish(owner,windtexture::Epoch(),rig.c.Get(),view.Get(),sampler.Get(),corner,extent,1,0.f);
+    if(!owner)return 7;
     for(unsigned variant:{0u,2u}) {
         rig.c->VSSetShader(rig.vs[variant].Get(),nullptr,0);
         rig.c->PSSetShader(rig.ps[variant].Get(),nullptr,0);
@@ -338,7 +465,7 @@ int HardwareTiming() {
             for(int i=0;i<repeats;++i) {
                 if(active) {
                     const auto serial=1u+variant*36u*repeats+unsigned(sample*repeats+i);
-                    f.time=float(serial)/60.f;
+                    f.phaseX=float(serial)/60.f;
                     if(!rig.renderer.Draw(rig.c.Get(),rig.indexCount,0,0,2,rig.shaders,f,serial,variant==2))return 4;
                 } else rig.c->DrawIndexed(rig.indexCount,0,0);
             }
@@ -363,7 +490,7 @@ int HardwareTiming() {
 } // namespace
 int main(int argc,char** argv) {
     if(argc==2 && !std::strcmp(argv[1],"--hardware-timing"))return HardwareTiming();
-    Wind();Windsock();
+    Wind();LocalWeather();Windsock();
     if(failures)return 1;
     Rig rig;if(!rig.Open())return 77;
     if(!rig.Init())return 2;
@@ -387,6 +514,7 @@ int main(int argc,char** argv) {
         CHECK(Centre(still,17)>0.f && tip< -3.f && std::fabs(root)<=1.f);
     }
     CHECK(!rig.renderer.Draw(rig.c.Get(),4,0,0,1,rig.shaders,f,15,true));
+    MapTexture(rig);
     rig.c->GSSetConstantBuffers(12,1,rig.system.GetAddressOf());
     CHECK(!rig.renderer.Draw(rig.c.Get(),4,0,0,1,rig.shaders,f,10));
     ComPtr<ID3D11Buffer> kept;rig.c->GSGetConstantBuffers(12,1,&kept);

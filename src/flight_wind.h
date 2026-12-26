@@ -38,11 +38,11 @@ struct AirMotion {
         world[0]=v.x;world[1]=v.y;world[2]=v.z;
     }
 };
-inline AirMotion CurrentAir() noexcept {
+inline AirMotion CurrentAir(const float* position=nullptr) noexcept {
 #if defined(EDF6VehicleCrew_EXPORTS)
-    return {gpufx::FlightWind()};
+    return {gpufx::FlightWind(position)};
 #else
-    return {};
+    (void)position;return {};
 #endif
 }
 } // namespace crew::fixedwing

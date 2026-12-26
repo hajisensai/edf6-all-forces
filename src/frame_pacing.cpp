@@ -74,6 +74,12 @@ const unsigned char kFencePollSig[]={0x48,0x83,0xEC,0x28,0x48,0x8B,0x09,0x33,0xD
 constexpr DWORD kFenceWaitMs=10;
 // The device init's call and the renderer whose +0x80 holds the device.
 constexpr unsigned kDeviceInitCall=0x11A33DF,kDeviceInit=0x111B420,kRenderer=0x2136FF0,kRendererDevice=0x80;
+constexpr unsigned kRendererChain=0x90;
+constexpr unsigned char kMsaaDefaultSig[]={0xC7,0x45,0xE8,0x08,0x00,0x00,0x00,0xC7,0x45,0xEC,0xFF,0xFF,0xFF,0xFF};
+constexpr unsigned char kMsaaParamSig[]={0x48,0x8B,0x43,0x28,0x48,0x89,0x44,0x24,0x40};
+constexpr unsigned char kMsaaDescSig[]={0x49,0x8B,0x46,0x10,0x48,0x89,0x45,0xD3};
+constexpr unsigned char kMsaaEndSig[]={0x45,0x8B,0x4E,0x2C,0x45,0x8B,0x46,0x28};
+constexpr unsigned char kMsaaChainSig[]={0x48,0x89,0x9F,0x90,0x00,0x00,0x00};
 constexpr LONGLONG kWait=-10000;   // 1 ms, relative, in 100 ns: the window thread's
 
 using SleepFn=void(WINAPI*)(DWORD);
@@ -281,10 +287,67 @@ void SetFrameLatency(void* renderer) noexcept {
 }
 
 using DeviceInitFn=bool(*)(void*,void*);
+// Only drive.py's temporary offline test session may run this experiment.
+// Do not rely on plugin load order: drive installs the session marker
+// before launching the process and removes it after the process exits.
+bool MsaaSession() noexcept {
+    HMODULE self=nullptr;
+    if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&MsaaSession),&self))return false;
+    wchar_t path[MAX_PATH]{};
+    const DWORD n=GetModuleFileNameW(self,path,MAX_PATH);
+    if(!n || n>=MAX_PATH)return false;
+    wchar_t* const slash=wcsrchr(path,L'\\');
+    if(!slash || wcscpy_s(slash+1,static_cast<std::size_t>(path+MAX_PATH-(slash+1)),L"EDF6Autopilot.session.json"))return false;
+    const DWORD flags=GetFileAttributesW(path);
+    return flags!=INVALID_FILE_ATTRIBUTES && !(flags&FILE_ATTRIBUTE_DIRECTORY);
+}
+int TestMsaa() noexcept {
+    const auto& c=Cfg();
+    if(!pacing::MeasurementMsaa(c.perfMsaa,c.debug,c.perfCombat || c.perfProbe>0,c.frameRateFlip,c.frameD3D12))return 0;
+    if(!MsaaSession() || EdfVrInstalled() ||
+       !edf::Matches(image,0x7006BE,kMsaaDefaultSig,sizeof(kMsaaDefaultSig)) ||
+       !edf::Matches(image,0x11A33C7,kMsaaParamSig,sizeof(kMsaaParamSig)) ||
+       !edf::Matches(image,0x111B527,kMsaaDescSig,sizeof(kMsaaDescSig)) ||
+       !edf::Matches(image,0x111B7D3,kMsaaEndSig,sizeof(kMsaaEndSig)) ||
+       !edf::Matches(image,0x111B362,kMsaaChainSig,sizeof(kMsaaChainSig))) {
+        Log("PERF MSAA refused: no compatible offline measurement session");
+        return 0;
+    }
+    return c.perfMsaa;
+}
+// The marker taken at installation is held for this one process. A reload
+// cannot start, change or persist the experiment while a mission runs.
+int testSamples=0;
+void ReportSamples(void* renderer,unsigned original) noexcept {
+    auto* chain=At<IDXGISwapChain*>(renderer,kRendererChain);
+    DXGI_SWAP_CHAIN_DESC desc{};
+    ID3D11Texture2D* buffer=nullptr;
+    if(!chain || FAILED(chain->GetDesc(&desc)) ||
+       FAILED(chain->GetBuffer(0,IID_PPV_ARGS(&buffer))) || !buffer) {
+        Log("PERF MSAA refused: no presentation buffer");
+        return;
+    }
+    D3D11_TEXTURE2D_DESC texture{};
+    buffer->GetDesc(&texture);
+    buffer->Release();
+    if(desc.SwapEffect!=DXGI_SWAP_EFFECT_DISCARD || texture.Width!=desc.BufferDesc.Width ||
+       texture.Height!=desc.BufferDesc.Height || texture.Format!=desc.BufferDesc.Format ||
+       texture.SampleDesc.Count!=desc.SampleDesc.Count || texture.SampleDesc.Quality!=desc.SampleDesc.Quality) {
+        Log("PERF MSAA refused: swap chain and back buffer disagree");
+        return;
+    }
+    Log("PERF MSAA requested=%d original=%u actual=%u quality=%u",
+        testSamples,original,texture.SampleDesc.Count,texture.SampleDesc.Quality);
+}
 // 0x111B420(renderer, params): makes the device and the swap chain, true when it did.
 bool DeviceInitHook(void* renderer,void* params) {
-    const bool made=reinterpret_cast<DeviceInitFn>(image+kDeviceInit)(renderer,params);
-    if(made)SetFrameLatency(renderer);
+    pacing::DeviceParams copy{};
+    const bool trial=testSamples && renderer==image+kRenderer && pacing::SampleCopy(params,testSamples,copy);
+    const bool made=reinterpret_cast<DeviceInitFn>(image+kDeviceInit)(renderer,trial ? &copy : params);
+    if(trial && made)ReportSamples(renderer,At<unsigned>(params,0x10));
+    else if(testSamples)Log("PERF MSAA refused: setup parameters or device initialization");
+    if(made && Cfg().maxFrameLatency)SetFrameLatency(renderer);
     return made;
 }
 }  // namespace
@@ -319,7 +382,8 @@ bool InstallRenderFence() noexcept {
 
 bool InstallFrameLatency() noexcept {
     if(!image)return false;
-    if(!Cfg().maxFrameLatency){Log("LATENCY MaxFrameLatency=0: the DXGI queue left at the game's (3)");return false;}
+    testSamples=TestMsaa();
+    if(!Cfg().maxFrameLatency && !testSamples){Log("LATENCY MaxFrameLatency=0: the DXGI queue left at the game's (3)");return false;}
     bool changed=false;
     const bool ok=edf::RedirectCall(image+kDeviceInitCall,image+kDeviceInit,reinterpret_cast<void*>(&DeviceInitHook),changed);
     if(!ok)Log("LATENCY the device init call 0x11A33DF is not as read (another hook?): the DXGI queue left as it is");

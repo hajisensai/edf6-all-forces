@@ -327,6 +327,9 @@ src/fp_view.h	BoneBox	half,centre	local	骨骼坐标里的包围盒
 src/fp_view.h	Frustum	right,up,ahead,eye,xs,ys,nearClip	scratch	绘制时由当帧相机现算
 src/frame_rate_logic.h	Quat	x,y,z,w	vector	四元数，只是旋转
 src/frame_rate_objects.cpp	Body	prev,cur	moved	插值用的前后两步根矩阵，平移部分由 frame_rate_objects.cpp 钩子平移，免得搬移那步看成跳变
+src/distant_pose.h	Eyes.Lens	eye,near2,forward	scratch	首个投影时使用的本帧各观察者位置和距离阈值，函数返回后不保留
+src/distant_pose.h	Storage	first,last	elsewhere	原点移动时 distant::Reset 作废全部历史，下一次 Draw 重新写入本帧首尾骨骼后才允许同帧复用
+src/distant_pose.h	Clip	root	elsewhere	frame_rate_view.cpp 的原点移动回调调用 distant::Reset，舍弃整个历史，下一帧重取视觉采样
 src/frame_rate_view.cpp	Camera	prev,cur,shown	moved	相机前后两步矩阵的平移部分由 frame_rate_view.cpp 钩子平移；shown 是当帧写出的结果
 src/frame_rate_view.cpp	Root	prev,cur	moved	骑乘 / 步行根的前后两步矩阵，frame_rate_view.cpp 钩子平移其平移部分
 src/gear.cpp	Gear	bind	local	起落架骨骼的绑定矩阵，父骨骼系
@@ -1030,6 +1033,8 @@ src/gpufx/gpufx_efs.h	EfsRecord	translate,scale,quat	local	原版粒子相对特
 src/gpufx/gpufx_efs.h	EfsComposite	position	scratch	解码原版顶点时的临时值
 src/gpufx/gpufx_efs.h	EfsComposite	texcoord	type	贴图坐标
 src/gpufx/gpufx_foliage.h	Bend	x,z,down,shelter	vector	局部叶片弯曲和下压量
+src/gpufx/gpufx_foliage.h	NearWind	grassX,grassZ,crownX,crownZ	vector	草尖和树冠所在高度的水平气流
+src/gpufx/gpufx_wind_texture.h	Parameters	corner,scale	frame	移动原点时 foliage::MoveOrigin 令绘制绑定失效，ComputeSim::Simulate 用新局部原点重新发布
 src/gpufx/gpufx_foliage.h	Focus	x,y,z,valid	moved	gpufx.cpp 的 OriginShiftHook 通过 foliage::MoveOrigin 平移两个本地风场窗口
 src/gpufx/gpufx_foliage.h	Frame	windX,windZ,time,active	vector	近地风速与采样时刻
 src/gpufx/gpufx_foliage.h	Frame	phaseX,phaseZ,pad	moved	gpufx.cpp 的 OriginShiftHook 通过 foliage::MoveOrigin 平移阵风相位
@@ -1105,7 +1110,15 @@ src/gpufx/gpufx_trail.h	TrailPoint	pos	scratch	每次绘制由原版拖尾节点
 src/gpufx/gpufx_trail.h	TrailVertex	pos	frame	每次绘制重建的顶点
 src/gpufx/gpufx_trail.h	TrailVertex	front	vector	朝向
 src/gpufx/gpufx_world.h	Puff	pos	scratch	生成云 / 雾团时的临时值，写进粒子记录后由粒子那边移
-src/gpufx/gpufx_world_cache.inc	Piece	vertices	local	加载期间暂存的 MDB 模型局部顶点，按名称绑定后才筛选原始几何面
+src/gpufx/gpufx_world_mesh.h	IndexedPiece	vertices	local	MDB 原始局部顶点，建筑开口判定和光追渲染共用
+src/building_airflow.h	Block	center,half,axisX,axisZ	frame	不可变快照的局部坐标，以 Scene.origin 换算到本帧，半尺寸和轴不变
+src/building_airflow.h	Opening	center,normal	frame	快照保存时的局部坐标，碰撞确认和气流解算均扣除 Scene.origin，法线不变
+src/building_airflow.h	Scene	origin	frame	快照创建时的累计原点平移量，供异步读者按差值还原
+src/building_airflow_compile.h	Job	shift	frame	任务提交时固定本批坐标系，并写入 Scene.origin
+src/building_airflow_geometry.h	Gap	center,normal	local	部件模型局部的门窗轮廓，发布时套用建筑变换
+src/building_airflow_geometry.h	Face	a,b,c	local	MDB 模型空间内的完整几何三角形
+src/building_airflow_geometry.h	Plane	normal	vector	模型立面水平法线，与场景原点无关
+src/building_airflow_runtime.inc	AirState	shift	moved	ShiftAirBuildings 累积本场景所有原点平移量
 src/gpufx/gpufx_world_geometry.h	Placement	offset	scratch	按这一帧的建筑摆放重算。只把世界三角形交给 local_atmosphere.inc 的快照，换原点即丢弃旧几何
 src/gpufx/gpufx_world_mesh.h	Bounds	low,high	local	MDB 顶点在部件模型空间的包围盒，按 MAPO 局部变换核对 DSTR
 src/gpufx/gpufx_world_mesh.h	Facet	a,b,c	local	模型空间内的原始几何面，输出时才套建筑和运动部件的世界位姿
@@ -1167,3 +1180,18 @@ src/gpufx/gpufx_rays.h	Camera	originDelta,time	vector	accumulated displacement k
 src/flight_wind.h	AirMotion	flow	vector	大气相对地面的速度，平移地图原点后各分量保持不变
 src/bullet_expand_cull_logic.h	Sweep.Input	from,to	scratch	单次碰撞投射调用前复制端点，调用返回后释放，不跨帧
 src/gpufx/gpufx.cpp	-	mapAir	vector	任务时钟下的空气流速，方向和速度均不受场景原点平移影响
+src/gpufx/gpufx_decoration.h	Cameras	eye	scratch	The game thread samples local players and cameras in this step only. No view coordinates are kept between ticks.
+src/wind_ground_logic.h	Domain	minX,minZ,sizeX,sizeZ	world	Fixed room extents and metre spans; LocalSample applies the current origin at query time only.
+src/gpufx/gpufx_compute.cpp	SimConstants	mapCorner,mapScale	frame	Each dispatch offsets the mission grid corner by the current world shift, with reciprocal texture extents.
+src/wind_vents.cpp	Building	ax,az	vector	楼体局部水平单位轴，方向在场景原点移动时保持不变
+src/map_wind.cpp	SquareSample	x,z	local	Unit fractions inside the current interpolation cell.
+src/map_wind.cpp	BoundaryCell	ground,rough,slopeX,slopeZ	world	Persistent room elevation and terrain derivatives in fixed world coordinates.
+src/map_wind.cpp	Solver	dx,dz,ix,iz	vector	Cell widths and their reciprocals.
+src/map_wind.h	Area	minX,minZ,width,depth,ground	world	Fixed mission rectangle and reference elevation shared with the terrain survey.
+src/map_wind.h	Force	point	world	map_wind_runtime.cpp subtracts the cumulative shift at injection.
+src/map_wind_runtime.cpp	-	moved	moved	gpufx.cpp forwards each shift to runtime::MoveOrigin before collecting the next frame.
+src/wind_grid.h	Value	x,y,z,heat	world	Mission-space ground altitude in plane zero, velocity and heat in other planes.
+src/wind_grid.h	Grid	minX,minZ,dx,dz	world	Fixed room corner and grid spacing. Environment carries the separate current shift.
+src/wind_grid.h	Jet	center,halfWidth	moved	gpufx.cpp calls Environment::MoveOrigin on both frame copies. Snapshot::vents stays in room space and Nearby rebases when handing off.
+src/wind_grid.h	Jet	normal,halfHeight	vector	Outward direction and aperture half span.
+src/wind_grid.h	Environment	moved	moved	gpufx.cpp moves both published and pending weather. Lookup subtracts this cumulative translation.

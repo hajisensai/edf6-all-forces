@@ -1,0 +1,592 @@
+// Mission-scale finite-volume air. The three sets of face fluxes and
+// pressure live off the game and render threads. Only a completed immutable
+// grid is published. All internal metres are relative to the mission origin.
+#include "map_wind.h"
+#include "wind_vents.h"
+#include "atmosphere.h"
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <limits>
+#include <utility>
+
+namespace crew::windflow {
+namespace {
+constexpr float kMaxVelocity=70.f;
+constexpr float kJetRadius=16.f;
+constexpr float kVerticalReach=4.f;
+inline float Sat(float v) noexcept {return std::clamp(v,0.f,1.f);}
+inline float Square(float x) noexcept {return x*x;}
+inline float Safe(float v,float lo,float hi) noexcept {return std::isfinite(v) ? std::clamp(v,lo,hi) : 0.f;}
+inline float Mix(float a,float b,float t) noexcept {return a+(b-a)*t;}
+inline Value Mix(Value a,Value b,float t) noexcept {
+    return {Mix(a.x,b.x,t),Mix(a.y,b.y,t),Mix(a.z,b.z,t),Mix(a.heat,b.heat,t)};
+}
+inline Value Limit(Value v) noexcept {
+    if(!std::isfinite(v.x+v.y+v.z+v.heat))return {};
+    const float s2=v.x*v.x+v.y*v.y+v.z*v.z;
+    if(s2>kMaxVelocity*kMaxVelocity) {
+        const float f=kMaxVelocity/std::sqrt(s2);
+        v.x*=f;v.y*=f;v.z*=f;
+    }
+    v.heat=std::clamp(v.heat,-30.f,60.f);return v;
+}
+struct Span {
+    unsigned a,b;
+    float u;
+    Span(float x,unsigned n) noexcept {
+        const float q=std::clamp(x,0.f,float(n-1));
+        a=static_cast<unsigned>(q);b=(std::min)(n-1,a+1);u=q-float(a);
+    }
+};
+struct SquareSample {
+    unsigned a,b,c,d;
+    float x,z;
+    SquareSample(const Span& sx,const Span& sz,unsigned nx) noexcept :
+        a(sz.a*nx+sx.a),b(sz.a*nx+sx.b),c(sz.b*nx+sx.a),d(sz.b*nx+sx.b),x(sx.u),z(sz.u) {}
+    Value Interpolate(const Value* v) const noexcept {
+        return Mix(Mix(v[a],v[b],x),Mix(v[c],v[d],x),z);
+    }
+    float Floor(const Value* v) const noexcept {
+        return Mix(Mix(v[a].x,v[b].x,x),Mix(v[c].x,v[d].x,x),z);
+    }
+};
+inline unsigned Cell(float x,unsigned n) noexcept {
+    return unsigned(std::clamp(x,0.f,float(n-1)));
+}
+template<class F> void Visit(const Snapshot& s,float x,float z,float distance,F visitor) noexcept {
+    if(s.vents.empty() || !s.grid || !s.grid->Valid())return;
+    const auto& g=*s.grid;
+    if(s.starts.size()!=g.nx*g.nz+1)return;
+    const unsigned x0=Cell((x-distance-g.minX)/g.dx,g.nx),x1=Cell((x+distance-g.minX)/g.dx,g.nx);
+    const unsigned z0=Cell((z-distance-g.minZ)/g.dz,g.nz),z1=Cell((z+distance-g.minZ)/g.dz,g.nz);
+    for(unsigned j=z0;j<=z1;++j) {
+        const unsigned end=s.starts[j*g.nx+x1+1];
+        for(unsigned i=s.starts[j*g.nx+x0];i<end;++i)visitor(s.vents[i].jet);
+    }
+}
+void IndexVents(Snapshot& s) {
+    if(s.vents.empty())return;
+    const auto& g=*s.grid;
+    const auto key=[&g](const Released& r){
+        return Cell((r.jet.center[2]-g.minZ)/g.dz,g.nz)*g.nx+Cell((r.jet.center[0]-g.minX)/g.dx,g.nx);
+    };
+    // Stable counting sort. Within a cell equal-distance ties are resolved
+    // in the original building/portal order for a stationary camera.
+    s.starts.assign(g.nx*g.nz+1,0u);
+    for(const auto& r:s.vents)++s.starts[key(r)+1];
+    for(std::size_t i=1;i<s.starts.size();++i)s.starts[i]+=s.starts[i-1];
+    auto head=s.starts;
+    std::vector<Released> ordered(s.vents.size());
+    for(const auto& r:s.vents)ordered[head[key(r)]++]=r;
+    s.vents.swap(ordered);
+}
+} // namespace
+
+bool Area::Valid() const noexcept {
+    return nx>=2 && nx<=kMaxX && nz>=2 && nz<=kMaxZ &&
+        std::isfinite(minX+minZ+width+depth+ground) && width>=nx && depth>=nz;
+}
+bool Area::SameDomain(const Area& b) const noexcept {
+    return nx==b.nx && nz==b.nz && minX==b.minX && minZ==b.minZ && width==b.width && depth==b.depth;
+}
+float AltitudeAboveGround(float layer) noexcept {
+    return 6.f*std::exp2(layer)-4.f;
+}
+Value SampleGrid(const Grid& g,float x,float y,float z) noexcept {
+    if(!g.Valid() || !std::isfinite(x+y+z))return {};
+    const SquareSample q(Span((x-g.minX)/g.dx-.5f,g.nx),Span((z-g.minZ)/g.dz-.5f,g.nz),g.nx);
+    const auto* data=g.values.data();
+    const float above=(std::max)(2.f,y-q.Floor(data));
+    const Span layer(std::log2((above+4.f)/6.f),kLevels);
+    const unsigned n=g.nx*g.nz;
+    return Mix(q.Interpolate(data+(layer.a+1)*n),q.Interpolate(data+(layer.b+1)*n),layer.u);
+}
+Sample WindowFlow(const Jet& jet,float x,float y,float z) noexcept {
+    Sample s{};
+    if(!(jet.reach>.05f && jet.halfWidth>0 && jet.halfHeight>0) || std::fabs(jet.speed)<.005f)return s;
+    const float a=x-jet.center[0],b=y-jet.center[1],c=z-jet.center[2];
+    const float signedRun=(a*jet.normal[0]+c*jet.normal[2])*(jet.speed>0 ? 1.f : -1.f);
+    if(signedRun< -1.2f || signedRun>=jet.reach)return s;
+    const float run=(std::max)(0.f,signedRun);
+    const float across=a*jet.normal[2]-c*jet.normal[0];
+    const float spread=run*.12f;
+    const float lateral=std::fabs(across)/(jet.halfWidth+spread);
+    const float vertical=std::fabs(b)/(jet.halfHeight+spread);
+    if(!(lateral<1.2f && vertical<1.2f))return s;
+    const float falloff=Sat((1.2f-lateral)*2.5f)*Sat((1.2f-vertical)*2.5f)*
+        (signedRun<0.f ? Sat(1.f+signedRun/1.2f) : Sat(1.f-run/jet.reach));
+    const float speed=jet.speed*falloff;
+    s.flow={jet.normal[0]*speed,0,jet.normal[2]*speed,jet.heat*falloff};
+    s.whistle=Sat(std::fabs(speed)*.16f)*Sat(1.f/(.55f+jet.halfWidth));
+    return s;
+}
+Sample Snapshot::At(float x,float y,float z,bool windows) const noexcept {
+    if(!grid || !std::isfinite(x+y+z))return {};
+    Sample s{SampleGrid(*grid,x,y,z),0};
+    if(!windows || vents.empty())return s;
+    // Use the most influential stream at an overlap. The upper/lower
+    // halves of one opening are alternate streamline samples, not impulses
+    // to add twice. Preserve ambient tangential velocity at the aperture.
+    float best=0;
+    const auto base=s.flow;
+    Visit(*this,x,z,kJetRadius+4.f,[&](const Jet& jet){
+        const auto p=WindowFlow(jet,x,y,z);
+        const float d=p.flow.x*jet.normal[0]+p.flow.z*jet.normal[2];
+        if(std::fabs(d)>best) {
+            best=std::fabs(d);
+            const float k=Sat(best/std::fabs(jet.speed));
+            const float ambient=base.x*jet.normal[0]+base.z*jet.normal[2];
+            s.flow.x=base.x+(d-ambient*k)*jet.normal[0];
+            s.flow.z=base.z+(d-ambient*k)*jet.normal[2];
+            s.flow.heat=base.heat*(1.f-k)+p.flow.heat;
+        }
+        s.whistle=(std::max)(s.whistle,p.whistle);
+    });
+    return s;
+}
+void Snapshot::Nearby(const float* local,const float* moved,Ventilation& out) const noexcept {
+    out.count=0;
+    if(!local || !moved || vents.empty())return;
+    const float x=local[0]-moved[0],y=local[1]-moved[1],z=local[2]-moved[2];
+    if(!std::isfinite(x+y+z))return;
+    float dist[kMaxJets]{};
+    Visit(*this,x,z,36.f,[&](const Jet& j) {
+        const float dx=x-j.center[0],dy=y-j.center[1],dz=z-j.center[2];
+        if(std::fabs(dx)>20.f+j.reach || std::fabs(dz)>20.f+j.reach || std::fabs(dy)>11.f+j.halfHeight)return;
+        const float d2=dx*dx+dz*dz+3.f*dy*dy;
+        unsigned at=out.count;
+        if(at==kMaxJets && d2>=dist[at-1])return;
+        while(at && d2<dist[at-1]) {
+            if(at<kMaxJets){dist[at]=dist[at-1];out.jets[at]=out.jets[at-1];}
+            --at;
+        }
+        if(at<kMaxJets) {
+            if(out.count<kMaxJets)++out.count;
+            out.jets[at]=j;dist[at]=d2;
+            for(int i=0;i<3;++i)out.jets[at].center[i]+=moved[i];
+        }
+    });
+}
+
+namespace {
+struct BoundaryCell {
+    float ground=0,rough=0,slopeX=0,slopeZ=0;
+};
+struct Face {float u=0,v=0,w=0;};
+struct Layer {
+    float h=0,dy=0,vertical=0,below=0,invY=0;
+    float steering=0,loss=0,conduct=0,temp=0,rho=0,gravity=0,shear=0,skin=0;
+};
+struct Obstacle {
+    float roof=0,base=0,left=0,right=0,front=0,back=0;
+    std::uint64_t key=0;
+};
+struct Stencil {
+    float linear[6]{}; // normalised neighbour coefficients
+    float rhs=0;
+};
+inline Value SamplePlane(const Value* p,unsigned i,unsigned sx,float x,float z) noexcept {
+    return Mix(Mix(p[i],p[i+1],x),Mix(p[i+sx],p[i+sx+1],x),z);
+}
+inline Value Backtrace(const Value* p,unsigned row,unsigned plane,unsigned i,float x,float y,float z) noexcept {
+    // The interpolation can reach a one-cell halo in any direction.
+    if (x<0) {--i;x+=1.f;}
+    if (z<0) {i-=row;z+=1.f;}
+    if (y<0) {i-=plane;y+=1.f;}
+    const auto a=SamplePlane(p,i,row,x,z);
+    if (y==0.f)return a;
+    return Mix(a,SamplePlane(p,i+plane,row,x,z),y);
+}
+inline float AreaOverlap(float a,float b,float c,float d) noexcept {
+    return (std::max)(0.f,(std::min)(b,d)-(std::max)(a,c));
+}
+} // namespace
+
+struct Solver::State {
+    Area domain{};
+    unsigned row=0,plane=0,surface=0,total=0;
+    std::uint64_t mission=0,revision=0,stamp=0,terrainRevision=0;
+    float dx=1,dz=1,ix=1,iz=1;
+    std::vector<BoundaryCell> floor;
+    std::vector<float> pore,pressure,nextPressure,exterior;
+    std::vector<Value> fluid,transport;
+    std::vector<Face> tentative,conductance;
+    std::vector<Stencil> stencils;
+    std::array<Layer,kLevels> strata{};
+    std::array<Value,kLevels> ambient{};
+    std::vector<Obstacle> boxes;
+    unsigned known=0,solid=0;
+    bool prepared=false;
+    VentSolver vents;
+    std::shared_ptr<const Snapshot> last;
+    unsigned At(unsigned x,unsigned y,unsigned z) const noexcept {
+        return (y+1)*plane+(z+1)*row+x+1;
+    }
+    void Init(const Input& in) {
+        mission=in.mission;domain=in.bounds;
+        row=domain.nx+2;plane=row*(domain.nz+2);surface=domain.nx*domain.nz;
+        total=plane*(kLevels+2);
+        dx=domain.width/domain.nx;dz=domain.depth/domain.nz;ix=1.f/dx;iz=1.f/dz;
+        fluid.assign(total,{});transport.resize(total);
+        floor.assign(plane,{});pore.assign(total,1.f);
+        pressure.assign(total,0.f);nextPressure.assign(total,0.f);
+        tentative.assign(total,{});conductance.assign(total,{});
+        exterior.resize(surface*kLevels);stencils.resize(total);
+        prepared=false;vents=VentSolver{};
+        for(unsigned k=0;k<kLevels;++k) {
+            Layer& m=strata[k];
+            m.h=AltitudeAboveGround(float(k));
+            m.dy=4.f*float(1u<<k);
+            m.invY=1.f/m.dy;
+            m.vertical=k+1==kLevels ? m.invY : 1.f/(1.5f*m.dy);
+            m.below=k ? 1.f/(m.dy*.75f) : 0.f;
+            const auto air=atmo::LayerAt(atmo::Altitude(domain.ground+m.h));
+            m.rho=(std::max)(air.rho,.15f);
+            m.temp=air.kelvin;m.gravity=air.g;
+            m.shear=1.f+.115f*std::log((m.h+8.f)/10.f);
+            m.skin=1.f/(1.f+.065f*m.h);
+        }
+    }
+    void Terrain(const Input& in) {
+        known=0;
+        const auto& ground=in.ground;
+        const bool valid=ground && ground->nx==domain.nx && ground->nz==domain.nz && ground->cells.size()==surface;
+        terrainRevision=valid ? ground->revision : 0;
+        const unsigned nx=domain.nx,nz=domain.nz;
+        // The nearest surveyed sample fills an unsurveyed cell until its
+        // real data arrives. Do not manufacture walls at survey frontiers.
+        std::vector<unsigned> filled;filled.reserve(surface);
+        for(unsigned z=0;z<nz;++z)for(unsigned x=0;x<nx;++x) {
+            const unsigned i=(z+1)*row+x+1;
+            auto& f=floor[i];f={};f.rough=-1;
+            if(!valid)continue;
+            const auto& c=ground->cells[z*nx+x];
+            if(!c.known || !std::isfinite(c.y) || std::fabs(c.y)>1.e5f)continue;
+            f.ground=c.y;f.rough=Safe(c.roughness,0.f,1.f);filled.push_back(i);
+        }
+        known=static_cast<unsigned>(filled.size());
+        if(!known) {
+            for(auto& f:floor)f={domain.ground,0,0,0};
+            return;
+        }
+        for(unsigned p=0;p<filled.size();++p) {
+            const unsigned i=filled[p];
+            for(const unsigned j:{i-1,i+1,i-row,i+row})if(floor[j].rough<0.f) {
+                floor[j]=floor[i];filled.push_back(j);
+            }
+        }
+        for(unsigned z=1;z<=nz;++z) {
+            floor[z*row]=floor[z*row+1];floor[z*row+nx+1]=floor[z*row+nx];
+        }
+        for(unsigned x=1;x<=nx;++x) {
+            floor[x]=floor[row+x];floor[(nz+1)*row+x]=floor[nz*row+x];
+        }
+        for(unsigned z=1;z<=nz;++z)for(unsigned x=1;x<=nx;++x) {
+            const unsigned i=z*row+x;
+            floor[i].slopeX=Safe(.5f*ix*(floor[i+1].ground-floor[i-1].ground),-.82f,.82f);
+            floor[i].slopeZ=Safe(.5f*iz*(floor[i+row].ground-floor[i-row].ground),-.82f,.82f);
+        }
+    }
+
+    void Buildings(const buildingair::Scene* scene) {
+        boxes.clear();
+        stamp=scene ? scene->stamp : 0;revision=scene ? scene->revision : 0;
+        if(!scene)return;
+        // Bound each structure once, not once per overlapping wall and roof.
+        // Small ducts are handled by the coupled opening network below.
+        for(const auto& part:scene->blocks) {
+            const float x=part.center[0]-scene->origin[0],y=part.center[1]-scene->origin[1],z=part.center[2]-scene->origin[2];
+            const float ex=std::fabs(part.axisX[0])*part.half[0]+std::fabs(part.axisZ[0])*part.half[2];
+            const float ez=std::fabs(part.axisX[2])*part.half[0]+std::fabs(part.axisZ[2])*part.half[2];
+            const float ey=part.half[1];
+            if(!(ex>0.f && ez>0.f && ey>0.f && ex<1000 && ez<1000 && ey<3000 && std::isfinite(x+y+z)))continue;
+            if(x+ex<domain.minX || z+ez<domain.minZ || x-ex>domain.minX+domain.width || z-ez>domain.minZ+domain.depth)continue;
+            boxes.push_back({y+ey,y-ey,x-ex,x+ex,z-ez,z+ez,part.building});
+        }
+        std::sort(boxes.begin(),boxes.end(),[](const Obstacle& a,const Obstacle& b){return a.key<b.key;});
+        std::size_t kept=0;
+        for(const auto& b:boxes) {
+            if(kept && boxes[kept-1].key==b.key) {
+                auto& a=boxes[kept-1];
+                a.left=(std::min)(a.left,b.left);a.right=(std::max)(a.right,b.right);
+                a.front=(std::min)(a.front,b.front);a.back=(std::max)(a.back,b.back);
+                a.base=(std::min)(a.base,b.base);a.roof=(std::max)(a.roof,b.roof);
+            } else boxes[kept++]=b;
+        }
+        boxes.resize(kept);
+    }
+    void Geometry() {
+        std::fill(pore.begin(),pore.end(),1.f);
+        solid=0;
+        const unsigned nx=domain.nx,nz=domain.nz;
+        for(const auto& b:boxes) {
+            const auto xl=Cell((b.left-domain.minX)*ix,nx),xr=Cell((b.right-domain.minX)*ix,nx);
+            const auto zl=Cell((b.front-domain.minZ)*iz,nz),zr=Cell((b.back-domain.minZ)*iz,nz);
+            for(unsigned z=zl;z<=zr;++z)for(unsigned x=xl;x<=xr;++x) {
+                const float xx=domain.minX+float(x)*dx,zz=domain.minZ+float(z)*dz;
+                const float cover=AreaOverlap(xx,xx+dx,b.left,b.right)*ix*AreaOverlap(zz,zz+dz,b.front,b.back)*iz;
+                const float base=floor[(z+1)*row+x+1].ground;
+                for(unsigned k=0;k<kLevels;++k) {
+                    const float lower=base+strata[k].dy-4.f;
+                    if(lower>b.roof)break;
+                    const float block=cover*AreaOverlap(lower,lower+strata[k].dy,b.base,b.roof)*strata[k].invY;
+                    if(block>0.f)pore[At(x,k,z)]*=1.f-Sat(block);
+                }
+            }
+        }
+        // Flux at the positive face of a cell, once only, shared by its
+        // neighbour. Lateral and upper boundaries are open, ground is closed.
+        for(unsigned k=0;k<kLevels;++k) {
+            const Layer& l=strata[k];
+            for(unsigned z=0;z<nz;++z)for(unsigned x=0;x<nx;++x) {
+                const unsigned i=At(x,k,z);
+                if(pore[i]<.9999f)++solid;
+                auto beta=[&](unsigned j){return (std::min)(pore[i],pore[j]);};
+                auto& w=conductance[i];
+                w={beta(i+1)*ix,beta(i+plane)*l.vertical,beta(i+row)*iz};
+                if(!x)conductance[i-1].u=pore[i]*ix;
+                if(!z)conductance[i-row].w=pore[i]*iz;
+            }
+            for(unsigned z=0;z<nz;++z)for(unsigned x=0;x<nx;++x) {
+                const unsigned i=At(x,k,z);
+                const auto& r=conductance[i];
+                auto& s=stencils[i];
+                s.linear[0]=conductance[i-1].u*ix;s.linear[1]=r.u*ix;
+                s.linear[2]=conductance[i-plane].v*l.invY;s.linear[3]=r.v*l.invY;
+                s.linear[4]=conductance[i-row].w*iz;s.linear[5]=r.w*iz;
+                float degree=0;for(float w:s.linear)degree+=w;
+                s.rhs=degree>1.e-10f ? 1.f/degree : 0.f;
+                for(auto& w:s.linear)w*=s.rhs;
+            }
+        }
+    }
+
+    void Weather(const Input& in,float dt,bool first) {
+        const unsigned nx=domain.nx,nz=domain.nz;
+        const float rain=Safe(in.rain,0.f,1.f);
+        const Value drive=Limit(in.inflow);
+        for(unsigned k=0;k<kLevels;++k) {
+            auto& l=strata[k];
+            // Exterior weather prescribes lateral inflow and a weak pressure
+            // gradient in the bulk. Neither resets the interior state.
+            l.steering=1.f-std::exp(-dt/(6.f+l.skin*4.f));
+            l.loss=std::exp(-dt*(.041f+.21f*rain));
+            const Value w=ambient[k]={drive.x*l.shear,drive.y,drive.z*l.shear,drive.heat};
+            const unsigned base=(k+1)*plane;
+            if(first)std::fill_n(fluid.data()+base,plane,w);
+            for(unsigned z=1;z<=nz;++z) {
+                const unsigned i=base+z*row;
+                fluid[i]=w;fluid[i+nx+1]=w;
+            }
+            std::fill_n(fluid.data()+base,row,w);
+            std::fill_n(fluid.data()+base+(nz+1)*row,row,w);
+        }
+        std::copy_n(fluid.data()+plane,plane,fluid.data());
+        std::fill_n(fluid.data()+(kLevels+1)*plane,plane,ambient[kLevels-1]);
+    }
+    void Advect(const Input& in,float dt) {
+        const float rain=Safe(in.rain,0.f,1.f);
+        for(unsigned k=0;k<kLevels;++k) {
+            const Layer& l=strata[k];
+            const Value w=ambient[k];
+            for(unsigned z=0;z<domain.nz;++z) {
+                unsigned i=At(0,k,z);
+                unsigned cell=(z+1)*row+1;
+                for(unsigned x=0;x<domain.nx;++x,++i,++cell) {
+                    const float path=pore[i];
+                    if(path<=.00001f){transport[i]={};continue;}
+                    const Value old=fluid[i];
+                    const float vx=std::clamp(-old.x*dt*ix,-1.f,1.f);
+                    const float vz=std::clamp(-old.z*dt*iz,-1.f,1.f);
+                    const float vy=std::clamp(-old.y*dt*(old.y>0.f ? l.below : l.vertical),-1.f,1.f);
+                    Value a=Backtrace(fluid.data(),row,plane,i,vx,vy,vz);
+                    const auto& ground=floor[cell];
+                    // Surface drag and partial volume from real buildings.
+                    // The open top and sides exchange heat with the exterior.
+                    const float drag=(l.skin*(.012f+.14f*ground.rough)+1.35f*(1.f-path))*dt;
+                    const float keep=1.f/(1.f+drag);
+                    a.x=Mix(a.x,w.x,l.steering)*keep;
+                    a.z=Mix(a.z,w.z,l.steering)*keep;
+                    a.y=Mix(a.y,w.y,l.steering)*keep;
+                    a.heat=Mix(w.heat,a.heat,l.loss);
+                    if(!k) {
+                        // Wet ground cools the lowest layer by evaporation.
+                        a.heat-=dt*rain*.065f;
+                    }
+                    transport[i]=a;
+                }
+            }
+        }
+    }
+    void Sources(const Input& in) {
+        for(const auto& f:in.forces) {
+            const float x=f.point[0]-domain.minX,z=f.point[2]-domain.minZ,h=f.point[1];
+            const float r=Safe(f.radius,0.f,512.f);
+            if(!(r>.01f) || !std::isfinite(x+z+h+f.expansion+f.impulse.x+f.impulse.y+f.impulse.z+f.impulse.heat) ||
+                x< -r || z< -r || x>domain.width+r || z>domain.depth+r)continue;
+            // Integrate a compact source into the cells it can touch.
+            // Bilinear sub-cell coverage keeps a moving source continuous.
+            const float rx=(std::max)(dx,r),rz=(std::max)(dz,r);
+            const unsigned x0=Cell((x-rx)*ix,domain.nx),x1=Cell((x+rx)*ix,domain.nx);
+            const unsigned z0=Cell((z-rz)*iz,domain.nz),z1=Cell((z+rz)*iz,domain.nz);
+            const float cover=(std::min)(1.f,3.14159265f*r*r*ix*iz);
+            for(unsigned j=z0;j<=z1;++j)for(unsigned i=x0;i<=x1;++i) {
+                const float du=(float(i)+.5f)*dx-x,dv=(float(j)+.5f)*dz-z;
+                const float horizontal=Sat(1.f-std::fabs(du)/rx)*Sat(1.f-std::fabs(dv)/rz);
+                if(!(horizontal>0.f))continue;
+                const float above=h-floor[(j+1)*row+i+1].ground;
+                if(above< -r-4.f)continue;
+                for(unsigned k=0;k<kLevels;++k) {
+                    const auto& layer=strata[k];
+                    const float dy=layer.h-above;
+                    const float vertical=Sat(1.f-std::fabs(dy)/(r+layer.dy));
+                    const unsigned at=At(i,k,j);
+                    const float factor=horizontal*vertical*cover*pore[at];
+                    if(!(factor>0.f))continue;
+                    const float radial=f.expansion/std::sqrt(du*du+dv*dv+dy*dy+1.f);
+                    auto& a=transport[at];
+                    a.x+=factor*(f.impulse.x+du*radial);
+                    a.y+=factor*(f.impulse.y+dy*radial);
+                    a.z+=factor*(f.impulse.z+dv*radial);
+                    a.heat+=factor*f.impulse.heat;
+                    a=Limit(a);
+                }
+            }
+        }
+    }
+    float Divergence(unsigned i,const Layer& l) const noexcept {
+        const auto& f=tentative[i];
+        return (f.u-tentative[i-1].u)*ix+(f.w-tentative[i-row].w)*iz+(f.v-tentative[i-plane].v)*l.invY;
+    }
+    void Flux(float dt,Diagnostics& stats) {
+        const auto nx=domain.nx,nz=domain.nz;
+        for(unsigned k=0;k<kLevels;++k) {
+            const auto& layer=strata[k];
+            for(unsigned z=0;z<nz;++z)for(unsigned i=At(0,k,z),end=i+nx;i<end;++i) {
+                auto& v=transport[i];
+                // Reduced gravity from the isobaric density deficit. Heat
+                // is transported separately from visible particles.
+                v.y+=dt*layer.gravity*v.heat/(layer.temp+v.heat);
+            }
+        }
+        for(unsigned k=0;k<kLevels;++k) {
+            const auto& w=ambient[k];
+            const auto& layer=strata[k];
+            for(unsigned z=0;z<nz;++z)for(unsigned i=At(0,k,z),x=0;x<nx;++x,++i) {
+                const auto& a=transport[i];
+                auto& face=tentative[i];
+                if(!x)tentative[i-1].u=w.x*pore[i];
+                if(!z)tentative[i-row].w=w.z*pore[i];
+                face.u=x+1==nx ? w.x*pore[i] : .5f*(a.x+transport[i+1].x)*(std::min)(pore[i],pore[i+1]);
+                face.w=z+1==nz ? w.z*pore[i] : .5f*(a.z+transport[i+row].z)*(std::min)(pore[i],pore[i+row]);
+                face.v=k+1==kLevels ? a.y*pore[i] : .5f*(a.y+transport[i+plane].y)*(std::min)(pore[i],pore[i+plane]);
+                const float div=Divergence(i,layer);
+                stats.divergenceBefore+=div*div;
+                // Reuse the divergence workspace in fluid until projection.
+                fluid[i].x=div*stencils[i].rhs;
+            }
+        }
+    }
+    void Project(float dt,Diagnostics& stats) {
+        const auto nx=domain.nx,nz=domain.nz;
+        std::fill(pressure.begin(),pressure.end(),0.f);
+        // Damped Jacobi with an open pressure boundary and impermeable ground.
+        // Pressure gradients use the same face area as the continuity equation.
+        constexpr unsigned iterations=12;
+        for(unsigned iter=0;iter<iterations;++iter) {
+            const float* p=pressure.data();
+            for(unsigned k=0;k<kLevels;++k)for(unsigned z=0;z<nz;++z) {
+                for(unsigned i=At(0,k,z),end=i+nx;i<end;++i) {
+                    const auto* w=stencils[i].linear;
+                    const float a=w[0]*p[i-1]+w[1]*p[i+1]+w[2]*p[i-plane]+
+                                  w[3]*p[i+plane]+w[4]*p[i-row]+w[5]*p[i+row];
+                    nextPressure[i]=Mix(p[i],a-fluid[i].x,.78f);
+                }
+            }
+            pressure.swap(nextPressure);
+        }
+        for(unsigned k=0;k<kLevels;++k) {
+            const Layer& l=strata[k];
+            for(unsigned z=0;z<nz;++z)for(unsigned i=At(0,k,z),x=0;x<nx;++x,++i) {
+                auto& f=tentative[i];
+                const auto& w=conductance[i];
+                const float p=pressure[i];
+                if(!x)tentative[i-1].u-=conductance[i-1].u*p;
+                if(!z)tentative[i-row].w-=conductance[i-row].w*p;
+                f.u-=w.u*(pressure[i+1]-p);
+                f.w-=w.w*(pressure[i+row]-p);
+                f.v-=w.v*(pressure[i+plane]-p);
+                Value a{.5f*(f.u+tentative[i-1].u),.5f*(f.v+tentative[i-plane].v),
+                        .5f*(f.w+tentative[i-row].w),transport[i].heat};
+                fluid[i]=Limit(a);
+                exterior[k*surface+z*nx+x]=Safe(p*l.rho/dt,-320.f,320.f);
+                const float divergence=Divergence(i,l);
+                stats.divergenceAfter+=divergence*divergence;
+            }
+        }
+        stats.cells=surface*kLevels;
+        stats.divergenceBefore=std::sqrt(stats.divergenceBefore/stats.cells);
+        stats.divergenceAfter=std::sqrt(stats.divergenceAfter/stats.cells);
+    }
+    void Store(Grid& out,Diagnostics& stats) const {
+        out.minX=domain.minX;out.minZ=domain.minZ;out.nx=domain.nx;out.nz=domain.nz;
+        out.dx=dx;out.dz=dz;
+        out.values.resize((kLevels+1)*surface);
+        float maxSpeed2=0;
+        for(unsigned z=0;z<domain.nz;++z)for(unsigned x=0;x<domain.nx;++x) {
+            const auto j=z*domain.nx+x;
+            const auto& f=floor[(z+1)*row+x+1];
+            out.values[j].x=f.ground;
+            for(unsigned k=0;k<kLevels;++k) {
+                Value b=fluid[At(x,k,z)];
+                // Convert the vertical component from terrain-following
+                // metres to world metres. Ridge lift falls off aloft.
+                b.y+=strata[k].skin*(b.x*f.slopeX+b.z*f.slopeZ);
+                out.values[(k+1)*surface+j]=b;
+                maxSpeed2=(std::max)(maxSpeed2,Square(b.x)+Square(b.y)+Square(b.z));
+                stats.maxHeat=(std::max)(stats.maxHeat,std::fabs(b.heat));
+                if(std::fabs(b.heat)>.02f)++stats.hot;
+            }
+        }
+        stats.peakSpeed=std::sqrt(maxSpeed2);
+        stats.known=known;stats.obstructed=solid;stats.buildings=static_cast<unsigned>(boxes.size());
+    }
+};
+
+Solver::Solver():state_(std::make_unique<State>()) {}
+Solver::~Solver()=default;
+std::shared_ptr<const Snapshot> Solver::Step(const Input& in) {
+    if(!in.bounds.Valid() || !in.serial || !std::isfinite(in.seconds) || !std::isfinite(in.dt))return {};
+    auto& s=*state_;
+    const bool first=!in.bounds.SameDomain(s.domain) || in.mission!=s.mission || !s.prepared;
+    if(!(in.dt>0.f) || (!first && in.seconds<=s.last->seconds))return first ? nullptr : s.last;
+    const auto begin=std::chrono::steady_clock::now();
+    if(first)s.Init(in);
+    const bool terrain=first || s.terrainRevision!=(in.ground ? in.ground->revision : 0);
+    const bool shape=first || s.stamp!=(in.buildings ? in.buildings->stamp : 0) ||
+        s.revision!=(in.buildings ? in.buildings->revision : 0);
+    if(terrain)s.Terrain(in);
+    if(shape)s.Buildings(in.buildings.get());
+    if(terrain || shape)s.Geometry();
+    const float dt=std::clamp(in.dt,.001f,.35f);
+    auto result=std::make_shared<Snapshot>();
+    result->mission=in.mission;result->seconds=in.seconds;
+    result->structureStamp=s.stamp;result->structureRevision=s.revision;
+    auto grid=std::make_shared<Grid>();grid->serial=in.serial;
+    s.Weather(in,dt,first);
+    s.Advect(in,dt);
+    s.Sources(in);
+    s.Flux(dt,result->stats);
+    s.Project(dt,result->stats);
+    s.Store(*grid,result->stats);
+    result->grid=std::move(grid);
+    s.vents.Step(in,s.exterior,*result);
+    IndexVents(*result);
+    result->stats.costMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();
+    s.prepared=true;s.last=result;
+    return result;
+}
+
+} // namespace crew::windflow

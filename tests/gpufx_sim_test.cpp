@@ -993,7 +993,49 @@ static void NativeEfsPool() {
     for(unsigned i=1;i<=kSmall;++i)CHECK(Pick(row,i).hit);
 }
 
+static void DecorationDistance() {
+    decor::Views views{};
+    const float origin[3]{};
+    CHECK(views.At(origin,0,&decor::Stats::grit).keep==65536);
+    static int gathers=0;
+    views.gather=[](decor::Cameras& out) noexcept {
+        ++gathers;
+        const float body[]{0,0,0},camera[]{500,0,0};
+        out.Add(body);out.Add(camera);
+    };
+    const float farCamera[3]{520,0,0};
+    CHECK(views.At(farCamera,0,&decor::Stats::grit).keep==65536);
+    CHECK(views.At(origin,0,&decor::Stats::grit).keep==65536 && gathers==1);
+    const float invalid[]{std::numeric_limits<float>::quiet_NaN(),0,0};
+    CHECK(views.At(invalid,0,&decor::Stats::grit).keep==65536);
+    decor::Views shifted{};
+    const float offset[3]{-2048.f,384.f,256.f},camera2[3]{offset[0]+500,offset[1],offset[2]};
+    shifted.cameras.Add(offset);shifted.cameras.Add(camera2);
+    unsigned previous=65536;
+    for(int m=0;m<=600;++m) {
+        const float position[]{0.f,0.f,-float(m)},moved[]{offset[0],offset[1],offset[2]-float(m)};
+        const auto f=views.At(position,4.f,&decor::Stats::grit);
+        CHECK(f.keep<=previous && f.keep==shifted.At(moved,4.f,&decor::Stats::grit).keep);
+        CHECK(!f.Omit(0));   // every burst keeps at least one visible component
+        if(m<=114)CHECK(f.keep==65536);
+        if(m>=364)CHECK(f.keep==16384);
+        if(m==200)CHECK(views.At(position,105.f,&decor::Stats::grit).keep==65536);
+        previous=f.keep;
+    }
+    // Serial and the RNG consumed by a skipped birth match an actual
+    // birth, including on the original CPU reference path.
+    static Pool<32> a,b;
+    const int aid=a.Register(Desc{}),bid=b.Register(Desc{});
+    Rng ar(817),br(817);
+    a.Spawn(aid,origin,origin,ar);a.Spawn(aid,origin,origin,ar);
+    decor::Skip(b,br);b.Spawn(bid,origin,origin,br);
+    Instance ai[2]{},bi[1]{};std::uint32_t as[2]{},bs[1]{};
+    CHECK(a.Build(ai,2,1,as)==2 && b.Build(bi,1,1,bs)==1);
+    CHECK(ar.s==br.s && as[1]==bs[0] && std::memcmp(&ai[1],&bi[0],sizeof(Instance))==0);
+}
+
 int main() {
+    DecorationDistance();
     NativeEfsPool();
     Curves();Budget();Physics();Ordering();Depth();Flipbook();Determinism();StockCard();Layers();Collapse();Efs();CoalesceRuns();CoalescePayloads();Trails();FillBudget();
     if(failures){std::printf("gpufx_sim: %d failure(s)\n",failures);return 1;}

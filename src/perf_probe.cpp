@@ -791,9 +791,17 @@ Deadline deadlines[2][2]{};
 struct FrameBudget {
     unsigned bins[1001]{},late=0,frames=0;
     unsigned late170=0,stepped=0,lateStepped=0,catchUp=0;
+    unsigned late160=0,lateStepped160=0,gameLate160=0,fenceLate160=0,tailLate160=0;
+    timing::Tick elapsedTicks=0,steppedTicks=0,worstTicks=0;
+    std::uint64_t simulationSteps=0;
     double worst=0,elapsedMs=0,stepFrameMs=0;
-    void Add(double ms,std::uint32_t steps) noexcept {
+    void Add(double ms,std::uint32_t steps,timing::Tick ticks,bool missed160) noexcept {
         ++frames;
+        elapsedTicks+=ticks;
+        if(ticks>worstTicks)worstTicks=ticks;
+        simulationSteps+=steps;
+        if(steps)steppedTicks+=ticks;
+        if(missed160){++late160;if(steps)++lateStepped160;}
         elapsedMs+=ms;
         if(steps){++stepped;stepFrameMs+=ms;}
         if(steps>1)++catchUp;
@@ -811,6 +819,7 @@ struct FrameBudget {
         return 100.;
     }
 } frameBudget;
+std::uint64_t budgetPeriod=0;
 struct Base { unsigned frames,steps,over20,over33,slowLines,slowDropped; double sum,worst; } base{};
 struct Split { unsigned frames,noStep; double input,app,draw,resolve,steps,stepCount,fence,present,tail,without; } parts{};
 // The current frame and the historical two-frames-back proxy. A render-only
@@ -851,7 +860,8 @@ void CloseFrame(LONGLONG now) noexcept {
     const double ms=static_cast<double>(now-cur.begin)*tickMs;
     const SceneStep s=SceneStepNow();
     const std::uint32_t steps=s.scene && s.scene==cur.scene ? s.count-cur.step : 0u;
-    frameBudget.Add(ms,steps);
+    const bool missed160=timing::Over160(now-cur.begin,presentHz);
+    frameBudget.Add(ms,steps,now-cur.begin,missed160);
     if(ms<1000.0) {
         ++base.frames;base.steps+=steps;base.sum+=ms;base.over20+=ms>kLateMs;base.over33+=ms>kSlowMs;
         if(ms>base.worst)base.worst=ms;
@@ -859,6 +869,12 @@ void CloseFrame(LONGLONG now) noexcept {
     const bool whole=split && cur.fenceBegin && cur.update;
     double app=0.0,stepMs=0.0,tail=0.0,fence=0.0,draw=0.0;
     if(whole) {
+        if(missed160) {
+            const auto before=cur.fenceBegin-cur.begin;
+            if(timing::Over160(before,presentHz))++frameBudget.gameLate160;
+            else if(timing::Over160(before+cur.fence,presentHz))++frameBudget.fenceLate160;
+            else ++frameBudget.tailLate160;
+        }
         draw=static_cast<double>(cur.draw)*tickMs;
         stepMs=static_cast<double>(cur.update-cur.draw)*tickMs;
         app=static_cast<double>(cur.fenceBegin-cur.inputEnd-cur.update)*tickMs;
@@ -1335,6 +1351,14 @@ Frames TakeFrames() noexcept {
         Log("PERF170 frames=%u late=%u elapsed_ms=%.6f stepped=%u late_stepped=%u stepped_ms=%.6f catchup=%u max=%.2f",
             frameBudget.frames,frameBudget.late170,frameBudget.elapsedMs,frameBudget.stepped,frameBudget.lateStepped,
             frameBudget.stepFrameMs,frameBudget.catchUp,frameBudget.worst);
+    ++budgetPeriod;
+    if(frameBudget.frames && Cfg().debug)
+        Log("PERF160 frames=%u late=%u ticks=%lld hz=%lld stepped=%u late_stepped=%u stepped_ticks=%lld steps=%llu "
+            "catchup=%u max_ticks=%lld crossed=%u/%u/%u period=%llu",
+            frameBudget.frames,frameBudget.late160,frameBudget.elapsedTicks,presentHz,
+            frameBudget.stepped,frameBudget.lateStepped160,frameBudget.steppedTicks,frameBudget.simulationSteps,
+            frameBudget.catchUp,frameBudget.worstTicks,frameBudget.gameLate160,frameBudget.fenceLate160,
+            frameBudget.tailLate160,budgetPeriod);
     frameBudget={};
     base=Base{};
     return f;
@@ -1427,6 +1451,10 @@ void Report(unsigned frames) noexcept {
             presentWindow.GapMs(tickMs),gw,pr ? ot/pr : 0.0,pr ? st/pr : 0.0,sw,u,sub[0]/f,sub[1]/f,sub[2]/f,sub[3]/f,sub[4]/f,
             sub[5]/f,me/f);
         const unsigned gaps=presentWindow.gapCount;
+        Log("PERF PRESENT160 period=%llu presents=%u gaps=%u late=%u gap_ticks=%lld max_ticks=%lld "
+            "paired=%u own_ticks=%lld prev2_ticks=%lld dropped=%u",
+            budgetPeriod,p,gaps,presentWindow.late160,presentWindow.gapTicks,presentWindow.gapWorst,
+            pr,presentWindow.ownTicks,presentWindow.prev2Ticks,dropped);
         Log("PERF LATENCY presents=%u gaps=%u gap_p95=%.1f gap_p99=%.1f paired=%u own_p95=%.1f own_p99=%.1f "
             "prev2_p95=%.1f prev2_p99=%.1f dropped=%u",p,gaps,
             latency ? latency->gap.Percentile(gaps,95) : -1.,latency ? latency->gap.Percentile(gaps,99) : -1.,pr,

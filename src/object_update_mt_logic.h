@@ -453,9 +453,12 @@ struct Engine {
     Arena arena,shadowArena;
     PendingSet* pendingSet=nullptr;
     // 队列：bit 48.. 代，bit 24..47 已发布，bit 0..23 已认领。工作线程 CAS 认领，代号防止跨 flush 的旧 CAS 成功。
-    std::atomic<std::uint64_t> queue{0};
+    // Claimants modify queue, and the arena bumps on every task. Keep
+    // both off the idle workers' polling line, and pending's gate line
+    // away from active so registration does not disturb spinning readers.
+    alignas(64) std::atomic<std::uint64_t> queue{0};
     alignas(64) volatile std::uint32_t pending=0;   // 已登记未提交的任务数（cave 的快速路径读）
-    std::atomic<bool> active{false},stop{false};
+    alignas(64) std::atomic<bool> active{false},stop{false};
     // 窗口内没活的工作线程：自旋 kSpin 次后睡在 nap 上（不空转抢核：实机 stress:100 里 8 个线程空转各吃 26% 核，
     // 把 ai::World / Havok / 游戏线程的超线程兄弟拖慢，2026-11-27）。sleepers 是睡着且还没人叫的个数；叫醒方
     // CAS 减一后 ReleaseSemaphore，线程醒来不再减。跨窗口沿用同一个等待队列，按未认领任务量唤醒。

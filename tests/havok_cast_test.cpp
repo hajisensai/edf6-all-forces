@@ -43,6 +43,76 @@ void Generate(Pair& sample,float scale,std::mt19937& rng,bool tiny) {
     for(int j=0;j<4;++j){q.tolerance[j]=0.001f;q.radius[j]=tiny ? -0.0125122f : 0.02f;}
     q.flags=256;
 }
+// The packed triples may end immediately before an inaccessible page.
+// Every input byte, including negative zero and the last partial vector,
+// participates in the cached face key. No speculative read past the end.
+void PackedBoundary() {
+    SYSTEM_INFO info{};GetSystemInfo(&info);
+    const std::size_t page=info.dwPageSize;
+    auto* mem=static_cast<unsigned char*>(VirtualAlloc(nullptr,page*2,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
+    Check(mem!=nullptr,"private packed vertices");
+    if(!mem)return;
+    DWORD old=0;
+    const BOOL guarded=VirtualProtect(mem+page,page,PAGE_NOACCESS,&old);
+    Check(guarded!=FALSE,"tail protection");
+    if(guarded) {
+        Query q{};
+        q.flags=256;
+        for(int k=0;k<3;++k)q.axis[k][k]=1.f;
+        for(unsigned na:{3u,4u}) {
+            auto* a=reinterpret_cast<float*>(mem+page-na*3*sizeof(float));
+            float same[12]{};
+            LastFace memo{};
+            memo.Update(a,na,q);memo.Update(a,na,q);
+            Check(memo.reused==1,"repeated packed key");
+            auto change=[&](unsigned char* b,unsigned n) {
+                for(unsigned i=0;i<n;++i) {
+                    const auto hits=memo.reused;
+                    b[i]^=0x80;memo.Update(a,na,q);
+                    b[i]^=0x80;memo.Update(a,na,q);
+                    Check(memo.reused==hits,"one mismatched byte invalidates cache");
+                    memo.Update(same,na,q);
+                    Check(memo.reused==hits+1,"identical bytes at another address");
+                }
+            };
+            change(reinterpret_cast<unsigned char*>(a),na*3*sizeof(float));
+            change(reinterpret_cast<unsigned char*>(&q),offsetof(Query,translation));
+        }
+        auto* b=reinterpret_cast<float*>(mem+page-24*sizeof(float));
+        b[21]=-7.f;b[22]=11.f;b[23]=-9.f;
+        const auto bounds=Box<8>(b);
+        Check(bounds.lo.m128_f32[0]==-7.f && bounds.hi.m128_f32[1]==11.f && bounds.sum.m128_f32[2]==-9.f,
+              "all three coordinates of the final corner");
+    }
+    VirtualFree(mem,0,MEM_RELEASE);
+}
+// Exercise every possible position of invalid coordinates. A guard can
+// return a native miss only with finite data, regardless of cache reuse.
+void ExtremeInputs() {
+    Pair x;
+    for(int axis=0;axis<3;++axis)x.q.axis[axis][axis]=1.f;
+    x.q.flags=256;x.q.origin[2]=12.f;
+    LastFace cache{};
+    auto classify=[&](){return Apart(x.a,x.n,x.b,8,x.q,1.f,false,0,nullptr,&cache);};
+    for(unsigned n:{3u,4u}) {
+        x.n=n;
+        Check(classify(),"finite reference separates");
+        for(float f:{std::numeric_limits<float>::quiet_NaN(),std::numeric_limits<float>::infinity(),
+                     -std::numeric_limits<float>::infinity()}) {
+            for(unsigned i=0;i<24;++i) {
+                x.b[i]=f;
+                Check(!classify(),"nonfinite B cannot cull");
+                x.b[i]=0.f;
+            }
+            for(unsigned i=0;i<3*n;++i) {
+                x.a[i]=f;
+                Check(!classify(),"nonfinite A cannot cull");
+                x.a[i]=0.f;
+            }
+            Check(classify(),"finite geometry restored");
+        }
+    }
+}
 void Conditions() {
     // The origin lies inside the axis-aligned box but behind the
     // triangle's diagonal edge. A sweep towards the edge must survive.
@@ -119,7 +189,7 @@ void Conditions() {
 } // namespace
 
 int main(int argc,char** argv) {
-    Conditions();
+    Conditions();PackedBoundary();ExtremeInputs();
     if(failures)return 1;
     if(argc!=2 || GetFileAttributesA(argv[1])==INVALID_FILE_ATTRIBUTES)return 77;
     auto* image=reinterpret_cast<unsigned char*>(LoadLibraryExA(argv[1],nullptr,DONT_RESOLVE_DLL_REFERENCES));

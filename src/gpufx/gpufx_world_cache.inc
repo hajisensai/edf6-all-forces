@@ -3,11 +3,7 @@
 // inputs and output; nothing here triggers a load or a GPU transfer.
 namespace raycache {
 namespace geo=gpufx::worldgeo;
-struct Piece {
-    std::vector<geo::Vec3> vertices;
-    std::vector<std::uint16_t> indices;
-    bool strip=false;
-};
+using Piece=geo::IndexedPiece;
 struct Pending {
     std::vector<Piece> pieces;
     std::wstring key;
@@ -33,8 +29,8 @@ struct Builder {
     unsigned serial=0,working=0,skippedGround=0,oversized=0,stageSkips=0,burstSkips=0;
     unsigned namesSeen=0,retired=0,invalid=0,capSkips=0,waits=0;
     double copyMs=0,spentMs=0,lastName=-1,firstRequest=-1;
-    bool closed=false;
-    explicit Builder(std::uint64_t stamp):shapes(std::make_shared<geo::Shapes>()) {
+    bool closed=false,render=false;
+    explicit Builder(std::uint64_t stamp,bool rays):shapes(std::make_shared<geo::Shapes>()),render(rays) {
         shapes->stamp=stamp;
         const auto map=CurrentDestruct();
         if(!map || map->hash!=stamp)return;
@@ -50,11 +46,11 @@ std::shared_ptr<const geo::Shapes> published;
 std::atomic<bool> capturing{false};
 std::mutex change;
 
-void Begin(std::uint64_t stamp) noexcept {
+void Begin(std::uint64_t stamp,bool render=true) noexcept {
     const std::lock_guard<std::mutex> guard(change);
     capturing=false;
     try {
-        auto start=stamp ? std::make_shared<Builder>(stamp) : nullptr;
+        auto start=stamp ? std::make_shared<Builder>(stamp,render) : nullptr;
         std::atomic_store(&collecting,start);
         std::atomic_store(&published,std::shared_ptr<const geo::Shapes>{});
         capturing=!!start;
@@ -90,8 +86,8 @@ std::shared_ptr<const geo::Shapes> Snapshot(std::uint64_t stamp) {
     std::atomic_store(&published,immutable);
     std::atomic_store(&collecting,std::shared_ptr<Builder>{});
     if(Cfg().debug) {
-        Log("GPUFX DXR map surfaces: %zu named, %zu vertices, %zu indices, %zu meshes, %.3f ms decoded",
-            immutable->names.size(),build->vertices,build->indices,build->submitted,build->spentMs);
+        Log("GPUFX DXR map surfaces: %zu named, %zu vertices, %zu indices, %zu meshes, %.3f ms decoded, %zu physical models",
+            immutable->names.size(),build->vertices,build->indices,build->submitted,build->spentMs,immutable->physical.size());
         Log("GPUFX DXR map load: %zu/%zu meshes before first holder/total (%.2f ms copied), holders %zu/%u, pending %zu, retired %u, skipped terrain/size/stage/burst/cap/bad %u/%u/%u/%u/%u/%u, snapshot retries %u",
             build->firstHolderMeshes,build->copiedMeshes,build->copyMs,build->holders,build->namesSeen,
             build->pending.size(),build->retired,build->skippedGround,build->oversized,build->stageSkips,
@@ -116,14 +112,17 @@ void Bind(Builder& build,const void* res,std::unique_lock<std::mutex>& lock) {
     if(item.working || item.key.empty() || item.binding)return;
     ++build.holders;
     if(item.invalid || item.pieces.empty()){build.pending.erase(it);return;}
-    if(geo::LargeBurst(build.holders-1,build.vertices+item.vertices,build.indices+item.indices,item.vertices,item.indices)) {
-        ++build.burstSkips;build.pending.erase(it);return;
+    bool render=build.render;
+    if(render && geo::LargeBurst(build.holders-1,build.vertices+item.vertices,build.indices+item.indices,item.vertices,item.indices)) {
+        ++build.burstSkips;render=false;
     }
-    if(build.copyMs+build.spentMs>=65.0 || item.pieces.size()>16384-build.submitted ||
-       item.vertices>geo::kMaxVertices-build.vertices || item.indices>geo::kMaxIndices-build.indices) {
-        ++build.capSkips;build.pending.erase(it);return;
+    if(render && (build.copyMs+build.spentMs>=65.0 || item.pieces.size()>16384-build.submitted ||
+       item.vertices>geo::kMaxVertices-build.vertices || item.indices>geo::kMaxIndices-build.indices)) {
+        ++build.capSkips;render=false;
     }
-    build.vertices+=item.vertices;build.indices+=item.indices;build.submitted+=item.pieces.size();
+    if(render) {
+        build.vertices+=item.vertices;build.indices+=item.indices;build.submitted+=item.pieces.size();
+    }
     auto pieces=std::move(item.pieces);
     const auto serial=item.serial;
     item.binding=true;++build.working;
@@ -131,17 +130,20 @@ void Bind(Builder& build,const void* res,std::unique_lock<std::mutex>& lock) {
     const double start=NowMs();
     geo::Surface surface;
     try {
-        for(const auto& p:pieces)if(!surface.Add(p.vertices,p.indices.data(),p.indices.size(),p.strip)) {
+        if(render)for(const auto& p:pieces)if(!surface.Add(p.vertices,p.indices.data(),p.indices.size(),p.strip)) {
             surface.invalid=true;break;
         }
         surface.Finish();
     } catch(...) {surface.invalid=true;}
-    pieces.clear();
     const double delta=NowMs()-start;
     lock.lock();
     --build.working;build.spentMs+=delta;
     const auto current=build.pending.find(res);
     if(current==build.pending.end() || current->second.serial!=serial || build.closed)return;
+    if(!current->second.invalid && build.shapes->physical.size()<geo::kResources) {
+        auto inserted=build.shapes->physical.try_emplace(current->second.key,std::move(pieces));
+        if(!inserted.second)inserted.first->second.clear(); // ambiguous binding
+    }
     if(surface.invalid || current->second.invalid)++build.invalid;
     else if(!surface.faces.empty() && build.shapes->names.size()<geo::kResources) {
         auto& names=build.shapes->names;
@@ -217,7 +219,7 @@ void Capture(const void* res,const unsigned char* hdr) noexcept {
         {
             std::lock_guard<std::mutex> lock(build->lock);
             if(build->closed)return;
-            if(!build->pending.count(res) && build->pending.size()+build->shapes->names.size()>=geo::kResources) {
+            if(!build->pending.count(res) && build->pending.size()+build->shapes->physical.size()>=geo::kResources) {
                 ++build->stageSkips;return;
             }
             auto& item=build->pending[res];
@@ -229,7 +231,7 @@ void Capture(const void* res,const unsigned char* hdr) noexcept {
                 else ++build->oversized;
                 item.invalid=true;item.pieces.clear();return;
             }
-            if(build->copyMs+build->spentMs>=65.0 || build->copiedMeshes>=geo::kStageMeshes ||
+            if(build->copiedMeshes>=geo::kStageMeshes ||
                nv>geo::kStageVertices-build->copiedVertices || ni>geo::kStageIndices-build->copiedIndices) {
                 ++build->stageSkips;item.invalid=true;item.pieces.clear();return;
             }

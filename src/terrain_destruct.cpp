@@ -30,6 +30,7 @@
 #define NOMINMAX
 #endif
 #include "terrain_destruct.h"
+#include "wind_ground_sources.h"
 #include "blast_effects.h"
 #include "streamworld.h"
 #include "streamworld_props.h"
@@ -37,6 +38,7 @@
 #include "terrain_destruct_logic.h"
 #include "terrain_grass.h"
 #include "gpufx/gpufx_foliage.h"
+#include "map_wind_runtime.h"
 #include "gpufx/foliage_render.h"
 #include "terrain_destruct_net.h"
 #include "terrain_scars.h"
@@ -797,8 +799,10 @@ void MapLoading(const wchar_t* path) {
     if(load==terraindig::Load::ok){destruct=d;filter.swap(leaves);meshFilter.swap(meshes);}
     else{destruct.reset();filter.clear();meshFilter.clear();}
     ReleaseSRWLockExclusive(&dataLock);
-    raycache::Begin(load==terraindig::Load::ok && !d->buildings.placements.empty() &&
-        Cfg().enabled && Cfg().gpuFx && Cfg().gpuFxRayTracing ? d->hash : 0);
+    // Physical openings use the complete indexed models even when no
+    // GPUFX device exists. The smaller rendering selection is optional.
+    raycache::Begin(load==terraindig::Load::ok && !d->buildings.placements.empty() && Cfg().enabled ? d->hash : 0,
+                    Cfg().gpuFx && Cfg().gpuFxRayTracing);
     if(load==terraindig::Load::ok)
         Log("TERRAINDIG map %ls: %zu FMB pieces (%zu placed once, dug), %zu model blocks (%zu placed once, dug), %zu placements, "
             "hash %016llx",name.c_str(),fmb,fmbOnce,blocks,blocksOnce,d->instances.size(),static_cast<unsigned long long>(d->hash));
@@ -2565,6 +2569,53 @@ void gpufx::worldgeo::AppendTerrain(Vec3 eye,Mesh& out,std::size_t limit) {
         }
     }
 }
+// The global airflow sweep must never Resolve an inactive piece, build an
+// index, or hold up map loading. Use the indexed copies already made for
+// the dig. If there is no such copy the caller samples static collision.
+windground::Result windground::PlacedFloor(float x,float z,float& y,int& material) noexcept {
+    if(!installed)return Result::missing;
+    if(!TryAcquireSRWLockShared(&dataLock))return Result::busy;
+    const auto active=destruct;
+    ReleaseSRWLockShared(&dataLock);
+    if(!active)return Result::missing;
+    if(!TryAcquireSRWLockShared(&placeLock))return Result::busy;
+    float highest=-INFINITY;
+    // A map with more instances than this uses the fixed-world acceleration
+    // structure. Do not choose a surface from only part of an overlapping set.
+    if(placed.size()<=64)for(const auto& e:placed) {
+        const auto& p=e.second;
+        if(!p.usable || !p.layers || p.d!=active || p.instance>=active->instances.size())continue;
+        const auto& in=active->instances[p.instance];
+        if(x<in.wlo[0] || x>in.whi[0] || z<in.wlo[2] || z>in.whi[2])continue;
+        const float at[3]={x,p.m[13],z};
+        float pos[3];ToModel(p.m,at,pos);
+        int hardness=2;
+        if(!LowestOver(*p.layers,pos[0],pos[2],&pos[1],&hardness))continue;
+        pos[1]-=terraindig::grass::RootDepth(p.grid,p.depths,pos[0],pos[2]);
+        float world[3];ToWorld(p.m,pos,world);
+        if(!std::isfinite(world[1]) || world[1]<=highest)continue;
+        if(!p.block) {
+            // FMB cells keep layer IDs, not per-mesh hardness. Preserve the
+            // tile index instead of rescanning every leaf and every building.
+            p.layers->bounds.At(pos[0],pos[2],[&](std::size_t i){
+                for(const auto& g:p.layers->leaves[i]->grids) {
+                    if(g.layer.empty() || g.cx<=0.f || g.cz<=0.f)continue;
+                    const float a=std::floor((pos[0]-g.ox)/g.cx),b=std::floor((pos[2]-g.oz)/g.cz);
+                    if(!(a>=0 && a<g.cols && b>=0 && b<g.rows))continue;
+                    const auto id=static_cast<std::size_t>(b)*g.cols+static_cast<std::size_t>(a);
+                    if(id<g.layer.size())hardness=terraindig::Hardness(*active,p.piece,g.layer[id]);
+                    break;
+                }
+            });
+        }
+        highest=world[1];material=plume::SurfaceFromTerrain(hardness,p.block,false);
+    }
+    ReleaseSRWLockShared(&placeLock);
+    if(!std::isfinite(highest))return Result::missing;
+    y=highest;
+    return Result::found;
+}
+
 bool TerrainGroundAt(float x,float z,float y,float* groundY,int* surface) noexcept {
     const auto d=CurrentDestruct();
     if(!d || !installed || !groundY || !surface)return false;

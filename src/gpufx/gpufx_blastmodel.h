@@ -20,6 +20,7 @@ struct ModelPuffEvent {
     float spread=0.0f;   // m: the puffs scattered this far round pos (velocity jittered by a tenth)
     int count=1;
     ModelPuff kind=ModelPuff::clod;
+    bool ornament=false;   // explicit non-attack wing glints / extra scales only
 };
 
 inline int ModelPuffLayer(const LayerDescs& l,ModelPuff k) noexcept {
@@ -48,7 +49,8 @@ inline int CountModelPuff(const ModelPuffEvent& e,float lod) noexcept {
 }
 
 template<class P>
-int SpawnModelPuff(P& pool,const LayerDescs& l,Rng& rng,const ModelPuffEvent& e,float lod,const float* viewer=nullptr) noexcept {
+int SpawnModelPuff(P& pool,const LayerDescs& l,Rng& rng,const ModelPuffEvent& e,float lod,const float* viewer=nullptr,
+                   decor::Filter scales={}) noexcept {
     const int layer=ModelPuffLayer(l,e.kind);
     const auto* d=pool.DescAt(layer);
     const int n=CountModelPuff(e,lod);
@@ -75,6 +77,13 @@ int SpawnModelPuff(P& pool,const LayerDescs& l,Rng& rng,const ModelPuffEvent& e,
             const float x=p[0]-viewer[0],y=p[1]-viewer[1]-1.5f,z=p[2]-viewer[2];
             const float clearance=e.kind==ModelPuff::fleck ? 2.8f : 5.f+e.size*grow;
             if(x*x+y*y+z*z<clearance*clearance)continue;
+        }
+        // The very same fleck texture is used in a damaging cloud.
+        // Never infer eligibility from the material alone.
+        if(e.ornament && (e.kind==ModelPuff::mist || e.kind==ModelPuff::fleck) &&
+           scales.Omit(static_cast<unsigned>(i))) {
+            decor::Skip(pool,rng);
+            continue;
         }
         made+=pool.Spawn(layer,p,v,rng,scale)>=0;
     }

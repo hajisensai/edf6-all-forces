@@ -150,6 +150,7 @@ struct Contact {
     float sampled=-1.0f,at[3]{},dir[2]{},radius=0.0f,drive=0.0f,debt=0.0f;
     float sampleX=0.0f,sampleZ=0.0f,burst=0.0f;
     float cadence=0.f,wetness=0.f,pace=0.f,rippleAt=-1.f;
+    unsigned sprayOrdinal=0;
     int surface=-1;
     bool live=false,rotor=false,walking=false,boot=false,wing=false,right=false;
 };
@@ -271,8 +272,9 @@ void ContactOf(const Candidate& candidate,BodyPose& b,float now,ContactBudget& b
 
 }  // namespace
 
-int SpawnContacts(SlotPool<kGpuParticles>& pool,const JetWashDescs& desc,Rng& rng,float dt,float lod) noexcept {
-    int made=0;
+int SpawnContacts(SlotPool<kGpuParticles>& pool,const JetWashDescs& desc,Rng& rng,float dt,float lod,
+                  const decor::Views& views) noexcept {
+    int made=0,reserved=0;
     for(Contact& c:contacts) {
         if(!c.live)continue;
         c.live=false; // one gather consumed, even if air is disabled on the next tick
@@ -303,7 +305,9 @@ int SpawnContacts(SlotPool<kGpuParticles>& pool,const JetWashDescs& desc,Rng& rn
             water::Touch(at,strength);
             c.rippleAt=c.rotor ? .26f : .15f;
         }
-        for(int i=0;i<want && made<48;++i) {
+        const auto drops=want>0 && spray>0 && !landing && !c.boot ?
+            views.At(c.at,1.1f*c.radius,&decor::Stats::spray) : decor::Filter{};
+        for(int i=0;i<want && reserved<48;++i) {
             const float angle=rng.Range(0.f,6.2831853f);
             if(!c.walking)c.right=!c.right;
             const float side=c.right ? 1.f : -1.f;
@@ -315,10 +319,17 @@ int SpawnContacts(SlotPool<kGpuParticles>& pool,const JetWashDescs& desc,Rng& rn
             const bool liquid=spray>0.f && (dust<=0.f || rng.Unit()*lift<spray);
             const float outward=c.drive*rng.Range(.25f,.7f);
             const float up=c.drive*rng.Range(.15f,liquid ? .65f : .35f);
+            // Thin successive pairs, not all droplets on just one track.
+            // Preserve the global contact cap and later contacts' RNG phase.
+            if(liquid && drops.Omit(c.sprayOrdinal++ >> 1)) {
+                decor::Skip(pool,rng);
+                ++reserved;
+                continue;
+            }
             const float at[3]{c.at[0]+dx*reach,c.at[1]+(c.boot ? .04f : .15f),c.at[2]+dz*reach};
             const float vel[3]{dx*outward,up,dz*outward};
             const float size=c.boot ? .16f : std::clamp(.4f*c.radius,.3f,1.7f);
-            if(pool.Spawn(liquid ? desc.spray : desc.dust[c.surface],at,vel,rng,size)>=0)++made;
+            if(pool.Spawn(liquid ? desc.spray : desc.dust[c.surface],at,vel,rng,size)>=0){++made;++reserved;}
         }
     }
     return made;

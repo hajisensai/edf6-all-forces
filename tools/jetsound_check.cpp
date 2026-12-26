@@ -64,7 +64,7 @@ Rider SeatRider(const unsigned char*,const unsigned char*) noexcept {return occu
 }
 namespace crew {
 namespace gpufx {
-wind::Vec FlightWind() noexcept {return ambient;}
+wind::Vec FlightWind(const float*) noexcept {return ambient;}
 wind::Field WindAt(const float* at,const void* rider,const void*) noexcept {
     sampledAt[rider==pilots[1] ? 1 : 0]=wind::Vector(at);
     wind::Field f{};f.air=ambient;return f;

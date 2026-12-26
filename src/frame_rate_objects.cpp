@@ -58,6 +58,7 @@
 // frame without ticks that does not fit leaves the rest as stepped and asks for more at the next tick. Online: only what
 // is drawn changes, on frames that send nothing.
 #include "frame_rate_objects.h"
+#include "distant_pose.h"
 #include "creep_probe.h"
 #include "soldier_factory.h"
 #include "fp_view.h"
@@ -715,6 +716,9 @@ void Restore() noexcept {
 }
 
 void SceneOver() noexcept {
+#if defined(EDF6VehicleCrew_EXPORTS)
+    distant::Reset();
+#endif
     if(!on)return;
     if(!posed.empty())RestoreAll();
     ForgetAll();

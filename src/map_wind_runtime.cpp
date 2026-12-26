@@ -1,0 +1,239 @@
+// One persistent worker advances the entire outdoor domain and its pressure
+// zones. The game thread only collects a budgeted set of terrain probes and
+// object state. The pressure solve never holds a lock needed by drawing.
+#include "worker_end.h"
+#include "map_wind_runtime.h"
+#include "config.h"
+#include "edf41classes.h"
+#include "plugin_log.h"
+#include "playarea.h"
+#include "streamworld.h"
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <mutex>
+#include <new>
+#include <utility>
+
+namespace crew::windflow::runtime {
+namespace {
+constexpr unsigned kStepMs=175;
+constexpr unsigned kMaxForces=1024;
+using Clock=std::chrono::steady_clock;
+struct Engine {
+    std::mutex lock;
+    std::condition_variable ready;
+    bool stop=false;
+    HANDLE thread=nullptr;
+    std::unique_ptr<Input> request;
+    std::shared_ptr<const Snapshot> published;
+    std::atomic<std::uint64_t> generation{0};
+    std::atomic<unsigned> failures{0};
+    static DWORD WINAPI Run(void* ctx) noexcept {
+        auto& self=*static_cast<Engine*>(ctx);
+        std::unique_ptr<Solver> solver;
+        for(;;) {
+            std::unique_ptr<Input> job;
+            {
+                std::unique_lock<std::mutex> guard(self.lock);
+                self.ready.wait(guard,[&]{return self.stop || self.request;});
+                if(self.stop)return 0;
+                job=std::move(self.request);
+            }
+            if(job->mission!=self.generation.load())continue;
+            try {
+                if(!solver)solver=std::make_unique<Solver>();
+                auto result=solver->Step(*job);
+                if(result && result->mission==self.generation.load())
+                    std::atomic_store(&self.published,std::move(result));
+            } catch(...) {
+                solver.reset();
+                ++self.failures;
+            }
+        }
+    }
+};
+struct SourceBatch {
+    // Coalesce only injections in the same small volume. All map forces
+    // are integrated once between two publication times, in room space.
+    struct Entry { int x=0,y=0,z=0;unsigned slot=0; };
+    std::array<Entry,2048> cells{};
+    std::vector<Force> data;
+    unsigned skipped=0;
+    void Clear() noexcept {cells={};data.clear();}
+    void Add(const Force& f) {
+        const int x=int(std::floor(f.point[0]/5.f)),y=int(std::floor(f.point[1]/4.f)),z=int(std::floor(f.point[2]/5.f));
+        unsigned at=(unsigned(x)*0x8da6b343u ^ unsigned(y)*0xd8163841u ^ unsigned(z)*0xcb1ab31fu)&2047u;
+        for(unsigned j=0;j<48;++j,at=(at+1)&2047u) {
+            auto& e=cells[at];
+            if(!e.slot) {
+                if(data.size()>=kMaxForces)break;
+                data.push_back(f);
+                e={x,y,z,static_cast<unsigned>(data.size())};
+                return;
+            }
+            if(e.x==x && e.y==y && e.z==z) {
+                auto& v=data[e.slot-1];
+                v.radius=(std::max)(v.radius,f.radius);
+                v.impulse.x+=f.impulse.x;v.impulse.y+=f.impulse.y;v.impulse.z+=f.impulse.z;
+                v.impulse.heat=(std::min)(80.f,v.impulse.heat+f.impulse.heat);
+                v.expansion=(std::min)(35.f,v.expansion+f.expansion);
+                return;
+            }
+        }
+        ++skipped;
+    }
+};
+Engine* engine=nullptr;
+bool stopping=false;
+std::uint64_t generation=1,serial=0,lastDispatch=0,lastReport=0;
+Area active{};
+float moved[3]{};
+std::shared_ptr<const Snapshot> current;
+SourceBatch batch;
+unsigned submissions=0,submittedForces=0,joined=0;
+double foreground=0,peak=0;
+unsigned calls=0;
+
+bool Start() {
+    if(stopping)return false;
+    if(engine)return true;
+    auto state=std::make_unique<Engine>();
+    state->generation.store(generation);
+    state->thread=CreateThread(nullptr,0,&Engine::Run,state.get(),0,nullptr);
+    if(!state->thread)return false;
+    SetThreadPriority(state->thread,THREAD_PRIORITY_BELOW_NORMAL);
+    engine=state.release();
+    return true;
+}
+void Shutdown() noexcept {
+    stopping=true;
+    if(!engine)return;
+    {std::lock_guard<std::mutex> guard(engine->lock);engine->stop=true;}
+    engine->ready.notify_one();
+    workerend::WaitOver(engine->thread);
+    delete engine;engine=nullptr;
+}
+void Renew() noexcept {
+    ++generation;
+    if(engine) {
+        engine->generation.store(generation);
+        std::atomic_store(&engine->published,std::shared_ptr<const Snapshot>{});
+    }
+    active={};current.reset();lastDispatch=lastReport=0;
+    batch.Clear();batch.skipped=0;submissions=submittedForces=joined=calls=0;foreground=peak=0;
+    windground::Reset();
+}
+Area Bounds() noexcept {
+    // PlayAreaTick has already resolved the streamed terrain footprint, or
+    // supplies the actual game bounds until the ray survey is complete.
+    const auto box=MapPlayArea();
+    const float x0=std::floor(box.lo[0]-moved[0]),z0=std::floor(box.lo[1]-moved[2]);
+    const float x1=std::ceil(box.hi[0]-moved[0]),z1=std::ceil(box.hi[1]-moved[2]);
+    if(!std::isfinite(x0+x1+z0+z1) || !(x1-x0>=4 && z1-z0>=4))return {};
+    const float ground=box.hasFloor && std::isfinite(box.floor) ? box.floor-moved[1] : 0.f;
+    const auto side=[](float span) {return static_cast<unsigned>(std::clamp(std::ceil(span/8.f),2.f,96.f));};
+    return {x0,z0,x1-x0,z1-z0,ground,side(x1-x0),side(z1-z0)};
+}
+void Step(std::uint64_t now,const wind::Vec& wind,float rain,const float* first,const float* second) {
+    auto area=Bounds();
+    if(!area.Valid() || !Start())return;
+    if(!area.SameDomain(active) || now<lastDispatch) {
+        if(active.Valid())Renew();
+        active=area;
+    }
+    const auto structures=buildingair::Update(first,second);
+    const auto floor=windground::Update(area.minX,area.minZ,area.width,area.depth,area.nx,area.nz,moved);
+    auto fresh=std::atomic_load(&engine->published);
+    if(fresh && fresh->mission==generation && (!current || current->grid->serial!=fresh->grid->serial)) {
+        current=std::move(fresh);
+        ++joined;
+    }
+    if(lastDispatch && now-lastDispatch<kStepMs)return;
+    if(!first && !PlayAreaMeasured() && !structures)return;
+    // Never queue a backlog. If a worker is still starting the previous
+    // step, retain the accumulated forces and retry on the next game tick.
+    std::unique_lock<std::mutex> guard(engine->lock,std::try_to_lock);
+    if(!guard.owns_lock() || engine->request || engine->stop)return;
+    auto frame=std::make_unique<Input>();
+    frame->mission=generation;frame->serial=++serial;frame->bounds=area;
+    frame->dt=lastDispatch ? float(now-lastDispatch)*.001f : kStepMs*.001f;
+    frame->seconds=double(now)*.001;frame->rain=rain;
+    frame->inflow={wind.x,wind.y,wind.z,0};
+    frame->ground=floor;frame->buildings=structures;frame->forces=batch.data;
+    submittedForces+=static_cast<unsigned>(batch.data.size());
+    batch.Clear();++submissions;
+    engine->request=std::move(frame);lastDispatch=now;
+    guard.unlock();engine->ready.notify_one();
+}
+void Report(std::uint64_t now,const float* eye) noexcept {
+    if(!current || !engine || (lastReport && now-lastReport<5000))return;
+    lastReport=now;
+    const auto& d=current->stats;
+    const auto& grid=*current->grid;
+    Log("WIND map serial=%llu grid=%ux%ux%u bounds=(%.0f,%.0f,%.0f,%.0f) terrain=%u/%u obstacles=%u houses=%u "
+        "open=%u/%u flowing=%u jet=%.3f imbalance=%.6f speed=%.2f heated=%u dT=%.2f divergence=%.7f/%.7f "
+        "steps=%u/%u impulses=%u lost=%u failures=%u work_ms=%.3f collect_us=%.2f peak_us=%.2f",
+        static_cast<unsigned long long>(grid.serial),grid.nx,kLevels,grid.nz,grid.minX,grid.minZ,grid.dx*grid.nx,grid.dz*grid.nz,
+        d.known,grid.nx*grid.nz,d.obstructed,d.buildings,d.open,d.apertures,d.flowing,d.maxWindowSpeed,d.maxImbalance,d.peakSpeed,
+        d.hot,d.maxHeat,d.divergenceBefore,d.divergenceAfter,joined,submissions,submittedForces,batch.skipped,engine->failures.load(),
+        d.costMs,foreground/(std::max)(calls,1u),peak);
+    if(!current->vents.empty()) {
+        const auto& release=*std::max_element(current->vents.begin(),current->vents.end(),[](const Released& a,const Released& b) {
+            return std::fabs(a.jet.speed)<std::fabs(b.jet.speed);
+        });
+        const auto& j=release.jet;
+        const float dist=eye ? std::sqrt(std::pow(j.center[0]+moved[0]-eye[0],2.f)+std::pow(j.center[1]+moved[1]-eye[1],2.f)+
+                                        std::pow(j.center[2]+moved[2]-eye[2],2.f)) : -1.f;
+        Log("WIND opening building=%llu part=%u center=(%.2f,%.2f,%.2f) normal=(%.3f,%.3f) span=%.2fx%.2f speed=%.3f reach=%.2f eye_m=%.0f",
+            static_cast<unsigned long long>(release.building),release.part,j.center[0],j.center[1],j.center[2],j.normal[0],j.normal[2],
+            2.f*j.halfWidth,2.f*j.halfHeight,j.speed,j.reach,dist);
+    }
+    calls=joined=submissions=submittedForces=batch.skipped=0;foreground=peak=0.;
+}
+} // namespace
+
+void Install() noexcept {edf41c::AtGameShutdown(&Shutdown);}
+void Reset() noexcept {Renew();for(auto& v:moved)v=0.f;}
+void MoveOrigin(const float* delta) noexcept {
+    for(unsigned k=0;k<3;++k)moved[k]+=delta[k];
+}
+void Tick(std::uint64_t now,const wind::Vec& inflow,float rain,const float* eye0,const float* eye1) noexcept {
+    if(stopping)return;
+    const auto begin=Clock::now();
+    try {
+        if(!Cfg().enabled) {if(active.Valid())Renew();return;}
+        Step(now,inflow,rain,eye0,eye1);
+        if(Cfg().debug) {
+            const auto us=std::chrono::duration<double,std::micro>(Clock::now()-begin).count();
+            foreground+=us;peak=(std::max)(peak,us);++calls;Report(now,eye0);
+        }
+    } catch(...) {if(engine)++engine->failures;}
+}
+void Inject(const float* at,float radius,const float* dir,float push,float kelvin,float pulse) noexcept {
+    if(!at || !(radius>0.f) || !std::isfinite(radius+push+kelvin+pulse) || stopping)return;
+    Force f{};
+    for(unsigned j=0;j<3;++j) {
+        f.point[j]=at[j]-moved[j];
+        if(!std::isfinite(f.point[j]) || std::fabs(f.point[j])>1.e8f)return;
+    }
+    f.radius=radius;f.impulse.heat=kelvin;f.expansion=pulse;
+    if(dir){f.impulse.x=dir[0]*push;f.impulse.y=dir[1]*push;f.impulse.z=dir[2]*push;}
+    try {batch.Add(f);} catch(...) {++batch.skipped;}
+}
+Sample At(const float* pos,wind::Vec fallback,bool windows) noexcept {
+    if(!current || !pos)return {{fallback.x,fallback.y,fallback.z,0},0};
+    return current->At(pos[0]-moved[0],pos[1]-moved[1],pos[2]-moved[2],windows);
+}
+void View(const float* eye,unsigned slot,Environment& env) noexcept {
+    if(slot>=2)return;
+    if(slot==0) {
+        env.grid=current ? current->grid : nullptr;
+        std::copy_n(moved,3,env.moved);
+    }
+    auto& openings=env.windows[slot];openings.count=0;
+    if(current && eye)current->Nearby(eye,moved,openings);
+}
+} // namespace crew::windflow::runtime

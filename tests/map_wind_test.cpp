@@ -1,0 +1,130 @@
+// End-to-end: persistent pressure and heat domain -> actual per-aperture
+// pressure -> local camera mask. No listeners are used to drive the solve.
+#include "map_wind.h"
+#include "gpufx/gpufx_boundary.h"
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <memory>
+using namespace crew;
+using namespace crew::windflow;
+
+namespace {
+int tests=0;
+void Check(bool result,const char* why) {
+    ++tests;
+    if(!result){std::fprintf(stderr,"FAIL %s\n",why);std::exit(1);}
+}
+bool Near(float a,float b,float e=.0004f){return std::fabs(a-b)<=e;}
+std::shared_ptr<const Snapshot> Advance(Solver& solver,Input& in,int steps=1) {
+    std::shared_ptr<const Snapshot> out;
+    for(int i=0;i<steps;++i){
+        ++in.serial;in.seconds+=in.dt;
+        out=solver.Step(in);
+        Check(bool(out) && out->grid && out->grid->Valid(),"valid immutable solution");
+        Check(out->grid->serial==in.serial,"new publication");
+        Check(out->stats.divergenceAfter<=out->stats.divergenceBefore*1.1f+.00001f,"residual divergence is bounded");
+        in.forces.clear();
+    }
+    return out;
+}
+Input Start() {
+    Input i{};i.dt=.175f;i.bounds={-160,-160,320,320,0,40,40};i.mission=1;return i;
+}
+void Field() {
+    Solver solver;
+    Input i=Start(),invalid=i;
+    invalid.bounds.width=0;invalid.serial=1;
+    Check(!solver.Step(invalid),"invalid domain rejected");
+    const auto still=Advance(solver,i);
+    Check(still->stats.peakSpeed==0 && still->stats.maxHeat==0,"no wind from nothing");
+    i.inflow={6,0,0,0};++i.mission;
+    const auto outside=Advance(solver,i,4);
+    const auto left=outside->At(-140,2,0),right=outside->At(140,2,0);
+    Check(left.flow.x>5.7f && right.flow.x>5.7f,"field extends to distant edges");
+    Check(outside->At(140,380,0).flow.x>right.flow.x,"altitude-dependent shear");
+    Check(still->stats.peakSpeed==0 && still->At(0,0,0).flow.x==0,"previous publication cannot be mutated");
+    Check(!outside->At(std::numeric_limits<float>::infinity(),0,0).flow.x,"bad coordinates do not index a cell");
+    i.dt=0;Check(solver.Step(i)==outside,"pause freezes publication");
+    i.dt=.175f;
+    auto terrain=std::make_shared<windground::Map>();
+    terrain->nx=terrain->nz=40;terrain->revision=1;terrain->cells.resize(1600);
+    for(unsigned z=0;z<40;++z)for(unsigned x=0;x<40;++x)
+        terrain->cells[z*40+x]={x>20 ? 12.f : 0.f,x<12 ? .95f : 0.f,true};
+    i.ground=terrain;
+    const auto ridge=Advance(solver,i,4);
+    Check(ridge->stats.known==1600,"real terrain applied across the whole map");
+    Check(ridge->At(4,4,36).flow.y>.8f && Near(ridge->At(-52,4,36).flow.y,0,.4f),"air follows the ridge");
+    Check(ridge->At(-108,2,4).flow.x<ridge->At(100,14,4).flow.x,"rough surface slows flow");
+    i=Start();i.mission=10;
+    i.forces.push_back({{126,3,125},20,{0,0,0,15},0});
+    const auto hot=Advance(solver,i);
+    const auto far=hot->At(126,3,125);
+    Check(far.flow.heat>4.f && far.flow.y>0,"heat lifts the air far from the world origin");
+    Check(hot->At(0,3,0).flow.heat==0,"unrelated cells not heated");
+    Check(hot->stats.divergenceAfter<hot->stats.divergenceBefore,"pressure reduces a plume's divergence");
+    const auto cool=Advance(solver,i,6);
+    Check(cool->At(126,3,125).flow.heat>0 && cool->At(126,3,125).flow.heat<far.flow.heat,"source stops, temperature persists and decays");
+    i.forces.push_back({{0,2,0},30,{0,0,0,0},7});
+    const auto shock=Advance(solver,i);
+    Check(shock->At(12,2,4).flow.x>0 && shock->At(-12,2,4).flow.x<0,"blast pushes both sides");
+    ++i.mission;const auto empty=Advance(solver,i);
+    Check(empty->stats.maxHeat==0 && empty->stats.peakSpeed==0,"new mission discards residual heat and flow");
+}
+void Facade() {
+    Input in=Start();in.inflow={5.f,0,0,0};
+    auto map=std::make_shared<buildingair::Scene>();
+    map->stamp=4;map->revision=1;
+    map->blocks={{10,1,{0,6,0},{4,6,7}}};
+    map->openings={{10,1,{-4,2,0},{-1,0,0},2,2,true,false},
+                   {10,1,{4,2,0},{1,0,0},2,2,true,false},
+                   {10,1,{4,2,5},{1,0,0},2,2,false,false}};
+    in.buildings=map;
+    Solver solve;
+    const auto before=Advance(solve,in,4);
+    Check(before->stats.open==2 && before->stats.flowing==2,"paired apertures exchange air");
+    Check(before->stats.obstructed>0 && before->stats.buildings==1,"volume acknowledges the structure");
+    Check(before->At(-4,2,0).whistle>0 && before->At(4,2,5).whistle==0,"localised whistle excludes closed aperture");
+    Check(before->vents.size()==4 && before->stats.maxImbalance<.001f,"balanced mass");
+    const float offset[]{-200,8,161},cam[]{-204,10,161};
+    Ventilation views{};
+    before->Nearby(cam,offset,views);
+    Check(views.count==4 && views.jets[0].center[0]==-204 && views.jets[0].center[2]==161,"origin shift and distance order");
+    gpufx::boundary::Mask mask{};
+    for(int j=0;j<3;++j)mask.base[j]=cam[j]-float(j==1 ? 6 : 16);
+    for(int y=0;y<16;++y)for(int z=0;z<32;++z) {
+        mask.Mark(16,y,z);mask.Mark(19,y,z);
+    }
+    const unsigned old=mask.count;
+    const auto cleared=mask.Open(views);
+    Check(cleared && mask.count+cleared==old && !mask.Solid(16,6,16),"only open cross section is unmasked");
+    Check(mask.Solid(19,6,16) && mask.Solid(16,6,21),"preserve next wall and neighbouring panel");
+    Check(mask.Open(views)==0,"mask updates idempotent");
+    auto shut=std::make_shared<buildingair::Scene>(*map);
+    for(auto& w:shut->openings)w.open=false;
+    ++shut->revision;in.buildings=shut;
+    const auto closed=Advance(solve,in);
+    Check(closed->stats.open==0 && closed->vents.empty() && !closed->At(4,2,0).whistle,"closing seals immediately on publication");
+    auto rubble=std::make_shared<buildingair::Scene>();rubble->stamp=4;rubble->revision=3;in.buildings=rubble;
+    Check(Advance(solve,in)->stats.obstructed==0,"destroyed structure clears its obstruction");
+}
+void Wide() {
+    Solver solver;Input in=Start();
+    in.bounds={-65536,-65536,131072,131072,0,96,96};in.inflow={1,0,4,0};
+    const auto full=Advance(solver,in);
+    Check(full->stats.cells==92160,"full 131 km window covered");
+    for(const float edge:{-65535.f,0.f,65535.f})Check(full->At(edge,10,edge).flow.z>3.f,"boundary cell coverage");
+    const auto last=Advance(solver,in,4);
+    std::printf("full grid %u cells, last solve %.3f ms, peak speed %.2f m/s\n",last->stats.cells,last->stats.costMs,double(last->stats.peakSpeed));
+}
+} // namespace
+
+int main() {
+    Field();Facade();Wide();
+    std::printf("map wind: %d checks passed\n",tests);
+    return 0;
+}

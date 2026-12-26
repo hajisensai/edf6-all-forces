@@ -7,9 +7,31 @@
 // offset from base of the tick boundary the game last stepped to). The next boundary is therefore base + last + period.
 #pragma once
 #include <cstdint>
+#include <cstring>
+#include <cstddef>
 #include <intrin.h>
 
 namespace crew::pacing {
+// One DeviceInit invocation. The game builds this record on its own
+// stack and stores its copy of SampleDesc in the renderer. Override only
+// the count in a private copy. Keep the game's standard sample pattern,
+// dimensions, flags, handles and buffer sizes byte-for-byte.
+struct alignas(16) DeviceParams {
+    unsigned char handles[0x10];
+    std::uint32_t samples,quality;
+    unsigned char settings[0x18];
+};
+static_assert(sizeof(DeviceParams)==0x30 && offsetof(DeviceParams,samples)==0x10 && offsetof(DeviceParams,quality)==0x14);
+constexpr bool MeasurementMsaa(int requested,bool debug,bool measuring,bool flip,bool translated) noexcept {
+    return (requested==4 || requested==8) && debug && measuring && !flip && !translated;
+}
+inline bool SampleCopy(const void* native,int requested,DeviceParams& copy) noexcept {
+    if(!native || (requested!=4 && requested!=8))return false;
+    std::memcpy(&copy,native,sizeof(copy));
+    if(copy.samples!=8u || copy.quality!=0xFFFFFFFFu)return false;
+    copy.samples=static_cast<std::uint32_t>(requested);
+    return true;
+}
 // Optional combat experiment. One logical processor per physical core,
 // respecting the process mask. Leave the first cores to the scheduler.
 struct CorePair {

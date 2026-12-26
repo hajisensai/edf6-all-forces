@@ -1,4 +1,4 @@
-"""Temporary offline camera/listener tour. Use only the requested stock rows.
+"""Temporary offline camera/listener tour on stock or installed EDF 4.1 rows.
 
 python tests/autopilot/atmosphere_run.py build/air-tour --rows 14,51,120
 The game lease, muted background mode, temporary files and restoration
@@ -32,7 +32,25 @@ def summary(rows: list[str]) -> dict:
             if (m := re.search(r'GPUFX DXR mode=\d+ view=\d+ frames=(\d+) queued=(\d+) composed=(\d+) ageSum=\d+ extra=(\d+)', row))]
     geometry = [tuple(map(int, m.groups())) for row in rows
                 if (m := re.search(r'GPUFX DXR buildings: (\d+) candidates, (\d+) parts checked, (\d+) MDB matches, (\d+) triangles', row))]
+    fields = []
+    for row in rows:
+        if 'WIND map serial=' not in row:
+            continue
+        m = re.search(r'grid=(\d+)x(\d+)x(\d+) bounds=\(([^)]*)\) terrain=(\d+)/(\d+) obstacles=(\d+) '
+                      r'houses=(\d+) open=(\d+)/(\d+) flowing=(\d+)',row)
+        if not m:
+            continue
+        data = dict(nx=int(m[1]),ny=int(m[2]),nz=int(m[3]),bounds=[float(t) for t in m[4].split(',')],
+                    surveyed=int(m[5]),total=int(m[6]),obstacles=int(m[7]),buildings=int(m[8]),
+                    open=int(m[9]),ports=int(m[10]),flowing=int(m[11]))
+        for key in ('serial','jet','imbalance','speed','heated','dT','impulses','lost','failures','work_ms','collect_us'):
+            number=re.search(r'\b'+key+r'=([0-9.]+)',row)
+            if number:
+                data[key]=float(number[1])
+        fields.append(data)
     return {
+        'air': fields,
+        'vents': [line for line in rows if 'WIND opening building=' in line],
         'geometry': [{'candidates': c, 'parts': p, 'matches': m, 'triangles': n} for c,p,m,n in geometry],
         'models': [row for row in rows if 'GPUFX DXR map surfaces:' in row],
         'maps': [m[1] for row in rows if (m := re.search(r'GPUFX world map (\w+):', row))],
@@ -50,7 +68,9 @@ def summary(rows: list[str]) -> dict:
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('out', type=Path)
-    ap.add_argument('--rows', default='14,51,120')
+    ap.add_argument('--rows', default='14,51,120',help='stock indexes or edf41:ROW, separated by commas')
+    ap.add_argument('--require-air',action='store_true', help='check that every map has an active whole-map solver')
+    ap.add_argument('--require-vent',action='store_true', help='the tour must contain a measured, flowing building aperture')
     ap.add_argument('--crew', type=Path, default=Path(perfrun.DEFAULT_DLL))
     ap.add_argument('--require-geometry', action='store_true',
                     help='require active ray composition and a resolved MDB building for each selected urban map')
@@ -58,8 +78,12 @@ def main():
     ap.add_argument('--ini', action='append', default=[])
     args = ap.parse_args()
     missions = args.rows.split(',')
-    if not all(row.isdecimal() and 0 <= int(row) < 147 for row in missions) or not args.crew.is_file():
-        ap.error('Expected stock zero-based rows and the built crew DLL')
+    def valid(row):
+        if re.fullmatch(r'\d{1,3}',row):
+            return int(row)<147
+        return bool(re.fullmatch(r'edf41:\d{1,2}',row)) and int(row.split(':')[1])<89
+    if not all(valid(row) for row in missions) or not args.crew.is_file():
+        ap.error('Expected stock or EDF 4.1 zero-based rows and the built crew DLL')
     out = args.out.resolve()
     game = gamedir.find_or_dev()
     with gamelease.lease(game, 'Atmosphere verification'):
@@ -101,7 +125,13 @@ def main():
                                 evidence['problems'].append('no DXR frames or offscreen triangles')
                             if not any(g['matches'] for g in evidence['geometry']):
                                 evidence['problems'].append('no exact MDB matches for this map')
-                        result['entries'].append({'row': int(row), **evidence})
+                        if args.require_air or args.require_vent:
+                            cells=evidence['air']
+                            if len(cells)<2 or not any(c['surveyed'] and c['total']==c['nx']*c['nz'] for c in cells):
+                                evidence['problems'].append('missing whole-map velocity field or ground survey')
+                            if any(c.get('failures',1) or c['flowing']>c['open'] or c['open']>c['ports'] for c in cells):
+                                evidence['problems'].append('solver failure or inconsistent opening count')
+                        result['entries'].append({'row': int(row) if row.isdecimal() else row, **evidence})
                         print(row, evidence['maps'], evidence['range'], flush=True)
                 except Exception as exc:
                     result['error'] = str(exc)
@@ -112,6 +142,8 @@ def main():
                     ini=('Debug=1', 'GpuFxProbe=1', 'WindSound=1', 'PerfProbe=1', *args.ini), during=during,
                     gate=gate, shots=str(out/'shots'), every=5, audible=False, nudge=False)
             finally:
+                if args.require_vent and not any(entry['vents'] and any(c['flowing'] and c.get('jet',0)>0 for c in entry['air']) for entry in result['entries']):
+                    result.setdefault('error','no verified open aperture carried air')
                 result['unrestored'] = [p.name for p, old in zip(paths, before) if digest(p)!=old]
                 (out/'vehiclecrew.log').write_bytes(perfrun.run_log(log, start) or b'')
                 (out/'measurements.json').write_text(json.dumps(result, indent=2), encoding='utf-8')

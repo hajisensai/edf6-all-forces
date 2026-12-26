@@ -212,6 +212,22 @@ A 与 B 是同一份源码；A 不调用 `InstallFramePacing`。PERF 来自插�
   - 第 2 次实机的白屏里混有外部负载饿死的长帧（本文「秒级长帧」一节），所以那一轮的亮度不能直接和这次比。
   - 修后实机（同图同任务一局，装修正后的 23 个 HECTOR*.SGO，测后逐字节还原）：每发等离子命中时读到的 size 都是 3.15、尾迹尺寸 0.32；原样段亮像素占比 2.6% / 6.4% / 6.6%（最高 9.9%），和同局尾迹置黑段（1.9%）同一量级，修前同位置原样段是 21–39%。地平线上剩下的亮团是空袭和火箭爆炸，局部的，不再整屏品红。
 
+## 2026-12-26 · 仅测试进程的 4× 与 8× MSAA 对照
+
+当前 EDF.dll 的启动路径在 `0x7006BE` 写入采样上限 8、质量值 `0xFFFFFFFF`。构造器在 `0x11A33C7` 将这对参数装入初始化记录，`0x111B527` 从记录的 +0x10 取出并填入交换链描述。原生开关 `0x1183CD0` 关闭时实际选择单采样。开启时由 `0x111B28D` 检查设备能力。保留原来的标准采样图案，质量值含义见 [Microsoft DXGI_SAMPLE_DESC](https://learn.microsoft.com/en-us/windows/win32/api/dxgicommon/ns-dxgicommon-dxgi_sample_desc)。
+
+两组都经过原来的 `DeviceInitHook`，各用一份 48 字节的栈上副本，只有 Count 不同。初始化入口、参数布局、标准采样图案、原版上限与交换链存放位置均须匹配。原生 AA 开关和游戏配置不改写。测试程序用现有安装清单临时写入插件 INI，退出后按哈希核对还原。
+
+测试专用的 `PerfMsaa` 默认 0。4 和 8 只在自动驾驶会话标志存在、`Debug=1` 且 `PerfProbe>0` 或 `PerfCombat=1` 之一启用时生效。另要求 `FrameRateFlip=0`、`FrameD3D12=0`，没有 EDF6VR。只测 MSAA 时不改变 DXGI 排队深度。
+
+```powershell
+python tools/combined_bench.py build/steel8 --msaa 8
+python tools/combined_bench.py build/steel4 --msaa 4
+python tools/combined_bench.py build/steel8 --compare-msaa build/steel4
+```
+
+初始化结束后用主交换链 `GetDesc` 和 `GetBuffer(0)` 取得的实际颜色纹理交叉确认尺寸、格式、采样数与质量，再写入 `PERF MSAA`。呈现阶段另查 `PERF RENDER swap chain`。原生选成单采样或设备降档、缺失证明、两组质量不同，都不能当作有效 4× / 8× 对照。此处的数字针对呈现缓冲，不代表游戏中每张中间纹理也采用同一采样数。
+
 ## 2026-12-13 · 窗口模式 8× MSAA 与翻转呈现
 
 开关仍为开发用 FrameRateFlip，默认关闭。最初在 3840×2160 实测旧版开关，日志明确要求 8 个样本并退回 blt。

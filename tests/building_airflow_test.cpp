@@ -1,0 +1,164 @@
+// The real CPU path with synthetic indexed wall sections. No game or GPU.
+#include "building_airflow_compile.h"
+#include <cstdio>
+#include <limits>
+
+namespace {
+using namespace crew::buildingair;
+using namespace crew::buildingair::geometry;
+int checks=0,failures=0;
+#define CHECK(x) do{++checks;if(!(x)){std::printf("FAIL line %d: %s\n",__LINE__,#x);++failures;}}while(false)
+bool Close(float a,float b) {return std::fabs(a-b)<.001f;}
+void Quad(geo::PhysicalModel& m,float l,float r,float low,float high,float z=0) {
+    geo::IndexedPiece p;
+    p.vertices={{l,low,z},{r,low,z},{r,high,z},{l,high,z}};
+    p.indices={0,1,2,0,2,3};
+    m.push_back(std::move(p));
+}
+geo::PhysicalModel Wall(bool door=false,bool tallJambs=false) {
+    geo::PhysicalModel m;
+    const auto low=door ? 0.f : 1.f;
+    const auto l=tallJambs ? 0.f : low,h=tallJambs ? 4.f : 2.5f;
+    Quad(m,-3,-1,l,h);Quad(m,1,3,l,h);
+    const float x=tallJambs ? 1.f : 3.f;
+    Quad(m,-x,x,2.5f,4);
+    if(!door)Quad(m,-x,x,0,1);
+    return m;
+}
+Part PartOf(const std::wstring& name,const geo::PhysicalModel& model) {
+    const auto shape=Inspect(name,model);
+    Part p{};p.name=name;
+    Store(p.bounds.lo,shape.bounds.low);Store(p.bounds.hi,shape.bounds.high);
+    return p;
+}
+void Geometry() {
+    const auto wall=Wall();
+    const auto actual=Inspect(L"stone",wall);
+    CHECK(actual.holes.size()==1);
+    CHECK(Inspect(L"door",Wall(true)).holes.size()==1);
+    CHECK(Inspect(L"wall",Wall(false,true)).holes.size()==1);
+    CHECK(Inspect(L"wall",Wall(true,true)).holes.size()==1);
+    if(!actual.holes.empty()) {
+        const auto& g=actual.holes[0];
+        CHECK(Close(g.width,2) && Close(g.height,1.5f));
+        CHECK(Close(g.center.x,0) && Close(g.center.y,1.75f));
+        CHECK(Close(g.normal.z,1) && Close(g.normal.x,0));
+    }
+    auto glass=wall;
+    Quad(glass,-1,1,1,2.5f,.02f);
+    CHECK(Inspect(L"stone",glass).holes.empty());
+    auto thin=wall;
+    Quad(thin,.77f,.93f,1,2.5f,-.007f);
+    CHECK(Inspect(L"stone",thin).holes.empty());
+    std::size_t budget=2500;
+    const Gap opening{{0,1.75f,0},{0,0,1},2,1.5f};
+    const auto surround=PartOf(L"frame",wall);
+    CHECK(Covers(opening,surround.bounds));
+    CHECK(!SealedBy(opening,surround,wall,budget));
+    CHECK(SealedBy(opening,surround,thin,budget));
+    CHECK(SealedBy(opening,surround,glass,budget));
+    budget=0;
+    CHECK(SealedBy(opening,surround,wall,budget));
+    auto solid=geo::PhysicalModel{};
+    Quad(solid,-3,3,0,4);
+    CHECK(Inspect(L"texture",solid).holes.empty());
+    CHECK(Inspect(L"window",solid).holes.empty());
+    auto backing=wall;Quad(backing,-3,3,0,4,-.5f);
+    CHECK(Inspect(L"stone",backing).holes.empty());
+    auto broken=wall;broken[0].indices[0]=65533;
+    CHECK(!Inspect(L"stone",broken).bounds.set);
+    broken=wall;broken[0].vertices[0].x=std::numeric_limits<float>::quiet_NaN();
+    CHECK(!Inspect(L"stone",broken).bounds.set);
+    broken=wall;broken.erase(broken.begin()+1);
+    CHECK(Inspect(L"stone",broken).holes.empty());
+    broken=wall;broken.pop_back();
+    CHECK(Inspect(L"stone",broken).holes.empty());
+    auto tilted=wall;
+    for(auto& p:tilted)for(auto& v:p.vertices)v=buildingmotion::Rotate(v,{0,.61f,0});
+    const auto angle=Inspect(L"angle",tilted);
+    CHECK(angle.holes.size()==1);
+    if(!angle.holes.empty())CHECK(Close(angle.holes[0].normal.x,std::sin(.61f)));
+}
+void Collision() {
+    Opening w{};w.width=2;w.height=1.5f;w.normal[2]=1;w.center[1]=1.75f;
+    int calls=0;
+    const auto ray=[&](Vec3 a,Vec3 b,Vec3& hit) {
+        ++calls;hit=(a+b)*.5f;
+        return std::fabs(hit.x)>1;
+    };
+    CHECK(Verify(w,{},ray) && calls==8);
+    CHECK(InspectPassage(w,{},ray)==Passage::clear);
+    CHECK(InspectPassage(w,{},[](Vec3,Vec3,Vec3&){return false;})==Passage::jambMissing);
+    CHECK(InspectPassage(w,{},[](Vec3 a,Vec3,Vec3& hit){hit=a;return true;})==Passage::jambFar);
+    CHECK(InspectPassage(w,{},[](Vec3 a,Vec3 b,Vec3& hit){hit=(a+b)*.5f;return true;})==Passage::center);
+    CHECK(InspectPassage(w,{},[](Vec3 a,Vec3 b,Vec3& hit) {
+        hit=(a+b)*.5f;return std::fabs(hit.x)>1 || hit.y>2;
+    })==Passage::corner);
+    CHECK(!Verify(w,{},[](Vec3,Vec3,Vec3&){return false;}));
+    CHECK(!Verify(w,{},[](Vec3 a,Vec3 b,Vec3& hit){hit=(a+b)*.5f;return true;}));
+    CHECK(!Verify(w,{},[](Vec3 a,Vec3 b,Vec3& hit) {
+        hit=(a+b)*.5f;return std::fabs(hit.x)>1 || a.z<0;
+    }));
+    CHECK(!Verify(w,{},[](Vec3 a,Vec3 b,Vec3& hit) {
+        hit=(a+b)*.5f;return std::fabs(hit.x)>1 || hit.y>2;
+    }));
+    CHECK(Verify(w,{100,0,0},[](Vec3 a,Vec3 b,Vec3& hit) {
+        hit=(a+b)*.5f;return std::fabs(hit.x-100)>1;
+    }));
+    w.normal[1]=1;
+    CHECK(InspectPassage(w,{},ray)==Passage::invalid);
+    CHECK(!Verify(w,{},ray));
+}
+void State() {
+    auto src=std::make_shared<geo::Shapes>();
+    auto& wall=src->physical[L"shell"];wall=Wall();
+    auto& window=src->physical[L"mado"];Quad(window,-1,1,1,2.5f,.08f);
+    auto data=std::make_shared<std::vector<Part>>();
+    data->push_back(PartOf(L"shell",wall));data->push_back(PartOf(L"mado",window));
+    const auto object=[&](unsigned char shell,unsigned char fitting) {
+        auto b=std::make_shared<Observation>();b->id=8;b->parts=data;b->present={shell,fitting};
+        b->world.axes=buildingmotion::Orientation({0,1.570796327f,0});
+        b->world.offset={12,5,-8};return b;
+    };
+    Job job{};job.epoch=3;job.stamp=49;job.models=src;job.revision=4;
+    Compiler compiler;
+    const auto go=[&]{return compiler.Build(job,[]{return false;});};
+    job.records={object(3,3)};
+    auto intact=go();
+    CHECK(intact && intact->scene->blocks.size()==2 && intact->probes.empty());
+    CHECK(intact->scene->openings.size()==1 && !intact->scene->openings[0].open);
+    job.records={object(3,1)};CHECK(go()->probes.empty());
+    job.records={object(3,2)};CHECK(go()->probes.empty());
+    job.records={object(3,0)};
+    auto released=go();
+    CHECK(released->probes.size()==1 && released->scene->blocks.size()==1);
+    if(!released->probes.empty()) {
+        const auto& w=released->scene->openings[0];
+        CHECK(!w.open && w.broken && w.building==8 && !w.part);
+        CHECK(Close(w.center[0],12) && Close(w.center[1],6.75f) && Close(w.center[2],-8));
+        CHECK(Close(w.normal[0],1) && Close(w.normal[2],0));
+        released->probes[0].check->clear=true;
+        job.shift={-50,3,-10};job.revision=5;
+        const auto moved=go();
+        const auto& inlet=moved->scene->openings[0];
+        CHECK(inlet.open && inlet.broken && moved->scene->revision==5);
+        CHECK(Close(inlet.center[0],-38) && Close(moved->scene->origin[0],-50));
+        CHECK(Close(moved->scene->blocks[0].center[0],-38));
+        CHECK(!released->scene->openings[0].open && Close(w.center[0],12));
+        job.epoch=4;CHECK(!go()->scene->openings[0].open);
+    }
+    job.records={object(0,0)};
+    auto gone=go();
+    CHECK(gone->scene->blocks.empty() && gone->scene->openings.empty());
+    job.records={object(3,3)};
+    CHECK(go()->probes.empty());
+    job.models.reset();
+    CHECK(go()->scene->openings.empty());
+    CHECK(!compiler.Build(job,[]{return true;}));
+}
+}
+int main() {
+    Geometry();Collision();State();
+    std::printf("Building air: %d checks, %d failures\n",checks,failures);
+    return failures ? 1 : 0;
+}

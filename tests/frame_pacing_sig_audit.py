@@ -52,8 +52,23 @@ def check(ok: bool, why: str) -> None:
 consts = {m[0]: int(m[1], 16) for m in re.findall(r'\b(k\w+)=(0x[0-9A-Fa-f]+)\b', src)}
 arrays = {name: bytes(int(b, 16) for b in re.findall(r'0x([0-9A-Fa-f]{2})', body))
           for name, body in re.findall(r'\b(k\w+(?:Sig|Arg))\[\]=\{([^}]*)\}', src)}
-check(set(arrays) == {'kPumpArg', 'kTickArg', 'kPumpSig', 'kTickSig', 'kTickBranchSig', 'kTickCountSig', 'kFenceLoopSig', 'kFencePollSig'},
+msaa_sites = {'kMsaaDefaultSig': 0x7006BE, 'kMsaaParamSig': 0x11A33C7, 'kMsaaDescSig': 0x111B527,
+              'kMsaaEndSig': 0x111B7D3, 'kMsaaChainSig': 0x111B362}
+check(set(arrays) == {'kPumpArg', 'kTickArg', 'kPumpSig', 'kTickSig', 'kTickBranchSig', 'kTickCountSig', 'kFenceLoopSig', 'kFencePollSig', *msaa_sites},
       f'the signature arrays: {sorted(arrays)}')
+for key, rva in msaa_sites.items():
+    expected = arrays[key]
+    check(len(expected) >= 7 and img[rva:rva+len(expected)] == expected and
+          f'!edf::Matches(image,0x{rva:X},{key},sizeof({key}))' in src, f'MSAA verifies {key} at {rva:#x}')
+check(arrays['kMsaaDefaultSig'] == bytes.fromhex('c745e808000000c745ecffffffff'), 'default 8x with standard pattern')
+check(img[0x11A33B2:0x11A33B7] == bytes.fromhex('488d542430') and
+      img[0x111B44C:0x111B44F] == bytes.fromhex('4c8bf2') and
+      arrays['kMsaaDescSig'] == bytes.fromhex('498b4610488945d3'), 'SampleDesc starts at parameter offset +0x10')
+check(img[0x111B28D:0x111B291] == bytes.fromhex('84d27455') and
+      img[0x111B2CE:0x111B2D8] == bytes.fromhex('8b44244cffc33bd876c8') and
+      img[0x111B2E6:0x111B2EF] == bytes.fromhex('48c744244c01000000'), 'native AA support loop and disabled path')
+check(arrays['kMsaaChainSig'] == b'\x48\x89\x9f' + struct.pack('<I', consts['kRendererChain']),
+      'store the actual swap chain in the renderer')
 
 
 def rel_target(at: int, length: int) -> int:

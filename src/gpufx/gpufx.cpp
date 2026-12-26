@@ -1,5 +1,6 @@
 #include "gpufx.h"
 #include "../wind_runtime.h"
+#include "../map_wind_runtime.h"
 #include "atmosphere.h"
 #include "gpufx_water.h"
 #include "history_transition.h"
@@ -32,6 +33,7 @@
 #include "gpufx_sim.h"
 #include "gpufx_world.h"
 #include "../firstperson.h"
+#include "../hud.h"
 #include "../gun_punch_weapon.h"
 #include "../heli.h"
 #include "../edf_layout.h"
@@ -1351,7 +1353,7 @@ bool InstallTrails() noexcept {
 void PublishOptions() noexcept {
     const Config& c=Cfg();
     optEnabled.store(c.enabled && c.gpuFx,std::memory_order_relaxed);
-    optSenseHeat.store(c.enabled && (c.thermal || (c.gpuFx && c.gpuFxAir)),std::memory_order_relaxed);
+    optSenseHeat.store(c.enabled,std::memory_order_relaxed); // whole-map forcing is independent of picture settings
     optLayers.store(c.enabled && c.gpuFx && c.gpuFxLayers && layersInstalled,std::memory_order_relaxed);
     optLights.store(c.enabled && c.gpuFx && c.gpuFxLights,std::memory_order_relaxed);
     optNative.store(c.gpuFxNative,std::memory_order_relaxed);
@@ -1781,7 +1783,26 @@ int StrikeSurface(const contact::Strike& hit) noexcept {
     return TerrainSurfaceAt(hit.pos[0],hit.pos[2],hit.pos[1]);
 }
 
-void SpawnLayers(bool draw) noexcept {
+// The two local cameras may be nowhere near their riders. Use this
+// step's snapshot only, independent of air simulation / cloud settings.
+void DecorationCameras(decor::Cameras& out) noexcept {
+    unsigned char* players[2]{};
+    int n=LocalPlayers(players,2);
+    if(!n && (players[0]=PlayerHuman())!=nullptr)n=1;
+    for(int i=0;i<n;++i) {
+        const auto* human=players[i];
+        if(!Readable(human,edf::kPosition+12)){out.count=0;return;}
+        const auto before=out.count;
+        out.Add(reinterpret_cast<const float*>(human+edf::kPosition));
+        if(out.count==before){out.count=0;return;}
+        float eye[3]{},dir[3]{};
+        if(CameraRayOf(human,eye,dir) || (n==1 && CameraRay(eye,dir)))out.Add(eye);
+    }
+}
+decor::Stats decorations;
+ULONGLONG decorLogged=0;
+
+void SpawnLayers(bool draw,const decor::Views& views={}) noexcept {
     if(draw && !layerDescs.Ready())layerDescs=RegisterLayers(*pool);
     draw=draw && layerDescs.Ready();
     LayerInput<ShotEvent> shots[kQueueMost];LayerInput<BlastEvent> blasts[kQueueMost];CollapseEvent collapses[kCollapseQueueMost];
@@ -1815,6 +1836,10 @@ void SpawnLayers(bool draw) noexcept {
     std::size_t visible=0;
     for(std::size_t i=0;i<nb;++i) {
         const BlastEvent& blast=blasts[i].event;
+        // Deposit the pressure/thermal impulse once, even outside all
+        // camera budgets. The local grid still resolves the hot core.
+        const float scale=std::clamp(blast.radius,1.f,75.f);
+        windflow::runtime::Inject(blast.pos,scale,nullptr,0.f,(std::min)(18.f,scale*.8f),scale*.43f);
         if(closeToEye(blast.pos,500.f))
             heatfield::current.Add(blast.pos,std::clamp(blast.radius,1.f,30.f),1.f,3.f,nullptr,0,heatfield::Source::blast);
         if(draw && !blasts[i].heatOnly) {
@@ -1826,6 +1851,8 @@ void SpawnLayers(bool draw) noexcept {
     for(std::size_t i=0;i<ns;++i) {
         const ShotEvent& e=shots[i].event;
         heatfield::Radiation(e,closeToEye(e.pos,e.flame ? 160.f : 300.f));
+        const float strength=e.flame ? 1.f : e.rapid ? .12f : .75f;
+        windflow::runtime::Inject(e.pos,e.flame ? 3.f : 2.f,e.dir,2.5f*strength,3.f*strength);
         if(draw && !shots[i].heatOnly) {
             if(i!=visible)shots[visible]=shots[i];
             ++visible;
@@ -1863,7 +1890,9 @@ void SpawnLayers(bool draw) noexcept {
                 GpuFxQueueHeatHaze(blast.pos,up,0.4f*size,0.85f*size,1050.0f);
             }
         }
-        made+=static_cast<unsigned>(contact::Blast(*pool,layerDescs,jetDescs,layerRng,blast,lod,material,surfaceY,film));
+        const auto grit=material!=contact::kAir && material!=kSurfWater && material!=kSurfSnow ?
+            views.At(blast.pos,blast.radius,&decor::Stats::grit) : decor::Filter{};
+        made+=static_cast<unsigned>(contact::Blast(*pool,layerDescs,jetDescs,layerRng,blast,lod,material,surfaceY,film,grit));
     }
     for(int i=0;jetDescs.Ready() && i<strikes.count;++i) {
         const contact::Strike& hit=strikes.hits[i];
@@ -1884,7 +1913,9 @@ void SpawnLayers(bool draw) noexcept {
         if(localWeather && i<8)localWeather->Broken(collapses[i].pos);
         float lod=lodAt(collapses[i].pos);
         if(i>=16)lod*=0.5f;
-        made+=static_cast<unsigned>(SpawnCollapse(*pool,layerDescs,layerRng,collapses[i],lod));
+        const auto& c=collapses[i];
+        const float reach=.5f*(std::fabs(c.footprint[0])+std::fabs(c.footprint[1]));
+        made+=static_cast<unsigned>(SpawnCollapse(*pool,layerDescs,layerRng,c,lod,views.At(c.pos,reach,&decor::Stats::chips)));
     }
     // A hull or aircraft origin is not the ground. Probe at the dust source
     // on the game thread, with a bounded number of short static-world queries.
@@ -1969,7 +2000,7 @@ void SpawnLayers(bool draw) noexcept {
 // The explosion model's puffs (QueueModelPuff, blast_effects.cpp): a bounded queue under eventLock, spawned each tick.
 constexpr std::size_t kModelPuffMost=256;
 ModelPuffEvent modelPuffs[kModelPuffMost];std::size_t modelPuffCount=0;
-void SpawnModelPuffs() noexcept {
+void SpawnModelPuffs(const decor::Views& views) noexcept {
     if(!layerDescs.Ready())return;
     ModelPuffEvent taken[kModelPuffMost];
     AcquireSRWLockExclusive(&eventLock);
@@ -1995,12 +2026,13 @@ void SpawnModelPuffs() noexcept {
         }
         float d=0.0f;
         if(haveEye){const float x=e.pos[0]-eye[0],y=e.pos[1]-eye[1],z=e.pos[2]-eye[2];d=std::sqrt(x*x+y*y+z*z);}
-        made+=static_cast<unsigned>(SpawnModelPuff(*pool,layerDescs,layerRng,e,LayerLod(d,pool->Live()-WorldLive(),kEffectsBudget),haveEye ? eye : nullptr));
+        const auto scales=e.ornament ? views.At(e.pos,2.f*e.spread,&decor::Stats::scales) : decor::Filter{};
+        made+=static_cast<unsigned>(SpawnModelPuff(*pool,layerDescs,layerRng,e,LayerLod(d,pool->Live()-WorldLive(),kEffectsBudget),haveEye ? eye : nullptr,scales));
     }
     layerParticles.fetch_add(made,std::memory_order_relaxed);
 }
 
-void SpawnJetWashes(float dt) noexcept {
+void SpawnJetWashes(float dt,const decor::Views& views) noexcept {
     if(!jetDescs.Ready())jetDescs=RegisterJetWash(*pool);
     if(!jetDescs.Ready() || !(dt>0.0f))return;
     JetImpact now[kMostImpacts];
@@ -2024,7 +2056,7 @@ void SpawnJetWashes(float dt) noexcept {
         }
         if(i.e.surface==kSurfWater && d<24.f)water::Touch(i.e.at,.45f*i.e.strength);
         const float film=i.e.normal[1]>.45f ? s.film : 0.f;
-        made+=static_cast<unsigned>(SpawnJetWash(*pool,jetDescs,jetRng,i.e,dt,LayerLod(d,pool->Live()-WorldLive(),kEffectsBudget),i.debt,film));
+        made+=static_cast<unsigned>(SpawnJetWash(*pool,jetDescs,jetRng,i.e,dt,LayerLod(d,pool->Live()-WorldLive(),kEffectsBudget),i.debt,film,&views));
     }
     // The debts back (the fractions carried to the next frame).
     AcquireSRWLockExclusive(&eventLock);
@@ -2033,7 +2065,7 @@ void SpawnJetWashes(float dt) noexcept {
     contactElapsed=(std::min)(.1f,contactElapsed+dt);
     if(!wakePeriod || wakePeriod!=stepobj::Period()) {
         made+=static_cast<unsigned>(air::SpawnContacts(*pool,jetDescs,jetRng,contactElapsed,
-                                     LayerLod(0.0f,pool->Live()-WorldLive(),kEffectsBudget)));
+                                     LayerLod(0.0f,pool->Live()-WorldLive(),kEffectsBudget),views));
         contactElapsed=0.f;
     }
     jetParticles.fetch_add(made,std::memory_order_relaxed);
@@ -2574,6 +2606,7 @@ OriginShiftHook originShift([](const float* off) noexcept {
         pool->MoveOrigin(off);
     }
     skyMotion.MoveOrigin(off);
+    windflow::runtime::MoveOrigin(off);
     if(worldGround.set)worldGround.y+=off[1];
     if(anchored){AddOffset(anchor,off);AddOffset(anchorFrom,off);ground+=off[1];}
     for(BlastAir& b:blastAir)if(b.live){AddOffset(b.d.a,off);AddOffset(b.d.center,off);}   // a blast's b holds times
@@ -2624,7 +2657,9 @@ int SampleHeat(const float eye[3],ULONGLONG now,int* shockCount) noexcept {
     ReleaseSRWLockExclusive(&eventLock);
     for(int i=0;i<n && i<8;++i) {
         const auto& h=heatStaging[i];
-        heatfield::current.Add(h.a,std::clamp(h.a[3]*1.5f,1.f,8.f),h.b[3],.32f,nullptr,0,heatfield::Source::jet);
+        const float radius=std::clamp(h.a[3]*1.5f,1.f,8.f);
+        heatfield::current.Add(h.a,radius,h.b[3],.32f,nullptr,0,heatfield::Source::jet);
+        windflow::runtime::Inject(h.a,radius,nullptr,0.f,.65f*h.b[3]);
     }
     return n;
 }
@@ -2672,9 +2707,20 @@ void TickNative(ULONGLONG now,float dt) noexcept {
     } else localWeather.reset();
     aimedVehicle.store(optPunch.load(std::memory_order_relaxed) ? AimedVehicle() : nullptr,std::memory_order_relaxed);
     const bool drawLayers=optLayers.load(std::memory_order_relaxed);
-    SpawnLayers(drawLayers);
-    if(drawLayers)SpawnModelPuffs();
-    SpawnJetWashes(dt);
+    decor::Views views;
+    const auto& options=Cfg();
+    if(options.distantDecoration)views.gather=&DecorationCameras;
+    if(options.debug && (options.perfCombat || options.gpuFxProbe || options.perfProbe))views.stats=&decorations;
+    SpawnLayers(drawLayers,views);
+    if(drawLayers)SpawnModelPuffs(views);
+    SpawnJetWashes(dt,views);
+    if(views.stats && now-decorLogged>=5000) {
+        const auto& d=decorations;
+        Log("GPUFX decor on=%u omitted/eligible grit=%u/%u chips=%u/%u spray=%u/%u scales=%u/%u",
+            options.distantDecoration ? 1u : 0u,d.grit.skipped,d.grit.candidates,d.chips.skipped,d.chips.candidates,
+            d.spray.skipped,d.spray.candidates,d.scales.skipped,d.scales.candidates);
+        decorations={};decorLogged=now;
+    }
     WorldTick(dt);
     if(dt>0.0f)pool->Advance(dt);
     TickAtmosphere(dt);
@@ -2693,6 +2739,7 @@ void TickNative(ULONGLONG now,float dt) noexcept {
     const int airCount=GatherAir();
     if(haveListener && optAir.load(std::memory_order_relaxed)) {
         foliage::Air nearby{};
+        if(localWeather)nearby.ambient=&localWeather->ambient;
         AcquireSRWLockShared(&windLock);nearby.probe=deliveredAir;ReleaseSRWLockShared(&windLock);
         if(localWeather)for(unsigned i=0;i<localWeather->count;++i)nearby.mask[i]=&localWeather->nearField[i].mask;
         foliage::Step(pool->Now(),dt,pool->Wind(),wakeEye,
@@ -2744,6 +2791,7 @@ void TickNative(ULONGLONG now,float dt) noexcept {
     publishedSources=optAir.load(std::memory_order_relaxed) ? heatfield::current : heatfield::Sources{};
     std::memcpy(publishedEye,wakeEye,sizeof(wakeEye));
     publishedWeather.count=localWeather ? localWeather->count : 0u;
+    publishedWeather.ambient=publishedWeather.count ? localWeather->ambient : windflow::Environment{};
     for(unsigned i=0;i<publishedWeather.count;++i) {
         publishedWeather.field[i]=localWeather->nearField[i].mask;
         publishedWeather.mesh[i]=localWeather->nearField[i].geometry;
@@ -2849,6 +2897,13 @@ void Tick() noexcept {
     lastMs=now;
     if(GamePaused())return;
     heatfield::Cool(elapsed);
+    // Acquire all-map terrain and building data independently from the
+    // visibility pass. Local observers only set priority for probe refresh.
+    float anchorEye[3]{};
+    const float* primary=ListenerPosition(anchorEye) ? anchorEye : nullptr;
+    const auto* other=localWeather && localWeather->count==2 ? localWeather->nearField[1].pos : nullptr;
+    const float precipitation=.01f*(std::max)(WeatherSync::rain.load(),WeatherSync::remoteRain.load());
+    windflow::runtime::Tick(now,mapAir,precipitation,primary,other);
     if(!optEnabled.load(std::memory_order_relaxed)) {
         SpawnLayers(false);
         float eye[3]{};
@@ -2882,7 +2937,11 @@ void RainSoundAt(const float* pos,float& uncoveredRain,float& drips) noexcept {
 
 // Authoritative motion may only use map weather. Camera-local heat grids,
 // presentation timing and the listener's render settings cannot steer a plane.
-wind::Vec FlightWind() noexcept {return mapAir;}
+wind::Vec FlightWind(const float* at) noexcept {
+    if(!at)return mapAir;
+    const auto v=windflow::runtime::At(at,mapAir,false).flow;
+    return {v.x,v.y,v.z};
+}
 
 #include "wind_reading.inc"
 
@@ -2986,6 +3045,7 @@ void QueueShockRing(const ShockRingEvent& e) noexcept {
 }
 
 bool InstallWorld() noexcept {
+    windflow::runtime::Install();
     const bool script=ChainSite(kMapScriptSite,reinterpret_cast<void*>(&MapPreloadHook<0>),&mapNext[0]);
     const bool bvm=ChainSite(kMapBvmSite,reinterpret_cast<void*>(&MapPreloadHook<1>),&mapNext[1]);
     Log("GPUFX world: map name hooks script=%d bvm=%d",script,bvm);
@@ -3057,7 +3117,7 @@ void Reset() noexcept {
     if(pool)pool->Clear();
     if(worldStream)worldStream->Forget();   // the pool emptied them: the cells stream back in
     worldOn=false;worldMapSeen=~0u;worldGround.Reset();
-    skyMotion={};mapAir={};SkyClockSync::Reset();
+    skyMotion={};mapAir={};SkyClockSync::Reset();windflow::runtime::Reset();
     for(BlastAir& b:blastAir)b.live=false;
     AcquireSRWLockExclusive(&eventLock);
     airBlastQueued=0;
@@ -3066,6 +3126,7 @@ void Reset() noexcept {
     lightPool.Clear();bouncePool.Clear();
     ReleaseSRWLockExclusive(&eventLock);
     air::Reset();
+    decorations={};decorLogged=0;
     foliage::Reset();
     socks={};
     AcquireSRWLockExclusive(&windLock);deliveredAir={};ReleaseSRWLockExclusive(&windLock);
@@ -3221,6 +3282,7 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
             publishedWeather.mesh[vp.eyeIndex<publishedWeather.count ? vp.eyeIndex : 0u] : nullptr;
         if(geometry){vp.geometry=geometry->data();vp.triangleCount=static_cast<unsigned>(geometry->size());}
         renderSim.fields=optAir.load(std::memory_order_relaxed) ? publishedWeather.count : 0u;
+        renderSim.ambient=publishedWeather.ambient;
         for(unsigned i=0;i<2;++i)renderSim.walls[i]=i<renderSim.fields ? publishedWeather.field[i] : boundary::Mask{};
         for(const auto& light:publishedBounce) {
             if(vp.bounceCount>=4)break;

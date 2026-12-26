@@ -408,6 +408,54 @@ int main(){
         Put<void*>(weapon,kWeaponAimLine,line);Occupy(0,testDummy);AimLines(testVehicle);
         Check(At<int>(line,kAimLineSegments)==0,"new line on the same holder is seen on the next pass");
     }
+    {   // Several live holders can change lines between input passes.
+        Setup();Crew(testVehicle,0);Occupy(0,testDummy);
+        unsigned char weapons[4][0x1800]{},holders[4][0x40]{},lines[4][0x200]{};
+        unsigned char* refs[6]{};
+        float points[4][8*4]{};
+        for(int i=0;i<4;++i) {
+            Put<void*>(holders[i],kHolderWeapon,weapons[i]);refs[i]=holders[i];
+            Put<void*>(weapons[i],kWeaponAimLine,lines[i]);Put<void*>(lines[i],0,image+kAimLineVtable);
+            Put<int>(lines[i],kAimLineSegments,i+2);Put<void*>(lines[i],kAimLinePoints+8,points[i]);
+            Put<std::uint64_t>(lines[i],kAimLinePoints+0x10,8);
+        }
+        refs[5]=refs[0]; // shared native line and a vacant slot
+        Put<void*>(testSeats,kSeatWeapons,refs);Put<std::uint64_t>(testSeats,kSeatWeaponCount,6);
+        Put<void*>(weapons[1],kWeaponAimLine,nullptr);
+        Put<void*>(lines[2],0,nullptr);
+        AimLines(testVehicle);
+        Check(!At<int>(lines[0],kAimLineSegments) && !At<int>(lines[3],kAimLineSegments),
+              "batched aim hides the first and last live line");
+        Check(At<int>(lines[1],kAimLineSegments)==3 && At<int>(lines[2],kAimLineSegments)==4,
+              "batched aim rejects absent and foreign lines");
+        // Prefetching a vtable page alone must never authorize the segment write.
+        auto* const pages=static_cast<unsigned char*>(VirtualAlloc(nullptr,0x3000,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
+        Check(pages!=nullptr,"allocate protected aim lines");
+        if(pages) {
+            auto* const split=pages+0x1FF8;
+            Put<void*>(pages,0,image+kAimLineVtable);Put<int>(pages,kAimLineSegments,7);
+            Put<void*>(split,0,image+kAimLineVtable);Put<int>(split,kAimLineSegments,7);
+            DWORD previous=0;
+            const bool protectedLines=VirtualProtect(pages,0x1000,PAGE_READONLY,&previous) &&
+                                      VirtualProtect(pages+0x2000,0x1000,PAGE_NOACCESS,&previous);
+            Check(protectedLines,"protect one complete line and the last page of another");
+            if(protectedLines) {
+                Put<void*>(weapons[1],kWeaponAimLine,pages);Put<void*>(weapons[2],kWeaponAimLine,split);
+                AimLines(testVehicle);
+                Check(At<int>(pages,kAimLineSegments)==7 && !HiddenOf(*FindState(testVehicle),pages) &&
+                      !HiddenOf(*FindState(testVehicle),split),"batched aim rejects read-only and partly inaccessible lines");
+            }
+            Put<void*>(weapons[2],kWeaponAimLine,lines[2]);
+            VirtualFree(pages,0,MEM_RELEASE);
+        }
+        Put<void*>(weapons[1],kWeaponAimLine,lines[1]);Put<void*>(lines[2],0,image+kAimLineVtable);
+        AimLines(testVehicle);
+        Check(!At<int>(lines[1],kAimLineSegments) && !At<int>(lines[2],kAimLineSegments),
+              "a new weapon line and a newly owned line are read on the next input");
+        testConfig.enabled=false;AimLines(testVehicle);
+        for(int i=0;i<4;++i)Check(At<int>(lines[i],kAimLineSegments)==i+2 &&
+            !HiddenOf(*FindState(testVehicle),lines[i]),"each owned count is restored once, including a repeated holder");
+    }
     {   // Turning off the plugin must give back its own line counts even in empty seats.
         Setup();Crew(testVehicle,0);
         unsigned char line[0x200]{}, weapon[0x2000]{}, holder[0x100]{};

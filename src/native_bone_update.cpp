@@ -1,5 +1,6 @@
 #include "native_bone_update.h"
 #include "native_bone_range.h"
+#include "distant_pose.h"
 #include "edf_layout.h"
 #include "edf/memory.h"
 #include "edf/patch.h"
@@ -50,7 +51,7 @@ void __fastcall UpdateBranch(unsigned char* skeleton,int root) noexcept {
 
 namespace {
 constexpr unsigned kPalette=0x11009A0,kDrawPalette=0x1104131,kUpload=0x113F860;
-constexpr int kPaletteLimit=1024;
+constexpr int kPaletteLimit=distant::kUploadBones;
 using PaletteFn=void*(__fastcall*)(unsigned char*,void*,const unsigned char*,void*);
 using UploadFn=void(__fastcall*)(unsigned char*,void*,const float*);
 
@@ -61,17 +62,28 @@ bool PaletteCode(unsigned rva,unsigned bytes,unsigned expected) noexcept {
     return hash==expected;
 }
 
-// Use the original upload each pass. The caller discards RAX and the pose can
-// change even for the same instance within one frame. Keep the native extent
-// and stack lifetime so nested draws never share scratch or retain uploads.
+// Preserve the entire native scratch area for private and nested draws.
+// Keep its 48 KiB stack probe off the cached path.
+__declspec(noinline) void* DrawLive(unsigned char* skeleton,void* context,const unsigned char* records,
+                                   const float* pose,int count) noexcept {
+    alignas(16) float rows[kPaletteLimit*12];
+    PaletteAvx(records,pose,rows,count);
+    reinterpret_cast<UploadFn>(image+kUpload)(skeleton+0x48,context,rows);
+    return nullptr;
+}
+
+// The caller discards RAX. The native upload is made on every pass.
 void* __fastcall DrawPalette(unsigned char* skeleton,void* context,const unsigned char* list,void* extra) noexcept {
     const auto count=edf::At<int>(skeleton,kCount);
     if(count<=0)return nullptr;
     if(count>kPaletteLimit)return reinterpret_cast<PaletteFn>(image+kPalette)(skeleton,context,list,extra);
-    alignas(16) float rows[kPaletteLimit*12];
-    PaletteAvx(edf::At<const unsigned char*>(skeleton,kRecords),edf::At<const float*>(list,8),rows,count);
-    reinterpret_cast<UploadFn>(image+kUpload)(skeleton+0x48,context,rows);
-    return nullptr;
+    const auto* records=edf::At<const unsigned char*>(skeleton,kRecords);
+    const auto* pose=edf::At<const float*>(list,8);
+#if defined(EDF6VehicleCrew_EXPORTS)
+    if(count>=distant::kMinBones && count<=distant::kMaxBones &&
+       distant::Submit(skeleton,records,pose,count,context,reinterpret_cast<UploadFn>(image+kUpload)))return nullptr;
+#endif
+    return DrawLive(skeleton,context,records,pose,count);
 }
 }
 
@@ -114,6 +126,9 @@ bool InstallNativePalette() noexcept {
        !PaletteCode(0x113D240,0xB,0xDF088481))return false;
     bool changed=false;
     edf::RedirectCall(image+kDrawPalette,image+kPalette,reinterpret_cast<void*>(&DrawPalette),changed);
+#if defined(EDF6VehicleCrew_EXPORTS)
+    if(changed)distant::Register();
+#endif
     return changed;
 }
 
@@ -130,3 +145,7 @@ unsigned InstallNativeBoneUpdate() noexcept {
     return installed;
 }
 }
+
+#if defined(EDF6VehicleCrew_EXPORTS)
+#include "distant_pose_runtime.inc"
+#endif

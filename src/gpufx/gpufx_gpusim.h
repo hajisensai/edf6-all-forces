@@ -11,6 +11,7 @@
 // StepParticle / BuildInstance are the CPU reference of that shader (the same formulas in the same order): the offline
 // tests compare them with gpufx_sim.h Pool (no air: the same motion) and gpufx_gpu_test with the GPU's (WARP) result.
 #pragma once
+#include "../wind_grid.h"
 #include "gpufx_disturb.h"
 #include "gpufx_boundary.h"
 #include "../surface_heat.h"
@@ -236,6 +237,7 @@ public:
     }
     const Desc* DescAt(int i) const noexcept { return i>=0 && i<descCount_ ? &desc_[i] : nullptr; }
     const GpuDesc* GpuDescs() const noexcept { return gpuDesc_; }
+    void SkipDecoration(Rng& rng) noexcept {rng.SkipBirth();++serial_;}
     int DescCount() const noexcept { return descCount_; }
     unsigned DescVersion() const noexcept { return descVersion_; }
     int Live() const noexcept { return live_; }
@@ -498,6 +500,7 @@ private:
 // One frame's input to the GPU simulation (gpufx_compute.h ComputeSim::Simulate): gpufx.cpp publishes it from the game
 // thread, the render thread hands it to its Draws (gpufx_gpu.h ViewParams::sim).
 struct SimFrame {
+    windflow::Environment ambient{}; // immutable global grid and per-domain aperture jets
     Advection sky{}; // absolute displacement of clouds; unmodified by an origin shift
     heatfield::Sources sources{};
     boundary::Mask walls[boundary::kViews]{};

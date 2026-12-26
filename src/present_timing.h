@@ -9,6 +9,10 @@
 namespace crew::perfprobe::timing {
 using Tick=std::int64_t;
 
+// Use the integral deadline, including for QPC frequencies not divisible
+// by 160. Exactly 6.25 ms is on time. No conversion to histogram bins.
+constexpr bool Over160(Tick elapsed,Tick hz) noexcept { return elapsed>hz/160; }
+
 // Right-closed bins. Keep 0.1 ms through 256 ms (including long catch-up
 // frames) and 1 ms through 4096 ms. The last bin reports its worst observed
 // value rather than truncating loading hitches to the end of the table.
@@ -51,7 +55,7 @@ struct Sample {
     Tick call,gap,own,prev2;
 };
 struct Window {
-    unsigned presents=0,gapCount=0,paired=0,unpaired=0;
+    unsigned presents=0,gapCount=0,paired=0,unpaired=0,late160=0;
     Tick callTicks=0,callWorst=0,gapTicks=0,gapWorst=0,ownTicks=0,prev2Ticks=0,prev2Worst=0;
     void Add(const Sample& s,Histograms* hist,Tick hz) noexcept {
         ++presents;
@@ -59,6 +63,7 @@ struct Window {
         if(s.call>callWorst)callWorst=s.call;
         if(s.gap>=0) {
             ++gapCount;
+            if(Over160(s.gap,hz))++late160;
             gapTicks+=s.gap;
             if(s.gap>gapWorst)gapWorst=s.gap;
             if(hist)hist->gap.Add(s.gap,hz);

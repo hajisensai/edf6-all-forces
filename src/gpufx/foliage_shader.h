@@ -9,8 +9,13 @@ cbuffer PlantWind : register(b13) {
     float4 Weather;
     float4 Drift;
     float4 Focus[2];
-    float4 Cells[512];
+    float4 Cells[1024];
+    float4 Sites[512];
+    float4 MapCorner;
+    float4 MapScale;
 }
+Texture3D<float4> WindVolume:register(t7);
+SamplerState WindFilter:register(s7);
 struct Vertex {
     float4 clip:SV_POSITION;
     float3 view:VIEW_POSITION;
@@ -32,23 +37,53 @@ struct Vertex {
 float3 World(float3 p) {
     return float3(dot(System[4],float4(p,1)),dot(System[5],float4(p,1)),dot(System[6],float4(p,1)));
 }
-float4 Disturbed(float3 p) {
-    float3 delta0=p-(Focus[0].xyz+float3(16,0,16));
-    float3 delta1=p-(Focus[1].xyz+float3(16,0,16));
-    uint window=(Focus[1].w>.5 && dot(delta1,delta1)<dot(delta0,delta0)) ? 1u : 0u;
+// Same trilinear volume and altitude transform as CsSimulate. Sample
+// the plant itself, even when both players are high above it.
+float2 Outside(float3 p) {
+    float2 result=Weather.xy;
+    [branch] if(MapScale.x>0) {
+        float2 uv=saturate((p.xz-MapCorner.xz)*MapScale.xy);
+        float floorY=WindVolume.SampleLevel(WindFilter,float3(uv,.5*MapScale.z),0).x;
+        float level=min(MapScale.w,log2(max(1.0,(p.y-MapCorner.y-floorY+4.0)/6.0)));
+        float4 flow=WindVolume.SampleLevel(WindFilter,float3(uv,(level+1.5)*MapScale.z),0);
+        if(all(abs(flow)<1.e6))result=flow.xz*(293.0/(293.0+clamp(flow.w,-30.0,120.0)));
+    }
+    return result;
+}
+float4 Disturbed(float3 p,inout float2 air) {
+#ifdef CANOPY_PASS
+    const float lift=6;
+#else
+    const float lift=0;
+#endif
+    float3 delta0=p-(Focus[0].xyz+float3(16,lift,16));
+    float3 delta1=p-(Focus[1].xyz+float3(16,lift,16));
+    uint window=(Focus[1].w>.5 && (Focus[0].w<.5 || dot(delta1,delta1)<dot(delta0,delta0))) ? 1u : 0u;
     float4 anchor=Focus[window];
     float2 at=(p.xz-anchor.xz)*.5;
     float2 inner=min(at,15-at);
 #ifdef CANOPY_PASS
-    float vertical=1-smoothstep(2,16,abs(p.y-anchor.y));
+    float vertical=1-smoothstep(2,10,abs(p.y-anchor.y-lift));
 #else
     float vertical=1-smoothstep(2,5,abs(p.y-anchor.y));
 #endif
-    float weight=anchor.w*saturate(min(inner.x,inner.y)*.57)*vertical;
+    float weight=saturate(anchor.w)*saturate(min(inner.x,inner.y)*.57)*vertical;
     if(weight<=0)return 0;
     uint2 a=uint2(floor(clamp(at,0,14)));
     uint ix=window*256u+a.y*16u+a.x;
     float2 t=frac(at);
+    if(anchor.w>1.5) {
+        float4 site=lerp(lerp(Sites[ix],Sites[ix+1],t.x),
+                         lerp(Sites[ix+16],Sites[ix+17],t.x),t.y);
+#ifdef CANOPY_PASS
+        air=lerp(air,site.zw,weight);
+#else
+        air=lerp(air,site.xy,weight);
+#endif
+    }
+#ifdef CANOPY_PASS
+    ix+=512u;
+#endif
     return lerp(lerp(Cells[ix],Cells[ix+1],t.x),
                 lerp(Cells[ix+16],Cells[ix+17],t.x),t.y)*weight;
 }
@@ -71,8 +106,8 @@ void Main(triangle Vertex input[3],inout TriangleStream<Vertex> strip) {
 #else
     float height=min(2.5,abs(u.y-v.y));
 #endif
-    float4 local=Disturbed(at);
-    float2 air=Weather.xy;
+    float2 air=Outside(at);
+    float4 local=Disturbed(at,air);
     // Gusts travel across the field along the live weather direction.
     float2 p=at.xz-Drift.xy;
     float ripple=.78+.22*sin(dot(p,float2(.27,.41)))+.1*sin(dot(p,float2(1.13,-1.52)));

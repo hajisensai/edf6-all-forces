@@ -3,6 +3,7 @@
 // native buffers. A device that cannot isolate the two bindings, a
 // pre-existing GS or any unknown layout keeps its original draw.
 #include "gpufx_foliage.h"
+#include "gpufx_wind_texture.h"
 #include "foliage_shader.h"
 #include <Windows.h>
 #include <d3d11_1.h>
@@ -48,7 +49,7 @@ class Renderer {
     ComPtr<ID3D11DeviceContext1> context_;
     ComPtr<ID3D11GeometryShader> active_[3];
     ComPtr<ID3D11Buffer> constants_;
-    std::uint64_t loaded_=0;
+    std::uint64_t loaded_=0,gridSerial_=0,gridEpoch_=0;
     bool attempted_=false;
     bool Open(ID3D11DeviceContext* c,const Shaders& s) noexcept {
         if(!s.code[0] || !s.code[1] || !s.code[2] || !c || c->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE)return false;
@@ -65,7 +66,8 @@ class Renderer {
             if(FAILED(owner_->CreateGeometryShader(s.code[i]->GetBufferPointer(),s.code[i]->GetBufferSize(),nullptr,&active_[i])))
                 return false;
         D3D11_BUFFER_DESC d{};
-        d.ByteWidth=sizeof(Frame);d.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+        static_assert(sizeof(Frame)+sizeof(windtexture::Parameters)<=65536);
+        d.ByteWidth=sizeof(Frame)+sizeof(windtexture::Parameters);d.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
         d.Usage=D3D11_USAGE_DYNAMIC;d.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
         return SUCCEEDED(owner_->CreateBuffer(&d,nullptr,&constants_));
     }
@@ -95,12 +97,25 @@ public:
         if(!system || n<12)return false;
         D3D11_BUFFER_DESC desc{};system->GetDesc(&desc);
         if(desc.ByteWidth<12*16u || offset>(desc.ByteWidth-12*16u)/16u)return false;
-        if(loaded_!=generation) {
+        const auto grid=windtexture::Read(c,frame.time);
+        const auto serial=grid ? grid->serial : 0;
+        const auto epoch=grid ? grid->epoch : 0;
+        if(loaded_!=generation || serial!=gridSerial_ || epoch!=gridEpoch_) {
             D3D11_MAPPED_SUBRESOURCE mapped{};
             if(FAILED(c->Map(constants_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))return false;
             std::memcpy(mapped.pData,&frame,sizeof(Frame));
+            const auto parameters=grid ? grid->parameters : windtexture::Parameters{};
+            std::memcpy(static_cast<unsigned char*>(mapped.pData)+sizeof(Frame),&parameters,sizeof(parameters));
             c->Unmap(constants_.Get(),0);
-            loaded_=generation;
+            loaded_=generation;gridSerial_=serial;gridEpoch_=epoch;
+        }
+        ComPtr<ID3D11ShaderResourceView> previousView;
+        ComPtr<ID3D11SamplerState> previousFilter;
+        if(grid) {
+            c->GSGetShaderResources(7,1,&previousView);
+            c->GSGetSamplers(7,1,&previousFilter);
+            c->GSSetShaderResources(7,1,grid->view.GetAddressOf());
+            c->GSSetSamplers(7,1,grid->sampler.GetAddressOf());
         }
         if(offset || n<desc.ByteWidth/16u)context_->GSSetConstantBuffers1(12,1,system.GetAddressOf(),&offset,&n);
         else c->GSSetConstantBuffers(12,1,system.GetAddressOf());
@@ -108,6 +123,10 @@ public:
         c->GSSetShader(active_[canopy ? 2 : pass==1 ? 1 : 0].Get(),nullptr,0);
         c->DrawIndexed(indices,start,base);
         c->GSSetShader(nullptr,nullptr,0);
+        if(grid) {
+            c->GSSetShaderResources(7,1,previousView.GetAddressOf());
+            c->GSSetSamplers(7,1,previousFilter.GetAddressOf());
+        }
         ID3D11Buffer* clear[2]{};
         c->GSSetConstantBuffers(12,2,clear);
         return true;

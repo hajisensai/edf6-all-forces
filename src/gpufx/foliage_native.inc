@@ -65,7 +65,7 @@ void DrawPlant(ID3D11DeviceContext* c,UINT indices,UINT first,INT base,bool cano
         c->DrawIndexed(indices,first,base);return;
     }
     thread_local Renderer renderer;
-    thread_local bool logged[2]{},reported[2]{};
+    thread_local bool logged[2]{},reported[2]{},mapped[2]{};
     thread_local Frame local;
     thread_local std::uint64_t serial=0;
     const unsigned pass=GrassPass();
@@ -89,6 +89,18 @@ void DrawPlant(ID3D11DeviceContext* c,UINT indices,UINT first,INT base,bool cano
         Log("FOLIAGE %s wind active pass=%u indices=%u wind=(%.2f, %.2f)",plant,pass,indices,
             static_cast<double>(local.windX),static_cast<double>(local.windZ));
         logged[canopy]=true;
+    }
+    // The first plant submission may precede the initial compute pass.
+    if(options.debug && !mapped[canopy]) {
+        if(auto grid=windtexture::Read(c,local.time)) {
+            const auto& centre=local.local[0][8*kSide+8];
+            Log("FOLIAGE %s map wind volume=%llu near=(%.2f, %.2f) views=%u",plant,
+                static_cast<unsigned long long>(grid->serial),
+                static_cast<double>(canopy ? centre.crownX : centre.grassX),
+                static_cast<double>(canopy ? centre.crownZ : centre.grassZ),
+                local.focus[1].valid ? 2u : 1u);
+            mapped[canopy]=true;
+        }
     }
 }
 using Indexed=void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*,UINT,UINT,INT);
@@ -121,8 +133,11 @@ bool Install() noexcept {
 }
 void Step(float now,float dt,const float* breeze,const float* first,const float* second,const Disturber* air,int count,
           const Air& samples) noexcept {
-    if(installed.load(std::memory_order_acquire) && field.Advance(now,dt,breeze,first,second,air,count,samples))Publish();
+    if(!installed.load(std::memory_order_acquire))return;
+    Air local=samples;
+    local.sample=&windflow::runtime::At;
+    if(field.Advance(now,dt,breeze,first,second,air,count,local))Publish();
 }
-void Reset() noexcept {field.Clear();Publish();}
-void MoveOrigin(const float* off) noexcept {field.MoveOrigin(off);Publish();}
+void Reset() noexcept {windtexture::Invalidate();field.Clear();Publish();}
+void MoveOrigin(const float* off) noexcept {windtexture::Invalidate();field.MoveOrigin(off);Publish();}
 } // namespace gpufx::foliage

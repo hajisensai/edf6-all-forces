@@ -85,6 +85,92 @@ class CombinedArmsMissionTest(unittest.TestCase):
             log.write_text('[00:00:02.500] PERF90 frames=850 late=0\n')
             self.assertIsNone(summarize170(out))
 
+    def test_160_qpc_windows_and_independent_msaa_checks(self):
+        from pathlib import Path
+        import json
+        import tempfile
+        from combined_bench import summarize160, compare_msaa
+
+        with tempfile.TemporaryDirectory() as temp:
+            def make(samples):
+                out = Path(temp)/str(samples)
+                out.mkdir()
+                run = dict(deployed=100, start_tod=86398, windows={'cpu': [125, 136]}, warm=25,
+                           requested_s=11, requested_msaa=samples, ini=[f'PerfMsaa={samples}'], sha256='crew',
+                           plugins={'Plugins/EDF6VehicleCrew.dll': 'crew'}, scenario='range:8', drive_rc=0,
+                           unrestored=[], content_sha256='content', setup_sha256='profile', map_sha256='map',
+                           mission_sha256='mission', points_sha256='points', shots=False, presentmon_enabled=False,
+                           autopilot_sha256='pilot', engine_sha256='engine')
+                (out/'run.json').write_text(json.dumps(run))
+                log = out/'vehiclecrew.log'
+
+                def row(t, seq):
+                    return '\n'.join(f'[{t}] {body}' for body in [
+                        'PERF170 frames=800 late=800 elapsed_ms=5000 stepped=300 late_stepped=300 stepped_ms=1950 catchup=0 max=7.00',
+                        'PERF160 frames=800 late=8 ticks=50000000 hz=10000000 stepped=300 late_stepped=6 '
+                        f'stepped_ticks=19500000 steps=300 catchup=0 max_ticks=70000 crossed=5/2/1 period={seq}',
+                        'PERF OBJECTS enemies 123, player team 1, friends 210',
+                        'PERF FRAME 800 frames split, 500 without a step: a frame input 0.10, app 0.20, draw 0.80 '
+                        '(umbra resolve 0.00), steps 1.50 (4.00 a step), fence wait 1.23, present command 0.011, tail 2.41 ms',
+                        'PERF PARTICLE 800 frames: 900 updates (1.1/frame, peak 5/step), 900 ran, 0 skipped (0.0%), 0 emitters capped',
+                        f'PERF PRESENT160 period={seq} presents=800 gaps=800 late=16 gap_ticks=50000000 max_ticks=90000 '
+                        'paired=800 own_ticks=32000000 prev2_ticks=120000000 dropped=0',
+                        'PERF LATENCY presents=800 gaps=800 gap_p95=7.2 gap_p99=8.9 paired=800 own_p95=8.6 dropped=0'])
+                source = '\n'.join([f'[23:59:30.000] PERF RENDER swap chain 3840x2160 60/1 Hz, 1 buffer(s), swap effect 0, flags 0x2, windowed 1, samples {samples}',
+                                    f'[23:59:31.000] PERF MSAA requested={samples} original=8 actual={samples} quality=4294967295',
+                                    row('23:59:58.500', 11),
+                                    '[00:00:00.000] PERFHUD frames=10 steps=4 calls 1/1/1/1/1/1/1 ms 1/2/3/4/10/10/20',
+                                    row('00:00:03.500', 12), row('00:00:08.500', 13), row('00:00:13.500', 14)])
+                log.write_text(source)
+                return out, run, log, source
+
+            msaa8, _, _, _ = make(8)
+            msaa4, run, log, src = make(4)
+            score = summarize160(msaa4)
+            self.assertTrue(score['stable160'])
+            self.assertEqual((score['frames'], score['late'], score['passed_periods']), (1600, 16, 2))
+            self.assertEqual((score['fps'], score['missed_pct']), (160., 1.))
+            self.assertEqual(score['particles']['ran'], 1800)
+            self.assertEqual(score['crossed'], dict(game=10, fence=4, tail=2, unknown=0))
+            self.assertEqual(score['peak_objects']['enemies'], 123)
+            self.assertEqual(score['cpu']['step_ms'], 4.)
+            self.assertEqual(score['present']['own_ms'], 4.)
+            self.assertEqual(score['present']['prev2_ms'], 15.)
+            self.assertEqual(score['present']['passed_periods'], 0)
+            self.assertEqual(score['present']['missed_pct'], 2.)
+            report = json.loads((msaa4/'budget160.json').read_text())
+            self.assertEqual(report['phases'][0]['main_thread']['projected_ms_per_second_at_160'], 779.7)
+            self.assertEqual(report['windows'][1]['latency']['gap_p99'], 8.9)
+            self.assertEqual(set(compare_msaa(msaa8, msaa4)), {4, 8})
+
+            for key in ('mission_sha256', 'plugins', 'setup_sha256', 'map_sha256', 'points_sha256', 'shots', 'requested_s'):
+                (msaa4/'run.json').write_text(json.dumps(dict(run, **{key: {**run['plugins'], 'extra': 'x'} if key == 'plugins' else 'x'})))
+                with self.assertRaises(ValueError, msg=key):
+                    compare_msaa(msaa8, msaa4)
+            (msaa4/'run.json').write_text(json.dumps(run))
+            # FPS rounds up to 160 but the exact integer threshold misses by one tick.
+            log.write_text(src.replace(' ticks=50000000 hz=', ' ticks=50000001 hz='))
+            self.assertEqual(summarize160(msaa4)['passed_periods'], 0)
+            log.write_text(src.replace(' late=8 ticks=', ' late=9 ticks='))
+            self.assertFalse(summarize160(msaa4)['stable160'])
+            for new in (src.replace('actual=4', 'actual=8'), src.replace('original=8', 'original=4'),
+                        src.replace('samples 4', 'samples 8'), src.replace('PERF MSAA ', 'PERF MISSING '),
+                        src + '\n[00:00:09.100] PERF MSAA refused: swap chain and back buffer disagree',
+                        src + '\n[00:00:09.001] PERF MSAA requested=4 original=8 actual=4 quality=1',
+                        src.replace('PERF PRESENT160', 'PERF MISSING'), src.replace('dropped=0', 'dropped=1'),
+                        src.replace('PERF OBJECTS', 'MISSING'), src.replace('period=13', 'period=14')):
+                log.write_text(new)
+                self.assertFalse(summarize160(msaa4)['valid'])
+                with self.assertRaises(ValueError):
+                    compare_msaa(msaa8, msaa4)
+            for broken in (src.replace('late_stepped=6', 'late_stepped=10'), src.replace('900 ran', '800 ran'),
+                           src.replace('ticks=50000000 hz=', 'ticks=1 hz=')):
+                log.write_text(broken)
+                with self.assertRaises(ValueError):
+                    summarize160(msaa4)
+            log.write_text('\n'.join(r for r in src.splitlines() if 'PERF170 ' in r))
+            self.assertIsNone(summarize160(msaa4))   # never infer a pass from historical 170 Hz data alone
+
     def test_170_phase_boundaries_and_missing_scopes(self):
         from combined_bench import _phase_budgets
         rows = [dict(end_s=t, frames=100, ms=1000, late=1, catchup=0, passed=False)
