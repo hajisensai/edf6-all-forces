@@ -222,9 +222,19 @@ void WINAPI TickWait(DWORD ms) noexcept {
     if(gateWait) {   // the frame gate's slot, not the tick (frame_rate.cpp)
         const std::uint64_t counts=gateWait(static_cast<std::uint64_t>(now.QuadPart));
         if(!counts)return;
-        const HANDLE timer=Timer();
-        if(!timer || !Arm(timer,-static_cast<LONGLONG>(pacing::CountsTo100ns(counts,qpcFreq)))){reinterpret_cast<SleepFn>(gameSleep)(ms);return;}
-        WaitForSingleObject(timer,INFINITE);
+        const auto sleep=pacing::SleepCounts(counts,qpcFreq,Cfg().frameRateCap);
+        if(sleep) {
+            const HANDLE timer=Timer();
+            if(!timer || !Arm(timer,-static_cast<LONGLONG>(pacing::CountsTo100ns(sleep,qpcFreq)))){reinterpret_cast<SleepFn>(gameSleep)(ms);return;}
+            WaitForSingleObject(timer,INFINITE);
+        }
+        if(sleep<counts) {
+            LARGE_INTEGER at;
+            do {
+                YieldProcessor();
+                QueryPerformanceCounter(&at);
+            } while(static_cast<std::uint64_t>(at.QuadPart)-static_cast<std::uint64_t>(now.QuadPart)<counts);
+        }
         return;
     }
     const std::uint64_t base=*reinterpret_cast<const std::uint64_t*>(image+kTickBase);

@@ -184,6 +184,11 @@ int main() {
     DueTime();
     Loop();
     ForeignWaits();
+    Expect(SleepCounts(1500,10000000,200)==0,"a short high-rate slot finishes without arming a timer");
+    Expect(SleepCounts(50000,10000000,200)==48000,"a 200 Hz slot reserves at most 200 us");
+    Expect(SleepCounts(10000,10000000,1000)==9500,"a 1000 Hz slot reserves at most 50 us");
+    for(int cap:{-1,0,1,60,144,165})
+        Expect(SleepCounts(15000,10000000,cap)==15000,"lower rates and unlimited retain the original timer");
     WorldFlushPolicy policy{};
     for(unsigned i=0;i<65;++i) {
         Expect(!policy.Submit(0) && !policy.Submit(1),"draw setup can batch");

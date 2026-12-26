@@ -124,6 +124,10 @@ struct Body {
     Left why=Left::kSamples;
     float prev[16]{},cur[16]{};
     fpview::M4 d;
+    framerate::ScaledPair pair{};
+    fpview::M4 inverse;
+    unsigned mathMode=0;
+    bool prepared=false;
 };
 std::vector<Body> bodies;
 edf::PtrIndex bodyIndex;    // object -> bodies index
@@ -133,7 +137,7 @@ unsigned untracked=0;       // listed objects the last sample had no room for
 bool sampledAny=false,on=false;
 // The room's origin moved (origin_shift.h): the roots sampled before it, so the next pair is no jump. Game thread.
 OriginShiftHook originShift([](const float* off) noexcept {
-    for(Body& b:bodies)if(b.samples>0){AddOffset(b.prev+12,off);AddOffset(b.cur+12,off);}
+    for(Body& b:bodies)if(b.samples>0){AddOffset(b.prev+12,off);AddOffset(b.cur+12,off);b.prepared=false;}
 });
 // Ticks since the last frame without ticks (frameobjects::Sample): from kIdleTicks on the sample is skipped. Starts idle
 // (nothing samples before the first frame without ticks). The bodies known stay (their weak counts too, bounded by what
@@ -427,6 +431,7 @@ Sampled SampleOne(const unsigned char* obj,std::uint32_t tick,std::uint32_t gap)
     b.gap=b.samples ? gap : 1u;
     if(!b.samples)b.family=thermal::EnemyFamilyLive(obj);
     b.vtable=vt;b.inst=inst;b.tick=tick;
+    b.prepared=false;
     std::memcpy(b.prev,b.cur,sizeof(b.prev));
     std::memcpy(b.cur,pose,sizeof(b.cur));
     if(b.samples<2)++b.samples;
@@ -502,22 +507,30 @@ void OwnState(Body& b,float alpha) noexcept {
     }
     b.why=Left::kRefused;
     float shown[16];
-    fpview::M4 cur,inverse,to;
-    std::memcpy(cur.m,b.cur,64);
+    fpview::M4 to;
     // A pair `gap` ticks apart: the frame is alpha into the tick after the one before cur, (gap - 1 + alpha) / gap of the
     // way from prev; one tick moves gap times less than the pair.
     const float gap=static_cast<float>(b.gap);
     const float along=(gap-1.0f+alpha)/gap;
-    if(!framerate::InterpolateScaled(b.prev,b.cur,along,shown,kCutMove*gap,kCutTurn*gap)) {
-        ++counts.refused[static_cast<int>(framerate::ScaledRefusal(b.prev,b.cur,along,kCutMove*gap,kCutTurn*gap))];
-        return;
+    const unsigned mode=_mm_getcsr()&0xFFC0u;
+    if(!b.prepared || b.mathMode!=mode) {
+        b.prepared=false;
+        if(!framerate::PrepareScaled(b.prev,b.cur,kCutMove*gap,kCutTurn*gap,b.pair)) {
+            ++counts.refused[static_cast<int>(framerate::ScaledRefusal(b.prev,b.cur,along,kCutMove*gap,kCutTurn*gap))];
+            return;
+        }
+        fpview::M4 cur;
+        std::memcpy(cur.m,b.cur,64);
+        if(!fpview::InverseAffine(cur,&b.inverse)) {
+            ++counts.refused[static_cast<int>(Refusal::kNotRigid)];
+            return;
+        }
+        b.mathMode=mode;
+        b.prepared=true;
     }
-    if(!fpview::InverseAffine(cur,&inverse)) {
-        ++counts.refused[static_cast<int>(Refusal::kNotRigid)];
-        return;
-    }
+    framerate::BlendScaled(b.pair,b.prev,b.cur,along,shown);
     std::memcpy(to.m,shown,64);
-    b.d=fpview::Mul(inverse,to);
+    b.d=fpview::Mul(b.inverse,to);
     b.moving=true;
 }
 

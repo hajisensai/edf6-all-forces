@@ -10,6 +10,15 @@
 #include <intrin.h>
 
 namespace crew::pacing {
+// At high frame rates, a short waitable-timer overshoot consumes most of the
+// difference between 180 and 170 Hz. Leave at most 0.2 ms for the final deadline
+// check, never more than a twentieth of one slot, and keep the tick-only wait intact.
+constexpr std::uint64_t SleepCounts(std::uint64_t remaining,std::uint64_t frequency,int cap) noexcept {
+    if(cap<170)return remaining;
+    const auto divisor=static_cast<std::uint64_t>(cap)*20;
+    const auto margin=frequency/(divisor>5000 ? divisor : 5000);
+    return remaining>margin ? remaining-margin : 0;
+}
 // Only the verified world view command stream can defer a driver
 // Flush. Command 5 issues occlusion queries and shares a call site
 // with command 4. Keep its submission even for empty query batches.

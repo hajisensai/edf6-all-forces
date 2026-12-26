@@ -222,7 +222,7 @@ void RestorePoses() noexcept {
                     std::memcpy(p.pose+b*16,&posedBefore[p.at+b*16],64);
         } __except(EXCEPTION_EXECUTE_HANDLER) {}
     }
-    posed.clear();posedBefore.clear();posedAfter.clear();
+    posed.clear();posedBefore.clear();
 }
 
 void PoseModel(const unsigned char* model,const fpview::M4& d) {
@@ -238,13 +238,8 @@ void PoseModel(const unsigned char* model,const fpview::M4& d) {
         // The record and both copies before the first write: a fault part way leaves nothing it cannot put back.
         const std::size_t at=posedBefore.size();
         posedBefore.insert(posedBefore.end(),pose,pose+n*16);
-        posedAfter.insert(posedAfter.end(),pose,pose+n*16);
-        for(std::uint64_t b=0;b<n;++b) {
-            fpview::M4 m;
-            std::memcpy(m.m,pose+b*16,64);
-            const fpview::M4 r=fpview::Mul(m,d);
-            std::memcpy(&posedAfter[at+b*16],r.m,64);
-        }
+        if(posedAfter.size()<posedBefore.size())posedAfter.resize(posedBefore.size());
+        framerate::MulBonesTo(&posedBefore[at],&posedAfter[at],n,d.m);
         posed.push_back(Posed{insts[i],pose,n,at});
         std::memcpy(pose,&posedAfter[at],static_cast<std::size_t>(n)*64);
     }

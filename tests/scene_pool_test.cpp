@@ -108,8 +108,11 @@ void SleepingWorkers() {
     Batch b;b.want=p.mxcsr;
     for(int n=0;n<300;++n) {
         const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);
-        while(p.sleepers.load()<7 && std::chrono::steady_clock::now()<until)std::this_thread::yield();
-        CHECK(p.sleepers.load()==7,"round %d: only %d of 7 workers asleep",n,p.sleepers.load());
+        // A worker can wake spuriously and register again between two reads.
+        // Check the observation that ended the wait, including on timeout.
+        int asleep;
+        while((asleep=p.sleepers.load())<7 && std::chrono::steady_clock::now()<until)std::this_thread::yield();
+        CHECK(asleep==7,"round %d: only %d of 7 workers asleep",n,asleep);
         const int jobs=1+n%40;
         b.hits.assign(static_cast<std::size_t>(jobs),0);
         CHECK(p.Acquire(),"round %d: busy",n);

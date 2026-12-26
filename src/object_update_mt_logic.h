@@ -226,7 +226,7 @@ using MotionOf=void*(*)(void*,unsigned);
 using SetPose=void(*)(void*,unsigned,const void*,const double*,int);
 
 // ---- 结果 ----
-struct alignas(16) Action { float m[16]; void* target; void* part; unsigned mode; };   // mode 1：m = M，target = 节点；mode 2：m = T，target = 刚体
+struct alignas(16) Action { float m[16]; void* target; void* part; unsigned mode,previous; };   // mode 1：m = M，target = 节点；mode 2：m = T，target = 刚体
 struct alignas(16) NodeOut { float box[8]; double position[4]; void* node; };                             // 0x652F0 的输出（写到 node+0x40..+0x5F）
 struct alignas(16) Result {
     float aabb[8];        // 并集（已按 0x650E0 换成默认值）
@@ -294,10 +294,32 @@ inline unsigned Compute(const Stock& s,unsigned char* c,Result& r,Arena& arena) 
     if(!active)return kOk;
     r.nodes=static_cast<NodeOut*>(arena.Take(active*sizeof(NodeOut)));
     if(!r.nodes)return kOverflow;
+    // A large compound has many more node/part pairs than writers. Chain just
+    // mode 1, newest first, using the padding in the task's own action array.
+    const auto bucket=[](const void* n) noexcept {
+        return ((reinterpret_cast<std::uintptr_t>(n)>>4)*0x9E3779B97F4A7C15ull)>>58;
+    };
+    unsigned writers[64];
+    const bool indexed=active*r.actionCount>=96;
+    if(indexed) {
+        std::memset(writers,0,sizeof(writers));
+        for(unsigned j=0;j<r.actionCount;++j) {
+            Action& a=r.actions[j];
+            if(a.mode!=1)continue;
+            auto& last=writers[bucket(a.target)];
+            a.previous=last;
+            last=j+1;
+        }
+    }
     for(auto* n=At<unsigned char*>(sentinel,0);n!=sentinel;n=At<unsigned char*>(n,0)) {
         if(!n[kNodeActive])continue;
         const void* matrix=n+kNodeMatrix;   // 没有 mode-1 part 指向它：节点自己的矩阵
-        for(unsigned j=r.actionCount;j-->0;)if(r.actions[j].mode==1 && r.actions[j].target==n){matrix=r.actions[j].m;break;}
+        if(indexed) {
+            for(unsigned j=writers[bucket(n)];j;j=r.actions[j-1].previous)
+                if(r.actions[j-1].target==n){matrix=r.actions[j-1].m;break;}
+        } else {
+            for(unsigned j=r.actionCount;j-->0;)if(r.actions[j].mode==1 && r.actions[j].target==n){matrix=r.actions[j].m;break;}
+        }
         NodeOut& o=r.nodes[r.nodeCount++];
         o.node=n;
         // Use exactly the matrix the last mode-1 writer will publish,
