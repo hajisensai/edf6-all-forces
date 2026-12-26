@@ -87,6 +87,8 @@ void SetFlag(void*,std::uint32_t,bool) noexcept {}
 bool FindLocator(void*,const wchar_t*,LocatorHandle*) noexcept {return false;}
 int BoneIndex(void*,const wchar_t*) noexcept {return -1;}
 bool BoneMatrix(void*,int,float*) noexcept {return false;}
+// The control fixture has no native model to refresh after a turret rotation.
+bool ModelMatrix(void*,const float*) noexcept {return false;}
 bool SetTeam(void* value,int team,bool registered) noexcept {fixture::NativeTeam(value,team,registered);return true;}
 float LevelS(const void*) noexcept {return 1.0f;}
 void SizeDurability(void*) noexcept {}
