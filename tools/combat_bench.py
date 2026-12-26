@@ -29,6 +29,18 @@ GROUPS = (
     ('e506_biggrey_af', 5, -10, 102, .8),
     ('e507_goldufo', 8, 39, 110, 30),
 )
+# Keep the original mixed benchmark independently repeatable. Same total
+# population, spawn timings, squads and terrain, different attack families.
+ROSTERS = {
+    'mixed': GROUPS,
+    'colonists': (
+        ('e650_giantant01', 42, -32, 65, .8),
+        ('e651_spider01_light', 26, 28, 77, .8),
+        ('e650_giantant02b', 16, 2, 92, .8),
+        ('e503_frog_lc', 5, -10, 102, .8),
+        ('e503_frog_af', 8, 39, 110, .8),
+    ),
+}
 SETTINGS = ('Debug=1', 'PerfProbe=1', 'PerfHud=1', 'DamageStats=1', 'GpuFxProbe=1', 'GpuFxTest=0')
 FIELDS = ('rounds_player', 'rounds_squad', 'rounds_support', 'rounds_enemy', 'enemy_hits')
 LOADOUTS = {'ranger': ('ranger_rifle', 'pad_rt'), 'wing': ('wingdiver_fp', 'pad_rt'),
@@ -36,7 +48,7 @@ LOADOUTS = {'ranger': ('ranger_rifle', 'pad_rt'), 'wing': ('wingdiver_fp', 'pad_
 COMBAT = re.compile(rb'(?m)^\[[^\]\r\n]+\] PERFCOMBAT [^\r\n]*?enemies=(\d+)\b')
 
 
-def mission(scale=1):
+def mission(scale=1, roster='mixed'):
     """Use the installed pack and its map. Only the range script and named points change for this run."""
     import combined_arms_mission
     import gen
@@ -58,7 +70,7 @@ def mission(scale=1):
         points[f'unit{i}'] = ((x, .8, 12.), (x, .8, 70.))
         events.append(f'    CreateFriendSquad("unit{i}", 5, "{leader}", "{follower}", 6, 1.0, false);')
     events.append('    Wait(3.0);')
-    for i, (enemy, count, x, z, y) in enumerate(GROUPS):
+    for i, (enemy, count, x, z, y) in enumerate(ROSTERS[roster]):
         sgo = f'app:/object/{enemy}.sgo'
         preload.append(sgo)
         points[f'wave{i}'] = ((x, y, z), (0., y, 0.))
@@ -145,7 +157,7 @@ def quiet_start():
 
 
 def collect(game, out, seconds, crew, *, quick=False, scale=1, stacks=0, headroom=False, assets=None, soldier='ranger',
-            lean=False, scene_workers=None, havok_workers=None, cap=None, normal_priority=False, flip=False):
+            lean=False, scene_workers=None, havok_workers=None, cap=None, normal_priority=False, flip=False, roster='mixed'):
     import drive
     import gen
 
@@ -167,7 +179,7 @@ def collect(game, out, seconds, crew, *, quick=False, scale=1, stacks=0, headroo
     patch.mkdir()
     place = list(perfrun.placements(str(crew)))
     place.extend(range_overlay(game, assets))
-    for name, data in mission(scale).items():
+    for name, data in mission(scale, roster).items():
         source = patch / name
         source.write_bytes(data)
         place.append(f'{source}=MISSION/EDF6/{gen.RANGE_MISSION}/{name}')
@@ -194,7 +206,7 @@ def collect(game, out, seconds, crew, *, quick=False, scale=1, stacks=0, headroo
         settings += (f'FrameRateCap={cap if cap is not None else 200}',)
     if flip:
         settings += ('FrameRateFlip=1',)
-    data = dict(scenario='combat', checks=2, groups={g[0]: g[1]*scale for g in GROUPS}, requested_s=seconds,
+    data = dict(scenario='combat', checks=3, roster=roster, groups={g[0]: g[1]*scale for g in ROSTERS[roster]}, requested_s=seconds,
                 ini=settings, quick=quick, headroom=headroom, lean=lean, sha256=targets['Plugins/EDF6VehicleCrew.dll'], files=targets,
                 started=started, drive_rc=-1, soldier=soldier, engine_sha256=digest(Path(game) / 'EDF.dll'),
                 normal_priority=normal_priority, flip=flip)
@@ -277,6 +289,7 @@ def activity(lines, start_tod, duration):
     import perf_report
     periods, views, layers, slow, uploads = [], [], [], [], []
     updates, limits = {}, {}
+    pending_hits, hits = [], {}
     native_fx = dict(frames=0, total=0, peak=0, ran=0, skipped=0, capped=0)
     previous_budget = None
     full_period = False
@@ -292,7 +305,11 @@ def activity(lines, start_tod, duration):
         if end < 0 or end > duration:
             continue
         body = row[4]
-        if body.startswith('PERFCOMBAT '):
+        if body.startswith('PERFHIT enemy='):
+            kind = body.partition('=')[2].strip().replace('\\', '/').split('/')[-1].lower().removesuffix('.sgo')
+            if re.fullmatch('[a-z0-9_]+', kind):
+                pending_hits.append(kind)
+        elif body.startswith('PERFCOMBAT '):
             values = dict(re.findall(r'(\w+)=(-?[\d.]+)', body))
             if last is not None and 0 < end - last < 1.5 and all(k in values for k in (*FIELDS, 'enemies', 'frames', 'steps', 'ms', 'worst')):
                 p = {k: int(values[k]) for k in (*FIELDS, 'enemies', 'frames', 'steps')}
@@ -301,6 +318,9 @@ def activity(lines, start_tod, duration):
                     p.update(late=int(values['late']), game_cores=float(values['cpu']), other_cores=float(values['other']))
                 if p['frames'] > 0 and p['ms'] > 0 and p['steps'] > 0 and p['enemies'] >= 0:
                     periods.append(p)
+                    for kind in pending_hits:
+                        hits[kind] = hits.get(kind, 0) + 1
+            pending_hits.clear()
             last = end
         elif m := VIEW.match(body):
             views.append(dict(end_s=round(end, 3), size=f'{m[1]}x{m[2]}', drawn=int(m[3]), cpu_ms=float(m[4]), gpu_ms=float(m[5])))
@@ -351,6 +371,7 @@ def activity(lines, start_tod, duration):
                 item[name] = round(item[name] / item[samples], 4) if item[samples] else None
     changes = [sum(max(0, b[k] - a[k]) for a, b in zip(layers, layers[1:])) for k in range(4)]
     return dict(periods=periods, views=views, slow=slow, uploads=uploads, limits=limits, native_fx=native_fx,
+                enemy_hits_by_kind=hits,
                 updates=sorted(updates.values(), key=lambda u: -u['sampled_ms']),
                 layers=dict(zip(('shots', 'blasts', 'particles', 'overflow'), changes)),
                 events={key: sum(p[key] for p in periods) for key in FIELDS},
@@ -532,7 +553,7 @@ def report(out):
     cap = re.findall(r'FRAMERATE display \d+ Hz, cap (-?\d+)', text)
     sizes = sorted({v['size'] for v in observed['views']})
     summary += [f"分辨率 {', '.join(sizes) or '未知'}，限帧设置 {cap[-1] if cap else '未知'}，"
-                f"兵种 {run.get('soldier', 'ranger')}，快测预加载{'开启' if run.get('quick') else '关闭'}。",
+                f"兵种 {run.get('soldier', 'ranger')}，敌群 {run.get('roster', 'mixed')}，快测预加载{'开启' if run.get('quick') else '关闭'}。",
                 f"插件 SHA-256 `{run['sha256']}`。", '']
     if setup['display_hz']:
         summary += [f"显示器报告 {setup['display_hz']} Hz。帧率按引擎输入间隔计。交换链采样数 {setup['swap_samples'] or '未知'}，"
@@ -552,8 +573,11 @@ def report(out):
     summary += [f"战斗计数覆盖 {observed['measured_s']} 秒，玩家发射 {evt['rounds_player']}，NPC 步兵发射 {evt['rounds_squad']}，"
                 f"友方载具发射 {evt['rounds_support']}，敌方有效伤害事件 {evt['enemy_hits']}。",
                 f"两个或更多特效采样点间新增分层粒子 {observed['layers']['particles']}，队列溢出 {observed['layers']['overflow']}。",
-                '', '| 敌方种类 | 计划数量 | 采样峰值 |', '|---|---:|---:|']
-    summary += [f'| {key} | {n} | {actual.get(key, 0)} |' for key, n in run['groups'].items()]
+                '', '| 敌方种类 | 计划数量 | 采样峰值 | 可归属的伤害事件 |', '|---|---:|---:|---:|']
+    for key, n in run['groups'].items():
+        hits = observed['enemy_hits_by_kind'].get(key, 0) if run.get('checks', 0) >= 3 else '未采集'
+        summary.append(f'| {key} | {n} | {actual.get(key, 0)} | {hits} |')
+    summary += ['', '只归类有明确攻击者且确实扣血的记录。零次表示未确认该类型造成伤害，无法由此推断它没有攻击。']
     if load:
         summary += ['', '## 后台负载与帧时间', '',
                     '按约半秒的战斗记录分组，和完整 5 秒窗口的起止时间不同。只用于观察，所有窗口仍参与验收。', '',
@@ -647,6 +671,7 @@ def main():
     actions.add_argument('--prepare-range', type=Path, help='build matching test assets into a new folder without installing')
     parser.add_argument('--range-assets', type=Path, help='temporarily place the matching assets prepared on a build host')
     parser.add_argument('--soldier', choices=LOADOUTS, default='ranger')
+    parser.add_argument('--roster', choices=ROSTERS, default='mixed')
     parser.add_argument('--pve', action='store_true', help='build committed files and analyze on PVE, no local compile fallback')
     parser.add_argument('--pve-config', type=Path, help='remote-check.json for --pve')
     parser.add_argument('--out', type=Path)
@@ -670,7 +695,7 @@ def main():
         prepare_range(args.prepare_range)
         return 0
     if args.dry_run and not args.pve:
-        print({name: len(blob) for name, blob in mission(args.scale).items()})
+        print({name: len(blob) for name, blob in mission(args.scale, args.roster).items()})
         return 0
     if args.seconds < 12 or args.seconds > 120:
         parser.error('--seconds must be 12..120')
@@ -682,7 +707,7 @@ def main():
     def capture(assets):
         with gamelease.lease(game, 'combat_bench (silent)'), drive.test_mount(game):
             return collect(game, out, args.seconds, args.dll.resolve(), quick=args.quick, scale=args.scale,
-                           stacks=args.stacks, headroom=args.headroom, assets=assets, soldier=args.soldier,
+                           stacks=args.stacks, headroom=args.headroom, assets=assets, soldier=args.soldier, roster=args.roster,
                            lean=args.lean, scene_workers=args.scene_workers, havok_workers=args.havok_workers,
                            cap=args.cap, normal_priority=args.normal_priority, flip=args.flip)
     if args.pve:

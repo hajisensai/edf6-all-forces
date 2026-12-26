@@ -1231,6 +1231,10 @@ def combat_capture() -> None:
     check(seen['measured_s'] == .5 and seen['events']['rounds_player'] == 8 and seen['events']['enemy_hits'] == 4
           and seen['layers']['particles'] == 102, 'whole combat periods and particle deltas across midnight')
     check(cb.activity(lines[:2], 86399.5, 1.5)['layers']['particles'] == 0, 'a pre-existing particle total proves no new emission')
+    tags = cb.activity(['[23:59:59.521] PERFHIT enemy=outside', lines[0],
+                        '[23:59:59.900] PERFHIT enemy=app:/object/GIANTANT01.sgo', lines[2],
+                        '[00:00:00.501] PERFHIT enemy=partial'], 86399.5, 1.5)
+    check(tags['enemy_hits_by_kind'] == {'giantant01': 1}, 'attribute real hits only within completed combat periods')
     load = cb.activity([lines[0], lines[2]+' late=2 cpu=1.25 other=1.5',
                         '[00:00:00.550] '+row+' late=15 cpu=1.50 other=6.25'], 86399.5, 1.5)
     profile = cb.load_profile(load['periods'], 16)
@@ -1272,12 +1276,14 @@ def combat_capture() -> None:
     events = cb.activity(['[23:59:59.520] ' + slow, '[00:00:00.500] ' + slow, '[00:00:01.500] ' + slow], 86399.5, 1.5)
     check(len(events['slow']) == 1 and events['slow'][0]['fence_ms'] == 56.6,
           'slow frame split excludes loading and subsequent stack sampling')
-    for scale in (1, 2, 4):
-        mission = cb.mission(scale)
-        script = mission['MISSION.AC'].decode('utf-8-sig')
-        check(all(f'Preload("app:/object/{enemy}.sgo", -1)' in script and
-                  f'"app:/object/{enemy}.sgo", {n*scale}, 1.0, true' in script for enemy, n, *_ in cb.GROUPS),
-              f'every combat group preloaded and scaled by {scale}')
+    for roster, groups in cb.ROSTERS.items():
+        check(sum(g[1] for g in groups) == 97, f'preserve population in {roster}')
+        for scale in (1, 2, 4):
+            mission = cb.mission(scale, roster)
+            script = mission['MISSION.AC'].decode('utf-8-sig')
+            check(all(f'Preload("app:/object/{enemy}.sgo", -1)' in script and
+                      f'"app:/object/{enemy}.sgo", {n*scale}, 1.0, true' in script for enemy, n, *_ in groups),
+                  f'every {roster} group preloaded and scaled by {scale}')
 
 
 def legs_run() -> None:

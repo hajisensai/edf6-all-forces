@@ -63,6 +63,7 @@ struct BindCapture {
         auto* self=edf::At<BindCapture*>(ctx,8);
         self->events.push_back({0,0,0});
         std::memset(ctx+0x9C8,0,6*16*8);
+        std::memset(ctx+0xF68,0,6*128*8);
     }
 };
 bool CompareMaterials() {
@@ -83,28 +84,30 @@ bool CompareMaterials() {
     BindCapture trace{methods,{}};
     void* other[]={nullptr,reinterpret_cast<void*>(&BindCapture::Other)};
     Byte ctx[0x3000]{},ref[sizeof(ctx)]{},mat[0x120]{},table[16]{},tech[96]{},passes[128]{};
-    Byte group[3][32]{},items[3][128]{},values[4][32]{};
-    void* groups[]={group[0],group[1],group[2]};
-    edf::Put(mat,0x78,groups);edf::Put(mat,0xB8,groups);edf::Put(mat,0x110,table);
+    void* buffer[]={nullptr,image+kBuffer};
+    Byte group[6][32]{},items[6][160]{},values[4][32]{};
+    void* groups[]={group[0],group[1],group[2],group[3],group[4],group[5]};
+    edf::Put(mat,0x78,groups);edf::Put(mat,0xB8,groups);edf::Put(mat,0xF8,groups);edf::Put(mat,0x110,table);
     edf::Put(table,8,tech);edf::Put(tech,2*32+8,passes);
-    for(unsigned i=0;i<3;++i) {
+    for(unsigned i=0;i<6;++i) {
         edf::Put(group[i],8,items[i]);edf::Put(group[i],16,items[i]);
-        if(i==2)edf::Put(group[i],0,1);
+        if(i==2 || i==5)edf::Put(group[i],0,1);
         for(unsigned j=0;j<4;++j) {
-            edf::Put(items[i],(i ? 16+32*j : 8+24*j),j==1 ? nullptr : values[j]);
-            for(unsigned k:{0u,16u,24u})edf::Put(values[j],k,values[j]+k);
+            edf::Put(items[i],(i>=4 ? 32+40*j : i ? 16+32*j : 8+24*j),j==1 ? nullptr : values[j]);
+            for(unsigned k:{0u,8u,16u,24u})edf::Put(values[j],k,values[j]+k);
         }
     }
     std::mt19937 rng(1151330);
-    for(int round=0;round<4096;++round) {
+    for(int round=0;round<8192;++round) {
         Byte cmd[48][40]{},list[48*16]{};
         unsigned n=rng()%49;
         for(unsigned i=0;i<n;++i) {
-            const unsigned kind=rng()%4;
+            const unsigned kind=rng()%(round<4096 ? 4u : 6u);
+            const bool writable=kind==2 || kind==5;
             const unsigned length=rng()%4==0 ? rng()%5 : 1;
-            const unsigned first=rng()%((kind==0 ? 16 : kind==2 ? 8 : 128)-length+1);
-            void* vt=kind==3 ? static_cast<void*>(other) : image+(kind==0 ? 0x1A3C830 : 0x1A3C848);
-            edf::Put(cmd[i],0,vt);edf::Put(cmd[i],8,kind==2 ? 5u : rng()%6);
+            const unsigned first=rng()%((kind==0 ? 16 : writable ? 8 : 128)-length+1);
+            void* vt=kind>=4 ? static_cast<void*>(buffer) : kind==3 ? static_cast<void*>(other) : image+(kind==0 ? 0x1A3C830 : 0x1A3C848);
+            edf::Put(cmd[i],0,vt);edf::Put(cmd[i],8,writable ? 5u : rng()%6);
             edf::Put(cmd[i],16,kind);edf::Put(cmd[i],24,first);edf::Put(cmd[i],32,length);
             edf::Put(list,16*i,i && rng()%3==0 ? cmd[i-1] : cmd[i]);
         }
@@ -285,7 +288,7 @@ int main(int argc,char** argv) {
         return 1;
     }
     if(!CompareMaterials()){std::puts("FAIL: material pass or binding order");return 1;}
-    std::puts("material pass: 4096 native comparisons ok");
+    std::puts("material pass: 8192 native comparisons ok");
     const auto stock=reinterpret_cast<UpdateFn>(image+kUpdateBranch);
     std::array<UpdateFn,std::size(kSites)> redirects{};
     for(std::size_t i=0;i<redirects.size();++i) {
