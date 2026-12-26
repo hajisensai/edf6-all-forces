@@ -145,7 +145,7 @@ def quiet_start():
 
 
 def collect(game, out, seconds, crew, *, quick=False, scale=1, stacks=0, headroom=False, assets=None, soldier='ranger',
-            lean=False, scene_workers=None, havok_workers=None, cap=None, normal_priority=False):
+            lean=False, scene_workers=None, havok_workers=None, cap=None, normal_priority=False, flip=False):
     import drive
     import gen
 
@@ -192,10 +192,12 @@ def collect(game, out, seconds, crew, *, quick=False, scale=1, stacks=0, headroo
         settings += ('RangePlace=0', 'DebugSpawn=0', 'PreloadMode=0')
     if cap is not None or headroom:
         settings += (f'FrameRateCap={cap if cap is not None else 200}',)
+    if flip:
+        settings += ('FrameRateFlip=1',)
     data = dict(scenario='combat', groups={g[0]: g[1]*scale for g in GROUPS}, requested_s=seconds,
                 ini=settings, quick=quick, headroom=headroom, lean=lean, sha256=targets['Plugins/EDF6VehicleCrew.dll'], files=targets,
                 started=started, drive_rc=-1, soldier=soldier, engine_sha256=digest(Path(game) / 'EDF.dll'),
-                normal_priority=normal_priority)
+                normal_priority=normal_priority, flip=flip)
     # Release the trigger before leaving, even on a sampler error. Only the autopilot's virtual pad is used.
     def fire():
         try:
@@ -374,6 +376,12 @@ def report(out):
     text = log.read_text(encoding='utf8', errors='replace')
     if fault := ground_fault(text):
         missing.append(fault)
+    if run.get('flip') and ('FLIP kept blt' in text or 'FLIP the flip swap chain was refused' in text
+                            or 'FLIP resolved ' not in text):
+        missing.append('未确认多重采样画面已用翻转模式呈现')
+    if any(int(failed) or int(occluded) for failed, occluded in
+           re.findall(r'PRESENT calls [\d.]+/s; failed (\d+), occluded (\d+)', text)):
+        missing.append('存在呈现失败或窗口被遮挡')
     raw = text.splitlines()
     observed = activity(raw, run['start_tod'], seconds)
     evt = observed['events']
@@ -440,6 +448,8 @@ def report(out):
     summary += [f"分辨率 {', '.join(sizes) or '未知'}，限帧设置 {cap[-1] if cap else '未知'}，"
                 f"兵种 {run.get('soldier', 'ranger')}，快测预加载{'开启' if run.get('quick') else '关闭'}。",
                 f"插件 SHA-256 `{run['sha256']}`。", '']
+    summary += [f"采样模式{'轻量' if run.get('lean') else '详细'}，游戏优先级{'普通' if run.get('normal_priority') else '低于普通'}。"
+                + '本轮临时设置 ' + '、'.join(run['ini']) + '。', '']
     if others is not None:
         note = '后台负载偏高，避免与空闲时的成绩直接比较。' if others * 3 >= run['machine']['cores'] else ''
         summary += [f"实测期间其他进程平均占用约 {others} 个逻辑核。{note}", '']
@@ -526,6 +536,7 @@ def main():
     parser.add_argument('--headroom', action='store_true', help='use a temporary 200 FPS cap for this measurement')
     parser.add_argument('--cap', type=int, choices=range(170, 241), metavar='170..240', help='override the cap for this test')
     parser.add_argument('--normal-priority', action='store_true', help='measure at normal game priority, never above normal')
+    parser.add_argument('--flip', action='store_true', help='test the developer flip swap chain with MSAA resolve')
     parser.add_argument('--lean', action='store_true', help='keep frame/attack counts, omit detailed task and GPU timing')
     parser.add_argument('--scene-workers', type=int, choices=range(0, 65), metavar='0..64')
     parser.add_argument('--havok-workers', type=int, choices=range(0, 16), metavar='0..15')
@@ -550,7 +561,7 @@ def main():
             return collect(game, out, args.seconds, args.dll.resolve(), quick=args.quick, scale=args.scale,
                            stacks=args.stacks, headroom=args.headroom, assets=assets, soldier=args.soldier,
                            lean=args.lean, scene_workers=args.scene_workers, havok_workers=args.havok_workers,
-                           cap=args.cap, normal_priority=args.normal_priority)
+                           cap=args.cap, normal_priority=args.normal_priority, flip=args.flip)
     if args.pve:
         if args.range_assets or args.collect_only or args.dll != Path(perfrun.DEFAULT_DLL):
             parser.error('--pve supplies its own map and binaries and includes analysis')
