@@ -140,9 +140,7 @@ std::uint32_t IdOf(const void* b) noexcept { return b && Readable(b,kBodyIdAt+4)
 
 }  // namespace
 
-bool IsA(const void* obj,std::uint32_t td) noexcept {
-    if(!obj || !Readable(obj,8))return false;
-    const auto vt=At<const unsigned char*>(obj,0);
+static bool TableIsA(const unsigned char* vt,std::uint32_t td) noexcept {
     if(!vt || (!edf::InImage(image,vt-8,8) && !Readable(vt-8,8)))return false;
     const auto col=*reinterpret_cast<const std::uint32_t* const*>(vt-8);
     // Cloned vtables can have a different locator at the same address.
@@ -170,6 +168,10 @@ bool IsA(const void* obj,std::uint32_t td) noexcept {
     }
     if(stable)cached={col,td,match};
     return match;
+}
+
+bool IsA(const void* obj,std::uint32_t td) noexcept {
+    return obj && Readable(obj,8) && TableIsA(At<const unsigned char*>(obj,0),td);
 }
 
 namespace {
@@ -224,9 +226,10 @@ bool RagdollTarget(const unsigned char* o,std::size_t at,bool ptr,std::uint32_t 
 }
 
 // A live character's controller target.
-Target Controller(const unsigned char* o,Kind kind,std::size_t ctrl,Family f) noexcept {
+Target Controller(const unsigned char* o,Kind kind,std::size_t ctrl,Family f,bool poseOnly) noexcept {
     Target t;
     t.obj=ObjRef::Of(o);t.kind=kind;t.ctrl=ctrl;t.family=f;
+    if(poseOnly)return t;   // RawBody needs the current controller, never its throw mass or radius
     float r=0.0f;
     if(kind==Kind::cling && Readable(o+ctrl,kClingRadius+4))r=At<float>(o,ctrl+kClingRadius);
     t.kg=f==Family::human ? SoldierKg(o) : ::gravmath::FamilyKg(f,r);
@@ -251,15 +254,16 @@ bool CorpseTarget(const unsigned char* o,std::uint32_t hit,Target* out) noexcept
     return false;
 }
 
-bool LiveTarget(const unsigned char* o,Target* out) noexcept {
-    if(IsA(o,kTdInsect)){*out=Controller(o,Kind::cling,0xE00,Family::insect);return true;}
-    if(VtIs(o,kVtNephila)){*out=Controller(o,Kind::cling,0xDE0,Family::insect);return true;}
-    if(IsA(o,kTdWalkingEnemy)){*out=Controller(o,Kind::cling,0x1160,Family::berserker);return true;}
-    if(IsA(o,kTdHumanoid)){*out=Controller(o,Kind::walk,0xB40,VtIs(o,kVtBoss) ? Family::humanoidBoss : Family::humanoid);return true;}
-    if(IsA(o,kTdMonster)){*out=Controller(o,Kind::walk,0x1120,Family::monster);return true;}
-    if(IsA(o,kTdHuman)){*out=Controller(o,Kind::walk,0x680,Family::human);return true;}
+// ResolveTarget has validated the header and read the current vtable for this call.
+bool LiveTarget(const unsigned char* o,const unsigned char* vt,Target* out,bool poseOnly) noexcept {
+    if(TableIsA(vt,kTdInsect)){*out=Controller(o,Kind::cling,0xE00,Family::insect,poseOnly);return true;}
+    if(vt==image+kVtNephila){*out=Controller(o,Kind::cling,0xDE0,Family::insect,poseOnly);return true;}
+    if(TableIsA(vt,kTdWalkingEnemy)){*out=Controller(o,Kind::cling,0x1160,Family::berserker,poseOnly);return true;}
+    if(TableIsA(vt,kTdHumanoid)){*out=Controller(o,Kind::walk,0xB40,vt==image+kVtBoss ? Family::humanoidBoss : Family::humanoid,poseOnly);return true;}
+    if(TableIsA(vt,kTdMonster)){*out=Controller(o,Kind::walk,0x1120,Family::monster,poseOnly);return true;}
+    if(TableIsA(vt,kTdHuman)){*out=Controller(o,Kind::walk,0x680,Family::human,poseOnly);return true;}
     for(const Walker& w:kWalkers)
-        if(VtIs(o,w.vtable)){*out=Controller(o,Kind::walk,w.walk,Family::walker);return true;}
+        if(vt==image+w.vtable){*out=Controller(o,Kind::walk,w.walk,Family::walker,poseOnly);return true;}
     return false;
 }
 
@@ -387,7 +391,7 @@ void Reset() noexcept {
     for(auto& p:pending)p=PendingLaunch{};
 }
 
-bool TargetOf(const void* object,std::uint32_t body,Target* out) noexcept {
+static bool ResolveTarget(const void* object,std::uint32_t body,Target* out,bool poseOnly) noexcept {
     *out=Target{};
     if(!Ready())return false;
     __try {
@@ -403,15 +407,16 @@ bool TargetOf(const void* object,std::uint32_t body,Target* out) noexcept {
             return true;
         }
         if(!Readable(o,0x320))return false;
-        if(IsA(o,kTdVehicle)) {
+        const auto vt=At<const unsigned char*>(o,0);
+        if(TableIsA(vt,kTdVehicle)) {
             float kg=At<float>(o,kCarMass);
             if(!std::isfinite(kg) || kg<50.0f || kg>1.0e7f)kg=0.0f;   // not a CarBase's: the bodies' sum
             return RagdollTarget(o,kVehicleRagdoll,false,body,kg,out);
         }
-        if(VtIs(o,kVtEventAnimation))return RagdollTarget(o,0xAA0,false,body,0.0f,out);
+        if(vt==image+kVtEventAnimation)return RagdollTarget(o,0xAA0,false,body,0.0f,out);
         if(o[kDead]) {
             if(CorpseTarget(o,body,out))return true;
-        } else if(LiveTarget(o,out)) {
+        } else if(LiveTarget(o,vt,out,poseOnly)) {
             out->body=body&kNoBody;
             return true;
         }
@@ -425,6 +430,10 @@ bool TargetOf(const void* object,std::uint32_t body,Target* out) noexcept {
         *out=t;
         return true;
     } __except(EXCEPTION_EXECUTE_HANDLER){*out=Target{};return false;}
+}
+
+bool TargetOf(const void* object,std::uint32_t body,Target* out) noexcept {
+    return ResolveTarget(object,body,out,false);
 }
 
 bool DownedTarget(const void* object,Target* out) noexcept {
@@ -544,7 +553,7 @@ static bool RawVec(void* b,std::size_t fn,float* out) noexcept {
 bool RawBody(const void* object,RawState* out) noexcept {
     *out=RawState{};
     Target t;
-    if(!TargetOf(object,kNoBody,&t))return false;
+    if(!ResolveTarget(object,kNoBody,&t,true))return false;
     __try {
         const auto* o=static_cast<const unsigned char*>(t.obj.obj);
         void* b=nullptr;

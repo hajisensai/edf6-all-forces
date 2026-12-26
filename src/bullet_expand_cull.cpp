@@ -304,22 +304,21 @@ const FlatGroup* FlatOf(Thread& t,const Bodies& b,const unsigned char* group,uns
     f.group=nullptr;
     try {
         thread_local std::vector<FlatNode> recs;
-        thread_local std::vector<unsigned> ids;
-        thread_local std::vector<float> boxes;
-        recs.clear();ids.clear();boxes.clear();
+        // Hold the entry by value. Another part can evict the same cache slot
+        // before the group is complete. Its id travels with its coordinates.
+        thread_local std::vector<BoxEntry> boxes;
+        recs.clear();boxes.clear();
         for(const auto* node=Rd<const unsigned char*>(head,0);node!=head;node=Rd<const unsigned char*>(node,0)) {
             const auto* const body=Rd<const unsigned char*>(node,kNodeBody);
             const unsigned char on=node[kNodeOn];
             unsigned id=0;
             if(on) {
                 id=Rd<unsigned>(body,kBodyId);
-                const BoxEntry& e=BoxOf(t,b,id,gen);
-                ids.push_back(id);
-                boxes.insert(boxes.end(),{e.lo[0],e.lo[1],e.lo[2],e.hi[0],e.hi[1],e.hi[2]});
+                boxes.push_back(BoxOf(t,b,id,gen));
             }
             recs.push_back({node,body,id,on,{}});
         }
-        if(!f.Build(recs,ids,boxes))return nullptr;
+        if(!f.Build(recs,boxes))return nullptr;
         s.lookups+=f.active;
         f.group=group;f.head=head;f.gen=gen;f.stamp=stamp;
     } catch(const std::bad_alloc&) {

@@ -230,6 +230,18 @@ void Geometry() {
     std::memcpy(lo,u.lo,sizeof(lo));std::memcpy(hi,u.hi,sizeof(hi));
     const float z[3]{0,0,0},f[3]{1e4f,1e4f,1e4f};
     Check(s.Set(z,f,z) && s.Touches(lo,hi),"an unbounded box touches every sweep");
+    FlatGroup group;
+    Check(group.Build({}, {}) && !group.GroupTouches(s),"an empty copy has no overlapping parts");
+    u.id=0xFEDC1234;u.gen=0xFFF80001;
+    BoxEntry spaced{{20.f,21.f,22.f},42,{23.f,24.f,25.f},123};
+    Check(group.Build({}, {spaced,u,spaced}) && group.active==3 && group.stride==4
+          && group.ids[1]==u.id && group.box[1]==u.lo[0] && group.box[5*group.stride+2]==25.f
+          && group.groupLo[1]==u.lo[1] && group.groupHi[2]==u.hi[2],"packed body ids, coordinates and unbounded union");
+    const float farthest=(std::numeric_limits<float>::max)();
+    const float all[3]{farthest,farthest,farthest},neg[3]{-farthest,-farthest,-farthest};
+    unsigned copied=0;
+    Check(s.Set(neg,all,all) && group.Cut(s,[&](unsigned){++copied;})==3 && copied==3,
+          "an extreme sweep never appends the padded lane");
 }
 
 // ---- the fake world ----

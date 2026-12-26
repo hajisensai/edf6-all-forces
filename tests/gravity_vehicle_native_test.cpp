@@ -260,6 +260,11 @@ int main(int argc,char** argv) {
         for(const auto& turn:turns) {
             Ant a(place,turn,2.0f);
             g::Target t;
+            g::RawState raw{};
+            Put<float>(a.ctrl,0x80,5.25f);
+            Check(g::RawBody(a.o,&raw) && raw.havePos && raw.haveVel && Same(raw.pos[1],place[1]) && Same(raw.vel[0],5.25f),
+                  "the NaN watcher reads the ant's body and its airborne controller speed");
+            Put<float>(a.ctrl,0x80,0.0f);
             float middle[3]{},radius=0.0f,tall=0.0f;
             Check(g::TargetOf(a.o,0xFFFFFF,&t) && t.kind==g::Kind::cling && g::Round(t,middle,&radius,&tall) && radius==2.0f && tall==2.0f && Same(middle[0],place[0]) &&
                   Same(middle[1],place[1]),"an ant's ball: where it is and how big");
