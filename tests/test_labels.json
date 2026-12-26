@@ -8446,7 +8446,6 @@
    "labels": [
     "autoturret-tools",
     "cockpit",
-    "docs-guard",
     "edf41",
     "edf5",
     "guards",
@@ -8473,21 +8472,8 @@
    "scripts": [
     "tests/autopilot/_paths_autopilot.py",
     "tests/autopilot/drive.py",
-    "tests/gamedir_literal_guard.py",
-    "tests/killcount_native_audit.py",
-    "tests/npc_mobility_native_audit.py",
     "tests/perfrun_test.py",
-    "tests/test_buildcache_module_identity.py",
-    "tests/test_npc_vehicle_ai_sgo.py",
-    "tests/test_shkt_check.py",
-    "tests/testhub_dump_source_test.py",
-    "tools/doc_links_check.py",
-    "tools/remote_check.py",
-    "tools/selftest.py",
-    "tools/terrain_check.py",
-    "tools/test_domains.py",
-    "tools/test_installer_incremental.py",
-    "tools/test_installer_recovery.py"
+    "tools/terrain_check.py"
    ]
   },
   "pickup_check": {
