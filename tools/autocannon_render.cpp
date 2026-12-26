@@ -1,4 +1,4 @@
-// The sample autocannons' burst before and after, offline (docs/feature-wt-sound.md 「机炮」): the same salvos through the
+// The sample autocannons' burst before and after, offline (docs/plans/feature-wt-sound.md 「机炮」): the same salvos through the
 // synthesised shot they had (vsynth.h) and through the layers (sound_event.h Autocannon, autocannon_burst.h,
 // shot_cut.h), mixed as jetaudio.cpp's voices are (surround.h's matrices, the layers' rates and low-passes) before the
 // master limiter. Writes the stereo mixes as 32-bit float WAVs and prints their measures. Plays nothing.
