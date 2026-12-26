@@ -153,7 +153,8 @@ def summarize170(out):
         return None
     start, end = run['windows']['cpu']
     local = time.localtime(start)
-    base = local.tm_hour*3600 + local.tm_min*60 + local.tm_sec + start%1
+    # Logs use the capture machine's local clock. Analysis may run in a different time zone.
+    base = run.get('start_tod', local.tm_hour*3600 + local.tm_min*60 + local.tm_sec + start%1)
     line = re.compile(r'^\[(\d+):(\d+):([\d.]+)\] PERF170 frames=(\d+) late=(\d+) elapsed_ms=([\d.]+) '
                       r'stepped=(\d+) late_stepped=(\d+) stepped_ms=([\d.]+) catchup=(\d+) max=([\d.]+)')
     hud = re.compile(r'^\[(\d+):(\d+):([\d.]+)\] PERFHUD frames=(\d+) steps=(\d+) calls [\d/]+ '

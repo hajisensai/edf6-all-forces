@@ -443,7 +443,10 @@ def run_log(log: str, mark: tuple[int, int]) -> bytes | None:
     return b''.join(reversed(parts))
 
 
-WAVE_OBJECTS = re.compile(rb'(?m)^\[[^\]\r\n]+\] PERF OBJECTS enemies (-?\d+), player team ')
+# With the panel on, use a live half-second count instead of waiting up to five seconds
+# for PERF OBJECTS. Ignore menu frames. The long-window census still verifies the run.
+WAVE_OBJECTS = re.compile(rb'(?m)^\[[^\]\r\n]+\] (?:PERF OBJECTS enemies |'
+                          rb'PERFCOMBAT frames=\d+ steps=[1-9]\d* ms=[\d.]+ worst=[\d.]+ enemies=)(-?\d+)(?=[, ])')
 
 
 def needs_population(plan, opts: dict) -> bool:
@@ -554,6 +557,11 @@ def wait_reload(log: str, mark: tuple[int, int], timeout: float, gate=None) -> s
 def check_wave_window(plan, opts: dict, marks: dict, log: str) -> None:
     """A successful spawn before warm-up is insufficient when the battle is empty during the measurement."""
     window = marks.get('windows', {}).get('cpu')
+    if window and plan and not marks.get('error') and os.path.isfile(log):
+        with open(log, 'rb') as rows:
+            if any(b'STREAMWORLD map AF_STREAM_RANGE:' in row and b'not streamed' in row for row in rows):
+                marks['error'] = 'range terrain did not load; check the installed STREAM and plugin versions'
+                return
     if window and not marks.get('error') and needs_population(plan, opts):
         import perf_report
         objects = perf_report.read_objects(log, tuple(window))

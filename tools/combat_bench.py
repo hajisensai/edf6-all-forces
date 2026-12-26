@@ -1,0 +1,445 @@
+"""One silent range launch to exercise players, NPC weapons, enemy attacks and particles together.
+
+python tools/combat_bench.py --out tmp/combat
+python tools/combat_bench.py --collect-only --out tmp/combat
+python tools/combat_bench.py --report tmp/combat
+python tools/combat_bench.py --pve --quick --headroom
+
+A capture is not a pass. Report missing activity, contention and the frame budget separately.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import threading
+import time
+
+import _paths  # noqa: F401
+import perfrun
+
+ROOT = Path(perfrun.ROOT)
+# Stock shootable targets at short range on the level test apron. Names are fixed, never script input.
+GROUPS = (
+    ('giantant01', 42, -32, 65, .8),
+    ('giantspider01', 26, 28, 77, .8),
+    ('giantbee01charge', 16, 2, 92, 20),
+    ('e506_biggrey_af', 5, -10, 102, .8),
+    ('e507_goldufo', 8, 39, 110, 30),
+)
+SETTINGS = ('Debug=1', 'PerfProbe=1', 'PerfHud=1', 'DamageStats=1', 'GpuFxProbe=1', 'GpuFxTest=0')
+FIELDS = ('rounds_player', 'rounds_squad', 'rounds_support', 'rounds_enemy', 'enemy_hits')
+LOADOUTS = {'ranger': ('ranger_rifle', 'pad_rt'), 'wing': ('wingdiver_fp', 'pad_rt'),
+            'fencer': ('fencer_gallic', 'pad_lt')}
+COMBAT = re.compile(rb'(?m)^\[[^\]\r\n]+\] PERFCOMBAT [^\r\n]*?enemies=(\d+)\b')
+
+
+def mission(scale=1):
+    """Use the installed pack and its map. Only the range script and named points change for this run."""
+    import combined_arms_mission
+    import gen
+    import rmpa
+    import streamworld
+    from dataclasses import replace
+
+    points = {'player': ((0., .8, 0.), (0., .8, 80.))}
+    plan = gen.Plan(vehicles={}, waves=gen.Waves(enabled=False))
+    layout = gen.Layout(rmpa.Point('player', *points['player']), [], [])
+    tank = 'app:/object/vehicle403_tank_mission.sgo'
+    leader, follower = gen.GRAND_SOLDIERS
+    preload = [tank, leader, follower]
+    events = ['    SetObjectInvincible(GetPlayerObject(0), true);']
+    for i, x in enumerate((-24, 24)):
+        points[f'tank{i}'] = ((x, .8, -12.), (x, .8, 70.))
+        events.append(f'    CreateFriend("tank{i}", "{tank}", 1.0, false);')
+    for i, x in enumerate((-16, -8, 8, 16)):
+        points[f'unit{i}'] = ((x, .8, 12.), (x, .8, 70.))
+        events.append(f'    CreateFriendSquad("unit{i}", 5, "{leader}", "{follower}", 6, 1.0, false);')
+    events.append('    Wait(3.0);')
+    for i, (enemy, count, x, z, y) in enumerate(GROUPS):
+        sgo = f'app:/object/{enemy}.sgo'
+        preload.append(sgo)
+        points[f'wave{i}'] = ((x, y, z), (0., y, 0.))
+        events += [f'    CreateEnemyGroup("wave{i}", 12, "{sgo}", {count * scale}, 1.0, true);', '    Wait(0.4);']
+    text = gen.script(plan, layout, arena=replace(gen.site_of(plan.site), map=streamworld.RANGE_PATH),
+                      resources=tuple(preload), events=tuple(events))
+    return {'MISSION.AC': text.encode('utf-8-sig'), 'MISSION.RMPA': combined_arms_mission.mission_rmpa(points)}
+
+
+def dump(path, data):
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n', encoding='utf8')
+
+
+def digest(path):
+    return perfrun.sha256(path) if path.is_file() else None
+
+
+def range_files():
+    import streamworld as sw
+    return {f'MAP/{sw.RANGE_MAP}{ext}' for ext in (
+        '.STREAM', '.MAC', '.MAD', '.RAB', '_CLOUDY.MAE', '_CLOUDY.RAB',
+        '.NAVMESH.HKT', '.NAVMESH.NVMD', '.NAVMESH_H.HKT', '.NAVMESH_H.NVMD')
+    } | {'MAP/' + sw.file_name(i) for i in range(sw.POOL)}
+
+
+def prepare_range(folder):
+    """On the build host, using its own game archives. Never put map assets in the repository."""
+    import gamedir
+    import streamworld
+    files = streamworld.range_assets(gamedir.find_or_dev())
+    if set(files) != range_files():
+        raise RuntimeError('Unexpected range asset list')
+    folder.mkdir(exist_ok=False, parents=True)
+    (folder / 'MAP').mkdir()
+    for name, raw in files.items():
+        (folder / name).write_bytes(raw)
+    dump(folder / 'manifest.json', {k: dict(sha256=hashlib.sha256(v).hexdigest(), length=len(v)) for k, v in files.items()})
+
+
+def range_overlay(game, folder):
+    """The script and DLL require the same terrain pool. Supply a complete generated set or fail before boot."""
+    import streamworld as sw
+    if not folder:
+        if why := sw.range_problem(game):
+            raise RuntimeError(why + ' Or pass --range-assets from --prepare-range.')
+        return []
+    manifest = json.loads((folder / 'manifest.json').read_text(encoding='utf8'))
+    if set(manifest) != range_files() or sw.parse_stream((folder / 'MAP' / (sw.RANGE_MAP + '.STREAM')).read_bytes()) != sw.default_stream():
+        raise RuntimeError('Mismatched terrain pool in ' + str(folder))
+    place = []
+    for name, info in manifest.items():
+        source = folder / name
+        if not source.is_file() or digest(source) != info['sha256']:
+            raise RuntimeError('Range asset missing or changed: ' + name)
+        if digest(Path(game) / 'Mods' / name) != info['sha256']:
+            place.append(f'{source.resolve()}={name}')
+    return place
+
+
+def ground_fault(text):
+    if re.search(r'STREAMWORLD map AF_STREAM_RANGE: .*?(?:not streamed|unusable)|STREAMWORLD refused', text):
+        return '测试场地图未被插件接受'
+    if 'STREAMWORLD live on AF_STREAM_RANGE' not in text:
+        return '未确认测试场地形已加载'
+    heights = re.findall(r'VEH v=\S+ 403_Tank [^\r\n]*?pos=\([^,]+,(-?[\d.]+),', text)
+    if not heights:
+        return '未采到测试坦克高度'
+    if any(float(y) < -30 for y in heights):
+        return '测试坦克掉出地面'
+    return None
+
+
+def collect(game, out, seconds, crew, *, quick=False, scale=1, stacks=0, headroom=False, assets=None, soldier='ranger'):
+    import drive
+    import gen
+
+    if drive.game_pids():
+        raise RuntimeError('Game already running, untouched')
+    mods = Path(game) / 'Mods'
+    if not gen.installed(game):
+        raise RuntimeError('The installed All Forces range and its level map are required')
+    if Path(gen.scenario_backup(game)).exists() or drive.anything_left(game):
+        raise RuntimeError('An earlier run still has a backup. Restore that run first.')
+    if not perfrun.turret_alongside(str(crew)) or not crew.is_file():
+        raise RuntimeError('Build both plugins together before measuring')
+    for exe in (perfrun.SAMPLER, perfrun.AUTOPILOT):
+        if not Path(exe).is_file():
+            raise RuntimeError(f'Missing {exe}')
+    started = time.time()
+    out.mkdir(parents=True, exist_ok=False)
+    patch = out / 'scenario'
+    patch.mkdir()
+    place = list(perfrun.placements(str(crew)))
+    place.extend(range_overlay(game, assets))
+    for name, data in mission(scale).items():
+        source = patch / name
+        source.write_bytes(data)
+        place.append(f'{source}=MISSION/EDF6/{gen.RANGE_MISSION}/{name}')
+    preset, button = LOADOUTS[soldier]
+    loadout = ROOT / 'tests/autopilot/loadouts' / (preset + '.ini')
+    targets = {dest: digest(Path(src)) for src, _, dest in (item.partition('=') for item in place)}
+    targets['Plugins/' + drive.LOADOUT] = digest(loadout)
+    before = {name: digest(mods / name) for name in [*targets, perfrun.INI_DEST]}
+    log = perfrun.plugin_log(game)
+    mark = perfrun.log_mark(log)
+    gate = drive.Gate()
+    settings = SETTINGS
+    if quick:
+        # The scripted actors do not need the interactive placement menu. Keep all combat preloads.
+        settings += ('RangePlace=0', 'DebugSpawn=0', 'PreloadMode=0')
+    if headroom:
+        settings += ('FrameRateCap=200',)
+    data = dict(scenario='combat', groups={g[0]: g[1]*scale for g in GROUPS}, requested_s=seconds,
+                ini=settings, quick=quick, headroom=headroom, sha256=targets['Plugins/EDF6VehicleCrew.dll'], files=targets,
+                started=started, drive_rc=-1, soldier=soldier)
+    # Release the trigger before leaving, even on a sampler error. Only the autopilot's virtual pad is used.
+    def fire():
+        try:
+            drive.key(game, button, 1000 * seconds, gate)
+        except Exception as exc:
+            data['key_error'] = str(exc)
+
+    def measure():
+        try:
+            error = perfrun.wait_next(game, 0, 0, 100, 'range', 1, gate)
+            if error:
+                raise RuntimeError(error)
+            data['entered'] = time.time()
+            for name, expected in targets.items():
+                if not expected or digest(mods / name) != expected:
+                    raise RuntimeError('Wrong file on launch: ' + name)
+            # First half-second sample with a populated battlefield, not a fixed 30-45 s warm-up.
+            deadline = time.monotonic() + 60
+            while time.monotonic() < deadline and gate.state == drive.Gate.OPEN:
+                current = perfrun.run_log(log, mark) or b''
+                if b'STREAMWORLD refused' in current or re.search(rb'STREAMWORLD map AF_STREAM_RANGE: .*not streamed', current):
+                    raise RuntimeError('Terrain unavailable')
+                if b'STREAMWORLD live on AF_STREAM_RANGE' in current and any(
+                        int(m[1]) >= sum(data['groups'].values()) * .8 for m in COMBAT.finditer(current)):
+                    break
+                time.sleep(.2)
+            else:
+                raise RuntimeError('No populated battle on live terrain within 60 seconds')
+            data['deployed'] = time.time()
+            print('Battle ready. Measuring', seconds, 'seconds', flush=True)
+            trigger = threading.Thread(target=fire, daemon=True)
+            trigger.start()
+            perfrun.sample(str(out), 0, seconds, stacks, 2, data, fixed_start=True)
+            trigger.join()
+            if 'cpu' in data.get('windows', {}):
+                data['start_tod'] = perfrun.tod(data['windows']['cpu'][0])
+            data['done'] = time.time()
+        except Exception as exc:
+            data['error'] = str(exc)
+
+    drive.BELOW_NORMAL = True
+    try:
+        data['launch'] = time.time()
+        data['drive_rc'] = drive.run(game, 'range', 1, seconds + stacks + 165, str(out / 'autopilot.log'),
+                                     place=tuple(place), ini=settings, loadout=str(loadout), extra=('running',),
+                                     during=measure, gate=gate, nudge=False, audible=False)
+    finally:
+        data['returned'] = time.time()
+        data['unrestored'] = [name for name, old in before.items() if digest(mods / name) != old]
+        data['game_running'] = bool(drive.game_pids())
+        dump(out / 'run.json', data)
+        (out / 'vehiclecrew.log').write_bytes(perfrun.run_log(log, mark) or b'')
+        print('Capture:', out, 'unrestored:', data['unrestored'], 'elapsed:', round(time.time() - started, 1), flush=True)
+    return int(bool(data['drive_rc'] or data['game_running'] or data['unrestored'] or data.get('error')
+                    or data.get('key_error') or 'start_tod' not in data))
+
+
+STAMP = re.compile(r'^\[(\d+):(\d+):([\d.]+)\] (.*)$')
+VIEW = re.compile(r'GPUFX view=.*?rt (\d+)x(\d+).*?drawn=(\d+).*?cpu=([\d.]+) ms gpu=(-?[\d.]+) ms')
+LAYERS = re.compile(r'GPUFX +layers on: shots (\d+) blasts (\d+) -> particles (\d+), queue full (\d+)')
+
+
+def activity(lines, start_tod, duration):
+    """Only whole combat intervals. A cumulative particle count alone is not evidence of new particles."""
+    periods, views, layers = [], [], []
+    last = None
+    for line in lines:
+        row = STAMP.match(line)
+        if not row:
+            continue
+        end = (int(row[1])*3600 + int(row[2])*60 + float(row[3]) - start_tod + 43200) % 86400 - 43200
+        if end < 0 or end > duration:
+            continue
+        body = row[4]
+        if body.startswith('PERFCOMBAT '):
+            values = dict(re.findall(r'(\w+)=(-?[\d.]+)', body))
+            if last is not None and 0 < end - last < 1.5 and all(k in values for k in (*FIELDS, 'enemies', 'frames', 'steps', 'ms', 'worst')):
+                p = {k: int(values[k]) for k in (*FIELDS, 'enemies', 'frames', 'steps')}
+                p.update(end_s=round(end, 3), ms=float(values['ms']), worst=float(values['worst']))
+                if p['frames'] > 0 and p['ms'] > 0 and p['steps'] > 0 and p['enemies'] >= 0:
+                    periods.append(p)
+            last = end
+        elif m := VIEW.match(body):
+            views.append(dict(end_s=round(end, 3), size=f'{m[1]}x{m[2]}', drawn=int(m[3]), cpu_ms=float(m[4]), gpu_ms=float(m[5])))
+        elif m := LAYERS.match(body):
+            layers.append(tuple(map(int, m.groups())))
+    changes = [sum(max(0, b[k] - a[k]) for a, b in zip(layers, layers[1:])) for k in range(4)]
+    return dict(periods=periods, views=views, layers=dict(zip(('shots', 'blasts', 'particles', 'overflow'), changes)),
+                events={key: sum(p[key] for p in periods) for key in FIELDS},
+                measured_s=round(sum(p['ms'] for p in periods)/1000, 3),
+                enemies_max=max((p['enemies'] for p in periods), default=0))
+
+
+def stack_report(out, run):
+    """Stacks are taken *after* the timing window. Report shares, never convert them using the earlier FPS."""
+    import perf_report as perf
+    samples = perf.read_samples(out / 'stacks.txt')
+    if not samples:
+        return False
+    image = perf.Image(perf.edf_dll())
+    plugin = perf.Plugins(perfrun.DEFAULT_DLL, run['sha256'])
+    rows = ['# 战斗后的独立调用栈采样', '', '下列比例包含等待时间。各层可能重叠，不能相加。', '']
+    if not plugin.dll:
+        rows += ['当前构建与采样版本不匹配，插件地址不解析为函数名。', '']
+    for tid, frames in sorted(samples.items(), key=lambda entry: -len(entry[1]))[:6]:
+        role = perf.thread_role(image, frames)
+        rows += [f'## {role} ({tid}, {len(frames)})', '']
+        if role.startswith('game thread'):
+            rows.extend(perf.phases(image, frames, 12, plugin, None, None))
+            rows.extend(perf.plugin_functions(plugin, frames, 12, None))
+        rows.extend(perf.thread_detail(image, frames, 8))
+    (out / 'stacks.md').write_text('\n'.join(rows) + '\n', encoding='utf8')
+    return True
+
+
+def report(out):
+    import combined_bench
+    import perf_report
+
+    run = json.loads((out / 'run.json').read_text(encoding='utf8'))
+    log = out / 'vehiclecrew.log'
+    missing = []
+    if run.get('drive_rc') != 0 or run.get('game_running', True) or run.get('unrestored') != []:
+        missing.append('运行、静音或文件恢复未通过')
+    for key in ('error', 'key_error'):
+        if run.get(key):
+            missing.append(run[key])
+    if 'start_tod' not in run or not log.is_file() or not (out / 'cpu.txt').is_file():
+        dump(out / 'combat.json', dict(valid=False, missing=missing + ['没有完整的战斗采样']))
+        print('Capture incomplete', missing)
+        return 1
+    start, end = run['windows']['cpu']
+    seconds = end - start
+    # perf_report's readers expect local wall times. Shift by the capture machine's offset, also over midnight.
+    offset = run['start_tod'] - perfrun.tod(start)
+    window = (start + offset, end + offset)
+    text = log.read_text(encoding='utf8', errors='replace')
+    if fault := ground_fault(text):
+        missing.append(fault)
+    raw = text.splitlines()
+    observed = activity(raw, run['start_tod'], seconds)
+    evt = observed['events']
+    census = perf_report.read_census(log, window)
+    actual = {name.lower().split('/')[-1]: top for name, (_, top) in census.get('teams', {}).get(1, {}).items()}
+    for kind in run['groups']:
+        if not actual.get(kind):
+            missing.append(f'未检测到 {kind}')
+    if observed['measured_s'] < .85*seconds:
+        missing.append('战斗计数覆盖不足')
+    if not evt['rounds_player']:
+        missing.append('未检测到玩家发射')
+    if not evt['rounds_squad']:
+        missing.append('未检测到 NPC 步兵发射')
+    if not evt['rounds_support']:
+        missing.append('未检测到 NPC 载具发射')
+    if not evt['enemy_hits'] and not evt['rounds_enemy']:
+        missing.append('未检测到敌方发射或造成伤害')
+    if not observed['layers']['particles'] or not any(view['drawn'] for view in observed['views']):
+        missing.append('未检测到新增分层粒子和特效绘制')
+    cpu_ms = perf_report.read_cpu(out / 'cpu.txt').get('total')
+    if cpu_ms is None or not run.get('machine'):
+        missing.append('缺少 CPU 负载采样')
+    elif why := perfrun.contention(run, cpu_ms / (10 * seconds)):
+        missing.append(why)
+    budget = combined_bench.summarize170(out)
+    if not budget:
+        missing.append('没有完整的 5 秒帧率窗口')
+    npc = perf_report.read_npc_parallel(log, window)
+    if npc.get('faults') or npc.get('differs'):
+        missing.append('NPC 并行决策存在异常或与主线程结果不符')
+    if 'stacks' in run['windows'] and (not (out / 'stacks.txt').is_file() or not stack_report(out, run)):
+        missing.append('缺少请求的调用栈采样')
+    if observed['layers']['overflow']:
+        missing.append('粒子事件队列溢出')
+    times = {key: round(run[b] - run[a], 2) for key, a, b in (
+        ('launch', 'launch', 'entered'), ('load_and_spawn', 'entered', 'deployed'),
+        ('sample', 'deployed', 'done'), ('restore', 'done', 'returned'), ('total', 'started', 'returned')) if a in run and b in run}
+    data = dict(valid=not missing, missing=missing, stable170=bool(not missing and budget and budget['periods']==budget['passed_periods']),
+                timings_s=times, budget=budget, sha256=run['sha256'], enemies=actual, **observed,
+                gpu=perf_report.gpu_summary(out / 'gpu.csv'), scene=census.get('scene', {}),
+                npc=npc, frame=perf_report.read_frame_split(log, window),
+                work_ms_per_step={f'{kind}/{name}': round(ms/steps, 5)
+                                  for (kind, name), (_, ms, _, steps) in perf_report.read_plugin_work(log, window).items() if steps})
+    dump(out / 'combat.json', data)
+    summary = ['# 混合战斗快测', '', '本轮无效，' + '、'.join(missing) if missing else '本轮检测项目均有实测记录。', '']
+    cap = re.findall(r'FRAMERATE display \d+ Hz, cap (-?\d+)', text)
+    sizes = sorted({v['size'] for v in observed['views']})
+    summary += [f"分辨率 {', '.join(sizes) or '未知'}，限帧设置 {cap[-1] if cap else '未知'}，"
+                f"兵种 {run.get('soldier', 'ranger')}，快测预加载{'开启' if run.get('quick') else '关闭'}。",
+                f"插件 SHA-256 `{run['sha256']}`。", '']
+    if budget and not missing:
+        summary += [f"完整窗口平均 {budget['fps']} FPS，最长帧 {budget['worst_ms']} ms。"
+                    f"超过 170 Hz 帧预算的比例为 {budget['missed_pct']}%，达标窗口 {budget['passed_periods']}/{budget['periods']}。", '']
+    summary += [f"战斗计数覆盖 {observed['measured_s']} 秒，玩家发射 {evt['rounds_player']}，NPC 步兵发射 {evt['rounds_squad']}，"
+                f"友方载具发射 {evt['rounds_support']}，敌方有效伤害事件 {evt['enemy_hits']}。",
+                f"两个或更多特效采样点间新增分层粒子 {observed['layers']['particles']}，队列溢出 {observed['layers']['overflow']}。",
+                '', '| 敌方种类 | 计划数量 | 采样峰值 |', '|---|---:|---:|']
+    summary += [f'| {key} | {n} | {actual.get(key, 0)} |' for key, n in run['groups'].items()]
+    if data['frame']:
+        summary += ['', '## 游戏线程耗时', '', '| 阶段 | 毫秒/帧 |', '|---|---:|']
+        for field, label in (('steps', '模拟步合计'), ('draw', '录制绘制命令'), ('fence wait', '等待渲染线程'), ('tail', '帧尾及限帧等待')):
+            summary.append(f"| {label} | {data['frame'][field]:.3f} |")
+    summary += ['', '## 场景内弹体和粒子', '', '| 类型 | 平均数量 | 峰值 |', '|---|---:|---:|']
+    for name, (mean, peak) in data['scene'].items():
+        if re.search('bullet|particle|shellcase|explosion|debris', name, re.I):
+            summary.append(f'| {name} | {mean:.1f} | {peak} |')
+    summary += ['', '## 流程耗时', '', '| 环节 | 秒 |', '|---|---:|']
+    for key, label in (('launch','启动到任务入口'), ('load_and_spawn','读盘至战斗就绪'), ('sample','采样及可选调用栈'),
+                       ('restore','退出和还原'), ('total','合计（不含排队和编译）')):
+        if key in times:
+            summary.append(f'| {label} | {times[key]} |')
+    summary += ['', '玩家在测试场受保护。敌方命中统计只计造成生命损失的事件。不同种类的峰值可能不在同一帧。',
+                '快测仅覆盖本次配置及场景。检测通过与稳定 170 FPS 分开判定。']
+    (out / 'summary.md').write_text('\n'.join(summary) + '\n', encoding='utf8')
+    print('\n'.join(summary))
+    return int(bool(missing))
+
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument('--report', type=Path, help='analyze a captured run without starting the game')
+    actions.add_argument('--collect-only', action='store_true', help='capture only, analysis can run on a separate host')
+    actions.add_argument('--dry-run', action='store_true', help='build the mission in memory only')
+    actions.add_argument('--prepare-range', type=Path, help='build matching test assets into a new folder without installing')
+    parser.add_argument('--range-assets', type=Path, help='temporarily place the matching assets prepared on a build host')
+    parser.add_argument('--soldier', choices=LOADOUTS, default='ranger')
+    parser.add_argument('--pve', action='store_true', help='build committed files and analyze on PVE, no local compile fallback')
+    parser.add_argument('--pve-config', type=Path, help='remote-check.json for --pve')
+    parser.add_argument('--out', type=Path)
+    parser.add_argument('--dll', type=Path, default=Path(perfrun.DEFAULT_DLL))
+    parser.add_argument('--seconds', type=int, default=15)
+    parser.add_argument('--stacks', type=int, default=0, choices=range(0, 31), metavar='0..30',
+                        help='additional seconds of stack sampling after the clean measurement')
+    parser.add_argument('--scale', type=int, choices=(1, 2, 3, 4), default=1, help='enemy count multiplier')
+    parser.add_argument('--quick', action='store_true', help='skip placement-menu preloads for this fixture only')
+    parser.add_argument('--headroom', action='store_true', help='use a temporary 200 FPS cap for this measurement')
+    args = parser.parse_args()
+    if args.report:
+        return report(args.report)
+    if args.prepare_range:
+        prepare_range(args.prepare_range)
+        return 0
+    if args.dry_run and not args.pve:
+        print({name: len(blob) for name, blob in mission(args.scale).items()})
+        return 0
+    if args.seconds < 12 or args.seconds > 120:
+        parser.error('--seconds must be 12..120')
+    import drive
+    import gamedir
+    import gamelease
+    game = gamedir.find_or_dev()
+    out = (args.out or ROOT / 'tmp' / 'perf' / time.strftime('combat-%m%d-%H%M%S')).resolve()
+    def capture(assets):
+        with gamelease.lease(game, 'combat_bench (silent)'), drive.test_mount(game):
+            return collect(game, out, args.seconds, args.dll.resolve(), quick=args.quick, scale=args.scale,
+                           stacks=args.stacks, headroom=args.headroom, assets=assets, soldier=args.soldier)
+    if args.pve:
+        if args.range_assets or args.collect_only or args.dll != Path(perfrun.DEFAULT_DLL):
+            parser.error('--pve supplies its own map and binaries and includes analysis')
+        import combat_remote
+        return combat_remote.execute(args, out, capture)
+    rc = capture(args.range_assets)
+    return rc if args.collect_only else report(out) or rc
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

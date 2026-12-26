@@ -1165,6 +1165,10 @@ def wave_ready() -> None:
 
     with tempfile.TemporaryDirectory() as d:
         log = os.path.join(d, 'vehiclecrew.log')
+        fast = b'[09:10:00.500] PERFCOMBAT frames=85 steps=30 ms=500.1 worst=8.5 enemies=42 team=1 friends=12\n'
+        check([m[1] for m in perfrun.WAVE_OBJECTS.finditer(fast)] == [b'42']
+              and not perfrun.WAVE_OBJECTS.search(fast.replace(b'steps=30', b'steps=0')),
+              'a live half-second count can start a sample, a menu cannot')
         with open(log, 'wb') as f:
             f.write(b'[00:00:00.000] PERF OBJECTS enemies 30, player team 1, friends 19\n')
         during = iter((b'[00:00:10.000] PERF OBJECTS enemies 0, player team 1, friends 4\n',
@@ -1181,6 +1185,34 @@ def wave_ready() -> None:
         check(ready is None and len(polls) == 2, 'wave readiness ignores old counts and waits for a live enemy')
         with patch.object(drive, 'game_pids', return_value=[]):
             check('exited' in perfrun.wait_population(d, log, 60.0), 'game exit stops a wait for the wave')
+        with open(log, 'ab') as f:
+            f.write(b'[00:00:16.000] STREAMWORLD map AF_STREAM_RANGE: pool unusable (version): not streamed\n')
+        marks = {'windows': {'cpu': [0, 20]}}
+        perfrun.check_wave_window(gen.Plan(), {'ini': []}, marks, log)
+        check('terrain' in marks.get('error', ''), 'enemies standing on an incompatible range never validate a sample')
+
+
+def combat_capture() -> None:
+    import combat_bench as cb
+    text = 'STREAMWORLD live on AF_STREAM_RANGE: laid\nVEH v=001 403_Tank team=2 seats=[ooo] pos=(18,1,-7)'
+    check(not cb.ground_fault(text) and cb.ground_fault(text.replace(',1,', ',-598,'))
+          and cb.ground_fault('') and cb.ground_fault(text + '\nSTREAMWORLD refused'),
+          'combat requires live ground and tanks on it, including after a failed stream activation')
+    row = ('PERFCOMBAT frames=85 steps=30 ms=500.0 worst=8.0 enemies=95 team=1 friends=36 '
+           'rounds_player=8 rounds_squad=23 rounds_support=3 rounds_enemy=0 enemy_hits=4')
+    layers = 'GPUFX   layers on: shots 12 blasts 2 -> particles 101, queue full 0'
+    lines = ['[23:59:59.550] ' + row, '[23:59:59.600] ' + layers, '[00:00:00.050] ' + row,
+             '[00:00:00.500] ' + layers.replace('101,', '203,'), '[00:00:01.550] ' + row]
+    seen = cb.activity(lines, 86399.5, 1.5)
+    check(seen['measured_s'] == .5 and seen['events']['rounds_player'] == 8 and seen['events']['enemy_hits'] == 4
+          and seen['layers']['particles'] == 102, 'whole combat periods and particle deltas across midnight')
+    check(cb.activity(lines[:2], 86399.5, 1.5)['layers']['particles'] == 0, 'a pre-existing particle total proves no new emission')
+    for scale in (1, 2, 4):
+        mission = cb.mission(scale)
+        script = mission['MISSION.AC'].decode('utf-8-sig')
+        check(all(f'Preload("app:/object/{enemy}.sgo", -1)' in script and
+                  f'"app:/object/{enemy}.sgo", {n*scale}, 1.0, true' in script for enemy, n, *_ in cb.GROUPS),
+              f'every combat group preloaded and scaled by {scale}')
 
 
 def legs_run() -> None:
@@ -1659,6 +1691,7 @@ rewrite_files()
 legs_options()
 legs_logs()
 wave_ready()
+combat_capture()
 legs_run()
 flip_run()
 contention_run()
