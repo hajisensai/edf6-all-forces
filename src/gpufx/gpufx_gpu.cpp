@@ -1416,6 +1416,9 @@ struct Renderer::Impl final {
     ComPtr<ID3D11SamplerState> sampler,samplerWrap;
     ComPtr<ID3D11Buffer> particles,frameCb,batchCb;
     ComPtr<ID3D11ShaderResourceView> particleView;
+    static constexpr int kSmallUpload=1024;
+    ComPtr<ID3D11Buffer> smallParticles;
+    ComPtr<ID3D11ShaderResourceView> smallParticleView;
     ComPtr<ID3D11Texture2D> flip;
     ComPtr<ID3D11ShaderResourceView> flipView;
     bool flipFailed=false;
@@ -1675,6 +1678,12 @@ struct Renderer::Impl final {
         D3D11_SHADER_RESOURCE_VIEW_DESC pv{};pv.Format=DXGI_FORMAT_UNKNOWN;pv.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;
         pv.Buffer.FirstElement=0;pv.Buffer.NumElements=kMaxInstances;
         if(FAILED(device->CreateShaderResourceView(particles.Get(),&pv,&particleView)))return false;
+        // Most views upload only tens to hundreds of stock cards. Let WRITE_DISCARD rename
+        // a 48 KiB buffer for them. The full buffer remains available even when this one fails.
+        pb.ByteWidth=static_cast<UINT>(sizeof(Instance))*kSmallUpload;
+        pv.Buffer.NumElements=kSmallUpload;
+        if(SUCCEEDED(device->CreateBuffer(&pb,nullptr,&smallParticles)) &&
+           FAILED(device->CreateShaderResourceView(smallParticles.Get(),&pv,&smallParticleView)))smallParticles.Reset();
         D3D11_QUERY_DESC qd{};
         for(auto& t:timing) {
             qd.Query=D3D11_QUERY_TIMESTAMP_DISJOINT;
@@ -1986,8 +1995,6 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
     std::array<Range,kMaxBatches> ranges{};
     if(count>static_cast<int>(ranges.size()))count=static_cast<int>(ranges.size());
     D3D11_MAPPED_SUBRESOURCE map{};
-    if(FAILED(context->Map(s.particles.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map)))return refuse("particle buffer map failed");
-    auto* out=static_cast<Instance*>(map.pData);
     int total=0;
     bool anyTrail=false,anyShape=false;
     int gpuBatch=-1;   // the first GPU particle batch (one a Draw: its instances are this view's, sorted once)
@@ -2007,16 +2014,34 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
         const bool efs=IsEfs(batch.kind);
         if(efs)n&=~1;   // whole quads (instance pairs), in the stock order
         ranges[b]={total,n};
-        if(n==0)continue;
-        if(batch.sorted && !efs) {
-            SortBackToFront(batch.instances,n,view.view,st.lookNegZ,s.order.data(),s.keys.data());
-            for(int i=0;i<n;++i)out[total+i]=batch.instances[s.order[i]];
-        } else {
-            std::memcpy(out+total,batch.instances,sizeof(Instance)*static_cast<std::size_t>(n));
-        }
         total+=n;
     }
-    context->Unmap(s.particles.Get(),0);
+    ID3D11ShaderResourceView* pv=s.particleView.Get();
+    if(total) {
+        ID3D11Buffer* upload=s.particles.Get();
+        if(total<=Impl::kSmallUpload && s.smallParticleView &&
+           SUCCEEDED(context->Map(s.smallParticles.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map))) {
+            upload=s.smallParticles.Get();pv=s.smallParticleView.Get();
+            st.uploadCapacity=Impl::kSmallUpload;
+        } else {
+            if(FAILED(context->Map(upload,0,D3D11_MAP_WRITE_DISCARD,0,&map)))return refuse("particle buffer map failed");
+            st.uploadCapacity=kMaxInstances;
+        }
+        st.uploadInstances=total;
+        for(int b=0;b<count;++b) {
+            const Batch& batch=batches[b];
+            const int n=ranges[b].count;
+            if(!n || batch.gpu)continue;
+            auto* out=static_cast<Instance*>(map.pData)+ranges[b].base;
+            if(batch.sorted && !IsEfs(batch.kind)) {
+                SortBackToFront(batch.instances,n,view.view,st.lookNegZ,s.order.data(),s.keys.data());
+                for(int i=0;i<n;++i)out[i]=batch.instances[s.order[i]];
+            } else {
+                std::memcpy(out,batch.instances,sizeof(Instance)*static_cast<std::size_t>(n));
+            }
+        }
+        context->Unmap(upload,0);
+    }
     // The trail quads, in the batches' order (a batch's range in quads).
     if(anyTrail && s.trailVs && view.trailSystem) {
         if(FAILED(context->Map(s.trailVertices.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map)))return refuse("trail buffer map failed");
@@ -2171,7 +2196,6 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
         ID3D11Buffer* cbs[]={s.frameCb.Get(),s.batchCb.Get()};
         context->VSSetConstantBuffers(0,2,cbs);
         context->PSSetConstantBuffers(0,2,cbs);
-        ID3D11ShaderResourceView* pv=s.particleView.Get();
         context->VSSetShaderResources(0,1,&pv);
         if(worm::Active())s.DrawWorm(context,target,st.reversed);
         ID3D11ShaderResourceView* dv=s.depthView.Get();

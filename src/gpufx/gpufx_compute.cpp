@@ -325,19 +325,18 @@ void CsCap() {
     Misc[0] = asuint(cap);
     Misc[1] = 0u;
 }
-[numthreads(256, 1, 1)]
-void CsKeys(uint3 id : SV_DispatchThreadID) {
-    if (id.x >= N) return;
-    float c = Cover[id.x];
+// N is padded to a multiple of 1024 by Prepare. CsCull wrote zero cover in the padding.
+uint2 MakeKey(uint slot) {
+    float c = Cover[slot];
     uint key = 0xFFFFFFFFu;
     if (c > 0.0) {
         float cap = asfloat(Misc[0]);
         bool keep = true;
-        Instance o = Inst[id.x];
+        Instance o = Inst[slot];
         if (c > cap) {
             float k = cap / c;
-            keep = SerialUnit(P[id.x].serial) < k;
-            if (keep) { o.color.a = 1.0 - pow(1.0 - saturate(o.color.a), 1.0 / k); Inst[id.x] = o; }
+            keep = SerialUnit(P[slot].serial) < k;
+            if (keep) { o.color.a = 1.0 - pow(1.0 - saturate(o.color.a), 1.0 / k); Inst[slot] = o; }
         }
         if (keep) {
             float z = mul(float4(o.pos, 1.0), View).z;
@@ -345,45 +344,49 @@ void CsKeys(uint3 id : SV_DispatchThreadID) {
             InterlockedAdd(Misc[1], 1u);
         }
     }
-    Keys[id.x] = uint2(key, id.x);
+    return uint2(key, slot);
 }
 bool KeyLess(uint2 a, uint2 b) { return a.x < b.x || (a.x == b.x && a.y < b.y); }
 groupshared uint2 SortShared[1024];
-void SortStep(uint gi, uint i, uint k, uint j) {
-    uint partner = gi ^ j;
-    uint2 a = SortShared[gi];
-    uint2 b = SortShared[partner];
-    bool asc = (i & k) == 0u;
-    bool takeMin = (gi < partner) == asc;
-    uint2 r = KeyLess(b, a) == takeMin ? b : a;
-    GroupMemoryBarrierWithGroupSync();
-    SortShared[gi] = r;
+// Insert a zero at the stride bit. Each lane owns both elements of one
+// disjoint pair, so no second lane has to read them before we write.
+uint PairLow(uint lane, uint j) { return (lane << 1) - (lane & (j - 1u)); }
+void SortStep(uint gi, uint base, uint k, uint j) {
+    uint i = PairLow(gi, j);
+    uint2 a = SortShared[i], b = SortShared[i + j];
+    bool exchange = KeyLess(b, a) == (((base + i) & k) == 0u);
+    SortShared[i] = exchange ? b : a;
+    SortShared[i + j] = exchange ? a : b;
     GroupMemoryBarrierWithGroupSync();
 }
-[numthreads(1024, 1, 1)]
-void CsSortLocal(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
-    SortShared[gi] = Keys[id.x];
+[numthreads(512, 1, 1)]
+void CsSortLocal(uint3 group : SV_GroupID, uint gi : SV_GroupIndex) {
+    uint base = group.x * 1024u;
+    SortShared[gi] = MakeKey(base + gi);
+    SortShared[gi + 512u] = MakeKey(base + gi + 512u);
     GroupMemoryBarrierWithGroupSync();
     for (uint k = 2u; k <= 1024u; k <<= 1)
-        for (uint j = k >> 1; j > 0u; j >>= 1) SortStep(gi, id.x, k, j);
-    Keys[id.x] = SortShared[gi];
+        for (uint j = k >> 1; j > 0u; j >>= 1) SortStep(gi, base, k, j);
+    Keys[base + gi] = SortShared[gi];
+    Keys[base + gi + 512u] = SortShared[gi + 512u];
 }
 [numthreads(256, 1, 1)]
 void CsSortGlobal(uint3 id : SV_DispatchThreadID) {
-    if (id.x >= N) return;
-    uint partner = id.x ^ SortJ;
-    if (partner <= id.x) return;
-    uint2 a = Keys[id.x];
-    uint2 b = Keys[partner];
-    bool asc = (id.x & SortK) == 0u;
-    if (KeyLess(b, a) == asc) { Keys[id.x] = b; Keys[partner] = a; }
+    if (id.x >= N / 2u) return;
+    uint i = PairLow(id.x, SortJ);
+    uint2 a = Keys[i], b = Keys[i + SortJ];
+    bool asc = (i & SortK) == 0u;
+    if (KeyLess(b, a) == asc) { Keys[i] = b; Keys[i + SortJ] = a; }
 }
-[numthreads(1024, 1, 1)]
-void CsSortMerge(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
-    SortShared[gi] = Keys[id.x];
+[numthreads(512, 1, 1)]
+void CsSortMerge(uint3 group : SV_GroupID, uint gi : SV_GroupIndex) {
+    uint base = group.x * 1024u;
+    SortShared[gi] = Keys[base + gi];
+    SortShared[gi + 512u] = Keys[base + gi + 512u];
     GroupMemoryBarrierWithGroupSync();
-    for (uint j = 512u; j > 0u; j >>= 1) SortStep(gi, id.x, SortK, j);
-    Keys[id.x] = SortShared[gi];
+    for (uint j = 512u; j > 0u; j >>= 1) SortStep(gi, base, SortK, j);
+    Keys[base + gi] = SortShared[gi];
+    Keys[base + gi + 512u] = SortShared[gi + 512u];
 }
 [numthreads(256, 1, 1)]
 void CsGather(uint3 id : SV_DispatchThreadID) {
@@ -469,7 +472,7 @@ bool ComputeSim::Make(ID3D11Device* device,CompileFn compile) noexcept {
         macros.push_back(D3D_SHADER_MACRO{nullptr,nullptr});
         struct Entry { const char* name;ComPtr<ID3D11ComputeShader>* cs; };
         const Entry entries[]={{"CsClear",&clear_},{"CsShift",&shift_},{"CsSpawn",&spawn_},{"CsSimulate",&simulate_},{"CsCull",&cull_},{"CsCap",&cap_},
-            {"CsKeys",&keys_},{"CsSortLocal",&sortLocal_},{"CsSortGlobal",&sortGlobal_},{"CsSortMerge",&sortMerge_},{"CsGather",&gather_}};
+            {"CsSortLocal",&sortLocal_},{"CsSortGlobal",&sortGlobal_},{"CsSortMerge",&sortMerge_},{"CsGather",&gather_}};
         for(const Entry& e:entries) {
             ComPtr<ID3DBlob> code,errors;
             if(FAILED(compile(kCompute,sizeof(kCompute)-1,"gpufx_compute",macros.data(),nullptr,e.name,"cs_5_0",
@@ -636,13 +639,12 @@ bool ComputeSim::Prepare(ID3D11DeviceContext* c,const float view[16],const float
     c->CSSetConstantBuffers(0,3,cbs);
     c->CSSetShader(cull_.Get(),nullptr,0);c->Dispatch(Groups(n,256),1,1);
     c->CSSetShader(cap_.Get(),nullptr,0);c->Dispatch(1,1,1);
-    c->CSSetShader(keys_.Get(),nullptr,0);c->Dispatch(Groups(n,256),1,1);
     c->CSSetShader(sortLocal_.Get(),nullptr,0);c->Dispatch(Groups(n,1024),1,1);
     for(int k=2048;k<=n;k<<=1) {
         for(int j=k>>1;j>=1024;j>>=1) {
             SortConstants s{static_cast<std::uint32_t>(k),static_cast<std::uint32_t>(j),{0,0}};
             if(!Upload(c,sortCb_.Get(),s)){Unbind(c);return false;}
-            c->CSSetShader(sortGlobal_.Get(),nullptr,0);c->Dispatch(Groups(n,256),1,1);
+            c->CSSetShader(sortGlobal_.Get(),nullptr,0);c->Dispatch(Groups(n/2,256),1,1);
         }
         SortConstants s{static_cast<std::uint32_t>(k),512u,{0,0}};
         if(!Upload(c,sortCb_.Get(),s)){Unbind(c);return false;}

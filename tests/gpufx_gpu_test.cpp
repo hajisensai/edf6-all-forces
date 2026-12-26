@@ -220,6 +220,7 @@ int main() {
             bindNative();
             Stats stats{};
             CHECK(r.Draw(rig.context.Get(),rig.depth.Get(),DXGI_FORMAT_D24_UNORM_S8_UINT,clouds,nullptr,0,&stats));
+            CHECK(!stats.uploadCapacity && !stats.uploadInstances);
             const auto pixels=rig.Read();
             CHECK(farScene ? centre(pixels)[0]>.05f : centre(pixels)[0]==0.f);
             CHECK(std::fabs(centre(pixels)[3]-.25f)<1e-3f);
@@ -269,6 +270,21 @@ int main() {
         CHECK(b.Get()==nativeBlend.Get() && mask==0x1234u && f[3]==0.4f);
         UINT n=1;D3D11_VIEWPORT v{};rig.context->RSGetViewports(&n,&v);
         CHECK(n==1 && v.Width==nativeVp.Width);
+    }
+    // The only visible card is the final one of two batches, just inside or past the small
+    // upload buffer. Alternate sizes to catch a stale SRV, missing base offset or a truncated draw.
+    {
+        Instance hidden=card;hidden.pos[0]=1000.0f;
+        std::vector<Instance> outside(1024,hidden);
+        for(int n:{1024,1025,2}) {
+            Batch pair[]={batch,batch};
+            pair[0].instances=outside.data();pair[0].count=n-1;
+            rig.context->ClearRenderTargetView(rig.rtv.Get(),clear);
+            bindNative();
+            CHECK(r.Draw(rig.context.Get(),rig.depth.Get(),DXGI_FORMAT_D24_UNORM_S8_UINT,vp,pair,2,&st));
+            CHECK(st.uploadInstances==n && st.uploadCapacity==(n<=1024 ? 1024 : 65536));
+            CHECK(st.drawn==n && rig.Read()==px);
+        }
     }
     // 2. Scene 5 m ahead (in front of the card): nothing drawn.
     const float z5=DepthFromViewZ(vp.proj,-5.0f);

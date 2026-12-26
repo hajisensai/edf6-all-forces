@@ -515,6 +515,37 @@ int main() {
             CHECK(nsim.HighWater()==npool->HighWater());
         }
     }
+    // Equal depth is broken by slot, even across a 1024-key boundary. Reuse the buffers
+    // from dense to sparse to check the padded keys never reintroduce an old instance.
+    {
+        auto bank=std::make_unique<SlotPool<kGpuParticles>>();
+        const int kind=bank->Register(Desc{});
+        Rng random{142u};
+        float eye[16],projection[16];
+        Identity(eye);Perspective(projection,0.5f,2000.0f);
+        for(int n:{kGpuParticles,1025,1024,640,1}) {
+            bank->Clear();
+            for(int i=0;i<n;++i) {
+                const float pos[]{static_cast<float>(i)/65536.0f,0.0f,-20.0f-static_cast<float>((i*733)%59)},still[3]{};
+                CHECK(bank->Spawn(kind,pos,still,random)==i);
+            }
+            bank->Advance(0.05f);
+            SimFrame input{};
+            records.clear();bank->TakeRecords(records,input.clear);
+            input.descs=bank->GpuDescs();input.descCount=bank->DescCount();input.descVersion=bank->DescVersion();
+            input.records=records.data();input.recordCount=static_cast<int>(records.size());
+            input.now=bank->Now();input.highWater=bank->HighWater();
+            CHECK(sim.Simulate(context.Get(),input));
+            CHECK(sim.Prepare(context.Get(),eye,projection,true,0.0f) && sim.ReadDrawn(context.Get(),drawn));
+            CHECK(static_cast<int>(drawn.size())==n);
+            bool stable=true;
+            for(std::size_t i=1;i<drawn.size();++i) {
+                const auto& a=drawn[i-1];const auto& b=drawn[i];
+                if(a.pos[2]>b.pos[2] || (a.pos[2]==b.pos[2] && a.pos[0]>=b.pos[0]))stable=false;
+            }
+            CHECK(stable);
+        }
+    }
     FreeLibrary(compiler);
     if(failures){std::printf("gpufx_compute: %d failure(s)\n",failures);return 1;}
     std::printf("gpufx_compute: ok\n");

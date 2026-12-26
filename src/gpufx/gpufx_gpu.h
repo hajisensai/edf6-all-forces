@@ -182,6 +182,7 @@ struct Stats {
     // particles stay off; no CPU fallback).
     bool simulated=false;
     int gpuSlots=0;
+    int uploadInstances=0,uploadCapacity=0;  // CPU cards and the size of the discarded buffer, in instances
     const char* simRefused=nullptr;
 };
 
