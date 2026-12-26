@@ -149,6 +149,8 @@ class Maps:
             out |= {n.upper()[:-4] for n in os.listdir(self.mods) if n.upper().endswith('.MAD')} - map_pack_index.packs(self.mods)
         # This private map supplies its own movable collision bodies.
         out.discard('AF_STREAM_RANGE')
+        # Steel Tide supplies its own matching collision, terrain and navigation set.
+        out.discard('AF_STEELTIDE')
         return sorted(out)
 
 

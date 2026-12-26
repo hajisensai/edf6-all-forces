@@ -31,7 +31,7 @@ def record(files):
     return json.dumps(data, sort_keys=True, indent=2).encode()
 
 
-def read(path, *, release):
+def read_payload(path, *, release):
     expected = members(release)
     with zipfile.ZipFile(path) as src:
         names = src.namelist()
@@ -43,6 +43,13 @@ def read(path, *, release):
         files = {name: src.read(name) for name in sorted(expected)}
         if src.read(RECORD) != record(files):
             raise ValueError('Vehicle revision or file hashes differ')
+    if release and f'LANDSHIP_REVISION={landship_revision.REVISION}\0'.encode() not in files[mission.PLUGIN]:
+        raise ValueError('Land battleship plugin revision mismatch')
+    return files
+
+
+def read(path, *, release):
+    files = read_payload(path, release=release)
     if release and files[mission.PLUGIN] != ship.plugin():
         raise ValueError('Use the tools ZIP and vehicle pack from the same build')
     return files

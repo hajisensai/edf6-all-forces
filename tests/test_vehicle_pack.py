@@ -1,11 +1,14 @@
 """Offline checks for the public pack and its private input."""
 from pathlib import Path
+import os
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 import zipfile
 
 import vehicle_pack as vp
+import install_landship
 
 
 class PackTest(unittest.TestCase):
@@ -27,9 +30,10 @@ class PackTest(unittest.TestCase):
     def test_pack_replaces_and_checks_plugin(self):
         src = self.path.with_name('source.zip')
         vp.write(src, self.objects, release=False)
-        with patch.object(vp.ship, 'plugin', return_value=b'current'), patch('land_battleship.audit'):
+        dll = f'LANDSHIP_REVISION={vp.landship_revision.REVISION}\0'.encode()
+        with patch.object(vp.ship, 'plugin', return_value=dll), patch('land_battleship.audit'):
             vp.package(src, self.path)
-            self.assertEqual(vp.read(self.path, release=True)[vp.mission.PLUGIN], b'current')
+            self.assertEqual(vp.read(self.path, release=True)[vp.mission.PLUGIN], dll)
         with patch.object(vp.ship, 'plugin', return_value=b'other'), self.assertRaises(ValueError):
             vp.read(self.path, release=True)
 
@@ -69,6 +73,57 @@ class PackTest(unittest.TestCase):
         get.assert_called_once_with(f'/api/ci/release-models/{digest}.zip',
                                     get.call_args.args[1], int(size), digest, private=True)
         pack.assert_called_once_with(get.call_args.args[1], self.path)
+
+    def test_normal_installer_resource(self):
+        import build_release
+        import install_assets
+        dll = f'LANDSHIP_REVISION={vp.landship_revision.REVISION}\0'.encode()
+        files = {**self.objects, vp.mission.PLUGIN: dll}
+        with patch.object(vp.ship, 'plugin', return_value=dll):
+            vp.write(self.path, files, release=True)
+            with patch.object(build_release, 'ROOT', str(self.path.parent)), \
+                    patch.object(build_release, 'WORK', str(self.path.parent)), \
+                    patch.object(build_release.wt_sound, 'out_names', return_value=[]), \
+                    patch.dict(os.environ, EDF6VC_MODELS='release', EDF6VC_VEHICLES=str(self.path)):
+                build_release.pack_assets()
+        self.path.unlink()
+        with zipfile.ZipFile(self.path.parent / 'installer-assets.zip') as assets, \
+                patch.object(install_assets, 'archive', return_value=assets), \
+                patch.object(sys, 'frozen', True, create=True), \
+                patch.object(vp.ship, 'plugin', side_effect=AssertionError('runtime read a build tool')):
+            self.assertTrue(install_landship.supplied())
+            self.assertEqual(install_landship.payload(), files)
+
+    def test_existing_install_and_foreign_file(self):
+        import ledger
+        game = str(self.path.parent)
+        book = ledger.Ledger(game)
+        dll = vp.mission.PLUGIN
+        untouched = 'OBJECT/UNRELATED.SGO'
+        book.put(vp.mission.OWNER, dll, b'prior version')
+        book.put(vp.mission.OWNER, untouched, b'other writer')
+        install_landship.preflight(game)
+        disk = Path(book.disk(dll))
+        disk.write_bytes(b'player edit')
+        with self.assertRaises(FileExistsError):
+            install_landship.preflight(game)
+        _, kept = install_landship.remove(game)
+        self.assertIn(str(disk).lower(), [p.lower() for p in kept])
+        self.assertEqual(disk.read_bytes(), b'player edit')
+        self.assertEqual(Path(book.disk(untouched)).read_bytes(), b'other writer')
+        disk.unlink()
+        ledger.Ledger(game).put(vp.mission.OWNER, dll, b'new version')
+        install_landship.remove(game)
+        self.assertFalse(disk.exists())
+
+    def test_bad_plugin_revision(self):
+        raw = {**self.objects, vp.mission.PLUGIN: b'LANDSHIP_REVISION=1\0'}
+        with zipfile.ZipFile(self.path, 'w') as z:
+            for name, value in raw.items():
+                z.writestr(name, value)
+            z.writestr(vp.RECORD, vp.record(raw))
+        with self.assertRaisesRegex(ValueError, 'revision mismatch'):
+            vp.read_payload(self.path, release=True)
 
 
 if __name__ == '__main__':

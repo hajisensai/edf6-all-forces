@@ -1113,8 +1113,8 @@ def maps_of(game: str, only: str | None = None) -> tuple[list[tuple[str, int, Ma
         names = [only] if mac in local or mac in read.archives.at else []
     out, bad = [], []
     for n in names:
-        if n == 'AF_STREAM_RANGE':
-            continue  # edited by the live block pool, never by static map baking
+        if n in ('AF_STREAM_RANGE', 'AF_STEELTIDE'):
+            continue  # The stream pool and Steel Tide own their terrain and destruction data.
         info = None
         if f'{n}.MAPINFO.JSON' in local:
             try:

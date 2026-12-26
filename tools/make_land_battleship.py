@@ -128,7 +128,7 @@ def _change_mission(game, files, paths, uninstall):
         available = mission.row(game) is not None
         if available == uninstall:
             raise ValueError('The installed mission manifest did not verify')
-    except Exception:
+    except (Exception, SystemExit):
         owned.release(mission.OWNER, [path for path in paths if path not in old], writer=True)
         owned.put_files(mission.OWNER, old)
         campaign.refresh_range(game, preserve_scenarios=True, replace_combined=fleet_change)

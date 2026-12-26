@@ -1,4 +1,4 @@
-"""The optional, local Land Battleship mission in the test-range pack."""
+"""Land Battleship Support and Steel Tide in the EDF6 test range."""
 
 from __future__ import annotations
 
@@ -282,6 +282,12 @@ def row(root: str) -> dict | None:
         return None
     if any(modfiles.sha256_file(str(mods / path)) != digest for path, digest in hashes.items()):
         if set(hashes) in FLEETS:
+            # The installer can recreate missing generated files. A foreign
+            # edit is refused in preflight and remains protected here.
+            import install_landship
+            if install_landship.supplied() and any(not (mods / path).is_file() for path in hashes):
+                install_landship.preflight(root)
+                return None
             raise ValueError(f'{record}: Steel Tide installation damaged')
         return None
     return {'group': 'range', 'key': KEY, 'map': MAP, 'thumb': 'EDF6/M045',
