@@ -34,6 +34,8 @@
 #include "edf_layout.h"
 #include "config.h"
 #include "plugin_log.h"
+#include "plugin_work_probe.h"
+#include "thread_cpu.h"
 #include "memory.h"
 #include "edf/patch.h"
 #include "edf/step_prefetch.h"
@@ -136,12 +138,22 @@ void ProcessView(void* camera,void* commander) {
     WorldView view{commander,~0u,{},0,0,0};
     auto* const previous=activeView;
     activeView=batchReady.load(std::memory_order_acquire) && Cfg().enabled && Cfg().frameRateCap ? &view : nullptr;
+    const auto cycles=!previous && activeView && Cfg().debug && Cfg().perfCombat ? threadcpu::Cycles() : 0;
+    const auto start=cycles ? perfprobe::work::Now() : 0;
     const bool predict=activeView && !previous && edf::BeginRenderPrefetch();
     __try {
         reinterpret_cast<void(*)(void*,void*)>(image+kProcess)(camera,commander);
     } __finally {
         if(predict)edf::EndRenderPrefetch();
         activeView=previous;
+    }
+    if(cycles) {
+        const auto ticks=perfprobe::work::Now()-start;
+        const auto end=threadcpu::Cycles();
+        if(end>cycles && ticks>0) {
+            perfprobe::work::views.cycles.fetch_add(end-cycles,std::memory_order_relaxed);
+            perfprobe::work::views.ticks.fetch_add(ticks,std::memory_order_relaxed);
+        }
     }
     if(view.requests && Cfg().perfProbe) {
         flushViews.fetch_add(1,std::memory_order_relaxed);

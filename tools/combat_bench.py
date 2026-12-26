@@ -263,7 +263,8 @@ UPLOAD = re.compile(r'GPUFX +upload: instances=(\d+) capacity=(\d+)')
 UPDATE = re.compile(r'PERF SLOT5 update=\S+ rva=([\dA-Fa-f]+) samples=(\d+) sampled_ms=([\d.]+)')
 LIMIT = re.compile(r'PERF LIMIT step=(\d) late=(\d) n=(\d+) crossed=(\d+)/(\d+)/(\d+) '
                    r'ms=([\d.]+) before=([\d.]+) fence=([\d.]+) tail=([\d.]+) app=([\d.]+) draw=([\d.]+) '
-                   r'step_ms=([\d.]+) phases=([\d.]+)/([\d.]+)/([\d.]+)/([\d.]+)/([\d.]+)')
+                   r'step_ms=([\d.]+) phases=([\d.]+)/([\d.]+)/([\d.]+)/([\d.]+)/([\d.]+)'
+                   r'(?: game_cpu=(\d+)/(\d+)/([\d.]+) views=(\d+)/([\d.]+)/([\d.]+))?')
 LIMIT_FIELDS = ('ms', 'before', 'fence', 'tail', 'app', 'draw', 'step_ms', 'ai', 'pre', 'physics', 'objects', 'camera')
 
 
@@ -313,6 +314,12 @@ def activity(lines, start_tod, duration):
             item['tail_late'] += tail
             for name, value in zip(LIMIT_FIELDS, m.groups()[6:]):
                 item[name] = item.get(name, 0.0) + float(value)*count
+            if m[19] is not None:
+                for name, value in (('game_samples', m[19]), ('game_cpu_late', m[20]), ('view_samples', m[22])):
+                    item[name] = item.get(name, 0) + int(value)
+                for name, value, samples in (('game_cpu', m[21], m[19]), ('view_wall', m[23], m[22]),
+                                             ('view_cpu', m[24], m[22])):
+                    item[name] = item.get(name, 0.) + float(value)*int(samples)
         elif end >= 5 and (m := UPDATE.match(body)):
             rva = int(m[1], 16)
             if rva < 0x10000000:  # ignore redirected addresses outside the executable image
@@ -322,6 +329,9 @@ def activity(lines, start_tod, duration):
     for item in limits.values():
         for key in LIMIT_FIELDS:
             item[key] = round(item[key] / max(1, item['n']), 4)
+        for name, samples in (('game_cpu', 'game_samples'), ('view_wall', 'view_samples'), ('view_cpu', 'view_samples')):
+            if name in item:
+                item[name] = round(item[name] / item[samples], 4) if item[samples] else None
     changes = [sum(max(0, b[k] - a[k]) for a, b in zip(layers, layers[1:])) for k in range(4)]
     return dict(periods=periods, views=views, slow=slow, uploads=uploads, limits=limits,
                 updates=sorted(updates.values(), key=lambda u: -u['sampled_ms']),
@@ -413,6 +423,8 @@ def report(out):
     budget = combined_bench.summarize170(out)
     if not budget:
         missing.append('没有完整的 5 秒帧率窗口')
+    elif run.get('lean') and sum(v['n'] for v in observed['limits'].values()) != sum(w['frames'] for w in budget['windows']):
+        missing.append('轻量帧耗时分解与完整窗口帧数不符')
     npc = perf_report.read_npc_parallel(log, window)
     if npc.get('faults') or npc.get('differs'):
         missing.append('NPC 并行决策存在异常或与主线程结果不符')
@@ -472,6 +484,17 @@ def report(out):
                 if key in observed['limits']:
                     summary.append(('| ' + label + ' | {n} | {game_late} | {fence_late} | {tail_late} | '
                                     '{ms:.3f} | {step_ms:.3f} | {fence:.3f} | {tail:.3f} |').format(**observed['limits'][key]))
+            if any(item.get('game_samples') for item in observed['limits'].values()):
+                summary += ['', '## 线程占用', '',
+                            'CPU 毫秒数根据线程周期估算。视图指相邻两次渲染同步之间的场景绘制，与主线程重叠。', '',
+                            '| 类型 | 主线程样本 | 等待前耗时 | 主线程 CPU | CPU 超时帧 | 视图样本 | 视图耗时 | 视图 CPU |',
+                            '|---|---:|---:|---:|---:|---:|---:|---:|']
+                for key, label in (('step_late','模拟超时'), ('draw_late','纯渲染超时'),
+                                   ('step_on_time','模拟按时'), ('draw_on_time','纯渲染按时')):
+                    item = observed['limits'].get(key, {})
+                    if item.get('game_samples'):
+                        summary.append(('| ' + label + ' | {game_samples} | {before:.3f} | {game_cpu:.3f} | '
+                                        '{game_cpu_late} | {view_samples} | {view_wall} | {view_cpu} |').format(**item))
         if observed['uploads']:
             summary.extend(['', '## 粒子上传采样', '', '| 时间（秒） | 实例数 | 映射容量（KiB） |', '|---:|---:|---:|'])
             for sample in observed['uploads']:

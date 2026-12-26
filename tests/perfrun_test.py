@@ -1207,6 +1207,17 @@ def combat_capture() -> None:
     check(seen['measured_s'] == .5 and seen['events']['rounds_player'] == 8 and seen['events']['enemy_hits'] == 4
           and seen['layers']['particles'] == 102, 'whole combat periods and particle deltas across midnight')
     check(cb.activity(lines[:2], 86399.5, 1.5)['layers']['particles'] == 0, 'a pre-existing particle total proves no new emission')
+    limit = ('PERF LIMIT step=1 late=1 n=2 crossed=1/1/0 ms=6.7 before=5.8 fence=0.8 tail=0.1 app=0.9 draw=0.2 '
+             'step_ms=4.7 phases=0.2/1.5/0.9/1.9/0.2')
+    stamps = ['[23:59:59.550] PERF170 frames=900', '[23:59:59.551] ' + limit, '[00:00:04.550] PERF170 frames=900',
+              '[00:00:04.551] ' + limit + ' game_cpu=2/1/5.0 views=1/4.0/3.9',
+              '[00:00:09.550] PERF170 frames=900', '[00:00:09.552] ' + limit + ' game_cpu=1/0/3.5 views=0/0.0/0.0']
+    cost = cb.activity(stamps, 86399.5, 11)['limits']['step_late']
+    check(cost['n'] == 4 and cost['game_late'] == 2 and cost['game_samples'] == 3 and cost['game_cpu_late'] == 1
+          and cost['game_cpu'] == 4.5 and cost['view_cpu'] == 3.9 and cost['view_wall'] == 4.0,
+          'only full periods with weighted CPU observations, including missing views')
+    legacy = cb.activity(stamps[:3] + ['[00:00:04.552] ' + limit], 86399.5, 11)['limits']['step_late']
+    check(legacy['physics'] == .9 and 'view_cpu' not in legacy, 'original frame splits remain readable')
     slow = 'SLOW FRAME 123 456 71.4 ms, 3 steps: app 0.4, draw 0.8, steps 13.4, fence 56.6, tail 0.0'
     events = cb.activity(['[23:59:59.520] ' + slow, '[00:00:00.500] ' + slow, '[00:00:01.500] ' + slow], 86399.5, 1.5)
     check(len(events['slow']) == 1 and events['slow'][0]['fence_ms'] == 56.6,

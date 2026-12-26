@@ -1,6 +1,7 @@
 // The measurement probes (perf_probe.h; docs/plans/plan-2026-11-24-optimization.md section 3 A).
 #include "perf_probe.h"
 #include "plugin_work_probe.h"
+#include "thread_cpu.h"
 
 #include <dxgi.h>
 
@@ -730,13 +731,18 @@ CpuMark CpuNow() noexcept {
 constexpr double kHitchMs=1000.0;
 unsigned cores=1;   // logical processors (Install)
 
+double cyclesPerMs=0;
 struct Frame { LONGLONG begin,inputEnd,update,draw,resolve,fenceBegin,fence,present; const void* scene; std::uint32_t step; bool open; CpuMark cpu;
+    std::uint64_t startCycles,preFenceCycles,viewCycles;
+    LONGLONG viewTicks;
     LONGLONG phase[perfhud::kStepScopes]; };
 Frame cur{};
 // Keep deadline misses separate. Attribute a miss to the first boundary crossing
 // the budget, not to the largest component (the render thread overlaps the step).
 struct Deadline {
     unsigned frames=0,gameLate=0,fenceLate=0,tailLate=0;
+    unsigned cpuFrames=0,cpuLate=0,viewFrames=0;
+    double gameCpu=0,viewCpu=0,viewWall=0;
     double ms=0,preFence=0,fence=0,tail=0,app=0,draw=0,step=0,phase[perfhud::kStepScopes]{};
 };
 Deadline deadlines[2][2]{};
@@ -825,6 +831,17 @@ void CloseFrame(LONGLONG now) noexcept {
             ++row.frames;
             row.ms+=ms;row.preFence+=before;row.fence+=fence;row.tail+=tail+present;
             row.app+=app+input;row.draw+=draw;row.step+=stepMs;
+            if(cyclesPerMs>0. && cur.preFenceCycles) {
+                const double cpu=static_cast<double>(cur.preFenceCycles)/cyclesPerMs;
+                ++row.cpuFrames;
+                row.gameCpu+=cpu;
+                if(cpu>budget)++row.cpuLate;
+            }
+            if(cyclesPerMs>0. && cur.viewCycles && cur.viewTicks>0) {
+                ++row.viewFrames;
+                row.viewCpu+=static_cast<double>(cur.viewCycles)/cyclesPerMs;
+                row.viewWall+=cur.viewTicks*tickMs;
+            }
             for(unsigned i=0;i<perfhud::kStepScopes;++i)row.phase[i]+=cur.phase[i]*tickMs;
             if(ms>budget) {
                 if(before>budget)++row.gameLate;
@@ -886,12 +903,14 @@ void CapFrameRate(int cap) noexcept {
 void __fastcall InputHook(void* input) {
     CapFrameRate(Cfg().debug ? Cfg().devFrameCap : 0);   // the anchor is in for the panel too: the cap stays Debug's
     const LONGLONG now=Qpc();
+    const auto cycles=cyclesPerMs>0. && Cfg().perfCombat ? threadcpu::Cycles() : 0;
     perfprobe::work::gameThread=true;
     gameThread.store(GetCurrentThreadId(),std::memory_order_relaxed);
     perfhud::FrameMarked(now);
     if(cur.open)CloseFrame(now);
     const SceneStep s=SceneStepNow();
     cur=Frame{};cur.begin=now;cur.scene=s.scene;cur.step=s.count;cur.open=true;
+    cur.startCycles=cycles;
     if(Cfg().debug)cur.cpu=CpuNow();
     inputs[2]=inputs[1];inputs[1]=inputs[0];inputs[0]=now;
     {   // a new frame's skinned instances (generation 0 is the empty slot's)
@@ -984,10 +1003,18 @@ void ReportCommands(unsigned frames) noexcept {
 }
 
 void* __fastcall FenceHook(void* a,void* b,void* c,void* d) {
+    if(!cur.fenceBegin && cur.startCycles) {
+        const auto cycles=threadcpu::Cycles();
+        if(cycles>cur.startCycles)cur.preFenceCycles=cycles-cur.startCycles;
+    }
     const LONGLONG t=Qpc();
     void* const r=nextFence(a,b,c,d);
     if(!cur.fenceBegin)cur.fenceBegin=t;
     cur.fence+=Qpc()-t;
+    if(Cfg().perfCombat) {
+        cur.viewCycles+=work::views.cycles.exchange(0,std::memory_order_relaxed);
+        cur.viewTicks+=work::views.ticks.exchange(0,std::memory_order_relaxed);
+    }
     return r;
 }
 void* __fastcall PresentCmdHook(void* a,void* b,void* c,void* d) {
@@ -1191,6 +1218,7 @@ void Install() noexcept {
     Log("PERF QPC %lld Hz; frame anchor %d (the main loop's input sample: frame times, steps a frame, SLOW FRAME)",
         hz.QuadPart,anchor);
     if(!anchor || (!Cfg().perfProbe && !Cfg().perfCombat))return;
+    if(Cfg().perfCombat)cyclesPerMs=threadcpu::Rate()*1000.;
     // The frame split: all or none (a frame's parts must add up).
     const bool whole=Chain(kUpdateCall,kUpdate,reinterpret_cast<void*>(&UpdateHook),reinterpret_cast<void**>(&nextUpdate)) &&
         Chain(kDrawCall,kDraw,reinterpret_cast<void*>(&DrawHook),reinterpret_cast<void**>(&nextDraw)) &&
@@ -1270,9 +1298,12 @@ void Report(unsigned frames) noexcept {
         if(!d.frames)continue;
         const double n=d.frames;
         Log("PERF LIMIT step=%u late=%u n=%u crossed=%u/%u/%u ms=%.4f before=%.4f fence=%.4f tail=%.4f "
-            "app=%.4f draw=%.4f step_ms=%.4f phases=%.4f/%.4f/%.4f/%.4f/%.4f",step,late,d.frames,
+            "app=%.4f draw=%.4f step_ms=%.4f phases=%.4f/%.4f/%.4f/%.4f/%.4f "
+            "game_cpu=%u/%u/%.4f views=%u/%.4f/%.4f",step,late,d.frames,
             d.gameLate,d.fenceLate,d.tailLate,d.ms/n,d.preFence/n,d.fence/n,d.tail/n,d.app/n,d.draw/n,d.step/n,
-            d.phase[0]/n,d.phase[1]/n,d.phase[2]/n,d.phase[3]/n,d.phase[4]/n);
+            d.phase[0]/n,d.phase[1]/n,d.phase[2]/n,d.phase[3]/n,d.phase[4]/n,
+            d.cpuFrames,d.cpuLate,d.cpuFrames ? d.gameCpu/d.cpuFrames : 0.,
+            d.viewFrames,d.viewFrames ? d.viewWall/d.viewFrames : 0.,d.viewFrames ? d.viewCpu/d.viewFrames : 0.);
         d={};
     }
     if(Cfg().debug && split && parts.frames) {

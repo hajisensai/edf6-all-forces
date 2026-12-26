@@ -3,6 +3,7 @@
 #pragma once
 #include <Windows.h>
 #include <atomic>
+#include <cstdint>
 
 namespace crew::perfprobe::work {
 struct Cost {
@@ -54,6 +55,13 @@ struct Combat {
     }
 };
 inline Combat combat{};
+// The render thread finishes its world views before the signal command.
+// Drain at that signal, not the next input sample. This work overlaps gameplay.
+struct WorldCosts {
+    std::atomic<std::uint64_t> cycles{0};
+    std::atomic<LONGLONG> ticks{0};
+};
+inline WorldCosts views{};
 inline SRWLOCK workerLock=SRWLOCK_INIT;
 
 inline Cost TakeWorkerWalks() noexcept {
