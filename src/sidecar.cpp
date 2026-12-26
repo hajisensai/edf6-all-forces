@@ -485,6 +485,15 @@ bool WarpHuman(unsigned char* human,const float* pos) noexcept {
     return true;
 }
 
+bool RecoverHuman(unsigned char* human,const float* pos) noexcept {
+    if(!warpOk || !human || !pos)return false;
+    __try {
+        Warp(human,pos);
+        if(Readable(human+kHumanCarry,16,true))std::memset(human+kHumanCarry,0,16);
+        return true;
+    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
+
 int SidecarPassengers() noexcept { return riding.load(std::memory_order_relaxed); }
 
 bool IsSidecar(const void* vehicle) noexcept {

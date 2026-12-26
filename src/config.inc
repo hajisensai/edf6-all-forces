@@ -107,6 +107,7 @@
     bool splitMissileSurface=true;  // split missiles (Blood Storm) measure their split distance to the target's surface (splitmissile.cpp)
     bool supportUnitOnAllies=true;  // support units (life vendors, power posts...) stick to allies, not through them (supportunit.cpp)
     bool routeGuidePath=true;       // the stock route guide strip along the navmesh route's corners, not through walls (route_guide.cpp)
+    bool undergroundRecover=true;   // auto-recover local player or their ridden vehicle when fallen under the terrain into the void (crew.cpp)
     bool stockMissilePN=true;       // every stock homing round (anyone's) steers by proportional navigation at its own strength (guidance.cpp)
     float stockMissileNav=3.0f;     // ...its navigation constant (2..6)
     bool playerJet=true;            // the player jets (edf6tr_pjet_* / EDF6VC_PJET_* SGOs) fly as planes with the player at the stick (playerjet.cpp)
@@ -803,6 +804,7 @@
     n.splitMissileSurface=ReadBool(L"SplitMissileSurface",n.splitMissileSurface);
     n.supportUnitOnAllies=ReadBool(L"SupportUnitOnAllies",n.supportUnitOnAllies);
     n.routeGuidePath=ReadBool(L"RouteGuidePath",n.routeGuidePath);
+    n.undergroundRecover=ReadBool(L"UndergroundRecover",n.undergroundRecover);
     n.stockMissilePN=ReadBool(L"StockMissilePN",n.stockMissilePN);
     n.stockMissileNav=ReadFloat(L"StockMissileNav",n.stockMissileNav);
     n.playerJet=ReadBool(L"PlayerJet",n.playerJet);
