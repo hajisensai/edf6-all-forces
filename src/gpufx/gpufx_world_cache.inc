@@ -3,10 +3,17 @@
 // inputs and output; nothing here triggers a load or a GPU transfer.
 namespace raycache {
 namespace geo=gpufx::worldgeo;
+struct Piece {
+    std::vector<geo::Vec3> vertices;
+    std::vector<std::uint16_t> indices;
+    bool strip=false;
+};
 struct Pending {
-    geo::Surface model;
+    std::vector<Piece> pieces;
+    std::wstring key;
     std::size_t vertices=0,indices=0;
     unsigned serial=0,working=0;
+    bool invalid=false,binding=false;
 };
 struct GroundMesh {
     std::uint32_t vertices,indices,stride;
@@ -20,14 +27,13 @@ struct Builder {
     std::mutex lock;
     std::shared_ptr<geo::Shapes> shapes;
     std::unordered_map<const void*,Pending> pending;
-    // If a model's first mesh missed a speculative budget, its later
-    // pieces cannot become a seemingly complete model after a holder.
-    std::unordered_set<const void*> incomplete;
     std::vector<GroundMesh> terrain;
     std::size_t vertices=0,indices=0,submitted=0,holders=0;
-    unsigned serial=0,working=0,skippedGround=0,oversized=0,deferred=0,burstSkips=0;
-    double spentMs=0;
-    bool closed=false,seenHolder=false;
+    std::size_t copiedVertices=0,copiedIndices=0,copiedMeshes=0,firstHolderMeshes=0;
+    unsigned serial=0,working=0,skippedGround=0,oversized=0,stageSkips=0,burstSkips=0;
+    unsigned namesSeen=0,retired=0,invalid=0,capSkips=0,waits=0;
+    double copyMs=0,spentMs=0,lastName=-1,firstRequest=-1;
+    bool closed=false;
     explicit Builder(std::uint64_t stamp):shapes(std::make_shared<geo::Shapes>()) {
         shapes->stamp=stamp;
         const auto map=CurrentDestruct();
@@ -65,7 +71,17 @@ std::shared_ptr<const geo::Shapes> Snapshot(std::uint64_t stamp) {
     if(!build || build->shapes->stamp!=stamp)return {};
     // No waiting for a loading worker if a view already needs a snapshot.
     std::unique_lock<std::mutex> lock(build->lock,std::try_to_lock);
-    if(!lock.owns_lock() || build->closed || build->working)return {};
+    if(!lock.owns_lock() || build->closed)return {};
+    const double now=NowMs();
+    if(build->firstRequest<0)build->firstRequest=now;
+    // A first visible building can precede the archive's warm pass. Let
+    // that pass finish, without blocking simulation or waiting forever
+    // on streamed scenes that never create local model holders.
+    if(build->working || (now-build->firstRequest<1500.0 &&
+       (!build->namesSeen || now-build->lastName<100.0))) {
+        ++build->waits;
+        return {};
+    }
     const std::unique_lock<std::mutex> guard(change,std::try_to_lock);
     if(!guard.owns_lock() || build!=std::atomic_load(&collecting))return {};
     build->closed=true;
@@ -73,9 +89,14 @@ std::shared_ptr<const geo::Shapes> Snapshot(std::uint64_t stamp) {
     std::shared_ptr<const geo::Shapes> immutable=build->shapes;
     std::atomic_store(&published,immutable);
     std::atomic_store(&collecting,std::shared_ptr<Builder>{});
-    if(Cfg().debug)Log("GPUFX DXR map surfaces: %zu named, %zu vertices, %zu indices, %zu meshes, %.3f ms decoded, %u terrain and %u oversized resources skipped, %u pre-map meshes deferred, %u large models skipped during bursts",
-                       immutable->names.size(),build->vertices,build->indices,build->submitted,build->spentMs,
-                       build->skippedGround,build->oversized,build->deferred,build->burstSkips);
+    if(Cfg().debug) {
+        Log("GPUFX DXR map surfaces: %zu named, %zu vertices, %zu indices, %zu meshes, %.3f ms decoded",
+            immutable->names.size(),build->vertices,build->indices,build->submitted,build->spentMs);
+        Log("GPUFX DXR map load: %zu/%zu meshes before first holder/total (%.2f ms copied), holders %zu/%u, pending %zu, retired %u, skipped terrain/size/stage/burst/cap/bad %u/%u/%u/%u/%u/%u, snapshot retries %u",
+            build->firstHolderMeshes,build->copiedMeshes,build->copyMs,build->holders,build->namesSeen,
+            build->pending.size(),build->retired,build->skippedGround,build->oversized,build->stageSkips,
+            build->burstSkips,build->capSkips,build->invalid,build->waits);
+    }
     return immutable;
 }
 void Drop(const void* res) noexcept {
@@ -83,8 +104,51 @@ void Drop(const void* res) noexcept {
     const auto build=std::atomic_load(&collecting);
     if(!build)return;
     std::lock_guard<std::mutex> lock(build->lock);
-    build->pending.erase(res);
-    build->incomplete.erase(res);
+    if(build->pending.erase(res))++build->retired;
+}
+// Called under build.lock. Finish from either callback if the final CPU
+// copy overlaps holder creation, always using our own data outside the
+// lock. The resource serial rejects a concurrent teardown/address reuse.
+void Bind(Builder& build,const void* res,std::unique_lock<std::mutex>& lock) {
+    const auto it=build.pending.find(res);
+    if(it==build.pending.end())return;
+    auto& item=it->second;
+    if(item.working || item.key.empty() || item.binding)return;
+    ++build.holders;
+    if(item.invalid || item.pieces.empty()){build.pending.erase(it);return;}
+    if(geo::LargeBurst(build.holders-1,build.vertices+item.vertices,build.indices+item.indices,item.vertices,item.indices)) {
+        ++build.burstSkips;build.pending.erase(it);return;
+    }
+    if(build.copyMs+build.spentMs>=65.0 || item.pieces.size()>16384-build.submitted ||
+       item.vertices>geo::kMaxVertices-build.vertices || item.indices>geo::kMaxIndices-build.indices) {
+        ++build.capSkips;build.pending.erase(it);return;
+    }
+    build.vertices+=item.vertices;build.indices+=item.indices;build.submitted+=item.pieces.size();
+    auto pieces=std::move(item.pieces);
+    const auto serial=item.serial;
+    item.binding=true;++build.working;
+    lock.unlock();
+    const double start=NowMs();
+    geo::Surface surface;
+    try {
+        for(const auto& p:pieces)if(!surface.Add(p.vertices,p.indices.data(),p.indices.size(),p.strip)) {
+            surface.invalid=true;break;
+        }
+        surface.Finish();
+    } catch(...) {surface.invalid=true;}
+    pieces.clear();
+    const double delta=NowMs()-start;
+    lock.lock();
+    --build.working;build.spentMs+=delta;
+    const auto current=build.pending.find(res);
+    if(current==build.pending.end() || current->second.serial!=serial || build.closed)return;
+    if(surface.invalid || current->second.invalid)++build.invalid;
+    else if(!surface.faces.empty() && build.shapes->names.size()<geo::kResources) {
+        auto& names=build.shapes->names;
+        const auto inserted=names.try_emplace(current->second.key,std::move(surface));
+        if(!inserted.second)inserted.first->second.invalid=true; // ambiguous resource name
+    }
+    build.pending.erase(current);
 }
 void Name(const void* res,const wchar_t* name) noexcept {
     if(!capturing.load(std::memory_order_acquire))return;
@@ -93,28 +157,19 @@ void Name(const void* res,const wchar_t* name) noexcept {
         if(!build || !res || !name)return;
         wchar_t key[128]{};
         if(!geo::ListName(name,key))return;
-        std::lock_guard<std::mutex> lock(build->lock);
+        std::unique_lock<std::mutex> lock(build->lock);
         if(build->closed)return;
-        // This callback belongs to the map's holder constructor even
-        // when the first model was too large or its mesh was deferred.
-        build->seenHolder=true;
-        if(build->incomplete.erase(res))return;
+        if(!build->namesSeen)build->firstHolderMeshes=build->copiedMeshes;
+        ++build->namesSeen;build->lastName=NowMs();
         const auto it=build->pending.find(res);
-        if(it==build->pending.end())return;
-        ++build->holders;
-        auto& item=it->second;
-        if(!item.working && !item.model.invalid && !item.model.faces.empty() && build->shapes->names.size()<geo::kResources) {
-            item.model.Finish();
-            auto& names=build->shapes->names;
-            const auto inserted=names.try_emplace(key,std::move(item.model));
-            if(!inserted.second)inserted.first->second.invalid=true; // ambiguous resource name
-        }
-        build->pending.erase(it);
+        if(it==build->pending.end() || !it->second.key.empty())return;
+        it->second.key=key;
+        Bind(*build,res,lock);
     } catch(...) {}
 }
 // This is the same header and element contract CopyBlock checks for
 // deformable terrain. The raw pointers are read solely within this call.
-bool Decode(const unsigned char* hdr,std::uint32_t nv,std::uint32_t ni,geo::Surface& out) {
+bool Copy(const unsigned char* hdr,std::uint32_t nv,std::uint32_t ni,Piece& out) {
     namespace mdb=terraindig::mdb;
     const auto stride=Rd<std::uint16_t>(hdr,0x10),count=Rd<std::uint16_t>(hdr,0x12);
     if(!stride || stride>1024 || !count || count>32 || hdr[0]>1)return false;
@@ -134,15 +189,21 @@ bool Decode(const unsigned char* hdr,std::uint32_t nv,std::uint32_t ni,geo::Surf
     }
     if((position.format!=mdb::kFloat3 && position.format!=mdb::kFloat4 && position.format!=mdb::kHalf4) ||
        position.offset>=stride || mdb::Size(position.format)>stride-position.offset)return false;
-    std::vector<geo::Vec3> vertices(nv);
-    for(unsigned i=0;i<nv;++i) {
-        float v[4]{};
-        if(!mdb::Read(vb+i*stride,position,v))return false;
-        vertices[i]=geo::Point(v);
+    out.vertices.resize(nv);
+    if(position.format==mdb::kHalf4) {
+        for(unsigned i=0;i<nv;++i) {
+            float v[4]{};
+            if(!mdb::Read(vb+i*stride,position,v))return false;
+            out.vertices[i]=geo::Point(v);
+        }
+    } else {
+        static_assert(sizeof(geo::Vec3)==12);
+        for(unsigned i=0;i<nv;++i)std::memcpy(&out.vertices[i],vb+i*stride+position.offset,12);
     }
-    std::vector<std::uint16_t> indices(ni);
-    std::memcpy(indices.data(),ib,ni*std::size_t(2));
-    return out.Add(vertices,indices.data(),ni,hdr[0]!=0);
+    out.indices.resize(ni);
+    std::memcpy(out.indices.data(),ib,ni*std::size_t(2));
+    out.strip=hdr[0]!=0;
+    return true;
 }
 void Capture(const void* res,const unsigned char* hdr) noexcept {
     if(!capturing.load(std::memory_order_acquire))return;
@@ -156,62 +217,45 @@ void Capture(const void* res,const unsigned char* hdr) noexcept {
         {
             std::lock_guard<std::mutex> lock(build->lock);
             if(build->closed)return;
-            if(build->incomplete.count(res))return;
-            // An early asset burst on the mission's workers can exhaust
-            // the entire budget before the first named model (NW_RINKAI02).
-            // Keep the first small resource but bound all unnamed work.
-            if(!build->seenHolder && (build->vertices+nv>geo::kAnonymousVertices ||
-                build->indices+ni>geo::kAnonymousIndices || build->pending.size()>=geo::kAnonymousSlots ||
-                build->spentMs>=8.0 || build->submitted>=512)) {
-                const auto old=build->pending.find(res);
-                if(old!=build->pending.end())old->second.model.invalid=true;
-                else if(build->incomplete.size()<geo::kResources)build->incomplete.insert(res);
-                ++build->deferred;
-                return;
+            if(!build->pending.count(res) && build->pending.size()+build->shapes->names.size()>=geo::kResources) {
+                ++build->stageSkips;return;
             }
-            if(!build->pending.count(res) && build->pending.size()+build->shapes->names.size()>=geo::kResources)return;
             auto& item=build->pending[res];
-            if(item.model.invalid)return;
-            if(terrain || !nv || ni<3 || nv>geo::kResourceVertices-item.vertices || ni>geo::kResourceIndices-item.indices) {
+            if(item.invalid)return;
+            // Multi-weight skinning does not describe a rigid building.
+            if(terrain || hdr[2]>1 || item.binding || !nv || ni<3 ||
+               nv>geo::kResourceVertices-item.vertices || ni>geo::kResourceIndices-item.indices) {
                 if(terrain)++build->skippedGround;
                 else ++build->oversized;
-                item.model.invalid=true;
-                return;
+                item.invalid=true;item.pieces.clear();return;
             }
-            if(geo::LargeBurst(build->holders,build->vertices+nv,build->indices+ni,item.vertices+nv,item.indices+ni)) {
-                ++build->burstSkips;
-                item.model.invalid=true;
-                return;
-            }
-            // Never publish a prefix of a model as if the complete mesh
-            // had been validated. Other smaller resources may still fit.
-            if(build->spentMs>=65.0 || build->submitted>=16384 || nv>geo::kMaxVertices-build->vertices ||
-               ni>geo::kMaxIndices-build->indices) {
-                item.model.invalid=true;
-                return;
+            if(build->copyMs+build->spentMs>=65.0 || build->copiedMeshes>=geo::kStageMeshes ||
+               nv>geo::kStageVertices-build->copiedVertices || ni>geo::kStageIndices-build->copiedIndices) {
+                ++build->stageSkips;item.invalid=true;item.pieces.clear();return;
             }
             if(!item.serial)item.serial=++build->serial;
             serial=item.serial;
             item.vertices+=nv;item.indices+=ni;++item.working;++build->working;
-            build->vertices+=nv;build->indices+=ni;++build->submitted;
+            build->copiedVertices+=nv;build->copiedIndices+=ni;++build->copiedMeshes;
         }
         const double begin=NowMs();
-        geo::Surface next;
-        try {next.invalid=!Decode(hdr,nv,ni,next);}
-        catch(...) {next.invalid=true;}
+        Piece next;
+        bool copied=false;
+        try {copied=Copy(hdr,nv,ni,next);} catch(...) {}
         const double delta=NowMs()-begin;
-        std::lock_guard<std::mutex> lock(build->lock);
-        --build->working;
+        std::unique_lock<std::mutex> lock(build->lock);
+        --build->working;build->copyMs+=delta;
         if(build->closed)return;
-        build->spentMs+=delta;
         const auto it=build->pending.find(res);
-        if(it==build->pending.end() || it->second.serial!=serial)return; // retired or recycled while decoding
+        if(it==build->pending.end() || it->second.serial!=serial)return;
         auto& item=it->second;
         --item.working;
-        if(!item.model.invalid) {
-            try {item.model.Include(next);}
-            catch(...) {item.model.invalid=true;}
+        if(!copied){item.invalid=true;++build->invalid;}
+        if(!item.invalid) {
+            try {item.pieces.push_back(std::move(next));}
+            catch(...) {item.invalid=true;}
         }
+        if(!item.key.empty())Bind(*build,res,lock);
     } catch(...) {}
 }
 }  // namespace raycache

@@ -1335,6 +1335,141 @@ def combat_capture() -> None:
                   f'every {roster} group preloaded and scaled by {scale}')
 
 
+def combat_batch() -> None:
+    """Exercise the CLI, including the PVE lease and file paths. Never launch a process or contact a host."""
+    from pathlib import Path
+    from unittest.mock import patch
+    import hashlib
+    import subprocess
+    import combat_bench as cb
+    import combat_remote as remote
+    import drive
+    import gamelease
+    import gamedir
+
+    plan = ('ranger', 'wing', 'fencer')
+    files = {name: ('fixture-' + name).encode() for name in remote.BINARIES}
+    hashes = {name: hashlib.sha256(blob).hexdigest() for name, blob in files.items()}
+    players, commands, downloads, transfers = [], [], [], []
+
+    def capture(game, folder, seconds, crew, **kw):
+        folder.mkdir(exist_ok=False, parents=True)
+        players.append(kw['soldier'])
+        cb.dump(folder/'run.json', dict(sha256=hashes[remote.BINARIES[0]], soldier=kw['soldier'], drive_rc=0,
+                game_running=False, unrestored=[], engine_sha256='engine',
+                files={path.removeprefix('Mods/'): value for path, value in hashes.items() if path.startswith('Mods/')}))
+        (folder/'vehiclecrew.log').write_text('capture')
+        return 0
+
+    def result(folder, stable=True, valid=True):
+        budget = dict(periods=2, passed_periods=1+int(stable), fps=181., missed_pct=.2 if stable else 2., worst_ms=9.)
+        cb.dump(folder/'combat.json', dict(sha256=hashes[remote.BINARIES[0]], valid=valid, stable170=stable and valid,
+                                           budget=budget, missing=[] if valid else ['contended']))
+        cb.dump(folder/'budget170.json', dict(windows=[dict(passed=True),dict(passed=stable)]))
+        (folder/'summary.md').write_text('report')
+        return int(not valid)
+
+    def ssh(host, command, **kw):
+        commands.append(command)
+        output = ''
+        if 'rev-parse --verify HEAD' in command:
+            output = '1234\n'
+        if 'sha256sum ' in command:
+            output = ''.join(f'{v}  build/{k}\n' for k,v in hashes.items()).encode()
+        if 'ls -1 ' in command:
+            output = 'combat.json\nsummary.md\nbudget170.json\n'
+        return subprocess.CompletedProcess(command, 0, stdout=output)
+
+    def scp(args, **kw):
+        assert args[0] == 'scp'
+        target = args[-1]
+        names = [Path(arg).name for arg in args[2+len(remote.rc.SSH_OPTS):-1]]
+        if str(target).startswith('fixture:'):
+            transfers.append(names)
+        elif 'combat.json' in names:
+            result(Path(target), stable=players[-1] != 'wing')
+        else:
+            downloads.extend(names)
+            for name, blob in files.items():
+                (Path(target)/Path(name).name).write_bytes(blob)
+        return subprocess.CompletedProcess(args, 0)
+
+    def git(*args):
+        return {('rev-parse', 'HEAD'):'1234', ('rev-parse', 'HEAD:pylib'):'abc'}.get(args,'')
+
+    with tempfile.TemporaryDirectory() as temp, contextlib.redirect_stdout(io.StringIO()):
+        root = Path(temp)
+        build = root/'build'
+        (build/'combat-range-abc').mkdir(parents=True)
+        dll = build/remote.BINARIES[0]
+        cb.dump(build/'pve-combat.json', dict(ssh='fixture', host_ssh='host', worktrees='wt', repo='repo',
+                                               lease_cmd='lease', env={'EDF6_DIR':'game'}))
+        with (patch.object(cb,'ROOT',root), patch.object(remote,'ROOT',root),
+              patch.object(remote.rc,'ssh',ssh), patch.object(remote.rc,'_git',git),
+              patch.object(remote.subprocess,'run',scp), patch.object(perfrun,'DEFAULT_DLL',str(dll)),
+              patch.object(gamedir,'find_or_dev',return_value=str(root)), patch.object(cb,'collect',capture),
+              patch.object(drive,'test_mount',return_value=contextlib.nullcontext()),
+              patch.object(gamelease,'lease',return_value=contextlib.nullcontext()),
+              patch.object(cb,'report',side_effect=result)):
+            def run(name, *args):
+                with patch.object(sys,'argv',['combat_bench.py','--out',str(root/name),*args]):
+                    return cb.main()
+            def batch(name):
+                return json.loads((root/name/'batch.json').read_text('utf8'))
+            cases = []
+            cases.append((run('pve','--pve','--quick','--soldier','all','--repeat','2') == 0 and
+                          tuple(players) == plan*2 and len(transfers) == 6 and
+                          all(data == ['run.json','vehiclecrew.log'] for data in transfers) and
+                          len(downloads) == 4 and sum('cmake --build' in x for x in commands) == 1 and
+                          sum('lease acquire' in x for x in commands) == sum('lease release' in x for x in commands) == 1,
+                          'PVE repeats transfer four binaries once, six isolated raw captures, one build and lease'))
+            pve = batch('pve')
+            cases.append((pve['valid'] and not pve['stable170'] and pve['runs'][1]['failed_windows']==[2] and
+                          len(pve['runs']) == 6 and (root/'pve/06-fencer/summary.md').is_file(),
+                          'one missed window remains visible in a complete, valid batch'))
+            cases.append((run('single','--pve') == 0 and (root/'single/combat.json').is_file() and
+                          not (root/'single/batch.json').exists() and len(downloads) == 4,
+                          'single PVE run keeps its original layout and reuses all four files'))
+            cases.append((run('collect','--collect-only','--repeat','2') == 0 and
+                          batch('collect')['stable170'] is None and batch('collect')['captured'],
+                          'local capture-only series cannot claim stability before analysis'))
+            launches = len(players)
+            cases.append((run('unused','--report',str(root/'collect')) == 0 and
+                          batch('collect')['stable170'] and len(players) == launches,
+                          'local batch reanalysis reads every member without a new launch'))
+            cases.append((run('regular','--quick','--soldier','all') == 0 and batch('regular')['stable170'] and
+                          tuple(players[-3:]) == plan, 'local three-soldier quick run'))
+            def broken(folder, soldier):
+                capture(None,folder,15,dll,soldier=soldier)
+                if soldier=='wing':
+                    data=json.loads((folder/'run.json').read_text('utf8'))
+                    cb.dump(folder/'run.json',dict(data,unrestored=['Plugins/EDF6VehicleCrew.ini']))
+                return 0
+            cases.append((cb.sample_batch(root/'broken',plan,broken,result) == 1 and
+                          batch('broken')['remaining']==['fencer'] and not batch('broken')['valid'] and
+                          not (root/'broken/03-fencer').exists(), 'restore failure stops before another game launch'))
+            def capture_folder(folder, soldier):
+                return capture(None,folder,15,dll,soldier=soldier)
+            def contended(folder):
+                return result(folder,valid='wing' not in folder.name)
+            cases.append((cb.sample_batch(root/'missing',plan,capture_folder,contended) == 1 and
+                          batch('missing')['complete'] and not batch('missing')['valid'] and
+                          batch('missing')['runs'][1]['missing']==['contended'],
+                          'an invalid measurement remains in the batch even if later rounds pass'))
+            def altered(folder,soldier):
+                capture_folder(folder,soldier)
+                if soldier=='wing':
+                    data=json.loads((folder/'run.json').read_text('utf8'))
+                    data['files']['Plugins/EDF6AutoTurret.dll']='changed'
+                    cb.dump(folder/'run.json',data)
+                return 0
+            cases.append((cb.sample_batch(root/'mixed',plan,altered,result) == 1 and
+                          not batch('mixed')['valid'] and not (root/'mixed/03-fencer').exists(),
+                          'a new companion plugin cannot silently enter a repeated comparison'))
+    for good, label in cases:
+        check(good, label)
+
+
 def legs_run() -> None:
     """One launch of three legs with drive.run faked: the range written once before the launch and rewritten for the
     later range leg, the `next` commands, the keys timed from the leg's entry, each leg's slice of the log and its
@@ -1812,6 +1947,7 @@ legs_options()
 legs_logs()
 wave_ready()
 combat_capture()
+combat_batch()
 legs_run()
 flip_run()
 contention_run()

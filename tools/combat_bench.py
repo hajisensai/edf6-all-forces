@@ -1,9 +1,10 @@
-"""One silent range launch to exercise players, NPC weapons, enemy attacks and particles together.
+"""Silent range launches to exercise players, NPC weapons, enemy attacks and particles together.
 
 python tools/combat_bench.py --out tmp/combat
 python tools/combat_bench.py --collect-only --out tmp/combat
 python tools/combat_bench.py --report tmp/combat
 python tools/combat_bench.py --pve --quick --headroom
+python tools/combat_bench.py --pve --quick --headroom --soldier all --repeat 2
 
 A capture is not a pass. Report missing activity, contention and the frame budget separately.
 """
@@ -730,6 +731,98 @@ def report(out):
 
 
 
+def _batch_write(out, plan, rows, analyzed):
+    """Checkpoint after each restored run. Interrupted and capture-only series never count as passes."""
+    complete = len(rows) == len(plan)
+    captured = complete and all(row['captured'] for row in rows)
+    valid = complete and all(row['valid'] for row in rows) if analyzed else None
+    stable = valid and all(row['stable170'] for row in rows) if analyzed else None
+    lines = ['# 混合战斗批次', '',
+             f'已记录 {len(rows)}/{len(plan)} 轮。' + (
+                 '仅采集，尚未分析。' if not analyzed else '全部窗口达到 170 FPS。' if stable else
+                 '存在未达标窗口。' if valid else '存在未完成或无效采样，不能确认稳定性。'),
+             '', '| 轮次 | 兵种 | 平均 FPS | 最长帧 ms | 超预算 | 通过窗口 | 结果 |',
+             '|---|---|---:|---:|---:|---:|---|']
+    for row in rows:
+        b = row.get('budget') or {}
+        link = row['folder']
+        target = f'{link}/summary.md'
+        if (out/target).is_file():
+            link = f'[{link}]({target})'
+        reason = '、'.join(row['missing']).replace('|','/').replace('\n',' ')
+        state = reason or ('待分析' if not analyzed else '达标' if row['stable170'] else '未达标')
+        lines.append(f"| {link} | {row['soldier']} | {b.get('fps', '—')} | {b.get('worst_ms', '—')} | "
+                     f"{str(b['missed_pct'])+'%' if b else '—'} | {b.get('passed_periods', 0)}/{b.get('periods', 0)} | {state} |")
+    lines += ['', '每个完整窗口都必须达到 170 FPS，且每个窗口超过 5.88 毫秒的帧不多于 1%。'
+              '每轮独立验证，保留无效样本和未达标窗口。']
+    batch = dict(plan=plan, runs=rows, complete=complete, captured=captured, valid=valid,
+                 stable170=stable, remaining=plan[len(rows):])
+    for name, content in (('batch.json', json.dumps(batch, ensure_ascii=False, indent=2)), ('summary.md', '\n'.join(lines))):
+        temp = out / (name + '.tmp')
+        temp.write_text(content + '\n', encoding='utf8')
+        temp.replace(out/name)
+    return valid if analyzed else captured
+
+
+def sample_batch(out, plan, capture, analyze):
+    """Each launch keeps its own lease, restoration checks, logs and five-second budget windows."""
+    if not plan or any(s not in LOADOUTS for s in plan):
+        raise ValueError('Invalid combat batch plan')
+    if capture:
+        out.mkdir(exist_ok=False, parents=True)
+    rows = []
+    fingerprints = None
+    _batch_write(out, plan, rows, analyze is not None)
+    for i, soldier in enumerate(plan, 1):
+        folder = out / f'{i:02d}-{soldier}'
+        print(f'Combat {i}/{len(plan)}: {soldier} -> {folder}', flush=True)
+        row = dict(folder=folder.name, soldier=soldier, captured=False, valid=False, stable170=False, missing=[])
+        rows.append(row)
+        try:
+            rc = capture(folder, soldier) if capture else 0
+            run = json.loads((folder/'run.json').read_text(encoding='utf8'))
+            if run.get('unrestored') != [] or run.get('game_running', True) or run.get('drive_rc') != 0:
+                raise RuntimeError('未确认游戏正常退出、静音和原文件还原，停止后续测试')
+            if run.get('soldier') != soldier:
+                raise RuntimeError('实测兵种与本轮计划不符')
+            same = (run['sha256'], run['files']['Plugins/EDF6AutoTurret.dll'], run['engine_sha256'])
+            if not all(same) or run['files']['Plugins/EDF6VehicleCrew.dll'] != same[0]:
+                raise RuntimeError('未核实游戏和插件版本')
+            if fingerprints is not None and same != fingerprints:
+                raise RuntimeError('批次内游戏或插件版本发生变化')
+            fingerprints = same
+            row['sha256'] = same[0]
+            row['captured'] = not rc and not run.get('error') and not run.get('key_error')
+            if not row['captured']:
+                row['missing'].append(run.get('error') or run.get('key_error') or '采集失败')
+            if analyze is not None:
+                status = analyze(folder)
+                data = json.loads((folder/'combat.json').read_text(encoding='utf8'))
+                row['missing'].extend(data['missing'])
+                budget = data.get('budget')
+                if budget:
+                    detail = json.loads((folder/'budget170.json').read_text(encoding='utf8'))
+                    windows = detail['windows']
+                    passed = sum(w['passed'] for w in windows)
+                    if not windows or len(windows) != budget['periods'] or passed != budget['passed_periods']:
+                        raise RuntimeError('明细窗口与报告汇总不符')
+                    row.update(budget=budget, failed_windows=[j for j, w in enumerate(windows, 1) if not w['passed']])
+                if data.get('sha256') != same[0] or not budget or not (folder/'summary.md').is_file():
+                    row['missing'].append('缺少与本次版本匹配的完整报告')
+                if (status or not data.get('valid')) and not row['missing']:
+                    row['missing'].append('本轮验证失败')
+                row['valid'] = not row['missing']
+                row['stable170'] = bool(row['valid'] and data.get('stable170') and not row['failed_windows'])
+        except Exception as exc:
+            row['missing'].append(str(exc))
+            print('Combat batch stopped:', exc, flush=True)
+            _batch_write(out, plan, rows, analyze is not None)
+            return 1
+        passed = _batch_write(out, plan, rows, analyze is not None)
+    print('Batch summary:', out/'summary.md', flush=True)
+    return 0 if passed else 1
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_mutually_exclusive_group()
@@ -738,7 +831,9 @@ def main():
     actions.add_argument('--dry-run', action='store_true', help='build the mission in memory only')
     actions.add_argument('--prepare-range', type=Path, help='build matching test assets into a new folder without installing')
     parser.add_argument('--range-assets', type=Path, help='temporarily place the matching assets prepared on a build host')
-    parser.add_argument('--soldier', choices=LOADOUTS, default='ranger')
+    parser.add_argument('--soldier', choices=(*LOADOUTS, 'all'), default='ranger',
+                        help='all runs one separate game per soldier')
+    parser.add_argument('--repeat', type=int, default=1, metavar='N', help='repeat the chosen soldier(s) N times')
     parser.add_argument('--roster', choices=ROSTERS, default='mixed')
     parser.add_argument('--pve', action='store_true', help='build committed files and analyze on PVE, no local compile fallback')
     parser.add_argument('--pve-config', type=Path, help='remote-check.json for --pve')
@@ -758,12 +853,23 @@ def main():
     parser.add_argument('--scene-workers', type=int, choices=range(0, 65), metavar='0..64')
     parser.add_argument('--havok-workers', type=int, choices=range(0, 16), metavar='0..15')
     args = parser.parse_args()
+    if args.repeat < 1:
+        parser.error('--repeat must be positive')
+    if args.report or args.prepare_range:
+        if args.repeat != 1 or args.soldier == 'all':
+            parser.error('--repeat and --soldier all apply to captures')
     if args.report:
+        if (args.report/'batch.json').is_file():
+            batch = json.loads((args.report/'batch.json').read_text(encoding='utf8'))
+            return sample_batch(args.report, batch['plan'], None, report)
         return report(args.report)
     if args.prepare_range:
         prepare_range(args.prepare_range)
         return 0
+    plan = (tuple(LOADOUTS) if args.soldier == 'all' else (args.soldier,)) * args.repeat
     if args.dry_run and not args.pve:
+        if len(plan) > 1:
+            print('Sample order:', ', '.join(plan))
         print({name: len(blob) for name, blob in mission(args.scale, args.roster).items()})
         return 0
     if args.seconds < 12 or args.seconds > 120:
@@ -773,19 +879,32 @@ def main():
     import gamelease
     game = gamedir.find_or_dev()
     out = (args.out or ROOT / 'tmp' / 'perf' / time.strftime('combat-%m%d-%H%M%S')).resolve()
-    def capture(assets):
-        with gamelease.lease(game, 'combat_bench (silent)'), drive.test_mount(game):
-            return collect(game, out, args.seconds, args.dll.resolve(), quick=args.quick, scale=args.scale,
-                           stacks=args.stacks, headroom=args.headroom, assets=assets, soldier=args.soldier, roster=args.roster,
-                           lean=args.lean, scene_workers=args.scene_workers, havok_workers=args.havok_workers,
-                           cap=args.cap, normal_priority=args.normal_priority, flip=args.flip, prefer_cores=args.prefer_cores)
+    if not args.dry_run and out.exists():
+        parser.error(f'output directory already exists: {out}')
+
+    def run_samples(assets, analyze, expected=None):
+        def capture(folder, soldier):
+            with gamelease.lease(game, 'combat_bench (silent)'), drive.test_mount(game):
+                # A concurrent build must never silently replace one member of a PVE batch.
+                if expected and any(digest(ROOT/'build'/file) != sha for file, sha in expected.items()):
+                    raise RuntimeError('PVE binaries changed after verification')
+                return collect(game, folder, args.seconds, args.dll.resolve(), quick=args.quick, scale=args.scale,
+                               stacks=args.stacks, headroom=args.headroom, assets=assets, soldier=soldier, roster=args.roster,
+                               lean=args.lean, scene_workers=args.scene_workers, havok_workers=args.havok_workers,
+                               cap=args.cap, normal_priority=args.normal_priority, flip=args.flip, prefer_cores=args.prefer_cores)
+        if len(plan) > 1:
+            return sample_batch(out, plan, capture, analyze)
+        rc = capture(out, plan[0])
+        if not (out/'run.json').is_file():
+            return rc or 1
+        return rc if analyze is None else analyze(out) or rc
+
     if args.pve:
         if args.range_assets or args.collect_only or args.dll != Path(perfrun.DEFAULT_DLL):
             parser.error('--pve supplies its own map and binaries and includes analysis')
         import combat_remote
-        return combat_remote.execute(args, out, capture)
-    rc = capture(args.range_assets)
-    return rc if args.collect_only else report(out) or rc
+        return combat_remote.execute(args, run_samples)
+    return run_samples(args.range_assets, None if args.collect_only else report)
 
 
 if __name__ == '__main__':

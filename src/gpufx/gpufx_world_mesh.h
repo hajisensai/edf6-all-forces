@@ -20,9 +20,10 @@ constexpr std::size_t kMaxVertices=1500000,kMaxIndices=4500000;
 // The whole map must not spend its building budget on a handful of
 // multi-mesh ground resources, which already have a terrain path.
 constexpr std::size_t kResourceVertices=65535,kResourceIndices=196608;
-// Before the first map holder, most requests can be unrelated mission
-// units. Leave the bulk of each budget for the actual map archive.
-constexpr std::size_t kAnonymousVertices=98304,kAnonymousIndices=294912,kAnonymousSlots=128;
+// MapResource builds *all* MDBs before warming its named model cache.
+// Stage only CPU positions + 16-bit indices (64 MiB of payload at most)
+// during load. Only the later named models spend the geometry budget.
+constexpr std::size_t kStageVertices=4u<<20,kStageIndices=8u<<20,kStageMeshes=24576;
 // An archive can start with hundreds of high-poly scenery assets. If
 // capture is spending the whole budget faster than one city of ~1000
 // models, keep only small resources until the average has recovered.

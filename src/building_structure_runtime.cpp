@@ -1171,7 +1171,7 @@ void RayBuildings(Vec3 eye,gpufx::worldgeo::Mesh& out) {
         geo::AppendBuilding(eye,transform,*found.model,e.built,e.present,standing,
             [object](unsigned k,buildingmotion::RigidMove& move){return BuildingPartPose(object,k,move);},out,limit,original);
     }
-    if(Cfg().debug && !rayIndex.reported && out.size()>before) {
+    if(Cfg().debug && surfaces && !rayIndex.reported && out.size()>before) {
         Log("GPUFX DXR buildings: %u candidates, %zu parts checked, %u MDB matches, %zu triangles",
             candidates.count,geo::kParts-budget,exact,out.size()-before);
         rayIndex.reported=true;

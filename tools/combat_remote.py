@@ -83,7 +83,7 @@ def leased(cfg, name):
         call('release', check=True)
 
 
-def execute(args, out, capture):
+def execute(args, run_samples):
     """A dedicated incremental worktree. The build, map cache and reports all stay off the tracked tree."""
     config = args.pve_config or ROOT / 'build' / 'pve-combat.json'
     if not config.is_file() and not args.pve_config:
@@ -151,21 +151,23 @@ def execute(args, out, capture):
             print(f'PVE ready in {time.monotonic()-started:.2f}s, transferred {len(changed)}/{len(BINARIES)} files', flush=True)
             if args.dry_run:
                 return 0
-            status = capture(assets)
-            if not (out / 'run.json').exists():
-                return status or 1
-            reporting = time.monotonic()
-            run = 'build/combat-' + uuid.uuid4().hex
-            remote('mkdir ' + run)
-            transfer(*(out / path for path in CAPTURE if (out / path).is_file()), f'{vm}:{wt}/{run}/')
-            result = remote('python tools/combat_bench.py --report ' + run, check=False)
-            available = rc.ssh(vm, f'ls -1 {q(wt + "/" + run)}', capture_output=True, text=True, check=True).stdout.splitlines()
-            reports = [f'{vm}:{wt}/{run}/{file}' for file in REPORTS if file in available]
-            if reports:
-                transfer(*reports, out)
-            if not (out / 'combat.json').is_file():
-                raise RuntimeError('The remote report was not returned')
-            print(f'PVE report in {time.monotonic()-reporting:.2f}s', flush=True)
-            return status or result.returncode
+            # One lease, one verified set of files. Collect each sample in a
+            # fresh game process and isolate the remote reports by run ID.
+            def analyze(out):
+                reporting = time.monotonic()
+                run = 'build/combat-' + uuid.uuid4().hex
+                remote('mkdir ' + run)
+                transfer(*(out / path for path in CAPTURE if (out / path).is_file()), f'{vm}:{wt}/{run}/')
+                result = remote('python tools/combat_bench.py --report ' + run, check=False)
+                available = rc.ssh(vm, f'ls -1 {q(wt + "/" + run)}', capture_output=True, text=True, check=True).stdout.splitlines()
+                reports = [f'{vm}:{wt}/{run}/{file}' for file in REPORTS if file in available]
+                if reports:
+                    transfer(*reports, out)
+                if not (out / 'combat.json').is_file():
+                    raise RuntimeError('The remote report was not returned')
+                print(f'PVE report in {time.monotonic()-reporting:.2f}s', flush=True)
+                return result.returncode
+
+            return run_samples(assets, analyze, expected)
         finally:
             rc.ssh(vm, f'rmdir {q(wt + ".busy")}', check=True)

@@ -33,7 +33,8 @@ Options Cfg(){return {};}
 std::shared_ptr<terraindig::Destruct> observed;
 std::shared_ptr<const terraindig::Destruct> CurrentDestruct() noexcept {return observed;}
 void Log(const char*,...) {}
-double NowMs() {return 1;}
+double timeMs=1;
+double NowMs() {return timeMs;}
 #include "gpufx/gpufx_world_cache.inc"
 }
 }
@@ -308,6 +309,10 @@ void Bounded() {
 }
 void Capture() {
     using namespace crew;
+    auto settle=[](unsigned id) {
+        timeMs+=101;
+        return raycache::Snapshot(id);
+    };
     auto put=[](std::size_t offset,const auto& data){std::memcpy(bytes.data()+offset,&data,sizeof(data));};
     put(12,40);put(16,std::uint16_t(12));put(18,std::uint16_t(1));
     put(20,3);put(28,80);put(32,3);put(36,116);
@@ -320,7 +325,8 @@ void Capture() {
     raycache::Capture(&handle,bytes.data());
     raycache::Name(&handle,L"WALL.MDB");
     CHECK(!raycache::Snapshot(38));
-    const auto first=raycache::Snapshot(37);
+    CHECK(!raycache::Snapshot(37));
+    const auto first=settle(37);
     CHECK(first && first->names.count(L"wall")==1);
     if(first && !first->names.empty())CHECK(first->names.begin()->second.faces.size()==1);
     raycache::Capture(&handle,bytes.data());raycache::Name(&handle,L"LATE.mdb");
@@ -328,19 +334,19 @@ void Capture() {
     raycache::Begin(39);
     raycache::Capture(&handle,bytes.data());
     raycache::Drop(&handle);raycache::Name(&handle,L"OLD.mdb");
-    const auto next=raycache::Snapshot(39);
+    const auto next=settle(39);
     CHECK(next && next->names.empty() && !raycache::Snapshot(37));
     CHECK(first->names.count(L"wall")==1);  // an existing draw stays immutable
     raycache::Begin(40);
     for(int i=0;i<2;++i) {
         raycache::Capture(&handle,bytes.data());raycache::Name(&handle,L"wall.mdb");
     }
-    const auto ambiguous=raycache::Snapshot(40);
+    const auto ambiguous=settle(40);
     CHECK(ambiguous && !ambiguous->names.empty() && ambiguous->names.begin()->second.invalid);
     raycache::Begin(41);
     put(28,130); // position buffer extends beyond the supplied bytes
     raycache::Capture(&handle,bytes.data());raycache::Name(&handle,L"bad.mdb");
-    const auto corrupt=raycache::Snapshot(41);
+    const auto corrupt=settle(41);
     CHECK(corrupt && corrupt->names.empty());
     // Large ground buffers arrive before the named building resources.
     // A matching terrain signature must not consume the building budget.
@@ -362,10 +368,10 @@ void Capture() {
     raycache::Capture(&handle,bytes.data());
     put(20,65535);
     raycache::Capture(&handle,bytes.data());raycache::Name(&handle,L"oversize.mdb");
-    CHECK(build->oversized==1 && build->vertices==6);
+    CHECK(build->oversized==1 && build->vertices==3);
     put(20,3);
     raycache::Capture(&handle,bytes.data());raycache::Name(&handle,L"later.mdb");
-    const auto filtered=raycache::Snapshot(42);
+    const auto filtered=settle(42);
     CHECK(filtered && filtered->names.size()==2 && filtered->names.count(L"building") && filtered->names.count(L"later"));
     // A signature from the previous map is not authoritative on another.
     raycache::Begin(43);
@@ -374,6 +380,8 @@ void Capture() {
     ++changed->working;
     CHECK(!raycache::Snapshot(43));
     --changed->working;
+    CHECK(!settle(43));
+    timeMs+=1500;
     CHECK(raycache::Snapshot(43)!=nullptr);
     observed.reset();
     // In the city preload, unrelated geometry can arrive before the
@@ -384,22 +392,36 @@ void Capture() {
     int anonymous[453]{};
     for(auto& resource:anonymous)raycache::Capture(&resource,bytes.data());
     const auto stage=std::atomic_load(&raycache::collecting);
-    CHECK(!stage->seenHolder && stage->deferred>400 && stage->vertices<=kAnonymousVertices);
-    CHECK(stage->pending.size()<=kAnonymousSlots);
-    CHECK(!stage->pending.empty() && !stage->pending.begin()->second.model.faces.empty());
-    raycache::Name(&anonymous[452],L"first.map.mdb");
-    CHECK(stage->seenHolder);
+    CHECK(!stage->namesSeen && !stage->vertices && !stage->submitted);
+    CHECK(stage->copiedVertices==453*3312 && stage->copiedMeshes==453);
+    CHECK(stage->pending.size()==453 && !stage->pending.begin()->second.pieces.empty());
+    CHECK(!raycache::Snapshot(44)); // first render request, before the archive's warm pass
     put(20,3);
-    // A second piece of a previously deferred model can arrive after
-    // somebody else's holder. It must not pass as a complete model.
-    CHECK(stage->incomplete.count(&anonymous[451]));
-    raycache::Capture(&anonymous[451],bytes.data());raycache::Name(&anonymous[451],L"tail.mdb");
-    CHECK(!stage->incomplete.count(&anonymous[451]));
+    int walls[256]{};
+    for(auto& wall:walls)raycache::Capture(&wall,bytes.data());
+    CHECK(!stage->vertices && !stage->holders);
+    for(int i=0;i<256;++i) {
+        const auto name=std::to_wstring(i)+L".mdb";
+        raycache::Name(&walls[i],name.c_str());
+    }
+    CHECK(stage->firstHolderMeshes==709 && stage->holders==256 && stage->vertices==768);
     raycache::Drop(&anonymous[450]);
-    CHECK(!stage->incomplete.count(&anonymous[450]));
+    CHECK(stage->retired==1 && !stage->pending.count(&anonymous[450]));
+    CHECK(!raycache::Snapshot(44));
+    const auto late=settle(44);
+    CHECK(late && late->names.size()==256 && late->names.count(L"255"));
+    // Hitting the temporary copy ceiling on the second mesh rejects the
+    // complete model. An address reused by another model starts fresh.
+    raycache::Begin(46);
+    const auto capped=std::atomic_load(&raycache::collecting);
+    capped->copiedVertices=kStageVertices-3;
+    raycache::Capture(&handle,bytes.data());raycache::Capture(&handle,bytes.data());
+    raycache::Name(&handle,L"tail.mdb");
+    CHECK(capped->stageSkips==1 && capped->shapes->names.empty());
+    capped->copiedVertices=0;
     raycache::Capture(&handle,bytes.data());raycache::Name(&handle,L"after.mdb");
-    const auto late=raycache::Snapshot(44);
-    CHECK(late && late->names.size()==1 && late->names.count(L"after"));
+    const auto after=settle(46);
+    CHECK(after && after->names.size()==1 && after->names.count(L"after"));
     // Preserve the 1.5M hard cap while protecting late small structures
     // from an expensive run of early named scenery. Count entire models
     // even when each piece would individually fit.
@@ -416,16 +438,16 @@ void Capture() {
     raycache::Capture(&handle,bytes.data());
     raycache::Capture(&handle,bytes.data());
     raycache::Name(&handle,L"large.mdb");
-    CHECK(burst->burstSkips==1 && burst->holders==1 && burst->vertices==kBurstVertices+1100);
+    CHECK(burst->burstSkips==1 && burst->holders==1 && burst->vertices==kBurstVertices);
     put(20,3);
     raycache::Capture(&handle,bytes.data());raycache::Name(&handle,L"small.mdb");
     raycache::Name(&handle,L"duplicated.mdb");
     CHECK(burst->holders==2);
-    put(20,2500);
+    put(20,3200);
     raycache::Capture(&handle,bytes.data());raycache::Name(&handle,L"still.large.mdb");
     CHECK(burst->burstSkips==2);
     raycache::Capture(&handle,bytes.data());raycache::Name(&handle,L"large.again.mdb");
-    const auto balanced=raycache::Snapshot(45);
+    const auto balanced=settle(45);
     CHECK(balanced && balanced->names.size()==2 && balanced->names.count(L"small") && balanced->names.count(L"large.again"));
     readableBytes=148;
     raycache::Begin(0);
