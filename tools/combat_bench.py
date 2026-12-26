@@ -294,6 +294,8 @@ def activity(lines, start_tod, duration):
             if last is not None and 0 < end - last < 1.5 and all(k in values for k in (*FIELDS, 'enemies', 'frames', 'steps', 'ms', 'worst')):
                 p = {k: int(values[k]) for k in (*FIELDS, 'enemies', 'frames', 'steps')}
                 p.update(end_s=round(end, 3), ms=float(values['ms']), worst=float(values['worst']))
+                if all(k in values for k in ('late','cpu','other')) and float(values['other']) >= 0:
+                    p.update(late=int(values['late']), game_cores=float(values['cpu']), other_cores=float(values['other']))
                 if p['frames'] > 0 and p['ms'] > 0 and p['steps'] > 0 and p['enemies'] >= 0:
                     periods.append(p)
             last = end
@@ -378,6 +380,25 @@ def covers_budget(limits, budget):
     return all(limits.get(key, {}).get('n', 0) == count for key, count in expected.items()) and all(
         sum(item[k] for k in ('game_late', 'fence_late', 'tail_late')) == (item['n'] if key.endswith('_late') else 0)
         for key, item in limits.items())
+
+
+def load_profile(periods, cores):
+    """Describe load without dropping a single frame from the acceptance window."""
+    bins = {}
+    for p in periods:
+        if 'other_cores' not in p or not 0 <= p['late'] <= p['frames']:
+            continue
+        key = 'light' if p['other_cores'] < cores/5 else 'medium' if p['other_cores'] < cores/3 else 'busy'
+        row = bins.setdefault(key, dict(frames=0, late=0, ms=0., worst=0., samples=0, enemies=0))
+        for name in ('frames', 'late', 'ms', 'enemies'):
+            row[name] += p[name]
+        row['worst'] = max(row['worst'], p['worst'])
+        row['samples'] += 1
+    for row in bins.values():
+        row['fps'] = round(row['frames']*1000/row['ms'], 2)
+        row['missed_pct'] = round(row['late']*100/row['frames'], 2)
+        row['avg_enemies'] = round(row.pop('enemies')/row['samples'], 1)
+    return bins
 
 
 def report(out):
@@ -465,7 +486,9 @@ def report(out):
     times = {key: round(run[b] - run[a], 2) for key, a, b in (
         ('launch', 'launch', 'entered'), ('load_and_spawn', 'entered', 'deployed'),
         ('sample', 'deployed', 'done'), ('restore', 'done', 'returned'), ('total', 'started', 'returned')) if a in run and b in run}
-    data = dict(valid=not missing, missing=missing, stable170=bool(not missing and budget and budget['periods']==budget['passed_periods']),
+    load = load_profile(observed['periods'], run['machine']['cores']) if run.get('machine') else {}
+    data = dict(valid=not missing, missing=missing, load_profile=load,
+                stable170=bool(not missing and budget and budget['periods']==budget['passed_periods']),
                 timings_s=times, budget=budget, sha256=run['sha256'], enemies=actual, other_busy_cores=others, **observed,
                 gpu=perf_report.gpu_summary(out / 'gpu.csv'), scene=census.get('scene', {}),
                 npc=npc, frame=perf_report.read_frame_split(log, window), render=perf_report.read_render(log, window),
@@ -491,6 +514,15 @@ def report(out):
                 f"两个或更多特效采样点间新增分层粒子 {observed['layers']['particles']}，队列溢出 {observed['layers']['overflow']}。",
                 '', '| 敌方种类 | 计划数量 | 采样峰值 |', '|---|---:|---:|']
     summary += [f'| {key} | {n} | {actual.get(key, 0)} |' for key, n in run['groups'].items()]
+    if load:
+        summary += ['', '## 后台负载与帧时间', '',
+                    '按约半秒的战斗记录分组，和完整 5 秒窗口的起止时间不同。只用于观察，所有窗口仍参与验收。', '',
+                    '| 其他进程 CPU 占比 | 秒 | 平均敌数 | FPS | 超预算比例 | 最长帧（毫秒） |', '|---|---:|---:|---:|---:|---:|']
+        for key, label in (('light', '低于 20%'), ('medium', '20% 至不足 1/3'), ('busy', '至少 1/3')):
+            if key in load:
+                row = load[key]
+                summary.append(('| ' + label + ' | ' + f"{row['ms']/1000:.2f}" +
+                                ' | {avg_enemies} | {fps} | {missed_pct}% | {worst:.2f} |').format(**row))
     if data['frame'] and not missing:
         if observed['limits']:
             summary += ['', '## 超过 170 FPS 帧预算的位置', '',

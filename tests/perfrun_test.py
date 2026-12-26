@@ -1231,6 +1231,11 @@ def combat_capture() -> None:
     check(seen['measured_s'] == .5 and seen['events']['rounds_player'] == 8 and seen['events']['enemy_hits'] == 4
           and seen['layers']['particles'] == 102, 'whole combat periods and particle deltas across midnight')
     check(cb.activity(lines[:2], 86399.5, 1.5)['layers']['particles'] == 0, 'a pre-existing particle total proves no new emission')
+    load = cb.activity([lines[0], lines[2]+' late=2 cpu=1.25 other=1.5',
+                        '[00:00:00.550] '+row+' late=15 cpu=1.50 other=6.25'], 86399.5, 1.5)
+    profile = cb.load_profile(load['periods'], 16)
+    check(profile['light']['late'] == 2 and profile['busy']['frames'] == 85 and profile['busy']['missed_pct'] == 17.65
+          and not cb.load_profile(seen['periods'], 16), 'correlate attacks and machine load, preserve legacy measurements')
     limit = ('PERF LIMIT step=1 late=1 n=2 crossed=1/1/0 ms=6.7 before=5.8 fence=0.8 tail=0.1 app=0.9 draw=0.2 '
              'step_ms=4.7 phases=0.2/1.5/0.9/1.9/0.2')
     stamps = ['[23:59:59.550] PERF170 frames=900', '[23:59:59.551] ' + limit, '[00:00:04.550] PERF170 frames=900',
