@@ -6,6 +6,7 @@
     bool debug=true;
     int perfProbe=0;                // with debug: 1 frame and graph probes, 2 also samples collision and solver tasks
     bool perfCombat=false;          // offline measurement: frame/attack/FX totals without per-draw or task instrumentation
+    bool perfPreferCores=false;     // offline measurement: prefer separate physical cores for game and render threads (startup)
     int sceneWorkers=0;             // developer: explicit size of the scene job pool (startup, 0 automatic)
     bool perfHud=false;             // the performance panel in a mission: frame rate, the step's phases, the population, CPU, memory (perf_hud.h); read live
     int preloadMode=0;              // a measurement's switch: 0 the mission's set, 1 everything installed, 2 nothing (preload_set_logic.h)
@@ -711,6 +712,7 @@
     n.debug=ReadBool(L"Debug",n.debug);
     n.perfProbe=ReadInt(L"PerfProbe",static_cast<DWORD>(n.perfProbe));
     n.perfCombat=ReadBool(L"PerfCombat",n.perfCombat);
+    n.perfPreferCores=ReadBool(L"PerfPreferCores",n.perfPreferCores);
     n.sceneWorkers=ReadInt(L"SceneWorkers",static_cast<DWORD>(n.sceneWorkers));
     n.perfHud=ReadBool(L"PerfHud",n.perfHud);
     n.preloadMode=ReadInt(L"PreloadMode",static_cast<DWORD>(n.preloadMode));

@@ -10,6 +10,29 @@
 #include <intrin.h>
 
 namespace crew::pacing {
+// Optional combat experiment. One logical processor per physical core,
+// respecting the process mask. Leave the first cores to the scheduler.
+struct CorePair {
+    unsigned game=64,render=64;
+    constexpr bool valid() const noexcept {return game<64 && render<64 && game!=render;}
+};
+constexpr CorePair ChooseCores(const std::uint64_t* masks,unsigned count,std::uint64_t allowed) noexcept {
+    CorePair result;
+    unsigned found=0;
+    std::uint64_t used=0;
+    for(unsigned i=0;i<count;++i) {
+        if(!masks[i] || (masks[i]&used))return {};
+        used|=masks[i];
+        auto bits=allowed&masks[i];
+        if(!bits)continue;
+        unsigned logical=0;
+        while(!(bits&1)){++logical;bits>>=1;}
+        result.render=result.game;
+        result.game=logical;
+        ++found;
+    }
+    return found>=4 ? result : CorePair{};
+}
 // At high frame rates, a short waitable-timer overshoot consumes most of the
 // difference between 180 and 170 Hz. Leave at most 0.2 ms for the final deadline
 // check, never more than a twentieth of one slot, and keep the tick-only wait intact.

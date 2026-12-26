@@ -157,7 +157,8 @@ def quiet_start():
 
 
 def collect(game, out, seconds, crew, *, quick=False, scale=1, stacks=0, headroom=False, assets=None, soldier='ranger',
-            lean=False, scene_workers=None, havok_workers=None, cap=None, normal_priority=False, flip=False, roster='mixed'):
+            lean=False, scene_workers=None, havok_workers=None, cap=None, normal_priority=False, flip=False, roster='mixed',
+            prefer_cores=False):
     import drive
     import gen
 
@@ -206,10 +207,12 @@ def collect(game, out, seconds, crew, *, quick=False, scale=1, stacks=0, headroo
         settings += (f'FrameRateCap={cap if cap is not None else 200}',)
     if flip:
         settings += ('FrameRateFlip=1',)
+    if prefer_cores:
+        settings += ('PerfPreferCores=1',)
     data = dict(scenario='combat', checks=3, roster=roster, groups={g[0]: g[1]*scale for g in ROSTERS[roster]}, requested_s=seconds,
                 ini=settings, quick=quick, headroom=headroom, lean=lean, sha256=targets['Plugins/EDF6VehicleCrew.dll'], files=targets,
                 started=started, drive_rc=-1, soldier=soldier, engine_sha256=digest(Path(game) / 'EDF.dll'),
-                normal_priority=normal_priority, flip=flip)
+                normal_priority=normal_priority, flip=flip, prefer_cores=prefer_cores)
     # Release the trigger before leaving, even on a sampler error. Only the autopilot's virtual pad is used.
     def fire():
         try:
@@ -435,7 +438,8 @@ def render_setup(text):
     resolve = re.findall(r'FLIP resolved \d+x\d+ MSAA (\d+) to presentation buffer', text)
     scene = re.findall(r'SCENEPOOL installed: (\d+) worker threads', text)
     havok = re.findall(r'HAVOKMT (?:worker threads \d+ -> (\d+)|(\d+) worker threads process)', text)
-    return dict(display_hz=int(mode[-1][0]) if mode else None, cap=int(mode[-1][1]) if mode else None,
+    hints = {role: int(cpu) for role, cpu in re.findall(r'PERF CORE (game|render)=(d+)', text)}
+    return dict(display_hz=int(mode[-1][0]) if mode else None, cap=int(mode[-1][1]) if mode else None, hints=hints,
                 swap_samples=int(samples[-1]) if samples else None, resolve_samples=int(resolve[-1]) if resolve else None,
                 scene_workers=int(scene[-1]) if scene else None, havok_workers=int(''.join(havok[-1])) if havok else None)
 
@@ -473,6 +477,8 @@ def report(out):
     raw = text.splitlines()
     observed = activity(raw, run['start_tod'], seconds)
     setup = render_setup(text)
+    if run.get('prefer_cores') and len(set(setup['hints'].values())) != 2:
+        missing.append('未确认游戏和渲染线程收到不同的首选处理器提示')
     for setting, field in (('SceneWorkers','scene_workers'), ('HavokWorkers','havok_workers'), ('FrameRateCap','cap')):
         want = next((int(s.split('=', 1)[1]) for s in run['ini'] if s.startswith(setting+'=')), None)
         if want and setup[field] != want:
@@ -684,6 +690,7 @@ def main():
     parser.add_argument('--headroom', action='store_true', help='use a temporary 200 FPS cap for this measurement')
     parser.add_argument('--cap', type=int, choices=range(170, 241), metavar='170..240', help='override the cap for this test')
     parser.add_argument('--normal-priority', action='store_true', help='measure at normal game priority, never above normal')
+    parser.add_argument('--prefer-cores', action='store_true', help='hint separate game/render cores for this process only')
     parser.add_argument('--flip', action='store_true', help='test the developer flip swap chain with MSAA resolve')
     parser.add_argument('--lean', action='store_true', help='keep frame/attack counts, omit detailed task and GPU timing')
     parser.add_argument('--scene-workers', type=int, choices=range(0, 65), metavar='0..64')
@@ -709,7 +716,7 @@ def main():
             return collect(game, out, args.seconds, args.dll.resolve(), quick=args.quick, scale=args.scale,
                            stacks=args.stacks, headroom=args.headroom, assets=assets, soldier=args.soldier, roster=args.roster,
                            lean=args.lean, scene_workers=args.scene_workers, havok_workers=args.havok_workers,
-                           cap=args.cap, normal_priority=args.normal_priority, flip=args.flip)
+                           cap=args.cap, normal_priority=args.normal_priority, flip=args.flip, prefer_cores=args.prefer_cores)
     if args.pve:
         if args.range_assets or args.collect_only or args.dll != Path(perfrun.DEFAULT_DLL):
             parser.error('--pve supplies its own map and binaries and includes analysis')

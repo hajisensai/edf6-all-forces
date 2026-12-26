@@ -1262,6 +1262,8 @@ def combat_capture() -> None:
                             'HAVOKMT 7 worker threads process the physics task queue\nHAVOKMT worker threads 7 -> 4 (ini HavokWorkers=4, stock 7)')
     check(setup['scene_workers'] == setup['havok_workers'] == 4 and setup['swap_samples'] == 8
           and setup['display_hz'] == 160 and setup['cap'] == 200, 'actual worker counts, display refresh and swap chain samples')
+    check(cb.render_setup('PERF CORE game=14 previous=6\nPERF CORE render=12 previous=5')['hints']
+          == {'game': 14, 'render': 12}, 'verify both soft scheduler hints independently')
     import combined_bench
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)

@@ -178,6 +178,12 @@ void ForeignWaits() {
 }  // namespace
 
 int main() {
+    constexpr u64 pairs[]{3,12,48,192,768,3072},overlap[]{1,2,4,8,10};
+    const auto p=ChooseCores(pairs,6,0xFFF);
+    Expect(p.valid() && p.game==10 && p.render==8,"prefer independent physical cores");
+    const auto few=ChooseCores(pairs,6,0xAA);
+    Expect(few.game==7 && few.render==5,"respect restricted process mask");
+    Expect(!ChooseCores(pairs,6,0x3F).valid() && !ChooseCores(overlap,5,0xFF).valid(),"no hints for too few or overlapping cores");
     Period();
     Boundary();
     Wrap();

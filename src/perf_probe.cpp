@@ -27,6 +27,7 @@
 #include "particle_throttle.h"
 #include "perf_hud.h"
 #include "frame_pacing.h"
+#include "frame_pacing_logic.h"
 
 namespace crew::perfprobe {
 namespace {
@@ -730,6 +731,42 @@ CpuMark CpuNow() noexcept {
 }
 constexpr double kHitchMs=1000.0;
 unsigned cores=1;   // logical processors (Install)
+// A/B only, at process startup. Neither affinity nor priority is changed.
+// Stay out of multi-group and heterogeneous topologies.
+pacing::CorePair preferred;
+pacing::CorePair PreferredCores() noexcept {
+    if(GetActiveProcessorGroupCount()!=1)return {};
+    DWORD_PTR allowed=0,system=0;
+    if(!GetProcessAffinityMask(GetCurrentProcess(),&allowed,&system))return {};
+    using Info=SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX;
+    alignas(Info) unsigned char bytes[8192];
+    DWORD size=sizeof(bytes);
+    if(!GetLogicalProcessorInformationEx(RelationProcessorCore,reinterpret_cast<Info*>(bytes),&size))return {};
+    std::uint64_t masks[64]{};
+    unsigned count=0;
+    BYTE efficiency=0;
+    for(DWORD pos=0;pos<size;) {
+        const auto* info=reinterpret_cast<const Info*>(bytes+pos);
+        constexpr size_t minimum=offsetof(Info,Processor)+sizeof(PROCESSOR_RELATIONSHIP);
+        if(size-pos<minimum || info->Size<minimum || info->Size>size-pos || info->Relationship!=RelationProcessorCore ||
+           info->Processor.GroupCount!=1 || info->Processor.GroupMask[0].Group || count>=std::size(masks))return {};
+        if(count && efficiency!=info->Processor.EfficiencyClass)return {};
+        efficiency=info->Processor.EfficiencyClass;
+        masks[count++]=info->Processor.GroupMask[0].Mask;
+        pos+=info->Size;
+    }
+    return pacing::ChooseCores(masks,count,allowed&system);
+}
+void Prefer(unsigned logical,const char* role) noexcept {
+    static thread_local bool attempted=false;
+    if(attempted)return;
+    attempted=true;
+    PROCESSOR_NUMBER number{},previous{};
+    number.Number=static_cast<BYTE>(logical);
+    if(SetThreadIdealProcessorEx(GetCurrentThread(),&number,&previous))
+        Log("PERF CORE %s=%u previous=%u",role,logical,static_cast<unsigned>(previous.Number));
+    else Log("PERF CORE no hint for %s",role);
+}
 
 double cyclesPerMs=0;
 struct Frame { LONGLONG begin,inputEnd,update,draw,resolve,fenceBegin,fence,present; const void* scene; std::uint32_t step; bool open; CpuMark cpu;
@@ -909,6 +946,7 @@ void CapFrameRate(int cap) noexcept {
 }
 
 void __fastcall InputHook(void* input) {
+    if(preferred.valid())Prefer(preferred.game,"game");
     CapFrameRate(Cfg().debug ? Cfg().devFrameCap : 0);   // the anchor is in for the panel too: the cap stays Debug's
     const LONGLONG now=Qpc();
     const auto cycles=cyclesPerMs>0. && Cfg().perfCombat ? threadcpu::Cycles() : 0;
@@ -1096,6 +1134,7 @@ int __fastcall DataCountHook(const void* commander) {
 
 // --- The render thread's Present ---
 HRESULT STDMETHODCALLTYPE PresentHook(IDXGISwapChain* chain,UINT sync,UINT flags) {
+    if(preferred.valid())Prefer(preferred.render,"render");
     const LONGLONG t=Qpc();
     const HRESULT hr=nextPresent(chain,sync,flags);
     const LONGLONG done=Qpc();
@@ -1221,6 +1260,7 @@ void Install() noexcept {
     LARGE_INTEGER hz;QueryPerformanceFrequency(&hz);
     tickMs=1000.0/static_cast<double>(hz.QuadPart);
     {SYSTEM_INFO si{};GetSystemInfo(&si);cores=si.dwNumberOfProcessors ? si.dwNumberOfProcessors : 1u;}
+    if(Cfg().debug && Cfg().perfCombat && Cfg().perfPreferCores)preferred=PreferredCores();
     const bool anchor=InstallScopes();
     anchored=anchor;
     if(!Cfg().debug)return;

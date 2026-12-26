@@ -83,6 +83,12 @@ K('PerfProbe', 'perfProbe', INT, '0',
   ini=(
       '; 测量用（tools/perfrun.py 测试时自动打开）：Debug=1 时再把每帧拆成各段计时、记呈现间隔与输入到呈现的延迟、按 pass 数绘制提交。2 还抽样碰撞和解算任务，并逐次核对运动碰撞排除结果。平时保持 0。',
       '; 注意：PerfProbe=0 时只要 Debug=1，帧锚点（主循环输入采样处的钩子，PERF 行按帧计时用）照样会装；联机通道的消息计数（PERF NET 行）也一直在计数，与这个开关无关')),
+K('PerfCombat', 'perfCombat', BOOL, False, shipped=False,
+  note=('offline measurement: frame/attack/FX totals without per-draw or task instrumentation',)),
+K('PerfPreferCores', 'perfPreferCores', BOOL, False, shipped=False,
+  note=('offline measurement: prefer separate physical cores for game and render threads (startup)',)),
+K('SceneWorkers', 'sceneWorkers', INT, '0', lo='0', hi='64', shipped=False,
+  note=('developer: explicit size of the scene job pool (startup, 0 automatic)',)),
 K('PerfHud', 'perfHud', BOOL, False,
   note=('the performance panel in a mission: frame rate, the step\'s phases, the population, CPU, memory (perf_hud.h); '
         'read live',),
