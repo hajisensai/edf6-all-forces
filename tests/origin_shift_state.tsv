@@ -1120,3 +1120,5 @@ src/vehsound.cpp	Autocannons	mean,firing	frame	GunStep 的局部变量，一帧�
 src/underground_recover_logic.h	Sample	pos	scratch	每 100 ms 采样时栈上现填的当前位置，用完即弃
 src/underground_recover_logic.h	State	safePos	moved	最近安全站立点；crew.cpp 的 undergroundOriginShift 钩子经 underground::ShiftOrigin 平移
 src/underground_recover_logic.h	Decision	target	scratch	Step 返回的本次复位目标点，栈上当场用完
+src/mech_worm.h	Instance	x,y,z,p	moved	mech_worm.cpp shifts published p under stateLock; xyz axes are directions
+src/mech_worm_logic.h	V	x,y,z	type	vector arithmetic; mech_worm.cpp shifts spine, targets, segments and tracked shots

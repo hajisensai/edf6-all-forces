@@ -2,6 +2,7 @@
 // Driven on the game thread from CombinedArmsTick; published as an Instance snapshot read on the render thread
 // by gpufx_gpu.cpp (mech_worm_gpu.inc). Player projectiles are registered from damagestats.cpp SpawnHook.
 #include "mech_worm.h"
+#include "origin_shift.h"
 #include "mech_worm_logic.h"
 #include "edf_layout.h"
 #include "gpufx/gpufx.h"
@@ -146,6 +147,19 @@ std::atomic<bool> activeFlag{false};
 std::atomic<std::uint64_t> drawnFrames{0};
 WorldState st{};
 Frame published{};
+OriginShiftHook shiftWorm([](const float* off) noexcept {
+    AcquireSRWLockExclusive(&stateLock);
+    if(st.initialized) {
+        const V delta{off[0],off[1],off[2]};
+        st.spine.shift(delta);
+        for(auto& mini:st.minis)if(mini.alive)mini.spine.shift(delta);
+        st.breachTarget=st.breachTarget+delta;
+        for(auto& pos:st.segPos)pos=pos+delta;
+        for(auto& shot:st.shots)if(shot.round)shot.prev=shot.prev+delta;
+        for(unsigned i=0;i<published.count;++i)AddOffset(published.list[i].p,off);
+    }
+    ReleaseSRWLockExclusive(&stateLock);
+});
 
 void SpawnMini(V origin,V forward) noexcept {
     for(MiniWorm& m:st.minis) {

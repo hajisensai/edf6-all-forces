@@ -819,10 +819,10 @@ constexpr VehicleEntry kVehicleSteps[]={
     // a Dreadnought's local rider's aim stick as the observation reads it, before the stock input (dreadnought_turrets.inc)
     {VP::kBeforeGears,Id::kDreadnought,PROFILE_WRAPPED(Vehicle,DreadnoughtInput),kNone},
     {VP::kBeforeGears,Id::kSeatTurrets,PROFILE_WRAPPED(Vehicle,SeatTurretsInput),kNone},   // a gunner seat's own turret: its local rider's aim stick the same way (seat_turret.cpp)
-    // a fixed emplacement never drives: its drive stick cleared last, over every writer before (emplacement.cpp)
-    {VP::kBeforeStockInput,Id::kEmplacement,PROFILE_WRAPPED(Vehicle,EmplacementInput),kNone},
     // the gun-punch bench holds its gun's trigger where the NPC gunners do (gunpunch_bench.cpp; idle without the test plugin)
     {VP::kBeforeStockInput,Id::kGunPunchBench,PROFILE_WRAPPED(Vehicle,GunPunchBenchInput),kNone},
+    // a fixed emplacement never drives: its drive stick cleared last, over every writer before (emplacement.cpp)
+    {VP::kBeforeStockInput,Id::kEmplacement,PROFILE_WRAPPED(Vehicle,EmplacementInput),kNone},
     {VP::kAfterStockInput,Id::kJetSound,PROFILE_WRAPPED(TickInVehicle,JetSoundTick),kOff},   // once a frame, the plugin off too: it stops the sounds then
     {VP::kAfterStockInput,Id::kTurretCam,PROFILE_WRAPPED(Vehicle,TurretCamFrame),kOff},   // the plugin off too: it lets the camera go then
     {VP::kAfterStockInput,Id::kMechJump,PROFILE_WRAPPED(Vehicle,MechJumpFrame),kNone},    // the walking mechs' presses to their copies (mech_jump.cpp)

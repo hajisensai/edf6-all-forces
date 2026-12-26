@@ -26,6 +26,10 @@ inline float hit(V a,V b,V p,float r){
 // A distance history, not a frame history. No stretching on a slow frame.
 struct Spine {
     V head{},trail[512]{}; unsigned index=0;
+    void shift(V delta) noexcept {
+        head=head+delta;
+        for(auto& point:trail)point=point+delta;
+    }
     void start(V p,V dir){
         head=p; index=0;
         for(unsigned i=0;i<512;i++)trail[i]=p-dir*float(i);
