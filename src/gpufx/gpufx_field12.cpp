@@ -1,5 +1,5 @@
 #include "gpufx_field12.h"
-#include "dx12_device.h"
+#include "gpufx_shared12.h"
 #include <d3dcompiler.h>
 #include <algorithm>
 #include <cmath>
@@ -24,6 +24,9 @@ struct Shared {
 struct Slot {
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<ID3D12GraphicsCommandList> list;
+    ComPtr<ID3D12Resource> target;
+    D3D12_CPU_DESCRIPTOR_HANDLE dsv{};
+    UINT slice=0;
     UINT64 complete=0;
 };
 struct Key {
@@ -102,7 +105,7 @@ struct Renderer::Impl {
     ComPtr<ID3D12RootSignature> root;
     ComPtr<ID3D12PipelineState> pso;
     ComPtr<ID3D12DescriptorHeap> views;
-    ComPtr<ID3D12Resource> depth,geometry;
+    ComPtr<ID3D12Resource> privateDepth,geometry;
     Shared z,atlas;
     Slot slots[kSlots];
     UINT capacity=0;
@@ -204,7 +207,7 @@ struct Renderer::Impl {
     }
     bool Init(const Programs& code) noexcept {
         if(!code.Valid())return Check(E_INVALIDARG,"field shader version");
-        static const HMODULE runtime=LoadLibraryExW(L"d3d12.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+        const HMODULE runtime=post12::Runtime12();
         const auto create=dx12::Entry<decltype(&D3D12CreateDevice)>(runtime,"D3D12CreateDevice");
         if(!create)return Check(E_NOINTERFACE,"field DX12 runtime");
         ComPtr<ID3D11Device> base;owner->GetDevice(&base);
@@ -224,15 +227,41 @@ struct Renderer::Impl {
            !Fence(ready,ready11) || !Fence(done,done11) || !Pipeline(runtime,code) ||
            !Check(D3DCompile(kPack,sizeof(kPack)-1,"field pack",nullptr,nullptr,"main","cs_5_0",
                   D3DCOMPILE_WARNINGS_ARE_ERRORS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&bridge,nullptr),"field pack compile") ||
-           !Check(graphics->CreateComputeShader(bridge->GetBufferPointer(),bridge->GetBufferSize(),nullptr,&pack),"field pack shader") ||
-           !Share(z,key.width,key.height,DXGI_FORMAT_R32_FLOAT,false))return false;
-        D3D12_RESOURCE_DESC d{};
-        d.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;d.Width=key.width;d.Height=key.height;
-        d.Flags=D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;d.Format=DXGI_FORMAT_R32_TYPELESS;
-        D3D12_DESCRIPTOR_HEAP_DESC heap{};heap.Type=D3D12_DESCRIPTOR_HEAP_TYPE_DSV;heap.NumDescriptors=1;
-        if(!Resource(d,depth) || !Check(device->CreateDescriptorHeap(&heap,IID_PPV_ARGS(&views)),"field DSV heap"))return false;
+           !Check(graphics->CreateComputeShader(bridge->GetBufferPointer(),bridge->GetBufferSize(),nullptr,&pack),"field pack shader"))return false;
+        D3D12_DESCRIPTOR_HEAP_DESC heap{};heap.Type=D3D12_DESCRIPTOR_HEAP_TYPE_DSV;heap.NumDescriptors=kSlots;
+        if(!Check(device->CreateDescriptorHeap(&heap,IID_PPV_ARGS(&views)),"field DSV heap"))return false;
+        auto handle=views->GetCPUDescriptorHandleForHeapStart();
+        for(auto& slot:slots) {
+            slot.dsv=handle;
+            handle.ptr+=device->GetDescriptorHandleIncrementSize(heap.Type);
+        }
+        return true;
+    }
+    bool Target(Slot& slot,ID3D11Texture2D* host,UINT slice,Stats& stats) noexcept {
+        ComPtr<ID3D12Resource> selected;
+        if(post12::BorrowShared(host,device.Get(),&selected)) {
+            const auto d=selected->GetDesc();
+            stats.directDepth=d.Width==key.width && d.Height==key.height && d.Format==DXGI_FORMAT_R32_TYPELESS &&
+                d.MipLevels==1 && d.DepthOrArraySize>slice && (d.Flags&D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL);
+        }
+        if(!stats.directDepth) {
+            if(!privateDepth) {
+                D3D12_RESOURCE_DESC d{};
+                d.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;d.Width=key.width;d.Height=key.height;
+                d.Flags=D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;d.Format=DXGI_FORMAT_R32_TYPELESS;
+                if(!Share(z,key.width,key.height,DXGI_FORMAT_R32_FLOAT,false) || !Resource(d,privateDepth))return false;
+            }
+            slice=0;selected=privateDepth;
+        }
+        if(selected.Get()==slot.target.Get() && slot.slice==slice)return true;
         D3D12_DEPTH_STENCIL_VIEW_DESC dv{};dv.Format=DXGI_FORMAT_D32_FLOAT;dv.ViewDimension=D3D12_DSV_DIMENSION_TEXTURE2D;
-        device->CreateDepthStencilView(depth.Get(),&dv,views->GetCPUDescriptorHandleForHeapStart());
+        if(selected->GetDesc().DepthOrArraySize>1) {
+            dv.ViewDimension=D3D12_DSV_DIMENSION_TEXTURE2DARRAY;
+            dv.Texture2DArray.ArraySize=1;dv.Texture2DArray.FirstArraySlice=slice;
+        }
+        // Each slot pins the exact view's texture until its fence retires.
+        slot.target=std::move(selected);slot.slice=slice;
+        device->CreateDepthStencilView(slot.target.Get(),&dv,slot.dsv);
         return true;
     }
     bool Record(Slot& slot,const Frame& frame) noexcept {
@@ -243,6 +272,8 @@ struct Renderer::Impl {
         } else if(!Check(slot.allocator->Reset(),"field allocator reset") ||
                   !Check(slot.list->Reset(slot.allocator.Get(),pso.Get()),"field list reset"))return false;
         auto* list=slot.list.Get();
+        auto* depth=slot.target.Get();
+        const bool directDepth=depth!=privateDepth.Get();
         using State=D3D12_RESOURCE_STATES;
         constexpr auto common=D3D12_RESOURCE_STATE_COMMON;
         constexpr auto src=D3D12_RESOURCE_STATE_COPY_SOURCE,dst=D3D12_RESOURCE_STATE_COPY_DEST;
@@ -250,12 +281,15 @@ struct Renderer::Impl {
         constexpr auto write=D3D12_RESOURCE_STATE_DEPTH_WRITE;
         auto change=[&](ID3D12Resource* resource,State from,State to) {
             D3D12_RESOURCE_BARRIER b{};b.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-            b.Transition={resource,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,from,to};
+            b.Transition={resource,resource==depth ? slot.slice : D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,from,to};
             list->ResourceBarrier(1,&b);
         };
-        change(z.gpu.Get(),common,src);change(depth.Get(),common,dst);
-        list->CopyResource(depth.Get(),z.gpu.Get());
-        change(depth.Get(),dst,write);
+        if(directDepth)change(depth,common,write);
+        else {
+            change(z.gpu.Get(),common,src);change(depth,common,dst);
+            list->CopyResource(depth,z.gpu.Get());
+            change(depth,dst,write);
+        }
         change(atlas.gpu.Get(),common,src);change(geometry.Get(),common,dst);
         D3D12_TEXTURE_COPY_LOCATION from{},to{};
         from.pResource=atlas.gpu.Get();from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
@@ -271,8 +305,7 @@ struct Renderer::Impl {
         const D3D12_VIEWPORT vp{v.TopLeftX,v.TopLeftY,v.Width,v.Height,v.MinDepth,v.MaxDepth};
         const D3D12_RECT clip{0,0,LONG(key.width),LONG(key.height)};
         list->RSSetViewports(1,&vp);list->RSSetScissorRects(1,&clip);
-        const auto dsv=views->GetCPUDescriptorHandleForHeapStart();
-        list->OMSetRenderTargets(0,nullptr,FALSE,&dsv);
+        list->OMSetRenderTargets(0,nullptr,FALSE,&slot.dsv);
         list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         for(std::size_t i=0;i<frame.draws.size();++i) {
             const auto& d=frame.draws[i];const auto& m=layout.meshes[i];
@@ -285,9 +318,13 @@ struct Renderer::Impl {
             list->SetGraphicsRoot32BitConstants(1,16,d.world,0);
             list->DrawIndexedInstanced(d.count,1,0,0,0);
         }
-        change(depth.Get(),write,src);change(z.gpu.Get(),src,dst);
-        list->CopyResource(z.gpu.Get(),depth.Get());
-        change(z.gpu.Get(),dst,common);change(depth.Get(),src,common);change(geometry.Get(),draw,common);
+        if(directDepth)change(depth,write,common);
+        else {
+            change(depth,write,src);change(z.gpu.Get(),src,dst);
+            list->CopyResource(z.gpu.Get(),depth);
+            change(z.gpu.Get(),dst,common);change(depth,src,common);
+        }
+        change(geometry.Get(),draw,common);
         return Check(list->Close(),"field list close");
     }
     void Pack(const Frame& frame) noexcept {
@@ -316,11 +353,11 @@ struct Renderer::Impl {
         if(completed<slot.complete){stats.failure="field ring busy";return false;}
         if(!layout.Build(frame)){stats.failure="field source buffers";return false;}
         if(!Capacity(layout.rows)){stats.failure="field resizing";return false;}
-        if(!Record(slot,frame))return false;
+        if(!Target(slot,target,subresource,stats) || !Record(slot,frame))return false;
         Scope restore(context.Get(),isolated.Get());
         // A cascaded shadow map uses a single slice of a D32 array.
         // Copy only that complete subresource. Adjacent cascades stay live.
-        context->CopySubresourceRegion(z.host.Get(),0,0,0,0,target,subresource,nullptr);
+        if(!stats.directDepth)context->CopySubresourceRegion(z.host.Get(),0,0,0,0,target,subresource,nullptr);
         Pack(frame);
         const auto next=serial+1;
         if(!Check(context->Signal(ready11.Get(),next),"field signal"))return false;
@@ -331,7 +368,7 @@ struct Renderer::Impl {
         if(!Check(queue->Signal(done.Get(),next),"field done"))return false;
         slot.complete=serial=next;
         if(!Check(context->Wait(done11.Get(),serial),"field consumer wait"))return false;
-        context->CopySubresourceRegion(target,subresource,0,0,0,z.host.Get(),0,nullptr);
+        if(!stats.directDepth)context->CopySubresourceRegion(target,subresource,0,0,0,z.host.Get(),0,nullptr);
         stats.issued=UINT(frame.draws.size());stats.indices=layout.indices;stats.bytes=layout.rows*kPitch;
         return true;
     }
@@ -351,8 +388,11 @@ bool Renderer::Run(ID3D11DeviceContext* context,const Programs& code,const Frame
     ComPtr<ID3D11Texture2D> target;
     const bool array=view.ViewDimension==D3D11_DSV_DIMENSION_TEXTURE2DARRAY;
     const UINT slice=array ? view.Texture2DArray.FirstArraySlice : 0;
+    // A whole-array DSV is also valid. The verified vertex program writes
+    // only SV_Position and no geometry shader is bound, so layer zero of
+    // that view is the sole destination, relative to FirstArraySlice.
     if(view.Format!=DXGI_FORMAT_D32_FLOAT || view.Flags ||
-       (array ? view.Texture2DArray.ArraySize!=1 : view.ViewDimension!=D3D11_DSV_DIMENSION_TEXTURE2D) ||
+       (array ? !view.Texture2DArray.ArraySize : view.ViewDimension!=D3D11_DSV_DIMENSION_TEXTURE2D) ||
        (array ? view.Texture2DArray.MipSlice : view.Texture2D.MipSlice) || !resource || FAILED(resource.As(&target))) {
         stats.failure="field depth view";return false;
     }

@@ -4,6 +4,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#ifdef _WIN32
+#include "gpufx_shared12.h"
+#endif
 
 struct ID3D11DeviceContext;
 struct ID3D11SamplerState;
@@ -62,9 +65,6 @@ struct Frame {
     ID3D11Texture2D* scratch[4]{};
     bool useShared=false;
 };
-// Offer an NT-shared host texture after the ordinary game factory has
-// created its views. The imported object follows the original COM lifetime.
-bool AttachShared(ID3D11Texture2D* texture) noexcept;
 struct Stats {
     const char* failure=nullptr;
     long error=0;

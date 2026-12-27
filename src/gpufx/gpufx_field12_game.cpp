@@ -1,6 +1,8 @@
 #include "gpufx_field12_game.h"
 #include "gpufx_field12.h"
 #include "gpufx_field_color12.h"
+#include "gpufx_field_color12_native.h"
+#include "gpufx_shared12.h"
 #include "../edf_layout.h"
 #include "../memory.h"
 #include "../plugin_log.h"
@@ -15,8 +17,36 @@ using Microsoft::WRL::ComPtr;
 constexpr unsigned kField=0x10EE90,kIndexed=0x10F8CC,kEndCall=0x11E403C,kEnd=0x11E1590;
 constexpr unsigned kSubmitCall=0x11E4029,kSubmit=0x11E1630;
 constexpr unsigned kShadowSubmitCall=0x11E40BC,kShadowEndCall=0x11E40D2;
+constexpr unsigned kDepthFactory=0x1121E00;
 constexpr GUID kProgram={0x570d7f67,0xbc07,0x4173,{0xb3,0xe4,0xfd,0x73,0x37,0x09,0x99,0xa8}};
 bool enabled[2]{},observe=false,queueOnly=false;
+bool directSites[2]{};
+using DepthFn=bool(*)(Byte*,Byte*,const D3D11_TEXTURE2D_DESC*,const D3D11_SHADER_RESOURCE_VIEW_DESC*,
+                     const D3D11_DEPTH_STENCIL_VIEW_DESC*);
+bool NewDepth(Byte* target,Byte* renderer,const D3D11_TEXTURE2D_DESC* desc,
+              const D3D11_SHADER_RESOURCE_VIEW_DESC* srv,const D3D11_DEPTH_STENCIL_VIEW_DESC* dsv) {
+    const auto create=reinterpret_cast<DepthFn>(image+kDepthFactory);
+    if(desc && directSites[desc->ArraySize>1] && desc->Format==DXGI_FORMAT_R32_TYPELESS &&
+       desc->MipLevels==1 && desc->SampleDesc.Count==1 && desc->Usage==D3D11_USAGE_DEFAULT &&
+       desc->BindFlags==(D3D11_BIND_DEPTH_STENCIL|D3D11_BIND_SHADER_RESOURCE) &&
+       !desc->MiscFlags && !desc->CPUAccessFlags && srv && srv->Format==DXGI_FORMAT_R32_FLOAT &&
+       dsv && dsv->Format==DXGI_FORMAT_D32_FLOAT) {
+        auto d=*desc;
+        d.MiscFlags=post12::kSharedFlags;
+        // Sharing is directional. Keep the original DX11 depth factory,
+        // its reference-counted owner and its exact DSV/SRV descriptors.
+        if(create(target,renderer,&d,srv,dsv)) {
+            const auto* storage=At<Byte*>(target,0x10);
+            auto* texture=storage ? At<ID3D11Texture2D*>(storage,0) : nullptr;
+            const bool attached=post12::AttachShared(texture);
+            Log("FIELD12 shared depth %ux%u array=%u imported=%d",d.Width,d.Height,d.ArraySize,attached);
+            if(attached)return true;
+        }
+    }
+    // Unsupported drivers recreate the ordinary unshared target. Native
+    // batches can still use the one-pair GPU copy path.
+    return create(target,renderer,desc,srv,dsv);
+}
 struct Counts {
     unsigned calls[4]{},triangles[4]{};
     unsigned vbMismatch=0,ibMismatch=0,owners=0;
@@ -75,7 +105,7 @@ struct Capture {
     unsigned runs=0,queued=0;
     const char* rejected=nullptr;
     unsigned attempts=0,submitted=0,failed=0;
-    std::uint64_t totalDraws=0,totalIndices=0,totalRuns=0;
+    std::uint64_t totalDraws=0,totalIndices=0,totalRuns=0,totalDirect=0;
     bool replay=false,held=false;
     int pass=0;
 
@@ -101,6 +131,9 @@ struct Capture {
         if(owner!=self || (context && context!=c))return "field submission changed";
         const bool initial=frame.draws.empty();
         context=c;
+        ComPtr<ID3D11Predicate> predicate;
+        BOOL testValue=FALSE;c->GetPredication(&predicate,&testValue);
+        if(predicate)return "field predication";
         ComPtr<ID3D11VertexShader> vs;
         ComPtr<ID3D11PixelShader> ps;
         c->VSGetShader(&vs,nullptr,nullptr);c->PSGetShader(&ps,nullptr,nullptr);
@@ -162,6 +195,7 @@ struct Capture {
         const bool ok=!rejected && held && renderer.Run(context,code,frame,stats);
         if(ok) {
             ++submitted;totalDraws+=stats.issued;totalIndices+=stats.indices;totalRuns+=runs;
+            totalDirect+=stats.directDepth;
         } else {
             ++failed;
             if(held) {
@@ -177,11 +211,12 @@ struct Capture {
         if(++attempts%300==0 || (ok ? submitted==1 : failed==1)) {
             const auto* why=rejected ? rejected : stats.failure ? stats.failure : "empty run";
             Log("FIELD12 %s attempts=%u submitted=%u fallback=%u totalDraws=%llu totalIndices=%llu "
-                "objects=%zu draws=%u indices=%u bytes=%u status=%s hr=%08lX slice=%u runs=%u queued=%u totalRuns=%llu",
+                "objects=%zu draws=%u indices=%u bytes=%u status=%s hr=%08lX slice=%u runs=%u queued=%u totalRuns=%llu "
+                "directDepth=%d totalDirect=%llu",
                 pass==3 ? "shadow" : "native",attempts,submitted,failed,
                 static_cast<unsigned long long>(totalDraws),static_cast<unsigned long long>(totalIndices),
                 direct.size(),stats.issued,stats.indices,stats.bytes,ok ? "active" : why,stats.error,stats.slice,
-                runs,queued,static_cast<unsigned long long>(totalRuns));
+                runs,queued,static_cast<unsigned long long>(totalRuns),stats.directDepth,static_cast<unsigned long long>(totalDirect));
         }
         Clear();usedView[pass==3]=true;
     }
@@ -281,7 +316,10 @@ void CheckBuffers(ID3D11DeviceContext* c,Byte* self,UINT n) noexcept {
 void Indexed(ID3D11DeviceContext* c,UINT n,unsigned pass,Byte* self) noexcept {
     auto& capture=captures[pass==3];
     if(observe && !capture.replay && pass<4 && self) {
-        if(pass==1)fieldcolor::Observe(c,n,self);
+        if(pass==1) {
+            fieldcolor::Observe(c,n,self);
+            if(fieldcolor::OriginalCompared(c,n))return;
+        }
         if(!reported[pass]){reported[pass]=true;Inspect(c,pass,self);}
         ++draws.calls[pass];draws.triangles[pass]+=n/3;
         if(!pass) {
@@ -353,7 +391,7 @@ void BeginNativeField12View() noexcept {
     // view. A depth transfer per chunk would overwhelm the draw cost.
     usedView[0]=usedView[1]=false;
 }
-bool InstallNativeField12(bool probe,bool enable,bool shadow) noexcept {
+bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share) noexcept {
     if((!probe && !enable && !shadow) || !image)return false;
     constexpr Byte passSave[]={0x44,0x89,0x44,0x24,0x28};
     constexpr Byte ownerSave[]={0x48,0x89,0x4c,0x24,0x38};
@@ -392,8 +430,15 @@ bool InstallNativeField12(bool probe,bool enable,bool shadow) noexcept {
     // 0x11E43F0 grows that vector and 0x11E1590 executes it later.
     queueOnly=shaders && Fingerprint(kSubmit,0x146,0xAD11EE92) &&
               Fingerprint(0x11E43F0,0x130,0x557F2096) && Fingerprint(kEnd,0xA0,0x1A256FB9);
-    Log("FIELD12 geometry probe installed=%d native=%d verified=%d shadow=%d colourProbe=%d queueOnly=%d",
-        observe,enabled[0],canDraw,enabled[1],observe && shaders,queueOnly);
+    if(share && Fingerprint(kDepthFactory,0x170,0xC60016B4) && Fingerprint(0x1120FD0,0x1F0,0x484AC034)) {
+        directSites[0]=(enabled[0] || observe) && Fingerprint(0x1199934,0x86,0xFDC994AA) &&
+            redirect(0x1199991,kDepthFactory,reinterpret_cast<void*>(&NewDepth)) &&
+            redirect(0x11999B5,kDepthFactory,reinterpret_cast<void*>(&NewDepth));
+        directSites[1]=enabled[1] && Fingerprint(0x1129850,0x73,0x2A49C137) &&
+            redirect(0x11298BE,kDepthFactory,reinterpret_cast<void*>(&NewDepth));
+    }
+    Log("FIELD12 geometry probe installed=%d native=%d verified=%d shadow=%d colourProbe=%d queueOnly=%d shared=%d/%d",
+        observe,enabled[0],canDraw,enabled[1],observe && shaders,queueOnly,directSites[0],directSites[1]);
     return ok && (!enable || enabled[0]) && (!shadow || enabled[1]) && (!probe || observe);
 }
 }

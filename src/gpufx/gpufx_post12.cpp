@@ -13,11 +13,6 @@ using Microsoft::WRL::ComPtr;
 constexpr unsigned kSlots=4,kDescriptors=5;
 constexpr unsigned kStride=D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT;
 constexpr auto kHdr=DXGI_FORMAT_R16G16B16A16_FLOAT;
-constexpr GUID kImported={0x33ff8a27,0xbc8a,0x41b1,{0xa2,0x1f,0x98,0xf1,0x12,0x33,0x79,0x3b}};
-HMODULE Runtime() noexcept {
-    static const HMODULE module=LoadLibraryExW(L"d3d12.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
-    return module;
-}
 static_assert(sizeof(Step::b2)==kStride);
 
 struct Key {
@@ -119,40 +114,6 @@ constexpr char kImport[]=
     "[numthreads(1,1,1)] void main(){dst[0]=src.Load(int3(0,0,0));}";
 }
 
-bool AttachShared(ID3D11Texture2D* texture) noexcept {
-    if(!texture)return false;
-    D3D11_TEXTURE2D_DESC original{};
-    texture->GetDesc(&original);
-    constexpr UINT share=D3D11_RESOURCE_MISC_SHARED|D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
-    constexpr UINT bindings=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET|D3D11_BIND_UNORDERED_ACCESS;
-    if(original.Format!=kHdr || original.MiscFlags!=share || original.BindFlags!=bindings ||
-       !Endpoints::Texture(texture,original.Width,original.Height))return false;
-    const auto create=dx12::Entry<decltype(&D3D12CreateDevice)>(Runtime(),"D3D12CreateDevice");
-    ComPtr<ID3D11Device> base;
-    ComPtr<IDXGIDevice> dxgi;
-    ComPtr<IDXGIAdapter> adapter;
-    ComPtr<ID3D12Device> device;
-    ComPtr<IDXGIResource1> shared;
-    texture->GetDevice(&base);
-    if(!create || !base || FAILED(base.As(&dxgi)) || FAILED(dxgi->GetAdapter(&adapter)) ||
-       FAILED(create(adapter.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device))) ||
-       FAILED(texture->QueryInterface(IID_PPV_ARGS(&shared))))return false;
-    HANDLE handle=nullptr;
-    if(FAILED(shared->CreateSharedHandle(nullptr,DXGI_SHARED_RESOURCE_READ|DXGI_SHARED_RESOURCE_WRITE,
-                                        nullptr,&handle)))return false;
-    ComPtr<ID3D12Resource> imported;
-    const HRESULT hr=device->OpenSharedHandle(handle,IID_PPV_ARGS(&imported));
-    CloseHandle(handle);
-    if(FAILED(hr))return false;
-    const auto d=imported->GetDesc();
-    constexpr auto flags=D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS|D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET|
-                         D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-    if(d.Dimension!=D3D12_RESOURCE_DIMENSION_TEXTURE2D || d.Width!=original.Width || d.Height!=original.Height ||
-       d.Format!=original.Format || d.MipLevels!=1 || d.DepthOrArraySize!=1 || d.SampleDesc.Count!=1 ||
-       (d.Flags&flags)!=flags)return false;
-    return SUCCEEDED(texture->SetPrivateDataInterface(kImported,imported.Get()));
-}
-
 struct Renderer::Impl {
     Key key;
     ComPtr<ID3D11DeviceContext> owner;
@@ -248,14 +209,12 @@ struct Renderer::Impl {
     bool Borrow(ID3D11Texture2D* host,Image id,ComPtr<ID3D12Resource>& result) noexcept {
         if(!host)return false;
         ComPtr<ID3D12Resource> resource;
-        UINT size=sizeof(ID3D12Resource*);
-        if(FAILED(host->GetPrivateData(kImported,&size,resource.GetAddressOf())) ||
-           size!=sizeof(ID3D12Resource*) || !resource)return false;
-        ComPtr<ID3D12Device> actual;
-        if(FAILED(resource->GetDevice(IID_PPV_ARGS(&actual))) || actual.Get()!=device.Get())return false;
+        if(!BorrowShared(host,device.Get(),&resource))return false;
         const auto d=resource->GetDesc();
         const bool scratch=id!=Image::scene && id!=Image::result;
-        if(d.Format!=kHdr || d.Width!=(scratch ? key.sw : key.w) || d.Height!=(scratch ? key.sh : key.h))return false;
+        if(d.Format!=kHdr || d.DepthOrArraySize!=1 || d.MipLevels!=1 ||
+           !(d.Flags&D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) ||
+           d.Width!=(scratch ? key.sw : key.w) || d.Height!=(scratch ? key.sh : key.h))return false;
         result=std::move(resource);
         return true;
     }
@@ -415,7 +374,7 @@ struct Renderer::Impl {
     }
     bool Init(ID3D11DeviceContext* context,const Programs& code) noexcept {
         if(!code.Valid())return Check(E_INVALIDARG,"post shader version");
-        const HMODULE runtime=Runtime();
+        const HMODULE runtime=Runtime12();
         const auto create=dx12::Entry<decltype(&D3D12CreateDevice)>(runtime,"D3D12CreateDevice");
         if(!create)return Check(E_NOINTERFACE,"post runtime");
         ComPtr<ID3D11Device> base;

@@ -72,6 +72,7 @@ struct Stats {
     const char* failure=nullptr;
     HRESULT error=S_OK;
     unsigned issued=0,indices=0,bytes=0,slice=0;
+    bool directDepth=false;
 };
 class Renderer final {
 public:

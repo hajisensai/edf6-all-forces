@@ -3594,8 +3594,10 @@ edf6_embed_dxbc(EDF6VehicleCrew)
 include(cmake/gpufx_rays.cmake)
 set(EDF6_POST12_SOURCES src/gpufx/gpufx_post12.cpp src/gpufx/gpufx_post12_plan.cpp)
 target_sources(EDF6VehicleCrew PRIVATE ${EDF6_POST12_SOURCES} src/gpufx/gpufx_post12_game.cpp
-    src/gpufx/gpufx_field12_game.cpp src/gpufx/gpufx_field12.cpp src/gpufx/gpufx_field_color12.cpp)
-add_executable(gpufx_field_color12_test EXCLUDE_FROM_ALL tests/gpufx_field_color12_test.cpp src/gpufx/gpufx_field_color12.cpp)
+    src/gpufx/gpufx_field12_game.cpp src/gpufx/gpufx_field12.cpp src/gpufx/gpufx_field_color12.cpp
+    src/gpufx/gpufx_field_color12_native.cpp)
+add_executable(gpufx_field_color12_test EXCLUDE_FROM_ALL tests/gpufx_field_color12_test.cpp src/gpufx/gpufx_field_color12.cpp
+    src/gpufx/gpufx_field_color12_native.cpp)
 target_include_directories(gpufx_field_color12_test PRIVATE src)
 target_link_libraries(gpufx_field_color12_test PRIVATE d3d11 d3dcompiler dxgi user32)
 target_compile_options(gpufx_field_color12_test PRIVATE /W4 /WX /utf-8 /permissive-)

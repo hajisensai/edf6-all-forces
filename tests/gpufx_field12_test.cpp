@@ -2,6 +2,7 @@
 // the user's install. The default CI test needs neither the game nor a GPU.
 #include "gpufx/gpufx_field12.h"
 #include "gpufx/dx12_device.h"
+#include "gpufx/gpufx_shared12.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -19,6 +20,7 @@ static_assert(sizeof(Vertex)==kStride);
 struct Rig {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> dc;
+    ComPtr<ID3D11DepthStencilView> firstLayer;
     ComPtr<ID3D11Buffer> world;
     ComPtr<ID3D11VertexShader> vs;
     ComPtr<ID3D11PixelShader> ps;
@@ -30,13 +32,14 @@ struct Rig {
     Renderer renderer;
     UINT width=640,height=360;
     bool array=false;
+    bool shared=false;
     bool Buffer(ComPtr<ID3D11Buffer>& out,UINT size,UINT flags,const void* data=nullptr) {
         D3D11_BUFFER_DESC b{};b.ByteWidth=size;b.BindFlags=flags;
         const D3D11_SUBRESOURCE_DATA init{data,0,0};
         TRY(device->CreateBuffer(&b,data ? &init : nullptr,&out));
         return true;
     }
-    bool Init(const Programs& code,bool hardware,bool translated,bool large,bool shadow) {
+    bool Init(const Programs& code,bool hardware,bool translated,bool large,bool shadow,bool direct) {
         D3D_FEATURE_LEVEL level{},want=D3D_FEATURE_LEVEL_11_0;
         if(translated) {
             TRY(crew::dx12::Device(nullptr,0,&want,1,&device,&level,&dc));
@@ -45,6 +48,7 @@ struct Rig {
             TRY(D3D11CreateDevice(nullptr,driver,nullptr,0,&want,1,D3D11_SDK_VERSION,&device,&level,&dc));
         }
         array=shadow;
+        shared=direct;
         if(large){width=3840;height=2160;}
         if(array)width=height=2048;
         TRY(device->CreateVertexShader(code.vertex,sizeof(code.vertex),nullptr,&vs));
@@ -54,7 +58,10 @@ struct Rig {
         D3D11_TEXTURE2D_DESC d{};d.Width=width;d.Height=height;d.SampleDesc.Count=1;d.MipLevels=d.ArraySize=1;
         if(array)d.ArraySize=3;
         d.Format=DXGI_FORMAT_R32_TYPELESS;d.BindFlags=D3D11_BIND_DEPTH_STENCIL|D3D11_BIND_SHADER_RESOURCE;
+        if(shared)d.MiscFlags=crew::post12::kSharedFlags;
         TRY(device->CreateTexture2D(&d,nullptr,&depth));
+        if(shared && !crew::post12::AttachShared(depth.Get()))return false;
+        d.MiscFlags=0;
         D3D11_DEPTH_STENCIL_VIEW_DESC z{};z.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;z.Format=DXGI_FORMAT_D32_FLOAT;
         if(array) {
             z.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2DARRAY;z.Texture2DArray.ArraySize=1;
@@ -65,6 +72,10 @@ struct Rig {
                 dc->ClearDepthStencilView(other.Get(),D3D11_CLEAR_DEPTH,i ? .875f : .125f,0);
             }
             z.Texture2DArray.FirstArraySlice=1;
+            TRY(device->CreateDepthStencilView(depth.Get(),&z,&firstLayer));
+            // The stock array view spans two layers. Only its first
+            // layer receives geometry from this VS without an array index.
+            z.Texture2DArray.ArraySize=2;
         }
         TRY(device->CreateDepthStencilView(depth.Get(),&z,&frame.depth));
         d.BindFlags=0;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
@@ -97,7 +108,7 @@ struct Rig {
     }
     void Bind(float initial) {
         dc->ClearState();
-        dc->ClearDepthStencilView(frame.depth.Get(),D3D11_CLEAR_DEPTH,initial,0);
+        dc->ClearDepthStencilView(array ? firstLayer.Get() : frame.depth.Get(),D3D11_CLEAR_DEPTH,initial,0);
         dc->OMSetRenderTargets(0,nullptr,frame.depth.Get());
         dc->OMSetDepthStencilState(state.Get(),0);
         dc->RSSetState(raster.Get());dc->RSSetViewports(1,&frame.viewport);
@@ -161,10 +172,10 @@ struct Rig {
                 filled+=expected[j]<initial;
                 changed+=actual[j]!=expected[j];
             }
-            std::printf("field12 %ux%u frame=%u draws=%u indices=%u bytes=%u visible=%u changed=%u\n",
-                        width,height,i,stats.issued,stats.indices,stats.bytes,filled,changed);
+            std::printf("field12 %ux%u frame=%u draws=%u indices=%u bytes=%u visible=%u changed=%u direct=%d\n",
+                        width,height,i,stats.issued,stats.indices,stats.bytes,filled,changed,stats.directDepth);
             if(changed || !filled || filled==width*height || stats.issued!=64 || stats.indices!=64*6144 ||
-               stats.slice!=unsigned(array))return false;
+               stats.slice!=unsigned(array) || stats.directDepth!=shared)return false;
         }
         return true;
     }
@@ -191,13 +202,15 @@ int main(int argc,char** argv) {
     if(code.Valid())return 1;
     if(argc==1){std::printf("field12 transform: ok\n");return 0;}
     const bool hardware=!std::strcmp(argv[1],"--hardware"),translated=!std::strcmp(argv[1],"--on12");
-    const bool large=argc==3 && !std::strcmp(argv[2],"--4k");
-    const bool shadow=argc==3 && !std::strcmp(argv[2],"--shadow");
-    if((!hardware && !translated && std::strcmp(argv[1],"--warp")) || (argc!=2 && !large && !shadow))return 2;
+    const bool direct=argc>2 && !std::strcmp(argv[argc-1],"--shared");
+    const int args=argc-int(direct);
+    const bool large=args==3 && !std::strcmp(argv[2],"--4k");
+    const bool shadow=args==3 && !std::strcmp(argv[2],"--shadow");
+    if((!hardware && !translated && std::strcmp(argv[1],"--warp")) || (args!=2 && !large && !shadow))return 2;
     _setmode(_fileno(stdin),_O_BINARY);
     if(std::fread(code.vertex,1,sizeof(code.vertex),stdin)!=sizeof(code.vertex) ||
        std::fread(code.pixel,1,sizeof(code.pixel),stdin)!=sizeof(code.pixel) || !code.Valid())return 3;
     Rig test;
-    if(!test.Init(code,hardware,translated,large,shadow))return 4;
+    if(!test.Init(code,hardware,translated,large,shadow,direct))return 4;
     return test.Verify(code) ? 0 : 5;
 }

@@ -1,6 +1,6 @@
 // Exact Deferred pair from a local install via binary stdin. No game
 // programs, materials or resources are stored in the test or on disk.
-#include "gpufx/gpufx_field_color12.h"
+#include "gpufx/gpufx_field_color12_native.h"
 #include <wrl/client.h>
 #include <cstdio>
 #include <d3dcompiler.h>
@@ -50,6 +50,8 @@ struct Fixture {
     ComPtr<ID3D11DepthStencilView> dsv;
     ComPtr<ID3D11Texture2D> targets[8],read[8];
     Program desc{};
+    bool compressed=false;
+    unsigned forced=0;
     bool Buffer(ComPtr<ID3D11Buffer>& out,const void* src,UINT bytes,UINT flags,UINT stride=0) {
         D3D11_BUFFER_DESC d{};
         d.ByteWidth=bytes;d.BindFlags=flags;d.StructureByteStride=stride;
@@ -66,7 +68,25 @@ struct Fixture {
             d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
             UINT pixels[64]{};
             for(UINT j=0;j<64;++j)pixels[j]=i ? 0xFFFF8080u : 0xFF316688u+j;
-            const D3D11_SUBRESOURCE_DATA source[]={{pixels,32,256},{pixels,32,256}};
+            D3D11_SUBRESOURCE_DATA source[8]={{pixels,32,256},{pixels,32,256}};
+            UINT blocks[8][16]{};
+            if(compressed) {
+                d.Format=i ? DXGI_FORMAT_BC3_UNORM : DXGI_FORMAT_BC1_UNORM;
+                d.MipLevels=4;
+                for(UINT sub=0;sub<8;++sub) {
+                    const UINT width=8u>>(sub%4);
+                    const UINT pitch=(width>=8 ? 2u : 1u)*(i ? 16u : 8u);
+                    for(UINT block=0;block<4;++block) {
+                        UINT* row=blocks[sub]+block*(i ? 4 : 2);
+                        if(i) {
+                            row[0]=0x0000FFFF;row[1]=0;row[2]=0x843FFC1Fu-17u*sub;row[3]=0x55555555u;
+                        } else {
+                            row[0]=0x0460FCE0u-sub*128u-block;row[1]=0;
+                        }
+                    }
+                    source[sub]={blocks[sub],pitch,pitch*(width>=8 ? 2u : 1u)};
+                }
+            }
             ComPtr<ID3D11Texture2D> array;
             CHECK12(device->CreateTexture2D(&d,source,&array));
             CHECK12(device->CreateShaderResourceView(array.Get(),nullptr,&views[i]));
@@ -74,6 +94,9 @@ struct Fixture {
         UINT mass[4][20]{};
         for(auto& row:mass)for(UINT corner:{4u,8u,12u,16u})row[corner]=0xFF;
         UINT ids[4]{},materials[20]{};
+        if(compressed) {
+            for(auto index:{8,9,10,16,17,18})materials[index]=1;
+        }
         float orientations[16]{};
         for(UINT i=0;i<16;i+=5)orientations[i]=1.f;
         const void* data[]={mass,ids,materials,orientations};
@@ -83,13 +106,20 @@ struct Fixture {
             ComPtr<ID3D11Buffer> b;
             if(!Buffer(b,data[i],sizes[i],D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS,strides[i]))return false;
             D3D11_SHADER_RESOURCE_VIEW_DESC v{};
-            v.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;v.Buffer.NumElements=sizes[i]/strides[i];
+            if(compressed) {
+                v.ViewDimension=D3D11_SRV_DIMENSION_BUFFEREX;
+                v.BufferEx.NumElements=sizes[i]/strides[i];
+            } else {
+                v.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;
+                v.Buffer.NumElements=sizes[i]/strides[i];
+            }
             CHECK12(device->CreateShaderResourceView(b.Get(),&v,&views[desc.arrays+i]));
         }
         D3D11_SAMPLER_DESC sample{};
         sample.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;
         sample.AddressU=sample.AddressV=sample.AddressW=D3D11_TEXTURE_ADDRESS_WRAP;
         sample.MaxAnisotropy=1;sample.ComparisonFunc=D3D11_COMPARISON_NEVER;sample.MaxLOD=D3D11_FLOAT32_MAX;
+        if(compressed)sample.MinLOD=sample.MaxLOD=float(forced);
         CHECK12(device->CreateSamplerState(&sample,&sampler));
         return true;
     }
@@ -133,6 +163,11 @@ struct Fixture {
             d.Width=kW;d.Height=kH;d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
             d.Format=i==7 ? DXGI_FORMAT_R32_TYPELESS : i==0 ? DXGI_FORMAT_R11G11B10_FLOAT :
                      (i==2 || i==4) ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
+            if(compressed && i<7) {
+                // Live field colours: 26,26,10,34,10,26,26.
+                d.Format=i==3 ? DXGI_FORMAT_R16G16_FLOAT : (i==2 || i==4) ?
+                         DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R11G11B10_FLOAT;
+            }
             d.BindFlags=i==7 ? D3D11_BIND_DEPTH_STENCIL : D3D11_BIND_RENDER_TARGET;
             CHECK12(device->CreateTexture2D(&d,nullptr,&targets[i]));
             if(i==7) {
@@ -152,7 +187,8 @@ struct Fixture {
         D3D11_BLEND_DESC b{};b.IndependentBlendEnable=TRUE;
         for(UINT i=0;i<8;++i) {
             auto& t=b.RenderTarget[i];
-            t.RenderTargetWriteMask=i<5 ? 15 : 0;
+            t.RenderTargetWriteMask=(i<5 || compressed) ? 15 : 0;
+            t.BlendEnable=compressed && (0x6Fu&(1u<<i));
             t.SrcBlend=t.SrcBlendAlpha=D3D11_BLEND_ONE;t.DestBlend=t.DestBlendAlpha=D3D11_BLEND_ZERO;
             t.BlendOp=t.BlendOpAlpha=D3D11_BLEND_OP_ADD;
         }
@@ -184,6 +220,47 @@ struct Fixture {
         dc->IASetVertexBuffers(0,1,vb.GetAddressOf(),&stride,&offset);
         dc->IASetIndexBuffer(ib.Get(),DXGI_FORMAT_R16_UINT,0);
     }
+
+    bool Bound() const {
+        ComPtr<ID3D11VertexShader> v;
+        ComPtr<ID3D11PixelShader> p;
+        ComPtr<ID3D11DepthStencilView> z;
+        dc->VSGetShader(&v,nullptr,nullptr);dc->PSGetShader(&p,nullptr,nullptr);
+        ID3D11RenderTargetView* live[7]{};
+        dc->OMGetRenderTargets(7,live,&z);
+        bool same=z.Get()==dsv.Get() && v.Get()==vs.Get() && p.Get()==ps.Get();
+        for(UINT i=0;i<7;++i) {
+            same=live[i]==rtv[i].Get() && same;
+            if(live[i])live[i]->Release();
+        }
+        ComPtr<ID3D11InputLayout> layout;
+        ComPtr<ID3D11Buffer> vertex,index,b0,b1,p0,p2;
+        UINT stride=0,vo=0,io=0;DXGI_FORMAT format{};
+        dc->IAGetInputLayout(&layout);dc->IAGetIndexBuffer(&index,&format,&io);
+        dc->IAGetVertexBuffers(0,1,&vertex,&stride,&vo);
+        dc->VSGetConstantBuffers(0,1,&b0);dc->VSGetConstantBuffers(1,1,&b1);
+        dc->PSGetConstantBuffers(0,1,&p0);dc->PSGetConstantBuffers(2,1,&p2);
+        if(!same || vertex.Get()!=vb.Get() || index.Get()!=ib.Get() || stride!=24 || vo || io ||
+           layout.Get()!=ia.Get() || format!=DXGI_FORMAT_R16_UINT || b0.Get()!=system.Get() ||
+           b1.Get()!=world.Get() || p0.Get()!=system.Get() || p2.Get()!=user.Get())return false;
+        for(UINT i=0;i<desc.arrays+4;++i) {
+            ComPtr<ID3D11ShaderResourceView> srv;
+            dc->PSGetShaderResources(i,1,&srv);
+            if(srv.Get()!=views[i].Get())return false;
+        }
+        for(UINT i=0;i<2;++i) {
+            ComPtr<ID3D11SamplerState> s;
+            dc->PSGetSamplers(i,1,&s);if(s.Get()!=sampler.Get())return false;
+        }
+        UINT mask=0;
+        ComPtr<ID3D11DepthStencilState> dz;
+        ComPtr<ID3D11BlendState> blendState;
+        ComPtr<ID3D11RasterizerState> rasterState;
+        dc->OMGetDepthStencilState(&dz,nullptr);
+        dc->OMGetBlendState(&blendState,nullptr,&mask);
+        dc->RSGetState(&rasterState);
+        return mask==~0u && dz.Get()==test.Get() && blendState.Get()==blend.Get() && rasterState.Get()==raster.Get();
+    }
     bool Snapshot(Bytes& bytes) {
         bytes.clear();
         dc->OMSetRenderTargets(0,nullptr,nullptr);
@@ -211,7 +288,34 @@ struct Fixture {
         UINT covered=0;
         for(std::size_t i=depth;i<expected.size();i+=4)if(std::memcmp(expected.data()+i,blank.data()+i,4))++covered;
         std::printf("original terrain pixels=%u, bytes across 7 MRT + depth=%zu\n",covered,expected.size());
-        return covered>100;
+        if(covered<=100)return false;
+        Renderer renderer;
+        for(float z:{1.f,.42f,0.f}) {
+            Bind(z);dc->DrawIndexed(6,0,0);if(!Snapshot(expected))return false;
+            Bind(z);
+            Stats proof{};
+            if(!renderer.Run(dc.Get(),6,proof,true) || !proof.original || !Bound() ||
+               proof.compared!=expected.size() || proof.differentMask || proof.differentBytes ||
+               (z==1.f && !proof.coverage)) {
+                std::printf("proof refused %s %08lX mask=%X diff=%llu covered=%llu\n",
+                            proof.reason ? proof.reason : "mismatch",proof.status,proof.differentMask,
+                            proof.differentBytes,proof.coverage);return false;
+            }
+            Bind(z);
+            Stats stats{};
+            if(!renderer.Run(dc.Get(),6,stats)) {
+                std::printf("native field refused: %s %08lX\n",stats.reason ? stats.reason : "unknown",stats.status);
+                return false;
+            }
+            Bytes actual;if(!Bound() || !Snapshot(actual))return false;
+            if(expected!=actual) {
+                unsigned diff=0;
+                for(std::size_t i=0;i<actual.size();++i)if(expected[i]!=actual[i])++diff;
+                std::printf("depth %g mismatches=%u\n",double(z),diff);return false;
+            }
+            std::printf("depth %g exact %zu bytes\n",double(z),actual.size());
+        }
+        return true;
     }
 };
 
@@ -265,7 +369,13 @@ Out pixel(In i) {
     Fixture fixture;
     if(!fixture.Setup(vs,ps,false,false))return false;
     Bytes blank,drawn,hidden;
-    fixture.Bind(1.f);if(!fixture.Snapshot(blank))return false;
+    fixture.Bind(1.f);
+    Renderer renderer;
+    Stats rejected{};
+    if(renderer.Run(fixture.dc.Get(),6,rejected,true) || rejected.original ||
+       !rejected.reason || std::strcmp(rejected.reason,"shader signature") || !fixture.Bound())return false;
+    if(renderer.Run(fixture.dc.Get(),5,rejected) || !fixture.Bound())return false;
+    if(!fixture.Snapshot(blank))return false;
     fixture.Bind(1.f);fixture.dc->DrawIndexed(6,0,0);
     if(!fixture.Snapshot(drawn) || drawn.size()!=blank.size())return false;
     std::size_t offset=0;
@@ -305,7 +415,15 @@ int main(int argc,char** argv) {
             return 3;
         }
         if(desc.arrays<1 || desc.arrays>2 || desc.outputs!=5 || desc.bytes!=ps.size())return 4;
-        if(check && !Fixture{}.Verify(vs,ps,hw))return 6;
+        if(check) {
+            for(unsigned run=0;run<5;++run) {
+                Fixture fixture;
+                fixture.compressed=run>0;
+                fixture.forced=run ? run-1 : 0;
+                std::printf("input=%u compressed=%d mip=%u\n",i,fixture.compressed,fixture.forced);
+                if(!fixture.Verify(vs,ps,hw))return 6;
+            }
+        }
         ++arrays[desc.arrays];
         variant.insert(desc.signature);
         constants.emplace(desc.system,desc.user);
