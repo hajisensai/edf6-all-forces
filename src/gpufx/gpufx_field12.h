@@ -14,6 +14,28 @@
 namespace crew::field12 {
 constexpr UINT kVertexSize=3348,kPixelSize=452,kStride=24;
 constexpr UINT kVertexSignature=0x7C5F360F,kPixelSignature=0x99EA4772;
+enum class Submission { terrain,queued,barrier };
+struct Range {
+    std::size_t first=0,end=0,terrain=0,runs=0;
+};
+// Count actual terrain objects, not the span of the list. A native
+// queue append never draws until the commander's batch flush. Every
+// other direct callback is a hard ordering boundary.
+template<class Classify>
+Range Select(std::size_t count,Classify classify) noexcept {
+    Range best{},span{};
+    for(std::size_t i=0;i<count;++i) {
+        const auto action=classify(i);
+        if(action==Submission::barrier){span=Range{};continue;}
+        if(action==Submission::queued)continue;
+        if(!span.terrain)span.first=i;
+        if(!span.terrain || span.end!=i)++span.runs;
+        ++span.terrain;
+        span.end=i+1;
+        if(span.terrain>best.terrain)best=span;
+    }
+    return best;
+}
 inline bool MatchesShader(const void* code,std::size_t bytes,bool vertex) noexcept {
     if(!code || bytes!=(vertex ? kVertexSize : kPixelSize))return false;
     const auto* p=static_cast<const unsigned char*>(code);
@@ -49,7 +71,7 @@ struct Frame {
 struct Stats {
     const char* failure=nullptr;
     HRESULT error=S_OK;
-    unsigned issued=0,indices=0,bytes=0;
+    unsigned issued=0,indices=0,bytes=0,slice=0;
 };
 class Renderer final {
 public:

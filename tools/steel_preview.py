@@ -60,6 +60,10 @@ def settings(args):
         if not args.dx12:
             raise ValueError('--shared 需要 --dx12。')
         values.append('NativePostShared12=1')
+    if args.field:
+        values.append('NativeField12=1')
+    if args.shadow:
+        values.append('NativeFieldShadow12=1')
     if args.earth is not None:
         lat, lon = args.earth
         if not (-90 <= lat <= 90 and -180 <= lon <= 180):
@@ -136,8 +140,30 @@ def main():
     action.add_argument('--test-restore', action='store_true', help='verify temporary placement without launching the game')
     parser.add_argument('--dx12', action='store_true')
     parser.add_argument('--shared', action='store_true')
+    parser.add_argument('--field', action='store_true')
+    parser.add_argument('--shadow', action='store_true')
+    parser.add_argument('--menu', action='store_true')
     parser.add_argument('--earth', nargs=2, type=float, metavar=('LAT', 'LON'))
     args = parser.parse_args()
+    if args.menu:
+        if args.play or args.test_restore or args.earth or args.dx12 or args.shared or args.field or args.shadow:
+            parser.error('--menu cannot be mixed with a preset')
+        print('EDF6 全军出击 · 本地试用')
+        print('1  沿用日常显示与帧率设置    2  DX12 分段试用    3  地理起点    4  只检查挂载和还原    0  退出')
+        choice = input('选择 0–4  ').strip()
+        if choice == '0':
+            return
+        if choice not in ('1','2','3','4'):
+            parser.error('请选择 0–4。')
+        args.play = choice != '4'
+        args.test_restore = choice == '4'
+        args.dx12 = args.shared = args.field = choice == '2'
+        if choice == '3':
+            try:
+                args.earth = (float(input('纬度（北正南负）  ')),float(input('经度（东正西负）  ')))
+            except ValueError:
+                parser.error('请输入十进制度数。')
+            print('进入基础试验场 AF_STREAM_RANGE 即可使用所选地理起点。')
     requested = settings(args)
     game = gamedir.find_or_dev()
     info, files = archive_parts(args.archive, Path(game))

@@ -29,13 +29,14 @@ struct Rig {
     Frame frame;
     Renderer renderer;
     UINT width=640,height=360;
+    bool array=false;
     bool Buffer(ComPtr<ID3D11Buffer>& out,UINT size,UINT flags,const void* data=nullptr) {
         D3D11_BUFFER_DESC b{};b.ByteWidth=size;b.BindFlags=flags;
         const D3D11_SUBRESOURCE_DATA init{data,0,0};
         TRY(device->CreateBuffer(&b,data ? &init : nullptr,&out));
         return true;
     }
-    bool Init(const Programs& code,bool hardware,bool translated,bool large) {
+    bool Init(const Programs& code,bool hardware,bool translated,bool large,bool shadow) {
         D3D_FEATURE_LEVEL level{},want=D3D_FEATURE_LEVEL_11_0;
         if(translated) {
             TRY(crew::dx12::Device(nullptr,0,&want,1,&device,&level,&dc));
@@ -43,15 +44,28 @@ struct Rig {
             const auto driver=hardware ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP;
             TRY(D3D11CreateDevice(nullptr,driver,nullptr,0,&want,1,D3D11_SDK_VERSION,&device,&level,&dc));
         }
+        array=shadow;
         if(large){width=3840;height=2160;}
+        if(array)width=height=2048;
         TRY(device->CreateVertexShader(code.vertex,sizeof(code.vertex),nullptr,&vs));
         TRY(device->CreatePixelShader(code.pixel,sizeof(code.pixel),nullptr,&ps));
         const D3D11_INPUT_ELEMENT_DESC pos{"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0};
         TRY(device->CreateInputLayout(&pos,1,code.vertex,sizeof(code.vertex),&layout));
         D3D11_TEXTURE2D_DESC d{};d.Width=width;d.Height=height;d.SampleDesc.Count=1;d.MipLevels=d.ArraySize=1;
+        if(array)d.ArraySize=3;
         d.Format=DXGI_FORMAT_R32_TYPELESS;d.BindFlags=D3D11_BIND_DEPTH_STENCIL|D3D11_BIND_SHADER_RESOURCE;
         TRY(device->CreateTexture2D(&d,nullptr,&depth));
         D3D11_DEPTH_STENCIL_VIEW_DESC z{};z.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;z.Format=DXGI_FORMAT_D32_FLOAT;
+        if(array) {
+            z.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2DARRAY;z.Texture2DArray.ArraySize=1;
+            for(UINT i:{0u,2u}) {
+                z.Texture2DArray.FirstArraySlice=i;
+                ComPtr<ID3D11DepthStencilView> other;
+                TRY(device->CreateDepthStencilView(depth.Get(),&z,&other));
+                dc->ClearDepthStencilView(other.Get(),D3D11_CLEAR_DEPTH,i ? .875f : .125f,0);
+            }
+            z.Texture2DArray.FirstArraySlice=1;
+        }
         TRY(device->CreateDepthStencilView(depth.Get(),&z,&frame.depth));
         d.BindFlags=0;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         TRY(device->CreateTexture2D(&d,nullptr,&staging));
@@ -107,11 +121,23 @@ struct Rig {
         if(bound.Get()!=frame.depth.Get())return false;
         dc->OMSetRenderTargets(0,nullptr,nullptr);
         dc->CopyResource(staging.Get(),depth.Get());
-        D3D11_MAPPED_SUBRESOURCE m{};TRY(dc->Map(staging.Get(),0,D3D11_MAP_READ,0,&m));
+        D3D11_MAPPED_SUBRESOURCE m{};
+        if(array)for(UINT i:{0u,2u}) {
+            TRY(dc->Map(staging.Get(),i,D3D11_MAP_READ,0,&m));
+            unsigned changed=0;
+            for(UINT y=0;y<height;++y) {
+                const auto* row=reinterpret_cast<const float*>(static_cast<unsigned char*>(m.pData)+y*m.RowPitch);
+                for(UINT x=0;x<width;++x)changed+=row[x]!=(i ? .875f : .125f);
+            }
+            dc->Unmap(staging.Get(),i);
+            if(changed){std::printf("field12 changed neighbouring cascade %u: %u pixels\n",i,changed);return false;}
+        }
+        const UINT slice=array ? 1u : 0u;
+        TRY(dc->Map(staging.Get(),slice,D3D11_MAP_READ,0,&m));
         result.resize(width*height);
         for(UINT y=0;y<height;++y)
             std::memcpy(result.data()+y*width,static_cast<unsigned char*>(m.pData)+y*m.RowPitch,width*4);
-        dc->Unmap(staging.Get(),0);
+        dc->Unmap(staging.Get(),slice);
         return true;
     }
     bool Verify(const Programs& code) {
@@ -137,7 +163,8 @@ struct Rig {
             }
             std::printf("field12 %ux%u frame=%u draws=%u indices=%u bytes=%u visible=%u changed=%u\n",
                         width,height,i,stats.issued,stats.indices,stats.bytes,filled,changed);
-            if(changed || !filled || filled==width*height || stats.issued!=64 || stats.indices!=64*6144)return false;
+            if(changed || !filled || filled==width*height || stats.issued!=64 || stats.indices!=64*6144 ||
+               stats.slice!=unsigned(array))return false;
         }
         return true;
     }
@@ -146,6 +173,16 @@ struct Rig {
 
 int main(int argc,char** argv) {
     using namespace crew::field12;
+    const auto select=[](const char* sequence) {
+        return Select(std::strlen(sequence),[&](std::size_t i) {
+            return sequence[i]=='F' ? Submission::terrain : sequence[i]=='Q' ? Submission::queued : Submission::barrier;
+        });
+    };
+    const auto mixed=select("QFQFFQQFQXFFF");
+    if(mixed.first!=1 || mixed.end!=8 || mixed.terrain!=4 || mixed.runs!=3)return 1;
+    const auto blocked=select("FFXFFFQQ");
+    if(blocked.first!=3 || blocked.end!=6 || blocked.terrain!=3 || blocked.runs!=1)return 1;
+    if(select("QQQQXQ").terrain || select("FQQQQQFXFFF").first!=8)return 1;
     Draw transform{};
     const float world[16]={1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
     transform.Transform(world);
@@ -155,11 +192,12 @@ int main(int argc,char** argv) {
     if(argc==1){std::printf("field12 transform: ok\n");return 0;}
     const bool hardware=!std::strcmp(argv[1],"--hardware"),translated=!std::strcmp(argv[1],"--on12");
     const bool large=argc==3 && !std::strcmp(argv[2],"--4k");
-    if((!hardware && !translated && std::strcmp(argv[1],"--warp")) || (argc!=2 && !large))return 2;
+    const bool shadow=argc==3 && !std::strcmp(argv[2],"--shadow");
+    if((!hardware && !translated && std::strcmp(argv[1],"--warp")) || (argc!=2 && !large && !shadow))return 2;
     _setmode(_fileno(stdin),_O_BINARY);
     if(std::fread(code.vertex,1,sizeof(code.vertex),stdin)!=sizeof(code.vertex) ||
        std::fread(code.pixel,1,sizeof(code.pixel),stdin)!=sizeof(code.pixel) || !code.Valid())return 3;
     Rig test;
-    if(!test.Init(code,hardware,translated,large))return 4;
+    if(!test.Init(code,hardware,translated,large,shadow))return 4;
     return test.Verify(code) ? 0 : 5;
 }

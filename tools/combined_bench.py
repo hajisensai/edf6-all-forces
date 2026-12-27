@@ -250,6 +250,8 @@ _PARTICLES = re.compile(r'PERF PARTICLE (\d+) frames: (\d+) updates \([^)]*peak 
                         r'\([^)]*\), (\d+) emitters capped')
 _SWAP = re.compile(r'PERF RENDER swap chain (\d+)x(\d+) .+ samples (\d+)')
 _DIRECT = re.compile(r'PRESENT12 direct (\d+)x(\d+) source_samples=(\d+) format=\d+ status=00000000 active')
+_FIELD12 = re.compile(r'FIELD12 (native|shadow) attempts=(\d+) submitted=(\d+) fallback=(\d+) totalDraws=(\d+) '
+                      r'totalIndices=(\d+)(?: .*)?')
 _POST12 = re.compile(r'RENDER DX12 post (full|plain) frames=(\d+) native=(\d+) fallback=(\d+) '
                      r'dispatches=(\d+) scratch=\d+x\d+(?: fmt=\d+/\d+)? status=(.+) hr=([a-fA-F0-9]{8})(?: direct=([01])/([01])/([0-4]))?')
 _CLOUD12 = re.compile(r'GPUFX CLOUD12 view=([01]) frames=(\d+) raster=(\d+) failed=(\d+) last=(.+)')
@@ -354,6 +356,7 @@ def summarize160(out):
     cloud_errors = set()
     post = {}
     post_errors = set()
+    fields = {}
     direct_post_observed = set()
     previous = row = None
     with (out/'vehiclecrew.log').open(encoding='utf8', errors='replace') as log:
@@ -375,6 +378,21 @@ def summarize160(out):
                         issues.append('missing or duplicate interval')
                     rows.append(row)
                 previous = elapsed
+            elif body.startswith(('FIELD12 native attempts=', 'FIELD12 shadow attempts=')):
+                match = _FIELD12.fullmatch(body)
+                if match is None:
+                    issues.append('malformed native terrain counters')
+                    continue
+                name = match[1]
+                attempts, successful, fallback, draws, indices = map(int, match.groups()[1:])
+                last = fields.get(name,{})
+                if (attempts <= last.get('attempts',0) or successful + fallback != attempts or
+                        successful < last.get('submitted',0) or fallback < last.get('fallback',0) or
+                        draws < last.get('draws',0) or indices < last.get('indices',0) or
+                        not (bool(successful)==bool(draws)==bool(indices))):
+                    issues.append('inconsistent native terrain counters')
+                fields[name] = dict(attempts=attempts, submitted=successful, fallback=fallback,
+                                    draws=draws, indices=indices)
             elif body.startswith(('RENDER DX12 post full ', 'RENDER DX12 post plain ')):
                 match = _POST12.fullmatch(body)
                 if not match:
@@ -516,6 +534,14 @@ def summarize160(out):
     if shared_request and shared_request[-1] == '1' and not observed:
         issues.append('missing shared input, output or intermediate texture evidence')
     result.update(post12=post, native_post12=bool(post and not post_errors), post_shared_observed=observed)
+    # These are cumulative attempts, not a complete count of all field
+    # draws. Unmatched command ranges always stay on the original device.
+    for name, key in (('native','nativefield12'),('shadow','nativefieldshadow12')):
+        wanted = [v.partition('=')[2].strip() for v in run.get('ini', [])
+                  if v.partition('=')[0].strip().lower() == key]
+        if wanted and wanted[-1] == '1' and not fields.get(name,{}).get('submitted'):
+            issues.append('missing native terrain ' + name + ' submissions')
+    result['field12'] = fields
     # Keep the original two frame-budget decisions reproducible. Reject a
     # nominal pass obtained by thinning simulation or particle workloads.
     # A window can lose one tick at its boundaries (native 59.94 Hz clock).
@@ -560,6 +586,10 @@ def report160(out):
     for name, values in result['post12'].items():
         rows.append(f'DX12 后处理 {name} 最近一次累计计数为 {values["native"]:,}/{values["frames"]:,}，'
                     f'最后一次命令有 {values["dispatches"]} 次计算派发。')
+    for name, values in result['field12'].items():
+        label = '地形深度' if name=='native' else '地形阴影'
+        rows.append(f'DX12 {label}在选中的 {values["attempts"]:,} 个批次中提交 {values["submitted"]:,} 个，'
+                    f'回退 {values["fallback"]:,} 个。其余地形绘制仍走原版路径。')
     if terrain := result.get('shared_terrain'):
         rows.extend(['', f'临时地图保留 {terrain.get("slots")} 个活动地块，去掉 '
                      f'{len(terrain.get("removed", []))} 项停用地形预载。'])

@@ -1,0 +1,320 @@
+// Exact Deferred pair from a local install via binary stdin. No game
+// programs, materials or resources are stored in the test or on disk.
+#include "gpufx/gpufx_field_color12.h"
+#include <wrl/client.h>
+#include <cstdio>
+#include <d3dcompiler.h>
+#include <string>
+#include <cstdarg>
+#include <cstring>
+#include <fcntl.h>
+#include <io.h>
+#include <vector>
+#include <set>
+#include <utility>
+
+namespace crew {
+void Log(const char* format,...) noexcept {
+    va_list args;
+    va_start(args,format);std::vprintf(format,args);va_end(args);std::puts("");
+}
+}
+namespace {
+using namespace crew::fieldcolor;
+using Bytes=std::vector<unsigned char>;
+bool Read(Bytes& out) {
+    UINT size=0;
+    if(std::fread(&size,sizeof(size),1,stdin)!=1 || !size || size>256*1024)return false;
+    out.resize(size);
+    return std::fread(out.data(),1,size,stdin)==size;
+}
+
+using Microsoft::WRL::ComPtr;
+#define CHECK12(x) do {const auto status_=(x);if(FAILED(status_)){std::printf("field color line %d failed %08lX\n",__LINE__,status_);return false;}}while(0)
+struct Vertex {float x,y,z,nx,ny,nz;};
+static_assert(sizeof(Vertex)==24);
+constexpr UINT kW=96,kH=64;
+struct Fixture {
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> dc;
+    ComPtr<ID3D11VertexShader> vs;
+    ComPtr<ID3D11PixelShader> ps;
+    ComPtr<ID3D11InputLayout> ia;
+    ComPtr<ID3D11RasterizerState> raster;
+    ComPtr<ID3D11DepthStencilState> test;
+    ComPtr<ID3D11BlendState> blend;
+    ComPtr<ID3D11Buffer> vb,ib,system,world,user;
+    ComPtr<ID3D11ShaderResourceView> views[6];
+    ComPtr<ID3D11SamplerState> sampler;
+    ComPtr<ID3D11RenderTargetView> rtv[7];
+    ComPtr<ID3D11DepthStencilView> dsv;
+    ComPtr<ID3D11Texture2D> targets[8],read[8];
+    Program desc{};
+    bool Buffer(ComPtr<ID3D11Buffer>& out,const void* src,UINT bytes,UINT flags,UINT stride=0) {
+        D3D11_BUFFER_DESC d{};
+        d.ByteWidth=bytes;d.BindFlags=flags;d.StructureByteStride=stride;
+        if(stride)d.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        const D3D11_SUBRESOURCE_DATA s{src,0,0};
+        CHECK12(device->CreateBuffer(&d,&s,&out));
+        return true;
+    }
+    bool Material() {
+        for(UINT i=0;i<desc.arrays;++i) {
+            D3D11_TEXTURE2D_DESC d{};
+            d.Width=d.Height=8;d.MipLevels=1;d.ArraySize=2;
+            d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;d.SampleDesc.Count=1;
+            d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+            UINT pixels[64]{};
+            for(UINT j=0;j<64;++j)pixels[j]=i ? 0xFFFF8080u : 0xFF316688u+j;
+            const D3D11_SUBRESOURCE_DATA source[]={{pixels,32,256},{pixels,32,256}};
+            ComPtr<ID3D11Texture2D> array;
+            CHECK12(device->CreateTexture2D(&d,source,&array));
+            CHECK12(device->CreateShaderResourceView(array.Get(),nullptr,&views[i]));
+        }
+        UINT mass[4][20]{};
+        for(auto& row:mass)for(UINT corner:{4u,8u,12u,16u})row[corner]=0xFF;
+        UINT ids[4]{},materials[20]{};
+        float orientations[16]{};
+        for(UINT i=0;i<16;i+=5)orientations[i]=1.f;
+        const void* data[]={mass,ids,materials,orientations};
+        const UINT sizes[]={sizeof(mass),sizeof(ids),sizeof(materials),sizeof(orientations)};
+        constexpr UINT strides[]={80,16,80,64};
+        for(UINT i=0;i<4;++i) {
+            ComPtr<ID3D11Buffer> b;
+            if(!Buffer(b,data[i],sizes[i],D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS,strides[i]))return false;
+            D3D11_SHADER_RESOURCE_VIEW_DESC v{};
+            v.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;v.Buffer.NumElements=sizes[i]/strides[i];
+            CHECK12(device->CreateShaderResourceView(b.Get(),&v,&views[desc.arrays+i]));
+        }
+        D3D11_SAMPLER_DESC sample{};
+        sample.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        sample.AddressU=sample.AddressV=sample.AddressW=D3D11_TEXTURE_ADDRESS_WRAP;
+        sample.MaxAnisotropy=1;sample.ComparisonFunc=D3D11_COMPARISON_NEVER;sample.MaxLOD=D3D11_FLOAT32_MAX;
+        CHECK12(device->CreateSamplerState(&sample,&sampler));
+        return true;
+    }
+    bool Setup(const Bytes& v,const Bytes& p,bool hardware,bool native=true) {
+        D3D_FEATURE_LEVEL level=D3D_FEATURE_LEVEL_11_0;
+        CHECK12(D3D11CreateDevice(nullptr,hardware ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP,
+                                 nullptr,0,&level,1,D3D11_SDK_VERSION,&device,nullptr,&dc));
+        CHECK12(device->CreateVertexShader(v.data(),v.size(),nullptr,&vs));
+        CHECK12(device->CreatePixelShader(p.data(),p.size(),nullptr,&ps));
+        OnVertex(vs.Get(),v.data(),v.size());
+        OnPixel(ps.Get(),p.data(),p.size());
+        Program vtag{};
+        if(Tagged(vs.Get(),vtag)!=native || !Tagged(ps.Get(),desc))return false;
+        Bytes retained(desc.bytes);
+        if(!ReadProgram(ps.Get(),retained.data(),desc.bytes) || retained!=p)return false;
+        const D3D11_INPUT_ELEMENT_DESC elements[]={
+            {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"NORMAL",0,DXGI_FORMAT_R32G32B32_FLOAT,0,12,D3D11_INPUT_PER_VERTEX_DATA,0}};
+        CHECK12(device->CreateInputLayout(elements,2,v.data(),v.size(),&ia));
+        constexpr Vertex vertices[]={{-.85f,-.70f,.12f,0,1,0},{.7f,-.7f,.68f,0,1,0},
+                                      {-.85f,.8f,.22f,0,1,0},{.7f,.8f,.78f,0,1,0}};
+        constexpr unsigned short indices[]={0,2,1,1,2,3};
+        float systemData[152]{},worldData[16]{},params[64]{};
+        for(UINT i=0;i<16;i+=5) {
+            worldData[i]=1.f;
+            systemData[i]=systemData[i+16]=systemData[i+32]=1.f;
+            params[8+i]=1.f;
+        }
+        const UINT sizes[]={2,2};
+        std::memcpy(params+2,sizes,sizeof(sizes));
+        params[0]=params[1]=1.f;params[4]=params[5]=-1.f;
+        const UINT id=17;
+        std::memcpy(systemData+83,&id,4);
+        if(desc.user>sizeof(params) || !Buffer(vb,vertices,sizeof(vertices),D3D11_BIND_VERTEX_BUFFER) ||
+           !Buffer(ib,indices,sizeof(indices),D3D11_BIND_INDEX_BUFFER) ||
+           !Buffer(system,systemData,sizeof(systemData),D3D11_BIND_CONSTANT_BUFFER) ||
+           !Buffer(world,worldData,sizeof(worldData),D3D11_BIND_CONSTANT_BUFFER) ||
+           !Buffer(user,params,desc.user,D3D11_BIND_CONSTANT_BUFFER) || !Material())return false;
+        for(UINT i=0;i<8;++i) {
+            D3D11_TEXTURE2D_DESC d{};
+            d.Width=kW;d.Height=kH;d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
+            d.Format=i==7 ? DXGI_FORMAT_R32_TYPELESS : i==0 ? DXGI_FORMAT_R11G11B10_FLOAT :
+                     (i==2 || i==4) ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
+            d.BindFlags=i==7 ? D3D11_BIND_DEPTH_STENCIL : D3D11_BIND_RENDER_TARGET;
+            CHECK12(device->CreateTexture2D(&d,nullptr,&targets[i]));
+            if(i==7) {
+                D3D11_DEPTH_STENCIL_VIEW_DESC z{};
+                z.Format=DXGI_FORMAT_D32_FLOAT;z.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;
+                CHECK12(device->CreateDepthStencilView(targets[i].Get(),&z,&dsv));
+            } else CHECK12(device->CreateRenderTargetView(targets[i].Get(),nullptr,&rtv[i]));
+            d.BindFlags=0;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;d.Usage=D3D11_USAGE_STAGING;
+            CHECK12(device->CreateTexture2D(&d,nullptr,&read[i]));
+        }
+        D3D11_RASTERIZER_DESC r{};
+        r.CullMode=D3D11_CULL_BACK;r.FillMode=D3D11_FILL_SOLID;r.DepthClipEnable=TRUE;
+        CHECK12(device->CreateRasterizerState(&r,&raster));
+        D3D11_DEPTH_STENCIL_DESC z{};
+        z.DepthEnable=TRUE;z.DepthFunc=D3D11_COMPARISON_LESS_EQUAL;z.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ALL;
+        CHECK12(device->CreateDepthStencilState(&z,&test));
+        D3D11_BLEND_DESC b{};b.IndependentBlendEnable=TRUE;
+        for(UINT i=0;i<8;++i) {
+            auto& t=b.RenderTarget[i];
+            t.RenderTargetWriteMask=i<5 ? 15 : 0;
+            t.SrcBlend=t.SrcBlendAlpha=D3D11_BLEND_ONE;t.DestBlend=t.DestBlendAlpha=D3D11_BLEND_ZERO;
+            t.BlendOp=t.BlendOpAlpha=D3D11_BLEND_OP_ADD;
+        }
+        CHECK12(device->CreateBlendState(&b,&blend));
+        return true;
+    }
+    void Bind(float initial) {
+        dc->ClearState();
+        ID3D11RenderTargetView* target[7]{};
+        for(UINT i=0;i<7;++i) {
+            target[i]=rtv[i].Get();
+            const float color[]={.03f*float(i+1),.1f,.55f,.8f};
+            dc->ClearRenderTargetView(target[i],color);
+        }
+        dc->ClearDepthStencilView(dsv.Get(),D3D11_CLEAR_DEPTH,initial,0);
+        dc->OMSetRenderTargets(7,target,dsv.Get());
+        dc->OMSetBlendState(blend.Get(),nullptr,~0u);
+        dc->OMSetDepthStencilState(test.Get(),0);
+        const D3D11_VIEWPORT vp{0.f,0.f,float(kW),float(kH),0.f,1.f};
+        dc->RSSetState(raster.Get());dc->RSSetViewports(1,&vp);
+        dc->VSSetShader(vs.Get(),nullptr,0);dc->PSSetShader(ps.Get(),nullptr,0);
+        dc->VSSetConstantBuffers(0,1,system.GetAddressOf());dc->VSSetConstantBuffers(1,1,world.GetAddressOf());
+        dc->PSSetConstantBuffers(0,1,system.GetAddressOf());dc->PSSetConstantBuffers(2,1,user.GetAddressOf());
+        for(UINT i=0;i<desc.arrays+4;++i)dc->PSSetShaderResources(i,1,views[i].GetAddressOf());
+        for(UINT i=0;i<2;++i)dc->PSSetSamplers(i,1,sampler.GetAddressOf());
+        constexpr UINT stride=24,offset=0;
+        dc->IASetInputLayout(ia.Get());
+        dc->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        dc->IASetVertexBuffers(0,1,vb.GetAddressOf(),&stride,&offset);
+        dc->IASetIndexBuffer(ib.Get(),DXGI_FORMAT_R16_UINT,0);
+    }
+    bool Snapshot(Bytes& bytes) {
+        bytes.clear();
+        dc->OMSetRenderTargets(0,nullptr,nullptr);
+        for(UINT i=0;i<8;++i) {
+            dc->CopyResource(read[i].Get(),targets[i].Get());
+            D3D11_MAPPED_SUBRESOURCE m{};CHECK12(dc->Map(read[i].Get(),0,D3D11_MAP_READ,0,&m));
+            const UINT row=kW*((i==2 || i==4) ? 8u : 4u);
+            for(UINT y=0;y<kH;++y) {
+                const auto* data=static_cast<const unsigned char*>(m.pData)+m.RowPitch*y;
+                bytes.insert(bytes.end(),data,data+row);
+            }
+            dc->Unmap(read[i].Get(),0);
+        }
+        return true;
+    }
+    bool Verify(const Bytes& vertex,const Bytes& pixel,bool hardware) {
+        if(!Setup(vertex,pixel,hardware))return false;
+        Bytes blank,expected;
+        Bind(1.f);if(!Snapshot(blank))return false;
+        Bind(1.f);
+        Observe(dc.Get(),6,vertex.data());
+        dc->DrawIndexed(6,0,0);
+        if(!Snapshot(expected) || expected==blank)return false;
+        const auto depth=expected.size()-kW*kH*4;
+        UINT covered=0;
+        for(std::size_t i=depth;i<expected.size();i+=4)if(std::memcmp(expected.data()+i,blank.data()+i,4))++covered;
+        std::printf("original terrain pixels=%u, bytes across 7 MRT + depth=%zu\n",covered,expected.size());
+        return covered>100;
+    }
+};
+
+// Portable test fixture. Its original shaders exercise the same resource
+// dimensions, structured strides and five outputs without any game data.
+bool Independent() {
+    constexpr char source[]=R"(
+cbuffer xgl_system : register(b0) {float4 camera[38];};
+cbuffer xgl_transform : register(b1) {float4 world[4];};
+cbuffer xgl_user_param : register(b2) {float4 terrain[7];};
+Texture2DArray g_color_array:register(t0);
+Texture2DArray g_N_array:register(t1);
+SamplerState g_color_array_sampler:register(s0);
+SamplerState g_N_array_sampler:register(s1);
+struct Layer {uint4 v[5];};
+StructuredBuffer<Layer> g_mass:register(t2);
+StructuredBuffer<uint4> g_material_id_list:register(t3);
+StructuredBuffer<Layer> g_materials:register(t4);
+StructuredBuffer<float4x4> g_orientations:register(t5);
+struct In {float4 pos:SV_POSITION;float3 eye:EYE_VECTOR;float3 view:VIEW_POSITION;float3 n:NORMAL;float3 p:LOCAL_POS;};
+In vertex(float3 p:POSITION,float3 n:NORMAL) {
+    In o;o.pos=float4(p,world[3].w);o.eye=n;o.view=p;o.n=n;o.p=p;return o;
+}
+struct Out {float4 a:SV_TARGET0;float4 b:SV_TARGET1;float4 c:SV_TARGET2;float4 d:SV_TARGET3;float4 e:SV_TARGET4;};
+Out pixel(In i) {
+    Out o;float3 uv=float3(i.p.xy,0);
+    o.a=g_color_array.Sample(g_color_array_sampler,uv);
+    o.b=g_N_array.Sample(g_N_array_sampler,uv);
+    o.c=float4(i.eye+i.n+camera[0].xyz,1);
+    o.d=float4(g_mass[0].v[1].x/255.0,g_material_id_list[0].x,g_materials[0].v[0].x,g_orientations[0][0].x);
+    o.e=float4(i.view,i.pos.z+terrain[0].x);return o;
+}
+)";
+    auto compile=[](const char* code,const char* entry,const char* profile,Bytes& out) {
+        ComPtr<ID3DBlob> blob;
+        CHECK12(D3DCompile(code,std::strlen(code),"field resource fixture",nullptr,nullptr,entry,profile,
+                           D3DCOMPILE_ENABLE_STRICTNESS,0,&blob,nullptr));
+        const auto* first=static_cast<const unsigned char*>(blob->GetBufferPointer());
+        out.assign(first,first+blob->GetBufferSize());
+        return true;
+    };
+    Bytes vs,ps,bad;
+    if(!compile(source,"vertex","vs_5_0",vs) || !compile(source,"pixel","ps_5_0",ps))return false;
+    Program p{};
+    if(VertexMatch(vs.data(),vs.size()) || !DescribePixel(ps.data(),ps.size(),p) ||
+       p.system!=608 || p.user!=112 || p.arrays!=2 || p.outputs!=5)return false;
+    std::string wrong(source);
+    wrong[wrong.find("register(t5)")+10]='7';
+    if(!compile(wrong.c_str(),"pixel","ps_5_0",bad) || DescribePixel(bad.data(),bad.size(),p))return false;
+    if(DescribePixel(nullptr,0,p) || DescribePixel(vs.data(),vs.size(),p))return false;
+    Fixture fixture;
+    if(!fixture.Setup(vs,ps,false,false))return false;
+    Bytes blank,drawn,hidden;
+    fixture.Bind(1.f);if(!fixture.Snapshot(blank))return false;
+    fixture.Bind(1.f);fixture.dc->DrawIndexed(6,0,0);
+    if(!fixture.Snapshot(drawn) || drawn.size()!=blank.size())return false;
+    std::size_t offset=0;
+    for(UINT i=0;i<8;++i) {
+        const auto bytes=kW*kH*((i==2 || i==4) ? 8u : 4u);
+        const bool changed=std::memcmp(drawn.data()+offset,blank.data()+offset,bytes)!=0;
+        if(changed!=(i<5 || i==7))return false;
+        offset+=bytes;
+    }
+    fixture.Bind(0.f);if(!fixture.Snapshot(blank))return false;
+    fixture.Bind(0.f);fixture.dc->DrawIndexed(6,0,0);
+    if(!fixture.Snapshot(hidden) || hidden!=blank)return false;
+    std::puts("terrain WARP: 7 MRT, 5 writes, 2 preserved, depth rejection, resource signature and invalid slots passed");
+    return true;
+}
+}
+int main(int argc,char** argv) {
+    if(argc==1)return Independent() ? 0 : 7;
+    const bool hw=argc==2 && !std::strcmp(argv[1],"--hardware");
+    const bool check=hw || (argc==2 && !std::strcmp(argv[1],"--warp"));
+    if(argc!=2 || (!check && std::strcmp(argv[1],"--audit"))) {
+        std::puts("SKIP: supply local Deferred pairs via --audit on binary stdin");
+        return 77;
+    }
+    _setmode(_fileno(stdin),_O_BINARY);
+    UINT n=0;
+    if(std::fread(&n,sizeof(n),1,stdin)!=1 || !n || n>1024)return 1;
+    std::set<UINT> variant;
+    UINT arrays[3]{};
+    std::set<std::pair<UINT,UINT>> constants;
+    for(UINT i=0;i<n;++i) {
+        Bytes vs,ps;
+        if(!Read(vs) || !Read(ps))return 2;
+        Program desc{};
+        if(!VertexMatch(vs.data(),vs.size()) || !DescribePixel(ps.data(),ps.size(),desc)) {
+            std::printf("invalid Deferred pair %u: %zu/%zu\n",i,vs.size(),ps.size());
+            return 3;
+        }
+        if(desc.arrays<1 || desc.arrays>2 || desc.outputs!=5 || desc.bytes!=ps.size())return 4;
+        if(check && !Fixture{}.Verify(vs,ps,hw))return 6;
+        ++arrays[desc.arrays];
+        variant.insert(desc.signature);
+        constants.emplace(desc.system,desc.user);
+        vs[vs.size()-1]^=1;
+        if(VertexMatch(vs.data(),vs.size()) || DescribePixel(vs.data(),vs.size(),desc) ||
+           DescribePixel(ps.data(),64,desc))return 5;
+    }
+    std::printf("Deferred pairs=%u pixel variants=%zu oneArray=%u twoArrays=%u cb0/b2",n,variant.size(),arrays[1],arrays[2]);
+    for(const auto& p:constants)std::printf(" %u/%u",p.first,p.second);
+    std::puts("");
+    return 0;
+}

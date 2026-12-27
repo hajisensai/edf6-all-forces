@@ -293,6 +293,9 @@ struct Renderer::Impl {
     void Pack(const Frame& frame) noexcept {
         // All resources are from the current submissions, not a stale
         // copy retained across terrain deformation or a world-origin shift.
+        // The ZPass reads b0's view/projection in the first 192 bytes.
+        // EDF's per-object 0x112D0F0 toggle changes a later field; the
+        // 0x112E650 refresh leaves these matrices unchanged throughout.
         context->CopySubresourceRegion(raw.Get(),0,0,0,0,frame.system.Get(),0,nullptr);
         for(std::size_t i=0;i<frame.draws.size();++i) {
             const auto& d=frame.draws[i];const auto& m=layout.meshes[i];
@@ -305,7 +308,7 @@ struct Renderer::Impl {
         context->Dispatch(kWords/64,layout.rows,1);
         context->ClearState();
     }
-    bool Execute(ID3D11Texture2D* target,const Frame& frame,Stats& stats) noexcept {
+    bool Execute(ID3D11Texture2D* target,UINT subresource,const Frame& frame,Stats& stats) noexcept {
         const auto completed=done->GetCompletedValue();
         if(completed==UINT64_MAX || FAILED(device->GetDeviceRemovedReason()) || FAILED(graphics->GetDeviceRemovedReason()))
             return Check(DXGI_ERROR_DEVICE_REMOVED,"field device removed");
@@ -315,7 +318,9 @@ struct Renderer::Impl {
         if(!Capacity(layout.rows)){stats.failure="field resizing";return false;}
         if(!Record(slot,frame))return false;
         Scope restore(context.Get(),isolated.Get());
-        context->CopyResource(z.host.Get(),target);
+        // A cascaded shadow map uses a single slice of a D32 array.
+        // Copy only that complete subresource. Adjacent cascades stay live.
+        context->CopySubresourceRegion(z.host.Get(),0,0,0,0,target,subresource,nullptr);
         Pack(frame);
         const auto next=serial+1;
         if(!Check(context->Signal(ready11.Get(),next),"field signal"))return false;
@@ -326,7 +331,7 @@ struct Renderer::Impl {
         if(!Check(queue->Signal(done.Get(),next),"field done"))return false;
         slot.complete=serial=next;
         if(!Check(context->Wait(done11.Get(),serial),"field consumer wait"))return false;
-        context->CopyResource(target,z.host.Get());
+        context->CopySubresourceRegion(target,subresource,0,0,0,z.host.Get(),0,nullptr);
         stats.issued=UINT(frame.draws.size());stats.indices=layout.indices;stats.bytes=layout.rows*kPitch;
         return true;
     }
@@ -344,12 +349,16 @@ bool Renderer::Run(ID3D11DeviceContext* context,const Programs& code,const Frame
     D3D11_DEPTH_STENCIL_VIEW_DESC view{};frame.depth->GetDesc(&view);
     ComPtr<ID3D11Resource> resource;frame.depth->GetResource(&resource);
     ComPtr<ID3D11Texture2D> target;
-    if(view.Format!=DXGI_FORMAT_D32_FLOAT || view.ViewDimension!=D3D11_DSV_DIMENSION_TEXTURE2D || view.Flags ||
-       view.Texture2D.MipSlice || !resource || FAILED(resource.As(&target))) {
+    const bool array=view.ViewDimension==D3D11_DSV_DIMENSION_TEXTURE2DARRAY;
+    const UINT slice=array ? view.Texture2DArray.FirstArraySlice : 0;
+    if(view.Format!=DXGI_FORMAT_D32_FLOAT || view.Flags ||
+       (array ? view.Texture2DArray.ArraySize!=1 : view.ViewDimension!=D3D11_DSV_DIMENSION_TEXTURE2D) ||
+       (array ? view.Texture2DArray.MipSlice : view.Texture2D.MipSlice) || !resource || FAILED(resource.As(&target))) {
         stats.failure="field depth view";return false;
     }
     D3D11_TEXTURE2D_DESC d{};target->GetDesc(&d);
-    if(d.MipLevels!=1 || d.ArraySize!=1 || d.SampleDesc.Count!=1) {stats.failure="field depth shape";return false;}
+    if(d.MipLevels!=1 || slice>=d.ArraySize || d.SampleDesc.Count!=1) {stats.failure="field depth shape";return false;}
+    stats.slice=slice;
     const Key key{d.Width,d.Height,frame.raster,frame.test};
     if(state_ && state_->owner.Get()!=context)Reset();
     if(state_ && !state_->key.Same(key)) {
@@ -363,7 +372,7 @@ bool Renderer::Run(ID3D11DeviceContext* context,const Programs& code,const Frame
         if(!state_){stats.failure="field allocation";return false;}
         state_->owner=context;state_->key=key;state_->Init(code);
     }
-    if(!state_->fault && state_->Execute(target.Get(),frame,stats))return true;
+    if(!state_->fault && state_->Execute(target.Get(),slice,frame,stats))return true;
     if(state_->fault) {
         stats.failure=state_->fault;stats.error=state_->error;
         if(state_->device && (!state_->serial || state_->done->GetCompletedValue()>=state_->serial)) {

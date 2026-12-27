@@ -1,5 +1,6 @@
 #include "gpufx_field12_game.h"
 #include "gpufx_field12.h"
+#include "gpufx_field_color12.h"
 #include "../edf_layout.h"
 #include "../memory.h"
 #include "../plugin_log.h"
@@ -13,8 +14,9 @@ using Byte=unsigned char;
 using Microsoft::WRL::ComPtr;
 constexpr unsigned kField=0x10EE90,kIndexed=0x10F8CC,kEndCall=0x11E403C,kEnd=0x11E1590;
 constexpr unsigned kSubmitCall=0x11E4029,kSubmit=0x11E1630;
+constexpr unsigned kShadowSubmitCall=0x11E40BC,kShadowEndCall=0x11E40D2;
 constexpr GUID kProgram={0x570d7f67,0xbc07,0x4173,{0xb3,0xe4,0xfd,0x73,0x37,0x09,0x99,0xa8}};
-bool enabled=false,observe=false;
+bool enabled[2]{},observe=false,queueOnly=false;
 struct Counts {
     unsigned calls[4]{},triangles[4]{};
     unsigned vbMismatch=0,ibMismatch=0,owners=0;
@@ -23,22 +25,26 @@ struct Counts {
 thread_local Counts draws{};
 thread_local unsigned frames=0;
 thread_local bool reported[4]{};
-thread_local bool usedView=false;
+thread_local bool usedView[2]{};
 
 // Tag only the two immutable, byte-checked ZPass shaders. The shader
 // object owns the copy, so its lifetime is identical to the native cache.
 HRESULT STDMETHODCALLTYPE Vertex(ID3D11Device* device,const void* bytes,SIZE_T length,ID3D11ClassLinkage* classes,
                                  ID3D11VertexShader** out) noexcept {
     const auto hr=device->CreateVertexShader(bytes,length,classes,out);
-    if(SUCCEEDED(hr) && out && *out && !classes && field12::MatchesShader(bytes,length,true))
-        (*out)->SetPrivateData(kProgram,UINT(length),bytes);
+    if(SUCCEEDED(hr) && out && *out && !classes) {
+        if(observe)fieldcolor::OnVertex(*out,bytes,length);
+        if(field12::MatchesShader(bytes,length,true))(*out)->SetPrivateData(kProgram,UINT(length),bytes);
+    }
     return hr;
 }
 HRESULT STDMETHODCALLTYPE Pixel(ID3D11Device* device,const void* bytes,SIZE_T length,ID3D11ClassLinkage* classes,
                                 ID3D11PixelShader** out) noexcept {
     const auto hr=device->CreatePixelShader(bytes,length,classes,out);
-    if(SUCCEEDED(hr) && out && *out && !classes && field12::MatchesShader(bytes,length,false))
-        (*out)->SetPrivateData(kProgram,UINT(length),bytes);
+    if(SUCCEEDED(hr) && out && *out && !classes) {
+        if(observe)fieldcolor::OnPixel(*out,bytes,length);
+        if(field12::MatchesShader(bytes,length,false))(*out)->SetPrivateData(kProgram,UINT(length),bytes);
+    }
     return hr;
 }
 bool Bytecode(ID3D11DeviceChild* shader,void* code,UINT bytes) noexcept {
@@ -49,6 +55,10 @@ using SubmitFn=void(*)(Byte*,Byte*,int);
 bool IsField(const Byte* object) noexcept {
     const auto* vtable=object ? At<Byte*>(object,0) : nullptr;
     return vtable && At<Byte*>(vtable,8)==image+kField && !At<void*>(object,0x18);
+}
+field12::Submission Classify(const Byte* object) noexcept {
+    if(queueOnly && object && At<void*>(object,0x18))return field12::Submission::queued;
+    return IsField(object) ? field12::Submission::terrain : field12::Submission::barrier;
 }
 struct Capture {
     field12::Renderer renderer;
@@ -61,27 +71,31 @@ struct Capture {
     Byte* owner=nullptr;
     Byte** list=nullptr;
     std::size_t first=0,end=0,next=0;
+    std::vector<Byte*> direct;
+    unsigned runs=0,queued=0;
     const char* rejected=nullptr;
     unsigned attempts=0,submitted=0,failed=0;
-    std::uint64_t totalDraws=0,totalIndices=0;
+    std::uint64_t totalDraws=0,totalIndices=0,totalRuns=0;
     bool replay=false,held=false;
+    int pass=0;
 
     void Clear() noexcept {
-        frame.draws.clear();frame.depth.Reset();frame.system.Reset();
+        frame.draws.clear();direct.clear();frame.depth.Reset();frame.system.Reset();
         context=nullptr;owner=nullptr;vertex.Reset();pixel.Reset();
         rejected=nullptr;held=false;
     }
-    void Begin(Byte* commander) noexcept {
+    void Begin(Byte* commander,int stage) noexcept {
+        pass=stage;
         system=commander;first=end=next=0;
-        list=At<Byte**>(system,0x60);
-        const auto count=At<std::size_t>(system,0x70);
+        // Command 4 walks the view list at 0x11E400B, or the shadow
+        // list at 0x11E4099. Both use the same FieldRender ZPass.
+        list=At<Byte**>(system,pass==3 ? 0x20 : 0x60);
+        const auto count=At<std::size_t>(system,pass==3 ? 0x30 : 0x70);
         if(!list || count>65536 || !Readable(list,count*sizeof(Byte*)))return;
-        // Only contiguous, direct submissions. No reordering across
-        // other geometry, occlusion queries or the native batch flush.
-        for(std::size_t i=0,run=0;i<count;++i) {
-            if(!IsField(list[i])){run=0;continue;}
-            if(++run>end-first){first=i+1-run;end=i+1;}
-        }
+        const auto chosen=field12::Select(count,[&](std::size_t i){return Classify(list[i]);});
+        if(!chosen.terrain)return;
+        try {direct.reserve(chosen.terrain);}catch(...){return;}
+        first=chosen.first;end=chosen.end;runs=unsigned(chosen.runs);queued=0;
     }
     const char* Add(ID3D11DeviceContext* c,UINT n,Byte* self) noexcept {
         if(owner!=self || (context && context!=c))return "field submission changed";
@@ -143,47 +157,60 @@ struct Capture {
         try {frame.draws.push_back(std::move(draw));}catch(...){return "field capture memory";}
         return nullptr;
     }
-    void Finish(std::size_t exclusive) {
+    void Finish() {
         field12::Stats stats{};
         const bool ok=!rejected && held && renderer.Run(context,code,frame,stats);
         if(ok) {
-            ++submitted;totalDraws+=stats.issued;totalIndices+=stats.indices;
+            ++submitted;totalDraws+=stats.issued;totalIndices+=stats.indices;totalRuns+=runs;
         } else {
             ++failed;
             if(held) {
                 // Nothing was published. The commander's direct objects
                 // are still alive and their draw call is no longer held.
                 replay=true;
-                for(auto i=first;i<exclusive;++i)reinterpret_cast<SubmitFn>(image+kSubmit)(system,list[i],0);
+                // Queued non-terrain submissions have already been made
+                // once. Never replay them, even on a device failure.
+                for(auto* object:direct)reinterpret_cast<SubmitFn>(image+kSubmit)(system,object,pass);
                 replay=false;
             }
         }
         if(++attempts%300==0 || (ok ? submitted==1 : failed==1)) {
             const auto* why=rejected ? rejected : stats.failure ? stats.failure : "empty run";
-            Log("FIELD12 native attempts=%u submitted=%u fallback=%u totalDraws=%llu totalIndices=%llu "
-                "objects=%zu draws=%u indices=%u bytes=%u status=%s hr=%08lX",
-                attempts,submitted,failed,static_cast<unsigned long long>(totalDraws),static_cast<unsigned long long>(totalIndices),
-                exclusive-first,stats.issued,stats.indices,stats.bytes,ok ? "active" : why,stats.error);
+            Log("FIELD12 %s attempts=%u submitted=%u fallback=%u totalDraws=%llu totalIndices=%llu "
+                "objects=%zu draws=%u indices=%u bytes=%u status=%s hr=%08lX slice=%u runs=%u queued=%u totalRuns=%llu",
+                pass==3 ? "shadow" : "native",attempts,submitted,failed,
+                static_cast<unsigned long long>(totalDraws),static_cast<unsigned long long>(totalIndices),
+                direct.size(),stats.issued,stats.indices,stats.bytes,ok ? "active" : why,stats.error,stats.slice,
+                runs,queued,static_cast<unsigned long long>(totalRuns));
         }
-        Clear();usedView=true;
+        Clear();usedView[pass==3]=true;
     }
 };
-Capture capture; // only the commander's immediate render thread
+Capture captures[2]; // separate ring, DSV dimensions and counters for each pass
 void Submit(Byte* commander,Byte* obj,int pass) {
     const auto original=reinterpret_cast<SubmitFn>(image+kSubmit);
-    if(!enabled || usedView || pass || !commander){original(commander,obj,pass);return;}
-    auto& q=capture;
-    if(!q.next)q.Begin(commander);
+    const unsigned which=pass==3;
+    if(!enabled[which] || usedView[which] || (pass && pass!=3) || !commander){original(commander,obj,pass);return;}
+    auto& q=captures[which];
+    if(!q.next)q.Begin(commander,pass);
     const auto index=q.next++;
     if(index<q.first || index>=q.end){original(commander,obj,pass);return;}
-    if(q.system!=commander || q.list[index]!=obj || !IsField(obj)) {
-        if(index>q.first)q.Finish(index);
-        usedView=true;original(commander,obj,pass);return;
+    const auto action=q.system==commander && q.list[index]==obj ? Classify(obj) : field12::Submission::barrier;
+    if(action==field12::Submission::queued) {
+        ++q.queued;
+        original(commander,obj,pass);
+        if(index+1==q.end)q.Finish();
+        return;
     }
+    if(action!=field12::Submission::terrain || q.direct.size()==q.direct.capacity()) {
+        if(index>q.first)q.Finish();
+        usedView[which]=true;original(commander,obj,pass);return;
+    }
+    q.direct.push_back(obj);
     q.owner=obj;
     original(commander,obj,pass);
     q.owner=nullptr;
-    if(index+1==q.end)q.Finish(q.end);
+    if(index+1==q.end)q.Finish();
 }
 
 void Inspect(ID3D11DeviceContext* c,unsigned pass,Byte* self) noexcept {
@@ -252,7 +279,9 @@ void CheckBuffers(ID3D11DeviceContext* c,Byte* self,UINT n) noexcept {
     ++draws.ibMismatch;
 }
 void Indexed(ID3D11DeviceContext* c,UINT n,unsigned pass,Byte* self) noexcept {
+    auto& capture=captures[pass==3];
     if(observe && !capture.replay && pass<4 && self) {
+        if(pass==1)fieldcolor::Observe(c,n,self);
         if(!reported[pass]){reported[pass]=true;Inspect(c,pass,self);}
         ++draws.calls[pass];draws.triangles[pass]+=n/3;
         if(!pass) {
@@ -260,7 +289,7 @@ void Indexed(ID3D11DeviceContext* c,UINT n,unsigned pass,Byte* self) noexcept {
             if(frames<2 || frames%300==0)CheckBuffers(c,self,n);
         }
     }
-    if(enabled && !pass && capture.owner && !capture.replay) {
+    if(enabled[pass==3] && (!pass || pass==3) && capture.owner && !capture.replay) {
         if(!capture.rejected)capture.rejected=capture.Add(c,n,self);
         if(!capture.rejected)capture.held=true;
         if(capture.held)return;
@@ -269,8 +298,12 @@ void Indexed(ID3D11DeviceContext* c,UINT n,unsigned pass,Byte* self) noexcept {
     c->DrawIndexed(n,0,0);
 }
 void End(Byte* commander,int pass) {
+    captures[pass==3].next=0;
+    if(pass==3) {
+        reinterpret_cast<void(*)(Byte*,int)>(image+kEnd)(commander,pass);
+        return;
+    }
     const bool sample=observe && (frames<3 || frames%300==0);
-    capture.next=0;
     std::uint64_t objects=0;
     unsigned fields=0,direct=0,runs=0,longest=0,run=0;
     if(sample && !pass && commander) {
@@ -318,10 +351,10 @@ bool ShaderSite(unsigned site,Byte slot,std::uintptr_t target) noexcept {
 void BeginNativeField12View() noexcept {
     // Umbra may return many independent chunks of 64 objects in one
     // view. A depth transfer per chunk would overwhelm the draw cost.
-    usedView=false;
+    usedView[0]=usedView[1]=false;
 }
-bool InstallNativeField12(bool probe,bool enable) noexcept {
-    if((!probe && !enable) || !image)return false;
+bool InstallNativeField12(bool probe,bool enable,bool shadow) noexcept {
+    if((!probe && !enable && !shadow) || !image)return false;
     constexpr Byte passSave[]={0x44,0x89,0x44,0x24,0x28};
     constexpr Byte ownerSave[]={0x48,0x89,0x4c,0x24,0x38};
     constexpr Byte args[]={0x49,0x8b,0x4d,0x08,0x48,0x8b,0x01,0x45,0x33,0xc9,0x45,0x33,0xc0};
@@ -329,10 +362,12 @@ bool InstallNativeField12(bool probe,bool enable) noexcept {
     constexpr Byte list[]={0x49,0x8B,0x5D,0x60,0x49,0x8B,0x45,0x70};
     constexpr Byte end[]={0x33,0xD2,0x49,0x8B,0xCD,0xE8,0x4F,0xD5,0xFF,0xFF};
     if(!Matches(0x10EEC3,passSave,sizeof(passSave)) || !Matches(0x10EECE,ownerSave,sizeof(ownerSave)) ||
-       !Matches(0x10F8BF,args,sizeof(args)) || !Matches(kIndexed,call,sizeof(call)) ||
-       !Matches(0x11E400B,list,sizeof(list)) || !Matches(0x11E4037,end,sizeof(end)))return false;
-    const bool canDraw=enable && Fingerprint(kField,0xAD0,0x739F1133) &&
-        Fingerprint(0x11E400B,0x31,0x1F9D628B) && Fingerprint(0x11E1776,0x1C,0x31A627BC) &&
+       !Matches(0x10F8BF,args,sizeof(args)) || !Matches(kIndexed,call,sizeof(call)))return false;
+    const bool mainSites=Matches(0x11E400B,list,sizeof(list)) && Matches(0x11E4037,end,sizeof(end));
+    const bool depthVerified=enable && Fingerprint(0x11E400B,0x31,0x1F9D628B);
+    const bool shadowVerified=shadow && Fingerprint(0x11E4099,0x39,0x98E34515) && Fingerprint(0x11E40CA,0xD,0x81E1F1C0);
+    const bool canDraw=(probe || depthVerified || shadowVerified) && Fingerprint(kField,0xAD0,0x739F1133) &&
+        Fingerprint(0x11E1776,0x1C,0x31A627BC) &&
         Fingerprint(0x1161DE9,0x23,0xB90B9FF0) && Fingerprint(0x1162129,0x23,0x44513818);
     // At this call only, carry the saved pass and render object in the
     // two zero argument slots. The return address adds eight to both offsets.
@@ -340,16 +375,25 @@ bool InstallNativeField12(bool probe,bool enable) noexcept {
                   0x48,0xb8,0,0,0,0,0,0,0,0,0xff,0xe0};
     const auto address=reinterpret_cast<std::uintptr_t>(&Indexed);
     std::memcpy(entry+14,&address,sizeof(address));
-    bool changed=false;
-    const bool ok=RedirectCall(image+kEndCall,image+kEnd,reinterpret_cast<void*>(&End),changed) && changed &&
-        edf::RedirectToCode(image+kIndexed,call,sizeof(call),entry,sizeof(entry));
-    observe=ok && probe;
-    bool submit=false;
-    enabled=ok && canDraw &&
+    auto redirect=[](unsigned site,unsigned target,void* hook) noexcept {
+        bool changed=false;
+        return RedirectCall(image+site,image+target,hook,changed) && changed;
+    };
+    const bool depthEnd=(probe || depthVerified) && mainSites && redirect(kEndCall,kEnd,reinterpret_cast<void*>(&End));
+    const bool shadowEnd=shadowVerified && redirect(kShadowEndCall,kEnd,reinterpret_cast<void*>(&End));
+    const bool ok=(depthEnd || shadowEnd) && edf::RedirectToCode(image+kIndexed,call,sizeof(call),entry,sizeof(entry));
+    observe=ok && probe && depthEnd;
+    const bool shaders=ok && canDraw &&
         ShaderSite(0x1161E03,0x78,reinterpret_cast<std::uintptr_t>(&Pixel)) &&
-        ShaderSite(0x1162143,0x60,reinterpret_cast<std::uintptr_t>(&Vertex)) &&
-        RedirectCall(image+kSubmitCall,image+kSubmit,reinterpret_cast<void*>(&Submit),submit) && submit;
-    Log("FIELD12 geometry probe installed=%d native=%d verified=%d",observe,enabled,canDraw);
-    return ok && (!enable || enabled);
+        ShaderSite(0x1162143,0x60,reinterpret_cast<std::uintptr_t>(&Vertex));
+    enabled[0]=shaders && depthEnd && depthVerified && redirect(kSubmitCall,kSubmit,reinterpret_cast<void*>(&Submit));
+    enabled[1]=shaders && shadowEnd && redirect(kShadowSubmitCall,kSubmit,reinterpret_cast<void*>(&Submit));
+    // 0x11E1630's non-null batch branch only appends to a vector,
+    // 0x11E43F0 grows that vector and 0x11E1590 executes it later.
+    queueOnly=shaders && Fingerprint(kSubmit,0x146,0xAD11EE92) &&
+              Fingerprint(0x11E43F0,0x130,0x557F2096) && Fingerprint(kEnd,0xA0,0x1A256FB9);
+    Log("FIELD12 geometry probe installed=%d native=%d verified=%d shadow=%d colourProbe=%d queueOnly=%d",
+        observe,enabled[0],canDraw,enabled[1],observe && shaders,queueOnly);
+    return ok && (!enable || enabled[0]) && (!shadow || enabled[1]) && (!probe || observe);
 }
 }

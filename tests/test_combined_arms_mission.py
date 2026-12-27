@@ -222,6 +222,15 @@ class CombinedArmsMissionTest(unittest.TestCase):
                 score = summarize160(dx)
                 self.assertEqual(score['valid'],passed)
                 self.assertEqual(score['post_shared_observed'],passed)
+            for setting, kind in [('NativeField12','native'), ('NativeFieldShadow12','shadow')]:
+                (dx/'run.json').write_text(json.dumps(dict(settings,ini=['NativePresent12=1',setting+'=1'])))
+                field = f'\n[00:00:01.060] FIELD12 {kind} attempts=3 submitted=2 fallback=1 totalDraws=128 totalIndices=393216 status=active'
+                logfile.write_text(text + field)
+                self.assertEqual(summarize160(dx)['field12'][kind]['submitted'],2)
+                self.assertTrue(summarize160(dx)['valid'])
+                for bad in ('',field+field,field.replace('submitted=2','submitted=3'),field.replace('Draws=128','Draws=0')):
+                    logfile.write_text(text + bad)
+                    self.assertFalse(summarize160(dx)['valid'])
             import stage_steel_primer
             primer = {k:dict(source_sha256='a'*64,candidate_sha256='b'*64) for k in stage_steel_primer.FILES}
             logfile.write_text(text)
