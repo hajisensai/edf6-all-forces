@@ -17,7 +17,7 @@ struct Report {
 };
 struct Totals {
     std::atomic<unsigned> calls{0},eligible{0},apart{0},checked{0},wrong{0};
-    std::atomic<unsigned> dual{0},dualApart{0},dualChecks{0},planes{0},seen{0},reused{0};
+    std::atomic<unsigned> dual{0},dualApart{0},dualChecks{0},planes{0},seen{0},reused{0},boxSeparated{0};
 } totals;
 std::atomic<bool> disabled{false};
 std::atomic<unsigned> mode{0};   // 0 disabled, 1 normal, 2 periodic audit, 3 full comparison
@@ -172,6 +172,7 @@ std::uintptr_t Finalize(void* task,void* context,void* a3,void* a4) {
             totals.dualChecks.fetch_add(report.dualChecks,std::memory_order_relaxed);
             totals.planes.fetch_add(report.planes,std::memory_order_relaxed);
             totals.seen.fetch_add(report.cache.seen,std::memory_order_relaxed);
+            totals.boxSeparated.fetch_add(report.cache.boxSeparated,std::memory_order_relaxed);
             totals.reused.fetch_add(report.cache.reused,std::memory_order_relaxed);
         }
     }
@@ -188,8 +189,9 @@ void ReportWindow() noexcept {
     BodyReport();DrainSlow();
     const auto planes=totals.planes.exchange(0);
     const auto seen=totals.seen.exchange(0),reused=totals.reused.exchange(0);
-    if(calls && (Cfg().perfProbe || wrong))
-        Log("PERF PLANE apart=%u prepared=%u reused=%u",planes,seen,reused);
+    const auto boxSeparated=totals.boxSeparated.exchange(0);
+    if(calls && (Cfg().perfProbe || Cfg().perfCombat || wrong))
+        Log("PERF PLANE apart=%u prepared=%u reused=%u extra=%u",planes,seen,reused,boxSeparated);
     const auto dual=totals.dual.exchange(0),apartDual=totals.dualApart.exchange(0),checksDual=totals.dualChecks.exchange(0);
     if(dual && (Cfg().perfProbe || wrong))
         Log("PERF STARTCOLLECT calls=%u apart=%u checked=%u",dual,apartDual,checksDual);

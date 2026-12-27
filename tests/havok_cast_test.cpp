@@ -113,6 +113,34 @@ void ExtremeInputs() {
         }
     }
 }
+void RotatedBox() {
+    // A small face near the corner of the *world* AABB lies entirely
+    // outside the long box in its own frame. The original seven axes
+    // cannot establish this separation.
+    Pair s{};
+    s.q.flags=256;
+    s.q.axis[0][0]=.8f;s.q.axis[0][1]=-.6f;
+    s.q.axis[1][0]=.6f;s.q.axis[1][1]=.8f;
+    s.q.axis[2][2]=1;
+    s.a[3]=.2f;s.a[7]=.2f;
+    for(unsigned i=0;i<8;++i) {
+        s.b[i*3]=i&1 ? 2.1f : 1.9f;
+        s.b[i*3+1]=i&2 ? 20.f : -20.f;
+        s.b[i*3+2]=i&4 ? 1.f : -1.f;
+    }
+    LastFace memo{};
+    auto reject=[&] {return Apart(s.a,s.n,s.b,8,s.q,s.limit,true,.1f,nullptr,&memo);};
+    Check(reject() && memo.boxSeparated==1,"rotated long box separated only by the new directions");
+    Check(reject() && memo.boxSeparated==2 && memo.reused==1,"cached box support reused");
+    s.q.translation[0]=2.f;
+    Check(!reject(),"translation into the face cannot reuse a previous verdict");
+    s.q.translation[0]=0;
+    s.q.motion[0]=1.6f;s.q.motion[1]=1.2f;
+    Check(!reject(),"sweep reaches box in its rotated frame");
+    s.q.motion[0]=s.q.motion[1]=0;
+    s.n=4;s.a[9]=1.6f;s.a[10]=1.2f;
+    Check(!reject(),"fourth vertex reaches rotated box");
+}
 void Conditions() {
     // The origin lies inside the axis-aligned box but behind the
     // triangle's diagonal edge. A sweep towards the edge must survive.
@@ -189,7 +217,7 @@ void Conditions() {
 } // namespace
 
 int main(int argc,char** argv) {
-    Conditions();PackedBoundary();ExtremeInputs();
+    Conditions();PackedBoundary();ExtremeInputs();RotatedBox();
     if(failures)return 1;
     if(argc!=2 || GetFileAttributesA(argv[1])==INVALID_FILE_ATTRIBUTES)return 77;
     auto* image=reinterpret_cast<unsigned char*>(LoadLibraryExA(argv[1],nullptr,DONT_RESOLVE_DLL_REFERENCES));
