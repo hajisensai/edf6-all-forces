@@ -157,7 +157,7 @@ inline bool Inflate(const unsigned char* p,std::size_t n,unsigned char* out,std:
     Inflater z(p+2,n-2,out,size);
     if(!z.Run())return false;
     const std::size_t at=2+z.Used();
-    if(n-at<4)return false;
+    if(n-at!=4)return false;
     std::uint32_t a=1,b=0;
     for(std::size_t i=0;i<size;) {
         const std::size_t to=std::min(size,i+5552);
@@ -291,7 +291,10 @@ class Earth {
     inline static thread_local unsigned failures_=0;
     std::array<Entry,across*down> entries_{};
     mutable std::array<Slot,32> slots_{};
-    double latSin_=0,latCos_=1,lon_=0;
+    // Longitude converges at the poles. A single scan line can visit
+    // every column of the polar row. Give these columns independent keys.
+    mutable std::array<Slot,across> polar_{};
+    double latSin_=0,latCos_=1,lat_=0,lon_=0;
     bool Decode(int id,int w,int h,Tile& tile) const {
         const auto& e=entries_[id];
         std::vector<unsigned char> src(e.size);
@@ -314,7 +317,7 @@ class Earth {
         for(int i=0;i<4;++i) {
             const int u=i&1 ? rx : x,v=i&2 ? ry : y;
             const int id=v/side*across+u/side;
-            auto& slot=slots_[id%slots_.size()];
+            auto& slot=v/side==0 || v/side==down-1 ? polar_[u/side] : slots_[id%slots_.size()];
             const std::lock_guard<std::mutex> hold(slot.lock);
             const int w=(std::min)(side,width-u/side*side),h=(std::min)(side,height-v/side*side);
             if(slot.tile.id!=id && !Decode(id,w,h,slot.tile))return false;
@@ -328,25 +331,34 @@ class Earth {
     }
 public:
     static constexpr unsigned indexBytes=across*down*12;
-    bool Init(const Reader& reader,std::uint64_t bytes,const unsigned char* index,double lat,double lon) {
-        if(!reader || !index || !(std::abs(lat)<=90. && std::abs(lon)<=180.))return false;
+    bool Init(const Reader& reader,std::uint64_t bytes,const unsigned char* index,double lat,double lon,
+              std::uint64_t minimum,bool* partial=nullptr) {
+        if(partial)*partial=false;
+        if(id_ || !reader || !index || !(std::abs(lat)<=90. && std::abs(lon)<=180.))return false;
+        bool sparse=false;
         for(auto& e:entries_) {
             e.offset=detail::GetU32(index)|(std::uint64_t(detail::GetU32(index+4))<<32);
             e.size=detail::GetU32(index+8);index+=12;
-            if(!e.size || e.size>(1u<<22) || e.offset>bytes || e.size>bytes-e.offset)return false;
+            if(!e.size){sparse=true;continue;}
+            if(e.offset<minimum || e.size>(1u<<22) || e.offset>bytes || e.size>bytes-e.offset)return false;
+            minimum=e.offset+e.size;
         }
+        if(sparse){if(partial)*partial=true;return false;}
         id_=nextId_.fetch_add(1,std::memory_order_relaxed)+1;
-        read_=reader;latSin_=std::sin(lat*rad);latCos_=std::cos(lat*rad);lon_=lon;
+        read_=reader;lat_=lat;latSin_=std::sin(lat*rad);latCos_=std::cos(lat*rad);lon_=lon;
         return true;
     }
     // A geographic grid rotated onto the site's tangent axes. Unlike a
     // polynomial extrapolation this wraps through the date line and poles.
     void Coordinates(double e,double n,double& lat,double& lon) const noexcept {
+        if(e==0 && n==0){lat=lat_;lon=lon_;return;}
         const double a=e/6371008.8,b=n/6371008.8;
         const double x=std::cos(b)*std::cos(a),y=std::cos(b)*std::sin(a),z=std::sin(b);
         const double u=latCos_*x-latSin_*z;
-        lat=std::atan2(latSin_*x+latCos_*z,std::sqrt(u*u+y*y))/rad;
-        lon=lon_+std::atan2(y,u)/rad;
+        // Stabilise the final low bits of the transcendental functions
+        // before converting degrees to the 16.16 raster cell coordinates.
+        lat=std::round(1.e10*(std::atan2(latSin_*x+latCos_*z,std::sqrt(u*u+y*y))/rad))/1.e10;
+        lon=std::round(1.e10*(lon_+std::atan2(y,u)/rad))/1.e10;
         if(lon>=180.)lon-=360.;
         if(lon< -180.)lon+=360.;
     }
@@ -457,7 +469,7 @@ public:
     }
     // The coarse world at whole metres (e, n), with the rim bias on its land, 2^-16 m.
     std::int64_t Coarse16(std::int64_t e,std::int64_t n) const noexcept {
-        const double distance=(std::max)(std::abs(double(e-e0)),std::abs(double(n-n0)));
+        const double distance=(std::max)(std::abs(double(e)-e0),std::abs(double(n)-n0));
         if(!earth || (!earthOnly && distance<=kCoarseReach))return Regional16(e,n);
         double lat=0,lon=0;
         earth->Coordinates(double(e),double(n),lat,lon);
@@ -589,7 +601,7 @@ inline std::shared_ptr<const SiteTerrain> EarthRange(const Reader& read,std::uin
     std::vector<unsigned char> index(Earth::indexBytes);
     auto earth=std::make_shared<Earth>();
     std::int64_t h=0;
-    if(!read(off+kCoarseBytes,index.size(),index.data()) || !earth->Init(read,size,index.data(),lat,lon) ||
+    if(!read(off+kCoarseBytes,index.size(),index.data()) || !earth->Init(read,size,index.data(),lat,lon,off+kCoarseBytes+Earth::indexBytes) ||
        !earth->Sample(lat,lon,h))return {};
     auto t=std::make_shared<SiteTerrain>();
     t->earth=std::move(earth);t->earthOnly=true;t->imagery=std::move(imagery);
@@ -599,6 +611,7 @@ inline std::shared_ptr<const SiteTerrain> EarthRange(const Reader& read,std::uin
     datum=t->At(0,0);
     if(failed!=Earth::Failures())return {};
     if(t->imagery) {
+        EarthImage::DecodeBatch batch;
         std::uint8_t colour[3]{};
         if(t->imagery->Sample(lat,lon,colour))t->details->Paint(*t->earth,*t->imagery,0,0,lat,lon,colour,true);
     }
@@ -708,10 +721,16 @@ inline Loaded LoadSite(const Reader& read,std::uint64_t fileSize,const PlaceBind
         if(!(std::fabs(lat)<=90. && std::fabs(lon)<=180.))return fail("site %s has no usable geographic centre",place.site);
         if(!take(u64(h.data()+40)+kCoarseBytes,Earth::indexBytes,index))return fail("incomplete Earth index");
         auto globe=std::make_shared<Earth>();
-        if(globe->Init(read,fileSize,index.data(),lat,lon))t->earth=std::move(globe);
+        bool regional=false;
+        if(globe->Init(read,fileSize,index.data(),lat,lon,u64(h.data()+40)+kCoarseBytes+Earth::indexBytes,&regional))
+            t->earth=std::move(globe);
+        else if(!regional)return fail("invalid Earth payload boundaries");
         const int cx=static_cast<int>((lon+180.0)*60/256),cy=static_cast<int>((90.0-lat)*60/256);
         for(int k=-4;k<=4;++k)for(int m=-4;m<=4;++m) {
-            const double e=t->e0+k*(kCoarseReach/4+1),n=t->n0+m*(kCoarseReach/4+1);
+            // The fading regional component is sampled through the end
+            // of the blend, including the halo of a neighbouring chunk.
+            const int reach=kCoarseReach+(t->earth ? 8192 : 0);
+            const double e=t->e0+k*(reach/4+1),n=t->n0+m*(reach/4+1);
             const double c=EvalGeo(t->col,e,n),r0=EvalGeo(t->row,e,n);
             if(!(c>=0 && c<cols-1 && r0>=0 && r0<rows-1))return fail("place %s is outside its projected height data",place.place);
             const int u=static_cast<int>(c),r1=static_cast<int>(r0);

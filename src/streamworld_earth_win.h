@@ -31,15 +31,16 @@ inline bool JpegSize(const unsigned char* data,std::size_t size,unsigned width,u
     }
     return false;
 }
-inline bool Decode(const unsigned char* data,std::size_t size,unsigned width,unsigned height,std::vector<std::uint32_t>& pixels) {
+inline bool Decode(const unsigned char* data,std::size_t size,unsigned width,unsigned height,unsigned first,unsigned rows,
+                   std::vector<std::uint32_t>& pixels) {
     if(!JpegSize(data,size,width,height))return false;
     struct Apartment {
         HRESULT result=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
-        ~Apartment(){if(SUCCEEDED(result))CoUninitialize();}
+        ~Apartment(){if(SUCCEEDED(result))EarthImage::DecodeBatch::Balance([]() noexcept {CoUninitialize();});}
     } apartment;
     if(FAILED(apartment.result) && apartment.result!=RPC_E_CHANGED_MODE)return false;
     worldmap::TilePixels block;
-    if(!worldmap::DecodeJpeg(data,size,block) || block.w!=int(width) || block.h!=int(height))return false;
+    if(!worldmap::DecodeJpegRows(data,size,first,rows,block) || block.w!=int(width) || block.h!=int(rows))return false;
     pixels.swap(block.bgra);
     return true;
 }

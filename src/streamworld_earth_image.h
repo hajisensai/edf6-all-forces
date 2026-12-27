@@ -16,8 +16,33 @@
 namespace crew::streamworld::site {
 class EarthImage {
 public:
+    // A terrain build may cross dozens of JPEGs near a pole. Balance
+    // the codec's first thread setup at batch end, and all subsequent
+    // ones immediately. A batch hitting only cached tiles does no setup.
+    // Never retain the codec, apartment or a callback after the build.
+    class DecodeBatch {
+    public:
+        using Release=void(*)() noexcept;
+        DecodeBatch() noexcept {++depth_;}
+        DecodeBatch(const DecodeBatch&)=delete;
+        DecodeBatch& operator=(const DecodeBatch&)=delete;
+        ~DecodeBatch() {
+            if(--depth_==0 && pending_) {
+                const auto finish=pending_;
+                pending_=nullptr;
+                finish();
+            }
+        }
+        static void Balance(Release finish) noexcept {
+            if(depth_ && !pending_)pending_=finish;
+            else finish();
+        }
+    private:
+        inline static thread_local unsigned depth_=0;
+        inline static thread_local Release pending_=nullptr;
+    };
     using Read=std::function<bool(std::uint64_t,std::size_t,unsigned char*)>;
-    using Decode=bool(*)(const unsigned char*,std::size_t,unsigned,unsigned,std::vector<std::uint32_t>&);
+    using Decode=bool(*)(const unsigned char*,std::size_t,unsigned,unsigned,unsigned,unsigned,std::vector<std::uint32_t>&);
     static constexpr unsigned kSide=1350,kCols=64,kRows=32,kPixels=kSide*kCols,kLines=kSide*kRows;
     static constexpr unsigned kFirst=1+2+8+32+128+512,kAll=kFirst+kCols*kRows;
     static constexpr unsigned kHeader=16,kTable=kAll*12;
@@ -71,7 +96,7 @@ public:
         return true;
     }
     bool DecodeSheet(const std::vector<unsigned char>& bytes,std::vector<std::uint32_t>& pixels) const {
-        return decode_ && decode_(bytes.data(),bytes.size(),512,512,pixels) && pixels.size()==512u*512u;
+        return decode_ && decode_(bytes.data(),bytes.size(),512,512,0,512,pixels) && pixels.size()==512u*512u;
     }
     unsigned Decoded() const noexcept {return decoded_.load(std::memory_order_relaxed);}
 private:
@@ -82,9 +107,14 @@ private:
         std::vector<std::uint32_t> pixels;
     };
     std::array<Entry,kCols*kRows> tiles_{};
-    // At most four 1350x1350 BGRA tiles (~28 MiB). Long trips do not
-    // accumulate resident image data. No worker or native handle in TLS.
+    // Four whole tiles (~28 MiB). Near a pole even a small patch of
+    // terrain can span all 64 longitude tiles. Keep only their inner
+    // strips (at most ~32 MiB for a whole polar cap) at native resolution.
+    // North and south share slots. No worker or native handle in TLS.
+    static constexpr unsigned kPolarRows=96;
+    static bool Polar(unsigned y) noexcept {return y<kPolarRows || y>=kLines-kPolarRows;}
     mutable std::array<Slot,4> cache_{};
+    mutable std::array<Slot,kCols> caps_{};
     mutable std::mutex lock_;
     mutable std::uint64_t use_=0;
     mutable std::atomic<unsigned> decoded_{0};
@@ -98,13 +128,20 @@ private:
     const std::uint32_t* Pixel(unsigned x,unsigned y,bool allowIO) const {
         const unsigned id=y/kSide*kCols+x/kSide;
         auto* victim=&cache_[0];
-        const unsigned pos=(y%kSide)*kSide+x%kSide;
+        const unsigned full=(y%kSide)*kSide+x%kSide;
         for(auto& slot:cache_) {
             if(slot.id==id) {
                 slot.stamp=++use_;
-                return slot.pixels.empty() ? nullptr : slot.pixels.data()+pos;
+                return slot.pixels.empty() ? nullptr : slot.pixels.data()+full;
             }
             if(slot.stamp<victim->stamp)victim=&slot;
+        }
+        const bool pole=Polar(y);
+        const unsigned start=pole && y>=kLines-kPolarRows ? (kSide-kPolarRows)*kSide : 0u;
+        const unsigned pos=full-start;
+        if(pole) {
+            victim=&caps_[x/kSide];
+            if(victim->id==id)return victim->pixels.empty() ? nullptr : victim->pixels.data()+pos;
         }
         if(!allowIO)return nullptr;
         const auto& e=tiles_[id];
@@ -112,8 +149,9 @@ private:
         std::vector<std::uint32_t> tmp;
         // A broken tile has a cached negative result. Never retry it
         // for every vertex of a 4 m lattice or expose partially decoded data.
+        const unsigned rows=pole ? kPolarRows : kSide;
         const bool ok=read_(e.offset,e.length,jpeg.data()) &&
-                      decode_(jpeg.data(),jpeg.size(),kSide,kSide,tmp) && tmp.size()==kSide*kSide;
+                      decode_(jpeg.data(),jpeg.size(),kSide,kSide,start/kSide,rows,tmp) && tmp.size()==kSide*rows;
         victim->id=id;victim->stamp=++use_;
         if(!ok) {victim->pixels.clear();return nullptr;}
         victim->pixels.swap(tmp);
@@ -126,7 +164,7 @@ private:
         const unsigned east=(x+1)%kPixels,south=(std::min)(y+1,kLines-1);
         const auto* p=Pixel(x,y,allowIO);
         if(!p)return false;
-        if(x/kSide==east/kSide && y/kSide==south/kSide) {
+        if(x/kSide==east/kSide && y/kSide==south/kSide && Polar(y)==Polar(south)) {
             const unsigned next=south!=y ? kSide : 0;
             q[0]=p[0];q[1]=p[1];q[2]=p[next];q[3]=p[next+1];return true;
         }

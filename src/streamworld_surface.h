@@ -580,6 +580,7 @@ inline void Dress(const GroundState& ed,const Surface* s,const BlockKey& k,doubl
     if(s || (land && !land->Valid()))land=nullptr;
     originY+=b.heightShift;
     const Cover* c=s ? s->At(k) : nullptr;
+    site::EarthImage::DecodeBatch imageryBatch;
     const auto* siteData=WorldData(ed);
     const bool siteWithoutAtlas=!s && siteData;
     const bool coastal=land && land->Data().kind==fringe::Kind::Coast;
@@ -724,6 +725,7 @@ inline void BuildFar(const GroundState& ed,const Surface* s,const FarTile& t,dou
                      const fringe::Landscape* land=nullptr) {
     if(s || (land && !land->Valid()))land=nullptr;
     b.heightShift=0.;
+    site::EarthImage::DecodeBatch imageryBatch;
     const auto* siteData=WorldData(ed);
     const bool siteWithoutAtlas=!s && siteData;
     const double ox=t.x*kBlock,oz=t.z*kBlock,cell=t.cell;

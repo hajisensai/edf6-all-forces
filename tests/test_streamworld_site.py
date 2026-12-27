@@ -198,7 +198,7 @@ class Synthetic(unittest.TestCase):
                 self.assertEqual(run('inflate', src, len(t), out).returncode, 0, (k, level, strategy))
                 with open(out, 'rb') as f:
                     self.assertEqual(f.read(), t)
-                for bad in (z[:-1], z[:-1] + bytes([z[-1] ^ 1]), z[:len(z) // 2]):
+                for bad in (z[:-1], z[:-1] + bytes([z[-1] ^ 1]), z[:len(z) // 2], z + bytes(1)):
                     self.assertEqual(run('inflate', self.write('z.bad', bad), len(t), out).returncode, 1)
                 self.assertEqual(run('inflate', src, len(t) + 1, out).returncode, 1)
 
@@ -237,6 +237,27 @@ class Synthetic(unittest.TestCase):
         self.assertEqual(len(a.strip()), 16)
         self.assertNotEqual(a, run('fingerprint', self.write('other.bin', synthetic(rng_seed=6))).stdout)
         self.assertEqual(run('fingerprint', self.write('no.bin', b'EDWH')).returncode, 1)
+
+    def test_global_index_and_unseen_height_corruption(self) -> None:
+        raw = bytearray()
+        with open(self.pack_path, 'rb') as file:
+            raw.extend(file.read())
+        # Regional fixtures deliberately lack the rest of the world. A
+        # missing tile is distinct from a record pointing into another
+        # cell, a truncated file, or a pointer into a metadata section.
+        table = hf.HEADER.unpack_from(raw)[8] + hf.COARSE.size
+        index = next(i for i,(_,n) in enumerate(self.pack.coarse['index']) if n)
+        first, count = self.pack.coarse['index'][index]
+        for bad in (0,first,first+count-1,len(raw)-2):
+            damaged = bytearray(raw)
+            hf.INDEX.pack_into(damaged,table+(index+1)*hf.INDEX.size,bad,count)
+            self.refused(self.write('damaged-index.bin',bytes(damaged)),self.stream,'invalid Earth payload boundaries')
+        # A full-world starting point cannot bind an incomplete regional archive.
+        self.assertEqual(run("origin",self.pack_path,LAT0,LON0).returncode,1)
+        index, _ = self.pack._index(self.pack.sites[0]['hgt_off'], 1)[0]
+        raw[index+2] ^= 0x01
+        self.assertNotEqual(run('fingerprint',self.pack_path).stdout,
+                            run('fingerprint',self.write('changed-survey.bin',bytes(raw))).stdout)
 
     def test_room_fingerprint_includes_exterior_payloads(self) -> None:
         # Same offset, size and header. This neighbour is outside the

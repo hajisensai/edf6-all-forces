@@ -51,22 +51,26 @@ class DetailAtlas {
         return {kRadius*eta,kRadius*xi};
     }
     XY Local(const Earth& earth,double e,double n,std::size_t index,const Sheet& sheet) const noexcept {
-        struct Lattice {std::uint64_t serial;std::size_t index;int i,j;XY xy;};
-        static thread_local Lattice memo[64]{};
+        struct Lattice {std::uint64_t serial;std::size_t index;int i,j;XY xy[4];};
+        // Each survey owns a cache row. Adjacent origins and different
+        // surveys used to alias in a shared direct map (Fuji: sheets 1/12),
+        // causing all four projection corners to be recomputed per vertex.
+        static thread_local Lattice memo[32][16]{};
         const int i=int(std::floor(e/128.)),j=int(std::floor(n/128.));
-        const double u=e/128.-i,v=n/128.-j;
-        const auto one=[&](int x,int y) {
-            auto& cached=memo[(unsigned(x)+unsigned(y)*13u+unsigned(index)*29u)&63u];
-            if(cached.serial!=serial_ || cached.index!=index || cached.i!=x || cached.j!=y) {
+        auto& cell=memo[index&31u][(unsigned(i)+5u*unsigned(j))&15u];
+        if(cell.serial!=serial_ || cell.index!=index || cell.i!=i || cell.j!=j) {
+            cell.serial=serial_;cell.index=index;cell.i=i;cell.j=j;
+            for(int k=0;k<4;++k) {
                 double lat=0,lon=0;
-                earth.Coordinates(128.*x,128.*y,lat,lon);
+                earth.Coordinates(128.*(i+(k&1)),128.*(j+(k>>1)),lat,lon);
                 auto local=Project(lat,std::remainder(lon-sheet.lon,360.));
                 local.x-=sheet.west;local.y=sheet.north+sheet.xi0-local.y;
-                cached={serial_,index,x,y,local};
+                cell.xy[k]=local;
             }
-            return cached.xy;
-        };
-        const auto a=one(i,j),b=one(i+1,j),c=one(i,j+1),d=one(i+1,j+1);
+        }
+        const double u=e/128.-i,v=n/128.-j;
+        const auto& a=cell.xy[0];const auto& b=cell.xy[1];
+        const auto& c=cell.xy[2];const auto& d=cell.xy[3];
         const auto mix=[&](double a0,double a1,double b0,double b1) {
             return (1.-v)*(a0+u*(a1-a0))+v*(b0+u*(b1-b0));
         };
@@ -222,8 +226,14 @@ public:
             s.xi0=Project(s.lat,0).y;
             const auto wide=(std::max)(std::abs(s.west),std::abs(s.west+s.nx*kBlockM));
             const auto tall=(std::max)(std::abs(south),std::abs(s.north));
-            s.latRadius=(double(tall)+wide)/100000.+.02;
-            s.lonRadius=(std::min)(180.,s.latRadius/(std::max)(.001,std::cos((std::abs(s.lat)+s.latRadius)*kRad)));
+            // Cover a latitude interval larger than the longest meridional
+            // displacement. Include the transverse curvature allowance
+            // at high latitudes rather than treating the whole diagonal
+            // as both its north and east extent on the ordinary sheets.
+            const double diagonal=(double(tall)+wide)/100000.+.02;
+            const double cosine=(std::max)(.001,std::cos((std::abs(s.lat)+diagonal)*kRad));
+            s.latRadius=(std::min)(diagonal,(double(tall)+wide*(double(wide)/6000000.)/cosine)/100000.+.02);
+            s.lonRadius=(std::min)(180.,(double(wide)/100000.+.02)/cosine);
             for(unsigned k=Band(s.lat-s.latRadius);k<=Band(s.lat+s.latRadius);++k)atlas->latitude_[k].push_back(i);
             atlas->sheets_.push_back(std::move(s));
         }

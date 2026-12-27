@@ -7,7 +7,9 @@ A made-up place: hills, a lake and a river from OpenStreetMap shapes, a sea and 
 crossing roads, a bridge, a wood with a house in it."""
 from __future__ import annotations
 
+import io
 import json
+import struct
 import math
 import os
 import subprocess
@@ -22,6 +24,9 @@ sys.dont_write_bytecode = True
 
 import geoproj  # noqa: E402
 import hires_format as hf  # noqa: E402
+import obj_model  # noqa: E402
+import worldhires_pack  # noqa: E402
+import worldmap  # noqa: E402
 import streamworld as sw  # noqa: E402
 import worldsurface as ws  # noqa: E402
 import worldsurface_preview as wv  # noqa: E402
@@ -463,6 +468,95 @@ class Place(unittest.TestCase):
         self.assertGreater(len(np.unique(b.list())), 2)
         self.assertTrue((b.weights().sum(-1) == 255).all())
         self.assertTrue(all(len(v) == 0 for v in b.own))
+
+
+class GeographicSurface(unittest.TestCase):
+    """Optional native checks against the same EDWH / EDWM installed by the existing tools."""
+    @classmethod
+    def setUpClass(cls) -> None:
+        folder = os.environ.get('EDF6_WORLDHIRES') or obj_model.model_dir(worldhires_pack.MODEL_DIR)
+        atlas = os.environ.get('EDF6_WORLDMAP_TEX') or obj_model.model_dir(worldmap.TEXTURE_DIR)
+        if not folder or not atlas:
+            raise unittest.SkipTest("no developer geography archives")
+        cls.height = os.path.join(folder, worldhires_pack.PACK_FILE)
+        cls.picture = os.path.join(atlas, os.path.basename(worldmap.TILES_FILE))
+        if not (os.path.isfile(cls.height) and os.path.isfile(cls.picture)):
+            raise unittest.SkipTest("the paired global terrain and image archives are not installed")
+
+    def paint(self, *points):
+        row = run("earthpaint", self.height, self.picture, *(v for p in points for v in p))
+        self.assertEqual(row.returncode, 0, row.stdout)
+        rows = [[float(value) for value in line.split()] for line in row.stdout.splitlines()]
+        self.assertEqual(len(rows),len(points))
+        return rows
+
+    def test_global_tints_wrap_and_use_actual_photographs(self) -> None:
+        # Choose an exact EDWM pixel centre in the Sahara. Use an independent
+        # JPEG reader for comparison; no resampling or input modification.
+        from PIL import Image
+        x, y = 44400, 14400
+        point = 90-(y+.5)/240, (x+.5)/240-180
+        frame, repeat, west, east = self.paint(point, point, (0,-180), (0,180))
+        self.assertEqual(frame[7], 1)
+        self.assertEqual(frame,repeat)
+        self.assertEqual(west[2:],east[2:])
+        self.assertEqual(west[3],ws.CLASSES.index('water'))
+        self.assertEqual(frame[-1],0)
+        size = worldmap.TILE
+        start = sum(max(1,2**(level-1)) * (2**level) for level in range(worldmap.TILE_LEVELS-1))
+        index = start+(y//size)*64+x//size
+        with open(self.picture,'rb') as src:
+            src.seek(16+12*index)
+            offset, count = struct.unpack('<QI',src.read(12))
+            src.seek(offset)
+            with Image.open(io.BytesIO(src.read(count))) as tile:
+                expected = tile.getpixel((x%size, y%size))
+        self.assertTrue(np.all(np.abs(np.asarray(expected) - frame[4:7]) <= 4), (frame,expected))
+
+    def test_detail_height_follows_survey_across_tile_edges(self) -> None:
+        pack = hf.Pack(self.height)
+        self.addCleanup(pack.close)
+        for name in ("chiyoda","akiyoshi","prague"):
+            index = next(i for i,s in enumerate(pack.sites) if s["id"]==name)
+            s = pack.sites[index]
+            # Project an interior point and points spanning a shared edge.
+            points = [(0,0),(5116,24),(5120,24),(5124,24),(-870.25,13.5)]
+            origins = [geoproj.tm_inverse(x,y,s["lat0"],s["lon0"]) for x,y in points]
+            ground = hf.SiteGround(pack,index,0,0)
+            for row,(x,y) in zip(self.paint(*origins),points):
+                self.assertEqual(row[-1],1)
+                self.assertAlmostEqual(row[2],ground.height(-x,y),delta=.001)
+
+    def test_low_land_ice_and_sea(self) -> None:
+        land, sea, ice, fuji = self.paint((52.09,5.1),(-27,-20),(-89.9,120),(35.3606,138.7274))
+        self.assertEqual(land[2],0.)
+        self.assertNotEqual(land[3],ws.CLASSES.index('water'))
+        self.assertEqual(sea[3],ws.CLASSES.index('water'))
+        self.assertEqual(ice[3],ws.CLASSES.index('snow'))
+        self.assertEqual(fuji[-1],1)
+        self.assertGreater(fuji[2],3700.)
+        for lat,lon in ((35.3606,138.7274),(0,180),(52.09,5.1),(-90,180),(90,-180)):
+            r = run("earthblock",self.height,self.picture,lat,lon,0,0)
+            self.assertEqual(r.returncode,0,r.stdout)
+            fields = r.stdout.split()
+            self.assertEqual(fields[5],'0')
+            self.assertLess(float(fields[7]),.032)
+            self.assertGreater(int(fields[9]),0)
+            self.assertLessEqual(int(fields[9]),64)
+            self.assertEqual(int(fields[11]),128*128*80)
+
+    def test_broken_image_index_does_not_alias_real_tiles(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            file = os.path.join(tmp,'overlap.bin')
+            with open(self.picture,'rb') as src:
+                head = bytearray(src.read(16+2731*12))
+            # The first entry points back into the directory.
+            struct.pack_into('<QI',head,16,32,128)
+            with open(file,'wb') as dst:
+                dst.write(head)
+            row=run("earthpaint",self.height,file,0,0)
+            self.assertEqual(row.returncode,1)
+            self.assertIn('invalid EDWM imagery index',row.stdout)
 
 
 if __name__ == '__main__':
