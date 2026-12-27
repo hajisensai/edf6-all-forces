@@ -24,10 +24,16 @@ inline unsigned PoleWeight(double lat,double density) noexcept {
 }
 // Optional measured land cover paired with the photo reader. Binding is
 // done once per EDWH place, before any material queries are issued.
+struct EarthRoad {
+    std::uint8_t kind=0,flags=0;
+    double width=0;
+    std::vector<std::array<std::int16_t,2>> pts; // 1/16 m, block frame
+};
 struct EarthCover {
     virtual ~EarthCover()=default;
     virtual int Bind(const unsigned char name[32],int east,int north) const noexcept=0;
     virtual bool ClassAt(int id,int x256,int z256,bool allowIO,std::uint8_t& result) const noexcept=0;
+    virtual bool Roads(int id,int bx,int bz,std::vector<EarthRoad>& roads) const=0;
 };
 class EarthImage {
 public:

@@ -7,10 +7,11 @@ class DetailAtlas {
     static constexpr double kRad=3.14159265358979323846/180.;
     static constexpr double kRadius=6367449.145823415;
     struct Entry {std::uint64_t offset=0;unsigned size=0;};
-    struct Centre {int u,v,id;};
+    struct Centre {int u,v,id;std::string name;};
     struct Sheet {
         int west=0,north=0,nx=0,ny=0,feather=0;
         double lat=0,lon=0,xi0=0,latRadius=0,lonRadius=0;
+        std::array<char,33> name{};
         std::vector<Entry> dem,colour;
         std::vector<Centre> centres;
     };
@@ -226,6 +227,7 @@ public:
         for(unsigned i=0;i<count;++i) {
             const unsigned char* r=rows.data()+i*kSiteBytes;
             Sheet s;
+            std::memcpy(s.name.data(),r,32);
             s.lat=detail::GetF64(r+32);s.lon=detail::GetF64(r+40);
             s.nx=int(detail::GetU32(r+56));s.ny=int(detail::GetU32(r+60));
             s.west=int(detail::GetU32(r+48));const int south=int(detail::GetU32(r+52));
@@ -270,7 +272,7 @@ public:
         const auto* cover=image ? image->Cover() : nullptr;
         const auto placeStart=U64(header+32);
         const auto n=detail::GetU32(header+12);
-        if(cover && n && n<=4096 && placeStart<=bytes && n*kPlaceBytes<=bytes-placeStart) {
+        if(n && n<=4096 && placeStart<=bytes && n*kPlaceBytes<=bytes-placeStart) {
             std::vector<unsigned char> records(n*kPlaceBytes);
             if(!read(placeStart,records.size(),records.data()))return atlas;
             for(unsigned i=0;i<n;++i) {
@@ -282,11 +284,111 @@ public:
                 if(!(x>=sheet.west && x<=sheet.west+sheet.nx*kBlockM &&
                      z<=sheet.north && z>=sheet.north-sheet.ny*kBlockM))continue;
                 const int east=4*int(std::floor(x/4.+.5)),north=4*int(std::floor(z/4.+.5));
-                const auto id=cover->Bind(place,east,north);
-                if(id>=0)sheet.centres.push_back({256*(east-sheet.west),256*(sheet.north-north),id});
+                const auto* end=static_cast<const unsigned char*>(std::memchr(place,0,32));
+                if(!end || end==place)continue;
+                std::string name(reinterpret_cast<const char*>(place),std::size_t(end-place));
+                if(name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_")!=std::string::npos)continue;
+                const auto id=cover ? cover->Bind(place,east,north) : -1;
+                sheet.centres.push_back({256*(east-sheet.west),256*(sheet.north-north),id,std::move(name)});
             }
         }
         return atlas;
+    }
+    // A non-owning transform for one map build. Canonical world x points
+    // west and z north. The same longitude wrapping and 128 m WGS84 grid
+    // drive the surface colour, roads, buildings and their collision.
+    class Frame {
+        friend class DetailAtlas;
+        const DetailAtlas* atlas_=nullptr;
+        const Earth* earth_=nullptr;
+        const Centre* centre_=nullptr;
+        std::size_t sheet_=0;
+        bool direct_=false;
+        double e0_=0,n0_=0;
+        double anchorX_=0,anchorZ_=0,localX_=0,localZ_=0;
+        double xx_=1,xz_=0,zx_=0,zz_=1;
+    public:
+        explicit operator bool() const noexcept {return centre_!=nullptr;}
+        const std::string& Name() const noexcept {return centre_->name;}
+        int CoverId() const noexcept {return centre_->id;}
+        int East() const noexcept {return atlas_->sheets_[sheet_].west+centre_->u/256;}
+        int North() const noexcept {return atlas_->sheets_[sheet_].north-centre_->v/256;}
+        bool Matches(const PlaceBinding& place) const noexcept {
+            return centre_ && !std::strcmp(place.base,"AF_STREAM_RANGE") && Name()==place.place &&
+                   !std::strcmp(atlas_->sheets_[sheet_].name.data(),place.site) &&
+                   East()==place.e0 && North()==place.n0;
+        }
+        std::string MapName() const {
+            std::string name="AF_PLACE_";
+            for(char c:Name())name+=c>='a' && c<='z' ? char(c-'a'+'A') : c;
+            return name;
+        }
+        double Distance() const noexcept {return (std::max)(std::abs(localX_),std::abs(localZ_));}
+        // The Y rotation in the engine: (x,z) becomes
+        // (cos(yaw)*x+sin(yaw)*z,-sin(yaw)*x+cos(yaw)*z).
+        double Rotation() const noexcept {return std::atan2(xz_-zx_,xx_+zz_);}
+        bool PreservesHandedness() const noexcept {return xx_*zz_>xz_*zx_;}
+        void ToLocal(double x,double z,double& a,double& b) const noexcept {
+            const auto& s=atlas_->sheets_[sheet_];
+            const double e=e0_-x,n=n0_+z;
+            const auto p=direct_ ? XY{e-s.west,s.north-n} : atlas_->Local(*earth_,e,n,sheet_,s);
+            a=centre_->u/256.-p.x;b=centre_->v/256.-p.y;
+        }
+        bool ToWorld(double a,double b,double& x,double& z) const noexcept {
+            if(!centre_ || !(std::abs(a)<=16384. && std::abs(b)<=16384.))return false;
+            x=anchorX_+xx_*(a-localX_)+xz_*(b-localZ_);
+            z=anchorZ_+zx_*(a-localX_)+zz_*(b-localZ_);
+            if(direct_)return true;
+            // Refine the inverse in the exact projection used to sample
+            // the DEM. A map farther from its origin is not a flat offset.
+            for(int i=0;i<4;++i) {
+                if(!(std::abs(x)<=1.1e9 && std::abs(z)<=1.1e9))return false;
+                double u=0,v=0;
+                ToLocal(x,z,u,v);
+                const double dx=a-u,dz=b-v;
+                if((std::max)(std::abs(dx),std::abs(dz))<.00001)return true;
+                x+=xx_*dx+xz_*dz;z+=zx_*dx+zz_*dz;
+            }
+            if(!(std::abs(x)<=1.1e9 && std::abs(z)<=1.1e9))return false;
+            double u=0,v=0;
+            ToLocal(x,z,u,v);
+            return std::abs(a-u)<.001 && std::abs(b-v)<.001;
+        }
+    };
+    Frame Nearest(const Earth& earth,double wx,double wz,double e0,double n0,int primary,
+                  double reach,bool needCover) const noexcept {
+        Frame best;
+        if(!(std::abs(wx)<=1.1e9 && std::abs(wz)<=1.1e9 && reach>0.))return best;
+        const double e=e0-wx,n=n0+wz;
+        double lat=0,lon=0;
+        earth.Registered(e,n,lat,lon);
+        const auto consider=[&](const Point& p) {
+            for(const auto& c:p.sheet->centres) {
+                if(needCover && c.id<0)continue;
+                const double distance=(std::max)(std::abs(c.u-p.u),std::abs(c.v-p.v))/256.;
+                if(distance>=reach)continue;
+                reach=distance;best.centre_=&c;best.sheet_=p.index;
+            }
+        };
+        if(primary>=0) {
+            const auto p=Primary(primary,e,n);
+            if(p.weight)consider(p);
+        }
+        Visit(earth,e,n,lat,lon,consider,primary);
+        if(!best)return {};
+        best.atlas_=this;best.earth_=&earth;best.direct_=int(best.sheet_)==primary;
+        best.e0_=e0;best.n0_=n0;best.anchorX_=wx;best.anchorZ_=wz;
+        best.ToLocal(wx,wz,best.localX_,best.localZ_);
+        if(!best.direct_) {
+            double ax=0,az=0,bx=0,bz=0,cx=0,cz=0,dx=0,dz=0;
+            best.ToLocal(wx-64.,wz,ax,az);best.ToLocal(wx+64.,wz,bx,bz);
+            best.ToLocal(wx,wz-64.,cx,cz);best.ToLocal(wx,wz+64.,dx,dz);
+            const double a=(bx-ax)/128.,b=(dx-cx)/128.,c=(bz-az)/128.,d=(dz-cz)/128.;
+            const double det=a*d-b*c;
+            if(!(std::abs(det)>.001))return {};
+            best.xx_=d/det;best.xz_=-b/det;best.zx_=-c/det;best.zz_=a/det;
+        }
+        return best;
     }
     std::int64_t Blend(const Earth& earth,double e,double n,double lat,double lon,std::int64_t coarse,int ignore=-1) const noexcept {
         try {
@@ -309,6 +411,7 @@ public:
                 painted=Colour(p,image,io,rgb) || painted;
                 if(p.weight<32768)return;
                 for(const auto& centre:p.sheet->centres) {
+                    if(centre.id<0)continue;
                     const int dx=centre.u-p.u,dz=centre.v-p.v;
                     const int distance=(std::max)(std::abs(dx),std::abs(dz));
                     if(distance<nearest){best=&centre;nearest=distance;x=dx;z=dz;}

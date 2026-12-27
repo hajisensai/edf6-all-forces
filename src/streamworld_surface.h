@@ -102,7 +102,7 @@ constexpr double kRoadUnit=1.0/16.0;
 constexpr double kMaxDepth=1.2;
 enum RoadKind : std::uint8_t { kRoadAsphalt=0,kRoadDirt=1 };
 enum RoadFlag : std::uint8_t { kBridge=1,kLine=2 };
-struct Road { std::uint8_t kind=0,flags=0; double width=0; std::vector<std::array<std::int16_t,2>> pts; };   // 1/16 m, block frame
+using Road=site::EarthRoad;
 struct Cover {
     std::vector<std::uint8_t> cls,depth,tint;   // kNodes^2, kNodes^2 (cm), kTintNodes^2 x 3
     std::vector<Road> roads;
@@ -406,8 +406,10 @@ private:
         if(kLeafVerts+m.verts.size()+p.size()>65535){++out_.dropped;return;}
         const terraindig::Vertex* v=g_.data()+static_cast<std::size_t>(leaf)*kLeafVerts+static_cast<std::size_t>(r)*kLeafSide+c;
         const terraindig::Vertex* q[4]={v,v+1,v+kLeafSide,v+kLeafSide+1};
-        std::uint16_t at[16];
-        const std::size_t n=std::min<std::size_t>(p.size(),16);   // a quad cut by nine lines has at most 13 corners
+        std::uint16_t at[20];
+        // A projected quad can additionally be cut by the four source
+        // survey edges before entering this block and its cell folds.
+        const std::size_t n=std::min<std::size_t>(p.size(),20);
         for(std::size_t k=0;k<n;++k) {
             // corners on 1/256 m, and one vertex for all the pieces that meet in it
             const auto qx=static_cast<std::int64_t>(std::floor(p[k].x*256.0+0.5)),qz=static_cast<std::int64_t>(std::floor(p[k].z*256.0+0.5));
@@ -432,7 +434,7 @@ private:
     std::vector<P2> poly_,row_,cell_,half_,tmp_;
     std::unordered_map<std::uint64_t,std::uint16_t> seen_[kLeaves];
 };
-inline void LayRoad(const Road& r,Draper& d) {
+template<class Target> inline void LayRoad(const Road& r,Target& d) {
     const std::size_t n=r.pts.size();
     std::vector<P2> p(n);
     for(std::size_t k=0;k<n;++k)p[k]={r.pts[k][0]*kRoadUnit,r.pts[k][1]*kRoadUnit};
@@ -470,6 +472,59 @@ inline void LayRoad(const Road& r,Draper& d) {
             d.Lay(dash,4,kPaintLift,kMeshPaint);
         }
     }
+}
+
+// EDWS stores each road run in every 1 km source block it touches,
+// including the neighbouring segments required to form a miter join.
+// Clip the original ribbon and paint to *that* block before reprojecting.
+// This preserves dash phase and widths without drawing overlaps twice.
+class ProjectedRoads {
+    const site::DetailAtlas::Frame& frame_;
+    Draper& destination_;
+    double ox_,oz_,sourceX_=0,sourceZ_=0;
+    std::vector<P2> polygon_,scratch_;
+public:
+    ProjectedRoads(const site::DetailAtlas::Frame& frame,Draper& target,double ox,double oz)
+        : frame_(frame),destination_(target),ox_(ox),oz_(oz) {}
+    void Lay(const P2* q,std::size_t n,double lift,MeshKind kind) {
+        polygon_.assign(q,q+n);
+        Clip(polygon_,scratch_,-1,0,0);Clip(polygon_,scratch_,1,0,kBlock);
+        Clip(polygon_,scratch_,0,-1,0);Clip(polygon_,scratch_,0,1,kBlock);
+        if(polygon_.size()<3)return;
+        for(auto& p:polygon_) {
+            double x=0,z=0;
+            if(!frame_.ToWorld(sourceX_+p.x,sourceZ_+p.z,x,z))return;
+            p={x-ox_,z-oz_};
+        }
+        destination_.Lay(polygon_.data(),polygon_.size(),lift,kind);
+    }
+    void Read(const site::EarthCover& cover) {
+        double x0=1.e30,x1=-1.e30,z0=1.e30,z1=-1.e30;
+        for(int j=0;j<=2;++j)for(int i=0;i<=2;++i) {
+            double x=0,z=0;
+            frame_.ToLocal(ox_+.5*i*kBlock,oz_+.5*j*kBlock,x,z);
+            if(!(std::abs(x)<1.e6 && std::abs(z)<1.e6))return;
+            x0=(std::min)(x0,x);x1=(std::max)(x1,x);
+            z0=(std::min)(z0,z);z1=(std::max)(z1,z);
+        }
+        // Include a small margin for the curvature of projected edges.
+        const auto lo=BlockOf(x0-1.,z0-1.),hi=BlockOf(x1+1.,z1+1.);
+        std::vector<Road> roads;
+        for(int j=(std::max)(lo.z,kNearFirst);j<=hi.z && j<kNearFirst+kNearBlocks;++j)
+            for(int i=(std::max)(lo.x,kNearFirst);i<=hi.x && i<kNearFirst+kNearBlocks;++i) {
+                if(!cover.Roads(frame_.CoverId(),i,j,roads))continue;
+                sourceX_=i*kBlock;sourceZ_=j*kBlock;
+                for(const auto& road:roads)LayRoad(road,*this);
+            }
+    }
+};
+inline void GeographicRoads(const site::SiteTerrain& data,const BlockKey& key,Draper& target) {
+    if(!data.earth || !data.details || !data.imagery || !data.imagery->Cover())return;
+    const double x=BlockCentreX(key),z=BlockCentreZ(key);
+    const auto frame=data.details->Nearest(*data.earth,x,z,data.e0,data.n0,data.LocalSheet(x,z),
+                                           (-kNearFirst+1)*kBlock,true);
+    if(!frame)return;
+    ProjectedRoads(frame,target,BlockOriginX(key),BlockOriginZ(key)).Read(*data.imagery->Cover());
 }
 
 // ---------------------------------------------------------------------------------------------------- a near block
@@ -622,8 +677,9 @@ inline void Dress(const GroundState& ed,const Surface* s,const BlockKey& k,doubl
             corners[static_cast<std::size_t>(j)*kNodes+i]=Look(cls,rgb,depth,slope);
         }
     Splat(corners,out.cells,out.splat,out.mixed);
-    if(!c && !land)return;
+    if(!c && !land && !siteData)return;
     Draper draper(b.verts,out);
+    if(!c && !land && siteData){GeographicRoads(*siteData,k,draper);return;}
     if(c)for(const Road& r:c->roads)LayRoad(r,draper);
     if(land)for(const auto& a:land->Roads(k))LayAvenue(a,ox,oz,draper);
     if(!c && !coastal)return;

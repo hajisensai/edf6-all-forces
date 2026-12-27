@@ -1,7 +1,8 @@
 // Included by streamworld_surface.h, after the EDWS layout. The named
 // mission loads its own authored water and roads; a geographic origin
 // can encounter any such place. Read only the 8 m classification block
-// at the query, retaining no vector data or 769 x 769 colour grids.
+// at the query. Retain the small road section for the visible terrain
+// worker only. Never read the place's 769 x 769 colour grids.
 class EarthCoverFile final : public site::EarthCover {
     static constexpr int blocks=kNearBlocks*kNearBlocks;
     static constexpr unsigned grid=kNodes*kNodes;
@@ -16,21 +17,41 @@ class EarthCoverFile final : public site::EarthCover {
     struct Slot {
         int key=-1;
         std::uint64_t stamp=0;
-        std::vector<unsigned char> cells;
+        std::vector<unsigned char> cells,roads;
     };
     Reader read_;
     std::vector<Place> places_;
     mutable std::mutex mutex_;
     mutable std::uint64_t used_=0;
     mutable std::array<Slot,32> cache_{};
-    bool Decode(const Entry& entry,std::vector<unsigned char>& classes) const {
+    bool Decode(const Entry& entry,Slot& slot) const {
         std::vector<unsigned char> zipped(entry.bytes),raw(entry.raw);
         if(!read_(entry.offset,zipped.size(),zipped.data()) ||
            !site::Inflate(zipped.data(),zipped.size(),raw.data(),raw.size()) ||
            site::Crc32(raw.data(),raw.size())!=entry.crc)return false;
         for(unsigned i=0;i<grid;++i)if(raw[i]>=kClasses || raw[grid+i]>120)return false;
-        classes.assign(raw.begin(),raw.begin()+grid);
+        slot.cells.assign(raw.begin(),raw.begin()+grid);
+        if(raw.size()-prefix<=65536)slot.roads.assign(raw.begin()+prefix-2,raw.end());
         return true;
+    }
+    // Call only under mutex_. Negative entries have the same eviction
+    // policy as good entries and cannot reuse another archive's vectors.
+    const Slot* Read(int id,int index,bool allowIO) const {
+        const int key=id*blocks+index;
+        Slot* pick=&cache_[0];
+        for(auto& slot:cache_) {
+            if(slot.key==key){pick=&slot;break;}
+            if(slot.stamp<pick->stamp)pick=&slot;
+        }
+        if(pick->key!=key) {
+            if(!allowIO)return nullptr;
+            Slot fresh;
+            if(!Decode(places_[id].entries[index],fresh))fresh={};
+            fresh.key=key;
+            *pick=std::move(fresh);
+        }
+        pick->stamp=++used_;
+        return pick->cells.empty() ? nullptr : pick;
     }
 public:
     static std::shared_ptr<const EarthCoverFile> Open(const Reader& read,std::uint64_t bytes) {
@@ -88,26 +109,41 @@ public:
         constexpr int cells=kNodes-1;
         const int x=(x256+extent+128*kNode)/(256*kNode),z=(z256+extent+128*kNode)/(256*kNode);
         const int bx=(std::min)(x/cells,kNearBlocks-1),bz=(std::min)(z/cells,kNearBlocks-1);
-        const int index=bz*kNearBlocks+bx,key=id*blocks+index;
+        const int index=bz*kNearBlocks+bx;
         const int offset=(z-bz*cells)*kNodes+x-bx*cells;
         try {
             std::unique_lock<std::mutex> hold(mutex_,std::defer_lock);
             if(allowIO)hold.lock();else if(!hold.try_lock())return false;
-            Slot* pick=&cache_[0];
-            for(auto& slot:cache_) {
-                if(slot.key==key){pick=&slot;break;}
-                if(slot.stamp<pick->stamp)pick=&slot;
-            }
-            if(pick->key!=key) {
-                if(!allowIO)return false;
-                std::vector<unsigned char> classes;
-                if(!Decode(places_[id].entries[index],classes))classes.clear();
-                pick->key=key;pick->cells.swap(classes);
-            }
-            pick->stamp=++used_;
-            if(pick->cells.empty())return false;
+            const auto* pick=Read(id,index,allowIO);
+            if(!pick)return false;
             result=pick->cells[offset];
             return true;
         } catch(...) {return false;}
+    }
+    bool Roads(int id,int bx,int bz,std::vector<Road>& out) const override {
+        out.clear();
+        if(id<0 || std::size_t(id)>=places_.size() ||
+           bx<kNearFirst || bz<kNearFirst || bx>=kNearFirst+kNearBlocks || bz>=kNearFirst+kNearBlocks)return false;
+        const int index=(bz-kNearFirst)*kNearBlocks+bx-kNearFirst;
+        std::vector<unsigned char> bytes;
+        {
+            std::lock_guard<std::mutex> hold(mutex_);
+            const auto* slot=Read(id,index,true);
+            if(!slot)return false;
+            if(!slot->roads.empty())bytes=slot->roads;
+            else {
+                // An unusually large vector section stays outside the
+                // bounded LRU. Re-read this block without discarding it.
+                const auto& entry=places_[id].entries[index];
+                std::vector<unsigned char> zipped(entry.bytes),raw(entry.raw);
+                if(!read_(entry.offset,zipped.size(),zipped.data()) ||
+                   !site::Inflate(zipped.data(),zipped.size(),raw.data(),raw.size()) ||
+                   site::Crc32(raw.data(),raw.size())!=entry.crc)return false;
+                bytes.assign(raw.begin()+prefix-2,raw.end());
+            }
+        }
+        if(detail::Roads(bytes.data(),bytes.size(),out))return true;
+        out.clear();
+        return false;
     }
 };

@@ -17,6 +17,7 @@
 // Exit 0 done, 1 refused (the reason on stdout), 2 usage.
 #define _CRT_SECURE_NO_WARNINGS
 #include "streamworld_surface.h"
+#include "streamworld_props_logic.h"
 #include "streamworld_earth_win.h"
 #include <filesystem>
 #include <chrono>
@@ -252,6 +253,55 @@ int main(int argc,char** argv) {
         }
         return failed==site::Earth::Failures() ? 0 : 1;
     }
+    if(cmd=="earthprops" && argc==8) {
+        File g(argv[2]);
+        double datum=0;
+        const auto world=site::EarthRange(g.Read(),g.size,std::atof(argv[4]),std::atof(argv[5]),datum);
+        if(!world || !world->details)return Refused("invalid Earth range");
+        const auto x=std::atof(argv[6]),z=std::atof(argv[7]);
+        const auto frame=world->details->Nearest(*world->earth,x,z,0.,0.,-1,4096.,false);
+        if(!frame){std::puts("outside");return 0;}
+        const auto path=std::filesystem::path(argv[3])/frame.MapName();
+        File stream((path.string()+".STREAM").c_str()),props((path.string()+".PROPS").c_str());
+        StreamFile binding;
+        const char* why=nullptr;
+        unsigned char record[kStreamHeader+kPlaceBindingBytes]{};
+        if(stream.size!=sizeof record || !stream.Read()(0,sizeof record,record) ||
+           !ParseStream(record,sizeof record,binding,&why) || !frame.Matches(binding.place))return Refused("wrong survey binding");
+        if(!props.size || props.size>(1ull<<28))return Refused("no installed props");
+        std::vector<unsigned char> bytes(std::size_t(props.size));
+        auto table=std::make_shared<crew::swprops::Table>();
+        if(!props.Read()(0,bytes.size(),bytes.data()) || !table->Parse(std::move(bytes),&why))return Refused("invalid props");
+        std::vector<crew::swprops::Prop> before;
+        for(std::size_t i=0;i<table->Props();++i)before.push_back(table->PropAt(i));
+        const auto farCount=table->Fars();
+        if(!table->Reproject(frame) || table->Props()!=before.size() || table->Fars()!=farCount)return Refused("lost a model");
+        std::vector<unsigned> counts(farCount);
+        std::size_t buildings=0;
+        double maxError=0;
+        for(const auto& p:before) {
+            const auto id=table->PropNamed(p.id);
+            if(id<0)return Refused("lost a stable building id");
+            const auto& q=table->PropAt(std::size_t(id));
+            const auto bucket=table->Find(table->Owner(q));
+            if(id<bucket.first || id>=bucket.first+bucket.count || q.tpl!=p.tpl || q.scale!=p.scale || q.dy!=p.dy)
+                return Refused("invalid projected model bucket");
+            if(q.group) {
+                const auto fb=table->FarsOf(bucket.key);
+                if(q.group<=fb.first || q.group>fb.first+fb.count)return Refused("split near and far models");
+                ++counts[q.group-1];
+            }
+            if(!std::strncmp(table->Template(q.tpl).Name(),"bd_",3))++buildings;
+            double u=0,v=0;
+            frame.ToLocal(q.x,q.z,u,v);
+            maxError=(std::max)(maxError,std::hypot(p.x-u,p.z-v));
+        }
+        for(std::size_t i=0;i<farCount;++i)
+            if(counts[i]!=table->FarAt(i).members)return Refused("far membership changed");
+        std::printf("%s %zu %zu %zu %zu %.6f %.6f\n",frame.Name().c_str(),buildings,table->Props(),farCount,
+                    table->Buckets().size(),table->Spill(),maxError);
+        return maxError<.002 ? 0 : 1;
+    }
     if(cmd=="earthblock" && argc>=8 && argc<=10) {
         File g(argv[2]);
         auto image=site::OpenImageFile(std::filesystem::path(argv[3]).c_str(),
@@ -280,8 +330,13 @@ int main(int argc,char** argv) {
         }
         const auto end=std::chrono::steady_clock::now();
         const double elapsed=std::chrono::duration<double,std::milli>(end-origin).count();
-        std::printf("origin %.6f block_ms %.3f clipped %d error %.6f photos %u splat %zu\n",
-                    datum,elapsed,clipped,error,image->Decoded(),dressing.splat.size());
+        std::size_t roads=0,paint=0;
+        for(const auto& leaf:dressing.leaf) {
+            roads+=(leaf.index[sf::kMeshAsphalt].size()+leaf.index[sf::kMeshDirt].size())/3;
+            paint+=leaf.index[sf::kMeshPaint].size()/3;
+        }
+        std::printf("origin %.6f block_ms %.3f clipped %d error %.6f photos %u splat %zu roads %zu paint %zu dropped %d\n",
+                    datum,elapsed,clipped,error,image->Decoded(),dressing.splat.size(),roads,paint,dressing.dropped);
         return bad==site::Earth::Failures() && !clipped && error<.032 ? 0 : 1;
     }
     if(cmd=="earthpaint" || cmd=="earthsurvey") {

@@ -486,6 +486,8 @@ bool PlaceWhole(const std::wstring& folder,const wchar_t* name,std::vector<std::
     return true;
 }
 
+#include "streamworld_earth_props.inc"
+
 // --- state events ---
 // The room's block state events (streamworld_net.h StateChannel::objects, docs/re/streamworld-re.md §11.12): the host numbers
 // a post in the digs' sequence, applies it (StreamWorldPropsState) and broadcasts it; a late guest gets them all with the
@@ -1118,7 +1120,8 @@ void WardStep() {
         by.clear();
         const double reach=sp::kWardNear+sp::kWardLeave,x0=kv.first.x*sw::kBlock,z0=kv.first.z*sw::kBlock;
         // a building may stand over its block's edge by its own breadth
-        const double in[4]={x0-kOverEdge,z0-kOverEdge,x0+sw::kBlock+kOverEdge,z0+sw::kBlock+kOverEdge};
+        const double over=kOverEdge+table->Spill();
+        const double in[4]={x0-over,z0-over,x0+sw::kBlock+over,z0+sw::kBlock+over};
         for(const StreamBody& u:bodies)if(sp::PointBoxDistance(u.x,u.z,in)<=reach)by.push_back(&u);
         for(Unit& u:b.units) {
             if(!u.walls)continue;
@@ -1165,7 +1168,7 @@ void ImpactStep() noexcept {
     for(unsigned i=0;i<forecast.used;++i) {
         const auto& a=forecast.regions[i];
         if(!a.changed)continue;
-        const auto reach=a.radius+kOverEdge;
+        const auto reach=a.radius+kOverEdge+table->Spill();
         const auto lo=sw::BlockOf(a.X()-reach,a.Z()-reach),hi=sw::BlockOf(a.X()+reach,a.Z()+reach);
         for(auto bx=lo.x;bx<=hi.x;++bx)for(auto bz=lo.z;bz<=hi.z;++bz) {
             const auto b=blocks.find({bx,bz});
@@ -2336,6 +2339,13 @@ void StreamWorldPropsMapLoading(const wchar_t* dir,const wchar_t* name) noexcept
                     t->Copies(key,out);
                 });
             }
+        } else if(const auto earth=StreamWorldEarthLoading()) {
+            // An Earth run must never inherit a synthetic range or city
+            // table. Only an installed, georeferenced survey is eligible.
+            if(Cfg().streamWorldProps && !InSession() && !std::wcscmp(name,L"AF_STREAM_RANGE")) {
+                t=ReadEarthProps(folder,*earth,0.,0.,packs);
+                if(t)open=std::make_shared<const sp::OpenGround>(t);
+            }
         } else {
             if(StreamWorldIsPlace(name) && !PlaceWhole(folder,name,packs))StreamWorldObjectsBad();
             else t=ReadTable(folder+name+L".PROPS",&there);
@@ -2385,7 +2395,7 @@ void StreamWorldPropsFarBlast(const sw::FarShell& shot,bool native) noexcept {
             // in its collision query. Unloaded neighbours and decorative
             // far groups still need their persistent per-prop state.
             if(native) {
-                const auto block=blocks.find(sw::BlockOf(p.x,p.z));
+                const auto block=blocks.find(table->Owner(p));
                 if(block!=blocks.end())for(const auto& item:block->second->items)
                     if(!item.isFar && item.st==St::kPlaced && ItemId(item)==p.id)return;
             }

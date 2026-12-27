@@ -3995,6 +3995,13 @@ bool HookHead(unsigned rva,const unsigned char* sig,std::size_t size,void* hook,
 
 std::wstring StreamWorldPlaceLoading() { return placeLoading; }
 
+std::shared_ptr<const streamworld::site::SiteTerrain> StreamWorldEarthLoading() noexcept {
+    AcquireSRWLockShared(&lock);
+    auto result=globalGround ? std::dynamic_pointer_cast<const sw::site::SiteTerrain>(placeGround) : nullptr;
+    ReleaseSRWLockShared(&lock);
+    return result && result->earthOnly ? result : nullptr;
+}
+
 std::shared_ptr<const streamworld::fringe::Landscape> StreamWorldFringeLoading() noexcept {
     AcquireSRWLockShared(&lock);
     auto result=landscape;

@@ -594,6 +594,47 @@ class GeographicSurface(unittest.TestCase):
             self.assertLess(abs(rec[4]-rec[5]),.032,rec)
         return rows
 
+    def test_free_coordinate_roads_use_measured_source_blocks(self):
+        if not os.path.isfile(self.cover):
+            self.skipTest("no EDWS vector road archive")
+        def block(lat,lon,bx,*args):
+            row = run("earthblock",self.height,self.picture,lat,lon,bx,0,*args)
+            self.assertEqual(row.returncode,0,row.stdout)
+            fields = row.stdout.split()
+            return dict(zip(fields[::2],map(float,fields[1::2])))
+        for x in (0,-1):
+            measured = block(35.69073,139.69252,x,self.cover)
+            plain = block(35.69073,139.69252,x)
+            self.assertGreater(measured["roads"],0)
+            self.assertGreater(measured["paint"],0)
+            self.assertEqual((plain["roads"],plain["paint"]),(0,0))
+            for k in ("origin","error","clipped","splat"):
+                self.assertEqual(measured[k],plain[k])
+            self.assertEqual(measured["dropped"],0)
+        for lon in (-180,180):
+            self.assertEqual(block(0,lon,0,self.cover)["roads"],0)
+
+    def test_free_geographic_models_keep_every_member_after_reprojection(self):
+        folder = os.environ.get("EDF6_WORLD_PROPS")
+        if not folder:
+            self.skipTest("set EDF6_WORLD_PROPS to the installed MAP directory")
+        def models(lat,lon,x=0,z=0):
+            result = run("earthprops",self.height,folder,lat,lon,x,z)
+            self.assertEqual(result.returncode,0,result.stdout)
+            return result.stdout.split()
+        for lat,lon,name in [(35.69073,139.69252,"shinjuku"),(50.087,14.421,"prague")]:
+            row = models(lat,lon)
+            self.assertEqual(row[0],name)
+            self.assertGreater(int(row[1]),0)
+            self.assertLess(float(row[6]),.002)
+            with open(os.path.join(folder,sw.place_map(name)+".PROPS"),"rb") as f:
+                head = struct.unpack("<4s7I",f.read(32))
+                self.assertEqual((int(row[2]),int(row[3])),(head[4],head[6]))
+            self.assertEqual(models(lat,lon,0,140000),["outside"])
+            self.assertEqual(models(lat,lon),row)
+        self.assertEqual(models(0,180),["outside"])
+        self.assertEqual(models(0,-180),["outside"])
+
     def test_optional_native_land_cover_matches_separate_zlib_reader(self):
         if not os.path.isfile(self.raster):
             self.skipTest("no optional native WorldCover tiles")

@@ -173,7 +173,7 @@ public:
         Index();
         return true;
     }
-    void Clear() { bytes_.clear();templates_.clear();buckets_.clear();props_.clear();fars_.clear();structures_.clear();byId_.clear(); }
+    void Clear() { bytes_.clear();templates_.clear();buckets_.clear();props_.clear();fars_.clear();structures_.clear();byId_.clear();spill_=0.; }
     bool Empty() const noexcept { return bytes_.empty(); }
     bool VisualOnly(std::size_t i) const noexcept {
         return i<templates_.size() && !CheckFarTemplate(templates_[i]);
@@ -197,6 +197,68 @@ public:
         const auto it=std::lower_bound(buckets_.begin(),buckets_.end(),k,[](const Bucket& b,const sw::BlockKey& key){return b.key<key;});
         if(it==buckets_.end() || it->key!=k)return Bucket{k,0,0};
         return *it;
+    }
+    // The draw unit of an authored far model and all its near members
+    // must have a single owner. Reprojection may carry a few members
+    // over a 1 km edge. Spatial searches include that overhang, while
+    // lifetime and destruction remain tied to the original IDs.
+    sw::BlockKey Owner(const Prop& p) const noexcept {
+        return p.group && p.group<=fars_.size() ? fars_[p.group-1].key : sw::BlockOf(p.x,p.z);
+    }
+    double Spill() const noexcept {return spill_;}
+    template<class Projection> bool Reproject(const Projection& frame) {
+        if(!frame || !frame.PreservesHandedness() || Empty())return false;
+        const double angle=frame.Rotation();
+        const auto point=[&](auto& row) {
+            double x=0,z=0;
+            if(!frame.ToWorld(row.x,row.z,x,z) ||
+               !(std::abs(x)<kMostCoord && std::abs(z)<kMostCoord))return false;
+            row.x=x;row.z=z;
+            row.yaw=float(std::remainder(double(row.yaw)+angle,2.*kPi));
+            return std::isfinite(row.yaw);
+        };
+        // Build in private. A failed projection must never publish a
+        // mix of local and global positions or mutate the source bytes.
+        auto projected=fars_;
+        std::vector<std::uint32_t> order(projected.size()),remap(projected.size());
+        for(std::uint32_t i=0;i<projected.size();++i) {
+            auto& f=projected[i];
+            if(!point(f))return false;
+            f.key=sw::BlockOf(f.x,f.z);
+            order[i]=i;
+        }
+        std::stable_sort(order.begin(),order.end(),[&](auto a,auto b){return projected[a].key<projected[b].key;});
+        std::vector<Far> fars;
+        fars.reserve(projected.size());
+        for(const auto i:order) {
+            fars.push_back(projected[i]);
+            remap[i]=std::uint32_t(fars.size());
+        }
+        const auto owner=[&](const Prop& p){return p.group ? fars[p.group-1].key : sw::BlockOf(p.x,p.z);};
+        auto props=props_;
+        double spill=0.;
+        for(auto& p:props) {
+            if(!point(p))return false;
+            if(!p.group)continue;
+            p.group=remap[p.group-1];
+            const auto key=owner(p);
+            const double excess=(std::max)(std::abs(p.x-sw::BlockCentreX(key)),std::abs(p.z-sw::BlockCentreZ(key)))-sw::kBlock*.5;
+            spill=(std::max)(spill,excess);
+        }
+        std::stable_sort(props.begin(),props.end(),[&](const auto& p,const auto& q){return owner(p)<owner(q);});
+        std::vector<Bucket> buckets;
+        std::vector<std::pair<std::uint64_t,std::uint32_t>> ids;
+        ids.reserve(props.size());
+        for(std::uint32_t i=0;i<props.size();++i) {
+            const auto key=owner(props[i]);
+            if(buckets.empty() || buckets.back().key!=key)buckets.push_back({key,i,0});
+            ++buckets.back().count;
+            ids.emplace_back(props[i].id,i);
+        }
+        if(buckets.size()>kMostBuckets || spill>2.*sw::kBlock)return false;
+        std::sort(ids.begin(),ids.end());
+        props_.swap(props);fars_.swap(fars);buckets_.swap(buckets);byId_.swap(ids);spill_=spill;
+        return true;
     }
     // The template's storey structure (null: none).
     const buildingdata::Model* Structure(std::size_t tpl) const noexcept {
@@ -421,6 +483,7 @@ private:
     std::vector<Bucket> buckets_;
     std::vector<Prop> props_;
     std::vector<Far> fars_;
+    double spill_=0.;
 };
 
 // ---------------------------------------------------------------------------------------------------- the names
@@ -1371,7 +1434,8 @@ public:
     }
     // What stands within `reach` of (x, z), as if all of it were up.
     template<class Visit> void Nearby(double x,double z,double reach,Visit visit) const {
-        const sw::BlockKey lo=sw::BlockOf(x-reach-most_,z-reach-most_),hi=sw::BlockOf(x+reach+most_,z+reach+most_);
+        const double extent=reach+most_+table_->Spill();
+        const sw::BlockKey lo=sw::BlockOf(x-extent,z-extent),hi=sw::BlockOf(x+extent,z+extent);
         const auto consider=[&](const Prop& p) {
             if(reach_[p.tpl]>0.0 && std::hypot(p.x-x,p.z-z)<=reach_[p.tpl]+reach)
                 visit(p,table_->Template(p.tpl));

@@ -25,6 +25,10 @@ bool SharedPoolLeaf(const unsigned char* render,const unsigned char* chunk,const
 // the script's PreloadMap and Map are given its base map (AF_STREAM_RANGE: one pool on disk for every place) instead
 // (streamworld.cpp StreamWorldRedirect). While that PreloadMap runs this is the place's map name, else empty.
 std::wstring StreamWorldPlaceLoading();
+namespace streamworld::site { class SiteTerrain; }
+// The current offline EarthRange only. Retain a stable snapshot while
+// projecting a verified place's installed models on the loading thread.
+std::shared_ptr<const streamworld::site::SiteTerrain> StreamWorldEarthLoading() noexcept;
 // Whether the map last loaded is streamed (its STREAM read): what the physics world's size goes by (world.h BigWorldForMap).
 bool StreamWorldStreams() noexcept;
 // A native mission can share its outer blocks with the streaming pool.
