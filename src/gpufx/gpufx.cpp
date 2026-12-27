@@ -2858,7 +2858,7 @@ bool Install() noexcept {
             }
         }
         const bool core=InstallCoreDraw();
-        if(Cfg().enabled && Cfg().nativePost12 && !InstallNativePost12(true))
+        if(Cfg().enabled && Cfg().nativePost12 && !InstallNativePost12(true,Cfg().nativePostShared12))
             Log("RENDER DX12 post disabled: native post entry or shader contract differs");
         Log("GPUFX installed: stock particle draw slot=%d (%u other references), core draw EDF+%X=%d",ok,others,kCoreDraw,core);
         const Config& c=Cfg();

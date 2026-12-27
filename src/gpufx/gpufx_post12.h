@@ -8,6 +8,7 @@
 struct ID3D11DeviceContext;
 struct ID3D11SamplerState;
 struct ID3D11ShaderResourceView;
+struct ID3D11Texture2D;
 struct ID3D11UnorderedAccessView;
 
 namespace crew::post12 {
@@ -58,11 +59,17 @@ struct Frame {
     ID3D11UnorderedAccessView* exposureOut=nullptr;
     ID3D11SamplerState* sampler=nullptr;
     unsigned scratchWidth=0,scratchHeight=0;
+    ID3D11Texture2D* scratch[4]{};
+    bool useShared=false;
 };
+// Offer an NT-shared host texture after the ordinary game factory has
+// created its views. The imported object follows the original COM lifetime.
+bool AttachShared(ID3D11Texture2D* texture) noexcept;
 struct Stats {
     const char* failure=nullptr;
     long error=0;
     unsigned dispatches=0;
+    unsigned directInputs=0,directOutputs=0,directScratch=0;
     unsigned char finalConstants[64]{}; // b2 left bound by 0x1131660
 };
 class Renderer final {
@@ -71,8 +78,8 @@ public:
     ~Renderer() noexcept;
     Renderer(const Renderer&)=delete;
     Renderer& operator=(const Renderer&)=delete;
-    // A failure occurs before publishing any output to the host. The
-    // caller executes the untouched command with its original parameters.
+    // Unsupported layouts, unavailable resources and a full ring return
+    // before submission. The caller can execute the original command.
     bool Run(ID3D11DeviceContext* context,const Programs& code,const Frame& frame,Stats& stats) noexcept;
     void Reset() noexcept;
 private:
@@ -82,6 +89,6 @@ private:
 } // namespace crew::post12
 
 namespace crew {
-bool InstallNativePost12(bool enabled) noexcept;
+bool InstallNativePost12(bool enabled,bool share=false) noexcept;
 void ResetNativePost12() noexcept; // render thread, when retiring the mission
 }

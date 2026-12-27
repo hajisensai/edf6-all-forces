@@ -251,7 +251,7 @@ _PARTICLES = re.compile(r'PERF PARTICLE (\d+) frames: (\d+) updates \([^)]*peak 
 _SWAP = re.compile(r'PERF RENDER swap chain (\d+)x(\d+) .+ samples (\d+)')
 _DIRECT = re.compile(r'PRESENT12 direct (\d+)x(\d+) source_samples=(\d+) format=\d+ status=00000000 active')
 _POST12 = re.compile(r'RENDER DX12 post (full|plain) frames=(\d+) native=(\d+) fallback=(\d+) '
-                     r'dispatches=(\d+) scratch=\d+x\d+(?: fmt=\d+/\d+)? status=(.+) hr=([a-fA-F0-9]{8})')
+                     r'dispatches=(\d+) scratch=\d+x\d+(?: fmt=\d+/\d+)? status=(.+) hr=([a-fA-F0-9]{8})(?: direct=([01])/([01])/([0-4]))?')
 _CLOUD12 = re.compile(r'GPUFX CLOUD12 view=([01]) frames=(\d+) raster=(\d+) failed=(\d+) last=(.+)')
 _DIRECT_PRESENT = re.compile(r'PRESENT12 direct frames=(\d+) ring_waits=(\d+)')
 _MSAA = re.compile(r'PERF MSAA requested=(\d+) original=(\d+) actual=(\d+) quality=(\d+)')
@@ -354,6 +354,7 @@ def summarize160(out):
     cloud_errors = set()
     post = {}
     post_errors = set()
+    direct_post_observed = set()
     previous = row = None
     with (out/'vehiclecrew.log').open(encoding='utf8', errors='replace') as log:
         for raw in log:
@@ -388,7 +389,11 @@ def summarize160(out):
                     post_errors.add('fallback')
                 if not (2 <= groups <= 18 if name == 'full' else groups == 1):
                     post_errors.add('invalid dispatch count')
-                post[name] = dict(frames=frames, native=native, fallback=fallback, dispatches=groups)
+                connections = tuple(map(int,match.groups()[7:])) if match[8] is not None else None
+                if name == 'full':
+                    direct_post_observed.add(connections)
+                post[name] = dict(frames=frames, native=native, fallback=fallback, dispatches=groups,
+                                  last_shared=connections)
             elif body.startswith('GPUFX CLOUD12 '):
                 match = _CLOUD12.fullmatch(body)
                 if match is None:
@@ -496,7 +501,14 @@ def summarize160(out):
             post_errors.add('no native post commands')
         if post_errors:
             issues.append('native D3D12 post: ' + ', '.join(sorted(post_errors)))
-    result.update(post12=post, native_post12=bool(post and not post_errors))
+    shared_request = [v.partition('=')[2].strip() for v in run.get('ini', [])
+                      if v.partition('=')[0].strip().lower() == 'nativepostshared12']
+    # Direct texture counters are sampled, not cumulative. Do not infer a
+    # per-frame zero-copy count from periodic reports.
+    observed = direct_post_observed == {(1,1,4)}
+    if shared_request and shared_request[-1] == '1' and not observed:
+        issues.append('missing shared input, output or intermediate texture evidence')
+    result.update(post12=post, native_post12=bool(post and not post_errors), post_shared_observed=observed)
     # Keep the original two frame-budget decisions reproducible. Reject a
     # nominal pass obtained by thinning simulation or particle workloads.
     # A window can lose one tick at its boundaries (native 59.94 Hz clock).

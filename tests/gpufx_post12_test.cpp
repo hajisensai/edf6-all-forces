@@ -90,14 +90,18 @@ struct Asset {
     ComPtr<ID3D11Buffer> buffer;
     ComPtr<ID3D11ShaderResourceView> read;
     ComPtr<ID3D11UnorderedAccessView> write;
-    bool Texture(ID3D11Device* device,UINT w,UINT h,DXGI_FORMAT format) {
+    bool Texture(ID3D11Device* device,UINT w,UINT h,DXGI_FORMAT format,bool shared=false) {
         D3D11_TEXTURE2D_DESC d{};
         d.Width=w;d.Height=h;d.MipLevels=d.ArraySize=1;d.Format=format;d.SampleDesc.Count=1;
         d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS;
+        if(shared) {
+            d.BindFlags|=D3D11_BIND_RENDER_TARGET;
+            d.MiscFlags=D3D11_RESOURCE_MISC_SHARED|D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
+        }
         HR(device->CreateTexture2D(&d,nullptr,&texture));
         HR(device->CreateShaderResourceView(texture.Get(),nullptr,&read));
         HR(device->CreateUnorderedAccessView(texture.Get(),nullptr,&write));
-        return true;
+        return !shared || AttachShared(texture.Get());
     }
     bool Exposure(ID3D11Device* device) {
         const float initial=1.25f;
@@ -118,6 +122,7 @@ struct Fixture {
     ID3D11DeviceContext* dc;
     unsigned w,h;
     DXGI_FORMAT format;
+    bool sharing=false;
     Asset images[kImages],output,exposure;
     ComPtr<ID3D11SamplerState> sampler;
     ComPtr<ID3D11ComputeShader> shaders[kKernels];
@@ -126,15 +131,16 @@ struct Fixture {
     std::vector<std::uint16_t> pixels;
     Fixture(ID3D11Device* d,ID3D11DeviceContext* c,unsigned width,unsigned height,DXGI_FORMAT fmt)
         :device(d),dc(c),w(width),h(height),format(fmt),pixels(w*h*4){}
-    bool Init(const Programs& code) {
+    bool Init(const Programs& code,bool direct=false) {
+        sharing=direct;
         for(unsigned i=0;i<kKernels;++i)
             HR(device->CreateComputeShader(code.bytes[i],locations[i].length,nullptr,&shaders[i]));
-        if(!images[unsigned(Image::scene)].Texture(device,w,h,hdr) ||
+        if(!images[unsigned(Image::scene)].Texture(device,w,h,hdr,sharing) ||
            !images[unsigned(Image::result)].Texture(device,w,h,format) ||
            !images[unsigned(Image::exposure)].Exposure(device) ||
-           !output.Texture(device,w,h,format) || !exposure.Exposure(device))return false;
+           !output.Texture(device,w,h,format,sharing && format==hdr) || !exposure.Exposure(device))return false;
         for(auto id:{Image::a,Image::b,Image::bloom0,Image::bloom1})
-            if(!images[unsigned(id)].Texture(device,w/2,h/2,hdr))return false;
+            if(!images[unsigned(id)].Texture(device,w/2,h/2,hdr,sharing))return false;
         D3D11_SAMPLER_DESC s{};
         s.AddressU=s.AddressV=s.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
         s.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;s.MaxLOD=D3D11_FLOAT32_MAX;s.MaxAnisotropy=1;s.ComparisonFunc=D3D11_COMPARISON_ALWAYS;
@@ -144,7 +150,7 @@ struct Fixture {
         b.ByteWidth=4;b.BindFlags=0;b.Usage=D3D11_USAGE_STAGING;b.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         HR(device->CreateBuffer(&b,nullptr,&values));
         D3D11_TEXTURE2D_DESC d{};output.texture->GetDesc(&d);
-        d.BindFlags=0;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        d.BindFlags=d.MiscFlags=0;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         HR(device->CreateTexture2D(&d,nullptr,&staging));
         return true;
     }
@@ -192,8 +198,13 @@ struct Fixture {
         std::memcpy(&value,mapped.pData,4);dc->Unmap(values.Get(),0);
         return true;
     }
+    void Share(Frame& frame) {
+        frame.useShared=sharing;
+        if(sharing)for(unsigned i=0;i<4;++i)frame.scratch[i]=images[unsigned(Image::a)+i].texture.Get();
+    }
     bool Test(Renderer& renderer,const Programs& code,bool full) {
         Frame frame{};
+        Share(frame);
         frame.scene=images[unsigned(Image::scene)].read.Get();frame.result=output.write.Get();
         auto settings=fixture;
         if(full) {
@@ -204,7 +215,25 @@ struct Fixture {
         Stats stats{};
         auto invalid=frame;invalid.result=nullptr;
         CHECK(!renderer.Run(dc,code,invalid,stats) && !stats.dispatches && stats.failure);
-        for(unsigned iteration=0;iteration<4;++iteration) {
+        if(sharing && full) {
+            auto duplicate=frame;duplicate.scratch[1]=duplicate.scratch[0];
+            CHECK(!renderer.Run(dc,code,duplicate,stats) && !stats.dispatches && stats.failure);
+        }
+        const bool rotate=sharing && format==hdr && w==640;
+        Asset otherScene,otherOutput,otherScratch;
+        if(rotate && (!otherScene.Texture(device,w,h,hdr,true) || !otherOutput.Texture(device,w,h,hdr,true) ||
+                      !otherScratch.Texture(device,w/2,h/2,hdr,true)))return false;
+        const unsigned frames=rotate ? 6u : 4u;
+        for(unsigned iteration=0;iteration<frames;++iteration) {
+            // On ring wrap, switch to a different camera's same-sized
+            // resources, then switch back. Stale descriptors must never win.
+            if(iteration>=4) {
+                std::swap(otherScene,images[unsigned(Image::scene)]);
+                std::swap(otherScratch,images[unsigned(Image::bloom0)]);
+                std::swap(otherOutput,output);
+                frame.scene=images[unsigned(Image::scene)].read.Get();frame.result=output.write.Get();
+                Share(frame);
+            }
             Plan plan{};
             settings.bloom[0].brightness=.3f+.2f*iteration;
             CHECK(plan.Build(w,h,w/2,h/2,frame.settings));
@@ -216,10 +245,12 @@ struct Fixture {
                 std::printf("post refused %s %08lX\n",stats.failure ? stats.failure : "unknown",stats.error);return false;
             }
             CHECK(stats.dispatches==plan.count && !stats.failure);
+            CHECK(stats.directInputs==unsigned(sharing) && stats.directOutputs==unsigned(sharing && format==hdr));
+            CHECK(stats.directScratch==(sharing && full ? 4u : 0u));
             if(full)CHECK(!std::memcmp(stats.finalConstants,plan.steps[plan.count-1].b2,64));
             ComPtr<ID3D11Buffer> before;dc->CSGetConstantBuffers(2,1,&before);
             CHECK(before.Get()==constants.Get());
-            if(iteration==3)renderer.Reset();
+            if(iteration+1==frames)renderer.Reset();
             std::vector<unsigned char> expected,actual;
             float reference=0,value=0;
             if(!Read(images[unsigned(Image::result)],images[unsigned(Image::exposure)],expected,reference) ||
@@ -247,6 +278,7 @@ struct Fixture {
     bool Timing(Renderer& renderer,const Programs& code) {
         Fill(0);
         Frame frame{};
+        Share(frame);
         frame.scene=images[unsigned(Image::scene)].read.Get();frame.result=output.write.Get();
         frame.settings=&fixture;frame.sampler=sampler.Get();
         frame.exposureIn=exposure.read.Get();frame.exposureOut=exposure.write.Get();
@@ -274,7 +306,8 @@ struct Fixture {
             for(unsigned i=0;i<count;++i) {
                 if(mode) {
                     Stats stats{};
-                    if(!renderer.Run(dc,code,frame,stats))return false;
+                    if(!renderer.Run(dc,code,frame,stats) || (sharing &&
+                       (stats.directInputs!=1 || stats.directOutputs!=1 || stats.directScratch!=4)))return false;
                 } else {
                     Plan plan{};
                     if(!plan.Build(w,h,w/2,h/2,&fixture))return false;
@@ -305,10 +338,12 @@ struct Fixture {
 int main(int argc,char** argv) {
     Plans();
     if(argc==1){std::printf("post12 plan failures=%d\n",failures);return failures ? 1 : 0;}
-    const bool timing=argc==4 && !std::strcmp(argv[3],"--timing");
-    const bool fourK=timing || (argc==4 && !std::strcmp(argv[3],"--4k"));
-    if((argc!=3 && !fourK) || (std::strcmp(argv[1],"--hardware") && std::strcmp(argv[1],"--warp") && std::strcmp(argv[1],"--on12"))) {
-        std::printf("usage: gpufx_post12_test [--hardware|--warp|--on12 path-to-EDF.dll [--4k|--timing]]\n");return 2;
+    const bool sharing=argc>3 && !std::strcmp(argv[argc-1],"--shared");
+    const int args=argc-int(sharing);
+    const bool timing=args==4 && !std::strcmp(argv[3],"--timing");
+    const bool fourK=timing || (args==4 && !std::strcmp(argv[3],"--4k"));
+    if((args!=3 && !fourK) || (std::strcmp(argv[1],"--hardware") && std::strcmp(argv[1],"--warp") && std::strcmp(argv[1],"--on12"))) {
+        std::printf("usage: gpufx_post12_test [--hardware|--warp|--on12 path-to-EDF.dll [--4k|--timing] [--shared]]\n");return 2;
     }
     Original original;
     if(!original.Open(argv[2])){std::printf("post12: expected local Steam 17055427 shader data\n");return 3;}
@@ -324,11 +359,11 @@ int main(int argc,char** argv) {
     Renderer renderer;
     if(timing) {
         Fixture t(device.Get(),dc.Get(),3840,2160,hdr);
-        return !failures && t.Init(original.code) && t.Timing(renderer,original.code) ? 0 : 4;
+        return !failures && t.Init(original.code,sharing) && t.Timing(renderer,original.code) ? 0 : 4;
     }
     for(auto format:{hdr,DXGI_FORMAT_R8G8B8A8_UNORM}) {
         Fixture t(device.Get(),dc.Get(),fourK ? 3840u : 640u,fourK ? 2160u : 360u,format);
-        if(!t.Init(original.code) || !t.Test(renderer,original.code,false) || !t.Test(renderer,original.code,true))return 4;
+        if(!t.Init(original.code,sharing) || !t.Test(renderer,original.code,false) || !t.Test(renderer,original.code,true))return 4;
     }
     std::printf("post12 failures=%d\n",failures);
     return failures ? 1 : 0;

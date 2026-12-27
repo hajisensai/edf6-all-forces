@@ -174,6 +174,12 @@ class CombinedArmsMissionTest(unittest.TestCase):
                         post.replace('native=600 fallback=0','native=599 fallback=1')):
                 logfile.write_text(text + bad)
                 self.assertFalse(summarize160(dx)['valid'])
+            (dx/'run.json').write_text(json.dumps(dict(settings,ini=['NativePresent12=1','NativePost12=1','NativePostShared12=1'])))
+            for counters, passed in [('1/1/4',True),('1/1/3',False),('0/1/4',False),('1/0/4',False)]:
+                logfile.write_text(text + start + ' direct=1/1/4' + post + ' direct=' + counters)
+                score = summarize160(dx)
+                self.assertEqual(score['valid'],passed)
+                self.assertEqual(score['post_shared_observed'],passed)
             settings.update(shared_terrain=dict(source_sha256='source',candidate_sha256='temporary',
                                                 slots=144, definitions=11, removed=['retired.fmb']),
                             map_sha256='temporary',installed_map_sha256='source')

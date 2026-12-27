@@ -23,6 +23,16 @@ constexpr post12::Location checks[]={
 };
 post12::Programs programs;
 bool active=false;
+bool shared=false;
+constexpr unsigned kNewTarget=0x1121F70;
+constexpr unsigned kCreateSites[]={
+    0x1129B4A,0x1129B6F,0x1129B94,0x1129BB9, // renderer half-size scratch
+    0x1199889,0x11998AD,0x11998D1,0x119990B,0x119992F // viewport colours and history
+};
+constexpr post12::Location textureChecks[]={
+    {0x1129AA0,0x170,0xF14D8FE2},{0x119982F,0x105,0xA79F8ADB},
+    {kNewTarget,0x1D0,0xF821A16B},{0x1120FD0,0x1F0,0x484AC034}
+};
 struct Pass {
     post12::Renderer renderer;
     unsigned frames=0,drawn=0,failed=0;
@@ -33,6 +43,33 @@ template<class T> T* Field(const Byte* p,unsigned offset) noexcept {
     if(!p || !Readable(p+offset,sizeof(T*)))return nullptr;
     auto* value=At<T*>(p,offset);
     return value && Readable(value,sizeof(void*)) ? value : nullptr;
+}
+
+using Factory=bool(*)(Byte*,Byte*,const D3D11_TEXTURE2D_DESC*,const D3D11_SHADER_RESOURCE_VIEW_DESC*,
+                      const D3D11_RENDER_TARGET_VIEW_DESC*,const D3D11_UNORDERED_ACCESS_VIEW_DESC*);
+bool NewTarget(Byte* target,Byte* renderer,const D3D11_TEXTURE2D_DESC* desc,
+               const D3D11_SHADER_RESOURCE_VIEW_DESC* srv,const D3D11_RENDER_TARGET_VIEW_DESC* rtv,
+               const D3D11_UNORDERED_ACCESS_VIEW_DESC* uav) {
+    const auto make=reinterpret_cast<Factory>(image+kNewTarget);
+    // Retain the native constructor and the original 0x28-byte shared
+    // owner, including its views, reference counts and destruction.
+    if(shared && desc && !srv && !rtv && !uav && !desc->MiscFlags && !desc->CPUAccessFlags &&
+       desc->Format==DXGI_FORMAT_R16G16B16A16_FLOAT && desc->BindFlags==0xA8 &&
+       desc->MipLevels==1 && desc->ArraySize==1 && desc->SampleDesc.Count==1 &&
+       desc->Usage==D3D11_USAGE_DEFAULT) {
+        auto d=*desc;
+        d.MiscFlags=D3D11_RESOURCE_MISC_SHARED|D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
+        if(make(target,renderer,&d,srv,rtv,uav)) {
+            const auto* p=Field<Byte>(target,0x10);
+            // The original factory does not propagate CreateUAV failure.
+            if(p && Field<ID3D11UnorderedAccessView>(p,0x18)) {
+                const bool imported=post12::AttachShared(Field<ID3D11Texture2D>(p,0));
+                Log("RENDER DX12 post texture %ux%u imported=%d",d.Width,d.Height,imported);
+                return true;
+            }
+        }
+    }
+    return make(target,renderer,desc,srv,rtv,uav);
 }
 
 struct Command {
@@ -49,6 +86,7 @@ struct Command {
         const auto* output=Field<Byte>(target,0x10);
         frame.scene=Field<ID3D11ShaderResourceView>(input,0x10);
         frame.result=Field<ID3D11UnorderedAccessView>(output,0x18);
+        frame.useShared=shared;
         if(!context || !frame.scene || !frame.result)return false;
         if(!full)return true;
         stage="post settings";
@@ -80,6 +118,7 @@ struct Command {
             const auto* p=Field<Byte>(r,offset);
             if(!p || !Readable(p,0x28))return false;
             const auto width=At<unsigned>(p,0x20),height=At<unsigned>(p,0x24);
+            if(shared)frame.scratch[(offset-0xBE8)/0x20]=Field<ID3D11Texture2D>(p,0);
             if(!width || !height || (frame.scratchWidth && (frame.scratchWidth!=width || frame.scratchHeight!=height)))
                 return false;
             frame.scratchWidth=width;frame.scratchHeight=height;
@@ -122,30 +161,44 @@ void Post(Byte* r,Byte* native,Byte* target,Byte* source) {
         if(++pass.frames%600==0 || (ok ? pass.drawn==1 : pass.failed==1)) {
             D3D11_SHADER_RESOURCE_VIEW_DESC src{};D3D11_UNORDERED_ACCESS_VIEW_DESC dst{};
             if(resolved){c.frame.scene->GetDesc(&src);c.frame.result->GetDesc(&dst);}
-            Log("RENDER DX12 post %s frames=%u native=%u fallback=%u dispatches=%u scratch=%ux%u fmt=%u/%u status=%s hr=%08lX",
+            Log("RENDER DX12 post %s frames=%u native=%u fallback=%u dispatches=%u scratch=%ux%u fmt=%u/%u status=%s hr=%08lX direct=%u/%u/%u",
                 Full ? "full" : "plain",pass.frames,pass.drawn,pass.failed,stats.dispatches,
                 c.frame.scratchWidth,c.frame.scratchHeight,unsigned(src.Format),unsigned(dst.Format),
-                ok ? "active" : stats.failure ? stats.failure : c.stage,stats.error);
+                ok ? "active" : stats.failure ? stats.failure : c.stage,stats.error,
+                stats.directInputs,stats.directOutputs,stats.directScratch);
         }
         if(ok)return;
     }
     reinterpret_cast<PostFn>(image+(Full ? kFull : kPlain))(r,native,target,source);
 }
+bool SameCode(const post12::Location& c) noexcept {
+    if(!Readable(image+c.rva,c.length))return false;
+    unsigned h=2166136261u;
+    for(unsigned j=0;j<c.length;++j)h=(h^image[c.rva+j])*16777619u;
+    return h==c.signature;
+}
+bool InstallSharedTargets() noexcept {
+    for(const auto& c:textureChecks)if(!SameCode(c))return false;
+    for(auto site:kCreateSites) {
+        bool changed=false;
+        if(!RedirectCall(image+site,image+kNewTarget,reinterpret_cast<void*>(&NewTarget),changed) || !changed)return false;
+    }
+    return true;
+}
 }
 
-bool InstallNativePost12(bool enabled) noexcept {
+bool InstallNativePost12(bool enabled,bool share) noexcept {
     if(!enabled || !image)return false;
     for(const auto& c:checks) {
-        unsigned h=2166136261u;
-        for(unsigned j=0;j<c.length;++j)h=(h^image[c.rva+j])*16777619u;
-        if(h!=c.signature){Log("RENDER DX12 post unrecognized code %X",c.rva);return false;}
+        if(!SameCode(c)){Log("RENDER DX12 post unrecognized code %X",c.rva);return false;}
     }
     for(unsigned i=0;i<post12::kKernels;++i)programs.bytes[i]=image+post12::locations[i].rva;
     if(!programs.Valid()){Log("RENDER DX12 post unrecognized shader data");return false;}
     bool full=false,plain=false;
     active=RedirectCall(image+kFullCall,image+kFull,reinterpret_cast<void*>(&Post<true>),full) && full &&
            RedirectCall(image+kPlainCall,image+kPlain,reinterpret_cast<void*>(&Post<false>),plain) && plain;
-    Log("RENDER DX12 post sites full=%d plain=%d enabled=%d",full,plain,active);
+    shared=active && share && InstallSharedTargets();
+    Log("RENDER DX12 post sites full=%d plain=%d enabled=%d shared=%d",full,plain,active,shared);
     return active;
 }
 void ResetNativePost12() noexcept {
