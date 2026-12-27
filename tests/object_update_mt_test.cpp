@@ -750,6 +750,44 @@ void Signatures() {
 }
 
 double Median(std::array<double,5> v) {std::sort(v.begin(),v.end());return v[2];}
+// Keep the same published actions for both commit routes. The
+// benchmark includes live velocity writes, detached-body transforms,
+// rest checks and node callbacks, but no new registration or worker time.
+void CommitTiming(World& w) {
+    const auto l=WithNativeReader(w,600,40);
+    Engine e;
+    if(!e.Init(image,0)){CHECK(false,"commit timing init");return;}
+    e.Open();
+    for(auto* c:l.containers)e.Register(c,true);
+    unsigned index=0;
+    while(e.TryClaim(index))e.Run(index);
+    CHECK(e.pending==l.containers.size(),"commit timing keeps every body");
+    Stock wrappers=e.stock;
+    wrappers.reader=nullptr;wrappers.bodyQuaternion=nullptr;
+    auto run=[&](const Stock& route) {
+        BodyStats report{};
+        calls.clear();
+        for(unsigned i=0;i<e.pending;++i)Commit(route,e.tasks[i].c,e.tasks[i].r,report);
+        return report;
+    };
+    run(wrappers);
+    const auto native=run(wrappers);
+    const auto ref=calls;
+    const auto prepared=run(e.stock);
+    CHECK(calls==ref && native.native==prepared.prepared && native.unchanged==prepared.unchanged &&
+          prepared.direct==prepared.prepared+prepared.unchanged,"same exact body calls in timing fixture");
+    std::array<double,5> a{},b{};
+    for(unsigned round=0;round<5;++round)for(unsigned pass=0;pass<2;++pass) {
+        const auto fast=(round^pass)&1;
+        const auto t0=std::chrono::steady_clock::now();
+        for(unsigned rep=0;rep<8;++rep)run(fast ? e.stock : wrappers);
+        (fast ? b : a)[round]=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-t0).count()/8;
+    }
+    std::printf("body commit: %u reads, %u rotated, %u unchanged; wrappers %.1f us -> prepared %.1f us (median of five)\n",
+                prepared.direct,prepared.prepared,prepared.unchanged,Median(a),Median(b));
+    e.Close();e.Shutdown();
+}
+
 void Timing(World& w,bool capture) {
     const Layout l=Build(w,53,600,16,false);
     const auto stock=reinterpret_cast<void(*)(void*)>(image+kBonesToProxies);
@@ -812,6 +850,7 @@ int main(int argc,char** argv) {
     FrozenRepose(w);
     HandBack(w);
     Triggers(w);
+    CommitTiming(w);
     Timing(w,false);
     Timing(w,true);
     if(failures){std::printf("object update multithread: %d failures\n",failures);return 1;}

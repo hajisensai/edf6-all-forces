@@ -9,6 +9,8 @@
 #include "../src/gravity.cpp"
 #include "../src/body_box.cpp"
 
+#include <array>
+#include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <vector>
@@ -154,6 +156,106 @@ struct Ant {
     }
     float Centre(std::size_t k) const { return At<float>(world.data[0].bytes,0x30+4*k); }
 };
+constexpr unsigned kRows=32;
+void* poseHandles[kRows]{};
+std::uint32_t currentIds[kRows]{};
+int __fastcall ValidId(void*,std::uint32_t id) {
+    const unsigned slot=id&0xFFFFFF;
+    return slot<kRows && id==currentIds[slot] ? 1 : 0;
+}
+void* __fastcall BodyProp(void*,std::uint32_t id,unsigned key,unsigned length) {
+    return key==0x8001 && length==8 && ValidId(nullptr,id) ? &poseHandles[id&0xFFFFFF] : nullptr;
+}
+
+void PoseReader(const float* place) {
+    constexpr unsigned n=static_cast<unsigned>(std::size(kTank));
+    Vehicle v(kTankVtable,kTank,n,place);
+    alignas(16) unsigned char worldData[0x200]{},records[kRows][0xB0]{},motions[kRows][0x80]{};
+    Put<const void*>(wrap,0x58,worldData);
+    Put<const void*>(worldData,0x20,image+g::kPoseReader);
+    Put<const void*>(worldData,0x38,records);
+    Put<unsigned>(worldData,0x40,n);
+    Put<const void*>(worldData,0x178,motions);
+    Put<unsigned>(worldData,0x180,n);
+    Check(g::poseMassReady,"original motion type, mass and both read slots verified");
+    for(unsigned i=0;i<n;++i) {
+        poseHandles[i]=v.bodies[i].bytes;
+        currentIds[i]=0xA1000000u+i;
+        Put<unsigned>(poseHandles[i],0xF0,currentIds[i]);
+        Put<unsigned>(records[i],0x50,currentIds[i]);
+        Put<unsigned>(records[i],0x54,2u);
+        Put<unsigned>(records[i],0x80,i);
+        Put<float>(records[i],0x30,100.f+static_cast<float>(i));
+        Put<float>(motions[i],0x60,200.f+static_cast<float>(i));
+    }
+    const auto saved=_mm_getcsr();
+    for(const auto csr:{0x1F80u,0x9FC0u,0x3F80u}) {
+        _mm_setcsr(csr);
+        unsigned mismatch=0;
+        for(unsigned first=0;first<65536;first+=4) {
+            alignas(16) std::uint32_t bits[4]{};
+            alignas(16) float scalar[4],packed[4];
+            for(unsigned i=0;i<4;++i) {
+                const auto half=static_cast<std::uint16_t>(first+i);
+                Put<std::uint16_t>(motions[i],0x46,half);
+                bits[i]=static_cast<unsigned>(half)<<16;
+                scalar[i]=g::MassOf(poseHandles[i]);
+            }
+            _mm_store_ps(packed,g::PoseMass4(_mm_castsi128_ps(_mm_load_si128(reinterpret_cast<const __m128i*>(bits)))));
+            for(unsigned i=0;i<4;++i)mismatch+=std::memcmp(scalar+i,packed+i,sizeof(float))!=0;
+        }
+        Check(!mismatch,"all 65,536 inverse masses match the original wrapper bit for bit");
+        if(mismatch)std::printf("  %u mismatches for MXCSR %X\n",mismatch,csr);
+    }
+    _mm_setcsr(saved);
+    for(unsigned i=0;i<n;++i) {
+        Put<std::uint16_t>(motions[i],0x46,0x3F80);
+        Put<unsigned>(records[i],0x54,i==0 ? 1u : i==1 ? 6u : 2u);
+    }
+    for(unsigned i:{0u,1u,3u,7u})Put<std::uint16_t>(motions[i],0x46,0x3B80);
+    Put<std::uint16_t>(motions[2],0x46,0x7FC1);
+    Put<std::uint16_t>(motions[8],0x46,0);
+    for(unsigned size=4;size<=n;++size) {
+        std::uint32_t selected=0;
+        Check(g::PoseAnchor(poseHandles,static_cast<int>(size),selected) && selected==currentIds[3],
+              "dynamic body order, tails, invalid mass and ties preserve the full id");
+    }
+    g::RawState raw;
+    Check(g::RawBody(v.o,&raw) && raw.havePos && raw.haveVel && raw.pos[0]==103.f && raw.vel[0]==203.f,
+          "team watcher reads position and velocity through the complete id");
+    Put<float>(motions[3],0x60,NAN);
+    Check(g::RawBody(v.o,&raw) && raw.haveVel && std::isnan(raw.vel[0]),"non-finite velocities still reach NaN watch");
+    Put<float>(motions[3],0x60,203.f);
+    currentIds[3]+=0x01000000;
+    Put<unsigned>(records[3],0x50,currentIds[3]);
+    std::uint32_t selected=0;
+    Check(!g::PoseAnchor(poseHandles,n,selected) && !g::RawBody(v.o,&raw),
+          "reused index cannot substitute a different generation");
+    Put<unsigned>(poseHandles[3],0xF0,currentIds[3]);
+    Check(g::PoseAnchor(poseHandles,n,selected) && selected==currentIds[3],"replacement resolves with its own complete id");
+    Put<unsigned>(records[3],0x80,n);
+    Check(!g::PoseAnchor(poseHandles,n,selected),"out of range motion refused before reading it");
+    Put<unsigned>(records[3],0x80,3u);
+    Put<const void*>(worldData,0x20,At<const void*>(holder,0x20));
+    Check(!g::PoseAnchor(poseHandles,n,selected),"foreign world reader retains its wrappers");
+    Put<const void*>(worldData,0x20,image+g::kPoseReader);
+    std::array<double,5> before{},after{};
+    unsigned seen=0;
+    for(unsigned round=0;round<5;++round)for(unsigned pass=0;pass<2;++pass) {
+        const bool fast=((round+pass)&1)!=0;
+        g::poseMassReady=fast;
+        const auto start=std::chrono::steady_clock::now();
+        for(unsigned i=0;i<4000;++i)
+            seen+=g::RawBody(v.o,&raw) && raw.havePos && raw.haveVel && raw.pos[0]==103.f && raw.vel[0]==203.f;
+        (fast ? after : before)[round]=std::chrono::duration<double,std::nano>(std::chrono::steady_clock::now()-start).count()/4000.;
+    }
+    Check(seen==40000,"every pose returned the same sample before and after batching");
+    g::poseMassReady=true;
+    std::sort(before.begin(),before.end());std::sort(after.begin(),after.end());
+    std::printf("pose reader: full 22-body tank %.1f -> %.1f ns (median of five)\n",before[2],after[2]);
+    Put<const void*>(wrap,0x58,holder);
+}
+
 bool Same(float a,float b) { return std::fabs(a-b)<0.005f; }
 bool Is(const char* why,const char* part) { return why && std::strstr(why,part); }
 }  // namespace
@@ -178,6 +280,7 @@ int main(int argc,char** argv) {
     static const void* writes[0x20]{};
     static int none[32];
     for(int& i:none)i=-1;
+    reads[0x68/8]=reinterpret_cast<const void*>(&ValidId);reads[0xE8/8]=reinterpret_cast<const void*>(&BodyProp);
     reads[0x70/8]=reinterpret_cast<const void*>(&InSlot);reads[0x80/8]=reinterpret_cast<const void*>(&DataSlot);
     writes[0x90/8]=reinterpret_cast<const void*>(&MoveSlot);
     Put<const void*>(holder,0x18,writes);Put<const void*>(holder,0x20,reads);
@@ -290,6 +393,7 @@ int main(int argc,char** argv) {
         Check(g::TargetOf(o,0xFFFFFF,&t) && t.kind==g::Kind::walk && g::Round(t,middle,&radius,&tall) && Same(radius,4.5f) && Same(tall,12.5f) && Same(middle[1],place[1]+12.5f),
               "a Humanoid's capsule");
     }
+    PoseReader(place);
     {   // the code changed under it
         Vehicle v(kTankVtable,kTank,kTankParts,place);
         VirtualProtect(image+0x11B1A00,8,PAGE_EXECUTE_READWRITE,&old);
