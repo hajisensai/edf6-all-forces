@@ -306,6 +306,51 @@ void Equivalence(World& w) {
     std::puts("register + commit: 400 containers identical to stock (memory and Havok calls), 0/1/8 threads, 2 MXCSR modes, shadow clean");
 }
 
+void SparseArena() {
+    Engine e;
+    if(!e.Init(image,0)){CHECK(false,"sparse arena init");return;}
+    MEMORY_BASIC_INFORMATION info{};
+    CHECK(e.arena.size==Engine::kArenaBytes && e.shadowArena.size==Engine::kShadowArenaBytes,
+          "full size reserved for both arenas");
+    CHECK(e.arena.committed.load()==4*Arena::kBlock && !e.shadowArena.committed.load(),
+          "only the 256 KiB hot prefix is committed");
+    CHECK(VirtualQuery(e.arena.base,&info,sizeof(info)) && info.State==MEM_COMMIT &&
+          info.RegionSize>=4*Arena::kBlock,"initial prefix is writable storage");
+    CHECK(VirtualQuery(e.arena.base+4*Arena::kBlock,&info,sizeof(info)) && info.State==MEM_RESERVE,
+          "unreached main arena has no commit charge");
+    CHECK(VirtualQuery(e.shadowArena.base,&info,sizeof(info)) && info.State==MEM_RESERVE,
+          "disabled reference checks cost no committed data pages");
+    constexpr unsigned threads=8;
+    constexpr std::size_t bytes=2*Arena::kBlock-16;
+    std::array<unsigned char*,threads> results{};
+    std::thread workers[threads];
+    std::atomic<bool> go{false};
+    for(unsigned i=0;i<threads;++i)workers[i]=std::thread([&,i]{
+        while(!go.load(std::memory_order_acquire))_mm_pause();
+        results[i]=static_cast<unsigned char*>(e.arena.Take(bytes));
+        if(results[i])std::memset(results[i],static_cast<int>(i+1),bytes);
+    });
+    go.store(true,std::memory_order_release);
+    for(auto& worker:workers)worker.join();
+    for(unsigned i=0;i<threads;++i) {
+        const auto* p=results[i];
+        CHECK(p && p[0]==i+1 && p[bytes-1]==i+1 &&
+              std::all_of(p,p+bytes,[i](unsigned char b){return b==i+1;}),
+              "separate committed chunk %u",i);
+    }
+    CHECK(e.arena.committed.load()==threads*2*Arena::kBlock,"worker growth commits just the required blocks");
+    CHECK(!e.arena.Take(Engine::kArenaBytes) && !e.arena.Take(~std::size_t{0}),"arena exhaustion hands back");
+    e.arena.used.store(0);
+    CHECK(e.arena.Take(bytes)==e.arena.base && e.arena.committed.load()==threads*2*Arena::kBlock,
+          "next batch reuses existing pages at the same address");
+    CHECK(e.shadowArena.Take(sizeof(Result)) && e.shadowArena.committed.load()==Arena::kBlock,
+          "first reference lazily commits one block");
+    CHECK(!e.shadowArena.Grow(e.shadowArena.size+1),"cannot grow beyond reserved shadow space");
+    e.Shutdown();
+    CHECK(!e.arena.committed.load() && !e.shadowArena.committed.load(),"both arenas released");
+    std::puts("sparse arena: 256 KiB initial commit, full 18 MiB capacity, parallel extensions and reuse");
+}
+
 void DetachedPose(World& w) {
     Engine e;
     CHECK(e.Init(image,0),"capture fixture init");
@@ -397,6 +442,39 @@ void FrozenRepose(World& w) {
 // 交回原版：工作线程异常（guard page，只触发一次）、part 过多。
 void HandBack(World& w) {
     {
+        // A corruption detected while Register flushes a duplicate must
+        // immediately stop that very registration from publishing work.
+        Engine e;
+        CHECK(e.Init(image,0),"duplicate hand-back init");
+        const auto l=Build(w,31,40,24,true);
+        DWORD old=0;
+        CHECK(VirtualProtect(l.faultBind,4096,PAGE_READWRITE|PAGE_GUARD,&old),"duplicate guard");
+        e.Open();
+        e.Register(l.containers[0]);
+        e.Register(l.containers[0]);
+        CHECK(e.disabled && !e.open && !e.pending && e.stats.faults==1 &&
+              e.stats.registered==1 && e.stats.inlineCalls==1 && e.stats.handedBack==1,
+              "fault during duplicate flush immediately disables publication");
+        e.Close();e.Shutdown();
+    }
+    {
+        calls.clear();
+        RunStock(Build(w,31,40,24,false));
+        const auto ref=Take(w);
+        Engine e;
+        CHECK(e.Init(image,0),"storage fallback init");
+        // No arena storage at all is equivalent to a request that the
+        // OS cannot satisfy. The original call must still run in order.
+        e.arena.size=0;
+        const auto l=Build(w,31,40,24,false);
+        calls.clear();
+        RunEngine(e,l,1);
+        CHECK(e.stats.captureFallback && e.stats.overflows==e.stats.captureFallback &&
+              e.stats.captureFallback+e.stats.committed==l.containers.size() &&
+              Same(ref,Take(w),"storage pressure"),"preserve native output without scratch storage");
+        e.Shutdown();
+    }
+    {
         calls.clear();
         RunStock(Build(w,31,40,24,true));
         const Snapshot ref=Take(w);
@@ -420,12 +498,16 @@ void HandBack(World& w) {
         const Snapshot ref=Take(w);
         auto* const e=new Engine();
         CHECK(e->Init(image,2),"engine init");
-        const Layout l=Build(w,37,3,1200,false);
-        calls.clear();
-        RunEngine(*e,l);
-        CHECK(Same(ref,Take(w),"overflow"),"overflow hand-back differs from stock");
-        unsigned big=0;for(auto* c:l.containers)big+=At<std::uint64_t>(c,kCPartCount)>kMaxParts;
-        CHECK(e->stats.overflows==big,"overflows %u, containers over the limit %u",e->stats.overflows,big);
+        for(const bool capture:{false,true}) {
+            const Layout l=Build(w,37,3,1200,false);
+            calls.clear();
+            e->stats.Reset();
+            RunEngine(*e,l,capture ? 1u : 0u);
+            CHECK(Same(ref,Take(w),"overflow"),"overflow hand-back differs from stock");
+            unsigned big=0;for(auto* c:l.containers)big+=At<std::uint64_t>(c,kCPartCount)>kMaxParts;
+            CHECK(e->stats.overflows==big,"overflows %u, containers over the limit %u",e->stats.overflows,big);
+            CHECK(e->stats.captureFallback==(capture ? big : 0u),"overflow fallback captured exactly once");
+        }
         e->Shutdown();delete e;
     }
     std::puts("hand-back: worker fault (guard page) and part overflow run the stock code, results identical");
@@ -607,6 +689,7 @@ int main(int argc,char** argv) {
     Signatures();
     PureCompute(w);
     Equivalence(w);
+    SparseArena();
     DetachedPose(w);
     FrozenRepose(w);
     HandBack(w);

@@ -209,6 +209,33 @@ void BusyFallback() {
     CHECK(b.badMxcsr.load()==0,"inline job saw the pool MXCSR");
 }
 
+void FloatingPointIsolation() {
+    // Sticky flags are caller-visible even when both control words
+    // already agree. Protect the game thread and following batches.
+    const auto saved=_mm_getcsr();
+    const auto setFlags=[](void*,int,int){_mm_setcsr(_mm_getcsr()|0x21u);};
+    Pool p;
+    _mm_setcsr(p.mxcsr);
+    p.RunInline(setFlags,nullptr,1,true,false);
+    CHECK(_mm_getcsr()==p.mxcsr,"inline callback leaked floating-point flags");
+    _mm_setcsr(p.mxcsr);
+    CHECK(p.Acquire(),"caller flags acquire");
+    p.Publish(setFlags,nullptr,1,true);
+    p.Join();
+    CHECK(_mm_getcsr()==p.mxcsr,"caller callback leaked floating-point flags");
+    _mm_setcsr(saved);
+    Pool single;
+    Running r(single,1,0.0,0.0);
+    CHECK(single.Acquire(),"worker flags acquire");
+    single.Publish(setFlags,nullptr,1,true,false);
+    single.Join(false);
+    unsigned observed=0;
+    CHECK(single.Acquire(),"worker next batch acquire");
+    single.Publish([](void* value,int,int){*static_cast<unsigned*>(value)=_mm_getcsr();},&observed,1,true,false);
+    single.Join(false);
+    CHECK(observed==single.mxcsr,"previous worker batch left flags in next batch");
+}
+
 void Width() {
     CHECK(ChunkWidth(1,16)==1 && ChunkWidth(64,16)==1 && ChunkWidth(640,16)==10 && ChunkWidth(100000,16)==64,"chunk width");
     CHECK(Chunks(640,10)==64 && Chunks(641,10)==65 && Chunks(0,1)==0,"chunks");
@@ -258,6 +285,7 @@ int main() {
     std::thread dog(Watchdog,std::ref(quit));
     Width();
     CompletionBatches();
+    FloatingPointIsolation();
     LateWorker();
     BusyFallback();
     SleepingWorkers();

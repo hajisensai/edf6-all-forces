@@ -252,15 +252,45 @@ struct alignas(16) Result {
 };
 enum : unsigned { kOk=0,kFault=1,kOverflow=2,kRunning=3 };
 
-// 结果区：一次性大块，原子 bump，窗口内不挪不回收，flush 完整体清零。
+// Reserve stable addresses for the full battle capacity. Commit only
+// the prefix actually reached by concurrent tasks. A failed extension
+// returns the original overflow result, never a pointer into MEM_RESERVE.
 struct Arena {
+    static constexpr std::size_t kBlock=64u*1024;
     unsigned char* base=nullptr;
     std::size_t size=0;
     std::atomic<std::size_t> used{0};
+    // Plain external buffers used by the standalone comparison are
+    // already committed. Reserved engine storage starts at zero instead.
+    std::atomic<std::size_t> committed{~std::size_t{0}};
+    SRWLOCK growth=SRWLOCK_INIT;
+    void Attach(unsigned char* memory,std::size_t capacity) noexcept {
+        base=memory;size=capacity;
+        used.store(0,std::memory_order_relaxed);
+        committed.store(0,std::memory_order_relaxed);
+    }
+    __declspec(noinline) bool Grow(std::size_t end) noexcept {
+        if(end>size)return false;
+        AcquireSRWLockExclusive(&growth);
+        const auto current=committed.load(std::memory_order_relaxed);
+        const auto rounded=(end+kBlock-1)&~(kBlock-1);
+        const auto next=rounded<size ? rounded : size;
+        bool ok=current>=end;
+        if(!ok && VirtualAlloc(base+current,next-current,MEM_COMMIT,PAGE_READWRITE)) {
+            committed.store(next,std::memory_order_release);
+            ok=true;
+        }
+        ReleaseSRWLockExclusive(&growth);
+        return ok;
+    }
     void* Take(std::size_t n) noexcept {
+        if(n>size)return nullptr;
         n=(n+15)&~std::size_t{15};
         const std::size_t at=used.fetch_add(n,std::memory_order_relaxed);
-        return at+n<=size ? base+at : nullptr;
+        if(at>size || n>size-at)return nullptr;
+        const auto end=at+n;
+        if(end>committed.load(std::memory_order_acquire) && !Grow(end))return nullptr;
+        return base+at;
     }
 };
 
@@ -602,15 +632,21 @@ struct Engine {
 
     bool Init(unsigned char* image,unsigned workers) noexcept {
         stock=ResolveStock(image);
-        const std::size_t taskBytes=sizeof(Task)*kMaxTasks;
-        auto* const mem=static_cast<unsigned char*>(VirtualAlloc(nullptr,taskBytes+kArenaBytes+kShadowArenaBytes+sizeof(PendingSet),
-                                                                 MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
+        constexpr std::size_t taskBytes=sizeof(Task)*kMaxTasks;
+        constexpr auto header=(taskBytes+sizeof(PendingSet)+4095)&~std::size_t{4095};
+        auto* const mem=static_cast<unsigned char*>(VirtualAlloc(nullptr,header+kArenaBytes+kShadowArenaBytes,
+                                                                 MEM_RESERVE,PAGE_READWRITE));
         if(!mem)return false;
+        if(!VirtualAlloc(mem,header,MEM_COMMIT,PAGE_READWRITE)){VirtualFree(mem,0,MEM_RELEASE);return false;}
         tasks=reinterpret_cast<Task*>(mem);
         for(unsigned i=0;i<kMaxTasks;++i)new(tasks+i) Task{};
-        arena.base=mem+taskBytes;arena.size=kArenaBytes;
-        shadowArena.base=arena.base+kArenaBytes;shadowArena.size=kShadowArenaBytes;
-        pendingSet=new(shadowArena.base+kShadowArenaBytes) PendingSet();
+        pendingSet=new(mem+taskBytes) PendingSet();
+        arena.Attach(mem+header,kArenaBytes);
+        shadowArena.Attach(arena.base+kArenaBytes,kShadowArenaBytes);
+        // Keep the first dispatch allocation-free in ordinary battles.
+        // Under pressure a smaller first request can still succeed.
+        arena.Grow(4*Arena::kBlock);
+        if(shadowEvery)shadowArena.Grow(Arena::kBlock);
         nap=CreateSemaphoreW(nullptr,0,kMaxThreads,nullptr);
         if(!nap){ReleaseStorage();return false;}
         if(workers>kMaxThreads)workers=kMaxThreads;
@@ -625,7 +661,9 @@ struct Engine {
         for(unsigned i=0;i<kMaxTasks;++i)tasks[i].~Task();
         pendingSet->~PendingSet();
         VirtualFree(tasks,0,MEM_RELEASE);
-        tasks=nullptr;pendingSet=nullptr;arena.base=shadowArena.base=nullptr;
+        tasks=nullptr;pendingSet=nullptr;
+        arena.Attach(nullptr,0);
+        shadowArena.Attach(nullptr,0);
     }
     void Shutdown() noexcept {   // 只给测试用：游戏里线程随进程走
         stop.store(true);
@@ -742,9 +780,13 @@ struct Engine {
 
     void Register(unsigned char* c,bool capture=false) noexcept {
         if(!open || inFlush || !OnGameThread()){++stats.inlineCalls;stock.bonesToProxies(c);return;}
-        if(pending>=kMaxTasks || arena.used.load(std::memory_order_relaxed)>kArenaBytes/4*3)Flush(Reason::kCapacity);
+        if(pending>=kMaxTasks || arena.used.load(std::memory_order_relaxed)>kArenaBytes/4*3) {
+            Flush(Reason::kCapacity);
+            if(!open){++stats.inlineCalls;stock.bonesToProxies(c);return;}
+        }
         if(!pendingSet->Insert(c)) {
             Flush(Reason::kDuplicate);
+            if(!open){++stats.inlineCalls;stock.bonesToProxies(c);return;}
             pendingSet->Insert(c);
         }
         const unsigned index=pending;
@@ -829,7 +871,7 @@ struct Engine {
     void CommitTask(Task& t) noexcept {
         if(t.r.status!=kOk) {
             ++stats.handedBack;
-            if(t.r.status==kFault){++stats.faults;disabled=true;}else ++stats.overflows;
+            if(t.r.status==kFault){++stats.faults;disabled=true;open=false;}else ++stats.overflows;
             stock.bonesToProxies(t.c);   // 交回原版现算（经 0x6ED82D 的闸门：inFlush，直接放行）
             return;
         }

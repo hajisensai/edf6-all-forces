@@ -229,8 +229,10 @@ void ReportObjectUpdateMT(unsigned frames) noexcept {
     if(Cfg().perfProbe && warm.historyInstalled)
         Log("PERF PREFETCH history installed=%u hits=%u",warm.historyInstalled,warm.historyHits);
     if(Cfg().perfProbe || Cfg().perfCombat || s.captureFallback || s.mismatches)
-        Log("PERF POSE captured=%u parts=%u nodes=%u fallback=%u shadow=%u mismatches=%u frozenChecks=%u poseAdvanced=%u",
-            s.captures,s.capturedParts,s.capturedNodes,s.captureFallback,s.shadowed,s.mismatches,s.captureChecked,s.poseAdvanced);
+        Log("PERF POSE captured=%u parts=%u nodes=%u fallback=%u shadow=%u mismatches=%u frozenChecks=%u poseAdvanced=%u arenaKiB=%u shadowKiB=%u",
+            s.captures,s.capturedParts,s.capturedNodes,s.captureFallback,s.shadowed,s.mismatches,s.captureChecked,s.poseAdvanced,
+            static_cast<unsigned>(engine.arena.committed.load(std::memory_order_relaxed)/1024),
+            static_cast<unsigned>(engine.shadowArena.committed.load(std::memory_order_relaxed)/1024));
     if(Cfg().perfProbe && s.registered+s.inlineCalls) {
         char reasons[512];
         int at=0;

@@ -116,11 +116,16 @@ struct alignas(64) Pool {
 
     // ---- worker 线程主循环（Stop 后返回）----
     void WorkerMain() noexcept {
-        _mm_setcsr(mxcsr);
         std::uint64_t t=ticket.load(std::memory_order_acquire);
         for(;;) {
             if(quit.load(std::memory_order_acquire))return;
-            if(Claimable(t)){Drain(t,false);continue;}
+            if(Claimable(t)) {
+                // The preceding animation or scene range may have left
+                // exception flags set. Start every new batch clean.
+                _mm_setcsr(mxcsr);
+                Drain(t,false);
+                continue;
+            }
             // 没得领：短自旋等下一批（批与批常常挨着），再睡。
             const std::uint64_t seen=t;
             if(workerSpinTicks>0) {
@@ -209,7 +214,9 @@ struct alignas(64) Pool {
             if(saved!=mxcsr)_mm_setcsr(mxcsr);
             std::uint64_t t=ticket.load(std::memory_order_acquire);
             if(EpochOf(t)==epoch)Drain(t,true);
-            if(saved!=mxcsr)_mm_setcsr(saved);
+            // Even when the caller entered with the pool's MXCSR,
+            // a job may have raised sticky floating-point flags.
+            _mm_setcsr(saved);
         }
         const long long idle=measure ? Qpc() : 0;
         if(pending.load(std::memory_order_acquire)!=0) {
@@ -245,7 +252,7 @@ struct alignas(64) Pool {
         if(saved!=mxcsr)_mm_setcsr(mxcsr);
         if(rangeLoop)fn(records,0,count);
         else for(int i=0;i<count;++i)fn(records,i,1);
-        if(saved!=mxcsr)_mm_setcsr(saved);
+        _mm_setcsr(saved);
         if(counted) {
             stats.inlined.fetch_add(1,std::memory_order_relaxed);
             stats.jobs.fetch_add(static_cast<unsigned>(count),std::memory_order_relaxed);
