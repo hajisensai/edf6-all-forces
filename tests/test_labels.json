@@ -5253,8 +5253,17 @@
    ],
    "scripts": []
   },
+  "gpufx_post12": {
+   "labels": [
+    "plugin-hud",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
   "gpufx_rays": {
    "labels": [
+    "plugin-core",
     "plugin-hud",
     "plugin-native",
     "test-data"
@@ -7428,7 +7437,8 @@
   "mission_point": {
    "labels": [
     "plugin-core",
-    "plugin-native"
+    "plugin-native",
+    "plugin-ports"
    ],
    "scripts": []
   },
@@ -11140,7 +11150,8 @@
   "streamworld_net": {
    "labels": [
     "plugin-core",
-    "plugin-native"
+    "plugin-native",
+    "plugin-ports"
    ],
    "scripts": []
   },
@@ -11180,6 +11191,7 @@
     "plugin-enemy",
     "plugin-native",
     "plugin-net",
+    "plugin-ports",
     "plugin-support"
    ],
    "scripts": []
@@ -11343,6 +11355,7 @@
     "misc",
     "native-codec",
     "plugin-core",
+    "plugin-hud",
     "plugin-native",
     "plugin-support",
     "pylib-model",
