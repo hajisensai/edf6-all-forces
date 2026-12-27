@@ -3026,6 +3026,7 @@ void LayStanding() noexcept {
         Built* build=nullptr;
         if(b.ready && b.readyGen==b.gen && b.ready->ground.key==k)build=b.ready.get();
         else {
+            if(reservefloor::WaitForMesh(k,lastFoci))continue;
             own=std::make_unique<Built>();
             BuildAll(Job{slot,b.gen,k,origin.y,edits,placeSurface},*own);
             if(!own->ok){Log("STREAMWORLD the block (%d,%d) under the player could not be built",k.x,k.z);continue;}
@@ -3506,8 +3507,9 @@ void LiveTick() noexcept {
     for(int s:activeSlots)slots.push_back(planSlots[static_cast<std::size_t>(s)]);
     const sw::Window w=CurrentWindow();
     held.insert(pinned.begin(),pinned.end());
+    if(!reservefloor::residents.empty() || held.size()>slots.size())reservefloor::Prioritize(foci,lastGround.players,pinned);
     int urgent=0;
-    for(const auto& k:standing)if(!KeyLive(k))++urgent;
+    for(const auto& k:standing)if(!ContactLive(k))++urgent;
     const sw::PlanResult r=sw::Plan(foci,slots,held,sw::PlanParams{kMaxOpsPerFrame+urgent,512.0},&w);
     lastFoci=foci;lastHeld=held;
     // Over budget (§7.3): the plan recycled every block no one stands on and no focus needs more, and still some wanted block
@@ -3641,7 +3643,7 @@ void BeforeStep() noexcept {
         const auto stand=[&](const float* p) {
             if(!std::isfinite(p[0]+p[1]+p[2]))return;
             const double wx=p[0]+origin.x,wz=p[2]+origin.z;
-            now.push_back(sw::Focus{wx,wz,0.0,sw::kFooting});
+            now.push_back(sw::Focus{wx,wz,0.0,reservefloor::residents.empty() ? sw::kFooting : sw::kFooting-1});
             standing.push_back(sw::BlockOf(wx,wz));
         };
         if(unsigned char* const human=PlayerHuman()) {
@@ -3661,6 +3663,8 @@ void BeforeStep() noexcept {
                 scan.footing.Materialize(scan.ground);
                 std::set<sw::BlockKey> occupied;
                 scan.ground.Append(now,occupied,standing);
+                if(!reservefloor::residents.empty() || occupied.size()>activeSlots.size())
+                    reservefloor::Prioritize(now,scan.ground.players,{});
             }
         }
         int missing=0;

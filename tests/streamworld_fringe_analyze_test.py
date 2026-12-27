@@ -270,6 +270,9 @@ SWRUN straight done flown=180000 shifts=1 epoch=1 samples=3"""
         self.assertEqual((drift['flight_offset'], drift['observer_drift']), (0., 40.))
         report = check(text)['rear']['engagement']
         self.assertEqual((report['squad_rounds'], report['enemy_changes'], report['overlapping_samples']), (12, 2, 1))
+        self.assertEqual(report['destination']['squad_rounds'], 0)
+        onsite = check(text.replace('nearest=177000', 'nearest=179990'))['rear']['engagement']['destination']
+        self.assertEqual((onsite['squad_rounds'], onsite['enemy_changes'], onsite['enemy_loss']), (12, 2, 5.2))
         for good, bad in [('hit=0', 'hit=1'), ('engage=1', 'engage=0'),
                           ('now=(74000,1,1)', 'now=(74000.06,1,1)'), ('local_x=-56540', 'local_x=-112860'),
                           ('SWLINE landed', 'SWBACK hit separation=180000 same=1 body=2 before=10 after=9\nSWLINE landed'),

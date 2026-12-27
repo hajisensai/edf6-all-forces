@@ -5,13 +5,40 @@ namespace reservefloor {
 struct Resident {
     Tile tile;
     bool active=false,dirty=false;
-    ULONGLONG seen=0,created=0;
+    ULONGLONG seen=0,created=0,waiting=0;
 };
 std::map<sw::BlockKey,Resident> residents;
 bool Supported(sw::BlockKey key) noexcept {
     if(residents.empty())return false;
     const auto it=residents.find(key);
     return it!=residents.end() && it->second.active;
+}
+// After a burst of arrivals, the last free visual slot must serve an
+// actual player before one of the distant tiles already supported here.
+void Prioritize(std::vector<sw::Focus>& foci,const std::set<sw::BlockKey>& players,const std::set<sw::BlockKey>& direct) noexcept {
+    for(auto& f:foci)if(f.priority==sw::kFooting) {
+        const auto key=sw::BlockOf(f.x,f.z);
+        if(players.count(key) || direct.count(key))f.priority=sw::kFooting-1;
+        else if(Supported(key))f.priority=sw::kLive;
+    }
+}
+// A verified distant floor is already doing the physics. Leave it in
+// place while the worker prepares the graphics. Never defer a missing
+// physical surface, a nearby observer, or a failed/stalled worker.
+bool WaitForMesh(sw::BlockKey key,const std::vector<sw::Focus>& views) noexcept {
+    if(residents.empty())return false;
+    const auto it=residents.find(key);
+    if(it==residents.end() || !it->second.active || !Valid(it->second.tile))return false;
+    bool seen=false;
+    for(const auto& view:views)if(view.priority==sw::kPlayer || view.priority==sw::kCamera) {
+        const double safe=8.*sw::kBlock+(std::max)(0.,view.radius);
+        if(sw::detail::NearestSquared(view,key)<=safe*safe)return false;
+        seen=true;
+    }
+    if(!seen)return false;
+    const auto now=GameMs();
+    if(!it->second.waiting)it->second.waiting=now;
+    return now-it->second.waiting<250;
 }
 bool Owns(std::uint32_t id) noexcept {
     for(const auto& pair:residents)if(pair.second.active && pair.second.tile.binding.id==id)return true;
@@ -76,7 +103,7 @@ bool Ensure(sw::BlockKey key) noexcept {
             Log("SWRESIDENT attach x=%d z=%d count=%zu",key.x,key.z,residents.size());
         }
         auto& entry=it->second;
-        entry.seen=now;
+        entry.seen=now;entry.waiting=0;
         entry.active=entry.active ? Valid(entry.tile) : Position(entry.tile);
         if(!entry.active)return now-entry.created<500 && Valid(entry.tile,false);
         return !entry.dirty || Refit(entry);
@@ -89,9 +116,11 @@ void Promote(sw::BlockKey key) noexcept {
     if(residents.empty())return;
     auto it=residents.find(key);
     if(it==residents.end())return;
+    const auto waited=it->second.waiting ? GameMs()-it->second.waiting : 0;
     if(Release(it->second.tile)) {
         residents.erase(it);
-        Log("SWRESIDENT promote x=%d z=%d count=%zu",key.x,key.z,residents.size());
+        Log("SWRESIDENT promote x=%d z=%d count=%zu waited_ms=%llu",key.x,key.z,residents.size(),
+            static_cast<unsigned long long>(waited));
     } else Log("SWRESIDENT promotion conflict x=%d z=%d",key.x,key.z);
 }
 void Sweep(bool all,bool retire) noexcept {

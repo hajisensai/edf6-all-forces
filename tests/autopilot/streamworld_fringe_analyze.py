@@ -340,6 +340,8 @@ def passive_engagement(lines: list[str], distance: int, errors: list[str]) -> di
     previous = {}
     shot_times, hit_times, observed = [], [], []
     fired = player = hurt = loss = time = 0
+    onsite_fired = onsite_hurt = onsite_loss = 0
+    at_destination = False
     for line in lines:
         if 'SWLINE t=' in line:
             sample = _values(line)
@@ -348,6 +350,9 @@ def passive_engagement(lines: list[str], distance: int, errors: list[str]) -> di
                 observed.append(time)
         elif 'SWBACK s=' in line:
             previous = _values(line)
+            # Keep flight and endpoint evidence separate. A 480 km
+            # traverse can already have an encounter at the 300 km gate.
+            at_destination = previous.get('s') == distance and previous.get('nearest', 0) >= distance-1000
             if previous.get('nearest', 0) <= threshold or not previous.get('original'):
                 continue
             changes = previous.get('enemy_hurt', 0)
@@ -356,6 +361,9 @@ def passive_engagement(lines: list[str], distance: int, errors: list[str]) -> di
                 hit_times.append(time)
                 hurt += changes
                 loss += value
+                if at_destination:
+                    onsite_hurt += changes
+                    onsite_loss += value
         elif 'PERFCOMBAT frames=' in line:
             sample = _values(line)
             player += sample.get('rounds_player', 0)
@@ -364,6 +372,8 @@ def passive_engagement(lines: list[str], distance: int, errors: list[str]) -> di
                     sample.get('rounds_squad', 0) > 0 and sample.get('rounds_player') == 0):
                 shot_times.append(time)
                 fired += sample['rounds_squad']
+                if at_destination:
+                    onsite_fired += sample['rounds_squad']
     # The combat counter covers the preceding half-second. The shots may
     # precede a change in HP by their travel time and one sample interval.
     overlap = sum(any(-.75 <= hit-fired_at <= 3.0 for fired_at in shot_times) for hit in hit_times)
@@ -377,6 +387,8 @@ def passive_engagement(lines: list[str], distance: int, errors: list[str]) -> di
     if player or not fired or not hurt or not overlap:
         errors.append(f'no concurrent rear squad fire and enemy HP loss beyond {threshold//1000} km without player fire')
     return dict(observed_s=round(span, 2), samples=len(observed), minimum_distance=threshold, landing=landing,
+                destination=dict(minimum_distance=distance-1000, squad_rounds=onsite_fired,
+                                 enemy_changes=onsite_hurt, enemy_loss=round(onsite_loss, 3)),
                 squad_rounds=fired, player_rounds=player,
                 enemy_damage_samples=len(hit_times), enemy_changes=hurt, enemy_loss=round(loss, 3), overlapping_samples=overlap)
 

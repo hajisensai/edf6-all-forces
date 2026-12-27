@@ -90,6 +90,21 @@ int Run(){
     nowMs+=2500;
     rf::Sweep(false,true);
     Check(rf::bodies.size()==160 && rf::Supported({0,10}),"occupied floors cannot expire");
+    const sw::BlockKey key{0,10};
+    const std::vector<sw::Focus> views={{0.,-40000.,1536.,sw::kPlayer}};
+    Check(rf::WaitForMesh(key,views),"a verified remote floor can hand off on the worker");
+    Check(!rf::WaitForMesh({0,20},views),"unresident ground may never wait");
+    Check(!rf::WaitForMesh(key,{}) && !rf::WaitForMesh(key,{{0.,10600.,500.,sw::kPlayer}}) &&
+          !rf::WaitForMesh(key,{{0.,10000.,500.,sw::kCamera}}),"both the player and a remote camera need immediate geometry");
+    nowMs+=251;
+    Check(!rf::WaitForMesh(key,views),"bounded synchronous fallback after worker failure");
+    std::vector<sw::Focus> focus={{-62000.,10400.,0.,sw::kFooting},{100.,10400.,0.,sw::kFooting},
+                                  {64000.,10400.,0.,sw::kFooting}};
+    rf::Prioritize(focus,{{62,10}},{});
+    Check(focus[0].priority==sw::kLive && focus[2].priority<sw::kFooting,
+          "new player access wins a tie with old remote support");
+    const auto result=sw::Plan(focus,std::vector<sw::Slot>(1),{},sw::PlanParams{1,0.});
+    Check(result.ops.size()==1 && result.ops[0].to==sw::BlockKey{62,10},"a player gets the last free primary tile");
     const sw::Event e{1,0,128.,10368.,16.,3.};
     Check(edits->Apply(e),"event accepted");
     rf::Mark(&e);rf::Sweep(false,false);
