@@ -745,10 +745,80 @@ def passive_engagement(lines: list[str], distance: int, errors: list[str]) -> di
                 enemy_damage_samples=len(hit_times), enemy_changes=hurt, enemy_loss=round(loss, 3), overlapping_samples=overlap)
 
 
+def round_sync_stats(lines: list[str], distance: int, errors: list[str]) -> dict:
+    """Prove a single real round survived a one-block observation shift."""
+    cfg = _values(lines[0])
+    plans = [(i,_values(line)) for i,line in enumerate(lines) if 'SWROUND planned ' in line]
+    applied = [(i,_values(line)) for i,line in enumerate(lines) if 'SWROUND applied ' in line]
+    resumed = [_values(line) for line in lines if 'SWROUND resumed ' in line]
+    report = dict(planned=[row for _,row in plans], applied=[row for _,row in applied], resumed=resumed, verified=0)
+    observe = [i for i,line in enumerate(lines) if 'SWBACK observe ms=50000 hit=0 home=0' in line]
+    land = [i for i,line in enumerate(lines) if 'SWLAND raw=' in line]
+    if (cfg.get('roundsync') != 1 or cfg.get('engage') != 1 or cfg.get('return') != 1 or cfg.get('hit') != 0 or
+            len(observe) != 1 or len(land) != 1 or not 1 <= len(plans) == len(applied) <= 8):
+        errors.append('missing synchronized natural fire inside the observation interval')
+        return report
+    previous = observe[0]
+    restarted = 0
+    for attempt, ((i,first),(j,last)) in enumerate(zip(plans,applied),1):
+        epoch = first.get('epoch')
+        def marker(name):
+            matches = [(index,_values(line)) for index,line in enumerate(lines)
+                       if name in line and _values(line).get('epoch') == epoch]
+            return matches[0] if len(matches)==1 else (-1,{})
+        forecast, flight = marker('SWFLIGHT epoch=')
+        finish, moved = marker('SWORIGIN epoch=')
+        precise, precision = marker('SWPRECISION epoch=')
+        delta = re.search(r'from=\(([-\d.]+),([-\d.]+)\) to=\(([-\d.]+),([-\d.]+)\)', lines[finish]) if finish>=0 else None
+        if (not delta or not previous < forecast < i < j < precise < finish < land[0] or
+                first.get('attempt') != attempt or last.get('attempt') != attempt or last.get('epoch') != epoch or
+                not 500 <= first.get('elapsed_ms',0) < 47500 or
+                not first['elapsed_ms'] <= last.get('elapsed_ms',0) < 50000 or
+                first.get('separation',0) < distance-1000 or first.get('damage',0) <= 0 or first.get('speed',0) <= 1 or
+                not 0 <= first.get('age',-1) < first.get('life',0)-1 or
+                not 0 < flight.get('inside', 0) <= flight.get('seen', 0) or flight.get('margin',-1) < 0 or
+                precision.get('moved') != 1 or not precision.get('measured') or precision.get('lost') != 0):
+            errors.append('synchronized rebase lacks a complete ordered forecast and physical shift')
+            continue
+        before_x, before_z, after_x, after_z = map(float,delta.groups())
+        if sorted([abs(before_x-after_x),abs(before_z-after_z)]) != [0.,1024.]:
+            errors.append('synchronized rebase did not use one whole terrain block')
+        previous = finish
+        # Retain a failed attempt if the projectile naturally expired
+        # before the following tick. A different shot cannot replace it.
+        if last.get('crossed') == 0:
+            continue
+        if (last.get('crossed') != 1 or last.get('same') != 1 or last.get('life') != first['life'] or
+                not first['age'] < last.get('age',-1) < first['life'] or last.get('travelled',0) <= .01 or
+                last.get('damage',0) <= 0 or last.get('speed',0) <= 1 or
+                not 0 <= last.get('projection_mm',-1) <= 7.813 or not moved.get('flight_checked') or
+                moved.get('flight_out') != 0):
+            errors.append('the same moving projectile was not verified across the synchronized rebase')
+            continue
+        k, post = marker('SWROUND resumed ')
+        if (not finish < k < land[0] or post.get('attempt') != attempt or
+                not last['elapsed_ms'] < post.get('elapsed_ms',0) < 50000):
+            errors.append('missing the next native projectile step in the new origin')
+            continue
+        previous = k
+        restarted += 1
+        if post.get('verified') == 0:
+            continue
+        if (post.get('verified') != 1 or post.get('same') != 1 or post.get('life') != first['life'] or
+                not last['age'] < post.get('age',-1) < first['life'] or post.get('travelled',0) <= .01 or
+                post.get('damage',0) <= 0 or post.get('speed',0) <= 1 or attempt != len(plans)):
+            errors.append('no continued native flight after the synchronized rebase')
+            continue
+        report['verified'] += 1
+    if report['verified'] != 1 or restarted != len(resumed):
+        errors.append('no verified live round across the synchronized rebase')
+    return report
+
+
 def crossing_stats(text: str, require_tank: bool, distance: int = 54000, battle_hit: bool = False,
                    battle_engagement: bool = False, reserve_floor: bool = False, pressure_floor: bool = False,
                    floor_projectiles: bool = False, floor_seam: bool = False,
-                   battle_angle: int = 0, battle_return: bool = False) -> dict:
+                   battle_angle: int = 0, battle_return: bool = False, battle_round_sync: bool = False) -> dict:
     """Use a hit on the actual ground, not a count of live blocks elsewhere."""
     end = re.search(r'SWRUN straight done flown=([\d.]+) shifts=(\d+) epoch=(\d+) samples=(\d+)', text)
     start = text.find('SWRUN straight start')
@@ -888,6 +958,12 @@ def crossing_stats(text: str, require_tank: bool, distance: int = 54000, battle_
         if any('SWBACK hit ' in line or 'SWWIN hit ' in line or
                ('PERFCOMBAT frames=' in line and _values(line).get('rounds_player', 0)) for line in lines[turn:]):
             errors.append('manual fire or damage injection during passive return')
+    if battle_round_sync:
+        if not battle_return or not battle_engagement or distance < 320000:
+            errors.append('synchronized natural fire needs a long passive return trip')
+        rear['round_sync'] = round_sync_stats(lines[:turn],distance,errors)
+    elif settings.get('roundsync') or any('SWROUND ' in line for line in lines):
+        errors.append('unexpected conditional rebase on an ordinary battle crossing')
     if floor_projectiles or floor_seam:
         rear['projectiles'] = projectile_floor_stats(lines, errors)
         if floor_seam:

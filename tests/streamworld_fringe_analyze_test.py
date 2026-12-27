@@ -29,6 +29,33 @@ LOG = '\n'.join(['STREAMWORLD footprint NW_DANTI01 kind=1 full=0 region=(-120.0,
                  'SWPROP table NW_DANTI01 templates=15 buckets=0 props=0 fars=0 (on=1 near=300 tick_us=800)'])
 
 
+class AirEvidence(unittest.TestCase):
+    def test_measured_rooms_and_flow_are_distinct(self):
+        from atmosphere_run import summary
+        rows = AIR.splitlines()
+        rows[1] += (' rooms=682 internal=2 transferred_kg=0.0125 datum=-115.250 pressure_rows=4 coeff_kib=105.65'
+                    ' spatial_rooms=3 spatial_faces=26 irregular_rooms=1 clear_pairs=4/8'
+                    ' through_pairs=2 through_kg_s=0.763512 bounded_rooms=7')
+        old, current = summary(rows)['air']
+        for key in ('bounded_rooms', 'clear_pairs', 'aligned_pairs', 'through_pairs', 'through_kg_s'):
+            self.assertNotIn(key, old)
+        self.assertEqual((682, 7, 3, 26, 1, 2), tuple(current[k] for k in (
+            'rooms', 'bounded_rooms', 'spatial_rooms', 'spatial_faces', 'irregular_rooms', 'internal')))
+        self.assertEqual((4, 8, 2, .763512), tuple(current[k] for k in (
+            'clear_pairs', 'aligned_pairs', 'through_pairs', 'through_kg_s')))
+        self.assertEqual((.0125, -115.25, 4, 105.65), tuple(current[k] for k in (
+            'transferred_kg', 'datum', 'pressure_rows', 'coeff_kib')))
+
+    def test_two_open_mouths_do_not_prove_through_flow(self):
+        from atmosphere_run import summary
+        base = AIR.splitlines()[0]
+        still, partial = summary([base + ' clear_pairs=2/2 through_pairs=0 through_kg_s=0.000000 bounded_rooms=0',
+                                  base + ' clear_pairs=1/'])['air']
+        self.assertEqual((2, 0, 0., 0), tuple(still[k] for k in (
+            'clear_pairs', 'through_pairs', 'through_kg_s', 'bounded_rooms')))
+        self.assertNotIn('clear_pairs', partial)
+
+
 class MeshDepth(unittest.TestCase):
     def test_model_depth_requires_real_visible_work(self):
         from streamworld_fringe_analyze import mesh_evidence
@@ -154,6 +181,20 @@ class GeographicHandover(unittest.TestCase):
         self.assertEqual(result["problems"],[])
         self.assertEqual(len(result["ground"]),4)
         self.assertEqual(len(result["transitions"]),2)
+
+    def test_quick_revisit_checks_every_completed_switch(self):
+        from streamworld_earth_trip import analyze_trip
+        log = self.sequence()
+        gone = "SWPROP gone block=(2,1) items=20 ms=100 own_bodies=0 stuck=0"
+        rapid = chr(10).join(["SWPROP Earth leaving=7 entering=12 blocks=1 states=5",gone,
+                              "SWPROP Earth active=12 props=31 previous=23 states=5 ground_blocks=13",
+                              "SWPROP Earth leaving=12 entering=7 blocks=1 states=5",gone,
+                              "SWPROP Earth active=7 props=23 previous=31 states=5 ground_blocks=13"])
+        log = log.replace("SWBATTLE over",rapid+chr(10)+"SWBATTLE over")
+        detail = analyze_trip(log)
+        self.assertEqual(detail["problems"],[])
+        self.assertEqual([t["rapid"] for t in detail["transitions"]],[False,False,True,True])
+        self.assertTrue(analyze_trip(log.replace(gone,gone.replace("stuck=0","stuck=1")))["problems"])
 
     def test_earth_damage_requires_the_same_native_collapse_and_replay(self):
         from streamworld_earth_trip import analyze_trip
@@ -526,6 +567,41 @@ SWRUN straight done flown=180000 shifts=1 epoch=1 samples=3"""
                 self.assertTrue(tour.crossing_stats(data,False,distance,battle_engagement=True,
                                                     battle_angle=angle)['problems'])
         self.assertTrue(tour.crossing_stats(scenario(720000,0,False),False,720000,battle_engagement=True)['problems'])
+
+    def test_synchronized_round_needs_same_identity_and_native_step(self):
+        from streamworld_fringe_analyze import round_sync_stats
+        sample = """SWRUN straight start engage=1 hit=0 return=1 roundsync=1
+SWBACK observe ms=50000 hit=0 home=0
+SWFLIGHT epoch=10 seen=5 inside=5 margin=5000
+SWROUND planned epoch=10 attempt=1 elapsed_ms=800 age=2 life=90 team=3 damage=30 speed=520 separation=509920
+SWROUND applied epoch=10 attempt=1 elapsed_ms=818 same=0 age=-1 life=0 travelled=0 damage=0 speed=0 projection_mm=0 crossed=0
+SWPRECISION epoch=10 measured=746 moved=1 lost=0
+SWORIGIN epoch=10 from=(256000,0) to=(254976,0) flight_checked=0 flight_out=0
+SWFLIGHT epoch=11 seen=9 inside=8 margin=4200
+SWROUND planned epoch=11 attempt=2 elapsed_ms=1900 age=2 life=120 team=3 damage=30 speed=490 separation=509940
+SWROUND applied epoch=11 attempt=2 elapsed_ms=1916 same=1 age=3 life=120 travelled=8.2 damage=29 speed=490 projection_mm=6.1 crossed=1
+SWPRECISION epoch=11 measured=746 moved=1 lost=0
+SWORIGIN epoch=11 from=(254976,0) to=(254976,1024) flight_checked=6 flight_out=0
+SWROUND resumed epoch=11 attempt=2 elapsed_ms=1932 same=1 age=4 life=120 travelled=8.1 damage=29 speed=489 verified=1
+SWLAND raw=1 pool=1"""
+        def verify(data):
+            problems = []
+            report = round_sync_stats(data.splitlines(), 510000, problems)
+            return problems, report
+        issues, report = verify(sample)
+        self.assertFalse(issues)
+        self.assertEqual(report['verified'],1)
+        self.assertEqual(len(report['applied']),2)
+        self.assertEqual(report['applied'][0]['same'],0)
+        for before, after in [('roundsync=1','roundsync=0'),('hit=0','hit=1'),('separation=509940','separation=430000'),
+                              ('elapsed_ms=1900','elapsed_ms=48500'),('elapsed_ms=1916','elapsed_ms=1800'),
+                              ('same=1 age=3','same=0 age=3'),('same=1 age=4','same=0 age=4'),
+                              ('age=4 life=120','age=3 life=120'),('age=4 life=120','age=4 life=88'),
+                              ('travelled=8.1','travelled=0'),('resumed epoch=11','resumed epoch=9'),
+                              ('verified=1','verified=0'),('to=(254976,1024)','to=(254976,2048)'),
+                              ('SWROUND resumed','unrecognized'),('flight_checked=6','flight_checked=0'),
+                              ('inside=8','inside=0'),('projection_mm=6.1','projection_mm=8.5')]:
+            self.assertTrue(verify(sample.replace(before,after))[0], before)
 
     def test_seam_shares_one_dig_even_when_only_the_spare_is_live(self):
         log = """SWRUN straight start projectiles=1 seam=1 hit=0

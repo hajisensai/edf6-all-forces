@@ -47,6 +47,21 @@ def summary(rows: list[str]) -> dict:
             number=re.search(r'\b'+key+r'=([0-9.]+)',row)
             if number:
                 data[key]=float(number[1])
+        # A pressure zone can be an estimate. Confirmed room bounds,
+        # dual-open passages and actual shared mass flow are independent
+        # observations. Keep absent counters absent on older builds.
+        for key in ('rooms', 'internal', 'pressure_rows', 'spatial_rooms', 'spatial_faces',
+                    'irregular_rooms', 'bounded_rooms', 'through_pairs'):
+            number = re.search(r'\b' + key + r'=(\d+)(?=\s|$)', row)
+            if number:
+                data[key] = int(number[1])
+        for key in ('transferred_kg', 'datum', 'coeff_kib', 'through_kg_s'):
+            number = re.search(r'\b' + key + r'=(-?\d+(?:\.\d+)?)(?=\s|$)', row)
+            if number:
+                data[key] = float(number[1])
+        pairs = re.search(r'\bclear_pairs=(\d+)/(\d+)(?=\s|$)', row)
+        if pairs:
+            data['clear_pairs'], data['aligned_pairs'] = map(int, pairs.groups())
         divergence=re.search(r'\bdivergence=([0-9.]+)/([0-9.]+)',row)
         if divergence:
             data['divergence_before'],data['divergence_after']=map(float,divergence.groups())

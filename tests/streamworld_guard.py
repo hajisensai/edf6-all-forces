@@ -10,6 +10,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 import numpy as np  # noqa: E402
 import streamworld  # noqa: E402
+import srcscan  # noqa: E402
 
 checks = 0
 
@@ -102,10 +103,29 @@ check(m and {int(x, 16) for x in m.groups()} == {0x13FF5A, 0x13FFF1} and 'if(pla
 m = re.search(r'kSpawnGroundCalls\[3\]=\{(\w+),(\w+),(\w+)\}', runtime)
 check(m and {int(x, 16) for x in m.groups()} == {0x1DC4D7, 0x1B3997, 0x1D8D80} and 'RedirectCall(image+kSpawnGroundCalls[i],' in runtime
       and re.search(r'SpawnPlace\(void\* maker(?:(?!\n\}\n).)*sw::SpawnOn\(hit && !byData,', runtime, re.S), 'what a script creates stands on the streamed ground')
-check('byData=member && (place || generated)' in runtime and
-      'if(inside && PlacedAt(at[0]+o.x,at[2]+o.z))inside=false;' in runtime and
-      'generated=landscape && !landscape->Inside(at[0]+o.x,at[2]+o.z);' in runtime and 'kSpawnMember=0x1D8D80' in runtime and 'kSpawnGroundCalls[i]==kSpawnMember ? &SpawnMember' in runtime,
-      'a group\'s member on a place: by the data every machine has, not by what this one has standing')
+spawn = re.sub(r'\s+', '', srcscan.masked(srcscan.function(runtime, 'SpawnPlace')))
+check('constboolbyData=earthStart||(member&&(place||generated));' in spawn and
+      'if(inside&&PlacedAt(at[0]+o.x,at[2]+o.z))inside=false;' in spawn and
+      'generated=landscape&&!landscape->Inside(at[0]+o.x,at[2]+o.z);' in spawn and
+      'place=!placeBase.empty()||globalGround;' in spawn and 'kSpawnMember=0x1D8D80' in runtime and
+      'kSpawnGroundCalls[i]==kSpawnMember ? &SpawnMember' in runtime and
+      'SpawnPlace(maker,out,at,from,ceiling,true)' in srcscan.function(runtime,'SpawnMember'),
+      'group members still use shared place and generated terrain while native interiors are excluded')
+check('earthStart=!live&&globalGround&&placeBase.empty()&&!ceiling&&!member;' in spawn and
+      'constboolcleared=byData&&StreamWorldPropsOpenGround(x,z,x,z);' in spawn and
+      'sw::SpawnOn(hit&&!byData,static_cast<double>(out[1]),sw::SurfaceY(*ground,o.y,x,z)-o.y)' in spawn and
+      srcscan.order(spawn,'ReleaseSRWLockExclusive','StreamWorldPropsOpenGround','SpawnOn','SurfaceY') and
+      'out[0]=static_cast<float>(x-o.x);out[1]=static_cast<float>(put.y);out[2]=static_cast<float>(z-o.z);' in spawn,
+      'initial Earth player spawn clears the building before sampling the edited floor at its final position')
+props = open(os.path.join(ROOT,'src','streamworld_props.cpp'),encoding='utf-8').read()
+floor = re.sub(r'\s+', '',srcscan.masked(srcscan.function(props,'FloorAt')))
+check('if(earthVisit||onPlace){' in floor and 'if(!StreamWorldSurfaceAt(x,z,at,base,material)||!std::isfinite(at))returnfalse;' in floor
+      and 'if(MapFixedRay(lo,hi,hit)>=0.f)returnfalse;' in floor and '}elseif(!MapGroundNear(' in floor
+      and 'h=static_cast<double>(at)+origin[1];' in floor,
+      'geographic relocation checks live terrain and overhead clearance without falling back to a parked slab')
+surface = re.sub(r'\s+', '',srcscan.masked(srcscan.function(runtime,'StreamWorldSurfaceAt')))
+check('phase==Phase::kLive&&!PlacedAt(x,z)&&LiveAt(x,z)' in surface and 'if(!live||!terrain)returnfalse;' in surface and
+      'sw::SurfaceY(*terrain,datum,x,z)-datum' in surface, 'the geographic floor belongs to a live quantised block')
 check(re.search(r'placeData=ok \? [^\n]*\n    \}\n    ReleaseSRWLockExclusive\(&lock\);\n    WakeAllConditionVariable\(&placeRead\);', runtime),
       'the reader of the heights wakes a script waiting for them')
 check('swshift::AabbOf(reinterpret_cast<const float*>(body+kBodyBox),lo,hi)' in runtime, 'the body\'s box is read as the engine packs it')

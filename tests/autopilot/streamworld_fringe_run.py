@@ -230,11 +230,16 @@ def report(out: Path) -> int:
         target = row['target']
         file = out / f'{i:02d}-{target["map"]}.log'
         previous = row['problems']
+        if result.get('earth_excursion') is not None:
+            import streamworld_earth_trip
+            result['earth_excursion'] = streamworld_earth_trip.analyze_trip(
+                file.read_text(encoding='utf-8', errors='replace'), result.get('earth_damage',False))
+            previous = previous + result['earth_excursion']['problems']
         if result.get('crossing'):
             result['crossing'] = crossing_stats(file.read_text(encoding='utf-8', errors='replace'),target['map'] == sw.RANGE_MAP,
                                                 result.get('distance',96000 if target['map'].startswith('AF_PLACE_') else 54000),
                                                 result.get('battle_hit',False), result.get('battle_engagement',False), result.get('reserve_floor',False), result.get('pressure_floor',False), result.get('floor_projectiles',False), result.get('floor_seam',False),
-                                                result.get('battle_angle',0), result.get('battle_return',False))
+                                                result.get('battle_angle',0), result.get('battle_return',False), result.get('battle_round_sync',False))
             previous = previous + result['crossing']['problems']
         row.update(analyze(file.read_text(encoding='utf-8', errors='replace'), target))
         row['problems'] = list(dict.fromkeys(previous + row['problems']))
@@ -320,6 +325,8 @@ def main() -> int:
                     default=180000, help='outbound route length in metres, limited to 510 km on each axis')
     ap.add_argument('--battle-angle', type=int, default=0, help='degrees from positive X towards positive Z, 0 to 359')
     ap.add_argument('--battle-return', action='store_true', help='fly home after the 50 s observation and verify the original squad')
+    ap.add_argument('--battle-round-sync', action='store_true',
+                    help='also shift one block during natural fire in the existing 50 s observation, no test weapon')
     ap.add_argument('--battle-hit', action='store_true', help='also issue one explicit offline 1 HP test hit to a remote enemy')
     ap.add_argument('--battle-engagement', action='store_true', help='observe the rear battle passively for 50 s at the destination')
     ap.add_argument('--excursion', action='store_true', help='one offline surface mission, move out and back twice and verify an ephemeral crater')
@@ -379,6 +386,8 @@ def main() -> int:
         ap.error('--battle-angle needs a battle crossing and an integer heading from 0 to 359')
     if args.battle_return and not args.battle_engagement:
         ap.error('--battle-return needs --battle-engagement')
+    if args.battle_round_sync and (not args.battle_return or args.battle_distance < 320000):
+        ap.error('--battle-round-sync needs --battle-return and --battle-distance of at least 320000')
     angle = math.radians(args.battle_angle)
     axial = max(abs(math.cos(angle)), abs(math.sin(angle)))
     if args.battle_distance * axial > 510000.0001:
@@ -497,6 +506,7 @@ def main() -> int:
                             result['distance'] = distance
                             result['battle_angle'] = args.battle_angle
                             result['battle_return'] = args.battle_return
+                            result['battle_round_sync'] = args.battle_round_sync
                             result['battle_hit'] = args.battle_hit
                             result['battle_engagement'] = args.battle_engagement
                             if (args.battle_engagement or args.battle_distance > 180000) and target['map'] == sw.RANGE_MAP:
@@ -510,6 +520,8 @@ def main() -> int:
                                 mode += f' angle={args.battle_angle}'
                             if args.battle_return:
                                 mode += ' return=1'
+                            if args.battle_round_sync:
+                                mode += ' roundsync=1'
                             if args.reserve_floor:
                                 mode += ' reserve=1'
                             if args.pressure_floor:
@@ -528,7 +540,7 @@ def main() -> int:
                                     raise RuntimeError(stop[0])
                                 end = re.search(r'SWRUN straight done flown=([\d.]+) shifts=(\d+) epoch=(\d+) samples=(\d+)',text)
                                 if end:
-                                    result['crossing'] = crossing_stats(text, target['map'] == sw.RANGE_MAP, distance, args.battle_hit, args.battle_engagement, args.reserve_floor, args.pressure_floor, args.floor_projectiles, args.floor_seam, args.battle_angle, args.battle_return)
+                                    result['crossing'] = crossing_stats(text, target['map'] == sw.RANGE_MAP, distance, args.battle_hit, args.battle_engagement, args.reserve_floor, args.pressure_floor, args.floor_projectiles, args.floor_seam, args.battle_angle, args.battle_return, args.battle_round_sync)
                                     if result['crossing']['problems']:
                                         raise RuntimeError(f"incomplete crossing {result['crossing']}")
                                     print('validated crossing',result['crossing'],flush=True)

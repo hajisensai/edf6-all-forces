@@ -507,11 +507,19 @@ void ThroughFlow() {
         const auto a=f.out.At(x,1.5f,z).flow;
         return double(across ? a.z : a.x)*kelvin/(kelvin+a.heat);
     };
-    for(float x:{-9.f,0.f,9.f}) {
-        const float h=.02f;
-        const double div=(mass(x+h,.25f,false)-mass(x-h,.25f,false)+mass(x,.25f+h,true)-mass(x,.25f-h,true))/(2*h);
-        Check(std::abs(div)<.0001,"the mass flux through open sides balances unequal end flows");
-    }
+    const auto balance=[&]() {
+        for(float x:{-9.f,0.f,9.f}) {
+            const float h=.02f;
+            const double div=(mass(x+h,.25f,false)-mass(x-h,.25f,false)+mass(x,.25f+h,true)-mass(x,.25f-h,true))/(2*h);
+            Check(std::abs(div)<.0001,"the mass flux through open sides balances unequal end flows");
+        }
+    };
+    balance();
+    ++f.in.mission;f.Atmosphere({6,0,0,0});f.Pulse(2,40);f.Update();
+    const auto cold=f.out.At(-13,1.5f,0).flow,mid=f.out.At(0,1.5f,0).flow,hot=f.out.At(13,1.5f,0).flow;
+    Check(cold.heat<mid.heat && mid.heat<hot.heat && f.out.stats.throughPairs==1,
+          "different endpoint densities retain a spatial temperature profile");
+    balance();
     f.Change();++f.scene->geometryRevision;f.scene->openings[1].opposite=0;
     f.Update();Check(!f.out.stats.alignedPairs && !f.out.stats.clearPairs,
                      "association must survive validation in both directions");
@@ -589,6 +597,20 @@ void VerifiedRoute() {
               !f.out.stats.throughMassRate,"one unconfirmed mouth cannot transfer air through the beam");
     Check(confirm(Collision::clear)==2 && f.out.stats.clearPairs==1 && f.out.stats.throughPairs==1 &&
           f.out.stats.throughMassRate>0,"each endpoint passed both jambs, centres and quadrants");
+    // The production map step reorders jets by cell. The channel
+    // publication owns the solved values and must not double the nearby
+    // speed or keep offsets into that old order.
+    Input scene=f.in;scene.serial=1;scene.bounds={-64,-64,128,128,0,16,16};scene.inflow={0,0,6,0};
+    Solver mapSolver;
+    const auto indexed=mapSolver.Step(scene);
+    Check(indexed && indexed->stats.clearPairs==1 && indexed->starts.size()==257,"the full map indexes the paired jets");
+    for(float z:{-13.f,-12.9f,-12.5f,0.f,12.5f,12.9f,13.f}) {
+        Value solved{};
+        const auto sample=indexed->At(.25f,1.5f,z);
+        Check(ThroughVelocity(*indexed,.25f,1.5f,z,solved) && !std::memcmp(&sample.flow,&solved,sizeof(Value)),
+              "the near-window profile does not double or replace the resolved channel flow");
+        if(std::abs(z)==13.f)Check(sample.whistle>0,"a paired mouth retains the verified local acoustic cue");
+    }
     const Snapshot before=f.out;
     const auto old=before.At(.25f,1.5f,0).flow;
     Check(old.z>0 && old.z<6,"the middle of the 26 m opening pair receives transferred motion");
@@ -607,6 +629,10 @@ void VerifiedRoute() {
         }
     }
     job.records=state(true);view=publish();
+    scene.buildings=view->scene;scene.seconds+=scene.dt;++scene.serial;
+    const auto closed=mapSolver.Step(scene);
+    Check(closed && !closed->through && !closed->stats.clearPairs && indexed->through,
+          "closing the physical door replaces the live spatial field only");
     Check(view->probes.size()==1 && !f.out.stats.alignedPairs && !f.out.stats.clearPairs &&
           !f.out.stats.throughPairs && !f.out.stats.throughMassRate &&
           Near(f.out.At(.25f,1.5f,0).flow.z,6) && Near(before.At(.25f,1.5f,0).flow.z,old.z),

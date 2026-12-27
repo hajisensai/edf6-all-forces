@@ -79,16 +79,24 @@ def analyze_trip(text: str, damage: bool=False) -> dict:
     if min(legs)<0 or sorted([*legs,end])!=[*legs,end]:
         problems.append("the physical departure, return and quick revisit did not complete")
         return result
+    commits = list(ACTIVE.finditer(text))
     for departure,arrival in zip(legs[:2],legs[1:3]):
-        section = text[departure:arrival]
-        before,after = LEAVE.search(section),ACTIVE.search(section)
-        if not before or not after or after.start()<=before.end():
+        if not any(departure<event.start()<arrival for event in commits):
             problems.append("missing a completed survey handover")
+    # A quick return can cancel a read. If a catalogue actually became
+    # active, even for one frame, its predecessor must be fully retired.
+    start = legs[0]
+    for after in commits:
+        before_rows = list(LEAVE.finditer(text,start,after.start()))
+        if not before_rows:
+            problems.append("a survey was published without retiring its predecessor")
             continue
-        gone = list(GONE.finditer(section,before.end(),after.start()))
+        before = before_rows[-1]
+        gone = list(GONE.finditer(text,before.end(),after.start()))
         transition = dict(source=int(before[1]),destination=int(after[1]),released=len(gone),expected=int(before[3]),
                           previous=int(after[3]),props=int(after[2]),before=int(before[4]),after=int(after[4]),
-                          live_blocks=int(after[5]))
+                          live_blocks=int(after[5]),rapid=after.start()>=legs[2])
+        start = after.end()
         result["transitions"].append(transition)
         if before[2]!=after[1] or before[1]==before[2] or min(transition["props"],transition["live_blocks"])<=0:
             problems.append("new survey was not published on the live terrain")
@@ -96,15 +104,14 @@ def analyze_trip(text: str, damage: bool=False) -> dict:
             problems.append("native bodies or blocks survived their catalogue")
         if transition["after"]<transition["before"]:
             problems.append("prop state ledger shrank at handover")
-    if len(result["transitions"])==2:
-        a,b = result["transitions"]
+    chain = result["transitions"]
+    for a,b in zip(chain,chain[1:]):
         if (a["source"],a["destination"],a["previous"],a["props"])!=(b["destination"],b["source"],b["props"],b["previous"]):
             problems.append("the original near/far catalogue did not return")
         if b["before"]<a["after"]:
             problems.append("prop states were reset between surveys")
-        last = list(ACTIVE.finditer(text))
-        if last and int(last[-1][1])!=a["source"]:
-            problems.append("the quick revisit left a stale survey active")
+    if chain and chain[0]["source"]!=chain[-1]["destination"]:
+        problems.append("the quick revisit left a stale survey active")
     for i,(start,stop) in enumerate(((0,legs[0]),(legs[0],legs[1]),(legs[1],legs[2]),(end,len(text)))):
         section = text[start:stop]
         rays = list(RAY.finditer(section))
