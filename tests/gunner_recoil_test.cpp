@@ -98,6 +98,48 @@ int main() {
         solved[2]=1;
         state.Feedback(&a,solved,angular,0.245f,v,w);
         Check(std::fabs(v[2]-99.7f)<0.0001f,"a replaced body inherits no old residual");
+
+        // Rigid hull contact detection & non-sliding rebound (EDF 4.1 carrier shell collision):
+        // Single-frame oblique impact at 150 m/s where Havok zeroes normal velocity into tangential slide.
+        fixedwing::Solver hullSolver;
+        float hv[]={0,0,150},hw[]={0,0,0},hSolved[]={0,0,150},hAng[]={0,0,0};
+        auto imp0=hullSolver.Feedback(&hullSolver,hSolved,hAng,0.245f,hv,hw);
+        Check(!imp0.contact,"first step seeds solver state with no contact");
+        // Angled hull normal N = (0.5, 0, -0.866): Havok kills inward normal component (130 m/s) leaving tangential (65, 0, 37.5).
+        hSolved[0]=65.0f;hSolved[1]=-0.245f;hSolved[2]=37.5f;hAng[1]=1.2f;
+        auto imp1=hullSolver.Feedback(&hullSolver,hSolved,hAng,0.245f,hv,hw);
+        const float outProj=hv[0]*imp1.normal[0]+hv[1]*imp1.normal[1]+hv[2]*imp1.normal[2];
+        Check(imp1.contact && imp1.closing>120.0f && imp1.normal[0]>0.45f && imp1.normal[2]<-0.8f,
+              "hard hull collision detected immediately with outward surface normal");
+        Check(outProj>=12.0f,"rigid contact rebounds outward instead of sliding tangentially along shell");
+        Check(std::fabs(hw[1]-1.2f)<0.001f,"rotational impact kick preserved");
+
+        // Sustained shallow graze across consecutive frames triggers contact without false-positiving gun recoil.
+        fixedwing::Solver grazeSolver;
+        float gv[]={0,0,150},gw[]={0,0,0},gSolved[]={0,0,150},gAng[]={0,0,0};
+        grazeSolver.Feedback(&grazeSolver,gSolved,gAng,0.245f,gv,gw);
+        bool grazeTripped=false;
+        for(int step=0;step<4;++step) {
+            gSolved[0]=gv[0]+3.5f;gSolved[1]=gv[1]-0.245f;gSolved[2]=gv[2]-2.5f;
+            auto gimp=grazeSolver.Feedback(&grazeSolver,gSolved,gAng,0.245f,gv,gw);
+            if(gimp.contact){grazeTripped=true;break;}
+        }
+        Check(grazeTripped,"sustained multi-frame surface scrape triggers contact and breaks smooth sliding");
+
+        // Gentle runway touchdown near ground must NOT trigger a hull rebound.
+        fixedwing::Solver landSolver;
+        float lv[]={0,-4.0f,70.0f},lw[]={0,0,0},lSolved[]={0,-4.0f,70.0f},lAng[]={0,0,0};
+        landSolver.Feedback(&landSolver,lSolved,lAng,0.245f,lv,lw,true);
+        lSolved[0]=0.0f;lSolved[1]=-0.245f;lSolved[2]=70.0f;
+        auto limp=landSolver.Feedback(&landSolver,lSolved,lAng,0.245f,lv,lw,true);
+        Check(!limp.contact && std::fabs(lv[1])<0.01f,"normal runway touchdown is not mistaken for hull bounce");
+
+        // Rotor/cruising craft rigid contact detector breaks sliding too.
+        float rv[]={0,0,45.0f};
+        const float rSent[]={0,0,45.0f},rSolved[]={15.0f,-0.245f,5.0f};
+        auto rimp=fixedwing::DetectRotorImpact(rSent,rSolved,0.245f,false,rv);
+        const float rOut=rv[0]*rimp.normal[0]+rv[1]*rimp.normal[1]+rv[2]*rimp.normal[2];
+        Check(rimp.contact && rimp.closing>30.0f && rOut>=5.0f,"rotor solver impact detects hull contact and separates outward");
     }
     image=static_cast<unsigned char*>(VirtualAlloc(nullptr,kImageSize,MEM_COMMIT|MEM_RESERVE,PAGE_EXECUTE_READWRITE));
     Check(image!=nullptr,"stand-in image");

@@ -372,7 +372,28 @@ bool JetBodyStep(unsigned char* v,float* lin,float* ang) noexcept {
     JetMotionProps(body);
     ShieldBlock(v,j->m.vel);   // its own velocity: the next frame's flight starts from the glance
 #if defined(EDF6VehicleCrew_EXPORTS)
-    fixedwing::Couple(j->flightSolver,v,body,j->burden.mass,true,lin,ang,j->m.vel,j->m.omega);
+    const auto imp=fixedwing::Couple(j->flightSolver,v,body,j->burden.mass,true,lin,ang,j->m.vel,j->m.omega);
+    if(imp.contact) {
+        j->m.impactPending=true;
+        std::memcpy(j->m.impactNormal,imp.normal,12);
+        j->m.impactClosing=imp.closing;
+        j->m.impactAt=ms;
+    } else if(KindOf(*j).flight==FlightModel::rotor && !IsPrimer(*j) && Body506ReadsSolver()) {
+        const ULONGLONG frame=GameFrame();
+        if(j->m.rotorSentValid && frame-j->m.rotorSentFrame<=1) {
+            const float fall=At<float>(static_cast<unsigned char*>(body),0x68)*(14.7f/60.0f);
+            const auto rimp=fixedwing::DetectRotorImpact(j->m.rotorSent,lin,fall,false,j->m.vel);
+            if(rimp.contact) {
+                j->m.impactPending=true;
+                std::memcpy(j->m.impactNormal,rimp.normal,12);
+                j->m.impactClosing=rimp.closing;
+                j->m.impactAt=ms;
+            }
+        }
+        std::memcpy(j->m.rotorSent,j->m.vel,12);
+        j->m.rotorSentValid=true;
+        j->m.rotorSentFrame=frame;
+    }
 #endif
     for(int i=0;i<3;++i){lin[i]=j->m.vel[i];ang[i]=j->m.omega[i];}
     return true;

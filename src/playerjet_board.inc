@@ -370,6 +370,24 @@ void HoverAim(PJet& j,unsigned char* v,const Stick& s,const float* pos,float nos
 void HoverStep(PJet& j,unsigned char* v,const Stick& s,const float* pos,float clear,bool wet,float dt,ULONGLONG ms) noexcept {
     jet::Jet* const e=jet::FindJet(v);
     if(!e){j.active=false;return;}
+    if(j.impactPending) {
+        j.impactPending=false;
+        std::memcpy(e->m.vel,j.vel,12);
+        std::memset(e->m.acc,0,12);
+        j.hover=aim::Hold{};
+        j.hasAim=false;
+        const float sentSpeed=Len(j.impactSent);
+        Log("PJET v=%p rotor hull impact: sent %.0f m/s, closing %.0f m/s",v,sentSpeed,j.impactClosing);
+        LogImpact("PJET",v,pos,j.impactSent);
+        if(j.impactClosing>=12.0f) {
+            RamHit ram{};
+            for(int i=0;i<3;++i)ram.at[i]=pos[i]-j.impactNormal[i]*j.kind->ram;
+            ram.closing=j.impactClosing;
+            const bool rammedEnemy=j.enemyRamAt && ms-j.enemyRamAt<kCrashMs;
+            Crash(j,v,0.0f,sentSpeed,j.impactClosing,false,ms,rammedEnemy ? nullptr : &ram);
+            if(!j.active || v[kDead])return;
+        }
+    }
     const jet::Kind& k=jet::KindOf(e->role);
     const float* m=reinterpret_cast<const float*>(v+kMatrix);
     const float nose=std::atan2(m[8],m[10]);

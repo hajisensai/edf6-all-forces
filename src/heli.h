@@ -5,6 +5,7 @@
 
 namespace enemypoints { struct FlightFilter; }
 namespace crew {
+namespace obstacle { struct HullHit; }
 enum class SortiePass : std::uint8_t;   // jet.h (sortie_pass.inc)
 bool IsHelicopter(const void* vehicle) noexcept;
 // The player's board button pressed for them (the stock button's code: the nearest seat they may take in reach).
@@ -73,6 +74,8 @@ float BuildingRay(const float* a,const float* b,float* hit) noexcept;
 // hitpredict.cpp: the nearest object body along a->b (the bullets' object layer 11), metres or -1; `body` its id.
 float ObjectRay(const float* a,const float* b,float* hit,std::uint32_t* body) noexcept;
 float AircraftObstacleRay(const float* a,const float* b,const void* aircraft,const void* intentionalTarget,float* hit) noexcept;
+float AircraftObstacleRayEx(const float* a,const float* b,const void* aircraft,const void* intentionalTarget,
+                            obstacle::HullHit* out) noexcept;
 // One Havok body of the physics world as it stands (the probes' reports): its filter info (the layer its low five bits), its
 // place, "fixed" / "moving". False: no live body of that id, or the world is not as read.
 struct HavokBody { std::uint32_t id=0,filter=0; float at[3]{}; const char* kind="none"; };

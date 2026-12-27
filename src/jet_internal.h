@@ -464,9 +464,22 @@ struct Motion {
     ULONGLONG thrustLogAt;   // Thrusters' last log
     std::uint8_t sweep;      // Ahead's next stretch of its track
     float obstTop,obstAt[3]; // the highest thing Ahead found on its track: its top, where its face was hit
+    float obstBox[6];        // full 3D world AABB [min x,y,z, max x,y,z] when obstHasBox is set (origin-shifted)
+    const void* obstOwner;   // owner identity of the tracked hull obstacle (never dereferenced)
     ULONGLONG obstUntil;     // ...kept till then (0: none), or till the jet is past it or off its track
-    std::int8_t obstSide;    // ...too steep to climb: the side it turns off to (+1 / -1, picked once; 0 none)
+    std::int8_t obstSide;    // ...too steep to climb / side detour: +1 / -1, picked once (0 none)
+    obstacle::DetourMode obstMode; // remembered 3D detour mode for hysteresis
     bool obstHull;           // ...it is a body (an aircraft, a giant), not the map: never on a run's planned profile
+    bool obstHasBox;         // ...obstBox holds a valid 3D world AABB
+    bool impactPending;      // solver detected rigid surface impact since last JetFrame (JetBodyStep)
+    float impactNormal[3];   // unit outward normal away from struck surface (vector)
+    float impactClosing;     // m/s normal speed lost on impact
+    ULONGLONG impactAt;      // GameMs of last solver impact
+    float rotorSent[3];      // last commanded velocity for rotor-craft solver contact detection
+    bool rotorSentValid;
+    ULONGLONG rotorSentFrame;
+    float rotorEscapeDir[3]; // outward pull-away direction after rotor hull impact
+    ULONGLONG rotorEscapeUntil;
     bool edgeBack;           // past its soft edge (its arrival box, arriving): flying back in first (airbound.h KeepIn),
                              // its targets out there let be
     signed char edgeTurn;    // ...turning back from it: the side it turns on (KeepIn: +1 left, -1 right, 0 none)
@@ -894,6 +907,9 @@ bool Sense(Jet& j,const float* pos,ULONGLONG ms) noexcept;
 bool NearWall(const Jet& j,const float* pos,float range,ULONGLONG ms) noexcept;
 // `clear`: GroundClearance(pos) this frame (the frame step has it: no second ray).
 void Guard(Jet& j,const float* pos,float clear,float* want,ULONGLONG ms) noexcept;
+// Trend-based 3D obstacle avoidance & impact pull-away for rotor/cruising NPC craft (carriers, Arsenal Bird, drones).
+void RotorAvoid(Jet& j,const Kind& k,const Jet* mother,const float* pos,float clear,float* goal,float* speed,
+                ULONGLONG ms) noexcept;
 // The soft edge (airbound.h) a jet of its kind keeps inside: the play edge (world.h PlayEdge) less its band (ini
 // AirSoftEdge / AirSoftTurns: at least that many of its full-speed turn diameters); `band` gets the band's width.
 airbound::Box JetSoftBox(const Jet& j,float* band=nullptr) noexcept;

@@ -77,22 +77,29 @@ std::vector<Box> boxes;
 std::vector<Box> aircraftBoxes;
 std::vector<Box> platformBoxes;  // map-layer moving hulls, invisible to the layer-11 object query
 
-// Ray a->b against box `b`: the fraction to its entry face, or -1 (missed, or `a` inside it: nothing of it seen).
-float RayBox(const float* a,const float* d,const Box& b) noexcept {
+// Ray a->b against box `b`: the fraction to its entry face (and optional outward face normal), or -1.
+float RayBoxNormal(const float* a,const float* d,const Box& b,float* normal) noexcept {
     float t0=-1e30f,t1=1e30f;
+    int hitAxis=-1;float hitSign=0.0f;
     for(int i=0;i<3;++i) {
         if(std::fabs(d[i])<1e-9f) {
             if(a[i]<b.lo[i] || a[i]>b.hi[i])return -1.0f;
             continue;
         }
         float u=(b.lo[i]-a[i])/d[i],w=(b.hi[i]-a[i])/d[i];
-        if(u>w){const float x=u;u=w;w=x;}
-        if(u>t0)t0=u;
+        float sign=-1.0f;
+        if(u>w){const float x=u;u=w;w=x;sign=1.0f;}
+        if(u>t0){t0=u;hitAxis=i;hitSign=sign;}
         if(w<t1)t1=w;
     }
     if(t0>t1 || t0<0.0f || t0>1.0f)return -1.0f;
+    if(normal) {
+        normal[0]=normal[1]=normal[2]=0.0f;
+        if(hitAxis>=0)normal[hitAxis]=hitSign;
+    }
     return t0;
 }
+float RayBox(const float* a,const float* d,const Box& b) noexcept { return RayBoxNormal(a,d,b,nullptr); }
 }  // namespace
 const Config& Cfg() noexcept { return config; }
 float HavokHalf() noexcept { return config.bigWorld>3000.0f ? config.bigWorld : 3000.0f; }   // bigworld.cpp's
@@ -146,24 +153,60 @@ static float SceneRay(const float* a,const float* b,float* hit,bool moving) noex
 }
 float MapRay(const float* a,const float* b,float* hit) noexcept {return SceneRay(a,b,hit,true);}
 float MapFixedRay(const float* a,const float* b,float* hit) noexcept {return SceneRay(a,b,hit,false);}
-float AircraftObstacleRay(const float* a,const float* b,const void*,const void*,float* hit) noexcept {
+float AircraftObstacleRayEx(const float* a,const float* b,const void*,const void*,obstacle::HullHit* out) noexcept {
+    obstacle::HullHit local{};
+    obstacle::HullHit& dst=out ? *out : local;
+    dst=obstacle::HullHit{};
     const float d[3]={b[0]-a[0],b[1]-a[1],b[2]-a[2]};
-    float best=2.0f;
-    for(const auto& box:aircraftBoxes) {
-        const float t=RayBox(a,d,box);
-        if(t>=0.0f && t<best)best=t;
-    }
     const float length=std::sqrt(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]);
-    if(best<=1.f)for(int i=0;i<3;++i)hit[i]=a[i]+d[i]*best;
-    return obstacle::NearestHull(best>1.f ? -1.f : best*length,hit,
-        [&](float* point,std::uint32_t* body) {
+    float best=2.0f;
+    int bestIdx=-1;
+    float bestNorm[3]{};
+    for(int idx=0;idx<static_cast<int>(aircraftBoxes.size());++idx) {
+        float n[3]{};
+        const float t=RayBoxNormal(a,d,aircraftBoxes[idx],n);
+        if(t>=0.0f && t<best){best=t;bestIdx=idx;std::memcpy(bestNorm,n,12);}
+    }
+    if(best<=1.f && bestIdx>=0) {
+        for(int i=0;i<3;++i)dst.point[i]=a[i]+d[i]*best;
+        std::memcpy(dst.normal,bestNorm,12);
+        dst.hasNormal=std::fabs(bestNorm[0])+std::fabs(bestNorm[1])+std::fabs(bestNorm[2])>0.1f;
+        const Box& bx=aircraftBoxes[bestIdx];
+        dst.box[0]=bx.lo[0];dst.box[1]=bx.lo[1];dst.box[2]=bx.lo[2];
+        dst.box[3]=bx.hi[0];dst.box[4]=bx.hi[1];dst.box[5]=bx.hi[2];
+        dst.hasBox=true;
+        dst.owner=&aircraftBoxes[bestIdx];
+    }
+    int platHit=-1;
+    return obstacle::NearestHull(best>1.f ? -1.f : best*length,dst,
+        [&](float* point,float* normal,std::uint32_t* body) {
             const float distance=MapRay(a,b,point);
-            for(const auto& bx:platformBoxes) {
-                const float f=RayBox(a,d,bx);
-                if(f>=0.f && std::fabs(f*length-distance)<0.001f)*body=1;
+            platHit=-1;
+            for(int idx=0;idx<static_cast<int>(platformBoxes.size());++idx) {
+                float n[3]{};
+                const float f=RayBoxNormal(a,d,platformBoxes[idx],n);
+                if(f>=0.f && std::fabs(f*length-distance)<0.001f) {
+                    *body=static_cast<std::uint32_t>(idx+1);
+                    std::memcpy(normal,n,12);
+                    platHit=idx;
+                }
             }
             return distance;
-        },[](std::uint32_t body){return body==1;});
+        },
+        [](std::uint32_t body){return body>0;},
+        [&](std::uint32_t body,float* box) {
+            if(body==0 || body>platformBoxes.size())return false;
+            const Box& bx=platformBoxes[body-1];
+            box[0]=bx.lo[0];box[1]=bx.lo[1];box[2]=bx.lo[2];
+            box[3]=bx.hi[0];box[4]=bx.hi[1];box[5]=bx.hi[2];
+            return true;
+        });
+}
+float AircraftObstacleRay(const float* a,const float* b,const void* aircraft,const void* intentionalTarget,float* hit) noexcept {
+    obstacle::HullHit res{};
+    const float dist=AircraftObstacleRayEx(a,b,aircraft,intentionalTarget,&res);
+    if(dist>=0.0f && hit)std::memcpy(hit,res.point,12);
+    return dist;
 }
 // Nothing else is in this world: no enemies to visit (Strike gets its target from the harness), nobody in line.
 // The enemies the harness puts in (--selftest's focus cases); none elsewhere.
@@ -1211,6 +1254,129 @@ int SelfTest(const char* outDir) {
                         static_cast<double>(m.fireAngle*180.0f/kPi),static_cast<double>(m.lowest),m.gunFrames,m.runs,
                         m.hit ? ", hit the ground" : "",ok ? "ok" : "FAIL");
         }
+    }
+    // EDF 4.1 transport ship (UFOCARRIER401: 180x80x180 m floating saucer at y=120..200 m):
+    // trend-based 3D avoidance (lateral detour, under-belly pass, over-top climb, width-envelope gunship,
+    // cruising Arsenal Bird) and immediate non-sliding escape on sudden hull impact.
+    {
+        boxes.clear();platformBoxes.clear();aircraftBoxes.clear();
+        const Box carrier{{-90.0f,120.0f,-90.0f},{90.0f,200.0f,90.0f}};
+        aircraftBoxes.push_back(carrier);
+        std::vector<unsigned char> mem(kBodySize,0),ctrl(kCtrlSize,0);
+        const float dirZ[3]={0.0f,0.0f,1.0f};
+        auto runWing=[&](const char* name,Role role,flightplan::Size sz,const float* startPos,float goalY,
+                         float* outMinGap,float* outMaxY,float* outMinY,int* outPen) {
+            ResetWalls();
+            Jet& j=jets[0];
+            nowMs=1000;
+            Place(j,mem.data(),ctrl.data(),role,startPos,dirZ,KindOf(role).cruise,0.0f);
+            j.trafficSize=sz;
+            float minGap=1e9f,maxY=-1e9f,minY=1e9f;
+            int pen=0;
+            for(int f=0;f<900;++f) {
+                nowMs=1000+static_cast<ULONGLONG>((f+1)*16.6667);
+                const float* p=reinterpret_cast<const float*>(mem.data()+kPosition);
+                const float* m=reinterpret_cast<const float*>(mem.data()+kMatrix);
+                float nose[3]={m[8],m[9],m[10]};
+                if(!Normalize(nose)){nose[0]=0;nose[1]=0;nose[2]=1;}
+                j.seen=nowMs;
+                Sense(j,p,nowMs);
+                const float goal[3]={startPos[0],goalY,1800.0f};
+                float to[3],want[3];
+                Toward(p,goal,to);
+                Level(p,to,goalY,want);
+                Wing(j,KindOf(role),mem.data(),p,GroundClearance(p),nose,want,KindOf(role).cruise,kDt,nowMs);
+                HoldOffGround(j,p,GroundClearance(p),kDt,nowMs);
+                j.m.ready=true;
+                Move(j,mem.data());
+                const float g=BoxGap(p,carrier);
+                if(g<minGap)minGap=g;
+                if(p[1]>maxY)maxY=p[1];
+                if(p[1]<minY)minY=p[1];
+                if(Inside(p,carrier))++pen;
+                if(p[2]>400.0f)break;
+            }
+            *outMinGap=minGap;*outMaxY=maxY;*outMinY=minY;*outPen=pen;
+            std::printf("carrier41 %-28s minGap %5.1f m, y %5.1f..%5.1f m, pen %d",name,minGap,minY,maxY,pen);
+        };
+        float minGap=0,maxY=0,minY=0;int pen=0;
+        {
+            const float st[3]={0.0f,160.0f,-1100.0f};
+            runWing("fighter mid-hull",Role::fighter,flightplan::Size::light,st,160.0f,&minGap,&maxY,&minY,&pen);
+            const bool ok=pen==0 && minGap>=10.0f;
+            if(!ok)++bad;
+            std::printf(" %s\n",ok ? "ok" : "FAIL");
+        }
+        {
+            const float st[3]={0.0f,70.0f,-1100.0f};
+            runWing("fighter under-belly",Role::fighter,flightplan::Size::light,st,70.0f,&minGap,&maxY,&minY,&pen);
+            const bool ok=pen==0 && minGap>=10.0f && maxY<115.0f;
+            if(!ok)++bad;
+            std::printf(" %s\n",ok ? "ok" : "FAIL");
+        }
+        {
+            const float st[3]={0.0f,205.0f,-1100.0f};
+            runWing("fighter over-top",Role::fighter,flightplan::Size::light,st,205.0f,&minGap,&maxY,&minY,&pen);
+            const bool ok=pen==0 && minGap>=8.0f;
+            if(!ok)++bad;
+            std::printf(" %s\n",ok ? "ok" : "FAIL");
+        }
+        {
+            // Gunship flying offset 102 m (centerline misses carrier x=90, but 34 m wingtip would clip without envelope ray).
+            const float st[3]={102.0f,160.0f,-1100.0f};
+            runWing("gunship wingtip-offset",Role::gunship,flightplan::Size::gunship,st,160.0f,&minGap,&maxY,&minY,&pen);
+            const bool ok=pen==0 && minGap>=18.0f;
+            if(!ok)++bad;
+            std::printf(" %s\n",ok ? "ok" : "FAIL");
+        }
+        {
+            // Arsenal Bird (Cruise + RotorAvoid) approaching floating 4.1 carrier head-on.
+            ResetWalls();
+            Jet& j=jets[0];
+            nowMs=1000;
+            const float st[3]={0.0f,160.0f,-1100.0f};
+            Place(j,mem.data(),ctrl.data(),Role::arsenal,st,dirZ,KindOf(Role::arsenal).cruise,0.0f);
+            j.trafficSize=flightplan::Size::arsenal;
+            float cMinGap=1e9f;int cPen=0;
+            for(int f=0;f<2400;++f) {
+                nowMs=1000+static_cast<ULONGLONG>((f+1)*16.6667);
+                const float* p=reinterpret_cast<const float*>(mem.data()+kPosition);
+                j.seen=nowMs;
+                Sense(j,p,nowMs);
+                float goal[3]={0.0f,160.0f,1400.0f};
+                float spd=KindOf(Role::arsenal).cruise;
+                RotorAvoid(j,KindOf(Role::arsenal),nullptr,p,GroundClearance(p),goal,&spd,nowMs);
+                Cruise(j,KindOf(Role::arsenal),mem.data(),p,goal,spd,kHoverClimb,kDt);
+                HoldOffGround(j,p,GroundClearance(p),kDt,nowMs);
+                j.m.ready=true;
+                Move(j,mem.data());
+                const float g=BoxGap(p,carrier);
+                if(g<cMinGap)cMinGap=g;
+                if(Inside(p,carrier))++cPen;
+                if(p[2]>400.0f)break;
+            }
+            const bool ok=cPen==0 && cMinGap>=20.0f;
+            if(!ok)++bad;
+            std::printf("carrier41 %-28s minGap %5.1f m, pen %d %s\n","arsenal-bird cruise",cMinGap,cPen,ok ? "ok" : "FAIL");
+        }
+        {
+            // Sudden hull contact: solver flags impactPending against front face (normal -z); Sense escapes immediately without sliding.
+            ResetWalls();
+            Jet& j=jets[0];
+            nowMs=1000;
+            const float st[3]={0.0f,160.0f,-95.0f};
+            Place(j,mem.data(),ctrl.data(),Role::fighter,st,dirZ,150.0f,0.0f);
+            j.m.impactPending=true;
+            j.m.impactNormal[0]=0.0f;j.m.impactNormal[1]=0.0f;j.m.impactNormal[2]=-1.0f;
+            j.m.impactClosing=140.0f;
+            const bool sensed=Sense(j,st,nowMs);
+            const bool ok=sensed && !j.m.impactPending && j.m.escape.until>nowMs && j.m.vel[2]<-30.0f;
+            if(!ok)++bad;
+            std::printf("carrier41 %-28s sensed=%d vz=%.1f escapeUntil=%llu %s\n","sudden-impact non-slide",
+                        sensed ? 1 : 0,j.m.vel[2],static_cast<unsigned long long>(j.m.escape.until),ok ? "ok" : "FAIL");
+        }
+        aircraftBoxes.clear();
+        jets[0]=Jet{};
     }
     if(logFile)std::fclose(logFile);
     std::printf("%s\n",bad ? "SELFTEST FAILED" : "selftest passed");

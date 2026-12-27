@@ -64,6 +64,7 @@ OriginShiftHook originShift([](const float* off) noexcept {
         for(float* p:{j.anchor,j.m.prevPos,j.m.obstAt,j.t.tgtPrev,j.t.outAt,j.carrier.evadeTo,j.carrier.order,j.primer.last,
                       j.primer.frameStart,j.primer.diveTo,j.primer.bloodAt,j.m.escape.start,j.t.aim,j.bay.bombAt,j.sortie.shotPoint,
                       j.sortie.mark,j.sortie.line.at,j.ferryLine.at,j.followAt,j.escortTrack.last,j.cmd.at})AddOffset(p,off);
+        if(j.m.obstHasBox){AddOffset(j.m.obstBox,off);AddOffset(j.m.obstBox+3,off);}
         if(j.primer.hunt==2)AddOffset(j.primer.dartTo,off);   // a point only while darting; at hunt 3 an axis (primer.cpp)
         for(auto& p:j.primer.trail)AddOffset(p,off);
         for(auto& s:j.carrier.transaction)AddOffset(s.order,off);
@@ -339,7 +340,7 @@ constexpr float kChargeLead=2.0f;
 // station, a charge at its target; leaving, along `want` (Away's way out, climbing). A carrier's nacelles follow
 // its thrust; the Arsenal Bird's propellers turn (Props).
 void Rotor(Jet& j,const Kind& kind,unsigned char* v,Jet* mother,const float* pos,const float* anchor,const float* want,float height,
-           float hp,float hpMax,float dt,ULONGLONG ms) noexcept {
+           float clear,float hp,float hpMax,float dt,ULONGLONG ms) noexcept {
     float goal[3]={anchor[0],height,anchor[2]},face[3];
     float climb=kHoverClimb,speed=kind.cruise;
     bool faced=false;
@@ -370,6 +371,7 @@ void Rotor(Jet& j,const Kind& kind,unsigned char* v,Jet* mother,const float* pos
         float hit[3];
         if(MapRay(top,bottom,hit)>=0.0f && goal[1]<hit[1]+kMinAlt*2.0f)goal[1]=hit[1]+kMinAlt*2.0f;
     }
+    RotorAvoid(j,kind,mother,pos,clear,goal,&speed,ms);
     if(!faced)std::memcpy(face,j.t.target ? j.t.aim : goal,12);
     // A carrier that never hovers (the Arsenal Bird) flies along its track, banking into its turns (Cruise), leaving too.
     if(kind.weapon==Weapon::drones && !CarrierOf(kind.role).hovers)Cruise(j,kind,v,pos,goal,speed,climb,dt);
@@ -947,7 +949,7 @@ void JetFrame(unsigned char* v) noexcept {
     timer.Mark(Air::Formation);
     // SPRINT (the map's Z): its afterburner -- the speed it asks for raised past its saturated thrust (Wing: JetFlames burns).
     if(ms<j->burnUntil && kind.flight!=FlightModel::rotor)speed*=mapcmd::kAfterburnerSpeed;
-    if(kind.flight==FlightModel::rotor)Rotor(*j,kind,v,mother,pos,anchor,want,height,hp,hpMax,dt,ms);
+    if(kind.flight==FlightModel::rotor)Rotor(*j,kind,v,mother,pos,anchor,want,height,clear,hp,hpMax,dt,ms);
     else Wing(*j,kind,v,pos,clear,nose,want,speed,dt,ms);
     HoldOffGround(*j,pos,clear,dt,ms);
     timer.Mark(Air::JetMotion);

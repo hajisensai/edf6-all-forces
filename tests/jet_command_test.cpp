@@ -17,6 +17,7 @@ void JetFlames(const unsigned char*,float,bool,ULONGLONG) noexcept { MissingDepe
 void JetSmoke(const unsigned char*,bool,ULONGLONG) noexcept { MissingDependency(); }
 float MapRay(const float*,const float*,float*) noexcept { MissingDependency();return 0; }
 float AircraftObstacleRay(const float*,const float*,const void*,const void*,float*) noexcept { MissingDependency();return -1.0f; }
+float AircraftObstacleRayEx(const float*,const float*,const void*,const void*,obstacle::HullHit*) noexcept { MissingDependency();return -1.0f; }
 PlayArea MapPlayArea() noexcept { MissingDependency();return PlayArea{}; }
 float GroundClearance(const float*) noexcept { MissingDependency();return 0; }
 float CeilingY() noexcept { MissingDependency();return 0; }
