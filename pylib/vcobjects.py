@@ -2164,7 +2164,7 @@ def _jet_ragdoll(blob: bytes, body: str = JET_BODY_BONE, centre: list[float] | t
     (3.49 m over it), a heli-sized body hanging under the plane (the user, 2026-10-06: 「碰撞体积也是」在空母底下). Every
     proxy goes on `centre` (proxy = bone o (centre)), every bone it drives back off it (bone = proxy o (-centre)), so
     the two bindings stay each other's inverse and the proxies keep their places relative to each other. None: the
-    V506's offsets as they are (a model jet_models does not measure: the Primer creatures, the submarine carrier).
+    V506's bone-local offsets (the Primer builder subsequently restores their relative bind offsets).
     With `centre`, each proxy goes where the ragdoll's own rest pose has it relative to the body proxy
     (V506_PROXY_LAYOUT), upright: the SHKT's hinges and slider hold exactly that pose. The V506 gets it from bones of
     its own; one fuselage bone with the same offset for all put the eight proxies on one point, each still turned by its
@@ -2188,6 +2188,45 @@ def _jet_ragdoll(blob: bytes, body: str = JET_BODY_BONE, centre: list[float] | t
         drive.setdefault(e[0][0], [[e[0][0], body]] + offset(e, -1.0))   # globalSRT: a second body entry, dropped
     body = drive.pop('RagDollProxys.body')
     inner['animation_from_ragdoll'] = list(drive.values()) + [body]
+    return sgo.write(version, inner)
+
+
+def primer_ragdoll(blob: bytes, body: str, offsets: dict[str, tuple[float, ...]]) -> bytes:
+    """Place the original proxies at their joint rest offsets on the shared body bone.
+
+    The V506 uses different moving bones. Once all proxies follow the same
+    creature bone, retaining each bone's own near-zero local transform puts
+    all eight bodies at the same point. Keep the existing main binding in
+    both directions and preserve every proxy name, scale and drive order.
+    """
+    if offsets.keys() != V506_PROXY_LAYOUT.keys() or any(
+            not math.dist(p, V506_PROXY_LAYOUT[name]) < 1e-3 for name, p in offsets.items()):
+        raise ValueError('unknown V506 collision layout')
+    version, inner = sgo.read(blob)
+    main = 'RagDollProxys.body'
+    anchor = None
+    for key, side, sign in (('ragdoll_from_animation', 1, 1.), ('animation_from_ragdoll', 0, -1.)):
+        records = inner[key]
+        if (len(records) != len(offsets) or {row[0][side] for row in records} != offsets.keys()
+                or any(row[0][1-side] != body for row in records)):
+            raise ValueError(f'unexpected Primer body mapping in {key}')
+        hull = next(row for row in records if row[0][side] == main)
+        origin = [_value(c) for c in hull[1]]
+        if (len(origin) != 3 or not all(map(math.isfinite, origin))
+                or [_value(c) for c in hull[2]] != [0., 0., 0., 1.]):
+            raise ValueError('unexpected Primer main proxy transform')
+        if side:
+            anchor = origin
+        elif records[-1] is not hull or math.dist(origin, [-x for x in anchor]) > 1e-6:
+            raise ValueError('unexpected Primer main proxy inverse or drive order')
+        for row in records:
+            if [_value(v) for v in row[3]] != [1., 1., 1.]:
+                raise ValueError('unexpected Primer proxy scale')
+            if row is hull:
+                continue
+            offset = offsets[row[0][side]]
+            row[1] = [origin[k] + sign * offset[k] for k in range(3)]
+            row[2] = [0., 0., 0., 1.]
     return sgo.write(version, inner)
 
 
@@ -2313,6 +2352,10 @@ def jet_sgo(game: Game, name: str, model: list[str] | None = None, body: str = J
     rag = m['ragdoll']
     m['ragdoll'] = [rag[0] if airframe is False else 'app:/object/' + aircraft_collision.file_of(airframe).lower(),
                     _jet_ragdoll(rag[1], body, box[0] if door or airframe is not False else None)]
+    if jet.creature:
+        if airframe is not False or rag[0].upper() != 'APP:/OBJECT/' + aircraft_collision.STOCK:
+            raise ValueError(f'{name}: unknown Primer ragdoll')
+        m['ragdoll'][1] = primer_ragdoll(m['ragdoll'][1], body, aircraft_collision.primer_proxy_offsets(game))
     se = m.get('heli_se_table')
     if not isinstance(se, list) or len(se) <= max(JET_HELI_SE_ROWS) or any(
             sgo.plain(se[i]) != cue for i, cue in JET_HELI_SE.items()):

@@ -1,5 +1,6 @@
 #include "gpufx.h"
 #include "gpufx_post12.h"
+#include "gpufx_field12_game.h"
 #include "../wind_runtime.h"
 #include "../map_wind_runtime.h"
 #include "atmosphere.h"
@@ -2858,6 +2859,7 @@ bool Install() noexcept {
             }
         }
         const bool core=InstallCoreDraw();
+        if(Cfg().enabled && Cfg().debug && Cfg().gpuFxProbe)InstallNativeField12(true);
         if(Cfg().enabled && Cfg().nativePost12 && !InstallNativePost12(true,Cfg().nativePostShared12))
             Log("RENDER DX12 post disabled: native post entry or shader contract differs");
         Log("GPUFX installed: stock particle draw slot=%d (%u other references), core draw EDF+%X=%d",ok,others,kCoreDraw,core);

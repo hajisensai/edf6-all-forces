@@ -180,6 +180,14 @@ class CombinedArmsMissionTest(unittest.TestCase):
                 score = summarize160(dx)
                 self.assertEqual(score['valid'],passed)
                 self.assertEqual(score['post_shared_observed'],passed)
+            import stage_steel_primer
+            primer = {k:dict(source_sha256='a'*64,candidate_sha256='b'*64) for k in stage_steel_primer.FILES}
+            logfile.write_text(text)
+            (dx/'run.json').write_text(json.dumps(dict(settings,primer_pose=primer)))
+            self.assertTrue(summarize160(dx)['valid'])
+            primer.pop(next(iter(primer)))
+            (dx/'run.json').write_text(json.dumps(dict(settings,primer_pose=primer)))
+            self.assertFalse(summarize160(dx)['valid'])
             settings.update(shared_terrain=dict(source_sha256='source',candidate_sha256='temporary',
                                                 slots=144, definitions=11, removed=['retired.fmb']),
                             map_sha256='temporary',installed_map_sha256='source')

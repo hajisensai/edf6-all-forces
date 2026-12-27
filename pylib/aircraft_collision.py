@@ -58,6 +58,37 @@ DN_GRID = (48, 64)
 DN_SHIP = 'EDF6VC_DN_DREADNOUGHT.MRAB'
 
 
+@lru_cache(maxsize=2)
+def primer_proxy_offsets(game):
+    """V506's eight original bodies relative to the main body's origin.
+
+    A creature animates one body bone. Its proxies still use the V506
+    joints. Read the actual bind positions from the same SHKT, including
+    the unrounded hinge offsets. Do not rebuild or simplify its shapes.
+    """
+    physics = hkfile.Physics.read(game.read('OBJECT', STOCK))
+    if len(physics.systems) != 1:
+        raise ValueError('unexpected V506 ragdoll system count')
+    system = physics.systems[0]
+    bodies = system.bodies
+    root = system.body('RagDollProxys.body')
+    if len(bodies) != 8 or len(system.joints) != 7 or len({b.name for b in bodies}) != len(bodies):
+        raise ValueError('unexpected V506 ragdoll topology')
+    for b in bodies:
+        if (b.shape is None or not all(map(math.isfinite, b.position))
+                or not math.dist(b.orientation, (0., 0., 0., 1.)) < 1e-6):
+            raise ValueError(f'unexpected V506 bind transform for {b.name}')
+    for j in system.joints:
+        a, b = j.pivot('A'), j.pivot('B')
+        if a is None or b is None or not (0 <= j.body_a < 8 and 0 <= j.body_b < 8):
+            raise ValueError('invalid V506 ragdoll pivot')
+        left = [p + d for p, d in zip(bodies[j.body_a].position, a)]
+        right = [p + d for p, d in zip(bodies[j.body_b].position, b)]
+        if not math.dist(left, right) < 1e-5:
+            raise ValueError('V506 joint is not at rest in the source pose')
+    return {b.name: tuple(p - c for p, c in zip(b.position, root.position)) for b in bodies}
+
+
 def grid_of(key) -> tuple[int, int]:
     """A model_key's collision grid: the dreadnought's DN_GRID, every other aircraft's NX x NZ."""
     return DN_GRID if key == DN_SHIP else (NX, NZ)

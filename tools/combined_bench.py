@@ -463,6 +463,13 @@ def summarize160(out):
         issues.append('not the full Steel Tide scenario')
     if not run.get('sha256') or run.get('sha256') != run.get('plugins', {}).get('Plugins/EDF6VehicleCrew.dll'):
         issues.append('measured plugin differs from the tested build')
+    if (primer := run.get('primer_pose')) is not None:
+        import stage_steel_primer
+        if (set(primer) != set(stage_steel_primer.FILES) or
+                any(not re.fullmatch('[0-9a-f]{64}',v.get(k,'')) for v in primer.values()
+                    for k in ('source_sha256','candidate_sha256'))):
+            issues.append('unverified Primer overlay')
+        result['primer_pose'] = primer
     if (terrain := run.get('shared_terrain')) is not None:
         if (not run.get('installed_map_sha256') or not run.get('map_sha256') or
                 terrain.get('source_sha256') != run['installed_map_sha256'] or
@@ -644,6 +651,8 @@ def main():
     parser.add_argument('--pve-config', type=Path, help='project remote-check.json override')
     parser.add_argument('--crew-build', type=Path, help='compare a saved EDF6VehicleCrew.dll against the same companion plugins')
     parser.add_argument('--presentmon', help='Optional path to a local PresentMon executable for this game PID')
+    parser.add_argument('--primer-pose', action='store_true',
+                        help='verify and temporarily restore the eight articulated body transforms of each Primer')
     parser.add_argument('--shared-terrain', action='store_true',
                         help='temporarily share retired plain models after checking every active streaming slot')
     parser.add_argument('--memory-map', action='store_true', help='capture commitment breakdown before and after the clean sample')
@@ -654,7 +663,7 @@ def main():
     if sum(bool(v) for v in (args.report,args.compare_msaa,args.compare_terrain)) > 1:
         parser.error('choose one report mode')
     if args.report or args.compare_msaa or args.compare_terrain:
-        if args.msaa is not None or args.ini or args.shared_terrain:
+        if args.msaa is not None or args.ini or args.shared_terrain or args.primer_pose:
             parser.error('the report uses the settings that were actually recorded')
         if args.compare_terrain:
             print(json.dumps(compare_terrain(args.out, args.compare_terrain), indent=2))
@@ -722,6 +731,15 @@ def main():
             files.update(steel_tide.private_map(stock, mods/'MAP'))
         else:
             files.update(steel_tide.mission_units(stock))
+        primer = None
+        if args.primer_pose:
+            import stage_steel_primer
+            trial = stage_steel_primer.stage(mods, stock)
+            if args.burrow or files.keys() & trial.keys():
+                raise ValueError('Primer experiment requires the full mission and distinct object paths')
+            primer = stage_steel_primer.hashes(mods, trial)
+            files.update(trial)
+            print('Primer pose checked', len(primer), flush=True)
         terrain = None
         if args.shared_terrain:
             import stage_steel_terrain
@@ -769,6 +787,9 @@ def main():
                      dll=symbols, ini=args.ini,
                      nonmap_sha256=hashlib.sha256(json.dumps({k:v for k,v in content.items() if k != map_name},
                                                             sort_keys=True).encode()).hexdigest(),
+                     primer_pose=primer,
+                     nonprimer_sha256=hashlib.sha256(json.dumps({k:v for k,v in content.items() if k not in (primer or {})},
+                                                               sort_keys=True).encode()).hexdigest(),
                      shared_terrain=terrain, map_rebuilt=rebuild, map_sha256=hashlib.sha256(mission_map).hexdigest(),
                      installed_map_sha256=hashlib.sha256(installed_map).hexdigest(),
                      plugins={dest: digest(Path(src)) for src, _, dest in (item.partition('=') for item in place)

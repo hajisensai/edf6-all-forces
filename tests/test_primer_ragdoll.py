@@ -1,0 +1,141 @@
+"""Primer single-bone ragdolls, installed overlay guards, and native joint closure."""
+from __future__ import annotations
+
+import copy
+import math
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / 'pylib'), str(ROOT / 'tools')]
+
+import aircraft_collision as collision  # noqa: E402
+import hkfile  # noqa: E402
+import rootcpk  # noqa: E402
+import sgo  # noqa: E402
+import stage_steel_primer as stage  # noqa: E402
+import vcobjects as vc  # noqa: E402
+
+MAIN = 'RagDollProxys.body'
+FWD, REV = 'ragdoll_from_animation', 'animation_from_ragdoll'
+
+
+def mapping():
+    def row(proxy, sign):
+        pair = ['body', proxy]
+        return [pair if sign > 0 else pair[::-1], [0., sign * 1e-6, 0.],
+                [0., 0., 0., 1.] if proxy == MAIN else [0., 1., 0., 0.], [1., 1., 1.]]
+
+    return {FWD: [row(name, 1) for name in vc.V506_PROXY_LAYOUT],
+            REV: [row(name, -1) for name in reversed(vc.V506_PROXY_LAYOUT)],
+            'unrelated': b'kept'}
+
+
+class Portable(unittest.TestCase):
+    def setUp(self):
+        self.legacy = sgo.write(258, mapping())
+        self.fixed = vc.primer_ragdoll(self.legacy, 'body', vc.V506_PROXY_LAYOUT)
+
+    def test_primary_offsets_unchanged_and_all_parts_invert(self):
+        self.assertEqual(vc.primer_ragdoll(self.fixed, 'body', vc.V506_PROXY_LAYOUT), self.fixed)
+        _, src = sgo.read(self.legacy)
+        _, obj = sgo.read(self.fixed)
+        self.assertEqual(src['unrelated'], obj['unrelated'])
+        self.assertEqual(src[FWD][0], obj[FWD][0])
+        self.assertEqual(src[REV][-1], obj[REV][-1])
+        for group in FWD, REV:
+            self.assertEqual([e[0] for e in src[group]], [e[0] for e in obj[group]])
+            self.assertEqual([e[3] for e in src[group]], [e[3] for e in obj[group]])
+        a = {e[0][1]: e for e in obj[FWD]}
+        b = {e[0][0]: e for e in obj[REV]}
+        self.assertEqual(a.keys(), b.keys())
+        self.assertEqual(len(a), 8)
+        for key, offset in vc.V506_PROXY_LAYOUT.items():
+            for group in a, b:
+                self.assertEqual(sgo.plain(group[key][2]), [0., 0., 0., 1.])
+            x = [v.value for v in a[key][1]]
+            self.assertEqual(x, [-v.value for v in b[key][1]])
+            self.assertLess(math.dist(x, [c + v.value for c, v in zip(offset, a[MAIN][1])]), 1e-6)
+
+    def test_incompatible_rigs_are_refused(self):
+        for change in ('missing', 'duplicate', 'bone', 'scale', 'drive', 'inverse', 'rotated'):
+            obj = mapping()
+            if change == 'missing':
+                obj[FWD].pop()
+            elif change == 'duplicate':
+                obj[FWD][1] = obj[FWD][2]
+            elif change == 'bone':
+                obj[FWD][1][0][0] = 'not_the_body'
+            elif change == 'scale':
+                obj[REV][0][3][0] = .5
+            elif change == 'drive':
+                obj[REV].reverse()
+            elif change == 'inverse':
+                obj[REV][-1][1][1] = 4.
+            elif change == 'rotated':
+                obj[FWD][0][2] = [0., 1., 0., 0.]
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                vc.primer_ragdoll(sgo.write(258, obj), 'body', vc.V506_PROXY_LAYOUT)
+
+    def test_overlay_only_changes_the_embedded_mapping(self):
+        jet = vc.JETS['edf6tr_centipede_mission']
+        obj = {'xgs_scene_object_class': 'Vehicle506_Helicopter', 'mission_setup': [[], [jet.mark]],
+               'animation_model': [list(jet.model), 'vehicle.cas', b'model'], 'weapons': ['sting'],
+               'heli_rigid_body': [1., 2., 3.], 'ragdoll': [collision.STOCK, self.fixed]}
+        expected = sgo.write(258, obj)
+        obj['animation_model'][0].append([['centipede_lod1.mdb', 30.]])
+        obj['ragdoll'][1] = self.legacy
+
+        def patch(data):
+            return stage._build(data, expected, self.legacy, jet)
+
+        result = patch(sgo.write(258, obj))
+        self.assertEqual(patch(result), result)
+        self.assertEqual(sgo.read(result)[1]['animation_model'], sgo.read(sgo.write(258, obj))[1]['animation_model'])
+        for key, invalid in [('xgs_scene_object_class', 'Vehicle'), ('mission_setup', [[], [7013.]]),
+                             ('animation_model', [['other.mrab', 'centipede.mdb'], 'vehicle.cas', b'model']),
+                             ('weapons', []), ('heli_rigid_body', [1., 2., 4.]),
+                             ('ragdoll', ['other.shkt', self.legacy]), ('ragdoll', [collision.STOCK, b'changed'])]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                patch(sgo.write(258, {**obj, key: invalid}))
+        bad_lod = copy.deepcopy(obj)
+        bad_lod['animation_model'][0][2][0][1] = -1.
+        with self.assertRaises(ValueError):
+            patch(sgo.write(258, bad_lod))
+
+
+@unittest.skipUnless((Path(rootcpk.DEFAULT_GAME) / 'Root.cpk').is_file(), 'requires EDF6 Root.cpk')
+class Native(unittest.TestCase):
+    def test_all_primer_bindings_fit_every_native_joint(self):
+        game = rootcpk.default()
+        system, = hkfile.Physics.read(game.read('OBJECT', collision.STOCK)).systems
+        self.assertEqual((len(system.bodies), len(system.joints)), (8, 7))
+        _, stock = sgo.read(game.read('OBJECT', 'V506_HELI.SGO'))
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / 'OBJECT').mkdir()
+            expected = {}
+            for name, key in stage.FILES.items():
+                expected[name] = vc.jet_sgo(game, key)
+                version, obj = sgo.read(expected[name])
+                self.assertEqual(obj['ragdoll'][0], stock['ragdoll'][0])
+                _, data = sgo.read(obj['ragdoll'][1])
+                position = {e[0][1]: [v.value for v in e[1]] for e in data[FWD]}
+                for joint in system.joints:
+                    a, b = system.bodies[joint.body_a], system.bodies[joint.body_b]
+                    left = [p + d for p, d in zip(position[a.name], joint.pivot('A'))]
+                    right = [p + d for p, d in zip(position[b.name], joint.pivot('B'))]
+                    self.assertLess(math.dist(left, right), 1e-6, (name, a.name, b.name))
+                obj['ragdoll'][1] = vc._jet_ragdoll(stock['ragdoll'][1], vc.JETS[key].body)
+                (folder / name).write_bytes(sgo.write(version, obj))
+            self.assertEqual(len(expected), 5)
+            generated = stage.stage(folder, game)
+            self.assertEqual(generated, expected)
+            for name, hashes in stage.hashes(folder, generated).items():
+                self.assertNotEqual(hashes['source_sha256'], hashes['candidate_sha256'], name)
+
+
+if __name__ == '__main__':
+    unittest.main()
