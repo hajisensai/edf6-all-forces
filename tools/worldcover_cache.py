@@ -1,7 +1,9 @@
 """Offline companion to worldmap_surface.py. Copy only verified, locally
 cached ESA WorldCover v200 compressed classification tiles into EDWC v1.
 
-  python -B tools/worldcover_cache.py PATH_TO_SURFACE_CACHE OUTPUT_DIRECTORY
+  python -B tools/worldcover_cache.py [PATH_TO_SURFACE_CACHE] OUTPUT_DIRECTORY
+  python -B tools/worldcover_cache.py --list
+  python -B tools/worldcover_cache.py --refresh-index STAGED_WORLDMAP_HIRES_DIRECTORY
 
 The input directory contains raw/ and manifest.jsonl. No TIFF overview,
 resampling, full raster decode, network access or installation is involved.
@@ -42,6 +44,24 @@ def verified(path: Path, size: int, digest: str) -> bytes:
     if hashlib.sha256(data).hexdigest() != digest:
         raise ValueError(f"cached range disagrees with its manifest: {path.name}")
     return data
+
+
+def discover() -> Path:
+    """Find an existing surface cache without unpacking assets or opening a network client."""
+    import obj_model
+    explicit = os.environ.get("EDF6_WORLDCOVER_CACHE")
+    if explicit:
+        choices = [Path(explicit)]
+    else:
+        choices = []
+        if hires := os.environ.get("EDF6_WORLDHIRES"):
+            choices.append(Path(hires).parent / "worldmap" / "surface")
+        choices.extend(Path(base) / "worldmap" / "surface" for base in obj_model.model_roots())
+    for folder in choices:
+        if ((folder / "manifest.jsonl").is_file() and
+                any((folder / "raw").glob("*_ESA_WorldCover_10m_2021_v200_*_Map.tif/0_65536.bin"))):
+            return folder
+    raise FileNotFoundError("No cached ESA WorldCover v200 fragments. Specify the surface cache directory.")
 
 
 def inventory(root: Path) -> tuple[list, dict]:
@@ -139,7 +159,28 @@ def build(root: Path, directory: Path) -> dict:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("root",type=Path)
-    parser.add_argument("directory",type=Path)
+    parser.add_argument("paths",nargs="*",type=Path,metavar="DIRECTORY")
+    parser.add_argument("--list",action="store_true",help="inspect cached metadata and tile coverage without writing")
+    parser.add_argument("--refresh-index",action="store_true",help="include EDWC in an existing staging directory's v3 index")
     args = parser.parse_args()
-    print(json.dumps(build(args.root,args.directory),indent=2))
+    if args.list:
+        if len(args.paths)>1 or args.refresh_index:
+            parser.error("--list takes at most one cache path")
+        source = args.paths[0] if args.paths else discover()
+        rows,sources = inventory(source)
+        print(json.dumps(dict(root=str(source),sources=len(sources),tiles=len(rows),
+                              footprint_km2=round(sum(footprint(x,y) for y,x,*_ in rows),3)),indent=2))
+    else:
+        if len(args.paths) not in (1,2):
+            parser.error("give an output directory, optionally preceded by a local source cache")
+        source = args.paths[0] if len(args.paths)==2 else discover()
+        output = args.paths[-1]
+        if args.refresh_index:
+            import worldhires_pack
+            _,why = worldhires_pack.checked(str(output))
+            if why:
+                parser.error(why)
+        report = build(source,output)
+        if args.refresh_index:
+            worldhires_pack.write_index(str(output))
+        print(json.dumps(report,indent=2))

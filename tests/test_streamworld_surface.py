@@ -553,6 +553,42 @@ class CachedWorldCover(unittest.TestCase):
         self.assertEqual(damaged.returncode,0,damaged.stdout)
         self.assertEqual([int(line.split()[0]) for line in damaged.stdout.splitlines()],[-1,ws.TREE,-1])
 
+    def test_local_cache_discovery_obeys_the_model_roots(self):
+        root = os.path.dirname(self.path)
+        folder = os.path.join(root,"worldmap","surface")
+        source = os.path.join(folder,"raw","0000000000_ESA_WorldCover_10m_2021_v200_N33E138_Map.tif")
+        os.makedirs(source)
+        for file in (os.path.join(folder,"manifest.jsonl"),os.path.join(source,"0_65536.bin")):
+            with open(file,"wb") as dst:
+                dst.write(b"fixture")
+        with mock.patch.object(obj_model,"model_roots",return_value=[root]), mock.patch.dict(
+                os.environ,{"EDF6_WORLDCOVER_CACHE":"","EDF6_WORLDHIRES":""}):
+            self.assertEqual(wc.discover(),wc.Path(folder))
+            os.environ["EDF6_WORLDCOVER_CACHE"] = os.path.join(root,"missing")
+            with self.assertRaises(FileNotFoundError):
+                wc.discover()
+
+    def test_optional_v3_archive_obeys_the_same_integrity_checks(self):
+        wp = worldhires_pack
+        root = os.path.dirname(self.path)
+        base = {wp.PACK_FILE,wp.SURFACE_FILE,"AF_PLACE_TEST.STREAM","AF_PLACE_TEST.WOODS"}
+        for name in base:
+            with open(os.path.join(root,name),"wb") as dst:
+                dst.write(name.encode())
+        wp.write_index(root)
+        self.assertEqual(set(wp.checked(root)[0]),base)
+        self.assertEqual(wc.PACK,wp.WORLDCOVER_FILE)
+        self.assertEqual(wp._rel(wc.PACK),"Plugins/"+wc.PACK)
+        with open(self.path,"wb") as dst:
+            dst.write(self.data)
+        wp.write_index(root)
+        self.assertEqual(set(wp.checked(root)[0]),base | {wc.PACK})
+        self.assertFalse(wp._whole(base | {"unknown.bin"}))
+        self.assertFalse(wp._whole((base-{wp.SURFACE_FILE}) | {wc.PACK}))
+        with open(self.path,"r+b") as dst:
+            dst.write(b"BAD!")
+        self.assertIsNotNone(wp.checked(root)[1])
+
     def test_footprint_excludes_tiff_padding(self):
         full = wc.footprint(0,self.north)
         clipped = wc.footprint(wc.SHEET-160,self.north)
