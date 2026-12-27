@@ -11,6 +11,9 @@
 #include <cmath>
 #include <limits>
 #include <utility>
+#if defined(_M_X64) || defined(__SSE2__)
+#include <xmmintrin.h>
+#endif
 
 namespace crew::windflow {
 namespace {
@@ -468,14 +471,51 @@ struct Solver::State {
         const auto n=variable[z];
         return n ? stencils.data()+(k*varyingRows+n-1)*domain.nx : nullptr;
     }
-    template<class F> void PressureRow(unsigned k,unsigned z,F apply) noexcept {
+    template<bool back> void PressureRow(unsigned k,unsigned z) noexcept {
+        constexpr float relax=.78f;
         const auto start=At(0,k,z),end=start+domain.nx;
+        const float* p=pressure.data();
+        float* next=nextPressure.data();
+        const auto apply=[&](unsigned i,const Stencil& t) {
+            const auto* w=t.linear;
+            if constexpr(back) {
+                // Recover the upper pressure before back substitution.
+                const float upper=next[i+plane]-(1.f-relax)*p[i+plane];
+                next[i]=Mix(p[i],next[i],relax)+w[3]*upper;
+            } else {
+                const float a=(w[0]*p[i-1]+w[1]*p[i+1])+(w[4]*p[i-row]+w[5]*p[i+row]);
+                next[i]=a-fluid[i].x+w[2]*next[i-plane];
+            }
+        };
         if(const auto* line=Factors(k,z)) {
             for(unsigned i=start;i<end;++i)apply(i,line[i-start]);
-        } else {
-            const auto& w=open[k];
-            for(unsigned i=start;i<end;++i)apply(i,w);
+            return;
         }
+        unsigned i=start;
+#if defined(_M_X64) || defined(__SSE2__)
+        // Four independent columns. Keep the scalar ordering of products,
+        // additions and relaxation, including at the halo and free surface.
+        const auto* w=open[k].linear;
+        if constexpr(back) {
+            const auto r=_mm_set1_ps(relax),old=_mm_set1_ps(1.f-relax),c=_mm_set1_ps(w[3]);
+            for(;i+4<=end;i+=4) {
+                const auto prior=_mm_loadu_ps(p+i);
+                const auto upper=_mm_sub_ps(_mm_loadu_ps(next+i+plane),_mm_mul_ps(old,_mm_loadu_ps(p+i+plane)));
+                const auto shift=_mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(next+i),prior),r);
+                _mm_storeu_ps(next+i,_mm_add_ps(_mm_add_ps(prior,shift),_mm_mul_ps(c,upper)));
+            }
+        } else {
+            const auto wx=_mm_set1_ps(w[0]),wy=_mm_set1_ps(w[2]),wz=_mm_set1_ps(w[4]);
+            for(;i+4<=end;i+=4) {
+                const auto x=_mm_add_ps(_mm_mul_ps(wx,_mm_loadu_ps(p+i-1)),_mm_mul_ps(wx,_mm_loadu_ps(p+i+1)));
+                const auto zpair=_mm_add_ps(_mm_mul_ps(wz,_mm_loadu_ps(p+i-row)),_mm_mul_ps(wz,_mm_loadu_ps(p+i+row)));
+                const auto rhs=_mm_set_ps(fluid[i+3].x,fluid[i+2].x,fluid[i+1].x,fluid[i].x);
+                const auto side=_mm_sub_ps(_mm_add_ps(x,zpair),rhs);
+                _mm_storeu_ps(next+i,_mm_add_ps(side,_mm_mul_ps(wy,_mm_loadu_ps(next+i-plane))));
+            }
+        }
+#endif
+        for(;i<end;++i)apply(i,open[k]);
     }
 
     void Weather(const Input& in,float dt,bool first) {
@@ -669,24 +709,9 @@ struct Solver::State {
         // each one. Factorisation is shared until the terrain/structure changes.
         // Keep the open side/top boundary and the closed floor in the halo.
         constexpr unsigned iterations=8;
-        constexpr float relax=.78f;
         for(unsigned iter=0;iter<iterations;++iter) {
-            const float* p=pressure.data();
-            for(unsigned k=0;k<kLevels;++k)for(unsigned z=0;z<nz;++z) {
-                PressureRow(k,z,[&](unsigned i,const Stencil& t) {
-                    const auto* w=t.linear;
-                    const float a=(w[0]*p[i-1]+w[1]*p[i+1])+(w[4]*p[i-row]+w[5]*p[i+row]);
-                    nextPressure[i]=a-fluid[i].x+w[2]*nextPressure[i-plane];
-                });
-            }
-            for(unsigned k=kLevels;k-->0;)for(unsigned z=0;z<nz;++z) {
-                PressureRow(k,z,[&](unsigned i,const Stencil& t) {
-                    // The upper row has already been relaxed. Remove the
-                    // retained old pressure before back substitution.
-                    const float upper=nextPressure[i+plane]-(1.f-relax)*p[i+plane];
-                    nextPressure[i]=Mix(p[i],nextPressure[i],relax)+t.linear[3]*upper;
-                });
-            }
+            for(unsigned k=0;k<kLevels;++k)for(unsigned z=0;z<nz;++z)PressureRow<false>(k,z);
+            for(unsigned k=kLevels;k-->0;)for(unsigned z=0;z<nz;++z)PressureRow<true>(k,z);
             pressure.swap(nextPressure);
         }
         for(unsigned k=0;k<kLevels;++k) {

@@ -243,6 +243,22 @@ void PressureRows() {
     Check(fraction->stats.obstructed==0 && fraction->stats.varyingRows==3,
           "sub-threshold but nonzero fractional coverage retains exact factors");
 }
+void PressureTails() {
+    // Symmetry places a scalar remainder across from a vector lane.
+    // Lateral pressure at both open halos and all vertical levels must
+    // agree even when the row is shorter than the native vector width.
+    for(unsigned nx:{2u,3u,4u,5u,6u,7u,31u,64u,95u,96u}) {
+        Input in=Start();in.bounds={0,0,8.f*nx,72,0,nx,9};in.inflow={0,.8f,0,0};
+        Solver solver;const auto field=Advance(solver,in);
+        const auto* data=field->grid->values.data()+nx*9;
+        bool mirror=true;
+        for(unsigned r=0;r<9*kLevels;++r)for(unsigned x=0;x<nx/2;++x) {
+            const auto& a=data[r*nx+x];const auto& b=data[r*nx+nx-1-x];
+            mirror&=a.x==-b.x && a.y==b.y && a.z==b.z;
+        }
+        Check(mirror && field->stats.divergenceBefore>0,"four-column projection preserves the opposite scalar tail");
+    }
+}
 void Wide() {
     Solver solver;Input in=Start();
     in.bounds={-65536,-65536,131072,131072,0,96,96};in.inflow={1,0,4,0};
@@ -261,7 +277,7 @@ void Wide() {
 } // namespace
 
 int main() {
-    Field();Elevation();Facade();HeatExchange();IndexedCity();PressureRows();Wide();
+    Field();Elevation();Facade();HeatExchange();IndexedCity();PressureRows();PressureTails();Wide();
     std::printf("map wind: %d checks passed\n",tests);
     return 0;
 }
