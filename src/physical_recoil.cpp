@@ -105,6 +105,14 @@ template<unsigned I> void __fastcall OnFire(unsigned char* v,unsigned char* hold
 constexpr Fired callbacks[]={OnFire<0>,OnFire<1>,OnFire<2>,OnFire<3>,OnFire<4>,OnFire<5>,OnFire<6>};
 static_assert(sizeof(callbacks)/sizeof(*callbacks)==sizeof(tables)/sizeof(*tables));
 }
+// New player aircraft dispatch this directly. Native holder notification
+// remains independent of the legacy vtable and its installed hook chain.
+void __fastcall FixedWingFire(unsigned char* v,unsigned char* holder) noexcept {
+    __try {
+        if(ready && holder)Apply(0,v,At<unsigned char*>(holder,0x10));
+    } __except(EXCEPTION_EXECUTE_HANDLER){}
+    reinterpret_cast<Fired>(image+0x62EA10)(v,holder);
+}
 void SideGun(const unsigned char* v,const float* muzzle,const float* target,float kg,float speed) noexcept {
     if(!ready || !Cfg().enabled || !v || v[kDead] || !fixedwing::Wing(v) || !VehicleAuthority(const_cast<unsigned char*>(v)))return;
     const float dir[]={target[0]-muzzle[0],target[1]-muzzle[1],target[2]-muzzle[2]};

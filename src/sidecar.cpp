@@ -60,6 +60,8 @@
 #include "memory.h"
 #include "online_authority.h"
 #include <atomic>
+#include <algorithm>
+#include "outfit_motion.h"
 #include <cmath>
 
 namespace crew {
@@ -242,9 +244,81 @@ Sidecar* EntryFor(unsigned char* v,ULONGLONG ms) noexcept {
     return slot;
 }
 
-// The game's warp of a human's character controller to `pos` (an hkTransform: identity turn, `pos`), as the ride
-// state's exit puts a rider down (0x57B16F..0x57B187: 0x97D9D0 copies the 4x4 it builds the same way).
+// Stay on the native visibility path. Let the secondary controller
+// detach its own bodies and rebind them at the new animated pose. Do not
+// set any Havok velocities or change the character's attack skeleton.
+constexpr unsigned kOutfitVisible=0x6B6040,kOutfitRequest=0x6C0836;
+constexpr unsigned char kOutfitCall[]={0x0F,0xB6,0x96,0xD1,0x04,0x00,0x00,0x0F,0x28,0xD0,0x48,0x8B,0xCB,0xE8,0x05,0x58,0xFF,0xFF};
+constexpr unsigned char kOutfitStart[]={0x48,0x89,0x5C,0x24,0x18,0x48,0x89,0x74,0x24,0x20,0x57,0x48,0x83,0xEC,0x30};
+using VisibleFn=void(__fastcall*)(unsigned char*,bool,float);
+bool outfitReady=false;
+SRWLOCK outfitLock=SRWLOCK_INIT;
+outfit::Pending detached;
+std::atomic<stepfresh::Step> lastMove{0};
+// The validated EDF4.1 Wing Diver has four dynamic hair joints (70..73).
+// Measure only the local player's actual palette during an offline probe.
+// Index numbers are diagnostic only. The correction is per controller.
+void TraceOutfit(const unsigned char* control,stepfresh::Step step,bool hold) noexcept {
+    if(!Cfg().debug || !Cfg().gpuFxProbe)return;
+    __try {
+        const auto* h=PlayerHuman();
+        if(!h || !Readable(h,0xAF8+8) || At<const void*>(h,0xAF8)!=control)return;
+        const auto* sk=h+0x900;
+        if(At<std::uint64_t>(sk,0x20)!=99)return;
+        const auto* poses=At<const float*>(sk,0x30);
+        if(!poses || !Readable(poses,99*64))return;
+        float far2=0.f;
+        for(int i=70;i<=73;++i) {
+            float d2=0.f;
+            for(int k=0;k<3;++k) {
+                const float d=poses[16*i+12+k]-poses[16*69+12+k];
+                d2+=d*d;
+            }
+            far2=(std::max)(far2,d2);
+        }
+        Log("OUTFIT pose step=%llu hold=%d active=%d head_gap_m=%.5f",
+            static_cast<unsigned long long>(step),int(hold),int(control[0x204]),std::sqrt(far2));
+    } __except(EXCEPTION_EXECUTE_HANDLER) {}
+}
+void __fastcall OutfitVisible(unsigned char* control,bool drawn,float distance) noexcept {
+    const auto stamp=lastMove.load(std::memory_order_acquire);
+    if(stamp && control) {
+        const auto now=stepfresh::Now();
+        if(stepfresh::Fresh(stamp,now,outfit::Pending::kExpiry)) {
+            const auto* parts=At<const void*>(control,0x78);
+            AcquireSRWLockExclusive(&outfitLock);
+            const bool holding=detached.Hold(control,parts,now);
+            ReleaseSRWLockExclusive(&outfitLock);
+            if(holding)drawn=false;
+            if(now>=stamp && now-stamp<=6)TraceOutfit(control,now,holding);
+        }
+    }
+    reinterpret_cast<VisibleFn>(image+kOutfitVisible)(control,drawn,distance);
+}
+void ResetOutfitForJump(unsigned char* human,const float* pos) noexcept {
+    if(!outfitReady || !human || !outfit::Jump(reinterpret_cast<const float*>(human+kPosition),pos))return;
+    auto* model=human+0x860;
+    __try {
+        if(!Readable(model,0x4DC) || At<const unsigned char*>(model,0)!=image+0x17C4030)return;
+        auto* secondary=At<unsigned char*>(model,0x298);
+        if(!secondary || !Readable(secondary,0x205))return;
+        const auto* parts=At<const void*>(secondary,0x78);
+        const auto count=At<std::uint64_t>(secondary,0x88);
+        if(!parts || !count || count>1024)return;
+        const auto now=stepfresh::Now();
+        AcquireSRWLockExclusive(&outfitLock);
+        detached.Moved(secondary,parts,now);
+        lastMove.store(now,std::memory_order_release);
+        ReleaseSRWLockExclusive(&outfitLock);
+        if(Cfg().debug && secondary[0x204])Log("OUTFIT rebase step=%llu bodies=%llu",static_cast<unsigned long long>(now),
+             static_cast<unsigned long long>(count));
+        if(secondary[0x204])reinterpret_cast<VisibleFn>(image+kOutfitVisible)(secondary,false,0.f);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {}
+}
+
+// The game's warp of a human's character controller to pos, as the ride exit does.
 void Warp(unsigned char* human,const float* pos) noexcept {
+    ResetOutfitForJump(human,pos);
     alignas(16) float t[16]={1.0f,0.0f,0.0f,0.0f, 0.0f,1.0f,0.0f,0.0f, 0.0f,0.0f,1.0f,0.0f, pos[0],pos[1],pos[2],1.0f};
     reinterpret_cast<WarpFn>(image+kWarp)(human+kHumanCtrl,t);
 }
@@ -648,6 +722,12 @@ unsigned ProbeWalked() noexcept { return walked.load(std::memory_order_relaxed);
 
 bool InstallSidecar() noexcept {
     __try {
+        if(Matches(kOutfitRequest-13,kOutfitCall,sizeof kOutfitCall) &&
+           Matches(kOutfitVisible,kOutfitStart,sizeof kOutfitStart)) {
+            bool patched=false;
+            outfitReady=edf::RedirectCall(image+kOutfitRequest,image+kOutfitVisible,reinterpret_cast<void*>(&OutfitVisible),patched) && patched;
+        }
+        Log("OUTFIT secondary jump reset=%d at warp",outfitReady ? 1 : 0);
         ok=Matches(kTeamWalk,kTeamWalkSig,sizeof(kTeamWalkSig)) && Matches(kWarp,kWarpSig,sizeof(kWarpSig)) &&
            Matches(kControllerPosition,kPositionSig,sizeof(kPositionSig)) &&
            Matches(0x57B17C,kExitWarpSig,sizeof(kExitWarpSig)) && Matches(0x6746D3,kVelSig,sizeof(kVelSig)) &&
@@ -682,6 +762,9 @@ bool InstallSidecar() noexcept {
 }
 
 void ResetSidecars() noexcept {
+    AcquireSRWLockExclusive(&outfitLock);
+    detached={};lastMove.store(0,std::memory_order_release);
+    ReleaseSRWLockExclusive(&outfitLock);
     for(auto& s:sidecars)s=Sidecar{};
     for(auto& held:boardHeld)held=ObjRef{};
     AcquireSRWLockExclusive(&passengerLock);

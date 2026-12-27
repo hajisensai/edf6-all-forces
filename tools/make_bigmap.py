@@ -16,8 +16,8 @@ over") into <game>/Mods:
   Mods/Plugins/EDF6VehicleCrew.ini  BigWorld (the physics world's half size, src/bigworld.cpp) set to cover it; --remove
                               sets it back to 0.
 
-Only the test range's map: missions on other maps are untouched. The navmesh still covers only the middle block (the
-ground units' paths), the map's own move area is widened by the plugin with BigWorld.
+Only the test range's map. Its navigation covers the expanded ground. Adjacent Recast tiles can share one Havok
+section without changing the cell spacing or the walkable faces. BigWorld widens the map's move area.
 
   python tools/make_bigmap.py [game dir] [--radius N]   write / refresh
   python tools/make_bigmap.py [game dir] --remove       release it
@@ -248,8 +248,8 @@ def build_navmesh(root: str, mac_bytes: bytes, mad_bytes: bytes) -> dict[str, by
         nav = import_navmesh.bake_map(mac_bytes, mad_bytes, large=large)
         hkt_blob = import_navmesh.hkt(tpl, nav)
         nvmd_blob = nvmd.sections(len(nav.sections))
-        import_navmesh.verify(hkt_blob)
-        nvmd.validate(nvmd_blob, expected_sections=len(nav.sections))
+        if import_navmesh.verify(hkt_blob) != nav.total_faces or nvmd.verify_pair(hkt_blob, nvmd_blob) != nav.total_faces:
+            raise ValueError(f'IG_HEIGEN601.{suffix}: navigation face count changed during serialization')
         out[f'IG_HEIGEN601.{suffix}.HKT'] = hkt_blob
         out[f'IG_HEIGEN601.{suffix}.NVMD'] = nvmd_blob
         print(f'  大地图 {suffix}: {len(nav.sections)} 个区块、{nav.total_faces} 个可通行面', flush=True)

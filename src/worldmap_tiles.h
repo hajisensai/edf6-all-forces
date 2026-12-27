@@ -21,6 +21,9 @@ struct TilePixels {
 
 // One JPEG to BGRA (WIC; the calling thread must have COM initialised). False: not a JPEG WIC reads.
 bool DecodeJpeg(const std::uint8_t* data,std::size_t size,TilePixels& out);
+// A contiguous strip at the original resolution, no full-size BGRA allocation.
+// The same COM and failure rules apply as to DecodeJpeg.
+bool DecodeJpegRows(const std::uint8_t* data,std::size_t size,unsigned first,unsigned rows,TilePixels& out);
 
 class TileStore {
 public:

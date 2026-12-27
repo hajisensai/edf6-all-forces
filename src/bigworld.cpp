@@ -335,6 +335,38 @@ bool CoverMoveArea(const float* wantLo,const float* wantHi) noexcept {
     return true;
 }
 
+// Grow both worlds in place first, then the movement clamp. Geometry,
+// collision filters, subscriptions and native mission handles stay intact.
+// On failure restore the old dimensions before allowing any origin change.
+// The constructor's boundsPage keeps the original dimensions for a retry.
+bool bigworld::GrowBattle(unsigned cells) noexcept {
+    if(!boundsPage || !BattleBlocks(cells) || mapWants.top!=kStreamTop ||
+       (mapWants.half!=kStreamHalf && mapWants.half!=kPlaceHalf))return false;
+    unsigned char* worlds[2]{};
+    Worlds(worlds);
+    Box was{},actual{};
+    if(!Standing(worlds,was) || was.top!=kStreamTop || was.half!=HavokHalf() ||
+       was.half<mapWants.half || was.half>BattleHalf(kBattleMax))return false;
+    const Box next{BattleHalf(cells),kStreamTop};
+    if(was.half>next.half)return false;
+    float lo[3],hi[3];
+    if(!MoveAreaBox(lo,hi) || !std::isfinite(lo[1]) || !std::isfinite(hi[1]) || lo[1]>=hi[1])return false;
+    const auto p=At<unsigned char*>(image,kMoveArea);
+    if(!p || !Readable(p-8,kMoveMax+16,true) || !Matches(kSetMoveBox,kSetMoveBoxSig,sizeof(kSetMoveBoxSig)))return false;
+    const float edge=next.half-kStreamMargin;
+    const float low[3]={-edge,lo[1],-edge},high[3]={edge,hi[1],edge};
+    if(!Resize(worlds,next))return false;
+    if(!Standing(worlds,actual) || !(actual==next) || !CoverMoveArea(low,high)) {
+        SetMoveBox(p-8,lo,hi);
+        Resize(worlds,was);
+        return false;
+    }
+    Built(actual);
+    Log("BIGWORLD battle grown half=%.0f old=%.0f top=%.0f blocks=%u edge=%.0f worlds=2",
+        actual.half,was.half,actual.top,cells,edge);
+    return true;
+}
+
 void WidenMoveArea() noexcept {
     const float want=HavokHalf()-kMoveMargin;
     if(!(HavokHalf()>bigworld::kStockHalf) || !Matches(kSetMoveBox,kSetMoveBoxSig,sizeof(kSetMoveBoxSig)))return;
@@ -442,5 +474,12 @@ double CommittedMb() noexcept {
 
 void ResetBigWorld() noexcept {
     logged=0;probeFrom=0;probed=false;probeRow=0;
+    if(boundsPage && mapWants.top==bigworld::kStreamTop && HavokHalf()>mapWants.half) {
+        // Retry can instantiate a fresh pair without another map preload.
+        unsigned char* worlds[2]{};
+        Worlds(worlds);
+        bigworld::Box now{};
+        if(Standing(worlds,now))Built(now);
+    }
 }
 }  // namespace crew

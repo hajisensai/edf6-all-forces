@@ -21,6 +21,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -172,8 +173,11 @@ public:
         Index();
         return true;
     }
-    void Clear() { bytes_.clear();templates_.clear();buckets_.clear();props_.clear();fars_.clear();structures_.clear();byId_.clear(); }
+    void Clear() { bytes_.clear();templates_.clear();buckets_.clear();props_.clear();fars_.clear();structures_.clear();byId_.clear();spill_=0.; }
     bool Empty() const noexcept { return bytes_.empty(); }
+    bool VisualOnly(std::size_t i) const noexcept {
+        return i<templates_.size() && !CheckFarTemplate(templates_[i]);
+    }
     std::size_t Templates() const noexcept { return templates_.size(); }
     std::size_t Props() const noexcept { return props_.size(); }
     const std::vector<Bucket>& Buckets() const noexcept { return buckets_; }
@@ -193,6 +197,76 @@ public:
         const auto it=std::lower_bound(buckets_.begin(),buckets_.end(),k,[](const Bucket& b,const sw::BlockKey& key){return b.key<key;});
         if(it==buckets_.end() || it->key!=k)return Bucket{k,0,0};
         return *it;
+    }
+    // The draw unit of an authored far model and all its near members
+    // must have a single owner. Reprojection may carry a few members
+    // over a 1 km edge. Spatial searches include that overhang, while
+    // lifetime and destruction remain tied to the source identities.
+    sw::BlockKey Owner(const Prop& p) const noexcept {
+        return p.group && p.group<=fars_.size() ? fars_[p.group-1].key : sw::BlockOf(p.x,p.z);
+    }
+    double Spill() const noexcept {return spill_;}
+    // The source ID includes only a local block and row, so separate
+    // places can legitimately share it. Reserve a disjoint ID for each
+    // immutable EDWH place ordinal and pre-projection SWPR source row.
+    static constexpr std::uint64_t EarthId(unsigned place,std::size_t row) noexcept {
+        return place<4096 && row<kMostProps ? (1ull<<61)|(std::uint64_t(place)<<20)|row : 0;
+    }
+    template<class Projection> bool Reproject(const Projection& frame) {
+        if(!frame || !frame.PreservesHandedness() || Empty())return false;
+        const double angle=frame.Rotation();
+        const auto point=[&](auto& row) {
+            double x=0,z=0;
+            if(!frame.ToWorld(row.x,row.z,x,z) ||
+               !(std::abs(x)<kMostCoord && std::abs(z)<kMostCoord))return false;
+            row.x=x;row.z=z;
+            row.yaw=float(std::remainder(double(row.yaw)+angle,2.*kPi));
+            return std::isfinite(row.yaw);
+        };
+        // Build in private. A failed projection must never publish a
+        // mix of local and global positions or mutate the source bytes.
+        auto projected=fars_;
+        std::vector<std::uint32_t> order(projected.size()),remap(projected.size());
+        for(std::uint32_t i=0;i<projected.size();++i) {
+            auto& f=projected[i];
+            if(!point(f))return false;
+            f.key=sw::BlockOf(f.x,f.z);
+            order[i]=i;
+        }
+        std::stable_sort(order.begin(),order.end(),[&](auto a,auto b){return projected[a].key<projected[b].key;});
+        std::vector<Far> fars;
+        fars.reserve(projected.size());
+        for(const auto i:order) {
+            fars.push_back(projected[i]);
+            remap[i]=std::uint32_t(fars.size());
+        }
+        const auto owner=[&](const Prop& p){return p.group ? fars[p.group-1].key : sw::BlockOf(p.x,p.z);};
+        auto props=props_;
+        double spill=0.;
+        for(std::size_t i=0;i<props.size();++i) {
+            auto& p=props[i];
+            p.id=EarthId(frame.Ordinal(),i);
+            if(!p.id || !point(p))return false;
+            if(!p.group)continue;
+            p.group=remap[p.group-1];
+            const auto key=owner(p);
+            const double excess=(std::max)(std::abs(p.x-sw::BlockCentreX(key)),std::abs(p.z-sw::BlockCentreZ(key)))-sw::kBlock*.5;
+            spill=(std::max)(spill,excess);
+        }
+        std::stable_sort(props.begin(),props.end(),[&](const auto& p,const auto& q){return owner(p)<owner(q);});
+        std::vector<Bucket> buckets;
+        std::vector<std::pair<std::uint64_t,std::uint32_t>> ids;
+        ids.reserve(props.size());
+        for(std::uint32_t i=0;i<props.size();++i) {
+            const auto key=owner(props[i]);
+            if(buckets.empty() || buckets.back().key!=key)buckets.push_back({key,i,0});
+            ++buckets.back().count;
+            ids.emplace_back(props[i].id,i);
+        }
+        if(buckets.size()>kMostBuckets || spill>2.*sw::kBlock)return false;
+        std::sort(ids.begin(),ids.end());
+        props_.swap(props);fars_.swap(fars);buckets_.swap(buckets);byId_.swap(ids);spill_=spill;
+        return true;
     }
     // The template's storey structure (null: none).
     const buildingdata::Model* Structure(std::size_t tpl) const noexcept {
@@ -417,6 +491,7 @@ private:
     std::vector<Bucket> buckets_;
     std::vector<Prop> props_;
     std::vector<Far> fars_;
+    double spill_=0.;
 };
 
 // ---------------------------------------------------------------------------------------------------- the names
@@ -448,6 +523,30 @@ inline void TemplateNeeds(const TemplateView& t,std::vector<NeedName>& out) {
     for(std::uint32_t k=0;k<t.parts;++k)
         for(int i:{kNameHkt,kNameHkHkt})add(t.PartName(k,i),true);
     add(t.EntryName(1),true);
+}
+
+// Single-slab generated buildings have no storey graph. Their template's
+// true hull still bounds the descriptor, independently of any parsed MDB.
+// This one-part view is strictly for air and reflection, never for damage.
+inline std::shared_ptr<const buildingdata::Model> SingleStoreyView(const TemplateView& t) {
+    if(t.parts!=1 || t.structureBytes || t.stems || t.hull<3 || t.defType!=1 ||
+       detail::WideField(t.PartName(0,kNameHkt))<=0 || detail::WideField(t.PartName(0,kNameMdb))<=0)return {};
+    buildingdata::Part p{};
+    for(std::uint32_t i=0;i<t.hull;++i) {
+        float q[3]{};t.HullPoint(i,q);
+        for(unsigned j=0;j<3;++j) {
+            p.lo[j]=i ? (std::min)(p.lo[j],q[j]) : q[j];
+            p.hi[j]=i ? (std::max)(p.hi[j],q[j]) : q[j];
+        }
+    }
+    for(unsigned j=0;j<3;++j) {
+        if(!(p.hi[j]>p.lo[j]))return {};
+        p.centre[j]=(p.lo[j]+p.hi[j])*.5f;
+    }
+    p.mass=1.f;p.anchored=1;
+    auto view=std::make_shared<buildingdata::Model>();
+    view->parts.push_back(p);
+    return view;
 }
 
 // ---------------------------------------------------------------------------------------------------- the fragment
@@ -1144,6 +1243,30 @@ template<class F> void EachSolid(const TemplateView& t,const Prop& p,F&& solid) 
         solid(f);
     }
 }
+// An intercepted round no longer has a native explosion. Resolve it
+// against persistent oriented hulls, once per prop even for a grove.
+inline bool BlastTouches(const Footprint& f,const sw::FarShell& shot,double base,bool trunk) noexcept {
+    const double c=std::cos(f.yaw),s=std::sin(f.yaw),x=shot.x-f.x,z=shot.z-f.z;
+    const double u=x*c-z*s,v=x*s+z*c;
+    if(f.lo[0]>f.hi[0] || f.lo[1]>f.hi[1])return false;
+    const double dy=shot.y-base-std::clamp(shot.y-base,f.foot,f.top);
+    if(trunk) {
+        // The stored trunk is a circle in plan and has no crown height.
+        return std::hypot(u-.5*(f.lo[0]+f.hi[0]),v-.5*(f.lo[1]+f.hi[1]))<=
+            .5*(f.hi[0]-f.lo[0])+std::sqrt((std::max)(0.,shot.radius*shot.radius-dy*dy)) && std::abs(dy)<=shot.radius;
+    }
+    const double du=u-std::clamp(u,f.lo[0],f.hi[0]),dv=v-std::clamp(v,f.lo[1],f.hi[1]);
+    return du*du+dv*dv+dy*dy<=shot.radius*shot.radius;
+}
+inline bool BlastState(const sw::FarShell& shot,const State& state,float durability,StateEvent& e) noexcept {
+    if(state.destroyed || !(shot.damage>0) || !std::isfinite(shot.damage))return false;
+    const float hp=state.hp>=0 ? state.hp : durability;
+    const auto power=terraindig::DemolitionStrength(shot.flags);
+    if(!power || (!(hp>0) && power<2))return false;
+    e.hp=power==2 ? 0.f : (std::max)(0.f,hp-shot.damage);
+    e.kind=e.hp>0 ? EventKind::kHp : EventKind::kDestroyed;
+    return e.hp!=hp || e.kind==EventKind::kDestroyed;
+}
 struct Spot { bool ok=false; double x=0,y=0,z=0; };
 // What is to be put clear of the solids: a body (a circle), or a vehicle: its box along the world's axes (half its size) and air round it.
 struct Shape {
@@ -1306,7 +1429,11 @@ template<class Round,class Floor> Spot WayOutRound(double x,double y,double z,Ro
 // within kWayEnd). A place's ground is one height a point, its bridges embankments (pylib/worldsurface.py), so the point is all there is to it.
 class OpenGround {
 public:
-    explicit OpenGround(std::shared_ptr<const Table> table) : table_(std::move(table)),reach_(table_->Templates()) {
+    // A generated landscape supplies a private batch per request. A loader
+    // thread must never look into the game thread's resident block cache.
+    using Resolve=std::function<void(const sw::BlockKey&,std::vector<Prop>&)>;
+    explicit OpenGround(std::shared_ptr<const Table> table,Resolve resolve={}) :
+        table_(std::move(table)),reach_(table_->Templates()),resolve_(std::move(resolve)) {
         for(std::size_t i=0;i<reach_.size();++i) {
             EachSolid(table_->Template(i),Prop{},[&](const Footprint& f){
                 for(const double u:{f.lo[0],f.hi[0]})for(const double v:{f.lo[1],f.hi[1]})reach_[i]=(std::max)(reach_[i],std::hypot(u,v));});
@@ -1314,17 +1441,30 @@ public:
         }
     }
     // What stands within `reach` of (x, z), as if all of it were up.
-    std::vector<Solid> Round(double x,double z,double reach) const {
-        std::vector<Solid> solid;
-        const sw::BlockKey lo=sw::BlockOf(x-reach-most_,z-reach-most_),hi=sw::BlockOf(x+reach+most_,z+reach+most_);
+    template<class Visit> void Nearby(double x,double z,double reach,Visit visit) const {
+        const double extent=reach+most_+table_->Spill();
+        const sw::BlockKey lo=sw::BlockOf(x-extent,z-extent),hi=sw::BlockOf(x+extent,z+extent);
+        const auto consider=[&](const Prop& p) {
+            if(reach_[p.tpl]>0.0 && std::hypot(p.x-x,p.z-z)<=reach_[p.tpl]+reach)
+                visit(p,table_->Template(p.tpl));
+        };
+        std::vector<Prop> batch;
         for(std::int32_t bx=lo.x;bx<=hi.x;++bx)for(std::int32_t bz=lo.z;bz<=hi.z;++bz) {
-            const Bucket b=table_->Find({bx,bz});
-            for(std::uint32_t i=b.first;i<b.first+b.count;++i) {
-                const Prop& p=table_->PropAt(i);
-                if(reach_[p.tpl]>0.0 && std::hypot(p.x-x,p.z-z)<=reach_[p.tpl]+reach)
-                    EachSolid(table_->Template(p.tpl),p,[&](const Footprint& f){solid.push_back({f,false});});
+            if(resolve_) {
+                batch.clear();
+                resolve_({bx,bz},batch);
+                for(const auto& p:batch)consider(p);
+            } else {
+                const Bucket b=table_->Find({bx,bz});
+                for(std::uint32_t i=b.first;i<b.first+b.count;++i)consider(table_->PropAt(i));
             }
         }
+    }
+    std::vector<Solid> Round(double x,double z,double reach) const {
+        std::vector<Solid> solid;
+        Nearby(x,z,reach,[&](const Prop& p,const TemplateView& t){
+            EachSolid(t,p,[&](const Footprint& f){solid.push_back({f,false});});
+        });
         return solid;
     }
     bool Of(double x,double z,double& ox,double& oz) const {
@@ -1337,6 +1477,7 @@ public:
 private:
     std::shared_ptr<const Table> table_;
     std::vector<double> reach_;
+    Resolve resolve_;
     double most_=0.0;
 };
 // Who of `bodies` is where a building comes up (in(u)): units, and people: the soldier of a player of any machine, or the vehicle one is

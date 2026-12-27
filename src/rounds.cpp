@@ -266,6 +266,10 @@ bool ArcRoundOf(const unsigned char* w,const RoundModel& m,roundaim::Round* roun
 }
 
 bool RoundLands(const unsigned char* w,const RoundModel& m,const float* pos,const float* dir,float reach,float* at,float* sec) noexcept {
+    return rounds::LandsNear(w,m,pos,dir,reach,at,sec,nullptr);
+}
+bool rounds::LandsNear(const unsigned char* w,const RoundModel& m,const float* pos,const float* dir,float reach,
+                       float* at,float* sec,const AimWindow* aim) noexcept {
     float g[3],owner[3],hit[3],took=0.0f;
     if(m.kind==RoundKind::homing || m.kind==RoundKind::none || !edf::WorldGravity(image,g))return false;
     Inherited(w,owner);
@@ -280,6 +284,7 @@ bool RoundLands(const unsigned char* w,const RoundModel& m,const float* pos,cons
     } else {
         rounds::Arc f{};
         for(int i=0;i<3;++i){f.vel[i]=dir[i]*m.speed+owner[i];f.drop[i]=drop[i];}
+        if(aim && !MayApproach(f,pos,m.alive,*aim))return false;
         landed=rounds::FirstHit(f,pos,m.alive,kSegment,reach,&Ray,hit,at,&took);
     }
     if(landed)std::memcpy(at,hit,12);

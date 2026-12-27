@@ -205,7 +205,7 @@ def navigation(mac: bytes, mad: bytes, donor: str, e6: Archives) -> dict[str, by
         nonlocal metadata
         nav_obstacles.partition(tiles, buildings, cfg.agent_radius)
         used = {int(v) for t in tiles if 'records' in t for v in np.unique(t['records']) if v >= 0}
-        metadata, states = nvmd.obstacles(len(tiles), {i: heights[i] for i in used})
+        metadata, states = nvmd.obstacles(import_navmesh.section_count(tiles), {i: heights[i] for i in used})
         for t in tiles:
             records = t.pop('records', None)
             if records is not None:

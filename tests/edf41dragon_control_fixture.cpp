@@ -81,6 +81,7 @@ unsigned char* image=nullptr;
 const Config& Cfg() noexcept{return fixture::config;}
 void Log(const char*,...) noexcept {}
 bool EnemyControlWeaponLock(const void*,void*) noexcept{return false;}
+bool EnemyControlHasWeaponLease() noexcept {return fixture::aimOwned;}
 bool EnemyControlWeaponAim(const void* object,float* out) noexcept {if(!fixture::aimOwned || object!=fixture::object)return false;std::memcpy(out,fixture::actualAim,12);return true;}
 }
 // The fake object carries no SGO: the sound tables (edf41_dragon_se) are absent, so ConfigureSounds logs and turns the
@@ -103,6 +104,7 @@ bool FillSePreset(unsigned char*,const void*,const wchar_t*) noexcept{fixture::C
 }
 namespace crew::enemy_native {
 bool DeiroiWeaponAimReady() noexcept{return false;}
+bool WalkingHasAcceptedAim() noexcept {return false;}
 bool WalkingAcceptedAimPoint(const void*,float*) noexcept{return false;}
 bool WalkingGunAimPoint(const void*,float*) noexcept{return false;}
 const NativeProfile* Profiles(std::size_t* count) noexcept {static const NativeProfile p{"DragonSmall",0x17ABA40,0x4A8FD0,0x334930,1,59,0x70,Kind::insect,7,4};if(count)*count=1;return &p;}

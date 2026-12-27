@@ -16,11 +16,18 @@ bool IsJet(const void*) noexcept { return testJet; }
 float AmmoDirectDamageScale(const unsigned char*,const void*) noexcept { return 1.0f; }
 bool PlayerJetBoardingSupported(const void*) noexcept { return testFlightSupported; }
 bool IsSub(const void*) noexcept { return testSub; }
+bool IsSoldierClass(const void*) noexcept {return true;}
 bool HumanOnFoot(const unsigned char*) noexcept { return true; }
 bool BoardButtonReady() noexcept { return false; }
-void PressBoardButtonBumping(unsigned char*) noexcept {}
-bool SeatPoint(const unsigned char*,unsigned,float*,float*) noexcept { return false; }
-void SetObjectTeam(unsigned char*,std::int32_t) noexcept {}
+const void* pressedVehicle[4]{};
+void PressBoardButtonBumping(unsigned char* h) noexcept {
+    const auto slot=At<int>(h,enemy_control::kHumanLocalPad);
+    if(slot>=0 && slot<4)pressedVehicle[slot]=BoardingOnly();
+}
+bool SeatPoint(const unsigned char*,unsigned,float* out,float*) noexcept {
+    out[0]=out[1]=out[2]=0;return true;
+}
+void SetObjectTeam(unsigned char* v,std::int32_t team) noexcept {Put<int>(v,kTeam,team);}
 }
 
 namespace {
@@ -95,6 +102,14 @@ int main() {
     HitDamageHook(damage,target,info);
     Check(!ask.vehicle,"the next unused color tag remains an ordinary round");
     alignas(16) unsigned char seat[kSeatStride]{};
+    alignas(16) unsigned char blocks[4][16]{};
+    for(auto& block:blocks){Put<int>(block,8,1);Put<int>(block,12,1);}
+    Put<void*>(vehicle,kSelfCtrl,blocks[0]);Put<void*>(other,kSelfCtrl,blocks[1]);
+    Put<void*>(human,kSelfCtrl,blocks[2]);Put<void*>(otherHuman,kSelfCtrl,blocks[3]);
+    Put<void*>(human,kHumanPad,human);Put<void*>(otherHuman,kHumanPad,otherHuman);
+    Put<int>(otherHuman,enemy_control::kHumanLocalPad,1);
+    human[kHumanPlayer]=otherHuman[kHumanPlayer]=1;
+    auto& boarding=requests[0];
     Put<const void*>(vehicle,kSeats,seat);Put<std::uint64_t>(vehicle,kSeatCount,1);
     Put<std::int32_t>(vehicle,kTeam,kTeamVehicle);
     testJet=true;testFlightSupported=true;
@@ -109,6 +124,35 @@ int main() {
     testSub=false;Put<std::int32_t>(vehicle,kTeam,1);
     StartBoarding(human,vehicle,GameMs());
     Check(!boarding.ref,"enemy aircraft remains refused even with player flight controls");
+    ready=config.enabled=config.playerJet=config.playerJetCatch=true;
+    Put<const void*>(other,kSeats,seat);Put<std::uint64_t>(other,kSeatCount,1);
+    Put<int>(vehicle,kTeam,kTeamFriend);Put<int>(other,kTeam,kTeamFriend);
+    {
+        LocalRider first,second;
+        Check(first.Bind(ObjRef::Of(human)) && second.Bind(ObjRef::Of(otherHuman)),"both local pilots bind");
+        Check(BoardingRequestFor(vehicle,first) && !BoardingRequestFor(vehicle,second),
+              "another parachute cannot take over the same rescue aircraft");
+        Check(BoardingRequestFor(other,second),"second pilot has a separate boarding request");
+        BoardingTick();
+        Check(pressedVehicle[0]==vehicle && pressedVehicle[1]==other && !BoardingOnly(),
+              "same tick presses each pilot's own seat without the main camera player");
+        CancelBoardingFor(first,ObjRef::Of(other));
+        Check(BoardingUnderwayFor(first) && BoardingUnderwayFor(second),"mismatched airframe cannot cancel a rescue");
+        CancelBoardingFor(first,ObjRef::Of(vehicle));
+        Check(!BoardingUnderwayFor(first) && BoardingUnderwayFor(second) && At<int>(vehicle,kTeam)==kTeamFriend,
+              "one rescue cancelled and its team restored, second continues");
+        pressedVehicle[1]=nullptr;Put<void*>(otherHuman,kHumanPad,human);
+        BoardingTick();
+        Check(!pressedVehicle[1] && !BoardingUnderwayFor(second) && At<int>(other,kTeam)==kTeamFriend,
+              "rebound controller cancels pending presses and returns the team");
+        Put<void*>(otherHuman,kHumanPad,otherHuman);
+        Check(BoardingRequestFor(other,second),"new rescue before disabling");
+        config.playerJet=false;BoardingTick();
+        Check(!pressedVehicle[1] && !BoardingUnderwayFor(second) && At<int>(other,kTeam)==kTeamFriend,
+              "disabling player flight cancels capture before another press");
+        ResetBoarding();
+    }
+    for(auto& block:blocks)Check(At<int>(block,12)==1,"all boarding weak references released");
     std::printf("boarding hit: %d checks passed\n",checks);
     return 0;
 }

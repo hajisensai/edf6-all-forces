@@ -5,9 +5,16 @@
 #include <cstdint>
 
 namespace crew {
+struct LocalRider;
+struct ObjRef;
 // boarding.cpp: the player into it (the boarding gun's path). False, logged: not taken on (the boarding hook not in, no
 // player, or refused: not a board-able friend, the player in a vehicle, no seats); nothing will press for it.
 bool BoardingRequest(unsigned char* vehicle) noexcept;
+// Parachute rescue. A retry and a cancellation both belong to one soldier
+// and one aircraft, including when two players are boarding simultaneously.
+bool BoardingRequestFor(unsigned char* vehicle,const LocalRider& rider) noexcept;
+bool BoardingUnderwayFor(const LocalRider& rider) noexcept;
+void CancelBoardingFor(const LocalRider& rider,const ObjRef& vehicle) noexcept;
 bool BoardingReady() noexcept;                           // boarding.cpp: its hook is in (BoardingRequest can take one on)
 bool BoardingUnderway() noexcept;                        // boarding.cpp: a boarding is still pressing the button
 void BoardingTick() noexcept;

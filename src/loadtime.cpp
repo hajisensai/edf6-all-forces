@@ -1,6 +1,7 @@
 // The mission load: the shader caches' key fix and the LOADTIME lines (loadtime.h, docs/re/loadtime-re.md).
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "loadtime.h"
+#include "hd_stream.h"
 
 #include <Windows.h>
 #include <psapi.h>
@@ -302,13 +303,14 @@ bool Install() noexcept {
     tickMs=1000.0/static_cast<double>(hz.QuadPart);
     const auto& c=Cfg();
     if(!c.enabled){Log("HOOK loadtime off (Enabled=0)");return false;}
+    const bool hd=hdstream::Install();
     const bool fix=c.shaderCacheKeyFix && InstallKeyFix();
     if(c.livePerf)Log("LIVEPERF armed");
     const bool workers=InstallProbe();  // NPC arms need the recursive load scopes even with timings off.
     const bool probe=workers && c.loadTimeProbe;
     Log("HOOK loadtime key fix=%d/4%s probe=%d%s",keyFix,c.shaderCacheKeyFix ? "" : " (ShaderCacheKeyFix=0)",probe ? 1 : 0,
         c.loadTimeProbe ? "" : " (LoadTimeProbe=0)");
-    return fix || workers;
+    return hd || fix || workers;
 }
 
 bool SampleLoad() noexcept {
@@ -332,6 +334,7 @@ void SceneReleased() noexcept {
 }
 
 void PreloadEntered() noexcept {
+    hdstream::Preload();
     livePending=Cfg().livePerf;
     if(phase==Phase::loading || !SampleLoad())return;
     const LONGLONG now=Qpc();
@@ -347,6 +350,7 @@ void PluginPhasesDone() noexcept {
 }
 
 void Frame() noexcept {
+    hdstream::Frame();
     // MissionMgr already says running while the loading screen is up. This is the first
     // actual world frame after preload, including when the timing probe itself is off.
     if(livePending) {

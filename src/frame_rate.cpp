@@ -566,8 +566,9 @@ void InstallFrameRate() noexcept {
     if(!GateSitesAsRead())return;                // another frame limiter (EDF6VR) or another MOD: nothing installed
     // The input move first: the gate needs it.
     const bool input=InstallInputMove();
-    const bool present=InstallSwapFlip(c.frameRateFlip);
-    const bool flip=present && c.frameRateFlip;
+    const bool wantFlip=c.frameRateFlip || (c.nativePresent12 && !c.frameD3D12);
+    const bool present=InstallSwapFlip(wantFlip);
+    const bool flip=present && wantFlip;
     Log("FRAMERATE FrameRateCap=%d: input wrappers updated before the step=%d, Present statistics=%d, flip swap chain=%d "
         "(developer: FrameRateFlip)",c.frameRateCap,input,present,flip);
     if(!input)return;

@@ -6,8 +6,10 @@
 #include "../heli.h"
 #include "../layout.h"
 #include "../plugin_body.h"
+#include "../aircraft_class.h"
 #include "../terrain_destruct.h"
 #include "gpufx_jetwash.h"
+#include "gpufx_water.h"
 #include "../memory.h"
 #include "../origin_shift.h"
 #include "../scene.h"
@@ -23,7 +25,7 @@ namespace {
 
 // The classes (MSVC RTTI type descriptors, docs/re/gravity-re.md §1; the same as gravity.cpp's) and their sizes.
 constexpr std::uint32_t kTdInsect=0x202A270,kTdHumanoid=0x203B5B0,kTdMonster=0x203E308,
-                        kTdWalkingEnemy=0x202A678,kTdVehicle=0x2006480;
+                        kTdWalkingEnemy=0x202A678,kTdVehicle=0x2006480,kTdHuman=0x2016A98;
 // The cling controller's sphere radius (gravity.cpp kClingRadius at the controller: +0xE00 an insect, +0x1160 a
 // walking enemy), a CarBase's mass (gravity.cpp kCarMass).
 constexpr std::size_t kInsectCling=0xE00,kWalkerCling=0x1160,kClingRadius=0xB0,kCarMass=0x1710;
@@ -50,7 +52,13 @@ Candidate candidates[kMostTracks];
 int candidateCount=0;
 
 // Tracked: the objects within the reach (and a margin: one coming in has its velocity when it arrives) of the eye.
-struct Walk { float now;float eye[3]; };
+struct Walk {
+    float now;float eye[3];const float* other;
+    float DistanceSquared(const float* p) const noexcept {
+        auto d=[p](const float* at){const float x=p[0]-at[0],y=p[1]-at[1],z=p[2]-at[2];return x*x+y*y+z*z;};
+        return other ? (std::min)(d(eye),d(other)) : d(eye);
+    }
+};
 // The team manager's walk hands over the objects its sides hold: scene objects, each in this period's copy of the
 // System's lists (stepobj: allocated until the frame's release, asked without a page query; stress:100 asked
 // edf::Readable ~5,500 times a tick here, ~9 ms a frame of QueryPages, base-1214). One not in the copy (no period
@@ -60,8 +68,7 @@ void Track1(const Walk& w,const unsigned char* o) noexcept {
     Track& t=next[nextCount];
     std::memcpy(t.pos,o+kPosition,12);
     if(!std::isfinite(t.pos[0]) || !std::isfinite(t.pos[1]) || !std::isfinite(t.pos[2]))return;
-    float d2=0.0f;
-    for(int a=0;a<3;++a){const float d=t.pos[a]-w.eye[a];d2+=d*d;}
+    const float d2=w.DistanceSquared(t.pos);
     if(d2>(kReach+300.0f)*(kReach+300.0f))return;
     t.object=o;t.ctrl=At<const void*>(o,kSelfCtrl);t.vertical=t.landing=0.0f;t.at=w.now;t.vel[0]=t.vel[1]=t.vel[2]=0.0f;
     ++nextCount;
@@ -91,7 +98,10 @@ bool PoseOf(const unsigned char* o,const Track& t,BodyPose& b) noexcept {
     std::memcpy(b.pos,t.pos,12);std::memcpy(b.vel,t.vel,12);
     std::memcpy(b.right,o+kMatrix,12);std::memcpy(b.up,o+kMatrix+0x10,12);std::memcpy(b.fwd,o+kMatrix+0x20,12);
     for(int a=0;a<3;++a)if(!std::isfinite(b.right[a]) || !std::isfinite(b.up[a]) || !std::isfinite(b.fwd[a]))return false;
-    // The plugin's 506 bodies share the stock helicopter vtable, not its rotor.
+    // Dedicated fighter/strike bodies (including pre-split SGOs) have a
+    // wing wake, even without an active local player flight controller.
+    if(aircraft::Dedicated(o)){b.body=Body::jet;return true;}
+    // Remaining plugin 506 bodies share the stock helicopter vtable.
     if(IsHelicopter(o)) {
         const auto body=BodyOf(o);
         if(body==PluginBody::jet || body==PluginBody::playerJet){b.body=Body::jet;return true;}
@@ -133,14 +143,16 @@ bool PoseOf(const unsigned char* o,const Track& t,BodyPose& b) noexcept {
 
 // Keep the cold contacts independent of the much hotter booster footprints. A moving
 // body carries its fractional emission debt with it. No retained game pointer is dereferenced.
-constexpr int kContactSlots=16,kRotorSlots=4,kProbeBudget=4;
+constexpr int kContactSlots=22,kRotorSlots=4,kGroundEnd=16,kFootEnd=20,kProbeBudget=4;
 struct Contact {
     const void* key=nullptr;
     const void* ctrl=nullptr;
     float sampled=-1.0f,at[3]{},dir[2]{},radius=0.0f,drive=0.0f,debt=0.0f;
     float sampleX=0.0f,sampleZ=0.0f,burst=0.0f;
+    float cadence=0.f,wetness=0.f,pace=0.f,rippleAt=-1.f;
+    unsigned sprayOrdinal=0;
     int surface=-1;
-    bool live=false,rotor=false;
+    bool live=false,rotor=false,walking=false,boot=false,wing=false,right=false;
 };
 Contact contacts[kContactSlots]{};
 // The streaming world moved the local origin: the last gather's places (a jump there reads as speed) and the contacts.
@@ -151,23 +163,34 @@ OriginShiftHook originShift([](const float* off) noexcept {
 
 // Only a few *new* fixed-floor / water / material queries per frame. Our candidates
 // are already nearest first. Reserve rotor slots even in a crowded vehicle depot.
-struct ContactBudget { int probes=kProbeBudget,rotors=0,ground=0; };
+struct ContactBudget { int probes=kProbeBudget,rotors=0,ground=0,feet=0,wings=0; };
 void ContactOf(const Candidate& candidate,BodyPose& b,float now,ContactBudget& budget) noexcept {
     const bool rotor=b.body==Body::heli;
+    const bool boot=b.body==Body::soldier,wing=b.body==Body::jet;
+    const bool creature=b.body==Body::creature || b.body==Body::giant;
     if(rotor) {
         if(!(b.rotorWash>0.0f) || b.up[1]<0.5f || candidate.dist2>240.0f*240.0f || budget.rotors>=kRotorSlots)return;
+    } else if(boot) {
+        if(candidate.dist2>22.f*22.f || budget.feet>=kFootEnd-kGroundEnd)return;
+    } else if(wing) {
+        if(candidate.dist2>170.f*170.f || budget.wings>=kContactSlots-kFootEnd)return;
     } else {
         if((b.body!=Body::vehicle && b.body!=Body::creature && b.body!=Body::giant) ||
-           candidate.dist2>140.0f*140.0f || budget.ground>=kContactSlots-kRotorSlots)return;
+           candidate.dist2>140.0f*140.0f || budget.ground>=kGroundEnd-kRotorSlots)return;
         if(b.body==Body::giant && IsHelicopter(candidate.object))return; // plugin 506: no wheels
     }
     const Track& track=next[candidate.track];
-    // Only creatures: delivered vehicles already have a touchdown effect in support_arrival.cpp.
-    const float landing=b.body==Body::creature || b.body==Body::giant ? track.landing : 0.0f;
+    // Walkers only. Delivered vehicles already have a landing effect in support_arrival.cpp.
+    const float landing=creature || boot ? track.landing : 0.0f;
     const float speed=std::sqrt(b.vel[0]*b.vel[0]+b.vel[2]*b.vel[2]);
-    if(!std::isfinite(speed) || (!rotor && landing<=0.0f && (speed<2.5f || speed>130.0f)))return;
+    const float minSpeed=wing ? 36.f : boot ? .65f : 2.5f;
+    if(!std::isfinite(speed) || (!rotor && landing<=0.f && (speed<minSpeed || speed>(wing ? 400.f : 130.f))))return;
+    // PoseOf also assigns Body::soldier to small unknown objects. Only real
+    // walkers splash. A seated passenger never adds another pair of wakes.
+    if(boot && (!gravity::IsA(candidate.object,kTdHuman) || !HumanOnFoot(candidate.object)))return;
     const auto ctrl=track.ctrl;
-    const int first=rotor ? 0 : kRotorSlots,end=rotor ? kRotorSlots : kContactSlots;
+    const int first=rotor ? 0 : boot ? kGroundEnd : wing ? kFootEnd : kRotorSlots;
+    const int end=rotor ? kRotorSlots : boot ? kFootEnd : wing ? kContactSlots : kGroundEnd;
     int slot=-1;
     for(int i=first;i<end;++i) {
         Contact& c=contacts[i];
@@ -178,9 +201,12 @@ void ContactOf(const Candidate& candidate,BodyPose& b,float now,ContactBudget& b
     Contact& c=contacts[slot];
     if(c.key!=candidate.object || c.ctrl!=ctrl){c=Contact{};c.key=candidate.object;c.ctrl=ctrl;}
     if(rotor)++budget.rotors;
+    else if(boot)++budget.feet;
+    else if(wing)++budget.wings;
     else ++budget.ground;
     c.live=true;c.rotor=rotor;c.drive=c.burst=0.0f;
-    const float radius=rotor ? b.rotorRadius : std::clamp(b.radius,0.6f,5.0f);
+    c.boot=boot;c.wing=wing;c.walking=boot || creature;c.pace=speed;
+    const float radius=rotor ? b.rotorRadius : boot ? .35f : wing ? 5.f : std::clamp(b.radius,0.6f,5.0f);
     // Check water under the hub even when there is no floor in range. Above a bridge
     // the road wins. Do not put a water wake on a unit fully under the surface.
     const float x=b.pos[0],z=b.pos[2],y=b.pos[1];
@@ -197,14 +223,19 @@ void ContactOf(const Candidate& candidate,BodyPose& b,float now,ContactBudget& b
             floor=b.ground>=0.0f && b.ground<=6.0f*radius;
             if(floor)for(int a=0;a<3;++a)hit[a]=b.pos[a]+(3.5f-b.ground)*b.up[a];
         } else {
-            const float top[3]{x,y+0.65f,z},low[3]{x,y-(0.6f+radius*0.35f),z};
+            const float top[3]{x,y+(boot ? .22f : .65f),z},low[3]{x,y-(wing ? 14.f : boot ? .35f : .6f+radius*.35f),z};
             floor=MapGroundRay(top,low,hit)>=0.0f && std::isfinite(hit[1]);
         }
-        const bool wet=SeaAt(x,z,&sea)==Sea::water && std::isfinite(sea) && sea<y+radius &&
-                       (!floor || sea>hit[1]+0.05f);
+        const float px=rotor && floor ? hit[0] : x,pz=rotor && floor ? hit[2] : z;
+        const auto local=water::SurfaceAt(px,floor ? hit[1] : y,pz);
+        const bool hasSea=SeaAt(px,pz,&sea)==Sea::water;
+        float height=0.f;
+        const bool wet=water::LiquidAt(local,floor,hit[1],y,radius,hasSea,sea,height);
+        c.wetness=local.film;
         c.sampled=now;c.sampleX=x;c.sampleZ=z;
-        c.surface=wet ? kSurfWater : floor ? TerrainSurfaceAt(hit[0],hit[2],hit[1]) : -1;
-        c.at[1]=wet ? sea : hit[1];
+        const bool submerged=hasSea && sea>=y+radius && (!floor || sea>hit[1]);
+        c.surface=wet ? kSurfWater : floor && !submerged ? TerrainSurfaceAt(hit[0],hit[2],hit[1]) : -1;
+        c.at[1]=wet ? height : hit[1];
     } else if(age>0.24f || age<0.0f || offset2>16.0f)return;
     if(c.surface<0 || c.surface>=kSurfaces)return;
     const float h=y-c.at[1];
@@ -219,54 +250,94 @@ void ContactOf(const Candidate& candidate,BodyPose& b,float now,ContactBudget& b
         c.at[0]+=(3.5f-along)*b.up[0];c.at[2]+=(3.5f-along)*b.up[2];
         c.radius=radius;
         c.drive=b.rotorWash*std::exp(-along/(3.0f*radius))*b.up[1];
+    } else if(wing) {
+        // A low pass moving along the coast drives spray with its wake.
+        // The engine wash is separate and already has its own footprint.
+        if(!(h>0.f && h<14.f) || (c.surface!=kSurfWater && c.wetness<.3f))return;
+        c.dir[0]=b.vel[0]/speed;c.dir[1]=b.vel[2]/speed;
+        c.radius=radius;c.drive=std::clamp(speed*.11f,0.f,20.f)*(1.f-h/14.f);
     } else {
-        if(h>0.6f+radius*0.35f || h<-(c.surface==kSurfWater ? radius : 0.65f))return;
-        c.radius=radius*0.65f;
+        if(h>(boot ? .22f : .6f+radius*.35f) || h<-(c.surface==kSurfWater ? radius : .65f))return;
+        if(boot && c.surface!=kSurfWater && c.wetness<.28f)return;
+        c.radius=radius*(boot ? .62f : .65f);
+        if(speed>.01f){c.dir[0]=b.vel[0]/speed;c.dir[1]=b.vel[2]/speed;}
         if(landing>0.0f) {
-            c.drive=(std::min)(16.0f,landing*0.65f);
+            c.drive=(std::min)(boot ? 4.f : 16.f,landing*.65f);
             c.burst=(std::min)(16.0f,c.drive*std::sqrt(radius));
         } else {
-            c.dir[0]=b.vel[0]/speed;c.dir[1]=b.vel[2]/speed;
-            c.drive=(std::min)(18.0f,(speed-2.5f)*0.45f);
+            c.drive=boot ? std::clamp(speed*.63f,1.f,4.f) : (std::min)(18.0f,(speed-2.5f)*0.45f);
         }
     }
 }
 
 }  // namespace
 
-int SpawnContacts(SlotPool<kGpuParticles>& pool,const JetWashDescs& desc,Rng& rng,float dt,float lod) noexcept {
-    int made=0;
+int SpawnContacts(SlotPool<kGpuParticles>& pool,const JetWashDescs& desc,Rng& rng,float dt,float lod,
+                  const decor::Views& views) noexcept {
+    int made=0,reserved=0;
     for(Contact& c:contacts) {
         if(!c.live)continue;
         c.live=false; // one gather consumed, even if air is disabled on the next tick
         if(!(c.drive>0.0f) || !(dt>0.0f) || !(lod>0.0f) || !desc.Ready())continue;
         const bool wet=c.surface==kSurfWater;
-        const float lift=wet ? 1.2f : jetwash::SurfaceOf(c.surface).lift;
+        const auto response=water::Response(c.wetness,wet);
+        const float dust=c.boot || c.wing ? 0.f : response.dust*jetwash::SurfaceOf(c.surface).lift;
+        const float spray=response.water*1.2f;
+        const float lift=dust+spray;
+        if(!(lift>0.f))continue;
+        const bool landing=c.burst>0.f;
+        if(c.walking) {
+            if(!water::Stride(c.cadence,c.pace*dt,c.radius,landing))continue;
+            c.right=!c.right;
+        }
+        const bool ring=c.rotor || landing;
         const float rate=(std::min)(54.0f,2.5f*c.drive*lift*std::sqrt(c.radius));
-        c.debt+=lod*(c.burst>0.0f ? c.burst*lift : dt*rate);
-        const bool ring=c.rotor || c.burst>0.0f;
+        const float stride=(c.boot ? 2.8f : std::clamp(1.1f*c.drive*std::sqrt(c.radius),1.f,14.f))*lift;
+        c.debt+=lod*(landing ? c.burst*lift : c.walking ? stride : dt*rate);
         const int want=static_cast<int>(c.debt);
         c.debt-=static_cast<float>(want);
-        for(int i=0;i<want && made<48;++i) {
-            const float angle=rng.Range(0.0f,6.2831853f),side=rng.Range(0.0f,1.0f)<0.5f ? -1.0f : 1.0f;
-            // Rotor or landing: a ring. Ground motion: two diverging wakes behind the body.
-            const float dx=ring ? std::cos(angle) : -0.6f*c.dir[0]+side*0.8f*c.dir[1];
-            const float dz=ring ? std::sin(angle) : -0.6f*c.dir[1]-side*0.8f*c.dir[0];
-            const float reach=c.radius*rng.Range(0.55f,1.1f);
-            const float outward=c.drive*rng.Range(0.25f,0.7f);
-            const float up=c.drive*rng.Range(0.15f,wet ? 0.65f : 0.35f);
-            const float at[3]{c.at[0]+dx*reach,c.at[1]+0.15f,c.at[2]+dz*reach};
+        c.rippleAt-=dt;
+        if(wet && (c.walking || c.rippleAt<=0.f)) {
+            const float strength=c.boot ? .115f : landing ? .88f : std::clamp(c.drive*.043f,.11f,.72f);
+            const float sign=c.right ? 1.f : -1.f;
+            const float lateral=c.walking ? sign*c.radius*.65f : 0.f;
+            const float at[]{c.at[0]+c.dir[1]*lateral,c.at[1],c.at[2]-c.dir[0]*lateral};
+            water::Touch(at,strength);
+            c.rippleAt=c.rotor ? .26f : .15f;
+        }
+        const auto drops=want>0 && spray>0 && !landing && !c.boot ?
+            views.At(c.at,1.1f*c.radius,&decor::Stats::spray) : decor::Filter{};
+        for(int i=0;i<want && reserved<48;++i) {
+            const float angle=rng.Range(0.f,6.2831853f);
+            if(!c.walking)c.right=!c.right;
+            const float side=c.right ? 1.f : -1.f;
+            // Translating contact: alternating left and right track wakes.
+            // Walking contact: a single foot, resampled only after a stride.
+            const float dx=ring ? std::cos(angle) : -.6f*c.dir[0]+side*.8f*c.dir[1];
+            const float dz=ring ? std::sin(angle) : -.6f*c.dir[1]-side*.8f*c.dir[0];
+            const float reach=c.radius*rng.Range(.55f,1.1f);
+            const bool liquid=spray>0.f && (dust<=0.f || rng.Unit()*lift<spray);
+            const float outward=c.drive*rng.Range(.25f,.7f);
+            const float up=c.drive*rng.Range(.15f,liquid ? .65f : .35f);
+            // Thin successive pairs, not all droplets on just one track.
+            // Preserve the global contact cap and later contacts' RNG phase.
+            if(liquid && drops.Omit(c.sprayOrdinal++ >> 1)) {
+                decor::Skip(pool,rng);
+                ++reserved;
+                continue;
+            }
+            const float at[3]{c.at[0]+dx*reach,c.at[1]+(c.boot ? .04f : .15f),c.at[2]+dz*reach};
             const float vel[3]{dx*outward,up,dz*outward};
-            if(pool.Spawn(wet ? desc.spray : desc.dust[c.surface],at,vel,rng,
-                          std::clamp(0.4f*c.radius,0.3f,1.7f))>=0)++made;
+            const float size=c.boot ? .16f : std::clamp(.4f*c.radius,.3f,1.7f);
+            if(pool.Spawn(liquid ? desc.spray : desc.dust[c.surface],at,vel,rng,size)>=0){++made;++reserved;}
         }
     }
     return made;
 }
 
-int Gather(const float eye[3],float now,Disturber* out,int most) noexcept {
+int Gather(const float eye[3],float now,Disturber* out,int most,const float* other,const void** owners) noexcept {
     nextCount=0;
-    Walk w{now,{eye[0],eye[1],eye[2]}};
+    Walk w{now,{eye[0],eye[1],eye[2]},other};
     if(!WalkAll(w))nextCount=0;
     // This machine's player even when the walk was refused (it is in a team row otherwise: dropped below as a duplicate).
     __try { Track1(w,PlayerHuman()); } __except(EXCEPTION_EXECUTE_HANDLER) {}
@@ -298,8 +369,7 @@ int Gather(const float eye[3],float now,Disturber* out,int most) noexcept {
                 std::memcpy(t.vel,p->vel,12);t.vertical=p->vertical;t.at=p->at;std::memcpy(t.pos,p->pos,12);
             }
         }
-        float d2=0.0f;
-        for(int a=0;a<3;++a){const float d=t.pos[a]-eye[a];d2+=d*d;}
+        const float d2=w.DistanceSquared(t.pos);
         if(d2<=kReach*kReach)candidates[candidateCount++]=Candidate{static_cast<const unsigned char*>(t.object),d2,i};
     }
     // The nearest bodies first (a jet's two parts count as two).
@@ -315,7 +385,9 @@ int Gather(const float eye[3],float now,Disturber* out,int most) noexcept {
             if(ok)ContactOf(candidates[c],b,now,budget);
         } __except(EXCEPTION_EXECUTE_HANDLER) { ok=false; }
         if(!ok)continue;
-        n+=ShapeOf(b,out+n);
+        const int made=ShapeOf(b,out+n);
+        if(owners)for(int i=0;i<made;++i)owners[n+i]=candidates[c].object;
+        n+=made;
     }
     std::swap(last,next);lastCount=nextCount;
     return n;

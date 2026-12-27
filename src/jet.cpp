@@ -300,7 +300,7 @@ OriginShiftHook airTrafficShift([](const float* off) noexcept { for(AirCraft& a:
 bool AirTrafficLive(const AirCraft& a,ULONGLONG frame) noexcept { return a.v && a.frame+1>=frame; }
 }  // namespace
 void FlightSeparation(const Jet& j,const float* pos,float* want,float* speed,ULONGLONG ms) noexcept {
-    spread::Mate mates[kMaxJets+kMaxAirTraffic];int count=0;
+    spread::Separation pass(pos,j.m.vel,static_cast<int>(&j-jets));
     const bool hostile=j.hostileBody;
     const bool planned=PlannedRun(j),locked=j.sortie.locked && !j.sortie.done;
     const flightplan::Size mine=j.trafficSize;
@@ -317,20 +317,17 @@ void FlightSeparation(const Jet& j,const float* pos,float* want,float* speed,ULO
             room=flightplan::TrafficWant(mine,o.trafficSize);
         }
         const float* p=reinterpret_cast<const float*>(o.Vehicle()+kPosition);
-        spread::Mate& m=mates[count++];
-        std::memcpy(m.pos,p,12);std::memcpy(m.vel,o.m.vel,12);m.wing=i;m.want=room;
+        pass.Consider(p,o.m.vel,i,room);
     }
     // The helicopters and the players' aircraft: traffic, kept off by both sizes; below every jet's wing, so it gives way
     // in full (Separate's share).
     const ULONGLONG frame=GameFrame();
     for(const auto& a:airTraffic) {
         if(!AirTrafficLive(a,frame) || a.v==j.ref.obj)continue;
-        spread::Mate& m=mates[count++];
-        std::memcpy(m.pos,a.pos,12);std::memcpy(m.vel,a.vel,12);m.wing=-1;m.want=flightplan::TrafficWant(mine,a.size);
+        pass.Consider(a.pos,a.vel,-1,flightplan::TrafficWant(mine,a.size));
     }
-    if(!count)return;
     float share=1.0f;
-    if(spread::Separate(pos,j.m.vel,static_cast<int>(&j-jets),mates,count,want,&share))*speed*=share;
+    if(pass.Finish(want,&share))*speed*=share;
 }
 
 // s a charge drone leads its target by (Rotor): 1 / Hover's vertical gain (its wantV[1]: half the gap a second).
@@ -801,6 +798,18 @@ bool JetCommand(const void* vehicle,const Command& c,const ObjRef& focus,const O
             remote ? " (another machine's player)" : "",c.at[0],c.at[1],c.at[2]);
         return true;
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
+
+#include "jet_dispatch.inc"
+
+void JetVehicle(unsigned char* v) noexcept {
+    if(!HooksOk() || !Heli506Vtable(At<const void*>(v,0)))return;
+    if(!Cfg().perfProbe || !perfprobe::work::gameThread){JetPilotStep(v);return;}
+    static unsigned seed=46283;
+    seed=seed*1664525u+1013904223u;
+    const bool was=perfprobe::work::sampleAir;
+    perfprobe::work::sampleAir=(seed>>29)==0;
+    __try {JetPilotStep(v);} __finally {perfprobe::work::sampleAir=was;}
 }
 
 void JetFrame(unsigned char* v) noexcept {

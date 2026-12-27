@@ -24,9 +24,10 @@ void LogImpact(const char* who,const void* self,const float* pos,const float* wa
 bool IsJet(const void* vehicle) noexcept;          // a 506 body from an edf6tr_jet_* SGO
 bool IsPrimerVehicle(const void* vehicle) noexcept;// ...a Primer creature's (an enemy: primer.cpp)
 bool JetInLine(const float* from,const float* to,const void* self) noexcept;   // a wingman in the way (no pass-through)
-void JetFrame(unsigned char* vehicle) noexcept;    // from HeliFrame: NPC-crewed jets, and the plugin's launched drones
+void JetVehicle(unsigned char* vehicle) noexcept;
+void JetFrame(unsigned char* vehicle) noexcept;    // from JetPilotStep: NPC-crewed jets, and the plugin's launched drones
 bool JetFliesItself(const void* vehicle) noexcept; // one of the plugin's launched drones: flown with its seats empty (jet_internal.h Unmanned)
-// From HeliFrame, every live aircraft copy on every machine: a plugin NPC helicopter (`npcHeli`) or one a player flies is
+// From the two pilot steps, every live aircraft copy on every machine: a plugin NPC helicopter (`npcHeli`) or one a player flies is
 // traffic the NPC jets keep off (jet.cpp FlightSeparation).
 void NoteAirTraffic(const unsigned char* vehicle,bool npcHeli) noexcept;
 void JetPropellers(unsigned char* vehicle) noexcept; // from HeliFrame, every jet whoever runs or flies it: its propellers turn (jet_internal.h Pose::props); the Arsenal Bird's family into one collision group (jet_hooks.cpp ArsenalFamily)
@@ -116,7 +117,12 @@ bool JetHeldStep(unsigned char* v,float* lin,float* ang) noexcept;        // jet
 // a carrier's drone launches left (-1: not a carrier), whether it is withdrawing; false when it does not fly it.
 struct JetHudInfo { const char* role; float fuelSec; int drones; bool leaving; };
 bool JetHud(const void* vehicle,JetHudInfo* out) noexcept;
-namespace jet { bool SpawnReady() noexcept; bool PassThrough() noexcept;   // jet_hooks.cpp: the addBody hook is in
+namespace jet {
+// The scene factory and preloader can serve a player jet, parachute or
+// rope even if NPC aircraft on the legacy helicopter profile are off.
+bool CheckPlayerSpawn() noexcept;
+bool PlayerSpawnReady() noexcept;
+bool SpawnReady() noexcept; bool PassThrough() noexcept;   // jet_hooks.cpp: the addBody hook is in
  bool ModFileThere(const wchar_t* file) noexcept; bool LockingOn(const void* target) noexcept;
 // jet.cpp: the jets locking on to `target` lose their lock with `chance` each (a flare drop); how many did
 int BreakLocks(const void* target,float chance) noexcept;

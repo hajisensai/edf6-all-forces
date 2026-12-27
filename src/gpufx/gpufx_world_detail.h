@@ -1,0 +1,178 @@
+// Static MDB refinement uses the original, validated index stream.
+// The simulation thread records immutable owners and placements only.
+// No native object, effect, physics body or render device enters the job.
+#pragma once
+#include "gpufx_world_mesh.h"
+#include "gpufx_world_geometry_pages.h"
+#include <cstring>
+
+namespace crew::gpufx::worldgeo {
+struct DetailPlan {
+    struct Part {
+        std::shared_ptr<const Surface> surface;
+        const PhysicalModel* physical; // same immutable Shapes owner as surface
+        PartFrame frame;
+        Placement placement;
+        unsigned emitted;
+        unsigned Missing() const noexcept {return surface->sourceFaces-emitted;}
+        bool Same(const Part& other) const noexcept {
+            return surface==other.surface && physical==other.physical && emitted==other.emitted &&
+                   !std::memcmp(&frame,&other.frame,sizeof(frame)) &&
+                   !std::memcmp(&placement,&other.placement,sizeof(placement));
+        }
+        void Fill(Mesh& out,std::size_t quota,std::size_t& steps) const {
+            const auto& faces=surface->faces;
+            const std::size_t start=out.size(),end=start+quota;
+            constexpr Vec3 colour{.29f,.286f,.27f};
+            const auto place=[&](Vec3 p){return placement.World(frame.Place(p));};
+            // First lift the distance-dependent LOD to the preselected
+            // faces. Only then spend the rest on the smaller details.
+            for(std::size_t i=emitted;i<faces.size() && out.size()<end;++i) {
+                const auto& f=faces[i];
+                Triangle(out,place(f.a),place(f.b),place(f.c),colour);
+            }
+            if(out.size()>=end || !steps || surface->sourceFaces<=faces.size())return;
+            // Identify the ranked faces by their original three positions.
+            // Scratch storage is local to the worker. No source indices
+            // inflate the stream pack or compete with aperture geometry.
+            static_assert(offsetof(Facet,weight)==9*sizeof(float));
+            struct Entry {const Facet* face;unsigned copies;};
+            const auto less=[](const Entry& a,const Entry& b) {
+                return std::memcmp(a.face,b.face,offsetof(Facet,weight))<0;
+            };
+            std::array<Entry,kMeshFaces> ranked;
+            for(std::size_t i=0;i<faces.size();++i)ranked[i]={&faces[i],1};
+            std::sort(ranked.begin(),ranked.begin()+faces.size(),less);
+            std::size_t distinct=0;
+            for(std::size_t i=0;i<faces.size();++i) {
+                if(distinct && !less(ranked[distinct-1],ranked[i]))++ranked[distinct-1].copies;
+                else ranked[distinct++]=ranked[i];
+            }
+            for(const auto& piece:*physical) {
+                const bool valid=WalkFaces(piece.vertices,piece.indices.data(),piece.indices.size(),piece.strip,
+                    [&](Vec3 a,Vec3 b,Vec3 c) {
+                        const auto normal=Cross(b-a,c-a);
+                        const auto weight=Dot(normal,normal);
+                        if(!(weight>1.e-6f) || !std::isfinite(weight))return true;
+                        if(weight>=kMinWeight) {
+                            const Facet f{a,b,c,weight};
+                            const Entry query{&f,1};
+                            const auto last=ranked.begin()+distinct;
+                            const auto hit=std::lower_bound(ranked.begin(),last,query,less);
+                            if(hit!=last && hit->copies && !less(query,*hit)) {
+                                --hit->copies;return true;
+                            }
+                        }
+                        Triangle(out,place(a),place(b),place(c),colour);
+                        return out.size()<end;
+                    },&steps);
+                if(!valid) {out.resize(start);return;}
+                if(out.size()>=end || !steps)return;
+            }
+        }
+    };
+    std::vector<Part> parts;
+    std::size_t wanted=0;
+    // Called only after ExactPart validated the current live pose, the
+    // DSTR envelope and the source identity. Never reuse a moving island.
+    void Include(const std::shared_ptr<const Shapes>& owner,const wchar_t* key,const Surface& model,
+                 const PartFrame& frame,const Placement& placement,std::size_t emitted) noexcept {
+        if(!emitted || emitted>model.faces.size() || model.faces.size()>kMeshFaces ||
+           model.sourceFaces<=emitted || model.invalid || !owner || !key)return;
+        try {
+            const auto it=owner->physical.find(key);
+            if(it==owner->physical.end() || it->second.empty())return;
+            const auto named=owner->names.find(key);
+            if(named==owner->names.end() || &named->second!=&model)return;
+            parts.push_back({std::shared_ptr<const Surface>(owner,&model),&it->second,frame,placement,
+                             static_cast<unsigned>(emitted)});
+            wanted+=model.sourceFaces-emitted;
+        } catch(...) {} // a failed optional allocation never removes the base mesh
+    }
+    bool Same(const DetailPlan& other) const noexcept {
+        if(parts.size()!=other.parts.size() || wanted!=other.wanted)return false;
+        for(std::size_t i=0;i<parts.size();++i)if(!parts[i].Same(other.parts[i]))return false;
+        return true;
+    }
+    std::shared_ptr<const Mesh> Build(const Mesh& base) const {
+        auto room=ExtraRoom(base.size());
+        if(!wanted || base.size()>rays::kMaxExtra)return {};
+        auto out=std::make_shared<Mesh>();
+        out->reserve(base.size()+(std::min<std::size_t>)(room,wanted));
+        out->insert(out->end(),base.begin(),base.end());
+        // A single very detailed model must not starve the other verified
+        // buildings. Use a common fill level, then break ties in the
+        // already stable near-to-far order of the source observations.
+        unsigned level=room;
+        if(wanted>room) {
+            unsigned low=0,high=room;
+            while(low<high) {
+                const unsigned mid=(low+high+1)/2;
+                std::size_t sum=0;
+                for(const auto& part:parts)sum+=(std::min)(mid,part.Missing());
+                if(sum<=room)low=mid;else high=mid-1;
+            }
+            level=low;
+            for(const auto& part:parts)room-=(std::min)(level,part.Missing());
+        } else room=0;
+        // Repeated degenerate strips cannot consume unlimited CPU work.
+        std::size_t steps=std::size_t(rays::kMaxExtra)*32;
+        std::vector<unsigned> skipped;
+        bool overflow=wanted>ExtraRoom(base.size());
+        if(overflow) {
+            try {skipped.reserve(parts.size());}
+            catch(...) {overflow=false;}
+        }
+        for(const auto& part:parts) {
+            unsigned quota=(std::min)(level,part.Missing());
+            if(room && quota<part.Missing()){++quota;--room;}
+            const auto before=out->size();
+            if(quota)part.Fill(*out,quota,steps);
+            if(overflow)skipped.push_back(part.emitted+static_cast<unsigned>(out->size()-before));
+        }
+        if(overflow) {
+            try {out->layer=BuildStaticLayer(parts,skipped);}
+            catch(...) {} // all already selected faces stay available
+        }
+        if(out->size()==base.size() && !out->layer)return {};
+        return out;
+    }
+};
+
+// The two sides of a ticket never access a mutable mesh concurrently.
+// A published result has a release/acquire edge. The worker never
+// references a camera, its ticket slot or a previous publication.
+inline void CompleteDetail(const Details& ticket,const std::shared_ptr<const Mesh>& base) noexcept {
+    try {ticket->resolved=ticket->plan->Build(*base);}
+    catch(...) {ticket->resolved.reset();}
+    ticket->ready.store(true,std::memory_order_release);
+}
+template<class Start>
+inline void Refine(const std::shared_ptr<Mesh>& base,DetailPlan&& plan,Details& ticket,Start start) noexcept {
+    if(!base || !plan.wanted || base->size()>rays::kMaxExtra){ticket.reset();return;}
+    try {
+        if(ticket && ticket->ready.load(std::memory_order_acquire) && ticket->resolved &&
+           ticket->baseCount==base->size() && ticket->plan->Same(plan)) {
+            const auto& previous=*ticket->resolved;
+            // An unchanged survey can publish the exact prior allocation.
+            // No tail copy, new upload, or second comparison in the renderer.
+            if(!std::memcmp(previous.data(),base->data(),base->size()*sizeof(rays::Triangle))) {
+                ticket->applied=false;
+                return;
+            }
+            // Terrain may have changed even though every indexed part
+            // is identical. Carry only the verified tail to the new base.
+            base->insert(base->end(),previous.begin()+base->size(),previous.end());
+            base->layer=previous.layer;
+            ticket->resolved=base;
+            ticket->applied=true;
+            return;
+        }
+        ticket.reset();
+        auto next=std::make_shared<DetailTicket>();
+        next->plan=std::make_shared<const DetailPlan>(std::move(plan));
+        next->baseCount=base->size();
+        if(start(next,base))ticket=std::move(next);
+    } catch(...) {ticket.reset();}
+}
+} // namespace crew::gpufx::worldgeo

@@ -15,6 +15,7 @@
 #pragma once
 #include <cmath>
 #include <cstdint>
+#include <xmmintrin.h>
 
 namespace crew::framerate {
 // ini FrameRateCap (170 shipped): 0 the game's own 59.94 Hz (nothing installed), 1 the display's refresh rate (
@@ -152,9 +153,14 @@ inline double RigidSign(const float m[16],double tolerance=1e-3) noexcept {
     return det>0.0 ? 1.0 : -1.0;
 }
 
-inline bool InterpolateRigid(const float previous[16],const float current[16],float alpha,float out[16],
-                             float maxMove,float maxTurn) noexcept {
-    if(!(alpha>=0.0f && alpha<=1.0f))return false;
+// On a high refresh display several presentation frames share the very same
+// sample pair. Only alpha, the final rotation and the translation change.
+struct RotationPair {
+    Quat a,b;
+    double sign,angle,sine;
+};
+inline bool PrepareRotation(const float previous[16],const float current[16],float maxMove,float maxTurn,
+                            RotationPair& pair) noexcept {
     const double sp=RigidSign(previous),sc=RigidSign(current);
     if(sp==0.0 || sp!=sc)return false;
     Quat a{},b{};
@@ -162,23 +168,36 @@ inline bool InterpolateRigid(const float previous[16],const float current[16],fl
     double dot=a.x*b.x+a.y*b.y+a.z*b.z+a.w*b.w;
     if(dot<0.0){b={-b.x,-b.y,-b.z,-b.w};dot=-dot;}
     if(dot>1.0)dot=1.0;
-    const double turn=2.0*std::acos(dot);
+    const double angle=std::acos(dot);
     double move2=0.0;
     for(int k=0;k<3;++k){const double d=static_cast<double>(current[12+k])-previous[12+k];move2+=d*d;}
-    if(turn>maxTurn || move2>static_cast<double>(maxMove)*maxMove)return false;
+    if(2.0*angle>maxTurn || move2>static_cast<double>(maxMove)*maxMove)return false;
+    pair={a,b,sc,angle,dot>0.9995 ? 0.0 : std::sin(angle)};
+    return true;
+}
+inline void BlendRotation(const RotationPair& pair,const float previous[16],const float current[16],
+                          float alpha,float out[16]) noexcept {
+    const Quat& a=pair.a;
+    const Quat& b=pair.b;
     const double t=alpha;
     Quat q{};
-    if(dot>0.9995) {   // nearly the same: a normalised straight line is exact enough and has no 0/0
+    if(pair.sine==0.0) {   // nearly the same: a normalised straight line is exact enough and has no 0/0
         q={a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t,a.z+(b.z-a.z)*t,a.w+(b.w-a.w)*t};
         const double n=std::sqrt(q.x*q.x+q.y*q.y+q.z*q.z+q.w*q.w);
         q={q.x/n,q.y/n,q.z/n,q.w/n};
     } else {
-        const double th=std::acos(dot),s=std::sin(th),wa=std::sin((1.0-t)*th)/s,wb=std::sin(t*th)/s;
+        const double wa=std::sin((1.0-t)*pair.angle)/pair.sine,wb=std::sin(t*pair.angle)/pair.sine;
         q={a.x*wa+b.x*wb,a.y*wa+b.y*wb,a.z*wa+b.z*wb,a.w*wa+b.w*wb};
     }
-    RowsOf(q,sc,out);
+    RowsOf(q,pair.sign,out);
     for(int k=0;k<3;++k)out[12+k]=static_cast<float>(previous[12+k]+(static_cast<double>(current[12+k])-previous[12+k])*t);
     out[3]=current[3];out[7]=current[7];out[11]=current[11];out[15]=current[15];
+}
+inline bool InterpolateRigid(const float previous[16],const float current[16],float alpha,float out[16],
+                             float maxMove,float maxTurn) noexcept {
+    RotationPair pair;
+    if(!(alpha>=0.0f && alpha<=1.0f) || !PrepareRotation(previous,current,maxMove,maxTurn,pair))return false;
+    BlendRotation(pair,previous,current,alpha,out);
     return true;
 }
 
@@ -194,14 +213,22 @@ inline bool UnitRows(const float m[16],float out[16],double& scale) noexcept {
     scale=s;
     return true;
 }
+struct ScaledPair {RotationPair rotation;double from,to;};
+inline bool PrepareScaled(const float previous[16],const float current[16],float maxMove,float maxTurn,
+                          ScaledPair& pair) noexcept {
+    float p[16],c[16];
+    return UnitRows(previous,p,pair.from) && UnitRows(current,c,pair.to) && PrepareRotation(p,c,maxMove,maxTurn,pair.rotation);
+}
+inline void BlendScaled(const ScaledPair& pair,const float previous[16],const float current[16],float alpha,float out[16]) noexcept {
+    BlendRotation(pair.rotation,previous,current,alpha,out);
+    const double s=pair.from+(pair.to-pair.from)*static_cast<double>(alpha);
+    for(int i=0;i<3;++i)for(int j=0;j<3;++j)out[i*4+j]=static_cast<float>(out[i*4+j]*s);
+}
 inline bool InterpolateScaled(const float previous[16],const float current[16],float alpha,float out[16],
                               float maxMove,float maxTurn) noexcept {
-    float p[16],c[16];
-    double sp=0.0,sc=0.0;
-    if(!UnitRows(previous,p,sp) || !UnitRows(current,c,sc))return false;
-    if(!InterpolateRigid(p,c,alpha,out,maxMove,maxTurn))return false;
-    const double s=sp+(sc-sp)*static_cast<double>(alpha);
-    for(int i=0;i<3;++i)for(int j=0;j<3;++j)out[i*4+j]=static_cast<float>(out[i*4+j]*s);
+    ScaledPair pair;
+    if(!(alpha>=0.0f && alpha<=1.0f) || !PrepareScaled(previous,current,maxMove,maxTurn,pair))return false;
+    BlendScaled(pair,previous,current,alpha,out);
     return true;
 }
 
@@ -233,15 +260,22 @@ inline Refusal ScaledRefusal(const float previous[16],const float current[16],fl
     return RigidRefusal(p,c,alpha,maxMove,maxTurn);
 }
 
-// A pose's bones (`count` world matrices of 16 floats, row vectors) each times `d` on the right: bone * d.
-inline void MulBones(float* bones,std::uint64_t count,const float d[16]) noexcept {
-    for(std::uint64_t b=0;b<count;++b) {
-        float* const m=bones+b*16;
-        float r[16];
-        for(int i=0;i<4;++i)for(int j=0;j<4;++j)
-            r[i*4+j]=m[i*4]*d[j]+m[i*4+1]*d[4+j]+m[i*4+2]*d[8+j]+m[i*4+3]*d[12+j];
-        for(int k=0;k<16;++k)m[k]=r[k];
+// Transform four columns together. Preserve all four products and their order,
+// including the fourth column of non-affine matrices. Source may equal output.
+inline void MulBonesTo(const float* bones,float* out,std::uint64_t count,const float d[16]) noexcept {
+    if(!count)return;
+    const __m128 a=_mm_loadu_ps(d),b=_mm_loadu_ps(d+4),c=_mm_loadu_ps(d+8),e=_mm_loadu_ps(d+12);
+    for(std::uint64_t i=0;i<count*16;i+=4) {
+        const __m128 v=_mm_loadu_ps(bones+i);
+        const __m128 x=_mm_mul_ps(_mm_shuffle_ps(v,v,0x00),a);
+        const __m128 y=_mm_mul_ps(_mm_shuffle_ps(v,v,0x55),b);
+        const __m128 z=_mm_mul_ps(_mm_shuffle_ps(v,v,0xaa),c);
+        const __m128 w=_mm_mul_ps(_mm_shuffle_ps(v,v,0xff),e);
+        _mm_storeu_ps(out+i,_mm_add_ps(_mm_add_ps(_mm_add_ps(x,y),z),w));
     }
+}
+inline void MulBones(float* bones,std::uint64_t count,const float d[16]) noexcept {
+    MulBonesTo(bones,bones,count,d);
 }
 // A pose's contents in 64 bits (Fletcher over the 32-bit words: position matters, any rewrite of a bone changes it),
 // what a frame wrote kept so the next one puts back only a pose nothing has written since.

@@ -4,6 +4,7 @@
 #define NOMINMAX
 #include <Windows.h>
 #include "../src/havok_cast_bounds.h"
+#include "../src/havok_motion_hits.h"
 #include <cstdio>
 #include <cstddef>
 #include <limits>
@@ -42,6 +43,146 @@ void Generate(Pair& sample,float scale,std::mt19937& rng,bool tiny) {
     for(int j=0;j<3;++j){q.origin[j]=scale*rnd()*2;q.motion[j]=scale*rnd()*(tiny ? .001f : 2.0f);}
     for(int j=0;j<4;++j){q.tolerance[j]=0.001f;q.radius[j]=tiny ? -0.0125122f : 0.02f;}
     q.flags=256;
+}
+// The packed triples may end immediately before an inaccessible page.
+// Every input byte, including negative zero and the last partial vector,
+// participates in the cached face key. No speculative read past the end.
+void PackedBoundary() {
+    SYSTEM_INFO info{};GetSystemInfo(&info);
+    const std::size_t page=info.dwPageSize;
+    auto* mem=static_cast<unsigned char*>(VirtualAlloc(nullptr,page*2,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
+    Check(mem!=nullptr,"private packed vertices");
+    if(!mem)return;
+    DWORD old=0;
+    const BOOL guarded=VirtualProtect(mem+page,page,PAGE_NOACCESS,&old);
+    Check(guarded!=FALSE,"tail protection");
+    if(guarded) {
+        Query q{};
+        q.flags=256;
+        for(int k=0;k<3;++k)q.axis[k][k]=1.f;
+        for(unsigned na:{3u,4u}) {
+            auto* a=reinterpret_cast<float*>(mem+page-na*3*sizeof(float));
+            float same[12]{};
+            LastFace memo{};
+            memo.Update(a,na,q);memo.Update(a,na,q);
+            Check(memo.reused==1,"repeated packed key");
+            auto change=[&](unsigned char* b,unsigned n) {
+                for(unsigned i=0;i<n;++i) {
+                    const auto hits=memo.reused;
+                    b[i]^=0x80;memo.Update(a,na,q);
+                    b[i]^=0x80;memo.Update(a,na,q);
+                    Check(memo.reused==hits,"one mismatched byte invalidates cache");
+                    memo.Update(same,na,q);
+                    Check(memo.reused==hits+1,"identical bytes at another address");
+                }
+            };
+            change(reinterpret_cast<unsigned char*>(a),na*3*sizeof(float));
+            change(reinterpret_cast<unsigned char*>(&q),offsetof(Query,translation));
+        }
+        auto* b=reinterpret_cast<float*>(mem+page-24*sizeof(float));
+        b[21]=-7.f;b[22]=11.f;b[23]=-9.f;
+        const auto bounds=Box<8>(b);
+        Check(bounds.lo.m128_f32[0]==-7.f && bounds.hi.m128_f32[1]==11.f && bounds.sum.m128_f32[2]==-9.f,
+              "all three coordinates of the final corner");
+    }
+    VirtualFree(mem,0,MEM_RELEASE);
+}
+// Exercise every possible position of invalid coordinates. A guard can
+// return a native miss only with finite data, regardless of cache reuse.
+void ExtremeInputs() {
+    Pair x;
+    for(int axis=0;axis<3;++axis)x.q.axis[axis][axis]=1.f;
+    x.q.flags=256;x.q.origin[2]=12.f;
+    LastFace cache{};
+    auto classify=[&](){return Apart(x.a,x.n,x.b,8,x.q,1.f,false,0,nullptr,&cache);};
+    for(unsigned n:{3u,4u}) {
+        x.n=n;
+        Check(classify(),"finite reference separates");
+        for(float f:{std::numeric_limits<float>::quiet_NaN(),std::numeric_limits<float>::infinity(),
+                     -std::numeric_limits<float>::infinity()}) {
+            for(unsigned i=0;i<24;++i) {
+                x.b[i]=f;
+                Check(!classify(),"nonfinite B cannot cull");
+                x.b[i]=0.f;
+            }
+            for(unsigned i=0;i<3*n;++i) {
+                x.a[i]=f;
+                Check(!classify(),"nonfinite A cannot cull");
+                x.a[i]=0.f;
+            }
+            Check(classify(),"finite geometry restored");
+        }
+    }
+}
+// Real hkcd AABB collector 0x1605DC0. Stay inside supplied storage:
+// heap growth needs the running world's allocator. A collector receives
+// the original array of indices, filters and records full generation IDs.
+void MotionHits(unsigned char* image) {
+    using namespace crew::motionhits;
+    constexpr unsigned n=kLocalIds;
+    Scratch local;
+    Hits out{nullptr,0,kExternal},other{nullptr,0,kExternal};
+    Check(!local.Offer(nullptr),"null hit list");
+    out.capacity=0;
+    Check(!local.Offer(&out),"owned list left alone");
+    out.capacity=kExternal;out.size=1;
+    Check(!local.Offer(&out),"nonempty list left alone");
+    out.size=0;
+    Check(local.Offer(&out) && out.data==local.ids && out.size==0 &&
+          out.capacity==(kExternal|n),"in-place hit list");
+    Check(!local.Offer(&out) && !local.Offer(&other) && !other.data,"no nested scratch aliasing");
+    Scratch nested;
+    Check(nested.Offer(&other) && other.data!=out.data,"nested motion has independent storage");
+    if(!image)return;
+    struct QueryHead {void* unused;const void* filter;} query{};
+    struct Collector {QueryHead* query;Hits* output;const void* bodies;};
+    using Append=void(*)(Collector*,const std::uint32_t*,int);
+    const auto append=reinterpret_cast<Append>(image+0x1605DC0);
+    unsigned char bodies[0xB0*n]{};
+    unsigned order[n];
+    for(unsigned i=0;i<n;++i) {
+        order[i]=(i*7+9)%n;
+        const unsigned id=0x4A000000u|i;
+        std::memcpy(bodies+i*0xB0+0x50,&id,4);
+    }
+    for(unsigned count=0;count<=n;++count) {
+        out={nullptr,0,kExternal};
+        if(!local.Offer(&out)){Check(false,"reusable list header");return;}
+        Collector collector{&query,&out,bodies};
+        append(&collector,order,static_cast<int>(count/2));
+        append(&collector,order+count/2,static_cast<int>(count-count/2));
+        Check(out.size==static_cast<int>(count) && out.capacity==(kExternal|n) && out.data==local.ids,
+              "native hit size and capacity");
+        for(unsigned i=0;i<count;++i)
+            Check(out.data[i]==(0x4A000000u|order[i]),"native hit order and generation");
+    }
+    const unsigned invalid=0xFFFFFFFFu;
+    std::memcpy(bodies+order[2]*0xB0+0x50,&invalid,4);
+    out={nullptr,0,kExternal};
+    if(!local.Offer(&out)){Check(false,"recycled list");return;}
+    Collector collector{&query,&out,bodies};
+    append(&collector,order,4);
+    append(&collector,order,1);
+    Check(out.size==4 && out.data[2]==(0x4A000000u|order[3]) && out.data[3]==out.data[0],
+          "native invalid body and duplicate handling");
+}
+void MovingCorners() {
+    // A changing hull does not invalidate a cached face. Every individual
+    // corner, including the packed tail, can be its only point of contact.
+    Pair x;
+    x.q.flags=256;x.a[3]=2;x.a[7]=2;
+    for(int i=0;i<3;++i)x.q.axis[i][i]=1;
+    LastFace memo{};
+    auto reject=[&] {return Apart(x.a,x.n,x.b,8,x.q,1.f,true,.1f,nullptr,&memo);};
+    for(int i=0;i<8;++i)x.b[i*3]=3;
+    for(int i=0;i<8;++i) {
+        Check(reject(),"separated hull with cached sweep");
+        x.b[i*3]=1;
+        Check(!reject(),"single contacting hull corner on a cache hit");
+        x.b[i*3]=3;
+    }
+    x.q.motion[0]=1.f;
+    Check(!reject(),"contact only at the sweep end");
 }
 void Conditions() {
     // The origin lies inside the axis-aligned box but behind the
@@ -119,13 +260,14 @@ void Conditions() {
 } // namespace
 
 int main(int argc,char** argv) {
-    Conditions();
+    Conditions();PackedBoundary();ExtremeInputs();MovingCorners();MotionHits(nullptr);
     if(failures)return 1;
     if(argc!=2 || GetFileAttributesA(argv[1])==INVALID_FILE_ATTRIBUTES)return 77;
     auto* image=reinterpret_cast<unsigned char*>(LoadLibraryExA(argv[1],nullptr,DONT_RESOLVE_DLL_REFERENCES));
     if(!image)return 2;
     const auto* nt=reinterpret_cast<const IMAGE_NT_HEADERS64*>(image+reinterpret_cast<const IMAGE_DOS_HEADER*>(image)->e_lfanew);
     if(nt->FileHeader.TimeDateStamp!=0x678CCB46 || nt->OptionalHeader.SizeOfImage!=0x22CE000)return 77;
+    MotionHits(image);
     auto test=reinterpret_cast<Cast>(image+0x1484c40);
     std::mt19937 rng(34321);
     unsigned rejected=0,starts=0,discarded=0,planes=0;

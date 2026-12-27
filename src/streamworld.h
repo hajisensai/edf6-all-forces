@@ -10,18 +10,37 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <memory>
 #include <vector>
 
 namespace crew {
 // terrain_destruct.cpp's hooks hand these on (one chain for the map's pieces):
 // the map's preload (any thread): `name` the map's upper-case name, `dir` the game's folder.
 void StreamWorldMapLoading(const wchar_t* dir,const wchar_t* name) noexcept;
+// Pool identity lives as long as the last shared FieldRender. A map change
+// must never match a new stream to geometry from the outgoing scene.
+std::shared_ptr<const void> StreamPoolIdentity(const float* world) noexcept;
+bool SharedPoolLeaf(const unsigned char* render,const unsigned char* chunk,const unsigned char* source) noexcept;
 // A real place (docs/notes/streamworld-data.md §4.10): a script names AF_PLACE_<ID>, a map with no files of its own but its STREAM;
 // the script's PreloadMap and Map are given its base map (AF_STREAM_RANGE: one pool on disk for every place) instead
 // (streamworld.cpp StreamWorldRedirect). While that PreloadMap runs this is the place's map name, else empty.
 std::wstring StreamWorldPlaceLoading();
+namespace streamworld::site { class SiteTerrain; }
+// The current offline EarthRange only. Retain a stable snapshot while
+// projecting a verified place's installed models on the loading thread.
+std::shared_ptr<const streamworld::site::SiteTerrain> StreamWorldEarthLoading() noexcept;
 // Whether the map last loaded is streamed (its STREAM read): what the physics world's size goes by (world.h BigWorldForMap).
 bool StreamWorldStreams() noexcept;
+// A native mission can share its outer blocks with the streaming pool.
+// Only the original inner surface is authoritative within a placed area.
+bool StreamWorldKeepsPlacedTerrain() noexcept;
+bool StreamWorldPlacedAt(double wx,double wz) noexcept;
+bool StreamWorldForecastHeight(float localX,float localZ,float& currentY) noexcept;
+bool StreamWorldSurfaceAt(float localX,float localZ,float& currentY,float& baseY,int& surface) noexcept;
+bool StreamWorldRouteReady(const float* local,bool* blockReady=nullptr) noexcept;
+bool StreamWorldNativeRoute(const float* local) noexcept;
+namespace streamworld::fringe { class Landscape; }
+std::shared_ptr<const streamworld::fringe::Landscape> StreamWorldFringeLoading() noexcept;
 // The creep probe's (creep_probe.h): the origin asked (x, z) m on from where it is, whole blocks, by the room's own way; done at the next
 // tick. False: this map's origin does not move, or a player would stand outside the box there. `ask` false: only whether it could.
 bool StreamWorldProbeOrigin(double x,double z,bool ask) noexcept;
@@ -54,10 +73,10 @@ void StreamWorldSawDevice(void* device) noexcept;
 // here (StreamWorldBlast / StreamWorldMelt) instead of the placed pieces' dig.
 bool StreamWorldTakesBlasts() noexcept;
 void StreamWorldBlast(const float centre[3],float radius,float damage,std::uint16_t demolitionFlags) noexcept;
-void StreamWorldMelt(const float centre[3],float radius,float depth) noexcept;
+void StreamWorldMelt(const float centre[3],float radius,float depth,bool ridge=false) noexcept;
 // The bursting shells taken over past the physics window (docs/re/streamworld-re.md §11.14) whose time to land has come: their
-// craters dug as the host's events (`dig`: terrain_destruct's tick, the room not refusing and this machine the host; else
-// dropped). Game thread.
+// if the impact is now live, restore native area damage, otherwise settle unloaded props and ground.
+// The host alone resolves impacts, and `dig` controls terrain and remote prop changes. Game thread.
 void StreamWorldFarShells(bool dig) noexcept;
 // The room's edit table (streamworld_net.h) on the terrain destruction's channel (TDIG kinds 6..13, terrain_destruct.cpp
 // routes them): false when the message is not one of the streamed ground's. Game thread.

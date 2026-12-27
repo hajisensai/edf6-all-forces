@@ -25,6 +25,7 @@ std::uint16_t GameSees(DWORD user,std::uint16_t buttons) {
 }
 namespace crew {
 unsigned char* image=nullptr;
+ULONGLONG GameMs() noexcept {return testFrame*16;}
 ULONGLONG GameFrame() noexcept {return testFrame;}
 bool GamePaused() noexcept {return testPaused;}
 bool MapHoldsKeys() noexcept {return testMap;}
@@ -63,12 +64,15 @@ Renderer::Renderer() noexcept=default;
 Renderer::~Renderer() noexcept=default;
 bool Renderer::BeginView(ID3D11DeviceContext*,std::uint64_t) noexcept {return true;}
 bool Renderer::ObserveSurface(ID3D11DeviceContext*) noexcept {return true;}
-bool Renderer::CaptureIndexed(ID3D11DeviceContext*,unsigned,unsigned,int) noexcept {return true;}
-bool Renderer::Composite(ID3D11DeviceContext*,Polarity) noexcept {return true;}
+bool Renderer::CaptureIndexed(ID3D11DeviceContext*,unsigned,unsigned,int,unsigned) noexcept {return true;}
+bool Renderer::Composite(ID3D11DeviceContext*,Polarity,const HeatView*) noexcept {return true;}
 bool Renderer::NightVision(ID3D11DeviceContext*,const NightLook&) noexcept {return true;}
 bool Renderer::Ready(ID3D11DeviceContext*) noexcept {return true;}
 void Renderer::Invalidate() noexcept {}
 void Renderer::Reset() noexcept {}
+Family EnemyFamilyLive(const void*) noexcept {return Family::kVehicle;}
+Signature SignatureLive(const void* p) noexcept {return *static_cast<const unsigned char*>(p)==1 ? Signature::machinery : Signature::organic;}
+std::size_t EnemyModelsLive(const void* p,const void** out,std::size_t) noexcept {out[0]=p;return 1;}
 std::size_t EnemyModels(const void*,const void**,std::size_t) noexcept {return 0;}
 }
 int main() {
@@ -88,10 +92,99 @@ int main() {
     Put<void*>(vehicle,kSelfCtrl,control);Put<int>(control,8,1);Put<int>(riderControl,8,1);
     Put<void*>(vehicle,kSeats,seats);Put<std::uint64_t>(vehicle,kSeatCount,2);
     Put<void*>(seats,kSeatRider,human);Put<void*>(seats,kSeatRiderCtrl,riderControl);
+    {
+        unsigned char friendTank[0x400]{1},soldier[0x400]{};
+        Snapshot sources{};
+        SampleBody(sources,friendTank,human,vehicle,100);
+        SampleBody(sources,soldier,human,vehicle,100);
+        SampleBody(sources,human,human,vehicle,100);
+        SampleBody(sources,vehicle,human,vehicle,100);
+        check(sources.count==2 && sources.band[0]==1 && sources.band[1]==2,"allied machine and soldier, no own hull");
+        Put<float>(friendTank,kPosition,60.f);
+        SampleBody(sources,friendTank,human,vehicle,5100);
+        check(sources.count==2 && sources.band[0]==3,"moving vehicle warms without duplicate");
+        friendTank[kDead]=1;
+        SampleBody(sources,friendTank,human,vehicle,14100);
+        check(sources.band[0]==0,"a wreck cools");
+    }
+    {
+        unsigned char weapon[0x200]{},muzzle[edf::kMuzzleStride]{},bone[edf::kBoneRows+64]{},holder[64]{};
+        unsigned char* holders[]{holder};
+        Put<void*>(seats,kSeatWeapons,holders);Put<std::uint64_t>(seats,kSeatWeaponCount,1);
+        Put<void*>(holder,kHolderWeapon,weapon);
+        Put<void*>(weapon,edf::kMuzzles,muzzle);Put<std::uint64_t>(weapon,edf::kMuzzleCount,1);
+        Put<void*>(muzzle,0,bone);
+        for(unsigned i=0;i<16;i+=5) {
+            Put<float>(muzzle,edf::kMuzzleLocal+4*i,1.f);Put<float>(bone,edf::kBoneRows+4*i,1.f);
+            Put<float>(weapon,edf::kWeaponMatrix+4*i,1.f);
+        }
+        heatfield::barrels.Fire(vehicle,control,weapon,0,.4f);
+        heatfield::barrels.Fire(vehicle,control,weapon,0,.4f);
+        Snapshot before{},after{};
+        HotBarrels(before,vehicle,control);
+        check(before.sources.count==1 && before.sources.spots[0].power>.79f,"consecutive shots accumulate on one barrel");
+        Put<float>(bone,edf::kBoneRows+48,20.f);heatfield::barrels.Advance(2.f);
+        HotBarrels(after,vehicle,control);
+        check(after.sources.count==1 && after.sources.spots[0].p[0]==20.f && after.sources.spots[0].power<.6f,
+              "cooling barrel follows actual bone pose");
+        Snapshot replaced{};HotBarrels(replaced,vehicle,riderControl);
+        check(!replaced.sources.count,"a new generation cannot inherit the old barrel");
+        Snapshot own{};
+        GatherWorld(own,human,vehicle);
+        check(own.count==0 && own.sources.count==1 && own.sources.spots[0].p[0]==20.f,
+              "the real sensor keeps the observer's own hot muzzle but never marks the hull");
+        Put<void*>(vehicle,kSelfCtrl,riderControl);
+        GatherWorld(replaced,human,vehicle);
+        check(!replaced.sources.count,"the own hull path also checks the controller generation");
+        Put<void*>(vehicle,kSelfCtrl,control);
+        heatfield::barrels={};
+        gpufx::ShotEvent event{};
+        event.hull=vehicle;event.control=control;event.gun=weapon;
+        event.pos[0]=20.f;event.dir[2]=1.f;event.vehicle=true;
+        heatfield::Radiation(event,true);
+        check(heatfield::current.count==1 && heatfield::current.spots[0].kind==heatfield::Source::barrel &&
+              heatfield::current.spots[0].drive[2]>0.f,"gun gas feeds shared thermal and air data with no particle pool");
+        heatfield::Cool(0.f);
+        check(heatfield::current.spots[0].power==.9f && heatfield::barrels.entries[0].power==.58f,
+              "paused thermal data does not decay");
+        heatfield::Cool(1.f);
+        GatherWorld(own,human,vehicle);
+        check(heatfield::current.count==0 && own.sources.count==1 && own.sources.spots[0].power<.58f &&
+              own.sources.spots[0].power>.45f,"muzzle gas expires while the barrel retains heat on the game clock");
+        heatfield::Cool(30.f);GatherWorld(own,human,vehicle);
+        check(own.sources.count==0,"a long interval with effects disabled does not freeze old muzzle heat");
+        event.flame=true;
+        heatfield::Radiation(event,true);
+        check(heatfield::current.count==3 && heatfield::current.spots[0].kind==heatfield::Source::flame &&
+              heatfield::current.spots[2].p[2]==4.5f && !heatfield::barrels.entries[0].weapon,
+              "flame jets warm three parts of the plume without adding a fictitious gun barrel");
+        heatfield::Cool(.5f);event.flame=false;event.launch=true;
+        heatfield::Radiation(event,false);
+        check(!heatfield::current.count && !heatfield::barrels.entries[0].weapon,
+              "expired flame and distant rocket leave no thermal residue");
+        heatfield::barrels={};Put<void*>(seats,kSeatWeapons,nullptr);Put<std::uint64_t>(seats,kSeatWeaponCount,0);
+    }
     installed.store(true);Reset();
     const auto step=[&](bool key){testKey=key;++testFrame;Tick(true,0x4E);};
     step(false);check(!InSession() && GetStatus().eligible,"offline local thermal seat remains eligible");
     check(GetStatus().requested==Mode::optical,"new seat starts optical");
+    {
+        alignas(16) unsigned char view[0x100]{};
+        testViewOwner=human;
+        check(SetMode(Mode::whiteHot),"render race fixture requests white hot");
+        ViewBegin(nullptr,view);
+        check(!frame.active && GetStatus().effective==Mode::optical,"an old optical snapshot cannot produce an empty thermal frame");
+        step(false);ViewBegin(nullptr,view);
+        check(frame.active && frame.shot.sampledMode==Mode::whiteHot,"the first complete snapshot starts capture");
+        check(SetMode(Mode::blackHot),"switch polarity while capture runs");
+        ThermalEnd(nullptr,view);
+        check(GetStatus().effective==Mode::optical,"a stale in-flight capture is never displayed");
+        ViewBegin(nullptr,view);check(!frame.active,"black hot waits for a matching snapshot");
+        step(false);ViewBegin(nullptr,view);ThermalEnd(nullptr,view);
+        check(GetStatus().effective==Mode::blackHot,"matching empty scenes are still legitimate thermal views");
+        check(SetMode(Mode::optical),"fixture resets mode");
+        testViewOwner=nullptr;step(false);
+    }
     step(true);check(GetStatus().requested==Mode::whiteHot,"actual configured key enters white-hot offline");
     step(true);check(GetStatus().requested==Mode::whiteHot,"held key is one edge");
     step(false);step(true);check(GetStatus().requested==Mode::blackHot,"second key edge enters black-hot");
@@ -146,6 +239,18 @@ int main() {
     config.thermalButton=0;pad(0xC0);check(GetStatus().requested==Mode::blackHot,"VehicleThermalButton=0: no pad toggle");
     config.thermalButton=0xC0;padSeat[edf::kSeatPad]=0;Put<std::uint16_t>(padSeat,edf::kSeatButtons,0);
 
+    // The device flag can flip twice inside one key/chord hold.
+    pad(0);testKey=true;Put<std::uint16_t>(padSeat,edf::kSeatButtons,0xC0);
+    for(int device:{0,1,0}) {
+        padSeat[edf::kSeatPad]=static_cast<unsigned char>(device);++testFrame;Tick(true,0x4E);
+        check(GetStatus().requested==Mode::optical,"one physical hold cycles once across keyboard-pad-keyboard");
+    }
+    pad(0);
+    padSeat[edf::kSeatPad]=1;step(true);
+    check(GetStatus().requested==Mode::optical,"inactive device does not steal a seat");
+    padSeat[edf::kSeatPad]=0;step(true);
+    check(GetStatus().requested==Mode::whiteHot,"late device selection still accepts a held press");
+    step(false);
     // Split screen: two local players, each their own seat, mode and published image; each view draws its own.
     Reset();
     unsigned char human2[0x1800]{},vehicle2[0x3000]{},seats2[kSeatStride]{},control2[16]{},riderControl2[16]{};

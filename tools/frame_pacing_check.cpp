@@ -178,12 +178,43 @@ void ForeignWaits() {
 }  // namespace
 
 int main() {
+    // Normal users, unrelated diagnostic modes and different presentation
+    // paths never enter the isolated 4x/8x experiment.
+    for(int count=-2;count<18;++count)for(unsigned flags=0;flags<16;++flags) {
+        const bool on=MeasurementMsaa(count,(flags&1)!=0,(flags&2)!=0,(flags&4)!=0,(flags&8)!=0);
+        Expect(on==((count==4 || count==8) && flags==3),"MSAA test admission");
+    }
+    DeviceParams original{},copy{};
+    std::memset(&original,0xA5,sizeof(original));
+    original.samples=8;original.quality=0xFFFFFFFFu;
+    const DeviceParams baseline=original;
+    for(int count:{8,4,4,8}) {
+        Expect(SampleCopy(&original,count,copy),"MSAA test request");
+        Expect(copy.samples==static_cast<unsigned>(count),"MSAA requested count");
+        copy.samples=8;
+        Expect(!std::memcmp(&original,&baseline,sizeof(original)) &&
+               !std::memcmp(&copy,&baseline,sizeof(copy)),"MSAA changes only the copy count");
+    }
+    Expect(!SampleCopy(nullptr,4,copy) && !SampleCopy(&original,2,copy),"invalid MSAA inputs");
+    original.quality=0;Expect(!SampleCopy(&original,4,copy),"unknown quality stays native");
+    original.quality=0xFFFFFFFFu;original.samples=1;Expect(!SampleCopy(&original,8,copy),"foreign cap stays native");
+    constexpr u64 pairs[]{3,12,48,192,768,3072},overlap[]{1,2,4,8,10};
+    const auto p=ChooseCores(pairs,6,0xFFF);
+    Expect(p.valid() && p.game==10 && p.render==8,"prefer independent physical cores");
+    const auto few=ChooseCores(pairs,6,0xAA);
+    Expect(few.game==7 && few.render==5,"respect restricted process mask");
+    Expect(!ChooseCores(pairs,6,0x3F).valid() && !ChooseCores(overlap,5,0xFF).valid(),"no hints for too few or overlapping cores");
     Period();
     Boundary();
     Wrap();
     DueTime();
     Loop();
     ForeignWaits();
+    Expect(SleepCounts(1500,10000000,200)==0,"a short high-rate slot finishes without arming a timer");
+    Expect(SleepCounts(50000,10000000,200)==48000,"a 200 Hz slot reserves at most 200 us");
+    Expect(SleepCounts(10000,10000000,1000)==9500,"a 1000 Hz slot reserves at most 50 us");
+    for(int cap:{-1,0,1,60,144,165})
+        Expect(SleepCounts(15000,10000000,cap)==15000,"lower rates and unlimited retain the original timer");
     WorldFlushPolicy policy{};
     for(unsigned i=0;i<65;++i) {
         Expect(!policy.Submit(0) && !policy.Submit(1),"draw setup can batch");

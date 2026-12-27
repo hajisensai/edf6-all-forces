@@ -1556,6 +1556,26 @@ struct Pose { float r[12]={1,0,0,0, 0,1,0,0, 0,0,1,0}; float t[3]={}; bool scale
 
 template<class T> T Rd(const unsigned char* p,std::size_t off) noexcept { T v;std::memcpy(&v,p+off,sizeof v);return v; }
 
+// hknpWorld (0xDAC200). Enumeration may recover a full ID from a
+// slot. Every lookup using a saved ID must match the whole generation.
+constexpr std::size_t kBodySize=0xB0,kBodyId=0x50,kBodyFlags=0x54,kBodyShape=0x78;
+constexpr std::uint32_t kSlotMask=0xFFFFFFu,kInvalidBody=0xFFFFFFFFu;
+inline std::uint32_t BodyIdAtSlot(const unsigned char* b,std::uint32_t slot) noexcept {
+    if(!b || slot>=kSlotMask || !(Rd<std::uint32_t>(b,kBodyFlags)&3u))return kInvalidBody;
+    const auto id=Rd<std::uint32_t>(b,kBodyId);
+    return (id&kSlotMask)==slot ? id : kInvalidBody;
+}
+inline bool SameBody(const unsigned char* b,std::uint32_t saved,const void* shape=nullptr) noexcept {
+    return saved!=kInvalidBody && BodyIdAtSlot(b,saved&kSlotMask)==saved &&
+           (!shape || Rd<const void*>(b,kBodyShape)==shape);
+}
+// MapObject_Trees::Hit (0x14AB20) looks up a 24-bit key. Validate
+// the ray ID before converting it to that map's key, never after.
+template<class Live> inline std::uint32_t TreeSlot(std::uint32_t hit,Live live) noexcept {
+    const auto slot=hit&kSlotMask;
+    return slot!=kSlotMask && live(hit) ? slot : kInvalidBody;
+}
+
 // The compound's instances (first, count, numShapeKeyBits), or false when `shape` is not a well-formed compound.
 template<class R> bool Instances(const unsigned char* shape,R&& readable,const unsigned char** first,std::int32_t* count,
                                  unsigned* bits) noexcept {

@@ -1,0 +1,1063 @@
+// No game, files, DXR device or physics engine needed. The projection
+// consumes DSTR parts, independent draw/body bits and the current rigids.
+#include "gpufx/gpufx_world_geometry.h"
+#include "gpufx/gpufx_world_actors.h"
+#include "gpufx/gpufx_stream_ground.h"
+#include "gpufx/gpufx_world_mesh.h"
+#include "gpufx_detail_fixture.h"
+#include "gpufx/gpufx_boundary.h"
+#include "map_wind_runtime.h"
+#include "terrain_destruct_logic.h"
+#include <atomic>
+#include <mutex>
+#include <cstdio>
+#include <limits>
+#include <vector>
+#include <array>
+#include <unordered_set>
+
+// Exercise production parsing, capture limits, name binding and teardown
+// against small synthetic CPU mesh records. No process memory is read.
+namespace crew {
+bool gpufx::worldgeo::ListName(const wchar_t* text,wchar_t (&key)[128]) noexcept {return NormalizeName(text,key);}
+namespace {
+constexpr std::size_t kMdbHeader=0x28;
+std::array<unsigned char,40000> bytes{};
+std::size_t readableBytes=148;
+void (*duringCopy)()=nullptr;
+int overlapHandle=0;
+template<class T> T Rd(const unsigned char* data,std::size_t offset) {
+    T v;std::memcpy(&v,data+offset,sizeof(v));return v;
+}
+bool Readable(const void* p,std::size_t n) {
+    if(duringCopy && p==bytes.data()+40) {
+        auto hook=duringCopy;
+        duringCopy=nullptr;
+        hook();
+    }
+    const auto at=reinterpret_cast<std::uintptr_t>(p);
+    const auto start=reinterpret_cast<std::uintptr_t>(bytes.data());
+    return at>=start && n<=readableBytes && at-start<=readableBytes-n;
+}
+struct Options {bool debug=false;};
+Options Cfg(){return {};}
+std::shared_ptr<terraindig::Destruct> observed;
+std::shared_ptr<const terraindig::Destruct> CurrentDestruct() noexcept {return observed;}
+void Log(const char*,...) {}
+double timeMs=1;
+double NowMs() {return timeMs;}
+#include "gpufx/gpufx_world_cache.inc"
+}
+}
+
+namespace crew::windflow::runtime {
+void View(const float* eye,unsigned slot,Environment& out) noexcept {
+    auto& w=out.windows[slot];
+    w.jets.resize(1);
+    std::memcpy(w.jets[0].center,eye,sizeof(w.jets[0].center));
+    w.jets[0].normal[2]=1.f;
+    w.jets[0].halfWidth=w.jets[0].halfHeight=1.f;
+}
+}
+// Exercise the production split-view collector under real calls to Step,
+// substituting only two synthetic actors and their static scene.
+namespace crew::gpufx {
+void worldgeo::CollectActors(const float* eye,Actors& out) {
+    rays::Actor item{};std::memcpy(item.centre,eye,sizeof(item.centre));out.push_back(item);
+}
+void worldgeo::Append(const float* eye,const std::shared_ptr<Mesh>& base,Details& details) noexcept {
+    details.reset();
+    rays::Triangle item{};std::memcpy(item.a,eye,sizeof(item.a));base->push_back(item);
+}
+namespace fixture {
+struct Player {const void* control;float position[3];};
+namespace edf {
+constexpr std::size_t kSelfCtrl=offsetof(Player,control),kPosition=offsetof(Player,position);
+}
+Player primaryActor{},secondActor{};
+bool primaryHere=true,secondHere=true;
+unsigned char* PlayerHuman() {return primaryHere ? reinterpret_cast<unsigned char*>(&primaryActor) : nullptr;}
+bool ListenerPosition(float* pos) {
+    if(!primaryHere)return false;
+    std::memcpy(pos,primaryActor.position,sizeof(primaryActor.position));return true;
+}
+int LocalPlayers(unsigned char** players,int) {
+    players[0]=PlayerHuman();players[1]=reinterpret_cast<unsigned char*>(&secondActor);return secondHere ? 2 : 1;
+}
+bool Readable(const void* p,std::size_t n) {return p && n<=sizeof(Player);}
+template<class T> T At(const unsigned char* p,std::size_t off) {T v;std::memcpy(&v,p+off,sizeof(v));return v;}
+void AddOffset(float* pos,const float* delta) {for(int i=0;i<3;++i)pos[i]+=delta[i];}
+bool MapRayReady() {return false;}
+float MapFixedRayNormal(const float*,const float*,float*,float*) {return -1;}
+wind::Vec FlightWind(const float* p) noexcept {return {p[0]*.01f,0.f,1.f};}
+#include "gpufx/local_atmosphere.inc"
+}
+}
+
+namespace {
+using namespace crew::gpufx::worldgeo;
+int checks=0,failures=0;
+#define CHECK(x) do {++checks;if(!(x)){std::printf("FAIL line %d: %s\n",__LINE__,#x);++failures;}} while(false)
+constexpr float bad=std::numeric_limits<float>::quiet_NaN();
+buildingdata::Part Panel(float x=0) {
+    return {{x-3,0,-.12f},{x+3,4,.12f},{x,2,0},5.f,1};
+}
+bool Close(float a,float b) {return std::fabs(a-b)<.0005f;}
+using Bounds=std::array<Vec3,2>;
+Bounds Box(const Mesh& m) {
+    Vec3 low{1.e20f,1.e20f,1.e20f},high{-1.e20f,-1.e20f,-1.e20f};
+    for(auto& t:m)for(const auto* p:{t.a,t.b,t.c}) {
+        low.x=(std::min)(low.x,p[0]);low.y=(std::min)(low.y,p[1]);low.z=(std::min)(low.z,p[2]);
+        high.x=(std::max)(high.x,p[0]);high.y=(std::max)(high.y,p[1]);high.z=(std::max)(high.z,p[2]);
+    }
+    return {low,high};
+}
+void Parts() {
+    CHECK(LivePart(false,true,true));
+    CHECK(!LivePart(true,true,true));      // decal without structural support
+    CHECK(!LivePart(false,true,false));    // erased body, draw still in flight
+    CHECK(!LivePart(false,false,true));    // hidden but collision lingers
+    CHECK(!LivePart(false,false,false));
+    CHECK(SolidPanel(Panel()));
+    auto hollow=Panel();
+    hollow.lo[2]=-10;hollow.hi[2]=10;
+    CHECK(!SolidPanel(hollow));             // never close the whole apartment
+    auto rail=Panel();rail.hi[1]=.2f;
+    CHECK(!SolidPanel(rail));
+    auto malformed=Panel();
+    malformed.mass=bad;
+    CHECK(!SolidPanel(malformed));
+    malformed=Panel();malformed.hi[2]=bad;
+    CHECK(!SolidPanel(malformed));
+    const Vec3 eye{};
+    const Placement p{{80,2,5},buildingmotion::Orientation({0,1.570796327f,0})};
+    Mesh out;
+    CHECK(AppendPart(Panel(),p,nullptr,eye,out,12));
+    const auto bounds=Box(out);
+    CHECK(Close(bounds[0].x,80-.12f*.988f) && Close(bounds[1].x,80+.12f*.988f));
+    CHECK(Close(bounds[0].y,4-2*.988f) && Close(bounds[1].y,4+2*.988f));
+    CHECK(Close(bounds[0].z,5-3*.988f) && Close(bounds[1].z,5+3*.988f));
+    for(const auto& t:out) {
+        const Vec3 a=Point(t.a),b=Point(t.b),c=Point(t.c);
+        const Vec3 normal=Cross(b-a,c-a);
+        CHECK(Dot(normal,a-Vec3{80,4,5})>0);
+    }
+    CHECK(!AppendPart(Panel(),p,nullptr,eye,out,23) && out.size()==12);
+    CHECK(!AppendPart(Panel(),p,nullptr,{80,3,5},out,24));
+    CHECK(!AppendPart(Panel(),p,nullptr,{2000,3,5},out,24));
+    CHECK(!AppendPart(Panel(),{{0,0,bad},p.axes},nullptr,eye,out,24));
+    auto move=RigidMove{{80,4,5},{20,10,20},buildingmotion::Attitude({0,-1.570796327f,0})};
+    out.clear();
+    CHECK(AppendPart(Panel(),p,&move,eye,out,12));
+    const auto after=Box(out);
+    CHECK(Close(after[0].x,20-3*.988f) && Close(after[1].x,20+3*.988f));
+    CHECK(Close(after[0].z,20-.12f*.988f) && Close(after[1].z,20+.12f*.988f));
+    out.resize(crew::gpufx::rays::kMaxExtra-5);
+    CHECK(!AppendPart(Panel(),p,nullptr,eye,out,100000));
+    CHECK(out.size()==crew::gpufx::rays::kMaxExtra-5);
+}
+void Lifecycle() {
+    Mesh out;
+    buildingdata::Model model;
+    model.parts={Panel(),Panel(10.f),Panel(20.f),Panel(30.f)};
+    model.visualOnly={0,0,1,0};
+    const Placement p{{40,1,2},buildingmotion::Orientation({})};
+    const auto pose=[](unsigned k,RigidMove& m){
+        if(k!=1)return false;
+        m.to={0,0,10};return true;
+    };
+    AppendBuilding({},p,model,3,{1,1,1,1},{1,1,1,1},pose,out,60);
+    CHECK(out.size()==24);   // upper storey omitted at rebuild, fixture invisible
+    CHECK(Box(out)[1].z<3.f);
+    out.clear();
+    AppendBuilding({},p,model,4,{1,1,1,1},{1,0,1,0},pose,out,60);
+    CHECK(out.size()==24 && Box(out)[1].z>11.f && Box(out)[1].x<54.f);
+    out.clear();
+    AppendBuilding({},p,model,4,{0,0,0,0},{1,0,0,0},pose,out,60);
+    CHECK(out.empty());
+    AppendBuilding({},p,model,4,{1,1,1,1},{1,1,1,1},pose,out,60);
+    CHECK(out.size()==36 && Box(out)[1].x>72.f);
+    out.clear();
+    AppendBuilding({},p,model,4,{1},{1,1,1,1},pose,out,60);
+    CHECK(out.empty());
+    AppendBuilding({},p,model,4,{1,1,1,1},{1,1,1,1},pose,out,23);
+    CHECK(out.size()==12);
+}
+void Selection() {
+    Candidates candidates;
+    candidates.Offer(300,bad);
+    candidates.Offer(400,-1.f);
+    candidates.Offer(500,kReach*kReach+1);
+    CHECK(candidates.count==0);
+    for(unsigned i=100;i>0;--i)candidates.Offer(i,float(i/2));
+    candidates.Order();
+    CHECK(candidates.count==kCandidates);
+    for(unsigned i=0;i<candidates.count;++i)CHECK(candidates.rows[i].record==i+1);
+    using crew::gpufx::rays::kMaxExtra;
+    CHECK(CandidateBudget(kMaxExtra)==0 && CandidateBudget(kMaxExtra+1)==0 && ExtraRoom(kMaxExtra+42)==0);
+    CHECK(PartBudget(kMaxExtra-kBuildingFloor)==kParts);
+    CHECK(NativeGroundBudget(kMaxExtra-kBuildingFloor-kGround)==kGround);
+    CHECK(NativeGroundBudget(0)>kGround && CandidateBudget(0)>kCandidates);
+    Candidates roomy(CandidateBudget(0)),exhausted(0);
+    for(unsigned i=1;i<200;++i) {
+        roomy.Offer(i,600.f*600.f);exhausted.Offer(i,0.f);
+    }
+    roomy.Order();
+    CHECK(!exhausted.count && roomy.count==kRootCeiling && roomy.rows[0].record==1);
+    CHECK(roomy.rows[roomy.count-1].record==kRootCeiling);
+}
+void Ownership() {
+    std::unordered_map<unsigned,std::size_t> slots;
+    ObserveSlot(slots,7,2,true);
+    CHECK(slots.size()==1 && slots.at(7)==2);
+    ObserveSlot(slots,7,2,false);
+    CHECK(slots.empty());  // cannot evict a live candidate from the nearest 24
+    ObserveSlot(slots,7,5,true);
+    ObserveSlot(slots,7,2,false);
+    CHECK(slots.size()==1 && slots.at(7)==5); // demolished slot scanned after its replacement
+    ObserveSlot(slots,7,5,false);
+    ObserveSlot(slots,7,5,true);
+    CHECK(slots.at(7)==5);
+    int primary=0,secondary=0,first=0,second=0,nextLife=0;
+    const Focus a{&primary,&first},b{&secondary,&second},respawned{&secondary,&nextLife};
+    const Vec3 old{2000,12,-4},now{2001,12,-3},shift{-2000,0,-1000};
+    CHECK(!a.Changed(a,old,now));
+    CHECK(a.Changed(b,old,old));
+    CHECK(b.Changed(respawned,old,old));
+    CHECK(b.Changed(b,old,old+Vec3{17,0,0}));
+    CHECK(b.Changed(b,old,old+Vec3{12,0,12}));
+    CHECK(!b.Changed(b,old+shift,now+shift)); // origin moves both samples
+    CHECK(a.Changed({},old,old) && b.Changed(b,old,{bad,1,0}));
+}
+void SplitViews() {
+    using namespace crew::gpufx::fixture;
+    int owner1=0,owner2=0,newOwner=0;
+    primaryActor={&owner1,{0,0,0}};secondActor={&owner2,{3,0,0}};
+    localWeather=std::make_unique<LocalWeather>();
+    auto& w=*localWeather;
+    CHECK(LocalWeather::ReserveTriangles(0)==1024);
+    CHECK(LocalWeather::ReserveTriangles(19196)==21595);
+    CHECK(LocalWeather::ReserveTriangles(32000)==crew::gpufx::rays::kMaxExtra);
+    w.Step(1.f,true);
+    CHECK(w.count==1 && w.nearField[0].geometry && !w.nearField[1].geometry);
+    const auto first=w.nearField[0].geometry;
+    const auto firstPose=w.nearField[0].actors;
+    CHECK(firstPose && firstPose->size()==1 && firstPose->front().centre[0]==0);
+    secondActor.position[0]=80;
+    w.Step(1.01f,true);
+    CHECK(w.count==2 && w.nearField[0].geometry==first && w.nearField[1].geometry);
+    const auto second=w.nearField[1].geometry;
+    CHECK(w.nearField[0].actors!=firstPose && w.nearField[1].actors->front().centre[0]==80.f);
+    CHECK(second && second->front().a[0]==80.f);
+    secondActor.position[0]=200;
+    w.Step(1.02f,true);
+    CHECK(w.ambient.windows[0].jets.size()==1 && w.ambient.windows[1].jets.size()==1);
+    CHECK(w.ambient.windows[0].jets[0].center[0]==0.f && w.ambient.windows[1].jets[0].center[0]==200.f);
+    CHECK(w.nearField[1].geometry!=second && w.nearField[1].geometry->front().a[0]==200.f);
+    CHECK(second->front().a[0]==80.f && w.nearField[0].geometry==first);
+    CHECK(DistanceToEither(secondActor.position,primaryActor.position)==0.f);
+    const auto beforeSpawn=w.nearField[1].geometry;
+    secondActor.control=&newOwner;
+    w.Step(1.03f,true);
+    CHECK(w.nearField[1].geometry!=beforeSpawn);
+    const float delta[]={-100,0,25};
+    w.MoveOrigin(delta);AddOffset(primaryActor.position,delta);AddOffset(secondActor.position,delta);
+    CHECK(!w.nearField[0].geometry && !w.nearField[1].geometry);
+    CHECK(!w.nearField[0].actors && !w.nearField[1].actors);
+    CHECK(w.ambient.windows[0].jets[0].center[0]==-100.f && w.ambient.windows[1].jets[0].center[0]==100.f);
+    w.Step(1.04f,true);
+    CHECK(w.nearField[0].geometry->front().a[0]==-100.f && w.nearField[1].geometry->front().a[0]==100.f);
+    publishedWeather.Publish(&w);
+    CHECK(publishedWeather.count==2 && publishedWeather.mesh[1] && publishedWeather.actors[1]);
+    publishedWeather.MoveOrigin(delta);
+    CHECK(!publishedWeather.actors[0] && !publishedWeather.actors[1]);
+    CHECK(!publishedWeather.mesh[0] && !publishedWeather.mesh[1]);
+    publishedWeather.Publish(&w);
+    const auto inFlightMesh=publishedWeather.mesh[1];
+    const auto inFlightPose=publishedWeather.actors[1];
+    secondHere=false;w.Step(1.05f,true);
+    publishedWeather.Publish(&w);
+    CHECK(publishedWeather.count==1 && !publishedWeather.mesh[1] && !publishedWeather.actors[1]);
+    CHECK(inFlightMesh.use_count()==1 && inFlightMesh->front().a[0]==100.f);
+    CHECK(inFlightPose.use_count()==1 && inFlightPose->front().centre[0]==100.f);
+    CHECK(!w.ambient.windows[1].jets.size());
+    CHECK(!w.nearField[1].actors);
+    CHECK(w.count==1 && !w.nearField[1].geometry && !w.nearField[1].focus.human);
+    primaryHere=false;w.Step(1.06f,true);
+    CHECK(!w.ambient.windows[0].jets.size() && !w.ambient.grid);
+    CHECK(!w.count && !w.nearField[0].geometry && !w.nearField[0].focus.human);
+    publishedWeather.Publish(&w);
+    CHECK(!publishedWeather.count && !publishedWeather.mesh[0] && !publishedWeather.actors[0]);
+    localWeather.reset();
+    publishedWeather.Publish(nullptr);
+    CHECK(!publishedWeather.count);
+}
+void ActorsTest() {
+    using crew::gpufx::rays::Actor;
+    using crew::gpufx::rays::kRankedInstances;
+    PoseSelection select{};
+    Actors result;
+    float world[]{0.f,0.f,1.f,0.f,0.f,2.f,0.f,0.f,-1.f,0.f,0.f,0.f,40.f,12.f,32.f,1.f};
+    float half[]{1.f,2.f,3.f},centre[]{1.f,2.f,3.f};
+    CHECK(select.Bone({0,0,0},{40,12,32},1,world,half,centre));
+    select.FinishActor();
+    select.Publish(result);
+    CHECK(result.size()==1 && result[0].material==1);
+    const auto& pose=result.front();
+    CHECK(Close(pose.centre[0],37) && Close(pose.centre[1],16) && Close(pose.centre[2],33));
+    CHECK(Close(pose.axis[0][2],.83f) && Close(pose.axis[1][1],3.32f) && Close(pose.axis[2][0],-2.49f));
+    float view[]{0.f,0.f,-1.f,0.f,0.f,1.f,0.f,0.f,1.f,0.f,0.f,0.f,-32.f,-12.f,40.f,1.f};
+    float m[3][4]{};
+    crew::gpufx::rays::InstanceTransform(pose,view,m);
+    CHECK(Close(m[0][3],1) && Close(m[1][3],4) && Close(m[2][3],3));
+    CHECK(Close(m[0][0],.83f) && Close(m[1][1],3.32f) && Close(m[2][2],2.49f));
+    CHECK(!select.Bone({37,16,33},{40,12,32},0,world,half,centre));
+    CHECK(!select.Bone({0,0,0},{900,0,0},0,world,half,centre));
+    half[1]=0;CHECK(!select.Bone({},{},0,world,half,centre));half[1]=1;
+    world[8]=0;CHECK(!select.Bone({},{},0,world,half,centre));world[8]=-1.f;
+    world[12]=bad;CHECK(!select.Bone({},{},0,world,half,centre));
+    select.FinishActor();
+    CHECK(select.count==1 && select.represented==1);
+    select.Clear();
+    for(unsigned i=0;i<2*kRankedInstances;++i) {
+        Actor a{};a.centre[0]=float(i);select.Offer(a,float(i+1));
+    }
+    select.Publish(result);
+    CHECK(result.size()==kRankedInstances && select.seen==2*kRankedInstances);
+    std::array<bool,kRankedInstances> unique{};
+    for(const auto& item:result) {
+        const auto id=static_cast<unsigned>(item.centre[0]);
+        CHECK(id>=kRankedInstances && id<2*kRankedInstances);
+        if(id>=kRankedInstances && id<2*kRankedInstances)unique[id-kRankedInstances]=true;
+    }
+    CHECK(std::all_of(unique.begin(),unique.end(),[](bool v){return v;}));
+    select.Clear();
+    for(unsigned i=0;i<2*kRankedInstances;++i) {
+        Actor a{};a.material=i;select.Offer(a,1.f);
+    }
+    select.Publish(result);
+    CHECK(std::all_of(result.begin(),result.end(),[](const Actor& a){return a.material<kRankedInstances;}));
+    // At this camera a single near machine could fill every slot.
+    // Its largest plate and all high-coverage limbs must survive when
+    // the remaining (distant) characters join, including their torsos.
+    select.Clear();
+    float rig[]{1.f,0,0,0,0,1.f,0,0,0,0,1.f,0,0,0,50.f,1.f};
+    float offset[]{0,0,0};
+    for(unsigned i=0;i<kRankedInstances;++i) {
+        const float radius=i==kRankedInstances-1 ? 10.f : 1.f+.001f*i;
+        const float box[]{radius,radius,radius};
+        CHECK(select.Bone({},{0,0,50},1,rig,box,offset));
+    }
+    select.FinishActor();
+    Actors before;
+    select.Publish(before);
+    for(unsigned i=1;i<kActorRoots;++i) {
+        rig[12]=float(i);rig[14]=240.f;
+        for(float radius:{.05f,.4f,.12f}) {
+            const float box[]{radius,radius,radius};
+            CHECK(select.Bone({},{float(i),0,240},2,rig,box,offset));
+        }
+        select.FinishActor();
+    }
+    select.Publish(result);
+    CHECK(result.size()==kRankedInstances+kActorRoots-1 && select.represented==kActorRoots);
+    CHECK(before.size()==kRankedInstances && result.size()>=before.size() &&
+          !std::memcmp(result.data(),before.data(),before.size()*sizeof(Actor)));
+    CHECK(select.seen==kRankedInstances+3*(kActorRoots-1));
+    std::array<bool,kActorRoots> roots{};
+    unsigned major=0;
+    for(const auto& a:result) {
+        if(a.material==1) {
+            if(Close(a.axis[0][0],8.3f))roots[0]=true;
+            CHECK(a.axis[0][0]>=.83f);
+            ++major;
+        } else {
+            const unsigned root=static_cast<unsigned>(a.centre[0]);
+            CHECK(root<kActorRoots && Close(a.axis[0][0],.72f*.4f));
+            if(root<kActorRoots)roots[root]=true;
+        }
+    }
+    CHECK(std::all_of(roots.begin(),roots.end(),[](bool included){return included;}));
+    CHECK(major==kRankedInstances);
+    // Equal scores use the original submission ordinal. The first
+    // distant root wins an ordinary slot and needs no supplement.
+    select.Clear();
+    rig[12]=0.f;rig[14]=50.f;
+    for(unsigned i=0;i<kRankedInstances+1;++i) {
+        const float box[]{1.f,1.f,1.f};
+        CHECK(select.Bone({},{0,0,50},i<kRankedInstances-1 ? 0u : i,rig,box,offset));
+        if(i>=kRankedInstances-2)select.FinishActor();
+    }
+    select.Publish(result);
+    CHECK(result.size()==kRankedInstances+1 && result.back().material==kRankedInstances);
+    CHECK(std::count_if(result.begin(),result.end(),[](const Actor& a){return a.material==kRankedInstances-1;})==1);
+    select.Clear();select.Publish(result);
+    CHECK(result.empty() && !select.represented);
+}
+void PackedActors() {
+    using crew::gpufx::rays::Actor;
+    using crew::gpufx::rays::kRankedInstances;
+    static PoseSelection reference{},actual{};
+    Actors left,right;
+    constexpr float infinity=std::numeric_limits<float>::infinity();
+    auto submit=[&](Vec3 eye,Vec3 root,unsigned material,const float* matrix,const float* half,const float* centre) {
+        const auto accepted=reference.Bone<false>(eye,root,material,matrix,half,centre);
+        CHECK(actual.Bone(eye,root,material,matrix,half,centre)==accepted);
+    };
+    // Strict half-axis, affine, camera and root boundaries. The small
+    // arrays below deliberately contain just the three required floats.
+    float identity[]={1.f,0,0,0,0,1.f,0,0,0,0,1.f,0,0,0,50.f,1.f};
+    float extent[]{1.f,1.f,1.f},origin[3]{};
+    for(float v:{bad,infinity,-infinity,-0.f,.025f,std::nextafter(.025f,1.f),120.f,
+                 std::nextafter(120.f,0.f),.002f,240.f,420.f}) {
+        for(unsigned i=0;i<16;++i) {
+            const auto previous=identity[i];identity[i]=v;
+            submit({},{0,0,50},1,identity,extent,origin);
+            identity[i]=previous;
+        }
+        for(unsigned i=0;i<3;++i) {
+            extent[i]=v;submit({},{0,0,50},1,identity,extent,origin);extent[i]=1.f;
+            origin[i]=v;submit({},{0,0,50},1,identity,extent,origin);origin[i]=0.f;
+        }
+        submit({0,0,50.f-v},{0,0,50},1,identity,extent,origin);
+        submit({},{0,0,50.f-v},1,identity,extent,origin);
+    }
+    // Repeated views, origin shifts and enough competing bones to
+    // exercise heap replacement, ties and supplementary roots.
+    for(float shift:{0.f,65536.f,-131072.f})for(float eyeX:{-2.f,2.f}) {
+        reference.Clear();actual.Clear();
+        for(unsigned i=0;i<kActorRoots;++i) {
+            const Vec3 eye{shift+eyeX,3,shift},root{shift+float(i%5),5,shift+18.f+3.7f*i};
+            for(unsigned j=0;j<84;++j) {
+                // Native matrices may be unaligned. Keep data order
+                // and the source stride independent of the implementation.
+                alignas(16) float storage[17]{};
+                auto* matrix=storage+(j&1);
+                const auto axes=buildingmotion::Orientation({j*.21f,i*.03f,(i+j)*.017f});
+                Store(matrix,axes.x);Store(matrix+4,axes.y);Store(matrix+8,axes.z);
+                Store(matrix+12,root+Vec3{float(j%7),float(j%9)-4.f,float(j%5)});
+                matrix[15]=1.f;
+                float half[]{.11f+.02f*(j%12),.63f,.3f+.01f*i},centre[]{.125f,.5f,-.25f};
+                switch(j%10) {
+                    case 0:half[2]=0.f;break;
+                    case 1:matrix[3]=.002f;break;
+                    case 2:matrix[14]+=512.f;break;
+                    case 3:Store(matrix+4,axes.x);break;
+                    case 4:half[0]=bad;break;
+                    case 5:centre[2]=infinity;break;
+                }
+                submit(eye,root,i%4,matrix,half,centre);
+            }
+            reference.FinishActor();actual.FinishActor();
+        }
+        CHECK(actual.seen==reference.seen && actual.seen>kRankedInstances);
+        CHECK(actual.count==reference.count && actual.count==kRankedInstances);
+        CHECK(actual.represented==reference.represented && actual.represented==kActorRoots);
+        CHECK(!std::memcmp(reference.rows.data(),actual.rows.data(),actual.count*sizeof(PoseSelection::Row)));
+        CHECK(!std::memcmp(reference.transforms.data(),actual.transforms.data(),actual.count*sizeof(Actor)));
+        CHECK(!std::memcmp(reference.primaries.data(),actual.primaries.data(),actual.represented*sizeof(PoseSelection::Primary)));
+        reference.Publish(left);actual.Publish(right);
+        CHECK(left.size()>kRankedInstances && right.size()==left.size() &&
+              !std::memcmp(left.data(),right.data(),left.size()*sizeof(Actor)));
+    }
+}
+void StreamGround() {
+    namespace sw=crew::streamworld;
+    std::vector<std::uint16_t> samples(sw::kSamples*sw::kSamples,32000);
+    Mesh mesh;
+    const Vec3 eye{0,8,0};
+    GroundPatch(eye,mesh,samples.data(),1024,0,0);
+    CHECK(mesh.empty());
+    for(int x=-1;x<=0;++x)for(int z=-1;z<=0;++z)
+        GroundPatch(eye,mesh,samples.data(),float(x*1024),float(z*1024),40.f);
+    const auto flatCount=mesh.size();
+    CHECK(flatCount<4000 && flatCount>2000); // exact planar runs only
+    bool left=false,right=false,back=false,ahead=false,thin=false;
+    double area=0;
+    for(const auto& tri:mesh) {
+        const auto p=Point(tri.a),q=Point(tri.b),r=Point(tri.c);
+        const auto cross=Cross(q-p,r-p);
+        if(!(cross.y>0 && std::abs(p.y-40.f-sw::StoredLocal(32000))<.001)){CHECK(false);return;}
+        area+=.5*cross.y;
+        left|=p.x< -400;right|=p.x>400;back|=p.z< -400;ahead|=p.z>400;
+        thin|=p.x==4 && p.z==4;
+    }
+    CHECK(left && right && back && ahead && thin);
+    CHECK(area>540000 && area<548000);
+    mesh.clear();
+    samples[32*sw::kSamples+32]=31500;
+    GroundPatch(eye,mesh,samples.data(),0,0,40.f);
+    const auto pit=Box(mesh);
+    CHECK(Close(pit[0].y,float(sw::StoredLocal(31500))+40.f));
+    CHECK(Close(pit[1].y,float(sw::StoredLocal(32000))+40.f));
+    // With no two adjacent heights equal, every old cell survives.
+    for(std::size_t i=0;i<samples.size();++i)samples[i]=std::uint16_t(32000+i%17);
+    mesh.clear();
+    for(int x=-1;x<=0;++x)for(int z=-1;z<=0;++z)
+        GroundPatch(eye,mesh,samples.data(),float(x*1024),float(z*1024),40.f);
+    CHECK(mesh.size()>16000 && mesh.size()+2048+kParts*kBoxTriangles+kGround<crew::gpufx::rays::kMaxExtra);
+    double mixedArea=0.;
+    for(const auto& tri:mesh) {
+        const auto p=Point(tri.a),q=Point(tri.b),r=Point(tri.c);
+        mixedArea+=.5*Cross(q-p,r-p).y;
+    }
+    CHECK(mixedArea==area);
+    std::printf("DXR ground flat=%zu uneven=%zu area=%.0f m2\n",flatCount,mesh.size(),area);
+}
+void Ground() {
+    Mesh out;
+    const float a[]={0.f,1.f,0.f},b[]={0.f,1.f,5.f},c[]={5.f,1.f,0.f};
+    const Vec3 dirt{.23f,.16f,.08f};
+    const auto place=[](const float* v){return Point(v)+Vec3{34,5,90};};
+    CHECK(GroundFace({},a,b,c,place,dirt,out));
+    CHECK(out.size()==1 && Close(out[0].a[1],6.f) && Close(out[0].b[2],95.f));
+    CHECK(!GroundFace({},a,b,b,place,dirt,out));               // degenerate
+    CHECK(!GroundFace({-600,0,0},a,b,c,place,dirt,out));      // out of range
+    CHECK(GroundFace({},a,b,c,Point,dirt,out));                // world-space scar
+    CHECK(out.size()==2 && Close(out[1].a[1],1.f));
+    CHECK(!Triangle(out,{bad,0,0},Point(b),Point(c),dirt));
+}
+void IndexedModel() {
+    // Two separated doorposts with a real opening, transformed as a
+    // MAPO part. The mesh must not bridge their gap with an AABB face.
+    const std::vector<Vec3> points{
+        {-3,0,0},{-3,4,0},{-2,0,0},{-2,4,0},
+        {2,0,0},{2,4,0},{3,0,0},{3,4,0}};
+    constexpr std::uint16_t strip[]={0,1,2,3,0xffff,4,5,6,7};
+    constexpr std::uint16_t list[]={0,1,2,2,1,3,4,5,6,6,5,7};
+    Surface first{},second{};
+    CHECK(first.Add(points,strip,std::size(strip),true));
+    CHECK(second.Add(points,list,std::size(list),false));
+    first.Finish();second.Finish();
+    CHECK(first.faces.size()==4 && second.faces.size()==4);
+    for(const auto& f:first.faces)
+        CHECK(Cross(f.b-f.a,f.c-f.a).z<0);
+    PartFrame frame{{0,0,12},buildingmotion::Attitude({0,1.570796327f,0})};
+    CHECK(frame.Normalize());
+    buildingdata::Part wall{{0,0,9},{0,4,15},{0,2,12},8,1};
+    CHECK(Matches(first,frame,wall));
+    wall.hi[1]+=.061f;
+    CHECK(Matches(first,frame,wall)); // DSTR quantisation
+    wall.hi[1]+=.1f;
+    CHECK(!Matches(first,frame,wall));
+    wall.hi[1]=4;
+    Mesh out;
+    const Placement transform{{8,0,-90},buildingmotion::Orientation({})};
+    CHECK(ExactPart(first,frame,wall,transform,nullptr,{},out,100));
+    CHECK(out.size()==4);
+    for(const auto& face:out) {
+        const float z=face.a[2]+78.f;
+        CHECK(std::fabs(z)>1.99f && z*(face.b[2]+78.f)>0 && z*(face.c[2]+78.f)>0);
+    }
+    RigidMove moved{};moved.to={-2,5,8};
+    out.clear();
+    CHECK(ExactPart(second,frame,wall,transform,&moved,{},out,2));
+    CHECK(out.size()==2 && Close(out.front().a[0],6.f));
+    first.invalid=true;
+    CHECK(!ExactPart(first,frame,wall,transform,nullptr,{},out,100));
+    frame.attitude={0,0,0,0};CHECK(!frame.Normalize());
+    constexpr std::uint16_t wrong[]={0,1,17};
+    Surface none{};
+    CHECK(!none.Add(points,wrong,std::size(wrong),false));
+    CHECK(!none.Add(points,strip,std::size(strip)-1,false));
+    CHECK(!none.Add(points,nullptr,8,true));
+    auto corrupt=points;corrupt[2].x=bad;
+    CHECK(!none.Add(corrupt,list,std::size(list),false));
+    // Degenerate strip triangles never enter the acceleration structure.
+    constexpr std::uint16_t degenerate[]={3,3,3,3,0xffff};
+    CHECK(none.Add(points,degenerate,std::size(degenerate),true) && none.faces.empty());
+}
+void IndexedRefinement() {
+    using crew::gpufx::worldgeo::fixture::Facade;
+    static_assert(sizeof(Facet)==40); // unchanged stream-pack storage accounting
+    Facade wall;
+    CHECK(wall.Build());
+    const auto original=wall.owner->physical.at(L"facade");
+    const auto finish=[](const Details& ticket,const std::shared_ptr<Mesh>& base) {
+        CompleteDetail(ticket,base);return true;
+    };
+    for(float range:{0.f,180.f,320.f}) {
+        auto base=std::make_shared<Mesh>();
+        DetailPlan plan;
+        CHECK(wall.Place(*base,plan,0,{0,0,-range}));
+        const unsigned primary=range<100.f ? 96u : range<220.f ? 48u : 24u;
+        CHECK(base->size()==primary && plan.wanted==Facade::kTotal-primary);
+        Details details;
+        Refine(base,std::move(plan),details,finish);
+        CHECK(details && details->ready.load());
+        std::shared_ptr<const Mesh> current=base;
+        CHECK(details->Promote(current) && !details->Promote(current));
+        CHECK(current->size()==Facade::kTotal && base->size()==primary);
+        CHECK(!std::memcmp(base->data(),current->data(),base->size()*sizeof(base->front())));
+        unsigned frame=0;
+        for(const auto& t:*current)if(t.a[0]>0) {
+            const float x=(t.a[0]+t.b[0]+t.c[0])/3.f;
+            const float y=(t.a[1]+t.b[1]+t.c[1])/3.f;
+            CHECK(std::abs(x-9.f)>.5f || std::abs(y)>.5f);
+            ++frame;
+        }
+        CHECK(frame==Facade::kFrame);
+        auto identical=std::make_shared<Mesh>();
+        DetailPlan unchanged;
+        CHECK(wall.Place(*identical,unchanged,0,{0,0,-range}));
+        Refine(identical,std::move(unchanged),details,[](const auto&,const auto&){return false;});
+        std::shared_ptr<const Mesh> reused=identical;
+        CHECK(details && details->Promote(reused) && reused==current && identical->size()==primary);
+        // A new terrain sample may change the base, even when all the
+        // static parts stayed exactly where they were.
+        auto next=std::make_shared<Mesh>();
+        DetailPlan same;
+        CHECK(wall.Place(*next,same,0,{0,0,-range}));
+        next->front().albedo[2]=.83f;
+        Refine(next,std::move(same),details,[](const auto&,const auto&){return false;});
+        CHECK(details && details->applied && next->size()==Facade::kTotal);
+        CHECK(next->front().albedo[2]==.83f);
+        auto moved=std::make_shared<Mesh>();
+        DetailPlan changed;
+        CHECK(wall.Place(*moved,changed,5.f,{0,0,-range}));
+        Refine(moved,std::move(changed),details,[](const auto&,const auto&){return false;});
+        CHECK(!details && moved->size()==primary);
+    }
+    // A held result must not replace a different eye or newly destroyed
+    // building. The actor, the model and its native owner can be gone.
+    Details deferred,view;
+    auto base=std::make_shared<Mesh>();
+    DetailPlan first;
+    CHECK(wall.Place(*base,first));
+    Refine(base,std::move(first),view,[&](const Details& ticket,const auto&){deferred=ticket;return true;});
+    std::shared_ptr<const Mesh> current=base;
+    CHECK(view && !view->Promote(current));
+    auto later=std::make_shared<Mesh>();
+    Refine(later,{},view,finish);
+    CHECK(!view);
+    CompleteDetail(deferred,base);
+    CHECK(!view && current==base && deferred->resolved && deferred->resolved->size()==Facade::kTotal);
+    // The last ten spare triangles are shared, without disturbing either
+    // base representation or the measured terrain.
+    auto full=std::make_shared<Mesh>(crew::gpufx::rays::kMaxExtra-2*Facade::kWing-10);
+    DetailPlan capped;
+    CHECK(wall.Place(*full,capped) && wall.Place(*full,capped,10));
+    const auto before=full->size();
+    const auto complete=capped.Build(*full);
+    CHECK(complete && complete->size()==crew::gpufx::rays::kMaxExtra);
+    CHECK(!std::memcmp(complete->data(),full->data(),before*sizeof(full->front())));
+    unsigned left=0,right=0;
+    for(auto i=before;i<complete->size();++i) {
+        left+=complete->at(i).a[0]<12;
+        right+=complete->at(i).a[0]>16;
+    }
+    CHECK(left==5 && right==5);
+    const auto& restored=wall.owner->physical.at(L"facade");
+    CHECK(restored.size()==original.size());
+    for(unsigned i=0;i<original.size();++i) {
+        CHECK(restored[i].indices==original[i].indices && restored[i].strip==original[i].strip);
+        CHECK(restored[i].vertices.size()==original[i].vertices.size() &&
+              !std::memcmp(restored[i].vertices.data(),original[i].vertices.data(),original[i].vertices.size()*sizeof(Vec3)));
+    }
+    // Repeated source triangles have independent original ordinals.
+    // Only the 96 actually submitted copies are suppressed on replay.
+    auto duplicate=std::make_shared<Shapes>();
+    auto& piece=duplicate->physical[L"tiles"].emplace_back();
+    for(unsigned i=0;i<100;++i)Facade::Tile(piece,-5,2,1);
+    auto& skin=duplicate->names[L"tiles"];
+    CHECK(skin.Add(piece.vertices,piece.indices.data(),piece.indices.size(),false));
+    skin.Finish();
+    CHECK(skin.faces.size()==kMeshFaces && skin.sourceFaces==200);
+    Mesh tiled;
+    const Placement at{{},buildingmotion::Orientation({})};
+    const buildingdata::Part tiles{{-5,2,2},{-4,3,2},{-4.5f,2.5f,2},1,1};
+    CHECK(ExactPart(skin,{},tiles,at,nullptr,{},tiled,1000));
+    DetailPlan repeated;
+    repeated.Include(duplicate,L"tiles",skin,{},at,tiled.size());
+    const auto all=repeated.Build(tiled);
+    CHECK(all && all->size()==200);
+    // An ambiguous or missing indexed resource must leave the existing
+    // low-detail geometry intact, never infer a closed wall.
+    wall.owner->physical.clear();
+    DetailPlan missing;
+    Mesh plain;
+    CHECK(wall.Place(plain,missing) && !missing.wanted && plain.size()==Facade::kWing);
+}
+void StaticPages() {
+    namespace rt=crew::gpufx::rays;
+    namespace ff=crew::gpufx::worldgeo::fixture;
+    const auto primary=ff::City(false),city=ff::City(true);
+    CHECK(primary && city && city->layer);
+    if(!primary || !city || !city->layer)return;
+    CHECK(primary->size()==rt::kMaxExtra && city->size()==primary->size());
+    CHECK(!std::memcmp(primary->data(),city->data(),primary->size()*sizeof(rt::Triangle)));
+    CHECK(city->layer->triangles==13257 && city->layer->instances==280);
+    CHECK(city->layer->unique<200 && city->layer->pages.size()<=4);
+    std::printf("DXR static city: primary %zu supplement %u unique %u pages %zu instances %u\n",
+        city->size(),city->layer->triangles,city->layer->unique,city->layer->pages.size(),city->layer->instances);
+    rt::PageCache cache;
+    CHECK(cache.Select(city->layer) && cache.info.active==city->layer->pages.size());
+    CHECK(cache.info.built==cache.info.active && cache.info.triangles==13257);
+    CHECK(cache.Select(city->layer) && cache.info.built==0);
+    const auto next=ff::City(true);
+    CHECK(next && cache.Select(next->layer) && !cache.info.built);
+    CHECK(cache.Select({}) && !cache.info.active);
+    CHECK(cache.Select(city->layer) && !cache.info.built);
+    const auto many=std::make_shared<rt::StaticLayer>();
+    for(unsigned i=0;i<rt::kPageCount;++i) {
+        auto page=std::make_shared<rt::Page>();
+        page->faces.push_back(LocalTriangle({float(i),0,0},{float(i),1,0},{float(i),0,1}));
+        page->poses.push_back(ModelPose({{},buildingmotion::Orientation({})},{}));
+        many->Add(page);
+    }
+    for(unsigned n=0;n<rt::kPageCount;n+=rt::kPageWrites) {
+        CHECK(cache.Select(many));
+        CHECK(cache.info.built==rt::kPageWrites && cache.info.active==n+rt::kPageWrites);
+    }
+    rt::PageReceipt earlier,later;
+    auto previous=std::make_shared<rt::Scene>();
+    previous->layer=many;
+    earlier.Submit(previous,4,7);later.Submit(previous,8,8);
+    earlier.Retire(6);later.Retire(UINT64_MAX);
+    CHECK(!previous->confirmed.count.load());
+    later.Retire(8);
+    CHECK(previous->confirmed.count.load()==8);
+    earlier.Retire(9);
+    CHECK(previous->confirmed.count.load()==8);
+    // Different publication, deliberately sharing the very same pages.
+    auto replacement=std::make_shared<rt::Scene>(*previous);
+    CHECK(!replacement->confirmed.count.load() && replacement->layer==previous->layer);
+    earlier.Submit(previous,12,10);
+    earlier.Retire(10);
+    CHECK(previous->confirmed.count.load()==12 && !replacement->confirmed.count.load());
+    {
+        auto expired=std::make_shared<rt::Scene>(*previous);
+        later.Submit(expired,20,11);
+    }
+    later.Retire(11);
+    CHECK(!later.signal && !replacement->confirmed.count.load());
+    earlier.Submit(replacement,8,12);
+    earlier.Retire(11);
+    CHECK(!replacement->confirmed.count.load());
+    earlier.Retire(12);
+    CHECK(replacement->confirmed.count.load()==8 && previous->confirmed.count.load()==12);
+    const auto reordered=std::make_shared<rt::StaticLayer>(*many);
+    std::reverse(reordered->pages.begin(),reordered->pages.end());
+    CHECK(cache.Select(reordered) && !cache.info.built && cache.info.active==rt::kPageCount);
+    auto changed=std::make_shared<rt::StaticLayer>(*reordered);
+    auto replace=std::make_shared<rt::Page>(*changed->pages.back());
+    replace->faces.front().a[2]=3;
+    changed->pages.back()=replace;
+    CHECK(cache.Select(changed) && cache.info.built==1);
+    auto badPage=std::make_shared<rt::StaticLayer>(*changed);
+    badPage->pages.push_back({});
+    CHECK(!cache.Select(badPage));
+    CHECK(cache.Select({}) && !cache.info.active && !cache.info.instances);
+    ff::Facade wall;
+    CHECK(wall.Build());
+    Mesh base(rt::kMaxExtra-ff::Facade::kWing);
+    DetailPlan one;
+    CHECK(wall.Place(base,one));
+    auto full=one.Build(base);
+    CHECK(full && full->layer && full->size()==base.size() && full->layer->triangles==ff::Facade::kFrame);
+    CHECK(full && full->layer && full->layer->instances==1);
+}
+void Bounded() {
+    Surface a{},b{};
+    a.bounds.Add({0,0,0});b.bounds.Add({1,0,0});
+    for(unsigned i=0;i<1000;++i) {
+        const float w=(i+1)*.1f;
+        (i&1 ? a : b).Offer({{},{},{},w});
+    }
+    a.Include(b);
+    a.Finish();
+    CHECK(a.faces.size()==kMeshFaces);
+    for(unsigned i=0;i<kMeshFaces;++i)CHECK(Close(a.faces[i].weight,(1000-i)*.1f));
+}
+void ReadModelNames() {
+    constexpr std::size_t page=4096,n=page/sizeof(wchar_t);
+    alignas(page) static wchar_t pages[2*n]{};
+    auto* boundary=pages+n;
+    wchar_t key[128]{};
+    struct Query {const wchar_t* start;std::size_t length;};
+    std::array<Query,4> seen{};
+    std::size_t calls=0;
+    bool first=true,second=false;
+    auto validate=[&](const wchar_t* at,std::size_t length) noexcept {
+        if(calls==seen.size())return false;
+        seen[calls++]={at,length};
+        if(at<boundary)return first && at>=pages && length<=std::size_t(boundary-at)*sizeof(wchar_t);
+        return second && at==boundary && length<=page;
+    };
+    auto run=[&](const wchar_t* p){calls=0;return ReadName(p,key,validate);};
+    CHECK(!run(nullptr) && !calls);
+    constexpr wchar_t name[]=L"OFFICE.MdB";
+    std::memcpy(pages,name,sizeof(name));
+    CHECK(run(pages) && calls==1 && seen[0].length==sizeof(key) && !std::wcscmp(key,L"office"));
+    // Last readable wide character is the NUL. The next page rejects all reads.
+    auto* end=boundary-std::size(name);
+    std::memcpy(end,name,sizeof(name));
+    CHECK(run(end) && !std::wcscmp(key,L"office") && calls==1 && seen[0].length==sizeof(name));
+    CHECK(!run(boundary-1) && calls==1); // an empty short name must not probe again
+    first=false;CHECK(!run(end) && calls==1);
+    first=true;
+    auto* split=boundary-8;
+    std::memcpy(split,name,sizeof(name));
+    CHECK(!run(split) && calls==2 && seen[0].start==split && seen[0].length==8*sizeof(wchar_t));
+    CHECK(seen[1].start==boundary && seen[1].length==sizeof(key)-seen[0].length);
+    second=true;
+    CHECK(run(split) && calls==2 && !std::wcscmp(key,L"office"));
+    // Replacing a previously checked byte on the second query cannot
+    // change the saved prefix: no read overlaps an earlier segment.
+    CHECK(ReadName(split,key,[&](const wchar_t* p,std::size_t) noexcept {
+        if(p==boundary)split[0]=L'X';
+        return true;
+    }) && !std::wcscmp(key,L"office"));
+    std::fill_n(split,129,L'Z');split[128]=0;
+    CHECK(!run(split) && calls==2 && seen[0].length+seen[1].length==sizeof(key));
+    split[127]=0;
+    CHECK(run(split) && calls==2 && key[126]==L'z' && !key[127]);
+    std::fill_n(pages,128,L'N');
+    CHECK(!run(pages) && calls==1);
+}
+
+void Capture() {
+    using namespace crew;
+    auto settle=[](unsigned id) {
+        timeMs+=101;
+        return raycache::Snapshot(id);
+    };
+    auto put=[](std::size_t offset,const auto& data){std::memcpy(bytes.data()+offset,&data,sizeof(data));};
+    put(12,40);put(16,std::uint16_t(12));put(18,std::uint16_t(1));
+    put(20,3);put(28,80);put(32,3);put(36,116);
+    put(40,terraindig::mdb::kFloat3);put(52,16);put(56,"POSITION");
+    const float vertices[]={0,0,0, 1,0,0, 0,1,0};
+    constexpr std::uint16_t indices[]={0,1,2};
+    put(80,vertices);put(116,indices);
+    int handle=1;
+    raycache::Begin(37);
+    raycache::Capture(&handle,bytes.data());
+    raycache::Name(&handle,L"WALL.MDB");
+    CHECK(!raycache::Snapshot(38));
+    CHECK(!raycache::Snapshot(37));
+    const auto first=settle(37);
+    CHECK(first && first->names.count(L"wall")==1);
+    if(first && !first->names.empty())CHECK(first->names.begin()->second.faces.size()==1);
+    raycache::Capture(&handle,bytes.data());raycache::Name(&handle,L"LATE.mdb");
+    CHECK(!first->names.count(L"late"));
+    // A real place has no static city snapshot. Simulate its independent
+    // pack loads, the model's later name binding and the scene unloading.
+    const auto memoryBefore=StreamCapture::Total();
+    std::shared_ptr<const Shapes> pack;
+    StreamNames request;request.render=true;
+    CHECK(request.Want(L"Office.MDB"));
+    {
+        StreamCapture capture(&request);
+        int other=8;
+        raycache::Capture(&handle,bytes.data());
+        raycache::Capture(&other,bytes.data());
+        raycache::Name(&other,L"office_hk.mdb");
+        raycache::Name(&handle,L"OFFICE.mdb");
+        pack=capture.Finish();
+        CHECK(pack && pack->names.size()==1 && pack->physical.size()==1 && pack->names.count(L"office"));
+        CHECK(capture.ignored==1 && !capture.rejected && capture.Retained()>0);
+        CHECK(!first->names.count(L"office")); // independent of static capture
+    }
+    CHECK(StreamCapture::Total()>memoryBefore && !streamedLoad);
+    auto air=pack;
+    pack.reset();
+    CHECK(air->physical.at(L"office").front().indices.size()==3);
+    air.reset();CHECK(StreamCapture::Total()==memoryBefore);
+    {
+        request.render=false;
+        StreamCapture capture(&request);
+        raycache::Capture(&handle,bytes.data());
+        raycache::Drop(&handle);raycache::Name(&handle,L"office.mdb");
+        raycache::Capture(&handle,bytes.data());raycache::Name(&handle,L"office.mdb");
+        const auto physical=capture.Finish();
+        CHECK(physical && physical->physical.at(L"office").size()==1 && physical->names.empty());
+        CHECK(capture.noDraft==1 && capture.dropped==1 && !capture.unbound);
+        CHECK(!std::strcmp(capture.MissingWhy(L"office"),"no_draft"));
+    }
+    {
+        StreamCapture capture(&request);
+        for(int i=0;i<2;++i) {
+            raycache::Capture(&handle,bytes.data());raycache::Name(&handle,L"Office.mdb");
+        }
+        const auto ambiguous=capture.Finish();
+        CHECK(ambiguous && ambiguous->physical.at(L"office").empty() && !ambiguous->names.count(L"office"));
+        CHECK(capture.ambiguous==1 && !std::strcmp(capture.MissingWhy(L"office"),"ambiguous"));
+    }
+    {
+        StreamCapture capture(&request);
+        raycache::Capture(&handle,bytes.data());
+        put(20,std::uint32_t(kResourceVertices+1));
+        raycache::Capture(&handle,bytes.data());raycache::Name(&handle,L"office.mdb");
+        put(20,3);
+        CHECK(capture.Finish()->physical.empty()); // never interpret an incomplete surface as a hole
+    }
+    {
+        StreamCapture capture(&request);
+        raycache::Capture(&handle,bytes.data());
+        raycache::Capture(&handle,bytes.data()+bytes.size()-1);
+        raycache::Name(&handle,L"office.mdb");
+        CHECK(capture.Finish()->physical.empty() && capture.badHeader==1);
+        CHECK(!std::strcmp(capture.MissingWhy(L"office"),"incomplete"));
+    }
+    {
+        StreamCapture capture(&request);
+        raycache::Capture(&handle,bytes.data());
+        capture.FailedBuild(&handle);raycache::Name(&handle,L"office.mdb");
+        CHECK(capture.Finish()->physical.empty() && capture.failedBuild==1);
+    }
+    {
+        StreamCapture capture(&request);
+        raycache::Capture(&handle,bytes.data());
+        raycache::Name(&handle,L"");raycache::Name(nullptr,L"office.mdb");
+        CHECK(capture.Finish()->physical.empty() && capture.unbound==1 && capture.badName==1 && capture.nullHolder==1);
+    }
+    CHECK(StreamCapture::Total()==memoryBefore && !streamedLoad);
+    raycache::Begin(39);
+    raycache::Capture(&handle,bytes.data());
+    raycache::Drop(&handle);raycache::Name(&handle,L"OLD.mdb");
+    const auto next=settle(39);
+    CHECK(next && next->names.empty() && !raycache::Snapshot(37));
+    CHECK(first->names.count(L"wall")==1);  // an existing draw stays immutable
+    raycache::Begin(40);
+    for(int i=0;i<2;++i) {
+        raycache::Capture(&handle,bytes.data());raycache::Name(&handle,L"wall.mdb");
+    }
+    const auto ambiguous=settle(40);
+    CHECK(ambiguous && !ambiguous->names.empty() && ambiguous->names.begin()->second.invalid);
+    raycache::Begin(41);
+    put(28,130); // position buffer extends beyond the supplied bytes
+    raycache::Capture(&handle,bytes.data());raycache::Name(&handle,L"bad.mdb");
+    const auto corrupt=settle(41);
+    CHECK(corrupt && corrupt->names.empty());
+    // Large ground buffers arrive before the named building resources.
+    // A matching terrain signature must not consume the building budget.
+    put(28,80);
+    observed=std::make_shared<terraindig::Destruct>();
+    observed->hash=42;
+    observed->meshes.push_back({0,0,2048,3588,12,4,{},{},{}});
+    raycache::Begin(42);
+    put(20,2048);put(32,3588);
+    raycache::Capture(&handle,bytes.data());
+    raycache::Name(&handle,L"field.mdb");
+    const auto build=std::atomic_load(&raycache::collecting);
+    CHECK(build && build->skippedGround==1 && !build->vertices && !build->indices && !build->submitted);
+    put(20,3);put(32,3);
+    raycache::Capture(&handle,bytes.data());raycache::Name(&handle,L"building.mdb");
+    CHECK(build->vertices==3 && build->indices==3 && build->submitted==1);
+    // A resource that exceeds its own limit on a later piece must
+    // not register its valid prefix or crowd out the next resource.
+    raycache::Capture(&handle,bytes.data());
+    put(20,65535);
+    raycache::Capture(&handle,bytes.data());raycache::Name(&handle,L"oversize.mdb");
+    CHECK(build->oversized==1 && build->vertices==3);
+    put(20,3);
+    raycache::Capture(&handle,bytes.data());raycache::Name(&handle,L"later.mdb");
+    const auto filtered=settle(42);
+    CHECK(filtered && filtered->names.size()==2 && filtered->names.count(L"building") && filtered->names.count(L"later"));
+    // A signature from the previous map is not authoritative on another.
+    raycache::Begin(43);
+    const auto changed=std::atomic_load(&raycache::collecting);
+    CHECK(changed && changed->terrain.empty());
+    ++changed->working;
+    CHECK(!raycache::Snapshot(43));
+    --changed->working;
+    CHECK(!settle(43));
+    timeMs+=1500;
+    CHECK(raycache::Snapshot(43)!=nullptr);
+    observed.reset();
+    // In the city preload, unrelated geometry can arrive before the
+    // map's first holder callback. Keep the bulk of the budget unused.
+    raycache::Begin(44);
+    readableBytes=bytes.size();
+    put(20,3312);
+    int anonymous[453]{};
+    for(auto& resource:anonymous)raycache::Capture(&resource,bytes.data());
+    const auto stage=std::atomic_load(&raycache::collecting);
+    CHECK(!stage->namesSeen && !stage->vertices && !stage->submitted);
+    CHECK(stage->copiedVertices==453*3312 && stage->copiedMeshes==453);
+    CHECK(stage->pending.size()==453 && !stage->pending.begin()->second.pieces.empty());
+    CHECK(!raycache::Snapshot(44)); // first render request, before the archive's warm pass
+    put(20,3);
+    int walls[256]{};
+    for(auto& wall:walls)raycache::Capture(&wall,bytes.data());
+    CHECK(!stage->vertices && !stage->holders);
+    for(int i=0;i<256;++i) {
+        const auto name=std::to_wstring(i)+L".mdb";
+        raycache::Name(&walls[i],name.c_str());
+    }
+    CHECK(stage->firstHolderMeshes==709 && stage->holders==256 && stage->vertices==768);
+    raycache::Drop(&anonymous[450]);
+    CHECK(stage->retired==1 && !stage->pending.count(&anonymous[450]));
+    CHECK(!raycache::Snapshot(44));
+    const auto late=settle(44);
+    CHECK(late && late->names.size()==256 && late->names.count(L"255"));
+    // Hitting the temporary copy ceiling on the second mesh rejects the
+    // complete model. An address reused by another model starts fresh.
+    raycache::Begin(46);
+    const auto capped=std::atomic_load(&raycache::collecting);
+    capped->copiedVertices=kStageVertices-3;
+    raycache::Capture(&handle,bytes.data());raycache::Capture(&handle,bytes.data());
+    raycache::Name(&handle,L"tail.mdb");
+    CHECK(capped->stageSkips==1 && capped->shapes->names.empty());
+    capped->copiedVertices=0;
+    raycache::Capture(&handle,bytes.data());raycache::Name(&handle,L"after.mdb");
+    const auto after=settle(46);
+    CHECK(after && after->names.size()==1 && after->names.count(L"after"));
+    // A deterministic overlap. Suspend the copy after the slot has
+    // been claimed and inject the other loader's calls at that point.
+    raycache::Begin(47);
+    duringCopy=[]() {
+        raycache::Name(&overlapHandle,L"ready.mdb");
+        std::atomic_load(&raycache::collecting)->firstRequest=0;
+        CHECK(!raycache::Snapshot(47));
+    };
+    raycache::Capture(&overlapHandle,bytes.data());
+    const auto overlap=settle(47);
+    CHECK(overlap && overlap->names.size()==1 && overlap->names.count(L"ready"));
+    raycache::Begin(48);
+    duringCopy=[]() {
+        raycache::Name(&overlapHandle,L"gone.mdb");
+        raycache::Drop(&overlapHandle);
+        raycache::Capture(&overlapHandle,bytes.data());
+        raycache::Name(&overlapHandle,L"reused.mdb");
+    };
+    raycache::Capture(&overlapHandle,bytes.data());
+    const auto reuse=settle(48);
+    CHECK(reuse && reuse->names.size()==1 && reuse->names.count(L"reused"));
+    // Preserve the 1.5M hard cap while protecting late small structures
+    // from an expensive run of early named scenery. Count entire models
+    // even when each piece would individually fit.
+    CHECK(!LargeBurst(0,kBurstVertices,3,3000,3));
+    CHECK(LargeBurst(0,kBurstVertices+1,3,3000,3));
+    CHECK(LargeBurst(0,3,kBurstVertices*3+1,3,kSmallVertices*3+1));
+    CHECK(!LargeBurst(1,kBurstVertices+1,3,3000,3));
+    CHECK(!LargeBurst(0,kBurstVertices+1,3,kSmallVertices,3));
+    raycache::Begin(45);
+    const auto burst=std::atomic_load(&raycache::collecting);
+    raycache::Name(&handle,L"start.mdb");
+    burst->vertices=kBurstVertices;
+    put(20,1100);
+    raycache::Capture(&handle,bytes.data());
+    raycache::Capture(&handle,bytes.data());
+    raycache::Name(&handle,L"large.mdb");
+    CHECK(burst->burstSkips==1 && burst->holders==1 && burst->vertices==kBurstVertices);
+    put(20,3);
+    raycache::Capture(&handle,bytes.data());raycache::Name(&handle,L"small.mdb");
+    raycache::Name(&handle,L"duplicated.mdb");
+    CHECK(burst->holders==2);
+    put(20,3200);
+    raycache::Capture(&handle,bytes.data());raycache::Name(&handle,L"still.large.mdb");
+    CHECK(burst->burstSkips==2);
+    raycache::Capture(&handle,bytes.data());raycache::Name(&handle,L"large.again.mdb");
+    const auto balanced=settle(45);
+    CHECK(balanced && balanced->names.size()==2 && balanced->names.count(L"small") && balanced->names.count(L"large.again"));
+    readableBytes=148;
+    raycache::Begin(0);
+    CHECK(!raycache::Snapshot(45));
+}
+} // namespace
+int main() {
+    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();PackedActors();StreamGround();Ground();IndexedModel();IndexedRefinement();StaticPages();Bounded();ReadModelNames();Capture();
+    std::printf("DXR world geometry: %d checks, %d failures\n",checks,failures);
+    return failures ? 1 : 0;
+}

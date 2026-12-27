@@ -76,6 +76,25 @@ struct Fixture {
 };
 void Run(){
     Fixture f;auto a=f.Freedom();Check(a.known&&a.yaw&&a.pitch,"slide inherits both native seat axes");
+    {
+        // Exercise the gunner's paired read on changing axes, broken
+        // ancestors and both disabled and invalid rotation entries.
+        for(int i=0;i<4;++i)Matrix(f.bones+i*weaponmount::kStride+0xb0,float(i),5.f,0.f);
+        for(int i=0;i<4;++i)for(int j=0;j<4;++j)for(int parent:{-1,2,3})for(bool need:{false,true}) {
+            Put<int>(f.mapping[0],0,i);Put<int>(f.mapping[1],0,j);
+            Put<int>(f.bones+3*weaponmount::kStride,0x10,parent);
+            float p[3]{},y[3]{},both[3]{};
+            const int pitch=weaponmount::AxisPivot(f.vehicle,f.seat,f.holder,1,p);
+            const int yaw=need ? weaponmount::AxisPivot(f.vehicle,f.seat,f.holder,0,y) : -1;
+            const auto pair=weaponmount::GunPivots(f.vehicle,f.seat,f.holder,both,need);
+            Check(pair.pitch==pitch && pair.yaw==yaw && !std::memcmp(p,both,12),"two gun pivots share only one attachment chain");
+            if(parent==2)Check(pair.pitch==1 && both[0]==float(j) && both[1]==5.f,"pitch comes from its current world row");
+        }
+        Put<int>(f.mapping[0],0,1);Put<int>(f.mapping[1],0,2);
+        Put<int>(f.bones+3*weaponmount::kStride,0x10,2);
+        std::memset(f.bones+0xb0,0,64);
+        for(int i=1;i<4;++i)std::memset(f.bones+i*weaponmount::kStride+0xb0,0,64);
+    }
     Put<float>(f.mapping[0],4,1);Put<float>(f.mapping[0],8,-1);Check(f.Freedom().yaw,"reversed bone rotation mapping remains articulated");
     Put<void*>(f.holder,0x18,f.bones);a=f.Freedom();Check(a.known&&!a.yaw&&!a.pitch,"body fixed gun ignores unrelated seat turret axes");
     Put<void*>(f.holder,0x18,f.bones+3*weaponmount::kStride);

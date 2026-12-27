@@ -79,17 +79,24 @@ struct Store {
     std::int32_t rounds=0;   // what its holder was loaded with (its file's EDF6VC_<KIND>_<rounds>.SGO): its pylons' count
 };
 constexpr int kMostStores=7;   // the gunship: its four pylons and its shells, cannon and gatling (playerjet_board.inc SpecialRoom)
+constexpr int kStoreHolderLimit=16;   // native seat holder bound, including guns and fuel
 
 // The stores aboard `vehicle` (seat 0's holders, in their order: the cockpit's cycle). Their count.
 int ReadStores(unsigned char* vehicle,Store* out,int most) noexcept;
 // The caller has already checked this holder's weapon through kWeaponLocked+8.
 bool ReadCheckedStore(unsigned char* w,Store& out) noexcept;
+// Same checks as ReadCheckedStore, in holder order, for count already checked weapons.
+// out has room for count entries. No resource pointers are kept after the call.
+int ReadFlightStores(unsigned char* const* weapons,int count,Store* out) noexcept;
 // Fires the store's weapon this frame (its trigger latch, weapon +0x139; held, again each frame).
 void TriggerStore(const Store& s) noexcept;
 // Where a round of `s` let go now first meets the map, as the game flies it (rounds.cpp RoundLands: from the store's
 // muzzle, its eject along it, the shooter's share of velocity, the world's gravity x its AmmoGravityFactor), at most
 // `reach` m on, and the seconds it falls there (`sec`): false with no weapon, its round unread, or none landing within `reach`.
-bool StoreLands(const Store& s,float reach,float* at,float* sec) noexcept;
+// With an optional moving target, false also means the path cannot
+// reach that target. Only read the hit and time on a true return.
+namespace rounds {struct AimWindow;}
+bool StoreLands(const Store& s,float reach,float* at,float* sec,const rounds::AimWindow* aim=nullptr) noexcept;
 // What `count` stores add to the jet of mark `mark`: its mass over its clean mass (>= 1) and its parasitic drag's
 // share over clean (>= 0), their rounds left and the pylons they were loaded on (store_burden.h). A mark without a mass:
 // none.

@@ -1,0 +1,377 @@
+// A real inline-ray integration test. The occluder behind the camera cannot
+// appear in scene depth. Only the hardware traversal can find it.
+#include "gpufx/gpufx_rays.h"
+#include "gpufx/gpufx_world_actors.h"
+#include "gpufx_detail_fixture.h"
+#include "gpufx/gpufx_world_detail_worker.h"
+#include <Windows.h>
+#include <d3d11.h>
+#include <wrl/client.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+using namespace crew::gpufx::rays;
+using Microsoft::WRL::ComPtr;
+namespace {
+float Half(unsigned short bits) {
+    const int exponent=(bits>>10)&31;
+    const float fraction=static_cast<float>(bits&1023)/1024.f;
+    return exponent ? std::ldexp(1.f+fraction,exponent-15) : std::ldexp(fraction,-14);
+}
+struct Runner {
+    ComPtr<ID3D11Device> d;
+    ComPtr<ID3D11DeviceContext> c;
+    Bridge gpu;
+    ComPtr<ID3D11Texture2D> read;
+    Camera camera{};
+    bool starts(Bridge& bridge,ID3D11DeviceContext* context) {
+        // The cold call cannot submit or expose stale history in either mode.
+        return !bridge.Prepare(context) && !bridge.Failure() && bridge.Error()==S_FALSE &&
+               !bridge.Trace(camera,nullptr,true) && !bridge.Trace(camera,nullptr,false) &&
+               !bridge.Result() && !bridge.Input() && !bridge.History() && !bridge.PreparedTarget();
+    }
+    bool ready(Bridge& bridge) {
+        const auto start=GetTickCount64();
+        while(GetTickCount64()-start<15000) {
+            if(bridge.Prepare(c.Get()))return !bridge.Failure() && bridge.Error()==S_OK && bridge.PreparedTarget();
+            if(bridge.Failure() || bridge.Error()!=S_FALSE)return false;
+            Sleep(2);
+        }
+        const auto info=bridge.Startup();
+        std::printf("DXR background creation timed out stage=%s started=%u retired=%u cancelled=%u compiled=%u reused=%u\n",
+                    info.stage,info.started,info.retired,info.cancelled,info.compiled,info.reused);
+        return false;
+    }
+    bool init() {
+        if(FAILED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,D3D11_CREATE_DEVICE_SINGLETHREADED,
+                nullptr,0,D3D11_SDK_VERSION,&d,nullptr,&c)))return false;
+        camera.projection[0]=.5625f;camera.projection[1]=1.f;
+        camera.light[0]=.6f;camera.light[2]=.8f;camera.light[3]=1.f;
+        camera.up[2]=1;camera.up[3]=-1;
+        for(int i=0;i<16;i+=5)camera.view[i]=1;
+        return starts(gpu,c.Get()) && ready(gpu);
+    }
+    bool render(const Triangle* extra,unsigned count,float depth=10.f,const Actor* actors=nullptr,
+                unsigned instances=0,const Snapshot& snapshot={}) {
+        auto* rt=gpu.Prepare(c.Get());
+        if(!rt)return false;
+        const float packed[4]={.36f,.36f,.36f,depth};
+        c->ClearRenderTargetView(rt,packed);
+        camera.additional=count;
+        return gpu.Trace(camera,extra,false,actors,instances,snapshot) && gpu.Result() && gpu.Input();
+    }
+    bool pixel(float* out,std::vector<unsigned short>* shadow=nullptr) {
+        if(!gpu.Result())return false;
+        ComPtr<ID3D11Resource> texture;
+        gpu.Result()->GetResource(&texture);
+        if(!read) {
+            D3D11_TEXTURE2D_DESC desc{};desc.Width=kWidth;desc.Height=kHeight;
+            desc.MipLevels=desc.ArraySize=1;desc.SampleDesc.Count=1;
+            desc.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;
+            desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+            if(FAILED(d->CreateTexture2D(&desc,nullptr,&read)))return false;
+        }
+        c->CopyResource(read.Get(),texture.Get());
+        D3D11_MAPPED_SUBRESOURCE data{};
+        if(FAILED(c->Map(read.Get(),0,D3D11_MAP_READ,0,&data)))return false;
+        const auto* center=reinterpret_cast<const unsigned short*>(static_cast<unsigned char*>(data.pData)+kHeight/2*data.RowPitch)+kWidth/2*4;
+        for(int j=0;j<4;++j)out[j]=Half(center[j]);
+        if(shadow) {
+            shadow->resize(kWidth*kHeight);
+            for(unsigned y=0;y<kHeight;++y) {
+                const auto* row=reinterpret_cast<const unsigned short*>(static_cast<unsigned char*>(data.pData)+y*data.RowPitch);
+                for(unsigned x=0;x<kWidth;++x)(*shadow)[y*kWidth+x]=row[x*4+3];
+            }
+        }
+        c->Unmap(read.Get(),0);
+        return true;
+    }
+    bool staticPages() {
+        namespace geo=crew::gpufx::worldgeo;
+        const auto draw=[&](const Snapshot& source,float* p,std::vector<unsigned short>* shade=nullptr) {
+            return render(source->data(),static_cast<unsigned>(source->size()),10.f,nullptr,0,source) && pixel(p,shade);
+        };
+        const auto coarse=geo::fixture::City(false),complete=geo::fixture::City(true);
+        if(!coarse || !complete || !complete->layer)return false;
+        float p[4]{};
+        std::vector<unsigned short> before,after,restored;
+        if(!draw(coarse,p,&before) || !draw(complete,p,&after) || gpu.WorldRebuilt())return false;
+        const auto info=gpu.Pages();
+        unsigned changed=0;
+        for(std::size_t i=0;i<before.size();++i)changed+=before[i]!=after[i];
+        std::printf("DXR pages primary=%zu extra=%u unique=%u active=%u built=%u instances=%u changed=%u GPU_bytes=%llu\n",
+            complete->size(),info.triangles,info.unique,info.active,info.built,info.instances,changed,
+            static_cast<unsigned long long>(info.allocated));
+        if(!changed || info.triangles!=13257 || info.instances!=280 || info.built!=info.planned || !info.allocated)return false;
+        if(!draw(complete,p) || gpu.Pages().built || gpu.WorldRebuilt())return false;
+        if(complete->confirmed.count.load()!=info.triangles)return false;
+        std::printf("DXR fence confirmed %u supplementary triangles\n",complete->confirmed.count.load());
+        if(!draw(coarse,p,&restored) || gpu.Pages().active || before!=restored)return false;
+        if(!draw(complete,p) || gpu.Pages().built || gpu.WorldRebuilt())return false;
+        // Force two uploads. Only the last page shadows this pixel.
+        // No uninitialized page may be referenced on the first draw.
+        auto staged=std::make_shared<Scene>();
+        auto stagedLayer=std::make_shared<StaticLayer>();
+        for(unsigned i=0;i<2*kPageWrites;++i) {
+            const float z=3.f+float(i)*.1f;
+            auto page=std::make_shared<Page>();
+            page->faces.push_back(geo::LocalTriangle({-18,-6,z},{18,-6,z},{18,6,z}));
+            page->faces.push_back(geo::LocalTriangle({-18,-6,z},{18,6,z},{-18,6,z}));
+            const float x=i+1==2*kPageWrites ? 0.f : 200.f;
+            page->poses.push_back(geo::ModelPose({{x,0,0},buildingmotion::Orientation({})},{}));
+            stagedLayer->Add(page);
+        }
+        staged->layer=stagedLayer;
+        if(!draw(staged,p) || gpu.Pages().active!=kPageWrites || p[3]>.001f)return false;
+        if(!draw(staged,p) || gpu.Pages().active!=2*kPageWrites || p[3]<.25f)return false;
+        if(staged->confirmed.count.load()!=2*kPageWrites)return false;
+        if(!draw(staged,p) || gpu.Pages().built || p[3]<.25f)return false;
+        if(staged->confirmed.count.load()!=4*kPageWrites)return false;
+        // A tilted receiver reflects a wall wholly behind the camera.
+        // Compare the same wall through the world and page paths including
+        // direct visibility, surface normal, indirect light and specular.
+        const auto panel=[](float dx,bool cached) {
+            auto scene=std::make_shared<Scene>();
+            auto layer=std::make_shared<StaticLayer>();
+            auto page=std::make_shared<Page>();
+            const geo::Vec3 a{-20,-6.75f,2},b{20,6.75f,2},c0{20,-6.75f,2},d0{-20,6.75f,2};
+            if(cached) {
+                page->faces={geo::LocalTriangle(a,b,c0),geo::LocalTriangle(a,d0,b)};
+                page->poses.push_back(geo::ModelPose({{dx,0,0},buildingmotion::Orientation({})},{}));
+                layer->Add(page);scene->layer=layer;
+            } else {
+                geo::Triangle(*scene,a,b,c0,{.29f,.286f,.27f});
+                geo::Triangle(*scene,a,d0,b,{.29f,.286f,.27f});
+            }
+            return scene;
+        };
+        const auto original=camera;
+        camera.environment[3]=1;
+        camera.up[1]=.52f;camera.up[2]=std::sqrt(1.f-.52f*.52f);
+        float direct[4]{},cached[4]{},away[4]{};
+        if(!draw(panel(0,false),direct) || !draw(panel(0,true),cached) ||
+           !draw(panel(200,true),away) || gpu.Pages().built)return false;
+        camera=original;
+        std::printf("DXR page wall direct %.5f/%.5f cached %.5f/%.5f moved %.5f/%.5f\n",
+            direct[0],direct[3],cached[0],cached[3],away[0],away[3]);
+        return direct[3]>.25f && cached[3]>away[3]+.2f && !std::memcmp(direct,cached,sizeof(direct));
+    }
+    bool sparseSamples() {
+        // At z=2 the four old solar samples land outside this 10 cm
+        // frame. On the same camera a normal-facing red panel falls
+        // entirely inside the old four-direction indirect-light ring.
+        const Triangle rail[]={
+            {{8.95f,-.08f,2},{9.05f,.02f,2},{9.05f,-.08f,2},{1,0,0}},
+            {{8.95f,-.08f,2},{8.95f,.02f,2},{9.05f,.02f,2},{1,0,0}}};
+        const Triangle panel[]={
+            {{-1,-1,2},{1,1,2},{1,-1,2},{1,0,0}},
+            {{-1,-1,2},{-1,1,2},{1,1,2},{1,0,0}}};
+        float a[4]{},b[4]{};
+        if(!render(rail,2) || !pixel(a) || !render(panel,2) || !pixel(b))return false;
+        std::printf("DXR angular gaps: rail shadow %.5f, panel red %.5f green %.5f\n",a[3],b[0],b[1]);
+        return a[3]>.01f && b[0]>.001f && b[1]==0.f;
+    }
+    bool indexedShadow() {
+        using namespace crew::gpufx::worldgeo;
+        fixture::Facade wall;
+        DetailPlan plan;
+        auto coarse=std::make_shared<Mesh>();
+        if(!wall.Build() || !wall.Place(*coarse,plan))return false;
+        Details details;
+        Refine(coarse,std::move(plan),details,DetailWork::Start);
+        if(!details)return false;
+        wall.owner.reset(); // no lifetime tied to the map or live object
+        const auto start=GetTickCount64();
+        while(!details->ready.load(std::memory_order_acquire)) {
+            if(GetTickCount64()-start>5000)return false;
+            Sleep(1);
+        }
+        Snapshot accurate=coarse;
+        if(!details->Promote(accurate) || accurate->size()!=fixture::Facade::kTotal)return false;
+        float plain[4]{},fine[4]{};
+        std::vector<unsigned short> before,after;
+        const auto draw=[&](const Snapshot& source,float* p,std::vector<unsigned short>& shade) {
+            return render(source->data(),static_cast<unsigned>(source->size()),10.f,nullptr,0,source) && pixel(p,&shade);
+        };
+        if(!draw(coarse,plain,before) || !draw(accurate,fine,after))return false;
+        unsigned gained=0,lost=0;
+        for(std::size_t i=0;i<before.size();++i) {
+            gained+=after[i]>before[i];
+            lost+=after[i]<before[i];
+        }
+        std::printf("DXR indexed: %zu -> %zu triangles, gained %u, lost %u, opening %.5f -> %.5f\n",
+            coarse->size(),accurate->size(),gained,lost,plain[3],fine[3]);
+        return gained>3000 && !lost && plain[3]==0.f && fine[3]==0.f;
+    }
+    bool denseShadow() {
+        using namespace crew::gpufx::worldgeo;
+        PoseSelection selection{};
+        Actors initial,complete;
+        float matrix[]{1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
+        const float offset[3]{};
+        // A machine with 32 x 32 independent plates behind the camera.
+        // Removing even one to make room for the distant crowd can leak
+        // sunlight through its silhouette.
+        for(unsigned i=0;i<kRankedInstances;++i) {
+            matrix[12]=9.f+(float(i%32)-15.5f)*.315f;
+            matrix[13]=(float(i/32)-15.5f)*.315f;
+            matrix[14]=2.f;
+            const float plate[]{.195f,.195f,.16f};
+            if(!selection.Bone({},{9,0,2},1,matrix,plate,offset))return false;
+        }
+        selection.FinishActor();
+        selection.Publish(initial);
+        for(unsigned i=0;i+1<kActorRoots;++i) {
+            matrix[12]=120.f+((i%2) ? 1.f : -1.f)*(6.f+float(i/2%6)*1.55f);
+            matrix[13]=(float(i/12)-3.5f)*2.f;
+            matrix[14]=150.f;
+            const float half[]{.65f,.95f,.65f};
+            if(!selection.Bone({},{120,0,150},2,matrix,half,offset))return false;
+            selection.FinishActor();
+        }
+        selection.Publish(complete);
+        if(initial.size()!=kRankedInstances || complete.size()!=kRankedInstances+kActorRoots-1)return false;
+        float at[4]{};
+        std::vector<unsigned short> before,after;
+        if(!render(nullptr,0,10.f,initial.data(),static_cast<unsigned>(initial.size())) || !pixel(at,&before) ||
+           !render(nullptr,0,10.f,complete.data(),static_cast<unsigned>(complete.size())) || !pixel(at,&after))return false;
+        unsigned dark=0,gained=0,lost=0;
+        for(std::size_t i=0;i<before.size();++i) {
+            dark+=before[i]>0;
+            gained+=after[i]>before[i];
+            lost+=after[i]<before[i];
+        }
+        std::printf("DXR crowd: %zu -> %zu instances, %u shaded pixels, gained %u, lost %u\n",
+            initial.size(),complete.size(),dark,gained,lost);
+        return dark && gained && !lost;
+    }
+    bool screenMaterial(bool foreignCentre,float* result) {
+        auto* rt=gpu.Prepare(c.Get());
+        if(!rt)return false;
+        // White wall at depth 10 surrounded by a nearer red rim. Replace
+        // every coarse cell centre on the rim with unrelated blue sky.
+        // Its four geometry corners and actual depth-7 hits stay red.
+        std::vector<unsigned short> image(kWidth*kHeight*4);
+        for(unsigned y=0;y<kHeight;++y)for(unsigned x=0;x<kWidth;++x) {
+            const bool wall=std::abs(int(x)-int(kWidth)/2)<24 && std::abs(int(y)-int(kHeight)/2)<24;
+            const bool sky=!wall && foreignCentre && x%4==2 && y%4==2;
+            auto* p=image.data()+(y*kWidth+x)*4;
+            p[0]=sky ? 0 : 0x3c00;
+            p[1]=wall ? 0x3c00 : 0;
+            p[2]=wall || sky ? 0x3c00 : 0;
+            p[3]=wall ? 0x4900 : sky ? 0 : 0x4700;
+        }
+        ComPtr<ID3D11Resource> input;
+        rt->GetResource(&input);
+        c->UpdateSubresource(input.Get(),0,nullptr,image.data(),kWidth*8,0);
+        Camera trial=camera;
+        trial.additional=0;
+        trial.light[3]=0;
+        return gpu.Trace(trial,nullptr) && pixel(result);
+    }
+    int run() {
+        if(!init()) {
+            const char* reason=gpu.Failure();
+            const bool skip=!d || gpu.Error()==DXGI_ERROR_UNSUPPORTED || gpu.Error()==E_NOINTERFACE;
+            std::printf("DXR %s: %s (0x%08lX)\n",skip ? "skip" : "failure",reason ? reason : "no adapter",gpu.Error());
+            return skip ? 77 : 1;
+        }
+        const Triangle box[]={
+            {{-20,-6.75f,2},{20,6.75f,2},{20,-6.75f,2},{1,.08f,.01f}},
+            {{-20,-6.75f,2},{-20,6.75f,2},{20,6.75f,2},{1,.08f,.01f}}};
+        float clear[4]{},blocked[4]{},wet[4]{},sky[4]{};
+        camera.environment[0]=camera.environment[1]=camera.environment[2]=.5f;
+        if(!render(nullptr,0) || !pixel(clear) || !render(box,2) || !pixel(blocked))return 2;
+        float plain[4]{},edges[4]{};
+        if(!screenMaterial(false,plain) || !screenMaterial(true,edges))return 23;
+        std::printf("DXR materials: reference red %.5f, foreign-centre red %.5f blue %.5f\n",plain[0],edges[0],edges[2]);
+        if(!(plain[0]>.01f && plain[0]==edges[0] && edges[2]==0.f))return 24;
+        // Immutable snapshots with equal payloads reuse the static BLAS,
+        // including after the caller releases its earlier publication.
+        auto same=std::make_shared<const Scene>(box,box+2);
+        float verify[4]{};
+        if(!render(same->data(),2,10.f,nullptr,0,same) || gpu.WorldRebuilt() || !pixel(verify) || verify[3]!=blocked[3])return 18;
+        if(render(box,2,10.f,nullptr,0,same) || gpu.Result())return 19;
+        std::vector<Actor> crowd(kMaxInstances);
+        for(unsigned i=0;i<crowd.size();++i) {
+            auto& a=crowd[i];
+            a.axis[0][0]=4.f;a.axis[1][1]=2.f;a.axis[2][2]=.3f;
+            a.centre[0]=1000.f+float(i)*10.f;a.centre[2]=1.f;
+        }
+        // Same upload ring, full capacity. Only the very last entry
+        // intersects the central pixel's sun ray behind the camera.
+        if(render(nullptr,0,10.f,crowd.data(),kMaxInstances+1) || gpu.Result())return 20;
+        crowd.back().centre[0]=8.f;
+        if(!render(nullptr,0,10.f,crowd.data(),kMaxInstances) || !pixel(verify) || verify[3]<.25f)return 21;
+        const float actorShadow=verify[3];
+        crowd.back().centre[0]=600.f;
+        if(!render(nullptr,0,10.f,crowd.data(),kMaxInstances) || !pixel(verify) || verify[3]!=clear[3])return 22;
+        std::printf("DXR: last of %u instances shadow %.5f, moved %.5f\n",kMaxInstances,actorShadow,verify[3]);
+        if(!denseShadow())return 25;
+        if(!indexedShadow())return 26;
+        if(!sparseSamples())return 27;
+        if(!staticPages())return 28;
+        camera.environment[3]=1.f;
+        float covered[4]{};
+        if(!render(box,2) || !pixel(covered) || covered[0]!=blocked[0])return 9;
+        // Sloped wet surface: vertical rain misses the wall, reflection hits.
+        camera.up[1]=.52f;camera.up[2]=std::sqrt(1.f-.52f*.52f);
+        if(!render(box,2) || !pixel(wet) || !render(box,2,0.f) || !pixel(sky))return 3;
+        std::printf("DXR: shadow %.5f -> %.5f, diffuse %.5f/%.5f, wet red %.5f, sky %.5f\n",
+            clear[3],blocked[3],blocked[0],blocked[1],wet[0],sky[3]);
+        if(!(clear[3]<.001f && blocked[3]>.25f && blocked[0]>blocked[1]+.005f && wet[0]>blocked[0]+.02f && sky[3]==0))return 4;
+        // Invalid input is refused and cannot replay the last frame.
+        if(!gpu.Prepare(c.Get()))return 5;
+        camera.additional=kMaxExtra+1;
+        if(gpu.Trace(camera,nullptr) || gpu.Result())return 6;
+        for(int i=0;i<20;++i) {
+            if(!render(box,(i%2)*2) || !pixel(wet) || (wet[3]>.25f)!=(i%2!=0))return 7;
+        }
+        // Reset before completion, abandon an eye on mode-off, and replace an
+        // immediate context mid-build. No late result may populate a new eye.
+        gpu.Reset();
+        if(!starts(gpu,c.Get()))return 10;
+        gpu.Reset();
+        if(!starts(gpu,c.Get()))return 11;
+        gpu.CancelStartup();
+        {
+            Bridge abandoned;
+            if(!starts(abandoned,c.Get()))return 12;
+        }
+        {
+            ComPtr<ID3D11Device> oldDevice;
+            ComPtr<ID3D11DeviceContext> oldContext;
+            if(FAILED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,nullptr,0,D3D11_SDK_VERSION,
+                                        &oldDevice,nullptr,&oldContext)) ||
+               !starts(gpu,oldContext.Get()) || !starts(gpu,c.Get()))return 13;
+        }
+        Bridge second;
+        if(!starts(second,c.Get()) || !ready(gpu) || !ready(second))return 14;
+        const auto info=gpu.Startup();
+        std::printf("DXR startup started=%u retired=%u cancelled=%u compiled=%u reused=%u\n",
+                    info.started,info.retired,info.cancelled,info.compiled,info.reused);
+        if(!gpu.SharesPipelines(second) || gpu.PreparedTarget()==second.PreparedTarget())return 18;
+        if(!render(box,2) || !pixel(wet) || wet[3]<.25f)return 8;
+        auto* right=second.Prepare(c.Get());
+        if(!right)return 15;
+        const float packed[]={.36f,.36f,.36f,10.f};
+        c->ClearRenderTargetView(right,packed);
+        Camera other=camera;
+        other.time=123.f;other.additional=0;
+        if(!second.Trace(other,nullptr) || second.PreparedTarget() || !second.History() || second.History()->time!=other.time ||
+           !gpu.History() || gpu.History()->time!=camera.time || gpu.Input()==second.Input())return 16;
+        second.Reset();
+        if(!render(box,2) || !pixel(wet) || wet[3]<.25f)return 17;
+        std::puts("DXR hit, occlusion, GI, reflection, clear depth, cold start, cancellation, reset and split views passed");
+        return 0;
+    }
+};
+}
+int main() {
+    Runner r;const int result=r.run();
+    if(result && result!=77)std::printf("failed at %d, %s (0x%08lX), DX11 removed=%08lX\n",result,
+        r.gpu.Failure() ? r.gpu.Failure() : "unexpected sample",r.gpu.Error(),r.d ? r.d->GetDeviceRemovedReason() : 0L);
+    return result;
+}

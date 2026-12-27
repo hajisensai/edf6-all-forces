@@ -4,11 +4,12 @@ The model pack's folder MODEL_DIR (the developer's tools/worldmap_hires.py pack)
   PACK_FILE               the hi-res world data (EDWH): every site's imagery and ground heights, the coarse world
   AF_PLACE_<ID>.STREAM    a mission place's binding (pylib/streamworld.py Place): base map, site, origin, data hash
   SURFACE_FILE            what covers the ground there (EDWS, tools/worldmap_surface.py pack): classes, water, colours, roads
+  WORLDCOVER_FILE         optional verified EDWC v1 native WorldCover tiles (tools/worldcover_cache.py)
   AF_PLACE_<ID>.WOODS     a place's woods as an object table (pylib/building_plan.py): tools/worldbuildings_pack.py makes the
                           place's PROPS of it and of its buildings, this tool only checks it
   EDF6WOOD_*              the map packs the woods are in (MAC / RAB / MAD / IDX, all four)
   INDEX_FILE              {'version': VERSION, 'files': {name: {'sha256', 'size'}}}: every file of the kinds above
-The installer copies PACK_FILE and SURFACE_FILE to Mods/Plugins and the others but the WOODS to Mods/MAP as this tool's (ledger owner OWNER) and makes sure of
+The installer copies the indexed world data files to Mods/Plugins and the others but the WOODS to Mods/MAP as this tool's (ledger owner OWNER) and makes sure of
 the one base map all places stand on (pylib/streamworld.py range_assets). Nothing is computed here: the numbers every machine of a
 room must share were made once, by the developer's pack run.
 
@@ -40,6 +41,8 @@ MODEL_DIR = 'worldmap_hires'
 PACK_FILE = 'EDF6VehicleCrew.worldhires.bin'
 PACK_REL = 'Plugins/' + PACK_FILE         # under Mods (src/streamworld.cpp kSitePackFile)
 SURFACE_FILE = 'EDF6VehicleCrew.worldsurface.bin'
+WORLDCOVER_FILE = 'EDF6VehicleCrew.worldcover.bin'
+WORLD_FILES = (PACK_FILE, SURFACE_FILE, WORLDCOVER_FILE)
 INDEX_FILE = 'worldmap_hires.json'
 VERSION = 3               # 2: the surface pack and the places' objects; 3: the woods as tables, not PROPS
 WOOD_PREFIX = 'EDF6WOOD_'
@@ -51,7 +54,7 @@ def label() -> str:
 
 
 def _rel(name: str) -> str:
-    return ('Plugins/' if name in (PACK_FILE, SURFACE_FILE) else 'MAP/') + name
+    return ('Plugins/' if name in WORLD_FILES else 'MAP/') + name
 
 
 def _is_place(name: str, kind: str) -> bool:
@@ -78,11 +81,13 @@ def is_woods_of(name: str, place: str) -> bool:
 
 
 def _whole(names: set[str]) -> bool:
-    """The two world files, a STREAM and a WOODS for every place, the four files of every pack, nothing else."""
+    """A complete v3 pack, optionally with the native land-cover archive.
+    A listed archive must pass the same size and SHA-256 checks as every other file."""
     places = {n[:-7] for n in names if _is_place(n, '.STREAM')}
     packs = {n[:-4] for n in names if _is_pack(n)}
-    return bool(places) and names == {PACK_FILE, SURFACE_FILE, *(p + k for p in places for k in ('.STREAM', building_plan.WOODS_KIND)),
-                                      *(p + k for p in packs for k in PACK_KINDS)}
+    expected = {PACK_FILE, SURFACE_FILE, *(p + k for p in places for k in ('.STREAM', building_plan.WOODS_KIND)),
+                *(p + k for p in packs for k in PACK_KINDS)}
+    return bool(places) and (names == expected or names == expected | {WORLDCOVER_FILE})
 
 
 def write_index(folder: str) -> None:
@@ -90,7 +95,7 @@ def write_index(folder: str) -> None:
     Between the hi-res pack's run and the surface's the set is not whole: no index then, so nothing half made is installed."""
     building_plan.write_sources(folder)
     names = sorted(n for n in os.listdir(folder)
-                   if n in (PACK_FILE, SURFACE_FILE) or _is_place(n, '.STREAM') or _is_place(n, building_plan.WOODS_KIND) or _is_pack(n))
+                   if n in WORLD_FILES or _is_place(n, '.STREAM') or _is_place(n, building_plan.WOODS_KIND) or _is_pack(n))
     path = os.path.join(folder, INDEX_FILE)
     if not _whole(set(names)):
         if os.path.isfile(path):

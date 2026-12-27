@@ -2,6 +2,7 @@
 // flight's wingmen, and the install of the jet files.
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "jet_internal.h"
+#include "profile_sigs.h"
 #include "online_authority.h"
 #include "ownround.h"
 #include "ammo_ballistics.h"
@@ -418,6 +419,10 @@ bool InstallBulletPass() noexcept {
 
 bool InstallJets() noexcept {
     __try {
+        // Same native input layout, independent install and fault state.
+        for(const auto& s:sigs::kHeliSignatures)if(!Matches(s.rva,s.bytes,s.size)) {
+            Log("JET input profile mismatch at %#zx",s.rva);return false;
+        }
         if(!Body506Ok()){Log("JET: no 506 physics hook (body506): jets off");return false;}
         if(!Matches(kDelete,scene::kDeleteObjectEntry,sizeof(scene::kDeleteObjectEntry))){Log("JET profile mismatch: jets off");return false;}
         hooksOk=true;

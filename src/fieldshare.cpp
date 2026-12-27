@@ -21,9 +21,16 @@
 //    first (0x1104E0, the game's own deactivation): its chunks outlive it for the other instances and must not be drawn
 //    with an owner that is gone; the kept references go when the FMB's last instance does.
 // ini TerrainShare=0 turns it off. All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include "edf_layout.h"
 #include "plugin_log.h"
 #include "world.h"
+#include "streamworld.h"
+#include "streamworld_fringe.h"
+#include "fieldshare_splat.h"
+#include <new>
 #include "memory.h"
 #include <cstdint>
 #include <cstring>
@@ -57,11 +64,19 @@ using DeactivateFn=void(__fastcall*)(unsigned char*);
 struct Ref { unsigned char* chunk; unsigned char* block; };
 struct Entry {
     const void* fmb=nullptr;
+    std::shared_ptr<const void> pool;
+    std::shared_ptr<const void> retired;  // separate from live movable slots
+    const void* source=nullptr;           // compared by identity only while the donor lives
+    void* device=nullptr;
+    std::unique_ptr<unsigned char[]> flat;
+    std::size_t bytes=0;
     unsigned char* donor=nullptr;   // the donor's FieldRender
     std::vector<Ref> chunks;        // the donor's chunks, one reference each held here
+    terrain_splat::Bank* building=nullptr; // transient, joins all tasks before Initialize returns
     int users=0;                    // live instances on it, the donor's included
     int copies=0;                   // instances that took its chunks (this mission, for the log)
     int waiting=0;                  // instances waiting on its donor's decode
+    DWORD loader=0;                 // never wait for our own nested Initialize
     bool ready=false;               // the donor's chunks are in
     bool failed=false;              // the donor had none: nothing shared
     HANDLE done=nullptr;            // set when the donor's Initialize is over
@@ -150,6 +165,7 @@ void DeleteEntry(Entry* e) noexcept {
 InitFn realInit=nullptr;
 TaskFn realTask=nullptr;
 DtorFn realDtor=nullptr;
+#include "fieldshare_splat.inc"
 
 // The first instance of an FMB to start Initialize is its donor (registered at once, "not ready"); one starting after
 // it waits for the donor's decode and then takes its chunks. The wait is safe: each Initialize decodes on worker threads
@@ -158,28 +174,163 @@ DtorFn realDtor=nullptr;
 // start before the donor was done, each decoding all of it again (2026-10-08: 4 of the ground's 8 copies).
 constexpr DWORD kWaitMs=60000;   // a donor never ending its Initialize: the copy decodes by itself (logged)
 
+// Only the generated 8x8 flat pool layout. Compare the whole encoded
+// chunk table and payload, plus the trailing material tables. A different
+// version or a modified block takes the normal per-file path.
+std::size_t PoolBytes(const void* data) noexcept {
+    if(!data || !Readable(data,44))return 0;
+    std::uint32_t h[11]{};
+    std::memcpy(h,data,sizeof(h));
+    if(h[0]!=0x424D46u || h[1]!=0x110 || h[2]!=127 || h[3]!=44 || h[4]<552 ||
+       h[4]>h[5] || h[5]>h[6] || h[6]>h[8] || h[7]!=256 || h[9]!=15 || h[8]>(4u<<20))return 0;
+    const std::size_t bytes=h[8]+28u*h[9];
+    return Readable(data,bytes) ? bytes : 0;
+}
+
+// IG_HEIGEN507_2 and the airport copies have identical chunks and layers,
+// but different plant cells. In particular 0x140570 still reads the original
+// plant table and MAPO heights even when this render surface is parked far
+// below the streamed one. Share only what 0x10C7B0 builds. Never substitute
+// the incoming file, change an activation, or hash a live editable plain.
+// Fingerprint covers header, full table, all compressed leaves and layer
+// records up to (excluding) table 2 of the supported stock file.
+constexpr std::uint32_t kPlainHeader[]={
+    0x00424D46u,0x110u,935u,44u,115365856u,115366416u,165409400u,256u,165413496u,27u,2342608u};
+constexpr unsigned kPlainBytes=kPlainHeader[5];
+constexpr unsigned char kPlainDigest[]={
+    0x33,0x33,0xA5,0x3C,0xE2,0x09,0x15,0x18,0xF3,0x1D,0xF3,0xFA,0x39,0x76,0xB8,0x72,
+    0xE4,0xBB,0xA0,0x5B,0xFF,0x37,0x07,0x65,0x12,0x48,0x2F,0x89,0xBF,0xAC,0x46,0xEB};
+
+bool PlainMatches(const void* fmb,unsigned bytes,const unsigned char (&expected)[32]) noexcept {
+    const auto hash=content::LoadHash();
+    if(!hash || !Readable(fmb,bytes))return false;
+    unsigned char digest[32]{};
+    return hash(BCRYPT_SHA256_ALG_HANDLE,nullptr,0,static_cast<PUCHAR>(const_cast<void*>(fmb)),bytes,
+                digest,static_cast<ULONG>(sizeof(digest)))>=0 && !std::memcmp(digest,expected,sizeof(digest));
+}
+
+// The four seamless sides of the installed plain. These still have
+// different geometry and tables. Never share their leaf objects across
+// pieces. Only identical material arrays within each verified piece qualify.
+struct Side {unsigned bytes;unsigned char digest[32];};
+constexpr Side kSides[]={
+    {21183344,{0xE4,0x73,0x18,0x56,0x9B,0xCD,0x4E,0x13,0xEF,0xE0,0x1D,0x90,0xC4,0x39,0x3B,0xDD,
+               0x08,0x85,0x66,0xCB,0x5E,0x43,0x64,0xF0,0xCC,0xE1,0xC1,0x9B,0x28,0xB8,0xC2,0xD3}},
+    {21947576,{0x19,0xC9,0xA0,0x8F,0x4C,0xDF,0x99,0xCE,0xD9,0xB9,0x82,0xBB,0xE8,0x5B,0x82,0xB0,
+               0xF9,0x2A,0x67,0x9E,0x1F,0xE9,0x8F,0x2D,0x91,0x51,0x89,0x2E,0x0C,0x24,0x17,0x2E}},
+    {21113916,{0x65,0x2D,0x9F,0x0B,0xC6,0x5D,0xD6,0xE5,0xDC,0xE0,0xFE,0xAE,0x6F,0xCE,0x6A,0xE2,
+               0xFD,0xF5,0x05,0xBA,0xD1,0xE9,0x54,0x97,0x8E,0xD3,0xB1,0x1C,0x83,0x79,0xB4,0xC7}},
+    {21159900,{0x74,0x22,0xAE,0xB3,0x0D,0x81,0x40,0xDF,0xB3,0x1E,0x7D,0x52,0x93,0x35,0x0F,0x70,
+               0x0F,0x9C,0x02,0x2F,0x7F,0x8B,0x80,0xBE,0x05,0x82,0x17,0x31,0xD1,0x7E,0xC2,0x14}},
+};
+
+struct ParkedSource {
+    std::shared_ptr<const void> owner;
+    const Side* side=nullptr; // no inter-file geometry reuse on the four side pieces
+    explicit operator bool() const noexcept {return owner!=nullptr;}
+};
+
+ParkedSource RetiredPlain(void* device,const void* fmb,const unsigned char* param) noexcept {
+    if(!device || !param || !Readable(param+kParamWorld,64) ||
+       reinterpret_cast<const float*>(param+kParamWorld)[13]!=-40000.f ||
+       !Readable(fmb,sizeof(kPlainHeader)))return {};
+    auto owner=StreamWorldFringeLoading();
+    if(!owner || !owner->Valid() || owner->Data().kind!=streamworld::fringe::Kind::Plain ||
+       !owner->Data().streamedCore)return {};
+    if(std::memcmp(fmb,kPlainHeader,sizeof(kPlainHeader))) {
+        // Partition any side candidate from live placements of the same
+        // file. Only the donor hashes it and only a full match opens a bank.
+        if(splats::installed)for(const auto& side:kSides)
+            if(At<unsigned>(fmb,0x14)==side.bytes)return {owner,&side};
+        return {};
+    }
+    // Ordinary repeated placements already have one immutable file owner.
+    // Never read from a saved pointer or hold either cache lock while hashing.
+    AcquireSRWLockShared(&lock);
+    const auto it=byFmb.find(owner.get());
+    const bool known=it!=byFmb.end() && it->second->donor && it->second->device==device &&
+                     it->second->source==fmb && it->second->retired.get()==owner.get();
+    ReleaseSRWLockShared(&lock);
+    if(!known && !PlainMatches(fmb,kPlainBytes,kPlainDigest))return {};
+    return {owner,nullptr};
+}
+
 std::uint64_t __fastcall InitHook(unsigned char* fr,void* device,const void* fmb,unsigned char* param) {
     if(!Cfg().terrainShare)return realInit(fr,device,fmb,param);
+    const auto bytes=PoolBytes(fmb);
+    auto pool=bytes && param ? StreamPoolIdentity(reinterpret_cast<const float*>(param+kParamWorld)) : nullptr;
+    auto retired=bytes ? ParkedSource{} : RetiredPlain(device,fmb,param);
     Entry* e=nullptr;
-    bool donor=false;
+    bool donor=false,otherSource=false;
     AcquireSRWLockExclusive(&lock);
-    if(auto it=byFmb.find(fmb);it!=byFmb.end())e=it->second;
-    else {
-        e=new Entry{};
-        e->fmb=fmb;e->donor=fr;
+    if(pool) {
+        const auto it=byFmb.find(pool.get());
+        if(it!=byFmb.end() && (it->second->bytes!=bytes || std::memcmp(it->second->flat.get(),fmb,bytes)))
+            pool.reset();
+    }
+    const void* key=pool ? pool.get() : (retired && !retired.side ? retired.owner.get() : fmb);
+    if(auto it=byFmb.find(key);it!=byFmb.end()) {
+        e=it->second;
+        if(e->device!=device || e->pool!=pool || e->retired!=retired.owner ||
+           (!e->ready && e->loader==GetCurrentThreadId())) {
+            ReleaseSRWLockExclusive(&lock);
+            return realInit(fr,device,fmb,param);
+        }
+        otherSource=e->source!=fmb;
+    } else {
+        e=new(std::nothrow) Entry{};
+        if(!e) {
+            ReleaseSRWLockExclusive(&lock);
+            return realInit(fr,device,fmb,param);
+        }
+        if(pool) {
+            e->flat.reset(new(std::nothrow) unsigned char[bytes]);
+            if(!e->flat) {
+                ReleaseSRWLockExclusive(&lock);
+                delete e;
+                return realInit(fr,device,fmb,param);
+            }
+            std::memcpy(e->flat.get(),fmb,bytes);
+            e->bytes=bytes;e->pool=pool;
+        }
+        e->fmb=key;e->donor=fr;
+        e->source=fmb;e->device=device;e->retired=retired.owner;
+        e->loader=GetCurrentThreadId();
         e->done=CreateEventW(nullptr,TRUE,FALSE,nullptr);
-        byFmb[fmb]=e;
-        donor=true;
+        try {donor=e->done && byFmb.emplace(key,e).second;}
+        catch(...) {} // a failed cache insertion must never strand the loader lock
+        if(!donor) {
+            ReleaseSRWLockExclusive(&lock);
+            DeleteEntry(e);
+            return realInit(fr,device,fmb,param);
+        }
     }
     if(!donor)++e->waiting;   // keeps the entry (and its event) while this one waits on it
     ReleaseSRWLockExclusive(&lock);
     if(donor) {
+        std::unique_ptr<terrain_splat::Bank> bank;
+        if(splats::installed && retired && splats::Compatible() &&
+           (!retired.side || PlainMatches(fmb,retired.side->bytes,retired.side->digest)))
+            bank.reset(new(std::nothrow) terrain_splat::Bank(reinterpret_cast<terrain_splat::DestroyFn>(image+splats::kDestroy)));
+        if(bank) {
+            AcquireSRWLockExclusive(&lock);
+            try {if(pending.emplace(fr,e).second)e->building=bank.get();}
+            catch(...) {} // stock decode remains available
+            ReleaseSRWLockExclusive(&lock);
+        }
         const std::uint64_t r=realInit(fr,device,fmb,param);
         AcquireSRWLockExclusive(&lock);
+        if(e->building){pending.erase(fr);e->building=nullptr;}
         const auto first=*reinterpret_cast<unsigned char**>(fr+kChunks);
         const auto count=*reinterpret_cast<std::size_t*>(fr+kChunkCount);
+        bool published=false;
         if(first && count && count<100000) {
-            e->chunks.reserve(count);
+            try {
+                e->chunks.reserve(count);
+                published=byRender.emplace(fr,e).second;
+            } catch(...) {}
+        }
+        if(published) {
             for(std::size_t i=0;i<count;++i) {
                 const Ref ref{*reinterpret_cast<unsigned char**>(first+i*16),*reinterpret_cast<unsigned char**>(first+i*16+8)};
                 AddRef(ref.block);
@@ -187,22 +338,30 @@ std::uint64_t __fastcall InitHook(unsigned char* fr,void* device,const void* fmb
             }
             e->ready=true;
             ++e->users;
-            byRender[fr]=e;
         } else {
-            byFmb.erase(fmb);   // nothing to share: the instances after it decode by themselves
+            byFmb.erase(key);   // nothing to share: the instances after it decode by themselves
             e->failed=true;
         }
         SetEvent(e->done);
         Entry* const orphan=UnusedEntry(e);
         ReleaseSRWLockExclusive(&lock);
         DeleteEntry(orphan);
+        if(bank)Log("TERRAIN parked splat arrays: chunks=%zu kept=%u reused=%u payloadBytes=%llu",count,
+                    bank->saved,bank->hits.load(),static_cast<unsigned long long>(bank->bytes.load()));
         return r;
     }
     const bool signalled=WaitForSingleObject(e->done,kWaitMs)==WAIT_OBJECT_0;
     AcquireSRWLockExclusive(&lock);
     --e->waiting;
-    const bool share=signalled && e->ready;
-    if(share){pending[fr]=e;++e->users;++e->copies;byRender[fr]=e;}
+    bool share=false,registered=false;
+    if(signalled && e->ready) {
+        try {
+            registered=byRender.emplace(fr,e).second;
+            share=registered && pending.emplace(fr,e).second;
+        } catch(...) {}
+        if(share){++e->users;++e->copies;}
+        else if(registered)byRender.erase(fr);
+    }
     Entry* const orphan=UnusedEntry(e);
     const int copies=e->copies;
     const std::size_t n=e->chunks.size();
@@ -214,6 +373,10 @@ std::uint64_t __fastcall InitHook(unsigned char* fr,void* device,const void* fmb
         AcquireSRWLockExclusive(&lock);
         pending.erase(fr);
         ReleaseSRWLockExclusive(&lock);
+        if(pool && (copies==1 || copies%32==0 || copies==143))
+            Log("TERRAIN shared stream pool: copies=%d chunks=%zu sourceBytes=%zu",copies,n,bytes);
+        if(retired && !retired.side && otherSource)
+            Log("TERRAIN shared parked plain: copies=%d chunks=%zu renderBytes=%u separatePlants=1",copies,n,kPlainBytes);
         if(logged.fetch_add(1)<kMostLogged)Log("TERRAIN %p: FMB %p drawn from %zu shared chunks (copy %d)",fr,fmb,n,copies);
     }
     return r;
@@ -222,11 +385,14 @@ std::uint64_t __fastcall InitHook(unsigned char* fr,void* device,const void* fmb
 void** __fastcall TaskHook(void** cap,void** out,int index) {
     unsigned char* const fr=static_cast<unsigned char*>(cap[1]);
     Ref donor{};
+    terrain_splat::Bank* bank=nullptr;
     AcquireSRWLockShared(&lock);
-    if(auto it=pending.find(fr);it!=pending.end() && index>=0 && static_cast<std::size_t>(index)<it->second->chunks.size())
-        donor=it->second->chunks[index];
+    if(auto it=pending.find(fr);it!=pending.end() && index>=0) {
+        bank=it->second->building;
+        if(static_cast<std::size_t>(index)<it->second->chunks.size())donor=it->second->chunks[index];
+    }
     ReleaseSRWLockShared(&lock);
-    if(!donor.chunk)return realTask(cap,out,index);
+    if(!donor.chunk)return splats::Task(bank,cap,out,index);
     const int type=*reinterpret_cast<const int*>(donor.chunk);
     if(type!=1 && type!=2) {   // a node without geometry or render object: the same one
         AddRef(donor.block);
@@ -234,16 +400,21 @@ void** __fastcall TaskHook(void** cap,void** out,int index) {
         return out;
     }
     if(CopyChunk(fr,static_cast<const unsigned char*>(cap[3]),index,donor,out))return out;
-    return realTask(cap,out,index);
+    return splats::Task(nullptr,cap,out,index);
 }
 
 void* __fastcall DtorHook(unsigned char* self,unsigned flags) {
     unsigned char* const fr=self+kFieldRender;
     Entry* e=nullptr;
     AcquireSRWLockExclusive(&lock);
-    if(auto it=byRender.find(fr);it!=byRender.end()){e=it->second;byRender.erase(it);}
+    bool donor=false;
+    if(auto it=byRender.find(fr);it!=byRender.end()) {
+        e=it->second;byRender.erase(it);
+        donor=e->donor==fr;
+        if(donor){e->donor=nullptr;e->source=nullptr;}
+    }
     ReleaseSRWLockExclusive(&lock);
-    if(e && e->donor==fr) {
+    if(donor) {
         // Its chunks stay for the other instances: out of umbra now, while their owner is still alive.
         __try { reinterpret_cast<DeactivateFn>(image+kDeactivate)(fr); } __except(EXCEPTION_EXECUTE_HANDLER){}
     }
@@ -251,7 +422,6 @@ void* __fastcall DtorHook(unsigned char* self,unsigned flags) {
     if(!e)return r;
     Entry* gone=nullptr;
     AcquireSRWLockExclusive(&lock);
-    if(e->donor==fr)e->donor=nullptr;
     --e->users;
     gone=UnusedEntry(e);
     ReleaseSRWLockExclusive(&lock);
@@ -260,6 +430,15 @@ void* __fastcall DtorHook(unsigned char* self,unsigned flags) {
 }
 }  // namespace
 
+bool SharedPoolLeaf(const unsigned char* render,const unsigned char* chunk,const unsigned char* source) noexcept {
+    const auto index=*reinterpret_cast<const std::uint64_t*>(chunk+0xA0);
+    AcquireSRWLockShared(&lock);
+    const auto it=byRender.find(render);
+    const bool ok=it!=byRender.end() && it->second->pool && index<it->second->chunks.size() &&
+                  it->second->chunks[index].chunk==source;
+    ReleaseSRWLockShared(&lock);
+    return ok;
+}
 bool InstallTerrainShare() noexcept {
     __try {
         if(!Matches(kInitSigAt,kInitSig,sizeof(kInitSig)) || !Matches(kTaskSigAt,kTaskSig,sizeof(kTaskSig)) ||
@@ -277,6 +456,7 @@ bool InstallTerrainShare() noexcept {
         // Initialize last: nothing is shared before the task and the destructor take part.
         const bool init=dtor && edf::RedirectCall(image+kInitSite,image+kInit,reinterpret_cast<void*>(&InitHook),changed);
         installed=task && dtor && init;
+        if(installed)Log("HOOK parked terrain weight sharing=%d",splats::Install());
         Log("HOOK terrain share=%d (task=%d dtor=%d init=%d; ini TerrainShare=%d)",installed,task,dtor,init,Cfg().terrainShare);
         return installed;
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}

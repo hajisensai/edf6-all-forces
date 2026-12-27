@@ -16,6 +16,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 import rootcpk  # noqa: E402
+import fixed_wing  # noqa: E402
 import sgo  # noqa: E402
 
 # The game's vehicle classes the stock rows use (xgs_scene_object_class); a new row's class must be added knowingly.
@@ -132,10 +133,17 @@ def main() -> int:
         cls = members.get('xgs_scene_object_class')
         if how == 'vehicle':
             assert category in ('vehicle', 'ours', 'lab'), (name, category)
-            assert cls in VEHICLE_CLASSES if mod == 'false' else str(cls).startswith('Vehicle'), (name, cls)
+            aircraft_mark = fixed_wing.MARKS.get(ident.lower())
+            if aircraft_mark is not None:
+                # Only existing installs can legitimately predate the new factory.
+                assert cls == fixed_wing.FACTORY or (where == 'Mods' and cls == fixed_wing.LEGACY), (name, cls)
+                assert members['mission_setup'][1][0] == members['vehicle_setup'][1][0] == aircraft_mark, name
+            else:
+                assert cls in VEHICLE_CLASSES if mod == 'false' else str(cls).startswith('Vehicle'), (name, cls)
             assert members.get('mission_setup'), f'{name}: no mission_setup'
         else:
-            assert how == 'enemy' and category in ('enemy', 'enemy41') and cls and not str(cls).startswith('Vehicle'), (name, cls)
+            assert how == 'enemy' and category in ('enemy', 'enemy41') and cls and not str(cls).startswith('Vehicle') \
+                and cls != fixed_wing.FACTORY, (name, cls)
         checks += 2
         print(f'{name}: {cls}{" (mission_setup)" if how == "vehicle" else ""} [{where}]')
     print(f'debug_spawn_resource_audit: {checks} checks passed, {skipped} rows not installed here '

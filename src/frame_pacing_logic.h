@@ -7,9 +7,63 @@
 // offset from base of the tick boundary the game last stepped to). The next boundary is therefore base + last + period.
 #pragma once
 #include <cstdint>
+#include <cstring>
+#include <cstddef>
 #include <intrin.h>
 
 namespace crew::pacing {
+// One DeviceInit invocation. The game builds this record on its own
+// stack and stores its copy of SampleDesc in the renderer. Override only
+// the count in a private copy. Keep the game's standard sample pattern,
+// dimensions, flags, handles and buffer sizes byte-for-byte.
+struct alignas(16) DeviceParams {
+    unsigned char handles[0x10];
+    std::uint32_t samples,quality;
+    unsigned char settings[0x18];
+};
+static_assert(sizeof(DeviceParams)==0x30 && offsetof(DeviceParams,samples)==0x10 && offsetof(DeviceParams,quality)==0x14);
+constexpr bool MeasurementMsaa(int requested,bool debug,bool measuring,bool flip,bool translated) noexcept {
+    return (requested==4 || requested==8) && debug && measuring && !flip && !translated;
+}
+inline bool SampleCopy(const void* native,int requested,DeviceParams& copy) noexcept {
+    if(!native || (requested!=4 && requested!=8))return false;
+    std::memcpy(&copy,native,sizeof(copy));
+    if(copy.samples!=8u || copy.quality!=0xFFFFFFFFu)return false;
+    copy.samples=static_cast<std::uint32_t>(requested);
+    return true;
+}
+// Optional combat experiment. One logical processor per physical core,
+// respecting the process mask. Leave the first cores to the scheduler.
+struct CorePair {
+    unsigned game=64,render=64;
+    constexpr bool valid() const noexcept {return game<64 && render<64 && game!=render;}
+};
+constexpr CorePair ChooseCores(const std::uint64_t* masks,unsigned count,std::uint64_t allowed) noexcept {
+    CorePair result;
+    unsigned found=0;
+    std::uint64_t used=0;
+    for(unsigned i=0;i<count;++i) {
+        if(!masks[i] || (masks[i]&used))return {};
+        used|=masks[i];
+        auto bits=allowed&masks[i];
+        if(!bits)continue;
+        unsigned logical=0;
+        while(!(bits&1)){++logical;bits>>=1;}
+        result.render=result.game;
+        result.game=logical;
+        ++found;
+    }
+    return found>=4 ? result : CorePair{};
+}
+// At high frame rates, a short waitable-timer overshoot consumes most of the
+// difference between 180 and 170 Hz. Leave at most 0.2 ms for the final deadline
+// check, never more than a twentieth of one slot, and keep the tick-only wait intact.
+constexpr std::uint64_t SleepCounts(std::uint64_t remaining,std::uint64_t frequency,int cap) noexcept {
+    if(cap<170)return remaining;
+    const auto divisor=static_cast<std::uint64_t>(cap)*20;
+    const auto margin=frequency/(divisor>5000 ? divisor : 5000);
+    return remaining>margin ? remaining-margin : 0;
+}
 // Only the verified world view command stream can defer a driver
 // Flush. Command 5 issues occlusion queries and shares a call site
 // with command 4. Keep its submission even for empty query batches.

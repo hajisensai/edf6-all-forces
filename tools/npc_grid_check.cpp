@@ -173,6 +173,25 @@ int main() {
         }
     }
     npc::grid::Grid g;
+    // With 128 points the third point at either end fixes the trimmed bound.
+    // Check both sides of that threshold and the item order within each cell.
+    for(int edgeCount:{2,3}) {
+        P crowd[128]{};
+        for(int i=0;i<edgeCount;++i) {
+            crowd[i].p[0]=800.0f;
+            crowd[127-i].p[0]=-800.0f;
+        }
+        g.Build(128,[&](int i){return crowd[i].p;},16.0f);
+        Check(g.Apart()==(edgeCount==2 ? 4 : 0),"trimmed tails at the quantile boundary");
+        std::vector<int> order;
+        g.Box(-900,-1,900,1,[&](int i){order.push_back(i);});
+        std::vector<int> expected;
+        if(edgeCount==2)expected={0,1,126,127};
+        else expected={125,126,127};
+        for(int i=edgeCount;i<128-edgeCount;++i)expected.push_back(i);
+        if(edgeCount==3)expected.insert(expected.end(),{0,1,2});
+        Check(order==expected,"apart first, then cells in order with stable ties");
+    }
     const float start[3]={0.0f,0.0f,0.0f},end[3]={0.0f,0.0f,100.0f};
     const float points[][3]={{0.0f,0.0f,10.0f},{0.0f,0.0f,40.0f},{0.0f,0.0f,70.0f}};
     g.Build(3,[&](int i){ return points[i]; },4.0f);

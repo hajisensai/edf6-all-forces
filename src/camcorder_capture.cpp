@@ -446,7 +446,7 @@ void KeepInset(void* chainPtr,ID3D11DeviceContext* ctx,const float* share) noexc
     if(!chainPtr || !ctx || closing.load(std::memory_order_acquire))return;
     ComPtr<ID3D11Texture2D> back;
     auto* const chain=static_cast<IDXGISwapChain*>(chainPtr);
-    if(FAILED(chain->GetBuffer(0,IID_PPV_ARGS(&back))) || !back)return;
+    if(FAILED(CaptureBackBuffer(chain,&back)) || !back)return;
     D3D11_TEXTURE2D_DESC desc{};
     back->GetDesc(&desc);
     int rect[4];
@@ -508,7 +508,7 @@ void OnPresent(void* chainPtr) noexcept {
     ID3D11Texture2D* back=nullptr;
     ID3D11Device* device=nullptr;
     ID3D11DeviceContext* ctx=nullptr;
-    if(FAILED(chain->GetBuffer(0,IID_PPV_ARGS(&back))) || !back) {
+    if(FAILED(CaptureBackBuffer(chain,&back)) || !back) {
         if(!refusedLogged)Log("CAMERA the swap chain's back buffer is not a Direct3D 11 texture: no photo / recording");
         refusedLogged=true;
         if(r.photo)Saved(-1);

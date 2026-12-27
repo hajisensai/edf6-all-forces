@@ -74,6 +74,44 @@ int main() {
     Expect(At<float>(SeatAt(vehicle,1),0x2D0)==0.75f,"cleanup preserves inputs subsequently changed by another owner");
     SetupGunner(false);NpcGunnersInput(vehicle);Put<void*>(vehicle,kSelfCtrl,vehicle+0x2800);config.npcGunners=false;NpcGunnersInput(vehicle);
     Expect(At<float>(SeatAt(vehicle,1),0x2E4)==1.0f,"reused vehicle identity does not inherit old input cleanup");
+    {
+        SetupGunner(false);
+        // More vehicles than buckets. At least two must share a lookup chain.
+        struct Truck {unsigned char v[kSeatCount+8],s[2*kSeatStride],control[16];};
+        static Truck fleet[kCrewBuckets*2+1]{};
+        for(auto& t:fleet) {
+            Put<void*>(t.v,kSelfCtrl,t.control);Put<int>(t.control,8,1);
+            Put<void*>(t.v,kSeats,t.s);Put<std::uint64_t>(t.v,kSeatCount,2);
+            for(unsigned i=0;i<2;++i) {
+                auto* seat=SeatAt(t.v,i);
+                Put<void*>(seat,kSeatRider,human);Put<void*>(seat,kSeatRiderCtrl,ctrl);
+                Put<float>(seat,0x2E4,1.0f);
+            }
+            RememberDriverPayload(t.v);
+            RememberGunnerInputs(t.v,1,SeatAt(t.v,1));
+        }
+        config.enabled=false;
+        for(std::size_t i=0;i<std::size(fleet);i+=2)NpcGunnersInput(fleet[i].v);
+        bool isolated=true;
+        for(std::size_t i=0;i<std::size(fleet);++i)
+            for(unsigned j=0;j<2;++j)isolated&=At<float>(SeatAt(fleet[i].v,j),0x2E4)==static_cast<float>(i%2);
+        Expect(isolated,"switch-off returns both controls only for the vehicle being visited, including bucket collisions");
+        // Half the pending vehicles disappear between visits. The reused
+        // addresses now carry somebody else's input and must remain untouched.
+        for(std::size_t i=1;i<std::size(fleet);i+=4)Put<void*>(fleet[i].v,kSelfCtrl,other);
+        ++frame;PurgeStaleWrites();
+        for(auto& t:fleet)NpcGunnersInput(t.v);
+        bool rebound=true;
+        for(std::size_t i=0;i<std::size(fleet);++i)
+            for(unsigned j=0;j<2;++j)rebound&=At<float>(SeatAt(fleet[i].v,j),0x2E4)==(i%4==1 ? 1.0f : 0.0f);
+        Expect(rebound && gunnerWrites.empty() && driverWrites.empty(),"stale purge keeps new occupants and releases remaining live writes");
+        RememberDriverPayload(fleet[1].v);
+        RememberGunnerInputs(fleet[1].v,1,SeatAt(fleet[1].v,1));
+        ResetDriverPayload();ResetGunnerInputs();
+        NpcGunnersInput(fleet[1].v);
+        Expect(gunnerWrites.empty() && driverWrites.empty() && At<float>(fleet[1].s,0x2E4)==1.0f &&
+               At<float>(SeatAt(fleet[1].v,1),0x2E4)==1.0f,"mission reset forgets all input writes without touching a reused vehicle");
+    }
     SetupGunner(false);
     unsigned char alternate[0x1600]{},alternateHolder[0x80]{};
     unsigned char* both[]={holder,alternateHolder};

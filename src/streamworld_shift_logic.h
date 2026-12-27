@@ -3,7 +3,9 @@
 // pass thresholds the analyzer (tests/autopilot/streamworld_shift_analyze.py) applies as well. No game, no Windows:
 // tools/streamworld_shift_check.cpp drives it.
 #pragma once
+#include <algorithm>
 #include <cmath>
+#include <functional>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -153,6 +155,82 @@ inline bool Empty(const float* lo,const float* hi) noexcept { return lo[0]>hi[0]
 inline bool Inside(const float* lo,const float* hi,const float* boundLo,const float* boundHi) noexcept {
     for(int i=0;i<3;++i)
         if(!(lo[i]<=boundHi[i]) || !(boundLo[i]<=hi[i]))return false;
+    return true;
+}
+
+// 0x231ED7 initializes both coordinates. 0x235E64 refreshes the
+// previous endpoint only after a collision step. It can differ from
+// the integrator position for several steps. Translate each as a point,
+// never the velocity, acceleration, W components or per-type data.
+constexpr bool SweepMode(std::uint32_t mode) noexcept {return mode<=2u;}
+struct RoundMove {
+    double currentError=0.,historyError=0.,spanError=0.;
+    bool history=false;
+};
+inline RoundMove MoveRound(float* current,float* previous,std::uint32_t mode,const float* by) noexcept {
+    RoundMove result;
+    result.history=previous && previous!=current && SweepMode(mode);
+    for(int i=0;i<3;++i) {
+        const double before=current[i];
+        current[i]+=by[i];
+        result.currentError=std::fmax(result.currentError,std::abs(before+by[i]-current[i]));
+        if(!result.history)continue;
+        const double from=previous[i];
+        previous[i]+=by[i];
+        result.historyError=std::fmax(result.historyError,std::abs(from+by[i]-previous[i]));
+        const double shift=(double(current[i])-previous[i])-(before-from);
+        result.spanError=std::fmax(result.spanError,std::abs(shift));
+    }
+    return result;
+}
+// A list node is not an identity. Move a repeated core address once
+// even when distinct nodes in the same registration list refer to it.
+template<typename Cores>
+inline void UniqueCores(Cores& cores) {
+    std::sort(cores.begin(),cores.end(),std::less<typename Cores::value_type>{});
+    cores.erase(std::unique(cores.begin(),cores.end()),cores.end());
+}
+
+// Diagnostic-only attribution for the streamed battle. Native property
+// slot 29 uses only the low 24 bits of id. Require the same generation
+// and owning world on the wrapper before relating it to a root.
+enum class MotionLink : unsigned { Listed, Unlisted, NoOwner, NoWrapper, Stale, Unknown, Count };
+inline MotionLink BodyLink(const void* world,std::uint32_t id,const void* wrapperWorld,std::uint32_t wrapperId,
+                           std::uint32_t currentId,const void* object,bool listed) noexcept {
+    if(!world || !wrapperWorld || (id&0xFFFFFFu)==0xFFFFFFu ||
+       world!=wrapperWorld || id!=wrapperId || id!=currentId)return MotionLink::Stale;
+    if(!object)return MotionLink::NoOwner;
+    return listed ? MotionLink::Listed : MotionLink::Unlisted;
+}
+
+struct Coverage {
+    bool before=false,after=false;
+    double room=0.,residual=0.,boxRoom=0.;
+};
+// Compare the complete translated centre with the translated expanded
+// AABB. The physics step tests AABB overlap in float, but shiftWorld
+// adds the position and its residual in double. The two are distinct.
+inline bool MotionCoverage(const float* high,const float* residual,const float* raw,const float* by,
+                           const float* lower,const float* upper,Coverage& result) noexcept {
+    float lo[3],hi[3];
+    AabbOf(raw,lo,hi);
+    if(Empty(lo,hi))return false;
+    Coverage next;
+    next.before=Inside(lo,hi,lower,upper);
+    for(int i=0;i<3;++i) {
+        const double centre=double(high[i])+residual[i]+by[i];
+        lo[i]+=by[i];hi[i]+=by[i];
+        if(!std::isfinite(centre) || !std::isfinite(lo[i]) || !std::isfinite(hi[i]) ||
+           !std::isfinite(lower[i]) || !std::isfinite(upper[i]) || !(lower[i]<upper[i]))return false;
+        if(i==1)continue;
+        const double r=std::fmin(centre-lower[i],upper[i]-centre);
+        const double box=std::fmin(double(lo[i])-lower[i],double(upper[i])-hi[i]);
+        if(i==0 || next.room>r)next.room=r;
+        if(i==0 || next.boxRoom>box)next.boxRoom=box;
+        next.residual=std::fmax(next.residual,std::fabs(double(residual[i])));
+    }
+    next.after=Inside(lo,hi,lower,upper);
+    result=next;
     return true;
 }
 

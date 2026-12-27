@@ -62,6 +62,10 @@ CELL = 4.0
 CELLS = 256
 SAMPLES = CELLS + 1
 POOL = 100  # one slot per complete 1024 m block in the 6000 m half-window
+# Steel Tide scatters projectiles far beyond its initial footprint. Five
+# slots still draw the far terrain, leaving 139 for its moving ground.
+STEEL_MAP = 'AF_STEELTIDE'
+STEEL_POOL = 144
 RING = 25                                 # the first RING slots are the 5 x 5 ring, the rest spares
 HEIGHT_OFFSET = -500.0
 HEIGHT_SCALE = float(np.float32(4000.0) / np.float32(65535.0))
@@ -110,16 +114,26 @@ def file_name(k: int) -> str:
     return FILE_FMT.format(k)
 
 
-def parking(k: int) -> tuple[float, float, float]:
+def pool_count(name: str) -> int:
+    """The sole larger pool belongs to the Steel Tide map, including its wide variant."""
+    return STEEL_POOL if name.upper() == STEEL_MAP else POOL
+
+
+def parking(k: int, count: int = POOL) -> tuple[float, float, float]:
     """Slot k's parked origin (x, y, z)."""
-    if not 0 <= k < POOL:
+    if count not in (POOL, STEEL_POOL) or not 0 <= k < count:
         raise IndexError(k)
     if k < RING:
         a, b = divmod(k, 5)
         return PARK_ORIGIN + a * BLOCK, PARK_Y, PARK_ORIGIN + b * BLOCK
-    layer, cell = divmod(k - RING, RING)
+    # Keep the original 100 entries byte-identical. Interleave the new
+    # spares in two unoccupied levels (-2200 and -1800), below the spawn
+    # ray and at least 200 m from any other surface in the same column.
+    extra = k >= POOL
+    layer, cell = divmod(k - (POOL if extra else RING), RING)
     row, col = divmod(cell, 5)
-    return PARK_ORIGIN + col * BLOCK, SPARE_Y + layer * SPARE_STEP, PARK_ORIGIN + row * BLOCK
+    y = SPARE_Y + layer * SPARE_STEP - (SPARE_STEP * .5 if extra else 0.)
+    return PARK_ORIGIN + col * BLOCK, y, PARK_ORIGIN + row * BLOCK
 
 
 def quantize(h: float) -> int:
@@ -289,9 +303,11 @@ class Stream:
     slots: tuple[Slot, ...]
 
 
-def default_stream() -> Stream:
-    slots = tuple(Slot(model_name(k), body_name(k), *parking(k)) for k in range(POOL))
-    return Stream(POOL, RING, BLOCK, CELL, SAMPLES, HEIGHT_OFFSET, HEIGHT_SCALE, FLAT_Q, slots)
+def default_stream(count: int = POOL) -> Stream:
+    if count not in (POOL, STEEL_POOL):
+        raise ValueError(f'unsupported stream pool size: {count}')
+    slots = tuple(Slot(model_name(k), body_name(k), *parking(k, count)) for k in range(count))
+    return Stream(count, RING, BLOCK, CELL, SAMPLES, HEIGHT_OFFSET, HEIGHT_SCALE, FLAT_Q, slots)
 
 
 def _name(s: str, size: int) -> bytes:

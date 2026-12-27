@@ -141,72 +141,170 @@ struct SkyFrame {
 SkyFrame sky,publishedSky;
 struct WetGrid {
     static constexpr int N=25;
-    static constexpr float pitch=1.35f;
-    float x=0,z=0,ground[N*N]{},sea[N*N]{},level[N*N]{};
-    int cursor=0;
-    float refresh=0;
-    bool raining=false;
+    using Terrain=water::Basin<N>;
+    water::Window<N> windows[2];
+    water::Stores stores{};
+    water::Waves waves{};
+    water::WindWaves drift{};
+    unsigned count=0;
+    float rain=0;
     std::vector<ShapePrim> tiles;
-    // An impact launches one coherent wave through adjacent tiles. Keep the latest
-    // two contacts, including splashes whose centres fall outside a tile.
-    struct Wave {float x=0,z=0,age=10,strength=0;};
-    Wave waves[2]{};
-    void Disturb(const float* at,float strength) noexcept {
-        if(tiles.empty())return;
-        if(waves[0].age<0.07f && waves[0].strength>=strength)return;
-        waves[1]=waves[0];waves[0]={at[0],at[2],0,strength};
+
+    // Also move the last published snapshot: a shifted frame may be
+    // presented before the next simulation step rebuilds the tiles.
+    void MoveTiles(std::vector<ShapePrim>& frame,const float* off) const noexcept {
+        for(auto& tile:frame) {
+            AddOffset(tile.pos,off);
+            if(tile.type!=static_cast<std::uint32_t>(ShapeType::liquid))continue;
+            for(auto* wave:{tile.color,tile.core})if(wave[3]>0.f) {
+                wave[0]+=off[0];wave[1]+=off[2];
+            }
+            tile.p[3]=drift.phase[0];tile.soft=drift.phase[1];
+        }
     }
-    // The local origin moved: a half finished scan carries on (what it did not find stays NaN).
+    // The world shifted while one of the surveys could still be half done.
     void MoveOrigin(const float* off) noexcept {
-        x+=off[0];z+=off[2];
-        for(int i=0;i<N*N;++i){ground[i]+=off[1];sea[i]+=off[1];level[i]+=off[1];}
-        for(auto& tile:tiles)AddOffset(tile.pos,off);
-        for(Wave& wave:waves){wave.x+=off[0];wave.z+=off[2];}
+        for(auto& window:windows)window.MoveOrigin(off);
+        waves.MoveOrigin(off);
+        drift.Offset(off[0],off[2]);
+        MoveTiles(tiles,off);
     }
-    bool PondAt(float px,float pz,float& surface) const noexcept {
-        if(!raining)return false;
-        for(const auto& t:tiles)if(t.p[0]>0 && std::fabs(t.pos[0]-px)<=pitch/2 && std::fabs(t.pos[2]-pz)<=pitch/2){
-            surface=t.pos[1]-0.012f;return true;
+    void Disturb(const float* at,float strength) noexcept {
+        for(unsigned i=0;i<count;++i)if(windows[i].ready && windows[i].active.Index(at[0],at[2])>=0) {
+            waves.Add(at,strength);return;
+        }
+    }
+    water::Surface Surface(float x,float y,float z) const noexcept {
+        water::Surface result{};result.film=stores.film;
+        float best=1.e9f;
+        for(unsigned j=0;j<count;++j)if(windows[j].ready) {
+            const auto& grid=windows[j].active;
+            const int cell=grid.Index(x,z);
+            if(cell<0)continue;
+            const auto s=grid.At(cell,stores);
+            const float surface=s.Wet() ? s.water : s.floor;
+            const float delta=std::fabs(surface-y);
+            if(delta<best && delta<.55f) {
+                result=s;best=delta;
+            }
+        }
+        return result;
+    }
+    bool PondAt(float x,float y,float z,float& surface) const noexcept {
+        for(unsigned i=0;i<count;++i)if(windows[i].ready) {
+            const auto& grid=windows[i].active;
+            const auto s=grid.At(grid.Index(x,z),stores);
+            // Discard a pond below a bridge. Sea tests keep their own
+            // native queries and account for the event's vertical reach.
+            if(s.Wet() && s.floor<=s.water && std::fabs(s.floor-y)<.25f &&
+               s.water>=y-.01f) {
+                surface=s.water;return true;
+            }
         }
         return false;
     }
-    void Tick(float dt,float rain) {
-        if(dt<=0 || !MapRayReady())return;
-        float eye[3];
-        if(!ListenerPosition(eye))return;
-        if(raining!=(rain>0)){
-            raining=rain>0;cursor=0;refresh=0;
-            if(!raining)tiles.erase(std::remove_if(tiles.begin(),tiles.end(),
-                [](const ShapePrim& t){return t.p[0]>0;}),tiles.end());
+    void RainSound(const float* pos,float& amount,float& drips) const noexcept {
+        water::RainAt(windows,count,pos,stores.eave,amount,drips);
+    }
+
+    static water::Column Probe(float x,float y,float z,bool wet) noexcept {
+        water::Column c{};
+        float seaY=0.f;
+        if(SeaAt(x,z,&seaY)==Sea::water && std::isfinite(seaY))c.sea=seaY;
+        if(!wet)return c;
+        // Start at head height rather than 60 m in the sky. A downward
+        // ray from the sky would find a bridge deck instead of its floor.
+        const float top[]{x,y+1.5f,z},bottom[]{x,y-30.f,z};
+        float hit[3]{};
+        if(MapGroundRay(top,bottom,hit)>=0 && std::isfinite(hit[1]))c.floor=hit[1];
+        const float upper=std::isfinite(c.floor) && !(c.sea>c.floor) ? c.floor : c.sea;
+        if(std::isfinite(upper)) {
+            const float start[]{x,upper+.08f,z},end[]{x,upper+150.f,z};
+            if(MapFixedRay(start,end,hit)>=0.f && std::isfinite(hit[1]))c.roof=hit[1];
         }
-        if(!cursor){
-            const float nextX=(std::round(eye[0]/pitch)-N/2)*pitch;
-            const float nextZ=(std::round(eye[2]/pitch)-N/2)*pitch;
-            refresh-=dt;
-            if(refresh>0 && std::fabs(nextX-x)<pitch*2 && std::fabs(nextZ-z)<pitch*2)return;
-            x=nextX;z=nextZ;
+        return c;
+    }
+    void DrawDrip(const Terrain& terrain,int i,int below,float dt) {
+        const float h=terrain.columns[i].roof-terrain.columns[below].floor;
+        const float x=.4f*terrain.X(i)+.6f*terrain.X(below),z=.4f*terrain.Z(i)+.6f*terrain.Z(below);
+        const auto seed=atmosphere::HashU32(static_cast<std::uint32_t>(i));
+        const float fall=std::sqrt(2.f*h/9.81f);
+        const float period=fall+.12f+.36f*atmosphere::Hash01(seed);
+        const float t=std::fmod(sky.time+period*atmosphere::Hash01(seed+1),period);
+        const float floor=terrain.columns[below].floor;
+        if(t>=fall) {
+            if(t-fall<dt) {
+                const float at[]{x,floor,z};
+                Disturb(at,stores.eave*.075f);
+            }
+            return;
         }
-        for(int budget=0;budget<16 && cursor<N*N;++budget,++cursor){
-            float px=x+pitch*(cursor%N),pz=z+pitch*(cursor/N);
-            sea[cursor]=ground[cursor]=NAN;
-            float h=0;
-            if(SeaAt(px,pz,&h)==Sea::water)sea[cursor]=h;
-            if(rain<=0)continue;
-            float top[]={px,eye[1]+60,pz},bottom[]={px,eye[1]-35,pz},hit[3]{};
-            if(MapGroundRay(top,bottom,hit)>=0 && std::fabs(hit[1]-eye[1])<30)ground[cursor]=hit[1];
+        const float* wind=pool->Wind();
+        auto point=[&](float time,float* p){
+            const float drift=.06f*time*time;
+            p[0]=x+wind[0]*drift;p[1]=floor+h-4.905f*time*time;p[2]=z+wind[2]*drift;
+        };
+        float a[3],b[3];point(t,a);point((std::max)(0.f,t-.018f),b);
+        if(t<.025f)return;
+        constexpr float tint[]{.35f,.48f,.59f},glint[]{.65f,.78f,.86f};
+        shapes::EmitCapsule(a,b,.007f,.24f,tint,glint,.34f*stores.eave,.3f,.035f,1.f,tiles);
+    }
+    void Tick(float dt) {
+        if(!(dt>0.f))return;
+        waves.Advance(dt);
+        const float* wind=pool->Wind();
+        drift.Step(dt,wind[0],wind[2]);
+        float eyes[2][3]{};
+        if(!MapRayReady() || !ListenerPosition(eyes[0])) {
+            count=0;tiles.clear();for(auto& w:windows)w.Clear();return;
         }
-        if(cursor<N*N)return;
-        cursor=0;refresh=rain>0 ? 1.f : 5.f;tiles.clear();
-        if(rain>0)atmosphere::PuddleWaterLevel<N>(ground,level,pitch);
-        for(int i=0;i<N*N;++i){
-            bool pond=rain>0 && level[i]>ground[i] && level[i]-ground[i]<0.5f &&
-                      (!std::isfinite(sea[i]) || ground[i]>sea[i]);
-            if(!pond && !std::isfinite(sea[i]))continue;
-            float pos[]={x+pitch*(i%N),(pond ? level[i] : sea[i])+0.012f,z+pitch*(i/N)};
-            auto tile=shapes::Blank(ShapeType::liquid,pos,0.0f,1);
-            tile.u[0]=tile.v[2]=pitch*0.5f;
-            tile.p[0]=pond ? 1.0f : 0.0f;
-            tiles.push_back(tile);
+        count=1;
+        unsigned char* humans[2]{};
+        const int n=LocalPlayers(humans,2);
+        for(int j=0;j<n;++j) {
+            if(!humans[j] || humans[j]==PlayerHuman() || !Readable(humans[j],edf::kPosition+12))continue;
+            std::memcpy(eyes[1],humans[j]+edf::kPosition,12);
+            const float dx=eyes[0][0]-eyes[1][0],dy=eyes[0][1]-eyes[1][1],dz=eyes[0][2]-eyes[1][2];
+            if(dx*dx+dy*dy+dz*dz>16.f)count=2;
+        }
+        if(count<2)windows[1].Clear();
+        tiles.clear();
+        const bool wet=rain>0 || stores.SurveyRain();
+        for(unsigned j=0;j<count;++j) {
+            auto& window=windows[j];
+            window.Survey(dt,eyes[j],wet,(wet ? 8 : 16)/static_cast<int>(count),Probe);
+            if(!window.ready)continue;
+            const auto& terrain=window.active;
+            if(!terrain.hasWater && stores.eave<=.01f)continue;
+            int drips=0;
+            for(int step=0;step<N*N;++step) {
+                const int i=water::Window<N>::IndexOf(step);
+                const float px=terrain.X(i),pz=terrain.Z(i);
+                const auto surface=terrain.At(i,stores);
+                if(!surface.Wet() && !(stores.eave>.01f && drips<18 && std::isfinite(surface.roof)))continue;
+                if(j && windows[0].ready) {
+                    const auto& first=windows[0].active;
+                    const int old=first.Index(px,pz);
+                    if(old>=0 && std::fabs(first.origin[1]-terrain.origin[1])<2.f) {
+                        const auto previous=first.At(old,stores);
+                        if(previous.Wet() || !surface.Wet())continue;
+                    }
+                }
+                if(stores.eave>.01f && drips<18 && std::isfinite(surface.roof)) {
+                    const int below=terrain.RunoffNeighbour(i);
+                    if(below>=0){DrawDrip(terrain,i,below,dt);++drips;}
+                }
+                if(!surface.Wet())continue;
+                const bool pond=surface.water>surface.floor && !(terrain.columns[i].sea>surface.floor);
+                const float opacity=pond ? atmosphere::Smooth(.002f,.022f,surface.water-surface.floor) : 1.f;
+                float pos[]{px,surface.water+.012f,pz};
+                auto tile=shapes::Blank(ShapeType::liquid,pos,drift.phase[1],opacity);
+                tile.u[0]=tile.v[2]=Terrain::pitch*.5f;
+                tile.p[0]=pond ? 1.f : 0.f;tile.p[1]=sky.time;tile.p[2]=surface.exposed ? rain : 0.f;
+                tile.p[3]=drift.phase[0];
+                waves.At(pos,tile.color,tile.core);
+                tiles.push_back(tile);
+            }
         }
     }
 };
@@ -219,15 +317,5 @@ void TickAtmosphere(float dt) {
     sky.shower=std::fmax(0.0f,sky.shower-dt);
     WeatherSync::shower=sky.shower>0 ? 1u : 0u;
     {SequenceLock guard;sequence.Advance(dt);sky.rewind=sequence.frame;}
-    const float rain=0.01f*(std::max)(WeatherSync::rain.load(),WeatherSync::remoteRain.load());
-    waterGrid->Tick(dt,rain);
-    for(auto& wave:waterGrid->waves)wave.age+=dt;
-    for(auto& tile:waterGrid->tiles){
-        tile.p[1]=sky.time;tile.p[2]=rain;
-        for(int j=0;j<2;++j){
-            const auto& wave=waterGrid->waves[j];
-            float* target=j ? tile.core : tile.color;
-            target[0]=wave.x;target[1]=wave.z;target[2]=wave.age;target[3]=wave.age<2 ? wave.strength : 0;
-        }
-    }
+    waterGrid->Tick(dt);
 }

@@ -152,7 +152,10 @@ static float SceneRay(const float* a,const float* b,float* hit,bool moving) noex
     return best*std::sqrt(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]);
 }
 float MapRay(const float* a,const float* b,float* hit) noexcept {return SceneRay(a,b,hit,true);}
-float MapFixedRay(const float* a,const float* b,float* hit) noexcept {return SceneRay(a,b,hit,false);}
+// Jet target-height and line-of-sight queries ignore moving hulls on
+// the map layer. Terrain and static buildings still occlude the ray.
+unsigned fixedProbeCount=0;
+float MapFixedRay(const float* a,const float* b,float* hit) noexcept {++fixedProbeCount;return SceneRay(a,b,hit,false);}
 float AircraftObstacleRayEx(const float* a,const float* b,const void*,const void*,obstacle::HullHit* out) noexcept {
     obstacle::HullHit local{};
     obstacle::HullHit& dst=out ? *out : local;
@@ -226,10 +229,11 @@ bool WastedFire(const void*,const void* target) noexcept { return target && targ
 bool HoldFire(const void*,const void* target,const float*,float,float,float*) noexcept { return target && target==simWasted; }
 bool GunBarrel(const unsigned char*,const unsigned char*,float*,float*) noexcept { return false; }
 bool ReadCheckedStore(unsigned char*,Store&) noexcept { return false; }
+int ReadFlightStores(unsigned char* const*,int,Store*) noexcept { return 0; }
 unsigned char *simReleased=nullptr,*simBomb=nullptr;
 const float *bombPos=nullptr,*bombVel=nullptr;
 void TriggerStore(const Store& s) noexcept { simReleased=s.weapon; }
-bool StoreLands(const Store& s,float,float* at,float* sec) noexcept {
+bool StoreLands(const Store& s,float,float* at,float* sec,const rounds::AimWindow*) noexcept {
     if(!simBomb || s.weapon!=simBomb)return false;
     if(bombPos) {
         // Flat range, impact fuse, inherited velocity and 3 m/s forward ejection.
@@ -772,6 +776,83 @@ int SweepLocks() {
     return failures;
 }
 
+// The shared flyer classification is keyed by both object and current
+// control block. A bucket collision is never a second target or another ray.
+int FormationTargets() {
+    int bad=0;
+    auto check=[&](bool ok,const char* what) {
+        if(!ok){std::printf("flight target FAIL: %s\n",what);++bad;}
+    };
+    const auto savedMs=nowMs;
+    nowMs=3000;
+    const float pos[3]={0,0,0},nose[3]={0,0,1};
+    std::vector<unsigned char> body(kBodySize),ctrl(kCtrlSize),targets(1025*0x400);
+    auto at=[&](int i){return targets.data()+i*0x400;};
+    for(auto& entry:jets)entry=Jet{};
+    Jet& j=jets[0];
+    Place(j,body.data(),ctrl.data(),Role::fighter,pos,nose,180,0);
+    j.loadSet=true;j.loadPrefer=Prefer::any;j.flight=37;
+    auto pick=[&](float range=1800.f) {
+        j.t=Aim{};
+        PickTarget(j,body.data(),pos,pos,range,kDt,nowMs);
+        return j.t.target;
+    };
+    auto point=[&](int i,float height,float z) {
+        SimEnemy e{at(i),{0,height,z}};
+        std::memcpy(at(i)+kPosition,e.aim,12);
+        return e;
+    };
+    ResetTargets();
+    unsigned start=fixedProbeCount;
+    // More identities than fit in the direct index. Re-visit all in
+    // reverse so successful and displaced entries exercise the same rule.
+    for(int i=0;i<1025;++i) {
+        simEnemies={point(i,(i&1)?90.f:0.f,180.f)};
+        check(pick()==at(i) && j.t.flyer==((i&1)!=0),"initial height");
+    }
+    nowMs+=499;
+    for(int i=1024;i>=0;--i) {
+        simEnemies={point(i,(i&1)?0.f:90.f,180.f)};
+        check(pick()==at(i) && j.t.flyer==((i&1)!=0),"shared interval");
+    }
+    check(fixedProbeCount-start==1025,"collisions do not recast");
+    ++nowMs;
+    check(pick()==at(0) && j.t.flyer && fixedProbeCount-start==1026,"probe expires at 500 ms");
+    simEnemies={point(0,0.f,180.f)};
+    Put<void*>(at(0),kSelfCtrl,ctrl.data());
+    check(pick()==at(0) && !j.t.flyer && fixedProbeCount-start==1027,"replacement at the same address");
+    nowMs+=3000;
+    simEnemies={point(0,90.f,180.f)};
+    check(pick()==at(0) && j.t.flyer && fixedProbeCount-start==1028,"prune removes old identities");
+    ResetTargets();
+    simEnemies={point(0,0.f,180.f)};
+    check(pick()==at(0) && !j.t.flyer && fixedProbeCount-start==1029,"mission reset clears targeting");
+    // Over 64 occupied keys exercise collisions. Every member of the same
+    // flight adds a cost, including two targeting the very same object.
+    for(int i=1;i<kMaxJets;++i) {
+        jets[i].ref=j.ref;jets[i].seen=nowMs;jets[i].flight=j.flight;
+        jets[i].t.target=at(i);
+    }
+    simEnemies={point(1,0,100),point(2,0,1000)};
+    check(pick()==at(1),"equal numbers of claims");
+    jets[3].t.target=at(1);
+    check(pick()==at(2),"duplicate claims count");
+    jets[3].hostileBody=true;
+    check(pick()==at(1),"hostile claims ignored");
+    jets[3].hostileBody=false;
+    jets[3].phase=jetphase::Phase::withdraw;
+    check(pick()==at(1),"departing claims ignored");
+    for(int i=1;i<kMaxJets;++i) {
+        simEnemies={point(i,0,100),point(800,0,500)};
+        check(pick()==at(i==3 ? 3 : 800),"distinct targets stay distinct");
+    }
+    simEnemies.clear();ResetTargets();
+    for(auto& entry:jets)entry=Jet{};
+    nowMs=savedMs;
+    std::printf("shared target heights and formation claims: %d failures\n",bad);
+    return bad;
+}
+
 int SelfTest(const char* outDir) {
     const std::string logPath=std::string(outDir)+"/selftest.log";
     logFile=std::fopen(logPath.c_str(),"w");
@@ -779,7 +860,7 @@ int SelfTest(const char* outDir) {
     // A world big enough that no case reaches the play edge's soft line (src/airbound.h, the edge suite's business): an
     // entry 2600 m out, a dive's pull-out run out to 4 km.
     config.bigWorld=20000.0f;
-    int bad=SweepLocks(),cases=0;
+    int bad=SweepLocks()+FormationTargets(),cases=0;
     for(bool mixed:{false,true})for(float crossing:{0.0f,15.0f})if(!BombCase(crossing,mixed))++bad;
     {
         auto check=[&](const char* name,bool ok) {

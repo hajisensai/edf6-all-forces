@@ -142,7 +142,9 @@ public:
         if(entries_.empty() || maxOut==0)return;
         struct Ranked { Packed p; float score; };
         std::vector<Ranked> ranked;
-        ranked.reserve(entries_.size());
+        const bool rank=entries_.size()>maxOut;
+        if(rank)ranked.reserve(entries_.size());
+        else out.reserve(entries_.size());
         const bool hasCam=Finite3(camPos) && std::isfinite(maxDist) && maxDist>0.0f;
         for(const Entry& e:entries_) {
             const float env=Envelope(e);
@@ -163,9 +165,11 @@ public:
             p.radius=r;
             p.color[0]=c0;p.color[1]=c1;p.color[2]=c2;
             p.wrap=e.wrap;p.falloff=e.falloff;
+            if(!rank){out.push_back(p);continue;}
             const float score=(r*peak)/(dist>2.0f ? dist : 2.0f);
             ranked.push_back({p,score});
         }
+        if(!rank)return;
         if(ranked.size()>maxOut) {
             std::nth_element(ranked.begin(),ranked.begin()+static_cast<std::ptrdiff_t>(maxOut),ranked.end(),
                              [](const Ranked& a,const Ranked& b){ return a.score>b.score; });

@@ -60,8 +60,8 @@ using AddHitFn=void(__fastcall*)(void*,const unsigned char*);
 
 void __fastcall TargetAddHit(void* collector,const unsigned char* hit) {
     const auto self=static_cast<TargetHits*>(collector);
-    const std::uint32_t body=At<std::uint32_t>(hit,kHitBody)&0xFFFFFF;
-    if(body==0xFFFFFF)return;
+    const std::uint32_t body=At<std::uint32_t>(hit,kHitBody);
+    if((body&0xFFFFFFu)==0xFFFFFFu)return;
     if(split::Counts(reinterpret_cast<BodyObjectFn>(image+kBodyObject)(body),self->target))
         reinterpret_cast<AddHitFn>(image+kHitAdd)(collector,hit);
 }

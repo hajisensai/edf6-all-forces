@@ -6,8 +6,9 @@
 // WaitForSingleObject(INFINITE)；worker 每次 lock xadd 只领一个下标；调用线程只等不干。
 // 这里：
 //  - 一个 64 位票据 = 代号 24 位 | 块数 20 位 | 已领 20 位。派发写好描述后一次 store 发布，
-//    worker 与调用线程都用 CAS 领块；CAS 成功意味着本批还没汇合完，描述在它跑完这一块之前不会被改。
-//  - 唤醒：worker 闲下来先短自旋，再 WaitOnAddress(票据)；派发只叫醒「块数 − 1」个睡着的 worker，
+//    worker 与调用线程都用 CAS 逐块认领；没块可领时一次性归还本线程的完成数。
+//    只要还有一块没有归还，汇合就不会结束，本批描述也不会被改写。
+//  - 唤醒：worker 闲下来先短自旋，若还有线程在跑本批就提早休眠，再 WaitOnAddress(票据)；派发只叫醒「块数 − 1」个睡着的 worker，
 //    够多时一次 WakeByAddressAll。「宣布要睡 / 发布后读睡眠数」两边都是 seq_cst，不丢唤醒。
 //  - 汇合：调用线程先帮着领块跑（help-first），领空后等 pending 归零：短自旋，再 WaitOnAddress(pending)；
 //    把 pending 减到 0 的那个 worker 在调用线程宣布要睡时才叫醒它（同样 seq_cst 成对）。
@@ -61,7 +62,7 @@ inline long long Qpc() noexcept {LARGE_INTEGER v;QueryPerformanceCounter(&v);ret
 struct alignas(64) Pool {
     // ---- 热字段各占一行 ----
     alignas(64) std::atomic<std::uint64_t> ticket{0};
-    alignas(64) std::atomic<int> pending{0};        // 已发布未跑完的块
+    alignas(64) std::atomic<int> pending{0};        // 已发布、尚未报告完成的块
     std::atomic<int> joinWaiting{0};                // 调用线程宣布要睡在 pending 上
     alignas(64) std::atomic<int> sleepers{0};       // 宣布要睡在 ticket 上的 worker
     std::atomic<bool> quit{false};
@@ -69,6 +70,8 @@ struct alignas(64) Pool {
     alignas(64) Loop loop=nullptr;
     void* data=nullptr;
     int jobs=0,width=1;
+    unsigned fullChunks=0;                         // 前缀用 width，最后一轮用更小的块平衡收尾
+    int tailWidth=1;
     bool ranges=false;
     // ---- 配置（Init 后不变）----
     unsigned workers=0;
@@ -87,44 +90,58 @@ struct alignas(64) Pool {
 
     // 一块作业；MXCSR 由调用者换好。
     void RunChunk(unsigned chunk) const noexcept {
-        const int first=static_cast<int>(chunk)*width;
-        const int n=(jobs-first<width) ? jobs-first : width;
+        const int part=chunk<fullChunks ? width : tailWidth;
+        const int first=chunk<fullChunks ? static_cast<int>(chunk)*width :
+            static_cast<int>(fullChunks)*width+static_cast<int>(chunk-fullChunks)*tailWidth;
+        const int n=(jobs-first<part) ? jobs-first : part;
         if(ranges)loop(data,first,n);
         else for(int i=0;i<n;++i)loop(data,first+i,1);
     }
-    void FinishChunk() noexcept {
-        if(pending.fetch_sub(1,std::memory_order_seq_cst)==1 && joinWaiting.load(std::memory_order_seq_cst))
-            WakeByAddressSingle(&pending);
-    }
-    // 领一块并跑完；没得领返回 false。t 是最近读到的票据（失败时更新）。
-    bool TryRunOne(std::uint64_t& t,bool caller) noexcept {
+    // 仍然逐块认领，不预占以后的块。pending 只有汇合需要，不参与分配。
+    // CAS 第一次成功后，至少一块尚未归还，故此轮不会跨批。每个参与者只需
+    // 一次 RMW 发布所有写入，归还后不得再读 loop、data、measure 等描述。
+    void Drain(std::uint64_t& t,bool caller) noexcept {
+        int finished=0;
         while(Claimable(t)) {
-            if(ticket.compare_exchange_weak(t,t+1,std::memory_order_acq_rel,std::memory_order_acquire)) {
-                RunChunk(CursorOf(t));
-                if(caller && measure)stats.callerChunks.fetch_add(1,std::memory_order_relaxed);
-                FinishChunk();
-                t=ticket.load(std::memory_order_acquire);
-                return true;
-            }
+            if(!ticket.compare_exchange_weak(t,t+1,std::memory_order_acq_rel,std::memory_order_acquire))continue;
+            RunChunk(CursorOf(t));
+            ++finished;
+            t=ticket.load(std::memory_order_acquire);
         }
-        return false;
+        if(!finished)return;
+        if(caller && measure)stats.callerChunks.fetch_add(static_cast<unsigned>(finished),std::memory_order_relaxed);
+        if(pending.fetch_sub(finished,std::memory_order_seq_cst)==finished && joinWaiting.load(std::memory_order_seq_cst))
+            WakeByAddressSingle(&pending);
     }
 
     // ---- worker 线程主循环（Stop 后返回）----
     void WorkerMain() noexcept {
-        _mm_setcsr(mxcsr);
         std::uint64_t t=ticket.load(std::memory_order_acquire);
         for(;;) {
             if(quit.load(std::memory_order_acquire))return;
-            if(TryRunOne(t,false))continue;
+            if(Claimable(t)) {
+                // The preceding animation or scene range may have left
+                // exception flags set. Start every new batch clean.
+                _mm_setcsr(mxcsr);
+                Drain(t,false);
+                continue;
+            }
             // 没得领：短自旋等下一批（批与批常常挨着），再睡。
             const std::uint64_t seen=t;
             if(workerSpinTicks>0) {
-                const long long until=Qpc()+workerSpinTicks;
+                const auto now=Qpc();
+                const auto until=now+workerSpinTicks;
+                const auto early=now+workerSpinTicks/4;
                 for(unsigned i=1;;++i) {
                     _mm_pause();
                     t=ticket.load(std::memory_order_acquire);
-                    if(t!=seen || ((i&31)==0 && Qpc()>=until))break;
+                    if(t!=seen)break;
+                    if((i&31)==0) {
+                        // 本批已领空且还未完成，新批尚不能发布。这里的 pending
+                        // 只影响自旋时长，睡前仍按原协议登记并复查票据。
+                        const auto at=Qpc();
+                        if(at>=until || (at>=early && pending.load(std::memory_order_relaxed)>0))break;
+                    }
                 }
                 if(t!=seen)continue;
             }
@@ -154,7 +171,23 @@ struct alignas(64) Pool {
     void Publish(Loop fn,void* records,int count,bool rangeLoop,bool help=true) noexcept {
         loop=fn;data=records;jobs=count;ranges=rangeLoop;
         width=ChunkWidth(count,workers+1);
-        const unsigned chunks=Chunks(count,width);
+        unsigned chunks=Chunks(count,width);
+        fullChunks=chunks;
+        tailWidth=width;
+        // 模型动画的单项耗时不均。保留大块前缀，只把最后一轮拆细；
+        // 下标连续且逐块领取，尾段块数放不进票据时用原来的划分。
+        const unsigned wave=workers+1;
+        if(width>=16 && chunks>wave) {
+            const unsigned prefix=chunks-wave;
+            const int left=count-static_cast<int>(prefix)*width;
+            const int smaller=width/4;
+            const unsigned tail=Chunks(left,smaller);
+            if(tail<=kMaxChunks-prefix) {
+                fullChunks=prefix;
+                tailWidth=smaller;
+                chunks=prefix+tail;
+            }
+        }
         pending.store(static_cast<int>(chunks),std::memory_order_relaxed);
         epoch=NextEpoch(epoch);
         ticket.store(MakeTicket(epoch,chunks,0),std::memory_order_seq_cst);
@@ -180,8 +213,10 @@ struct alignas(64) Pool {
             const unsigned saved=_mm_getcsr();
             if(saved!=mxcsr)_mm_setcsr(mxcsr);
             std::uint64_t t=ticket.load(std::memory_order_acquire);
-            while(EpochOf(t)==epoch && TryRunOne(t,true)) {}
-            if(saved!=mxcsr)_mm_setcsr(saved);
+            if(EpochOf(t)==epoch)Drain(t,true);
+            // Even when the caller entered with the pool's MXCSR,
+            // a job may have raised sticky floating-point flags.
+            _mm_setcsr(saved);
         }
         const long long idle=measure ? Qpc() : 0;
         if(pending.load(std::memory_order_acquire)!=0) {
@@ -192,14 +227,18 @@ struct alignas(64) Pool {
                     if((i&31)==0 && Qpc()>=until)break;
                 }
             }
-            for(;;) {
+            // 自旋期间已经完成就不写等待标志。登记后仍用 seq_cst 复查，
+            // 包括虚假唤醒后的每次重试，和最后一名完成者的通知配对。
+            if(pending.load(std::memory_order_acquire)!=0) {
                 joinWaiting.store(1,std::memory_order_seq_cst);
-                int v=pending.load(std::memory_order_seq_cst);
-                if(v==0)break;
-                if(measure)stats.joinSleeps.fetch_add(1,std::memory_order_relaxed);
-                WaitOnAddress(&pending,&v,sizeof(v),INFINITE);
+                for(;;) {
+                    int v=pending.load(std::memory_order_seq_cst);
+                    if(v==0)break;
+                    if(measure)stats.joinSleeps.fetch_add(1,std::memory_order_relaxed);
+                    WaitOnAddress(&pending,&v,sizeof(v),INFINITE);
+                }
+                joinWaiting.store(0,std::memory_order_relaxed);
             }
-            joinWaiting.store(0,std::memory_order_relaxed);
         }
         // pending 的最后一次减（seq_cst RMW）与这里的读同步：各块的写入此后可见。
         std::atomic_thread_fence(std::memory_order_acquire);
@@ -213,7 +252,7 @@ struct alignas(64) Pool {
         if(saved!=mxcsr)_mm_setcsr(mxcsr);
         if(rangeLoop)fn(records,0,count);
         else for(int i=0;i<count;++i)fn(records,i,1);
-        if(saved!=mxcsr)_mm_setcsr(saved);
+        _mm_setcsr(saved);
         if(counted) {
             stats.inlined.fetch_add(1,std::memory_order_relaxed);
             stats.jobs.fetch_add(static_cast<unsigned>(count),std::memory_order_relaxed);

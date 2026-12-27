@@ -34,7 +34,7 @@ constexpr std::size_t kHavokGlobal=0x20B2958;   // g; the hknp world *(g+0x68)
 constexpr std::size_t kHknpWorld=0x68;
 constexpr std::size_t kWrapperId=0xF0,kWrapperWorld=0x100,kWorldOf=0x58,kWorldIface=0x18;
 constexpr std::size_t kIfaceBodies=0x20,kIfaceManager=0x08,kManagerCount=0x20;
-constexpr std::size_t kBodyStride=0xB0,kBodyFlags=0x54,kBodyQuality=0x89;
+constexpr std::size_t kBodyStride=0xB0,kBodyId=0x50,kBodyFlags=0x54,kBodyQuality=0x89;
 constexpr std::size_t kBodyManagerVtable=0x18BC9C0;
 using IfaceFn=void(__fastcall*)(void* iface,std::uint32_t id,std::uint32_t arg,std::uint32_t mode,std::uint32_t queue);
 
@@ -71,18 +71,8 @@ bool LibraryIsStock(const unsigned char* world,unsigned& badId) noexcept {
 }
 
 // ---- the chassis ledger: what the plugin changed on which chassis body, to put back ----
-struct Changed {
-    const void* wrapper;
-    std::uint32_t id;
-    std::uint8_t original,applied;   // applied == original: quality untouched
-    bool flipped;                    // the plugin set body flag 0x2000
-};
-constexpr int kMostChanged=64;
-Changed changed[kMostChanged];
-int changedCount=0;
+ChassisLedger ledger;
 SRWLOCK ledgerLock=SRWLOCK_INIT;
-
-void Drop(int i) noexcept { changed[i]=changed[--changedCount]; }
 
 struct Chassis { unsigned char* iface; unsigned char* body; std::uint32_t id; };
 bool ChassisBody(const void* wrapper,Chassis& out) noexcept {
@@ -93,10 +83,10 @@ bool ChassisBody(const void* wrapper,Chassis& out) noexcept {
     const unsigned char* const mgr=iface+kIfaceManager;
     if(At<const void*>(iface,0)!=image+kIfaceVtable || At<const void*>(mgr,0)!=image+kBodyManagerVtable)return false;
     const std::uint32_t id=At<std::uint32_t>(wrapper,kWrapperId);
-    if((id&0xFFFFFF)>=At<std::uint32_t>(mgr,kManagerCount))return false;
+    if((id&kIndexMask)==kIndexMask || (id&kIndexMask)>=At<std::uint32_t>(mgr,kManagerCount))return false;
     auto* bodies=At<unsigned char*>(iface,kIfaceBodies);
     if(!bodies)return false;
-    out={iface,bodies+std::size_t(id&0xFFFFFF)*kBodyStride,id};
+    out={iface,bodies+std::size_t(id&kIndexMask)*kBodyStride,id};
     return true;
 }
 void Call(const Chassis& c,std::size_t slot,std::uint32_t arg) noexcept {
@@ -109,25 +99,17 @@ void ChassisLocked(const void* wrapper,const Chassis& c) noexcept {
     const bool on=libraryOk.load() && wanted.load(std::memory_order_relaxed) && !creep::Off(creep::kQuality);
     const bool flip=on && flipWanted.load(std::memory_order_relaxed);
     const unsigned target=static_cast<unsigned>(chassisTarget.load(std::memory_order_relaxed));
-    const std::uint8_t now=At<std::uint8_t>(c.body,kBodyQuality);
-    const bool hasFlip=(At<std::uint32_t>(c.body,kBodyFlags)&kBodyFlagFlipBackface)!=0;
-    int at=-1;
-    for(int i=0;i<changedCount;++i)if(changed[i].wrapper==wrapper){at=i;break;}
-    // An entry for another body, or a quality the game has set since: the game's again, forgotten.
-    if(at>=0 && (changed[at].id!=c.id || now!=changed[at].applied)){Drop(at);at=-1;}
-    Changed e=at>=0 ? changed[at] : Changed{wrapper,c.id,now,now,false};
-    const std::uint8_t want=on ? Upgrade(e.original,target) : e.original;
-    if(now!=want){Call(c,kSlotSetQuality,want);e.applied=want;}
-    if(flip && !hasFlip && !e.flipped){Call(c,kSlotAddFlags,kBodyFlagFlipBackface);e.flipped=true;}
-    if(!flip && e.flipped){Call(c,kSlotClearFlags,kBodyFlagFlipBackface);e.flipped=false;}
-    const bool keep=e.applied!=e.original || e.flipped;
-    if(at>=0) { if(keep)changed[at]=e; else Drop(at); }
-    else if(keep && changedCount<kMostChanged)changed[changedCount++]=e;
-    else if(keep) {
-        // No room: put this one back now rather than leave a change nothing remembers.
-        if(e.applied!=e.original)Call(c,kSlotSetQuality,e.original);
-        if(e.flipped)Call(c,kSlotClearFlags,kBodyFlagFlipBackface);
-    }
+    const auto flags=At<std::uint32_t>(c.body,kBodyFlags);
+    if(!LiveChassis(c.id,At<std::uint32_t>(c.body,kBodyId),flags))return;
+    const auto now=At<std::uint8_t>(c.body,kBodyQuality);
+    const bool hasFlip=(flags&kBodyFlagFlipBackface)!=0;
+    auto* const e=ledger.Track(wrapper,c.id,now,(on && Upgrade(now,target)!=now) || (flip && !hasFlip));
+    if(!e)return;
+    const std::uint8_t want=on ? Upgrade(e->original,target) : e->original;
+    if(now!=want){Call(c,kSlotSetQuality,want);e->applied=want;}
+    if(flip && !hasFlip && !e->flipped){Call(c,kSlotAddFlags,kBodyFlagFlipBackface);e->flipped=true;}
+    if(!flip && e->flipped){Call(c,kSlotClearFlags,kBodyFlagFlipBackface);e->flipped=false;}
+    if(e->applied==e->original && !e->flipped)ledger.Drop(e);
 }
 void ChassisStep(const void* wrapper) noexcept {
     Chassis c{};
@@ -191,7 +173,7 @@ void BodyQualityFrame() noexcept {
     RebuildTable();
     checkedWorld.store(world);
     AcquireSRWLockExclusive(&ledgerLock);
-    changedCount=0;   // the last world's bodies are gone with it
+    ledger.Clear();  // the last world's bodies are gone with it
     ReleaseSRWLockExclusive(&ledgerLock);
     unsigned bad=0xFF;
     bool ok=false;

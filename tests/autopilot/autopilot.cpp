@@ -1166,6 +1166,7 @@ void RunCommand(const char* text) noexcept {
     if(sscanf_s(text,"%31s",word,static_cast<unsigned>(sizeof(word)))!=1)return;
     Log("CMD %s",text);
     if(!std::strcmp(word,"mem"))LogMemory("cmd");
+    else if(!std::strcmp(word,"memmap")){LogMemory("snapshot");LogMemoryMap("snapshot");}
     else if(!std::strcmp(word,"quit")){LogMemory("quit");Quit();}
     else if(!std::strcmp(word,"mission"))AskMission(text);
     else if(!std::strcmp(word,"cycle"))AskCycle(text);

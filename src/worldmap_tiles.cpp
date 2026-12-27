@@ -27,7 +27,8 @@ bool ReadAt(HANDLE file,std::uint64_t offset,void* to,DWORD size) noexcept {
 
 }  // namespace
 
-bool DecodeJpeg(const std::uint8_t* data,std::size_t size,TilePixels& out) {
+static bool ReadJpegRows(const std::uint8_t* data,std::size_t size,unsigned first,unsigned rows,
+                         bool whole,TilePixels& out) {
     out.w=out.h=0;
     out.bgra.clear();
     if(!data || !size || size>0x7FFFFFFF)return false;
@@ -43,17 +44,27 @@ bool DecodeJpeg(const std::uint8_t* data,std::size_t size,TilePixels& out) {
     if(FAILED(decoder->GetFrame(0,&frame)))return false;
     UINT w=0,h=0;
     if(FAILED(frame->GetSize(&w,&h)) || !w || !h || w>8192 || h>8192)return false;
+    if(whole)rows=h;
+    if(first>=h || !rows || rows>h-first)return false;
     Com<IWICFormatConverter> convert;
     if(FAILED(factory->CreateFormatConverter(&convert)) ||
        FAILED(convert->Initialize(frame.p,GUID_WICPixelFormat32bppBGRA,WICBitmapDitherTypeNone,nullptr,0.0,
                                   WICBitmapPaletteTypeCustom)))return false;
-    std::vector<std::uint32_t> pixels(static_cast<std::size_t>(w)*h);
-    if(FAILED(convert->CopyPixels(nullptr,w*4,static_cast<UINT>(pixels.size()*4),reinterpret_cast<BYTE*>(pixels.data()))))
+    const WICRect region{0,INT(first),INT(w),INT(rows)};
+    std::vector<std::uint32_t> pixels(static_cast<std::size_t>(w)*rows);
+    if(FAILED(convert->CopyPixels(whole ? nullptr : &region,w*4,static_cast<UINT>(pixels.size()*4),reinterpret_cast<BYTE*>(pixels.data()))))
         return false;
     out.w=static_cast<int>(w);
-    out.h=static_cast<int>(h);
+    out.h=static_cast<int>(rows);
     out.bgra.swap(pixels);
     return true;
+}
+
+bool DecodeJpeg(const std::uint8_t* data,std::size_t size,TilePixels& out) {
+    return ReadJpegRows(data,size,0,0,true,out);
+}
+bool DecodeJpegRows(const std::uint8_t* data,std::size_t size,unsigned first,unsigned rows,TilePixels& out) {
+    return ReadJpegRows(data,size,first,rows,false,out);
 }
 
 bool TileStore::Open(const wchar_t* path,int tile,int levels,std::uint32_t format) {

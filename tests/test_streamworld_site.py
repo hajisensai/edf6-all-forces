@@ -42,7 +42,7 @@ def coarse_world(chunk) -> hf.Coarse:
     return c
 
 
-def synthetic(rng_seed: int = 5, rough: bool = True) -> bytes:
+def synthetic(rng_seed: int = 5, rough: bool = True, global_grid: bool = False) -> bytes:
     """A 2 x 1 block site with two places over a rough coarse world with a sea."""
     rng = np.random.default_rng(rng_seed)
     nx, ny = 2, 1
@@ -58,6 +58,11 @@ def synthetic(rng_seed: int = 5, rough: bool = True) -> bytes:
     hgt = {(bx, 0): hf.encode_heights(q[0:163, bx * 160:bx * 160 + 163]) for bx in range(nx)}
     img = {(bx, 0): b'jpeg' for bx in range(nx)}
     coarse = coarse_world(lambda: (np.arange(256)[None, :] * 3 + np.arange(256)[:, None] * 2 + rng.integers(-30, 200, (256, 256)) - 200))
+    if global_grid:
+        flat = {(w,h):hf.encode_coarse(np.zeros((h,w),np.int16)) for w in (96,256) for h in (48,256)}
+        for (cx,cy),data in coarse.chunks.items():
+            if not data:
+                coarse.chunks[cx,cy] = flat[min(256,21600-256*cx),min(256,10800-256*cy)]
     return hf.pack([hf.SiteData(plan, img, hgt, rim_bias_q=37)], coarse, 'credit')
 
 
@@ -134,6 +139,45 @@ class Synthetic(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout)
             self.assertEqual(r.stdout.split()[:2], ['seam', '0'], r.stdout)
 
+    def test_pool_altitude_does_not_move_mission_points(self) -> None:
+        # A high-altitude start used to push a coastal cell below the
+        # representable range. A low start could just as easily clip a peak.
+        for origin in (12., 2965.):
+            p = sw.Place(**{**self.place.__dict__, 'origin_y': origin})
+            stream = self.write('altitude.STREAM', sw.pack_place(p))
+            r = run('seams', self.pack_path, stream, 0, 0)
+            self.assertEqual(r.returncode, 0, r.stdout)
+            self.assertEqual(r.stdout.split()[:4], ['seam', '0', 'clamped', '0'], r.stdout)
+            self.assertLess(float(r.stdout.split()[5]), .031)
+            self.grid(stream, self.g, -8, -8, 17, 17)
+
+    def test_distant_tile_from_the_same_site_and_its_halo(self) -> None:
+        # The westernmost tile is outside the 8 km warm area. Its shared
+        # rows and columns must agree with the next tile on first use.
+        plan = hf.SitePlan('outer', LAT0, LON0, -20480, -5120, 8, 2, [hf.Member('outer', LAT0, LON0, 0., 0.)])
+        samples = np.random.default_rng(391).integers(1990, 2650, size=(323, 1283), dtype=np.uint16)
+        heights = {(x, y): hf.encode_heights(samples[y*160:y*160+163, x*160:x*160+163])
+                   for y in range(2) for x in range(8)}
+        site = hf.SiteData(plan, {key: b'jpeg' for key in heights}, heights)
+        coarse = coarse_world(lambda: np.full((256, 256), 35, np.int16))
+        path = self.write('remote.bin', hf.pack([site], coarse, 'credit'))
+        pack = hf.Pack(path)
+        self.addCleanup(pack.close)
+        g = hf.SiteGround(pack, 0, 0, 0)
+        place = sw.Place(sw.RANGE_MAP, 'outer', 'outer', 0, 0, 0., g.hash, tuple(g.col), tuple(g.row))
+        stream = self.write('outer.STREAM', sw.pack_place(place))
+        r = run('tiles', path, stream)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(r.stdout.split()[:4], ['tiles', '16', 'warm', '8'])
+        self.grid(stream, g, 3820, -20, 41, 41, pack=path)
+        # A corrupt *cold* tile must be rejected before any terrain is
+        # published, even though none of its vertices has been requested.
+        with open(path, 'rb') as src:
+            broken = bytearray(src.read())
+        offset, size = pack._index(pack.sites[0]['hgt_off'], 1)[0]
+        broken[offset + size // 2] ^= 4
+        self.refused(self.write('bad-cold.bin', bytes(broken)), stream, 'two installs')
+
     def test_between_the_samples_the_height_fields_fold(self) -> None:
         rng = np.random.default_rng(3)
         pts = [(float(x), float(z)) for x, z in rng.uniform(-900, 900, (60, 2))]
@@ -159,7 +203,7 @@ class Synthetic(unittest.TestCase):
                 self.assertEqual(run('inflate', src, len(t), out).returncode, 0, (k, level, strategy))
                 with open(out, 'rb') as f:
                     self.assertEqual(f.read(), t)
-                for bad in (z[:-1], z[:-1] + bytes([z[-1] ^ 1]), z[:len(z) // 2]):
+                for bad in (z[:-1], z[:-1] + bytes([z[-1] ^ 1]), z[:len(z) // 2], z + bytes(1)):
                     self.assertEqual(run('inflate', self.write('z.bad', bad), len(t), out).returncode, 1)
                 self.assertEqual(run('inflate', src, len(t) + 1, out).returncode, 1)
 
@@ -195,9 +239,71 @@ class Synthetic(unittest.TestCase):
     def test_fingerprint_sees_other_tables(self) -> None:
         a = run('fingerprint', self.pack_path).stdout
         self.assertEqual(a, run('fingerprint', self.pack_path).stdout)
+        # Every EDWH place, including the final projected northing.
+        with open(self.pack_path, 'rb') as src:
+            changed = bytearray(src.read())
+        _, _, _, count, _, _, _, offset, *_ = hf.HEADER.unpack_from(changed)
+        changed[offset + count * hf.PLACE.size - 1] ^= 1
+        self.assertNotEqual(a, run('fingerprint', self.write('north.bin', bytes(changed))).stdout)
         self.assertEqual(len(a.strip()), 16)
         self.assertNotEqual(a, run('fingerprint', self.write('other.bin', synthetic(rng_seed=6))).stdout)
         self.assertEqual(run('fingerprint', self.write('no.bin', b'EDWH')).returncode, 1)
+
+    def test_global_index_and_unseen_height_corruption(self) -> None:
+        raw = bytearray()
+        with open(self.pack_path, 'rb') as file:
+            raw.extend(file.read())
+        # Regional fixtures deliberately lack the rest of the world. A
+        # missing tile is distinct from a record pointing into another
+        # cell, a truncated file, or a pointer into a metadata section.
+        table = hf.HEADER.unpack_from(raw)[8] + hf.COARSE.size
+        index = next(i for i,(_,n) in enumerate(self.pack.coarse['index']) if n)
+        first, count = self.pack.coarse['index'][index]
+        for bad in (0,first,first+count-1,len(raw)-2):
+            damaged = bytearray(raw)
+            hf.INDEX.pack_into(damaged,table+(index+1)*hf.INDEX.size,bad,count)
+            self.refused(self.write('damaged-index.bin',bytes(damaged)),self.stream,'invalid Earth payload boundaries')
+        # A full-world starting point cannot bind an incomplete regional archive.
+        self.assertEqual(run("origin",self.pack_path,LAT0,LON0).returncode,1)
+        index, _ = self.pack._index(self.pack.sites[0]['hgt_off'], 1)[0]
+        raw[index+2] ^= 0x01
+        self.assertNotEqual(run('fingerprint',self.pack_path).stdout,
+                            run('fingerprint',self.write('changed-survey.bin',bytes(raw))).stdout)
+
+    def test_free_coordinate_refuses_neighbouring_tile_aliases(self):
+        data = synthetic(global_grid=True)
+        header = hf.HEADER.unpack_from(data)
+        image_index,height_index = hf.SITE.unpack_from(data,header[6])[-2:]
+        original = run("origin",self.write("globe.bin",data),LAT0,LON0)
+        self.assertEqual(original.returncode,0,original.stdout)
+        for index in (image_index,height_index):
+            first = hf.INDEX.unpack_from(data,index)
+            for offset,count in (first,(header[6],first[1]),(index,first[1]),(len(data)-1,first[1])):
+                changed = bytearray(data)
+                hf.INDEX.pack_into(changed,index+hf.INDEX.size,offset,count)
+                bad = run("origin",self.write("wrong-tile.bin",bytes(changed)),LAT0,LON0)
+                self.assertEqual(bad.returncode,1)
+        # A remote, not-yet-requested survey cannot name a coarse tile.
+        changed = bytearray(data)
+        coarse = hf.INDEX.unpack_from(data,header[8]+hf.COARSE.size)
+        hf.INDEX.pack_into(changed,height_index,*coarse)
+        self.assertEqual(run("origin",self.write("coarse-alias.bin",bytes(changed)),0,0).returncode,1)
+
+    def test_room_fingerprint_includes_exterior_payloads(self) -> None:
+        # Same offset, size and header. This neighbour is outside the
+        # original site's digest but part of the regional terrain data.
+        col = int((LON0 + 180.) * 60) // 256 + 1
+        row = int((90. - LAT0) * 60) // 256
+        self.assertGreater(col, self.g.rect[2])
+        offset, size = self.pack.coarse['index'][row * 85 + col]
+        self.assertGreater(size, 0)
+        with open(self.pack_path, 'rb') as src:
+            changed = bytearray(src.read())
+        changed[offset + size // 2] ^= 1
+        before = run('fingerprint', self.pack_path)
+        after = run('fingerprint', self.write('outside.bin', bytes(changed)))
+        self.assertEqual((before.returncode, after.returncode), (0, 0))
+        self.assertNotEqual(before.stdout, after.stdout)
 
 
 class Frame(unittest.TestCase):
@@ -243,6 +349,114 @@ def real_folder() -> str | None:
 
 @unittest.skipUnless(real_folder(), 'the developer\'s hi-res pack is not on this machine')
 class Real(unittest.TestCase):
+    def test_global_elevation_and_collision(self) -> None:
+        folder = real_folder()
+        path = os.path.join(folder, worldhires_pack.PACK_FILE)
+        stream = os.path.join(folder, sw.place_map("shinjuku") + ".STREAM")
+        pack = hf.Pack(path)
+        try:
+            def cell(x, y):
+                x %= 21600
+                y = min(10799, max(0, y))
+                return max(0, int(pack.coarse_chunk(x // 256, y // 256)[y % 256, x % 256]))
+
+            def reference(lat, lon):
+                u = ((lon + 180.) * 60 - .5) % 21600
+                v = max(0., min(10799., (90. - lat) * 60 - .5))
+                x, y = int(u), int(v)
+                a, b = int((u-x)*65536), int((v-y)*65536)
+                low = cell(x,y)*(65536-a) + cell(x+1,y)*a
+                high = cell(x,y+1)*(65536-a) + cell(x+1,y+1)*a
+                return (low*(65536-b) + high*b) >> 16
+
+            for lat, lon in [(90,180),(-90,-180),(0,-180),(0,180),(27.9881,86.925),
+                             (-23.5,-46.6),(-33,151),(-1.2,36.7),(90-256/60,256/60-180)]:
+                row = run('earth', path, stream, lat, lon)
+                self.assertEqual(row.returncode, 0, row.stdout)
+                self.assertEqual(int(row.stdout), reference(lat,lon))
+                origin = run('origin', path, lat, lon)
+                self.assertEqual(origin.returncode, 0, origin.stdout)
+                self.assertAlmostEqual(float(origin.stdout.split()[0]),reference(lat,lon)/65536,delta=.001)
+            for lat, lon in [(91,0),(0,-181),('nan',0)]:
+                self.assertEqual(run('earth', path, stream, lat, lon).returncode, 1)
+            # World grid points at the Himalayas, Brazil, Australia, near
+            # the pole and the date line. Check both height representations.
+            for x,z in [(4982948,440956),(-19359652,1327992),(-2796356,-7476480),
+                        (1584,6038924),(-5141668,-2937432)]:
+                row = run('travel', path, stream, x, z)
+                self.assertEqual(row.returncode, 0, row.stdout)
+                lat, lon, raw, collision, queried = map(float, row.stdout.split())
+                self.assertAlmostEqual(raw, reference(lat, lon)/65536, delta=.01)
+                self.assertAlmostEqual(collision, queried, delta=.001)
+                self.assertAlmostEqual(collision, raw, delta=.032)
+                if x == 4982948:
+                    self.assertGreater(collision, 7800)
+                    self.assertAlmostEqual(lat, 27.9881, delta=.0001)
+                    self.assertAlmostEqual(lon, 86.925, delta=.0001)
+                    edges = run('seams', path, stream, x//1024, z//1024)
+                    self.assertEqual(edges.stdout.split()[:4], ['seam','0','clamped','0'], edges.stdout)
+        finally:
+            pack.close()
+
+    def test_peaks_and_low_valleys_use_the_same_physical_sample(self) -> None:
+        folder = real_folder()
+        pack = os.path.join(folder, worldhires_pack.PACK_FILE)
+        # Fuji's peak in the Gotemba mission and a low point on a mission
+        # starting high in the Southern Alps are >2 km above/below spawn.
+        for name, bx, bz in (('gotemba', 18, 5), ('minamialps', -20, -20), ('shirakawago', 11, -12)):
+            stream = os.path.join(folder, sw.place_map(name) + '.STREAM')
+            r = run('seams', pack, stream, bx, bz)
+            self.assertEqual(r.returncode, 0, r.stdout)
+            self.assertEqual(r.stdout.split()[:4], ['seam', '0', 'clamped', '0'], r.stdout)
+            self.assertLess(float(r.stdout.split()[5]), .031)
+
+    def test_extended_region_across_earth_tiles(self) -> None:
+        folder = real_folder()
+        path = os.path.join(folder, worldhires_pack.PACK_FILE)
+        pack = hf.Pack(path)
+        self.addCleanup(pack.close)
+        for name in ('akiyoshi', 'aso', 'sendai', 'tojinbo'):
+            stream = os.path.join(folder, sw.place_map(name) + '.STREAM')
+            with open(stream, 'rb') as src:
+                p = sw.parse_place(src.read())
+            site, east, north = hf.place_origin(pack, name)
+            g = hf.SiteGround(pack, site, east, north, (p.col, p.row))
+            self.assertEqual(g.hash, p.data_hash)
+            self.assertNotEqual(g.loaded_rect, g.rect)
+            points = [(x, z) for x in (-81920, -61440, 0, 61440, 81920) for z in (-81920, -61440, 0, 61440, 81920)]
+            actual = run('at', path, stream, *(n for pt in points for n in pt))
+            self.assertEqual(actual.returncode, 0, actual.stdout)
+            regional = run('regional', path, stream, *(n for pt in points for n in pt))
+            self.assertEqual(regional.returncode, 0, regional.stdout)
+            # Keep checking each historical coarse value exactly, including
+            # the nodes now covered by a neighbouring measured DEM.
+            self.assertEqual(list(map(int, regional.stdout.split())), [int(g.coarse16(east-x, north+z)) for x,z in points])
+            expected = [g.height(*pt) for pt in points]
+            # Both the Fukuoka and Shirakawago surveys are reached before
+            # the end of another mission's regional projection. Independently
+            # project those nodes into the archive and check the full value.
+            other = {'akiyoshi':'fukuoka', 'aso':'fukuoka', 'tojinbo':'shirakawago'}.get(name)
+            count = 0
+            if other:
+                index = next(i for i, s in enumerate(pack.sites) if s['id']==other)
+                s = pack.sites[index]
+                neighbour = hf.SiteGround(pack,index,0,0)
+                for i,(x,z) in enumerate(points):
+                    e,n = east-x,north+z
+                    lat = 90.-(hf.eval_geo(p.row,e,n)+.5)/60.
+                    lon = (hf.eval_geo(p.col,e,n)+.5)/60.-180.
+                    u,v = geoproj.tm_forward(lat,lon,s['lat0'],s['lon0'])
+                    edge = min(u-s['e_min'],s['e_min']+s['nx']*hf.BLOCK_M-u,
+                               v-s['n_min'],s['n_min']+s['ny']*hf.BLOCK_M-v)
+                    if edge<=0:
+                        continue
+                    self.assertGreater(edge,s['feather_m'])
+                    value = neighbour.height(-round(float(u)*256)/256,round(float(v)*256)/256)
+                    expected[i] = math.floor(value*65536)/65536
+                    count += 1
+            self.assertEqual(count,dict(akiyoshi=2,aso=4,tojinbo=2,sendai=0)[name])
+            self.assertEqual(list(map(float,actual.stdout.split())),expected,name)
+
     def test_places(self) -> None:
         folder = real_folder()
         path = os.path.join(folder, worldhires_pack.PACK_FILE)

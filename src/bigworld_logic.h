@@ -9,10 +9,22 @@ constexpr float kStockHalf=3000.0f;    // EDF.dll's own box, +-3000 m
 // through the ground at +-10000 (2026-10-04) fell from the origin's own jet box, not from the size (docs/re/streamworld-re.md §14.1).
 //  - open ground: 64 blocks each way and the margin the flyers' walls stand in: 65 km out before the origin has to move
 //    (streamworld_origin.h);
-//  - a real place: its own data's +-20480 m (tools/worldmap_hires.py PLACE_SIDE_M) and the margin: it has no more ground;
+//  - a real place starts with +-61440 m. With a complete Earth pack it can grow like any other stream.
 //  - up: the whole of the layered air (atmosphere.h), 32 km.
 constexpr float kStreamMargin=100.0f;
-constexpr float kStreamHalf=65536.0f+kStreamMargin,kPlaceHalf=20480.0f+kStreamMargin,kStreamTop=32768.0f;
+constexpr float kStreamHalf=65536.0f+kStreamMargin,kPlaceHalf=61440.0f+kStreamMargin,kStreamTop=32768.0f;
+// The active envelope grows by whole terrain blocks only when the
+// default origin solver can no longer keep both ends of a battle live.
+// Keep the ordinary tier below 2^17 m (a float step of 7.8125 mm).
+// Only when that tier would strand an actor use the outer band. The
+// native shift preserves each body's high and residual words in double
+// (0xE8484B..0xE848AE). A single nearest-float projection in this band
+// has at most 7.8125 mm error. Never enter the next exponent at 2^18.
+constexpr unsigned kBattleMin=65,kBattleInner=127,kBattleMax=255;
+constexpr float kBattleBlock=1024.f;
+constexpr float BattleHalf(unsigned blocks) noexcept {return blocks*kBattleBlock+kStreamMargin;}
+constexpr bool BattleBlocks(unsigned blocks) noexcept {return blocks>=kBattleMin && blocks<=kBattleMax;}
+static_assert(BattleHalf(kBattleInner)<131072.f && BattleHalf(kBattleMax)<262144.f && BattleHalf(kBattleMin)>kStreamHalf);
 enum class Map { kStock,kStream,kPlace };
 struct Box { float half,top; };
 constexpr bool operator==(const Box& a,const Box& b) noexcept { return a.half==b.half && a.top==b.top; }
@@ -47,4 +59,7 @@ constexpr Step StepFor(const Box& built,const Box& want,bool world,int bodies) n
     if(want.half>=built.half && want.top>=built.top)return Step::kResize;   // wider: nothing in it is left outside
     return bodies==0 ? Step::kResize : Step::kInUse;   // narrower, with bodies in it: one left outside would not be updated any more
 }
+// Invoked on the game thread between physics steps. It neither allocates a
+// replacement world nor modifies the bounds used by the next scene's ctor.
+bool GrowBattle(unsigned blocks) noexcept;
 }  // namespace crew::bigworld

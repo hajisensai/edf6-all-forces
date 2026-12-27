@@ -8,6 +8,7 @@
 // before the host: the run it left refused, not dug back), the roles (a guest
 // never takes a guest's message, the host answers a piece's request once a round) and the wire's refusals.
 #include "terrain_destruct_net.h"
+#include "terrain_placement.h"
 
 #include <cstdio>
 #include <deque>
@@ -77,6 +78,7 @@ public:
     }
     // The tick: every placed piece brought to the ledger.
     void Tick() {
+        node_.RefreshData();
         for(auto& e:pieces) {
             Spot& p=e.second;
             if(!p.placed)continue;
@@ -225,6 +227,40 @@ static void TestLedger() {
     CHECK(got.empty() && a.seq==0 && a.epoch==l.Epoch());
 }
 
+static void TestExpandedMapLedger() {
+    Machine host(1,true),early(2,false),late(3,false);
+    Setup({&host,&early});
+    const auto route=Targets(true,true,true,true,false);
+    CHECK(route.placed && route.streamed);
+    PlacementFrame frame;
+    const float off[]={-1024,0,4096},back[]={1024,0,-4096};
+    frame.MoveOrigin(off);
+    // A charge on the placed side of a seam. This message can arrive
+    // either before or after the stream's origin change reaches a peer.
+    float point[]={-1003,0,4138};
+    frame.ToRoom(point,point);
+    CHECK(host.Boom(0,point[0],point[2],8,.6f));
+    Pump();
+    CHECK(host.Hash(0)==early.Hash(0) && DepthOf(early.pieces[0].depths,21,42)>0.f);
+    room.push_back(&late);host.peers.push_back(late.id_);late.peers={host.id_};
+    late.node_.Mission(0x8888u);
+    host.node_.Joined(late.id_);
+    Pump();
+    CHECK(late.pieces.empty()); // not attached yet, delivery is held by the ledger
+    Spot& piece=late.pieces[0];piece.placed=true;
+    // The remote block has arrived but the native field is still parked:
+    // neither a checkpoint nor a replayed event can change its mesh yet.
+    late.node_.Bring(0,piece.applied,[](const Depths&){},[](const Event&){});
+    CHECK(piece.applied.seq==1 && piece.depths.empty());
+    piece.applied={}; // the field moves back into the live physics window
+    late.Tick();
+    CHECK(host.Hash(0)==late.Hash(0) && late.pieces[0].applied.seq==1);
+    frame.MoveOrigin(back);
+    CHECK(frame.AtHome() && host.Boom(0,21.f,42.f,8,.6f));
+    Pump();
+    CHECK(host.Hash(0)==early.Hash(0) && host.Hash(0)==late.Hash(0));
+    CHECK(early.pieces[0].applied.seq==2 && late.pieces[0].applied.seq==2);
+}
 static void TestBroadcast() {
     Machine host(1,true),a(2,false),b(3,false);
     Setup({&host,&a,&b});
@@ -301,6 +337,62 @@ static void TestJoin() {
     CHECK(host.Boom(0,44,40,4,0.3f));
     Pump();
     CHECK(b.Hash(0)==host.Hash(0) && a.Hash(0)==host.Hash(0) && b.pieces[0].applied.seq==41);
+}
+
+static void TestWorldSwitch() {
+    Machine host(1,true),guest(2,false);
+    Setup({&host,&guest});
+    Pump();
+    CHECK(host.Boom(0,30,30,6,.45f));Pump();
+    CHECK(host.Hash(0)==guest.Hash(0));
+    const auto initial=host.node_.Book().Of();
+    const auto epoch=guest.node_.Book().Epoch();
+    const RunKey wrong{initial.data+7,initial.run+1};
+    const auto event=EncodeEvent(wrong,Event{1,0,{48,0,48},6,1000,.45f});
+    const auto snapshot=EncodeSnapshot(wrong,0,8,host.pieces[0].depths);
+    const auto hashes=EncodeHashes(wrong,{{0,5,123}});
+    const auto oldErrors=guest.node_.Counts().otherData;
+    host.Send(2,event);
+    for(const auto& packet:snapshot)host.Send(2,packet);
+    host.Send(2,hashes[0]);
+    Pump();
+    CHECK(guest.node_.Counts().otherData==oldErrors+2+snapshot.size() && wires.empty());
+    CHECK(guest.node_.Book().Epoch()==epoch && guest.node_.Book().Of()==initial &&
+          guest.Hash(0)==host.Hash(0) && guest.pieces[0].applied.seq==1);
+    // A pending map load can receive a snapshot even before it knows its
+    // own data. Other maps cannot overwrite it. A compatible load keeps it.
+    Machine waiting(3,false);waiting.data=0;
+    waiting.pieces[0];room.push_back(&waiting);
+    waiting.node_.Mission(0);
+    host.node_.Joined(3);
+    Pump();
+    CHECK(waiting.node_.Book().Head(0)==1 && waiting.pieces[0].depths.empty());
+    host.Send(3,event);Pump();
+    CHECK(waiting.node_.Book().Of()==initial && waiting.node_.Counts().otherData==1);
+    waiting.data=initial.data;Pump();
+    CHECK(waiting.Hash(0)==host.Hash(0));
+    // The host changes maps first. Guests still loading the old layout
+    // drop those messages, then ask again on the first tick of the new map.
+    host.data=wrong.data;host.pieces[0]=Spot{};host.node_.Mission(123456);
+    guest.node_.Mission(0);waiting.node_.Mission(0);
+    host.node_.HashRound();CHECK(host.Boom(0,54,54,6,.4f));Pump();
+    CHECK(guest.node_.Book().Of().run==0 && guest.pieces[0].depths.empty());
+    CHECK(host.node_.Counts().otherData>=2);
+    guest.data=waiting.data=wrong.data;
+    Pump(); // requests sent outside the placement lock
+    CHECK(!wires.empty());
+    Pump();
+    CHECK(guest.node_.Book().Of()==host.node_.Book().Of() && waiting.node_.Book().Of()==guest.node_.Book().Of());
+    CHECK(guest.Hash(0)==host.Hash(0) && waiting.Hash(0)==host.Hash(0) && wires.empty());
+    // No repeated requests. Switching back does not replay the old ledger.
+    const auto hellos=host.node_.Counts().hellos;
+    for(int i=0;i<20;++i)Pump();
+    CHECK(hellos==host.node_.Counts().hellos);
+    host.data=initial.data;host.pieces[0]=Spot{};
+    guest.data=initial.data;guest.pieces[0]=Spot{};
+    host.Tick();guest.Tick();Pump();
+    CHECK(guest.node_.Book().Of()==host.node_.Book().Of() && !guest.node_.Book().Head(0));
+    CHECK(guest.pieces[0].depths.empty() && wires.empty());
 }
 
 static void TestRepair() {
@@ -485,6 +577,8 @@ int main() {
     std::puts("wire");TestWire();
     std::puts("ledger");TestLedger();
     std::puts("broadcast");TestBroadcast();
+    std::puts("expanded map");TestExpandedMapLedger();
+    std::puts("cross-map ledger");TestWorldSwitch();
     std::puts("incremental digest");TestIncrementalDigest();
     std::puts("join");TestJoin();
     std::puts("repair");TestRepair();

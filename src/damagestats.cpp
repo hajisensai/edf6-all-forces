@@ -198,13 +198,23 @@ const unsigned char* WeaponOfParam(const unsigned char* param) noexcept {
     }
     return nullptr;
 }
-void TagRound(unsigned char* round,const unsigned char* param) noexcept {
-    const unsigned char* w=WeaponOfParam(param);
+void TagRound(unsigned char* round,const unsigned char* w) noexcept {
     if(!w || !Readable(round,kRoundOwnerCtrl+8))return;
     Tag t{round,At<const void*>(round,0),At<const void*>(round,kRoundOwner),0,dmgstat::Side::ally,{},w,nullptr,0};
     if(Cfg().debug)t.dronePass=M101PassOfGun(w,&t.drone);
     const auto owner=At<unsigned char*>(round,kRoundOwner);
     if(owner && Readable(owner,kTeam+4))t.side=EnemyTeam(At<std::int32_t>(owner,kTeam)) ? dmgstat::Side::enemy : SideOf(owner,w);
+    if(Cfg().debug && (Cfg().perfCombat || (Cfg().perfProbe && Cfg().perfHud))) {
+        auto& events=perfprobe::work::combat;
+        switch(t.side) {
+        case dmgstat::Side::me:
+        case dmgstat::Side::myVehicle:events.player.fetch_add(1,std::memory_order_relaxed);break;
+        case dmgstat::Side::squad:events.squad.fetch_add(1,std::memory_order_relaxed);break;
+        case dmgstat::Side::support:events.support.fetch_add(1,std::memory_order_relaxed);break;
+        case dmgstat::Side::enemy:events.enemy.fetch_add(1,std::memory_order_relaxed);break;
+        default:break;
+        }
+    }
     WeaponName(w,t.name,dmgstat::kNameLen);
     if(!tags.Allocate("DAMAGE round tags"))return;
     AcquireSRWLockExclusive(&tagLock);
@@ -344,6 +354,23 @@ void Record(unsigned char* obj,const unsigned char* gdi,const Before& b,const Af
             else swprintf_s(source,L"%ls",Tr(Tx::statsUnknownWeapon));
         }
         const dmgstat::Group group=GroupOf(obj,objTeam,target,_countof(target));
+        // Bites, webs and other non-weapon attacks need not have a tagged round.
+        if(Cfg().debug && (Cfg().perfCombat || (Cfg().perfProbe && Cfg().perfHud)) && !b.dead && change>0.0f && side==dmgstat::Side::enemy &&
+           group!=dmgstat::Group::enemy && group!=dmgstat::Group::neutral) {
+            // A tagged projectile names its weapon, not the enemy. Only identify
+            // the live owner verified by TagOf. The ordinary damage page keeps
+            // the weapon name and anonymous blasts stay unattributed.
+            wchar_t owner[dmgstat::kNameLen]{};
+            const wchar_t* kind=nullptr;
+            if(Cfg().perfCombat && attacker) {
+                if(named==2)kind=source;
+                else if(tag && tag->owner==attacker) {
+                    __try { KindName(attacker,owner,_countof(owner));kind=owner; }
+                    __except(EXCEPTION_EXECUTE_HANDLER) {}
+                }
+            }
+            perfprobe::work::combat.Hit(kind);
+        }
         const dmgstat::Hit h{side,source,group,target,change>0.0f ? change : -change,change<0.0f,!b.dead && a.dead,
                              static_cast<std::uint32_t>(GameMs()-missionAt)};
         AcquireSRWLockExclusive(&lock);
@@ -491,8 +518,9 @@ unsigned char* __fastcall SpawnHook(void* mgr,void* matrix,void* factory,unsigne
     if(round && param && (On() || VehiclerLogisticsWanted() || ammoOn)) {
         const unsigned char* weapon=nullptr;
         __try {
-            TagRound(round,param);
-            if(ammoOn)weapon=WeaponOfParam(param);
+            const auto* source=WeaponOfParam(param);
+            TagRound(round,source);
+            if(ammoOn)weapon=source;
         } __except(EXCEPTION_EXECUTE_HANDLER) {}
         if(weapon)AmmoOnSpawn(round,weapon);
     }
@@ -575,6 +603,7 @@ bool InstallDamageStats() noexcept {
 }
 
 void ResetDamageStats() noexcept {
+    perfprobe::work::combat.Clear();
     LogDamageNumbers();
     AcquireSRWLockExclusive(&tagLock);
     for(auto& t:tags)t=Tag{};

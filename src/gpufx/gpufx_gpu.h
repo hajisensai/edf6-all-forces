@@ -4,6 +4,8 @@
 // D3D11.1 context state (SwapDeviceContextState), so no native binding, shader constant or state object changes.
 #pragma once
 #include "gpufx_heat.h"
+#include "gpufx_rays.h"
+#include "../wind_runtime.h"
 #include "gpufx_shot.h"
 #include "gpufx_shapes.h"
 #include "gpufx_sim.h"
@@ -11,6 +13,7 @@
 #include "../terrain_scars.h"
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -129,7 +132,22 @@ struct ViewParams {
     const SimFrame* sim=nullptr;
     // The aerial perspective (gpufx_world.h Preset): x extinction at the height z (1/m), y 1 / scale height, w the
     // distance the sky counts as (0: none drawn); hazeColor the scattered light's tint. Also fades our own particles.
+    // Up to four diffuse secondary emitters on blast contact patches.
+    float bounce[4][8]{}; // world pos/radius and reflected radiance/pad
+    unsigned bounceCount=0;
+    int rayMode=0; // 0 DX11, 1 asynchronous, 2 same-frame diagnostic
+    unsigned eyeIndex=0;
+    float wetness=0.f;
+    rays::Snapshot worldSnapshot; // immutable production data, unowned fixtures still byte-compared
+    const rays::Triangle* geometry=nullptr;
+    unsigned triangleCount=0;
+    const rays::Actor* actors=nullptr;
+    unsigned actorCount=0;
+    bool nativeCloud=false; // opt in to a same-frame native D3D12 cloud pass
+    bool nativeScars=false; // piggyback visible terrain marks on that same submission
+    bool nativeRayPack=false; // pack the already prepared DXR slot on that queue too
     float cloud[4]{}; // layer base, depth, coverage, feature size
+    float cloudMotion[4]{}; // translated x/z, origin y, vertical billow phase in metres
     float haze[4]{};
     float hazeColor[3]{};
     // The heat haze (gpufx_heat.h Table::Build): its capsules (nearest first, at most heat::kMostSources), drawn last
@@ -155,6 +173,30 @@ inline float PackNormal(const float n[3]) noexcept {
     return f;
 }
 
+// Lit particle snapshots pass the three rotated components and one
+// unused homogeneous lane. Preserve the original normalisation epsilon,
+// divide and 10-bit rounding for each component.
+inline float PackSnapshotNormal(const float (&w)[4],float len) noexcept {
+#if defined(_M_X64) || defined(__SSE2__)
+    if(len<std::numeric_limits<float>::infinity()) {
+        auto d=_mm_and_ps(_mm_loadu_ps(w),_mm_castsi128_ps(_mm_set_epi32(0,-1,-1,-1)));
+        if(len>1e-6f)d=_mm_div_ps(d,_mm_set1_ps(len));
+        d=_mm_min_ps(_mm_set1_ps(1.f),_mm_max_ps(_mm_set1_ps(-1.f),d));
+        const auto half=_mm_set1_ps(.5f);
+        d=_mm_add_ps(_mm_mul_ps(d,half),half);
+        const auto bits=_mm_cvttps_epi32(_mm_add_ps(_mm_mul_ps(d,_mm_set1_ps(1023.f)),half));
+        const auto x=static_cast<std::uint32_t>(_mm_cvtsi128_si32(bits));
+        const auto y=static_cast<std::uint32_t>(_mm_cvtsi128_si32(_mm_srli_si128(bits,4)));
+        const auto z=static_cast<std::uint32_t>(_mm_cvtsi128_si32(_mm_srli_si128(bits,8)));
+        const auto packed=x|(y<<10)|(z<<20);
+        float out;std::memcpy(&out,&packed,sizeof(out));return out;
+    }
+#endif
+    float v[3]{w[0],w[1],w[2]};
+    if(len>1e-6f)for(float& component:v)component/=len;
+    return PackNormal(v);
+}
+
 struct Stats {
     // The surface met (for the probe log): bound colour target and the depth used.
     unsigned width=0,height=0,colorFormat=0,depthFormat=0,samples=0;
@@ -172,6 +214,16 @@ struct Stats {
     // The scene's luminance before our draw (the median of five 16x16 blocks of the colour target, read back a few
     // frames late without a stall; -1: none yet) and the brightest block's.
     float sceneLuma=-1.0f,sceneLumaMax=-1.0f;
+    bool rayQueued=false,rayComposed=false,rayRebuilt=false;
+    bool cloud12Drawn=false;
+    const char* cloud12Failure=nullptr; // DX11 used for this view when non-null
+    unsigned scars12Drawn=0;
+    const char* scars12Failure=nullptr;
+    bool ray12Packed=false;
+    const char* ray12Failure=nullptr;
+    unsigned rayAge=0;
+    const char* rayFailure=nullptr;
+    long rayError=0;
     int shapesDrawn=0;
     int heatDrawn=0;        // heat haze capsules drawn (0: none, or the colour target not copyable)      // Kind::shape primitives this Draw (timed in bucket 0, ours)
     int shockDrawn=0;       // the guns' rings and puffs drawn
@@ -180,8 +232,10 @@ struct Stats {
     const char* refused=nullptr;   // why nothing was drawn (null when drawn)
     // The GPU particles: ViewParams::sim applied; the slots in use; why there are none (no cs_5_0: logged once, our
     // particles stay off; no CPU fallback).
+    AirReading air{};
     bool simulated=false;
     int gpuSlots=0;
+    int uploadInstances=0,uploadCapacity=0;  // CPU cards and the size of the discarded buffer, in instances
     const char* simRefused=nullptr;
 };
 
@@ -213,6 +267,9 @@ public:
     bool PrepareTrails(ID3D11DeviceContext* context,const void* vs,std::size_t vsBytes,const void* ps,std::size_t psBytes,
                        const float color[4]) noexcept;
     bool TrailsReady() const noexcept;
+    // Borrow the exact input paired with this eye's completed DXR result.
+    // A probe may copy it externally. The renderer never reads it back.
+    ID3D11ShaderResourceView* RayInput(unsigned eye) const noexcept;
 
     static constexpr int kMaxInstances=65536;   // the taken-over stock cards and the round glows of one view (ours: on the GPU)
     static constexpr int kMaxBatches=1024;

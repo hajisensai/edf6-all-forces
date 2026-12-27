@@ -12,8 +12,26 @@
 #pragma once
 #include "vehicleram.h"
 #include <cmath>
+#include <cstdint>
 
 namespace gravmath {
+// A pressure field has no ray hit. In that case use the heaviest dynamic
+// part for position and velocity. A real hit wins even on a lighter part.
+struct RagdollAnchor {
+    static constexpr std::uint32_t none=0xFFFFFFu;
+    std::uint32_t hit,body=none;
+    float largest=0.f;
+    explicit RagdollAnchor(std::uint32_t requested) noexcept:hit(requested){}
+    void Consider(std::uint32_t id,float kg) noexcept {
+        if((id&none)==none || !(kg>0.f) || !std::isfinite(kg))return;
+        // A reused slot cannot supply a missing hit, even as a fallback.
+        if(id!=hit && (id&none)==(hit&none))return;
+        if(id==hit || ((body==none || body!=hit) && kg>largest)) {
+            body=id;
+            largest=kg;
+        }
+    }
+};
 constexpr float kWorldGravity=14.7f;    // m/s^2: EDF.dll's hknp world (1.5 g, docs/re/gravity-re.md §2)
 // Hold (HoldVelocity):
 constexpr float kHoldTau=0.12f;         // s: the spring's time to close the gap by e (a critically damped feel at 60 fps)

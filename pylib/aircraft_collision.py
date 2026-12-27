@@ -58,6 +58,168 @@ DN_GRID = (48, 64)
 DN_SHIP = 'EDF6VC_DN_DREADNOUGHT.MRAB'
 
 
+@lru_cache(maxsize=2)
+def primer_proxy_offsets(game):
+    """V506's eight original bodies relative to the main body's origin.
+
+    A creature animates one body bone. Its proxies still use the V506
+    joints. Read the actual bind positions from the same SHKT, including
+    the unrounded hinge offsets. Do not rebuild or simplify its shapes.
+    """
+    physics = hkfile.Physics.read(game.read('OBJECT', STOCK))
+    if len(physics.systems) != 1:
+        raise ValueError('unexpected V506 ragdoll system count')
+    system = physics.systems[0]
+    bodies = system.bodies
+    root = system.body('RagDollProxys.body')
+    if len(bodies) != 8 or len(system.joints) != 7 or len({b.name for b in bodies}) != len(bodies):
+        raise ValueError('unexpected V506 ragdoll topology')
+    for b in bodies:
+        if (b.shape is None or not all(map(math.isfinite, b.position))
+                or not math.dist(b.orientation, (0., 0., 0., 1.)) < 1e-6):
+            raise ValueError(f'unexpected V506 bind transform for {b.name}')
+    for j in system.joints:
+        a, b = j.pivot('A'), j.pivot('B')
+        if a is None or b is None or not (0 <= j.body_a < 8 and 0 <= j.body_b < 8):
+            raise ValueError('invalid V506 ragdoll pivot')
+        left = [p + d for p, d in zip(bodies[j.body_a].position, a)]
+        right = [p + d for p, d in zip(bodies[j.body_b].position, b)]
+        if not math.dist(left, right) < 1e-5:
+            raise ValueError('V506 joint is not at rest in the source pose')
+    return {b.name: tuple(p - c for p, c in zip(b.position, root.position)) for b in bodies}
+
+
+PRIMER_RIG = 'OBJECT/EDF6VC_PRIMER_RAGDOLL.SHKT'
+
+
+def _primer_frame_shape(raw: bytes, binding: bytes) -> bytes:
+    """Rebase the eight V506 body positions onto the creature's body bone.
+
+    Only their common Y origin differs. Preserve shape, inertia, material,
+    flags, local pivots, orientations and every other byte of the source.
+    Never change the stock tagfile referenced by aircraft.
+    """
+    import sgo
+    import ragdoll_fit
+
+    source = hkfile.Physics.read(raw)
+    if (len(source.systems) != 1 or source.systems[0].kind != 'hknpPhysicsSystemData'
+            or len(source.systems[0].joints) != 7 or source.write() != raw):
+        raise ValueError('unsupported Primer source rig')
+    _, obj = sgo.read(binding)
+    links = ragdoll_fit.links(obj, 'ragdoll_from_animation')
+    poses = {link.dst: link.off.t for link in links}
+    bodies = source.bodies()
+    if (len(links) != 8 or len(poses) != 8 or len(bodies) != 8 or set(poses) != {b.name for b in bodies}
+            or any(link.src != 'body' or link.off.q != (0., 0., 0., 1.) for link in links)):
+        raise ValueError('expected eight upright Primer proxies on the same model bone')
+    original = [b.position for b in bodies]
+    dy = poses['RagDollProxys.body'][1] - source.body('RagDollProxys.body').position[1]
+    if not math.isfinite(dy) or abs(dy + 1.6373787) > 1e-5:
+        raise ValueError('unrecognized Primer body origin')
+    for b in bodies:
+        x, y, z = b.position
+        target = poses[b.name]
+        if not math.dist((x, y + dy, z), target) < 1e-6:
+            raise ValueError(f'{b.name}: changed joint offsets')
+        b.set_position((x, target[1], z))
+    result = source.write()
+    # Restoring only the eight Y values must reconstruct every source
+    # byte. Prohibit reordering of tag blocks or rewriting constraints.
+    check = hkfile.Physics.read(result)
+    for b, old in zip(check.bodies(), original):
+        x, y, z = b.position
+        if y != poses[b.name][1]:
+            raise ValueError('unexpected Primer frame precision')
+        b.set_position((x, old[1], z))
+    if len(result) != len(raw) or check.write() != raw:
+        raise ValueError('a field other than the eight Primer Y origins changed')
+    return result
+
+
+def primer_prediction_distance(distance: float) -> float:
+    if type(distance) not in (int, float) or distance not in (.5, 1.):
+        raise ValueError('expected a Primer prediction distance of 0.5 or 1.0 m')
+    return float(distance)
+
+
+def primer_lookahead_shape(frame: bytes, *, distance: float = .5) -> bytes:
+    """Opt-in contact prediction on the private, already rebased Primer rig.
+
+    The two trial distances cover straight 30 or 60 m/s approaches in
+    one 60 Hz step, before accounting for angular motion. EDF
+    transfers the cinfo field into body+0x3C at 0xE4214C. Its candidate
+    envelope and pre-contact pair cache consume that field. Full casts
+    save and clear it (0xEC1F3B), then restore it (0xEC5294).
+    """
+    from hktag import Tag
+
+    distance = primer_prediction_distance(distance)
+    physics = hkfile.Physics.read(frame)
+    if len(physics.systems) != 1 or physics.systems[0].kind != 'hknpPhysicsSystemData':
+        raise ValueError('expected only the private Primer physics system')
+    system = physics.systems[0]
+    if (len(system.bodies) != 8 or len(system.joints) != 7 or system.bodies[0].name != 'RagDollProxys.body'
+            or not math.dist(system.bodies[0].position, (0., 1e-6, 0.)) < 1e-7
+            or [len(hkshape.instances(b.shape)) for b in system.bodies] != [43, 1, 3, 2, 2, 2, 2, 3]
+            or any(b.motion_type != 2 or b.value['collisionLookAheadDistance'].f32() != 0. for b in system.bodies)):
+        raise ValueError('expected the eight unmodified, rebased Primer bodies')
+    # Locate the exact serialized field independently of the typed object
+    # model. Reject any reserialization difference outside that one float.
+    tag = Tag(frame)
+    scene = tag.root_variant('hknpPhysicsSceneData')
+    _, systems, _ = tag.item(tag.u32(scene + tag.offset('hknpPhysicsSceneData', 'systemDatas')))
+    _, root, _ = tag.item(tag.u32(systems))
+    _, first, count = tag.item(tag.u32(root + tag.offset('hknpPhysicsSystemData', 'bodyCinfos')))
+    field = 'hknpPhysicsSystemData::bodyCinfoWithAttachment'
+    offset = first + tag.offset(field, 'collisionLookAheadDistance')
+    if count != 8 or frame[offset:offset + 4] != struct.pack('<f', 0.):
+        raise ValueError('unexpected private Primer prediction field')
+    system.bodies[0].value['collisionLookAheadDistance'].set_f32(distance)
+    result = physics.write()
+    if result != frame[:offset] + struct.pack('<f', distance) + frame[offset + 4:]:
+        raise ValueError('a field other than the primary prediction distance changed')
+    return result
+
+
+def primer_frame_files(game, read) -> dict[str, bytes]:
+    """Build a private rig and five references from local, pose-corrected assets."""
+    import ragdoll_fit
+    import sgo
+    import vcobjects as vc
+
+    source = game.read('OBJECT', STOCK)
+    staged = {}
+    for name in ('centipede', 'dragonfly', 'hawkmoth', 'emperor', 'butterfly'):
+        key = f'edf6tr_{name}_mission'
+        jet = vc.JETS[key]
+        path = 'OBJECT/' + jet.file.removesuffix('.MRAB') + '.SGO'
+        data = read(path)
+        version, obj = sgo.read(data)
+        model = obj['animation_model'][0]
+        rag = obj['ragdoll']
+        if (not jet.creature or obj['xgs_scene_object_class'] != 'Vehicle506_Helicopter'
+                or vc._value(obj['mission_setup'][1][0]) != jet.mark
+                or model[:2] != list(jet.model) or rag[0].upper() != 'APP:/OBJECT/' + STOCK):
+            raise ValueError(f'{name}: unexpected Primer source')
+        if PRIMER_RIG not in staged:
+            staged[PRIMER_RIG] = _primer_frame_shape(source, rag[1])
+        archive = jet_models.rab_read(read('OBJECT/' + jet.file))
+        members = {item.name.lower(): item for item in archive.files}
+        meshes = [model[1]]
+        if len(model) == 3:
+            meshes.extend(row[0] for row in model[2])
+        for mesh in meshes:
+            md = jet_models.mdb_read(members[mesh.lower()].data)
+            before = ragdoll_fit.problems(md, source, rag[1])
+            after = ragdoll_fit.problems(md, staged[PRIMER_RIG], rag[1])
+            if len(before) != 16 or after:
+                raise ValueError(f'{mesh}: unexpected initial or corrected bind pose ({len(before)}, {after[:1]})')
+        rag[0] = 'app:/' + PRIMER_RIG.lower()
+        staged[path] = sgo.write(version, obj)
+    return staged
+
+
 def grid_of(key) -> tuple[int, int]:
     """A model_key's collision grid: the dreadnought's DN_GRID, every other aircraft's NX x NZ."""
     return DN_GRID if key == DN_SHIP else (NX, NZ)

@@ -110,11 +110,19 @@ bool IsTargetPump(const unsigned char* w) noexcept {
     return file && pump_reload::IsPumpShotgunFile(file,len);
 }
 
-bool ReadPre(const unsigned char* w,pump_reload::PreInput& out) noexcept {
-    if(!w || !Readable(w,kWepMinRead))return false;
+bool ReadPre(const unsigned char* w,pump_reload::PreInput& out,bool afterUpdate=false) noexcept {
+    if(!w)return false;
+    // IsPlayer is a necessary part of LocalPlayerSoldier (including
+    // split-screen and the remote bit). No lookup of an NPC's file node.
+    const auto player=[w]() noexcept {
+        return Readable(w,kWepOwner+8) && edf::IsPlayer(At<const unsigned char*>(w,kWepOwner));
+    };
+    bool target=false;
+    if(!pump_reload::NeedPumpFields(afterUpdate,player,[w]() noexcept {return IsTargetPump(w);},target) ||
+       !Readable(w,kWepMinRead))return false;
     out=pump_reload::PreInput{};
     out.enabled=Cfg().enabled && Cfg().pumpShotgunShellReload;
-    out.isTarget=IsTargetPump(w);
+    out.isTarget=target;
     if(!out.isTarget)return true;
     const auto* const owner=At<const unsigned char*>(w,kWepOwner);
     out.localPlayer=owner && Readable(owner,kSoldierActLimit+4) && LocalPlayerSoldier(owner);
@@ -237,7 +245,7 @@ void __fastcall UpdateHook(unsigned char* w,float* dt) {
         if(hadSuppress)Put<std::uint8_t>(w,kWepSuppressReload,savedSuppress);
         if(!tracked)return;
         pump_reload::PostInput post{};
-        if(!ReadPre(w,post.pre))return;
+        if(!ReadPre(w,post.pre,true))return;
         post.cooldown=At<float>(w,kWepCooldown);
         post.fired=At<std::int32_t>(w,kWepFiredCount);
         post.liveRem=At<std::int32_t>(w,kWepReloadRem);
@@ -265,7 +273,8 @@ unsigned char* __fastcall HudHook(unsigned char* w,unsigned char* out) {
         pump_reload::HudPatch hp{};
         AcquireSRWLockShared(&slotLock);
         const Slot* const s=FindSlot(w);
-        if(s && s->state.active && Readable(w,kWepAmmoCap+4) && Readable(w,kWepAmmoCur+4))
+        static_assert(kWepAmmoCap<=kWepAmmoCur);
+        if(s && s->state.active && Readable(w,kWepAmmoCur+4))
             hp=pump_reload::BuildHud(s->state,At<std::int32_t>(w,kWepAmmoCur),At<std::int32_t>(w,kWepAmmoCap));
         ReleaseSRWLockShared(&slotLock);
         if(hp.apply) {

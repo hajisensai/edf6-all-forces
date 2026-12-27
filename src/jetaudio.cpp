@@ -13,6 +13,7 @@
 // one-shots from a pool of kShots, each with its filter and its ears as the jets' are.
 #include "jetaudio.h"
 #include "config.h"
+#include "wind_runtime.h"
 #include "plugin_log.h"
 #include "shield.h"
 #include "sound.h"
@@ -146,15 +147,20 @@ bool BesideDll(const wchar_t* suffix,wchar_t* path) noexcept {
     return dot && wcscpy_s(dot,MAX_PATH-(dot-path),suffix)==0;
 }
 
+#include "wind_output.inc"
+
 // The watchdog: silent while the game does not beat (see Beat).
 DWORD WINAPI Watch(void*) {
     // The master volume set only when it changes (it was set 40 times a second either way).
     float set=-1.0f;
+    WindStream windStream{};
+    bool flowing=false;
     for(;;) {
-        Sleep(25);
+        Sleep(flowing ? 8 : 25);
         const bool stopped=GetTickCount64()-beatAt.load()>kQuietMs;
         const float want=stopped ? 0.0f : masterVolume.load();
         if(want!=set){master->SetVolume(want);set=want;}
+        flowing=windStream.Update(stopped || !(want>0));
     }
 }
 
@@ -730,6 +736,13 @@ bool Start() noexcept {
     Log("SOUND XAudio2 up: %u output channel(s), mask 0x%lX: %d around the listener, LFE %s; limiter %s",masterChannels,mask,
         layout.ring,layout.lfe>=0 ? "yes" : "no",limiter);
     return true;
+}
+
+void SubmitWind(const wind::Frame& f) noexcept {
+    if(f.listeners && !Start())return;
+    AcquireSRWLockExclusive(&environmentLock);
+    environmentFrame=f;environmentAt=GetTickCount64();
+    ReleaseSRWLockExclusive(&environmentLock);
 }
 
 bool Running() noexcept { return ok; }

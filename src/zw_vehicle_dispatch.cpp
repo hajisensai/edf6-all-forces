@@ -28,6 +28,7 @@
 #include "firstperson.h"
 #include "edf_layout.h"
 #include "ground_navigation.h"
+#include "stream_navigation.h"
 #include "ground_snap.h"
 #include "heli.h"
 #include "lazy_rows.h"
@@ -191,7 +192,7 @@ struct DeliverPlanning {
     float level=0.0f;
     bool entriesMade=false;
     support::GroundEntries entries{};
-    int edge=0;
+    int edge=0,clearedEntry=-1;
     npc::navigation::RouteState navigation{};
 };
 LazyRows<DeliverPlanning,1> planningRow;
@@ -565,6 +566,7 @@ support_net::PlanResult PlanDeliver(const unsigned char* soldier,const unsigned 
         float at[3]{},fx=0,fz=1;bool ok=false;
         RequesterFlat(soldier,at,&fx,&fz,&ok);
         if(!ok){Log("ZW DELIVER plan (%s) refused: the requester's position / heading is not readable",who);return PlanResult::refused;}
+        if(!streamnav::Landing(at,32.f,now))return PlanResult::pending;
         // The parking spot beside the requester as it stands now, clear of the vehicles of this module (planned, made, on
         // their way) and of every player.
         Footprint taken[kMostPlanned+kMostMade]{};int takenCount=0;
@@ -658,6 +660,15 @@ support_net::PlanResult PlanDeliver(const unsigned char* soldier,const unsigned 
             Log("ZW DELIVER plan (%s) entry %d (%.0f,%.0f) rejected: %s",who,p.edge,entry[0],entry[2],why);
             ++p.edge;Renew(p.navigation);
         };
+        if(p.clearedEntry!=p.edge && streamnav::access.openGround) {
+            const auto area=FrameFor(target,NearDrawDistance()).area;
+            if(!streamnav::ClearEntry(entry,target,area,support::kEntryInset,support::kGroundMinJourney)) {
+                next("the clear approach would be outside the ground entry limits");continue;
+            }
+            p.entries.at[p.edge][0]=entry[0];p.entries.at[p.edge][1]=entry[2];
+            p.clearedEntry=p.edge;
+        }
+        if(!streamnav::Admission(entry,target,now))return PlanResult::pending;
         if(!Foot(entry[0],entry[2],target[1],v->height,entry[1])){next("no dry standable ground");continue;}
         if(!HeliKind(p.kind)) {   // a helicopter is flown in: no ground route asked
             auto profile=RouteProfile(p.kind);

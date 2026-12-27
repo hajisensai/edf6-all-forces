@@ -984,6 +984,12 @@ bool EnemyControlCurrentInput(const void* target,Input* out) noexcept {
         GameMs()-s->received>kFreshInput || !s->input.absoluteAim)return false;
     *out=s->input;return true;
 }
+bool EnemyControlHasWeaponLease() noexcept {
+    // Same necessary condition as ByObject. No saved flag to invalidate
+    // at a rollback, restore, peer departure or on a reused control slot.
+    for(const auto& s:sessions)if(s.snapshot.lease)return true;
+    return false;
+}
 bool EnemyControlWeaponAim(const void* target,float out[3]) noexcept {
     const auto* session=ByObject(target);
     if(!out || !On() || !session || (!session->catalogue.adapter ? !EnemyControlTargetActive(target) :

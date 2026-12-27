@@ -5,6 +5,7 @@
 
 #include "config.h"
 #include "plugin_log.h"
+#include "plugin_work_probe.h"
 
 namespace crew::perfhud {
 
@@ -14,6 +15,24 @@ bool chained=false;
 Period period{};
 long long lastFrame=0;
 ULONGLONG periodAt=0,cpuAt=0;
+unsigned late170=0;
+// Match the half-second combat counters. Use only adjacent samples, never
+// charge load times or stretches with telemetry disabled to the next row.
+double OtherCores(ULONGLONG now,double game) noexcept {
+    static ULONGLONG last=0,busy=0;
+    FILETIME idle,kernel,user;
+    if(!GetSystemTimes(&idle,&kernel,&user)){last=0;return -1.;}
+    const auto value=[](FILETIME t) {return (static_cast<ULONGLONG>(t.dwHighDateTime)<<32)|t.dwLowDateTime;};
+    const auto current=value(kernel)+value(user)-value(idle);
+    double result=-1.;
+    if(last && last==periodAt && now>last && current>=busy) {
+        const double total=static_cast<double>(current-busy)/(10000.*static_cast<double>(now-last));
+        result=total>game ? total-game : 0.;
+    }
+    last=now;
+    busy=current;
+    return result;
+}
 SRWLOCK lock=SRWLOCK_INIT;
 Readout shown{};
 
@@ -45,6 +64,20 @@ void Publish(ULONGLONG now) noexcept {
             static_cast<double>(p.scope[2])*tickMs,static_cast<double>(p.scope[3])*tickMs,
             static_cast<double>(p.scope[4])*tickMs,static_cast<double>(p.scope[5])*tickMs,
             static_cast<double>(p.scope[6])*tickMs);
+        if(Cfg().perfProbe || Cfg().perfCombat) {
+            auto& events=perfprobe::work::combat;
+            const auto hits=events.TakeHits();
+            char sources[perfprobe::work::HitCounts::bytes];
+            const unsigned anonymous=hits.Format(sources);
+            static unsigned serial=0;
+            Log("PERFCOMBAT frames=%u steps=%u ms=%.4f worst=%.4f enemies=%d team=%d friends=%d "
+                "rounds_player=%u rounds_squad=%u rounds_support=%u rounds_enemy=%u enemy_hits=%u late=%u cpu=%.3f other=%.3f "
+                "period=%u unlisted=%u sources=%s",
+                p.frames,p.steps,static_cast<double>(p.frameSum)*tickMs,r.worstMs,r.enemies,r.team,r.friends,
+                events.player.exchange(0,std::memory_order_relaxed),events.squad.exchange(0,std::memory_order_relaxed),
+                events.support.exchange(0,std::memory_order_relaxed),events.enemy.exchange(0,std::memory_order_relaxed),
+                hits.total,late170,r.cpuCores,OtherCores(now,r.cpuCores),++serial,anonymous,sources);
+        }
     }
     AcquireSRWLockExclusive(&lock);
     shown=r;
@@ -68,17 +101,19 @@ void FrameMarked(long long now) noexcept {
         const long long d=now-lastFrame;
         if(d>0 && static_cast<double>(d)*tickMs<1000.0) {   // a load or a pause between: not a frame
             ++period.frames;period.frameSum+=d;
+            if(static_cast<double>(d)*tickMs>1000.0/170.0)++late170;
             if(d>period.frameWorst)period.frameWorst=d;
         }
     }
     lastFrame=now;
     const ULONGLONG at=GetTickCount64();
-    if(!periodAt){periodAt=at;cpuAt=ProcessCpu100ns();period=Period{};return;}
+    if(!periodAt){periodAt=at;cpuAt=ProcessCpu100ns();period=Period{};late170=0;return;}
     if(at-periodAt<kPublishMs)return;
-    if(Cfg().perfHud)Publish(at);
+    if(Cfg().perfHud || Cfg().perfCombat)Publish(at);
     else cpuAt=ProcessCpu100ns();
     periodAt=at;
     period=Period{};
+    late170=0;
 }
 
 void ScopesChained(bool all) noexcept { chained=all; }

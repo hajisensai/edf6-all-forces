@@ -10,6 +10,7 @@
 #include "jet_pullout.h"
 #include "hover_lift.h"
 #include "wing_engine.h"
+#include "flight_wind.h"
 #include "nacelle_reach.h"
 #include "support_entry.h"
 #include <cwchar>
@@ -182,14 +183,17 @@ float SteerTau(const Kind& k,float maxG,float least) noexcept {
 // is only along the body's up as it is (`bodyUp`), at most maxG and kNegG pushing: so it banks first and
 // then turns, like a wing, instead of sliding round. The speed closes on `speed` at thrust/brake, while
 // gravity along the path takes it off climbing and adds it diving.
-void JetSteer(Jet& j,const Kind& k,const float* fwd,const float* bodyUp,const float* want,float speed,float dt,float* up) noexcept {
+void JetSteer(Jet& j,const Kind& k,const float* fwd,const float* bodyUp,const float* want,float speed,float dt,float* up,
+              const fixedwing::AirMotion& airMotion) noexcept {
     const bool bombing=j.mode==Mode::bomb;
     // Its stores (BurdenOf): the same wing lifts fewer g of a heavier jet, the same engine speeds it up less, and
     // their drag takes off top speed (drag ~ v^2: the speed it can hold falls as the root of 1 + their share).
     const float mass=j.flightSolver.Load(j.burden.mass);
     const float maxG=(bombing ? kBombG : k.maxG)/mass,tau=SteerTau(k,maxG,bombing ? kBombTau : kSteerTau);
     speed=HeldSpeed(j.burden,speed);
-    float dir[3]={j.m.vel[0],j.m.vel[1],j.m.vel[2]};
+    float heading[3]{};
+    want=airMotion.Course(want,speed,heading);
+    float dir[3];airMotion.Relative(j.m.vel,dir);
     float s=Len(dir);
     if(s<1.0f || !Normalize(dir)){std::memcpy(dir,fwd,12);s=k.minSpeed;}
     const float most=maxG*kG/(s>k.minSpeed ? s : k.minSpeed)*dt;
@@ -247,7 +251,7 @@ void JetSteer(Jet& j,const Kind& k,const float* fwd,const float* bodyUp,const fl
     j.m.power=wing::Lever(j.m.power,step.demand,dt);
     const float top=j.m.top>0.0f ? j.m.top : k.attack*1.3f;
     s=Clamp(s,k.minSpeed*0.8f,top<kBodyTop ? top : kBodyTop);
-    for(int i=0;i<3;++i)j.m.vel[i]=next[i]*s;
+    airMotion.World(next,s,kBodyTop,j.m.vel);
     // The nose rides above the path by what the wing needs: more pulling, more slowly (lift ~ aoa * speed^2).
     const float slow=k.cruise/s;
     const float aoaWant=Clamp(kAoaPerG*(pull/kG)*slow*slow,kAoaMin,kAoaMax);
@@ -1496,8 +1500,9 @@ void Wing(Jet& j,const Kind& k,unsigned char* v,const float* pos,float clear,con
     float up[3];
     float bodyUp[3]={m[4],m[5],m[6]};
     if(!Normalize(bodyUp)){bodyUp[0]=0;bodyUp[1]=1;bodyUp[2]=0;}
-    JetSteer(j,k,nose,bodyUp,want,speed,dt,up);
-    float dir[3]={j.m.vel[0],j.m.vel[1],j.m.vel[2]};
+    const auto airMotion=fixedwing::CurrentAir(pos);
+    JetSteer(j,k,nose,bodyUp,want,speed,dt,up,airMotion);
+    float dir[3];airMotion.Relative(j.m.vel,dir);
     if(!Normalize(dir))std::memcpy(dir,nose,12);
     PitchBy(j.m.aoa,dir,up);
     Attitude(j,k,v,dir,up);

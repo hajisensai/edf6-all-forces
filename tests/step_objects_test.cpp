@@ -1,12 +1,15 @@
 // stepobj (common/step_objects.cpp) against a stand-in System: its two std::lists of {object, control block}, its
 // CRITICAL_SECTION, its scene pointer. No game is loaded.
 #include <Windows.h>
+#include "edf/hash_index.h"
 #include "edf/step_objects.h"
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <thread>
+#include <algorithm>
+#include <random>
 
 namespace {
 int failures=0,checks=0;
@@ -70,6 +73,15 @@ int main() {
     objects.Remove(&b.node);Bind();
     Frame();
     Check(!stepobj::Has(b.bytes) && !stepobj::Trusted(b.bytes),"the period after its release: no");
+
+    // A recurring pointer is only an identity hint. A release can
+    // give the same address a different owner before the next ask.
+    Check(stepobj::ControlOf(a.bytes)==a.ctrl && stepobj::ControlOf(a.bytes)==a.ctrl,"repeat lookup of one owner");
+    a.node.ctrl=b.ctrl;
+    Frame();
+    Check(stepobj::ControlOf(a.bytes)==b.ctrl,"address reuse replaces the last control block");
+    a.node.ctrl=a.ctrl;Frame();
+    Check(stepobj::ControlOf(a.bytes)==a.ctrl,"the original control is re-read after release");
 
     // Deleted (+0x18 bit 2): trusted (still allocated), not in the scene.
     a.bytes[stepobj::kObjectFlags]|=stepobj::kRemoved;
@@ -163,9 +175,89 @@ int main() {
         std::printf("Trusted over 5,000 objects: %.1f ns an ask\n",ns);
         Check(yes==kRounds*5000,"every ask of the timed rounds found");
     }
+    {
+        LARGE_INTEGER f,t0,t1;QueryPerformanceFrequency(&f);
+        int yes=0;
+        QueryPerformanceCounter(&t0);
+        for(int pass=0;pass<8;++pass)for(Obj& o:many)
+            for(int request=0;request<12;++request)yes+=stepobj::ControlOf(o.bytes)==o.ctrl;
+        QueryPerformanceCounter(&t1);
+        const double ns=static_cast<double>(t1.QuadPart-t0.QuadPart)*1e9/static_cast<double>(f.QuadPart)/480000.;
+        std::printf("ControlOf 12 sequential uses per owner: %.1f ns an ask\n",ns);
+        Check(yes==480000,"repeated uses keep the owning control");
+    }
+    {
+        // Scattered heap nodes, stable order across releases, then
+        // insertions/removals that shift every following hint.
+        static Node* shuffled[5000];
+        for(int i=0;i<5000;++i){shuffled[i]=&many[i].node;objects.Remove(shuffled[i]);}
+        std::mt19937 rng(0x6023u);
+        std::shuffle(shuffled,shuffled+5000,rng);
+        for(auto* n:shuffled)objects.Add(n);
+        Bind();Frame();
+        Check(stepobj::Trusted(many[0].bytes),"first rearranged release traverses actual nodes only");
+        LARGE_INTEGER f,t0,t1;QueryPerformanceFrequency(&f);
+        double samples[9]{};
+        bool right=true;
+        for(double& elapsed:samples) {
+            QueryPerformanceCounter(&t0);
+            for(int r=0;r<24;++r) {
+                Frame();
+                right&=stepobj::ControlOf(many[r].bytes)==many[r].ctrl;
+            }
+            QueryPerformanceCounter(&t1);
+            elapsed=static_cast<double>(t1.QuadPart-t0.QuadPart)*1e6/static_cast<double>(f.QuadPart)/24.;
+        }
+        std::sort(samples,samples+9);
+        std::printf("Copy scattered 5,000 nodes: %.2f us median, %.2f us max\n",samples[4],samples[8]);
+        Check(right,"all copies retain live control blocks");
+        for(int i=0;i<5000;i+=3)objects.Remove(shuffled[i]);
+        Bind();Frame();
+        for(int i=0;i<5000;++i)right&=stepobj::ControlOf(shuffled[i]->object)==(i%3 ? shuffled[i]->ctrl : nullptr);
+        Check(right,"removed hints cannot authorize a previous object");
+        for(int i=0;i<5000;i+=3)objects.Add(shuffled[i]);
+        Bind();Frame();
+        for(auto& o:many)right&=stepobj::ControlOf(o.bytes)==o.ctrl;
+        Check(right,"reinserted nodes use new list order");
+    }
     const stepobj::Stats s=stepobj::TakeStats();
     Check(s.copies>0 && s.copied>=5000,"the copies are counted");
 
+    // All these keys start in the last bucket of a table up to 32K slots.
+    // ControlOf only compares addresses, never dereferences synthetic keys.
+    {
+        constexpr int n=96;
+        Node chain[n+1]{},duplicate{};
+        std::uintptr_t next=0x10000;
+        for(int i=0;i<=n;++i) {
+            do {
+                next+=16;
+                if(next>=0x10000000){std::puts("FAIL: cannot construct colliding scene keys");return 1;}
+                chain[i].object=reinterpret_cast<void*>(next);
+            } while((edf::HashOf(chain[i].object)&32767u)!=32767u);
+            chain[i].ctrl=&chain[i];
+            if(i<n)objects.Add(&chain[i]);
+        }
+        duplicate.object=chain[n/2].object;duplicate.ctrl=&duplicate;
+        added.Add(&duplicate);Bind();Frame();
+        bool matches=true;
+        for(int i=0;i<n;++i)matches=matches && stepobj::ControlOf(chain[i].object)==chain[i].ctrl;
+        Check(matches && !stepobj::Trusted(chain[n].object),"wrapped probe chain: exact keys, first control block, miss");
+        const auto after=stepobj::TakeStats();
+        Check(after.copies==1 && after.copied==objects.size+added.size-1,"two lists share one key without double counting");
+
+        // A partially populated table is never visible and must be cleared
+        // before the following period, even after the broken link is fixed.
+        Node* saved=chain[n/2].next;chain[n/2].next=nullptr;Frame();
+        Check(!stepobj::Trusted(chain[0].object) && !stepobj::Trusted(a.bytes),"no partial copy on a broken list");
+        chain[n/2].next=saved;
+        Check(!stepobj::Trusted(chain[0].object),"no retry within the failed period");
+        added.Remove(&duplicate);
+        for(int i=0;i<n;++i)objects.Remove(&chain[i]);
+        Bind();Frame();
+        Check(!stepobj::Trusted(chain[0].object) && stepobj::ControlOf(a.bytes)==a.ctrl,
+              "next period clears all keys left by the broken list");
+    }
     stepobj::Install(nullptr);
     Check(!stepobj::Has(a.bytes),"uninstalled: nothing");
     std::printf("step_objects_test: %d checks, %d failed\n",checks,failures);

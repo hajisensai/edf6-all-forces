@@ -5,6 +5,10 @@
     bool enabled=true;
     bool debug=true;
     int perfProbe=0;                // with debug: 1 frame and graph probes, 2 also samples collision and solver tasks
+    bool perfCombat=false;          // offline measurement: frame/attack/FX totals without per-draw or task instrumentation
+    bool perfPreferCores=false;     // offline measurement: prefer separate physical cores for game and render threads (startup)
+    int perfMsaa=0;                 // offline comparison only, request 4 or 8 swap-chain samples without editing the game profile
+    int sceneWorkers=0;             // developer: explicit size of the scene job pool (startup, 0 automatic)
     bool perfHud=false;             // the performance panel in a mission: frame rate, the step's phases, the population, CPU, memory (perf_hud.h); read live
     int preloadMode=0;              // a measurement's switch: 0 the mission's set, 1 everything installed, 2 nothing (preload_set_logic.h)
     bool livePerf=false;            // developer: arm performance switches even when initially off (read at startup)
@@ -102,6 +106,19 @@
     int particleSoftCap=600;        // visual particle objects per step above which updates decimate (2x/3x/4x stride); 0 disables decimation
     int particleHardCap=1800;       // visual particle objects per step above which excess emitters stop emitting new particles; 0 disables hard cap
     int frameRateCap=170;           // ini FrameRateCap (frame_rate_logic.h FixCap): 170 shipped (the maintainer, 2026-11-27), 0 the game's 59.94 Hz, 1 the display's refresh rate, -1 no cap, 61..1000; live when the gate is installed (frame_rate.cpp, docs/re/unlimited-fps-re.md)
+    bool distantPose=true;          // interpolate distant secondary visual skin poses only
+    bool distantDecoration=true;    // thin non-combat decorative particles at long range
+    bool frameD3D12=false;          // Optional D3D11On12 whole-frame backend. Read once during initialization, before swap-chain creation.
+    bool nativeField12=false;       // Optional native D3D12 field depth batches. The regular game draws other batches
+    bool nativeFieldColor12=false;  // Probe-only deferred field batches after exact comparison
+    bool nativeFieldMulti12=false;  // Prefer a dense main-depth block in each view, retaining a single depth transfer
+    bool nativeFieldShadow12=false; // Independent native D3D12 depth batches for compatible field shadow slices
+    bool nativePost12=false;        // Native D3D12 post-processing on the same frame, using the installed game shader programs
+    bool nativePostShared12=false;  // Share compatible HDR and history textures only. Working UAVs stay on the native D3D12 device
+    bool nativeRayPack12=false;     // Pack the selected ray input on the same D3D12 queue as the volume cloud
+    bool nativeScars12=false;       // Batch compatible terrain decals and debris on the native volume-cloud queue
+    bool nativeCloud12=false;       // Native D3D12 volume cloud raster using current-frame depth
+    bool nativePresent12=false;     // Native D3D12 presentation queue after the original colour pass, mutually exclusive with D3D11On12
     bool frameRateFlip=false;       // ini FrameRateFlip (developer, not in the shipped ini): the flip swap chain, tearing, the waitable object (swap_flip.cpp); untested on the real game
     int maxFrameLatency=0;          // ini MaxFrameLatency: IDXGIDevice1::SetMaximumFrameLatency after the device init (frame_pacing.cpp); 0 leaves DXGI's 3; read at start only
     bool splitMissileSurface=true;  // split missiles (Blood Storm) measure their split distance to the target's surface (splitmissile.cpp)
@@ -275,6 +292,7 @@
     bool gpuFxTrails=true;          // ...the efs renderer's trails (ExtLine / LocusExtendLine / EmittingExtendLine: smoke trails,
                                     // tracers) drawn by the GPU renderer with the stock trail shaders, batched (with GpuFxNative 1 / 2)
     bool continuousLaser=true;      // Render sustained attack lasers as a continuous beam anchored to the current emitter. Visual only.
+    int gpuFxRayTracing=1;          // DXR 1.1 ray queries for scene shadows, diffuse bounce and wet reflections. DX11 fallback without DXR.
     bool gpuFxAir=true;             // ...the GPU smoke, dust and clouds pushed by what moves through them (gpufx_air.h: soldiers, vehicles,
                                     // creatures, jets' wing vortices, helicopters' downwash; blasts' shock waves); local visuals only
     bool gpuFxHeatHaze=true;        // ...the heat haze (gpufx_heat.h): the scene bent over hot exhaust (plume_heat.cpp) and over a jet-heated
@@ -433,6 +451,9 @@
     float terrainDestructScale=0.08f; // base excavation strength per metre of blast radius on soft ground at full damage
     float terrainDestructDamageRef=1000.0f; // blast damage that digs the full depth (less digs in proportion)
     int terrainDestructDebugKey=0;  // development: a dig blast (8 m, full damage) where the crosshair meets the ground (virtual-key code, 0: none)
+    bool earthRange=false;          // offline AF_STREAM_RANGE only, select a new geographic origin on map load
+    float earthLatitude=0.0f;       // north positive, decimal degrees
+    float earthLongitude=0.0f;      // east positive, decimal degrees
     bool streamWorldProps=true;     // a streamed map with Mods/MAP/<name>.PROPS: its buildings brought in with their terrain block and taken out with it, what was destroyed staying so (streamworld_props.cpp)
     int streamWorldPropsNear=500;   // metres around the player (and the way ahead) inside which the buildings stand one by one, with collision; past it a street block shows as one merged far model (streamworld_props.cpp, docs/notes/streamworld-props.md §8)
     int streamWorldPropsTickUs=1500; // microseconds a frame the streamed buildings may take in all: attaching (the nearest first) and taking down get what the frame has left of it (at least one building a frame goes in)
@@ -498,7 +519,11 @@
     int jetSoundMostHeard=0;        // ...jets heard at once, the loudest (a margin for the ones heard: no swapping), the rest faded out; 0: every one
     bool jetSoundPassby=true;       // ...a jet going by within 300 m whooshes (War Thunder's jet_plane_passby, jet_air.h): at most 3 at once
     bool jetSoundPassbyDuck=true;   // ...a passby ducks the other jets' engines 23 dB for its 2 s (War Thunder's engines_ai snapshot)
-    bool jetSoundWind=true;         // ...the wind over the player's own jet (War Thunder's wind: two loops by the speed)
+    bool windSound=true;            // Shared local air for foot, ground, rotor and fixed-wing listeners.
+    float windVolume=0.8f;          // Gain of the stereo wind, rain, leaves and pressure layer.
+    float windCanopy=0.0f;          // First-person enclosure opening, 0 closed to 1 fully open. Open rider stations stay open.
+    int windCanopyKey=0;            // Optional key toggling the local acoustic canopy, unset by default.
+    bool jetSoundWind=true;         // ...the wind over the player's own jet (two loops by local equivalent airspeed)
     bool jetSoundOverload=true;     // ...the airframe's strain under g in the player's own jet (War Thunder's vibration_overload)
     float jetSoundAirVolume=1.0f;   // ...the own jet's wind and airframe times this (ours; 1: War Thunder's mix, about 39 dB under the engine outside)
     bool jetSoundWtLowpass=true;    // ...the engines' low-passes War Thunder's (their EQs over the distance, the cone, the load); 0: ours, the air's alone
@@ -524,6 +549,7 @@
     bool primer=true;               // the Primer creatures (enemies: EDF6VC_CENTIPEDE / _DRAGONFLY a mission places) are flown (primer.cpp)
     float primerHpScale=1.0f;       // ...their HP, times the SGO's (centipede 150, dragonfly 600, hawkmoth 750, emperor 3200)
     bool primerFire=true;           // ...their guns fire
+    bool primerJointFilter=false;   // offline comparison only, restore verified parent-child exclusions on eight-part creature debris
     bool primerTrace=false;         // ...a line each 0.1 s per creature into EDF6VehicleCrew.primer.csv (tools/primer_trace_view.py)
     int centipedeLinkMax=24;        // ...the most centipedes (one segment each) linked into one (2-48)
     float centipedeLinkRange=150.0f; // ...m a centipede goes to join another's tail from
@@ -709,6 +735,10 @@
     n.enabled=ReadBool(L"Enabled",n.enabled);
     n.debug=ReadBool(L"Debug",n.debug);
     n.perfProbe=ReadInt(L"PerfProbe",static_cast<DWORD>(n.perfProbe));
+    n.perfCombat=ReadBool(L"PerfCombat",n.perfCombat);
+    n.perfPreferCores=ReadBool(L"PerfPreferCores",n.perfPreferCores);
+    n.perfMsaa=ReadInt(L"PerfMsaa",static_cast<DWORD>(n.perfMsaa));
+    n.sceneWorkers=ReadInt(L"SceneWorkers",static_cast<DWORD>(n.sceneWorkers));
     n.perfHud=ReadBool(L"PerfHud",n.perfHud);
     n.preloadMode=ReadInt(L"PreloadMode",static_cast<DWORD>(n.preloadMode));
     n.livePerf=ReadBool(L"LivePerf",n.livePerf);
@@ -799,6 +829,19 @@
     n.particleThrottle=ReadBool(L"ParticleThrottle",n.particleThrottle);
     n.particleSoftCap=ReadInt(L"ParticleSoftCap",static_cast<DWORD>(n.particleSoftCap));
     n.particleHardCap=ReadInt(L"ParticleHardCap",static_cast<DWORD>(n.particleHardCap));
+    n.distantPose=ReadBool(L"DistantPose",n.distantPose);
+    n.distantDecoration=ReadBool(L"DistantDecoration",n.distantDecoration);
+    n.frameD3D12=ReadBool(L"FrameD3D12",n.frameD3D12);
+    n.nativeField12=ReadBool(L"NativeField12",n.nativeField12);
+    n.nativeFieldColor12=ReadBool(L"NativeFieldColor12",n.nativeFieldColor12);
+    n.nativeFieldMulti12=ReadBool(L"NativeFieldMulti12",n.nativeFieldMulti12);
+    n.nativeFieldShadow12=ReadBool(L"NativeFieldShadow12",n.nativeFieldShadow12);
+    n.nativePost12=ReadBool(L"NativePost12",n.nativePost12);
+    n.nativePostShared12=ReadBool(L"NativePostShared12",n.nativePostShared12);
+    n.nativeRayPack12=ReadBool(L"NativeRayPack12",n.nativeRayPack12);
+    n.nativeScars12=ReadBool(L"NativeScars12",n.nativeScars12);
+    n.nativeCloud12=ReadBool(L"NativeCloud12",n.nativeCloud12);
+    n.nativePresent12=ReadBool(L"NativePresent12",n.nativePresent12);
     n.frameRateFlip=ReadBool(L"FrameRateFlip",n.frameRateFlip);
     n.maxFrameLatency=ReadInt(L"MaxFrameLatency",static_cast<DWORD>(n.maxFrameLatency));
     n.splitMissileSurface=ReadBool(L"SplitMissileSurface",n.splitMissileSurface);
@@ -947,6 +990,7 @@
     n.gpuFxEfsPool=ReadBool(L"GpuFxEfsPool",n.gpuFxEfsPool);
     n.gpuFxTrails=ReadBool(L"GpuFxTrails",n.gpuFxTrails);
     n.continuousLaser=ReadBool(L"ContinuousLaser",n.continuousLaser);
+    n.gpuFxRayTracing=ReadInt(L"GpuFxRayTracing",static_cast<DWORD>(n.gpuFxRayTracing));
     n.gpuFxAir=ReadBool(L"GpuFxAir",n.gpuFxAir);
     n.gpuFxHeatHaze=ReadBool(L"GpuFxHeatHaze",n.gpuFxHeatHaze);
     n.gpuFxWorld=ReadBool(L"GpuFxWorld",n.gpuFxWorld);
@@ -1079,6 +1123,9 @@
     n.terrainDestructScale=ReadFloat(L"TerrainDestructScale",n.terrainDestructScale);
     n.terrainDestructDamageRef=ReadFloat(L"TerrainDestructDamageRef",n.terrainDestructDamageRef);
     n.terrainDestructDebugKey=ReadInt(L"TerrainDestructDebugKey",static_cast<DWORD>(n.terrainDestructDebugKey));
+    n.earthRange=ReadBool(L"EarthRange",n.earthRange);
+    n.earthLatitude=ReadFloat(L"EarthLatitude",n.earthLatitude);
+    n.earthLongitude=ReadFloat(L"EarthLongitude",n.earthLongitude);
     n.streamWorldProps=ReadBool(L"StreamWorldProps",n.streamWorldProps);
     n.streamWorldPropsNear=ReadInt(L"StreamWorldPropsNear",static_cast<DWORD>(n.streamWorldPropsNear));
     n.streamWorldPropsTickUs=ReadInt(L"StreamWorldPropsTickUs",static_cast<DWORD>(n.streamWorldPropsTickUs));
@@ -1132,6 +1179,10 @@
     n.jetSoundMostHeard=ReadInt(L"JetSoundMostHeard",static_cast<DWORD>(n.jetSoundMostHeard));
     n.jetSoundPassby=ReadBool(L"JetSoundPassby",n.jetSoundPassby);
     n.jetSoundPassbyDuck=ReadBool(L"JetSoundPassbyDuck",n.jetSoundPassbyDuck);
+    n.windSound=ReadBool(L"WindSound",n.windSound);
+    n.windVolume=ReadFloat(L"WindVolume",n.windVolume);
+    n.windCanopy=ReadFloat(L"WindCanopy",n.windCanopy);
+    n.windCanopyKey=ReadInt(L"WindCanopyKey",static_cast<DWORD>(n.windCanopyKey));
     n.jetSoundWind=ReadBool(L"JetSoundWind",n.jetSoundWind);
     n.jetSoundOverload=ReadBool(L"JetSoundOverload",n.jetSoundOverload);
     n.jetSoundAirVolume=ReadFloat(L"JetSoundAirVolume",n.jetSoundAirVolume);
@@ -1158,6 +1209,7 @@
     n.primer=ReadBool(L"Primer",n.primer);
     n.primerHpScale=ReadFloat(L"PrimerHpScale",n.primerHpScale);
     n.primerFire=ReadBool(L"PrimerFire",n.primerFire);
+    n.primerJointFilter=ReadBool(L"PrimerJointFilter",n.primerJointFilter);
     n.primerTrace=ReadBool(L"PrimerTrace",n.primerTrace);
     n.centipedeLinkMax=ReadInt(L"CentipedeLinkMax",static_cast<DWORD>(n.centipedeLinkMax));
     n.centipedeLinkRange=ReadFloat(L"CentipedeLinkRange",n.centipedeLinkRange);
@@ -1314,6 +1366,8 @@
 #elif defined(EDF6_CONFIG_VALIDATE)
 #undef EDF6_CONFIG_VALIDATE
     n.perfProbe=static_cast<int>(FixInt("PerfProbe",n.perfProbe,0,2));
+    n.perfMsaa=static_cast<int>(FixInt("PerfMsaa",n.perfMsaa,0,8));
+    n.sceneWorkers=static_cast<int>(FixInt("SceneWorkers",n.sceneWorkers,0,64));
     n.preloadMode=static_cast<int>(FixInt("PreloadMode",n.preloadMode,0,2));
     n.crewDelayMs=FixInt("CrewDelayMs",static_cast<int>(n.crewDelayMs),0,600000);
     Fix("CrewRange",n.crewRange,0.0f,10000.0f);
@@ -1456,6 +1510,7 @@
     n.trailShrinkScale=static_cast<int>(FixInt("TrailShrinkScale",n.trailShrinkScale,1,16));
     n.gpuFxTest=static_cast<int>(FixInt("GpuFxTest",n.gpuFxTest,0,5));
     n.gpuFxNative=static_cast<int>(FixInt("GpuFxNative",n.gpuFxNative,0,2));
+    n.gpuFxRayTracing=static_cast<int>(FixInt("GpuFxRayTracing",n.gpuFxRayTracing,0,2));
     Fix("GpuFxCloudDensity",n.gpuFxCloudDensity,0.0f,3.0f);
     Fix("GpuFxFogDensity",n.gpuFxFogDensity,0.0f,3.0f);
     Fix("GpuFxHaze",n.gpuFxHaze,0.0f,3.0f);
@@ -1546,6 +1601,8 @@
     Fix("TerrainDestructScale",n.terrainDestructScale,0.0f,1.0f);
     Fix("TerrainDestructDamageRef",n.terrainDestructDamageRef,1.0f,1000000.0f);
     n.terrainDestructDebugKey=static_cast<int>(FixInt("TerrainDestructDebugKey",n.terrainDestructDebugKey,0,254));
+    Fix("EarthLatitude",n.earthLatitude,-90.0f,90.0f);
+    Fix("EarthLongitude",n.earthLongitude,-180.0f,180.0f);
     n.streamWorldPropsNear=static_cast<int>(FixInt("StreamWorldPropsNear",n.streamWorldPropsNear,100,3000));
     n.streamWorldPropsTickUs=static_cast<int>(FixInt("StreamWorldPropsTickUs",n.streamWorldPropsTickUs,200,50000));
     n.terrainDestructHashSeconds=static_cast<int>(FixInt("TerrainDestructHashSeconds",n.terrainDestructHashSeconds,0,600));
@@ -1574,6 +1631,9 @@
     Fix("JetSoundFade",n.jetSoundFade,0.0f,10.0f);
     Fix("JetSoundFar",n.jetSoundFar,0.0f,30000.0f);
     n.jetSoundMostHeard=static_cast<int>(FixInt("JetSoundMostHeard",n.jetSoundMostHeard,0,1024));
+    Fix("WindVolume",n.windVolume,0.0f,2.0f);
+    Fix("WindCanopy",n.windCanopy,0.0f,1.0f);
+    n.windCanopyKey=static_cast<int>(FixInt("WindCanopyKey",n.windCanopyKey,0,255));
     Fix("JetSoundAirVolume",n.jetSoundAirVolume,0.0f,30.0f);
     Fix("WarnVolume",n.warnVolume,0.0f,4.0f);
     n.lockToneBeeps=static_cast<int>(FixInt("LockToneBeeps",n.lockToneBeeps,0,100));

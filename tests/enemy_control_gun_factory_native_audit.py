@@ -60,7 +60,42 @@ exact(0x84C6C,'mov','rax, rsi')
 exact(0x84C6F,'mov','qword ptr [rsi + 8], rdx')
 check('matches>1' in source and 'FaultGun(holder)' in source and 'FaultUnit(factory,descriptor)' in source,'ambiguous providers fail explicitly')
 check('!p.Fault' in source and 'gunFaulted' not in source and 'unitFaulted' not in source,'failures are delegated to the owning lease, never process-global stopped guns')
-check('if(!selected){Fn<Gun>(kGun)' in source and 'if(!selected)return Fn<Unit>(kUnit)' in source,'unowned native callers remain transparent')
+def original_if_unclaimed(crew, fleet, link):
+    # The first installer dispatches once. A declined shot may be offered
+    # to the other installer, which cannot call us back through its relay.
+    def body(text, name):
+        part = re.search(r'\b'+name+r'\([^)]*\)\s*(?:const\s*)?\{(.*?)\n\s*\}',text,re.S)
+        return re.sub(r'\s+','',re.sub(r'//[^\n]*','',part[1])) if part else ''
+    gun = body(crew,'GunRelay')
+    ship = body(fleet,'Emit')
+    select = body(crew,'TryGun')
+    return (gun == 'if(TryGun(holder,matrix,seed)||gunOwner.Handled(holder,matrix,seed))return;'
+                   'Fn<Gun>(kGun)(holder,matrix,seed);' and
+            ship == 'if(TryEmit(source,pose,seed)||emitOwner.Handled(source,pose,seed))return;'
+                    'reinterpret_cast<EmitFn>(image+kEmit)(source,pose,seed);' and
+            'if(matches>1){FaultGun(holder);returntrue;}if(!selected)returnfalse;' in select and
+            select.count('returnfalse;') == 1 and 'Fn<Gun>' not in select and
+            'selected->Invoke(holder,matrix,seed);' in select and select.endswith('returntrue;') and
+            'returnnext&&next(holder,matrix,seed);' in body(link,'Handled') and
+            body(crew,'EDF6VehicleCrew_TryGunV1')=='returncrew::enemy_native::native_factory::TryGun(holder,matrix,seed);' and
+            body(fleet,'EDF6LandBattleship_TryGunV1')=='returnTryEmit(static_cast<unsignedchar*>(source),pose,seed);' and
+            'if(!selected)return Fn<Unit>(kUnit)(manager,matrix,factory,descriptor);' in crew)
+
+
+fleet = (root/'native/land_battleship.cpp').read_text(encoding='utf-8-sig')
+link = (root/'common/edf/gun_link.h').read_text(encoding='utf-8-sig')
+check(original_if_unclaimed(source,fleet,link),'unowned native callers fall through once with either installer first')
+for n,old,new in ((0,'if(!selected)return false;','if(!selected)return true;'),
+                  (0,'|| gunOwner.Handled','&& gunOwner.Handled'),
+                  (0,'Fn<Gun>(kGun)(holder,matrix,seed);',''),
+                  (0,'if(matches>1){FaultGun(holder);return true;}','if(matches>1)return false;'),
+                  (1,'|| emitOwner.Handled','&& emitOwner.Handled'),
+                  (1,'return TryEmit(static_cast','return Emit(static_cast'),
+                  (2,'return next && next(','return !next || next(')):
+    sources = [source,fleet,link]
+    check(old in sources[n], 'negative example still targets a live path')
+    sources[n] = sources[n].replace(old,new)
+    check(not original_if_unclaimed(*sources),'changed ownership or duplicate emission must be rejected')
 relay = re.search(r'void\* __fastcall UnitRelay\([^)]*\)\s*\{([^}]*)\}', source)
 check(relay is not None and re.sub(r'\s+', '', relay.group(1)) ==
       'void*constresult=DispatchUnit(manager,matrix,factory,descriptor);'

@@ -56,7 +56,9 @@ void Send(const unsigned char* v,ULONGLONG ms) noexcept {
 // The machine that runs `v` (online_authority.h): its seat-0 player's, else the host's.
 bool FromItsRunner(const unsigned char* v,std::uint32_t peer,const char* puid) noexcept {
     const unsigned char* const seat=SeatCount(v)>0 ? SeatAt(const_cast<unsigned char*>(v),0) : nullptr;   // read only
-    if(seat && SeatRider(seat)==Rider::player) {
+    // A remote pilot has Rider::other on this copy. Check the actual player
+    // in seat zero before falling back to the host for unpiloted aircraft.
+    if(seat && AnyPlayerIn(seat)) {
         unsigned char id[32];
         NetResolved who{};
         return EncodeNetRef(At<const void*>(seat,kSeatRider),id) && netref::IsPlayer(id) &&

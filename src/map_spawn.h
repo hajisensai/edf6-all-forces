@@ -148,7 +148,7 @@ inline int OwnBodies(const void* preload) noexcept {
     return bodies;
 }
 // A handle's body id, and whether the world has let it in (0x17E720's first question alone: one still waiting stops nothing).
-inline std::uint32_t BodyId(const void* handle) noexcept { return At<std::uint32_t>(handle,0xF0)&0xFFFFFFu; }
+inline std::uint32_t BodyId(const void* handle) noexcept { return At<std::uint32_t>(handle,0xF0); }
 inline bool BodyAdded(const void* handle) noexcept {
     void* const world=At<unsigned char*>(At<const unsigned char*>(handle,0x100),0x58)+0x20;
     return reinterpret_cast<int(__fastcall*)(void*,std::uint32_t)>(At<void* const*>(world,0)[0x70/8])(world,At<std::uint32_t>(handle,0xF0))!=0;

@@ -1,0 +1,117 @@
+// Same-adapter DX11 / DX12 bridge. Public calls are render-thread only.
+// The cold worker owns only an adapter and private D3D12 resources.
+#pragma once
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <vector>
+struct ID3D11DeviceContext;
+struct ID3D11RenderTargetView;
+struct ID3D11ShaderResourceView;
+struct ID3D12Resource;
+
+namespace crew::gpufx::rays {
+// The CRT destroys the global renderer under the loader lock on both process
+// exit and forced DLL unload. Keep this inline for the non-DXR plugin builds.
+inline std::atomic<bool> moduleDetaching{false};
+inline void BeginDetach() noexcept {moduleDetaching.store(true,std::memory_order_release);}
+
+constexpr unsigned kWidth=640,kHeight=360,kCellsX=160,kCellsY=90;
+constexpr unsigned kVisibleTriangles=2*kCellsX*kCellsY,kMaxExtra=32768;
+struct Triangle {
+    float a[3],b[3],c[3];
+    float albedo[3]; // linear diffuse reflectance of offscreen geometry
+};
+static_assert(sizeof(Triangle)==48);
+struct StaticLayer;
+// Keep the original triangle span consumable by the survey and terrain
+// generators. A snapshot may also own immutable object-space BLAS pages.
+struct Scene final:std::vector<Triangle> {
+    using std::vector<Triangle>::vector;
+    std::shared_ptr<const StaticLayer> layer;
+    // Different terrain snapshots may share exactly the same model
+    // pages. Fence completion belongs to the publication, not the pages.
+    struct Receipt {
+        mutable std::atomic<unsigned> count{0};
+        Receipt()=default;
+        Receipt(const Receipt&) noexcept {}
+        Receipt& operator=(const Receipt&) noexcept {count.store(0,std::memory_order_relaxed);return *this;}
+    } confirmed;
+};
+using Snapshot=std::shared_ptr<const Scene>;
+// Local-space oriented bounds from the active skeleton. One immutable
+// unit BLAS supports every bone and every frame. Neither native handles
+// nor game addresses cross to the render thread.
+// Preserve the entire original ranking. At most one extra instance is
+// needed for each otherwise absent root. Only actual instances are built.
+constexpr unsigned kRankedInstances=1024,kSupplementSlots=96;
+constexpr unsigned kMaxInstances=kRankedInstances+kSupplementSlots;
+struct Actor {
+    float axis[3][3]{};             // three half axes in local world space
+    float centre[3]{};
+    unsigned material=0;
+};
+inline void InstanceTransform(const Actor& actor,const float* view,float (&rows)[3][4]) noexcept {
+    for(unsigned row=0;row<3;++row)for(unsigned col=0;col<4;++col) {
+        const float* a=col==3 ? actor.centre : actor.axis[col];
+        rows[row][col]=a[0]*view[row]+a[1]*view[row+4]+a[2]*view[row+8]+(col==3 ? view[row+12] : 0.f);
+    }
+}
+struct Camera {
+    float projection[4]{}; // p11, p22, p31, p32 (including jitter)
+    float light[4]{};      // direction towards sun in view space and strength
+    float up[4]{};         // world up in view space, sign of forward Z
+    float environment[4]{}; // linear sky, wetness
+    float view[16]{};      // row vectors; additional triangles are in local world space
+    float flash[4][8]{};   // blast energy (position in view space)
+    unsigned additional=0,bounces=0,width=kWidth,height=kHeight;
+    // CPU-only history metadata beyond the 272-byte shader payload.
+    float originDelta[3]{},time=0;
+};
+static_assert(sizeof(Camera)==288);
+struct PageInfo {
+    unsigned planned=0,active=0,instances=0,triangles=0,built=0,unique=0;
+    std::uint64_t allocated=0;
+};
+struct StartupInfo {
+    const char* stage="idle";
+    unsigned started=0,retired=0,cancelled=0,compiled=0,reused=0;
+};
+class Bridge {
+public:
+    Bridge() noexcept;
+    ~Bridge() noexcept;
+    Bridge(const Bridge&)=delete;
+    Bridge& operator=(const Bridge&)=delete;
+    // Prepare returns the RTV for the packed linear scene (rgb, positive
+    // camera depth; 0 at clear depth). Unbind it before Trace. First use
+    // starts a background build. While pending, returns null without
+    // blocking, Failure() is null and Error() is S_FALSE.
+    ID3D11RenderTargetView* Prepare(ID3D11DeviceContext* context) noexcept;
+    // The exact input resource for the current successful Prepare. Borrowed
+    // until Trace, a new Prepare, or Reset. Does not poll or advance a slot.
+    ID3D12Resource* PreparedTarget() const noexcept;
+    StartupInfo Startup() const noexcept;
+    PageInfo Pages() const noexcept;
+    bool SharesPipelines(const Bridge& other) const noexcept;
+    void CancelStartup() noexcept;
+    // GPU synchronization only. A busy command ring skips this frame.
+    bool Trace(const Camera& camera,const Triangle* triangles,bool asynchronous=false,
+               const Actor* actors=nullptr,unsigned count=0,const Snapshot& snapshot={}) noexcept;
+    // The latest completed result in async mode. Reproject it using this
+    // exact camera; never reuse the current camera's depth convention.
+    const Camera* History() const noexcept;
+    unsigned Age() const noexcept;
+    bool WorldRebuilt() const noexcept;
+    ID3D11ShaderResourceView* Result() const noexcept;
+    ID3D11ShaderResourceView* Input() const noexcept;
+    const char* Failure() const noexcept;
+    long Error() const noexcept;
+    void Reset() noexcept;
+private:
+    struct Impl;
+    struct Pending;
+    std::unique_ptr<Impl> state_;
+    std::unique_ptr<Pending> pending_;
+};
+}

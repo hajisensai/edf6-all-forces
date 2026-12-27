@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <immintrin.h>
 #include "edf_layout.h"
 #include "config.h"
 #include "plugin_log.h"
@@ -93,7 +94,7 @@ constexpr std::size_t kVehicleRagdoll=0x1320,kCarMass=0x1710,kHumanoidRagdollPtr
 constexpr std::uint64_t kMostRagdollBodies=128;
 constexpr int kDynamic=2;               // GetMotionType: 0 static, 1 keyframed, 2 dynamic
 constexpr std::uint32_t kGrabLayer=0x0F;// layer 15's filter: ragdolls, vehicles, containers, debris (docs/re/gravity-re.md §4.1)
-constexpr std::uint32_t kNoBody=0xFFFFFFu;
+constexpr std::uint32_t kNoBody=::gravmath::RagdollAnchor::none;
 // A live HumanBase knocked down: its ragdoll drives it (+0x1180 byte; the blow handler 0x5717D0 adds its push to the
 // ragdoll 0x6E6110(obj+0xD90) while it is set, 0x57231D). +0x39C != 0: attached / aboard vehicle / grabbed.
 constexpr std::size_t kHumanDowned=0x1180,kHumanAttached=0x39C;
@@ -142,13 +143,11 @@ bool Vec(void* b,std::size_t fn,float* out) noexcept {
     std::memcpy(out,v,12);
     return std::isfinite(out[0]+out[1]+out[2]);
 }
-std::uint32_t IdOf(const void* b) noexcept { return b && Readable(b,kBodyIdAt+4) ? At<std::uint32_t>(b,kBodyIdAt)&kNoBody : kNoBody; }
+std::uint32_t IdOf(const void* b) noexcept { return b && Readable(b,kBodyIdAt+4) ? At<std::uint32_t>(b,kBodyIdAt) : kNoBody; }
 
 }  // namespace
 
-bool IsA(const void* obj,std::uint32_t td) noexcept {
-    if(!obj || !Readable(obj,8))return false;
-    const auto vt=At<const unsigned char*>(obj,0);
+static bool TableIsA(const unsigned char* vt,std::uint32_t td) noexcept {
     if(!vt || (!edf::InImage(image,vt-8,8) && !Readable(vt-8,8)))return false;
     const auto col=*reinterpret_cast<const std::uint32_t* const*>(vt-8);
     // Cloned vtables can have a different locator at the same address.
@@ -178,6 +177,10 @@ bool IsA(const void* obj,std::uint32_t td) noexcept {
     return match;
 }
 
+bool IsA(const void* obj,std::uint32_t td) noexcept {
+    return obj && Readable(obj,8) && TableIsA(At<const unsigned char*>(obj,0),td);
+}
+
 namespace {
 bool VtIs(const void* obj,unsigned vt) noexcept { return obj && Readable(obj,8) && At<const unsigned char*>(obj,0)==image+vt; }
 
@@ -202,27 +205,110 @@ const unsigned char* RagdollOf(const Target& t) noexcept {
 
 float SizeOf(float kg) noexcept { return ::gravmath::Clamp(0.5f*std::cbrt(kg/250.0f),0.5f,12.0f); }
 
+// The debug pose watcher needs only the heaviest dynamic body. The
+// stock motion type and mass wrappers both first fetch the body, then
+// the latter fetches its motion. Batch only their pure arithmetic, and
+// only for the verified stock world. Gravity operations retain the full
+// scalar path including mass accumulation, hit selection and radius.
+constexpr unsigned kPoseReader=0x18BC9C0,kPoseBody=0xDAB170,kPoseState=0xDABA20;
+bool poseMassReady=false;
+
+bool PoseMassCode() noexcept {
+    constexpr struct {unsigned start,end;std::uint64_t hash;} ranges[]{
+        {0x11B13D0,0x11B1456,0x028552D6AD24DF63ull},
+        {0x11B14A0,0x11B14E1,0x7167B244A280BD66ull},
+        {0xDAB170,0xDAB183,0x40943DA61589FBF8ull},
+        {0xDABA20,0xDABA2F,0x39C1DC6138194098ull},
+    };
+    for(const auto& r:ranges) {
+        if(!Readable(image+r.start,r.end-r.start))return false;
+        std::uint64_t value=14695981039346656037ull;
+        for(unsigned at=r.start;at<r.end;++at)value=(value^image[at])*1099511628211ull;
+        if(value!=r.hash)return false;
+    }
+    // 0x11B143D loads the Newton refinement constant through RIP.
+    constexpr std::uint32_t two[]{0x40000000,0x40000000,0x40000000,0x40000000};
+    return Readable(image+0x18245D0,sizeof(two)) && !std::memcmp(image+0x18245D0,two,sizeof(two));
+}
+
+inline __m128 PoseMass4(__m128 inverse) noexcept {
+    // 0x11B142D..0x11B1450. Keep rcpps and its exact refinement,
+    // including the zero mask. Four different bodies occupy the lanes.
+    const auto estimate=_mm_rcp_ps(inverse);
+    const auto factor=_mm_sub_ps(_mm_set1_ps(2.f),_mm_mul_ps(estimate,inverse));
+    return _mm_andnot_ps(_mm_cmpeq_ps(inverse,_mm_setzero_ps()),_mm_mul_ps(factor,estimate));
+}
+
+bool PoseAnchor(void* const* bodies,int n,std::uint32_t& body) noexcept {
+    if(!poseMassReady || n<4 || n>32 || (_mm_getcsr()&0x1F80)!=0x1F80)return false;
+    const auto* holder=At<const unsigned char*>(bodies[0],0x100);
+    if(!holder)return false;
+    const auto* world=At<const unsigned char*>(holder,0x58);
+    if(!world)return false;
+    const auto* reader=world+0x20;
+    const auto* table=At<const unsigned char*>(reader,0);
+    if(table!=image+kPoseReader || At<const unsigned char*>(table,0x80)!=image+kPoseBody ||
+       At<const unsigned char*>(table,0xF8)!=image+kPoseState)return false;
+    const auto* records=At<const unsigned char*>(reader,0x18);
+    const auto* motions=At<const unsigned char*>(reader,0x158);
+    const int length=At<int>(reader,0x20),states=At<int>(reader,0x160);
+    if(!records || !motions || length<=0 || states<=0)return false;
+    alignas(16) std::uint32_t inverse[32],ids[32];
+    int used=0;
+    for(int i=0;i<n;++i) {
+        const void* b=bodies[i];
+        if(At<const unsigned char*>(b,0x100)!=holder)return false;
+        const auto id=At<std::uint32_t>(b,kBodyIdAt);
+        const auto index=id&0xFFFFFFu;
+        if(index==0xFFFFFFu || static_cast<int>(index)>=length)return false;
+        const auto* record=records+std::size_t{index}*0xB0;
+        const unsigned flags=record[0x54];
+        // Only the array offset drops the generation. Compare the
+        // complete id before using a row and keep it through BodyOf.
+        if(At<std::uint32_t>(record,0x50)!=id || !(flags&3))return false;
+        if(flags&5)continue;  // stock static and keyframed bodies
+        const int motion=At<int>(record,0x80);
+        if(motion<0 || motion>=states)return false;
+        const auto* state=motions+static_cast<std::size_t>(motion)*0x80;
+        inverse[used]=static_cast<std::uint32_t>(At<std::uint16_t>(state,0x46))<<16;
+        ids[used++]=id;
+    }
+    for(int i=used;i%4;++i)inverse[i]=0x3F800000u;
+    ::gravmath::RagdollAnchor anchor(kNoBody);
+    for(int i=0;i<used;i+=4) {
+        alignas(16) float kg[4];
+        _mm_store_ps(kg,PoseMass4(_mm_castsi128_ps(_mm_load_si128(reinterpret_cast<const __m128i*>(inverse+i)))));
+        // Keep encounter order for exact ties, NaNs and invalid masses.
+        for(int lane=0;lane<4 && i+lane<used;++lane)anchor.Consider(ids[i+lane],kg[lane]);
+    }
+    body=anchor.body;
+    return true;
+}
+
 // A ragdoll target (a corpse, a vehicle, an event animation object): its dynamic bodies' mass (their sum, or `kg` when
 // given), the body read for its place (`hit` when it is one of them, else its heaviest). False: none of its bodies moves.
-bool RagdollTarget(const unsigned char* o,std::size_t at,bool ptr,std::uint32_t hit,float kg,Target* out) noexcept {
+bool RagdollTarget(const unsigned char* o,std::size_t at,bool ptr,std::uint32_t hit,float kg,Target* out,bool poseOnly=false) noexcept {
     Target t;
     t.obj=ObjRef::Of(o);t.ctrl=at;t.ragdollPtr=ptr;t.kind=Kind::ragdoll;
     const unsigned char* rg=RagdollOf(t);
     void* bodies[32];
     const int n=RagdollBodies(rg,bodies,32);
-    float sum=0.0f,heaviest=0.0f;
-    std::uint32_t read=kNoBody;
+    if(poseOnly && hit==kNoBody && PoseAnchor(bodies,n,t.body)) {
+        if(t.body==kNoBody)return false;
+        *out=t;
+        return true;
+    }
+    float sum=0.0f;
+    ::gravmath::RagdollAnchor anchor(hit);
     for(int i=0;i<n;++i) {
         if(!Dynamic(bodies[i]))continue;
         const float m=MassOf(bodies[i]);
         if(!(m>0.0f) || !std::isfinite(m))continue;
         sum+=m;
-        const std::uint32_t id=IdOf(bodies[i]);
-        if(id==(hit&kNoBody))read=id;
-        else if(m>heaviest && read!=(hit&kNoBody)){heaviest=m;read=id;}
+        anchor.Consider(IdOf(bodies[i]),m);
     }
-    if(read==kNoBody || !(sum>0.0f))return false;
-    t.body=read;
+    if(anchor.body==kNoBody || !(sum>0.0f))return false;
+    t.body=anchor.body;
     t.kg=kg>0.0f ? kg : sum;
     t.radius=SizeOf(t.kg);
     *out=t;
@@ -230,9 +316,10 @@ bool RagdollTarget(const unsigned char* o,std::size_t at,bool ptr,std::uint32_t 
 }
 
 // A live character's controller target.
-Target Controller(const unsigned char* o,Kind kind,std::size_t ctrl,Family f) noexcept {
+Target Controller(const unsigned char* o,Kind kind,std::size_t ctrl,Family f,bool poseOnly) noexcept {
     Target t;
     t.obj=ObjRef::Of(o);t.kind=kind;t.ctrl=ctrl;t.family=f;
+    if(poseOnly)return t;   // RawBody needs the current controller, never its throw mass or radius
     float r=0.0f;
     if(kind==Kind::cling && Readable(o+ctrl,kClingRadius+4))r=At<float>(o,ctrl+kClingRadius);
     t.kg=f==Family::human ? SoldierKg(o) : ::gravmath::FamilyKg(f,r);
@@ -248,24 +335,25 @@ Target Controller(const unsigned char* o,Kind kind,std::size_t ctrl,Family f) no
 }
 
 // The ragdoll a dead character of each family keeps (docs/re/gravity-re.md §5).
-bool CorpseTarget(const unsigned char* o,std::uint32_t hit,Target* out) noexcept {
-    if(IsA(o,kTdInsect))return RagdollTarget(o,0xB10,false,hit,0.0f,out);
-    if(VtIs(o,kVtNephila))return RagdollTarget(o,0xB00,false,hit,0.0f,out);
-    if(IsA(o,kTdHumanoid))return RagdollTarget(o,kHumanoidRagdollPtr,true,hit,0.0f,out);
-    if(IsA(o,kTdMonster))return RagdollTarget(o,0xDA0,false,hit,0.0f,out);
-    if(IsA(o,kTdHuman))return RagdollTarget(o,0xD90,false,hit,SoldierKg(o),out);   // as when it stood (0: its bodies' sum)
+bool CorpseTarget(const unsigned char* o,std::uint32_t hit,Target* out,bool poseOnly=false) noexcept {
+    if(IsA(o,kTdInsect))return RagdollTarget(o,0xB10,false,hit,0.0f,out,poseOnly);
+    if(VtIs(o,kVtNephila))return RagdollTarget(o,0xB00,false,hit,0.0f,out,poseOnly);
+    if(IsA(o,kTdHumanoid))return RagdollTarget(o,kHumanoidRagdollPtr,true,hit,0.0f,out,poseOnly);
+    if(IsA(o,kTdMonster))return RagdollTarget(o,0xDA0,false,hit,0.0f,out,poseOnly);
+    if(IsA(o,kTdHuman))return RagdollTarget(o,0xD90,false,hit,poseOnly ? 0.0f : SoldierKg(o),out,poseOnly);   // as when it stood (0: its bodies' sum)
     return false;
 }
 
-bool LiveTarget(const unsigned char* o,Target* out) noexcept {
-    if(IsA(o,kTdInsect)){*out=Controller(o,Kind::cling,0xE00,Family::insect);return true;}
-    if(VtIs(o,kVtNephila)){*out=Controller(o,Kind::cling,0xDE0,Family::insect);return true;}
-    if(IsA(o,kTdWalkingEnemy)){*out=Controller(o,Kind::cling,0x1160,Family::berserker);return true;}
-    if(IsA(o,kTdHumanoid)){*out=Controller(o,Kind::walk,0xB40,VtIs(o,kVtBoss) ? Family::humanoidBoss : Family::humanoid);return true;}
-    if(IsA(o,kTdMonster)){*out=Controller(o,Kind::walk,0x1120,Family::monster);return true;}
-    if(IsA(o,kTdHuman)){*out=Controller(o,Kind::walk,0x680,Family::human);return true;}
+// ResolveTarget has validated the header and read the current vtable for this call.
+bool LiveTarget(const unsigned char* o,const unsigned char* vt,Target* out,bool poseOnly) noexcept {
+    if(TableIsA(vt,kTdInsect)){*out=Controller(o,Kind::cling,0xE00,Family::insect,poseOnly);return true;}
+    if(vt==image+kVtNephila){*out=Controller(o,Kind::cling,0xDE0,Family::insect,poseOnly);return true;}
+    if(TableIsA(vt,kTdWalkingEnemy)){*out=Controller(o,Kind::cling,0x1160,Family::berserker,poseOnly);return true;}
+    if(TableIsA(vt,kTdHumanoid)){*out=Controller(o,Kind::walk,0xB40,vt==image+kVtBoss ? Family::humanoidBoss : Family::humanoid,poseOnly);return true;}
+    if(TableIsA(vt,kTdMonster)){*out=Controller(o,Kind::walk,0x1120,Family::monster,poseOnly);return true;}
+    if(TableIsA(vt,kTdHuman)){*out=Controller(o,Kind::walk,0x680,Family::human,poseOnly);return true;}
     for(const Walker& w:kWalkers)
-        if(VtIs(o,w.vtable)){*out=Controller(o,Kind::walk,w.walk,Family::walker);return true;}
+        if(vt==image+w.vtable){*out=Controller(o,Kind::walk,w.walk,Family::walker,poseOnly);return true;}
     return false;
 }
 
@@ -383,6 +471,7 @@ bool Install() noexcept {
        Matches(kClingLaunch,kClingLaunchSig,sizeof(kClingLaunchSig)) && Matches(kWalkDetach,kWalkDetachSig,sizeof(kWalkDetachSig)) &&
        Matches(kWalkAddShove,kWalkAddShoveSig,sizeof(kWalkAddShoveSig)) &&
        Matches(kRagdollSetVel,kRagdollSetVelSig,sizeof(kRagdollSetVelSig)) && Matches(kRagdollBody,kRagdollBodySig,sizeof(kRagdollBodySig));
+    poseMassReady=ok && PoseMassCode();
     Log("HOOK gravity: %s",ok ? "on (bodies, ragdolls, cling and walk controllers)" : "the physics code is not as expected: off");
     return ok;
 }
@@ -394,7 +483,7 @@ void Reset() noexcept {
     for(auto& p:pending)p=PendingLaunch{};
 }
 
-bool TargetOf(const void* object,std::uint32_t body,Target* out) noexcept {
+static bool ResolveTarget(const void* object,std::uint32_t body,Target* out,bool poseOnly) noexcept {
     *out=Target{};
     if(!Ready())return false;
     __try {
@@ -403,35 +492,40 @@ bool TargetOf(const void* object,std::uint32_t body,Target* out) noexcept {
             void* b=BodyOf(body);
             if(!Dynamic(b))return false;
             Target t;
-            t.body=body&kNoBody;t.kind=Kind::body;t.kg=MassOf(b);
+            t.body=body;t.kind=Kind::body;t.kg=MassOf(b);
             if(!(t.kg>0.0f) || !std::isfinite(t.kg))return false;
             t.radius=SizeOf(t.kg);
             *out=t;
             return true;
         }
-        if(!Readable(o,0x320))return false;
-        if(IsA(o,kTdVehicle)) {
+        if(!(poseOnly ? stepobj::Reads(o,0x320) : Readable(o,0x320)))return false;
+        const auto vt=At<const unsigned char*>(o,0);
+        if(TableIsA(vt,kTdVehicle)) {
             float kg=At<float>(o,kCarMass);
             if(!std::isfinite(kg) || kg<50.0f || kg>1.0e7f)kg=0.0f;   // not a CarBase's: the bodies' sum
-            return RagdollTarget(o,kVehicleRagdoll,false,body,kg,out);
+            return RagdollTarget(o,kVehicleRagdoll,false,body,kg,out,poseOnly);
         }
-        if(VtIs(o,kVtEventAnimation))return RagdollTarget(o,0xAA0,false,body,0.0f,out);
+        if(vt==image+kVtEventAnimation)return RagdollTarget(o,0xAA0,false,body,0.0f,out,poseOnly);
         if(o[kDead]) {
-            if(CorpseTarget(o,body,out))return true;
-        } else if(LiveTarget(o,out)) {
-            out->body=body&kNoBody;
+            if(CorpseTarget(o,body,out,poseOnly))return true;
+        } else if(LiveTarget(o,vt,out,poseOnly)) {
+            out->body=body;
             return true;
         }
         // Anything else: the body the ray hit, if the physics moves it (a container, a map object).
         void* b=BodyOf(body);
         if(!Dynamic(b))return false;
         Target t;
-        t.obj=ObjRef::Of(o);t.body=body&kNoBody;t.kind=Kind::body;t.kg=MassOf(b);
+        t.obj=ObjRef::Of(o);t.body=body;t.kind=Kind::body;t.kg=MassOf(b);
         if(!(t.kg>0.0f) || !std::isfinite(t.kg))return false;
         t.radius=SizeOf(t.kg);
         *out=t;
         return true;
     } __except(EXCEPTION_EXECUTE_HANDLER){*out=Target{};return false;}
+}
+
+bool TargetOf(const void* object,std::uint32_t body,Target* out) noexcept {
+    return ResolveTarget(object,body,out,false);
 }
 
 bool DownedTarget(const void* object,Target* out) noexcept {
@@ -462,9 +556,9 @@ bool Live(const Target& t) noexcept {
         void* b=BodyOf(t.body);
         if(!Dynamic(b))return false;
         if(t.obj.obj)return reinterpret_cast<BodyObjectFn>(image+kBodyObject)(t.body)==t.obj.obj;
-        // An ownerless one (a debris piece) has nothing else to tell it by: its id is the physics' slot, freed and given
-        // again. Its own mass (the physics' inverse mass, never changed for a body) is the first test, its place the next
-        // (Update: no body moves further in a frame than kMostJump allows).
+        // The native lookup checked the complete id. For debris with no
+        // owner, also keep the mass and position continuity checks in
+        // case the generation eventually wraps.
         const float kg=MassOf(b);
         return std::isfinite(kg) && std::fabs(kg-t.kg)<=t.kg*kSameMass;
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
@@ -575,7 +669,7 @@ static bool RawVec(void* b,std::size_t fn,float* out) noexcept {
 bool RawBody(const void* object,RawState* out) noexcept {
     *out=RawState{};
     Target t;
-    if(!TargetOf(object,kNoBody,&t))return false;
+    if(!ResolveTarget(object,kNoBody,&t,true))return false;
     __try {
         const auto* o=static_cast<const unsigned char*>(t.obj.obj);
         void* b=nullptr;

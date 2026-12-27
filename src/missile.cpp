@@ -8,7 +8,7 @@
 //    stock code speeds up by CP[4] a frame along itself and clamps to CP[6]) and what it inherited from the
 //    launcher (AmmoOwnerMove 1: +0x13E0, which the stock code fades by 0.9 a frame); each frame the inherited part
 //    is folded into its own, so nothing fades;
-//  - burns its motor for its burn time, then coasts: kCoastDrag of its speed lost a frame (the stock thrust taken back);
+//  - burns its motor for its burn time, then coasts: rounds::CoastSpeed at its altitude (the stock thrust taken back);
 //  - steers by proportional navigation: an acceleration across its path of its navigation constant times the line
 //    of sight's turn rate crossed with its velocity, at most its g limit: it flies to where the target will be;
 // The burn, the g limit and the navigation constant are the missile's own (Ammo_CustomParameter[3], which the stock
@@ -27,10 +27,12 @@
 #include "scene.h"
 #include "jet.h"
 #include "missile.h"
+#include "rounds.h"
 #include "patches.h"
 #include "seats.h"
 #include "fuze.h"
 #include "heli.h"
+#include "aircraft_class.h"
 #include "memory.h"
 #include "pn.h"
 #include "tvguide.h"
@@ -79,8 +81,6 @@ constexpr std::uint32_t kDead=1,kBlastOnExpiry=0x20;
 constexpr float kFrame=1.0f/60.0f;
 // The guidance's bounds (CP[3] outside them is clamped): burn frames, g, navigation constant.
 constexpr float kBurnMost=3600.0f,kGLeast=1.0f,kGMost=80.0f,kNavLeast=2.0f,kNavMost=6.0f;
-constexpr float kCoastDrag=0.004f;       // of its speed a frame after burnout (600 m/s -> ~330 in 2.5 s)
-constexpr float kMinSpeed=1.0f;          // m a frame: no slower (it falls out of the sky as its life ends)
 constexpr float kFuseShare=0.6f,kFuseLeast=4.0f;   // m
 constexpr float kG=9.8f;
 constexpr float kDrop=5.0f*kG;   // m/s^2 off the rail before ignition: rounds.h kRailDrop (the predictor's; its test asserts they agree)
@@ -111,9 +111,9 @@ unsigned decoySeed=0x2545F491u;
 float Chance() noexcept { decoySeed=decoySeed*1664525u+1013904223u; return static_cast<float>(decoySeed>>8)/16777216.0f; }
 constexpr int kRounds=128;
 constexpr ULONGLONG kStaleFrames=2;
-Round rounds[kRounds]{};
+Round trackedRounds[kRounds]{};
 OriginShiftHook originShift([](const float* off) noexcept {
-    for(Round& r:rounds){AddOffset(r.last,off);AddOffset(r.pos,off);}
+    for(Round& r:trackedRounds){AddOffset(r.last,off);AddOffset(r.pos,off);}
     for(Flare& f:flares)AddOffset(f.pos,off);
 });
 
@@ -169,7 +169,7 @@ void FlaresStep() noexcept {
         __try { if(!Readable(jetObj,kPosition+12))continue; std::memcpy(jet,jetObj+kPosition,12); }
         __except(EXCEPTION_EXECUTE_HANDLER){continue;}
         int fooled=0,judged=0;
-        for(auto& r:rounds) {
+        for(auto& r:trackedRounds) {
             if(!r.b || !r.seen || frame-r.frame>1 || r.decoy || r.rolled>=f.drop)continue;
             const float d[3]={r.last[0]-jet[0],r.last[1]-jet[1],r.last[2]-jet[2]};
             if(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]>=kDecoyRadius*kDecoyRadius)continue;
@@ -189,7 +189,7 @@ int FlaresOf(const void* owner,float (*at)[3],float (*vel)[3],int most) noexcept
 
 bool MissileHoming(const float* at,float radius) noexcept {
     const ULONGLONG frame=GameFrame();
-    for(const auto& r:rounds) {
+    for(const auto& r:trackedRounds) {
         if(!r.b || !r.seen || frame-r.frame>1)continue;
         const float d[3]={r.last[0]-at[0],r.last[1]-at[1],r.last[2]-at[2]};
         if(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]<radius*radius)return true;
@@ -200,7 +200,7 @@ bool MissileHoming(const float* at,float radius) noexcept {
 int MissilesHomingAt(const float* at,float radius,float (*pos)[3],int most) noexcept {
     const ULONGLONG frame=GameFrame();
     int n=0;
-    for(const auto& r:rounds) {
+    for(const auto& r:trackedRounds) {
         if(!r.b || !r.seen || frame-r.frame>1)continue;
         const float d[3]={r.last[0]-at[0],r.last[1]-at[1],r.last[2]-at[2]};
         if(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]>=radius*radius)continue;
@@ -213,7 +213,7 @@ int MissilesHomingAt(const float* at,float radius,float (*pos)[3],int most) noex
 namespace {
 Round& RoundOf(const unsigned char* b,std::int32_t age,ULONGLONG frame) noexcept {
     Round* free=nullptr;
-    for(auto& r:rounds) {
+    for(auto& r:trackedRounds) {
         if(r.b==b) {
             if(age<r.age || frame-r.frame>kStaleFrames)r=Round{b,age,frame,{},false,0,0,{},{}};
             return r;
@@ -246,7 +246,7 @@ bool LauncherInReach(const unsigned char* b,const float* const (&at)[2],float bl
     const auto count=At<std::size_t>(v,kPartCount);
     if(parts && count<=kMostParts && Readable(parts,count*kPartStride))
         for(std::size_t i=0;i<count;++i)Body(At<const void*>(parts+i*kPartStride,kPartBody));
-    if(IsHelicopter(v))Body(At<const void*>(v,kHeliBody));
+    if(IsHelicopter(v) || aircraft::Dedicated(v))Body(At<const void*>(v,kHeliBody));
     return reached;
 }
 
@@ -362,9 +362,7 @@ void Guide(unsigned char* b) noexcept {
     }
     // The motor: the stock code adds CP[4] along its velocity after this; past its burn that is taken back here.
     if(static_cast<float>(age-ignition)>burn) {   // its burn from ignition
-        const float accel=At<float>(b,kAccel);
-        speed=speed*(1.0f-kCoastDrag)-(std::isfinite(accel) ? accel : 0.0f);
-        if(speed<kMinSpeed)speed=kMinSpeed;
+        speed=rounds::CoastSpeed(speed,At<float>(b,kAccel),pos[1]);
     }
     for(int i=0;i<3;++i){own[i]=dir[i]*speed;inherited[i]=0.0f;}
 }
@@ -396,7 +394,7 @@ bool InstallMissiles() noexcept {
 }
 
 void ResetMissiles() noexcept {
-    for(auto& r:rounds)r=Round{};
+    for(auto& r:trackedRounds)r=Round{};
     ResetTv();
 }
 }  // namespace crew

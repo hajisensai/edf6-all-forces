@@ -54,7 +54,8 @@ constexpr std::size_t kTableRows=(td::kMaxPayload-kTableHead)/kEventBytes;
 constexpr std::size_t kHashMessage=kHead+32;           // + u32 count, u32 head, u64 hash; the states': u32 count, u32 head, u64 hash
 constexpr std::size_t kHelloMessage=kHead+4;           // + u32 the run the guest left
 constexpr std::size_t kAskMessage=kHead;
-constexpr std::size_t kShiftMessage=kHead+4+8*2;     // + u32 epoch, f64 x, z: the origin
+constexpr std::uint32_t kEnvelopeFormat=0x42540108u; // part of the room and per-map fingerprints
+constexpr std::size_t kShiftMessage=kHead+4+8*2+4;   // + u32 epoch, f64 x,z, u32 battleBlocks
 constexpr std::uint32_t kMostEvents=1u<<20;            // a table past it is refused (37 MB of messages)
 // A block state event: u32 seq, u16 channel, f64 x, f64 z, u16 size, then its data.
 constexpr std::size_t kStateFixed=4+2+8+8+2;
@@ -153,38 +154,47 @@ inline Bytes EncodeDig(const RunKey& k,const Event& e) {
     detail::PutDig(b.data()+kHead,e);
     return b;
 }
+// The current run is append-only. A replay freezes the row count and
+// advances by sequence, so later live edits can continue uninterrupted.
+inline Bytes EncodePart(const RunKey& key,const Edits& t,std::uint32_t total,std::uint32_t first,
+                        std::uint32_t after,std::uint32_t& last) {
+    if(total>t.Count() || first>total)return {};
+    const auto n=static_cast<std::uint32_t>(std::min<std::size_t>(kTableRows,total-first));
+    Bytes b=detail::Head(key,Kind::table,kTableHead+n*kEventBytes);
+    detail::Put32(b.data()+kHead,total);detail::Put32(b.data()+kHead+4,first);
+    detail::Put32(b.data()+kHead+8,n);
+    auto it=t.All().upper_bound(after);
+    for(std::uint32_t i=0;i<n;++i,++it) {
+        if(it==t.All().end())return {};
+        detail::PutEvent(b.data()+kTableHead+i*kEventBytes,it->second);
+        last=it->first;
+    }
+    return b;
+}
 // At least one message: an empty table is one part of no row.
-inline std::vector<Bytes> EncodeTable(const RunKey& k,const Edits& t) {
-    std::vector<Event> all;
-    all.reserve(t.Count());
-    for(const auto& kv:t.All())all.push_back(kv.second);
+inline std::vector<Bytes> EncodeTable(const RunKey& key,const Edits& t) {
     std::vector<Bytes> out;
-    const std::uint32_t total=static_cast<std::uint32_t>(all.size());
-    std::size_t at=0;
+    const auto total=static_cast<std::uint32_t>(t.Count());
+    std::uint32_t last=0,first=0;
     do {
-        const std::size_t n=std::min(kTableRows,all.size()-at);
-        Bytes b=detail::Head(k,Kind::table,kTableHead+n*kEventBytes);
-        detail::Put32(b.data()+kHead,total);detail::Put32(b.data()+kHead+4,static_cast<std::uint32_t>(at));
-        detail::Put32(b.data()+kHead+8,static_cast<std::uint32_t>(n));
-        for(std::size_t i=0;i<n;++i)detail::PutEvent(b.data()+kTableHead+i*kEventBytes,all[at+i]);
-        out.push_back(std::move(b));
-        at+=n;
-    } while(at<all.size());
+        out.push_back(EncodePart(key,t,total,first,last,last));
+        first+=static_cast<std::uint32_t>(kTableRows);
+    } while(first<total);
     return out;
 }
 // The states' count, head (highest seq) and hash: their bytes in seq order.
 struct StateSum { std::uint32_t count=0,head=0; std::uint64_t hash=0; };
 template<class Map> StateSum SumStates(const Map& states,std::uint32_t upTo=~0u) {
-    Bytes bytes;
+    unsigned char bytes[kStateFixed+kMostStateBytes];
     StateSum s;
+    s.hash=terraindig::Fnv1a64(nullptr,0);
     for(const auto& kv:states) {
         if(kv.first>upTo)break;
-        const std::size_t at=bytes.size();
-        bytes.resize(at+detail::StateBytes(kv.second));
-        detail::PutState(bytes.data()+at,kv.second);
+        if(!ValidState(kv.second))return {};
+        detail::PutState(bytes,kv.second);
+        s.hash=terraindig::Fnv1a64(bytes,detail::StateBytes(kv.second),s.hash);
         ++s.count;s.head=kv.first;
     }
-    s.hash=terraindig::Fnv1a64(bytes.data(),bytes.size());
     return s;
 }
 inline Bytes EncodeHash(const RunKey& k,std::uint32_t count,std::uint32_t head,std::uint64_t hash,const StateSum& st=StateSum{}) {
@@ -206,6 +216,7 @@ inline Bytes EncodeStreamHello(const RunKey& k,std::uint32_t left) {
 inline Bytes EncodeShift(const RunKey& k,const OriginEpoch& o) {
     Bytes b=detail::Head(k,Kind::shift,kShiftMessage);
     detail::Put32(b.data()+kHead,o.epoch);detail::PutF(b.data()+kHead+4,o.x);detail::PutF(b.data()+kHead+12,o.z);
+    detail::Put32(b.data()+kHead+20,o.battleBlocks);
     return b;
 }
 inline Bytes EncodeAsk(const RunKey& k) { return detail::Head(k,Kind::ask,kAskMessage); }
@@ -262,6 +273,7 @@ inline bool Decode(const void* bytes,std::size_t size,Message& m) {
     case Kind::shift:
         if(size!=kShiftMessage)return false;
         m.origin.epoch=detail::Get32(p+kHead);m.origin.x=detail::GetF(p+kHead+4);m.origin.z=detail::GetF(p+kHead+12);
+        m.origin.battleBlocks=detail::Get32(p+kHead+20);
         return m.origin.epoch!=0 && ValidOrigin(m.origin);
     }
     return false;
@@ -269,10 +281,24 @@ inline bool Decode(const void* bytes,std::size_t size,Message& m) {
 
 // The events of `t` up to seq `head`: their count and hash (what the host's hash message covers).
 inline std::uint64_t HashUpTo(const Edits& t,std::uint32_t head,std::uint32_t* count=nullptr) {
-    Edits sub;
-    for(const auto& kv:t.All())if(kv.first<=head)sub.Apply(kv.second);
-    if(count)*count=static_cast<std::uint32_t>(sub.Count());
-    return sub.Hash();
+    // Hash the identical wire representation without constructing a
+    // second spatial block index for every guest on every hash round.
+    const auto stop=t.All().upper_bound(head);
+    auto n=static_cast<std::uint32_t>(t.Count());
+    if(stop!=t.All().end()) {
+        n=0;
+        for(auto i=t.All().begin();i!=stop;++i)++n;
+    }
+    if(count)*count=n;
+    unsigned char row[kEventBytes];
+    std::memcpy(row,kEditMagic,4);
+    detail::Put32(row+4,kEditVersion);detail::Put32(row+8,n);
+    std::uint64_t hash=terraindig::Fnv1a64(row,12);
+    for(auto i=t.All().begin();i!=stop;++i) {
+        detail::PutEvent(row,i->second);
+        hash=terraindig::Fnv1a64(row,kEventBytes,hash);
+    }
+    return hash;
 }
 
 // ---------------------------------------------------------------------------------------------------- one machine
@@ -296,7 +322,18 @@ public:
     virtual void Origin(const OriginEpoch& o) { (void)o; }
 };
 
-struct Stats { std::uint32_t events=0,digs=0,tables=0,asks=0,mismatches=0,hellos=0,joined=0,early=0,stale=0,dropped=0,states=0,reports=0,full=0,shifts=0; };
+struct Stats { std::uint32_t events=0,digs=0,tables=0,asks=0,mismatches=0,hellos=0,joined=0,early=0,stale=0,dropped=0,states=0,reports=0,full=0,shifts=0;
+    std::uint32_t otherData=0,repeatedOrigins=0,busy=0,abandoned=0;
+};
+
+// 16 KiB at most per continuation, including all guests. Start with an
+// eight-packet burst for a small room, then share the budget each tick.
+constexpr unsigned kReplayBurst=8,kReplayPerTick=16;
+struct Replay {
+    std::uint32_t total=0,first=0,last=0,stateHead=0,lastState=0;
+    bool origin=false,table=true;
+    unsigned busy=0;
+};
 
 class Room {
 public:
@@ -318,7 +355,10 @@ public:
     // The mission's start: the host's next run (never 0, never its last), announced by the next HashRound (RoundDue); a
     // guest's table cleared, the run it took first since its last start refused from now on, its host asked (hello).
     void Start(std::uint32_t run) {
-        assembler_=Part{};assembling_=false;answered_.clear();
+        RoomReset();
+        started_=true;
+        data_=env_.Data();
+        helloPending_=false;roundDue_=false;
         where_=OriginEpoch{};   // the mission begins at its own origin (the game's side with it)
         Clear();
         if(env_.Host()) {
@@ -331,14 +371,41 @@ public:
         }
         if(played_.run)left_=played_;
         played_=RunKey{};key_=RunKey{};
-        if(env_.Online())env_.SendHost(EncodeStreamHello(RunKey{env_.Data(),1},left_.run));
+        helloPending_=true;
+        Hello();
     }
     bool RoundDue() const noexcept { return roundDue_ && env_.Host(); }
-    void RoomReset() { assembler_=Part{};assembling_=false;answered_.clear(); }
+    std::size_t Pending() const noexcept {return replies_.size();}
+    void RoomReset() {
+        staged_.Clear();assembling_=false;answered_.clear();
+        replies_.clear();cursor_=0;
+    }
+    // Start and map preload can occur in either order. Bind to the final
+    // data on the game thread. The loader never calls the transport.
+    void RefreshData() noexcept {
+        if(!started_)return;
+        try {
+            BindData();
+            if(!data_)return;
+            if(!env_.Host()) {Hello();return;}
+            if(replies_.empty() || !env_.Online())return;
+            unsigned budget=kReplayPerTick;
+            // One stalled peer gets one try and cannot freeze the others.
+            for(auto remaining=replies_.size();remaining && budget;--remaining) {
+                auto it=replies_.upper_bound(cursor_);
+                if(it==replies_.end())it=replies_.begin();
+                cursor_=it->first;
+                const unsigned portion=remaining==1 ? budget : std::min(4u,budget);
+                budget-=Advance(it,portion);
+            }
+        } catch(...) {++stats_.busy;} // retry the same cursor on the next tick
+    }
     // A dig made here. The host (offline too): numbered, applied, sent to every peer; its seq. A guest: asked of the host
     // (0; the host's event digs it here too); 0 too when the guest has no run of its host's yet.
     std::uint32_t Dig(std::uint8_t shape,double x,double z,double radius,double depth) {
         Event e;e.shape=shape;e.x=x;e.z=z;e.radius=radius;e.depth=depth;
+        BindData();
+        if(!data_)return 0;
         if(env_.Host())return HostDig(e);
         e.seq=1;
         if(!ValidEvent(e) || !env_.Online() || !key_.run)return 0;
@@ -353,6 +420,8 @@ public:
         if(size>kMostStateBytes || (size && !data))return 0;
         if(size)st.data.assign(static_cast<const unsigned char*>(data),static_cast<const unsigned char*>(data)+size);
         if(!ValidState(st))return 0;
+        BindData();
+        if(!data_)return 0;
         if(env_.Host())return HostState(std::move(st));
         if(!env_.Online() || !key_.run)return 0;
         env_.SendHost(EncodeState(Mine(),st,Kind::report));
@@ -360,7 +429,9 @@ public:
     }
     // The host (offline too) moves the room's origin: every peer told, a later one with the table. False: not the next one.
     bool Shift(const OriginEpoch& o) {
-        if(!env_.Host() || o.epoch!=where_.epoch+1 || !ValidOrigin(o))return false;
+        if(!env_.Host())return false;
+        BindData();
+        if(!data_ || !o.epoch || o.epoch!=where_.epoch+1 || !ValidOrigin(o) || o.battleBlocks<where_.battleBlocks)return false;
         HostKey();
         where_=o;++stats_.shifts;
         env_.Origin(o);
@@ -371,20 +442,34 @@ public:
     void HashRound() {
         answered_.clear();
         if(!env_.Host() || !env_.Online())return;
+        BindData();
+        if(!data_)return;
         roundDue_=false;
         HostKey();
-        env_.Broadcast(EncodeHash(key_,static_cast<std::uint32_t>(table_.Count()),table_.Head(),table_.Hash(),SumStates(states_)));
+        // A missed shift is not reflected in either edit hash. Repeat the
+        // current epoch first, so even a silent unchanged map recovers it.
+        if(where_.epoch)env_.Broadcast(EncodeShift(key_,where_));
+        env_.Broadcast(HashMessage());
     }
     // The host: a peer that joined gets the whole table and its hash.
     void Joined(std::uint32_t peer) {
-        if(!env_.Host())return;
+        if(!env_.Host() || !started_ || !peer)return;
+        BindData();
+        if(!data_)return;
         HostKey();
+        answered_.erase(peer);
         SendTable(peer);
         ++stats_.joined;
     }
     void Receive(std::uint32_t peer,const void* bytes,std::size_t size) {
         Message m;
         if(!peer || !Decode(bytes,size,m)){++stats_.dropped;return;}
+        // Check the world before switching runs, touching a pending
+        // assembly or moving the origin. Old-map packets are harmless even
+        // during a transition in which the new map has not been read yet.
+        if(!m.key.data || m.key.data!=env_.Data()){++stats_.otherData;++stats_.dropped;return;}
+        if(!started_){++stats_.early;return;}
+        BindData();
         if(env_.Host()) {
             HostKey();
             switch(m.kind) {
@@ -397,7 +482,7 @@ public:
                 if(m.key!=key_){++stats_.dropped;return;}
                 if(!answered_.insert(peer).second)return;   // once a hash round a peer
                 ++stats_.asks;
-                SendTable(peer);
+                if(!replies_.count(peer))SendTable(peer);
                 return;
             case Kind::dig:
                 if(m.key!=key_){++stats_.dropped;return;}   // asked under another run of this host's, or over other ground (a place's data hash)
@@ -419,13 +504,18 @@ public:
         if(m.key!=key_) {
             if(left_.run && m.key==left_){++stats_.stale;return;}   // the run its last mission left: never again
             key_=m.key;
-            assembler_=Part{};assembling_=false;
+            staged_.Clear();assembling_=false;
             Clear();
             if(where_.epoch){where_=OriginEpoch{};env_.Origin(where_);}   // another run begins at its own origin
         }
+        // A live event can beat the first successful hello. It carries
+        // the run but not its prefix; only a table starts that replay.
+        if(m.kind==Kind::table && !m.part.first)helloPending_=false;
         if(!played_.run)played_=m.key;
         switch(m.kind) {
         case Kind::event:
+            if(states_.count(m.event.seq)){++stats_.dropped;break;}
+            if(table_.Count()>=kMostEvents){++stats_.full;break;}
             if(table_.Apply(m.event)){env_.Apply(m.event);++stats_.events;}
             break;
         case Kind::table:
@@ -435,12 +525,15 @@ public:
             TakeState(std::move(m.state));
             break;
         case Kind::shift:
-            if(m.origin.epoch<=where_.epoch){++stats_.stale;break;}   // heard already (with the table)
+            if(m.origin.epoch<=where_.epoch) {
+                if(m.origin==where_)++stats_.repeatedOrigins;
+                ++stats_.stale;break;
+            }
+            if(m.origin.battleBlocks<where_.battleBlocks){++stats_.dropped;break;}
             where_=m.origin;++stats_.shifts;
             env_.Origin(where_);
             break;
         case Kind::hash: {
-            if(m.key.data!=env_.Data())break;   // another stream loaded here yet: nothing to compare
             std::uint32_t count=0;
             const std::uint64_t h=HashUpTo(table_,m.head,&count);
             const StateSum st=SumStates(states_,m.stateHead);
@@ -454,6 +547,21 @@ public:
         }
     }
 private:
+    void Hello() {
+        if(helloPending_ && data_ && env_.Online() && !env_.Host()) {
+            const auto left=left_.data==data_ ? left_.run : 0u;
+            if(env_.SendHost(EncodeStreamHello(RunKey{data_,1},left)))helloPending_=false;
+        }
+    }
+    void BindData() {
+        const auto data=env_.Data();
+        if(data_==data)return;
+        RoomReset();Clear();
+        if(where_.epoch){where_={};env_.Origin(where_);}
+        data_=data;played_={};
+        if(env_.Host()) {key_={data_,run_};roundDue_=true;}
+        else {key_={};helloPending_=true;}
+    }
     // What a guest asks for is asked over the ground it has itself: the host refuses it when that is not the room's.
     RunKey Mine() const { return RunKey{env_.Data(),key_.run}; }
     void HostKey() { if(env_.Host())key_=RunKey{env_.Data(),run_}; }
@@ -489,38 +597,85 @@ private:
         return seq;
     }
     void TakeState(State&& st) {
+        if(table_.Has(st.seq) || (assembling_ && staged_.Has(st.seq))){++stats_.dropped;return;}
         if(states_.size()>=kMostStates){++stats_.full;return;}
         if(Keep(std::move(st)))++stats_.states;
     }
     std::uint32_t HostDig(Event e) {
         HostKey();
+        if(table_.Count()>=kMostEvents){++stats_.full;return 0;}
         e.seq=NextSeq();
         if(!table_.Apply(e))return 0;
         env_.Apply(e);
         if(env_.Online())env_.Broadcast(EncodeEvent(key_,e));
         return e.seq;
     }
-    void SendTable(std::uint32_t peer) {
-        if(where_.epoch)env_.Send(peer,EncodeShift(key_,where_));
-        for(const Bytes& b:EncodeTable(key_,table_))env_.Send(peer,b);
-        for(const auto& kv:states_)env_.Send(peer,EncodeState(key_,kv.second));   // a guest keeps the ones it lacks
-        env_.Send(peer,EncodeHash(key_,static_cast<std::uint32_t>(table_.Count()),table_.Head(),table_.Hash(),SumStates(states_)));
+    Bytes HashMessage() const {
+        return EncodeHash(key_,static_cast<std::uint32_t>(table_.Count()),table_.Head(),
+                          HashUpTo(table_,table_.Head()),SumStates(states_));
     }
-    // A table's parts arrive in order (one peer's reliable stream); a part out of order drops the assembly (the next hash
-    // round asks again). Complete: the table, with the events heard since past its head kept.
+    using Replies=std::map<std::uint32_t,Replay>;
+    unsigned Advance(typename Replies::iterator it,unsigned budget) {
+        auto& r=it->second;
+        unsigned used=0;
+        while(used<budget) {
+            ++used;
+            std::uint32_t last=r.last;
+            const auto state=states_.upper_bound(r.lastState);
+            const bool haveState=state!=states_.end() && state->first<=r.stateHead;
+            Bytes packet;
+            if(r.origin)packet=EncodeShift(key_,where_);
+            else if(r.table)packet=EncodePart(key_,table_,r.total,r.first,r.last,last);
+            else if(haveState)packet=EncodeState(key_,state->second);
+            else packet=HashMessage();
+            if(packet.empty() || !env_.Send(it->first,packet)) {
+                ++stats_.busy;
+                // A disconnected peer may never accept another message.
+                // Its next join, hello or hash request can restart.
+                if(++r.busy>=256){++stats_.abandoned;replies_.erase(it);}
+                break;
+            }
+            r.busy=0;
+            if(r.origin)r.origin=false;
+            else if(r.table) {
+                r.first+=std::min(static_cast<std::uint32_t>(kTableRows),r.total-r.first);
+                r.last=last;
+                r.table=r.first<r.total;
+            } else if(haveState)r.lastState=state->first;
+            else {replies_.erase(it);break;}
+        }
+        return used;
+    }
+    void SendTable(std::uint32_t peer) {
+        Replay replay;
+        replay.total=static_cast<std::uint32_t>(table_.Count());
+        replay.stateHead=states_.empty() ? 0u : states_.rbegin()->first;
+        replay.origin=where_.epoch!=0;
+        auto it=replies_.insert_or_assign(peer,replay).first;
+        Advance(it,kReplayBurst);
+    }
+    // Reliable parts are ordered on the terrain lane. Build the replacement
+    // index incrementally. No partial table can replace the current terrain.
     void TakePart(const Part& p) {
-        if(p.first==0){assembler_=Part{p.total,0,{}};assembling_=true;}
-        if(!assembling_ || p.total!=assembler_.total || p.first!=assembler_.events.size()){assembling_=false;++stats_.dropped;return;}
-        assembler_.events.insert(assembler_.events.end(),p.events.begin(),p.events.end());
-        if(assembler_.events.size()<assembler_.total)return;
+        if(!p.first){staged_.Clear();total_=p.total;assembling_=true;}
+        if(!assembling_ || p.total!=total_ || p.first!=staged_.Count()) {
+            assembling_=false;staged_.Clear();++stats_.dropped;return;
+        }
+        for(const auto& e:p.events) {
+            if(e.seq<=staged_.Head() || states_.count(e.seq) || !staged_.Apply(e)) {
+                assembling_=false;staged_.Clear();++stats_.dropped;return;
+            }
+        }
+        if(staged_.Count()<total_)return;
         assembling_=false;
-        Edits next;
-        for(const Event& e:assembler_.events)next.Apply(e);
-        const std::uint32_t head=next.Head();
-        for(const auto& kv:table_.All())if(kv.first>head)next.Apply(kv.second);
+        // Live updates may be interleaved with a large catch-up transfer.
+        const auto& live=table_.All();
+        for(auto it=live.upper_bound(staged_.Head());it!=live.end();++it)staged_.Apply(it->second);
         ++stats_.tables;
-        if(next.Count()==table_.Count() && next.Hash()==table_.Hash())return;
-        table_=std::move(next);
+        if(staged_.Count()==table_.Count() && HashUpTo(staged_,staged_.Head())==HashUpTo(table_,table_.Head())) {
+            staged_.Clear();return;
+        }
+        table_=std::move(staged_);
         env_.Replace(table_);
     }
     Env& env_;
@@ -530,8 +685,11 @@ private:
     RunKey key_{},played_{},left_{};
     OriginEpoch where_{};
     std::uint32_t run_=1;
-    bool roundDue_=false,assembling_=false;
-    Part assembler_;
+    bool roundDue_=false,assembling_=false,started_=false,helloPending_=false;
+    std::uint64_t data_=0;
+    Edits staged_;
+    std::uint32_t total_=0,cursor_=0;
+    Replies replies_;
     std::set<std::uint32_t> answered_;
     Stats stats_;
 };

@@ -10,6 +10,9 @@
 #include <cstring>
 #include <limits>
 #include <vector>
+#if defined(_M_X64) || defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 
 namespace crew::gpufx {
 
@@ -61,7 +64,20 @@ struct Desc {
     float recover=0.0f;
     float home=0.0f;
     float fadeIn=0.0f;
+    // A finite volume of aerosol. A positive value is the optical depth
+    // over the birth area and alpha then describes remaining mass.
+    float opticalMass=0.0f;
 };
+
+// Divide by the total expansion once, including turbulence. The scale
+// passed to Spawn scales both source area and injected mass equally.
+inline float PuffOpacity(float weight,float expansion,float spread,float opticalMass) noexcept {
+    const float a=std::clamp(weight,0.0f,1.0f);
+    if(!(opticalMass>0.f))return a/(spread*spread);
+    const float radius=expansion*spread;
+    const float depth=opticalMass*a/(std::max)(radius*radius,1.e-5f);
+    return -std::expm1(-depth);
+}
 
 // What the render thread draws: 48 bytes, the HLSL StructuredBuffer's element (gpufx_gpu.cpp keeps the same order).
 struct Instance {
@@ -74,6 +90,36 @@ struct Instance {
     float emissive;    // 0..1 glow, -1 cloud, 2 wing scale, 3 powder mist
 };
 static_assert(sizeof(Instance)==48,"the HLSL struct is 48 bytes");
+
+// One current object matrix per emitter. Each lane computes one
+// column in the original row-vector order. A direction omits translation.
+struct SnapshotTransform {
+#if defined(_M_X64) || defined(__SSE2__)
+    __m128 x,y,z,translation;
+    explicit SnapshotTransform(const float m[16]) noexcept :
+        x(_mm_loadu_ps(m)),y(_mm_loadu_ps(m+4)),z(_mm_loadu_ps(m+8)),translation(_mm_loadu_ps(m+12)) {}
+    __m128 Rotate(const float p[3]) const noexcept {
+        const auto xy=_mm_add_ps(_mm_mul_ps(x,_mm_set1_ps(p[0])),_mm_mul_ps(y,_mm_set1_ps(p[1])));
+        return _mm_add_ps(xy,_mm_mul_ps(z,_mm_set1_ps(p[2])));
+    }
+    void Position(const float p[3],float out[4]) const noexcept {
+        _mm_storeu_ps(out,_mm_add_ps(Rotate(p),translation));
+    }
+    void Direction(const float p[3],float out[4]) const noexcept {
+        _mm_storeu_ps(out,Rotate(p));
+    }
+#else
+    float rows[16];
+    explicit SnapshotTransform(const float m[16]) noexcept {std::memcpy(rows,m,sizeof(rows));}
+    void Direction(const float p[3],float out[4]) const noexcept {
+        for(int c=0;c<4;++c)out[c]=p[0]*rows[c]+p[1]*rows[4+c]+p[2]*rows[8+c];
+    }
+    void Position(const float p[3],float out[4]) const noexcept {
+        Direction(p,out);
+        for(int c=0;c<4;++c)out[c]+=rows[12+c];
+    }
+#endif
+};
 
 struct Particle {
     float pos[3],vel[3];
@@ -92,6 +138,8 @@ struct Rng {
     std::uint32_t Next() noexcept { s^=s<<13;s^=s>>17;s^=s<<5;return s; }
     float Unit() noexcept { return static_cast<float>(Next()>>8)*(1.0f/16777216.0f); }   // [0,1)
     float Range(float a,float b) noexcept { return a+(b-a)*Unit(); }
+    // The exact life, size, rotation, spin and frame draws in both pools.
+    void SkipBirth() noexcept {for(int i=0;i<5;++i)Next();}
 };
 
 // ---- the pool ----
@@ -102,6 +150,7 @@ template<int Capacity>
 class Pool {
 public:
     static_assert(Capacity>0 && Capacity<=65536,"budget");
+    void SkipDecoration(Rng& rng) noexcept {rng.SkipBirth();++serial_;}
     int Register(const Desc& d) noexcept {
         if(descCount_>=kDescs)return -1;
         desc_[descCount_]=d;return descCount_++;
@@ -174,10 +223,11 @@ public:
             const float t=p.age/p.life;
             Instance& o=out[n++];
             std::memcpy(o.pos,p.pos,sizeof(o.pos));
-            o.size=p.size0*d.size.Eval(t);
+            const float expansion=d.size.Eval(t);
+            o.size=p.size0*expansion;
             const float m=std::clamp(d.colorMix.Eval(t),0.0f,1.0f);
             for(int c=0;c<3;++c)o.color[c]=d.color0[c]+(d.color1[c]-d.color0[c])*m;
-            o.color[3]=std::clamp(d.alpha.Eval(t),0.0f,1.0f);
+            o.color[3]=PuffOpacity(d.alpha.Eval(t),expansion,1.f,d.opticalMass);
             o.rot=p.rot;
             o.frame=FrameAt(p,d,t,frames);
             o.soft=d.soft;o.emissive=d.emissive;

@@ -14,7 +14,7 @@ bool RenderFencesPassed(std::uint64_t& count) noexcept;
 bool WaitRenderFence() noexcept;
 struct WorldFlushStats { std::uint64_t views,requests,submits,queries; };
 WorldFlushStats TakeWorldFlushStats() noexcept;
-// ini MaxFrameLatency set on the DXGI device once the game has made it (before the application's init).
+// Device setup hook for MaxFrameLatency and the offline PerfMsaa measurement.
 bool InstallFrameLatency() noexcept;
 // Whether the frame step's wait is TickWait (frame_rate.cpp's gate waits through it).
 bool FramePacingTickWaitInstalled() noexcept;

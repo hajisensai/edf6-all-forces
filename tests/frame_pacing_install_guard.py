@@ -69,12 +69,29 @@ check(re.search(r'if\(!edf::Matches\(image,kFenceLoop,kFenceLoopSig,sizeof\(kFen
                 fence[:redirect]) and re.search(r'else ok=edf::RedirectCall', fence), 'the fence redirect is in the else of both signatures')
 check(fence.startswith('    if(!image)return false;'), 'no image: nothing')
 
-# InstallFrameLatency: MaxFrameLatency=0 installs nothing; the device init call is redirected only there.
+# Normal startup with MaxFrameLatency=0 installs nothing. Explicit offline
+# MSAA trials may use the same call, without modifying the latency queue.
 lat = srcscan.body(src, 'bool InstallFrameLatency() noexcept', braces=False).strip('\n')
 check(lat, 'InstallFrameLatency found')
 redirect = lat.find('RedirectCall(image+kDeviceInitCall,image+kDeviceInit,reinterpret_cast<void*>(&DeviceInitHook)')
 check(redirect >= 0, 'the device init redirected to DeviceInitHook')
-check(re.search(r'if\(!Cfg\(\)\.maxFrameLatency\)\{[^}]*return false;\}', lat[:redirect]), 'MaxFrameLatency=0 returns before the redirect')
+check('testSamples=TestMsaa();' in lat[:redirect] and
+      re.search(r'if\(!Cfg\(\)\.maxFrameLatency && !testSamples\)\{[^}]*return false;\}', lat[:redirect]),
+      'MaxFrameLatency=0 returns before the redirect outside measurements')
+trial = srcscan.body(src, 'int TestMsaa() noexcept', braces=False)
+check('pacing::MeasurementMsaa(c.perfMsaa,c.debug,c.perfCombat || c.perfProbe>0,c.frameRateFlip,c.frameD3D12)' in trial and
+      'if(!MsaaSession() || EdfVrInstalled() ||' in trial and 'return c.perfMsaa;' in trial,
+      'MSAA is restricted to an offline diagnostic session on the native presentation path')
+check('L"EDF6Autopilot.session.json"' in srcscan.body(src, 'bool MsaaSession() noexcept', braces=False),
+      'the test driver must be present')
+setup = srcscan.body(src, 'bool DeviceInitHook(void* renderer,void* params)', braces=False)
+check('pacing::SampleCopy(params,testSamples,copy)' in setup and '(renderer,trial ? &copy : params)' in setup and
+      'if(made && Cfg().maxFrameLatency)SetFrameLatency(renderer);' in setup,
+      'the engine gets private parameters in a trial, DXGI queue remains independently gated')
+verify = srcscan.body(src,'void ReportSamples(void* renderer,unsigned original) noexcept',braces=False)
+check('chain->GetDesc(&desc)' in verify and 'chain->GetBuffer(0,' in verify and
+      'texture.SampleDesc.Count!=desc.SampleDesc.Count' in verify and 'texture.SampleDesc.Quality!=desc.SampleDesc.Quality' in verify,
+      'the actual chain and back buffer must agree')
 world = srcscan.body(src, 'bool InstallWorldFlush() noexcept', braces=False)
 check('ok && InstallWorldFlush()' in fence, 'world batching requires the native fence path')
 check('!tickWaitInstalled || EdfVrInstalled()' in world, 'do not batch with a foreign frame limiter')

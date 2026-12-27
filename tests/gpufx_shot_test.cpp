@@ -63,7 +63,7 @@ static void Fire() {
                     static_cast<double>(shot::LightLife(e.calibre,e.cycle)));
         // The flame is out before the next shot (dark at least a third of the cycle), the sparks soon after.
         pool.Step((std::max)(flame,0.05f)+0.001f);
-        CHECK(flame<=e.cycle*0.6001f && pool.Live()==c.spark+c.smoke+c.black+c.dust);
+        CHECK(flame<=e.cycle*0.6001f && pool.Live()==c.spark+c.smoke+c.black+c.dust+c.gas);
         pool.Step(2.0f);
         CHECK(pool.Live()<=c.smoke+c.dust && pool.Live()>=c.smoke);
         pool.Step(3.0f);
@@ -92,10 +92,31 @@ static void Fire() {
     }
     std::printf("35 mm, 10 shots/s: %d particles alive at most\n",most);
     CHECK(most<80);
-    // The shooter's own sight: the dim descriptions, smaller, less smoke, no black; far: fewer, never none.
+    // The shooter's own sight: the dim descriptions, smaller, same smoke; far: fewer, never none.
     ShotEvent aimed=Gun(115.0f,2.0f);aimed.aimed=true;
     const shot::Counts ac=shot::Count(aimed,1.0f);
-    CHECK(ac.smoke<all.smoke && ac.black==0 && ac.ball==all.ball);
+    CHECK(ac.smoke==all.smoke && ac.black==all.black && ac.ball==all.ball && ac.gas==all.gas);
+    CHECK(ac.gas==2 && shot::Count(Gun(35.2f,.1f),1.f).gas==1);
+    // Check the actual world-space gas, residual smoke and sand, not just
+    // counts. Sighting, even in a lateral wind, may not move or hide them.
+    std::vector<Instance> first(4096),second(4096);
+    for(int mode=0;mode<2;++mode) {
+        pool.Clear();pool.SetWind(7.f,0.f,0.f);Rng seed(434);
+        ShotEvent e=Gun(115.f,2.f);e.aimed=mode!=0;
+        e.dustLife=DustLifetime(true,false,0.f);
+        shot::Spawn(pool,d,l,seed,e,1.f);pool.Step(.12f);
+        int n=pool.Build(mode ? second.data() : first.data(),4096,1);
+        CHECK(n==ac.Total()-ac.core);
+        if(mode)for(int i=0;i<n;++i) {
+            const auto& a=first[i];const auto& b=second[i];
+            if(a.emissive>0)continue;
+            CHECK(a.size==b.size && a.color[3]==b.color[3]);
+            for(int k=0;k<3;++k)CHECK(a.pos[k]==b.pos[k]);
+        }
+        pool.Step(6.f);
+        CHECK(pool.Live()==ac.dust);pool.Step(7.f);CHECK(pool.Live()==0);
+    }
+    pool.SetWind(0.f,0.f,0.f);
     auto brightest=[&](const ShotEvent& e,float& size) {
         pool.Clear();shot::Spawn(pool,d,l,rng,e,1.0f);
         std::vector<Instance> out(4096);

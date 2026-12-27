@@ -7,6 +7,10 @@
 #include "config.h"
 #include "plugin_log.h"
 #include "scene.h"
+#include "scene_object.h"
+#include "origin_shift.h"
+#include "layout.h"
+#include "edf/weapon.h"
 #include "heli.h"
 #include "map.h"
 #include "sightzoom_api.h"
@@ -48,8 +52,26 @@ struct Snapshot {
     bool enabled=false,eligible=false,inSight=false;
     bool night=false;          // night vision drawn on this player's world views (on foot, switched on, not the map's view)
     float nightGain=6.0f;      // ini InfantryNightVisionGain
+    // The UI can request thermal before the simulation finishes walking
+    // the scene. Only consume the snapshot made for that exact request.
+    Mode sampledMode=Mode::optical;
     unsigned count=0;
     const void* model[kModels]{};
+    unsigned char band[kModels]{};
+    heatfield::Sources sources{};
+    // Open addressing keeps both collection and native submit bounded.
+    unsigned short index[kModels*2]{};
+    unsigned Slot(const void* m) const noexcept {
+        unsigned h=static_cast<unsigned>((reinterpret_cast<std::uintptr_t>(m)>>4)*2654435761u)>>(32-12);
+        while(index[h] && model[index[h]-1]!=m)h=(h+1)%(2*kModels);
+        return h;
+    }
+    void Add(const void* m,unsigned char temperature) noexcept {
+        if(!m)return;
+        auto& id=index[Slot(m)];
+        if(!id){if(count==kModels)return;model[count++]=m;id=static_cast<unsigned short>(count);}
+        band[id-1]=temperature;
+    }
 };
 // Each local player's own thermal sight (split screen: two players, each their seat, request and image; the second
 // player had none while one global state read only PlayerHuman() and the first camera slot's view). Slots are kept by
@@ -67,7 +89,7 @@ struct Player {
     std::atomic<bool> pad{false};
     // Night vision: switched on (kept through a vehicle ride), usable now (on foot), drawn on the last world view.
     std::atomic<bool> night{false},nightEligible{false},nightShown{false};
-    ObjRef owner{};unsigned ownerSeat=0;bool keyHeld=true,padHeld=true;
+    ObjRef owner{};unsigned ownerSeat=0;bool keyHeld=true,padHeld=true,seatConsumed=true;
 };
 Player players[kPlayers];
 SRWLOCK snapshotLock=SRWLOCK_INIT;
@@ -83,6 +105,7 @@ struct RenderFrame {
     Player* player=nullptr;
     std::uint64_t serial=0;
     Mode mode=Mode::optical;
+    unsigned band=0,captured=0;
     bool active=false,target=false,failed=false;
     bool night=false;   // this view gets night vision at its end
     // One render frame of views: the players whose view began in it, and whether any of them drew thermal. A player's
@@ -100,7 +123,7 @@ void Clear(Player& p) noexcept {
     p.rejectedAt.store(0,std::memory_order_release);p.pad.store(false,std::memory_order_release);
     p.night.store(false,std::memory_order_release);p.nightEligible.store(false,std::memory_order_release);
     p.nightShown.store(false,std::memory_order_release);
-    p.owner={};p.keyHeld=p.padHeld=true;
+    p.owner={};p.keyHeld=p.padHeld=p.seatConsumed=true;
 }
 // Game thread: the player's slot (a free or forgotten one taken for a player not seen before), null when both are held.
 Player* PlayerFor(unsigned char* human,ULONGLONG now) noexcept {
@@ -141,13 +164,33 @@ Player* ViewPlayer(const void* view) noexcept {
     return MainView(view) ? Find(PlayerHuman()) : nullptr;
 }
 ID3D11DeviceContext* Context(void* native) noexcept {return native ? At<ID3D11DeviceContext*>(native,8) : nullptr;}
-bool Target(const void* object) noexcept {
-    for(unsigned i=0;i<frame.shot.count;++i)if(frame.shot.model[i]==object)return true;
-    return false;
-}
-void Failed() noexcept {
+void Failed(ID3D11DeviceContext* context,const char* operation) noexcept {
     frame.failed=true;
     if(frame.player) {
+        if(frame.player->reason.load()!=Reason::unsupportedSurface) {
+            Log("THERMAL surface refused after %u captured draws, %u models op=%s stage=%s",frame.captured,frame.shot.count,operation,frame.gpu.FailureStage());
+            if(context && Cfg().debug) {
+                ID3D11RenderTargetView* targets[8]{};
+                ID3D11DepthStencilView* depth=nullptr;
+                context->OMGetRenderTargets(8,targets,&depth);
+                D3D11_DEPTH_STENCIL_VIEW_DESC dd{};
+                if(depth){depth->GetDesc(&dd);depth->Release();}
+                D3D11_VIEWPORT vp{};UINT count=1;context->RSGetViewports(&count,&vp);
+                Log("THERMAL final viewport %.0f,%.0f %.0fx%.0f depth=%u dim=%u",vp.TopLeftX,vp.TopLeftY,vp.Width,vp.Height,
+                    static_cast<unsigned>(dd.Format),static_cast<unsigned>(dd.ViewDimension));
+                for(unsigned i=0;i<8;++i)if(targets[i]) {
+                    D3D11_RENDER_TARGET_VIEW_DESC d{};targets[i]->GetDesc(&d);
+                    ID3D11Resource* res=nullptr;targets[i]->GetResource(&res);targets[i]->Release();
+                    ID3D11Texture2D* tex=nullptr;D3D11_TEXTURE2D_DESC desc{};
+                    if(res) {
+                        if(SUCCEEDED(res->QueryInterface(IID_PPV_ARGS(&tex)))){tex->GetDesc(&desc);tex->Release();}
+                        res->Release();
+                    }
+                    Log("THERMAL final RTV%u fmt=%u dim=%u %ux%u samples=%u",i,static_cast<unsigned>(d.Format),
+                        static_cast<unsigned>(d.ViewDimension),desc.Width,desc.Height,desc.SampleDesc.Count);
+                }
+            }
+        }
         frame.player->effective.store(Mode::optical,std::memory_order_release);
         frame.player->reason.store(Reason::unsupportedSurface,std::memory_order_release);
     }
@@ -173,11 +216,12 @@ void ViewBegin(void* native,const void* view) noexcept {
         frame.gpu.Invalidate();frame.night=true;frame.used=true;return;
     }
     if(!frame.shot.night)p->nightShown.store(false,std::memory_order_release);
-    if(frame.mode==Mode::optical || !frame.shot.enabled || !frame.shot.eligible || !frame.shot.inSight ||
+    if(frame.mode==Mode::optical || frame.shot.sampledMode!=frame.mode || !frame.shot.enabled || !frame.shot.eligible || !frame.shot.inSight ||
        !stepfresh::Fresh(frame.shot.at)) {frame.gpu.Invalidate();return;}
+    frame.captured=0;
     frame.active=frame.gpu.BeginView(Context(native),++frame.serial);
     if(frame.active)frame.used=true;
-    else Failed();
+    else Failed(Context(native),"begin");
 }
 void __fastcall BeginHook(void* manager,void* native,const void* view) {
     reinterpret_cast<StageFn>(image+kViewBegin)(manager,native,view);
@@ -198,9 +242,22 @@ void ThermalEnd(void* native,const void* view) noexcept {
     Player& p=*frame.player;
     const Mode now=p.requested.load(std::memory_order_acquire);
     if(!frame.failed && now==frame.mode) {
-        if(frame.gpu.Composite(Context(native),frame.mode==Mode::blackHot ? Polarity::blackHot : Polarity::whiteHot)) {
+        HeatView heat{};
+        if(frame.shot.sources.count) {
+            std::memcpy(heat.view,static_cast<const unsigned char*>(view)+0x20,sizeof(heat.view));
+            std::memcpy(heat.proj,static_cast<const unsigned char*>(view)+0x60,sizeof(heat.proj));
+            heat.sources=frame.shot.sources;
+        }
+        if(frame.gpu.Composite(Context(native),frame.mode==Mode::blackHot ? Polarity::blackHot : Polarity::whiteHot,&heat)) {
+            if(p.effective.load()!=frame.mode) {
+                unsigned own=0;
+                for(unsigned i=0;i<heat.sources.count;++i)
+                    if(heat.sources.spots[i].kind==heatfield::Source::ownBarrel)++own;
+                Log("THERMAL active mode=%u models=%u draws=%u heat=%u ownBarrel=%u",static_cast<unsigned>(frame.mode),
+                    frame.shot.count,frame.captured,heat.sources.count,own);
+            }
             p.effective.store(frame.mode,std::memory_order_release);p.reason.store(Reason::active,std::memory_order_release);
-        } else Failed();
+        } else Failed(Context(native),"composite");
     }
     frame.active=false;frame.target=false;
 }
@@ -213,24 +270,115 @@ void __fastcall EndHook(void* manager,void* native,const void* view) {
     if(installed.load(std::memory_order_acquire))InfantryScopeWorldEnd(Context(native),view);
 }
 void __fastcall SubmitHook(void* system,void* object,int pass) {
-    if(!frame.active || frame.failed || pass!=1 || static_cast<unsigned char*>(system)+0xE0!=frame.view || !Target(object)) {
+    const unsigned id=frame.active && !frame.failed && pass==1 && static_cast<unsigned char*>(system)+0xE0==frame.view
+        ? frame.shot.index[frame.shot.Slot(object)] : 0u;
+    if(!id) {
         reinterpret_cast<SubmitFn>(image+kSubmit)(system,object,pass);return;
     }
     // Native Submit would enqueue this model in its batch. Submit this one object through its ordinary draw slot
     // instead, so only its meshes carry the target scope. No batch pointer, owner, pose or object lifetime changes.
     const bool previous=frame.target;frame.target=true;
+    const unsigned old=frame.band;frame.band=frame.shot.band[id-1];
     const auto table=At<void* const*>(object,0);
     reinterpret_cast<DrawFn>(table[1])(object,At<void*>(system,0x10),pass,static_cast<unsigned char*>(system)+0xE0);
-    frame.target=previous;
+    frame.target=previous;frame.band=old;
 }
 void Gather(void* context,const void* object,const float*) noexcept {
     auto& shot=*static_cast<Snapshot*>(context);
     const void* models[128]{};
     const std::size_t count=EnemyModels(object,models,std::size(models));
-    for(std::size_t k=0;k<count;++k) {
-        bool duplicate=false;
-        for(unsigned i=0;i<shot.count;++i)if(shot.model[i]==models[k]){duplicate=true;break;}
-        if(!duplicate && shot.count<kModels)shot.model[shot.count++]=models[k];
+    for(std::size_t k=0;k<count;++k)shot.Add(models[k],2);
+}
+// Same live update list and deletion guard as frame_rate_objects.cpp.
+// Track native control-block identity as well as address, never hold objects alive.
+struct Body {
+    const void* object=nullptr;
+    const void* control=nullptr;
+    ULONGLONG last=0;
+    float pos[3]{},warmth=0;
+};
+Body bodies[4096]{};
+OriginShiftHook shiftBodies([](const float* off) noexcept {
+    for(auto& body:bodies)if(body.object)AddOffset(body.pos,off);
+    AcquireSRWLockExclusive(&snapshotLock);
+    for(auto& local:players)local.published.sources.Move(off);
+    ReleaseSRWLockExclusive(&snapshotLock);
+});
+void HotBarrels(Snapshot& shot,const unsigned char* vehicle,const void* control,bool local=false) noexcept {
+    for(const auto& b:heatfield::barrels.entries) {
+        if(!b.weapon || b.owner!=vehicle || b.control!=control)continue;
+        for(unsigned i=0;i<SeatCount(vehicle);++i) {
+            const auto* seat=SeatAt(const_cast<unsigned char*>(vehicle),i);
+            const auto holders=At<const unsigned char* const*>(seat,kSeatWeapons);
+            const auto count=At<std::uint64_t>(seat,kSeatWeaponCount);
+            if(!count || count>16 || !Readable(holders,count*sizeof(void*)))continue;
+            for(std::uint64_t j=0;j<count;++j) {
+                if(!Readable(holders[j],kHolderWeapon+8))continue;
+                const auto* w=At<const unsigned char*>(holders[j],kHolderWeapon);
+                if(w!=b.weapon || !Readable(w,0x1e8))continue;
+                const auto* m=edf::MuzzleAt(w,b.muzzle);
+                float pos[3]{},axis[3]{};
+                if(!m || !edf::MuzzleFrame(w,m,pos,axis))continue;
+                float tip[3]{};
+                for(int k=0;k<3;++k)tip[k]=pos[k]-.45f*axis[k];
+                shot.sources.Add(tip,1.15f,b.power,5.f,nullptr,0.f,local ? heatfield::Source::ownBarrel : heatfield::Source::barrel);
+            }
+        }
+    }
+}
+void SampleBody(Snapshot& shot,const unsigned char* obj,const void* human,const void* vehicle,ULONGLONG now) noexcept {
+    if(!obj || obj==human || obj==vehicle || (obj[scene::kObjFlags]&scene::kObjDeleted))return;
+    const Signature signature=SignatureLive(obj);
+    if(signature==Signature::unknown || signature==Signature::inert)return;
+    const void* models[128]{};
+    const auto n=EnemyModelsLive(obj,models,std::size(models));
+    if(!n)return;
+    const auto ctrl=At<const void*>(obj,kSelfCtrl);
+    if(signature==Signature::machinery && EnemyFamilyLive(obj)==Family::kVehicle)HotBarrels(shot,obj,ctrl);
+    const auto* pos=reinterpret_cast<const float*>(obj+kPosition);
+    if(!std::isfinite(pos[0]+pos[1]+pos[2]))return;
+    const bool dead=obj[kDead]!=0, machine=signature==Signature::machinery;
+    unsigned slot=static_cast<unsigned>((reinterpret_cast<std::uintptr_t>(obj)>>4)*2654435761u)>>20;
+    for(unsigned i=0;i<8;++i) {
+        const auto& old=bodies[slot];
+        if(!old.object || old.object==obj || now-old.last>5000)break;
+        slot=(slot+1)%4096;
+    }
+    auto& b=bodies[slot];
+    const float base=machine ? .32f : signature==Signature::insect ? .42f :
+        signature==Signature::armour ? .49f : .66f;
+    if(b.object!=obj || b.control!=ctrl || now-b.last>10000) {
+        b={obj,ctrl,now,{},dead ? 0.12f : base};
+    } else if(now!=b.last) {
+        const float dt=static_cast<float>(now-b.last)*.001f;
+        const float x=pos[0]-b.pos[0],y=pos[1]-b.pos[1],z=pos[2]-b.pos[2];
+        const float speed=std::sqrt(x*x+y*y+z*z)/dt;
+        const float exertion=speed<150.f ? (std::min)(1.f,speed/(machine ? 12.f : 6.f)) : 0.f;
+        const float target=dead ? 0.f : base+exertion*(machine ? 0.58f : 0.16f);
+        b.warmth+=(target-b.warmth)*(1.f-std::exp(-dt/(target>b.warmth ? 1.5f : 6.f)));
+    }
+    b.last=now;std::memcpy(b.pos,pos,sizeof(b.pos));
+    const unsigned char band=b.warmth>0.8f ? 3 : b.warmth>0.52f ? 2 : b.warmth>0.22f ? 1 : 0;
+    for(std::size_t j=0;j<n;++j)shot.Add(models[j],band);
+}
+void GatherWorld(Snapshot& shot,const void* human,const void* vehicle) noexcept {
+    shot.sources=heatfield::current;
+    // Keep the observer's hull out of the target mask. Its own cannon
+    // still radiates from the current muzzle bone, even if the scene list
+    // is missing or the local hull is not among the other tracked bodies.
+    if(vehicle) {
+        __try {HotBarrels(shot,static_cast<const unsigned char*>(vehicle),At<const void*>(vehicle,kSelfCtrl),true);}
+        __except(EXCEPTION_EXECUTE_HANDLER) {}
+    }
+    const auto* sys=static_cast<const unsigned char*>(scene::ObjectManager());
+    if(!sys || !Readable(sys,0x460))return;
+    const auto list=At<const unsigned char* const*>(sys,0x448);
+    const auto count=At<std::uint64_t>(sys,0x458);
+    if(!list || count>65536 || !Readable(list,count*sizeof(*list)))return;
+    const auto now=GameMs();
+    for(std::uint64_t i=0;i<count;++i) {
+        __try {SampleBody(shot,list[i],human,vehicle,now);}
+        __except(EXCEPTION_EXECUTE_HANDLER) {}
     }
 }
 bool Seat(unsigned char* human,unsigned char** vehicle,unsigned* index) noexcept {
@@ -251,13 +399,12 @@ bool Seat(unsigned char* human,unsigned char** vehicle,unsigned* index) noexcept
 struct Toggle { bool key=false,pad=false; };
 Toggle Down(unsigned char* vehicle,unsigned seat,unsigned toggleKey) noexcept {
     const unsigned char* const s=SeatAt(vehicle,seat);
+    // Sample both releases: the game can switch the seat's active device
+    // multiple times during one hold. Only its owning device starts a gesture.
     Toggle t{};
-    if(At<unsigned char>(s,edf::kSeatPad)==0) {
-        DWORD process=0;GetWindowThreadProcessId(edf::ForegroundWindow(),&process);
-        t.key=toggleKey && toggleKey<=0xFF && process==GetCurrentProcessId() && (edf::AsyncKey(static_cast<int>(toggleKey))&0x8000)!=0;
-    } else {
-        t.pad=seatsw::ChordHeld(At<std::uint16_t>(s,edf::kSeatButtons),static_cast<unsigned>(Cfg().thermalButton));
-    }
+    DWORD process=0;GetWindowThreadProcessId(edf::ForegroundWindow(),&process);
+    t.key=toggleKey && toggleKey<=0xFF && process==GetCurrentProcessId() && (edf::AsyncKey(static_cast<int>(toggleKey))&0x8000)!=0;
+    t.pad=seatsw::ChordHeld(At<std::uint16_t>(s,edf::kSeatButtons),static_cast<unsigned>(Cfg().thermalButton));
     return t;
 }
 // On foot: the keyboard key in this game's foreground window and the first XInput pad's chord (ini
@@ -282,6 +429,16 @@ bool Pressed(Player& p,const Toggle& t) noexcept {
     const bool press=(t.key && !p.keyHeld) || (t.pad && !p.padHeld);
     p.keyHeld=t.key;p.padHeld=t.pad;
     return press;
+}
+bool SeatPressed(Player& p,const Toggle& t) noexcept {
+    const bool pad=p.pad.load(std::memory_order_relaxed);
+    p.keyHeld=t.key;p.padHeld=t.pad;
+    if(!t.key && !t.pad)p.seatConsumed=false;
+    // Device ownership can follow the hardware edge by a few ticks. Wait
+    // for an eligible sample and re-arm only after the whole gesture ends.
+    if(p.seatConsumed || !(pad ? t.pad : t.key))return false;
+    p.seatConsumed=true;
+    return true;
 }
 bool SetModeOf(Player& p,Mode mode) noexcept {
     if(mode!=Mode::optical && mode!=Mode::whiteHot && mode!=Mode::blackHot)return false;
@@ -327,14 +484,14 @@ void TickPlayer(Player& p,unsigned char* human,bool enabled,unsigned toggleKey) 
         // On foot the press was the night vision's (FootDown above); held states otherwise as a held key.
         if(!onFoot) {
             const Toggle t=seated ? Down(vehicle,seat,toggleKey) : Toggle{true,true};
-            if(Pressed(p,t) && admitted && seated)p.rejectedAt.store(GetTickCount64(),std::memory_order_release);
+            if(SeatPressed(p,t) && admitted && seated)p.rejectedAt.store(GetTickCount64(),std::memory_order_release);
         }
         p.owner={};p.requested.store(Mode::optical,std::memory_order_release);
         p.effective.store(Mode::optical,std::memory_order_release);
         p.reason.store(seated ? Reason::unsupportedSeat : Reason::optical,std::memory_order_release);Publish(p,shot);return;
     }
     if(!p.owner.Is(vehicle) || p.ownerSeat!=seat) {
-        p.owner=ObjRef::Of(vehicle);p.ownerSeat=seat;p.keyHeld=p.padHeld=true;
+        p.owner=ObjRef::Of(vehicle);p.ownerSeat=seat;p.keyHeld=p.padHeld=p.seatConsumed=true;
         p.requested.store(Mode::optical,std::memory_order_release);p.effective.store(Mode::optical,std::memory_order_release);
     }
     p.rejectedAt.store(0,std::memory_order_release);
@@ -343,12 +500,18 @@ void TickPlayer(Player& p,unsigned char* human,bool enabled,unsigned toggleKey) 
     // or this seat's own first-person view (the only view a lens-less eligible seat, an AA gun or an attack heli, has).
     shot.inSight=!MapOwnsView() && ((GunshipCrewSeats(vehicle) && seat==kGunnerSeat) || SightZoomMounted(vehicle) ||
                                     FirstPersonVehicleView(vehicle,seat));
-    Publish(p,shot); // SetModeOf/CycleModeOf can now admit this exact seat's request.
+    // Admit input now but never publish a transient empty model list mid-frame.
+    p.eligible.store(true,std::memory_order_release);
+    p.inSight.store(shot.inSight,std::memory_order_release);
     // The toggle chooses the mode on the equipped seat at any time (2026-10-19: 「切换成像没反应」: an edge outside the
     // sight view was dropped with no change on screen). The image itself is drawn only through the sight; until then the
     // HUD shows the chosen mode and that it waits for the sight.
-    const bool press=Pressed(p,Down(vehicle,seat,toggleKey));
-    if(admitted && equipped && press)CycleModeOf(p);
+    const bool press=SeatPressed(p,Down(vehicle,seat,toggleKey));
+    if(press) {
+        if(admitted)CycleModeOf(p);
+        Log("THERMAL input seat=%u pad=%d admitted=%d sight=%d requested=%u",seat,int(p.pad.load()),
+            int(admitted),int(shot.inSight),static_cast<unsigned>(p.requested.load()));
+    }
     const Mode want=p.requested.load(std::memory_order_acquire);
     if(!shot.inSight) {
         p.effective.store(Mode::optical,std::memory_order_release);p.reason.store(Reason::notInSight,std::memory_order_release);
@@ -362,8 +525,10 @@ void TickPlayer(Player& p,unsigned char* human,bool enabled,unsigned toggleKey) 
         const Reason was=p.reason.load(std::memory_order_acquire);
         if(was==Reason::notInSight || was==Reason::optical || was==Reason::hooksUnavailable)
             p.reason.store(Reason::waitingFrame,std::memory_order_release);
-        VisitEnemies(vehicle,&Gather,&shot);Publish(p,shot);
+        VisitEnemies(vehicle,&Gather,&shot);GatherWorld(shot,human,vehicle);
+        shot.sampledMode=want;
     }
+    Publish(p,shot);
 }
 void TickNative(bool enabled,unsigned toggleKey) noexcept {
     // This machine's players: each local camera's (firstperson.cpp LocalPlayers), else the one PlayerHuman finds.
@@ -422,15 +587,18 @@ Status GetStatus(const void* human) noexcept {
     return s;
 }
 void Reset() noexcept {
+    for(auto& b:bodies)b={};
     nativepad::OwnChord(0);
     for(auto& p:players){Clear(p);p.human={};p.seen=0;}
     ticked=~ULONGLONG(0);nightLogged.store(false,std::memory_order_release);
 }
 bool WantsCapture() noexcept {return frame.active && frame.target && !frame.failed;}
 void ObserveSurface(ID3D11DeviceContext* context,int pass) noexcept {
-    if(frame.active && !frame.failed && pass==1 && !frame.gpu.ObserveSurface(context))Failed();
+    if(frame.active && !frame.failed && pass==1 && !frame.gpu.ObserveSurface(context))Failed(context,"observe");
 }
 void CaptureIndexed(ID3D11DeviceContext* context,unsigned count,unsigned first,int base) noexcept {
-    if(WantsCapture() && !frame.gpu.CaptureIndexed(context,count,first,base))Failed();
+    if(!WantsCapture())return;
+    if(!frame.gpu.CaptureIndexed(context,count,first,base,frame.band))Failed(context,"mesh");
+    else ++frame.captured;
 }
 } // namespace crew::thermal

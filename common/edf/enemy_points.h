@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstring>
 #include <emmintrin.h>
+#include <type_traits>
 #include <vector>
 
 namespace enemypoints {
@@ -125,11 +126,21 @@ struct FlightFilter {
     const float* score;
 };
 
+// A pilot also checks a horizontal cylinder around the player before
+// landing. A door gun uses the rounded distance itself as its limit.
+// Neither test changes the scoring of a candidate in the scalar visitor.
+struct HelicopterFilter : FlightFilter {
+    const float* landing=nullptr;
+    float landingSquared=0.0f;
+    const bool* nearby=nullptr;
+    float gunReach=0.0f;
+};
+
 // Only the current and focus objects can beat their raw distance. A
 // tag collision merely lets one more point through the scalar visitor.
 // Eligibility, stateful queries and all ties stay in registry order.
-template<class F> inline void Flight(const std::vector<Point>& points,const std::vector<Four>& blocks,
-                                    const void* self,const FlightFilter& q,F&& visit) noexcept {
+template<class Query,class F> inline void FlightCandidates(const std::vector<Point>& points,const std::vector<Four>& blocks,
+                                    const void* self,const Query& q,F&& visit) noexcept {
     const auto keep=_mm_set1_epi32(Four::Tag(q.current));
     const auto focus=_mm_set1_epi32(Four::Tag(q.focus));
     const auto radius=_mm_set1_ps(q.rangeSquared);
@@ -142,7 +153,21 @@ template<class F> inline void Flight(const std::vector<Point>& points,const std:
         const auto special=_mm_or_si128(_mm_cmpeq_epi32(tags,keep),_mm_cmpeq_epi32(tags,focus));
         int mask=15;
         if(q.anchor)mask=_mm_movemask_ps(_mm_cmpngt_ps(b.Distance2(q.anchor),radius));
-        if(mask && *q.best)mask&=_mm_movemask_ps(_mm_cmpnge_ps(_mm_sqrt_ps(b.Distance2(q.pos)),_mm_set1_ps(*q.score)));
+        if constexpr(std::is_same_v<Query,HelicopterFilter>) {
+            if(mask && (q.gunReach>0.0f || *q.best)) {
+                const auto distance=_mm_sqrt_ps(b.Distance2(q.pos));
+                if(q.gunReach>0.0f)mask&=_mm_movemask_ps(_mm_cmpngt_ps(distance,_mm_set1_ps(q.gunReach)));
+                if(*q.best)mask&=_mm_movemask_ps(_mm_cmpnge_ps(distance,_mm_set1_ps(*q.score)));
+            }
+            // Even after a focus order wins, an enemy outside the order
+            // radius or too high above the player can prevent landing.
+            if(q.nearby && !*q.nearby) {
+                const auto x=_mm_sub_ps(_mm_load_ps(b.x),_mm_set1_ps(q.landing[0]));
+                const auto z=_mm_sub_ps(_mm_load_ps(b.z),_mm_set1_ps(q.landing[2]));
+                const auto d=_mm_add_ps(_mm_mul_ps(x,x),_mm_mul_ps(z,z));
+                mask|=_mm_movemask_ps(_mm_cmplt_ps(d,_mm_set1_ps(q.landingSquared)));
+            }
+        } else if(mask && *q.best)mask&=_mm_movemask_ps(_mm_cmpnge_ps(_mm_sqrt_ps(b.Distance2(q.pos)),_mm_set1_ps(*q.score)));
         mask|=_mm_movemask_ps(_mm_castsi128_ps(special));
         if(mask&1)live(points[at]);
         if(mask&2)live(points[at+1]);
@@ -151,6 +176,10 @@ template<class F> inline void Flight(const std::vector<Point>& points,const std:
         at+=4;
     }
     for(;at<points.size();++at)live(points[at]);
+}
+template<class F> inline void Flight(const std::vector<Point>& points,const std::vector<Four>& blocks,
+                                    const void* self,const FlightFilter& q,F&& visit) noexcept {
+    FlightCandidates(points,blocks,self,q,static_cast<F&&>(visit));
 }
 
 // Same xyz addition order, rounded sqrt and strict comparison as
@@ -186,13 +215,16 @@ template<class Usable> inline Pick NearestPacked(const std::vector<Point>& point
 struct StepPoints {
     const void* scene=nullptr;
     std::uint32_t count=0,mission=0;
-    bool ok=false,packed=false;
+    bool ok=false,packed=false,watched=false;
     std::vector<Point> points;
     std::vector<Four> blocks;
 
+    void EnsurePacked() {
+        if(!packed && ok){Pack(points,blocks);packed=true;}
+    }
     template<class Read> void Refresh(const void* world,std::uint32_t step,std::uint32_t epoch,Read&& read) noexcept {
         if(ok && scene==world && count==step && mission==epoch)return;
-        ok=packed=false;
+        ok=packed=watched=false;
         points.clear();
         if(!world || !read(points)){points.clear();return;}
         scene=world;count=step;mission=epoch;ok=true;

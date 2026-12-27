@@ -49,6 +49,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 from custom_request_names import display_name as custom_request_name  # noqa: E402
 import dsgo  # noqa: E402
+import fixed_wing  # noqa: E402
 import ledger  # noqa: E402
 import ground_parts  # noqa: E402
 import mech_parts  # noqa: E402
@@ -945,6 +946,10 @@ def jet_sgo(root: str | None, game: rootcpk.Game, l: Loadout) -> bytes:
     if data is None:
         raise ValueError(f'{base} 还没有安装：先用安装器选 1 安装')
     version, members = sgo.read(data)
+    if l.body in fixed_wing.LOADOUTS:
+        # A peer can ask for a new loadout before the next full install.
+        # A matching legacy source is safe once both setup marks agree.
+        fixed_wing.assign(members, fixed_wing.LOADOUTS[l.body])
     setup, rows = members['mission_setup'], members['vehicle_weapon_setting']
     guns = setup[3]
     if [str(g[0]).lower() for g in guns[:2]] != list(GUN_FILES) or not any(
@@ -972,9 +977,11 @@ def jet_sgo(root: str | None, game: rootcpk.Game, l: Loadout) -> bytes:
 
 
 def check_vehicle(made: bytes, base: bytes, l: Loadout) -> None:
-    """A loaded vehicle differs from its base only in its weapon list, its holders and (a tank) its preloads; the weapon
-    list and the holders agree, and hold the guns, the pylons and (a jet) the fuel tank fourth."""
+    """A loaded vehicle retains its base apart from the player-aircraft factory migration, weapons, holders and tank
+    preloads. The weapon list and the holders agree, and hold the guns, the pylons and (a jet) the fuel tank fourth."""
     a, b = sgo.load(data=made), sgo.load(data=base)
+    if l.body in fixed_wing.LOADOUTS:
+        fixed_wing.assign(b, fixed_wing.LOADOUTS[l.body])
     assert set(a) == set(b), 'same members'
     tank = BODIES[l.body][2]
     at = 2 if tank else 3

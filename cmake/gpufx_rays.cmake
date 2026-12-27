@@ -1,0 +1,32 @@
+# DXR is optional. Legacy Windows SDK builders keep the DX11 fallback
+# without taking a runtime dependency on DXC or d3d12.dll.
+option(EDF6_ENABLE_DXR "Compile inline ray queries for the optional DXR bridge" ON)
+if(EDF6_ENABLE_DXR)
+    file(GLOB _sdk_dxc "C:/Program Files (x86)/Windows Kits/10/bin/10.*/x64")
+    list(SORT _sdk_dxc COMPARE NATURAL ORDER DESCENDING)
+    find_program(EDF6_DXC NAMES dxc.exe HINTS ${_sdk_dxc})
+    if(EDF6_DXC)
+        set(_shader "${CMAKE_CURRENT_SOURCE_DIR}/src/gpufx/gpufx_rays.hlsl")
+        file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated/dxr")
+        foreach(_entry Mesh Trace)
+            set(_header "${CMAKE_CURRENT_BINARY_DIR}/generated/dxr/ray_${_entry}.h")
+            add_custom_command(OUTPUT "${_header}"
+                COMMAND "${EDF6_DXC}" -E ${_entry} -T cs_6_5 -WX -O3 -Qstrip_debug -Qstrip_reflect
+                        -Vn g${_entry} -Fh "${_header}" "${_shader}"
+                DEPENDS "${_shader}" VERBATIM)
+            list(APPEND _headers "${_header}")
+        endforeach()
+        add_custom_target(gpufx_dxr_shaders DEPENDS ${_headers})
+        set_source_files_properties(src/gpufx/gpufx_rays.cpp PROPERTIES COMPILE_DEFINITIONS EDF6_DXR=1)
+        message(STATUS "GPUFX inline ray queries: ${EDF6_DXC}")
+    else()
+        message(STATUS "DXC not present: GPUFX will use DX11 only")
+    endif()
+endif()
+function(edf6_ray_bridge target)
+    target_sources(${target} PRIVATE src/gpufx/gpufx_rays.cpp)
+    if(TARGET gpufx_dxr_shaders)
+        add_dependencies(${target} gpufx_dxr_shaders)
+        target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated/dxr")
+    endif()
+endfunction()

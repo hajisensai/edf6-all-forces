@@ -106,7 +106,7 @@ bool InstallParticleThrottle() noexcept {
 void ReportParticleThrottle(unsigned frames) noexcept {
     if(!installed)return;
     const Stats s=controller.TakeStats();
-    if(!Cfg().perfProbe || !s.total)return;
+    if((!Cfg().perfProbe && !Cfg().perfCombat) || !s.total)return;
     const double n=frames ? static_cast<double>(frames) : 1.0;
     Log("PERF PARTICLE %u frames: %llu updates (%.1f/frame, peak %u/step), %llu ran, %llu skipped (%.1f%%), %llu emitters capped",
         frames,s.total,static_cast<double>(s.total)/n,s.peakPerStep,s.ran,s.skipped,

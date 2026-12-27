@@ -6,6 +6,8 @@
 代码：`src/loadtime.cpp` / `src/loadtime.h` / `src/loadtime_logic.h`。
 离线证据：`tests/loadtime_native_audit.py`，对 DLL 做 33 项检查；`tests/loadtime_test.cpp`。
 
+进场后角色、武器、住宅墙面和道路由低清变清晰的时间，另见[高清贴图队列与实际读取对照](hd-stream.md)。
+
 ## 1. 根因（a）：着色器缓存的键带栈垃圾，缓存只增不减，查找是线性的
 
 渲染器是静态对象 `0x2136FF0`。`+0x80` 是 D3D11 device，在应用初始化前为空。

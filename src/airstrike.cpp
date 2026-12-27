@@ -34,6 +34,7 @@
 //    local player). Kills are the drone's (an NPC friend's), as a flown support's jets' are.
 // Without the plugin the thrown drones are plain Patrollers, the vehicle requests the stock requests of their vehicles.
 #include "arrival_frame.h"
+#include "streamworld.h"
 #include "flight_plan.h"
 #include "objref.h"
 #include "edf_layout.h"
@@ -177,7 +178,11 @@ bool OpenSky(const float* target) noexcept {
 bool EntryHeight(float x,float z,float level,float& out) noexcept {
     // The topmost actual surface: terrain, roof or cave roof. OpenSky excludes enclosed destinations.
     const float from[3]={x,level+3000.0f,z},to[3]={x,level-3000.0f,z};
-    float hit[3];if(MapRay(from,to,hit)<0.0f)return false;
+    float hit[3];
+    // A provisional route may cross a ridge which is still off the
+    // collision grid. Its elevation comes from the same edited samples.
+    // AirSupportGround will require actual loaded tiles before dispatch.
+    if(MapRay(from,to,hit)<0.0f)return StreamWorldForecastHeight(x,z,out);
     out=hit[1];return true;
 }
 bool EntryClear(const float* from,const float* to) noexcept {

@@ -7,6 +7,7 @@
 // PoolFind 在游戏的全局锁 0x21358F8 里跑（0x110F110 自己加的），自己不取锁，只读组表指针；放组前先在同一把全局锁里
 // 撤下组表指针，再在锁外调 0x192D50 拆档案（拆的时候会析构贴图资源、改档案缓存，不能占着全局锁）。
 #include "texture_pool.h"
+#include "hd_stream.h"
 #include "texture_pool_logic.h"
 #include "core.h"
 #include "edf_layout.h"
@@ -201,29 +202,90 @@ void* WeatherGet(void* table,const GameWStr* key) noexcept {
     return node ? At<void*>(node,kNodeValue) : nullptr;
 }
 
-// 0x191EA1（天气档案打开）的替身：补开这个天气要的组（同地图），照原样打开，再记下它的 TEXTURE 表和别名。同一个
-// holder 上次的记录先清掉（0x191E91 已放掉旧档案）。
+// A stale weather index can point at a complete, original weather archive.
+// Check only the fixed-size local directory prefix before the normal open.
+// A missing key, truncated file, model, different mount or unpaired LOD
+// keeps the old groups-first order.
+bool WeatherHasOwnFiles(const wchar_t* path,const IndexEntry& entry) noexcept {
+    if(!path || entry.aliases.empty() || entry.name.size()>128 ||
+       (_wcsnicmp(path,L"app:/map/",9) && _wcsnicmp(path,L"app:\\map\\",9)) ||
+       std::wcslen(path)!=9+entry.name.size())return false;
+    wchar_t file[MAX_PATH]{};
+    const auto n=GetModuleFileNameW(nullptr,file,MAX_PATH);
+    auto* slash=n && n<MAX_PATH ? std::wcsrchr(file,L'\\') : nullptr;
+    constexpr wchar_t prefix[]=L"\\Mods\\MAP\\";
+    if(!slash || std::size_t(slash-file)+std::size(prefix)+entry.name.size()>std::size(file))return false;
+    std::memcpy(slash,prefix,sizeof prefix);
+    auto* dest=slash+std::size(prefix)-1;
+    for(const char c:entry.name) {
+        if(!((c>='A' && c<='Z') || (c>='0' && c<='9') || c=='_' || c=='-' || c=='.'))return false;
+        *dest++=static_cast<wchar_t>(c);
+    }
+    *dest=0;
+    const auto handle=CreateFileW(file,GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
+                                  nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(handle==INVALID_HANDLE_VALUE)return false;
+    unsigned char bytes[kWeatherPrefix];
+    DWORD got=0;
+    LARGE_INTEGER length{};
+    const bool read=GetFileSizeEx(handle,&length) && length.QuadPart>0 &&
+                    ReadFile(handle,bytes,static_cast<DWORD>(sizeof bytes),&got,nullptr);
+    CloseHandle(handle);
+    return read && OwnWeatherKeys(entry,bytes,got,static_cast<std::uint64_t>(length.QuadPart));
+}
+
+// The loader can mount a different file or return a cached handle. Confirm
+// every key against its actual table before omitting any alias groups.
+bool WeatherLoadedLocally(void* table,const IndexEntry& entry) noexcept {
+    if(!table)return false;
+    auto* const lock=reinterpret_cast<CRITICAL_SECTION*>(image+kGlobalLock);
+    EnterCriticalSection(lock);
+    bool complete=true;
+    __try {
+        for(std::size_t a=0;a<entry.aliases.size();++a) {
+            const auto& alias=entry.aliases[a];
+            wchar_t chars[kWeatherName]{};
+            if(alias.key.empty() || alias.key.size()>=std::size(chars)){complete=false;break;}
+            for(std::size_t i=0;i<alias.key.size();++i)chars[i]=static_cast<unsigned char>(alias.key[i]);
+            GameWStr key{};
+            key.size=alias.key.size();key.cap=std::size(chars)-1;key.u.ptr=chars;
+            void* hit=nullptr;
+            reinterpret_cast<MapFindFn>(image+kMapFind)(table,&hit,&key);
+            if(!hit || hit==*static_cast<void**>(table) || !At<void*>(hit,kNodeValue)) {complete=false;break;}
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER){complete=false;}
+    LeaveCriticalSection(lock);
+    return complete;
+}
+
+// 0x191EA1（天气档案打开）的替身。同一个 holder 上次的记录先清掉（0x191E91 已放掉旧档案）。
 bool OpenWeatherRab(void* holder,const wchar_t* path) noexcept {
     AcquireSRWLockExclusive(&groupLock);
     for(WeatherSlot& w:weatherSlots)
         if(w.holder.load(std::memory_order_relaxed)==holder)ClearWeatherSlot(w);
-    const IndexEntry* entry=nullptr;
-    if(Cfg().texturePool) {
-        entry=FindEntry(poolIndex,path);
-        wchar_t what[300];
-        _snwprintf_s(what,_TRUNCATE,L"weather %ls",path ? path : L"?");
-        ApplyPlan(PlanMapOpen(openGroups,entry ? entry->groups : 0),what);
-    }
+    const auto* entry=Cfg().texturePool ? FindEntry(poolIndex,path) : nullptr;
+    const auto plan=PlanMapOpen(openGroups,entry ? entry->groups : 0);
+    const bool checkLocal=plan.open && entry && WeatherHasOwnFiles(path,*entry);
+    wchar_t what[300];
+    _snwprintf_s(what,_TRUNCATE,L"weather %ls",path ? path : L"?");
+    if(!checkLocal)ApplyPlan(plan,what);
     const bool ok=reinterpret_cast<OpenRabFn>(image+kOpenRab)(holder,path);
+    std::size_t count=0;
+    void* table=nullptr;
+    if(ok && entry && !entry->aliases.empty()) {
+        __try {
+            table=TextureTableOf(static_cast<unsigned char*>(holder),count);
+        } __except(EXCEPTION_EXECUTE_HANDLER){table=nullptr;}
+    }
+    if(checkLocal) {
+        if(!WeatherLoadedLocally(table,*entry))ApplyPlan(plan,what);
+        else Log("TEXPOOL %ls: %zu native keys present, unused groups %#llx skipped",what,count,
+                 static_cast<unsigned long long>(plan.open));
+    }
     if(ok && entry && !entry->aliases.empty()) {
         WeatherSlot* mine=nullptr;
         for(WeatherSlot& w:weatherSlots)
             if(!w.holder.load(std::memory_order_relaxed)){mine=&w;break;}
-        std::size_t count=0;
-        void* table=nullptr;
-        __try {
-            table=TextureTableOf(static_cast<unsigned char*>(holder),count);
-        } __except(EXCEPTION_EXECUTE_HANDLER){table=nullptr;}
         if(mine && table) {
             mine->holder.store(holder,std::memory_order_relaxed);
             mine->aliases.store(&entry->aliases,std::memory_order_release);
@@ -343,6 +405,7 @@ bool InstallTexturePool() noexcept {
         }
     }
     installed=true;
+    hdstream::InstallSharing();
     Log("TEXPOOL on: material binds %#x / %#x fall back to the pool groups MAP/_SHARED_<KK>.RAB for _POOL_<KK>_ names; "
         "%zu maps in the index, each map's groups open before it (%#x) and stay open until the scene's resource group "
         "is released (mission end / next mission / title); weather archives (open %#x) pool their textures through "
@@ -353,6 +416,7 @@ bool InstallTexturePool() noexcept {
 }
 
 void TexturePoolSceneOver() noexcept {
+    hdstream::SceneOver();
     if(!installed)return;
     AcquireSRWLockExclusive(&groupLock);
     for(WeatherSlot& w:weatherSlots)ClearWeatherSlot(w);

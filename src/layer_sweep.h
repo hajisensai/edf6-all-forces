@@ -29,7 +29,7 @@ inline Sweep SweepLayers(const float* from,const float* to) noexcept {
         used+=std::snprintf(s.layers+used,sizeof s.layers-static_cast<std::size_t>(used),"%s%d:%.1f:%d",used ? "," : "",layer,h.d,h.layer);
     }
     s.fixed=MapFixedRayBody(from,to,hit,&body);
-    if(s.fixed>=0.0f)s.wall=LayerOfBody(body&0xFFFFFFu);
+    if(s.fixed>=0.0f)s.wall=LayerOfBody(body);
     const std::uint32_t off=Wrong(edf41layer::kEdf6Table.row,s.wall,s.fixed,hits);
     for(int layer=0;layer<kLayers;++layer)
         if(off>>layer&1u)said+=std::snprintf(s.wrong+said,sizeof s.wrong-static_cast<std::size_t>(said),"%s%d",said ? "," : "",layer);

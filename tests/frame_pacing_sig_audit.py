@@ -52,8 +52,23 @@ def check(ok: bool, why: str) -> None:
 consts = {m[0]: int(m[1], 16) for m in re.findall(r'\b(k\w+)=(0x[0-9A-Fa-f]+)\b', src)}
 arrays = {name: bytes(int(b, 16) for b in re.findall(r'0x([0-9A-Fa-f]{2})', body))
           for name, body in re.findall(r'\b(k\w+(?:Sig|Arg))\[\]=\{([^}]*)\}', src)}
-check(set(arrays) == {'kPumpArg', 'kTickArg', 'kPumpSig', 'kTickSig', 'kTickBranchSig', 'kTickCountSig', 'kFenceLoopSig', 'kFencePollSig'},
+msaa_sites = {'kMsaaDefaultSig': 0x7006BE, 'kMsaaParamSig': 0x11A33C7, 'kMsaaDescSig': 0x111B527,
+              'kMsaaEndSig': 0x111B7D3, 'kMsaaChainSig': 0x111B362}
+check(set(arrays) == {'kPumpArg', 'kTickArg', 'kPumpSig', 'kTickSig', 'kTickBranchSig', 'kTickCountSig', 'kFenceLoopSig', 'kFencePollSig', *msaa_sites},
       f'the signature arrays: {sorted(arrays)}')
+for key, rva in msaa_sites.items():
+    expected = arrays[key]
+    check(len(expected) >= 7 and img[rva:rva+len(expected)] == expected and
+          f'!edf::Matches(image,0x{rva:X},{key},sizeof({key}))' in src, f'MSAA verifies {key} at {rva:#x}')
+check(arrays['kMsaaDefaultSig'] == bytes.fromhex('c745e808000000c745ecffffffff'), 'default 8x with standard pattern')
+check(img[0x11A33B2:0x11A33B7] == bytes.fromhex('488d542430') and
+      img[0x111B44C:0x111B44F] == bytes.fromhex('4c8bf2') and
+      arrays['kMsaaDescSig'] == bytes.fromhex('498b4610488945d3'), 'SampleDesc starts at parameter offset +0x10')
+check(img[0x111B28D:0x111B291] == bytes.fromhex('84d27455') and
+      img[0x111B2CE:0x111B2D8] == bytes.fromhex('8b44244cffc33bd876c8') and
+      img[0x111B2E6:0x111B2EF] == bytes.fromhex('48c744244c01000000'), 'native AA support loop and disabled path')
+check(arrays['kMsaaChainSig'] == b'\x48\x89\x9f' + struct.pack('<I', consts['kRendererChain']),
+      'store the actual swap chain in the renderer')
 
 
 def rel_target(at: int, length: int) -> int:
@@ -212,11 +227,45 @@ material = open(os.path.join(ROOT, 'src', 'native_material.h'), encoding='utf-8'
 for site in (0x10FF59C, 0x10FF77C, 0x10FF8FE, 0x10FFA3D, 0x1154736, 0x1154B46, 0x115521E, 0x115579F, 0x1155A2D):
     check(f'0x{site:X}' in src and img[site] == 0xe8 and rel_target(site, 5) == 0x1151330,
           f'material dispatcher {site:X}')
-for slot, handler in ((0x1A3C838, 0x1145000), (0x1A3C850, 0x1145180)):
+for slot, handler in ((0x1A3C838, 0x1145000), (0x1A3C850, 0x1145180), (0x1A3C868, 0x1144D80),
+                      (0x1A3C820, 0x1144EA0), (0x1A3C7F0, 0x11452A0)):
     check(struct.unpack_from('<Q', img, slot)[0] == base+handler, f'binding handler {slot:X}')
-for begin, end in ((0x1151330, 0x11513AD), (0x1145000, 0x1145180), (0x1145180, 0x11452A0), (0x111F3E0, 0x111F56C)):
+for begin, end in ((0x1151330, 0x11513AD), (0x1145000, 0x1145180), (0x1145180, 0x11452A0), (0x111F3E0, 0x111F56C),
+                   (0x1144D80, 0x1144EA0), (0x1144EA0, 0x1144FF8), (0x11452A0, 0x11453E0)):
     h = 2166136261
     for byte in img[begin:end]:
         h = ((h ^ byte)*16777619) & 0xffffffff
     check(f'0x{h:X}' in material, f'material signature {begin:X}')
+
+# A missing native writer invalidates the proof for all duplicate suppression.
+# Enumerate the engine's actual call targets independently of the C++ list.
+bones = open(os.path.join(ROOT, 'src', 'native_bone_update.cpp'), encoding='utf-8').read()
+writes = [int(n, 0) for n in re.search(r'\bkWrites\[\]=\{([^}]+)\}', bones)[1].split(',')]
+hits = [tb + m.start() for m in re.finditer(b'\xe8', img[tb:te])
+        if rel_target(tb + m.start(), 5) == 0x113D240]
+check(sorted(writes) == hits and len(hits) == 5, f'complete native buffer writer set: {[hex(h) for h in hits]}')
+check('kUpdateBuffer=0x113D240' in bones and 'kUpload=0x113F860' in bones, 'upload and write destinations')
+skin = [tb + m.start() for m in re.finditer(b'\xe8', img[tb:te])
+        if rel_target(tb + m.start(), 5) == 0x11009A0]
+check(skin == [0x6C2C8A, 0x1102F2E, 0x1104131] and all(f'0x{site:X}' in bones for site in skin),
+      f'complete native skinning call set: {[hex(h) for h in skin]}')
+check('kConstantUpload=0x1144EDC' in bones and '0x927D20E0' in bones and
+      img[0x1144ED1:0x1144EDD] == bytes.fromhex('4c8b4730488bcfc6474800e8') and
+      rel_target(0x1144EDC, 5) == 0x113F860 and img[0x1144EE1:0x1144EE5] == bytes.fromhex('4c8b4720'),
+      'material upload follows dirty clear and precedes binding lookup')
+for site in (0x1103F78, 0x6C3073):
+    check(f'0x{site:X}' in bones and img[site] == 0xe8 and rel_target(site, 5) == 0x113F860,
+          f'rigid transform upload {site:X}')
+scene = open(os.path.join(ROOT, 'src', 'native_bone_record.h'), encoding='utf-8').read()
+walk = bytes(int(n, 0) for n in re.search(r'\bkLoop\[\]=\{([^}]+)\}', scene)[1].split(','))
+check('kSite=0x1197950' in scene and img[0x1197950:0x1197962] == walk,
+      'System_RecordDraw: live scene pointer, vtable slot 3, cursor and back-edge')
+for begin, size in ((0x1197939, 0x73), (0x1198017, 0x16), (0x6C06F7, 0x21),
+                    (0x1103F78-32, 53), (0x6C3073-32, 53), (0x113F520, 0xAA), (0x113F860, 0x30),
+                    (0x113D240, 0xB), (0x11009A0, 0x1EF), (0x1104131-12, 0x16),
+                    (0x6C2C72, 0x3E), (0x1102F12, 0x40)):
+    h = 2166136261
+    for byte in img[begin:begin+size]:
+        h = ((h ^ byte)*16777619) & 0xffffffff
+    check(f'0x{h:08X}' in bones, f'pose upload signature {begin:X}')
 print(f'frame pacing signatures: {checks} checks ok')

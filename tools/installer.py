@@ -1151,6 +1151,10 @@ def install(game: str, campaign_requested: bool = False) -> None:
     else:
         root41 = find_edf41(game)
     clock.lap(tr('核验 EDF4.1 战役素材', 'Checking EDF4.1 campaign assets'))
+    # The original generators consume native geometry. Restore their exact
+    # inputs, owners and inventories, including after an interrupted install.
+    import install_streamworld
+    install_streamworld.remove(game)
     cache = buildcache.Cache(game)
     tracked_kinds = [*(k for k in make_tracked_combat.LABELS if k not in make_emp.KINDS),
                      *(u.key for u in (*xm_units.ported('heli'), *xm_units.ported('jet')))]
@@ -1503,6 +1507,10 @@ def install(game: str, campaign_requested: bool = False) -> None:
              'The first install may take a while...'), flush=True)
     rebuild_navigation.install(game, cache)
     clock.lap(tr('全地图导航网格', 'Navigation meshes for all maps'))
+    # Parked blocks must never enter a mission's original navmesh or its
+    # destruction data. Shared textures are kept out of the top-level pool.
+    install_streamworld.run(game)
+    clock.lap(tr('流式地图', 'Streamed maps'))
     # The map texture pool (pylib/maptexpool.py, MapTexturePool): last, over every map archive the writers above left.
     print(tr('正在生成地图贴图池（最后一步，请稍候）……',
              'Building map texture pool (final step, please wait)...'), flush=True)
@@ -1717,8 +1725,9 @@ def uninstall(game: str) -> None:
         return
     import ledger
     folders = {k.rpartition('/')[0] for k in ledger.Ledger(game).files}
-    # Both choices withdraw the plug-in's map overrides. Undo navigation first, while the
-    # map writers' original files and ownership records still exist.
+    # Undo the streaming extension before its source maps and navigation.
+    import install_streamworld
+    install_streamworld.remove(game)
     import rebuild_navigation
     rebuild_navigation.uninstall(game)
     if choice == '1':   # the call weapons point at the generated SGOs: those go only with the rows
@@ -2487,6 +2496,21 @@ def check_package() -> int:
     import installer_edf41
     if hasattr(sys, '_MEIPASS'):   # the PyInstaller bundle, absent when checking from the checkout
         installer_edf41.source(bundle_dir())   # offline check of the bundled public archive identity
+        # Check the modules needed only by the final map pass in a real
+        # one-file installation, without requiring any local game assets.
+        import install_streamworld
+        import streamworld_profiles
+        import streamworld_manifest
+        import streamworld_extend
+        import streamworld_atlas
+        import streamworld_fringe_props
+        assert install_streamworld.OWNER in ledger.OWNERS
+        assert all(callable(fn) for fn in (install_streamworld.install, install_streamworld.remove,
+                                           streamworld_extend.extend, streamworld_atlas.build,
+                                           streamworld_fringe_props.build))
+        cave = streamworld_profiles.Profile(kind=5, x1=10., z1=10.)
+        packet = streamworld_manifest.pack('IG_CAVE501', cave)
+        assert streamworld_manifest.inspect('IG_CAVE501', packet)['kind'] == 5
         # Exercise the actual Recast entry points in the frozen DLL without reading any game files.
         import rebuild_navigation
         import import_navmesh

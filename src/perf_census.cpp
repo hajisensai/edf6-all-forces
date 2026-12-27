@@ -306,7 +306,7 @@ void NameObject(const unsigned char* o,char* cls,std::size_t clsSize,char* sgo,s
 }
 
 void Tick() noexcept {
-    if(!Cfg().debug || Cfg().perfProbe<1)return;
+    if(!Cfg().debug || (Cfg().perfProbe<1 && !Cfg().perfCombat))return;
     const ULONGLONG t=GetTickCount64();
     if(t-lastSample<kSampleMs)return;
     lastSample=t;
@@ -316,7 +316,7 @@ void Tick() noexcept {
 void Report() noexcept {
     if(!Cfg().debug)return;
     ReportWave();
-    if(Cfg().perfProbe<1)return;
+    if(Cfg().perfProbe<1 && !Cfg().perfCombat)return;
     if(samples || skipped) {
         const double f=samples ? samples : 1.0;
         double teamAll=static_cast<double>(teamOverflowSum),sceneAll=static_cast<double>(sceneOverflowSum);

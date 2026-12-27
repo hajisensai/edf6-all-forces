@@ -44,6 +44,12 @@
 // touched. The render thread does draw the recording while the ticks run (R1, docs/re/unlimited-fps-re.md §4.3.2): the one
 // tick-side copy over a drawn pose found, the hit reaction's (0x571E40), waits for the end fence (frame_rate_tick_pose.cpp).
 #include "frame_rate_view.h"
+#include "distant_pose.h"
+#if defined(EDF6VehicleCrew_EXPORTS)
+#include "frame_model_probe.h"
+#include "config.h"
+#include "firstperson.h"
+#endif
 #include "soldier_factory.h"
 #include "frame_rate_objects.h"
 #include "frame_rate_tick_pose.h"
@@ -120,6 +126,9 @@ constexpr std::uint32_t kMostRootGap=3;
 Root root;
 // The room's origin moved (origin_shift.h): the steps the next blend starts from. `shown` lives within a frame. Game thread.
 OriginShiftHook originShift([](const float* off) noexcept {
+#if defined(EDF6VehicleCrew_EXPORTS)
+    distant::Reset();
+#endif
     for(Camera& c:cameras)if(c.camera){AddOffset(c.prev+12,off);AddOffset(c.cur+12,off);}
     if(root.samples>0){AddOffset(root.prev+12,off);AddOffset(root.cur+12,off);}
 });
@@ -222,7 +231,7 @@ void RestorePoses() noexcept {
                     std::memcpy(p.pose+b*16,&posedBefore[p.at+b*16],64);
         } __except(EXCEPTION_EXECUTE_HANDLER) {}
     }
-    posed.clear();posedBefore.clear();posedAfter.clear();
+    posed.clear();posedBefore.clear();
 }
 
 void PoseModel(const unsigned char* model,const fpview::M4& d) {
@@ -238,13 +247,8 @@ void PoseModel(const unsigned char* model,const fpview::M4& d) {
         // The record and both copies before the first write: a fault part way leaves nothing it cannot put back.
         const std::size_t at=posedBefore.size();
         posedBefore.insert(posedBefore.end(),pose,pose+n*16);
-        posedAfter.insert(posedAfter.end(),pose,pose+n*16);
-        for(std::uint64_t b=0;b<n;++b) {
-            fpview::M4 m;
-            std::memcpy(m.m,pose+b*16,64);
-            const fpview::M4 r=fpview::Mul(m,d);
-            std::memcpy(&posedAfter[at+b*16],r.m,64);
-        }
+        if(posedAfter.size()<posedBefore.size())posedAfter.resize(posedBefore.size());
+        framerate::MulBonesTo(&posedBefore[at],&posedAfter[at],n,d.m);
         posed.push_back(Posed{insts[i],pose,n,at});
         std::memcpy(pose,&posedAfter[at],static_cast<std::size_t>(n)*64);
     }
@@ -317,10 +321,44 @@ void RestoreFrame() noexcept {
     RestorePoses();
 }
 
+#if defined(EDF6VehicleCrew_EXPORTS)
+// Unlike a distance estimate from the camera, this is the colour draw's
+// own measurement. Sample once per half second, only on the game thread.
+void ProbeLocalBody() noexcept {
+    if(!Cfg().debug || !root.human || !root.humanCtrl)return;
+    static ULONGLONG last=0;
+    const auto now=GetTickCount64();
+    if(now-last<500)return;
+    last=now;
+    __try {
+        unsigned char* players[2]{};
+        const int n=LocalPlayers(players,2);
+        const auto* h=root.human;
+        if(!IsSoldier(h) || At<const void*>(h,kSelfCtrl)!=root.humanCtrl ||
+           At<const void*>(h,kSelf)!=h || h[kDead])return;
+        const int slot=n>0 && players[0]==h ? 1 : (n>1 && players[1]==h ? 2 : 0);
+        if(!slot)return;
+        const auto s=modelprobe::Read(h+kBodyModel);
+        if(!s.valid) {
+            Log("SWMODEL player=%d drawn=%u valid=0",slot,static_cast<unsigned>(s.drawn));
+            return;
+        }
+        Log("SWMODEL player=%d drawn=1 valid=1 lod=%u levels=%u metric=%.3f firstSwitch=%.2f bones=%u "
+            "opaque=%u translucent=%u indices=%u indicesValid=%u views=%d",
+            slot,s.lod,s.levels,s.distance,s.firstSwitch,s.bones,s.opaque,s.translucent,s.indices,
+            static_cast<unsigned>(s.indicesValid),n);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {Log("SWMODEL unavailable");}
+}
+#endif
+
 using FenceFn=void*(*)(void*,void*,void*,void*);
 // The frame end's fence: once the render thread has drawn the frame, the blends go (the review of #386, 3).
 void* FrameEndHook(void* a,void* b,void* c,void* d) {
     void* const r=reinterpret_cast<FenceFn>(image+kFence)(a,b,c,d);
+#if defined(EDF6VehicleCrew_EXPORTS)
+    distant::End();
+    if(on)ProbeLocalBody();
+#endif
     poseDue=false;
     if(on) {
         RestoreFrame();
@@ -363,6 +401,13 @@ void ProjectStart() noexcept {
         poseDue=false;
         PoseFrame();
     }
+#if defined(EDF6VehicleCrew_EXPORTS)
+    distant::Eyes eyes{};
+    for(const Camera& c:cameras)if(c.camera && c.havePrev && c.age<=1) {
+        if(c.cut || !eyes.Add(c.cur,c.curFov)){eyes.count=0;break;}
+    }
+    distant::Begin(eyes,alphaNow);
+#endif
 }
 
 using CameraStepFn=void(*)(void*,void*);

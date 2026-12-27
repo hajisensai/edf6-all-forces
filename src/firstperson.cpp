@@ -2886,6 +2886,16 @@ bool HookDrawOf(void** vt) noexcept {
 }
 }  // namespace
 
+// A depth run may cross only the original AnimationModel callback or
+// our known first-person wrapper with its untouched native next target.
+// Its base vtable is installed before any dynamically discovered model.
+bool FirstPersonNativeAnimationDraw(const void* vtable) noexcept {
+    if(vtable!=image+kModelVtable)return false;
+    const auto draw=At<DrawFn>(vtable,kModelDrawSlot*sizeof(void*));
+    const auto original=reinterpret_cast<DrawFn>(image+kModelDraw);
+    return draw==original || (draw==&DrawHook && hooked[0].vtable==vtable && hooked[0].next==original);
+}
+
 // The attack beam uses the actual port, without the sight attachment's 2 cm offset.
 // Match both the weapon and its lifetime before touching a render pose. A viewmodel
 // gets exactly the transform its mesh got in this viewport, not the other player's.

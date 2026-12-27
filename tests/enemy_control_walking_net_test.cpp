@@ -105,7 +105,9 @@ void QueueAndApply(){
  Input blocked{};blocked.held=blocked.pressed=0x70;partsEmpty=false;const auto beforeSeed=At<std::uint64_t>(actors[0].object,0x3E8);CHECK(!WalkingAcceptedCanQueue(leases[0]));CHECK(Before(leases[0],true,&blocked)&&blocked.pressed==0x40&&blocked.held==0x70&&At<std::uint64_t>(actors[0].object,0x3E8)==beforeSeed);blocked.held=blocked.pressed=0x70;CHECK(Before(leases[1],false,&blocked)&&blocked.pressed==0x40&&blocked.held==0x40);partsEmpty=true;
  unsigned char wire[512]{};std::size_t used=123;CHECK(CaptureWalkingAcceptedAction(leases[0],wire,512,&used)&&used==0);
  CHECK(!WalkingAcceptedCanQueue(leases[1]));quiescing[0]=true;CHECK(!WalkingAcceptedCanQueue(leases[0]));quiescing[0]=false;
- CHECK(BeginWalkingAcceptedAction(leases[0],1,12,31,41));auto* host=Find(leases[0]);CHECK(host && host->pendingAction && host->count==0);
+ CHECK(!WalkingHasAcceptedAim());
+ CHECK(BeginWalkingAcceptedAction(leases[0],1,12,31,41));CHECK(WalkingHasAcceptedAim());
+ auto* host=Find(leases[0]);CHECK(host && host->pendingAction && host->count==0);
  canonical[0]=999;CHECK(!BeginWalkingAcceptedAction(leases[0],2,13,32,42));CHECK(!CaptureWalkingAcceptedAction(leases[0],wire,512,&used));
  committed[0]=1;float point[3]{};CHECK(WalkingAcceptedAimPoint(actors[0].object,point)&&point[0]==100);
  CHECK(!QueueWalkingAcceptedAction(leases[0],2,12,31,41)&&host->pendingAction&&host->count==0);

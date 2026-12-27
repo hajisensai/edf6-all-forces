@@ -24,6 +24,7 @@
 #include "origin_shift.h"
 #include "ground_snap.h"
 #include "primer_pose.h"
+#include "havok_primer_watch.h"
 #include <cstdio>
 #include <cwchar>
 #include "config.h"
@@ -33,6 +34,13 @@
 #include "insect_effects.h"
 #include "jet.h"
 #include "online_authority.h"
+#if defined(EDF6VehicleCrew_EXPORTS)
+#include "layout.h"
+#include "netprobe.h"
+#include "combined_arms.h"
+#include "collision_group_native.h"
+#include "primer_joint_filter.h"
+#endif
 
 namespace crew {
 namespace jet {
@@ -1074,6 +1082,40 @@ struct Corpse {
 };
 Corpse corpses[kCorpses];
 
+#if defined(EDF6VehicleCrew_EXPORTS)
+#include "primer_joint_filter.inc"
+#endif
+// Correlate a dead creature with its later continuous casts. The 506
+// vtable alone cannot distinguish an insect from an aircraft.
+unsigned FlightBodyId(const unsigned char* vehicle) noexcept {
+    __try {
+        const auto* wrapper=At<const unsigned char*>(vehicle,kBody);
+        return wrapper ? At<unsigned>(wrapper,0xF0) : 0;
+    } __except(EXCEPTION_EXECUTE_HANDLER){return 0;}
+}
+void ReportDeath(const Jet& j) noexcept {
+    __try {
+        const auto* v=j.Vehicle();
+        const auto* parts=At<const unsigned char*>(v,0x1398);
+        const auto n=At<std::size_t>(v,0x13A8);
+        if(!parts || n>64)return;
+        unsigned ids[8]{};
+        for(std::size_t i=0;i<n && i<8;++i) {
+            const auto* wrapper=At<const unsigned char*>(parts+i*0xC0,0x50);
+            if(wrapper)ids[i]=At<unsigned>(wrapper,0xF0);
+        }
+        Log("PERF PRIMERDEATH owner=%08X mark=%.0f kind=%s parts=%zu bodies=%X,%X,%X,%X,%X,%X,%X,%X "
+            "flight_body=%X command_speed=%.2f command_spin=%.2f",
+            static_cast<unsigned>(reinterpret_cast<std::uintptr_t>(v)),At<float>(v,0x162C),KindOf(j).name,n,
+            ids[0],ids[1],ids[2],ids[3],ids[4],ids[5],ids[6],ids[7],
+            FlightBodyId(v),Len(j.m.vel),Len(j.m.omega));
+#if defined(EDF6VehicleCrew_EXPORTS)
+        if(n==8)perfprobe::FollowPrimerDeath(static_cast<unsigned>(reinterpret_cast<std::uintptr_t>(v)),
+                                             At<float>(v,0x162C),ids);
+#endif
+    } __except(EXCEPTION_EXECUTE_HANDLER){}
+}
+
 void Bury(Corpse& c) noexcept {
     DropRef(c.ref);
     c=Corpse{};
@@ -1083,6 +1125,10 @@ void Bury(Corpse& c) noexcept {
 bool PrimerDied(const Jet& j) noexcept {
     const PrimerState& s=j.primer;
     if(!Alive(j.ref) || !j.Vehicle()[kDead])return false;
+#if defined(EDF6VehicleCrew_EXPORTS)
+    jointtrial::Run(j);
+#endif
+    if(Cfg().debug && Cfg().perfCombat)ReportDeath(j);
     BleedOut(j,j.Vehicle());   // Release runs from the update (Sweep): the game's thread
 
     Corpse* slot=nullptr;

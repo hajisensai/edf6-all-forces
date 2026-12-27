@@ -34,6 +34,7 @@ import numpy as np
 
 import cockpits
 import dsgo
+import fixed_wing
 import mesh_simplify
 from mdb import (Mdb, Mesh, RabFile, bind_world, cmpl_compress, insert_member, mdb_read, mdb_write, rab_read,
                  rab_write)
@@ -42,7 +43,7 @@ from menu_model import MENU_MODEL as MENU_MODEL_KEY
 MAX_VERTS = 0xFFFF                 # u16 index buffers: fewer than 65536 vertices per mesh
 # The classes built on VehicleBase, which load their model through the generic loader that reads the LOD table
 # (docs/notes/model-lod.md: VehicleBase 0x629450). Every class EDF.dll's RTTI derives from VehicleBase (its
-# class hierarchy descriptors, 2026-10-27), by the name an SGO's xgs_scene_object_class gives it. Not in it, so left
+# class hierarchy descriptors, 2026-10-27) plus the dedicated fixed-wing factory, by the SGO class name. Left
 # alone: FarEventObject (make_chute's parachute) and every other non-vehicle class.
 VEHICLE_CLASSES = frozenset((
     'Vehicle402_Rocket', 'Vehicle403_Tank', 'Vehicle404_Tank', 'Vehicle501_FortressRobo', 'Vehicle502_GroundRobo',
@@ -50,7 +51,7 @@ VEHICLE_CLASSES = frozenset((
     'Vehicle510_Maser', 'Vehicle511_Bike', 'Vehicle601_Tank', 'Vehicle603_Flak', 'Vehicle607_RoboTruck',
     'Vehicle60X_Truck', 'Vehicle612_nix', 'VehicleBegaruta', 'VehicleBigBegaruta', 'VehicleHelicopter409',
     'VehicleHelicopter410', 'VehicleHelicopterBase', 'Vehicle_BikeBase', 'Vehicle_Car', 'Vehicle_CarBase',
-    'Vehicle_TankBase'))
+    'Vehicle_TankBase', fixed_wing.FACTORY))
 COCKPIT_PREFIX = cockpits.MATERIAL_PREFIX
 PIXEL = 2 * math.tan(math.radians(30)) / 1080      # m per m of distance: one line of a 60-degree view on 1080 lines
 KEEP_AT_MOST = 0.8

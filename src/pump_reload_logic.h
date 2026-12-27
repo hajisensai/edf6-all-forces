@@ -88,6 +88,17 @@ inline bool IsPumpShotgunFile(const wchar_t* name,std::size_t length) noexcept {
     return false;
 }
 
+// The stock update runs for every NPC gun too. A new shell-reload
+// transaction can only start on a local player's pump. After a tracked
+// update, reread the file even if the owner or weapon changed so StepPost
+// can close the old transaction without crediting a shell to a new owner.
+template<class PlayerOwner,class PumpFile>
+inline bool NeedPumpFields(bool afterUpdate,PlayerOwner isPlayer,PumpFile isPump,bool& target) noexcept {
+    if(!afterUpdate && !isPlayer())return false;
+    target=isPump();
+    return target || afterUpdate;
+}
+
 // Per-shell reload frames (at 60 fps): realistic quick shell insertion (~0.20..0.60 s/shell), scaled from the weapon's
 // star-adjusted full reloadTime / cap so high-star upgrades and high-capacity tubes (e.g. Slaughter EZ 210/15=14f) stay fast.
 constexpr int kMinShellFrames=12;   // 0.20 s

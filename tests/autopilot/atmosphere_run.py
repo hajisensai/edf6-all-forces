@@ -1,0 +1,222 @@
+"""Temporary offline camera/listener tour on stock or installed EDF 4.1 rows.
+
+python tests/autopilot/atmosphere_run.py build/air-tour --rows 14,51,120
+The game lease, muted background mode, temporary files and restoration
+are those of drive.py. Evidence comes only from this launch.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+from pathlib import Path
+import re
+import time
+
+import _paths_autopilot  # noqa: F401
+import drive
+import gamedir
+import gamelease
+import perfrun
+
+
+def digest(path: Path):
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+
+
+def sealed_evidence(entry: dict) -> bool:
+    """Require a live probe and a nonzero outside comparison at a measured sealed volume."""
+    if not (entry.get('listener_updates', 0) > 0 and entry.get('field_samples', 0) > 0):
+        return False
+    compared = False
+    for cell in entry.get('air', ()):
+        sample = cell.get('sealed_sample')
+        halls = cell.get('sealed_halls', 0)
+        if not halls and sample is None:
+            continue
+        if not (sample and 0 < halls <= cell.get('bounded_rooms', 0) <= cell.get('rooms', 0)
+                and cell.get('sealed_panes', 0) >= halls and cell.get('sealed_m3', 0) > 0
+                and cell.get('serial', 0) > 0 and cell.get('surveyed', 0) > 0
+                and not cell.get('failures', 1) and not cell.get('lost', 1)):
+            return False
+        if sample['isolated'] != 1 or any(sample['room']):
+            return False
+        if cell.get('speed', 0) > 0 and any(sample['ambient']):
+            compared = True
+    return compared
+
+
+def summary(rows: list[str]) -> dict:
+    def values(key):
+        return [float(m[1]) for row in rows if 'WIND listener=' in row and
+                (m := re.search(r'\b' + key + r'=(-?[\d.]+)', row))]
+    rays = [(int(m[1]), int(m[2]), int(m[3]), int(m[4])) for row in rows
+            if (m := re.search(r'GPUFX DXR mode=\d+ view=\d+ frames=(\d+) queued=(\d+) composed=(\d+) ageSum=\d+ extra=(\d+)', row))]
+    geometry = [tuple(map(int, m.groups())) for row in rows
+                if (m := re.search(r'GPUFX DXR buildings: (\d+) candidates, (\d+) parts checked, (\d+) MDB matches, (\d+) triangles', row))]
+    fields = []
+    current = None
+    for row in rows:
+        if 'GPUFX world map ' in row:
+            current = None
+        if 'WIND sealed center=' in row and current is not None:
+            probe = re.search(r'WIND sealed center=\(([^)]+)\) isolated=(\d+) room=\(([^)]+)\) '
+                              r'ambient=\(([^)]+)\) dT=(\S+)', row)
+            if probe:
+                try:
+                    vectors = [list(map(float, probe[i].split(','))) for i in (1, 3, 4)]
+                    heat = float(probe[5])
+                    if math.isfinite(heat) and all(len(v) == 3 and all(map(math.isfinite, v)) for v in vectors):
+                        current['sealed_sample'] = dict(center=vectors[0], isolated=int(probe[2]),
+                                                        room=vectors[1], ambient=vectors[2], dT=heat)
+                except ValueError:
+                    pass
+            current = None
+        if 'WIND map serial=' not in row:
+            continue
+        current = None
+        m = re.search(r'grid=(\d+)x(\d+)x(\d+) bounds=\(([^)]*)\) terrain=(\d+)/(\d+) obstacles=(\d+) '
+                      r'houses=(\d+) open=(\d+)/(\d+) flowing=(\d+)',row)
+        if not m:
+            continue
+        data = dict(nx=int(m[1]),ny=int(m[2]),nz=int(m[3]),bounds=[float(t) for t in m[4].split(',')],
+                    surveyed=int(m[5]),total=int(m[6]),obstacles=int(m[7]),buildings=int(m[8]),
+                    open=int(m[9]),ports=int(m[10]),flowing=int(m[11]))
+        for key in ('serial','jet','imbalance','speed','heated','dT','impulses','lost','failures','work_ms','collect_us','peak_us','intake_m3','out_m3'):
+            number=re.search(r'\b'+key+r'=([0-9.]+)',row)
+            if number:
+                data[key]=float(number[1])
+        # A pressure zone can be an estimate. Confirmed room bounds,
+        # dual-open passages and actual shared mass flow are independent
+        # observations. Keep absent counters absent on older builds.
+        for key in ('rooms', 'internal', 'pressure_rows', 'spatial_rooms', 'spatial_faces',
+                    'irregular_rooms', 'bounded_rooms', 'through_pairs', 'sealed_halls', 'sealed_panes'):
+            number = re.search(r'\b' + key + r'=(\d+)(?=\s|$)', row)
+            if number:
+                data[key] = int(number[1])
+        for key in ('transferred_kg', 'datum', 'coeff_kib', 'through_kg_s', 'sealed_m3'):
+            number = re.search(r'\b' + key + r'=(-?\d+(?:\.\d+)?)(?=\s|$)', row)
+            if number:
+                data[key] = float(number[1])
+        pairs = re.search(r'\bclear_pairs=(\d+)/(\d+)(?=\s|$)', row)
+        if pairs:
+            data['clear_pairs'], data['aligned_pairs'] = map(int, pairs.groups())
+        divergence=re.search(r'\bdivergence=([0-9.]+)/([0-9.]+)',row)
+        if divergence:
+            data['divergence_before'],data['divergence_after']=map(float,divergence.groups())
+        fields.append(data)
+        current = data
+    return {
+        'air': fields,
+        'passages': [{k:int(v) for k,v in re.findall(r'([a-z_]+)=(\d+)',row)} for row in rows if 'AIR passages ' in row],
+        'vents': [line for line in rows if 'WIND opening building=' in line],
+        'sealed_samples': [line for line in rows if 'WIND sealed center=' in line],
+        'geometry': [{'candidates': c, 'parts': p, 'matches': m, 'triangles': n} for c,p,m,n in geometry],
+        'models': [row for row in rows if 'GPUFX DXR map surfaces:' in row],
+        'maps': [m[1] for row in rows if (m := re.search(r'GPUFX world map (\w+):', row))],
+        'listener_updates': len(values('rel')), 'field_samples': sum(values('gpu')),
+        'range': {key: (min(arr), max(arr)) for key in ('rel', 'velocity', 'q', 'side', 'front', 'roof', 'wake', 'rain', 'blast', 'fire', 'excess')
+                  if (arr := values(key))},
+        'dxr_observed': sum(c for _, _, c, _ in rays),
+        'offscreen_triangles': max([n for _, _, _, n in rays], default=0),
+        'foliage': [row for row in rows if 'FOLIAGE ' in row],
+        'problems': [row for row in rows if any(x in row for x in ('CRASH unhandled', 'WIND source voice unavailable',
+                     'WIND stream submission refused', 'GPUFX GPU particles off:', 'DXR device lost'))],
+    }
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('out', type=Path)
+    ap.add_argument('--rows', default='14,51,120',help='stock indexes or edf41:ROW, separated by commas')
+    ap.add_argument('--require-air',action='store_true', help='check that every map has an active whole-map solver')
+    ap.add_argument('--require-vent',action='store_true', help='the tour must contain a measured, flowing building aperture')
+    ap.add_argument('--require-sealed', action='store_true',
+                    help='require an isolated six-face room with live air sampling and nonzero outside wind')
+    ap.add_argument('--crew', type=Path, default=Path(perfrun.DEFAULT_DLL))
+    ap.add_argument('--require-geometry', action='store_true',
+                    help='require active ray composition and a resolved MDB building for each selected urban map')
+    ap.add_argument('--stay', type=int, default=22)
+    ap.add_argument('--ini', action='append', default=[])
+    args = ap.parse_args()
+    missions = args.rows.split(',')
+    def valid(row):
+        if re.fullmatch(r'\d{1,3}',row):
+            return int(row)<147
+        return bool(re.fullmatch(r'edf41:\d{1,2}',row)) and int(row.split(':')[1])<89
+    if not all(valid(row) for row in missions) or not args.crew.is_file():
+        ap.error('Expected stock or EDF 4.1 zero-based rows and the built crew DLL')
+    out = args.out.resolve()
+    game = gamedir.find_or_dev()
+    with gamelease.lease(game, 'Atmosphere verification'):
+        if drive.game_pids():
+            raise RuntimeError('another game is running')
+        out.mkdir(parents=True, exist_ok=False)
+        with drive.test_mount(game):
+            paths = [Path(drive.plugins(game)) / name for name in ('EDF6VehicleCrew.dll', 'EDF6VehicleCrew.ini', 'EDF6Autopilot.dll')]
+            before = list(map(digest, paths))
+            log = perfrun.plugin_log(game)
+            start = perfrun.log_mark(log)
+            gate = drive.Gate()
+            result = {'sha256': digest(args.crew), 'entries': []}
+
+            def during():
+                try:
+                    for i, row in enumerate(missions):
+                        mark = perfrun.log_mark(log) if i else start
+                        if i:
+                            drive.command(game, drive.next_command(row, 0), gate)
+                        deadline = time.monotonic()+115
+                        while gate.state == drive.Gate.OPEN and time.monotonic() < deadline:
+                            data = perfrun.run_log(log, mark) or b''
+                            if b'GPUFX world map ' in data and b'WIND listener=' in data:
+                                break
+                            time.sleep(.5)
+                        else:
+                            raise RuntimeError(f'no new map and listener on row {row}')
+                        print(f'row {row}: scene and listener active', flush=True)
+                        time.sleep(2)
+                        drive.key(game, 'stick_up', 2300, gate)
+                        drive.key(game, 'look_right', 450, gate)
+                        drive.key(game, 'stick_right', 1700, gate)
+                        time.sleep(max(2, args.stay-7))
+                        data = (perfrun.run_log(log, mark) or b'').decode('utf-8', errors='replace')
+                        evidence = summary(data.splitlines())
+                        if args.require_geometry:
+                            if not evidence['dxr_observed'] or not evidence['offscreen_triangles']:
+                                evidence['problems'].append('no DXR frames or offscreen triangles')
+                            if not any(g['matches'] for g in evidence['geometry']):
+                                evidence['problems'].append('no exact MDB matches for this map')
+                        if args.require_air or args.require_vent or args.require_sealed:
+                            cells=evidence['air']
+                            if len(cells)<2 or not any(c['surveyed'] and c['total']==c['nx']*c['nz'] for c in cells):
+                                evidence['problems'].append('missing whole-map velocity field or ground survey')
+                            if any(c.get('failures',1) or c['flowing']>c['open'] or c['open']>c['ports'] for c in cells):
+                                evidence['problems'].append('solver failure or inconsistent opening count')
+                        result['entries'].append({'row': int(row) if row.isdecimal() else row, **evidence})
+                        print(row, evidence['maps'], evidence['range'], flush=True)
+                except Exception as exc:
+                    result['error'] = str(exc)
+
+            try:
+                result['rc'] = drive.run(game, missions[0], 0, (130+args.stay)*len(missions), str(out/'autopilot.log'),
+                    extra=('running',), place=(f'{args.crew.resolve()}=Plugins/EDF6VehicleCrew.dll',),
+                    ini=('Debug=1', 'GpuFxProbe=1', 'WindSound=1', 'PerfProbe=1', *args.ini), during=during,
+                    gate=gate, shots=str(out/'shots'), every=5, audible=False, nudge=False)
+            finally:
+                if args.require_sealed and not any(sealed_evidence(entry) for entry in result['entries']):
+                    result.setdefault('error', 'no measured sealed volume isolated a live nonzero outdoor air sample')
+                if args.require_vent and not any(entry['vents'] and any(c['flowing'] and c.get('jet',0)>0 and c.get('intake_m3',0)+c.get('out_m3',0)>0
+                                                 for c in entry['air']) for entry in result['entries']):
+                    result.setdefault('error','no verified open aperture carried air')
+                result['unrestored'] = [p.name for p, old in zip(paths, before) if digest(p)!=old]
+                (out/'vehiclecrew.log').write_bytes(perfrun.run_log(log, start) or b'')
+                (out/'measurements.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
+    print(out/'measurements.json')
+    return int(bool(result.get('rc', 1) or result.get('error') or result['unrestored'] or
+                    len(result['entries'])!=len(missions) or any(row['problems'] for row in result['entries'])))
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

@@ -21,8 +21,10 @@
 #define NOMINMAX
 #endif
 #include "terrain_props.h"
+#include "heli.h"
 #include "ai_obstacle.h"
 #include "terrain_destruct_logic.h"
+#include "terrain_grass.h"
 #include "edf_layout.h"
 #include "memory.h"
 #include "edf/patch.h"
@@ -99,6 +101,17 @@ struct Strong {
 SRWLOCK treesLock=SRWLOCK_INIT;
 Byte* trees=nullptr;
 Byte* treesRep=nullptr;
+terraindig::grass::Crowns crowns;
+// The growth visitor compares the type's inline extension at +A8 with
+// ".trb" (0x14039F), and adds its Y adjustment at +C (0x140281).
+// Reject any other resource, including the .mlb small props.
+bool TreeType(const void* type,float& y) noexcept {
+    __try {
+        if(!Readable(type,0xc8) || At<std::size_t>(type,0xb8)!=4 || At<std::size_t>(type,0xc0)>=8)return false;
+        if(std::memcmp(static_cast<const Byte*>(type)+0xa8,L".trb",4*sizeof(wchar_t))!=0)return false;
+        y+=At<float>(type,0xc);return true;
+    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
 void __fastcall GrowHook(Byte* visitor,void* type,int id,float x,float y,float z,float angle,float scale) {
     reinterpret_cast<GrowFn>(nextGrow)(visitor,type,id,x,y,z,angle,scale);
     Byte* t=visitor ? At<Byte*>(visitor,kVisitorTrees) : nullptr;
@@ -106,12 +119,18 @@ void __fastcall GrowHook(Byte* visitor,void* type,int id,float x,float y,float z
     Byte* self=At<Byte*>(t,kWeakSelf);
     Byte* rep=At<Byte*>(t,kWeakSelfRep);
     if(self!=t || !rep)return;
+    const bool canopy=TreeType(type,y);
     AcquireSRWLockExclusive(&treesLock);
     Byte* old=nullptr;
     if(trees!=t || treesRep!=rep) {
         InterlockedIncrement(Weaks(rep));
         old=treesRep;
         trees=t;treesRep=rep;
+        crowns.Clear();
+    }
+    if(canopy) {
+        const float p[]{x,y,z};
+        try {crowns.Grow(p);}catch(...) {/* Optional audio must not cancel map loading. */}
     }
     ReleaseSRWLockExclusive(&treesLock);
     if(old)DropWeak(old);
@@ -206,6 +225,32 @@ template<class F> bool WalkList(Byte* owner,std::size_t head,std::size_t size,F&
 namespace terrainprops {
 bool Ready() noexcept { return ready; }
 
+void RetireFallenTrees() noexcept {
+    Strong t;
+    if(!ready || !LockTrees(t) || !Readable(t.object,kTreesHitCount+8))return;
+    // Hits awaiting the native update, plus the trees it felled during
+    // the current step. Both are short-lived lists, not the whole map.
+    const auto retire=[&](Byte* tree) {
+        if(Grown(tree) && At<const Byte*>(tree,0)==image+kTreeVtbl)
+            crowns.Fell(reinterpret_cast<const float*>(tree+kAnyPosition));
+    };
+    if(!At<std::size_t>(t.object,kTreesHitCount) && !At<std::size_t>(t.object,kTreesFallenCount))return;
+    AcquireSRWLockExclusive(&treesLock);
+    if(trees==t.object && treesRep==t.rep) {
+        WalkList(t.object,kTreesFallen,kTreesFallenCount,[&](Byte* node){retire(At<Byte*>(node,kFallenObject));});
+        WalkList(t.object,kTreesHits,kTreesHitCount,[&](Byte* node){retire(At<Byte*>(node,kHitObject));});
+    }
+    ReleaseSRWLockExclusive(&treesLock);
+}
+float TreeDensity(const float* position) noexcept {
+    Strong t;
+    if(!ready || !LockTrees(t))return 0.f;
+    AcquireSRWLockShared(&treesLock);
+    const float density=trees==t.object && treesRep==t.rep ? crowns.Density(position) : 0.f;
+    ReleaseSRWLockShared(&treesLock);
+    return density;
+}
+
 bool Install() noexcept {
     const Byte* modelVt=image+kModelVtbl;
     const Byte* animVt=image+kAnimationModelVtbl;
@@ -226,11 +271,13 @@ bool Install() noexcept {
 }
 
 const char* GrownOf(std::uint32_t body,float* root) noexcept {
+    if(!ready)return nullptr;
+    const auto slot=terraindig::hk::TreeSlot(body,HavokBodyAdded);
     Strong t;
-    if(!ready || !LockTrees(t) || !Readable(t.object,kTreesHitCount+8))return nullptr;
+    if(slot==terraindig::hk::kInvalidBody || !LockTrees(t) || !Readable(t.object,kTreesHitCount+8))return nullptr;
     Byte* found=nullptr;
     if(!WalkList(t.object,kTreesBodies,kTreesBodyCount,[&](Byte* node) {
-        if((At<std::uint32_t>(node,kNodeId)&0xFFFFFFu)==(body&0xFFFFFFu))found=At<Byte*>(node,kNodeObject);
+        if(At<std::uint32_t>(node,kNodeId)==slot)found=At<Byte*>(node,kNodeObject);
     }) || !Grown(found))return nullptr;
     std::memcpy(root,found+kAnyPosition,12);
     return At<const Byte*>(found,0)==image+kTreeVtbl ? "tree" : "small_object";

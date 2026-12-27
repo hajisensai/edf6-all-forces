@@ -1,4 +1,5 @@
 #include "native_bone_range.h"
+#include "distant_pose.h"
 #include <immintrin.h>
 #include <cfloat>
 
@@ -19,6 +20,25 @@ inline __m256 ComposeRows(__m256 local,__m256 p0,__m256 p1,__m256 p2,__m256 p3) 
 }
 }
 
+// On a clean model only the draw array still needs updating. Each
+// 272-byte record contributes exactly its 64-byte world transform.
+// Stage both lines of unaligned transforms without reading a next bone.
+void CopyPoseAvx(const unsigned char* records,float* pose,int count) noexcept {
+    constexpr int lead=12;
+    for(;count>0;--count,records+=kStride,pose+=16) {
+        const auto* world=records+kWorld;
+        if(count>lead) {
+            const auto* next=reinterpret_cast<const char*>(world+lead*kStride);
+            _mm_prefetch(next,_MM_HINT_T0);
+            _mm_prefetch(next+63,_MM_HINT_T0);
+        }
+        const auto* w=reinterpret_cast<const float*>(world);
+        _mm256_storeu_ps(pose,_mm256_loadu_ps(w));
+        _mm256_storeu_ps(pose+8,_mm256_loadu_ps(w+8));
+    }
+    _mm256_zeroupper();
+}
+
 // A model's ordinary bounds and draw pose consume the same four rows.
 // Keep the game's order for both sums, including abs after each product.
 // Some records do not affect bounds but every record has a pose.
@@ -26,6 +46,16 @@ void BoundsPoseAvx(unsigned char* skeleton,const unsigned char* records,float* p
     const auto signs=_mm_set1_ps(-0.0f),epsilon=_mm_set1_ps(.001f);
     auto lo=_mm_set1_ps(seeded ? 0.f : FLT_MAX),hi=_mm_set1_ps(seeded ? .0001f : -FLT_MAX);
     for(int i=0;i<count;++i,records+=kStride,pose+=16) {
+        // The 272-byte record is not a packed matrix stream. Stage the
+        // flag, world and radius lines while processing the current
+        // record. No address outside this exact skeleton is issued.
+        constexpr int lead=8;
+        if(i+lead<count) {
+            const auto* next=reinterpret_cast<const char*>(records+lead*kStride);
+            _mm_prefetch(next+9,_MM_HINT_T0);
+            _mm_prefetch(next+kWorld,_MM_HINT_T0);
+            _mm_prefetch(next+kWorld+64,_MM_HINT_T0);
+        }
         const auto* w=reinterpret_cast<const float*>(records+kWorld);
         const auto xy=_mm256_loadu_ps(w),zt=_mm256_loadu_ps(w+8);
         _mm256_storeu_ps(pose,xy);
@@ -98,3 +128,58 @@ void ApplyAvx(unsigned char* records,int begin,int end) noexcept {
     _mm256_zeroupper();
 }
 }
+
+namespace crew::distant {
+bool Clip::Smooth(const float* a,const float* b,int count,bool& identical) noexcept {
+    const auto sign=_mm256_set1_ps(-0.f);
+    const auto limit=_mm256_set_ps(3.f,.21f,.21f,.21f,3.f,.21f,.21f,.21f);
+    auto bad=_mm256_setzero_ps(),changes=_mm256_setzero_ps();
+    int i=0;
+    for(;i+8<=count*12;i+=8) {
+        const auto delta=_mm256_sub_ps(_mm256_loadu_ps(b+i),_mm256_loadu_ps(a+i));
+        const auto absDelta=_mm256_andnot_ps(sign,delta);
+        changes=_mm256_or_ps(changes,absDelta);
+        bad=_mm256_or_ps(bad,_mm256_cmp_ps(absDelta,limit,_CMP_NLE_UQ));
+    }
+    if(i<count*12) {
+        const auto delta=_mm_sub_ps(_mm_loadu_ps(b+i),_mm_loadu_ps(a+i));
+        const auto d=_mm256_andnot_ps(sign,_mm256_insertf128_ps(_mm256_setzero_ps(),delta,0));
+        changes=_mm256_or_ps(changes,d);
+        bad=_mm256_or_ps(bad,_mm256_cmp_ps(d,limit,_CMP_NLE_UQ));
+    }
+    identical=_mm256_movemask_ps(_mm256_cmp_ps(changes,_mm256_setzero_ps(),_CMP_NEQ_UQ))==0;
+    const bool ok=_mm256_movemask_ps(bad)==0;
+    _mm256_zeroupper();
+    return ok;
+}
+
+void Clip::DrawRows(const float* a,const float* b,float* out,const float* anchorA,
+                    const float* anchorB,const float* live,int count,float ratio) noexcept {
+    __m128 shift[3];
+    for(int i=0;i<3;++i) {
+        const float origin=anchorA[12+i]+ratio*(anchorB[12+i]-anchorA[12+i]);
+        shift[i]=_mm_set_ps(live[12+i]-origin,0.f,0.f,0.f);
+    }
+    // Two consecutive 3x4 affine palettes occupy three AVX registers:
+    // rows XY, ZX and YZ. Odd-sized skeletons have one final 3x4 row set.
+    const auto xy=_mm256_insertf128_ps(_mm256_castps128_ps256(shift[0]),shift[1],1);
+    const auto zx=_mm256_insertf128_ps(_mm256_castps128_ps256(shift[2]),shift[0],1);
+    const auto yz=_mm256_insertf128_ps(_mm256_castps128_ps256(shift[1]),shift[2],1);
+    const auto t=_mm256_set1_ps(ratio);
+    int i=0;
+    for(;i+24<=count*12;i+=24) {
+        const auto p0=_mm256_loadu_ps(a+i),p1=_mm256_loadu_ps(a+i+8),p2=_mm256_loadu_ps(a+i+16);
+        const auto d0=_mm256_sub_ps(_mm256_loadu_ps(b+i),p0);
+        const auto d1=_mm256_sub_ps(_mm256_loadu_ps(b+i+8),p1);
+        const auto d2=_mm256_sub_ps(_mm256_loadu_ps(b+i+16),p2);
+        _mm256_storeu_ps(out+i,_mm256_add_ps(xy,_mm256_add_ps(p0,_mm256_mul_ps(t,d0))));
+        _mm256_storeu_ps(out+i+8,_mm256_add_ps(zx,_mm256_add_ps(p1,_mm256_mul_ps(t,d1))));
+        _mm256_storeu_ps(out+i+16,_mm256_add_ps(yz,_mm256_add_ps(p2,_mm256_mul_ps(t,d2))));
+    }
+    for(int j=0;i<count*12;i+=4,++j) {
+        const auto p=_mm_loadu_ps(a+i),d=_mm_sub_ps(_mm_loadu_ps(b+i),p);
+        _mm_storeu_ps(out+i,_mm_add_ps(shift[j],_mm_add_ps(p,_mm_mul_ps(_mm256_castps256_ps128(t),d))));
+    }
+    _mm256_zeroupper();
+}
+}  // namespace crew::distant

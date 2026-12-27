@@ -1,0 +1,318 @@
+// Streaming domain tests. Real pressure, transport, opening and terrain
+// survey paths. The only stand-in is the immutable terrain read callback.
+#include "wind_tiles.h"
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+
+namespace {
+using namespace crew;
+using namespace crew::windflow;
+unsigned checks=0,probes=0;
+void Check(bool ok,const char* reason) {
+    ++checks;
+    if(!ok){std::fprintf(stderr,"FAILED %s\n",reason);std::exit(1);}
+}
+windground::Result Flat(double,double,windground::Cell& cell) noexcept {
+    ++probes;cell={0.f,0.f,true};return windground::Result::found;
+}
+windground::Result Contour(double x,double z,windground::Cell& cell) noexcept {
+    ++probes;cell={float((x-z)/256.),.35f,true};return windground::Result::found;
+}
+windground::Result Busy(double,double,windground::Cell&) noexcept {
+    ++probes;return windground::Result::busy;
+}
+const float zero[3]{};
+Input Base() {
+    Input in{};
+    in.bounds={-4096,-4096,8192,8192,0,32,32};in.dt=.175f;in.mission=1;
+    in.inflow.x=10.f;
+    return in;
+}
+void Tick(Input& in) {
+    in.seconds+=in.dt;++in.serial;
+}
+void Survey(TileSurvey& survey,Input& in,const float* a,const float* b=nullptr,
+            const float* moved=zero,TileProbe sample=Flat) {
+    const auto prior=probes;
+    survey.Update(a,b,moved,sample);survey.Prepare(in);
+    Check(probes-prior<=48,"one bounded terrain sampling budget across both eyes");
+}
+std::shared_ptr<const Snapshot> Step(TileSolver& solver,Input& in) {
+    Tick(in);
+    auto result=solver.Step(in);
+    Check(result && result->mission==in.mission && result->grid->serial==in.serial,"coherent publication");
+    in.forces.clear();
+    return result;
+}
+bool Same(const Grid& a,const Grid& b) {
+    return a.values.size()==b.values.size() && a.nx==b.nx && a.nz==b.nz && a.minX==b.minX && a.minZ==b.minZ &&
+        !std::memcmp(a.values.data(),b.values.data(),a.values.size()*sizeof(Value));
+}
+double Heat(const Grid& g) {
+    double sum=0.;
+    const unsigned surface=g.nx*g.nz;
+    for(unsigned k=0;k<kLevels;++k)for(unsigned i=0;i<surface;++i)
+        sum+=g.values[(k+1)*surface+i].heat*double(4u<<k)*g.dx*g.dz;
+    return sum;
+}
+void FixedAndOpenings() {
+    Input in=Base();
+    auto building=std::make_shared<buildingair::Scene>();
+    building->stamp=5;building->revision=1;
+    building->blocks={{19,1,{0,6,0},{4,6,7}}};
+    building->openings={{19,1,{-4,2,0},{-1,0,0},2,2,true,false},
+                        {19,1,{4,2,0},{1,0,0},2,2,true,false}};
+    in.buildings=building;
+    TileSolver wrapped;Solver control;
+    TileSurvey survey;
+    Tick(in);
+    auto coarse=wrapped.Step(in);
+    Check(!coarse->detail[0] && !coarse->stats.tileActive && ViewGrid(*coarse)==coarse->grid,
+          "no extra domain on fixed maps");
+    Check(Same(*coarse->grid,*control.Step(in)->grid),"original fixed map result unchanged");
+    const float eye[]={30,3,20};
+    Survey(survey,in,eye);
+    for(unsigned i=0;i<4;++i) {
+        Tick(in);
+        in.forces={{{0,3,0},3.f,{0,0,0,15.f},1.f}};
+        auto a=wrapped.Step(in),b=control.Step(in);
+        Check(a->stats.open==2 && a->stats.flowing==2 && a->stats.outflow>0 &&
+              a->stats.intake==b->stats.intake && a->stats.outflow==b->stats.outflow,
+              "only the parent closes the mass and energy balance at openings");
+        Check(Same(*a->grid,*b->grid),"nested terrain never perturbs parent");
+        Check(a->At(4,2,0,true).whistle>0 && a->At(4,2,0,false).whistle==0,
+              "common openings at both resolutions");
+        Check(a->detail[0] && a->detail[0]->serial==a->grid->serial,"detail and parent published atomically");
+    }
+    auto blocked=std::make_shared<buildingair::Scene>(*building);
+    for(auto& o:blocked->openings)o.open=false;
+    ++blocked->revision;in.buildings=blocked;
+    auto shut=Step(wrapped,in);
+    Check(shut->vents.empty() && shut->At(4,2,0,true).whistle==0,"closed facade stops child airflow");
+    survey.Reset();survey.Prepare(in);
+    auto plain=Step(wrapped,in);
+    Check(!plain->detail[0] && !plain->stats.tileActive,"leaving the stream drops its refinement");
+}
+void Crossing() {
+    Input in=Base();
+    TileSurvey survey;TileSolver solver;
+    const float left[]={1018,2,224},right[]={1030,2,224};
+    Survey(survey,in,left);
+    // Last cell before x=1024. The 12 m source cannot directly touch
+    // the next 64 m centre. Wind has to move heat across the seam.
+    in.forces.push_back({{992,2,224},12,{0,0,0,24},0});
+    const auto first=Step(solver,in);
+    Check(first->stats.tileActive==9 && first->stats.tileRegions==1 && first->detail[0],
+          "3 x 3 stream blocks around one eye");
+    const auto& grid=*first->detail[0];
+    Check(grid.dx==64.f && grid.nx==48 && grid.nz==48 && ViewGrid(*first)==first->detail[0],
+          "the renderer sees one continuous refined grid");
+    const double initial=Heat(grid);
+    const auto upstream=first->At(992,2,224,false).flow;
+    const auto downstream=first->At(1056,2,224,false).flow;
+    Check(initial>1. && upstream.heat>1.f && downstream.heat>.001f,
+          "projected flux carries heat to a neighbouring terrain block");
+    Check(std::fabs(first->At(1024-.001f,2,224).flow.heat-first->At(1024+.001f,2,224).flow.heat)<.001f,
+          "continuous interpolation over the shared face");
+    const auto edge=first->At(-1024,2,4,false).flow;
+    Check(edge.x==SampleGrid(*first->grid,-1024,2,4).x,"detail blends to global flow at the outer halo");
+    const auto remote=first->At(-1700,2,4,false).flow;
+    Check(remote.x==SampleGrid(*first->grid,-1700,2,4).x && remote.heat==0.f,
+          "no clamped copy outside the child domain");
+    Survey(survey,in,right);
+    auto moved=Step(solver,in);
+    Check(moved->stats.tileRetained==6 && moved->stats.tileAsleep==3 && moved->stats.tileRestored==0,
+          "one block scroll preserves six existing tiles");
+    Check(moved->At(992,2,224).flow.heat>1.f,"heat survives a moving eye");
+    auto last=moved;
+    for(unsigned i=1;i<10;++i)last=Step(solver,in);
+    const double remaining=Heat(*last->detail[0]),expected=initial*std::exp(-.041*10.*in.dt);
+    std::printf("thermal integral %.6f -> %.6f / %.6f expected after cooling\n",initial,remaining,expected);
+    Check(std::fabs(remaining-expected)<.002*expected,"shared-face transport preserves heat apart from cooling");
+    Check(first->At(992,2,224).flow.heat==upstream.heat,"immutable prior publication");
+    Check(last->At(1056,2,224).flow.heat>downstream.heat,"heat is transported beyond the emitter");
+    in.dt=0;
+    Check(solver.Step(in)==last,"pause does not reset tiles");
+    in.dt=.175f;
+    Survey(survey,in,left);
+    auto back=Step(solver,in);
+    Check(back->stats.tileRestored==3 && back->stats.tileRetained==6,"return reuses recently parked tiles");
+    Check(Heat(*back->detail[0])>expected*.94,"no loss across a round trip");
+}
+void Dormancy() {
+    Input in=Base();in.inflow={};
+    TileSurvey survey;TileSolver solver;
+    const float here[]={32,2,32},away[]={22016,12,-29792};
+    Survey(survey,in,here);
+    in.forces={{{32,2,32},20,{2,0,0,20},0}};
+    const auto start=Step(solver,in);
+    const float peak=start->At(32,2,32).flow.heat;
+    Survey(survey,in,away);
+    auto remote=Step(solver,in);
+    Check(!remote->stats.tileRetained && remote->stats.tileAsleep==9 && Heat(*remote->detail[0])==0.,
+          "teleport parks state without mapping hot cells onto new ground");
+    for(unsigned i=0;i<9;++i)Step(solver,in);
+    Survey(survey,in,here);
+    auto back=Step(solver,in);
+    const auto resumed=back->At(32,2,32).flow;
+    Check(back->stats.tileRestored==9 && resumed.heat>.65f*peak && resumed.heat<peak && resumed.x>0.f,
+          "dormant thermal and velocity history is aged on reactivation");
+    for(int i=1;i<=18;++i) {
+        const float distant[]={8192.f*float(i),0,-10000.f};
+        Survey(survey,in,distant);
+        auto s=Step(solver,in);
+        Check(s->stats.tileAsleep<=kWindSleepLimit,"bounded cache across a long flight");
+    }
+    Survey(survey,in,here);
+    Check(!Step(solver,in)->stats.tileRestored,"inactive LRU history is bounded");
+    ++in.mission;in.seconds=0;in.serial=0;
+    auto fresh=Step(solver,in);
+    Check(!fresh->stats.tileAsleep && !fresh->stats.tileRestored && Heat(*fresh->detail[0])==0.,
+          "missions do not inherit physical history");
+}
+void JoinWarmMap() {
+    Input in=Base();in.inflow={};
+    in.forces={{{128,2,128},120,{0,0,0,12},0}};
+    TileSurvey survey;TileSolver solver;
+    const float eye[]={128,2,128};
+    const auto world=Step(solver,in);
+    const float heat=world->At(128,2,128).flow.heat;
+    Survey(survey,in,eye);
+    const auto joined=Step(solver,in);
+    Check(heat>0 && joined->At(128,2,128).flow.heat>.5f*heat,"a late view inherits warm ambient air");
+}
+void Altitude() {
+    TileSurvey survey;TileSolver solver;
+    Input in=Base();in.datum=8053;
+    const float here[]={2,0,3};
+    in.forces={{{20003,4,6099},20,{0,0,0,23},0}};
+    Survey(survey,in,here);auto high=Step(solver,in);
+    Check(high->grid->datum==8053 && high->detail[0] && high->detail[0]->datum==8053 &&
+          high->detail[2] && high->detail[2]->datum==8053,"nested solvers receive the parent altitude reference");
+    in.datum=0;Survey(survey,in,here);auto sea=Step(solver,in);
+    Check(!sea->detail[0]->datum && high->detail[0]->datum==8053 && !sea->stats.tileRestored &&
+          Heat(*sea->detail[0])==0,"new altitude reference cannot reuse old thermal history");
+}
+void RemoteActivity() {
+    Input in=Base();in.inflow={};in.bounds={-65536,-65536,131072,131072,0,96,96};
+    TileSurvey survey;TileSolver solver;
+    const float eye[]={32.f,2.f,32.f},target[]={131104.f,2.f,-16352.f};
+    // First visit. Nothing is burning.
+    Survey(survey,in,target);Step(solver,in);
+    Survey(survey,in,eye);Step(solver,in);
+    // A remote hit in the dormant region, beyond the initial map bounds.
+    in.forces={{{131104,2,-16352},24,{0,0,0,16},0}};
+    Survey(survey,in,eye);
+    auto active=Step(solver,in);
+    Check(active->stats.tileActive==13 && active->stats.tileRegions==2 && active->stats.tileRestored==4,
+          "remote fire reactivates a bounded subset of dormant tiles");
+    Check(active->detail[2] && Heat(*active->detail[2])>1000. && Heat(*active->grid)==0.,
+          "out-of-bounds strike has an atmosphere beyond the 131 km mode");
+    Check(active->At(131104,2,-16352).flow.heat>1. && ViewGrid(*active)==active->detail[0],
+          "remote plume does not distract the local renderer");
+    in.forces={{{-30000,2,-16352},24,{0,0,0,50},0}};
+    Survey(survey,in,eye);
+    const auto pair=Step(solver,in);
+    Check(pair->At(131104,2,-16352).flow.heat>1.f,"hysteresis holds under a second detonation");
+    Check(pair->detail[3] && Heat(*pair->detail[3])>0 && pair->stats.tileActive==17,
+          "a second remote detonation has its own fine solver");
+    const double before=Heat(*active->detail[2]);
+    Survey(survey,in,target);
+    auto back=Step(solver,in);
+    Check(back->stats.tileActive==13 && !back->detail[2] && back->detail[3] && back->stats.tileRetained==4,
+          "player takes over the already simulated tiles");
+    const double received=Heat(*back->detail[0]);
+    Check(received<before && received>.96*before,"emitter is neither lost nor applied twice after reactivation");
+    in.forces={{{-16352,2,32},20,{0,0,0,14},0}};
+    Survey(survey,in,target);Step(solver,in);
+    in.seconds+=5.;
+    Survey(survey,in,target);
+    auto slept=Step(solver,in);
+    Check(!slept->detail[2] && slept->stats.tileAsleep>=4,"quiet activity regions relinquish solver time");
+    in.seconds+=100.;
+    Survey(survey,in,eye);
+    auto expired=Step(solver,in);
+    Check(!expired->stats.tileRestored,"long-abandoned regions do not resurrect stale air");
+}
+void RemoteBurst() {
+    Input in=Base();in.inflow={};in.bounds={-65536,-65536,131072,131072,0,96,96};
+    TileSurvey survey;TileSolver solver;
+    const float eye[]={32,2,32};
+    for(int i=0;i<6;++i)in.forces.push_back({{131104+float(i),2,-16352},2,{.3f,0,0,.36f},0});
+    Survey(survey,in,eye);
+    auto active=Step(solver,in);
+    Check(active->detail[2] && Heat(*active->detail[2])>0 && active->stats.tileRegions==2,
+          "nearby small impulses collectively wake one remote region");
+    Input reference=Base();reference.inflow={};
+    const auto& g=*active->detail[2];
+    reference.bounds={g.minX,g.minZ,g.dx*g.nx,g.dz*g.nz,0,g.nx,g.nz};
+    for(int i=0;i<6;++i)reference.forces.push_back({{131104+float(i),2,-16352},2,{.3f,0,0,.36f},0});
+    Solver direct;Solver::Refinement nested;
+    Tick(reference);
+    auto result=direct.Step(reference,&nested);
+    Check(result && std::fabs(Heat(*result->grid)-Heat(g))<.0001,
+          "ranking does not replace the individual thermal sources supplied to a refined solve");
+}
+void SplitAndShift() {
+    Input in=Base();
+    TileSurvey survey;TileSolver solver;
+    const float a[]={-32,5,-32},b[]={312,3,0},c[]={16416,5,8224};
+    const auto before=probes;
+    Survey(survey,in,a,b,zero,Busy);
+    auto none=Step(solver,in);
+    Check(probes-before==1 && none->stats.tileSurveyed==0,"a streaming lock miss does not stall a query");
+    for(unsigned i=0;i<200;++i)Survey(survey,in,a,b,zero,Contour);
+    auto merged=Step(solver,in);
+    Check(merged->stats.tileActive==16 && merged->stats.tileSurveyed==4096 && merged->stats.tileRegions==1 &&
+          merged->detail[0]->minX==-2048 && merged->detail[0]->minZ==-2048,"negative floor and one shared pressure region");
+    Check(merged->detail[0]->values[4].x==1.f,"terrain sample is at the persistent cell centre");
+    Check(ViewGrid(*merged)==merged->detail[0],"shared split view uses local volume");
+    const float shift[]={-32768,100,65536};
+    const float first[]={a[0]+shift[0],a[1]+shift[1],a[2]+shift[2]};
+    const float second[]={b[0]+shift[0],b[1]+shift[1],b[2]+shift[2]};
+    Survey(survey,in,second,first,shift,Contour);
+    auto rebased=Step(solver,in);
+    Check(!rebased->stats.tileAsleep && !rebased->stats.tileRestored && rebased->stats.tileSurveyed==4096 &&
+          rebased->detail[0]->values[4].x==1.f,"rebasing and swapping eyes preserve the same terrain keys");
+    Survey(survey,in,a,c,zero,Contour);
+    in.forces={{{-32,0,-32},24,{0,0,0,16},0},{{16416,32,8224},24,{0,0,0,14},0}};
+    auto split=Step(solver,in);
+    Check(split->stats.tileRegions==2 && split->stats.tileActive==18 && split->stats.tileRetained==9 &&
+          ViewGrid(*split)==split->grid,"separate regions use a shared display volume");
+    Check(Heat(*split->detail[0])>1. && Heat(*split->detail[1])>1.,"a remote player outside the parent footprint has a live atmosphere");
+    Check(split->At(-32,2,-32,false).flow.heat>0.f && split->At(16416,34,8224,false).flow.heat>0.f,
+          "CPU air queries select the correct player region");
+    const float bad[]={std::numeric_limits<float>::infinity(),0,0};
+    Survey(survey,in,bad);
+    Check(Step(solver,in)->stats.tileRegions==2,"temporary camera loss does not erase atmospheric state");
+    Survey(survey,in,a,b,zero,Contour);
+    Check(Step(solver,in)->stats.tileRegions==1,"merging views releases the separate volume");
+}
+void Cost() {
+    Input in=Base();in.bounds={-65536,-65536,131072,131072,0,96,96};
+    TileSurvey survey;TileSolver solver;
+    const float a[]={1,2,3},b[]={8194,2,8194};
+    for(int player=1;player<=2;++player) {
+        const auto begin=std::chrono::steady_clock::now();
+        for(unsigned i=0;i<200;++i)Survey(survey,in,a,player==1 ? nullptr : b);
+        const auto us=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-begin).count()/200.;
+        double total=0,fine=0;
+        for(unsigned j=0;j<9;++j) {
+            auto snapshot=Step(solver,in);
+            if(j>0){total+=snapshot->stats.costMs;fine+=snapshot->stats.tileMs;}
+        }
+        std::printf("players=%d survey %.3f us, solver %.3f ms (detail %.3f ms)\n",player,us,total/8.,fine/8.);
+    }
+}
+} // namespace
+
+int main() {
+    FixedAndOpenings();Crossing();Dormancy();JoinWarmMap();Altitude();RemoteActivity();RemoteBurst();SplitAndShift();Cost();
+    std::printf("wind tiles: %u checks passed\n",checks);
+    return 0;
+}

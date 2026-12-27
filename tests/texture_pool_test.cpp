@@ -11,6 +11,8 @@
 #include <cstring>
 #include <cwchar>
 #include <initializer_list>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <string>
 #include <vector>
@@ -228,6 +230,52 @@ void Aliases() {
     Expect(!AliasLookup(al,name(L"sk\u00ffy.dds"),pool) && asked.empty(),"a non-ASCII name matches no alias");
 }
 
+void WeatherFiles() {
+    const IndexEntry entry{"HEIGEN_CLOUDY.RAB",0x18,{{"SKY.DDS","_POOL_03_A.DDS"},{"ENV.DDS","_POOL_04_B.DDS"}}};
+    std::vector<unsigned char> bytes(168);
+    auto put=[&](std::size_t at,std::uint32_t n){std::memcpy(bytes.data()+at,&n,4);};
+    auto name=[&](unsigned at,const char* s) {
+        put(at,static_cast<unsigned>(bytes.size())-at);
+        while(*s){bytes.push_back(static_cast<unsigned char>(*s++));bytes.push_back(0);}
+        bytes.push_back(0);bytes.push_back(0);
+    };
+    put(0,0x415353);put(4,0x110);put(20,3);put(24,40);put(28,136);put(32,2);put(36,160);
+    name(160,"TEXTURE");name(164,"HD-TEXTURE");
+    name(40,"Sky.dds");name(72,"Env.lod.dds");name(104,"ENV.dds");put(112,1);put(116,1);
+    const auto start=static_cast<unsigned>(bytes.size());
+    put(8,start);
+    for(unsigned i=0;i<3;++i){put(44+32*i,8);put(64+32*i,start+8*i);}
+    auto ready=[&](){return OwnWeatherKeys(entry,bytes.data(),bytes.size(),start+24);};
+    Expect(ready(),"complete original weather archive with independently named LOD and HD files");
+    for(unsigned i=0;i<start;++i)
+        Expect(!OwnWeatherKeys(entry,bytes.data(),i,start+24),"truncated weather header keeps the original path");
+    Expect(!OwnWeatherKeys(entry,bytes.data(),start,start+23),"truncated weather payload");
+    auto extra=entry;extra.groups|=2;
+    Expect(!OwnWeatherKeys(extra,bytes.data(),start,start+24),"a non-alias group cannot be skipped");
+    extra=entry;extra.aliases.push_back({"ENV.DDS","_POOL_04_C.DDS"});
+    Expect(!OwnWeatherKeys(extra,bytes.data(),start,start+24),"recovery aliases use normal loading");
+    extra=entry;extra.aliases[1].key="WIND.DDS";
+    Expect(!OwnWeatherKeys(extra,bytes.data(),start,start+24),"missing weather name");
+    put(112,0);put(116,0);Expect(!ready(),"duplicate LOD key without its HD partner");put(112,1);put(116,1);
+    put(48,2);Expect(!ready(),"non-texture member keeps the original order");put(48,0);
+    put(40,0xffffffffu);Expect(!ready(),"invalid relative name offset");
+}
+
+void InstalledWeather(const std::string& directory) {
+    std::ifstream index(directory+"/_SHARED.IDX",std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(index)),std::istreambuf_iterator<char>());
+    Index entries;
+    Expect(ParseIndex(text,entries),"installed texture pool index");
+    const auto entry=FindEntry(entries,L"APP:\\MAP\\AF_STEELTIDE_cloudy.rab");
+    if(!Expect(entry!=nullptr,"installed Steel Tide weather entry"))return;
+    std::ifstream file(directory+"/"+entry->name,std::ios::binary|std::ios::ate);
+    const auto size=file.tellg();
+    unsigned char bytes[kWeatherPrefix]{};
+    file.seekg(0);file.read(reinterpret_cast<char*>(bytes),sizeof bytes);
+    Expect(size>0 && OwnWeatherKeys(*entry,bytes,static_cast<std::size_t>(file.gcount()),
+                                   static_cast<std::uint64_t>(size)),"installed original contains its local aliases");
+}
+
 void Indexes() {
     Index idx;
     Expect(ParseIndex("EDF6 MAP TEXTURE POOL 2\nNW_A.RAB 00 03\nNW_B.RAB 3F\n\n",idx) && idx.size()==2 &&
@@ -295,12 +343,14 @@ void Holding() {
 }
 }  // namespace
 
-int main() {
+int main(int argc,char** argv) {
     Sites();
     Fingerprints();
     Keys();
     Decisions();
     Aliases();
+    WeatherFiles();
+    if(argc==2)InstalledWeather(argv[1]);
     Indexes();
     Holding();
     std::printf("texture_pool_test: %d checks, %d failed\n",checks,failures);

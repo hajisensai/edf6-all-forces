@@ -10,6 +10,7 @@
 #include "edf_layout.h"
 #include "config.h"
 #include "plugin_log.h"
+#include "plugin_work_probe.h"
 #include <cstring>
 
 namespace crew {
@@ -68,7 +69,7 @@ void HookDispatch(unsigned char* p,Loop fn,void* records,int jobs) noexcept {
         if(pool.Acquire()) {
             pool.measure=measure;
             const bool help=c.scenePoolHelp;
-            flight={p,measure ? Qpc() : 0,true,true,help};
+            flight={p,(measure || (c.perfCombat && perfprobe::work::gameThread)) ? Qpc() : 0,true,true,help};
             pool.Publish(fn,records,jobs,true,help);
             return;
         }
@@ -95,8 +96,16 @@ void HookJoin(unsigned char* p) noexcept {
     const Flight done=f;
     f={};
     if(!done.published)return;   // 已在派发时内联跑完
+    const bool animate=done.began && pool.loop==reinterpret_cast<Loop>(image+kAnimLoop);
     pool.Join(done.help);
-    if(done.began)pool.stats.ticks.fetch_add(Qpc()-done.began,std::memory_order_relaxed);
+    if(done.began) {
+        const auto elapsed=Qpc()-done.began;
+        if(Cfg().perfProbe)pool.stats.ticks.fetch_add(elapsed,std::memory_order_relaxed);
+        if(Cfg().perfCombat && perfprobe::work::gameThread) {
+            auto& d=perfprobe::work::detail;
+            (animate ? d.animation : d.scene)+=elapsed;
+        }
+    }
 }
 
 DWORD WINAPI WorkerThread(void*) noexcept {
@@ -129,7 +138,9 @@ bool InstallScenePool() noexcept {
     }
     const DWORD cores=GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
     // 与原版 System 池相同：逻辑核数 − 1（0x1191845，_Thrd_hardware_concurrency() − 1）
-    const unsigned workers=cores>1 ? (cores-1<64 ? cores-1 : 64) : 0;
+    const unsigned maximum=cores>1 ? (cores-1<64 ? cores-1 : 64) : 0;
+    const unsigned requested=static_cast<unsigned>(Cfg().sceneWorkers);
+    const unsigned workers=requested && requested<maximum ? requested : maximum;
     if(!workers){Log("SCENEPOOL off: one processor");return false;}
     stockDispatch=reinterpret_cast<DispatchFn>(Trampoline(kDispatch));
     stockJoin=reinterpret_cast<JoinFn>(Trampoline(kJoin));

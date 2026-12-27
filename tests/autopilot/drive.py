@@ -767,14 +767,15 @@ def key(game: str, spec: str, ms: int, gate: Gate | None = None) -> None:
     time.sleep(0.15)
 
 
-def shot(out: str, hwnd: int | None = None) -> None:
+def shot(out: str, hwnd: int | None = None, *, native: bool = False) -> None:
     hwnd = hwnd or game_window()
     assert hwnd, 'no game window'
     img = capture(hwnd)
     size = img.size
-    img.thumbnail((1280, 720))
+    if not native:
+        img.thumbnail((1280, 720))
     img.save(out)
-    print('saved', out, f'{size[0]}x{size[1]}')
+    print('saved', out, f'{img.size[0]}x{img.size[1]}', 'from', f'{size[0]}x{size[1]}')
 
 
 def capture(hwnd: int):  # noqa: ANN201 - PIL.Image
@@ -885,7 +886,7 @@ def run(game: str, mission: str, difficulty: int, seconds: int, keep: str | None
         keys: tuple[tuple[str, float, int], ...] = (), place: tuple[str, ...] = (), ini: tuple[str, ...] = (),
         hq: bool = False, every: float = 15.0, during: Callable[[], None] | None = None,
         quit_wait: int = 90, cycle: tuple[int, float, bool] | None = None, gate: Gate | None = None,
-        probe_dll: str | None = None, nudge: bool = True, audible: bool = False) -> int:
+        probe_dll: str | None = None, nudge: bool = True, audible: bool = False, native_shots: bool = False) -> int:
     """`during`: called on a thread of its own once the mission has started (tools/perfrun.py samples the game there);
     the run quits as soon as it returns, SECONDS then only the longest stay. `gate`: what `during` writes into the game
     folder goes through it (command / key with gate=, the range's files under gate.writing()): the run's `quit` ends it
@@ -907,7 +908,7 @@ def run(game: str, mission: str, difficulty: int, seconds: int, keep: str | None
     put_back, silent = [False], [False]
     rc = _session(game, mission, difficulty, seconds, keep, put_back, silent, extra=extra, loadout=loadout, shots=shots,
                   keys=keys, place=place, ini=ini, hq=hq, every=every, during=during, quit_wait=quit_wait, cycle=cycle,
-                  gate=gate or Gate(), probe_dll=probe_dll, nudge=nudge, audible=audible)
+                  gate=gate or Gate(), probe_dll=probe_dll, nudge=nudge, audible=audible, native_shots=native_shots)
     return rc if put_back[0] and silent[0] else rc or 1
 
 
@@ -915,7 +916,7 @@ def _session(game: str, mission: str, difficulty: int, seconds: int, keep: str |
              silent: list[bool], *, extra: tuple[str, ...], loadout: str | None, shots: str | None, keys: tuple[tuple[str, float, int], ...],
              place: tuple[str, ...], ini: tuple[str, ...], hq: bool, every: float,
              during: Callable[[], None] | None, quit_wait: int, cycle: tuple[int, float, bool] | None,
-             gate: Gate, probe_dll: str | None = None, nudge: bool = True, audible: bool = False) -> int:
+             gate: Gate, probe_dll: str | None = None, nudge: bool = True, audible: bool = False, native_shots: bool = False) -> int:
     """run's launch and stay; put_back[0] set once everything placed is put back, silent[0] when the run was silent (or
     asked to be audible), both in its finally."""
     install(game, probe_dll, audible=audible)
@@ -969,7 +970,7 @@ def _session(game: str, mission: str, difficulty: int, seconds: int, keep: str |
             if shots and now >= next_shot:
                 os.makedirs(shots, exist_ok=True)
                 try:
-                    shot(os.path.join(shots, f'{now - start:06.1f}s.png'))
+                    shot(os.path.join(shots, f'{now - start:06.1f}s.png'), native=native_shots)
                 except (RuntimeError, AssertionError) as e:
                     print('no picture:', e)
                 next_shot += every

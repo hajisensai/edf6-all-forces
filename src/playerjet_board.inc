@@ -33,15 +33,14 @@ constexpr float kHailRange=6000.0f;   // m: the farthest one it calls
 // Whether the plugin holds `v` for the player (see the file comment).
 bool Held(const unsigned char* v) noexcept {
     if(SeatCount(v)>0 && SeatRider(SeatAt(const_cast<unsigned char*>(v),0))==Rider::player)return true;
-    // A newly spawned catch twin has no PJet entry until PlayerJetFrame passes this gate and calls Make.
-    // Check its control block too: an address reused after the catch disappeared is not the catch.
-    if(catchFlight.v==v && bail.caught.Is(v))return true;
+    // A rescue can be assigned before the airframe has a PJet entry.
+    if(RescueFor(v))return true;
     const PJet* j=Find(v);
     return j && (j->driven || j->autopilot || j->hail.phase!=kHailNone || j->keep);
 }
 // Its entry, once it is not held: let go of.
 void Forget(const unsigned char* v) noexcept {
-    if(PJet* j=Find(v))*j=PJet{};
+    if(PJet* j=Find(v)){ReleaseControls(*j,true);*j=PJet{};}
 }
 
 // The jet.cpp entry kept in step with the player's flight: its velocity (a carrier's drones dock on it, the engine
@@ -53,8 +52,9 @@ void MirrorEntry(const PJet& j,const unsigned char* v) noexcept {
 
 // An actual pilot resumes its call; an empty seat only requests existing soldiers to walk aboard.
 void HandBack(PJet& j,unsigned char* v,const char* why) noexcept {
+    ReleaseControls(j,true);
     j.keep=false;j.hail=PJet::Hail{};j.autopilot=false;j.active=false;j.steered=false;j.orbiting=false;
-    if(catchFlight.v==v)catchFlight=CatchFlight{};
+    ReleaseCatch(v);
     const bool drone=JetFliesItself(v);   // no one sits in it: the plugin flies it again (jet_internal.h Unmanned)
     if(!drone && SeatCount(v)>0 && SeatRider(SeatAt(v,0))==Rider::none && !v[kDead])SeatNpcRider(v,false);
     if(CrewedPilot(v)){jet::ResumeNpc(v,j.vel);Log("PJET v=%p back to %s: %s",v,drone ? "its own flight (a drone)" : "its real NPC pilot",why);}
@@ -79,7 +79,7 @@ void Boarded(PJet& j,unsigned char* v,const float* pos,float clear) noexcept {
     Log("PJET v=%p one of ours boarded: %s (%s), its NPC pilot out",v,j.kind->name,j.board->frame==pjet::Airframe::rotor ? "rotor" : "wing");
 }
 
-void Left(PJet& j,unsigned char* v,float clear,bool alive,bool eject) noexcept {
+void Left(PJet& j,unsigned char* v,float clear,bool alive,Bailout* eject) noexcept {
     (void)clear;
     if(!j.board)return;
     j.steered=false;j.orbiting=false;
@@ -98,8 +98,8 @@ void Left(PJet& j,unsigned char* v,float clear,bool alive,bool eject) noexcept {
         // The jet itself comes back for them (Catch: it flies a pass at the parachute and captures them as it goes by),
         // flying on from the velocity it has (AutoFly).
         const float* pos=reinterpret_cast<const float*>(v+kPosition);
-        catchFlight=CatchFlight{v,{pos[0]+j.vel[0]*5.0f,pos[1]+j.vel[1]*5.0f,pos[2]+j.vel[2]*5.0f}};
-        bail.caught=ObjRef::Of(v);bail.caughtAt=GameMs();bail.self=true;
+        eject->flight=CatchFlight{v,{pos[0]+j.vel[0]*5.0f,pos[1]+j.vel[1]*5.0f,pos[2]+j.vel[2]*5.0f}};
+        eject->caught=j.ref;eject->caughtAt=GameMs();eject->self=true;
         Log("PJET v=%p left in the air: it comes back to catch the player",v);
         return;
     }
@@ -393,10 +393,10 @@ void HoverStep(PJet& j,unsigned char* v,const Stick& s,const float* pos,float cl
     const float nose=std::atan2(m[8],m[10]);
     const bool down=s.keys ? s.boost<0.0f : (At<std::uint16_t>(SeatAt(v,0),kSeatButtons)&kButtonL3)!=0;
     float want[3]={0.0f,0.0f,0.0f},vz=0.0f;
-    std::uint16_t pad=0;
+    std::uint16_t pad=0;std::uint8_t lt=0,rt=0;
     const int hoverButton=Cfg().heliHoverButton;
-    const bool toggle=KeyDown(Cfg().heliHoverKey) ||
-        (hoverButton>0 && !MapHoldsKeys() && MapPadState(&pad,nullptr,nullptr) && (pad&hoverButton)==hoverButton);
+    const bool toggle=j.pilot.First() && (KeyDown(Cfg().heliHoverKey) ||
+        (!s.keys && hoverButton>0 && !MapHoldsKeys() && MapPadState(&pad,&lt,&rt) && (pad&hoverButton)==hoverButton));
     if(j.hoverMode.Step(toggle)) {
         j.hover=aim::Hold{};
         Log("PJET v=%p player switched to %s",v,j.hoverMode.on ? "hover" : "flight");
@@ -743,9 +743,7 @@ void RotorHail(PJet& j,unsigned char* v,const float* pos,float clear,float dt,UL
 }
 
 void HailFly(PJet& j,unsigned char* v,const float* pos,float dt,ULONGLONG ms) noexcept {
-    Put<float>(v,kInLateral,0.0f);Put<float>(v,kInForward,0.0f);Put<float>(v,kInYaw,0.0f);
-    Put<float>(v,kInThrottle,0.0f);Put<float>(v,kInW,1.0f);
-    Put<float>(v,kAreaInset,kNoInset);
+    TakeControls(j,v);
     bool water=false;
     const float clear=FloorClear(j,v,pos,Clear(pos,&water));
     j.clear=clear;
@@ -865,29 +863,29 @@ void HailTick() noexcept {
 }
 
 // The supported, live friendly aircraft, before walking reach/speed checks.
-bool BoardingSupported(const unsigned char* v) noexcept {
+bool BoardingSupported(const unsigned char* v,const jet::Jet** flight=nullptr) noexcept {
     if(!flyOk || !Cfg().enabled || !Cfg().playerJet || v[kDead] || !BoardRowOf(v))return false;
     const std::int32_t team=At<std::int32_t>(v,kTeam);
     if(team!=jet::kTeamFriend && team!=kTeamVehicle && team!=player.team)return false;
     const jet::Jet* const e=jet::FindJet(v);
     if(e && (e->reap || e->drone.blastAt))return false;
+    if(flight)*flight=e;
     return true;
 }
 
 bool BoardableNow(const unsigned char* v) noexcept {
-    if(!BoardingSupported(v))return false;
+    const jet::Jet* e=nullptr;
+    if(!BoardingSupported(v,&e))return false;
     // The gun has already made an actual collision with this exact aircraft. The
     // transient stock-button call supplies its seat point; walking reach is irrelevant.
     if(BoardingOnly()==v)return true;
-    const jet::Jet* const e=jet::FindJet(v);
-    // The catch's (Left: it came back for the parachuting player) is boarded in the air at its speed, as the player
-    // jet's catch is: the low-and-slow gate below is for one standing by, and turned the catch's every board press
-    // down (no seat for them: "not aboard yet" under the parachute for 45 s, then handed back to its NPC).
-    if(bail.state==Eject::chute && bail.caught.Is(v) && catchFlight.v==v)return true;
-    const float* pos=reinterpret_cast<const float*>(v+kPosition);
-    const float clear=GroundClearance(pos);
-    if(clear==kNoGround || clear>kBoardClear)return false;
+    // The high-speed exception belongs only to this pilot's synchronous
+    // boarding attempt (BoardingOnly above). A different pad cannot use it.
+    // Reject flight speed before touching the physics world. This check
+    // is made for every aircraft on each player's native prompt walk.
     const PJet* j=Find(v);
     const float speed=j && j->fresh ? Len(j->measured) : e ? e->m.real : 0.0f;
-    return speed<=kBoardSpeed;
+    if(!(speed<=kBoardSpeed))return false;
+    const float clear=GroundClearance(reinterpret_cast<const float*>(v+kPosition));
+    return !(clear==kNoGround || clear>kBoardClear);
 }

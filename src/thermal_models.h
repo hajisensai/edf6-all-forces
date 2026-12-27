@@ -19,6 +19,8 @@ Family EnemyFamily(const void* object) noexcept;
 // every listed object; anything else asks EnemyModels.
 std::size_t EnemyModelsLive(const void* object,const void** out,std::size_t capacity) noexcept;
 const void* EnemyModelLive(const void* object) noexcept;
+enum class Signature { unknown, organic, insect, armour, machinery, inert };
+Signature SignatureLive(const void* object) noexcept;
 Family EnemyFamilyLive(const void* object) noexcept;
 // Whether `model` is a registered AnimationModel (the vtable EDF.dll's or one whose RTTI says so, the +0x10 Umbra object
 // set), asked through Readable: what EnemyModels keeps of a candidate model pointer.

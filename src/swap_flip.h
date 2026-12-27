@@ -1,7 +1,10 @@
 // The swap chain in the flip model and the Present's statistics (swap_flip.cpp), with the frame rate's gate (frame_rate.cpp).
 #pragma once
 
+struct IDXGISwapChain;
+struct ID3D11Texture2D;
 namespace crew {
+long CaptureBackBuffer(IDXGISwapChain* chain,ID3D11Texture2D** out) noexcept;
 // At load, before the device's init: the swap chain's creation and the Present's flags redirected. False (logged): the
 // game's blt model.
 // `flipModel` (ini FrameRateFlip, developer): the creation in the flip model too; else the Present's statistics only

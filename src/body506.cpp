@@ -8,6 +8,7 @@
 // The tools every owner needs the same way (the body part, the attitude, the ground and ceiling, the bones, the
 // game's step, the death) are here too (body506.h).
 #include "body506.h"
+#include "aircraft_class.h"
 #include "fixed_wing.h"
 #include "layout.h"
 #include "objref.h"
@@ -74,7 +75,8 @@ using FindPartFn=std::int32_t(__fastcall*)(void*,const wchar_t*);
 PhysicsFn nextPhysics=nullptr;
 CrashFn nextCrash=nullptr;
 MessageFn nextMessage=nullptr;
-bool physicsOk=false,crashOk=false,messageOk=false,dieOk=false,bodyPartOk=false,solverReadOk=false;
+bool solverWriteOk=false,physicsOk=false,crashOk=false,messageOk=false,dieOk=false,bodyPartOk=false,solverReadOk=false;
+bool baseMessageOk=false;
 bool airframeOk=false;
 // The death message's data: the vehicle handler's 0x1000000F case reads only the vehicle (0x6329B0(vehicle));
 // zeros, not garbage, should anything read it.
@@ -141,7 +143,7 @@ void* AirframeShape(unsigned char* v) noexcept {
         // vtable is only assigned by 0x61B5B2 AFTER this constructor returns.
         // BodyOf/BodyMark intentionally reject that intermediate identity.
         const auto vt=At<const unsigned char*>(v,0);
-        if(vt!=image+kHelicopterBase && vt!=image+kHeli506){AirframeWhy(v,"vtable",vt-image);return nullptr;}
+        if(vt!=image+kHelicopterBase && vt!=image+kHeli506 && !aircraft::OwnTable(vt)){AirframeWhy(v,"vtable",vt-image);return nullptr;}
         // The airframe is the ragdoll's one compound (pylib/aircraft_collision.py: its other parts' stand-ins are
         // convex). Not by a fuselage bone's name (FixBodyPart506's): a model without the 506's bones binds every part to
         // its root, and the name found a stand-in (range 2026-10-21: the Dreadnought flew as a 1 cm box, through the
@@ -290,10 +292,12 @@ void __fastcall CrashHook(void* vehicle,int step,void* dt) {
     nextCrash(vehicle,step,dt);
 }
 
-#if defined(EDF6VehicleCrew_EXPORTS)
+#if defined(EDF6VehicleCrew_EXPORTS) || defined(EDF6_TEST_AIRCRAFT_CLASS)
 // Stock slot 57 is rotor dynamics followed by three holder triggers. A live
 // fixed wing owns the dynamics; keep the game's holder/seat/network pipeline.
+#if defined(EDF6VehicleCrew_EXPORTS)
 bool wingDispatch=false;
+#endif
 void WingWeapons(unsigned char* v) noexcept {
     auto* holders=At<unsigned char*>(v,0x638);
     const auto count=At<std::uint64_t>(v,0x648);
@@ -398,7 +402,7 @@ bool __fastcall MessageHook(void* obj,std::uint32_t msg,void* data) {
 }
 
 bool InstallMessages() noexcept {
-    if(!Matches(kMessage506,kMessageSig,sizeof(kMessageSig)) || !Matches(0x652E8E,kWaterCmpSig,sizeof(kWaterCmpSig))) {
+    if(!baseMessageOk) {
         Log("BODY506 message handler: unexpected EDF.dll code: no water / damage handling, no death message");
         return false;
     }
@@ -434,20 +438,76 @@ void ClearHelicopterWebs() noexcept {
     ReleaseSRWLockExclusive(&webLock);
 }
 
-float BodyMark(const void* vehicle) noexcept {
-    const auto v=static_cast<const unsigned char*>(vehicle);
-    // The System holds the complete object until release. Still test the
-    // live vtable and read the current mark only for this exact class.
-    if(stepobj::Trusted(v))return At<const unsigned char*>(v,0)==image+kHeli506 ? At<float>(v,kSpeedGain) : 0.0f;
-    // The vtable first (one page), the mark's 0x1630 bytes only for a 506: every object the ride prompt and the jet
-    // tests visit asks this each frame. Same answer: an unreadable head or another class is 0 either way.
-    if(!Readable(v,8) || At<const unsigned char*>(v,0)!=image+kHeli506 || !Readable(v,kSpeedGain+4))return 0.0f;
-    return At<float>(v,kSpeedGain);
+namespace {
+struct BodyInfo { float mark; bool dedicated; };
+BodyInfo IdentifyBody(const void* v) noexcept {
+    const bool live=stepobj::Trusted(v);
+    if(!live && !Readable(v,sizeof(void*)))return {};
+    const void* table=At<const void*>(v,0);
+    const bool dedicated=aircraft::OwnTable(table);
+    if(!dedicated && table!=image+kHeli506)return {};
+    if(!live && !Readable(v,kSpeedGain+sizeof(float)))return {};
+    const float mark=At<float>(v,kSpeedGain);
+    // A bad model selection on an independent airframe must never reclassify
+    // the object as a submarine, drone or other plugin vehicle.
+    return {dedicated && !aircraft::PlayerMark(mark) ? 0.0f : mark,dedicated};
+}
 }
 
+float BodyMark(const void* vehicle) noexcept {return IdentifyBody(vehicle).mark;}
 bool Heli506Vtable(const void* vtable) noexcept { return vtable==image+kHeli506; }
+PluginBody BodyOf(const void* vehicle) noexcept {
+    const auto info=IdentifyBody(vehicle);
+    return info.dedicated ? PluginBody::playerJet : BodyFromMark(info.mark);
+}
 
-PluginBody BodyOf(const void* vehicle) noexcept { return BodyFromMark(BodyMark(vehicle)); }
+#if defined(EDF6VehicleCrew_EXPORTS) || defined(EDF6_TEST_AIRCRAFT_CLASS)
+bool aircraft::FlightReady() noexcept {
+    return Installed() && solverWriteOk && bodyPartOk && baseMessageOk && dieOk;
+}
+bool aircraft::Dedicated(const void* vehicle) noexcept {
+    const auto info=IdentifyBody(vehicle);
+    return info.dedicated || PlayerMark(info.mark);
+}
+void __fastcall aircraft::Physics(void* vehicle) noexcept {
+    // An undriven, remote or destroyed airframe stays with gravity, ground
+    // contacts and its owner. It must never fall back to the rotor step.
+    __try {
+        auto* v=static_cast<unsigned char*>(vehicle);
+        if(At<std::int32_t>(v,kBodyPart)==-1)FixBodyPart506(v,"FIXEDWING");
+        if(v[kDead] || !At<void*>(v,kBody))return;
+        if(FlightReady()) {
+            alignas(16) float lin[4]{},ang[4]{};
+            if(solverReadOk)ReadBody(v,lin,ang); // otherwise use the existing ground-contact fallback
+            if(PlayerJetBodyStep(v,lin,ang)) {
+                const auto body=At<void*>(v,kBody);
+                if(!body || v[kDead])return;
+                reinterpret_cast<SetVecFn>(image+kSetLinearVelocity)(body,lin);
+                reinterpret_cast<SetVecFn>(image+kSetAngularVelocity)(body,ang);
+                static std::atomic<bool> first{true};
+                if(Cfg().debug && first.exchange(false))
+                    Log("FIXEDWING own dynamics mark=%.0f object=%p",BodyMark(v),v);
+            }
+        }
+        WingWeapons(v);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        static std::atomic<bool> warned{false};
+        if(!warned.exchange(true))Log("FIXEDWING physics fault on %p",vehicle);
+    }
+}
+
+bool __fastcall aircraft::Message(void* vehicle,std::uint32_t msg,void* data) noexcept {
+    MessageRestore restore{};
+    __try {
+        if(PlayerJetMessage(static_cast<unsigned char*>(vehicle),msg,data,&restore))return true;
+    } __except(EXCEPTION_EXECUTE_HANDLER){restore.at=nullptr;}
+    const bool handled=reinterpret_cast<MessageFn>(image+kMessage506)(vehicle,msg,data);
+    if(restore.at) {
+        __try {*restore.at=restore.was;} __except(EXCEPTION_EXECUTE_HANDLER){}
+    }
+    return handled;
+}
+#endif
 
 PluginBody BodyFromMark(float k) noexcept {
     for(const auto& m:kMarks)if(k>=m.first && k<=m.last)return m.body;
@@ -455,9 +515,9 @@ PluginBody BodyFromMark(float k) noexcept {
 }
 
 bool Body506Ok() noexcept { return physicsOk; }
-bool Body506ReadsSolver() noexcept { return physicsOk && solverReadOk; }
+bool Body506ReadsSolver() noexcept { return solverWriteOk && solverReadOk; }
 bool Body506MessageOk() noexcept { return messageOk; }
-bool Die506Ok() noexcept { return dieOk; }
+bool Die506Ok() noexcept { return messageOk && dieOk; }
 bool BodyPartOk() noexcept { return bodyPartOk; }
 
 float GroundClearance(const float* p) noexcept {
@@ -580,15 +640,32 @@ void HingePose(const float* bind,float angle,float* out) noexcept {
 bool Die506(unsigned char* v) noexcept {
     if(!dieOk)return false;
     const auto slots=At<MessageFn*>(v,0);
+    if(!messageOk && !aircraft::OwnTable(slots))return false;
     slots[kSlotMessage](v,kMsgDie,noData);
     return true;
 }
 
 bool InstallBody506() noexcept {
     __try {
-        const bool sig=Matches(kPhysics506,kPhysicsSig,sizeof(kPhysicsSig)) && Matches(kSetLinearVelocity,kSetLinSig,sizeof(kSetLinSig)) &&
-                       Matches(kSetAngularVelocity,kSetAngSig,sizeof(kSetAngSig));
-        if(!sig){Log("BODY506 profile mismatch: the plugin's aircraft are off");return false;}
+        solverWriteOk=Matches(kSetLinearVelocity,kSetLinSig,sizeof(kSetLinSig)) &&
+                      Matches(kSetAngularVelocity,kSetAngSig,sizeof(kSetAngSig));
+        solverReadOk=Matches(kGetLinearVelocity,kGetLinSig,sizeof(kGetLinSig)) && Matches(kGetAngularVelocity,kGetAngSig,sizeof(kGetAngSig));
+        if(!solverReadOk)Log("BODY506 velocity getters: unexpected EDF.dll code: a player jet on the ground is driven whole, not on its contacts");
+        baseMessageOk=Matches(kMessage506,kMessageSig,sizeof(kMessageSig)) &&
+                      Matches(0x652E8E,kWaterCmpSig,sizeof(kWaterCmpSig));
+        dieOk=baseMessageOk && Matches(kVehicleDie,kDieSig,sizeof(kDieSig));
+        bodyPartOk=Matches(kFindPart,kFindPartSig,sizeof(kFindPartSig));
+        airframeOk=InstallAirframeShape();
+        unsigned char noClamp[sizeof(kCeilingClampCode)];
+        std::memcpy(noClamp,kCeilingClampCode,sizeof(noClamp));
+        noClamp[kCeilingJump]=0xEB;
+        ceilingOff=edf::PatchCode(image+kCeilingClamp,kCeilingClampCode,noClamp,sizeof(noClamp));
+        // The checks above belong to the shared air body, including the
+        // independent factory. Only legacy bodies need the rotor slot.
+        if(!solverWriteOk || !Matches(kPhysics506,kPhysicsSig,sizeof(kPhysicsSig))) {
+            Log("BODY506 rotor profile mismatch: legacy physics off, dedicated flight=%d",aircraft::FlightReady());
+            return false;
+        }
         const auto slot=reinterpret_cast<void**>(image+kHeli506)+kSlotPhysics;
         void* const current=*slot;
         if(current!=image+kPhysics506)Log("BODY506 physics: chaining onto %p (another plugin)",current);
@@ -598,8 +675,6 @@ bool InstallBody506() noexcept {
         wingDispatch=current==image+kPhysics506 && Matches(kPhysics506+9,dispatch,sizeof dispatch);
         Log("HOOK fixed wing own flight=%d",wingDispatch ? 1 : 0);
 #endif
-        solverReadOk=Matches(kGetLinearVelocity,kGetLinSig,sizeof(kGetLinSig)) && Matches(kGetAngularVelocity,kGetAngSig,sizeof(kGetAngSig));
-        if(!solverReadOk)Log("BODY506 velocity getters: unexpected EDF.dll code: a player jet on the ground is driven whole, not on its contacts");
         physicsOk=PatchVtableSlot(slot,current,reinterpret_cast<void*>(&PhysicsHook));
         if(physicsOk && Matches(kCrash506,kCrashSig,sizeof(kCrashSig))) {
             const auto crashSlot=reinterpret_cast<void**>(image+kHeli506)+kSlotCrash;
@@ -609,14 +684,6 @@ bool InstallBody506() noexcept {
             crashOk=PatchVtableSlot(crashSlot,crashCurrent,reinterpret_cast<void*>(&CrashHook));
         }
         messageOk=physicsOk && InstallMessages();
-        // The death goes through the 506's own message slot (hooked or not) to the stock handler.
-        dieOk=messageOk && Matches(kVehicleDie,kDieSig,sizeof(kDieSig));
-        bodyPartOk=Matches(kFindPart,kFindPartSig,sizeof(kFindPartSig));
-        airframeOk=InstallAirframeShape();
-        unsigned char noClamp[sizeof(kCeilingClampCode)];
-        std::memcpy(noClamp,kCeilingClampCode,sizeof(noClamp));
-        noClamp[kCeilingJump]=0xEB;
-        ceilingOff=edf::PatchCode(image+kCeilingClamp,kCeilingClampCode,noClamp,sizeof(noClamp));
         Log("HOOK body506 physics=%d crash=%d messages=%d die=%d bodyPart=%d ceilingOff=%d airframe=%d",physicsOk,crashOk,messageOk,dieOk,bodyPartOk,ceilingOff,airframeOk);
         return physicsOk;
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}

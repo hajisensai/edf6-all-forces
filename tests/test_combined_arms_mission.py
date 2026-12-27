@@ -15,6 +15,62 @@ import steel_airfield
 
 
 class CombinedArmsMissionTest(unittest.TestCase):
+    def test_preview_only_places_checked_files_and_restores_after_error(self):
+        import hashlib
+        import json
+        from pathlib import Path
+        import tempfile
+        import zipfile
+        import steel_preview as preview
+        with tempfile.TemporaryDirectory() as temp, patch('drive.game_pids', return_value=[]):
+            tested = dict(tested_config=['Debug=1','FrameRateCap=999','NativeFieldShadow12=1',
+                                         *preview.DX12,'NativeRayPack12=1\nPerfProbe=2'])
+            self.assertEqual(preview.tested_graphics(tested), (*preview.DX12,'NativeFieldShadow12=1'))
+            shared = dict(tested_config=[*preview.DX12, 'NativeField12=1', 'NativeFieldShadow12=1',
+                                         'NativeFieldMulti12=1', 'NativePostShared12=1', 'NativeScars12=1'])
+            for value in (None, False, 1, 'true'):
+                guarded = preview.tested_graphics(dict(shared, verified_shared_depth=value))
+                self.assertIn('NativeField12=0',guarded)
+                self.assertIn('NativeFieldShadow12=0',guarded)
+                self.assertIn('NativeScars12=0',guarded)
+                self.assertNotIn('NativeField12=1',guarded)
+            self.assertIn('NativeField12=1',preview.tested_graphics(dict(shared, verified_shared_depth=True)))
+            with self.assertRaises(ValueError):
+                preview.tested_graphics({'tested_config':['NativePresent12=1']})
+            game = Path(temp)
+            (game/'EDF.dll').write_bytes(b'matched')
+            mods = game/'Mods'
+            (mods/'Plugins').mkdir(parents=True)
+            (mods/'MAP').mkdir()
+            (mods/preview.MAP).write_bytes(b'map')
+            (mods/preview.INI).write_bytes(b'[VehicleCrew]\r\nEnabled=1\r\n')
+            (mods/preview.PLUGINS[0]).write_bytes(b'daily')
+            before = {p:p.read_bytes() for p in mods.rglob('*') if p.is_file()}
+            files = {p:p.encode() for p in preview.PLUGINS}
+            bundle = game/'test.zip'
+            info = dict(version=1, engine=preview.digest(game/'EDF.dll'), tested_map=preview.digest(mods/preview.MAP),
+                        files={p:hashlib.sha256(data).hexdigest() for p,data in files.items()})
+            with zipfile.ZipFile(bundle,'w') as z:
+                z.writestr('candidate.json', json.dumps(info))
+                for name,data in files.items():
+                    z.writestr(name, data)
+            meta, loaded = preview.archive_parts(bundle,game)
+            self.assertEqual(files, loaded)
+            preview.prepare(mods,meta,loaded,preview.DX12)
+            with self.assertRaisesRegex(RuntimeError,'interrupted launch'):
+                with preview.session(str(game),loaded):
+                    for rel,data in loaded.items():
+                        self.assertEqual((mods/rel).read_bytes(),data)
+                    self.assertFalse((mods/'Plugins/EDF6Autopilot.dll').exists())
+                    raise RuntimeError('interrupted launch')
+            self.assertEqual(before, {p:p.read_bytes() for p in mods.rglob('*') if p.is_file()})
+            with self.assertRaises(RuntimeError):
+                with preview.session(str(game),{'../unsafe':b'bad'}):
+                    self.fail()
+            (game/'EDF.dll').write_bytes(b'other')
+            with self.assertRaises(ValueError):
+                preview.archive_parts(bundle,game)
+
     def test_fixed_start_does_not_wait_through_battle(self):
         import perfrun
         for fixed in (True, False):
@@ -42,6 +98,26 @@ class CombinedArmsMissionTest(unittest.TestCase):
             record_load(out, run)
             self.assertEqual(run['machine'], dict(busy_cores=8.56, game_cores=2.32,
                                                   other_cores=6.24, run_min_free_mb=1119))
+
+    def test_commit_pressure_between_driver_samples(self):
+        import tempfile
+        from pathlib import Path
+        from combined_bench import memory_context
+
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            self.assertEqual(memory_context(out), {})
+            (out/'autopilot.log').write_text(
+                '[  0.1 s] MEM load commit 10 MB (peak 10) ram 21 MB | machine ram free 8279 / 65156, commit free 11363 / 119471\n'
+                '[ 95.1 s] MEM tick commit 14511 MB (peak 16736) ram 3010 MB | machine ram free 3402 / 65156, commit free 337 / 127763\n')
+            (out/'vehiclecrew.log').write_text(
+                '[23:14:25.038] MEMORY streamworld laid: the game 11934 MB committed (peak 11934), 4780 MB in RAM; '
+                'the machine 4034 of 65156 MB RAM free, 266 of 121570 MB commit free\n'
+                'partial log: commit free 0 / 0\n')
+            self.assertEqual(memory_context(out), dict(game_peak_commit_mb=16736, run_min_free_mb=3402,
+                             run_min_commit_free_mb=266, run_min_commit_limit_mb=119471, run_max_commit_limit_mb=127763))
+            (out/'autopilot.log').write_text('machine ram free 99 / 400, commit free 0 / 800\n')
+            self.assertEqual(memory_context(out)['run_min_commit_free_mb'], 0)
 
     def test_170_budget_uses_raw_intervals(self):
         from pathlib import Path
@@ -84,6 +160,291 @@ class CombinedArmsMissionTest(unittest.TestCase):
                 summarize170(out)
             log.write_text('[00:00:02.500] PERF90 frames=850 late=0\n')
             self.assertIsNone(summarize170(out))
+
+    def test_actual_resolution_is_checked_without_using_the_ini_as_evidence(self):
+        import argparse
+        from combined_bench import launch_surface, parse_surface
+        expected = parse_surface('3840x2160x8')
+        source = '[00:00:00.050] PRESENT12 direct 3840x2160 source_samples=8 format=28 status=00000000 active\n'
+        swap = '[00:00:00.100] PERF RENDER swap chain 3840x2160 60/1 Hz, 2 buffers, samples 1\n'
+        launch_surface(source+swap,expected)
+        launch_surface(swap.replace('samples 1','samples 8'),expected)
+        for wrong in ('', swap, source, source.replace('samples=8','samples=4')+swap,
+                      (source+swap).replace('3840x2160','1920x1080'),source+swap.replace('2160','1080'),
+                      source+swap+source.replace('3840','1920')):
+            with self.assertRaises(RuntimeError):
+                launch_surface(wrong,expected)
+        for wrong in ('3840x2160','3840x2160x0','3840x2160x3','0x0x8'):
+            with self.assertRaises(argparse.ArgumentTypeError):
+                parse_surface(wrong)
+
+    def test_160_qpc_windows_and_independent_msaa_checks(self):
+        from pathlib import Path
+        import json
+        import tempfile
+        from combined_bench import summarize160, compare_msaa, compare_terrain
+
+        with tempfile.TemporaryDirectory() as temp:
+            def make(samples):
+                out = Path(temp)/str(samples)
+                out.mkdir()
+                run = dict(deployed=100, start_tod=86398, windows={'cpu': [125, 136]}, warm=25,
+                           requested_s=11, requested_msaa=samples, ini=[f'PerfMsaa={samples}'], sha256='crew',
+                           plugins={'Plugins/EDF6VehicleCrew.dll': 'crew'}, scenario='range:8', drive_rc=0,
+                           unrestored=[], content_sha256='content', setup_sha256='profile', map_sha256='map',
+                           mission_sha256='mission', points_sha256='points', shots=False, presentmon_enabled=False,
+                           autopilot_sha256='pilot', engine_sha256='engine')
+                (out/'run.json').write_text(json.dumps(run))
+                log = out/'vehiclecrew.log'
+
+                def row(t, seq):
+                    return '\n'.join(f'[{t}] {body}' for body in [
+                        'PERF170 frames=800 late=800 elapsed_ms=5000 stepped=300 late_stepped=300 stepped_ms=1950 catchup=0 max=7.00',
+                        'PERF160 frames=800 late=8 ticks=50000000 hz=10000000 stepped=300 late_stepped=6 '
+                        f'stepped_ticks=19500000 steps=300 catchup=0 max_ticks=70000 crossed=5/2/1 period={seq}',
+                        'PERF OBJECTS enemies 123, player team 1, friends 210',
+                        'PERF FRAME 800 frames split, 500 without a step: a frame input 0.10, app 0.20, draw 0.80 '
+                        '(umbra resolve 0.00), steps 1.50 (4.00 a step), fence wait 1.23, present command 0.011, tail 2.41 ms',
+                        'PERF PARTICLE 800 frames: 900 updates (1.1/frame, peak 5/step), 900 ran, 0 skipped (0.0%), 0 emitters capped',
+                        f'PERF PRESENT160 period={seq} presents=800 gaps=800 late=16 gap_ticks=50000000 max_ticks=90000 '
+                        'paired=800 own_ticks=32000000 prev2_ticks=120000000 dropped=0',
+                        'PERF LATENCY presents=800 gaps=800 gap_p95=7.2 gap_p99=8.9 paired=800 own_p95=8.6 dropped=0'])
+                source = '\n'.join([f'[23:59:30.000] PERF RENDER swap chain 3840x2160 60/1 Hz, 1 buffer(s), swap effect 0, flags 0x2, windowed 1, samples {samples}',
+                                    f'[23:59:31.000] PERF MSAA requested={samples} original=8 actual={samples} quality=4294967295',
+                                    row('23:59:58.500', 11),
+                                    '[00:00:00.000] PERFHUD frames=10 steps=4 calls 1/1/1/1/1/1/1 ms 1/2/3/4/10/10/20',
+                                    row('00:00:03.500', 12), row('00:00:08.500', 13), row('00:00:13.500', 14)])
+                log.write_text(source)
+                return out, run, log, source
+
+            dx, settings, logfile, text = make(1)
+            settings.update(requested_msaa=None, ini=['NativePresent12=1'])
+            (dx/'run.json').write_text(json.dumps(settings))
+            text = text.replace('PERF MSAA requested=1 original=8 actual=1 quality=4294967295',
+                                'PRESENT12 direct 3840x2160 source_samples=8 format=28 status=00000000 active')
+            text += '\n[00:00:08.600] PRESENT12 direct frames=600 ring_waits=3'
+            logfile.write_text(text)
+            score = summarize160(dx)
+            self.assertTrue(score['native_present12'] and score['valid'])
+            self.assertEqual(score['surface'], (3840,2160,8))
+            self.assertEqual(score['swap_surface'], (3840,2160,1))
+            for bad in (text.replace('frames=600 ring_waits=3','inactive'),
+                        text.replace('source_samples=8','source_samples=0'),
+                        text.replace('direct 3840','direct 1920'),
+                        text.replace('samples 1', 'samples 8'),
+                        text+'\n[00:00:08.600] PRESENT12 submission failed hr=887a0005'):
+                logfile.write_text(bad)
+                self.assertFalse(summarize160(dx)['valid'])
+            (dx/'run.json').write_text(json.dumps(dict(settings,ini=['NativePresent12=1','NativePost12=1'])))
+            start = '\n[00:00:01.000] RENDER DX12 post full frames=1 native=1 fallback=0 dispatches=15 scratch=1920x1080 fmt=10/10 status=active hr=00000000'
+            post = start.replace('frames=1 native=1', 'frames=600 native=600').replace('01.000', '07.000')
+            logfile.write_text(text + start + post)
+            observed = summarize160(dx)
+            self.assertTrue(observed['native_post12'] and observed['valid'])
+            self.assertEqual(observed['post12']['full']['native'],600)
+            for bad in ('', post.replace('native=600', 'native=5'), post.replace('dispatches=15', 'dispatches=1'),
+                        post.replace('hr=00000000', 'hr=80070057'),post + start,
+                        post.replace('native=600 fallback=0','native=599 fallback=1')):
+                logfile.write_text(text + bad)
+                self.assertFalse(summarize160(dx)['valid'])
+            (dx/'run.json').write_text(json.dumps(dict(settings,ini=['NativePresent12=1','NativePost12=1','NativePostShared12=1'])))
+            for counters, passed in [('1/1/4',True),('1/1/3',False),('0/1/4',False),('1/0/4',False)]:
+                logfile.write_text(text + start + ' direct=1/1/4' + post + ' direct=' + counters)
+                score = summarize160(dx)
+                self.assertEqual(score['valid'],passed)
+                self.assertEqual(score['post_shared_observed'],passed)
+            end = ' direct=1/1/0 draws=1 privateScratch=4 scratchBytes=53913600 extent=3840x2160'
+            rtv = post.replace('dispatches=15','dispatches=14')+end
+            plain = rtv.replace('post full','post plain').replace('dispatches=14','dispatches=0').replace(
+                '1920x1080','0x0').replace('privateScratch=4 scratchBytes=53913600','privateScratch=0 scratchBytes=0')
+            logfile.write_text(text+rtv+plain)
+            score = summarize160(dx)
+            self.assertTrue(score['valid'] and score['post_shared_observed'], score['issues'])
+            self.assertEqual(score['post12']['full']['scratch_bytes'],53913600)
+            self.assertEqual(score['post12']['plain']['dispatches'],0)
+            for bad in (rtv.replace('1/1/0','1/1/4'),rtv.replace('draws=1','draws=0'),
+                        rtv.replace('dispatches=14','dispatches=15'),rtv.replace('53913600','53913601'),
+                        rtv.replace('privateScratch=4','privateScratch=3'),rtv.replace('3840x2160','0x2160'),
+                        rtv+plain.replace('dispatches=0','dispatches=1')):
+                logfile.write_text(text+bad)
+                self.assertFalse(summarize160(dx)['valid'])
+            for setting, kind in [('NativeField12','native'), ('NativeFieldShadow12','shadow')]:
+                (dx/'run.json').write_text(json.dumps(dict(settings,ini=['NativePresent12=1',setting+'=1'])))
+                field = f'\n[00:00:01.060] FIELD12 {kind} attempts=3 submitted=2 fallback=1 totalDraws=128 totalIndices=393216 status=active'
+                logfile.write_text(text + field)
+                self.assertEqual(summarize160(dx)['field12'][kind]['submitted'],2)
+                self.assertTrue(summarize160(dx)['valid'])
+                full_field = text+field+' totalDirect=2 seenDraws=512 seenIndices=786432'
+                logfile.write_text(full_field)
+                self.assertEqual(summarize160(dx)['field12'][kind]['draw_share_pct'],25.0)
+                self.assertEqual(summarize160(dx)['field12'][kind]['index_share_pct'],50.0)
+                private = (full_field.replace('totalDirect=2','totalDirect=0')+
+                           ' pairedDepth=1 totalPaired=2 depthCopies=2 depthBytes=66355200 totalDepthBytes=132710400')
+                logfile.write_text(private)
+                result = summarize160(dx)
+                self.assertTrue(result['valid'])
+                self.assertEqual(result['field12'][kind]['depth_copy_bytes'],132710400)
+                for bad in ('totalDirect=1','totalPaired=3','totalDepthBytes=0','depthCopies=4','depthBytes=5'):
+                    logfile.write_text(private+' '+bad)
+                    self.assertFalse(summarize160(dx)['valid'])
+                for invalid in ('seenDraws=0', 'seenIndices=16', 'totalDirect=3'):
+                    logfile.write_text(full_field+' '+invalid)
+                    self.assertFalse(summarize160(dx)['valid'])
+                for bad in ('',field+field,field.replace('submitted=2','submitted=3'),field.replace('Draws=128','Draws=0')):
+                    logfile.write_text(text + bad)
+                    self.assertFalse(summarize160(dx)['valid'])
+            # A grouped model batch is native terrain evidence only when
+            # both independent numerators and their real denominators exist.
+            (dx/'run.json').write_text(json.dumps(dict(settings,ini=['NativePresent12=1'],expected_surface=[11,22,8])))
+            logfile.write_text(text)
+            self.assertIn('measured render surface differs from the requested profile',summarize160(dx)['issues'])
+            active = dict(settings,ini=['NativePresent12=1','NativeField12=1','NativeFieldShadow12=1'],
+                          mesh12_mode='joint',mesh12_clip='1',mesh12_dense=True)
+            (dx/'run.json').write_text(json.dumps(active))
+            init = '\n[00:00:01.030] MESH12 installed=1 verified=1 proof=0 main=1 shadow=1 grouping=1/1 joint=1 clip=1 focus=0 dense=1'
+            sample = ('\n[00:00:01.040] MESH12 submitted pass=0 view=4 count=4 indices=20 field=1 model=3 '
+                      'directDepth=0 copiedDepth=1 cutouts=1 textures=1'
+                      '\n[00:00:01.060] MESH12 coverage pass=0 views=120 models=40 seenDraws=40 seenIndices=1000 '
+                      'accepted=3 batches=1 native=3 nativeIndices=15 replayed=0 refused=0 tests=0 exact=0 proof=0 '
+                      'fieldSeen=30 fieldIndices=400 fieldAccepted=1 fieldNative=1 fieldNativeIndices=5 '
+                      'mixed=1 mixedExact=0 fieldReplayed=0 cutouts=1 cutoutNative=1 cutoutExact=0 textures=1')
+            native = text+init+sample+sample.replace('pass=0','pass=3')
+            logfile.write_text(native)
+            result = summarize160(dx)
+            self.assertTrue(result['valid'],result['issues'])
+            self.assertEqual(result['mesh12']['passes']['3']['fieldNative'],1)
+            self.assertFalse(result['field12'])
+            for bad in (text, text+init+sample,native.replace('dense=1','dense=0'),
+                        native.replace('fieldNative=1','fieldNative=0'),native.replace('cutoutNative=1','cutoutNative=0'),
+                        native.replace('copiedDepth=1','copiedDepth=0')):
+                logfile.write_text(bad)
+                self.assertFalse(summarize160(dx)['valid'])
+            (dx/'run.json').write_text(json.dumps(dict(settings,ini=['NativePresent12=1','NativeFieldColor12=1'])))
+            logfile.write_text(text)
+            self.assertFalse(summarize160(dx)['valid'])
+            import stage_steel_primer
+            primer = {k:dict(source_sha256='a'*64,candidate_sha256='b'*64) for k in stage_steel_primer.FILES}
+            logfile.write_text(text)
+            (dx/'run.json').write_text(json.dumps(dict(settings,primer_pose=primer)))
+            self.assertTrue(summarize160(dx)['valid'])
+            rig = stage_steel_primer.FRAME_RIG
+            primer[rig] = dict(source_sha256=None,candidate_sha256='c'*64)
+            for framed in (False, True):
+                (dx/'run.json').write_text(json.dumps(dict(settings,primer_pose=primer,primer_frame=framed)))
+                self.assertEqual(summarize160(dx)['valid'],framed)
+            native = ('\n[00:00:01.110] PERF PRIMERDEATH owner=1234 mark=7031 kind=centipede parts=8 bodies=A,B,C,D,E,F,1,2'
+                      '\n[00:00:01.110] PERF PRIMERMOTION owner=1234 mark=7031 first_body=A age=0 live=FF lookahead=0.5000\n')
+            filed = dict(settings,primer_pose=primer,primer_frame=True,primer_lookahead=True)
+            (dx/'run.json').write_text(json.dumps(filed))
+            for invalid in ('', native.replace('0.5000','0.0000'), native.replace('first_body=A','first_body=B'),
+                            native.replace('live=FF','live=01'), native.replace('age=0','age=1')):
+                logfile.write_text(text+invalid)
+                self.assertFalse(summarize160(dx)['valid'])
+            for distance,expected in ((1.,True),(.5,False),(True,False),(1.5,False),('1',False)):
+                (dx/'run.json').write_text(json.dumps(dict(filed,primer_distance=distance)))
+                logfile.write_text(text+native.replace('0.5000','1.0000'))
+                self.assertEqual(summarize160(dx)['valid'],expected)
+            logfile.write_text(text+native)
+            for framed,lookahead,expected in ((True,True,True),(False,True,False),(True,1,False)):
+                (dx/'run.json').write_text(json.dumps(dict(settings,primer_pose=primer,primer_frame=framed,
+                                                          primer_lookahead=lookahead)))
+                self.assertEqual(summarize160(dx)['valid'],expected)
+            logfile.write_text(text)
+            (dx/'run.json').write_text(json.dumps(dict(settings,primer_frame=True,primer_lookahead=True)))
+            self.assertFalse(summarize160(dx)['valid'])
+            primer[rig]['candidate_sha256']=None
+            (dx/'run.json').write_text(json.dumps(dict(settings,primer_pose=primer,primer_frame=True)))
+            self.assertFalse(summarize160(dx)['valid'])
+            primer.pop(rig)
+            primer.pop(next(iter(primer)))
+            (dx/'run.json').write_text(json.dumps(dict(settings,primer_pose=primer)))
+            self.assertFalse(summarize160(dx)['valid'])
+            settings.update(shared_terrain=dict(source_sha256='source',candidate_sha256='temporary',
+                                                slots=144, definitions=11, removed=['retired.fmb']),
+                            map_sha256='temporary',installed_map_sha256='source')
+            (dx/'run.json').write_text(json.dumps(settings))
+            logfile.write_text(text)
+            self.assertTrue(summarize160(dx)['valid'])
+            for key, bad in [('slots', 143), ('source_sha256', 'other'), ('removed', []),
+                             ('candidate_sha256', 'source'), ('definitions', 0)]:
+                invalid = dict(settings, shared_terrain=dict(settings['shared_terrain'], **{key:bad}))
+                (dx/'run.json').write_text(json.dumps(invalid))
+                self.assertFalse(summarize160(dx)['valid'])
+            ref = Path(temp)/'reference'
+            ref.mkdir()
+            (ref/'vehiclecrew.log').write_text(text)
+            settings.update(nonmap_sha256='unchanged',machine={'game_peak_commit_mb':1024})
+            settings['shared_terrain']['identical']={'retired.fmb':dict(source='kept.fmb',sha256='a'*64)}
+            (dx/'run.json').write_text(json.dumps(settings))
+            ref_settings = dict(settings, map_sha256='source',shared_terrain=None,machine={'game_peak_commit_mb':1536})
+            (ref/'run.json').write_text(json.dumps(ref_settings))
+            self.assertEqual(compare_terrain(ref,dx)['saved_commit_mb'],512)
+            self.assertEqual(compare_terrain(dx,ref)['saved_commit_mb'],512)
+            for change in (dict(nonmap_sha256='different'),dict(map_sha256='unknown'),dict(plugins={}),dict(machine={})):
+                (ref/'run.json').write_text(json.dumps(dict(ref_settings,**change)))
+                with self.assertRaises(ValueError):
+                    compare_terrain(dx,ref)
+            settings['ini'].append('NativeCloud12=1')
+            (dx/'run.json').write_text(json.dumps(settings))
+            first = '\n[00:00:02.510] GPUFX CLOUD12 view=0 frames=1 raster=1 failed=0 last=active'
+            group = '\n[00:00:07.511] GPUFX CLOUD12 view=0 frames=600 raster=600 failed=0 last=active'
+            logfile.write_text(text + first + group)
+            score = summarize160(dx)
+            self.assertTrue(score['valid'] and score['native_cloud12'])
+            self.assertEqual(score['cloud12']['raster'], 600)
+            for cloud in ('', first, group.replace('raster=600', 'raster=599'),
+                          group.replace('failed=0', 'failed=1'), first.replace('frames=1', 'frames=x') + group,
+                          first.replace('raster=1 failed=0', 'raster=0 failed=1') + group):
+                logfile.write_text(text + cloud)
+                self.assertFalse(summarize160(dx)['valid'])
+            msaa8, _, _, _ = make(8)
+            msaa4, run, log, src = make(4)
+            score = summarize160(msaa4)
+            self.assertTrue(score['stable160'])
+            self.assertEqual(score['slow_sim_periods'], [])
+            self.assertFalse(score['full_speed_160'])  # Present still misses the budget.
+            self.assertEqual((score['frames'], score['late'], score['passed_periods']), (1600, 16, 2))
+            self.assertEqual((score['fps'], score['missed_pct']), (160., 1.))
+            self.assertEqual(score['particles']['ran'], 1800)
+            self.assertEqual(score['crossed'], dict(game=10, fence=4, tail=2, unknown=0))
+            self.assertEqual(score['peak_objects']['enemies'], 123)
+            self.assertEqual(score['cpu']['step_ms'], 4.)
+            self.assertEqual(score['present']['own_ms'], 4.)
+            self.assertEqual(score['present']['prev2_ms'], 15.)
+            self.assertEqual(score['present']['passed_periods'], 0)
+            self.assertEqual(score['present']['missed_pct'], 2.)
+            report = json.loads((msaa4/'budget160.json').read_text())
+            self.assertEqual(report['phases'][0]['main_thread']['projected_ms_per_second_at_160'], 779.7)
+            self.assertEqual(report['windows'][1]['latency']['gap_p99'], 8.9)
+            self.assertEqual(set(compare_msaa(msaa8, msaa4)), {4, 8})
+
+            for key in ('mission_sha256', 'plugins', 'setup_sha256', 'map_sha256', 'points_sha256', 'shots', 'requested_s'):
+                (msaa4/'run.json').write_text(json.dumps(dict(run, **{key: {**run['plugins'], 'extra': 'x'} if key == 'plugins' else 'x'})))
+                with self.assertRaises(ValueError, msg=key):
+                    compare_msaa(msaa8, msaa4)
+            (msaa4/'run.json').write_text(json.dumps(run))
+            # FPS rounds up to 160 but the exact integer threshold misses by one tick.
+            log.write_text(src.replace(' ticks=50000000 hz=', ' ticks=50000001 hz='))
+            self.assertEqual(summarize160(msaa4)['passed_periods'], 0)
+            log.write_text(src.replace(' late=8 ticks=', ' late=9 ticks='))
+            self.assertFalse(summarize160(msaa4)['stable160'])
+            for new in (src.replace('actual=4', 'actual=8'), src.replace('original=8', 'original=4'),
+                        src.replace('samples 4', 'samples 8'), src.replace('PERF MSAA ', 'PERF MISSING '),
+                        src + '\n[00:00:09.100] PERF MSAA refused: swap chain and back buffer disagree',
+                        src + '\n[00:00:09.001] PERF MSAA requested=4 original=8 actual=4 quality=1',
+                        src.replace('PERF PRESENT160', 'PERF MISSING'), src.replace('dropped=0', 'dropped=1'),
+                        src.replace('PERF OBJECTS', 'MISSING'), src.replace('period=13', 'period=14')):
+                log.write_text(new)
+                self.assertFalse(summarize160(msaa4)['valid'])
+                with self.assertRaises(ValueError):
+                    compare_msaa(msaa8, msaa4)
+            for broken in (src.replace('late_stepped=6', 'late_stepped=10'), src.replace('900 ran', '800 ran'),
+                           src.replace('ticks=50000000 hz=', 'ticks=1 hz=')):
+                log.write_text(broken)
+                with self.assertRaises(ValueError):
+                    summarize160(msaa4)
+            log.write_text('\n'.join(r for r in src.splitlines() if 'PERF170 ' in r))
+            self.assertIsNone(summarize160(msaa4))   # never infer a pass from historical 170 Hz data alone
 
     def test_170_phase_boundaries_and_missing_scopes(self):
         from combined_bench import _phase_budgets

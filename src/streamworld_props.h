@@ -7,6 +7,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 
 namespace buildingdata { struct Model; }
 namespace crew {
@@ -20,6 +21,15 @@ bool StreamWorldPropsOpenGround(double x,double z,double& ox,double& oz) noexcep
 // stream's); the tick takes them.
 void StreamWorldPropsBlockIn(std::int32_t bx,std::int32_t bz,double originX,double originY,double originZ) noexcept;
 void StreamWorldPropsBlockOut(std::int32_t bx,std::int32_t bz) noexcept;
+// The terrain worker has finished cooking this block. Warm only the
+// matching landscape's immutable rows. A stale worker cannot seed a new map.
+namespace streamworld::fringe {class Landscape;}
+void StreamWorldPropsPrime(const streamworld::fringe::Landscape* land,std::int32_t bx,std::int32_t bz) noexcept;
+// Predicted impacts, including support targets. Persistent world coordinates.
+// No terrain access, so callers may still hold the stream lock.
+namespace streamworld {struct FarShell;}
+void StreamWorldPropsFarBlast(const streamworld::FarShell& shot,bool native=false) noexcept;
+void StreamWorldPropsImpact(double worldX,double worldZ,double radius,unsigned holdMs=2000) noexcept;
 // TP::kAfterHudPublish after StreamWorldTick (game thread).
 void StreamWorldPropsTick() noexcept;
 // RP::kMissionState after ResetStreamWorld: the run's props let go (their objects are the ended map's scene's), the
@@ -53,6 +63,13 @@ struct StreamPropBuilding {
 };
 // Any thread (the Preload ctor runs on a worker): the prop laid out under `record`, false none (or no structure).
 bool StreamPropBuildingOf(std::uint32_t record,StreamPropBuilding& out) noexcept;
+namespace gpufx::worldgeo {struct Shapes;}
+// Renderer/air only. Includes a single-slab building whose stock breakage
+// is not owned by the storey simulation. The returned mesh set is immutable.
+struct StreamPropView : StreamPropBuilding {
+    std::shared_ptr<const gpufx::worldgeo::Shapes> shapes;
+};
+bool StreamPropViewOf(std::uint32_t record,StreamPropView& out) noexcept;
 // Any thread: the record the prop is laid out under here (false: not laid out now).
 bool StreamPropRecordOf(std::uint64_t id,std::uint32_t& record) noexcept;
 // The prop's storey count from the table (0: no such prop, or no structure).

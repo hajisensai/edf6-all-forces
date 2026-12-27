@@ -1,0 +1,49 @@
+# 钢铁洪流地形内存核验
+
+## 哪些数据可以共享
+
+地图生成的顺序见 `tools/steel_tide.py` 的 `isolate_ground`、`tools/steel_airfield.py` 的
+`clear_plants` 和 `pylib/streamworld_extend.py` 的 `extend`。机场会移除跑道下的植被并同步修改
+MAPO 的高度数组。即使旧地面已经移到地下 40 km，原版 `0x140570` 仍从 FMB 表 2 和 MAPO 读取
+地表植被。只比较地形网格就改写整个文件引用会改变树木和碰撞。
+
+| 范围 | 条件和生命周期 |
+|---|---|
+| 安装时的重复预载 | 仅限钢铁洪流已完整接管、已停用且移除原碰撞组的地形。同一模型族内比较整个 FMB 的 SHA-256，包含植被。只改 MAPB 定义的模型名链接和已经没有引用的外部声明，保留其余加载顺序。 |
+| 原版地面和机场地面的相同几何 | 仅限已知版本、完整串流平原、原版位置已停用、同场景同设备。逐一核对头、全部压缩叶和材质层的完整前缀。每个实例依然用自己的 FMB 初始化，保留植被表、世界矩阵、裁剪和原版释放路径。 |
+| 同一个停用地面内的重复混合权重 | 仅拦截 `0x10DBBF` 的 80 字节步长输入。四边与中央分别核对签名。每个首次解码批次单独持有原生引用，只复用同设备、同元素数且全部权重相同的缓冲。每个叶子的顶点、索引、层表、格网原点和材质常量独立。原版初始化等待全部工作线程后释放临时引用。 |
+| 活动地块 | 144 个活动槽的高度、地表、碰撞和修改仍独立，只有初始平面模板可共享。新地形、活动表面和未识别资源不进入停用地面缓存。 |
+
+## 临时对照与正式重建
+
+在项目根目录运行以下命令可在安装目录外生成一份临时地图。输入目录使用当前挂载的 MAP 目录。
+工具校验 FRINGE、STREAM、MAD 和全部地块。候选文件与原文件只允许在已核实的名字链接和预载列表上有差异。
+
+```powershell
+python -B tools/stage_steel_terrain.py --map-dir "<Mods>/MAP" --out build/terrain-check/AF_STEELTIDE.MAC
+```
+
+实测由 `tools/combined_bench.py --shared-terrain` 自动生成、临时覆盖并还原。对照组使用相同的
+插件、场景、画质和采样窗口，仅去掉该参数。核对两份 `run.json` 的 `nonmap_sha256`、插件和
+引擎摘要、`shared_terrain.identical` 以及 `unrestored`。比较进程提交峰值，同时报告系统可用
+提交额度和上限的变化。资源字节数、少执行的解码量与实际提交峰值分别计量。
+
+正式重建使用原有安装器的串流扩展步骤。单图升级由持有游戏锁的安装流程调用
+`install_streamworld.install_map`，撤销用 `rollback_map`。安装器从原图备份重建，校验模型指纹，
+更新账本和地图清单。任一参与判定的 FMB 改动都会让旧暂存结果失效。不要把测试候选手动覆盖到正式安装。
+
+## 离线检查
+
+`tests/test_streamworld.py` 的 `ExtendedTables` 和 `tests/test_install_streamworld.py` 覆盖同长异内容、
+活动摆放、残留碰撞、资源顺序、暂存来源变化和安装撤销。编译 `fieldshare_test` 后可运行无素材的
+引用生命周期测试，也可以传入下列七个参数，使用原版 DLL 私有映射、WARP 和本机地形文件核对。
+
+```powershell
+$map = "<Mods>/MAP"
+build/fieldshare_test.exe "<游戏目录>/EDF.dll" "$map/IG_HEIGEN507_2_EDF6DIG1.FMB" "$map/IG_HEIGEN507_2_EDF6DIG2.FMB" "$map/IG_HEIGEN601_ENKEIBOTTOM.FMB" "$map/IG_HEIGEN601_ENKEILEFT.FMB" "$map/IG_HEIGEN601_ENKEIRIGHT.FMB" "$map/IG_HEIGEN601_ENKEIUP.FMB"
+```
+
+实机日志中 `TERRAIN shared parked plain` 标识植被不同但几何相同的复用，
+`TERRAIN parked splat arrays` 统计各文件实际复用的权重数组与字节。若未命中、异步首次创建重合或
+签名不符，保留原版独立分配。天气贴图另外检查原始 RAB 目录和原生表，
+`unused groups ... skipped` 表明原版已提供所有键及高清配对。

@@ -29,7 +29,8 @@ LOG = 'bench.jsonl'
 SAMPLES = ('EDF6TR_GDF005_MISSION', 'EDF6TR_BMPT_MISSION', 'V505_TANK_MISSION')
 NAMES = {'EDF6TR_GDF005_MISSION': 'GDF-005', 'EDF6TR_BMPT_MISSION': 'BMPT', 'V505_TANK_MISSION': 'Blacker',
          'V601_TANK_AI': 'Varius', 'FOOT': 'Gallic'}
-PICTURES = 2 + 13                 # gunpunch_bench_logic.h: kBeforeCount and kAfter
+OFFSETS = (-2, -1, 1, 2, 3, 4, 5, 6, 8, 11, 15, 22, 30, 60, 90)  # kBeforeCount and kAfter
+PICTURES = len(OFFSETS)
 # What a pass needs. The design's own words where it has them (docs/plans/feature-gun-punch.md); the rest is what tells a
 # working effect from none.
 WHITE_HOT = 235                   # 「前 2～3 帧白热」: the fire's peak within three frames
@@ -69,23 +70,43 @@ def picture(path: str) -> np.ndarray:
 
 
 # --- One shot's pictures ---
+def rgb_delta(frame: np.ndarray, base: np.ndarray) -> np.ndarray:
+    # Three explicit RGB planes avoid a variable-length reduction at every pixel.
+    delta = np.abs(frame - base)
+    return np.maximum(np.maximum(delta[..., 0],delta[..., 1]),delta[..., 2])
+
+
+def noise_limit(before: list[np.ndarray]) -> float:
+    if len(before)<2:
+        return 20.0
+    return max(20.0,float(np.percentile(rgb_delta(before[0],before[-1]),99.5)) + 8.0)
+
+
 def change(before: list[np.ndarray], after: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """(where `after` differs from the frame before the shot past the scene's noise, its luminance)."""
-    base = before[-1]
-    noise = np.abs(before[0] - base).max(axis=2) if len(before) > 1 else np.zeros(base.shape[:2], np.float32)
-    limit = max(20.0, float(np.percentile(noise, 99.5)) + 8.0)
-    return np.abs(after - base).max(axis=2) > limit, after @ LUMA
+    """Pixels beyond the measured pre-shot noise, plus their source frame's luminance."""
+    return rgb_delta(after,before[-1]) > noise_limit(before), after @ LUMA
 
 
 def fire(before: list[np.ndarray], after: np.ndarray, white_hot: bool = True) -> float:
     """The part of the picture that is fire: far brighter than before, and white-hot or orange (sunlit dust and smoke
     are as bright, but grey or tan). What the heat haze only moved is not: a pixel must beat all that was within its reach.
     white_hot False: orange only (a flame cools through it; the round's own white trail and sunlit cloud come later)."""
-    last = before[-1]
-    luma, red = after @ LUMA, after[..., 0] - after[..., 2]
-    white = (luma > 245) & (luma - around(last @ LUMA) > 30)
-    orange = (red > 110) & (after[..., 0] > 200) & (luma - last @ LUMA > 50) & (red - around(last[..., 0] - last[..., 2]) > 30)
-    return float((white | orange if white_hot else orange).mean())
+    return fire_fraction(fire_reference(before[-1]),after,after @ LUMA,white_hot)
+
+
+def fire_reference(last: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    # This data is immutable for the duration of one shot only.
+    light = last @ LUMA
+    return light, around(light), around(last[..., 0]-last[..., 2])
+
+
+def fire_fraction(reference, after, luma, white_hot):
+    light, white_bound, red_bound = reference
+    red = after[..., 0]-after[..., 2]
+    orange = (red>110) & (after[..., 0]>200) & (luma-light>50) & (red-red_bound>30)
+    if white_hot:
+        orange |= (luma>245) & (luma-white_bound>30)
+    return float(orange.mean())
 
 
 def around(x: np.ndarray) -> np.ndarray:
@@ -152,17 +173,21 @@ def shot(folder: str, one: dict) -> dict:
     out['barrel'], out['left'] = barrel(one['frames'])
     if not before:
         return out
+    base = before[-1]
+    limit = noise_limit(before)
+    reference = fire_reference(base)
     if len(before) > 1:
-        out['noise'] = float(change(before, before[0])[0].mean())
+        out['noise'] = float((rgb_delta(before[0],base)>limit).mean())
     rel = {p['want']: p['rel'] for p in one['pictures']}
     for want in sorted(w for w in shots if w > 0):
-        mask, luma = change(before, shots[want])
+        mask = rgb_delta(shots[want],base)>limit
+        luma = shots[want] @ LUMA
         out['area'][want] = float(mask.mean())
         light = float(np.percentile(luma[mask], 99.9)) if mask.any() else 0.0
         out['peak_all'] = max(out['peak_all'], light)
         if want <= 3:
             out['peak'] = max(out['peak'], light)
-        burning = fire(before, shots[want], want <= FLAME_LAST)
+        burning = fire_fraction(reference,shots[want],luma,want <= FLAME_LAST)
         if want == 1:
             out['fire'] = burning
         if burning > 2e-4:
@@ -308,6 +333,16 @@ def sheet(folder: str, name: str, pair: dict[str, dict], wide: int = 300) -> str
     return path
 
 
+def coverage_problem(one: dict) -> str | None:
+    pictures = one['pictures']
+    wants = sorted(p['want'] for p in pictures)
+    late = [(p['want'], p['rel']) for p in pictures if p['want'] != p['rel']]
+    if wants == list(OFFSETS) and not late:
+        return None
+    missing = sorted(set(OFFSETS) - set(wants))
+    return f"set {one['set']} has {len(wants)} of {PICTURES} pictures, missing {missing}, timing mismatches {late}"
+
+
 def report(folder: str, vehicles: list[str], foot: bool, problems: list[str] | None = None) -> int:
     """Prints the table and the verdict; 0 when it passed."""
     sets = load(folder)
@@ -325,6 +360,10 @@ def report(folder: str, vehicles: list[str], foot: bool, problems: list[str] | N
         pair = {tag: last[(row, mode, tag)] for tag in ('off', 'on') if (row, mode, tag) in last}
         s = {tag: shot(folder, one) for tag, one in pair.items()}
         for tag in s:
+            # Reference guns have no visual threshold, but still need a
+            # full, correctly timed sequence to support a comparison.
+            if gap := coverage_problem(pair[tag]):
+                bad.append(f'{name} {tag}: {gap}')
             one, why = s[tag], ini_problem(pair[tag])
             if why:
                 bad.append(f'{name}: {why}')

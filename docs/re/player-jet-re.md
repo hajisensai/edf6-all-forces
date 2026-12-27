@@ -4,12 +4,16 @@ EDF.dll TimeDateStamp 0x678CCB46，地址都是 RVA。置信度：**H** = 反汇
 
 ## 1. 机体与身份
 
+调用游戏分配器取得 0x2030 字节，直接执行共用的 `VehicleHelicopterBase` 初始化函数（0x64E3D0）。主表继承公共的 62 槽，另设两个挂载回调，辅助接口在 +0x120。保留引擎的基类 RTTI 以供原生载具转换。两个删除入口均调用基类 0x64F750，按标志使用 0x2030 的大小释放。没有调用 506 的构造函数或借用它的实时分派表。新旧包、专用机与原版直升机混合登机由 `tests/autopilot/wind_flight_run.py` 检查。
+
+2026-12-26 混合实机检查使用同场 Eros 和专用机。战斗机在 108 米离地高度、187 米/秒时离机，约 12 毫秒后记录到弹射，随后出现降落伞并可切断。弹射、伞和救援请求按本地驾驶员保留对象和控制块，离机后仍要核对归属。双手柄同时离机已有离线测试，尚未实机确认。
+
 | 事实 | 来源 | 置信度 |
 |---|---|---|
-| 玩家机和 NPC 战机一样是 `Vehicle506_Helicopter`（vtable 0x17DB238），SGO 从 `V506_HELI` 派生 | jet.cpp / testrange/gen.py JETS | H |
-| 用速度增益 k（`veh+0x162C`，SGO `mission_setup[1][0]` / `vehicle_setup[1][0]`）当标记：7201 战斗机、7202 攻击机。标记区间表只有一份（body506.cpp `kMarks`：喷气机 7001–7099、潜舰 7101、玩家机 7201–7299），`IsPlayerJet` 走 `BodyOf`，不再各自比较浮点 | body506.cpp | H |
-| crew.cpp `Crew()` 对这两个标记不派 NPC（`IsPlayerJet`），空机一直停着 | 本次改动 | H（代码） |
-| 每帧两段：slot 55 输入（原版之后，crew.cpp InputHook → `PlayerJetFrame`）算速度；slot 57 物理 0x61B710 只由 body506.cpp 挂一次，按标记分发到 `PlayerJetBodyStep`，用 0x11B18F0 / 0x11B1760 写刚体线速度和角速度 | jet.cpp 同款 | H |
+| 玩家专用战斗机 7201 与攻击机 7202 使用 `EDF6VC_FixedWing`，有自己的工厂、主表和辅助表。仍从 V506 的 SGO 取得造型、挂点和碰撞资料 | aircraft_class.cpp、pylib/fixed_wing.py、vcobjects.py | H |
+| 旧资源的 506 表加 7201/7202 识别为专用机。新类的身份由表决定，`mission_setup[1][0]` 与 `vehicle_setup[1][0]` 只选择机型。构造时 `+0x162C` 仍为零 | body506.cpp、aircraft_class_native_audit.py | H |
+| 新表 slot 49/50/55 驱动登机、任务乘员和输入，slot 48 处理后坐力。座位与武器数据通过原生兼容函数读取，NPC 不会自动征用空机 | crew.cpp、mission_crew.cpp、physical_recoil.cpp | H |
+| slot 57 直接将求解器结果交给 `PlayerJetBodyStep` 并写回线速度和角速度。自主动力关闭时让重力、接地和远端权威继续起作用，始终跳过 506 旋翼步骤。slot 9 处理水面消息后交给原生公共处理器 | body506.cpp | H |
 | 机身部件索引 `veh+0x1530` 在换了外形的模型里是 -1，坠毁流程不检查就读；用 0x6EA4B0 按 `bomber501` / `bomber401` / `body` 找回来（body506.cpp `FixBodyPart506`，与潜舰共用） | jet.cpp 同款 | H |
 | 移动区域收缩 `veh+0xE00` 驾驶时设 -1e6（不被空气墙夹回），下机还原 | docs/re/map-edge-re.md | H |
 

@@ -111,11 +111,12 @@ void Glimmer(const float* pos,const float* basis,float beat,float progress,bool 
             e.vel[i]=outward*2.4f-basis[i+8]*1.3f;
         }
         e.kind=frenzy ? gpufx::ModelPuff::crimson : gpufx::ModelPuff::mist;
+        e.ornament=!frenzy;
         e.count=2;e.spread=1.25f;e.size=1.8f;
         gpufx::QueueModelPuff(e);
         if(frenzy)continue;
         for(int i=0;i<3;++i)e.pos[i]=pos[i]+basis[i]*sign*1.1f-basis[i+8]*(1.f+6.f*progress);
-        e.count=2;e.spread=.58f;e.size=1.35f;
+        e.count=2;e.spread=.58f;e.size=1.35f;e.secondary=true;
         gpufx::QueueModelPuff(e);
     }
 }
@@ -130,7 +131,7 @@ void Unfurl(const float* pos,const float* basis) noexcept {
         }
         e.spread=1.55f;e.size=2.6f;e.count=3;e.kind=gpufx::ModelPuff::crimson;
         gpufx::QueueModelPuff(e);
-        e.size=.19f;e.count=14;e.kind=gpufx::ModelPuff::fleck;
+        e.size=.19f;e.count=14;e.kind=gpufx::ModelPuff::fleck;e.ornament=true;
         gpufx::QueueModelPuff(e);
     }
 }

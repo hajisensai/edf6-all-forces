@@ -9,7 +9,15 @@
 //    collapse queue: crack (a short wait), then the group comes loose (DetachBuildingGroup: it sags / tips and falls) and,
 //    in ini BuildingCollapseMode=shatter, breaks into the native pre-broken pieces where it is then (docs/re/building-collapse-re.md);
 //  - a group that cannot move (no movable collision binding) breaks in place instead.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include "building_structure_runtime.h"
+#include "building_airflow_compile.h"
+#include "edf41classes.h"
+#include "heli.h"
+#include "origin_shift.h"
+#include "worker_end.h"
 #include "blast_effects.h"
 #include "building_blast_push.h"
 #include "building_index.h"
@@ -32,8 +40,15 @@
 #include "streamworld_props.h"
 #include "gpufx/gpufx.h"
 #include "gpufx/gpufx_layers.h"
+#include "gpufx/gpufx_world_geometry.h"
+#include "gpufx/gpufx_world_actors.h"
+#include "thermal_models.h"
+#include "streamworld.h"
+#include "gpufx/gpufx_world_mesh.h"
+#include "gpufx/gpufx_world_detail_worker.h"
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -69,6 +84,8 @@ using Release=void(__fastcall*)(Byte*,Hit*,Byte*,bool,bool);
 using FindHit=void(__fastcall*)(Hit*,Byte*,Byte*);
 using CrashRequestFn=void(__fastcall*)(Byte*,std::uint32_t,void*,const float*,void*,unsigned char);
 BuildingMap currentMap=nullptr;
+void AirStreaming(unsigned record) noexcept;
+void AirDirty(unsigned record) noexcept;
 std::atomic<bool> ready{false};
 bool quakeReady=false;
 
@@ -330,6 +347,7 @@ void __fastcall PreloadRegisterGroups(Byte* manager,Byte* group,unsigned char fl
     auto* preload=group-0xC0;
     if(preload==preloadBuild.preload) {
         ApplyPreloadModes(preload,preloadBuild.separate,buildingdata::PreloadPhase::kBuilt);
+        if(Readable(preload,0x40))AirStreaming(At<unsigned>(preload,0x3c));
         preloadBuild={};
     }
     reinterpret_cast<void(__fastcall*)(Byte*,Byte*,unsigned char)>(image+0x10a830)(manager,group,flag);
@@ -453,7 +471,8 @@ struct Event {
     }
     // null when every installed part has exactly one live record of this placement; else what differs. The parts past
     // `built` are not laid out: no record, never present.
-    const char* Match(const buildingdata::Model& candidate) {
+    const char* Match(const buildingdata::Model& candidate,bool forRays=false,
+                      std::vector<unsigned char>* air=nullptr) {
         Byte* entry=At<Byte*>(object,0x1b8);
         if(!Readable(entry,0x1c) || At<int>(entry,8)!=static_cast<int>(built))return "descriptor count differs";
         Byte* descriptors=entry+At<int>(entry,4);
@@ -464,6 +483,7 @@ struct Event {
         records=table;partOf.assign(count,kNoPart);
         native.assign(candidate.parts.size(),nullptr);
         present.assign(native.size(),0);
+        if(air)air->assign(native.size(),0);
         const auto ordinals=DescriptorIndex(descriptors,built);
         for(std::size_t i=0;i<count;++i) {
             Byte* rec=table+i*kRecord;
@@ -483,8 +503,10 @@ struct Event {
             const bool body=reinterpret_cast<bool(__fastcall*)(Byte*)>(image+0x17e7a0)(rec);
             if(candidate.VisualOnly(k) && body)return "a visual part has a body (other physics installed)";
             const bool drawn=(At<unsigned short>(draw,0x24)&1u)!=0;
-            present[k]=buildingmotion::PartPresent(candidate.VisualOnly(k),drawn,body);
-            if(!drawn && body && Cfg().debug) {
+            if(air)(*air)[k]=static_cast<unsigned char>((drawn ? 1 : 0)|(body ? 2 : 0));
+            present[k]=forRays ? gpufx::worldgeo::LivePart(candidate.VisualOnly(k),drawn,body) :
+                                 buildingmotion::PartPresent(candidate.VisualOnly(k),drawn,body);
+            if(!forRays && !air && !drawn && body && Cfg().debug) {
                 static unsigned reports=0;
                 if(reports++<16)Log("BUILDING live collision with hidden draw record=%u part=%u",Record(),k);
             }
@@ -778,6 +800,7 @@ void RootOnly(Byte* object,Byte* gdi) {
     reinterpret_cast<Release>(image+kRelease)(object,&hit,root,true,true);
 }
 void FinishEvent(Event& e) {
+    if(e.changed && e.model)AirDirty(e.Record());
     if(!e.changed || !e.model || At<Byte>(e.object,0x188))return;
     e.Settle();
     UpdateBuildingVisualParts(e.object,*e.model,e.native,e.present);
@@ -959,6 +982,62 @@ bool Record(Byte* object,unsigned& value) {
     if(!Readable(preload,0x40))return false;
     value=At<unsigned>(preload,0x3c);return true;
 }
+// MapMgr's weak slots in bounded slices. Looking up an unrecognised
+// building through LockBuilding's synchronous gameplay fallback would
+// scan the whole city in one frame. A slot carries no native reference
+// and must be locked and checked afresh before use.
+struct RayIndex {
+    const Byte* table=nullptr;
+    std::size_t count=0,cursor=0;
+    ULONGLONG scanned=0,lastStep=~ULONGLONG{0};
+    bool reported=false;
+    std::unordered_map<unsigned,std::size_t> slots;
+    void Clear() noexcept {table=nullptr;count=cursor=0;scanned=0;lastStep=~ULONGLONG{0};reported=false;slots.clear();}
+    bool Current() {
+        const auto* manager=At<const Byte*>(image,0x20b2990);
+        if(!Readable(manager,0x158)){Clear();return false;}
+        const auto* data=At<const Byte*>(manager,0x140);
+        const auto size=At<std::size_t>(manager,0x150);
+        if(!data || !size || size>0x100000){Clear();return false;}
+        if(data!=table || size<count)Clear();
+        table=data;count=size;
+        return true;
+    }
+    void Tick() {
+        if(!ready.load() || !currentMap || !Cfg().enabled || lastStep==GameMs())return;
+        const auto map=currentMap();
+        if(!map || map->buildings.placements.empty() || !Current())return;
+        lastStep=GameMs();
+        if(cursor==count) {
+            if(GetTickCount64()-scanned<1000)return;
+            cursor=0;
+        }
+        const auto end=(std::min)(count,cursor+48);
+        if(!Readable(table+cursor*16,(end-cursor)*16)){Clear();return;}
+        for(;cursor<end;++cursor) {
+            Strong held;
+            reinterpret_cast<Strong*(__fastcall*)(Strong*,const Byte*)>(image+0x113a70)(&held,table+cursor*16);
+            unsigned id=0;
+            if(Record(held.object,id) && map->buildings.Find(id)) {
+                const bool live=!At<Byte>(held.object,0x188);
+                const auto before=slots.size();
+                gpufx::worldgeo::ObserveSlot(slots,id,cursor,live);
+                if(!live && slots.size()<before)AirDirty(id);
+            }
+        }
+        if(cursor==count)scanned=GetTickCount64();
+    }
+    bool Lock(unsigned record,Strong& out) {
+        auto it=slots.find(record);
+        if(it==slots.end())return false;
+        if(it->second>=count || !Readable(table+it->second*16,16)){slots.erase(it);return false;}
+        reinterpret_cast<Strong*(__fastcall*)(Strong*,const Byte*)>(image+0x113a70)(&out,table+it->second*16);
+        unsigned id=0;
+        if(Record(out.object,id) && id==record && !At<Byte>(out.object,0x188))return true;
+        slots.erase(it);AirDirty(record);return false;
+    }
+};
+RayIndex rayIndex;
 bool LockBuilding(unsigned record,Strong& out) {
     // A streamed prop is not in MapMgr+0x140: its object is streamworld_props' (already the MapObject_Base).
     if(StreamPropObject(record,out.object,out.control)) {
@@ -1042,6 +1121,239 @@ void LoosenDue(unsigned record,std::vector<Pending>& due,std::vector<Pending>& l
 }
 }
 
+namespace {
+// MAPO part record, the same relative offsets and transform order as
+// pylib/building_geometry.py descriptors / placed. The DSTR bounds must
+// independently agree before any triangle is used.
+bool RayDescriptor(const Byte* rec,gpufx::worldgeo::PartFrame& part,wchar_t (&name)[128]) {
+    const auto* descriptor=At<const Byte*>(rec,0x110);
+    if(!Readable(descriptor,0x24))return false;
+    const auto pos=At<int>(descriptor,12),rotation=At<int>(descriptor,8),filename=At<int>(descriptor,0x20);
+    constexpr int range=64*1024*1024;
+    if(!filename || pos<=-range || pos>=range || rotation<=-range || rotation>=range ||
+       filename<=-range || filename>=range || (filename&1))return false;
+    if(pos) {
+        if(!Readable(descriptor+pos,sizeof(part.local)))return false;
+        std::memcpy(&part.local,descriptor+pos,sizeof(part.local));
+    }
+    if(rotation) {
+        if(!Readable(descriptor+rotation,sizeof(part.attitude)))return false;
+        std::memcpy(&part.attitude,descriptor+rotation,sizeof(part.attitude));
+    }
+    return part.Normalize() && gpufx::worldgeo::ListName(reinterpret_cast<const wchar_t*>(descriptor+filename),name);
+}
+void RayBuildings(Vec3 eye,gpufx::worldgeo::Mesh& out,gpufx::worldgeo::DetailPlan& detail) {
+    namespace geo=gpufx::worldgeo;
+    const auto map=currentMap();
+    const auto available=geo::PartBudget(out.size());
+    if(!available)return;
+    geo::Candidates candidates(geo::CandidateBudget(out.size()));
+    if(map && !map->buildings.placements.empty() && rayIndex.Current()) {
+        for(const auto& p:map->buildings.placements) {
+            const float d2=geo::Distance2(eye,V(p.pos));
+            if(d2<=geo::kReach*geo::kReach && rayIndex.slots.count(p.record))candidates.Offer(p.record,d2);
+        }
+    }
+    geo::OfferStreamed(eye,candidates);
+    candidates.Order();
+    if(!candidates.count)return;
+    const auto surfaces=map ? geo::BuildingMeshes(map->hash) : nullptr;
+    const auto limit=std::size_t(gpufx::rays::kMaxExtra);
+    std::size_t budget=available;
+    const auto before=out.size();
+    unsigned exact=0,dynamic=0;
+    for(unsigned i=0;i<candidates.count && budget && out.size()+geo::kBoxTriangles<=limit;++i) {
+        const auto id=candidates.rows[i].record;
+        Strong held;
+        StreamPropView streamed;
+        if(map && map->buildings.Find(id)) {
+            if(!rayIndex.Lock(id,held))continue;
+        } else {
+            unsigned actual=0;
+            if(!StreamPropObject(id,held.object,held.control) || !Record(held.object,actual) || actual!=id ||
+               !StreamPropViewOf(id,streamed))continue;
+        }
+        Byte* object=held.object;
+        if(!Readable(object,0x1f8) || At<Byte>(object,0x188))continue;
+        Vec3 pos{};float yaw=0;
+        if(!Placement(object,pos,yaw) || geo::Distance2(eye,pos)>geo::kReach*geo::kReach)continue;
+        const auto found=streamed.model ? Found{streamed.model,streamed.built} : ModelOf(map,id);
+        if(!found.model || !found.built || found.built>budget || Rejected(map,found.model))continue;
+        Event e{};e.object=object;e.preload=At<Byte*>(object,0x190);e.built=found.built;
+        if(!Readable(e.preload,0x328) || At<std::size_t>(e.preload,0x320)>budget+1)continue;
+        budget-=found.built;
+        // Read-only match. A renderer miss must never call Reject, loosen
+        // a part, change a collision binding, or affect a guest replay.
+        if(e.Match(*found.model,true))continue;
+        auto standing=e.present;
+        ExcludeMovingBuildingParts(object,standing);
+        const geo::Placement transform{pos,buildingmotion::Orientation({0,yaw,0})};
+        const auto original=[&](unsigned k,const buildingmotion::RigidMove* move) {
+            const auto& src=streamed.model ? streamed.shapes : surfaces;
+            if(!src || src->names.empty())return false;
+            geo::PartFrame frame{};wchar_t name[128]{};
+            if(!RayDescriptor(e.native[k],frame,name))return false;
+            const auto it=src->names.find(name);
+            const auto begin=out.size();
+            if(it==src->names.end() ||
+               !geo::ExactPart(it->second,frame,geo::MeshEnvelope(*src,name,frame,found.model->parts[k]),
+                               transform,move,eye,out,limit))return false;
+            if(!move)detail.Include(src,name,it->second,frame,transform,out.size()-begin);
+            if(streamed.model)++dynamic;
+            ++exact;return true;
+        };
+        geo::AppendBuilding(eye,transform,*found.model,e.built,e.present,standing,
+            [object](unsigned k,buildingmotion::RigidMove& move){return BuildingPartPose(object,k,move);},out,limit,original);
+    }
+    if(Cfg().debug && dynamic) {
+        static ULONGLONG last=0;
+        const auto now=GameMs();
+        if(!last || now<last || now-last>=5000) {
+            last=now;
+            Log("GPUFX DXR streamed candidates=%u verified_mdb=%u",candidates.count,dynamic);
+        }
+    }
+    if(Cfg().debug && (surfaces || dynamic) && !rayIndex.reported && out.size()>before) {
+        Log("GPUFX DXR buildings: %u candidates, %zu parts checked, %u MDB matches, %zu triangles",
+            candidates.count,available-budget,exact,out.size()-before);
+        rayIndex.reported=true;
+    }
+}
+}
+
+namespace {
+struct PoseCandidate {
+    const unsigned char* object=nullptr;
+    Vec3 root{};
+    float d2=0;
+    unsigned order=0;
+    bool operator<(const PoseCandidate& b) const noexcept {
+        return d2!=b.d2 ? d2<b.d2 : order<b.order;
+    }
+};
+
+// StreamWorldBodies is a game-thread observation, not an ownership token.
+// Check the current System reference before touching any object. Read the
+// current local position, not the previous tick's world position.
+bool RayCandidate(const unsigned char* o,Vec3 eye,PoseCandidate& candidate) noexcept {
+    if(!o)return false;
+    const auto* control=stepobj::ControlOf(o);
+    if(!control)return false;
+    __try {
+        if(At<std::int32_t>(control,stepobj::kCtrlUses)<=0 || At<const void*>(o,kSelfCtrl)!=control ||
+           (o[stepobj::kObjectFlags]&stepobj::kRemoved) || o[kDead])return false;
+        candidate.root=gpufx::worldgeo::Point(reinterpret_cast<const float*>(o+kPosition));
+        candidate.d2=gpufx::worldgeo::Distance2(candidate.root,eye);
+        candidate.object=o;
+        return candidate.d2>=2.25f && candidate.d2<=gpufx::worldgeo::kActorReach*gpufx::worldgeo::kActorReach;
+    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
+
+// The native AnimationModel and bounded bone contracts are shared with
+// the render pose pass and room preview (0x11005E0). Never keep a game
+// pointer past this call and never modify, pose, or wake the model.
+void RayBones(const PoseCandidate& item,Vec3 eye,gpufx::worldgeo::PoseSelection& out,unsigned& budget) noexcept {
+    __try {
+        const void* models[16]{};
+        const auto count=thermal::EnemyModelsLive(item.object,models,std::size(models));
+        if(!count)return;
+        const auto kind=thermal::SignatureLive(item.object);
+        const unsigned material=kind==thermal::Signature::organic ? 0u :
+            kind==thermal::Signature::machinery ? 1u : kind==thermal::Signature::insect ? 2u : 3u;
+        for(std::size_t m=0;m<count && budget;++m) {
+            const auto* skeleton=static_cast<const unsigned char*>(models[m])+0xA0;
+            const auto* bones=At<const unsigned char*>(skeleton,0x10);
+            const auto n=At<std::uint64_t>(skeleton,0x20);
+            if(!bones || !n || n>4096)continue;
+            const auto limit=(std::min)(budget,static_cast<unsigned>(n));
+            budget-=limit;
+            for(unsigned i=0;i<limit;++i) {
+                const auto* bone=bones+std::size_t(i)*0x110;
+                if(!bone[9] || At<unsigned>(bone,0xC)!=i)continue;
+                out.Bone(eye,item.root,material,reinterpret_cast<const float*>(bone+0xB0),
+                         reinterpret_cast<const float*>(bone+0xF0),reinterpret_cast<const float*>(bone+0x100));
+            }
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER){return;}
+}
+} // namespace
+
+void gpufx::worldgeo::CollectActors(const float* position,Actors& result) {
+    result.clear();
+    if(!position || !image || !stepobj::Period())return;
+    const auto eye=Point(position);
+    const auto& bodies=StreamWorldBodies();
+    if(bodies.empty() || !Finite(eye))return;
+    // The ceiling bounds tick cost in pathological crowds. Densest views
+    // retain the highest projected coverage, with no directional culling.
+    PoseCandidate rows[kActorRoots];
+    unsigned count=0,order=0;
+    for(const auto& b:bodies) {
+        PoseCandidate c{};
+        if(b.player || !RayCandidate(b.object,eye,c))continue;
+        c.order=order++;
+        if(count==kActorRoots) {
+            if(!(c<rows[0]))continue;
+            std::pop_heap(rows,rows+count);--count;
+        }
+        rows[count++]=c;
+        std::push_heap(rows,rows+count);
+    }
+    if(!count)return;
+    std::sort_heap(rows,rows+count);
+    static PoseSelection selection; // single simulation writer; copied values only
+    selection.Clear();
+    constexpr unsigned maxBones=8192;
+    unsigned budget=maxBones,scanned=0;
+    while(scanned<count && budget) {
+        RayBones(rows[scanned++],eye,selection,budget);
+        selection.FinishActor();
+    }
+    selection.Publish(result);
+    if(Cfg().debug) {
+        static ULONGLONG last=0;
+        const auto now=GameMs();
+        if(!last || now<last || now-last>=5000) {
+            last=now;
+            Log("GPUFX DXR actors candidates=%u scanned=%u represented=%u bones=%u valid=%u instances=%zu supplements=%zu",
+                order,scanned,selection.represented,maxBones-budget,selection.seen,result.size(),result.size()-selection.count);
+        }
+    }
+}
+
+void gpufx::worldgeo::Append(const float* eye,const std::shared_ptr<Mesh>& base,Details& details) noexcept {
+    if(!base || !eye || !Finite(Point(eye)) || base->size()>=rays::kMaxExtra || !image) {
+        details.reset();return;
+    }
+    auto& out=*base;
+    const auto before=out.size();
+    try {
+        DetailPlan plan;
+        AppendStreamTerrain(Point(eye),out);
+        AppendTerrain(Point(eye),out,out.size()+NativeGroundBudget(out.size()));
+        if(ready.load() && currentMap && BuildingModeInEffect())RayBuildings(Point(eye),out,plan);
+        Refine(base,std::move(plan),details,DetailWork::Start);
+        if(details && Cfg().debug && details->ready.load(std::memory_order_acquire) && details->resolved) {
+            static ULONGLONG last=0;
+            const auto now=GameMs();
+            if(!last || now<last || now-last>=5000) {
+                last=now;
+                const auto& layer=details->resolved->layer;
+                Log("GPUFX DXR indexed parts=%zu base=%zu appended=%zu requested=%zu paged=%u unique=%u pages=%zu instances=%u confirmed=%u",
+                    details->plan->parts.size(),details->baseCount,details->resolved->size()-details->baseCount,details->plan->wanted,
+                    layer ? layer->triangles : 0u,layer ? layer->unique : 0u,
+                    layer ? layer->pages.size() : 0u,layer ? layer->instances : 0u,
+                    details->resolved->confirmed.count.load(std::memory_order_relaxed));
+            }
+        }
+    } catch(...) {
+        // Preserve the caller's already completed close-range survey.
+        details.reset();out.resize(before);
+    }
+}
+
+#include "building_airflow_runtime.inc"
+
 bool BuildingModeInEffect() noexcept {
     return !InSession() || OnlineHostOnly() ? Cfg().terrainDestruction : HostBuildingPhysicsEnabled();
 }
@@ -1070,6 +1382,7 @@ bool BuildingCollapseTraced() noexcept { return traced.load(std::memory_order_re
 std::size_t BuildingCollapseStates() noexcept { return collapses.size(); }
 
 void BuildingRecordGone(std::uint32_t record) noexcept {
+    AirDirty(record);
     collapses.erase(record);
     holds.erase(record);
     BuildingWreckGone(record);
@@ -1253,6 +1566,7 @@ void ReplayBuildingCollapseFx(const buildingnet::Fx& f) noexcept {
 
 void BuildingCollapseTick() noexcept {
     TraceDebris();
+    try {rayIndex.Tick();} catch(...) {rayIndex.Clear();}
     if(pending.empty())return;
     if(InSession() && !buildingnet::Authoritative()) {   // the room's host decides from now on
         pending.clear();
@@ -1285,6 +1599,8 @@ void BuildingCollapseTick() noexcept {
     for(auto& p:later)pending.push_back(std::move(p));
 }
 void ResetBuildingCollapse() noexcept {
+    rayIndex.Clear();
+    ClearAirBuildings();
     {
         std::lock_guard<std::mutex> lock(debrisLock);
         debris.Clear();
@@ -1406,6 +1722,7 @@ bool InstallBuildingStructure(BuildingMap map) noexcept {
     quakeReady=Matches(kQuake,quake,sizeof quake);
     if(!quakeReady)Log("BUILDING Quake 0x%zx does not match: collapses do not shake the screen",kQuake);
     currentMap=map;
+    edf41c::AtGameShutdown(&StopAirBuildings);
     ready=PatchVtableSlot(reinterpret_cast<void**>(image+kTable)+16,image+kPartPath,reinterpret_cast<void*>(&PartPathHook)) &&
           PatchVtableSlot(reinterpret_cast<void**>(image+kTable)+13,image+kDamage,reinterpret_cast<void*>(&DamageHook));
     return ready.load();

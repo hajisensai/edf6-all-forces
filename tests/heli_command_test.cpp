@@ -24,7 +24,8 @@ int gunnerQueries=0;
 bool InSession() noexcept { return gunnerSession; }
 bool OnlineRunsHere(const void*) noexcept { return true; }
 bool WastedFire(const void*,const void*) noexcept { return false; }   // wastedfire.cpp: no fire wasted here
-void WatchTarget(const void*) noexcept {}                           // wastedfire.cpp: nothing watched here
+unsigned watched=0;
+void WatchTarget(const void*) noexcept { ++watched; }
 bool WastedOnEveryShooter(const void*) noexcept { return false; }   // wastedfire.cpp: none left out of the picks
 bool HoldFire(const void*,const void*,const float*,float,float,float*) noexcept { return false; }
 online::CopyOwner SetSpawnOwner(online::CopyOwner owner) noexcept { return owner; }
@@ -33,7 +34,8 @@ Config commandConfig{};
 const Config& Cfg() noexcept { return commandConfig; }
 ULONGLONG GameMs() noexcept { return 10000; }
 ULONGLONG GameFrame() noexcept { return 600; }
-SceneStep SceneStepNow() noexcept { return {}; }   // unreadable: NearestEnemyThisStep walks live
+SceneStep testStep{};
+SceneStep SceneStepNow() noexcept { return testStep; }
 void Log(const char*,...) noexcept {}
 const wchar_t* WeaponFile(const unsigned char*,std::size_t* length) noexcept {
     constexpr wchar_t file[]=L"V_410HELI_GATLING01.SGO";
@@ -107,6 +109,65 @@ int main() {
     int checks=0;
     auto check=[&](bool ok,const char* what){++checks;if(!ok){std::printf("FAIL %s\n",what);std::exit(1);}};
     {
+        // Exact production collector decode and hknpWorld layout. Reuse
+        // slot 1, preserving its index and changing only its generation.
+        constexpr std::uint32_t first=0xAB000001u,next=0xAC000001u;
+        RayHits hits{};
+        Put<int>(hits.raw,0x0C,1);Put<float>(hits.raw,0x50,.5f);Put<std::uint32_t>(hits.raw,0x78,first);
+        const float a[3]{},b[3]={0,0,8};
+        std::uint32_t id=0;
+        check(ReadRayHit(hits,a,b,nullptr,nullptr,nullptr,&id)==4.f && id==first,
+              "a native hit preserves the complete body id");
+        alignas(16) unsigned char global[0x70]{},holder[0x60]{},data[kBodySize*2]{};
+        auto* world=holder+0x20;
+        auto* live=data+kBodySize;
+        auto* saved=image;
+        image=static_cast<unsigned char*>(VirtualAlloc(nullptr,kHavokGlobal+8,MEM_RESERVE,PAGE_READWRITE));
+        check(image && VirtualAlloc(image+kHavokGlobal,8,MEM_COMMIT,PAGE_READWRITE),"reserve the fake world pointer");
+        Put<void*>(image,kHavokGlobal,global);Put<void*>(global,0x68,holder);
+        Put<void*>(world,0,image+kWorldVtbl);Put<void*>(world,kWorldBodies,data);
+        Put<std::uint32_t>(world,kWorldBodyCount,2);
+        Put<std::uint32_t>(live,kBodyFlags,2);Put<std::uint32_t>(live,kBodyId,first);
+        Put<std::uint32_t>(live,0x8C,11);Put<float>(live,0x34,45.f);
+        const bool wasReady=bodyOk;bodyOk=true;
+        HavokBody report{};
+        check(HavokBodyAt(id,&report) && report.id==first && report.at[1]==45.f && report.filter==11 &&
+              BodyKind(id)==mapfloor::Body::moving,"complete ray id resolves the hit body");
+        check(!HavokBodyAt(1,&report) && !HavokBodyAtSlot(id,&report) && !HavokBodyAtSlot(2,&report) &&
+              !HavokBodyAt(0xFFFFFFFFu,&report),"a slot is not an id and sentinel/out-of-range slots fail");
+        check(HavokBodyAtSlot(1,&report) && report.id==first,"explicit enumeration returns the current full id");
+        Put<std::uint32_t>(live,kBodyId,next);Put<std::uint32_t>(live,kBodyFlags,1);
+        check(!HavokBodyAt(id,&report) && !HavokBodyAdded(id) && BodyKind(id)==mapfloor::Body::unknown,
+              "a stale ray never resolves the replacement occupant");
+        check(HavokBodyAt(next,&report) && report.id==next && BodyKind(next)==mapfloor::Body::fixed,
+              "the new generation is live under its own id");
+        Put<std::uint32_t>(live,kBodyFlags,0);
+        check(!HavokBodyAt(next,&report) && !HavokBodyAtSlot(1,&report),"a freed slot is never live");
+        Put<std::uint32_t>(live,kBodyFlags,1);Put<std::uint32_t>(live,kBodyId,0xAB000000u);
+        check(!HavokBodyAtSlot(1,&report),"enumeration checks a slot's recorded index");
+        bodyOk=wasReady;VirtualFree(image,0,MEM_RELEASE);image=saved;
+    }
+    {
+        // The optional roof and landing probes share FlyLog's exact interval.
+        alignas(16) unsigned char body[0x2100]{};
+        Heli pilot{};pilot.top=32.0f;pilot.loggedAt=4000;
+        Sense sample{};sample.v=body;sample.pos=reinterpret_cast<const float*>(body+kPosition);
+        sample.dt=1.0f/60.0f;sample.grounded=true;
+        const bool debug=commandConfig.debug;
+        auto report=[&](ULONGLONG ms,bool enabled) {
+            commandConfig.debug=enabled;sample.ms=ms;
+            Want want{};
+            const Control c=Steer(pilot,sample,Mode::land,want);
+            FlyLog(pilot,sample,Mode::land,want,c,Shot{});
+            return c.logDue;
+        };
+        check(!report(5000,true) && pilot.loggedAt==4000,"flight log waits past its exact interval");
+        check(!report(5001,false) && pilot.loggedAt==4000,"debug off leaves the flight report pending");
+        check(report(5002,true) && pilot.loggedAt==5002,"the next flight report takes its diagnostic probes");
+        check(!report(5002,true),"catch-up at the same time does not repeat a report");
+        commandConfig.debug=debug;
+    }
+    {
         LandingCheck landing;
         const float atRange[]={player.pos[0]+commandConfig.heliRange,0.0f,player.pos[2]};
         const float overhead[]={player.pos[0],player.pos[1]+2.0f*commandConfig.heliRange,player.pos[2]};
@@ -119,6 +180,32 @@ int main() {
     }
     alignas(16) unsigned char vehicle[0x2100]{},ctrl[16]{},enemy[0x200]{};
     Put<void*>(vehicle,kSelfCtrl,ctrl);Put<int>(ctrl,8,1);Put<void*>(enemy,kSelfCtrl,ctrl);
+    {
+        // Production pilot, then the first seat in the same step. Only a
+        // contact in the last packed block prevents landing after focus won.
+        alignas(16) unsigned char fixed[0x400]{},other[0x400]{};
+        Put<void*>(fixed,kSelfCtrl,ctrl);Put<void*>(other,kSelfCtrl,ctrl);
+        Heli pilot{};pilot.type=&kHeliTypes[1];pilot.focus=ObjRef::Of(fixed);
+        auto& side=stepPoints[0];
+        sceneStepOwner=true;testStep={vehicle,3,1};
+        side.Refresh(vehicle,3,1,[&](auto& points) {
+            points.push_back({fixed,1,{4000,500,0}});
+            for(int i=0;i<10;++i)points.push_back({other,1,{-4000,0,0}});
+            points.push_back({other,1,{0,5000,0}});
+            return true;
+        });
+        const float centre[3]={0,0,0};
+        float aim[3]{};LandingCheck landing;
+        check(PickTarget(pilot,vehicle,centre,centre,80.f,aim,&landing) && pilot.target.Is(fixed) &&
+              aim[0]==4000.f && landing.checked && landing.nearby,"focus outside order and overhead landing hazard");
+        check(side.packed && !side.watched && watched==0,"pilot packs without advancing the damage watch");
+        check(PointsThisStep(vehicle)==&side && watched==12,"first seat requests every damage watch");
+        check(PointsThisStep(vehicle)==&side && watched==12,"later seats share the same watches");
+        other[kDead]=1;landing={};
+        check(PickTarget(pilot,vehicle,centre,centre,80.f,aim,&landing) && !landing.nearby,
+              "a death since the copy removes the overhead landing hazard");
+        side={};sceneStepOwner=false;testStep={};
+    }
     Heli& h=helis[0];h=Heli{};h.ref=ObjRef::Of(vehicle);h.seenFrame=GameFrame();h.seen=GameMs();
     h.type=&kHeliTypes[1];h.top=30.0f;h.stopDecel=10.0f;
     h.hold[0]=-100.0f;

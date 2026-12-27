@@ -185,7 +185,10 @@ void* ObjectManager() noexcept {
     __try { return At<void*>(image,kObjectMgr); } __except(EXCEPTION_EXECUTE_HANDLER){return nullptr;}
 }
 // The mission boundary (PreloadNpcArms, from MissionStart): the sets begin empty whether or not the object manager moved.
-void Reset() noexcept { mission=ObjectManager();loaded.count=0;asked.count=0;noPlayerLogged=false; }
+// The same requester can supply many independent crews in a step. Only
+// deduplicate diagnostics. Loadout selection always sees the live records.
+support_net::RequesterArms lastLogged{};
+void Reset() noexcept { lastLogged={};mission=ObjectManager();loaded.count=0;asked.count=0;noPlayerLogged=false; }
 // Between mission starts, another object manager is another mission too: the sets were the last mission's.
 void Follow() noexcept {
     if(ObjectManager()!=mission)Reset();
@@ -356,11 +359,13 @@ void LocalRequesterArms(support_net::RequesterArms* out) noexcept {
         out->offhand[k]=npctier::PackArms(hands.off);
     }
     if(Cfg().debug) {
-        for(int k=0;k<static_cast<int>(support_net::kArmsKinds);++k)if(out->kind[k])
+        for(int k=0;k<static_cast<int>(support_net::kArmsKinds);++k)
+            if(out->kind[k] && (lastLogged.kind[k]!=out->kind[k] || lastLogged.offhand[k]!=out->offhand[k]))
             Log("SUPPORT arms: kind %d gets weapon %u stars %08llX, second hand %u stars %08llX",k,static_cast<unsigned>(out->kind[k]&0xFFFFu),
                 static_cast<unsigned long long>((out->kind[k]>>16)&0xFFFFFFFFull),
                 out->offhand[k] ? static_cast<unsigned>(out->offhand[k]&0xFFFFu) : 0xFFFFu,
                 static_cast<unsigned long long>((out->offhand[k]>>16)&0xFFFFFFFFull));
+        lastLogged=*out;
     }
 }
 

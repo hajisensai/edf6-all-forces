@@ -5,12 +5,14 @@
 // Per frame (Simulate): the slots emptied (a pool's Clear) or moved with the local origin (CsShift), the game thread's records written (CsSpawn), every slot up
 // to the high-water mark stepped to the frame's clock under the frame's moving air (CsSimulate: gpufx_gpusim.h
 // StepParticle). Per view (Prepare): each live slot's instance and screen cover (CsCull, the covers counted into a log
-// histogram), the fill budget's cap (CsCap), the thinning, the alpha raise and the depth key (CsKeys), a bitonic sort
+// histogram), the fill budget's cap (CsCap), the thinning, the alpha raise and the depth key (MakeKey), a bitonic sort
 // of the keys back to front (CsSortLocal / CsSortGlobal / CsSortMerge) and the sorted instances gathered with the
 // indirect draw's arguments (CsGather): the Renderer draws them with its own VS / PsOurs (DrawInstancedIndirect).
 #pragma once
 #include "gpufx_disturb.h"
+#include "../wind_runtime.h"
 #include "gpufx_gpusim.h"
+#include "gpufx_wind_texture.h"
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <wrl/client.h>
@@ -35,6 +37,8 @@ public:
     bool Prepare(ID3D11DeviceContext* c,const float view[16],const float proj[16],bool lookNegZ,float budget) noexcept;
     ID3D11ShaderResourceView* Instances() const noexcept { return outSrv_.Get(); }
     ID3D11Buffer* Args() const noexcept { return args_.Get(); }
+    const AirReading& Reading() const noexcept {return lastAir_;}
+    std::uint64_t GridUploads() const noexcept {return gridUploads_;}
     int HighWater() const noexcept { return highWater_; }
     float Clock() const noexcept { return now_; }
     // Tests and probes: the slots and the last Prepare's drawn instances read back (a stall: never in the frame).
@@ -47,13 +51,52 @@ private:
     bool ReadBuffer(ID3D11DeviceContext* c,ID3D11Buffer* b,unsigned bytes,std::vector<unsigned char>& out) noexcept;
     void Unbind(ID3D11DeviceContext* c) noexcept;
     ComPtr<ID3D11Device> device_,triedOn_;   // triedOn_: the device Init last tried (held: its address not reused)
-    ComPtr<ID3D11ComputeShader> clear_,shift_,spawn_,simulate_,cull_,cap_,keys_,sortLocal_,sortGlobal_,sortMerge_,gather_;
+    ComPtr<ID3D11ComputeShader> clear_,shift_,spawn_,simulate_,cull_,cap_,sortLocal_,sortGlobal_,sortMerge_,gather_;
     ComPtr<ID3D11Buffer> particles_,inst_,cover_,keysBuf_,out_,hist_,misc_,args_,records_,descs_,disturbers_;
     ComPtr<ID3D11Buffer> simCb_,viewCb_,sortCb_;
     ComPtr<ID3D11UnorderedAccessView> particlesUav_,instUav_,coverUav_,keysUav_,outUav_,histUav_,miscUav_,argsUav_;
     ComPtr<ID3D11ShaderResourceView> outSrv_,recordsSrv_,descsSrv_,disturbersSrv_;
+    ComPtr<ID3D11ComputeShader> advect_,diverge_,jacobi_,project_;
+    // One trilinear sample for the ground and one for the velocity/heat.
+    // Alternate textures on publication, never overwrite the last frame's.
+    struct Volume {
+        ComPtr<ID3D11Texture3D> texture;
+        ComPtr<ID3D11ShaderResourceView> view;
+        unsigned nx=0,nz=0;
+    };
+    struct WindField {
+        Volume volumes[2];
+        std::uint64_t serial=0;
+        unsigned active=0;
+        ID3D11ShaderResourceView* View() const noexcept {return volumes[active].view.Get();}
+    };
+    WindField fields_[1+windflow::kWindRegions];
+    std::shared_ptr<windtexture::Binding> publishedGrid_;
+    ComPtr<ID3D11SamplerState> gridSampler_;
+    std::uint64_t gridUploads_=0;
+    bool FillGrid(ID3D11DeviceContext* context,const windflow::Grid& grid,WindField& field) noexcept;
+    ComPtr<ID3D11Buffer> flowBuffers_[4];
+    ComPtr<ID3D11UnorderedAccessView> flow_[4];
+    float flowOrigin_[2][3]{},flowAt_=0,flowUntil_=0;
+    unsigned domains_=0;
+    ComPtr<ID3D11Buffer> walls_,openings_;
+    ComPtr<ID3D11ShaderResourceView> openingsSrv_;
+    // Ranges refer to the current frame's immutable jet array by index.
+    // Keep only integer spans between bucketing and the contiguous upload.
+    struct WindowRun {std::uint32_t first,count;};
+    struct WindowTile {std::vector<WindowRun> runs;std::uint32_t size=0;};
+    WindowTile bins_[2][128];
+    static bool BinWindows(WindowTile (&bins)[128],const windflow::Ventilation& vents,const float* origin);
+    UINT openingCapacity_=0;
+    struct Readback {ComPtr<ID3D11Buffer> staging;AirReading reading;};
+    Readback ears_[4];
+    AirReading lastAir_;
+    void ReadWind(ID3D11DeviceContext* c,bool stepped) noexcept;
+
+    bool flowLive_=false;
     unsigned descVersion_=~0u;
     float now_=0.0f;
+    Advection sky_{};
     float moved_[3]{};   // SimFrame::moved as far as the slots have followed it
     int highWater_=0,sortN_=0;
     bool ready_=false,tried_=false,fresh_=false;

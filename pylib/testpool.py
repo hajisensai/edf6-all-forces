@@ -44,6 +44,8 @@ class Job:
     after: frozenset = frozenset()   # the jobs (of this run) that end before this one starts
     needs: frozenset = frozenset()   # of those, the ones that must not fail, else this one is not run
     index: int = 0   # ctest's number for it
+    serial: bool = False  # CTest RUN_SERIAL, exclusive within this invocation
+    resources: frozenset[str] = frozenset()  # CTest RESOURCE_LOCK, all names must be available together
 
 
 @dataclass
@@ -75,17 +77,34 @@ def schedule(jobs: list[Job], width: int, caps: dict[str, int] | None = None,
     caps = caps or {}
     names = {j.name for j in jobs}
     cost = known_costs(jobs)
-    pending = sorted(jobs, key=lambda j: -cost[j.name])
+    # Drain workers only when a serial test is ready. Run independent
+    # serial cases first, so a long regular test cannot hold up the pool.
+    pending = sorted(jobs, key=lambda j: (not j.serial, -cost[j.name]))
+    exclusive = False
     results: dict[str, Result] = {}
     running: dict[str, int] = {}
+    reserved: set[str] = set()
     cv = threading.Condition()
     say = threading.Lock()
 
     def take() -> Job | None:
+        nonlocal exclusive
         with cv:
             while pending:
+                if exclusive:
+                    cv.wait()
+                    continue
                 for i, j in enumerate(pending):
                     if all(a in results for a in j.after if a in names) and running.get(j.part, 0) < caps.get(j.part, width):
+                        if j.serial and any(running.values()):
+                            break
+                        if not reserved.isdisjoint(j.resources):
+                            continue
+                        # Reserve all names atomically, in the same critical section as
+                        # capacity and fixture admission. Never block a worker on an
+                        # individual name, so independent work may still run in parallel.
+                        reserved.update(j.resources)
+                        exclusive = j.serial
                         del pending[i]
                         running[j.part] = running.get(j.part, 0) + 1
                         return j
@@ -98,7 +117,11 @@ def schedule(jobs: list[Job], width: int, caps: dict[str, int] | None = None,
             return None
 
     def finish(j: Job, r: Result) -> None:
+        nonlocal exclusive
         with cv:
+            if j.serial:
+                exclusive = False
+            reserved.difference_update(j.resources)
             results[j.name] = r
             running[j.part] -= 1
             cv.notify_all()
@@ -134,7 +157,7 @@ def schedule(jobs: list[Job], width: int, caps: dict[str, int] | None = None,
 # ---- ctest ----
 
 SUPPORTED = {'ENVIRONMENT', 'LABELS', 'WORKING_DIRECTORY', 'SKIP_RETURN_CODE', 'TIMEOUT', 'DEPENDS',
-             'FIXTURES_SETUP', 'FIXTURES_REQUIRED'}
+             'FIXTURES_SETUP', 'FIXTURES_REQUIRED', 'RUN_SERIAL', 'RESOURCE_LOCK'}
 DEFAULT_TIMEOUT = 1500.0   # ctest's (DartConfiguration TimeOut) when a test sets none
 
 
@@ -229,7 +252,12 @@ def ctest_jobs(tests: list[dict], chosen: set[str] | None, costs: dict[str, floa
                 if not cmd:
                     return NOT_RUN, 'no command (its executable is not built?)\n'
                 return run_command(cmd, cwd, e, timeout, skip)
-        jobs.append(Job(t['name'], 'ctest', costs.get(t['name'], UNKNOWN_COST), run, after, needs, t['index']))
+        serial = str(props.get('RUN_SERIAL','')).strip().upper() in {'1','ON','TRUE','YES','Y'}
+        locks = props.get('RESOURCE_LOCK') or []
+        if isinstance(locks,str):
+            locks = locks.split(';')
+        jobs.append(Job(t['name'], 'ctest', costs.get(t['name'], UNKNOWN_COST), run, after, needs, t['index'],
+                        serial, frozenset(name for name in locks if name)))
     return jobs
 
 
