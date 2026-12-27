@@ -4,6 +4,7 @@
 #include "edf/step_prefetch.h"
 #include "edf/page_prediction.h"
 #include <future>
+#include <memory>
 #include <atomic>
 #include <psapi.h>
 #include <algorithm>
@@ -56,6 +57,32 @@ struct PageCache {
     static_assert(kSize/kWays==(1<<12),"page bucket hash uses the top twelve bits");
     struct Entry { std::uintptr_t pageAllows; ULONGLONG tick; };
     Entry e[kSize];
+    struct Reply {
+        prediction::ReplyIndex index;
+        Entry pages[prediction::kTrace];
+        ULONGLONG stamp;
+        unsigned valid,history;
+        Entry* Lookup(std::uintptr_t page) noexcept {
+            const unsigned id=index.Find(pages,page);
+            // bit 3: current, resident and answered by the worker. A
+            // nonresident page has no permission until the normal OS path.
+            if(!id || !(pages[id-1].pageAllows&8u))return nullptr;
+            return pages+id-1;
+        }
+    };
+    Reply* reply;
+    ULONGLONG replyTick;
+    __declspec(noinline) Entry* Prediction(std::uintptr_t page) noexcept {
+        auto* known=reply->Lookup(page);
+        if(!known)return nullptr;
+        // Populate hot TLS buckets on demand only. Do not evict any
+        // current demand entry just to promote a worker answer.
+        auto& dest=Slot(page);
+        if(dest.tick==replyTick)return known;
+        dest=*known;
+        known->pageAllows=page;
+        return &dest;
+    }
     __forceinline Entry* Bucket(std::uintptr_t page) noexcept {
         const auto first=((page/kPage)*0x9E3779B97F4A7C15ull >> 52)*kWays;
         return e+first;
@@ -74,7 +101,8 @@ struct PageCache {
     }
     __forceinline Entry* Current(std::uintptr_t page,ULONGLONG now) noexcept {
         auto* hit=Find(page);
-        return hit && hit->tick==now ? hit : nullptr;
+        if(hit && hit->tick==now)return hit;
+        return replyTick==now && reply ? Prediction(page) : nullptr;
     }
     __forceinline Entry& Slot(std::uintptr_t page) noexcept {
         if(auto* hit=Find(page))return *hit;
@@ -128,7 +156,7 @@ struct PageCache {
 struct PageCacheOwner {
     PageCache* pages=nullptr;
     bool tried=false;
-    ~PageCacheOwner() { if(pages) VirtualFree(pages,0,MEM_RELEASE); }
+    ~PageCacheOwner() { if(pages){delete pages->reply;VirtualFree(pages,0,MEM_RELEASE);} }
 };
 __forceinline PageCache* Pages() noexcept {
     thread_local PageCacheOwner owner;
@@ -213,12 +241,32 @@ struct StepPrefetch {
     PSAPI_WORKING_SET_EX_INFORMATION pages[PageCache::kTrace]{};
     unsigned length=0,primary=0,count=0,primaryCount=0;
     ULONGLONG stamp=0,scheduled=0;
+    std::unique_ptr<PageCache::Reply> reply;
     std::future<bool> issued;
     bool Query() noexcept {
-        count=prediction::Collect(candidates,length,pages,primary,&primaryCount);
+        // Never point a worker at TLS. The previous private table is
+        // returned at a successful handoff and recycled on the next query.
+        if(!reply)reply.reset(new(std::nothrow) PageCache::Reply);
+        if(!reply)return false;
+        count=prediction::CollectIndexed(candidates,length,pages,reply->index,primary,&primaryCount);
         stamp=GetTickCount64();
         const DWORD bytes=static_cast<DWORD>(sizeof(pages[0])*count);
-        return K32QueryWorkingSetEx(GetCurrentProcess(),pages,bytes)!=0;
+        if(!K32QueryWorkingSetEx(GetCurrentProcess(),pages,bytes))return false;
+        reply->stamp=stamp;
+        reply->valid=reply->history=0;
+        for(unsigned i=0;i<count;++i) {
+            const auto& answer=pages[i];
+            const auto page=reinterpret_cast<std::uintptr_t>(answer.VirtualAddress);
+            const bool history=i>=primaryCount;
+            auto bits=page;
+            if(answer.VirtualAttributes.Valid) {
+                bits|=Allows(static_cast<DWORD>(answer.VirtualAttributes.Win32Protection))|(history ? 24u : 8u);
+                ++reply->valid;
+                reply->history+=history;
+            }
+            reply->pages[i]={bits,stamp};
+        }
+        return true;
     }
 } stepPrefetch,renderPrefetch;
 std::atomic_flag renderBusy=ATOMIC_FLAG_INIT;
@@ -262,19 +310,15 @@ void AcceptPrediction(PageCache* cache,ULONGLONG now,StepPrefetch& q) noexcept {
     if(!success || q.stamp!=now || now!=GetTickCount64()) {++cache->prefetched.dropped;return;}
     ++cache->prefetched.ready;
     if(cache->window)++cache->prefetched.accepted;
-    for(unsigned i=0;i<q.count;++i) {
-        const auto& answer=q.pages[i];
-        if(!answer.VirtualAttributes.Valid)continue;
-        const auto page=reinterpret_cast<std::uintptr_t>(answer.VirtualAddress);
-        auto& slot=cache->Slot(page);
-        // Never evict a fresh answer to install a prediction.
-        if(slot.tick==q.stamp)continue;
-        const auto allows=Allows(static_cast<DWORD>(answer.VirtualAttributes.Win32Protection));
-        const bool history=i>=q.primaryCount;
-        slot={page|allows|(history ? 24u : 8u),q.stamp};
-        cache->prefetched.historyInstalled+=history;
-        ++cache->prefetched.installed;
-    }
+    // One ownership swap replaces a burst of up to 8192 main-thread
+    // bucket lookups. Only already verified answers for this tick may
+    // be consulted. A later request cannot mutate a published table.
+    auto* previous=cache->reply;
+    cache->reply=q.reply.release();
+    cache->replyTick=cache->reply->stamp;
+    q.reply.reset(previous);
+    cache->prefetched.historyInstalled+=cache->reply->history;
+    cache->prefetched.installed+=cache->reply->valid;
 }
 
 // Each cache belongs to one thread, which also owns its request

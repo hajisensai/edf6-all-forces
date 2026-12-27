@@ -162,10 +162,21 @@ int main() {
         struct Request { PSAPI_WORKING_SET_EX_INFORMATION pages[kTrace]; };
         auto request=std::make_unique<Request>();
         auto& pages=request->pages;
-        unsigned count=Collect(trace.data(),static_cast<unsigned>(trace.size()),pages);
+        auto reply=std::make_unique<ReplyIndex>();
+        unsigned count=CollectIndexed(trace.data(),static_cast<unsigned>(trace.size()),pages,*reply);
         Check(count==2 && reinterpret_cast<std::uintptr_t>(pages[0].VirtualAddress)==trace[0] &&
               reinterpret_cast<std::uintptr_t>(pages[1].VirtualAddress)==trace[1],
               "worker keeps both colliding pages and discards only exact repeats");
+        struct ResultEntry {std::uintptr_t pageAllows;};
+        ResultEntry replies[]={{trace[0]},{trace[1]|11u}};
+        Check(reply->Find(replies,trace[0])==1 && reply->Find(replies,trace[1])==2,
+              "reply index passes a nonresident collision without stopping early");
+        replies[1].pageAllows=trace[1];
+        Check(reply->Find(replies,trace[1])==2 && !reply->Find(replies,trace[1]+kPage),
+              "consumed answer remains a collision marker only");
+        count=CollectIndexed(trace.data(),0,pages,*reply);
+        Check(!count && !reply->Find(replies,trace[0]) && !reply->Find(replies,trace[1]),
+              "a recycled reply never references the old batch");
         trace.clear();
         // Each trace repeats some pages and the two traces overlap. The
         // last quarter of the accepted request must come from trace two.

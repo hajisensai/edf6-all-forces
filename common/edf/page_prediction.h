@@ -2,6 +2,7 @@
 // object data or pointers to another thread's page cache are retained.
 #pragma once
 #include <cstdint>
+#include <cstring>
 #include <Windows.h>
 #include <psapi.h>
 
@@ -13,13 +14,33 @@ constexpr unsigned kBuckets=2*kTrace;
 constexpr unsigned kExtra=1024;
 static_assert(kBuckets==1u<<14 && kTrace<65536);
 
+// Keep the worker's one-based index with the same-tick answer. Store
+// indices, not permissions, here. A nonresident entry still occupies its
+// hash slot so later colliding pages remain reachable.
+struct ReplyIndex {
+    std::uint16_t slots[kBuckets];
+    static unsigned Hash(std::uintptr_t page) noexcept {
+        return static_cast<unsigned>(((page>>12)*0x9E3779B97F4A7C15ull)>>50);
+    }
+    template<class Entries>
+    unsigned Find(const Entries& pages,std::uintptr_t page) const noexcept {
+        unsigned i=Hash(page);
+        while(const auto id=slots[i]) {
+            if((pages[id-1].pageAllows&~std::uintptr_t{0xfff})==page)return id;
+            i=(i+1)&(kBuckets-1);
+        }
+        return 0;
+    }
+};
+
 // A short one-based index in the worker's own request, at most half full.
 // A bit per hash used to drop unrelated pages in the second trace. Those
 // pages were then queried synchronously, one at a time, by the game thread.
-inline unsigned Collect(const std::uintptr_t* candidates,unsigned length,
-                        PSAPI_WORKING_SET_EX_INFORMATION (&pages)[kTrace],
-                        unsigned primary=~0u,unsigned* primaryCount=nullptr) noexcept {
-    std::uint16_t seen[kBuckets]{};
+inline unsigned CollectIndexed(const std::uintptr_t* candidates,unsigned length,
+                               PSAPI_WORKING_SET_EX_INFORMATION (&pages)[kTrace],
+                               ReplyIndex& index,unsigned primary=~0u,unsigned* primaryCount=nullptr) noexcept {
+    auto& seen=index.slots;
+    std::memset(seen,0,sizeof(seen));
     unsigned count=0,limit=kTrace,prior=kTrace;
     for(unsigned i=0;i<length && count<limit;++i) {
         if(i==primary) {
@@ -27,7 +48,7 @@ inline unsigned Collect(const std::uintptr_t* candidates,unsigned length,
             if(count+kExtra<limit)limit=count+kExtra;
         }
         const auto page=candidates[i];
-        unsigned slot=static_cast<unsigned>(((page>>12)*0x9E3779B97F4A7C15ull)>>50);
+        unsigned slot=ReplyIndex::Hash(page);
         while(seen[slot] && reinterpret_cast<std::uintptr_t>(pages[seen[slot]-1].VirtualAddress)!=page)
             slot=(slot+1)&(kBuckets-1);
         if(seen[slot])continue;
@@ -36,6 +57,13 @@ inline unsigned Collect(const std::uintptr_t* candidates,unsigned length,
     }
     if(primaryCount)*primaryCount=prior<count ? prior : count;
     return count;
+}
+
+inline unsigned Collect(const std::uintptr_t* candidates,unsigned length,
+                        PSAPI_WORKING_SET_EX_INFORMATION (&pages)[kTrace],
+                        unsigned primary=~0u,unsigned* primaryCount=nullptr) noexcept {
+    ReplyIndex temporary;
+    return CollectIndexed(candidates,length,pages,temporary,primary,primaryCount);
 }
 
 // Sparse phases of the same simulation recur at different offsets in an
