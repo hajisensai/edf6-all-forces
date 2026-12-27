@@ -223,6 +223,7 @@ void FloatGunTick() noexcept{}
 void CombinedArmsTick() noexcept{}
 void KeyConfigTick() noexcept{}   // crew.cpp's FrameTick follows the game's key config (keyconfig.cpp, not linked here)
 void const * BoardingOnly(void) noexcept{unexpectedHook();return {};}
+void JetVehicle(unsigned char *) noexcept{unexpectedHook();}
 void PlayerJetFrame(unsigned char *) noexcept{unexpectedHook();return;}
 void LauncherFrame(unsigned char *) noexcept{unexpectedHook();return;}
 void AndryushaFrame(unsigned char *) noexcept{unexpectedHook();return;}
