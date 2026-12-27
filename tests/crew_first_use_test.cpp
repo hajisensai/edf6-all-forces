@@ -133,7 +133,8 @@ float TestMark(const void* o) noexcept{
 bool IsJet(const void* o) noexcept{if(testJet)return true;const float k=TestMark(o);return k>=7001.0f && k<=7099.0f;}
 bool Heli506Vtable(const void* vt) noexcept{return testJet || vt==image+kVt506;}
 bool JetFliesItself(const void*) noexcept{return testDrone;}
-bool PlayerJetBoardable(const void*) noexcept{return testJet || testBoardable;}
+int boardChecks=0;
+bool PlayerJetBoardable(const void*) noexcept{++boardChecks;return testJet || testBoardable;}
 unsigned char* PlayerHuman() noexcept{return testHuman;}
 bool SeatPoint(const unsigned char*,unsigned,float* point,float* reach) noexcept{std::memcpy(point,testDoor,12);*reach=2.3f;return true;}
 bool InstallNpcAi() noexcept{return false;}
@@ -631,6 +632,11 @@ int main(){
             ++compared;
         }
         Check(compared==12,"prompt gate: every case run");
+        testConfig.debug=true;testBoardable=true;boardChecks=0;functor[kFunctorResult]=0;
+        Put<const void*>(testVehicle,0,v506);Put<float>(testVehicle,0x162C,7001.f);
+        PromptHook(functor,testVehicle);
+        Check(boardChecks==1,"door diagnostics and bump gate use one current boarding check");
+        testConfig.debug=false;
         testBoardable=false;originalPrompt=nullptr;inputsHooked=0;unexpectedHook=&std::abort;
     }
     {

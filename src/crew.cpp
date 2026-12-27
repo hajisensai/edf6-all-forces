@@ -744,10 +744,13 @@ void __fastcall PromptHook(void* functor,void* object) {
         // asked of a 506 alone.
         const auto vtable=At<const void*>(object,0);
         const bool body506=Heli506Vtable(vtable);
-        if(Cfg().debug && body506 && IsJet(object) && PlayerJetBoardable(object))
-            DoorLog(static_cast<const unsigned char*>(object),human,f[kFunctorResult]!=0);
+        // DoorLog only reads this vehicle. Reuse the immediate boarding
+        // check for the bump gate without retaining a result across frames.
+        const bool logJet=Cfg().debug && body506 && IsJet(object);
+        const bool allowed=logJet && PlayerJetBoardable(object);
+        if(allowed)DoorLog(static_cast<const unsigned char*>(object),human,f[kFunctorResult]!=0);
         if(!Cfg().bump || BumpSuppressed() || f[kFunctorResult] || ClassOfVtable(vtable)<0 ||
-           (body506 && ((IsJet(object) && !PlayerJetBoardable(object)) || IsSub(object))))return;
+           (body506 && ((IsJet(object) && !(logJet ? allowed : PlayerJetBoardable(object))) || IsSub(object))))return;
         auto v=static_cast<unsigned char*>(object);
         bool any=false;
         for(unsigned i=0;i<SeatCount(v);++i)any=any || SeatRider(SeatAt(v,i))==Rider::dummy || NpcCanYieldSeat(SeatAt(v,i));

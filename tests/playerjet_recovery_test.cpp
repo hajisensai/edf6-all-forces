@@ -55,14 +55,16 @@ ULONGLONG GameFrame() noexcept { return recoveryTime/16; }
 float GameStep(ULONGLONG) noexcept { return 1.0f/60.0f; }
 void Log(const char*,...) noexcept {}
 bool MapHoldsKeys() noexcept { return payloadScenario && payloadMap; }
-const void* BoardingOnly() noexcept {return nullptr;}
+const void* exclusiveBoarding=nullptr;
+const void* BoardingOnly() noexcept {return exclusiveBoarding;}
 bool GearDown(const void*) noexcept { return testGearDown; }
 float GearDragShare(const void*) noexcept { return 0.0f; }
 GearState GearStep(unsigned char*,bool,float,bool) noexcept { return GearState{}; }
 void JetFlames(const unsigned char*,float,bool,ULONGLONG) noexcept {}
 void BodyAttitude(const unsigned char*,const float*,const float*,float,float,float* omega) noexcept { omega[0]=omega[1]=omega[2]=0.0f; }
 float testGround=-1.0e9f;   // the ground's height in the catch scenes that set one (else 500 m under everything)
-float GroundClearance(const float* p) noexcept { return testGround>-1.0e8f ? p[1]-testGround : 500.0f; }
+unsigned boardingRays=0;
+float GroundClearance(const float* p) noexcept { ++boardingRays;return testGround>-1.0e8f ? p[1]-testGround : 500.0f; }
 Sea SeaAt(float,float,float*) noexcept { return Sea::land; }
 PlayArea MapPlayArea() noexcept { return PlayArea{{-2000,-2000},{2000,2000},false,0.0f,false}; }
 float MapRay(const float*,const float*,float*) noexcept { return -1.0f; }
@@ -753,6 +755,28 @@ int main() {
     j=PJet{};j.vehicle=recoveryVehicle;j.ref=ObjRef::Of(recoveryVehicle);j.kind=&kKinds[0];
     Board(j,recoveryVehicle,seedPos,400.0f,ObjRef::Of(recoveryHuman));
     Check(std::isfinite(j.vel[2]) && j.vel[2]==0.0f,"a flight velocity not finite is not taken");
+    // Prompt checks must preserve local shot boarding, NPC speed and the
+    // player takeover measurement. Only a speed-eligible walk casts down.
+    {
+        bool saved=flyOk;flyOk=true;
+        recoveryConfig.playerJetAll=true;rescueChoiceScenario=true;
+        Put<int>(recoveryVehicle,kTeam,jet::kTeamFriend);
+        recoveryVehicle[kDead]=0;
+        const float oldY=At<float>(recoveryVehicle,kPosition+4);
+        Put<float>(recoveryVehicle,kPosition+4,12.f);testGround=0;
+        j.fresh=false;flying.m.real=kBoardSpeed+1.f;boardingRays=0;
+        Check(!PlayerJetBoardable(recoveryVehicle) && !boardingRays,"fast NPC aircraft rejected before the floor ray");
+        exclusiveBoarding=recoveryVehicle;
+        Check(PlayerJetBoardable(recoveryVehicle) && !boardingRays,"a boarding shot still bypasses speed and clearance");
+        exclusiveBoarding=nullptr;flying.m.real=kBoardSpeed;
+        Check(PlayerJetBoardable(recoveryVehicle) && boardingRays==1,"inclusive speed and height boundaries");
+        testGround=-1.f;
+        Check(!PlayerJetBoardable(recoveryVehicle) && boardingRays==2,"a slow aircraft above the boarding ceiling stays unavailable");
+        j.fresh=true;j.measured[0]=kBoardSpeed+1.f;
+        Check(!PlayerJetBoardable(recoveryVehicle) && boardingRays==2,"measured takeover speed has priority over the NPC value");
+        testGround=-1.e9f;rescueChoiceScenario=false;flyOk=saved;
+        Put<float>(recoveryVehicle,kPosition+4,oldY);
+    }
     jet::seedScenario=false;jet::seedJet=nullptr;
     ResetPlayerJets();
     Check(At<int>(humanCtrl,12)==1,"mission reset releases the pilot's weak references");

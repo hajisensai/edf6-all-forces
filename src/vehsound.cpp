@@ -640,16 +640,13 @@ void CaseOf(const Gun& g,const vmix::Profile& pf,const float* at,const float* ve
 }
 // A gun's loader: its calibre's steps, each as its time comes in the wait (the fire interval +0xE0C after a shot, the
 // magazine's reload +0xE68 once empty: the stock gauge's counters, vhud.cpp).
-void Loader(const unsigned char* w,const Gun& g,const vmix::Profile& pf,const float* at,const float* vel,bool shot,float before,
-            float sinceBefore) noexcept {
-    const float reloadVol=Volume(Cfg().vehicleReloadVolume);
-    if(reloadVol<=0.0f || pf.steps<=0)return;
+unsigned LoaderCues(const unsigned char* w,const Gun& g,const vmix::Profile& pf,float reloadVol,bool shot,float before,
+                    float sinceBefore) noexcept {
+    if(reloadVol<=0.0f || pf.steps<=0)return 0;
     // The steps run in the gun's cycle: its interval, or the whole wait when longer (the magazine's last round: its own
     // wait is the short one before the reload begins).
     const float cycle=std::fmax(g.total,static_cast<float>(At<std::int32_t>(w,kFireInterval)));
-    const unsigned cues=vmix::ReloadCues(pf,before,g.wait,cycle,shot ? -1.0f : sinceBefore,g.since);
-    for(int i=0;i<pf.steps;++i)
-        if(cues&(1u<<i))Cue(pf.step[i].clip,at,vel,reloadVol*kReloadShare,pf.step[i].pitch);
+    return vmix::ReloadCues(pf,before,g.wait,cycle,shot ? -1.0f : sinceBefore,g.since);
 }
 // A rapid gun's frame: each round its War Thunder grains (sound_event.h MgFor: the MG42's for a fast gun, the M2's
 // else), its tail when it stops; the cases raining open while it fires.
@@ -733,11 +730,24 @@ void GunStep(unsigned char* v,Vehicle& s,float frames) noexcept {
             if(wait>before+1.0f)g->total=wait;   // a new wait: a shot's interval, or the magazine's reload begun
             g->since=shot ? 0.0f : g->since+frames;
             g->ammo=ammo;g->shots=sent;g->wait=wait;
-            float at[3],dir[3];
-            if(!edf::MeanMuzzle(w,64,at,dir))std::memcpy(at,v+kPosition,12);
             if(vol<=0.0f && g->calibre>0.0f)s.burst={};   // no echo owed for what was not heard
             if(vol<=0.0f){CloseLoop(g->burst);CloseLoop(g->brass);g->firing=false;continue;}
             const bool layered=g->calibre>0.0f && pf.fire==vmix::Fire::round;   // a sample autocannon: AutocannonStep
+            const float reloadVol=Volume(Cfg().vehicleReloadVolume);
+            const unsigned cues=LoaderCues(w,*g,pf,reloadVol,shot,before,sinceBefore);
+            // Account for every shot, wait and remote transition above. Only
+            // dereference muzzle bones if a consumer actually needs a point.
+            // Burst tails and the whole autocannon group still use this
+            // frame's real muzzle positions, even on a frame with no shot.
+            if(!shot && !cues && !layered) {
+                if(pf.fire!=vmix::Fire::burst)continue;
+                if(!g->firing && !vmix::Firing(g->since,static_cast<float>(At<std::int32_t>(w,kFireInterval)))) {
+                    CloseLoop(g->burst);CloseLoop(g->brass);
+                    continue;
+                }
+            }
+            float at[3],dir[3];
+            if(!edf::MeanMuzzle(w,64,at,dir))std::memcpy(at,v+kPosition,12);
             if(layered)autocannons.Add(*g,at,shot);
             SoundPlace p{};
             switch(pf.fire) {
@@ -753,7 +763,8 @@ void GunStep(unsigned char* v,Vehicle& s,float frames) noexcept {
             default: break;
             }
             if(shot && !layered)CaseOf(*g,pf,at,s.vel);
-            Loader(w,*g,pf,at,s.vel,shot,before,sinceBefore);
+            for(int j=0;j<pf.steps;++j)
+                if(cues&(1u<<j))Cue(pf.step[j].clip,at,s.vel,reloadVol*kReloadShare,pf.step[j].pitch);
         }
     }
     AutocannonStep(s,autocannons,frames);

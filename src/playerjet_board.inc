@@ -845,27 +845,29 @@ void HailTick() noexcept {
 }
 
 // The supported, live friendly aircraft, before walking reach/speed checks.
-bool BoardingSupported(const unsigned char* v) noexcept {
+bool BoardingSupported(const unsigned char* v,const jet::Jet** flight=nullptr) noexcept {
     if(!flyOk || !Cfg().enabled || !Cfg().playerJet || v[kDead] || !BoardRowOf(v))return false;
     const std::int32_t team=At<std::int32_t>(v,kTeam);
     if(team!=jet::kTeamFriend && team!=kTeamVehicle && team!=player.team)return false;
     const jet::Jet* const e=jet::FindJet(v);
     if(e && (e->reap || e->drone.blastAt))return false;
+    if(flight)*flight=e;
     return true;
 }
 
 bool BoardableNow(const unsigned char* v) noexcept {
-    if(!BoardingSupported(v))return false;
+    const jet::Jet* e=nullptr;
+    if(!BoardingSupported(v,&e))return false;
     // The gun has already made an actual collision with this exact aircraft. The
     // transient stock-button call supplies its seat point; walking reach is irrelevant.
     if(BoardingOnly()==v)return true;
-    const jet::Jet* const e=jet::FindJet(v);
     // The high-speed exception belongs only to this pilot's synchronous
     // boarding attempt (BoardingOnly above). A different pad cannot use it.
-    const float* pos=reinterpret_cast<const float*>(v+kPosition);
-    const float clear=GroundClearance(pos);
-    if(clear==kNoGround || clear>kBoardClear)return false;
+    // Reject flight speed before touching the physics world. This check
+    // is made for every aircraft on each player's native prompt walk.
     const PJet* j=Find(v);
     const float speed=j && j->fresh ? Len(j->measured) : e ? e->m.real : 0.0f;
-    return speed<=kBoardSpeed;
+    if(!(speed<=kBoardSpeed))return false;
+    const float clear=GroundClearance(reinterpret_cast<const float*>(v+kPosition));
+    return !(clear==kNoGround || clear>kBoardClear);
 }

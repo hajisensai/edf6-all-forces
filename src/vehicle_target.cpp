@@ -170,7 +170,8 @@ void ReadGuns(const unsigned char* v,unsigned index,Guns& out) noexcept {
         gun.drop=gravity && std::isfinite(factor) ? factor*-Dot(g,out.up)/3600.0 : 0.0;
         if(!std::isfinite(gun.speed) || !std::isfinite(gun.drop))continue;
         float barrel=0.0f;
-        if(weaponmount::AxisPivot(v,seat,holders[k],1,gun.pivot)==1) {
+        const auto pivots=weaponmount::GunPivots(v,seat,holders[k],gun.pivot,yawRead);
+        if(pivots.pitch==1) {
             const float d[3]={gun.muzzle[0]-gun.pivot[0],gun.muzzle[1]-gun.pivot[1],gun.muzzle[2]-gun.pivot[2]};
             const float across=Dot(d,out.right),ahead=Dot(d,out.ahead);
             barrel=std::sqrt(across*across+ahead*ahead);
@@ -179,8 +180,7 @@ void ReadGuns(const unsigned char* v,unsigned index,Guns& out) noexcept {
             std::memcpy(gun.pivot,gun.muzzle,12);
         }
         gun.mount=tactic::Mount{-hi,-lo,known,barrel};
-        float yawPivot[3];
-        if(yawRead && weaponmount::AxisPivot(v,seat,holders[k],0,yawPivot)==1) {
+        if(pivots.yaw==1) {
             gun.mount.yawLo=ylo;gun.mount.yawHi=yhi;gun.mount.yawKnown=true;
         }
         gun.yawAngle=yangle;
