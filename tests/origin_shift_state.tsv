@@ -1122,7 +1122,7 @@ src/building_airflow_geometry.h	Gap	center,normal	local	部件模型局部的门
 src/building_airflow_geometry.h	Face	a,b,c	local	MDB 模型空间内的完整几何三角形
 src/building_airflow_geometry.h	Plane	normal	vector	模型立面水平法线，与场景原点无关
 src/building_airflow_runtime.inc	AirState	shift	moved	ShiftAirBuildings 累积本场景所有原点平移量
-src/gpufx/gpufx_world_geometry.h	Placement	offset	scratch	按这一帧的建筑摆放重算。只把世界三角形交给 local_atmosphere.inc 的快照，换原点即丢弃旧几何
+src/gpufx/gpufx_world_geometry.h	Placement	offset	scratch	每次按建筑摆放重算。补面线程仅读取副本，移动原点即丢弃旧场景快照及补面结果。
 src/gpufx/gpufx_world_mesh.h	Bounds	low,high	local	MDB 顶点在部件模型空间的包围盒，按 MAPO 局部变换核对 DSTR
 src/gpufx/gpufx_world_mesh.h	Facet	a,b,c	local	模型空间内的原始几何面，输出时才套建筑和运动部件的世界位姿
 src/gpufx/gpufx_world_mesh.h	PartFrame	local	local	MAPO 部件相对建筑原点的位置

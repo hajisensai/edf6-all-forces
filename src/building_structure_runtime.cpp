@@ -1333,13 +1333,13 @@ void gpufx::worldgeo::Append(const float* eye,const std::shared_ptr<Mesh>& base,
         AppendTerrain(Point(eye),out,out.size()+NativeGroundBudget(out.size()));
         if(ready.load() && currentMap && BuildingModeInEffect())RayBuildings(Point(eye),out,plan);
         Refine(base,std::move(plan),details,DetailWork::Start);
-        if(details && details->applied && Cfg().debug) {
+        if(details && Cfg().debug && details->ready.load(std::memory_order_acquire) && details->resolved) {
             static ULONGLONG last=0;
             const auto now=GameMs();
             if(!last || now<last || now-last>=5000) {
                 last=now;
                 Log("GPUFX DXR indexed parts=%zu base=%zu appended=%zu requested=%zu",
-                    details->plan->parts.size(),details->baseCount,out.size()-details->baseCount,details->plan->wanted);
+                    details->plan->parts.size(),details->baseCount,details->resolved->size()-details->baseCount,details->plan->wanted);
             }
         }
     } catch(...) {

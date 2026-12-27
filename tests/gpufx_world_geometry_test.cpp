@@ -530,6 +530,12 @@ void IndexedRefinement() {
             ++frame;
         }
         CHECK(frame==Facade::kFrame);
+        auto identical=std::make_shared<Mesh>();
+        DetailPlan unchanged;
+        CHECK(wall.Place(*identical,unchanged,0,{0,0,-range}));
+        Refine(identical,std::move(unchanged),details,[](const auto&,const auto&){return false;});
+        std::shared_ptr<const Mesh> reused=identical;
+        CHECK(details && details->Promote(reused) && reused==current && identical->size()==primary);
         // A new terrain sample may change the base, even when all the
         // static parts stayed exactly where they were.
         auto next=std::make_shared<Mesh>();

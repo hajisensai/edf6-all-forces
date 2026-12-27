@@ -140,9 +140,15 @@ inline void Refine(const std::shared_ptr<Mesh>& base,DetailPlan&& plan,Details& 
     try {
         if(ticket && ticket->ready.load(std::memory_order_acquire) && ticket->resolved &&
            ticket->baseCount==base->size() && ticket->plan->Same(plan)) {
+            const auto& previous=*ticket->resolved;
+            // An unchanged survey can publish the exact prior allocation.
+            // No tail copy, new upload, or second comparison in the renderer.
+            if(!std::memcmp(previous.data(),base->data(),base->size()*sizeof(rays::Triangle))) {
+                ticket->applied=false;
+                return;
+            }
             // Terrain may have changed even though every indexed part
             // is identical. Carry only the verified tail to the new base.
-            const auto& previous=*ticket->resolved;
             base->insert(base->end(),previous.begin()+base->size(),previous.end());
             ticket->resolved=base;
             ticket->applied=true;
