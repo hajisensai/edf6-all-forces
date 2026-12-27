@@ -239,14 +239,16 @@ struct Coarse { std::int32_t c0=0,r0=0,cols=0,rows=0; std::vector<std::int16_t> 
 // neighbours. Verify the *whole* site's compressed data hash on load.
 // Unpack the mission centre then, but materialise a remote tile only on
 // the first request for it. The reader and the file may already be gone:
-// the block worker and ground queries need no disk or native callbacks.
+// fine height queries need no disk callbacks. The global reader is separate.
 class HeightTile {
 public:
     explicit HeightTile(std::vector<unsigned char> bytes)
-        : compressed_(std::move(bytes)),nodes_(new std::uint16_t[kChunkNodes*kChunkNodes]) {}
+        : compressed_(std::move(bytes)) {}
     const std::uint16_t* Nodes() const noexcept {
         if(valid_.load(std::memory_order_acquire))return nodes_.get();
         std::call_once(once_,[this]() noexcept {
+            nodes_.reset(new(std::nothrow) std::uint16_t[kChunkNodes*kChunkNodes]);
+            if(!nodes_)return;
             auto* const data=nodes_.get();
             auto* const bytes=reinterpret_cast<unsigned char*>(data);
             if(!Inflate(compressed_.data(),compressed_.size(),bytes,kChunkNodes*kChunkNodes*2u))return;
@@ -264,9 +266,99 @@ public:
     }
 private:
     std::vector<unsigned char> compressed_;
-    std::unique_ptr<std::uint16_t[]> nodes_;
+    mutable std::unique_ptr<std::uint16_t[]> nodes_;
     mutable std::once_flag once_;
     mutable std::atomic<bool> valid_{false};
+};
+
+// One-minute cell-centred ETOPO. Each file row is independently delta
+// coded. Cache only touched tiles, including the short east/south edges.
+// The reader owns its file and survives mission teardown until the last
+// outstanding terrain job releases its snapshot.
+using Reader=std::function<bool(std::uint64_t,std::size_t,unsigned char*)>;
+class Earth {
+    static constexpr int width=21600,height=10800,side=256,across=85,down=43;
+    static constexpr double rad=3.14159265358979323846/180.;
+    struct Entry {std::uint64_t offset=0;unsigned size=0;};
+    struct Tile {
+        int id=-1;
+        std::vector<std::int16_t> values;
+    };
+    struct Slot {std::mutex lock;Tile tile;};
+    Reader read_;
+    std::array<Entry,across*down> entries_{};
+    mutable std::array<Slot,32> slots_{};
+    double latSin_=0,latCos_=1,lon_=0;
+    bool Decode(int id,int w,int h,Tile& tile) const {
+        const auto& e=entries_[id];
+        std::vector<unsigned char> src(e.size);
+        if(!read_(e.offset,src.size(),src.data()))return false;
+        std::vector<std::int16_t> values(std::size_t(w)*h);
+        auto* raw=reinterpret_cast<unsigned char*>(values.data());
+        if(!Inflate(src.data(),src.size(),raw,values.size()*2))return false;
+        for(int y=0;y<h;++y) {
+            std::uint16_t sum=0;
+            for(int x=0;x<w;++x) {
+                const int i=y*w+x;
+                sum=static_cast<std::uint16_t>(sum+(raw[i*2]|raw[i*2+1]<<8));
+                values[i]=(std::max)(static_cast<std::int16_t>(sum),std::int16_t(0));
+            }
+        }
+        tile.values.swap(values);tile.id=id;return true;
+    }
+    bool Corners(int x,int y,int* q) const {
+        const int rx=(x+1)%width,ry=(std::min)(y+1,height-1);
+        for(int i=0;i<4;++i) {
+            const int u=i&1 ? rx : x,v=i&2 ? ry : y;
+            const int id=v/side*across+u/side;
+            auto& slot=slots_[id%slots_.size()];
+            const std::lock_guard<std::mutex> hold(slot.lock);
+            const int w=(std::min)(side,width-u/side*side),h=(std::min)(side,height-v/side*side);
+            if(slot.tile.id!=id && !Decode(id,w,h,slot.tile))return false;
+            const auto* p=slot.tile.values.data()+v%side*w+u%side;
+            if(i==0 && rx/side==x/side && ry/side==y/side && ry!=y) {
+                q[0]=p[0];q[1]=p[1];q[2]=p[w];q[3]=p[w+1];return true;
+            }
+            q[i]=*p;
+        }
+        return true;
+    }
+public:
+    static constexpr unsigned indexBytes=across*down*12;
+    bool Init(const Reader& reader,std::uint64_t bytes,const unsigned char* index,double lat,double lon) {
+        if(!reader || !index || !(std::abs(lat)<=90. && std::abs(lon)<=180.))return false;
+        for(auto& e:entries_) {
+            e.offset=detail::GetU32(index)|(std::uint64_t(detail::GetU32(index+4))<<32);
+            e.size=detail::GetU32(index+8);index+=12;
+            if(!e.size || e.size>(1u<<22) || e.offset>bytes || e.size>bytes-e.offset)return false;
+        }
+        read_=reader;latSin_=std::sin(lat*rad);latCos_=std::cos(lat*rad);lon_=lon;
+        return true;
+    }
+    // A geographic grid rotated onto the site's tangent axes. Unlike a
+    // polynomial extrapolation this wraps through the date line and poles.
+    void Coordinates(double e,double n,double& lat,double& lon) const noexcept {
+        const double a=e/6371008.8,b=n/6371008.8;
+        const double x=std::cos(b)*std::cos(a),y=std::cos(b)*std::sin(a),z=std::sin(b);
+        const double u=latCos_*x-latSin_*z;
+        lat=std::atan2(latSin_*x+latCos_*z,std::sqrt(u*u+y*y))/rad;
+        lon=lon_+std::atan2(y,u)/rad;
+        if(lon>=180.)lon-=360.;
+        if(lon< -180.)lon+=360.;
+    }
+    bool Sample(double lat,double lon,std::int64_t& result) const noexcept {
+        if(!(std::abs(lat)<=90. && std::abs(lon)<=180.))return false;
+        double a=(lon+180.)*60.-.5;
+        if(a<0)a+=width;
+        const double b=std::clamp((90.-lat)*60.-.5,0.,double(height-1));
+        const int x=int(a),y=int(b);
+        int q[4]{};
+        try {if(!Corners(x,y,q))return false;}catch(...){return false;}
+        const auto fx=std::int64_t((a-x)*65536.),fy=std::int64_t((b-y)*65536.);
+        const auto h0=q[0]*(65536-fx)+q[1]*fx,h1=q[2]*(65536-fx)+q[3]*fx;
+        result=(h0*(65536-fy)+h1*fy)>>16;
+        return true;
+    }
 };
 
 class SiteTerrain final : public Terrain {
@@ -279,6 +371,14 @@ public:
     int warmed=0;
     double lift=0;
     Coarse coarse;
+    std::shared_ptr<const Earth> earth;
+    double BlockLift(const BlockKey& key) const noexcept override {
+        if(!earth)return lift;
+        const double h=At(BlockCentreX(key),BlockCentreZ(key));
+        // Keep the original datum until the block approaches the top of
+        // its 4 km storage range. Integer steps preserve the sample phase.
+        return lift+std::round((std::max)(0.,h-2600.)/kHeightScale)*kHeightScale;
+    }
     std::uint64_t hash=0;
 
     double HeightShift() const noexcept override {return lift;}
@@ -311,6 +411,18 @@ public:
     }
     // The coarse world at whole metres (e, n), with the rim bias on its land, 2^-16 m.
     std::int64_t Coarse16(std::int64_t e,std::int64_t n) const noexcept {
+        const double distance=(std::max)(std::abs(double(e-e0)),std::abs(double(n-n0)));
+        if(!earth || distance<=kCoarseReach)return Regional16(e,n);
+        double lat=0,lon=0;
+        earth->Coordinates(double(e),double(n),lat,lon);
+        std::int64_t h=0;
+        if(!earth->Sample(lat,lon,h))return 0;
+        constexpr int band=8192;
+        if(distance>=kCoarseReach+band)return h;
+        const auto weight=FeatherWeight(std::int64_t(distance)-kCoarseReach,band);
+        return ((65536-weight)*Regional16(e,n)+weight*h)>>16;
+    }
+    std::int64_t Regional16(std::int64_t e,std::int64_t n) const noexcept {
         const auto at=[&](const double c[],std::int32_t first,std::int32_t count) {
             const std::int64_t v=static_cast<std::int64_t>(std::floor(EvalGeo(c,static_cast<double>(e),static_cast<double>(n))*65536.0));
             return std::clamp<std::int64_t>(v-(static_cast<std::int64_t>(first)<<16),0,static_cast<std::int64_t>(count-1)<<16);
@@ -355,7 +467,6 @@ public:
 
 // ---------------------------------------------------------------------------------------------------- the file
 // `read(offset, size, out)`: exactly those bytes, or false. Everything read is checked against `fileSize` first.
-using Reader=std::function<bool(std::uint64_t,std::size_t,unsigned char*)>;
 constexpr std::size_t kPackHeader=64,kSiteBytes=104,kPlaceBytes=64,kIndexBytes=12,kCoarseBytes=32;
 
 struct Loaded { std::shared_ptr<const SiteTerrain> terrain; std::string why; std::size_t bytes=0; };   // bytes read of the pack
@@ -390,28 +501,14 @@ inline bool PackFingerprint(const Reader& read,std::uint64_t fileSize,std::uint6
     const std::uint64_t cols=detail::GetU32(b.data()),rows=detail::GetU32(b.data()+4),chunk=detail::GetU32(b.data()+8);
     const auto arcsec=detail::GetU32(b.data()+12);
     if(!chunk || cols>(1u<<20) || rows>(1u<<20) || !mix(u64(h+40)+kCoarseBytes,(cols+chunk-1)/chunk*((rows+chunk-1)/chunk)*kIndexBytes))return false;
-    // The old place digest covers only the coarse chunks beneath its
-    // high-resolution rectangle. The enlarged exterior can use a
-    // neighbouring chunk. Include those payloads in the room fingerprint
-    // even when an edit changed contents but not compressed length.
+    // The travelling ground can touch every chunk. Include every payload
+    // in the room identity, even when compressed lengths are unchanged.
     if(cols==21600 && rows==10800 && chunk==256 && arcsec==60) {
         const auto index=b;
-        constexpr int across=85,down=43;
-        bool touched[across*down]{};
-        for(std::uint32_t i=0;i<sites;++i) {
-            const auto* rec=table.data()+i*kSiteBytes;
-            const double lat=detail::GetF64(rec+32),lon=detail::GetF64(rec+40);
-            if(!(std::fabs(lat)<=90.0 && std::fabs(lon)<=180.0))return false;
-            const int x=static_cast<int>((lon+180.0)*60/256),y=static_cast<int>((90.0-lat)*60/256);
-            for(int yy=std::max(0,y-1);yy<=std::min(down-1,y+1);++yy)
-                for(int xx=std::max(0,x-1);xx<=std::min(across-1,x+1);++xx) {
-                    const int at=yy*across+xx;
-                    if(touched[at])continue;
-                    touched[at]=true;
-                    const auto* item=index.data()+at*kIndexBytes;
-                    const std::uint32_t n=detail::GetU32(item+8);
-                    if(n && (n>(1u<<22) || !mix(u64(item),n)))return false;
-                }
+        for(std::size_t pos=0;pos<index.size();pos+=kIndexBytes) {
+            const auto* item=index.data()+pos;
+            const auto n=detail::GetU32(item+8);
+            if(n && (n>(1u<<22) || !mix(u64(item),n)))return false;
         }
     }
     *out=v;
@@ -517,6 +614,9 @@ inline Loaded LoadSite(const Reader& read,std::uint64_t fileSize,const PlaceBind
     if(cols==21600 && rows==10800 && chunk==256 && i32(s.data()+12)==60) {
         const double lat=detail::GetF64(rec+32),lon=detail::GetF64(rec+40);
         if(!(std::fabs(lat)<=90. && std::fabs(lon)<=180.))return fail("site %s has no usable geographic centre",place.site);
+        if(!take(u64(h.data()+40)+kCoarseBytes,Earth::indexBytes,index))return fail("incomplete Earth index");
+        auto globe=std::make_shared<Earth>();
+        if(globe->Init(read,fileSize,index.data(),lat,lon))t->earth=std::move(globe);
         const int cx=static_cast<int>((lon+180.0)*60/256),cy=static_cast<int>((90.0-lat)*60/256);
         for(int k=-4;k<=4;++k)for(int m=-4;m<=4;++m) {
             const double e=t->e0+k*(kCoarseReach/4+1),n=t->n0+m*(kCoarseReach/4+1);

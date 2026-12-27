@@ -256,6 +256,7 @@ bool MissionExtent(sw::Extent& out) noexcept {
     return true;
 }
 std::wstring placeBase;                   // a place's base map (its STREAM's), empty on every other map
+bool globalGround=false;                 // complete ETOPO index and retained pack reader
 bool coreDue=false;                       // a place's core blocks are still to be laid (the first live tick)
 int poolCount=0;   // installed STREAM count, protected by lock
 // A real place's ground (streamworld_site.h), read by a thread of its own from the map's preload on; Lay waits for it.
@@ -1704,7 +1705,7 @@ void Begin(const sw::ProbeRequest& r) noexcept {
         unsigned char* const h=PlayerHuman();
         if(!h || PlayerVehicle(h) || (At<std::uint32_t>(h,kHumanFlags)&kRiding)){Log("SWRUN refused: straight wants the player on foot");return;}
         const float* const p=reinterpret_cast<const float*>(h+kPosition);
-        if(!placeBase.empty()) {   // a place's origin never moves: the line has to end inside its box
+        if(!placeBase.empty() && !globalGround) {   // regional-only packs still require a fixed origin
             const double in=static_cast<double>(HavokHalf())-kWindowMargin-sw::kBlock;
             if(p[0]+r.dist>in){Log("SWRUN refused: %.0f m from here leaves the place (%.0f m at most)",r.dist,in-p[0]);return;}
         } else if(!StreamWorldShiftReady() || !WideWorld()){Log("SWRUN refused: the origin does not move on this map");return;}
@@ -2650,7 +2651,7 @@ bool Lay() noexcept {
     if(!MoveAreaBox(areaLo,areaHi)){PutBackAll("refused");Refuse("the move area cannot be read");return false;}
     {
         const float wantLo[3]={static_cast<float>(lo[0]),static_cast<float>(sw::kBodyY+static_cast<double>(sw::kHeightOffset)+(std::min)(0.0,edits->HeightShift())-kAreaRoom),static_cast<float>(lo[1])};
-        const float wantHi[3]={static_cast<float>(hi[0]),(std::max)(areaHi[1],static_cast<float>(sw::StoredLocal(65535)+edits->HeightShift()+kAreaRoom)),
+        const float wantHi[3]={static_cast<float>(hi[0]),(std::max)(areaHi[1],static_cast<float>(sw::StoredLocal(65535)+edits->HeightShift()+(globalGround ? 7000. : 0.)+kAreaRoom)),
                                static_cast<float>(hi[1])};
         if(!CoverMoveArea(wantLo,wantHi)) {
             Refuse("the move area (x %.0f..%.0f z %.0f..%.0f) could not be grown to the window (x %.0f..%.0f z %.0f..%.0f)",areaLo[0],
@@ -2860,10 +2861,10 @@ void WinStep() {
 
 // --- the room's origin (docs/re/streamworld-re.md §14) ----------------------------------------------------------------------
 // The host's decision (offline too), from the last tick's field: the room told, done here and on every guest at the start of
-// their next tick. Not on a place (its whole ground is within one box), nor while a probe other than the straight flight runs.
+// their next tick. Only with complete geographic data on a place. Not while a probe other than the straight flight runs.
 void DecideShift() noexcept {
     const bool put=std::exchange(playerPut,false);
-    if(shiftDue || !placeBase.empty() || !WideWorld() || !OnlineHostOnly() || !field.complete || !field.players.any)return;
+    if(shiftDue || (!placeBase.empty() && !globalGround) || !WideWorld() || !OnlineHostOnly() || !field.complete || !field.players.any)return;
     if(probe.run!=Run::kIdle && probe.run!=Run::kStraight)return;
     const sw::OriginEpoch now{originEpoch,origin.x,origin.z};
     const sw::Field f{field.players.Reach(now.x,now.z),field.others,lastRounds,SupportNetBusy(),BlastWavesTravelling()};
@@ -2998,7 +2999,8 @@ void LiveTick() noexcept {
     AddHolds(foci);
     // Not under a racetrack's capped pool: that run is to see blocks recycled (the core alone is more than its slots). ProbeStop
     // lays it again.
-    if(!placeBase.empty() && static_cast<int>(activeSlots.size())>=GroundSlots()) {
+    if(!placeBase.empty() && static_cast<int>(activeSlots.size())>=GroundSlots() &&
+       sw::InWindow(CurrentWindow(),{sw::kCoreLo,sw::kCoreLo}) && sw::InWindow(CurrentWindow(),{sw::kCoreHi,sw::kCoreHi})) {
         sw::AppendCore(foci,held,coreDue ? &standing : nullptr);
         // Due until every one of it is laid: the player's own ring goes first in a frame's slot changes.
         if(coreDue) {
@@ -3268,9 +3270,9 @@ DWORD WINAPI PlaceReader(void* p) {
     std::shared_ptr<const sw::Terrain> ground;
     const double t0=NowMs();
     try {
-        const PackFile f(job->pack);
-        if(!f.Open())got.why="the real places' heights (Mods\\Plugins\\EDF6VehicleCrew.worldhires.bin) are not installed";
-        else got=sw::site::LoadSite([&f](std::uint64_t off,std::size_t n,unsigned char* out) { return f.Read(off,n,out); },f.Size(),job->place);
+        const auto f=std::make_shared<PackFile>(job->pack);
+        if(!f->Open())got.why="the real places' heights (Mods\\Plugins\\EDF6VehicleCrew.worldhires.bin) are not installed";
+        else got=sw::site::LoadSite([f](std::uint64_t off,std::size_t n,unsigned char* out) { return f->Read(off,n,out); },f->Size(),job->place);
         if(got.terrain) {
             const PackFile c(job->cover);
             if(!c.Open())cover.why="the real places' cover (Mods\\Plugins\\EDF6VehicleCrew.worldsurface.bin) is not installed";
@@ -3286,11 +3288,13 @@ DWORD WINAPI PlaceReader(void* p) {
     AcquireSRWLockExclusive(&lock);
     if(job->load==mapLoads) {
         mine=true;
+        globalGround=ok && got.terrain->earth!=nullptr;
         placeGround=ground;placeSurface=ok ? cover.surface : nullptr;placeWhy=got.why;
         placeData=ok ? PlaceData::kReady : PlaceData::kFailed;
     }
     ReleaseSRWLockExclusive(&lock);
     WakeAllConditionVariable(&placeRead);
+    if(ok && got.terrain->earth)Log("STREAMWORLD global ETOPO ready, 21600 x 10800, 32 cached chunks");
     if(ok)Log("STREAMWORLD place %s: site %s's heights and cover read in %.0f ms (%.1f MB + %.1f MB of the packs)%s",job->place.place,job->place.site,ms,
               static_cast<double>(got.bytes)/1048576.0,static_cast<double>(cover.bytes)/1048576.0,mine ? "" : ", another map is loaded by now: dropped");
     else Log("STREAMWORLD place %s: %s",job->place.place,got.why.c_str());
@@ -3759,7 +3763,7 @@ void StreamWorldMapLoading(const wchar_t* dir,const wchar_t* name) noexcept {
         mapName=name;
         placeBase=next && isPlace ? std::wstring(place.base,place.base+std::strlen(place.base)) : std::wstring{};
         mapOriginY=next && isPlace ? place.originY : outer ? 0. : sw::kRangeOriginY;
-        placeGround=outer;placeSurface.reset();placeWhy.clear();
+        globalGround=false;placeGround=outer;placeSurface.reset();placeWhy.clear();
         placeData=job ? PlaceData::kReading : PlaceData::kNone;
         const unsigned load=++mapLoads;
         spawnsPut=0;
@@ -3871,7 +3875,7 @@ void StreamWorldBlast(const float centre[3],float radius,float damage,std::uint1
             terraindig::Params params;
             params.scale=Cfg().terrainDestructScale;params.damageRef=Cfg().terrainDestructDamageRef;
             const float depth=terraindig::CentreDepth(b,params,0);
-            if(depth>0.0f && sw::fringe::ReachesPool(blocks,landscape.get(),origin.y+edits->HeightShift(),
+            if(depth>0.0f && sw::fringe::ReachesPool(blocks,landscape.get(),origin.y+edits->BlockLift(sw::BlockOf(wx,wz)),
                                                     wx,wy,wz,radius)) {
                 const std::uint32_t seq=DigAt(wx,wz,radius,depth);
                 if(seq && (probe.run!=Run::kIdle || logs<kMostLogs)) {
@@ -3889,7 +3893,7 @@ void StreamWorldMelt(const float centre[3],float radius,float depth,bool ridge) 
     AcquireSRWLockExclusive(&lock);
     if(phase==Phase::kLive && OnlineHostOnly()) {   // the host's, as a blast's
         const double wx=centre[0]+origin.x,wy=centre[1]+origin.y,wz=centre[2]+origin.z;
-        if(sw::fringe::ReachesPool(blocks,landscape.get(),origin.y+edits->HeightShift(),wx,wy,wz,radius))
+        if(sw::fringe::ReachesPool(blocks,landscape.get(),origin.y+edits->BlockLift(sw::BlockOf(wx,wz)),wx,wy,wz,radius))
             DigAt(wx,wz,radius,depth,ridge);
     }
     ReleaseSRWLockExclusive(&lock);
@@ -4130,7 +4134,7 @@ void StreamWorldSceneOver() noexcept {
 
 bool StreamWorldProbeOrigin(double x,double z,bool ask) noexcept {
     AcquireSRWLockExclusive(&lock);
-    bool ok=phase==Phase::kLive && placeBase.empty() && WideWorld() && OnlineHostOnly() && StreamWorldShiftReady();
+    bool ok=phase==Phase::kLive && (placeBase.empty() || globalGround) && WideWorld() && OnlineHostOnly() && StreamWorldShiftReady();
     if(ok && ask) {
         // from where it is now, and never one the players would stand outside of (ShiftOrigin would put them elsewhere)
         const sw::OriginEpoch next{originEpoch+1,origin.x+x,origin.z+z};

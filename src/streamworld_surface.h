@@ -139,6 +139,7 @@ class SurfaceTerrain final : public Terrain {
 public:
     SurfaceTerrain(std::shared_ptr<const Terrain> heights,std::shared_ptr<const Surface> cover) noexcept
         : heights_(std::move(heights)),cover_(std::move(cover)) {}
+    double BlockLift(const BlockKey& key) const noexcept override {return heights_ ? heights_->BlockLift(key) : 0.;}
     double HeightShift() const noexcept override {return heights_ ? heights_->HeightShift() : 0.0;}
     double At(double wx,double wz) const noexcept override { return GroundOf(heights_.get(),wx,wz)-cover_->Depth(wx,wz); }
 private:

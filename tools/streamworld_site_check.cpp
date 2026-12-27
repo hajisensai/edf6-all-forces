@@ -86,6 +86,30 @@ int main(int argc,char** argv) {
     const site::Loaded got=site::LoadSite(pack.Read(),pack.size,place.place);
     if(!got.terrain)return Refused(got.why);
     const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
+    if(cmd=="earth" && argc==6) {
+        const auto& earth=got.terrain->earth;
+        std::int64_t h=0;
+        if(!earth || !earth->Sample(std::atof(argv[4]),std::atof(argv[5]),h))return Refused("global sample unavailable");
+        std::printf("%lld\n",static_cast<long long>(h));
+        return 0;
+    }
+    if(cmd=="travel" && argc==6) {
+        const auto& t=*got.terrain;
+        if(!t.earth)return Refused("global sample unavailable");
+        const double x=double(n(4)),z=double(n(5));
+        double lat=0,lon=0;
+        t.earth->Coordinates(t.e0-x,t.n0+z,lat,lon);
+        const auto block=BlockOf(x,z);
+        GroundState state;
+        state.SetBase(got.terrain);
+        BlockBuild build;
+        BuildBlock(state,block,place.place.originY,build);
+        const int i=int((x-BlockOriginX(block))/kCell),j=int((z-BlockOriginZ(block))/kCell);
+        const auto h=StoredLocal(build.q[j*kSamples+i])+place.place.originY+build.heightShift;
+        const auto query=SurfaceY(state,place.place.originY,x,z);
+        std::printf("%.12f %.12f %.6f %.6f %.6f\n",lat,lon,t.At(x,z),h,query);
+        return std::abs(h-query)<.001 && std::abs(h-t.At(x,z))<.032 ? 0 : 1;
+    }
     if(cmd=="tiles" && argc==4) {
         int failed=0;
         if(!got.terrain->CheckTiles(true,failed)) {

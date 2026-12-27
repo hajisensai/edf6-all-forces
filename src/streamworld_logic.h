@@ -173,6 +173,7 @@ public:
     // Presentation and collision can translate their 4 km height field
     // together without changing any actor, mission or navigation coordinate.
     virtual double HeightShift() const noexcept {return 0.0;}
+    virtual double BlockLift(const BlockKey&) const noexcept {return HeightShift();}
 };
 inline double GroundOf(const Terrain* t,double wx,double wz) noexcept { return t ? t->At(wx,wz) : Ground(wx,wz); }
 
@@ -326,6 +327,7 @@ public:
     void SetBase(std::shared_ptr<const Terrain> t) noexcept {base_=std::move(t);}
     const std::shared_ptr<const Terrain>& BaseTerrain() const noexcept {return base_;}
     double HeightShift() const noexcept {return base_ ? base_->HeightShift() : 0.0;}
+    double BlockLift(const BlockKey& key) const noexcept {return base_ ? base_->BlockLift(key) : 0.0;}
     double Base(double wx,double wz) const noexcept {return GroundOf(base_.get(),wx,wz);}
     std::size_t Count() const noexcept {return count_;}
     bool MayHaveEdits(BlockKey k) const noexcept {return Find(k)!=nullptr;}
@@ -847,7 +849,7 @@ inline double FoldHeight(double a,double b,double c,double d,double fx,double fz
 // The streamed ground's world height at (wx, wz) as a ray finds it: the four samples around (each the final ground,
 // stored as the block stores it under this origin's y), the cell's fold. The samples are on the world's 4 m grid.
 inline double SurfaceY(const GroundState& ed,double originY,double wx,double wz) {
-    originY+=ed.HeightShift();
+    originY+=ed.BlockLift(BlockOf(wx,wz));
     const double gx=std::floor(wx/kCell),gz=std::floor(wz/kCell);
     const double x0=gx*kCell,z0=gz*kCell;
     const auto at=[&](double x,double z) { return StoredLocal(QuantizeNear(ed.Sample(x,z)-originY))+originY; };
@@ -1064,7 +1066,7 @@ struct BlockScratch {
 };
 inline void BuildBlock(const GroundState& ed,const BlockKey& k,double originY,BlockBuild& out,BlockScratch& work) {
     out.key=k;
-    out.heightShift=ed.HeightShift();
+    out.heightShift=ed.BlockLift(k);
     originY+=out.heightShift;
     constexpr int kRing=kSamples+2;   // one sample more on each side for the normals
     auto& h=work.heights;
