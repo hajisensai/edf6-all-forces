@@ -63,9 +63,9 @@ struct Rig {
         D3D11_DEPTH_STENCIL_VIEW_DESC v{};v.Format=format;v.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;
         return SUCCEEDED(device->CreateDepthStencilView(depth.Get(),&v,&dsv));
     }
-    std::vector<std::uint16_t> ReadRaw() {
+    std::vector<std::uint16_t> ReadRaw(ID3D11Resource* from=nullptr) {
         D3D11_TEXTURE2D_DESC d{};color->GetDesc(&d);
-        context->CopyResource(readColor.Get(),color.Get());
+        context->CopyResource(readColor.Get(),from ? from : color.Get());
         D3D11_MAPPED_SUBRESOURCE m{};
         std::vector<std::uint16_t> out(d.Width*d.Height*4);
         if(FAILED(context->Map(readColor.Get(),0,D3D11_MAP_READ,0,&m))){CHECK(false);return {};}
@@ -545,8 +545,108 @@ static int NativeScars(bool hardware,bool translated,bool large) {
     return failures ? 1 : 0;
 }
 
+// Read the full input paired with the completed trace. This catches a
+// missing mark, wrong slot or stale camera even at pixels where lighting
+// happens to be unchanged. No readback is part of normal game rendering.
+static int NativeRayPack(bool translated) {
+    constexpr UINT w=rays::kWidth,h=rays::kHeight;
+    const rays::Triangle box[]={
+        {{-20,-6.75f,2},{20,6.75f,2},{20,-6.75f,2},{1,.08f,.01f}},
+        {{-20,-6.75f,2},{-20,6.75f,2},{20,6.75f,2},{1,.08f,.01f}}};
+    unsigned native=0,fallback=0,async=0;
+    for(bool shared:{false,true}) {
+        Rig rig;Renderer renderer;
+        if(!rig.Make(true,translated,w,h,shared) || !rig.MakeDepth(DXGI_FORMAT_D32_FLOAT))return 3;
+        auto* c=rig.context.Get();
+        ViewParams v{};
+        v.view[0]=v.view[5]=v.view[10]=v.view[15]=1.f;
+        Perspective(v.proj,.5f,25000.f);v.proj[0]=.5625f;
+        v.sunWorld[0]=.6f;v.sunWorld[1]=0.f;v.sunWorld[2]=.8f;
+        v.cloud[0]=720;v.cloud[1]=345;v.cloud[2]=.46f;v.cloud[3]=1950;
+        v.geometry=box;v.triangleCount=2;v.nativeCloud=true;v.rayMode=2;v.clock=1.f;
+        auto patch=std::make_shared<crew::scars::Patch>();
+        patch->Add({{-4,-4,-10},.5f});patch->Add({{4,-4,-10},.5f});patch->Add({{0,4,-10},.5f});
+        patch->indices={0,1,2};
+        const crew::scars::Visible marks{patch};
+        unsigned scene=0;
+        auto draw=[&](Stats& stats) {
+            const float clear[4]={.36f,.48f,.57f,.25f};
+            c->ClearRenderTargetView(rig.rtv.Get(),clear);
+            c->ClearDepthStencilView(rig.dsv.Get(),D3D11_CLEAR_DEPTH,DepthFromViewZ(v.proj,-10.f),0);
+            const D3D11_VIEWPORT vp{scene==3 ? float(w)/2 : 0,0,scene==3 ? float(w)/2 : float(w),float(h),0,1};
+            c->OMSetRenderTargets(1,rig.rtv.GetAddressOf(),rig.dsv.Get());c->RSSetViewports(1,&vp);
+            const auto ok=renderer.Draw(c,rig.depth.Get(),DXGI_FORMAT_D32_FLOAT,v,nullptr,0,&stats);
+            c->Flush();
+            return ok;
+        };
+        auto warm=[&]() {
+            const auto start=GetTickCount64();
+            v.nativeRayPack=true;v.rayMode=2;
+            for(;;) {
+                Stats stats{};
+                if(!draw(stats))return 4;
+                if(stats.rayFailure) {
+                    std::printf("pack: %s %08lX\n",stats.rayFailure,stats.rayError);
+                    return stats.rayError==DXGI_ERROR_UNSUPPORTED || stats.rayError==E_NOINTERFACE ? 77 : 5;
+                }
+                if(stats.rayComposed)return 0;
+                CHECK(!stats.rayQueued && !stats.ray12Packed && !stats.ray12Failure);
+                if(GetTickCount64()-start>=15000)return 6;
+                Sleep(2);
+            }
+        };
+        if(const int rc=warm())return rc;
+        std::vector<std::uint16_t> blank;
+        for(;scene<4;++scene) {
+            v.scars=scene ? &marks : nullptr;
+            if(scene==3) {
+                v.eyeIndex=1;
+                if(const int rc=warm())return rc;
+                CHECK(renderer.RayInput(1)!=renderer.RayInput(0));
+            }
+            std::vector<std::uint16_t> expected,final;
+            const unsigned trials=shared && scene==2 ? 12u : 3u;
+            for(unsigned trial=0;trial<trials;++trial) {
+                v.nativeRayPack=trial!=0;v.nativeScars=trial!=0 && scene>=2;
+                v.rayMode=trial>=2 ? 1 : 2;
+                Stats stats{};
+                if(!draw(stats) || !stats.rayComposed || !stats.rayQueued || !renderer.RayInput(v.eyeIndex))return 7;
+                if(trial && shared) {
+                    if(stats.ray12Failure)std::printf("pack failed %s\n",stats.ray12Failure);
+                    CHECK(stats.ray12Packed && !stats.ray12Failure);
+                    CHECK(stats.scars12Drawn==(scene>=2 ? 1u : 0u));
+                    ++native;
+                } else if(trial) {
+                    CHECK(!stats.ray12Packed && stats.ray12Failure);
+                    ++fallback;
+                } else CHECK(!stats.ray12Packed && !stats.ray12Failure);
+                if(trial>=2){CHECK(stats.rayAge<=2);++async;}
+                ComPtr<ID3D11Resource> input;
+                renderer.RayInput(v.eyeIndex)->GetResource(&input);
+                const auto pixels=rig.ReadRaw(input.Get());
+                const auto composite=rig.ReadRaw();
+                if(pixels.empty() || composite.size()!=pixels.size())return 8;
+                if(!trial) {
+                    expected=pixels;final=composite;
+                    CHECK(expected[3]!=0);
+                    if(!scene)blank=pixels;
+                    else CHECK(pixels!=blank);
+                } else {
+                    CHECK(pixels==expected);
+                    CHECK(composite==final);
+                }
+            }
+        }
+    }
+    CHECK(native==17 && fallback==8 && async==17);
+    std::printf("pack12: native=%u fallback=%u async=%u failures=%d\n",native,fallback,async,failures);
+    return failures ? 1 : 0;
+}
+
 int main(int argc,char** argv) {
     if(argc>1) {
+        if(argc==2 && std::strcmp(argv[1],"--native-ray-pack")==0)return NativeRayPack(false);
+        if(argc==2 && std::strcmp(argv[1],"--native-ray-pack-on12")==0)return NativeRayPack(true);
         if(argc==2 && std::strcmp(argv[1],"--native-scars")==0)return NativeScars(true,false,false);
         if(argc==2 && std::strcmp(argv[1],"--native-scars-4k")==0)return NativeScars(true,false,true);
         if(argc==2 && std::strcmp(argv[1],"--native-scars-warp")==0)return NativeScars(false,false,false);
@@ -563,7 +663,7 @@ int main(int argc,char** argv) {
                (argc<4 || ReadCount(argv[3],30,360,hz)) &&
                (argc<5 || ReadCount(argv[4],8,1200,frames)))return HardwareTiming(translated,hz,frames);
         }
-        std::printf("usage: gpufx_gpu_test [--native-scars[-4k|-warp|-on12] | --native-cloud[-warp|-on12|-timing] | "
+        std::printf("usage: gpufx_gpu_test [--native-ray-pack[-on12] | --native-scars[-4k|-warp|-on12] | --native-cloud[-warp|-on12|-timing] | "
                     "--hardware-timing|--dx12-timing [--paced [Hz=30..360 [frames=8..1200]]]]\n");
         return 2;
     }

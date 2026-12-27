@@ -144,6 +144,7 @@ struct ViewParams {
     unsigned actorCount=0;
     bool nativeCloud=false; // opt in to a same-frame native D3D12 cloud pass
     bool nativeScars=false; // piggyback visible terrain marks on that same submission
+    bool nativeRayPack=false; // pack the already prepared DXR slot on that queue too
     float cloud[4]{}; // layer base, depth, coverage, feature size
     float cloudMotion[4]{}; // translated x/z, origin y, vertical billow phase in metres
     float haze[4]{};
@@ -193,6 +194,8 @@ struct Stats {
     const char* cloud12Failure=nullptr; // DX11 used for this view when non-null
     unsigned scars12Drawn=0;
     const char* scars12Failure=nullptr;
+    bool ray12Packed=false;
+    const char* ray12Failure=nullptr;
     unsigned rayAge=0;
     const char* rayFailure=nullptr;
     long rayError=0;
@@ -239,6 +242,9 @@ public:
     bool PrepareTrails(ID3D11DeviceContext* context,const void* vs,std::size_t vsBytes,const void* ps,std::size_t psBytes,
                        const float color[4]) noexcept;
     bool TrailsReady() const noexcept;
+    // Borrow the exact input paired with this eye's completed DXR result.
+    // A probe may copy it externally. The renderer never reads it back.
+    ID3D11ShaderResourceView* RayInput(unsigned eye) const noexcept;
 
     static constexpr int kMaxInstances=65536;   // the taken-over stock cards and the round glows of one view (ours: on the GPU)
     static constexpr int kMaxBatches=1024;

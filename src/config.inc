@@ -113,6 +113,7 @@
     bool nativeFieldShadow12=false; // Independent native D3D12 depth batches for compatible field shadow slices
     bool nativePost12=false;        // Native D3D12 post-processing on the same frame, using the installed game shader programs
     bool nativePostShared12=false;  // Share compatible native HDR and intermediate textures with the D3D12 post-processing queue
+    bool nativeRayPack12=false;     // Pack the selected ray input on the same D3D12 queue as the volume cloud
     bool nativeScars12=false;       // Batch compatible terrain decals and debris on the native volume-cloud queue
     bool nativeCloud12=false;       // Native D3D12 volume cloud raster using current-frame depth
     bool nativePresent12=false;     // Native D3D12 presentation queue after the original colour pass, mutually exclusive with D3D11On12
@@ -831,6 +832,7 @@
     n.nativeFieldShadow12=ReadBool(L"NativeFieldShadow12",n.nativeFieldShadow12);
     n.nativePost12=ReadBool(L"NativePost12",n.nativePost12);
     n.nativePostShared12=ReadBool(L"NativePostShared12",n.nativePostShared12);
+    n.nativeRayPack12=ReadBool(L"NativeRayPack12",n.nativeRayPack12);
     n.nativeScars12=ReadBool(L"NativeScars12",n.nativeScars12);
     n.nativeCloud12=ReadBool(L"NativeCloud12",n.nativeCloud12);
     n.nativePresent12=ReadBool(L"NativePresent12",n.nativePresent12);

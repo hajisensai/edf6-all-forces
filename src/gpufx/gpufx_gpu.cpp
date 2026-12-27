@@ -1618,7 +1618,7 @@ struct Renderer::Impl final {
     ComPtr<ID3D11VertexShader> shapeVs;
     ComPtr<ID3D11VertexShader> hazeVs;
     ComPtr<ID3D11PixelShader> hazePs,cloudPs,rayPack;
-    dxbc::Code hazeVsCode,cloudCode;
+    dxbc::Code hazeVsCode,cloudCode,rayCode;
     Cloud12 cloud12;
     rays::Bridge rayBridge[2];
     ComPtr<ID3D11RenderTargetView> cloudTarget;
@@ -1722,7 +1722,7 @@ struct Renderer::Impl final {
 
     ~Impl() noexcept {
 #ifndef EDF6_EMBED_DXBC
-        hazeVsCode.Reset();cloudCode.Reset();
+        hazeVsCode.Reset();cloudCode.Reset();rayCode.Reset();
         burnVsCode.Reset();burnPsCode.Reset();
 #endif
         if(compilerModule)FreeLibrary(compilerModule);
@@ -1774,7 +1774,7 @@ struct Renderer::Impl final {
                FAILED(device->CreatePixelShader(shapePsCode->GetBufferPointer(),shapePsCode->GetBufferSize(),nullptr,&shapePs)))return false;
         }
         {
-            dxbc::Code hazePsCode,rayCode;
+            dxbc::Code hazePsCode;
             if(Compile("PackRays","ps_5_0",rayCode))
                 device->CreatePixelShader(rayCode->GetBufferPointer(),rayCode->GetBufferSize(),nullptr,&rayPack);
             D3D11_TEXTURE2D_DESC desc{};
@@ -2127,6 +2127,9 @@ bool Renderer::PrepareTrails(ID3D11DeviceContext* context,const void* vs,std::si
 }
 
 bool Renderer::TrailsReady() const noexcept { return impl_ && impl_->trailVs; }
+ID3D11ShaderResourceView* Renderer::RayInput(unsigned eye) const noexcept {
+    return impl_ && eye<2 ? impl_->rayBridge[eye].Input() : nullptr;
+}
 
 bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned depthViewFormat,const ViewParams& view,
                     const Batch* batches,int count,Stats* stats) noexcept {
@@ -2419,39 +2422,65 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                     ground.minDepth=vp.MinDepth;ground.maxDepth=vp.MaxDepth;
                     ground.vs=s.burnVsCode->GetBufferPointer();ground.vsBytes=s.burnVsCode->GetBufferSize();
                     ground.ps=s.burnPsCode->GetBufferPointer();ground.psBytes=s.burnPsCode->GetBufferSize();
-                    context->OMSetRenderTargets(0,nullptr,nullptr);
                 }
             }
         }
-        const bool cloudSubmitted=nativeCloud &&
-            s.cloud12.Submit(&f,st.cloud12Failure,ground.colour ? &ground : nullptr);
+        const bool raysHere=view.rayMode && view.eyeIndex<2 && s.rayPack && std::abs(view.proj[11])>.5f;
+        const bool joinPack=nativeCloud && view.nativeRayPack && raysHere &&
+            rtvDesc.Format==DXGI_FORMAT_R16G16B16A16_FLOAT && !rtvDesc.Texture2D.MipSlice;
+        bool cloudSubmitted=false;
         ID3D11ShaderResourceView* cloudResult=nullptr;
-        if(ground.colour) {
-            // Move the same consumer wait forward: ray packing must see
-            // these marks. Never redraw an already submitted ground list.
-            if(cloudSubmitted && ground.drawn)cloudResult=s.cloud12.Acquire(st.cloud12Failure);
-            st.scars12Drawn=ground.drawn;
-            st.scars12Failure=ground.failure ? ground.failure : st.cloud12Failure;
-            context->OMSetRenderTargets(1,&target,s.testView.Get());
-        }
+        auto submitCloud=[&](ID3D12Resource* destination) noexcept {
+            Cloud12::RayPack pack{};
+            if(destination) {
+                static_assert(rays::kWidth==Cloud12::width && rays::kHeight==Cloud12::height);
+                pack.colour=color.Get();pack.destination=destination;
+                pack.vs=s.hazeVsCode->GetBufferPointer();pack.vsBytes=s.hazeVsCode->GetBufferSize();
+                pack.ps=s.rayCode->GetBufferPointer();pack.psBytes=s.rayCode->GetBufferSize();
+            }
+            if(ground.colour || destination)context->OMSetRenderTargets(0,nullptr,nullptr);
+            cloudSubmitted=s.cloud12.Submit(&f,st.cloud12Failure,ground.colour ? &ground : nullptr,
+                                            destination ? &pack : nullptr);
+            // Move the same consumer wait forward so the DXR producer
+            // fence follows every native write. Never wait twice.
+            if(cloudSubmitted && (ground.drawn || pack.drawn))cloudResult=s.cloud12.Acquire(st.cloud12Failure);
+            if(ground.colour) {
+                st.scars12Drawn=ground.drawn;
+                st.scars12Failure=ground.failure ? ground.failure : st.cloud12Failure;
+            }
+            if(destination) {
+                st.ray12Packed=pack.drawn && cloudResult;
+                st.ray12Failure=pack.failure ? pack.failure : st.cloud12Failure;
+            }
+            if(ground.colour || destination)context->OMSetRenderTargets(1,&target,s.testView.Get());
+        };
+        if(nativeCloud && !joinPack)submitCloud(nullptr);
         ID3D11ShaderResourceView* dv=sharedDepth ? s.cloud12.DepthView() : s.depthView.Get();
         context->PSSetShaderResources(2,1,&dv);
-        if(scarsHere && !ground.drawn)s.DrawScars(context,*view.scars);
+        if(scarsHere && !ground.drawn && !(joinPack && ground.colour))s.DrawScars(context,*view.scars);
         // Pack the opaque scene and queue DXR on the same adapter. Read
         // the most recent finished sample, never pause for the async path.
         if(!view.rayMode && view.eyeIndex<2)s.rayBridge[view.eyeIndex].CancelStartup();
-        if(view.rayMode && view.eyeIndex<2 && s.rayPack && std::abs(view.proj[11])>.5f) {
+        if(raysHere) {
             auto& bridge=s.rayBridge[view.eyeIndex];
+            // Exactly one existing Prepare per eye. A pending build or a
+            // busy ring never forces a slot or changes the history policy.
             auto* packed=bridge.Prepare(context);
+            if(joinPack) {
+                submitCloud(packed ? bridge.PreparedTarget() : nullptr);
+                if(ground.colour && !ground.drawn)s.DrawScars(context,*view.scars);
+            }
             if(packed) {
+                if(view.nativeRayPack && view.nativeCloud && view.cloud[2]>0.f && !joinPack)
+                    st.ray12Failure=st.cloud12Failure ? st.cloud12Failure : "DX12 pack surface";
                 ComPtr<ID3D11ShaderResourceView> shared;
-                if(cd.BindFlags&D3D11_BIND_SHADER_RESOURCE) {
+                if(!st.ray12Packed && (cd.BindFlags&D3D11_BIND_SHADER_RESOURCE)) {
                     D3D11_SHADER_RESOURCE_VIEW_DESC source{};
                     source.Format=rtvDesc.Format;source.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;
                     source.Texture2D.MipLevels=1;source.Texture2D.MostDetailedMip=rtvDesc.Texture2D.MipSlice;
                     s.device->CreateShaderResourceView(color.Get(),&source,&shared);
                 }
-                if(!shared && s.PrepareScene(cd,rtvDesc)) {
+                if(!st.ray12Packed && !shared && s.PrepareScene(cd,rtvDesc)) {
                     context->CopyResource(s.sceneCopy.Get(),color.Get());
                     shared=s.sceneView;
                 }
@@ -2475,6 +2504,8 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                     context->VSSetShader(s.vs.Get(),nullptr,0);
                     context->PSSetShader(nullptr,nullptr,0);
                     context->OMSetDepthStencilState(nullptr,0);
+                }
+                if(shared || st.ray12Packed) {
                     rays::Camera camera{};
                     camera.projection[0]=view.proj[0];camera.projection[1]=view.proj[5];
                     camera.projection[2]=view.proj[8];camera.projection[3]=view.proj[9];
@@ -2515,7 +2546,8 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
             if(view.cloud[2]>0.f) {
                 context->PSSetShaderResources(1,1,&empty);
                 auto* cloud=cloudResult;
-                if(cloudSubmitted && !ground.drawn)cloud=s.cloud12.Acquire(st.cloud12Failure);
+                if(cloudSubmitted && !ground.drawn && !st.ray12Packed && !st.cloud12Failure)
+                    cloud=s.cloud12.Acquire(st.cloud12Failure);
                 st.cloud12Drawn=cloud!=nullptr;
                 if(!cloud) {
                     D3D11_VIEWPORT low{0.f,0.f,float(s.cloudW),float(s.cloudH),0.f,1.f};

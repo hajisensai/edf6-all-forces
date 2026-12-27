@@ -7,6 +7,7 @@
 struct ID3D11DeviceContext;
 struct ID3D11ShaderResourceView;
 struct ID3D11Texture2D;
+struct ID3D12Resource;
 
 namespace crew::gpufx {
 
@@ -21,6 +22,15 @@ public:
         const void* ps=nullptr;
         std::size_t vsBytes=0,psBytes=0;
         unsigned drawn=0;
+        const char* failure=nullptr;
+    };
+    struct RayPack {
+        ID3D11Texture2D* colour=nullptr;
+        ID3D12Resource* destination=nullptr;
+        const void* vs=nullptr;
+        const void* ps=nullptr;
+        std::size_t vsBytes=0,psBytes=0;
+        bool drawn=false;
         const char* failure=nullptr;
     };
     static constexpr unsigned width=640,height=360;
@@ -39,7 +49,7 @@ public:
     ID3D11ShaderResourceView* DepthView() const noexcept;
     // Submit as soon as depth is final, then queue the consumer wait only
     // when the haze composite actually needs this view's output.
-    bool Submit(const void* frame,const char*& failure,Ground* ground=nullptr) noexcept;
+    bool Submit(const void* frame,const char*& failure,Ground* ground=nullptr,RayPack* pack=nullptr) noexcept;
     ID3D11ShaderResourceView* Acquire(const char*& failure) noexcept;
 
 private:
