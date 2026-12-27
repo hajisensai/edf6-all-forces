@@ -28,14 +28,14 @@ constexpr double kHalf=65636.0;
 void NativeBattle() {
     namespace bw=crew::bigworld;
     CHECK(!ValidOrigin({0,0,0,96}) && !ValidOrigin({1,0,0,64}) &&
-          !ValidOrigin({1,0,0,128}) && ValidOrigin({1,-8192,0,127}));
+          !ValidOrigin({1,0,0,256}) && ValidOrigin({1,-8192,0,127}) && ValidOrigin({1,0,0,255}));
     const auto cross=[](double base,int sign) {
         OriginEpoch now{},next{};
         constexpr double rearX=-301.125,rearZ=1234.25;
         float rear=float(rearX);
         double half=base;
         unsigned grows=0,moves=0;
-        for(int metres=0;metres<=200000;metres+=400) {
+        for(int metres=0;metres<=500000;metres+=400) {
             Extent player;
             player.Add(sign*metres,0.);
             Extent all=player;
@@ -51,10 +51,11 @@ void NativeBattle() {
                 now=next;++moves;
             }
             CHECK(std::abs(rear+now.x-rearX)<.008 && all.Reach(now.x,now.z)<half);
+            if(metres<=200000)CHECK(half<=bw::BattleHalf(bw::kBattleInner));
             Window w{{now.x,0,now.z},half,100.};
             CHECK(InWindow(w,BlockOf(rearX,rearZ)) && InWindow(w,BlockOf(sign*metres,0.)));
         }
-        CHECK(grows>0 && moves>=3 && half<=bw::BattleHalf(bw::kBattleMax));
+        CHECK(grows>0 && moves>=3 && half>bw::BattleHalf(bw::kBattleInner) && half<=bw::BattleHalf(bw::kBattleMax));
     };
     cross(bw::kStreamHalf,1);cross(bw::kPlaceHalf,-1);
     // Shinjuku: with a 92-block box centred at 92160, a tank at -4
@@ -88,6 +89,10 @@ void NativeBattle() {
     const OriginEpoch maxed{6,95232,0,127};
     CHECK(DecideBattle({front,true,false},{115768,3,45,false,1},allRows,maxed,{},
                        bw::BattleHalf(127),24576,&next)==Shift::kNoRoom);
+    allRows.Add(480000.,0.);
+    const OriginEpoch outer{7,145408,0,255};
+    CHECK(DecideBattle({front,true,false},{65592,3,45,false,1},allRows,outer,{},
+                       bw::BattleHalf(255),24576,&next)==Shift::kNoRoom);
 }
 
 void Plans() {
@@ -460,13 +465,19 @@ void Rooms() {
     const auto shrink=net::EncodeShift(host.room.Key(),{5,122880,-1024,65});
     g.room.Receive(1,shrink.data(),shrink.size());
     CHECK(g.origin==host.origin);
-    const auto bad=net::EncodeShift(host.room.Key(),{5,122880,-1024,128});
+    const auto bad=net::EncodeShift(host.room.Key(),{5,122880,-1024,256});
     CHECK(!net::Decode(bad.data(),bad.size(),m));
     host.peers={2};
     CHECK(host.room.Shift({5,124928,0,127}));Deliver();
     CHECK(g.origin==host.origin && late.origin.battleBlocks==96);
     host.peers={2,3};host.room.Joined(3);Deliver();
     CHECK(late.origin==host.origin && late.origin.battleBlocks==127);
+    host.peers={2};
+    CHECK(host.room.Shift({6,196608,0,223}) && host.room.Shift({7,254976,0,255}));Deliver();
+    CHECK(g.origin==host.origin && late.origin.battleBlocks==127);
+    host.peers={2,3};host.room.Joined(3);Deliver();
+    CHECK(late.origin==host.origin && late.origin.battleBlocks==255);
+    CHECK(!host.room.Shift({8,254976,0,127}) && !host.room.Shift({8,254976,0,256}));
     // the next mission: every machine back at its own origin
     host.room.Start(78);g.room.Start(0);late.room.Start(0);Deliver();host.room.HashRound();Deliver();
     CHECK(host.room.Where()==OriginEpoch{} && g.room.Where()==OriginEpoch{} && late.room.Where()==OriginEpoch{});

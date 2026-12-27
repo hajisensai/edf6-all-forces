@@ -1315,8 +1315,10 @@ inline bool ParseProbe(const char* args,ProbeRequest& out,const char** why) {
         if(r.hit && !r.battle)return fail("straight: the damage check requires a battle crossing");
         if(r.engage && (!r.battle || !r.terrainOnly || r.hit || r.dist<180000.))
             return fail("straight: engage needs a 180 km terrain battle crossing with no test hit");
-        if(!(r.dist>0 && r.dist<=(r.battle ? 200000. : r.terrainOnly ? 120000. : 60000.)) || !(r.speed>0 && r.speed<=(r.engage ? 4000. : 800.)) || !(r.alt>=2 && r.alt<=2000) || !(r.shiftAt>=2048 && r.shiftAt<=32768))
-            return fail("straight: a value out of range (dist 60000 with a tank, 120000 terrain-only or 200000 battle)");
+        const double farthest=r.battle ? (r.terrainOnly ? 500000. : 200000.) : r.terrainOnly ? 120000. : 60000.;
+        const double fastest=r.engage ? (r.dist>=320000. ? 8000. : 4000.) : 800.;
+        if(!(r.dist>0 && r.dist<=farthest) || !(r.speed>0 && r.speed<=fastest) || !(r.alt>=2 && r.alt<=2000) || !(r.shiftAt>=2048 && r.shiftAt<=32768))
+            return fail("straight: invalid distance, speed, altitude or shift threshold");
     } else if(word("racetrack")) {
         r.kind=ProbeRequest::kTrack;
         for(;;) {

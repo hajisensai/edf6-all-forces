@@ -828,6 +828,35 @@ void StreamWorldClearPlaced() noexcept {
     for(auto& world:anchors)world={};
 }
 
+// 0xE8484B..0xE848AE adds a shift to each body's high and residual
+// floats in double, then splits the result at +0x30/+0x40. For extended
+// shifts compare the actual result, before restoring any parked shapes.
+// Match the complete native generation, including on the second world.
+struct ShiftSample {std::uint32_t id;double expected[3];};
+void ReadShiftSamples(const unsigned char* world,const float* delta,std::vector<ShiftSample>& samples) {
+    const auto count=BodyCount(world);
+    for(std::uint32_t i=0;i<count;++i) {
+        const auto* b=BodyAt(world,i);
+        if(!b || !b[0x88] || (At<std::uint32_t>(b,kBodyFlags)&1u))continue;
+        ShiftSample sample{At<std::uint32_t>(b,kBodyId),{}};
+        for(int a=0;a<3;++a)sample.expected[a]=double(At<float>(b,kBodyPos+4*a))+At<float>(b,kBodyShift+4*a)+delta[a];
+        samples.push_back(sample);
+    }
+}
+void CheckShiftSamples(const unsigned char* world,const std::vector<ShiftSample>& samples,ShiftDone& done) noexcept {
+    for(const auto& sample:samples) {
+        const auto* b=BodyAt(world,sample.id&0xFFFFFFu);
+        if(!b || !b[0x88] || At<std::uint32_t>(b,kBodyId)!=sample.id){++done.lost;continue;}
+        ++done.measured;
+        for(int a=0;a<3;++a) {
+            const double hi=At<float>(b,kBodyPos+4*a),lo=At<float>(b,kBodyShift+4*a),expected=sample.expected[a];
+            if(!std::isfinite(hi+lo+expected)){++done.lost;break;}
+            done.nativeError=(std::max)(done.nativeError,std::fabs(hi+lo-expected));
+            done.projectedError=(std::max)(done.projectedError,std::fabs(hi-expected));
+        }
+    }
+}
+
 // `keepBox`: the worlds' boxes stay round the new origin (the runtime's); false: they go with everything, the move area too (the
 // probe's, on a map whose box is no wider than its ground).
 static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox,const streamworld::OriginEpoch* from=nullptr,
@@ -840,11 +869,14 @@ static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox,const s
     FlushObjectUpdates();
     Bounds bounds[2]{};
     std::vector<Kept> kept[2];
+    std::vector<ShiftSample> samples[2];
     std::vector<WorldBox> boxes[2];
     Anchors next[2];
     try {
         for(int w=0;w<2;++w)if(holders[w]) {
             bounds[w]=BoundsOf(holders[w]);
+            if(done && destination && destination->battleBlocks>bigworld::kBattleInner)
+                ReadShiftSamples(holders[w],by,samples[w]);
             if(from)KeepMission(holders[w],*from,by,bounds[w],anchors[w],next[w],kept[w]);
             else if(keepBox)KeepInside(holders[w],by,bounds[w],kept[w]);
             FindWorldBoxes(holders[w],boxes[w]);
@@ -856,6 +888,7 @@ static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox,const s
     for(int w=0;w<2;++w) {
         if(!holders[w])continue;
         shift(holders[w]+kWriteIface,by);
+        if(done && !samples[w].empty())CheckShiftSamples(holders[w],samples[w],*done);
         if(keepBox) {
             std::memcpy(holders[w]+kBoundsMin,bounds[w].lo,16);   // the box stays round the new origin
             std::memcpy(holders[w]+kBoundsMax,bounds[w].hi,16);
@@ -879,6 +912,7 @@ static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox,const s
         done->us=UsSince(t0);done->objects=m.roots;done->rounds=m.rounds;done->kept=m.kept;done->boxes=m.boxes;
         const Oob o=OobOf(holders[0]);
         done->out=o.out;
+        if(destination && destination->battleBlocks>bigworld::kBattleInner)done->otherOut=OobOf(holders[1]).out;
         SayOutside(o);
     }
     return true;

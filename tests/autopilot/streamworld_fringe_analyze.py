@@ -247,6 +247,7 @@ def passive_engagement(lines: list[str], distance: int, errors: list[str]) -> di
     if settings.get('engage') != 1 or settings.get('hit') != 0 or any(
             marker in line for marker in ('SWBACK hit ', 'SWWIN hit ', 'SWBACK no contact') for line in lines):
         errors.append('passive engagement needs disabled test damage throughout')
+    threshold = 300000 if distance >= 320000 else 145000
     previous = {}
     shot_times, hit_times, observed = [], [], []
     fired = player = hurt = loss = time = 0
@@ -258,7 +259,7 @@ def passive_engagement(lines: list[str], distance: int, errors: list[str]) -> di
                 observed.append(time)
         elif 'SWBACK s=' in line:
             previous = _values(line)
-            if previous.get('nearest', 0) <= 145000 or not previous.get('original'):
+            if previous.get('nearest', 0) <= threshold or not previous.get('original'):
                 continue
             changes = previous.get('enemy_hurt', 0)
             value = previous.get('enemy_loss', 0)
@@ -269,7 +270,7 @@ def passive_engagement(lines: list[str], distance: int, errors: list[str]) -> di
         elif 'PERFCOMBAT frames=' in line:
             sample = _values(line)
             player += sample.get('rounds_player', 0)
-            if (previous.get('nearest', 0) > 145000 and previous.get('original') and
+            if (previous.get('nearest', 0) > threshold and previous.get('original') and
                     previous.get('friends', 0) == sample.get('friends') and sample.get('friends', 0) > 0 and
                     sample.get('rounds_squad', 0) > 0 and sample.get('rounds_player') == 0):
                 shot_times.append(time)
@@ -281,8 +282,9 @@ def passive_engagement(lines: list[str], distance: int, errors: list[str]) -> di
     if span < 48 or len(observed) < 100:
         errors.append('missing full passive observation at the destination')
     if player or not fired or not hurt or not overlap:
-        errors.append('no concurrent rear squad fire and enemy HP loss beyond 145 km without player fire')
-    return dict(observed_s=round(span, 2), samples=len(observed), squad_rounds=fired, player_rounds=player,
+        errors.append(f'no concurrent rear squad fire and enemy HP loss beyond {threshold//1000} km without player fire')
+    return dict(observed_s=round(span, 2), samples=len(observed), minimum_distance=threshold,
+                squad_rounds=fired, player_rounds=player,
                 enemy_damage_samples=len(hit_times), enemy_changes=hurt, enemy_loss=round(loss, 3), overlapping_samples=overlap)
 
 
@@ -366,7 +368,18 @@ def crossing_stats(text: str, require_tank: bool, distance: int = 54000, battle_
                         r.get('supported') == r.get('friends', 0) + r.get('foes', 0)]
         ungrounded = [r for r in far if not r.get('tiles') or r.get('rays') != r.get('tiles') or
                       r.get('outside') != 0 or r.get('low', -100) < -50]
-        if not changes or any(row.get('worlds') != 2 or not 65636 < row.get('half', 0) < 131072 or
+        extended = distance >= 320000
+        maximum = 262144 if extended else 131072
+        precision = [_values(line) for line in lines if 'SWPRECISION epoch=' in line]
+        if extended:
+            moving = [p for p in precision if p.get('moved') == 1]
+            if (not any(row.get('half', 0) > 131072 for row in changes) or not moving or
+                    not any(r.get('nearest', 0) > 300000 and r.get('original') for r in simultaneous) or
+                    any(p.get('measured', 0) <= 0 or p.get('lost') != 0 or p.get('second_out') != 0 or
+                        not 0 <= p.get('native_mm', -1) < .01 or not 0 <= p.get('projection_mm', -1) <= 7.813
+                        for p in moving)):
+                errors.append('extended rebase lacked verified body continuity, coverage or precision')
+        if not changes or any(row.get('worlds') != 2 or not 65636 < row.get('half', 0) < maximum or
                               row.get('half') != row.get('edge', 0) + 100 or
                               row.get('half') != row.get('blocks', 0)*1024 + 100 for row in changes):
             errors.append('missing verified in-place battle growth')
@@ -380,12 +393,12 @@ def crossing_stats(text: str, require_tank: bool, distance: int = 54000, battle_
             errors.append('no pool collision at the end of the battle crossing')
         hit = [_values(line) for line in lines if 'SWBACK hit ' in line]
         if battle_hit:
-            if len(hit) != 1 or 'body' not in hit[0] or hit[0].get('separation', 0) <= 145000 or hit[0].get('same') != 1 or not (
+            if len(hit) != 1 or 'body' not in hit[0] or hit[0].get('separation', 0) <= (300000 if extended else 145000) or hit[0].get('same') != 1 or not (
                     0 < hit[0].get('after', 0) < hit[0].get('before', 0)):
                 errors.append('native rear damage not observed on the same living actor')
         elif hit:
             errors.append('unexpected damage injection in passive test')
-        rear = dict(growth=changes, samples=len(native), distant=len(far), supported=len(simultaneous),
+        rear = dict(growth=changes, precision=precision, samples=len(native), distant=len(far), supported=len(simultaneous),
                     checked_origin_positions=len(jump), max_origin_jump=round(max(jump), 5) if jump else None,
                     checked_script_points=len(point_deltas), max_script_offset_error=round(max(point_deltas), 5) if point_deltas else None,
                     collision_failures=len(ungrounded), tile_hits=sum(r.get('rays', 0) for r in far),

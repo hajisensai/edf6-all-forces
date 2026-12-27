@@ -15,13 +15,16 @@ constexpr float kStreamMargin=100.0f;
 constexpr float kStreamHalf=65536.0f+kStreamMargin,kPlaceHalf=61440.0f+kStreamMargin,kStreamTop=32768.0f;
 // The active envelope grows by whole terrain blocks only when the
 // default origin solver can no longer keep both ends of a battle live.
-// A local float step must remain < 1 cm even on the far side. Stop one
-// block short of the 2^17 exponent boundary, including the margin.
-constexpr unsigned kBattleMin=65,kBattleMax=127;
+// Keep the ordinary tier below 2^17 m (a float step of 7.8125 mm).
+// Only when that tier would strand an actor use the outer band. The
+// native shift preserves each body's high and residual words in double
+// (0xE8484B..0xE848AE). A single nearest-float projection in this band
+// has at most 7.8125 mm error. Never enter the next exponent at 2^18.
+constexpr unsigned kBattleMin=65,kBattleInner=127,kBattleMax=255;
 constexpr float kBattleBlock=1024.f;
 constexpr float BattleHalf(unsigned blocks) noexcept {return blocks*kBattleBlock+kStreamMargin;}
 constexpr bool BattleBlocks(unsigned blocks) noexcept {return blocks>=kBattleMin && blocks<=kBattleMax;}
-static_assert(BattleHalf(kBattleMax)<131072.f && BattleHalf(kBattleMin)>kStreamHalf);
+static_assert(BattleHalf(kBattleInner)<131072.f && BattleHalf(kBattleMax)<262144.f && BattleHalf(kBattleMin)>kStreamHalf);
 enum class Map { kStock,kStream,kPlace };
 struct Box { float half,top; };
 constexpr bool operator==(const Box& a,const Box& b) noexcept { return a.half==b.half && a.top==b.top; }

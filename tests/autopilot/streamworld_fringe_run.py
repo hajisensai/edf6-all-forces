@@ -309,6 +309,8 @@ def main() -> int:
     ap.add_argument('--list', action='store_true', help='inspect rows without mounting or launching')
     ap.add_argument('--crossing', action='store_true', help='offline high-speed crossing with origin rebase (96 km on real terrain, otherwise 54 km)')
     ap.add_argument('--battle-crossing', action='store_true', help='180 km crossing with continuous native rear-actor checks')
+    ap.add_argument('--battle-distance', type=int, choices=(180000, 320000, 480000), default=180000,
+                    help='one-axis battle crossing in metres, defaults to 180000')
     ap.add_argument('--battle-hit', action='store_true', help='also issue one explicit offline 1 HP test hit to a remote enemy')
     ap.add_argument('--battle-engagement', action='store_true', help='passive 180 km test, reach the destination before the squad engages and observe for 50 s')
     ap.add_argument('--excursion', action='store_true', help='one offline surface mission, move out and back twice and verify an ephemeral crater')
@@ -347,11 +349,13 @@ def main() -> int:
         return 0
     if bool(args.out) == bool(args.output) or not (args.installed or args.crew):
         ap.error('use one output directory and --installed or --crew PATH')
+    if args.battle_distance != 180000 and not args.battle_crossing:
+        ap.error('--battle-distance needs --battle-crossing or --battle-engagement')
     if args.battle_hit and not args.battle_crossing:
         ap.error('--battle-hit needs --battle-crossing')
     if args.battle_crossing:
         args.crossing = True
-        args.timeout = max(args.timeout, 180 if args.battle_engagement else 330)
+        args.timeout = max(args.timeout, 180 if args.battle_engagement else 105 + args.battle_distance//800)
     if args.crossing and (len(rows) != 1 or args.excursion):
         ap.error('crossing requires one ground mission, separate from the excursion')
     if args.excursion and (len(rows) != 1 or args.report):
@@ -430,18 +434,18 @@ def main() -> int:
                                 raise ValueError('choose a map with a movable origin')
                             if place and b'STREAMWORLD global ETOPO ready' not in read():
                                 raise RuntimeError('missing the complete global height pack')
-                            distance = 180000 if args.battle_crossing else 96000 if place else 54000
+                            distance = args.battle_distance if args.battle_crossing else 96000 if place else 54000
                             result['distance'] = distance
                             result['battle_hit'] = args.battle_hit
                             result['battle_engagement'] = args.battle_engagement
-                            if args.battle_engagement and target['map'] == sw.RANGE_MAP:
+                            if (args.battle_engagement or args.battle_distance > 180000) and target['map'] == sw.RANGE_MAP:
                                 raise ValueError('passive test needs a native battle, e.g. --rows place:shinjuku')
                             mode = '' if target['map'] == sw.RANGE_MAP else ' terrain=1'
                             if args.battle_crossing:
                                 mode += ' battle=1' + (' hit=1' if args.battle_hit else '')
                             if args.battle_engagement:
                                 mode += ' engage=1'
-                            speed = 4000 if args.battle_engagement else 800 if args.battle_crossing else 600
+                            speed = (8000 if distance >= 320000 else 4000) if args.battle_engagement else 800 if args.battle_crossing else 600
                             drive.command(game, f'probe streamworld straight dist={distance} speed={speed} alt=110 shiftat=24576' + mode, gate)
                             finish = time.monotonic()+args.timeout
                             while gate.state == drive.Gate.OPEN and time.monotonic() < finish:

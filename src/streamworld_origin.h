@@ -207,7 +207,14 @@ inline Shift DecideBattle(const Reading& r,const Field& f,const Extent& all,cons
     const bool edge=r.players.Reach(now.x,now.z)>=half-guard;
     if(normal!=Shift::kNoRoom && !edge)return normal;
     const unsigned was=static_cast<unsigned>(std::floor(half/kBlock));
-    unsigned blocks=(std::min)(was+32u,bigworld::kBattleMax);
+    // A few more kilometres of origin gain do not justify coarser
+    // game-side coordinates. Keep both ends in the inner tier while
+    // the players have room. Once extended, target the same precision
+    // for the local players before they reach the inner float edge.
+    const bool outer=r.players.Reach(now.x,now.z)>=bigworld::BattleHalf(bigworld::kBattleInner)-guard;
+    const unsigned limit=outer ? bigworld::kBattleMax : bigworld::kBattleInner;
+    if(was>=limit)return normal;
+    unsigned blocks=(std::min)(was+32u,limit);
     for(;;) {
         const double enlarged=bigworld::BattleHalf(blocks);
         if(plan(enlarged)==Shift::kMove && KeepsIn(all,next->x,next->z,enlarged-support) &&
@@ -219,8 +226,8 @@ inline Shift DecideBattle(const Reading& r,const Field& f,const Extent& all,cons
             *next={now.epoch+1,now.x,now.z,blocks};
             return Shift::kMove;
         }
-        if(blocks==bigworld::kBattleMax)return normal;
-        blocks=bigworld::kBattleMax;
+        if(blocks==limit)return normal;
+        blocks=limit;
     }
 }
 // What is added to a local position: old origin - new.

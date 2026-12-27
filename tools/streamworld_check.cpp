@@ -861,6 +861,10 @@ void Runtime() {
           !ParseProbe("straight dist=180000 speed=4000 terrain=1 battle=1",q,&why) &&
           !ParseProbe("straight dist=180000 speed=4001 terrain=1 battle=1 engage=1",q,&why) &&
           !ParseProbe("straight engage=1",q,&why),"passive mission test cannot issue damage or bypass normal crossing limits");
+    Check(ParseProbe("straight dist=320000 speed=8000 terrain=1 battle=1 engage=1",q,&why) &&
+          ParseProbe("straight dist=480000 speed=8000 terrain=1 battle=1 engage=1",q,&why) &&
+          !ParseProbe("straight dist=520000 speed=8000 terrain=1 battle=1 engage=1",q,&why) &&
+          !ParseProbe("straight dist=320000 speed=8000 terrain=1 battle=1 hit=1",q,&why),"outer-tier test controls");
     Check(!ParseProbe("straight dist=70000",q,&why) && !ParseProbe("straight shiftat=100",q,&why) && !ParseProbe("straight xh=5",q,&why) &&
           !ParseProbe("straight 5",q,&why),"bad straight flights refused");
 }

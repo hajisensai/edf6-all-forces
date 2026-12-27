@@ -13,7 +13,8 @@ int main() {
     check(half(Map::kStock,0.0f)==3000.0f && half(Map::kStock,2500.0f)==3000.0f,"any other map: the stock +-3000");
     check(BoxFor(Map::kStock,6000.0f)==Box{6000.0f,6000.0f},"any other map: ini BigWorld's cube when raised");
     check(!BattleBlocks(0) && !BattleBlocks(64) && BattleBlocks(65) && BattleBlocks(127) &&
-          !BattleBlocks(128) && BattleHalf(127)<131072.f,"only bounded native battle envelopes");
+          BattleBlocks(128) && BattleBlocks(255) && !BattleBlocks(256) && BattleHalf(127)<131072.f && BattleHalf(255)<262144.f,
+          "the extended tier preserves sub-centimetre projection error");
     check(StepFor(BoxFor(Map::kStream,0),{BattleHalf(96),kStreamTop},true,14000)==Step::kResize,
           "both worlds grow without dropping living or debris bodies");
     check(StepFor({BattleHalf(96),kStreamTop},BoxFor(Map::kStream,0),true,14000)==Step::kInUse,

@@ -2478,6 +2478,7 @@ void FlyStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexce
 // Probe only. Compare consecutive observations using retained native
 // control blocks so that a new actor at an old address cannot count as
 // movement, damage or a surviving member of the original garrison.
+double RearThreshold() noexcept {return probe.req.dist>=320000. ? 300000. : 145000.;}
 void RearSample(double wx,double wz) {
     if(!field.complete)return;
     std::map<const void*,RearObservation> next;
@@ -2531,9 +2532,9 @@ void RearSample(double wx,double wz) {
             moving+=std::hypot(prev.x-body.x,prev.z-body.z)>.125;
             if(prev.hp>hp) {
                 ++damaged;damage+=prev.hp-hp;
-                if(team==1 && apart>145000.){++enemyLosses;enemyLoss+=prev.hp-hp;}
+                if(team==1 && apart>RearThreshold()){++enemyLosses;enemyLoss+=prev.hp-hp;}
             }
-            if(probe.req.hit && !probe.hitTried && !probe.rearHit && team==1 && apart>145000. &&
+            if(probe.req.hit && !probe.hitTried && !probe.rearHit && team==1 && apart>RearThreshold() &&
                kept && hp>20.f && supported)probe.rearHit=true;
         }
         original+=kept;
@@ -2665,6 +2666,13 @@ void StraightStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) n
     float* const shove=reinterpret_cast<float*>(h+kDamageShove);
     push[0]=push[2]=shove[0]=shove[2]=0.0f;
     probe.fx=probe.fromX+probe.s;probe.fz=probe.fromZ;
+    if(probe.req.battle && (!sw::InWindow(CurrentWindow(),sw::BlockOf(probe.fx,probe.fz)) ||
+       (std::max)(std::abs(probe.fx-origin.x),std::abs(probe.fz-origin.z))>HavokHalf()-sw::kShiftRoom)) {
+        Log("SWLIMIT s=%.1f origin_x=%.1f origin_z=%.1f half=%.0f epoch=%u held=%zu slots=%d",
+            probe.s,origin.x,origin.z,HavokHalf(),originEpoch,lastHeld.size(),GroundSlots());
+        ProbeStop("straight: refused to move a player outside the protected physics window");
+        return;
+    }
     const float at[3]={static_cast<float>(probe.fx-origin.x),
                        static_cast<float>(sw::SurfaceY(*edits,origin.y,probe.fx,probe.fz)+probe.req.alt-origin.y),static_cast<float>(probe.fz-origin.z)};
     Arrive(foci,pinned,probe.fx,probe.fz);
@@ -3091,7 +3099,7 @@ void RearHitStep() noexcept {
         if(!Readable(o,0x398) || o[kDead] || At<int>(o,kTeam)!=1)continue;
         const float hp=At<float>(o,kHp);
         const double apart=(std::max)(std::abs(body.at[0]+origin.x-probe.fx),std::abs(body.at[2]+origin.z-probe.fz));
-        if(!(hp>20.f && std::isfinite(hp) && apart>145000.))continue;
+        if(!(hp>20.f && std::isfinite(hp) && apart>RearThreshold()))continue;
         ++eligible;
         float aim[3];
         const auto* pos=reinterpret_cast<const float*>(o+kPosition);
@@ -3327,6 +3335,10 @@ void ShiftOrigin() noexcept {
         late=playerPut=WarpHuman(human,at);
         playerMotion=Motion{};
     }
+    if(to.battleBlocks>bigworld::kBattleInner)
+        Log("SWPRECISION epoch=%u blocks=%u moved=%d measured=%u lost=%u native_mm=%.6f projection_mm=%.6f second_out=%u",
+            to.epoch,to.battleBlocks,off[0]!=0.f || off[2]!=0.f ? 1 : 0,moved.measured,moved.lost,moved.nativeError*1000.,
+            moved.projectedError*1000.,moved.otherOut);
     Log("SWORIGIN epoch=%u from=(%.0f,%.0f) to=(%.0f,%.0f) player=(%.4f,%.4f,%.4f) now=(%.4f,%.4f,%.4f) ray=%.4f ray_now=%.4f blocks=%d parked=%d "
         "objects=%u rounds=%u kept=%u boxes=%u out=%u us=%.0f ms=%.3f late=%d realigned=%d unresolved=%d",to.epoch,from.x,from.z,to.x,to.z,before[0],before[1],before[2],after[0],
         after[1],after[2],before[3],after[3],kept,parked,moved.objects,moved.rounds,moved.kept,moved.boxes,moved.out,moved.us,NowMs()-t0,late ? 1 : 0,repaired,unresolved);

@@ -2,11 +2,11 @@
 // Keep no list nodes or local positions. A projectile entering a gap has
 // one weak identity and one previous world-space position until resolved.
 namespace volley {
-constexpr unsigned kSide=256;  // Includes every tile after a runtime battle expansion.
+constexpr unsigned kSide=512;  // Includes every tile after a runtime battle expansion.
 constexpr unsigned kBudget=static_cast<unsigned>(kMostShells);
 constexpr double kNear=.8;        // seconds of guaranteed corridor look-ahead at normal flight speeds
 constexpr unsigned kSweepMax=12;  // bound speculative work for extreme velocities
-static_assert(kBudget>0 && kSide*sw::kBlock==262144.);
+static_assert(kBudget>0 && kSide*sw::kBlock==524288.);
 struct Counters {
     unsigned map=0,cursor=0;
     unsigned ticks=0,rounds=0,bursts=0,locked=0,urgent=0,forecasts=0,requests=0,excess=0;

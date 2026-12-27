@@ -280,6 +280,15 @@ void IndexAndReach() {
     Check(extended.used==254u*254u && extended.reused==extended.used && extended.outside.empty(),
           "expanded battle covers every ordnance tile without aliasing or overflow");
     Reset(0);list.clear();props.clear();
+    windowHalf=261220.;
+    volley::Requests outer(list,CurrentWindow());
+    for(int repeat=0;repeat<2;++repeat)for(int z=-255;z<255;++z)for(int x=-255;x<255;++x) {
+        const double px=(x+.5)*sw::kBlock,pz=(z+.5)*sw::kBlock;
+        outer.Capsule(px,pz,px,pz,1.);
+    }
+    Check(outer.used==510u*510u && outer.reused==outer.used && outer.outside.empty(),
+          "all outer battle tiles address distinct request and resident bits");
+    Reset(0);list.clear();props.clear();
     volley::Requests merge(list,CurrentWindow());
     merge.Target(33,47,48);merge.Target(34,45,40);merge.Target(33,47,128);
     merge.Target(33+4096,47,48);
