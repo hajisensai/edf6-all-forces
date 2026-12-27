@@ -280,13 +280,16 @@ SWRUN straight done flown=180000 shifts=1 epoch=1 samples=3"""
             self.assertTrue(check(text.replace(good, bad))['problems'], good)
         self.assertTrue(tour.crossing_stats(text, False, 180000, True, True)['problems'])
         outer = (text.replace('180000', '320000').replace('179988', '319988')
+                 .replace('engage=1', 'engage=1 landing_v=2')
                  .replace('177000', '317000').replace('98404', '162916')
                  .replace('blocks=96 edge=98304', 'blocks=159 edge=162816')
+                 .replace('SWLINE landed', 'SWLAND raw=1 pool=1 stable_ms=96 gap=-0.005\nSWLINE landed')
                  .replace('SWORIGIN epoch=1', 'SWPRECISION epoch=1 blocks=159 moved=1 measured=900 lost=0 native_mm=0.000004 '
                           'projection_mm=7.810000 second_out=0\nSWORIGIN epoch=1'))
         validate = lambda s: tour.crossing_stats(s, False, 320000, False, True)['problems']
         self.assertFalse(validate(outer))
         for good, bad in [('measured=900', 'measured=0'), ('lost=0', 'lost=1'),
+                          ('SWLAND raw=', 'absent='), ('raw=1', 'raw=0'), ('stable_ms=96', 'stable_ms=12'), ('gap=-0.005', 'gap=-0.2'),
                           ('projection_mm=7.810000', 'projection_mm=8.2'), ('native_mm=0.000004', 'native_mm=0.1'),
                           ('second_out=0', 'second_out=1'), ('nearest=317000', 'nearest=297000')]:
             self.assertTrue(validate(outer.replace(good, bad)), good)

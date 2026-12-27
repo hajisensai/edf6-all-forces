@@ -1590,6 +1590,8 @@ struct Probe {
     std::map<const void*,RearObservation> rear;
     WeakRef tankIdentity;
     bool rearHit=false,hitTried=false,noHitSaid=false;
+    ULONGLONG supportedSince=0;
+    unsigned supportTicks=0,landTicks=0;
 };
 Probe probe;
 const char kTankRow[]="VEHICLE403_TANK_MISSION";
@@ -1836,7 +1838,7 @@ void Begin(const sw::ProbeRequest& r) noexcept {
             Log("SWLINE terrain-only crossing, no test vehicle requested");
         }
         shiftFrom=r.shiftAt;
-        Log("SWRUN straight start dist=%.0f speed=%.0f alt=%.0f shiftat=%.0f x=%.3f z=%.3f epoch=%u half=%.0f engage=%d hit=%d",
+        Log("SWRUN straight start dist=%.0f speed=%.0f alt=%.0f shiftat=%.0f x=%.3f z=%.3f epoch=%u half=%.0f engage=%d hit=%d landing_v=2",
             r.dist,r.speed,r.alt,r.shiftAt,probe.fromX,probe.fromZ,originEpoch,static_cast<double>(HavokHalf()),r.engage ? 1 : 0,r.hit ? 1 : 0);
         return;
     }
@@ -2615,14 +2617,35 @@ void StraightStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) n
     // without changing combatants, targets, timing or damage.
     constexpr ULONGLONG kObserveMs=50000;
     const bool observing=probe.stage==3 && probe.req.engage && ms-probe.towAt<kObserveMs;
-    if(observing) {
-        vel[0]=vel[2]=0.f;
-        if(!h[kHumanSupport])vel[1]=static_cast<float>(-kTowSink);
-    } else if(probe.stage==3) {
-        vel[0]=vel[2]=0.0f;vel[1]=static_cast<float>(-kTowSink);
-        const bool ground=h[kHumanSupport]!=0;
-        if(!(ground && ms-probe.towAt>3000) && ms-probe.towAt<kTowLandMs)return;
+    if(probe.stage==3 && probe.req.engage) {
         const double wx=p[0]+origin.x,wz=p[2]+origin.z;
+        const double gap=p[1]+origin.y-sw::SurfaceY(*edits,origin.y,wx,wz);
+        // Handoff the last four metres to EDF. Injecting another downward
+        // impulse on every transient loss of support bounces a stationary
+        // character off a sloping facet for the entire observation.
+        if(!probe.supportTicks && gap>4. && !h[kHumanSupport]) {
+            vel[0]=vel[2]=0.f;vel[1]=static_cast<float>(-kTowSink);
+        }
+        ++probe.landTicks;
+        if(h[kHumanSupport]) {
+            ++probe.supportTicks;
+            if(!probe.supportedSince)probe.supportedSince=ms;
+        } else probe.supportedSince=0;
+    }
+    if(!observing && probe.stage==3) {
+        if(!probe.req.engage){vel[0]=vel[2]=0.f;vel[1]=static_cast<float>(-kTowSink);}
+        const double wx=p[0]+origin.x,wz=p[2]+origin.z;
+        const auto stable=probe.supportedSince ? ms-probe.supportedSince : 0;
+        const auto waited=ms-probe.towAt-(probe.req.engage ? kObserveMs : 0);
+        bool ground=h[kHumanSupport]!=0;
+        const double surface=sw::SurfaceY(*edits,origin.y,wx,wz);
+        bool pool=false;
+        const double ray=probe.req.engage ? GroundY(wx,wz,&pool) : NAN;
+        if(probe.req.engage)ground=ground && stable>=80 && pool && std::abs(ray-surface)<=.12 && std::abs(p[1]+origin.y-ray)<=.15;
+        if(!(ground && ms-probe.towAt>3000) && waited<kTowLandMs)return;
+        if(probe.req.engage)Log("SWLAND raw=%d supported=%u ticks=%u stable_ms=%llu waited_ms=%llu pool=%d ray=%.5f gap=%.5f",
+            h[kHumanSupport] ? 1 : 0,probe.supportTicks,probe.landTicks,static_cast<unsigned long long>(stable),
+            static_cast<unsigned long long>(waited),pool ? 1 : 0,ray,p[1]+origin.y-ray);
         double now[3];
         const bool there=tank(now);
         Log("SWLINE landed ground=%d x=%.3f z=%.3f y=%.4f surf=%.4f",ground ? 1 : 0,wx,wz,p[1]+origin.y,sw::SurfaceY(*edits,origin.y,wx,wz));
@@ -2648,9 +2671,9 @@ void StraightStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) n
             try {RearSample(wx,wz);} catch(...) {ProbeStop("battle: failed to sample rear actors");return;}
         }
         Log("SWLINE t=%.2f s=%.1f x=%.3f y=%.3f z=%.3f put_x=%.3f put_z=%.3f lx=%.1f lz=%.1f epoch=%u ray=%.4f surf=%.4f pool=%d live=%d ms=%.3f "
-            "tick_ms=%llu commit=%.1f left_x=%.3f left_z=%.3f left_yaw=%.4f",static_cast<double>(ms-probe.since)*0.001,probe.s,wx,p[1]+origin.y,wz,probe.fx,probe.fz,p[0],p[2],originEpoch,
+            "tick_ms=%llu commit=%.1f left_x=%.3f left_z=%.3f left_yaw=%.4f supported=%d",static_cast<double>(ms-probe.since)*0.001,probe.s,wx,p[1]+origin.y,wz,probe.fx,probe.fz,p[0],p[2],originEpoch,
             static_cast<double>(ray),sw::SurfaceY(*edits,origin.y,wx,wz),pool ? 1 : 0,live,windowMaxMs,static_cast<unsigned long long>(probe.tickNow),
-            CommittedMb(),left[0],left[2],yaw);
+            CommittedMb(),left[0],left[2],yaw,h[kHumanSupport] ? 1 : 0);
         windowMaxMs=0.0;probe.tickNow=0;
         ++probe.samples;
     }

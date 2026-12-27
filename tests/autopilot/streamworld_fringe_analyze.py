@@ -279,11 +279,15 @@ def passive_engagement(lines: list[str], distance: int, errors: list[str]) -> di
     # precede a change in HP by their travel time and one sample interval.
     overlap = sum(any(-.75 <= hit-fired_at <= 3.0 for fired_at in shot_times) for hit in hit_times)
     span = observed[-1]-observed[0] if observed else 0
+    landing = next((_values(line) for line in lines if 'SWLAND raw=' in line), {})
+    if (landing or settings.get('landing_v', 0) >= 2) and (landing.get('raw') != 1 or landing.get('pool') != 1 or
+            landing.get('stable_ms', 0) < 80 or abs(landing.get('gap', 10.)) > .15):
+        errors.append('missing stable native landing contact with the active terrain')
     if span < 48 or len(observed) < 100:
         errors.append('missing full passive observation at the destination')
     if player or not fired or not hurt or not overlap:
         errors.append(f'no concurrent rear squad fire and enemy HP loss beyond {threshold//1000} km without player fire')
-    return dict(observed_s=round(span, 2), samples=len(observed), minimum_distance=threshold,
+    return dict(observed_s=round(span, 2), samples=len(observed), minimum_distance=threshold, landing=landing,
                 squad_rounds=fired, player_rounds=player,
                 enemy_damage_samples=len(hit_times), enemy_changes=hurt, enemy_loss=round(loss, 3), overlapping_samples=overlap)
 
