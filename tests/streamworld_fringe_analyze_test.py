@@ -29,6 +29,36 @@ LOG = '\n'.join(['STREAMWORLD footprint NW_DANTI01 kind=1 full=0 region=(-120.0,
                  'SWPROP table NW_DANTI01 templates=15 buckets=0 props=0 fars=0 (on=1 near=300 tick_us=800)'])
 
 
+class MeshDepth(unittest.TestCase):
+    def test_model_depth_requires_real_visible_work(self):
+        from streamworld_fringe_analyze import mesh_evidence
+        setup = 'MESH12 installed=1 verified=1 proof=1 main=1 shadow=1\n'
+        proof = ('MESH12 proof pass=0 view=4 count=4 indices=52416 kinds=06 extent=3840x2160 slice=0 '
+                 'compared=1 changed=100/100 different=0 status=identical hr=00000000 tests=1 exact=1\n')
+        coverage = ('MESH12 coverage pass=0 views=120 models=600 seenDraws=1500 seenIndices=250000 accepted=4 '
+                    'batches=1 native=0 nativeIndices=0 replayed=0 refused=0 tests=1 exact=1 proof=1\n')
+        main = proof+coverage
+        shadow = main.replace('pass=0','pass=3')
+        data = setup+main+shadow
+        self.assertTrue(mesh_evidence(data,'proof')['verified'])
+        self.assertFalse(mesh_evidence(data,'native')['verified'])
+        for bad in (setup+main, data.replace('100/100','0/0'), data.replace('different=0','different=1',1),
+                    data.replace('100/100','100/1',1), data.replace('compared=1','compared=0'),
+                    data.replace('verified=1','verified=0'),data.replace('native=0','native=4'),
+                    data.replace('seenDraws=1500','seenDraws=2'),data+main):
+            self.assertFalse(mesh_evidence(bad,'proof')['verified'])
+        actual = ('MESH12 submitted pass=0 view=4 count=4 indices=52416 directDepth=0 copiedDepth=1\n'+
+                  coverage.replace('native=0 nativeIndices=0','native=4 nativeIndices=52416')
+                  .replace('tests=1 exact=1 proof=1','tests=0 exact=0 proof=0'))
+        released = setup.replace('proof=1','proof=0')+actual+actual.replace('pass=0','pass=3')
+        record = mesh_evidence(released,'native')
+        self.assertTrue(record['verified'])
+        self.assertAlmostEqual(record['passes']['0']['pct'],.2667)
+        for bad in (released.replace('copiedDepth=1','copiedDepth=0'), released.replace('directDepth=0','directDepth=1'),
+                    released.replace('native=4','native=5'),released.replace('nativeIndices=52416','nativeIndices=0')):
+            self.assertFalse(mesh_evidence(bad,'native')['verified'])
+
+
 class ColourProof(unittest.TestCase):
     def test_sweep_requires_every_live_pass_and_independent_replay(self):
         from streamworld_fringe_analyze import field_colour
@@ -85,6 +115,43 @@ class ColourProof(unittest.TestCase):
             self.assertFalse(field_colour(header+proof+bad.replace('draw=37','draw=38'),'auto',True)['verified'])
         self.assertFalse(field_colour(proof,'auto')['verified'])
         self.assertFalse(field_colour(header,'auto')['verified'])
+
+
+class GeographicHandover(unittest.TestCase):
+    @staticmethod
+    def sequence():
+        def sample(x,z):
+            return (f"STREAMWORLD under the player ({x}, {z}): ray 32.541 (a pool block) sample 32.54 "
+                    "surface 32.542: ray-sample 0.001 ray-surface -0.001 (half a step 0.0305); the player's feet 32.541")
+        def survey(name,props):
+            return f"SWPROP Earth survey=AF_PLACE_{name} buildings=21 props={props} fars=4 blocks=2"
+        ready = "SWPROP ready block=(0,0) props=20 singles=10 fars=3 skipped=0 failed=0"
+        gone = "SWPROP gone block=(0,0) items=20 ms=100 own_bodies=0 stuck=0"
+        return chr(10).join([
+            survey("CHIYODA",23),ready,sample(-251,224),
+            "SWBATTLE departure to (4720,0,4720)",survey("IKEBUKURO",31),
+            "SWPROP Earth leaving=7 entering=12 blocks=1 states=2",gone,
+            "SWPROP Earth active=12 props=31 previous=23 states=2 ground_blocks=13",ready,sample(4720,4720),
+            "SWBATTLE return to (-251,0,224)",survey("CHIYODA",23),
+            "SWPROP Earth leaving=12 entering=7 blocks=1 states=5",gone,
+            "SWPROP Earth active=7 props=23 previous=31 states=5 ground_blocks=13",ready,sample(-251,224),
+            "SWBATTLE quick out to (4720,0,4720)","SWBATTLE quick back to (-251,0,224)",
+            "SWBATTLE over",sample(-251,224)])
+
+    def test_survey_transfer_evidence(self):
+        from streamworld_earth_trip import analyze_trip
+        result = analyze_trip(self.sequence())
+        self.assertEqual(result["problems"],[])
+        self.assertEqual(len(result["ground"]),4)
+        self.assertEqual(len(result["transitions"]),2)
+
+    def test_stale_catalogue_lost_damage_buried_floor_and_leaked_collision_are_rejected(self):
+        from streamworld_earth_trip import analyze_trip
+        for old,new in (("active=7","active=12"),("previous=31 states=5","previous=31 states=0"),
+                        ("feet 32.541","feet 6499.1"),("own_bodies=0","own_bodies=1"),
+                        ("SWPROP gone","unverified"),("fars=3","fars=0"),("SWBATTLE over","incomplete")):
+            with self.subTest(case=old):
+                self.assertTrue(analyze_trip(self.sequence().replace(old,new))["problems"])
 
 
 class WorldCoverMount(unittest.TestCase):

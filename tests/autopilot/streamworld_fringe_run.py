@@ -323,6 +323,7 @@ def main() -> int:
     ap.add_argument('--battle-hit', action='store_true', help='also issue one explicit offline 1 HP test hit to a remote enemy')
     ap.add_argument('--battle-engagement', action='store_true', help='observe the rear battle passively for 50 s at the destination')
     ap.add_argument('--excursion', action='store_true', help='one offline surface mission, move out and back twice and verify an ephemeral crater')
+    ap.add_argument('--earth-excursion', action='store_true', help='offline Chiyoda to Ikebukuro and back twice with verified survey handovers')
     ap.add_argument('--report', action='store_true', help='review a completed launch and its atlas releases offline')
     ap.add_argument('--stay', type=int, default=26, help='observation seconds per map once ready')
     ap.add_argument('--timeout', type=int, default=180, help='maximum entry and terrain load time per map')
@@ -392,6 +393,14 @@ def main() -> int:
         ap.error('crossing requires one ground mission, separate from the excursion')
     if args.excursion and (len(rows) != 1 or args.report):
         ap.error('excursion requires a single offline mission')
+    if args.earth_excursion:
+        if args.excursion or args.crossing or rows not in (['range'], ['range:0']):
+            ap.error('--earth-excursion needs --rows range:0 without any other crossing probe')
+        import streamworld_earth_trip
+        if any(item.partition('=')[0].strip().lower() in ('earthrange','earthlatitude','earthlongitude') for item in args.ini):
+            ap.error('--earth-excursion supplies its own geographic origin')
+        args.ini.extend(streamworld_earth_trip.SETTINGS)
+        args.timeout = max(args.timeout, 170)
     if args.crew and not args.crew.is_file():
         ap.error('missing crew DLL')
     if args.worldcover and not args.worldcover.is_file():
@@ -401,6 +410,8 @@ def main() -> int:
     out = (args.out or args.output).resolve()
     out.mkdir(parents=True, exist_ok=False)
     result = {'entries': [], 'targets': [], 'unrestored': [], 'rc': 1}
+    if mesh := os.environ.get('EDF6_MESH12',''):
+        result['mesh12_mode'] = mesh
     comparison = os.environ.get('EDF6_FIELD_COLOR12_COMPARE','')
     if comparison and comparison!='0':
         if comparison not in ('auto','find614','sweep') and not re.fullmatch(r'[1-9][0-9]{0,8}',comparison):
@@ -525,6 +536,11 @@ def main() -> int:
                                 raise ValueError('use an original district with a generated exterior for the round trip')
                             result['excursion'] = excursion(game,gate,read,args.timeout)
                             print('excursion', result['excursion'], flush=True)
+                        if args.earth_excursion:
+                            result['earth_excursion'] = streamworld_earth_trip.travel(
+                                lambda value: drive.command(game, 'probe streamworld ' + value, gate),
+                                read, lambda: gate.state == drive.Gate.OPEN, args.timeout)
+                            print('earth excursion', result['earth_excursion'], flush=True)
                         end = time.monotonic() + args.stay
                         sent = False
                         while gate.state == drive.Gate.OPEN and time.monotonic() < end:
@@ -540,6 +556,9 @@ def main() -> int:
                         (out / f'{number:02d}-{target["map"]}.log').write_bytes(data)
                         text = data.decode('utf-8', 'replace')
                         observed = analyze(text, target)
+                        if args.earth_excursion:
+                            result['earth_excursion'] = streamworld_earth_trip.analyze_trip(text)
+                            observed['problems'].extend(result['earth_excursion']['problems'])
                         if args.worldcover:
                             earth = target['map'] == sw.RANGE_MAP and ('STREAMWORLD Earth range lat=' in text or
                                     any(s.strip().lower() == 'earthrange=1' for s in args.ini))
@@ -573,7 +592,7 @@ def main() -> int:
                             *(('PerfCombat=1',) if args.battle_engagement else ()))
                 result['ini'] = settings
                 mark = perfrun.log_mark(log)
-                result['rc'] = drive.run(game, targets[0]['mission'], 0, (args.timeout + args.stay + (175 if args.excursion or args.crossing else 30)) * len(targets),
+                result['rc'] = drive.run(game, targets[0]['mission'], 0, (args.timeout + args.stay + (175 if args.excursion or args.earth_excursion or args.crossing else 30)) * len(targets),
                                          str(out / 'autopilot.log'), extra=('running',), place=tuple(files), ini=settings,
                                          during=tour, gate=gate, nudge=False, audible=False,
                                          shots=str(out / 'shots') if args.shots or args.native_shots else None,

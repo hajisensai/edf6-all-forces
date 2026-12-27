@@ -51,6 +51,80 @@ def ready(text: str, name: str, cave: bool) -> bool:
     return text.find(marker, start) >= 0 and text.find('WIND map serial=', start) >= 0
 
 
+def mesh_evidence(text: str, mode: str = '') -> dict:
+    """Keep the real submission counter separate from a successful comparison."""
+    issues, totals, proofs = [], {}, []
+    samples = {0:0,3:0}
+    submits = {0:0,3:0}
+    installed = None
+    for line in text.splitlines():
+        if 'MESH12 ' not in line:
+            continue
+        line = line.split('MESH12 ',1)[1]
+        kind = line.partition(' ')[0]
+        if kind not in ('installed=1','installed=0','coverage','proof','submitted'):
+            continue
+        fields = dict(re.findall(r'\b(\w+)=([^\s]+)',line))
+        try:
+            if kind.startswith('installed='):
+                if installed is not None or fields['installed']!='1' or fields['verified']!='1':
+                    issues.append('unverified or duplicate native model hooks')
+                installed = fields
+                continue
+            p = int(fields['pass'])
+            if p not in (0,3) or not installed:
+                raise ValueError()
+            if kind=='coverage':
+                row = {k:int(fields[k]) for k in ('views','models','seenDraws','seenIndices','accepted','batches',
+                       'native','nativeIndices','replayed','refused','tests','exact','proof')}
+                prev = totals.get(p,{})
+                if (any(v<prev.get(k,0) for k,v in row.items()) or row['views']<=prev.get('views',0) or
+                        row['native']+row['replayed']>row['accepted'] or row['accepted']>row['seenDraws'] or
+                        row['nativeIndices']>row['seenIndices'] or row['exact']>row['tests'] or
+                        bool(row['native'])!=bool(row['nativeIndices']) or fields['proof']!=installed['proof'] or
+                        (row['proof'] and row['native'])):
+                    issues.append(f'inconsistent model pass {p} counters')
+                if row['seenDraws']:
+                    row['pct'] = round(100*row['native']/row['seenDraws'],4)
+                totals[p] = row
+                continue
+            if int(fields['count'])<=0 or int(fields['indices'])<=0 or int(fields['view'])<=0:
+                raise ValueError()
+            if kind=='submitted':
+                if fields['directDepth']!='0' or fields['copiedDepth']!='1' or installed['proof']!='0':
+                    issues.append('shared host model depth write or invalid submission')
+                submits[p]+=1
+                continue
+            a,b = map(int,fields['changed'].split('/'))
+            state = re.search(r'\bstatus=(.*?) hr=',line)
+            if (installed['proof']!='1' or a<0 or a!=b or int(fields['different']) or int(fields['hr'],16) or
+                    fields['compared']!='1' or not state or state[1]!=('identical' if a else 'no coverage')):
+                issues.append(f'nonidentical model depth at view {fields["view"]}')
+            else:
+                samples[p]+=int(a>0)
+            proofs.append(dict(stage=p,view=int(fields['view']),kinds=fields['kinds'],draws=int(fields['count']),
+                               changed=a,reference=b,delta=int(fields['different'])))
+        except (KeyError,ValueError):
+            issues.append('malformed model depth evidence')
+    if not installed or installed.get('proof') not in ('0','1'):
+        issues.append('missing model depth hooks')
+    else:
+        is_proof = installed['proof']=='1'
+        if mode and (mode.endswith('proof')!=is_proof):
+            issues.append('unexpected model depth mode')
+        for p,flag in ((0,'main'),(3,'shadow')):
+            if installed.get(flag)!='1':
+                continue
+            row = totals.get(p,{})
+            reached = (samples[p] and row.get('exact')) if is_proof else (submits[p] and row.get('native'))
+            if not reached:
+                issues.append(f'model pass {p} has no verified visible draw or native submission')
+        if not totals:
+            issues.append('missing model coverage counters')
+    return dict(verified=not issues,problems=issues,proofs=proofs,mode=mode,
+                passes={str(k):v for k,v in totals.items()},installed=installed)
+
+
 def field_colour(text: str, requested: str = '', shared: bool = False) -> dict:
     """Compare the actually written MRTs. Empty depth coverage proves nothing."""
     issues = []
@@ -215,6 +289,10 @@ def lifecycle(result: dict, text: str) -> bool:
         elif span['released'] or span['loaded'] != 1 or i + 1 < len(spans):
             problems.append(f"{i}: incomplete shared atlas lifetime on {target['map']}, "
                             f"expected {slots}/{slots}, observed {span['released']}")
+    if result.get('mesh12_mode') or 'MESH12 installed=' in text:
+        mesh = mesh_evidence(text,result.get('mesh12_mode',''))
+        result['mesh12'] = mesh
+        problems.extend(mesh['problems'])
     request = result.get('field_compare', '')
     if request or 'FIELDCOLOR12 proof ' in text:
         # The independent copy control leaves both the DSV and texture arrays private.

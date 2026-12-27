@@ -1,0 +1,127 @@
+"""Physical A/B/A survey handover check for the offline Earth range.
+
+The existing away probe visits the same point twice, at (+4720,+4720)
+metres. This origin puts the player in Chiyoda and the destination in
+Ikebukuro. No network, external controls, or new map assets are needed.
+"""
+from __future__ import annotations
+
+import re
+import time
+
+from streamworld_fringe_analyze import RAY
+
+SETTINGS = ("EarthRange=1","EarthLatitude=35.6883","EarthLongitude=139.7582")
+SURVEY = re.compile(r"SWPROP Earth survey=(\w+) buildings=(\d+) props=(\d+) fars=(\d+)")
+LEAVE = re.compile(r"SWPROP Earth leaving=(\d+) entering=(\d+) blocks=(\d+) states=(\d+)")
+ACTIVE = re.compile(r"SWPROP Earth active=(\d+) props=(\d+) previous=(\d+) states=(\d+) ground_blocks=(\d+)")
+GONE = re.compile(r"SWPROP gone block=[^\n]+own_bodies=(\d+) stuck=(\d+)")
+READY = re.compile(r"SWPROP ready block=[^\n]+ singles=(\d+) fars=(\d+) skipped=\d+ failed=(\d+)")
+LEGS = ("departure","return","quick out","quick back")
+NAMES = ("AF_PLACE_CHIYODA","AF_PLACE_IKEBUKURO","AF_PLACE_CHIYODA")
+
+
+def analyze_trip(text: str) -> dict:
+    problems = []
+    surveys = [dict(name=m[1],buildings=int(m[2]),props=int(m[3]),fars=int(m[4])) for m in SURVEY.finditer(text)]
+    result = dict(surveys=surveys,transitions=[],ground=[],problems=problems)
+    if [s["name"] for s in surveys[:3]] != list(NAMES):
+        problems.append("missing the Chiyoda to Ikebukuro to Chiyoda survey sequence")
+    if any(min(item["buildings"],item["props"],item["fars"]) <= 0 for item in surveys):
+        problems.append("an empty building or far-model catalogue")
+    if len(surveys)>=3 and surveys[0]!=surveys[2]:
+        problems.append("the returning catalogue lost models")
+    legs = [text.find("SWBATTLE "+leg+" to ") for leg in LEGS]
+    end = text.find("SWBATTLE over")
+    if min(legs)<0 or sorted([*legs,end])!=[*legs,end]:
+        problems.append("the physical departure, return and quick revisit did not complete")
+        return result
+    for departure,arrival in zip(legs[:2],legs[1:3]):
+        section = text[departure:arrival]
+        before,after = LEAVE.search(section),ACTIVE.search(section)
+        if not before or not after or after.start()<=before.end():
+            problems.append("missing a completed survey handover")
+            continue
+        gone = list(GONE.finditer(section,before.end(),after.start()))
+        transition = dict(source=int(before[1]),destination=int(after[1]),released=len(gone),expected=int(before[3]),
+                          previous=int(after[3]),props=int(after[2]),before=int(before[4]),after=int(after[4]),
+                          live_blocks=int(after[5]))
+        result["transitions"].append(transition)
+        if before[2]!=after[1] or before[1]==before[2] or min(transition["props"],transition["live_blocks"])<=0:
+            problems.append("new survey was not published on the live terrain")
+        if len(gone)!=int(before[3]) or any(int(m[1]) or int(m[2]) for m in gone):
+            problems.append("native bodies or blocks survived their catalogue")
+        if transition["after"]<transition["before"]:
+            problems.append("prop state ledger shrank at handover")
+    if len(result["transitions"])==2:
+        a,b = result["transitions"]
+        if (a["source"],a["destination"],a["previous"],a["props"])!=(b["destination"],b["source"],b["props"],b["previous"]):
+            problems.append("the original near/far catalogue did not return")
+        if b["before"]<a["after"]:
+            problems.append("prop states were reset between surveys")
+        last = list(ACTIVE.finditer(text))
+        if last and int(last[-1][1])!=a["source"]:
+            problems.append("the quick revisit left a stale survey active")
+    for i,(start,stop) in enumerate(((0,legs[0]),(legs[0],legs[1]),(legs[1],legs[2]),(end,len(text)))):
+        section = text[start:stop]
+        rays = list(RAY.finditer(section))
+        if not rays:
+            problems.append(f"missing floor observation at stage {i}")
+            continue
+        m = rays[-1]
+        sample = dict(x=float(m[1]),z=float(m[2]),ray=float(m[3]),surface=float(m[6]),feet=float(m[9]))
+        result["ground"].append(sample)
+        if m[4]!="a pool block" or abs(sample["surface"]-sample["ray"])>.12 or abs(sample["feet"]-sample["surface"])>.5:
+            problems.append(f"player is not supported by the measured terrain at stage {i}")
+        if i==1 and max(abs(sample[k]-4720.) for k in ("x","z"))>100.:
+            problems.append("the second measurement is outside the destination block")
+        if i<3:
+            ready = list(READY.finditer(section))
+            if not any(int(v[1]) for v in ready) or not any(int(v[2]) for v in ready) or any(int(v[3]) for v in ready):
+                problems.append(f"missing native near or far models at stage {i}")
+    if len(result["ground"])==4:
+        first = result["ground"][0]
+        for home in result["ground"][2:]:
+            if max(abs(home[k]-first[k]) for k in ("x","z"))>30.:
+                problems.append("player did not return to the original block")
+    return result
+
+
+def travel(send, read, alive, timeout: float) -> dict:
+    """Issue status queries only after the loader has published the new catalogue."""
+    deadline = time.monotonic()+timeout
+    offset = 0
+
+    def wait(pattern):
+        nonlocal offset
+        while alive() and time.monotonic()<deadline:
+            text = read().decode("utf-8","replace")
+            found = pattern.search(text,offset)
+            if found:
+                offset = found.end()
+                return found
+            failure = re.search(r"SWRUN (?:stop:|refused:)[^\n]*|CRASH unhandled[^\n]*",text[offset:])
+            if failure:
+                raise RuntimeError(failure[0])
+            time.sleep(.2)
+        raise RuntimeError(f"survey trip did not observe {pattern.pattern}")
+
+    def status():
+        time.sleep(2.)
+        send("status")
+        wait(RAY)
+
+    wait(SURVEY)
+    wait(READY)
+    status()
+    send("away")
+    for leg in LEGS[:2]:
+        wait(re.compile("SWBATTLE "+leg+" to "))
+        wait(ACTIVE)
+        wait(READY)
+        status()
+    wait(re.compile("SWBATTLE quick out to "))
+    wait(re.compile("SWBATTLE quick back to "))
+    wait(re.compile("SWBATTLE over"))
+    status()
+    return analyze_trip(read().decode("utf-8","replace"))
