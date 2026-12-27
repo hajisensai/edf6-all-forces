@@ -30,7 +30,12 @@
                 if(!BlockLink(d,alias,s))return false;
             } else if(!alias.transfer) {
                 d.MiscFlags=post12::kSharedFlags;d.Usage=D3D11_USAGE_DEFAULT;
-                MESH12_CHECK(host->CreateTexture2D(&d,nullptr,&alias.transfer),"material transfer");
+                const auto hr=host->CreateTexture2D(&d,nullptr,&alias.transfer);
+                if(FAILED(hr)) {
+                    s.failedFormat=UINT(d.Format);s.failedView=UINT(srv.Format);
+                    s.failedWidth=d.Width;s.failedHeight=d.Height;s.failedMips=d.MipLevels;
+                    return Fail(s,"material transfer",hr);
+                }
                 if(!post12::AttachShared(alias.transfer.Get()) ||
                    !post12::BorrowShared(alias.transfer.Get(),device.Get(),&alias.texture))
                     return Fail(s,"material import");

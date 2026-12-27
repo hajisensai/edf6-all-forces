@@ -132,6 +132,12 @@ struct ColourControl {
         }
         Stats problem{};
         if(!renderer.Capture(count,problem)) {
+            UINT id=0;
+            paint::Supported(dc,&id);
+            Log("MESHCOLOR12 input view=%u ordinal=%u indices=%u ps=%08X format=%u viewFormat=%u "
+                "size=%ux%u mips=%u",scene.views,draw,count,id,problem.failedFormat,problem.failedView,
+                problem.failedWidth,problem.failedHeight,problem.failedMips);
+            if(diagnose)census.Record(dc,count);
             Abort(problem.failure ? problem.failure : "capture",problem.error);
             return false;
         }

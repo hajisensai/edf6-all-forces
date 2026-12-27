@@ -77,6 +77,7 @@ struct Stats {
     UINT x=0,y=0,reference=0,candidate=0;
     std::uint64_t savedGeometry=0,savedPalette=0,savedTransfer=0;
     UINT clipped=0,textures=0;
+    UINT failedFormat=0,failedView=0,failedWidth=0,failedHeight=0,failedMips=0;
     std::uint64_t colourBytes=0,colourChanges=0,colourDifferent=0;
     UINT colourMask=0,colourX=0,colourY=0,colourSlot=0;
     bool painting=false,qualified=false;
