@@ -242,15 +242,73 @@ struct Fixture {
         dc->ClearState();
         return true;
     }
+    // GPU timestamps span both interop fences. No staging, shader creation
+    // or query polling in the window. Four invocations wrap the upload ring.
+    bool Timing(Renderer& renderer,const Programs& code) {
+        Fill(0);
+        Frame frame{};
+        frame.scene=images[unsigned(Image::scene)].read.Get();frame.result=output.write.Get();
+        frame.settings=&fixture;frame.sampler=sampler.Get();
+        frame.exposureIn=exposure.read.Get();frame.exposureOut=exposure.write.Get();
+        frame.scratchWidth=w/2;frame.scratchHeight=h/2;
+        ComPtr<ID3D11Query> period,begin,end;
+        D3D11_QUERY_DESC q{D3D11_QUERY_TIMESTAMP_DISJOINT,0};
+        HR(device->CreateQuery(&q,&period));
+        q.Query=D3D11_QUERY_TIMESTAMP;
+        HR(device->CreateQuery(&q,&begin));HR(device->CreateQuery(&q,&end));
+        auto fetch=[&](ID3D11Query* query,void* target,UINT length) {
+            for(int i=0;i<5000;++i) {
+                const auto hr=dc->GetData(query,target,length,0);
+                if(hr!=S_FALSE)return hr==S_OK;
+                Sleep(1);
+            }
+            return false;
+        };
+        std::vector<double> gpu[2],cpu[2];
+        LARGE_INTEGER frequency{};QueryPerformanceFrequency(&frequency);
+        constexpr unsigned count=4;
+        for(unsigned sample=0;sample<36;++sample) {
+            const unsigned mode=sample%4==1 || sample%4==2;
+            dc->Begin(period.Get());dc->End(begin.Get());
+            LARGE_INTEGER a{},b{};QueryPerformanceCounter(&a);
+            for(unsigned i=0;i<count;++i) {
+                if(mode) {
+                    Stats stats{};
+                    if(!renderer.Run(dc,code,frame,stats))return false;
+                } else {
+                    Plan plan{};
+                    if(!plan.Build(w,h,w/2,h/2,&fixture))return false;
+                    Reference(plan);
+                }
+            }
+            QueryPerformanceCounter(&b);
+            dc->End(end.Get());dc->End(period.Get());dc->Flush();
+            UINT64 first=0,last=0;
+            D3D11_QUERY_DATA_TIMESTAMP_DISJOINT stamp{};
+            if(!fetch(period.Get(),&stamp,sizeof(stamp)) || !fetch(begin.Get(),&first,sizeof(first)) ||
+               !fetch(end.Get(),&last,sizeof(last)))return false;
+            if(sample<4 || stamp.Disjoint || !stamp.Frequency || last<first)continue;
+            gpu[mode].push_back(1000.*double(last-first)/(double(stamp.Frequency)*count));
+            cpu[mode].push_back(1000.*double(b.QuadPart-a.QuadPart)/(double(frequency.QuadPart)*count));
+        }
+        auto median=[](std::vector<double>& v){std::sort(v.begin(),v.end());return v[v.size()/2];};
+        for(unsigned mode=0;mode<2;++mode) {
+            if(gpu[mode].empty())return false;
+            std::printf("%ux%u post %s samples=%zu GPU=%.4f ms CPU=%.4f ms\n",
+                        w,h,mode ? "DX12" : "DX11",gpu[mode].size(),median(gpu[mode]),median(cpu[mode]));
+        }
+        return true;
+    }
 };
 }
 
 int main(int argc,char** argv) {
     Plans();
     if(argc==1){std::printf("post12 plan failures=%d\n",failures);return failures ? 1 : 0;}
-    const bool fourK=argc==4 && !std::strcmp(argv[3],"--4k");
+    const bool timing=argc==4 && !std::strcmp(argv[3],"--timing");
+    const bool fourK=timing || (argc==4 && !std::strcmp(argv[3],"--4k"));
     if((argc!=3 && !fourK) || (std::strcmp(argv[1],"--hardware") && std::strcmp(argv[1],"--warp") && std::strcmp(argv[1],"--on12"))) {
-        std::printf("usage: gpufx_post12_test [--hardware|--warp|--on12 path-to-EDF.dll [--4k]]\n");return 2;
+        std::printf("usage: gpufx_post12_test [--hardware|--warp|--on12 path-to-EDF.dll [--4k|--timing]]\n");return 2;
     }
     Original original;
     if(!original.Open(argv[2])){std::printf("post12: expected local Steam 17055427 shader data\n");return 3;}
@@ -264,6 +322,10 @@ int main(int argc,char** argv) {
         if(FAILED(D3D11CreateDevice(nullptr,driver,nullptr,0,&want,1,D3D11_SDK_VERSION,&device,&level,&dc)))return 77;
     }
     Renderer renderer;
+    if(timing) {
+        Fixture t(device.Get(),dc.Get(),3840,2160,hdr);
+        return !failures && t.Init(original.code) && t.Timing(renderer,original.code) ? 0 : 4;
+    }
     for(auto format:{hdr,DXGI_FORMAT_R8G8B8A8_UNORM}) {
         Fixture t(device.Get(),dc.Get(),fourK ? 3840u : 640u,fourK ? 2160u : 360u,format);
         if(!t.Init(original.code) || !t.Test(renderer,original.code,false) || !t.Test(renderer,original.code,true))return 4;

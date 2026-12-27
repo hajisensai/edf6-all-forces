@@ -35,8 +35,15 @@ struct Endpoints {
         return d.Width==w && d.Height==h && d.ArraySize==1 && d.MipLevels==1 && d.SampleDesc.Count==1 &&
                d.Usage==D3D11_USAGE_DEFAULT;
     }
-    bool Read(const Frame& f) noexcept {
+    static bool Belongs(ID3D11DeviceChild* resource,ID3D11Device* device) noexcept {
+        ComPtr<ID3D11Device> actual;
+        resource->GetDevice(&actual);
+        return actual.Get()==device;
+    }
+    bool Read(ID3D11DeviceContext* context,const Frame& f) noexcept {
         if(!f.scene || !f.result)return false;
+        ComPtr<ID3D11Device> device;context->GetDevice(&device);
+        if(!device || !Belongs(f.scene,device.Get()) || !Belongs(f.result,device.Get()))return false;
         D3D11_SHADER_RESOURCE_VIEW_DESC input{};f.scene->GetDesc(&input);
         D3D11_UNORDERED_ACCESS_VIEW_DESC output{};f.result->GetDesc(&output);
         if(input.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D || input.Texture2D.MostDetailedMip ||
@@ -50,6 +57,8 @@ struct Endpoints {
         if(!Texture(scene.Get(),key.w,key.h) || !Texture(result.Get(),key.w,key.h))return false;
         if(!f.settings)return true;
         if(!f.sampler || !f.exposureIn || !f.exposureOut)return false;
+        if(!Belongs(f.sampler,device.Get()) || !Belongs(f.exposureIn,device.Get()) ||
+           !Belongs(f.exposureOut,device.Get()))return false;
         key.full=true;key.sw=f.scratchWidth;key.sh=f.scratchHeight;
         f.sampler->GetDesc(&key.sampler);
         f.exposureIn->GetDesc(&input);f.exposureOut->GetDesc(&output);
@@ -103,7 +112,7 @@ constexpr char kImport[]=
 
 struct Renderer::Impl {
     Key key;
-    ID3D11DeviceContext* owner=nullptr;
+    ComPtr<ID3D11DeviceContext> owner;
     ComPtr<ID3D11Device5> graphics;
     ComPtr<ID3D11DeviceContext4> dc;
     ComPtr<ID3DDeviceContextState> isolated;
@@ -393,14 +402,14 @@ void Renderer::Reset() noexcept {state_.reset();}
 bool Renderer::Run(ID3D11DeviceContext* context,const Programs& code,const Frame& frame,Stats& stats) noexcept {
     stats=Stats{};
     Endpoints ep{};
-    if(!context || context->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE || !ep.Read(frame)) {
+    if(!context || context->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE || !ep.Read(context,frame)) {
         stats.failure="post endpoints";return false;
     }
     Plan plan{};
     if(!plan.Build(ep.key.w,ep.key.h,ep.key.sw,ep.key.sh,frame.settings)) {
         stats.failure="post parameters";return false;
     }
-    if(state_ && state_->owner!=context)Reset();
+    if(state_ && state_->owner.Get()!=context)Reset();
     if(state_ && !(state_->key==ep.key)) {
         if(state_->serial && state_->done->GetCompletedValue()<state_->serial) {
             stats.failure="post resize pending";return false;
@@ -411,7 +420,17 @@ bool Renderer::Run(ID3D11DeviceContext* context,const Programs& code,const Frame
         state_.reset(new(std::nothrow) Impl);
         if(!state_){stats.failure="post allocation";return false;}
         state_->key=ep.key;state_->owner=context;
-        state_->Init(context,code,plan);
+        if(!state_->Init(context,code,plan)) {
+            // Drop partial 4K textures immediately. Keep only a failure
+            // marker for this device/format, avoiding retries every frame.
+            stats.failure=state_->fault;stats.error=state_->error;
+            state_.reset(new(std::nothrow) Impl);
+            if(state_) {
+                state_->key=ep.key;state_->owner=context;
+                state_->fault=stats.failure;state_->error=stats.error;
+            }
+            return false;
+        }
     }
     if(!state_->fault && state_->Execute(ep,frame,plan,stats))return true;
     if(state_->fault){stats.failure=state_->fault;stats.error=state_->error;}
