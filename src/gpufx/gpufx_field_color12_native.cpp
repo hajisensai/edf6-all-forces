@@ -2,7 +2,6 @@
 #include "gpufx_shared12.h"
 #include "../plugin_log.h"
 #include <atomic>
-#include <climits>
 #include <algorithm>
 #include <cstring>
 #include <d3dcompiler.h>
@@ -243,6 +242,8 @@ struct Renderer::State {
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12CommandQueue> queue;
     ComPtr<ID3D12Fence> ready,done;
+    ComPtr<ID3D12QueryHeap> query;
+    ComPtr<ID3D12Resource> readSamples;
     ComPtr<ID3D11Fence> ready11,done11;
     ComPtr<ID3D12RootSignature> root;
     ComPtr<ID3D12PipelineState> pso;
@@ -472,7 +473,35 @@ struct Renderer::State {
         }
         return true;
     }
-    bool Record(Slot& slot,const Bindings& frame) noexcept {
+    // No query, readback heap or polling in the publishing path.
+    // In automatic comparison mode count passing samples on our own
+    // command list. Never issue or consume an engine visibility query.
+    bool QueryResources() noexcept {
+        if(readSamples)return true;
+        D3D12_QUERY_HEAP_DESC q{};
+        q.Type=D3D12_QUERY_HEAP_TYPE_OCCLUSION;q.Count=1;
+        D3D12_RESOURCE_DESC d{};
+        d.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;d.Width=sizeof(UINT64);
+        d.Height=1;d.DepthOrArraySize=d.MipLevels=1;d.SampleDesc.Count=1;
+        d.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        D3D12_HEAP_PROPERTIES hp{};
+        hp.Type=D3D12_HEAP_TYPE_READBACK;hp.CreationNodeMask=hp.VisibleNodeMask=1;
+        return Check(device->CreateQueryHeap(&q,IID_PPV_ARGS(&query)),"terrain coverage query") &&
+               Check(device->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&d,D3D12_RESOURCE_STATE_COPY_DEST,
+                     nullptr,IID_PPV_ARGS(&readSamples)),"terrain coverage counter");
+    }
+    bool QueryResult(Stats& stats) noexcept {
+        if(done->GetCompletedValue()<serial &&
+           !Check(done->SetEventOnCompletion(serial,nullptr),"terrain coverage fence"))return false;
+        if(done->GetCompletedValue()==UINT64_MAX)return Check(DXGI_ERROR_DEVICE_REMOVED,"terrain coverage device");
+        D3D12_RANGE read{0,sizeof(UINT64)},noWrite{0,0};
+        void* data=nullptr;
+        if(!Check(readSamples->Map(0,&read,&data),"terrain coverage map"))return false;
+        std::memcpy(&stats.samples,data,sizeof(stats.samples));
+        readSamples->Unmap(0,&noWrite);
+        return true;
+    }
+    bool Record(Slot& slot,const Bindings& frame,bool findCoverage) noexcept {
         constexpr auto direct=D3D12_COMMAND_LIST_TYPE_DIRECT;
         if(!slot.allocator) {
             if(!Check(device->CreateCommandAllocator(direct,IID_PPV_ARGS(&slot.allocator)),"field allocator") ||
@@ -523,7 +552,12 @@ struct Renderer::State {
         const D3D12_VERTEX_BUFFER_VIEW vertex{gpu+frame.vb.begin,frame.vb.bytes,kStride};
         const D3D12_INDEX_BUFFER_VIEW index{gpu+frame.ib.begin,frame.ib.bytes,DXGI_FORMAT_R16_UINT};
         list->IASetVertexBuffers(0,1,&vertex);list->IASetIndexBuffer(&index);
+        if(findCoverage)list->BeginQuery(query.Get(),D3D12_QUERY_TYPE_OCCLUSION,0);
         list->DrawIndexedInstanced(frame.count,1,0,0,0);
+        if(findCoverage) {
+            list->EndQuery(query.Get(),D3D12_QUERY_TYPE_OCCLUSION,0);
+            list->ResolveQueryData(query.Get(),D3D12_QUERY_TYPE_OCCLUSION,0,1,readSamples.Get(),0);
+        }
         for(auto& surface:colours)change(surface.gpu.Get(),rt,common);
         for(UINT i=0;i<key.shader.arrays;++i)change(arrays[i].gpu.Get(),texture,common);
         change(depth.Get(),write,src);change(z.gpu.Get(),src,dst);
@@ -564,9 +598,10 @@ struct Renderer::State {
         context->Unmap(a.Get(),0);context->Unmap(b.Get(),0);
         return ok || Check(E_FAIL,"terrain staging pitch");
     }
-    bool Verify(const Bindings& frame,Stats& stats) noexcept {
-        bool ok;
-        {
+    bool Verify(const Bindings& frame,Stats& stats,bool findCoverage) noexcept {
+        bool ok=!findCoverage || QueryResult(stats);
+        const bool empty=findCoverage && !stats.samples;
+        if(ok && !empty) {
             Scope restore(context.Get(),isolated.Get());
             UINT64 ignored=0;
             ok=Compare(frame.target[0].Get(),colours[0],ignored,stats.coverage);
@@ -575,7 +610,7 @@ struct Renderer::State {
         // making or mapping a staging resource failed.
         context->DrawIndexed(frame.count,0,0);
         stats.original=true;
-        if(!ok)return false;
+        if(!ok || empty || (findCoverage && !stats.coverage))return ok;
         Scope restore(context.Get(),isolated.Get());
         for(UINT i=0;i<8;++i) {
             UINT64 difference=0;
@@ -586,14 +621,15 @@ struct Renderer::State {
         }
         return true;
     }
-    bool Execute(const Bindings& frame,Stats& stats,bool verify) noexcept {
+    bool Execute(const Bindings& frame,Stats& stats,bool verify,bool findCoverage) noexcept {
         if(done->GetCompletedValue()==UINT64_MAX || FAILED(device->GetDeviceRemovedReason()) ||
            FAILED(graphics->GetDeviceRemovedReason()))return Check(DXGI_ERROR_DEVICE_REMOVED,"terrain device");
         auto& slot=slots[serial%kSlots];
         if(done->GetCompletedValue()<slot.complete || !Capacity(frame.rows)) {
             stats.reason="terrain in flight";return false;
         }
-        if(!Descriptors(slot,frame) || !Record(slot,frame))return false;
+        if((findCoverage && !QueryResources()) || !Descriptors(slot,frame) ||
+           !Record(slot,frame,findCoverage))return false;
         Scope restore(context.Get(),isolated.Get());
         for(UINT i=0;i<7;++i)context->CopyResource(colours[i].host.Get(),frame.target[i].Get());
         context->CopyResource(z.host.Get(),frame.depth.Get());
@@ -628,8 +664,9 @@ struct Renderer::State {
 Renderer::Renderer() noexcept=default;
 Renderer::~Renderer() noexcept=default;
 void Renderer::Reset() noexcept {state_.reset();}
-bool Renderer::Run(ID3D11DeviceContext* c,UINT indices,Stats& stats,bool verify) noexcept {
+bool Renderer::Run(ID3D11DeviceContext* c,UINT indices,Stats& stats,bool verify,bool findCoverage) noexcept {
     stats={};
+    if(findCoverage && !verify){stats.reason="coverage requires isolated targets";return false;}
     Bindings frame;
     if(const char* why=frame.Capture(c,indices)){stats.reason=why;return false;}
     if(state_ && (state_->owner.Get()!=c || std::memcmp(&frame.key,&state_->key,sizeof(Key)) ||
@@ -649,42 +686,56 @@ bool Renderer::Run(ID3D11DeviceContext* c,UINT indices,Stats& stats,bool verify)
             }
         } catch(...) {Reset();stats.reason="terrain memory";return false;}
     }
-    if(!state_->fault && state_->Execute(frame,stats,verify) && (!verify || state_->Verify(frame,stats)))return true;
+    if(!state_->fault && state_->Execute(frame,stats,verify,findCoverage) &&
+       (!verify || state_->Verify(frame,stats,findCoverage)))return true;
     if(!stats.reason)stats.reason=state_->fault;
     stats.status=state_->error;
     return false;
 }
 
 namespace {
-// Only consulted by the explicit developer probe in the pass-1 hook.
-// Choose a draw, not a frame. This avoids repeated blocking readbacks.
-UINT SelectedDraw() noexcept {
+Selection SelectedDraw() noexcept {
     wchar_t value[12]{};
     const DWORD n=GetEnvironmentVariableW(L"EDF6_FIELD_COLOR12_COMPARE",value,12);
-    if(!n || n>=12)return 0;
-    UINT64 index=0;
-    for(DWORD i=0;i<n;++i) {
-        if(value[i]<L'0' || value[i]>L'9')return 0;
-        index=index*10+UINT(value[i]-L'0');
-        if(index>UINT_MAX)return 0;
-    }
-    return UINT(index);
+    return Selection::Parse(value,n);
 }
 }
 bool OriginalCompared(ID3D11DeviceContext* c,UINT count) noexcept {
-    static const UINT selected=SelectedDraw();
-    if(!selected)return false;
+    static const auto selected=SelectedDraw();
+    static std::atomic<bool> finished{false};
+    if((!selected.scan && !selected.target) || finished.load(std::memory_order_relaxed))return false;
     static std::atomic<UINT64> visits{};
-    if(visits.fetch_add(1,std::memory_order_relaxed)+1!=selected)return false;
+    const auto draw=visits.fetch_add(1,std::memory_order_relaxed)+1;
+    if(!selected.scan && selected.target!=draw)return false;
+    static std::atomic_flag busy=ATOMIC_FLAG_INIT;
+    if(busy.test_and_set(std::memory_order_acquire))return false;
+    struct Leave {~Leave(){busy.clear(std::memory_order_release);}} guard;
+    if(finished.load(std::memory_order_acquire))return false;
+    static Scan candidates{};
+    static const UINT64 first=GetTickCount64();
+    const UINT64 elapsed=GetTickCount64()-first;
+    if(selected.scan) {
+        if(!candidates.Choose(elapsed))return false;
+        Program program{};
+        if(candidates.confirmed && c) {
+            Microsoft::WRL::ComPtr<ID3D11PixelShader> pixel;
+            c->PSGetShader(&pixel,nullptr,nullptr);
+            Tagged(pixel.Get(),program);
+        }
+        if(!candidates.Accept(program.signature))return false;
+    }
     Stats stats{};
     Renderer comparison;
-    const bool complete=comparison.Run(c,count,stats,true);
+    const bool complete=comparison.Run(c,count,stats,true,selected.scan);
     const char* result=!complete ? (stats.reason ? stats.reason : "incomplete") :
                        stats.differentMask ? "different" : !stats.coverage ? "no coverage" : "identical";
-    Log("FIELDCOLOR12 proof draw=%u count=%u ps=%08X original=%d coverage=%llu compared=%llu "
-        "mask=%02X different=%llu status=%s hr=%08lX",
-        selected,count,stats.program,stats.original ? 1 : 0,stats.coverage,stats.compared,
-        stats.differentMask,stats.differentBytes,result,stats.status);
+    const bool last=!selected.scan || candidates.Stop(complete,stats);
+    if(last)finished.store(true,std::memory_order_release);
+    Log("FIELDCOLOR12 proof draw=%llu count=%u ps=%08X original=%d coverage=%llu compared=%llu "
+        "mask=%02X different=%llu status=%s hr=%08lX auto=%d elapsedMs=%llu passed=%llu confirmed=%u last=%d",
+        draw,count,stats.program,stats.original ? 1 : 0,stats.coverage,stats.compared,
+        stats.differentMask,stats.differentBytes,result,stats.status,selected.scan ? 1 : 0,elapsed,stats.samples,
+        candidates.confirmed,last ? 1 : 0);
     // Never fall through to a second draw after a failed staging read.
     return stats.original;
 }

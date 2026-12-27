@@ -301,6 +301,18 @@ struct Fixture {
                             proof.reason ? proof.reason : "mismatch",proof.status,proof.differentMask,
                             proof.differentBytes,proof.coverage);return false;
             }
+            // Automatic search uses only an 8-byte counter for a
+            // completely hidden draw. Visible candidates must still
+            // reproduce every channel and preserve the original result.
+            Bind(z);
+            Stats scanned{};
+            if(!renderer.Run(dc.Get(),6,scanned,true,true) || !scanned.original || !Bound() ||
+               scanned.differentMask || scanned.differentBytes ||
+               (z==0.f ? (scanned.samples || scanned.compared || scanned.coverage) :
+                        (!scanned.samples || scanned.compared!=expected.size() || !scanned.coverage)) ||
+               (z==1.f && scanned.samples!=covered))return false;
+            Bytes originalResult;
+            if(!Snapshot(originalResult) || originalResult!=expected)return false;
             Bind(z);
             Stats stats{};
             if(!renderer.Run(dc.Get(),6,stats)) {
@@ -321,7 +333,39 @@ struct Fixture {
 
 // Portable test fixture. Its original shaders exercise the same resource
 // dimensions, structured strides and five outputs without any game data.
+
+bool AutomaticSelection() {
+    if(!Selection::Parse(L"auto",4).scan || Selection::Parse(L"1",1).target!=1 ||
+       Selection::Parse(L"97",2).target!=97 || Selection::Parse(L"-1",2).target ||
+       Selection::Parse(L"4294967296",10).target || Selection::Parse(nullptr,0).target)return false;
+    Scan empty;
+    Stats miss{};
+    miss.original=true;
+    unsigned tries=0;
+    for(unsigned ms=0;ms<36000;++ms)if(empty.Choose(ms) && empty.Accept(1)) {
+        if(empty.Stop(true,miss)!=(++tries==Scan::size))return false;
+    }
+    if(tries!=16 || empty.confirmed || empty.Choose(36000))return false;
+    Scan live;
+    Stats hit=miss;
+    hit.compared=245760;hit.coverage=49;hit.samples=20;
+    for(unsigned ms=0;ms<18000;++ms) {
+        if(!live.Choose(ms))continue;
+        hit.program=ms>=5000 && ms<10000 && ms%2 ? 2u : 1u;
+        if(!live.Accept(hit.program))continue;
+        if((live.confirmed==1 && ms<5000) || (live.confirmed==2 && ms<10000))return false;
+        const bool end=live.Stop(true,hit);
+        if(end!=(live.confirmed==3))return false;
+    }
+    if(live.confirmed!=3 || live.signatures[0]!=1 || live.signatures[1]!=2 ||
+       live.signatures[2]!=1 || live.Choose(20000))return false;
+    Scan failed;
+    hit.differentMask=2;
+    return failed.Stop(true,hit) && !failed.confirmed && failed.Stop(false,miss);
+}
+
 bool Independent() {
+    if(!AutomaticSelection())return false;
     constexpr char source[]=R"(
 cbuffer xgl_system : register(b0) {float4 camera[38];};
 cbuffer xgl_transform : register(b1) {float4 world[4];};
@@ -372,6 +416,8 @@ Out pixel(In i) {
     fixture.Bind(1.f);
     Renderer renderer;
     Stats rejected{};
+    if(renderer.Run(fixture.dc.Get(),6,rejected,false,true) || rejected.original ||
+       !rejected.reason || std::strcmp(rejected.reason,"coverage requires isolated targets"))return false;
     if(renderer.Run(fixture.dc.Get(),6,rejected,true) || rejected.original ||
        !rejected.reason || std::strcmp(rejected.reason,"shader signature") || !fixture.Bound())return false;
     if(renderer.Run(fixture.dc.Get(),5,rejected) || !fixture.Bound())return false;
