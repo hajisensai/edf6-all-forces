@@ -243,6 +243,8 @@ inline bool PackFingerprint(const Reader& read,std::uint64_t size,std::uint64_t*
     return true;
 }
 
+#include "streamworld_earth_cover.inc"
+
 // ---------------------------------------------------------------------------------------------------- the splat grid
 // One 0x50 record a cell: the list's index, 12 unused bytes, the corners (i, j), (i+1, j), (i, j+1), (i+1, j+1), 16 weights each.
 constexpr std::size_t kSplatRecord=0x50;
@@ -552,11 +554,15 @@ inline void WorldLook(const site::SiteTerrain* data,const Surface* cover,double 
     ElevationLook(ground,cls,rgb);
     if(!data || !data->imagery || !data->earth)return;
     double lat=0,lon=0;
-    if(!data->Geo(x,z,lat,lon) || !data->imagery->Sample(lat,lon,rgb,allowIO))return;
-    if(data->details)data->details->Paint(*data->earth,*data->imagery,data->e0-x,data->n0+z,lat,lon,rgb,allowIO);
+    if(!data->Geo(x,z,lat,lon))return;
+    const bool global=data->imagery->Sample(lat,lon,rgb,allowIO);
+    int measured=-1;
+    const bool precise=data->details && data->details->Paint(*data->earth,*data->imagery,data->e0-x,data->n0+z,
+                                                            lat,lon,rgb,allowIO,&measured,data->LocalSheet(x,z));
+    if(!global && !precise && measured<0)return;
     std::int64_t bed=0;
-    if(ground<=0. && !data->earth->Sample(lat,lon,bed,true)){ElevationLook(ground,cls,rgb);return;}
-    *cls=EarthMaterial(rgb,ground,bed);
+    if(measured<0 && ground<=0. && !data->earth->Sample(lat,lon,bed,true)){ElevationLook(ground,cls,rgb);return;}
+    *cls=measured>=0 && measured<kClasses ? measured : EarthMaterial(rgb,ground,bed);
     if(!cover)return;
     const double outside=(std::max)(std::abs(x),std::abs(z))-kFarHalf;
     if(outside>=2048.)return;
@@ -748,7 +754,9 @@ inline void BuildFar(const GroundState& ed,const Surface* s,const FarTile& t,dou
                 h[at]=ground+(s ? s->Depth(x,z) : 0.0)-dug[at]-originY-kBodyY;
                 if(siteWithoutAtlas || (s && !InAtlas(x,z))) {
                     WorldLook(siteData,s,x,z,ground,&cls[at],&rgb[3*at],true);
-                    if(cls[at]==kWater)h[at]=-originY-kBodyY;
+                    // EDWS may describe a high lake or reservoir. Its
+                    // unedited water surface is at the DEM, not sea level.
+                    if(cls[at]==kWater)h[at]=ground-originY-kBodyY;
                 } else FarLook(s,x,z,t.cell,&cls[at],&rgb[3*at]);
             }
         }

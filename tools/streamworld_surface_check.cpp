@@ -1,5 +1,9 @@
 // What covers the streamed ground, offline (src/streamworld_surface.h), driven by tests/test_streamworld_surface.py (which makes the packs)
 // and pylib/worldsurface_preview.py (which draws the very buffers the game would be given):
+//   streamworld_surface_check earthsurvey SITE PHOTO COVER LAT LON ...
+//   streamworld_surface_check earthtrack SITE PHOTO COVER LAT LON [WORLDX WORLDZ ORIGINX ORIGINZ ...]
+//   streamworld_surface_check placetrack SITE PHOTO COVER STREAM [WORLDX WORLDZ ORIGINX ORIGINZ ...]
+//   streamworld_surface_check classat COVER PLACE E0 N0 X Z ...
 //   streamworld_surface_check mix CLASS R G B ...                    the four weights and the colour they show, a line each triple
 //   streamworld_surface_check load SURFACE PLACE E0 N0               "loaded BYTES HASH"
 //   streamworld_surface_check fingerprint SURFACE
@@ -163,9 +167,78 @@ int Raster(const char* tris,const char* view,int w,int h,const char* out) {
 int main(int argc,char** argv) {
     const std::string cmd=argc>1 ? argv[1] : "";
     const auto n=[&](int k){ return std::atoi(argv[k]); };
-    if(cmd=="earthblock" && argc==8) {
+    if(cmd=="classat" && argc>=8 && !(argc&1)) {
+        File s(argv[2]);
+        const auto cover=sf::EarthCoverFile::Open(s.Read(),s.size);
+        if(!cover)return Refused("invalid EDWS index");
+        unsigned char name[32]{};
+        if(std::strlen(argv[3])>=sizeof name)return 2;
+        std::memcpy(name,argv[3],std::strlen(argv[3]));
+        const auto id=cover->Bind(name,n(4),n(5));
+        if(id<0)return Refused("wrong EDWS origin");
+        for(int at=6;at<argc;at+=2) {
+            const int x=int(std::round(std::atof(argv[at])*256.)),z=int(std::round(std::atof(argv[at+1])*256.));
+            std::uint8_t kind=0,check=0;
+            const bool cold=cover->ClassAt(id,x,z,false,check);
+            if(!cover->ClassAt(id,x,z,true,kind))return Refused("invalid EDWS class block");
+            if(!cover->ClassAt(id,x,z,false,check) || check!=kind)return Refused("missing warmed EDWS block");
+            std::printf("%d %d\n",kind,cold ? 1 : 0);
+        }
+        return 0;
+    }
+    if(cmd=="earthtrack" || cmd=="placetrack") {
+        const bool named=cmd=="placetrack";
+        const int first=named ? 6 : 7;
+        if(argc<first+4 || (argc-first)%4)return 2;
         File g(argv[2]);
-        auto image=site::OpenImageFile(std::filesystem::path(argv[3]).c_str());
+        const auto photo=site::OpenImageFile(std::filesystem::path(argv[3]).c_str(),std::filesystem::path(argv[4]).c_str());
+        if(!photo)return Refused("invalid EDWM imagery index");
+        std::shared_ptr<const site::SiteTerrain> world;
+        double datum=0;
+        if(named) {
+            File stream(argv[5]);
+            if(!stream.size || stream.size>(1u<<20))return Refused("invalid stream size");
+            std::vector<unsigned char> raw(static_cast<std::size_t>(stream.size));
+            StreamFile place;
+            const char* why="cannot be read";
+            if(!stream.Read()(0,raw.size(),raw.data()) || !ParseStream(raw.data(),raw.size(),place,&why) ||
+               place.kind!=kStreamPlace)return Refused("invalid named stream");
+            world=site::LoadSite(g.Read(),g.size,place.place,photo).terrain;
+            datum=place.place.originY;
+        } else world=site::EarthRange(g.Read(),g.size,std::atof(argv[5]),std::atof(argv[6]),datum,photo);
+        if(!world || !world->earth || !world->details)return Refused("invalid global origin");
+        GroundState edits;edits.SetBase(world);
+        const auto failed=site::Earth::Failures();
+        site::EarthImage::DecodeBatch batch;
+        Origin origin{0,datum,0};
+        for(int at=first;at<argc;at+=4) {
+            const double ox=std::atof(argv[at+2]),oz=std::atof(argv[at+3]);
+            origin=Shifted(origin,ox-origin.x,0.,oz-origin.z);
+            const double target[3]={std::atof(argv[at]),datum,std::atof(argv[at+1])};
+            double local[3]{},absolute[3]{};
+            ToLocal(origin,target,local);
+            local[0]=float(local[0]);local[2]=float(local[2]);
+            ToWorld(origin,local,absolute);
+            const double x=absolute[0],z=absolute[2];
+            double lat=0,lon=0;
+            if(!world->Geo(x,z,lat,lon))return Refused("invalid track coordinate");
+            const double h=edits.Base(x,z),collision=SurfaceY(edits,datum,x,z);
+            std::uint8_t rgb[3]{},again[3]{},test[3]{};
+            int kind=0,cached=0,measured=-1;
+            sf::WorldLook(world.get(),nullptr,x,z,h,&kind,rgb,true);
+            sf::WorldLook(edits,nullptr,x,z,h,&cached,again);
+            if(cached!=kind || std::memcmp(again,rgb,3))return Refused("cached material disagrees");
+            const bool detail=world->details->Paint(*world->earth,*photo,world->e0-x,world->n0+z,lat,lon,test,false,&measured,
+                                                    world->LocalSheet(x,z));
+            std::printf("%.9f %.9f %.10f %.10f %.8f %.8f %d %d %d %d %d %d %u\n",x,z,lat,lon,h,collision,
+                        kind,rgb[0],rgb[1],rgb[2],detail ? 1 : 0,measured,photo->Decoded());
+        }
+        return failed==site::Earth::Failures() ? 0 : 1;
+    }
+    if(cmd=="earthblock" && (argc==8 || argc==9)) {
+        File g(argv[2]);
+        auto image=site::OpenImageFile(std::filesystem::path(argv[3]).c_str(),
+                                       argc==9 ? std::filesystem::path(argv[8]).c_str() : nullptr);
         if(!image)return Refused("invalid EDWM imagery index");
         const auto lat=std::atof(argv[4]),lon=std::atof(argv[5]);
         double datum=0;
@@ -193,11 +266,15 @@ int main(int argc,char** argv) {
                     datum,elapsed,clipped,error,image->Decoded(),dressing.splat.size());
         return bad==site::Earth::Failures() && !clipped && error<.032 ? 0 : 1;
     }
-    if(cmd=="earthpaint" && argc>=6 && !(argc&1)) {
+    if(cmd=="earthpaint" || cmd=="earthsurvey") {
+        const int first=cmd=="earthpaint" ? 4 : 5;
+        if(argc<first+2 || (argc-first)%2)return 2;
         File g(argv[2]);
-        const auto photo=site::OpenImageFile(std::filesystem::path(argv[3]).c_str());
+        const auto photo=site::OpenImageFile(std::filesystem::path(argv[3]).c_str(),
+                                             first==5 ? std::filesystem::path(argv[4]).c_str() : nullptr);
         if(!photo)return Refused("invalid EDWM imagery index");
-        for(int at=4;at<argc;at+=2) {
+        site::EarthImage::DecodeBatch batch;
+        for(int at=first;at<argc;at+=2) {
             const auto lat=std::atof(argv[at]),lon=std::atof(argv[at+1]);
             double datum=0;
             const auto world=site::EarthRange(g.Read(),g.size,lat,lon,datum,photo);
@@ -206,9 +283,12 @@ int main(int argc,char** argv) {
             if(!photo->Sample(lat,lon,rgb))return Refused("invalid EDWM imagery payload");
             int cls=0;
             sf::WorldLook(world.get(),nullptr,0,0,datum,&cls,check,true);
-            const bool detail=world->details && world->details->Paint(*world->earth,*photo,0,0,lat,lon,rgb,true);
+            int measured=-1;
+            const bool detail=world->details && world->details->Paint(*world->earth,*photo,0,0,lat,lon,rgb,true,&measured);
             for(int j=0;j<3;++j)if(std::abs(int(check[j])-int(rgb[j]))>1)return Refused("origin image mismatch");
-            std::printf("%.7f %.7f %.6f %d %d %d %d %u %d\n",lat,lon,datum,cls,rgb[0],rgb[1],rgb[2],photo->Decoded(),detail ? 1 : 0);
+            std::printf("%.7f %.7f %.6f %d %d %d %d %u %d",lat,lon,datum,cls,rgb[0],rgb[1],rgb[2],photo->Decoded(),detail ? 1 : 0);
+            if(first==5)std::printf(" %d",measured);
+            std::printf("\n");
         }
         return 0;
     }

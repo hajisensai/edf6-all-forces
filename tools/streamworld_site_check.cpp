@@ -103,6 +103,12 @@ int main(int argc,char** argv) {
         std::printf("%lld\n",static_cast<long long>(h));
         return 0;
     }
+    if(cmd=="regional" && argc>=6 && !(argc&1)) {
+        const auto& t=*got.terrain;
+        for(int i=4;i<argc;i+=2)
+            std::printf("%lld\n",static_cast<long long>(t.Regional16(t.e0-n(i),t.n0+n(i+1))));
+        return 0;
+    }
     if(cmd=="travel" && argc==6) {
         const auto& t=*got.terrain;
         if(!t.earth)return Refused("global sample unavailable");

@@ -47,7 +47,7 @@ SITE = struct.Struct('<32s2d2i2I4IiI2Q')
 PLACE = struct.Struct('<32s2dIIdd')
 INDEX = struct.Struct('<QI')
 COARSE = struct.Struct('<8I')              # cols, rows, chunk, arcsec, 4 x reserved
-assert HEADER.size == 64
+assert (HEADER.size, SITE.size, PLACE.size) == (64, 104, 72)
 
 
 # ------------------------------------------------------------------------------------------- quantisation

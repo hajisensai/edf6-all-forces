@@ -11,6 +11,7 @@ import io
 import json
 import struct
 import math
+import mmap
 import os
 import subprocess
 import sys
@@ -224,6 +225,33 @@ class Place(unittest.TestCase):
         for out in (a, b):
             run('block', self.site, self.stream, self.cover, 0, -1, out, 500, -300, 40, 6)
         self.assertEqual(read(a), read(b))
+
+    def test_lazy_cover_classes_share_nodes_without_loading_the_place(self) -> None:
+        points = [(-6144,-6144),(-6144,-6144),(-3200,0),(-1024.25,-700),
+                  (-1024,-700),(-1023.75,-700),(480,-620),(880,880),(1024,1024),(6144,6144)]
+        row = run("classat",self.cover,"gamma",E0,N0,*(v for pt in points for v in pt))
+        self.assertEqual(row.returncode,0,row.stdout)
+        result = [[int(v) for v in line.split()] for line in row.stdout.splitlines()]
+        self.assertEqual([pair[1] for pair in result[:2]], [0,1])
+        for (x,z),(kind,_) in zip(points,result):
+            i,j = (math.floor((v+6144)/8+.5) for v in (x,z))
+            self.assertEqual(kind,self.s.cls[j,i])
+        self.assertEqual(run("classat",self.cover,"gamma",E0+4,N0,0,0).returncode,1)
+        self.assertEqual(run("classat",self.cover,"gamma",E0,N0,6144.25,0).returncode,1)
+
+    def test_lazy_cover_rejects_bad_data_without_poisoning_other_blocks(self) -> None:
+        table = ws.Pack(self.data).places["gamma"][6]
+        offset,size,*_ = ws.ENTRY.unpack_from(self.data,table)
+        damaged = bytearray(self.data)
+        damaged[offset+size//2] ^= 0x40
+        file = self.write("cover-damaged.bin",bytes(damaged))
+        self.assertEqual(run("classat",file,"gamma",E0,N0,-6144,-6144).returncode,1)
+        self.assertEqual(run("classat",file,"gamma",E0,N0,0,0).returncode,0)
+        malformed = bytearray(self.data)
+        struct.pack_into("<Q",malformed,table,table)
+        bad = run("classat",self.write("cover-overlap.bin",bytes(malformed)),"gamma",E0,N0,0,0)
+        self.assertEqual(bad.returncode,1)
+        self.assertIn("invalid EDWS index",bad.stdout)
 
     def test_the_plugin_reads_the_file(self) -> None:
         r = run('load', self.cover, 'gamma', E0, N0)
@@ -480,6 +508,7 @@ class GeographicSurface(unittest.TestCase):
             raise unittest.SkipTest("no developer geography archives")
         cls.height = os.path.join(folder, worldhires_pack.PACK_FILE)
         cls.picture = os.path.join(atlas, os.path.basename(worldmap.TILES_FILE))
+        cls.cover = os.path.join(folder, "EDF6VehicleCrew.worldsurface.bin")
         if not (os.path.isfile(cls.height) and os.path.isfile(cls.picture)):
             raise unittest.SkipTest("the paired global terrain and image archives are not installed")
 
@@ -489,6 +518,161 @@ class GeographicSurface(unittest.TestCase):
         rows = [[float(value) for value in line.split()] for line in row.stdout.splitlines()]
         self.assertEqual(len(rows),len(points))
         return rows
+
+    def track(self, origin, *points, cover=None):
+        args = ("placetrack",origin) if isinstance(origin,str) else ("earthtrack",*origin)
+        row = run(args[0],self.height,self.picture,cover or self.cover,*args[1:],
+                  *(v for pt in points for v in pt))
+        self.assertEqual(row.returncode,0,row.stdout)
+        rows = [[float(v) for v in line.split()] for line in row.stdout.splitlines()]
+        self.assertEqual(len(rows),len(points))
+        for rec in rows:
+            self.assertLess(abs(rec[4]-rec[5]),.032,rec)
+        return rows
+
+    def test_prague_transition_uses_one_weight_for_two_native_grids_and_photos(self) -> None:
+        from functools import lru_cache
+        from PIL import Image
+
+        pack = hf.Pack(self.height)
+        self.addCleanup(pack.close)
+        src = open(self.picture,"rb")
+        self.addCleanup(src.close)
+        idx = next(i for i,s in enumerate(pack.sites) if s["id"]=="prague")
+        s = pack.sites[idx]
+        ground = hf.SiteGround(pack,idx,0,0)
+        start = sum(max(1,2**(level-1)) * 2**level for level in range(worldmap.TILE_LEVELS-1))
+
+        @lru_cache(maxsize=8)
+        def tile(regional,x,y):
+            if regional:
+                data = pack.image(idx,x,y)
+            else:
+                src.seek(16+12*(start+y*64+x))
+                offset,size = struct.unpack("<QI",src.read(12))
+                src.seek(offset)
+                data = src.read(size)
+            return Image.open(io.BytesIO(data))
+
+        def colour(regional,x,y):
+            side = 512 if regional else worldmap.TILE
+            i,j = math.floor(x),math.floor(y)
+            return sum(np.array(tile(regional,a//side,b//side).getpixel((a%side,b%side))) *
+                       (1-abs(x-a)) * (1-abs(y-b)) for a in (i,i+1) for b in (j,j+1))
+
+        @lru_cache(maxsize=4)
+        def dem(x,y):
+            return pack.coarse_chunk(x,y)
+
+        # Survey interior, 5.12 km image tile boundary, each side of
+        # the 2.56 km feather and the unmodified ETOPO/Blue Marble grid.
+        samples = [4992,5120,5248,*range(17408,20992,128)]
+        points = [(x,0,1024*(x//1024),0) for x in samples]
+        rows = self.track((s["lat0"],s["lon0"]),*points)
+        mixed = 0
+        for row in rows:
+            lat,lon = row[2:4]
+            a,b = (lon+180)*60-.5,(90-lat)*60-.5
+            ix,iy = int(a),int(b)
+            coarse = sum(max(0,int(dem(x//256,y//256)[y%256,x%256])) *
+                         (1-abs(a-x)) * (1-abs(b-y)) for x in (ix,ix+1) for y in (iy,iy+1))
+            rgb = colour(False,4*a+1.5,4*b+1.5)
+            u,v = geoproj.tm_forward(lat,lon,s["lat0"],s["lon0"])
+            east = round((float(u)-s["e_min"])*256)/256
+            south = round((s["n_min"]+s["ny"]*hf.BLOCK_M-float(v))*256)/256
+            t = min(65536,max(0,int(east*65536/s["feather_m"])))
+            weight = ((t*t*(3*65536-2*t))>>32)/65536
+            self.assertEqual(row[10],int(weight>0))
+            if weight:
+                i,j = math.floor(east/4),math.floor(south/4)
+                fx,fz = east/4-i,south/4-j
+                q,r,m,n = hf.upsample16(ground.q,i+8,j+8,2,2).ravel()/65536
+                fine = q+fx*(r-q)+fz*(m-q) if fx+fz<=1 else n+(1-fx)*(m-n)+(1-fz)*(r-n)
+                coarse += (fine-coarse)*weight
+                rgb += (colour(True,east/10-.5,south/10-.5)-rgb)*weight
+                mixed += int(weight<1)
+            self.assertAlmostEqual(row[4],coarse,delta=.005,msg=row)
+            self.assertLessEqual(max(abs(rgb-row[7:10])),5,msg=row)
+        self.assertGreaterEqual(mixed,18)
+        self.assertEqual((rows[0][10],rows[-1][10]),(1,0))
+
+    def test_named_origin_enters_another_survey_through_the_projection_change(self) -> None:
+        path = os.path.join(os.path.dirname(self.height),sw.place_map("aso")+".STREAM")
+        if not os.path.isfile(path):
+            self.skipTest("no authored Aso mission file")
+        pack = hf.Pack(self.height)
+        self.addCleanup(pack.close)
+        idx = next(i for i,s in enumerate(pack.sites) if s["id"]=="fukuoka")
+        s = pack.sites[idx]
+        ground = hf.SiteGround(pack,idx,0,0)
+        zlist = [81916,*range(81920,90113,512),90116]
+        rows = self.track(path,*[(61440,z,61440,z//1024*1024) for z in zlist])
+        for row in rows:
+            e,n = geoproj.tm_forward(*row[2:4],s["lat0"],s["lon0"])
+            self.assertEqual(row[10],1)
+            self.assertAlmostEqual(row[4],ground.height(-float(e),float(n)),delta=.01,msg=row)
+        for a,b in ((rows[0],rows[1]),(rows[-2],rows[-1])):
+            self.assertLess(abs(a[4]-b[4]),2.)
+            self.assertLess(max(abs(np.array(a[7:10])-b[7:10])),50)
+
+    def test_poles_share_a_single_colour_and_elevation(self) -> None:
+        for sign in (-1,1):
+            rows = self.paint(*[(sign*90,lon) for lon in (-180,-168.5,-30,0,56.6,112.2357,180)])
+            self.assertEqual(len({tuple(row[2:7]) for row in rows}),1)
+            # Cross the singularity from a non-polar origin. The two
+            # geographical longitudes differ by 180 at the same pole.
+            d = sign * math.radians(.001) * 6371008.8
+            before,after = self.track((sign*89.999,37),(0,d-.02,0,0),(0,d+.02,0,0))
+            self.assertAlmostEqual(abs(before[3]-after[3]),180,delta=.00001)
+            self.assertLess(abs(before[4]-after[4]),.001)
+            self.assertEqual(before[6:12],after[6:12])
+
+    def test_tracks_revisit_the_same_ground_after_multiple_origin_shifts(self) -> None:
+        for origin in [(35.3606,138.7274),(0,180),(89.999,33),(-89.999,-160)]:
+            # Positions remain exactly representable as camera-relative
+            # float coordinates. Re-enter after a long round trip and
+            # exercise the same cache with positive and negative origins.
+            points = [(0,0),(-1024,512),(5120,0),(-86528,256),(96512,-1024),
+                      (40_030_228,0),(-40_030_228,0),(0,0)]
+            def legs(offset):
+                return [(x,z,(x//1024+offset)*1024,(z//1024-offset)*1024) for x,z in points]
+            rows = self.track(origin,*legs(0),*legs(28),*legs(-32))
+            width = len(points)
+            for i in range(width):
+                self.assertEqual(rows[i][:12],rows[i+width][:12])
+                self.assertEqual(rows[i][:12],rows[i+2*width][:12])
+            self.assertEqual(rows[0][:12],rows[width-1][:12])
+            if origin[1]==180:
+                self.assertLess(rows[1][3],-179)
+                self.assertGreater(rows[2][3],179)
+            if origin[0]==35.3606:
+                for row in rows[5:7]:
+                    self.assertEqual(row[10],1)
+                    self.assertLess(abs(row[4]-rows[0][4]),.4)
+
+    def test_free_origins_read_the_measured_land_cover_and_keep_photo_colour(self) -> None:
+        if not os.path.isfile(self.cover):
+            self.skipTest("no EDWS cover archive")
+        pack = hf.Pack(self.height)
+        self.addCleanup(pack.close)
+        places = list(pack.places.items())
+        points = [(p['lat'],p['lon']) for _,p in places]
+        raw = self.paint(*points)
+        survey = run("earthsurvey",self.height,self.picture,self.cover,*(v for pt in points for v in pt))
+        self.assertEqual(survey.returncode,0,survey.stdout)
+        measured = [[float(v) for v in line.split()] for line in survey.stdout.splitlines()]
+        self.assertEqual(len(measured),len(places))
+        different = 0
+        with open(self.cover,"rb") as f, mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ) as data:
+            surface = ws.Pack(data)
+            for (name,_),original,row in zip(places,raw,measured):
+                expected = int(surface.block(name,0,0).cls[0,0])
+                self.assertEqual(row[9],expected,name)
+                self.assertEqual(row[3],expected,name)
+                self.assertEqual(row[2],original[2],name)
+                self.assertEqual(row[4:7],original[4:7],name)
+                different += int(original[3]!=expected)
+        self.assertGreater(different,len(places)//2)
 
     def test_global_tints_wrap_and_use_actual_photographs(self) -> None:
         # Choose an exact EDWM pixel centre in the Sahara. Use an independent

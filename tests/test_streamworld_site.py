@@ -234,6 +234,12 @@ class Synthetic(unittest.TestCase):
     def test_fingerprint_sees_other_tables(self) -> None:
         a = run('fingerprint', self.pack_path).stdout
         self.assertEqual(a, run('fingerprint', self.pack_path).stdout)
+        # Every EDWH place, including the final projected northing.
+        with open(self.pack_path, 'rb') as src:
+            changed = bytearray(src.read())
+        _, _, _, count, _, _, _, offset, *_ = hf.HEADER.unpack_from(changed)
+        changed[offset + count * hf.PLACE.size - 1] ^= 1
+        self.assertNotEqual(a, run('fingerprint', self.write('north.bin', bytes(changed))).stdout)
         self.assertEqual(len(a.strip()), 16)
         self.assertNotEqual(a, run('fingerprint', self.write('other.bin', synthetic(rng_seed=6))).stdout)
         self.assertEqual(run('fingerprint', self.write('no.bin', b'EDWH')).returncode, 1)
@@ -396,7 +402,36 @@ class Real(unittest.TestCase):
             points = [(x, z) for x in (-81920, -61440, 0, 61440, 81920) for z in (-81920, -61440, 0, 61440, 81920)]
             actual = run('at', path, stream, *(n for pt in points for n in pt))
             self.assertEqual(actual.returncode, 0, actual.stdout)
-            self.assertEqual(list(map(float, actual.stdout.split())), [g.height(*pt) for pt in points])
+            regional = run('regional', path, stream, *(n for pt in points for n in pt))
+            self.assertEqual(regional.returncode, 0, regional.stdout)
+            # Keep checking each historical coarse value exactly, including
+            # the nodes now covered by a neighbouring measured DEM.
+            self.assertEqual(list(map(int, regional.stdout.split())), [int(g.coarse16(east-x, north+z)) for x,z in points])
+            expected = [g.height(*pt) for pt in points]
+            # Both the Fukuoka and Shirakawago surveys are reached before
+            # the end of another mission's regional projection. Independently
+            # project those nodes into the archive and check the full value.
+            other = {'akiyoshi':'fukuoka', 'aso':'fukuoka', 'tojinbo':'shirakawago'}.get(name)
+            count = 0
+            if other:
+                index = next(i for i, s in enumerate(pack.sites) if s['id']==other)
+                s = pack.sites[index]
+                neighbour = hf.SiteGround(pack,index,0,0)
+                for i,(x,z) in enumerate(points):
+                    e,n = east-x,north+z
+                    lat = 90.-(hf.eval_geo(p.row,e,n)+.5)/60.
+                    lon = (hf.eval_geo(p.col,e,n)+.5)/60.-180.
+                    u,v = geoproj.tm_forward(lat,lon,s['lat0'],s['lon0'])
+                    edge = min(u-s['e_min'],s['e_min']+s['nx']*hf.BLOCK_M-u,
+                               v-s['n_min'],s['n_min']+s['ny']*hf.BLOCK_M-v)
+                    if edge<=0:
+                        continue
+                    self.assertGreater(edge,s['feather_m'])
+                    value = neighbour.height(-round(float(u)*256)/256,round(float(v)*256)/256)
+                    expected[i] = math.floor(value*65536)/65536
+                    count += 1
+            self.assertEqual(count,dict(akiyoshi=2,aso=4,tojinbo=2,sendai=0)[name])
+            self.assertEqual(list(map(float,actual.stdout.split())),expected,name)
 
     def test_places(self) -> None:
         folder = real_folder()

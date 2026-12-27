@@ -7,10 +7,12 @@ class DetailAtlas {
     static constexpr double kRad=3.14159265358979323846/180.;
     static constexpr double kRadius=6367449.145823415;
     struct Entry {std::uint64_t offset=0;unsigned size=0;};
+    struct Centre {int u,v,id;};
     struct Sheet {
         int west=0,north=0,nx=0,ny=0,feather=0;
         double lat=0,lon=0,xi0=0,latRadius=0,lonRadius=0;
         std::vector<Entry> dem,colour;
+        std::vector<Centre> centres;
     };
     struct Slot {
         std::uint64_t key=0,stamp=0;
@@ -62,7 +64,7 @@ class DetailAtlas {
             cell.serial=serial_;cell.index=index;cell.i=i;cell.j=j;
             for(int k=0;k<4;++k) {
                 double lat=0,lon=0;
-                earth.Coordinates(128.*(i+(k&1)),128.*(j+(k>>1)),lat,lon);
+                earth.Registered(128.*(i+(k&1)),128.*(j+(k>>1)),lat,lon);
                 auto local=Project(lat,std::remainder(lon-sheet.lon,360.));
                 local.x-=sheet.west;local.y=sheet.north+sheet.xi0-local.y;
                 cell.xy[k]=local;
@@ -76,10 +78,22 @@ class DetailAtlas {
         };
         return {mix(a.x,b.x,c.x,d.x),mix(a.y,b.y,c.y,d.y)};
     }
-    template<class F> void Visit(const Earth& earth,double e,double n,double lat,double lon,F fn) const {
+    // Named maps already have exact coordinates in their own survey.
+    // Keep that sheet on top through the same feather used by Grid16.
+    Point Primary(int id,double e,double n) const noexcept {
+        if(id<0 || std::size_t(id)>=sheets_.size())return {};
+        const auto& s=sheets_[id];
+        const double x=e-s.west,y=s.north-n;
+        if(!(x>0 && x<s.nx*kBlockM && y>0 && y<s.ny*kBlockM))return {};
+        const int u=int(x*256.+.5),v=int(y*256.+.5);
+        const int edge=(std::min)({u,v,s.nx*kBlockM*256-u,s.ny*kBlockM*256-v});
+        return {&s,std::size_t(id),u,v,int(FeatherWeight(edge,256*s.feather))};
+    }
+    template<class F> void Visit(const Earth& earth,double e,double n,double lat,double lon,F fn,int ignore=-1) const {
         if(!(std::abs(lat)<=90. && std::abs(lon)<=180. && std::abs(e)<1.2e9 && std::abs(n)<1.2e9))return;
         int deepest=0,confidence=0;
         for(const auto index:latitude_[Band(lat)]) {
+            if(int(index)==ignore)continue;
             const auto& s=sheets_[index];
             if(std::abs(lat-s.lat)>s.latRadius || std::abs(std::remainder(lon-s.lon,360.))>s.lonRadius)continue;
             const auto q=Local(earth,e,n,index,s);
@@ -199,17 +213,18 @@ class DetailAtlas {
         return true;
     }
 public:
-    static std::shared_ptr<const DetailAtlas> Open(const Reader& read,std::uint64_t bytes,const unsigned char* header) {
+    static std::shared_ptr<const DetailAtlas> Open(const Reader& read,std::uint64_t bytes,const unsigned char* header,
+                                                   const EarthImage* image=nullptr) {
         const unsigned count=detail::GetU32(header+8);
         const auto start=U64(header+24);
-        if(!read || count>512 || start>bytes || count*104u>bytes-start)return {};
-        std::vector<unsigned char> rows(count*104u);
+        if(!read || count>512 || start>bytes || count*kSiteBytes>bytes-start)return {};
+        std::vector<unsigned char> rows(count*kSiteBytes);
         if(count && !read(start,rows.size(),rows.data()))return {};
         auto atlas=std::make_shared<DetailAtlas>();
         atlas->serial_=next_.fetch_add(1,std::memory_order_relaxed)+1;
         atlas->read_=read;
         for(unsigned i=0;i<count;++i) {
-            const unsigned char* r=rows.data()+i*104;
+            const unsigned char* r=rows.data()+i*kSiteBytes;
             Sheet s;
             s.lat=detail::GetF64(r+32);s.lon=detail::GetF64(r+40);
             s.nx=int(detail::GetU32(r+56));s.ny=int(detail::GetU32(r+60));
@@ -249,23 +264,62 @@ public:
             for(unsigned k=Band(s.lat-s.latRadius);k<=Band(s.lat+s.latRadius);++k)atlas->latitude_[k].push_back(i);
             atlas->sheets_.push_back(std::move(s));
         }
+        // EDWH v1 place records are 72 bytes (<32s2dIIdd>). Only bind
+        // a measured EDWS surface if both its name and projected grid
+        // origin match. Optional cover can never invalidate the DEM.
+        const auto* cover=image ? image->Cover() : nullptr;
+        const auto placeStart=U64(header+32);
+        const auto n=detail::GetU32(header+12);
+        if(cover && n && n<=4096 && placeStart<=bytes && n*kPlaceBytes<=bytes-placeStart) {
+            std::vector<unsigned char> records(n*kPlaceBytes);
+            if(!read(placeStart,records.size(),records.data()))return atlas;
+            for(unsigned i=0;i<n;++i) {
+                const auto* place=records.data()+i*kPlaceBytes;
+                const auto index=detail::GetU32(place+48);
+                if(index>=count)continue;
+                auto& sheet=atlas->sheets_[index];
+                const double x=detail::GetF64(place+56),z=detail::GetF64(place+64);
+                if(!(x>=sheet.west && x<=sheet.west+sheet.nx*kBlockM &&
+                     z<=sheet.north && z>=sheet.north-sheet.ny*kBlockM))continue;
+                const int east=4*int(std::floor(x/4.+.5)),north=4*int(std::floor(z/4.+.5));
+                const auto id=cover->Bind(place,east,north);
+                if(id>=0)sheet.centres.push_back({256*(east-sheet.west),256*(sheet.north-north),id});
+            }
+        }
         return atlas;
     }
-    std::int64_t Blend(const Earth& earth,double e,double n,double lat,double lon,std::int64_t coarse) const noexcept {
+    std::int64_t Blend(const Earth& earth,double e,double n,double lat,double lon,std::int64_t coarse,int ignore=-1) const noexcept {
         try {
             Visit(earth,e,n,lat,lon,[&](const Point& p){
                 std::int64_t precise=0;
                 if(!Height(p,precise)){Earth::Refuse();return;}
                 coarse=(precise*p.weight+coarse*(65536-p.weight))>>16;
-            });
+            },ignore);
         } catch(...) {Earth::Refuse();}
         return coarse;
     }
     bool Paint(const Earth& earth,const EarthImage& image,double e,double n,double lat,double lon,
-               std::uint8_t* rgb,bool io) const noexcept {
+               std::uint8_t* rgb,bool io,int* measured=nullptr,int primary=-1) const noexcept {
         bool painted=false;
-        try {Visit(earth,e,n,lat,lon,[&](const Point& p){painted=Colour(p,image,io,rgb) || painted;});}
-        catch(...) {return false;}
+        const Centre* best=nullptr;
+        int x=0,z=0,nearest=6144*256+1;
+        if(measured)*measured=-1;
+        try {
+            const auto apply=[&](const Point& p){
+                painted=Colour(p,image,io,rgb) || painted;
+                if(p.weight<32768)return;
+                for(const auto& centre:p.sheet->centres) {
+                    const int dx=centre.u-p.u,dz=centre.v-p.v;
+                    const int distance=(std::max)(std::abs(dx),std::abs(dz));
+                    if(distance<nearest){best=&centre;nearest=distance;x=dx;z=dz;}
+                }
+            };
+            const auto local=Primary(primary,e,n);
+            if(local.weight<65536)Visit(earth,e,n,lat,lon,apply,primary);
+            if(local.weight)apply(local);
+            std::uint8_t kind=0;
+            if(best && image.Cover() && image.Cover()->ClassAt(best->id,x,z,io,kind) && measured)*measured=kind;
+        } catch(...) {return false;}
         return painted;
     }
 };

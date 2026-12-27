@@ -2,7 +2,7 @@
 // The synchronous file is shared by terrain readers. The cache serializes
 // tile misses and uses WIC only at a miss, never per vertex.
 #pragma once
-#include "streamworld_earth_image.h"
+#include "streamworld_surface.h"
 #include "worldmap_tiles.h"
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -64,18 +64,27 @@ public:
 };
 } // namespace image_detail
 
-inline std::shared_ptr<const EarthImage> OpenImageFile(const wchar_t* path) noexcept {
+inline std::shared_ptr<const EarthCover> OpenCoverFile(const wchar_t* path) noexcept {
+    if(!path)return {};
+    try {
+        const auto file=std::make_shared<image_detail::File>(path);
+        return surface::EarthCoverFile::Open([file](std::uint64_t off,std::size_t n,unsigned char* p){return file->Read(off,n,p);},
+                                             file->Size());
+    } catch(...) {return {};}
+}
+inline std::shared_ptr<const EarthImage> OpenImageFile(const wchar_t* path,const wchar_t* cover=nullptr) noexcept {
     try {
         const auto file=std::make_shared<image_detail::File>(path);
         return EarthImage::Open([file](std::uint64_t off,std::size_t n,unsigned char* p){return file->Read(off,n,p);},
-                                file->Size(),&image_detail::Decode);
+                                file->Size(),&image_detail::Decode,OpenCoverFile(cover));
     } catch(...) {return {};}
 }
 inline std::shared_ptr<const EarthImage> OpenImagery(const std::wstring& heightPack) noexcept {
     try {
         const auto separator=heightPack.find_last_of(L"\\/");
-        const auto path=heightPack.substr(0,separator==std::wstring::npos ? 0 : separator+1)+L"EDF6VehicleCrew.worldmap.bin";
-        return OpenImageFile(path.c_str());
+        const auto dir=heightPack.substr(0,separator==std::wstring::npos ? 0 : separator+1);
+        return OpenImageFile((dir+L"EDF6VehicleCrew.worldmap.bin").c_str(),
+                             (dir+L"EDF6VehicleCrew.worldsurface.bin").c_str());
     } catch(...) {return {};}
 }
 } // namespace crew::streamworld::site

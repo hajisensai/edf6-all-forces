@@ -14,6 +14,21 @@
 #include <vector>
 
 namespace crew::streamworld::site {
+// The raster has no pole sample: its outermost row is half a cell
+// from the pole, and all longitudes meet beyond it. Join the row to
+// the one common value at the date-line seam. The smoothstep has no
+// slope at the apex and leaves every measured cell centre unchanged.
+inline unsigned PoleWeight(double lat,double density) noexcept {
+    const double u=1.-(90.-std::abs(lat))*(2.*density);
+    return u>0. ? unsigned(u*u*(3.-2.*u)*65536.+.5) : 0u;
+}
+// Optional measured land cover paired with the photo reader. Binding is
+// done once per EDWH place, before any material queries are issued.
+struct EarthCover {
+    virtual ~EarthCover()=default;
+    virtual int Bind(const unsigned char name[32],int east,int north) const noexcept=0;
+    virtual bool ClassAt(int id,int x256,int z256,bool allowIO,std::uint8_t& result) const noexcept=0;
+};
 class EarthImage {
 public:
     // A terrain build may cross dozens of JPEGs near a pole. Balance
@@ -46,7 +61,8 @@ public:
     static constexpr unsigned kSide=1350,kCols=64,kRows=32,kPixels=kSide*kCols,kLines=kSide*kRows;
     static constexpr unsigned kFirst=1+2+8+32+128+512,kAll=kFirst+kCols*kRows;
     static constexpr unsigned kHeader=16,kTable=kAll*12;
-    static std::shared_ptr<const EarthImage> Open(const Read& read,std::uint64_t bytes,Decode decode) {
+    static std::shared_ptr<const EarthImage> Open(const Read& read,std::uint64_t bytes,Decode decode,
+                                                  std::shared_ptr<const EarthCover> cover={}) {
         unsigned char head[kHeader]{};
         if(!read || !decode || bytes<kHeader+kTable || !read(0,kHeader,head) ||
            std::memcmp(head,"EDWM",4) || U32(head+4)!=1 || U32(head+8)!=kSide || U32(head+12)!=7)return {};
@@ -62,14 +78,22 @@ public:
             end=offs+len;
             if(i>=kFirst)result->tiles_[i-kFirst]={offs,len};
         }
-        result->read_=read;result->decode_=decode;
+        result->read_=read;result->decode_=decode;result->cover_=std::move(cover);
         result->serial_=next_.fetch_add(1,std::memory_order_relaxed)+1;
         return result;
     }
-    // Exact cell-centre bilinear interpolation; longitude wraps, latitude
-    // saturates. Colour never uses a speculative or synthetic neighbour.
     bool Sample(double lat,double lon,std::uint8_t rgb[3],bool allowIO=true) const noexcept {
         if(!serial_ || !rgb || !(std::abs(lat)<=90. && std::abs(lon)<=180.))return false;
+        const auto w=PoleWeight(lat,240.);
+        if(!w)return Raster(lat,lon,rgb,allowIO);
+        if(w==65536u)return Raster(lat,-180.,rgb,allowIO);
+        std::uint8_t edge[3]{},pole[3]{};
+        if(!Raster(lat,lon,edge,allowIO) || !Raster(lat,-180.,pole,allowIO))return false;
+        for(int k=0;k<3;++k)rgb[k]=std::uint8_t((edge[k]*(65536u-w)+pole[k]*w+32768u)>>16);
+        return true;
+    }
+private:
+    bool Raster(double lat,double lon,std::uint8_t rgb[3],bool allowIO) const noexcept {
         double u=(lon+180.)*240.-.5;
         if(u<0)u+=kPixels;
         const double v=std::clamp((90.-lat)*240.-.5,0.,double(kLines-1));
@@ -95,9 +119,11 @@ public:
         }
         return true;
     }
+public:
     bool DecodeSheet(const std::vector<unsigned char>& bytes,std::vector<std::uint32_t>& pixels) const {
         return decode_ && decode_(bytes.data(),bytes.size(),512,512,0,512,pixels) && pixels.size()==512u*512u;
     }
+    const EarthCover* Cover() const noexcept {return cover_.get();}
     unsigned Decoded() const noexcept {return decoded_.load(std::memory_order_relaxed);}
 private:
     struct Entry {std::uint64_t offset=0;unsigned length=0;};
@@ -122,6 +148,7 @@ private:
     inline static std::atomic<std::uint64_t> next_{0};
     Read read_;
     Decode decode_=nullptr;
+    std::shared_ptr<const EarthCover> cover_;
     static std::uint32_t U32(const unsigned char* d) noexcept {
         return d[0]|(std::uint32_t(d[1])<<8)|(std::uint32_t(d[2])<<16)|(std::uint32_t(d[3])<<24);
     }
