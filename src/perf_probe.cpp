@@ -457,11 +457,24 @@ void ReportTaskGraphs() noexcept {
 template<unsigned phase>
 void __fastcall HavokStepHook(void* context,void* services,void* queue,float dt) {
     const unsigned previous=havokPhase;
+    const auto begin=Qpc();
+    const auto build=havokGraphs[phase].build.ticks;
+    const auto finish=havokGraphs[phase].finish.ticks;
     havokPhase=phase;
     __try {
         nextHavokStep[phase](context,services,queue,dt);
     } __finally {
         havokPhase=previous;
+    }
+    const auto end=Qpc();
+    const auto took=static_cast<double>(end-begin)*tickMs;
+    // Log only outliers, after both native graphs finished, on the game
+    // thread. QPC brackets match the frame sampler and the worker stamps.
+    if(took>=12.0) {
+        const double buildMs=static_cast<double>(havokGraphs[phase].build.ticks-build)*tickMs;
+        const double finishMs=static_cast<double>(havokGraphs[phase].finish.ticks-finish)*tickMs;
+        Log("PERF PHYSICS begin=%lld end=%lld phase=%s ms=%.4f collision_ms=%.4f solve_ms=%.4f outside_ms=%.4f",
+            begin,end,phase==0 ? "before" : "after",took,buildMs,finishMs,took-buildMs-finishMs);
     }
 }
 
@@ -1290,6 +1303,23 @@ void Install() noexcept {
         Chain(kPresentCall,kPresentCmd,reinterpret_cast<void*>(&PresentCmdHook),reinterpret_cast<void**>(&nextPresentCmd));
     split=whole;
     if(split)latency.reset(new(std::nothrow) timing::Histograms);
+    // These are two graph calls per step, not per-contact instrumentation.
+    // Keep the phase split in combat-only mode, otherwise a single 500 ms
+    // frame cannot be attributed without first reproducing it under a heavier probe.
+    const bool build=Chain(kHavokBuildCall,kHavokBuild,reinterpret_cast<void*>(&HavokBuildHook),reinterpret_cast<void**>(&nextHavokBuild));
+    const bool finish=Chain(kHavokFinishCall,kHavokFinish,reinterpret_cast<void*>(&HavokFinishHook),reinterpret_cast<void**>(&nextHavokFinish));
+    havokTiming=build && finish;
+    if(havokTiming) {
+        const bool before=Chain(kHavokBeforeCall,kHavokStep,reinterpret_cast<void*>(&HavokStepHook<0>),
+                                reinterpret_cast<void**>(&nextHavokStep[0]));
+        const bool after=Chain(kHavokAfterCall,kHavokStep,reinterpret_cast<void*>(&HavokStepHook<1>),
+                               reinterpret_cast<void**>(&nextHavokStep[1]));
+        havokSplit=before && after;
+        if(havokSplit && Cfg().perfProbe)InstallCollideProbe();
+        Log("HOOK perf Havok build=%d finish=%d before=%d after=%d",build,finish,before,after);
+    } else {
+        Log("HOOK perf Havok build=%d finish=%d",build,finish);
+    }
     if(!Cfg().perfProbe) {
         Log("HOOK perf split=%d (combat timing only)",whole);
         return;
@@ -1320,20 +1350,7 @@ void Install() noexcept {
                            reinterpret_cast<void**>(&nextDataCount));
     Log("HOOK perf queries=%d palettes=%d visible=%d (PerfProbe=1: the occlusion query reads, the skin palettes, Umbra's "
         "found objects)",query,palette,found);
-    const bool build=Chain(kHavokBuildCall,kHavokBuild,reinterpret_cast<void*>(&HavokBuildHook),reinterpret_cast<void**>(&nextHavokBuild));
-    const bool finish=Chain(kHavokFinishCall,kHavokFinish,reinterpret_cast<void*>(&HavokFinishHook),reinterpret_cast<void**>(&nextHavokFinish));
-    havokTiming=build && finish;
-    if(havokTiming) {
-        const bool before=Chain(kHavokBeforeCall,kHavokStep,reinterpret_cast<void*>(&HavokStepHook<0>),
-                                reinterpret_cast<void**>(&nextHavokStep[0]));
-        const bool after=Chain(kHavokAfterCall,kHavokStep,reinterpret_cast<void*>(&HavokStepHook<1>),
-                               reinterpret_cast<void**>(&nextHavokStep[1]));
-        havokSplit=before && after;
-        if(havokSplit)InstallCollideProbe();
-        Log("HOOK perf Havok build=%d finish=%d before=%d after=%d",build,finish,before,after);
-    } else {
-        Log("HOOK perf Havok build=%d finish=%d",build,finish);
-    }
+
 }
 
 bool ChainCall(unsigned rva,unsigned stock,void* hook,void** next) noexcept { return Chain(rva,stock,hook,next); }
