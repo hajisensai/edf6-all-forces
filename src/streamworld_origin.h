@@ -202,8 +202,8 @@ inline bool ContactPressure(const Extent& actors,const OriginEpoch& now,double h
 // actor. First choose the minimax player position, then constrain to the
 // complete contact interval. If only a remote actor moved and the camera
 // is already close, translate by the minimum number of whole blocks.
-inline Shift EdgeShift(const Extent& players,const Extent& all,const OriginEpoch& now,const Extent& mission,
-                       double half,OriginEpoch* next) noexcept {
+inline Shift AxisShift(const Extent& players,const Extent& all,const OriginEpoch& now,const Extent& mission,
+                       const Field& field,double half,double begin,OriginEpoch* next) noexcept {
     const double room=half-kContactMargin;
     if(!players.any || !all.any || !(room>0.))return Shift::kStay;
     const double from[2]={now.x,now.z};
@@ -214,10 +214,13 @@ inline Shift EdgeShift(const Extent& players,const Extent& all,const OriginEpoch
         const double most=std::floor((lo+room)/kShiftStep)*kShiftStep;
         if(least>most)return Shift::kNoRoom;
         const double before=players.Side(i,from[i]);
-        if(before>=half-kPlayerEdge) {
+        // The other axis being wide is not a reason to move this one
+        // during a fight. Apply the normal quiet/busy threshold to each.
+        Field lane=field;lane.reach=before;
+        if(before>=half-kPlayerEdge || (!mission.any && ShiftWanted(lane,begin))) {
             const double mid=std::round(.5*(players.lo[i]+players.hi[i])/kShiftStep)*kShiftStep;
             const double target=std::clamp(mid,least,most);
-            if(players.Side(i,target)+kShiftGain<=before)at[i]=target;
+            if(players.Side(i,target)+(std::min)(kShiftGain,.5*begin)<=before)at[i]=target;
         }
         if(at[i]<least || at[i]>most)at[i]=std::clamp(from[i],least,most);
     }
@@ -257,7 +260,11 @@ inline Shift DecideBattle(const Reading& r,const Field& f,const Extent& all,cons
     const bool edge=r.players.Reach(now.x,now.z)>=half-kPlayerEdge;
     const bool contact=ContactPressure(all,now,half);
     const unsigned was=static_cast<unsigned>(std::floor(half/kBlock));
-    if(edge || contact) {
+    const bool outer=contact || r.players.Reach(now.x,now.z)>=bigworld::BattleHalf(bigworld::kBattleInner)-kPlayerEdge;
+    const unsigned limit=outer ? bigworld::kBattleMax : bigworld::kBattleInner;
+    // A second axis with a useful precision gain remains actionable
+    // when the other axis dominates the radius or is pinned by a squad.
+    if(edge || contact || (!mission.any && ShiftWanted(f,begin))) {
         // Expand in place first if it saves a close camera from having
         // to move solely because a remote squad approached the border.
         if(contact && !edge && was<bigworld::kBattleMax && f.reach<=begin) {
@@ -270,10 +277,10 @@ inline Shift DecideBattle(const Reading& r,const Field& f,const Extent& all,cons
         }
         // An advancing pilot blocked by the rear needs a larger box,
         // not a step back towards the rear followed by another rebase.
-        if(was>=bigworld::kBattleMax || normal!=Shift::kNoRoom) {
-            const auto emergency=EdgeShift(r.players,all,now,mission,half,next);
-            if(emergency==Shift::kMove)return emergency;
-            if(was>=bigworld::kBattleMax && emergency==Shift::kNoRoom)return emergency;
+        if(was>=limit || normal!=Shift::kNoRoom) {
+            const auto independent=AxisShift(r.players,all,now,mission,f,half,begin,next);
+            if(independent==Shift::kMove)return independent;
+            if(was>=bigworld::kBattleMax && independent==Shift::kNoRoom)return independent;
         }
     }
     if(normal!=Shift::kNoRoom && !edge && !contact)return normal;
@@ -281,8 +288,6 @@ inline Shift DecideBattle(const Reading& r,const Field& f,const Extent& all,cons
     // game-side coordinates. Keep both ends in the inner tier while
     // the players have room. Once extended, target the same precision
     // for the local players before they reach the inner float edge.
-    const bool outer=contact || r.players.Reach(now.x,now.z)>=bigworld::BattleHalf(bigworld::kBattleInner)-kPlayerEdge;
-    const unsigned limit=outer ? bigworld::kBattleMax : bigworld::kBattleInner;
     if(was>=limit)return normal;
     unsigned blocks=(std::min)(was+32u,limit);
     for(;;) {

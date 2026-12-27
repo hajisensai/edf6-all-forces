@@ -117,6 +117,64 @@ void SplitBattle() {
         const OriginEpoch at=next;
         CHECK(DecideBattle({players,true,false},moving,all,at,{},outer,kShiftFrom,&next)==Shift::kStay);
 
+        // One player is 1.75 km farther out than the other. Snapping the
+        // dominant axis would save under a kilometre and start ping-pong.
+        // The pair's common direction should nonetheless be recentred.
+        for(double along:{31000.,45000.,50000.})for(bool busy:{false,true}) {
+            Extent pilots;
+            add(pilots,-199000.,sign*(along-200.));
+            add(pilots,200750.,sign*(along+200.));
+            Extent group=pilots;group.Add(0.,0.);
+            const Field groupField{pilots.Reach(0,0),busy ? 2 : 0,0,false,0};
+            const bool due=along+200.>kShiftFrom*(busy ? kShiftUrgent : 1.);
+            const auto action=DecideBattle({pilots,true,false},groupField,group,full,{},outer,kShiftFrom,&next);
+            CHECK(action==(due ? Shift::kMove : Shift::kStay));
+            if(!due)continue;
+            CHECK((a ? next.z : next.x)==0. && std::abs((a ? next.x : next.z)-sign*along)<=kShiftStep*.5);
+            CHECK(pilots.Side(1-a,a ? next.x : next.z)<=kShiftStep*.5+200.);
+            CHECK(pilots.Reach(next.x,next.z)==pilots.Reach(0.,0.));
+            const OriginEpoch saved=next;
+            CHECK(DecideBattle({pilots,true,false},groupField,group,saved,{},outer,kShiftFrom,&next)==Shift::kStay);
+        }
+        // Both parties cross half a million metres and come home. The
+        // rear remains active, with an incoming salvo. No epoch is
+        // spent on the split axis or repeated at the same positions.
+        OriginEpoch fly=full;
+        unsigned recentres=0;
+        for(int frame=0;frame<=2000;++frame) {
+            const double along=sign*500.*(frame<1000 ? frame : 2000-frame);
+            Extent pair;
+            add(pair,-199000.,along-200.);add(pair,200750.,along+200.);
+            Extent live=pair;live.Add(0.,0.);
+            Field busy{pair.Reach(fly.x,fly.z),42,15,false,1};
+            const auto action=DecideBattle({pair,true,false},busy,live,fly,{},outer,kShiftFrom,&next);
+            if(action==Shift::kMove) {
+                FlightBounds volley;volley.Cadence(.05);
+                const float p[3]={static_cast<float>(-fly.x),52.f,static_cast<float>(-fly.z)};
+                const float v[3]={-1500.f,0.f,1500.f},acc[3]={0.f,-9.8f,0.f};
+                CHECK(volley.Add(fly,outer,p,v,acc,20.f));
+                CHECK(ProtectFlight(live,pair,{},volley,fly,outer,next));
+                CHECK(volley.sweep.Reach(next.x,next.z)<=outer-bw::kStreamMargin);
+                CHECK(next.battleBlocks==bw::kBattleMax && next.epoch==fly.epoch+1);
+                CHECK((a ? next.z : next.x)==0.);
+                CHECK(pair.Side(1-a,a ? next.x : next.z)+kShiftGain<=pair.Side(1-a,a ? fly.x : fly.z));
+                fly=next;++recentres;
+                busy.reach=pair.Reach(fly.x,fly.z);
+                CHECK(DecideBattle({pair,true,false},busy,live,fly,{},outer,kShiftFrom,&next)!=Shift::kMove);
+            }
+            CHECK(live.Reach(fly.x,fly.z)<=kMaxSafeReach);
+            if(std::abs(along)<=250000.)CHECK(pair.Side(1-a,a ? fly.x : fly.z)<=kShiftFrom*kShiftUrgent);
+        }
+        CHECK(recentres>=10 && recentres<=14);
+        // This axis is pinned by a rear anchor rather than by a second
+        // player. At the last tier move the free axis without growing.
+        Extent convoy;
+        add(convoy,sign*200000.,-50000.);
+        add(convoy,sign*200700.,-50400.);
+        Extent convoyAll=convoy;add(convoyAll,-sign*255000.,0.);
+        CHECK(DecideBattle({convoy,true,false},{200700.,3,8,false,2},convoyAll,full,{},outer,kShiftFrom,&next)==Shift::kMove);
+        CHECK((a ? next.z : next.x)==0. && (a ? next.x : next.z)==-50176.);
+        CHECK(convoyAll.Reach(next.x,next.z)<=kMaxSafeReach);
         // The rear can drive the decision too. A close observer keeps
         // its origin unless the maximum envelope has already been used.
         Extent viewer;viewer.Add(0,0);
