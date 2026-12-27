@@ -3135,7 +3135,9 @@ add_test(NAME crash_dump COMMAND crash_dump_test)
 set_tests_properties(crash_dump game_lease PROPERTIES TIMEOUT 1500)
 # The peer's path comes in at run time, not as a define: sccache hashes paths under the worktree relative to it
 # (tools/cc_launcher.py), so a define holding this worktree's absolute path would replay another worktree's object.
-set_tests_properties(crash_dump PROPERTIES ENVIRONMENT "EDF6_CRASH_PEER_DLL=$<TARGET_FILE:crash_flush_peer>")
+# The child has a real-time deadline to notify its unhandled-exception filter.
+# Keep kernel dump I/O separate from the large parallel map conversions.
+set_tests_properties(crash_dump PROPERTIES RUN_SERIAL TRUE ENVIRONMENT "EDF6_CRASH_PEER_DLL=$<TARGET_FILE:crash_flush_peer>")
 # It crashes in the exe's own CRT too: the static one, the plugins' (cmake/toolcrt.cmake).
 set_target_properties(crash_dump_test PROPERTIES EDF6_STATIC_CRT ON)
 add_dependencies(offline_checks crash_dump_test)
