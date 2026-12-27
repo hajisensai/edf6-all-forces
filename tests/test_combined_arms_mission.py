@@ -271,10 +271,20 @@ class CombinedArmsMissionTest(unittest.TestCase):
             for framed in (False, True):
                 (dx/'run.json').write_text(json.dumps(dict(settings,primer_pose=primer,primer_frame=framed)))
                 self.assertEqual(summarize160(dx)['valid'],framed)
+            native = ('\n[00:00:01.110] PERF PRIMERDEATH owner=1234 mark=7031 kind=centipede parts=8 bodies=A,B,C,D,E,F,1,2'
+                      '\n[00:00:01.110] PERF PRIMERMOTION owner=1234 mark=7031 first_body=A age=0 live=FF lookahead=0.5000\n')
+            filed = dict(settings,primer_pose=primer,primer_frame=True,primer_lookahead=True)
+            (dx/'run.json').write_text(json.dumps(filed))
+            for invalid in ('', native.replace('0.5000','0.0000'), native.replace('first_body=A','first_body=B'),
+                            native.replace('live=FF','live=01'), native.replace('age=0','age=1')):
+                logfile.write_text(text+invalid)
+                self.assertFalse(summarize160(dx)['valid'])
+            logfile.write_text(text+native)
             for framed,lookahead,expected in ((True,True,True),(False,True,False),(True,1,False)):
                 (dx/'run.json').write_text(json.dumps(dict(settings,primer_pose=primer,primer_frame=framed,
                                                           primer_lookahead=lookahead)))
                 self.assertEqual(summarize160(dx)['valid'],expected)
+            logfile.write_text(text)
             (dx/'run.json').write_text(json.dumps(dict(settings,primer_frame=True,primer_lookahead=True)))
             self.assertFalse(summarize160(dx)['valid'])
             primer[rig]['candidate_sha256']=None

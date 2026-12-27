@@ -357,6 +357,7 @@ def summarize160(out):
     post = {}
     post_errors = set()
     fields = {}
+    primer_actors, primer_samples = set(), {}
     direct_post_observed = set()
     previous = row = None
     with (out/'vehiclecrew.log').open(encoding='utf8', errors='replace') as log:
@@ -366,6 +367,16 @@ def summarize160(out):
             h, minute, seconds, body = m.groups()
             elapsed = (int(h)*3600+int(minute)*60+float(seconds)-base+43200)%86400-43200
             rel = elapsed+start-run['deployed']
+            if run.get('primer_frame') and body.startswith(('PERF PRIMERDEATH ','PERF PRIMERMOTION ')):
+                data = dict(re.findall(r'\b(\w+)=(\S+)',body))
+                if body.startswith('PERF PRIMERDEATH '):
+                    ids = data.get('bodies','').split(',')
+                    if data.get('parts')=='8' and len(ids)==8:
+                        primer_actors.add((data.get('owner'),data.get('mark'),ids[0]))
+                elif 'lookahead' in data:
+                    key = (data.get('owner'),data.get('mark'),data.get('first_body'))
+                    if key in primer_actors and data.get('age')=='0' and data.get('live')=='FF':
+                        primer_samples[key] = data['lookahead']
             if body.startswith('PERF160 '):
                 if not (matched := _FRAME160.fullmatch(body)):
                     raise ValueError('malformed PERF160 row')
@@ -530,6 +541,15 @@ def summarize160(out):
         result['primer_pose'] = primer
         result['primer_frame'] = frame
         result['primer_lookahead'] = lookahead
+        if frame:
+            result['primer_precontact'] = {value:list(primer_samples.values()).count(value)
+                                           for value in sorted(set(primer_samples.values()))}
+            # Older runs did not have a distance probe. New experiments must
+            # include the real, initialized eight-part native body at age zero.
+            if 'primer_lookahead' in run:
+                expected = '0.5000' if lookahead else '0.0000'
+                if not primer_samples or set(primer_samples.values())!={expected}:
+                    issues.append('unverified native Primer precontact distance')
     elif run.get('primer_frame') or run.get('primer_lookahead'):
         issues.append('Primer rig mode without verified files')
     if (terrain := run.get('shared_terrain')) is not None:
