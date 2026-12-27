@@ -72,9 +72,11 @@ void WorldActivate(void*,unsigned id,int a,int b) noexcept {Put('A');Put(id);Put
 void WorldDeactivate(void*,const unsigned* ids,int n,int b) noexcept {Put('D');Put(n);Put(b);for(int i=0;i<n;++i)Put(ids[i]);}
 void WorldSetPose(void*,unsigned id,const float* m,const double* pos,int flag) noexcept {Put('P');Put(id);PutBytes(m,48);PutBytes(pos,32);Put(flag);}
 unsigned velocityCalls=0;
+float* nextBind=nullptr;
 void WorldOther(void*,unsigned id,const void* linear,const void* angular,int flag) noexcept {
     Put('X');Put(id);PutBytes(linear,16);PutBytes(angular,16);Put(flag);
     ++velocityCalls;
+    if(nextBind){nextBind[12]+=512.f;nextBind=nullptr;}
     // mimic a writer changing a shared motion. A later body using the
     // same motion must observe this write during its own rest check.
     if(world->h->packedBodies) {
@@ -408,6 +410,65 @@ void NativeReader(World& w) {
     }
     _mm_setcsr(saved);
     std::puts("native reader: active velocities and detached transforms identical, 3 MXCSR controls, 4 paths");
+}
+
+unsigned nodeCalls=0;
+void ForwardNode(void* compound,void* node,const void* matrix) {
+    ++nodeCalls;
+    reinterpret_cast<NodeWrite>(image+kSetNodeMatrix)(compound,node,matrix);
+}
+
+void ImmediateBodies(World& w) {
+    const auto stock=ResolveStock(image);
+    const auto saved=_mm_getcsr();
+    for(unsigned controls:{0x1F80u,0x9FC0u,0x3F80u})for(bool native:{false,true}) {
+        const auto setup=[&]() {return native ? WithNativeReader(w) : Build(w,53,160,40,false);};
+        _mm_setcsr(controls);
+        const auto initial=setup();
+        calls.clear();
+        RunStock(initial);
+        const auto ref=Take(w);
+        const auto same=setup();
+        calls.clear();nodeCalls=0;
+        BodyStats stats{};
+        for(auto* c:same.containers)Immediate(stock,c,&ForwardNode,stats);
+        CHECK(nodeCalls && Same(ref,Take(w),"synchronous body stream"),"synchronous stream changed at MXCSR %x",controls);
+        CHECK(native ? stats.direct!=0 : stats.direct==0,"foreign motion reader not preserved");
+    }
+    _mm_setcsr(saved);
+    const auto prepare=[&]() -> unsigned char* {
+        const auto l=WithNativeReader(w,8,24);
+        for(auto* c:l.containers) {
+            const auto n=At<std::uint64_t>(c,kCPartCount);
+            if(n<2)continue;
+            auto* const parts=At<unsigned char*>(c,kCParts);
+            for(std::uint64_t i=0;i<n;++i) {
+                auto* const p=parts+i*kPartStride;
+                p[kPartActive]=static_cast<unsigned char>(i<2);
+                if(i>=2)continue;
+                const unsigned mode=2,id=static_cast<unsigned>(i)+1;
+                std::memcpy(p+kPartMode,&mode,4);
+                std::memcpy(At<unsigned char*>(p,kPartBody)+kBodyId,&id,4);
+                const float moving=1.0f;
+                std::memcpy(w.h->packedMotions+((id*7)%kIds)*0x80+0x60,&moving,4);
+            }
+            nextBind=At<float*>(parts+kPartStride,kPartBind);
+            return c;
+        }
+        return nullptr;
+    };
+    auto* c=prepare();
+    CHECK(c,"two active bodies available");
+    if(!c)return;
+    calls.clear();stock.bonesToProxies(c);
+    CHECK(!nextBind && velocityCalls==2,"first callback changed the later bind");
+    const auto ref=Take(w);
+    c=prepare();
+    BodyStats stats{};
+    calls.clear();Immediate(stock,c,stock.setNodeMatrix,stats);
+    CHECK(!nextBind && velocityCalls==2 && Same(ref,Take(w),"write before next bind"),
+          "next body must see a binding changed by the preceding callback");
+    std::puts("synchronous vehicle/fortress: live bindings, original velocity and node writes, 3 MXCSR controls");
 }
 
 void SmallPoseWake(World& w) {
@@ -792,12 +853,15 @@ void Signatures() {
     CHECK(Fnv1a64(image+kMonsterPath.begin,kMonsterPath.end-kMonsterPath.begin)==kMonsterPath.fnv,"monster path");
     for(const auto& g:kGateSites)CHECK(!std::memcmp(image+g.site,g.bytes,g.size),"gate site EDF+0x%X",g.site);
     CHECK(OriginalSequence(image,kRotationCode) && OriginalSequence(image,kMotionCode),"ordered body and motion signatures");
+    const CodeRange syncPaths[]{kVehiclePath,kFortressPath};
+    CHECK(OriginalSequence(image,syncPaths) && !std::memcmp(image+kImmediateVehicle,kVehicleTail,sizeof(kVehicleTail)) &&
+          image[kImmediateFortress]==0xE8 && image[kNodeWrite]==0xE8,"vehicle tail and synchronous fortress calls");
     const CodeRange changed[]{{kBodyQuaternion,0x98BF22,kRotationCode[1].fnv^1ull}};
     CHECK(!OriginalSequence(image,changed),"modified conversion refused");
     CHECK(At<unsigned char*>(image+kReader,0x80)==image+kReadBody &&
           At<unsigned char*>(image+kReader,0xF8)==image+kReadMotion,"native reader slots");
     std::printf("signatures: %zu code ranges, all proxy calls and %u gate sites match\n",
-                std::size(kCodeRanges)+std::size(kHumanoidPath)+1+std::size(kRotationCode)+std::size(kMotionCode),kGateCount);
+                std::size(kCodeRanges)+std::size(kHumanoidPath)+1+std::size(kRotationCode)+std::size(kMotionCode)+std::size(syncPaths),kGateCount);
 }
 
 double Median(std::array<double,5> v) {std::sort(v.begin(),v.end());return v[2];}
@@ -896,6 +960,7 @@ int main(int argc,char** argv) {
     PureCompute(w);
     Equivalence(w);
     NativeReader(w);
+    ImmediateBodies(w);
     SmallPoseWake(w);
     SparseArena();
     DetachedPose(w);

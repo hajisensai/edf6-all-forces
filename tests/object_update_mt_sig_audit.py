@@ -71,7 +71,7 @@ def function_of(at: int) -> tuple[int, int] | None:
 
 # fingerprints
 ranges = re.findall(r'\{(0x[0-9A-Fa-f]+),(0x[0-9A-Fa-f]+),(0x[0-9A-Fa-f]+)ull\}', src)
-check(len(ranges) == 21, f'{len(ranges)} code ranges in the header')
+check(len(ranges) == 23, f'{len(ranges)} code ranges in the header')
 for b, e, h in ranges:
     check(fnv(int(b, 16), int(e, 16)) == int(h, 16), f'fingerprint EDF+{b}..{e}')
 
@@ -122,6 +122,22 @@ for site, before in (('kRegisterInsect', 0x4A9835), ('kRegisterHuman', 0x57580D)
                      ('kRegisterBattery', 0x4D1E31), ('kRegisterAttachment', 0x4D4DAE)):
     check(call_target(before) == consts['kPhysicsToBones'], f'0x6EDCA0 before {site}')
     check(function_of(before) == function_of(consts[site]), f'{site} and its 0x6EDCA0 in one function')
+# Synchronous vehicle slot 45 and fortress root. Verify both forms
+# of entry and their original active containers, never switch a call to
+# a tail jump or delay the write across the subsequent owner callbacks.
+tail_at = consts['kImmediateVehicle']
+check(img[tail_at:tail_at+5] == arrays['kVehicleTail'] and img[tail_at] == 0xE9, 'vehicle retains its tail jump')
+check(tail_at + 5 + struct.unpack_from('<i', img, tail_at+1)[0] == consts['kBonesToProxies'], 'slot 45 target')
+check(img[0x62E81A:0x62E821] == bytes.fromhex('488d8b20130000'), 'vehicle container at +0x1320')
+check(call_target(0x62E7E4) == consts['kPhysicsToBones'] and call_target(0x62E7F4) == 0x1100B90,
+      'vehicle reads physics and resolves the skeleton first')
+for caller in (0x6437DF, 0x65271D):
+    check(call_target(caller) == 0x62E7D0, 'direct vehicle slot 45 invocation')
+check(img[0x63028C:0x630292] == bytes.fromhex('ff9068010000'), 'virtual vehicle slot 45 invocation')
+check(call_target(consts['kImmediateFortress']) == consts['kBonesToProxies'] and
+      img[0x4C7332:0x4C7339] == bytes.fromhex('488d8f000b0000'), 'fortress root container at +0xB00')
+check(call_target(0x4C731D) == consts['kPhysicsToBones'] and call_target(0x4C732D) == 0x1100B90 and
+      call_target(0x4C7345) == 0x6C7700, 'fortress update order around synchronous body writes')
 # HumanoidBase and HumanoidPartsBreak invoke one multi-model loop.
 # Its main piece has an optional 0x116C700, not a mandatory 0x6EDCA0.
 for site, lea, source in (('kRegisterHumanoid', '488d8b00050000', 0x496B30),

@@ -91,6 +91,25 @@ void WindowClose(void* arg) noexcept {
     engine.stock.unlock(arg);
 }
 void RegisterContainer(unsigned char* c) noexcept {engine.Register(c);}
+
+// The normal native container gate flushes pending aliases. Route them
+// through that gate, as well as every out-of-window or reentrant call.
+template<bool Vehicle>
+void SyncContainer(unsigned char* c) noexcept {
+    if(!engine.OnGameThread() || !engine.open || engine.inFlush || engine.IsPending(c) ||
+       edf::At<std::uint64_t>(c,kCPartCount)>kMaxParts ||
+       edf::At<unsigned char>(image,kNodeWrite)!=0xE8) {
+        engine.stock.bonesToProxies(c);
+        return;
+    }
+    // Retain the current node-setter target, including the original
+    // native_body_math prefetch thunk if it has been installed.
+    auto* const site=image+kNodeWrite;
+    const auto setter=reinterpret_cast<NodeWrite>(site+5+edf::At<std::int32_t>(site,1));
+    if constexpr(Vehicle)++engine.stats.vehicleCalls;
+    else ++engine.stats.fortressCalls;
+    Immediate(engine.stock,c,setter,engine.stats.syncBodies);
+}
 void RegisterPose(unsigned char* c) noexcept {engine.Register(c,true);}
 bool Original(const CodeRange& r) noexcept {
     return edf::Readable(image+r.begin,r.end-r.begin) && Fnv1a64(image+r.begin,r.end-r.begin)==r.fnv;
@@ -202,6 +221,18 @@ bool InstallObjectUpdateMultithread() noexcept {
     Log("OBJMT captured poses humanoid=%d piece=%d monster=%d",humanoid,piece,monster);
     Log("OBJMT body rotation=%d stockReader=%d",engine.stock.bodyQuaternion!=nullptr,engine.stock.reader!=nullptr);
     installed=insect || human || battery || humanoid || monster;
+    bool vehicleSync=false,fortressSync=false;
+    if(installed && engine.stock.reader) {
+        // RedirectCall changes just the rel32 field, preserving E9 on
+        // the vehicle's tail call and E8 at the fortress.
+        if(Original(kVehiclePath) && Matches(kImmediateVehicle,kVehicleTail,sizeof(kVehicleTail)))
+            vehicleSync=edf::RedirectCall(image+kImmediateVehicle,image+kBonesToProxies,
+                                         reinterpret_cast<void*>(&SyncContainer<true>),changed);
+        if(Original(kFortressPath))
+            fortressSync=edf::RedirectCall(image+kImmediateFortress,image+kBonesToProxies,
+                                          reinterpret_cast<void*>(&SyncContainer<false>),changed);
+    }
+    Log("OBJMT ordered synchronous vehicle=%d fortress=%d",vehicleSync,fortressSync);
     Log("OBJMT installed: %u worker threads, %u gates, InsectBase %s, HumanBase %s%s",engine.threadCount,gates,insect ? "async" : "sync",
         human ? "async" : "sync",engine.shadowEvery ? ", shadow compare every 64th" : "");
     return installed;
@@ -238,6 +269,8 @@ void ReportObjectUpdateMT(unsigned frames) noexcept {
         Log("PERF BODYPOSE prepared=%u native=%u unchanged=%u stockReads=%u registered=%u wakes=%u held=%u caller=%u",
             s.bodies.prepared,s.bodies.native,s.bodies.unchanged,s.bodies.direct,
             s.registered,s.wakeCalls,s.heldSignals,s.ranByGame);
+    if((Cfg().perfCombat || Cfg().perfProbe) && (s.vehicleCalls || s.fortressCalls))
+        Log("PERF SYNCPOSE vehicles=%u fortresses=%u stockReads=%u",s.vehicleCalls,s.fortressCalls,s.syncBodies.direct);
     if(Cfg().perfProbe && s.registered+s.inlineCalls) {
         char reasons[512];
         int at=0;

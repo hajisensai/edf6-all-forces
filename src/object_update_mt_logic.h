@@ -70,6 +70,13 @@ inline std::uint64_t Fnv1a64(const unsigned char* p,std::size_t n) noexcept {
 // ---- 改写的调用点 ----
 constexpr unsigned kWindowOpen=0x11993CE;    // System::update 里 slot5 循环前的 call 0xDAC5B0
 constexpr unsigned kWindowClose=0x119945B;   // 循环后的 call 0xDB04B0
+// These two sites remain synchronous. A vehicle's slot 45 can be
+// reached through either a direct call or a vtable and returns through
+// a tail jump. The fortress proceeds to attached parts and ray batches.
+constexpr unsigned kImmediateVehicle=0x62E82B,kImmediateFortress=0x4C7339,kNodeWrite=0x6EDC0C;
+constexpr unsigned char kVehicleTail[]{0xE9,0xD0,0xEF,0x0B,0x00};
+constexpr CodeRange kVehiclePath{0x62E7D0,0x62E830,0x17053D17CC926C04ull};
+constexpr CodeRange kFortressPath{0x4C7311,0x4C734A,0x804C905336EBE383ull};
 constexpr unsigned kRegisterInsect=0x4A985C; // InsectBase：call 0x6ED800（rcx = rdi+0xB10）
 constexpr unsigned kRegisterHuman=0x57584E;  // HumanBase：call 0x6ED800（rcx = rsi+0xD90）
 // 0x496B30 runs from HumanoidBase and detached HumanoidPartsBreak
@@ -559,6 +566,7 @@ struct BodyStats {unsigned direct=0,prepared=0,native=0,unchanged=0;};
 // are address calculations for the stock world. Resolve the two records
 // once per action on the game thread. Never cache either across a body
 // write: the next action may address this same motion.
+template<bool LivePart=false>
 inline bool Unchanged(const Stock& s,const Action& a,BodyStats& stats) noexcept {
     void* const body=a.target;
     alignas(16) float angular[4];
@@ -581,11 +589,48 @@ inline bool Unchanged(const Stock& s,const Action& a,BodyStats& stats) noexcept 
         }
     }
     // Foreign readers and changed slots still own their full control flow.
+    const auto currentBody=[&]() noexcept {
+        if constexpr(LivePart)return At<void*>(a.part,kPartBody);
+        else return body;
+    };
     if(!AtRest(s.bodyLinear(body),s.restMask,s.restTolerance) ||
-       !AtRest(s.bodyAngular(body,angular),s.restMask,s.restTolerance))return false;
-    auto* const current=Holder(body)+0x20;
-    void* const record=At<MotionOf>(At<void*>(current,0),0x80)(current,At<unsigned>(body,kBodyId));
+       !AtRest(s.bodyAngular(currentBody(),angular),s.restMask,s.restTolerance))return false;
+    void* const latest=currentBody();
+    auto* const current=Holder(latest)+0x20;
+    void* const record=At<MotionOf>(At<void*>(current,0),0x80)(current,At<unsigned>(latest,kBodyId));
     return s.motionMatches(record,a.m);
+}
+
+// Slot 45 and fortress body writes can affect the very next part.
+// Do not queue a pose or snapshot later actions here. Each transform
+// is consumed immediately, keeping the original live compound walk and
+// re-reading the owner for unlock. The only fused native getters are
+// the verified pure ones in Unchanged. No temporary heap allocation.
+using NodeWrite=void(*)(void*,void*,const void*);
+inline void Immediate(const Stock& s,unsigned char* c,NodeWrite setNode,BodyStats& stats) noexcept {
+    s.lock(At<void*>(At<const void*>(c,kCOwner),0x58));
+    auto* const parts=At<unsigned char*>(c,kCParts);
+    const auto count=At<std::uint64_t>(c,kCPartCount);
+    for(std::uint64_t i=0;i<count;++i) {
+        auto* const p=parts+i*kPartStride;
+        if(!p[kPartActive])continue;
+        const auto mode=At<unsigned>(p,kPartMode);
+        if(mode!=1 && mode!=2)continue;
+        const auto* bind=At<const float*>(p,kPartBind);
+        const auto* bone=At<const unsigned char*>(At<const void*>(bind,0x40),0);
+        __m128 m[4];
+        Compose(bind,bone,m);
+        s.orthonormalize(m);
+        if(mode==2) {
+            Action a;
+            s.matrixToTransform(a.m,m);
+            a.part=p;
+            a.target=At<void*>(p,kPartBody);
+            if(!Unchanged<true>(s,a,stats))s.bodySetTransform(At<void*>(p,kPartBody),a.m,s.stepDt);
+        } else setNode(c+kCCompound,At<void*>(p,kPartNode),m);
+    }
+    s.compoundUpdate(c+kCCompound);
+    s.unlock(At<void*>(At<const void*>(c,kCOwner),0x58));
 }
 
 // 提交：游戏线程，照原版 0x6ED800 + 0x109B80 的顺序回放写操作。prefetch 保留 0x6EDC0C 补丁的效果；
@@ -666,7 +711,8 @@ struct PendingSet {
 struct Stats {
     unsigned registered=0,inlineCalls=0,committed=0,handedBack=0,faults=0,overflows=0,ranByGame=0,shadowed=0,mismatches=0;
     unsigned batteries=0,attachments=0,preparedNodes=0;
-    BodyStats bodies{};
+    BodyStats bodies{},syncBodies{};
+    unsigned vehicleCalls=0,fortressCalls=0;
     unsigned heldSignals=0,wakeCalls=0;
     unsigned captures=0,captureFallback=0,capturedParts=0,capturedNodes=0,poseAdvanced=0,captureChecked=0;
     unsigned flushes[static_cast<unsigned>(Reason::kCount)]{};
@@ -674,7 +720,8 @@ struct Stats {
     std::atomic<long long> computeTicks{0};
     void Reset() noexcept {
         registered=inlineCalls=committed=handedBack=faults=overflows=ranByGame=shadowed=mismatches=0;
-        batteries=attachments=preparedNodes=0;bodies={};
+        batteries=attachments=preparedNodes=0;bodies={};syncBodies={};
+        vehicleCalls=fortressCalls=0;
         heldSignals=wakeCalls=0;
         captures=captureFallback=capturedParts=capturedNodes=poseAdvanced=captureChecked=0;
         for(auto& f:flushes)f=0;
