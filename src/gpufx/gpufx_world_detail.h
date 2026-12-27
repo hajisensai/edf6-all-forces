@@ -3,6 +3,7 @@
 // No native object, effect, physics body or render device enters the job.
 #pragma once
 #include "gpufx_world_mesh.h"
+#include "gpufx_world_geometry_pages.h"
 #include <cstring>
 
 namespace crew::gpufx::worldgeo {
@@ -95,7 +96,7 @@ struct DetailPlan {
     }
     std::shared_ptr<const Mesh> Build(const Mesh& base) const {
         auto room=ExtraRoom(base.size());
-        if(!room || !wanted)return {};
+        if(!wanted || base.size()>rays::kMaxExtra)return {};
         auto out=std::make_shared<Mesh>();
         out->reserve(base.size()+(std::min<std::size_t>)(room,wanted));
         out->insert(out->end(),base.begin(),base.end());
@@ -116,12 +117,24 @@ struct DetailPlan {
         } else room=0;
         // Repeated degenerate strips cannot consume unlimited CPU work.
         std::size_t steps=std::size_t(rays::kMaxExtra)*32;
+        std::vector<unsigned> skipped;
+        bool overflow=wanted>ExtraRoom(base.size());
+        if(overflow) {
+            try {skipped.reserve(parts.size());}
+            catch(...) {overflow=false;}
+        }
         for(const auto& part:parts) {
             unsigned quota=(std::min)(level,part.Missing());
             if(room && quota<part.Missing()){++quota;--room;}
+            const auto before=out->size();
             if(quota)part.Fill(*out,quota,steps);
+            if(overflow)skipped.push_back(part.emitted+static_cast<unsigned>(out->size()-before));
         }
-        if(out->size()==base.size())return {};
+        if(overflow) {
+            try {out->layer=BuildStaticLayer(parts,skipped);}
+            catch(...) {} // all already selected faces stay available
+        }
+        if(out->size()==base.size() && !out->layer)return {};
         return out;
     }
 };
@@ -136,7 +149,7 @@ inline void CompleteDetail(const Details& ticket,const std::shared_ptr<const Mes
 }
 template<class Start>
 inline void Refine(const std::shared_ptr<Mesh>& base,DetailPlan&& plan,Details& ticket,Start start) noexcept {
-    if(!base || !plan.wanted || !ExtraRoom(base->size())){ticket.reset();return;}
+    if(!base || !plan.wanted || base->size()>rays::kMaxExtra){ticket.reset();return;}
     try {
         if(ticket && ticket->ready.load(std::memory_order_acquire) && ticket->resolved &&
            ticket->baseCount==base->size() && ticket->plan->Same(plan)) {
@@ -150,6 +163,7 @@ inline void Refine(const std::shared_ptr<Mesh>& base,DetailPlan&& plan,Details& 
             // Terrain may have changed even though every indexed part
             // is identical. Carry only the verified tail to the new base.
             base->insert(base->end(),previous.begin()+base->size(),previous.end());
+            base->layer=previous.layer;
             ticket->resolved=base;
             ticket->applied=true;
             return;

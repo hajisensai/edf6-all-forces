@@ -1,0 +1,126 @@
+// A page is one immutable BLAS, with one or more independent placements.
+// The four-frame upload ring owns only the changed pages. The cache owns
+// its model-local vertices until that slot is reused in queue order.
+#pragma once
+#include "gpufx_rays.h"
+#include <array>
+#include <cstring>
+
+namespace crew::gpufx::rays {
+constexpr unsigned kPageCount=32,kPageFaces=1024,kPageWrites=4,kPageInstances=512;
+constexpr unsigned kPageTag=16;
+constexpr unsigned kScreenMask=1,kWorldMask=2,kBoneMask=4,kPageMask=8;
+static_assert(kPageTag+kPageCount*kPageFaces<(1u<<24));
+struct LocalFace {float a[3],b[3],c[3];};
+static_assert(sizeof(LocalFace)==36);
+struct Page {
+    std::vector<LocalFace> faces;
+    std::vector<Actor> poses;
+    bool SameGeometry(const Page& other) const noexcept {
+        return this==&other || (faces.size()==other.faces.size() &&
+            !std::memcmp(faces.data(),other.faces.data(),faces.size()*sizeof(LocalFace)));
+    }
+};
+struct StaticLayer {
+    std::vector<std::shared_ptr<const Page>> pages;
+    unsigned instances=0,triangles=0,unique=0;
+    void Add(std::shared_ptr<const Page> page) {
+        if(!page || page->faces.empty() || page->poses.empty() ||
+           page->faces.size()>kPageFaces || pages.size()>=kPageCount ||
+           page->poses.size()>kPageInstances-instances)return;
+        pages.push_back(page);
+        const auto count=static_cast<unsigned>(page->faces.size());
+        instances+=static_cast<unsigned>(page->poses.size());
+        unique+=count;
+        triangles+=count*static_cast<unsigned>(page->poses.size());
+    }
+};
+using Layer=std::shared_ptr<const StaticLayer>;
+
+// A receipt belongs to the queue slot and weakly references the submitted
+// publication, never the currently visible camera or the cache's next map.
+struct PageReceipt {
+    std::weak_ptr<const Scene> owner;
+    std::uint64_t signal=0;
+    unsigned triangles=0;
+    void Submit(const Snapshot& scene,unsigned active,std::uint64_t value) noexcept {
+        if(signal){owner.reset();signal=0;}
+        if(!scene || !scene->layer || !value || !active || active>scene->layer->triangles ||
+           active<=scene->confirmed.count.load(std::memory_order_relaxed))return;
+        owner=scene;triangles=active;signal=value;
+    }
+    void Retire(std::uint64_t done) noexcept {
+        if(!signal || done<signal || done==UINT64_MAX)return;
+        if(auto scene=owner.lock()) {
+            auto previous=scene->confirmed.count.load(std::memory_order_relaxed);
+            while(previous<triangles && !scene->confirmed.count.compare_exchange_weak(
+                previous,triangles,std::memory_order_relaxed)) {}
+        }
+        owner.reset();signal=0;
+    }
+};
+
+// Reuse exact bytes, independently of camera, instance positions, layer
+// identity or page order. A removed page is immediately absent from the
+// next TLAS, even if its bytes remain resident for a later return.
+struct PageCache {
+    static constexpr unsigned missing=kPageCount;
+    struct Entry {
+        std::shared_ptr<const Page> page;
+        std::uint64_t used=0;
+    };
+    std::array<Entry,kPageCount> entries{};
+    std::array<unsigned,kPageCount> mapping{};
+    std::array<unsigned,kPageWrites> writes{};
+    PageInfo info{};
+    Layer layer;
+    std::uint64_t serial=0;
+    bool Select(const Layer& next) noexcept {
+        info.built=0;
+        if(next==layer && info.planned==info.active)return true;
+        if(next!=layer) {
+            unsigned count=0;
+            if(next) {
+                if(next->pages.size()>kPageCount)return false;
+                for(const auto& page:next->pages) {
+                    if(!page || page->faces.empty() || page->poses.empty() ||
+                       page->faces.size()>kPageFaces || page->poses.size()>kPageInstances-count)return false;
+                    count+=static_cast<unsigned>(page->poses.size());
+                }
+            }
+            layer=next;
+            info.planned=layer ? static_cast<unsigned>(layer->pages.size()) : 0;
+            info.active=info.instances=info.triangles=info.unique=0;
+            mapping.fill(missing);
+            ++serial;
+            for(unsigned i=0;i<info.planned;++i) {
+                const auto& page=*layer->pages[i];
+                for(unsigned j=0;j<kPageCount;++j) {
+                    auto& e=entries[j];
+                    if(!e.page || e.used==serial || !e.page->SameGeometry(page))continue;
+                    e.used=serial;mapping[i]=j;
+                    Bind(page);break;
+                }
+            }
+        }
+        for(unsigned i=0;i<info.planned && info.built<kPageWrites;++i) {
+            if(mapping[i]!=missing)continue;
+            unsigned oldest=0;
+            for(unsigned j=1;j<kPageCount;++j)if(entries[j].used<entries[oldest].used)oldest=j;
+            auto& entry=entries[oldest];
+            if(entry.used==serial)return false;
+            entry={layer->pages[i],serial};mapping[i]=oldest;
+            writes[info.built++]=oldest;
+            Bind(*entry.page);
+        }
+        return true;
+    }
+    void Bind(const Page& page) noexcept {
+        ++info.active;
+        const auto count=static_cast<unsigned>(page.faces.size());
+        info.unique+=count;
+        info.instances+=static_cast<unsigned>(page.poses.size());
+        info.triangles+=count*static_cast<unsigned>(page.poses.size());
+    }
+};
+} // namespace crew::gpufx::rays

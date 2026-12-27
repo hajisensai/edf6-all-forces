@@ -1,6 +1,6 @@
 // Included in gpufx.cpp after ListenerPosition. Only simulation touches
 // the physics world. The render thread holds an immutable copy per view.
-using Occluders=std::vector<rays::Triangle>;
+using Occluders=worldgeo::Mesh;
 struct LocalWeather {
     struct Eye {
         boundary::Survey survey;

@@ -23,7 +23,22 @@ struct Triangle {
     float albedo[3]; // linear diffuse reflectance of offscreen geometry
 };
 static_assert(sizeof(Triangle)==48);
-using Snapshot=std::shared_ptr<const std::vector<Triangle>>;
+struct StaticLayer;
+// Keep the original triangle span consumable by the survey and terrain
+// generators. A snapshot may also own immutable object-space BLAS pages.
+struct Scene final:std::vector<Triangle> {
+    using std::vector<Triangle>::vector;
+    std::shared_ptr<const StaticLayer> layer;
+    // Different terrain snapshots may share exactly the same model
+    // pages. Fence completion belongs to the publication, not the pages.
+    struct Receipt {
+        mutable std::atomic<unsigned> count{0};
+        Receipt()=default;
+        Receipt(const Receipt&) noexcept {}
+        Receipt& operator=(const Receipt&) noexcept {count.store(0,std::memory_order_relaxed);return *this;}
+    } confirmed;
+};
+using Snapshot=std::shared_ptr<const Scene>;
 // Local-space oriented bounds from the active skeleton. One immutable
 // unit BLAS supports every bone and every frame. Neither native handles
 // nor game addresses cross to the render thread.
@@ -54,6 +69,10 @@ struct Camera {
     float originDelta[3]{},time=0;
 };
 static_assert(sizeof(Camera)==288);
+struct PageInfo {
+    unsigned planned=0,active=0,instances=0,triangles=0,built=0,unique=0;
+    std::uint64_t allocated=0;
+};
 struct StartupInfo {
     const char* stage="idle";
     unsigned started=0,retired=0,cancelled=0,compiled=0,reused=0;
@@ -73,6 +92,7 @@ public:
     // until Trace, a new Prepare, or Reset. Does not poll or advance a slot.
     ID3D12Resource* PreparedTarget() const noexcept;
     StartupInfo Startup() const noexcept;
+    PageInfo Pages() const noexcept;
     bool SharesPipelines(const Bridge& other) const noexcept;
     void CancelStartup() noexcept;
     // GPU synchronization only. A busy command ring skips this frame.

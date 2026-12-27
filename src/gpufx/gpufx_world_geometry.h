@@ -12,7 +12,7 @@
 #include <vector>
 
 namespace crew::gpufx::worldgeo {
-using Mesh=std::vector<rays::Triangle>;
+using Mesh=rays::Scene;
 using Actors=std::vector<rays::Actor>;
 using buildingmotion::Vec3;
 using buildingmotion::RigidMove;

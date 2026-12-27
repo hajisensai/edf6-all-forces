@@ -1,4 +1,5 @@
 #include "gpufx_rays.h"
+#include "gpufx_rays_pages.h"
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -23,10 +24,13 @@ namespace {
 constexpr UINT kFrames=4;
 constexpr D3D12_CLEAR_VALUE kWarmupClear{DXGI_FORMAT_R16G16B16A16_FLOAT,{{.36f,.4f,.47f,12.f}}};
 constexpr UINT kInstanceOffset=320;
-constexpr UINT kExtraOffset=512+kMaxInstances*sizeof(D3D12_RAYTRACING_INSTANCE_DESC);
-constexpr UINT64 kUpload=kExtraOffset+sizeof(Triangle)*kMaxExtra;
+constexpr UINT kOldExtra=512+kMaxInstances*sizeof(D3D12_RAYTRACING_INSTANCE_DESC);
+constexpr UINT kExtraOffset=kOldExtra+kPageInstances*sizeof(D3D12_RAYTRACING_INSTANCE_DESC);
+constexpr UINT64 kPageOffset=kExtraOffset+sizeof(Triangle)*kMaxExtra;
+constexpr UINT64 kPageBytes=kPageFaces*sizeof(LocalFace);
+constexpr UINT64 kUpload=kPageOffset+kPageWrites*kPageBytes;
 static_assert(kInstanceOffset%16==0 && kInstanceOffset>=sizeof(Camera));
-static_assert(kInstanceOffset+(2+kMaxInstances)*sizeof(D3D12_RAYTRACING_INSTANCE_DESC)<=kExtraOffset);
+static_assert(kInstanceOffset+(2+kMaxInstances+kPageInstances)*sizeof(D3D12_RAYTRACING_INSTANCE_DESC)<=kExtraOffset);
 constexpr UINT kHullVertices=36;
 struct Surface {
     ComPtr<ID3D12Resource> texture;
@@ -40,6 +44,7 @@ struct Slot {
     ComPtr<ID3D11RenderTargetView> pack;
     D3D12_GPU_DESCRIPTOR_HANDLE sourceTable{},resultTable{};
     Camera camera{};
+    PageReceipt receipt;
     UINT64 uploaded=0;
     UINT64 complete=0;
 };
@@ -94,6 +99,9 @@ struct Bridge::Impl {
     Slot* shown=nullptr;
     ComPtr<ID3D12Resource> vertices,blas,worldBlas,tlas,workspace;
     ComPtr<ID3D12Resource> hullVertices,hullBlas;
+    ComPtr<ID3D12Resource> pageVertices,pageBlas;
+    UINT64 pageStride=0;
+    PageCache pages;
     Snapshot world;
     UINT64 revision=0;
     bool rebuilt=false;
@@ -121,7 +129,8 @@ struct Bridge::Impl {
         if(SUCCEEDED(hr))return true;
         reason=hr;failure=stage;valid=false;return false;
     }
-    bool Buffer(UINT64 size,D3D12_HEAP_TYPE heap,D3D12_RESOURCE_STATES state,ComPtr<ID3D12Resource>& dst) noexcept {
+    bool Buffer(UINT64 size,D3D12_HEAP_TYPE heap,D3D12_RESOURCE_STATES state,ComPtr<ID3D12Resource>& dst,
+                bool optional=false) noexcept {
         D3D12_HEAP_PROPERTIES props{};props.Type=heap;props.CreationNodeMask=props.VisibleNodeMask=1;
         D3D12_RESOURCE_DESC d{};
         d.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;d.Width=size;d.Height=d.DepthOrArraySize=d.MipLevels=1;
@@ -130,7 +139,8 @@ struct Bridge::Impl {
         // Ordinary buffers are promoted from COMMON at their first UAV
         // access. Acceleration structures keep their immutable AS state.
         const auto initial=state==D3D12_RESOURCE_STATE_UNORDERED_ACCESS ? D3D12_RESOURCE_STATE_COMMON : state;
-        return Ok(device->CreateCommittedResource(&props,D3D12_HEAP_FLAG_NONE,&d,initial,nullptr,IID_PPV_ARGS(&dst)),"DXR buffer");
+        const auto hr=device->CreateCommittedResource(&props,D3D12_HEAP_FLAG_NONE,&d,initial,nullptr,IID_PPV_ARGS(&dst));
+        return optional ? SUCCEEDED(hr) : Ok(hr,"DXR buffer");
     }
     bool Texture(Surface& dst,bool writeBy11) noexcept {
         D3D12_HEAP_PROPERTIES props{};props.Type=D3D12_HEAP_TYPE_DEFAULT;props.CreationNodeMask=props.VisibleNodeMask=1;
@@ -180,7 +190,11 @@ struct Bridge::Impl {
         bottom.NumDescs=1;bottom.DescsLayout=D3D12_ELEMENTS_LAYOUT_ARRAY;bottom.pGeometryDescs=&geometry;
         top.Type=D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
         top.Flags=bottom.Flags;top.NumDescs=2+kMaxInstances;top.DescsLayout=D3D12_ELEMENTS_LAYOUT_ARRAY;
-        D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO bi{},ti{},wi{},hi{};
+        D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO bi{},ti{},wi{},hi{},pi{},oldTop{};
+        device->GetRaytracingAccelerationStructurePrebuildInfo(&top,&oldTop);
+        top.NumDescs+=kPageInstances;
+        tri.VertexCount=kPageFaces*3;
+        device->GetRaytracingAccelerationStructurePrebuildInfo(&bottom,&pi);
         if(!UnitHull())return false;
         tri.VertexCount=kHullVertices;
         device->GetRaytracingAccelerationStructurePrebuildInfo(&bottom,&hi);
@@ -196,6 +210,27 @@ struct Bridge::Impl {
            !Buffer(ti.ResultDataMaxSizeInBytes,D3D12_HEAP_TYPE_DEFAULT,state,tlas) ||
            !Buffer((std::max)({bi.ScratchDataSizeInBytes,ti.ScratchDataSizeInBytes,wi.ScratchDataSizeInBytes,hi.ScratchDataSizeInBytes}),
                    D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,workspace))return false;
+        // Reserve all GPU storage on the cold worker. A refused page
+        // pool leaves the original, independently valid scene enabled.
+        constexpr UINT64 align=D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT;
+        pageStride=(pi.ResultDataMaxSizeInBytes+align-1)&~(align-1);
+        const auto allocated=[&](ID3D12Resource* r,UINT64 width=0) {
+            auto desc=r->GetDesc();if(width)desc.Width=width;
+            return device->GetResourceAllocationInfo(0,1,&desc).SizeInBytes;
+        };
+        const auto oldUpload=kOldExtra+sizeof(Triangle)*kMaxExtra;
+        const auto oldScratch=(std::max)({bi.ScratchDataSizeInBytes,oldTop.ScratchDataSizeInBytes,
+                                          wi.ScratchDataSizeInBytes,hi.ScratchDataSizeInBytes});
+        pages.info.allocated=kFrames*(allocated(slots[0].source.Get())-allocated(slots[0].source.Get(),oldUpload))+
+            allocated(tlas.Get())-allocated(tlas.Get(),oldTop.ResultDataMaxSizeInBytes)+
+            allocated(workspace.Get())-allocated(workspace.Get(),oldScratch);
+        if(pageStride && pi.ScratchDataSizeInBytes<=workspace->GetDesc().Width &&
+           Buffer(kPageCount*kPageBytes,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_COMMON,pageVertices,true) &&
+           Buffer(kPageCount*pageStride,D3D12_HEAP_TYPE_DEFAULT,state,pageBlas,true)) {
+            pages.info.allocated+=allocated(pageVertices.Get())+allocated(pageBlas.Get());
+        } else {
+            pageVertices.Reset();pageBlas.Reset();
+        }
         return true;
     }
     bool Programs(const std::atomic<bool>& cancelled,Progress& stage) noexcept {
@@ -343,6 +378,7 @@ struct Bridge::Impl {
         // The screen reconstruction changes every frame. World geometry
         // stays in local coordinates, with the view transform on the TLAS
         // instance. Compare owned bytes (the caller may reuse an address).
+        if(!pages.Select(pageBlas && snapshot ? snapshot->layer : Layer{}))return false;
         const std::size_t bytes=camera.additional*sizeof(Triangle);
         // Holding the immutable publication prevents address reuse. Skip
         // all comparisons on unchanged frames. A fresh object with equal
@@ -352,13 +388,13 @@ struct Bridge::Impl {
             rebuilt=!world || camera.additional!=world->size() || std::memcmp(world->data(),triangles,bytes)!=0;
             if(snapshot)world=snapshot;
             else if(rebuilt) {
-                try {world=std::make_shared<const std::vector<Triangle>>(triangles,triangles+camera.additional);}
+                try {world=std::make_shared<const rays::Scene>(triangles,triangles+camera.additional);}
                 catch(...) {return Ok(E_OUTOFMEMORY,"DXR geometry snapshot");}
             }
             if(rebuilt)++revision;
         }
         const bool upload=bytes && s.uploaded!=revision;
-        top.NumDescs=(bytes ? 2u : 1u)+actorCount;
+        top.NumDescs=(bytes ? 2u : 1u)+actorCount+pages.info.instances;
         top.InstanceDescs=s.source->GetGPUVirtualAddress()+kInstanceOffset;
         D3D12_RANGE read{};
         void* data=nullptr;
@@ -369,25 +405,41 @@ struct Bridge::Impl {
         auto* cursor=static_cast<unsigned char*>(data)+kInstanceOffset;
         D3D12_RAYTRACING_INSTANCE_DESC desc{};
         desc.Transform[0][0]=desc.Transform[1][1]=desc.Transform[2][2]=1.f;
-        desc.InstanceMask=255;desc.AccelerationStructure=blas->GetGPUVirtualAddress();
+        desc.InstanceMask=kScreenMask;desc.AccelerationStructure=blas->GetGPUVirtualAddress();
         std::memcpy(cursor,&desc,sizeof(desc));cursor+=sizeof(desc);
         if(bytes) {
-            desc.InstanceID=1;desc.AccelerationStructure=worldBlas->GetGPUVirtualAddress();
+            desc.InstanceID=1;desc.InstanceMask=kWorldMask;desc.AccelerationStructure=worldBlas->GetGPUVirtualAddress();
             for(int row=0;row<3;++row)for(int col=0;col<4;++col)desc.Transform[row][col]=camera.view[4*col+row];
             std::memcpy(cursor,&desc,sizeof(desc));cursor+=sizeof(desc);
         }
-        desc.AccelerationStructure=hullBlas->GetGPUVirtualAddress();
+        desc.InstanceMask=kBoneMask;desc.AccelerationStructure=hullBlas->GetGPUVirtualAddress();
         for(unsigned i=0;i<actorCount;++i) {
             const auto& actor=actors[i];
             desc.InstanceID=2u+(actor.material&3u);
             InstanceTransform(actor,camera.view,desc.Transform);
             std::memcpy(cursor,&desc,sizeof(desc));cursor+=sizeof(desc);
         }
+        desc.InstanceMask=kPageMask;
+        for(unsigned i=0;i<pages.info.planned;++i) {
+            const auto slot=pages.mapping[i];
+            if(slot==PageCache::missing)continue;
+            desc.InstanceID=kPageTag+slot*kPageFaces;
+            desc.AccelerationStructure=pageBlas->GetGPUVirtualAddress()+slot*pageStride;
+            for(const auto& pose:pages.layer->pages[i]->poses) {
+                InstanceTransform(pose,camera.view,desc.Transform);
+                std::memcpy(cursor,&desc,sizeof(desc));cursor+=sizeof(desc);
+            }
+        }
+        for(unsigned i=0;i<pages.info.built;++i) {
+            const auto& faces=pages.entries[pages.writes[i]].page->faces;
+            std::memcpy(static_cast<unsigned char*>(data)+kPageOffset+i*kPageBytes,faces.data(),faces.size()*sizeof(LocalFace));
+        }
         if(upload) {
             std::memcpy(static_cast<unsigned char*>(data)+kExtraOffset,triangles,bytes);
             s.uploaded=revision;
         }
-        const D3D12_RANGE written{0,upload ? kExtraOffset+bytes : kInstanceOffset+sizeof(desc)*top.NumDescs};
+        const D3D12_RANGE written{0,pages.info.built ? kPageOffset+pages.info.built*kPageBytes :
+            upload ? kExtraOffset+bytes : kInstanceOffset+sizeof(desc)*top.NumDescs};
         s.source->Unmap(0,&written);
         if(!Ok(s.allocator->Reset(),"DXR allocator reset") ||
            !Ok(list->Reset(s.allocator.Get(),programs->buildMesh.Get()),"DXR list reset"))return false;
@@ -412,6 +464,20 @@ struct Bridge::Impl {
         list->SetComputeRootDescriptorTable(3,s.sourceTable);
         list->SetComputeRootUnorderedAccessView(4,vertices->GetGPUVirtualAddress());
         list->SetComputeRootDescriptorTable(5,s.resultTable);
+        if(pages.info.built) {
+            // Buffers decay to COMMON on completion of the previous
+            // ExecuteCommandLists. This queue also owns all page reads.
+            auto copy=Change(pageVertices.Get(),common,D3D12_RESOURCE_STATE_COPY_DEST);
+            list->ResourceBarrier(1,&copy);
+            for(unsigned i=0;i<pages.info.built;++i) {
+                const unsigned slot=pages.writes[i];
+                const auto size=pages.entries[slot].page->faces.size()*sizeof(LocalFace);
+                list->CopyBufferRegion(pageVertices.Get(),slot*kPageBytes,s.source.Get(),kPageOffset+i*kPageBytes,size);
+            }
+            copy=Change(pageVertices.Get(),D3D12_RESOURCE_STATE_COPY_DEST,readOnly);
+            list->ResourceBarrier(1,&copy);
+        }
+        list->SetComputeRootShaderResourceView(6,(pageVertices ? pageVertices.Get() : s.source.Get())->GetGPUVirtualAddress());
         static_assert(kVisibleTriangles%128==0);
         const UINT count=kVisibleTriangles+(rebuilt ? camera.additional : 0);
         list->Dispatch((count+127)/128,1,1);
@@ -434,6 +500,15 @@ struct Bridge::Impl {
             geometry.Triangles.VertexBuffer.StartAddress=hullVertices->GetGPUVirtualAddress();
             geometry.Triangles.VertexCount=kHullVertices;
             make.Inputs=bottom;make.DestAccelerationStructureData=hullBlas->GetGPUVirtualAddress();
+            list->BuildRaytracingAccelerationStructure(&make,0,nullptr);
+            Ordered(list.Get(),nullptr);
+        }
+        for(unsigned i=0;i<pages.info.built;++i) {
+            const auto slot=pages.writes[i];
+            geometry.Triangles.VertexBuffer.StartAddress=pageVertices->GetGPUVirtualAddress()+slot*kPageBytes;
+            geometry.Triangles.VertexCount=static_cast<UINT>(pages.entries[slot].page->faces.size())*3;
+            make.Inputs=bottom;
+            make.DestAccelerationStructureData=pageBlas->GetGPUVirtualAddress()+slot*pageStride;
             list->BuildRaytracingAccelerationStructure(&make,0,nullptr);
             Ordered(list.Get(),nullptr);
         }
@@ -465,6 +540,7 @@ struct Bridge::Impl {
         ID3D12CommandList* commands[]{list.Get()};queue->ExecuteCommandLists(1,commands);
         if(!Ok(queue->Signal(fence.Get(),serial+1),"DXR signal"))return false;
         s.complete=++serial;
+        s.receipt.Submit(snapshot,pages.info.triangles,s.complete);
         s.camera=camera;
         if(asynchronous) {
             const UINT64 done=fence->GetCompletedValue();
@@ -613,6 +689,7 @@ ID3D11RenderTargetView* Bridge::Prepare(ID3D11DeviceContext* c) noexcept {
     s.reason=S_OK;
     const UINT64 done=s.fence->GetCompletedValue();
     if(done==UINT64_MAX){s.Ok(DXGI_ERROR_DEVICE_REMOVED,"DXR device lost");return nullptr;}
+    for(auto& slot:s.slots)slot.receipt.Retire(done);
     if(s.slots[s.serial%kFrames].complete>done)return nullptr;
     s.packed=true;
     return s.slots[s.serial%kFrames].pack.Get();
@@ -650,6 +727,12 @@ const Camera* Bridge::History() const noexcept {
     if(state_ && state_->valid)return &state_->shown->camera;
 #endif
     return nullptr;
+}
+PageInfo Bridge::Pages() const noexcept {
+#ifdef EDF6_DXR
+    if(state_)return state_->pages.info;
+#endif
+    return {};
 }
 bool Bridge::WorldRebuilt() const noexcept {
 #ifdef EDF6_DXR

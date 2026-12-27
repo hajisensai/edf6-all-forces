@@ -186,7 +186,7 @@ int PacedTiming(Rig& rig,Renderer& renderer,ViewParams view,const Batch* batches
         {{-60,-60,2},{60,-60,2},{60,60,2},{.8f,.3f,.1f}},
         {{-60,-60,2},{60,60,2},{-60,60,2},{.8f,.3f,.1f}}
     };
-    view.worldSnapshot=std::make_shared<const std::vector<rays::Triangle>>(wall,wall+2);
+    view.worldSnapshot=std::make_shared<const rays::Scene>(wall,wall+2);
     view.geometry=view.worldSnapshot->data();view.triangleCount=2;view.wetness=.8f;
     view.cloud[0]=300;view.cloud[1]=180;view.cloud[2]=-.6f;view.cloud[3]=1100;
     view.bounceCount=4;

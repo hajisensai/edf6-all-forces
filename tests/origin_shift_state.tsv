@@ -1112,6 +1112,7 @@ src/gpufx/gpufx_sim.h	Pool	wind_	vector	风速
 src/gpufx/gpufx_trail.h	TrailPoint	pos	scratch	每次绘制由原版拖尾节点现抄
 src/gpufx/gpufx_trail.h	TrailVertex	pos	frame	每次绘制重建的顶点
 src/gpufx/gpufx_trail.h	TrailVertex	front	vector	朝向
+src/gpufx/gpufx_rays_pages.h	LocalFace	a,b,c	elsewhere	重复件为模型局部坐标，单件为空间块静态快照。换原点由 local_atmosphere.inc 丢弃旧场景，下一次 TLAS 只绑定新快照且按顶点逐字节复用
 src/gpufx/gpufx_world.h	Puff	pos	scratch	生成云 / 雾团时的临时值，写进粒子记录后由粒子那边移
 src/gpufx/gpufx_world_mesh.h	IndexedPiece	vertices	local	MDB 原始局部顶点，建筑开口判定和光追渲染共用
 src/building_airflow.h	Block	center,half,axisX,axisZ	frame	不可变快照的局部坐标，以 Scene.origin 换算到本帧，半尺寸和轴不变

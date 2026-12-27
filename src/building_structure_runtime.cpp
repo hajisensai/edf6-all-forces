@@ -1338,8 +1338,12 @@ void gpufx::worldgeo::Append(const float* eye,const std::shared_ptr<Mesh>& base,
             const auto now=GameMs();
             if(!last || now<last || now-last>=5000) {
                 last=now;
-                Log("GPUFX DXR indexed parts=%zu base=%zu appended=%zu requested=%zu",
-                    details->plan->parts.size(),details->baseCount,details->resolved->size()-details->baseCount,details->plan->wanted);
+                const auto& layer=details->resolved->layer;
+                Log("GPUFX DXR indexed parts=%zu base=%zu appended=%zu requested=%zu paged=%u unique=%u pages=%zu instances=%u confirmed=%u",
+                    details->plan->parts.size(),details->baseCount,details->resolved->size()-details->baseCount,details->plan->wanted,
+                    layer ? layer->triangles : 0u,layer ? layer->unique : 0u,
+                    layer ? layer->pages.size() : 0u,layer ? layer->instances : 0u,
+                    details->resolved->confirmed.count.load(std::memory_order_relaxed));
             }
         }
     } catch(...) {

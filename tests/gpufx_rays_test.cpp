@@ -88,6 +88,76 @@ struct Runner {
         c->Unmap(read.Get(),0);
         return true;
     }
+    bool staticPages() {
+        namespace geo=crew::gpufx::worldgeo;
+        const auto draw=[&](const Snapshot& source,float* p,std::vector<unsigned short>* shade=nullptr) {
+            return render(source->data(),static_cast<unsigned>(source->size()),10.f,nullptr,0,source) && pixel(p,shade);
+        };
+        const auto coarse=geo::fixture::City(false),complete=geo::fixture::City(true);
+        if(!coarse || !complete || !complete->layer)return false;
+        float p[4]{};
+        std::vector<unsigned short> before,after,restored;
+        if(!draw(coarse,p,&before) || !draw(complete,p,&after) || gpu.WorldRebuilt())return false;
+        const auto info=gpu.Pages();
+        unsigned changed=0;
+        for(std::size_t i=0;i<before.size();++i)changed+=before[i]!=after[i];
+        std::printf("DXR pages primary=%zu extra=%u unique=%u active=%u built=%u instances=%u changed=%u GPU_bytes=%llu\n",
+            complete->size(),info.triangles,info.unique,info.active,info.built,info.instances,changed,
+            static_cast<unsigned long long>(info.allocated));
+        if(!changed || info.triangles!=13257 || info.instances!=280 || info.built!=info.planned || !info.allocated)return false;
+        if(!draw(complete,p) || gpu.Pages().built || gpu.WorldRebuilt())return false;
+        if(complete->confirmed.count.load()!=info.triangles)return false;
+        std::printf("DXR fence confirmed %u supplementary triangles\n",complete->confirmed.count.load());
+        if(!draw(coarse,p,&restored) || gpu.Pages().active || before!=restored)return false;
+        if(!draw(complete,p) || gpu.Pages().built || gpu.WorldRebuilt())return false;
+        // Force two uploads. Only the last page shadows this pixel.
+        // No uninitialized page may be referenced on the first draw.
+        auto staged=std::make_shared<Scene>();
+        auto stagedLayer=std::make_shared<StaticLayer>();
+        for(unsigned i=0;i<2*kPageWrites;++i) {
+            const float z=3.f+float(i)*.1f;
+            auto page=std::make_shared<Page>();
+            page->faces.push_back(geo::LocalTriangle({-18,-6,z},{18,-6,z},{18,6,z}));
+            page->faces.push_back(geo::LocalTriangle({-18,-6,z},{18,6,z},{-18,6,z}));
+            const float x=i+1==2*kPageWrites ? 0.f : 200.f;
+            page->poses.push_back(geo::ModelPose({{x,0,0},buildingmotion::Orientation({})},{}));
+            stagedLayer->Add(page);
+        }
+        staged->layer=stagedLayer;
+        if(!draw(staged,p) || gpu.Pages().active!=kPageWrites || p[3]>.001f)return false;
+        if(!draw(staged,p) || gpu.Pages().active!=2*kPageWrites || p[3]<.25f)return false;
+        if(staged->confirmed.count.load()!=2*kPageWrites)return false;
+        if(!draw(staged,p) || gpu.Pages().built || p[3]<.25f)return false;
+        if(staged->confirmed.count.load()!=4*kPageWrites)return false;
+        // A tilted receiver reflects a wall wholly behind the camera.
+        // Compare the same wall through the world and page paths including
+        // direct visibility, surface normal, indirect light and specular.
+        const auto panel=[](float dx,bool cached) {
+            auto scene=std::make_shared<Scene>();
+            auto layer=std::make_shared<StaticLayer>();
+            auto page=std::make_shared<Page>();
+            const geo::Vec3 a{-20,-6.75f,2},b{20,6.75f,2},c0{20,-6.75f,2},d0{-20,6.75f,2};
+            if(cached) {
+                page->faces={geo::LocalTriangle(a,b,c0),geo::LocalTriangle(a,d0,b)};
+                page->poses.push_back(geo::ModelPose({{dx,0,0},buildingmotion::Orientation({})},{}));
+                layer->Add(page);scene->layer=layer;
+            } else {
+                geo::Triangle(*scene,a,b,c0,{.29f,.286f,.27f});
+                geo::Triangle(*scene,a,d0,b,{.29f,.286f,.27f});
+            }
+            return scene;
+        };
+        const auto original=camera;
+        camera.environment[3]=1;
+        camera.up[1]=.52f;camera.up[2]=std::sqrt(1.f-.52f*.52f);
+        float direct[4]{},cached[4]{},away[4]{};
+        if(!draw(panel(0,false),direct) || !draw(panel(0,true),cached) ||
+           !draw(panel(200,true),away) || gpu.Pages().built)return false;
+        camera=original;
+        std::printf("DXR page wall direct %.5f/%.5f cached %.5f/%.5f moved %.5f/%.5f\n",
+            direct[0],direct[3],cached[0],cached[3],away[0],away[3]);
+        return direct[3]>.25f && cached[3]>away[3]+.2f && !std::memcmp(direct,cached,sizeof(direct));
+    }
     bool sparseSamples() {
         // At z=2 the four old solar samples land outside this 10 cm
         // frame. On the same camera a normal-facing red panel falls
@@ -220,7 +290,7 @@ struct Runner {
         if(!(plain[0]>.01f && plain[0]==edges[0] && edges[2]==0.f))return 24;
         // Immutable snapshots with equal payloads reuse the static BLAS,
         // including after the caller releases its earlier publication.
-        auto same=std::make_shared<const std::vector<Triangle>>(box,box+2);
+        auto same=std::make_shared<const Scene>(box,box+2);
         float verify[4]{};
         if(!render(same->data(),2,10.f,nullptr,0,same) || gpu.WorldRebuilt() || !pixel(verify) || verify[3]!=blocked[3])return 18;
         if(render(box,2,10.f,nullptr,0,same) || gpu.Result())return 19;
@@ -242,6 +312,7 @@ struct Runner {
         if(!denseShadow())return 25;
         if(!indexedShadow())return 26;
         if(!sparseSamples())return 27;
+        if(!staticPages())return 28;
         camera.environment[3]=1.f;
         float covered[4]{};
         if(!render(box,2) || !pixel(covered) || covered[0]!=blocked[0])return 9;

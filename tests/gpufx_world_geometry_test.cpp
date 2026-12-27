@@ -611,6 +611,85 @@ void IndexedRefinement() {
     Mesh plain;
     CHECK(wall.Place(plain,missing) && !missing.wanted && plain.size()==Facade::kWing);
 }
+void StaticPages() {
+    namespace rt=crew::gpufx::rays;
+    namespace ff=crew::gpufx::worldgeo::fixture;
+    const auto primary=ff::City(false),city=ff::City(true);
+    CHECK(primary && city && city->layer);
+    if(!primary || !city || !city->layer)return;
+    CHECK(primary->size()==rt::kMaxExtra && city->size()==primary->size());
+    CHECK(!std::memcmp(primary->data(),city->data(),primary->size()*sizeof(rt::Triangle)));
+    CHECK(city->layer->triangles==13257 && city->layer->instances==280);
+    CHECK(city->layer->unique<200 && city->layer->pages.size()<=4);
+    std::printf("DXR static city: primary %zu supplement %u unique %u pages %zu instances %u\n",
+        city->size(),city->layer->triangles,city->layer->unique,city->layer->pages.size(),city->layer->instances);
+    rt::PageCache cache;
+    CHECK(cache.Select(city->layer) && cache.info.active==city->layer->pages.size());
+    CHECK(cache.info.built==cache.info.active && cache.info.triangles==13257);
+    CHECK(cache.Select(city->layer) && cache.info.built==0);
+    const auto next=ff::City(true);
+    CHECK(next && cache.Select(next->layer) && !cache.info.built);
+    CHECK(cache.Select({}) && !cache.info.active);
+    CHECK(cache.Select(city->layer) && !cache.info.built);
+    const auto many=std::make_shared<rt::StaticLayer>();
+    for(unsigned i=0;i<rt::kPageCount;++i) {
+        auto page=std::make_shared<rt::Page>();
+        page->faces.push_back(LocalTriangle({float(i),0,0},{float(i),1,0},{float(i),0,1}));
+        page->poses.push_back(ModelPose({{},buildingmotion::Orientation({})},{}));
+        many->Add(page);
+    }
+    for(unsigned n=0;n<rt::kPageCount;n+=rt::kPageWrites) {
+        CHECK(cache.Select(many));
+        CHECK(cache.info.built==rt::kPageWrites && cache.info.active==n+rt::kPageWrites);
+    }
+    rt::PageReceipt earlier,later;
+    auto previous=std::make_shared<rt::Scene>();
+    previous->layer=many;
+    earlier.Submit(previous,4,7);later.Submit(previous,8,8);
+    earlier.Retire(6);later.Retire(UINT64_MAX);
+    CHECK(!previous->confirmed.count.load());
+    later.Retire(8);
+    CHECK(previous->confirmed.count.load()==8);
+    earlier.Retire(9);
+    CHECK(previous->confirmed.count.load()==8);
+    // Different publication, deliberately sharing the very same pages.
+    auto replacement=std::make_shared<rt::Scene>(*previous);
+    CHECK(!replacement->confirmed.count.load() && replacement->layer==previous->layer);
+    earlier.Submit(previous,12,10);
+    earlier.Retire(10);
+    CHECK(previous->confirmed.count.load()==12 && !replacement->confirmed.count.load());
+    {
+        auto expired=std::make_shared<rt::Scene>(*previous);
+        later.Submit(expired,20,11);
+    }
+    later.Retire(11);
+    CHECK(!later.signal && !replacement->confirmed.count.load());
+    earlier.Submit(replacement,8,12);
+    earlier.Retire(11);
+    CHECK(!replacement->confirmed.count.load());
+    earlier.Retire(12);
+    CHECK(replacement->confirmed.count.load()==8 && previous->confirmed.count.load()==12);
+    const auto reordered=std::make_shared<rt::StaticLayer>(*many);
+    std::reverse(reordered->pages.begin(),reordered->pages.end());
+    CHECK(cache.Select(reordered) && !cache.info.built && cache.info.active==rt::kPageCount);
+    auto changed=std::make_shared<rt::StaticLayer>(*reordered);
+    auto replace=std::make_shared<rt::Page>(*changed->pages.back());
+    replace->faces.front().a[2]=3;
+    changed->pages.back()=replace;
+    CHECK(cache.Select(changed) && cache.info.built==1);
+    auto badPage=std::make_shared<rt::StaticLayer>(*changed);
+    badPage->pages.push_back({});
+    CHECK(!cache.Select(badPage));
+    CHECK(cache.Select({}) && !cache.info.active && !cache.info.instances);
+    ff::Facade wall;
+    CHECK(wall.Build());
+    Mesh base(rt::kMaxExtra-ff::Facade::kWing);
+    DetailPlan one;
+    CHECK(wall.Place(base,one));
+    auto full=one.Build(base);
+    CHECK(full && full->layer && full->size()==base.size() && full->layer->triangles==ff::Facade::kFrame);
+    CHECK(full && full->layer && full->layer->instances==1);
+}
 void Bounded() {
     Surface a{},b{};
     a.bounds.Add({0,0,0});b.bounds.Add({1,0,0});
@@ -911,7 +990,7 @@ void Capture() {
 }
 } // namespace
 int main() {
-    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();StreamGround();Ground();IndexedModel();IndexedRefinement();Bounded();ReadModelNames();Capture();
+    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();StreamGround();Ground();IndexedModel();IndexedRefinement();StaticPages();Bounded();ReadModelNames();Capture();
     std::printf("DXR world geometry: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;
 }
