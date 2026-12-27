@@ -28,6 +28,39 @@ def job(name: str, cost: float = 1.0, part: str = 'ctest', status: str = testpoo
 
 
 class Schedule(unittest.TestCase):
+    def test_resource_locks_exclude_only_their_users_and_release_on_failure(self):
+        active = set()
+        occupied = threading.Lock()
+        simultaneous = threading.Barrier(2, timeout=4)
+        log = []
+        def work(label, names, synced=False, fail=False):
+            def run():
+                with occupied:
+                    self.assertTrue(active.isdisjoint(names))
+                    active.update(names)
+                    log.append(('start',label))
+                try:
+                    if synced:
+                        simultaneous.wait()
+                    if fail:
+                        raise RuntimeError('resource owner failed')
+                    return testpool.PASSED, label
+                finally:
+                    with occupied:
+                        active.difference_update(names)
+                        log.append(('end',label))
+            return testpool.Job(label,'ctest',1.,run,resources=frozenset(names))
+        jobs = [work('first',{'a','b'},True,True),work('second',{'b','a'}),
+                work('other',{'c'},True),work('last',{'a'})]
+        with mock.patch.object(testpool.checklock, 'core', contextlib.nullcontext):
+            result = testpool.schedule(jobs,3)
+        self.assertEqual(result['first'].status,testpool.FAILED)
+        for name in ('other','second','last'):
+            self.assertEqual(result[name].status,testpool.PASSED)
+        self.assertLess(log.index(('end','first')), log.index(('start','second')))
+        self.assertLess(log.index(('end','first')), log.index(('start','last')))
+        self.assertFalse(active)
+
     def test_serial_cannot_overlap_the_parallel_pool(self) -> None:
         log = []
         pending = [job('first', cost=1, sleep=.02, serial=True, log=log),
@@ -163,6 +196,14 @@ class CTest(unittest.TestCase):
         self.assertEqual(r.status, testpool.TIMEOUT)
         self.assertLess(r.seconds, 30)
         self.assertEqual(self.run_one(ctest('gone', [os.path.join(ROOT, 'no-such.exe')])).status, testpool.NOT_RUN)
+
+    def test_resource_lock_property(self):
+        for value in ('one;two;one',['one','two']):
+            tests = [ctest('locked',[self.PY,'-c','pass'],RESOURCE_LOCK=value)]
+            item, = testpool.ctest_jobs(tests,None,{},{},ROOT)
+            self.assertEqual(item.resources,{'one','two'})
+            self.assertFalse(item.serial)
+            self.assertEqual(item.run()[0],testpool.PASSED)
 
     def test_serial_property(self) -> None:
         for value, expect in [(True,True),('ON',True),('1',True),('OFF',False),(False,False),(None,False)]:
