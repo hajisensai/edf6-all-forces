@@ -25,6 +25,7 @@ struct Totals {
     bool used=false,failed=false;
     std::uint64_t owners=0,joined=0,depthBytes=0;
     unsigned longest=0,reused=0,mixedExact=0;
+    std::uint64_t lists=0,saved=0,fieldReplay=0;
     std::uint64_t fieldSeen=0,fieldIndices=0,fieldAccepted=0,fieldNative=0,fieldNativeIndices=0,mixed=0;
     bool Choose(unsigned view,bool possible) noexcept {
         if(possible)++viewModels;
@@ -62,11 +63,12 @@ struct Run {
         if(!count)return;
         auto& t=*total;
         t.used=true;
-        t.fallback+=result.replayed ? count : 0u;
+        if(result.replayed){t.fallback+=count-fields;t.fieldReplay+=fields;}
         if(result.failure)Refusal(result);
         if(result.copiedDepth) {
             ++t.batches;t.owners+=owners;t.joined+=owners>1;t.reused+=result.reusedDepth;
             t.depthBytes+=std::uint64_t(result.width)*result.height*8;
+            t.lists+=result.reusedCommands;t.saved+=result.savedGeometry;
             if(owners>t.longest)t.longest=owners;
             if(fields && count>fields){++t.mixed;t.mixedExact+=result.Exact();}
             if(!proof) {
@@ -238,10 +240,10 @@ void BeginView() noexcept {
                 "accepted=%llu batches=%llu native=%llu nativeIndices=%llu replayed=%llu "
                 "refused=%u tests=%u exact=%u proof=%d owners=%llu merged=%llu longest=%u reused=%u depthBytes=%llu "
                 "fieldSeen=%llu fieldIndices=%llu fieldAccepted=%llu fieldNative=%llu fieldNativeIndices=%llu "
-                "mixed=%llu mixedExact=%u",i*3,scene.views,t.models,t.seen,t.indices,
+                "mixed=%llu mixedExact=%u fieldReplayed=%llu reusedLists=%llu savedGeometry=%llu",i*3,scene.views,t.models,t.seen,t.indices,
                 t.eligible,t.batches,t.native,t.nativeIndices,t.fallback,t.rejects,t.tests,t.exact,proof,
                 t.owners,t.joined,t.longest,t.reused,t.depthBytes,t.fieldSeen,t.fieldIndices,t.fieldAccepted,
-                t.fieldNative,t.fieldNativeIndices,t.mixed,t.mixedExact);
+                t.fieldNative,t.fieldNativeIndices,t.mixed,t.mixedExact,t.fieldReplay,t.lists,t.saved);
         t.previous=t.viewModels;t.viewModels=0;t.used=false;
         t.skip=t.previous ? (37*t.tests)%t.previous : 0;
     }

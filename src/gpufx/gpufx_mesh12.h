@@ -70,6 +70,8 @@ struct Stats {
     HRESULT error=S_OK;
     UINT draws=0,indices=0,kinds=0,bytes=0,width=0,height=0,slice=0,changed11=0,changed12=0,different=0;
     UINT x=0,y=0,reference=0,candidate=0;
+    std::uint64_t savedGeometry=0;
+    bool reusedCommands=false;
     bool executed=false,replayed=false,compared=false,copiedDepth=false,reusedDepth=false;
     bool Exact() const noexcept {
         return !failure && executed && compared && changed11 && changed12 && !different;

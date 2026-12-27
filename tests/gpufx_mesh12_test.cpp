@@ -69,7 +69,8 @@ struct Rig {
     static constexpr UINT width=640,height=360;
     ComPtr<ID3D11Buffer> fieldVB,fieldIB;
     ComPtr<ID3D11DepthStencilState> depthState;
-    static UINT Count(unsigned i){return i==5 ? 6144u : 3u;}
+    UINT groundCount=6144;
+    UINT Count(unsigned i) const {return i==5 ? groundCount : 3u;}
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> dc;
     ComPtr<ID3D11Buffer> camera,poses[2],vb[2],ib[2];
@@ -273,6 +274,38 @@ struct Rig {
         std::printf("mesh12 asynchronous array=%d native=%u reused=%u\n",shadow,native,reused);
         return true;
     }
+    bool FreshInputs() {
+        REQUIRE(Surface(false,false));
+        std::vector<float> earlier;
+        // Same buffer identities, new bytes, then a different index
+        // count. Reuse only the completed list with identical commands.
+        for(unsigned step=0;step<4;++step) {
+            groundCount=step>=2 ? 3072u : 6144u;
+            const float top=.6f-.12f*float(step);
+            const Vertex vertices[]{
+                {{-.5f,-.5f,.2f},{.1f,.2f,.3f,.4f},{0,1,2,3}},
+                {{0.f,top,.3f},{.1f,.2f,.3f,.4f},{0,1,2,3}},
+                {{.5f,-.5f,.4f},{.1f,.2f,.3f,.4f},{0,1,2,3}}};
+            dc->UpdateSubresource(vb[0].Get(),0,nullptr,vertices,0,0);
+            for(UINT i=0;i<10;++i){Bind(1.f,i);dc->DrawIndexed(Count(i),0,0);}
+            std::vector<float> stock,actual;
+            UINT64 expected=0,seen=0;
+            REQUIRE(After());REQUIRE(Read(stock,expected));REQUIRE(expected && stock!=earlier);
+            Stats s{};
+            REQUIRE(renderer.Begin(dc.Get(),false,s));
+            for(UINT i=0;i<10;++i){Bind(1.f,i);REQUIRE(renderer.Capture(Count(i),s));}
+            renderer.End(s);
+            REQUIRE(!s.failure && s.copiedDepth && !s.replayed);
+            REQUIRE(s.savedGeometry==732);
+            if(step==2)REQUIRE(!s.reusedCommands);
+            if(step==1 || step==3)REQUIRE(s.reusedCommands);
+            REQUIRE(After());REQUIRE(Read(actual,seen));REQUIRE(seen==expected && stock==actual);
+            earlier=stock;
+            std::printf("mesh12 changed source count=%u reusedList=%d saved=%llu\n",
+                        groundCount,s.reusedCommands,s.savedGeometry);
+        }
+        groundCount=6144;return true;
+    }
     bool Run(bool shadow,bool shared,float clear) {
         REQUIRE(Surface(shadow,shared));
         for(UINT i=0;i<10;++i){Bind(clear,i);dc->DrawIndexed(Count(i),0,0);}
@@ -320,6 +353,7 @@ int main(int argc,char** argv) {
         for(bool shadow:{false,true})for(bool shared:{false,true})for(float clear:{1.f,.31f,0.f})
             if(!rig.Run(shadow,shared,clear))return 3;
         for(bool shadow:{false,true})if(!rig.Burst(shadow))return 4;
+        if(!rig.FreshInputs())return 5;
     }
     std::puts("mesh12 ok");
     return 0;

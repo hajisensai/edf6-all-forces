@@ -157,7 +157,7 @@ struct BatchDraw {
     D3D11_VIEWPORT viewport{};
     DXGI_FORMAT index=DXGI_FORMAT_UNKNOWN;
     UINT count=0,stride=0,vbBytes=0,ibBytes=0,system=0,palette=0,vertex=0,indices=0;
-    bool newVertex=true;
+    bool newVertex=true,newIndex=true;
 };
 struct Target {
     ComPtr<ID3D11DepthStencilView> view;
@@ -165,6 +165,48 @@ struct Target {
     ComPtr<ID3D12Resource> gpu;
     UINT width=0,height=0,slice=0;
     bool reused=false;
+};
+// No COM references to source geometry survive End. All captures of
+// the exact same buffer in this ordered, immutable geometry interval
+// copy its whole size from byte 0. Hash collisions only forgo a copy
+// saving. Poses and camera constants deliberately never use this table.
+struct Placement {
+    struct Entry { ID3D11Buffer* object;UINT offset; };
+    std::array<Entry,256> entries{};
+    UINT64 cursor=0;
+    UINT64 saved=0;
+    UINT Put(ID3D11Buffer* object,UINT bytes,bool& copy) noexcept {
+        const auto key=UINT((reinterpret_cast<std::uintptr_t>(object)>>4)*0x9E3779B97F4A7C15ull>>56);
+        copy=true;
+        for(UINT i=0;i<8;++i) {
+            auto& entry=entries[(key+i)%entries.size()];
+            if(entry.object==object) {
+                copy=false;saved+=bytes;return entry.offset;
+            }
+            if(!entry.object){entry={object,UINT(cursor)};break;}
+        }
+        const UINT pos=UINT(cursor);cursor=(cursor+bytes+3)&~UINT64(3);
+        return pos;
+    }
+};
+// This is the complete set of variable graphics command arguments.
+// The PSO is owned by pipelines, and all addresses refer to the same
+// GPU atlas generation until Grow invalidates every saved command.
+struct Encoded {
+    ID3D12PipelineState* pso;
+    D3D11_VIEWPORT viewport;
+    DXGI_FORMAT index;
+    UINT stride,vbBytes,ibBytes,system,palette,paletteBytes,vertex,indices,count;
+    explicit Encoded(const BatchDraw& d) noexcept :
+        pso(d.pso),viewport(d.viewport),index(d.index),stride(d.stride),vbBytes(d.vbBytes),ibBytes(d.ibBytes),
+        system(d.system),palette(d.palette),paletteBytes(d.state.kind==Kind::rigid ? 256u : kPaletteBytes),
+        vertex(d.vertex),indices(d.indices),count(d.count) {}
+    bool Same(const Encoded& b) const noexcept {
+        return pso==b.pso && !std::memcmp(&viewport,&b.viewport,sizeof(viewport)) && index==b.index &&
+               stride==b.stride && vbBytes==b.vbBytes && ibBytes==b.ibBytes && system==b.system &&
+               palette==b.palette && paletteBytes==b.paletteBytes && vertex==b.vertex &&
+               indices==b.indices && count==b.count;
+    }
 };
 struct Slot {
     ComPtr<ID3D12CommandAllocator> allocator;
@@ -175,6 +217,13 @@ struct Slot {
     ComPtr<ID3D12DescriptorHeap> palettes;
     UINT capacity=0;
     UINT64 done=0;
+    UINT rows=0;
+    std::vector<Encoded> commands;
+    bool Matches(ID3D12Resource* target,UINT size,const std::vector<BatchDraw>& draws) const noexcept {
+        if(!rows || rows!=size || depth.Get()!=target || commands.size()!=draws.size())return false;
+        for(std::size_t i=0;i<draws.size();++i)if(!commands[i].Same(Encoded(draws[i])))return false;
+        return true;
+    }
 };
 struct Atlas {
     ComPtr<ID3D11Buffer> raw;
@@ -491,22 +540,21 @@ struct Renderer::Impl {
         }
     }
     bool Distribution(Stats& s) noexcept {
-        UINT64 cursor=0;
+        Placement placement{};
+        auto& cursor=placement.cursor;
         for(std::size_t i=0;i<draws.size();++i) {
             auto& d=draws[i];
             const auto& cb=constants[i];
             d.system=UINT(cursor);cursor=(cursor+cb.system+255)&~UINT64(255);
             d.palette=UINT(cursor);
             cursor+=d.state.kind==Kind::rigid ? 256u : kPaletteBytes;
-            d.newVertex=!i || d.vb.Get()!=draws[i-1].vb.Get();
-            if(d.newVertex) {
-                d.vertex=UINT(cursor);
-                cursor=(cursor+d.vbBytes+3)&~UINT64(3);
-            } else d.vertex=draws[i-1].vertex;
-            d.indices=UINT(cursor);cursor=(cursor+d.ibBytes+255)&~UINT64(255);
+            d.vertex=placement.Put(d.vb.Get(),d.vbBytes,d.newVertex);
+            d.indices=placement.Put(d.ib.Get(),d.ibBytes,d.newIndex);
+            cursor=(cursor+255)&~UINT64(255);
             if(cursor>UINT64(kPitch)*kMaxRows)return Fail(s,"transfer span");
             ++s.draws;s.indices+=d.count;s.kinds|=1u<<UINT(d.state.kind);
         }
+        s.savedGeometry=placement.saved;
         s.bytes=UINT((cursor+kPitch-1)/kPitch)*kPitch;
         return true;
     }
@@ -543,6 +591,7 @@ struct Renderer::Impl {
         d.Format=DXGI_FORMAT_UNKNOWN;d.Flags=D3D12_RESOURCE_FLAG_NONE;d.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
         MESH12_CHECK(device->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&d,D3D12_RESOURCE_STATE_COMMON,
                      nullptr,IID_PPV_ARGS(&fresh.geometry)),"native geometry");
+        for(auto& slot:slots)slot.rows=0; // Command lists name the old atlas and vertex addresses.
         fresh.capacity=amount;atlas=std::move(fresh);
         return true;
     }
@@ -558,7 +607,7 @@ struct Renderer::Impl {
             if(d.state.kind!=Kind::rigid && cb.palette<kPaletteBytes)copy(d.palette,zeros.Get());
             copy(d.palette,cb.b1.Get());
             if(d.newVertex)copy(d.vertex,d.vb.Get());
-            copy(d.indices,d.ib.Get());
+            if(d.newIndex)copy(d.indices,d.ib.Get());
         }
         dc->CSSetShader(pack.Get(),nullptr,0);
         dc->CSSetShaderResources(0,1,atlas.source.GetAddressOf());
@@ -567,6 +616,12 @@ struct Renderer::Impl {
         dc->ClearState();
     }
     bool Record(Slot& slot,UINT rows,Stats& s) noexcept {
+        slot.rows=0;
+        slot.commands.clear();
+        try {
+            slot.commands.reserve(draws.size());
+            for(const auto& draw:draws)slot.commands.emplace_back(draw);
+        }catch(...){return Fail(s,"binding list",E_OUTOFMEMORY);}
         if(slot.capacity<draws.size()) {
             slot.palettes.Reset();slot.capacity=0;
             D3D12_DESCRIPTOR_HEAP_DESC desc{};
@@ -616,7 +671,7 @@ struct Renderer::Impl {
         const D3D12_RECT clip{0,0,LONG(target.width),LONG(target.height)};
         list->RSSetScissorRects(1,&clip);
         ID3D12PipelineState* bound=nullptr;
-        for(const auto& d:draws) {
+        for(const auto& d:slot.commands) {
             if(bound!=d.pso){list->SetPipelineState(d.pso);bound=d.pso;}
             const auto& v=d.viewport;
             const D3D12_VIEWPORT vp{v.TopLeftX,v.TopLeftY,v.Width,v.Height,v.MinDepth,v.MaxDepth};
@@ -624,7 +679,7 @@ struct Renderer::Impl {
             const D3D12_VERTEX_BUFFER_VIEW vertex{gpu+d.vertex,d.vbBytes,d.stride};
             const D3D12_INDEX_BUFFER_VIEW index{gpu+d.indices,d.ibBytes,d.index};
             list->IASetVertexBuffers(0,1,&vertex);list->IASetIndexBuffer(&index);
-            const D3D12_CONSTANT_BUFFER_VIEW_DESC desc{gpu+d.palette,d.state.kind==Kind::rigid ? 256u : kPaletteBytes};
+            const D3D12_CONSTANT_BUFFER_VIEW_DESC desc{gpu+d.palette,d.paletteBytes};
             device->CreateConstantBufferView(&desc,cb);
             list->SetGraphicsRootConstantBufferView(0,gpu+d.system);
             list->SetGraphicsRootDescriptorTable(1,table);
@@ -633,6 +688,7 @@ struct Renderer::Impl {
         }
         barrier(slot.depth.Get(),depth,common);barrier(geometry,read,common);
         MESH12_CHECK(list->Close(),"close");
+        slot.rows=rows;
         return true;
     }
     bool Compare(Stats& s) noexcept {
@@ -665,8 +721,18 @@ struct Renderer::Impl {
     }
     bool Submit(Stats& s) noexcept {
         const UINT rows=s.bytes/kPitch;
-        auto& slot=slots[serial%slots.size()];
-        if(!Grow(rows,s) || !Record(slot,rows,s))return false;
+        if(!Grow(rows,s))return false;
+        const auto completed=done->GetCompletedValue();
+        if(completed==UINT64_MAX)return Fail(s,"removed during capture",DXGI_ERROR_DEVICE_REMOVED);
+        Slot* choice=nullptr;
+        for(auto& candidate:slots) {
+            if(candidate.done>completed)continue;
+            if(candidate.Matches(target.gpu.Get(),rows,draws)){choice=&candidate;s.reusedCommands=true;break;}
+            if(!choice || candidate.done<choice->done)choice=&candidate;
+        }
+        if(!choice)return Fail(s,"ring busy",DXGI_ERROR_WAS_STILL_DRAWING);
+        auto& slot=*choice;
+        if(!s.reusedCommands && !Record(slot,rows,s))return false;
         Scope scope(dc.Get(),isolated.Get());
         Pack(rows);
         const auto next=serial+1;
@@ -716,7 +782,9 @@ bool Renderer::Begin(ID3D11DeviceContext* dc,bool proof,Stats& s) noexcept {
     const auto completed=r.done->GetCompletedValue();
     if(completed==UINT64_MAX || FAILED(r.device->GetDeviceRemovedReason()) || FAILED(r.host->GetDeviceRemovedReason()))
         return Fail(s,"device removed",DXGI_ERROR_DEVICE_REMOVED);
-    if(completed<r.slots[r.serial%r.slots.size()].done)return Fail(s,"ring busy",DXGI_ERROR_WAS_STILL_DRAWING);
+    bool available=false;
+    for(const auto& slot:r.slots)available|=slot.done<=completed;
+    if(!available)return Fail(s,"ring busy",DXGI_ERROR_WAS_STILL_DRAWING);
     r.active=true;r.proof=proof;
     return true;
 }
