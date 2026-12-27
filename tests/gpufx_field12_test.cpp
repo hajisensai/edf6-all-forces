@@ -152,7 +152,12 @@ struct Rig {
         return true;
     }
     bool Verify(const Programs& code) {
+        if(renderer.DirectComplete())return false;
         for(unsigned i=0;i<6;++i) {
+            // The preceding staging read is complete. A copied target
+            // must still never qualify for an additional handoff.
+            if(i && renderer.DirectComplete()!=shared)return false;
+            frame.additional=i!=0 && shared;
             float cb[152]{};
             cb[0]=cb[5]=cb[10]=cb[15]=1.f;
             cb[3]=.13f*float(i)-.24f;cb[7]=.02f*float(i);
@@ -188,7 +193,10 @@ struct Rig {
             if(!renderer.Run(dc.Get(),code,frame,stats)) {
                 std::printf("field12 refused %s %08lX\n",stats.failure ? stats.failure : "unknown",stats.error);return false;
             }
-            if(i==5)renderer.Reset();
+            if(i==5) {
+                renderer.Reset();
+                if(renderer.DirectComplete())return false;
+            }
             if(!Read(actual))return false;
             unsigned filled=0,changed=0;
             for(std::size_t j=0;j<expected.size();++j) {

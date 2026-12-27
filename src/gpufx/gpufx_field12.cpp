@@ -375,6 +375,7 @@ struct Renderer::Impl {
         const auto completed=done->GetCompletedValue();
         if(completed==UINT64_MAX || FAILED(device->GetDeviceRemovedReason()) || FAILED(graphics->GetDeviceRemovedReason()))
             return Check(DXGI_ERROR_DEVICE_REMOVED,"field device removed");
+        if(frame.additional && completed!=serial){stats.failure="field previous submission active";return false;}
         auto& slot=slots[serial%kSlots];
         if(completed<slot.complete){stats.failure="field ring busy";return false;}
         if(!layout.Build(frame)){stats.failure="field source buffers";return false;}

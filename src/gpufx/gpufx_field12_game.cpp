@@ -86,6 +86,31 @@ bool Bytecode(ID3D11DeviceChild* shader,void* code,UINT bytes) noexcept {
 }
 field12::Programs diagnosticCode;
 bool diagnosticReady=false;
+bool trackDepth=false;
+// Only the explicit colour comparison needs to identify whether the
+// exact owner and index buffer previously ran on the native queue.
+struct DepthEvent {
+    const Byte* owner;
+    const ID3D11Buffer* indices;
+    UINT count;
+    bool native=false;
+};
+std::vector<DepthEvent> early;
+bool tracked=true;
+void TrackDepth(ID3D11DeviceContext* dc,const Byte* self,UINT n) noexcept {
+    if(!tracked)return;
+    ComPtr<ID3D11Buffer> ib;
+    dc->IAGetIndexBuffer(&ib,nullptr,nullptr);
+    try {early.push_back({self,ib.Get(),n});}catch(...){tracked=false;}
+}
+const char* DepthSource(ID3D11DeviceContext* dc,const Byte* self,UINT n) noexcept {
+    if(!trackDepth || !tracked)return "unknown";
+    ComPtr<ID3D11Buffer> ib;
+    dc->IAGetIndexBuffer(&ib,nullptr,nullptr);
+    for(auto i=early.rbegin();i!=early.rend();++i)
+        if(i->owner==self && i->indices==ib.Get() && i->count==n)return i->native ? "dx12" : "dx11";
+    return "unseen";
+}
 void RememberDepthPrograms(ID3D11DeviceContext* dc) noexcept {
     if(diagnosticReady)return;
     ComPtr<ID3D11VertexShader> vs;
@@ -105,9 +130,10 @@ void CompareSelectedDepth(ID3D11DeviceContext* dc,UINT n,const unsigned char* se
         proof.samples11!=proof.result.samples || proof.different ? "different" :
         proof.Exact() ? "identical" : "covered without depth change";
     Log("FIELD12 zproof count=%u world=%d direct=%d samples=%llu/%llu changed=%u/%u different=%u "
-        "maxUlp=%u first=%u,%u z=%.9g/%.9g status=%s hr=%08lX",n,proof.sameWorld,proof.result.directDepth,
+        "maxUlp=%u first=%u,%u z=%.9g/%.9g status=%s hr=%08lX prior=%s",n,proof.sameWorld,proof.result.directDepth,
         proof.samples11,proof.result.samples,proof.changed11,proof.changed12,proof.different,proof.maxUlp,
-        proof.firstX,proof.firstY,double(proof.reference),double(proof.candidate),status,proof.result.error);
+        proof.firstX,proof.firstY,double(proof.reference),double(proof.candidate),status,proof.result.error,
+        DepthSource(dc,self,n));
 }
 using SubmitFn=void(*)(Byte*,Byte*,int);
 bool IsField(const Byte* object) noexcept {
@@ -168,6 +194,23 @@ struct Capture {
     bool previousDirect=false;
     bool replay=false,held=false;
     int pass=0;
+    // Sample full view boundaries rather than assuming that an Umbra
+    // chunk is a frame. Count owners separately from meshes/indices.
+    struct Reach {
+        unsigned blocks=0,active=0,first=0,best=0,bestAt=0,all=0,selected=0,available=0;
+    } reach;
+    unsigned views=0;
+    bool sample=false;
+    void NextView() noexcept {
+        if(!reach.blocks)return;
+        if(sample && reach.active)
+            Log("FIELD12 reach pass=%d view=%u blocks=%u active=%u owners=%u first=%u best=%u at=%u "
+                "onePerBlock=%u selected=%u",pass,views,reach.blocks,reach.active,reach.available,reach.first,
+                reach.best,reach.bestAt,reach.all,reach.selected);
+        ++views;
+        sample=(observe || allowMultiple) && (views<4 || views%127==0);
+        reach={};
+    }
 
     void Clear() noexcept {
         frame.draws.clear();direct.clear();frame.depth.Reset();frame.system.Reset();
@@ -177,20 +220,34 @@ struct Capture {
     void Begin(Byte* commander,int stage) noexcept {
         pass=stage;
         system=commander;first=end=next=0;
+        ++reach.blocks;
         frame.additional=usedView[stage==3];
+        bool eligible=true;
         if(frame.additional) {
             // No CPU polling loop. When this queue is still busy the
             // entire next Umbra block stays on the original DX11 path.
-            if(!previousDirect)return;
-            if(!renderer.DirectComplete()){++busyChecks;return;}
+            eligible=allowMultiple && previousDirect;
+            if(eligible && !renderer.DirectComplete()){++busyChecks;eligible=false;}
+            if(!eligible && !sample)return;
         }
         // Command 4 walks the view list at 0x11E400B, or the shadow
         // list at 0x11E4099. Both use the same FieldRender ZPass.
         list=At<Byte**>(system,pass==3 ? 0x20 : 0x60);
         const auto count=At<std::size_t>(system,pass==3 ? 0x30 : 0x70);
         if(!list || count>65536 || !Readable(list,count*sizeof(Byte*)))return;
-        const auto chosen=field12::Select(count,[&](std::size_t i){return Classify(list[i]);});
+        const auto chosen=field12::Select(count,[&](std::size_t i){
+            const auto kind=Classify(list[i]);
+            if(sample && kind==field12::Submission::terrain)++reach.available;
+            return kind;
+        });
         if(!chosen.terrain)return;
+        if(sample) {
+            ++reach.active;
+            if(!reach.first)reach.first=unsigned(chosen.terrain);
+            if(chosen.terrain>reach.best){reach.best=unsigned(chosen.terrain);reach.bestAt=reach.blocks;}
+            reach.all+=unsigned(chosen.terrain);
+        }
+        if(!eligible)return;
         try {direct.reserve(chosen.terrain);}catch(...){return;}
         first=chosen.first;end=chosen.end;runs=unsigned(chosen.runs);queued=models=grass=0;
     }
@@ -265,6 +322,15 @@ struct Capture {
         if(ok) {
             ++submitted;totalDraws+=stats.issued;totalIndices+=stats.indices;totalRuns+=runs;
             totalDirect+=stats.directDepth;
+            if(trackDepth && !pass && tracked && early.size()>=frame.draws.size()) {
+                const auto offset=early.size()-frame.draws.size();
+                for(std::size_t i=0;i<frame.draws.size();++i) {
+                    auto& event=early[offset+i];
+                    if(event.indices!=frame.draws[i].ib.Get() || event.count!=frame.draws[i].count){tracked=false;break;}
+                    event.native=true;
+                }
+            }
+            if(sample)reach.selected+=unsigned(direct.size());
         } else {
             ++failed;
             if(held) {
@@ -299,7 +365,7 @@ Capture captures[2]; // separate ring, DSV dimensions and counters for each pass
 void Submit(Byte* commander,Byte* obj,int pass) {
     const auto original=reinterpret_cast<SubmitFn>(image+kSubmit);
     const unsigned which=pass==3;
-    if(!enabled[which] || (usedView[which] && !allowMultiple) || (pass && pass!=3) || !commander) {
+    if(!enabled[which] || (usedView[which] && !allowMultiple && !captures[which].sample) || (pass && pass!=3) || !commander) {
         original(commander,obj,pass);return;
     }
     auto& q=captures[which];
@@ -400,6 +466,7 @@ void Indexed(ID3D11DeviceContext* c,UINT n,unsigned pass,Byte* self) noexcept {
         capture.seenIndices+=n;
     }
     if(observe && !capture.replay && pass<4 && self) {
+        if(!pass && trackDepth)TrackDepth(c,self,n);
         if(!pass || pass==3)RememberDepthPrograms(c);
         if(pass==1) {
             fieldcolor::Observe(c,n,self);
@@ -511,6 +578,9 @@ void BeginNativeField12View() noexcept {
     // A new view starts with the regular single-batch eligibility.
     // Additional batches never initiate a duplicate depth transfer.
     usedView[0]=usedView[1]=false;
+    if(trackDepth){early.clear();tracked=true;}
+    if(enabled[0])captures[0].NextView();
+    if(enabled[1])captures[1].NextView();
 }
 bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share,bool multi) noexcept {
     if((!probe && !enable && !shadow) || !image)return false;
@@ -542,6 +612,9 @@ bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share,bool mul
     const bool shadowEnd=shadowVerified && redirect(kShadowEndCall,kEnd,reinterpret_cast<void*>(&End));
     const bool ok=(depthEnd || shadowEnd) && edf::RedirectToCode(image+kIndexed,call,sizeof(call),entry,sizeof(entry));
     observe=ok && probe && depthEnd;
+    trackDepth=observe && GetEnvironmentVariableW(L"EDF6_FIELD_COLOR12_COMPARE",nullptr,0)>1;
+    wchar_t prior[2]{};
+    const bool legacy=observe && GetEnvironmentVariableW(L"EDF6_FIELD_LEGACY_SPAN",prior,2)==1 && prior[0]==L'1';
     const bool shaders=ok && canDraw &&
         ShaderSite(0x1161E03,0x78,reinterpret_cast<std::uintptr_t>(&Pixel)) &&
         ShaderSite(0x1162143,0x60,reinterpret_cast<std::uintptr_t>(&Vertex));
@@ -551,10 +624,10 @@ bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share,bool mul
     // 0x11E43F0 grows that vector and 0x11E1590 executes it later.
     queueOnly=shaders && Fingerprint(kSubmit,0x146,0xAD11EE92) &&
               Fingerprint(0x11E43F0,0x130,0x557F2096) && Fingerprint(kEnd,0xA0,0x1A256FB9);
-    modelQueue=queueOnly && Fingerprint(0x1711D0,0x190,0x1D11C98B) &&
+    modelQueue=queueOnly && !legacy && Fingerprint(0x1711D0,0x190,0x1D11C98B) &&
                Fingerprint(0x171C70,0xB0,0xEB11178D) && Fingerprint(0x171DD0,0x12,0x81AD5DC7) &&
                At<Byte*>(image,0x178FCB0)==image+0x171DD0;
-    grassQueue=queueOnly && Fingerprint(0x167620,0x1C0,0xF1E42ECE) &&
+    grassQueue=queueOnly && !legacy && Fingerprint(0x167620,0x1C0,0xF1E42ECE) &&
                Fingerprint(0x168820,0x80,0xA8F30FD4) && Fingerprint(0x168D60,0x20,0x977AFE25) &&
                Fingerprint(0x58C70,0x60,0x4D4B0ABF);
     if(share && Fingerprint(kDepthFactory,0x170,0xC60016B4) && Fingerprint(0x1120FD0,0x1F0,0x484AC034)) {
@@ -567,8 +640,8 @@ bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share,bool mul
     if(observe && shaders && share)Log("FIELDCOLOR12 resources=%d",fieldcolor::InstallSharedColours());
     allowMultiple=multi && (directSites[0] || directSites[1]);
     Log("FIELD12 geometry probe installed=%d native=%d verified=%d shadow=%d colourProbe=%d queueOnly=%d shared=%d/%d "
-        "mapQueue=%d grassQueue=%d multi=%d",observe,enabled[0],canDraw,enabled[1],observe && shaders,queueOnly,
-        directSites[0],directSites[1],modelQueue,grassQueue,allowMultiple);
+        "mapQueue=%d grassQueue=%d multi=%d legacy=%d",observe,enabled[0],canDraw,enabled[1],observe && shaders,
+        queueOnly,directSites[0],directSites[1],modelQueue,grassQueue,allowMultiple,legacy);
     return ok && (!enable || enabled[0]) && (!shadow || enabled[1]) && (!probe || observe);
 }
 }
