@@ -1,5 +1,6 @@
 #include "gpufx_field12_game.h"
 #include "gpufx_mesh12_game.h"
+#include "gpufx_ui12_game.h"
 #include "gpufx_field12.h"
 #include "gpufx_field_color12.h"
 #include "gpufx_field_color12_native.h"
@@ -43,6 +44,7 @@ HRESULT STDMETHODCALLTYPE Vertex(ID3D11Device* device,const void* bytes,SIZE_T l
     const auto hr=device->CreateVertexShader(bytes,length,classes,out);
     if(SUCCEEDED(hr) && out && *out && !classes) {
         mesh12::OnVertex(*out,bytes,length);
+        ui12::Tag(*out,bytes,length);
         if(observe)fieldcolor::OnVertex(*out,bytes,length);
         if(field12::MatchesShader(bytes,length,true))(*out)->SetPrivateData(kProgram,UINT(length),bytes);
     }
@@ -53,6 +55,7 @@ HRESULT STDMETHODCALLTYPE Pixel(ID3D11Device* device,const void* bytes,SIZE_T le
     const auto hr=device->CreatePixelShader(bytes,length,classes,out);
     if(SUCCEEDED(hr) && out && *out && !classes) {
         mesh12::OnPixel(*out,bytes,length);
+        ui12::Tag(*out,bytes,length);
         if(observe)fieldcolor::OnPixel(*out,bytes,length);
         if(field12::MatchesShader(bytes,length,false))(*out)->SetPrivateData(kProgram,UINT(length),bytes);
     }
@@ -716,6 +719,7 @@ bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share,bool mul
     laterOnly=preferDense && delayed;
     if(shaders)mesh12::Install(observe,enabled[0],enabled[1],
         field12::PreferDense(enabled[0],true,legacy,trackDepth,denseSweep));
+    if(observe && shaders)ui12::Install();
     Log("FIELD12 geometry probe installed=%d native=%d verified=%d shadow=%d colourProbe=%d queueOnly=%d shared=0/0 "
         "mapQueue=%d grassQueue=%d multi=0 legacy=%d requestedMulti=%d limit=1 depth=private dense=%d denseSweep=%d laterOnly=%d",
         observe,enabled[0],canDraw,enabled[1],observe && shaders,queueOnly,modelQueue,grassQueue,legacy,multi,
