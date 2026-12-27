@@ -84,21 +84,11 @@ inline __m128 Project(__m128 dx,__m128 dy,__m128 dz,__m128 p) noexcept {
 struct Directions {
     __m128 amin,amax,bx,by,bz,length;
 };
-template<bool basis=false> inline Directions Prepare(const float* a,unsigned na,__m128 start,__m128 end,__m128 x,__m128 y,__m128 z) noexcept {
+inline Directions Prepare(const float* a,unsigned na,__m128 start,__m128 end,__m128 x,__m128 y,__m128 z) noexcept {
     const auto p=_mm_loadu_ps(a),q=_mm_loadu_ps(a+3),r=Last(a+6);
     const auto u=_mm_sub_ps(q,p),v=_mm_sub_ps(r,q),w=_mm_sub_ps(p,r);
-    __m128 dx,dy,dz,discard;
-    if constexpr (basis) {
-        // Test three additional directions, the columns of the B->A
-        // basis, and the other triangle's face (or an edge cross for a
-        // triangle). These are merely candidate directions. Project both
-        // bodies, so correctness does not rely on an orthogonal transform.
-        dx=x;dy=y;dz=z;
-        discard=na==4 ? Cross3(v,_mm_sub_ps(Last(a+9),r)) : Cross3(u,y);
-    } else {
-        dx=Cross3(u,v);
-        dy=Cross3(dx,u);dz=Cross3(dx,v);discard=Cross3(dx,w);
-    }
+    auto dx=Cross3(u,v);
+    auto dy=Cross3(dx,u),dz=Cross3(dx,v),discard=Cross3(dx,w);
     _MM_TRANSPOSE4_PS(dx,dy,dz,discard);
     const auto sign=_mm_set1_ps(-0.f);
     const auto length=_mm_add_ps(_mm_add_ps(_mm_andnot_ps(sign,dx),_mm_andnot_ps(sign,dy)),_mm_andnot_ps(sign,dz));
@@ -136,9 +126,9 @@ struct LastFace {
     float points[12];
     unsigned char transform[offsetof(Query,translation)];
     SweptFace sweep;
-    Directions directions,boxDirections;
-    unsigned count=0,seen=0,reused=0,boxSeparated=0;
-    bool ready=false,boxReady=false;
+    Directions directions;
+    unsigned count=0,seen=0,reused=0;
+    bool ready=false;
     // Compare all 116 or 128 key bytes with SSE2. Triangles end at byte 36,
     // so overlap the middle and last vector rather than fetching a fourth vertex.
     bool Matches(const float* a,unsigned na,const Query& query) const noexcept {
@@ -165,7 +155,7 @@ struct LastFace {
         std::memcpy(points,a,na*12);
         std::memcpy(transform,&query,sizeof(transform));
         sweep=Sweep(a,na,query);
-        ready=boxReady=false;
+        ready=false;
     }
 };
 inline bool FaceGap(const Directions& shape,__m128 lo,__m128 hi,__m128 pad) noexcept {
@@ -183,7 +173,25 @@ inline bool FaceGap(const Directions& shape,__m128 lo,__m128 hi,__m128 pad) noex
     return _mm_movemask_ps(_mm_and_ps(stable,_mm_cmpgt_ps(gap,margin)))!=0;
 }
 
-inline bool Apart(const float* a,unsigned na,const float* b,unsigned nb,const Query& q,float fraction,bool second,
+// B may be a bevelled convex body. Its enclosing box can cross
+// an inclined plane even if every vertex stays on the far side.
+// Keep a direction only while the whole convex support stays
+// outside one of the expanded half spaces. No vertex order assumed.
+inline bool VertexGap(const Directions& shape,const float* b,__m128 offset,__m128 pad) noexcept {
+    const auto& [amin,amax,bx,by,bz,length]=shape;
+    const auto margin=_mm_mul_ps(length,_mm_add_ps(pad,_mm_set1_ps(.05f)));
+    const auto stable=_mm_and_ps(_mm_cmpgt_ps(length,_mm_set1_ps(.0001f)),_mm_cmplt_ps(length,_mm_set1_ps(1.e12f)));
+    auto less=stable,more=stable;
+    for(unsigned i=0;i<8;++i) {
+        const auto v=i==7 ? Last(b+21) : _mm_loadu_ps(b+i*3);
+        const auto p=Project(bx,by,bz,_mm_sub_ps(v,offset));
+        less=_mm_and_ps(less,_mm_cmpgt_ps(_mm_sub_ps(amin,p),margin));
+        more=_mm_and_ps(more,_mm_cmpgt_ps(_mm_sub_ps(p,amax),margin));
+        if(!_mm_movemask_ps(_mm_or_ps(less,more)))return false;
+    }
+    return true;
+}
+template<bool refine=false> inline bool Apart(const float* a,unsigned na,const float* b,unsigned nb,const Query& q,float fraction,bool second,
                   float threshold=2.0f,bool* plane=nullptr,LastFace* cache=nullptr) noexcept {
     if(second && !(threshold>=-1.0f && threshold<=1.0f))return false;
     if(nb!=8 || (na!=3 && na!=4) || !(fraction>=0 && fraction<=1.0f))return false;
@@ -218,13 +226,11 @@ inline bool Apart(const float* a,unsigned na,const float* b,unsigned nb,const Qu
     const auto start=_mm_loadu_ps(q.origin),end=_mm_add_ps(start,_mm_loadu_ps(q.motion));
     if(cache) {
         if(!cache->ready){cache->directions=Prepare(a,na,start,end,x,y,z);cache->ready=true;}
-        if(!FaceGap(cache->directions,lo,hi,pad)) {
-            if(!cache->boxReady){cache->boxDirections=Prepare<true>(a,na,start,end,x,y,z);cache->boxReady=true;}
-            if(!FaceGap(cache->boxDirections,lo,hi,pad))return false;
-            ++cache->boxSeparated;
-        }
-    } else if(!FaceGap(Prepare(a,na,start,end,x,y,z),lo,hi,pad) &&
-              !FaceGap(Prepare<true>(a,na,start,end,x,y,z),lo,hi,pad))return false;
+        if(!FaceGap(cache->directions,lo,hi,pad) && (!refine || !VertexGap(cache->directions,b,tr,pad)))return false;
+    } else {
+        const auto axes=Prepare(a,na,start,end,x,y,z);
+        if(!FaceGap(axes,lo,hi,pad) && (!refine || !VertexGap(axes,b,tr,pad)))return false;
+    }
     if(plane)*plane=true;
     return true;
 }
