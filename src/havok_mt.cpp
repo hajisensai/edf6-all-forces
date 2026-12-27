@@ -414,7 +414,6 @@ extern "C" __declspec(dllexport) bool __cdecl EDF6VehicleCrew_LandshipGroundV1(
 // overlap the queue's sleeps and must not be added to those waits.
 void ReportWorldTasks(double tickMs) noexcept {
     solvepairs::ReportWindow();
-    hittrial::Report(tickMs);
     terrainbatch::Report(tickMs);
     for(std::size_t i=0;i<havokmt::kWorldTaskCount;++i) {
         auto& cost=worldCost[i];
@@ -455,7 +454,7 @@ bool InstallHavokMultithread() noexcept {
         kStepSite.call,kResetSites[0].call,kResetSites[1].call);
     if(Cfg().debug)InstallProbe();
     solvepairs::Install();
-    hittrial::Install();
+    hitlists::Install();
     terrainbatch::enabled=terrainbatch::Supported();
     Log("HAVOKMT terrain query batch supported=%d",terrainbatch::enabled);
     return true;

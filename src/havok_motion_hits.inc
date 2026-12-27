@@ -1,74 +1,27 @@
-// Native full motion casts issue synchronous broad-phase queries over
-// the expanded swept AABB. Trial in combat profiling only. Both groups
-// use exactly one original query per request, in the original order.
-namespace hittrial {
+// ProcessFullCasts may issue several synchronous AABB queries per
+// motion. The list is consumed, cleared and released at 0xEC24E1
+// before the next one. The native collector appends to caller storage
+// and uses its own growth path if the inline capacity is exceeded.
+namespace hitlists {
 constexpr unsigned kMotionCall=0xE81F2D,kMotion=0xEC1480,kQueryCall=0xEC23F6,kQuery=0xE4D480;
 using MotionFn=void(*)(void*,unsigned,void*);
 using QueryFn=void(*)(void*,const void*,void*);
-struct Cost {
-    unsigned calls=0,hits=0,kept=0,grew=0;
-    LONGLONG ticks=0;
-};
-struct Series {
-    motionhits::Scratch buffer;
-    Cost cost[2];
-};
-thread_local Series* active=nullptr;
-thread_local unsigned sequence=0x705533u;
-struct Totals {
-    std::atomic<unsigned> calls{0},hits{0},kept{0},grew{0};
-    std::atomic<LONGLONG> ticks{0};
-} totals[2];
-
+thread_local motionhits::Scratch* active=nullptr;
 void Query(void* world,const void* input,void* output) {
-    const auto native=reinterpret_cast<QueryFn>(image+kQuery);
-    auto* const trial=active;
-    if(!trial || At<const void*>(world,0)!=image+0x18BC9C0)return native(world,input,output);
-    const auto* phase=At<const unsigned char*>(world,0x4C0);
-    if(!phase || At<const void*>(phase,0)!=image+0x1C21450)return native(world,input,output);
-    // Local sequence only. Do not read or consume the simulation RNG.
-    sequence^=sequence<<13;sequence^=sequence>>17;sequence^=sequence<<5;
-    const bool offer=(sequence&1)!=0;
-    LARGE_INTEGER start{},end{};
-    QueryPerformanceCounter(&start);
-    const bool local=offer && trial->buffer.Offer(output);
-    native(world,input,output);
-    QueryPerformanceCounter(&end);
-    if(offer && !local)return;
-    motionhits::Hits list;
-    std::memcpy(&list,output,sizeof list);
-    auto& entry=trial->cost[local ? 1 : 0];
-    entry.ticks+=end.QuadPart-start.QuadPart;
-    ++entry.calls;
-    entry.hits+=static_cast<unsigned>(list.size);
-    if(list.size>0 && list.data==trial->buffer.ids)++entry.kept;
-    if(list.data && list.data!=trial->buffer.ids)++entry.grew;
+    if(active && At<const void*>(world,0)==image+0x18BC9C0) {
+        const auto* phase=At<const unsigned char*>(world,0x4C0);
+        if(phase && At<const void*>(phase,0)==image+0x1C21450)active->Offer(output);
+    }
+    reinterpret_cast<QueryFn>(image+kQuery)(world,input,output);
 }
 void Motion(void* simulation,unsigned motion,void* work) {
+    const auto native=reinterpret_cast<MotionFn>(image+kMotion);
+    if(!solvepairs::mode.load(std::memory_order_acquire))return native(simulation,motion,work);
     auto* const previous=active;
-    alignas(16) Series trial;
-    active=&trial;
-    __try {reinterpret_cast<MotionFn>(image+kMotion)(simulation,motion,work);}
+    alignas(16) motionhits::Scratch scratch;
+    active=&scratch;
+    __try {native(simulation,motion,work);}
     __finally {active=previous;}
-    for(unsigned i=0;i<2;++i) {
-        const auto& cost=trial.cost[i];
-        if(!cost.calls)continue;
-        auto& t=totals[i];
-        t.calls.fetch_add(cost.calls,std::memory_order_relaxed);
-        t.hits.fetch_add(cost.hits,std::memory_order_relaxed);
-        t.kept.fetch_add(cost.kept,std::memory_order_relaxed);
-        t.grew.fetch_add(cost.grew,std::memory_order_relaxed);
-        t.ticks.fetch_add(cost.ticks,std::memory_order_relaxed);
-    }
-}
-void Report(double tickMs) noexcept {
-    for(unsigned i=0;i<2;++i) {
-        auto& t=totals[i];
-        const auto calls=t.calls.exchange(0);
-        if(calls)Log("PERF HITARRAY local=%u calls=%u hits=%u kept=%u heap=%u ms=%.5f",
-                     i,calls,t.hits.exchange(0),t.kept.exchange(0),t.grew.exchange(0),
-                     static_cast<double>(t.ticks.exchange(0))*tickMs);
-    }
 }
 bool Supported() noexcept {
     // Input, output, traversal, collector, allocator growth and release
@@ -91,13 +44,12 @@ bool Supported() noexcept {
            At<const void*>(image,0x1C21450+0x78)==image+0x16060A0;
 }
 void Install() noexcept {
-    if(!Cfg().debug || !Cfg().perfCombat || Cfg().perfProbe>=2 || !Cfg().havokCastCull || !usePool)return;
+    if(!solvepairs::installed)return;
     if(!Supported()){Log("HAVOKMT motion hit list: signature mismatch, original storage retained");return;}
+    // Either hook alone leaves allocation to the original collector.
     bool motion=false,query=false;
-    // A query can borrow only within Motion. Either hook alone leaves
-    // the storage unchanged. The profiler chains on top of Motion.
-    if(RedirectCall(image+kMotionCall,image+kMotion,reinterpret_cast<void*>(&Motion),motion))
-        RedirectCall(image+kQueryCall,image+kQuery,reinterpret_cast<void*>(&Query),query);
-    Log("HAVOKMT motion hit list trial motion=%d query=%d inline=%u",motion,query,motionhits::kLocalIds);
+    if(RedirectCall(image+kQueryCall,image+kQuery,reinterpret_cast<void*>(&Query),query))
+        RedirectCall(image+kMotionCall,image+kMotion,reinterpret_cast<void*>(&Motion),motion);
+    Log("HAVOKMT motion hit list motion=%d query=%d inline=%u",motion,query,motionhits::kLocalIds);
 }
-} // namespace hittrial
+} // namespace hitlists
