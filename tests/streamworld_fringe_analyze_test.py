@@ -58,6 +58,26 @@ class AirEvidence(unittest.TestCase):
         self.assertEqual(evidence['vents'], [])
         self.assertNotIn('sealed_halls', summary(AIR.splitlines())['air'][0])
 
+    def test_sealed_gate_requires_real_matching_coverage(self):
+        from atmosphere_run import sealed_evidence, summary
+        row = AIR.splitlines()[0] + ' speed=4.25 rooms=21 bounded_rooms=3 sealed_halls=1 sealed_panes=12 sealed_m3=288.0'
+        ear = 'WIND listener=0 air=0,0,0 gpu=1 rel=2.0'
+        sample = 'WIND sealed center=(1,2,3) isolated=1 room=(0,0,0) ambient=(-0.2,0,1) dT=0.0'
+        self.assertTrue(sealed_evidence(summary([row, sample, ear])))
+        for bad in ([row, sample], [row, sample, ear.replace('gpu=1', 'gpu=0')], [row, ear],
+                    [row, sample.replace('-0.2,0,1', '0,0,0'), ear],
+                    [row.replace('speed=4.25', 'speed=0'), sample, ear],
+                    [row.replace('sealed_halls=1', 'sealed_halls=0'), sample, ear],
+                    [row.replace('bounded_rooms=3', 'bounded_rooms=0'), sample, ear],
+                    [row.replace('sealed_m3=288.0', 'sealed_m3=0'), sample, ear],
+                    [row.replace('sealed_panes=12', 'sealed_panes=0'), sample, ear],
+                    [row, sample.replace('isolated=1', 'isolated=0'), ear],
+                    [row, sample.replace('room=(0', 'room=(0.01'), ear],
+                    [row, sample.replace('ambient=(-0.2', 'ambient=(nan'), ear],
+                    [row, 'GPUFX world map OTHER:', sample, ear], [sample, row, ear],
+                    [row, AIR.splitlines()[1], sample, ear]):
+            self.assertFalse(sealed_evidence(summary(bad)), bad)
+
     def test_two_open_mouths_do_not_prove_through_flow(self):
         from atmosphere_run import summary
         base = AIR.splitlines()[0]

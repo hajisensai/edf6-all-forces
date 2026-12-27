@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import time
@@ -24,6 +25,28 @@ def digest(path: Path):
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
 
 
+def sealed_evidence(entry: dict) -> bool:
+    """Require a live probe and a nonzero outside comparison at a measured sealed volume."""
+    if not (entry.get('listener_updates', 0) > 0 and entry.get('field_samples', 0) > 0):
+        return False
+    compared = False
+    for cell in entry.get('air', ()):
+        sample = cell.get('sealed_sample')
+        halls = cell.get('sealed_halls', 0)
+        if not halls and sample is None:
+            continue
+        if not (sample and 0 < halls <= cell.get('bounded_rooms', 0) <= cell.get('rooms', 0)
+                and cell.get('sealed_panes', 0) >= halls and cell.get('sealed_m3', 0) > 0
+                and cell.get('serial', 0) > 0 and cell.get('surveyed', 0) > 0
+                and not cell.get('failures', 1) and not cell.get('lost', 1)):
+            return False
+        if sample['isolated'] != 1 or any(sample['room']):
+            return False
+        if cell.get('speed', 0) > 0 and any(sample['ambient']):
+            compared = True
+    return compared
+
+
 def summary(rows: list[str]) -> dict:
     def values(key):
         return [float(m[1]) for row in rows if 'WIND listener=' in row and
@@ -33,9 +56,26 @@ def summary(rows: list[str]) -> dict:
     geometry = [tuple(map(int, m.groups())) for row in rows
                 if (m := re.search(r'GPUFX DXR buildings: (\d+) candidates, (\d+) parts checked, (\d+) MDB matches, (\d+) triangles', row))]
     fields = []
+    current = None
     for row in rows:
+        if 'GPUFX world map ' in row:
+            current = None
+        if 'WIND sealed center=' in row and current is not None:
+            probe = re.search(r'WIND sealed center=\(([^)]+)\) isolated=(\d+) room=\(([^)]+)\) '
+                              r'ambient=\(([^)]+)\) dT=(\S+)', row)
+            if probe:
+                try:
+                    vectors = [list(map(float, probe[i].split(','))) for i in (1, 3, 4)]
+                    heat = float(probe[5])
+                    if math.isfinite(heat) and all(len(v) == 3 and all(map(math.isfinite, v)) for v in vectors):
+                        current['sealed_sample'] = dict(center=vectors[0], isolated=int(probe[2]),
+                                                        room=vectors[1], ambient=vectors[2], dT=heat)
+                except ValueError:
+                    pass
+            current = None
         if 'WIND map serial=' not in row:
             continue
+        current = None
         m = re.search(r'grid=(\d+)x(\d+)x(\d+) bounds=\(([^)]*)\) terrain=(\d+)/(\d+) obstacles=(\d+) '
                       r'houses=(\d+) open=(\d+)/(\d+) flowing=(\d+)',row)
         if not m:
@@ -66,6 +106,7 @@ def summary(rows: list[str]) -> dict:
         if divergence:
             data['divergence_before'],data['divergence_after']=map(float,divergence.groups())
         fields.append(data)
+        current = data
     return {
         'air': fields,
         'passages': [{k:int(v) for k,v in re.findall(r'([a-z_]+)=(\d+)',row)} for row in rows if 'AIR passages ' in row],
@@ -91,6 +132,8 @@ def main():
     ap.add_argument('--rows', default='14,51,120',help='stock indexes or edf41:ROW, separated by commas')
     ap.add_argument('--require-air',action='store_true', help='check that every map has an active whole-map solver')
     ap.add_argument('--require-vent',action='store_true', help='the tour must contain a measured, flowing building aperture')
+    ap.add_argument('--require-sealed', action='store_true',
+                    help='require an isolated six-face room with live air sampling and nonzero outside wind')
     ap.add_argument('--crew', type=Path, default=Path(perfrun.DEFAULT_DLL))
     ap.add_argument('--require-geometry', action='store_true',
                     help='require active ray composition and a resolved MDB building for each selected urban map')
@@ -145,7 +188,7 @@ def main():
                                 evidence['problems'].append('no DXR frames or offscreen triangles')
                             if not any(g['matches'] for g in evidence['geometry']):
                                 evidence['problems'].append('no exact MDB matches for this map')
-                        if args.require_air or args.require_vent:
+                        if args.require_air or args.require_vent or args.require_sealed:
                             cells=evidence['air']
                             if len(cells)<2 or not any(c['surveyed'] and c['total']==c['nx']*c['nz'] for c in cells):
                                 evidence['problems'].append('missing whole-map velocity field or ground survey')
@@ -162,6 +205,8 @@ def main():
                     ini=('Debug=1', 'GpuFxProbe=1', 'WindSound=1', 'PerfProbe=1', *args.ini), during=during,
                     gate=gate, shots=str(out/'shots'), every=5, audible=False, nudge=False)
             finally:
+                if args.require_sealed and not any(sealed_evidence(entry) for entry in result['entries']):
+                    result.setdefault('error', 'no measured sealed volume isolated a live nonzero outdoor air sample')
                 if args.require_vent and not any(entry['vents'] and any(c['flowing'] and c.get('jet',0)>0 and c.get('intake_m3',0)+c.get('out_m3',0)>0
                                                  for c in entry['air']) for entry in result['entries']):
                     result.setdefault('error','no verified open aperture carried air')
