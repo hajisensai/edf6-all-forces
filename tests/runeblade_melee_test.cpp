@@ -1,3 +1,4 @@
+#include "../src/close_combat_logic.h"
 // The RuneBlade's arms, the pure part (src/runeblade_melee_logic.h, src/runeblade_melee_net.h, src/runeblade_ether.h): the
 // rows' names, the gauge, the strike queue, each arm's frames (M1-M5, R2, R3), the ring's path and the ZWRM codec.
 #include "runeblade_melee_logic.h"
@@ -156,6 +157,10 @@ void Stars() {
 void Fallstar() {
     rb::Machine g;rb::Frame f=Base(rb::Arm::fallstar);
     Check(!HoldRelease(g,f,30).velocity && g.phase==rb::Phase::idle,"on the ground: the stock sweep only");
+    rb::Machine early;f.held=true;rb::Step(early,f);
+    f.air=true;rb::Step(early,f);
+    Check(early.phase==rb::Phase::smashCharge,"jump and hammer on the same frame starts charging after liftoff");
+    f.held=false;
     rb::Machine m;f.air=true;f.pos.y=30.0f;
     rb::Out o=HoldRelease(m,f,rb::kSmashMin);
     Check(o.drain && o.velocity && o.vel.y<0.0f && m.phase==rb::Phase::smashFall,"released: drains, falls");
@@ -301,6 +306,11 @@ void FireflyCombo() {
 }  // namespace
 
 int main() {
+    namespace cc=crew::closecombat;
+    Check(cc::Approach(1,2.2f,0.1f,20)==0,"no lunge past close contact");
+    Check(cc::Approach(8,2.2f,0.1f,20)==20,"startup speed capped");
+    Check(std::fabs(cc::Wrap(6.28f))<0.01f,"short turn at yaw seam");
+
     Names();Gauge();QueueRuns();Daybreak();Firmament();Stars();Fallstar();Afterglow();Firefly();Septenary();Codec();Cues();FireflyCombo();
     std::printf("runeblade_melee: %d checks, %d failed\n",checks,failed);
     return failed ? 1 : 0;

@@ -35,19 +35,20 @@ void SendNetwork(Mech& m,unsigned char* v,ULONGLONG ms) noexcept {
     s.motion.heading=m.heading;s.motion.aimPitch=m.aimPitch;s.motion.yawRate=m.yawRate;s.motion.sinceBurst=m.sinceBurst;
     s.motion.gauge=m.fl.gauge;std::memcpy(s.motion.vel,m.fl.vel,12);
     s.arms.charge=m.arms.charge;s.arms.cannonCool=m.arms.cannonCool;s.arms.megaLeft=std::fmax(0.0f,m.arms.megaLeft);
-    s.arms.guardShare=Cfg().sazabiGuardShare;std::memcpy(s.arms.aim,m.arms.aim,12);
+    s.arms.guardShare=Cfg().sazabiGuardShare;std::memcpy(s.arms.aim,m.arms.swing>=0 && m.arms.axeFocus ? m.arms.axePoint : m.arms.aim,12);
     for(int i=0;i<kFunnelCount;++i) {
         const auto& f=m.arms.funnels[i];auto& out=s.funnels[i];
         out.phase=static_cast<std::uint32_t>(f.phase);out.order=f.order;out.shots=f.shots;
         out.recharge=f.recharge;out.sortie=f.sortie;
         std::memcpy(out.at,f.at,12);std::memcpy(out.dir,f.dir,12);std::memcpy(out.vel,f.vel,12);
-        out.target=f.target>=0 && f.target<kFunnelSlots ? SazabiNetReference(m.arms.funnelSlot[f.target]) : -1;
+        out.target=f.target>=0 && f.target<kFunnelSlots ? SazabiNetReference(m.arms.funnelSlot[f.target].obj) : -1;
         s.shots[i].age=EventAge(ms,m.net.shotAt[i]);
     }
     for(int i=0;i<4;++i)s.sounds[i].age=EventAge(ms,m.net.soundAt[i]);
     if(SazabiNetSend(v,s)){m.net.sentAt=ms;m.net.dirty=false;}
 }
 void DropRemoteEffects(Mech& m) noexcept {
+    m.arms.bladeReady=false;
     RoundDrop(m.arms.glow);for(auto& beam:m.arms.mega)RoundDrop(beam);
     if(m.rootOk)Flames(m,m.vehicle,0.0f,true); // NozzleFlames requires real arrays even to write zero levels
     FlareFlames(m.vehicle,nullptr,nullptr,0,GameMs());
@@ -61,6 +62,7 @@ void AcceptNetwork(Mech& m,unsigned char* v,const sazabi_net::State& s,ULONGLONG
         DropView(v);
     }
     if(m.net.source!=s.sender) {
+        m.arms.bladeReady=false;
         std::memset(m.net.shotSeen,0,sizeof(m.net.shotSeen));std::memset(m.net.soundSeen,0,sizeof(m.net.soundSeen));
         m.net.source=s.sender;
     }
@@ -83,7 +85,7 @@ void AcceptNetwork(Mech& m,unsigned char* v,const sazabi_net::State& s,ULONGLONG
         // world-space; a later local authority will acquire its own targets from these positions.
         f.target=-1;
     }
-    for(auto& slot:a.funnelSlot)slot=nullptr;
+    for(auto& slot:a.funnelSlot)slot.Reset();
 }
 void ReplayNetwork(Mech& m,unsigned char* v,ULONGLONG ms) noexcept {
     if(!RemoteFresh(m,v,ms)) {
@@ -98,7 +100,13 @@ void ReplayNetwork(Mech& m,unsigned char* v,ULONGLONG ms) noexcept {
         m.pose.funnelOut[i]=m.rootOk && f.phase!=FunnelPhase::docked && f.phase!=FunnelPhase::launching;
         if(m.pose.funnelOut[i]){ToRoot(m,f.at,m.pose.funnelAt[i]);DirToRoot(m,f.dir,m.pose.funnelDir[i]);}
     }
+    std::memset(m.pose.cutTarget,0,sizeof m.pose.cutTarget);
+    if(m.rootOk && m.pose.swing>=0) {
+        float local[3];ToRoot(m,s.arms.aim,local);
+        if(local[2]>0 && Len(local)<30)std::memcpy(m.pose.cutTarget,local,12);
+    }
     Pose(m,v);
+    CutPath path{};SampleCut(m,path);
     if(m.rootOk)Flames(m,v,0.0f); // no remote loop voice takes the local pilot's single loop channel
     const ULONGLONG elapsed=ms-m.net.receivedAt;
     for(int i=0;i<6;++i) {
@@ -111,7 +119,10 @@ void ReplayNetwork(Mech& m,unsigned char* v,ULONGLONG ms) noexcept {
         const auto& sound=s.sounds[i];
         if(!sound.sequence || sound.sequence==m.net.soundSeen[i])continue;
         m.net.soundSeen[i]=sound.sequence;
-        if(sound.age+elapsed<=kSazabiEventFresh)SazabiSfx(static_cast<SzSfx>(sound.kind),sound.at);
+        if(sound.age+elapsed<=kSazabiEventFresh) {
+            const auto kind=static_cast<SzSfx>(sound.kind);
+            SazabiSfx(kind,sound.at);SazabiFlash(kind,sound.at);
+        }
     }
     if(s.arms.charge>0) {
         if(!RoundSteer(m.arms.glow,s.arms.megaFrom,s.arms.megaEnd[0]))
@@ -120,8 +131,10 @@ void ReplayNetwork(Mech& m,unsigned char* v,ULONGLONG ms) noexcept {
     } else RoundDrop(m.arms.glow);
     for(int i=0;i<kMegaBeams;++i) {
         if(s.arms.megaLeft>0 && elapsed<static_cast<ULONGLONG>(s.arms.megaLeft*1000)) {
-            if(!RoundSteer(m.arms.mega[i],s.arms.megaFrom,s.arms.megaEnd[i]))
-                m.arms.mega[i]=EmcFire(EmcRound::szMega,v,s.arms.megaFrom,s.arms.megaEnd[i],0.0f);
+            float port[3];std::memcpy(port,s.arms.megaFrom,12);
+            if(m.rootOk && m.rigOk)Port(m,i,port);
+            if(!RoundSteer(m.arms.mega[i],port,s.arms.megaEnd[i]))
+                m.arms.mega[i]=EmcFire(EmcRound::szMega,v,port,s.arms.megaEnd[i],0.0f);
             RoundSize(m.arms.mega[i],s.arms.megaSize);
         } else RoundDrop(m.arms.mega[i]);
     }
@@ -143,6 +156,7 @@ bool NetworkFrame(Mech& m,unsigned char* v,ULONGLONG ms) noexcept {
         m.net.remote=true;m.active=false;ReplayNetwork(m,v,ms);return true;
     }
     if(m.net.remote) {
+        ResetPilotInput(m.arms);m.steeringLag=0;
         DropRemoteEffects(m);m.net.remote=false;m.net.sentAt=0;m.net.dirty=true;
         // Local control starts from the received pose/velocity. Each undocked funnel re-plans a path from its
         // current world position, never from a foreign candidate-list index or a missing Bezier control point.

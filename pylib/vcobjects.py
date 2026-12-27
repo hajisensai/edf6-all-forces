@@ -1281,7 +1281,7 @@ SAZABI_CAMERA = (0.0, 26.0, -48.0)                 # over the 25.6 m mech's shou
 # Riding (the MAB's eye and LookTarget, model frame: x left, y up, z forward): behind and over its right shoulder (the
 # funnel packs reach 25.5 m up and the tubes 15 m back), far enough back that the whole mech is in view, feet and all (the
 # simulated riding view, tools/sazabi_pose_view.py cam, 2026-10-07), the ground ahead above it.
-SAZABI_SEAT_CAMERA = ((-8.0, 28.0, -52.0), (0.0, 13.0, 10.0))
+SAZABI_SEAT_CAMERA = ((-8.1, 19.0, -53.7), (-8.1, 13.3, 0.0))
 
 # The Dreadnought (JETS[DREADNOUGHT_JET], src/dreadnought.cpp, docs/plans/dreadnought-plan.md): the Dreadnought game's Jupiter
 # Arms heavy dreadnought, 500 m bow to stern, the player pilots; its archives are pylib/dreadnought_model.py's (built
@@ -3273,24 +3273,25 @@ def check_barrage(files: dict[str, bytes]) -> None:
 SAZABI_RIFLE_STOCK = 'V_506HELI_LASERCANNON01_L.SGO'
 SAZABI_RIFLE_FILE = 'EDF6VC_SZ_RIFLE.SGO'
 SAZABI_MISSILE_FILE = 'EDF6VC_SZ_MISSILE.SGO'
-SAZABI_PINK = (2.6, 0.55, 1.9, 0.6)
+SAZABI_PINK = (1.55, 0.22, 0.76, 0.46)
 # AmmoSize: the stock heli laser's is 0.9; 5 lit the ground pink tens of metres round the shot (its light grows with it)
-SAZABI_RIFLE: dict[str, float] = {'AmmoSize': 2.5, 'AmmoSpeed': 30.0, 'AmmoAlive': 30.0, 'AmmoDamage': 1800.0,
+SAZABI_RIFLE: dict[str, float] = {'AmmoSize': 0.48, 'AmmoSpeed': 36.0, 'AmmoAlive': 22.0, 'AmmoDamage': 360.0,
+                                  'FireCount': 5.0, 'FireAccuracy': 0.032,
                                   'FireInterval': 30.0, 'AmmoCount': 9999.0, 'AmmoIsPenetration': 1.0, 'FireRecoil': 0.0}
 SAZABI_RIFLE_FIRE_SE = ('weapon_Fencer_CA_blasterCannon01', 0.9, 60.0)   # cue, volume, metres heard at full
 SAZABI_RIFLE_HIT_SE = ('common_damages_impactParticle_S', 0.8, 50.0)
 SAZABI_MISSILE_ROUNDS = 12
 SAZABI_MISSILE = Store('Shield Missile', 'ground', 0.0, 0.0,
-                       Missile('MSN-04 shield missile', Look('bullet_missile', 2.1), burn=1.5, top=220.0, accel=160.0,
+                       Missile('MSN-04 shield missile', Look('bullet_missile', 1.28), burn=1.25, top=240.0, accel=185.0,
                                max_g=30.0, nav=4.0, life=6.0, damage=900.0, blast=10.0, lock_range=700.0, lock_cone=0.7,
-                               lock_time=20.0, burst=3.0, burst_gap=6.0, interval=150.0))
+                               lock_time=15.0, burst=3.0, burst_gap=8.0, interval=150.0))
 SAZABI_MEGA_FILE = 'EDF6VC_SZ_MEGA.SGO'
 SAZABI_CHARGE_FILE = 'EDF6VC_SZ_CHARGE.SGO'
 SAZABI_FUNNEL_FILE = 'EDF6VC_SZ_FUNNEL.SGO'
 SAZABI_ROUND_FILES = (SAZABI_MEGA_FILE, SAZABI_CHARGE_FILE, SAZABI_FUNNEL_FILE)   # src/jet_bay.cpp kEmcFiles' order (after the EMC's)
 SAZABI_MEGA_ROUNDS, SAZABI_CHARGE_ROUNDS, SAZABI_FUNNEL_ROUNDS = 90, 120, 6
-SAZABI_MEGA_SIZE, SAZABI_CHARGE_SIZE, SAZABI_FUNNEL_SIZE = 8.0, 0.6, 0.9
-SAZABI_BEAM_COLOUR = (3.0, 0.6, 2.2, 1.0)
+SAZABI_MEGA_SIZE, SAZABI_CHARGE_SIZE, SAZABI_FUNNEL_SIZE = 2.15, 0.32, 0.38
+SAZABI_BEAM_COLOUR = (1.35, 0.20, 0.50, 0.60)
 
 
 def sazabi_weapons(game: Game) -> dict[str, bytes]:
@@ -3307,9 +3308,9 @@ def sazabi_weapons(game: Game) -> dict[str, bytes]:
     r.get('AmmoColor').items[:] = list(SAZABI_PINK)
     cp.items[0].items[:] = [SAZABI_PINK[0], SAZABI_PINK[1], SAZABI_PINK[2], 1.0]   # the beam's core and glow colours
     cp.items[1].items[:] = [SAZABI_PINK[0] * 1.5, SAZABI_PINK[1] * 1.5, SAZABI_PINK[2] * 1.5, 1.0]
-    flash.items[1] = 2.0                                     # the muzzle flash: as big as the Nix cannon's
+    flash.items[1] = 1.08
     flash.items[2].items[:] = list(SAZABI_PINK)
-    flash.items[3] = 4.0                                     # its glow: twice the stock laser's 2.0 (40 lit the ground pink far round it)
+    flash.items[3] = 1.3                                     # its glow: twice the stock laser's 2.0 (40 lit the ground pink far round it)
     fire = r.get('FireSe')
     fire.items[1], fire.items[2], fire.items[5] = SAZABI_RIFLE_FIRE_SE
     r.set('AmmoHitSe', _node_se(SAZABI_RIFLE_HIT_SE))
@@ -3327,4 +3328,4 @@ def sazabi_rounds(game: Game) -> dict[str, bytes]:
     """The Sazabi's beams the plugin fires (SAZABI_ROUND_FILES), {Mods/OBJECT file: bytes}."""
     return {SAZABI_MEGA_FILE: _emc_beam(game, SAZABI_MEGA_ROUNDS, SAZABI_MEGA_SIZE, SAZABI_BEAM_COLOUR, 1.0),
             SAZABI_CHARGE_FILE: _emc_beam(game, SAZABI_CHARGE_ROUNDS, SAZABI_CHARGE_SIZE, SAZABI_BEAM_COLOUR, 0.0),
-            SAZABI_FUNNEL_FILE: _emc_beam(game, SAZABI_FUNNEL_ROUNDS, SAZABI_FUNNEL_SIZE, SAZABI_BEAM_COLOUR, 0.7)}
+            SAZABI_FUNNEL_FILE: _emc_beam(game, SAZABI_FUNNEL_ROUNDS, SAZABI_FUNNEL_SIZE, (0.12, 0.66, 1.35, 0.58), 0.42)}

@@ -3,6 +3,7 @@
 // its own receiver and each kind's gate orders only its own messages. The native side runs on the real EDF.dll in
 // tests/drill_net_native_test.cpp and tests/edf41net_native_test.cpp (both kinds through the same chained slot there).
 #include "../src/object_net.h"
+#include "../src/close_combat_net.h"
 #include "../src/seat_net.h"
 #include "../src/edf41net.h"
 #include "../src/drill_net.h"
@@ -54,6 +55,16 @@ void Stamp(object_net::Head& h) { h.sender=0x5EED;h.sequence=object_net::NextSeq
 }  // namespace
 
 int main() {
+    {
+        using namespace crew::closecombat;
+        Cue in{},out{};in.head.sender=18;in.head.sequence=2;in.head.controller=1;
+        Check(DecodeCue(&in,sizeof in,out),"Nix forearm motion");
+        in.stage=6;Check(!DecodeCue(&in,sizeof in,out),"Barga needs an impact");
+        in.impact=1;Check(DecodeCue(&in,sizeof in,out),"Barga foot impact");
+        in.stage=7;Check(!DecodeCue(&in,sizeof in,out),"unknown limb rejected");
+        in.stage=0;in.head.controller=-1;Check(!DecodeCue(&in,sizeof in,out),"empty seat cannot swing");
+        in.head.controller=1;in.pitch=INFINITY;Check(!DecodeCue(&in,sizeof in,out),"non-finite pose rejected");
+    }
     // ---- the kinds' registry ----
     {
         object_net::Kinds<3> k;
@@ -67,7 +78,7 @@ int main() {
     }
     // Every kind the plugin registers has its own magic, and they fit the registry.
     const std::uint32_t magics[]={drill_net::kMagic,proteus_net::kMagic,sazabi_net::kMagic,seat_net::kPickMagic,edf41net::kMagic,
-        andryusha_net::kMagic,dreadnought_net::kMagic,seat_turret_net::kMagic,vshield::kMagic,vshield::kDomeMagic,hector::kSwayMagic};
+        andryusha_net::kMagic,dreadnought_net::kMagic,seat_turret_net::kMagic,vshield::kMagic,vshield::kDomeMagic,hector::kSwayMagic,closecombat::kSwingMagic};
     constexpr std::size_t kinds=sizeof(magics)/sizeof(magics[0]);
     for(std::size_t i=0;i<kinds;++i) {
         Check(magics[i]!=0,"a kind's magic is never 0");

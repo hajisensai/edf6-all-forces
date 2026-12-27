@@ -78,12 +78,14 @@
 #include "online_authority.h"
 #include "playarea.h"
 #include "sazabi_sound.h"
+#include "sazabi.h"
 #include "seat_turret.h"
 #include "support_points.h"
 #include "support_warning.h"
 #include "warn.h"
 #include "module.h"
 #include "crew_frame.h"
+#include "close_combat.h"
 #include <cmath>
 
 namespace crew {
@@ -434,7 +436,7 @@ void AimLines(unsigned char* vehicle) noexcept {
     bool checkedSight=false,sight=false;
     const auto ownSight=[&] {
         if(!checkedSight) {
-            sight=PlayerJetOwnSight(vehicle) || PlayerHeliOwnSight(vehicle) || PlayerStockOwnSight(vehicle);
+            sight=(Cfg().sazabi && IsSazabi(vehicle)) || PlayerJetOwnSight(vehicle) || PlayerHeliOwnSight(vehicle) || PlayerStockOwnSight(vehicle);
             checkedSight=true;
         }
         return sight;
@@ -1056,7 +1058,9 @@ template<int I> void __fastcall InputHook(void* vehicle,std::uintptr_t hasInput,
     if(Cfg().enabled && Cfg().testDriveCycle)TestDriveInput(v);   // tests only, before the gears
     DriveGearInput gears(v);
     modules::RunVehicle(VehiclePhase::kBeforeStockInput,v,I,Cfg().enabled);
+    closecombat::WalkerInput melee(v);
     nextInput[I](vehicle,hasInput,a3,a4);
+    melee.Restore(v);
     QueryPerformanceCounter(&t1);
     ReloadConfigIfChanged();   // before the Enabled test: Enabled=0 must be able to come back on
     SeeFrame(v);               // the frame is a clock: it steps with the plugin off too (body506's steps test it)
@@ -1068,6 +1072,7 @@ template<int I> void __fastcall InputHook(void* vehicle,std::uintptr_t hasInput,
     if(!Cfg().enabled){modules::RunVehicle(VehiclePhase::kFrame,v,I,false);return;}
     FrameTick();
     modules::RunVehicle(VehiclePhase::kFrame,v,I,true);
+    closecombat::WalkerFrame(v);
     QueryPerformanceCounter(&t2);
     SlowLog(I,vehicle,t1.QuadPart-t0.QuadPart,t2.QuadPart-t1.QuadPart);
 }
@@ -1275,6 +1280,7 @@ void SceneOver() noexcept {
 
 // A new mission (mission.cpp MissionStart): the last mission's vehicles are gone, their lines with them.
 void ResetCrew() noexcept {
+    closecombat::ResetWalkers();
     frameClock.Reset();tickFrame=0;++missionCount;
     stepfresh::NewMission(traversals.steps);   // nothing handed over in the last mission is fresh (step_fresh.h)
     ResetMissionCrew();

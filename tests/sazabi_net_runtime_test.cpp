@@ -26,7 +26,11 @@ int main() {
     s.sounds[0].sequence=1;s.sounds[0].kind=static_cast<std::uint32_t>(SzSfx::whoosh);
     m->arms.lockOn=m->arms.hasAssist=m->arms.lockKeyHeld=true;
     Put<LONG>(control,0xC,1);AssignLockTarget(m->arms,ObjRef::Of(vehicle));m->arms.assistObj=vehicle;
+    m->arms.rifleAsk.Step(true,0.02f);m->arms.missileAsk.Step(true,0.02f);
+    m->arms.meleeHeld=m->arms.axeDashHeld=true;
     SazabiNetReceived(vehicle,s);const int visits=enemyVisits;
+    Check(!m->arms.rifleAsk.On() && !m->arms.missileAsk.On() && !m->arms.meleeHeld && !m->arms.axeDashHeld,
+          "authority handoff drops buffered firing, swing and dash latches");
     Check(!m->arms.lockOn && !m->arms.hasAssist && !m->arms.lockKeyHeld && !m->arms.lockOnTarget,
           "remote authority discards the former pilot's local lock target and input latch");
     Check(At<LONG>(control,0xC)==1,"remote takeover releases the local hard-lock weak reference");
@@ -37,8 +41,8 @@ int main() {
     Check(m->pose.funnelOut[0] && m->pose.funnelAt[0][0]==100 && m->arms.funnels[0].target==-1,
           "unknown async target id uses authoritative world position, never a local target-list index");
     Check(enemyVisits==visits && damageCalls==0 && emcCalls==1,"remote emits zero-damage beam without querying or attacking enemies");
-    const int sounds=soundCalls;Drive(*m,vehicle,testNow);
-    Check(emcCalls==1 && soundCalls==sounds,"one-shot beams and sounds are not replayed every frame");
+    const int sounds=soundCalls,played=flashes;Drive(*m,vehicle,testNow);
+    Check(emcCalls==1 && soundCalls==sounds && played==1 && flashes==played,"one-shot beams and sounds are not replayed every frame");
     float lin[3]{11,12,13},ang[3]{21,22,23};m->active=true;m->frame=GameFrame();
     Check(!SazabiBodyStep(vehicle,lin,ang) && lin[0]==11 && ang[0]==21,"remote snapshot can never override stock body synchronization");
     m->net.remote=false;

@@ -30,7 +30,7 @@
 ## 3. 原版近战的关系
 
 原版近战靠 CAS 事件（Weapon_Swing / ImpactHammer 及其子弹）出伤害。本模块只追加原版武器做不到的部分（剑痕、贯穿、环、印记爆、
-落差竖劈、居合线、法阵齐射）。M2 / M5 / R3 的原版开火需由行数据压掉（RB-WEAPONS 负责），否则会叠加原版射击。
+落差竖劈、居合线、法阵齐射）。M2 / M5 / R3 和空中 M4 由 HideScriptedTrigger 在原版帧期间暂时屏蔽扳机，随后还原输入。地面的战锤仍使用原版横扫。武器识别优先看当前对象的 WeaponFile，缺少文件标识时才回退到装备表。
 
 ## 4. 联机（plugin_net 通道 "runeblade melee"，magic `ZWRM`，版本 3，定长 96 字节）
 

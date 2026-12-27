@@ -1,7 +1,7 @@
 // How strongly each of the Sazabi's nozzles burns this frame (sazabi_arms.inc Flames feeds it to the Booster flames;
 // tools/sazabi_flight_check.cpp checks it). Pure. After the mobile suits of the games and the film (the research,
 // 2026-10-07: idle about a quarter of a boost's flame, a burst at the start of a dash that holds about 0.12 s and falls
-// back over 0.3 s, a soft flicker of about +-12% with a slower swell of about 7 Hz, attitude jets fired against a turn):
+// back over 0.22 s, a soft flicker of about +-7.5% with a slower swell of about 5 Hz, attitude jets fired against a turn):
 //  - on its feet, not boosting: out;
 //  - in the air on no thrust: kHover (the thrusters holding it about);
 //  - boosting or climbing: kCruise; for kBurstHold s after a burst (a dash or a jump begun) full, back to kCruise over
@@ -14,8 +14,8 @@
 
 namespace sazabi::flames {
 
-constexpr float kHover=0.25f,kCruise=0.62f,kBurstHold=0.12f,kBurstFall=0.3f;
-constexpr float kFlicker=0.12f,kSwell=0.04f,kSwellHz=7.0f,kFlickerHz=30.0f;
+constexpr float kHover=0.25f,kCruise=0.62f,kBurstHold=0.12f,kBurstFall=0.22f;
+constexpr float kFlicker=0.075f,kSwell=0.025f,kSwellHz=5.0f,kFlickerHz=17.0f;
 constexpr float kTurnJet=0.6f,kAttitude=0.5f;   // rad/s, level
 
 struct State {
@@ -43,7 +43,7 @@ inline float Base(const State& s) {
     if(s.sinceBurst<kBurstHold)base=1.0f;
     else if(s.sinceBurst<kBurstHold+kBurstFall) {
         const float k=(s.sinceBurst-kBurstHold)/kBurstFall;
-        base=std::fmax(base,1.0f+(kCruise-1.0f)*k);
+        base+=(1-base)*(1-k)*(1-k);
     }
     return base;
 }

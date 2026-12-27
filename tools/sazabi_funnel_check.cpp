@@ -50,6 +50,7 @@ void Fly(const char* name,const Target* start,const float (*vel)[3],int n,float 
         for(int e=0;e<ev.shots;++e) {
             const Shot& s=ev.shot[e];
             ++shots[s.funnel];
+            if(s.from[1]<s.at[1]+kMinAboveTarget-0.01f)Fail(name,"station below target clearance",s.from[1]-s.at[1]);
             const float r=Dist(s.from,s.at);
             if(r<kStationLo-5.0f || r>kStationHi+2.0f*kHopHi*kShots)Fail(name,"a shot from its station's distance",r);
             if(!firstShot[s.funnel]) {

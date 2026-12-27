@@ -25,7 +25,8 @@ constexpr float kPiF=3.14159265f;
 constexpr float kLaunchGap=0.12f,kLaunchSpeed=25.0f,kLaunchSec=0.3f,kLaunchSpread=25.0f*kPiF/180.0f;
 constexpr float kCruise=150.0f,kBow=30.0f,kMinTransit=0.45f;
 constexpr float kLead=25.0f;   // m at most a course carries on the way it was going before it turns for its end
-constexpr float kStationLo=60.0f,kStationHi=90.0f,kElevLo=-20.0f*kPiF/180.0f,kElevHi=40.0f*kPiF/180.0f;
+constexpr float kStationLo=60.0f,kStationHi=90.0f,kElevLo=10.0f*kPiF/180.0f,kElevHi=40.0f*kPiF/180.0f;
+constexpr float kMinAboveTarget=8.0f;
 constexpr float kGolden=137.508f*kPiF/180.0f;
 constexpr float kAimSec=0.25f,kShotGap=0.5f,kHopLo=15.0f,kHopHi=25.0f,kHopSec=0.35f;
 constexpr int kShots=3;
@@ -98,12 +99,34 @@ inline void Look(Funnel& f,const float* d) {
     if(l>1e-3f)for(int k=0;k<3;++k)f.dir[k]=d[k]/l;
 }
 
+// The host may reject a proposed shot (terrain, expired target, unavailable
+// beam). Return its budget and fly to another station before trying again.
+// Never extend the sortie clock, even when every direction is obstructed.
+inline void Retask(Funnel& f,int index,const float* mech,const Target* targets,int n) {
+    if(f.shots>0)--f.shots;
+    if(n<=0 || f.sortie>=kSortieMost)return;
+    f.target=(f.target+1)%n;
+    const Target& target=targets[f.target];
+    StationOf(f,mech,target);
+    f.offset[1]=std::fmax(24.0f,f.offset[1]);
+    const float side=(index&1) ? -1.0f : 1.0f;
+    const float angle=side*(0.45f+0.20f*f.sortie);
+    const float x=f.offset[0],z=f.offset[2];
+    f.offset[0]=x*std::cos(angle)+z*std::sin(angle);
+    f.offset[2]=z*std::cos(angle)-x*std::sin(angle);
+    float to[3];
+    for(int k=0;k<3;++k)to[k]=target.at[k]+f.offset[k];
+    f.phase=Phase::transit;f.wait=0;
+    Course(f,to,kCruise,kBow*0.5f,side,kMinTransit);
+}
+
 // The flight of every funnel for `dt` s. `docks`: each pack slot's point now (world); `mech`: the mech's body centre;
 // `targets` (`n`, nearest first: a funnel keeps its own while it lasts); `launch`: the order to go (every docked and
 // charged funnel leaves). The shots fired this step are in the events (the caller makes the beams).
 inline Events Step(Funnel* fs,const float (*docks)[3],const float* mech,const float* mechFwd,const Target* targets,int n,
                    bool launch,float dt) {
     Events ev{};
+    if(!(dt>0) || !std::isfinite(dt))return ev;
     if(launch) {   // the launch order: packs alternating, kLaunchGap apart
         static constexpr int kSeq[kCount]={0,3,1,4,2,5};
         int next=0;
@@ -208,7 +231,14 @@ inline Events Step(Funnel* fs,const float (*docks)[3],const float* mech,const fl
             } else {   // no enemy at all: it guards the mech, round and over it, facing its way, till the sortie is up
                 const float a=kGolden*static_cast<float>(f.order);
                 const float to[3]={mech[0]+std::sin(a)*kGuardRadius,mech[1]+kGuardHigh,mech[2]+std::cos(a)*kGuardRadius};
-                for(int k=0;k<3;++k){f.vel[k]=(to[k]-f.at[k])/dt;f.at[k]=to[k];}
+                // A lost target can be hundreds of metres from the pack. Fly back
+                // to guard on a curve rather than teleporting on a single step.
+                const float gap[3]={to[0]-f.at[0],to[1]-f.at[1],to[2]-f.at[2]};
+                if(f.sortie<kSortieMost && Len3(gap)>kCruise*dt+0.01f) {
+                    f.phase=Phase::transit;f.wait=0;
+                    Course(f,to,kCruise,kBow*0.3f,1.0f,kMinTransit);continue;
+                }
+                if(f.sortie<kSortieMost)for(int k=0;k<3;++k){f.vel[k]=gap[k]/dt;f.at[k]=to[k];}
                 Look(f,mechFwd);
                 if(f.sortie>=kSortieMost) {
                     f.phase=Phase::home;
@@ -239,6 +269,7 @@ inline Events Step(Funnel* fs,const float (*docks)[3],const float* mech,const fl
             const float dirSign=Hash(i,f.shots+40)<0.5f ? -1.0f : 1.0f;
             const float rise=(Hash(i,f.shots+60)-0.5f)*hop*0.6f;
             for(int k=0;k<3;++k)f.offset[k]+=(sl>1e-3f ? side[k]/sl : 0.0f)*hop*dirSign+(k==1 ? rise : 0.0f);
+            f.offset[1]=std::fmax(kMinAboveTarget,f.offset[1]);
             float dest[3];
             for(int k=0;k<3;++k)dest[k]=t[k]+f.offset[k];
             f.phase=Phase::hop;

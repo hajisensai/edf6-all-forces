@@ -2228,7 +2228,8 @@ int SazabiLayoutChecks(const float* pos) {
             auto inside=[&](Box b){return b.any && b.x0>=-0.5f && b.y0>=-0.5f && b.x1<=w+0.5f && b.y1<=h+0.5f;};
             const bool ok=inside(sight) && inside(flight) && inside(dock) && Apart(dock,sight) && Apart(dock,flight) &&
                 std::fabs((ring.x0+ring.x1)*0.5f-cx)<0.5f && std::fabs((ring.y0+ring.y1)*0.5f-cy)<0.5f &&
-                flight.x0<cx-120*s && flight.x1>cx+120*s && (fp ? flight.y0<h*0.2f : flight.y0>h*0.3f) &&
+                (fp ? flight.x0<cx-120*s && flight.x1>cx+120*s && flight.y0<h*0.2f
+                    : flight.x0>0.76f*w && flight.y0>0.58f*h && flight.y1<0.80f*h && Apart(flight,sight)) &&
                 dock.y0>h*0.6f && std::fabs(dock.x0+dock.x1-w)<2*s;
             if(!ok)++failed;
             std::printf("%s Sazabi %d fp=%d %s flight %.0f %.0f %.0f %.0f dock %.0f %.0f %.0f %.0f\n",

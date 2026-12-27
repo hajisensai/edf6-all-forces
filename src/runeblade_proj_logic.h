@@ -121,18 +121,18 @@ inline sh::Ribbon BoltTrail() noexcept {
 inline constexpr float kRingLife=static_cast<float>(kRingFrames)/60.0f+0.4f;
 inline sh::RuneDisc RingDisc(V3 at) noexcept {
     sh::RuneDisc d=fx::Rune(at,{0.0f,1.0f,0.0f},1.1f,kRingLife);
-    d.revealTime=0.05f;d.spin=16.0f;d.intensity=7.0f;d.seed=0x52494E47u;
+    d.revealTime=0.05f;d.spin=13.0f;d.intensity=2.2f;d.seed=0x52494E47u;
     d.env={kRingLife,0.03f,0.15f};
     return d;
 }
 inline sh::GlowSphere RingGlow(V3 at) noexcept {
-    sh::GlowSphere g=fx::Glow(at,1.0f,kRingLife,3.5f);
+    sh::GlowSphere g=fx::Glow(at,0.42f,kRingLife,1.2f);
     g.env={kRingLife,0.03f,0.15f};
     return g;
 }
 inline sh::Ribbon RingTrail() noexcept {
     sh::Ribbon r;
-    r.radius=0.32f;r.coreWidth=0.3f;fx::Copy(r.color,fx::kEther);fx::Copy(r.core,fx::kEdge);r.intensity=4.5f;r.persist=0.55f;
+    r.radius=0.18f;r.coreWidth=0.18f;fx::Copy(r.color,fx::kEther);fx::Copy(r.core,fx::kEdge);r.intensity=1.85f;r.persist=0.40f;
     r.minStep=0.25f;r.env={kRingLife+0.6f,0.0f,0.4f};
     return r;
 }

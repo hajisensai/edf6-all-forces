@@ -690,7 +690,12 @@ bool Wanted(const unsigned char* cam,unsigned char* h) noexcept {
 // Whether a vehicle the player rides uses the key `vk` itself: the Sazabi's keys (sazabi.cpp; its melee is V too).
 bool KeyTaken(const unsigned char* h,int vk) noexcept {
     const Config& c=Cfg();
-    if(HumanOnFoot(h) || !IsSazabi(At<const void*>(h,kHumanVehicle)))return false;
+    if(HumanOnFoot(h))return false;
+    const auto* vehicle=At<const unsigned char*>(h,kHumanVehicle);
+    if(!vehicle)return false;
+    const void* vt=At<const void*>(vehicle,0);
+    if(c.nixMelee && vk==c.nixMeleeKey && (vt==image+0x17DD440 || vt==image+0x17DA960))return true;
+    if(!IsSazabi(vehicle))return false;
     return vk==c.sazabiMeleeKey || vk==c.sazabiGuardKey || vk==c.sazabiFunnelKey || vk==c.sazabiCannonKey ||
            vk==c.sazabiDashKey || vk==c.sazabiDescendKey || vk==c.sazabiLockKey;
 }

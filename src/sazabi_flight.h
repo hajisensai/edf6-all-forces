@@ -33,6 +33,21 @@ constexpr float kJumpCost=0.06f,kBurstCost=0.06f,kLeast=0.04f;   // a jump's and
 constexpr float kCoolSec=0.6f,kLandRegen=3.0f,kLandRegenSec=1.0f;
 constexpr float kMostFall=60.0f;
 
+// A wide pair of feet can straddle a crater. The centre ray sees the bottom
+// even while the chassis is physically supported at the rim. Require measured
+// resistance to downward travel before treating that gap as a landing.
+struct Support {
+    float blocked=0;
+    float Resolve(float feet,float requested,float measured,float dt,bool rising) noexcept {
+        if(rising || feet==kNoGround || feet>8 || feet<=kFloat+0.2f ||
+           !std::isfinite(measured) || std::fabs(measured)>0.55f) {
+            blocked=0;
+        } else if(requested< -2 && dt>0) {
+            blocked=std::fmin(0.15f,blocked+dt);
+        } else if(blocked<0.15f)blocked=0;
+        return blocked>=0.15f ? kFloat : feet;
+    }
+};
 struct Params {
     bool unlimited=false;
     float walk=12.0f,run=26.0f,fly=48.0f,boost=60.0f,climb=24.0f,gravity=20.0f,thrusterSec=8.0f,regen=0.4f;

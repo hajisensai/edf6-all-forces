@@ -393,7 +393,7 @@ inline Out Step(Machine& m,const Frame& f) noexcept {
         detail::Idle(m);
         break;
     case Arm::fallstar:
-        if(m.phase==Phase::idle && pressed && f.air){m.phase=Phase::smashCharge;m.frames=0;}
+        if(m.phase==Phase::idle && f.held && f.air){m.phase=Phase::smashCharge;m.frames=0;}
         if(m.phase!=Phase::smashCharge)break;
         if(f.held){++m.frames;break;}
         if(m.frames>=kSmashMin) {
