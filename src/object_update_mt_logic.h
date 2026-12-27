@@ -667,6 +667,7 @@ struct Stats {
     unsigned registered=0,inlineCalls=0,committed=0,handedBack=0,faults=0,overflows=0,ranByGame=0,shadowed=0,mismatches=0;
     unsigned batteries=0,attachments=0,preparedNodes=0;
     BodyStats bodies{};
+    unsigned heldSignals=0,wakeCalls=0;
     unsigned captures=0,captureFallback=0,capturedParts=0,capturedNodes=0,poseAdvanced=0,captureChecked=0;
     unsigned flushes[static_cast<unsigned>(Reason::kCount)]{};
     long long commitTicks=0,waitTicks=0;
@@ -674,6 +675,7 @@ struct Stats {
     void Reset() noexcept {
         registered=inlineCalls=committed=handedBack=faults=overflows=ranByGame=shadowed=mismatches=0;
         batteries=attachments=preparedNodes=0;bodies={};
+        heldSignals=wakeCalls=0;
         captures=captureFallback=capturedParts=capturedNodes=poseAdvanced=captureChecked=0;
         for(auto& f:flushes)f=0;
         commitTicks=waitTicks=0;computeTicks.store(0,std::memory_order_relaxed);
@@ -707,7 +709,7 @@ struct Engine {
     // 窗口内没活的工作线程：自旋 kSpin 次后睡在 nap 上（不空转抢核：实机 stress:100 里 8 个线程空转各吃 26% 核，
     // 把 ai::World / Havok / 游戏线程的超线程兄弟拖慢，2026-11-27）。sleepers 是睡着且还没人叫的个数；叫醒方
     // CAS 减一后 ReleaseSemaphore，线程醒来不再减。跨窗口沿用同一个等待队列，按未认领任务量唤醒。
-    static constexpr unsigned kSpin=256,kWakeBatch=8;
+    static constexpr unsigned kSpin=256,kWakeBatch=8,kSmallPose=32;
     HANDLE nap=nullptr;
     alignas(64) std::atomic<int> sleepers{0};
     HANDLE threads[kMaxThreads]{};
@@ -829,6 +831,7 @@ struct Engine {
         int s=sleepers.load(std::memory_order_seq_cst);
         while(s>keep) {
             if(sleepers.compare_exchange_weak(s,keep,std::memory_order_seq_cst)) {
+                ++stats.wakeCalls;
                 ReleaseSemaphore(nap,s-keep,nullptr);
                 return;
             }
@@ -915,11 +918,23 @@ struct Engine {
                 if(capture && shadow->status==kOk && !NativeParts(*shadow))shadow->status=kFault;
             }
         }
+        // Read size only before publication. A worker may start writing
+        // the result as soon as the queue is incremented.
+        const bool smallPose=capture && t.r.actionCount+t.r.nodeCount<=kSmallPose;
         pending=index+1;
         ++stats.registered;
         const std::uint64_t q=queue.fetch_add(std::uint64_t{1}<<24,std::memory_order_seq_cst)+(std::uint64_t{1}<<24);
         if(!active.load(std::memory_order_relaxed))active.store(true,std::memory_order_release);
-        WakeFor(Published(q)-Claimed(q));
+        const auto backlog=Published(q)-Claimed(q);
+        // Keep the first small, already frozen pose visible to any
+        // running worker. When the whole pool is asleep and the next
+        // operation is a flush, the caller can claim it without a wake
+        // and a context switch. A second unclaimed pose always wakes a
+        // worker. Never delay live reads or large jobs.
+        if(smallPose && backlog==1) {
+            if(threadCount && sleepers.load(std::memory_order_seq_cst)==static_cast<int>(threadCount))
+                ++stats.heldSignals;
+        } else WakeFor(backlog);
     }
 
     void Flush(Reason why) noexcept {
@@ -929,8 +944,8 @@ struct Engine {
         LARGE_INTEGER t0{},t1,t2;
         long long wait=0,commit=0;
         const unsigned n=pending;
-        // The caller helps drain the queue below. Registration has
-        // already woken the workers needed by this batch.
+        // The caller drains any outstanding task, including a lone
+        // small pose published without signalling a sleeping worker.
         for(unsigned i=0;i<n;++i) {
             Task& t=tasks[i];
             if(!t.done.load(std::memory_order_acquire)) {

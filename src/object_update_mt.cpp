@@ -235,8 +235,9 @@ void ReportObjectUpdateMT(unsigned frames) noexcept {
             static_cast<unsigned>(engine.arena.committed.load(std::memory_order_relaxed)/1024),
             static_cast<unsigned>(engine.shadowArena.committed.load(std::memory_order_relaxed)/1024));
     if((Cfg().perfCombat || Cfg().perfProbe) && s.registered)
-        Log("PERF BODYPOSE prepared=%u native=%u unchanged=%u stockReads=%u",
-            s.bodies.prepared,s.bodies.native,s.bodies.unchanged,s.bodies.direct);
+        Log("PERF BODYPOSE prepared=%u native=%u unchanged=%u stockReads=%u registered=%u wakes=%u held=%u caller=%u",
+            s.bodies.prepared,s.bodies.native,s.bodies.unchanged,s.bodies.direct,
+            s.registered,s.wakeCalls,s.heldSignals,s.ranByGame);
     if(Cfg().perfProbe && s.registered+s.inlineCalls) {
         char reasons[512];
         int at=0;

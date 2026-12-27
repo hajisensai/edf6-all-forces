@@ -410,6 +410,57 @@ void NativeReader(World& w) {
     std::puts("native reader: active velocities and detached transforms identical, 3 MXCSR controls, 4 paths");
 }
 
+void SmallPoseWake(World& w) {
+    // A real semaphore with the worker deliberately held outside the
+    // whole window. This makes both the signal count and the in-order
+    // game-thread rescue deterministic, even on a single-core runner.
+    Engine e;
+    if(!e.Init(image,0)){CHECK(false,"sleeping worker fixture");return;}
+    const auto l=Build(w,51,5,8,false);
+    calls.clear();RunStock(l);
+    const auto ref=Take(w);
+    Build(w,51,5,8,false);
+    calls.clear();
+    e.threadCount=1;
+    e.sleepers.store(1);
+    e.Open();
+    e.Register(l.containers[0],true);
+    CHECK(e.Backlog() && e.pending==1 && e.stats.heldSignals==1 && !e.stats.wakeCalls &&
+          WaitForSingleObject(e.nap,0)==WAIT_TIMEOUT,"single frozen task is published without a wake");
+    e.Flush(Reason::kBoxQuery);
+    CHECK(!e.pending && !e.Backlog() && e.stats.committed==1 && e.stats.ranByGame==1,
+          "same original query boundary even with sleeping workers");
+    e.Register(l.containers[1],true);
+    e.Register(l.containers[2],true);
+    CHECK(e.pending==2 && e.stats.wakeCalls==1 && !e.sleepers.load() &&
+          WaitForSingleObject(e.nap,0)==WAIT_OBJECT_0,"second pending pose signals the sleeper exactly once");
+    e.Flush(Reason::kDelete);
+    e.sleepers.store(1);
+    e.Register(l.containers[3],false);
+    CHECK(e.stats.wakeCalls==2 && WaitForSingleObject(e.nap,0)==WAIT_OBJECT_0,"live input always wakes immediately");
+    e.Flush(Reason::kPlugin);
+    e.sleepers.store(1);
+    e.Register(l.containers[4],true);
+    e.Close();
+    CHECK(e.stats.committed==5 && e.stats.ranByGame==5 && e.stats.heldSignals==3 &&
+          Same(ref,Take(w),"wake policy"),"all work and original callback order retained");
+    const auto large=Build(w,41,32,96,false);
+    unsigned char* big=nullptr;
+    for(auto* c:large.containers)if(At<std::uint64_t>(c,kCPartCount)>80){big=c;break;}
+    CHECK(big,"large body fixture");
+    if(big) {
+        e.Open();
+        e.Register(big,true);
+        CHECK(e.tasks[0].r.actionCount>Engine::kSmallPose && e.stats.wakeCalls==3 &&
+              WaitForSingleObject(e.nap,0)==WAIT_OBJECT_0,"large captured pose always wakes immediately");
+        e.Close();
+    }
+    e.threadCount=0;
+    e.sleepers.store(0);
+    e.Shutdown();
+    std::puts("small poses: first job claimable, second wakes, live and large jobs wake immediately");
+}
+
 void SparseArena() {
     Engine e;
     if(!e.Init(image,0)){CHECK(false,"sparse arena init");return;}
@@ -845,6 +896,7 @@ int main(int argc,char** argv) {
     PureCompute(w);
     Equivalence(w);
     NativeReader(w);
+    SmallPoseWake(w);
     SparseArena();
     DetachedPose(w);
     FrozenRepose(w);
