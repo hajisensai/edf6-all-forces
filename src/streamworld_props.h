@@ -27,6 +27,8 @@ namespace streamworld::fringe {class Landscape;}
 void StreamWorldPropsPrime(const streamworld::fringe::Landscape* land,std::int32_t bx,std::int32_t bz) noexcept;
 // Predicted impacts, including support targets. Persistent world coordinates.
 // No terrain access, so callers may still hold the stream lock.
+namespace streamworld {struct FarShell;}
+void StreamWorldPropsFarBlast(const streamworld::FarShell& shot) noexcept;
 void StreamWorldPropsImpact(double worldX,double worldZ,double radius,unsigned holdMs=2000) noexcept;
 // TP::kAfterHudPublish after StreamWorldTick (game thread).
 void StreamWorldPropsTick() noexcept;

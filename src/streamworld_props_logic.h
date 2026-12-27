@@ -1172,6 +1172,30 @@ template<class F> void EachSolid(const TemplateView& t,const Prop& p,F&& solid) 
         solid(f);
     }
 }
+// An intercepted round no longer has a native explosion. Resolve it
+// against persistent oriented hulls, once per prop even for a grove.
+inline bool BlastTouches(const Footprint& f,const sw::FarShell& shot,double base,bool trunk) noexcept {
+    const double c=std::cos(f.yaw),s=std::sin(f.yaw),x=shot.x-f.x,z=shot.z-f.z;
+    const double u=x*c-z*s,v=x*s+z*c;
+    if(f.lo[0]>f.hi[0] || f.lo[1]>f.hi[1])return false;
+    const double dy=shot.y-base-std::clamp(shot.y-base,f.foot,f.top);
+    if(trunk) {
+        // The stored trunk is a circle in plan and has no crown height.
+        return std::hypot(u-.5*(f.lo[0]+f.hi[0]),v-.5*(f.lo[1]+f.hi[1]))<=
+            .5*(f.hi[0]-f.lo[0])+std::sqrt((std::max)(0.,shot.radius*shot.radius-dy*dy)) && std::abs(dy)<=shot.radius;
+    }
+    const double du=u-std::clamp(u,f.lo[0],f.hi[0]),dv=v-std::clamp(v,f.lo[1],f.hi[1]);
+    return du*du+dv*dv+dy*dy<=shot.radius*shot.radius;
+}
+inline bool BlastState(const sw::FarShell& shot,const State& state,float durability,StateEvent& e) noexcept {
+    if(state.destroyed || !(shot.damage>0) || !std::isfinite(shot.damage))return false;
+    const float hp=state.hp>=0 ? state.hp : durability;
+    const auto power=terraindig::DemolitionStrength(shot.flags);
+    if(!power || (!(hp>0) && power<2))return false;
+    e.hp=power==2 ? 0.f : (std::max)(0.f,hp-shot.damage);
+    e.kind=e.hp>0 ? EventKind::kHp : EventKind::kDestroyed;
+    return e.hp!=hp || e.kind==EventKind::kDestroyed;
+}
 struct Spot { bool ok=false; double x=0,y=0,z=0; };
 // What is to be put clear of the solids: a body (a circle), or a vehicle: its box along the world's axes (half its size) and air round it.
 struct Shape {
@@ -1346,12 +1370,11 @@ public:
         }
     }
     // What stands within `reach` of (x, z), as if all of it were up.
-    std::vector<Solid> Round(double x,double z,double reach) const {
-        std::vector<Solid> solid;
+    template<class Visit> void Nearby(double x,double z,double reach,Visit visit) const {
         const sw::BlockKey lo=sw::BlockOf(x-reach-most_,z-reach-most_),hi=sw::BlockOf(x+reach+most_,z+reach+most_);
         const auto consider=[&](const Prop& p) {
             if(reach_[p.tpl]>0.0 && std::hypot(p.x-x,p.z-z)<=reach_[p.tpl]+reach)
-                EachSolid(table_->Template(p.tpl),p,[&](const Footprint& f){solid.push_back({f,false});});
+                visit(p,table_->Template(p.tpl));
         };
         std::vector<Prop> batch;
         for(std::int32_t bx=lo.x;bx<=hi.x;++bx)for(std::int32_t bz=lo.z;bz<=hi.z;++bz) {
@@ -1364,6 +1387,12 @@ public:
                 for(std::uint32_t i=b.first;i<b.first+b.count;++i)consider(table_->PropAt(i));
             }
         }
+    }
+    std::vector<Solid> Round(double x,double z,double reach) const {
+        std::vector<Solid> solid;
+        Nearby(x,z,reach,[&](const Prop& p,const TemplateView& t){
+            EachSolid(t,p,[&](const Footprint& f){solid.push_back({f,false});});
+        });
         return solid;
     }
     bool Of(double x,double z,double& ox,double& oz) const {

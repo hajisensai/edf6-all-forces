@@ -921,12 +921,19 @@ inline FarLob LobPast(const GroundState& ed,const Window& w,double x,double z,do
 }
 // A taken shell's crater: world (x, z), the blast's radius and centre depth (terraindig::CentreDepth), when it would have
 // landed (ms, the caller's clock).
-struct FarShell { double x=0,z=0,radius=0,depth=0; std::uint64_t due=0; };
+struct FarShell {
+    double x=0,z=0,radius=0,depth=0;
+    std::uint64_t due=0;
+    double y=0;
+    float damage=0;
+    std::uint16_t flags=0;
+};
 constexpr std::size_t kMostFarShells=1024;   // a barrage's worth many times over; more: refused (said by the caller)
 class FarShells {
 public:
     bool Push(const FarShell& f) {
-        if(q_.size()>=kMostFarShells || !std::isfinite(f.x) || !std::isfinite(f.z) || !(f.radius>0.0) || !(f.depth>0.0))return false;
+        if(q_.size()>=kMostFarShells || !std::isfinite(f.x+f.y+f.z+f.radius+f.depth+f.damage) ||
+           !(f.radius>0.0) || f.depth<0 || f.damage<0 || !(f.depth>0 || f.damage>0))return false;
         q_.push_back(f);
         return true;
     }

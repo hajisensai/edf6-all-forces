@@ -1574,6 +1574,34 @@ void HeapCensusChecks() {
 // Two places take blocks of one size, one gives them back: the other's stack is named, with a module's name in it.
 __declspec(noinline) void* TakesAndKeeps(HANDLE heap,std::size_t bytes) { void* const p=HeapAlloc(heap,0,bytes);if(p)std::memset(p,7,bytes);return p; }
 __declspec(noinline) void* TakesAndGives(HANDLE heap,std::size_t bytes) { void* const p=HeapAlloc(heap,HEAP_ZERO_MEMORY,bytes);return p; }
+void FarBlastChecks() {
+    sw::FarShell shot{120000.,500000.,3.,0.,1,14.,30.f,terraindig::kBreakBuilding};
+    sp::Footprint f{120000.,500000.,1.5707963267948966,{-1,-4},{1,4},0,6};
+    Check(sp::BlastTouches(f,shot,10.,false),"unloaded building at a remote coordinate");
+    shot.x+=7;
+    Check(sp::BlastTouches(f,shot,10.,false),"rotated wall tangent");
+    shot.z+=3;
+    Check(!sp::BlastTouches(f,shot,10.,false),"sphere misses the rotated corner");
+    shot.z-=3;shot.x-=7;
+    Check(!sp::BlastTouches(f,shot,30.,false),"building on different level");
+    sp::States states;
+    sp::StateEvent event{};event.id=701;
+    for(unsigned i=1;i<=4;++i) {
+        event.seq=i;
+        Check(sp::BlastState(shot,states.Of(701),100.f,event),"impact charged");
+        Check(states.Apply(event) && !states.Apply(event),"remote damage applied once");
+        if(i<4)Check(states.Of(701).hp==100.f-30.f*i,"hp persisted before reload");
+    }
+    Check(states.Of(701).destroyed && !sp::BlastState(shot,states.Of(701),100.f,event),"no damage to rubble");
+    shot.flags=0;
+    Check(!sp::BlastState(shot,{},100.f,event),"non-demolition blast does not fell building");
+    shot.flags=terraindig::kForceBreakBuilding;
+    Check(sp::BlastState(shot,{},100.f,event) && event.kind==sp::EventKind::kDestroyed,"force demolition");
+    sw::FarShells queue;
+    Check(queue.Push(shot) && queue.TakeDue(0).empty(),"no premature impact and no crater required");
+    const auto due=queue.TakeDue(1);
+    Check(due.size()==1 && due[0].damage==30.f && due[0].flags==shot.flags && queue.TakeDue(2).empty(),"round drained once");
+}
 void HeapTraceChecks() {
     namespace ht=crew::heaptrace;
     static ht::Trace trace;
@@ -2057,6 +2085,7 @@ int main(int argc,char** argv) {
     ThreadWatchChecks();
     WorkerLevelChecks();
     HeapCensusChecks();
+    FarBlastChecks();
     HeapTraceChecks();
     WorkerEndChecks();
     FlownFromChecks();

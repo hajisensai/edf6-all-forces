@@ -707,7 +707,6 @@ bool Resolve(int slot,const sw::StreamSlot& s,const char** why) noexcept {
     std::memcpy(pose.t,pos,12);
     int found=0;
     unsigned char* shape=nullptr;
-    float rayLift=0;
     std::uint16_t* storage=nullptr;
     const auto readable=[](const void* q,std::size_t n){ return Readable(q,n); };
     terraindig::hk::FindLeaves(At<const unsigned char*>(hk,kBodyShape),pose,readable,[&](const unsigned char* leaf,const terraindig::hk::Pose& at) {
@@ -1157,7 +1156,7 @@ std::uint16_t BuiltAt(const sw::BlockKey& k,double wx,double wz) {
 // A bursting shell landing past the window taken over (FarShellCall kTake): its game round (`bullet`; none for the probe's)
 // deleted before it leaves the Havok world or flies on through where there is no ground, its crater queued for when it would
 // have landed. The host's alone (offline too): a guest deletes its copy, the host's copy of the same round digs it and its
-// event digs here. No damage: nothing is simulated outside the window (docs/re/streamworld-re.md §11.14).
+// event digs here. The host resolves prop damage separately from crater depth.
 void TakeShell(unsigned char* bullet,const sw::Impact& im,float radius,float damage,std::uint16_t flags) noexcept {
     terraindig::Blast b{};
     b.radius=radius;b.damage=damage;b.demolitionFlags=flags;
@@ -1168,8 +1167,8 @@ void TakeShell(unsigned char* bullet,const sw::Impact& im,float radius,float dam
     const ULONGLONG due=now+static_cast<ULONGLONG>(std::llround((std::max)(0.0,im.t)*1000.0));
     const bool host=OnlineHostOnly();
     bool queued=false;
-    if(host && depth>0.0) {
-        try { queued=farShells.Push(sw::FarShell{im.x,im.z,static_cast<double>(radius),depth,due}); } catch(...) { queued=false; }
+    if(host && (depth>0.0 || (bullet && damage>0 && terraindig::DemolitionStrength(flags)))) {
+        try { queued=farShells.Push(sw::FarShell{im.x,im.z,static_cast<double>(radius),depth,due,im.y,bullet ? damage : 0.f,flags}); } catch(...) { queued=false; }
         if(queued)++farQueued;else ++farFull;
     }
     ++farTaken;
@@ -3848,10 +3847,12 @@ void StreamWorldFarShells(bool dig) noexcept {
     const ULONGLONG now=GameMs();
     const ULONGLONG frame=farCallMs && now>farCallMs ? now-farCallMs : 0;
     farCallMs=now;
+    std::vector<sw::FarShell> due;
+    const bool resolve=dig && phase==Phase::kLive && OnlineHostOnly();
     if(phase==Phase::kLive) {
-        std::vector<sw::FarShell> due;
         try { due=farShells.TakeDue(now); } catch(...) { due.clear(); }
-        if(dig && OnlineHostOnly())for(const sw::FarShell& f:due) {
+        if(resolve)for(const sw::FarShell& f:due) {
+            if(!(f.depth>0))continue;
             const std::uint32_t seq=DigAt(f.x,f.z,f.radius,f.depth);
             if(seq)++farDug;
             if(seq && farProbe.stage==2 && !farProbe.dugMs && std::fabs(f.x-farProbe.ix)<0.5 && std::fabs(f.z-farProbe.iz)<0.5) {
@@ -3864,6 +3865,7 @@ void StreamWorldFarShells(bool dig) noexcept {
         }
     }
     ReleaseSRWLockExclusive(&lock);
+    if(resolve)for(const auto& shot:due)StreamWorldPropsFarBlast(shot);
 }
 
 void StreamWorldBlast(const float centre[3],float radius,float damage,std::uint16_t demolitionFlags) noexcept {

@@ -2368,6 +2368,31 @@ void StreamWorldPropsPrime(const streamworld::fringe::Landscape* land,std::int32
     ReleaseSRWLockShared(&pendingLock);
     try {if(source)source->Prime(land,{bx,bz});} catch(...) {} // optional, Prepare fills misses
 }
+// Game thread, outside the terrain lock. Use the same immutable catalogue
+// as spawn clearance, without creating a body, loading a model or claiming
+// a terrain slot. Post goes through host sequencing and late-join replay.
+void StreamWorldPropsFarBlast(const sw::FarShell& shot) noexcept {
+    if(!table || refused || !Cfg().streamWorldProps || !Records() || !(shot.damage>0) ||
+       !(shot.radius>0 && shot.radius<=sw::kMaxEditRadius) || std::abs(shot.x)>=sp::kMostCoord ||
+       std::abs(shot.z)>=sp::kMostCoord || !terraindig::DemolitionStrength(shot.flags))return;
+    AcquireSRWLockShared(&pendingLock);
+    const auto open=pendingTable==table ? openGround : nullptr;
+    ReleaseSRWLockShared(&pendingLock);
+    if(!open)return;
+    try {
+        open->Nearby(shot.x,shot.z,shot.radius,[&](const sp::Prop& p,const sp::TemplateView& t) {
+            sp::StateEvent e{};
+            e.id=p.id;
+            if(!sp::BlastState(shot,states.Of(p.id),t.durability,e))return;
+            const double base=StreamWorldBaseGround(p.x,p.z)+p.dy;
+            bool hit=false;
+            sp::EachSolid(t,p,[&](const sp::Footprint& f){
+                if(!hit)hit=sp::BlastTouches(f,shot,base,!sp::Hollow(t));
+            });
+            if(hit)Post(p,e);
+        });
+    } catch(...) {Log("SWPROP far blast interrupted at %.1f %.1f",shot.x,shot.z);}
+}
 void StreamWorldPropsImpact(double x,double z,double radius,unsigned holdMs) noexcept {
     if(!acceptingImpacts.load(std::memory_order_acquire))return;
     AcquireSRWLockExclusive(&impactLock);
