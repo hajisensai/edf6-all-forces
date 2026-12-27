@@ -1206,6 +1206,7 @@ HUDTEXT(kbCameraFollow,L"Camera: follow / fixed",L"摄像机：跟随 / 固定",
 HUDTEXT(kbCameraOff,L"Camera: turn off",L"摄像机：关闭",L"攝影機：關閉",L"カメラ：オフ")
 HUDTEXT(kbCameraPip,L"Camera: show / hide inset",L"摄像机：显示 / 隐藏小窗",L"攝影機：顯示 / 隱藏小窗",L"カメラ：小窓の表示切替")
 HUDTEXT(kbCameraPhoto,L"Capture: photo",L"拍摄：拍照",L"拍攝：拍照",L"撮影：静止画")
+HUDTEXT(kbWindCanopy,L"Toggle cockpit wind noise",L"切换座舱风声开闭",L"切換座艙風聲開閉",L"操縦席の風切り音切替")
 HUDTEXT(kbAmmoFuze,L"Cycle fuze / ammo mode",L"切换引信 / 弹种模式",L"切換引信 / 彈種模式",L"信管・弾種切替")
 HUDTEXT(kbCameraRecord,L"Capture: start / stop recording",L"拍摄：开始 / 停止录像",L"拍攝：開始 / 停止錄影",L"撮影：録画開始 / 停止")
 HUDTEXT(heliHoverActive,L"HOVER",L"悬停",L"懸停",L"ホバー")
