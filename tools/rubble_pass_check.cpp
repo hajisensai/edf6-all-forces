@@ -4,6 +4,8 @@
 //   cmake --build build --target rubble_pass_check && build\rubble_pass_check.exe      (exit code 1 on a failure)
 #include "../src/rubble_pass.h"
 #include <cstdio>
+#include <cmath>
+#include <limits>
 #include <random>
 #include <vector>
 
@@ -70,6 +72,50 @@ Window window{};   // 40 KB: static storage, as in physics.cpp
 }  // namespace
 
 int main() {
+    // Boundary coverage in every SIMD lane and scalar remainder.
+    // Keep the first qualifying body's callback for each material.
+    {
+        constexpr unsigned count=7;
+        std::vector<unsigned char> bodies(count*kBodyStride),materials(65536u*kMaterialStride);
+        const unsigned char iface=0;
+        const unsigned char wrappers[11]{};
+        for(unsigned i=0;i<count;++i) {
+            auto* const b=bodies.data()+i*kBodyStride;
+            Set<std::uint32_t>(b,kBodyId,i);
+            Set<std::uint32_t>(b,kBodyFlags,kDynamic);
+            Set<std::uint8_t>(b,kBodyQuality,kQualityDebris);
+            Set<std::uint16_t>(b,kBodyMaterial,static_cast<std::uint16_t>(i==2 ? 65534u : 65535u));
+        }
+        Set<float>(bodies.data(),kBodyPos,std::nextafter(kRadius,16.f));
+        Set<float>(bodies.data()+kBodyStride,kBodyPos,9.f);
+        Set<float>(bodies.data()+kBodyStride,kBodyPos+8,12.f);
+        Set<std::uint8_t>(materials.data()+65534u*kMaterialStride,kMatCategory,2);
+        for(int n=1;n<=11;++n)for(int lane=0;lane<n;++lane) {
+            Clear(window);window.world=nullptr;
+            auto* const candidate=materials.data()+65535u*kMaterialStride;
+            Set<std::uint8_t>(candidate,kMatCategory,0);
+            const float at[3]{};
+            for(int i=0;i<n;++i)Note(window,&iface,wrappers+i,at,i==lane ? 1 : 65535,4);
+            int hits=0;
+            Pass(window,bodies.data(),count,materials.data(),65536,4,
+                 [&](const unsigned char* b,const unsigned char* material) {
+                ++hits;
+                Check(b==bodies.data()+kBodyStride && material==candidate &&
+                      Get<std::uint8_t>(material,kMatCategory)==0,"first hit at exactly 15 m",lane,n);
+            });
+            Check(hits==1 && Get<std::uint8_t>(candidate,kMatCategory)==kCategoryDebris,
+                  "one callback per material for every lane",lane,n);
+        }
+        // A NaN position cannot be used to bring an unrelated body into range.
+        Clear(window);
+        const float bad[3]={std::numeric_limits<float>::quiet_NaN(),0.f,0.f};
+        for(int i=0;i<9;++i)Note(window,&iface,wrappers+i,bad,0,6);
+        Set<std::uint8_t>(materials.data()+65535u*kMaterialStride,kMatCategory,0);
+        int hits=0;
+        Pass(window,bodies.data(),count,materials.data(),65536,6,
+             [&](const unsigned char*,const unsigned char*){++hits;});
+        Check(!hits,"invalid chassis position never marks");
+    }
     // 1. The union: random worlds and 1..40 chassis (their own materials drawn from the debris' too, so a body is
     // spared by its own chassis and marked by another's), the one pass against each chassis' scan in turn.
     {
