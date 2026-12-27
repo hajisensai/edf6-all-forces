@@ -1234,3 +1234,6 @@ src/building_airflow_geometry.h	SurfaceProof.PlaneData	diagonal	local	仅在模�
 src/gpufx/gpufx_sim.h	SnapshotTransform	rows	frame	当前粒子批次在栈上复制本次世界变换，位置和朝向写入快照后即丢弃
 src/gpufx/gpufx_world_actors.h	PoseSelection.Geometry	mid,axes	frame	本次骨节选择使用的中心和半轴，离开 Bone 时释放，跨视口重新取自当前姿态
 src/gpufx/gpufx_world_actors.h	PoseSelection.Geometry	lengths,d2	vector	三根半轴的长度平方及到观察点的距离平方，无绝对位置，随本次骨节选择释放
+src/havok_post_sample.inc	Body	xyz,mark	local	采样时的本地位置和对象标签，仅作诊断记录，不参与下一次物理求解
+src/gpufx/gpufx_ui12.cpp	Key	factors	vector	光栅混合常量，用于校验同一目标的颜色处理状态，与地形原点无关
+src/gpufx/gpufx_ui12.h	FullVertex	x,y,z,u,v	local	全屏顶点与纹理坐标，仅描述当前屏幕视口，不持有世界位置

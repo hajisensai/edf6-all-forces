@@ -300,7 +300,8 @@ struct Fixture {
             CHECK(!renderer.Run(dc,code,duplicate,stats) && !stats.dispatches && !stats.draws && stats.failure);
         }
         const bool rotate=sharing && format==hdr && w==640;
-        Asset otherScene,otherOutput,otherScratch;
+        Asset otherScene,otherOutput,otherScratch,following;
+        if(sharing && format==hdr && !following.Texture(device,w,h,hdr))return false;
         if(rotate && (!otherScene.Texture(device,w,h,hdr,true) || !otherOutput.Texture(device,w,h,hdr,true) ||
                       !otherScratch.Texture(device,sw,sh,hdr)))return false;
         const unsigned frames=rotate ? 6u : 4u;
@@ -334,6 +335,16 @@ struct Fixture {
             if(full)CHECK(!std::memcmp(stats.finalConstants,plan.steps[plan.count-1].b2,64));
             ComPtr<ID3D11Buffer> before;dc->CSGetConstantBuffers(2,1,&before);
             CHECK(before.Get()==constants.Get());
+            if(following.texture) {
+                // Read the exact result as the next native shader would.
+                // No intervening flush, copy, map or CPU fence may hide
+                // stale resource state via a staging operation.
+                dc->CSSetShader(shaders[unsigned(Kernel::plain)].Get(),nullptr,0);
+                dc->CSSetShaderResources(0,1,output.read.GetAddressOf());
+                dc->CSSetUnorderedAccessViews(0,1,following.write.GetAddressOf(),nullptr);
+                dc->Dispatch((w+15)/16,(h+15)/16,1);
+                dc->ClearState();
+            }
             if(iteration+1==frames)renderer.Reset();
             std::vector<unsigned char> expected,actual;
             float reference=0,value=0;
@@ -353,6 +364,10 @@ struct Fixture {
             CHECK(std::any_of(expected.begin(),expected.end(),[](unsigned char b){return b!=0;}));
             CHECK(std::isfinite(reference) && reference>0.f && (full ? reference!=1.25f : reference==1.25f));
             CHECK(!std::memcmp(&value,&reference,sizeof(value)) && actual==expected);
+            if(following.texture) {
+                if(!Read(following,exposure,actual,value))return false;
+                CHECK(!std::memcmp(&value,&reference,sizeof(value)) && actual==expected);
+            }
         }
         dc->ClearState();
         return true;
