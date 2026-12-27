@@ -635,6 +635,31 @@ class GeographicSurface(unittest.TestCase):
         self.assertEqual(models(0,180),["outside"])
         self.assertEqual(models(0,-180),["outside"])
 
+    def test_shinjuku_player_spawn_avoids_the_building_and_parked_pool(self):
+        folder = os.environ.get("EDF6_WORLD_PROPS")
+        if not folder:
+            self.skipTest("set EDF6_WORLD_PROPS to the installed MAP directory")
+        # The actual game's ini stores both numbers as float32. The
+        # range spawn intersects this installed building before its first
+        # collision body has appeared. The parked slab is 1200 m below.
+        lat,lon = map(lambda v:float(np.float32(v)),(35.69073,139.69252))
+        actual = run("earthspawn",self.height,folder,lat,lon,-251.74,224.76)
+        self.assertEqual(actual.returncode,0,actual.stdout)
+        fields = actual.stdout.splitlines()[0].split()
+        self.assertIn("obstacle 606864405872730996 bd_shinjuku_m1_0_0023",actual.stdout)
+        self.assertEqual(fields[5],"1")
+        x,z,feet = map(float,fields[7:10])
+        surface,datum = float(fields[11]),float(fields[13])
+        self.assertAlmostEqual(surface,42.5116,delta=.003)
+        self.assertAlmostEqual(feet-surface,.01,delta=.0001)
+        self.assertGreater(feet-(datum-1200.),1200.)
+        self.assertLess(math.hypot(x+251.74,z-224.76),2.)
+        repeat = run("earthspawn",self.height,folder,lat,lon,x,z)
+        self.assertEqual(repeat.returncode,0,repeat.stdout)
+        self.assertEqual(repeat.stdout.split()[5],"0")
+        row, = self.track((lat,lon),(x,z,0,0))
+        self.assertAlmostEqual(row[5],surface,delta=.001)
+
     def test_optional_native_land_cover_matches_separate_zlib_reader(self):
         if not os.path.isfile(self.raster):
             self.skipTest("no optional native WorldCover tiles")

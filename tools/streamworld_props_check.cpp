@@ -5,6 +5,7 @@
 //   build\streamworld_props_check.exe --file T.PROPS    a table pylib/streamworld_props.py wrote: one summary line
 //                                                       (tests/streamworld_props_test.py compares it with Python's)
 #include "streamworld_props_logic.h"
+#include "streamworld_earth_travel.h"
 #include "thread_cpu.h"
 #include "thread_watch.h"
 #include "heap_census.h"
@@ -320,6 +321,73 @@ void FarChecks() {
     refused([](auto&,auto&,auto& f){f[0].tpl=0;},"refused: a far group on a prop's template");
     refused([](auto&,auto& p,auto&){p[2].tpl=2;},"refused: a prop on a far template");
     refused([](auto&,auto&,auto& f){f[0].yaw=4.0f;},"refused: a far group's yaw past pi");
+}
+
+void SurveyTravelChecks() {
+    namespace site=sw::site;
+    struct Frame {
+        unsigned place;
+        double shift;
+        explicit operator bool() const {return true;}
+        bool PreservesHandedness() const {return true;}
+        double Rotation() const {return 0.;}
+        unsigned Ordinal() const {return place;}
+        bool ToWorld(double x,double z,double& wx,double& wz) const {
+            wx=x+shift;wz=z;return true;
+        }
+    };
+    auto groups=Fars();groups.erase(groups.begin()+1);
+    auto rows=FarProps();rows[4].group=2;
+    const auto bytes=TableBytes(FarSample(),rows,groups);
+    const auto load=[&](unsigned place,double shift) {
+        auto projected=std::make_shared<sp::Table>();
+        const char* why=nullptr;
+        Check(projected->Parse(bytes,&why) && projected->Reproject(Frame{place,shift}),
+              "Earth survey: project the verified table");
+        return projected;
+    };
+    const site::SurveySpot first{1,0.,0.},next{2,5600.,0.},lap{1,40030228.,0.};
+    Check(site::DesiredSurvey(first,next,2800.,0.).Same(first) &&
+          site::DesiredSurvey(first,next,5400.,0.).Same(next),"Earth survey: no churn on shared borders");
+    Check(!site::DesiredSurvey(first,{},100000.,0.) && !first.Same(lap) &&
+          site::DesiredSurvey({},lap,40030228.,0.).Same(lap),"Earth survey: empty region and repeat after a full lap");
+    Check(site::CanRebind(0,0,0,0) && !site::CanRebind(1,0,0,0) &&
+          !site::CanRebind(0,1,0,0) && !site::CanRebind(0,0,1,0) &&
+          !site::CanRebind(0,0,0,1),"Earth survey: await every native lifetime and renderer fence");
+    site::SurveyBlocks live;
+    live.Observe({-2,3},true);live.Observe({-2,3},true);live.Observe({0,0},true);
+    live.Observe({-2,3},false);
+    Check(live.count==1 && live.keys[0]==sw::BlockKey{0,0},"Earth survey: replay only the current terrain");
+    sp::States states;
+    std::uint64_t firstId=0;
+    std::weak_ptr<sp::Table> released;
+    {
+        auto projected=load(0,900.);
+        released=projected;
+        Check(projected->Props()==5 && projected->Fars()==2 && projected->Spill()==24.,
+              "Earth survey: whole authored units cross their source edge without duplication");
+        sp::OpenGround open(projected);
+        unsigned found=0;
+        open.Nearby(1000.,100.,1.,[&](const sp::Prop& p,const sp::TemplateView&) {
+            ++found;firstId=p.id;
+            Check(projected->Owner(p)==sw::BlockKey{1,0} && sw::BlockOf(p.x,p.z)==sw::BlockKey{0,0},
+                  "Earth survey: a member in another block keeps one far owner");
+        });
+        Check(found==1 && firstId && states.Apply({1,firstId,sp::EventKind::kDestroyed}),
+              "Earth survey: spatial query reaches the overhanging member and records the destruction");
+    }
+    Check(released.expired(),"Earth survey: no source pointer held in the state ledger");
+    {
+        auto other=load(1,6500.);
+        Check(other->PropNamed(firstId)<0,"Earth survey: identical local IDs cannot damage a neighbouring town");
+    }
+    auto returned=load(0,40030228.);
+    const auto at=returned->PropNamed(firstId);
+    Check(at>=0 && sp::BuildFor(returned->Template(returned->PropAt(std::size_t(at)).tpl),
+                                states.Of(firstId)).destroyed,
+          "Earth survey: the original destroyed model stays destroyed on another visit");
+    Check(!sp::Table::EarthId(4096,0) && !sp::Table::EarthId(0,sp::kMostProps),
+          "Earth survey: reject out-of-range source IDs");
 }
 
 void MotionChecks() {
@@ -2070,6 +2138,7 @@ int main(int argc,char** argv) {
     BuildForChecks();
     PrefetchChecks();
     FarChecks();
+    SurveyTravelChecks();
     MotionChecks();
     TierChecks();
     CornerChecks();
