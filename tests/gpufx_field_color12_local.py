@@ -24,7 +24,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--probe', required=True, type=Path, help='gpufx_field_color12_test.exe')
     parser.add_argument('--edf6', default=gamedir.find(), help='folder containing DX11.cpk')
-    parser.add_argument('--mode', choices=('audit', 'hardware', 'warp', 'handoff', 'handoff-warp'), default='audit')
+    parser.add_argument('--mode', choices=('audit', 'hardware', 'warp', 'handoff', 'handoff-warp',
+                                              'batch', 'batch4k', 'batch-warp'), default='audit')
     args = parser.parse_args()
     if os.name != 'nt' or not args.edf6 or not (Path(args.edf6) / 'DX11.cpk').is_file():
         print('SKIP: local EDF6 DX11.cpk unavailable')
@@ -45,7 +46,7 @@ def main() -> int:
     if args.mode != 'audit':
         selected = [f'MAP_FIELD_RENDER1_1_14_{i}.SGO' for i in range(3)]
         selected += ['MAP_FIELD_RENDER8_1_14_0.SGO', 'MAP_FIELD_RENDER4_1_14_0.SGO']
-    if args.mode.startswith('handoff'):
+    if args.mode.startswith(('handoff', 'batch')):
         selected = selected[-2:]
     payload = bytearray(struct.pack('<I', len(selected)))
     for name in selected:

@@ -3598,6 +3598,7 @@ target_sources(EDF6VehicleCrew PRIVATE ${EDF6_POST12_SOURCES} src/gpufx/gpufx_po
     src/gpufx/gpufx_mesh12.cpp
     src/gpufx/gpufx_mesh12_game.cpp
     src/gpufx/gpufx_field_color12_targets.cpp
+    src/gpufx/gpufx_field_color12_batch_game.cpp
     src/gpufx/gpufx_field_color12_native.cpp)
 add_executable(gpufx_field_color12_test EXCLUDE_FROM_ALL tests/gpufx_field_color12_test.cpp src/gpufx/gpufx_field_color12.cpp
     src/gpufx/gpufx_field_color12_native.cpp src/gpufx/gpufx_field12.cpp)

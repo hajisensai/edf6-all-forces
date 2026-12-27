@@ -77,6 +77,7 @@ struct Scan {
 // A failed comparison may still have issued the original draw. Consult
 // Stats::original before falling back. findCoverage is diagnostic only.
 class Renderer final {
+    friend class Batch;
     struct State;
     std::unique_ptr<State> state_;
 public:

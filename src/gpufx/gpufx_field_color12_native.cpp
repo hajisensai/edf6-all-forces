@@ -1,4 +1,4 @@
-#include "gpufx_field_color12_native.h"
+#include "gpufx_field_color12_batch.h"
 #include "gpufx_shared12.h"
 #include "../plugin_log.h"
 #include <atomic>
@@ -205,6 +205,14 @@ constexpr char kPack[]=
     "ByteAddressBuffer src:register(t0);RWTexture2D<uint> dst:register(u0);"
     "[numthreads(64,1,1)] void main(uint3 id:SV_DispatchThreadID){"
     "dst[id.xy]=src.Load(4*(id.x+1024*id.y));}";
+// Every item has a separate CB range and descriptor offsets. A block
+// crosses the API boundary once, even when it switches pixel programs.
+struct Work {
+    const Bindings* items[kMaxMeshes]{};
+    ID3D12PipelineState* pipelines[kMaxMeshes]{};
+    UINT count=0,rows=0,indices=0;
+    bool submitted=false;
+};
 struct Shared {
     ComPtr<ID3D12Resource> gpu;
     ComPtr<ID3D11Texture2D> host;
@@ -402,7 +410,10 @@ struct Renderer::State {
         if(!Check(serialize(&signature,D3D_ROOT_SIGNATURE_VERSION_1,&blob,nullptr),"terrain serialize") ||
            !Check(device->CreateRootSignature(0,blob->GetBufferPointer(),blob->GetBufferSize(),IID_PPV_ARGS(&root)),
                   "terrain root"))return false;
-        std::vector<Byte> vertex(3748),pixel(key.shader.bytes);
+        return BuildPSO(b,pso);
+    }
+    bool BuildPSO(const Bindings& b,ComPtr<ID3D12PipelineState>& output) {
+        std::vector<Byte> vertex(3748),pixel(b.key.shader.bytes);
         if(!ReadProgram(b.vs.Get(),vertex.data(),UINT(vertex.size())) ||
            !ReadProgram(b.ps.Get(),pixel.data(),UINT(pixel.size())))return Check(E_FAIL,"terrain bytecode");
         D3D12_GRAPHICS_PIPELINE_STATE_DESC p{};
@@ -436,7 +447,7 @@ struct Renderer::State {
         ds.DepthEnable=TRUE;ds.DepthWriteMask=D3D12_DEPTH_WRITE_MASK_ALL;ds.DepthFunc=D3D12_COMPARISON_FUNC(key.depth.DepthFunc);
         ds.FrontFace={D3D12_STENCIL_OP_KEEP,D3D12_STENCIL_OP_KEEP,D3D12_STENCIL_OP_KEEP,D3D12_COMPARISON_FUNC_ALWAYS};
         ds.BackFace=ds.FrontFace;
-        return Check(device->CreateGraphicsPipelineState(&p,IID_PPV_ARGS(&pso)),"field graphics PSO");
+        return Check(device->CreateGraphicsPipelineState(&p,IID_PPV_ARGS(&output)),"field graphics PSO");
     }
     bool Init(const Bindings& binding) {
         static const HMODULE runtime=LoadLibraryExW(L"d3d12.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -503,10 +514,11 @@ struct Renderer::State {
         return true;
     }
 
-    bool Descriptors(Slot& slot,const Bindings& b) noexcept {
-        if(!slot.resources && !Heap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,6,true,slot.resources))return false;
-        if(!slot.samplers && !Heap(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER,2,true,slot.samplers))return false;
+    bool Descriptors(Slot& slot,const Bindings& b,UINT ordinal) noexcept {
+        if(!slot.resources && !Heap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,6*kMaxMeshes,true,slot.resources))return false;
+        if(!slot.samplers && !Heap(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER,2*kMaxMeshes,true,slot.samplers))return false;
         auto handle=slot.resources->GetCPUDescriptorHandleForHeapStart();
+        handle.ptr+=6*ordinal*resourceStep;
         for(UINT i=0;i<key.shader.arrays;++i) {
             const auto& v=key.arrays[i].view;
             D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
@@ -527,6 +539,7 @@ struct Renderer::State {
             device->CreateShaderResourceView(geometry.Get(),&srv,handle);handle.ptr+=resourceStep;
         }
         handle=slot.samplers->GetCPUDescriptorHandleForHeapStart();
+        handle.ptr+=2*ordinal*samplerStep;
         for(const auto& s:b.sampler) {
             D3D12_SAMPLER_DESC d{};
             d.AddressU=D3D12_TEXTURE_ADDRESS_MODE(s.AddressU);d.AddressV=D3D12_TEXTURE_ADDRESS_MODE(s.AddressV);
@@ -545,9 +558,9 @@ struct Renderer::State {
     bool QueryResources() noexcept {
         if(readSamples)return true;
         D3D12_QUERY_HEAP_DESC q{};
-        q.Type=D3D12_QUERY_HEAP_TYPE_OCCLUSION;q.Count=1;
+        q.Type=D3D12_QUERY_HEAP_TYPE_OCCLUSION;q.Count=kMaxMeshes;
         D3D12_RESOURCE_DESC d{};
-        d.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;d.Width=sizeof(UINT64);
+        d.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;d.Width=sizeof(UINT64)*kMaxMeshes;
         d.Height=1;d.DepthOrArraySize=d.MipLevels=1;d.SampleDesc.Count=1;
         d.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
         D3D12_HEAP_PROPERTIES hp{};
@@ -556,18 +569,23 @@ struct Renderer::State {
                Check(device->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&d,D3D12_RESOURCE_STATE_COPY_DEST,
                      nullptr,IID_PPV_ARGS(&readSamples)),"terrain coverage counter");
     }
-    bool QueryResult(Stats& stats) noexcept {
+    bool QueryResult(Stats& stats,UINT count=1,UINT64* results=nullptr) noexcept {
         if(done->GetCompletedValue()<serial &&
            !Check(done->SetEventOnCompletion(serial,nullptr),"terrain coverage fence"))return false;
         if(done->GetCompletedValue()==UINT64_MAX)return Check(DXGI_ERROR_DEVICE_REMOVED,"terrain coverage device");
-        D3D12_RANGE read{0,sizeof(UINT64)},noWrite{0,0};
+        D3D12_RANGE read{0,sizeof(UINT64)*count},noWrite{0,0};
         void* data=nullptr;
         if(!Check(readSamples->Map(0,&read,&data),"terrain coverage map"))return false;
-        std::memcpy(&stats.samples,data,sizeof(stats.samples));
+        stats.samples=0;
+        for(UINT i=0;i<count;++i) {
+            const auto value=static_cast<const UINT64*>(data)[i];
+            stats.samples+=value;
+            if(results)results[i]=value;
+        }
         readSamples->Unmap(0,&noWrite);
         return true;
     }
-    bool Record(Slot& slot,const Bindings& frame,bool findCoverage) noexcept {
+    bool Record(Slot& slot,const Work& work,bool findCoverage) noexcept {
         constexpr auto direct=D3D12_COMMAND_LIST_TYPE_DIRECT;
         if(!slot.allocator) {
             if(!Check(device->CreateCommandAllocator(direct,IID_PPV_ARGS(&slot.allocator)),"field allocator") ||
@@ -599,8 +617,8 @@ struct Renderer::State {
         D3D12_TEXTURE_COPY_LOCATION from{},to{};
         from.pResource=atlas.gpu.Get();from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
         to.pResource=geometry.Get();to.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-        to.PlacedFootprint.Footprint={DXGI_FORMAT_R32_UINT,kWords,frame.rows,1,kPitch};
-        const D3D12_BOX region{0,0,0,kWords,frame.rows,1};
+        to.PlacedFootprint.Footprint={DXGI_FORMAT_R32_UINT,kWords,work.rows,1,kPitch};
+        const D3D12_BOX region{0,0,0,kWords,work.rows,1};
         list->CopyTextureRegion(&to,0,0,0,&from,&region);
         change(geometry.Get(),dst,draw);change(atlas.gpu.Get(),src,common);
         const auto gpu=geometry->GetGPUVirtualAddress();
@@ -612,24 +630,31 @@ struct Renderer::State {
         list->SetGraphicsRootSignature(root.Get());
         ID3D12DescriptorHeap* heaps[]={slot.resources.Get(),slot.samplers.Get()};
         list->SetDescriptorHeaps(2,heaps);
-        for(UINT i=0;i<4;++i)list->SetGraphicsRootConstantBufferView(i,gpu+frame.cb[i].begin);
-        list->SetGraphicsRootDescriptorTable(4,heaps[0]->GetGPUDescriptorHandleForHeapStart());
-        list->SetGraphicsRootDescriptorTable(5,heaps[1]->GetGPUDescriptorHandleForHeapStart());
-        const auto& v=frame.viewport;
-        const D3D12_VIEWPORT vp{v.TopLeftX,v.TopLeftY,v.Width,v.Height,v.MinDepth,v.MaxDepth};
-        list->RSSetViewports(1,&vp);list->RSSetScissorRects(1,&frame.scissor);
         const auto dsv=views->GetCPUDescriptorHandleForHeapStart(),rtv=render->GetCPUDescriptorHandleForHeapStart();
         list->OMSetRenderTargets(7,&rtv,TRUE,&dsv);
-        list->OMSetBlendFactor(frame.factors);list->OMSetStencilRef(frame.stencil);
         list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        const D3D12_VERTEX_BUFFER_VIEW vertex{gpu+frame.vb.begin,frame.vb.bytes,kStride};
-        const D3D12_INDEX_BUFFER_VIEW index{gpu+frame.ib.begin,frame.ib.bytes,DXGI_FORMAT_R16_UINT};
-        list->IASetVertexBuffers(0,1,&vertex);list->IASetIndexBuffer(&index);
-        if(findCoverage)list->BeginQuery(query.Get(),D3D12_QUERY_TYPE_OCCLUSION,0);
-        list->DrawIndexedInstanced(frame.count,1,0,0,0);
+        auto resources=heaps[0]->GetGPUDescriptorHandleForHeapStart();
+        auto samplers=heaps[1]->GetGPUDescriptorHandleForHeapStart();
+        for(UINT i=0;i<work.count;++i) {
+            const auto& frame=*work.items[i];
+            list->SetPipelineState(work.pipelines[i]);
+            for(UINT j=0;j<4;++j)list->SetGraphicsRootConstantBufferView(j,gpu+frame.cb[j].begin);
+            list->SetGraphicsRootDescriptorTable(4,resources);
+            list->SetGraphicsRootDescriptorTable(5,samplers);
+            resources.ptr+=6*resourceStep;samplers.ptr+=2*samplerStep;
+            const auto& v=frame.viewport;
+            const D3D12_VIEWPORT vp{v.TopLeftX,v.TopLeftY,v.Width,v.Height,v.MinDepth,v.MaxDepth};
+            list->RSSetViewports(1,&vp);list->RSSetScissorRects(1,&frame.scissor);
+            list->OMSetBlendFactor(frame.factors);list->OMSetStencilRef(frame.stencil);
+            const D3D12_VERTEX_BUFFER_VIEW vertex{gpu+frame.vb.begin,frame.vb.bytes,kStride};
+            const D3D12_INDEX_BUFFER_VIEW index{gpu+frame.ib.begin,frame.ib.bytes,DXGI_FORMAT_R16_UINT};
+            list->IASetVertexBuffers(0,1,&vertex);list->IASetIndexBuffer(&index);
+            if(findCoverage)list->BeginQuery(query.Get(),D3D12_QUERY_TYPE_OCCLUSION,i);
+            list->DrawIndexedInstanced(frame.count,1,0,0,0);
+            if(findCoverage)list->EndQuery(query.Get(),D3D12_QUERY_TYPE_OCCLUSION,i);
+        }
         if(findCoverage) {
-            list->EndQuery(query.Get(),D3D12_QUERY_TYPE_OCCLUSION,0);
-            list->ResolveQueryData(query.Get(),D3D12_QUERY_TYPE_OCCLUSION,0,1,readSamples.Get(),0);
+            list->ResolveQueryData(query.Get(),D3D12_QUERY_TYPE_OCCLUSION,0,work.count,readSamples.Get(),0);
         }
         for(auto& surface:colours)change(surface.gpu.Get(),rt,common);
         for(UINT i=0;i<key.shader.arrays;++i)change(arrays[i].gpu.Get(),texture,common);
@@ -640,7 +665,7 @@ struct Renderer::State {
         } else change(depth.Get(),write,common);
         if(verification) {
             change(geometry.Get(),draw,src);
-            list->CopyBufferRegion(trace.Get(),0,geometry.Get(),0,UINT64(frame.rows)*kPitch);
+            list->CopyBufferRegion(trace.Get(),0,geometry.Get(),0,UINT64(work.rows)*kPitch);
             change(geometry.Get(),src,common);
         } else change(geometry.Get(),draw,common);
         return Check(list->Close(),"terrain list close");
@@ -957,7 +982,7 @@ struct Renderer::State {
                      nullptr,IID_PPV_ARGS(&trace)),"terrain input trace");
     }
     bool Inputs(const Bindings& frame,Stats& stats) noexcept {
-        D3D12_RANGE read{0,SIZE_T(frame.rows)*kPitch};
+        D3D12_RANGE read{0,SIZE_T(trace->GetDesc().Width)};
         void* mapped=nullptr;
         if(!Check(trace->Map(0,&read,&mapped),"terrain packed data"))return false;
         struct Unmap {
@@ -1027,38 +1052,60 @@ struct Renderer::State {
             stats.replayMask,stats.replayBytes,stats.inputs,stats.sharedSamples);
         return true;
     }
-    bool Execute(const Bindings& frame,Stats& stats,bool verify) noexcept {
+    bool Execute(const Bindings& frame,Stats& stats,bool verify,Work* batch=nullptr) noexcept {
+        Work single{};
+        single.items[0]=&frame;single.pipelines[0]=pso.Get();
+        single.count=1;single.rows=frame.rows;single.indices=frame.count;
+        Work& work=batch ? *batch : single;
+        if(!work.count || work.count>kMaxMeshes || !work.rows || verify!=verification)return false;
         if(done->GetCompletedValue()==UINT64_MAX || FAILED(device->GetDeviceRemovedReason()) ||
            FAILED(graphics->GetDeviceRemovedReason()))return Check(DXGI_ERROR_DEVICE_REMOVED,"terrain device");
         auto& slot=slots[serial%kSlots];
-        if(done->GetCompletedValue()<slot.complete || !Capacity(frame.rows)) {
+        if(done->GetCompletedValue()<slot.complete || !Capacity(work.rows)) {
             stats.reason="terrain in flight";return false;
         }
-        if((verify && (!TraceSpace(frame.rows*kPitch) || !QueryResources())) ||
-           !Descriptors(slot,frame) || !Record(slot,frame,verify))return false;
+        if(verify && (!TraceSpace(work.rows*kPitch) || !QueryResources()))return false;
+        if(batch)captureDepth=false;
+        for(UINT i=0;i<work.count;++i)if(!Descriptors(slot,*work.items[i],i))return false;
+        if(!Record(slot,work,verify))return false;
         Scope restore(context.Get(),isolated.Get());
-        for(UINT i=0;i<7;++i)if(colours[i].host)context->CopyResource(colours[i].host.Get(),frame.target[i].Get());
-        if(z.host)context->CopyResource(z.host.Get(),frame.depth.Get());
+        // The batch proof already saved all initial surfaces before
+        // the engine issued the first reference draw.
+        if(!batch || !verify) {
+            for(UINT i=0;i<7;++i)if(colours[i].host)context->CopyResource(colours[i].host.Get(),frame.target[i].Get());
+            if(z.host)context->CopyResource(z.host.Get(),frame.depth.Get());
+        }
         for(UINT i=0;i<key.shader.arrays;++i)if(arrays[i].host)
             context->CopyResource(arrays[i].host.Get(),frame.textures[i].Get());
         auto copy=[&](const Data& d){context->CopySubresourceRegion(raw.Get(),0,d.begin,0,0,d.buffer.Get(),0,nullptr);};
-        copy(frame.vb);copy(frame.ib);
-        for(const auto& d:frame.cb)copy(d);
-        for(const auto& d:frame.table)copy(d);
+        for(UINT i=0;i<work.count;++i) {
+            const auto& piece=*work.items[i];
+            copy(piece.vb);copy(piece.ib);
+            for(const auto& d:piece.cb)copy(d);
+            for(const auto& d:piece.table)copy(d);
+        }
         context->CSSetShader(pack.Get(),nullptr,0);
         context->CSSetShaderResources(0,1,source.GetAddressOf());
         context->CSSetUnorderedAccessViews(0,1,packed.GetAddressOf(),nullptr);
-        context->Dispatch(kWords/64,frame.rows,1);
+        context->Dispatch(kWords/64,work.rows,1);
         context->ClearState();
         const auto next=serial+1;
         if(!Check(context->Signal(ready11.Get(),next),"field signal"))return false;
         context->Flush();
         if(!Check(queue->Wait(ready.Get(),next),"field producer wait"))return false;
         ID3D12CommandList* lists[]{slot.list.Get()};
+        // From this instruction onward no caller may replay a submitted
+        // live sequence, including on signal, device or consumer failure.
+        work.submitted=!verify;
         queue->ExecuteCommandLists(1,lists);
         if(!Check(queue->Signal(done.Get(),next),"field done"))return false;
         slot.complete=serial=next;
-        if(!Check(context->Wait(done11.Get(),serial),"field consumer wait"))return false;
+        if(!Check(context->Wait(done11.Get(),serial),"field consumer wait")) {
+            // Fail closed after submission. Finish the depth handoff on
+            // the CPU only if the queue is healthy and the signal exists.
+            if(!work.submitted || FAILED(device->GetDeviceRemovedReason()) ||
+               FAILED(done->SetEventOnCompletion(serial,nullptr)) || done->GetCompletedValue()==UINT64_MAX)return false;
+        }
 
         if(!verify) {
             for(UINT i=0;i<7;++i)if(colours[i].host)
@@ -1068,7 +1115,7 @@ struct Renderer::State {
         stats.sharedTargets=sharedTargets;stats.sharedTextures=sharedTextures;stats.availableTargets=availableTargets;
         // Verification omits only the last copy to the live host.
         stats.depthCopies=(z.gpu ? 4u : 2u)-(verify ? 1u : 0u);
-        stats.transferBytes=frame.rows*kPitch;stats.indices=frame.count;stats.program=key.shader.signature;
+        stats.transferBytes=work.rows*kPitch;stats.indices=work.indices;stats.program=key.shader.signature;
         return true;
     }
 };
@@ -1079,8 +1126,8 @@ bool Renderer::Run(ID3D11DeviceContext* c,UINT indices,Stats& stats,bool verify,
     stats={};
     if(findCoverage && !verify){stats.reason="coverage requires isolated targets";return false;}
 #if defined(EDF6VehicleCrew_EXPORTS)
-    // The hardware comparison is still investigating live DSV coherency.
-    // Until resolved only the isolated probe may run in the game.
+    // Single draws remain diagnostic. Only an approved, complete
+    // field batch can submit live colour work in the game.
     if(!verify){stats.reason="terrain colour verification only";return false;}
 #endif
     Bindings frame;
@@ -1179,4 +1226,5 @@ bool OriginalCompared(ID3D11DeviceContext* c,UINT count,const unsigned char* sel
     return stats.original;
 }
 
+#include "gpufx_field_color12_batch.inc"
 } // namespace crew::fieldcolor

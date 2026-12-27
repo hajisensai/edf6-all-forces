@@ -3,6 +3,7 @@
 #include "gpufx_field12.h"
 #include "gpufx_field_color12.h"
 #include "gpufx_field_color12_native.h"
+#include "gpufx_field_color12_batch.h"
 #include "gpufx_field_color12_targets.h"
 #include "../edf_layout.h"
 #include "../memory.h"
@@ -489,6 +490,7 @@ void Indexed(ID3D11DeviceContext* c,UINT n,unsigned pass,Byte* self) noexcept {
         if(pass==1) {
             fieldcolor::Observe(c,n,self);
             if(fieldcolor::OriginalCompared(c,n,self,&CompareSelectedDepth))return;
+            if(fieldcolor::TakeDraw(c,n,self))return;
         }
         if(!reported[pass]){reported[pass]=true;Inspect(c,pass,self);}
         ++draws.calls[pass];draws.triangles[pass]+=n/3;
@@ -601,6 +603,7 @@ bool ShaderSite(unsigned site,Byte slot,std::uintptr_t target) noexcept {
 
 void BeginNativeField12View() noexcept {
     mesh12::BeginView();
+    fieldcolor::BeginView();
     // A new view starts with the regular single-batch eligibility.
     // Additional batches never initiate a duplicate depth transfer.
     usedView[0]=usedView[1]=false;
@@ -608,7 +611,7 @@ void BeginNativeField12View() noexcept {
     if(enabled[0])captures[0].NextView();
     if(enabled[1])captures[1].NextView();
 }
-bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share,bool multi) noexcept {
+bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share,bool multi,bool colour) noexcept {
     if((!probe && !enable && !shadow) || !image)return false;
     constexpr Byte passSave[]={0x44,0x89,0x44,0x24,0x28};
     constexpr Byte ownerSave[]={0x48,0x89,0x4c,0x24,0x38};
@@ -658,7 +661,11 @@ bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share,bool mul
                Fingerprint(0x58C70,0x60,0x4D4B0ABF);
     // Keep all engine depth creation sites intact. Aliasing an original
     // DSV for external writes invalidates later native occlusion tests.
-    if(observe && shaders && share)Log("FIELDCOLOR12 resources=%d",fieldcolor::InstallSharedColours());
+    if(observe && shaders && share) {
+        const bool bindings=fieldcolor::InstallSharedColours();
+        const bool batches=bindings && colour && !trackDepth && fieldcolor::InstallBatch();
+        Log("FIELDCOLOR12 resources=%d batches=%d requested=%d",bindings,batches,colour);
+    }
     requestedMultiple=multi;
     if(shaders)mesh12::Install(observe,enabled[0],enabled[1]);
     Log("FIELD12 geometry probe installed=%d native=%d verified=%d shadow=%d colourProbe=%d queueOnly=%d shared=0/0 "

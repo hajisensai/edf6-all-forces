@@ -1,6 +1,6 @@
 // Exact Deferred pair from a local install via binary stdin. No game
 // programs, materials or resources are stored in the test or on disk.
-#include "gpufx/gpufx_field_color12_native.h"
+#include "gpufx/gpufx_field_color12_batch.h"
 #include "gpufx/gpufx_field12.h"
 #include "gpufx/gpufx_shared12.h"
 #include "gpufx/gpufx_field_color12_targets.h"
@@ -36,7 +36,7 @@ using Microsoft::WRL::ComPtr;
 #define CHECK12(x) do {const auto status_=(x);if(FAILED(status_)){std::printf("field color line %d failed %08lX\n",__LINE__,status_);return false;}}while(0)
 struct Vertex {float x,y,z,nx,ny,nz;};
 static_assert(sizeof(Vertex)==24);
-constexpr UINT kW=96,kH=64;
+UINT kW=96,kH=64;
 struct Fixture {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> dc;
@@ -53,7 +53,7 @@ struct Fixture {
     ComPtr<ID3D11DepthStencilView> dsv;
     ComPtr<ID3D11Texture2D> targets[8],read[8];
     Program desc{};
-    bool compressed=false,shared=false;
+    bool compressed=false,shared=false,largeArrays=false;
     unsigned forced=0;
     bool Buffer(ComPtr<ID3D11Buffer>& out,const void* src,UINT bytes,UINT flags,UINT stride=0) {
         D3D11_BUFFER_DESC d{};
@@ -71,7 +71,7 @@ struct Fixture {
             d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
             UINT pixels[64]{};
             for(UINT j=0;j<64;++j)pixels[j]=i ? 0xFFFF8080u : 0xFF316688u+j;
-            D3D11_SUBRESOURCE_DATA source[8]={{pixels,32,256},{pixels,32,256}};
+            D3D11_SUBRESOURCE_DATA source[200]={{pixels,32,256},{pixels,32,256}};
             UINT blocks[8][16]{};
             if(compressed) {
                 d.Format=i ? DXGI_FORMAT_BC3_UNORM : DXGI_FORMAT_BC1_UNORM;
@@ -88,6 +88,18 @@ struct Fixture {
                         }
                     }
                     source[sub]={blocks[sub],pitch,pitch*(width>=8 ? 2u : 1u)};
+                }
+            }
+            std::vector<UINT> layers;
+            if(largeArrays) {
+                d.Width=d.Height=i ? 512u : 1024u;
+                d.ArraySize=i ? 12u : 17u;
+                d.MipLevels=i ? 10u : 11u;
+                d.Format=DXGI_FORMAT_BC1_UNORM;
+                layers.assign(1024*1024/8,i ? 0xF0EEA140u : 0x374522FFu);
+                for(UINT sub=0;sub<d.MipLevels*d.ArraySize;++sub) {
+                    UINT column=((d.Width>>(sub%d.MipLevels))+3)/4;
+                    source[sub]={layers.data(),column*8,column*column*8};
                 }
             }
             ComPtr<ID3D11Texture2D> array;
@@ -471,6 +483,54 @@ struct Fixture {
         }
         return true;
     }
+    bool BatchScene(const Bytes& vertex,const Bytes& pixel,const Bytes& secondary,bool hardware) {
+        shared=true;compressed=true;largeArrays=true;
+        if(!Setup(vertex,pixel,hardware))return false;
+        ComPtr<ID3D11PixelShader> alt;
+        CHECK12(device->CreatePixelShader(secondary.data(),secondary.size(),nullptr,&alt));
+        OnPixel(alt.Get(),secondary.data(),secondary.size());
+        Batch first,aborted;
+        Batch* sequence=&first;
+        if(!hardware)return !sequence->Open(dc.Get(),this,3) && sequence->Stopped();
+        auto pass=[&](UINT testCase,bool batch,Bytes& output) {
+            Bind(testCase ? 1.f : 0.f);
+            if(batch && !sequence->Open(dc.Get(),this,3))return false;
+            const UINT end=testCase==5 ? 1u : 3u;
+            for(UINT i=0;i<end;++i) {
+                const float off=float(i)*.15f-.2f+float(testCase)*.005f;
+                const float t[]={1,0,0,off, 0,1,0,0, 0,0,1,-float(i)*.02f, 0,0,0,1};
+                dc->UpdateSubresource(world.Get(),0,nullptr,t,0,0);
+                const bool alternate=i==1 && testCase!=4;
+                dc->PSSetShader(alternate ? alt.Get() : ps.Get(),nullptr,0);
+                if(!batch || !sequence->Take(dc.Get(),6))dc->DrawIndexed(6,0,0);
+            }
+            if(batch)sequence->Finish(testCase==5);
+            if(!Bound())return false;
+            return Snapshot(output);
+        };
+        auto cycle=[&](UINT testCase) {
+            Bytes expected,actual;
+            if(!pass(testCase,false,expected) || !pass(testCase,true,actual))return false;
+            const auto& r=sequence->Report();
+            std::printf("batch case=%u proof=%d approved=%d active=%d held=%u restored=%u declared=%u actual=%u "
+                        "published=%d read=%llu samples=%llu/%llu/%llu mask=%X/%X/%X alias=%02X/%02X reason=%s equal=%d\n",
+                        testCase,r.proof,r.approved,r.complete,r.held,r.replayed,r.expected,r.recorded,r.submitted,
+                        r.gpu.compared,r.gpu.liveSamples,r.gpu.privateSamples,r.gpu.samples,r.gpu.differentMask,
+                        r.gpu.privateMask,r.gpu.replayMask,r.gpu.sharedTargets,r.gpu.sharedTextures,
+                        r.reason ? r.reason : "ok",expected==actual);
+            if(actual!=expected)return false;
+            if(testCase==0)return !r.approved && !r.submitted && !r.held;
+            if(testCase==1)return r.approved && !r.submitted && !r.held && r.gpu.compared==expected.size() &&
+                                  r.gpu.samples && !r.gpu.Invalid() && r.programs==3;
+            if(testCase==4 || testCase==5)return r.replayed==1 && !r.submitted && sequence->Stopped();
+            return r.approved && r.complete && r.submitted && r.held==3 && !r.replayed &&
+                   !r.gpu.compared && r.gpu.sharedTargets==127 && r.gpu.sharedTextures==3 && r.gpu.depthCopies==2;
+        };
+        if(kW==3840)return cycle(1) && cycle(2) && cycle(5);
+        if(!cycle(0) || !cycle(1) || !cycle(2) || !cycle(3) || !cycle(4))return false;
+        sequence=&aborted;
+        return cycle(1) && cycle(5);
+    }
     bool Verify(const Bytes& vertex,const Bytes& pixel,bool hardware) {
         if(!Setup(vertex,pixel,hardware))return false;
         Bytes blank,expected;
@@ -661,6 +721,8 @@ Out pixel(In i) {
     if(DescribePixel(nullptr,0,p) || DescribePixel(vs.data(),vs.size(),p))return false;
     Fixture fixture;
     if(!fixture.Setup(vs,ps,false,false))return false;
+    Batch unsupported;
+    if(unsupported.Open(fixture.dc.Get(),&fixture,3) || !unsupported.Stopped())return false;
     Bytes blank,drawn,hidden;
     fixture.Bind(1.f);
     Renderer renderer;
@@ -690,16 +752,26 @@ Out pixel(In i) {
 }
 int main(int argc,char** argv) {
     if(argc==1)return Independent() ? 0 : 7;
+    const bool large=argc==2 && !std::strcmp(argv[1],"--batch4k");
+    const bool software=argc==2 && !std::strcmp(argv[1],"--batch-warp");
+    const bool batch=large || software || (argc==2 && !std::strcmp(argv[1],"--batch"));
     const bool handoff=argc==2 && (!std::strcmp(argv[1],"--handoff") || !std::strcmp(argv[1],"--handoff-warp"));
     const bool hw=argc==2 && (!std::strcmp(argv[1],"--hardware") || !std::strcmp(argv[1],"--handoff"));
     const bool check=hw || handoff || (argc==2 && !std::strcmp(argv[1],"--warp"));
-    if(argc!=2 || (!check && std::strcmp(argv[1],"--audit"))) {
+    if(argc!=2 || (!batch && !check && std::strcmp(argv[1],"--audit"))) {
         std::puts("SKIP: supply local Deferred pairs via --audit on binary stdin");
         return 77;
     }
     _setmode(_fileno(stdin),_O_BINARY);
     UINT n=0;
     if(std::fread(&n,sizeof(n),1,stdin)!=1 || !n || n>1024)return 1;
+
+    if(batch) {
+        Bytes vs,primary,also,secondary;
+        if(n!=2 || !Read(vs) || !Read(primary) || !Read(also) || !Read(secondary) || vs!=also)return 11;
+        if(large){kW=3840;kH=2160;}
+        return Fixture{}.BatchScene(vs,primary,secondary,!software) ? 0 : 12;
+    }
     std::set<UINT> variant;
     UINT arrays[3]{};
     std::set<std::pair<UINT,UINT>> constants;
