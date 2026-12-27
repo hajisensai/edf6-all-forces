@@ -47,14 +47,14 @@ struct Requests {
             exposed|=bool(gaps[z][x>>6]&mask);
         } else {
             if(std::find(outside.begin(),outside.end(),key)==outside.end())return false;
-            exposed|=!KeyLive(key);
+            exposed|=!ContactLive(key);
         }
         ++reused;
         return true;
     }
     void Add(sw::BlockKey key,double x,double z) {
         const auto column=static_cast<unsigned>(key.x-x0),row=static_cast<unsigned>(key.z-z0);
-        const bool gap=!KeyLive(key);
+        const bool gap=!ContactLive(key);
         exposed|=gap;
         if(column<kSide && row<kSide) {
             const auto mask=std::uint64_t(1)<<(column&63u);
@@ -387,7 +387,7 @@ void AddShells(std::vector<sw::Focus>& foci) noexcept {
                     if(volley::flights.Observe(bullet,At<std::uint32_t>(core,ageAt),path.p,demand.exposed,identity,
                         [&](const double* before,const double* now) {
                             ++counts.swept;
-                            auto hit=sw::impact::Crossed(*edits,window,before,now,KeyLive);
+                            auto hit=sw::impact::Crossed(*edits,window,before,now,ContactLive);
                             if(!hit.hit || PlacedAt(hit.x,hit.z))return false;
                             hit.t=0.; // completed this step, terrain tick follows immediately
                             if(!TakeShell(bullet,hit,radius,damage,At<std::uint16_t>(core,kCoreDemolition)))return false;

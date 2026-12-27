@@ -53,6 +53,7 @@ struct WeakRef {
 bool fullyLoaded=true;
 std::set<sw::BlockKey> resident;
 bool KeyLive(sw::BlockKey key) noexcept {return fullyLoaded || resident.count(key);}
+bool ContactLive(sw::BlockKey key) noexcept {return KeyLive(key);}
 struct RoundFixture {
     alignas(16) unsigned char node[32]{},body[0x1600]{};
     void Place(float x,float y,float z,float vx,float vy,float vz) noexcept {

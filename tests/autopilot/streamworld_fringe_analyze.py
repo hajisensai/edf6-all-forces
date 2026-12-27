@@ -241,6 +241,33 @@ def analyze(text: str, target: dict) -> dict:
     return info
 
 
+def pressure_floor_stats(lines: list[str], errors: list[str]) -> dict:
+    """Stress the fallback path with synthetic occupancy and real native floors."""
+    settings = _values(lines[0]) if lines else {}
+    phases = ('start', 'ready', 'shifted', 'promoted', 'drained', 'returned', 'done')
+    rows = [(line.split('SWPRESSURE ', 1)[1].split()[0], _values(line)) for line in lines if 'SWPRESSURE ' in line]
+    if (settings.get('pressure') != 1 or settings.get('reserve') != 0 or settings.get('hit') != 0 or
+            tuple(phase for phase, _ in rows) != phases):
+        errors.append('incomplete primary floor exhaustion or re-entry test')
+        return {}
+    result = dict(rows)
+    start, ready, shifted, promoted, drained, returned, done = [row for _, row in rows]
+    size = start.get('synthetic', 0)
+    if (size != 160 or start.get('primary', 0) != start.get('held') or not 0 < start.get('held', 0) < size or
+            start.get('unmet') != size or ready.get('verified') != size or shifted.get('verified') != size or
+            shifted.get('epoch', 0) <= start.get('epoch', 0) or shifted.get('edited') != 2):
+        errors.append('missing complete overflow coverage, an edit or a real origin shift')
+    if any(not 0 <= row.get('gap', -1) <= .02 for row in (ready, shifted, promoted, returned)):
+        errors.append('one or more overflow rays missed the expected terrain')
+    if (ready.get('first') == ready.get('second') or
+            any(old_id != row.get('old') or row.get('new') in (None, old_id)
+                for old_id, row in ((ready.get('first'), promoted), (ready.get('second'), returned))) or
+            drained.get('retired') != size or drained.get('remaining') != 0 or returned.get('edit_retained') != 1 or
+            done.get('remaining') != 0 or done.get('retired') != size+1):
+        errors.append('primary handback, collision retirement or re-entry identity failed')
+    return result
+
+
 def reserve_floor_stats(lines: list[str], errors: list[str]) -> dict:
     """Both extra height fields keep their native identities until retirement."""
     settings = _values(lines[0]) if lines else {}
@@ -317,7 +344,7 @@ def passive_engagement(lines: list[str], distance: int, errors: list[str]) -> di
 
 
 def crossing_stats(text: str, require_tank: bool, distance: int = 54000, battle_hit: bool = False,
-                   battle_engagement: bool = False, reserve_floor: bool = False) -> dict:
+                   battle_engagement: bool = False, reserve_floor: bool = False, pressure_floor: bool = False) -> dict:
     """Use a hit on the actual ground, not a count of live blocks elsewhere."""
     end = re.search(r'SWRUN straight done flown=([\d.]+) shifts=(\d+) epoch=(\d+) samples=(\d+)', text)
     start = text.find('SWRUN straight start')
@@ -439,6 +466,8 @@ def crossing_stats(text: str, require_tank: bool, distance: int = 54000, battle_
         if battle_hit or distance < 180000:
             errors.append('invalid passive battle settings')
         rear['engagement'] = passive_engagement(lines, distance, errors)
+    if pressure_floor:
+        rear['pressure'] = pressure_floor_stats(lines, errors)
     if reserve_floor:
         rear['reserve'] = reserve_floor_stats(lines, errors)
     return dict(rear=rear, metres=float(end[1]), shifts=int(end[2]), epoch=int(end[3]), samples=int(end[4]),

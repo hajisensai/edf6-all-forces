@@ -1,0 +1,130 @@
+#include "streamworld_spare.h"
+#include "streamworld_update.h"
+#include "streamworld_fringe.h"
+#include <memory>
+#include <cstdio>
+#include <map>
+namespace crew::streamworld::site {struct Earth {static unsigned Failures(){return 0;}};}
+namespace crew {
+namespace sw=streamworld;
+using ULONGLONG=std::uint64_t;
+struct Land final:sw::Terrain {
+    double At(double,double) const noexcept override {return 70.;}
+};
+std::shared_ptr<const sw::fringe::Landscape> landscape;
+auto edits=std::make_shared<sw::Edits>();
+sw::Origin origin;
+ULONGLONG nowMs=1;
+ULONGLONG GameMs(){return nowMs;}
+sw::Window CurrentWindow(){return {origin,261220.,100.};}
+std::vector<sw::BlockKey> standing;
+unsigned inCount=0,outCount=0,owner=0,failures=0,refits=0,rebuilds=0;
+void Check(bool ok,const char* condition){
+    if(!ok){std::printf("FAIL %s\n",condition);++failures;}
+}
+void StreamWorldPropsBlockIn(int,int,double,double,double){++inCount;}
+void StreamWorldPropsBlockOut(int,int){++outCount;}
+void Log(const char*,...){}
+void Flush(){}
+bool Readable(const void* p,std::size_t,bool){return p!=nullptr;}
+unsigned char* Holder(){return reinterpret_cast<unsigned char*>(&owner);}
+constexpr int kWriteIface=0,kBodyPos=0,kUpdateRegion=1,kRebuildBody=2;
+void UpdateRegion(void*,int,int,int,int){++refits;}
+void Rebuild(void*,std::uint32_t,int){++rebuilds;}
+using UpdateRegionFn=decltype(&UpdateRegion);using RebuildFn=decltype(&Rebuild);
+struct Ops {
+    void* operator+(int tag)const {return tag==kUpdateRegion ? reinterpret_cast<void*>(&UpdateRegion) : reinterpret_cast<void*>(&Rebuild);}
+} image;
+namespace reservefloor {
+namespace hf=sw::spare;
+struct Tile {
+    sw::BlockKey key{};
+    hf::Binding binding{};
+    struct {void* ptr=nullptr;void* ctrl=nullptr;} body;
+    float elevation=-1500.f;
+    std::uint16_t centre=0;
+};
+struct Raw {
+    float pos[3]{};
+    hf::Binding back{};
+    std::vector<std::uint16_t> q;
+    bool added=false;
+};
+unsigned serial=0;
+std::map<std::uint32_t,Raw> bodies;
+bool Create(Tile& t,sw::BlockKey k) {
+    const auto id=0xBB000000u+(++serial);
+    auto& raw=bodies[id];
+    t.key=k;
+    hf::Grid(*edits,k,origin.y,raw.q);
+    raw.back={Holder(),&raw,raw.q.data(),id,17,12,0};
+    t.binding=raw.back;t.body={&raw,&raw};return true;
+}
+bool Valid(const Tile& t,bool added=true){
+    const auto it=bodies.find(t.binding.id);
+    return it!=bodies.end() && t.binding.Matches(it->second.back) && (it->second.added || !added);
+}
+bool Release(Tile& t){
+    if(!t.body.ctrl)return true;
+    if(!Valid(t,false))return false;
+    bodies.erase(t.binding.id);t.body={};return true;
+}
+const unsigned char* HkBody(const unsigned char*,unsigned id){return reinterpret_cast<const unsigned char*>(&bodies.at(id));}
+void MoveBody(unsigned char* p,unsigned char*,unsigned id,const float* at) {
+    auto& raw=bodies.at(id);
+    Check(p==reinterpret_cast<unsigned char*>(&raw),"movement kept the handle");
+    std::memcpy(raw.pos,at,sizeof raw.pos);
+}
+}
+#include "streamworld_pressure.inc"
+int Run(){
+    namespace rf=reservefloor;
+    edits->SetBase(std::make_shared<Land>());
+    for(int i=0;i<160;++i) {
+        const sw::BlockKey key{-80+i,10};
+        standing.push_back(key);
+        Check(rf::Ensure(key) && !rf::Supported(key),"pending terrain is not live until native add");
+    }
+    Check(rf::bodies.size()==160 && inCount==160,"all spill cells accepted independently");
+    for(auto& pair:rf::bodies)pair.second.added=true;
+    nowMs+=2500;
+    rf::Sweep(false,true);
+    Check(rf::bodies.size()==160 && rf::Supported({0,10}),"occupied floors cannot expire");
+    const sw::Event e{1,0,128.,10368.,16.,3.};
+    Check(edits->Apply(e),"event accepted");
+    rf::Mark(&e);rf::Sweep(false,false);
+    Check(refits==1 && rebuilds==1,"one changed heightfield, one collision update");
+    rf::Mark(&e);rf::Sweep(false,false);
+    Check(refits==1 && rebuilds==1,"identical replay cannot invalidate twice");
+    Check(rf::ReachesFloor(e.x,67.,e.z,3.),"contact sees the edited floor");
+    origin.x=145408.;origin.z=-8192.;
+    Check(rf::Rebase(),"rebase all resident cells");
+    for(const auto& pair:rf::residents) {
+        const auto& t=pair.second.tile;
+        const auto& raw=rf::bodies.at(t.binding.id);
+        Check(raw.pos[0]+origin.x==sw::BlockOriginX(t.key) && raw.pos[2]+origin.z==sw::BlockOriginZ(t.key),
+              "physical position follows active origin");
+    }
+    auto& test=rf::residents.at({0,10}).tile;
+    const auto original=test.binding;
+    test.binding.id^=0x01000000u;
+    rf::Promote(test.key);
+    Check(rf::bodies.size()==160,"no release against a reused slot");
+    test.binding=original;
+    rf::Promote({0,10});
+    Check(rf::bodies.size()==159 && !rf::Supported({0,10}),"native owner handback without duplicate physical floor");
+    standing.clear();nowMs+=2000;
+    rf::Sweep(false,false);
+    Check(rf::bodies.size()==159,"an incomplete actor scan cannot free any resident");
+    rf::Sweep(false,true);
+    Check(rf::bodies.empty() && rf::residents.empty(),"all released after an empty confirmed scan");
+    Check(rf::Ensure({0,10}),"returning to an old cell recreates it");
+    const auto& body=rf::bodies.begin()->second;
+    Check(body.q[32*sw::kSamples+32]==sw::QuantizeNear(67.),"reloaded floor contains the crater");
+    rf::Sweep(true,true);
+    Check(rf::bodies.empty() && rf::residents.empty() && inCount==outCount+1,"exact releases including a promotion");
+    std::printf("pressure 160 extra physical tiles, refit, stale generation, promotion, origin, reload: %u failures\n",failures);
+    return failures ? 1 : 0;
+}
+}
+int main(){return crew::Run();}

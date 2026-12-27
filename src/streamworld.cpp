@@ -828,6 +828,13 @@ sw::Window CurrentWindow() noexcept {
 }
 // Where the probe's own warps go: the ground round the origin, however wide the window is.
 sw::Window ProbeWindow() noexcept { sw::Window w=CurrentWindow();w.half=(std::min)(w.half,6000.0);return w; }
+namespace reservefloor {
+void Promote(sw::BlockKey key) noexcept;
+void Mark(const sw::Event* event) noexcept;
+bool Supported(sw::BlockKey key) noexcept;
+bool Owns(std::uint32_t id) noexcept;
+void Sweep(bool all,bool retire) noexcept;
+}
 // The block at `key` with `build`'s ground: the field written and moved, each leaf moved and drawn from its new vertices.
 // Takes `built`'s pictures.
 bool Publish(int slot,Built& built) noexcept {
@@ -896,6 +903,7 @@ bool Publish(int slot,Built& built) noexcept {
         editWork.full+=region.Samples()==sw::kSamples*sw::kSamples;
         editWork.samples+=region.Samples();
     }
+    if(!same)reservefloor::Promote(build.key);
     // Render: each leaf's matrix, boxes, umbra, then its geometry.
     for(int k=0;k<sw::kLeaves;++k) {
         Leaf& l=b.leaves[k];
@@ -1087,6 +1095,7 @@ void FarForget() noexcept {
 
 // Everything back as the map made it: blocks parked, the plan and the builds dropped.
 void PutBackAll(const char* why) noexcept {
+    reservefloor::Sweep(true,true);
     int parked=0;
     for(int s=0;s<poolCount;++s)
         if(blocks[s].resolved && (blocks[s].live || blocks[s].leaves[0].pub)){Park(s);++parked;}
@@ -1103,6 +1112,7 @@ void PutBackAll(const char* why) noexcept {
 // the workers, with the map's immutable height field attached.
 const sw::GroundState& RoomGround() noexcept;
 void ApplyEvent(const sw::Event& e) noexcept {
+    reservefloor::Mark(&e);
     auto next=std::make_shared<sw::GroundState>(RoomGround());
     next->SetBase(edits->BaseTerrain());
     edits=std::move(next);
@@ -1116,6 +1126,7 @@ void ApplyEvent(const sw::Event& e) noexcept {
 }
 // The whole table replaced (a guest's table from its host, a new run): every planned block rebuilt.
 void ReplaceEdits(const sw::Edits& all) noexcept {
+    reservefloor::Mark(nullptr);
     auto next=std::make_shared<sw::GroundState>(all);
     next->SetBase(edits->BaseTerrain());   // the ground is the map's, the table the room's
     edits=std::move(next);
@@ -1170,7 +1181,8 @@ bool KeyLive(const sw::BlockKey& k) noexcept {
     for(const Block& b:blocks)if(b.live && b.at==k)return true;
     return false;
 }
-bool LiveAt(double wx,double wz) noexcept { return KeyLive(sw::BlockOf(wx,wz)); }
+bool ContactLive(const sw::BlockKey& key) noexcept {return KeyLive(key) || reservefloor::Supported(key);}
+bool LiveAt(double wx,double wz) noexcept { return ContactLive(sw::BlockOf(wx,wz)); }
 
 // --- foci --------------------------------------------------------------------------------------------------------------
 void Track(Motion& m,double x,double z,ULONGLONG ms) noexcept {
@@ -1563,6 +1575,13 @@ struct RearObservation {
 struct Probe {
     Run run=Run::kIdle;
     sw::ProbeRequest req;
+    struct Pressure {
+        unsigned stage=0;
+        int asked=0;
+        ULONGLONG since=0;
+        std::uint32_t id[2]{},again=0;
+        std::uint16_t centre[2]{};
+    } pressure;
     double s=0;                 // m flown
     ULONGLONG lastMs=0,lastSample=0,since=0;
     double fx=0,fz=0;           // the focus, world
@@ -1681,10 +1700,14 @@ float GroundY(double wx,double wz,bool* pool) noexcept {
     const std::uint32_t id=RayBody(a,b,hit);
     if(pool)*pool=false;
     if(id==0xFFFFFFFFu)return NAN;
-    if(pool)for(const Block& k:blocks)*pool=*pool || (k.resolved && k.bodyId==id);
+    if(pool) {
+        *pool=reservefloor::Owns(id);
+        for(const Block& k:blocks)*pool=*pool || (k.resolved && k.bodyId==id);
+    }
     return static_cast<float>(static_cast<double>(hit[1])+origin.y);
 }
 #include "streamworld_spare.inc"
+#include "streamworld_pressure.inc"
 // What stands over the streamed ground at (wx, wz), a ray from the sky having met a body that is no pool block: the body, its box (the
 // expanded one, local) and whether it is a fixed one, the object nearest that box (its vtable names its class; `object_box` m off it,
 // 0 inside: the body's own object stands in it) and how far it is from the hit, and what the ray meets under it, the bodies that are
@@ -1841,6 +1864,10 @@ void Begin(const sw::ProbeRequest& r) noexcept {
         return;
     }
     if(r.kind==sw::ProbeRequest::kStraight) {
+        if(r.pressure && (!Cfg().debug || !OnlineHostOnly() || !globalGround || !reservefloor::residents.empty())) {
+            Log("SWRUN refused: pressure needs a clean offline geographic map");
+            return;
+        }
         unsigned char* const h=PlayerHuman();
         if(!h || PlayerVehicle(h) || (At<std::uint32_t>(h,kHumanFlags)&kRiding)){Log("SWRUN refused: straight wants the player on foot");return;}
         const float* const p=reinterpret_cast<const float*>(h+kPosition);
@@ -1857,8 +1884,8 @@ void Begin(const sw::ProbeRequest& r) noexcept {
             Log("SWLINE terrain-only crossing, no test vehicle requested");
         }
         shiftFrom=r.shiftAt;
-        Log("SWRUN straight start dist=%.0f speed=%.0f alt=%.0f shiftat=%.0f x=%.3f z=%.3f epoch=%u half=%.0f engage=%d hit=%d landing_v=2 reserve=%d",
-            r.dist,r.speed,r.alt,r.shiftAt,probe.fromX,probe.fromZ,originEpoch,static_cast<double>(HavokHalf()),r.engage ? 1 : 0,r.hit ? 1 : 0,r.reserve ? 1 : 0);
+        Log("SWRUN straight start dist=%.0f speed=%.0f alt=%.0f shiftat=%.0f x=%.3f z=%.3f epoch=%u half=%.0f engage=%d hit=%d landing_v=2 reserve=%d pressure=%d",
+            r.dist,r.speed,r.alt,r.shiftAt,probe.fromX,probe.fromZ,originEpoch,static_cast<double>(HavokHalf()),r.engage ? 1 : 0,r.hit ? 1 : 0,r.reserve ? 1 : 0,r.pressure ? 1 : 0);
         if(r.reserve && !reservefloor::Begin())ProbeStop("reserve: native shape or body creation failed");
         return;
     }
@@ -2541,7 +2568,8 @@ void RearSample(double wx,double wz) {
             float hit[3];
             const auto id=RayBody(a,b,hit);
             const int slot=SlotHolding(key);
-            if(id!=0xFFFFFFFFu && slot>=0 && blocks[slot].bodyId==id && std::abs(hit[1]-wanted)<.12) {
+            if(id!=0xFFFFFFFFu && ((slot>=0 && blocks[slot].bodyId==id) || reservefloor::Owns(key,id)) &&
+               std::abs(hit[1]-wanted)<.12) {
                 ++verified;break;
             }
         }
@@ -2569,6 +2597,7 @@ void RearSample(double wx,double wz) {
         tiles.size(),verified,outside,low,high,nearest,enemyLosses,enemyLoss);
 }
 
+#include "streamworld_pressure_probe.inc"
 // The straight flight (`probe streamworld straight`): out along +x past where any window from the start would reach, the origin
 // moved under it by the players' own rule. A SWLINE row each 250 ms: where the soldier is and was put (world), the ground it
 // draws and the ground the rays hit; SWORIGIN (ShiftOrigin) at each shift; the tank left at the start read at the end.
@@ -2578,6 +2607,10 @@ void StraightStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) n
     unsigned char* const h=PlayerHuman();
     if(!h || PlayerVehicle(h) || (At<std::uint32_t>(h,kHumanFlags)&kRiding)){ProbeStop("straight: the player is gone or aboard something");return;}
     const float* const p=reinterpret_cast<const float*>(h+kPosition);
+    if(probe.req.pressure) {
+        try {if(!pressuretest::Step(foci,pinned)){ProbeStop("pressure: failed body, origin or state checks");return;}}
+        catch(...){ProbeStop("pressure: test allocations failed");return;}
+    }
     if(probe.req.reserve && !reservefloor::Step()){ProbeStop("reserve: physical identity, ray or release mismatch");return;}
     // Where the tank left at the start stands in the world, and which way it points: it turns on the spot by itself, as an empty tank
     // does (docs/re/streamworld-re.md §14.9), so its place alone does not say whether a shift moved it.
@@ -2672,6 +2705,7 @@ void StraightStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) n
         Log("SWLINE landed ground=%d x=%.3f z=%.3f y=%.4f surf=%.4f",ground ? 1 : 0,wx,wz,p[1]+origin.y,sw::SurfaceY(*edits,origin.y,wx,wz));
         if(!probe.req.terrainOnly)Log("SWLINE tank there=%d x=%.3f y=%.3f z=%.3f yaw=%.4f surf=%.3f",there ? 1 : 0,now[0],now[1],now[2],yaw,
             there ? sw::SurfaceY(*edits,origin.y,now[0],now[2]) : NAN);
+        if(probe.req.pressure && probe.pressure.stage!=7){ProbeStop("pressure: no full handback cycle");return;}
         if(probe.req.reserve && !reservefloor::run.finished){ProbeStop("reserve: no complete release cycle");return;}
         Log("SWRUN straight done flown=%.0f shifts=%u epoch=%u samples=%d",probe.s,originEpoch-probe.shiftsFrom,originEpoch,probe.samples);
         ProbeStop(nullptr);
@@ -2946,6 +2980,7 @@ void LayStanding() noexcept {
         int slot=-1;
         for(int s:activeSlots)if(planSlots[static_cast<std::size_t>(s)].used && planSlots[static_cast<std::size_t>(s)].key==k){slot=s;break;}
         if(slot<0) {
+            if(static_cast<int>(activeSlots.size())==GroundSlots() && reservefloor::Ensure(k))continue;
             if(logs<kMostLogs){++logs;Log("STREAMWORLD the block (%d,%d) under the player has no slot this tick (every slot pinned)",k.x,k.z);}
             continue;
         }
@@ -3337,6 +3372,7 @@ void ShiftOrigin() noexcept {
     }
     flushed=true;
     originEpoch=to.epoch;battleBlocks=to.battleBlocks;origin.x=to.x;origin.z=to.z;
+    if(!reservefloor::Rebase())Log("SWRESIDENT could not validate an extra physical tile after origin shift");
     navchanges::MoveOrigin(off);   // keep edited areas aligned with the original mesh when it returns
     // The blocks' bodies went with the world; what is drawn is ours. One outside the new box is parked, its props with it; a
     // live one's props are laid again under the new origin.
@@ -3473,7 +3509,11 @@ void LiveTick() noexcept {
         if(b.pubGen==d.gen && b.live && b.at==d.build->ground.key)continue;   // laid already (LayStanding)
         b.ready=std::move(d.build);b.readyGen=d.gen;
     }
+    if(probe.run==Run::kStraight && probe.req.pressure) {
+        try {pressuretest::Requests();} catch(...) {ProbeStop("pressure: contact allocation failed");}
+    }
     LayStanding();
+    reservefloor::Sweep(false,field.complete);
     // Publish: the block under a focus first (the player's, then the rest by the plan's order), kPublishPerFrame a frame.
     int published=0;
     for(int pass=0;pass<2 && published<kPublishPerFrame;++pass)
@@ -3556,6 +3596,10 @@ void BeforeStep() noexcept {
     if(livePhase.load(std::memory_order_acquire)!=2)return;
     AcquireSRWLockExclusive(&lock);
     if(phase==Phase::kLive) {
+        // Native object workers may have queued writes since the last
+        // physics hook. A dirty spare must flush before editing Havok.
+        flushed=false;
+        reservefloor::Sweep(false,false);
         standing.clear();
         std::vector<sw::Focus> now;
         const auto stand=[&](const float* p) {
@@ -3574,7 +3618,7 @@ void BeforeStep() noexcept {
             BattleScan scan{};
             scan.window=CurrentWindow();scan.onlyFooting=true;
             ScanBattle(scan);
-            if(!scan.footing.AllLive(scan.ground,KeyLive) ||
+            if(!scan.footing.AllLive(scan.ground,ContactLive) ||
                std::any_of(standing.begin(),standing.end(),[](const auto& k){return !KeyLive(k);})) {
                 // The slow path still pins every currently occupied slot
                 // before choosing one to recycle for newly placed actors.
@@ -3584,7 +3628,7 @@ void BeforeStep() noexcept {
             }
         }
         int missing=0;
-        for(const sw::BlockKey& k:standing)missing+=KeyLive(k) ? 0 : 1;
+        for(const sw::BlockKey& k:standing)missing+=ContactLive(k) ? 0 : 1;
         if(missing) {
             std::set<sw::BlockKey> keep=lastHeld;
             keep.insert(standing.begin(),standing.end());
@@ -3940,7 +3984,7 @@ bool StreamWorldRouteReady(const float* local,bool* blockReady) noexcept {
     if(!native && std::fabs(local[0])<=w.half && std::fabs(local[2])<=w.half) {
         const auto k=sw::BlockOf(wx,wz);
         if(sw::InWindow(w,k)) {
-            ready=phase==Phase::kLive && KeyLive(k);
+            ready=phase==Phase::kLive && ContactLive(k);
             if(blockReady)*blockReady=ready;
         }
     }
@@ -4343,7 +4387,7 @@ void StreamWorldFarShells(bool dig) noexcept {
             const bool area=Matches(kReturningArea,kReturningAreaHead,sizeof(kReturningAreaHead));
             const auto window=CurrentWindow();
             for(auto& f:due)f.native=sw::Reentered(f,window,area && f.real,
-                LiveAt(f.x,f.z) || PlacedAt(f.x,f.z) || sw::impact::TouchesLive(f,blocks));
+                LiveAt(f.x,f.z) || PlacedAt(f.x,f.z) || sw::impact::TouchesLive(f,blocks) || reservefloor::Reached(f));
         }
         if(resolve && dig)for(const auto& f:due) {
             if(!(f.depth>0))continue;
@@ -4355,7 +4399,7 @@ void StreamWorldFarShells(bool dig) noexcept {
                 float local[4];
                 sw::FarCentre(f,datum,local);
                 const double x=local[0]+datum.x,z=local[2]+datum.z;
-                if(PlacedAt(x,z) || sw::fringe::ReachesPool(blocks,landscape.get(),datum.y+edits->BlockLift(sw::BlockOf(x,z)),
+                if(PlacedAt(x,z) || reservefloor::ReachesFloor(x,local[1]+datum.y,z,f.radius) || sw::fringe::ReachesPool(blocks,landscape.get(),datum.y+edits->BlockLift(sw::BlockOf(x,z)),
                                                            x,local[1]+datum.y,z,static_cast<float>(f.radius)))continue;
             }
             const std::uint32_t seq=DigAt(f.x,f.z,f.radius,f.depth);
@@ -4392,8 +4436,8 @@ void StreamWorldBlast(const float centre[3],float radius,float damage,std::uint1
             terraindig::Params params;
             params.scale=Cfg().terrainDestructScale;params.damageRef=Cfg().terrainDestructDamageRef;
             const float depth=terraindig::CentreDepth(b,params,0);
-            if(depth>0.0f && sw::fringe::ReachesPool(blocks,landscape.get(),origin.y+edits->BlockLift(sw::BlockOf(wx,wz)),
-                                                    wx,wy,wz,radius)) {
+            if(depth>0.0f && (reservefloor::ReachesFloor(wx,wy,wz,radius) ||
+                sw::fringe::ReachesPool(blocks,landscape.get(),origin.y+edits->BlockLift(sw::BlockOf(wx,wz)),wx,wy,wz,radius))) {
                 const std::uint32_t seq=DigAt(wx,wz,radius,depth);
                 if(seq && (probe.run!=Run::kIdle || logs<kMostLogs)) {
                     if(probe.run==Run::kIdle)++logs;
@@ -4410,7 +4454,8 @@ void StreamWorldMelt(const float centre[3],float radius,float depth,bool ridge) 
     AcquireSRWLockExclusive(&lock);
     if(phase==Phase::kLive && OnlineHostOnly()) {   // the host's, as a blast's
         const double wx=centre[0]+origin.x,wy=centre[1]+origin.y,wz=centre[2]+origin.z;
-        if(sw::fringe::ReachesPool(blocks,landscape.get(),origin.y+edits->BlockLift(sw::BlockOf(wx,wz)),wx,wy,wz,radius))
+        if(reservefloor::ReachesFloor(wx,wy,wz,radius) ||
+           sw::fringe::ReachesPool(blocks,landscape.get(),origin.y+edits->BlockLift(sw::BlockOf(wx,wz)),wx,wy,wz,radius))
             DigAt(wx,wz,radius,depth,ridge);
     }
     ReleaseSRWLockExclusive(&lock);
