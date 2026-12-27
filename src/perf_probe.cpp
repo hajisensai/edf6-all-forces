@@ -351,6 +351,51 @@ void FinishTaskGraph(bool completed) noexcept {
 
 using TaskExecuteFn=std::uintptr_t(__fastcall*)(void*,void*,void*,void*);
 
+// Combat-only timing. No graph copy, per-job scan or lock on the fast
+// path. Workers retain values only. The game thread logs after barriers.
+struct LongTask {LONGLONG begin,end;unsigned table;DWORD thread;};
+constexpr unsigned kLongTasks=16;
+LongTask longTasks[kLongTasks]{};
+SRWLOCK longLock=SRWLOCK_INIT;
+LONGLONG longThreshold=0;
+unsigned longCount=0;
+std::atomic<unsigned> postedCommands{0},postDispatches{0};
+double cyclesPerMs=0;
+__declspec(noinline) void NoteLongTask(LONGLONG begin,LONGLONG end,const void* table) noexcept {
+    const auto address=reinterpret_cast<std::uintptr_t>(table)-reinterpret_cast<std::uintptr_t>(image);
+    const auto v=address<contactImageSize ? static_cast<unsigned>(address) : 0u;
+    AcquireSRWLockExclusive(&longLock);
+    ++longCount;
+    auto* least=&longTasks[0];
+    for(auto& t:longTasks)if(t.end-t.begin<least->end-least->begin)least=&t;
+    if(end-begin>least->end-least->begin)*least={begin,end,v,GetCurrentThreadId()};
+    ReleaseSRWLockExclusive(&longLock);
+}
+std::uintptr_t __fastcall TimedTask(void* task,void* context,void* a3,void* a4) {
+    const auto table=At<const void*>(task,0);
+    const auto original=At<TaskExecuteFn>(table,0x10);
+    const auto begin=Qpc();
+    const auto result=original(task,context,a3,a4);
+    const auto end=Qpc();
+    if(end-begin>=longThreshold)NoteLongTask(begin,end,table);
+    return result;
+}
+void ReportLongTasks() noexcept {
+    if(!longThreshold)return;
+    LongTask data[kLongTasks]{};
+    AcquireSRWLockExclusive(&longLock);
+    const auto count=longCount;
+    longCount=0;
+    for(unsigned i=0;i<kLongTasks;++i){data[i]=longTasks[i];longTasks[i]={};}
+    ReleaseSRWLockExclusive(&longLock);
+    for(const auto& t:data)if(t.end) {
+        const char* name="Unknown";
+        for(const auto& kind:kCollisionTasks)if(kind.vtable==t.table){name=kind.name;break;}
+        Log("PERF PHYSTASK begin=%lld end=%lld ms=%.4f name=%s table=%X thread=%lu total=%u",
+            t.begin,t.end,static_cast<double>(t.end-t.begin)*tickMs,name,t.table,t.thread,count);
+    }
+}
+
 __declspec(noinline) std::uintptr_t CapturePostCollide(TaskExecuteFn original,unsigned id,
                                                       void* task,void* context,void* a3,void* a4) {
     ContactTrace sample{};
@@ -458,6 +503,9 @@ template<unsigned phase>
 void __fastcall HavokStepHook(void* context,void* services,void* queue,float dt) {
     const unsigned previous=havokPhase;
     const auto begin=Qpc();
+    const auto cycles=cyclesPerMs>0. ? threadcpu::Cycles() : 0;
+    const auto commands=postedCommands.load(std::memory_order_relaxed);
+    const auto dispatches=postDispatches.load(std::memory_order_relaxed);
     const auto build=havokGraphs[phase].build.ticks;
     const auto finish=havokGraphs[phase].finish.ticks;
     havokPhase=phase;
@@ -473,8 +521,11 @@ void __fastcall HavokStepHook(void* context,void* services,void* queue,float dt)
     if(took>=12.0) {
         const double buildMs=static_cast<double>(havokGraphs[phase].build.ticks-build)*tickMs;
         const double finishMs=static_cast<double>(havokGraphs[phase].finish.ticks-finish)*tickMs;
-        Log("PERF PHYSICS begin=%lld end=%lld phase=%s ms=%.4f collision_ms=%.4f solve_ms=%.4f outside_ms=%.4f",
-            begin,end,phase==0 ? "before" : "after",took,buildMs,finishMs,took-buildMs-finishMs);
+        const auto last=cycles ? threadcpu::Cycles() : 0;
+        const double cpu=last>cycles ? static_cast<double>(last-cycles)/cyclesPerMs : -1.;
+        Log("PERF PHYSICS begin=%lld end=%lld phase=%s ms=%.4f collision_ms=%.4f solve_ms=%.4f outside_ms=%.4f cpu_ms=%.4f post_dispatches=%u post_commands=%u",
+            begin,end,phase==0 ? "before" : "after",took,buildMs,finishMs,took-buildMs-finishMs,cpu,
+            postDispatches.load(std::memory_order_relaxed)-dispatches,postedCommands.load(std::memory_order_relaxed)-commands);
     }
 }
 
@@ -604,7 +655,21 @@ ContactSignalFn nextContactSignal=nullptr,nextEventCommand=nullptr;
 
 std::uintptr_t __fastcall ContactDispatchProbe(void* store,void* stream,void* dispatcher,void* extra) {
     auto* const trace=activeContact;
-    if(!trace)return nextContactDispatch(store,stream,dispatcher,extra);
+    if(!trace) {
+        if(!longThreshold)return nextContactDispatch(store,stream,dispatcher,extra);
+        // 0xE78292 checks store+0x528. Each 32-byte range at
+        // store+0x520 contributes its +0xc command count before
+        // 0xE782CB consumes and clears it. Count records, not listeners.
+        const int ranges=At<int>(store,0x528);
+        const auto* p=At<const unsigned char*>(store,0x520);
+        if(p && ranges>0 && ranges<=65536) {
+            unsigned count=0;
+            for(int i=0;i<ranges;++i)count+=At<unsigned>(p,0x20u*static_cast<unsigned>(i)+0xCu);
+            postedCommands.fetch_add(count,std::memory_order_relaxed);
+        }
+        postDispatches.fetch_add(1,std::memory_order_relaxed);
+        return nextContactDispatch(store,stream,dispatcher,extra);
+    }
     const auto begin=Qpc();
     const bool previous=inContactDispatch;
     inContactDispatch=true;
@@ -783,7 +848,6 @@ void Prefer(unsigned logical,const char* role) noexcept {
     else Log("PERF CORE no hint for %s",role);
 }
 
-double cyclesPerMs=0;
 struct Frame { LONGLONG begin,inputEnd,update,draw,resolve,fenceBegin,fence,present; const void* scene; std::uint32_t step; bool open; CpuMark cpu;
     std::uint64_t startCycles,preFenceCycles,viewCycles;
     LONGLONG viewTicks;
@@ -1316,6 +1380,21 @@ void Install() noexcept {
                                reinterpret_cast<void**>(&nextHavokStep[1]));
         havokSplit=before && after;
         if(havokSplit && Cfg().perfProbe)InstallCollideProbe();
+        if(havokSplit && Cfg().perfCombat && Cfg().perfProbe<2) {
+            const auto* pe=reinterpret_cast<const IMAGE_NT_HEADERS64*>(image+At<LONG>(image,0x3C));
+            contactImageSize=pe->OptionalHeader.SizeOfImage;
+            longThreshold=hz.QuadPart/500;  // 2 ms
+            const bool tasks=InstallIndirectProbe(kModeZeroExecute,kTaskExecuteSig,reinterpret_cast<void*>(&TimedTask));
+            if(!tasks)longThreshold=0;
+            constexpr unsigned char ranges[]={0x45,0x39,0xBC,0x24,0x28,0x05,0x00,0x00};
+            constexpr unsigned char rangeData[]={0x4D,0x8B,0x84,0x24,0x20,0x05,0x00,0x00,0x4C,0x03,0xC3,0x45,0x39,0x78,0x0C};
+            constexpr unsigned char stride[]={0xFF,0xC7,0x48,0x83,0xC3,0x20};
+            const bool contacts=edf::Matches(image,0xE78292,ranges,sizeof ranges) &&
+                edf::Matches(image,0xE782B0,rangeData,sizeof rangeData) && edf::Matches(image,0xE78301,stride,sizeof stride) &&
+                Chain(kContactDispatchCall,kContactDispatch,reinterpret_cast<void*>(&ContactDispatchProbe),
+                      reinterpret_cast<void**>(&nextContactDispatch));
+            Log("HOOK perf physics outliers tasks=%d post_commands=%d",tasks,contacts);
+        }
         Log("HOOK perf Havok build=%d finish=%d before=%d after=%d",build,finish,before,after);
     } else {
         Log("HOOK perf Havok build=%d finish=%d",build,finish);
@@ -1441,6 +1520,7 @@ void Report(unsigned frames) noexcept {
             static_cast<double>(solveSleep.ticks)*tickMs,static_cast<double>(solveSleep.worst)*tickMs);
         solveSleep={};
     }
+    ReportLongTasks();
     ReportWorldTasks(tickMs);
     if(taskTrace)ReportTaskGraphs();
     ReportObjectUpdateMT(frames);

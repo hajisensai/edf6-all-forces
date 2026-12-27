@@ -121,6 +121,20 @@ assert bytes(int(b, 16) for b in re.findall(r'0x([0-9A-Fa-f]{2})\b',
 call(0xDE2BC3, 0xE8C400)
 assert binary[0xDE2B6A:0xDE2B71] == bytes.fromhex('4c89a5b8000000')
 assert binary[0xDE2A71:0xDE2A78] == bytes.fromhex('488d9580000000')
+# Combat outliers: the solver reads [world+178h] and indexes it with
+# [body+80h]*80h. Confirm RCX still points at world at the move call.
+assert binary[0xDE2993:0xDE29A6] == bytes.fromhex('498bb778010000418b9c248000000048c1e307')
+assert binary[0xDE2A86:0xDE2A89] == bytes.fromhex('498bcf')
+assert binary[0x11B134A:0x11B134E] == bytes.fromhex('4883c060')
+# PostCollide starts with store (RCX). The first range pass reads the
+# exact stream, count, stride, and per-range count used by the probe.
+assert binary[0xDAC92B:0xDAC932] == bytes.fromhex('488b8f90090000')
+assert binary[0xE78292:0xE7829A] == bytes.fromhex('4539bc2428050000')
+assert binary[0xE782B0:0xE782BF] == bytes.fromhex('4d8b8424200500004c03c34539780c')
+call(0xE782CB, 0xE776F0)
+assert binary[0xE77746:0xE7774A] == bytes.fromhex('418b460c')
+assert binary[0xE78301:0xE78307] == bytes.fromhex('ffc74883c320')
+checked += 1
 assert binary[0x1484CD1:0x1484CD5] == bytes.fromhex('44897e40')
 assert binary[0xEB3623:0xEB3627] == bytes.fromhex('837d7000')
 assert binary[0x148800E:0x1488012] == bytes.fromhex('837e4000')

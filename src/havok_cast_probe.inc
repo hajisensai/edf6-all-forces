@@ -7,11 +7,11 @@ constexpr unsigned kSolveSlot=0x18C2008,kSolveProcess=0xE820A0;
 using CastFn=bool(*)(const float*,unsigned,const float*,unsigned,const castbounds::Query*,castbounds::Result*,castbounds::Result*);
 struct BodySample {
     unsigned id=0,quality=0,calls=0,visits=0,apart=0;
-    float pos[3]{};
+    float pos[3]{},speed2=0;
 };
 struct Report {
-    BodySample peak{};
-    unsigned moves=0;
+    BodySample peak{},fastest{};
+    unsigned moves=0,invalid=0;
     castbounds::LastFace cache;
     unsigned calls=0,eligible=0,apart=0,checked=0,wrong=0,dual=0,dualApart=0,dualChecks=0,planes=0;
 };
@@ -40,11 +40,22 @@ std::uintptr_t Move(void* world,void* info,void* query,void* result) {
     s.id=At<unsigned>(body,0x50);
     s.quality=body[0x89];
     std::memcpy(s.pos,body+0x30,12);
+    // 0xDE2993 accesses the motion array through world+0x178,
+    // using the body's +0x80 index * 0x80. The same motion's +0x60
+    // is its current linear velocity (0x11B134A). Observe only.
+    const auto* motions=At<const unsigned char*>(world,0x178);
+    const auto motion=At<unsigned>(body,0x80);
+    if(motions && motion<(1u<<20)) {
+        const auto* v=reinterpret_cast<const float*>(motions+std::size_t{motion}*0x80+0x60);
+        s.speed2=v[0]*v[0]+v[1]*v[1]+v[2]*v[2];
+        if(!std::isfinite(s.speed2)){++current->invalid;s.speed2=-1.f;}
+    }
     const auto before=current->calls,apart=current->apart;
     const auto ret=original(world,info,query,result);
     s.calls=current->calls-before;s.apart=current->apart-apart;
     ++current->moves;
     if(s.calls>current->peak.calls)current->peak=s;
+    if(s.speed2>current->fastest.speed2)current->fastest=s;
     if(active==3 && s.calls>=16) {
         AcquireSRWLockExclusive(&sampleLock);
         for(auto& slot:bodies) {
@@ -117,7 +128,8 @@ bool Cast(const float* a,std::uint64_t taggedCount,const float* b,unsigned nb,co
 struct SlowTask {
     LONGLONG begin=0,end=0;
     unsigned calls=0,apart=0,eligible=0,moves=0;
-    BodySample peak{};
+    BodySample peak{},fastest{};
+    unsigned invalid=0;
 };
 constexpr unsigned kLongest=8;
 SlowTask longest[kLongest]{};
@@ -129,7 +141,7 @@ void RecordSlow(const Report& r,LONGLONG begin,LONGLONG end) noexcept {
     ++slowCount;
     auto* least=&longest[0];
     for(auto& entry:longest)if(entry.end-entry.begin<least->end-least->begin)least=&entry;
-    if(end-begin>least->end-least->begin)*least={begin,end,r.calls,r.apart,r.eligible,r.moves,r.peak};
+    if(end-begin>least->end-least->begin)*least={begin,end,r.calls,r.apart,r.eligible,r.moves,r.peak,r.fastest,r.invalid};
     ReleaseSRWLockExclusive(&sampleLock);
 }
 void DrainSlow() noexcept {
@@ -141,8 +153,10 @@ void DrainSlow() noexcept {
     ReleaseSRWLockExclusive(&sampleLock);
     for(const auto& s:samples)if(s.end) {
         const auto& b=s.peak;
-        Log("PERF FINALIZE begin=%lld end=%lld period_slow=%u calls=%u eligible=%u apart=%u moves=%u peak_id=%X quality=%u xyz=%.2f,%.2f,%.2f peak_calls=%u peak_apart=%u",
-            s.begin,s.end,count,s.calls,s.eligible,s.apart,s.moves,b.id,b.quality,b.pos[0],b.pos[1],b.pos[2],b.calls,b.apart);
+        Log("PERF FINALIZE begin=%lld end=%lld period_slow=%u calls=%u eligible=%u apart=%u moves=%u peak_id=%X quality=%u xyz=%.2f,%.2f,%.2f peak_calls=%u peak_apart=%u "
+            "peak_speed=%.2f fastest_id=%X max_speed=%.2f invalid=%u",
+            s.begin,s.end,count,s.calls,s.eligible,s.apart,s.moves,b.id,b.quality,b.pos[0],b.pos[1],b.pos[2],b.calls,b.apart,
+            b.speed2>=0 ? std::sqrt(b.speed2) : -1.f,s.fastest.id,std::sqrt(s.fastest.speed2),s.invalid);
     }
 }
 std::uintptr_t Finalize(void* task,void* context,void* a3,void* a4) {
@@ -236,7 +250,12 @@ void Install() noexcept {
     if(Cfg().perfProbe>=2 || (Cfg().debug && Cfg().perfCombat)) {
         constexpr unsigned char bodyArg[]={0x4C,0x89,0xA5,0xB8,0x00,0x00,0x00};
         bool moved=false;
+        constexpr unsigned char motionArg[]={0x49,0x8B,0xB7,0x78,0x01,0x00,0x00,0x41,0x8B,0x9C,0x24,0x80,0x00,0x00,0x00,0x48,0xC1,0xE3,0x07};
+        constexpr unsigned char worldArg[]={0x49,0x8B,0xCF};
+        constexpr unsigned char velocity[]={0x48,0x83,0xC0,0x60};
         const bool ok=Matches(0xDE2B6A,bodyArg,sizeof(bodyArg)) &&
+            Matches(0xDE2993,motionArg,sizeof(motionArg)) && Matches(0xDE2A86,worldArg,sizeof(worldArg)) &&
+            Matches(0x11B134A,velocity,sizeof(velocity)) &&
             RedirectCall(image+kMoveCall,image+kMove,reinterpret_cast<void*>(&Move),moved);
         Log("HAVOKMT moving body attribution=%d",ok);
     }
