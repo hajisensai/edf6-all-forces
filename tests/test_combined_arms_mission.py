@@ -23,6 +23,11 @@ class CombinedArmsMissionTest(unittest.TestCase):
         import zipfile
         import steel_preview as preview
         with tempfile.TemporaryDirectory() as temp, patch('drive.game_pids', return_value=[]):
+            tested = dict(tested_config=['Debug=1','FrameRateCap=999','NativeFieldShadow12=1',
+                                         *preview.DX12,'NativeRayPack12=1\nPerfProbe=2'])
+            self.assertEqual(preview.tested_graphics(tested), (*preview.DX12,'NativeFieldShadow12=1'))
+            with self.assertRaises(ValueError):
+                preview.tested_graphics({'tested_config':['NativePresent12=1']})
             game = Path(temp)
             (game/'EDF.dll').write_bytes(b'matched')
             mods = game/'Mods'

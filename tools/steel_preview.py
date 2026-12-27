@@ -54,6 +54,17 @@ def archive_parts(archive: Path, game: Path):
     return info, files
 
 
+def tested_graphics(info: dict) -> tuple[str, ...]:
+    """Pick only measured, known renderer switches. Never apply probe or timing flags."""
+    allowed = (*DX12, 'NativePostShared12=1', 'NativeField12=1', 'NativeFieldShadow12=1',
+               'NativeScars12=1', 'NativeRayPack12=1')
+    tested = set(info.get('tested_config', ()))
+    values = tuple(item for item in allowed if item in tested)
+    if not set(DX12).issubset(values):
+        raise ValueError('这版候选包没有完整的分段渲染实测记录。')
+    return values
+
+
 def settings(args):
     values = list(DX12 if args.dx12 else ())
     if args.shared:
@@ -141,6 +152,7 @@ def main():
     action = parser.add_mutually_exclusive_group()
     action.add_argument('--play', action='store_true', help='launch the normal game and wait for it to close')
     action.add_argument('--test-restore', action='store_true', help='verify temporary placement without launching the game')
+    parser.add_argument('--tested-graphics', action='store_true', help='use the graphics paths measured for this bundle')
     parser.add_argument('--dx12', action='store_true')
     parser.add_argument('--shared', action='store_true')
     parser.add_argument('--field', action='store_true')
@@ -149,7 +161,7 @@ def main():
     parser.add_argument('--earth', nargs=2, type=float, metavar=('LAT', 'LON'))
     args = parser.parse_args()
     if args.menu:
-        if args.play or args.test_restore or args.earth or args.dx12 or args.shared or args.field or args.shadow:
+        if args.play or args.test_restore or args.earth or args.tested_graphics or args.dx12 or args.shared or args.field or args.shadow:
             parser.error('--menu cannot be mixed with a preset')
         print('EDF6 全军出击 · 本地试用')
         print('1  沿用日常显示与帧率设置    2  DX12 分段试用    3  地理起点    4  只检查挂载和还原    0  退出')
@@ -160,16 +172,22 @@ def main():
             parser.error('请选择 0–4。')
         args.play = choice != '4'
         args.test_restore = choice == '4'
-        args.dx12 = args.shared = args.field = choice == '2'
+        args.tested_graphics = choice == '2'
         if choice == '3':
             try:
                 args.earth = (float(input('纬度（北正南负）  ')),float(input('经度（东正西负）  ')))
             except ValueError:
                 parser.error('请输入十进制度数。')
             print('进入基础试验场 AF_STREAM_RANGE 即可使用所选地理起点。')
+    if args.tested_graphics and (args.dx12 or args.shared or args.field or args.shadow):
+        parser.error('--tested-graphics selects its own graphics switches')
     requested = settings(args)
     game = gamedir.find_or_dev()
     info, files = archive_parts(args.archive, Path(game))
+    if args.tested_graphics:
+        graphics = tested_graphics(info)
+        print('本局临时图形选项', ' '.join(graphics))
+        requested = (*graphics, *requested)
     if not (args.play or args.test_restore):
         prepare(Path(game)/allforces_launch.AF_DIR, info, files, requested)
         print('只读校验通过，未启动或更改游戏。')

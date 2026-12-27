@@ -5215,6 +5215,15 @@
    ],
    "scripts": []
   },
+  "gpufx_field_color12": {
+   "labels": [
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
   "gpufx_foliage": {
    "labels": [
     "plugin-core",
@@ -11230,6 +11239,13 @@
    ],
    "scripts": []
   },
+  "streamworld_pressure": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "streamworld_profiles": {
    "labels": [
     "autoturret-tools",
@@ -14003,7 +14019,8 @@
     "arsenal_props_as_the_model_splits_them",
     "os",
     "re",
-    "src"
+    "src",
+    "srcscan"
    ]
   },
   "artillery_chassis_is_stock": {
