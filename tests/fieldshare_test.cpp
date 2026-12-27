@@ -1,6 +1,9 @@
 // Production hooks with recording init/destruction and per-instance chunks. Optional EDF.dll mode executes the
 // real empty chunk constructor, shared_ptr destructor and deactivation in a DONT_RESOLVE_DLL_REFERENCES mapping.
 // No game process, GPU resources, render/culling, terrain decode or game-directory writes are involved.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <Windows.h>
 #include <atomic>
 #include <thread>
@@ -18,6 +21,10 @@ unsigned char* image=nullptr;
 Config config{};
 const Config& Cfg() noexcept { return config; }
 void Log(const char*,...) noexcept {}
+std::shared_ptr<const void> poolForTest;
+std::shared_ptr<const streamworld::fringe::Landscape> landForTest;
+std::shared_ptr<const void> StreamPoolIdentity(const float*) noexcept {return poolForTest;}
+std::shared_ptr<const streamworld::fringe::Landscape> StreamWorldFringeLoading() noexcept {return landForTest;}
 }
 namespace {
 using namespace crew;
@@ -27,6 +34,7 @@ bool failAllocation=false,failCtor=false,emptyInit=false,native=false;
 unsigned char* destroyDuringWait=nullptr;
 HANDLE donorGate=nullptr,donorStarted=nullptr;
 unsigned char* blockedRender=nullptr;
+unsigned char* reenterRender=nullptr;
 void Check(bool ok,const char* what) {
     ++checks;
     if(!ok){std::fprintf(stderr,"FAIL: %s\n",what);std::exit(1);}
@@ -68,8 +76,12 @@ void** __fastcall StockTask(void**,void** out,int index) {
     ++stockTasks;
     const Ref r=Make(index%3);out[0]=r.chunk;out[1]=r.block;return out;
 }
-std::uint64_t __fastcall StockInit(unsigned char* fr,void*,const void*,unsigned char* param) {
+std::uint64_t __fastcall StockInit(unsigned char* fr,void* device,const void* file,unsigned char* param) {
     ++starts;
+    if(reenterRender) {
+        auto nested=reenterRender;reenterRender=nullptr;
+        InitHook(nested,device,file,param);
+    }
     if(fr==blockedRender){SetEvent(donorStarted);Check(::WaitForSingleObject(donorGate,5000)==WAIT_OBJECT_0,"release donor gate");}
     if(emptyInit)return 0;
     auto chunks=new Ref[3]{};
@@ -104,6 +116,79 @@ void Clean() {
     Check(byFmb.empty() && byRender.empty() && pending.empty(),"all cache indices released");
     Check(allocations==deallocations,"all chunk blocks released exactly once");
 }
+
+void CheckPool(unsigned char* param) {
+    Piece first,copy,different;
+    std::vector<unsigned char> file(4660+28*15);
+    const unsigned h[]={0x424D46,0x110,127,44,552,556,564,256,4660,15,500};
+    std::memcpy(file.data(),h,sizeof h);
+    auto clone=file;
+    poolForTest=std::make_shared<int>(1);
+    const int before=stockTasks;
+    InitHook(first.fr(),nullptr,file.data(),param);
+    InitHook(copy.fr(),nullptr,clone.data(),param);
+    Check(stockTasks==before+3,"equal stream templates from different resources share one decode");
+    Check(SharedPoolLeaf(copy.fr(),copy.chunks()[1].chunk,first.chunks()[1].chunk),"movable slot source is recognized");
+    clone.back()=1;
+    InitHook(different.fr(),nullptr,clone.data(),param);
+    Check(stockTasks==before+6,"one changed layer byte takes its own path");
+    DtorHook(first.bytes,0);DtorHook(copy.bytes,0);DtorHook(different.bytes,0);
+    poolForTest.reset();Clean();
+}
+
+std::wstring Wide(const char* name) {
+    const int n=MultiByteToWideChar(CP_UTF8,0,name,-1,nullptr,0);
+    std::wstring path(static_cast<std::size_t>(n),L'\0');
+    MultiByteToWideChar(CP_UTF8,0,name,-1,path.data(),n);
+    return path;
+}
+unsigned char* PrivatePrefix(const char* name) {
+    HANDLE file=CreateFileW(Wide(name).c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
+    Check(file!=INVALID_HANDLE_VALUE,"read-only plain FMB");
+    HANDLE mapping=CreateFileMappingW(file,nullptr,PAGE_WRITECOPY,0,0,nullptr);
+    CloseHandle(file);
+    Check(mapping!=nullptr,"private file mapping");
+    auto data=static_cast<unsigned char*>(MapViewOfFile(mapping,FILE_MAP_COPY,0,0,kPlainBytes));
+    CloseHandle(mapping);
+    Check(data!=nullptr,"plain prefix fits");
+    return data;
+}
+void CheckPlain(unsigned char* param,const char* firstName,const char* secondName) {
+    auto a=PrivatePrefix(firstName),b=PrivatePrefix(secondName);
+    Check(!std::memcmp(a,b,kPlainBytes),"separate native resources have byte-identical render data");
+    auto device=param;
+    auto& y=reinterpret_cast<float*>(param+kParamWorld)[13];
+    const float old=y;
+    streamworld::fringe::Profile profile;
+    profile.x1=profile.z1=4;profile.cols=profile.rows=2;profile.core.resize(4);
+    landForTest=std::make_shared<streamworld::fringe::Landscape>(profile);
+    y=-40000.f;
+    Check(!RetiredPlain(device,a,param),"reject an authored interior");
+    profile.streamedCore=true;
+    landForTest=std::make_shared<streamworld::fringe::Landscape>(profile);
+    y=0;
+    Check(!RetiredPlain(device,a,param),"a live placement never shares with a disabled one");
+    y=-40000.f;
+    b[kPlainBytes-1]^=1;
+    Check(!RetiredPlain(device,b,param),"a change in the last layer record refuses geometry reuse");
+    b[kPlainBytes-1]^=1;
+    Piece first,copy,otherDevice,otherScene;
+    const int before=stockTasks;
+    InitHook(first.fr(),device,a,param);
+    InitHook(copy.fr(),device,b,param);
+    auto leaf=first.chunks()[1].chunk;
+    Check(stockTasks==before+3 && *reinterpret_cast<unsigned char**>(copy.chunks()[1].chunk+0xF8)==leaf,
+          "identical parked render data shares across plant variants");
+    Check(!SharedPoolLeaf(copy.fr(),copy.chunks()[1].chunk,leaf),"a dormant field is never a movable slot");
+    InitHook(otherDevice.fr(),device+1,a,param);
+    Check(stockTasks==before+6,"no reuse on another device");
+    landForTest=std::make_shared<streamworld::fringe::Landscape>(profile);
+    InitHook(otherScene.fr(),device,a,param);
+    Check(stockTasks==before+9,"a new map never consumes the previous donor");
+    DtorHook(first.bytes,0);DtorHook(otherDevice.bytes,0);DtorHook(otherScene.bytes,0);DtorHook(copy.bytes,0);
+    landForTest.reset();y=old;Clean();
+    UnmapViewOfFile(a);UnmapViewOfFile(b);
+}
 }
 DWORD TestWait(HANDLE h,DWORD ms) {
     if(destroyDuringWait) {
@@ -115,10 +200,8 @@ DWORD TestWait(HANDLE h,DWORD ms) {
 }
 int main(int argc,char** argv) {
     using namespace crew;
-    if(argc==2) {
-        const int n=MultiByteToWideChar(CP_UTF8,0,argv[1],-1,nullptr,0);
-        std::wstring path(static_cast<std::size_t>(n),L'\0');
-        MultiByteToWideChar(CP_UTF8,0,argv[1],-1,path.data(),n);
+    if(argc==2 || argc==4) {
+        const auto path=Wide(argv[1]);
         image=reinterpret_cast<unsigned char*>(LoadLibraryExW(path.c_str(),nullptr,DONT_RESOLVE_DLL_REFERENCES));
         if(!image){std::puts("SKIP: EDF.dll unavailable");return 77;}
         const auto dos=reinterpret_cast<IMAGE_DOS_HEADER*>(image);
@@ -147,7 +230,9 @@ int main(int argc,char** argv) {
     unsigned char param[0x80]{};
     const float world[16]={0,0,-1,0,0,2,0,0,1,0,0,0,100,200,300,1};
     std::memcpy(param+kParamWorld,world,sizeof(world));
-    const int fmb=79;
+    CheckPool(param);
+    if(argc==4)CheckPlain(param,argv[2],argv[3]);
+    const unsigned fmb[11]={79};
     for(int pass=0;pass<2;++pass) {
         Piece donor,copy;
         Check(InitHook(donor.fr(),nullptr,&fmb,param)==42,"donor init result preserved");
@@ -173,6 +258,14 @@ int main(int argc,char** argv) {
             DtorHook(copy.bytes,0);
         } else {DtorHook(copy.bytes,0);DtorHook(donor.bytes,0);}
         Clean();
+    }
+    {
+        Piece outer,nested;
+        const int baseline=stockTasks;
+        reenterRender=nested.fr();
+        InitHook(outer.fr(),nullptr,&fmb,param);
+        Check(stockTasks==baseline+6 && byRender.size()==1,"same-thread nested init uses stock without waiting on itself");
+        DtorHook(nested.bytes,0);DtorHook(outer.bytes,0);Clean();
     }
     // Real waiter/donor concurrency: exactly one decoder, independent instance-local chunks.
     Piece first,second;donorGate=CreateEventW(nullptr,TRUE,FALSE,nullptr);donorStarted=CreateEventW(nullptr,TRUE,FALSE,nullptr);

@@ -3,12 +3,12 @@
 // texture. All native material names, holders and LOD jobs stay distinct.
 #pragma once
 #include "hd_stream_logic.h"
+#include "content_hash.h"
 #include <array>
 #include <cstdint>
 #include <cstring>
 #include <unordered_map>
 #include <Windows.h>
-#include <bcrypt.h>
 #include <d3d11.h>
 #include <wrl/client.h>
 
@@ -62,17 +62,8 @@ inline bool Eligible(const D3D11_TEXTURE2D_DESC& d) noexcept {
     default:return false;
     }
 }
-using HashFn=decltype(&BCryptHash);
-inline HashFn LoadHash() noexcept {
-    const auto lib=LoadLibraryExW(L"bcrypt.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if(!lib)return nullptr;
-    const auto proc=GetProcAddress(lib,"BCryptHash");
-    HashFn fn=nullptr;
-    static_assert(sizeof(fn)==sizeof(proc));
-    std::memcpy(&fn,&proc,sizeof(fn));
-    if(!fn)FreeLibrary(lib);
-    return fn; // system DLL stays available for the native texture worker
-}
+using content::HashFn;
+using content::LoadHash;
 struct Key {
     ID3D11Device* device=nullptr;
     unsigned size=0;
