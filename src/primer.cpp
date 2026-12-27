@@ -1075,6 +1075,12 @@ Corpse corpses[kCorpses];
 
 // Correlate a dead creature with its later continuous casts. The 506
 // vtable alone cannot distinguish an insect from an aircraft.
+unsigned FlightBodyId(const unsigned char* vehicle) noexcept {
+    __try {
+        const auto* wrapper=At<const unsigned char*>(vehicle,kBody);
+        return wrapper ? At<unsigned>(wrapper,0xF0) : 0;
+    } __except(EXCEPTION_EXECUTE_HANDLER){return 0;}
+}
 void ReportDeath(const Jet& j) noexcept {
     __try {
         const auto* v=j.Vehicle();
@@ -1086,9 +1092,11 @@ void ReportDeath(const Jet& j) noexcept {
             const auto* wrapper=At<const unsigned char*>(parts+i*0xC0,0x50);
             if(wrapper)ids[i]=At<unsigned>(wrapper,0xF0);
         }
-        Log("PERF PRIMERDEATH owner=%08X mark=%.0f kind=%s parts=%zu bodies=%X,%X,%X,%X,%X,%X,%X,%X",
+        Log("PERF PRIMERDEATH owner=%08X mark=%.0f kind=%s parts=%zu bodies=%X,%X,%X,%X,%X,%X,%X,%X "
+            "flight_body=%X command_speed=%.2f command_spin=%.2f",
             static_cast<unsigned>(reinterpret_cast<std::uintptr_t>(v)),At<float>(v,0x162C),KindOf(j).name,n,
-            ids[0],ids[1],ids[2],ids[3],ids[4],ids[5],ids[6],ids[7]);
+            ids[0],ids[1],ids[2],ids[3],ids[4],ids[5],ids[6],ids[7],
+            FlightBodyId(v),Len(j.m.vel),Len(j.m.omega));
 #if defined(EDF6VehicleCrew_EXPORTS)
         if(n==8)perfprobe::FollowPrimerDeath(static_cast<unsigned>(reinterpret_cast<std::uintptr_t>(v)),
                                              At<float>(v,0x162C),ids);

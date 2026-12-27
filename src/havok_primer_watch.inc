@@ -18,10 +18,12 @@ const unsigned char* Body(const unsigned char* world,unsigned id) noexcept {
 float Magnitude2(const float* v) noexcept {return v[0]*v[0]+v[1]*v[1]+v[2]*v[2];}
 bool Observe(const unsigned char* world,Track& track) noexcept {
     const auto* root=Body(world,track.ids[0]);
-    if(!root)return false;
+    // A killed vehicle can be reported in the same tick as its proxies
+    // switch to dynamic. Allow late registration, never follow a new ID.
+    if(!root)return track.age<6;
     const auto index=At<unsigned>(root,0x80);
     const auto* const motions=At<const unsigned char*>(world,0x178);
-    if(!motions || index>=0x100000u)return false;
+    if(!motions || index>=0x100000u)return track.age<6;
     const auto* const motion=motions+std::size_t{index}*0x80;
     float v[8];
     std::memcpy(v,motion+0x60,sizeof v);
