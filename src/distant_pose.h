@@ -80,11 +80,30 @@ struct alignas(16) Storage {
     // These rows are palette coefficients for rendering only. The display
     // cache is never used as an interpolation endpoint.
     float endpoint[2][kMaxBones*12];
-    // UpdateSubresource consumes the buffer's declared extent. Preserve
-    // the native scratch capacity even for a smaller animated skeleton.
-    float shown[kUploadBones*12];
+    // Only these rows can belong to an eligible actor. The native buffer
+    // size is handled by one serialized full-length transfer below.
+    float shown[kMaxBones*12];
     float first[32],last[16];
 };
+
+// The active upload borrows this block after dropping the registry lock.
+// Its full native extent stays readable. Clear only the high-water range
+// retired by a shorter skeleton; never leak another actor's tail rows.
+struct alignas(16) Staging {
+    float rows[kUploadBones*12]{};
+    std::size_t previous=0;
+    const Storage* source=nullptr;
+    const float* Prepare(const Storage& input,unsigned count,bool unchanged=false) noexcept {
+        if(!count || count>kMaxBones)return nullptr;
+        if(unchanged && previous==count && source==&input)return rows;
+        constexpr std::size_t stride=12*sizeof(float);
+        std::memcpy(rows,input.shown,count*stride);
+        if(previous>count)std::memset(rows+count*12,0,(previous-count)*stride);
+        previous=count;source=&input;
+        return rows;
+    }
+};
+static_assert(kMaxBones<=kUploadBones && sizeof(Staging::rows)==1024u*48u);
 
 struct Clip {
     Stamp sampled{};

@@ -9,7 +9,8 @@
 
 namespace crew::native_bones {
 struct UploadStats {
-    unsigned attempts=0,eligible=0,duplicates=0,saved=0,full=0;
+    unsigned attempts=0,eligible=0,duplicates=0,full=0;
+    std::uint64_t saved=0;
 };
 struct UploadHistory {
     static constexpr unsigned kEntries=2048;

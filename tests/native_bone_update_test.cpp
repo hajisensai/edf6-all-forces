@@ -7,6 +7,8 @@
 #include <cstdio>
 #include <random>
 #include <vector>
+#include <d3d11.h>
+#include <wrl/client.h>
 
 namespace crew { unsigned char* image=nullptr; }
 
@@ -326,6 +328,68 @@ bool ComparePalettes(std::mt19937& rng) {
     return true;
 }
 
+// Additional command-line gate: native_bone_update_test EDF.dll --warp.
+// Drive the actual UpdateSubresource wrapper into D3D11 and compare full
+// GPU readbacks, including a native writer between two identical draws.
+int WarpUploads() {
+    using Microsoft::WRL::ComPtr;
+    const auto* site=image+kDrawPalette;
+    auto draw=reinterpret_cast<PaletteFn>(site+5+edf::At<std::int32_t>(site,1));
+    auto stock=reinterpret_cast<PaletteFn>(image+kPalette);
+    ComPtr<ID3D11Device> d;
+    ComPtr<ID3D11DeviceContext> c;
+    // Keep the default native-only fixture independent of D3D11 imports.
+    const auto module=LoadLibraryExW(L"d3d11.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if(!module)return 77;
+    const auto proc=GetProcAddress(module,"D3D11CreateDevice");
+    decltype(&D3D11CreateDevice) create=nullptr;
+    static_assert(sizeof(proc)==sizeof(create));
+    std::memcpy(&create,&proc,sizeof(create));
+    if(!create || FAILED(create(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,
+                                &d,nullptr,&c)))return 77;
+    std::mt19937 rng(773);
+    unsigned compares=0,reused=0;
+    for(int count:{1,4,48,79,192,1024}) {
+        auto bones=MakeBones(count,rng);
+        for(auto& b:bones)for(int i=0;i<4;++i)edf::Put<float>(b.bytes,0x30+i*20,1.f);
+        std::vector<float> pose(16*count),expected(12*count);
+        for(auto& n:pose)n=static_cast<float>(rng()%1000)/1000.f;
+        D3D11_BUFFER_DESC cb{};cb.ByteWidth=count*48;cb.Usage=D3D11_USAGE_DEFAULT;cb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+        ComPtr<ID3D11Buffer> dest,read;
+        if(FAILED(d->CreateBuffer(&cb,nullptr,&dest)))return 5;
+        cb.Usage=D3D11_USAGE_STAGING;cb.CPUAccessFlags=D3D11_CPU_ACCESS_READ;cb.BindFlags=0;
+        if(FAILED(d->CreateBuffer(&cb,nullptr,&read)))return 6;
+        unsigned char skeleton[0xB8]{},holder[0x28]{};
+        edf::Put<void*>(skeleton,0x50,holder);edf::Put<void*>(holder,0,dest.Get());edf::Put(holder,0x18,cb.ByteWidth);
+        edf::Put<void*>(skeleton,kRecords,bones.data());edf::Put<int>(skeleton,kCount,count);
+        void* poses[]={nullptr,pose.data()};void* context[]={nullptr,c.Get()};
+        if(!BeginPaletteView())return 7;
+        // Always release view ownership, including on a failed map or byte mismatch.
+        struct FinishView {~FinishView(){EndPaletteView(false);}} finish;
+        for(int i=0;i<50;++i) {
+            if(i%5==1) {
+                const float before=pose[(count/2)*16];
+                pose[(count/2)*16]=before+8.f;
+                stock(skeleton,context,reinterpret_cast<unsigned char*>(poses),nullptr);
+                pose[(count/2)*16]=before;
+            }
+            if(i%5==2)pose[(count/2)*16+5]+=1.f;
+            draw(skeleton,context,reinterpret_cast<unsigned char*>(poses),nullptr);
+            PaletteAvx(bones.front().bytes,pose.data(),expected.data(),count);
+            c->CopyResource(read.Get(),dest.Get());
+            D3D11_MAPPED_SUBRESOURCE bytes{};
+            if(FAILED(c->Map(read.Get(),0,D3D11_MAP_READ,0,&bytes)))return 8;
+            const bool ok=!std::memcmp(bytes.pData,expected.data(),cb.ByteWidth);
+            c->Unmap(read.Get(),0);
+            if(!ok)return 9;
+            ++compares;
+        }
+        reused+=viewHistory->stats.duplicates;
+    }
+    std::printf("WARP verified %u complete palette readbacks; %u unchanged writes suppressed\n",compares,reused);
+    return compares==300 && reused==174 ? 0 : 10;
+}
+
 struct PoseScene {
     alignas(16) unsigned char model[0x100]{},skeleton[0xC0]{};
     std::vector<Record> bones;
@@ -408,6 +472,8 @@ double Bench(UpdateFn update,std::vector<Record>& fixture) {
 }
 
 int main(int argc,char** argv) {
+    const bool warp=argc==3 && (!std::strcmp(argv[2],"--warp") || !std::strcmp(argv[1],"--warp"));
+    if(warp && !std::strcmp(argv[1],"--warp"))std::swap(argv[1],argv[2]);
     if(!AvxAvailable()) {
         std::puts("SKIP: the optimized path requires OS-enabled AVX");
         return 77;
@@ -438,6 +504,12 @@ int main(int argc,char** argv) {
     if(!ComparePalettes(rng)) {
         std::puts("FAIL: native skin palette signatures, upload count or contents");
         return 1;
+    }
+    if(warp) {
+        const int code=WarpUploads();
+        if(code==77)std::puts("SKIP: D3D11 WARP device unavailable");
+        else if(code)std::printf("FAIL: WARP palette round-trip stage %d\n",code);
+        if(code)return code;
     }
     if(!ComparePoseSync(rng)) {
         std::puts("FAIL: sync call sequence, bounds or draw pose");

@@ -109,12 +109,31 @@ struct Actor {
     static void __fastcall Reenter(unsigned char*,void* ctx,const float* data) {
         float nested[48*12]{};
         auto* actor=static_cast<Actor*>(ctx);
-        const float first=data[3];
-        Check(!actor->Visual(nested) && data[3]==first,"nested upload uses private scratch");
+        std::array<float,kUploadBones*12> all;
+        std::memcpy(all.data(),data,sizeof(all));
+        Check(!actor->Visual(nested) && !std::memcmp(all.data(),data,sizeof(all)),
+              "nested upload preserves all 1,024 borrowed rows");
+        Check(std::all_of(all.begin()+actor->count*12,all.end(),[](float x){return x==0.f;}),
+              "the native upload can read to its declared end");
     }
 };
 
 void VerifyKernels() {
+    {
+        Storage input{};
+        Staging transfer;
+        std::fill_n(input.shown,kMaxBones*12,2.f);
+        for(int n:{kMaxBones,16,100,32,kMaxBones,31}) {
+            const auto* staged=transfer.Prepare(input,n);
+            Check(staged && !std::memcmp(staged,input.shown,std::size_t(n)*48),"all display bytes staged");
+            Check(std::all_of(staged+n*12,staged+kUploadBones*12,[](float v){return v==0;}),
+                  "shorter actor clears previous upload tail");
+        }
+        Check(!transfer.Prepare(input,kMaxBones+1) && !transfer.Prepare(input,0),"reject invalid staging length");
+        constexpr auto saved=std::size_t(kRows)*(kUploadBones-kMaxBones)*48-sizeof(Staging);
+        static_assert(saved>19u*1024u*1024u);
+        std::printf("pose staging: %zu bytes reserved per registry avoided\n",saved);
+    }
     std::array<float,kMaxBones*12+1> first{},last{},out{};
     const float a[16]={},b[16]={0,0,0,0,0,0,0,0,0,0,0,0,.5f,-1.f,2.f,1.f};
     const float live[16]={0,0,0,0,0,0,0,0,0,0,0,0,3.f,-2.f,1.f,1.f};

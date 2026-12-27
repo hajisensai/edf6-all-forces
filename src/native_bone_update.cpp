@@ -207,8 +207,8 @@ void EndPaletteView(bool report) noexcept {
         totals.attempts+=stats.attempts;totals.eligible+=stats.eligible;
         totals.duplicates+=stats.duplicates;totals.saved+=stats.saved;totals.full+=stats.full;
         if(++views==300) {
-            Log("PALETTE views=%u calls=%u eligible=%u exactReuse=%u bytesSaved=%u full=%u",
-                views,totals.attempts,totals.eligible,totals.duplicates,totals.saved,totals.full);
+            Log("PALETTE views=%u calls=%u eligible=%u exactReuse=%u bytesSaved=%llu full=%u",
+                views,totals.attempts,totals.eligible,totals.duplicates,static_cast<unsigned long long>(totals.saved),totals.full);
             views=0;totals={};
         }
     }
@@ -235,7 +235,10 @@ bool InstallNativePalette() noexcept {
     edf::RedirectCall(image+kDrawPalette,image+kPalette,reinterpret_cast<void*>(&DrawPalette),changed);
     if(changed)AttachHistory();
 #if defined(EDF6VehicleCrew_EXPORTS)
-    if(changed)distant::Register();
+    if(changed) {
+        Log("PALETTE exact world uploads=%d",paletteHistory ? 1 : 0);
+        distant::Register();
+    }
 #endif
     return changed;
 }

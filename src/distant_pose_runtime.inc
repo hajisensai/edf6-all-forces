@@ -80,6 +80,7 @@ struct Registry {
     Row rows[kRows];
     unsigned short touched[2][kRows]{};
     Storage data[kRows];
+    Staging transfer;
     std::uint64_t frame=0;
     Stamp now{};
     SceneStep step{};
@@ -315,8 +316,8 @@ bool Submit(unsigned char* skeleton,const unsigned char* records,const float* po
                 }
                 if(result!=Clip::Result::exact){
                     if(result!=Clip::Result::sample && result!=Clip::Result::warm)cache.stats.bonesSaved+=count;
-                    shown=data.shown;
-                    uploading.store(true,std::memory_order_release);
+                    shown=cache.transfer.Prepare(data,static_cast<unsigned>(count),result==Clip::Result::reuse);
+                    if(shown)uploading.store(true,std::memory_order_release);
                 }
                 break;
             }
@@ -325,7 +326,7 @@ bool Submit(unsigned char* skeleton,const unsigned char* records,const float* po
         }
     } __finally {ReleaseSRWLockExclusive(&lock);}
     if(!shown)return false;
-    // Storage is process-lifetime and only Submit writes it. Native upload
+    // Staging is process-lifetime and only Submit writes it. Native upload
     // may re-enter or another worker may draw. Both use their own scratch
     // while this display is borrowed. Never hold the lock into the driver.
     __try {upload(skeleton+0x48,context,shown);}

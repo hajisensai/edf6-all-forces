@@ -27,6 +27,16 @@ void BoundsPoseAvx(unsigned char* skeleton,const unsigned char* records,float* p
     const auto signs=_mm_set1_ps(-0.0f),epsilon=_mm_set1_ps(.001f);
     auto lo=_mm_set1_ps(seeded ? 0.f : FLT_MAX),hi=_mm_set1_ps(seeded ? .0001f : -FLT_MAX);
     for(int i=0;i<count;++i,records+=kStride,pose+=16) {
+        // The 272-byte record is not a packed matrix stream. Stage the
+        // flag, world and radius lines while processing the current
+        // record. No address outside this exact skeleton is issued.
+        constexpr int lead=8;
+        if(i+lead<count) {
+            const auto* next=reinterpret_cast<const char*>(records+lead*kStride);
+            _mm_prefetch(next+9,_MM_HINT_T0);
+            _mm_prefetch(next+kWorld,_MM_HINT_T0);
+            _mm_prefetch(next+kWorld+64,_MM_HINT_T0);
+        }
         const auto* w=reinterpret_cast<const float*>(records+kWorld);
         const auto xy=_mm256_loadu_ps(w),zt=_mm256_loadu_ps(w+8);
         _mm256_storeu_ps(pose,xy);
