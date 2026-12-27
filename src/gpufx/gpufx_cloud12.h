@@ -1,5 +1,6 @@
 // Same-frame native raster pass. All methods are render-thread-only.
 #pragma once
+#include "../terrain_scars.h"
 #include <cstddef>
 #include <memory>
 
@@ -11,6 +12,17 @@ namespace crew::gpufx {
 
 class Cloud12 final {
 public:
+    struct Ground {
+        ID3D11Texture2D* colour=nullptr;
+        const scars::Visible* patches=nullptr;
+        const float* viewport=nullptr;
+        float minDepth=0,maxDepth=1;
+        const void* vs=nullptr;
+        const void* ps=nullptr;
+        std::size_t vsBytes=0,psBytes=0;
+        unsigned drawn=0;
+        const char* failure=nullptr;
+    };
     static constexpr unsigned width=640,height=360;
     static constexpr std::size_t frameBytes=512;
     Cloud12() noexcept;
@@ -27,7 +39,7 @@ public:
     ID3D11ShaderResourceView* DepthView() const noexcept;
     // Submit as soon as depth is final, then queue the consumer wait only
     // when the haze composite actually needs this view's output.
-    bool Submit(const void* frame,const char*& failure) noexcept;
+    bool Submit(const void* frame,const char*& failure,Ground* ground=nullptr) noexcept;
     ID3D11ShaderResourceView* Acquire(const char*& failure) noexcept;
 
 private:

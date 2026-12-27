@@ -143,6 +143,7 @@ struct ViewParams {
     const rays::Actor* actors=nullptr;
     unsigned actorCount=0;
     bool nativeCloud=false; // opt in to a same-frame native D3D12 cloud pass
+    bool nativeScars=false; // piggyback visible terrain marks on that same submission
     float cloud[4]{}; // layer base, depth, coverage, feature size
     float cloudMotion[4]{}; // translated x/z, origin y, vertical billow phase in metres
     float haze[4]{};
@@ -190,6 +191,8 @@ struct Stats {
     bool rayQueued=false,rayComposed=false,rayRebuilt=false;
     bool cloud12Drawn=false;
     const char* cloud12Failure=nullptr; // DX11 used for this view when non-null
+    unsigned scars12Drawn=0;
+    const char* scars12Failure=nullptr;
     unsigned rayAge=0;
     const char* rayFailure=nullptr;
     long rayError=0;

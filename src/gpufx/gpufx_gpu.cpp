@@ -1646,22 +1646,25 @@ struct Renderer::Impl final {
     bool failed=false;
     ComputeSim sim;   // the GPU particles (made on the first Draw that wants them)
     bool burnTried=false;
+    dxbc::Code burnVsCode,burnPsCode;
     ComPtr<ID3D11VertexShader> burnVs;
     ComPtr<ID3D11PixelShader> burnPs;
     ComPtr<ID3D11InputLayout> burnLayout;
     ComPtr<ID3D11Buffer> movingSoil;
 
 #include "mech_worm_gpu.inc"
-    void DrawScars(ID3D11DeviceContext* ctx,const scars::Visible& patches) {
+    void PrepareBurn() noexcept {
         if(!burnTried) {
             burnTried=true;
-            dxbc::Code v,p;
             const D3D11_INPUT_ELEMENT_DESC elem={"POSITION",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0};
-            if(Compile("BurnVs","vs_5_0",v) && Compile("BurnPs","ps_5_0",p) &&
-               SUCCEEDED(device->CreateVertexShader(v->GetBufferPointer(),v->GetBufferSize(),nullptr,&burnVs)) &&
-               SUCCEEDED(device->CreatePixelShader(p->GetBufferPointer(),p->GetBufferSize(),nullptr,&burnPs)))
-                device->CreateInputLayout(&elem,1,v->GetBufferPointer(),v->GetBufferSize(),&burnLayout);
+            if(Compile("BurnVs","vs_5_0",burnVsCode) && Compile("BurnPs","ps_5_0",burnPsCode) &&
+               SUCCEEDED(device->CreateVertexShader(burnVsCode->GetBufferPointer(),burnVsCode->GetBufferSize(),nullptr,&burnVs)) &&
+               SUCCEEDED(device->CreatePixelShader(burnPsCode->GetBufferPointer(),burnPsCode->GetBufferSize(),nullptr,&burnPs)))
+                device->CreateInputLayout(&elem,1,burnVsCode->GetBufferPointer(),burnVsCode->GetBufferSize(),&burnLayout);
         }
+    }
+    void DrawScars(ID3D11DeviceContext* ctx,const scars::Visible& patches) {
+        PrepareBurn();
         if(!burnLayout)return;
         ctx->VSSetShader(burnVs.Get(),nullptr,0);
         ctx->PSSetShader(burnPs.Get(),nullptr,0);
@@ -1720,6 +1723,7 @@ struct Renderer::Impl final {
     ~Impl() noexcept {
 #ifndef EDF6_EMBED_DXBC
         hazeVsCode.Reset();cloudCode.Reset();
+        burnVsCode.Reset();burnPsCode.Reset();
 #endif
         if(compilerModule)FreeLibrary(compilerModule);
     }
@@ -2400,12 +2404,39 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
         context->VSSetShaderResources(0,1,&pv);
         if(nativeCloud ? wormDepth : worm::Active())s.DrawWorm(context,target,st.reversed);
         if(wormDepth)context->CopyResource(s.cloud12.Depth(),s.depthCopy.Get());
-        // Scars and ray packing only read depth. Let those run alongside
-        // the native raster pass. Its shader does not use the DXR history.
-        const bool cloudSubmitted=nativeCloud && s.cloud12.Submit(&f,st.cloud12Failure);
+        // Only a shared HDR target can join the same queue submission.
+        // Keep the stock path intact if the PSO, geometry or alias fails.
+        const bool scarsHere=view.scars && !view.scars->empty();
+        Cloud12::Ground ground{};
+        if(view.nativeScars && scarsHere && view.nativeCloud && view.cloud[2]>0.f) {
+            if(!nativeCloud)st.scars12Failure=st.cloud12Failure;
+            else {
+                s.PrepareBurn();
+                if(!s.burnLayout || rtvDesc.Format!=DXGI_FORMAT_R16G16B16A16_FLOAT || rtvDesc.Texture2D.MipSlice!=0)
+                    st.scars12Failure="DX12 ground input";
+                else {
+                    ground.colour=color.Get();ground.patches=view.scars;ground.viewport=f.viewport;
+                    ground.minDepth=vp.MinDepth;ground.maxDepth=vp.MaxDepth;
+                    ground.vs=s.burnVsCode->GetBufferPointer();ground.vsBytes=s.burnVsCode->GetBufferSize();
+                    ground.ps=s.burnPsCode->GetBufferPointer();ground.psBytes=s.burnPsCode->GetBufferSize();
+                    context->OMSetRenderTargets(0,nullptr,nullptr);
+                }
+            }
+        }
+        const bool cloudSubmitted=nativeCloud &&
+            s.cloud12.Submit(&f,st.cloud12Failure,ground.colour ? &ground : nullptr);
+        ID3D11ShaderResourceView* cloudResult=nullptr;
+        if(ground.colour) {
+            // Move the same consumer wait forward: ray packing must see
+            // these marks. Never redraw an already submitted ground list.
+            if(cloudSubmitted && ground.drawn)cloudResult=s.cloud12.Acquire(st.cloud12Failure);
+            st.scars12Drawn=ground.drawn;
+            st.scars12Failure=ground.failure ? ground.failure : st.cloud12Failure;
+            context->OMSetRenderTargets(1,&target,s.testView.Get());
+        }
         ID3D11ShaderResourceView* dv=sharedDepth ? s.cloud12.DepthView() : s.depthView.Get();
         context->PSSetShaderResources(2,1,&dv);
-        if(view.scars && !view.scars->empty())s.DrawScars(context,*view.scars);
+        if(scarsHere && !ground.drawn)s.DrawScars(context,*view.scars);
         // Pack the opaque scene and queue DXR on the same adapter. Read
         // the most recent finished sample, never pause for the async path.
         if(!view.rayMode && view.eyeIndex<2)s.rayBridge[view.eyeIndex].CancelStartup();
@@ -2483,7 +2514,8 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
             ID3D11ShaderResourceView* empty=nullptr;
             if(view.cloud[2]>0.f) {
                 context->PSSetShaderResources(1,1,&empty);
-                auto* cloud=cloudSubmitted ? s.cloud12.Acquire(st.cloud12Failure) : nullptr;
+                auto* cloud=cloudResult;
+                if(cloudSubmitted && !ground.drawn)cloud=s.cloud12.Acquire(st.cloud12Failure);
                 st.cloud12Drawn=cloud!=nullptr;
                 if(!cloud) {
                     D3D11_VIEWPORT low{0.f,0.f,float(s.cloudW),float(s.cloudH),0.f,1.f};

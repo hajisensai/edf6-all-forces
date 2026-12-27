@@ -6,6 +6,7 @@
 #include "gpufx/dx12_device.h"
 #include "gpufx/gpufx_efs_pool.h"
 #include "gpufx/gpufx_cloud12.h"
+#include "gpufx/gpufx_shared12.h"
 #include "gpufx/gpufx_gpu.h"
 #include "gpufx/gpufx_world.h"
 #include "gpufx/gpufx_windsock.h"
@@ -34,7 +35,7 @@ struct Rig {
     ComPtr<ID3D11Texture2D> color,depth,readColor;
     ComPtr<ID3D11RenderTargetView> rtv;
     ComPtr<ID3D11DepthStencilView> dsv;
-    bool Make(bool hardware=false,bool translated=false,UINT width=0,UINT height=0) {
+    bool Make(bool hardware=false,bool translated=false,UINT width=0,UINT height=0,bool shared=false) {
         D3D_FEATURE_LEVEL level{};
         if(translated) {
             const D3D_FEATURE_LEVEL want=D3D_FEATURE_LEVEL_11_0;
@@ -45,13 +46,16 @@ struct Rig {
         D3D11_TEXTURE2D_DESC d{};d.Width=hardware ? 3840 : kSize;d.Height=hardware ? 2160 : kSize;d.MipLevels=d.ArraySize=1;d.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;
         if(width && height){d.Width=width;d.Height=height;}
         d.SampleDesc.Count=1;d.Usage=D3D11_USAGE_DEFAULT;d.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
+        if(shared){d.MiscFlags=crew::post12::kSharedFlags;d.BindFlags|=D3D11_BIND_UNORDERED_ACCESS;}
         if(FAILED(device->CreateTexture2D(&d,nullptr,&color)) || FAILED(device->CreateRenderTargetView(color.Get(),nullptr,&rtv)))return false;
+        if(shared && !crew::post12::AttachShared(color.Get()))return false;
+        d.MiscFlags=0;
         D3D11_TEXTURE2D_DESC r=d;r.Usage=D3D11_USAGE_STAGING;r.BindFlags=0;r.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         if(FAILED(device->CreateTexture2D(&r,nullptr,&readColor)))return false;
         return MakeDepth(DXGI_FORMAT_D24_UNORM_S8_UINT);
     }
     bool MakeDepth(DXGI_FORMAT format,bool typed=false) {
-        D3D11_TEXTURE2D_DESC z{};color->GetDesc(&z);z.BindFlags=D3D11_BIND_DEPTH_STENCIL;
+        D3D11_TEXTURE2D_DESC z{};color->GetDesc(&z);z.BindFlags=D3D11_BIND_DEPTH_STENCIL;z.MiscFlags=0;
         z.Format=typed ? format : format==DXGI_FORMAT_D32_FLOAT ? DXGI_FORMAT_R32_TYPELESS :
                  format==DXGI_FORMAT_D32_FLOAT_S8X24_UINT ? DXGI_FORMAT_R32G8X24_TYPELESS :
                  format==DXGI_FORMAT_D16_UNORM ? DXGI_FORMAT_R16_TYPELESS : DXGI_FORMAT_R24G8_TYPELESS;
@@ -465,8 +469,88 @@ static int NativeCloudTiming() {
     return 0;
 }
 
+// Hold the cloud path constant. Compare only the native vs stock patch
+// draws, including the order of two overlapping materials and clods.
+static int NativeScars(bool hardware,bool translated,bool large) {
+    using namespace crew::scars;
+    const UINT w=large ? 3840u : 640u,h=large ? 2160u : 360u;
+    Rig rig;Renderer renderer;
+    auto triangle=[](float z,float depth,bool moving) {
+        auto p=std::make_shared<Patch>();
+        p->moving=moving;
+        p->Add({{-4,-4,z},depth});p->Add({{4,-4,z},depth});p->Add({{0,4,z},depth});
+        if(!moving)p->indices={0,1,2};
+        return p;
+    };
+    auto exact=triangle(-10,.4f,false);
+    auto sampled=triangle(-10.1f,-.6f,false);
+    auto clod=triangle(-9.9f,kEarth+.65f,true);
+    unsigned nativeDraws=0,fallbacks=0,changed=0,maxDelta=0;
+    for(bool shared:{false,true}) {
+        rig=Rig{};
+        if(!rig.Make(hardware,translated,w,h,shared) || !rig.MakeDepth(DXGI_FORMAT_D32_FLOAT))return 3;
+        auto* c=rig.context.Get();
+        ViewParams v{};
+        v.view[0]=v.view[5]=v.view[10]=v.view[15]=1.f;
+        Perspective(v.proj,.5f,25000.f);
+        v.cloud[0]=720;v.cloud[1]=345;v.cloud[2]=.46f;v.cloud[3]=1950;
+        v.nativeCloud=true;
+        for(unsigned scene=0;scene<(shared ? 12u : 1u);++scene) {
+            Visible visible;
+            const auto kind=scene%6;
+            if(kind<2)visible={exact};
+            if(kind==2)visible={sampled};
+            if(kind==3 || kind==5)visible={exact,clod};
+            if(kind==4)visible={clod,exact};
+            const float depth=DepthFromViewZ(v.proj,kind==5 ? -5.f : -10.f);
+            const bool split=scene>=6;
+            const D3D11_VIEWPORT vp{split ? float(w)/2 : 0,0,split ? float(w)/2 : float(w),float(h),0,1};
+            const auto draw=[&](bool native,bool empty) {
+                const float clear[4]={1,1,1,.25f};
+                c->ClearRenderTargetView(rig.rtv.Get(),clear);
+                c->ClearDepthStencilView(rig.dsv.Get(),D3D11_CLEAR_DEPTH,depth,0);
+                c->OMSetRenderTargets(1,rig.rtv.GetAddressOf(),rig.dsv.Get());
+                c->RSSetViewports(1,&vp);
+                Stats st{};
+                v.nativeScars=native;v.scars=empty ? nullptr : &visible;
+                CHECK(renderer.Draw(c,rig.depth.Get(),DXGI_FORMAT_D32_FLOAT,v,nullptr,0,&st));
+                CHECK(st.cloud12Drawn && !st.cloud12Failure);
+                if(native && !empty) {
+                    if(shared) {
+                        if(st.scars12Failure)std::printf("ground: %s\n",st.scars12Failure);
+                        CHECK(st.scars12Drawn==visible.size() && !st.scars12Failure);
+                        nativeDraws+=st.scars12Drawn;
+                    } else {
+                        CHECK(!st.scars12Drawn && st.scars12Failure);
+                        ++fallbacks;
+                    }
+                } else CHECK(!st.scars12Drawn && !st.scars12Failure);
+                return rig.ReadRaw();
+            };
+            const auto blank=draw(false,true),stock=draw(false,false),actual=draw(true,false);
+            if(blank.empty() || stock.size()!=actual.size() || blank.size()!=stock.size())return 4;
+            CHECK((blank==stock)==(kind==5));
+            for(std::size_t i=0;i<actual.size();++i)if(stock[i]!=actual[i]) {
+                const unsigned delta=std::abs(int(stock[i])-int(actual[i]));
+                ++changed;maxDelta=(std::max)(maxDelta,delta);
+                if(i%4==3 || !shared || !stock[i] || !actual[i] || stock[i]>=0x7c00 || actual[i]>=0x7c00) {
+                    CHECK(false);break;
+                }
+            }
+        }
+    }
+    CHECK(maxDelta<=1 && nativeDraws==18 && fallbacks==1);
+    std::printf("ground12: native=%u fallback=%u changed=%u max=%u failures=%d\n",
+                nativeDraws,fallbacks,changed,maxDelta,failures);
+    return failures ? 1 : 0;
+}
+
 int main(int argc,char** argv) {
     if(argc>1) {
+        if(argc==2 && std::strcmp(argv[1],"--native-scars")==0)return NativeScars(true,false,false);
+        if(argc==2 && std::strcmp(argv[1],"--native-scars-4k")==0)return NativeScars(true,false,true);
+        if(argc==2 && std::strcmp(argv[1],"--native-scars-warp")==0)return NativeScars(false,false,false);
+        if(argc==2 && std::strcmp(argv[1],"--native-scars-on12")==0)return NativeScars(true,true,false);
         if(argc==2 && std::strcmp(argv[1],"--native-cloud")==0)return NativeCloud(true,false);
         if(argc==2 && std::strcmp(argv[1],"--native-cloud-warp")==0)return NativeCloud(false,false);
         if(argc==2 && std::strcmp(argv[1],"--native-cloud-on12")==0)return NativeCloud(true,true);
@@ -479,7 +563,8 @@ int main(int argc,char** argv) {
                (argc<4 || ReadCount(argv[3],30,360,hz)) &&
                (argc<5 || ReadCount(argv[4],8,1200,frames)))return HardwareTiming(translated,hz,frames);
         }
-        std::printf("usage: gpufx_gpu_test [--native-cloud[-warp|-on12|-timing] | --hardware-timing|--dx12-timing [--paced [Hz=30..360 [frames=8..1200]]]]\n");
+        std::printf("usage: gpufx_gpu_test [--native-scars[-4k|-warp|-on12] | --native-cloud[-warp|-on12|-timing] | "
+                    "--hardware-timing|--dx12-timing [--paced [Hz=30..360 [frames=8..1200]]]]\n");
         return 2;
     }
     Rig rig;

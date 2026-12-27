@@ -1,5 +1,6 @@
 #include "gpufx_cloud12.h"
 #include "dx12_device.h"
+#include "gpufx_shared12.h"
 #include <cstring>
 #include <new>
 
@@ -15,9 +16,25 @@ struct Surface {
     ComPtr<ID3D11Texture2D> alias;
     ComPtr<ID3D11ShaderResourceView> srv;
 };
+struct Geometry {
+    ComPtr<ID3D12Resource> data;
+    UINT64 capacity=0;
+    std::vector<std::weak_ptr<const scars::Patch>> patches;
+    bool Matches(const scars::Visible& visible) const noexcept {
+        if(!data || patches.size()!=visible.size())return false;
+        for(std::size_t i=0;i<visible.size();++i)
+            if(!visible[i] || visible[i]->moving || patches[i].lock()!=visible[i])return false;
+        return true;
+    }
+};
 struct Slot {
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<ID3D12GraphicsCommandList> list;
+    ComPtr<ID3D12CommandAllocator> groundAllocator;
+    ComPtr<ID3D12GraphicsCommandList> groundList;
+    ComPtr<ID3D12Resource> colour;
+    std::shared_ptr<Geometry> stream;
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv{};
     UINT64 submitted=0;
 };
 D3D12_RESOURCE_BARRIER Transition(ID3D12Resource* texture,D3D12_RESOURCE_STATES from,
@@ -38,6 +55,9 @@ struct Cloud12::Impl {
     ComPtr<ID3D11Fence> signal11,wait11;
     ComPtr<ID3D12RootSignature> signature;
     ComPtr<ID3D12PipelineState> pipeline;
+    ComPtr<ID3D12PipelineState> groundPipeline;
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC groundState{};
+    std::weak_ptr<Geometry> lastStream;
     ComPtr<ID3D12DescriptorHeap> views,targets;
     ComPtr<ID3D12Resource> constants;
     unsigned char* upload=nullptr;
@@ -100,8 +120,10 @@ struct Cloud12::Impl {
         params[0].Descriptor={0,0};
         params[1].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         params[1].DescriptorTable={1,&depthRange};
-        params[0].ShaderVisibility=params[1].ShaderVisibility=D3D12_SHADER_VISIBILITY_PIXEL;
+        params[0].ShaderVisibility=D3D12_SHADER_VISIBILITY_ALL;
+        params[1].ShaderVisibility=D3D12_SHADER_VISIBILITY_PIXEL;
         D3D12_ROOT_SIGNATURE_DESC root{};
+        root.Flags=D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
         root.NumParameters=2;root.pParameters=params;
         ComPtr<ID3DBlob> blob;
         if(!Check(serialize(&root,D3D_ROOT_SIGNATURE_VERSION_1,&blob,nullptr),"DX12 cloud root serialization") ||
@@ -126,6 +148,7 @@ struct Cloud12::Impl {
         pso.DepthStencilState.BackFace=pso.DepthStencilState.FrontFace;
         pso.PrimitiveTopologyType=D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
         pso.NumRenderTargets=1;pso.RTVFormats[0]=kCloudFormat;pso.SampleDesc.Count=1;
+        groundState=pso;groundState.VS={};groundState.PS={};
         return Check(device->CreateGraphicsPipelineState(&pso,IID_PPV_ARGS(&pipeline)),"DX12 cloud graphics PSO");
     }
     bool Init(ID3D11DeviceContext* ctx,const void* vs,std::size_t vsBytes,const void* ps,std::size_t psBytes) noexcept {
@@ -147,10 +170,10 @@ struct Cloud12::Impl {
            !Fence(ready,signal11) || !Fence(done,wait11) || !Pipeline(runtime,vs,vsBytes,ps,psBytes) ||
            !Texture(cloud,width,height,kCloudFormat))return false;
         D3D12_DESCRIPTOR_HEAP_DESC heap{};
-        heap.NumDescriptors=1;heap.Type=D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+        heap.NumDescriptors=1+kFrames;heap.Type=D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
         if(!Check(device->CreateDescriptorHeap(&heap,IID_PPV_ARGS(&targets)),"DX12 cloud RTV heap"))return false;
         device->CreateRenderTargetView(cloud.texture.Get(),nullptr,targets->GetCPUDescriptorHandleForHeapStart());
-        heap.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+        heap.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;heap.NumDescriptors=1;
         heap.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
         if(!Check(device->CreateDescriptorHeap(&heap,IID_PPV_ARGS(&views)),"DX12 cloud SRV heap"))return false;
         D3D12_HEAP_PROPERTIES props{};
@@ -207,17 +230,149 @@ struct Cloud12::Impl {
         depth=Surface{};
         if(!Texture(depth,w,h,format)){failure=fault;return false;}
         device->CreateShaderResourceView(depth.texture.Get(),nullptr,views->GetCPUDescriptorHandleForHeapStart());
-        for(UINT i=0;i<kFrames;++i)if(!Record(slots[i],i*frameBytes)){failure=fault;return false;}
+        auto rtv=targets->GetCPUDescriptorHandleForHeapStart();
+        const UINT increment=device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+        for(UINT i=0;i<kFrames;++i) {
+            rtv.ptr+=increment;slots[i].rtv=rtv;
+            if(!Record(slots[i],i*frameBytes)){failure=fault;return false;}
+        }
         depthWidth=w;depthHeight=h;depthFormat=format;
         return true;
     }
-    bool Submit(const void* frame,const char*& failure) noexcept {
+    bool GroundState(const Ground& ground) noexcept {
+        if(groundPipeline)return true;
+        if(!ground.vs || !ground.vsBytes || !ground.ps || !ground.psBytes)return false;
+        auto pso=groundState;
+        pso.VS={ground.vs,ground.vsBytes};pso.PS={ground.ps,ground.psBytes};
+        auto& rt=pso.BlendState.RenderTarget[0];
+        rt.BlendEnable=TRUE;rt.DestBlend=D3D12_BLEND_INV_SRC_ALPHA;
+        rt.SrcBlendAlpha=D3D12_BLEND_ZERO;rt.DestBlendAlpha=D3D12_BLEND_ONE;
+        rt.RenderTargetWriteMask=D3D12_COLOR_WRITE_ENABLE_RED|D3D12_COLOR_WRITE_ENABLE_GREEN|D3D12_COLOR_WRITE_ENABLE_BLUE;
+        const D3D12_INPUT_ELEMENT_DESC input{"POSITION",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,0,
+                                             D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0};
+        pso.InputLayout={&input,1};
+        return SUCCEEDED(device->CreateGraphicsPipelineState(&pso,IID_PPV_ARGS(&groundPipeline)));
+    }
+    bool Upload(Slot& slot,const scars::Visible& visible) noexcept {
+        static_assert(sizeof(scars::Vertex)==16 && sizeof(scars::Patch::Index)==4);
+        if(auto previous=lastStream.lock();previous && previous->Matches(visible)) {
+            slot.stream=std::move(previous);
+            return true;
+        }
+        // Static patches are immutable. A repaint publishes a new patch.
+        // Moving clods are always copied, in the original draw order.
+        UINT64 bytes=0;bool moving=false;
+        for(const auto& p:visible) {
+            if(!p || p->vertices.empty() || p->vertices.size()>UINT_MAX/16 ||
+               (p->moving ? p->vertices.size()>scars::kMovingVertices :
+                            p->indices.empty() || p->indices.size()>UINT_MAX/4))return false;
+            moving|=p->moving;
+            bytes+=p->vertices.size()*16+(p->moving ? 0 : p->indices.size()*4);
+            if(bytes>UINT_MAX)return false;
+        }
+        if(!bytes)return false;
+        try {
+            // A different in-flight list can still be reading a reused
+            // immutable stream. Never overwrite that list's upload.
+            if(slot.stream.use_count()!=1)slot.stream=std::make_shared<Geometry>();
+            slot.stream->patches.clear();
+            if(!moving)slot.stream->patches.reserve(visible.size());
+        } catch(...) {return false;}
+        auto& stream=*slot.stream;
+        if(stream.capacity<bytes) {
+            D3D12_HEAP_PROPERTIES props{};
+            props.Type=D3D12_HEAP_TYPE_UPLOAD;props.CreationNodeMask=props.VisibleNodeMask=1;
+            D3D12_RESOURCE_DESC d{};
+            d.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;d.Width=(bytes+65535)&~UINT64(65535);
+            d.Height=d.DepthOrArraySize=d.MipLevels=1;d.SampleDesc.Count=1;d.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            ComPtr<ID3D12Resource> data;
+            if(FAILED(device->CreateCommittedResource(&props,D3D12_HEAP_FLAG_NONE,&d,D3D12_RESOURCE_STATE_GENERIC_READ,
+                                                     nullptr,IID_PPV_ARGS(&data))))return false;
+            stream.data=std::move(data);stream.capacity=d.Width;
+        }
+        D3D12_RANGE read{};
+        void* mapped=nullptr;
+        if(FAILED(stream.data->Map(0,&read,&mapped)))return false;
+        auto* dst=static_cast<unsigned char*>(mapped);
+        for(const auto& p:visible) {
+            const auto vb=p->vertices.size()*16;
+            std::memcpy(dst,p->vertices.data(),vb);dst+=vb;
+            if(!p->moving) {
+                const auto ib=p->indices.size()*4;
+                std::memcpy(dst,p->indices.data(),ib);dst+=ib;
+            }
+            if(!moving)stream.patches.emplace_back(p);
+        }
+        const D3D12_RANGE written{0,SIZE_T(bytes)};
+        stream.data->Unmap(0,&written);
+        if(!moving)lastStream=slot.stream;
+        return true;
+    }
+    unsigned GroundList(Slot& slot,UINT64 offset,Ground& ground) noexcept {
+        const auto refuse=[&](const char* why){ground.failure=why;return 0u;};
+        ComPtr<ID3D12Resource> colour;
+        if(!ground.patches || !ground.viewport ||
+           !post12::BorrowShared(ground.colour,device.Get(),&colour))return refuse("DX12 ground HDR not shared");
+        const auto d=colour->GetDesc();
+        if(d.Width!=depthWidth || d.Height!=depthHeight || d.Format!=kCloudFormat || d.MipLevels!=1 ||
+           d.DepthOrArraySize!=1 || d.SampleDesc.Count!=1 || !(d.Flags&D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET))
+            return refuse("DX12 ground target");
+        if(!GroundState(ground))return refuse("DX12 ground PSO");
+        if(!Upload(slot,*ground.patches))return refuse("DX12 ground stream");
+        constexpr auto type=D3D12_COMMAND_LIST_TYPE_DIRECT;
+        if(!slot.groundList) {
+            if(FAILED(device->CreateCommandAllocator(type,IID_PPV_ARGS(&slot.groundAllocator))) ||
+               FAILED(device->CreateCommandList(0,type,slot.groundAllocator.Get(),groundPipeline.Get(),
+                                               IID_PPV_ARGS(&slot.groundList))))return refuse("DX12 ground list");
+        } else if(FAILED(slot.groundAllocator->Reset()) ||
+                  FAILED(slot.groundList->Reset(slot.groundAllocator.Get(),groundPipeline.Get())))
+            return refuse("DX12 ground reset");
+        if(slot.colour.Get()!=colour.Get()) {
+            slot.colour=std::move(colour);
+            device->CreateRenderTargetView(slot.colour.Get(),nullptr,slot.rtv);
+        }
+        constexpr auto common=D3D12_RESOURCE_STATE_COMMON;
+        constexpr auto read=D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        constexpr auto write=D3D12_RESOURCE_STATE_RENDER_TARGET;
+        auto* list=slot.groundList.Get();
+        const D3D12_RESOURCE_BARRIER begin[]={Transition(depth.texture.Get(),common,read),Transition(slot.colour.Get(),common,write)};
+        list->ResourceBarrier(2,begin);
+        list->SetGraphicsRootSignature(signature.Get());
+        list->SetDescriptorHeaps(1,views.GetAddressOf());
+        list->SetGraphicsRootConstantBufferView(0,constants->GetGPUVirtualAddress()+offset);
+        list->SetGraphicsRootDescriptorTable(1,views->GetGPUDescriptorHandleForHeapStart());
+        const auto* v=ground.viewport;
+        const D3D12_VIEWPORT viewport{v[0],v[1],v[2],v[3],ground.minDepth,ground.maxDepth};
+        const D3D12_RECT clip{0,0,LONG(depthWidth),LONG(depthHeight)};
+        list->RSSetViewports(1,&viewport);list->RSSetScissorRects(1,&clip);
+        list->OMSetRenderTargets(1,&slot.rtv,FALSE,nullptr);
+        list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        auto address=slot.stream->data->GetGPUVirtualAddress();
+        for(const auto& p:*ground.patches) {
+            const D3D12_VERTEX_BUFFER_VIEW vb{address,UINT(p->vertices.size()*16),16};
+            list->IASetVertexBuffers(0,1,&vb);
+            address+=vb.SizeInBytes;
+            if(p->moving)list->DrawInstanced(UINT(p->vertices.size()),1,0,0);
+            else {
+                const D3D12_INDEX_BUFFER_VIEW ib{address,UINT(p->indices.size()*4),DXGI_FORMAT_R32_UINT};
+                list->IASetIndexBuffer(&ib);address+=ib.SizeInBytes;
+                list->DrawIndexedInstanced(UINT(p->indices.size()),1,0,0,0);
+            }
+        }
+        const D3D12_RESOURCE_BARRIER end[]={Transition(slot.colour.Get(),write,common),Transition(depth.texture.Get(),read,common)};
+        list->ResourceBarrier(2,end);
+        if(FAILED(list->Close()))return refuse("DX12 ground close");
+        return UINT(ground.patches->size());
+    }
+    bool Submit(const void* frame,const char*& failure,Ground* ground) noexcept {
         const auto index=serial%kFrames;
         Slot& s=slots[index];
         const UINT64 completed=done->GetCompletedValue();
         if(completed==UINT64_MAX){failure=fault="DX12 cloud device removed";return false;}
         if(completed<s.submitted){failure="DX12 cloud upload busy";return false;}
+        if(!ground){s.colour.Reset();s.stream.reset();}
         std::memcpy(upload+index*frameBytes,frame,frameBytes);
+        const auto count=ground ? GroundList(s,index*frameBytes,*ground) : 0u;
         // One signaler per fence. The DX11 wait precedes its sampling of
         // the output and its next depth copy, so both textures can be reused
         // across frames and eyes without a CPU wait or a second depth image.
@@ -225,8 +380,9 @@ struct Cloud12::Impl {
         if(!Check(context->Signal(signal11.Get(),next),"DX11 cloud signal")){failure=fault;return false;}
         context->Flush();
         if(!Check(queue->Wait(ready.Get(),next),"DX12 cloud wait")){failure=fault;return false;}
-        ID3D12CommandList* commands[]{s.list.Get()};
-        queue->ExecuteCommandLists(1,commands);
+        ID3D12CommandList* commands[]{s.list.Get(),s.groundList.Get()};
+        queue->ExecuteCommandLists(count ? 2u : 1u,commands);
+        if(ground)ground->drawn=count;
         if(!Check(queue->Signal(done.Get(),next),"DX12 cloud signal")){failure=fault;return false;}
         s.submitted=serial=next;
         return true;
@@ -263,6 +419,8 @@ bool Cloud12::Prepare(ID3D11DeviceContext* context,unsigned w,unsigned h,unsigne
 }
 ID3D11Texture2D* Cloud12::Depth() const noexcept {return impl_->depth.alias.Get();}
 ID3D11ShaderResourceView* Cloud12::DepthView() const noexcept {return impl_->depth.srv.Get();}
-bool Cloud12::Submit(const void* frame,const char*& failure) noexcept {return impl_->Submit(frame,failure);}
+bool Cloud12::Submit(const void* frame,const char*& failure,Ground* ground) noexcept {
+    return impl_->Submit(frame,failure,ground);
+}
 ID3D11ShaderResourceView* Cloud12::Acquire(const char*& failure) noexcept {return impl_->Acquire(failure);}
 } // namespace crew::gpufx
