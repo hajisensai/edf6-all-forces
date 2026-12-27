@@ -45,6 +45,7 @@ cbuffer SimCb : register(b0) {
     float2 SkyTravel;float2 SkyPad;
     float4 MapCorner; // xyz: lower horizontal corner and vertical reference in local space
     float4 MapScale;  // reciprocal width, length, layer count and last air layer index
+    float4 FineCorner[6],FineScale[6]; // xy of scale are reciprocal extents, zw are counts
 };
 struct BarrierGrid {float3 base;uint count;uint4 bits[128];};
 cbuffer Boundaries : register(b3) {
@@ -68,6 +69,7 @@ StructuredBuffer<SpawnRecord> Records : register(t0);
 StructuredBuffer<GpuDesc> Descs : register(t1);
 StructuredBuffer<Disturber> Disturbers : register(t2);
 Texture3D<float4> MapWind : register(t3);
+Texture3D<float4> FineWind[6] : register(t4);
 SamplerState WindSampler : register(s0);
 RWStructuredBuffer<GpuParticle> P : register(u0);
 RWStructuredBuffer<Instance> Inst : register(u1);
@@ -85,19 +87,36 @@ bool Finite(float x) { return (asuint(x) & 0x7F800000u) != 0x7F800000u; }
 bool Finite3(float3 v) { return Finite(v.x) && Finite(v.y) && Finite(v.z); }
 
 // X/Z are the horizontal texture axes. Plane 0 contains terrain elevations.
-// Every air plane i+1 lies 6*2^i-4 metres above that same terrain. Coordinate
-// clamping at the texture edges matches the CPU's outermost cell rule.
+// Every air plane i+1 lies 6*2^i-4 metres above that same terrain.
+float4 FieldWind(Texture3D<float4> field,float2 uv,float elevation) {
+    float ground=field.SampleLevel(WindSampler,float3(uv,.5*MapScale.z),0).x;
+    float layer=min(MapScale.w,log2(max(1.0,(elevation-ground+4.0)/6.0)));
+    return field.SampleLevel(WindSampler,float3(uv,(layer+1.5)*MapScale.z),0);
+}
 float4 Background(float3 p) {
     float4 result=float4(Wind,0.0);
-    [branch] if(MapScale.x>0.0) {
-        float2 uv=saturate((p.xz-MapCorner.xz)*MapScale.xy);
-        float ground=MapWind.SampleLevel(WindSampler,float3(uv,.5*MapScale.z),0).x;
-        float h=p.y-MapCorner.y-ground;
-        float layer=min(MapScale.w,log2(max(1.0,(h+4.0)/6.0)));
-        float4 field=MapWind.SampleLevel(WindSampler,float3(uv,(layer+1.5)*MapScale.z),0);
-        if (Finite3(field.xyz) && Finite(field.w))result=field;
+    if(MapScale.x<=0.0)return result;
+    // Same two-cell smooth exterior blend as Snapshot::At. Test the
+    // footprint in world space: domain slots may change as the players
+    // exchange sides, and the third through sixth slots follow remote heat.
+    float4 fine=0;
+    float mixFine=0;
+    [unroll] for(uint i=0;i<6;++i) {
+        float4 scale=FineScale[i];
+        float2 uv=(p.xz-FineCorner[i].xz)*scale.xy;
+        float2 border=min(uv,1.0-uv)*scale.zw;
+        float edge=min(border.x,border.y);
+        [branch] if(edge>0.0 && mixFine==0.0) {
+            fine=FieldWind(FineWind[i],uv,p.y-MapCorner.y);
+            if(Finite3(fine.xyz) && Finite(fine.w))mixFine=smoothstep(0.0,2.0,edge);
+            else fine=0;
+        }
     }
-    return result;
+    [branch] if(mixFine>=1.0)return fine;
+    float2 coords=saturate((p.xz-MapCorner.xz)*MapScale.xy);
+    float4 coarse=FieldWind(MapWind,coords,p.y-MapCorner.y);
+    if(Finite3(coarse.xyz) && Finite(coarse.w))result=coarse;
+    return lerp(result,fine,mixFine);
 }
 
 // ---- gpufx_gpusim.h ----
@@ -645,6 +664,7 @@ struct SimConstants { float now,prev;std::uint32_t count,records;float wind[3];s
     float shift2[3],pad;
     Advection travel;float travelPad[2];
     float mapCorner[4],mapScale[4];
+    float fineCorner[windflow::kWindRegions][4],fineScale[windflow::kWindRegions][4];
 };
 struct ViewConstants {
     float view[16];
@@ -659,7 +679,7 @@ struct BoundaryConstants {
     std::uint32_t ranges[2][128][2];
 };
 static_assert(sizeof(BoundaryConstants)==2*2064+32*16+128*16,"HLSL Boundaries b3 layout");
-static_assert(sizeof(SimConstants)==1296 && sizeof(ViewConstants)==112 && sizeof(SortConstants)==16,"constant buffer sizes");
+static_assert(windflow::kWindRegions==6 && sizeof(SimConstants)==1296+6*32 && sizeof(ViewConstants)==112 && sizeof(SortConstants)==16,"constant buffer sizes");
 
 // Each workgroup reads a contiguous range. Reuse the bucket allocations
 // between steps and keep the insertion order for reproducible mixing.
@@ -825,7 +845,7 @@ bool ComputeSim::Make(ID3D11Device* device,CompileFn compile) noexcept {
     } catch(...) { failure_="out of memory";return false; }
 }
 
-bool ComputeSim::BindGrid(ID3D11DeviceContext* c,const windflow::Grid& g) noexcept {
+bool ComputeSim::FillGrid(ID3D11DeviceContext* c,const windflow::Grid& g,WindField& field) noexcept {
     if(!gridSampler_) {
         D3D11_SAMPLER_DESC d{};
         d.Filter=D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
@@ -833,9 +853,9 @@ bool ComputeSim::BindGrid(ID3D11DeviceContext* c,const windflow::Grid& g) noexce
         d.MaxAnisotropy=1;d.ComparisonFunc=D3D11_COMPARISON_NEVER;
         if(FAILED(device_->CreateSamplerState(&d,&gridSampler_)))return false;
     }
-    if(gridSerial_!=g.serial) {
-        const unsigned next=gridSlot_^1u;
-        Volume& volume=volumes_[next];
+    if(field.serial!=g.serial) {
+        const unsigned next=field.active^1u;
+        Volume& volume=field.volumes[next];
         if(volume.nx!=g.nx || volume.nz!=g.nz) {
             D3D11_TEXTURE3D_DESC desc{};
             desc.Width=g.nx;desc.Height=g.nz;desc.Depth=windflow::kLevels+1;
@@ -849,18 +869,16 @@ bool ComputeSim::BindGrid(ID3D11DeviceContext* c,const windflow::Grid& g) noexce
         }
         const UINT pitch=static_cast<UINT>(sizeof(windflow::Value))*g.nx;
         c->UpdateSubresource(volume.texture.Get(),0,nullptr,g.values.data(),pitch,pitch*g.nz);
-        gridSlot_=next;gridSerial_=g.serial;++gridUploads_;
+        field.active=next;field.serial=g.serial;++gridUploads_;
     }
-    c->CSSetShaderResources(3,1,volumes_[gridSlot_].view.GetAddressOf());
-    c->CSSetSamplers(0,1,gridSampler_.GetAddressOf());
     return true;
 }
 
 void ComputeSim::Unbind(ID3D11DeviceContext* c) noexcept {
     ID3D11UnorderedAccessView* none[8]{};
     c->CSSetUnorderedAccessViews(0,8,none,nullptr);
-    ID3D11ShaderResourceView* noSrv[4]{};
-    c->CSSetShaderResources(0,4,noSrv);
+    ID3D11ShaderResourceView* noSrv[4+windflow::kWindRegions]{};
+    c->CSSetShaderResources(0,4+windflow::kWindRegions,noSrv);
     ID3D11SamplerState* noSampler=nullptr;
     c->CSSetSamplers(0,1,&noSampler);
     ID3D11Buffer* noCb[4]{};
@@ -973,7 +991,7 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
     const unsigned fields=std::clamp(f.fields,1u,2u);
     if(const auto* grid=f.ambient.grid.get();grid && grid->Valid() && f.now>now_ &&
        std::isfinite(grid->dx+grid->dz+grid->minX+grid->minZ+f.ambient.moved[0]+f.ambient.moved[1]+f.ambient.moved[2]) &&
-       BindGrid(c,*grid)) {
+       FillGrid(c,*grid,fields_[0])) {
         k.mapCorner[0]=grid->minX+f.ambient.moved[0];
         k.mapCorner[1]=f.ambient.moved[1];
         k.mapCorner[2]=grid->minZ+f.ambient.moved[2];
@@ -981,6 +999,23 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
         k.mapScale[1]=1.f/(static_cast<float>(grid->nz)*grid->dz);
         k.mapScale[2]=1.f/static_cast<float>(windflow::kLevels+1);
         k.mapScale[3]=static_cast<float>(windflow::kLevels-1);
+        ID3D11ShaderResourceView* views[1+windflow::kWindRegions]={fields_[0].View()};
+        for(unsigned i=0;i<windflow::kWindRegions;++i) {
+            const auto* detail=f.ambient.detail[i].get();
+            // A stale fine field cannot override a new parent publication.
+            if(!detail || detail->serial!=grid->serial || !detail->Valid() ||
+               !std::isfinite(detail->dx+detail->dz+detail->minX+detail->minZ) ||
+               !FillGrid(c,*detail,fields_[i+1]))continue;
+            views[i+1]=fields_[i+1].View();
+            k.fineCorner[i][0]=detail->minX+f.ambient.moved[0];
+            k.fineCorner[i][1]=f.ambient.moved[1];
+            k.fineCorner[i][2]=detail->minZ+f.ambient.moved[2];
+            k.fineScale[i][0]=1.f/(float(detail->nx)*detail->dx);
+            k.fineScale[i][1]=1.f/(float(detail->nz)*detail->dz);
+            k.fineScale[i][2]=float(detail->nx);k.fineScale[i][3]=float(detail->nz);
+        }
+        c->CSSetShaderResources(3,1+windflow::kWindRegions,views);
+        c->CSSetSamplers(0,1,gridSampler_.GetAddressOf());
     }
     if(f.sources.count || !f.ambient.windows[0].jets.empty() || (fields==2 && !f.ambient.windows[1].jets.empty()) ||
        (f.fields && (f.walls[0].count || (fields==2 && f.walls[1].count))))
@@ -1088,10 +1123,16 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
     Unbind(c);
     // Publish only a successful, complete pass. A second view can
     // reuse it without stepping the volume or uploading a second copy.
-    if(k.mapScale[0]>0.f)
-        windtexture::Publish(publishedGrid_,gridEpoch,c,volumes_[gridSlot_].view.Get(),gridSampler_.Get(),
-                             k.mapCorner,k.mapScale,gridSerial_,now_);
-    else if(advanced)publishedGrid_.reset();
+    if(k.mapScale[0]>0.f) {
+        // A single foliage draw still owns one volume. Retain the existing
+        // local texture for a shared view and the background in split view.
+        const bool shared=k.fineScale[0][0]>0.f && !f.ambient.detail[1];
+        if(shared) {
+            k.mapScale[0]=k.fineScale[0][0];k.mapScale[1]=k.fineScale[0][1];
+        }
+        windtexture::Publish(publishedGrid_,gridEpoch,c,fields_[shared ? 1 : 0].View(),gridSampler_.Get(),
+                             shared ? k.fineCorner[0] : k.mapCorner,k.mapScale,fields_[0].serial,now_);
+    } else if(advanced)publishedGrid_.reset();
     ReadWind(c,steppedAir);
     return true;
 }

@@ -64,12 +64,17 @@ private:
         ComPtr<ID3D11ShaderResourceView> view;
         unsigned nx=0,nz=0;
     };
-    Volume volumes_[2];
+    struct WindField {
+        Volume volumes[2];
+        std::uint64_t serial=0;
+        unsigned active=0;
+        ID3D11ShaderResourceView* View() const noexcept {return volumes[active].view.Get();}
+    };
+    WindField fields_[1+windflow::kWindRegions];
     std::shared_ptr<windtexture::Binding> publishedGrid_;
     ComPtr<ID3D11SamplerState> gridSampler_;
-    std::uint64_t gridSerial_=0,gridUploads_=0;
-    unsigned gridSlot_=0;
-    bool BindGrid(ID3D11DeviceContext* context,const windflow::Grid& grid) noexcept;
+    std::uint64_t gridUploads_=0;
+    bool FillGrid(ID3D11DeviceContext* context,const windflow::Grid& grid,WindField& field) noexcept;
     ComPtr<ID3D11Buffer> flowBuffers_[4];
     ComPtr<ID3D11UnorderedAccessView> flow_[4];
     float flowOrigin_[2][3]{},flowAt_=0,flowUntil_=0;

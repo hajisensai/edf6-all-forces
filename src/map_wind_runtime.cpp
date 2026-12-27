@@ -248,7 +248,8 @@ Sample At(const float* pos,wind::Vec fallback,bool windows) noexcept {
 void View(const float* eye,unsigned slot,Environment& env) noexcept {
     if(slot>=2)return;
     if(slot==0) {
-        env.grid=current ? ViewGrid(*current) : nullptr;
+        env.grid=current ? current->grid : nullptr;
+        if(current)env.detail=current->detail;else env.detail={};
         std::copy_n(moved,3,env.moved);
     }
     auto& openings=env.windows[slot];openings.jets.clear();

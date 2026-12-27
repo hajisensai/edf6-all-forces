@@ -39,8 +39,10 @@ struct Ventilation {
         for(auto& jet:jets)for(int k=0;k<3;++k)jet.center[k]+=off[k];
     }
 };
+inline constexpr unsigned kActivityPatches=4,kWindRegions=2+kActivityPatches;
 struct Environment {
     std::shared_ptr<const Grid> grid;
+    std::array<std::shared_ptr<const Grid>,kWindRegions> detail{}; // camera regions and active distant fires
     float moved[3]{}; // local = mission + moved
     Ventilation windows[2]{};
     void MoveOrigin(const float* off) noexcept {

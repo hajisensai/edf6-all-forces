@@ -267,6 +267,69 @@ void WorldWind(ID3D11Device* device,ID3D11DeviceContext* context,pD3DCompile com
     CHECK(!windtexture::Read(context,ducts.now));
 }
 
+// Three disjoint geographic volumes, one background. The two camera
+// slots deliberately oppose each other and the last patch is remote.
+void SplitWind(ID3D11Device* device,ID3D11DeviceContext* context,pD3DCompile compile) {
+    using namespace crew::windflow;
+    ComputeSim sim;CHECK(sim.Init(device,compile));
+    if(!sim.Ready())return;
+    const auto field=[](float centre,float speed,std::uint64_t serial) {
+        auto g=std::make_shared<Grid>();
+        g->serial=serial;g->nx=g->nz=8;g->dx=g->dz=8.f;
+        g->minX=centre-32;g->minZ=-32;
+        g->values.resize(64*(kLevels+1));
+        std::fill(g->values.begin()+64,g->values.end(),Value{speed,0,0,0});
+        return g;
+    };
+    auto pool=std::make_unique<SlotPool<64>>();
+    auto smoke=Smoke(1,0,0,0,0,0);smoke.windFollow=1;
+    const auto desc=pool->Register(smoke);
+    Rng random{541};
+    for(float x:{-100.f,100.f,1000.f,0.f,-124.f,-132.f,1500.f}) {
+        const float p[]={x,4,0},v[3]{};
+        pool->Spawn(desc,p,v,random);
+    }
+    std::vector<SpawnRecord> records;
+    SimFrame f{};
+    pool->TakeRecords(records,f.clear);
+    f.descs=pool->GpuDescs();f.descCount=pool->DescCount();f.descVersion=pool->DescVersion();
+    f.records=records.data();f.highWater=f.recordCount=7;
+    f.now=.01f;f.clear=true;f.fields=2;
+    f.ambient.grid=field(0,2,31);
+    f.ambient.detail[0]=field(100,10,31);
+    f.ambient.detail[1]=field(-100,-6,31);
+    f.ambient.detail[2]=field(1500,20,30); // stale
+    f.ambient.detail[kWindRegions-1]=field(1000,30,31);
+    std::vector<GpuParticle> got;
+    CHECK(sim.Simulate(context,f) && sim.ReadParticles(context,got) && sim.GridUploads()==4);
+    if(got.size()<7){CHECK(false);return;}
+    const float expected[7]={-6,10,30,2,-2,2,2};
+    for(int i=0;i<7;++i)CHECK(std::abs(got[i].vel[0]-expected[i])<.001f);
+    std::printf("split field %.3f / %.3f, remote %.3f, shared %.3f, seam %.3f m/s\n",
+                double(got[0].vel[0]),double(got[1].vel[0]),double(got[2].vel[0]),
+                double(got[3].vel[0]),double(got[4].vel[0]));
+    {
+        const auto common=windtexture::Read(context,f.now);
+        CHECK(common && common->parameters.corner[0]==-32.f);
+    }
+    const float offset[]={-4096,3,2048};
+    f.ambient.MoveOrigin(offset);std::copy_n(offset,3,f.moved);
+    f.now+=.01f;f.recordCount=0;f.clear=false;
+    CHECK(sim.Simulate(context,f) && sim.ReadParticles(context,got) && sim.GridUploads()==4);
+    for(int i=0;i<4;++i)CHECK(std::abs(got[i].vel[0]-expected[i])<.001f);
+    f.ambient.detail[1].reset();f.fields=1;f.now+=.01f;
+    CHECK(sim.Simulate(context,f) && sim.ReadParticles(context,got) && sim.GridUploads()==4);
+    CHECK(std::abs(got[0].vel[0]-2.f)<.001f && std::abs(got[1].vel[0]-10.f)<.001f);
+    {
+        const auto one=windtexture::Read(context,f.now);
+        CHECK(one && one->parameters.corner[0]==68.f+offset[0] && std::abs(one->parameters.scale[2]-1.f/11.f)<.0001f);
+    }
+    for(unsigned i=3;i<4+kWindRegions;++i) {
+        ComPtr<ID3D11ShaderResourceView> view;context->CSGetShaderResources(i,1,&view);
+        CHECK(!view);
+    }
+}
+
 // Optional hardware-only comparison: same two local pressure solves and
 // 4096 live parcels each time. Timestamp reads stay out of production.
 int WindTiming(ID3D11Device* device,ID3D11DeviceContext* context,pD3DCompile compile) {
@@ -1017,6 +1080,7 @@ int main(int argc,char** argv) {
         }
     }
     WorldWind(device.Get(),context.Get(),compile);
+    SplitWind(device.Get(),context.Get(),compile);
     FreeLibrary(compiler);
     if(failures){std::printf("gpufx_compute: %d failure(s)\n",failures);return 1;}
     std::printf("gpufx_compute: ok\n");

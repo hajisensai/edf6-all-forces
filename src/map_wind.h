@@ -57,7 +57,6 @@ struct Released {
     Jet jet{};             // stored in mission coordinates; Nearby returns local coordinates
     bool internal=false;   // shared by adjacent rooms, never an exterior air source
 };
-inline constexpr unsigned kActivityPatches=4,kWindRegions=2+kActivityPatches;
 class LocalIndex;
 struct Snapshot {
     std::shared_ptr<const Grid> grid;
