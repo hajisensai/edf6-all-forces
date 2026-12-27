@@ -421,8 +421,7 @@ int CopySnapshot(const NativeView& n,Instance* out,int most) noexcept {
                 float w[4];
                 transform.Direction(sn,w);
                 const float len=std::sqrt(w[0]*w[0]+w[1]*w[1]+w[2]*w[2]);
-                if(len>1e-6f){for(int c=0;c<3;++c)w[c]/=len;}
-                o.emissive=PackNormal(w);
+                o.emissive=PackSnapshotNormal(w,len);
             }
         }
         return count;

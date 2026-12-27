@@ -28,6 +28,29 @@ static int failures=0;
 #define CHECK(c) do { if(!(c)) { std::printf("FAIL %s:%d %s\n",__FILE__,__LINE__,#c); ++failures; } } while(0)
 
 namespace {
+void SnapshotNormals() {
+    // The homogeneous component must never affect the packed bits.
+    auto check=[](float x,float y,float z,float unused) {
+        const float w[4]{x,y,z,unused};
+        const float len=std::sqrt(x*x+y*y+z*z);
+        float reference[3]{x,y,z};
+        if(len>1e-6f)for(auto& v:reference)v/=len;
+        const auto expected=PackNormal(reference);
+        const auto actual=PackSnapshotNormal(w,len);
+        CHECK(!std::memcmp(&actual,&expected,sizeof(actual)));
+    };
+    constexpr float nan=std::numeric_limits<float>::quiet_NaN();
+    for(float a:{0.f,-0.f,1e-6f,std::nextafter(1e-6f,0.f),std::nextafter(1e-6f,1.f),1.e30f}) {
+        check(a,0.f,0.f,nan);check(0.f,-a,0.f,nan);check(0.f,0.f,a,nan);
+    }
+    for(unsigned i=0;i<1023;++i) {
+        const auto edge=2.f*(float(i)+.5f)/1023.f-1.f;
+        for(float a:{edge,std::nextafter(edge,1.f),std::nextafter(edge,-1.f)}) {
+            const auto b=std::sqrt(1.f-a*a);
+            check(a,b,0.f,nan);check(0.f,a,-b,nan);check(-b,0.f,a,nan);
+        }
+    }
+}
 constexpr UINT kSize=96;
 struct Rig {
     ComPtr<ID3D11Device> device;
@@ -667,6 +690,8 @@ int main(int argc,char** argv) {
                     "--hardware-timing|--dx12-timing [--paced [Hz=30..360 [frames=8..1200]]]]\n");
         return 2;
     }
+    SnapshotNormals();
+    if(failures)return 1;
     Rig rig;
     if(!rig.Make()){std::printf("gpufx_gpu: no WARP device; skipped\n");return 77;}
     CheckNativePool(rig);

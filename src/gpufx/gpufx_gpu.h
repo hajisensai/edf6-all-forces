@@ -13,6 +13,7 @@
 #include "../terrain_scars.h"
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -170,6 +171,30 @@ inline float PackNormal(const float n[3]) noexcept {
     float f;static_assert(sizeof(f)==sizeof(u));
     std::memcpy(&f,&u,sizeof(f));
     return f;
+}
+
+// Lit particle snapshots pass the three rotated components and one
+// unused homogeneous lane. Preserve the original normalisation epsilon,
+// divide and 10-bit rounding for each component.
+inline float PackSnapshotNormal(const float (&w)[4],float len) noexcept {
+#if defined(_M_X64) || defined(__SSE2__)
+    if(len<std::numeric_limits<float>::infinity()) {
+        auto d=_mm_and_ps(_mm_loadu_ps(w),_mm_castsi128_ps(_mm_set_epi32(0,-1,-1,-1)));
+        if(len>1e-6f)d=_mm_div_ps(d,_mm_set1_ps(len));
+        d=_mm_min_ps(_mm_set1_ps(1.f),_mm_max_ps(_mm_set1_ps(-1.f),d));
+        const auto half=_mm_set1_ps(.5f);
+        d=_mm_add_ps(_mm_mul_ps(d,half),half);
+        const auto bits=_mm_cvttps_epi32(_mm_add_ps(_mm_mul_ps(d,_mm_set1_ps(1023.f)),half));
+        const auto x=static_cast<std::uint32_t>(_mm_cvtsi128_si32(bits));
+        const auto y=static_cast<std::uint32_t>(_mm_cvtsi128_si32(_mm_srli_si128(bits,4)));
+        const auto z=static_cast<std::uint32_t>(_mm_cvtsi128_si32(_mm_srli_si128(bits,8)));
+        const auto packed=x|(y<<10)|(z<<20);
+        float out;std::memcpy(&out,&packed,sizeof(out));return out;
+    }
+#endif
+    float v[3]{w[0],w[1],w[2]};
+    if(len>1e-6f)for(float& component:v)component/=len;
+    return PackNormal(v);
 }
 
 struct Stats {
