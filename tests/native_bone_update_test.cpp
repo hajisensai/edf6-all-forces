@@ -614,7 +614,32 @@ bool CompareStream(Walk stock,Walk candidate) {
     std::printf("scene slot 3: 3072 actors / 768 active poses, %.2f -> %.2f us per traversal\n",a[4],b[4]);
     return true;
 }
+bool CompareTrial() {
+    for(unsigned scenario=0;scenario<6;++scenario) {
+        record::Trial trial{};
+        if(trial.Next(32).warm || !trial.Next(512).warm)return false;
+        for(unsigned i=0;i<32;++i) {
+            const std::size_t size=scenario==2 && i%2 ? 640 : 512;
+            const auto plan=trial.Next(size);
+            if(!plan.measure || plan.warm!=(i%4==1 || i%4==2))return false;
+            LONGLONG ticks=10000;
+            if(plan.warm) {
+                if(scenario==0)ticks=i==1 ? 60000 : 9000;
+                else if(scenario==1)ticks=10100;
+                else if(scenario==2 || scenario==5)ticks=7000;
+                else if(scenario==3)ticks=9900;
+                else ticks=i%4==1 ? 8500 : 10100;
+            }
+            trial.Report(plan.warm,size,scenario==5 ? 1u+i : 1u,ticks);
+        }
+        const auto selected=trial.Next(512);
+        if(selected.measure || selected.warm!=(scenario==0))return false;
+        if(!trial.Next(1024).warm || !trial.Next(1024).measure)return false;
+    }
+    return true;
+}
 bool Compare(Walk stock) {
+    if(!CompareTrial())return false;
     auto* const site=image+record::kSite;
     if(!stock || site[0]!=0x48 || site[1]!=0x8B || site[2]!=0xCB || site[16]!=0xFF || site[17]!=0xD0)return false;
     const auto candidate=CopyLoop();
@@ -624,6 +649,13 @@ bool Compare(Walk stock) {
         if(a!=b || a.size()!=n+(n>40 ? 12u : 0u))return false;
     }
     std::puts("scene slot 3: 18 native order comparisons, including nested visits and live pointer/vtable changes");
+    // Time the two actual traversal paths without switching in the middle
+    // of the fixture. Production chooses between them using live samples.
+    auto& trial=record::history->trial;
+    trial={};
+    trial.enabled=true;
+    trial.cooldown=512;
+    trial.scale=3072;
     return CompareStream(stock,candidate);
 }
 } // namespace scene
