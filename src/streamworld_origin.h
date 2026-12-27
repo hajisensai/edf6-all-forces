@@ -187,7 +187,14 @@ inline Shift DecideMission(const Reading& r,const Field& f,const Extent& all,con
 inline Shift DecideBattle(const Reading& r,const Field& f,const Extent& all,const OriginEpoch& now,
                           const Extent& mission,double half,double begin,OriginEpoch* next) noexcept {
     static_assert(kBlock==bigworld::kBattleBlock);
+    // KeepInside protects a fixed body by its own local origin, not
+    // by the unit above it. A contact on the west/south side of zero
+    // can thus be almost a full block closer to the edge than the actor.
+    // Reserve the complete tile plus a neighbouring contact tile for a
+    // moving body crossing an edge between snapshots.
+    constexpr double support=2*kBlock;
     const auto plan=[&](double radius) noexcept {
+        radius-=support;
         return mission.any ? DecideMission(r,f,all,now,mission,radius,begin,next)
                            : Decide(r,f,all,now,radius,begin,next);
     };
@@ -203,12 +210,12 @@ inline Shift DecideBattle(const Reading& r,const Field& f,const Extent& all,cons
     unsigned blocks=(std::min)(was+32u,bigworld::kBattleMax);
     for(;;) {
         const double enlarged=bigworld::BattleHalf(blocks);
-        if(plan(enlarged)==Shift::kMove && KeepsIn(all,next->x,next->z,enlarged) &&
-           KeepsIn(r.players,next->x,next->z,enlarged)) {
+        if(plan(enlarged)==Shift::kMove && KeepsIn(all,next->x,next->z,enlarged-support) &&
+           KeepsIn(r.players,next->x,next->z,enlarged-support)) {
             next->battleBlocks=blocks;
             return Shift::kMove;
         }
-        if(edge && KeepsIn(all,now.x,now.z,enlarged) && KeepsIn(r.players,now.x,now.z,enlarged)) {
+        if(edge && KeepsIn(all,now.x,now.z,enlarged-support) && KeepsIn(r.players,now.x,now.z,enlarged-support)) {
             *next={now.epoch+1,now.x,now.z,blocks};
             return Shift::kMove;
         }

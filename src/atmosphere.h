@@ -15,11 +15,11 @@
 // 11 km, 1 in the isothermal stratosphere). aero.h applies it to the jets (dry and afterburning) and the turboprops,
 // heli_aero.h to the turboshafts (their engines' rating, not the transmission's: a flat-rated drive holds its rating up
 // to where its engines fall under it).
-// Height is the world's y (y = 0 the sea, a metre a unit: Altitude). Should the space layer ever squeeze the height
-// (a world unit standing for more than a metre up there), Altitude is the one place it changes.
-// Pure constexpr arithmetic (no <cmath>, which is not constexpr in C++17): offline tools include it as the plugin does
-// (tools/atmo_check.cpp checks it against the ISA tables and prints each airframe's ceiling).
+// Heights are metres above mean sea level. Altitude and AtWorld take local scene y and add its current datum,
+// including on a mountainside or below sea level. Already absolute heights (ISA tables, service ceilings and
+// weather jobs carrying their own datum snapshot) use At / LayerAt / Density / Sound directly, all constexpr.
 #pragma once
+#include "world_altitude.h"
 
 namespace crew {
 namespace atmo {
@@ -77,10 +77,16 @@ constexpr int kLayers=7;
 constexpr double kBase[kLayers+1]={0.0,11000.0,20000.0,32000.0,47000.0,51000.0,71000.0,84852.0};
 constexpr double kLapse[kLayers]={-0.0065,0.0,0.001,0.0028,0.0,-0.0028,-0.002};
 struct Table { Layer l[kLayers]; };
-// The pressure `dh` m (geopotential) above a layer's base.
+// Same pressure law for constexpr ISA tables and runtime projectile
+// steps. The C++17 math library can replace the series at runtime.
+template<bool Runtime=false>
 constexpr double PressureIn(const Layer& b,double dh) noexcept {
-    if(b.lapse==0.0)return b.p*Exp(-kG0*dh/(kRAir*b.t));
-    return b.p*Pow(b.t/(b.t+b.lapse*dh),kG0/(kRAir*b.lapse));
+    if(b.lapse==0.0) {
+        const double e=-kG0*dh/(kRAir*b.t);
+        return b.p*(Runtime ? std::exp(e) : Exp(e));
+    }
+    const double t=b.t/(b.t+b.lapse*dh),e=kG0/(kRAir*b.lapse);
+    return b.p*(Runtime ? std::pow(t,e) : Pow(t,e));
 }
 constexpr Table MakeTable() noexcept {
     Table t{};
@@ -97,6 +103,7 @@ inline constexpr Table kTable=MakeTable();
 constexpr double Geopotential(double h) noexcept { return kEarthGeo*h/(kEarthGeo+h); }
 // Temperature (K) and pressure (Pa) at geometric `h` within the ISA (kAirBottom..kIsaTop).
 struct State { double t,p; };
+template<bool Runtime=false>
 constexpr State Isa(double h) noexcept {
     const double lo=kAirBottom,hi=kIsaTop;
     h=h<lo ? lo : h>hi ? hi : h;
@@ -105,13 +112,13 @@ constexpr State Isa(double h) noexcept {
     while(i+1<kLayers && H>=kTable.l[i+1].base)++i;
     const Layer& b=kTable.l[i];
     const double dh=H-b.base;
-    return State{b.t+b.lapse*dh,PressureIn(b,dh)};
+    return State{b.t+b.lapse*dh,PressureIn<Runtime>(b,dh)};
 }
 constexpr double DensityOf(const State& s) noexcept { return s.p/(kRAir*s.t); }
 }  // namespace detail
 
 // m of altitude above the sea at the world's `y` (see the top).
-constexpr float Altitude(float worldY) noexcept { return worldY*kWorldScale; }
+inline float Altitude(float worldY) noexcept { return WorldAltitude(worldY*kWorldScale); }
 
 // K at `h` m (geometric; held at 86 km's above it).
 constexpr float Temperature(float h) noexcept { return static_cast<float>(detail::Isa(h).t); }
@@ -129,6 +136,14 @@ constexpr float Density(float h) noexcept {
 constexpr float Sound(float h) noexcept { return static_cast<float>(detail::Sqrt(kGamma*kRAir*detail::Isa(h).t)); }
 // The density over sea level's (sigma).
 constexpr float DensityRatio(float h) noexcept { return Density(h)/kRho0; }
+// Per-frame drag, including long sight predictions. Keep the same float
+// boundary before division, and the extended ISA above 86 km.
+inline float WorldDensityRatio(float localY) noexcept {
+    const float h=Altitude(localY);
+    if(!std::isfinite(h))return 1.f;
+    if(h>kIsaTop)return DensityRatio(h);
+    return static_cast<float>(detail::DensityOf(detail::Isa<true>(h)))/kRho0;
+}
 // m/s^2 at `h` m: g0 (Re / (Re + h))^2.
 constexpr float Gravity(float h) noexcept {
     const double k=kEarthMean/(kEarthMean+(h>kAirBottom ? h : kAirBottom));
@@ -179,7 +194,7 @@ constexpr Air At(float h) noexcept {
     return Air{h,rho,Sound(h),sigma,root>kLeastRoot ? root : kLeastRoot,Gravity(h),EngineLapse(sigma)};
 }
 // The air at the world's `y` (Altitude).
-constexpr Air AtWorld(float y) noexcept { return At(Altitude(y)); }
+inline Air AtWorld(float y) noexcept { return At(Altitude(y)); }
 // Sea level's: every airframe's published figures are its numbers here (the default of aero.h / heli_aero.h).
 inline constexpr Air kSeaLevel=At(0.0f);
 

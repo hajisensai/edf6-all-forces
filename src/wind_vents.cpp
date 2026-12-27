@@ -182,7 +182,7 @@ struct Building {
         box.Grow(x,y,z,std::fabs(nz)*o.width*.5f,o.height*.5f+.5f,std::fabs(nx)*o.width*.5f);
         box.Grow(x-3.f*nx,y,z,0,.5f,0);
     }
-    void Divide(const Building* old) {
+    void Divide(const Building* old,float datum) {
         if(!(box.low<box.high))return;
         std::sort(floors.begin(),floors.end());
         float bottom=box.low;
@@ -191,7 +191,7 @@ struct Building {
         auto split=[&](float top) {
             Zone r{};
             r.bottom=bottom;r.top=top;
-            r.layer=atmo::LayerAt(atmo::Altitude((bottom+top)*.5f));
+            r.layer=atmo::LayerAt((bottom+top)*.5f+datum);
             r.x0=box.x0;r.x1=box.x1;r.z0=box.z0;r.z1=box.z1;
             zones.push_back(std::move(r));bottom=top;
         };
@@ -566,6 +566,7 @@ struct VentSolver::State {
     Network network;
     std::uint64_t mission=0,stamp=0,revision=0;
     double time=0;
+    float datum=0;
     std::shared_ptr<const Scene> source;
     unsigned apertures=0,open=0;
     std::vector<Building> buildings;
@@ -576,7 +577,7 @@ struct VentSolver::State {
     }
     void Build(const Input& in,State* old) {
         source=in.buildings;
-        mission=in.mission;stamp=source->stamp;revision=source->revision;
+        mission=in.mission;stamp=source->stamp;revision=source->revision;datum=in.datum;
         const auto* origin=source->origin;
         if(!Finite(origin))return;
         for(const auto& o:source->openings)if(Valid(o)) {
@@ -596,7 +597,7 @@ struct VentSolver::State {
         }
         for(const auto& b:source->blocks)if(b.half[1]<=.55f && Valid(b))
             if(auto* p=Lookup(b.building))p->Floor(b,origin);
-        for(auto& b:buildings)b.Divide(old ? old->Lookup(b.id) : nullptr);
+        for(auto& b:buildings)b.Divide(old ? old->Lookup(b.id) : nullptr,datum);
         for(const auto& o:source->openings)if(o.open && Valid(o)) {
             auto* b=Lookup(o.building);
             Zone* room=b ? b->Find(o.center[0]-origin[0],o.center[1]-origin[1],o.center[2]-origin[2]) : nullptr;
@@ -648,11 +649,11 @@ void VentSolver::Step(const Input& input,const std::vector<float>& pressure,Snap
     stats.maxWindowSpeed=stats.maxImbalance=0.f;
     stats.indoorLinks=stats.pressureRooms=0;stats.interRoomMass=0;
     const auto& scene=input.buildings;
-    if(!scene || scene->openings.empty() || !output.grid || !output.grid->Valid() ||
+    if(!scene || scene->openings.empty() || !output.grid || !output.grid->Valid() || !std::isfinite(input.datum) ||
        !std::isfinite(output.grid->minX+output.grid->minZ+output.grid->dx+output.grid->dz)) {
         state_.reset();return;
     }
-    const bool same=state_ && input.mission==state_->mission && scene->stamp==state_->stamp &&
+    const bool same=state_ && input.mission==state_->mission && input.datum==state_->datum && scene->stamp==state_->stamp &&
                     input.seconds>=state_->time;
     if(!same || state_->source!=scene || state_->revision!=scene->revision) {
         auto current=std::make_unique<State>();

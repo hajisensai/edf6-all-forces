@@ -356,7 +356,7 @@ struct TileSolver::State {
             Input child;
             child.bounds=r.Bounds(in.bounds.ground);
             child.mission=in.mission;child.serial=in.serial;child.seconds=in.seconds;
-            child.dt=in.dt;child.inflow=in.inflow;child.rain=in.rain;
+            child.dt=in.dt;child.inflow=in.inflow;child.rain=in.rain;child.datum=in.datum;
             child.buildings=in.buildings;child.ground=request.ground[n];
             child.forces=in.forces;
             Solver::Refinement detail;
@@ -390,7 +390,7 @@ std::shared_ptr<const Snapshot> TileSolver::Step(const Input& in) {
         s.last=coarse;
         return coarse;
     }
-    if(s.last && s.last->mission!=in.mission)s.Clear();
+    if(s.last && (s.last->mission!=in.mission || s.last->grid->datum!=in.datum))s.Clear();
     if(s.last && s.last->grid==coarse->grid)return s.last;
     const auto start=Clock::now();
     auto frame=std::make_shared<Snapshot>(*coarse);

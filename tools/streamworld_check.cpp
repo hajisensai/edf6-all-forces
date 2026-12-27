@@ -928,7 +928,7 @@ void FarShellTests() {
                 }
     std::snprintf(d,sizeof(d),"%d of %d; one lands at local x=%.0f z=%.0f",past,shots,worstX,worstZ);
     Check(shots>100 && past==shots,"the probe's shot is taken past every window",d);
-    // the queue: due in landing order, refused past its size or unusable
+    // the queue: due in landing order; invalid rows refused
     FarShells q;
     Check(q.Push(FarShell{10.0,0.0,20.0,4.0,300}) && q.Push(FarShell{20.0,0.0,20.0,4.0,100}) && q.Push(FarShell{30.0,0.0,20.0,4.0,900}),"queued");
     Check(!q.Push(FarShell{0.0,0.0,0.0,4.0,1}) && !q.Push(FarShell{0.0,0.0,5.0,0.0,1}) && !q.Push(FarShell{std::nan(""),0.0,5.0,1.0,1}),
@@ -938,10 +938,27 @@ void FarShellTests() {
     Check(q.TakeDue(500).empty() && q.TakeDue(900).size()==1 && q.Size()==0,"each taken once");
     FarShells full;
     std::size_t in2=0;
-    for(std::size_t i=0;i<kMostFarShells+5;++i)in2+=full.Push(FarShell{1.0,1.0,5.0,1.0,i}) ? 1u : 0u;
-    Check(in2==kMostFarShells,"at most kMostFarShells queued");
+    constexpr std::size_t salvo=32768;
+    for(std::size_t i=0;i<salvo;++i)in2+=full.Push(FarShell{double(i),1.0,5.0,1.0,1+(i%2)}) ? 1u : 0u;
+    Check(in2==salvo && full.Size()==salvo && full.TakeDue(0).empty(),"large combat salvo retained at full scale");
+    auto first=full.TakeDue(1),second=full.TakeDue(2);
+    bool ordered=first.size()==salvo/2 && second.size()==salvo/2;
+    for(std::size_t i=0;ordered && i<salvo/2;++i)
+        ordered=first[i].x==double(2*i) && second[i].x==double(2*i+1);
+    Check(ordered && !full.Size() && full.TakeDue(5).empty(),"same-time hits stable, once only");
+    Check(!full.Push(FarShell{1.,2.,std::numeric_limits<double>::infinity(),1.,42}),"invalid radius refused");
+    Check(full.Push(FarShell{1.,2.,4.,0.,42,5.,300.f,2}),"damage survives a zero crater depth");
     full.Clear();
     Check(full.Size()==0,"cleared");
+    FarShell returning{83333.,-2700.,25.,4.,3500,1200.,100.f,3};
+    Window leaving{{0.,0.,0.},65636.,100.},arriving{{40960.,1600.,0.},65636.,100.};
+    Check(!Reentered(returning,leaving,true,true) && Reentered(returning,arriving,true,true) &&
+          !Reentered(returning,arriving,false,true) && !Reentered(returning,arriving,true,false),
+          "arrivals recheck ownership, terrain probes and cold blocks cannot touch native actors");
+    float local[4]{};
+    FarCentre(returning,arriving.origin,local);
+    Check(local[0]==42373.f && local[1]==-400.f && local[2]==-2700.f && local[3]==1.f,
+          "world-space blast converts once under the new epoch");
     // the crater it digs: the edit table's, so the block built there (when it is laid) has it
     Edits dug;
     const double before=dug.Sample(5000.0,0.0);

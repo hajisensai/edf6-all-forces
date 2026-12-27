@@ -57,6 +57,25 @@ void NativeBattle() {
         CHECK(grows>0 && moves>=3 && half<=bw::BattleHalf(bw::kBattleMax));
     };
     cross(bw::kStreamHalf,1);cross(bw::kPlaceHalf,-1);
+    // Shinjuku: with a 92-block box centred at 92160, a tank at -4
+    // still fits but KeepInside leaves its tile at its OLD position.
+    // Test every combination of sides and axes, including the tiles
+    // a moving chassis can contact before the next sample.
+    for(int axis=0;axis<2;++axis)for(int sign:{-1,1}) {
+        const auto x=[&](double v){return axis ? 0. : sign*v;};
+        const auto z=[&](double v){return axis ? sign*v : 0.;};
+        Extent front;front.Add(x(95250.),z(95250.));
+        Extent all=front;all.Add(x(-4.),z(-4.));
+        OriginEpoch old{2,x(58368.),z(58368.),0},target;
+        CHECK(DecideBattle({front,true,false},{36882.,42,0,false,0},all,old,{},
+                           bw::kPlaceHalf,24576,&target)==Shift::kMove);
+        const double reach=bw::BattleHalf(target.battleBlocks)-kShiftRoom;
+        const auto key=BlockOf(x(-4.),z(-4.));
+        for(int a=-1;a<=1;++a)for(int b=-1;b<=1;++b) {
+            CHECK(std::abs(BlockOriginX(key)+a*kBlock-target.x)<=reach);
+            CHECK(std::abs(BlockOriginZ(key)+b*kBlock-target.z)<=reach);
+        }
+    }
     // Two pilots on opposite edges require headroom but no lateral move.
     Extent split;split.Add(-60000,0);split.Add(60000,0);
     OriginEpoch next;

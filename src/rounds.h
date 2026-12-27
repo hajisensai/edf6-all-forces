@@ -16,6 +16,7 @@
 //    falls with inh, its fall damped by CP[7][1] towards drop / (1 - CP[7][1]).
 // The impact: the first ground along the path, a map ray a segment of frames (FirstHit, with the caller's ray).
 #pragma once
+#include "atmosphere.h"
 #include <cmath>
 #include <limits>
 #include <cstring>
@@ -104,6 +105,17 @@ inline void Step(Motor& m,float* p) noexcept {
 // m/s^2 a plugin missile drops off its rail before ignition (missile.cpp Guide adds it to the inherited velocity;
 // vcobjects.py Plume): about a metre in 0.2 s.
 constexpr float kRailDrop=5.0f*9.8f;
+
+// The calibrated coast loss is 0.4% per frame at sea level. At a given
+// speed aerodynamic drag scales with density. Use the pre-step height
+// in both Guide and the sight, and keep the native motor compensation
+// and minimum speed even when flying above the atmosphere.
+inline float CoastSpeed(float speed,float acceleration,float localY) noexcept {
+    const float ratio=atmo::WorldDensityRatio(localY);
+    const float next=speed*(1.f-.004f*ratio)-(std::isfinite(acceleration) ? acceleration : 0.f);
+    return next<1.f ? 1.f : next;
+}
+
 struct PluginMotor { Motor motor; float burn; };
 inline void Step(PluginMotor& f,float* p) noexcept {
     Motor& m=f.motor;
@@ -113,7 +125,7 @@ inline void Step(PluginMotor& f,float* p) noexcept {
         const float speed=std::sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]);
         if(std::isfinite(speed) && speed>=1e-4f) {
             float next=speed;
-            if(static_cast<float>(m.age-m.ignite)>f.burn)next=std::fmax(1.0f,speed*(1.0f-0.004f)-m.accel);
+            if(static_cast<float>(m.age-m.ignite)>f.burn)next=CoastSpeed(speed,m.accel,p[1]);
             for(int i=0;i<3;++i){m.own[i]=(v[i]/speed)*next;m.inh[i]=0.0f;}
         }
     }

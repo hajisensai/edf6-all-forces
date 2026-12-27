@@ -370,7 +370,6 @@ src/hardpoint_view_logic.h	HardpointView	pos_	type	列表光标（栏 / 行）�
 src/havok_cast_bounds.h	Query	origin,motion,axis,translation	scratch	一次投射查询的参数和上一个面，栈上，查询结束即弃
 src/havok_cast_bounds.h	Query	tolerance,initial,radiusA,radius	scratch	一次投射查询的参数和上一个面，栈上，查询结束即弃
 src/havok_cast_bounds.h	LastFace	points	scratch	一次投射查询的参数和上一个面，栈上，查询结束即弃
-src/havok_cast_probe.inc	BodySample	pos	mission	只在 Debug 诊断开关下采刚体样本写日志，不参与玩法
 src/hector_sway.h	Impulse	offset,velocity,up,lean,spin	vector	机体摆动的冲量响应，全是相对机体的位移、角度和速度
 src/hector_sway.h	Sway	offset,velocity	local	摆动偏移相对机体自身位置
 src/hector_sway.h	Sway	up,lean	vector	机体的上方向和倾斜
@@ -1190,7 +1189,7 @@ src/gpufx/gpufx_compute.cpp	SimConstants	mapCorner,mapScale	frame	Each dispatch 
 src/wind_vents.cpp	Building	ax,az	vector	楼体局部水平单位轴，方向在场景原点移动时保持不变
 src/map_wind.cpp	SquareSample	x,z	local	Unit fractions inside the current interpolation cell.
 src/map_wind.cpp	BoundaryCell	ground,rough,slopeX,slopeZ	world	Persistent room elevation and terrain derivatives in fixed world coordinates.
-src/map_wind.cpp	Solver	dx,dz,ix,iz	vector	Cell widths and their reciprocals.
+src/map_wind.cpp	Solver	dx,dz,ix,iz,datum	world	网格尺寸、倒数和本任务海拔基准均不随水平原点搬移
 src/map_wind.h	Area	minX,minZ,width,depth,ground	world	Fixed mission rectangle and reference elevation shared with the terrain survey.
 src/map_wind.h	Force	point	world	map_wind_runtime.cpp subtracts the cumulative shift at injection.
 src/map_wind_runtime.cpp	-	moved	moved	gpufx.cpp forwards each shift to runtime::MoveOrigin before collecting the next frame.
@@ -1201,3 +1200,13 @@ src/wind_grid.h	Jet	normal,halfHeight	vector	Outward direction and aperture half
 src/wind_grid.h	Environment	moved	moved	gpufx.cpp moves both published and pending weather. Lookup subtracts this cumulative translation.
 src/streamworld_ordnance.inc	Path	p,v,a,radius	frame	The world path is local to AddShells. Only the scheduling cursor persists.
 src/streamworld_fringe.h	Lot	x,z,yaw,radius	world	Deterministic lot centres remain in mission metres. Rotation and radius are independent of local origin.
+src/building_structure_runtime.cpp	PoseCandidate	root	frame	仅收集本帧的遮挡物，候选不跨原点保留
+src/havok_cast_probe.inc	BodySample	pos,speed2	scratch	物理收尾计时样本保存采样当时的位置与速度平方，仅输出日志，不参与后续空间计算
+src/object_update_mt_logic.h	BonePose	matrix	frame	在本次更新窗口内捕获并提交，原点搬移之前完成
+src/object_update_mt_logic.h	NodePose	local,matrix	frame	节点的局部矩阵与本次更新的骨骼快照不跨步发布
+src/streamworld.cpp	ReturningShot	impulse,size,ratio,shield	vector	冲击方向、尺寸、伤害倍率及护盾系数
+src/streamworld.cpp	RearObservation	x,z	world	跨区探针记录同一单位的持久世界坐标
+src/wind_vents.cpp	Building.Wall	x,z,y,hx,hz,hy	world	从场景中心扣除局部位移后使用的任务坐标和墙体半轴
+src/gpufx/gpufx_compute.cpp	SimConstants	fineCorner,fineScale	frame	求解时由当前细网边界重新填充
+src/gpufx/gpufx_rays.h	Actor	axis	vector	骨骼遮挡代理的三个缩放轴
+src/gpufx/gpufx_rays.h	Actor	centre	local	原点搬移时在 local_atmosphere.inc 丢弃两视口的演员快照，重新采集

@@ -23,6 +23,7 @@
 // and logs. Everything the game owns is touched only on the game thread under `lock` (the attach / destructor hooks
 // take it too: they may run on the loader's threads).
 #include "streamworld.h"
+#include "world_altitude.h"
 #include "wind_ground_stream.h"
 #include "streamworld_packs.h"
 #include "streamworld_logic.h"
@@ -297,7 +298,7 @@ void Refuse(const char* format,...) noexcept {
     std::vsnprintf(refusedWhy,sizeof refusedWhy,format,a);
     va_end(a);
     Log("STREAMWORLD refused: %s",refusedWhy);
-    phase=Phase::kRefused;livePhase=0;
+    phase=Phase::kRefused;livePhase=0;SetWorldDatum(0.f);
 }
 std::atomic<void*> device{nullptr};
 bool installed=false;
@@ -346,7 +347,16 @@ std::set<sw::BlockKey> lastHeld;
 struct Hold { double x=0,z=0,radius=0; ULONGLONG until=0; };
 std::vector<Hold> holds;
 // The shells taken over past the window (§7.4, §11.14): their craters due (dug by the host, StreamWorldFarShells), counts.
-sw::FarShells farShells;
+// Own only the original attacker's weak control block and the scalar
+// fields of its GameDamageInfo. The projectile's hit list and body are
+// released by the game at handoff; they cannot safely cross an epoch.
+struct ReturningShot : sw::FarShell {
+    WeakRef owner;
+    std::int32_t team=-1;
+    float impulse[4]{0,0,0,1},size=0,ratio=.5f,shield=1.f;
+    bool real=false,native=false;
+};
+sw::FarQueue<ReturningShot> farShells;
 unsigned farTaken=0,farQueued=0,farDug=0,farFull=0;
 ULONGLONG shellTickMs=0;      // the last AddShells (its step: FarShellCall's tick)
 ULONGLONG farCallMs=0;        // the last StreamWorldFarShells (terrain_destruct's tick): the frame a crater is dug in
@@ -1177,9 +1187,31 @@ void TakeShell(unsigned char* bullet,const sw::Impact& im,float radius,float dam
     const ULONGLONG due=now+static_cast<ULONGLONG>(std::llround((std::max)(0.0,im.t)*1000.0));
     const bool host=OnlineHostOnly();
     bool queued=false;
-    if(host && (depth>0.0 || (bullet && damage>0 && terraindig::DemolitionStrength(flags)))) {
-        try { queued=farShells.Push(sw::FarShell{im.x,im.z,static_cast<double>(radius),depth,due,im.y,bullet ? damage : 0.f,flags}); } catch(...) { queued=false; }
-        if(queued)++farQueued;else ++farFull;
+    if(host && radius>0 && (depth>0.0 || (bullet && damage>0))) {
+        ReturningShot shot{};
+        static_cast<sw::FarShell&>(shot)={im.x,im.z,static_cast<double>(radius),depth,due,im.y,bullet ? damage : 0.f,flags};
+        if(bullet) {
+            const auto* core=bullet+kBulletCore;
+            const auto* gdi=core+0x730;
+            shot.real=true;
+            shot.team=At<std::int32_t>(gdi,0x24);
+            shot.owner=ObjRef{At<const void*>(gdi,0x10),At<const void*>(gdi,0x18)};
+            const auto finite=[](float v,float alt){return std::isfinite(v) ? v : alt;};
+            shot.size=finite(At<float>(gdi,0x54),0.f);
+            shot.ratio=finite(At<float>(gdi,0x64),.5f);
+            shot.shield=finite(At<float>(gdi,0x68),1.f);
+            const double scale=finite(At<float>(core,0xA38),0.f);
+            for(int i=0;i<3;++i) {
+                const double speed=At<float>(core,kCoreVel+4*i)+im.t*At<float>(core,kCoreAcc+4*i);
+                shot.impulse[i]=finite(static_cast<float>(speed*scale),0.f);
+            }
+        }
+        try {queued=farShells.Push(std::move(shot));} catch(...) {queued=false;}
+        if(queued)++farQueued;
+        else {
+            if(!farFull++)Log("SWFAR capture failed, retaining native ownership");
+            return;  // never delete a valid projectile before taking ownership
+        }
     }
     ++farTaken;
     if(bullet)edf41c::DeleteObject(bullet);
@@ -1497,8 +1529,8 @@ struct Probe {
     int stage=0;
     std::uint32_t shiftsFrom=0;   // the origin's number when it began
     std::map<const void*,RearObservation> rear;
-    WeakRef rearHit,tankIdentity;
-    bool hitTried=false;
+    WeakRef tankIdentity;
+    bool rearHit=false,hitTried=false;
 };
 Probe probe;
 const char kTankRow[]="VEHICLE403_TANK_MISSION";
@@ -2389,8 +2421,10 @@ void FlyStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexce
 void RearSample(double wx,double wz) {
     if(!field.complete)return;
     std::map<const void*,RearObservation> next;
-    unsigned allies=0,foes=0,common=0,original=0,moving=0,damaged=0,footing=0;
-    double distance=0,damage=0;
+    unsigned allies=0,foes=0,common=0,original=0,moving=0,damaged=0,footing=0,outside=0;
+    double distance=0,damage=0,low=INFINITY,high=-INFINITY;
+    std::set<sw::BlockKey> tiles;
+    unsigned verified=0;
     for(const auto& body:bodiesNow) {
         auto* const o=body.object;
         if(!o || body.player || std::abs(body.x-probe.fromX)>12000. || std::abs(body.z-probe.fromZ)>12000. ||
@@ -2404,8 +2438,28 @@ void RearSample(double wx,double wz) {
         const double apart=(std::max)(std::abs(wx-body.x),std::abs(wz-body.z));
         distance=(std::max)(distance,apart);
         if(team==1)++foes;else ++allies;
-        const bool supported=LiveAt(body.x,body.z) || PlacedAt(body.x,body.z);
+        const bool onPool=LiveAt(body.x,body.z),supported=onPool || PlacedAt(body.x,body.z);
         footing+=supported;
+        const auto key=sw::BlockOf(body.x,body.z);
+        const double y=body.y-sw::SurfaceY(*edits,origin.y,body.x,body.z);
+        low=(std::min)(low,y);high=(std::max)(high,y);
+        outside+=std::abs(body.y-origin.y)>HavokTop() || std::abs(body.x-origin.x)>HavokHalf() || std::abs(body.z-origin.z)>HavokHalf();
+        // Test the actual live collision under the rear sector. A body
+        // may have been kept on the wrong side of a shift despite its
+        // slot looking live. Cast just through the heightfield, away
+        // from vehicle bodies and structures over it.
+        if(onPool && tiles.insert(key).second)for(int i=0;i<3;++i) {
+            const double x=sw::BlockOriginX(key)+123.5+255.*i,z=sw::BlockOriginZ(key)+583.25-132.*i;
+            const double wanted=sw::SurfaceY(*edits,origin.y,x,z)-origin.y;
+            const float a[3]={static_cast<float>(x-origin.x),static_cast<float>(wanted+1.),static_cast<float>(z-origin.z)};
+            const float b[3]={a[0],static_cast<float>(wanted-1.),a[2]};
+            float hit[3];
+            const auto id=RayBody(a,b,hit);
+            const int slot=SlotHolding(key);
+            if(id!=0xFFFFFFFFu && slot>=0 && (blocks[slot].bodyId&0xFFFFFFu)==id && std::abs(hit[1]-wanted)<.12) {
+                ++verified;break;
+            }
+        }
         bool kept=probe.s<4096.;
         const auto old=probe.rear.find(o);
         if(old!=probe.rear.end() && old->second.object.Is(o)) {
@@ -2415,14 +2469,16 @@ void RearSample(double wx,double wz) {
             moving+=std::hypot(prev.x-body.x,prev.z-body.z)>.125;
             if(prev.hp>hp){++damaged;damage+=prev.hp-hp;}
             if(probe.req.hit && !probe.hitTried && !probe.rearHit && team==1 && apart>145000. &&
-               hp>20.f && supported)probe.rearHit=ref;
+               kept && hp>20.f && supported)probe.rearHit=true;
         }
         original+=kept;
         next.emplace(o,RearObservation{std::move(ref),body.x,body.z,hp,kept});
     }
     probe.rear.swap(next);
-    Log("SWBACK s=%.1f half=%.0f players=%d friends=%u foes=%u retained=%u original=%u moving=%u damaged=%u loss=%.3f supported=%u separation=%.1f",
-        probe.s,static_cast<double>(HavokHalf()),field.players.any ? 1 : 0,allies,foes,common,original,moving,damaged,damage,footing,distance);
+    Log("SWBACK s=%.1f half=%.0f players=%d friends=%u foes=%u retained=%u original=%u moving=%u damaged=%u loss=%.3f supported=%u separation=%.1f "
+        "tiles=%zu rays=%u outside=%u low=%.2f high=%.2f",
+        probe.s,static_cast<double>(HavokHalf()),field.players.any ? 1 : 0,allies,foes,common,original,moving,damaged,damage,footing,distance,
+        tiles.size(),verified,outside,low,high);
 }
 
 // The straight flight (`probe streamworld straight`): out along +x past where any window from the start would reach, the origin
@@ -2737,6 +2793,9 @@ bool Lay() noexcept {
     if(!MoveAreaBox(nowLo,nowHi)){PutBackAll("refused");Refuse("the move area cannot be read");return false;}
     activeSlots.clear();
     for(int k=0;k<GroundSlots();++k)activeSlots.push_back(k);
+    // Publish only once the new ground is installed. Preloading can run
+    // before the previous scene exits, and horizontal rebases leave Y alone.
+    SetWorldDatum(globalGround || !placeBase.empty() ? static_cast<float>(origin.y) : 0.f);
     phase=Phase::kLive;livePhase=2;
     coreDue=!placeBase.empty();
     layAt=NowMs();filled=false;startSaid=false;
@@ -2900,31 +2959,63 @@ constexpr std::size_t kSendMessage=0x1DA480;
 const unsigned char kSendMessageHead[]={0x48,0x89,0x5C,0x24,0x18,0x57,0x48,0x83,0xEC,0x20,0x48,0x8B,0x01,0x48,0x8B,0xF9};
 // Explicit offline --battle-hit diagnostic only. A single nonlethal input
 // to the game's damage dispatcher; ordinary crossings never write damage.
+bool RearContact(const void* target,const float* pos,float* hit,std::uint32_t& id) noexcept {
+    // Same layer and body resolver as the projectile hit predictors.
+    constexpr unsigned owner=0x108260;
+    constexpr unsigned char head[]={0x48,0x83,0xEC,0x28,0x48,0x8B,0x05};
+    if(!Matches(owner,head,sizeof(head)))return false;
+    for(float lift:{24.f,12.f,6.f}) {
+        const float a[3]={pos[0],pos[1]+lift,pos[2]},b[3]={pos[0],pos[1]-6.f,pos[2]};
+        if(ObjectRay(a,b,hit,&id)<0.f)continue;
+        using Owner=const void*(__fastcall*)(std::uint32_t);
+        __try {if(reinterpret_cast<Owner>(image+owner)(id)==target)return true;}
+        __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+    }
+    return false;
+}
 void RearHitStep() noexcept {
-    if(!probe.rearHit)return;
-    WeakRef target=std::move(probe.rearHit);
-    if(probe.hitTried || !probe.req.hit || probe.run!=Run::kStraight || InSession() || !OnlineHostOnly() ||
-       !Matches(kSendMessage,kSendMessageHead,sizeof kSendMessageHead) || !objref::Alive(target))return;
-    auto* const o=target.Obj();
-    if(!Readable(o,kTeam+4) || At<int>(o,kTeam)!=1)return;
-    const float hp=At<float>(o,kHp);
-    if(!(hp>20.f && std::isfinite(hp)))return;
-    const auto* const pos=reinterpret_cast<const float*>(o+kPosition);
-    const double apart=(std::max)(std::abs(pos[0]+origin.x-probe.fx),std::abs(pos[2]+origin.z-probe.fz));
-    if(!(apart>145000.))return;
-    alignas(16) unsigned char gdi[0x90]{};
-    alignas(16) float hit[12]{};
-    std::memcpy(hit,pos,12);
-    hit[3]=1.f;hit[5]=1.f;
-    std::memcpy(gdi+0x30,hit,16);
-    Put<int>(gdi,0x24,-1);
-    Put<float>(gdi,0x50,1.f);
-    Put<void*>(gdi,0x78,hit);
-    probe.hitTried=true;
-    reinterpret_cast<bool(__fastcall*)(void*,std::uint32_t,void*)>(image+kSendMessage)(o,kMsgDamage,gdi);
-    const bool same=objref::Alive(target);
-    const float after=same ? At<float>(o,kHp) : 0.f;
-    Log("SWBACK hit separation=%.1f before=%.4f after=%.4f same=%d",apart,hp,after,same ? 1 : 0);
+    if(!std::exchange(probe.rearHit,false) || probe.hitTried || !probe.req.hit || probe.run!=Run::kStraight ||
+       InSession() || !OnlineHostOnly() || !Matches(kSendMessage,kSendMessageHead,sizeof kSendMessageHead))return;
+    auto* const shooter=PlayerHuman();
+    if(!shooter || shooter[kDead])return;
+    WeakRef attacker=ObjRef::Of(shooter);
+    if(!objref::Alive(attacker))return;
+    for(const auto& item:probe.rear) {
+        const auto& sample=item.second;
+        if(!sample.original || !objref::Alive(sample.object))continue;
+        auto* const o=sample.object.Obj();
+        if(!Readable(o,0x398) || o[kDead] || At<int>(o,kTeam)!=1)continue;
+        const float hp=At<float>(o,kHp),scale=At<float>(o,0x394);
+        // No force flag. Do not try a protected part or an immune actor.
+        if(!(hp>20.f && std::isfinite(hp) && scale>0.f && scale<.5f*hp) ||
+           (At<std::uint32_t>(o,0x380)&0x801u) || !(At<float>(o,0x2F0)<hp))continue;
+        const auto* const pos=reinterpret_cast<const float*>(o+kPosition);
+        const double apart=(std::max)(std::abs(pos[0]+origin.x-probe.fx),std::abs(pos[2]+origin.z-probe.fz));
+        if(!(apart>145000.) || std::abs(pos[1])>=HavokTop())continue;
+        alignas(16) unsigned char gdi[0x90]{};
+        alignas(16) float hit[12]{};
+        std::uint32_t id=0;
+        if(!RearContact(o,pos,hit,id))continue;
+        hit[3]=1.f;hit[5]=1.f;
+        std::memcpy(hit+8,&id,sizeof id);
+        Put<const void*>(gdi,0x10,attacker.ObjPtr());Put<const void*>(gdi,0x18,attacker.Ctrl());
+        Put<int>(gdi,0x24,At<int>(shooter,kTeam));
+        std::memcpy(gdi+0x30,hit,16);
+        Put<float>(gdi,0x4C,1.f);
+        Put<float>(gdi,0x50,1.f);Put<float>(gdi,0x54,.05f);
+        Put<float>(gdi,0x64,.5f);Put<float>(gdi,0x68,1.f);
+        Put<void*>(gdi,0x78,hit);
+        Put<std::uint64_t>(gdi,0x80,1);Put<std::uint64_t>(gdi,0x88,1);
+        WeakRef target=sample.object;
+        const auto vt=At<std::uintptr_t>(o,0)-reinterpret_cast<std::uintptr_t>(image);
+        probe.hitTried=true;
+        reinterpret_cast<bool(__fastcall*)(void*,std::uint32_t,void*)>(image+kSendMessage)(o,kMsgDamage,gdi);
+        const bool same=objref::Alive(target);
+        const float after=same ? At<float>(o,kHp) : 0.f;
+        Log("SWBACK hit separation=%.1f before=%.4f after=%.4f same=%d body=%u vt=0x%llX multiplier=%.4f",
+            apart,hp,after,same ? 1 : 0,id,static_cast<unsigned long long>(vt),scale);
+        return;
+    }
 }
 void WinStep() {
     auto* const h=PlayerHuman();
@@ -3019,6 +3110,29 @@ void MoveLeaves(int slot,double wx,double wz) noexcept {
         PlaceUmbra(l.chunk);
     }
 }
+// The general world shift may keep fixed bodies inside its safety
+// border. A pooled heightfield that still fits belongs at its new
+// block origin, even when no-one stood there during planning. Never
+// move just its mesh and keep a stale collider a whole epoch behind.
+bool CheckShiftedGround(Block& b,int& repaired) noexcept {
+    unsigned char* const h=Holder();
+    std::uint32_t id=0;
+    if(!b.resolved || !h || !BodyLive(b.body,h,&id) || id!=b.bodyId)return false;
+    const float to[3]={static_cast<float>(sw::BlockOriginX(b.at)-origin.x),
+                       static_cast<float>(sw::kBodyY+b.rayLift),
+                       static_cast<float>(sw::BlockOriginZ(b.at)-origin.z)};
+    const auto matches=[&]() noexcept {
+        const auto* hk=HkBody(h,id);
+        if(!hk || At<std::uint32_t>(hk,kBodyId)!=id)return false;
+        const auto* p=reinterpret_cast<const float*>(hk+kBodyPos);
+        return std::abs(p[0]-to[0])<=.01f && std::abs(p[1]-to[1])<=.01f && std::abs(p[2]-to[2])<=.01f;
+    };
+    if(matches())return true;
+    MoveBody(b.body,h,id,to);
+    if(!matches())return false;
+    ++repaired;
+    return true;
+}
 void ShiftOrigin() noexcept {
     const double t0=NowMs();
     const sw::OriginEpoch from{originEpoch,origin.x,origin.z,battleBlocks},to=shiftTo;
@@ -3060,11 +3174,13 @@ void ShiftOrigin() noexcept {
     // The blocks' bodies went with the world; what is drawn is ours. One outside the new box is parked, its props with it; a
     // live one's props are laid again under the new origin.
     const sw::Window w=CurrentWindow();
-    int kept=0,parked=0;
+    int kept=0,parked=0,repaired=0,unresolved=0;
     for(int s=0;s<GroundSlots();++s) {
         Block& b=blocks[s];
         if(!b.live)continue;
-        if(!sw::InWindow(w,b.at)) {
+        const bool inside=sw::InWindow(w,b.at);
+        if(!inside || !CheckShiftedGround(b,repaired)) {
+            if(inside)++unresolved;
             Park(s);planSlots[static_cast<std::size_t>(s)]=sw::Slot{};++b.gen;++parked;
             continue;
         }
@@ -3098,8 +3214,8 @@ void ShiftOrigin() noexcept {
         playerMotion=Motion{};
     }
     Log("SWORIGIN epoch=%u from=(%.0f,%.0f) to=(%.0f,%.0f) player=(%.4f,%.4f,%.4f) now=(%.4f,%.4f,%.4f) ray=%.4f ray_now=%.4f blocks=%d parked=%d "
-        "objects=%u rounds=%u kept=%u boxes=%u out=%u us=%.0f ms=%.3f late=%d",to.epoch,from.x,from.z,to.x,to.z,before[0],before[1],before[2],after[0],
-        after[1],after[2],before[3],after[3],kept,parked,moved.objects,moved.rounds,moved.kept,moved.boxes,moved.out,moved.us,NowMs()-t0,late ? 1 : 0);
+        "objects=%u rounds=%u kept=%u boxes=%u out=%u us=%.0f ms=%.3f late=%d realigned=%d unresolved=%d",to.epoch,from.x,from.z,to.x,to.z,before[0],before[1],before[2],after[0],
+        after[1],after[2],before[3],after[3],kept,parked,moved.objects,moved.rounds,moved.kept,moved.boxes,moved.out,moved.us,NowMs()-t0,late ? 1 : 0,repaired,unresolved);
 }
 
 void LiveTick() noexcept {
@@ -3989,7 +4105,7 @@ void StreamWorldFmexGone(unsigned char* fmex) noexcept {
         b.gen=gen;
         planSlots[static_cast<std::size_t>(k)]=sw::Slot{};
         if(k>=GroundSlots()){farSlots[k-GroundSlots()]=FarSlot{};farCentred=false;}
-        if(phase==Phase::kLive){phase=Phase::kWaiting;livePhase=1;waitingSince=0;}
+        if(phase==Phase::kLive){phase=Phase::kWaiting;livePhase=1;waitingSince=0;SetWorldDatum(0.f);}
     }
     ReleaseSRWLockExclusive(&lock);
 }
@@ -3998,17 +4114,56 @@ void StreamWorldSawDevice(void* d) noexcept { if(d)device.store(d,std::memory_or
 
 bool StreamWorldTakesBlasts() noexcept { return livePhase.load(std::memory_order_acquire)==2; }
 
+namespace {
+constexpr unsigned kReturningArea=0x542670;
+constexpr unsigned char kReturningAreaHead[]={0x48,0x89,0x5C,0x24,0x20,0x55,0x56,0x57};
+// The same entry used by ammo_ballistics and EDF4.1's area hits. The
+// native collector owns live bodies and damage filters. OnArea then
+// schedules the crater exactly once, including the explosion model.
+void ResolveReturning(const ReturningShot& f,const sw::Origin& datum) noexcept {
+    alignas(16) unsigned char gdi[0x90]{};
+    if(objref::ExistsHeld(f.owner)) {
+        Put<const void*>(gdi,0x10,f.owner.ObjPtr());
+        Put<const void*>(gdi,0x18,f.owner.Ctrl());
+    }
+    Put<std::int32_t>(gdi,0x24,f.team);
+    float centre[4];
+    sw::FarCentre(f,datum,centre);
+    std::memcpy(gdi+0x30,centre,16);
+    std::memcpy(gdi+0x40,f.impulse,16);
+    Put<float>(gdi,0x50,f.damage);Put<float>(gdi,0x54,f.size);
+    Put<float>(gdi,0x58,static_cast<float>(f.radius));Put<std::uint16_t>(gdi,0x60,f.flags);
+    Put<float>(gdi,0x64,f.ratio);Put<float>(gdi,0x68,f.shield);
+    bool any=false;
+    using Area=void*(__fastcall*)(void*,bool*,void*,void*);
+    __try { reinterpret_cast<Area>(image+kReturningArea)(gdi,&any,nullptr,nullptr); }
+    __except(EXCEPTION_EXECUTE_HANDLER) {Log("SWFAR fault in native area dispatcher; no second delivery");return;}
+    if(Cfg().debug && logs<kMostLogs) {
+        ++logs;
+        Log("SWFAR native x=%.2f z=%.2f team=%d damage=%.2f hit=%d",f.x,f.z,f.team,static_cast<double>(f.damage),any ? 1 : 0);
+    }
+}
+}
+
 void StreamWorldFarShells(bool dig) noexcept {
+    // Room surveys can call back into the map-data provider.
+    const bool resolve=OnlineHostOnly() && (!plugin_net::Ready() || !roompack::TerrainDestructRefusal(true));
     AcquireSRWLockExclusive(&lock);
     const ULONGLONG now=GameMs();
     const ULONGLONG frame=farCallMs && now>farCallMs ? now-farCallMs : 0;
     farCallMs=now;
-    std::vector<sw::FarShell> due;
-    const bool resolve=dig && phase==Phase::kLive && OnlineHostOnly();
+    std::vector<ReturningShot> due;
+    const auto datum=origin;
+    const auto load=mapLoads;
     if(phase==Phase::kLive) {
         try { due=farShells.TakeDue(now); } catch(...) { due.clear(); }
-        if(resolve)for(const sw::FarShell& f:due) {
-            if(!(f.depth>0))continue;
+        if(resolve && !due.empty()) {
+            const bool area=Matches(kReturningArea,kReturningAreaHead,sizeof(kReturningAreaHead));
+            const auto window=CurrentWindow();
+            for(auto& f:due)f.native=sw::Reentered(f,window,area && f.real,LiveAt(f.x,f.z));
+        }
+        if(resolve && dig)for(const auto& f:due) {
+            if(f.native || !(f.depth>0))continue;
             const std::uint32_t seq=DigAt(f.x,f.z,f.radius,f.depth);
             if(seq)++farDug;
             if(seq && farProbe.stage==2 && !farProbe.dugMs && std::fabs(f.x-farProbe.ix)<0.5 && std::fabs(f.z-farProbe.iz)<0.5) {
@@ -4021,7 +4176,13 @@ void StreamWorldFarShells(bool dig) noexcept {
         }
     }
     ReleaseSRWLockExclusive(&lock);
-    if(resolve)for(const auto& shot:due)StreamWorldPropsFarBlast(shot);
+    if(resolve)for(const auto& shot:due) {
+        // Calling EDF while holding the terrain lock would re-enter our
+        // own area, building and crater hooks.
+        if(load!=mapLoads || phase!=Phase::kLive || !OnlineHostOnly())break;
+        if(shot.native)ResolveReturning(shot,datum);
+        if(dig && load==mapLoads && phase==Phase::kLive)StreamWorldPropsFarBlast(shot,shot.native);
+    }
 }
 
 void StreamWorldBlast(const float centre[3],float radius,float damage,std::uint16_t demolitionFlags) noexcept {
@@ -4245,6 +4406,7 @@ bool InstallStreamWorld() noexcept {
 
 void ResetStreamWorld() noexcept {
     AcquireSRWLockExclusive(&lock);
+    SetWorldDatum(0.f);
     StreamWorldOuterOver();
     if(probe.run!=Run::kIdle)Log("SWRUN stop: the mission ended during the run");
     NewProbe();
@@ -4293,6 +4455,8 @@ void StreamWorldSceneOver() noexcept {
     if(probe.run!=Run::kIdle)Log("SWRUN stop: the scene ended during the run");
     NewProbe();
     PutBackAll("scene over");
+    SetWorldDatum(0.f);
+    farShells.Clear();   // release the last attacker's weak refs while the scene is still present
     entered.clear();
     bodiesNow.clear();   // its units go with it
     StreamWorldClearPlaced();

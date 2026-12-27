@@ -17,6 +17,7 @@ struct Grid {
     std::uint64_t serial=0;            // unique per publication including across missions
     unsigned nx=0,nz=0;
     float minX=0,minZ=0,dx=0,dz=0;    // horizontal OUTER corner and cell widths, metres
+    float datum=0;                    // altitude of mission Y=0 at the time of publication
     // First nx*nz records: x is ground altitude in metres. Followed by kLevels
     // planes at 6*2^i-4 metres above that ground. At each horizontal neighbour
     // use the same AGL, relative to bilinear ground. Absolute air velocity.

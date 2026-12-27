@@ -200,8 +200,31 @@ struct BoundaryCell {
 struct Face {float u=0,v=0,w=0;};
 struct Layer {
     float h=0,dy=0,vertical=0,below=0,invY=0;
-    float steering=0,loss=0,conduct=0,temp=0,rho=0,gravity=0,shear=0,skin=0;
+    float steering=0,loss=0,shear=0,skin=0;
 };
+// The air ten metres above a mountain is not the same layer as air
+// ten metres above sea level. Interpolate the same ISA used by aircraft
+// at each cell's absolute altitude. A shared table avoids a power/exp
+// evaluation per cell per step and stores no per-mission state.
+struct Atmosphere {
+    static constexpr float low=atmo::kAirBottom,high=atmo::kAirTop,step=8.f;
+    static constexpr unsigned count=unsigned((high-low)/step);
+    atmo::AirLayer levels[count+1];
+    Atmosphere() noexcept {
+        for(unsigned i=0;i<=count;++i)levels[i]=atmo::LayerAt(low+step*i);
+    }
+    atmo::AirLayer At(float altitude) const noexcept {
+        const auto index=std::clamp((altitude-low)/step,0.f,float(count));
+        const auto i=(std::min)(unsigned(index),count-1);
+        const auto& a=levels[i];const auto& b=levels[i+1];
+        const float t=index-float(i);
+        return {Mix(a.kelvin,b.kelvin,t),Mix(a.rho,b.rho,t),Mix(a.g,b.g,t),0};
+    }
+};
+const Atmosphere& AirTable() noexcept {
+    static const Atmosphere air;
+    return air;
+}
 struct Obstacle {
     float roof=0,base=0,left=0,right=0,front=0,back=0;
     std::uint64_t key=0;
@@ -231,7 +254,7 @@ struct Solver::State {
     Area domain{};
     unsigned row=0,plane=0,surface=0,total=0;
     std::uint64_t mission=0,revision=0,stamp=0,terrainRevision=0;
-    float dx=1,dz=1,ix=1,iz=1;
+    float dx=1,dz=1,ix=1,iz=1,datum=0;
     std::vector<BoundaryCell> floor;
     std::vector<float> pore,pressure,nextPressure,exterior;
     std::vector<Value> fluid,transport;
@@ -248,7 +271,7 @@ struct Solver::State {
         return (y+1)*plane+(z+1)*row+x+1;
     }
     void Init(const Input& in) {
-        mission=in.mission;domain=in.bounds;
+        mission=in.mission;domain=in.bounds;datum=in.datum;
         row=domain.nx+2;plane=row*(domain.nz+2);surface=domain.nx*domain.nz;
         total=plane*(kLevels+2);
         dx=domain.width/domain.nx;dz=domain.depth/domain.nz;ix=1.f/dx;iz=1.f/dz;
@@ -256,7 +279,7 @@ struct Solver::State {
         floor.assign(plane,{});pore.assign(total,1.f);
         pressure.assign(total,0.f);nextPressure.assign(total,0.f);
         tentative.assign(total,{});conductance.assign(total,{});
-        exterior.resize(surface*kLevels);stencils.assign(total,{});
+        stencils.assign(total,{});
         prepared=false;vents=VentSolver{};
         for(unsigned k=0;k<kLevels;++k) {
             Layer& m=strata[k];
@@ -265,9 +288,6 @@ struct Solver::State {
             m.invY=1.f/m.dy;
             m.vertical=k+1==kLevels ? m.invY : 1.f/(1.5f*m.dy);
             m.below=k ? 1.f/(m.dy*.75f) : 0.f;
-            const auto air=atmo::LayerAt(atmo::Altitude(domain.ground+m.h));
-            m.rho=(std::max)(air.rho,.15f);
-            m.temp=air.kelvin;m.gravity=air.g;
             m.shear=1.f+.115f*std::log((m.h+8.f)/10.f);
             m.skin=1.f/(1.f+.065f*m.h);
         }
@@ -551,11 +571,13 @@ struct Solver::State {
         const auto nx=domain.nx,nz=domain.nz;
         for(unsigned k=0;k<kLevels;++k) {
             const auto& layer=strata[k];
-            for(unsigned z=0;z<nz;++z)for(unsigned i=At(0,k,z),end=i+nx;i<end;++i) {
+            for(unsigned z=0;z<nz;++z)for(unsigned i=At(0,k,z),x=0;x<nx;++i,++x) {
                 auto& v=transport[i];
+                if(v.heat==0.f)continue;
+                const auto air=AirTable().At(datum+floor[(z+1)*row+x+1].ground+layer.h);
                 // Reduced gravity from the isobaric density deficit. Heat
                 // is transported separately from visible particles.
-                v.y+=dt*layer.gravity*v.heat/(layer.temp+v.heat);
+                if(air.rho>0)v.y+=dt*air.g*v.heat/(air.kelvin+v.heat);
             }
         }
         for(unsigned k=0;k<kLevels;++k) {
@@ -575,7 +597,10 @@ struct Solver::State {
             }
         }
     }
-    void Project(float dt,Diagnostics& stats) {
+    void Project(float dt,Diagnostics& stats,bool needPressure) {
+        // Only the parent room network reads the Pascal representation.
+        // Always project all cells, including the nested tile domains.
+        if(needPressure)exterior.resize(surface*kLevels);
         const auto nx=domain.nx,nz=domain.nz;
         std::fill(pressure.begin(),pressure.end(),0.f);
         // Block Jacobi across columns, exact vertical Thomas solve within
@@ -616,7 +641,10 @@ struct Solver::State {
                 Value a{.5f*(f.u+tentative[i-1].u),.5f*(f.v+tentative[i-plane].v),
                         .5f*(f.w+tentative[i-row].w),transport[i].heat};
                 fluid[i]=Limit(a);
-                exterior[k*surface+z*nx+x]=Safe(p*l.rho/dt,-320.f,320.f);
+                if(needPressure) {
+                    const auto air=AirTable().At(datum+floor[(z+1)*row+x+1].ground+l.h);
+                    exterior[k*surface+z*nx+x]=Safe(p*air.rho/dt,-320.f,320.f);
+                }
                 const float divergence=Divergence(i,l);
                 stats.divergenceAfter+=divergence*divergence;
             }
@@ -697,7 +725,8 @@ struct Solver::State {
                 auto& a=fluid[i];
                 const float volume=swept*height;
                 const float ratio=volume*ix*iz*l.invY/pore[i];
-                const float massRatio=j.speed>0.f ? ratio*(l.temp+a.heat)/(l.temp+j.heat) : ratio;
+                const float temp=AirTable().At(datum+base+l.h).kelvin;
+                const float massRatio=j.speed>0.f ? ratio*(temp+a.heat)/(temp+j.heat) : ratio;
                 const float mix=-std::expm1(-massRatio);
                 const float normal=a.x*nx+a.z*nz;
                 const float change=mix*(j.speed-normal);
@@ -746,9 +775,9 @@ bool Solver::CopyFlow(unsigned x,unsigned z,unsigned side,Value* out) const noex
     return true;
 }
 std::shared_ptr<const Snapshot> Solver::Step(const Input& in,const Refinement* detail) {
-    if(!in.bounds.Valid() || !in.serial || !std::isfinite(in.seconds) || !std::isfinite(in.dt))return {};
+    if(!in.bounds.Valid() || !in.serial || !std::isfinite(in.seconds) || !std::isfinite(in.dt) || !std::isfinite(in.datum))return {};
     auto& s=*state_;
-    const bool first=(detail && detail->initial) || !in.bounds.SameDomain(s.domain) || in.mission!=s.mission || !s.prepared;
+    const bool first=(detail && detail->initial) || !in.bounds.SameDomain(s.domain) || in.mission!=s.mission || in.datum!=s.datum || !s.prepared;
     if(!(in.dt>0.f) || (!first && in.seconds<=s.last->seconds))return first ? nullptr : s.last;
     const auto begin=std::chrono::steady_clock::now();
     if(first)s.Init(in);
@@ -762,13 +791,13 @@ std::shared_ptr<const Snapshot> Solver::Step(const Input& in,const Refinement* d
     auto result=std::make_shared<Snapshot>();
     result->mission=in.mission;result->seconds=in.seconds;
     result->structureStamp=s.stamp;result->structureRevision=s.revision;
-    auto grid=std::make_shared<Grid>();grid->serial=in.serial;
+    auto grid=std::make_shared<Grid>();grid->serial=in.serial;grid->datum=in.datum;
     s.Weather(in,dt,first);
     if(detail)s.Refine(*detail,in,first);
     s.Advect(in,dt,detail!=nullptr);
     s.Sources(in);
     s.Flux(dt,result->stats);
-    s.Project(dt,result->stats);
+    s.Project(dt,result->stats,!detail && in.buildings && !in.buildings->openings.empty());
     if(detail)s.TransportHeat(dt);
     s.Store(*grid,result->stats);
     result->grid=std::move(grid);

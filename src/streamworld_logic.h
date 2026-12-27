@@ -25,6 +25,7 @@
 #include <cstring>
 #include <cwctype>
 #include <limits>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <set>
@@ -871,8 +872,8 @@ inline bool WindowRect(const Window& w,double lo[2],double hi[2]) noexcept {
 // ---------------------------------------------------------------------------------------------------- shells leaving the window
 // docs/re/streamworld-re.md §7.4, §11.14. The window's ground is WindowRect; past it there is no collision (no block is laid
 // outside the window), so a shell landing there would fly on through where the ground is until its life ends: no burst, no
-// crater. Such a shell is taken over: deleted, its crater dug when it would have landed. Nothing outside the window is
-// simulated, so no damage is settled there (the burst would find no one).
+// crater. Take over the shell until arrival, when its physical owner is
+// looked up again. A rebase or a new district may bring it back in range.
 enum class FarCall : int { kLeave,kWait,kTake };
 // A bursting shell at local `p` (m) with velocity `v` (m/s), `im` its predicted impact (world, PredictImpact against the
 // final ground), `tick` s the frame's step:
@@ -928,28 +929,46 @@ struct FarShell {
     float damage=0;
     std::uint16_t flags=0;
 };
-constexpr std::size_t kMostFarShells=1024;   // a barrage's worth many times over; more: refused (said by the caller)
-class FarShells {
+// A round can leave one physics window and land in another after a
+// player flight or a host expansion. Use the landing *epoch*, not the
+// point's local coordinates at departure. No owner or damage pointer
+// from a published native entity is used by this calculation.
+inline bool Reentered(const FarShell& f,const Window& w,bool source,bool loaded) noexcept {
+    return source && loaded && f.damage>0 && f.radius>0 && f.radius<kMaxEditRadius &&
+           std::isfinite(f.y) && LandsInside(w,f.x,f.z);
+}
+inline void FarCentre(const FarShell& f,const Origin& o,float local[4]) noexcept {
+    local[0]=static_cast<float>(f.x-o.x);local[1]=static_cast<float>(f.y-o.y);
+    local[2]=static_cast<float>(f.z-o.z);local[3]=1.f;
+}
+// One ordered node per accepted shell. The game can sustain more than
+// 1024 concurrent rounds. Expiry is O(1) when no shot is due and arrivals
+// with the same timestamp retain their capture order. Reserve the entire
+// delivery batch before removing anything, so OOM leaves the queue intact.
+template<class Shot> class FarQueue {
 public:
-    bool Push(const FarShell& f) {
-        if(q_.size()>=kMostFarShells || !std::isfinite(f.x+f.y+f.z+f.radius+f.depth+f.damage) ||
+    bool Push(Shot f) {
+        if(!std::isfinite(f.x+f.y+f.z+f.radius+f.depth+f.damage) ||
            !(f.radius>0.0) || f.depth<0 || f.damage<0 || !(f.depth>0 || f.damage>0))return false;
-        q_.push_back(f);
+        const auto due=f.due;
+        q_.emplace(due,std::move(f));
         return true;
     }
-    // The ones due by `now`, in the order they land (then as taken), taken off the queue.
-    std::vector<FarShell> TakeDue(std::uint64_t now) {
-        std::vector<FarShell> due;
-        for(const FarShell& f:q_)if(f.due<=now)due.push_back(f);
-        q_.erase(std::remove_if(q_.begin(),q_.end(),[now](const FarShell& f){ return f.due<=now; }),q_.end());
-        std::stable_sort(due.begin(),due.end(),[](const FarShell& a,const FarShell& b){ return a.due<b.due; });
+    std::vector<Shot> TakeDue(std::uint64_t now) {
+        std::vector<Shot> due;
+        if(q_.empty() || q_.begin()->first>now)return due;
+        const auto end=q_.upper_bound(now);
+        due.reserve(static_cast<std::size_t>(std::distance(q_.begin(),end)));
+        for(auto it=q_.begin();it!=end;++it)due.push_back(std::move(it->second));
+        q_.erase(q_.begin(),end);
         return due;
     }
-    std::size_t Size() const noexcept { return q_.size(); }
-    void Clear() noexcept { q_.clear(); }
+    std::size_t Size() const noexcept {return q_.size();}
+    void Clear() noexcept {q_.clear();}
 private:
-    std::vector<FarShell> q_;
+    std::multimap<std::uint64_t,Shot> q_;
 };
+using FarShells=FarQueue<FarShell>;
 // ---------------------------------------------------------------------------------------------------- the STREAM file
 // pylib/streamworld.py (docs/re/streamworld-re.md §11, docs/notes/streamworld-data.md §4.10), two kinds behind one 40-byte header
 // '<4sIIIffIffHH' (the version the kind's own, the last word the kind):

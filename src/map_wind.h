@@ -28,6 +28,7 @@ struct Input {
     std::uint64_t mission=0,serial=0;
     double seconds=0;
     float dt=0.f;
+    float datum=0;             // mission-space reference, snapshotted on the simulation thread
     Value inflow{};
     float rain=0;
     std::shared_ptr<const windground::Map> ground;

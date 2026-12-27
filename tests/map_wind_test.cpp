@@ -75,6 +75,27 @@ void Field() {
     ++i.mission;const auto empty=Advance(solver,i);
     Check(empty->stats.maxHeat==0 && empty->stats.peakSpeed==0,"new mission discards residual heat and flow");
 }
+void Elevation() {
+    // A heat source at 8 km may have a local Y of 2 m or 8002 m.
+    // The terrain reference and the atmospheric datum must add up once.
+    const auto rise=[](float datum,float terrain) {
+        auto in=Start();in.datum=datum;
+        auto ground=std::make_shared<windground::Map>();
+        ground->nx=ground->nz=40;ground->revision=1;
+        ground->cells.assign(1600,windground::Cell{terrain,0.f,true});
+        in.ground=ground;
+        in.forces.push_back({{4,terrain+2,4},19,{0,0,0,30},0});
+        Solver solver;
+        const auto field=Advance(solver,in);
+        Check(field->grid->datum==datum,"wind grid retains its own altitude datum");
+        return field->At(4,terrain+2,4).flow.y;
+    };
+    const float sea=rise(0,0),summit=rise(8000,0);
+    Check(summit>sea*1.1f && sea>0,"same local heating rises faster in the high mountain atmosphere");
+    Check(Near(summit,rise(0,8000),.00001f) && Near(summit,rise(7000,1000),.00001f) &&
+          Near(sea,rise(8000,-8000),.00001f),"terrain relief and spawn datum agree");
+    std::printf("map plume sea %.6f m/s, 8 km %.6f m/s\n",double(sea),double(summit));
+}
 void Facade() {
     Input in=Start();in.inflow={5.f,0,0,0};
     auto map=std::make_shared<buildingair::Scene>();
@@ -203,7 +224,7 @@ void Wide() {
 } // namespace
 
 int main() {
-    Field();Facade();HeatExchange();IndexedCity();Wide();
+    Field();Elevation();Facade();HeatExchange();IndexedCity();Wide();
     std::printf("map wind: %d checks passed\n",tests);
     return 0;
 }

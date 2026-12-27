@@ -1039,12 +1039,15 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
             // Upload with the existing mask, only on a solver tick. The
             // field origins can be kilometres apart in split screen.
             BoundaryConstants environment{};
+            // This frame can be in flight while the game loads the next
+            // geography. Use the datum of its own wind snapshot.
+            const float datum=f.ambient.grid && std::isfinite(f.ambient.grid->datum) ? f.ambient.grid->datum : 0.f;
             UINT used=0;
             for(unsigned eye=0;eye<fields;++eye) {
                 environment.grids[eye]=f.walls[eye];
                 const float bottom=eye ? k.second[1] : k.origin[1];
                 for(unsigned y=0;y<boundary::kHeight;++y)
-                    environment.layers[eye][y]=atmo::LayerAt(atmo::Altitude(bottom+float(y)-f.ambient.moved[1]));
+                    environment.layers[eye][y]=atmo::LayerAt(bottom+float(y)-f.ambient.moved[1]+datum);
                 try {BinWindows(bins_[eye],f.ambient.windows[eye],eye ? k.second : k.origin);}
                 catch(...) {return fail();}
                 for(unsigned tile=0;tile<128;++tile) {

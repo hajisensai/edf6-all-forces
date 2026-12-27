@@ -110,6 +110,20 @@ void Pressure() {
     Check(f.out.vents.empty() && !f.out.stats.open && !f.out.stats.maxWindowSpeed,"destruction clears prior jets");
     f.in.buildings.reset();f.Update();Check(f.out.vents.empty(),"no map no ventilation");
 }
+void Elevation() {
+    auto wind=[](float datum,float floor) {
+        Fixture f;f.in.datum=datum;
+        for(auto& b:f.scene->blocks)b.center[1]+=floor;
+        for(auto& o:f.scene->openings)o.center[1]+=floor;
+        for(unsigned i=0;i<256;++i)f.grid->values[i].x=floor;
+        for(unsigned i=0;i<f.pressure.size();++i)f.pressure[i]=(i%16<8 ? 5.f : -5.f);
+        f.Update();
+        return f.JetAt(2).speed;
+    };
+    const float sea=wind(0,0),hill=wind(8053,0);
+    Check(hill>sea*1.4f && Near(hill,wind(0,8053)) && Near(sea,wind(8053,-8053)),
+          "same pressure drop uses absolute altitude density, including low valleys");
+}
 void Thermal() {
     Fixture f;f.scene->openings.resize(1);
     f.Pulse(2,60);f.Update();
@@ -336,7 +350,7 @@ void Stress(unsigned count,bool timing) {
 } // namespace
 int main(int argc,char** argv) {
     const bool timing=argc==2 && std::strcmp(argv[1],"--timing")==0;
-    Pressure();Thermal();Buildings();Partitions();DoorNetwork();NetworkStress(timing ? 20000 : 1000);Coupled();Stress(64,timing);Stress(800,timing);Stress(13058,timing);
+    Pressure();Elevation();Thermal();Buildings();Partitions();DoorNetwork();NetworkStress(timing ? 20000 : 1000);Coupled();Stress(64,timing);Stress(800,timing);Stress(13058,timing);
     std::printf("wind_vents: %u checks passed\n",tests);
     return 0;
 }

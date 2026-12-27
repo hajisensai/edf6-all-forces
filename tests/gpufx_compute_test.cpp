@@ -179,6 +179,15 @@ void WorldWind(ID3D11Device* device,ID3D11DeviceContext* context,pD3DCompile com
     const auto baseAir=crew::atmo::LayerAt(0.f);
     const float extra=.05f*(baseAir.Buoyancy(10.f)-baseAir.Buoyancy(5.f));
     CHECK(std::abs(warmer.rows[0].sample[3]-5.f)<.0001f && std::abs(warmer.rows[0].sample[1]-extra)<.00005f);
+    // A new map can place the entire local field high above sea level.
+    // An asynchronous frame must use its own immutable map, not a global.
+    auto alpine=std::make_shared<Grid>(*changed);alpine->datum=8053.f;
+    ducts.clear=true;ducts.ambient.grid=alpine;
+    const auto mountain=sample();
+    const auto highAir=crew::atmo::LayerAt(8053.f);
+    const float rise=.05f*(highAir.Buoyancy(10.f)-highAir.Buoyancy(5.f));
+    CHECK(std::abs(mountain.rows[0].sample[1]-rise)<.00005f && rise>extra*1.1f);
+    std::printf("snapshot buoyancy sea %.6f, mountain %.6f m/s\n",double(extra),double(mountain.rows[0].sample[1]));
     // Two domains. Only the last opening in the crowded domain injects air.
     // A solid wall one cell behind the opening may not receive injected heat.
     ducts.ambient.grid.reset();ducts.sources={};

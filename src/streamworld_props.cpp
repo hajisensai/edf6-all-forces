@@ -2371,7 +2371,7 @@ void StreamWorldPropsPrime(const streamworld::fringe::Landscape* land,std::int32
 // Game thread, outside the terrain lock. Use the same immutable catalogue
 // as spawn clearance, without creating a body, loading a model or claiming
 // a terrain slot. Post goes through host sequencing and late-join replay.
-void StreamWorldPropsFarBlast(const sw::FarShell& shot) noexcept {
+void StreamWorldPropsFarBlast(const sw::FarShell& shot,bool native) noexcept {
     if(!table || refused || !Cfg().streamWorldProps || !Records() || !(shot.damage>0) ||
        !(shot.radius>0 && shot.radius<=sw::kMaxEditRadius) || std::abs(shot.x)>=sp::kMostCoord ||
        std::abs(shot.z)>=sp::kMostCoord || !terraindig::DemolitionStrength(shot.flags))return;
@@ -2381,6 +2381,14 @@ void StreamWorldPropsFarBlast(const sw::FarShell& shot) noexcept {
     if(!open)return;
     try {
         open->Nearby(shot.x,shot.z,shot.radius,[&](const sp::Prop& p,const sp::TemplateView& t) {
+            // Native area damage already processed every attached single
+            // in its collision query. Unloaded neighbours and decorative
+            // far groups still need their persistent per-prop state.
+            if(native) {
+                const auto block=blocks.find(sw::BlockOf(p.x,p.z));
+                if(block!=blocks.end())for(const auto& item:block->second->items)
+                    if(!item.isFar && item.st==St::kPlaced && ItemId(item)==p.id)return;
+            }
             sp::StateEvent e{};
             e.id=p.id;
             if(!sp::BlastState(shot,states.Of(p.id),t.durability,e))return;

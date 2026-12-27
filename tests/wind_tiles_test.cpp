@@ -186,6 +186,18 @@ void JoinWarmMap() {
     const auto joined=Step(solver,in);
     Check(heat>0 && joined->At(128,2,128).flow.heat>.5f*heat,"a late view inherits warm ambient air");
 }
+void Altitude() {
+    TileSurvey survey;TileSolver solver;
+    Input in=Base();in.datum=8053;
+    const float here[]={2,0,3};
+    in.forces={{{20003,4,6099},20,{0,0,0,23},0}};
+    Survey(survey,in,here);auto high=Step(solver,in);
+    Check(high->grid->datum==8053 && high->detail[0] && high->detail[0]->datum==8053 &&
+          high->detail[2] && high->detail[2]->datum==8053,"nested solvers receive the parent altitude reference");
+    in.datum=0;Survey(survey,in,here);auto sea=Step(solver,in);
+    Check(!sea->detail[0]->datum && high->detail[0]->datum==8053 && !sea->stats.tileRestored &&
+          Heat(*sea->detail[0])==0,"new altitude reference cannot reuse old thermal history");
+}
 void RemoteActivity() {
     Input in=Base();in.inflow={};in.bounds={-65536,-65536,131072,131072,0,96,96};
     TileSurvey survey;TileSolver solver;
@@ -281,7 +293,7 @@ void Cost() {
 } // namespace
 
 int main() {
-    FixedAndOpenings();Crossing();Dormancy();JoinWarmMap();RemoteActivity();SplitAndShift();Cost();
+    FixedAndOpenings();Crossing();Dormancy();JoinWarmMap();Altitude();RemoteActivity();SplitAndShift();Cost();
     std::printf("wind tiles: %u checks passed\n",checks);
     return 0;
 }
