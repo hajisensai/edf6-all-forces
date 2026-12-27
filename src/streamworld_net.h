@@ -54,7 +54,7 @@ constexpr std::size_t kTableRows=(td::kMaxPayload-kTableHead)/kEventBytes;
 constexpr std::size_t kHashMessage=kHead+32;           // + u32 count, u32 head, u64 hash; the states': u32 count, u32 head, u64 hash
 constexpr std::size_t kHelloMessage=kHead+4;           // + u32 the run the guest left
 constexpr std::size_t kAskMessage=kHead;
-constexpr std::uint32_t kEnvelopeFormat=0x42540101u; // part of the room and per-map fingerprints
+constexpr std::uint32_t kEnvelopeFormat=0x42540102u; // part of the room and per-map fingerprints
 constexpr std::size_t kShiftMessage=kHead+4+8*2+4;   // + u32 epoch, f64 x,z, u32 battleBlocks
 constexpr std::uint32_t kMostEvents=1u<<20;            // a table past it is refused (37 MB of messages)
 // A block state event: u32 seq, u16 channel, f64 x, f64 z, u16 size, then its data.

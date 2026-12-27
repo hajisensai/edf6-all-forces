@@ -1644,7 +1644,7 @@ const char* RunName(Run r) noexcept {
 std::uint32_t RayBody(const float* a,const float* b,float* hit) noexcept {
     std::uint32_t body=0xFFFFFFFFu;
     if(MapFixedRayBody(a,b,hit,&body)<0.0f)return 0xFFFFFFFFu;
-    return body&0xFFFFFFu;
+    return body;
 }
 // The fixed ground under world (wx, wz): its world y and whether a pool block holds it (else NaN / the map's own).
 // Global terrain may stand several kilometres above or below the spawn.
@@ -1658,7 +1658,7 @@ float GroundY(double wx,double wz,bool* pool) noexcept {
     const std::uint32_t id=RayBody(a,b,hit);
     if(pool)*pool=false;
     if(id==0xFFFFFFFFu)return NAN;
-    if(pool)for(const Block& k:blocks)*pool=*pool || (k.resolved && (k.bodyId&0xFFFFFFu)==id);
+    if(pool)for(const Block& k:blocks)*pool=*pool || (k.resolved && k.bodyId==id);
     return static_cast<float>(static_cast<double>(hit[1])+origin.y);
 }
 // What stands over the streamed ground at (wx, wz), a ray from the sky having met a body that is no pool block: the body, its box (the
@@ -1679,7 +1679,7 @@ void SayOver(double wx,double wz) noexcept {
     for(;over<=kMostOver;++over) {
         id=RayBody(a,b,hit);
         if(id==0xFFFFFFFFu)break;
-        for(const Block& k:blocks)pool=pool || (k.resolved && (k.bodyId&0xFFFFFFu)==id);
+        for(const Block& k:blocks)pool=pool || (k.resolved && k.bodyId==id);
         if(pool)break;
         if(!over){first=id;top=hit[1];}
         a[1]=hit[1]-0.05f;   // from inside it: a convex body, and a mesh's back, are not met again
@@ -1691,9 +1691,10 @@ void SayOver(double wx,double wz) noexcept {
     __try {
         const auto* const g=At<const unsigned char*>(image,0x20B2958);
         const auto* const h=g && Readable(g,0x70) ? At<const unsigned char*>(g,0x68) : nullptr;
-        if(h && Readable(h,kWorldBodyCount+8) && first<At<std::uint32_t>(h,kWorldBodyCount)) {
-            const auto* const body=At<const unsigned char*>(h,kWorldBodies)+static_cast<std::size_t>(first)*kBodyStride;
-            if(Readable(body,kBodyStride)) {
+        const auto index=first&0xFFFFFFu;
+        if(h && Readable(h,kWorldBodyCount+8) && index<At<std::uint32_t>(h,kWorldBodyCount)) {
+            const auto* const body=At<const unsigned char*>(h,kWorldBodies)+static_cast<std::size_t>(index)*kBodyStride;
+            if(Readable(body,kBodyStride) && At<std::uint32_t>(body,kBodyId)==first) {
                 flags=At<std::uint32_t>(body,kBodyFlagsAt);
                 swshift::AabbOf(reinterpret_cast<const float*>(body+kBodyBox),lo,hi);
             }
@@ -1716,7 +1717,7 @@ void SayOver(double wx,double wz) noexcept {
     float root[3]={NAN,NAN,NAN};
     const char* const grown=first==0xFFFFFFFFu ? nullptr : terrainprops::GrownOf(first,root);
     int slot=-1;   // a pool block after all, its body not (or no longer) held as resolved
-    for(std::size_t k=0;k<std::size(blocks);++k)if(first!=0xFFFFFFFFu && (blocks[k].bodyId&0xFFFFFFu)==first)slot=static_cast<int>(k);
+    for(std::size_t k=0;k<std::size(blocks);++k)if(first!=0xFFFFFFFFu && blocks[k].bodyId==first)slot=static_cast<int>(k);
     Log("SWOVER x=%.2f z=%.2f slot=%d body=%u flags=0x%X fixed=%d top=%.4f box=(%.2f,%.2f,%.2f..%.2f,%.2f,%.2f) object=0x%llX object_off=%.2f object_box=%.2f bodies=%d under=%.4f under_pool=%d grown=%s root_x=%.2f root_y=%.4f root_z=%.2f",
         wx,wz,slot,first,flags,(flags&3u) && !(flags&1u) ? 0 : 1,static_cast<double>(top)+origin.y,lo[0],lo[1],lo[2],hi[0],hi[1],hi[2],static_cast<unsigned long long>(vt),away,apart,over,
         id==0xFFFFFFFFu ? NAN : static_cast<double>(hit[1])+origin.y,pool ? 1 : 0,grown ? grown : "none",
@@ -2513,7 +2514,7 @@ void RearSample(double wx,double wz) {
             float hit[3];
             const auto id=RayBody(a,b,hit);
             const int slot=SlotHolding(key);
-            if(id!=0xFFFFFFFFu && slot>=0 && (blocks[slot].bodyId&0xFFFFFFu)==id && std::abs(hit[1]-wanted)<.12) {
+            if(id!=0xFFFFFFFFu && slot>=0 && blocks[slot].bodyId==id && std::abs(hit[1]-wanted)<.12) {
                 ++verified;break;
             }
         }
@@ -3272,7 +3273,7 @@ void ShiftOrigin() noexcept {
     ShiftDone moved;
     sw::Extent core;
     const bool anchor=MissionExtent(core);
-    if((off[0]!=0.0f || off[2]!=0.0f) && !StreamWorldMoveLocal(off,&moved,anchor ? &from : nullptr)) {
+    if((off[0]!=0.0f || off[2]!=0.0f) && !StreamWorldMoveLocal(off,&moved,to,anchor ? &from : nullptr)) {
         Refuse("the room's origin moved to (%.0f, %.0f) and this game's worlds could not be moved with it",to.x,to.z);
         PutBackAll("refused");
         return;

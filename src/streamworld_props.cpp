@@ -2997,10 +2997,11 @@ void SayGroups() {
     constexpr int kSaid=24;
     int tried=0,out=0;
     const std::uint32_t count=HavokBodyCount();
-    for(std::uint32_t id=1;id<count;++id) {
+    for(std::uint32_t slot=1;slot<count;++slot) {
         HavokBody b;
         layercheck::Rays rays;
-        if(!HavokBodyAt(id,&b) || !layercheck::RaysAt(edf41layer::kEdf6Table.row,b.filter,rays))continue;
+        if(!HavokBodyAtSlot(slot,&b) || !layercheck::RaysAt(edf41layer::kEdf6Table.row,b.filter,rays))continue;
+        const auto id=b.id;
         if(!HavokBodyAdded(id)){++out;continue;}   // made, not in the world: no ray meets it
         ++tried;
         for(int axis=0;axis<3;++axis) {
@@ -3020,7 +3021,7 @@ void SayGroups() {
             const float d=LayerRay(from,to,rays.other,hit,&body);
             const bool known=d>=0.0f && HavokBodyAt(body,&met);
             Log("SWPTEST group passed body=%06X layer=%u filter=%08X kind=%s at=(%.2f,%.2f,%.2f) met=%06X d=%.2f met_filter=%08X",id,b.filter&0x1Fu,b.filter,b.kind,
-                b.at[0],b.at[1],b.at[2],known ? body&0xFFFFFFu : 0u,d,known ? met.filter : 0u);
+                b.at[0],b.at[1],b.at[2],known ? body : 0u,d,known ? met.filter : 0u);
         }
     }
     // None of the game's own can be met here: the box put in for it when the view was set (FallStep), where nothing else is.

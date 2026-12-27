@@ -136,7 +136,7 @@ bool Vec(void* b,std::size_t fn,float* out) noexcept {
     std::memcpy(out,v,12);
     return std::isfinite(out[0]+out[1]+out[2]);
 }
-std::uint32_t IdOf(const void* b) noexcept { return b && Readable(b,kBodyIdAt+4) ? At<std::uint32_t>(b,kBodyIdAt)&kNoBody : kNoBody; }
+std::uint32_t IdOf(const void* b) noexcept { return b && Readable(b,kBodyIdAt+4) ? At<std::uint32_t>(b,kBodyIdAt) : kNoBody; }
 
 }  // namespace
 
@@ -398,7 +398,7 @@ static bool ResolveTarget(const void* object,std::uint32_t body,Target* out,bool
             void* b=BodyOf(body);
             if(!Dynamic(b))return false;
             Target t;
-            t.body=body&kNoBody;t.kind=Kind::body;t.kg=MassOf(b);
+            t.body=body;t.kind=Kind::body;t.kg=MassOf(b);
             if(!(t.kg>0.0f) || !std::isfinite(t.kg))return false;
             t.radius=SizeOf(t.kg);
             *out=t;
@@ -415,14 +415,14 @@ static bool ResolveTarget(const void* object,std::uint32_t body,Target* out,bool
         if(o[kDead]) {
             if(CorpseTarget(o,body,out))return true;
         } else if(LiveTarget(o,vt,out,poseOnly)) {
-            out->body=body&kNoBody;
+            out->body=body;
             return true;
         }
         // Anything else: the body the ray hit, if the physics moves it (a container, a map object).
         void* b=BodyOf(body);
         if(!Dynamic(b))return false;
         Target t;
-        t.obj=ObjRef::Of(o);t.body=body&kNoBody;t.kind=Kind::body;t.kg=MassOf(b);
+        t.obj=ObjRef::Of(o);t.body=body;t.kind=Kind::body;t.kg=MassOf(b);
         if(!(t.kg>0.0f) || !std::isfinite(t.kg))return false;
         t.radius=SizeOf(t.kg);
         *out=t;
@@ -453,9 +453,9 @@ bool Live(const Target& t) noexcept {
         void* b=BodyOf(t.body);
         if(!Dynamic(b))return false;
         if(t.obj.obj)return reinterpret_cast<BodyObjectFn>(image+kBodyObject)(t.body)==t.obj.obj;
-        // An ownerless one (a debris piece) has nothing else to tell it by: its id is the physics' slot, freed and given
-        // again. Its own mass (the physics' inverse mass, never changed for a body) is the first test, its place the next
-        // (Update: no body moves further in a frame than kMostJump allows).
+        // The native lookup checked the complete id. For debris with no
+        // owner, also keep the mass and position continuity checks in
+        // case the generation eventually wraps.
         const float kg=MassOf(b);
         return std::isfinite(kg) && std::fabs(kg-t.kg)<=t.kg*kSameMass;
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}

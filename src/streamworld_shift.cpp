@@ -428,6 +428,7 @@ Anchors anchors[2];
 std::vector<PlacedField> placedFields;
 namespace point=streamworld::point;
 std::atomic<std::uint64_t> pointOrigin{0};
+std::atomic<std::uint64_t> tracedOrigin{0};
 std::atomic<bool> pointsReady{false};
 void* pointStock[2]{};
 unsigned __fastcall MissionDistance(const unsigned char* factor) {
@@ -441,7 +442,13 @@ bool __fastcall ScriptPoint(const void* list,float* matrix,const void* name) {
     const auto origin=pointOrigin.load(std::memory_order_acquire);
     if(origin) {
         auto* mgr=At<const unsigned char*>(image,missionpoint::kMissionMgr);
-        if(mgr)point::Local(origin,mgr+missionpoint::kPoints,list,matrix);
+        if(mgr && matrix && mgr+missionpoint::kPoints==list) {
+            const float x=matrix[12],z=matrix[14];
+            point::Local(origin,mgr+missionpoint::kPoints,list,matrix);
+            if(tracedOrigin.load(std::memory_order_relaxed)!=origin &&
+               tracedOrigin.exchange(origin,std::memory_order_relaxed)!=origin)
+                Log("SWPOINT entry=%u world_x=%.3f world_z=%.3f local_x=%.3f local_z=%.3f",Entry,x,z,matrix[12],matrix[14]);
+        }
     }
     return true;
 }
@@ -773,7 +780,7 @@ static void SayOutside(const Oob& o) noexcept {
         best ? static_cast<unsigned long long>(At<std::uintptr_t>(best,0)-reinterpret_cast<std::uintptr_t>(image)) : 0ull,bestD);
 }
 
-bool StreamWorldShiftReady() noexcept { return PrintsOk() && Holder(0)!=nullptr; }
+bool StreamWorldShiftReady() noexcept { return StreamWorldMissionPointsReady() && PrintsOk() && Holder(0)!=nullptr; }
 
 bool StreamWorldMissionPointsReady() noexcept { return pointsReady.load(std::memory_order_acquire); }
 bool InstallStreamWorldMissionPoints() noexcept {
@@ -816,13 +823,15 @@ void StreamWorldTrackPlaced(unsigned char* fmex,bool attached) noexcept {
 }
 void StreamWorldClearPlaced() noexcept {
     pointOrigin.store(0,std::memory_order_release);
+    tracedOrigin.store(0,std::memory_order_relaxed);
     placedFields.clear();
     for(auto& world:anchors)world={};
 }
 
 // `keepBox`: the worlds' boxes stay round the new origin (the runtime's); false: they go with everything, the move area too (the
 // probe's, on a map whose box is no wider than its ground).
-static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox,const streamworld::OriginEpoch* from=nullptr) noexcept {
+static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox,const streamworld::OriginEpoch* from=nullptr,
+                           const streamworld::OriginEpoch* destination=nullptr) noexcept {
     unsigned char* const holders[2]={Holder(0),Holder(1)};
     if(!PrintsOk() || !holders[0])return false;
     alignas(16) const float by[4]={off[0],off[1],off[2],0.0f};
@@ -859,9 +868,11 @@ static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox,const s
     if(from) {
         for(int w=0;w<2;++w)anchors[w]=std::move(next[w]);
         RebasePlaced(*from,by,bounds[0]);
-        if(StreamWorldMissionPointsReady())
-            pointOrigin.store(point::Origin(from->x-by[0],from->z-by[2]),std::memory_order_release);
     }
+    // Even a wholly geographic map spawns later waves from RMPA.
+    // Publish the destination once, independently of FMEX anchoring.
+    // Never subtract a delta from an already shifted script pose.
+    if(destination)pointOrigin.store(point::Origin(destination->x,destination->z),std::memory_order_release);
     MoveGameSide(by,m,!keepBox);
     TellOriginShifted(by);
     if(done) {
@@ -873,8 +884,10 @@ static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox,const s
     return true;
 }
 
-bool StreamWorldMoveLocal(const float* off,ShiftDone* done,const streamworld::OriginEpoch* from) noexcept {
-    return MoveEverything(off,done,true,from);
+bool StreamWorldMoveLocal(const float* off,ShiftDone* done,const streamworld::OriginEpoch& destination,
+                          const streamworld::OriginEpoch* nativeFrom) noexcept {
+    return StreamWorldMissionPointsReady() && streamworld::ValidOrigin(destination) &&
+           MoveEverything(off,done,true,nativeFrom,&destination);
 }
 
 // --- the creeping tank probe (creep_probe_logic.h, docs/re/streamworld-re.md §14.9) ---
@@ -1210,6 +1223,7 @@ void StreamWorldShiftTick() noexcept {
 
 void ResetStreamWorldShift() noexcept {
     pointOrigin.store(0,std::memory_order_release);
+    tracedOrigin.store(0,std::memory_order_relaxed);
     if(run.phase!=Phase::kIdle)Log("SWSHIFT stop: the mission ended during the run");
     run=Run{};
     CreepStop(creepRun.phase!=CreepPhase::kIdle ? "the mission ended during the run" : nullptr);

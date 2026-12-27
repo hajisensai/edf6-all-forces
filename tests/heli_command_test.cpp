@@ -109,6 +109,45 @@ int main() {
     int checks=0;
     auto check=[&](bool ok,const char* what){++checks;if(!ok){std::printf("FAIL %s\n",what);std::exit(1);}};
     {
+        // Exact production collector decode and hknpWorld layout. Reuse
+        // slot 1, preserving its index and changing only its generation.
+        constexpr std::uint32_t first=0xAB000001u,next=0xAC000001u;
+        RayHits hits{};
+        Put<int>(hits.raw,0x0C,1);Put<float>(hits.raw,0x50,.5f);Put<std::uint32_t>(hits.raw,0x78,first);
+        const float a[3]{},b[3]={0,0,8};
+        std::uint32_t id=0;
+        check(ReadRayHit(hits,a,b,nullptr,nullptr,nullptr,&id)==4.f && id==first,
+              "a native hit preserves the complete body id");
+        alignas(16) unsigned char global[0x70]{},holder[0x60]{},data[kBodySize*2]{};
+        auto* world=holder+0x20;
+        auto* live=data+kBodySize;
+        auto* saved=image;
+        image=static_cast<unsigned char*>(VirtualAlloc(nullptr,kHavokGlobal+8,MEM_RESERVE,PAGE_READWRITE));
+        check(image && VirtualAlloc(image+kHavokGlobal,8,MEM_COMMIT,PAGE_READWRITE),"reserve the fake world pointer");
+        Put<void*>(image,kHavokGlobal,global);Put<void*>(global,0x68,holder);
+        Put<void*>(world,0,image+kWorldVtbl);Put<void*>(world,kWorldBodies,data);
+        Put<std::uint32_t>(world,kWorldBodyCount,2);
+        Put<std::uint32_t>(live,kBodyFlags,2);Put<std::uint32_t>(live,kBodyId,first);
+        Put<std::uint32_t>(live,0x8C,11);Put<float>(live,0x34,45.f);
+        const bool wasReady=bodyOk;bodyOk=true;
+        HavokBody report{};
+        check(HavokBodyAt(id,&report) && report.id==first && report.at[1]==45.f && report.filter==11 &&
+              BodyKind(id)==mapfloor::Body::moving,"complete ray id resolves the hit body");
+        check(!HavokBodyAt(1,&report) && !HavokBodyAtSlot(id,&report) && !HavokBodyAtSlot(2,&report) &&
+              !HavokBodyAt(0xFFFFFFFFu,&report),"a slot is not an id and sentinel/out-of-range slots fail");
+        check(HavokBodyAtSlot(1,&report) && report.id==first,"explicit enumeration returns the current full id");
+        Put<std::uint32_t>(live,kBodyId,next);Put<std::uint32_t>(live,kBodyFlags,1);
+        check(!HavokBodyAt(id,&report) && !HavokBodyAdded(id) && BodyKind(id)==mapfloor::Body::unknown,
+              "a stale ray never resolves the replacement occupant");
+        check(HavokBodyAt(next,&report) && report.id==next && BodyKind(next)==mapfloor::Body::fixed,
+              "the new generation is live under its own id");
+        Put<std::uint32_t>(live,kBodyFlags,0);
+        check(!HavokBodyAt(next,&report) && !HavokBodyAtSlot(1,&report),"a freed slot is never live");
+        Put<std::uint32_t>(live,kBodyFlags,1);Put<std::uint32_t>(live,kBodyId,0xAB000000u);
+        check(!HavokBodyAtSlot(1,&report),"enumeration checks a slot's recorded index");
+        bodyOk=wasReady;VirtualFree(image,0,MEM_RELEASE);image=saved;
+    }
+    {
         // The optional roof and landing probes share FlyLog's exact interval.
         alignas(16) unsigned char body[0x2100]{};
         Heli pilot{};pilot.top=32.0f;pilot.loggedAt=4000;

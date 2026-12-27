@@ -355,6 +355,20 @@ struct alignas(16) RayInput { float from[4],to[4]; std::uint32_t filter,unk24; s
 static_assert(sizeof(RayInput)==0x30,"EdfRayInput");
 struct alignas(16) RayHits { unsigned char raw[0xA0]; };
 
+// The ground and object collectors use the same result layout.
+inline float ReadRayHit(const RayHits& col,const float* a,const float* b,float* hit,std::uint32_t* flags,
+                        float* normal,std::uint32_t* body) noexcept {
+    if(*reinterpret_cast<const std::int32_t*>(col.raw+0x0C)==0)return -1.0f;
+    const float f=*reinterpret_cast<const float*>(col.raw+0x50);
+    if(!std::isfinite(f) || f<0.0f || f>1.0f)return -1.0f;
+    if(hit)std::memcpy(hit,col.raw+0x30,12);
+    if(flags)std::memcpy(flags,col.raw+0x9C,4);
+    if(normal)std::memcpy(normal,col.raw+0x40,12);
+    if(body)std::memcpy(body,col.raw+0x78,4);
+    const float d[3]={b[0]-a[0],b[1]-a[1],b[2]-a[2]};
+    return f*std::sqrt(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]);
+}
+
 // Metres along a->b to the nearest terrain/building, or -1 with none (or no physics world). `hit`
 // receives the point. `any`: the nearest hit of any kind instead (log only); `flags` gets its flags.
 // `filter`: the ray's collision filter (its layer; kMapLayer the game's map ray).
@@ -372,15 +386,7 @@ float CastRay(const float* a,const float* b,float* hit=nullptr,bool any=false,st
     *reinterpret_cast<const void**>(col.raw)=image+(any ? kHitVtbl : kGroundVtbl);
     reinterpret_cast<void(*)(void*)>(image+kHitReset)(&col);
     reinterpret_cast<void(*)(void*,void*,const RayInput*)>(image+kCastRay)(g+0x10,&col,&in);
-    if(*reinterpret_cast<const std::int32_t*>(col.raw+0x0C)==0)return -1.0f;
-    const float f=*reinterpret_cast<const float*>(col.raw+0x50);
-    if(!std::isfinite(f) || f<0.0f || f>1.0f)return -1.0f;
-    if(hit)std::memcpy(hit,col.raw+0x30,12);
-    if(flags)std::memcpy(flags,col.raw+0x9C,4);
-    if(normal)std::memcpy(normal,col.raw+0x40,12);
-    if(body)std::memcpy(body,col.raw+0x78,4);
-    const float d[3]={b[0]-a[0],b[1]-a[1],b[2]-a[2]};
-    return f*std::sqrt(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]);
+    return ReadRayHit(col,a,b,hit,flags,normal,body);
 }
 
 // What a hit body is (map_floor.h Body): its flags read from hknpWorld's body array. The world is *(g+0x68)+0x20
@@ -397,20 +403,25 @@ const Signature kBodySignatures[]={
     {kBodyMotionType,{0x8B,0x48,0x54,0xF6,0xC1,0x01,0x74,0x04,0x33,0xC0},10},
 };
 bool bodyOk=false;
-// The world's body of that id, null when there is none (or the world is not as read).
-const unsigned char* FindBody(std::uint32_t id) noexcept {
-    if(!bodyOk)return nullptr;
+// A slot is only an address calculation. The ID at +0x50 also has
+// generation bits (0xDAC200 compares the entire word).
+const unsigned char* BodySlot(std::uint32_t index) noexcept {
+    if(!bodyOk || index>=0xFFFFFFu)return nullptr;
     const auto g=At<unsigned char*>(image,kHavokGlobal);
     if(!Readable(g,0x70))return nullptr;
     const auto holder=At<unsigned char*>(g,0x68);
     if(!holder || !Readable(holder+0x20,kWorldBodyCount+4))return nullptr;
     const unsigned char* world=holder+0x20;
     if(At<const unsigned char*>(world,0)!=image+kWorldVtbl)return nullptr;
-    const std::uint32_t index=id&0xFFFFFFu;
     const auto bodies=At<const unsigned char*>(world,kWorldBodies);
-    if(index==0xFFFFFFu || index>=At<std::uint32_t>(world,kWorldBodyCount) || !bodies)return nullptr;
+    if(index>=At<std::uint32_t>(world,kWorldBodyCount) || !bodies)return nullptr;
     const unsigned char* b=bodies+static_cast<std::size_t>(index)*kBodySize;
-    return Readable(b,kBodySize) && (At<std::uint32_t>(b,kBodyId)&0xFFFFFFu)==index ? b : nullptr;
+    return Readable(b,kBodySize) && (At<std::uint32_t>(b,kBodyFlags)&3u) ? b : nullptr;
+}
+// Never promote a saved hit to the object currently occupying its slot.
+const unsigned char* FindBody(std::uint32_t id) noexcept {
+    const auto b=BodySlot(id&0xFFFFFFu);
+    return b && At<std::uint32_t>(b,kBodyId)==id ? b : nullptr;
 }
 mapfloor::Body BodyKind(std::uint32_t id) noexcept {
     const unsigned char* const b=FindBody(id);
@@ -4394,7 +4405,7 @@ float MapFixedRayBody(const float* a,const float* b,float* hit,std::uint32_t* bo
 }
 // The nearest object body along a->b: layer 11, the one the bullets' object query filters with (docs/re/bullet-pass-re.md
 // §2 step 1b), with the plain nearest-hit collector (kHitVtbl: every hit, not the ground filter's). Metres to it, -1 with
-// none; `hit` the point, `body` its id (collector +0x78, 24 bits; docs/re/raycast-re.md §2.2).
+// none; `hit` the point, `body` its complete id (collector +0x78, including the generation).
 float ObjectRay(const float* a,const float* b,float* hit,std::uint32_t* body) noexcept {
     return LayerRay(a,b,kObjectLayer,hit,body);
 }
@@ -4454,23 +4465,30 @@ float AircraftObstacleRay(const float* a,const float* b,const void* aircraft,con
         [&](float* point,std::uint32_t* body) {return CastRay(a,b,point,false,nullptr,kMapLayer,nullptr,body);},
         [](std::uint32_t id) {return BodyKind(id)==mapfloor::Body::moving;});
 }
-bool HavokBodyAt(std::uint32_t id,HavokBody* out) noexcept {
+static bool DescribeBody(const unsigned char* b,std::uint32_t id,HavokBody* out) noexcept {
     constexpr std::size_t kPlace=0x30,kFilter=0x8C;   // hknpBody: its transform's translation, its filter info (0x11B1240)
-    const unsigned char* const b=FindBody(id);
-    if(!b)return false;
+    if(!b || !out)return false;
     const mapfloor::Body kind=mapfloor::BodyOf(At<std::uint32_t>(b,kBodyFlags));
     if(kind==mapfloor::Body::unknown)return false;
-    out->id=id&0xFFFFFFu;out->filter=At<std::uint32_t>(b,kFilter);
+    out->id=id;out->filter=At<std::uint32_t>(b,kFilter);
     std::memcpy(out->at,b+kPlace,sizeof out->at);
     out->kind=kind==mapfloor::Body::fixed ? "fixed" : "moving";
     return true;
 }
-bool HavokBodyAdded(std::uint32_t id) noexcept {
-    const unsigned char* const b=FindBody(id);
+bool HavokBodyAt(std::uint32_t id,HavokBody* out) noexcept {
+    return DescribeBody(FindBody(id),id,out);
+}
+bool HavokBodyAtSlot(std::uint32_t slot,HavokBody* out) noexcept {
+    const auto b=BodySlot(slot);
     if(!b)return false;
+    const auto id=At<std::uint32_t>(b,kBodyId);
+    return (id&0xFFFFFFu)==slot && DescribeBody(b,id,out);
+}
+bool HavokBodyAdded(std::uint32_t id) noexcept {
+    if(!FindBody(id))return false;
     __try {
         void* const world=At<unsigned char*>(At<unsigned char*>(image,kHavokGlobal),0x68)+0x20;   // read by FindBody
-        return reinterpret_cast<int(__fastcall*)(void*,std::uint32_t)>(At<void* const*>(world,0)[0x70/8])(world,At<std::uint32_t>(b,kBodyId))!=0;
+        return reinterpret_cast<int(__fastcall*)(void*,std::uint32_t)>(At<void* const*>(world,0)[0x70/8])(world,id)!=0;
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 std::uint32_t HavokBodyCount() noexcept {
@@ -4480,21 +4498,9 @@ std::uint32_t HavokBodyCount() noexcept {
     return At<std::uint32_t>(holder+0x20,kWorldBodyCount);
 }
 float LayerRay(const float* a,const float* b,std::uint32_t filter,float* hit,std::uint32_t* body) noexcept {
-    if(!rayOk)return -1.0f;
-    const auto g=At<unsigned char*>(image,kHavokGlobal);
-    if(!Readable(g,0x70) || !At<const void*>(g,0x68))return -1.0f;
-    const RayInput in{{a[0],a[1],a[2],1.0f},{b[0],b[1],b[2],1.0f},filter,0,0};
-    RayHits col{};
-    *reinterpret_cast<const void**>(col.raw)=image+kHitVtbl;
-    reinterpret_cast<void(*)(void*)>(image+kHitReset)(&col);
-    reinterpret_cast<void(*)(void*,void*,const RayInput*)>(image+kCastRay)(g+0x10,&col,&in);
-    if(*reinterpret_cast<const std::int32_t*>(col.raw+0x0C)==0)return -1.0f;
-    const float f=*reinterpret_cast<const float*>(col.raw+0x50);
-    if(!std::isfinite(f) || f<0.0f || f>1.0f)return -1.0f;
-    if(hit)std::memcpy(hit,col.raw+0x30,12);
-    if(body)*body=*reinterpret_cast<const std::uint32_t*>(col.raw+0x78)&0xFFFFFFu;
-    const float d[3]={b[0]-a[0],b[1]-a[1],b[2]-a[2]};
-    return f*std::sqrt(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]);
+    // Same nearest-hit collector as an unfiltered CastRay. Its +0x78
+    // is passed verbatim to 0x108260 / 0x11AD2E0 and damage filters.
+    return CastRay(a,b,hit,true,nullptr,filter,nullptr,body);
 }
 // The floor along a map ray (map_floor.h): the hits on a triangle's back skipped once the normals are known to be the
 // triangles' own. Learned from the player's floor (LearnMapNormals): `own` is kept for the run (it is the engine's, not

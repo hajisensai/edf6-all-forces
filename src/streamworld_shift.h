@@ -28,9 +28,10 @@ struct ShiftDone { double us=0;unsigned objects=0,rounds=0,kept=0,out=0,boxes=0;
 // positions (origin_shift.h). Not the move area (it is the box's: the same round every origin), nor what streamworld.cpp draws
 // (its blocks' chunks). Game thread, outside the
 // physics steps. False: nothing was moved.
-// A mission with a native core supplies the current origin so that fixed
-// shapes parked beyond the active window can return to their true positions.
-bool StreamWorldMoveLocal(const float* off,ShiftDone* done,const streamworld::OriginEpoch* from=nullptr) noexcept;
+// All streamed missions publish the absolute destination for RMPA lookups.
+// Only a native core needs the source for restoration of fixed shapes.
+bool StreamWorldMoveLocal(const float* off,ShiftDone* done,const streamworld::OriginEpoch& destination,
+                          const streamworld::OriginEpoch* nativeFrom=nullptr) noexcept;
 // Every GameObject's local position, handed to `see`; how many.
 unsigned StreamWorldEachObject(void* ctx,void(*see)(void*,const float*)) noexcept;
 // Where a car's hull stands in world 0 (its body's origin, local) and which way it points (radians about up): the probes'. False: unread.

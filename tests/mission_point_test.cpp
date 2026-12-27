@@ -72,6 +72,15 @@ void Poses(const void* mission,const void* other) {
         spoint::Local(origin,mission,mission,shifted);
         Check(std::memcmp(shifted,stock,12*sizeof(float))==0 && shifted[12]==68+49152 && shifted[13]==stock[13] &&
               shifted[14]==-168-12288 && shifted[15]==stock[15],"only horizontal translation changes");
+        // Include a repeated destination (world expansion without a
+        // lateral move), a late arrival, a reverse traversal and home.
+        for(const double x:{36864.,56320.,90112.,121856.,121856.,90112.,56320.,-32768.,0.}) {
+            const double z=x==0. ? 0. : -10240.;
+            Check(call(mission,shifted,&name),"subsequent wave obtains a fresh pose");
+            spoint::Local(spoint::Origin(x,z),mission,mission,shifted);
+            Check(shifted[12]+x==stock[12] && shifted[14]+z==stock[14] && shifted[13]==stock[13] &&
+                  !std::memcmp(stock,shifted,12*sizeof(float)),"absolute script point survives repeated shifts, return and retry");
+        }
         Check(call(mission,shifted,&name) && std::memcmp(shifted,stock,sizeof stock)==0,"raw point is intact on return");
     }
 }
@@ -91,7 +100,7 @@ void DistanceEvents() {
     put(factor,0x50,101.f);put(factor,0x58,-53.f);put(factor,0x60,5.f);
     unsigned char original[sizeof factor];
     std::memcpy(original,factor,sizeof factor);
-    for(const double x:{0.,49152.,-32768.})for(const double z:{0.,-10240.,24576.}) {
+    for(const double x:{0.,49152.,56320.,90112.,121856.,121856.,56320.,-32768.,0.})for(const double z:{0.,-10240.,24576.}) {
         const auto origin=spoint::Origin(x,z);
         put(actor,0x90,static_cast<float>(101.-x+3.));
         put(actor,0x98,static_cast<float>(-53.-z+4.));

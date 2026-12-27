@@ -21,10 +21,11 @@ struct RagdollAnchor {
     static constexpr std::uint32_t none=0xFFFFFFu;
     std::uint32_t hit,body=none;
     float largest=0.f;
-    explicit RagdollAnchor(std::uint32_t requested) noexcept:hit(requested&none){}
+    explicit RagdollAnchor(std::uint32_t requested) noexcept:hit(requested){}
     void Consider(std::uint32_t id,float kg) noexcept {
-        id&=none;
-        if(id==none || !(kg>0.f) || !std::isfinite(kg))return;
+        if((id&none)==none || !(kg>0.f) || !std::isfinite(kg))return;
+        // A reused slot cannot supply a missing hit, even as a fallback.
+        if(id!=hit && (id&none)==(hit&none))return;
         if(id==hit || ((body==none || body!=hit) && kg>largest)) {
             body=id;
             largest=kg;
