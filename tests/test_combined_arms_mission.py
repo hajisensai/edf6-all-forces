@@ -15,6 +15,48 @@ import steel_airfield
 
 
 class CombinedArmsMissionTest(unittest.TestCase):
+    def test_preview_only_places_checked_files_and_restores_after_error(self):
+        import hashlib
+        import json
+        from pathlib import Path
+        import tempfile
+        import zipfile
+        import steel_preview as preview
+        with tempfile.TemporaryDirectory() as temp, patch('drive.game_pids', return_value=[]):
+            game = Path(temp)
+            (game/'EDF.dll').write_bytes(b'matched')
+            mods = game/'Mods'
+            (mods/'Plugins').mkdir(parents=True)
+            (mods/'MAP').mkdir()
+            (mods/preview.MAP).write_bytes(b'map')
+            (mods/preview.INI).write_bytes(b'[VehicleCrew]\r\nEnabled=1\r\n')
+            (mods/preview.PLUGINS[0]).write_bytes(b'daily')
+            before = {p:p.read_bytes() for p in mods.rglob('*') if p.is_file()}
+            files = {p:p.encode() for p in preview.PLUGINS}
+            bundle = game/'test.zip'
+            info = dict(version=1, engine=preview.digest(game/'EDF.dll'), tested_map=preview.digest(mods/preview.MAP),
+                        files={p:hashlib.sha256(data).hexdigest() for p,data in files.items()})
+            with zipfile.ZipFile(bundle,'w') as z:
+                z.writestr('candidate.json', json.dumps(info))
+                for name,data in files.items():
+                    z.writestr(name, data)
+            meta, loaded = preview.archive_parts(bundle,game)
+            self.assertEqual(files, loaded)
+            preview.prepare(mods,meta,loaded,preview.DX12)
+            with self.assertRaisesRegex(RuntimeError,'interrupted launch'):
+                with preview.session(str(game),loaded):
+                    for rel,data in loaded.items():
+                        self.assertEqual((mods/rel).read_bytes(),data)
+                    self.assertFalse((mods/'Plugins/EDF6Autopilot.dll').exists())
+                    raise RuntimeError('interrupted launch')
+            self.assertEqual(before, {p:p.read_bytes() for p in mods.rglob('*') if p.is_file()})
+            with self.assertRaises(RuntimeError):
+                with preview.session(str(game),{'../unsafe':b'bad'}):
+                    self.fail()
+            (game/'EDF.dll').write_bytes(b'other')
+            with self.assertRaises(ValueError):
+                preview.archive_parts(bundle,game)
+
     def test_fixed_start_does_not_wait_through_battle(self):
         import perfrun
         for fixed in (True, False):
