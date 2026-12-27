@@ -517,13 +517,18 @@ public:
         const std::uintptr_t first=at&~(kPage-1),last=(at+size-1)&~(kPage-1);
         if((last-first)/kPage+1>kMaxPages) return;   // Readable asks such a span by region
         for(std::uintptr_t page=first;;page+=kPage) {
-            bool queued=cache_.Current(page,now_)!=nullptr;
-            for(int i=0;i<asked_ && !queued;++i) queued=reinterpret_cast<std::uintptr_t>(ask_[i].VirtualAddress)==page;
-            if(!queued) {
-                if(asked_==kPrefetchPages) Flush();
-                ask_[asked_]={};
-                ask_[asked_].VirtualAddress=reinterpret_cast<void*>(page);
-                ++asked_;
+            if(!cache_.Current(page,now_)) {
+                // Preserve first-use order. The index contains only one-based positions in
+                // this pending OS request, never access permissions or past page answers.
+                const auto home=static_cast<unsigned>(((page/kPage)*0x9E3779B97F4A7C15ull)>>57);
+                auto slot=home;
+                while(index_[slot] && reinterpret_cast<std::uintptr_t>(ask_[index_[slot]-1].VirtualAddress)!=page)
+                    slot=(slot+1u)&127u;
+                if(!index_[slot]) {
+                    if(asked_==kPrefetchPages){Flush();slot=home;}
+                    ask_[asked_]={reinterpret_cast<void*>(page),{}};
+                    index_[slot]=static_cast<unsigned char>(++asked_);
+                }
             }
             if(page==last) break;
         }
@@ -535,8 +540,12 @@ public:
         ++stats.wsCalls;stats.wsPages+=static_cast<unsigned>(asked_);stats.wsTicks+=Qpc()-t0;
         if(got) for(int i=0;i<asked_;++i) Record(cache_,ask_[i],now_);   // refused: nothing kept, each Readable asks as before
         asked_=0;
+        std::memset(index_,0,sizeof(index_));
     }
 private:
+    // The table always has a free slot, including the lookup before a full batch flush.
+    static_assert(kPrefetchPages<=64);
+    unsigned char index_[128]{};
     PageCache& cache_;
     const ULONGLONG now_;
     PSAPI_WORKING_SET_EX_INFORMATION ask_[kPrefetchPages];

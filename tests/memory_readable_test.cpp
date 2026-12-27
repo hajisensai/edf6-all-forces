@@ -113,6 +113,43 @@ void CheckBucket() {
     WaitTick();
 }
 
+// Force an index collision at the last bucket and at least two flushes.
+void CheckPrefetchBatch() {
+    constexpr unsigned wanted=137;
+    auto* mem=Alloc(1024,PAGE_READWRITE);
+    if(!mem){Check(false,"prefetch test allocation");return;}
+    const void* ptrs[wanted*2]{};
+    unsigned count=0,colliding=0;
+    for(unsigned k=0;k<2;++k)for(unsigned i=0;i<1024 && count<wanted;++i) {
+        auto* p=mem+kPage*i;
+        const bool tail=((reinterpret_cast<std::uintptr_t>(p)/kPage)*0x9E3779B97F4A7C15ull>>57)==127;
+        if(tail!=(k==0))continue;
+        colliding+=tail;
+        p[0]=1;
+        ptrs[2*count]=p;ptrs[2*count+1]=p+4;
+        ++count;
+    }
+    WaitTick();
+    edf::TakeReadableStats();
+    edf::PrefetchReadable(ptrs,8,wanted*2);
+    const auto requests=edf::TakeReadableStats();
+    Check(colliding>=2 && count==wanted && requests.wsPages==wanted && requests.wsCalls==3,
+          "colliding and repeated pages are queried once per pending batch, including after flush");
+    edf::ReadSpan spans[]={{mem+kPage-8,16},{mem,8},{mem+kPage,8},{mem+8,0},
+                           {nullptr,16},{mem,~std::size_t{0}}};
+    DWORD old=0;
+    const bool changed=VirtualProtect(mem+kPage,kPage,PAGE_READONLY,&old)!=FALSE;
+    WaitTick();
+    edf::TakeReadableStats();
+    edf::PrefetchReadableSpans(spans,6);
+    const auto mixed=edf::TakeReadableStats();
+    Check(changed && mixed.wsCalls==1 && mixed.wsPages==2 && edf::Readable(mem+kPage-8,16) &&
+          !edf::Readable(mem+kPage-8,16,true) && edf::Readable(mem,8,true),
+          "spans straddling a read-only page keep independent permissions and ignore invalid ranges");
+    VirtualFree(mem,0,MEM_RELEASE);
+    WaitTick();
+}
+
 // The old Readable: VirtualQuery per region, no cache (its cache hardly ever hit, see memory.cpp).
 bool OldReadable(const void* ptr, std::size_t size) {
     auto at = reinterpret_cast<std::uintptr_t>(ptr);
@@ -146,6 +183,7 @@ int main() {
         Check(!trail.After(0x2000,history,0,4,0,0,n),"mismatched history cannot supply a hint");
     }
     CheckBucket();
+    CheckPrefetchBatch();
     {
         // Synthesize two addresses sharing the 14-bit prediction hash.
         // No synthetic page is queried or dereferenced in this check.
