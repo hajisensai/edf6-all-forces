@@ -121,7 +121,7 @@ def field_batch_evidence(text: str) -> dict:
                 last=commits[-1] if commits else {})
 
 
-def mesh_evidence(text: str, mode: str = '') -> dict:
+def mesh_evidence(text: str, mode: str = '', clip: str = '') -> dict:
     """Keep the real submission counter separate from a successful comparison."""
     issues, totals, proofs = [], {}, []
     samples = {0:0,3:0}
@@ -129,6 +129,9 @@ def mesh_evidence(text: str, mode: str = '') -> dict:
     mixed_proofs = 0
     installed = None
     joint = mode.startswith('joint')
+    clipped = clip in ('1','focus')
+    focus = clip=='focus'
+    all_clip = {0:0,3:0}
     for line in text.splitlines():
         if 'MESH12 ' not in line:
             continue
@@ -143,6 +146,10 @@ def mesh_evidence(text: str, mode: str = '') -> dict:
                     issues.append('unverified or duplicate native model hooks')
                 installed = fields
                 joint = joint or fields.get('joint')=='1'
+                if clipped and (fields.get('clip')!='1' or fields.get('focus')!=str(int(focus))):
+                    issues.append('unconfirmed alpha test mode')
+                clipped = clipped or fields.get('clip')=='1'
+                focus = focus or fields.get('focus')=='1'
                 if joint and (fields.get('joint')!='1' or fields.get('grouping')!='1/1'):
                     issues.append('missing combined terrain and model submission hooks')
                 continue
@@ -162,6 +169,14 @@ def mesh_evidence(text: str, mode: str = '') -> dict:
                             row['mixedExact']>row['mixed'] or row['mixed']>row['batches'] or
                             bool(row['fieldNative'])!=bool(row['fieldNativeIndices']) or (row['proof'] and row['fieldNative'])):
                         issues.append(f'inconsistent combined terrain pass {p} counters')
+                if clipped:
+                    row.update({k:int(fields[k]) for k in ('cutouts','cutoutNative','cutoutExact','textures')})
+                    if (row['cutouts']>row['accepted'] or row['cutoutNative']>min(row['native'],row['cutouts']) or
+                            row['cutoutExact']>row['exact'] or (row['cutouts'] and not row['textures'])):
+                        issues.append(f'inconsistent cutout counters for pass {p}')
+                for k in ('reusedLists','savedGeometry','merged','depthBytes','owners'):
+                    if k in fields:
+                        row[k]=int(fields[k])
                 prev = totals.get(p,{})
                 if (any(v<prev.get(k,0) for k,v in row.items()) or row['views']<=prev.get('views',0) or
                         row['native']+row['replayed']>row['accepted']+(row.get('fieldAccepted',0)-row.get('fieldNative',0) if 'fieldReplayed' not in row else 0) or row['accepted']>row['seenDraws'] or
@@ -181,6 +196,9 @@ def mesh_evidence(text: str, mode: str = '') -> dict:
             model = int(fields['model']) if joint else int(fields['count'])
             if terrain<0 or model<0 or terrain+model!=int(fields['count']):
                 issues.append('invalid field and model breakdown')
+            cutouts = int(fields['cutouts']) if clipped else 0
+            if cutouts<0 or cutouts>model or (cutouts and int(fields.get('textures','0'))<=0):
+                issues.append('invalid cutout resources or draw count')
             if kind=='submitted':
                 if fields['directDepth']!='0' or fields['copiedDepth']!='1' or installed['proof']!='0':
                     issues.append('shared host model depth write or invalid submission')
@@ -193,9 +211,13 @@ def mesh_evidence(text: str, mode: str = '') -> dict:
                 issues.append(f'nonidentical model depth at view {fields["view"]}')
             else:
                 samples[p]+=int(a>0 and model>0)
+                if a and cutouts==model and not terrain:
+                    all_clip[p]+=1
+                if focus and (cutouts!=int(fields['count']) or int(fields['cutoutExact'])!=all_clip[p]):
+                    issues.append(f'cutout proof was mixed with other geometry in pass {p}')
                 if a>0 and terrain and model and int(fields.get('mixedExact','0'))>0:
                     mixed_proofs+=1
-            proofs.append(dict(stage=p,field=terrain,model=model,view=int(fields['view']),kinds=fields['kinds'],draws=int(fields['count']),
+            proofs.append(dict(stage=p,field=terrain,model=model,cutouts=cutouts,view=int(fields['view']),kinds=fields['kinds'],draws=int(fields['count']),
                                changed=a,reference=b,delta=int(fields['different'])))
         except (KeyError,ValueError):
             issues.append('malformed model depth evidence')
@@ -214,11 +236,15 @@ def mesh_evidence(text: str, mode: str = '') -> dict:
                 issues.append(f'model pass {p} has no verified visible draw or native submission')
         if not totals:
             issues.append('missing model coverage counters')
+        if focus and not any(all_clip.values()):
+            issues.append('no visible isolated cutout proof')
+        if clipped and not any(row.get('cutouts' if is_proof else 'cutoutNative') for row in totals.values()):
+            issues.append('no alpha-tested geometry reached the requested path')
         if joint and not any(row.get('mixedExact') and mixed_proofs if is_proof else
                              row.get('mixed') and row.get('fieldNative') and row.get('native')
                              for row in totals.values()):
             issues.append('no verified combined model and terrain batch')
-    return dict(verified=not issues,problems=issues,proofs=proofs,mode=mode,
+    return dict(verified=not issues,problems=issues,proofs=proofs,mode=mode,cutout_proofs=sum(all_clip.values()),
                 passes={str(k):v for k,v in totals.items()},installed=installed)
 
 
@@ -391,7 +417,7 @@ def lifecycle(result: dict, text: str) -> bool:
         result['field_batches'] = check
         problems.extend(check['problems'])
     if result.get('mesh12_mode') or 'MESH12 installed=' in text:
-        mesh = mesh_evidence(text,result.get('mesh12_mode',''))
+        mesh = mesh_evidence(text,result.get('mesh12_mode',''),result.get('mesh12_clip',''))
         result['mesh12'] = mesh
         problems.extend(mesh['problems'])
     request = result.get('field_compare', '')

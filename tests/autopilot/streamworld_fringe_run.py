@@ -426,6 +426,8 @@ def main() -> int:
     result = {'entries': [], 'targets': [], 'unrestored': [], 'rc': 1}
     if mesh := os.environ.get('EDF6_MESH12',''):
         result['mesh12_mode'] = mesh
+        if clip := os.environ.get('EDF6_MESH12_CLIP',''):
+            result['mesh12_clip'] = clip
     comparison = os.environ.get('EDF6_FIELD_COLOR12_COMPARE','')
     if comparison and comparison!='0':
         if comparison not in ('auto','find614','sweep') and not re.fullmatch(r'[1-9][0-9]{0,8}',comparison):

@@ -92,6 +92,14 @@ class MeshDepth(unittest.TestCase):
         data = setup+main+shadow
         self.assertTrue(mesh_evidence(data,'proof')['verified'])
         self.assertFalse(mesh_evidence(data,'native')['verified'])
+        clipped = (data.replace('main=1 shadow=1','main=1 shadow=1 clip=1 focus=1')
+                   .replace('exact=1','exact=1 cutouts=4 cutoutNative=0 cutoutExact=1 textures=1'))
+        clip_check = mesh_evidence(clipped,'proof','focus')
+        self.assertTrue(clip_check['verified'])
+        self.assertEqual(clip_check['cutout_proofs'],2)
+        for bad in (clipped.replace('textures=1','textures=0'),clipped.replace('cutoutExact=1','cutoutExact=0'),
+                    clipped.replace('cutouts=4','cutouts=3'),clipped.replace('focus=1','focus=0'),data):
+            self.assertFalse(mesh_evidence(bad,'proof','focus')['verified'])
         mixed = (data.replace('main=1 shadow=1','main=1 shadow=1 grouping=1/1 joint=1')
                  .replace('kinds=06','kinds=06 field=1 model=3 mixedExact=1')
                  .replace('batches=1','batches=1 mixed=1 mixedExact=1 fieldSeen=9 fieldIndices=800 '
