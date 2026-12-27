@@ -21,6 +21,7 @@
 #define NOMINMAX
 #endif
 #include "terrain_props.h"
+#include "heli.h"
 #include "ai_obstacle.h"
 #include "terrain_destruct_logic.h"
 #include "terrain_grass.h"
@@ -270,11 +271,13 @@ bool Install() noexcept {
 }
 
 const char* GrownOf(std::uint32_t body,float* root) noexcept {
+    if(!ready)return nullptr;
+    const auto slot=terraindig::hk::TreeSlot(body,HavokBodyAdded);
     Strong t;
-    if(!ready || !LockTrees(t) || !Readable(t.object,kTreesHitCount+8))return nullptr;
+    if(slot==terraindig::hk::kInvalidBody || !LockTrees(t) || !Readable(t.object,kTreesHitCount+8))return nullptr;
     Byte* found=nullptr;
     if(!WalkList(t.object,kTreesBodies,kTreesBodyCount,[&](Byte* node) {
-        if((At<std::uint32_t>(node,kNodeId)&0xFFFFFFu)==(body&0xFFFFFFu))found=At<Byte*>(node,kNodeObject);
+        if(At<std::uint32_t>(node,kNodeId)==slot)found=At<Byte*>(node,kNodeObject);
     }) || !Grown(found))return nullptr;
     std::memcpy(root,found+kAnyPosition,12);
     return At<const Byte*>(found,0)==image+kTreeVtbl ? "tree" : "small_object";

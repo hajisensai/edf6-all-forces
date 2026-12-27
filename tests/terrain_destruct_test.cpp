@@ -1536,7 +1536,32 @@ static void TestExtendedMap() {
     CHECK(StreamMaterial(NAN,4.f,9.f,3,true,nullptr,.5f)==-1);
     CHECK(StreamMaterial(1.f,NAN,4.f,3,false,nullptr,.5f)==-1);
 }
+static void TestBodyGenerations() {
+    unsigned char b[0xB0]{},shape[8]{},other[8]{};
+    const auto set=[&](std::uint32_t id,std::uint32_t flags,const void* top){
+        std::memcpy(b+0x50,&id,4);std::memcpy(b+0x54,&flags,4);std::memcpy(b+0x78,&top,sizeof top);
+    };
+    const auto live=[&](std::uint32_t id){return hk::SameBody(b,id);};
+    constexpr std::uint32_t old=0xAB000007u,next=0xAC000007u;
+    set(old,1,shape);
+    const auto saved=hk::BodyIdAtSlot(b,7);
+    CHECK(saved==old && hk::SameBody(b,saved,shape));
+    CHECK(hk::BodyIdAtSlot(b,8)==hk::kInvalidBody && hk::BodyIdAtSlot(b,old)==hk::kInvalidBody);
+    CHECK(!hk::SameBody(b,7) && !hk::SameBody(b,saved,other));
+    CHECK(hk::TreeSlot(saved,live)==7 && hk::TreeSlot(7,live)==hk::kInvalidBody);
+    set(next,1,shape); // allocator reused the shape address and the body slot
+    CHECK(!hk::SameBody(b,saved,shape) && !hk::SameBody(b,saved) && hk::SameBody(b,next,shape));
+    CHECK(hk::TreeSlot(saved,live)==hk::kInvalidBody && hk::TreeSlot(next,live)==7);
+    set(next,0,shape);
+    CHECK(!hk::SameBody(b,next) && hk::BodyIdAtSlot(b,7)==hk::kInvalidBody);
+    set(0xABFFFFFFu,3,shape);
+    CHECK(!hk::SameBody(b,0xABFFFFFFu) && !hk::SameBody(b,0xFFFFFFFFu));
+    set(0,1,shape);
+    CHECK(hk::SameBody(b,0,shape) && hk::TreeSlot(0,live)==0);
+}
+
 int main() {
+    TestBodyGenerations();
     TestExtendedMap();
     TestBuildingGroundIndex();
     TestBuildings();

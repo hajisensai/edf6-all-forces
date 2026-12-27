@@ -28,8 +28,9 @@ void RetireFallenTrees() noexcept;
 float TreeDensity(const float* position) noexcept;
 // Each request's result in `out` (same order).
 void Remove(const std::vector<Request>& requests,std::vector<Result>& out) noexcept;
-// What the FMBs grew that owns the body `body` (its index in the world), by the game's own table of them: "tree" or "small_object"
-// and its root (the scene's coordinates). nullptr: none of theirs (or no such table now, or not installed).
+// Supply the full native ray ID. Look up its slot in the FMB tree
+// table only while that generation is live. Return "tree" or
+// "small_object" and its local root, or nullptr without a match.
 const char* GrownOf(std::uint32_t body,float* root) noexcept;
 }  // namespace terrainprops
 }  // namespace crew

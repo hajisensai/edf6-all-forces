@@ -122,8 +122,9 @@ const unsigned char kUmbraPlaceSig[]={0x48,0x8B,0xC4,0x48,0x89,0x58,0x08,0x55,0x
 constexpr std::size_t kHavokGlobal=0x20B2958;
 constexpr std::size_t kWorldWriteVtbl=0x18BC740,kRebuildBody=0xE4F1D0;   // hknpWorld write interface (+0x18) slot 47
 const unsigned char kRebuildBodySig[]={0x40,0x55,0x53,0x56,0x57,0x41,0x55,0x48,0x8D,0xAC,0x24,0x60,0xF8,0xFF,0xFF};
-constexpr std::size_t kWorldVtbl=0x18BC9C0,kWorldBodies=0x18,kWorldBodyCount=0x20,kBodySize=0xB0,kBodyPos=0x30,
-                      kBodyId=0x50,kBodyShape=0x78;
+constexpr std::size_t kWorldVtbl=0x18BC9C0,kWorldBodies=0x18,kWorldBodyCount=0x20,kBodyPos=0x30;
+using terraindig::hk::kBodySize;
+using terraindig::hk::kBodyShape;
 constexpr std::size_t kFieldGeomVtbl=0x18BBB00,kShapeGeom=0x48,kShapeIntSizeX=0x58,kShapeIntToFloat=0x80,
                       kGeomStorage=0x18,kGeomStorageSize=0x20,kGeomResX=0x3C,kGeomResZ=0x40,kGeomScale=0x44,kGeomOffset=0x48;
 // Compounds and their instances (the merged model compound that holds the underlay, the ground compounds): the walk is
@@ -252,7 +253,8 @@ struct Field {
     std::uint16_t* storage=nullptr;
     std::int32_t resX=0,resZ=0;
     float hScale=0,hOff=0,yBase=0;
-    std::uint32_t body=0;           // the world's body holding `top`
+    std::uint32_t body=terraindig::hk::kInvalidBody;   // full ID of the body holding `top`
+    const unsigned char* world=nullptr;                // identity only, never dereferenced
 };
 struct Published {
     unsigned char* chunk=nullptr;   // L (a block: null)
@@ -1143,7 +1145,14 @@ void ReleaseChunks(Placed& p) noexcept {
     p.published.clear();
 }
 const unsigned char* HavokWorld() noexcept;
-const unsigned char* Body(const unsigned char* world,std::uint32_t id) noexcept;
+const unsigned char* Body(const unsigned char* world,std::uint32_t id,const void* shape=nullptr) noexcept;
+// Pending restoration can outlive a placement. Check its original
+// world, body generation and root shape before touching stored pointers.
+bool FieldCurrent(const Field& f) noexcept {
+    if(!f.world || !f.top)return false;
+    const auto world=HavokWorld();
+    return world==f.world && Body(world,f.body,f.top);
+}
 // Destroys cached collision pairs / contact manifolds on `bodyId` and wakes sleeping bodies in its region (hknpWorld write
 // interface slot 47 = 0xE4F1D0(world+0x18, bodyId, 0) -> 0xDAC370 -> collisionCacheManager::destroyCollisionCachesForBodies).
 // Required whenever a compound instance's kInstanceEnabled bit changes, else narrowphase (0xED5C5C) dereferences null m_shape
@@ -1157,7 +1166,8 @@ void RebuildBody(const unsigned char* world,std::uint32_t bodyId) noexcept {
 // Havok as it was (placeLock held; the game thread, outside the physics step): the field's samples and the ground mesh
 // instances' flags.
 void PutBack(Undo& u) noexcept {
-    if(u.field.storage && u.si1>=0) {
+    if(!u.Empty() && !FieldCurrent(u.field)){u=Undo{};return;}
+    if(!u.samples.empty() && u.field.storage && u.si1>=0) {
         for(const auto& s:u.samples)u.field.storage[s.first]=s.second;
         reinterpret_cast<UpdateRegionFn>(image+kUpdateRegion)(u.field.shape,u.si0,u.sj0,u.si1,u.sj1);
     }
@@ -1279,12 +1289,12 @@ const unsigned char* HavokWorld() noexcept {
     const unsigned char* world=holder+0x20;
     return At<const unsigned char*>(world,0)==image+kWorldVtbl ? world : nullptr;
 }
-const unsigned char* Body(const unsigned char* world,std::uint32_t id) noexcept {
-    const std::uint32_t index=id&0xFFFFFFu;
+const unsigned char* Body(const unsigned char* world,std::uint32_t id,const void* shape) noexcept {
+    const std::uint32_t index=id&terraindig::hk::kSlotMask;
     const auto bodies=At<const unsigned char*>(world,kWorldBodies);
-    if(!bodies || index>=At<std::uint32_t>(world,kWorldBodyCount))return nullptr;
+    if(!bodies || index==terraindig::hk::kSlotMask || index>=At<std::uint32_t>(world,kWorldBodyCount))return nullptr;
     const unsigned char* b=bodies+static_cast<std::size_t>(index)*kBodySize;
-    return Readable(b,kBodySize) && (At<std::uint32_t>(b,kBodyId)&0xFFFFFFu)==index ? b : nullptr;
+    return Readable(b,kBodySize) && terraindig::hk::SameBody(b,id,shape) ? b : nullptr;
 }
 // The piece's height field underlay: the field in the placement's space that is the one the installer wrote for the
 // piece's model (Piece::field: its first sample, steps and samples; terraindig::FieldIs). The field is one instance of
@@ -1314,6 +1324,8 @@ bool FindField(Placed& p,FieldSearch* fs) noexcept {
     for(std::uint32_t k=0;bodies && k<count && k<0x400000;++k) {
         const unsigned char* b=bodies+static_cast<std::size_t>(k)*kBodySize;
         if(!Readable(b,kBodySize))continue;
+        const auto id=terraindig::hk::BodyIdAtSlot(b,k);
+        if(id==terraindig::hk::kInvalidBody)continue;
         auto* top=At<unsigned char*>(b,kBodyShape);
         if(!top)continue;
         terraindig::hk::Pose pose;
@@ -1348,7 +1360,7 @@ bool FindField(Placed& p,FieldSearch* fs) noexcept {
                 return;
             }
             if(++fs->matching>1)return;
-            p.undo.field={top,shape,storage,resX,resZ,At<float>(geom,kGeomScale),At<float>(geom,kGeomOffset),local[1],k};
+            p.undo.field={top,shape,storage,resX,resZ,At<float>(geom,kGeomScale),At<float>(geom,kGeomOffset),local[1],id,world};
             p.grid={local[0],local[2],s[0],s[2],resX,resZ};
         });
     }
@@ -1582,7 +1594,7 @@ int FoundationAt(const terraindig::Destruct& expected,buildingmotion::Vec3 ancho
         if(p.d.get()!=&expected || id>=expected.instances.size())continue;
         const auto& instance=p.d->instances[id];
         if(anchor.x<instance.wlo[0] || anchor.x>instance.whi[0] || anchor.z<instance.wlo[2] || anchor.z>instance.whi[2])continue;
-        if(!p.usable)continue;
+        if(!p.usable || !FieldCurrent(p.undo.field))continue;
         const float w[]={anchor.x,anchor.y,anchor.z};float local[3]{};
         ToModel(p.m,w,local);
         const auto& field=p.undo.field;
@@ -1978,7 +1990,7 @@ bool Apply(const terraindig::Event& e) noexcept {
     if(it==placed.end()){if(logs++<kMostLogs)Log("TERRAINDIG event %u: instance %u not placed here",e.seq,e.instance);return false;}
     Placed& p=it->second;
     const double t0=NowMs();
-    if(!Resolve(p))return false;
+    if(!Resolve(p) || !FieldCurrent(p.undo.field))return false;
     terraindig::Blast b{};
     ToModel(p.m,e.centre,b.centre);
     b.radius=e.radius;b.damage=e.damage;b.opening=e.opening;b.ridge=e.ridge;
@@ -2056,7 +2068,7 @@ bool Apply(const terraindig::Event& e) noexcept {
 
 // The placement's whole grid set to the room's (placeLock held): a snapshot of the host's, or whole again (empty).
 void SetDepths(Placed& p,const terraindig::Depths& target,const char* why) noexcept {
-    if(!Resolve(p))return;
+    if(!Resolve(p) || !FieldCurrent(p.undo.field))return;
     const float floor=p.undo.field.hOff+p.undo.field.yBase;
     for(const auto& row:target) {
         const int i=static_cast<int>(row.first&0xffffu),j=static_cast<int>(row.first>>16);
