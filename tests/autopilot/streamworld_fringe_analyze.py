@@ -462,6 +462,91 @@ def reserve_floor_stats(lines: list[str], errors: list[str]) -> dict:
     return dict(made=made, ready=ready, shifted=shifted, released=done)
 
 
+def battle_route(lines: list[str], distance: int, requested: int, return_trip: bool, errors: list[str]) -> dict:
+    """Check a signed world-space route and the actual points on each leg."""
+    cfg = _values(lines[0])
+    radians = math.radians(requested)
+    dx, dz = math.cos(radians), math.sin(radians)
+    if (not 0 <= requested < 360 or cfg.get('angle') != requested or cfg.get('dist') != distance or
+            cfg.get('return') != int(return_trip) or not {'x', 'z', 'dir_x', 'dir_z'} <= cfg.keys() or
+            abs(cfg['dir_x']-dx) > 1e-7 or abs(cfg['dir_z']-dz) > 1e-7 or
+            distance*max(abs(dx), abs(dz)) > 510000.0001 or
+            not 0 < cfg.get('speed', 0)*max(abs(dx), abs(dz)) <= 8000.001):
+        errors.append('missing or inconsistent requested battle heading, distance or speed')
+        return {}
+    turns = [i for i, line in enumerate(lines) if 'SWRETURN start ' in line]
+    endings = [i for i, line in enumerate(lines) if 'SWRETURN done ' in line]
+    if len(turns) != int(return_trip) or len(endings) != int(return_trip) or (turns and turns[0] >= endings[0]):
+        errors.append('missing or unexpected return leg')
+        return {}
+    start_x, start_z = cfg['x'], cfg['z']
+    split = turns[0] if turns else len(lines)
+    roster = [_values(line) for line in lines if 'SWBACK s=' in line]
+    if return_trip and (not roster or any(not row.get('original') or row.get('outside') != 0 for row in roster) or
+            any(row['original'] > prev['original'] or row.get('retained', 0) < row['original']
+                for prev, row in zip(roster, roster[1:]))):
+        errors.append('return trip lost original squad continuity or reacquired a replacement')
+
+    def leg(section: list[str], ux: float, uz: float, length: float, home: bool) -> dict:
+        rows = [_values(line) for line in section if 'SWLINE t=' in line]
+        control = motion = radius = axial = 0.
+        previous = length if home else 0.
+        for row in rows:
+            if not {'s','x','z','put_x','put_z'} <= row.keys():
+                errors.append('incomplete position on the battle route')
+                break
+            s = row['s']
+            if not 0 <= s <= length+.06 or (previous-s if home else s-previous) < -.06:
+                errors.append('non-monotonic battle route')
+                break
+            previous = s
+            x, z = row['x']-start_x, row['z']-start_z
+            radius = max(radius, math.hypot(x,z))
+            axial = max(axial, abs(x), abs(z))
+            # s is rounded to decimetres, put_x/z to millimetres.
+            control = max(control, abs(row['put_x']-start_x-ux*s), abs(row['put_z']-start_z-uz*s))
+            if s != (0 if home else distance):
+                motion = max(motion, abs(row['x']-row['put_x']), abs(row['z']-row['put_z']))
+        if (not rows or control > .06 or motion > .025 or radius < length-8192 or
+                (home and previous != 0) or (not home and previous < length-1024)):
+            errors.append('actual battle flight did not follow the signed route')
+        return dict(samples=len(rows), control_error=round(control, 4), flight_error=round(motion, 4),
+                    max_radial_metres=round(radius, 3), max_axis_metres=round(axial, 3))
+
+    report = dict(angle=requested, outbound=leg(lines[:split], dx, dz, distance, False))
+    if return_trip:
+        turn = _values(lines[split])
+        final = _values(lines[endings[0]])
+        if not {'x','z','length','dir_x','dir_z','speed','epoch'} <= turn.keys() or not {
+                'x','z','origin_x','origin_z','epoch','gap'} <= final.keys():
+            errors.append('incomplete native return endpoints')
+            return report
+        length = turn['length']
+        back = lines[split+1:endings[0]]
+        if (abs(length-distance) >= 1024 or abs(math.hypot(turn['x']-start_x,turn['z']-start_z)-length) > .003 or
+                abs(start_x+length*turn['dir_x']-turn['x']) > .003 or
+                abs(start_z+length*turn['dir_z']-turn['z']) > .003 or
+                not 0 < turn['speed']*max(abs(turn['dir_x']),abs(turn['dir_z'])) <= 8000.001):
+            errors.append('return trip did not start at the actual landing')
+        report['inbound'] = leg(back, turn['dir_x'], turn['dir_z'], length, True)
+        land = [_values(line) for line in back if 'SWLAND raw=' in line]
+        rear = [_values(line) for line in back if 'SWBACK s=' in line]
+        home = [r for r in rear if r.get('s') == 0 and r.get('original', 0) > 0 and r.get('retained') and
+                r.get('supported') == r.get('friends', 0)+r.get('foes', 0) and r.get('tiles') and
+                r.get('rays') == r.get('tiles') and r.get('outside') == 0 and r.get('low', -100) > -50]
+        changes = [_values(line) for line in back if 'SWORIGIN epoch=' in line]
+        gap = math.hypot(final['x']-start_x,final['z']-start_z)
+        if (not changes or final['epoch'] <= turn['epoch'] or final['epoch'] != changes[-1].get('epoch') or
+                not any('SWLINE landed ground=1' in line for line in back) or len(land) != 1 or
+                land[0].get('raw') != 1 or land[0].get('pool') != 1 or land[0].get('stable_ms', 0) < 80 or
+                abs(land[0].get('gap', 100)) > .15 or len(home) < 4 or gap > 10 or abs(gap-final['gap']) > .003 or
+                max(abs(final['x']-final['origin_x']),abs(final['z']-final['origin_z'])) > 1.5*cfg.get('shiftat', 0)+1024):
+            errors.append('no grounded return to the original squad with a local origin')
+        report['home'] = dict(landing=land, shifts=len(changes), grounded_samples=len(home),
+                              original=home[-1]['original'] if home else 0, metres=round(gap, 3))
+    return report
+
+
 def passive_engagement(lines: list[str], distance: int, errors: list[str]) -> dict:
     """Check the original squad and enemy HP trace during the player's absence."""
     settings = _values(lines[0]) if lines else {}
@@ -471,6 +556,7 @@ def passive_engagement(lines: list[str], distance: int, errors: list[str]) -> di
     threshold = 300000 if distance >= 320000 else 145000
     previous = {}
     shot_times, hit_times, observed = [], [], []
+    onsite_shots, onsite_hits = [], []
     fired = player = hurt = loss = time = 0
     onsite_fired = onsite_hurt = onsite_loss = 0
     at_destination = False
@@ -478,7 +564,8 @@ def passive_engagement(lines: list[str], distance: int, errors: list[str]) -> di
         if 'SWLINE t=' in line:
             sample = _values(line)
             time = sample.get('t', 0)
-            if sample.get('s') == distance and sample.get('x', 0) > distance-1024 and sample.get('pool'):
+            travelled = math.hypot(sample.get('x',0)-settings.get('x',0),sample.get('z',0)-settings.get('z',0))
+            if sample.get('s') == distance and travelled > distance-1024 and sample.get('pool'):
                 observed.append(time)
         elif 'SWBACK s=' in line:
             previous = _values(line)
@@ -494,6 +581,7 @@ def passive_engagement(lines: list[str], distance: int, errors: list[str]) -> di
                 hurt += changes
                 loss += value
                 if at_destination:
+                    onsite_hits.append(time)
                     onsite_hurt += changes
                     onsite_loss += value
         elif 'PERFCOMBAT frames=' in line:
@@ -504,11 +592,15 @@ def passive_engagement(lines: list[str], distance: int, errors: list[str]) -> di
                     sample.get('rounds_squad', 0) > 0 and sample.get('rounds_player') == 0):
                 shot_times.append(time)
                 fired += sample['rounds_squad']
-                if at_destination:
+                if at_destination and observed and time-observed[0] >= .5:
+                    onsite_shots.append(time)
                     onsite_fired += sample['rounds_squad']
     # The combat counter covers the preceding half-second. The shots may
     # precede a change in HP by their travel time and one sample interval.
     overlap = sum(any(-.75 <= hit-fired_at <= 3.0 for fired_at in shot_times) for hit in hit_times)
+    onsite_overlap = sum(any(-.75 <= hit-fired_at <= 3.0 for fired_at in onsite_shots) for hit in onsite_hits)
+    if distance >= 500000 and (not onsite_fired or not onsite_hurt or not onsite_overlap):
+        errors.append('missing concurrent squad fire and enemy HP loss after reaching the destination')
     span = observed[-1]-observed[0] if observed else 0
     landing = next((_values(line) for line in lines if 'SWLAND raw=' in line), {})
     if (landing or settings.get('landing_v', 0) >= 2) and (landing.get('raw') != 1 or landing.get('pool') != 1 or
@@ -520,14 +612,15 @@ def passive_engagement(lines: list[str], distance: int, errors: list[str]) -> di
         errors.append(f'no concurrent rear squad fire and enemy HP loss beyond {threshold//1000} km without player fire')
     return dict(observed_s=round(span, 2), samples=len(observed), minimum_distance=threshold, landing=landing,
                 destination=dict(minimum_distance=distance-1000, squad_rounds=onsite_fired,
-                                 enemy_changes=onsite_hurt, enemy_loss=round(onsite_loss, 3)),
+                                 enemy_changes=onsite_hurt, enemy_loss=round(onsite_loss, 3), overlapping_samples=onsite_overlap),
                 squad_rounds=fired, player_rounds=player,
                 enemy_damage_samples=len(hit_times), enemy_changes=hurt, enemy_loss=round(loss, 3), overlapping_samples=overlap)
 
 
 def crossing_stats(text: str, require_tank: bool, distance: int = 54000, battle_hit: bool = False,
                    battle_engagement: bool = False, reserve_floor: bool = False, pressure_floor: bool = False,
-                   floor_projectiles: bool = False, floor_seam: bool = False) -> dict:
+                   floor_projectiles: bool = False, floor_seam: bool = False,
+                   battle_angle: int = 0, battle_return: bool = False) -> dict:
     """Use a hit on the actual ground, not a count of live blocks elsewhere."""
     end = re.search(r'SWRUN straight done flown=([\d.]+) shifts=(\d+) epoch=(\d+) samples=(\d+)', text)
     start = text.find('SWRUN straight start')
@@ -535,6 +628,8 @@ def crossing_stats(text: str, require_tank: bool, distance: int = 54000, battle_
         raise ValueError('missing a complete crossing')
     lines = text[start:end.start()].splitlines()
     rows = [_values(line) for line in lines if 'SWLINE t=' in line]
+    settings = _values(lines[0])
+    turn = next((i for i, line in enumerate(lines) if 'SWRETURN start ' in line), len(lines))
     errors = []
     if float(end[1]) < distance or not int(end[2]) or len(rows) + 1 != int(end[4]):
         errors.append('incomplete traversal, epoch or ground sample history')
@@ -550,7 +645,7 @@ def crossing_stats(text: str, require_tank: bool, distance: int = 54000, battle_
         epochs.add(row['epoch'])
         offset = max(abs(row['x']-row['put_x']), abs(row['z']-row['put_z']))
         displacement = max(displacement, offset)
-        if battle_engagement and row.get('s') == distance:
+        if battle_engagement and (row.get('s') == distance or (battle_return and row.get('s') == 0)):
             drift = max(drift, offset)
         else:
             flight = max(flight, offset)
@@ -561,7 +656,7 @@ def crossing_stats(text: str, require_tank: bool, distance: int = 54000, battle_
             # A real tree, building, bridge or preserved core can sit above
             # the bed. A hit on a parked layer cannot count as this floor.
             missing += 1
-    if distance > 90112 and not any(row.get('pool') and abs(row.get('x', 0)) > 90112
+    if distance > 90112 and not any(row.get('pool') and max(abs(row.get('x', 0)), abs(row.get('z', 0))) > 90112
                                     and 'ray' in row and 'surf' in row and abs(row['ray'] - row['surf']) <= .12 for row in rows):
         errors.append('no verified collision on the global terrain beyond the regional blend')
     if missing or not hits or largest > .12:
@@ -645,10 +740,26 @@ def crossing_stats(text: str, require_tank: bool, distance: int = 54000, battle_
                     max_separation=max((r.get('separation', 0) for r in native), default=0),
                     moving=sum(r.get('moving', 0) for r in far), damaged=sum(r.get('damaged', 0) for r in far),
                     original=max((r.get('original', 0) for r in far), default=0), test_damage=hit)
+        if distance >= 500000 or battle_angle or battle_return or 'angle' in settings:
+            rear['route'] = battle_route(lines, distance, battle_angle, battle_return, errors)
+            sweeps = [_values(line) for line in lines if 'SWFLIGHT epoch=' in line]
+            translated = sum(row.get('flight_checked',0) for row in shifts)
+            if (any(p.get('margin', -1) < 0 or not 0 <= p.get('inside', -1) <= p.get('seen', -1) or
+                    p.get('epoch') not in {row.get('epoch') for row in shifts} for p in sweeps) or
+                    any(row.get('flight_out') != 0 or not 0 <= row.get('flight_mm', -1) <= 7.813 or
+                        not 0 <= row.get('flight_checked', -1) <= row.get('rounds', -1) for row in shifts)):
+                errors.append('a rebase left an active projectile uncovered or exceeded its projection tolerance')
+            if battle_return and (not translated or not any(p.get('inside') for p in sweeps)):
+                errors.append('return test did not observe active rounds across a rebase')
+            rear['flights'] = dict(forecasts=sweeps, checked=translated,
+                                   maximum_error_mm=max((row.get('flight_mm',0) for row in shifts),default=None))
     if battle_engagement:
         if battle_hit or distance < 180000:
             errors.append('invalid passive battle settings')
-        rear['engagement'] = passive_engagement(lines, distance, errors)
+        rear['engagement'] = passive_engagement(lines[:turn], distance, errors)
+        if any('SWBACK hit ' in line or 'SWWIN hit ' in line or
+               ('PERFCOMBAT frames=' in line and _values(line).get('rounds_player', 0)) for line in lines[turn:]):
+            errors.append('manual fire or damage injection during passive return')
     if floor_projectiles or floor_seam:
         rear['projectiles'] = projectile_floor_stats(lines, errors)
         if floor_seam:

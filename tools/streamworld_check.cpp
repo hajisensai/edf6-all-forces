@@ -879,6 +879,20 @@ void Runtime() {
           "two real shots are separate from passive and synthetic controls");
     Check(ParseProbe("straight dist=54000 speed=800 terrain=1 projectiles=1 seam=1",q,&why) && q.seam &&
           !ParseProbe("straight dist=54000 terrain=1 seam=1",q,&why),"cross-tile test cannot inject an unpaired blast");
+    Check(ParseProbe("straight dist=510000 speed=8000 terrain=1 battle=1 engage=1",q,&why) &&
+          ParseProbe("straight dist=510000 speed=8000 terrain=1 battle=1 engage=1 angle=270",q,&why) &&
+          q.dirX==0. && q.dirZ== -1. &&
+          ParseProbe("straight dist=720000 speed=11313 terrain=1 battle=1 engage=1 angle=45",q,&why) &&
+          std::abs(q.dirX*q.dist-509116.88)<.01 && std::abs(q.dirZ*q.dist-509116.88)<.01 &&
+          !ParseProbe("straight dist=720000 speed=11314 terrain=1 battle=1 engage=1 angle=45",q,&why) &&
+          !ParseProbe("straight dist=720000 speed=8000 terrain=1 battle=1 engage=1 angle=30",q,&why) &&
+          !ParseProbe("straight dist=510001 speed=8000 terrain=1 battle=1 engage=1",q,&why) &&
+          !ParseProbe("straight dist=500000 speed=8000 terrain=1 battle=1 engage=1 angle=360",q,&why) &&
+          !ParseProbe("straight dist=500000 speed=800 terrain=1 battle=1 return=1",q,&why) &&
+          !ParseProbe("straight dist=500000 speed=800 terrain=1 battle=1 engage=1 hit=1 return=1",q,&why) &&
+          ParseProbe("straight dist=720000 speed=11313 terrain=1 battle=1 engage=1 angle=225 return=1",q,&why) &&
+          q.returnTrip && q.dirX<0. && q.dirZ<0.,
+          "diagonal route still obeys both proven axis limits");
     Check(!ParseProbe("straight dist=70000",q,&why) && !ParseProbe("straight shiftat=100",q,&why) && !ParseProbe("straight xh=5",q,&why) &&
           !ParseProbe("straight 5",q,&why),"bad straight flights refused");
 }

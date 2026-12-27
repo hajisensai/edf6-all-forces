@@ -35,7 +35,7 @@ void NativeBattle() {
         float rear=float(rearX);
         double half=base;
         unsigned grows=0,moves=0;
-        for(int metres=0;metres<=500000;metres+=400) {
+        for(int metres=0;metres<=510000;metres+=400) {
             Extent player;
             player.Add(sign*metres,0.);
             Extent all=player;
@@ -88,11 +88,119 @@ void NativeBattle() {
     front.Add(211000,0);allRows=front;allRows.Add(-80000,0);
     const OriginEpoch maxed{6,95232,0,127};
     CHECK(DecideBattle({front,true,false},{115768,3,45,false,1},allRows,maxed,{},
-                       bw::BattleHalf(127),24576,&next)==Shift::kNoRoom);
+                       bw::BattleHalf(127),24576,&next)==Shift::kMove);
+    CHECK(next.battleBlocks>127 && KeepsIn(allRows,next.x,next.z,bw::BattleHalf(next.battleBlocks)-2*kBlock));
     allRows.Add(480000.,0.);
     const OriginEpoch outer{7,145408,0,255};
     CHECK(DecideBattle({front,true,false},{65592,3,45,false,1},allRows,outer,{},
                        bw::BattleHalf(255),24576,&next)==Shift::kNoRoom);
+}
+
+void SplitBattle() {
+    namespace bw=crew::bigworld;
+    constexpr double outer=bw::BattleHalf(bw::kBattleMax);
+    const OriginEpoch full{7,0.,0.,bw::kBattleMax};
+    OriginEpoch next{};
+    for(int a:{0,1})for(int sign:{-1,1}) {
+        // Pilots spread on one axis, advancing together on the other:
+        // a global maximum alone cannot see this gain.
+        const auto add=[&](Extent& to,double u,double v){to.Add(a ? v : u,a ? u : v);};
+        Extent players;
+        add(players,255000,sign*254000.);
+        add(players,-255000,sign*254000.);
+        Extent all=players;
+        all.Add(0,0);
+        const Field moving{255000.,42,14,false,2};
+        CHECK(DecideBattle({players,true,false},moving,all,full,{},outer,kShiftFrom,&next)==Shift::kMove);
+        CHECK((a ? next.z : next.x)==0. && (a ? next.x : next.z)==sign*253952.);
+        CHECK(next.battleBlocks==full.battleBlocks && all.Reach(next.x,next.z)<=kMaxSafeReach);
+        const OriginEpoch at=next;
+        CHECK(DecideBattle({players,true,false},moving,all,at,{},outer,kShiftFrom,&next)==Shift::kStay);
+
+        // The rear can drive the decision too. A close observer keeps
+        // its origin unless the maximum envelope has already been used.
+        Extent viewer;viewer.Add(0,0);
+        Extent squad=viewer;
+        add(squad,sign*58000.,0.);
+        CHECK(ContactPressure(squad,{},bw::kPlaceHalf));
+        const Field still{0.,1,0,false,0};
+        CHECK(DecideBattle({viewer,true,false},still,squad,{},{},bw::kPlaceHalf,kShiftFrom,&next)==Shift::kMove);
+        CHECK(next.x==0. && next.z==0. && next.battleBlocks==92);
+        CHECK(!ContactPressure(squad,next,bw::BattleHalf(next.battleBlocks)));
+        add(squad,sign*258000.,0.);
+        CHECK(DecideBattle({viewer,true,false},still,squad,full,{},outer,kShiftFrom,&next)==Shift::kMove);
+        CHECK((a ? next.x : next.z)==0. && (a ? next.z : next.x)==sign*kShiftStep);
+        CHECK(!ContactPressure(squad,next,outer));
+        CHECK(DecideBattle({viewer,false,false},still,squad,full,{},outer,kShiftFrom,&next)==Shift::kStay);
+        CHECK(DecideBattle({viewer,true,true},still,squad,full,{},outer,kShiftFrom,&next)==Shift::kStay);
+        CHECK(DecideBattle({viewer,true,false},{0.,1,0,true,0},squad,full,{},outer,kShiftFrom,&next)==Shift::kStay);
+        CHECK(DecideBattle({viewer,true,false},still,squad,full,viewer,outer,kShiftFrom,&next)==Shift::kNoRoom);
+    }
+    // A 720 km diagonal fits. Use an oblique path home to force one axis
+    // to stay out while the other moves, including negative tile keys.
+    for(int sx:{-1,1})for(int sz:{-1,1}) {
+        OriginEpoch now{};
+        double half=bw::kPlaceHalf;
+        constexpr double side=720000./1.4142135623730951;
+        unsigned moves=0;
+        for(int i=0;i<=2400;++i) {
+            const double u=(i<=800 ? i : i<1600 ? 800 : 2400-i)/800.;
+            const double v=(i<=800 ? i : i<1600 ? 1600-i : 0)/800.;
+            Extent player;player.Add(sx*side*u-12.,sz*side*v+4.);
+            Extent all=player;all.Add(-830.,235.);all.Add(240.,-812.);
+            const Field field{player.Reach(now.x,now.z),42,60,false,1};
+            auto action=DecideBattle({player,true,false},field,all,now,{},half,24576.,&next);
+            if(action==Shift::kMove) {
+                CHECK(ValidOrigin(next) && next.epoch==now.epoch+1 && next.battleBlocks>=now.battleBlocks);
+                if(next.battleBlocks)half=bw::BattleHalf(next.battleBlocks);
+                now=next;++moves;
+            }
+            CHECK(all.Reach(now.x,now.z)<=half-kContactMargin);
+            const Window w{{now.x,0,now.z},half,100.};
+            CHECK(InWindow(w,BlockOf(player.lo[0],player.lo[1])) && InWindow(w,BlockOf(-830.,235.)));
+        }
+        CHECK(moves>6 && now.battleBlocks==bw::kBattleMax && std::abs(now.x)<36865. && std::abs(now.z)<36865.);
+    }
+}
+
+void FlightCoverage() {
+    namespace bw=crew::bigworld;
+    FlightBounds sweep;
+    float p[3]={-58000.f,100.f,80.f},v[3]={-1200.f,-20.f,0.f},a[3]={180.f,-9.8f,-360.f};
+    CHECK(sweep.Add({},bw::kPlaceHalf,p,v,a,.25f) && sweep.seen==1 && sweep.inside==1);
+    CHECK(std::abs(sweep.sweep.lo[0]+58040.35)<1e-6 && std::abs(sweep.sweep.hi[1]-80.45)<1e-6);
+    FlightBounds slow;slow.Cadence(.05);
+    CHECK(slow.Add({},bw::kPlaceHalf,p,v,a,120.f));
+    CHECK(std::abs(slow.sweep.lo[0]+58240.9)<1e-6 && std::abs(slow.sweep.hi[1]-201.8)<1e-6);
+    slow.Cadence(.001);CHECK(slow.seconds==2./60.);
+    slow.Cadence(1.);CHECK(slow.seconds==.5);
+    Extent player;player.Add(40000.,0.);
+    Extent all=player;all.Add(0.,0.);
+    OriginEpoch next{1,39936.,0.,0};
+    CHECK(ProtectFlight(all,player,{},sweep,{},bw::kPlaceHalf,next));
+    CHECK(next.x==39936. && next.battleBlocks==96 && ValidOrigin(next));
+    CHECK(sweep.sweep.Reach(next.x,next.z)<=bw::BattleHalf(next.battleBlocks)-bw::kStreamMargin);
+    // At the final tier a rear shot competes with a forward player.
+    // Preserve both on the nearest permitted lattice point.
+    constexpr double outer=bw::BattleHalf(bw::kBattleMax);
+    const OriginEpoch full{7,1024.,-2048.,bw::kBattleMax};
+    player.Add(255000.,0.);all.Include(player);
+    FlightBounds remote;p[0]=-240000.f;
+    CHECK(remote.Add(full,outer,p,v,a,.25f));
+    CHECK(std::abs(remote.sweep.lo[0]-full.x+240040.35)<1e-6);
+    next={8,254976.,-2048.,bw::kBattleMax};
+    CHECK(ProtectFlight(all,player,{},remote,full,outer,next));
+    CHECK(next.x==full.x+20480. && next.z==full.z && all.Reach(next.x,next.z)<=kMaxSafeReach);
+    CHECK(remote.sweep.Reach(next.x,next.z)<=outer-bw::kStreamMargin);
+    p[0]=-261120.f;
+    CHECK(remote.Add(full,outer,p,v,a,.25f) && remote.sweep.lo[0]==full.x-261120.);
+    CHECK(!ProtectFlight(all,player,{},remote,full,outer,next));
+    p[0]=300000.f;
+    CHECK(remote.Add(full,outer,p,v,a,.25f) && remote.seen==3 && remote.inside==2);
+    p[0]=NAN;
+    CHECK(!remote.Add(full,outer,p,v,a,1.f));
+    p[0]=0.f;a[2]=INFINITY;
+    CHECK(!remote.Add(full,outer,p,v,a,1.f));
 }
 
 void Plans() {
@@ -559,6 +667,8 @@ void Gate() {
 
 int main() {
     NativeBattle();
+    SplitBattle();
+    FlightCoverage();
     Plans();
     MissionAnchors();
     NavigationEdits();

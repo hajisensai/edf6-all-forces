@@ -344,6 +344,85 @@ SWRUN straight done flown=180000 shifts=1 epoch=1 samples=3"""
                           ('second_out=0', 'second_out=1'), ('nearest=317000', 'nearest=297000')]:
             self.assertTrue(validate(outer.replace(good, bad)), good)
 
+    def test_directed_battle_return_measures_real_arrival_and_identity(self):
+        import math
+        def scenario(distance, angle, home):
+            ux, uz = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+            speed = math.floor(8000/max(abs(ux), abs(uz))) if distance > 510000 else 8000
+            lines = [f'SWRUN straight start dist={distance} speed={speed} shiftat=24576 x=-12 z=4 engage=1 hit=0 '
+                     f'landing_v=2 angle={angle} dir_x={ux:.9f} dir_z={uz:.9f} return={int(home)}']
+            epoch = count = 0
+            px, pz = -12+distance*ux, 4+distance*uz
+            def shift(x,z):
+                nonlocal epoch
+                epoch += 1
+                lines.extend([f'SWFLIGHT epoch={epoch} seen=20 inside=16 margin=12.5',
+                              f'SWPRECISION epoch={epoch} blocks=255 moved=1 measured=762 lost=0 native_mm=0.000004 '
+                              'projection_mm=7.8125 second_out=0',
+                              f'SWORIGIN epoch={epoch} to=({x},{z}) player=(12,1,4) now=(12,1,4) out=0 unresolved=0 '
+                              'rounds=20 flight_checked=16 flight_out=0 flight_mm=7.8125'])
+            def sample(s, time, hurt=False):
+                nonlocal count
+                world_x, world_z = -12+s*ux, 4+s*uz
+                count += 1
+                lines.extend([f'SWBACK s={s} half=261220 retained=42 original=42 moving=31 friends=14 foes=28 '
+                              f'supported=42 separation={s+100} tiles=5 rays=5 outside=0 low=0 high=5 nearest={max(0,s-100)} ' +
+                              ('enemy_hurt=2 enemy_loss=3 loss=3' if hurt else 'enemy_hurt=0 enemy_loss=0 loss=0'),
+                              f'SWLINE t={time} s={s} x={world_x:.3f} z={world_z:.3f} put_x={world_x:.3f} '
+                              f'put_z={world_z:.3f} epoch={epoch} ray=1 surf=1 pool=1 live=95'])
+            sample(2000, .25)
+            lines.append('BIGWORLD battle grown half=261220 old=65536 top=32768 blocks=255 edge=261120 worlds=2')
+            shift(round(ux*distance/2048)*1024, round(uz*distance/2048)*1024)
+            sample(distance-3000,60)
+            for i in range(198):
+                if i == 5:
+                    lines.append('PERFCOMBAT frames=60 friends=14 rounds_squad=11 rounds_player=0')
+                sample(distance,64+i*.25,i == 9)
+            landed = ['SWLAND raw=1 pool=1 stable_ms=97 gap=0.005', 'SWLINE landed ground=1']
+            lines.extend(landed)
+            if home:
+                lines.append(f'SWRETURN start epoch=1 x={px:.3f} z={pz:.3f} length={distance} '
+                             f'dir_x={ux:.9f} dir_z={uz:.9f} speed={speed}')
+                sample(distance-3000,116)
+                sample(distance//2,148)
+                shift(0,0)
+                sample(2000,178)
+                for i in range(10):
+                    sample(0,179+i*.25)
+                lines.extend(landed)
+                lines.append('SWRETURN done epoch=2 x=-12 z=4 origin_x=0 origin_z=0 gap=0')
+            lines.append(f'SWRUN straight done flown={distance} shifts={epoch} epoch={epoch} samples={count+1}')
+            return '\n'.join(lines)
+        for distance, angle, home in [(500000, 0, False), (510000, 270, True),
+                                      (720000, 45, True), (720000, 225, True)]:
+            data = scenario(distance, angle, home)
+            def check(text):
+                return tour.crossing_stats(text, False, distance, battle_engagement=True,
+                                            battle_angle=angle, battle_return=home)
+            good = check(data)
+            self.assertFalse(good['problems'])
+            self.assertEqual(good['rear']['route']['angle'], angle)
+            self.assertEqual(good['rear']['engagement']['destination']['overlapping_samples'], 1)
+            self.assertLessEqual(good['rear']['route']['outbound']['max_axis_metres'], 510000)
+            self.assertEqual(good['rear']['flights']['checked'], 32 if home else 16)
+            for before, after in [(f'angle={angle} ', 'angle=67 '), ('dir_x=', 'wrong='),
+                                  ('flight_out=0', 'flight_out=1'), ('flight_mm=7.8125', 'flight_mm=7.814'),
+                                  ('margin=12.5', 'margin=-0.001'), ('put_z=', 'bad_z='),
+                                  (f'nearest={distance-100}',f'nearest={distance-1200}')]:
+                self.assertTrue(check(data.replace(before, after))['problems'], before)
+            if home:
+                self.assertEqual(good['rear']['route']['home']['original'], 42)
+                for before, after in [('SWRETURN done epoch=2','SWRETURN done epoch=1'),
+                                      ('SWRETURN start','SWRETURN missing'),('origin_x=0','origin_x=60000'),
+                                      ('SWBACK s=0 half=261220 retained=42 original=42',
+                                       'SWBACK s=0 half=261220 retained=42 original=43'),
+                                      ('SWRETURN done', 'PERFCOMBAT frames=1 rounds_player=1\nSWRETURN done'),
+                                      ('gap=0\nSWRUN', 'gap=2000\nSWRUN')]:
+                    self.assertTrue(check(data.replace(before, after))['problems'], before)
+                self.assertTrue(tour.crossing_stats(data,False,distance,battle_engagement=True,
+                                                    battle_angle=angle)['problems'])
+        self.assertTrue(tour.crossing_stats(scenario(720000,0,False),False,720000,battle_engagement=True)['problems'])
+
     def test_seam_shares_one_dig_even_when_only_the_spare_is_live(self):
         log = """SWRUN straight start projectiles=1 seam=1 hit=0
 SWSEAM before index=0 west_body=100 lift=250.00381 primary=1 reserve=1 pool=1 gap=0.000

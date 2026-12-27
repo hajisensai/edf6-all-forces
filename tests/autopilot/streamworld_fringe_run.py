@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -232,7 +233,8 @@ def report(out: Path) -> int:
         if result.get('crossing'):
             result['crossing'] = crossing_stats(file.read_text(encoding='utf-8', errors='replace'),target['map'] == sw.RANGE_MAP,
                                                 result.get('distance',96000 if target['map'].startswith('AF_PLACE_') else 54000),
-                                                result.get('battle_hit',False), result.get('battle_engagement',False), result.get('reserve_floor',False), result.get('pressure_floor',False), result.get('floor_projectiles',False), result.get('floor_seam',False))
+                                                result.get('battle_hit',False), result.get('battle_engagement',False), result.get('reserve_floor',False), result.get('pressure_floor',False), result.get('floor_projectiles',False), result.get('floor_seam',False),
+                                                result.get('battle_angle',0), result.get('battle_return',False))
             previous = previous + result['crossing']['problems']
         row.update(analyze(file.read_text(encoding='utf-8', errors='replace'), target))
         row['problems'] = list(dict.fromkeys(previous + row['problems']))
@@ -313,11 +315,13 @@ def main() -> int:
     ap.add_argument('--floor-projectiles', action='store_true', help='fire one native round per empty target site, then revisit the two craters after unloading')
     ap.add_argument('--pressure-floor', action='store_true', help='full-pool test using 160 synthetic contact tiles with real native collision')
     ap.add_argument('--reserve-floor', action='store_true', help='isolated native terrain-body creation, edit, rebase and removal check')
-    ap.add_argument('--battle-crossing', action='store_true', help='180 km crossing with continuous native rear-actor checks')
-    ap.add_argument('--battle-distance', type=int, choices=(180000, 320000, 480000), default=180000,
-                    help='one-axis battle crossing in metres, defaults to 180000')
+    ap.add_argument('--battle-crossing', action='store_true', help='crossing with continuous native rear-actor checks')
+    ap.add_argument('--battle-distance', type=int, choices=(180000, 320000, 480000, 500000, 510000, 600000, 700000, 720000),
+                    default=180000, help='outbound route length in metres, limited to 510 km on each axis')
+    ap.add_argument('--battle-angle', type=int, default=0, help='degrees from positive X towards positive Z, 0 to 359')
+    ap.add_argument('--battle-return', action='store_true', help='fly home after the 50 s observation and verify the original squad')
     ap.add_argument('--battle-hit', action='store_true', help='also issue one explicit offline 1 HP test hit to a remote enemy')
-    ap.add_argument('--battle-engagement', action='store_true', help='passive 180 km test, reach the destination before the squad engages and observe for 50 s')
+    ap.add_argument('--battle-engagement', action='store_true', help='observe the rear battle passively for 50 s at the destination')
     ap.add_argument('--excursion', action='store_true', help='one offline surface mission, move out and back twice and verify an ephemeral crater')
     ap.add_argument('--report', action='store_true', help='review a completed launch and its atlas releases offline')
     ap.add_argument('--stay', type=int, default=26, help='observation seconds per map once ready')
@@ -369,9 +373,21 @@ def main() -> int:
         ap.error('--battle-distance needs --battle-crossing or --battle-engagement')
     if args.battle_hit and not args.battle_crossing:
         ap.error('--battle-hit needs --battle-crossing')
+    if not 0 <= args.battle_angle < 360 or (args.battle_angle and not args.battle_crossing):
+        ap.error('--battle-angle needs a battle crossing and an integer heading from 0 to 359')
+    if args.battle_return and not args.battle_engagement:
+        ap.error('--battle-return needs --battle-engagement')
+    angle = math.radians(args.battle_angle)
+    axial = max(abs(math.cos(angle)), abs(math.sin(angle)))
+    if args.battle_distance * axial > 510000.0001:
+        ap.error('route exceeds 510 km on a horizontal axis, choose a shorter distance or a diagonal heading')
     if args.battle_crossing:
         args.crossing = True
-        args.timeout = max(args.timeout, 180 if args.battle_engagement else 105 + args.battle_distance//800)
+        if args.battle_engagement or args.battle_angle or args.battle_distance > 180000:
+            if len(rows) != 1 or not PLACE.fullmatch(rows[0]):
+                ap.error('passive, directional and long crossings need one geographic mission, e.g. --rows place:shinjuku')
+        args.timeout = max(args.timeout, (270 if args.battle_return else 180) if args.battle_engagement
+                           else 105 + args.battle_distance//800)
     if args.crossing and (len(rows) != 1 or args.excursion):
         ap.error('crossing requires one ground mission, separate from the excursion')
     if args.excursion and (len(rows) != 1 or args.report):
@@ -463,6 +479,8 @@ def main() -> int:
                             result['floor_projectiles'] = args.floor_projectiles
                             result['floor_seam'] = args.floor_seam
                             result['distance'] = distance
+                            result['battle_angle'] = args.battle_angle
+                            result['battle_return'] = args.battle_return
                             result['battle_hit'] = args.battle_hit
                             result['battle_engagement'] = args.battle_engagement
                             if (args.battle_engagement or args.battle_distance > 180000) and target['map'] == sw.RANGE_MAP:
@@ -472,13 +490,19 @@ def main() -> int:
                                 mode += ' battle=1' + (' hit=1' if args.battle_hit else '')
                             if args.battle_engagement:
                                 mode += ' engage=1'
+                            if args.battle_angle:
+                                mode += f' angle={args.battle_angle}'
+                            if args.battle_return:
+                                mode += ' return=1'
                             if args.reserve_floor:
                                 mode += ' reserve=1'
                             if args.pressure_floor:
                                 mode += ' pressure=1'
                             if args.floor_projectiles:
                                 mode += ' projectiles=1' + (' seam=1' if args.floor_seam else '')
-                            speed = (8000 if distance >= 320000 else 4000) if args.battle_engagement else 800 if args.battle_crossing or floor_checks else 600
+                            speed = 800 if args.battle_crossing or floor_checks else 600
+                            if args.battle_engagement:
+                                speed = math.floor(8000 / axial) if distance > 510000 else 8000 if distance >= 320000 else 4000
                             drive.command(game, f'probe streamworld straight dist={distance} speed={speed} alt=110 shiftat=24576' + mode, gate)
                             finish = time.monotonic()+args.timeout
                             while gate.state == drive.Gate.OPEN and time.monotonic() < finish:
@@ -488,7 +512,7 @@ def main() -> int:
                                     raise RuntimeError(stop[0])
                                 end = re.search(r'SWRUN straight done flown=([\d.]+) shifts=(\d+) epoch=(\d+) samples=(\d+)',text)
                                 if end:
-                                    result['crossing'] = crossing_stats(text, target['map'] == sw.RANGE_MAP, distance, args.battle_hit, args.battle_engagement, args.reserve_floor, args.pressure_floor, args.floor_projectiles, args.floor_seam)
+                                    result['crossing'] = crossing_stats(text, target['map'] == sw.RANGE_MAP, distance, args.battle_hit, args.battle_engagement, args.reserve_floor, args.pressure_floor, args.floor_projectiles, args.floor_seam, args.battle_angle, args.battle_return)
                                     if result['crossing']['problems']:
                                         raise RuntimeError(f"incomplete crossing {result['crossing']}")
                                     print('validated crossing',result['crossing'],flush=True)

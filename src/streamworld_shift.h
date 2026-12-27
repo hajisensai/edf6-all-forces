@@ -5,7 +5,9 @@
 #pragma once
 
 namespace crew {
-namespace streamworld {struct OriginEpoch;}
+namespace streamworld {struct OriginEpoch;struct FlightBounds;}
+// Read on the game thread only, just before the host announces a shift.
+bool StreamWorldFlightBounds(const streamworld::OriginEpoch& now,double half,streamworld::FlightBounds& out) noexcept;
 // Game thread (TP::kAfterHudPublish, outside both physics steps): one atomic load while no request is queued.
 void StreamWorldShiftTick() noexcept;
 // The mission's end: a run in progress is dropped (logged); a queued request stays for the next mission.
@@ -26,7 +28,8 @@ struct ShiftDone {
     double us=0;
     unsigned objects=0,rounds=0,kept=0,out=0,boxes=0;
     unsigned otherOut=0,measured=0,lost=0;
-    double nativeError=0.,projectedError=0.;
+    double nativeError=0.,projectedError=0.,flightError=0.;
+    unsigned flightChecked=0,flightOutside=0;
 };   // out: bodies outside the box after it (0 is right); boxes: swshift::ShiftWorldBox
 // Everything of the game moved by `off` (m) at once: both physics worlds (their box written back round the new origin; a fixed
 // body that would leave it stays where it was), the GameObjects, the cameras, the rounds in flight, and every module's own

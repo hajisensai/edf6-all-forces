@@ -32,6 +32,12 @@ struct Extent {
         for(int a=0;a<2;++a){lo[a]=any ? std::min(lo[a],p[a]) : p[a];hi[a]=any ? std::max(hi[a],p[a]) : p[a];}
         any=true;
     }
+    void Include(const Extent& other) noexcept {
+        if(other.any){Add(other.lo[0],other.lo[1]);Add(other.hi[0],other.hi[1]);}
+    }
+    double Side(int axis,double centre) const noexcept {
+        return any ? (std::max)(std::abs(lo[axis]-centre),std::abs(hi[axis]-centre)) : 0.;
+    }
     // The farthest of it from `at` along either axis.
     double Reach(double x,double z) const noexcept {
         return any ? std::max(std::max(std::fabs(lo[0]-x),std::fabs(hi[0]-x)),std::max(std::fabs(lo[1]-z),std::fabs(hi[1]-z))) : 0.0;
@@ -179,6 +185,51 @@ inline Shift DecideMission(const Reading& r,const Field& f,const Extent& all,con
     *next=pick;
     return Shift::kMove;
 }
+constexpr double kContactMargin=kShiftRoom+2*kBlock;
+constexpr double kPlayerEdge=8*kBlock;
+constexpr double kMaxSafeReach=bigworld::BattleHalf(bigworld::kBattleMax)-kContactMargin;
+// At most one pitch can be lost when a continuous solution is snapped
+// to a valid origin. Limits are per horizontal axis, never path length.
+constexpr double kGuaranteedSpan=2*kMaxSafeReach-kShiftStep;
+static_assert(kGuaranteedSpan==513224.);
+inline bool ContactPressure(const Extent& actors,const OriginEpoch& now,double half) noexcept {
+    return actors.any && actors.Reach(now.x,now.z)>half-kContactMargin;
+}
+
+// A wide formation can dominate the maximum distance on X while every
+// player is advancing on Z. A gain on Z is still real. Change only the
+// pressured axes, preserve the others, and derive legal shifts from every
+// actor. First choose the minimax player position, then constrain to the
+// complete contact interval. If only a remote actor moved and the camera
+// is already close, translate by the minimum number of whole blocks.
+inline Shift EdgeShift(const Extent& players,const Extent& all,const OriginEpoch& now,const Extent& mission,
+                       double half,OriginEpoch* next) noexcept {
+    const double room=half-kContactMargin;
+    if(!players.any || !all.any || !(room>0.))return Shift::kStay;
+    const double from[2]={now.x,now.z};
+    double at[2]={now.x,now.z};
+    for(int i=0;i<2;++i) {
+        const double lo=(std::min)(players.lo[i],all.lo[i]),hi=(std::max)(players.hi[i],all.hi[i]);
+        const double least=std::ceil((hi-room)/kShiftStep)*kShiftStep;
+        const double most=std::floor((lo+room)/kShiftStep)*kShiftStep;
+        if(least>most)return Shift::kNoRoom;
+        const double before=players.Side(i,from[i]);
+        if(before>=half-kPlayerEdge) {
+            const double mid=std::round(.5*(players.lo[i]+players.hi[i])/kShiftStep)*kShiftStep;
+            const double target=std::clamp(mid,least,most);
+            if(players.Side(i,target)+kShiftGain<=before)at[i]=target;
+        }
+        if(at[i]<least || at[i]>most)at[i]=std::clamp(from[i],least,most);
+    }
+    if(at[0]==now.x && at[1]==now.z)return Shift::kStay;
+    const OriginEpoch candidate{now.epoch+1,at[0],at[1],now.battleBlocks};
+    if(!ValidOrigin(candidate) ||
+       (mission.any && (at[0]!=0. || at[1]!=0.) && MissionNear(players,mission,at[0],at[1],kMissionClear-kShiftStep*.5)))
+        return Shift::kNoRoom;
+    *next=candidate;
+    return Shift::kMove;
+}
+
 // Keep the original fast path for a crowded fight in a single district.
 // If it would strand a native object, grow the *same* worlds. Every actor
 // then still executes native pre-update, physics, targeting and scripts.
@@ -201,17 +252,36 @@ inline Shift DecideBattle(const Reading& r,const Field& f,const Extent& all,cons
     const Shift normal=plan(half);
     if(normal==Shift::kMove){next->battleBlocks=now.battleBlocks;return normal;}
     if(!r.complete || r.put || !r.players.any || !all.any || f.calls || !ValidOrigin(now) ||
-       !(half>=bigworld::kPlaceHalf && half<bigworld::BattleHalf(bigworld::kBattleMax)))
+       !(half>=bigworld::kPlaceHalf && half<=bigworld::BattleHalf(bigworld::kBattleMax)))
         return normal;
-    constexpr double guard=8*kBlock;
-    const bool edge=r.players.Reach(now.x,now.z)>=half-guard;
-    if(normal!=Shift::kNoRoom && !edge)return normal;
+    const bool edge=r.players.Reach(now.x,now.z)>=half-kPlayerEdge;
+    const bool contact=ContactPressure(all,now,half);
     const unsigned was=static_cast<unsigned>(std::floor(half/kBlock));
+    if(edge || contact) {
+        // Expand in place first if it saves a close camera from having
+        // to move solely because a remote squad approached the border.
+        if(contact && !edge && was<bigworld::kBattleMax && f.reach<=begin) {
+            const unsigned reserve=(std::min)(was+32u,bigworld::kBattleMax);
+            const double reach=bigworld::BattleHalf(reserve)-kContactMargin;
+            if(all.Reach(now.x,now.z)<=reach && r.players.Reach(now.x,now.z)<=reach) {
+                *next={now.epoch+1,now.x,now.z,reserve};
+                return Shift::kMove;
+            }
+        }
+        // An advancing pilot blocked by the rear needs a larger box,
+        // not a step back towards the rear followed by another rebase.
+        if(was>=bigworld::kBattleMax || normal!=Shift::kNoRoom) {
+            const auto emergency=EdgeShift(r.players,all,now,mission,half,next);
+            if(emergency==Shift::kMove)return emergency;
+            if(was>=bigworld::kBattleMax && emergency==Shift::kNoRoom)return emergency;
+        }
+    }
+    if(normal!=Shift::kNoRoom && !edge && !contact)return normal;
     // A few more kilometres of origin gain do not justify coarser
     // game-side coordinates. Keep both ends in the inner tier while
     // the players have room. Once extended, target the same precision
     // for the local players before they reach the inner float edge.
-    const bool outer=r.players.Reach(now.x,now.z)>=bigworld::BattleHalf(bigworld::kBattleInner)-guard;
+    const bool outer=contact || r.players.Reach(now.x,now.z)>=bigworld::BattleHalf(bigworld::kBattleInner)-kPlayerEdge;
     const unsigned limit=outer ? bigworld::kBattleMax : bigworld::kBattleInner;
     if(was>=limit)return normal;
     unsigned blocks=(std::min)(was+32u,limit);
@@ -222,13 +292,77 @@ inline Shift DecideBattle(const Reading& r,const Field& f,const Extent& all,cons
             next->battleBlocks=blocks;
             return Shift::kMove;
         }
-        if(edge && KeepsIn(all,now.x,now.z,enlarged-support) && KeepsIn(r.players,now.x,now.z,enlarged-support)) {
+        if((edge || contact) && KeepsIn(all,now.x,now.z,enlarged-support) && KeepsIn(r.players,now.x,now.z,enlarged-support)) {
             *next={now.epoch+1,now.x,now.z,blocks};
             return Shift::kMove;
         }
         if(blocks==limit)return normal;
         blocks=limit;
     }
+}
+// Only needed on a proposed rebase. The registered projectile roster
+// includes direct hits, fuses and guided rounds. Cover the current sweep
+// plus one more step at this tick's cadence (at least two 60 Hz steps). Clip only at the OLD usable edge:
+// a real impact already beyond it belongs to the existing far-shot path.
+struct FlightBounds {
+    Extent sweep;
+    unsigned seen=0,inside=0;
+    double seconds=2./60.;
+    void Cadence(double tick) noexcept {
+        if(std::isfinite(tick))seconds=2.*std::clamp(tick,1./60.,.25);
+    }
+    bool Add(const OriginEpoch& now,double half,const float* p,const float* v,const float* a,float radius) noexcept {
+        ++seen;
+        const double edge=half-bigworld::kStreamMargin;
+        if(!(edge>0.) || !std::isfinite(p[0]) || !std::isfinite(p[2]))return false;
+        if(std::abs(p[0])>half || std::abs(p[2])>half)return true;
+        if(!std::isfinite(radius))return false;
+        double lo[2],hi[2];
+        for(int i=0;i<2;++i) {
+            const int j=2*i;
+            const double range=std::abs(double(v[j]))*seconds+.5*std::abs(double(a[j]))*seconds*seconds+std::abs(double(radius));
+            if(!std::isfinite(range))return false;
+            lo[i]=std::clamp(double(p[j])-range,-edge,edge);
+            hi[i]=std::clamp(double(p[j])+range,-edge,edge);
+        }
+        sweep.Add(now.x+lo[0],now.z+lo[1]);
+        sweep.Add(now.x+hi[0],now.z+hi[1]);
+        ++inside;
+        return true;
+    }
+};
+
+// Keep the preferred player origin if the broadphase can grow enough.
+// At the precision ceiling find the nearest legal per-axis translation.
+// Neither the previously covered flight segment nor the support under
+// any current actor can be sacrificed for a shorter player coordinate.
+inline bool ProtectFlight(const Extent& all,const Extent& players,const Extent& mission,
+                          const FlightBounds& flight,const OriginEpoch& now,double half,OriginEpoch& to) noexcept {
+    if(!flight.sweep.any || (now.x==to.x && now.z==to.z))return true;
+    const double needed=flight.sweep.Reach(to.x,to.z);
+    const double selected=to.battleBlocks ? bigworld::BattleHalf(to.battleBlocks) : half;
+    if(needed<=selected-bigworld::kStreamMargin)return true;
+    if(half<bigworld::kPlaceHalf || !all.any)return false;
+    const double desired=std::ceil(needed/kBlock);
+    if(desired<=bigworld::kBattleMax) {
+        to.battleBlocks=(std::max)(bigworld::kBattleMin,static_cast<unsigned>(desired));
+        return ValidOrigin(to);
+    }
+    constexpr double shellRoom=bigworld::kBattleMax*kBlock;
+    double pos[2]={to.x,to.z};
+    for(int i=0;i<2;++i) {
+        const double least=(std::max)(all.hi[i]-kMaxSafeReach,flight.sweep.hi[i]-shellRoom);
+        const double most=(std::min)(all.lo[i]+kMaxSafeReach,flight.sweep.lo[i]+shellRoom);
+        const double lower=std::ceil(least/kBlock)*kBlock,upper=std::floor(most/kBlock)*kBlock;
+        if(lower>upper)return false;
+        pos[i]=std::clamp(pos[i],lower,upper);
+    }
+    const OriginEpoch candidate{to.epoch,pos[0],pos[1],bigworld::kBattleMax};
+    if(!ValidOrigin(candidate) || !KeepsIn(players,pos[0],pos[1],bigworld::BattleHalf(bigworld::kBattleMax)-2*kBlock) ||
+       (mission.any && (pos[0]!=0. || pos[1]!=0.) && MissionNear(players,mission,pos[0],pos[1],kMissionClear-kShiftStep*.5)) ||
+       (now.x==pos[0] && now.z==pos[1] && now.battleBlocks==bigworld::kBattleMax))return false;
+    to=candidate;
+    return true;
 }
 // What is added to a local position: old origin - new.
 inline void ShiftOffset(const OriginEpoch& from,const OriginEpoch& to,float out[4]) noexcept {

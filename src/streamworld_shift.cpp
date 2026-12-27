@@ -63,6 +63,7 @@ constexpr unsigned kSetBodyPosition=0xE51040;   // (iface, id, const double[4], 
 // Every round in flight (blastsound.cpp, streamworld.cpp AddShells): the list, its sentinel, the node's core, its position.
 constexpr unsigned kBulletSystem=0x20B32F0;
 constexpr std::size_t kSystemSentinel=8,kNodeCore=0x10,kCorePos=0xB80;
+constexpr std::size_t kCoreDeadFlags=0xAF4,kCoreHitRadius=0x784,kCoreBurstRadius=0x788,kCoreBlastRadius=0xA20;
 constexpr std::size_t kBodies=0x38,kBodyCount=0x40,kMotions=0x178,kBodySize=0xB0,kMotionSize=0x80;
 constexpr std::size_t kBodyPos=0x30,kBodyId=0x50,kBodyFlags=0x54,kBodyFlags2=0x58,kBodyAabbi=0x5A,kBodyAabb=0x60,
                       kBodyMotion=0x80,kMotionVel=0x60;
@@ -337,7 +338,7 @@ void Sample(Tag tag) noexcept {
 struct Moved { unsigned roots=0,others=0,ghostCams=0,eyeCams=0,rebuilt=0,rounds=0,kept=0,boxes=0; bool area=false; };
 
 // `withArea`: the move area too (the probe's: its scene comes back). The runtime's stays: it is the box's, not the ground's.
-void MoveGameSide(const float* off,Moved& m,bool withArea) noexcept {
+void MoveGameSide(const float* off,Moved& m,bool withArea,ShiftDone* done=nullptr,double half=0.) noexcept {
     ForEachGameObject(false,[&](unsigned char* o,bool isGameObject) noexcept {
         if(!isGameObject){++m.others;return;}
         float* const p=reinterpret_cast<float*>(o+kPosition);
@@ -374,8 +375,18 @@ void MoveGameSide(const float* off,Moved& m,bool withArea) noexcept {
                 unsigned char* const core=At<unsigned char*>(n,kNodeCore);
                 if(!core || !Readable(core+kCorePos,12,true))continue;
                 float* const q=reinterpret_cast<float*>(core+kCorePos);
+                const double x=q[0],z=q[2];
                 q[0]+=off[0];q[1]+=off[1];q[2]+=off[2];
                 ++m.rounds;
+                // This is the actual roster one tick after planning. A
+                // launch in the interval is not in the host's forecast.
+                if(done && std::abs(x)<=half && std::abs(z)<=half &&
+                   Readable(core+kCoreDeadFlags,4) && !(At<std::uint32_t>(core,kCoreDeadFlags)&1u)) {
+                    ++done->flightChecked;
+                    done->flightOutside+=std::abs(q[0])>half || std::abs(q[2])>half;
+                    const double drift=(std::max)(std::abs(x+off[0]-q[0]),std::abs(z+off[2]-q[2]));
+                    done->flightError=(std::max)(done->flightError,drift);
+                }
             }
         }
     }
@@ -906,7 +917,7 @@ static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox,const s
     // Publish the destination once, independently of FMEX anchoring.
     // Never subtract a delta from an already shifted script pose.
     if(destination)pointOrigin.store(point::Origin(destination->x,destination->z),std::memory_order_release);
-    MoveGameSide(by,m,!keepBox);
+    MoveGameSide(by,m,!keepBox,done,bounds[0].hi[0]);
     TellOriginShifted(by);
     if(done) {
         done->us=UsSince(t0);done->objects=m.roots;done->rounds=m.rounds;done->kept=m.kept;done->boxes=m.boxes;
@@ -1215,6 +1226,34 @@ void CreepTick() noexcept {
     }
 }
 }  // namespace
+
+bool StreamWorldFlightBounds(const streamworld::OriginEpoch& now,double half,streamworld::FlightBounds& out) noexcept {
+    const auto* system=At<const unsigned char*>(image,kBulletSystem);
+    if(!system || !Readable(system,streamworld::kRoundListSize+8))return false;
+    const auto* stop=At<const unsigned char*>(system,kSystemSentinel);
+    if(!stop || !Readable(stop,16))return false;
+    const auto count=At<std::uint64_t>(system,streamworld::kRoundListSize);
+    streamworld::RoundWalk walk(count);
+    std::uint64_t visits=0;
+    auto* n=At<const unsigned char*>(stop,0);
+    for(;n && n!=stop && walk.Next(n);n=At<const unsigned char*>(n,0)) {
+        ++visits;
+        if(!Readable(n,kNodeCore+8))return false;
+        const auto* core=At<const unsigned char*>(n,kNodeCore);
+        if(!core || !Readable(core,kCorePos+0x30))return false;
+        if(At<std::uint32_t>(core,kCoreDeadFlags)&1u)continue;
+        const auto* p=reinterpret_cast<const float*>(core+kCorePos);
+        // GDI contact size and both runtime explosion radii. Keep the
+        // full area that was previously reachable by the native round.
+        float reach=std::abs(At<float>(core,kCoreHitRadius));
+        for(const auto offset:{kCoreBurstRadius,kCoreBlastRadius}) {
+            const float blast=At<float>(core,offset);
+            if(std::isfinite(blast) && blast>reach)reach=blast;
+        }
+        if(!out.Add(now,half,p,p+4,p+8,reach))return false;
+    }
+    return n==stop && !walk.Truncated() && visits==count;
+}
 
 unsigned StreamWorldEachObject(void* ctx,void(*see)(void*,const float*)) noexcept {
     unsigned n=0;
