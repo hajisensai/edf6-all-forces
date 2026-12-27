@@ -21,10 +21,26 @@ struct Shared {
     ComPtr<ID3D12Resource> gpu;
     ComPtr<ID3D11Texture2D> host;
 };
+struct Mesh {
+    UINT vertex=0,index=0,vbytes=0,ibytes=0;
+    bool newVertex=false;
+};
+// A closed list refers to our packed atlas and geometry buffer, never
+// to the source objects. Cache the actual recorded arguments, not source
+// buffer identities. Camera, depth, vertex and index bytes remain live.
+struct Recorded {
+    Mesh mesh;
+    DXGI_FORMAT format;
+    UINT count;
+    float world[16];
+};
 struct Slot {
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<ID3D12GraphicsCommandList> list;
     UINT64 complete=0;
+    std::vector<Recorded> encoded;
+    D3D11_VIEWPORT viewport{};
+    UINT rows=0; // zero invalidates the list, including on atlas growth
 };
 struct Key {
     UINT width=0,height=0;
@@ -36,13 +52,30 @@ struct Key {
                !std::memcmp(&raster,&k.raster,sizeof(raster)) && !std::memcmp(&test,&k.test,sizeof(test));
     }
 };
-struct Mesh {
-    UINT vertex=0,index=0,vbytes=0,ibytes=0;
-    bool newVertex=false;
-};
 struct Layout {
     std::vector<Mesh> meshes;
     UINT rows=0,indices=0;
+    bool Matches(const Slot& slot,const Frame& frame) const noexcept {
+        if(frame.compare || slot.rows!=rows || slot.encoded.size()!=meshes.size() ||
+           std::memcmp(&frame.viewport,&slot.viewport,sizeof(slot.viewport)))return false;
+        for(std::size_t i=0;i<meshes.size();++i) {
+            const auto& m=meshes[i];const auto& d=frame.draws[i];const auto& e=slot.encoded[i];
+            if(e.mesh.vertex!=m.vertex || e.mesh.index!=m.index || e.mesh.vbytes!=m.vbytes ||
+               e.mesh.ibytes!=m.ibytes || e.mesh.newVertex!=m.newVertex || e.format!=d.format ||
+               e.count!=d.count || std::memcmp(e.world,d.world,sizeof(e.world)))return false;
+        }
+        return true;
+    }
+    void Remember(Slot& slot,const Frame& frame) const noexcept {
+        if(frame.compare)return;
+        try {slot.encoded.resize(meshes.size());}catch(...){return;}
+        for(std::size_t i=0;i<meshes.size();++i) {
+            const auto& d=frame.draws[i];auto& e=slot.encoded[i];
+            e.mesh=meshes[i];e.format=d.format;e.count=d.count;
+            std::memcpy(e.world,d.world,sizeof(e.world));
+        }
+        slot.viewport=frame.viewport;slot.rows=rows;
+    }
     bool Build(const Frame& frame) noexcept {
         D3D11_BUFFER_DESC cb{};frame.system->GetDesc(&cb);
         if(!(cb.BindFlags&D3D11_BIND_CONSTANT_BUFFER) || cb.ByteWidth<192 || cb.ByteWidth>65536)return false;
@@ -154,6 +187,7 @@ struct Renderer::Impl {
         if(serial && done->GetCompletedValue()<serial)return false;
         UINT amount=1;
         while(amount<rows)amount*=2;
+        for(auto& slot:slots)slot.rows=0;
         source.Reset();raw.Reset();packed.Reset();atlas=Shared{};geometry.Reset();
         D3D11_BUFFER_DESC b{};
         b.ByteWidth=amount*kPitch;b.BindFlags=D3D11_BIND_SHADER_RESOURCE;
@@ -368,11 +402,24 @@ struct Renderer::Impl {
         const auto completed=done->GetCompletedValue();
         if(completed==UINT64_MAX || FAILED(device->GetDeviceRemovedReason()) || FAILED(graphics->GetDeviceRemovedReason()))
             return Check(DXGI_ERROR_DEVICE_REMOVED,"field device removed");
-        auto& slot=slots[serial%kSlots];
-        if(completed<slot.complete){stats.failure="field ring busy";return false;}
         if(!layout.Build(frame)){stats.failure="field source buffers";return false;}
         if(!Capacity(layout.rows)){stats.failure="field resizing";return false;}
-        if((frame.compare && !Coverage()) || !Record(slot,frame))return false;
+        // Neither reuse nor reset a command list until execution has
+        // retired. On a miss replace the oldest available list.
+        Slot* available=nullptr;
+        bool reuse=false;
+        for(auto& candidate:slots) {
+            if(candidate.complete>completed)continue;
+            if(layout.Matches(candidate,frame)){available=&candidate;reuse=true;break;}
+            if(!available || candidate.complete<available->complete)available=&candidate;
+        }
+        if(!available){stats.failure="field ring busy";return false;}
+        auto& slot=*available;
+        if(!reuse) {
+            slot.rows=0;
+            if((frame.compare && !Coverage()) || !Record(slot,frame))return false;
+            layout.Remember(slot,frame);
+        }
         Scope restore(context.Get(),isolated.Get());
         // A cascaded shadow map uses a single slice of a D32 array.
         // Copy only that complete subresource. Adjacent cascades stay live.
@@ -396,6 +443,7 @@ struct Renderer::Impl {
             if(!Check(readback->Map(0,&range,&data),"field probe map"))return false;
             std::memcpy(&stats.samples,data,sizeof(stats.samples));readback->Unmap(0,&empty);
         }
+        stats.reusedCommands=reuse;
         stats.pairedDepth=!privateDepth;
         stats.depthCopies=privateDepth ? 4u : 2u;
         stats.depthBytes=UINT64(key.width)*key.height*4*stats.depthCopies;

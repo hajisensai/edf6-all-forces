@@ -164,7 +164,7 @@ struct Capture {
     unsigned attempts=0,submitted=0,failed=0;
     std::uint64_t totalDraws=0,totalIndices=0,totalRuns=0,totalDirect=0;
     std::uint64_t seenDraws=0,seenIndices=0;
-    std::uint64_t totalPaired=0,totalDepthBytes=0;
+    std::uint64_t totalPaired=0,totalDepthBytes=0,reusedLists=0;
     bool replay=false,held=false;
     int pass=0;
     // Sample full view boundaries rather than assuming that an Umbra
@@ -288,6 +288,7 @@ struct Capture {
         if(ok) {
             ++submitted;totalDraws+=stats.issued;totalIndices+=stats.indices;totalRuns+=runs;
             totalDirect+=stats.directDepth;totalPaired+=stats.pairedDepth;totalDepthBytes+=stats.depthBytes;
+            reusedLists+=stats.reusedCommands;
             if(trackDepth && !pass && tracked && early.size()>=frame.draws.size()) {
                 const auto offset=early.size()-frame.draws.size();
                 for(std::size_t i=0;i<frame.draws.size();++i) {
@@ -315,7 +316,7 @@ struct Capture {
                 "objects=%zu draws=%u indices=%u bytes=%u status=%s hr=%08lX slice=%u runs=%u queued=%u totalRuns=%llu "
                 "directDepth=%d totalDirect=%llu models=%u grass=%u seenDraws=%llu seenIndices=%llu "
                 "extraAttempts=0 extraSubmitted=0 busyChecks=0 pairedDepth=%d totalPaired=%llu "
-                "depthCopies=%u depthBytes=%llu totalDepthBytes=%llu",
+                "depthCopies=%u depthBytes=%llu totalDepthBytes=%llu reusedLists=%llu",
                 pass==3 ? "shadow" : "native",attempts,submitted,failed,
                 static_cast<unsigned long long>(totalDraws),static_cast<unsigned long long>(totalIndices),
                 direct.size(),stats.issued,stats.indices,stats.bytes,ok ? "active" : why,stats.error,stats.slice,
@@ -323,13 +324,18 @@ struct Capture {
                 static_cast<unsigned long long>(totalDirect),models,grass,
                 static_cast<unsigned long long>(seenDraws),static_cast<unsigned long long>(seenIndices),
                 stats.pairedDepth,static_cast<unsigned long long>(totalPaired),stats.depthCopies,
-                static_cast<unsigned long long>(stats.depthBytes),static_cast<unsigned long long>(totalDepthBytes));
+                static_cast<unsigned long long>(stats.depthBytes),static_cast<unsigned long long>(totalDepthBytes),
+                static_cast<unsigned long long>(reusedLists));
         }
         Clear();usedView[pass==3]=true;
     }
 };
 Capture captures[2]; // separate ring, DSV dimensions and counters for each pass
 void Submit(Byte* commander,Byte* obj,int pass) {
+    if(mesh12::Batching()) {
+        const bool queued=commander && obj && (pass==0 || pass==3) && Classify(obj)==field12::Submission::queued;
+        mesh12::BeforeSubmit(commander,obj,pass,queued);
+    }
     const auto original=reinterpret_cast<SubmitFn>(image+kSubmit);
     const unsigned which=pass==3;
     if(!enabled[which] || (usedView[which] && !captures[which].sample) || (pass && pass!=3) || !commander) {
@@ -490,6 +496,7 @@ void Gaps(Byte* const* list,std::size_t count) noexcept {
         entries[2].rva,entries[2].hits,entries[3].rva,entries[3].hits,other,animations);
 }
 void End(Byte* commander,int pass) {
+    if(mesh12::Batching())mesh12::EndRun();
     captures[pass==3].next=0;
     if(pass==3) {
         reinterpret_cast<void(*)(Byte*,int)>(image+kEnd)(commander,pass);

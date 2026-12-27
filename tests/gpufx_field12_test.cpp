@@ -204,6 +204,59 @@ struct Rig {
                stats.slice!=unsigned(array) || stats.directDepth || !stats.pairedDepth || stats.depthCopies!=2 ||
                stats.depthBytes!=UINT64(width)*height*8)return false;
         }
+        // Command reuse must depend on all recorded inputs, but never
+        // assume unchanged geometry, camera or incoming depth values.
+        const auto viewport=frame.viewport;
+        auto trial=[&](bool hit) {
+            std::vector<float> expected,actual;
+            Bind(.925f);Stock();if(!Read(expected))return false;
+            Bind(.925f);
+            Stats stats{};
+            if(!renderer.Run(dc.Get(),code,frame,stats) || !Read(actual) || expected!=actual ||
+               stats.reusedCommands!=hit) {
+                std::printf("reuse mismatch expect=%d got=%d reported=%s\n",hit,stats.reusedCommands,
+                    stats.failure ? stats.failure : "none");
+                return false;
+            }
+            return true;
+        };
+        if(!trial(false)||!trial(true))return false;
+        auto& first=frame.draws.front();
+        auto& last=frame.draws.back();
+        std::swap(first.vb,last.vb);
+        const Vertex changed={.08f,.2f,.32f,0,1,0};
+        D3D11_BOX vertex{0,0,0,sizeof(Vertex),1,1};
+        dc->UpdateSubresource(first.vb.Get(),0,&vertex,&changed,0,0);
+        const std::uint16_t emptyTriangle[3]{};
+        D3D11_BOX indices{6,0,0,12,1,1};
+        dc->UpdateSubresource(first.ib.Get(),0,&indices,emptyTriangle,0,0);
+        float cb[152]{};
+        cb[0]=cb[5]=cb[10]=cb[15]=1.f;
+        cb[3]=.05f;cb[7]=.07f;
+        cb[32]=.8f;cb[37]=.7f;cb[42]=.8f;cb[47]=1.f;
+        dc->UpdateSubresource(frame.system.Get(),0,nullptr,cb,0,0);
+        if(!trial(true))return false;
+        const float original=last.world[11];last.world[11]+=.05f;
+        if(!trial(false)||!trial(true))return false;
+        first.count-=3;
+        if(!trial(false)||!trial(true))return false;
+        frame.viewport.Width-=32.f;
+        if(!trial(false)||!trial(true))return false;
+        first.count+=3;
+        last.world[11]=original;
+        frame.viewport=viewport;
+        if(!trial(true))return false;
+        // Growing the atlas changes the recorded GPU addresses. Neither
+        // the new list nor a return to the old layout may reuse them.
+        renderer.Reset();
+        const auto all=frame.draws;
+        frame.draws.resize(1);
+        if(!trial(false)||!trial(true))return false;
+        frame.draws=all;
+        if(!trial(false))return false;
+        frame.draws.resize(1);
+        if(!trial(false))return false;
+        frame.draws=all;
         // Depth readbacks alone cannot detect stale hierarchical depth.
         // Write a more distant surface before the terrain. Then attempt
         // an intermediate-depth draw immediately after the queue handoff,

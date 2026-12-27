@@ -77,6 +77,7 @@ struct Stats {
     unsigned issued=0,indices=0,bytes=0,slice=0;
     bool directDepth=false; // a genuine external write to the host DSV only
     bool pairedDepth=false; // DX12 renders to a separate DX11/DX12 depth allocation
+    bool reusedCommands=false;
     UINT depthCopies=0;
     UINT64 depthBytes=0;
     UINT64 samples=0;
