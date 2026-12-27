@@ -246,6 +246,15 @@ class CombinedArmsMissionTest(unittest.TestCase):
                 logfile.write_text(full_field)
                 self.assertEqual(summarize160(dx)['field12'][kind]['draw_share_pct'],25.0)
                 self.assertEqual(summarize160(dx)['field12'][kind]['index_share_pct'],50.0)
+                private = (full_field.replace('totalDirect=2','totalDirect=0')+
+                           ' pairedDepth=1 totalPaired=2 depthCopies=2 depthBytes=66355200 totalDepthBytes=132710400')
+                logfile.write_text(private)
+                result = summarize160(dx)
+                self.assertTrue(result['valid'])
+                self.assertEqual(result['field12'][kind]['depth_copy_bytes'],132710400)
+                for bad in ('totalDirect=1','totalPaired=3','totalDepthBytes=0','depthCopies=4','depthBytes=5'):
+                    logfile.write_text(private+' '+bad)
+                    self.assertFalse(summarize160(dx)['valid'])
                 for invalid in ('seenDraws=0', 'seenIndices=16', 'totalDirect=3'):
                     logfile.write_text(full_field+' '+invalid)
                     self.assertFalse(summarize160(dx)['valid'])

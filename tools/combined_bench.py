@@ -398,6 +398,24 @@ def summarize160(out):
                     counts['direct'] = int(totals['totalDirect'])
                     if not last.get('direct',0) <= counts['direct'] <= successful:
                         issues.append('invalid direct depth count')
+                # The application must consume the returned depth with its own D3D11 view.
+                # A direct DX12 write to the same DSV leaves stale hardware occlusion state.
+                copies = dict(re.findall(r'\b(totalPaired|totalDepthBytes|pairedDepth|depthCopies|depthBytes)=(\d+)',body))
+                if copies:
+                    paired, transferred, is_pair, moves, size = (
+                        int(copies.get(k,-1)) for k in ('totalPaired','totalDepthBytes','pairedDepth','depthCopies','depthBytes'))
+                    done = successful-last.get('submitted',0)
+                    if (len(copies)!=5 or counts.get('direct')!=0 or is_pair not in (0,1) or
+                            not 0<=paired-last.get('paired',0)<=done or paired>successful or
+                            transferred<last.get('depth_copy_bytes',0) or
+                            (done>0 and transferred==last.get('depth_copy_bytes',0)) or
+                            (done==0 and transferred!=last.get('depth_copy_bytes',0)) or
+                            (moves==0 and size!=0) or
+                            (moves and (moves!=(2 if is_pair else 4) or size<=0 or size%(moves*4)))):
+                        issues.append('inconsistent isolated depth transfer counters')
+                    counts.update(paired=paired,depth_copy_bytes=transferred)
+                elif 'paired' in last:
+                    issues.append('missing isolated depth transfer counters')
                 if 'seenDraws' in totals or 'seenIndices' in totals:
                     seen, all_indices = int(totals.get('seenDraws',0)), int(totals.get('seenIndices',0))
                     if (seen < max(1,draws,last.get('seen_draws',0)) or
@@ -613,6 +631,9 @@ def report160(out):
                         f'占该通道全部地形绘制的 {values["draw_share_pct"]:.2f}%。')
         rows.append(f'DX12 {label}在选中的 {values["attempts"]:,} 个批次中提交 {values["submitted"]:,} 个，'
                     f'回退 {values["fallback"]:,} 个。其余地形绘制仍走原版路径。')
+        if 'paired' in values:
+            rows.append(f'其中 {values["paired"]:,} 批通过独立共享深度缓冲交接，'
+                        f'累计复制 {values["depth_copy_bytes"]/2**30:.2f} GiB。')
     if terrain := result.get('shared_terrain'):
         rows.extend(['', f'临时地图保留 {terrain.get("slots")} 个活动地块，去掉 '
                      f'{len(terrain.get("removed", []))} 项停用地形预载。'])
