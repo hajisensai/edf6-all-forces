@@ -128,6 +128,19 @@ class Portable(unittest.TestCase):
             self.assertEqual((got['tracked'], got['unmatched_samples'], got['deaths_without_samples']), (0, 1, 1))
         self.assertEqual(stage.motion_evidence([motion, death, mark], {8})['unmatched_samples'], 1)
         self.assertEqual(stage.motion_evidence([death, death, motion, mark], {8})['tracked'], 0)
+        self.assertNotIn('joint_events', stage.motion_evidence([death, motion, mark], {8}))
+
+        extra = (' limit_steps=1 exhausted_at=5 fraction=0.06250 hub_gap=0.0000 tail_gap=0.0000 '
+                 'blade_gap=0.0000 wheel_gap=0.0000 slide=0.0800')
+        limit = motion.replace('age=53 events=2', 'age=25 events=4') + extra
+        gap = limit.replace('age=25 events=4', 'age=26 events=8').replace('hub_gap=0.0000', 'hub_gap=0.3602')
+        startup = '[] HOOK perf physics outliers motions=1 iterations=1'
+        got = stage.motion_evidence([startup, death, limit, gap, motion + extra, mark], {8})
+        self.assertTrue(got['iteration_probe'])
+        self.assertEqual(got['joint_events'][0]['first_age'], dict(speed=None, spin=53, limit=25, gap=26))
+        self.assertEqual(got['joint_events'][0]['fraction'], .0625)
+        self.assertEqual(got['by_kind']['centipede']['sampled_max_hub_gap'], .3602)
+        self.assertEqual(got['by_kind']['centipede']['sampled_max_wheel_gap'], 0.)
 
     def test_overlay_only_changes_the_embedded_mapping(self):
         jet = vc.JETS['edf6tr_centipede_mission']

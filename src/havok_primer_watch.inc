@@ -4,8 +4,17 @@
 namespace primerwatchdata {
 using namespace primerwatch;
 Track tracked[64]{};
+LimitSlot slots[64]{};
 unsigned count=0;
 std::uintptr_t worldIdentity=0;
+
+void NoteLimit(unsigned body,const Pass& pass) noexcept {
+    if(!body)return;
+    for(auto& slot:slots)if(!slot.Note(body,pass))break;
+}
+void Reset() noexcept {
+    while(count)slots[--count].Set(0);
+}
 
 const unsigned char* Body(const unsigned char* world,unsigned id) noexcept {
     const auto i=id&0xFFFFFFu;
@@ -16,7 +25,15 @@ const unsigned char* Body(const unsigned char* world,unsigned id) noexcept {
     return At<unsigned>(b,0x50)==id && (At<unsigned>(b,0x54)&3) ? b : nullptr;
 }
 float Magnitude2(const float* v) noexcept {return v[0]*v[0]+v[1]*v[1]+v[2]*v[2];}
-bool Observe(const unsigned char* world,Track& track) noexcept {
+float Relative(const unsigned char* parent,const unsigned char* child,float* out) noexcept {
+    float m[16],delta[3];
+    std::memcpy(m,parent,sizeof m);
+    std::memcpy(delta,child+0x30,sizeof delta);
+    for(int j=0;j<3;++j)delta[j]-=m[12+j];
+    for(int j=0;j<3;++j)out[j]=delta[0]*m[4*j]+delta[1]*m[4*j+1]+delta[2]*m[4*j+2];
+    return Magnitude2(delta);
+}
+bool Observe(const unsigned char* world,Track& track,Pass pass={}) noexcept {
     const auto* root=Body(world,track.ids[0]);
     // A killed vehicle can be reported in the same tick as its proxies
     // switch to dynamic. Allow late registration, never follow a new ID.
@@ -28,27 +45,39 @@ bool Observe(const unsigned char* world,Track& track) noexcept {
     float v[8];
     std::memcpy(v,motion+0x60,sizeof v);
     const auto speed=Magnitude2(v),spin=Magnitude2(v+4);
+    const auto* hub=Body(world,track.ids[2]);
+    const auto* tail=Body(world,track.ids[7]);
+    float local[kBodies][3]{},extent2=0.f;
+    if(hub)Relative(root,hub,local[2]);
+    if(tail)Relative(root,tail,local[7]);
+    const float hubGap=hub ? HingeGap(local[2],0.f,1.5601964f,0.f) : -1.f;
+    const float tailGap=tail ? HingeGap(local[7],.4356f,1.6471372f,-7.150039f) : -1.f;
     unsigned events=0;
-    if(!track.Observe(speed,spin,events))return true;
-    float m[16],local[kBodies][3]{},extent2=0.f;
-    std::memcpy(m,root,sizeof m);
+    if(!track.Observe(speed,spin,events,pass.exhausted,hubGap>.05f || tailGap>.05f))return true;
+    float center[3],bladeGap=-1.f,wheelGap=-1.f,travel=0.f;
+    std::memcpy(center,root+0x30,sizeof center);
     unsigned live=1;
     for(unsigned i=1;i<kBodies;++i) {
-        const auto* part=Body(world,track.ids[i]);
+        const auto* part=i==2 ? hub : i==7 ? tail : Body(world,track.ids[i]);
         if(!part)continue;
         live|=1u<<i;
-        float delta[3];
-        std::memcpy(delta,part+0x30,12);
-        for(int j=0;j<3;++j)delta[j]-=m[12+j];
-        const auto range=Magnitude2(delta);
+        const auto range=i==2 || i==7 ? Magnitude2(local[i]) : Relative(root,part,local[i]);
         if(range>extent2)extent2=range;
-        for(int j=0;j<3;++j)
-            local[i][j]=delta[0]*m[4*j]+delta[1]*m[4*j+1]+delta[2]*m[4*j+2];
+        if(i==1)wheelGap=WheelGap(local[i],travel);
+        if(i>=3 && i<=6 && hub) {
+            constexpr float r=.51584369f,offset[][2]={{0.f,r},{-r,0.f},{0.f,-r},{r,0.f}};
+            float blade[3];
+            Relative(hub,part,blade);
+            const float gap=HingeGap(blade,offset[i-3][0],0.f,offset[i-3][1]);
+            if(gap>bladeGap)bladeGap=gap;
+        }
     }
     Log("PERF PRIMERMOTION owner=%08X mark=%.0f first_body=%X age=%u events=%u quality=%u flags=%X "
-        "xyz=%.3f,%.3f,%.3f velocity=%.2f,%.2f,%.2f speed=%.2f angular=%.2f live=%X span=%.3f",
+        "xyz=%.3f,%.3f,%.3f velocity=%.2f,%.2f,%.2f speed=%.2f angular=%.2f live=%X span=%.3f "
+        "limit_steps=%u exhausted_at=%u fraction=%.5f hub_gap=%.4f tail_gap=%.4f blade_gap=%.4f wheel_gap=%.4f slide=%.4f",
         track.owner,track.mark,track.ids[0],track.age,events,unsigned(root[0x89]),At<unsigned>(root,0x54),
-        m[12],m[13],m[14],v[0],v[1],v[2],std::sqrt(speed),std::sqrt(spin),live,std::sqrt(extent2));
+        center[0],center[1],center[2],v[0],v[1],v[2],std::sqrt(speed),std::sqrt(spin),live,std::sqrt(extent2),
+        track.limits,pass.limit,pass.fraction,hubGap,tailGap,bladeGap,wheelGap,travel);
     if(track.age<=1 || events)
         Log("PERF PRIMERPARTS owner=%08X first_body=%X age=%u local=%.3f,%.3f,%.3f/%.3f,%.3f,%.3f/"
             "%.3f,%.3f,%.3f/%.3f,%.3f,%.3f/%.3f,%.3f,%.3f/%.3f,%.3f,%.3f/%.3f,%.3f,%.3f",
@@ -63,12 +92,16 @@ bool SameWorld(const unsigned char* world) noexcept {
 void Step(void* context) noexcept {
     __try {
         const auto* world=At<const unsigned char*>(context,0x58);
-        if(!SameWorld(world) || worldIdentity!=reinterpret_cast<std::uintptr_t>(world)){count=0;return;}
+        if(!SameWorld(world) || worldIdentity!=reinterpret_cast<std::uintptr_t>(world)){Reset();return;}
         for(unsigned i=count;i-->0;) {
             ++tracked[i].age;
-            if(!Observe(world,tracked[i]))tracked[i]=tracked[--count];
+            if(!Observe(world,tracked[i],slots[i].Take(tracked[i].ids[0]))) {
+                tracked[i]=tracked[--count];
+                slots[count].Set(0);
+                if(i!=count)slots[i].Set(tracked[i].ids[0]);
+            }
         }
-    } __except(EXCEPTION_EXECUTE_HANDLER){count=0;}
+    } __except(EXCEPTION_EXECUTE_HANDLER){Reset();}
 }
 void Begin(unsigned owner,float mark,const unsigned (&ids)[kBodies]) noexcept {
     __try {
@@ -76,13 +109,13 @@ void Begin(unsigned owner,float mark,const unsigned (&ids)[kBodies]) noexcept {
         const auto* world=system ? At<const unsigned char*>(system,0x68) : nullptr;
         if(!SameWorld(world))return;
         if(worldIdentity!=reinterpret_cast<std::uintptr_t>(world)) {
-            count=0;worldIdentity=reinterpret_cast<std::uintptr_t>(world);
+            Reset();worldIdentity=reinterpret_cast<std::uintptr_t>(world);
         }
-        if(count>=std::size(tracked))return;
+        if(!ids[0] || (ids[0]&0xFFFFFFu)==0xFFFFFFu || count>=std::size(tracked))return;
         auto& t=tracked[count];
         t={};t.owner=owner;t.mark=mark;
         std::memcpy(t.ids,ids,sizeof t.ids);
-        if(Observe(world,t))++count;
+        if(Observe(world,t))slots[count++].Set(ids[0]);
     } __except(EXCEPTION_EXECUTE_HANDLER){}
 }
 } // namespace primerwatchdata

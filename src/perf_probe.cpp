@@ -61,6 +61,7 @@ constexpr unsigned kModeZeroExecute=0xA0FE74;
 constexpr unsigned kTreeBuildTable=0x1C12DB8,kTreeBuildProcess=0x14A37B0;
 constexpr unsigned kFullCastTable=0x18C20D8,kFullCastProcess=0xE81D40;
 constexpr unsigned kMotionCall=0xE81F2D,kMotionProcess=0xEC1480;
+constexpr unsigned kMotionExitCall=0xEC526A,kMotionExit=0xE51ED0;
 constexpr unsigned kPostCollideVtable=0x18C1D28;
 constexpr unsigned kContactDispatchCall=0xDAC932,kContactDispatch=0xE781D0;
 constexpr unsigned kPostCollideSignalCall=0xDACA04,kPostCollideSignal=0xDA9F60;
@@ -363,6 +364,8 @@ using TaskExecuteFn=std::uintptr_t(__fastcall*)(void*,void*,void*,void*);
 // Combat-only timing. No graph copy, per-job scan or lock on the fast
 // path. Workers retain values only. The game thread logs after barriers.
 struct TreeSample { double cpu=-1.;int leaves=-1;unsigned flags=0,mask=0; };
+#include "havok_primer_watch.inc"
+
 // ProcessFullCasts can process a range of independent motions on
 // each worker. Track the costliest one per long job, including its
 // incoming velocity. A motion may be shared by several bodies.
@@ -376,6 +379,7 @@ struct MotionSeries {
     int iterationLimit=-1;
     float maxLinear=-1.f,maxAngular=-1.f;
     float incoming[6]{},outgoing[6]{};
+    primerwatch::Pass pass;
     bool boundsValid=false;
     float pos[3]{},linear[3]{},angular[3]{};
     bool valid=false;
@@ -383,6 +387,36 @@ struct MotionSeries {
 using MotionFn=void(__fastcall*)(void*,unsigned,void*);
 MotionFn nextMotion=nullptr;
 thread_local MotionSeries* runningMotions=nullptr;
+thread_local primerwatch::Pass currentPass{};
+// One observation at the existing common exit, regardless of the
+// number of passes. Both arguments point into this caller's frame
+// (0xEC51A1/AF). No stack address, game address or result escapes it.
+using MotionExitFn=void(*)(void*,unsigned,const float*,const float*);
+void __fastcall MotionExitHook(void* world,unsigned body,const float* linear,const float* angular) {
+    const auto* const local=reinterpret_cast<const unsigned char*>(linear)-0x5B0;
+    if(runningMotions && static_cast<const void*>(angular)==local+0x5A0) {
+        currentPass=primerwatch::DecodePass(At<unsigned>(local,0xCEC),At<unsigned>(local,0xF0),
+                                            At<float>(local,0xA90),At<float>(local,0x5C0));
+        if(currentPass.exhausted)primerwatchdata::NoteLimit(body,currentPass);
+    }
+    reinterpret_cast<MotionExitFn>(image+kMotionExit)(world,body,linear,angular);
+}
+bool InstallMotionExit() noexcept {
+    // The only other patched instruction in this function is the
+    // independently guarded temporary ID array call at 0xEC23F6.
+    const auto matches=[](unsigned begin,unsigned end,std::uint64_t expected) {
+        if(!Readable(image+begin,end-begin))return false;
+        std::uint64_t hash=14695981039346656037ull;
+        for(unsigned i=begin;i<end;++i)hash=(hash^image[i])*1099511628211ull;
+        return hash==expected;
+    };
+    if(!matches(kMotionProcess,0xEC23F6,0x6116B27C21EDF46Aull) ||
+       !matches(0xEC23FB,0xEC544F,0xD59B3BE2CCBF6921ull) ||
+       !matches(kMotionExit,0xE51FA0,0x0B1C0E23A6178990ull))return false;
+    bool changed=false;
+    edf::RedirectCall(image+kMotionExitCall,image+kMotionExit,reinterpret_cast<void*>(&MotionExitHook),changed);
+    return changed;
+}
 struct LongTask {LONGLONG begin,end;unsigned table;DWORD thread;TreeSample tree;MotionSeries motions;};
 constexpr unsigned kLongTasks=16;
 LongTask longTasks[kLongTasks]{};
@@ -521,11 +555,13 @@ void __fastcall MotionHook(void* simulation,unsigned index,void* scratch) {
     if(!stats){nextMotion(simulation,index,scratch);return;}
     MotionSeries sample;
     ReadMotion(simulation,index,sample);
+    currentPass={};
     const auto start=Qpc();
     nextMotion(simulation,index,scratch);
     const auto elapsed=Qpc()-start;
     ++stats->calls;
     if(elapsed<=stats->peak)return;
+    sample.pass=currentPass;
     sample.peak=elapsed;sample.motion=index;sample.calls=stats->calls;
     if(sample.valid && elapsed>=longThreshold/8)ClassifySlowMotion(simulation,sample);
     *stats=sample;
@@ -585,9 +621,11 @@ void ReportLongTasks() noexcept {
             float before[3],after[3];
             span(m.incoming,before);span(m.outgoing,after);
             Log("PERF FULLCAST begin=%lld end=%lld motions=%u peak_ms=%.4f motion=%u first_body=%X valid=%u "
-                "quality=%u xyz=%.2f,%.2f,%.2f speed=%.2f angular=%.2f owner_vt=%X shape=%u",
+                "quality=%u xyz=%.2f,%.2f,%.2f speed=%.2f angular=%.2f owner_vt=%X shape=%u "
+                "iterations=%u limit=%u exhausted=%u fraction=%.6f",
                 t.begin,t.end,m.calls,static_cast<double>(m.peak)*tickMs,m.motion,m.firstBody,m.valid ? 1u : 0u,
-                m.quality,m.pos[0],m.pos[1],m.pos[2],speed(m.linear),speed(m.angular),m.ownerTable,m.shape);
+                m.quality,m.pos[0],m.pos[1],m.pos[2],speed(m.linear),speed(m.angular),m.ownerTable,m.shape,
+                m.pass.iterations,m.pass.limit,m.pass.exhausted ? 1u : 0u,m.pass.fraction);
             if(m.ownerTable==kVt506)
                 Log("PERF CASTOWNER begin=%lld first_body=%X owner=%08X mark=%.0f dead=%u hp=%.1f part=%d source_quality=%u",
                     t.begin,m.firstBody,m.ownerTag,m.mark,m.dead,m.hp,m.part,m.partQuality);
@@ -702,8 +740,6 @@ void ReportTaskGraphs() noexcept {
                          traceRejected,rejection,rejectedNodes,rejectedEdges);
     taskReportCount=taskTraceLost=traceRejected=0;
 }
-
-#include "havok_primer_watch.inc"
 
 template<unsigned phase>
 void __fastcall HavokStepHook(void* context,void* services,void* queue,float dt) {
@@ -1614,7 +1650,8 @@ void Install() noexcept {
                 edf::Matches(image,0xE81F26,indexArg,sizeof indexArg) && edf::Matches(image,0xEC1759,velocity,sizeof velocity) &&
                 edf::Matches(image,0xEC1D90,firstBody,sizeof firstBody) &&
                 Chain(kMotionCall,kMotionProcess,reinterpret_cast<void*>(&MotionHook),reinterpret_cast<void**>(&nextMotion));
-            Log("HOOK perf physics outliers tasks=%d post_commands=%d motions=%d",tasks,contacts,moving);
+            const bool iterationProbe=moving && InstallMotionExit();
+            Log("HOOK perf physics outliers tasks=%d post_commands=%d motions=%d iterations=%d",tasks,contacts,moving,iterationProbe);
         }
         Log("HOOK perf Havok build=%d finish=%d before=%d after=%d",build,finish,before,after);
     } else {

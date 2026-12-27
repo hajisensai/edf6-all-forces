@@ -227,6 +227,24 @@ assert binary[0x6ED43F:0x6ED452] == bytes.fromhex('488b43404883c1184c8b11440fb68
 assert binary[0xEC1B9C:0xEC1BB4] == bytes.fromhex('498b4708488b9028090000410fb74558486bc870488b5240')
 assert binary[0xEC1C27:0xEC1C2A] == bytes.fromhex('8b4064')
 assert binary[0xEC4C47:0xEC4C5D] == bytes.fromhex('8b85ec0c0000ffc08985ec0c00003b85f00000007445')
+# The exit probe reads the live caller frame, anchored to both argument
+# vectors. Check the target, the two exit conditions and the full caller
+# except an independent hit-list hook (checked below).
+call(value('kMotionExitCall'), value('kMotionExit'))
+assert binary[0xEC1661:0xEC1669] == bytes.fromhex('440f2985c0050000')
+assert binary[0xEC1B85:0xEC1B95] == bytes.fromhex('440f29ad900a0000440f2985a00a0000')
+assert binary[0xEC1C27:0xEC1C3E] == bytes.fromhex('8b4064f30f1185280100008985f0000000899dec0c0000')
+assert binary[0xEC29D4:0xEC29E9] == bytes.fromhex('0f2885900a00000f58c6410f47d40f2985900a0000')
+assert binary[0xEC2B4A:0xEC2B5B] == bytes.fromhex('0f2885900a0000410f2ec00f8347210000')
+assert binary[0xEC519D:0xEC51B6] == bytes.fromhex('498b4f084c8d8da00500000f283531f495004c8d85b0050000')
+assert binary[0xEC5266:0xEC526A] == bytes.fromhex('418b5548')
+for key, begin, end in [('kMotionProcess', 0xEC1480, 0xEC23F6), ('0xEC23FB', 0xEC23FB, 0xEC544F),
+                        ('kMotionExit', 0xE51ED0, 0xE51FA0)]:
+    h = 14695981039346656037
+    for byte in binary[begin:end]:
+        h = ((h ^ byte) * 1099511628211) & ((1 << 64) - 1)
+    assert f'matches({key},0x{end:X},0x{h:016X}ull)' in source
+checked += 1
 assert binary[0xDCFBC1:0xDCFBC8] == bytes.fromhex('c7436405000000')
 assert binary[0xDCFB0F:0xDCFB1D] == bytes.fromhex('c7431000004843c743140000c842')
 assert binary[0xEC2389:0xEC239F] == bytes.fromhex('410f105660f2410f104e700f2995b00400000fc6caf4')

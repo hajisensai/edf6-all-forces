@@ -201,7 +201,12 @@ def motion_evidence(lines, periods: set[int]) -> dict:
     pending, selected = [], []
     seen, deaths, tasks = set(), {}, {}
     period = None
+    iteration_probe = None
     for line in lines:
+        if '] HOOK perf physics outliers ' in line:
+            if 'iterations=' in line:
+                iteration_probe = 'iterations=1' in line.split()
+            continue
         if '] PERF160 ' in line:
             fields = dict(re.findall(r'(\w+)=(\S+)', line))
             period = int(fields.get('period', -1))
@@ -260,7 +265,7 @@ def motion_evidence(lines, periods: set[int]) -> dict:
             if not all(math.isfinite(float(f[name])) for name in ('speed', 'angular', 'span')):
                 raise ValueError(f'nonfinite motion sample for {key}')
             samples[age] = f
-    by_kind, spins = {}, []
+    by_kind, spins, joints = {}, [], []
     for key, samples in tracks.items():
         kind = deaths[key]
         row = by_kind.setdefault(kind, dict(tracked=0, at_0=0, at_180=0, at_900=0, fast=0, spin=0))
@@ -277,10 +282,32 @@ def motion_evidence(lines, periods: set[int]) -> dict:
                 if mask == 2:
                     spins.append(dict(owner=key[0], mark=int(key[1]), first_body=key[2], age=first,
                                       quality=int(samples[first]['quality']), xyz=samples[first]['xyz']))
-    return dict(tracked=len(tracks), observed_deaths=len(death_keys),
-                deaths_without_samples=len(death_keys - tracks.keys()), unmatched_samples=unmatched,
-                samples=sum(map(len, tracks.values())), by_kind=by_kind, first_spins=spins,
-                unretained_slow_jobs=gaps)
+        if not all('hub_gap' in f for f in samples.values()):
+            continue
+        first = {name: next((age for age, f in sorted(samples.items()) if int(f['events']) & bit), None)
+                 for name, bit in [('speed', 1), ('spin', 2), ('limit', 4), ('gap', 8)]}
+        for name in ('hub_gap', 'tail_gap', 'blade_gap', 'wheel_gap'):
+            values = [float(f[name]) for f in samples.values()]
+            if not all(math.isfinite(v) for v in values):
+                raise ValueError(f'nonfinite {name} for {key}')
+            if max(values) >= 0:
+                field = 'sampled_max_' + name
+                row[field] = max(row.get(field, 0.), max(values))
+        for name in ('limit', 'gap'):
+            row[name] = row.get(name, 0) + int(first[name] is not None)
+        if any(first[k] is not None for k in ('spin', 'limit', 'gap')):
+            limit = samples.get(first['limit'])
+            joints.append(dict(owner=key[0], mark=int(key[1]), first_body=key[2], first_age=first,
+                               limit=int(limit['exhausted_at']) if limit else None,
+                               fraction=float(limit['fraction']) if limit else None,
+                               last_age=max(samples), cumulative_limit_steps=int(samples[max(samples)]['limit_steps'])))
+    result = dict(tracked=len(tracks), observed_deaths=len(death_keys),
+                  deaths_without_samples=len(death_keys - tracks.keys()), unmatched_samples=unmatched,
+                  samples=sum(map(len, tracks.values())), by_kind=by_kind, first_spins=spins,
+                  unretained_slow_jobs=gaps)
+    if joints or iteration_probe is not None:
+        result.update(iteration_probe=iteration_probe, joint_events=joints)
+    return result
 
 
 def capture(folder: Path, *, motion=False) -> dict:

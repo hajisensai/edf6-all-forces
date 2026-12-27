@@ -52,6 +52,31 @@ void PrimerMotionSchedule() {
     Expect(track.Observe(99.f*99.f,55.f*55.f,events) && !events,"forced checkpoint still observed");
     track={};track.age=43;
     Expect(track.Observe(100.f*100.f,100.f*100.f,events) && events==3,"new body resets trigger flags");
+    Expect(track.Observe(0,0,events,true) && events==4,"first exhausted step");
+    Expect(track.Observe(0,0,events,true,true) && events==8,"first hinge separation");
+    Expect(!track.Observe(0,0,events,true,true) && !events && track.limits==3,"count repeated exhaustion silently");
+    auto complete=DecodePass(4,5,.016f,.016f);
+    auto ended=DecodePass(5,5,.004f,.016f);
+    Expect(complete.iterations==5 && !complete.exhausted && complete.fraction==1.f,"success on last pass");
+    Expect(ended.iterations==5 && ended.exhausted && ended.fraction==.25f,"budget exhausted at a quarter step");
+    Expect(DecodePass(0,5,.016f,.016f).iterations==1,"first pass completes");
+    Expect(!DecodePass(0,5,.004f,.016f).iterations && !DecodePass(5,5,.016f,.016f).iterations &&
+           !DecodePass(0,0,0,0).iterations && !DecodePass(6,5,.004f,.016f).iterations &&
+           !DecodePass(0,5,0,0).iterations,"invalid or inconsistent stack data is not a sample");
+    LimitSlot s;
+    constexpr unsigned id=0x300023Fu;
+    Expect(!s.Note(id,ended),"empty slot ends scan");
+    s.Set(id);
+    Expect(s.Note(0x400023Fu,ended) && !s.Take(id).iterations,"a different generation cannot trigger a sample");
+    Expect(!s.Note(id,ended),"active body found");
+    const auto hit=s.Take(id);
+    Expect(hit.limit==5 && std::abs(hit.fraction-.25f)<.00002f && !s.Take(id).iterations,"limit read once");
+    float travel=0.f;
+    constexpr float wheel[]={-.000543804f,-1.34695625f+.08f*.94874078f,-7.24678326f+.08f*.31605533f};
+    Expect(WheelGap(wheel,travel)<1e-6f && std::abs(travel-.08f)<1e-6f,"allowed suspension travel is not a lateral error");
+    constexpr float hub[]={0.f,1.5601964f,0.f};
+    Expect(HingeGap(hub,0.f,1.5601964f,0.f)==0.f && HingeGap(hub,.1f,1.5601964f,0.f)==.1f,
+           "hub gap measured at the child pivot");
 }
 
 void CallSites() {
