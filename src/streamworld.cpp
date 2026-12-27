@@ -375,6 +375,20 @@ struct ReturningShot : sw::FarShell {
     bool real=false,native=false;
 };
 sw::FarQueue<ReturningShot> farShells;
+// Separate, explicit projectile-control fixture. Never used by the passive
+// garrison test. One armed trajectory is over a live tile, one over a gap.
+struct RoundPair {
+    struct Test {
+        WeakRef shot;
+        double before=0.,after=0.;
+        unsigned captures=0,samples=0,seq=0;
+        std::uint32_t firstBody=sw::kNoBodyId;
+    } test[2];
+    int stage=0,returning=0;
+    bool fire=false,warp=false;
+    ULONGLONG since=0;
+    std::uint32_t head=0;
+} roundPair;
 unsigned farTaken=0,farQueued=0,farDug=0,farFull=0;
 ULONGLONG shellTickMs=0;      // the last AddShells (its step: FarShellCall's tick)
 ULONGLONG farCallMs=0;        // the last StreamWorldFarShells (terrain_destruct's tick): the frame a crater is dug in
@@ -1301,6 +1315,14 @@ bool TakeShell(unsigned char* bullet,const sw::Impact& im,float radius,float dam
         }
     }
     ++farTaken;
+    if(bullet && roundPair.stage==2)for(int i=0;i<2;++i) {
+        auto& test=roundPair.test[i];
+        if(test.shot.Is(bullet)) {
+            ++test.captures;
+            Log("SWPAIR takeover index=%d queued=%d live=%d x=%.4f z=%.4f due=%.4f captures=%u",
+                i,queued ? 1 : 0,LiveAt(im.x,im.z) ? 1 : 0,im.x,im.z,im.t,test.captures);
+        }
+    }
     if(bullet)edf41c::DeleteObject(bullet);
     if(!bullet || logs<kMostLogs) {
         if(bullet)++logs;
@@ -1793,6 +1815,7 @@ void StopTrace() noexcept;
 void NewProbe() noexcept { StopTrace();probe=Probe{}; }
 void ProbeStop(const char* why) noexcept {
     reservefloor::Clear();
+    roundPair={};
     if(why)Log("SWRUN stop: %s",why);
     StopTrace();
     DropsGone();
@@ -1864,8 +1887,8 @@ void Begin(const sw::ProbeRequest& r) noexcept {
         return;
     }
     if(r.kind==sw::ProbeRequest::kStraight) {
-        if(r.pressure && (!Cfg().debug || !OnlineHostOnly() || !globalGround || !reservefloor::residents.empty())) {
-            Log("SWRUN refused: pressure needs a clean offline geographic map");
+        if((r.pressure || r.projectiles) && (!Cfg().debug || !OnlineHostOnly() || !globalGround || !reservefloor::residents.empty())) {
+            Log("SWRUN refused: this probe needs a clean offline geographic map");
             return;
         }
         unsigned char* const h=PlayerHuman();
@@ -1884,8 +1907,9 @@ void Begin(const sw::ProbeRequest& r) noexcept {
             Log("SWLINE terrain-only crossing, no test vehicle requested");
         }
         shiftFrom=r.shiftAt;
-        Log("SWRUN straight start dist=%.0f speed=%.0f alt=%.0f shiftat=%.0f x=%.3f z=%.3f epoch=%u half=%.0f engage=%d hit=%d landing_v=2 reserve=%d pressure=%d",
-            r.dist,r.speed,r.alt,r.shiftAt,probe.fromX,probe.fromZ,originEpoch,static_cast<double>(HavokHalf()),r.engage ? 1 : 0,r.hit ? 1 : 0,r.reserve ? 1 : 0,r.pressure ? 1 : 0);
+        Log("SWRUN straight start dist=%.0f speed=%.0f alt=%.0f shiftat=%.0f x=%.3f z=%.3f epoch=%u half=%.0f engage=%d hit=%d landing_v=2 reserve=%d pressure=%d projectiles=%d",
+            r.dist,r.speed,r.alt,r.shiftAt,probe.fromX,probe.fromZ,originEpoch,static_cast<double>(HavokHalf()),r.engage ? 1 : 0,r.hit ? 1 : 0,r.reserve ? 1 : 0,r.pressure ? 1 : 0,r.projectiles ? 1 : 0);
+        if(r.projectiles){roundPair={};roundPair.stage=1;}
         if(r.reserve && !reservefloor::Begin())ProbeStop("reserve: native shape or body creation failed");
         return;
     }
@@ -2598,6 +2622,7 @@ void RearSample(double wx,double wz) {
 }
 
 #include "streamworld_pressure_probe.inc"
+#include "streamworld_projectile_probe.inc"
 // The straight flight (`probe streamworld straight`): out along +x past where any window from the start would reach, the origin
 // moved under it by the players' own rule. A SWLINE row each 250 ms: where the soldier is and was put (world), the ground it
 // draws and the ground the rays hit; SWORIGIN (ShiftOrigin) at each shift; the tank left at the start read at the end.
@@ -2607,6 +2632,12 @@ void StraightStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) n
     unsigned char* const h=PlayerHuman();
     if(!h || PlayerVehicle(h) || (At<std::uint32_t>(h,kHumanFlags)&kRiding)){ProbeStop("straight: the player is gone or aboard something");return;}
     const float* const p=reinterpret_cast<const float*>(h+kPosition);
+    if(probe.req.projectiles) {
+        try {
+            if(probe.stage==4){projectiletest::Return(h,foci,pinned);return;}
+            if(!projectiletest::Step(foci,pinned)){ProbeStop("projectiles: failed live/absent control comparison");return;}
+        } catch(...) {ProbeStop("projectiles: fixture allocation failed");return;}
+    }
     if(probe.req.pressure) {
         try {if(!pressuretest::Step(foci,pinned)){ProbeStop("pressure: failed body, origin or state checks");return;}}
         catch(...){ProbeStop("pressure: test allocations failed");return;}
@@ -2705,6 +2736,11 @@ void StraightStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) n
         Log("SWLINE landed ground=%d x=%.3f z=%.3f y=%.4f surf=%.4f",ground ? 1 : 0,wx,wz,p[1]+origin.y,sw::SurfaceY(*edits,origin.y,wx,wz));
         if(!probe.req.terrainOnly)Log("SWLINE tank there=%d x=%.3f y=%.3f z=%.3f yaw=%.4f surf=%.3f",there ? 1 : 0,now[0],now[1],now[2],yaw,
             there ? sw::SurfaceY(*edits,origin.y,now[0],now[2]) : NAN);
+        if(probe.req.projectiles) {
+            if(!ground || roundPair.stage!=4 || originEpoch==probe.shiftsFrom){ProbeStop("projectiles: no verified cold sites after rebase");return;}
+            probe.stage=4;roundPair.warp=true;
+            return;
+        }
         if(probe.req.pressure && probe.pressure.stage!=7){ProbeStop("pressure: no full handback cycle");return;}
         if(probe.req.reserve && !reservefloor::run.finished){ProbeStop("reserve: no complete release cycle");return;}
         Log("SWRUN straight done flown=%.0f shifts=%u epoch=%u samples=%d",probe.s,originEpoch-probe.shiftsFrom,originEpoch,probe.samples);
@@ -4647,6 +4683,7 @@ void ResetStreamWorld() noexcept {
     AcquireSRWLockExclusive(&lock);
     SetWorldDatum(0.f);
     reservefloor::Clear();
+    roundPair={};
     StreamWorldOuterOver();
     if(probe.run!=Run::kIdle)Log("SWRUN stop: the mission ended during the run");
     NewProbe();
@@ -4692,6 +4729,7 @@ void StreamWorldSceneOver() noexcept {
     aiStepAsked.store(false,std::memory_order_release);
     AcquireSRWLockExclusive(&lock);
     reservefloor::Clear();
+    roundPair={};
     StreamWorldOuterOver();
     if(probe.run!=Run::kIdle)Log("SWRUN stop: the scene ended during the run");
     NewProbe();
@@ -4797,6 +4835,7 @@ void StreamWorldTick() noexcept {
         }
     }
     ReleaseSRWLockExclusive(&lock);
+    if(roundPair.fire)projectiletest::Fire();
     if(probe.rearHit)RearHitStep();
     if(probe.win) {
         probe.win=false;

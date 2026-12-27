@@ -231,7 +231,7 @@ def report(out: Path) -> int:
         if result.get('crossing'):
             result['crossing'] = crossing_stats(file.read_text(encoding='utf-8', errors='replace'),target['map'] == sw.RANGE_MAP,
                                                 result.get('distance',96000 if target['map'].startswith('AF_PLACE_') else 54000),
-                                                result.get('battle_hit',False), result.get('battle_engagement',False), result.get('reserve_floor',False), result.get('pressure_floor',False))
+                                                result.get('battle_hit',False), result.get('battle_engagement',False), result.get('reserve_floor',False), result.get('pressure_floor',False), result.get('floor_projectiles',False))
             previous = previous + result['crossing']['problems']
         row.update(analyze(file.read_text(encoding='utf-8', errors='replace'), target))
         row['problems'] = list(dict.fromkeys(previous + row['problems']))
@@ -308,6 +308,7 @@ def main() -> int:
     ap.add_argument('--rows', default=DEFAULT, help='comma-separated zero-based rows on installed offline packs')
     ap.add_argument('--list', action='store_true', help='inspect rows without mounting or launching')
     ap.add_argument('--crossing', action='store_true', help='offline high-speed crossing with origin rebase (96 km on real terrain, otherwise 54 km)')
+    ap.add_argument('--floor-projectiles', action='store_true', help='fire one native round per empty target site, then revisit the two craters after unloading')
     ap.add_argument('--pressure-floor', action='store_true', help='full-pool test using 160 synthetic contact tiles with real native collision')
     ap.add_argument('--reserve-floor', action='store_true', help='isolated native terrain-body creation, edit, rebase and removal check')
     ap.add_argument('--battle-crossing', action='store_true', help='180 km crossing with continuous native rear-actor checks')
@@ -328,9 +329,10 @@ def main() -> int:
     group.add_argument('--installed', action='store_true')
     group.add_argument('--crew', type=Path)
     args = ap.parse_args()
-    if args.reserve_floor and args.pressure_floor:
+    floor_checks = sum((args.reserve_floor, args.pressure_floor, args.floor_projectiles))
+    if floor_checks > 1:
         ap.error('choose a single floor test')
-    if args.reserve_floor or args.pressure_floor:
+    if floor_checks:
         if args.battle_hit or args.battle_crossing or args.battle_engagement or args.excursion:
             ap.error('floor probes must be separate offline checks')
         args.crossing = True
@@ -357,7 +359,7 @@ def main() -> int:
         return 0
     if bool(args.out) == bool(args.output) or not (args.installed or args.crew):
         ap.error('use one output directory and --installed or --crew PATH')
-    if (args.reserve_floor or args.pressure_floor) and (len(rows) != 1 or not PLACE.fullmatch(rows[0])):
+    if floor_checks and (len(rows) != 1 or not PLACE.fullmatch(rows[0])):
         ap.error('floor probes need one geographic fixture, e.g. --rows place:shinjuku')
     if args.battle_distance != 180000 and not args.battle_crossing:
         ap.error('--battle-distance needs --battle-crossing or --battle-engagement')
@@ -444,9 +446,10 @@ def main() -> int:
                                 raise ValueError('choose a map with a movable origin')
                             if place and b'STREAMWORLD global ETOPO ready' not in read():
                                 raise RuntimeError('missing the complete global height pack')
-                            distance = args.battle_distance if args.battle_crossing else 96000 if place and not (args.reserve_floor or args.pressure_floor) else 54000
+                            distance = args.battle_distance if args.battle_crossing else 96000 if place and not floor_checks else 54000
                             result['reserve_floor'] = args.reserve_floor
                             result['pressure_floor'] = args.pressure_floor
+                            result['floor_projectiles'] = args.floor_projectiles
                             result['distance'] = distance
                             result['battle_hit'] = args.battle_hit
                             result['battle_engagement'] = args.battle_engagement
@@ -461,7 +464,9 @@ def main() -> int:
                                 mode += ' reserve=1'
                             if args.pressure_floor:
                                 mode += ' pressure=1'
-                            speed = (8000 if distance >= 320000 else 4000) if args.battle_engagement else 800 if args.battle_crossing or args.reserve_floor or args.pressure_floor else 600
+                            if args.floor_projectiles:
+                                mode += ' projectiles=1'
+                            speed = (8000 if distance >= 320000 else 4000) if args.battle_engagement else 800 if args.battle_crossing or floor_checks else 600
                             drive.command(game, f'probe streamworld straight dist={distance} speed={speed} alt=110 shiftat=24576' + mode, gate)
                             finish = time.monotonic()+args.timeout
                             while gate.state == drive.Gate.OPEN and time.monotonic() < finish:
@@ -471,7 +476,7 @@ def main() -> int:
                                     raise RuntimeError(stop[0])
                                 end = re.search(r'SWRUN straight done flown=([\d.]+) shifts=(\d+) epoch=(\d+) samples=(\d+)',text)
                                 if end:
-                                    result['crossing'] = crossing_stats(text, target['map'] == sw.RANGE_MAP, distance, args.battle_hit, args.battle_engagement, args.reserve_floor, args.pressure_floor)
+                                    result['crossing'] = crossing_stats(text, target['map'] == sw.RANGE_MAP, distance, args.battle_hit, args.battle_engagement, args.reserve_floor, args.pressure_floor, args.floor_projectiles)
                                     if result['crossing']['problems']:
                                         raise RuntimeError(f"incomplete crossing {result['crossing']}")
                                     print('validated crossing',result['crossing'],flush=True)

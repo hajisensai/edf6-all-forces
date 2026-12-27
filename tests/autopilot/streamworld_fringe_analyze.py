@@ -241,6 +241,44 @@ def analyze(text: str, target: dict) -> dict:
     return info
 
 
+def projectile_floor_stats(lines: list[str], errors: list[str]) -> dict:
+    """Separate native sweep, gap recovery, cold-state replay and on-foot return."""
+    settings = _values(lines[0]) if lines else {}
+    rows = [(line.split('SWPAIR ', 1)[1].split()[0], _values(line)) for line in lines if 'SWPAIR ' in line]
+    phases = ('armed', 'fired', 'path', 'takeover', 'settled', 'unloaded', 'return', 'done')
+    data = {key: [value for name, value in rows if name == key] for key in phases}
+    if (settings.get('projectiles') != 1 or settings.get('hit') != 0 or settings.get('engage') != 0 or
+            any(len(data[key]) != count for key, count in [('armed', 1), ('fired', 2), ('takeover', 1),
+                                                           ('settled', 2), ('unloaded', 1), ('return', 2), ('done', 1)])):
+        errors.append('missing the two native projectiles or their complete delivery history')
+        return data
+    order = [name for name, _ in rows if name != 'path']
+    if order != ['armed', 'fired', 'fired', 'takeover', 'settled', 'settled', 'unloaded', 'return', 'return', 'done']:
+        errors.append('the two shots did not pass through the intended lifecycle')
+    armed, capture, done = data['armed'][0], data['takeover'][0], data['done'][0]
+    if (armed.get('slots', 0) < 1 or armed.get('empty') != 2 or capture.get('index') != 1 or
+            capture.get('queued') != 1 or capture.get('live') != 0 or capture.get('due') != 0 or
+            capture.get('captures') != 1 or data['unloaded'][0].get('count') != 2 or
+            (done.get('shots'), done.get('native'), done.get('recovered'), done.get('reentered')) != (2, 1, 1, 2)):
+        errors.append('native and missing-tile ownership did not remain exclusive')
+    for i in range(2):
+        fire, result, visit = [data[key][i] for key in ('fired', 'settled', 'return')]
+        seen = [r for r in data['path'] if r.get('index') == i and r.get('live') == 1-i]
+        if (not seen or fire.get('owner') != 1 or fire.get('live') != 1-i or fire.get('radius', 0) < 3 or
+                any(row.get('index') != i for row in (fire, result, visit)) or result.get('captures') != i or
+                result.get('events') != 1 or visit.get('events') != 1 or not result.get('seq') or
+                result.get('seq') != visit.get('seq') or result.get('before', 0)-result.get('after', 0) <= .1):
+            errors.append(f'projectile {i} lost its native identity or crater was not delivered once')
+        if (visit.get('pool') != 1 or visit.get('support') != 1 or visit.get('away', 10) >= 6 or
+                visit.get('epoch', 0) <= armed.get('epoch', 0) or not {'ray', 'surface', 'expected'} <= visit.keys() or
+                abs(visit['ray']-visit['expected']) >= .02 or abs(visit['surface']-visit['expected']) >= .0001 or
+                abs(visit['expected']-result.get('after', 0)) > .0001):
+            errors.append(f'projectile {i} has no persistent crater beneath the returning player')
+    if data['settled'][0].get('seq') == data['settled'][1].get('seq'):
+        errors.append('the two projectile events have the same sequence')
+    return data
+
+
 def pressure_floor_stats(lines: list[str], errors: list[str]) -> dict:
     """Stress the fallback path with synthetic occupancy and real native floors."""
     settings = _values(lines[0]) if lines else {}
@@ -344,7 +382,8 @@ def passive_engagement(lines: list[str], distance: int, errors: list[str]) -> di
 
 
 def crossing_stats(text: str, require_tank: bool, distance: int = 54000, battle_hit: bool = False,
-                   battle_engagement: bool = False, reserve_floor: bool = False, pressure_floor: bool = False) -> dict:
+                   battle_engagement: bool = False, reserve_floor: bool = False, pressure_floor: bool = False,
+                   floor_projectiles: bool = False) -> dict:
     """Use a hit on the actual ground, not a count of live blocks elsewhere."""
     end = re.search(r'SWRUN straight done flown=([\d.]+) shifts=(\d+) epoch=(\d+) samples=(\d+)', text)
     start = text.find('SWRUN straight start')
@@ -466,6 +505,8 @@ def crossing_stats(text: str, require_tank: bool, distance: int = 54000, battle_
         if battle_hit or distance < 180000:
             errors.append('invalid passive battle settings')
         rear['engagement'] = passive_engagement(lines, distance, errors)
+    if floor_projectiles:
+        rear['projectiles'] = projectile_floor_stats(lines, errors)
     if pressure_floor:
         rear['pressure'] = pressure_floor_stats(lines, errors)
     if reserve_floor:

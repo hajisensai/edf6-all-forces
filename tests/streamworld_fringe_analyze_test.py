@@ -7,7 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'autopilot'))
 import streamworld_fringe_run as tour  # noqa: E402
-from streamworld_fringe_analyze import pressure_floor_stats, reserve_floor_stats, ATLAS_PENDING, FAULT, analyze, lifecycle, ready, outfit_stats  # noqa: E402
+from streamworld_fringe_analyze import projectile_floor_stats, pressure_floor_stats, reserve_floor_stats, ATLAS_PENDING, FAULT, analyze, lifecycle, ready, outfit_stats  # noqa: E402
 
 CITY = dict(map='NW_DANTI01', pool=100, ring=25, profile=dict(kind=1, streamed_core=False, cols=8, rows=7,
                                                             mask_size=56, bounds=[-120., -110., 120., 110., 0.]))
@@ -293,6 +293,31 @@ SWRUN straight done flown=180000 shifts=1 epoch=1 samples=3"""
                           ('projection_mm=7.810000', 'projection_mm=8.2'), ('native_mm=0.000004', 'native_mm=0.1'),
                           ('second_out=0', 'second_out=1'), ('nearest=317000', 'nearest=297000')]:
             self.assertTrue(validate(outer.replace(good, bad)), good)
+
+    def test_native_projectiles_handle_each_site_once_and_revisit_both(self):
+        log = """SWRUN straight start projectiles=1 hit=0 engage=0
+SWPAIR armed slots=95 live=1 absent=1 empty=2 epoch=0
+SWPAIR fired index=0 live=1 owner=1 radius=12
+SWPAIR fired index=1 live=0 owner=1 radius=12
+SWPAIR path index=0 live=1 age=2
+SWPAIR path index=1 live=0 age=2
+SWPAIR takeover index=1 live=0 queued=1 due=0.0 captures=1
+SWPAIR settled index=0 captures=0 events=1 seq=33 before=7 after=4
+SWPAIR settled index=1 captures=1 events=1 seq=34 before=61 after=58
+SWPAIR unloaded count=2 epoch=0
+SWPAIR return index=0 epoch=1 events=1 seq=33 ray=4.001 surface=4 expected=4 pool=1 support=1 away=0.2
+SWPAIR return index=1 epoch=1 events=1 seq=34 ray=58.001 surface=58 expected=58 pool=1 support=1 away=0.2
+SWPAIR done shots=2 native=1 recovered=1 reentered=2"""
+        def problems(s):
+            errors = []
+            projectile_floor_stats(s.splitlines(), errors)
+            return errors
+        self.assertFalse(problems(log))
+        for key, bad in [('takeover index=1', 'takeover index=0'), ('captures=0', 'captures=1'),
+                         ('seq=34', 'seq=33'), ('events=1', 'events=2'), ('unloaded count=2', 'unloaded count=1'),
+                         ('owner=1', 'owner=0'), ('ray=58.001', 'ray=58.3'), ('support=1', 'support=0'),
+                         ('epoch=1', 'epoch=0'), ('path index=1 live=0', 'path index=1 live=1')]:
+            self.assertTrue(problems(log.replace(key,bad)), key)
 
     def test_overflow_requires_the_real_floor_capacity_and_edited_reload(self):
         log = """SWRUN straight start reserve=0 pressure=1 hit=0

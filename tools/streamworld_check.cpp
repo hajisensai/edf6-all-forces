@@ -873,6 +873,10 @@ void Runtime() {
     Check(ParseProbe("straight dist=54000 speed=800 terrain=1 pressure=1",q,&why) && q.pressure &&
           !ParseProbe("straight dist=54000 speed=800 terrain=1 reserve=1 pressure=1",q,&why) &&
           !ParseProbe("straight dist=54000 speed=800 terrain=1 pressure=1 hit=1",q,&why),"physical overflow test is separate");
+    Check(ParseProbe("straight dist=54000 speed=800 terrain=1 projectiles=1",q,&why) && q.projectiles &&
+          !ParseProbe("straight dist=54000 terrain=1 projectiles=1 pressure=1",q,&why) &&
+          !ParseProbe("straight dist=180000 terrain=1 projectiles=1 engage=1 battle=1",q,&why),
+          "two real shots are separate from passive and synthetic controls");
     Check(!ParseProbe("straight dist=70000",q,&why) && !ParseProbe("straight shiftat=100",q,&why) && !ParseProbe("straight xh=5",q,&why) &&
           !ParseProbe("straight 5",q,&why),"bad straight flights refused");
 }
