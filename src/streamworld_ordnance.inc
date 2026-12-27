@@ -260,11 +260,12 @@ struct Rounds {
     static constexpr std::size_t bytes=kBulletCore+kCorePos+0x30;
     const unsigned char* stop=nullptr;
     const unsigned char* node=nullptr;
-    int walked=0;
+    sw::RoundWalk walk;
     unsigned count=0,read=0;
     bool batchPages=true;
     const void* pending[kBatch];
-    explicit Rounds(const unsigned char* sentinelNode) noexcept:stop(sentinelNode),node(At<const unsigned char*>(sentinelNode,0)) {
+    Rounds(const unsigned char* sentinelNode,std::uint64_t length) noexcept
+        :stop(sentinelNode),node(At<const unsigned char*>(sentinelNode,0)),walk(length) {
 #if defined(PF_TEMPORAL_LEVEL_1)
         // The page cache also expires on GetTickCount64. An optional
         // warm batch in that same OS tick is rarely useful; skip the
@@ -274,14 +275,13 @@ struct Rounds {
         batchPages=now!=previous;previous=now;
 #endif
     }
-    bool Full() const noexcept {return walked==kMostWalked && node && node!=stop;}
+    bool Full() const noexcept {return walk.Truncated();}
     bool Fill() noexcept {
         count=read=0;
-        while(node && node!=stop && walked<kMostWalked && count<kBatch) {
+        while(node && node!=stop && count<kBatch && walk.Next(node)) {
             if(!Readable(node,kNodeCore+8)){node=nullptr;break;}
             const auto* core=At<const unsigned char*>(node,kNodeCore);
             node=At<const unsigned char*>(node,0);
-            ++walked;
             if(reinterpret_cast<std::uintptr_t>(core)>=kBulletCore)pending[count++]=core-kBulletCore;
         }
         if(!count)return false;
@@ -339,7 +339,7 @@ void AddShells(std::vector<sw::Focus>& foci) noexcept {
     if(counts.map!=mapLoads){counts={};counts.map=mapLoads;}
     lastRounds=0;
     const auto sys=At<const unsigned char*>(image,kBulletSystem);
-    if(!sys || !Readable(sys+kSystemSentinel,8)){volley::flights.Clear();return;}
+    if(!sys || !Readable(sys+kSystemSentinel,sw::kRoundListSize+8-kSystemSentinel)){volley::flights.Clear();return;}
     const auto sentinel=At<const unsigned char*>(sys,kSystemSentinel);
     if(!sentinel || !Readable(sentinel,16)){volley::flights.Clear();return;}
     volley::flights.Begin(mapLoads);
@@ -349,7 +349,7 @@ void AddShells(std::vector<sw::Focus>& foci) noexcept {
     static_assert(kCoreDamage<kCoreBurst && kCoreBurst<kCoreDemolition && kCoreDemolition<kCoreBlast &&
                   kCoreBlast<kCoreFlags && kCoreFlags<kCorePos && volley::Rounds::bytes<=4096);
     const double maxSpeed=2.*window.half/(std::max)(tick,.001);
-    volley::Rounds rounds(sentinel);
+    volley::Rounds rounds(sentinel,At<std::uint64_t>(sys,sw::kRoundListSize));
     while(auto* const bullet=rounds.Next()) {
         const unsigned char* const core=bullet+kBulletCore;
         ++lastRounds;

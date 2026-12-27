@@ -3,6 +3,7 @@
 // are used. No calls into the game and no dummy physics conversion.
 #include "streamworld_fringe.h"
 #include "streamworld_impact.h"
+#include "streamworld_round_walk.h"
 #include <array>
 #include <chrono>
 #include <cstdio>
@@ -19,7 +20,7 @@ constexpr std::size_t kSystemSentinel=8,kNodeCore=0x10,kBulletCore=0x140,kCorePo
 constexpr std::size_t kCoreFlags=0xAF4,kCoreBurst=0x788,kCoreBlast=0xA20;
 constexpr std::size_t kCoreDamage=0x780,kCoreDemolition=0x790,kObjectFlags=0x18;
 constexpr std::uint32_t kObjectDeleted=0x10;
-constexpr int kMostWalked=4096,kMostShells=24;
+constexpr int kMostShells=24;
 constexpr double kShellRadius=48.0,kShellTime=30.0,kFarRadius=20.0,kFarDamage=100000.0;
 struct Terrain final : sw::Terrain {
     double At(double,double) const noexcept override{return 0;}
@@ -122,6 +123,7 @@ void Reset(std::size_t count) {
     frameTime=1./60;windowHalf=65636;
     fixtures.assign(count,{});
     Put(image,kBulletSystem,sysBlock);Put(sysBlock,kSystemSentinel,head);
+    Put(sysBlock,sw::kRoundListSize,static_cast<std::uint64_t>(count));
     auto* previous=head;
     for(auto& f:fixtures) {
         Put(previous,0,f.node);Put(f.node,kNodeCore,f.body+kBulletCore);
@@ -238,7 +240,20 @@ void Homing() {
     Collect();Check(Includes(props,14254,15200) && props.size()==1,"level flight requests a limited low approach");
     Reset(0);Check(Collect().empty() && !lastRounds,"empty list");
     Reset(1);Put(fixtures[0].node,0,fixtures[0].node);
-    Collect();Check(lastRounds==kMostWalked && volley::totals.truncated==1,"cyclic list stops at the safety limit and reports it");
+    Collect();Check(lastRounds==1 && volley::totals.truncated==1,"a short cycle cannot process the same node repeatedly");
+    Reset(3);Put(sysBlock,sw::kRoundListSize,std::uint64_t{1000000000});
+    Put(fixtures[2].node,0,fixtures[1].node);Collect();
+    Check(lastRounds<10 && volley::totals.truncated==1,"cycle detection even when both link and count are corrupt");
+    Reset(5);Put(sysBlock,sw::kRoundListSize,~std::uint64_t{});Collect();
+    Check(!lastRounds && volley::totals.truncated==1,"invalid 64-bit roster is rejected");
+    Reset(5000);fixtures.back().Lock(16420,-11200);
+    Check(Includes(Collect(),16420,-11200) && lastRounds==5000 && !volley::totals.truncated,
+          "a live missile beyond the old 4096-round cap still requests its battlefield");
+    sw::RoundWalk wide(32768);
+    std::vector<unsigned char> rows(32768);
+    unsigned seen=0;
+    for(const auto& row:rows)seen+=wide.Next(&row);
+    Check(seen==32768 && !wide.Truncated(),"same walker allows every rebase beyond 16384 rounds");
 }
 void IndexAndReach() {
     Reset(0);

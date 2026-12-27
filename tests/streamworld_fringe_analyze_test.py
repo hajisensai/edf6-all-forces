@@ -251,7 +251,8 @@ SWRUN straight done flown=180000 shifts=1 epoch=1 samples=3"""
         rows = ['SWRUN straight start engage=1 hit=0',
                 'SWLINE t=1 s=4000 x=4000 z=1 put_x=4000 put_z=1 epoch=0 ray=1 surf=1 pool=1 live=20',
                 'BIGWORLD battle grown half=98404 old=65636 top=32768 blocks=96 edge=98304 worlds=2',
-                'SWORIGIN epoch=1 out=0 unresolved=0']
+                'SWORIGIN epoch=1 to=(56320,0) player=(74000,1,1) now=(74000,1,1) out=0 unresolved=0',
+                'SWPOINT entry=1 world_x=-220 world_z=-764 local_x=-56540 local_z=-764']
         for i in range(197):
             if i == 5:
                 rows.append('PERFCOMBAT frames=83 friends=14 rounds_squad=12 rounds_player=0')
@@ -263,9 +264,14 @@ SWRUN straight done flown=180000 shifts=1 epoch=1 samples=3"""
         text = '\n'.join(rows)
         check = lambda s: tour.crossing_stats(s, False, 180000, False, True)
         self.assertFalse(check(text)['problems'])
+        self.assertEqual(check(text)['rear']['max_origin_jump'], 0.)
+        self.assertEqual(check(text)['rear']['max_script_offset_error'], 0.)
+        drift = check(text.replace('s=180000 x=179988', 's=180000 x=179948'))
+        self.assertEqual((drift['flight_offset'], drift['observer_drift']), (0., 40.))
         report = check(text)['rear']['engagement']
         self.assertEqual((report['squad_rounds'], report['enemy_changes'], report['overlapping_samples']), (12, 2, 1))
         for good, bad in [('hit=0', 'hit=1'), ('engage=1', 'engage=0'),
+                          ('now=(74000,1,1)', 'now=(74000.06,1,1)'), ('local_x=-56540', 'local_x=-112860'),
                           ('SWLINE landed', 'SWBACK hit separation=180000 same=1 body=2 before=10 after=9\nSWLINE landed'),
                           ('rounds_player=0', 'rounds_player=1'), ('enemy_loss=5.2', 'enemy_loss=0'),
                           ('rounds_squad=12', 'rounds_squad=0'), ('nearest=177000', 'nearest=140000'),

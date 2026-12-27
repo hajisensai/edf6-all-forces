@@ -302,13 +302,18 @@ def crossing_stats(text: str, require_tank: bool, distance: int = 54000, battle_
     largest = 0.
     hits = 0
     epochs = set()
-    displacement = 0.
+    displacement = flight = drift = 0.
     for row in rows:
         if not {'x','z','put_x','put_z','epoch','ray','surf','pool','live'} <= row.keys() or not row['live']:
             missing += 1
             continue
         epochs.add(row['epoch'])
-        displacement = max(displacement,abs(row['x']-row['put_x']),abs(row['z']-row['put_z']))
+        offset = max(abs(row['x']-row['put_x']), abs(row['z']-row['put_z']))
+        displacement = max(displacement, offset)
+        if battle_engagement and row.get('s') == distance:
+            drift = max(drift, offset)
+        else:
+            flight = max(flight, offset)
         if row['pool']:
             hits += 1
             largest = max(largest,abs(row['ray']-row['surf']))
@@ -332,6 +337,30 @@ def crossing_stats(text: str, require_tank: bool, distance: int = 54000, battle_
         changes = [_values(line) for line in lines if 'BIGWORLD battle grown' in line]
         native = [_values(line) for line in lines if 'SWBACK s=' in line]
         shifts = [_values(line) for line in lines if 'SWORIGIN epoch=' in line]
+        # Compare like with like. The observer may slide on a steep hill
+        # after landing, independently of the instantaneous world rebase.
+        jump, point_deltas = [], []
+        origin = (0., 0.)
+        for line in lines:
+            if 'SWORIGIN epoch=' in line:
+                target = re.search(r'to=\(([-0-9.]+),([-0-9.]+)\)', line)
+                if target:
+                    origin = (float(target[1]), float(target[2]))
+                pose = re.search(r'player=\(([^)]+)\) now=\(([^)]+)\)', line)
+                if pose:
+                    before, after = [list(map(float, xyz.split(','))) for xyz in pose.groups()]
+                    jump.append(max(abs(a-b) for a, b in zip(before, after)))
+            if 'SWPOINT entry=' in line:
+                point = _values(line)
+                if not {'world_x', 'world_z', 'local_x', 'local_z'} <= point.keys():
+                    errors.append('incomplete mission point after rebase')
+                else:
+                    point_deltas.append(max(abs(point['world_' + k] - point['local_' + k] - o)
+                                            for k, o in zip(('x', 'z'), origin)))
+        if any(not (v <= .01) for v in jump):
+            errors.append('a rebase changed the player world position')
+        if any(not (v <= .01) for v in point_deltas):
+            errors.append('a script point was placed in the wrong origin')
         far = [r for r in native if r.get('separation', 0) > 131072 and r.get('half', 0) > 65636]
         simultaneous = [r for r in far if r.get('retained') and r.get('original') and
                         r.get('supported') == r.get('friends', 0) + r.get('foes', 0)]
@@ -357,6 +386,8 @@ def crossing_stats(text: str, require_tank: bool, distance: int = 54000, battle_
         elif hit:
             errors.append('unexpected damage injection in passive test')
         rear = dict(growth=changes, samples=len(native), distant=len(far), supported=len(simultaneous),
+                    checked_origin_positions=len(jump), max_origin_jump=round(max(jump), 5) if jump else None,
+                    checked_script_points=len(point_deltas), max_script_offset_error=round(max(point_deltas), 5) if point_deltas else None,
                     collision_failures=len(ungrounded), tile_hits=sum(r.get('rays', 0) for r in far),
                     min_ground_gap=min((r.get('low', 0) for r in far), default=None),
                     max_ground_gap=max((r.get('high', 0) for r in far), default=None),
@@ -369,4 +400,5 @@ def crossing_stats(text: str, require_tank: bool, distance: int = 54000, battle_
         rear['engagement'] = passive_engagement(lines, distance, errors)
     return dict(rear=rear, metres=float(end[1]), shifts=int(end[2]), epoch=int(end[3]), samples=int(end[4]),
                 checked=len(rows), pool_hits=hits, missing=missing, max_pool_error=round(largest,5),
-                largest_position_change=round(displacement,4), problems=errors)
+                largest_position_change=round(displacement,4), flight_offset=round(flight, 4),
+                observer_drift=round(drift, 4), problems=errors)

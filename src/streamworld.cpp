@@ -29,6 +29,7 @@
 #include "streamworld_logic.h"
 #include "streamworld_update.h"
 #include "streamworld_impact.h"
+#include "streamworld_round_walk.h"
 #include "gpufx/gpufx_stream_ground.h"
 #include "streamworld_site.h"
 #include "streamworld_manifest.h"
@@ -168,7 +169,7 @@ constexpr std::size_t kCoreFlags=0xAF4,kCoreBurst=0x788,kCoreBlast=0xA20;   // b
 constexpr std::size_t kCoreDamage=0x780,kCoreDemolition=0x790;
 constexpr std::size_t kObjectFlags=0x18;          // a scene object's: bit 4 set by 0x118A1B0 (edf41classes.cpp DeleteObject)
 constexpr std::uint32_t kObjectDeleted=0x10;
-constexpr int kMostWalked=4096,kMostShells=24;
+constexpr int kMostShells=24;
 // --- the scene's objects (streamworld_shift.cpp): the update list, the vehicle cast ------------------------------------
 constexpr unsigned kCast=0x12DA7AA,kSceneObjectType=0x2006450,kVehicleType=0x2006480;
 using CastFn=void*(*)(void*,std::int32_t,void*,void*,std::int32_t);

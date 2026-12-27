@@ -21,6 +21,7 @@
 #include "streamworld_shift_logic.h"
 #include "streamworld_anchor.h"
 #include "streamworld_point.h"
+#include "streamworld_round_walk.h"
 #include "mission_point.h"
 #include "edf/patch.h"
 #include "creep_probe.h"
@@ -62,7 +63,6 @@ constexpr unsigned kSetBodyPosition=0xE51040;   // (iface, id, const double[4], 
 // Every round in flight (blastsound.cpp, streamworld.cpp AddShells): the list, its sentinel, the node's core, its position.
 constexpr unsigned kBulletSystem=0x20B32F0;
 constexpr std::size_t kSystemSentinel=8,kNodeCore=0x10,kCorePos=0xB80;
-constexpr int kMostRounds=1<<14;
 constexpr std::size_t kBodies=0x38,kBodyCount=0x40,kMotions=0x178,kBodySize=0xB0,kMotionSize=0x80;
 constexpr std::size_t kBodyPos=0x30,kBodyId=0x50,kBodyFlags=0x54,kBodyFlags2=0x58,kBodyAabbi=0x5A,kBodyAabb=0x60,
                       kBodyMotion=0x80,kMotionVel=0x60;
@@ -365,11 +365,11 @@ void MoveGameSide(const float* off,Moved& m,bool withArea) noexcept {
         } else ++m.eyeCams;
     }
     // The rounds in flight: a core flies from its position each step (0x233BD0 sweeps from +0xB80).
-    if(const auto sys=At<const unsigned char*>(image,kBulletSystem);sys && Readable(sys+kSystemSentinel,8)) {
+    if(const auto sys=At<const unsigned char*>(image,kBulletSystem);sys && Readable(sys+kSystemSentinel,streamworld::kRoundListSize+8-kSystemSentinel)) {
         unsigned char* const sentinel=At<unsigned char*>(sys,kSystemSentinel);
         if(sentinel && Readable(sentinel,16)) {
-            int walked=0;
-            for(unsigned char* n=At<unsigned char*>(sentinel,0);n && n!=sentinel && walked<kMostRounds;n=At<unsigned char*>(n,0),++walked) {
+            streamworld::RoundWalk walk(At<std::uint64_t>(sys,streamworld::kRoundListSize));
+            for(unsigned char* n=At<unsigned char*>(sentinel,0);n && n!=sentinel && walk.Next(n);n=At<unsigned char*>(n,0)) {
                 if(!Readable(n,kNodeCore+8))break;
                 unsigned char* const core=At<unsigned char*>(n,kNodeCore);
                 if(!core || !Readable(core+kCorePos,12,true))continue;
