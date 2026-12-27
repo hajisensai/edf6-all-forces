@@ -1,0 +1,165 @@
+// Optional binary stdin is the unmodified terrain ZPass shader pair from
+// the user's install. The default CI test needs neither the game nor a GPU.
+#include "gpufx/gpufx_field12.h"
+#include "gpufx/dx12_device.h"
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <fcntl.h>
+#include <io.h>
+#include <vector>
+
+namespace {
+using namespace crew::field12;
+using Microsoft::WRL::ComPtr;
+#define TRY(expr) do {const auto hr_=(expr);if(FAILED(hr_)){std::printf("field12 line %d %08lX\n",__LINE__,hr_);return false;}}while(0)
+
+struct Vertex {float x,y,z,nx,ny,nz;};
+static_assert(sizeof(Vertex)==kStride);
+struct Rig {
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> dc;
+    ComPtr<ID3D11Buffer> world;
+    ComPtr<ID3D11VertexShader> vs;
+    ComPtr<ID3D11PixelShader> ps;
+    ComPtr<ID3D11InputLayout> layout;
+    ComPtr<ID3D11Texture2D> depth,staging;
+    ComPtr<ID3D11RasterizerState> raster;
+    ComPtr<ID3D11DepthStencilState> state;
+    Frame frame;
+    Renderer renderer;
+    UINT width=640,height=360;
+    bool Buffer(ComPtr<ID3D11Buffer>& out,UINT size,UINT flags,const void* data=nullptr) {
+        D3D11_BUFFER_DESC b{};b.ByteWidth=size;b.BindFlags=flags;
+        const D3D11_SUBRESOURCE_DATA init{data,0,0};
+        TRY(device->CreateBuffer(&b,data ? &init : nullptr,&out));
+        return true;
+    }
+    bool Init(const Programs& code,bool hardware,bool translated,bool large) {
+        D3D_FEATURE_LEVEL level{},want=D3D_FEATURE_LEVEL_11_0;
+        if(translated) {
+            TRY(crew::dx12::Device(nullptr,0,&want,1,&device,&level,&dc));
+        } else {
+            const auto driver=hardware ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP;
+            TRY(D3D11CreateDevice(nullptr,driver,nullptr,0,&want,1,D3D11_SDK_VERSION,&device,&level,&dc));
+        }
+        if(large){width=3840;height=2160;}
+        TRY(device->CreateVertexShader(code.vertex,sizeof(code.vertex),nullptr,&vs));
+        TRY(device->CreatePixelShader(code.pixel,sizeof(code.pixel),nullptr,&ps));
+        const D3D11_INPUT_ELEMENT_DESC pos{"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0};
+        TRY(device->CreateInputLayout(&pos,1,code.vertex,sizeof(code.vertex),&layout));
+        D3D11_TEXTURE2D_DESC d{};d.Width=width;d.Height=height;d.SampleDesc.Count=1;d.MipLevels=d.ArraySize=1;
+        d.Format=DXGI_FORMAT_R32_TYPELESS;d.BindFlags=D3D11_BIND_DEPTH_STENCIL|D3D11_BIND_SHADER_RESOURCE;
+        TRY(device->CreateTexture2D(&d,nullptr,&depth));
+        D3D11_DEPTH_STENCIL_VIEW_DESC z{};z.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;z.Format=DXGI_FORMAT_D32_FLOAT;
+        TRY(device->CreateDepthStencilView(depth.Get(),&z,&frame.depth));
+        d.BindFlags=0;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        TRY(device->CreateTexture2D(&d,nullptr,&staging));
+        frame.test.DepthEnable=TRUE;frame.test.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ALL;
+        frame.test.DepthFunc=D3D11_COMPARISON_LESS_EQUAL;
+        frame.raster.CullMode=D3D11_CULL_BACK;frame.raster.FillMode=D3D11_FILL_SOLID;frame.raster.DepthClipEnable=TRUE;
+        TRY(device->CreateDepthStencilState(&frame.test,&state));TRY(device->CreateRasterizerState(&frame.raster,&raster));
+        frame.viewport={0.f,0.f,float(width),float(height),0.f,1.f};
+        if(!Buffer(frame.system,608,D3D11_BIND_CONSTANT_BUFFER) || !Buffer(world,64,D3D11_BIND_CONSTANT_BUFFER))return false;
+        std::vector<Vertex> vertices;
+        std::vector<std::uint16_t> indices;
+        for(UINT y=0;y<=32;++y)for(UINT x=0;x<=32;++x) {
+            vertices.push_back({x/32.f,y/32.f,.1f+.008f*x+.012f*y,0,1,0});
+            if(x<32 && y<32) {
+                const auto k=std::uint16_t(y*33+x);
+                for(unsigned delta:{0u,33u,1u,1u,33u,34u})indices.push_back(std::uint16_t(k+delta));
+            }
+        }
+        for(UINT i=0;i<64;++i) {
+            Draw draw{};
+            draw.count=UINT(indices.size());draw.format=DXGI_FORMAT_R16_UINT;
+            if(!Buffer(draw.vb,UINT(vertices.size()*sizeof(Vertex)),D3D11_BIND_VERTEX_BUFFER,vertices.data()) ||
+               !Buffer(draw.ib,UINT(indices.size()*2),D3D11_BIND_INDEX_BUFFER,indices.data()))return false;
+            const float model[]={.25f,0,0,0, 0,.25f,0,0, 0,0,1,0,
+                                 .25f*float(i%8)-1.f,.25f*float(i/8)-1.f,.015f*float(i%4),1.f};
+            draw.Transform(model);frame.draws.push_back(std::move(draw));
+        }
+        return true;
+    }
+    void Bind(float initial) {
+        dc->ClearState();
+        dc->ClearDepthStencilView(frame.depth.Get(),D3D11_CLEAR_DEPTH,initial,0);
+        dc->OMSetRenderTargets(0,nullptr,frame.depth.Get());
+        dc->OMSetDepthStencilState(state.Get(),0);
+        dc->RSSetState(raster.Get());dc->RSSetViewports(1,&frame.viewport);
+        dc->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        dc->IASetInputLayout(layout.Get());
+        dc->VSSetShader(vs.Get(),nullptr,0);dc->PSSetShader(ps.Get(),nullptr,0);
+        dc->VSSetConstantBuffers(0,1,frame.system.GetAddressOf());dc->VSSetConstantBuffers(1,1,world.GetAddressOf());
+    }
+    void Stock() {
+        constexpr UINT offset=0;
+        for(const auto& draw:frame.draws) {
+            dc->UpdateSubresource(world.Get(),0,nullptr,draw.world,0,0);
+            dc->IASetVertexBuffers(0,1,draw.vb.GetAddressOf(),&kStride,&offset);
+            dc->IASetIndexBuffer(draw.ib.Get(),draw.format,0);
+            dc->DrawIndexed(draw.count,0,0);
+        }
+    }
+    bool Read(std::vector<float>& result) {
+        ComPtr<ID3D11DepthStencilView> bound;
+        dc->OMGetRenderTargets(0,nullptr,&bound);
+        if(bound.Get()!=frame.depth.Get())return false;
+        dc->OMSetRenderTargets(0,nullptr,nullptr);
+        dc->CopyResource(staging.Get(),depth.Get());
+        D3D11_MAPPED_SUBRESOURCE m{};TRY(dc->Map(staging.Get(),0,D3D11_MAP_READ,0,&m));
+        result.resize(width*height);
+        for(UINT y=0;y<height;++y)
+            std::memcpy(result.data()+y*width,static_cast<unsigned char*>(m.pData)+y*m.RowPitch,width*4);
+        dc->Unmap(staging.Get(),0);
+        return true;
+    }
+    bool Verify(const Programs& code) {
+        for(unsigned i=0;i<6;++i) {
+            float cb[152]{};
+            cb[0]=cb[5]=cb[10]=cb[15]=1.f;
+            cb[3]=.13f*float(i)-.24f;cb[7]=.02f*float(i);
+            cb[32]=.9f;cb[37]=.85f;cb[42]=.95f;cb[47]=1.f;
+            dc->UpdateSubresource(frame.system.Get(),0,nullptr,cb,0,0);
+            const float initial=i%2 ? .35f : 1.f;
+            std::vector<float> expected,actual;
+            Bind(initial);Stock();if(!Read(expected))return false;
+            Bind(initial);Stats stats{};
+            if(!renderer.Run(dc.Get(),code,frame,stats)) {
+                std::printf("field12 refused %s %08lX\n",stats.failure ? stats.failure : "unknown",stats.error);return false;
+            }
+            if(i==5)renderer.Reset();
+            if(!Read(actual))return false;
+            unsigned filled=0,changed=0;
+            for(std::size_t j=0;j<expected.size();++j) {
+                filled+=expected[j]<initial;
+                changed+=actual[j]!=expected[j];
+            }
+            std::printf("field12 %ux%u frame=%u draws=%u indices=%u bytes=%u visible=%u changed=%u\n",
+                        width,height,i,stats.issued,stats.indices,stats.bytes,filled,changed);
+            if(changed || !filled || filled==width*height || stats.issued!=64 || stats.indices!=64*6144)return false;
+        }
+        return true;
+    }
+};
+}
+
+int main(int argc,char** argv) {
+    using namespace crew::field12;
+    Draw transform{};
+    const float world[16]={1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
+    transform.Transform(world);
+    for(int i=0;i<16;++i)if(transform.world[i]!=world[(i%4)*4+i/4])return 1;
+    Programs code{};
+    if(code.Valid())return 1;
+    if(argc==1){std::printf("field12 transform: ok\n");return 0;}
+    const bool hardware=!std::strcmp(argv[1],"--hardware"),translated=!std::strcmp(argv[1],"--on12");
+    const bool large=argc==3 && !std::strcmp(argv[2],"--4k");
+    if((!hardware && !translated && std::strcmp(argv[1],"--warp")) || (argc!=2 && !large))return 2;
+    _setmode(_fileno(stdin),_O_BINARY);
+    if(std::fread(code.vertex,1,sizeof(code.vertex),stdin)!=sizeof(code.vertex) ||
+       std::fread(code.pixel,1,sizeof(code.pixel),stdin)!=sizeof(code.pixel) || !code.Valid())return 3;
+    Rig test;
+    if(!test.Init(code,hardware,translated,large))return 4;
+    return test.Verify(code) ? 0 : 5;
+}

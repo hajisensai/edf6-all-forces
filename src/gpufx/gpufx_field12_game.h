@@ -1,5 +1,6 @@
 #pragma once
 namespace crew {
-// Development probe only. Every draw remains on the game's original path.
-bool InstallNativeField12(bool enabled) noexcept;
+// Observation and the optional same-frame field ZPass are independent.
+bool InstallNativeField12(bool probe,bool enable=false) noexcept;
+void BeginNativeField12View() noexcept;
 }

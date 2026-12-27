@@ -2859,7 +2859,7 @@ bool Install() noexcept {
             }
         }
         const bool core=InstallCoreDraw();
-        if(Cfg().enabled && Cfg().debug && Cfg().gpuFxProbe)InstallNativeField12(true);
+        if(Cfg().enabled)InstallNativeField12(Cfg().debug && Cfg().gpuFxProbe,Cfg().nativeField12);
         if(Cfg().enabled && Cfg().nativePost12 && !InstallNativePost12(true,Cfg().nativePostShared12))
             Log("RENDER DX12 post disabled: native post entry or shader contract differs");
         Log("GPUFX installed: stock particle draw slot=%d (%u other references), core draw EDF+%X=%d",ok,others,kCoreDraw,core);
@@ -3170,6 +3170,7 @@ void QueueLight(const float pos[3],float radius,const float color[3],float ttl,i
 
 void WorldBegin(ID3D11DeviceContext* context,const void* view) noexcept {
     if(!installed.load(std::memory_order_acquire))return;
+    BeginNativeField12View();
     // Discard captures before the first stock draw on the replacement device. In particular the first
     // trail must stay stock until its shaders and the new device's bindings have both been acquired.
     if(context && context!=worldContext.Get() && context->GetType()==D3D11_DEVICE_CONTEXT_IMMEDIATE) {

@@ -1,0 +1,66 @@
+// Native depth-only terrain. The shader pair is supplied by the game
+// at run time, never embedded. CPU constants follow the native row layout.
+#pragma once
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <d3d11.h>
+#include <wrl/client.h>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+namespace crew::field12 {
+constexpr UINT kVertexSize=3348,kPixelSize=452,kStride=24;
+constexpr UINT kVertexSignature=0x7C5F360F,kPixelSignature=0x99EA4772;
+inline bool MatchesShader(const void* code,std::size_t bytes,bool vertex) noexcept {
+    if(!code || bytes!=(vertex ? kVertexSize : kPixelSize))return false;
+    const auto* p=static_cast<const unsigned char*>(code);
+    unsigned h=2166136261u;
+    for(std::size_t i=0;i<bytes;++i)h=(h^p[i])*16777619u;
+    return h==(vertex ? kVertexSignature : kPixelSignature);
+}
+struct Programs {
+    unsigned char vertex[kVertexSize]{},pixel[kPixelSize]{};
+    bool Valid() const noexcept {
+        return MatchesShader(vertex,sizeof(vertex),true) && MatchesShader(pixel,sizeof(pixel),false);
+    }
+};
+struct Draw {
+    Microsoft::WRL::ComPtr<ID3D11Buffer> vb,ib;
+    UINT count=0;
+    DXGI_FORMAT format=DXGI_FORMAT_UNKNOWN;
+    float world[16]{};
+    void Transform(const float* rowMajor) noexcept {
+        // b1 is the exact transpose that 0x10EE90 uploads to the VS.
+        for(unsigned col=0;col<4;++col)for(unsigned row=0;row<4;++row)
+            world[col*4+row]=rowMajor[row*4+col];
+    }
+};
+struct Frame {
+    Microsoft::WRL::ComPtr<ID3D11DepthStencilView> depth;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> system;
+    D3D11_VIEWPORT viewport{};
+    D3D11_RASTERIZER_DESC raster{};
+    D3D11_DEPTH_STENCIL_DESC test{};
+    std::vector<Draw> draws;
+};
+struct Stats {
+    const char* failure=nullptr;
+    HRESULT error=S_OK;
+    unsigned issued=0,indices=0,bytes=0;
+};
+class Renderer final {
+public:
+    Renderer() noexcept;
+    ~Renderer() noexcept;
+    Renderer(const Renderer&)=delete;
+    Renderer& operator=(const Renderer&)=delete;
+    bool Run(ID3D11DeviceContext* context,const Programs& code,const Frame& frame,Stats& stats) noexcept;
+    void Reset() noexcept;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> state_;
+};
+}

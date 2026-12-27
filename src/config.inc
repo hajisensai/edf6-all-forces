@@ -109,6 +109,7 @@
     bool distantPose=true;          // interpolate distant secondary visual skin poses only
     bool distantDecoration=true;    // thin non-combat decorative particles at long range
     bool frameD3D12=false;          // Optional D3D11On12 whole-frame backend. Read once during initialization, before swap-chain creation.
+    bool nativeField12=false;       // Optional native D3D12 field depth batches. The regular game draws other batches
     bool nativePost12=false;        // Native D3D12 post-processing on the same frame, using the installed game shader programs
     bool nativePostShared12=false;  // Share compatible native HDR and intermediate textures with the D3D12 post-processing queue
     bool nativeCloud12=false;       // Native D3D12 volume cloud raster using current-frame depth
@@ -824,6 +825,7 @@
     n.distantPose=ReadBool(L"DistantPose",n.distantPose);
     n.distantDecoration=ReadBool(L"DistantDecoration",n.distantDecoration);
     n.frameD3D12=ReadBool(L"FrameD3D12",n.frameD3D12);
+    n.nativeField12=ReadBool(L"NativeField12",n.nativeField12);
     n.nativePost12=ReadBool(L"NativePost12",n.nativePost12);
     n.nativePostShared12=ReadBool(L"NativePostShared12",n.nativePostShared12);
     n.nativeCloud12=ReadBool(L"NativeCloud12",n.nativeCloud12);
