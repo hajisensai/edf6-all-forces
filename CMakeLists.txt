@@ -3448,6 +3448,11 @@ foreach(_shard RANGE 1)
   add_test(NAME tracked_range_native_${_shard} COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_tracked_range.py" NativeRangeTests)
   set_tests_properties(tracked_range_native_${_shard} PROPERTIES ENVIRONMENT "EDF6_TEST_SHARD=${_shard}/2")
 endforeach()
+# The three full installations decode the same large native range packs.
+# Do not let their peak asset generation overlap. Keep every native shard
+# and its timeout, while unrelated CTest and self-test jobs stay parallel.
+set_tests_properties(tracked_range_native_0 tracked_range_native_1 proteus_range
+                     PROPERTIES RESOURCE_LOCK edf6_range_install)
 add_executable(gpufx_sim_test EXCLUDE_FROM_ALL tests/gpufx_sim_test.cpp)
 target_include_directories(gpufx_sim_test PRIVATE src)
 target_compile_options(gpufx_sim_test PRIVATE /W4 /WX /utf-8 /permissive-)
