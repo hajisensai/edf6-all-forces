@@ -174,8 +174,9 @@ void ReportGround(unsigned char* v,bool host) noexcept {
 // the plugin then does what it does offline, as it did before the online gates (AutoCrew, its damage, its pilots); an
 // unknown session state never switches them off for a player who is not online at all.
 namespace {
-// The session's flag, read through the game's mode graph (each link asked Readable: only here, once a period).
-bool ReadSession() noexcept {
+// Match a specific, known session mode. A missing link or changed graph
+// proves neither online nor offline. The hot online query remains cached.
+bool SessionMatches(bool wantOnline) noexcept {
     const auto* base=image;
     if(!SessionCodeKnown(base))return false;
     __try {
@@ -202,15 +203,17 @@ bool ReadSession() noexcept {
            At<std::int32_t>(manager,kCurrentMode)!=current || At<std::uint64_t>(manager,kModeCount)!=count ||
            At<const void*>(manager,kModeTable)!=table || At<const void*>(entry,0)!=mode ||
            At<const void*>(mode,kModeRaw)!=raw || At<std::int32_t>(raw,kRawRelative)!=relative)return false;
-        return online;
+        return online==wantOnline;
     } __except(SessionReadFault(GetExceptionCode())) {return false;}
 }
+bool ReadSession() noexcept { return SessionMatches(true); }
 stepobj::PerPeriod<bool> session;
 }  // namespace
 
 // Once a frame (stepobj's period, edf/step_objects.h): the session does not start or end within one; asked ~100 times a
 // soldier a step it was six Readables each.
 bool InSession() noexcept { return stepobj::Once(session,&ReadSession); }
+bool ConfirmedOfflineSession() noexcept { return SessionMatches(false); }
 
 void NetProbe(unsigned char* v) noexcept {
     if(!Cfg().debug)return;

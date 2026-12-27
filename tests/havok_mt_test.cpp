@@ -6,6 +6,7 @@
 #include "../src/havok_mt_logic.h"
 #include "../src/havok_primer_watch.h"
 #include "../src/havok_post_sample.h"
+#include "../src/primer_joint_filter.h"
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
@@ -32,6 +33,56 @@ int Seek(const Fingerprint& f,std::initializer_list<std::uint8_t> pattern) {
     const int n=static_cast<int>(pattern.size());
     for(int i=0;i+n<=f.size;++i)if(std::memcmp(f.bytes+i,p,n)==0)return i;
     return -1;
+}
+
+void PrimerJointFilter() {
+    using namespace crew::primerfilter;
+    using namespace crew::collisiongroup;
+    Part parts[kBodies]{};
+    for(unsigned i=0;i<kBodies;++i)
+        parts[i]={0x3000001u+i,Compose(6,750,i+1,0)|(i%2 ? 0x80000000u : 0u),kParent[i]};
+    Plan p{};
+    Expect(Build(parts,750,p)==Result::ready,"single-bone group accepted");
+    unsigned excluded=0,kept=0;
+    for(unsigned i=0;i<kBodies;++i) {
+        Expect((p.after[i]&~kExclude)==(p.before[i]&~kExclude),"no change to layer, subsystem, system group or high bit");
+        for(unsigned k=0;k<32;++k)for(unsigned group:{0u,1u,751u,65535u}) {
+            const auto outside=Compose(k,group,1,1);
+            Expect(ByGroup(p.after[i],outside)==ByGroup(p.before[i],outside),"external contact unchanged");
+        }
+        for(unsigned j=0;j<i;++j) {
+            const bool linked=j==kParent[i];
+            Expect(ByGroup(p.after[i],p.after[j])==(linked ? Verdict::apart : Verdict::contact),"only joint endpoints excluded");
+            if(linked)++excluded;else ++kept;
+        }
+    }
+    Expect(excluded==7 && kept==21,"seven exclusions preserve the remaining 21 pairs");
+    Expect(Build(parts,751,p)==Result::foreign && Build(parts,0,p)==Result::foreign,"wrong group refused");
+    for(unsigned k=0;k<kBodies;++k) {
+        const auto keptPart=parts[k];
+        for(unsigned changed:{1u,32u,1024u,32768u}) {
+            parts[k].filter=keptPart.filter^changed;
+            Expect(Build(parts,750,p)==Result::foreign,"mismatched filter rejects all");
+        }
+        parts[k]=keptPart;parts[k].parent^=1;
+        Expect(Build(parts,750,p)==Result::foreign,"mismatched joint rejects all");
+        parts[k]=keptPart;parts[k].id=parts[(k+1)%kBodies].id+0x1000000u;
+        Expect(Build(parts,750,p)==Result::foreign,"repeated body index rejects all");
+        parts[k]=keptPart;
+    }
+    auto match=[&](unsigned i,unsigned filter){return parts[i].filter==filter;};
+    for(unsigned fail=1;fail<kBodies;++fail) {
+        auto set=[&](unsigned i,unsigned filter){parts[i].filter=filter;return i!=fail || filter==p.before[i];};
+        Expect(Commit(p,match,set)==Result::restored,"native failure restored this call's writes");
+        for(unsigned i=0;i<kBodies;++i)Expect(match(i,p.before[i]),"no partial repair left");
+    }
+    unsigned writes=0;
+    auto set=[&](unsigned i,unsigned filter){++writes;parts[i].filter=filter;return true;};
+    parts[7].filter^=1;
+    Expect(Commit(p,match,set)==Result::foreign && !writes,"one mismatch precludes every write");
+    parts[7].filter^=1;
+    Expect(Commit(p,match,set)==Result::applied && writes==7,"only seven child writes");
+    Expect(Build(parts,750,p)==Result::already,"repeated application idempotent");
 }
 
 void PostCollideSamples() {
@@ -124,6 +175,16 @@ void FullCastContacts() {
     Expect(copy.peer==peer && copy.other==remote && copy.matched==3 && copy.scanned==5 &&
            copy.peerKey==0xAB && copy.selfKey==0xCD && !copy.partial,"contact publication keeps IDs and shape keys");
     Expect(!slot.Take(me).contacts.peer,"no previous peer on the next step");
+    p.contacts.matched=301;p.contacts.scanned=kMaxCommands;p.contacts.partial=true;
+    slot.Note(me,p);
+    const auto large=slot.Take(me).contacts;
+    Expect(large.matched==301 && large.scanned==kMaxCommands && large.partial,"large queues keep both counts");
+    put(range+8,std::uint16_t{0});put(range+10,std::uint16_t{0});
+    put(first,0x08800081u);
+    for(unsigned i=0;i<128;++i)put(first+0x20+i*16,std::uint16_t{16});
+    add(first+0x820,me,peer);
+    const auto late=Inspect(range,12+129,me);
+    Expect(late.peer==peer && late.matched==1 && late.scanned==129 && !late.partial,"contact after other commands");
 }
 
 void PrimerMotionSchedule() {
@@ -294,6 +355,7 @@ int main() {
     PrimerMotionSchedule();
     PostCollideSamples();
     FullCastContacts();
+    PrimerJointFilter();
     Fingerprints();
     Decisions();
     std::printf("havok_mt: %d checks, %d failures\n",checks,failures);

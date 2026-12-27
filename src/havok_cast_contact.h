@@ -3,6 +3,10 @@
 #include <cstring>
 
 namespace crew::perfprobe::castcontact {
+// A compound touching a tiled surface can append several hundred
+// commands before the first exact-time event. This is consulted only
+// after native iteration exhaustion, never on ordinary sweeps.
+constexpr unsigned kMaxCommands=1024;
 // IDs copied out of the native full-cast collision event. A missing
 // event is unknown, never evidence of an external or self collision.
 struct Contacts {
@@ -24,17 +28,17 @@ template<class T> T Read(const unsigned char* p,unsigned offset) noexcept {
 inline Contacts Inspect(const unsigned char* range,unsigned total,unsigned body) noexcept {
     Contacts out;
     if(!range || !body)return out;
-    constexpr unsigned payload=0xEE0,maxCommands=64;
+    constexpr unsigned payload=0xEE0;
     const auto prior=0u-Read<unsigned>(range,12);
     if(prior>total){out.partial=true;return out;}
     auto left=total-prior;
     if(!left)return out;
     const auto* block=Read<const unsigned char*>(range,0);
     unsigned start=Read<std::uint16_t>(range,8),skip=Read<std::uint16_t>(range,10);
-    for(unsigned blocks=0;block && blocks<maxCommands && left && out.scanned<maxCommands;++blocks) {
+    for(unsigned blocks=0;block && blocks<kMaxCommands && left && out.scanned<kMaxCommands;++blocks) {
         const auto count=Read<std::uint16_t>(block,0),used=Read<std::uint16_t>(block,2);
         if(skip>count || start>used || used>payload || (start&15u) || (used&15u))break;
-        for(unsigned i=skip;i<count && left && out.scanned<maxCommands;++i) {
+        for(unsigned i=skip;i<count && left && out.scanned<kMaxCommands;++i) {
             if(start+16>used){out.partial=true;return out;}
             const auto* cmd=block+0x20+start;
             const auto size=Read<std::uint16_t>(cmd,0);

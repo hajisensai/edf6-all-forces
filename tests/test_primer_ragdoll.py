@@ -187,6 +187,35 @@ class Portable(unittest.TestCase):
 
 @unittest.skipUnless((Path(rootcpk.DEFAULT_GAME) / 'Root.cpk').is_file(), 'requires EDF6 Root.cpk')
 class Native(unittest.TestCase):
+    def test_proxy_group_contract_matches_original_joint_tree(self):
+        import jet_models
+        import primer_filter_native as checks
+
+        game = rootcpk.default()
+        system, = hkfile.Physics.read(game.read('OBJECT', collision.STOCK)).systems
+        _, stock = sgo.read(game.read('OBJECT', 'V506_HELI.SGO'))
+        archive, name = stock['animation_model'][0][:2]
+        files = jet_models.rab_read(game.read('OBJECT', archive.rsplit('/', 1)[1])).files
+        model = jet_models.mdb_read(next(f.data for f in files if f.name.lower() == name.lower()))
+        self.assertEqual(checks.ancestors(model, stock['ragdoll'][1], system.bodies),
+                         {(j.body_a, j.body_b) for j in system.joints})
+        dll = Path(game.root) / 'EDF.dll'
+        if sys.platform == 'win32' and dll.is_file():
+            checks.group_filter(self, dll, system)
+
+    def test_only_joint_neighbors_overlap_at_the_bind_pose(self):
+        import primer_filter_native as checks
+        try:
+            import scipy.spatial  # noqa: F401
+        except ImportError:
+            self.skipTest('requires scipy.spatial for the independent hull check')
+        system, = hkfile.Physics.read(rootcpk.default().read('OBJECT', collision.STOCK)).systems
+        overlaps = checks.overlap_depths(system.bodies)
+        self.assertEqual(set(overlaps), {(j.body_b, j.body_a) for j in system.joints})
+        self.assertEqual(sum(map(len, overlaps.values())), 7)
+        self.assertAlmostEqual(overlaps[0, 2][0], .128512, places=5)
+        self.assertAlmostEqual(overlaps[0, 7][0], .01237, places=5)
+
     def test_lookahead_changes_one_float_only_and_preserves_native_casts(self):
         game = rootcpk.default()
         source = game.read('OBJECT', collision.STOCK)
@@ -263,6 +292,7 @@ class Native(unittest.TestCase):
 
     def test_private_frame_matches_installed_models_at_every_lod(self):
         import jet_models
+        import primer_filter_native as checks
         import ragdoll_fit
 
         game = rootcpk.default()
@@ -272,6 +302,7 @@ class Native(unittest.TestCase):
         if not mods:
             self.skipTest('installed Primer MRABs required')
         source = game.read('OBJECT', collision.STOCK)
+        source_system, = hkfile.Physics.read(source).systems
         # Construct the baseline in a private directory. Another test
         # might be temporarily mounting different SGOs on this machine.
         with tempfile.TemporaryDirectory() as temp:
@@ -307,6 +338,7 @@ class Native(unittest.TestCase):
                 self.assertTrue(models)
                 for m in models:
                     md = jet_models.mdb_read(m.data)
+                    self.assertEqual(checks.ancestors(md, obj['ragdoll'][1], source_system.bodies), set())
                     self.assertEqual(len(ragdoll_fit.problems(md, source, obj['ragdoll'][1])), 16)
                     self.assertEqual(ragdoll_fit.problems(md, trial[stage.FRAME_RIG], obj['ragdoll'][1]), [])
             self.assertEqual(stage.stage(folder, game), reference)

@@ -2542,6 +2542,8 @@ K('PrimerHpScale', 'primerHpScale', FLOAT, '1.0',
 K('PrimerFire', 'primerFire', BOOL, True,
   note=('...their guns fire',),
   ini=('; 0 = 不开火',)),
+K('PrimerJointFilter', 'primerJointFilter', BOOL, False, shipped=False,
+  note=('offline comparison only, restore verified parent-child exclusions on eight-part creature debris',)),
 K('PrimerTrace', 'primerTrace', BOOL, False,
   note=('...a line each 0.1 s per creature into EDF6VehicleCrew.primer.csv (tools/primer_trace_view.py)',),
   ini=(

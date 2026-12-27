@@ -54,31 +54,38 @@ template<class Fn> double Bench(const char* name,unsigned iterations,Fn fn) {
 int main() {
     using namespace crew;
     Check(!InSession(),"query before EDF image binding is safely offline without caching absence");
+    Check(!ConfirmedOfflineSession(),"no image cannot prove an offline session");
     image=static_cast<unsigned char*>(VirtualAlloc(nullptr,0x20C0000,MEM_COMMIT|MEM_RESERVE,PAGE_EXECUTE_READWRITE));
     Check(image!=nullptr,"private image allocated");
     Check(!InSession(),"unsupported predicate bytes are refused");
+    Check(!ConfirmedOfflineSession(),"unsupported profile cannot prove offline");
     std::memcpy(image+kOnline,kOnlineCode,sizeof(kOnlineCode));ProbeStubs();
     FlushInstructionCache(GetCurrentProcess(),image,0x20C0000);
     using Native=bool(__fastcall*)(const void*);
     const auto native=reinterpret_cast<Native>(image+kOnline);
     unsigned char vehicle[0x1DA0]{};config.debug=true;
     Check(!InSession(),"null startup singleton is safely offline after the code becomes available");
+    Check(!ConfirmedOfflineSession(),"startup without a singleton cannot enable offline trials");
     NetProbe(vehicle);Check(hostQueries==0,"startup probe never queries room ownership without a session");
     Graph first{},second{};first.Build(0);second.Build(1);
     Put<void*>(image,kGameStatus,first.manager);Put<int>(first.manager,kCurrentMode,-1);Put<std::uint64_t>(first.manager,kModeCount,0);
     Check(!native(nullptr) && !InSession(),"constructed manager with native no-mode sentinel stays offline");
+    Check(!ConfirmedOfflineSession(),"no-mode sentinel does not authorize an offline trial");
     Put<int>(first.manager,kCurrentMode,0);
     Check(!InSession(),"partially populated manager cannot select an entry outside its actual count");
     first.Build(0);
     Check(InSession()==native(nullptr) && !InSession(),"normal offline mode preserves the original predicate");
+    Check(ConfirmedOfflineSession(),"known offline mode is positively confirmed");
     NetProbe(vehicle);Check(hostQueries==0,"offline probe does not call the host function");
     for(const int online:{1,-3,(std::numeric_limits<int>::max)(),0}) {
         Put<int>(first.raw[0],kRawOnline,online);
+        Check(ConfirmedOfflineSession()==(online==0),"positive offline check refuses every nonzero online flag");
         Check(InSession()==native(reinterpret_cast<void*>(1)) && InSession()==(online!=0),
               "all native zero/nonzero flag values and ignored input argument preserve semantics");
     }
     Put<int>(first.manager,kCurrentMode,1);Put<int>(first.raw[1],kRawOnline,1);
     Check(InSession()==native(nullptr) && InSession(),"current mode selects its own table entry");
+    Check(!ConfirmedOfflineSession(),"selecting an online mode immediately closes the offline gate");
     NetProbe(vehicle);Check(hostQueries==1,"online probe asks room ownership after a real session query");
     Put<void*>(image,kGameStatus,nullptr);
     Check(!InSession(),"destroyed singleton immediately becomes offline");
@@ -115,7 +122,8 @@ int main() {
     Check(split!=nullptr,"split raw data allocation created");DWORD previous=0;
     Check(VirtualProtect(split+0x1000,0x1000,PAGE_NOACCESS,&previous)!=0,"online flag page made unreadable");
     Put<int>(split,kRawRelative,0x1000-static_cast<int>(kRawOnline));Put<void*>(second.modes[0],kModeRaw,split);
-    Check(!InSession(),"unreadable final native flag is refused");second.Build(1);
+    Check(!InSession(),"unreadable final native flag is refused");
+    Check(!ConfirmedOfflineSession(),"fault reading the flag cannot authorize an offline trial");second.Build(1);
     auto* guarded=static_cast<unsigned char*>(VirtualAlloc(nullptr,0x1000,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE|PAGE_GUARD));
     Check(guarded!=nullptr,"guarded lifecycle storage allocated");Put<void*>(image,kGameStatus,guarded);
     Check(!InSession(),"guard page is rejected without probing its data");MEMORY_BASIC_INFORMATION region{};

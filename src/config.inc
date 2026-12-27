@@ -548,6 +548,7 @@
     bool primer=true;               // the Primer creatures (enemies: EDF6VC_CENTIPEDE / _DRAGONFLY a mission places) are flown (primer.cpp)
     float primerHpScale=1.0f;       // ...their HP, times the SGO's (centipede 150, dragonfly 600, hawkmoth 750, emperor 3200)
     bool primerFire=true;           // ...their guns fire
+    bool primerJointFilter=false;   // offline comparison only, restore verified parent-child exclusions on eight-part creature debris
     bool primerTrace=false;         // ...a line each 0.1 s per creature into EDF6VehicleCrew.primer.csv (tools/primer_trace_view.py)
     int centipedeLinkMax=24;        // ...the most centipedes (one segment each) linked into one (2-48)
     float centipedeLinkRange=150.0f; // ...m a centipede goes to join another's tail from
@@ -1206,6 +1207,7 @@
     n.primer=ReadBool(L"Primer",n.primer);
     n.primerHpScale=ReadFloat(L"PrimerHpScale",n.primerHpScale);
     n.primerFire=ReadBool(L"PrimerFire",n.primerFire);
+    n.primerJointFilter=ReadBool(L"PrimerJointFilter",n.primerJointFilter);
     n.primerTrace=ReadBool(L"PrimerTrace",n.primerTrace);
     n.centipedeLinkMax=ReadInt(L"CentipedeLinkMax",static_cast<DWORD>(n.centipedeLinkMax));
     n.centipedeLinkRange=ReadFloat(L"CentipedeLinkRange",n.centipedeLinkRange);

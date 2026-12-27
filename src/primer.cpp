@@ -34,6 +34,13 @@
 #include "insect_effects.h"
 #include "jet.h"
 #include "online_authority.h"
+#if defined(EDF6VehicleCrew_EXPORTS)
+#include "layout.h"
+#include "netprobe.h"
+#include "combined_arms.h"
+#include "collision_group_native.h"
+#include "primer_joint_filter.h"
+#endif
 
 namespace crew {
 namespace jet {
@@ -1073,6 +1080,9 @@ struct Corpse {
 };
 Corpse corpses[kCorpses];
 
+#if defined(EDF6VehicleCrew_EXPORTS)
+#include "primer_joint_filter.inc"
+#endif
 // Correlate a dead creature with its later continuous casts. The 506
 // vtable alone cannot distinguish an insect from an aircraft.
 unsigned FlightBodyId(const unsigned char* vehicle) noexcept {
@@ -1113,6 +1123,9 @@ void Bury(Corpse& c) noexcept {
 bool PrimerDied(const Jet& j) noexcept {
     const PrimerState& s=j.primer;
     if(!Alive(j.ref) || !j.Vehicle()[kDead])return false;
+#if defined(EDF6VehicleCrew_EXPORTS)
+    jointtrial::Run(j);
+#endif
     if(Cfg().debug && Cfg().perfCombat)ReportDeath(j);
     BleedOut(j,j.Vehicle());   // Release runs from the update (Sweep): the game's thread
 

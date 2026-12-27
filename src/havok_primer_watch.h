@@ -40,7 +40,8 @@ struct LimitSlot {
             const auto& c=pass.contacts;
             peers.store((std::uint64_t{c.other}<<32)|c.peer,std::memory_order_relaxed);
             keys.store((std::uint64_t{c.selfKey}<<32)|c.peerKey,std::memory_order_relaxed);
-            counts.store(c.matched|(c.scanned<<8)|(c.partial ? 0x10000u : 0),std::memory_order_relaxed);
+            static_assert(castcontact::kMaxCommands<=0x7FFFu);
+            counts.store(c.matched|(c.scanned<<16)|(c.partial ? 0x80000000u : 0),std::memory_order_relaxed);
             value.compare_exchange_strong(v,(std::uint64_t{id}<<32)|bits,std::memory_order_release);
             return false;
         }
@@ -54,7 +55,7 @@ struct LimitSlot {
         const auto n=counts.load(std::memory_order_relaxed);
         Set(id);
         return {limit,limit,static_cast<float>(v&0xffffu)/65535.f,true,
-                {unsigned(pair),unsigned(pair>>32),unsigned(leaf),unsigned(leaf>>32),n&255u,(n>>8)&255u,(n&0x10000u)!=0}};
+                {unsigned(pair),unsigned(pair>>32),unsigned(leaf),unsigned(leaf>>32),n&0xFFFFu,(n>>16)&0x7FFFu,(n>>31)!=0}};
     }
 };
 struct Cutoffs {
