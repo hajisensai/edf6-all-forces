@@ -179,9 +179,10 @@ Sample Snapshot::At(float x,float y,float z,bool windows) const noexcept {
         if(chamber)s.flow=Limit(roomAir[chamber-1]);
     }
     if(vents.empty())return s;
-    // Use the most influential stream at an overlap. The upper/lower
-    // halves of one opening are alternate streamline samples, not impulses
-    // to add twice. Preserve ambient tangential velocity at the aperture.
+    const bool distributed=chamber && RoomVelocity(*this,chamber,x,y,z,s.flow);
+    // Indoor velocity already includes every signed face. The short
+    // jets still provide a local sound and temperature profile. Outside
+    // a measured room, preserve the ambient tangential velocity.
     float best=0;
     const auto base=s.flow;
     Visit(*this,x,z,kJetRadius,[&](const Released& source){
@@ -206,9 +207,11 @@ Sample Snapshot::At(float x,float y,float z,bool windows) const noexcept {
         if(std::fabs(d)>best) {
             best=std::fabs(d);
             const float k=Sat(best/std::fabs(jet.speed));
-            const float ambient=base.x*jet.normal[0]+base.z*jet.normal[2];
-            s.flow.x=base.x+(d-ambient*k)*jet.normal[0];
-            s.flow.z=base.z+(d-ambient*k)*jet.normal[2];
+            if(!distributed) {
+                const float ambient=base.x*jet.normal[0]+base.z*jet.normal[2];
+                s.flow.x=base.x+(d-ambient*k)*jet.normal[0];
+                s.flow.z=base.z+(d-ambient*k)*jet.normal[2];
+            }
             s.flow.heat=base.heat*(1.f-k)+p.flow.heat;
         }
         s.whistle=(std::max)(s.whistle,p.whistle);

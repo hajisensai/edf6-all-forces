@@ -114,6 +114,24 @@ struct Building {
         walls.push_back({X(x,z),Z(x,z),b.center[1]-origin[1],
                          b.half[along>.5f ? 0 : 2],b.half[along>.5f ? 2 : 0],b.half[1],b.part});
     }
+    // One measured storey need not have a second room. Four complete
+    // surviving walls also establish an interior. Do not turn a bounding
+    // box alone or a partial facade into certified indoor space.
+    bool Enclosed() const noexcept {
+        unsigned sides=0;
+        for(const auto& w:walls) {
+            if(w.y-w.hy>box.low+.05f || w.y+w.hy<box.high-.05f)continue;
+            if(w.hx<=.55f && w.z-w.hz<=box.z0+.05f && w.z+w.hz>=box.z1-.05f) {
+                if(w.x-w.hx<=box.x0+.05f)sides|=1;
+                if(w.x+w.hx>=box.x1-.05f)sides|=2;
+            }
+            if(w.hz<=.55f && w.x-w.hx<=box.x0+.05f && w.x+w.hx>=box.x1-.05f) {
+                if(w.z-w.hz<=box.z0+.05f)sides|=4;
+                if(w.z+w.hz>=box.z1-.05f)sides|=8;
+            }
+        }
+        return sides==15;
+    }
     std::vector<Zone> zones;
     std::vector<Passage> passages;
     // A verified aperture through the slab that actually split the room
@@ -574,6 +592,127 @@ struct Network {
 };
 } // namespace
 
+// Reconstruct a field directly from the signed boundary fluxes. There
+// is no extra grid per building, and no limit on apertures in a room.
+// Faces are grouped by chamber before the exterior jet index is sorted.
+class RoomDistribution {
+    struct Band {
+        float start=0,length=0;
+        bool Place(float center,float half,float size) noexcept {
+            length=2.f*half;
+            if(!(length>0 && length<=size && center-half>=-.08f && center+half<=size+.08f))return false;
+            start=std::clamp(center-half,0.f,size-length);
+            return true;
+        }
+        // b is the indicator of the measured opening. A is the integral
+        // of b minus its mean. It vanishes at both ends of this axis.
+        struct Section {double b,mean,A;};
+        Section At(double t,double size) const noexcept {
+            const double u=t-start,m=length/size;
+            const double b=u>0 && u<length ? 1. : (u==0 || u==length ? .5 : 0.);
+            return {b,m,t<=0 || t>=size ? 0. : std::clamp(u,0.,double(length))-m*t};
+        }
+    };
+    struct Profile {
+        Band horizontal,vertical;
+        float outward=0,speed=0,invReach2=0;
+        bool alongX=false;
+        bool Project(const Chamber& r,const Jet& j,float orientation) noexcept {
+            const float nx=orientation*(r.ax*j.normal[0]+r.az*j.normal[2]);
+            const float nz=orientation*(r.ax*j.normal[2]-r.az*j.normal[0]);
+            alongX=std::abs(nx)>.999f;
+            if(!alongX && !(std::abs(nz)>.999f))return false;
+            outward=(alongX ? nx : nz)>0 ? 1.f : -1.f;
+            const float x=r.ax*j.center[0]+r.az*j.center[2]-r.x0;
+            const float z=r.ax*j.center[2]-r.az*j.center[0]-r.z0;
+            const float dx=r.x1-r.x0,dz=r.z1-r.z0;
+            const float edge=outward>0 ? (alongX ? dx : dz) : 0.f;
+            // The aperture can be cut into either skin of a slab.
+            // An off-axis or recessed opening retains the general jet
+            // sampler. Do not silently drop it from an otherwise fitted room.
+            if(!(dx>0 && dz>0 && std::abs((alongX ? x : z)-edge)<=.63f &&
+                 horizontal.Place(alongX ? z : x,j.halfWidth,alongX ? dz : dx) &&
+                 vertical.Place(j.center[1]-r.bottom,j.halfHeight,r.top-r.bottom)))return false;
+            speed=orientation*j.speed;
+            invReach2=1.f/(j.reach*j.reach);
+            return true;
+        }
+    };
+    struct Range {std::size_t first=0,end=0;bool regular=true;};
+    std::vector<Profile> faces;
+    std::vector<Range> rooms;
+public:
+    explicit RoomDistribution(Snapshot& snapshot) {
+        const auto& bounds=*snapshot.chambers;
+        rooms.resize(bounds.size());
+        for(const auto& v:snapshot.vents) {
+            if(v.negative)++rooms[v.negative-1].end;
+            if(v.positive)++rooms[v.positive-1].end;
+        }
+        std::size_t total=0;
+        for(auto& r:rooms) {
+            const auto count=r.end;
+            r.first=r.end=total;total+=count;
+        }
+        faces.resize(total);
+        const auto project=[&](unsigned id,const Jet& jet,float sign) {
+            if(!id)return;
+            auto& room=rooms[id-1];
+            if(!faces[room.end++].Project(bounds[id-1],jet,sign))room.regular=false;
+        };
+        for(const auto& v:snapshot.vents) {
+            project(v.negative,v.jet,1.f);
+            project(v.positive,v.jet,-1.f);
+        }
+        for(const auto& room:rooms)if(room.end!=room.first) {
+            if(!room.regular){++snapshot.stats.irregularRooms;continue;}
+            ++snapshot.stats.spatialRooms;
+            snapshot.stats.spatialFaces+=room.end-room.first;
+        }
+    }
+
+    bool Evaluate(std::size_t index,const Chamber& r,float px,float py,float pz,Value& result) const noexcept {
+        const auto& range=rooms[index];
+        if(!range.regular || range.end==range.first)return false;
+        const double x=r.ax*px+r.az*pz-r.x0,z=r.ax*pz-r.az*px-r.z0,y=py-r.bottom;
+        const double dx=r.x1-r.x0,dz=r.z1-r.z0,dy=r.top-r.bottom;
+        double vx=0,vy=0,vz=0;
+        for(auto i=range.first;i<range.end;++i) {
+            const auto& face=faces[i];
+            if(!face.speed)continue;
+            const double depth=face.alongX ? dx : dz;
+            const double pos=face.alongX ? x : z;
+            const double d=std::clamp(face.outward>0 ? depth-pos : pos,0.,depth);
+            const auto a=face.horizontal.At(face.alongX ? z : x,face.alongX ? dz : dx);
+            const auto b=face.vertical.At(y,dy);
+            // d increases inward. g decays on the jet's throw length
+            // and reaches zero on the opposite wall. The normal velocity
+            // is exact at the opening and zero elsewhere on that wall.
+            const double t=1.-d/depth,q=1./(1.+d*d*face.invReach2);
+            const double g=t*q,dg=-q/depth-2.*d*face.invReach2*q*g;
+            const double mean=a.mean*b.mean;
+            const double normal=face.speed*(t*mean+g*(a.b*b.b-mean));
+            // Transverse divergence is speed*g'*(a.b*b.b-mean), exactly
+            // cancelling the varying part of the normal derivative. Each
+            // face contributes the uniform divergence Q / room volume.
+            const double scale=.5*face.speed*dg;
+            const double across=scale*a.A*(b.b+b.mean);
+            vy+=scale*b.A*(a.b+a.mean);
+            if(face.alongX){vx+=face.outward*normal;vz+=across;}
+            else {vz+=face.outward*normal;vx+=across;}
+        }
+        if(!std::isfinite(vx+vy+vz))return false;
+        result.x=float(r.ax*vx-r.az*vz);result.z=float(r.az*vx+r.ax*vz);
+        result.y=float(vy);
+        return true;
+    }
+};
+
+bool RoomVelocity(const Snapshot& snapshot,unsigned chamber,float x,float y,float z,Value& air) noexcept {
+    return snapshot.indoor && snapshot.chambers && chamber && chamber<=snapshot.chambers->size() &&
+           snapshot.indoor->Evaluate(chamber-1,(*snapshot.chambers)[chamber-1],x,y,z,air);
+}
+
 struct VentSolver::State {
     Network network;
     std::uint64_t mission=0,stamp=0,revision=0;
@@ -616,7 +755,7 @@ struct VentSolver::State {
         for(auto& b:buildings) {
             b.Divide(old ? old->Lookup(b.id) : nullptr,datum);
             // Opening-only volume estimates cannot prove a solid wall.
-            if(!b.measured || b.zones.size()<2)continue;
+            if(!b.measured || (b.zones.size()<2 && !b.Enclosed()))continue;
             if(!planes)planes=std::make_shared<std::vector<Chamber>>();
             for(auto& r:b.zones) {
                 planes->push_back({b.ax,b.az,r.x0,r.x1,r.z0,r.z1,r.bottom,r.top,r.volume});
@@ -701,11 +840,12 @@ VentSolver::~VentSolver()=default;
 VentSolver::VentSolver(VentSolver&&) noexcept=default;
 VentSolver& VentSolver::operator=(VentSolver&&) noexcept=default;
 void VentSolver::Step(const Input& input,const std::vector<float>& pressure,Snapshot& output) {
-    output.vents.clear();output.chambers.reset();output.chamberIndex.reset();output.roomAir.clear();
+    output.vents.clear();output.chambers.reset();output.chamberIndex.reset();output.roomAir.clear();output.indoor.reset();
     auto& stats=output.stats;
     stats.apertures=stats.open=stats.flowing=0;
     stats.maxWindowSpeed=stats.maxImbalance=0.f;
     stats.indoorLinks=stats.pressureRooms=0;stats.interRoomMass=0;
+    stats.spatialRooms=stats.spatialFaces=stats.irregularRooms=0;
     const auto& scene=input.buildings;
     if(!scene || scene->openings.empty() || !output.grid || !output.grid->Valid() || !std::isfinite(input.datum) ||
        !std::isfinite(output.grid->minX+output.grid->minZ+output.grid->dx+output.grid->dz)) {
@@ -762,5 +902,6 @@ void VentSolver::Step(const Input& input,const std::vector<float>& pressure,Snap
         accumulate(vent.negative,vent.jet,1.f);
         accumulate(vent.positive,vent.jet,-1.f);
     }
+    if(!output.vents.empty())output.indoor=std::make_shared<RoomDistribution>(output);
 }
 } // namespace crew::windflow

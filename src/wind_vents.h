@@ -4,6 +4,10 @@
 #include "map_wind.h"
 
 namespace crew::windflow {
+// Sample the signed flux of every half-opening in a measured room.
+// The mixed room temperature remains owned by the energy balance.
+bool RoomVelocity(const Snapshot& snapshot,unsigned chamber,float x,float y,float z,Value& air) noexcept;
+
 class VentSolver {
 public:
     VentSolver();

@@ -298,7 +298,7 @@ void DoorNetwork() {
     Check(f.out.stats.maxImbalance<.0001f && f.out.stats.interRoomMass>0.,"door mass balances on both sides");
     // Area 4 m², separation 5 m and room volume 300 m³. Each
     // through-flow contributes U*4*5/300 to its room's volume mean.
-    Check(Near(f.out.At(-2,2,4).flow.x,expected/15.f) && Near(f.out.At(2,2,4).flow.x,expected/15.f) &&
+    Check(f.out.roomAir.size()==2 && Near(f.out.roomAir[0].x,expected/15.f) && Near(f.out.roomAir[1].x,expected/15.f) &&
           Near(f.out.At(-2,2,4,false).flow.x,6.f),"door and facade volume moments recover the through-flow");
     f.Atmosphere({-6,0,0,0});f.Update();
     Check(Near(f.JetAt(4).speed,-expected),"door direction reverses with the exterior");
@@ -351,6 +351,116 @@ void DoorNetwork() {
     Check(corridor.out.stats.indoorLinks==8 && corridor.out.stats.pressureRooms==9 &&
           corridor.out.stats.maxImbalance<.0001f && Near(corridor.JetAt(0).speed,-slow),
           "long corridor transports the same amount through every room");
+}
+double Section(const Snapshot& field,float x) {
+    // Midpoint quadrature resolves each 1 m tall half opening with two
+    // samples. The chamber cross section is 6 m tall and 10 m wide.
+    double volume=0;
+    for(int y=0;y<12;++y)for(int z=0;z<20;++z)
+        volume+=.25*field.At(x,.25f+.5f*y,-4.75f+.5f*z).flow.x;
+    return volume;
+}
+double Divergence(const Snapshot& field,float x,float y,float z) {
+    const float h=.01f;
+    return ((field.At(x+h,y,z).flow.x-field.At(x-h,y,z).flow.x)+
+            (field.At(x,y+h,z).flow.y-field.At(x,y-h,z).flow.y)+
+            (field.At(x,y,z+h).flow.z-field.At(x,y,z-h).flow.z))/(2.*h);
+}
+void Shell(Fixture& f,float depth=5.f) {
+    f.scene->blocks={Box(-5,3,0,0,3,depth,0),Box(5,3,0,0,3,depth,1),
+                     Box(0,3,-depth,5,3,0,2),Box(0,3,depth,5,3,0,3)};
+}
+void SpatialRooms() {
+    Fixture f;
+    f.scene->blocks.push_back(Box(0,3,0,.1f,3,5,7));
+    f.scene->openings.push_back(Window(0,2,0,1,0,7));
+    f.Atmosphere({6,0,0,0});f.Update();
+    Check(f.out.stats.spatialRooms==2 && f.out.stats.spatialFaces==8 && !f.out.stats.irregularRooms,
+          "one door contributes two signed half openings on each side");
+    const auto speed=f.JetAt(4).speed;
+    const auto axis=f.out.At(-2.5f,1.5f,0).flow,edge=f.out.At(-2.5f,1.5f,4).flow;
+    Check(axis.x>f.out.roomAir[0].x && edge.x<f.out.roomAir[0].x && edge.x>0 && axis.x<speed,
+          "a through jet peaks on the window axis and spreads near the wall");
+    Check(Near(f.out.At(-5,1.5f,0).flow.x,speed) && f.out.At(-5,1.5f,4).flow.x==0 &&
+          f.out.At(-2,0,0).flow.y==0 && f.out.At(-2,6,0).flow.y==0 &&
+          f.out.At(-2,1.5f,-5).flow.z==0 && f.out.At(-2,1.5f,5).flow.z==0,
+          "both facades, floor, ceiling and lateral walls satisfy the prescribed normal velocity");
+    double worst=0;
+    for(float x:{-5.f,-4.75f,-2.5f,-.25f,0.f,.25f,2.5f,4.75f,5.f}) {
+        const double error=std::abs(Section(f.out,x)-4.*speed);
+        worst=(std::max)(worst,error);
+        Check(error<.00001,"the same volume rate crosses the whole building and the shared door");
+    }
+    for(float x:{-4.5f,-3.f,-1.f,1.f,3.f,4.5f})for(float z:{.3f,2.3f,4.2f})
+        Check(std::abs(Divergence(f.out,x,1.4f,z))<.0001,"no artificial local volume source in steady cross flow");
+    std::printf("two-room through-flow %.7f m3/s, worst section error %.9f m3/s, centre/edge %.4f/%.4f m/s\n",
+                4.*speed,worst,double(axis.x),double(edge.x));
+    f.Atmosphere({-6,0,0,0});f.Update();
+    Check(Near(f.out.At(-2.5f,1.5f,0).flow.x,-axis.x),"wind reversal changes the indoor flow direction");
+    f.Change();f.scene->openings[2].open=false;f.Update();
+    Check(!f.out.At(-2.5f,1.5f,0).flow.x && !f.out.At(2.5f,1.5f,0).flow.x,
+          "a shut middle wall stops through-flow on both sides");
+    f.Change();f.scene->openings[2].open=true;
+    for(auto& b:f.scene->blocks) {
+        const float x=b.center[0];b.center[0]=-b.center[2]+8000;b.center[2]=x-4000;
+        b.axisX[0]=b.axisZ[2]=0;b.axisX[2]=1;b.axisZ[0]=-1;
+    }
+    for(auto& o:f.scene->openings) {
+        const float x=o.center[0],nx=o.normal[0];
+        o.center[0]=-o.center[2]+8000;o.center[2]=x-4000;
+        o.normal[0]=-o.normal[2];o.normal[2]=nx;
+    }
+    f.scene->origin[0]=8000;f.scene->origin[2]=-4000;
+    f.Atmosphere({0,0,6,0});f.Update();
+    Check(Near(f.out.At(0,1.5f,-2.5f).flow.z,axis.x) && Near(f.out.At(-4,1.5f,-2.5f).flow.z,edge.x),
+          "room coordinates rotate with intact walls and survive shifts of the mission origin");
+    Fixture corner;Shell(corner);corner.scene->openings[1]=Window(0,2,5,0,1,3);
+    corner.Atmosphere({8,0,0,0});corner.Update();
+    const auto a=corner.out.At(-4.5f,1.5f,0).flow,b=corner.out.At(0,1.5f,4.5f).flow;
+    Check(corner.out.stats.spatialRooms==1 && a.x>std::fabs(a.z) && b.z>std::fabs(b.x),
+          "a complete single storey turns the flow between perpendicular openings");
+    Check(std::abs(Divergence(corner.out,-2,1.7f,2))<.0001 &&
+          !corner.out.At(5,2,0).flow.x && !corner.out.At(0,2,-5).flow.z,
+          "turning flow cannot cross the two solid opposite walls");
+    corner.Change();corner.scene->openings[1].normal[0]=.6f;corner.scene->openings[1].normal[2]=.8f;corner.Update();
+    Check(corner.out.stats.irregularRooms==1 && !corner.out.stats.spatialFaces && corner.out.vents.size()==4,
+          "an off-axis outlet retains the complete original jet sampler");
+    corner.Change();corner.scene->blocks.pop_back();corner.Update();
+    Check(corner.out.roomAir.empty() && !corner.out.stats.spatialRooms,
+          "a broken facade alone cannot certify a rectangular room");
+    Fixture hot;Shell(hot);hot.scene->openings.resize(1);
+    hot.Pulse(2,40.f);hot.Update();
+    const double net=2.*(hot.JetAt(0).speed+hot.JetAt(1).speed);
+    const auto air=atmo::LayerAt(3.f);
+    const double mass=2.*(air.rho*hot.JetAt(0).speed+air.DensityAt(hot.JetAt(1).heat)*hot.JetAt(1).speed);
+    Check(std::abs(mass)<.00001 && net>0 && std::abs(Section(hot.out,-5)+net)<.00001 &&
+          std::abs(Divergence(hot.out,-2,1.3f,.2f)-net/600.)<.00002,
+          "thermal exchange balances mass and distributes the real expansion rate over the room");
+}
+void ManyFaces(bool timing) {
+    constexpr int pairs=2049;
+    Fixture f;Shell(f,.5f*pairs);f.scene->openings.clear();
+    for(int i=0;i<pairs;++i)for(int side:{-1,1}) {
+        auto w=Window(5.f*side,2,float(i-pairs/2),float(side),0,side<0 ? 0u : 1u);
+        w.width=.75f;f.scene->openings.push_back(w);
+    }
+    f.Atmosphere({6,0,0,0});f.Update();
+    Check(f.out.stats.spatialFaces==4*pairs && f.out.stats.open==2*pairs && f.out.stats.maxImbalance<.0001f,
+          "every matching opening contributes two halves without a fixed count cutoff");
+    const auto first=f.out.At(0,1.5f,-1024).flow,last=f.out.At(0,1.5f,1024).flow;
+    Check(Near(first.x,last.x) && last.x>f.out.At(0,1.5f,1023.5f).flow.x,
+          "the last inlet and outlet carry the same flow as the first pair");
+    if(timing) {
+        using Clock=std::chrono::steady_clock;std::vector<double> times;double checksum=0;
+        for(int i=0;i<61;++i) {
+            const auto start=Clock::now();
+            checksum+=f.out.At(.25f,1.5f,float(i*31-pairs/2)).flow.x;
+            times.push_back(std::chrono::duration<double,std::micro>(Clock::now()-start).count());
+        }
+        std::sort(times.begin(),times.end());
+        std::printf("%zu indoor faces, sample median %.3f us, p95 %.3f us, sum %.5f\n",
+                    f.out.stats.spatialFaces,times[30],times[57],checksum);
+    }
 }
 void NetworkStress(int trials) {
     unsigned seed=22551;
@@ -550,7 +660,7 @@ void Stress(unsigned count,bool timing) {
 } // namespace
 int main(int argc,char** argv) {
     const bool timing=argc==2 && std::strcmp(argv[1],"--timing")==0;
-    Pressure();Elevation();Thermal();Buildings();Partitions();SourceIsolation();SourceDistrict(timing);DoorNetwork();NetworkStress(timing ? 20000 : 1000);RefreshOpenings();RoomSamples();JetBoundaries();Coupled();Stress(64,timing);Stress(800,timing);Stress(13058,timing);
+    Pressure();Elevation();Thermal();Buildings();Partitions();SourceIsolation();SourceDistrict(timing);DoorNetwork();SpatialRooms();ManyFaces(timing);NetworkStress(timing ? 20000 : 1000);RefreshOpenings();RoomSamples();JetBoundaries();Coupled();Stress(64,timing);Stress(800,timing);Stress(13058,timing);
     std::printf("wind_vents: %u checks passed\n",tests);
     return 0;
 }
