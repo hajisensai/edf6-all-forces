@@ -249,6 +249,8 @@ _ACTORS = re.compile(r'PERF OBJECTS enemies (\d+), player team (\d+), friends (\
 _PARTICLES = re.compile(r'PERF PARTICLE (\d+) frames: (\d+) updates \([^)]*peak (\d+)/step\), (\d+) ran, (\d+) skipped '
                         r'\([^)]*\), (\d+) emitters capped')
 _SWAP = re.compile(r'PERF RENDER swap chain (\d+)x(\d+) .+ samples (\d+)')
+_DIRECT = re.compile(r'PRESENT12 direct (\d+)x(\d+) source_samples=(\d+) format=\d+ status=00000000 active')
+_DIRECT_PRESENT = re.compile(r'PRESENT12 direct frames=(\d+) ring_waits=(\d+)')
 _MSAA = re.compile(r'PERF MSAA requested=(\d+) original=(\d+) actual=(\d+) quality=(\d+)')
 
 
@@ -344,6 +346,7 @@ def summarize160(out):
     local = time.localtime(start)
     base = run.get('start_tod', local.tm_hour*3600+local.tm_min*60+local.tm_sec+start%1)
     rows, scopes, surfaces, msaa, issues = [], [], [], [], []
+    direct, submitted, waits = [], 0, 0
     previous = row = None
     with (out/'vehiclecrew.log').open(encoding='utf8', errors='replace') as log:
         for raw in log:
@@ -364,6 +367,12 @@ def summarize160(out):
                         issues.append('missing or duplicate interval')
                     rows.append(row)
                 previous = elapsed
+            elif match := _DIRECT.fullmatch(body):
+                direct.append(tuple(map(int, match.groups())))
+            elif match := _DIRECT_PRESENT.fullmatch(body):
+                submitted, waits = map(int, match.groups())
+            elif body.startswith('PRESENT12 submission failed'):
+                issues.append('native D3D12 submission failed')
             elif match := _SWAP.fullmatch(body):
                 surfaces.append(tuple(map(int, match.groups())))
             elif body.startswith('PERF MSAA '):
@@ -413,7 +422,18 @@ def summarize160(out):
     machine = dict(run.get('machine') or {})
     if 'run_min_commit_free_mb' not in machine:
         machine.update(memory_context(out))
-    result.update(valid=not issues, issues=issues, surface=surfaces[0] if surfaces else None,
+    # Flip chains must be single sampled. The multisampled producer still
+    # owns the colour target. Preserve evidence for both independently.
+    chain = surfaces[0] if surfaces else None
+    requested_direct = [v.partition('=')[2].strip() for v in run.get('ini', [])
+                        if v.partition('=')[0].strip().lower() == 'nativepresent12']
+    if direct or submitted or (requested_direct and requested_direct[-1] == '1'):
+        if (not direct or not submitted or len(set(direct)) != 1 or not chain or
+                chain[:2] != direct[0][:2] or chain[2] != 1 or direct[0][2] not in (1,2,4,8,16,32)):
+            issues.append('native D3D12 requires matching colour target, one-sample chain and successful submissions')
+    result.update(valid=not issues, issues=issues, surface=direct[0] if direct else chain,
+                  swap_surface=chain, native_present12=bool(direct and submitted),
+                  direct_last_counter=submitted, direct_ring_waits=waits,
                   msaa=msaa[0] if msaa else None, sha256=run.get('sha256'), machine=machine or None,
                   stable160=not issues and result['passed_periods'] == len(rows),
                   present_stable160=not issues and result['present']['passed_periods'] == len(rows))
@@ -432,6 +452,8 @@ def report160(out):
     status = '数据不完整' if not result['valid'] else '全部达标' if result['stable160'] else '存在超预算窗口'
     device = result.get('surface')
     surface = f'{device[0]}×{device[1]}，{device[2]}× MSAA' if device else '交换链缺测'
+    if result.get('native_present12'):
+        surface += '，原生 DX12 呈现，交换链单采样'
     rows = ['# 钢铁洪流 160 FPS', '', f'{surface}。主循环输入间隔{status}。', '',
             '每个完整窗口均须达到 160 FPS，且大于 6.25 毫秒的帧不超过 1%。通过与否按原始计数判定。',
             'Present 返回只表示程序已提交画面。显示扫描和实际输入到发光延迟未测。', '',

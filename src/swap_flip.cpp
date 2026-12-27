@@ -222,8 +222,10 @@ HRESULT CreateSwapChainHook(IDXGIFactory* factory,IUnknown* device,DXGI_SWAP_CHA
     HRESULT hr=E_NOINTERFACE;
     if(nativeRequested && colour && out && flip.Windowed) {
         hr=present12::Presenter::Create(factory,colour.Get(),flip,out);
+        D3D11_TEXTURE2D_DESC actual{};
+        colour->GetDesc(&actual);
         Log("PRESENT12 direct %ux%u source_samples=%u format=%u status=%08lX %s",
-            flip.BufferDesc.Width,flip.BufferDesc.Height,desc->SampleDesc.Count,static_cast<unsigned>(flip.BufferDesc.Format),
+            actual.Width,actual.Height,actual.SampleDesc.Count,static_cast<unsigned>(actual.Format),
             hr,SUCCEEDED(hr) ? "active" : "unavailable");
     }
     if(FAILED(hr)) {

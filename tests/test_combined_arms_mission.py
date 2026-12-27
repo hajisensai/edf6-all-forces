@@ -144,6 +144,24 @@ class CombinedArmsMissionTest(unittest.TestCase):
                 log.write_text(source)
                 return out, run, log, source
 
+            dx, settings, logfile, text = make(1)
+            settings.update(requested_msaa=None, ini=['NativePresent12=1'])
+            (dx/'run.json').write_text(json.dumps(settings))
+            text = text.replace('PERF MSAA requested=1 original=8 actual=1 quality=4294967295',
+                                'PRESENT12 direct 3840x2160 source_samples=8 format=28 status=00000000 active')
+            text += '\n[00:00:08.600] PRESENT12 direct frames=600 ring_waits=3'
+            logfile.write_text(text)
+            score = summarize160(dx)
+            self.assertTrue(score['native_present12'] and score['valid'])
+            self.assertEqual(score['surface'], (3840,2160,8))
+            self.assertEqual(score['swap_surface'], (3840,2160,1))
+            for bad in (text.replace('frames=600 ring_waits=3','inactive'),
+                        text.replace('source_samples=8','source_samples=0'),
+                        text.replace('direct 3840','direct 1920'),
+                        text.replace('samples 1', 'samples 8'),
+                        text+'\n[00:00:08.600] PRESENT12 submission failed hr=887a0005'):
+                logfile.write_text(bad)
+                self.assertFalse(summarize160(dx)['valid'])
             msaa8, _, _, _ = make(8)
             msaa4, run, log, src = make(4)
             score = summarize160(msaa4)
