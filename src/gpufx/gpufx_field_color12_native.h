@@ -18,12 +18,14 @@ struct Stats {
     }
 };
 // EDF6_FIELD_COLOR12_COMPARE accepts a one-based draw ordinal or
-// "auto". Missing or malformed values must never enable a probe.
+// "auto", "find614" or "sweep". Any other value leaves it off.
 struct Selection {
     UINT target=0;
-    bool scan=false,focus=false;
+    bool scan=false,focus=false,sweep=false;
     static Selection Parse(const wchar_t* text,std::size_t length) noexcept {
         if(!text || !length || length>10)return {};
+        if(length==5 && text[0]==L's' && text[1]==L'w' && text[2]==L'e' && text[3]==L'e' &&
+           text[4]==L'p')return {0,true,false,true};
         if(length==7 && text[0]==L'f' && text[1]==L'i' && text[2]==L'n' && text[3]==L'd' &&
            text[4]==L'6' && text[5]==L'1' && text[6]==L'4')return {0,true,true};
         if(length==4 && text[0]==L'a' && text[1]==L'u' && text[2]==L't' && text[3]==L'o')return {0,true};

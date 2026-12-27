@@ -282,6 +282,68 @@ struct Fixture {
         }
         return true;
     }
+    // Exactly 614 covered pixels at the observed LEQUAL boundary.
+    // Other pixels start one positive D32 representation nearer than
+    // the mesh. No tolerance is used for either the depth or colours.
+
+    bool Edge(const Bytes& vertex,const Bytes& pixel,bool hardware) {
+        compressed=true;
+        shared=true;
+        if(!Setup(vertex,pixel,hardware))return false;
+        constexpr UINT n=32, count=n*n*6;
+        std::vector<Vertex> mesh;
+        std::vector<unsigned short> indices;
+        for(UINT y=0;y<=n;++y)for(UINT x=0;x<=n;++x) {
+            float dx=float(x)/float(n),dy=float(y)/float(n);
+            const auto corner=static_cast<unsigned short>(mesh.size());
+            mesh.push_back({-.87f+1.64f*dx,-.75f+1.49f*dy,.1f+.55f*dx+.2f*dy+.025f*float((x^y)&3u),
+                            0.f,1.f,0.f});
+            if(y<n && x<n)for(UINT k:{0u,n+1,1u,1u,n+1,n+2})indices.push_back(static_cast<unsigned short>(corner+k));
+        }
+        if(!Buffer(vb,mesh.data(),UINT(mesh.size()*sizeof(Vertex)),D3D11_BIND_VERTEX_BUFFER) ||
+           !Buffer(ib,indices.data(),UINT(indices.size()*sizeof(unsigned short)),D3D11_BIND_INDEX_BUFFER))return false;
+        D3D11_TEXTURE2D_DESC d{};d.Width=kW;d.Height=kH;d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
+        d.Format=DXGI_FORMAT_R32_FLOAT;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        ComPtr<ID3D11Texture2D> start;
+        CHECK12(device->CreateTexture2D(&d,nullptr,&start));
+        Renderer comparison;
+        for(unsigned mode=0;mode<6;++mode) {
+            float sys[152]{},w[16]{};
+            for(UINT j=0;j<16;j+=5)w[j]=sys[j]=sys[j+16]=sys[j+32]=1.f;
+            const float a=float(mode);
+            w[0]=.970147f;w[1]=-.172f;w[4]=.172f;w[5]=.970147f;
+            w[3]=3275.104f*a;w[7]=495.071f*a;w[11]=-531.0175f*a;
+            sys[3]=-w[3];sys[7]=-w[7];sys[11]=-w[11];
+            sys[32]=.952f;sys[37]=.9475f;sys[42]=.95f;sys[46]=.08f;
+            dc->UpdateSubresource(system.Get(),0,nullptr,sys,0,0);
+            dc->UpdateSubresource(world.Get(),0,nullptr,w,0,0);
+            Bind(1.f);dc->DrawIndexed(count,0,0);
+            Bytes baseline;
+            if(!Snapshot(baseline))return false;
+            const auto* depth=baseline.data()+baseline.size()-4*kW*kH;
+            std::vector<UINT> seeded(kW*kH,0);
+            UINT visible=0;
+            for(UINT k=0;k<seeded.size();++k) {
+                const UINT pixelIndex=(k*41u)%UINT(seeded.size());
+                UINT value=0;
+                std::memcpy(&value,depth+4*pixelIndex,4);
+                if(!value || value>=0x3f800000)continue;
+                if(visible<614) {
+                    seeded[pixelIndex]=value+((mode&1) && (k%2) ? 1u : 0u);
+                    ++visible;
+                } else seeded[pixelIndex]=value-1;
+            }
+            if(visible!=614)return false;
+            dc->UpdateSubresource(start.Get(),0,nullptr,seeded.data(),4*kW,0);
+            Bind(1.f);dc->CopyResource(targets[7].Get(),start.Get());
+            Stats report{};
+            if(!comparison.Run(dc.Get(),count,report,true,true) || !report.original || !Bound())return false;
+            std::printf("edge mode=%u live=%llu private=%llu dx12=%llu mask=%x delta=%llu compared=%llu\n",mode,
+                report.liveSamples,report.privateSamples,report.samples,report.differentMask,report.differentBytes,report.compared);
+            if(report.liveSamples!=614 || report.Invalid() || report.compared!=baseline.size())return false;
+        }
+        return true;
+    }
     bool Verify(const Bytes& vertex,const Bytes& pixel,bool hardware) {
         if(!Setup(vertex,pixel,hardware))return false;
         Bytes blank,expected;
@@ -367,7 +429,8 @@ bool AutomaticSelection() {
     Scan live;
     Stats hit=miss;
     hit.compared=245760;hit.coverage=49;hit.samples=hit.liveSamples=hit.privateSamples=20;
-    if(!Selection::Parse(L"find614",7).focus || Selection::Parse(L"find617",7).scan)return false;
+    if(!Selection::Parse(L"find614",7).focus || Selection::Parse(L"find617",7).scan ||
+       !Selection::Parse(L"sweep",5).sweep || Selection::Parse(L"sweet",5).scan)return false;
     auto bad=hit;
     ++bad.privateSamples;
     if(!bad.Invalid())return false;
@@ -519,6 +582,8 @@ int main(int argc,char** argv) {
         }
         if(desc.arrays<1 || desc.arrays>2 || desc.outputs!=5 || desc.bytes!=ps.size())return 4;
         if(check) {
+            if(hw && (desc.signature==0xB0CB5EE3 || desc.signature==0xADDCED94) &&
+               !Fixture{}.Edge(vs,ps,hw))return 8;
             for(unsigned run=0;run<10;++run) {
                 Fixture fixture;
                 fixture.shared=run>=5;

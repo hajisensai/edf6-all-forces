@@ -711,7 +711,7 @@ struct Renderer::State {
         UINT pixels=0,minX=UINT_MAX,minY=UINT_MAX,maxX=0,maxY=0;
         UINT firstX=0,firstY=0;
         UINT64 initial=0,expected=0,actual=0;
-        UINT maxUlp=0,nearer=0,farther=0;
+        UINT maxUlp=0,nearer=0,farther=0,keptRef=0,keptActual=0;
         double maxAbs=0;
         static UINT64 Bits(const Byte* p,UINT length) noexcept {
             UINT64 bits=0;
@@ -740,6 +740,8 @@ struct Renderer::State {
                     maxUlp=(std::max)(maxUlp,left>right ? left-right : right-left);
                     maxAbs=(std::max)(maxAbs,std::abs(double(l)-double(r)));
                     nearer+=r<l;farther+=r>l;
+                    keptRef+=!std::memcmp(before+offset,a+offset,4);
+                    keptActual+=!std::memcmp(before+offset,b+offset,4);
                 }
             }
         }
@@ -749,6 +751,14 @@ struct Renderer::State {
                 "before=%016llX ref=%016llX actual=%016llX maxULP=%u maxAbs=%.10g nearer=%u farther=%u",
                 pair,slot,fmt,bytes,pixels,minX,minY,maxX,maxY,firstX,firstY,initial,expected,actual,
                 maxUlp,maxAbs,nearer,farther);
+            if(slot==7) {
+                float pre=0.f,left=0.f,right=0.f;
+                std::memcpy(&pre,&initial,4);
+                std::memcpy(&left,&expected,4);
+                std::memcpy(&right,&actual,4);
+                Log("FIELDCOLOR12 depthDelta pair=%s before=%.9g ref=%.9g actual=%.9g keptRef=%u keptActual=%u bothChanged=%u",
+                    pair,double(pre),double(left),double(right),keptRef,keptActual,pixels-keptRef-keptActual);
+            }
         }
     };
     bool CompareSlot(const Bindings& frame,const Reference& ref,UINT i,Stats& stats) noexcept {
@@ -989,8 +999,13 @@ bool OriginalCompared(ID3D11DeviceContext* c,UINT count,const unsigned char* sel
     static Scan candidates{};
     static const UINT64 first=GetTickCount64();
     const UINT64 elapsed=GetTickCount64()-first;
-    static UINT attempts=0;
-    if(selected.focus) {
+    // The stock pass can alternate large and tiny materials. First
+    // retain the initial visible control draw. Then follow every 6144
+    // index submission of the observed shader across a complete cycle.
+    static UINT attempts=0,sweepHits=0;
+    static bool started=false;
+    const bool sweeping=selected.sweep && started;
+    if(selected.focus || sweeping) {
         if(elapsed<5000 || count!=6144 || !c)return false;
         Microsoft::WRL::ComPtr<ID3D11PixelShader> ps;
         Program program{};
@@ -1006,6 +1021,7 @@ bool OriginalCompared(ID3D11DeviceContext* c,UINT count,const unsigned char* sel
             Tagged(pixel.Get(),program);
         }
         if(!candidates.Accept(program.signature))return false;
+        started=true;
     }
     Stats stats{};
     Renderer comparison;
@@ -1019,13 +1035,16 @@ bool OriginalCompared(ID3D11DeviceContext* c,UINT count,const unsigned char* sel
     }
     const char* result=!complete ? (stats.reason ? stats.reason : "incomplete") :
                        stats.Invalid() ? "different" : !stats.coverage ? "no coverage" : "identical";
-    const bool last=!selected.scan || candidates.Stop(complete,stats) || selected.focus;
+    if(selected.sweep && complete && !stats.Invalid() && stats.coverage && stats.compared)++sweepHits;
+    const bool last=selected.sweep ? (!complete || !stats.original || stats.Invalid() || attempts>=12) :
+                    (!selected.scan || candidates.Stop(complete,stats) || selected.focus);
     if(last)finished.store(true,std::memory_order_release);
     Log("FIELDCOLOR12 proof draw=%llu count=%u ps=%08X original=%d coverage=%llu compared=%llu "
-        "mask=%02X different=%llu status=%s hr=%08lX auto=%d elapsedMs=%llu passed=%llu confirmed=%u last=%d ready=%02X input=%02X output=%02X",
+        "mask=%02X different=%llu status=%s hr=%08lX auto=%d elapsedMs=%llu passed=%llu confirmed=%u last=%d ready=%02X input=%02X output=%02X sweep=%d step=%u",
         draw,count,stats.program,stats.original ? 1 : 0,stats.coverage,stats.compared,
         stats.differentMask,stats.differentBytes,result,stats.status,selected.scan ? 1 : 0,elapsed,stats.samples,
-        candidates.confirmed,last ? 1 : 0,stats.availableTargets,stats.sharedTextures,stats.sharedTargets);
+        selected.sweep ? sweepHits : candidates.confirmed,last ? 1 : 0,stats.availableTargets,
+        stats.sharedTextures,stats.sharedTargets,selected.sweep ? 1 : 0,attempts);
     // Never fall through to a second draw after a failed staging read.
     return stats.original;
 }
