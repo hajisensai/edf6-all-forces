@@ -2434,7 +2434,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                     if(view.sim)std::memcpy(camera.originDelta,view.sim->moved,sizeof(camera.originDelta));
                     camera.additional=view.triangleCount;camera.bounces=bounceCount;
                     std::memcpy(camera.flash,f.bounce,sizeof(f.bounce));
-                    st.rayQueued=bridge.Trace(camera,view.geometry,view.rayMode==1);
+                    st.rayQueued=bridge.Trace(camera,view.geometry,view.rayMode==1,view.actors,view.actorCount,view.worldSnapshot);
                     st.rayRebuilt=st.rayQueued && bridge.WorldRebuilt();
                     const auto* history=bridge.History();
                     if(st.rayQueued && history && history->time<=camera.time && camera.time-history->time<.18f &&

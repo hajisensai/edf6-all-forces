@@ -41,6 +41,9 @@
 #include "gpufx/gpufx.h"
 #include "gpufx/gpufx_layers.h"
 #include "gpufx/gpufx_world_geometry.h"
+#include "gpufx/gpufx_world_actors.h"
+#include "thermal_models.h"
+#include "streamworld.h"
 #include "gpufx/gpufx_world_mesh.h"
 #include <algorithm>
 #include <atomic>
@@ -1141,7 +1144,9 @@ bool RayDescriptor(const Byte* rec,gpufx::worldgeo::PartFrame& part,wchar_t (&na
 void RayBuildings(Vec3 eye,gpufx::worldgeo::Mesh& out) {
     namespace geo=gpufx::worldgeo;
     const auto map=currentMap();
-    geo::Candidates candidates;
+    const auto available=geo::PartBudget(out.size());
+    if(!available)return;
+    geo::Candidates candidates(geo::CandidateBudget(out.size()));
     if(map && !map->buildings.placements.empty() && rayIndex.Current()) {
         for(const auto& p:map->buildings.placements) {
             const float d2=geo::Distance2(eye,V(p.pos));
@@ -1152,8 +1157,8 @@ void RayBuildings(Vec3 eye,gpufx::worldgeo::Mesh& out) {
     candidates.Order();
     if(!candidates.count)return;
     const auto surfaces=map ? geo::BuildingMeshes(map->hash) : nullptr;
-    const auto limit=(std::min)(out.size()+geo::kParts*geo::kBoxTriangles,std::size_t(gpufx::rays::kMaxExtra));
-    std::size_t budget=geo::kParts;
+    const auto limit=std::size_t(gpufx::rays::kMaxExtra);
+    std::size_t budget=available;
     const auto before=out.size();
     unsigned exact=0,dynamic=0;
     for(unsigned i=0;i<candidates.count && budget && out.size()+geo::kBoxTriangles<=limit;++i) {
@@ -1207,19 +1212,107 @@ void RayBuildings(Vec3 eye,gpufx::worldgeo::Mesh& out) {
     }
     if(Cfg().debug && (surfaces || dynamic) && !rayIndex.reported && out.size()>before) {
         Log("GPUFX DXR buildings: %u candidates, %zu parts checked, %u MDB matches, %zu triangles",
-            candidates.count,geo::kParts-budget,exact,out.size()-before);
+            candidates.count,available-budget,exact,out.size()-before);
         rayIndex.reported=true;
     }
 }
+}
+
+namespace {
+struct PoseCandidate {
+    const unsigned char* object=nullptr;
+    Vec3 root{};
+    float d2=0;
+    unsigned order=0;
+    bool operator<(const PoseCandidate& b) const noexcept {
+        return d2!=b.d2 ? d2<b.d2 : order<b.order;
+    }
+};
+
+// StreamWorldBodies is a game-thread observation, not an ownership token.
+// Check the current System reference before touching any object. Read the
+// current local position, not the previous tick's world position.
+bool RayCandidate(const unsigned char* o,Vec3 eye,PoseCandidate& candidate) noexcept {
+    if(!o)return false;
+    const auto* control=stepobj::ControlOf(o);
+    if(!control)return false;
+    __try {
+        if(At<std::int32_t>(control,stepobj::kCtrlUses)<=0 || At<const void*>(o,kSelfCtrl)!=control ||
+           (o[stepobj::kObjectFlags]&stepobj::kRemoved) || o[kDead])return false;
+        candidate.root=gpufx::worldgeo::Point(reinterpret_cast<const float*>(o+kPosition));
+        candidate.d2=gpufx::worldgeo::Distance2(candidate.root,eye);
+        candidate.object=o;
+        return candidate.d2>=2.25f && candidate.d2<=gpufx::worldgeo::kActorReach*gpufx::worldgeo::kActorReach;
+    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
+
+// The native AnimationModel and bounded bone contracts are shared with
+// the render pose pass and room preview (0x11005E0). Never keep a game
+// pointer past this call and never modify, pose, or wake the model.
+void RayBones(const PoseCandidate& item,Vec3 eye,gpufx::worldgeo::PoseSelection& out,unsigned& budget) noexcept {
+    __try {
+        const void* models[16]{};
+        const auto count=thermal::EnemyModelsLive(item.object,models,std::size(models));
+        if(!count)return;
+        const auto kind=thermal::SignatureLive(item.object);
+        const unsigned material=kind==thermal::Signature::organic ? 0u :
+            kind==thermal::Signature::machinery ? 1u : kind==thermal::Signature::insect ? 2u : 3u;
+        for(std::size_t m=0;m<count && budget;++m) {
+            const auto* skeleton=static_cast<const unsigned char*>(models[m])+0xA0;
+            const auto* bones=At<const unsigned char*>(skeleton,0x10);
+            const auto n=At<std::uint64_t>(skeleton,0x20);
+            if(!bones || !n || n>4096)continue;
+            const auto limit=(std::min)(budget,static_cast<unsigned>(n));
+            budget-=limit;
+            for(unsigned i=0;i<limit;++i) {
+                const auto* bone=bones+std::size_t(i)*0x110;
+                if(!bone[9] || At<unsigned>(bone,0xC)!=i)continue;
+                out.Bone(eye,item.root,material,reinterpret_cast<const float*>(bone+0xB0),
+                         reinterpret_cast<const float*>(bone+0xF0),reinterpret_cast<const float*>(bone+0x100));
+            }
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER){return;}
+}
+} // namespace
+
+void gpufx::worldgeo::CollectActors(const float* position,Actors& result) {
+    result.clear();
+    if(!position || !image || !stepobj::Period())return;
+    const auto eye=Point(position);
+    const auto& bodies=StreamWorldBodies();
+    if(bodies.empty() || !Finite(eye))return;
+    // The ceiling bounds tick cost in pathological crowds. Densest views
+    // retain the highest projected coverage, with no directional culling.
+    constexpr unsigned maxRoots=96;
+    PoseCandidate rows[maxRoots];
+    unsigned count=0,order=0;
+    for(const auto& b:bodies) {
+        PoseCandidate c{};
+        if(b.player || !RayCandidate(b.object,eye,c))continue;
+        c.order=order++;
+        if(count==maxRoots) {
+            if(!(c<rows[0]))continue;
+            std::pop_heap(rows,rows+count);--count;
+        }
+        rows[count++]=c;
+        std::push_heap(rows,rows+count);
+    }
+    if(!count)return;
+    std::sort_heap(rows,rows+count);
+    static PoseSelection selection; // single simulation writer; copied values only
+    selection.Clear();
+    unsigned budget=8192;
+    for(unsigned i=0;i<count && budget;++i)RayBones(rows[i],eye,selection,budget);
+    selection.Publish(result);
 }
 
 void gpufx::worldgeo::Append(const float* eye,Mesh& out) noexcept {
     if(!eye || !Finite(Point(eye)) || out.size()>=rays::kMaxExtra || !image)return;
     const auto before=out.size();
     try {
-        if(ready.load() && currentMap && BuildingModeInEffect())RayBuildings(Point(eye),out);
-        AppendTerrain(Point(eye),out,(std::min)(out.size()+kGround,std::size_t(rays::kMaxExtra)));
         AppendStreamTerrain(Point(eye),out);
+        AppendTerrain(Point(eye),out,out.size()+NativeGroundBudget(out.size()));
+        if(ready.load() && currentMap && BuildingModeInEffect())RayBuildings(Point(eye),out);
     } catch(...) {
         // Preserve the caller's already completed close-range survey.
         out.resize(before);

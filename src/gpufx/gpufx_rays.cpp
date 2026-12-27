@@ -21,7 +21,12 @@ using Microsoft::WRL::ComPtr;
 #ifdef EDF6_DXR
 namespace {
 constexpr UINT kFrames=4;
-constexpr UINT64 kUpload=512+sizeof(Triangle)*kMaxExtra;
+constexpr UINT kInstanceOffset=320;
+constexpr UINT kExtraOffset=512+kMaxInstances*sizeof(D3D12_RAYTRACING_INSTANCE_DESC);
+constexpr UINT64 kUpload=kExtraOffset+sizeof(Triangle)*kMaxExtra;
+static_assert(kInstanceOffset%16==0 && kInstanceOffset>=sizeof(Camera));
+static_assert(kInstanceOffset+(2+kMaxInstances)*sizeof(D3D12_RAYTRACING_INSTANCE_DESC)<=kExtraOffset);
+constexpr UINT kHullVertices=36;
 struct Surface {
     ComPtr<ID3D12Resource> texture;
     ComPtr<ID3D11Texture2D> alias;
@@ -69,7 +74,8 @@ struct Bridge::Impl {
     Slot slots[kFrames];
     Slot* shown=nullptr;
     ComPtr<ID3D12Resource> vertices,blas,worldBlas,tlas,workspace;
-    std::vector<Triangle> world;
+    ComPtr<ID3D12Resource> hullVertices,hullBlas;
+    Snapshot world;
     UINT64 revision=0;
     bool rebuilt=false;
     D3D12_RAYTRACING_GEOMETRY_DESC geometry{};
@@ -121,6 +127,24 @@ struct Bridge::Impl {
         CloseHandle(handle);
         return Ok(opened,writeBy11 ? "DX11 input import" : "DX11 output import") && Ok(graphics->CreateShaderResourceView(dst.alias.Get(),nullptr,&dst.read),"DX11 shared SRV");
     }
+    bool UnitHull() noexcept {
+        // Pairs of triangles are ordered -X,+X,-Y,+Y,-Z,+Z. The ray
+        // shader uses the pair index to recover the exact face normal.
+        constexpr unsigned faces[6][4]={{0,4,6,2},{1,3,7,5},{0,1,5,4},{2,6,7,3},{0,2,3,1},{4,5,7,6}};
+        float corners[kHullVertices][3]{};
+        unsigned index=0;
+        for(const auto& face:faces)for(unsigned i:{0u,1u,2u,2u,3u,0u}) {
+            for(unsigned a=0;a<3;++a)corners[index][a]=face[i]&(1u<<a) ? 1.f : -1.f;
+            ++index;
+        }
+        if(!Buffer(sizeof(corners),D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ,hullVertices))return false;
+        D3D12_RANGE read{};
+        void* data=nullptr;
+        if(!Ok(hullVertices->Map(0,&read,&data),"DXR hull vertices"))return false;
+        std::memcpy(data,corners,sizeof(corners));
+        hullVertices->Unmap(0,nullptr);
+        return true;
+    }
     bool Scene() noexcept {
         constexpr UINT count=(kVisibleTriangles+kMaxExtra)*3;
         if(!Buffer(count*12,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,vertices))return false;
@@ -133,8 +157,11 @@ struct Bridge::Impl {
         bottom.Flags=D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
         bottom.NumDescs=1;bottom.DescsLayout=D3D12_ELEMENTS_LAYOUT_ARRAY;bottom.pGeometryDescs=&geometry;
         top.Type=D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
-        top.Flags=bottom.Flags;top.NumDescs=2;top.DescsLayout=D3D12_ELEMENTS_LAYOUT_ARRAY;
-        D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO bi{},ti{},wi{};
+        top.Flags=bottom.Flags;top.NumDescs=2+kMaxInstances;top.DescsLayout=D3D12_ELEMENTS_LAYOUT_ARRAY;
+        D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO bi{},ti{},wi{},hi{};
+        if(!UnitHull())return false;
+        tri.VertexCount=kHullVertices;
+        device->GetRaytracingAccelerationStructurePrebuildInfo(&bottom,&hi);
         tri.VertexCount=kMaxExtra*3;
         device->GetRaytracingAccelerationStructurePrebuildInfo(&bottom,&wi);
         tri.VertexCount=kVisibleTriangles*3;
@@ -143,8 +170,9 @@ struct Bridge::Impl {
         const auto state=D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE;
         if(!Buffer(bi.ResultDataMaxSizeInBytes,D3D12_HEAP_TYPE_DEFAULT,state,blas) ||
            !Buffer(wi.ResultDataMaxSizeInBytes,D3D12_HEAP_TYPE_DEFAULT,state,worldBlas) ||
+           !Buffer(hi.ResultDataMaxSizeInBytes,D3D12_HEAP_TYPE_DEFAULT,state,hullBlas) ||
            !Buffer(ti.ResultDataMaxSizeInBytes,D3D12_HEAP_TYPE_DEFAULT,state,tlas) ||
-           !Buffer((std::max)({bi.ScratchDataSizeInBytes,ti.ScratchDataSizeInBytes,wi.ScratchDataSizeInBytes}),
+           !Buffer((std::max)({bi.ScratchDataSizeInBytes,ti.ScratchDataSizeInBytes,wi.ScratchDataSizeInBytes,hi.ScratchDataSizeInBytes}),
                    D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,workspace))return false;
         return true;
     }
@@ -223,6 +251,7 @@ struct Bridge::Impl {
         // Only the private worker waits. This queue has no outside dependency.
         if(!Ok(queue->Signal(done.Get(),1),"DXR warmup signal") ||
            !Ok(done->SetEventOnCompletion(1,nullptr),"DXR warmup completion"))return false;
+        hullVertices.Reset(); // private queue finished the immutable build
         return Ok(device->GetDeviceRemovedReason(),"DXR device lost during warmup");
     }
     // Render thread, after the worker has transferred exclusive ownership.
@@ -247,39 +276,56 @@ struct Bridge::Impl {
         if(Import(slot.input,true) && Import(slot.output,false) &&
            Ok(graphics->CreateRenderTargetView(slot.input.alias.Get(),nullptr,&slot.pack),"DX11 packing RTV"))++attached;
     }
-    bool Record(Slot& s,const Camera& camera,const Triangle* triangles,D3D12_CPU_DESCRIPTOR_HANDLE clear={}) noexcept {
+    bool Record(Slot& s,const Camera& camera,const Triangle* triangles,D3D12_CPU_DESCRIPTOR_HANDLE clear={},
+                const Actor* actors=nullptr,unsigned actorCount=0,const Snapshot& snapshot={}) noexcept {
         // The screen reconstruction changes every frame. World geometry
         // stays in local coordinates, with the view transform on the TLAS
         // instance. Compare owned bytes (the caller may reuse an address).
         const std::size_t bytes=camera.additional*sizeof(Triangle);
-        rebuilt=bytes && (camera.additional!=world.size() || std::memcmp(world.data(),triangles,bytes)!=0);
-        if(rebuilt) {
-            try {world.assign(triangles,triangles+camera.additional);}
-            catch(...) {return Ok(E_OUTOFMEMORY,"DXR geometry snapshot");}
-            ++revision;
+        // Holding the immutable publication prevents address reuse. Skip
+        // all comparisons on unchanged frames. A fresh object with equal
+        // bytes still shares the BLAS. Unowned input is copied on change.
+        rebuilt=false;
+        if(bytes && (!snapshot || world!=snapshot)) {
+            rebuilt=!world || camera.additional!=world->size() || std::memcmp(world->data(),triangles,bytes)!=0;
+            if(snapshot)world=snapshot;
+            else if(rebuilt) {
+                try {world=std::make_shared<const std::vector<Triangle>>(triangles,triangles+camera.additional);}
+                catch(...) {return Ok(E_OUTOFMEMORY,"DXR geometry snapshot");}
+            }
+            if(rebuilt)++revision;
         }
         const bool upload=bytes && s.uploaded!=revision;
-        constexpr UINT offset=320;
-        D3D12_RAYTRACING_INSTANCE_DESC instances[2]{};
-        static_assert(offset%16==0 && offset>=sizeof(Camera) && offset+sizeof(instances)<=512);
-        auto& screen=instances[0];
-        screen.Transform[0][0]=screen.Transform[1][1]=screen.Transform[2][2]=1.f;
-        screen.InstanceMask=255;screen.AccelerationStructure=blas->GetGPUVirtualAddress();
-        auto& scene=instances[1];
-        scene.InstanceID=1;scene.InstanceMask=255;scene.AccelerationStructure=worldBlas->GetGPUVirtualAddress();
-        for(int row=0;row<3;++row)for(int col=0;col<4;++col)scene.Transform[row][col]=camera.view[4*col+row];
-        top.NumDescs=bytes ? 2u : 1u;
-        top.InstanceDescs=s.source->GetGPUVirtualAddress()+offset;
+        top.NumDescs=(bytes ? 2u : 1u)+actorCount;
+        top.InstanceDescs=s.source->GetGPUVirtualAddress()+kInstanceOffset;
         D3D12_RANGE read{};
         void* data=nullptr;
         if(!Ok(s.source->Map(0,&read,&data),"camera upload"))return false;
         std::memcpy(data,&camera,sizeof(camera));
-        std::memcpy(static_cast<unsigned char*>(data)+offset,instances,sizeof(instances));
+        // Write once to the upload heap. Never read or update bitfields
+        // there. The producer/consumer fences protect this frame's slot.
+        auto* cursor=static_cast<unsigned char*>(data)+kInstanceOffset;
+        D3D12_RAYTRACING_INSTANCE_DESC desc{};
+        desc.Transform[0][0]=desc.Transform[1][1]=desc.Transform[2][2]=1.f;
+        desc.InstanceMask=255;desc.AccelerationStructure=blas->GetGPUVirtualAddress();
+        std::memcpy(cursor,&desc,sizeof(desc));cursor+=sizeof(desc);
+        if(bytes) {
+            desc.InstanceID=1;desc.AccelerationStructure=worldBlas->GetGPUVirtualAddress();
+            for(int row=0;row<3;++row)for(int col=0;col<4;++col)desc.Transform[row][col]=camera.view[4*col+row];
+            std::memcpy(cursor,&desc,sizeof(desc));cursor+=sizeof(desc);
+        }
+        desc.AccelerationStructure=hullBlas->GetGPUVirtualAddress();
+        for(unsigned i=0;i<actorCount;++i) {
+            const auto& actor=actors[i];
+            desc.InstanceID=2u+(actor.material&3u);
+            InstanceTransform(actor,camera.view,desc.Transform);
+            std::memcpy(cursor,&desc,sizeof(desc));cursor+=sizeof(desc);
+        }
         if(upload) {
-            std::memcpy(static_cast<unsigned char*>(data)+512,triangles,bytes);
+            std::memcpy(static_cast<unsigned char*>(data)+kExtraOffset,triangles,bytes);
             s.uploaded=revision;
         }
-        const D3D12_RANGE written{0,512+(upload ? bytes : 0)};
+        const D3D12_RANGE written{0,upload ? kExtraOffset+bytes : kInstanceOffset+sizeof(desc)*top.NumDescs};
         s.source->Unmap(0,&written);
         if(!Ok(s.allocator->Reset(),"DXR allocator reset") ||
            !Ok(list->Reset(s.allocator.Get(),buildMesh.Get()),"DXR list reset"))return false;
@@ -301,7 +347,7 @@ struct Bridge::Impl {
         list->SetComputeRootSignature(root.Get());
         list->SetComputeRootConstantBufferView(0,s.source->GetGPUVirtualAddress());
         list->SetComputeRootShaderResourceView(1,tlas->GetGPUVirtualAddress());
-        list->SetComputeRootShaderResourceView(2,s.source->GetGPUVirtualAddress()+512);
+        list->SetComputeRootShaderResourceView(2,s.source->GetGPUVirtualAddress()+kExtraOffset);
         list->SetComputeRootDescriptorTable(3,s.sourceTable);
         list->SetComputeRootUnorderedAccessView(4,vertices->GetGPUVirtualAddress());
         list->SetComputeRootDescriptorTable(5,s.resultTable);
@@ -323,6 +369,13 @@ struct Bridge::Impl {
             list->BuildRaytracingAccelerationStructure(&make,0,nullptr);
             Ordered(list.Get(),nullptr);
         }
+        if(hullVertices) { // private warmup only
+            geometry.Triangles.VertexBuffer.StartAddress=hullVertices->GetGPUVirtualAddress();
+            geometry.Triangles.VertexCount=kHullVertices;
+            make.Inputs=bottom;make.DestAccelerationStructureData=hullBlas->GetGPUVirtualAddress();
+            list->BuildRaytracingAccelerationStructure(&make,0,nullptr);
+            Ordered(list.Get(),nullptr);
+        }
         make.Inputs=top;make.DestAccelerationStructureData=tlas->GetGPUVirtualAddress();
         list->BuildRaytracingAccelerationStructure(&make,0,nullptr);
         Ordered(list.Get(),tlas.Get());
@@ -333,14 +386,16 @@ struct Bridge::Impl {
         list->ResourceBarrier(3,end);
         return Ok(list->Close(),"DXR close");
     }
-    bool Dispatch(const Camera& camera,const Triangle* triangles,bool asynchronous) noexcept {
+    bool Dispatch(const Camera& camera,const Triangle* triangles,bool asynchronous,const Actor* actors,unsigned count,const Snapshot& snapshot) noexcept {
         if(!packed || failure)return false;
         packed=false;valid=false;
         if(camera.width!=kWidth || camera.height!=kHeight || camera.additional>kMaxExtra ||
+           count>kMaxInstances || (count && !actors) ||
+           (snapshot && (snapshot->data()!=triangles || snapshot->size()!=camera.additional)) ||
            (camera.additional && !triangles) || camera.bounces>4 || !(std::abs(camera.projection[0])>1.e-6f) ||
            !(std::abs(camera.projection[1])>1.e-6f))return false;
         Slot& s=slots[serial%kFrames];
-        if(!Record(s,camera,triangles))return false;
+        if(!Record(s,camera,triangles,{},actors,count,snapshot))return false;
         // Each queue owns one fence. Reusing a slot cannot regress the
         // consumer fence even when DX11 is several frames ahead.
         if(!Ok(context->Signal(produced.Get(),serial+1),"DX11 signal"))return false;
@@ -479,11 +534,11 @@ ID3D11RenderTargetView* Bridge::Prepare(ID3D11DeviceContext* c) noexcept {
     (void)c;return nullptr;
 #endif
 }
-bool Bridge::Trace(const Camera& camera,const Triangle* extra,bool asynchronous) noexcept {
+bool Bridge::Trace(const Camera& camera,const Triangle* extra,bool asynchronous,const Actor* actors,unsigned count,const Snapshot& snapshot) noexcept {
 #ifdef EDF6_DXR
-    return state_ && state_->Dispatch(camera,extra,asynchronous);
+    return state_ && state_->Dispatch(camera,extra,asynchronous,actors,count,snapshot);
 #else
-    (void)camera;(void)extra;(void)asynchronous;return false;
+    (void)camera;(void)extra;(void)asynchronous;(void)actors;(void)count;(void)snapshot;return false;
 #endif
 }
 ID3D11ShaderResourceView* Bridge::Result() const noexcept {

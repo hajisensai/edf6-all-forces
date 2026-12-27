@@ -186,7 +186,8 @@ int PacedTiming(Rig& rig,Renderer& renderer,ViewParams view,const Batch* batches
         {{-60,-60,2},{60,-60,2},{60,60,2},{.8f,.3f,.1f}},
         {{-60,-60,2},{60,60,2},{-60,60,2},{.8f,.3f,.1f}}
     };
-    view.geometry=wall;view.triangleCount=2;view.wetness=.8f;
+    view.worldSnapshot=std::make_shared<const std::vector<rays::Triangle>>(wall,wall+2);
+    view.geometry=view.worldSnapshot->data();view.triangleCount=2;view.wetness=.8f;
     view.cloud[0]=300;view.cloud[1]=180;view.cloud[2]=-.6f;view.cloud[3]=1100;
     view.bounceCount=4;
     for(auto& p:view.bounce){p[2]=-9;p[3]=9;p[4]=.6f;p[5]=.3f;p[6]=.1f;}
@@ -282,6 +283,38 @@ int PacedTiming(Rig& rig,Renderer& renderer,ViewParams view,const Batch* batches
             if(!changed || firstAsync!=sync)complete=false;
         }
         if(verified!=frames || gpu.size()!=frames || (mode && queued!=frames))complete=false;
+    }
+    // Out of the timing window, move a single oriented instance between
+    // the observer and the off-camera wall. Its existing BLAS must remain
+    // byte-for-byte reusable. Removing the instance restores the old row.
+    if(complete) {
+        rays::Actor actor{};
+        actor.axis[0][0]=actor.axis[1][1]=50.f;
+        actor.axis[2][2]=.35f;actor.centre[2]=1.f;actor.material=1;
+        view.rayMode=2;
+        Scanline rows[3];
+        for(unsigned i=0;i<3;++i) {
+            view.actors=i==2 ? nullptr : &actor;
+            view.actorCount=i==2 ? 0u : 1u;
+            actor.centre[0]=i==1 ? 1000.f : 0.f;
+            c->ClearRenderTargetView(rig.rtv.Get(),timingColor);
+            c->ClearDepthStencilView(rig.dsv.Get(),D3D11_CLEAR_DEPTH,depth,0);
+            Stats state{};
+            if(!renderer.Draw(c,rig.depth.Get(),DXGI_FORMAT_D24_UNORM_S8_UINT,view,batches,2,&state) ||
+               !state.rayComposed || state.rayRebuilt || state.rayAge)return 9;
+            c->CopySubresourceRegion(rig.readColor.Get(),0,0,0,0,rig.color.Get(),0,&timingStrip);
+            D3D11_MAPPED_SUBRESOURCE mapped{};
+            if(FAILED(c->Map(rig.readColor.Get(),0,D3D11_MAP_READ,0,&mapped)))return 4;
+            const auto* p=static_cast<const std::uint16_t*>(mapped.pData);
+            rows[i].assign(p,p+3840*4);
+            c->Unmap(rig.readColor.Get(),0);
+        }
+        unsigned changed=0;
+        for(std::size_t i=0;i<sync.size();i+=4)
+            if(std::memcmp(&rows[0][i],&sync[i],3*sizeof(std::uint16_t)))++changed;
+        std::printf("  off-camera actor changed=%u movedClear=%d removedClear=%d worldRebuilds=0\n",
+                    changed,rows[1]==sync,rows[2]==sync);
+        if(!changed || rows[1]!=sync || rows[2]!=sync)return 9;
     }
     return complete ? 0 : 6;
 }

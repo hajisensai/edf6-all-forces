@@ -1,6 +1,7 @@
 // No game, files, DXR device or physics engine needed. The projection
 // consumes DSTR parts, independent draw/body bits and the current rigids.
 #include "gpufx/gpufx_world_geometry.h"
+#include "gpufx/gpufx_world_actors.h"
 #include "gpufx/gpufx_stream_ground.h"
 #include "gpufx/gpufx_world_mesh.h"
 #include "gpufx/gpufx_boundary.h"
@@ -60,6 +61,9 @@ void View(const float* eye,unsigned slot,Environment& out) noexcept {
 // Exercise the production split-view collector under real calls to Step,
 // substituting only two synthetic actors and their static scene.
 namespace crew::gpufx {
+void worldgeo::CollectActors(const float* eye,Actors& out) {
+    rays::Actor item{};std::memcpy(item.centre,eye,sizeof(item.centre));out.push_back(item);
+}
 void worldgeo::Append(const float* eye,Mesh& out) noexcept {
     rays::Triangle item{};std::memcpy(item.a,eye,sizeof(item.a));out.push_back(item);
 }
@@ -187,6 +191,18 @@ void Selection() {
     candidates.Order();
     CHECK(candidates.count==kCandidates);
     for(unsigned i=0;i<candidates.count;++i)CHECK(candidates.rows[i].record==i+1);
+    using crew::gpufx::rays::kMaxExtra;
+    CHECK(CandidateBudget(kMaxExtra)==0 && CandidateBudget(kMaxExtra+1)==0 && ExtraRoom(kMaxExtra+42)==0);
+    CHECK(PartBudget(kMaxExtra-kBuildingFloor)==kParts);
+    CHECK(NativeGroundBudget(kMaxExtra-kBuildingFloor-kGround)==kGround);
+    CHECK(NativeGroundBudget(0)>kGround && CandidateBudget(0)>kCandidates);
+    Candidates roomy(CandidateBudget(0)),exhausted(0);
+    for(unsigned i=1;i<200;++i) {
+        roomy.Offer(i,600.f*600.f);exhausted.Offer(i,0.f);
+    }
+    roomy.Order();
+    CHECK(!exhausted.count && roomy.count==kRootCeiling && roomy.rows[0].record==1);
+    CHECK(roomy.rows[roomy.count-1].record==kRootCeiling);
 }
 void Ownership() {
     std::unordered_map<unsigned,std::size_t> slots;
@@ -220,10 +236,13 @@ void SplitViews() {
     w.Step(1.f,true);
     CHECK(w.count==1 && w.nearField[0].geometry && !w.nearField[1].geometry);
     const auto first=w.nearField[0].geometry;
+    const auto firstPose=w.nearField[0].actors;
+    CHECK(firstPose && firstPose->size()==1 && firstPose->front().centre[0]==0);
     secondActor.position[0]=80;
     w.Step(1.01f,true);
     CHECK(w.count==2 && w.nearField[0].geometry==first && w.nearField[1].geometry);
     const auto second=w.nearField[1].geometry;
+    CHECK(w.nearField[0].actors!=firstPose && w.nearField[1].actors->front().centre[0]==80.f);
     CHECK(second && second->front().a[0]==80.f);
     secondActor.position[0]=200;
     w.Step(1.02f,true);
@@ -239,20 +258,58 @@ void SplitViews() {
     const float delta[]={-100,0,25};
     w.MoveOrigin(delta);AddOffset(primaryActor.position,delta);AddOffset(secondActor.position,delta);
     CHECK(!w.nearField[0].geometry && !w.nearField[1].geometry);
+    CHECK(!w.nearField[0].actors && !w.nearField[1].actors);
     CHECK(w.ambient.windows[0].jets[0].center[0]==-100.f && w.ambient.windows[1].jets[0].center[0]==100.f);
     w.Step(1.04f,true);
     CHECK(w.nearField[0].geometry->front().a[0]==-100.f && w.nearField[1].geometry->front().a[0]==100.f);
     publishedWeather.count=2;
     for(int i=0;i<2;++i)publishedWeather.mesh[i]=w.nearField[i].geometry;
+    for(int i=0;i<2;++i)publishedWeather.actors[i]=w.nearField[i].actors;
     publishedWeather.MoveOrigin(delta);
+    CHECK(!publishedWeather.actors[0] && !publishedWeather.actors[1]);
     CHECK(!publishedWeather.mesh[0] && !publishedWeather.mesh[1]);
     secondHere=false;w.Step(1.05f,true);
     CHECK(!w.ambient.windows[1].jets.size());
+    CHECK(!w.nearField[1].actors);
     CHECK(w.count==1 && !w.nearField[1].geometry && !w.nearField[1].focus.human);
     primaryHere=false;w.Step(1.06f,true);
     CHECK(!w.ambient.windows[0].jets.size() && !w.ambient.grid);
     CHECK(!w.count && !w.nearField[0].geometry && !w.nearField[0].focus.human);
     localWeather.reset();
+}
+void ActorsTest() {
+    using crew::gpufx::rays::Actor;
+    using crew::gpufx::rays::kMaxInstances;
+    PoseSelection select{};
+    Actors result;
+    float world[]{0.f,0.f,1.f,0.f,0.f,2.f,0.f,0.f,-1.f,0.f,0.f,0.f,40.f,12.f,32.f,1.f};
+    float half[]{1.f,2.f,3.f},centre[]{1.f,2.f,3.f};
+    CHECK(select.Bone({0,0,0},{40,12,32},1,world,half,centre));
+    select.Publish(result);
+    CHECK(result.size()==1 && result[0].material==1);
+    const auto& pose=result.front();
+    CHECK(Close(pose.centre[0],37) && Close(pose.centre[1],16) && Close(pose.centre[2],33));
+    CHECK(Close(pose.axis[0][2],.83f) && Close(pose.axis[1][1],3.32f) && Close(pose.axis[2][0],-2.49f));
+    float view[]{0.f,0.f,-1.f,0.f,0.f,1.f,0.f,0.f,1.f,0.f,0.f,0.f,-32.f,-12.f,40.f,1.f};
+    float m[3][4]{};
+    crew::gpufx::rays::InstanceTransform(pose,view,m);
+    CHECK(Close(m[0][3],1) && Close(m[1][3],4) && Close(m[2][3],3));
+    CHECK(Close(m[0][0],.83f) && Close(m[1][1],3.32f) && Close(m[2][2],2.49f));
+    CHECK(!select.Bone({37,16,33},{40,12,32},0,world,half,centre));
+    CHECK(!select.Bone({0,0,0},{900,0,0},0,world,half,centre));
+    half[1]=0;CHECK(!select.Bone({},{},0,world,half,centre));half[1]=1;
+    world[8]=0;CHECK(!select.Bone({},{},0,world,half,centre));world[8]=-1.f;
+    world[12]=bad;CHECK(!select.Bone({},{},0,world,half,centre));
+    CHECK(select.count==1);
+    select.Clear();
+    for(unsigned i=0;i<2*kMaxInstances;++i) {
+        Actor a{};a.centre[0]=float(i);select.Offer(a,float(i+1));
+    }
+    select.Publish(result);
+    CHECK(result.size()==kMaxInstances && select.seen==2*kMaxInstances);
+    for(const auto& item:result)CHECK(item.centre[0]>=kMaxInstances);
+    select.Clear();select.Publish(result);
+    CHECK(result.empty());
 }
 void StreamGround() {
     namespace sw=crew::streamworld;
@@ -263,7 +320,8 @@ void StreamGround() {
     CHECK(mesh.empty());
     for(int x=-1;x<=0;++x)for(int z=-1;z<=0;++z)
         GroundPatch(eye,mesh,samples.data(),float(x*1024),float(z*1024),40.f);
-    CHECK(mesh.size()>16000 && mesh.size()+2048+kParts*kBoxTriangles+kGround<crew::gpufx::rays::kMaxExtra);
+    const auto flatCount=mesh.size();
+    CHECK(flatCount<4000 && flatCount>2000); // exact planar runs only
     bool left=false,right=false,back=false,ahead=false,thin=false;
     double area=0;
     for(const auto& tri:mesh) {
@@ -276,6 +334,25 @@ void StreamGround() {
     }
     CHECK(left && right && back && ahead && thin);
     CHECK(area>540000 && area<548000);
+    mesh.clear();
+    samples[32*sw::kSamples+32]=31500;
+    GroundPatch(eye,mesh,samples.data(),0,0,40.f);
+    const auto pit=Box(mesh);
+    CHECK(Close(pit[0].y,float(sw::StoredLocal(31500))+40.f));
+    CHECK(Close(pit[1].y,float(sw::StoredLocal(32000))+40.f));
+    // With no two adjacent heights equal, every old cell survives.
+    for(std::size_t i=0;i<samples.size();++i)samples[i]=std::uint16_t(32000+i%17);
+    mesh.clear();
+    for(int x=-1;x<=0;++x)for(int z=-1;z<=0;++z)
+        GroundPatch(eye,mesh,samples.data(),float(x*1024),float(z*1024),40.f);
+    CHECK(mesh.size()>16000 && mesh.size()+2048+kParts*kBoxTriangles+kGround<crew::gpufx::rays::kMaxExtra);
+    double mixedArea=0.;
+    for(const auto& tri:mesh) {
+        const auto p=Point(tri.a),q=Point(tri.b),r=Point(tri.c);
+        mixedArea+=.5*Cross(q-p,r-p).y;
+    }
+    CHECK(mixedArea==area);
+    std::printf("DXR ground flat=%zu uneven=%zu area=%.0f m2\n",flatCount,mesh.size(),area);
 }
 void Ground() {
     Mesh out;
@@ -640,7 +717,7 @@ void Capture() {
 }
 } // namespace
 int main() {
-    Parts();Lifecycle();Selection();Ownership();SplitViews();StreamGround();Ground();IndexedModel();Bounded();ReadModelNames();Capture();
+    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();StreamGround();Ground();IndexedModel();Bounded();ReadModelNames();Capture();
     std::printf("DXR world geometry: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;
 }

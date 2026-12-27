@@ -48,13 +48,14 @@ struct Runner {
         for(int i=0;i<16;i+=5)camera.view[i]=1;
         return starts(gpu,c.Get()) && ready(gpu);
     }
-    bool render(const Triangle* extra,unsigned count,float depth=10.f) {
+    bool render(const Triangle* extra,unsigned count,float depth=10.f,const Actor* actors=nullptr,
+                unsigned instances=0,const Snapshot& snapshot={}) {
         auto* rt=gpu.Prepare(c.Get());
         if(!rt)return false;
         const float packed[4]={.36f,.36f,.36f,depth};
         c->ClearRenderTargetView(rt,packed);
         camera.additional=count;
-        return gpu.Trace(camera,extra) && gpu.Result() && gpu.Input();
+        return gpu.Trace(camera,extra,false,actors,instances,snapshot) && gpu.Result() && gpu.Input();
     }
     bool pixel(float* out) {
         if(!gpu.Result())return false;
@@ -88,6 +89,27 @@ struct Runner {
         float clear[4]{},blocked[4]{},wet[4]{},sky[4]{};
         camera.environment[0]=camera.environment[1]=camera.environment[2]=.5f;
         if(!render(nullptr,0) || !pixel(clear) || !render(box,2) || !pixel(blocked))return 2;
+        // Immutable snapshots with equal payloads reuse the static BLAS,
+        // including after the caller releases its earlier publication.
+        auto same=std::make_shared<const std::vector<Triangle>>(box,box+2);
+        float verify[4]{};
+        if(!render(same->data(),2,10.f,nullptr,0,same) || gpu.WorldRebuilt() || !pixel(verify) || verify[3]!=blocked[3])return 18;
+        if(render(box,2,10.f,nullptr,0,same) || gpu.Result())return 19;
+        std::vector<Actor> crowd(kMaxInstances);
+        for(unsigned i=0;i<crowd.size();++i) {
+            auto& a=crowd[i];
+            a.axis[0][0]=4.f;a.axis[1][1]=2.f;a.axis[2][2]=.3f;
+            a.centre[0]=1000.f+float(i)*10.f;a.centre[2]=1.f;
+        }
+        // Same upload ring, full capacity. Only the very last entry
+        // intersects the central pixel's sun ray behind the camera.
+        if(render(nullptr,0,10.f,crowd.data(),kMaxInstances+1) || gpu.Result())return 20;
+        crowd.back().centre[0]=8.f;
+        if(!render(nullptr,0,10.f,crowd.data(),kMaxInstances) || !pixel(verify) || verify[3]<.25f)return 21;
+        const float actorShadow=verify[3];
+        crowd.back().centre[0]=600.f;
+        if(!render(nullptr,0,10.f,crowd.data(),kMaxInstances) || !pixel(verify) || verify[3]!=clear[3])return 22;
+        std::printf("DXR: last of %u instances shadow %.5f, moved %.5f\n",kMaxInstances,actorShadow,verify[3]);
         camera.environment[3]=1.f;
         float covered[4]{};
         if(!render(box,2) || !pixel(covered) || covered[0]!=blocked[0])return 9;

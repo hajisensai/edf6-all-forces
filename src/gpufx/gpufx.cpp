@@ -2795,6 +2795,7 @@ void TickNative(ULONGLONG now,float dt) noexcept {
     for(unsigned i=0;i<publishedWeather.count;++i) {
         publishedWeather.field[i]=localWeather->nearField[i].mask;
         publishedWeather.mesh[i]=localWeather->nearField[i].geometry;
+        publishedWeather.actors[i]=localWeather->nearField[i].actors;
     }
     publishedSkyQuery.motion=skyMotion;
     publishedWetness=wetGround;
@@ -3278,9 +3279,15 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         vp.wetness=publishedWetness;
         vp.eyeIndex=At<unsigned>(view,0);
         vp.rayMode=enabled && vp.eyeIndex<2 ? optRayMode.load(std::memory_order_relaxed) : 0;
-        const auto geometry=publishedWeather.count && vp.rayMode ?
+        vp.worldSnapshot=publishedWeather.count && vp.rayMode ?
             publishedWeather.mesh[vp.eyeIndex<publishedWeather.count ? vp.eyeIndex : 0u] : nullptr;
-        if(geometry){vp.geometry=geometry->data();vp.triangleCount=static_cast<unsigned>(geometry->size());}
+        const auto actors=publishedWeather.count && vp.rayMode ?
+            publishedWeather.actors[vp.eyeIndex<publishedWeather.count ? vp.eyeIndex : 0u] : nullptr;
+        if(vp.worldSnapshot) {
+            vp.geometry=vp.worldSnapshot->data();
+            vp.triangleCount=static_cast<unsigned>(vp.worldSnapshot->size());
+        }
+        if(actors){vp.actors=actors->data();vp.actorCount=static_cast<unsigned>(actors->size());}
         renderSim.fields=optAir.load(std::memory_order_relaxed) ? publishedWeather.count : 0u;
         renderSim.ambient=publishedWeather.ambient;
         for(unsigned i=0;i<2;++i)renderSim.walls[i]=i<renderSim.fields ? publishedWeather.field[i] : boundary::Mask{};
@@ -3420,15 +3427,17 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
             deliveredAir=st.air;ReleaseSRWLockExclusive(&windLock);
         }
         if(vp.rayMode) {
-            struct Counts {unsigned frames=0,queue=0,done=0,age=0,rebuilds=0,peak=0;bool reported=false;};
+            struct Counts {unsigned frames=0,queue=0,done=0,age=0,rebuilds=0,peak=0,actorPeak=0,actorFrames=0;bool reported=false;};
             static thread_local Counts counters[2];
             auto& m=counters[vp.eyeIndex];
             m.frames++;m.queue+=st.rayQueued;m.done+=st.rayComposed;m.age+=st.rayAge;
             m.rebuilds+=st.rayRebuilt;m.peak=(std::max)(m.peak,vp.triangleCount);
+            m.actorPeak=(std::max)(m.actorPeak,vp.actorCount);
+            m.actorFrames+=(vp.actorCount && st.rayQueued) ? 1u : 0u;
             if(m.frames==600 || (!m.reported && (st.rayFailure || st.rayComposed))) {
-                Log("GPUFX DXR mode=%d view=%u frames=%u queued=%u composed=%u ageSum=%u extra=%u %s hr=%08lX worldBuilds=%u peakExtra=%u",
+                Log("GPUFX DXR mode=%d view=%u frames=%u queued=%u composed=%u ageSum=%u extra=%u %s hr=%08lX worldBuilds=%u peakExtra=%u actorPeak=%u actorFrames=%u",
                     vp.rayMode,vp.eyeIndex,m.frames,m.queue,m.done,m.age,vp.triangleCount,
-                    st.rayFailure ? st.rayFailure : st.rayComposed ? "active" : "fallback",st.rayError,m.rebuilds,m.peak);
+                    st.rayFailure ? st.rayFailure : st.rayComposed ? "active" : "fallback",st.rayError,m.rebuilds,m.peak,m.actorPeak,m.actorFrames);
                 m={};m.reported=true;
             }
         }

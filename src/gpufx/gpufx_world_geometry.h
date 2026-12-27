@@ -13,20 +13,45 @@
 
 namespace crew::gpufx::worldgeo {
 using Mesh=std::vector<rays::Triangle>;
+using Actors=std::vector<rays::Actor>;
 using buildingmotion::Vec3;
 using buildingmotion::RigidMove;
 using buildingmotion::Finite;
 using buildingmotion::Dot;
 using buildingmotion::Cross;
 
-constexpr float kReach=420.f;     // the reflection ray reaches 400 m
+constexpr float kReach=650.f;     // include off-camera casters along the whole sun ray
+constexpr float kActorReach=420.f; // nearby animation also contributes to reflections
 constexpr unsigned kCandidates=64,kParts=768,kGround=2048;
 constexpr unsigned kBoxTriangles=12;
+// A single capped upload. Reserve source coverage before distributing
+// the remaining triangle slots. Dense terrain keeps its full 4/8 m mesh;
+// streets and quiet fields can spend spare slots on farther facades.
+constexpr unsigned kBuildingFloor=kParts*kBoxTriangles;
+constexpr unsigned kRootCeiling=kCandidates*2;
+constexpr unsigned ExtraRoom(std::size_t used) noexcept {
+    return used<rays::kMaxExtra ? rays::kMaxExtra-static_cast<unsigned>(used) : 0u;
+}
+constexpr unsigned NativeGroundBudget(std::size_t used) noexcept {
+    const auto left=ExtraRoom(used);
+    if(left<=kBuildingFloor)return 0;
+    const auto room=left-kBuildingFloor;
+    if(room<=kGround)return room;
+    // Native terrain scans at most 8192 references per observation.
+    return (std::min)(8192u,kGround+(room-kGround)/3);
+}
+constexpr unsigned PartBudget(std::size_t used) noexcept {
+    return (std::min)(kParts*2,ExtraRoom(used)/kBoxTriangles);
+}
+constexpr unsigned CandidateBudget(std::size_t used) noexcept {
+    return (std::min)(kRootCeiling,(PartBudget(used)+11)/12);
+}
 
 // Preserve the near-field measurements already in the caller's mesh.
 // No native pointers retained, including on a partial collection.
 void Append(const float* eye,Mesh& out) noexcept;
 void AppendTerrain(Vec3 eye,Mesh& out,std::size_t limit);
+void CollectActors(const float* eye,Actors& result);
 void AppendStreamTerrain(Vec3 eye,Mesh& out);
 
 inline Vec3 Point(const float* p) noexcept {return {p[0],p[1],p[2]};}
@@ -71,12 +96,14 @@ struct Candidates {
             return d2!=other.d2 ? d2<other.d2 : record<other.record;
         }
     };
-    Row rows[kCandidates]{};
+    Row rows[kRootCeiling]{};
     unsigned count=0;
+    const unsigned limit;
+    explicit Candidates(unsigned capacity=kCandidates) noexcept : limit((std::min)(capacity,kRootCeiling)) {}
     void Offer(std::uint32_t record,float d2) noexcept {
-        if(!(d2>=0 && d2<=kReach*kReach))return;
+        if(!limit || !(d2>=0 && d2<=kReach*kReach))return;
         const Row candidate{d2,record};
-        if(count==kCandidates) {
+        if(count==limit) {
             if(!(candidate<rows[0]))return;
             std::pop_heap(rows,rows+count);--count;
         }

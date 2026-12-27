@@ -137,8 +137,11 @@ struct ViewParams {
     int rayMode=0; // 0 DX11, 1 asynchronous, 2 same-frame diagnostic
     unsigned eyeIndex=0;
     float wetness=0.f;
+    rays::Snapshot worldSnapshot; // immutable production data, unowned fixtures still byte-compared
     const rays::Triangle* geometry=nullptr;
     unsigned triangleCount=0;
+    const rays::Actor* actors=nullptr;
+    unsigned actorCount=0;
     float cloud[4]{}; // layer base, depth, coverage, feature size
     float cloudMotion[4]{}; // translated x/z, origin y, vertical billow phase in metres
     float haze[4]{};

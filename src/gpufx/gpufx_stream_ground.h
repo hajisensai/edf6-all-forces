@@ -46,7 +46,29 @@ inline void GroundPatch(Vec3 eye,Mesh& mesh,const std::uint16_t* samples,
                 };
                 edge(x,z,x,z+8,fine(a-8,b));edge(x,z+8,x+8,z+8,fine(a,b+8));
                 edge(x+8,z+8,x+8,z,fine(a+8,b));edge(x+8,z,x,z,fine(a,b-8));
-            } else cell(x,z,8);
+            } else {
+                // Merge a row only when *every* underlying 4 m collision
+                // sample is exactly the same. No slope threshold, no
+                // straightening a crater. Keep all transition edges above.
+                const auto q=samples[(z/4)*sw::kSamples+x/4];
+                const auto flat=[&](int i) {
+                    for(int j=0;j<3;++j) {
+                        const auto* p=samples+(z/4+j)*sw::kSamples+i/4;
+                        if(p[0]!=q || p[1]!=q || p[2]!=q)return false;
+                    }
+                    return true;
+                };
+                int end=x+stride;
+                if(flat(x))while(end<(std::min)(1024,ox+416)) {
+                    const int next=end-ox;
+                    if((next+4)*(next+4)+(b+4)*(b+4)>416*416 || fine(next,b) ||
+                       fine(next-8,b) || fine(next+8,b) || fine(next,b-8) || fine(next,b+8) || !flat(end))break;
+                    end+=stride;
+                }
+                const auto p=point(x,z),q1=point(x,z+stride),q2=point(end,z),q3=point(end,z+stride);
+                Triangle(mesh,p,q1,q2,soil);Triangle(mesh,q3,q2,q1,soil);
+                x=end-stride;
+            }
         }
 }
 } // namespace crew::gpufx::worldgeo

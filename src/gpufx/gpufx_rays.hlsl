@@ -68,15 +68,28 @@ float3 Radiance(float3 p,float3 dir,float reach,out float distanceToHit) {
         int2 sampleAt=int2(cell%Grid.x,cell/Grid.x)*4+2;
         return clamp(Surface[sampleAt].rgb,0,4);
     }
-    Triangle tri=Extra[prim];
-    float3 n=mul(cross(tri.b-tri.a,tri.c-tri.a),(float3x3)View);
+    float3 n,albedo;
+    const uint instance=q.CommittedInstanceID();
+    if(instance==1) {
+        Triangle tri=Extra[prim];
+        n=mul(cross(tri.b-tri.a,tri.c-tri.a),(float3x3)View);
+        albedo=tri.albedo;
+    } else {
+        // The unit hull's face-pair ordering lets us apply the inverse
+        // transpose even for non-uniformly scaled animated skeletons.
+        const uint face=prim>>1;
+        float3x4 inverse=q.CommittedWorldToObject3x4();
+        n=inverse[face>>1].xyz*((face&1) ? 1 : -1);
+        albedo=instance==2 ? float3(.20,.16,.12) : instance==3 ? float3(.14,.17,.18) :
+               instance==4 ? float3(.15,.15,.10) : float3(.20,.21,.19);
+    }
     n*=rsqrt(max(dot(n,n),1e-10));
     if(dot(dir,n)>0)n=-n;
     float3 hit=p+dir*distanceToHit;
     float3 incoming=Sky.rgb*.55;
     float diffuse=max(0,dot(n,Sun.xyz))*Sun.w;
     if(diffuse>0 && !Blocked(hit+.04*n,Sun.xyz,500))incoming+=diffuse;
-    return tri.albedo*incoming;
+    return albedo*incoming;
 }
 float3 Delta(float3 p,int2 pixel,int2 axis) {
     float3 a=Reconstruct(pixel+axis)-p,b=p-Reconstruct(pixel-axis);

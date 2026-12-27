@@ -8,10 +8,11 @@ struct LocalWeather {
         boundary::Environment weather;
         float pos[3]{};
         std::shared_ptr<const Occluders> geometry;
+        std::shared_ptr<const worldgeo::Actors> actors;
         float rebuilt=-1;
         worldgeo::Focus focus{};
         void Forget() noexcept {
-            survey.Clear();geometry.reset();weather={};mask={};rebuilt=-1;focus={};
+            survey.Clear();geometry.reset();actors.reset();weather={};mask={};rebuilt=-1;focus={};
         }
         void Follow(const unsigned char* human,const float* next) noexcept {
             const worldgeo::Focus incoming{human,At<const void*>(human,edf::kSelfCtrl)};
@@ -27,7 +28,7 @@ struct LocalWeather {
         ambient.MoveOrigin(delta);
         for(auto& e:nearField) {
             e.survey.MoveOrigin(delta);e.mask.MoveOrigin(delta);AddOffset(e.pos,delta);
-            e.geometry.reset();e.rebuilt=-1;
+            e.geometry.reset();e.actors.reset();e.rebuilt=-1;
         }
     }
     void Broken(const float* p) noexcept {
@@ -76,7 +77,14 @@ struct LocalWeather {
                 worldgeo::Append(e.pos,*mesh);
                 e.geometry=std::move(mesh);e.rebuilt=now;
             }
-            if(!rayTracing)e.geometry.reset();
+            // Fast movers use fresh bone poses. Do not recapture, copy or
+            // rebuild the static terrain when one vehicle changes course.
+            e.actors.reset();
+            if(rayTracing) {
+                auto poses=std::make_shared<worldgeo::Actors>();
+                worldgeo::CollectActors(e.pos,*poses);
+                if(!poses->empty())e.actors=std::move(poses);
+            } else e.geometry.reset();
         }
         if(count==1 && nearField[1].focus.human)nearField[1].Forget();
     }
@@ -86,10 +94,11 @@ struct WeatherFrame {
     windflow::Environment ambient;
     boundary::Mask field[boundary::kViews]{};
     std::shared_ptr<const Occluders> mesh[boundary::kViews];
+    std::shared_ptr<const worldgeo::Actors> actors[boundary::kViews];
     unsigned count=0;
     void MoveOrigin(const float* delta) noexcept {
         ambient.MoveOrigin(delta);
-        for(unsigned i=0;i<count;++i){field[i].MoveOrigin(delta);mesh[i].reset();}
+        for(unsigned i=0;i<count;++i){field[i].MoveOrigin(delta);mesh[i].reset();actors[i].reset();}
     }
 };
 WeatherFrame publishedWeather;

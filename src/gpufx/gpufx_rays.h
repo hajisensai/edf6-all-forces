@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <vector>
 struct ID3D11DeviceContext;
 struct ID3D11RenderTargetView;
 struct ID3D11ShaderResourceView;
@@ -21,6 +22,22 @@ struct Triangle {
     float albedo[3]; // linear diffuse reflectance of offscreen geometry
 };
 static_assert(sizeof(Triangle)==48);
+using Snapshot=std::shared_ptr<const std::vector<Triangle>>;
+// Local-space oriented bounds from the active skeleton. One immutable
+// unit BLAS supports every bone and every frame. Neither native handles
+// nor game addresses cross to the render thread.
+constexpr unsigned kMaxInstances=1024;
+struct Actor {
+    float axis[3][3]{};             // three half axes in local world space
+    float centre[3]{};
+    unsigned material=0;
+};
+inline void InstanceTransform(const Actor& actor,const float* view,float (&rows)[3][4]) noexcept {
+    for(unsigned row=0;row<3;++row)for(unsigned col=0;col<4;++col) {
+        const float* a=col==3 ? actor.centre : actor.axis[col];
+        rows[row][col]=a[0]*view[row]+a[1]*view[row+4]+a[2]*view[row+8]+(col==3 ? view[row+12] : 0.f);
+    }
+}
 struct Camera {
     float projection[4]{}; // p11, p22, p31, p32 (including jitter)
     float light[4]{};      // direction towards sun in view space and strength
@@ -46,7 +63,8 @@ public:
     ID3D11RenderTargetView* Prepare(ID3D11DeviceContext* context) noexcept;
     void CancelStartup() noexcept;
     // GPU synchronization only. A busy command ring skips this frame.
-    bool Trace(const Camera& camera,const Triangle* triangles,bool asynchronous=false) noexcept;
+    bool Trace(const Camera& camera,const Triangle* triangles,bool asynchronous=false,
+               const Actor* actors=nullptr,unsigned count=0,const Snapshot& snapshot={}) noexcept;
     // The latest completed result in async mode. Reproject it using this
     // exact camera; never reuse the current camera's depth convention.
     const Camera* History() const noexcept;
