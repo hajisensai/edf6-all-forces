@@ -241,7 +241,7 @@ def analyze(text: str, target: dict) -> dict:
     return info
 
 
-def crossing_stats(text: str, require_tank: bool) -> dict:
+def crossing_stats(text: str, require_tank: bool, distance: int = 54000) -> dict:
     """Use a hit on the actual ground, not a count of live blocks elsewhere."""
     end = re.search(r'SWRUN straight done flown=([\d.]+) shifts=(\d+) epoch=(\d+) samples=(\d+)', text)
     start = text.find('SWRUN straight start')
@@ -250,7 +250,7 @@ def crossing_stats(text: str, require_tank: bool) -> dict:
     lines = text[start:end.start()].splitlines()
     rows = [_values(line) for line in lines if 'SWLINE t=' in line]
     errors = []
-    if float(end[1]) < 54000 or not int(end[2]) or len(rows) + 1 != int(end[4]):
+    if float(end[1]) < distance or not int(end[2]) or len(rows) + 1 != int(end[4]):
         errors.append('incomplete traversal, epoch or ground sample history')
     missing = 0
     largest = 0.
@@ -270,6 +270,9 @@ def crossing_stats(text: str, require_tank: bool) -> dict:
             # A real tree, building, bridge or preserved core can sit above
             # the bed. A hit on a parked layer cannot count as this floor.
             missing += 1
+    if distance > 90112 and not any(row.get('pool') and abs(row.get('x', 0)) > 90112
+                                    and abs(row['ray'] - row['surf']) <= .12 for row in rows):
+        errors.append('no verified collision on the global terrain beyond the regional blend')
     if missing or not hits or largest > .12:
         errors.append('gap or height disagreement on the streamed flight path')
     if len(epochs) < 2 or int(end[3]) not in epochs:

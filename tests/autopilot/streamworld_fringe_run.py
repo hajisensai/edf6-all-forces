@@ -188,7 +188,8 @@ def report(out: Path) -> int:
         file = out / f'{i:02d}-{target["map"]}.log'
         previous = row['problems']
         if result.get('crossing'):
-            result['crossing'] = crossing_stats(file.read_text(encoding='utf-8', errors='replace'),target['map'] == sw.RANGE_MAP)
+            result['crossing'] = crossing_stats(file.read_text(encoding='utf-8', errors='replace'),target['map'] == sw.RANGE_MAP,
+                                                96000 if target['map'].startswith('AF_PLACE_') else 54000)
             previous = previous + result['crossing']['problems']
         row.update(analyze(file.read_text(encoding='utf-8', errors='replace'), target))
         row['problems'] = list(dict.fromkeys(previous + row['problems']))
@@ -264,7 +265,7 @@ def main() -> int:
     ap.add_argument('--out', type=Path)
     ap.add_argument('--rows', default=DEFAULT, help='comma-separated zero-based rows on installed offline packs')
     ap.add_argument('--list', action='store_true', help='inspect rows without mounting or launching')
-    ap.add_argument('--crossing', action='store_true', help='one offline 54 km high-speed crossing and origin rebase')
+    ap.add_argument('--crossing', action='store_true', help='offline high-speed crossing with origin rebase (96 km on real terrain, otherwise 54 km)')
     ap.add_argument('--excursion', action='store_true', help='one offline surface mission, move out and back twice and verify an ephemeral crater')
     ap.add_argument('--report', action='store_true', help='review a completed launch and its atlas releases offline')
     ap.add_argument('--stay', type=int, default=26, help='observation seconds per map once ready')
@@ -363,10 +364,14 @@ def main() -> int:
                             raise RuntimeError(f'{target["mission"]}: no entered map with live terrain and wind')
                         print(f'{number+1}/{len(result["targets"])} {target["mission"]} {target["map"]} active', flush=True)
                         if args.crossing:
-                            if cave or target['map'].startswith('AF_PLACE_'):
+                            place = target['map'].startswith('AF_PLACE_')
+                            if cave:
                                 raise ValueError('choose a map with a movable origin')
+                            if place and b'STREAMWORLD global ETOPO ready' not in read():
+                                raise RuntimeError('missing the complete global height pack')
+                            distance = 96000 if place else 54000
                             mode = '' if target['map'] == sw.RANGE_MAP else ' terrain=1'
-                            drive.command(game, 'probe streamworld straight dist=54000 speed=600 alt=110 shiftat=24576' + mode, gate)
+                            drive.command(game, f'probe streamworld straight dist={distance} speed=600 alt=110 shiftat=24576' + mode, gate)
                             finish = time.monotonic()+args.timeout
                             while gate.state == drive.Gate.OPEN and time.monotonic() < finish:
                                 text = read().decode('utf-8','replace')
@@ -375,7 +380,7 @@ def main() -> int:
                                     raise RuntimeError(stop[0])
                                 end = re.search(r'SWRUN straight done flown=([\d.]+) shifts=(\d+) epoch=(\d+) samples=(\d+)',text)
                                 if end:
-                                    result['crossing'] = crossing_stats(text, target['map'] == sw.RANGE_MAP)
+                                    result['crossing'] = crossing_stats(text, target['map'] == sw.RANGE_MAP, distance)
                                     if result['crossing']['problems']:
                                         raise RuntimeError(f"incomplete crossing {result['crossing']}")
                                     print('validated crossing',result['crossing'],flush=True)

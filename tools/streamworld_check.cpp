@@ -850,6 +850,8 @@ void Runtime() {
           q.shiftAt==4096.0,"probe straight: defaults and options");
     Check(ParseProbe("straight terrain=1",q,&why) && q.terrainOnly && ParseProbe("straight",q,&why) && !q.terrainOnly &&
           !ParseProbe("straight terrain=2",q,&why),"explicit surface-only traversal leaves range vehicles alone");
+    Check(ParseProbe("straight dist=96000 terrain=1",q,&why) && q.terrainOnly && q.dist==96000 &&
+          !ParseProbe("straight dist=130000 terrain=1",q,&why),"long terrain-only test crosses the regional boundary");
     Check(!ParseProbe("straight dist=70000",q,&why) && !ParseProbe("straight shiftat=100",q,&why) && !ParseProbe("straight xh=5",q,&why) &&
           !ParseProbe("straight 5",q,&why),"bad straight flights refused");
 }

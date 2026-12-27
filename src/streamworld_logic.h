@@ -1282,8 +1282,8 @@ inline bool ParseProbe(const char* args,ProbeRequest& out,const char** why) {
             else if(key=="terrain" && (v==0. || v==1.))r.terrainOnly=v!=0.;
             else return fail("straight: unknown option (dist speed alt shiftat terrain)");
         }
-        if(!(r.dist>0 && r.dist<=60000) || !(r.speed>0 && r.speed<=800) || !(r.alt>=2 && r.alt<=2000) || !(r.shiftAt>=2048 && r.shiftAt<=32768))
-            return fail("straight: a value out of range (dist 60000 at most: the tank left at the start stays in the box)");
+        if(!(r.dist>0 && r.dist<=(r.terrainOnly ? 120000. : 60000.)) || !(r.speed>0 && r.speed<=800) || !(r.alt>=2 && r.alt<=2000) || !(r.shiftAt>=2048 && r.shiftAt<=32768))
+            return fail("straight: a value out of range (dist 60000 with a tank or 120000 terrain-only)");
     } else if(word("racetrack")) {
         r.kind=ProbeRequest::kTrack;
         for(;;) {

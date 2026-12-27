@@ -298,6 +298,52 @@ def real_folder() -> str | None:
 
 @unittest.skipUnless(real_folder(), 'the developer\'s hi-res pack is not on this machine')
 class Real(unittest.TestCase):
+    def test_global_elevation_and_collision(self) -> None:
+        folder = real_folder()
+        path = os.path.join(folder, worldhires_pack.PACK_FILE)
+        stream = os.path.join(folder, sw.place_map("shinjuku") + ".STREAM")
+        pack = hf.Pack(path)
+        try:
+            def cell(x, y):
+                x %= 21600
+                y = min(10799, max(0, y))
+                return max(0, int(pack.coarse_chunk(x // 256, y // 256)[y % 256, x % 256]))
+
+            def reference(lat, lon):
+                u = ((lon + 180.) * 60 - .5) % 21600
+                v = max(0., min(10799., (90. - lat) * 60 - .5))
+                x, y = int(u), int(v)
+                a, b = int((u-x)*65536), int((v-y)*65536)
+                low = cell(x,y)*(65536-a) + cell(x+1,y)*a
+                high = cell(x,y+1)*(65536-a) + cell(x+1,y+1)*a
+                return (low*(65536-b) + high*b) >> 16
+
+            for lat, lon in [(90,180),(-90,-180),(0,-180),(0,180),(27.9881,86.925),
+                             (-23.5,-46.6),(-33,151),(-1.2,36.7),(90-256/60,256/60-180)]:
+                row = run('earth', path, stream, lat, lon)
+                self.assertEqual(row.returncode, 0, row.stdout)
+                self.assertEqual(int(row.stdout), reference(lat,lon))
+            for lat, lon in [(91,0),(0,-181),('nan',0)]:
+                self.assertEqual(run('earth', path, stream, lat, lon).returncode, 1)
+            # World grid points at the Himalayas, Brazil, Australia, near
+            # the pole and the date line. Check both height representations.
+            for x,z in [(4982948,440956),(-19359652,1327992),(-2796356,-7476480),
+                        (1584,6038924),(-5141668,-2937432)]:
+                row = run('travel', path, stream, x, z)
+                self.assertEqual(row.returncode, 0, row.stdout)
+                lat, lon, raw, collision, queried = map(float, row.stdout.split())
+                self.assertAlmostEqual(raw, reference(lat, lon)/65536, delta=.01)
+                self.assertAlmostEqual(collision, queried, delta=.001)
+                self.assertAlmostEqual(collision, raw, delta=.032)
+                if x == 4982948:
+                    self.assertGreater(collision, 7800)
+                    self.assertAlmostEqual(lat, 27.9881, delta=.0001)
+                    self.assertAlmostEqual(lon, 86.925, delta=.0001)
+                    edges = run('seams', path, stream, x//1024, z//1024)
+                    self.assertEqual(edges.stdout.split()[:4], ['seam','0','clamped','0'], edges.stdout)
+        finally:
+            pack.close()
+
     def test_peaks_and_low_valleys_use_the_same_physical_sample(self) -> None:
         folder = real_folder()
         pack = os.path.join(folder, worldhires_pack.PACK_FILE)
