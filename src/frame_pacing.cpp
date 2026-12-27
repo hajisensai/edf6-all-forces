@@ -304,6 +304,7 @@ bool MsaaSession() noexcept {
 }
 int TestMsaa() noexcept {
     const auto& c=Cfg();
+    if(c.nativePresent12)return 0;
     if(!pacing::MeasurementMsaa(c.perfMsaa,c.debug,c.perfCombat || c.perfProbe>0,c.frameRateFlip,c.frameD3D12))return 0;
     if(!MsaaSession() || EdfVrInstalled() ||
        !edf::Matches(image,0x7006BE,kMsaaDefaultSig,sizeof(kMsaaDefaultSig)) ||

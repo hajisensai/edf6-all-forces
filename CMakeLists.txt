@@ -1216,6 +1216,11 @@ add_test(NAME pvp_units COMMAND pvp_units_test)
 # hknp 物理多线程的站点、补丁字节与每帧决策（src/havok_mt_logic.h），离线；对真 EDF.dll 的原字节、调用点唯一性、
 # 复位路径与 vtable 槽见 tests/havok_mt_audit.py，unicorn 跑 processTaskQueue / waitForCompletion / pool 析构与改写后的
 # 调用点见 tests/havok_mt_sim.py（缺 EDF.dll、capstone 或 unicorn 时跳过）。
+add_executable(native_present_test EXCLUDE_FROM_ALL tests/native_present_test.cpp)
+target_include_directories(native_present_test PRIVATE src)
+target_link_libraries(native_present_test PRIVATE d3d11 dxgi user32)
+target_compile_options(native_present_test PRIVATE /W4 /WX /utf-8 /permissive-)
+# Hardware and a real DXGI queue are required, run explicitly on the rendering host.
 add_executable(havok_mt_test tests/havok_mt_test.cpp)
 target_compile_options(havok_mt_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME havok_mt COMMAND havok_mt_test)
@@ -2058,6 +2063,8 @@ add_test(NAME streamworld_site COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_D
 # packs (tests/test_streamworld_surface.py, tools/streamworld_surface_check.cpp).
 add_executable(streamworld_surface_check EXCLUDE_FROM_ALL tools/streamworld_surface_check.cpp)
 target_include_directories(streamworld_surface_check PRIVATE src)
+target_sources(streamworld_surface_check PRIVATE src/worldmap_tiles.cpp)
+target_link_libraries(streamworld_surface_check PRIVATE windowscodecs ole32)
 target_compile_options(streamworld_surface_check PRIVATE /W4 /WX /utf-8 /permissive-)
 set_target_properties(streamworld_surface_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_dependencies(offline_checks streamworld_surface_check)

@@ -509,13 +509,13 @@ def main():
     if args.msaa is not None:
         if args.burrow:
             parser.error('--msaa requires the full battle')
-        for key in ('FrameRateFlip', 'FrameD3D12'):
+        for key in ('FrameRateFlip', 'FrameD3D12', 'NativePresent12'):
             values = [v for v in args.ini if v.partition('=')[0].strip().lower() == key.lower()]
             if any(v.partition('=')[2].strip() != '0' for v in values):
                 parser.error(f'--msaa requires {key}=0')
             for value in values:
                 args.ini.remove(value)
-        args.ini.extend(('PerfMsaa=' + str(args.msaa), 'FrameRateFlip=0', 'FrameD3D12=0'))
+        args.ini.extend(('PerfMsaa=' + str(args.msaa), 'FrameRateFlip=0', 'FrameD3D12=0', 'NativePresent12=0'))
     if args.pve:
         if args.crew_build or args.out.exists():
             parser.error('--pve requires a new output directory and supplies its own crew build')

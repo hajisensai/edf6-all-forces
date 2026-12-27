@@ -402,13 +402,13 @@ void PresentLocked(IDXGISwapChain* chain) noexcept {
     if(!hold && state!=State::post && !pendingAny) {
         if(state==State::armed)for(Slot& s:pool)s.held=false;   // nothing in flight: the old hold is stale
         ID3D11Texture2D* back=nullptr;
-        if(SUCCEEDED(chain->GetBuffer(0,IID_PPV_ARGS(&back))) && back) {
+        if(SUCCEEDED(CaptureBackBuffer(chain,&back)) && back) {
             D3D11_TEXTURE2D_DESC desc{};back->GetDesc(&desc);screenW=desc.Width;screenH=desc.Height;back->Release();
         }
         return;
     }
     ID3D11Texture2D* back=nullptr;
-    if(FAILED(chain->GetBuffer(0,IID_PPV_ARGS(&back))) || !back) {
+    if(FAILED(CaptureBackBuffer(chain,&back)) || !back) {
         if(!refusedLogged)Log("SMOKECAP the back buffer is not a Direct3D 11 texture: no pictures");
         refusedLogged=true;state=State::done;hideOverride.store(-1,std::memory_order_release);
         scaleOverride.store(-1,std::memory_order_release);

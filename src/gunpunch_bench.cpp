@@ -274,7 +274,7 @@ void PresentLocked(IDXGISwapChain* chain) noexcept {
     }
     if(!take && !pending)return;
     ID3D11Texture2D* back=nullptr;
-    if(FAILED(chain->GetBuffer(0,IID_PPV_ARGS(&back))) || !back){cap.failed="the back buffer is not a Direct3D 11 texture";return;}
+    if(FAILED(CaptureBackBuffer(chain,&back)) || !back){cap.failed="the back buffer is not a Direct3D 11 texture";return;}
     ID3D11Device* device=nullptr;
     ID3D11DeviceContext* ctx=nullptr;
     back->GetDevice(&device);
