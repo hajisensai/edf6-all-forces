@@ -365,6 +365,26 @@ using TaskExecuteFn=std::uintptr_t(__fastcall*)(void*,void*,void*,void*);
 // Combat-only timing. No graph copy, per-job scan or lock on the fast
 // path. Workers retain values only. The game thread logs after barriers.
 struct TreeSample { double cpu=-1.;int leaves=-1;unsigned flags=0,mask=0; };
+// BodyToObject property zero, read in the current observation only.
+const unsigned char* CollisionOwner(const unsigned char* world,unsigned index) noexcept {
+    const auto* slots=At<const unsigned char*>(world,0xD8);
+    const auto mask=At<unsigned>(world,0xE4);
+    if(!slots || !mask || mask>0xFFFFu || (mask&(mask+1)))return nullptr;
+    for(unsigned i=0;i<=mask;++i) {
+        const auto* slot=slots+i*16;
+        const auto key=At<unsigned short>(slot,0);
+        if(key==0xFFFFu)return nullptr;
+        if(key)continue;
+        const auto* prop=At<const unsigned char*>(slot,8);
+        if(!prop || index>=At<unsigned>(prop,0x18))return nullptr;
+        const auto* bits=At<const unsigned*>(prop,8);
+        const auto* owners=At<const void* const*>(prop,0x20);
+        if(!bits || !owners || !(bits[index>>5]&(1u<<(index&31))) || !owners[index])return nullptr;
+        return static_cast<const unsigned char*>(owners[index]);
+    }
+    return nullptr;
+}
+
 #include "havok_primer_watch.inc"
 
 // ProcessFullCasts can process a range of independent motions on
@@ -514,42 +534,29 @@ void ClassifySlowMotion(void* simulation,MotionSeries& sample) noexcept {
             sample.maxAngular=At<float>(entry,0x14);
             sample.iterationLimit=At<int>(entry,0x64);
         }
-        const auto* slots=At<const unsigned char*>(world,0xD8);
-        const auto mask=At<unsigned>(world,0xE4);
-        if(!slots || !mask || mask>0xFFFFu || (mask&(mask+1)))return;
-        for(unsigned i=0;i<=mask;++i) {
-            const auto* slot=slots+i*16;
-            const auto key=At<unsigned short>(slot,0);
-            if(key==0xFFFFu)return;
-            if(key)continue;
-            const auto* prop=At<const unsigned char*>(slot,8);
-            if(!prop || index>=At<unsigned>(prop,0x18))return;
-            const auto* bits=At<const unsigned*>(prop,8);
-            const auto* owners=At<const void* const*>(prop,0x20);
-            if(!bits || !owners || !(bits[index>>5]&(1u<<(index&31))) || !owners[index])return;
-            const auto table=At<std::uintptr_t>(owners[index],0)-reinterpret_cast<std::uintptr_t>(image);
-            if(table<contactImageSize)sample.ownerTable=static_cast<unsigned>(table);
-            sample.ownerTag=static_cast<unsigned>(reinterpret_cast<std::uintptr_t>(owners[index]));
-            if(table==kVt506) {
-                // The 506 backs multiple model families. Match the actual
-                // ragdoll part by the complete ID, including generation.
-                const auto* v=static_cast<const unsigned char*>(owners[index]);
-                sample.mark=At<float>(v,0x162C);
-                sample.dead=v[kDead];
-                sample.hp=At<float>(v,kHp);
-                const auto* parts=At<const unsigned char*>(v,0x1398);
-                const auto n=At<std::size_t>(v,0x13A8);
-                if(!parts || n>64)return;
-                for(std::size_t j=0;j<n;++j) {
-                    const auto* p=parts+j*0xC0;
-                    const auto* wrapper=At<const unsigned char*>(p,0x50);
-                    if(!wrapper || At<unsigned>(wrapper,0xF0)!=sample.firstBody)continue;
-                    sample.part=static_cast<int>(j);
-                    if(const auto* info=At<const unsigned char*>(p,0x40))sample.partQuality=info[0xCC];
-                    break;
-                }
+        const auto* owner=CollisionOwner(world,index);
+        if(!owner)return;
+        const auto table=At<std::uintptr_t>(owner,0)-reinterpret_cast<std::uintptr_t>(image);
+        if(table<contactImageSize)sample.ownerTable=static_cast<unsigned>(table);
+        sample.ownerTag=static_cast<unsigned>(reinterpret_cast<std::uintptr_t>(owner));
+        if(table==kVt506) {
+            // The 506 backs multiple model families. Match the actual
+            // ragdoll part by the complete ID, including generation.
+            const auto* v=owner;
+            sample.mark=At<float>(v,0x162C);
+            sample.dead=v[kDead];
+            sample.hp=At<float>(v,kHp);
+            const auto* parts=At<const unsigned char*>(v,0x1398);
+            const auto n=At<std::size_t>(v,0x13A8);
+            if(!parts || n>64)return;
+            for(std::size_t j=0;j<n;++j) {
+                const auto* p=parts+j*0xC0;
+                const auto* wrapper=At<const unsigned char*>(p,0x50);
+                if(!wrapper || At<unsigned>(wrapper,0xF0)!=sample.firstBody)continue;
+                sample.part=static_cast<int>(j);
+                if(const auto* info=At<const unsigned char*>(p,0x40))sample.partQuality=info[0xCC];
+                break;
             }
-            return;
         }
     } __except(EXCEPTION_EXECUTE_HANDLER){}
 }
@@ -643,7 +650,7 @@ void ReportLongTasks() noexcept {
             Log("PERF FULLCAST begin=%lld end=%lld motions=%u peak_ms=%.4f motion=%u first_body=%X valid=%u "
                 "quality=%u xyz=%.2f,%.2f,%.2f speed=%.2f angular=%.2f owner_vt=%X shape=%u "
                 "iterations=%u limit=%u exhausted=%u fraction=%.6f peer=%X other_peer=%X peer_key=%X self_key=%X "
-                "matched=%u scanned=%u partial=%d",
+                "matched=%u scanned=%u partial=%d keys=2",
                 t.begin,t.end,m.calls,static_cast<double>(m.peak)*tickMs,m.motion,m.firstBody,m.valid ? 1u : 0u,
                 m.quality,m.pos[0],m.pos[1],m.pos[2],speed(m.linear),speed(m.angular),m.ownerTable,m.shape,
                 m.pass.iterations,m.pass.limit,m.pass.exhausted ? 1u : 0u,m.pass.fraction,m.pass.contacts.peer,

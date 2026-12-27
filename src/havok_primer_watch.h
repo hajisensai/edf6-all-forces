@@ -30,6 +30,7 @@ inline Pass DecodePass(unsigned counter,unsigned limit,float elapsed,float reque
 struct LimitSlot {
     std::atomic<std::uint64_t> value{0};
     std::atomic<std::uint64_t> peers{0},keys{0};
+    std::atomic<unsigned> hit[3]{},normal[3]{};
     std::atomic<unsigned> counts{0};
     void Set(unsigned id) noexcept {value.store(std::uint64_t{id}<<32,std::memory_order_relaxed);}
     bool Note(unsigned id,const Pass& pass,bool primary=true) noexcept {
@@ -40,6 +41,11 @@ struct LimitSlot {
             const auto& c=pass.contacts;
             peers.store((std::uint64_t{c.other}<<32)|c.peer,std::memory_order_relaxed);
             keys.store((std::uint64_t{c.selfKey}<<32)|c.peerKey,std::memory_order_relaxed);
+            if(c.matched)for(unsigned i=0;i<3;++i) {
+                unsigned p,n;
+                std::memcpy(&p,&c.hit[i],sizeof p);std::memcpy(&n,&c.normal[i],sizeof n);
+                hit[i].store(p,std::memory_order_relaxed);normal[i].store(n,std::memory_order_relaxed);
+            }
             static_assert(castcontact::kMaxCommands<=0x7FFFu);
             counts.store(c.matched|(c.scanned<<16)|(c.partial ? 0x80000000u : 0),std::memory_order_relaxed);
             value.compare_exchange_strong(v,(std::uint64_t{id}<<32)|bits,std::memory_order_release);
@@ -53,13 +59,19 @@ struct LimitSlot {
         const auto limit=static_cast<unsigned>(v>>16)&0xffffu;
         const auto pair=peers.load(std::memory_order_relaxed),leaf=keys.load(std::memory_order_relaxed);
         const auto n=counts.load(std::memory_order_relaxed);
+        Pass result{limit,limit,static_cast<float>(v&0xffffu)/65535.f,true,
+                    {unsigned(pair),unsigned(pair>>32),unsigned(leaf),unsigned(leaf>>32),n&0xFFFFu,(n>>16)&0x7FFFu,(n>>31)!=0}};
+        if(result.contacts.matched)for(unsigned i=0;i<3;++i) {
+            const auto p=hit[i].load(std::memory_order_relaxed),d=normal[i].load(std::memory_order_relaxed);
+            std::memcpy(&result.contacts.hit[i],&p,sizeof p);std::memcpy(&result.contacts.normal[i],&d,sizeof d);
+        }
         Set(id);
-        return {limit,limit,static_cast<float>(v&0xffffu)/65535.f,true,
-                {unsigned(pair),unsigned(pair>>32),unsigned(leaf),unsigned(leaf>>32),n&0xFFFFu,(n>>16)&0x7FFFu,(n>>31)!=0}};
+        return result;
     }
 };
 struct Cutoffs {
     Pass root{};
+    castcontact::Contacts helper{};
     unsigned mask=0;
     float least=-1.f;
     unsigned part=0,leastPeer=0;
@@ -80,7 +92,9 @@ struct PartSlots {
             const auto hit=parts[i].Take(ids[i]);
             if(!hit.exhausted)continue;
             if(!i)out.root=hit;
-            if(!out.mask || hit.fraction<out.least){out.least=hit.fraction;out.part=i;out.leastPeer=hit.contacts.peer;}
+            if(!out.mask || hit.fraction<out.least){
+                out.least=hit.fraction;out.part=i;out.leastPeer=hit.contacts.peer;out.helper=hit.contacts;
+            }
             out.mask|=1u<<i;
         }
         return out;

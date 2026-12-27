@@ -33,6 +33,55 @@ float Relative(const unsigned char* parent,const unsigned char* child,float* out
     for(int j=0;j<3;++j)out[j]=delta[0]*m[4*j]+delta[1]*m[4*j+1]+delta[2]*m[4*j+2];
     return Magnitude2(delta);
 }
+// Contact IDs and keys are captured in the native worker's event.
+// Resolve a peer only after graph completion, using its complete ID.
+// The two transforms below are the post-step poses, not TOI poses.
+void ReportPeer(const unsigned char* world,const Track& track,unsigned part,
+                const castcontact::Contacts& c) noexcept {
+    if(!c.peer || part>=kBodies)return;
+    __try {
+        const auto* peer=Body(world,c.peer);
+        const auto* self=Body(world,track.ids[part]);
+        if(!peer || !self)return;
+        const auto* shape=At<const unsigned char*>(peer,0x78);
+        const auto* owner=CollisionOwner(world,c.peer&0xFFFFFFu);
+        const auto vt=owner ? At<std::uintptr_t>(owner,0)-reinterpret_cast<std::uintptr_t>(image) : 0u;
+        const auto index=At<unsigned>(peer,0x80);
+        const auto* motions=At<const unsigned char*>(world,0x178);
+        float p[16],s[16],speed[8]{},box[8]{},local[3];
+        std::memcpy(p,peer,sizeof p);std::memcpy(s,self,sizeof s);
+        Relative(peer,self,local);
+        if(motions && index && index<0x100000u)std::memcpy(speed,motions+std::size_t{index}*0x80+0x60,sizeof speed);
+        const bool compound=shape && shape[0x18]==11;
+        if(compound)std::memcpy(box,shape+0x70,sizeof box);
+        unsigned first=0,n=0,mode=0;
+        if(vt==0x17C6900) {
+            // MovingFortress constructor 0x4C130F. Its hull and hatches
+            // belong to the ragdoll at +0xB00. Record the actual root ID.
+            n=static_cast<unsigned>(At<std::size_t>(owner,0xB88));
+            const auto* parts=At<const unsigned char*>(owner,0xB78);
+            if(parts && n && n<1024) {
+                if(const auto* w=At<const unsigned char*>(parts,0x50))first=At<unsigned>(w,0xF0);
+            }
+            mode=At<unsigned>(owner,0x1A8C);
+        }
+        Log("PERF PRIMERPEER owner=%08X mark=%.0f first_body=%X age=%u part=%u body=%X peer=%X "
+            "self_key=%X peer_key=%X peer_owner=%08X vt=%X peer_root=%X parts=%u mode=%u flags=%X filter=%X "
+            "shape=%u key_bits=%u estimated_keys=%u lo=%.3f,%.3f,%.3f hi=%.3f,%.3f,%.3f "
+            "xyz=%.4f,%.4f,%.4f axes=%.6f,%.6f,%.6f/%.6f,%.6f,%.6f/%.6f,%.6f,%.6f "
+            "velocity=%.3f,%.3f,%.3f local_spin=%.4f,%.4f,%.4f relative=%.4f,%.4f,%.4f "
+            "self_xyz=%.4f,%.4f,%.4f self_axes=%.6f,%.6f,%.6f/%.6f,%.6f,%.6f/%.6f,%.6f,%.6f "
+            "event10=%.4f,%.4f,%.4f event20=%.5f,%.5f,%.5f",
+            track.owner,track.mark,track.ids[0],track.age,part,track.ids[part],c.peer,c.selfKey,c.peerKey,
+            static_cast<unsigned>(reinterpret_cast<std::uintptr_t>(owner)),vt<contactImageSize ? unsigned(vt) : 0u,
+            first,n,mode,At<unsigned>(peer,0x54),At<unsigned>(peer,0x8C),shape ? unsigned(shape[0x18]) : 0xffu,
+            shape ? unsigned(shape[0x1C]) : 0u,compound ? At<unsigned>(shape,0x98) : 0u,
+            box[0],box[1],box[2],box[4],box[5],box[6],p[12],p[13],p[14],p[0],p[1],p[2],p[4],p[5],p[6],p[8],p[9],p[10],
+            speed[0],speed[1],speed[2],speed[4],speed[5],speed[6],local[0],local[1],local[2],
+            s[12],s[13],s[14],s[0],s[1],s[2],s[4],s[5],s[6],s[8],s[9],s[10],
+            c.hit[0],c.hit[1],c.hit[2],c.normal[0],c.normal[1],c.normal[2]);
+    } __except(EXCEPTION_EXECUTE_HANDLER){}
+}
 void ReportLeadIn(const Track& track) noexcept {
     for(unsigned ago=Track::kHistory;ago;--ago) {
         if(ago>track.age)continue;
@@ -78,11 +127,14 @@ bool Observe(const unsigned char* world,Track& track,Cutoffs cuts={}) noexcept {
     if(!report)return true;
     float center[3],bladeGap=-1.f,wheelGap=-1.f,travel=0.f;
     std::memcpy(center,root+0x30,sizeof center);
-    unsigned live=1;
+    const bool showFilters=!track.age || events || track.age==900 || track.age==kLastStep;
+    unsigned live=1,filters[kBodies]{};
+    if(showFilters)filters[0]=At<unsigned>(root,0x8C);
     for(unsigned i=1;i<kBodies;++i) {
         const auto* part=i==2 ? hub : i==7 ? tail : Body(world,track.ids[i]);
         if(!part)continue;
         live|=1u<<i;
+        if(showFilters)filters[i]=At<unsigned>(part,0x8C);
         const auto range=i==2 || i==7 ? Magnitude2(local[i]) : Relative(root,part,local[i]);
         if(range>extent2)extent2=range;
         if(i==1)wheelGap=WheelGap(local[i],travel);
@@ -102,18 +154,16 @@ bool Observe(const unsigned char* world,Track& track,Cutoffs cuts={}) noexcept {
         center[0],center[1],center[2],v[0],v[1],v[2],std::sqrt(speed),std::sqrt(spin),live,std::sqrt(extent2),
         track.limits,pass.limit,pass.fraction,hubGap,tailGap,bladeGap,wheelGap,travel,
         cuts.mask,cuts.least,cuts.part,track.consecutive,h.com[0],h.com[1],h.com[2],At<float>(root,0x3C),h.peer,h.leastPeer);
-    if(!track.age || events) {
-        unsigned filters[kBodies]{};
-        for(unsigned i=0;i<kBodies;++i) {
-            if(const auto* part=Body(world,track.ids[i]))filters[i]=At<unsigned>(part,0x8C);
-        }
+    if(pass.contacts.peer)ReportPeer(world,track,0,pass.contacts);
+    if(cuts.part && cuts.helper.peer)ReportPeer(world,track,cuts.part,cuts.helper);
+    if(showFilters) {
         const auto& c=pass.contacts;
         const auto* peer=Body(world,c.peer);
         const auto* shape=peer ? At<const unsigned char*>(peer,0x78) : nullptr;
         Log("PERF PRIMERFILTER owner=%08X mark=%.0f first_body=%X age=%u live=%X "
             "filters=%X,%X,%X,%X,%X,%X,%X,%X peer=%X peer_part=%d other_peer=%X other_part=%d "
             "peer_key=%X self_key=%X matched=%u scanned=%u partial=%d peer_flags=%X peer_shape=%u peer_filter=%X "
-            "least_peer=%X least_peer_part=%d",track.owner,track.mark,track.ids[0],track.age,live,
+            "least_peer=%X least_peer_part=%d keys=2",track.owner,track.mark,track.ids[0],track.age,live,
             filters[0],filters[1],filters[2],filters[3],filters[4],filters[5],filters[6],filters[7],
             c.peer,castcontact::PeerPart(track.ids,kBodies,c.peer),c.other,castcontact::PeerPart(track.ids,kBodies,c.other),
             c.peerKey,c.selfKey,c.matched,c.scanned,c.partial ? 1 : 0,peer ? At<unsigned>(peer,0x54) : 0u,

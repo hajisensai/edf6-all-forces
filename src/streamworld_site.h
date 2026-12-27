@@ -431,6 +431,7 @@ private:
 
 constexpr std::size_t kPackHeader=64,kSiteBytes=104,kPlaceBytes=72,kIndexBytes=12,kCoarseBytes=32;
 #include "streamworld_earth_detail.inc"
+#include "streamworld_earth_dem.inc"
 
 class SiteTerrain final : public Terrain {
 public:
@@ -445,6 +446,7 @@ public:
     std::shared_ptr<const Earth> earth;
     std::shared_ptr<const EarthImage> imagery;
     std::shared_ptr<const DetailAtlas> details;
+    std::shared_ptr<const WorldDem> addition; // supplied only by the offline free-coordinate range
     int primary=-1;
     // Home is the original local grid only. On the next lap of the
     // globe the survey is reached through its geographic projection.
@@ -457,16 +459,34 @@ public:
         return std::abs(lat)<=90. && std::abs(lon)<=180.;
     }
     bool earthOnly=false;
+    bool Incremental() const noexcept {return earthOnly && addition && addition->Ready();}
+    bool BelowSea(double x,double z,double lat,double lon,bool io) const noexcept {
+        if(!Incremental())return false;
+        const auto patch=addition->Sample(lat,lon,io);
+        return patch.height<0 && patch.weight && (!details || details->BackgroundWeight(*earth,-x,z,lat,lon));
+    }
     double BlockLift(const BlockKey& key) const noexcept override {
         if(!earth || (!earthOnly && std::abs(BlockCentreX(key))<=kCoarseReach && std::abs(BlockCentreZ(key))<=kCoarseReach))return lift;
         const double h=At(BlockCentreX(key),BlockCentreZ(key));
         // Keep the original datum until the block approaches the top of
         // its 4 km storage range. Integer steps preserve the sample phase.
+        if(Incremental() && h<1000.) {
+            // Depressions can straddle an outer feather even if the
+            // centre itself is above sea level. Reserve the documented
+            // -500 m plus the original 100 m of digging headroom only
+            // where needed. Fixed whole steps keep adjacent seams aligned.
+            const auto x=BlockCentreX(key),z=BlockCentreZ(key);
+            if(h<0.)return HeightShift();
+            for(int j=-1;j<=1;++j)for(int i=-1;i<=1;++i)
+                if((i || j) && At(x+i*kBlock*.5,z+j*kBlock*.5)<0.)return HeightShift();
+        }
         return lift+std::round((std::max)(0.,h-2600.)/kHeightScale)*kHeightScale;
     }
     std::uint64_t hash=0;
 
-    double HeightShift() const noexcept override {return lift;}
+    double HeightShift() const noexcept override {
+        return Incremental() ? lift-std::round(500./kHeightScale)*kHeightScale : lift;
+    }
     // Compare each shared edge in full, including the interpolation halo.
     // Also used by the pack check to verify every deferred tile offline.
     bool CheckTiles(bool all,int& failed) const noexcept {
@@ -515,6 +535,7 @@ public:
         // fit, so arriving from a named map uses the same neighbouring
         // measured terrain as a free geographic origin.
         const int ignore=LocalSheet(e0-double(e),double(n)-n0);
+        if(Incremental())h=addition->Sample(lat,lon).Blend(h);
         return details ? details->Blend(*earth,double(e),double(n),lat,lon,h,ignore) : h;
     }
     std::int64_t Regional16(std::int64_t e,std::int64_t n,double* lat=nullptr,double* lon=nullptr) const noexcept {
@@ -628,7 +649,8 @@ inline bool PackFingerprint(const Reader& read,std::uint64_t fileSize,std::uint6
 // city or a polynomial fitted for a different place. The caller retains
 // the file via the reader and aligns the mission spawn with this sample.
 inline std::shared_ptr<const SiteTerrain> EarthRange(const Reader& read,std::uint64_t size,
-                                                    double lat,double lon,double& datum,std::shared_ptr<const EarthImage> imagery={}) {
+                                                    double lat,double lon,double& datum,std::shared_ptr<const EarthImage> imagery={},
+                                                    std::shared_ptr<const WorldDem> addition={}) {
     unsigned char header[kPackHeader]{},grid[kCoarseBytes]{};
     if(!read || size<sizeof header || !read(0,sizeof header,header) || std::memcmp(header,"EDWH",4) ||
        detail::GetU32(header+4)!=1 || !(detail::GetU32(header+16)&1))return {};
@@ -643,6 +665,7 @@ inline std::shared_ptr<const SiteTerrain> EarthRange(const Reader& read,std::uin
        !earth->Sample(lat,lon,h))return {};
     auto t=std::make_shared<SiteTerrain>();
     t->earth=std::move(earth);t->earthOnly=true;t->imagery=std::move(imagery);
+    t->addition=std::move(addition);
     t->details=DetailAtlas::Open(read,size,header,t->imagery.get());
     if(!t->details)return {};
     const auto failed=Earth::Failures();
@@ -655,6 +678,21 @@ inline std::shared_ptr<const SiteTerrain> EarthRange(const Reader& read,std::uin
     }
     t->lift=std::round((1900.-datum)/kHeightScale)*double(kHeightScale);
     return t;
+}
+
+// Show all three sources separately: a nonzero delta alone is not proof
+// that the optional DEM contributed to the final collision surface.
+template<class Write> inline void LogWorldDem(const SiteTerrain& t,double lat,double lon,double datum,Write log) noexcept {
+    const auto* dem=t.addition.get();
+    const auto patch=t.Incremental() ? dem->Sample(lat,lon) : WorldDem::Reading{};
+    std::int64_t coarse=0;
+    if(t.earth)t.earth->Sample(lat,lon,coarse);
+    const auto original=t.earth && t.details ? t.details->Blend(*t.earth,0.,0.,lat,lon,coarse) : coarse;
+    const auto background=t.earth && t.details ? t.details->BackgroundWeight(*t.earth,0.,0.,lat,lon) : 65536;
+    log("STREAMWORLD EDWG ready=%d tiles=%u loaded=%u bad=%u covered=%d full=%d etopo=%.6f raw=%.6f original=%.6f ground=%.6f weight=%.6f effective=%.6f",
+        t.Incremental() ? 1 : 0,dem ? dem->Tiles() : 0u,dem ? dem->Loaded() : 0u,dem ? dem->Bad() : 0u,
+        patch.covered ? 1 : 0,patch.weight==65536 ? 1 : 0,double(coarse)/65536.,double(patch.height)/65536.,
+        double(original)/65536.,datum,double(patch.weight)/65536.,double(patch.weight*background)/4294967296.);
 }
 
 inline Loaded LoadSite(const Reader& read,std::uint64_t fileSize,const PlaceBinding& place,

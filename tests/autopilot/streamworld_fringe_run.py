@@ -42,6 +42,7 @@ ROW = re.compile(r'(?:(range|edf41|edf41mp01|edf41mp02|edf5):)?([0-9]{1,5})')
 PLACE = re.compile(r'place:([a-z0-9_]{1,31})')
 KEY = re.compile(r'[A-Za-z0-9_-]+/[A-Za-z0-9_-]+')
 WORLDCOVER = 'Plugins/EDF6VehicleCrew.worldcover.bin'
+WORLDDEM = 'Plugins/EDF6VehicleCrew.worlddem.bin'
 COVER_LOG = re.compile(r'STREAMWORLD WorldCover ready=([01]) class=(-?\d+) lat=([-\d.]+) lon=([-\d.]+) '
                        r'resolved=(-?\d+) rgb=\((\d+),(\d+),(\d+)\)')
 
@@ -80,6 +81,52 @@ def stage_worldcover(source: Path, mods: Path, files: list[str]) -> dict:
     if info['sha256'] != info['before_sha256']:
         files.append(f'{source}={WORLDCOVER}')
     return info
+
+
+def stage_dem(source: Path, mods: Path, files: list[str], settings: list[str]) -> dict:
+    import worlddem_fetch as dem
+    values = {k.strip().lower():v for item in settings for k,_,v in (item.partition('='),)}
+    if values.get('earthrange') != '1' or not {'earthlatitude','earthlongitude'} <= values.keys():
+        raise ValueError('DEM verification requires an explicit EarthRange coordinate')
+    source = source.resolve(strict=True)
+    if '=' in str(source) or any(item.partition('=')[2].replace(chr(92),'/').casefold() == WORLDDEM.casefold()
+                                 for item in files):
+        raise ValueError('invalid or repeated elevation fixture')
+    info = dem.read_center(source,float(values['earthlatitude']),float(values['earthlongitude']))
+    info.update(sha256=digest(source),before_sha256=digest(mods / WORLDDEM))
+    if not info['sha256']:
+        raise FileNotFoundError(source)
+    if info['sha256'] != info['before_sha256']:
+        files.append(f'{source}={WORLDDEM}')
+    return info
+
+
+def observe_dem(text: str, observed: dict, archive: dict) -> None:
+    """Compare with the staged bytes at the actual float32 configuration coordinate."""
+    rows = re.findall(r'STREAMWORLD EDWG ([^\r\n]+)', text)
+    earth = re.findall(r'STREAMWORLD Earth range lat=([-\d.]+) lon=([-\d.]+) ground=([-\d.]+)',text)
+    signals = ('ready','tiles','loaded','bad','covered','full','etopo','raw','original','ground','weight','effective')
+    samples = []
+    if len(rows) == 1 and len(earth) == 1:
+        row = {k:float(v) for k,v in re.findall(r'\b(\w+)=(-?\d+(?:\.\d+)?)(?=\s|$)',rows[0])}
+        if all(k in row and math.isfinite(row[k]) for k in signals):
+            lat,lon,h = map(float,earth[0])
+            samples.append(row)
+            if (abs(lat-archive['lat']) > 0.000001 or abs(lon-archive['lon']) > 0.000001 or
+                    abs(row['ground']-h) > .002 or abs(archive['raw_m']-row['raw']) > .002 or
+                    row['tiles'] != archive['tiles'] or not 1 <= row['loaded'] <= row['tiles'] or row['bad'] != 0 or
+                    any(row[k] != 1 for k in ('ready','full','covered','weight','effective')) or
+                    abs(row['ground']-row['raw']) > .002):
+                observed['problems'].append('elevation did not match the requested full-resolution grid')
+    if not samples:
+        observed['problems'].append('missing or ambiguous elevation or origin measurement')
+    floors = [tuple(map(float,v)) for v in re.findall(
+        r'STREAMWORLD under the player .*?ray ([-\d.]+) \(a pool block\).*? surface ([-\d.]+).*?feet ([-\d.]+)',text)]
+    grounded = [p for p in floors if abs(p[1]-p[0]) <= .035 and abs(p[1]-p[2]) <= .15]
+    if not grounded:
+        observed['problems'].append('no verified native ground contact at the geographic spawn')
+    observed['worlddem'] = dict(samples=samples,ground_hits=len(grounded),landing=grounded[-1] if grounded else None,
+                                dry_map='WATER no water here: 0 water area(s) on the map' in text)
 
 
 def observe_worldcover(text: str, observed: dict, required: bool) -> None:
@@ -242,6 +289,8 @@ def report(out: Path) -> int:
                                                 result.get('battle_angle',0), result.get('battle_return',False), result.get('battle_round_sync',False))
             previous = previous + result['crossing']['problems']
         row.update(analyze(file.read_text(encoding='utf-8', errors='replace'), target))
+        if result.get('worlddem'):
+            observe_dem(file.read_text(encoding='utf-8', errors='replace'),row,result['worlddem'])
         row['problems'] = list(dict.fromkeys(previous + row['problems']))
     lifecycle(result, text)
     for i, span in enumerate(result['atlas_lifetimes']):
@@ -321,8 +370,8 @@ def main() -> int:
     ap.add_argument('--pressure-floor', action='store_true', help='full-pool test using 160 synthetic contact tiles with real native collision')
     ap.add_argument('--reserve-floor', action='store_true', help='isolated native terrain-body creation, edit, rebase and removal check')
     ap.add_argument('--battle-crossing', action='store_true', help='crossing with continuous native rear-actor checks')
-    ap.add_argument('--battle-distance', type=int, choices=(180000, 320000, 480000, 500000, 510000, 600000, 700000, 720000),
-                    default=180000, help='outbound route length in metres, limited to 510 km on each axis')
+    ap.add_argument('--battle-distance', type=int, choices=(180000, 320000, 480000, 500000, 510000, 512000, 516000, 600000, 700000, 720000, 728000),
+                    default=180000, help='outbound route length in metres, limited to 516 km on each axis')
     ap.add_argument('--battle-angle', type=int, default=0, help='degrees from positive X towards positive Z, 0 to 359')
     ap.add_argument('--battle-return', action='store_true', help='fly home after the 50 s observation and verify the original squad')
     ap.add_argument('--battle-round-sync', action='store_true',
@@ -339,6 +388,7 @@ def main() -> int:
     ap.add_argument('--shot-interval', default=8., type=float, help='seconds between captures, at least 1')
     ap.add_argument('--shots', action='store_true', help='off-screen captures of the game window only')
     ap.add_argument('--ini', action='append', default=[])
+    ap.add_argument('--worlddem', type=Path, help='temporarily mount and verify an EDWG v1 height archive')
     ap.add_argument('--worldcover', type=Path, help='temporarily mount an EDWC v1 land-cover archive and verify restoration')
     group = ap.add_mutually_exclusive_group()
     group.add_argument('--installed', action='store_true')
@@ -390,8 +440,8 @@ def main() -> int:
         ap.error('--battle-round-sync needs --battle-return and --battle-distance of at least 320000')
     angle = math.radians(args.battle_angle)
     axial = max(abs(math.cos(angle)), abs(math.sin(angle)))
-    if args.battle_distance * axial > 510000.0001:
-        ap.error('route exceeds 510 km on a horizontal axis, choose a shorter distance or a diagonal heading')
+    if args.battle_distance * axial > 516000.0001:
+        ap.error('route exceeds 516 km on a horizontal axis, choose a shorter distance or a diagonal heading')
     if args.battle_crossing:
         args.crossing = True
         if args.battle_engagement or args.battle_angle or args.battle_distance > 180000:
@@ -417,6 +467,9 @@ def main() -> int:
         args.timeout = max(args.timeout, 170)
     if args.crew and not args.crew.is_file():
         ap.error('missing crew DLL')
+    if args.worlddem and (not args.worlddem.is_file() or rows != ['range:0'] or not args.crew
+                          or args.crossing or args.earth_excursion or args.excursion):
+        ap.error('--worlddem needs a file, --crew and --rows range:0 without other travel commands')
     if args.worldcover and not args.worldcover.is_file():
         ap.error('missing WorldCover archive')
     if args.stay < 8 or args.timeout < 10:
@@ -463,6 +516,10 @@ def main() -> int:
                     result['active_sha256'] = digest(plugin)
                     if result['active_sha256'] != result['crew_sha256']:
                         raise RuntimeError('active DLL differs from the requested build')
+                    if heights := result.get('worlddem'):
+                        heights['active_sha256'] = digest(mods / WORLDDEM)
+                        if heights['active_sha256'] != heights['sha256']:
+                            raise RuntimeError('active elevation file differs from the requested file')
                     if cover := result.get('worldcover'):
                         cover['active_sha256'] = digest(mods / WORLDCOVER)
                         if cover['active_sha256'] != cover['sha256']:
@@ -538,7 +595,7 @@ def main() -> int:
                                 mode += ' projectiles=1' + (' seam=1' if args.floor_seam else '')
                             speed = 800 if args.battle_crossing or floor_checks else 600
                             if args.battle_engagement:
-                                speed = math.floor(8000 / axial) if distance > 510000 else 8000 if distance >= 320000 else 4000
+                                speed = math.floor(8000 / axial) if distance > 516000 else 8000 if distance >= 320000 else 4000
                             drive.command(game, f'probe streamworld straight dist={distance} speed={speed} alt=110 shiftat=24576' + mode, gate)
                             finish = time.monotonic()+args.timeout
                             while gate.state == drive.Gate.OPEN and time.monotonic() < finish:
@@ -593,6 +650,8 @@ def main() -> int:
                             earth = target['map'] == sw.RANGE_MAP and ('STREAMWORLD Earth range lat=' in text or
                                     any(s.strip().lower() == 'earthrange=1' for s in args.ini))
                             observe_worldcover(text,observed,earth)
+                        if args.worlddem:
+                            observe_dem(text,observed,result['worlddem'])
                         result['entries'].append(dict(target=target, entered=entered, **observed))
                         print('verified' if not observed['problems'] else observed['problems'], flush=True)
                         with (out / 'vehiclecrew.log').open('ab') as f:
@@ -611,11 +670,14 @@ def main() -> int:
                     raise FileNotFoundError(plugin)
                 if args.worldcover:
                     result['worldcover'] = stage_worldcover(args.worldcover,mods,files)
+                if args.worlddem:
+                    result['worlddem'] = stage_dem(args.worlddem,mods,files,args.ini)
                 result['crew_sha256'] = digest(args.crew or plugin)
                 result['source'] = 'installed' if args.installed else 'temporary'
                 paths = ['Plugins/EDF6VehicleCrew.ini', 'Plugins/EDF6VehicleCrew.dll',
                          *('Plugins/' + drive.NAME + ext for ext in (*drive.SESSION_EXTS, '.session.json')),
-                         *(item.partition('=')[2] for item in files), *((WORLDCOVER,) if args.worldcover else ())]
+                         *(item.partition('=')[2] for item in files), *((WORLDCOVER,) if args.worldcover else ()),
+                         *((WORLDDEM,) if args.worlddem else ())]
                 before = {key: digest(mods / key) for key in dict.fromkeys(paths)}
                 settings = ('Debug=1', *(('RangePlace=1',) if args.crossing else ()), 'GpuFxProbe=1', 'PerfProbe=0', 'WindSound=1',
                             'TerrainDestruction=1', 'StreamWorldProps=1', *args.ini,
@@ -636,6 +698,11 @@ def main() -> int:
                         f.write(tail)
                     if error := FAULT.search(tail.decode('utf-8', 'replace')):
                         result.setdefault('error', error[0])
+                if heights := result.get('worlddem'):
+                    heights['restored_sha256'] = digest(mods / WORLDDEM)
+                    heights['restored'] = heights['restored_sha256'] == heights['before_sha256']
+                    if not heights['restored']:
+                        result.setdefault('error', 'the original elevation file was not restored')
                 if cover := result.get('worldcover'):
                     cover['restored_sha256'] = digest(mods / WORLDCOVER)
                     cover['restored'] = cover['restored_sha256'] == cover['before_sha256']

@@ -312,6 +312,9 @@ inline Shift DecideBattle(const Reading& r,const Field& f,const Extent& all,cons
 // that square and enter it before the host publishes the next origin.
 struct FlightBounds {
     Extent sweep;
+    // At the final lattice pitches no part of a projectile may be
+    // trimmed to the old window to manufacture a feasible origin.
+    Extent completeSweep;
     unsigned seen=0,inside=0;
     double seconds=2./60.;
     void Cadence(double tick) noexcept {
@@ -332,6 +335,11 @@ struct FlightBounds {
             pad[i]=std::abs(double(radius))+std::abs(double(a[j]))*seconds*seconds;
             end[i]=double(p[j])+v[j]*seconds;
         }
+        const double firstX=previous ? previous[0] : p[0],firstZ=previous ? previous[2] : p[2];
+        completeSweep.Add(now.x+(std::min)(firstX,(std::min)(double(p[0]),end[0]))-pad[0],
+                          now.z+(std::min)(firstZ,(std::min)(double(p[2]),end[1]))-pad[1]);
+        completeSweep.Add(now.x+(std::max)(firstX,(std::max)(double(p[0]),end[0]))+pad[0],
+                          now.z+(std::max)(firstZ,(std::max)(double(p[2]),end[1]))+pad[1]);
         // The same time interval must intersect both axes. In type 0
         // the pending sweep may span multiple simulation steps when
         // +BC4 suppressed the previous contact dispatch.

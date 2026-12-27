@@ -5,7 +5,7 @@
 #pragma once
 
 namespace crew {
-namespace streamworld {struct OriginEpoch;struct FlightBounds;}
+namespace streamworld {struct OriginEpoch;struct FlightBounds;namespace limits {struct Bodies;}}
 // Raw pointers are used only inside a single game-thread call. The
 // offline probe retains a WeakRef for the next tick's identity check.
 struct ShiftRound {
@@ -58,7 +58,10 @@ struct ShiftDone {
 bool StreamWorldMoveLocal(const float* off,ShiftDone* done,const streamworld::OriginEpoch& destination,
                           const streamworld::OriginEpoch* nativeFrom=nullptr) noexcept;
 // Every GameObject's local position, handed to `see`; how many.
-unsigned StreamWorldEachObject(void* ctx,void(*see)(void*,const float*)) noexcept;
+unsigned StreamWorldEachObject(void* ctx,void(*see)(void*,const float*),bool* complete=nullptr) noexcept;
+// Before publishing an outermost move, read both native rosters and
+// their current generation, centre plus residual and expanded bounds.
+bool StreamWorldBodyBounds(const streamworld::OriginEpoch& now,streamworld::limits::Bodies& out) noexcept;
 // Where a car's hull stands in world 0 (its body's origin, local) and which way it points (radians about up): the probes'. False: unread.
 bool StreamWorldCarPose(unsigned char* car,double* local,float* yaw) noexcept;
 }  // namespace crew

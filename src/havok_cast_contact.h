@@ -12,6 +12,7 @@ constexpr unsigned kMaxCommands=1024;
 struct Contacts {
     unsigned peer=0,other=0,peerKey=0,selfKey=0,matched=0,scanned=0;
     bool partial=false;
+    float hit[3]{},normal[3]{};
 };
 
 template<class T> T Read(const unsigned char* p,unsigned offset) noexcept {
@@ -48,8 +49,13 @@ inline Contacts Inspect(const unsigned char* range,unsigned total,unsigned body)
                 if(id && (id&0xFFFFFFu)!=0xFFFFFFu) {
                     if(!out.matched) {
                         out.peer=id;
-                        out.peerKey=Read<unsigned>(cmd,0x74);
-                        out.selfKey=Read<unsigned>(cmd,0x78);
+                        // The body IDs and leaf keys have opposite orders.
+                        // 0xEC73BB checks EBX (+0x74) against the current
+                        // body's cached leaf, not the other endpoint.
+                        out.selfKey=Read<unsigned>(cmd,0x74);
+                        out.peerKey=Read<unsigned>(cmd,0x78);
+                        std::memcpy(out.hit,cmd+0x10,sizeof out.hit);
+                        std::memcpy(out.normal,cmd+0x20,sizeof out.normal);
                     } else if(!out.other && out.peer!=id)out.other=id;
                     ++out.matched;
                 }

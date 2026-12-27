@@ -604,7 +604,7 @@ SWRUN straight done flown=180000 shifts=1 epoch=1 samples=3"""
         import math
         def scenario(distance, angle, home):
             ux, uz = math.cos(math.radians(angle)), math.sin(math.radians(angle))
-            speed = math.floor(8000/max(abs(ux), abs(uz))) if distance > 510000 else 8000
+            speed = math.floor(8000/max(abs(ux), abs(uz))) if distance > 516000 else 8000
             lines = [f'SWRUN straight start dist={distance} speed={speed} shiftat=24576 x=-12 z=4 engage=1 hit=0 '
                      f'landing_v=2 angle={angle} dir_x={ux:.9f} dir_z={uz:.9f} return={int(home)}']
             epoch = count = 0
@@ -612,6 +612,9 @@ SWRUN straight done flown=180000 shifts=1 epoch=1 samples=3"""
             def shift(x,z):
                 nonlocal epoch
                 epoch += 1
+                if distance in (516000,728000):
+                    lines.append(f'SWEDGE epoch={epoch} roots=42 held=25 spare=0 worlds=2 added=250 moving=111 groups=2 fixed=4 '
+                                 'shots=20 anchor_room=2148.0000 body_room=3100.0000 flight_room=2684.3000 protected=2148.0000')
                 lines.extend([f'SWFLIGHT epoch={epoch} seen=20 inside=16 margin=12.5',
                               f'SWPRECISION epoch={epoch} blocks=255 moved=1 measured=762 lost=0 native_mm=0.000004 '
                               'projection_mm=7.8125 second_out=0',
@@ -649,8 +652,8 @@ SWRUN straight done flown=180000 shifts=1 epoch=1 samples=3"""
                 lines.append('SWRETURN done epoch=2 x=-12 z=4 origin_x=0 origin_z=0 gap=0')
             lines.append(f'SWRUN straight done flown={distance} shifts={epoch} epoch={epoch} samples={count+1}')
             return '\n'.join(lines)
-        for distance, angle, home in [(500000, 0, False), (510000, 270, True),
-                                      (720000, 45, True), (720000, 225, True)]:
+        for distance, angle, home in [(500000, 0, False), (510000, 270, True), (512000, 90, True),
+                                      (516000, 0, True), (728000, 45, True), (720000, 45, True), (720000, 225, True)]:
             data = scenario(distance, angle, home)
             def check(text):
                 return tour.crossing_stats(text, False, distance, battle_engagement=True,
@@ -659,7 +662,13 @@ SWRUN straight done flown=180000 shifts=1 epoch=1 samples=3"""
             self.assertFalse(good['problems'])
             self.assertEqual(good['rear']['route']['angle'], angle)
             self.assertEqual(good['rear']['engagement']['destination']['overlapping_samples'], 1)
-            self.assertLessEqual(good['rear']['route']['outbound']['max_axis_metres'], 510000)
+            self.assertLessEqual(good['rear']['route']['outbound']['max_axis_metres'], 516000)
+            if distance in (516000,728000):
+                self.assertEqual(good['rear']['boundary']['minimum_m'],2148)
+                for before,after in [('SWEDGE epoch=', 'missing epoch='),('moving=111','moving=0'),('worlds=2','worlds=1'),
+                                     ('protected=2148','protected=2047'),('shots=20','shots=21'),
+                                     ('anchor_room=2148','anchor_room=2348'),('body_room=3100','body_room=1922')]:
+                    self.assertTrue(check(data.replace(before,after))['problems'],before)
             self.assertEqual(good['rear']['flights']['checked'], 32 if home else 16)
             for before, after in [(f'angle={angle} ', 'angle=67 '), ('dir_x=', 'wrong='),
                                   ('flight_out=0', 'flight_out=1'), ('flight_mm=7.8125', 'flight_mm=7.814'),

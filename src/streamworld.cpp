@@ -43,6 +43,7 @@
 #include "streamworld_net.h"
 #include "streamworld_props.h"
 #include "streamworld_origin.h"
+#include "streamworld_origin_limits.h"
 #include "streamworld_outer.h"
 #include "ai_obstacle.h"
 #include "aistep_probe_logic.h"
@@ -331,7 +332,7 @@ sw::OriginEpoch shiftTo;
 double shiftFrom=sw::kShiftFrom;       // the straight flight's probe lowers it
 ULONGLONG noRoomSaidAt=0;
 int lastRounds=0;                      // the last tick's rounds in flight (AddShells)
-struct Field { sw::Extent players;int others=0;bool complete=false;sw::Extent actors; };
+struct Field { sw::Extent players;int others=0;bool complete=false;sw::Extent actors,previousPlayers; };
 bool playerPut=false;                  // this tick's ShiftOrigin put the player somewhere else (sw::Reading::put)
 Field field;                           // the last tick's (AddUnits)
 std::shared_ptr<const sw::GroundState> edits=std::make_shared<sw::GroundState>();
@@ -1513,7 +1514,8 @@ void AddUnits(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& held) {
         scan.ground.actors.insert(lastGround.actors.begin(),lastGround.actors.end());
         scan.ground.players.insert(lastGround.players.begin(),lastGround.players.end());
     }
-    field=Field{scan.where,static_cast<int>(scan.foes+scan.allies),complete,scan.actors};
+    field=Field{scan.where,static_cast<int>(scan.foes+scan.allies),complete,scan.actors,
+                field.complete ? field.players : sw::Extent{}};
     scan.ground.Append(foci,held,standing);
     streamnav::Approaches(bodiesNow,scan.window,scan.ground,foci,GameMs());
     lastGround=std::move(scan.ground);
@@ -2858,7 +2860,7 @@ void StraightStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) n
     probe.fx=probe.fromX+probe.s*dirX;
     probe.fz=probe.fromZ+probe.s*dirZ;
     if(probe.req.battle && (!sw::InWindow(CurrentWindow(),sw::BlockOf(probe.fx,probe.fz)) ||
-       (std::max)(std::abs(probe.fx-origin.x),std::abs(probe.fz-origin.z))>HavokHalf()-sw::kContactMargin)) {
+       !sw::limits::CanStand({originEpoch,origin.x,origin.z,battleBlocks},HavokHalf(),probe.fx,probe.fz))) {
         Log("SWLIMIT s=%.1f origin_x=%.1f origin_z=%.1f half=%.0f epoch=%u held=%zu slots=%d",
             probe.s,origin.x,origin.z,HavokHalf(),originEpoch,lastHeld.size(),GroundSlots());
         ProbeStop("straight: refused to move a player outside the protected physics window");
@@ -3389,31 +3391,75 @@ void DecideShift() noexcept {
         GameMs()<probe.towAt+47500 && !InSession();
     if(put || f.calls || (!requested && !sync && !sw::ContactPressure(field.actors,now,HavokHalf())) || !StreamWorldShiftReady())return;
     // everything of the game that is in the box stays in it
-    struct All { sw::Extent of;double half; } all{field.players,static_cast<double>(HavokHalf())};
+    struct All { sw::Extent of;double half;bool valid=true; } all{field.players,static_cast<double>(HavokHalf())};
     all.of.Include(field.actors);
-    StreamWorldEachObject(&all,[](void* c,const float* p) {
+    bool known=false;
+    const auto roots=StreamWorldEachObject(&all,[](void* c,const float* p) {
         auto& a=*static_cast<All*>(c);
         if(std::fabs(p[0])<=a.half && std::fabs(p[2])<=a.half)a.of.Add(p[0]+origin.x,p[2]+origin.z);
-    });
+        else a.valid=false;
+    },&known);
+    const bool exact=!hasMission && sw::limits::Needed(now,all.half,field.players,all.of);
+    sw::limits::Contacts contacts;
+    if(exact) {
+        if(!known || !roots || !all.valid) {
+            if(!noRoomSaidAt || GameMs()-noRoomSaidAt>=60000) {
+                noRoomSaidAt=GameMs();
+                Log("SWEDGE held scene=%d registered=%u inside=%d",known ? 1 : 0,roots,all.valid ? 1 : 0);
+            }
+            return;
+        }
+        contacts.AddActors(all.of);
+        for(const auto k:lastGround.actors)contacts.AddTile(k,true);
+        for(const auto k:lastHeld)contacts.AddTile(k,false);
+        for(const auto& item:reservefloor::residents)contacts.AddTile(item.first,false);
+    }
     sw::OriginEpoch next;
-    const sw::Shift s=sw::DecideBattle({field.players,field.complete,put},f,all.of,now,mission,all.half,shiftFrom,&next);
+    const auto s=exact ? sw::limits::Plan(field.players,contacts.anchors,f,now,shiftFrom,next,field.previousPlayers) :
+        sw::DecideBattle({field.players,field.complete,put},f,all.of,now,mission,all.half,shiftFrom,&next);
     const bool observe=sync && s!=sw::Shift::kMove;
     if(s==sw::Shift::kMove || observe) {
         ShiftRound sample;
         WeakRef identity;
         double distance=0.;
-        if(lastRounds && (observe || next.x!=now.x || next.z!=now.z)) {
+        if(exact || (lastRounds && (observe || next.x!=now.x || next.z!=now.z))) {
             sw::FlightBounds flight;
             flight.Cadence(shellTickSeconds);
             const bool complete=StreamWorldFlightBounds(now,all.half,flight,observe ? &sample : nullptr);
+            if(observe && (!complete || !sample.object))return;
+            if(exact) {
+                // Recheck a proposed movement against both actual body
+                // pools, including unowned bodies. Never scan them just
+                // because a stationary formation is spread over the map.
+                sw::limits::Bodies bodies;
+                const bool read=complete && StreamWorldBodyBounds(now,bodies);
+                const auto required=contacts.Required(bodies.bounds,flight.completeSweep);
+                const bool fit=read && (observe ? sw::limits::Observe(now,required,flight,field.players,f,shiftFrom,next) :
+                    sw::limits::Plan(field.players,required,f,now,shiftFrom,next,field.previousPlayers)==sw::Shift::kMove);
+                if(!fit) {
+                    if(!noRoomSaidAt || GameMs()-noRoomSaidAt>=60000) {
+                        noRoomSaidAt=GameMs();
+                        Log("SWEDGE held census=%d worlds=%u moving=%u groups=%u fixed=%u shots=%u",
+                            read ? 1 : 0,bodies.worlds,bodies.moving,bodies.boxes,bodies.attached,flight.seen);
+                    }
+                    return;
+                }
+                if(probe.run==Run::kStraight && probe.req.battle) {
+                    Log("SWEDGE epoch=%u roots=%u held=%zu spare=%zu worlds=%u added=%u moving=%u groups=%u fixed=%u shots=%u "
+                        "anchor_room=%.4f body_room=%.4f flight_room=%.4f protected=%.4f",next.epoch,roots,lastHeld.size(),
+                        reservefloor::residents.size(),bodies.worlds,bodies.added,bodies.moving,bodies.boxes,bodies.attached,flight.seen,
+                        all.half-contacts.anchors.Reach(next.x,next.z),all.half-bodies.bounds.Reach(next.x,next.z),
+                        all.half-flight.completeSweep.Reach(next.x,next.z),all.half-required.Reach(next.x,next.z));
+                }
+            } else if(observe && !sw::RoundObservation(all.of,flight,now,all.half,next))return;
             if(observe) {
-                if(!complete || !sample.object || !sw::RoundObservation(all.of,flight,now,all.half,next))return;
                 identity=ObjRef::Of(sample.object);
                 if(!objref::ExistsHeld(identity))return;
                 distance=std::hypot(sample.x+now.x-probe.fx,sample.z+now.z-probe.fz);
                 if(distance<probe.req.dist-1000.)return;
             }
-            const bool safe=complete && sw::ProtectFlight(all.of,field.players,mission,flight,now,all.half,next);
+            const bool safe=complete && (exact ? sw::KeepsIn(flight.completeSweep,next.x,next.z,all.half) :
+                sw::ProtectFlight(all.of,field.players,mission,flight,now,all.half,next));
             if(!safe) {
                 if(!noRoomSaidAt || GameMs()-noRoomSaidAt>=60000) {
                     noRoomSaidAt=GameMs();
@@ -4419,11 +4465,12 @@ void StreamWorldMapLoading(const wchar_t* dir,const wchar_t* name) noexcept {
             const double lat=Cfg().earthLatitude,lon=Cfg().earthLongitude;
             if(pack->Open())globe=sw::site::EarthRange([pack](std::uint64_t off,std::size_t n,unsigned char* dst){
                 return pack->Read(off,n,dst);
-            },pack->Size(),lat,lon,globeY,sw::site::OpenImagery(PackPath(dir)));
+            },pack->Size(),lat,lon,globeY,sw::site::OpenImagery(PackPath(dir)),sw::site::OpenWorldDem(PackPath(dir)));
             if(globe) {
                 hash=sw::site::Fnv(sw::site::Fnv(hash,&lat,sizeof lat),&lon,sizeof lon);
                 Log("STREAMWORLD Earth range lat=%.6f lon=%.6f ground=%.3f BlueMarble=%d decoded=%u",lat,lon,globeY,
                     globe->imagery ? 1 : 0,globe->imagery ? globe->imagery->Decoded() : 0);
+                sw::site::LogWorldDem(*globe,lat,lon,globeY,Log);
                 const bool hasCover=globe->imagery && globe->imagery->HasWorldCover();
                 const int rawClass=hasCover ? globe->imagery->WorldClass(lat,lon,true) : -1;
                 int resolved=-1;

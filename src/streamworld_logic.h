@@ -1214,6 +1214,7 @@ struct ProbeRequest {
     int slots=9,digs=3;
     double hold=10.0;   // s at least the focus holds still on its filled ring before it flies (then till the memory settles)
     double shiftAt=8192.0;   // straight
+    static constexpr double kAxisMetres=516000.;
     unsigned angle=0;          // degrees from positive world X towards Z
     bool roundSync=false;      // offline, observe a naturally fired round through a one-block rebase
     bool returnTrip=false;     // after the complete observation, revisit the same living squad
@@ -1347,11 +1348,11 @@ inline bool ParseProbe(const char* args,ProbeRequest& out,const char** why) {
         r.dirX=r.angle==90 || r.angle==270 ? 0. : std::cos(radians);
         r.dirZ=r.angle==0 || r.angle==180 ? 0. : std::sin(radians);
         const double axial=(std::max)(std::fabs(r.dirX),std::fabs(r.dirZ));
-        const double farthest=r.battle ? (r.terrainOnly ? 720000. : 200000.) : r.terrainOnly ? 120000. : 60000.;
+        const double farthest=r.battle ? (r.terrainOnly ? 728000. : 200000.) : r.terrainOnly ? 120000. : 60000.;
         // Preserve the proven per-axis speed and the contact margin.
-        // 720 km is a diagonal route, never 720 km along a single axis.
-        if(r.dist*axial>510000.0001)return fail("straight: route exceeds 510 km on a horizontal axis");
-        const double fastest=r.engage ? (r.dist>510000. ? 8000./axial : r.dist>=320000. ? 8000. : 4000.) : 800.;
+        // 728 km is a diagonal route, never 728 km along a single axis.
+        if(r.dist*axial>ProbeRequest::kAxisMetres+.0001)return fail("straight: route exceeds 516 km on a horizontal axis");
+        const double fastest=r.engage ? (r.dist>ProbeRequest::kAxisMetres ? 8000./axial : r.dist>=320000. ? 8000. : 4000.) : 800.;
         if(!(r.dist>0 && r.dist<=farthest) || !(r.speed>0 && r.speed<=fastest) || !(r.alt>=2 && r.alt<=2000) || !(r.shiftAt>=2048 && r.shiftAt<=32768))
             return fail("straight: invalid distance, speed, altitude or shift threshold");
     } else if(word("racetrack")) {

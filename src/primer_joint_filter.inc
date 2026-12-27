@@ -125,7 +125,10 @@ void Run(const Jet& j) noexcept {
     }
     const char* status=outcome==Result::applied ? "applied" : outcome==Result::already ? "already" :
         outcome==Result::restored ? "restored" : outcome==Result::failed ? "failed" : "rejected";
-    Log("PERF PRIMERJOINT owner=%08X first_body=%X group=%u status=%s stage=%s index=%u",
-        static_cast<unsigned>(reinterpret_cast<std::uintptr_t>(j.Vehicle())),s.parts[0].id,s.group,status,s.stage,s.index);
+    Log("PERF PRIMERJOINT owner=%08X first_body=%X group=%u status=%s stage=%s index=%u "
+        "before=%X,%X,%X,%X,%X,%X,%X,%X",
+        static_cast<unsigned>(reinterpret_cast<std::uintptr_t>(j.Vehicle())),s.parts[0].id,s.group,status,s.stage,s.index,
+        s.parts[0].filter,s.parts[1].filter,s.parts[2].filter,s.parts[3].filter,
+        s.parts[4].filter,s.parts[5].filter,s.parts[6].filter,s.parts[7].filter);
 }
 } // namespace jointtrial

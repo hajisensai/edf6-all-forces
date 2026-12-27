@@ -21,12 +21,14 @@
 #include "streamworld_shift_logic.h"
 #include "streamworld_shift_exposure.h"
 #include "streamworld_anchor.h"
+#include "streamworld_origin_limits.h"
 #include "streamworld_point.h"
 #include "streamworld_round_walk.h"
 #include "mission_point.h"
 #include "edf/patch.h"
 #include "creep_probe.h"
 #include "streamworld.h"
+#include "world.h"
 #include "mapbounds.h"
 #include "debug_spawn.h"
 #include "debug_spawn_api.h"
@@ -232,20 +234,24 @@ const unsigned char* NearestMoving(const unsigned char* h,const float* at) noexc
 }
 
 // The update list's GameObjects (the vehicle cast when `vehicles`), each once.
-template<class F> void ForEachGameObject(bool vehicles,F&& f) noexcept {
+template<class F> bool ForEachGameObject(bool vehicles,F&& f) noexcept {
     const auto sys=static_cast<const unsigned char*>(scene::ObjectManager());
-    if(!sys || !Readable(sys+kUpdateList,0x18))return;
+    if(!sys || !Readable(sys+kUpdateList,0x18))return false;
     const auto list=At<unsigned char* const*>(sys,kUpdateList);
     const auto count=At<std::uint64_t>(sys,kUpdateCount);
-    if(!count || count>kMostObjects || !list || !Readable(list,static_cast<std::size_t>(count)*8))return;
+    if(!count || count>kMostObjects || !list || !Readable(list,static_cast<std::size_t>(count)*8))return false;
+    bool complete=true;
     for(std::uint64_t i=0;i<count;++i) {
         unsigned char* const o=list[i];
-        if(!o || !Readable(o,kPosition+12,true) || (At<unsigned char>(o,scene::kObjFlags)&scene::kObjDeleted))continue;
+        if(!o)continue;
+        if(!Readable(o,kPosition+12,true)){complete=false;continue;}
+        if(At<unsigned char>(o,scene::kObjFlags)&scene::kObjDeleted)continue;
         void* cast=nullptr;
         __try { cast=reinterpret_cast<CastFn>(image+kCast)(o,0,image+kSceneObjectType,image+(vehicles?kVehicleType:kGameObjectType),0); }
-        __except(EXCEPTION_EXECUTE_HANDLER) { cast=nullptr; }
+        __except(EXCEPTION_EXECUTE_HANDLER) { cast=nullptr;complete=false; }
         f(o,cast==o);
     }
+    return complete;
 }
 
 bool VehicleLive(const unsigned char* tank) noexcept {
@@ -1043,6 +1049,26 @@ static MotionLink ObserveLink(const unsigned char* world,const unsigned char* bo
     } __except(EXCEPTION_EXECUTE_HANDLER){return MotionLink::Unknown;}
 }
 
+// Motion property ids are local to one native world. A fresh sorted
+// scene root roster is also used to identify fixed sub-shapes of a
+// live GameObject. Do not keep unowned map placements as combatants.
+static bool MotionRoots(std::vector<std::uintptr_t>& roots) {
+    const auto* system=static_cast<const unsigned char*>(scene::ObjectManager());
+    const auto count=system && Readable(system+kUpdateCount,8) ? At<std::uint64_t>(system,kUpdateCount) : 0;
+    if(!count || count>kMostObjects)return false;
+    roots.reserve(static_cast<std::size_t>(count));
+    bool complete=true;
+    const bool valid=ForEachGameObject(false,[&](unsigned char* o,bool gameObject) noexcept {
+        if(!gameObject)return;
+        if(roots.size()<roots.capacity())roots.push_back(reinterpret_cast<std::uintptr_t>(o));
+        else complete=false;
+    });
+    std::sort(roots.begin(),roots.end());
+    return complete && valid && !roots.empty() && Matches(kBodyProperty,kPropertyHead,sizeof kPropertyHead) &&
+        Readable(image+kWorldVtbl+kPropertySlot*8,8) &&
+        At<const void*>(image,kWorldVtbl+kPropertySlot*8)==image+kBodyProperty;
+}
+
 // Diagnostic only. Count the active bodies independently of the scene
 // object count. Knowing that a shape has no listed parent does not make
 // it debris, nor should a sleeping fragment automatically pin a sector.
@@ -1050,19 +1076,7 @@ static void ObserveMotions(unsigned char* const* holders,const float* by,std::ui
     LARGE_INTEGER start;QueryPerformanceCounter(&start);
     try {
         std::vector<std::uintptr_t> roots;
-        const auto* system=static_cast<const unsigned char*>(scene::ObjectManager());
-        const auto count=system && Readable(system+kUpdateCount,8) ? At<std::uint64_t>(system,kUpdateCount) : 0;
-        if(count<=kMostObjects)roots.reserve(static_cast<std::size_t>(count));
-        bool complete=count>0 && count<=kMostObjects;
-        ForEachGameObject(false,[&](unsigned char* o,bool gameObject) noexcept {
-            if(!gameObject)return;
-            if(roots.size()<roots.capacity())roots.push_back(reinterpret_cast<std::uintptr_t>(o));
-            else complete=false;
-        });
-        std::sort(roots.begin(),roots.end());
-        const bool property=complete && !roots.empty() && Matches(kBodyProperty,kPropertyHead,sizeof kPropertyHead) &&
-            Readable(image+kWorldVtbl+kPropertySlot*8,8) &&
-            At<const void*>(image,kWorldVtbl+kPropertySlot*8)==image+kBodyProperty;
+        const bool property=MotionRoots(roots);
         for(int w=0;w<2;++w) {
             const auto* world=holders[w];
             if(!world)continue;
@@ -1517,10 +1531,58 @@ bool StreamWorldFlightBounds(const streamworld::OriginEpoch& now,double half,str
     return n==stop && !walk.Truncated() && visits==count;
 }
 
-unsigned StreamWorldEachObject(void* ctx,void(*see)(void*,const float*)) noexcept {
+unsigned StreamWorldEachObject(void* ctx,void(*see)(void*,const float*),bool* complete) noexcept {
     unsigned n=0;
-    ForEachGameObject(false,[&](unsigned char* o,bool is) noexcept { if(is){see(ctx,reinterpret_cast<const float*>(o+kPosition));++n;} });
+    const bool good=ForEachGameObject(false,[&](unsigned char* o,bool is) noexcept {
+        if(is){see(ctx,reinterpret_cast<const float*>(o+kPosition));++n;}
+    });
+    if(complete)*complete=good;
     return n;
+}
+
+bool StreamWorldBodyBounds(const streamworld::OriginEpoch& now,streamworld::limits::Bodies& out) noexcept {
+    if(!streamworld::limits::Tier(now,HavokHalf()))return false;
+    FlushObjectUpdates();
+    std::vector<std::uintptr_t> roots;
+    try {if(!MotionRoots(roots))return false;}
+    catch(...){return false;}
+    for(int w=0;w<2;++w) {
+        const auto* world=Holder(w);
+        if(!world)return false;
+        const auto count=BodyCount(world);
+        if(count!=At<std::uint32_t>(world,kBodyCount))return false;
+        const auto bounds=BoundsOf(world);
+        for(const int j:{0,2})if(bounds.lo[j]!=-streamworld::limits::kHalf ||
+                                 bounds.hi[j]!=streamworld::limits::kHalf)return false;
+        ++out.worlds;
+        const auto* base=At<const unsigned char*>(world,kBodies);
+        for(std::uint32_t i=0;i<count;++i) {
+            const auto* b=base+std::size_t{i}*kBodySize;
+            const auto flags=At<std::uint32_t>(b,kBodyFlags);
+            if(!(flags&3u) || !b[0x88])continue;
+            const auto id=streamworld::ActiveBodyId(i,At<std::uint32_t>(b,kBodyId),flags,true);
+            if(id==streamworld::kNoBodyId)return false;
+            ++out.added;
+            const bool worldBox=WorldBoxOf(b)!=nullptr;
+            // Ordinary fixed ground is anchored per held tile, including
+            // reserve residents. Compound world boxes move their shape
+            // rather than their carrier, so cover their expanded AABB.
+            const bool fixed=(flags&1u)!=0;
+            if(fixed && !worldBox) {
+                const auto link=ObserveLink(world,b,id,roots);
+                if(link==MotionLink::Unknown || link==MotionLink::Stale)return false;
+                if(link!=MotionLink::Listed)continue;
+            }
+            float lo[3],hi[3];
+            swshift::AabbOf(reinterpret_cast<const float*>(b+kBodyAabb),lo,hi);
+            if(!out.Include(now,reinterpret_cast<const float*>(b+kBodyPos),
+                            reinterpret_cast<const float*>(b+kBodyShift),lo,hi,worldBox,fixed) ||
+               At<std::uint32_t>(b,kBodyId)!=id || !b[0x88])return false;
+        }
+        if(world!=Holder(w) || base!=At<const unsigned char*>(world,kBodies) ||
+           count!=At<std::uint32_t>(world,kBodyCount))return false;
+    }
+    return out.worlds==2 && out.moving>0 && out.bounds.any;
 }
 
 bool StreamWorldCarPose(unsigned char* car,double* local,float* yaw) noexcept {

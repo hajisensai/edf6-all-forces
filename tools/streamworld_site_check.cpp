@@ -2,6 +2,8 @@
 // place files with the Python reference and compares:
 //   streamworld_site_check grid PACK STREAM GX GZ NX NZ STEP OUT   the ground at the 4 m grid points (GX + i*STEP, GZ + j*STEP),
 //                                                                  i64 2^-16 m, row by row; "loaded BYTES HASH" on stdout
+//   streamworld_site_check dem PACK EDWG LAT LON [LAT LON ...]    centre source weights and actual quantised height
+//   streamworld_site_check demblock PACK EDWG LAT LON BX BZ       full tile and two shared collision edges
 //   streamworld_site_check at PACK STREAM X Z [X Z ...]            Edits::Sample at world points, %.17g a line
 //   streamworld_site_check seams PACK STREAM BX BZ                 BuildBlock's samples of block (BX, BZ) and its east and north
 //                                                                  neighbours: the shared edges' largest difference
@@ -78,6 +80,48 @@ int main(int argc,char** argv) {
     }
     if(argc<4)return 2;
     File pack(argv[2]);
+    if((cmd=="dem" && argc>=6 && !(argc&1)) || (cmd=="demblock" && argc==8)) {
+        File extra(argv[3]);
+        auto dem=site::WorldDem::Open(extra.Read(),extra.size);
+        if(!dem && extra.f)dem=site::WorldDem::Rejected();
+        for(int at=4;at<argc;at+=2) {
+            double datum=0;
+            const double lat=std::atof(argv[at]),lon=std::atof(argv[at+1]);
+            const auto ground=site::EarthRange(pack.Read(),pack.size,lat,lon,datum,{},dem);
+            if(!ground)return Refused("invalid global origin");
+            site::LogWorldDem(*ground,lat,lon,datum,&std::printf);
+            GroundState state;state.SetBase(ground);
+            const double floor=SurfaceY(state,datum,0,0);
+            std::printf(" collision=%.6f\n",floor);
+            if(!std::isfinite(floor) || std::abs(floor-datum)>.032)return 1;
+            if(cmd=="demblock") {
+                const BlockKey key{int(n(6)),int(n(7))};
+                BlockBuild first,other;
+                BuildBlock(state,key,datum,first);
+                double error=0.,seam=0.;
+                unsigned clipped=0;
+                const auto height=[&](const BlockBuild& b,int i,int j) {
+                    return StoredLocal(b.q[std::size_t(j)*kSamples+i])+b.heightShift+datum;
+                };
+                for(int j=0;j<kSamples;++j)for(int i=0;i<kSamples;++i) {
+                    const auto q=first.q[std::size_t(j)*kSamples+i];
+                    clipped+=q==0 || q==65535;
+                    const double source=ground->At(BlockOriginX(key)+i*kCell,BlockOriginZ(key)+j*kCell);
+                    error=(std::max)(error,std::abs(source-height(first,i,j)));
+                }
+                BuildBlock(state,{key.x+1,key.z},datum,other);
+                for(int j=0;j<kSamples;++j)
+                    seam=(std::max)(seam,std::abs(height(first,kSamples-1,j)-height(other,0,j)));
+                BuildBlock(state,{key.x,key.z+1},datum,other);
+                for(int i=0;i<kSamples;++i)
+                    seam=(std::max)(seam,std::abs(height(first,i,kSamples-1)-height(other,i,0)));
+                std::printf("clipped=%u error=%.8f seam=%.8f loaded=%u bad=%u\n",clipped,error,seam,
+                            dem ? dem->Loaded() : 0u,dem ? dem->Bad() : 0u);
+                return clipped==0 && error<.032 && seam<.001 ? 0 : 1;
+            }
+        }
+        return 0;
+    }
     if(cmd=="origin" && argc==5) {
         double datum=0;
         const auto ground=site::EarthRange(pack.Read(),pack.size,std::atof(argv[3]),std::atof(argv[4]),datum);

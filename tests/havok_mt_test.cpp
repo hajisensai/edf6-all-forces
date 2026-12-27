@@ -140,6 +140,7 @@ void FullCastContacts() {
     const auto add=[&](unsigned char* cmd,unsigned current,unsigned other) {
         put(cmd,std::uint16_t{0x80});put(cmd+2,0x50400u);
         put(cmd+8,other);put(cmd+12,current);put(cmd+0x74,0xABu);put(cmd+0x78,0xCDu);
+        put(cmd+0x10,25.5f);put(cmd+0x14,-42.f);put(cmd+0x24,1.f);
     };
     const auto* block=first;
     const auto* next=second;
@@ -154,7 +155,8 @@ void FullCastContacts() {
     add(second+0x1A0,me,remote);
     const auto a=Inspect(range,16,me);
     Expect(a.scanned==4 && !a.partial && a.matched==2 && a.peer==peer && !a.other,"new full-cast events only");
-    Expect(a.peerKey==0xAB && a.selfKey==0xCD,"shape keys in native body order");
+    Expect(a.peerKey==0xCD && a.selfKey==0xAB,"shape key order is opposite the body ID order");
+    Expect(a.hit[0]==25.5f && a.hit[1]==-42.f && a.normal[1]==1.f,"event position and direction preserved");
     const auto b=Inspect(range,17,me);
     Expect(b.peer==peer && b.other==remote && b.matched==3,"additional distinct contact");
     const auto none=Inspect(range,12,me);
@@ -173,7 +175,8 @@ void FullCastContacts() {
     p.contacts=b;slot.Set(me);slot.Note(me,p);
     const auto copy=slot.Take(me).contacts;
     Expect(copy.peer==peer && copy.other==remote && copy.matched==3 && copy.scanned==5 &&
-           copy.peerKey==0xAB && copy.selfKey==0xCD && !copy.partial,"contact publication keeps IDs and shape keys");
+           copy.peerKey==0xCD && copy.selfKey==0xAB && !copy.partial,"contact publication keeps IDs and shape keys");
+    Expect(copy.hit[0]==25.5f && copy.hit[1]==-42.f && copy.normal[1]==1.f,"worker publishes both vectors");
     Expect(!slot.Take(me).contacts.peer,"no previous peer on the next step");
     p.contacts.matched=301;p.contacts.scanned=kMaxCommands;p.contacts.partial=true;
     slot.Note(me,p);

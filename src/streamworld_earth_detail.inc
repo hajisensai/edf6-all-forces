@@ -410,6 +410,11 @@ public:
         }
         return best;
     }
+    std::int64_t BackgroundWeight(const Earth& earth,double e,double n,double lat,double lon) const noexcept {
+        std::int64_t weight=65536;
+        Visit(earth,e,n,lat,lon,[&](const Point& p){weight=(weight*(65536-p.weight))>>16;});
+        return weight;
+    }
     std::int64_t Blend(const Earth& earth,double e,double n,double lat,double lon,std::int64_t coarse,int ignore=-1) const noexcept {
         try {
             Visit(earth,e,n,lat,lon,[&](const Point& p){

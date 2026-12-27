@@ -9,6 +9,7 @@
 #include "plugin_net_logic.h"
 #include "streamworld_net.h"
 #include "streamworld_anchor.h"
+#include "streamworld_origin_limits.h"
 #include "streamworld_shift_logic.h"
 #include "nav_changes.h"
 #include "support_protocol.h"
@@ -339,6 +340,185 @@ void SweepEndpoints() {
     FlightBounds flight;
     CHECK(flight.Add({},crew::bigworld::kPlaceHalf,pos,v,acc,1.f,from));
     CHECK(flight.seen==1 && flight.inside==1 && flight.sweep.lo[0]==-61437. && flight.sweep.hi[1]==11.);
+}
+
+void LastTierCoverage() {
+    namespace bw=crew::bigworld;
+    constexpr double half=limits::kHalf;
+    static_assert(limits::kAnchorCells==253 && limits::kGuaranteed==516096.);
+    // Shinjuku's measured spawn and rear envelope, enlarged slightly
+    // for a chassis and residual position. The former centre bound
+    // stopped these passes even though the complete neighbourhood fit.
+    for(int axis:{0,1})for(int sign:{-1,1}) {
+        const auto add=[&](Extent& e,double u,double v){e.Add(axis ? v : u,axis ? u : v);};
+        const auto key=[&](double u,double v){return axis ? BlockOf(v,u) : BlockOf(u,v);};
+        OriginEpoch now{9,axis ? 0. : sign*256000.,axis ? sign*256000. : 0.,255};
+        unsigned changes=0;
+        for(int frame=0;frame<=180;++frame) {
+            const double distance=480000.+400.*(frame<=90 ? frame : 180-frame);
+            const double along=sign*distance-12.;
+            Extent player;add(player,along,4.);
+            Extent actors=player;
+            add(actors,-830.125,-330.375);add(actors,260.125,560.);
+            limits::Contacts held;
+            held.AddActors(actors);
+            held.AddTile({-2,-2},false);held.AddTile({1,1},false);
+            const Field field{player.Reach(now.x,now.z),42,62,false,1};
+            OriginEpoch next;
+            if(limits::Needed(now,half,player,actors)) {
+                const auto answer=limits::Plan(player,held.anchors,field,now,24576.,next);
+                CHECK(answer!=Shift::kNoRoom);
+                if(answer==Shift::kMove) {
+                    CHECK(ValidOrigin(next) && next.epoch==now.epoch+1 && next.battleBlocks==255);
+                    ++changes;now=next;
+                }
+            }
+            CHECK(limits::CanStand(now,half,player.lo[0],player.lo[1]));
+            CHECK(KeepsIn(held.anchors,now.x,now.z,half));
+            if(frame!=90)continue;
+            CHECK(actors.Reach(now.x,now.z)>kMaxSafeReach);
+            CHECK((axis ? now.z : now.x)==(sign>0 ? 257024. : -258048.));
+            const Window window{{now.x,0.,now.z},half,bw::kStreamMargin};
+            for(const auto& centre:{key(along,4.),key(-830.125,-330.375),key(260.125,560.)}) {
+                for(int x=-2;x<=2;++x)for(int z=-2;z<=2;++z) {
+                    const BlockKey k{centre.x+x,centre.z+z};
+                    CHECK(InWindow(window,k));
+                    if(std::abs(x)<2 && std::abs(z)<2) {
+                        CHECK(std::abs(BlockOriginX(k)-now.x)<=half-kShiftRoom);
+                        CHECK(std::abs(BlockOriginZ(k)-now.z)<=half-kShiftRoom);
+                    }
+                }
+            }
+            // With one axis fully occupied, the optional witness can
+            // still use the other axis while every sweep is covered.
+            FlightBounds shots;
+            const float p[3]={static_cast<float>(-now.x),42.f,static_cast<float>(-now.z)};
+            const float v[3]={120.f,0.f,100.f},a[3]={0.f,-9.8f,0.f};
+            CHECK(shots.Add(now,half,p,v,a,3.f));
+            Extent bodies=actors;add(bodies,along+sign*60.,7.);
+            const Extent required=held.Required(bodies,shots.completeSweep);
+            CHECK(limits::Observe(now,required,shots,player,field,24576.,next));
+            CHECK((axis ? next.z : next.x)==(axis ? now.z : now.x));
+            CHECK(std::abs(next.x-now.x)+std::abs(next.z-now.z)==kBlock);
+            CHECK(KeepsIn(required,next.x,next.z,half));
+            // A moving body or an incoming shot can veto that exact
+            // candidate. Neither is clipped at the previous boundary.
+            Extent blocked=bodies;
+            add(blocked,(axis ? now.z : now.x)-sign*(limits::kRoom+.25),4.);
+            CHECK(limits::Plan(player,held.Required(blocked,shots.completeSweep),field,now,24576.,next)==Shift::kNoRoom);
+            FlightBounds returning;
+            float approach[3]{},velocity[3]{};
+            approach[axis*2]=-sign*262000.f;velocity[axis*2]=sign*120000.f;
+            CHECK(returning.Add(now,half,approach,velocity,a,30.f) && returning.inside==1);
+            CHECK(returning.completeSweep.Reach(now.x,now.z)>half);
+            CHECK(limits::Plan(player,held.Required(bodies,returning.completeSweep),field,now,24576.,next)==Shift::kNoRoom);
+            auto more=held;
+            more.AddTile(key(sign>0 ? -1024.25 : 1024.25,0.),true);
+            CHECK(limits::Plan(player,more.anchors,field,now,24576.,next)==Shift::kNoRoom);
+        }
+        CHECK(changes==1);
+    }
+    // The cell count theorem works for signed grid keys far from
+    // geographical zero. An additional cell is genuinely impossible.
+    for(int left:{-90000,-1025,-2,-1,0,1,133,120003})for(double sub:{0.,.0625,726.5,1023.9375}) {
+        const double x=left*kBlock+sub;
+        Extent pair;pair.Add(x,0);pair.Add(x+limits::kGuaranteed,0);
+        limits::Contacts held;held.AddActors(pair);
+        const OriginEpoch current{1,(left+252)*kBlock,0.,255};
+        CHECK(KeepsIn(held.anchors,current.x,0.,half));
+        CHECK(limits::CanStand(current,half,x,0.) && limits::CanStand(current,half,x+limits::kGuaranteed,0.));
+        CHECK(!limits::CanStand(current,half,(left+505)*kBlock,0.));
+        held.AddTile(BlockOf((left+505)*kBlock,0.),true);
+        OriginEpoch next;
+        CHECK(limits::Plan(pair,held.anchors,{258048.,5,6,false,1},current,kShiftFrom,next)==Shift::kNoRoom);
+    }
+    limits::Bodies bodies;
+    const OriginEpoch current{7,0.,0.,255};
+    float centre[3]={-259172.f,5.f,0.f},residual[3]={-1.f/256.f,0.f,0.f};
+    float low[3]={-259172.f,4.f,-1.f},high[3]={-259170.f,6.f,1.f};
+    CHECK(bodies.Include(current,centre,residual,low,high,false));
+    CHECK(!KeepsIn(bodies.bounds,0.,0.,half) && bodies.moving==1);
+    centre[0]=NAN;
+    CHECK(!bodies.Include(current,centre,residual,low,high,false));
+    centre[0]=0.;low[0]=-259173.f;
+    limits::Bodies groups;
+    CHECK(groups.Include(current,centre,residual,low,high,true));
+    CHECK(groups.boxes==1 && !KeepsIn(groups.bounds,0.,0.,half));
+    CHECK(groups.Include(current,centre,residual,low,high,false,true));
+    CHECK(groups.attached==1 && !groups.moving);
+    CHECK(!limits::Needed({1,0.,0.,127},bw::BattleHalf(127),groups.bounds,groups.bounds));
+}
+
+void LastTierHeadings() {
+    unsigned routes=0;
+    for(double metres:{320000.,480000.,500000.,510000.,512000.,516000.,600000.,700000.,720000.,728000.})
+        for(int heading=0;heading<360;++heading) {
+            const double radians=heading*3.14159265358979323846/180.;
+            const double x=metres*std::cos(radians),z=metres*std::sin(radians);
+            if((std::max)(std::abs(x),std::abs(z))>ProbeRequest::kAxisMetres+.0001)continue;
+            ++routes;
+            const double px=x-12.,pz=z+4.;
+            const OriginEpoch mid{9,std::round(.5*px/kBlock)*kBlock,std::round(.5*pz/kBlock)*kBlock,255};
+            Extent player;player.Add(px,pz);
+            Extent all=player;all.Add(-246.,-821.);all.Add(260.,260.);
+            limits::Contacts layer;
+            layer.AddActors(all);layer.AddTile({-2,-2},false);layer.AddTile({1,1},false);
+            const Field f{player.Reach(mid.x,mid.z),42,62,false,0};
+            OriginEpoch best=mid,pulse;
+            const auto action=limits::Plan(player,layer.anchors,f,mid,24576.,best);
+            CHECK(action!=Shift::kNoRoom && KeepsIn(layer.anchors,best.x,best.z,limits::kHalf));
+            CHECK(limits::CanStand(best,limits::kHalf,px,pz));
+            FlightBounds shots;
+            const float p[3]={static_cast<float>(-best.x),12.f,static_cast<float>(-best.z)};
+            const float v[3]={120.f,-3.f,156.f},a[3]={0.f,-9.8f,0.f};
+            CHECK(shots.Add(best,limits::kHalf,p,v,a,4.f));
+            const auto required=layer.Required(all,shots.completeSweep);
+            CHECK(limits::Observe(best,required,shots,player,f,24576.,pulse));
+            CHECK(std::abs(pulse.x-best.x)+std::abs(pulse.z-best.z)==kBlock);
+            CHECK(KeepsIn(required,pulse.x,pulse.z,limits::kHalf));
+            CHECK(limits::CanStand(pulse,limits::kHalf,px,pz));
+            OriginEpoch afterPulse;
+            CHECK(limits::Plan(player,required,f,pulse,24576.,afterPulse,player)==Shift::kStay);
+            const Window landing{{pulse.x,0.,pulse.z},limits::kHalf,crew::bigworld::kStreamMargin};
+            const auto target=BlockOf(px,pz);
+            CHECK(InWindow(landing,{target.x-2,target.z-2}) && InWindow(landing,{target.x+2,target.z+2}));
+        }
+    CHECK(routes==2304);
+}
+
+void CoMovingBattle() {
+    // Accumulated travel and simultaneous spread are not the same.
+    // This tests the numeric scheduler only, with no stationary unit,
+    // mission core or inactive player left in a distant theatre.
+    for(int sign:{-1,1}) {
+        OriginEpoch now;
+        unsigned shifts=0;
+        double worst=0.;
+        for(int km=0;km<=40075;++km) {
+            const double x=sign*km*1000.+.125;
+            const double z=sign*(130-std::abs((km%260)-130))*100.+.375;
+            Extent player;player.Add(x,z);
+            Extent group=player;group.Add(x-6200.125,z-400.25);group.Add(x+1100.5,z+2100.5);
+            const Field f{player.Reach(now.x,now.z),42,12,false,1};
+            OriginEpoch next;
+            const auto action=DecideBattle({player,true,false},f,group,now,{},kHalf,kShiftFrom,&next);
+            CHECK(action!=Shift::kNoRoom);
+            if(action==Shift::kMove) {
+                const float local[3]={static_cast<float>(x-now.x),0.f,static_cast<float>(z-now.z)};
+                const float v[3]={600.f,0.f,300.f},a[3]={0.f,-9.8f,0.f};
+                FlightBounds shots;
+                CHECK(shots.Add(now,kHalf,local,v,a,2.f) && ProtectFlight(group,player,{},shots,now,kHalf,next));
+                CHECK(next.epoch==now.epoch+1 && ValidOrigin(next) && !next.battleBlocks);
+                CHECK(KeepsIn(shots.completeSweep,next.x,next.z,kHalf));
+                float offset[4];ShiftOffset(now,next,offset);
+                CHECK(double(local[0]+offset[0])+next.x==x && double(local[2]+offset[2])+next.z==z);
+                now=next;++shifts;
+            }
+            worst=(std::max)(worst,group.Reach(now.x,now.z));
+            CHECK(KeepsIn(group,now.x,now.z,kHalf-2*kBlock));
+        }
+        CHECK(shifts>=800 && worst<kHalf-kContactMargin && std::abs(now.x)>40000000.);
+    }
 }
 
 void ConditionalFlight() {
@@ -914,6 +1094,9 @@ int main() {
     FlightCoverage();
     IncomingFlights();
     ConditionalFlight();
+    LastTierCoverage();
+    LastTierHeadings();
+    CoMovingBattle();
     SweepEndpoints();
     ObservationHeadings();
     MotionObservations();

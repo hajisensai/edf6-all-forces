@@ -52,6 +52,7 @@ public:
     File(const File&)=delete;
     File& operator=(const File&)=delete;
     ~File(){if(handle_!=INVALID_HANDLE_VALUE)CloseHandle(handle_);}
+    bool Opened() const noexcept {return handle_!=INVALID_HANDLE_VALUE;}
     std::uint64_t Size() const noexcept {
         LARGE_INTEGER n{};
         return handle_!=INVALID_HANDLE_VALUE && GetFileSizeEx(handle_,&n) && n.QuadPart>0 ? std::uint64_t(n.QuadPart) : 0;
@@ -88,6 +89,17 @@ inline std::shared_ptr<const EarthImage> OpenImageFile(const wchar_t* path,const
         const auto file=std::make_shared<image_detail::File>(path);
         return EarthImage::Open([file](std::uint64_t off,std::size_t n,unsigned char* p){return file->Read(off,n,p);},
                                 file->Size(),&image_detail::Decode,OpenCoverFile(cover),OpenWorldCover(raster));
+    } catch(...) {return {};}
+}
+inline std::shared_ptr<const WorldDem> OpenWorldDem(const std::wstring& heightPack) noexcept {
+    try {
+        const auto separator=heightPack.find_last_of(L"\\/");
+        const auto dir=heightPack.substr(0,separator==std::wstring::npos ? 0 : separator+1);
+        const auto file=std::make_shared<image_detail::File>((dir+L"EDF6VehicleCrew.worlddem.bin").c_str());
+        if(!file->Opened())return {};
+        auto reader=WorldDem::Open([file](std::uint64_t off,std::size_t n,unsigned char* p){return file->Read(off,n,p);},
+                                   file->Size());
+        return reader ? reader : WorldDem::Rejected();
     } catch(...) {return {};}
 }
 inline std::shared_ptr<const EarthImage> OpenImagery(const std::wstring& heightPack) noexcept {

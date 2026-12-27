@@ -839,7 +839,7 @@ def battle_route(lines: list[str], distance: int, requested: int, return_trip: b
     if (not 0 <= requested < 360 or cfg.get('angle') != requested or cfg.get('dist') != distance or
             cfg.get('return') != int(return_trip) or not {'x', 'z', 'dir_x', 'dir_z'} <= cfg.keys() or
             abs(cfg['dir_x']-dx) > 1e-7 or abs(cfg['dir_z']-dz) > 1e-7 or
-            distance*max(abs(dx), abs(dz)) > 510000.0001 or
+            distance*max(abs(dx), abs(dz)) > 516000.0001 or
             not 0 < cfg.get('speed', 0)*max(abs(dx), abs(dz)) <= 8000.001):
         errors.append('missing or inconsistent requested battle heading, distance or speed')
         return {}
@@ -1190,6 +1190,24 @@ def crossing_stats(text: str, require_tank: bool, distance: int = 54000, battle_
                 errors.append('a rebase left an active projectile uncovered or exceeded its projection tolerance')
             if battle_return and (not translated or not any(p.get('inside') for p in sweeps)):
                 errors.append('return test did not observe active rounds across a rebase')
+            edges = [_values(line) for line in lines if 'SWEDGE epoch=' in line]
+            axis = distance*max(abs(math.cos(math.radians(battle_angle))),abs(math.sin(math.radians(battle_angle))))
+            if axis > 2*(261220-4096) and not edges:
+                errors.append('no precise boundary check beyond the conservative actor span')
+            edge_epochs = set()
+            for e in edges:
+                epoch = e.get('epoch')
+                rooms = [e.get(k,-1) for k in ('anchor_room','body_room','flight_room','protected')]
+                if (not epoch or epoch in edge_epochs or epoch not in {m.get('epoch') for m in shifts}
+                        or e.get('worlds') != 2 or min(e.get(k,0) for k in ('roots','moving','added')) <= 0
+                        or min(e.get(k,-1) for k in ('held','spare','groups','fixed','shots')) < 0
+                        or e['moving']+e['groups']+e['fixed'] > e['added'] or not all(2048 <= r <= 261220 for r in rooms)
+                        or abs(min(rooms[:3])-rooms[3]) > .001
+                        or not any(f.get('epoch') == epoch and f.get('seen') == e['shots'] for f in sweeps)):
+                    errors.append('incomplete body census or invalid terrain, body or projectile clearance')
+                edge_epochs.add(epoch)
+            if edges:
+                rear['boundary'] = dict(records=edges, minimum_m=min(r.get('protected',-1) for r in edges))
             rear['flights'] = dict(forecasts=sweeps, checked=translated,
                                    maximum_error_mm=max((row.get('flight_mm',0) for row in shifts),default=None))
     if battle_engagement:

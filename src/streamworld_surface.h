@@ -609,9 +609,15 @@ inline int EarthMaterial(const std::uint8_t rgb[3],double ground,std::int64_t si
 inline void WorldLook(const site::SiteTerrain* data,const Surface* cover,double x,double z,double ground,
                       int* cls,std::uint8_t rgb[3],bool allowIO) noexcept {
     ElevationLook(ground,cls,rgb);
-    if(!data || !data->imagery || !data->earth)return;
+    if(!data || !data->earth)return;
     double lat=0,lon=0;
     if(!data->Geo(x,z,lat,lon))return;
+    // ETOPO retains negative bathymetry, GLO also measures exposed
+    // land below sea level. A signed coarse bed alone cannot flood
+    // the latter. Explicit water classes and blue imagery still win.
+    const bool depression=ground<0. && data->BelowSea(x,z,lat,lon,allowIO);
+    if(depression)ElevationLook(1.,cls,rgb);
+    if(!data->imagery)return;
     const bool global=data->imagery->Sample(lat,lon,rgb,allowIO);
     int measured=-1;
     const bool precise=data->details && data->details->Paint(*data->earth,*data->imagery,data->e0-x,data->n0+z,
@@ -619,7 +625,7 @@ inline void WorldLook(const site::SiteTerrain* data,const Surface* cover,double 
     if(measured<0)measured=data->imagery->WorldClass(lat,lon,allowIO);
     if(!global && !precise && measured<0)return;
     std::int64_t bed=0;
-    if(measured<0 && ground<=0. && !data->earth->Sample(lat,lon,bed,true)){ElevationLook(ground,cls,rgb);return;}
+    if(measured<0 && ground<=0. && !depression && !data->earth->Sample(lat,lon,bed,true)){ElevationLook(ground,cls,rgb);return;}
     *cls=measured>=0 && measured<kClasses ? measured : EarthMaterial(rgb,ground,bed);
     if(!cover)return;
     const double outside=(std::max)(std::abs(x),std::abs(z))-kFarHalf;

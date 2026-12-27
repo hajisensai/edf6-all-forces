@@ -886,7 +886,12 @@ void Runtime() {
           std::abs(q.dirX*q.dist-509116.88)<.01 && std::abs(q.dirZ*q.dist-509116.88)<.01 &&
           !ParseProbe("straight dist=720000 speed=11314 terrain=1 battle=1 engage=1 angle=45",q,&why) &&
           !ParseProbe("straight dist=720000 speed=8000 terrain=1 battle=1 engage=1 angle=30",q,&why) &&
-          !ParseProbe("straight dist=510001 speed=8000 terrain=1 battle=1 engage=1",q,&why) &&
+          ParseProbe("straight dist=512000 speed=8000 terrain=1 battle=1 engage=1",q,&why) &&
+          ParseProbe("straight dist=516000 speed=8000 terrain=1 battle=1 engage=1 return=1 roundsync=1",q,&why) &&
+          !ParseProbe("straight dist=516001 speed=8000 terrain=1 battle=1 engage=1",q,&why) &&
+          ParseProbe("straight dist=728000 speed=11313 terrain=1 battle=1 engage=1 angle=45 return=1 roundsync=1",q,&why) &&
+          !ParseProbe("straight dist=728000 speed=11313 terrain=1 battle=1 engage=1 angle=44 return=1 roundsync=1",q,&why) &&
+          !ParseProbe("straight dist=728001 speed=11313 terrain=1 battle=1 engage=1 angle=45 return=1 roundsync=1",q,&why) &&
           !ParseProbe("straight dist=500000 speed=8000 terrain=1 battle=1 engage=1 angle=360",q,&why) &&
           !ParseProbe("straight dist=500000 speed=800 terrain=1 battle=1 return=1",q,&why) &&
           !ParseProbe("straight dist=500000 speed=800 terrain=1 battle=1 engage=1 hit=1 return=1",q,&why) &&

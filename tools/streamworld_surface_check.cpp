@@ -322,15 +322,16 @@ int main(int argc,char** argv) {
                     table->Buckets().size(),table->Spill(),maxError);
         return maxError<.002 ? 0 : 1;
     }
-    if(cmd=="earthblock" && argc>=8 && argc<=10) {
+    if(cmd=="earthblock" && argc>=8 && argc<=11) {
         File g(argv[2]);
         auto image=site::OpenImageFile(std::filesystem::path(argv[3]).c_str(),
                                        argc>=9 ? std::filesystem::path(argv[8]).c_str() : nullptr,
-                                       argc==10 ? std::filesystem::path(argv[9]).c_str() : nullptr);
+                                       argc>=10 ? std::filesystem::path(argv[9]).c_str() : nullptr);
         if(!image)return Refused("invalid EDWM imagery index");
         const auto lat=std::atof(argv[4]),lon=std::atof(argv[5]);
         double datum=0;
-        const auto world=site::EarthRange(g.Read(),g.size,lat,lon,datum,image);
+        const auto dem=argc==11 ? site::OpenWorldDem(std::filesystem::path(argv[10]).wstring()) : nullptr;
+        const auto world=site::EarthRange(g.Read(),g.size,lat,lon,datum,image,dem);
         if(!world)return Refused("invalid Earth range");
         Edits edits;edits.SetBase(world);
         const auto origin=std::chrono::steady_clock::now();
@@ -357,6 +358,13 @@ int main(int argc,char** argv) {
         }
         std::printf("origin %.6f block_ms %.3f clipped %d error %.6f photos %u splat %zu roads %zu paint %zu dropped %d\n",
                     datum,elapsed,clipped,error,image->Decoded(),dressing.splat.size(),roads,paint,dressing.dropped);
+        if(argc==11) {
+            std::uint8_t rgb[3]{};
+            int cls=sf::kGrass;
+            sf::WorldLook(world.get(),nullptr,0.,0.,datum,&cls,rgb,true);
+            std::printf("dem_ready=%d class=%d r=%u g=%u b=%u\n",world->Incremental() ? 1 : 0,
+                        cls,unsigned(rgb[0]),unsigned(rgb[1]),unsigned(rgb[2]));
+        }
         return bad==site::Earth::Failures() && !clipped && error<.032 ? 0 : 1;
     }
     if(cmd=="earthpaint" || cmd=="earthsurvey") {

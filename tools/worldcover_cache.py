@@ -64,6 +64,23 @@ def discover() -> Path:
     raise FileNotFoundError("No cached ESA WorldCover v200 fragments. Specify the surface cache directory.")
 
 
+def raster(head: bytes, name: str, north: int, west: int) -> cogread.Tiff:
+    """Check georeferencing before interpreting *any* cached or requested offsets."""
+    try:
+        tif = cogread.Tiff.open(lambda a,b: head[a:b+1])
+    except (KeyError, IndexError, struct.error, OverflowError, ZeroDivisionError) as exc:
+        raise ValueError(f"malformed WorldCover header: {name}") from exc
+    if not (tif.width == tif.height == SHEET and tif.tile_w == tif.tile_h == SIDE
+            and (tif.compression,tif.predictor,tif.bits,tif.samples,tif.sample_format) == (8,1,8,1,1)
+            and tif.keys.get(2048) == 4326 and not tif.pixel_is_point
+            and all(abs(scale - 1./DENSITY) < 1.e-12 for scale in tif.scale)
+            and tif.tie == (0.,0.,0.,float(west),float(north))
+            and -180 <= west < 180 and -90 < north <= 90 and not west%3 and not north%3
+            and len(tif.offsets) == len(tif.counts) == tif.tiles_across*tif.tiles_down):
+        raise ValueError(f"unexpected WorldCover v200 grid: {name}")
+    return tif
+
+
 def inventory(root: Path) -> tuple[list, dict]:
     hashes = {}
     with (root / "manifest.jsonl").open(encoding="utf8") as src:
@@ -86,14 +103,7 @@ def inventory(root: Path) -> tuple[list, dict]:
         if key not in hashes:
             raise ValueError(f"unverified source: {name}")
         head = verified(folder / f"0_{key[2]}.bin", key[2], hashes[key])
-        tif = cogread.Tiff.open(lambda a,b: head[a:b+1])
-        if not (tif.width == tif.height == SHEET and tif.tile_w == tif.tile_h == SIDE
-                and (tif.compression,tif.predictor,tif.bits,tif.samples,tif.sample_format) == (8,1,8,1,1)
-                and tif.keys.get(2048) == 4326 and not tif.pixel_is_point
-                and all(abs(scale - 1./DENSITY) < 1.e-12 for scale in tif.scale)
-                and tif.tie == (0.,0.,0.,float(west),float(north))
-                and -180 <= west < 180 and -90 < north <= 90 and not west%3 and not north%3):
-            raise ValueError(f"unexpected WorldCover v200 grid: {name}")
+        tif = raster(head,name,north,west)
         sources[url] = {"header_sha256": hashes[key], "tiles": 0}
         for iy in range(tif.tiles_down):
             for ix in range(tif.tiles_across):
@@ -123,6 +133,11 @@ def footprint(x: int, y: int) -> float:
 
 def build(root: Path, directory: Path) -> dict:
     tiles,sources = inventory(root)
+    return write(tiles,sources,directory)
+
+
+def write(tiles: list, sources: dict, directory: Path, reader=verified) -> dict:
+    """Write a sorted EDWC index and its verified Deflate payloads atomically."""
     metadata = {"attribution": CREDIT, "sources": sources, "tiles": len(tiles),
                 "footprint_km2": round(sum(footprint(x,y) for y,x,*_ in tiles),3),
                 "footprint": "Spherical tile area, without padding. Includes any no-data cells.",
@@ -138,7 +153,7 @@ def build(root: Path, directory: Path) -> dict:
             out.seek(size)
             table = bytearray()
             for y,x,path,n,digest in tiles:
-                block = verified(path,n,digest)
+                block = reader(path,n,digest)
                 table.extend(ENTRY.pack(x,y,out.tell(),n,zlib.crc32(block)))
                 out.write(block)
             whole = out.tell()
