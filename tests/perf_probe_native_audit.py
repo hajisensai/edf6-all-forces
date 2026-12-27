@@ -196,6 +196,21 @@ assert binary[0xEC177E:0xEC1783] == bytes.fromhex('450f107d70')
 assert binary[0xEC1D90:0xEC1D94] == bytes.fromhex('418b7d48')
 assert binary[0xEC1DA0:0xEC1DB9] == bytes.fromhex('498b47084c8b70388bc725ffffff004869c0b00000004c03f0')
 checked += 1
+# BodyToObject key zero, eight-byte entries, hash probe from zero,
+# property presence bitset and the shape type checked on a full sweep.
+assert binary[0x10828A:0x1082B7] == bytes.fromhex(
+    '4533c08b92f000000048895c243033db48897c24208bfb488b4858488b41204883c120448d4b08ff90e8000000')
+assert struct.unpack_from('<Q', binary, 0x18BC9C0 + 0xE8)[0] - pe.OPTIONAL_HEADER.ImageBase == 0xDAB360
+assert binary[0xDAB385:0xDAB395] == bytes.fromhex('4881c1b800000081e3ffffff00498bf9')
+call(0xDAB395, 0xE3E770)
+assert binary[0xDAB3A2:0xDAB3D0] == bytes.fromhex(
+    '413959187633498b41088bcb48c1e905448bc383e31f8b14880fb6cbd3eaf6c20174164c0fafc74d034120498bc0')
+assert binary[0xE3E775:0xE3E7A9] == bytes.fromhex(
+    '448b490c4d8bd84585c97e4a440fb712bbffff00004c8b014169c2b179379e0fc84123c18bd048c1e204410fb70c10663bcb7422')
+assert binary[0xE3E7B0:0xE3E7CB] == bytes.fromhex('66413bca741effc04123c18bd048c1e204410fb70c10663bcb75e5')
+assert binary[0xE3E7D9:0xE3E7E1] == bytes.fromhex('498d40084803c2c3')
+assert binary[0xEC6515:0xEC6531] == bytes.fromhex('498b4e78440fb6c741c0e8054533ff4c8975784885c9743380791813')
+checked += 1
 # The full-cast hit-list optimization is valid only with this exact
 # synchronous collector and the external-storage branch of hkArray.
 hits_source = (Path(__file__).resolve().parents[1] / 'src' / 'havok_motion_hits.inc').read_text(encoding='utf-8')

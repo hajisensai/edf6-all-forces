@@ -366,6 +366,7 @@ struct TreeSample { double cpu=-1.;int leaves=-1;unsigned flags=0,mask=0; };
 struct MotionSeries {
     LONGLONG peak=0;
     unsigned calls=0,motion=0,firstBody=0,quality=0;
+    unsigned ownerTable=0,shape=0xFF;
     float pos[3]{},linear[3]{},angular[3]{};
     bool valid=false;
 };
@@ -439,6 +440,38 @@ void ReadMotion(void* simulation,unsigned index,MotionSeries& sample) noexcept {
         sample.valid=true;
     } __except(EXCEPTION_EXECUTE_HANDLER){sample.valid=false;}
 }
+// Key 0 is the scene owner (0x10828A). The read interface at world+20h
+// looks it up in a 16-byte open-addressed property table (0xDAB360,
+// 0xE3E770). The hash of zero is zero. Do this only for slow motions,
+// without calling game code or retaining any owner or body pointer.
+void ClassifySlowMotion(void* simulation,MotionSeries& sample) noexcept {
+    __try {
+        const auto* world=At<const unsigned char*>(simulation,8);
+        if(At<const void*>(world,0x20)!=image+0x18BC9C0)return;
+        const auto index=sample.firstBody&0xFFFFFFu;
+        if(index>=At<unsigned>(world,0x40))return;
+        const auto* body=At<const unsigned char*>(world,0x38)+std::size_t{index}*0xB0;
+        if(At<unsigned>(body,0x50)!=sample.firstBody || At<unsigned>(body,0x80)!=sample.motion)return;
+        if(const auto* shape=At<const unsigned char*>(body,0x78))sample.shape=shape[0x18];
+        const auto* slots=At<const unsigned char*>(world,0xD8);
+        const auto mask=At<unsigned>(world,0xE4);
+        if(!slots || !mask || mask>0xFFFFu || (mask&(mask+1)))return;
+        for(unsigned i=0;i<=mask;++i) {
+            const auto* slot=slots+i*16;
+            const auto key=At<unsigned short>(slot,0);
+            if(key==0xFFFFu)return;
+            if(key)continue;
+            const auto* prop=At<const unsigned char*>(slot,8);
+            if(!prop || index>=At<unsigned>(prop,0x18))return;
+            const auto* bits=At<const unsigned*>(prop,8);
+            const auto* owners=At<const void* const*>(prop,0x20);
+            if(!bits || !owners || !(bits[index>>5]&(1u<<(index&31))) || !owners[index])return;
+            const auto table=At<std::uintptr_t>(owners[index],0)-reinterpret_cast<std::uintptr_t>(image);
+            if(table<contactImageSize)sample.ownerTable=static_cast<unsigned>(table);
+            return;
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER){}
+}
 void __fastcall MotionHook(void* simulation,unsigned index,void* scratch) {
     auto* const stats=runningMotions;
     if(!stats){nextMotion(simulation,index,scratch);return;}
@@ -450,6 +483,7 @@ void __fastcall MotionHook(void* simulation,unsigned index,void* scratch) {
     ++stats->calls;
     if(elapsed<=stats->peak)return;
     sample.peak=elapsed;sample.motion=index;sample.calls=stats->calls;
+    if(sample.valid && elapsed>=longThreshold/8)ClassifySlowMotion(simulation,sample);
     *stats=sample;
 }
 __declspec(noinline) std::uintptr_t TimedFullCasts(TaskExecuteFn original,void* task,void* context,void* a3,void* a4) {
@@ -500,9 +534,9 @@ void ReportLongTasks() noexcept {
                 return std::isfinite(n) ? std::sqrt(n) : -1.f;
             };
             Log("PERF FULLCAST begin=%lld end=%lld motions=%u peak_ms=%.4f motion=%u first_body=%X valid=%u "
-                "quality=%u xyz=%.2f,%.2f,%.2f speed=%.2f angular=%.2f",
+                "quality=%u xyz=%.2f,%.2f,%.2f speed=%.2f angular=%.2f owner_vt=%X shape=%u",
                 t.begin,t.end,m.calls,static_cast<double>(m.peak)*tickMs,m.motion,m.firstBody,m.valid ? 1u : 0u,
-                m.quality,m.pos[0],m.pos[1],m.pos[2],speed(m.linear),speed(m.angular));
+                m.quality,m.pos[0],m.pos[1],m.pos[2],speed(m.linear),speed(m.angular),m.ownerTable,m.shape);
         }
     }
 }
