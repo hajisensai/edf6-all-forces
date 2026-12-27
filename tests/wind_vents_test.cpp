@@ -171,6 +171,21 @@ void Buildings() {
     empty.Update();Check(empty.out.stats.flowing==2 && empty.JetAt(0).speed<0,
           "actual open geometry does not depend on optional hull proxies");
 }
+void Partitions() {
+    Fixture f;
+    f.scene->blocks.push_back(Box(0,3,0,.1f,3,5,7));
+    f.Atmosphere({6,0,0,0});f.Update();
+    Check(f.out.stats.flowing==0,"full interior wall separates pressure");
+    f.in.forces.push_back({{-2,2,0},3,{0,0,0,50},24});
+    f.Update();
+    Check(f.out.stats.flowing==1 && f.JetAt(1).heat>0 && f.JetAt(3).heat==0,
+          "indoor blast does not cross sealed wall");
+    f.Change();f.scene->blocks.pop_back();f.Update();
+    Check(f.out.stats.flowing==2 && f.JetAt(3).heat>0,"demolition merges volumes and transfers heat");
+    Fixture gap;gap.scene->blocks.push_back(Box(0,3,0,.1f,3,3,7));
+    gap.Atmosphere({6,0,0,0});gap.Update();
+    Check(gap.out.stats.flowing==2,"partial partition retains passage");
+}
 void Coupled() {
     // Exercise the actual mission solver, vent index and the transition to
     // the local wind grids. An opening is visible even to a distant camera.
@@ -193,7 +208,7 @@ void Coupled() {
     const float offset[]={1024,-64,2048};
     const float shifted[]={point[0]+offset[0],point[1]+offset[1],point[2]+offset[2]};
     field->Nearby(shifted,offset,windows);
-    Check(windows.count==4 && Near(windows.jets[0].center[0],shifted[0]) &&
+    Check(windows.jets.size()==4 && Near(windows.jets[0].center[0],shifted[0]) &&
           Near(windows.jets[0].center[1],shifted[1]),"local forcing tracks the shifted room origin");
     f.Change();
     for(auto& o:f.scene->openings)o.open=false;
@@ -236,7 +251,7 @@ void Stress(unsigned count,bool timing) {
 } // namespace
 int main(int argc,char** argv) {
     const bool timing=argc==2 && std::strcmp(argv[1],"--timing")==0;
-    Pressure();Thermal();Buildings();Coupled();Stress(64,timing);Stress(800,timing);Stress(13058,timing);
+    Pressure();Thermal();Buildings();Partitions();Coupled();Stress(64,timing);Stress(800,timing);Stress(13058,timing);
     std::printf("wind_vents: %u checks passed\n",tests);
     return 0;
 }

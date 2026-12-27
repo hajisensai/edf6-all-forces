@@ -70,6 +70,7 @@ struct Port {
 };
 struct Zone {
     float bottom=0,top=0,volume=0;
+    float x0=0,x1=0,z0=0,z1=0;
     float heat=0;             // K relative to the outdoor ISA base state
     double compression=0;    // kg of transient excess gas from a blast
     atmo::AirLayer layer{};
@@ -90,6 +91,16 @@ struct Building {
     float ax=1,az=0; // world unit X axis. The local Z axis is (-az,ax).
     Extent box;
     std::vector<float> floors;
+    struct Wall {float x,z,y,hx,hz,hy;};
+    std::vector<Wall> walls;
+    void Partition(const Block& b,const float* origin) {
+        if(!measured || b.half[1]<.45f || (b.half[0]>.55f && b.half[2]>.55f))return;
+        const float along=std::abs(X(b.axisX[0],b.axisX[2]));
+        if(along>.001f && along<.999f)return;
+        const float x=b.center[0]-origin[0],z=b.center[2]-origin[2];
+        walls.push_back({X(x,z),Z(x,z),b.center[1]-origin[1],
+                         b.half[along>.5f ? 0 : 2],b.half[along>.5f ? 2 : 0],b.half[1]});
+    }
     std::vector<Zone> zones;
     bool measured=false;
     float X(float x,float z) const noexcept {return ax*x+az*z;}
@@ -144,24 +155,58 @@ struct Building {
             Zone r{};
             r.bottom=bottom;r.top=top;
             r.layer=atmo::LayerAt(atmo::Altitude((bottom+top)*.5f));
-            r.volume=(std::max)(1.f,(top-bottom)*box.Area());
-            // Preserve temperature through a change of opening state. A
-            // destroyed floor mixes the previous zones by volume.
-            if(samePlace)for(const auto& prev:old->zones) {
-                const float height=(std::min)(top,prev.top)-(std::max)(bottom,prev.bottom);
-                if(height<=0)continue;
-                r.heat+=prev.heat*(height/(top-bottom));
-                r.compression+=prev.compression*(height/(prev.top-prev.bottom));
-            }
+            r.x0=box.x0;r.x1=box.x1;r.z0=box.z0;r.z1=box.z1;
             zones.push_back(std::move(r));bottom=top;
         };
         for(const float level:floors)if(level-bottom>=.9f)split(level);
-        split(box.high);
+        if(box.high>bottom)split(box.high);
+        // A short partition or an open doorway is not an airtight wall.
+        // Split only if one intact slab spans the entire current room.
+        // Revisit T junctions after their supporting wall is accepted.
+        bool changed=true;
+        while(changed) {
+            changed=false;
+            for(const auto& w:walls)for(std::size_t i=0,n=zones.size();i<n;++i) {
+                auto& room=zones[i];
+                if(w.y-w.hy>room.bottom+.05f || w.y+w.hy<room.top-.05f)continue;
+                const bool cutX=w.hx<=.55f && w.x>room.x0+.8f && w.x<room.x1-.8f &&
+                    w.z-w.hz<=room.z0+.05f && w.z+w.hz>=room.z1-.05f;
+                const bool cutZ=w.hz<=.55f && w.z>room.z0+.8f && w.z<room.z1-.8f &&
+                    w.x-w.hx<=room.x0+.05f && w.x+w.hx>=room.x1-.05f;
+                if(!cutX && !cutZ)continue;
+                auto other=room;
+                if(cutX)room.x1=other.x0=w.x;
+                else room.z1=other.z0=w.z;
+                zones.push_back(std::move(other));changed=true;
+            }
+        }
+        for(auto& r:zones) {
+            r.volume=(std::max)(1.f,(r.top-r.bottom)*(r.x1-r.x0)*(r.z1-r.z0));
+            if(!samePlace)continue;
+            // Preserve energy and excess mass by actual overlapping volume
+            // when a wall disappears or a floor collapses.
+            const auto overlap=[](float a,float b,float c,float d){
+                return (std::max)(0.f,(std::min)(b,d)-(std::max)(a,c));
+            };
+            for(const auto& prev:old->zones) {
+                const float v=overlap(r.bottom,r.top,prev.bottom,prev.top)*
+                    overlap(r.x0,r.x1,prev.x0,prev.x1)*overlap(r.z0,r.z1,prev.z0,prev.z1);
+                r.heat+=prev.heat*(v/r.volume);
+                r.compression+=prev.compression*(v/prev.volume);
+            }
+        }
     }
-    Zone* Find(float y) noexcept {
-        if(zones.empty())return nullptr;
-        const auto it=std::lower_bound(zones.begin(),zones.end(),y,[](const Zone& r,float at){return r.top<at;});
-        return it==zones.end() ? &zones.back() : &*it;
+    Zone* Find(float x,float y,float z) noexcept {
+        const float u=X(x,z),v=Z(x,z);
+        Zone* best=nullptr;
+        float nearest=kInitialMin;
+        for(auto& r:zones) {
+            const float d=std::abs(u-std::clamp(u,r.x0,r.x1))+std::abs(v-std::clamp(v,r.z0,r.z1))+
+                          std::abs(y-std::clamp(y,r.bottom,r.top));
+            if(d==0)return &r;
+            if(d<nearest){best=&r;nearest=d;}
+        }
+        return best;
     }
     bool Contains(float x,float y,float z) const noexcept {
         return box.low<=y && y<=box.high && X(x,z)>=box.x0 && X(x,z)<=box.x1 &&
@@ -307,14 +352,14 @@ struct VentSolver::State {
         // Use surviving geometry whenever available. The estimates for
         // opening-only geometry above are discarded on the first block.
         for(const auto& b:source->blocks)if(Valid(b))if(auto* p=Lookup(b.building)) {
-            p->Extend(b,origin);
+            p->Extend(b,origin);p->Partition(b,origin);
         }
         for(const auto& b:source->blocks)if(b.half[1]<=.55f && Valid(b))
             if(auto* p=Lookup(b.building))p->Floor(b,origin);
         for(auto& b:buildings)b.Divide(old ? old->Lookup(b.id) : nullptr);
         for(const auto& o:source->openings)if(o.open && Valid(o)) {
             auto* b=Lookup(o.building);
-            Zone* room=b ? b->Find(o.center[1]-origin[1]) : nullptr;
+            Zone* room=b ? b->Find(o.center[0]-origin[0],o.center[1]-origin[1],o.center[2]-origin[2]) : nullptr;
             if(!room)continue;
             Port w{};w.part=o.part;w.cd=o.broken ? .57 : .62;
             w.area=double(o.width)*o.height*.5;
@@ -334,7 +379,7 @@ struct VentSolver::State {
         // the outdoor velocity and pressure field, never a duplicate source.
         Zone* best=nullptr;
         for(auto& b:buildings)if(b.Contains(q[0],q[1],q[2])) {
-            Zone* const r=b.Find(q[1]);
+            Zone* const r=b.Find(q[0],q[1],q[2]);
             if(r && (!best || r->volume<best->volume))best=r;
         }
         if(!best)return;

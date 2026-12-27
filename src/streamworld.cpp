@@ -217,6 +217,7 @@ struct Built {
 };
 struct Leaf {
     unsigned char* chunk=nullptr;
+    unsigned char* parked=nullptr;  // original geometry, pinned by FieldRender
     float box0[8]={},world0[16]={},obb0[16]={};   // as the game made them (parked)
     std::unique_ptr<Image> pub;                   // drawn through L+0xF8, null: L itself
 };
@@ -645,10 +646,11 @@ void BuildBuffers(Built& b,const surface::Dressing& d) {
     b.ok=ok;
 }
 // The leaf's picture made of its chunk: L's bytes with our vertex buffer, meshes after L's own first (Resolve: its only one).
-void Bind(Image& im,const unsigned char* chunk) noexcept {
+void Bind(Image& im,const Leaf& leaf) noexcept {
+    const auto* chunk=leaf.chunk;
     std::memcpy(im.chunk,chunk,kChunkSize);
     unsigned char* const g=im.chunk;
-    const unsigned char* const own=At<const unsigned char*>(chunk,kChunkMeshes);
+    const unsigned char* const own=At<const unsigned char*>(leaf.parked,kChunkMeshes);
     const auto put=[](unsigned char* at,const auto& v) { std::memcpy(at,&v,sizeof v); };
     put(g+kChunkSelf,g);
     std::memcpy(g+kChunkVb,im.vb,kWrapper);
@@ -679,7 +681,7 @@ void Retire(std::unique_ptr<Image>& im) noexcept { if(im)retired.push_back(Retir
 // L drawn from itself again; our G retired.
 void Unpublish(Leaf& l) noexcept {
     if(!l.pub)return;
-    InterlockedExchangePointer(reinterpret_cast<void* volatile*>(l.chunk+kChunkSelf),l.chunk);
+    InterlockedExchangePointer(reinterpret_cast<void* volatile*>(l.chunk+kChunkSelf),l.parked);
     Retire(l.pub);
 }
 
@@ -734,13 +736,15 @@ bool Resolve(int slot,const sw::StreamSlot& s,const char** why) noexcept {
         const int k=sw::LeafOf(box[0],box[2],box[4],box[6]);
         if(k<0)continue;
         if(leaves[k].chunk)return fail("two chunks on one leaf");
-        if(At<const unsigned char*>(c,kChunkSelf)!=c)return fail("a leaf drawn from another's geometry (TerrainShare?)");
-        const auto* const mesh=At<const unsigned char*>(c,kChunkMeshes);
-        if(At<std::uint64_t>(c,kChunkMeshCount)!=1 || !mesh || !Readable(mesh,kMeshSize) || At<float>(mesh,kMeshCell)!=kRoadCell ||
+        auto* const parked=At<unsigned char*>(c,kChunkSelf);
+        if(parked!=c && (!parked || !SharedPoolLeaf(b.fmex+kFieldRender,c,parked) || !Readable(parked,kChunkSize)))
+            return fail("unowned parking geometry");
+        const auto* const mesh=At<const unsigned char*>(parked,kChunkMeshes);
+        if(At<std::uint64_t>(parked,kChunkMeshCount)!=1 || !mesh || !Readable(mesh,kMeshSize) || At<float>(mesh,kMeshCell)!=kRoadCell ||
            At<std::uint32_t>(mesh,kMeshFlags)!=kFlags4 || At<std::uint32_t>(mesh,kMeshShader)!=kShader4)
             return fail("a leaf's mesh has not this version's materials (install the test range again)");
         Leaf& l=leaves[k];
-        l.chunk=c;
+        l.chunk=c;l.parked=parked;
         std::memcpy(l.box0,c+kChunkBox,sizeof l.box0);std::memcpy(l.world0,c+kChunkWorld,sizeof l.world0);
         std::memcpy(l.obb0,c+kChunkObb,sizeof l.obb0);
         const float* w=l.world0;
@@ -810,7 +814,7 @@ bool Publish(int slot,Built& built) noexcept {
         std::memcpy(l.chunk+kChunkWorld,worlds[k],sizeof worlds[k]);
         std::memcpy(l.chunk+kChunkObb,obbs[k],sizeof obbs[k]);
         PlaceUmbra(l.chunk);
-        Bind(*built.image[k],l.chunk);
+        Bind(*built.image[k],l);
         InterlockedExchangePointer(reinterpret_cast<void* volatile*>(l.chunk+kChunkSelf),built.image[k]->chunk);
         Retire(l.pub);
         l.pub=std::move(built.image[k]);
@@ -894,7 +898,7 @@ void ShowFar(int n,int k,bool show) noexcept {
         PlaceLeaf(l,f.box[k],f.world[k],f.obb[k]);
         InterlockedExchangePointer(reinterpret_cast<void* volatile*>(l.chunk+kChunkSelf),l.pub->chunk);
     } else {
-        InterlockedExchangePointer(reinterpret_cast<void* volatile*>(l.chunk+kChunkSelf),l.chunk);
+        InterlockedExchangePointer(reinterpret_cast<void* volatile*>(l.chunk+kChunkSelf),l.parked);
         PlaceLeaf(l,l.box0,l.world0,l.obb0);
     }
 }
@@ -922,7 +926,7 @@ bool PublishFar(int n,Built& built) noexcept {
     std::memcpy(f.box,box,sizeof box);std::memcpy(f.world,world,sizeof world);std::memcpy(f.obb,obb,sizeof obb);
     for(int k=0;k<sw::kLeaves;++k) {
         Leaf& l=b.leaves[static_cast<std::size_t>(k)];
-        Bind(*built.image[k],l.chunk);
+        Bind(*built.image[k],l);
         Retire(l.pub);
         l.pub=std::move(built.image[k]);
     }
@@ -3800,6 +3804,20 @@ void StreamWorldMapLoading(const wchar_t* dir,const wchar_t* name) noexcept {
         else if(!bytes.empty())Log("STREAMWORLD map %ls: %ls unusable (%s): not streamed",name,file.c_str(),why);
         else Log("STREAMWORLD map %ls: no %ls.STREAM: not streamed",name,name);
     } catch(...) { Log("STREAMWORLD map %ls: out of memory reading its STREAM",name); }
+}
+
+std::shared_ptr<const void> StreamPoolIdentity(const float* world) noexcept {
+    std::shared_ptr<const void> owner;
+    if(!world || !Readable(world,64))return owner;
+    AcquireSRWLockShared(&lock);
+    if(stream)for(const auto& slot:stream->slots) {
+        const auto* p=slot.park;
+        if(std::abs(world[12]-p[0])<.05f && std::abs(world[13]-p[1])<.05f && std::abs(world[14]-p[2])<.05f) {
+            owner=stream;break;
+        }
+    }
+    ReleaseSRWLockShared(&lock);
+    return owner;
 }
 
 bool StreamWorldFmexAttached(unsigned char* fmex) noexcept {

@@ -17,6 +17,10 @@ namespace crew {
 // terrain_destruct.cpp's hooks hand these on (one chain for the map's pieces):
 // the map's preload (any thread): `name` the map's upper-case name, `dir` the game's folder.
 void StreamWorldMapLoading(const wchar_t* dir,const wchar_t* name) noexcept;
+// Pool identity lives as long as the last shared FieldRender. A map change
+// must never match a new stream to geometry from the outgoing scene.
+std::shared_ptr<const void> StreamPoolIdentity(const float* world) noexcept;
+bool SharedPoolLeaf(const unsigned char* render,const unsigned char* chunk,const unsigned char* source) noexcept;
 // A real place (docs/notes/streamworld-data.md §4.10): a script names AF_PLACE_<ID>, a map with no files of its own but its STREAM;
 // the script's PreloadMap and Map are given its base map (AF_STREAM_RANGE: one pool on disk for every place) instead
 // (streamworld.cpp StreamWorldRedirect). While that PreloadMap runs this is the place's map name, else empty.

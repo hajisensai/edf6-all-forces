@@ -24,6 +24,8 @@
 #include "edf_layout.h"
 #include "plugin_log.h"
 #include "world.h"
+#include "streamworld.h"
+#include <new>
 #include "memory.h"
 #include <cstdint>
 #include <cstring>
@@ -57,6 +59,9 @@ using DeactivateFn=void(__fastcall*)(unsigned char*);
 struct Ref { unsigned char* chunk; unsigned char* block; };
 struct Entry {
     const void* fmb=nullptr;
+    std::shared_ptr<const void> pool;
+    std::unique_ptr<unsigned char[]> flat;
+    std::size_t bytes=0;
     unsigned char* donor=nullptr;   // the donor's FieldRender
     std::vector<Ref> chunks;        // the donor's chunks, one reference each held here
     int users=0;                    // live instances on it, the donor's included
@@ -158,17 +163,48 @@ DtorFn realDtor=nullptr;
 // start before the donor was done, each decoding all of it again (2026-10-08: 4 of the ground's 8 copies).
 constexpr DWORD kWaitMs=60000;   // a donor never ending its Initialize: the copy decodes by itself (logged)
 
+// Only the generated 8x8 flat pool layout. Compare the whole encoded
+// chunk table and payload, plus the trailing material tables. A different
+// version or a modified block takes the normal per-file path.
+std::size_t PoolBytes(const void* data) noexcept {
+    if(!data || !Readable(data,44))return 0;
+    std::uint32_t h[11]{};
+    std::memcpy(h,data,sizeof(h));
+    if(h[0]!=0x424D46u || h[1]!=0x110 || h[2]!=127 || h[3]!=44 || h[4]<552 ||
+       h[4]>h[5] || h[5]>h[6] || h[6]>h[8] || h[7]!=256 || h[9]!=15 || h[8]>(4u<<20))return 0;
+    const std::size_t bytes=h[8]+28u*h[9];
+    return Readable(data,bytes) ? bytes : 0;
+}
+
 std::uint64_t __fastcall InitHook(unsigned char* fr,void* device,const void* fmb,unsigned char* param) {
     if(!Cfg().terrainShare)return realInit(fr,device,fmb,param);
+    const auto bytes=PoolBytes(fmb);
+    auto pool=bytes && param ? StreamPoolIdentity(reinterpret_cast<const float*>(param+kParamWorld)) : nullptr;
     Entry* e=nullptr;
     bool donor=false;
     AcquireSRWLockExclusive(&lock);
-    if(auto it=byFmb.find(fmb);it!=byFmb.end())e=it->second;
+    if(pool) {
+        const auto it=byFmb.find(pool.get());
+        if(it!=byFmb.end() && (it->second->bytes!=bytes || std::memcmp(it->second->flat.get(),fmb,bytes)))
+            pool.reset();
+    }
+    const void* key=pool ? pool.get() : fmb;
+    if(auto it=byFmb.find(key);it!=byFmb.end())e=it->second;
     else {
         e=new Entry{};
-        e->fmb=fmb;e->donor=fr;
+        if(pool) {
+            e->flat.reset(new(std::nothrow) unsigned char[bytes]);
+            if(!e->flat) {
+                ReleaseSRWLockExclusive(&lock);
+                delete e;
+                return realInit(fr,device,fmb,param);
+            }
+            std::memcpy(e->flat.get(),fmb,bytes);
+            e->bytes=bytes;e->pool=pool;
+        }
+        e->fmb=key;e->donor=fr;
         e->done=CreateEventW(nullptr,TRUE,FALSE,nullptr);
-        byFmb[fmb]=e;
+        byFmb[key]=e;
         donor=true;
     }
     if(!donor)++e->waiting;   // keeps the entry (and its event) while this one waits on it
@@ -189,7 +225,7 @@ std::uint64_t __fastcall InitHook(unsigned char* fr,void* device,const void* fmb
             ++e->users;
             byRender[fr]=e;
         } else {
-            byFmb.erase(fmb);   // nothing to share: the instances after it decode by themselves
+            byFmb.erase(key);   // nothing to share: the instances after it decode by themselves
             e->failed=true;
         }
         SetEvent(e->done);
@@ -214,6 +250,8 @@ std::uint64_t __fastcall InitHook(unsigned char* fr,void* device,const void* fmb
         AcquireSRWLockExclusive(&lock);
         pending.erase(fr);
         ReleaseSRWLockExclusive(&lock);
+        if(pool && (copies==1 || copies%32==0 || copies==143))
+            Log("TERRAIN shared stream pool: copies=%d chunks=%zu sourceBytes=%zu",copies,n,bytes);
         if(logged.fetch_add(1)<kMostLogged)Log("TERRAIN %p: FMB %p drawn from %zu shared chunks (copy %d)",fr,fmb,n,copies);
     }
     return r;
@@ -260,6 +298,15 @@ void* __fastcall DtorHook(unsigned char* self,unsigned flags) {
 }
 }  // namespace
 
+bool SharedPoolLeaf(const unsigned char* render,const unsigned char* chunk,const unsigned char* source) noexcept {
+    const auto index=*reinterpret_cast<const std::uint64_t*>(chunk+0xA0);
+    AcquireSRWLockShared(&lock);
+    const auto it=byRender.find(render);
+    const bool ok=it!=byRender.end() && it->second->pool && index<it->second->chunks.size() &&
+                  it->second->chunks[index].chunk==source;
+    ReleaseSRWLockShared(&lock);
+    return ok;
+}
 bool InstallTerrainShare() noexcept {
     __try {
         if(!Matches(kInitSigAt,kInitSig,sizeof(kInitSig)) || !Matches(kTaskSigAt,kTaskSig,sizeof(kTaskSig)) ||

@@ -54,6 +54,7 @@ struct Released {
     std::uint32_t part=0;
     Jet jet{};             // stored in mission coordinates; Nearby returns local coordinates
 };
+inline constexpr unsigned kActivityPatches=4,kWindRegions=2+kActivityPatches;
 struct Snapshot {
     std::shared_ptr<const Grid> grid;
     std::uint64_t mission=0;
@@ -61,12 +62,12 @@ struct Snapshot {
     double seconds=0;
     Diagnostics stats{};
     std::vector<Released> vents;
-    // Camera regions occupy slots 0 and 1. A separate optional activity
-    // patch is for a remote fire or detonation, never a display selector.
-    std::array<std::shared_ptr<const Grid>,3> detail{};
+    // Slots 0 and 1 belong to cameras. Independent distant pressure
+    // regions are sampled by gameplay but never select a display texture.
+    std::array<std::shared_ptr<const Grid>,kWindRegions> detail{};
     std::vector<unsigned> starts; // flattened horizontal grid -> [first,last)
     // All arguments and results in persistent room space except explicitly
-    // local coordinates in Nearby. Doesn't allocate or touch the simulation.
+    // local coordinates in Nearby. Only Nearby grows its caller-owned buffer.
     Sample At(float x,float y,float z,bool windows=true) const noexcept;
     void Nearby(const float* local,const float* moved,Ventilation& out) const noexcept;
 };

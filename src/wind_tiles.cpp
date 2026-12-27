@@ -42,7 +42,7 @@ struct Region {
     }
 };
 struct Layout {
-    std::array<Region,3> regions{};
+    std::array<Region,kWindRegions> regions{};
     unsigned count=0;
     bool operator==(const Layout& o) const noexcept {
         return count==o.count && regions==o.regions;
@@ -89,7 +89,7 @@ struct Land {
 
 struct TileRequest {
     Layout layout;
-    std::array<std::shared_ptr<const windground::Map>,3> ground;
+    std::array<std::shared_ptr<const windground::Map>,kWindRegions> ground;
 };
 
 struct TileSurvey::State {
@@ -100,8 +100,8 @@ struct TileSurvey::State {
     std::shared_ptr<const TileRequest> latest;
     std::uint64_t revision=0;
     TileProbe probe=nullptr;
-    double hotAt=0.,chosenAt=0.;
-    float strength=0.f;
+    struct ActivityState {double hotAt=0.,chosenAt=0.;float strength=0;};
+    std::array<ActivityState,kActivityPatches> activity{};
     std::size_t next=0,unfinished=0;
     bool dirty=false;
     void Move(const Layout& plan) {
@@ -157,18 +157,21 @@ struct TileSurvey::State {
             if(!ReadOne(entry.key,land))break;
         }
     }
-    // A remote impact can be a kilometre away from the closest coarse
-    // sample. Keep one bounded region for the strongest active remote
-    // source. All sources still contribute to the full map. Hysteresis
-    // prevents a busy salvo from reallocating the field every step.
+    // Cover independent distant sources. A new region cannot overlap
+    // either view or another region. Match existing footprints before
+    // ranking new ones, so a salvo cannot consume all slots at one point.
     void Activity(const Input& frame) {
         if(!std::isfinite(frame.seconds) || !(frame.dt>0))return;
         auto plan=layout;
-        auto& hot=plan.regions[2];
+        auto nextActivity=activity;
         const auto now=frame.seconds;
-        if(!hot.cols || now<hotAt || now-hotAt>4.) {hot={};strength=0.f;}
-        Region candidate{};
-        float strongest=0,current=0;
+        struct Source {Key key;Region patch;float power;};
+        std::vector<Source> sources;
+        for(unsigned i=0;i<kActivityPatches;++i) {
+            auto& r=plan.regions[i+2];
+            auto& a=nextActivity[i];
+            if(!r.cols || now<a.hotAt || now-a.hotAt>4.){r={};a={};}
+        }
         for(const auto& f:frame.forces) {
             const float x=f.point[0],z=f.point[2];
             if(!(std::fabs(x)<1.e8f && std::fabs(z)<1.e8f && std::isfinite(f.point[1]+f.radius) && f.radius>0.f))continue;
@@ -179,29 +182,43 @@ struct TileSurvey::State {
             const float r=(std::min)(512.f,f.radius);
             const float power=(std::fabs(v.heat)+.3f*momentum)*r*r;
             if(!(power>=4.f) || !std::isfinite(power))continue;
-            if(hot.Contains(key)) {current=(std::max)(current,power);continue;}
-            if(power<strongest)continue;
-            auto corner=sw::BlockOf(x-sw::kBlock*.5,z-sw::kBlock*.5);
-            Region patch{corner,2,2};
-            if(plan.Occupied(patch))patch={key,1,1};
-            if(power==strongest && !(patch.start<candidate.start))continue;
-            strongest=power;candidate=patch;
+            const auto corner=sw::BlockOf(x-sw::kBlock*.5,z-sw::kBlock*.5);
+            sources.push_back({key,{corner,2,2},power});
         }
-        if(current>0) {
-            strength=(std::max)(current,strength*float(std::exp(-(now-hotAt))));
-            hotAt=now;
+        std::sort(sources.begin(),sources.end(),[](const Source& a,const Source& b){
+            if(a.power!=b.power)return a.power>b.power;
+            if(a.key==b.key)return a.patch.start<b.patch.start;
+            return a.key<b.key;
+        });
+        for(const auto& f:sources)for(unsigned i=0;i<kActivityPatches;++i)
+            if(plan.regions[i+2].Contains(f.key)) {
+                auto& a=nextActivity[i];
+                a.strength=(std::max)(f.power,a.strength*float(std::exp(-(now-a.hotAt))));
+                a.hotAt=now;
+            }
+        for(const auto& f:sources) {
+            unsigned slot=kActivityPatches;
+            float weakest=f.power/1.5f;
+            bool covered=false;
+            for(unsigned i=0;i<kActivityPatches;++i) {
+                const auto& r=plan.regions[i+2];
+                if(r.Contains(f.key)){covered=true;break;}
+                if(!r.cols){if(weakest>0){slot=i;weakest=0;}continue;}
+                const auto& a=nextActivity[i];
+                const float rank=a.strength*float(std::exp(-(now-a.hotAt)));
+                if(now-a.chosenAt>=.7 && rank<weakest){slot=i;weakest=rank;}
+            }
+            if(covered || slot==kActivityPatches)continue;
+            auto patch=f.patch;
+            for(unsigned j=0;j<kWindRegions;++j)if(j!=slot+2 && patch.Overlaps(plan.regions[j]))patch={f.key,1,1};
+            plan.regions[slot+2]=patch;nextActivity[slot]={now,now,f.power};
         }
-        const auto rank=strength*float(std::exp(-(now-hotAt)));
-        if(candidate.cols && (!hot.cols || (now-chosenAt>=.7 && strongest>1.5f*rank))) {
-            hot=candidate;strength=strongest;chosenAt=hotAt=now;
-        }
-        if(hot==layout.regions[2])return;
+        if(plan==layout){activity=nextActivity;return;}
         Move(plan);
-        // Up to four additional terrain reads on acquisition only.
-        // Establish a first ground estimate before using this impulse.
+        activity=nextActivity;
         if(probe) {
             bool available=true;
-            hot.Each([&](Key key,unsigned,unsigned) {
+            for(unsigned i=2;i<kWindRegions;++i)plan.regions[i].Each([&](Key key,unsigned,unsigned) {
                 auto& land=terrain.at(key);
                 if(available && !land.cursor && !land.filled)available=ReadOne(key,land);
             });
@@ -250,8 +267,10 @@ void TileSurvey::Update(const float* first,const float* second,const float* move
     }
     if(!state_)state_=std::make_unique<State>();
     state_->probe=probe;
-    const auto& hot=state_->layout.regions[2];
-    if(!plan.Occupied(hot))plan.regions[2]=hot;
+    for(unsigned i=2;i<kWindRegions;++i) {
+        const auto& hot=state_->layout.regions[i];
+        if(!plan.Occupied(hot))plan.regions[i]=hot;
+    }
     if(!(state_->layout==plan))state_->Move(plan);
     state_->Read(deadline);
 }
@@ -269,7 +288,7 @@ struct Sleeping {
 } // namespace
 struct TileSolver::State {
     Solver outer;
-    std::array<std::unique_ptr<Solver>,3> patches;
+    std::array<std::unique_ptr<Solver>,kWindRegions> patches;
     std::map<Key,Sleeping> stored;
     std::shared_ptr<const Snapshot> last;
     Layout layout;

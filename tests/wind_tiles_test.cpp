@@ -205,11 +205,14 @@ void RemoteActivity() {
           "remote plume does not distract the local renderer");
     in.forces={{{-30000,2,-16352},24,{0,0,0,50},0}};
     Survey(survey,in,eye);
-    Check(Step(solver,in)->At(131104,2,-16352).flow.heat>1.f,"hysteresis holds under a second detonation");
+    const auto pair=Step(solver,in);
+    Check(pair->At(131104,2,-16352).flow.heat>1.f,"hysteresis holds under a second detonation");
+    Check(pair->detail[3] && Heat(*pair->detail[3])>0 && pair->stats.tileActive==17,
+          "a second remote detonation has its own fine solver");
     const double before=Heat(*active->detail[2]);
     Survey(survey,in,target);
     auto back=Step(solver,in);
-    Check(back->stats.tileActive==9 && !back->detail[2] && back->stats.tileRetained==4,
+    Check(back->stats.tileActive==13 && !back->detail[2] && back->detail[3] && back->stats.tileRetained==4,
           "player takes over the already simulated tiles");
     const double received=Heat(*back->detail[0]);
     Check(received<before && received>.96*before,"emitter is neither lost nor applied twice after reactivation");
