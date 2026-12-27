@@ -6,6 +6,7 @@
 #include "hd_stream_layout.h"
 #include "hd_stream_logic.h"
 #include "hd_stream_pool.h"
+#include "hd_stream_scratch.h"
 #include <memory>
 #include "config.h"
 #include "edf_layout.h"
@@ -82,15 +83,20 @@ void WINAPI WaitIo(DWORD ms) noexcept {
     }
     if(start)job->ticks+=Now()-start;
 }
+#include "hd_stream_scratch.inc"
 std::uintptr_t __fastcall ReadDds(void* archive,void* buffer,std::uint32_t* size,unsigned index) noexcept {
+    const bool drained=std::exchange(scratchio::lastQueued,false);
     IoSample job{};
     job.measure=probe.load(std::memory_order_relaxed);
     const auto start=job.measure ? Now() : 0;
     auto* const previous=current;
     current=&job;
     std::uintptr_t result=0;
-    __try {result=reinterpret_cast<ArchiveReadFn>(image+kArchiveRead)(archive,buffer,size,index);}
+    __try {result=scratchio::Read(archive,buffer,size,index);}
     __finally {current=previous;}
+    // A finished batch need never pin its largest compressed member for
+    // the rest of the mission. Never drop the slot under the queue lock.
+    if(drained)scratchio::Reset();
     if(job.measure) {
         const auto elapsed=Now()-start;
         AcquireSRWLockExclusive(&traceLock);
@@ -162,6 +168,7 @@ void AuditTake(const Report* r,Class rank,unsigned count,bool failed) noexcept {
     ReleaseSRWLockExclusive(&traceLock);
 }
 void OnTake(Queue& q) noexcept {
+    scratchio::lastQueued=q.count==1;
     const bool fresh=gate.Begin(q,epoch.load(std::memory_order_acquire));
     if(!q.count)return;
     const bool audit=probe.load(std::memory_order_relaxed);
@@ -236,6 +243,7 @@ bool Install() noexcept {
     probe.store(observe && Cfg().debug && Cfg().loadTimeProbe);
     active.store(true,std::memory_order_release);
     const bool timer=InstallPoll();
+    Log("HDSTREAM compressed read scratch=%d",timer && scratchio::Install() ? 1 : 0);
     Log("HDSTREAM stable batches on, native loading pause preserved, observer=%d precise_io=%d",observe ? 1 : 0,timer ? 1 : 0);
     return true;
 }
@@ -249,6 +257,7 @@ void InstallSharing() noexcept {
 void SceneOver() noexcept {
     epoch.fetch_add(1,std::memory_order_release);
     DetachBatch();
+    scratchio::Reset();
 }
 void Preload() noexcept {
     if(!active.load(std::memory_order_acquire))return;
@@ -258,6 +267,7 @@ void Preload() noexcept {
     epoch.fetch_add(1,std::memory_order_release);
     ReleaseSRWLockExclusive(&traceLock);
     DetachBatch();
+    scratchio::Reset();
 }
 void Frame() noexcept {
     if(!probe.load(std::memory_order_acquire))return;
@@ -269,6 +279,7 @@ void Frame() noexcept {
     ReleaseSRWLockShared(&traceLock);
     if(!t.started || (lastTaken==t.taken && lastFinished==t.finished))return;
     lastTaken=t.taken;lastFinished=t.finished;
+    scratchio::Report();
     if(t.biggest>reported) {
         reported=t.biggest;
         const auto& r=t.peak;

@@ -1,6 +1,8 @@
 #include "hd_stream_logic.h"
 #include "hd_stream_layout.h"
 #include "hd_stream_pool.h"
+#include "hd_stream_scratch.h"
+#include <thread>
 #include <Windows.h>
 #include <algorithm>
 #include <chrono>
@@ -100,6 +102,48 @@ void QueueChecks() {
     q.count=0;Check(!gate.Begin(q,2),"empty queue");
     q.count=1;Check(gate.Begin(q,2),"new work after drain");
 }
+void ScratchChecks() {
+    using namespace crew::hdstream::scratch;
+    alignas(32) unsigned char header[104]{},first[kSmall]{},second[kSmall]{};
+    const auto put=[&](unsigned off,unsigned value){std::memcpy(header+off,&value,4);};
+    put(0,0x415353);put(4,0x110);put(12,kSmall);put(20,2);put(24,40);put(44,512);put(76,1024);
+    int io=0;
+    Archive a{};a.file=&io;a.directory={nullptr,header,sizeof header,sizeof header};a.header=header;
+    Check(MayDefer(a,&a.buffer,kSmall) && !MayDefer(a,&a.directory,kSmall),"defer only the native scratch vector");
+    Check(Need(a,1)==kSmall && !Need(a,2),"exact archive size and bounded member index");
+    put(76,kSmall+1);Check(!Need(a,1),"oversized record cannot overwrite a loan");
+    put(76,1024);put(24,0xfffffff0);Check(!Need(a,1),"truncated member table");
+    put(24,40);put(20,3);Check(!Need(a,1),"count must fit the archive directory");
+    put(20,2);put(0,0);Check(!MayDefer(a,&a.buffer,kSmall),"unknown archive uses stock allocation");
+    put(0,0x415353);
+    Bank bank;
+    Lease loan{};
+    bank.Take(loan,a);
+    Check(loan.view.header==a.header && loan.view.file==a.file && !loan.view.buffer.data,"native reader kept its own file and directory");
+    loan.view.buffer={nullptr,first,sizeof first,sizeof first};
+    first[42]=25;
+    Lease nested{};
+    bank.Take(nested,a);
+    Check(!nested.view.buffer.data && Deferred(a),"nested read never borrows active storage");
+    nested.view.buffer={nullptr,second,sizeof second,sizeof second};
+    second[42]=76;
+    bank.Return(nested,a,true);
+    Check(first[42]==25 && Deferred(a) && !nested.view.buffer.data && bank.idle.data==second,"nested allocations have distinct ownership");
+    Vector retired{};
+    std::thread crossing([&]{bank.Reset(retired);});crossing.join();
+    Check(retired.data==second && loan.view.buffer.data==first && !bank.idle.data,"scene release detaches idle only");
+    bank.Return(loan,a,true);
+    Check(!bank.idle.data && loan.view.buffer.data==first,"stale return cannot reseed the next scene");
+    Lease fresh{};bank.Take(fresh,a);
+    fresh.view.buffer=std::exchange(retired,{});
+    bank.Return(fresh,a,true);
+    Lease reuse{};bank.Take(reuse,a);
+    Check(reuse.view.buffer.data==second && !reuse.view.buffer.used && reuse.view.buffer.capacity==sizeof second,
+          "reused storage without exposing old bytes");
+    bank.Return(reuse,a,false);
+    Check(!reuse.view.buffer.data && !bank.idle.data && a.buffer.data==second &&
+          !MayDefer(a,&a.buffer,kSmall),"failed IO remains attached until the original archive closes");
+}
 void SharingChecks() {
     using namespace crew::hdstream::pool;
     Check(Archive(L"APP:\\OBJECT\\tank.MRAB",L"aa.DDS") && Archive(L"WEAPON/a.MRAB",L"aa.dds"),
@@ -186,6 +230,10 @@ void Game(const char* path) {
     Check(PollSupported([&](unsigned at,const unsigned char* expected,std::size_t n){
         return at+n<=nt->OptionalHeader.SizeOfImage && !std::memcmp(image+at,expected,n);
     }),"DDS-local file status wait only");
+    Check(ScratchSupported([&](unsigned at,const unsigned char* expected,std::size_t n){
+        if(at+n<=nt->OptionalHeader.SizeOfImage && !std::memcmp(image+at,expected,n))return true;
+        std::printf("HD scratch mismatch %#x\n",at);return false;
+    }),"HD scratch grow, original close, single reader and terminal decode match");
     Check(ShareSupported([&](unsigned at,const unsigned char* expected,std::size_t n){
         if(at+n<=nt->OptionalHeader.SizeOfImage && !std::memcmp(image+at,expected,n))return true;
         std::printf("DDS sharing mismatch %#x\n",at);return false;
@@ -198,7 +246,7 @@ void Game(const char* path) {
 } // namespace
 
 int main(int argc,char** argv) {
-    Names();QueueChecks();SharingChecks();
+    Names();QueueChecks();ScratchChecks();SharingChecks();
     if(argc>1 && argv[1][0])Game(argv[1]);
     std::printf("hd stream: %d checks passed\n",tests);
 }
