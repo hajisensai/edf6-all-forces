@@ -194,6 +194,33 @@ SWRUN straight done flown=180000 shifts=1 epoch=1 samples=3"""
         self.assertTrue(check(damaged))
         self.assertTrue(check(damaged.replace('same=1','same=0'),True))
 
+    def test_passive_rear_fire_and_identity_loss_are_both_required(self):
+        rows = ['SWRUN straight start engage=1 hit=0',
+                'SWLINE t=1 s=4000 x=4000 z=1 put_x=4000 put_z=1 epoch=0 ray=1 surf=1 pool=1 live=20',
+                'BIGWORLD battle grown half=98404 old=65636 top=32768 blocks=96 edge=98304 worlds=2',
+                'SWORIGIN epoch=1 out=0 unresolved=0']
+        for i in range(197):
+            if i == 5:
+                rows.append('PERFCOMBAT frames=83 friends=14 rounds_squad=12 rounds_player=0')
+            rows.append('SWBACK s=180000 half=98404 retained=42 original=42 moving=28 friends=14 foes=28 '
+                        'supported=42 separation=180000 tiles=3 rays=3 outside=0 low=0 high=10 nearest=177000 ' +
+                        ('enemy_hurt=2 enemy_loss=5.2 loss=5.2' if i == 7 else 'enemy_hurt=0 enemy_loss=0 loss=0'))
+            rows.append(f'SWLINE t={45+i*.25} s=180000 x=179988 z=1 put_x=179988 put_z=1 epoch=1 ray=1 surf=1 pool=1 live=95')
+        rows.extend(['SWLINE landed ground=1', 'SWRUN straight done flown=180000 shifts=1 epoch=1 samples=199'])
+        text = '\n'.join(rows)
+        check = lambda s: tour.crossing_stats(s, False, 180000, False, True)
+        self.assertFalse(check(text)['problems'])
+        report = check(text)['rear']['engagement']
+        self.assertEqual((report['squad_rounds'], report['enemy_changes'], report['overlapping_samples']), (12, 2, 1))
+        for good, bad in [('hit=0', 'hit=1'), ('engage=1', 'engage=0'),
+                          ('SWLINE landed', 'SWBACK hit separation=180000 same=1 body=2 before=10 after=9\nSWLINE landed'),
+                          ('rounds_player=0', 'rounds_player=1'), ('enemy_loss=5.2', 'enemy_loss=0'),
+                          ('rounds_squad=12', 'rounds_squad=0'), ('nearest=177000', 'nearest=140000'),
+                          ('t=46.5', 't=66.5'), ('s=180000 x=', 's=179900 x='),
+                          ('PERFCOMBAT frames=83 friends=14', 'PERFCOMBAT frames=83 friends=20')]:
+            self.assertTrue(check(text.replace(good, bad))['problems'], good)
+        self.assertTrue(tour.crossing_stats(text, False, 180000, True, True)['problems'])
+
     def test_underground_is_not_a_failed_surface_map(self):
         cave = dict(map='IG_CAVE604_2', profile=dict(kind=5))
         text = ('STREAMWORLD underground IG_CAVE604_2: original cave collision, navigation and volumes\n'

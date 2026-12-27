@@ -1831,8 +1831,8 @@ void Begin(const sw::ProbeRequest& r) noexcept {
             Log("SWLINE terrain-only crossing, no test vehicle requested");
         }
         shiftFrom=r.shiftAt;
-        Log("SWRUN straight start dist=%.0f speed=%.0f alt=%.0f shiftat=%.0f x=%.3f z=%.3f epoch=%u half=%.0f",r.dist,r.speed,r.alt,r.shiftAt,
-            probe.fromX,probe.fromZ,originEpoch,static_cast<double>(HavokHalf()));
+        Log("SWRUN straight start dist=%.0f speed=%.0f alt=%.0f shiftat=%.0f x=%.3f z=%.3f epoch=%u half=%.0f engage=%d hit=%d",
+            r.dist,r.speed,r.alt,r.shiftAt,probe.fromX,probe.fromZ,originEpoch,static_cast<double>(HavokHalf()),r.engage ? 1 : 0,r.hit ? 1 : 0);
         return;
     }
     if(r.kind==sw::ProbeRequest::kAway) {
@@ -2477,7 +2477,8 @@ void RearSample(double wx,double wz) {
     if(!field.complete)return;
     std::map<const void*,RearObservation> next;
     unsigned allies=0,foes=0,common=0,original=0,moving=0,damaged=0,footing=0,outside=0;
-    double distance=0,damage=0,low=INFINITY,high=-INFINITY;
+    unsigned enemyLosses=0;
+    double distance=0,nearest=INFINITY,damage=0,enemyLoss=0,low=INFINITY,high=-INFINITY;
     std::set<sw::BlockKey> tiles;
     unsigned verified=0;
     for(const auto& body:bodiesNow) {
@@ -2492,6 +2493,7 @@ void RearSample(double wx,double wz) {
         if(!ref || !objref::Alive(ref))continue;
         const double apart=(std::max)(std::abs(wx-body.x),std::abs(wz-body.z));
         distance=(std::max)(distance,apart);
+        nearest=(std::min)(nearest,apart);
         if(team==1)++foes;else ++allies;
         const bool onPool=LiveAt(body.x,body.z),supported=onPool || PlacedAt(body.x,body.z);
         footing+=supported;
@@ -2522,7 +2524,10 @@ void RearSample(double wx,double wz) {
             const auto& prev=old->second;
             kept=prev.original;
             moving+=std::hypot(prev.x-body.x,prev.z-body.z)>.125;
-            if(prev.hp>hp){++damaged;damage+=prev.hp-hp;}
+            if(prev.hp>hp) {
+                ++damaged;damage+=prev.hp-hp;
+                if(team==1 && apart>145000.){++enemyLosses;enemyLoss+=prev.hp-hp;}
+            }
             if(probe.req.hit && !probe.hitTried && !probe.rearHit && team==1 && apart>145000. &&
                kept && hp>20.f && supported)probe.rearHit=true;
         }
@@ -2531,9 +2536,9 @@ void RearSample(double wx,double wz) {
     }
     probe.rear.swap(next);
     Log("SWBACK s=%.1f half=%.0f players=%d friends=%u foes=%u retained=%u original=%u moving=%u damaged=%u loss=%.3f supported=%u separation=%.1f "
-        "tiles=%zu rays=%u outside=%u low=%.2f high=%.2f",
+        "tiles=%zu rays=%u outside=%u low=%.2f high=%.2f nearest=%.1f enemy_hurt=%u enemy_loss=%.3f",
         probe.s,static_cast<double>(HavokHalf()),field.players.any ? 1 : 0,allies,foes,common,original,moving,damaged,damage,footing,distance,
-        tiles.size(),verified,outside,low,high);
+        tiles.size(),verified,outside,low,high,nearest,enemyLosses,enemyLoss);
 }
 
 // The straight flight (`probe streamworld straight`): out along +x past where any window from the start would reach, the origin
@@ -2599,7 +2604,15 @@ void StraightStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) n
         probe.stage=2;probe.since=probe.lastMs=ms;probe.lastSample=0;
     }
     float* const vel=reinterpret_cast<float*>(h+kHumanVel);
-    if(probe.stage==3) {
+    // The passive test reaches the destination before the incoming
+    // wave contacts the squad. Observe at normal native step cadence,
+    // without changing combatants, targets, timing or damage.
+    constexpr ULONGLONG kObserveMs=50000;
+    const bool observing=probe.stage==3 && probe.req.engage && ms-probe.towAt<kObserveMs;
+    if(observing) {
+        vel[0]=vel[2]=0.f;
+        if(!h[kHumanSupport])vel[1]=static_cast<float>(-kTowSink);
+    } else if(probe.stage==3) {
         vel[0]=vel[2]=0.0f;vel[1]=static_cast<float>(-kTowSink);
         const bool ground=h[kHumanSupport]!=0;
         if(!(ground && ms-probe.towAt>3000) && ms-probe.towAt<kTowLandMs)return;
@@ -2635,11 +2648,13 @@ void StraightStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) n
         windowMaxMs=0.0;probe.tickNow=0;
         ++probe.samples;
     }
+    if(observing)return;
     if(!probe.samples){probe.samples=1;probe.lastSample=ms;windowMaxMs=0.0;probe.tickNow=0;}
     probe.s+=probe.req.speed*dt;
     if(probe.s>=probe.req.dist) {
         probe.s=probe.req.dist;probe.stage=3;probe.towAt=ms;
-        return;
+        if(!probe.req.engage)return;
+        Log("SWBACK observe ms=%llu hit=0",static_cast<unsigned long long>(kObserveMs));
     }
     float* const push=reinterpret_cast<float*>(h+kWalkPush);
     float* const shove=reinterpret_cast<float*>(h+kDamageShove);
@@ -2649,7 +2664,7 @@ void StraightStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) n
                        static_cast<float>(sw::SurfaceY(*edits,origin.y,probe.fx,probe.fz)+probe.req.alt-origin.y),static_cast<float>(probe.fz-origin.z)};
     Arrive(foci,pinned,probe.fx,probe.fz);
     if(!WarpHuman(h,at)){ProbeStop("straight: the stock warp is not as read (SIDECAR)");return;}
-    vel[0]=static_cast<float>(probe.req.speed);vel[1]=vel[2]=0.0f;
+    vel[0]=probe.stage==3 ? 0.f : static_cast<float>(probe.req.speed);vel[1]=vel[2]=0.0f;
 }
 // The tank parked by the first dig (its block rebuilt by now), 10 s: it must rest on the streamed surface.
 void TankStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexcept {
@@ -3025,7 +3040,7 @@ const void* RearBodyOwner(std::uint32_t id) noexcept {
 }
 bool ResolveReturning(const ReturningShot& f,const sw::Origin& datum) noexcept;
 void RearHitStep() noexcept {
-    if(!std::exchange(probe.rearHit,false) || probe.hitTried || !probe.req.hit || probe.run!=Run::kStraight ||
+    if(!std::exchange(probe.rearHit,false) || probe.hitTried || !probe.req.hit || probe.req.engage || probe.run!=Run::kStraight ||
        InSession() || !OnlineHostOnly())return;
     auto* const shooter=PlayerHuman();
     if(!shooter || shooter[kDead])return;

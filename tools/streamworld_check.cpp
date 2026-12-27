@@ -856,6 +856,11 @@ void Runtime() {
     Check(ParseProbe("straight dist=180000 speed=800 terrain=1 battle=1 hit=1",q,&why) && q.battle && q.hit &&
           !ParseProbe("straight hit=1",q,&why) && !ParseProbe("straight dist=220000 battle=1",q,&why),
           "rear combat diagnostic is opt-in and bound to the long battle crossing");
+    Check(ParseProbe("straight dist=180000 speed=4000 terrain=1 battle=1 engage=1",q,&why) && q.engage && !q.hit &&
+          !ParseProbe("straight dist=180000 speed=4000 terrain=1 battle=1 engage=1 hit=1",q,&why) &&
+          !ParseProbe("straight dist=180000 speed=4000 terrain=1 battle=1",q,&why) &&
+          !ParseProbe("straight dist=180000 speed=4001 terrain=1 battle=1 engage=1",q,&why) &&
+          !ParseProbe("straight engage=1",q,&why),"passive mission test cannot issue damage or bypass normal crossing limits");
     Check(!ParseProbe("straight dist=70000",q,&why) && !ParseProbe("straight shiftat=100",q,&why) && !ParseProbe("straight xh=5",q,&why) &&
           !ParseProbe("straight 5",q,&why),"bad straight flights refused");
 }

@@ -1198,7 +1198,7 @@ struct ProbeRequest {
     double hold=10.0;   // s at least the focus holds still on its filled ring before it flies (then till the memory settles)
     double shiftAt=8192.0;   // straight
     bool terrainOnly=false;   // ordinary missions have no range vehicle placement service
-    bool battle=false,hit=false; // offline continuity test and optional native damage message
+    bool battle=false,hit=false,engage=false; // offline resident, contact or strictly passive combat test
     int tow=0;          // 1: the player's soldier is towed round the track (its velocity written, as the parachute's): the
                         // foci are the game's own (the player and its 3 s look-ahead), the camera and the move area
                         // follow a real object
@@ -1302,10 +1302,13 @@ inline bool ParseProbe(const char* args,ProbeRequest& out,const char** why) {
             else if(key=="terrain" && (v==0. || v==1.))r.terrainOnly=v!=0.;
             else if(key=="battle" && (v==0. || v==1.))r.battle=v!=0.;
             else if(key=="hit" && (v==0. || v==1.))r.hit=v!=0.;
-            else return fail("straight: unknown option (dist speed alt shiftat terrain battle hit)");
+            else if(key=="engage" && (v==0. || v==1.))r.engage=v!=0.;
+            else return fail("straight: unknown option (dist speed alt shiftat terrain battle hit engage)");
         }
         if(r.hit && !r.battle)return fail("straight: the damage check requires a battle crossing");
-        if(!(r.dist>0 && r.dist<=(r.battle ? 200000. : r.terrainOnly ? 120000. : 60000.)) || !(r.speed>0 && r.speed<=800) || !(r.alt>=2 && r.alt<=2000) || !(r.shiftAt>=2048 && r.shiftAt<=32768))
+        if(r.engage && (!r.battle || !r.terrainOnly || r.hit || r.dist<180000.))
+            return fail("straight: engage needs a 180 km terrain battle crossing with no test hit");
+        if(!(r.dist>0 && r.dist<=(r.battle ? 200000. : r.terrainOnly ? 120000. : 60000.)) || !(r.speed>0 && r.speed<=(r.engage ? 4000. : 800.)) || !(r.alt>=2 && r.alt<=2000) || !(r.shiftAt>=2048 && r.shiftAt<=32768))
             return fail("straight: a value out of range (dist 60000 with a tank, 120000 terrain-only or 200000 battle)");
     } else if(word("racetrack")) {
         r.kind=ProbeRequest::kTrack;

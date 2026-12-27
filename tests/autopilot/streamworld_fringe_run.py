@@ -4,6 +4,7 @@ python tests/autopilot/streamworld_fringe_run.py build/fringe-tour --installed -
 python tests/autopilot/streamworld_fringe_run.py build/round-trip --installed --rows 14 --excursion --shots
 python tests/autopilot/streamworld_fringe_run.py --list --rows 14,edf41:1,range:8,place:shinjuku
 python tests/autopilot/streamworld_fringe_run.py build/place --crew build/Mods/Plugins/EDF6VehicleCrew.dll --rows place:shinjuku
+python tests/autopilot/streamworld_fringe_run.py build/rear --crew build/Mods/Plugins/EDF6VehicleCrew.dll --rows place:shinjuku --battle-engagement
 
 A place:ID first looks for an installed mission. A standalone place:ID with
 no installed mission can temporarily use the project's range fixture and
@@ -190,7 +191,7 @@ def report(out: Path) -> int:
         if result.get('crossing'):
             result['crossing'] = crossing_stats(file.read_text(encoding='utf-8', errors='replace'),target['map'] == sw.RANGE_MAP,
                                                 result.get('distance',96000 if target['map'].startswith('AF_PLACE_') else 54000),
-                                                result.get('battle_hit',False))
+                                                result.get('battle_hit',False), result.get('battle_engagement',False))
             previous = previous + result['crossing']['problems']
         row.update(analyze(file.read_text(encoding='utf-8', errors='replace'), target))
         row['problems'] = list(dict.fromkeys(previous + row['problems']))
@@ -269,6 +270,7 @@ def main() -> int:
     ap.add_argument('--crossing', action='store_true', help='offline high-speed crossing with origin rebase (96 km on real terrain, otherwise 54 km)')
     ap.add_argument('--battle-crossing', action='store_true', help='180 km crossing with continuous native rear-actor checks')
     ap.add_argument('--battle-hit', action='store_true', help='also issue one explicit offline 1 HP test hit to a remote enemy')
+    ap.add_argument('--battle-engagement', action='store_true', help='passive 180 km test, reach the destination before the squad engages and observe for 50 s')
     ap.add_argument('--excursion', action='store_true', help='one offline surface mission, move out and back twice and verify an ephemeral crater')
     ap.add_argument('--report', action='store_true', help='review a completed launch and its atlas releases offline')
     ap.add_argument('--stay', type=int, default=26, help='observation seconds per map once ready')
@@ -281,6 +283,10 @@ def main() -> int:
     group.add_argument('--installed', action='store_true')
     group.add_argument('--crew', type=Path)
     args = ap.parse_args()
+    if args.battle_engagement:
+        if args.battle_hit:
+            ap.error('--battle-engagement cannot issue a test hit')
+        args.battle_crossing = True
     if args.report:
         if bool(args.out) == bool(args.output) or args.list:
             ap.error('use --report with one existing output directory')
@@ -304,7 +310,7 @@ def main() -> int:
         ap.error('--battle-hit needs --battle-crossing')
     if args.battle_crossing:
         args.crossing = True
-        args.timeout = max(args.timeout, 330)
+        args.timeout = max(args.timeout, 180 if args.battle_engagement else 330)
     if args.crossing and (len(rows) != 1 or args.excursion):
         ap.error('crossing requires one ground mission, separate from the excursion')
     if args.excursion and (len(rows) != 1 or args.report):
@@ -380,10 +386,15 @@ def main() -> int:
                             distance = 180000 if args.battle_crossing else 96000 if place else 54000
                             result['distance'] = distance
                             result['battle_hit'] = args.battle_hit
+                            result['battle_engagement'] = args.battle_engagement
+                            if args.battle_engagement and target['map'] == sw.RANGE_MAP:
+                                raise ValueError('passive test needs a native battle, e.g. --rows place:shinjuku')
                             mode = '' if target['map'] == sw.RANGE_MAP else ' terrain=1'
                             if args.battle_crossing:
                                 mode += ' battle=1' + (' hit=1' if args.battle_hit else '')
-                            speed = 800 if args.battle_crossing else 600
+                            if args.battle_engagement:
+                                mode += ' engage=1'
+                            speed = 4000 if args.battle_engagement else 800 if args.battle_crossing else 600
                             drive.command(game, f'probe streamworld straight dist={distance} speed={speed} alt=110 shiftat=24576' + mode, gate)
                             finish = time.monotonic()+args.timeout
                             while gate.state == drive.Gate.OPEN and time.monotonic() < finish:
@@ -393,7 +404,7 @@ def main() -> int:
                                     raise RuntimeError(stop[0])
                                 end = re.search(r'SWRUN straight done flown=([\d.]+) shifts=(\d+) epoch=(\d+) samples=(\d+)',text)
                                 if end:
-                                    result['crossing'] = crossing_stats(text, target['map'] == sw.RANGE_MAP, distance, args.battle_hit)
+                                    result['crossing'] = crossing_stats(text, target['map'] == sw.RANGE_MAP, distance, args.battle_hit, args.battle_engagement)
                                     if result['crossing']['problems']:
                                         raise RuntimeError(f"incomplete crossing {result['crossing']}")
                                     print('validated crossing',result['crossing'],flush=True)
@@ -443,7 +454,8 @@ def main() -> int:
                          *(item.partition('=')[2] for item in files)]
                 before = {key: digest(mods / key) for key in dict.fromkeys(paths)}
                 settings = ('Debug=1', *(('RangePlace=1',) if args.crossing else ()), 'GpuFxProbe=1', 'PerfProbe=0', 'WindSound=1',
-                            'TerrainDestruction=1', 'StreamWorldProps=1', *args.ini)
+                            'TerrainDestruction=1', 'StreamWorldProps=1', *args.ini,
+                            *(('PerfCombat=1',) if args.battle_engagement else ()))
                 result['ini'] = settings
                 mark = perfrun.log_mark(log)
                 result['rc'] = drive.run(game, targets[0]['mission'], 0, (args.timeout + args.stay + (175 if args.excursion or args.crossing else 30)) * len(targets),

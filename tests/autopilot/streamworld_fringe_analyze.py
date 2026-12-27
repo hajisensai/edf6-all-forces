@@ -241,7 +241,53 @@ def analyze(text: str, target: dict) -> dict:
     return info
 
 
-def crossing_stats(text: str, require_tank: bool, distance: int = 54000, battle_hit: bool = False) -> dict:
+def passive_engagement(lines: list[str], distance: int, errors: list[str]) -> dict:
+    """Check the original squad and enemy HP trace during the player's absence."""
+    settings = _values(lines[0]) if lines else {}
+    if settings.get('engage') != 1 or settings.get('hit') != 0 or any(
+            marker in line for marker in ('SWBACK hit ', 'SWWIN hit ', 'SWBACK no contact') for line in lines):
+        errors.append('passive engagement needs disabled test damage throughout')
+    previous = {}
+    shot_times, hit_times, observed = [], [], []
+    fired = player = hurt = loss = time = 0
+    for line in lines:
+        if 'SWLINE t=' in line:
+            sample = _values(line)
+            time = sample.get('t', 0)
+            if sample.get('s') == distance and sample.get('x', 0) > distance-1024 and sample.get('pool'):
+                observed.append(time)
+        elif 'SWBACK s=' in line:
+            previous = _values(line)
+            if previous.get('nearest', 0) <= 145000 or not previous.get('original'):
+                continue
+            changes = previous.get('enemy_hurt', 0)
+            value = previous.get('enemy_loss', 0)
+            if 0 < changes <= previous.get('retained', 0) and 0 < value <= previous.get('loss', 0)+.001:
+                hit_times.append(time)
+                hurt += changes
+                loss += value
+        elif 'PERFCOMBAT frames=' in line:
+            sample = _values(line)
+            player += sample.get('rounds_player', 0)
+            if (previous.get('nearest', 0) > 145000 and previous.get('original') and
+                    previous.get('friends', 0) == sample.get('friends') and sample.get('friends', 0) > 0 and
+                    sample.get('rounds_squad', 0) > 0 and sample.get('rounds_player') == 0):
+                shot_times.append(time)
+                fired += sample['rounds_squad']
+    # The combat counter covers the preceding half-second. The shots may
+    # precede a change in HP by their travel time and one sample interval.
+    overlap = sum(any(-.75 <= hit-fired_at <= 3.0 for fired_at in shot_times) for hit in hit_times)
+    span = observed[-1]-observed[0] if observed else 0
+    if span < 48 or len(observed) < 100:
+        errors.append('missing full passive observation at the destination')
+    if player or not fired or not hurt or not overlap:
+        errors.append('no concurrent rear squad fire and enemy HP loss beyond 145 km without player fire')
+    return dict(observed_s=round(span, 2), samples=len(observed), squad_rounds=fired, player_rounds=player,
+                enemy_damage_samples=len(hit_times), enemy_changes=hurt, enemy_loss=round(loss, 3), overlapping_samples=overlap)
+
+
+def crossing_stats(text: str, require_tank: bool, distance: int = 54000, battle_hit: bool = False,
+                   battle_engagement: bool = False) -> dict:
     """Use a hit on the actual ground, not a count of live blocks elsewhere."""
     end = re.search(r'SWRUN straight done flown=([\d.]+) shifts=(\d+) epoch=(\d+) samples=(\d+)', text)
     start = text.find('SWRUN straight start')
@@ -317,6 +363,10 @@ def crossing_stats(text: str, require_tank: bool, distance: int = 54000, battle_
                     max_separation=max((r.get('separation', 0) for r in native), default=0),
                     moving=sum(r.get('moving', 0) for r in far), damaged=sum(r.get('damaged', 0) for r in far),
                     original=max((r.get('original', 0) for r in far), default=0), test_damage=hit)
+    if battle_engagement:
+        if battle_hit or distance < 180000:
+            errors.append('invalid passive battle settings')
+        rear['engagement'] = passive_engagement(lines, distance, errors)
     return dict(rear=rear, metres=float(end[1]), shifts=int(end[2]), epoch=int(end[3]), samples=int(end[4]),
                 checked=len(rows), pool_hits=hits, missing=missing, max_pool_error=round(largest,5),
                 largest_position_change=round(displacement,4), problems=errors)
