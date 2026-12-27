@@ -1,8 +1,7 @@
 // A real place's ground out of the hi-res pack (EDWH v1: docs/notes/streamworld-data.md section 4, pylib/hires_format.py): no Windows,
 // no game, standard library only. The reference is pylib/hires_format.py SiteGround; tests/test_streamworld_site.py compares the
-// two bit for bit through tools/streamworld_site_check.cpp. Everything is integers and IEEE + - * / on doubles: no libm (its last
-// bit differs between processors, so between the machines of a room), no projection (the pack tool fitted it once, the place's
-// STREAM carries the polynomials).
+// two bit for bit through tools/streamworld_site_check.cpp inside the regional fit. The optional global extension
+// uses a rotated sphere and libm outside that fit. The EDWH cells themselves use integer interpolation.
 //  - Inflate: raw zlib streams (RFC 1950 / 1951), the output's size known, Adler-32 checked;
 //  - LoadSite: one site's height blocks and the coarse chunks round it, through a (offset, size) reader: the 240 MB file is
 //    never read whole. Refused, with the reason, when anything is not what the place's STREAM was made for (the data hash);
@@ -286,6 +285,9 @@ class Earth {
     };
     struct Slot {std::mutex lock;Tile tile;};
     Reader read_;
+    inline static std::atomic<std::uint64_t> nextId_{0};
+    std::uint64_t id_=0;
+    inline static thread_local unsigned failures_=0;
     std::array<Entry,across*down> entries_{};
     mutable std::array<Slot,32> slots_{};
     double latSin_=0,latCos_=1,lon_=0;
@@ -332,6 +334,7 @@ public:
             e.size=detail::GetU32(index+8);index+=12;
             if(!e.size || e.size>(1u<<22) || e.offset>bytes || e.size>bytes-e.offset)return false;
         }
+        id_=nextId_.fetch_add(1,std::memory_order_relaxed)+1;
         read_=reader;latSin_=std::sin(lat*rad);latCos_=std::cos(lat*rad);lon_=lon;
         return true;
     }
@@ -346,14 +349,27 @@ public:
         if(lon>=180.)lon-=360.;
         if(lon< -180.)lon+=360.;
     }
+    static unsigned Failures() noexcept {return failures_;}
     bool Sample(double lat,double lon,std::int64_t& result) const noexcept {
         if(!(std::abs(lat)<=90. && std::abs(lon)<=180.))return false;
         double a=(lon+180.)*60.-.5;
         if(a<0)a+=width;
         const double b=std::clamp((90.-lat)*60.-.5,0.,double(height-1));
         const int x=int(a),y=int(b);
-        int q[4]{};
-        try {if(!Corners(x,y,q))return false;}catch(...){return false;}
+        // Thousands of 4 m samples share four one-minute height cells.
+        // A tiny per-thread value cache avoids contending on the tile lock
+        // and cannot keep a file alive or match a later load at this address.
+        struct Patch {std::uint64_t source;int x,y,q[4];};
+        static thread_local Patch recent[16]{};
+        auto& patch=recent[(x+5*y)&15];
+        if(!id_)return false;
+        if(patch.source!=id_ || patch.x!=x || patch.y!=y) {
+            Patch fresh{id_,x,y,{}};
+            try {if(!Corners(x,y,fresh.q)){++failures_;return false;}}
+            catch(...) {++failures_;return false;}
+            patch=fresh;
+        }
+        const auto* q=patch.q;
         const auto fx=std::int64_t((a-x)*65536.),fy=std::int64_t((b-y)*65536.);
         const auto h0=q[0]*(65536-fx)+q[1]*fx,h1=q[2]*(65536-fx)+q[3]*fx;
         result=(h0*(65536-fy)+h1*fy)>>16;

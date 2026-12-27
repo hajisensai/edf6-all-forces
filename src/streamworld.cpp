@@ -378,6 +378,7 @@ void BuildAll(const Job& j,Built& b,surface::UploadScratch& work) noexcept {
     try {
         auto d=std::make_unique<surface::Dressing>();
         work.Exchange(b.ground,*d);
+        const auto faults=sw::site::Earth::Failures();
         // The immutable terrain follows its queued build, including a
         // build still finishing while the next mission is preloaded.
         const auto* fringe=dynamic_cast<const sw::fringe::Landscape*>(j.edits->BaseTerrain().get());
@@ -390,7 +391,11 @@ void BuildAll(const Job& j,Built& b,surface::UploadScratch& work) noexcept {
             surface::Cover3(b.ground,*d);
             if(fringe)StreamWorldPropsPrime(fringe,j.key.x,j.key.z);
         }
-        BuildBuffers(b,*d);
+        if(faults==sw::site::Earth::Failures())BuildBuffers(b,*d);
+        else {
+            b.ok=false;
+            Log("STREAMWORLD global elevation tile failed validation, refusing block (%d,%d)",j.key.x,j.key.z);
+        }
         work.Exchange(b.ground,*d);
     } catch(...) { b.ok=false; }
     QueryPerformanceCounter(&t1);
