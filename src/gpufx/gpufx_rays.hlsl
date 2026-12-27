@@ -24,7 +24,6 @@ float3 Reconstruct(int2 pixel) {
 int2 Corner(uint2 q) {
     return int2(min(q*4,uint2(Width-1,Height-1)));
 }
-float3 ToEye(float3 p) {return mul(float4(p,1),View).xyz;}
 
 [RootSignature(BINDINGS)]
 [numthreads(128,1,1)]
@@ -43,7 +42,7 @@ void Mesh(uint tid:SV_DispatchThreadID) {
         if(lo<=.01 || hi-lo>max(.4,.095*lo))a=b=c=0;
     } else {
         Triangle tri=Extra[tid-Visible];
-        a=ToEye(tri.a);b=ToEye(tri.b);c=ToEye(tri.c);
+        a=tri.a;b=tri.b;c=tri.c;
     }
     Vertices[tid*3]=a;Vertices[tid*3+1]=b;Vertices[tid*3+2]=c;
 }
@@ -64,12 +63,12 @@ float3 Radiance(float3 p,float3 dir,float reach,out float distanceToHit) {
     if(q.CommittedStatus()!=COMMITTED_TRIANGLE_HIT)return Sky.rgb*(.25+.75*saturate(dot(dir,Up.xyz)));
     distanceToHit=q.CommittedRayT();
     uint prim=q.CommittedPrimitiveIndex();
-    if(prim<Visible) {
+    if(q.CommittedInstanceID()==0) {
         uint cell=prim/2;
         int2 sampleAt=int2(cell%Grid.x,cell/Grid.x)*4+2;
         return clamp(Surface[sampleAt].rgb,0,4);
     }
-    Triangle tri=Extra[prim-Visible];
+    Triangle tri=Extra[prim];
     float3 n=mul(cross(tri.b-tri.a,tri.c-tri.a),(float3x3)View);
     n*=rsqrt(max(dot(n,n),1e-10));
     if(dot(dir,n)>0)n=-n;

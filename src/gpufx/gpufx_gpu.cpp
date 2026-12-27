@@ -2435,6 +2435,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                     camera.additional=view.triangleCount;camera.bounces=bounceCount;
                     std::memcpy(camera.flash,f.bounce,sizeof(f.bounce));
                     st.rayQueued=bridge.Trace(camera,view.geometry,view.rayMode==1);
+                    st.rayRebuilt=st.rayQueued && bridge.WorldRebuilt();
                     const auto* history=bridge.History();
                     if(st.rayQueued && history && history->time<=camera.time && camera.time-history->time<.18f &&
                        std::memcmp(camera.originDelta,history->originDelta,sizeof(camera.originDelta))==0 &&

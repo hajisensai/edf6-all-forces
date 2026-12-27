@@ -51,6 +51,7 @@ public:
     // exact camera; never reuse the current camera's depth convention.
     const Camera* History() const noexcept;
     unsigned Age() const noexcept;
+    bool WorldRebuilt() const noexcept;
     ID3D11ShaderResourceView* Result() const noexcept;
     ID3D11ShaderResourceView* Input() const noexcept;
     const char* Failure() const noexcept;

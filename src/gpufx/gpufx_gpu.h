@@ -183,7 +183,7 @@ struct Stats {
     // The scene's luminance before our draw (the median of five 16x16 blocks of the colour target, read back a few
     // frames late without a stall; -1: none yet) and the brightest block's.
     float sceneLuma=-1.0f,sceneLumaMax=-1.0f;
-    bool rayQueued=false,rayComposed=false;
+    bool rayQueued=false,rayComposed=false,rayRebuilt=false;
     unsigned rayAge=0;
     const char* rayFailure=nullptr;
     long rayError=0;

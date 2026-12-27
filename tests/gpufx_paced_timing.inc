@@ -201,7 +201,7 @@ int PacedTiming(Rig& rig,Renderer& renderer,ViewParams view,const Batch* batches
             if(result)return result;
         }
         view.rayMode=mode;
-        unsigned queued=0,composed=0,age[3]{},late=0;
+        unsigned queued=0,composed=0,age[3]{},late=0,rebuilt=0;
         std::vector<double> cpu,submit,gpu,gap;
         cpu.reserve(frames);submit.reserve(frames);gap.reserve(frames);gpu.reserve(frames);
         LONGLONG epoch=0,slot=0,firstSlot=0,firstStart=0,lastStart=0;
@@ -243,7 +243,7 @@ int PacedTiming(Rig& rig,Renderer& renderer,ViewParams view,const Batch* batches
             if(!draw)firstCpu=clock.Ms(after-before);
             if(!measure)continue;
             q.composed=s.rayComposed;
-            queued+=s.rayQueued;composed+=s.rayComposed;
+            queued+=s.rayQueued;composed+=s.rayComposed;rebuilt+=s.rayRebuilt;
             if(s.rayComposed)++age[s.rayAge];
             cpu.push_back(clock.Ms(after-before));submit.push_back(clock.Ms(finish-start));
             if(finish>target(slot))++late;
@@ -264,6 +264,10 @@ int PacedTiming(Rig& rig,Renderer& renderer,ViewParams view,const Batch* batches
                     "invalidGpu=%zu verified=%u/%u\n",
             !mode ? "raysOff" : mode==2 ? "dxrSync" : "dxrAsync",firstCpu,rate,skipped,late,
             samples.size()-gpu.size(),verified,frames);
+        if(mode && queued>1) {
+            std::printf("  static wall BLAS rebuilds=%u\n",rebuilt);
+            if(rebuilt>1)return 9;
+        }
         if(mode)std::printf("  queued=%u composed=%u queueMiss=%u historyMiss=%u age0/1/2=%u/%u/%u\n",
             queued,composed,frames-queued,queued-composed,age[0],age[1],age[2]);
         PrintTiming("cpuDrawMs",cpu,budget);

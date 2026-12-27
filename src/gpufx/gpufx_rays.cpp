@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstring>
 #include <new>
+#include <vector>
 #ifdef EDF6_DXR
 #include <d3d12.h>
 #include "ray_Mesh.h"
@@ -33,6 +34,7 @@ struct Slot {
     ComPtr<ID3D11RenderTargetView> pack;
     D3D12_GPU_DESCRIPTOR_HANDLE sourceTable{},resultTable{};
     Camera camera{};
+    UINT64 uploaded=0;
     UINT64 complete=0;
 };
 D3D12_RESOURCE_BARRIER Change(ID3D12Resource* r,D3D12_RESOURCE_STATES from,D3D12_RESOURCE_STATES to) noexcept {
@@ -66,7 +68,10 @@ struct Bridge::Impl {
     ComPtr<ID3D12PipelineState> buildMesh,trace;
     Slot slots[kFrames];
     Slot* shown=nullptr;
-    ComPtr<ID3D12Resource> vertices,blas,tlas,workspace,instances;
+    ComPtr<ID3D12Resource> vertices,blas,worldBlas,tlas,workspace;
+    std::vector<Triangle> world;
+    UINT64 revision=0;
+    bool rebuilt=false;
     D3D12_RAYTRACING_GEOMETRY_DESC geometry{};
     D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS bottom{},top{};
     unsigned attached=0;
@@ -128,24 +133,19 @@ struct Bridge::Impl {
         bottom.Flags=D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
         bottom.NumDescs=1;bottom.DescsLayout=D3D12_ELEMENTS_LAYOUT_ARRAY;bottom.pGeometryDescs=&geometry;
         top.Type=D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
-        top.Flags=bottom.Flags;top.NumDescs=1;top.DescsLayout=D3D12_ELEMENTS_LAYOUT_ARRAY;
-        D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO bi{},ti{};
+        top.Flags=bottom.Flags;top.NumDescs=2;top.DescsLayout=D3D12_ELEMENTS_LAYOUT_ARRAY;
+        D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO bi{},ti{},wi{};
+        tri.VertexCount=kMaxExtra*3;
+        device->GetRaytracingAccelerationStructurePrebuildInfo(&bottom,&wi);
+        tri.VertexCount=kVisibleTriangles*3;
         device->GetRaytracingAccelerationStructurePrebuildInfo(&bottom,&bi);
         device->GetRaytracingAccelerationStructurePrebuildInfo(&top,&ti);
         const auto state=D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE;
         if(!Buffer(bi.ResultDataMaxSizeInBytes,D3D12_HEAP_TYPE_DEFAULT,state,blas) ||
+           !Buffer(wi.ResultDataMaxSizeInBytes,D3D12_HEAP_TYPE_DEFAULT,state,worldBlas) ||
            !Buffer(ti.ResultDataMaxSizeInBytes,D3D12_HEAP_TYPE_DEFAULT,state,tlas) ||
-           !Buffer((std::max)(bi.ScratchDataSizeInBytes,ti.ScratchDataSizeInBytes),D3D12_HEAP_TYPE_DEFAULT,
-                   D3D12_RESOURCE_STATE_UNORDERED_ACCESS,workspace) ||
-           !Buffer(sizeof(D3D12_RAYTRACING_INSTANCE_DESC),D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ,instances))return false;
-        D3D12_RAYTRACING_INSTANCE_DESC instance{};
-        instance.Transform[0][0]=instance.Transform[1][1]=instance.Transform[2][2]=1.f;
-        instance.InstanceMask=255;instance.AccelerationStructure=blas->GetGPUVirtualAddress();
-        void* data=nullptr;
-        D3D12_RANGE read{0,0};
-        if(!Ok(instances->Map(0,&read,&data),"DXR instance upload"))return false;
-        std::memcpy(data,&instance,sizeof(instance));instances->Unmap(0,nullptr);
-        top.InstanceDescs=instances->GetGPUVirtualAddress();
+           !Buffer((std::max)({bi.ScratchDataSizeInBytes,ti.ScratchDataSizeInBytes,wi.ScratchDataSizeInBytes}),
+                   D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,workspace))return false;
         return true;
     }
     // Worker thread. No graphics device, immediate context or owner object is
@@ -248,12 +248,38 @@ struct Bridge::Impl {
            Ok(graphics->CreateRenderTargetView(slot.input.alias.Get(),nullptr,&slot.pack),"DX11 packing RTV"))++attached;
     }
     bool Record(Slot& s,const Camera& camera,const Triangle* triangles,D3D12_CPU_DESCRIPTOR_HANDLE clear={}) noexcept {
+        // The screen reconstruction changes every frame. World geometry
+        // stays in local coordinates, with the view transform on the TLAS
+        // instance. Compare owned bytes (the caller may reuse an address).
+        const std::size_t bytes=camera.additional*sizeof(Triangle);
+        rebuilt=bytes && (camera.additional!=world.size() || std::memcmp(world.data(),triangles,bytes)!=0);
+        if(rebuilt) {
+            try {world.assign(triangles,triangles+camera.additional);}
+            catch(...) {return Ok(E_OUTOFMEMORY,"DXR geometry snapshot");}
+            ++revision;
+        }
+        const bool upload=bytes && s.uploaded!=revision;
+        constexpr UINT offset=320;
+        D3D12_RAYTRACING_INSTANCE_DESC instances[2]{};
+        static_assert(offset%16==0 && offset>=sizeof(Camera) && offset+sizeof(instances)<=512);
+        auto& screen=instances[0];
+        screen.Transform[0][0]=screen.Transform[1][1]=screen.Transform[2][2]=1.f;
+        screen.InstanceMask=255;screen.AccelerationStructure=blas->GetGPUVirtualAddress();
+        auto& scene=instances[1];
+        scene.InstanceID=1;scene.InstanceMask=255;scene.AccelerationStructure=worldBlas->GetGPUVirtualAddress();
+        for(int row=0;row<3;++row)for(int col=0;col<4;++col)scene.Transform[row][col]=camera.view[4*col+row];
+        top.NumDescs=bytes ? 2u : 1u;
+        top.InstanceDescs=s.source->GetGPUVirtualAddress()+offset;
         D3D12_RANGE read{};
         void* data=nullptr;
         if(!Ok(s.source->Map(0,&read,&data),"camera upload"))return false;
         std::memcpy(data,&camera,sizeof(camera));
-        if(camera.additional)std::memcpy(static_cast<unsigned char*>(data)+512,triangles,camera.additional*sizeof(Triangle));
-        const D3D12_RANGE written{0,512+camera.additional*sizeof(Triangle)};
+        std::memcpy(static_cast<unsigned char*>(data)+offset,instances,sizeof(instances));
+        if(upload) {
+            std::memcpy(static_cast<unsigned char*>(data)+512,triangles,bytes);
+            s.uploaded=revision;
+        }
+        const D3D12_RANGE written{0,512+(upload ? bytes : 0)};
         s.source->Unmap(0,&written);
         if(!Ok(s.allocator->Reset(),"DXR allocator reset") ||
            !Ok(list->Reset(s.allocator.Get(),buildMesh.Get()),"DXR list reset"))return false;
@@ -279,15 +305,24 @@ struct Bridge::Impl {
         list->SetComputeRootDescriptorTable(3,s.sourceTable);
         list->SetComputeRootUnorderedAccessView(4,vertices->GetGPUVirtualAddress());
         list->SetComputeRootDescriptorTable(5,s.resultTable);
-        const UINT count=kVisibleTriangles+camera.additional;
+        static_assert(kVisibleTriangles%128==0);
+        const UINT count=kVisibleTriangles+(rebuilt ? camera.additional : 0);
         list->Dispatch((count+127)/128,1,1);
         auto ready=Change(vertices.Get(),uav,readOnly);list->ResourceBarrier(1,&ready);
-        geometry.Triangles.VertexCount=count*3;
+        geometry.Triangles.VertexBuffer.StartAddress=vertices->GetGPUVirtualAddress();
+        geometry.Triangles.VertexCount=kVisibleTriangles*3;
         D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC make{};
         make.ScratchAccelerationStructureData=workspace->GetGPUVirtualAddress();
         make.Inputs=bottom;make.DestAccelerationStructureData=blas->GetGPUVirtualAddress();
         list->BuildRaytracingAccelerationStructure(&make,0,nullptr);
         Ordered(list.Get(),nullptr); // the BLAS and the shared scratch space
+        if(rebuilt) {
+            geometry.Triangles.VertexBuffer.StartAddress+=kVisibleTriangles*3*12;
+            geometry.Triangles.VertexCount=camera.additional*3;
+            make.Inputs=bottom;make.DestAccelerationStructureData=worldBlas->GetGPUVirtualAddress();
+            list->BuildRaytracingAccelerationStructure(&make,0,nullptr);
+            Ordered(list.Get(),nullptr);
+        }
         make.Inputs=top;make.DestAccelerationStructureData=tlas->GetGPUVirtualAddress();
         list->BuildRaytracingAccelerationStructure(&make,0,nullptr);
         Ordered(list.Get(),tlas.Get());
@@ -468,6 +503,13 @@ const Camera* Bridge::History() const noexcept {
     if(state_ && state_->valid)return &state_->shown->camera;
 #endif
     return nullptr;
+}
+bool Bridge::WorldRebuilt() const noexcept {
+#ifdef EDF6_DXR
+    return state_ && state_->rebuilt;
+#else
+    return false;
+#endif
 }
 unsigned Bridge::Age() const noexcept {
 #ifdef EDF6_DXR

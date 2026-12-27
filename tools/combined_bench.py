@@ -489,6 +489,7 @@ def main():
     parser.add_argument('--ini', action='append', default=[])
     parser.add_argument('--crew-build', type=Path, help='compare a saved EDF6VehicleCrew.dll against the same companion plugins')
     parser.add_argument('--presentmon', help='Optional path to a local PresentMon executable for this game PID')
+    parser.add_argument('--memory-map', action='store_true', help='capture commitment breakdown before and after the clean sample')
     parser.add_argument('--shots', action='store_true')
     parser.add_argument('--burrow', action='store_true')
     parser.add_argument('--audible', action='store_true', help='play the sound (default: silent); ask the user first')
@@ -607,7 +608,12 @@ def main():
                     raise RuntimeError('deployment did not complete')
                 marks['deployed'] = time.time()
                 print('Measuring', marks, flush=True)
+                if args.memory_map:
+                    drive.command(game, 'memmap', gate)
                 perfrun.sample(str(out), args.warm, args.seconds, args.stacks, 3, marks, args.presentmon, fixed_start=True)
+                if args.memory_map:
+                    drive.command(game, 'memmap', gate)
+                    time.sleep(1)
             except Exception as exc:
                 marks['error'] = str(exc)
                 print('measurement error', exc, flush=True)

@@ -3420,14 +3420,15 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
             deliveredAir=st.air;ReleaseSRWLockExclusive(&windLock);
         }
         if(vp.rayMode) {
-            struct Counts {unsigned frames=0,queue=0,done=0,age=0;bool reported=false;};
+            struct Counts {unsigned frames=0,queue=0,done=0,age=0,rebuilds=0,peak=0;bool reported=false;};
             static thread_local Counts counters[2];
             auto& m=counters[vp.eyeIndex];
             m.frames++;m.queue+=st.rayQueued;m.done+=st.rayComposed;m.age+=st.rayAge;
+            m.rebuilds+=st.rayRebuilt;m.peak=(std::max)(m.peak,vp.triangleCount);
             if(m.frames==600 || (!m.reported && (st.rayFailure || st.rayComposed))) {
-                Log("GPUFX DXR mode=%d view=%u frames=%u queued=%u composed=%u ageSum=%u extra=%u %s hr=%08lX",
+                Log("GPUFX DXR mode=%d view=%u frames=%u queued=%u composed=%u ageSum=%u extra=%u %s hr=%08lX worldBuilds=%u peakExtra=%u",
                     vp.rayMode,vp.eyeIndex,m.frames,m.queue,m.done,m.age,vp.triangleCount,
-                    st.rayFailure ? st.rayFailure : st.rayComposed ? "active" : "fallback",st.rayError);
+                    st.rayFailure ? st.rayFailure : st.rayComposed ? "active" : "fallback",st.rayError,m.rebuilds,m.peak);
                 m={};m.reported=true;
             }
         }
