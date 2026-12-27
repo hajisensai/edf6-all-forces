@@ -88,6 +88,38 @@ class AirEvidence(unittest.TestCase):
         self.assertNotIn('clear_pairs', partial)
 
 
+class NativeConsumers(unittest.TestCase):
+    def test_ui_fullscreen_requires_the_complete_depth_and_colour_surface(self):
+        from streamworld_fringe_analyze import colour_consumer
+        header = 'UI12 installed=1 verified=1 mode=native\n'
+        proof = ('UI12 proof n=1 extent=3840x2160 samples=1 colour=10 depth=40 src=10 changed=941/0 '
+                 'compared=99532800 different=0 approved=1 consumed=1 result=identical hr=00000000\n')
+        submit = 'UI12 fullscreen submitted=3 colour=10 depth=40 copies=5 reused=2 readback=0 fallback=0 known=1\n'
+        text = header+proof+submit
+        self.assertTrue(colour_consumer(text,'UI12','native')['verified'])
+        for bad in (header+submit+proof,header+proof,text.replace('depth=40','depth=45'),
+                    text.replace('samples=1','samples=8'),text.replace('99532800','99532799'),
+                    text.replace('changed=941','changed=0'),text.replace('different=0','different=1'),
+                    text.replace('known=1','known=0'),text.replace('readback=0','readback=8')):
+            self.assertFalse(colour_consumer(bad,'UI12','native')['verified'])
+
+    def test_model_output_must_follow_an_approved_frame(self):
+        from streamworld_fringe_analyze import colour_consumer
+        header = 'MESHCOLOR12 inspect=0 proof=1 publish=1\n'
+        proof = ('MESHCOLOR12 proof view=7 draws=4 indices=90 size=3840x2160 bytes=331776000 coverage=781 '
+                 'different=0 mask=00 depth=17/17 delta=0 qualified=1 status=identical hr=00000000\n')
+        submit = 'MESHCOLOR12 submitted view=8 draws=4 indices=90 textures=3 shared=7F directDepth=0 batches=1\n'
+        text = header+proof+submit
+        self.assertTrue(colour_consumer(text,'MESHCOLOR12','native')['verified'])
+        self.assertTrue(colour_consumer(header.replace('publish=1','publish=0')+proof,'MESHCOLOR12','proof')['verified'])
+        for bad in (header+submit,header+proof,text.replace('depth=17/17','depth=17/0'),
+                    text.replace('bytes=331776000','bytes=0'),text.replace('delta=0','delta=1'),
+                    text.replace('mask=00','mask=04'),text.replace('coverage=781','coverage=0'),
+                    text.replace('shared=7F','shared=FF'),text.replace('directDepth=0','directDepth=1'),
+                    text+'MESHCOLOR12 stopped view=9 reason=missing\n'):
+            self.assertFalse(colour_consumer(bad,'MESHCOLOR12','native')['verified'])
+
+
 class ColourSubmission(unittest.TestCase):
     def test_proved_batches_only(self):
         from streamworld_fringe_analyze import field_batch_evidence

@@ -424,6 +424,12 @@ def main() -> int:
     out = (args.out or args.output).resolve()
     out.mkdir(parents=True, exist_ok=False)
     result = {'entries': [], 'targets': [], 'unrestored': [], 'rc': 1}
+    for option,name in (('EDF6_UI12','ui12_mode'),('EDF6_MESH_COLOR12','mesh_colour_mode')):
+        mode = os.environ.get(option,'')
+        if mode and mode!='0':
+            if mode not in ('inspect','proof','native'):
+                ap.error(f'unsupported {option} mode')
+            result[name] = mode
     if mesh := os.environ.get('EDF6_MESH12',''):
         result['mesh12_mode'] = mesh
         if clip := os.environ.get('EDF6_MESH12_CLIP',''):

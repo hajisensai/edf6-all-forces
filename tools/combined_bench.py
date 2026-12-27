@@ -382,7 +382,7 @@ def summarize160(out):
     post_errors = set()
     fields = {}
     primer_actors, primer_samples = set(), {}
-    model_log, colour_log = [], []
+    model_log, colour_log, other_passes = [], [], []
     direct_post_observed = set()
     previous = row = None
     with (out/'vehiclecrew.log').open(encoding='utf8', errors='replace') as log:
@@ -392,6 +392,8 @@ def summarize160(out):
             h, minute, seconds, body = m.groups()
             elapsed = (int(h)*3600+int(minute)*60+float(seconds)-base+43200)%86400-43200
             rel = elapsed+start-run['deployed']
+            if body.startswith(('UI12 ','MESHCOLOR12 ')):
+                other_passes.append(body)
             if body.startswith('MESH12 '):
                 model_log.append(body)
             if body.startswith(('FIELDCOLOR12 batch','FIELDCOLOR12 resources=','FIELD12 pass=1 ')):
@@ -633,6 +635,14 @@ def summarize160(out):
     # Model and terrain counts in a joint draw use distinct denominators.
     # The independent field list is disabled for a verified combined pass.
     model_passes = {}
+    for prefix,key in (('UI12','ui12'), ('MESHCOLOR12','mesh_colour')):
+        if mode := run.get(key+'_mode'):
+            from streamworld_fringe_analyze import colour_consumer
+            consumer = colour_consumer('\n'.join(other_passes),prefix,mode)
+            result[key] = consumer
+            issues.extend(consumer['problems'])
+            if mode!='native':
+                issues.append('diagnostic rendering is separate from frame scoring')
     if run.get('mesh12_mode') or model_log:
         from streamworld_fringe_analyze import mesh_evidence
         mesh = mesh_evidence('\n'.join(model_log),run.get('mesh12_mode',''),run.get('mesh12_clip',''))
@@ -961,6 +971,8 @@ def main():
                      mission_sha256=hashlib.sha256(files[ca.SCRIPT]).hexdigest(),
                      points_sha256=hashlib.sha256(files[ca.POINTS]).hexdigest(),
                      dll=symbols, ini=args.ini,
+                     ui12_mode=os.environ.get('EDF6_UI12',''),
+                     mesh_colour_mode=os.environ.get('EDF6_MESH_COLOR12',''),
                      mesh12_mode=os.environ.get('EDF6_MESH12',''),
                      mesh12_clip=os.environ.get('EDF6_MESH12_CLIP',''),
                      mesh12_dense=os.environ.get('EDF6_MESH12_DENSE')=='1',
