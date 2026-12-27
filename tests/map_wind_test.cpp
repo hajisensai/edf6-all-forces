@@ -136,6 +136,17 @@ void Facade() {
     Check(cleared && mask.count+cleared==old && !mask.Solid(16,6,16),"only open cross section is unmasked");
     Check(mask.Solid(19,6,16) && mask.Solid(16,6,21),"preserve next wall and neighbouring panel");
     Check(mask.Open(views)==0,"mask updates idempotent");
+    const float entry[]={cam[0]-2.f,cam[1],cam[2]},past[]={cam[0]+2.f,cam[1],cam[2]};
+    const float farSide[]={cam[0]+4.f,cam[1],cam[2]};
+    Check(mask.ClearSegment(entry,past) && mask.ClearSegment(past,entry) && !mask.ClearSegment(entry,farSide) &&
+          !mask.ClearSegment(farSide,entry),"GPU ear interpolation respects the open throat and next closed wall");
+    gpufx::boundary::Mask corner{};corner.Mark(4,3,3);
+    const float a[]={3,3,3},b[]={5,5,5},c[]={5,3,3},d[]={3,5,5};
+    Check(!corner.ClearSegment(a,b) && !corner.ClearSegment(b,a) && !corner.ClearSegment(a,c) &&
+          corner.ClearSegment(a,d),"corner supercover and one-cell wall prevent a diagonal leak");
+    const float wallPoint[]={4,3,3},bad[]={std::numeric_limits<float>::infinity(),0,0};
+    Check(!corner.ClearSegment(wallPoint,wallPoint) && corner.ClearSegment(a,a) && !corner.ClearSegment(a,bad),
+          "same-cell and invalid residual queries terminate safely");
     auto shut=std::make_shared<buildingair::Scene>(*map);
     for(auto& w:shut->openings)w.open=false;
     ++shut->revision;in.buildings=shut;

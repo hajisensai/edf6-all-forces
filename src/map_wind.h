@@ -51,7 +51,8 @@ struct Diagnostics {
     float maxWindowSpeed=0.f,maxImbalance=0.f;
     unsigned indoorLinks=0,pressureRooms=0;
     std::size_t spatialRooms=0,spatialFaces=0,irregularRooms=0;
-    std::size_t alignedPairs=0,clearPairs=0;
+    std::size_t alignedPairs=0,clearPairs=0,throughPairs=0;
+    double throughMassRate=0; // kg/s shared by the two ends, excluding lateral exchange
     unsigned varyingRows=0;
     std::size_t coefficientBytes=0; // reserved pressure factors and row lookup, excluding the fluid state
     double interRoomMass=0; // kg transported between rooms over this solve
@@ -105,6 +106,8 @@ struct Snapshot {
     // All arguments and results in persistent room space except explicitly
     // local coordinates in Nearby. Only Nearby grows its caller-owned buffer.
     Sample At(float x,float y,float z,bool windows=true) const noexcept;
+    unsigned ChamberAt(float x,float y,float z) const noexcept;
+    bool SharesAir(const float* listener,const float* cell) const noexcept;
     void Nearby(const float* local,const float* moved,Ventilation& out) const noexcept;
 };
 float AltitudeAboveGround(float layer) noexcept;

@@ -378,6 +378,9 @@ void SpatialRooms() {
     Check(f.out.stats.spatialRooms==2 && f.out.stats.spatialFaces==8 && !f.out.stats.irregularRooms,
           "one door contributes two signed half openings on each side");
     const auto speed=f.JetAt(4).speed;
+    const float listener[]={-.1f,1.5f,0},within[]={-.8f,1.5f,0},across[]={.1f,1.5f,0};
+    Check(f.out.SharesAir(listener,within) && !f.out.SharesAir(listener,across) &&
+          !f.out.SharesAir(across,listener),"a nearby ear cannot borrow another pressure zone");
     const auto axis=f.out.At(-2.5f,1.5f,0).flow,edge=f.out.At(-2.5f,1.5f,4).flow;
     Check(axis.x>f.out.roomAir[0].x && edge.x<f.out.roomAir[0].x && edge.x>0 && axis.x<speed,
           "a through jet peaks on the window axis and spreads near the wall");
@@ -472,6 +475,13 @@ void ThroughFlow() {
     const auto speed=f.JetAt(2).speed;
     Check(f.out.stats.alignedPairs==1 && f.out.stats.clearPairs==1 && f.out.roomAir.empty() &&
           !f.out.stats.spatialRooms,"an open passage does not certify an enclosed room");
+    const float inside[]={0,1.5f,0},nearby[]={1,1.5f,.3f},outside[]={0,1.5f,1.1f},upper[]={0,2.1f,0};
+    Check(f.out.SharesAir(inside,nearby) && !f.out.SharesAir(inside,outside) &&
+          !f.out.SharesAir(outside,inside) && !f.out.SharesAir(inside,upper),
+          "a sub-cell verified through-flow rejects exterior and reverse-layer residuals");
+    Check(f.out.stats.throughPairs==1 &&
+          std::abs(f.out.stats.throughMassRate-4.*speed*atmo::LayerAt(3).rho)<.00001,
+          "a verified pair reports the common mass transfer once");
     Check(!WindowFlow(f.JetAt(0),0,1.5f,0).whistle && Near(f.out.At(0,1.5f,0).flow.x,speed) &&
           Near(f.out.At(0,1.5f,2).flow.x,6) && Near(f.out.At(0,1.5f,0,false).flow.x,6),
           "a verified corridor carries air beyond free jet reach without changing nearby outdoor air");
@@ -482,12 +492,15 @@ void ThroughFlow() {
     f.Atmosphere({-6,0,0,0});f.Update();
     Check(Near(f.out.At(0,1.5f,0).flow.x,-speed),"the verified passage is reversible");
     f.Change();f.scene->openings[1].open=false;f.Update();
-    Check(!f.out.stats.clearPairs && Near(f.out.At(0,1.5f,0).flow.x,-6.f),
+    Check(!f.out.stats.clearPairs && !f.out.stats.throughPairs && !f.out.stats.throughMassRate &&
+          Near(f.out.At(0,1.5f,0).flow.x,-6.f),
           "a stale open result at just one end cannot activate a through-flow");
     f.Change();f.scene->openings[1].open=true;f.Atmosphere({});f.Pulse(2,40,32);f.Update();
     const auto left=f.out.At(-13,1.5f,0).flow,right=f.out.At(13,1.5f,0).flow;
     Check(Near(left.x,-f.JetAt(0).speed) && Near(right.x,f.JetAt(2).speed) &&
           f.out.stats.clearPairs==1,"a compression pulse honours both opposing mouth speeds");
+    Check(f.out.stats.clearPairs==1 && !f.out.stats.throughPairs && !f.out.stats.throughMassRate,
+          "two outlets do not report fictitious through-flow");
     const float kelvin=crew::atmo::LayerAt(3).kelvin;
     auto mass=[&](float x,float z,bool across) {
         const auto a=f.out.At(x,1.5f,z).flow;
@@ -499,7 +512,8 @@ void ThroughFlow() {
         Check(std::abs(div)<.0001,"the mass flux through open sides balances unequal end flows");
     }
     f.Change();++f.scene->geometryRevision;f.scene->openings[1].opposite=0;
-    f.Update();Check(!f.out.stats.clearPairs,"association must survive validation in both directions");
+    f.Update();Check(!f.out.stats.alignedPairs && !f.out.stats.clearPairs,
+                     "association must survive validation in both directions");
 }
 void NetworkStress(int trials) {
     unsigned seed=22551;

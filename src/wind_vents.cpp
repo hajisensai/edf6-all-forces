@@ -725,11 +725,18 @@ class ThroughField {
     struct Route {
         float start[3]{},nx=0,nz=0,depth=0,halfWidth=0,halfHeight=0,kelvin=0;
         Half section[2]{};
+        int SectionAt(float x,float y,float z,double& along,double& across) const noexcept {
+            const double dx=x-start[0],dz=z-start[2],dy=y-start[1];
+            along=dx*nx+dz*nz;across=dz*nx-dx*nz;
+            if(along<0 || along>depth || std::fabs(across)>=halfWidth || std::fabs(dy)>=halfHeight)return -1;
+            return dy>=0 ? 1 : 0;
+        }
     };
     std::vector<Route> paths;
     FootprintIndex index;
 public:
-    void Add(const Released* from,const Released* to,float kelvin) {
+    void Add(const Released* from,const Released* to,const atmo::AirLayer& layer,Diagnostics& stats) {
+        const float kelvin=layer.kelvin;
         const auto& a=from->jet;const auto& b=to->jet;
         const float nx=-a.normal[0],nz=-a.normal[2];
         const float dx=b.center[0]-a.center[0],dz=b.center[2]-a.center[2];
@@ -745,10 +752,19 @@ public:
         r.start[0]=a.center[0]-.5f*side*nz;r.start[2]=a.center[2]+.5f*side*nx;
         r.start[1]=.5f*(a.center[1]+a.halfHeight+b.center[1]+b.halfHeight);
         r.nx=nx;r.nz=nz;r.depth=depth;r.kelvin=kelvin;
+        double rate=0;
         for(unsigned i=0;i<2;++i) {
             const auto& low=from[i].jet;const auto& high=to[i].jet;
-            r.section[i]={-low.speed,high.speed,low.heat,high.heat};
+            auto& h=r.section[i];h={-low.speed,high.speed,low.heat,high.heat};
+            // A pair of open mouths can both be inlets or both outlets.
+            // Count only the common part that continues in one direction.
+            if(h.first*h.last>0 && std::abs(h.first)>.005f && std::abs(h.last)>.005f) {
+                const auto first=std::abs(h.first)*layer.DensityAt(h.entry);
+                const auto last=std::abs(h.last)*layer.DensityAt(h.exit);
+                rate+=2.*r.halfWidth*r.halfHeight*(std::min)(first,last);
+            }
         }
+        if(rate>0){++stats.throughPairs;stats.throughMassRate+=rate;}
         paths.push_back(r);
     }
     std::size_t Finish() {
@@ -760,14 +776,31 @@ public:
         });
         return paths.size();
     }
+    bool SameSection(const float* a,const float* b) const noexcept {
+        // A mouth can carry a cold intake and warm exhaust at the
+        // same time. Both positions must belong to the same half of
+        // every intersecting route, irrespective of candidate order.
+        bool same=true;
+        for(const auto* point:{a,b}) {
+            index.Visit(paths.size(),point[0],point[2],[&](std::size_t i) {
+                if(!same)return;
+                double along=0,across=0;
+                const auto u=paths[i].SectionAt(a[0],a[1],a[2],along,across);
+                const auto v=paths[i].SectionAt(b[0],b[1],b[2],along,across);
+                if(u!=v)same=false;
+            });
+            if(!same)break;
+        }
+        return same;
+    }
     bool Evaluate(float x,float y,float z,Value& out) const noexcept {
         double vx=0,vz=0,energy=0,weight=0;
         index.Visit(paths.size(),x,z,[&](std::size_t i) {
             const auto& r=paths[i];
-            const double dx=x-r.start[0],dz=z-r.start[2],dy=y-r.start[1];
-            const double along=dx*r.nx+dz*r.nz,across=dz*r.nx-dx*r.nz;
-            if(along<0 || along>r.depth || std::fabs(across)>=r.halfWidth || std::fabs(dy)>=r.halfHeight)return;
-            const auto& h=r.section[dy>=0 ? 1 : 0];
+            double along=0,across=0;
+            const auto half=r.SectionAt(x,y,z,along,across);
+            if(half<0)return;
+            const auto& h=r.section[half];
             if(!h.first && !h.last)return;
             // At a common elevation and pressure, rho is proportional to
             // 1/T. Interpolate mass flux and temperature independently.
@@ -791,6 +824,13 @@ public:
     }
 };
 
+bool Snapshot::SharesAir(const float* listener,const float* cell) const noexcept {
+    if(!listener || !cell || !Finite(listener) || !Finite(cell))return false;
+    const auto room=ChamberAt(listener[0],listener[1],listener[2]);
+    if(room!=ChamberAt(cell[0],cell[1],cell[2]))return false;
+    return room || !through || through->SameSection(listener,cell);
+}
+
 bool ThroughVelocity(const Snapshot& snapshot,float x,float y,float z,Value& air) noexcept {
     return snapshot.through && snapshot.through->Evaluate(x,y,z,air);
 }
@@ -807,7 +847,7 @@ struct VentSolver::State {
     std::unordered_map<std::uint64_t,std::size_t> index;
     FootprintIndex blocks;
     std::shared_ptr<const FootprintIndex> chamberIndex;
-    struct Pair {const Port* a;const Port* b;float kelvin;};
+    struct Pair {const Port* a;const Port* b;atmo::AirLayer layer;};
     std::vector<Pair> pairs;
     std::size_t aligned=0;
     Building* Lookup(std::uint64_t id) noexcept {
@@ -821,8 +861,11 @@ struct VentSolver::State {
         if(!Finite(origin))return;
         for(const auto& o:source->openings)if(Valid(o)) {
             ++apertures;
-            if(o.opposite && o.opposite<=source->openings.size() &&
-               o.opposite>std::size_t(&o-source->openings.data())+1)++aligned;
+            const auto ordinal=std::size_t(&o-source->openings.data())+1;
+            if(o.opposite>ordinal && o.opposite<=source->openings.size()) {
+                const auto& peer=source->openings[o.opposite-1];
+                if(peer.opposite==ordinal && peer.building==o.building && peer.part==o.part && Valid(peer))++aligned;
+            }
             const auto entry=index.emplace(o.building,buildings.size());
             if(entry.second) {
                 buildings.emplace_back();
@@ -891,7 +934,7 @@ struct VentSolver::State {
                 const auto& w=scene.openings[port.opening-1];
                 const auto& peer=scene.openings[w.opposite-1];
                 if(peer.opposite!=port.opening || peer.building!=b.id || peer.part!=w.part)continue;
-                if(const auto* other=active[w.opposite-1])pairs.push_back({other,&port,r.layer.kelvin});
+                if(const auto* other=active[w.opposite-1])pairs.push_back({other,&port,r.layer});
                 active[port.opening-1]=&port;
             }
         }
@@ -950,7 +993,8 @@ void VentSolver::Step(const Input& input,const std::vector<float>& pressure,Snap
     stats.apertures=stats.open=stats.flowing=0;
     stats.maxWindowSpeed=stats.maxImbalance=0.f;
     stats.indoorLinks=stats.pressureRooms=0;stats.interRoomMass=0;
-    stats.spatialRooms=stats.spatialFaces=stats.irregularRooms=0;stats.alignedPairs=stats.clearPairs=0;
+    stats.spatialRooms=stats.spatialFaces=stats.irregularRooms=0;
+    stats.alignedPairs=stats.clearPairs=stats.throughPairs=0;stats.throughMassRate=0;
     const auto& scene=input.buildings;
     if(!scene || scene->openings.empty() || !output.grid || !output.grid->Valid() || !std::isfinite(input.datum) ||
        !std::isfinite(output.grid->minX+output.grid->minZ+output.grid->dx+output.grid->dz)) {
@@ -995,7 +1039,7 @@ void VentSolver::Step(const Input& input,const std::vector<float>& pressure,Snap
         auto field=std::make_shared<ThroughField>();
         for(const auto& pair:s.pairs) {
             if(pair.a->offset>=output.vents.size() || pair.b->offset>=output.vents.size())continue;
-            field->Add(output.vents.data()+pair.a->offset,output.vents.data()+pair.b->offset,pair.kelvin);
+            field->Add(output.vents.data()+pair.a->offset,output.vents.data()+pair.b->offset,pair.layer,stats);
         }
         stats.clearPairs=field->Finish();output.through=std::move(field);
     }

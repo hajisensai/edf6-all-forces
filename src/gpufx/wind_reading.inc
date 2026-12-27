@@ -17,11 +17,12 @@ wind::Field WindAt(const float* at,const void* rider,const void* vehicle) noexce
     const float now=pool->Now();
     const F3 p=Make(at);
     float nearest=1e10f;
+    const boundary::Mask* walls=nullptr;
     if(localWeather)for(unsigned i=0;i<localWeather->count;++i) {
         const auto& e=localWeather->nearField[i];
         const float d=Len(p-Make(e.pos));
         if(d>=nearest || !e.weather.ready)continue;
-        nearest=d;
+        nearest=d;walls=&e.mask;
         field.roof=e.weather.roof;field.lee=e.weather.windBreak;
     }
     AirReading read{};
@@ -31,7 +32,12 @@ wind::Field WindAt(const float* at,const void* rider,const void* vehicle) noexce
         for(unsigned i=0;i<read.count;++i) {
             const auto& row=read.rows[i];
             const float d=Len(p-Make(row.cell));
-            if(!(d<best && d<30.f))continue;
+            if(!(d<best && d<9.f))continue;
+            // A nearby readback may lie across a wall, on another
+            // storey, or in the other half of a two-way thermal stream.
+            // Keep searching for a valid ear instead of borrowing it.
+            if((walls && !walls->ClearSegment(at,row.cell)) ||
+               !windflow::runtime::SharesAir(at,row.cell))continue;
             const auto* u=row.sample;
             if(!std::isfinite(u[0]+u[1]+u[2]+u[3]))continue;
             best=d;

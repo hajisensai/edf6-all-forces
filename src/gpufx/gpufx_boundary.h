@@ -8,6 +8,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 namespace crew::gpufx::boundary {
@@ -62,6 +63,41 @@ struct Mask {
         return before-count;
     }
     void MoveOrigin(const float* off) noexcept {for(int j=0;j<3;++j)base[j]+=off[j];}
+    // A delayed air reading is useful only if its source cell is still
+    // in sight of this ear. Walk the existing mask after verified windows
+    // were opened. Positions are arbitrary, not necessarily cell centres.
+    bool ClearSegment(const float* a,const float* b) const noexcept {
+        if(!a || !b)return false;
+        if(!count)return true;
+        constexpr int extent[3]{int(kWidth),int(kHeight),int(kDepth)};
+        constexpr auto inf=std::numeric_limits<double>::infinity();
+        int q[3]{},end[3]{},side[3]{};
+        double next[3]{},step[3]{};
+        for(int i=0;i<3;++i) {
+            const double u=double(a[i])-base[i]+.5,v=double(b[i])-base[i]+.5;
+            if(!(u>=0 && u<extent[i] && v>=0 && v<extent[i]))return false;
+            q[i]=int(u);end[i]=int(v);
+            if(q[i]==end[i]){next[i]=inf;continue;}
+            side[i]=v>u ? 1 : -1;
+            step[i]=1./std::abs(v-u);
+            next[i]=(side[i]>0 ? q[i]+1.-u : u-q[i])*step[i];
+        }
+        if(Solid(q[0],q[1],q[2]))return false;
+        for(;;) {
+            const double t=(std::min)({next[0],next[1],next[2]});
+            if(t==inf)return true;
+            unsigned hit=0;
+            for(unsigned k=0;k<3;++k)if(next[k]<=t+1.e-12)hit|=1u<<k;
+            // A corner contact must not tunnel through either side.
+            for(auto mask=hit;mask;mask=(mask-1)&hit) {
+                if(Solid(q[0]+((mask&1) ? side[0] : 0),q[1]+((mask&2) ? side[1] : 0),
+                         q[2]+((mask&4) ? side[2] : 0)))return false;
+            }
+            for(unsigned k=0;k<3;++k)if(hit&(1u<<k)) {
+                q[k]+=side[k];next[k]=q[k]==end[k] ? inf : next[k]+step[k];
+            }
+        }
+    }
     bool Contains(const float* p) const noexcept {
         int cell[3];
         for(int j=0;j<3;++j) {

@@ -150,6 +150,21 @@ Sample WindowFlow(const Jet& jet,float x,float y,float z) noexcept {
     s.whistle=Sat(std::fabs(speed)*.16f)*Sat(1.f/(.55f+jet.halfWidth));
     return s;
 }
+unsigned Snapshot::ChamberAt(float x,float y,float z) const noexcept {
+    unsigned chamber=0;
+    if(chambers && chamberIndex && roomAir.size()==chambers->size()) {
+        // Only confirmed partitions can replace ambient conditions.
+        // Even with every opening closed, the air retains its own heat.
+        float volume=(std::numeric_limits<float>::max)();
+        chamberIndex->Visit(chambers->size(),x,z,[&](std::size_t i) {
+            const auto& r=(*chambers)[i];
+            if((r.volume<volume || (r.volume==volume && i+1<chamber)) && r.Contains(x,y,z)) {
+                volume=r.volume;chamber=static_cast<unsigned>(i+1);
+            }
+        });
+    }
+    return chamber;
+}
 Sample Snapshot::At(float x,float y,float z,bool windows) const noexcept {
     if(!grid || !std::isfinite(x+y+z))return {};
     Sample s{SampleGrid(*grid,x,y,z),0};
@@ -165,19 +180,8 @@ Sample Snapshot::At(float x,float y,float z,bool windows) const noexcept {
         break;
     }
     if(!windows)return s;
-    unsigned chamber=0;
-    if(chambers && chamberIndex && roomAir.size()==chambers->size()) {
-        // Only confirmed partitions can replace ambient conditions.
-        // Even with every opening closed, the air retains its own heat.
-        float volume=(std::numeric_limits<float>::max)();
-        chamberIndex->Visit(chambers->size(),x,z,[&](std::size_t i) {
-            const auto& r=(*chambers)[i];
-            if((r.volume<volume || (r.volume==volume && i+1<chamber)) && r.Contains(x,y,z)) {
-                volume=r.volume;chamber=static_cast<unsigned>(i+1);
-            }
-        });
-        if(chamber)s.flow=Limit(roomAir[chamber-1]);
-    }
+    const auto chamber=ChamberAt(x,y,z);
+    if(chamber)s.flow=Limit(roomAir[chamber-1]);
     if(vents.empty())return s;
     const bool linked=!chamber && through && ThroughVelocity(*this,x,y,z,s.flow);
     const bool distributed=linked || (chamber && RoomVelocity(*this,chamber,x,y,z,s.flow));
