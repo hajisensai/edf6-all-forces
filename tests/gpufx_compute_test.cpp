@@ -188,6 +188,33 @@ void WorldWind(ID3D11Device* device,ID3D11DeviceContext* context,pD3DCompile com
     const float rise=.05f*(highAir.Buoyancy(10.f)-highAir.Buoyancy(5.f));
     CHECK(std::abs(mountain.rows[0].sample[1]-rise)<.00005f && rise>extra*1.1f);
     std::printf("snapshot buoyancy sea %.6f, mountain %.6f m/s\n",double(extra),double(mountain.rows[0].sample[1]));
+    // The same source and wall in two independent fields. Only the
+    // second field has a verified hole along the source-to-cell ray.
+    ducts.clear=true;ducts.ambient.grid.reset();ducts.sources={};
+    for(int i=0;i<2;++i) {
+        const float hot[]={float(i*100-8),0,0};
+        ducts.sources.Add(hot,10.f,1.f,1.f);
+        for(int y=0;y<16;++y)for(int z=0;z<32;++z)
+            if(!i || y!=7 || z!=16)ducts.walls[i].Mark(14,y,z);
+    }
+    const auto behind=sample();
+    // A 6 m backtrace also crosses x=-2. Neither its endpoint nor its
+    // midpoint need land in that thin obstacle, so trace the entire path.
+    ducts.clear=true;ducts.sources={};
+    for(int i=0;i<2;++i) {
+        const float hot[]={float(i*100-6),0,0};
+        ducts.sources.Add(hot,1.5f,1.f,1.f);
+    }
+    sample();
+    ducts.now=.15f;ducts.sources={};ducts.wind[0]=60.f;
+    const auto carried=sample();
+    std::printf("wall versus doorway, direct %.4f/%.4f K, advected %.4f/%.4f K\n",
+                double(behind.rows[0].sample[3]),double(behind.rows[1].sample[3]),
+                double(carried.rows[0].sample[3]),double(carried.rows[1].sample[3]));
+    CHECK(behind.rows[0].sample[3]==0.f && behind.rows[1].sample[3]>1.f);
+    CHECK(carried.rows[0].sample[3]==0.f && carried.rows[1].sample[3]>3.f);
+    ducts.wind[0]=0.f;
+    for(auto& wall:ducts.walls){wall.count=0;std::fill_n(wall.bits,512,0u);}
     // Two domains. Only the last opening in the crowded domain injects air.
     // A solid wall one cell behind the opening may not receive injected heat.
     ducts.ambient.grid.reset();ducts.sources={};

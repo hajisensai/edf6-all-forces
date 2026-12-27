@@ -295,6 +295,30 @@ bool Solid(int3 q) {
     uint word=Grids[Domain].bits[row/4u][row%4u];
     return (word & (1u<<uint(q.x)))!=0u;
 }
+// Cross every voxel face between this centre and the emitter or
+// previous parcel. A midpoint test can miss a one-cell partition.
+// A monotone ray exits the 32 x 16 x 32 mask in at most 80 crossings.
+bool Blocked(int3 q,float3 travel) {
+    float3 stride=1.0/max(abs(travel),1.e-9);
+    float3 next=.5*stride;
+    int3 side=int3(sign(travel));
+    [loop] for(uint step=0;step<80u;++step) {
+        float t=min(next.x,min(next.y,next.z));
+        if(t>=1.0)return false;
+        int3 hit=int3(next<=t);
+        // Do not tunnel through the edge shared by two solid cells.
+        if(hit.x+hit.y+hit.z>1) {
+            if(hit.x && Solid(q+X*side.x))return true;
+            if(hit.y && Solid(q+Y*side.y))return true;
+            if(hit.z && Solid(q+Z*side.z))return true;
+        }
+        q+=hit*side;
+        if(!Inside(q))return false;
+        if(Solid(q))return true;
+        next+=float3(hit)*stride;
+    }
+    return false;
+}
 float3 OpenFaces(int3 q) {
     return float3(Solid(q+X) ? 0:1,Solid(q+Y) ? 0:1,Solid(q+Z) ? 0:1);
 }
@@ -356,13 +380,20 @@ void CsAdvect(uint3 id:SV_DispatchThreadID) {
         if(Solid(q+X*side.x))back.x=0;
         if(Solid(q+Y*side.y))back.y=0;
         if(Solid(q+Z*side.z))back.z=0;
-        if(Solid(q-int3(round(back*.5))) || Solid(q-int3(round(back))))back=0;
+        if(any(abs(back)>.5) && Blocked(q,-back))back=0;
     }
     float4 a=SampleAir(old-back)*exp(-FlowDt*float4(.6,.6,.6,1.1));
     [loop] for(uint i=0;i<SourceCount;i++) {
         float4 s=HeatSpots[3*i];
-        float3 d=(pos-s.xyz)/max(1.5,s.w);
+        float3 toSource=s.xyz-pos;
+        float3 d=toSource/max(1.5,s.w);
         float gain=saturate(1-dot(d,d))*HeatSpots[3*i+1].x*FlowDt;
+        // Local heat and jet momentum must traverse the same verified
+        // wall openings as the transported air. Most cells are out of
+        // range or in open air, so keep them off the traversal path.
+        [branch] if(gain>0 && Grids[Domain].count!=0u && any(abs(toSource)>.5)) {
+            if(Blocked(q,toSource))continue;
+        }
         a.w+=gain*100;
         a.xyz+=gain*HeatSpots[3*i+2].xyz;
     }
