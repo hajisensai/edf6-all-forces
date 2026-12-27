@@ -20,6 +20,17 @@ struct Opening {
     bool open=false,broken=false; // only open permits flow
     std::size_t opposite=0; // one-based opposing aperture, with a clear measured path
 };
+// A complete shell reconstructed from surviving, individually fitted
+// indexed meshes. Its extents stay in the fixed mission reference.
+struct Enclosure {
+    std::uint64_t building=0;
+    float ax=1,az=0,x0=0,x1=0,z0=0,z1=0,bottom=0,top=0;
+    unsigned panes=0;
+    bool Contains(float x,float y,float z) const noexcept {
+        const float u=ax*x+az*z,v=ax*z-az*x;
+        return y>bottom && y<top && u>x0 && u<x1 && v>z0 && v<z1;
+    }
+};
 struct Scene {
     std::uint64_t stamp=0,revision=0;
     // Sum of local displacements passed to OriginShiftHook for this scene.
@@ -27,6 +38,7 @@ struct Scene {
     float origin[3]{};
     std::vector<Block> blocks;
     std::vector<Opening> openings;
+    std::vector<Enclosure> enclosures;
     // Only verified open/closed results can change while this value
     // remains nonzero and equal. Any placement, damage, model or origin
     // change issues another version. Unversioned producers rebuild.

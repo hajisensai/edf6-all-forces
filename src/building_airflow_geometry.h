@@ -21,9 +21,22 @@ struct Gap {
     Vec3 center,normal;
     float width=0,height=0;
 };
+// A rectangle in a local coordinate plane. Dropping X, Y or Z leaves
+// the other two coordinates in their original order.
+struct Rectangle {
+    float u0,v0,u1,v1;
+    bool Covers(const Rectangle& r) const noexcept {
+        return u0<=r.u0 && v0<=r.v0 && u1>=r.u1 && v1>=r.v1;
+    }
+    bool Same(const Rectangle& r) const noexcept {return Covers(r) && r.Covers(*this);}
+};
+struct Slab {Rectangle footprint;float height;bool up;};
+struct Course {Rectangle footprint;float base,top;unsigned panes;};
 struct Profile {
     geo::Bounds bounds;
     std::vector<Gap> holes;
+    std::vector<Slab> slabs;       // one continuous floor or ceiling
+    std::vector<Course> courses;   // four continuous walls, no assumed floor
     std::vector<std::pair<std::size_t,std::size_t>> opposed;
     // A separate mesh used for a door or window is a measured fitting.
     // It can report a closed window, never create a passage on its own.
@@ -188,12 +201,155 @@ inline bool Walk(const geo::PhysicalModel& model,geo::Bounds& bounds,std::vector
     }
     return bounds.set;
 }
+// Exact certificate for axis-aligned surfaces within a single real
+// mesh. An area ratio cannot prove coverage: overlapping triangles can
+// otherwise obscure a hole. Normalize triangle winding, cancel interior
+// diagonals and sweep the remaining signed edges. Unmatched oblique
+// edges leave this optional proof unavailable. No coordinates are snapped.
+class SurfaceProof {
+    struct Line {float at,low,high;int sign;};
+    struct PlaneData {
+        std::map<std::array<float,4>,int> diagonal;
+        std::vector<Line> edges;
+        Rectangle box{};
+        int normal=0;
+        bool set=false;
+        void Add(Vec3 a,Vec3 b,Vec3 c,unsigned axis) {
+            const auto project=[&](Vec3 p) {
+                return std::pair<float,float>{axis==0 ? p.y : p.x,axis==2 ? p.y : p.z};
+            };
+            const auto p=project(a),q=project(b),r=project(c);
+            const double area=(double(q.first)-p.first)*(double(r.second)-p.second)-
+                              (double(q.second)-p.second)*(double(r.first)-p.first);
+            if(!area)return;
+            const int winding=area>0 ? 1 : -1;
+            const int side=axis==1 ? -winding : winding;
+            if(!set){box={p.first,p.second,p.first,p.second};normal=side;set=true;}
+            if(normal!=side)normal=0;
+            const auto edge=[&](auto s,auto t) {
+                box.u0=(std::min)(box.u0,s.first);box.v0=(std::min)(box.v0,s.second);
+                box.u1=(std::max)(box.u1,s.first);box.v1=(std::max)(box.v1,s.second);
+                if(s.second==t.second)return;
+                int sign=winding;
+                if(t<s){std::swap(s,t);sign=-sign;}
+                if(s.first==t.first)edges.push_back({s.first,s.second,t.second,sign});
+                else {
+                    const std::array<float,4> key{s.first,s.second,t.first,t.second};
+                    if(!(diagonal[key]+=sign))diagonal.erase(key);
+                }
+            };
+            edge(p,q);edge(q,r);edge(r,p);
+        }
+        bool Complete(const Rectangle& target,std::vector<Rectangle>* gaps=nullptr) const {
+            if(!set || !diagonal.empty() || edges.empty() || !box.Covers(target))return false;
+            std::vector<float> cuts{target.v0,target.v1};
+            for(const auto& e:edges)for(float y:{e.low,e.high})
+                if(target.v0<y && y<target.v1)cuts.push_back(y);
+            std::sort(cuts.begin(),cuts.end());
+            cuts.erase(std::unique(cuts.begin(),cuts.end()),cuts.end());
+            for(std::size_t i=1;i<cuts.size();++i) {
+                const auto bottom=cuts[i-1],top=cuts[i];
+                const auto hole=[&](float lo,float hi) {
+                    if(!gaps)return false;
+                    for(auto& r:*gaps)if(r.u0==lo && r.u1==hi && r.v1==bottom){r.v1=top;return true;}
+                    gaps->push_back({lo,bottom,hi,top});return true;
+                };
+                float last=target.u0;int winding=0;
+                for(const auto& e:edges) {
+                    if(e.at>target.u1)break;
+                    if(e.low>bottom || e.high<top)continue;
+                    if(e.at>last && !winding && !hole(last,e.at))return false;
+                    last=(std::max)(last,e.at);winding-=e.sign;
+                }
+                if(last<target.u1 && !winding && !hole(last,target.u1))return false;
+            }
+            return true;
+        }
+    };
+    using Key=std::pair<unsigned,float>;
+    std::map<Key,PlaneData> planes;
+    bool Rim(unsigned axis,float a,float b,const Rectangle& r) const {
+        const float lo=(std::min)(a,b),hi=(std::max)(a,b);
+        const unsigned first=axis==0 ? 1u : 0u,second=axis==2 ? 1u : 2u;
+        const auto strip=[&](unsigned wall,unsigned other,float at,float bottom,float top) {
+            const auto it=planes.find({wall,at});
+            const Rectangle patch=axis<other ? Rectangle{lo,bottom,hi,top} : Rectangle{bottom,lo,top,hi};
+            return it!=planes.end() && it->second.Complete(patch);
+        };
+        return strip(first,second,r.u0,r.v0,r.v1) && strip(first,second,r.u1,r.v0,r.v1) &&
+               strip(second,first,r.v0,r.u0,r.u1) && strip(second,first,r.v1,r.u0,r.u1);
+    }
+    bool Closed(unsigned axis,float depth,const Rectangle& cut) const {
+        // A pane projected over a hole is insufficient. Require a real
+        // sill, lintel and both jambs reaching the pane. An inset pane
+        // within another frame recurses only on strictly smaller holes.
+        for(auto it=planes.lower_bound({axis,depth-1.05f});it!=planes.end();++it) {
+            const auto& key=it->first;
+            if(key.first!=axis || key.second>depth+1.05f)break;
+            if(key.second==depth)continue;
+            std::vector<Rectangle> holes;
+            if(!it->second.Complete(cut,&holes) || (holes.size()==1 && holes.front().Same(cut)))continue;
+            if(!Rim(axis,depth,key.second,cut))continue;
+            if(std::all_of(holes.begin(),holes.end(),[&](const Rectangle& r){return Closed(axis,key.second,r);}))return true;
+        }
+        return false;
+    }
+public:
+    void Measure(const std::vector<Face>& faces,Profile& output) {
+        for(const auto& f:faces) {
+            const auto& a=f.a;const auto& b=f.b;const auto& c=f.c;
+            if(a.x==b.x && a.x==c.x)planes[{0,a.x}].Add(a,b,c,0);
+            else if(a.y==b.y && a.y==c.y)planes[{1,a.y}].Add(a,b,c,1);
+            else if(a.z==b.z && a.z==c.z)planes[{2,a.z}].Add(a,b,c,2);
+        }
+        for(auto& p:planes) {
+            auto& e=p.second.edges;
+            std::sort(e.begin(),e.end(),[](const Line& a,const Line& b){return a.at<b.at;});
+        }
+        struct Wall {Rectangle box;int normal;unsigned panes;};
+        std::map<float,Wall> alongX,alongZ;
+        for(const auto& item:planes) {
+            const auto& s=item.second;
+            const auto axis=item.first.first;const auto h=item.first.second;
+            if(!s.normal || s.box.u1-s.box.u0<.9f || s.box.v1-s.box.v0<.9f)continue;
+            if(axis==1) {
+                if(s.Complete(s.box))output.slabs.push_back({s.box,h,s.normal>0});
+                continue;
+            }
+            std::vector<Rectangle> gaps;
+            if(!s.Complete(s.box,&gaps) || !std::all_of(gaps.begin(),gaps.end(),
+                [&](const Rectangle& r){return Closed(axis,h,r);}))continue;
+            (axis==0 ? alongX : alongZ).emplace(h,Wall{s.box,s.normal,static_cast<unsigned>(gaps.size())});
+        }
+        for(const auto& side:alongX) {
+            const auto& a=side.second;
+            if(a.normal>=0)continue;
+            auto start=alongZ.find(a.box.v0),end=alongZ.find(a.box.v1);
+            if(start==alongZ.end() || end==alongZ.end())continue;
+            const auto& c=start->second;const auto& d=end->second;
+            if(c.normal>=0 || d.normal<=0 || c.box.u0!=side.first || d.box.u0!=side.first || c.box.u1!=d.box.u1)continue;
+            auto opposite=alongX.find(c.box.u1);
+            if(opposite==alongX.end())continue;
+            const auto& b=opposite->second;
+            if(b.normal<=0 || a.box.v0!=b.box.v0 || a.box.v1!=b.box.v1)continue;
+            const auto low=(std::max)({a.box.u0,b.box.u0,c.box.v0,d.box.v0});
+            const auto high=(std::min)({a.box.u1,b.box.u1,c.box.v1,d.box.v1});
+            const unsigned panes=a.panes+b.panes+c.panes+d.panes;
+            // A closed solid box, pillar or stack is not evidence of a
+            // room. Require fitted wall openings and independent caps.
+            if(panes && high>low)
+                output.courses.push_back({{side.first,a.box.v0,c.box.u1,a.box.v1},low,high,panes});
+        }
+    }
+};
+
 inline Profile Inspect(std::wstring_view key,const geo::PhysicalModel& model) {
     Profile result;
     std::vector<Face> faces;
     if(!Walk(model,result.bounds,faces))return {};
     const auto middle=(result.bounds.low+result.bounds.high)*.5f;
     const auto size=result.bounds.high-result.bounds.low;
+    if(size.x>=1.6f && size.z>=1.6f)SurfaceProof{}.Measure(faces,result);
     if(size.y<.24f || (size.x<.26f && size.z<.26f))return result;
     if(PanelName(key) && (std::min)(size.x,size.z)<.95f && (std::max)(size.x,size.z)<12.f && size.y<8.f) {
         result.panel=true;

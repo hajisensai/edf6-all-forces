@@ -52,6 +52,8 @@ struct Diagnostics {
     unsigned indoorLinks=0,pressureRooms=0;
     std::size_t spatialRooms=0,spatialFaces=0,irregularRooms=0;
     std::size_t alignedPairs=0,clearPairs=0,throughPairs=0;
+    std::size_t sealedHalls=0,sealedPanes=0;
+    double sealedVolume=0;
     double throughMassRate=0; // kg/s shared by the two ends, excluding lateral exchange
     unsigned varyingRows=0;
     std::size_t coefficientBytes=0; // reserved pressure factors and row lookup, excluding the fluid state
@@ -65,6 +67,7 @@ struct Diagnostics {
 struct Sample {
     Value flow{};
     float whistle=0.f; // adjacent opening, 0..1
+    bool isolated=false; // six measured solid boundaries around this sample
 };
 // A chamber bounded by measured spanning slabs. The room solver owns
 // the mutable thermodynamics. Queries only need these immutable planes.

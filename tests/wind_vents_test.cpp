@@ -638,6 +638,96 @@ void VerifiedRoute() {
           Near(f.out.At(.25f,1.5f,0).flow.z,6) && Near(before.At(.25f,1.5f,0).flow.z,old.z),
           "a real indexed door invalidates the channel without altering a prior publication");
 }
+void SealedHall() {
+    // One hollow, two-course shell. Neither its solid wall sections nor
+    // its independent floor and ceiling are separate DSTR room proxies.
+    namespace g=crew::buildingair::geometry;
+    using Mesh=g::geo::PhysicalModel;
+    using g::Vec3;
+    const auto rectangle=[](Mesh& body,int axis,float plane,float a,float b,float c,float d,int sign) {
+        const auto point=[&](float u,float v) {
+            return axis==0 ? Vec3{plane,u,v} : axis==1 ? Vec3{u,plane,v} : Vec3{u,v,plane};
+        };
+        g::geo::IndexedPiece part;
+        part.vertices={point(a,b),point(c,b),point(c,d),point(a,d)};
+        part.indices={0,1,2,0,2,3};
+        if((axis==1 ? -1 : 1)!=sign)std::reverse(part.indices.begin(),part.indices.end());
+        body.push_back(std::move(part));
+    };
+    auto models=std::make_shared<g::geo::Shapes>();
+    auto& wall=models->physical[L"shell"];
+    rectangle(wall,0,-4,0,-3,1,3,-1);rectangle(wall,0,-4,2,-3,3,3,-1);
+    rectangle(wall,0,-4,1,-3,2,-1,-1);rectangle(wall,0,-4,1,1,2,3,-1);
+    rectangle(wall,0,4,0,-3,3,3,1);
+    rectangle(wall,2,-3,-4,0,4,3,-1);rectangle(wall,2,3,-4,0,4,3,1);
+    rectangle(wall,0,-4.125f,1,-1,2,1,-1); // glass, set back from the jamb
+    rectangle(wall,1,1,-4.125f,-1,-4,1,1);rectangle(wall,1,2,-4.125f,-1,-4,1,-1);
+    rectangle(wall,2,-1,-4.125f,1,-4,2,1);rectangle(wall,2,1,-4.125f,1,-4,2,-1);
+    auto partial=wall;partial.pop_back();
+    Check(g::Inspect(L"missing jamb",partial).courses.empty(),
+          "a projected pane with a missing edge cannot seal a room");
+    partial=wall;partial.erase(partial.begin()+7);
+    Check(g::Inspect(L"missing pane",partial).courses.empty(),"an uncovered real window is never a sealed panel");
+    partial=wall;partial[7].indices={0,1,2,0,1,2};
+    Check(g::Inspect(L"overlap",partial).courses.empty(),"duplicate triangles cannot replace missing pane area");
+    const auto original=g::Inspect(L"shell",wall);
+    Check(original.courses.size()==1 && original.courses[0].panes==1,
+          "all four wall planes have exact edge coverage including the fitted pane");
+    rectangle(models->physical[L"ground"],1,0,-4,-3,4,3,1);
+    rectangle(models->physical[L"cover"],1,0,-4,-3,4,3,-1);
+    rectangle(models->physical[L"obstacle"],0,0,1,-1,2,1,1);
+    auto make=[&](unsigned mask,float seam) {
+        auto parts=std::make_shared<std::vector<g::Part>>();
+        const auto add=[&](const wchar_t* key,float height) {
+            const auto surface=g::Inspect(key,models->physical.at(key));
+            g::Part p{};p.name=key;p.frame.local.y=height;
+            g::Store(p.bounds.lo,p.frame.Place(surface.bounds.low));g::Store(p.bounds.hi,p.frame.Place(surface.bounds.high));
+            parts->push_back(p);
+        };
+        add(L"ground",0);add(L"shell",0);add(L"shell",3+seam);add(L"cover",6);add(L"obstacle",0);
+        auto b=std::make_shared<g::Observation>();b->id=72;b->parts=parts;
+        b->world.axes=buildingmotion::Orientation({0,.6f,0});b->world.offset={32,4,-48};
+        for(unsigned k=0;k<parts->size();++k)b->present.push_back((mask&(1u<<k)) ? 3 : 0);
+        return b;
+    };
+    g::Compiler compiler;g::Job job{};job.epoch=9;job.stamp=51;job.models=models;
+    const auto compile=[&](unsigned mask,float gap=0.f,bool intrusion=false) {
+        ++job.revision;
+        auto list=std::make_shared<g::Job::Records>();list->push_back(make(mask,gap));
+        if(intrusion){auto b=make(16,0);b->id=73;list->push_back(b);}
+        job.records=list;return compiler.Build(job,[]{return false;})->scene;
+    };
+    for(unsigned mask:{7u,13u,11u,14u,31u})
+        Check(compile(mask)->enclosures.empty(),"missing cap, broken course or interior obstruction is rejected");
+    Check(compile(15,.00048828125f)->enclosures.empty(),"even a submillimetre open seam invalidates closure");
+    Check(compile(15,0,true)->enclosures.empty(),"an overlapping placement prevents a false empty volume");
+    Fixture f;f.Atmosphere({8,0,2,0});
+    f.in.buildings=compile(15);
+    Check(f.in.buildings->enclosures.size()==1 && f.in.buildings->openings.empty(),
+          "a full physical shell is independently measurable without an open window");
+    f.in.forces={{{32,6,-48},3,{0,0,0,40},6}};
+    f.in.bounds={-128,-128,256,256,0,32,32};f.in.serial=1;f.in.seconds=1;f.in.inflow={8,0,2,0};
+    Solver map;const auto resolved=map.Step(f.in);
+    Check(resolved && resolved->stats.sealedHalls==1 && resolved->stats.sealedPanes==2 &&
+          std::abs(resolved->stats.sealedVolume-288.)<.001 && !resolved->stats.maxHeat &&
+          resolved->At(32,6,-48).isolated && resolved->At(32,6,-48).flow.heat>0,
+          "only the sealed hall receives its heat; no duplicate outside injection");
+    f.Update();
+    const auto inside=f.out.At(32,6,-48);
+    Check(inside.isolated && !inside.flow.x && !inside.flow.z && inside.flow.heat>0 &&
+          !f.out.At(32,11,-48).isolated && f.out.At(32,11,-48).flow.x==8 &&
+          f.out.At(32,6,-48,false).flow.x==8,"indoor temperature and shielding use only certified bounds");
+    job.shift={32768,-128,-16384};f.in.buildings=compile(15);f.Update();
+    const auto still=f.out.At(32,6,-48);
+    Check(still.isolated && still.flow.heat>0 && still.flow.heat<inside.flow.heat,
+          "an origin shift retains the cooling state in the same physical room");
+    f.in.buildings=compile(7);f.Update();
+    Check(!f.out.At(32,6,-48).isolated && f.out.At(32,6,-48).flow.x==8 && !f.out.stats.sealedHalls,
+          "losing a roof removes the enclosure immediately");
+    f.in.buildings=compile(15);f.Update();
+    Check(f.out.At(32,6,-48).isolated && !f.out.At(32,6,-48).flow.heat,
+          "a replacement shell cannot resurrect discarded thermal history");
+}
 void NetworkStress(int trials) {
     unsigned seed=22551;
     const auto random=[&]() {seed=seed*1664525u+1013904223u;return float(seed>>8)/16777216.f;};
@@ -836,7 +926,7 @@ void Stress(unsigned count,bool timing) {
 } // namespace
 int main(int argc,char** argv) {
     const bool timing=argc==2 && std::strcmp(argv[1],"--timing")==0;
-    Pressure();Elevation();Thermal();Buildings();Partitions();SourceIsolation();SourceDistrict(timing);DoorNetwork();SpatialRooms();ManyFaces(timing);ThroughFlow();VerifiedRoute();NetworkStress(timing ? 20000 : 1000);RefreshOpenings();RoomSamples();JetBoundaries();Coupled();Stress(64,timing);Stress(800,timing);Stress(13058,timing);
+    Pressure();Elevation();Thermal();Buildings();Partitions();SourceIsolation();SourceDistrict(timing);DoorNetwork();SpatialRooms();ManyFaces(timing);ThroughFlow();VerifiedRoute();SealedHall();NetworkStress(timing ? 20000 : 1000);RefreshOpenings();RoomSamples();JetBoundaries();Coupled();Stress(64,timing);Stress(800,timing);Stress(13058,timing);
     std::printf("wind_vents: %u checks passed\n",tests);
     return 0;
 }

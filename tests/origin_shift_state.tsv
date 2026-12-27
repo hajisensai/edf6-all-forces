@@ -1229,3 +1229,5 @@ src/wind_vents.cpp	ThroughField.Route	start,nx,nz,depth,halfWidth,halfHeight,kel
 src/gpufx/gpufx_field12.cpp	Recorded	world	local	仅作已录制命令的逐字节匹配键，原点平移改变矩阵即重新录制，当前相机、顶点、索引与深度每批重新取值
 src/streamworld.cpp	Probe.RoundSync	x,z	world	飞行弹体在计划时和搬移后都加回当时的原点，保留完整弱引用及绝对轨迹核对后一步
 src/streamworld_shift.h	ShiftRound	damage,speed,x,z	frame	只在本次游戏线程调用中读取弹体局部位置，跨步保存前换算成绝对坐标。伤害与速度不随原点平移
+src/building_airflow.h	Enclosure	ax,az,x0,x1,z0,z1,bottom,top	world	密闭空间的局部水平轴与投影边界在固定任务坐标中建立，采样前扣减累计平移
+src/building_airflow_geometry.h	SurfaceProof.PlaneData	diagonal	local	仅在模型局部平面核对三角形边线的端点，编译后释放

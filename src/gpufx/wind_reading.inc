@@ -27,7 +27,9 @@ wind::Field WindAt(const float* at,const void* rider,const void* vehicle) noexce
     }
     AirReading read{};
     AcquireSRWLockShared(&windLock);read=deliveredAir;ReleaseSRWLockShared(&windLock);
-    if(now>=read.when && now-read.when<=.28f && optAir.load(std::memory_order_relaxed)) {
+    // The GPU residual is relative to outdoor weather. A proven sealed
+    // volume has its own pressure and heat, even at the same local cell.
+    if(!resolved.isolated && now>=read.when && now-read.when<=.28f && optAir.load(std::memory_order_relaxed)) {
         float best=1e9f;
         for(unsigned i=0;i<read.count;++i) {
             const auto& row=read.rows[i];

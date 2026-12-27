@@ -100,6 +100,23 @@ public:
             if(aborted())return {};
             if(b && b->id)Append(cache.at(b->id),*scene,out->probes);
         }
+        // A separate placement can intrude even when the original model
+        // is empty inside. A conservative foreign body overlap invalidates
+        // the enclosure; it never invalidates a window probe.
+        auto& rooms=scene->enclosures;
+        rooms.erase(std::remove_if(rooms.begin(),rooms.end(),[&](const Enclosure& r) {
+            for(const auto& p:scene->blocks) {
+                if(p.building==r.building)continue;
+                const auto c=Point(p.center)-job.shift;
+                if(c.y+p.half[1]<=r.bottom || c.y-p.half[1]>=r.top)continue;
+                const float u=r.ax*c.x+r.az*c.z,v=r.ax*c.z-r.az*c.x;
+                const float a=std::abs(r.ax*p.axisX[0]+r.az*p.axisX[2]);
+                const float b=std::abs(r.ax*p.axisX[2]-r.az*p.axisX[0]);
+                const float x=a*p.half[0]+b*p.half[2],z=b*p.half[0]+a*p.half[2];
+                if(u+x>r.x0 && u-x<r.x1 && v+z>r.z0 && v-z<r.z1)return true;
+            }
+            return false;
+        }),rooms.end());
         // Index only verified candidates. The simulation thread retains
         // ownership of all new ray results and sees immutable geometry.
         out->bins.Build(out->probes.size(),[&](std::size_t i) {

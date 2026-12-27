@@ -46,6 +46,18 @@ class AirEvidence(unittest.TestCase):
         self.assertEqual((.0125, -115.25, 4, 105.65), tuple(current[k] for k in (
             'transferred_kg', 'datum', 'pressure_rows', 'coeff_kib')))
 
+    def test_enclosure_samples_are_not_openings(self):
+        from atmosphere_run import summary
+        row = AIR.splitlines()[0] + ' bounded_rooms=21 sealed_halls=19 sealed_panes=2622 sealed_m3=3862592.11'
+        sample = 'WIND sealed center=(1.00,2.00,3.00) isolated=1 room=(0,0,0) ambient=(1,0,0) dT=0'
+        evidence = summary([row, sample])
+        scene = evidence['air'][0]
+        self.assertEqual((21, 19, 2622, 3862592.11), tuple(scene[k] for k in (
+            'bounded_rooms', 'sealed_halls', 'sealed_panes', 'sealed_m3')))
+        self.assertEqual(evidence['sealed_samples'], [sample])
+        self.assertEqual(evidence['vents'], [])
+        self.assertNotIn('sealed_halls', summary(AIR.splitlines())['air'][0])
+
     def test_two_open_mouths_do_not_prove_through_flow(self):
         from atmosphere_run import summary
         base = AIR.splitlines()[0]

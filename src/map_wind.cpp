@@ -181,7 +181,10 @@ Sample Snapshot::At(float x,float y,float z,bool windows) const noexcept {
     }
     if(!windows)return s;
     const auto chamber=ChamberAt(x,y,z);
-    if(chamber)s.flow=Limit(roomAir[chamber-1]);
+    if(chamber) {
+        s.flow=Limit(roomAir[chamber-1]);
+        if(chamber+stats.sealedHalls>roomAir.size()){s.isolated=true;return s;}
+    }
     if(vents.empty())return s;
     const bool linked=!chamber && through && ThroughVelocity(*this,x,y,z,s.flow);
     const bool distributed=linked || (chamber && RoomVelocity(*this,chamber,x,y,z,s.flow));
@@ -667,12 +670,16 @@ struct Solver::State {
             }
         }
     }
-    void Sources(const std::vector<Force>& sources) {
+    void Sources(const std::vector<Force>& sources,const buildingair::Scene* scene) {
         for(const auto& f:sources) {
             const float x=f.point[0]-domain.minX,z=f.point[2]-domain.minZ,h=f.point[1];
             const float r=Safe(f.radius,0.f,512.f);
             if(!(r>.01f) || !std::isfinite(x+z+h+f.expansion+f.impulse.x+f.impulse.y+f.impulse.z+f.impulse.heat) ||
                 x< -r || z< -r || x>domain.width+r || z>domain.depth+r)continue;
+            // A directly enclosed impulse belongs to the independent
+            // indoor volume. Do not also heat the overlying outside cell.
+            if(scene && !scene->enclosures.empty() && std::any_of(scene->enclosures.begin(),scene->enclosures.end(),
+               [&](const auto& room){return room.Contains(f.point[0],h,f.point[2]);}))continue;
             // Integrate a compact source into the cells it can touch.
             // Bilinear sub-cell coverage keeps a moving source continuous.
             const float rx=(std::max)(dx,r),rz=(std::max)(dz,r);
@@ -927,7 +934,7 @@ std::shared_ptr<const Snapshot> Solver::Step(const Input& in,const Refinement* d
     s.Weather(in,dt,first);
     if(detail)s.Refine(*detail,in,first);
     s.Advect(in,dt,detail!=nullptr);
-    s.Sources(detail && detail->forces ? *detail->forces : in.forces);
+    s.Sources(detail && detail->forces ? *detail->forces : in.forces,in.buildings.get());
     s.Flux(dt,result->stats);
     s.Project(dt,result->stats,!detail && in.buildings && !in.buildings->openings.empty());
     if(detail)s.TransportHeat(dt);

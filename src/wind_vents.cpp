@@ -850,6 +850,29 @@ struct VentSolver::State {
     struct Pair {const Port* a;const Port* b;atmo::AirLayer layer;};
     std::vector<Pair> pairs;
     std::size_t aligned=0;
+    std::vector<Zone> sealed;
+    void Enclose(std::vector<Chamber>& planes,State* old) {
+        // The measured volume is independent of the facade pressure
+        // estimate. It contains no admitted open passage. Cache only its
+        // thermodynamic state when placements survive structural changes.
+        sealed.reserve(source->enclosures.size());
+        for(const auto& r:source->enclosures) {
+            Zone cell{};
+            cell.bottom=r.bottom;cell.top=r.top;
+            cell.volume=(r.x1-r.x0)*(r.z1-r.z0)*(r.top-r.bottom);
+            cell.layer=atmo::LayerAt(datum+.5f*(r.bottom+r.top));
+            if(old)for(std::size_t i=0;i<old->sealed.size();++i) {
+                const auto& q=old->source->enclosures[i];
+                if(q.building!=r.building || q.ax!=r.ax || q.az!=r.az || q.x0!=r.x0 || q.x1!=r.x1 ||
+                   q.z0!=r.z0 || q.z1!=r.z1 || q.bottom!=r.bottom || q.top!=r.top)continue;
+                cell.heat=old->sealed[i].heat;cell.compression=old->sealed[i].compression;
+                break;
+            }
+            planes.push_back({r.ax,r.az,r.x0,r.x1,r.z0,r.z1,r.bottom,r.top,cell.volume});
+            cell.chamber=static_cast<unsigned>(planes.size());
+            sealed.push_back(std::move(cell));
+        }
+    }
     Building* Lookup(std::uint64_t id) noexcept {
         auto it=index.find(id);
         return it==index.end() ? nullptr : &buildings[it->second];
@@ -873,7 +896,7 @@ struct VentSolver::State {
             }
             buildings[entry.first->second].Enclose(o,origin);
         }
-        if(buildings.empty())return;
+        if(buildings.empty() && source->enclosures.empty())return;
         // Use surviving geometry whenever available. The estimates for
         // opening-only geometry above are discarded on the first block.
         for(const auto& b:source->blocks)if(Valid(b))if(auto* p=Lookup(b.building)) {
@@ -891,6 +914,10 @@ struct VentSolver::State {
                 planes->push_back({b.ax,b.az,r.x0,r.x1,r.z0,r.z1,r.bottom,r.top,r.volume});
                 r.chamber=static_cast<unsigned>(planes->size());
             }
+        }
+        if(!source->enclosures.empty()) {
+            if(!planes)planes=std::make_shared<std::vector<Chamber>>();
+            Enclose(*planes,old);
         }
         if(planes) {
             auto cells=std::make_shared<FootprintIndex>();
@@ -958,6 +985,12 @@ struct VentSolver::State {
         // A pulse belongs to one room only. Other buildings feel it via
         // the outdoor velocity and pressure field, never a duplicate source.
         Zone* best=nullptr;
+        if(!sealed.empty()) {
+            const auto first=chambers->size()-sealed.size();
+            chamberIndex->Visit(chambers->size(),q[0],q[2],[&](std::size_t i) {
+                if(i>=first && source->enclosures[i-first].Contains(q[0],q[1],q[2]))best=&sealed[i-first];
+            });
+        }
         auto ordinal=buildings.size();
         const auto consider=[&](std::size_t i) {
             auto& b=buildings[i];
@@ -967,7 +1000,7 @@ struct VentSolver::State {
                 best=r;ordinal=i;
             }
         };
-        blocks.Visit(buildings.size(),q[0],q[2],consider);
+        if(!best)blocks.Visit(buildings.size(),q[0],q[2],consider);
         if(!best)return;
         const float r=(std::min)(f.radius,100.f);
         const float size=(std::min)(1.f,(best->top-best->bottom)/r);
@@ -995,8 +1028,9 @@ void VentSolver::Step(const Input& input,const std::vector<float>& pressure,Snap
     stats.indoorLinks=stats.pressureRooms=0;stats.interRoomMass=0;
     stats.spatialRooms=stats.spatialFaces=stats.irregularRooms=0;
     stats.alignedPairs=stats.clearPairs=stats.throughPairs=0;stats.throughMassRate=0;
+    stats.sealedHalls=stats.sealedPanes=0;stats.sealedVolume=0;
     const auto& scene=input.buildings;
-    if(!scene || scene->openings.empty() || !output.grid || !output.grid->Valid() || !std::isfinite(input.datum) ||
+    if(!scene || (scene->openings.empty() && scene->enclosures.empty()) || !output.grid || !output.grid->Valid() || !std::isfinite(input.datum) ||
        !std::isfinite(output.grid->minX+output.grid->minZ+output.grid->dx+output.grid->dz)) {
         state_.reset();return;
     }
@@ -1024,6 +1058,7 @@ void VentSolver::Step(const Input& input,const std::vector<float>& pressure,Snap
         for(auto& b:s.buildings)for(auto& room:b.zones) {
             room.heat*=decay;room.compression*=relax;
         }
+        for(auto& room:s.sealed){room.heat*=decay;room.compression*=relax;}
         for(const auto& f:input.forces)s.Inject(f);
     }
     for(auto& b:s.buildings) {
@@ -1033,6 +1068,14 @@ void VentSolver::Step(const Input& input,const std::vector<float>& pressure,Snap
         } else s.network.Step(b,*output.grid,pressure,dt,output);
         if(s.chambers)for(const auto& r:b.zones)if(r.chamber)
             output.roomAir[r.chamber-1].heat=r.heat;
+    }
+    stats.sealedHalls=s.sealed.size();
+    stats.pressureRooms+=static_cast<unsigned>(s.sealed.size());
+    for(std::size_t i=0;i<s.sealed.size();++i) {
+        const auto& room=s.sealed[i];
+        stats.sealedPanes+=scene->enclosures[i].panes;
+        stats.sealedVolume+=room.volume;
+        output.roomAir[room.chamber-1].heat=room.heat;
     }
     stats.alignedPairs=s.aligned;
     if(!s.pairs.empty()) {

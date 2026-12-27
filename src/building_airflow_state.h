@@ -35,6 +35,7 @@ struct Parcel {
     std::size_t measured=0;
     std::vector<Block> blocks;
     std::vector<Opening> openings;
+    std::vector<Enclosure> enclosures;
     std::vector<Ref> probes;
 };
 struct Published {
@@ -160,6 +161,91 @@ inline Opening Placed(const Gap& g,const Observation& b,unsigned part) noexcept 
     o.width=g.width;o.height=g.height;
     return o;
 }
+// A wall course is not a room on its own. Join only touching or
+// overlapping courses of the exact same footprint, and require real
+// inward-facing caps from two distinct physical parts.
+class Envelopes {
+    struct Deck {Slab panel;unsigned part;};
+    std::vector<Deck> decks;
+    std::vector<Course> courses;
+    template<class Lookup,class Original>
+    static bool Empty(const Observation& b,const Rectangle& r,float floor,float ceiling,Lookup lookup,Original original) {
+        const auto& parts=*b.parts;
+        for(std::size_t k=0;k<parts.size();++k) {
+            if(!b.present[k])continue;
+            const auto& p=parts[k];
+            const auto& low=p.bounds.lo;const auto& high=p.bounds.hi;
+            // DSTR coordinates are quantized. Retain every part that
+            // might cross a plane, and use only exact mesh positions below.
+            if(high[0]+geo::kTolerance<r.u0 || low[0]-geo::kTolerance>r.u1 ||
+               high[2]+geo::kTolerance<r.v0 || low[2]-geo::kTolerance>r.v1 ||
+               high[1]+geo::kTolerance<floor || low[1]-geo::kTolerance>ceiling)continue;
+            const auto* mesh=original(p.name);
+            const auto* fitted=mesh ? lookup(p.name) : nullptr;
+            if(!fitted || !geo::Fits(fitted->bounds,p.frame,b.shapes ?
+               geo::MeshEnvelope(*b.shapes,p.name.c_str(),p.frame,p.bounds) : p.bounds))return false;
+            bool clear=true;
+            const auto tri=[&](Vec3 a,Vec3 c,Vec3 d) {
+                a=p.frame.Place(a);c=p.frame.Place(c);d=p.frame.Place(d);
+                const auto outside=[](float x,float y,float z,float lo,float hi) {
+                    return (std::max)({x,y,z})<=lo || (std::min)({x,y,z})>=hi;
+                };
+                clear=outside(a.x,c.x,d.x,r.u0,r.u1) || outside(a.z,c.z,d.z,r.v0,r.v1) ||
+                      outside(a.y,c.y,d.y,floor,ceiling);
+                return clear;
+            };
+            for(const auto& m:*mesh)
+                if(!geo::WalkFaces(m.vertices,m.indices.data(),m.indices.size(),m.strip,tri) || !clear)return false;
+        }
+        return true;
+    }
+public:
+    void Include(const Profile& profile,const geo::PartFrame& frame,unsigned part) {
+        // Preserve exact endpoints, including seams only millimetres
+        // apart. The whole building may be rotated arbitrarily in yaw.
+        const auto& q=frame.attitude;
+        if(q.x!=0 || q.y!=0 || q.z!=0 || std::abs(q.w)!=1.f)return;
+        const auto place=[&](Rectangle& r) {
+            r.u0+=frame.local.x;r.u1+=frame.local.x;r.v0+=frame.local.z;r.v1+=frame.local.z;
+        };
+        for(auto s:profile.slabs) {
+            place(s.footprint);s.height+=frame.local.y;decks.push_back({s,part});
+        }
+        for(auto c:profile.courses) {
+            place(c.footprint);c.base+=frame.local.y;c.top+=frame.local.y;courses.push_back(c);
+        }
+    }
+    template<class Lookup,class Original>
+    void Finish(const Observation& b,Parcel& result,Lookup lookup,Original original) {
+        if(courses.empty() || decks.size()<2)return;
+        std::sort(courses.begin(),courses.end(),[](const Course& a,const Course& c) {
+            const auto& r=a.footprint;const auto& s=c.footprint;
+            return std::array<float,5>{r.u0,r.v0,r.u1,r.v1,a.base}<std::array<float,5>{s.u0,s.v0,s.u1,s.v1,c.base};
+        });
+        const auto& x=b.world.axes.x;const auto& pos=b.world.offset;
+        const float ux=x.x*pos.x+x.z*pos.z,uz=x.x*pos.z-x.z*pos.x;
+        for(std::size_t i=0;i<courses.size();) {
+            auto stack=courses[i++];
+            while(i<courses.size() && stack.footprint.Same(courses[i].footprint) && courses[i].base<=stack.top) {
+                stack.top=(std::max)(stack.top,courses[i].top);
+                stack.panes+=courses[i++].panes;
+            }
+            const auto& r=stack.footprint;
+            for(const auto& lo:decks) {
+                const auto y=lo.panel.height;
+                if(!lo.panel.up || y<stack.base || y>=stack.top || !lo.panel.footprint.Covers(r))continue;
+                for(const auto& hi:decks) {
+                    const auto top=hi.panel.height;
+                    if(hi.panel.up || hi.part==lo.part || top>stack.top || top-y<.9f ||
+                       !hi.panel.footprint.Covers(r) || !Empty(b,r,y,top,lookup,original))continue;
+                    result.enclosures.push_back({b.id,x.x,x.z,ux+r.u0,ux+r.u1,uz+r.v0,uz+r.v1,
+                                                 pos.y+y,pos.y+top,stack.panes});
+                }
+            }
+        }
+    }
+};
+
 // Account for *all* neighbours, including a drawn pane without a physical
 // body and a body whose draw slot has just been switched off.
 template<class Lookup,class Original>
@@ -170,6 +256,7 @@ inline Parcel Assemble(const std::shared_ptr<const Observation>& owner,Lookup lo
     const auto& parts=*b.parts;
     std::vector<std::pair<unsigned,Gap>> fittings;
     geo::Bounds standing;
+    Envelopes envelope;
     for(unsigned k=0;k<parts.size();++k) {
         const auto& p=parts[k];
         const auto lo=Point(p.bounds.lo),hi=Point(p.bounds.hi);
@@ -191,6 +278,7 @@ inline Parcel Assemble(const std::shared_ptr<const Observation>& owner,Lookup lo
         Gap g{};
         if(profile->panel && Place(profile->fitting,p.frame,g))fittings.emplace_back(k,g);
         if(b.present[k]!=(drawn|body))continue;
+        envelope.Include(*profile,p.frame,k);
         std::vector<std::size_t> placed;
         if(!profile->opposed.empty())placed.resize(profile->holes.size());
         for(std::size_t i=0;i<profile->holes.size();++i) {
@@ -239,6 +327,7 @@ inline Parcel Assemble(const std::shared_ptr<const Observation>& owner,Lookup lo
         }
     }
     if(!standing.set)return {};
+    envelope.Finish(b,result,lookup,original);
     // An independently drawn window over a solid wall stays sealed even
     // after its own part shatters. Record the measured panel, never drill
     // a new window into the backing geometry.
@@ -291,6 +380,7 @@ inline bool Verify(const Opening& o,Vec3 shift,Ray ray) noexcept {
 inline void Append(const Parcel& p,Scene& out,std::vector<Ref>& probes) {
     const auto shift=Point(out.origin);
     const auto base=out.openings.size();
+    out.enclosures.insert(out.enclosures.end(),p.enclosures.begin(),p.enclosures.end());
     for(auto b:p.blocks) {
         Store(b.center,Point(b.center)+shift);out.blocks.push_back(b);
     }

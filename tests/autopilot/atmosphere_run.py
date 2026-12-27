@@ -51,11 +51,11 @@ def summary(rows: list[str]) -> dict:
         # dual-open passages and actual shared mass flow are independent
         # observations. Keep absent counters absent on older builds.
         for key in ('rooms', 'internal', 'pressure_rows', 'spatial_rooms', 'spatial_faces',
-                    'irregular_rooms', 'bounded_rooms', 'through_pairs'):
+                    'irregular_rooms', 'bounded_rooms', 'through_pairs', 'sealed_halls', 'sealed_panes'):
             number = re.search(r'\b' + key + r'=(\d+)(?=\s|$)', row)
             if number:
                 data[key] = int(number[1])
-        for key in ('transferred_kg', 'datum', 'coeff_kib', 'through_kg_s'):
+        for key in ('transferred_kg', 'datum', 'coeff_kib', 'through_kg_s', 'sealed_m3'):
             number = re.search(r'\b' + key + r'=(-?\d+(?:\.\d+)?)(?=\s|$)', row)
             if number:
                 data[key] = float(number[1])
@@ -70,6 +70,7 @@ def summary(rows: list[str]) -> dict:
         'air': fields,
         'passages': [{k:int(v) for k,v in re.findall(r'([a-z_]+)=(\d+)',row)} for row in rows if 'AIR passages ' in row],
         'vents': [line for line in rows if 'WIND opening building=' in line],
+        'sealed_samples': [line for line in rows if 'WIND sealed center=' in line],
         'geometry': [{'candidates': c, 'parts': p, 'matches': m, 'triangles': n} for c,p,m,n in geometry],
         'models': [row for row in rows if 'GPUFX DXR map surfaces:' in row],
         'maps': [m[1] for row in rows if (m := re.search(r'GPUFX world map (\w+):', row))],
