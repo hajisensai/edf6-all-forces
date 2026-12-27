@@ -179,7 +179,8 @@ Sample Snapshot::At(float x,float y,float z,bool windows) const noexcept {
         if(chamber)s.flow=Limit(roomAir[chamber-1]);
     }
     if(vents.empty())return s;
-    const bool distributed=chamber && RoomVelocity(*this,chamber,x,y,z,s.flow);
+    const bool linked=!chamber && through && ThroughVelocity(*this,x,y,z,s.flow);
+    const bool distributed=linked || (chamber && RoomVelocity(*this,chamber,x,y,z,s.flow));
     // Indoor velocity already includes every signed face. The short
     // jets still provide a local sound and temperature profile. Outside
     // a measured room, preserve the ambient tangential velocity.
@@ -212,7 +213,7 @@ Sample Snapshot::At(float x,float y,float z,bool windows) const noexcept {
                 s.flow.x=base.x+(d-ambient*k)*jet.normal[0];
                 s.flow.z=base.z+(d-ambient*k)*jet.normal[2];
             }
-            s.flow.heat=base.heat*(1.f-k)+p.flow.heat;
+            if(!linked)s.flow.heat=base.heat*(1.f-k)+p.flow.heat;
         }
         s.whistle=(std::max)(s.whistle,p.whistle);
     });

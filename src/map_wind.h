@@ -51,6 +51,7 @@ struct Diagnostics {
     float maxWindowSpeed=0.f,maxImbalance=0.f;
     unsigned indoorLinks=0,pressureRooms=0;
     std::size_t spatialRooms=0,spatialFaces=0,irregularRooms=0;
+    std::size_t alignedPairs=0,clearPairs=0;
     unsigned varyingRows=0;
     std::size_t coefficientBytes=0; // reserved pressure factors and row lookup, excluding the fluid state
     double interRoomMass=0; // kg transported between rooms over this solve
@@ -84,6 +85,7 @@ struct Released {
 class LocalIndex;
 class FootprintIndex;
 class RoomDistribution;
+class ThroughField;
 struct Snapshot {
     std::shared_ptr<const Grid> grid;
     std::uint64_t mission=0;
@@ -96,6 +98,7 @@ struct Snapshot {
     std::shared_ptr<const FootprintIndex> chamberIndex;
     std::vector<Value> roomAir; // volume mean and mixed temperature at this solve
     std::shared_ptr<const RoomDistribution> indoor;
+    std::shared_ptr<const ThroughField> through;
     // Slots 0 and 1 belong to cameras, the rest to distant sources.
     std::array<std::shared_ptr<const Grid>,kWindRegions> detail{};
     std::vector<unsigned> starts; // flattened horizontal grid -> [first,last)

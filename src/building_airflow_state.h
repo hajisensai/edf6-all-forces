@@ -86,7 +86,7 @@ public:
         }
         const bool local=closeTurn;closeTurn=!closeTurn;
         if(local) {
-            if(const auto* near=view.Closest(a,b,delta,now,cursor))return near;
+            if(const auto* close=view.Closest(a,b,delta,now,cursor))return close;
             // Keep a separate cursor. Repeated nearby checks must never
             // starve the round-robin survey, even across scene rebuilds.
             while(remaining) {
@@ -122,19 +122,20 @@ inline bool Place(const Gap& local,const geo::PartFrame& frame,Gap& out) noexcep
     out={frame.Place(local.center),{n.x,0,n.z},local.width,local.height};
     return Finite(out.center) && Finite(n);
 }
-inline bool Covers(const Gap& g,const buildingdata::Part& p) noexcept {
+inline bool Covers(const Gap& g,const buildingdata::Part& p,float depth=1.05f) noexcept {
     const auto center=(Point(p.lo)+Point(p.hi))*.5f;
     const auto half=(Point(p.hi)-Point(p.lo))*.5f,delta=center-g.center;
     const auto span=[&](Vec3 axis){return std::fabs(axis.x)*half.x+std::fabs(axis.z)*half.z;};
     const auto u=Across(g.normal);
     return std::fabs(delta.y)<half.y+g.height*.5f-.035f &&
            std::fabs(Dot(delta,u))<span(u)+g.width*.5f-.035f &&
-           std::fabs(Dot(delta,g.normal))<span(g.normal)+1.05f;
+           std::fabs(Dot(delta,g.normal))<span(g.normal)+depth;
 }
 // DSTR boxes are a broad phase. A gate frame, railing, or L-shaped
 // building can overlap the entire opening in its box and leave all the
 // space inside clear. The original triangles decide that narrow phase.
-inline bool SealedBy(const Gap& gap,const Part& p,const geo::PhysicalModel& mesh,std::size_t& budget) noexcept {
+inline bool SealedBy(const Gap& gap,const Part& p,const geo::PhysicalModel& mesh,float depth=1.05f) noexcept {
+    if(mesh.empty())return true;
     const auto& q=p.frame.attitude;
     const buildingmotion::Quaternion inv{-q.x,-q.y,-q.z,q.w};
     const auto n=buildingmotion::Turn(inv,gap.normal);
@@ -144,13 +145,11 @@ inline bool SealedBy(const Gap& gap,const Part& p,const geo::PhysicalModel& mesh
         const auto& v=piece.vertices;
         const auto& index=piece.indices;
         for(std::size_t i=2;i<index.size();i+=piece.strip ? 1 : 3) {
-            if(!budget)return true;
-            --budget;
             const auto a=index[i-2],b=index[i-1],c=index[i];
             if(piece.strip && (a==65535 || b==65535 || c==65535))continue;
             if(a==b || a==c || b==c)continue;
             if(a>=v.size() || b>=v.size() || c>=v.size())return true;
-            if(Intersects(local,{v[a],v[b],v[c]}))return true;
+            if(Intersects(local,{v[a],v[b],v[c]},depth))return true;
         }
     }
     return false;
@@ -171,7 +170,6 @@ inline Parcel Assemble(const std::shared_ptr<const Observation>& owner,Lookup lo
     const auto& parts=*b.parts;
     std::vector<std::pair<unsigned,Gap>> fittings;
     geo::Bounds standing;
-    std::size_t budget=1000000;
     for(unsigned k=0;k<parts.size();++k) {
         const auto& p=parts[k];
         const auto lo=Point(p.bounds.lo),hi=Point(p.bounds.hi);
@@ -193,8 +191,10 @@ inline Parcel Assemble(const std::shared_ptr<const Observation>& owner,Lookup lo
         Gap g{};
         if(profile->panel && Place(profile->fitting,p.frame,g))fittings.emplace_back(k,g);
         if(b.present[k]!=(drawn|body))continue;
-        for(const auto& hole:profile->holes) {
-            if(!Place(hole,p.frame,g))continue;
+        std::vector<std::size_t> placed;
+        if(!profile->opposed.empty())placed.resize(profile->holes.size());
+        for(std::size_t i=0;i<profile->holes.size();++i) {
+            if(!Place(profile->holes[i],p.frame,g))continue;
             auto opening=Placed(g,b,k);
             bool blocked=false;
             for(unsigned j=0;j<parts.size();++j) {
@@ -205,14 +205,37 @@ inline Parcel Assemble(const std::shared_ptr<const Observation>& owner,Lookup lo
                     const Profile* other=lookup(neighbor.name);
                     if(other && geo::Fits(other->bounds,neighbor.frame,b.shapes ?
                            geo::MeshEnvelope(*b.shapes,neighbor.name.c_str(),neighbor.frame,neighbor.bounds) : neighbor.bounds) &&
-                       !SealedBy(g,neighbor,*model,budget))continue;
+                       !SealedBy(g,neighbor,*model))continue;
                 }
                 if(b.present[j])blocked=true;
                 else opening.broken=true;
                 if(blocked)break;
             }
-            if(!blocked)result.probes.push_back({result.openings.size(),std::make_shared<Probe>()});
+            if(!blocked) {
+                result.probes.push_back({result.openings.size(),std::make_shared<Probe>()});
+                if(!placed.empty())placed[i]=result.openings.size()+1;
+            }
             result.openings.push_back(opening);
+        }
+        for(const auto& pair:profile->opposed) {
+            const auto ia=placed[pair.first],ib=placed[pair.second];
+            if(!ia || !ib)continue;
+            auto& a=result.openings[ia-1];auto& other=result.openings[ib-1];
+            if(a.opposite || other.opposite)continue;
+            Gap volume{},space{};
+            const auto depth=Through(profile->holes[pair.first],profile->holes[pair.second],volume);
+            if(!(depth>0) || !Place(volume,p.frame,space))continue;
+            bool clear=true;
+            for(unsigned j=0;j<parts.size();++j) {
+                if(j==k || !b.present[j] || !Covers(space,parts[j].bounds,depth))continue;
+                const auto& neighbor=parts[j];
+                const auto model=original(neighbor.name);
+                const auto* fitted=model ? lookup(neighbor.name) : nullptr;
+                if(!fitted || !geo::Fits(fitted->bounds,neighbor.frame,b.shapes ?
+                   geo::MeshEnvelope(*b.shapes,neighbor.name.c_str(),neighbor.frame,neighbor.bounds) : neighbor.bounds) ||
+                   SealedBy(space,neighbor,*model,depth)) {clear=false;break;}
+            }
+            if(clear){a.opposite=ib;other.opposite=ia;}
         }
     }
     if(!standing.set)return {};
@@ -272,6 +295,7 @@ inline void Append(const Parcel& p,Scene& out,std::vector<Ref>& probes) {
         Store(b.center,Point(b.center)+shift);out.blocks.push_back(b);
     }
     for(auto w:p.openings) {
+        if(w.opposite)w.opposite+=base;
         Store(w.center,Point(w.center)+shift);out.openings.push_back(w);
     }
     for(const auto& r:p.probes) {

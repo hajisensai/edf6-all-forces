@@ -462,6 +462,45 @@ void ManyFaces(bool timing) {
                     f.out.stats.spatialFaces,times[30],times[57],checksum);
     }
 }
+void ThroughFlow() {
+    Fixture f;
+    f.scene->blocks={Box(0,3,0,14,3,5)};
+    f.scene->openings={Window(-13,2,0,-1,0,7),Window(13,2,0,1,0,7)};
+    f.scene->openings[0].opposite=2;f.scene->openings[1].opposite=1;
+    f.scene->geometryRevision=100;
+    f.Atmosphere({6,0,0,0});f.Update();
+    const auto speed=f.JetAt(2).speed;
+    Check(f.out.stats.alignedPairs==1 && f.out.stats.clearPairs==1 && f.out.roomAir.empty() &&
+          !f.out.stats.spatialRooms,"an open passage does not certify an enclosed room");
+    Check(!WindowFlow(f.JetAt(0),0,1.5f,0).whistle && Near(f.out.At(0,1.5f,0).flow.x,speed) &&
+          Near(f.out.At(0,1.5f,2).flow.x,6) && Near(f.out.At(0,1.5f,0,false).flow.x,6),
+          "a verified corridor carries air beyond free jet reach without changing nearby outdoor air");
+    for(float x:{-13.f,-9.f,0.f,9.f,13.f}) {
+        Check(Near(f.out.At(x,1.5f,0).flow.x,speed) && Near(f.out.At(x,2.5f,0).flow.x,speed),
+              "equal paired openings transport equal flux through every section");
+    }
+    f.Atmosphere({-6,0,0,0});f.Update();
+    Check(Near(f.out.At(0,1.5f,0).flow.x,-speed),"the verified passage is reversible");
+    f.Change();f.scene->openings[1].open=false;f.Update();
+    Check(!f.out.stats.clearPairs && Near(f.out.At(0,1.5f,0).flow.x,-6.f),
+          "a stale open result at just one end cannot activate a through-flow");
+    f.Change();f.scene->openings[1].open=true;f.Atmosphere({});f.Pulse(2,40,32);f.Update();
+    const auto left=f.out.At(-13,1.5f,0).flow,right=f.out.At(13,1.5f,0).flow;
+    Check(Near(left.x,-f.JetAt(0).speed) && Near(right.x,f.JetAt(2).speed) &&
+          f.out.stats.clearPairs==1,"a compression pulse honours both opposing mouth speeds");
+    const float kelvin=crew::atmo::LayerAt(3).kelvin;
+    auto mass=[&](float x,float z,bool across) {
+        const auto a=f.out.At(x,1.5f,z).flow;
+        return double(across ? a.z : a.x)*kelvin/(kelvin+a.heat);
+    };
+    for(float x:{-9.f,0.f,9.f}) {
+        const float h=.02f;
+        const double div=(mass(x+h,.25f,false)-mass(x-h,.25f,false)+mass(x,.25f+h,true)-mass(x,.25f-h,true))/(2*h);
+        Check(std::abs(div)<.0001,"the mass flux through open sides balances unequal end flows");
+    }
+    f.Change();++f.scene->geometryRevision;f.scene->openings[1].opposite=0;
+    f.Update();Check(!f.out.stats.clearPairs,"association must survive validation in both directions");
+}
 void NetworkStress(int trials) {
     unsigned seed=22551;
     const auto random=[&]() {seed=seed*1664525u+1013904223u;return float(seed>>8)/16777216.f;};
@@ -660,7 +699,7 @@ void Stress(unsigned count,bool timing) {
 } // namespace
 int main(int argc,char** argv) {
     const bool timing=argc==2 && std::strcmp(argv[1],"--timing")==0;
-    Pressure();Elevation();Thermal();Buildings();Partitions();SourceIsolation();SourceDistrict(timing);DoorNetwork();SpatialRooms();ManyFaces(timing);NetworkStress(timing ? 20000 : 1000);RefreshOpenings();RoomSamples();JetBoundaries();Coupled();Stress(64,timing);Stress(800,timing);Stress(13058,timing);
+    Pressure();Elevation();Thermal();Buildings();Partitions();SourceIsolation();SourceDistrict(timing);DoorNetwork();SpatialRooms();ManyFaces(timing);ThroughFlow();NetworkStress(timing ? 20000 : 1000);RefreshOpenings();RoomSamples();JetBoundaries();Coupled();Stress(64,timing);Stress(800,timing);Stress(13058,timing);
     std::printf("wind_vents: %u checks passed\n",tests);
     return 0;
 }

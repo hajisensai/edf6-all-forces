@@ -50,15 +50,15 @@ void Geometry() {
     auto thin=wall;
     Quad(thin,.77f,.93f,1,2.5f,-.007f);
     CHECK(Inspect(L"stone",thin).holes.empty());
-    std::size_t budget=2500;
     const Gap opening{{0,1.75f,0},{0,0,1},2,1.5f};
     const auto surround=PartOf(L"frame",wall);
     CHECK(Covers(opening,surround.bounds));
-    CHECK(!SealedBy(opening,surround,wall,budget));
-    CHECK(SealedBy(opening,surround,thin,budget));
-    CHECK(SealedBy(opening,surround,glass,budget));
-    budget=0;
-    CHECK(SealedBy(opening,surround,wall,budget));
+    CHECK(!SealedBy(opening,surround,wall));
+    CHECK(SealedBy(opening,surround,thin));
+    CHECK(SealedBy(opening,surround,glass));
+    CHECK(SealedBy(opening,surround,{}));
+    auto damaged=wall;damaged.front().indices[0]=65000;
+    CHECK(SealedBy(opening,surround,damaged));
     auto solid=geo::PhysicalModel{};
     Quad(solid,-3,3,0,4);
     CHECK(Inspect(L"texture",solid).holes.empty());
@@ -78,6 +78,79 @@ void Geometry() {
     const auto angle=Inspect(L"angle",tilted);
     CHECK(angle.holes.size()==1);
     if(!angle.holes.empty())CHECK(Close(angle.holes[0].normal.x,std::sin(.61f)));
+}
+void FullFacade() {
+    geo::PhysicalModel model;
+    for(int y=0;y<20;++y)for(int x=0;x<20;++x) {
+        auto section=Wall();
+        for(auto& piece:section) {
+            for(auto& v:piece.vertices){v.x+=6.f*x;v.y+=4.f*y;}
+            model.push_back(std::move(piece));
+        }
+    }
+    const auto complete=Inspect(L"apartment",model);
+    CHECK(complete.holes.size()==400);
+    // Close only the final opening with a thin partial pane.
+    Quad(model,114.3f,114.4f,77,78.5f,.02f);
+    const auto glazed=Inspect(L"apartment",model);
+    CHECK(glazed.holes.size()==399);
+    for(const auto& g:glazed.holes)CHECK(g.center.x<113.f || g.center.y<77.f);
+    std::vector<Face> faces;geo::Bounds bounds{};
+    CHECK(Walk(model,bounds,faces));
+    FaceIndex spatial(faces);
+    for(unsigned i=0;i<400;++i) {
+        const float x=6.f*(i%20),y=4.f*(i/20)+1.75f;
+        const auto tilt=buildingmotion::Rotate({0,0,1},{0,float(i%8)*.13f,0});
+        const Gap g{{x,y,0},tilt,2,1.5f};
+        bool expected=false;
+        for(const auto& face:faces)if(Intersects(g,face)){expected=true;break;}
+        CHECK(spatial.Blocked(g)==expected);
+    }
+}
+void Opposed() {
+    geo::PhysicalModel hall;
+    for(float z:{-6.f,6.f})for(auto panel:Wall()) {
+        for(auto& v:panel.vertices)v.z=z;
+        hall.push_back(std::move(panel));
+    }
+    auto shape=Inspect(L"hall",hall);
+    CHECK(shape.holes.size()==2 && shape.opposed.size()==1);
+    auto slab=hall;
+    Quad(slab,.65f,.70f,1.3f,1.55f,0.f);
+    auto blocked=Inspect(L"hall",slab);
+    CHECK(blocked.holes.size()==2 && blocked.opposed.empty());
+    auto staggered=hall;
+    for(auto& piece:staggered)for(auto& v:piece.vertices)if(v.z>0)v.y+=.5f;
+    CHECK(Inspect(L"different storey",staggered).opposed.empty());
+    auto models=std::make_shared<geo::Shapes>();
+    models->physical[L"hall"]=hall;
+    Quad(models->physical[L"partition"],-3,3,0,4);
+    auto parts=std::make_shared<std::vector<Part>>();
+    parts->push_back(PartOf(L"hall",hall));
+    parts->push_back(PartOf(L"partition",models->physical.at(L"partition")));
+    const auto make=[&](unsigned id,unsigned char inside) {
+        auto b=std::make_shared<Observation>();b->id=id;b->parts=parts;b->present={3,inside};
+        b->world.axes=buildingmotion::Orientation({0,1.570796327f,0});
+        b->world.offset={float(id*24),3,7};return b;
+    };
+    Compiler compiler;
+    Job job{};job.models=models;job.revision=1;job.epoch=1;job.stamp=45;
+    job.records=std::make_shared<const Job::Records>(Job::Records{make(1,3),make(2,0)});
+    auto a=compiler.Build(job,[]{return false;});
+    CHECK(a->probes.size()==4 && a->scene->openings.size()==4);
+    if(a->scene->openings.size()!=4)return;
+    const auto& v=a->scene->openings;
+    CHECK(!v[0].opposite && !v[1].opposite && v[2].opposite==4 && v[3].opposite==3);
+    CHECK(!v[2].open && !v[3].open);
+    a->probes[2].check->clear=true;++job.revision;
+    auto b=compiler.Build(job,[]{return false;});
+    CHECK(b->scene->openings[2].open && !b->scene->openings[3].open);
+    a->probes[3].check->clear=true;++job.revision;
+    auto c=compiler.Build(job,[]{return false;});
+    CHECK(c->scene->openings[2].open && c->scene->openings[3].open && c->scene->openings[2].opposite==4);
+    job.records=std::make_shared<const Job::Records>(Job::Records{make(2,3)});++job.revision;
+    auto d=compiler.Build(job,[]{return false;});
+    CHECK(d->scene->openings.size()==2 && !d->scene->openings[0].opposite && !d->scene->openings[1].opposite);
 }
 void Collision() {
     Opening w{};w.width=2;w.height=1.5f;w.normal[2]=1;w.center[1]=1.75f;
@@ -294,7 +367,7 @@ void State() {
 }
 }
 int main() {
-    Geometry();Collision();ProbeSelection();Sweep();State();
+    Geometry();FullFacade();Opposed();Collision();ProbeSelection();Sweep();State();
     std::printf("Building air: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;
 }

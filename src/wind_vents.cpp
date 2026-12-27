@@ -74,6 +74,7 @@ struct Port {
     std::uint32_t part=0;
     double area=0,cd=0;
     Face halves[2];
+    std::size_t opening=0,offset=(std::numeric_limits<std::size_t>::max)();
 };
 struct Passage {
     Port port;
@@ -372,7 +373,8 @@ void Exchange(Zone& room,std::uint64_t id,const Grid& g,const std::vector<float>
     }
     double incoming=0,energy=0,mass=0;
     auto& stats=out.stats;
-    for(const auto& w:room.ports) {
+    for(auto& w:room.ports) {
+        w.offset=out.vents.size();
         bool moving=false;
         for(int k=0;k<2;++k) {
             const auto& f=w.halves[k];
@@ -713,6 +715,86 @@ bool RoomVelocity(const Snapshot& snapshot,unsigned chamber,float x,float y,floa
            snapshot.indoor->Evaluate(chamber-1,(*snapshot.chambers)[chamber-1],x,y,z,air);
 }
 
+// Some stock models combine several storeys or even an entire station
+// in one part. Two facing apertures with a verified clear prism support
+// a local through-flow, but are not proof of a complete enclosed room.
+class ThroughField {
+    struct Half {
+        float first=0,last=0,entry=0,exit=0;
+    };
+    struct Route {
+        float start[3]{},nx=0,nz=0,depth=0,halfWidth=0,halfHeight=0,kelvin=0;
+        Half section[2]{};
+    };
+    std::vector<Route> paths;
+    FootprintIndex index;
+public:
+    void Add(const Released* from,const Released* to,float kelvin) {
+        const auto& a=from->jet;const auto& b=to->jet;
+        const float nx=-a.normal[0],nz=-a.normal[2];
+        const float dx=b.center[0]-a.center[0],dz=b.center[2]-a.center[2];
+        const float depth=nx*dx+nz*dz,side=nx*dz-nz*dx;
+        const float dy=b.center[1]-a.center[1];
+        if(!(depth>.95f && b.normal[0]*nx+b.normal[2]*nz>.99999f && std::abs(side)<.03f &&
+             std::abs(dy)<.03f && std::abs(a.halfWidth-b.halfWidth)<.01f &&
+             std::abs(a.halfHeight-b.halfHeight)<.01f && kelvin>60.f))return;
+        Route r{};
+        r.halfWidth=(std::min)(a.halfWidth,b.halfWidth)-std::abs(side)*.5f;
+        r.halfHeight=2.f*(std::min)(a.halfHeight,b.halfHeight)-std::abs(dy)*.5f;
+        if(!(r.halfWidth>0 && r.halfHeight>0))return;
+        r.start[0]=a.center[0]-.5f*side*nz;r.start[2]=a.center[2]+.5f*side*nx;
+        r.start[1]=.5f*(a.center[1]+a.halfHeight+b.center[1]+b.halfHeight);
+        r.nx=nx;r.nz=nz;r.depth=depth;r.kelvin=kelvin;
+        for(unsigned i=0;i<2;++i) {
+            const auto& low=from[i].jet;const auto& high=to[i].jet;
+            r.section[i]={-low.speed,high.speed,low.heat,high.heat};
+        }
+        paths.push_back(r);
+    }
+    std::size_t Finish() {
+        index.Build(paths.size(),[&](std::size_t i) {
+            const auto& r=paths[i];
+            const float u=r.start[0]*r.nx+r.start[2]*r.nz;
+            const float v=r.start[2]*r.nx-r.start[0]*r.nz;
+            return FootprintIndex::Bounds{r.nx,r.nz,u,u+r.depth,v-r.halfWidth,v+r.halfWidth};
+        });
+        return paths.size();
+    }
+    bool Evaluate(float x,float y,float z,Value& out) const noexcept {
+        double vx=0,vz=0,energy=0,weight=0;
+        index.Visit(paths.size(),x,z,[&](std::size_t i) {
+            const auto& r=paths[i];
+            const double dx=x-r.start[0],dz=z-r.start[2],dy=y-r.start[1];
+            const double along=dx*r.nx+dz*r.nz,across=dz*r.nx-dx*r.nz;
+            if(along<0 || along>r.depth || std::fabs(across)>=r.halfWidth || std::fabs(dy)>=r.halfHeight)return;
+            const auto& h=r.section[dy>=0 ? 1 : 0];
+            if(!h.first && !h.last)return;
+            // At a common elevation and pressure, rho is proportional to
+            // 1/T. Interpolate mass flux and temperature independently.
+            // Side exchange balances any difference of the two end fluxes:
+            // dF/ds + d(-cross*dF/ds)/dcross = 0. The end profile has
+            // zero slope, so it reproduces each orifice velocity exactly.
+            const double u=along/r.depth,t=u*u*(3.-2.*u),dt=6.*u*(1.-u)/r.depth;
+            const double first=h.first/(double(r.kelvin)+h.entry);
+            const double last=h.last/(double(r.kelvin)+h.exit);
+            const double heat=h.entry+t*(h.exit-h.entry),temp=r.kelvin+heat;
+            const double axial=(first+t*(last-first))*temp;
+            const double lateral=-across*dt*(last-first)*temp;
+            vx+=r.nx*axial-r.nz*lateral;
+            vz+=r.nz*axial+r.nx*lateral;
+            const double passing=std::abs(first)+std::abs(last);
+            energy+=passing*heat;weight+=passing;
+        });
+        if(!(weight>0) || !std::isfinite(vx+vz+energy))return false;
+        out={float(vx),0.f,float(vz),float(energy/weight)};
+        return true;
+    }
+};
+
+bool ThroughVelocity(const Snapshot& snapshot,float x,float y,float z,Value& air) noexcept {
+    return snapshot.through && snapshot.through->Evaluate(x,y,z,air);
+}
+
 struct VentSolver::State {
     Network network;
     std::uint64_t mission=0,stamp=0,revision=0;
@@ -725,6 +807,9 @@ struct VentSolver::State {
     std::unordered_map<std::uint64_t,std::size_t> index;
     FootprintIndex blocks;
     std::shared_ptr<const FootprintIndex> chamberIndex;
+    struct Pair {const Port* a;const Port* b;float kelvin;};
+    std::vector<Pair> pairs;
+    std::size_t aligned=0;
     Building* Lookup(std::uint64_t id) noexcept {
         auto it=index.find(id);
         return it==index.end() ? nullptr : &buildings[it->second];
@@ -736,6 +821,8 @@ struct VentSolver::State {
         if(!Finite(origin))return;
         for(const auto& o:source->openings)if(Valid(o)) {
             ++apertures;
+            if(o.opposite && o.opposite<=source->openings.size() &&
+               o.opposite>std::size_t(&o-source->openings.data())+1)++aligned;
             const auto entry=index.emplace(o.building,buildings.size());
             if(entry.second) {
                 buildings.emplace_back();
@@ -783,6 +870,8 @@ struct VentSolver::State {
             Zone* room=b ? b->Find(o.center[0]-origin[0],o.center[1]-origin[1],o.center[2]-origin[2]) : nullptr;
             if(!room)continue;
             Port w{};w.part=o.part;w.cd=o.broken ? .57 : .62;
+            if(!room->chamber && o.opposite && o.opposite<=scene.openings.size())
+                w.opening=std::size_t(&o-scene.openings.data())+1;
             w.area=double(o.width)*o.height*.5;
             auto& j=w.shape;
             for(unsigned i=0;i<3;++i)j.center[i]=o.center[i]-origin[i];
@@ -792,10 +881,25 @@ struct VentSolver::State {
             if(!b->Link(w))room->ports.push_back(w);
             ++open;
         }
+        // Both mouths must be live in this exact publication. The port
+        // vectors are now fixed until the next opening refresh.
+        if(!aligned || !open)return;
+        std::vector<const Port*> active(scene.openings.size());
+        for(const auto& b:buildings)if(b.zones.size()==1) {
+            const auto& r=b.zones.front();
+            for(const auto& port:r.ports)if(port.opening) {
+                const auto& w=scene.openings[port.opening-1];
+                const auto& peer=scene.openings[w.opposite-1];
+                if(peer.opposite!=port.opening || peer.building!=b.id || peer.part!=w.part)continue;
+                if(const auto* other=active[w.opposite-1])pairs.push_back({other,&port,r.layer.kelvin});
+                active[port.opening-1]=&port;
+            }
+        }
     }
     void Refresh(const std::shared_ptr<const Scene>& scene) {
         // The collision mask changed while the measured geometry was
         // identical. Keep the exact thermodynamic state and room indices.
+        pairs.clear();
         for(auto& b:buildings) {
             b.passages.clear();
             for(auto& room:b.zones)room.ports.clear();
@@ -841,11 +945,12 @@ VentSolver::VentSolver(VentSolver&&) noexcept=default;
 VentSolver& VentSolver::operator=(VentSolver&&) noexcept=default;
 void VentSolver::Step(const Input& input,const std::vector<float>& pressure,Snapshot& output) {
     output.vents.clear();output.chambers.reset();output.chamberIndex.reset();output.roomAir.clear();output.indoor.reset();
+    output.through.reset();
     auto& stats=output.stats;
     stats.apertures=stats.open=stats.flowing=0;
     stats.maxWindowSpeed=stats.maxImbalance=0.f;
     stats.indoorLinks=stats.pressureRooms=0;stats.interRoomMass=0;
-    stats.spatialRooms=stats.spatialFaces=stats.irregularRooms=0;
+    stats.spatialRooms=stats.spatialFaces=stats.irregularRooms=0;stats.alignedPairs=stats.clearPairs=0;
     const auto& scene=input.buildings;
     if(!scene || scene->openings.empty() || !output.grid || !output.grid->Valid() || !std::isfinite(input.datum) ||
        !std::isfinite(output.grid->minX+output.grid->minZ+output.grid->dx+output.grid->dz)) {
@@ -884,6 +989,15 @@ void VentSolver::Step(const Input& input,const std::vector<float>& pressure,Snap
         } else s.network.Step(b,*output.grid,pressure,dt,output);
         if(s.chambers)for(const auto& r:b.zones)if(r.chamber)
             output.roomAir[r.chamber-1].heat=r.heat;
+    }
+    stats.alignedPairs=s.aligned;
+    if(!s.pairs.empty()) {
+        auto field=std::make_shared<ThroughField>();
+        for(const auto& pair:s.pairs) {
+            if(pair.a->offset>=output.vents.size() || pair.b->offset>=output.vents.size())continue;
+            field->Add(output.vents.data()+pair.a->offset,output.vents.data()+pair.b->offset,pair.kelvin);
+        }
+        stats.clearPairs=field->Finish();output.through=std::move(field);
     }
     if(!s.chambers)return;
     // Volume mean of velocity from the divergence theorem. For a mixed

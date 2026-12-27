@@ -1,6 +1,7 @@
 // Immutable building geometry for airflow. Metres, +Y up. All positions
 // share the scene's local origin. No game pointers cross this boundary.
 #pragma once
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -17,6 +18,7 @@ struct Opening {
     float center[3]{},normal[3]{}; // horizontal outward normal
     float width=0,height=0;
     bool open=false,broken=false; // only open permits flow
+    std::size_t opposite=0; // one-based opposing aperture, with a clear measured path
 };
 struct Scene {
     std::uint64_t stamp=0,revision=0;

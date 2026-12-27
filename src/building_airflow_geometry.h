@@ -24,6 +24,7 @@ struct Gap {
 struct Profile {
     geo::Bounds bounds;
     std::vector<Gap> holes;
+    std::vector<std::pair<std::size_t,std::size_t>> opposed;
     // A separate mesh used for a door or window is a measured fitting.
     // It can report a closed window, never create a passage on its own.
     bool panel=false;
@@ -48,14 +49,110 @@ struct Plane {
 // Reject even partial glazing: a single narrow pane can miss a ray
 // through the centre. A conservative triangle interval test can close
 // a slanted corner but can never see through an opaque panel.
-inline bool Intersects(const Gap& g,const Face& f) noexcept {
+inline bool Intersects(const Gap& g,const Face& f,float depth=1.05f) noexcept {
     const auto outside=[&](Vec3 axis,float extent) {
         const float c=Dot(g.center,axis);
         const float a=Dot(f.a,axis),b=Dot(f.b,axis),d=Dot(f.c,axis);
         return (std::min)({a,b,d})>=c+extent || (std::max)({a,b,d})<=c-extent;
     };
-    return !outside(g.normal,1.05f) && !outside(Up(1),g.height*.5f-.015f) &&
+    return !outside(g.normal,depth) && !outside(Up(1),g.height*.5f-.015f) &&
            !outside(Across(g.normal),g.width*.5f-.015f);
+}
+// A model can contain many storeys. Test its immutable triangles in
+// spatial order. A rejected subtree must be outside on one of the same
+// three axes used by Intersects, including for oblique panes.
+class FaceIndex {
+    struct Node {
+        geo::Bounds bounds;
+        std::size_t begin=0,end=0,left=0,right=0;
+    };
+    std::vector<Face>& faces;
+    std::vector<Node> nodes;
+    std::size_t Build(std::size_t begin,std::size_t end) {
+        Node n{};n.begin=begin;n.end=end;
+        for(auto i=begin;i<end;++i) {
+            const auto& f=faces[i];n.bounds.Add(f.a);n.bounds.Add(f.b);n.bounds.Add(f.c);
+        }
+        const auto slot=nodes.size();nodes.emplace_back();
+        if(end-begin>16) {
+            const auto size=n.bounds.high-n.bounds.low;
+            const int axis=size.y>size.x && size.y>size.z ? 1 : size.x>size.z ? 0 : 2;
+            const auto center=[&](const Face& f) {
+                const auto c=f.a+f.b+f.c;
+                return axis==0 ? c.x : axis==1 ? c.y : c.z;
+            };
+            const auto mid=begin+(end-begin)/2;
+            std::nth_element(faces.begin()+begin,faces.begin()+mid,faces.begin()+end,
+                             [&](const Face& a,const Face& b){return center(a)<center(b);});
+            n.left=Build(begin,mid);n.right=Build(mid,end);
+        }
+        nodes[slot]=n;
+        return slot;
+    }
+    bool Hit(std::size_t slot,const Gap& gap,float depth) const noexcept {
+        const auto& n=nodes[slot];
+        const auto& low=n.bounds.low;const auto& high=n.bounds.high;
+        const auto outside=[&](Vec3 axis,float radius) {
+            const auto c=Dot(gap.center,axis);
+            const Vec3 lo{axis.x<0 ? high.x:low.x,axis.y<0 ? high.y:low.y,axis.z<0 ? high.z:low.z};
+            const Vec3 hi{axis.x<0 ? low.x:high.x,axis.y<0 ? low.y:high.y,axis.z<0 ? low.z:high.z};
+            return Dot(lo,axis)>=c+radius || Dot(hi,axis)<=c-radius;
+        };
+        const float h=gap.height*.5f-.015f;
+        if(low.y>=gap.center.y+h || high.y<=gap.center.y-h ||
+           outside(gap.normal,depth) || outside(Across(gap.normal),gap.width*.5f-.015f))return false;
+        if(n.left)return Hit(n.left,gap,depth) || Hit(n.right,gap,depth);
+        for(auto i=n.begin;i<n.end;++i)if(Intersects(gap,faces[i],depth))return true;
+        return false;
+    }
+public:
+    explicit FaceIndex(std::vector<Face>& input) : faces(input) {}
+    bool Blocked(const Gap& gap,float depth=1.05f) {
+        // Most mesh parts have no candidate, so build lazily.
+        if(faces.size()<64) {
+            for(const auto& f:faces)if(Intersects(gap,f,depth))return true;
+            return false;
+        }
+        if(nodes.empty())Build(0,faces.size());
+        return Hit(0,gap,depth);
+    }
+};
+// Only identical, facing jambs in the same elevation band are eligible.
+// Verify the entire intervening prism against the actual model, not a
+// centre ray and not the building's outer bounding box.
+inline float Through(const Gap& a,const Gap& b,Gap& volume) noexcept {
+    const auto d=b.center-a.center;
+    const float depth=-.5f*Dot(d,a.normal);
+    if(depth<=.475f || Dot(a.normal,b.normal)>-.999999f || std::abs(d.y)>.01f ||
+       std::abs(Dot(Across(a.normal),d))>.01f || std::abs(a.height-b.height)>.01f ||
+       std::abs(a.width-b.width)>.01f)return 0;
+    volume={(a.center+b.center)*.5f,a.normal,(std::max)(a.width,b.width),(std::max)(a.height,b.height)};
+    return depth;
+}
+inline void Connect(Profile& result,FaceIndex& spatial) {
+    const auto& holes=result.holes;
+    if(holes.size()<2)return;
+    std::vector<std::size_t> order(holes.size());
+    for(std::size_t i=0;i<order.size();++i)order[i]=i;
+    std::sort(order.begin(),order.end(),[&](std::size_t a,std::size_t b){
+        return holes[a].center.y<holes[b].center.y;
+    });
+    for(std::size_t i=0;i<order.size();++i) {
+        const auto& a=holes[order[i]];
+        for(auto j=i+1;j<order.size();++j) {
+            const auto& b=holes[order[j]];
+            if(b.center.y-a.center.y>.01f)break;
+            Gap volume{};
+            const float depth=Through(a,b,volume);
+            if(depth>0.f && !spatial.Blocked(volume,depth))result.opposed.emplace_back(order[i],order[j]);
+        }
+    }
+    // If several jambs project onto the same axis, join nearest first.
+    std::sort(result.opposed.begin(),result.opposed.end(),[&](const auto& a,const auto& b) {
+        const auto length=[&](const auto& p){return Distance2(holes[p.first].center,holes[p.second].center);};
+        const auto x=length(a),y=length(b);
+        return x==y ? a<b : x<y;
+    });
 }
 inline bool Spans(const std::vector<Edge>& edges,float y,float left,float right) noexcept {
     for(const auto& e:edges) {
@@ -119,56 +216,62 @@ inline Profile Inspect(std::wstring_view key,const geo::PhysicalModel& model) {
         }
         wall.Side(f.a,f.b,f.c);wall.Side(f.b,f.c,f.a);wall.Side(f.c,f.a,f.b);
     }
-    // Keep hostile dense assets bounded. Never infer uninspected holes.
-    std::size_t comparisons=0,tests=0;
+    FaceIndex spatial(faces);
+    const auto byLow=[](const Edge& a,const Edge& b){return a.low<b.low;};
+    const auto byAxis=[](const Edge& a,const Edge& b){return a.at<b.at;};
+    const auto after=[](const std::vector<Edge>& edges,float position) {
+        return std::lower_bound(edges.begin(),edges.end(),position,
+                                [](const Edge& e,float p){return e.at<p;});
+    };
     for(auto& pair:planes) {
         auto& wall=pair.second;
         if(wall.left.empty() || wall.right.empty() || wall.top.empty())continue;
-        const auto byLow=[](const Edge& a,const Edge& b){return a.low<b.low;};
+        std::sort(wall.right.begin(),wall.right.end(),byAxis);
         std::sort(wall.top.begin(),wall.top.end(),byLow);
         std::sort(wall.bottom.begin(),wall.bottom.end(),byLow);
+        auto lintels=wall.top,sills=wall.bottom;
+        std::sort(lintels.begin(),lintels.end(),byAxis);
+        std::sort(sills.begin(),sills.end(),byAxis);
         const Vec3 n=wall.normal,u=Across(n);
-        for(const auto& l:wall.left)for(const auto& r:wall.right) {
-            if(++comparisons>100000 || result.holes.size()>=256)return result;
+        // Restrict by the physical width and height of a testable opening,
+        // never by the number or position of an earlier candidate.
+        for(const auto& l:wall.left)for(auto it=after(wall.right,l.at+.25f);it!=wall.right.end();++it) {
+            const auto& r=*it;
             const float x=r.at-l.at;
+            if(x>12.f)break;
             const float start=(std::max)(l.low,r.low),end=(std::min)(l.high,r.high);
-            if(!(x>=.26f && x<=12.f && end-start>=.24f))continue;
-            // The jamb mesh can span several storeys. A lintel or sill
-            // need not split its vertical edge at exactly the same vertex.
-            for(const auto& upper:wall.top) {
-                if(++comparisons>100000 || result.holes.size()>=256)return result;
-                const float high=upper.at;
-                if(high>end+.025f || high<start+.24f || upper.low>l.at+.025f || upper.high<=l.at+.025f ||
-                   !Spans(wall.top,high,l.at,r.at))continue;
+            if(x<.26f || end-start<.24f)continue;
+            for(auto cap=after(lintels,start+.23f);cap!=lintels.end();++cap) {
+                const float high=cap->at;
+                if(high>end+.025f)break;
+                if(high<start+.24f || cap->low>l.at+.025f || cap->high<=l.at+.025f ||
+                   (cap->high<r.at-.025f && !Spans(wall.top,high,l.at,r.at)))continue;
                 float low=start;
                 bool sill=false;
-                for(const auto& lower:wall.bottom) {
-                    if(++comparisons>100000)return result;
-                    if(lower.at<low-.025f || lower.at>high-.24f || lower.low>l.at+.025f || lower.high<=l.at+.025f ||
-                       !Spans(wall.bottom,lower.at,l.at,r.at))continue;
-                    low=lower.at;sill=true;
+                for(auto base=after(sills,(std::max)(start-.025f,high-8.01f));base!=sills.end();++base) {
+                    if(base->at>high-.24f)break;
+                    if(base->low>l.at+.025f || base->high<=l.at+.025f ||
+                       (base->high<r.at-.025f && !Spans(wall.bottom,base->at,l.at,r.at)))continue;
+                    low=base->at;sill=true;
                 }
                 const float y=high-low;
                 const bool toFloor=y>=1.62f && low-result.bounds.low.y<.12f && std::fabs(l.low-r.low)<.03f;
                 if(!(y>=.24f && y<=8.f) || (!toFloor && !sill))continue;
                 Gap g{u*((l.at+r.at)*.5f)+n*wall.depth+Up((low+high)*.5f),n,x,y};
                 if(Dot(g.center-middle,n)<-.015f)g.normal=n*(-1.f);
-                bool stop=false;
-                for(const auto& f:faces) {
-                    if(++tests>3000000)return result;
-                    if(Intersects(g,f)){stop=true;break;}
-                }
-                if(stop)continue;
+                if(spatial.Blocked(g))continue;
                 // The inner and outer edge of a thick wall are one inlet.
+                bool duplicate=false;
                 for(const auto& old:result.holes) {
                     const auto d=old.center-g.center;
                     if(std::fabs(Dot(old.normal,n))>.997f && std::fabs(Dot(d,n))<.95f &&
-                       std::fabs(Dot(d,u))<.08f && std::fabs(d.y)<.08f) {stop=true;break;}
+                       std::fabs(Dot(d,u))<.08f && std::fabs(d.y)<.08f) {duplicate=true;break;}
                 }
-                if(!stop)result.holes.push_back(g);
+                if(!duplicate)result.holes.push_back(g);
             }
         }
     }
+    Connect(result,spatial);
     return result;
 }
 }  // namespace crew::buildingair::geometry
