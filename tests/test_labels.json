@@ -5209,6 +5209,7 @@
   },
   "gpufx_field12": {
    "labels": [
+    "plugin-core",
     "plugin-hud",
     "plugin-native",
     "test-data"
@@ -13109,6 +13110,7 @@
   "wind_vents": {
    "labels": [
     "plugin-core",
+    "plugin-hud",
     "plugin-native",
     "plugin-support"
    ],
