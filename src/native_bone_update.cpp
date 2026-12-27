@@ -115,26 +115,48 @@ void AttachHistory() noexcept {
 // buffer within the current world view. Keep the live AVX evaluation and
 // compare every consumed byte. No hash, animation timestamp or joint
 // sampling can authorize skipping a changed palette.
-void __fastcall PaletteUpload(unsigned char* wrapper,void* ctx,const float* src) noexcept {
+template<bool Rigid>
+void __fastcall WritePose(unsigned char* wrapper,void* ctx,const float* src) noexcept {
     const auto upload=reinterpret_cast<UploadFn>(image+kUpload);
     auto* const cache=viewHistory;
     if(!cache || cache->updating || cache->generation!=paletteInterference.load(std::memory_order_acquire))
         return upload(wrapper,ctx,src);
-    ++cache->stats.attempts;
+    auto& stats=Rigid ? cache->rigid : cache->stats;
+    ++stats.attempts;
     auto* const holder=edf::At<const unsigned char*>(wrapper,8);
     const auto* const resource=holder ? edf::At<const void*>(holder,0) : nullptr;
-    const auto* const skeleton=wrapper-0x48;
-    const auto count=edf::At<unsigned>(skeleton,kCount);
-    if(!resource || !count || count>kPaletteLimit || !cache->Select(ctx,edf::At<const void*>(ctx,8)))
-        return upload(wrapper,ctx,src);
+    if(!resource || !cache->Select(ctx,edf::At<const void*>(ctx,8)))return upload(wrapper,ctx,src);
     const auto bytes=edf::At<unsigned>(holder,0x18);
-    if(!bytes || bytes>count*48u)return upload(wrapper,ctx,src);
-    ++cache->stats.eligible;
-    if(cache->Same(resource,holder,skeleton,src,bytes))return;
+    if constexpr(Rigid) {
+        if(bytes!=64)return upload(wrapper,ctx,src);
+    } else {
+        const auto count=edf::At<unsigned>(wrapper-0x48,kCount);
+        if(!bytes || !count || count>kPaletteLimit || bytes>count*48u)return upload(wrapper,ctx,src);
+    }
+    ++stats.eligible;
+    if(cache->Same(resource,holder,wrapper,src,bytes,stats))return;
     const auto before=cache->writes;
     upload(wrapper,ctx,src);
     if(cache->writes==before+1 && cache->generation==paletteInterference.load(std::memory_order_acquire))
-        cache->Remember(resource,holder,skeleton,src,bytes);
+        cache->Remember(resource,holder,wrapper,src,bytes,stats);
+}
+
+// The rigid-mesh branch writes its transposed 4x4 to the constant
+// at +0x548. Keep the following +0x568 bind intact. Two draw paths
+// share the same transform; a different resource still gets its write.
+constexpr unsigned kRigidSites[]={0x1103F78,0x6C3073};
+unsigned InstallRigidUploads() noexcept {
+    if(!paletteHistory)return 0;
+    constexpr unsigned signatures[]={0x084086C9,0x9C70D8FC};
+    unsigned installed=0;
+    for(unsigned i=0;i<2;++i) {
+        const auto site=kRigidSites[i];
+        bool changed=false;
+        if(PaletteCode(site-32,53,signatures[i]) &&
+           edf::RedirectCall(image+site,image+kUpload,reinterpret_cast<void*>(&WritePose<true>),changed) && changed)
+            ++installed;
+    }
+    return installed;
 }
 
 // Preserve the entire native scratch area for private and nested draws.
@@ -143,7 +165,7 @@ __declspec(noinline) void* DrawLive(unsigned char* skeleton,void* context,const 
                                    const float* pose,int count) noexcept {
     alignas(16) float rows[kPaletteLimit*12];
     PaletteAvx(records,pose,rows,count);
-    PaletteUpload(skeleton+0x48,context,rows);
+    WritePose<false>(skeleton+0x48,context,rows);
     return nullptr;
 }
 
@@ -156,7 +178,7 @@ void* __fastcall DrawPalette(unsigned char* skeleton,void* context,const unsigne
     const auto* pose=edf::At<const float*>(list,8);
 #if defined(EDF6VehicleCrew_EXPORTS)
     if(count>=distant::kMinBones && count<=distant::kMaxBones &&
-       distant::Submit(skeleton,records,pose,count,context,&PaletteUpload))return nullptr;
+       distant::Submit(skeleton,records,pose,count,context,&WritePose<false>))return nullptr;
 #endif
     return DrawLive(skeleton,context,records,pose,count);
 }
@@ -201,15 +223,20 @@ void EndPaletteView(bool report) noexcept {
     if(!viewHistory)return;
 #if defined(EDF6VehicleCrew_EXPORTS)
     if(report) {
-        static UploadStats totals{};
+        static UploadStats totals{},rigids{};
         static unsigned views=0;
         const auto& stats=viewHistory->stats;
         totals.attempts+=stats.attempts;totals.eligible+=stats.eligible;
         totals.duplicates+=stats.duplicates;totals.saved+=stats.saved;totals.full+=stats.full;
+        const auto& rigid=viewHistory->rigid;
+        rigids.attempts+=rigid.attempts;rigids.eligible+=rigid.eligible;
+        rigids.duplicates+=rigid.duplicates;rigids.saved+=rigid.saved;rigids.full+=rigid.full;
         if(++views==300) {
             Log("PALETTE views=%u calls=%u eligible=%u exactReuse=%u bytesSaved=%llu full=%u",
                 views,totals.attempts,totals.eligible,totals.duplicates,static_cast<unsigned long long>(totals.saved),totals.full);
-            views=0;totals={};
+            Log("RIGIDMATRIX views=%u calls=%u eligible=%u exactReuse=%u bytesSaved=%llu full=%u",
+                views,rigids.attempts,rigids.eligible,rigids.duplicates,static_cast<unsigned long long>(rigids.saved),rigids.full);
+            views=0;totals={};rigids={};
         }
     }
 #else
@@ -234,9 +261,10 @@ bool InstallNativePalette() noexcept {
     bool changed=false;
     edf::RedirectCall(image+kDrawPalette,image+kPalette,reinterpret_cast<void*>(&DrawPalette),changed);
     if(changed)AttachHistory();
+    [[maybe_unused]] const unsigned rigid=changed ? InstallRigidUploads() : 0;
 #if defined(EDF6VehicleCrew_EXPORTS)
     if(changed) {
-        Log("PALETTE exact world uploads=%d",paletteHistory ? 1 : 0);
+        Log("PALETTE exact world uploads=%d rigidSites=%u",paletteHistory ? 1 : 0,rigid);
         distant::Register();
     }
 #endif

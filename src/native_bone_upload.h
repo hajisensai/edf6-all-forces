@@ -23,7 +23,7 @@ struct UploadHistory {
     };
     Entry entries[kEntries]{};
     alignas(64) unsigned char arena[kArena];
-    UploadStats stats{};
+    UploadStats stats{},rigid{};
     std::uint64_t generation=0,writes=0;
     unsigned epoch=0,used=0;
     bool updating=false;
@@ -35,7 +35,7 @@ struct UploadHistory {
         used=0;
         context=deviceContext=nullptr;
         generation=serial;
-        stats={};
+        stats={};rigid={};
     }
     static unsigned Key(const void* buffer) noexcept {
         return static_cast<unsigned>(((reinterpret_cast<std::uintptr_t>(buffer)>>4)*0x9E3779B97F4A7C15ull)>>53);
@@ -51,16 +51,16 @@ struct UploadHistory {
         auto& slot=For(buffer);
         if(slot.buffer==buffer)slot.epoch=0;
     }
-    bool Same(const void* buffer,const void* holder,const void* owner,const void* src,unsigned bytes) noexcept {
+    bool Same(const void* buffer,const void* holder,const void* owner,const void* src,unsigned bytes,UploadStats& cost) noexcept {
         const auto& slot=For(buffer);
         if(slot.epoch!=epoch || slot.buffer!=buffer || slot.holder!=holder || slot.owner!=owner ||
            slot.size!=bytes || std::memcmp(arena+slot.offset,src,bytes))return false;
-        ++stats.duplicates;
-        stats.saved+=bytes;
+        ++cost.duplicates;
+        cost.saved+=bytes;
         return true;
     }
-    void Remember(const void* buffer,const void* holder,const void* owner,const void* src,unsigned bytes) noexcept {
-        if(bytes>kArena-used){++stats.full;return;}
+    void Remember(const void* buffer,const void* holder,const void* owner,const void* src,unsigned bytes,UploadStats& cost) noexcept {
+        if(bytes>kArena-used){++cost.full;return;}
         auto& slot=For(buffer);
         std::memcpy(arena+used,src,bytes);
         slot={buffer,holder,owner,epoch,used,bytes};

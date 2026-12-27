@@ -276,12 +276,47 @@ bool CompareUploadHistory(PaletteFn candidate,PaletteFn stock,std::mt19937& rng)
     return true;
 }
 
+UploadFn RigidSite(unsigned i) {
+    const auto* site=image+kRigidSites[i];
+    return reinterpret_cast<UploadFn>(site+5+edf::At<std::int32_t>(site,1));
+}
+bool CompareRigidUploads() {
+    void* methods[49]{};
+    methods[48]=reinterpret_cast<void*>(&Capture::Write);
+    std::array<float,16> matrix{},observed{};
+    Capture capture{methods,observed.data(),64,0};
+    void* ctx[]={nullptr,&capture};
+    unsigned char holder[32]{},wrapper[0x28]{};
+    edf::Put<void*>(wrapper,8,holder);
+    edf::Put<void*>(holder,0,&capture);
+    edf::Put<unsigned>(holder,0x18,64);
+    if(!BeginPaletteView())return false;
+    auto first=RigidSite(0),second=RigidSite(1);
+    first(wrapper,ctx,matrix.data());second(wrapper,ctx,matrix.data());
+    if(capture.calls!=1)return false;
+    matrix[15]=-0.f;  // numeric equality is insufficient for an exact upload
+    second(wrapper,ctx,matrix.data());
+    if(capture.calls!=2 || std::memcmp(matrix.data(),observed.data(),64))return false;
+    first(wrapper,ctx,matrix.data());
+    if(capture.calls!=2)return false;
+    auto alt=matrix;
+    alt[7]=20.f;
+    reinterpret_cast<UploadFn>(image+kUpload)(wrapper,ctx,alt.data());
+    first(wrapper,ctx,matrix.data());
+    if(capture.calls!=4 || std::memcmp(matrix.data(),observed.data(),64))return false;
+    edf::Put<unsigned>(holder,0x18,60);
+    second(wrapper,ctx,matrix.data());second(wrapper,ctx,matrix.data());
+    if(capture.calls!=6 || viewHistory->rigid.duplicates!=2 || viewHistory->stats.attempts)return false;
+    EndPaletteView(false);
+    first(wrapper,ctx,matrix.data());
+    return capture.calls==7;
+}
 bool ComparePalettes(std::mt19937& rng) {
     if(!InstallNativePalette() || InstallNativePalette())return false;
     const auto stock=reinterpret_cast<PaletteFn>(image+kPalette);
     const auto* site=image+kDrawPalette;
     const auto candidate=reinterpret_cast<PaletteFn>(site+5+edf::At<std::int32_t>(site,1));
-    if(!CompareUploadHistory(candidate,stock,rng))return false;
+    if(!CompareUploadHistory(candidate,stock,rng) || !CompareRigidUploads())return false;
     void* methods[49]{};
     methods[48]=reinterpret_cast<void*>(&Capture::Write);
     Capture capture{methods,nullptr,0,0};
@@ -387,7 +422,33 @@ int WarpUploads() {
         reused+=viewHistory->stats.duplicates;
     }
     std::printf("WARP verified %u complete palette readbacks; %u unchanged writes suppressed\n",compares,reused);
-    return compares==300 && reused==174 ? 0 : 10;
+    if(compares!=300 || reused!=174)return 10;
+    D3D11_BUFFER_DESC desc{};
+    desc.ByteWidth=64;desc.Usage=D3D11_USAGE_DEFAULT;desc.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+    ComPtr<ID3D11Buffer> matrix,check;
+    if(FAILED(d->CreateBuffer(&desc,nullptr,&matrix)))return 11;
+    desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;desc.BindFlags=0;
+    if(FAILED(d->CreateBuffer(&desc,nullptr,&check)))return 12;
+    unsigned char wrapper[0x28]{},holder[32]{};
+    edf::Put<void*>(wrapper,8,holder);
+    edf::Put<void*>(holder,0,matrix.Get());
+    edf::Put<unsigned>(holder,0x18,64);
+    void* ctx[]={nullptr,c.Get()};
+    std::array<float,16> transform{};
+    if(!BeginPaletteView())return 13;
+    struct EndView {~EndView(){EndPaletteView(false);}} finish;
+    for(unsigned i=0;i<100;++i) {
+        if(!(i%5))transform[i%16]+=1.f;
+        RigidSite(i&1)(wrapper,ctx,transform.data());
+        c->CopyResource(check.Get(),matrix.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if(FAILED(c->Map(check.Get(),0,D3D11_MAP_READ,0,&mapped)))return 14;
+        const bool ok=std::memcmp(mapped.pData,transform.data(),64)==0;
+        c->Unmap(check.Get(),0);
+        if(!ok)return 15;
+    }
+    std::printf("WARP verified 100 rigid matrices; %u duplicate writes suppressed\n",viewHistory->rigid.duplicates);
+    return viewHistory->rigid.duplicates==80 ? 0 : 16;
 }
 
 struct PoseScene {

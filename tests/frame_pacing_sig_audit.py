@@ -236,4 +236,22 @@ for begin, end in ((0x1151330, 0x11513AD), (0x1145000, 0x1145180), (0x1145180, 0
     for byte in img[begin:end]:
         h = ((h ^ byte)*16777619) & 0xffffffff
     check(f'0x{h:X}' in material, f'material signature {begin:X}')
+
+# A missing native writer invalidates the proof for all duplicate suppression.
+# Enumerate the engine's actual call targets independently of the C++ list.
+bones = open(os.path.join(ROOT, 'src', 'native_bone_update.cpp'), encoding='utf-8').read()
+writes = [int(n, 0) for n in re.search(r'\bkWrites\[\]=\{([^}]+)\}', bones)[1].split(',')]
+hits = [tb + m.start() for m in re.finditer(b'\xe8', img[tb:te])
+        if rel_target(tb + m.start(), 5) == 0x113D240]
+check(sorted(writes) == hits and len(hits) == 5, f'complete native buffer writer set: {[hex(h) for h in hits]}')
+check('kUpdateBuffer=0x113D240' in bones and 'kUpload=0x113F860' in bones, 'upload and write destinations')
+for site in (0x1103F78, 0x6C3073):
+    check(f'0x{site:X}' in bones and img[site] == 0xe8 and rel_target(site, 5) == 0x113F860,
+          f'rigid transform upload {site:X}')
+for begin, size in ((0x1103F78-32, 53), (0x6C3073-32, 53), (0x113F520, 0xAA), (0x113F860, 0x30),
+                    (0x113D240, 0xB), (0x11009A0, 0x1EF), (0x1104131-12, 0x16)):
+    h = 2166136261
+    for byte in img[begin:begin+size]:
+        h = ((h ^ byte)*16777619) & 0xffffffff
+    check(f'0x{h:08X}' in bones, f'pose upload signature {begin:X}')
 print(f'frame pacing signatures: {checks} checks ok')
