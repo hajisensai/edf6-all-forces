@@ -79,7 +79,8 @@ struct Totals {
     unsigned viewModels=0,previous=0,skip=0,tests=0,exact=0,rejects=0;
     bool used=false,failed=false;
     std::uint64_t owners=0,joined=0,depthBytes=0;
-    unsigned longest=0,reused=0,mixedExact=0;
+    unsigned longest=0,reused=0,mixedExact=0,maxPages=0;
+    std::uint64_t pages=0,split=0;
     std::uint64_t packed=0,savedPalette=0,savedTransfer=0;
     std::uint64_t lists=0,saved=0,fieldReplay=0,cutoutDraws=0,cutoutNative=0,cutoutExact=0,textures=0;
     std::uint64_t fieldSeen=0,fieldIndices=0,fieldAccepted=0,fieldNative=0,fieldNativeIndices=0,mixed=0;
@@ -237,8 +238,8 @@ struct Run {
 
     void Refusal(const Stats& s) noexcept {
         if(++total->rejects<=4 || total->rejects%4096==0)
-            Log("MESH12 refused pass=%d view=%u reason=%s hr=%08lX rejects=%u",
-                pass,scene.views,s.failure ? s.failure : "unknown",s.error,total->rejects);
+            Log("MESH12 refused pass=%d view=%u reason=%s hr=%08lX rejects=%u prefix=%u required=%llu",
+                pass,scene.views,s.failure ? s.failure : "unknown",s.error,total->rejects,count,s.requiredBytes);
     }
     void Finish() noexcept {
         if(!open)return;
@@ -253,6 +254,8 @@ struct Run {
             if(!pass && ordered && scene.plan.history)scene.plan.Handoff(count,result.indices,owners);
             ++t.batches;t.owners+=owners;t.joined+=owners>1;t.reused+=result.reusedDepth;
             t.depthBytes+=std::uint64_t(result.width)*result.height*8;
+            t.pages+=result.pages;t.split+=result.pages>1;
+            if(result.pages>t.maxPages)t.maxPages=result.pages;
             t.lists+=result.reusedCommands;t.saved+=result.savedGeometry;
             t.packed+=result.bytes;t.savedPalette+=result.savedPalette;t.savedTransfer+=result.savedTransfer;
             t.cutoutDraws+=result.clipped;t.textures+=result.textures;
@@ -280,8 +283,8 @@ struct Run {
                 result.clipped,result.textures,t.cutoutExact);
         } else if(result.copiedDepth && (t.batches<=3 || t.batches%300==0)) {
             Log("MESH12 submitted pass=%d view=%u count=%u indices=%u kinds=%02X extent=%ux%u slice=%u "
-                "directDepth=0 copiedDepth=%d bytes=%u owners=%u reused=%d field=%u model=%u cutouts=%u textures=%u",pass,scene.views,count,result.indices,result.kinds,
-                result.width,result.height,result.slice,result.copiedDepth,result.bytes,owners,result.reusedDepth,fields,count-fields,result.clipped,result.textures);
+                "directDepth=0 copiedDepth=%d bytes=%u owners=%u reused=%d field=%u model=%u cutouts=%u textures=%u pages=%u",pass,scene.views,count,result.indices,result.kinds,
+                result.width,result.height,result.slice,result.copiedDepth,result.bytes,owners,result.reusedDepth,fields,count-fields,result.clipped,result.textures,result.pages);
         }
     }
     bool Add(ID3D11DeviceContext* dc,UINT n,UINT start,INT base,bool terrain=false,
@@ -547,11 +550,11 @@ void BeginView() noexcept {
                 "fieldSeen=%llu fieldIndices=%llu fieldAccepted=%llu fieldNative=%llu fieldNativeIndices=%llu "
                 "mixed=%llu mixedExact=%u fieldReplayed=%llu reusedLists=%llu savedGeometry=%llu "
                 "cutouts=%llu cutoutNative=%llu cutoutExact=%llu textures=%llu "
-                "packedBytes=%llu savedPalette=%llu savedTransfer=%llu",i*3,scene.views,t.models,t.seen,t.indices,
+                "packedBytes=%llu savedPalette=%llu savedTransfer=%llu pages=%llu split=%llu maxPages=%u",i*3,scene.views,t.models,t.seen,t.indices,
                 t.eligible,t.batches,t.native,t.nativeIndices,t.fallback,t.rejects,t.tests,t.exact,proof,
                 t.owners,t.joined,t.longest,t.reused,t.depthBytes,t.fieldSeen,t.fieldIndices,t.fieldAccepted,
                 t.fieldNative,t.fieldNativeIndices,t.mixed,t.mixedExact,t.fieldReplay,t.lists,t.saved,
-                t.cutoutDraws,t.cutoutNative,t.cutoutExact,t.textures,t.packed,t.savedPalette,t.savedTransfer);
+                t.cutoutDraws,t.cutoutNative,t.cutoutExact,t.textures,t.packed,t.savedPalette,t.savedTransfer,t.pages,t.split,t.maxPages);
         t.previous=t.viewModels;t.viewModels=0;t.used=false;
         t.skip=t.previous && !focus && (i || !dense) ? (37*t.tests)%t.previous : 0;
     }

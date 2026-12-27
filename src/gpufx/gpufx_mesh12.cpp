@@ -155,6 +155,7 @@ bool FieldLayout(ID3D11InputLayout* ia,UINT stride) noexcept {
 namespace {
 constexpr UINT kWidth=1024,kPitch=kWidth*4,kMaxRows=D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
 static_assert(kAlignment==D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
+static_assert(kPageBytes==UINT64(kPitch)*kMaxRows);
 constexpr char kPack[]=
     "ByteAddressBuffer src:register(t0); RWTexture2D<uint> dst:register(u0);"
     "[numthreads(64,1,1)] void main(uint3 id:SV_DispatchThreadID){"
@@ -365,7 +366,30 @@ struct Seal {
         return true;
     }
 };
+struct Page {
+    std::size_t first=0,end=0;
+    UINT rows=0;
+    UINT64 bytes=0,savedGeometry=0,savedPalette=0;
+};
+struct Sheet {
+    ComPtr<ID3D11Texture2D> texture;
+    ComPtr<ID3D11UnorderedAccessView> packed;
+    ComPtr<ID3D12Resource> shared;
+    UINT capacity=0;
+};
+struct Atlas {
+    ComPtr<ID3D11Buffer> raw;
+    ComPtr<ID3D11ShaderResourceView> source;
+    ComPtr<ID3D12Resource> geometry;
+    UINT capacity=0;
+};
 struct Slot {
+    // D3D12 command lists do not own their resource references. These
+    // lifetime pins are released only after this slot's completion value.
+    Atlas scratch;
+    std::vector<Page> pages;
+    std::vector<Sheet> sheets;
+    void ReleaseTransfer() noexcept {rows=0;scratch={};pages.clear();sheets.clear();}
     Attachments rt;
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<ID3D12GraphicsCommandList> list;
@@ -381,7 +405,11 @@ struct Slot {
     UINT rows=0;
     std::vector<Encoded> commands;
     bool Matches(ID3D12Resource* target,UINT size,const std::vector<BatchDraw>& draws,
-                 const std::vector<Sample>& images,const Destinations* outputs) const noexcept {
+                 const std::vector<Sample>& images,const Destinations* outputs,
+                 const std::vector<Page>& layout) const noexcept {
+        if(pages.size()!=layout.size())return false;
+        for(std::size_t i=0;i<pages.size();++i)
+            if(pages[i].end!=layout[i].end || pages[i].rows!=layout[i].rows)return false;
         if(outputs)for(UINT i=0;i<7;++i)
             if(rt.resources[i].Get()!=outputs->output[i].Get())return false;
         if(!rows || rows!=size || depth.Get()!=target || commands.size()!=draws.size() ||
@@ -398,14 +426,6 @@ struct Slot {
         }
         return next==masks.size();
     }
-};
-struct Atlas {
-    ComPtr<ID3D11Buffer> raw;
-    ComPtr<ID3D11ShaderResourceView> source;
-    ComPtr<ID3D11Texture2D> texture;
-    ComPtr<ID3D11UnorderedAccessView> packed;
-    ComPtr<ID3D12Resource> shared,geometry;
-    UINT capacity=0;
 };
 bool Fail(Stats& s,const char* why,HRESULT hr=E_INVALIDARG) noexcept {
     s.failure=why;s.error=hr;return false;
@@ -745,8 +765,6 @@ struct Renderer::Impl {
                 return Fail(s,"colour camera");
         }
         if(!MakePipeline(d,s))return false;
-        if(!target.view && !StartDepth(view.Get(),s))return false;
-        if(painting && !DestinationsOf(rt,s))return false;
         const auto ix=draws.size();
         try {
             if(constants.size()<=ix)constants.resize(ix+1);
@@ -760,7 +778,7 @@ struct Renderer::Impl {
             if(!proof && (ix>=approval.size() || !approval[ix].Matches(d,frozen)))
                 return Fail(s,"unqualified colour binding");
         }
-        try {draws.push_back(std::move(d));}catch(...){return Fail(s,"draw list",E_OUTOFMEMORY);}
+        if(!Admit(d,frozen,view.Get(),rt,s))return false;
         activeClips+=draws.back().pixel.Clips();
         if(proof)dc->DrawIndexed(count,0,0);
         return true;
@@ -806,59 +824,52 @@ struct Renderer::Impl {
             dc->DrawIndexed(d.count,0,0);
         }
     }
-    bool Distribution(Stats& s) noexcept {
-        Placement placement{};
-        auto& cursor=placement.cursor;
-        for(std::size_t i=0;i<draws.size();++i) {
-            auto& d=draws[i];
-            const auto& cb=constants[i];
-            d.system=UINT(cursor);cursor=(cursor+cb.system+255)&~UINT64(255);
-            d.palette=UINT(cursor);
-            d.paletteBytes=PaletteSpan(cb.palette);
-            if(!d.paletteBytes)return Fail(s,"palette extent");
-            if(d.state.kind!=Kind::rigid)s.savedPalette+=kPaletteBytes-d.paletteBytes;
-            cursor+=d.paletteBytes;
-            if(d.material) {
-                if(!painting)++s.clipped;
-                auto& material=*d.material;
-                material.constantOffset=UINT(cursor);
-                cursor=(cursor+cb.material.bytes+255)&~UINT64(255);
-                if(material.parts) {
-                    material.maskOffset=UINT(cursor);
-                    cursor=(cursor+cb.material.partBytes+3)&~UINT64(3);
-                }
-            }
-            d.vertex=placement.Put(d.vb.Get(),d.vbBytes,d.newVertex);
-            d.indices=placement.Put(d.ib.Get(),d.ibBytes,d.newIndex);
-            cursor=(cursor+255)&~UINT64(255);
-            if(cursor>UINT64(kPitch)*kMaxRows)return Fail(s,"transfer span");
-            ++s.draws;s.indices+=d.count;s.kinds|=1u<<UINT(d.state.kind);
+    // Reuse one DX11 scratch buffer and one DX12 geometry buffer.
+    // Every ordered page has distinct cross-API storage until all pages
+    // have been consumed. The whole run needs one pair of fence signals.
+    Placement placement;
+    std::vector<Page> pages;
+    std::vector<Sheet> sheets;
+    UINT packedBytes=0;
+    bool closed=false;
+
+    void Invalidate(std::size_t page) noexcept {
+        const auto completed=done->GetCompletedValue();
+        for(auto& slot:slots)if(slot.pages.size()>page) {
+            slot.rows=0;
+            // The slot pins the old generation if it is still executing.
+            // Never resize or release memory that a submitted list names.
+            if(slot.done<=completed)slot.ReleaseTransfer();
         }
-        s.savedGeometry=placement.saved;s.textures=UINT(images.size());
-        s.bytes=UINT((cursor+kPitch-1)/kPitch)*kPitch;
-        // Compare the same deduplicated geometry with the previous
-        // full-palette packing, including actual atlas row alignment.
-        s.savedTransfer=((cursor+s.savedPalette+kPitch-1)/kPitch)*kPitch-s.bytes;
-        return true;
     }
-    bool Grow(UINT rows,Stats& s) noexcept {
-        if(atlas.capacity>=rows)return true;
-        // The old atlas may still be in use. Never release its resources
-        // on a busy queue or stall the render thread for a resize.
-        if(serial && done->GetCompletedValue()<serial)return Fail(s,"resize pending",DXGI_ERROR_WAS_STILL_DRAWING);
-        Atlas fresh{};
+    bool Grow(std::size_t page,UINT rows,Stats& s) noexcept {
+        try {if(sheets.size()<=page)sheets.resize(page+1);}
+        catch(...){return Fail(s,"page table",E_OUTOFMEMORY);}
+        auto& sheet=sheets[page];
+        if(sheet.capacity>=rows && atlas.capacity>=rows)return true;
         UINT amount=1;while(amount<rows)amount*=2;
-        D3D11_BUFFER_DESC buffer{};
-        buffer.ByteWidth=amount*kPitch;buffer.BindFlags=D3D11_BIND_SHADER_RESOURCE;
-        buffer.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
-        MESH12_CHECK(host->CreateBuffer(&buffer,nullptr,&fresh.raw),"transfer buffer");
-        D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
-        srv.Format=DXGI_FORMAT_R32_TYPELESS;srv.ViewDimension=D3D11_SRV_DIMENSION_BUFFEREX;
-        srv.BufferEx.NumElements=amount*kWidth;srv.BufferEx.Flags=D3D11_BUFFEREX_SRV_FLAG_RAW;
-        MESH12_CHECK(host->CreateShaderResourceView(fresh.raw.Get(),&srv,&fresh.source),"raw SRV");
         D3D12_HEAP_PROPERTIES hp{};hp.Type=D3D12_HEAP_TYPE_DEFAULT;hp.CreationNodeMask=hp.VisibleNodeMask=1;
         D3D12_RESOURCE_DESC d{};
-        d.MipLevels=d.DepthOrArraySize=1;d.SampleDesc.Count=1;d.Width=kWidth;d.Height=amount;
+        d.MipLevels=d.DepthOrArraySize=1;d.SampleDesc.Count=1;
+        if(atlas.capacity<rows) {
+            Atlas fresh{};
+            D3D11_BUFFER_DESC buffer{};
+            buffer.ByteWidth=amount*kPitch;buffer.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+            buffer.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+            MESH12_CHECK(host->CreateBuffer(&buffer,nullptr,&fresh.raw),"transfer buffer");
+            D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
+            srv.Format=DXGI_FORMAT_R32_TYPELESS;srv.ViewDimension=D3D11_SRV_DIMENSION_BUFFEREX;
+            srv.BufferEx.NumElements=amount*kWidth;srv.BufferEx.Flags=D3D11_BUFFEREX_SRV_FLAG_RAW;
+            MESH12_CHECK(host->CreateShaderResourceView(fresh.raw.Get(),&srv,&fresh.source),"raw SRV");
+            d.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;d.Width=buffer.ByteWidth;d.Height=1;
+            d.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            MESH12_CHECK(device->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&d,D3D12_RESOURCE_STATE_COMMON,
+                         nullptr,IID_PPV_ARGS(&fresh.geometry)),"native geometry");
+            Invalidate(0);fresh.capacity=amount;atlas=std::move(fresh);
+        }
+        if(sheet.capacity>=rows)return true;
+        Sheet fresh{};
+        d.Width=kWidth;d.Height=amount;d.Layout=D3D12_TEXTURE_LAYOUT_UNKNOWN;
         d.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;d.Format=DXGI_FORMAT_R32_UINT;
         d.Flags=D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS|D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET|
                 D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
@@ -870,48 +881,119 @@ struct Renderer::Impl {
         CloseHandle(handle);
         MESH12_CHECK(hr,"atlas import");
         MESH12_CHECK(host->CreateUnorderedAccessView(fresh.texture.Get(),nullptr,&fresh.packed),"atlas UAV");
-        d.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;d.Width=buffer.ByteWidth;d.Height=1;
-        d.Format=DXGI_FORMAT_UNKNOWN;d.Flags=D3D12_RESOURCE_FLAG_NONE;d.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-        MESH12_CHECK(device->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&d,D3D12_RESOURCE_STATE_COMMON,
-                     nullptr,IID_PPV_ARGS(&fresh.geometry)),"native geometry");
-        for(auto& slot:slots)slot.rows=0; // Command lists name the old atlas and vertex addresses.
-        fresh.capacity=amount;atlas=std::move(fresh);
+        Invalidate(page);fresh.capacity=amount;sheet=std::move(fresh);
         return true;
     }
-    void Pack(UINT rows) noexcept {
+    void Place(BatchDraw& d,const Buffers& cb) noexcept {
+        auto& cursor=placement.cursor;
+        d.system=UINT(cursor);cursor=(cursor+cb.system+255)&~UINT64(255);
+        d.palette=UINT(cursor);cursor+=d.paletteBytes;
+        if(d.material) {
+            auto& material=*d.material;
+            material.constantOffset=UINT(cursor);
+            cursor=(cursor+cb.material.bytes+255)&~UINT64(255);
+            if(material.parts) {
+                material.maskOffset=UINT(cursor);
+                cursor=(cursor+cb.material.partBytes+3)&~UINT64(3);
+            }
+        }
+        d.vertex=placement.Put(d.vb.Get(),d.vbBytes,d.newVertex);
+        d.indices=placement.Put(d.ib.Get(),d.ibBytes,d.newIndex);
+        cursor=(cursor+255)&~UINT64(255);
+    }
+    bool Admit(BatchDraw& d,const Buffers& cb,ID3D11DepthStencilView* view,
+               ID3D11RenderTargetView* const* rt,Stats& s) noexcept {
+        d.paletteBytes=PaletteSpan(cb.palette);
+        if(!d.paletteBytes)return Fail(s,"palette extent");
+        const auto count=draws.size();
+        bool next=pages.empty();
+        Place(d,cb);
+        if(!next && !PageFits(placement.cursor)) {
+            // Duplicate geometry from an older page must be emitted
+            // again. The next draw must never read a previous page's VA.
+            next=true;
+            placement={};
+            Place(d,cb);
+        }
+        if(!PageFits(placement.cursor)) {
+            s.requiredBytes=placement.cursor;
+            return Fail(s,"single mesh exceeds transfer page");
+        }
+        const UINT rows=UINT((placement.cursor+kPitch-1)/kPitch);
+        const UINT64 total=UINT64(packedBytes)-(next ? 0u : pages.back().rows*kPitch)+UINT64(rows)*kPitch;
+        if(total>UINT_MAX)return Fail(s,"transfer accounting limit");
+        const auto page=next ? pages.size() : pages.size()-1;
+        // Reserve before claiming this draw. Any failure leaves previous
+        // page endpoints intact, so End can submit the accepted prefix.
+        if(!Grow(page,rows,s))return false;
+        // No DSV transfer for an unsupported first draw. An already
+        // accepted prefix keeps its original, pre-run depth seed.
+        if(!target.view && !StartDepth(view,s))return false;
+        if(painting && !DestinationsOf(rt,s))return false;
+        try {
+            if(next)pages.push_back({count,count});
+            draws.push_back(std::move(d));
+        }catch(...) {
+            if(pages.size()>page && pages.back().end==count && pages.back().first==count)pages.pop_back();
+            return Fail(s,"page allocation",E_OUTOFMEMORY);
+        }
+        auto& data=pages.back();
+        data.end=count+1;data.rows=rows;data.bytes=placement.cursor;
+        data.savedGeometry=placement.saved;
+        if(draws.back().state.kind!=Kind::rigid)data.savedPalette+=kPaletteBytes-draws.back().paletteBytes;
+        packedBytes=UINT(total);
+        return true;
+    }
+    void Distribution(Stats& s) const noexcept {
+        s.pages=UINT(pages.size());s.bytes=packedBytes;s.textures=UINT(images.size());
+        for(const auto& page:pages) {
+            s.savedGeometry+=page.savedGeometry;s.savedPalette+=page.savedPalette;
+            s.savedTransfer+=((page.bytes+page.savedPalette+kPitch-1)/kPitch-page.rows)*kPitch;
+        }
+        for(const auto& d:draws) {
+            ++s.draws;s.indices+=d.count;s.kinds|=1u<<UINT(d.state.kind);
+            if(!painting && d.material)++s.clipped;
+        }
+    }
+    void Pack() noexcept {
         auto copy=[&](UINT offset,ID3D11Buffer* buffer) {
             dc->CopySubresourceRegion(atlas.raw.Get(),0,offset,0,0,buffer,0,nullptr);
         };
-        for(std::size_t i=0;i<draws.size();++i) {
-            const auto& d=draws[i];const auto& cb=constants[i];
-            copy(d.system,cb.b0.Get());
-            // Dynamic b1 is deliberately a full descriptor in a v1.0
-            // table with buffer bounds. Reads beyond the view are zero.
-            // Also clear the sub-256 byte tail *inside* that descriptor.
-            // A root CBV or a static unbounded descriptor would be unsafe.
-            if(d.state.kind!=Kind::rigid && cb.palette<d.paletteBytes) {
-                const D3D11_BOX pad{0,0,0,d.paletteBytes-cb.palette,1,1};
-                dc->CopySubresourceRegion(atlas.raw.Get(),0,d.palette+cb.palette,0,0,zeros.Get(),0,&pad);
-            }
-            copy(d.palette,cb.b1.Get());
-            if(d.material) {
-                copy(d.material->constantOffset,cb.material.constants.Get());
-                if(d.material->parts)copy(d.material->maskOffset,cb.material.parts.Get());
-            }
-            if(d.newVertex)copy(d.vertex,d.vb.Get());
-            if(d.newIndex)copy(d.indices,d.ib.Get());
-        }
         for(const auto& texture:images)CopySample(texture);
-        dc->CSSetShader(pack.Get(),nullptr,0);
-        dc->CSSetShaderResources(0,1,atlas.source.GetAddressOf());
-        dc->CSSetUnorderedAccessViews(0,1,atlas.packed.GetAddressOf(),nullptr);
-        dc->Dispatch(kWidth/64,rows,1);
-        dc->ClearState();
+        for(std::size_t p=0;p<pages.size();++p) {
+            const auto& page=pages[p];
+            for(std::size_t i=page.first;i<page.end;++i) {
+                const auto& d=draws[i];const auto& cb=constants[i];
+                copy(d.system,cb.b0.Get());
+                // The dynamic CBV is bounded. Zero only the tail
+                // inside the descriptor which precedes the next object.
+                if(d.state.kind!=Kind::rigid && cb.palette<d.paletteBytes) {
+                    const D3D11_BOX pad{0,0,0,d.paletteBytes-cb.palette,1,1};
+                    dc->CopySubresourceRegion(atlas.raw.Get(),0,d.palette+cb.palette,0,0,zeros.Get(),0,&pad);
+                }
+                copy(d.palette,cb.b1.Get());
+                if(d.material) {
+                    copy(d.material->constantOffset,cb.material.constants.Get());
+                    if(d.material->parts)copy(d.material->maskOffset,cb.material.parts.Get());
+                }
+                if(d.newVertex)copy(d.vertex,d.vb.Get());
+                if(d.newIndex)copy(d.indices,d.ib.Get());
+            }
+            // ClearState unbinds the SRV before reusing raw for another
+            // page. All writes are in one immediate-context stream.
+            dc->CSSetShader(pack.Get(),nullptr,0);
+            dc->CSSetShaderResources(0,1,atlas.source.GetAddressOf());
+            dc->CSSetUnorderedAccessViews(0,1,sheets[p].packed.GetAddressOf(),nullptr);
+            dc->Dispatch(kWidth/64,page.rows,1);
+            dc->ClearState();
+        }
     }
     bool Record(Slot& slot,UINT rows,Stats& s) noexcept {
         slot.rows=0;
         slot.commands.clear();slot.masks.clear();
         try {
+            slot.scratch=atlas;slot.pages=pages;
+            slot.sheets.assign(sheets.begin(),sheets.begin()+pages.size());
             slot.commands.reserve(draws.size());slot.masks.reserve(activeClips);
             for(std::size_t i=0;i<draws.size();++i) {
                 const auto& draw=draws[i];
@@ -967,15 +1049,8 @@ struct Renderer::Impl {
             t.Transition={r,r==slot.depth.Get() ? slice : D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,a,b};
             list->ResourceBarrier(1,&t);
         };
-        auto* geometry=atlas.geometry.Get();
-        barrier(atlas.shared.Get(),common,src);barrier(geometry,common,dst);
-        D3D12_TEXTURE_COPY_LOCATION from{},to{};
-        from.pResource=atlas.shared.Get();from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-        to.pResource=geometry;to.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-        to.PlacedFootprint.Footprint={DXGI_FORMAT_R32_UINT,kWidth,rows,1,kPitch};
-        const D3D12_BOX region{0,0,0,kWidth,rows,1};
-        list->CopyTextureRegion(&to,0,0,0,&from,&region);
-        barrier(atlas.shared.Get(),src,common);barrier(geometry,dst,read);barrier(slot.depth.Get(),common,depth);
+        auto* geometry=slot.scratch.geometry.Get();
+        barrier(slot.depth.Get(),common,depth);
         const auto gpu=geometry->GetGPUVirtualAddress();
         list->SetGraphicsRootSignature(root.Get());
         ID3D12DescriptorHeap* heaps[]{slot.palettes.Get(),slot.samplers.Get()};
@@ -1004,7 +1079,24 @@ struct Renderer::Impl {
         const D3D12_RECT clip{0,0,LONG(target.width),LONG(target.height)};
         list->RSSetScissorRects(1,&clip);
         ID3D12PipelineState* bound=nullptr;
+        std::size_t page=0;
         for(std::size_t i=0;i<slot.commands.size();++i) {
+            if(page<slot.pages.size() && i==slot.pages[page].first) {
+                // Finish every read of the preceding page before the
+                // same GPU addresses are repopulated. The DSV and MRTs
+                // remain bound across this transition.
+                auto* input=slot.sheets[page].shared.Get();
+                const UINT height=slot.pages[page].rows;
+                barrier(input,common,src);barrier(geometry,page ? read : common,dst);
+                D3D12_TEXTURE_COPY_LOCATION from{},to{};
+                from.pResource=input;from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                to.pResource=geometry;to.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+                to.PlacedFootprint.Footprint={DXGI_FORMAT_R32_UINT,kWidth,height,1,kPitch};
+                const D3D12_BOX region{0,0,0,kWidth,height,1};
+                list->CopyTextureRegion(&to,0,0,0,&from,&region);
+                barrier(input,src,common);barrier(geometry,dst,read);
+                ++page;
+            }
             const auto& d=slot.commands[i];
             if(bound!=d.pso){list->SetPipelineState(d.pso);bound=d.pso;}
             const auto& v=d.viewport;
@@ -1066,14 +1158,13 @@ struct Renderer::Impl {
     }
     bool Submit(Stats& s) noexcept {
         const UINT rows=s.bytes/kPitch;
-        if(!Grow(rows,s))return false;
         const auto completed=done->GetCompletedValue();
         if(completed==UINT64_MAX)return Fail(s,"removed during capture",DXGI_ERROR_DEVICE_REMOVED);
         Slot* choice=nullptr;
         for(auto& candidate:slots) {
             if(candidate.done>completed)continue;
             if(!(painting && proof) &&
-               candidate.Matches(target.gpu.Get(),rows,draws,images,painting ? &destinations : nullptr)) {
+               candidate.Matches(target.gpu.Get(),rows,draws,images,painting ? &destinations : nullptr,pages)) {
                 choice=&candidate;s.reusedCommands=true;break;
             }
             if(!choice || candidate.done<choice->done)choice=&candidate;
@@ -1082,7 +1173,7 @@ struct Renderer::Impl {
         auto& slot=*choice;
         if(!s.reusedCommands && !Record(slot,rows,s))return false;
         Scope scope(dc.Get(),isolated.Get());
-        Pack(rows);
+        Pack();
         const auto next=serial+1;
         MESH12_CHECK(dc->Signal(ready11.Get(),next),"producer signal");
         dc->Flush();
@@ -1117,6 +1208,7 @@ struct Renderer::Impl {
     }
     void Clear() noexcept {
         active=false;draws.clear();images.clear();activeClips=0;target=Target{};
+        closed=false;pages.clear();packedBytes=0;placement={};
         for(auto& stage:stages)stage.Reset();
         if(painting)destinations=Destinations{};
     }
@@ -1166,7 +1258,10 @@ bool Renderer::Start(ID3D11DeviceContext* dc,bool proof,Stats& s,bool allowClip,
     if(completed==UINT64_MAX || FAILED(r.device->GetDeviceRemovedReason()) || FAILED(r.host->GetDeviceRemovedReason()))
         return Fail(s,"device removed",DXGI_ERROR_DEVICE_REMOVED);
     bool available=false;
-    for(const auto& slot:r.slots)available|=slot.done<=completed;
+    for(auto& slot:r.slots)if(slot.done<=completed) {
+        available=true;
+        if(!slot.rows)slot.ReleaseTransfer();
+    }
     if(!available)return Fail(s,"ring busy",DXGI_ERROR_WAS_STILL_DRAWING);
     if(colour && proof) {
         r.approval.clear();
@@ -1177,7 +1272,12 @@ bool Renderer::Start(ID3D11DeviceContext* dc,bool proof,Stats& s,bool allowClip,
 }
 bool Renderer::Capture(UINT count,Stats& s) noexcept {
     if(!state_ || !state_->active)return Fail(s,"not in LOD");
-    return state_->Capture(count,s);
+    if(state_->closed)return Fail(s,"closed prefix");
+    const auto originals=state_->images.size();
+    if(state_->Capture(count,s))return true;
+    while(state_->images.size()>originals)state_->images.pop_back();
+    state_->closed=true;
+    return false;
 }
 void Renderer::End(Stats& s,bool cancel) noexcept {
     if(!state_ || !state_->active)return;
@@ -1187,7 +1287,8 @@ void Renderer::End(Stats& s,bool cancel) noexcept {
         if(r.painting && !r.proof && r.approval.size()!=r.draws.size()) {
             cancel=true;Fail(s,"incomplete qualified colour run");
         }
-        if(r.Distribution(s) && !cancel && !r.Submit(s) && s.executed)r.broken=true;
+        r.Distribution(s);
+        if(!cancel && !r.Submit(s) && s.executed)r.broken=true;
         if(!s.copiedDepth && !r.proof && !(r.painting && s.executed)){r.Replay();s.replayed=true;}
     }
     r.Clear();

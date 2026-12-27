@@ -81,6 +81,7 @@ bool Scheduling() {
 }
 bool Logic() {
     REQUIRE(Scheduling());
+    REQUIRE(!PageFits(0) && PageFits(kPageBytes-1) && PageFits(kPageBytes) && !PageFits(kPageBytes+1));
     Sequence sequence{};
     int lists[2]{};
     REQUIRE(!sequence.Advance(lists,0,DispatchKind::actor));
@@ -365,6 +366,75 @@ struct Rig {
         std::printf("mesh12 asynchronous array=%d native=%u reused=%u\n",shadow,native,reused);
         return true;
     }
+    // Exercise the real 64 MiB physical limit. Vertices lie at the
+    // end of each 24 MiB backing buffer. A and B appear again after
+    // page changes, where their old addresses may no longer be read.
+    bool Pages() {
+        REQUIRE(Surface(true,false));
+        Renderer stream;
+        constexpr UINT bytes=24u<<20,oversize=65u<<20;
+        ComPtr<ID3D11Buffer> boards[4],tail;
+        const UINT indices[]{bytes/sizeof(Vertex)-3,bytes/sizeof(Vertex)-2,bytes/sizeof(Vertex)-1};
+        REQUIRE(Buffer(tail,sizeof(indices),D3D11_BIND_INDEX_BUFFER,indices));
+        for(unsigned i=0;i<4;++i) {
+            const UINT size=i==3 ? oversize : bytes;
+            REQUIRE(Buffer(boards[i],size,D3D11_BIND_VERTEX_BUFFER));
+            const D3D11_BOX region{bytes-3u*UINT(sizeof(Vertex)),0,0,bytes,1,1};
+            const float z0=.30f-.05f*float(i);
+            const Vertex vertices[]{
+                {{-.6f,-.55f,z0},{1,0,0,0},{0,1,2,3}},
+                {{.1f,.65f,z0},{1,0,0,0},{0,1,2,3}},
+                {{.55f,-.6f,z0},{1,0,0,0},{0,1,2,3}}};
+            dc->UpdateSubresource(boards[i].Get(),0,&region,vertices,0,0);
+        }
+        auto bind=[&](UINT draw) {
+            static constexpr UINT id[]{0,1,2,0,1,3};
+            Bind(1.f,draw==5 ? 4u : draw);
+            const UINT stride=sizeof(Vertex),offset=0;
+            dc->IASetVertexBuffers(0,1,boards[id[draw]].GetAddressOf(),&stride,&offset);
+            dc->IASetIndexBuffer(tail.Get(),DXGI_FORMAT_R32_UINT,0);
+        };
+        std::vector<float> reference,actual;
+        for(UINT variant=0;variant<2;++variant) {
+            const UINT calls=variant ? 6u : 5u;
+            for(UINT i=0;i<calls;++i){bind(i);dc->DrawIndexed(3,0,0);}
+            UINT64 expected=0;REQUIRE(After());REQUIRE(Read(reference,expected));
+            if(!variant) {
+                // Submit a tiny immutable list just before growth. No
+                // staging read or CPU wait between these two workloads.
+                Stats first{};
+                Bind(1.f,0);REQUIRE(stream.Begin(dc.Get(),false,first));
+                REQUIRE(stream.Capture(3,first));stream.End(first);
+                REQUIRE(first.pages==1 && first.copiedDepth && first.bytes<=4096);
+            }
+            for(UINT mode=0;mode<3;++mode) {
+                Stats s{},rejection{};
+                REQUIRE(stream.Begin(dc.Get(),!mode,s));
+                for(UINT i=0;i<5;++i) {
+                    bind(i);
+                    if(!stream.Capture(3,rejection)) {
+                        std::printf("page input %u %s hr=%08lX\n",i,rejection.failure,rejection.error);return false;
+                    }
+                }
+                if(variant) {
+                    bind(5);
+                    REQUIRE(!stream.Capture(3,rejection) && rejection.requiredBytes>oversize);
+                }
+                stream.End(s,mode==2);
+                if(variant)dc->DrawIndexed(3,0,0);
+                REQUIRE(!s.failure && s.draws==5 && s.pages==3 && s.bytes>120u*1024u*1024u);
+                REQUIRE(mode ? !s.compared : s.Exact());
+                REQUIRE(s.replayed==(mode==2) && s.copiedDepth==(mode!=2));
+                if(mode==1)REQUIRE(s.reusedCommands);
+                UINT64 visible=0;REQUIRE(After());REQUIRE(Read(actual,visible));
+                REQUIRE(visible==expected && actual==reference);
+                std::printf("mesh12 pages=%u mode=%u tooLarge=%u bytes=%u replay=%u reused=%u farPass=%llu\n",
+                            s.pages,mode,variant,s.bytes,s.replayed,s.reusedCommands,visible);
+            }
+        }
+        REQUIRE(stream.Retire());
+        return true;
+    }
     bool FreshInputs() {
         REQUIRE(Surface(false,false));
         std::vector<float> earlier;
@@ -451,7 +521,9 @@ int main(int argc,char** argv) {
         for(bool shadow:{false,true})if(!rig.Burst(shadow))return 4;
         if(!rig.FreshInputs())return 5;
         if(argc>2) {
-            if(!std::strcmp(argv[2],"--colour")) {
+            if(!std::strcmp(argv[2],"--pages")) {
+                if(!rig.Pages())return 8;
+            } else if(!std::strcmp(argv[2],"--colour")) {
                 if(!rig.PaintCorpus())return 7;
             } else if(std::strcmp(argv[2],"--cutouts") || !rig.Corpus())return 6;
         }

@@ -107,13 +107,15 @@ def main() -> int:
     subset.add_argument('--tread', action='store_true', help='Only the observed dual-weight V505 tread')
     subset.add_argument('--character', action='store_true', help='Only native and EDF4.1 two-colour programs')
     parser.add_argument('--colour', action='store_true', help='Verify seven deferred colour targets and depth')
+    subset.add_argument('--pages', action='store_true', help='Exercise multiple physical sheets')
     args = parser.parse_args()
     args.colour = args.colour or args.character
     args.driver = args.driver or ('hardware' if args.colour else 'warp')
-    data, count = payload(args.game, args.tread, args.colour, args.character)
-    mode = '--colour' if args.colour else '--cutouts'
+    data, count = payload(args.game, args.tread or args.pages, args.colour, args.character)
+    mode = '--pages' if args.pages else '--colour' if args.colour else '--cutouts'
     for driver in (('warp', 'hardware') if args.driver == 'both' else (args.driver,)):
-        print(f'mesh12 {driver}, {count} {mode[2:]} pairs', flush=True)
+        label = 'multi-page transfer' if args.pages else f'{count} {mode[2:]} pairs'
+        print(f'mesh12 {driver}, {label}', flush=True)
         result = subprocess.run([str(args.exe.resolve()), '--' + driver, mode], input=data, check=False)
         if result.returncode:
             return result.returncode
