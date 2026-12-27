@@ -50,9 +50,10 @@ struct Rig {
         if(FAILED(device->CreateTexture2D(&r,nullptr,&readColor)))return false;
         return MakeDepth(DXGI_FORMAT_D24_UNORM_S8_UINT);
     }
-    bool MakeDepth(DXGI_FORMAT format) {
+    bool MakeDepth(DXGI_FORMAT format,bool typed=false) {
         D3D11_TEXTURE2D_DESC z{};color->GetDesc(&z);z.BindFlags=D3D11_BIND_DEPTH_STENCIL;
-        z.Format=format==DXGI_FORMAT_D32_FLOAT ? DXGI_FORMAT_R32_TYPELESS :
+        z.Format=typed ? format : format==DXGI_FORMAT_D32_FLOAT ? DXGI_FORMAT_R32_TYPELESS :
+                 format==DXGI_FORMAT_D32_FLOAT_S8X24_UINT ? DXGI_FORMAT_R32G8X24_TYPELESS :
                  format==DXGI_FORMAT_D16_UNORM ? DXGI_FORMAT_R16_TYPELESS : DXGI_FORMAT_R24G8_TYPELESS;
         if(FAILED(device->CreateTexture2D(&z,nullptr,&depth)))return false;
         D3D11_DEPTH_STENCIL_VIEW_DESC v{};v.Format=format;v.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;
@@ -296,9 +297,29 @@ static int NativeCloud(bool hardware,bool translated) {
     Renderer renderer;
     auto* c=rig.context.Get();
     unsigned nativeDraws=0,fallbacks=0;
-    for(auto format:{DXGI_FORMAT_D32_FLOAT,DXGI_FORMAT_D24_UNORM_S8_UINT,DXGI_FORMAT_D16_UNORM,DXGI_FORMAT_D32_FLOAT}) {
-        if(!rig.MakeDepth(format))return 2;
-        const bool packed=format==DXGI_FORMAT_D24_UNORM_S8_UINT;
+    // A diagonal occluder beyond the 6 km lighting range must still
+    // obscure an 18 km layer. Check the actual sky beside it as well.
+    float projection[16];
+    Perspective(projection,.5f,25000.f);
+    std::vector<float> samples(w*h,1.f);
+    for(UINT y=0;y<h;++y)for(UINT x=0;x<w/2+y/2-h/4;++x)
+        samples[y*w+x]=DepthFromViewZ(projection,-12000.f);
+    D3D11_TEXTURE2D_DESC z{};
+    z.Width=w;z.Height=h;z.MipLevels=z.ArraySize=1;z.SampleDesc.Count=1;z.Format=DXGI_FORMAT_R32_FLOAT;
+    z.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+    const D3D11_SUBRESOURCE_DATA initial{samples.data(),w*sizeof(float),0};
+    ComPtr<ID3D11Texture2D> occluder;
+    if(FAILED(rig.device->CreateTexture2D(&z,&initial,&occluder)))return 2;
+    struct DepthCase {DXGI_FORMAT format;bool typed;};
+    constexpr DepthCase cases[]={{DXGI_FORMAT_D32_FLOAT,false},{DXGI_FORMAT_D24_UNORM_S8_UINT,false},
+                                 {DXGI_FORMAT_D16_UNORM,true},{DXGI_FORMAT_D32_FLOAT_S8X24_UINT,false},
+                                 {DXGI_FORMAT_D32_FLOAT,true}};
+    for(const auto& test:cases) {
+        const auto format=test.format;
+        const bool typed=test.typed;
+        if(!rig.MakeDepth(format,typed))return 2;
+        const bool resetInFlight=typed && format==DXGI_FORMAT_D32_FLOAT;
+        const bool packed=format==DXGI_FORMAT_D24_UNORM_S8_UINT || format==DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
         auto draw=[&](bool native,unsigned scene,bool burst=false) {
             const bool reversed=scene==2;
             const bool split=scene==3;
@@ -306,11 +327,14 @@ static int NativeCloud(bool hardware,bool translated) {
             v.nativeCloud=native;
             v.view[0]=v.view[15]=1.f;v.view[6]=-1.f;v.view[9]=1.f;
             Perspective(v.proj,reversed ? 25000.f : .5f,reversed ? .5f : 25000.f);
-            v.cloud[0]=split ? 18000.f : 100.f;v.cloud[1]=300.f;v.cloud[2]=1.f;v.cloud[3]=1950.f;
+            v.cloud[0]=scene>=3 ? 18000.f : 100.f;v.cloud[1]=300.f;v.cloud[2]=1.f;v.cloud[3]=1950.f;
             v.cloudMotion[0]=scene*127.25f;
             const float clear[4]={0,0,0,.25f};
             c->ClearRenderTargetView(rig.rtv.Get(),clear);
-            c->ClearDepthStencilView(rig.dsv.Get(),D3D11_CLEAR_DEPTH,scene==1 ? .5f : reversed ? 0.f : 1.f,0);
+            if(scene==4) {
+                c->OMSetRenderTargets(0,nullptr,nullptr);
+                c->CopyResource(rig.depth.Get(),occluder.Get());
+            } else c->ClearDepthStencilView(rig.dsv.Get(),D3D11_CLEAR_DEPTH,scene==1 ? .5f : reversed ? 0.f : 1.f,0);
             c->OMSetRenderTargets(1,rig.rtv.GetAddressOf(),rig.dsv.Get());
             const D3D11_VIEWPORT vp{split ? w*.5f : 0.f,0,split ? w*.5f : float(w),float(h),0,1};
             c->RSSetViewports(1,&vp);
@@ -334,21 +358,23 @@ static int NativeCloud(bool hardware,bool translated) {
             c->OMGetRenderTargets(1,&rtv,&dsv);
             CHECK(rtv.Get()==rig.rtv.Get() && dsv.Get()==rig.dsv.Get());
         };
-        for(unsigned scene=0;scene<4;++scene) {
+        for(unsigned scene=0;scene<(format==DXGI_FORMAT_D32_FLOAT ? 5u : 4u);++scene) {
             draw(false,scene);
             const auto expected=rig.ReadRaw();
             if(expected.empty())return 3;
             const auto pixel=[&](UINT x){return expected[((h/2)*w+x)*4];};
             CHECK((pixel(3*w/4)!=0)==(scene!=1));
-            if(scene==3)CHECK(pixel(w/4)==0);
+            if(scene>=3)CHECK(pixel(w/4)==0);
             const auto compare=[&]{
                 const auto actual=rig.ReadRaw();
                 if(actual.size()!=expected.size()){CHECK(false);return;}
                 unsigned changed=0,diff=0,invalid=0;
                 std::size_t worst=0;
-                for(std::size_t i=0;i<expected.size();++i)if(actual[i]!=expected[i]) {
+                for(std::size_t i=0;i<expected.size();++i) {
+                    if(actual[i]>=0x7c00 || expected[i]>=0x7c00)++invalid;
+                    if(actual[i]==expected[i])continue;
                     ++changed;
-                    if(i%4==3 || actual[i]>=0x7c00 || expected[i]>=0x7c00 || !actual[i] || !expected[i])++invalid;
+                    if(i%4==3 || !actual[i] || !expected[i])++invalid;
                     const unsigned delta=std::abs(int(actual[i])-int(expected[i]));
                     if(delta>diff){diff=delta;worst=i;}
                 }
@@ -360,6 +386,7 @@ static int NativeCloud(bool hardware,bool translated) {
                 CHECK(!invalid && diff<=(hardware && !translated && !packed ? 1u : 0u));
             };
             draw(true,scene);
+            if(resetInFlight && scene==4)renderer.Reset(); // before any flush/readback at a mission boundary
             compare();
             if(scene==3 && !packed) {
                 // Wrap the command slots without a CPU read between views.
@@ -487,6 +514,7 @@ int main(int argc,char** argv) {
     const float clear[4]{0.0f,0.0f,0.0f,0.25f};
     {
         ViewParams sky=vp;
+        sky.nativeCloud=true; // shadows alone must never trigger the volume
         sky.cloud[0]=100.f;sky.cloud[1]=300.f;sky.cloud[2]=-1.f;sky.cloud[3]=1950.f;
         const float white[]={1.f,1.f,1.f,1.f};
         auto surface=[&](float depth,float sun) {
@@ -495,6 +523,7 @@ int main(int argc,char** argv) {
             rig.context->ClearDepthStencilView(rig.dsv.Get(),D3D11_CLEAR_DEPTH,depth,0);
             bindNative();Stats stats{};
             CHECK(r.Draw(rig.context.Get(),rig.depth.Get(),DXGI_FORMAT_D24_UNORM_S8_UINT,sky,nullptr,0,&stats));
+            CHECK(!stats.cloud12Drawn && !stats.cloud12Failure);
             auto pixels=rig.Read();return centre(pixels)[0];
         };
         CHECK(surface(.5f,.8f)<.99f);
