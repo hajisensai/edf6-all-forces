@@ -54,7 +54,11 @@ void PrimerMotionSchedule() {
     Expect(track.Observe(100.f*100.f,100.f*100.f,events) && events==3,"new body resets trigger flags");
     Expect(track.Observe(0,0,events,true) && events==4,"first exhausted step");
     Expect(track.Observe(0,0,events,true,true) && events==8,"first hinge separation");
-    Expect(!track.Observe(0,0,events,true,true) && !events && track.limits==3,"count repeated exhaustion silently");
+    Expect(track.Observe(0,0,events,true,true) && events==64 && track.limits==3,"first run of three unfinished steps");
+    for(unsigned i=0;i<3;++i)
+        Expect(track.Observe(0,0,events,false,true) && !events && !track.consecutive,"three follow-up samples");
+    Expect(!track.Observe(0,0,events,false,true),"no repeated trigger after follow-up");
+    Expect(track.Observe(0,0,events,false,true,true,true) && events==48,"helper limit and severe stretch are independent");
     auto complete=DecodePass(4,5,.016f,.016f);
     auto ended=DecodePass(5,5,.004f,.016f);
     Expect(complete.iterations==5 && !complete.exhausted && complete.fraction==1.f,"success on last pass");
@@ -71,6 +75,17 @@ void PrimerMotionSchedule() {
     Expect(!s.Note(id,ended),"active body found");
     const auto hit=s.Take(id);
     Expect(hit.limit==5 && std::abs(hit.fraction-.25f)<.00002f && !s.Take(id).iterations,"limit read once");
+    const unsigned parts[kBodies]={id,id+1,0,id+3,id+4,id+5,id+6,id+7};
+    PartSlots group;
+    group.Set(parts);
+    Expect(group.Note(id+0x1000000u,ended) && group.Note(id+2,ended),"mismatched IDs do not match a part");
+    Expect(!group.Note(id,ended) && !group.Note(id+7,DecodePass(5,5,.002f,.016f)),"record both ends of a joint");
+    const auto hits=group.Take(parts);
+    Expect(hits.mask==0x81 && hits.root.exhausted && hits.part==7 && std::abs(hits.least-.125f)<.00002f,
+           "distinguish the earliest clipped helper from the parent");
+    Expect(!group.Take(parts).mask,"no stale cutoff bit");
+    group.Clear();
+    Expect(!group.Note(123,ended),"inactive group ends worker scan");
     float travel=0.f;
     constexpr float wheel[]={-.000543804f,-1.34695625f+.08f*.94874078f,-7.24678326f+.08f*.31605533f};
     Expect(WheelGap(wheel,travel)<1e-6f && std::abs(travel-.08f)<1e-6f,"allowed suspension travel is not a lateral error");

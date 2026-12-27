@@ -233,6 +233,8 @@ assert binary[0xEC4C47:0xEC4C5D] == bytes.fromhex('8b85ec0c0000ffc08985ec0c00003
 call(value('kMotionExitCall'), value('kMotionExit'))
 assert binary[0xEC1661:0xEC1669] == bytes.fromhex('440f2985c0050000')
 assert binary[0xEC1B85:0xEC1B95] == bytes.fromhex('440f29ad900a0000440f2985a00a0000')
+# The post-step center of mass is written as three doubles.
+assert binary[0xEC2B38:0xEC2B4A] == bytes.fromhex('410f1145100f288d10040000f2410f114d20')
 assert binary[0xEC1C27:0xEC1C3E] == bytes.fromhex('8b4064f30f1185280100008985f0000000899dec0c0000')
 assert binary[0xEC29D4:0xEC29E9] == bytes.fromhex('0f2885900a00000f58c6410f47d40f2985900a0000')
 assert binary[0xEC2B4A:0xEC2B5B] == bytes.fromhex('0f2885900a0000410f2ec00f8347210000')
