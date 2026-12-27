@@ -271,6 +271,28 @@ assert binary[0x108264:0x108276] == bytes.fromhex('488b05eda6fa018bd1488d4810e86
 assert 0x10826B + struct.unpack_from('<i', binary, 0x108267)[0] == 0x20B2958
 assert binary[0xDAC20E:0xDAC22B] == bytes.fromhex('3b4120731e4c69c0b00000004c03411841f6405403740c413950507506')
 assert binary[0xDE2A6B:0xDE2A8F] == bytes.fromhex('410f105c2430488d9580000000410f1024240f28c2410f106c2410498bcf410f10742420')
+# Extreme dispatch sampling uses only class 4 events forwarded to the
+# native event dispatcher. Verify the first block cursor, the header
+# length, subsequent block pointer/count and both pair-type guards.
+assert binary[0xDAC924:0xDAC932] == bytes.fromhex('4c8b8780090000488b8f90090000')
+assert binary[0xE78212:0xE78224] == bytes.fromhex('488b4208488b92e00400004c8bb078080000')
+call(0xE782CB, 0xE776F0)
+assert binary[0xE77724:0xE7774C] == bytes.fromhex(
+    '498b0e48894c2420410fb74608488d59204803d848895c2428410fb74e0a894c2434418b460c2bc1')
+assert binary[0xE777CA:0xE777D3] == bytes.fromhex('8b4424340fb70bffc8')
+call(0xE777F0, 0xA0A6B0)
+assert binary[0xA0A6C7:0xA0A6D1] == bytes.fromhex('488b01488b5008488911')
+assert binary[0xA0A6D6:0xA0A6E3] == bytes.fromhex('0fb702458bc8413bc0440f4cc8')
+assert binary[0x12FE960:0x12FE970] == bytes.fromhex('0fb64203488b4cc108488b0148ff6018')
+assert binary[0xDA29B7:0xDA29CC] == bytes.fromhex('4d8b4500ba04000000488b8b78080000e8c4bf5500')
+assert binary[0xE75DC4:0xE75DFC] == bytes.fromhex(
+    '0fb746044c897424706683f80c0f8387000000418bec41be0800000085edb80c000000490f45c68b04308bc881e1ffffff0081f9ffffff00')
+assert binary[0xE768F4:0xE76936] == bytes.fromhex(
+    '0fb747046683f80c0f83ac0000004889ac24a0000000418bee4c89a424a8000000'
+    '41bc080000000f1f44000085edb80c000000490f45c48b04388bc881e1ffffff00')
+for vt, entry in ((0x18C1628, 0xE75D30), (0x18C1678, 0xE76850)):
+    assert struct.unpack_from('<Q', binary, vt + 0x18)[0] - pe.OPTIONAL_HEADER.ImageBase == entry
+checked += 2
 # The full-cast hit-list optimization is valid only with this exact
 # synchronous collector and the external-storage branch of hkArray.
 hits_source = (Path(__file__).resolve().parents[1] / 'src' / 'havok_motion_hits.inc').read_text(encoding='utf-8')

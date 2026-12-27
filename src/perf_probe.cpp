@@ -4,6 +4,7 @@
 #include "plugin_work_probe.h"
 #include "thread_cpu.h"
 #include "havok_primer_watch.h"
+#include "havok_post_sample.h"
 #include "streamworld_shift_logic.h"
 
 #include <dxgi.h>
@@ -526,11 +527,11 @@ void ClassifySlowMotion(void* simulation,MotionSeries& sample) noexcept {
             if(!bits || !owners || !(bits[index>>5]&(1u<<(index&31))) || !owners[index])return;
             const auto table=At<std::uintptr_t>(owners[index],0)-reinterpret_cast<std::uintptr_t>(image);
             if(table<contactImageSize)sample.ownerTable=static_cast<unsigned>(table);
+            sample.ownerTag=static_cast<unsigned>(reinterpret_cast<std::uintptr_t>(owners[index]));
             if(table==kVt506) {
                 // The 506 backs multiple model families. Match the actual
                 // ragdoll part by the complete ID, including generation.
                 const auto* v=static_cast<const unsigned char*>(owners[index]);
-                sample.ownerTag=static_cast<unsigned>(reinterpret_cast<std::uintptr_t>(v));
                 sample.mark=At<float>(v,0x162C);
                 sample.dead=v[kDead];
                 sample.hp=At<float>(v,kHp);
@@ -550,6 +551,8 @@ void ClassifySlowMotion(void* simulation,MotionSeries& sample) noexcept {
         }
     } __except(EXCEPTION_EXECUTE_HANDLER){}
 }
+#include "havok_post_sample.inc"
+
 void __fastcall MotionHook(void* simulation,unsigned index,void* scratch) {
     auto* const stats=runningMotions;
     if(!stats){nextMotion(simulation,index,scratch);return;}
@@ -597,8 +600,12 @@ void ReportLongTasks() noexcept {
     AcquireSRWLockExclusive(&longLock);
     const auto count=longCount;
     longCount=0;
+    const auto burst=postdata::peak;
+    postdata::peak={};
+    postdata::largestSeen.store(0,std::memory_order_relaxed);
     for(unsigned i=0;i<kLongTasks;++i){data[i]=longTasks[i];longTasks[i]={};}
     ReleaseSRWLockExclusive(&longLock);
+    postdata::Report(burst);
     for(const auto& t:data)if(t.end) {
         const char* name="Unknown";
         for(const auto& kind:kCollisionTasks)if(kind.vtable==t.table){name=kind.name;break;}
@@ -911,6 +918,8 @@ std::uintptr_t __fastcall ContactDispatchProbe(void* store,void* stream,void* di
             unsigned count=0;
             for(int i=0;i<ranges;++i)count+=At<unsigned>(p,0x20u*static_cast<unsigned>(i)+0xCu);
             postedCommands.fetch_add(count,std::memory_order_relaxed);
+            if(count>postsample::kThreshold)
+                postdata::Collect(store,stream,dispatcher,p,static_cast<unsigned>(ranges),count);
         }
         postDispatches.fetch_add(1,std::memory_order_relaxed);
         return nextContactDispatch(store,stream,dispatcher,extra);

@@ -5,6 +5,7 @@
 // cmake --build build --target havok_mt_test && build\havok_mt_test.exe
 #include "../src/havok_mt_logic.h"
 #include "../src/havok_primer_watch.h"
+#include "../src/havok_post_sample.h"
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
@@ -31,6 +32,53 @@ int Seek(const Fingerprint& f,std::initializer_list<std::uint8_t> pattern) {
     const int n=static_cast<int>(pattern.size());
     for(int i=0;i+n<=f.size;++i)if(std::memcmp(f.bytes+i,p,n)==0)return i;
     return -1;
+}
+
+void PostCollideSamples() {
+    using namespace crew::perfprobe::postsample;
+    alignas(16) unsigned char blocks[4][0x20+kPayload]{},range[32]{};
+    const auto put=[](unsigned char* where,const auto& value){std::memcpy(where,&value,sizeof value);};
+    const auto* head=blocks[0];
+    put(range,head);put(range+8,std::uint16_t{16});put(range+10,std::uint16_t{3});put(range+12,10u);
+    constexpr unsigned counts[]={3,2,3,2};
+    unsigned ordinal=0;
+    for(unsigned b=0;b<4;++b) {
+        if(b!=3){const auto* next=blocks[b+1];put(blocks[b]+8,next);}
+        put(blocks[b],static_cast<std::uint16_t>(counts[b]+(b==3 ? 2 : 0)));
+        unsigned offset=b==0 ? 16 : 0;
+        for(unsigned i=0;i<counts[b];++i,++ordinal) {
+            auto* cmd=blocks[b]+0x20+offset;
+            const auto size=static_cast<std::uint16_t>(16+16*(ordinal%3));
+            put(cmd,size);
+            cmd[2]=1;cmd[3]=ordinal==3 ? 1 : 4;
+            put(cmd+4,std::uint16_t(ordinal==6 ? 12 : 11));
+            put(cmd+8,0xAB000021u+ordinal);put(cmd+12,0xCD000041u+ordinal);
+            offset+=size;
+        }
+    }
+    const auto samples=Inspect(range);
+    Expect(samples.count==4 && samples.blocks==4,"first, two interiors and last across block boundaries");
+    for(unsigned j=0;j<4;++j) {
+        const auto& cmd=samples.selected[j];
+        Expect(cmd.ordinal==3*j,"deterministic command ordinal");
+        if(j==0 || j==3) {
+            Expect(cmd.Pair() && cmd.ids[0]==0xAB000021u+3*j && cmd.ids[1]==0xCD000041u+3*j,
+                   "pair event preserves both serial numbers");
+        } else Expect(!cmd.Pair() && !cmd.ids[0] && !cmd.ids[1],"never infer pairs from other channels or unary events");
+    }
+    put(range+12,1u);put(range+10,std::uint16_t{1});
+    Expect(Inspect(range).count==1,"one command does not repeat");
+    put(range+8,std::uint16_t{15});
+    Expect(!Inspect(range).count,"unaligned range ignored");
+    put(range+8,std::uint16_t{16});put(range+12,10u);put(range+10,std::uint16_t{3});
+    put(blocks[0]+8,head);
+    Expect(Inspect(range).count==1,"malformed next block stops sampling");
+    put(blocks[0]+0x30,std::uint16_t{0});
+    Expect(!Inspect(range).count,"zero-size command rejected");
+    put(blocks[0]+0x30,std::uint16_t{kPayload});
+    Expect(!Inspect(range).count,"command overrun rejected");
+    put(range+12,0xFFFFFFFFu);
+    Expect(!Inspect(range).count && !Inspect(nullptr).count,"invalid range sizes rejected");
 }
 
 void PrimerMotionSchedule() {
@@ -199,6 +247,7 @@ void Decisions() {
 int main() {
     CallSites();
     PrimerMotionSchedule();
+    PostCollideSamples();
     Fingerprints();
     Decisions();
     std::printf("havok_mt: %d checks, %d failures\n",checks,failures);
