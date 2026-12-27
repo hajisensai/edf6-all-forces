@@ -34,7 +34,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--build-dir', type=Path, required=True)
     parser.add_argument('--negative-controls', action='store_true')
-    # Every case is a compile of its own (cl /O2 of the fixture and the plugin source it includes, ~5 s), so the 27 ran
+    # Every case is a compile of its own (cl /O2 of the fixture and the plugin source it includes, ~5 s), so the cases ran
     # one after another for minutes under one ctest: ctest's playerjet_recovery_<I> run the I-th of N shares side by side.
     parser.add_argument('--shard', default='0/1', help='I/N: every N-th case from the I-th (0 <= I < N)')
     args = parser.parse_args()
@@ -50,6 +50,12 @@ def main() -> int:
     compiler = shutil.which('cl', path=next(value for key, value in env.items() if key.lower() == 'path'))
     if not compiler:
         raise RuntimeError('MSVC environment did not provide cl.exe')
+    # The idle check protects both sampling runway air and rotating.
+    # Mutate the two copies together within this one production block.
+    runway = 'fixedwing::CurrentAir(m+12).Runway(speed,along,atmo::AtWorld(m[13]).root)'
+    rotation = ('const float eas=(!belly && j.throttle>0.02f) ?\n'
+                f'        {runway} : 0.f;\n'
+                '    if(eas>=k.rotate && j.throttle>0.02f && !belly &&')
     controls = [
         ('cooling-enemies-starve-batch', 'src/playerjet.cpp',
          'if(ram::CooldownSlot(sc.hits,kEnemyRamHits,sc.ms,kEnemyRamGapMs,[object](const ObjRef& t){return t.Is(object);})<0)return;',
@@ -59,9 +65,15 @@ def main() -> int:
          '(void)bodyVelocity;(void)dt;const float relative=playerVelocity[i]/dt;'),
         ('cruise-survives-touchdown', 'src/playerjet.cpp',
          'if(!j.keys && j.throttleIn<=0.0f)j.throttle=0.0f;', '(void)j.throttleIn;'),
-        ('idle-flare-takeoff', 'src/playerjet.cpp',
-         'if(!belly && j.throttle>0.02f && speed>=k.rotate &&',
-         'if(!belly && speed>=k.rotate &&'),
+        ('idle-flare-takeoff', 'src/playerjet.cpp', rotation, rotation.replace(' && j.throttle>0.02f', '')),
+        ('takeoff-ground-speed', 'src/playerjet.cpp', runway, 'speed'),
+        ('takeoff-without-wheels', 'src/playerjet.cpp', rotation,
+         rotation.replace('!belly && ', '').replace(' && !belly &&', ' &&')),
+        ('hangar-ejects-pilot', 'src/playerjet.cpp',
+         'const bool home=alive && !v[kDead] && DreadnoughtTakesBack(v);', 'const bool home=false;'),
+        ('hangar-skips-destroyed', 'src/playerjet.cpp',
+         'const bool home=alive && !v[kDead] && DreadnoughtTakesBack(v);',
+         'const bool home=alive && DreadnoughtTakesBack(v);'),
         ('origin-clearance', 'src/playerjet_board.inc',
          'return pjet::BottomClear(clear,RestOver(v,pos),kNoGround);',
          '(void)v;(void)pos;return clear;'),

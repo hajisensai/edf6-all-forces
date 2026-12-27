@@ -57,7 +57,8 @@ void ShotEnd(unsigned char*,const PendingShot& shot,bool completed) noexcept {
 }
 }
 bool InSession() noexcept { return false; }
-bool OnlineRunsHere(const void*) noexcept { return true; }
+const void* remoteJet=nullptr;
+bool OnlineRunsHere(const void* v) noexcept { return !remoteJet || v!=remoteJet; }
 bool WastedFire(const void*,const void*) noexcept { return false; }   // wastedfire.cpp: no fire wasted here
 void WatchTarget(const void*) noexcept {}                           // wastedfire.cpp: nothing watched here
 bool WastedOnEveryShooter(const void*) noexcept { return false; }   // wastedfire.cpp: none left out of the picks
@@ -98,13 +99,13 @@ void SuppressBump(bool) noexcept { MissingDependency(); }
 void SetObjectTeam(unsigned char*,std::int32_t) noexcept { MissingDependency(); }
 // The plugin's jets: reached only by CheckDroneFrame's HeliFrame (testJets), unavailable elsewhere.
 bool testJets=false,testFliesItself=false;
-int jetFrames=0;
+int jetFrames=0,propellerFrames=0;
 bool SteelTideActive() noexcept { return false; }   // combined_arms.cpp: no Steel Tide here
 bool IsJet(const void*) noexcept { if(!testJets)MissingDependency();return testJets; }
 bool JetFliesItself(const void*) noexcept { if(!testJets)MissingDependency();return testFliesItself; }
 bool JetInLine(const float*,const float*,const void*) noexcept { MissingDependency();return false; }
 void JetFrame(unsigned char*) noexcept { if(!testJets)MissingDependency();++jetFrames; }
-void JetPropellers(unsigned char*) noexcept { if(!testJets)MissingDependency(); }
+void JetPropellers(unsigned char*) noexcept { if(!testJets)MissingDependency();++propellerFrames; }
 bool SupportRescueAt(const float*,wchar_t*,std::size_t) noexcept { MissingDependency();return false; }
 PluginBody BodyOf(const void*) noexcept { return PluginBody::none; }   // the input fixture models a stock heli
 bool IsSub(const void*) noexcept { MissingDependency();return false; }
@@ -307,11 +308,25 @@ void CheckDroneFrame() {
     profileOk=false;testJets=true;inputConfig.jetPilot=true;
     testFliesItself=true;jetFrames=0;JetPilotStep(drone);
     profileOk=true;HeliFrame(drone);
-    Check(jetFrames==1,"a launched drone with no one aboard is flown by JetFrame");
+    Check(jetFrames==1 && propellerFrames==1,"only the fixed-wing step flies a launched drone with empty seats");
+    remoteJet=drone;
+    JetPilotStep(drone);HeliFrame(drone);
+    Check(jetFrames==1 && propellerFrames==2,"a replica updates visuals without a second NPC flight step");
+    remoteJet=nullptr;JetPilotStep(drone);
+    Check(jetFrames==2 && propellerFrames==3,"returning authority resumes a single fixed-wing update");
     inputConfig.jetPilot=false;jetFrames=0;JetPilotStep(drone);
     Check(jetFrames==0,"JetPilot=0 keeps the drone unflown");
     inputConfig.jetPilot=true;testFliesItself=false;jetFrames=0;JetPilotStep(drone);
     Check(jetFrames==0,"a crewed jet with an empty pilot seat is not flown (no fabricated pilot)");
+    alignas(16) unsigned char pilot[edf::kHumanPlayer+1]{},ctrl[16]{};
+    Put<void*>(pilot,0,image+edf::kDummyRiderVtable);Put<int>(ctrl,8,1);
+    Put<void*>(seats,kSeatRider,pilot);Put<void*>(seats,kSeatRiderCtrl,ctrl);
+    Check(NpcDriver(drone),"the crewed aircraft fixture has an NPC at the controls");
+    remoteJet=drone;JetPilotStep(drone);
+    Check(jetFrames==0,"an NPC seat does not grant local flight authority over a replica");
+    remoteJet=nullptr;JetPilotStep(drone);HeliFrame(drone);
+    Check(jetFrames==1,"a local NPC pilot flies once across both dispatchers");
+    Put<void*>(seats,kSeatRider,nullptr);Put<void*>(seats,kSeatRiderCtrl,nullptr);
     profileOk=wasProfile;testJets=false;testFliesItself=false;
 }
 }  // namespace

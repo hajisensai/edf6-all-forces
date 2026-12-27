@@ -1,7 +1,8 @@
 //! The online gates (src/online_authority.h):
 //!   - the session / host / operator functions (0x7748F0, 0x784210, 0x630F90, 0x630DF0) are called for a decision only
 //!     from src/online_authority.cpp (and read by the NET probe, src/netprobe.cpp): no module asks them on its own;
-//!   - the stock RideAi (VehicleBase slot 50) is called only from SeatNpcRider, behind OnlineMaySeatNpc;
+//!   - plugins recruit through SeatNpcRider, behind OnlineMaySeatNpc. The fixed wing registers a slot 50 adapter
+//!     for native mission requests. Only an inactive adapter forwards to the stock implementation;
 //!   - AutoCrew (crew.cpp Crew) asks OnlineMaySeatNpc before it seats a driver;
 //!   - every plugin damage round (jet_bay.cpp ShellMake: the ram, the drill, the EMC, the gunship's guns, the Proteus) is
 //!     made with no damage except on the one machine where it counts (OnlineShotCounts; the player's own rounds marked,
@@ -61,6 +62,45 @@ pub fn native_bridge_code(rel: &str, code: &str) -> String {
     }
 }
 
+fn compact(code: &str) -> String {
+    Src::from_code(code.to_owned()).mask.split_whitespace().collect()
+}
+
+// A write to the private dispatch table is not a call. Permit only this
+// one write in Prepare, never another access in the same translation unit.
+fn ride_slot_ok(rel: &str, src: &Src) -> bool {
+    let access = re!(r"\[\s*kSlotRideAi\s*\]");
+    if rel != "src/aircraft_class.cpp" {
+        return !access.is_match(&src.mask);
+    }
+    let prepare = compact(src.body("bool Prepare()"));
+    access.find_iter(&src.mask).count() == 1
+        && precedes(&prepare, "auto**vp=tables.main+1;", ";vp[kSlotRideAi]=reinterpret_cast<void*>(&FixedWingRide);")
+}
+
+fn wing_crew_ok(src: &Src) -> bool {
+    let ride = compact(src.body("void __fastcall aircraft::FixedWingRide("));
+    let frame = compact(src.body("void MissionCrewVehicleFrame("));
+    ride == concat!("{if(!installed||!CrewInstalled()||!Cfg().enabled){",
+                    "reinterpret_cast<RideFn>(image+kStockRide)(v,spawned);return;}",
+                    "RequestRide(static_cast<unsignedchar*>(v),spawned);}")
+        && re!(r"\bfactory\s*\(").find_iter(&src.mask).count() == 1
+        && frame.contains("if(factory&&OnlineMaySeatNpc(v))e->dispatched=factory(v,e->restored);")
+}
+
+// The simulation call moved out of HeliFrame. The four-argument JetFrame
+// in booster.cpp only draws exhaust. No other one-argument call may fly a jet.
+fn jet_call_ok(rel: &str, src: &Src) -> bool {
+    if rel != "src/jet_dispatch.inc" {
+        return !re!(r"\bJetFrame\s*\([^,;{}]*\)\s*;").is_match(&src.mask);
+    }
+    let pilot = compact(src.body("void JetPilotStep(unsigned char* vehicle)"));
+    pilot.starts_with("{if(!IsJet(vehicle))return;")
+        && pilot.ends_with(concat!("if(!JetFliesItself(vehicle)&&!NpcDriver(vehicle))return;",
+                                  "if(Cfg().jetPilot&&OnlineRunsHere(vehicle))JetFrame(vehicle);}"))
+        && re!(r"\bJetFrame\s*\(").find_iter(&src.mask).count() == 1
+}
+
 pub fn run(r: &Repo) -> Res {
     let mut files = Vec::new();
     for folder in ["src", "common", "autoturret/src"] {
@@ -73,7 +113,8 @@ pub fn run(r: &Repo) -> Res {
             let own = has(&src.code).and_then(|_| has(&native_bridge_code(rel, &src.code)));
             r.expect(own.is_none(), format!("{rel}: calls {} itself; ask src/online_authority.h (InSession / OnlineHostOnly / IsOnlineAuthority)", own.unwrap_or("")));
         }
-        r.expect(!src.code.contains("[kSlotRideAi]"), format!("{rel}: calls the stock RideAi itself; seat NPC riders through SeatNpcRider (online_authority.h)"));
+        r.expect(ride_slot_ok(rel, &src), format!("{rel}: only the private FixedWingRide table assignment may access slot RideAi"));
+        r.expect(jet_call_ok(rel, &src), format!("{rel}: only JetPilotStep may call JetFrame, after the pilot and OnlineRunsHere gates"));
         r.expect(!re!(r"\bIsRoomHost\b").is_match(&src.code), format!("{rel}: IsRoomHost is back; ask OnlineHostOnly (online_authority.h)"));
     }
     ride_ai(r)?;
@@ -90,6 +131,8 @@ pub fn run(r: &Repo) -> Res {
 }
 
 fn ride_ai(r: &Repo) -> Res {
+    r.expect(wing_crew_ok(r.src("src/mission_crew.cpp")?.as_ref()),
+             "src/mission_crew.cpp: active fixed wings must recruit through the authority-gated crew factory");
     r.expect(precedes(r.src("src/online_authority.cpp")?.body("bool SeatNpcRider("), "OnlineMaySeatNpc(", "NpcRequestCrew("),
              "src/online_authority.cpp SeatNpcRider: real crew recruitment is not behind OnlineMaySeatNpc");
     r.expect(precedes(r.src("src/crew.cpp")?.body("void Crew(unsigned char* vehicle,int cls)"), "OnlineMaySeatNpc(vehicle)", "SeatNpcRider("),
@@ -147,6 +190,9 @@ fn damage(r: &Repo) -> Res {
 
 fn heli(r: &Repo) -> Res {
     let heli = r.src("src/heli.cpp")?;
+    let rotor = compact(heli.body("void HeliFrame(unsigned char* vehicle)"));
+    r.expect(rotor.starts_with("{if(IsJet(vehicle))return;") && !rotor.contains("JetPilotStep(") && !rotor.contains("JetFrame("),
+             "src/heli.cpp HeliFrame: rotor dispatch must reject fixed wings before touching pilot state");
     r.expect(precedes(heli.body("void HeliFrame(unsigned char* vehicle)"), "Replica(vehicle)", "Fly("), "src/heli.cpp HeliFrame: the NPC pilot flies before the replica test");
     r.expect(heli.body("void Fly(Heli& h,unsigned char* v,bool playerAboard)").contains("MirrorStick(v,c);"), "src/heli.cpp Fly: the pilot's input is not put on seat 0's stick (MirrorStick)");
     r.expect(heli.body("bool Replica(unsigned char* v)").contains("OnlineRunsHere(v)"), "src/heli.cpp Replica: does not ask OnlineRunsHere");
@@ -162,11 +208,15 @@ fn heli(r: &Repo) -> Res {
 
 /// Per-frame plugin work on another machine's object: each must ask the gate first (file, function, the gate's call).
 fn frames(r: &Repo) -> Res {
+    let jets = r.src("src/jet.cpp")?;
+    let vehicle = jets.body("void JetVehicle(unsigned char* v)");
+    r.expect(jets.code.contains("#include \"jet_dispatch.inc\"") && vehicle.contains("JetPilotStep(v)")
+                 && r.exists("src/jet_dispatch.inc")?,
+             "src/jet.cpp JetVehicle: fixed-wing input must use the checked JetPilotStep");
     for (rel, head, gate, work) in [
         ("src/shield.cpp", "void ShieldVehicle(unsigned char* v)", "OnlineRunsHere(v)", "kSetLinVel"),
         ("src/ground.cpp", "void GroundFrame(unsigned char* vehicle)", "OnlineRunsHere(vehicle)", "Drive("),
         ("src/carrierlaser.cpp", "bool Start(Ship& s,const Carriers& live,ULONGLONG ms)", "IsOnlineAuthority(s.ship)", "s.carrier="),
-        ("src/heli.cpp", "void HeliFrame(unsigned char* vehicle)", "OnlineRunsHere(vehicle))JetFrame(", "JetFrame("),
     ] {
         r.expect(precedes(r.src(rel)?.body(head), gate, work), format!("{rel} {head}: {work} runs without {gate} before it"));
     }
@@ -244,4 +294,52 @@ fn player(r: &Repo) -> Res {
     r.expect(seat.body("bool IsPlayer(").contains("!RemoteRider(human)"), "common/seat.cpp IsPlayer: another machine's player counts as this machine's");
     r.expect(!re!(r"\bkOnline\b").is_match(&r.src("src/seatswitch.cpp")?.code), "src/seatswitch.cpp: its own session check is back; ask InSession");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_table_write_does_not_exempt_calls_or_another_table() {
+        let write = "bool Prepare() {auto** vp=tables.main+1; vp[kSlotRideAi]=reinterpret_cast<void*>(&FixedWingRide);}";
+        let file = "src/aircraft_class.cpp";
+        assert!(ride_slot_ok(file, &Src::new(write)));
+        assert!(!ride_slot_ok("src/crew.cpp", &Src::new(write)));
+        for bad in [write.replace("tables.main", "stock"), write.replace("FixedWingRide", "StockRide"),
+                    format!("{write}\nvoid Bad() {{ vp[ kSlotRideAi ](v,true); }}")] {
+            assert!(!ride_slot_ok(file, &Src::new(&bad)));
+        }
+    }
+
+    #[test]
+    fn only_an_inactive_wing_can_replay_ride_and_seating_requires_authority() {
+        let mission = concat!("void __fastcall aircraft::FixedWingRide(void* v,bool spawned) noexcept {",
+                              "if(!installed || !CrewInstalled() || !Cfg().enabled) {",
+                              "reinterpret_cast<RideFn>(image+kStockRide)(v,spawned);return;}",
+                              "RequestRide(static_cast<unsigned char*>(v),spawned);}",
+                              "void MissionCrewVehicleFrame(unsigned char* v) {",
+                              "if(factory && OnlineMaySeatNpc(v))e->dispatched=factory(v,e->restored);}");
+        assert!(wing_crew_ok(&Src::new(mission)));
+        for bad in [mission.replace("!installed", "installed"), mission.replace(" && OnlineMaySeatNpc(v)", ""),
+                    mission.replace("OnlineMaySeatNpc(v)", "OnlineMaySeatNpc(other)"),
+                    format!("{mission} void Bad() {{ factory (v,true); }}")] {
+            assert!(!wing_crew_ok(&Src::new(&bad)));
+        }
+    }
+
+    #[test]
+    fn an_ungated_or_duplicate_jet_update_fails() {
+        let file = "src/jet_dispatch.inc";
+        let step = concat!("void JetPilotStep(unsigned char* vehicle) noexcept {if(!IsJet(vehicle))return;",
+                           "if(!JetFliesItself(vehicle) && !NpcDriver(vehicle))return;",
+                           "if(Cfg().jetPilot && OnlineRunsHere(vehicle))JetFrame(vehicle);}");
+        assert!(jet_call_ok(file, &Src::new(step)));
+        assert!(!jet_call_ok("src/heli.cpp", &Src::new(step)));
+        for bad in [step.replace("&& OnlineRunsHere(vehicle)", ""), step.replace("&& OnlineRunsHere", "|| OnlineRunsHere"),
+                    step.replace("OnlineRunsHere(vehicle)", "OnlineRunsHere(other)"),
+                    step.replace("!NpcDriver(vehicle)", "false"), format!("{step} void Bad() {{ JetFrame (v); }}")] {
+            assert!(!jet_call_ok(file, &Src::new(&bad)));
+        }
+    }
 }

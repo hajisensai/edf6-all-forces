@@ -16,7 +16,8 @@ bool deploying=false;
 bool CombinedArmsHoldsKeys() noexcept {return deploying;}
 bool alreadyCrewed=false;
 bool NpcDriver(const unsigned char*) noexcept {return alreadyCrewed;}
-bool OnlineMaySeatNpc(const void*) noexcept {return true;}
+bool canSeat=true;
+bool OnlineMaySeatNpc(const void*) noexcept {return canSeat;}
 }
 namespace {
 int requests=0,checks=0;
@@ -107,7 +108,13 @@ int main() {
  Check(stockRides==2 && !preparations && !MissionAiVehicle(vehicle),"inactive wing uses stock RideAi without recording plugin intent");
  MissionCrewVehicleFrame(vehicle);
  Check(!preparations && !requests,"ordinary player wing has no automatic mission crew");
+ canSeat=false;
  wingRide(vehicle,true);MissionCrewVehicleFrame(vehicle);MissionCrewVehicleFrame(vehicle);
- Check(stockRides==2 && preparations==1 && requests==1 && MissionAiVehicle(vehicle),"wing handles one explicit mission request through its own table");
+ Check(stockRides==2 && preparations==1 && !requests && !entries[0].dispatched && MissionAiVehicle(vehicle),
+       "a replica retains the mission request without seating a pilot or invoking stock RideAi");
+ canSeat=true;
+ MissionCrewVehicleFrame(vehicle);MissionCrewVehicleFrame(vehicle);
+ Check(stockRides==2 && preparations==1 && requests==1 && MissionAiVehicle(vehicle),
+       "authority takes the pending wing request exactly once through its own table");
  VirtualFree(image,0,MEM_RELEASE);std::printf("mission_crew: %d checks passed\n",checks);
 }

@@ -26,7 +26,8 @@ void ForgetAircraftPayload(const void*) noexcept { if(payloadScenario)++payloadF
 bool AiGunner(const unsigned char*,const unsigned char*) noexcept { return false; }
 bool NpcDriver(const unsigned char* v) noexcept { return v && SeatCount(v)>0 && SeatRider(SeatAt(const_cast<unsigned char*>(v),0))==Rider::other; }
 bool JetFliesItself(const void*) noexcept { return false; }   // the recovered aircraft are crewed ones, no launched drone
-bool DreadnoughtTakesBack(const unsigned char*) noexcept { return false; }   // no dreadnought in these scenes
+const unsigned char* atBayMouth=nullptr;
+bool DreadnoughtTakesBack(const unsigned char* v) noexcept { return v && v==atBayMouth; }
 
 bool ReadRound(const unsigned char*,RoundModel*) noexcept {return false;}
 bool RoundLands(const unsigned char*,const RoundModel&,const float*,const float*,float,float*,float*) noexcept {return false;}
@@ -279,6 +280,19 @@ void CheckSplitEjections() {
               "board holds exactly the native seat's local soldier");
         TakeControls(j,v[i]);
     };
+    prepare(0);
+    atBayMouth=v[0];
+    Leave(jets[0],v[0],100.f,true,"hangar transfer");
+    Check(bailouts[0].state==Eject::none && !bailouts[0].owner.soldier,
+          "the hangar puts its live pilot aboard without starting an ejection");
+    prepare(0);v[0][kDead]=1;
+    Leave(jets[0],v[0],100.f,true,"shot down at the hangar");
+    Check(bailouts[0].state==Eject::pending,"a destroyed fighter cannot hand its pilot back to the hangar");
+    v[0][kDead]=0;
+    prepare(0);
+    Leave(jets[0],v[0],kNoGround,false,"fighter removed");
+    Check(bailouts[0].state==Eject::pending,"a removed airborne fighter still ejects its pilot");
+    atBayMouth=nullptr;
     prepare(0);prepare(1);
     Put<void*>(SeatAt(v[0],1),kSeatRider,h[1]);Put<void*>(SeatAt(v[0],1),kSeatRiderCtrl,ctrl[3]);
     Check(!AboardElsewhere(v[0],0,jets[0].pilot),"another local gunner cannot hide pilot exit");
@@ -365,6 +379,20 @@ int main() {
     ResetJet(j);j.phase=Phase::rolling;j.throttle=0.4f;j.vel[2]=j.kind->rotate+10.0f;
     Ground(j,recoveryVehicle,stick,1.0f,1.0f/60.0f);
     Check(j.phase==Phase::air,"manual rotation at partial power still works");
+    const auto roll=[&](float throttle,float speed) {
+        ResetJet(j);j.phase=Phase::rolling;j.throttle=throttle;j.vel[2]=speed;
+        Ground(j,recoveryVehicle,stick,1.0f,1.0f/60.0f);
+        return j.phase;
+    };
+    const float rotate=j.kind->rotate;
+    Check(roll(.02f,rotate+10.f)==Phase::rolling,"the idle throttle boundary does not request lift");
+    testGearDown=false;
+    Check(roll(1.f,rotate+10.f)==Phase::rolling,"a belly slide cannot become a takeoff");
+    testGearDown=true;
+    SetWorldDatum(5000.f);
+    Check(roll(1.f,rotate*1.1f)==Phase::rolling,"high runway wheel speed alone cannot rotate a wing");
+    Check(roll(1.f,rotate/atmo::At(5000.f).root+8.f)==Phase::air,"high runway rotates at equivalent speed");
+    SetWorldDatum(0.f);
     ResetJet(j);j.phase=Phase::rolling;j.throttle=0.4f;j.vel[2]=j.kind->rotate+kAutoRotate+10.0f;
     Ground(j,recoveryVehicle,Stick{},1.0f,1.0f/60.0f);
     Check(j.phase==Phase::rolling,"automatic rotation still requires its original power threshold");
