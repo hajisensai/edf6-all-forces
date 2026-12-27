@@ -22,6 +22,20 @@ constexpr D3D11_INPUT_ELEMENT_DESC input[]={
 struct Vertex {float position[3],weight[4];signed char joints[4];};
 static_assert(sizeof(Vertex)==32);
 bool Logic() {
+    Sequence sequence{};
+    int lists[2]{};
+    REQUIRE(!sequence.Advance(lists,0,DispatchKind::actor));
+    REQUIRE(sequence.Consume(0));REQUIRE(!sequence.Consume(0));
+    REQUIRE(sequence.Advance(lists,0,DispatchKind::queue));
+    REQUIRE(!sequence.Consume(0));
+    REQUIRE(sequence.Advance(lists,0,DispatchKind::actor));REQUIRE(sequence.Consume(0));
+    REQUIRE(!sequence.Advance(lists+1,0,DispatchKind::actor));
+    REQUIRE(!sequence.Advance(lists+1,3,DispatchKind::actor));
+    REQUIRE(!sequence.Consume(0));REQUIRE(!sequence.Consume(3));
+    REQUIRE(!sequence.Advance(lists+1,3,DispatchKind::other));
+    REQUIRE(!sequence.Advance(lists+1,3,DispatchKind::actor));
+    REQUIRE(!sequence.Advance(nullptr,3,DispatchKind::actor));REQUIRE(!sequence.Consume(3));
+    REQUIRE(!sequence.Advance(lists,1,DispatchKind::actor));REQUIRE(!sequence.Consume(1));
     const Layout rigid=Layout::Read(input,1),skin=Layout::Read(input,3);
     REQUIRE(rigid.Valid(Kind::rigid,12));
     REQUIRE(!rigid.Valid(Kind::rigid,11) && !rigid.Valid(Kind::skin1,32));
@@ -199,6 +213,35 @@ struct Rig {
         REQUIRE(dc->GetData(downstream.Get(),&samples,sizeof(samples),0)==S_OK);
         return true;
     }
+    bool Burst(bool shadow) {
+        REQUIRE(Surface(shadow,false));
+        for(UINT i=0;i<10;++i){Bind(1.f,i);dc->DrawIndexed(3,0,0);}
+        std::vector<float> stock,actual;
+        UINT64 samples=0,visible=0;
+        REQUIRE(After());REQUIRE(Read(stock,samples));REQUIRE(samples);
+        unsigned native=0,reused=0;
+        // No intermediate readback. The DX11 wait precedes the next
+        // upload into the same D32, even when slots 1..3 are in flight.
+        for(UINT frame=0;frame<12;++frame) {
+            Stats s{};
+            const bool submit=renderer.Begin(dc.Get(),false,s);
+            if(!submit)REQUIRE(s.error==DXGI_ERROR_WAS_STILL_DRAWING);
+            for(UINT i=0;i<10;++i) {
+                Bind(frame%2 ? 1.f : .31f,i);
+                if(submit){REQUIRE(renderer.Capture(3,s));}else dc->DrawIndexed(3,0,0);
+            }
+            if(submit) {
+                renderer.End(s);
+                REQUIRE(!s.failure && s.copiedDepth && !s.replayed);
+                ++native;reused+=s.reusedDepth;
+            }
+        }
+        REQUIRE(After());REQUIRE(Read(actual,visible));REQUIRE(samples==visible);
+        REQUIRE(std::memcmp(stock.data(),actual.data(),stock.size()*sizeof(float))==0);
+        REQUIRE(native>=4 && reused+1>=native);
+        std::printf("mesh12 asynchronous array=%d native=%u reused=%u\n",shadow,native,reused);
+        return true;
+    }
     bool Run(bool shadow,bool shared,float clear) {
         REQUIRE(Surface(shadow,shared));
         for(UINT i=0;i<10;++i){Bind(clear,i);dc->DrawIndexed(3,0,0);}
@@ -245,6 +288,7 @@ int main(int argc,char** argv) {
         if(!rig.Init(!std::strcmp(argv[1],"--hardware")))return 2;
         for(bool shadow:{false,true})for(bool shared:{false,true})for(float clear:{1.f,.31f,0.f})
             if(!rig.Run(shadow,shared,clear))return 3;
+        for(bool shadow:{false,true})if(!rig.Burst(shadow))return 4;
     }
     std::puts("mesh12 ok");
     return 0;

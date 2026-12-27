@@ -158,6 +158,7 @@ struct Target {
     ComPtr<ID3D11Texture2D> real,copy,returned;
     ComPtr<ID3D12Resource> gpu;
     UINT width=0,height=0,slice=0;
+    bool reused=false;
 };
 struct Slot {
     ComPtr<ID3D12CommandAllocator> allocator;
@@ -334,11 +335,15 @@ struct Renderer::Impl {
         // the D3D12 queue. Only an isolated whole-slice transfer is shared.
         desc.ArraySize=1;desc.MiscFlags=post12::kSharedFlags;
         desc.BindFlags=D3D11_BIND_DEPTH_STENCIL|D3D11_BIND_SHADER_RESOURCE;
-        const auto& slot=slots[serial%slots.size()];
-        if(slot.transfer) {
+        // Slots retire allocator, descriptors and resource *references*.
+        // They need not allocate separate copies of the same size. This
+        // immediate context queues each return copy after Wait(done[n])
+        // and before the next inbound copy and Signal(ready[n+1]).
+        for(const auto& slot:slots)if(slot.transfer) {
             D3D11_TEXTURE2D_DESC cached{};slot.transfer->GetDesc(&cached);
-            if(cached.Width==desc.Width && cached.Height==desc.Height)target.copy=slot.transfer;
+            if(cached.Width==desc.Width && cached.Height==desc.Height){target.copy=slot.transfer;break;}
         }
+        target.reused=target.copy!=nullptr;
         if(!target.copy) {
             MESH12_CHECK(host->CreateTexture2D(&desc,nullptr,&target.copy),"isolated depth");
             if(!post12::AttachShared(target.copy.Get()))return Fail(s,"isolated share");
@@ -717,7 +722,7 @@ void Renderer::End(Stats& s,bool cancel) noexcept {
     if(!state_ || !state_->active)return;
     auto& r=*state_;
     if(!r.draws.empty()) {
-        s.width=r.target.width;s.height=r.target.height;s.slice=r.target.slice;
+        s.width=r.target.width;s.height=r.target.height;s.slice=r.target.slice;s.reusedDepth=r.target.reused;
         if(r.Distribution(s) && !cancel && !r.Submit(s) && s.executed)r.broken=true;
         if(!s.copiedDepth && !r.proof){r.Replay();s.replayed=true;}
     }

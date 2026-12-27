@@ -44,12 +44,32 @@ void TagVertex(ID3D11VertexShader* vs,const void* data,SIZE_T length) noexcept;
 void TagPixel(ID3D11PixelShader* ps,const void* data,SIZE_T length) noexcept;
 void TagLayout(ID3D11InputLayout* ia,const D3D11_INPUT_ELEMENT_DESC* elements,UINT count) noexcept;
 
+// Only an audited direct AnimationModel submission can open or
+// extend a run. Pure queue appends have no depth writes. A ticket
+// is consumed by exactly one LOD and must not leak to nested draws.
+enum class DispatchKind { actor,queue,other };
+struct Sequence {
+    const void* list=nullptr;
+    int stage=-1;
+    bool next=false;
+    bool Advance(const void* commander,int pass,DispatchKind action) noexcept {
+        const bool eligible=commander && (pass==0 || pass==3) && action!=DispatchKind::other;
+        const bool continues=eligible && list==commander && stage==pass;
+        list=eligible ? commander : nullptr;stage=eligible ? pass : -1;
+        next=eligible && action==DispatchKind::actor;
+        return continues;
+    }
+    bool Consume(int pass) noexcept {
+        const bool active=next && pass==stage;
+        next=false;return active;
+    }
+};
 struct Stats {
     const char* failure=nullptr;
     HRESULT error=S_OK;
     UINT draws=0,indices=0,kinds=0,bytes=0,width=0,height=0,slice=0,changed11=0,changed12=0,different=0;
     UINT x=0,y=0,reference=0,candidate=0;
-    bool executed=false,replayed=false,compared=false,copiedDepth=false;
+    bool executed=false,replayed=false,compared=false,copiedDepth=false,reusedDepth=false;
     bool Exact() const noexcept {
         return !failure && executed && compared && changed11 && changed12 && !different;
     }
@@ -60,7 +80,7 @@ public:
     ~Renderer() noexcept;
     Renderer(const Renderer&)=delete;
     Renderer& operator=(const Renderer&)=delete;
-    // Only one contiguous run in one native Model_DrawLod. Begin never
+    // Only one contiguous run of audited native LODs. Begin never
     // waits for a busy allocator. A false Capture leaves this draw to
     // the caller, who must End any earlier run before proceeding.
     bool Begin(ID3D11DeviceContext* dc,bool proof,Stats& stats) noexcept;
