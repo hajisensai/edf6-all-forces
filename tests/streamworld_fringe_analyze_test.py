@@ -116,7 +116,17 @@ class NativeConsumers(unittest.TestCase):
         text = header+proof+submit
         self.assertTrue(colour_consumer(text,'MESHCOLOR12','native')['verified'])
         self.assertTrue(colour_consumer(header.replace('publish=1','publish=0')+proof,'MESHCOLOR12','proof')['verified'])
-        for bad in (header+submit,header+proof,text.replace('depth=17/17','depth=17/0'),
+        changed = ('MESHCOLOR12 rebind view=9 ordinal=3 reason=texture captured=3 replayed=3 generation=1\n')
+        next_proof = proof.replace('view=7','view=10')
+        next_draw = submit.replace('view=8','view=11').replace('batches=1','batches=2')
+        result = colour_consumer(text+changed+next_proof+next_draw,'MESHCOLOR12','native')
+        self.assertTrue(result['verified'])
+        self.assertEqual(result['renewed'],1)
+        for bad in (text+changed, text+changed+next_draw, text+changed+next_proof,
+                    text+changed.replace('replayed=3','replayed=2')+next_proof+next_draw,
+                    text+changed+next_proof.replace('delta=0','delta=1')+next_draw,
+                    text+changed+next_proof+submit,
+                    header+submit,header+proof,text.replace('depth=17/17','depth=17/0'),
                     text.replace('bytes=331776000','bytes=0'),text.replace('delta=0','delta=1'),
                     text.replace('mask=00','mask=04'),text.replace('coverage=781','coverage=0'),
                     text.replace('shared=7F','shared=FF'),text.replace('directDepth=0','directDepth=1'),

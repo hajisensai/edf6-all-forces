@@ -61,6 +61,9 @@ def colour_consumer(text: str, prefix: str, requested: str) -> dict:
     publish = 'fullscreen submitted=' if is_ui else 'submitted '
     active,approved = False,False
     proved_source = None
+    generations = []
+    last_view = 0
+    renewed, pending = 0, False
     attempts = 0
     started = 0
     for line in text.splitlines():
@@ -82,6 +85,16 @@ def colour_consumer(text: str, prefix: str, requested: str) -> dict:
                 if (stats.get('native',0)>stats.get('draws',0) or stats.get('nativeIndices',0)>stats.get('indices',0)
                         or stats.get('full',0)>stats.get('requests',0)):
                     issues.append('inconsistent coverage')
+            elif not is_ui and body.startswith('rebind '):
+                taken,restored,number,view = (int(v[k]) for k in ('captured','replayed','generation','view'))
+                if (not active or not approved or pending or requested!='native' or number!=len(generations)+1 or
+                        view<last_view or taken<0 or restored!=taken):
+                    issues.append('unverified geometry or texture replacement')
+                generations.append(dict(number=number,view=view,captured=taken,replayed=restored,
+                                        reason=v.get('reason','unknown')))
+                approved=False
+                pending=True
+                last_view=view
             elif body.startswith('proof '):
                 attempts+=1
                 approved = False
@@ -107,6 +120,9 @@ def colour_consumer(text: str, prefix: str, requested: str) -> dict:
                                     0<coverage<=size==width*height*(colour_bytes+z_bytes))
                 else:
                     width,height = map(int,v['size'].split('x'))
+                    if int(v['view'])<last_view:
+                        issues.append('out-of-order model colour proof')
+                    last_view=int(v['view'])
                     size,coverage = int(v['bytes']),int(v['coverage'])
                     left,right = map(int,v['depth'].split('/'))
                     if v['qualified']=='1':
@@ -131,6 +147,14 @@ def colour_consumer(text: str, prefix: str, requested: str) -> dict:
                         issues.append('invalid mask handoff')
                 elif (v['shared']!='7F' or v['directDepth']!='0' or int(v['draws'])<=0 or int(v['indices'])<=0):
                     issues.append('invalid model colour handoff')
+                if not is_ui:
+                    view = int(v['view'])
+                    if view<last_view or (submitted and count<=submitted[-1]):
+                        issues.append('unordered native model publication')
+                    if pending and approved:
+                        renewed+=1
+                        pending=False
+                    last_view=view
                 submitted.append(count)
             elif body.startswith('stopped '):
                 issues.append('native publishing stopped')
@@ -143,11 +167,13 @@ def colour_consumer(text: str, prefix: str, requested: str) -> dict:
         issues.append('missing nonempty colour evidence')
     if requested=='native' and not submitted:
         issues.append('no actual native submissions')
+    if not is_ui and (pending or renewed!=len(generations)):
+        issues.append('material changed without fresh proof and resumption')
     if requested=='inspect' and not stats.get('draws'):
         issues.append('no observed draws')
     return dict(verified=not issues,problems=[f'{prefix} {e}' for e in sorted(set(issues))],
                 mode=requested,proofs=proofs,attempts=attempts,reports=len(submitted),last=submitted[-1] if submitted else 0,
-                stats=stats)
+                stats=stats,rebinds=generations,renewed=renewed)
 
 
 def field_batch_evidence(text: str) -> dict:
