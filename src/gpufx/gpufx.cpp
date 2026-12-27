@@ -2697,10 +2697,11 @@ void ShotEnd(unsigned char* weapon,const PendingShot& shot,bool completed) noexc
 }
 
 bool StrikeLayersEnabled() noexcept { return optLayers.load(std::memory_order_relaxed); }
-void QueueStrike(const float* point,const float* normal,const float* velocity,bool armour,bool heavy) noexcept {
+void QueueStrike(const float* point,const float* normal,const float* velocity,bool armour,bool heavy,bool ricochet) noexcept {
     contact::Strike hit{};
     if(!StrikeLayersEnabled() || !contact::Capture(hit,point,normal,velocity,armour,heavy))return;
     AcquireSRWLockExclusive(&eventLock);
+    hit.ricochet=ricochet;
     if(!strikeQueue.Add(hit))layerQueueFull.fetch_add(1,std::memory_order_relaxed);
     ReleaseSRWLockExclusive(&eventLock);
 }

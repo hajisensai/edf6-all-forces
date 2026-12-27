@@ -10,7 +10,7 @@ constexpr int kAir=-1;
 constexpr int kMaxStrikes=32;
 struct Strike {
     float pos[3]{},normal[3]{},incoming[3]{};
-    bool armour=false,heavy=false;
+    bool armour=false,heavy=false,ricochet=false;
 };
 
 inline float Dot(const float* a,const float* b) noexcept { return a[0]*b[0]+a[1]*b[1]+a[2]*b[2]; }
@@ -42,7 +42,7 @@ struct Queue {
             const auto& h=hits[i];
             const float x=h.pos[0]-s.pos[0],y=h.pos[1]-s.pos[1],z=h.pos[2]-s.pos[2];
             if(x*x+y*y+z*z<0.16f && h.armour==s.armour && Dot(h.normal,s.normal)>0.8f) {
-                if(s.heavy && !h.heavy)hits[i]=s;
+                if(!h.ricochet && (s.ricochet || (s.heavy && !h.heavy)))hits[i]=s;
                 return true;
             }
         }
@@ -123,16 +123,19 @@ int Emit(P& pool,const LayerDescs& layers,const JetWashDescs& wash,Rng& rng,
     float a[3],b[3],pos[3];
     layers_detail::Across(hit.normal,a,b);
     for(int k=0;k<3;++k)pos[k]=hit.pos[k]+0.055f*hit.normal[k];
-    const int count=1+static_cast<int>((hard ? 5.0f : 3.0f)*size*std::clamp(lod,0.0f,1.0f));
+    const int count=1+static_cast<int>((hit.ricochet ? 9.0f : hard ? 5.0f : 3.0f)*size*std::clamp(lod,0.0f,1.0f));
     int made=0;
     for(int i=0;i<count;++i) {
         const float t=6.2831853f*(static_cast<float>(i)+rng.Unit())/static_cast<float>(count);
         const float lift=rng.Range(1.4f,wet ? 7.0f : 4.8f);
         const float spread=rng.Range(0.8f,hard ? 5.0f : 2.0f);
+        // Retain a short contact fan and throw the other sparks down the outgoing path.
+        const float streak=hit.ricochet && i%3!=2 ? rng.Range(16.f,38.f) : 0.f;
         float v[3];
         for(int k=0;k<3;++k) {
             const float tangent=hit.incoming[k]-facing*hit.normal[k];
-            v[k]=lift*hit.normal[k]+spread*(std::cos(t)*a[k]+std::sin(t)*b[k])+(hard ? 8.0f : 1.5f)*tangent;
+            v[k]=lift*hit.normal[k]+spread*(std::cos(t)*a[k]+std::sin(t)*b[k])+
+                 (streak>0 ? streak*(tangent-facing*hit.normal[k]) : (hard ? 8.0f : 1.5f)*tangent);
         }
         const int desc=wet ? wash.spray : hard ? wash.spark : i ? layers.debris : wash.dust[material];
         const float scale=wet ? 0.38f : hard ? 0.78f : i ? 0.34f : 0.46f;

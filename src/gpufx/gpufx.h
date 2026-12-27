@@ -42,7 +42,7 @@ void QueueModelPuff(const ModelPuffEvent& e) noexcept;
 // Non-explosive solid rounds only, from the shared HitSeen recorder. Copy vectors
 // before taking any lock. Only the game thread looks up the map's surface.
 bool StrikeLayersEnabled() noexcept;
-void QueueStrike(const float* point,const float* normal,const float* velocity,bool armour,bool heavy) noexcept;
+void QueueStrike(const float* point,const float* normal,const float* velocity,bool armour,bool heavy,bool ricochet=false) noexcept;
 struct ShotEvent {
     float pos[3];        // the muzzle
     float dir[3];        // the bore (unit)

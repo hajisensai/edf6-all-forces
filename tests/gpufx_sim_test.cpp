@@ -306,6 +306,10 @@ static void Layers() {
         CHECK(queue.Add(hit));
         hit.heavy=true;
         CHECK(queue.Add(hit) && queue.count==1 && queue.hits[0].heavy);
+        hit.ricochet=true;
+        CHECK(queue.Add(hit) && queue.count==1 && queue.hits[0].ricochet);
+        hit.ricochet=false;
+        CHECK(queue.Add(hit) && queue.hits[0].ricochet);
         for(int i=1;i<contact::kMaxStrikes;++i){hit.pos[0]=static_cast<float>(i);CHECK(queue.Add(hit));}
         hit.pos[0]=99.0f;
         CHECK(!queue.Add(hit));
