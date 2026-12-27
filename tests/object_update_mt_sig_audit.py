@@ -71,7 +71,7 @@ def function_of(at: int) -> tuple[int, int] | None:
 
 # fingerprints
 ranges = re.findall(r'\{(0x[0-9A-Fa-f]+),(0x[0-9A-Fa-f]+),(0x[0-9A-Fa-f]+)ull\}', src)
-check(len(ranges) == 9, f'{len(ranges)} code ranges in the header')
+check(len(ranges) == 13, f'{len(ranges)} code ranges in the header')
 for b, e, h in ranges:
     check(fnv(int(b, 16), int(e, 16)) == int(h, 16), f'fingerprint EDF+{b}..{e}')
 
@@ -93,6 +93,23 @@ for site, before in (('kRegisterInsect', 0x4A9835), ('kRegisterHuman', 0x57580D)
                      ('kRegisterBattery', 0x4D1E31), ('kRegisterAttachment', 0x4D4DAE)):
     check(call_target(before) == consts['kPhysicsToBones'], f'0x6EDCA0 before {site}')
     check(function_of(before) == function_of(consts[site]), f'{site} and its 0x6EDCA0 in one function')
+# HumanoidBase and HumanoidPartsBreak invoke one multi-model loop.
+# Its main piece has an optional 0x116C700, not a mandatory 0x6EDCA0.
+for site, lea, source in (('kRegisterHumanoid', '488d8b00050000', 0x496B30),
+                          ('kRegisterPiece', '488d8e00050000', 0x496BAD),
+                          ('kRegisterMonster', '488d8fa00d0000', 0x4BD100)):
+    at = consts[site]
+    check(img[at-7:at] == bytes.fromhex(lea), f'{site} container displacement')
+    check(function_of(at)[0] == source and call_target(at) == consts['kBonesToProxies'], f'{site} target')
+for caller, source in ((0x472AC1, 0x470D10), (0x489733, 0x489700)):
+    check(function_of(caller)[0] == source and call_target(caller) == 0x496B30, 'model loop slot-5 owner')
+for at in (0x496C5F, 0x4BD364):
+    check(call_target(at) == consts['kPhysicsToBones'], 'physics read precedes the captured pose')
+for at in (0x496C88, 0x4BD374):
+    check(call_target(at) == 0x1100B90, 'skeleton update precedes the captured pose')
+check(call_target(0x472AE2) == call_target(0x4BD39E) == 0x6C7700, 'post-pose bone readers')
+check(call_target(0x472B02) == call_target(0x489752) == 0x118A1B0, 'deletion still passes a flush gate')
+
 # the node pose call native_body_math redirects (and the commit keeps its prefetch)
 check(call_target(0x6EDC0C) == consts['kSetNodeMatrix'], '0x6EDC0C calls 0x109B50')
 tail = [at for at in range(0x6EDC11, 0x6EDC92 - 4) if img[at] == 0xE8 and

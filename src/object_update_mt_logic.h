@@ -57,6 +57,16 @@ constexpr unsigned kRegisterInsect=0x4A985C; // InsectBase：call 0x6ED800（rcx
 constexpr unsigned kRegisterHuman=0x57584E;  // HumanBase：call 0x6ED800（rcx = rsi+0xD90）
 // MovingFortress_Battery::slot5 and its attached models. Both follow
 // PhysicsToBones -> skeleton propagation -> BonesToProxies.
+// 0x496B30 runs from HumanoidBase and detached HumanoidPartsBreak
+// slot 5. The first and each following model have distinct +0x500
+// containers at 0x710 stride. MonsterBase slot 5 has its own +0xDA0.
+constexpr unsigned kRegisterHumanoid=0x496B98,kRegisterPiece=0x496CAB,kRegisterMonster=0x4BD392;
+constexpr CodeRange kHumanoidPath[]{
+    {0x496B30,0x496CE6,0xDC84DC057E4DBCD2ull},
+    {0x472AAF,0x472B08,0xF1F54E4542E03F20ull},
+    {0x489725,0x489757,0xA9718F63552907E5ull},
+};
+constexpr CodeRange kMonsterPath{0x4BD344,0x4BD3C6,0xCBEDDE10DB4AB16Aull};
 constexpr unsigned kRegisterBattery=0x4D1E4E,kRegisterAttachment=0x4D4DD5;
 constexpr unsigned char kCallBattery[]{0xE8,0xAD,0xB9,0x21,0x00};
 constexpr unsigned char kCallAttachment[]{0xE8,0x26,0x8A,0x21,0x00};
@@ -158,14 +168,17 @@ template<class T> inline T At(const void* p,std::size_t off) noexcept {T v;std::
 
 // 原版的合成：row_i = ((b[4i]·R0 + b[4i+1]·R1) + b[4i+2]·R2) + b[4i+3]·R3，R = 骨骼 +0xB0..+0xEF。
 // 原版先算 b[4i+1]·R1 再加 b[4i]·R0，加法可交换，逐位相同。
-inline void Compose(const float* bind,const unsigned char* bone,__m128* m) noexcept {
-    const __m128 r0=_mm_loadu_ps(reinterpret_cast<const float*>(bone+0xB0)),r1=_mm_loadu_ps(reinterpret_cast<const float*>(bone+0xC0));
-    const __m128 r2=_mm_loadu_ps(reinterpret_cast<const float*>(bone+0xD0)),r3=_mm_loadu_ps(reinterpret_cast<const float*>(bone+0xE0));
+inline void ComposeRows(const float* bind,const unsigned char* bone,__m128* m) noexcept {
+    const __m128 r0=_mm_loadu_ps(reinterpret_cast<const float*>(bone)),r1=_mm_loadu_ps(reinterpret_cast<const float*>(bone+16));
+    const __m128 r2=_mm_loadu_ps(reinterpret_cast<const float*>(bone+32)),r3=_mm_loadu_ps(reinterpret_cast<const float*>(bone+48));
     for(unsigned i=0;i<4;++i) {
         __m128 v=_mm_add_ps(_mm_mul_ps(_mm_set1_ps(bind[4*i+1]),r1),_mm_mul_ps(_mm_set1_ps(bind[4*i]),r0));
         v=_mm_add_ps(v,_mm_mul_ps(_mm_set1_ps(bind[4*i+2]),r2));
         m[i]=_mm_add_ps(v,_mm_mul_ps(_mm_set1_ps(bind[4*i+3]),r3));
     }
+}
+inline void Compose(const float* bind,const unsigned char* bone,__m128* m) noexcept {
+    ComposeRows(bind,bone+0xB0,m);
 }
 // 原版的静止判断：|v - 0| <= tol 的前三分量都成立（NaN 不成立）。
 inline bool AtRest(const float* v,__m128 signMask,__m128 tolerance) noexcept {
@@ -251,6 +264,73 @@ struct Arena {
     }
 };
 
+// Extra model pieces may be reposed while the next object is updated.
+// Keep immutable matrix values and local bounds in the same arena as the
+// results. The pointers retained in Action and NodeOut are identity keys
+// only until Commit runs on the game thread.
+struct alignas(16) BonePose {float matrix[16];};
+struct alignas(16) NodePose {float local[8],matrix[16];};
+struct CapturedPose {BonePose* bones;NodePose* nodes;};
+
+// Both routes share last-writer resolution, transforms and reduction order.
+// The captured variant never follows a pointer into a game object.
+template<bool Captured>
+inline unsigned NodeBounds(const Stock& s,Result& r,unsigned active,unsigned char* sentinel,const NodePose* copy) noexcept {
+    // A large compound has many more node/part pairs than writers. Chain just
+    // mode 1, newest first, using the padding in the task's own action array.
+    const auto bucket=[](const void* n) noexcept {
+        return ((reinterpret_cast<std::uintptr_t>(n)>>4)*0x9E3779B97F4A7C15ull)>>58;
+    };
+    unsigned writers[64];
+    const bool indexed=active*r.actionCount>=96;
+    if(indexed) {
+        std::memset(writers,0,sizeof(writers));
+        for(unsigned j=0;j<r.actionCount;++j) {
+            Action& a=r.actions[j];
+            if(a.mode!=1)continue;
+            auto& last=writers[bucket(a.target)];
+            a.previous=last;
+            last=j+1;
+        }
+    }
+    [[maybe_unused]] unsigned char* next=nullptr;
+    if constexpr(!Captured)next=At<unsigned char*>(sentinel,0);
+    for(unsigned i=0;i<active;++i) {
+        NodeOut& o=r.nodes[i];
+        const void* matrix=nullptr;
+        const void* local=nullptr;
+        if constexpr(Captured) {
+            matrix=copy[i].matrix;
+            local=copy[i].local;
+        } else {
+            while(next!=sentinel && !next[kNodeActive])next=At<unsigned char*>(next,0);
+            if(next==sentinel)return kOverflow;
+            o.node=next;
+            local=next+kNodeLocal;
+            matrix=next+kNodeMatrix;
+            next=At<unsigned char*>(next,0);
+        }
+        const void* n=o.node;
+        if(indexed) {
+            for(unsigned j=writers[bucket(n)];j;j=r.actions[j-1].previous)
+                if(r.actions[j-1].target==n){matrix=r.actions[j-1].m;break;}
+        } else {
+            for(unsigned j=r.actionCount;j-->0;)if(r.actions[j].mode==1 && r.actions[j].target==n){matrix=r.actions[j].m;break;}
+        }
+        // Use exactly the matrix the last mode-1 writer will publish,
+        // including the existing node matrix for nodes without a writer.
+        const auto* const row=static_cast<const unsigned char*>(matrix)+(kNodePos-kNodeMatrix);
+        const __m128 t=_mm_loadu_ps(reinterpret_cast<const float*>(row));
+        _mm_store_pd(o.position,_mm_cvtps_pd(t));
+        _mm_store_pd(o.position+2,_mm_cvtps_pd(_mm_movehl_ps(t,t)));
+        s.transformAabb(o.box,local,matrix);
+        Accumulate(r.aabb,r.aabb+4,o.box);
+    }
+    r.nodeCount=active;r.any=true;
+    if(HasNan4(r.aabb) || HasNan4(r.aabb+4))std::memcpy(r.aabb,s.aabbDefault,sizeof(r.aabb));
+    return kOk;
+}
+
 // 纯计算（不含需要析构的对象，可在 __try 里调）。只读容器、part、bind、骨骼、节点；只写 r 与 arena。
 inline unsigned Compute(const Stock& s,unsigned char* c,Result& r,Arena& arena) noexcept {
     r.actions=nullptr;r.nodes=nullptr;r.actionCount=r.nodeCount=0;r.compound=r.any=false;
@@ -294,46 +374,72 @@ inline unsigned Compute(const Stock& s,unsigned char* c,Result& r,Arena& arena) 
     if(!active)return kOk;
     r.nodes=static_cast<NodeOut*>(arena.Take(active*sizeof(NodeOut)));
     if(!r.nodes)return kOverflow;
-    // A large compound has many more node/part pairs than writers. Chain just
-    // mode 1, newest first, using the padding in the task's own action array.
-    const auto bucket=[](const void* n) noexcept {
-        return ((reinterpret_cast<std::uintptr_t>(n)>>4)*0x9E3779B97F4A7C15ull)>>58;
-    };
-    unsigned writers[64];
-    const bool indexed=active*r.actionCount>=96;
-    if(indexed) {
-        std::memset(writers,0,sizeof(writers));
-        for(unsigned j=0;j<r.actionCount;++j) {
-            Action& a=r.actions[j];
-            if(a.mode!=1)continue;
-            auto& last=writers[bucket(a.target)];
-            a.previous=last;
-            last=j+1;
-        }
+    return NodeBounds<false>(s,r,active,sentinel,nullptr);
+}
+
+// Freeze only the purely computational inputs. The main thread still
+// reads body velocities, activity and Havok identities at ordered commit.
+inline unsigned Capture(const Stock& s,unsigned char* c,Result& r,CapturedPose& copy,Arena& arena) noexcept {
+    r.actions=nullptr;r.nodes=nullptr;r.actionCount=r.nodeCount=0;r.compound=r.any=false;
+    copy={};
+    auto* const parts=At<unsigned char*>(c,kCParts);
+    const auto count=At<std::uint64_t>(c,kCPartCount);
+    if(count>kMaxParts)return kOverflow;
+    if(count) {
+        r.actions=static_cast<Action*>(arena.Take(count*(sizeof(Action)+sizeof(BonePose))));
+        if(!r.actions)return kOverflow;
+        copy.bones=reinterpret_cast<BonePose*>(r.actions+count);
     }
+    for(std::uint64_t i=0;i<count;++i) {
+        auto* const p=parts+i*kPartStride;
+        if(!p[kPartActive])continue;
+        const auto mode=At<unsigned>(p,kPartMode);
+        if(mode!=1 && mode!=2)continue;
+        const auto* bind=At<const float*>(p,kPartBind);
+        const auto* bone=At<const unsigned char*>(At<const void*>(bind,0x40),0);
+        Action& a=r.actions[r.actionCount];
+        a.part=p;a.mode=mode;
+        a.target=At<void*>(p,mode==1 ? kPartNode : kPartBody);
+        // m is scratch until the worker converts it into the final matrix.
+        std::memcpy(a.m,bind,sizeof(a.m));
+        std::memcpy(copy.bones[r.actionCount].matrix,bone+0xB0,sizeof(a.m));
+        ++r.actionCount;
+    }
+    auto* const k=c+kCCompound;
+    if(!At<void*>(k,kKWorldBody))return kOk;
+    r.compound=true;
+    std::memcpy(r.aabb,s.aabbInit,sizeof(r.aabb));
+    auto* const sentinel=At<unsigned char*>(k,kKNodes);
+    unsigned total=0,active=0;
+    for(auto* n=At<unsigned char*>(sentinel,0);n!=sentinel;n=At<unsigned char*>(n,0)) {
+        if(++total>kMaxNodes)return kOverflow;
+        if(n[kNodeActive])++active;
+    }
+    if(!active)return kOk;
+    r.nodes=static_cast<NodeOut*>(arena.Take(active*(sizeof(NodeOut)+sizeof(NodePose))));
+    if(!r.nodes)return kOverflow;
+    copy.nodes=reinterpret_cast<NodePose*>(r.nodes+active);
     for(auto* n=At<unsigned char*>(sentinel,0);n!=sentinel;n=At<unsigned char*>(n,0)) {
         if(!n[kNodeActive])continue;
-        const void* matrix=n+kNodeMatrix;   // 没有 mode-1 part 指向它：节点自己的矩阵
-        if(indexed) {
-            for(unsigned j=writers[bucket(n)];j;j=r.actions[j-1].previous)
-                if(r.actions[j-1].target==n){matrix=r.actions[j-1].m;break;}
-        } else {
-            for(unsigned j=r.actionCount;j-->0;)if(r.actions[j].mode==1 && r.actions[j].target==n){matrix=r.actions[j].m;break;}
-        }
-        NodeOut& o=r.nodes[r.nodeCount++];
-        o.node=n;
-        // Use exactly the matrix the last mode-1 writer will publish,
-        // including the existing node matrix for nodes without a writer.
-        const auto* const row=static_cast<const unsigned char*>(matrix)+(kNodePos-kNodeMatrix);
-        const __m128 t=_mm_loadu_ps(reinterpret_cast<const float*>(row));
-        _mm_store_pd(o.position,_mm_cvtps_pd(t));
-        _mm_store_pd(o.position+2,_mm_cvtps_pd(_mm_movehl_ps(t,t)));
-        s.transformAabb(o.box,n+kNodeLocal,matrix);
-        Accumulate(r.aabb,r.aabb+4,o.box);
+        if(r.nodeCount==active)return kOverflow;
+        r.nodes[r.nodeCount].node=n;
+        auto& dst=copy.nodes[r.nodeCount++];
+        std::memcpy(dst.local,n+kNodeLocal,sizeof(dst.local));
+        std::memcpy(dst.matrix,n+kNodeMatrix,sizeof(dst.matrix));
     }
-    r.any=true;
-    if(HasNan4(r.aabb) || HasNan4(r.aabb+4))std::memcpy(r.aabb,s.aabbDefault,sizeof(r.aabb));
-    return kOk;
+    return r.nodeCount==active ? kOk : kOverflow;
+}
+inline unsigned ComputeCaptured(const Stock& s,Result& r,const CapturedPose& copy) noexcept {
+    for(unsigned i=0;i<r.actionCount;++i) {
+        auto& a=r.actions[i];
+        __m128 m[4];
+        ComposeRows(a.m,reinterpret_cast<const unsigned char*>(copy.bones[i].matrix),m);
+        s.orthonormalize(m);
+        if(a.mode==2)s.matrixToTransform(a.m,m);
+        else std::memcpy(a.m,m,sizeof(a.m));
+    }
+    if(!r.nodeCount)return kOk;
+    return NodeBounds<true>(s,r,r.nodeCount,nullptr,copy.nodes);
 }
 
 // 两份结果是否逐位相同；不同时 what 给出第一处。
@@ -432,12 +538,14 @@ struct PendingSet {
 struct Stats {
     unsigned registered=0,inlineCalls=0,committed=0,handedBack=0,faults=0,overflows=0,ranByGame=0,shadowed=0,mismatches=0;
     unsigned batteries=0,attachments=0,preparedNodes=0;
+    unsigned captures=0,captureFallback=0,capturedParts=0,capturedNodes=0;
     unsigned flushes[static_cast<unsigned>(Reason::kCount)]{};
     long long commitTicks=0,waitTicks=0;
     std::atomic<long long> computeTicks{0};
     void Reset() noexcept {
         registered=inlineCalls=committed=handedBack=faults=overflows=ranByGame=shadowed=mismatches=0;
         batteries=attachments=preparedNodes=0;
+        captures=captureFallback=capturedParts=capturedNodes=0;
         for(auto& f:flushes)f=0;
         commitTicks=waitTicks=0;computeTicks.store(0,std::memory_order_relaxed);
     }
@@ -446,7 +554,15 @@ struct Stats {
 struct Engine {
     static constexpr unsigned kMaxTasks=1024,kMaxThreads=8;
     static constexpr std::size_t kArenaBytes=std::size_t{16}<<20,kShadowArenaBytes=std::size_t{2}<<20;
-    struct Task { unsigned char* c; unsigned mxcsr; std::atomic<unsigned> done; Result r; Result* shadow; };
+    struct alignas(64) Task {
+        unsigned char* c;
+        unsigned mxcsr;
+        std::atomic<unsigned> done;
+        Result r;
+        Result* shadow;
+        CapturedPose inputs;
+        bool captured;
+    };
 
     Stock stock{};
     Task* tasks=nullptr;
@@ -486,11 +602,12 @@ struct Engine {
                                                                  MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
         if(!mem)return false;
         tasks=reinterpret_cast<Task*>(mem);
+        for(unsigned i=0;i<kMaxTasks;++i)new(tasks+i) Task{};
         arena.base=mem+taskBytes;arena.size=kArenaBytes;
         shadowArena.base=arena.base+kArenaBytes;shadowArena.size=kShadowArenaBytes;
         pendingSet=new(shadowArena.base+kShadowArenaBytes) PendingSet();
         nap=CreateSemaphoreW(nullptr,0,kMaxThreads,nullptr);
-        if(!nap)return false;
+        if(!nap){ReleaseStorage();return false;}
         if(workers>kMaxThreads)workers=kMaxThreads;
         for(unsigned i=0;i<workers;++i) {
             threads[threadCount]=CreateThread(nullptr,256*1024,&Worker,this,0,nullptr);
@@ -498,12 +615,20 @@ struct Engine {
         }
         return true;
     }
+    void ReleaseStorage() noexcept {
+        if(!tasks)return;
+        for(unsigned i=0;i<kMaxTasks;++i)tasks[i].~Task();
+        pendingSet->~PendingSet();
+        VirtualFree(tasks,0,MEM_RELEASE);
+        tasks=nullptr;pendingSet=nullptr;arena.base=shadowArena.base=nullptr;
+    }
     void Shutdown() noexcept {   // 只给测试用：游戏里线程随进程走
         stop.store(true);
         WakeAll();
         for(unsigned i=0;i<threadCount;++i){WaitForSingleObject(threads[i],INFINITE);CloseHandle(threads[i]);}
         threadCount=0;
         if(nap){CloseHandle(nap);nap=nullptr;}
+        ReleaseStorage();
     }
 
     // 跑一个已认领的任务（工作线程或游戏线程）。
@@ -514,12 +639,27 @@ struct Engine {
         if(measure) {
             LARGE_INTEGER a,b;
             QueryPerformanceCounter(&a);
-            t.r.status=Guarded(t.c,t.r,arena);
+            t.r.status=Calculate(t);
             QueryPerformanceCounter(&b);
             stats.computeTicks.fetch_add(b.QuadPart-a.QuadPart,std::memory_order_relaxed);
-        } else t.r.status=Guarded(t.c,t.r,arena);
+        } else t.r.status=Calculate(t);
         _mm_setcsr(saved);
         t.done.store(1,std::memory_order_release);
+    }
+    unsigned Calculate(Task& t) noexcept {
+        if(!t.captured)return Guarded(t.c,t.r,arena);
+        __try {
+            return ComputeCaptured(stock,t.r,t.inputs);
+        } __except(Filter(GetExceptionInformation(),t.c)) {
+            return kFault;
+        }
+    }
+    unsigned Freeze(Task& t) noexcept {
+        __try {
+            return Capture(stock,t.c,t.r,t.inputs,arena);
+        } __except(Filter(GetExceptionInformation(),t.c)) {
+            return kFault;
+        }
     }
     unsigned Guarded(unsigned char* c,Result& r,Arena& a) noexcept {
         __try {
@@ -595,19 +735,39 @@ struct Engine {
     bool OnGameThread() const noexcept {return GetCurrentThreadId()==gameThread;}
     bool IsPending(const void* c) const noexcept {return pending && pendingSet->Contains(c);}
 
-    void Register(unsigned char* c) noexcept {
+    void Register(unsigned char* c,bool capture=false) noexcept {
         if(!open || inFlush || !OnGameThread()){++stats.inlineCalls;stock.bonesToProxies(c);return;}
-        if(pending && pendingSet->Contains(c))Flush(Reason::kDuplicate);
         if(pending>=kMaxTasks || arena.used.load(std::memory_order_relaxed)>kArenaBytes/4*3)Flush(Reason::kCapacity);
+        if(!pendingSet->Insert(c)) {
+            Flush(Reason::kDuplicate);
+            pendingSet->Insert(c);
+        }
         const unsigned index=pending;
         Task& t=tasks[index];
         t.c=c;t.mxcsr=_mm_getcsr();t.done.store(0,std::memory_order_relaxed);t.r.status=kRunning;t.shadow=nullptr;
+        t.captured=capture;
+        if(capture) {
+            const auto status=Freeze(t);
+            if(status!=kOk) {
+                // No partially captured task is published. Drain previously
+                // accepted work first, then execute the original synchronously.
+                if(pending)Flush(Reason::kCapacity);
+                else {arena.used.store(0,std::memory_order_relaxed);pendingSet->Clear();}
+                ++stats.captureFallback;
+                if(status==kFault){++stats.faults;disabled=true;open=false;}
+                else ++stats.overflows;
+                stock.bonesToProxies(c);
+                return;
+            }
+            ++stats.captures;
+            stats.capturedParts+=t.r.actionCount;
+            stats.capturedNodes+=t.r.nodeCount;
+        }
         if(shadowEvery && ++shadowTick>=shadowEvery) {
             shadowTick=0;
             auto* const shadow=static_cast<Result*>(shadowArena.Take(sizeof(Result)));
             if(shadow){shadow->status=Guarded(c,*shadow,shadowArena);t.shadow=shadow;}
         }
-        pendingSet->Insert(c);
         pending=index+1;
         ++stats.registered;
         const std::uint64_t q=queue.fetch_add(std::uint64_t{1}<<24,std::memory_order_seq_cst)+(std::uint64_t{1}<<24);

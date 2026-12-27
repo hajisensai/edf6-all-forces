@@ -192,9 +192,10 @@ void RunStock(const Layout& l) {
     const auto stock=reinterpret_cast<void(*)(void*)>(image+kBonesToProxies);
     for(auto* c:l.containers)stock(c);
 }
-void RunEngine(Engine& e,const Layout& l) {
+void RunEngine(Engine& e,const Layout& l,unsigned mode=0) {
     e.Open();
-    for(auto* c:l.containers)e.Register(c);
+    unsigned index=0;
+    for(auto* c:l.containers)e.Register(c,mode==1 || (mode==2 && (++index&1)));
     e.Close();
 }
 
@@ -281,7 +282,7 @@ void Equivalence(World& w) {
             CHECK(!Same(ref,Take(w),"negative control (expected)"),"comparison cannot tell a skipped container");
         }
         for(const unsigned threads:{0u,1u,8u}) {
-            for(const bool shadow:{false,true}) {
+            for(unsigned mode:{0u,1u,2u})for(const bool shadow:{false,true}) {
                 auto* const e=new Engine();
                 CHECK(e->Init(image,threads),"engine init");
                 unsigned mismatches=0;
@@ -290,9 +291,11 @@ void Equivalence(World& w) {
                 const Layout l=Build(w,23,400,24,false);
                 calls.clear();
                 _mm_setcsr(csr);
-                RunEngine(*e,l);
+                RunEngine(*e,l,mode);
                 _mm_setcsr(saved);
                 CHECK(Same(ref,Take(w),"engine"),"engine with %u threads (MXCSR %X, shadow %d) differs from stock",threads,csr,shadow);
+                CHECK(e->stats.captures==(mode==1 ? 400u : mode==2 ? 200u : 0u) && !e->stats.captureFallback,
+                      "capture count %u, mode %u",e->stats.captures,mode);
                 CHECK(e->stats.committed==l.containers.size() && e->stats.handedBack==0,"committed %u of %zu",e->stats.committed,l.containers.size());
                 CHECK(!shadow || (e->stats.shadowed>0 && mismatches==0 && e->stats.mismatches==0),"shadow %u checked %u mismatched",e->stats.shadowed,mismatches);
                 e->Shutdown();
@@ -304,6 +307,40 @@ void Equivalence(World& w) {
 }
 
 // 交回原版：工作线程异常（guard page，只触发一次）、part 过多。
+void DetachedPose(World& w) {
+    Engine e;
+    CHECK(e.Init(image,0),"capture fixture init");
+    const auto l=Build(w,97,300,40,false);
+    std::vector<Result> reference(l.containers.size());
+    e.Open();
+    for(std::size_t i=0;i<l.containers.size();++i) {
+        e.Register(l.containers[i],true);
+        auto& result=reference[i];
+        result.status=Compute(e.stock,l.containers[i],result,e.shadowArena);
+    }
+    // Poison every live pose, node, body and container. The worker must
+    // finish using only its frozen input, even when no worker ran yet.
+    DWORD was=0;
+    const auto bytes=(w.used+4095)&~std::size_t{4095};
+    CHECK(VirtualProtect(w.base,bytes,PAGE_NOACCESS,&was),"hide native input");
+    unsigned index=0,finished=0;
+    while(e.TryClaim(index)) {
+        e.Run(index);
+        const auto& result=e.tasks[index].r;
+        CHECK(result.status==kOk && SameResult(result,reference[index],nullptr),
+              "captured result changed for inaccessible game data, task %u",index);
+        ++finished;
+    }
+    DWORD ignored;
+    CHECK(VirtualProtect(w.base,bytes,was,&ignored),"restore native input");
+    CHECK(finished==l.containers.size(),"finished %u captured tasks",finished);
+    e.Close();
+    CHECK(e.stats.committed==finished && !e.stats.handedBack,"all captured tasks committed");
+    e.Shutdown();
+    CHECK(!e.tasks && !e.pendingSet && !e.arena.base,"fixture releases task storage");
+    std::puts("captured compute: 300 frozen inputs bit-identical with all native memory inaccessible");
+}
+
 void HandBack(World& w) {
     {
         calls.clear();
@@ -456,6 +493,8 @@ void Signatures() {
     for(const auto& r:kCodeRanges)CHECK(Fnv1a64(image+r.begin,r.end-r.begin)==r.fnv,"fingerprint EDF+0x%X",r.begin);
     CHECK(!std::memcmp(image+kWindowOpen,kCallLock,5) && !std::memcmp(image+kWindowClose,kCallUnlock,5),"window calls");
     CHECK(!std::memcmp(image+kRegisterInsect,kCallInsect,5) && !std::memcmp(image+kRegisterHuman,kCallHuman,5),"register calls");
+    for(const auto& r:kHumanoidPath)CHECK(Fnv1a64(image+r.begin,r.end-r.begin)==r.fnv,"humanoid path EDF+%X",r.begin);
+    CHECK(Fnv1a64(image+kMonsterPath.begin,kMonsterPath.end-kMonsterPath.begin)==kMonsterPath.fnv,"monster path");
     for(const auto& g:kGateSites)CHECK(!std::memcmp(image+g.site,g.bytes,g.size),"gate site EDF+0x%X",g.site);
     std::printf("signatures: %zu code ranges, 4 calls, %u gate sites match\n",std::size(kCodeRanges),kGateCount);
 }
@@ -514,6 +553,7 @@ int main(int argc,char** argv) {
     Signatures();
     PureCompute(w);
     Equivalence(w);
+    DetachedPose(w);
     HandBack(w);
     Triggers(w);
     Timing(w);

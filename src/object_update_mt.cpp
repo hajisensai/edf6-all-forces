@@ -91,6 +91,10 @@ void WindowClose(void* arg) noexcept {
     engine.stock.unlock(arg);
 }
 void RegisterContainer(unsigned char* c) noexcept {engine.Register(c);}
+void RegisterPose(unsigned char* c) noexcept {engine.Register(c,true);}
+bool Original(const CodeRange& r) noexcept {
+    return edf::Readable(image+r.begin,r.end-r.begin) && Fnv1a64(image+r.begin,r.end-r.begin)==r.fnv;
+}
 template<bool Attachment>
 void RegisterFortress(unsigned char* c) noexcept {
     if(engine.OnGameThread() && engine.open && !engine.inFlush) {
@@ -150,7 +154,10 @@ bool InstallObjectUpdateMultithread() noexcept {
     if(Cfg().debug){engine.shadowEvery=64;engine.onMismatch=&OnMismatch;}
     writeDump=MiniDumpWriter();
     if(!DumpPath(dumpPath,std::size(dumpPath)))dumpPath[0]=0;
-    if(!engine.Init(image,workers) || engine.threadCount==0){Log("OBJMT refused: worker threads not created");return false;}
+    if(!engine.Init(image,workers) || engine.threadCount==0){
+        engine.Shutdown();
+        Log("OBJMT refused: worker threads not created");return false;
+    }
     LARGE_INTEGER f;QueryPerformanceFrequency(&f);tickMs=1000.0/static_cast<double>(f.QuadPart);
     // 闸门先装（pending 为 0 时只多两次压栈和一次比较），再装窗口，最后装登记：任何一步失败时已装的都无害。
     unsigned gates=0;
@@ -179,7 +186,19 @@ bool InstallObjectUpdateMultithread() noexcept {
     const bool attachment=battery && Matches(kRegisterAttachment,kCallAttachment,5) &&
         edf::RedirectCall(image+kRegisterAttachment,image+kBonesToProxies,reinterpret_cast<void*>(&RegisterFortress<true>),changed);
     Log("OBJMT fortress battery=%d attachment=%d",battery,attachment);
-    installed=insect || human || battery;
+    // Both callers of the shared model procedure are slot-5 updates.
+    // Verify their post-call code and the entire model loop before
+    // replacing either call. The monster path is independent.
+    bool models=true;
+    for(const auto& r:kHumanoidPath)models=models && Original(r);
+    const auto capture=[&](unsigned site){
+        return edf::RedirectCall(image+site,image+kBonesToProxies,reinterpret_cast<void*>(&RegisterPose),changed);
+    };
+    const bool humanoid=models && capture(kRegisterHumanoid);
+    const bool piece=humanoid && capture(kRegisterPiece);
+    const bool monster=Original(kMonsterPath) && capture(kRegisterMonster);
+    Log("OBJMT captured poses humanoid=%d piece=%d monster=%d",humanoid,piece,monster);
+    installed=insect || human || battery || humanoid || monster;
     Log("OBJMT installed: %u worker threads, %u gates, InsectBase %s, HumanBase %s%s",engine.threadCount,gates,insect ? "async" : "sync",
         human ? "async" : "sync",engine.shadowEvery ? ", shadow compare every 64th" : "");
     return installed;
@@ -207,6 +226,9 @@ void ReportObjectUpdateMT(unsigned frames) noexcept {
     if(Cfg().perfProbe && warm.during)Log("PERF PREFETCH input+object launches=%u accepted=%u",warm.during,warm.accepted);
     if(Cfg().perfProbe && warm.historyInstalled)
         Log("PERF PREFETCH history installed=%u hits=%u",warm.historyInstalled,warm.historyHits);
+    if((Cfg().perfProbe || Cfg().perfCombat || s.captureFallback) && (s.captures || s.captureFallback))
+        Log("PERF POSE captured=%u parts=%u nodes=%u fallback=%u shadow=%u mismatches=%u",
+            s.captures,s.capturedParts,s.capturedNodes,s.captureFallback,s.shadowed,s.mismatches);
     if(Cfg().perfProbe && s.registered+s.inlineCalls) {
         char reasons[512];
         int at=0;
