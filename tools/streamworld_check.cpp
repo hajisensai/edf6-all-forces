@@ -852,6 +852,9 @@ void Runtime() {
           !ParseProbe("straight terrain=2",q,&why),"explicit surface-only traversal leaves range vehicles alone");
     Check(ParseProbe("straight dist=96000 terrain=1",q,&why) && q.terrainOnly && q.dist==96000 &&
           !ParseProbe("straight dist=130000 terrain=1",q,&why),"long terrain-only test crosses the regional boundary");
+    Check(ParseProbe("straight dist=180000 speed=800 terrain=1 battle=1 hit=1",q,&why) && q.battle && q.hit &&
+          !ParseProbe("straight hit=1",q,&why) && !ParseProbe("straight dist=220000 battle=1",q,&why),
+          "rear combat diagnostic is opt-in and bound to the long battle crossing");
     Check(!ParseProbe("straight dist=70000",q,&why) && !ParseProbe("straight shiftat=100",q,&why) && !ParseProbe("straight xh=5",q,&why) &&
           !ParseProbe("straight 5",q,&why),"bad straight flights refused");
 }

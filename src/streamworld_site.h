@@ -9,6 +9,7 @@
 //    z = north - n0, 4 m samples by the integer Catmull-Rom of the 32 m nodes, eased to the coarse world over the rectangle's rim.
 #pragma once
 #include "streamworld_logic.h"
+#include "streamworld_earth_image.h"
 
 #include <array>
 #include <atomic>
@@ -303,7 +304,7 @@ class Earth {
             for(int x=0;x<w;++x) {
                 const int i=y*w+x;
                 sum=static_cast<std::uint16_t>(sum+(raw[i*2]|raw[i*2+1]<<8));
-                values[i]=(std::max)(static_cast<std::int16_t>(sum),std::int16_t(0));
+                values[i]=static_cast<std::int16_t>(sum);
             }
         }
         tile.values.swap(values);tile.id=id;return true;
@@ -350,7 +351,8 @@ public:
         if(lon< -180.)lon+=360.;
     }
     static unsigned Failures() noexcept {return failures_;}
-    bool Sample(double lat,double lon,std::int64_t& result) const noexcept {
+    static void Refuse() noexcept {++failures_;}
+    bool Sample(double lat,double lon,std::int64_t& result,bool signedBed=false) const noexcept {
         if(!(std::abs(lat)<=90. && std::abs(lon)<=180.))return false;
         double a=(lon+180.)*60.-.5;
         if(a<0)a+=width;
@@ -371,11 +373,14 @@ public:
         }
         const auto* q=patch.q;
         const auto fx=std::int64_t((a-x)*65536.),fy=std::int64_t((b-y)*65536.);
-        const auto h0=q[0]*(65536-fx)+q[1]*fx,h1=q[2]*(65536-fx)+q[3]*fx;
+        const auto h=[&](int i){return signedBed ? q[i] : (std::max)(0,q[i]);};
+        const auto h0=h(0)*(65536-fx)+h(1)*fx,h1=h(2)*(65536-fx)+h(3)*fx;
         result=(h0*(65536-fy)+h1*fy)>>16;
         return true;
     }
 };
+
+#include "streamworld_earth_detail.inc"
 
 class SiteTerrain final : public Terrain {
 public:
@@ -388,6 +393,30 @@ public:
     double lift=0;
     Coarse coarse;
     std::shared_ptr<const Earth> earth;
+    std::shared_ptr<const EarthImage> imagery;
+    std::shared_ptr<const DetailAtlas> details;
+    // Georeference material samples through the same datum, orientation
+    // and transition band as the height field. The regional coefficients
+    // describe pixel *centres* at one minute, not cell boundaries.
+    bool Geo(double wx,double wz,double& lat,double& lon) const noexcept {
+        if(!earth || !(std::abs(wx)<=1.1e9 && std::abs(wz)<=1.1e9))return false;
+        const double e=e0-wx,n=n0+wz;
+        const double distance=(std::max)(std::abs(wx),std::abs(wz));
+        if(earthOnly || distance>kCoarseReach)earth->Coordinates(e,n,lat,lon);
+        if(!earthOnly && distance<kCoarseReach+8192) {
+            const double lat0=90.-(EvalGeo(row,e,n)+.5)/60.;
+            const double lon0=(EvalGeo(col,e,n)+.5)/60.-180.;
+            if(distance<=kCoarseReach){lat=lat0;lon=lon0;}
+            else {
+                const double t=double(FeatherWeight(std::int64_t(distance)-kCoarseReach,8192))/65536.;
+                lat=lat0+(lat-lat0)*t;
+                lon=lon0+std::remainder(lon-lon0,360.)*t;
+            }
+            if(lon>=180.)lon-=360.;
+            if(lon< -180.)lon+=360.;
+        }
+        return std::abs(lat)<=90. && std::abs(lon)<=180.;
+    }
     bool earthOnly=false;
     double BlockLift(const BlockKey& key) const noexcept override {
         if(!earth || (!earthOnly && std::abs(BlockCentreX(key))<=kCoarseReach && std::abs(BlockCentreZ(key))<=kCoarseReach))return lift;
@@ -434,6 +463,7 @@ public:
         earth->Coordinates(double(e),double(n),lat,lon);
         std::int64_t h=0;
         if(!earth->Sample(lat,lon,h))return 0;
+        if(details)h=details->Blend(*earth,double(e),double(n),lat,lon,h);
         constexpr int band=8192;
         if(earthOnly || distance>=kCoarseReach+band)return h;
         const auto weight=FeatherWeight(std::int64_t(distance)-kCoarseReach,band);
@@ -471,10 +501,14 @@ public:
                 const auto c=Coarse16(eMin+4*px,nMax-4*py);
                 return (c*(65536-w)+h*w)>>16;
             }
+            // A verified tile that later fails to decompress (including
+            // allocation failure) must never publish flatter collision.
+            Earth::Refuse();
         }
         return Coarse16(eMin+4*px,nMax-4*py);
     }
     double At(double wx,double wz) const noexcept override {
+        if(!(std::abs(wx)<=1.1e9 && std::abs(wz)<=1.1e9)){Earth::Refuse();return 0.;}
         const double gx=std::floor(wx/kCell),gz=std::floor(wz/kCell),fx=wx/kCell-gx,fz=wz/kCell-gz;
         const std::int64_t i=static_cast<std::int64_t>(gx),j=static_cast<std::int64_t>(gz);
         const auto h=[&](std::int64_t a,std::int64_t b) { return static_cast<double>(Grid16(a,b))*(1.0/65536.0); };
@@ -514,6 +548,13 @@ inline bool PackFingerprint(const Reader& read,std::uint64_t fileSize,std::uint6
         const unsigned char* s=table.data()+i*kSiteBytes;
         const std::uint64_t n=static_cast<std::uint64_t>(detail::GetU32(s+56))*detail::GetU32(s+60);
         if(n>static_cast<std::uint64_t>(kMaxSiteBlocks)*kMaxSiteBlocks || !mix(u64(s+96),n*kIndexBytes))return false;
+        // A traveller may enter another regional survey without reloading
+        // the mission. Include its DEM payloads in the room identity too.
+        const auto records=b;
+        for(std::size_t j=0;j<records.size();j+=kIndexBytes) {
+            const unsigned len=detail::GetU32(records.data()+j+8);
+            if(!len || len>(1u<<20) || !mix(u64(records.data()+j),len))return false;
+        }
     }
     if(!mix(u64(h+40),kCoarseBytes) || !(detail::GetU32(h+16)&1))return false;
     const std::uint64_t cols=detail::GetU32(b.data()),rows=detail::GetU32(b.data()+4),chunk=detail::GetU32(b.data()+8);
@@ -537,7 +578,7 @@ inline bool PackFingerprint(const Reader& read,std::uint64_t fileSize,std::uint6
 // city or a polynomial fitted for a different place. The caller retains
 // the file via the reader and aligns the mission spawn with this sample.
 inline std::shared_ptr<const SiteTerrain> EarthRange(const Reader& read,std::uint64_t size,
-                                                    double lat,double lon,double& datum) {
+                                                    double lat,double lon,double& datum,std::shared_ptr<const EarthImage> imagery={}) {
     unsigned char header[kPackHeader]{},grid[kCoarseBytes]{};
     if(!read || size<sizeof header || !read(0,sizeof header,header) || std::memcmp(header,"EDWH",4) ||
        detail::GetU32(header+4)!=1 || !(detail::GetU32(header+16)&1))return {};
@@ -551,13 +592,22 @@ inline std::shared_ptr<const SiteTerrain> EarthRange(const Reader& read,std::uin
     if(!read(off+kCoarseBytes,index.size(),index.data()) || !earth->Init(read,size,index.data(),lat,lon) ||
        !earth->Sample(lat,lon,h))return {};
     auto t=std::make_shared<SiteTerrain>();
-    t->earth=std::move(earth);t->earthOnly=true;
-    datum=double(h)/65536.;
+    t->earth=std::move(earth);t->earthOnly=true;t->imagery=std::move(imagery);
+    t->details=DetailAtlas::Open(read,size,header);
+    if(!t->details)return {};
+    const auto failed=Earth::Failures();
+    datum=t->At(0,0);
+    if(failed!=Earth::Failures())return {};
+    if(t->imagery) {
+        std::uint8_t colour[3]{};
+        if(t->imagery->Sample(lat,lon,colour))t->details->Paint(*t->earth,*t->imagery,0,0,lat,lon,colour,true);
+    }
     t->lift=std::round((1900.-datum)/kHeightScale)*double(kHeightScale);
     return t;
 }
 
-inline Loaded LoadSite(const Reader& read,std::uint64_t fileSize,const PlaceBinding& place) {
+inline Loaded LoadSite(const Reader& read,std::uint64_t fileSize,const PlaceBinding& place,
+                       std::shared_ptr<const EarthImage> imagery={}) {
     Loaded r;
     const auto fail=[&](const char* format,...) {
         char b[256];
@@ -698,7 +748,11 @@ inline Loaded LoadSite(const Reader& read,std::uint64_t fileSize,const PlaceBind
     if(v!=place.dataHash)
         return fail("site %s's data is %016llX, place %s was made for %016llX: the pack and the place files are of two installs",place.site,
                     static_cast<unsigned long long>(v),place.place,static_cast<unsigned long long>(place.dataHash));
-    t->hash=v;
+    if(t->earth) {
+        t->details=DetailAtlas::Open(read,fileSize,h.data());
+        if(!t->details)return fail("invalid global detail index");
+    }
+    t->hash=v;t->imagery=std::move(imagery);
     r.terrain=std::move(t);
     return r;
 }

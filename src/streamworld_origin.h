@@ -12,6 +12,7 @@
 // No game, no Windows, no far / near names.
 #pragma once
 #include "streamworld_logic.h"
+#include "bigworld_logic.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -40,11 +41,14 @@ struct Extent {
 struct OriginEpoch {
     std::uint32_t epoch=0;      // 0: the mission's own origin (0, 0)
     double x=0,z=0;
+    // Zero until a battle spans more than the map's initial envelope.
+    std::uint32_t battleBlocks=0;
 };
-inline bool operator==(const OriginEpoch& a,const OriginEpoch& b) noexcept { return a.epoch==b.epoch && a.x==b.x && a.z==b.z; }
+inline bool operator==(const OriginEpoch& a,const OriginEpoch& b) noexcept { return a.epoch==b.epoch && a.x==b.x && a.z==b.z && a.battleBlocks==b.battleBlocks; }
 inline bool ValidOrigin(const OriginEpoch& o) noexcept {
     const auto whole=[](double v) noexcept { return std::isfinite(v) && std::fabs(v)<1e9 && std::floor(v/kShiftStep)*kShiftStep==v; };
-    return whole(o.x) && whole(o.z) && (o.epoch || (o.x==0.0 && o.z==0.0));
+    return whole(o.x) && whole(o.z) && (!o.battleBlocks || bigworld::BattleBlocks(o.battleBlocks)) &&
+           (o.epoch || (o.x==0.0 && o.z==0.0 && !o.battleBlocks));
 }
 
 constexpr double kShiftUrgent=1.5;
@@ -174,6 +178,43 @@ inline Shift DecideMission(const Reading& r,const Field& f,const Extent& all,con
     if(!pick.epoch)return Shift::kNoRoom;
     *next=pick;
     return Shift::kMove;
+}
+// Keep the original fast path for a crowded fight in a single district.
+// If it would strand a native object, grow the *same* worlds. Every actor
+// then still executes native pre-update, physics, targeting and scripts.
+// A sufficient gain is normally required. Two players flying in opposite
+// directions may require more room without changing their midpoint at all.
+inline Shift DecideBattle(const Reading& r,const Field& f,const Extent& all,const OriginEpoch& now,
+                          const Extent& mission,double half,double begin,OriginEpoch* next) noexcept {
+    static_assert(kBlock==bigworld::kBattleBlock);
+    const auto plan=[&](double radius) noexcept {
+        return mission.any ? DecideMission(r,f,all,now,mission,radius,begin,next)
+                           : Decide(r,f,all,now,radius,begin,next);
+    };
+    const Shift normal=plan(half);
+    if(normal==Shift::kMove){next->battleBlocks=now.battleBlocks;return normal;}
+    if(!r.complete || r.put || !r.players.any || !all.any || f.calls || !ValidOrigin(now) ||
+       !(half>=bigworld::kPlaceHalf && half<bigworld::BattleHalf(bigworld::kBattleMax)))
+        return normal;
+    constexpr double guard=8*kBlock;
+    const bool edge=r.players.Reach(now.x,now.z)>=half-guard;
+    if(normal!=Shift::kNoRoom && !edge)return normal;
+    const unsigned was=static_cast<unsigned>(std::floor(half/kBlock));
+    unsigned blocks=(std::min)(was+32u,bigworld::kBattleMax);
+    for(;;) {
+        const double enlarged=bigworld::BattleHalf(blocks);
+        if(plan(enlarged)==Shift::kMove && KeepsIn(all,next->x,next->z,enlarged) &&
+           KeepsIn(r.players,next->x,next->z,enlarged)) {
+            next->battleBlocks=blocks;
+            return Shift::kMove;
+        }
+        if(edge && KeepsIn(all,now.x,now.z,enlarged) && KeepsIn(r.players,now.x,now.z,enlarged)) {
+            *next={now.epoch+1,now.x,now.z,blocks};
+            return Shift::kMove;
+        }
+        if(blocks==bigworld::kBattleMax)return normal;
+        blocks=bigworld::kBattleMax;
+    }
 }
 // What is added to a local position: old origin - new.
 inline void ShiftOffset(const OriginEpoch& from,const OriginEpoch& to,float out[4]) noexcept {

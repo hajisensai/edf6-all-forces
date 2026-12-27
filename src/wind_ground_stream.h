@@ -33,9 +33,9 @@ inline Result StreamCell(const streamworld::GroundState& edits,const streamworld
     std::uint8_t tint[3]{};
     double bed=0;
     const double ground=edits.Base(x,z);
-    if(!cover && dynamic_cast<const sw::site::SiteTerrain*>(edits.BaseTerrain().get()))sf::ElevationLook(ground,&kind,tint);
+    if(!cover && sf::WorldData(edits))sf::WorldLook(edits,cover,x,z,ground,&kind,tint);
     else if(!cover)sf::RangeLook(x,z,&kind,tint);
-    else if(!sf::InAtlas(x,z))sf::ElevationLook(ground,&kind,tint);
+    else if(!sf::InAtlas(x,z))sf::WorldLook(edits,cover,x,z,ground,&kind,tint);
     else if(const auto* tile=cover->At(sw::BlockOf(x,z))) {
         const auto k=sw::BlockOf(x,z);
         const auto a=static_cast<unsigned>((x-sw::BlockOriginX(k))/sf::kNode);

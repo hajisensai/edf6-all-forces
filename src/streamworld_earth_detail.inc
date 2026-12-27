@@ -1,0 +1,249 @@
+// Included from streamworld_site.h after Earth and HeightTile. This is
+// the EDWH directory of actual regional surveys. A free geographic origin
+// or a player arriving from the coarse world must be able to use them too.
+// Only the offset tables are retained. Decoder state lives with this map.
+class DetailAtlas {
+    static constexpr int kPicture=512;
+    static constexpr double kRad=3.14159265358979323846/180.;
+    static constexpr double kRadius=6367449.145823415;
+    struct Entry {std::uint64_t offset=0;unsigned size=0;};
+    struct Sheet {
+        int west=0,north=0,nx=0,ny=0,feather=0;
+        double lat=0,lon=0,xi0=0,latRadius=0,lonRadius=0;
+        std::vector<Entry> dem,colour;
+    };
+    struct Slot {
+        std::uint64_t key=0,stamp=0;
+        std::unique_ptr<HeightTile> height;
+        std::vector<std::uint32_t> rgb;
+    };
+    struct XY {double x=0,y=0;};
+    struct Point {
+        const Sheet* sheet=nullptr;
+        std::size_t index=0;
+        int u=0,v=0;  // 1/256 m from NW, positive east and south
+        int weight=0;
+    };
+    Reader read_;
+    std::vector<Sheet> sheets_;
+    std::array<std::vector<unsigned>,180> latitude_{};
+    mutable std::mutex heightLock_,colourLock_;
+    mutable std::array<Slot,16> heights_{};
+    mutable std::array<Slot,10> colours_{};
+    mutable std::uint64_t heightUse_=0,colourUse_=0;
+    inline static std::atomic<std::uint64_t> next_{0};
+    std::uint64_t serial_=0;
+    // The same WGS84 Krueger series as pylib/geoproj.py. Evaluate it
+    // only at common 128 m grid corners, never at every 4 m vertex.
+    static XY Project(double lat,double delta) noexcept {
+        constexpr double eccentricity=.08181919084262149;
+        constexpr double terms[]={.0008377318206244698,7.608527773572307e-7,1.1976455033294527e-9,
+                                  2.4291706072013587e-12,5.711757677865804e-15,1.4911177312583895e-17};
+        const double s=std::sin(lat*kRad),l=delta*kRad;
+        const double t=std::sinh(std::atanh(s)-eccentricity*std::atanh(eccentricity*s));
+        const double ax=std::atan2(t,std::cos(l)),ay=std::atanh(std::sin(l)/std::sqrt(1.+t*t));
+        double xi=ax,eta=ay;
+        for(int i=0;i<6;++i) {
+            const int j=2*(i+1);
+            xi+=terms[i]*std::sin(j*ax)*std::cosh(j*ay);
+            eta+=terms[i]*std::cos(j*ax)*std::sinh(j*ay);
+        }
+        return {kRadius*eta,kRadius*xi};
+    }
+    XY Local(const Earth& earth,double e,double n,std::size_t index,const Sheet& sheet) const noexcept {
+        struct Lattice {std::uint64_t serial;std::size_t index;int i,j;XY xy;};
+        static thread_local Lattice memo[64]{};
+        const int i=int(std::floor(e/128.)),j=int(std::floor(n/128.));
+        const double u=e/128.-i,v=n/128.-j;
+        const auto one=[&](int x,int y) {
+            auto& cached=memo[(unsigned(x)+unsigned(y)*13u+unsigned(index)*29u)&63u];
+            if(cached.serial!=serial_ || cached.index!=index || cached.i!=x || cached.j!=y) {
+                double lat=0,lon=0;
+                earth.Coordinates(128.*x,128.*y,lat,lon);
+                auto local=Project(lat,std::remainder(lon-sheet.lon,360.));
+                local.x-=sheet.west;local.y=sheet.north+sheet.xi0-local.y;
+                cached={serial_,index,x,y,local};
+            }
+            return cached.xy;
+        };
+        const auto a=one(i,j),b=one(i+1,j),c=one(i,j+1),d=one(i+1,j+1);
+        const auto mix=[&](double a0,double a1,double b0,double b1) {
+            return (1.-v)*(a0+u*(a1-a0))+v*(b0+u*(b1-b0));
+        };
+        return {mix(a.x,b.x,c.x,d.x),mix(a.y,b.y,c.y,d.y)};
+    }
+    template<class F> void Visit(const Earth& earth,double e,double n,double lat,double lon,F fn) const {
+        if(!(std::abs(lat)<=90. && std::abs(lon)<=180. && std::abs(e)<1.2e9 && std::abs(n)<1.2e9))return;
+        for(const auto index:latitude_[Band(lat)]) {
+            const auto& s=sheets_[index];
+            if(std::abs(lat-s.lat)>s.latRadius || std::abs(std::remainder(lon-s.lon,360.))>s.lonRadius)continue;
+            const auto q=Local(earth,e,n,index,s);
+            if(!(q.x>0 && q.x<s.nx*kBlockM && q.y>0 && q.y<s.ny*kBlockM))continue;
+            const int u=int(q.x*256.+.5),v=int(q.y*256.+.5);
+            const int edge=(std::min)({u,v,s.nx*kBlockM*256-u,s.ny*kBlockM*256-v});
+            if(edge<=0)continue;
+            const int weight=int(FeatherWeight(edge,256*s.feather));
+            if(weight)fn(Point{&s,index,u,v,weight});
+        }
+    }
+    static unsigned Band(double lat) noexcept {return unsigned(std::clamp(int(lat+90.),0,179));}
+    static std::uint64_t U64(const unsigned char* p) noexcept {
+        return detail::GetU32(p)|(std::uint64_t(detail::GetU32(p+4))<<32);
+    }
+    static std::uint64_t Key(const Point& p,int bx,int by) noexcept {
+        return 1+std::uint64_t(bx+by*p.sheet->nx)+p.index*std::uint64_t(kMaxSiteBlocks*kMaxSiteBlocks);
+    }
+    template<std::size_t N> static Slot& Touch(std::array<Slot,N>& slots,std::uint64_t key,std::uint64_t& use) noexcept {
+        Slot* victim=&slots[0];
+        for(auto& slot:slots) {
+            if(slot.key==key){slot.stamp=++use;return slot;}
+            if(slot.stamp<victim->stamp)victim=&slot;
+        }
+        return *victim;
+    }
+    bool Stencil(const Point& p,int cx,int cy,std::uint16_t* q) const {
+        const auto& s=*p.sheet;
+        const int bx=cx/kBlockCells,by=cy/kBlockCells;
+        const auto key=Key(p,bx,by);
+        std::lock_guard<std::mutex> hold(heightLock_);
+        auto& slot=Touch(heights_,key,heightUse_);
+        if(slot.key!=key) {
+            const auto& entry=s.dem[by*s.nx+bx];
+            std::vector<unsigned char> blob(entry.size);
+            if(!read_(entry.offset,entry.size,blob.data()))return false;
+            slot.height=std::make_unique<HeightTile>(std::move(blob));
+            slot.key=key;slot.stamp=++heightUse_;
+        }
+        const auto* h=slot.height->Nodes();
+        if(!h)return false;
+        const int first=(cy%kBlockCells)*kChunkNodes+cx%kBlockCells;
+        for(int row=0;row<4;++row)std::memcpy(q+row*4,h+first+row*kChunkNodes,sizeof(std::uint16_t)*4);
+        return true;
+    }
+    bool Height(const Point& p,std::int64_t& h) const {
+        constexpr int span=256*kNodeM;
+        const int cx=p.u/span,cy=p.v/span;
+        struct Patch {std::uint64_t source;std::size_t index;int x,y;std::uint16_t q[16];};
+        static thread_local Patch memo[64]{};
+        auto& patch=memo[(cx+11*cy+int(p.index)*5)&63];
+        if(patch.source!=serial_ || patch.index!=p.index || patch.x!=cx || patch.y!=cy) {
+            Patch temp{serial_,p.index,cx,cy,{}};
+            if(!Stencil(p,cx,cy,temp.q))return false;
+            patch=temp;
+        }
+        // Obtain the same four 4 m nodes as the named site, then fold
+        // across the same diagonal in west/north coordinates.
+        const int px=p.u%span,py=p.v%span;
+        const int x=8+(px>>10),y=8+(py>>10),u=px&1023,v=py&1023;
+        const auto at=[&](int i,int j){return Upsample16(patch.q,4,4,x+i,y+j);};
+        const auto b=at(1,0),c=at(0,1);
+        h=u+v<=1024 ? (at(0,0)*(1024-u-v)+b*u+c*v)>>10 :
+                      (at(1,1)*(u+v-1024)+b*(1024-v)+c*(1024-u))>>10;
+        return true;
+    }
+    bool Pixel(const Point& p,int x,int y,const EarthImage& image,bool io,std::uint32_t& out) const {
+        const auto& s=*p.sheet;
+        x=std::clamp(x,0,s.nx*kPicture-1);y=std::clamp(y,0,s.ny*kPicture-1);
+        const int bx=x/kPicture,by=y/kPicture;
+        const auto key=Key(p,bx,by);
+        auto& slot=Touch(colours_,key,colourUse_);
+        if(slot.key!=key) {
+            if(!io)return false;
+            const auto& item=s.colour[by*s.nx+bx];
+            if(!item.size)return false;
+            std::vector<unsigned char> jpeg(item.size);
+            std::vector<std::uint32_t> colours;
+            if(!read_(item.offset,item.size,jpeg.data()) || !image.DecodeSheet(jpeg,colours))colours.clear();
+            slot.key=key;slot.stamp=++colourUse_;slot.rgb.swap(colours);
+        }
+        if(slot.rgb.empty())return false;
+        out=slot.rgb[(y%kPicture)*kPicture+x%kPicture];
+        return true;
+    }
+    bool Colour(const Point& p,const EarthImage& image,bool io,std::uint8_t* rgb) const {
+        constexpr int cell=10*256;
+        const int x=(p.u+cell/2)/cell-1,y=(p.v+cell/2)/cell-1;
+        const int fx=p.u-cell/2-x*cell,fy=p.v-cell/2-y*cell;
+        struct Patch {std::uint64_t source;std::size_t index;int x,y;std::uint32_t q[4];};
+        static thread_local Patch memo[32]{};
+        auto& patch=memo[(unsigned(x)+unsigned(y)*7u+unsigned(p.index)*11u)&31u];
+        if(patch.source!=serial_ || patch.index!=p.index || patch.x!=x || patch.y!=y) {
+            std::unique_lock<std::mutex> hold(colourLock_,std::defer_lock);
+            if(io)hold.lock();else if(!hold.try_lock())return false;
+            Patch temp{serial_,p.index,x,y,{}};
+            for(int j=0;j<4;++j)if(!Pixel(p,x+(j&1),y+(j>>1),image,io,temp.q[j]))return false;
+            patch=temp;
+        }
+        for(int k=0;k<3;++k) {
+            const auto c=[&](int i){return std::int64_t((patch.q[i]>>(16-8*k))&255u);};
+            const auto a=c(0)*(cell-fx)+c(1)*fx,b=c(2)*(cell-fx)+c(3)*fx;
+            const auto value=(a*(cell-fy)+b*fy+cell*cell/2)/(cell*cell);
+            rgb[k]=std::uint8_t((rgb[k]*(65536-p.weight)+value*p.weight+32768)>>16);
+        }
+        return true;
+    }
+public:
+    static std::shared_ptr<const DetailAtlas> Open(const Reader& read,std::uint64_t bytes,const unsigned char* header) {
+        const unsigned count=detail::GetU32(header+8);
+        const auto start=U64(header+24);
+        if(!read || count>512 || start>bytes || count*104u>bytes-start)return {};
+        std::vector<unsigned char> rows(count*104u);
+        if(count && !read(start,rows.size(),rows.data()))return {};
+        auto atlas=std::make_shared<DetailAtlas>();
+        atlas->serial_=next_.fetch_add(1,std::memory_order_relaxed)+1;
+        atlas->read_=read;
+        for(unsigned i=0;i<count;++i) {
+            const unsigned char* r=rows.data()+i*104;
+            Sheet s;
+            s.lat=detail::GetF64(r+32);s.lon=detail::GetF64(r+40);
+            s.nx=int(detail::GetU32(r+56));s.ny=int(detail::GetU32(r+60));
+            s.west=int(detail::GetU32(r+48));const int south=int(detail::GetU32(r+52));
+            s.feather=int(detail::GetU32(r+76));
+            if(s.nx<=0 || s.ny<=0 || s.nx>kMaxSiteBlocks || s.ny>kMaxSiteBlocks ||
+               !(std::abs(s.lat)<89. && std::abs(s.lon)<=180.) ||
+               std::abs(double(s.west))>1000000. || std::abs(double(south))>1000000. ||
+               detail::GetU32(r+64)!=10 || detail::GetU32(r+68)!=kNodeM || detail::GetU32(r+72)!=kBlockM ||
+               s.feather<=0 || s.feather>kMaxSiteBlocks*kBlockM)return {};
+            const auto index=[&](std::uint64_t off,std::vector<Entry>& records,bool required) {
+                const unsigned n=unsigned(s.nx*s.ny);
+                if(off>bytes || 12*n>bytes-off)return false;
+                std::vector<unsigned char> blob(12*n);
+                if(!read(off,blob.size(),blob.data()))return false;
+                for(unsigned j=0;j<n;++j) {
+                    const auto* p=blob.data()+12*j;
+                    const auto at=U64(p);const unsigned len=detail::GetU32(p+8);
+                    if((!len && required) || len>1048576 || at>bytes || len>bytes-at)return false;
+                    records.push_back({at,len});
+                }
+                return true;
+            };
+            if(!index(U64(r+96),s.dem,true) || !index(U64(r+88),s.colour,false))return {};
+            s.north=south+s.ny*kBlockM;
+            s.xi0=Project(s.lat,0).y;
+            const auto wide=(std::max)(std::abs(s.west),std::abs(s.west+s.nx*kBlockM));
+            const auto tall=(std::max)(std::abs(south),std::abs(s.north));
+            s.latRadius=(double(tall)+wide)/100000.+.02;
+            s.lonRadius=(std::min)(180.,s.latRadius/(std::max)(.001,std::cos((std::abs(s.lat)+s.latRadius)*kRad)));
+            for(unsigned k=Band(s.lat-s.latRadius);k<=Band(s.lat+s.latRadius);++k)atlas->latitude_[k].push_back(i);
+            atlas->sheets_.push_back(std::move(s));
+        }
+        return atlas;
+    }
+    std::int64_t Blend(const Earth& earth,double e,double n,double lat,double lon,std::int64_t coarse) const noexcept {
+        try {
+            Visit(earth,e,n,lat,lon,[&](const Point& p){
+                std::int64_t precise=0;
+                if(!Height(p,precise)){Earth::Refuse();return;}
+                coarse=(precise*p.weight+coarse*(65536-p.weight))>>16;
+            });
+        } catch(...) {Earth::Refuse();}
+        return coarse;
+    }
+    bool Paint(const Earth& earth,const EarthImage& image,double e,double n,double lat,double lon,
+               std::uint8_t* rgb,bool io) const noexcept {
+        bool painted=false;
+        try {Visit(earth,e,n,lat,lon,[&](const Point& p){painted=Colour(p,image,io,rgb) || painted;});}
+        catch(...) {return false;}
+        return painted;
+    }
+};

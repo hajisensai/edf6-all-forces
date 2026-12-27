@@ -12,6 +12,12 @@ int main() {
     check(half(Map::kStream,10000.0f)==65636.0f && half(Map::kPlace,30000.0f)==61540.0f,"a streamed map: the ini does not matter");
     check(half(Map::kStock,0.0f)==3000.0f && half(Map::kStock,2500.0f)==3000.0f,"any other map: the stock +-3000");
     check(BoxFor(Map::kStock,6000.0f)==Box{6000.0f,6000.0f},"any other map: ini BigWorld's cube when raised");
+    check(!BattleBlocks(0) && !BattleBlocks(64) && BattleBlocks(65) && BattleBlocks(127) &&
+          !BattleBlocks(128) && BattleHalf(127)<131072.f,"only bounded native battle envelopes");
+    check(StepFor(BoxFor(Map::kStream,0),{BattleHalf(96),kStreamTop},true,14000)==Step::kResize,
+          "both worlds grow without dropping living or debris bodies");
+    check(StepFor({BattleHalf(96),kStreamTop},BoxFor(Map::kStream,0),true,14000)==Step::kInUse,
+          "never shrink a live battle");
     // A session: the game starts, a stock map, the streamed one, its retry, a place, a stock map again. Each mission's world is
     // built with the last map's box, then its script names the map.
     Box built=BoxFor(Map::kStock,0.0f);

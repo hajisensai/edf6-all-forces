@@ -236,6 +236,15 @@ void IndexAndReach() {
     for(const auto& f:list)keys.insert(sw::BlockOf(f.x,f.z));
     Check(keys.size()==16384,"actual scheduler requests contain no duplicate terrain keys");
     Reset(0);list.clear();props.clear();
+    windowHalf=130148.;
+    volley::Requests extended(list,CurrentWindow());
+    for(int n=0;n<2;++n)for(int z=-127;z<127;++z)for(int x=-127;x<127;++x) {
+        const double px=(x+.5)*sw::kBlock,pz=(z+.5)*sw::kBlock;
+        extended.Capsule(px,pz,px,pz,1.);
+    }
+    Check(extended.used==254u*254u && extended.reused==extended.used && extended.outside.empty(),
+          "expanded battle covers every ordnance tile without aliasing or overflow");
+    Reset(0);list.clear();props.clear();
     volley::Requests merge(list,CurrentWindow());
     merge.Target(33,47,48);merge.Target(34,45,40);merge.Target(33,47,128);
     merge.Target(33+4096,47,48);

@@ -25,6 +25,52 @@ int checks=0,failures=0;
 #define CHECK(c) do{++checks;if(!(c)){++failures;std::printf("FAIL %s:%d %s\n",__FILE__,__LINE__,#c);}}while(0)
 constexpr double kHalf=65636.0;
 
+void NativeBattle() {
+    namespace bw=crew::bigworld;
+    CHECK(!ValidOrigin({0,0,0,96}) && !ValidOrigin({1,0,0,64}) &&
+          !ValidOrigin({1,0,0,128}) && ValidOrigin({1,-8192,0,127}));
+    const auto cross=[](double base,int sign) {
+        OriginEpoch now{},next{};
+        constexpr double rearX=-301.125,rearZ=1234.25;
+        float rear=float(rearX);
+        double half=base;
+        unsigned grows=0,moves=0;
+        for(int metres=0;metres<=200000;metres+=400) {
+            Extent player;
+            player.Add(sign*metres,0.);
+            Extent all=player;
+            all.Add(rearX,rearZ);all.Add(2020.,350.);
+            const Field field{player.Reach(now.x,now.z),205,1200,false,230};
+            const auto action=DecideBattle({player,true,false},field,all,now,{},half,24576,&next);
+            if(action==Shift::kMove) {
+                CHECK(next.epoch==now.epoch+1 && ValidOrigin(next) && next.battleBlocks>=now.battleBlocks);
+                if(next.battleBlocks>now.battleBlocks){++grows;half=bw::BattleHalf(next.battleBlocks);}
+                CHECK(KeepsIn(player,next.x,next.z,half) && KeepsIn(all,next.x,next.z,half));
+                float delta[4];ShiftOffset(now,next,delta);
+                rear+=delta[0];
+                now=next;++moves;
+            }
+            CHECK(std::abs(rear+now.x-rearX)<.008 && all.Reach(now.x,now.z)<half);
+            Window w{{now.x,0,now.z},half,100.};
+            CHECK(InWindow(w,BlockOf(rearX,rearZ)) && InWindow(w,BlockOf(sign*metres,0.)));
+        }
+        CHECK(grows>0 && moves>=3 && half<=bw::BattleHalf(bw::kBattleMax));
+    };
+    cross(bw::kStreamHalf,1);cross(bw::kPlaceHalf,-1);
+    // Two pilots on opposite edges require headroom but no lateral move.
+    Extent split;split.Add(-60000,0);split.Add(60000,0);
+    OriginEpoch next;
+    CHECK(DecideBattle({split,true,false},{60000,12,1,false,4},split,{},{},kHalf,kShiftFrom,&next)==Shift::kMove);
+    CHECK(next.x==0 && next.z==0 && next.battleBlocks>64);
+    CHECK(DecideBattle({split,false,false},{60000,12,1,false,4},split,{},{},kHalf,kShiftFrom,&next)==Shift::kStay);
+    CHECK(DecideBattle({split,true,false},{60000,12,1,true,4},split,{},{},kHalf,kShiftFrom,&next)==Shift::kStay);
+    Extent front,allRows;
+    front.Add(211000,0);allRows=front;allRows.Add(-80000,0);
+    const OriginEpoch maxed{6,95232,0,127};
+    CHECK(DecideBattle({front,true,false},{115768,3,45,false,1},allRows,maxed,{},
+                       bw::BattleHalf(127),24576,&next)==Shift::kNoRoom);
+}
+
 void Plans() {
     Extent p,all;OriginEpoch now,next;
     CHECK(PlanShift(p,all,now,kHalf,kShiftFrom,&next)==Shift::kStay);
@@ -388,6 +434,20 @@ void Rooms() {
     host.peers={2,3};late.room.Start(0);host.room.Joined(3);Deliver();
     CHECK(late.origin==(OriginEpoch{3,122880,-1024}) && late.origin==host.origin && g.origin==host.origin && late.game.Hash()==host.game.Hash());
     CHECK(late.body[0]+late.origin.x==bodyWorld || std::fabs(late.body[0]+late.origin.x-bodyWorld)<=0.008);
+    // Growth is host ordered and monotone for the entire mission.
+    CHECK(host.room.Shift({4,122880,-1024,96}));Deliver();
+    CHECK(g.origin.battleBlocks==96 && late.origin==host.origin);
+    CHECK(!host.room.Shift({5,122880,-1024,65}));
+    const auto shrink=net::EncodeShift(host.room.Key(),{5,122880,-1024,65});
+    g.room.Receive(1,shrink.data(),shrink.size());
+    CHECK(g.origin==host.origin);
+    const auto bad=net::EncodeShift(host.room.Key(),{5,122880,-1024,128});
+    CHECK(!net::Decode(bad.data(),bad.size(),m));
+    host.peers={2};
+    CHECK(host.room.Shift({5,124928,0,127}));Deliver();
+    CHECK(g.origin==host.origin && late.origin.battleBlocks==96);
+    host.peers={2,3};host.room.Joined(3);Deliver();
+    CHECK(late.origin==host.origin && late.origin.battleBlocks==127);
     // the next mission: every machine back at its own origin
     host.room.Start(78);g.room.Start(0);late.room.Start(0);Deliver();host.room.HashRound();Deliver();
     CHECK(host.room.Where()==OriginEpoch{} && g.room.Where()==OriginEpoch{} && late.room.Where()==OriginEpoch{});
@@ -468,6 +528,7 @@ void Gate() {
 }  // namespace
 
 int main() {
+    NativeBattle();
     Plans();
     MissionAnchors();
     NavigationEdits();

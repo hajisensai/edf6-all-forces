@@ -80,6 +80,7 @@
 #include "heap_trace.h"
 #include "world.h"
 #include <Windows.h>
+#include "streamworld_earth_win.h"
 #include <malloc.h>
 #include <algorithm>
 #include <array>
@@ -306,7 +307,7 @@ int logs=0;
 sw::Origin origin;
 // The room's origin shift (streamworld_origin.h, docs/re/streamworld-re.md §14). originEpoch: `origin` is this shift's. The room
 // says where to (NetEnv::Origin: the host's own decision, or what a guest heard); it is done at the start of the next tick.
-std::uint32_t originEpoch=0;
+std::uint32_t originEpoch=0,battleBlocks=0;
 bool shiftDue=false;
 sw::OriginEpoch shiftTo;
 double shiftFrom=sw::kShiftFrom;       // the straight flight's probe lowers it
@@ -1445,6 +1446,12 @@ struct Dig { std::uint32_t seq=0; double x=0,z=0,s=0; bool said=false; int pubSl
 // moved on along the track by kDigMoveM, at most kDigMoves times (8 km of the lap's 10.8), to a block nothing keeps.
 constexpr double kDigMoveM=512.0;
 constexpr int kDigMoves=16;
+struct RearObservation {
+    WeakRef object;
+    double x=0,z=0;
+    float hp=0;
+    bool original=false;
+};
 struct Probe {
     Run run=Run::kIdle;
     sw::ProbeRequest req;
@@ -1489,6 +1496,9 @@ struct Probe {
     double fromX=0,fromZ=0,left[3]{};
     int stage=0;
     std::uint32_t shiftsFrom=0;   // the origin's number when it began
+    std::map<const void*,RearObservation> rear;
+    WeakRef rearHit,tankIdentity;
+    bool hitTried=false;
 };
 Probe probe;
 const char kTankRow[]="VEHICLE403_TANK_MISSION";
@@ -2373,6 +2383,48 @@ void FlyStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexce
         else{probe.run=Run::kPlace;probe.since=ms;}
     }
 }
+// Probe only. Compare consecutive observations using retained native
+// control blocks so that a new actor at an old address cannot count as
+// movement, damage or a surviving member of the original garrison.
+void RearSample(double wx,double wz) {
+    if(!field.complete)return;
+    std::map<const void*,RearObservation> next;
+    unsigned allies=0,foes=0,common=0,original=0,moving=0,damaged=0,footing=0;
+    double distance=0,damage=0;
+    for(const auto& body:bodiesNow) {
+        auto* const o=body.object;
+        if(!o || body.player || std::abs(body.x-probe.fromX)>12000. || std::abs(body.z-probe.fromZ)>12000. ||
+           !Readable(o,kTeam+4) || next.count(o))continue;
+        const auto team=At<int>(o,kTeam);
+        if(team!=1 && team!=0 && team!=kTeamFriend)continue;
+        const auto hp=At<float>(o,kHp);
+        if(!(hp>0.f) || !std::isfinite(hp))continue;
+        WeakRef ref(ObjRef::Of(o));
+        if(!ref || !objref::Alive(ref))continue;
+        const double apart=(std::max)(std::abs(wx-body.x),std::abs(wz-body.z));
+        distance=(std::max)(distance,apart);
+        if(team==1)++foes;else ++allies;
+        const bool supported=LiveAt(body.x,body.z) || PlacedAt(body.x,body.z);
+        footing+=supported;
+        bool kept=probe.s<4096.;
+        const auto old=probe.rear.find(o);
+        if(old!=probe.rear.end() && old->second.object.Is(o)) {
+            ++common;
+            const auto& prev=old->second;
+            kept=prev.original;
+            moving+=std::hypot(prev.x-body.x,prev.z-body.z)>.125;
+            if(prev.hp>hp){++damaged;damage+=prev.hp-hp;}
+            if(probe.req.hit && !probe.hitTried && !probe.rearHit && team==1 && apart>145000. &&
+               hp>20.f && supported)probe.rearHit=ref;
+        }
+        original+=kept;
+        next.emplace(o,RearObservation{std::move(ref),body.x,body.z,hp,kept});
+    }
+    probe.rear.swap(next);
+    Log("SWBACK s=%.1f half=%.0f players=%d friends=%u foes=%u retained=%u original=%u moving=%u damaged=%u loss=%.3f supported=%u separation=%.1f",
+        probe.s,static_cast<double>(HavokHalf()),field.players.any ? 1 : 0,allies,foes,common,original,moving,damaged,damage,footing,distance);
+}
+
 // The straight flight (`probe streamworld straight`): out along +x past where any window from the start would reach, the origin
 // moved under it by the players' own rule. A SWLINE row each 250 ms: where the soldier is and was put (world), the ground it
 // draws and the ground the rays hit; SWORIGIN (ShiftOrigin) at each shift; the tank left at the start read at the end.
@@ -2390,7 +2442,9 @@ void StraightStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) n
         if(probe.req.terrainOnly)return false;
         bool there=false;
         ForEachVehicle([&](unsigned char* o){ there=there || o==probe.tank; });
-        if(there && StreamWorldCarPose(probe.tank,at,&yaw)){at[0]+=origin.x;at[1]+=origin.y;at[2]+=origin.z;}
+        if(!there || !probe.tankIdentity.Is(probe.tank) || !objref::Alive(probe.tankIdentity) ||
+           !StreamWorldCarPose(probe.tank,at,&yaw))return false;
+        at[0]+=origin.x;at[1]+=origin.y;at[2]+=origin.z;
         return there;
     };
     if(probe.stage==0) {
@@ -2422,7 +2476,7 @@ void StraightStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) n
             ForEachVehicle([&](unsigned char* o) {
                 for(const void* k:probe.before)if(k==o)return;
                 const float* q=reinterpret_cast<const float*>(o+kPosition);
-                if(std::hypot(q[0]-probe.place[0],q[2]-probe.place[2])<15.0f){probe.tank=o;probe.since=ms;}
+                if(std::hypot(q[0]-probe.place[0],q[2]-probe.place[2])<15.0f){probe.tank=o;probe.tankIdentity=ObjRef::Of(o);probe.since=ms;}
             });
             if(!probe.tank && ms-probe.since>30000)ProbeStop("the tank did not appear within 30 s");
             return;
@@ -2460,6 +2514,9 @@ void StraightStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) n
         for(const Block& b:blocks)live+=b.live;
         double left[3];
         tank(left);
+        if(probe.req.battle) {
+            try {RearSample(wx,wz);} catch(...) {ProbeStop("battle: failed to sample rear actors");return;}
+        }
         Log("SWLINE t=%.2f s=%.1f x=%.3f y=%.3f z=%.3f put_x=%.3f put_z=%.3f lx=%.1f lz=%.1f epoch=%u ray=%.4f surf=%.4f pool=%d live=%d ms=%.3f "
             "tick_ms=%llu commit=%.1f left_x=%.3f left_z=%.3f left_yaw=%.4f",static_cast<double>(ms-probe.since)*0.001,probe.s,wx,p[1]+origin.y,wz,probe.fx,probe.fz,p[0],p[2],originEpoch,
             static_cast<double>(ray),sw::SurfaceY(*edits,origin.y,wx,wz),pool ? 1 : 0,live,windowMaxMs,static_cast<unsigned long long>(probe.tickNow),
@@ -2841,6 +2898,34 @@ void AwayStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexc
 constexpr ULONGLONG kWinWaveMs=20000,kWinHitMs=1000,kWinQuietMs=500;   // a transport's first drop: over 700 ms after its wave
 constexpr std::size_t kSendMessage=0x1DA480;
 const unsigned char kSendMessageHead[]={0x48,0x89,0x5C,0x24,0x18,0x57,0x48,0x83,0xEC,0x20,0x48,0x8B,0x01,0x48,0x8B,0xF9};
+// Explicit offline --battle-hit diagnostic only. A single nonlethal input
+// to the game's damage dispatcher; ordinary crossings never write damage.
+void RearHitStep() noexcept {
+    if(!probe.rearHit)return;
+    WeakRef target=std::move(probe.rearHit);
+    if(probe.hitTried || !probe.req.hit || probe.run!=Run::kStraight || InSession() || !OnlineHostOnly() ||
+       !Matches(kSendMessage,kSendMessageHead,sizeof kSendMessageHead) || !objref::Alive(target))return;
+    auto* const o=target.Obj();
+    if(!Readable(o,kTeam+4) || At<int>(o,kTeam)!=1)return;
+    const float hp=At<float>(o,kHp);
+    if(!(hp>20.f && std::isfinite(hp)))return;
+    const auto* const pos=reinterpret_cast<const float*>(o+kPosition);
+    const double apart=(std::max)(std::abs(pos[0]+origin.x-probe.fx),std::abs(pos[2]+origin.z-probe.fz));
+    if(!(apart>145000.))return;
+    alignas(16) unsigned char gdi[0x90]{};
+    alignas(16) float hit[12]{};
+    std::memcpy(hit,pos,12);
+    hit[3]=1.f;hit[5]=1.f;
+    std::memcpy(gdi+0x30,hit,16);
+    Put<int>(gdi,0x24,-1);
+    Put<float>(gdi,0x50,1.f);
+    Put<void*>(gdi,0x78,hit);
+    probe.hitTried=true;
+    reinterpret_cast<bool(__fastcall*)(void*,std::uint32_t,void*)>(image+kSendMessage)(o,kMsgDamage,gdi);
+    const bool same=objref::Alive(target);
+    const float after=same ? At<float>(o,kHp) : 0.f;
+    Log("SWBACK hit separation=%.1f before=%.4f after=%.4f same=%d",apart,hp,after,same ? 1 : 0);
+}
 void WinStep() {
     auto* const h=PlayerHuman();
     if(InSession()){ProbeStop("win: online");return;}
@@ -2882,7 +2967,7 @@ void DecideShift() noexcept {
     const bool put=std::exchange(playerPut,false);
     if(shiftDue || (!placeBase.empty() && !globalGround) || !WideWorld() || !OnlineHostOnly() || !field.complete || !field.players.any)return;
     if(probe.run!=Run::kIdle && probe.run!=Run::kStraight)return;
-    const sw::OriginEpoch now{originEpoch,origin.x,origin.z};
+    const sw::OriginEpoch now{originEpoch,origin.x,origin.z,battleBlocks};
     const sw::Field f{field.players.Reach(now.x,now.z),field.others,lastRounds,SupportNetBusy(),BlastWavesTravelling()};
     sw::Extent mission;
     const bool hasMission=MissionExtent(mission);
@@ -2896,10 +2981,23 @@ void DecideShift() noexcept {
         if(std::fabs(p[0])<=a.half && std::fabs(p[2])<=a.half)a.of.Add(p[0]+origin.x,p[2]+origin.z);
     });
     sw::OriginEpoch next;
-    const sw::Shift s=hasMission ?
-        sw::DecideMission({field.players,field.complete,put},f,all.of,now,mission,all.half,shiftFrom,&next) :
-        sw::Decide({field.players,field.complete,put},f,all.of,now,all.half,shiftFrom,&next);
-    if(s==sw::Shift::kMove){room.Shift(next);return;}
+    const sw::Shift s=sw::DecideBattle({field.players,field.complete,put},f,all.of,now,mission,all.half,shiftFrom,&next);
+    if(s==sw::Shift::kMove) {
+        // Reserve on the authority before announcing a move. No object
+        // is translated until the next tick, exactly as for a small shift.
+        if(next.battleBlocks>battleBlocks && HavokHalf()<bigworld::BattleHalf(next.battleBlocks)) {
+            Flush();
+            if(!bigworld::GrowBattle(next.battleBlocks)) {
+                if(!noRoomSaidAt || GameMs()-noRoomSaidAt>=60000) {
+                    noRoomSaidAt=GameMs();
+                    Log("SWORIGIN stays: native battle bounds could not grow to %u blocks",next.battleBlocks);
+                }
+                return;
+            }
+        }
+        room.Shift(next);
+        return;
+    }
     const ULONGLONG ms=GameMs();
     if(s==sw::Shift::kNoRoom && (!noRoomSaidAt || ms-noRoomSaidAt>=60000)) {
         noRoomSaidAt=ms;
@@ -2923,9 +3021,19 @@ void MoveLeaves(int slot,double wx,double wz) noexcept {
 }
 void ShiftOrigin() noexcept {
     const double t0=NowMs();
-    const sw::OriginEpoch from{originEpoch,origin.x,origin.z},to=shiftTo;
+    const sw::OriginEpoch from{originEpoch,origin.x,origin.z,battleBlocks},to=shiftTo;
     shiftDue=false;
     if(from==to)return;
+    if(to.battleBlocks && HavokHalf()!=bigworld::BattleHalf(to.battleBlocks)) {
+        // A guest joining after an expansion first receives its complete
+        // new epoch. Enlarge before moving either live collision world.
+        Flush();
+        if(!bigworld::GrowBattle(to.battleBlocks)) {
+            Refuse("cannot fit the room's battle envelope (%u blocks)",to.battleBlocks);
+            PutBackAll("refused");
+            return;
+        }
+    }
     float off[4];
     sw::ShiftOffset(from,to,off);
     unsigned char* const human=PlayerHuman();
@@ -2947,7 +3055,7 @@ void ShiftOrigin() noexcept {
         return;
     }
     flushed=true;
-    originEpoch=to.epoch;origin.x=to.x;origin.z=to.z;
+    originEpoch=to.epoch;battleBlocks=to.battleBlocks;origin.x=to.x;origin.z=to.z;
     navchanges::MoveOrigin(off);   // keep edited areas aligned with the original mesh when it returns
     // The blocks' bodies went with the world; what is drawn is ours. One outside the new box is parked, its props with it; a
     // live one's props are laid again under the new origin.
@@ -3288,7 +3396,8 @@ DWORD WINAPI PlaceReader(void* p) {
     try {
         const auto f=std::make_shared<PackFile>(job->pack);
         if(!f->Open())got.why="the real places' heights (Mods\\Plugins\\EDF6VehicleCrew.worldhires.bin) are not installed";
-        else got=sw::site::LoadSite([f](std::uint64_t off,std::size_t n,unsigned char* out) { return f->Read(off,n,out); },f->Size(),job->place);
+        else got=sw::site::LoadSite([f](std::uint64_t off,std::size_t n,unsigned char* out) { return f->Read(off,n,out); },
+                                    f->Size(),job->place,sw::site::OpenImagery(job->pack));
         if(got.terrain) {
             const PackFile c(job->cover);
             if(!c.Open())cover.why="the real places' cover (Mods\\Plugins\\EDF6VehicleCrew.worldsurface.bin) is not installed";
@@ -3310,7 +3419,8 @@ DWORD WINAPI PlaceReader(void* p) {
     }
     ReleaseSRWLockExclusive(&lock);
     WakeAllConditionVariable(&placeRead);
-    if(ok && got.terrain->earth)Log("STREAMWORLD global ETOPO ready, 21600 x 10800, 32 cached chunks");
+    if(ok && got.terrain->earth)Log("STREAMWORLD global ETOPO ready, 21600 x 10800, 32 cached chunks, BlueMarble=%d",
+                                    got.terrain->imagery ? 1 : 0);
     if(ok)Log("STREAMWORLD place %s: site %s's heights and cover read in %.0f ms (%.1f MB + %.1f MB of the packs)%s",job->place.place,job->place.site,ms,
               static_cast<double>(got.bytes)/1048576.0,static_cast<double>(cover.bytes)/1048576.0,mine ? "" : ", another map is loaded by now: dropped");
     else Log("STREAMWORLD place %s: %s",job->place.place,got.why.c_str());
@@ -3602,7 +3712,7 @@ bool StreamWorldSurfaceAt(float localX,float localZ,float& currentY,float& baseY
     } else if(cover || dynamic_cast<const sw::site::SiteTerrain*>(terrain->BaseTerrain().get())) {
         int kind=surface::kGrass;std::uint8_t tint[3]{};
         if(cover && surface::InAtlas(x,z))surface::FarLook(cover.get(),x,z,surface::kFarNode,&kind,tint);
-        else surface::ElevationLook(original+datum,&kind,tint);
+        else surface::WorldLook(*terrain,cover.get(),x,z,original+datum,&kind,tint);
         if(kind==surface::kWater)material=plume::kWater;
         else if(kind==surface::kAsphalt || kind==surface::kPaint)material=plume::kPaving;
         else if(kind==surface::kGrass || kind==surface::kTree || kind==surface::kCrop)material=plume::kGrass;
@@ -3695,6 +3805,8 @@ std::uint64_t StreamWorldDataFingerprint(const wchar_t* dir) {
     }
     v=sw::site::Fnv(v,&pack,8);
     v=sw::site::Fnv(v,&cover,8);
+    // A peer unable to reserve the same resident area must not enter.
+    v=sw::site::Fnv(v,&sw::net::kEnvelopeFormat,sizeof(sw::net::kEnvelopeFormat));
     return v ? v : 1;
 }
 
@@ -3770,10 +3882,11 @@ void StreamWorldMapLoading(const wchar_t* dir,const wchar_t* name) noexcept {
             const double lat=Cfg().earthLatitude,lon=Cfg().earthLongitude;
             if(pack->Open())globe=sw::site::EarthRange([pack](std::uint64_t off,std::size_t n,unsigned char* dst){
                 return pack->Read(off,n,dst);
-            },pack->Size(),lat,lon,globeY);
+            },pack->Size(),lat,lon,globeY,sw::site::OpenImagery(PackPath(dir)));
             if(globe) {
                 hash=sw::site::Fnv(sw::site::Fnv(hash,&lat,sizeof lat),&lon,sizeof lon);
-                Log("STREAMWORLD Earth range lat=%.6f lon=%.6f ground=%.3f",lat,lon,globeY);
+                Log("STREAMWORLD Earth range lat=%.6f lon=%.6f ground=%.3f BlueMarble=%d decoded=%u",lat,lon,globeY,
+                    globe->imagery ? 1 : 0,globe->imagery ? globe->imagery->Decoded() : 0);
             } else Log("STREAMWORLD Earth range unavailable: check coordinates and WORLDHIRES, keeping range");
         }
         auto routing=next && !globe ? streamnav::LoadDomain(dir,name,&ReadSmall) : nullptr;
@@ -3789,6 +3902,7 @@ void StreamWorldMapLoading(const wchar_t* dir,const wchar_t* name) noexcept {
         landscape=outer;
         StreamWorldClearPlaced();
         poolCount=next ? static_cast<int>(next->count) : 0;
+        if(next)hash=sw::site::Fnv(hash,&sw::net::kEnvelopeFormat,sizeof(sw::net::kEnvelopeFormat));
         streamHash=next ? hash : 0;
         mapName=name;
         placeBase=next && isPlace ? std::wstring(place.base,place.base+std::strlen(place.base)) : std::wstring{};
@@ -4145,7 +4259,7 @@ void ResetStreamWorld() noexcept {
     room.Start(plugin_net::NewOrigin());   // the block state events too (their handlers' clear, DeliverStates below)
     lastHashRound=GetTickCount64();
     origin=sw::Origin{};
-    originEpoch=0;shiftDue=false;shiftTo={};shiftFrom=sw::kShiftFrom;noRoomSaidAt=0;lastRounds=0;field={};playerPut=false;
+    originEpoch=0;battleBlocks=0;shiftDue=false;shiftTo={};shiftFrom=sw::kShiftFrom;noRoomSaidAt=0;lastRounds=0;field={};playerPut=false;
     plugin_net::SetOrigin({room.Key().run,0,0,0});
     extraFoci.clear();
     holds.clear();lastFoci.clear();lastHeld.clear();lastGround={};lastBattleLog=0;
@@ -4201,7 +4315,7 @@ bool StreamWorldProbeOrigin(double x,double z,bool ask) noexcept {
     bool ok=phase==Phase::kLive && (placeBase.empty() || globalGround) && WideWorld() && OnlineHostOnly() && StreamWorldShiftReady();
     if(ok && ask) {
         // from where it is now, and never one the players would stand outside of (ShiftOrigin would put them elsewhere)
-        const sw::OriginEpoch next{originEpoch+1,origin.x+x,origin.z+z};
+        const sw::OriginEpoch next{originEpoch+1,origin.x+x,origin.z+z,battleBlocks};
         ok=!shiftDue && sw::ValidOrigin(next) && field.complete && sw::KeepsIn(field.players,next.x,next.z,HavokHalf()) && room.Shift(next);
     }
     ReleaseSRWLockExclusive(&lock);
@@ -4266,7 +4380,7 @@ void StreamWorldTick() noexcept {
         ReleaseSRWLockExclusive(&requestLock);
         if(ready)Begin(r);
     }
-    if(phase==Phase::kLive){LiveTick();DecideShift();}
+    if(phase==Phase::kLive){LiveTick();if(roomReady)DecideShift();}
     // The host's hash round (streamworld_net.h): right after its mission's start, then every ini TerrainDestructHashSeconds.
     {
         const int period=Cfg().terrainDestructHashSeconds;
@@ -4277,6 +4391,7 @@ void StreamWorldTick() noexcept {
         }
     }
     ReleaseSRWLockExclusive(&lock);
+    if(probe.rearHit)RearHitStep();
     if(probe.win) {
         probe.win=false;
         try { WinStep(); } catch(...) { ProbeStop("win: out of memory"); }

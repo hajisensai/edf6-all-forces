@@ -54,7 +54,8 @@ constexpr std::size_t kTableRows=(td::kMaxPayload-kTableHead)/kEventBytes;
 constexpr std::size_t kHashMessage=kHead+32;           // + u32 count, u32 head, u64 hash; the states': u32 count, u32 head, u64 hash
 constexpr std::size_t kHelloMessage=kHead+4;           // + u32 the run the guest left
 constexpr std::size_t kAskMessage=kHead;
-constexpr std::size_t kShiftMessage=kHead+4+8*2;     // + u32 epoch, f64 x, z: the origin
+constexpr std::uint32_t kEnvelopeFormat=0x42540101u; // part of the room and per-map fingerprints
+constexpr std::size_t kShiftMessage=kHead+4+8*2+4;   // + u32 epoch, f64 x,z, u32 battleBlocks
 constexpr std::uint32_t kMostEvents=1u<<20;            // a table past it is refused (37 MB of messages)
 // A block state event: u32 seq, u16 channel, f64 x, f64 z, u16 size, then its data.
 constexpr std::size_t kStateFixed=4+2+8+8+2;
@@ -215,6 +216,7 @@ inline Bytes EncodeStreamHello(const RunKey& k,std::uint32_t left) {
 inline Bytes EncodeShift(const RunKey& k,const OriginEpoch& o) {
     Bytes b=detail::Head(k,Kind::shift,kShiftMessage);
     detail::Put32(b.data()+kHead,o.epoch);detail::PutF(b.data()+kHead+4,o.x);detail::PutF(b.data()+kHead+12,o.z);
+    detail::Put32(b.data()+kHead+20,o.battleBlocks);
     return b;
 }
 inline Bytes EncodeAsk(const RunKey& k) { return detail::Head(k,Kind::ask,kAskMessage); }
@@ -271,6 +273,7 @@ inline bool Decode(const void* bytes,std::size_t size,Message& m) {
     case Kind::shift:
         if(size!=kShiftMessage)return false;
         m.origin.epoch=detail::Get32(p+kHead);m.origin.x=detail::GetF(p+kHead+4);m.origin.z=detail::GetF(p+kHead+12);
+        m.origin.battleBlocks=detail::Get32(p+kHead+20);
         return m.origin.epoch!=0 && ValidOrigin(m.origin);
     }
     return false;
@@ -428,7 +431,7 @@ public:
     bool Shift(const OriginEpoch& o) {
         if(!env_.Host())return false;
         BindData();
-        if(!data_ || !o.epoch || o.epoch!=where_.epoch+1 || !ValidOrigin(o))return false;
+        if(!data_ || !o.epoch || o.epoch!=where_.epoch+1 || !ValidOrigin(o) || o.battleBlocks<where_.battleBlocks)return false;
         HostKey();
         where_=o;++stats_.shifts;
         env_.Origin(o);
@@ -526,6 +529,7 @@ public:
                 if(m.origin==where_)++stats_.repeatedOrigins;
                 ++stats_.stale;break;
             }
+            if(m.origin.battleBlocks<where_.battleBlocks){++stats_.dropped;break;}
             where_=m.origin;++stats_.shifts;
             env_.Origin(where_);
             break;

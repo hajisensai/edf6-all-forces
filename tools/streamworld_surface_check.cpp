@@ -12,6 +12,8 @@
 // Exit 0 done, 1 refused (the reason on stdout), 2 usage.
 #define _CRT_SECURE_NO_WARNINGS
 #include "streamworld_surface.h"
+#include "streamworld_earth_win.h"
+#include <filesystem>
 #include <chrono>
 #include <cstdlib>
 #include <string>
@@ -81,8 +83,11 @@ Place Open(const char* site_,const char* stream,const char* cover) {
         return p;
     }
     p.bind=place.place;
-    File g(site_);
-    auto l=site::LoadSite(g.Read(),g.size,p.bind);
+    // A distant ETOPO miss can outlive this function on any test.
+    auto g=std::make_shared<File>(site_);
+    auto l=site::LoadSite([g](std::uint64_t off,std::size_t n,unsigned char* bytes){
+        return g->Read()(off,n,bytes);
+    },g->size,p.bind);
     if(!l.terrain){p.why=l.why;return p;}
     File c(cover);
     auto v=sf::Load(c.Read(),c.size,p.bind.place,p.bind.e0,p.bind.n0);
@@ -158,6 +163,55 @@ int Raster(const char* tris,const char* view,int w,int h,const char* out) {
 int main(int argc,char** argv) {
     const std::string cmd=argc>1 ? argv[1] : "";
     const auto n=[&](int k){ return std::atoi(argv[k]); };
+    if(cmd=="earthblock" && argc==8) {
+        File g(argv[2]);
+        auto image=site::OpenImageFile(std::filesystem::path(argv[3]).c_str());
+        if(!image)return Refused("invalid EDWM imagery index");
+        const auto lat=std::atof(argv[4]),lon=std::atof(argv[5]);
+        double datum=0;
+        const auto world=site::EarthRange(g.Read(),g.size,lat,lon,datum,image);
+        if(!world)return Refused("invalid Earth range");
+        Edits edits;edits.SetBase(world);
+        const auto origin=std::chrono::steady_clock::now();
+        BlockBuild build;
+        sf::Dressing dressing;
+        const BlockKey key{n(6),n(7)};
+        const auto bad=site::Earth::Failures();
+        BuildBlock(edits,key,datum,build);
+        sf::Dress(edits,nullptr,key,datum,build,dressing);
+        double error=0;
+        int clipped=0;
+        for(int y=0;y<kSamples;y+=8)for(int x=0;x<kSamples;x+=8) {
+            const auto q=build.q[y*kSamples+x];
+            const auto actual=StoredLocal(q)+build.heightShift+datum;
+            error=(std::max)(error,std::abs(actual-world->At(BlockOriginX(key)+x*kCell,BlockOriginZ(key)+y*kCell)));
+            clipped+=q==0 || q==65535;
+        }
+        const auto end=std::chrono::steady_clock::now();
+        const double elapsed=std::chrono::duration<double,std::milli>(end-origin).count();
+        std::printf("origin %.6f block_ms %.3f clipped %d error %.6f photos %u splat %zu\n",
+                    datum,elapsed,clipped,error,image->Decoded(),dressing.splat.size());
+        return bad==site::Earth::Failures() && !clipped && error<.032 ? 0 : 1;
+    }
+    if(cmd=="earthpaint" && argc>=6 && !(argc&1)) {
+        File g(argv[2]);
+        const auto photo=site::OpenImageFile(std::filesystem::path(argv[3]).c_str());
+        if(!photo)return Refused("invalid EDWM imagery index");
+        for(int at=4;at<argc;at+=2) {
+            const auto lat=std::atof(argv[at]),lon=std::atof(argv[at+1]);
+            double datum=0;
+            const auto world=site::EarthRange(g.Read(),g.size,lat,lon,datum,photo);
+            if(!world)return Refused("invalid origin");
+            std::uint8_t rgb[3]{},check[3]{};
+            if(!photo->Sample(lat,lon,rgb))return Refused("invalid EDWM imagery payload");
+            int cls=0;
+            sf::WorldLook(world.get(),nullptr,0,0,datum,&cls,check,true);
+            const bool detail=world->details && world->details->Paint(*world->earth,*photo,0,0,lat,lon,rgb,true);
+            for(int j=0;j<3;++j)if(std::abs(int(check[j])-int(rgb[j]))>1)return Refused("origin image mismatch");
+            std::printf("%.7f %.7f %.6f %d %d %d %d %u %d\n",lat,lon,datum,cls,rgb[0],rgb[1],rgb[2],photo->Decoded(),detail ? 1 : 0);
+        }
+        return 0;
+    }
     if(cmd=="mix" && argc>=6 && (argc-3)%3==0) {
         for(int k=3;k<argc;k+=3) {
             const std::uint8_t c[3]={static_cast<std::uint8_t>(n(k)),static_cast<std::uint8_t>(n(k+1)),static_cast<std::uint8_t>(n(k+2))};

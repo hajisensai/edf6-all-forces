@@ -241,7 +241,7 @@ def analyze(text: str, target: dict) -> dict:
     return info
 
 
-def crossing_stats(text: str, require_tank: bool, distance: int = 54000) -> dict:
+def crossing_stats(text: str, require_tank: bool, distance: int = 54000, battle_hit: bool = False) -> dict:
     """Use a hit on the actual ground, not a count of live blocks elsewhere."""
     end = re.search(r'SWRUN straight done flown=([\d.]+) shifts=(\d+) epoch=(\d+) samples=(\d+)', text)
     start = text.find('SWRUN straight start')
@@ -281,6 +281,34 @@ def crossing_stats(text: str, require_tank: bool, distance: int = 54000) -> dict
         errors.append('no supported landing')
     if require_tank and 'SWLINE tank there=1' not in text[start:end.start()]:
         errors.append('departure vehicle missing after rebase')
-    return dict(metres=float(end[1]), shifts=int(end[2]), epoch=int(end[3]), samples=int(end[4]),
+    rear = {}
+    if distance >= 180000:
+        changes = [_values(line) for line in lines if 'BIGWORLD battle grown' in line]
+        native = [_values(line) for line in lines if 'SWBACK s=' in line]
+        shifts = [_values(line) for line in lines if 'SWORIGIN epoch=' in line]
+        far = [r for r in native if r.get('separation', 0) > 131072 and r.get('half', 0) > 65636]
+        simultaneous = [r for r in far if r.get('retained') and r.get('supported') == r.get('friends', 0) + r.get('foes', 0)]
+        if not changes or any(row.get('worlds') != 2 or not 65636 < row.get('half', 0) < 131072 or
+                              row.get('half') != row.get('edge', 0) + 100 or
+                              row.get('half') != row.get('blocks', 0)*1024 + 100 for row in changes):
+            errors.append('missing verified in-place battle growth')
+        if len(shifts) != int(end[2]) or any(s.get('out') != 0 for s in shifts):
+            errors.append('a rebase missed its physics bounds check')
+        if len(simultaneous) < 4 or not any(r.get('s', 0) > distance-1024 for r in simultaneous):
+            errors.append('no sustained original-sector residency beyond the old physics width')
+        if not any(r.get('pool') and r.get('s', 0) > distance-1024 for r in rows):
+            errors.append('no pool collision at the end of the battle crossing')
+        hit = [_values(line) for line in lines if 'SWBACK hit ' in line]
+        if battle_hit:
+            if len(hit) != 1 or hit[0].get('separation', 0) <= 145000 or hit[0].get('same') != 1 or not (
+                    0 < hit[0].get('after', 0) < hit[0].get('before', 0)):
+                errors.append('native rear damage not observed on the same living actor')
+        elif hit:
+            errors.append('unexpected damage injection in passive test')
+        rear = dict(growth=changes, samples=len(native), distant=len(far), supported=len(simultaneous),
+                    max_separation=max((r.get('separation', 0) for r in native), default=0),
+                    moving=sum(r.get('moving', 0) for r in far), damaged=sum(r.get('damaged', 0) for r in far),
+                    original=max((r.get('original', 0) for r in far), default=0), test_damage=hit)
+    return dict(rear=rear, metres=float(end[1]), shifts=int(end[2]), epoch=int(end[3]), samples=int(end[4]),
                 checked=len(rows), pool_hits=hits, missing=missing, max_pool_error=round(largest,5),
                 largest_position_change=round(displacement,4), problems=errors)

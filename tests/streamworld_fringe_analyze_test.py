@@ -173,6 +173,25 @@ SWRUN straight done flown=54000 shifts=1 epoch=1 samples=3"""
             self.assertTrue(tour.crossing_stats(bad, True)['problems'])
         self.assertFalse(tour.crossing_stats(trace.replace('there=1', 'there=0'), False)['problems'])
 
+    def test_long_battle_requires_native_residents_and_physics(self):
+        text = """SWRUN straight start
+SWLINE t=1 s=100 x=100 z=1 put_x=100 put_z=1 epoch=0 ray=1 surf=1 pool=1 live=20
+BIGWORLD battle grown half=98404 old=65636 top=32768 blocks=96 edge=98304 worlds=2
+SWORIGIN epoch=1 out=0
+SWLINE t=224 s=179600 x=179600 z=1 put_x=179600 put_z=1 epoch=1 ray=1 surf=1 pool=1 live=95
+""" + "SWBACK s=179600 half=98404 retained=2 original=1 moving=1 friends=1 foes=1 supported=2 separation=179000\n"*5 + """SWLINE landed ground=1
+SWRUN straight done flown=180000 shifts=1 epoch=1 samples=3"""
+        check = lambda t, hit=False: tour.crossing_stats(t, False, 180000, hit)['problems']
+        self.assertFalse(check(text))
+        for key, bad in (('worlds=2','worlds=1'),('retained=2','retained=0'),('out=0','out=1'),
+                         ('supported=2','supported=1'),('separation=179000','separation=100000')):
+            self.assertTrue(check(text.replace(key,bad)))
+        self.assertTrue(check(text,True))
+        damaged = text.replace('SWLINE landed', 'SWBACK hit separation=156000 before=123 after=122 same=1\nSWLINE landed')
+        self.assertFalse(check(damaged,True))
+        self.assertTrue(check(damaged))
+        self.assertTrue(check(damaged.replace('same=1','same=0'),True))
+
     def test_underground_is_not_a_failed_surface_map(self):
         cave = dict(map='IG_CAVE604_2', profile=dict(kind=5))
         text = ('STREAMWORLD underground IG_CAVE604_2: original cave collision, navigation and volumes\n'

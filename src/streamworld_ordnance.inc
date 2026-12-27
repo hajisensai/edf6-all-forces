@@ -2,11 +2,11 @@
 // No game pointer or local position survives this invocation. The only
 // persistent selection state is an ordinal in the eligible rounds.
 namespace volley {
-constexpr unsigned kSide=128;  // 2 * 65536 m local window / 1024 m tiles
+constexpr unsigned kSide=256;  // Includes every tile after a runtime battle expansion.
 constexpr unsigned kBudget=static_cast<unsigned>(kMostShells);
 constexpr double kNear=.8;        // seconds of guaranteed corridor look-ahead at normal flight speeds
 constexpr unsigned kSweepMax=12;  // bound speculative work for extreme velocities
-static_assert(kBudget>0 && kSide*sw::kBlock==131072.);
+static_assert(kBudget>0 && kSide*sw::kBlock==262144.);
 struct Counters {
     unsigned map=0,cursor=0;
     unsigned ticks=0,rounds=0,bursts=0,locked=0,urgent=0,forecasts=0,requests=0,excess=0;
