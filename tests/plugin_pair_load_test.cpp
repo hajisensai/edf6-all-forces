@@ -16,6 +16,9 @@
 #include "PluginAPI.h"
 #pragma warning(pop)
 #include "edf/aimlink.h"
+#include "edf/gun_link.h"
+#include "../native/landship_layout.h"
+#include <cwchar>
 #include "../native/landship_ground.h"
 #include "log.h"
 #include "plugin_load_util.h"
@@ -32,6 +35,7 @@ namespace aimlink=edf::aimlink;
 const char* const kCrewExports[]={
     "EML6_Load",
     "EDF6VehicleCrew_SetInputSourceV1","EDF6VehicleCrew_SetInputSourceV2",      // src/plugin.cpp
+    "EDF6VehicleCrew_AcceptGunV1","EDF6VehicleCrew_TryGunV1",                    // enemy_control_gun_factory.cpp
     "EDF6VehicleCrew_LandshipGroundV1",                                         // src/havok_mt.cpp
     "EDF6VehicleCrew_LandshipLogV1",                                            // src/plugin.cpp: the land battleship plugin's log line
     "EDF6VehicleCrew_InputHeldV1",                                              // src/map.cpp
@@ -207,6 +211,105 @@ HMODULE Start(const fs::path& path,bool old=false) {
     std::fflush(stdout);
     return module;
 }
+// Exercise the real first owner's dispatch. The only stand-ins are
+// EDF's SGO key lookup and the final native emission in our private
+// mapping. Both modules must retain one original emission and one seed
+// advance, including the two barrel poses of the marked twin battery.
+namespace shot {
+using Fire=void(__fastcall*)(void*,const float*,std::uint64_t*);
+alignas(16) Byte ship[0x800]{},mount[0x2000]{};
+int fired=0;
+void* holder=nullptr;
+float muzzle[16]{};
+const void* __fastcall Setting(void* object,const wchar_t* key) {
+    static const int revision[]{0,0,landship::layout::revision};
+    static const int twin[]{0,0,4};
+    if(object==ship+0xA0 && std::wcscmp(key,L"edf6vc_land_battleship")==0)return revision;
+    if(object==mount+0xA0 && std::wcscmp(key,L"edf6vc_gun")==0)return twin;
+    return nullptr;
+}
+void __fastcall Count(void* source,const float* pose,std::uint64_t* seed) {
+    ++fired;holder=source;
+    std::memcpy(muzzle,pose,sizeof(muzzle));
+    ++*seed;
+}
+void Stub(Byte* at,const void* fn) {
+    Byte code[]{0x48,0xB8,0,0,0,0,0,0,0,0,0xFF,0xE0};
+    std::memcpy(code+2,&fn,sizeof(fn));
+    Replace(at,code,sizeof(code));
+}
+void Verify(Byte* game,HMODULE first,HMODULE second,const edf::gunlink::Peer& name,const edf::gunlink::Peer& next) {
+    using namespace edf::gunlink;
+    auto* const site=game+kSite;
+    auto* const thunk=Destination(site);
+    const auto function=hulltest::Entry(thunk);
+    Check(site[0]==0xE8 && plugintest::OwnerOf(function)==first,"first installed emitter keeps the call");
+    const auto owns=reinterpret_cast<Accept>(reinterpret_cast<void*>(GetProcAddress(first,name.accept)));
+    const auto peer=reinterpret_cast<Accept>(reinterpret_cast<void*>(GetProcAddress(second,next.accept)));
+    Check(owns && owns(site,thunk,function,false) && peer && !peer(site,thunk,function,false),
+          "only the actual first owner recognizes this call");
+    Check(!owns(site+1,thunk,function,false) && !owns(site,thunk+1,function,false) &&
+          !owns(site,thunk,game+kNative,false),"wrong gun site, thunk, or target refused");
+    const auto emit=reinterpret_cast<Fire>(thunk);
+    Byte stockGun[12],stockLookup[12];
+    std::memcpy(stockGun,game+kNative,sizeof(stockGun));
+    std::memcpy(stockLookup,game+0x528A0,sizeof(stockLookup));
+    Stub(game+kNative,reinterpret_cast<const void*>(&Count));
+    Stub(game+0x528A0,reinterpret_cast<const void*>(&Setting));
+    void* shipTable=game+0x17C6900;
+    void* owner=ship;
+    void* part=mount;
+    std::memcpy(ship,&shipTable,sizeof(shipTable));
+    std::memcpy(mount+0x5C8,&owner,sizeof(owner));
+    auto* source=mount+0xF70;
+    alignas(16) const float pose[16]={1,0,0,0,0,1,0,0,0,0,1,0,5,6,7,1};
+    std::uint64_t seed=800;
+    emit(source,pose,&seed);
+    Check(fired==1 && holder==source && seed==801 && !std::memcmp(muzzle,pose,sizeof(muzzle)),
+          "unclaimed emitter calls the original exactly once");
+    std::memcpy(source+0x10,&part,sizeof(part));
+    for(int barrel=0;barrel<2;++barrel) {
+        std::memcpy(source+0x34,&barrel,sizeof(barrel));
+        emit(source,pose,&seed);
+        float expected[16];std::memcpy(expected,pose,sizeof(expected));
+        expected[12]+=(barrel ? 1.f : -1.f)*landship::layout::acrossShip[3];
+        Check(fired==barrel+2 && seed==static_cast<std::uint64_t>(802+barrel) &&
+              holder==source && !std::memcmp(muzzle,expected,sizeof(muzzle)) && pose[12]==5.f,
+              "one actual shot per barrel with the original seed and offset");
+    }
+    Replace(game+kNative,stockGun,sizeof(stockGun));
+    Replace(game+0x528A0,stockLookup,sizeof(stockLookup));
+}
+} // namespace shot
+// The first owner's exact five bytes, target and thunk are all
+// required even when a lookalike belongs to the correctly named DLL.
+// Rejections occur before any fleet patch, so a clean retry is valid.
+void RefuseGunLookalikes(Byte* game,HMODULE crew,const fs::path& hullFile) {
+    const auto fleet=plugintest::LoadPlugin(hullFile);
+    const auto load=reinterpret_cast<LoadFn>(reinterpret_cast<void*>(GetProcAddress(fleet,"EML6_Load")));
+    Check(load!=nullptr,"fleet entry for refusal tests");
+    auto* const site=game+edf::gunlink::kSite;
+    auto* const stub=Destination(site);
+    const auto* const expected=Entry(stub);
+    Check(plugintest::OwnerOf(expected)==crew,"crew owns gun call before the fleet loads");
+    const auto reject=[&] {
+        PluginInfo info{};
+        Check(!load(&info),"unrecognized gun handoff refused");
+        Check(Destination(game+kHull)==game+0x1100B90 && Destination(game+0x4C75FB)==game+0x54EE70,
+              "refusal happens before the first fleet patch");
+    };
+    Flip(site+1);reject();Flip(site+1);
+    const auto* const other=reinterpret_cast<const void*>(GetProcAddress(crew,edf::gunlink::kCrew.attempt));
+    Check(other && other!=expected && plugintest::OwnerOf(other)==crew,"different same-module callback");
+    Replace(stub+2,&other,sizeof(other));reject();Replace(stub+2,&expected,sizeof(expected));
+    auto* const clone=Destination(game+kVehicle);
+    const auto* const vehicle=Entry(clone);
+    Check(clone!=stub && plugintest::OwnerOf(vehicle)==crew,"separate crew thunk");
+    Replace(clone+2,&expected,sizeof(expected));SetDestination(site,clone);
+    reject();
+    SetDestination(site,stub);Replace(clone+2,&vehicle,sizeof(vehicle));
+}
+
 int Run(int argc,char** argv,const std::string& mode) {
     if(argc!=7)return 2;
     if(!argv[5][0] || GetFileAttributesA(argv[5])==INVALID_FILE_ATTRIBUTES) {
@@ -238,7 +341,14 @@ int Run(int argc,char** argv,const std::string& mode) {
     Check(image[kSync]==0xE8 && Destination(image+kSync)==image+0x6ED800,"original body call");
     Start(turretFile);
     HMODULE crew=reverse ? Start(crewFile) : nullptr;
+    Byte gunCall[5]{};
+    auto* const gun=image+edf::gunlink::kSite;
+    if(reverse) {
+        std::memcpy(gunCall,gun,sizeof(gunCall));
+        RefuseGunLookalikes(image,crew,hullFile);
+    }
     const auto fleet=Start(hullFile,mode=="old");
+    if(!reverse)std::memcpy(gunCall,gun,sizeof(gunCall));
     auto* const thunk=Destination(image+kHull);
     const auto target=Entry(thunk);
     Check(plugintest::OwnerOf(target)==fleet,"hull is installed by the real fleet DLL");
@@ -267,6 +377,7 @@ int Run(int argc,char** argv,const std::string& mode) {
     Byte snapshot[0x4C734A-0x4C7311]{};
     std::memcpy(snapshot,image+0x4C7311,sizeof(snapshot));
     if(!reverse)crew=Start(crewFile);
+    Check(!std::memcmp(gun,gunCall,sizeof(gunCall)),"second plugin leaves first emitter site untouched");
     for(std::size_t i=0;i<sizeof(snapshot);++i) {
         const auto at=0x4C7311+i;
         if(expected && at>kSync && at<kSync+5)continue;
@@ -286,6 +397,11 @@ int Run(int argc,char** argv,const std::string& mode) {
     const auto text=plugintest::WaitForLog(log,"LOAD complete");
     const char* verdict=expected ? "OBJMT ordered synchronous vehicle=1 fortress=1" : "OBJMT ordered synchronous vehicle=1 fortress=0";
     Check(plugintest::Count(text,verdict)==1,"runtime verdict matches private code bytes");
+    if(expected) {
+        using namespace edf::gunlink;
+        if(reverse)shot::Verify(image,crew,fleet,kCrew,kFleet);
+        else shot::Verify(image,fleet,crew,kFleet,kCrew);
+    }
     std::printf("plugin_hull_load_%s: %d checks passed\n",mode.c_str(),plugintest::checks);
     std::fflush(stdout);
     return 0;
