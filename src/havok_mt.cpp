@@ -9,6 +9,7 @@
 #include "edf/patch.h"
 #include "havok_mt_logic.h"
 #include "havok_cast_bounds.h"
+#include "havok_motion_hits.h"
 #include "../native/landship_ground.h"
 #include <immintrin.h>
 #include "edf_layout.h"
@@ -36,6 +37,7 @@ const void* lastRefusedPool=nullptr;
 // 世界级任务探针（Debug=1）：包装在任意线程上跑，只动下面的原子量；日志由游戏线程在 BeforeStep / 复位时写。
 using TaskProcessFn=std::uintptr_t(*)(void*,void*,void*,void*);
 #include "havok_cast_probe.inc"
+#include "havok_motion_hits.inc"
 std::atomic<DWORD> gameThread{0};      // BeforeStep 每帧写（游戏线程）
 std::atomic<int> worldRunning{0},worldPeak{0};
 std::atomic<unsigned> worldRuns{0},worldOnWorkers{0},worldOverlaps{0};
@@ -412,6 +414,7 @@ extern "C" __declspec(dllexport) bool __cdecl EDF6VehicleCrew_LandshipGroundV1(
 // overlap the queue's sleeps and must not be added to those waits.
 void ReportWorldTasks(double tickMs) noexcept {
     solvepairs::ReportWindow();
+    hittrial::Report(tickMs);
     terrainbatch::Report(tickMs);
     for(std::size_t i=0;i<havokmt::kWorldTaskCount;++i) {
         auto& cost=worldCost[i];
@@ -452,6 +455,7 @@ bool InstallHavokMultithread() noexcept {
         kStepSite.call,kResetSites[0].call,kResetSites[1].call);
     if(Cfg().debug)InstallProbe();
     solvepairs::Install();
+    hittrial::Install();
     terrainbatch::enabled=terrainbatch::Supported();
     Log("HAVOKMT terrain query batch supported=%d",terrainbatch::enabled);
     return true;

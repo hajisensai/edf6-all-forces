@@ -196,6 +196,38 @@ assert binary[0xEC177E:0xEC1783] == bytes.fromhex('450f107d70')
 assert binary[0xEC1D90:0xEC1D94] == bytes.fromhex('418b7d48')
 assert binary[0xEC1DA0:0xEC1DB9] == bytes.fromhex('498b47084c8b70388bc725ffffff004869c0b00000004c03f0')
 checked += 1
+# The full-cast hit-list optimization is valid only with this exact
+# synchronous collector and the external-storage branch of hkArray.
+hits_source = (Path(__file__).resolve().parents[1] / 'src' / 'havok_motion_hits.inc').read_text(encoding='utf-8')
+ranges = re.findall(r'\{0x([A-F0-9]+),0x([A-F0-9]+),0x([A-F0-9]+)ull\}', hits_source)
+assert len(ranges) == 9
+for begin, end, fingerprint in ranges:
+    h = 14695981039346656037
+    for byte in binary[int(begin, 16):int(end, 16)]:
+        h = ((h ^ byte) * 1099511628211) & ((1 << 64) - 1)
+    assert h == int(fingerprint, 16), begin
+assert 'kMotionCall=0xE81F2D,kMotion=0xEC1480,kQueryCall=0xEC23F6,kQuery=0xE4D480' in hits_source
+assert binary[0xEC2367:0xEC237B] == bytes.fromhex('48895d78899d80000000c7858400000000000080')
+call(0xEC23F6, 0xE4D480)
+assert binary[0xE4D584:0xE4D597] == bytes.fromhex('498b8ec00400004c8bc5488bd6488b01ff5078')
+assert struct.unpack_from('<Q', binary, 0x1C21450 + 0x78)[0] - pe.OPTIONAL_HEADER.ImageBase == 0x16060A0
+call(0x160629C, 0x15FBA80)
+for site in (0x15FBBB1, 0x15FBCC8, 0x15FBDF4, 0x15FBF8F):
+    call(site, 0x1605DC0)
+assert binary[0x1605E36:0x1605E4C] == bytes.fromhex('8b470c488d570c25ffffff3f8b4f088d69013bc57d1f')
+assert binary[0x1605E7A:0x1605E82] == bytes.fromhex('8b43508902896f08')
+call(0x1605E60, 0x107320)
+assert binary[0x107362:0x107382] == bytes.fromhex('41b804000000498bce89742420418b0223c303c03bc30f42d83bfb0f4fdf8bd3')
+call(0x107382, 0x97C890)
+# Negative capacity: allocate and copy size*4 bytes without freeing
+# the caller-provided data. A grown array gets a normal capacity.
+assert binary[0x97C9B2:0x97C9B6] == bytes.fromhex('85ff7839')
+assert binary[0x97C9EF:0x97CA0D] == bytes.fromhex('41ff51084c638424a0000000498bd44c0fafc6488bc8488be8e86ddd9500')
+assert binary[0x97CA2D:0x97CA30] == bytes.fromhex('41891e')
+# Caller drops external memory by testing the sign bit before free.
+assert binary[0xEC24E1:0xEC24F3] == bytes.fromhex('448b8d84000000899d800000004585c97822')
+call(0xEC2510, 0x97B150)
+checked += 9
 # Long native tree jobs enter through a secondary hkcd task vtable.
 vt = value('kTreeBuildTable')
 assert vt == 0x1C12DB8 and '{kTreeBuildTable,"SimdTreeBuildFirstNLevels"}' in source
@@ -206,6 +238,16 @@ assert binary[td + 16:td + 160].partition(b'\0')[0] == (
     b'.?AU?$hkcdBuildFirstNLevels@UhkcdRefitWithAabbFloat3Wrapper@Build@hkcdSimdTreeUtils@@@Build@hkcdSimdTreeUtils@@'
 )
 assert struct.unpack_from('<Q', binary, vt + 0x10)[0] - pe.OPTIONAL_HEADER.ImageBase == value('kTreeBuildProcess') == 0x14A37B0
+for vt, name, process, rtti_name in (
+    (0x1C12E10, 'SimdTreeBuildRanges', 0x14A5C90,
+     b'.?AU?$hkcdBuildRangesTask@UhkcdRefitWithAabbFloat3Wrapper@Build@hkcdSimdTreeUtils@@@Build@hkcdSimdTreeUtils@@'),
+    (0x1C21750, 'SimdTreeBroadPhaseFinalize', 0x16059B0, b'.?AUFinalize@hknpSimdTreeBroadPhaseTasks@@'),
+):
+    assert f'{{0x{vt:X},"{name}"}}' in source
+    col = struct.unpack_from('<Q', binary, vt - 8)[0] - pe.OPTIONAL_HEADER.ImageBase
+    td = struct.unpack_from('<I', binary, col + 12)[0]
+    assert binary[td + 16:td + 160].partition(b'\0')[0] == rtti_name
+    assert struct.unpack_from('<Q', binary, vt + 0x10)[0] - pe.OPTIONAL_HEADER.ImageBase == process
 # Broad-phase layer input size, bit fields, and the four member addresses
 # used to distinguish this layout from other users of the build template.
 assert binary[0x1601498:0x160149F] == bytes.fromhex('4184b7e01a0000')

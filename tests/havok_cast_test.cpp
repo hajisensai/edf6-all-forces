@@ -4,6 +4,7 @@
 #define NOMINMAX
 #include <Windows.h>
 #include "../src/havok_cast_bounds.h"
+#include "../src/havok_motion_hits.h"
 #include <cstdio>
 #include <cstddef>
 #include <limits>
@@ -113,6 +114,58 @@ void ExtremeInputs() {
         }
     }
 }
+// Real hkcd AABB collector 0x1605DC0. Stay inside supplied storage:
+// heap growth needs the running world's allocator. A collector receives
+// the original array of indices, filters and records full generation IDs.
+void MotionHits(unsigned char* image) {
+    using namespace crew::motionhits;
+    constexpr unsigned n=kLocalIds;
+    Scratch local;
+    Hits out{nullptr,0,kExternal},other{nullptr,0,kExternal};
+    Check(!local.Offer(nullptr),"null hit list");
+    out.capacity=0;
+    Check(!local.Offer(&out),"owned list left alone");
+    out.capacity=kExternal;out.size=1;
+    Check(!local.Offer(&out),"nonempty list left alone");
+    out.size=0;
+    Check(local.Offer(&out) && out.data==local.ids && out.size==0 &&
+          out.capacity==(kExternal|n),"in-place hit list");
+    Check(!local.Offer(&out) && !local.Offer(&other) && !other.data,"no nested scratch aliasing");
+    Scratch nested;
+    Check(nested.Offer(&other) && other.data!=out.data,"nested motion has independent storage");
+    if(!image)return;
+    struct QueryHead {void* unused;const void* filter;} query{};
+    struct Collector {QueryHead* query;Hits* output;const void* bodies;};
+    using Append=void(*)(Collector*,const std::uint32_t*,int);
+    const auto append=reinterpret_cast<Append>(image+0x1605DC0);
+    unsigned char bodies[0xB0*n]{};
+    unsigned order[n];
+    for(unsigned i=0;i<n;++i) {
+        order[i]=(i*7+9)%n;
+        const unsigned id=0x4A000000u|i;
+        std::memcpy(bodies+i*0xB0+0x50,&id,4);
+    }
+    for(unsigned count=0;count<=n;++count) {
+        out={nullptr,0,kExternal};
+        if(!local.Offer(&out)){Check(false,"reusable list header");return;}
+        Collector collector{&query,&out,bodies};
+        append(&collector,order,static_cast<int>(count/2));
+        append(&collector,order+count/2,static_cast<int>(count-count/2));
+        Check(out.size==static_cast<int>(count) && out.capacity==(kExternal|n) && out.data==local.ids,
+              "native hit size and capacity");
+        for(unsigned i=0;i<count;++i)
+            Check(out.data[i]==(0x4A000000u|order[i]),"native hit order and generation");
+    }
+    const unsigned invalid=0xFFFFFFFFu;
+    std::memcpy(bodies+order[2]*0xB0+0x50,&invalid,4);
+    out={nullptr,0,kExternal};
+    if(!local.Offer(&out)){Check(false,"recycled list");return;}
+    Collector collector{&query,&out,bodies};
+    append(&collector,order,4);
+    append(&collector,order,1);
+    Check(out.size==4 && out.data[2]==(0x4A000000u|order[3]) && out.data[3]==out.data[0],
+          "native invalid body and duplicate handling");
+}
 void MovingCorners() {
     // A changing hull does not invalidate a cached face. Every individual
     // corner, including the packed tail, can be its only point of contact.
@@ -207,13 +260,14 @@ void Conditions() {
 } // namespace
 
 int main(int argc,char** argv) {
-    Conditions();PackedBoundary();ExtremeInputs();MovingCorners();
+    Conditions();PackedBoundary();ExtremeInputs();MovingCorners();MotionHits(nullptr);
     if(failures)return 1;
     if(argc!=2 || GetFileAttributesA(argv[1])==INVALID_FILE_ATTRIBUTES)return 77;
     auto* image=reinterpret_cast<unsigned char*>(LoadLibraryExA(argv[1],nullptr,DONT_RESOLVE_DLL_REFERENCES));
     if(!image)return 2;
     const auto* nt=reinterpret_cast<const IMAGE_NT_HEADERS64*>(image+reinterpret_cast<const IMAGE_DOS_HEADER*>(image)->e_lfanew);
     if(nt->FileHeader.TimeDateStamp!=0x678CCB46 || nt->OptionalHeader.SizeOfImage!=0x22CE000)return 77;
+    MotionHits(image);
     auto test=reinterpret_cast<Cast>(image+0x1484c40);
     std::mt19937 rng(34321);
     unsigned rejected=0,starts=0,discarded=0,planes=0;

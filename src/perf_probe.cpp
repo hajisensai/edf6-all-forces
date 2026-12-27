@@ -186,7 +186,8 @@ constexpr TaskKind kCollisionTasks[]={
     {0x18C1D28,"PostCollide"},{0x18C1CC0,"PreSolve"},{0x18C21E0,"PostSolve"},
     {0x18C1E30,"DeactivationMaintenance"},{0x18C1EE8,"AddActiveBodyPairs"},
     {0x18C1F78,"SolverFactory"},{0x18C1FF8,"SolveFinalize"},{kFullCastTable,"ProcessFullCasts"},
-    {kTreeBuildTable,"SimdTreeBuildFirstNLevels"},
+    {kTreeBuildTable,"SimdTreeBuildFirstNLevels"},{0x1C12E10,"SimdTreeBuildRanges"},
+    {0x1C21750,"SimdTreeBroadPhaseFinalize"},
 };
 constexpr unsigned kGraphNodesMax=128,kGraphEdgesMax=512,kTaskSpansMax=1024,kWaitSpansMax=128,kGraphReportsMax=64;
 struct GraphEdge { std::uint16_t from,to; };
