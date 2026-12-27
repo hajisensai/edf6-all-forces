@@ -3,7 +3,8 @@
 An original record keeps its index, GUID, children, MAPO parts, plants and
 transform. The only opt-in exception is a complete replacement of selected
 terrain pieces, after their surface has been transferred to the streaming
-profile. The first 100 FMB names and slot order are those of AF_STREAM_RANGE.
+profile. Parked plains may share byte-identical FMB clones.
+The first 100 FMB names and slot order are those of AF_STREAM_RANGE.
 The 44 additional independent slots are reserved for AF_STEELTIDE.
 
 All operations are on bytes. The installer owns discovery, resource checks,
@@ -12,6 +13,7 @@ the terrain profile, the STREAM descriptor and reversible file placement.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 import struct
 from typing import Iterable
 
@@ -24,6 +26,7 @@ import sgo
 import streamworld as sw
 
 _OUTER = 'st36_outer.mdx'   # steel_airfield's optional wide terrain annulus
+_PLAIN = frozenset(name for name in sw.TERRAIN_DEFS if name.endswith('.fmep'))
 
 
 @dataclass(frozen=True)
@@ -225,6 +228,81 @@ def _append_mapo(mo: bigmap.MapO, count: int, redirect: dict[int, int], pool_cou
     return bytes(b)
 
 
+def plain_copies(archive: bigmap.Marc) -> dict[str, str]:
+    """Known plain models with multiple names, mapping each FMB to its family.
+
+    Do not resolve untrusted model paths or guess the contents of embedded
+    members. The installer fingerprints only external files with a sibling.
+    """
+    members = {n.lower() for n, _ in archive.files}
+    families: dict[str, set[str]] = {}
+    for name in map_resources._externals(archive):
+        fmb = name.lower()
+        stem, _, ext = fmb.rpartition('.')
+        base = map_clone.CLONE_STEM.sub('', stem)
+        if ext == 'fmb' and base + '.fmep' in _PLAIN and fmb not in members:
+            families.setdefault(base, set()).add(fmb)
+    return {n: base for base, names in families.items() if len(names) > 1 for n in sorted(names)}
+
+
+def share_retired_plain(archive: bigmap.Marc, replaced: set[int], groups: set[str],
+                        fingerprints: dict[str, str] | None) -> tuple[str, ...]:
+    """Merge byte-identical FMEX clones of a fully transferred plain in place.
+
+    Preload_Fmex still uploads geometry below the far plane. Grass and trees
+    are different: 0x140570 consumes the FMB's own trailing plant tables and
+    world heights in MAPO even on these records. The airport clears specific
+    plants from one clone. Compare whole files, never just their render meshes.
+    "groups" are collision keys removed from the MAD, never inferred from Y.
+    """
+    if not replaced or not fingerprints:
+        return ()
+    families = plain_copies(archive)
+    mb = bigmap.MapB(archive.get('map.mapb'))
+    definitions: dict[str, set[int]] = {}
+    for i in range(mb.rec_n):
+        k = mb.def_index(i)
+        name = mb.def_name(k)
+        fmb = name[:-5].lower() + '.fmb'
+        if not name.lower().endswith('.fmep') or fmb not in families:
+            continue
+        y = mb.pos(i)[1]
+        start = mb.def_off + k * bigmap.DEF
+        if (i not in replaced or mb.def_type(k) != 3 or not math.isfinite(y) or y > sw.SINK_FAR or
+                sw.fmex_key(name) not in groups or
+                any(bigmap._i32(mb.raw, start + f) for f in map_clone.DEF_STRINGS if f != 0x0c)):
+            return ()  # A live placement, different collision owner or alternate LOD keeps its own model.
+        definitions.setdefault(fmb, set()).add(k)
+
+    # Keep the earliest identical external. Change only the definition's
+    # model link (+0x0c), leaving record indices, GUIDs, SGOs and MAPO intact.
+    version, ext_sgo = sgo.read(archive.get(map_resources.EXTERNALS))
+    resources = ext_sgo['resource']
+    raw = bytearray(mb.raw)
+    kept: dict[tuple[str, str], int] = {}
+    retired = set()
+    for name in resources:
+        fmb = name.lower()
+        digest = fingerprints.get(fmb)
+        if fmb not in definitions or not digest or len(digest) != 64:
+            continue
+        key = (families[fmb], digest)
+        at = mb.def_off + min(definitions[fmb]) * bigmap.DEF + 0x0c
+        dest = at + bigmap._i32(mb.raw, at)
+        if kept.setdefault(key, dest) == dest:
+            continue
+        for k in definitions[fmb]:
+            field = mb.def_off + k * bigmap.DEF + 0x0c
+            bigmap._put(raw, field, kept[key] - field)
+        retired.add(fmb)
+    removed = tuple(r for r in resources if r.lower() in retired)
+    if removed:
+        ext_sgo['resource'] = [r for r in resources if r.lower() not in retired]
+        archive.put(map_resources.EXTERNALS, sgo.write_depth_first(version, ext_sgo))
+        archive.put('map.mapb', bytes(raw))
+    return removed
+
+
 def _copy_field(tf: hkfile.Tagfile, source: hkfile.Block) -> hkfile.Block:
     """Copy the mutable height-field graph into this map's type table."""
     made: dict[hkfile.Block, hkfile.Block] = {}
@@ -281,7 +359,7 @@ def _append_mad(mad: bytes, donor: Template, groups: set[str], pool_count: int) 
 
 
 def extend(mac: bytes, mad: bytes, *, donor: Template, remove_ground: Iterable[int] = (),
-           pool_count: int = sw.POOL) -> Extension:
+           pool_count: int = sw.POOL, fingerprints: dict[str, str] | None = None) -> Extension:
     """Append standard pool entries to any compatible loaded map, without I/O.
 
     remove_ground identifies only complete groups of FMEX records and the
@@ -296,6 +374,7 @@ def extend(mac: bytes, mad: bytes, *, donor: Template, remove_ground: Iterable[i
     replaced, groups, redirect = _replacement(mb, remove_ground)
     archive.put('map.mapb', _append_mapb(mb, donor, replaced, redirect, pool_count))
     archive.put('map.mapo', _append_mapo(mo, mb.rec_n, redirect, pool_count))
-    result = archive.build()  # map_resources.completed supplies each FMB external
     after, count, removed = _append_mad(mad, donor, groups, pool_count)
+    share_retired_plain(archive, replaced, groups, fingerprints)
+    result = archive.build()  # map_resources.completed supplies each FMB external
     return Extension(result, after, mb.rec_n, count, removed, tuple(sorted(replaced)), pool_count)

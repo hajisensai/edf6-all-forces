@@ -44,7 +44,7 @@ def profile(name, mac, mad, *, destruct, maps):
                            cols=2, rows=2, core=points * 2)
 
 
-def extend(mac, mad, *, donor, remove_ground, pool_count):
+def extend(mac, mad, *, donor, remove_ground, pool_count, fingerprints=None):
     if 'HEIGEN601' in mac.decode() or 'STEELTIDE' in mac.decode():
         assert remove_ground == (7,)
     else:
@@ -68,6 +68,8 @@ class Overlay(unittest.TestCase):
         self.book = ledger.Ledger(self.root)
         self.scope.enter_context(patch.object(underlay, 'Maps', Maps))
         self.scope.enter_context(patch.object(streamworld, 'range_problem', return_value=None))
+        self.digests = {'ig_heigen507_2.fmb': '1' * 64}
+        self.scope.enter_context(patch.object(sw, 'plain_fingerprints', return_value=self.digests))
         self.scope.enter_context(patch.object(streamworld_extend, 'template', return_value=True))
         self.scope.enter_context(patch.object(streamworld_extend, 'extend', side_effect=extend))
         self.scope.enter_context(patch.object(streamworld_profiles, 'profile', side_effect=profile))
@@ -151,6 +153,13 @@ class Overlay(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'source'):
             self.install(prepared=self.stage)
         self.assertEqual(self.snapshot(), original)
+
+    def test_changed_plant_data_invalidates_staged_terrain(self):
+        self.stage_all()
+        self.digests['ig_heigen507_2.fmb'] = '2' * 64
+        with self.assertRaisesRegex(ValueError, 'source'):
+            self.install(prepared=self.stage)
+        self.assertEqual(self.snapshot(), self.base)
 
     def test_staged_binding(self):
         self.stage_all()

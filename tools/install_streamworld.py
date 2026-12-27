@@ -8,6 +8,7 @@ writer and the exact original bytes, including generated underlays.
 from __future__ import annotations
 
 from functools import lru_cache
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -110,6 +111,47 @@ def _check_map(name: str, files: dict[str, bytes], props_hash: int) -> None:
         raise ValueError(f'{name}: streaming pool or shared building table mismatch')
 
 
+def plain_fingerprints(mac: bytes, folder: Path, game_dir) -> dict[str, str]:
+    """Full FMB digests for shared plain clones. Stream each file with bounded scratch.
+
+    These are installation inputs, including the airport's edited plant cells.
+    Only match known loose files and uncompressed vanilla MAP members of
+    Chunk02.cpk. A missing or differently stored member keeps its own link.
+    """
+    import bigmap
+    import cpk
+    import streamworld_extend
+
+    stock = None
+    path = Path(game_dir) / 'Chunk02.cpk'
+    result = {}
+    for name in streamworld_extend.plain_copies(bigmap.Marc.parse(mac)):
+        leaf = name.upper()
+        loose = sha256_file(str(folder / leaf))
+        if loose is not None:
+            result[name] = loose
+            continue
+        if not path.is_file():
+            continue
+        if stock is None:
+            stock = cpk.Cpk(str(path))
+        entry = stock.index.get(('MAP', leaf))
+        if not entry or entry['FileSize'] != entry['ExtractSize']:
+            continue
+        digest = hashlib.sha256()
+        left = int(entry['FileSize'])
+        with path.open('rb') as f:
+            f.seek(stock.base + int(entry['FileOffset']))
+            while left:
+                chunk = f.read(min(left, 1 << 20))
+                if not chunk:
+                    raise ValueError(f'{leaf}: truncated original FMB')
+                digest.update(chunk)
+                left -= len(chunk)
+        result[name] = digest.hexdigest()
+    return result
+
+
 class Context:
     """One CPK inventory, donor and common library, with at most one current map."""
 
@@ -177,6 +219,10 @@ class Context:
             if ext != 'DESTRUCT' and not data:
                 raise ValueError(f'Missing {leaf}')
             source[ext] = data
+        if name == STEEL:
+            # Invalidate both staged and already installed overlays whenever
+            # an effective FMB changes, even with the same source MAC/MAD.
+            source['FMB'] = _encode(plain_fingerprints(source['MAC'], self.mods / 'MAP', self.game_dir))
         return source
 
     @staticmethod
@@ -194,7 +240,8 @@ class Context:
         if outside:
             count = streamworld.pool_count(name)
             result = streamworld_extend.extend(mac, mad, donor=self._template(), pool_count=count,
-                                               remove_ground=terrain.remove_ground if terrain.streamed_core else ())
+                                               remove_ground=terrain.remove_ground if terrain.streamed_core else (),
+                                               fingerprints=json.loads(source['FMB']) if 'FMB' in source else None)
             if result.pool_count != count:
                 raise ValueError(f'{name}: unexpected collision pool size')
             files[f'MAP/{name}.MAD'] = result.mad

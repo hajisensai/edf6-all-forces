@@ -6,7 +6,9 @@ private map registered, a file dropped from the set released, a changed one kept
 whole pool built from the stock map and read back, tampering found, the underlay's strip leaving the pool alone."""
 from __future__ import annotations
 
+import hashlib
 import os
+from pathlib import Path
 import struct
 import tempfile
 import unittest
@@ -22,9 +24,11 @@ import gamedir
 import ledger
 import make_bigmap
 import map_build
+import map_clone
 import map_resources
 import map_underlay
 import sgo
+import stage_steel_terrain as steel_stage
 import streamworld as sw
 import streamworld_extend as ext
 import streamworld_manifest as manifest
@@ -346,6 +350,103 @@ class ExtendedTables(unittest.TestCase):
             ext.extend(result.mac, b'', donor=template)
         with self.assertRaisesRegex(ValueError, 'not terrain'):
             ext.extend(old.build(), b'', donor=template, remove_ground=(1,))
+
+    def _retired_plain(self):
+        names = [n for n in sw.TERRAIN_DEFS if n.endswith('.fmep')]
+        names.extend(('ig_heigen507_2_edf6dig1.fmep', 'ig_heigen601_enkeiup_edf6dig1.fmep',
+                      'ig_heigen507_2_edf6dig2.fmep'))
+        scene = self.scene(*(['field'] * len(names)), 'runway', 'building')
+        raw = map_clone.clone_mapb(map_build.mapb(scene, {}), dict(enumerate(names)))
+        resources = ['other_mod.sgo', 'ig_heigen507_2.FMB', 'other_mod.fmb', 'ig_heigen601_enkeiright.fmb']
+        externals = sgo.write_depth_first(258, {'resource': resources, 'keep': ['unrelated', 42]})
+        src = bigmap.Marc(1, [('map.mapb', raw), ('map.mapo', map_build.mapo(scene)),
+                              ('externals.sgo', externals)]).build()
+        mb = bigmap.MapB(raw)
+        donor = ext.Template(mb.raw[mb.def_off:mb.def_off + bigmap.DEF], sgo.write(258, {}), b'')
+        # The airport's clone has the same size and geometry but one changed plant byte.
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            for fmb, base in ext.plain_copies(bigmap.Marc.parse(src)).items():
+                tail = b'Y' if fmb.endswith('dig2.fmb') else b'X'
+                (folder / fmb.upper()).write_bytes(base.encode() + b'geometry' + tail)
+            digests = steel_stage.install_streamworld.plain_fingerprints(src, folder, folder)
+        self.assertEqual(digests['ig_heigen507_2.fmb'], hashlib.sha256(b'ig_heigen507_2geometryX').hexdigest())
+        args = dict(donor=donor, remove_ground=range(len(names)), pool_count=sw.STEEL_POOL, fingerprints=digests)
+        with patch.object(ext, '_append_mad', return_value=(b'dummy', len(names), len(names))):
+            with patch.object(ext, 'share_retired_plain', return_value=()):
+                old = ext.extend(src, b'dummy', **args).mac
+            new = ext.extend(src, b'dummy', **args).mac
+        return names, old, new, digests
+
+    def test_share_only_retired_plain_and_keep_loader_order(self):
+        names, before, after, hashes = self._retired_plain()
+        old, new = map(bigmap.Marc.parse, (before, after))
+        mb, compact = (bigmap.MapB(m.get('map.mapb')) for m in (old, new))
+        self.assertEqual(bigmap.verify(after), [])
+        self.assertEqual(map_resources.unresolved_resources(after), [])
+        self.assertEqual(old.get('map.mapo'), new.get('map.mapo'))
+        self.assertEqual(mb.raw[mb.rec_off:], compact.raw[mb.rec_off:])
+        for i in range(mb.rec_n):
+            k = mb.def_index(i)
+            original = mb.def_name(k)
+            self.assertEqual(compact.def_name(k), original.replace('_edf6dig1.', '.'))
+        self.assertEqual(sgo.read(new.get('externals.sgo')), (258, {
+            'resource': ['other_mod.sgo', 'ig_heigen507_2.FMB', 'other_mod.fmb', 'ig_heigen601_enkeiright.fmb',
+                         'ig_heigen601_enkeiup.fmb', 'ig_heigen601_enkeibottom.fmb', 'ig_heigen601_enkeileft.fmb',
+                         'ig_heigen507_2_edf6dig2.fmb'] +
+                        [sw.file_name(k).lower() for k in range(sw.STEEL_POOL)],
+            'keep': ['unrelated', 42]}))
+        groups = {sw.fmex_key(n) for n in names}
+        self.assertFalse(ext.share_retired_plain(new, set(range(len(names))), groups, hashes))
+        self.assertEqual(new.build(), after)
+
+    def test_partial_ground_live_or_unverified_cannot_share(self):
+        names, before, _, hashes = self._retired_plain()
+        records = set(range(len(names)))
+        keys = {sw.fmex_key(n) for n in names}
+        for mode in ('partial', 'collision', 'active', 'nan', 'lod', 'not_ground', 'unknown_content'):
+            with self.subTest(mode=mode):
+                source = bigmap.Marc.parse(before)
+                picked, groups = set(records), set(keys)
+                verified = hashes
+                if mode == 'unknown_content':
+                    verified = {}
+                elif mode == 'partial':
+                    picked.remove(0)
+                elif mode == 'collision':
+                    groups.remove(sw.fmex_key(names[0]))
+                else:
+                    raw = bytearray(source.get('map.mapb'))
+                    mb = bigmap.MapB(raw)
+                    start = mb.def_off + mb.def_index(0) * bigmap.DEF
+                    if mode in ('active', 'nan'):
+                        struct.pack_into('<f', raw, mb.rec_off + 8, 0 if mode == 'active' else float('nan'))
+                    else:
+                        bigmap._put(raw, start + (0x24 if mode == 'lod' else 0), 1)
+                    source.put('map.mapb', bytes(raw))
+                original = list(source.files)
+                self.assertFalse(ext.share_retired_plain(source, picked, groups, verified))
+                self.assertEqual(source.files, original)
+
+    def test_steel_stage_matches_fresh_install_and_requires_live_pool(self):
+        names, before, after, hashes = self._retired_plain()
+        rim = [0.] * 3
+        profile = SimpleNamespace(kind=2, streamed_core=True, seed=19, x0=-4., x1=4., z0=-4., z1=4., sea=0.,
+                                  west=rim, east=rim, south=rim, north=rim, cols=3, rows=3, core=[0.] * 9, mask=None)
+        fringe = manifest.pack(sw.STEEL_MAP, profile)
+        pool = sw.default_stream(sw.STEEL_POOL)
+        stream = manifest.bind_pool(sw.pack_stream(pool), fringe)
+        bodies = {slot.model + '.hkt': [SimpleNamespace(name=slot.body)] for slot in pool.slots}
+        data, report = steel_stage.candidate(before, bodies, stream, fringe, hashes)
+        self.assertEqual(data, after)
+        self.assertEqual(report['definitions'], 2)
+        self.assertNotIn('ig_heigen507_2_edf6dig2.fmb', report['removed'])
+        self.assertEqual(report['slots'], sw.STEEL_POOL)
+        for collision, binding, manifest_data in (
+                ({**bodies, sw.fmex_key(names[0]): [SimpleNamespace(name='old')]}, stream, fringe),
+                ({}, stream, fringe), (bodies, stream[:-1], fringe), (bodies, stream, fringe[:-1])):
+            with self.assertRaises(ValueError):
+                steel_stage.candidate(before, collision, binding, manifest_data, hashes)
 
     def test_wide_annulus_requires_replacing_the_whole_plane(self):
         # Make a group of two FMEX placements and two real model records.
