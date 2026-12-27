@@ -141,6 +141,15 @@ class Portable(unittest.TestCase):
         self.assertEqual(got['joint_events'][0]['fraction'], .0625)
         self.assertEqual(got['by_kind']['centipede']['sampled_max_hub_gap'], .3602)
         self.assertEqual(got['by_kind']['centipede']['sampled_max_wheel_gap'], 0.)
+        child = gap.replace('events=8', 'events=24') + ' mask=05 consecutive=2'
+        repeated = motion.replace('events=2', 'events=98') + extra + ' mask=01 consecutive=3'
+        got = stage.motion_evidence([startup, death, limit + ' mask=01 consecutive=1', child, repeated, mark], {8})
+        observed = got['joint_events'][0]
+        self.assertEqual(observed['first_age']['child_limit'], 26)
+        self.assertEqual(observed['first_masks']['child_limit'], '05')
+        self.assertEqual(observed['first_age']['stretched'], 53)
+        self.assertEqual(observed['first_age']['repeated_limit'], 53)
+        self.assertEqual(observed['sampled_max_consecutive'], 3)
 
     def test_overlay_only_changes_the_embedded_mapping(self):
         jet = vc.JETS['edf6tr_centipede_mission']

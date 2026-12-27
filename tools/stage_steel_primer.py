@@ -284,8 +284,11 @@ def motion_evidence(lines, periods: set[int]) -> dict:
                                       quality=int(samples[first]['quality']), xyz=samples[first]['xyz']))
         if not all('hub_gap' in f for f in samples.values()):
             continue
+        flags = dict(speed=1, spin=2, limit=4, gap=8)
+        if all('mask' in f for f in samples.values()):
+            flags.update(child_limit=16, stretched=32, repeated_limit=64)
         first = {name: next((age for age, f in sorted(samples.items()) if int(f['events']) & bit), None)
-                 for name, bit in [('speed', 1), ('spin', 2), ('limit', 4), ('gap', 8)]}
+                 for name, bit in flags.items()}
         for name in ('hub_gap', 'tail_gap', 'blade_gap', 'wheel_gap'):
             values = [float(f[name]) for f in samples.values()]
             if not all(math.isfinite(v) for v in values):
@@ -293,14 +296,17 @@ def motion_evidence(lines, periods: set[int]) -> dict:
             if max(values) >= 0:
                 field = 'sampled_max_' + name
                 row[field] = max(row.get(field, 0.), max(values))
-        for name in ('limit', 'gap'):
+        for name in (k for k in flags if k not in ('speed', 'spin')):
             row[name] = row.get(name, 0) + int(first[name] is not None)
-        if any(first[k] is not None for k in ('spin', 'limit', 'gap')):
+        if any(first[k] is not None for k in flags if k != 'speed'):
             limit = samples.get(first['limit'])
             joints.append(dict(owner=key[0], mark=int(key[1]), first_body=key[2], first_age=first,
                                limit=int(limit['exhausted_at']) if limit else None,
                                fraction=float(limit['fraction']) if limit else None,
                                last_age=max(samples), cumulative_limit_steps=int(samples[max(samples)]['limit_steps'])))
+            if 'child_limit' in first:
+                joints[-1].update(sampled_max_consecutive=max(int(f['consecutive']) for f in samples.values()),
+                                  first_masks={name: samples[age]['mask'] for name, age in first.items() if age is not None})
     result = dict(tracked=len(tracks), observed_deaths=len(death_keys),
                   deaths_without_samples=len(death_keys - tracks.keys()), unmatched_samples=unmatched,
                   samples=sum(map(len, tracks.values())), by_kind=by_kind, first_spins=spins,
