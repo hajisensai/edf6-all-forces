@@ -381,9 +381,7 @@ void Submit(Byte* commander,Byte* obj,int pass) {
         const auto& held=captures[which];
         if(held.replay || held.owner || held.held)mesh12::EndRun();
         else {
-            const auto kind=commander && obj && (pass==0 || pass==3) ? Classify(obj) : field12::Submission::barrier;
-            if(mesh12::BeforeSubmit(commander,obj,pass,kind==field12::Submission::queued,
-                                    kind==field12::Submission::terrain)) {
+            if(mesh12::BeforeSubmit(commander,obj,pass,&Classify)) {
                 original(commander,obj,pass);return;
             }
         }
@@ -638,6 +636,7 @@ void BeginNativeField12View() noexcept {
     if(enabled[1])captures[1].NextView();
 }
 void SelectNativeField12View(const continuous::ViewKey& key) noexcept {
+    if(mesh12::SelectView(key))return;
     if(!preferDense)return;
     auto& main=captures[0];
     main.preference=history.ForView(key);
@@ -705,7 +704,8 @@ bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share,bool mul
     }
     requestedMultiple=multi;
     preferDense=field12::PreferDense(enabled[0],multi,legacy,trackDepth,denseSweep);
-    if(shaders)mesh12::Install(observe,enabled[0],enabled[1]);
+    if(shaders)mesh12::Install(observe,enabled[0],enabled[1],
+        field12::PreferDense(enabled[0],true,legacy,trackDepth,denseSweep));
     Log("FIELD12 geometry probe installed=%d native=%d verified=%d shadow=%d colourProbe=%d queueOnly=%d shared=0/0 "
         "mapQueue=%d grassQueue=%d multi=0 legacy=%d requestedMulti=%d limit=1 depth=private dense=%d denseSweep=%d",
         observe,enabled[0],canDraw,enabled[1],observe && shaders,queueOnly,modelQueue,grassQueue,legacy,multi,

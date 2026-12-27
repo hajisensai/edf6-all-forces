@@ -3,6 +3,7 @@
 // ZPass PS. For optional material cases use gpufx_mesh12_inputs.py.
 // No game data required or bundled for normal checks.
 #include "gpufx/gpufx_mesh12_clip.h"
+#include "gpufx/gpufx_mesh12_plan.h"
 #include "gpufx/gpufx_shared12.h"
 #include <array>
 #include <cstdio>
@@ -22,7 +23,63 @@ constexpr D3D11_INPUT_ELEMENT_DESC input[]={
     {"BLENDINDICES",0,DXGI_FORMAT_R8G8B8A8_SINT,0,D3D11_APPEND_ALIGNED_ELEMENT,D3D11_INPUT_PER_VERTEX_DATA,0}};
 struct Vertex {float position[3],weight[4];signed char joints[4];};
 static_assert(sizeof(Vertex)==32);
+bool Scheduling() {
+    struct View {
+        const void* context;
+        const void* camera;
+        float w,h;
+        bool SameView(const View& v) const {return context==v.context && camera==v.camera && w==v.w && h==v.h;}
+    };
+    int camera[2]{};
+    crew::field12::SpanHistory<View,Weights> history;
+    auto* weights=history.ForView({&history,camera,640,360});
+    REQUIRE(weights && !weights->observed);
+    constexpr auto field=DispatchKind::terrain,actor=DispatchKind::actor;
+    constexpr auto barrier=DispatchKind::other,queue=DispatchKind::queue;
+    const DispatchKind block[]{field,barrier,actor,queue,field,actor};
+    DensePlan plan{};
+    plan.Start(weights);
+    plan.Block(1,true,[&](std::size_t){return field;});
+    plan.Enter(field,true);
+    REQUIRE(plan.armed);
+    plan.Observe(1000,true);plan.Handoff(1,1000,1);plan.EndBlock();
+    // The larger group was rendered straight through D3D11. Learn
+    // all its actual workload without a second advance scan or handoff.
+    unsigned scans=0;
+    plan.Block(4,false,[&](std::size_t){++scans;return actor;});
+    for(unsigned i=2;i<6;++i) {
+        plan.Enter(block[i],true);REQUIRE(!plan.armed);
+        if(block[i]==actor)for(int j=0;j<3;++j)plan.Observe(6000,false);
+        if(block[i]==field)for(int j=0;j<2;++j)plan.Observe(1000,true);
+    }
+    plan.Learn();
+    REQUIRE(!scans && plan.active==2 && plan.chosen==1 && plan.peak.draws==8 && plan.peak.indices==38000);
+    REQUIRE(weights->observed && weights->average==4333 && weights->target==12 && weights->deadline==2);
+    REQUIRE(weights->field==2 && weights->model==7);
+    REQUIRE(!history.ForView({&history,camera+1,640,360})->observed);
+    REQUIRE(history.ForView({&history,camera,640,360})==weights);
+    plan.Start(weights);plan.Block(1,true,[&](std::size_t){return field;});
+    plan.Enter(field,true);REQUIRE(!plan.armed);
+    plan.Observe(1000,true);plan.EndBlock();
+    plan.Block(6,true,[&](std::size_t i){return block[i];});
+    REQUIRE(plan.eligible && plan.first==2 && plan.end==6 && plan.passed==1);
+    for(unsigned i=0;i<6;++i) {
+        plan.Enter(block[i],i!=4);
+        if(i==2){REQUIRE(plan.armed);plan.Observe(5000,false);}
+        else REQUIRE(!plan.armed);
+    }
+    REQUIRE(!plan.rangeValid);
+    plan.EndBlock();
+    // A view ending early must immediately forget a stale horizon.
+    plan.Start(weights);plan.Block(1,true,[&](std::size_t){return field;});
+    plan.Enter(field,true);plan.Observe(1000,true);plan.Learn();
+    REQUIRE(weights->target==1 && weights->deadline==1);
+    plan.Start(weights);plan.Block(65537,true,[&](std::size_t){++scans;return actor;});
+    REQUIRE(!scans && !plan.eligible);
+    return true;
+}
 bool Logic() {
+    REQUIRE(Scheduling());
     Sequence sequence{};
     int lists[2]{};
     REQUIRE(!sequence.Advance(lists,0,DispatchKind::actor));

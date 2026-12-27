@@ -41,13 +41,13 @@ struct SpanPreference {
 // The context, camera and viewport rectangle all participate in the
 // identity. These hints own no camera or GPU resource and are never
 // dereferenced. Eviction simply returns the view to its first batch.
-template<class View>
+template<class View,class Preference=SpanPreference>
 struct SpanHistory {
-    struct Entry {View key{};SpanPreference choice{};};
+    struct Entry {View key{};Preference choice{};};
     static constexpr unsigned kHistory=16;
     Entry entries[kHistory]{};
     unsigned next=0;
-    SpanPreference* ForView(const View& key) noexcept {
+    Preference* ForView(const View& key) noexcept {
         if(!key.context || !key.camera || !(key.w>0.f && key.h>0.f))return nullptr;
         for(auto& entry:entries)if(entry.key.SameView(key))return &entry.choice;
         auto& fresh=entries[next++%kHistory];

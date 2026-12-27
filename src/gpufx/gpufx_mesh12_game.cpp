@@ -2,6 +2,8 @@
 // by explicit request, the verified terrain depth site in the same
 // ordered run. No device vtable or foreign draws.
 #include "gpufx_mesh12_game.h"
+#include "gpufx_mesh12_plan.h"
+#include "../continuous_laser_logic.h"
 #include "../edf_layout.h"
 #include "../memory.h"
 #include "../plugin_log.h"
@@ -19,7 +21,7 @@ using Byte=unsigned char;
 constexpr unsigned kLod=0x1103DA0;
 using LodFn=void(*)(Byte*,Byte*,int,Byte*,Byte*,std::uint8_t);
 std::atomic<bool> installed{false};
-bool enabled[2]{},grouped[2]{},proof=false,joint=false,cutout=false,focus=false;
+bool enabled[2]{},grouped[2]{},proof=false,joint=false,cutout=false,focus=false,dense=false;
 // A development-only fingerprint of unhandled materials. Bound objects
 // are read before the prefix is returned, without a GPU readback.
 bool diagnose=false;
@@ -86,6 +88,12 @@ struct Totals {
 };
 struct Scene {
     Renderer renderer;
+    field12::SpanHistory<continuous::ViewKey,Weights> history;
+    DensePlan plan;
+    const void* commander=nullptr;
+    const Byte* const* list=nullptr;
+    std::size_t length=0;
+    std::uint64_t planned=0,missed=0;
     Totals pass[2];
     unsigned views=0;
 };
@@ -100,6 +108,7 @@ struct Run {
     unsigned fields=0,fieldIndices=0;
     std::size_t firstField=0;
     MarkDepth mark=nullptr;
+    bool ordered=false;
 
     void Refusal(const Stats& s) noexcept {
         if(++total->rejects<=4 || total->rejects%4096==0)
@@ -116,6 +125,7 @@ struct Run {
         if(result.replayed){t.fallback+=count-fields;t.fieldReplay+=fields;}
         if(result.failure)Refusal(result);
         if(result.copiedDepth) {
+            if(!pass && ordered && scene.plan.history)scene.plan.Handoff(count,result.indices,owners);
             ++t.batches;t.owners+=owners;t.joined+=owners>1;t.reused+=result.reusedDepth;
             t.depthBytes+=std::uint64_t(result.width)*result.height*8;
             t.lists+=result.reusedCommands;t.saved+=result.savedGeometry;
@@ -151,9 +161,10 @@ struct Run {
     bool Add(ID3D11DeviceContext* dc,UINT n,UINT start,INT base,bool terrain=false,
              std::size_t event=0,MarkDepth commit=nullptr) noexcept {
         auto& t=*total;
+        const bool measure=!pass && ordered && scene.plan.history;
         if(terrain){++t.fieldSeen;t.fieldIndices+=n;}
         else {++t.seen;t.indices+=n;}
-        if(!candidate)return false;
+        if(!candidate){if(measure)scene.plan.Observe(n,terrain);return false;}
         // A visible body elsewhere in a mixed batch is not evidence
         // that an alpha-tested part affected the depth surface.
         if(focus && (terrain || !CutoutBound(dc))){Finish();return false;}
@@ -169,8 +180,10 @@ struct Run {
             // Preserve submission order. Finish the accepted prefix
             // before the original unsupported material can write Z.
             if(diagnose && t.rejects<256)Material(dc,pass);
+            if(measure)scene.plan.CloseRun();
             Refusal(why);Finish();return false;
         }
+        if(measure)scene.plan.Observe(n,terrain);
         if(first){first=false;++owners;}
         ++count;
         if(terrain) {
@@ -209,9 +222,11 @@ void Lod(Byte* level,Byte* ctx,int pass,Byte* skin,Byte* pose,std::uint8_t flag)
     if(!actor || span.context!=dc || span.pass!=pass)span.Finish();
     auto& t=scene.pass[pass==3];++t.models;
     const auto meshes=At<std::uint64_t>(level,0xC0);
-    const bool choose=t.Choose(scene.views,meshes>=(focus ? 1u : 2u));
+    const bool scheduled=!pass && scene.plan.history;
+    const bool choose=t.Choose(scene.views,meshes>=((focus || scheduled) ? 1u : 2u)) &&
+                      (!scheduled || (actor && scene.plan.armed));
     Run one{&t,dc,pass,choose,false,true,0,0,{}};
-    if(actor && !span.open)span=one;
+    if(actor && !span.open){span=one;span.ordered=true;}
     current=actor ? &span : &one;
     current->first=true;
     __try {draw(level,ctx,pass,skin,pose,flag);}
@@ -253,20 +268,58 @@ void OnPixel(ID3D11PixelShader* ps,const void* data,SIZE_T length) noexcept {
 bool Batching() noexcept {
     return installed.load(std::memory_order_acquire) && (grouped[0] || grouped[1]);
 }
-bool BeforeSubmit(const void* commander,const void* object,int pass,bool queued,bool terrain) noexcept {
+bool SelectView(const continuous::ViewKey& key) noexcept {
+    if(!Batching() || !joint || !grouped[0])return false;
+    if(dense)scene.plan.Start(scene.history.ForView(key));
+    // The joint path owns this pass. Do not simultaneously learn an
+    // empty standalone view from a block never offered to field12.
+    return true;
+}
+namespace {
+DispatchKind Identify(const Byte* obj,Classifier classify) noexcept {
+    if(!obj)return DispatchKind::other;
+    const auto type=classify(obj);
+    if(type==field12::Submission::queued)return DispatchKind::queue;
+    if(joint && type==field12::Submission::terrain)return DispatchKind::terrain;
+    if(!At<void*>(obj,0x18) && FirstPersonNativeAnimationDraw(At<const void*>(obj,0)))
+        return DispatchKind::actor;
+    return DispatchKind::other;
+}
+void AdvancePlan(const Byte* commander,const Byte* object,DispatchKind kind,Classifier classify) noexcept {
+    auto& plan=scene.plan;
+    if(!plan.open) {
+        auto& main=scene.pass[0];
+        scene.commander=commander;
+        // No additional scan after this viewport's sole transfer, nor
+        // on an ordinary (non-sampled) view in proof mode. Actual call
+        // counters still observe all subsequent runs without GPU reads.
+        const bool consider=commander && !main.used && !main.failed &&
+            (!proof || (scene.views>=4 && (scene.views-4)%17==0 && main.tests<12));
+        scene.length=consider ? At<std::size_t>(commander,0x70) : 0;
+        scene.list=consider ? At<const Byte* const*>(commander,0x60) : nullptr;
+        const bool valid=scene.list && scene.length && scene.length<=65536 &&
+            Readable(scene.list,scene.length*sizeof(Byte*));
+        plan.Block(scene.length,valid,[&](std::size_t i){return Identify(scene.list[i],classify);});
+    }
+    const bool matched=!plan.rangeValid || (commander && commander==scene.commander && plan.index<scene.length &&
+        At<const Byte* const*>(commander,0x60)==scene.list && At<std::size_t>(commander,0x70)==scene.length &&
+        scene.list[plan.index]==object);
+    if(!matched)span.Finish();
+    plan.Enter(kind,matched);
+    if(!plan.armed && kind!=DispatchKind::queue)span.Finish();
+}
+}
+bool BeforeSubmit(const void* commander,const void* object,int pass,Classifier classify) noexcept {
     fieldOwner=nullptr;firstFieldDraw=false;
-    if(current){current->Finish();current->candidate=false;sequence={};return false;}
+    if(current){current->Finish();current->candidate=false;EndRun();return false;}
     DispatchKind action=DispatchKind::other;
-    if(commander && object && (pass==0 || pass==3) && grouped[pass==3]) {
-        if(queued)action=DispatchKind::queue;
-        else if(joint && terrain) {
-            action=DispatchKind::terrain;
-            fieldOwner=object;firstFieldDraw=true;
-        }
-        else if(!At<void*>(object,0x18) && FirstPersonNativeAnimationDraw(At<const void*>(object,0)))
-            action=DispatchKind::actor;
+    if(commander && object && classify && (pass==0 || pass==3) && grouped[pass==3]) {
+        action=Identify(static_cast<const Byte*>(object),classify);
+        if(action==DispatchKind::terrain){fieldOwner=object;firstFieldDraw=true;}
     }
     if(!sequence.Advance(commander,pass,action))span.Finish();
+    if(!pass && scene.plan.history && classify)AdvancePlan(static_cast<const Byte*>(commander),
+                                                          static_cast<const Byte*>(object),action,classify);
     return joint && (pass==0 || pass==3) && grouped[pass==3];
 }
 bool Terrain(ID3D11DeviceContext* dc,UINT count,int pass,const void* object,std::size_t event,MarkDepth mark) noexcept {
@@ -278,8 +331,11 @@ bool Terrain(ID3D11DeviceContext* dc,UINT count,int pass,const void* object,std:
     if(firstFieldDraw) {
         firstFieldDraw=false;
         auto& t=scene.pass[pass==3];
-        const bool choose=t.Choose(scene.views,true);
-        if(!span.open)span=Run{&t,dc,pass,choose,false,true,0,0,{}};
+        const bool choose=t.Choose(scene.views,true) && (pass || !scene.plan.history || scene.plan.armed);
+        if(!span.open) {
+            span=Run{&t,dc,pass,choose,false,true,0,0,{}};
+            span.ordered=true;
+        }
         span.first=true;
     }
     return span.Add(dc,count,0,0,true,event,mark);
@@ -288,10 +344,25 @@ void EndRun() noexcept {
     sequence={};fieldOwner=nullptr;firstFieldDraw=false;
     span.Finish();
     span.context=nullptr;span.candidate=false;
+    scene.plan.EndBlock();scene.commander=nullptr;scene.list=nullptr;scene.length=0;
 }
 void BeginView() noexcept {
     if(!installed.load(std::memory_order_acquire))return;
     EndRun();
+    if(scene.plan.history) {
+        auto& plan=scene.plan;
+        if(plan.active && plan.scans) {
+            ++scene.planned;scene.missed+=!plan.chosen;
+            if(scene.planned<=3 || scene.planned%127==0)
+                Log("MESH12 plan views=%llu blocks=%u active=%u scans=%u passed=%u picked=%u "
+                    "target=%u deadline=%u modelCost=%u fieldCost=%u "
+                    "best=%llu/%llu taken=%llu/%llu missed=%llu",
+                    scene.planned,plan.blocks,plan.active,plan.scans,plan.passed,plan.chosen,
+                    plan.history->target,plan.history->deadline,plan.history->model,plan.history->field,
+                    plan.peak.draws,plan.peak.indices,plan.picked.draws,plan.picked.indices,scene.missed);
+        }
+        scene.plan.Learn();
+    }
     for(unsigned i=0;i<2;++i)if(enabled[i]) {
         auto& t=scene.pass[i];
         if(scene.views && (scene.views==4 || scene.views%120==0))
@@ -306,11 +377,11 @@ void BeginView() noexcept {
                 t.fieldNative,t.fieldNativeIndices,t.mixed,t.mixedExact,t.fieldReplay,t.lists,t.saved,
                 t.cutoutDraws,t.cutoutNative,t.cutoutExact,t.textures);
         t.previous=t.viewModels;t.viewModels=0;t.used=false;
-        t.skip=t.previous && !focus ? (37*t.tests)%t.previous : 0;
+        t.skip=t.previous && !focus && (i || !dense) ? (37*t.tests)%t.previous : 0;
     }
     ++scene.views;
 }
-void Install(bool probe,bool mainDepth,bool shadowDepth) noexcept {
+void Install(bool probe,bool mainDepth,bool shadowDepth,bool allowDense) noexcept {
     if(!image || installed.load(std::memory_order_acquire))return;
     wchar_t setting[16]{};
     const auto n=GetEnvironmentVariableW(L"EDF6_MESH12",setting,16);
@@ -350,9 +421,12 @@ void Install(bool probe,bool mainDepth,bool shadowDepth) noexcept {
     const auto requested=GetEnvironmentVariableW(L"EDF6_MESH12_CLIP",clipMode,8);
     focus=proof && requested==5 && !std::wcscmp(clipMode,L"focus");
     cutout=focus || (requested==1 && clipMode[0]==L'1');
+    wchar_t planning[2]{};
+    dense=allowDense && grouped[0] && joint && !focus &&
+        GetEnvironmentVariableW(L"EDF6_MESH12_DENSE",planning,2)==1 && planning[0]==L'1';
     diagnose=probe;
     installed.store(hooks,std::memory_order_release);
-    Log("MESH12 installed=%d verified=%d proof=%d main=%d shadow=%d grouping=%d/%d joint=%d clip=%d focus=%d",
-        hooks,verified,proof,enabled[0],enabled[1],grouped[0],grouped[1],joint,cutout,focus);
+    Log("MESH12 installed=%d verified=%d proof=%d main=%d shadow=%d grouping=%d/%d joint=%d clip=%d focus=%d dense=%d",
+        hooks,verified,proof,enabled[0],enabled[1],grouped[0],grouped[1],joint,cutout,focus,dense);
 }
 } // namespace crew::mesh12
