@@ -5207,6 +5207,14 @@
    ],
    "scripts": []
   },
+  "gpufx_field12": {
+   "labels": [
+    "plugin-hud",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
   "gpufx_foliage": {
    "labels": [
     "plugin-core",
