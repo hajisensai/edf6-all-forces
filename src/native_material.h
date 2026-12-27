@@ -10,7 +10,7 @@ using BindFn=void(*)(Byte*,Byte*,Byte*);
 using MaterialFn=void(*)(Byte*,Byte*,std::uint64_t,std::uint64_t);
 using ResourceFn=void(*)(Byte*,unsigned,unsigned,unsigned,void* const*);
 constexpr unsigned kMaterials=0x1151330,kSampler=0x1145000,kResource=0x1145180,kBuffer=0x1144D80;
-constexpr unsigned kSetResource=0x111F3E0;
+constexpr unsigned kSetResource=0x111F3E0,kConstant=0x1144EA0,kVsPs=0x11452A0;
 inline bool Matches(const Byte* base) noexcept {
     const auto signature=[base](unsigned a,unsigned end,unsigned want) {
         unsigned h=2166136261u;
@@ -19,7 +19,8 @@ inline bool Matches(const Byte* base) noexcept {
     };
     return signature(kMaterials,0x11513AD,0x30D1530E) && signature(kSampler,kResource,0x3FF71187) &&
            signature(kResource,0x11452A0,0xFA8715A6) && signature(kSetResource,0x111F56C,0x5C67DF68) &&
-           signature(kBuffer,0x1144EA0,0xD2E7F63A);
+           signature(kBuffer,0x1144EA0,0xD2E7F63A) && signature(kConstant,0x1144FF8,0x927D20E0) &&
+           signature(kVsPs,0x11453E0,0x9518F9A6);
 }
 
 // The two read-only handlers (0x1144E3B and 0x1145242) both call
@@ -62,6 +63,34 @@ __declspec(noinline) inline bool SameSamplers(Byte* ctx,Byte* material,Byte* cmd
     }
     return true;
 }
+// Constant buffers have two independent effects: a dirty upload before
+// the binding check and a possible SetConstantBuffers. Leave every dirty
+// command to the original, including when it is already bound.
+inline bool SameConstant(const Byte* ctx,const Byte* material,const Byte* cmd) noexcept {
+    using edf::At;
+    const auto stage=At<unsigned>(cmd,8);
+    const auto first=At<std::uint64_t>(cmd,24);
+    if(stage>=6 || first>=14)return false;
+    const auto* group=At<const Byte*>(At<const Byte*>(material,0x38),8*At<std::uint64_t>(cmd,16));
+    if(group[0x48])return false;
+    const auto* ptr=At<const Byte*>(group,0x20);
+    const auto* value=ptr ? At<const void*>(ptr,0) : nullptr;
+    return At<const void*>(ctx,0xCC8+(stage*14+first)*8)==value;
+}
+
+// A VS/PS pair also unbinds hull, domain and geometry shaders. Short
+// circuit before reading the PS if a VS change could call into the driver.
+inline bool SameShaders(const Byte* ctx,const Byte* material,const Byte* cmd) noexcept {
+    using edf::At;
+    if(At<const void*>(ctx,0x998) || At<const void*>(ctx,0x9A0) || At<const void*>(ctx,0x9A8))return false;
+    const auto* table=At<const Byte*>(At<const Byte*>(material,0),0xB8);
+    const auto matches=[&](unsigned index,unsigned slot) {
+        const auto* shader=At<const Byte*>(table,0x10+0xB8*At<std::uint64_t>(cmd,index));
+        const auto* ptr=At<const Byte*>(shader,8);
+        return At<const void*>(ctx,slot)==(ptr ? At<const void*>(ptr,0) : nullptr);
+    };
+    return matches(8,0x990) && matches(16,0x9B0);
+}
 inline void Apply(Byte* base,Byte* ctx,Byte* material,std::uint64_t technique,std::uint64_t pass) {
     using edf::At;
     const auto* techniques=At<Byte*>(At<Byte*>(material,0x110),8);
@@ -74,7 +103,11 @@ inline void Apply(Byte* base,Byte* ctx,Byte* material,std::uint64_t technique,st
     for(std::uint64_t i=0;i<count;++i) {
         auto* cmd=At<Byte*>(list,i*16);
         auto* fn=At<Byte*>(At<Byte*>(cmd,0),8);
-        if(fn==base+kSampler) {
+        if(fn==base+kConstant) {
+            if(SameConstant(ctx,material,cmd))continue;
+        } else if(fn==base+kVsPs) {
+            if(SameShaders(ctx,material,cmd))continue;
+        } else if(fn==base+kSampler) {
             if(At<std::uint64_t>(cmd,32)==1) {
                 const auto stage=At<unsigned>(cmd,8);
                 const auto first=At<std::uint64_t>(cmd,24);

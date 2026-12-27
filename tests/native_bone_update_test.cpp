@@ -59,6 +59,23 @@ struct BindCapture {
         if(count!=1)std::abort();
         self->events.push_back({Slot,first,reinterpret_cast<std::uintptr_t>(*values)});
     }
+    template<unsigned Slot> static void Shader(BindCapture* self,void* value,void* classes,unsigned count) {
+        if(classes || count)std::abort();
+        self->events.push_back({Slot,reinterpret_cast<std::uintptr_t>(value),0});
+    }
+    static void Upload(BindCapture* self,void* resource,unsigned subresource,void* box,const void* src,
+                       unsigned pitch,unsigned slice) {
+        if(subresource || box || pitch || slice)std::abort();
+        self->events.push_back({48,reinterpret_cast<std::uintptr_t>(resource),reinterpret_cast<std::uintptr_t>(src)});
+    }
+    static void Alter(unsigned char*,unsigned char* ctx,unsigned char* mat) {
+        auto* self=edf::At<BindCapture*>(ctx,8);
+        self->events.push_back({0,0,0});
+        std::memset(ctx+0x990,0,5*8);
+        std::memset(ctx+0xCC8,0,6*14*8);
+        // An unknown handler can dirty an already bound buffer again.
+        edf::At<unsigned char*>(edf::At<unsigned char*>(mat,0x38),0)[0x48]=1;
+    }
     static void Other(unsigned char*,unsigned char* ctx,unsigned char*) {
         auto* self=edf::At<BindCapture*>(ctx,8);
         self->events.push_back({0,0,0});
@@ -119,6 +136,69 @@ bool CompareMaterials() {
         auto events=trace.events;
         trace.events.clear();
         Apply(image,ctx,mat,2,3);
+        if(std::memcmp(ctx,ref,sizeof(ctx)) || events!=trace.events)return false;
+    }
+    return true;
+}
+
+// Compare dirty uploads, unbinds, rebinding order, forced resets and
+// pointer identity with the verified handlers, including null resources.
+bool CompareConstantShaderBindings() {
+    using namespace crew::material;
+    void* methods[80]{};
+    auto constants=[&](auto... slots) {
+        ((methods[slots]=reinterpret_cast<void*>(&BindCapture::Set<decltype(slots)::value>)),...);
+    };
+    auto shaders=[&](auto... slots) {
+        ((methods[slots]=reinterpret_cast<void*>(&BindCapture::Shader<decltype(slots)::value>)),...);
+    };
+    constants(std::integral_constant<unsigned,7>{},std::integral_constant<unsigned,62>{},
+              std::integral_constant<unsigned,66>{},std::integral_constant<unsigned,22>{},
+              std::integral_constant<unsigned,16>{},std::integral_constant<unsigned,71>{});
+    shaders(std::integral_constant<unsigned,60>{},std::integral_constant<unsigned,64>{},
+            std::integral_constant<unsigned,23>{},std::integral_constant<unsigned,11>{},
+            std::integral_constant<unsigned,9>{});
+    methods[48]=reinterpret_cast<void*>(&BindCapture::Upload);
+    BindCapture trace{methods,{}};
+    void* other[]={nullptr,reinterpret_cast<void*>(&BindCapture::Alter)};
+    Byte ctx[0x3000]{},ref[sizeof(ctx)]{},mat[0x120]{},table[16]{},tech[96]{},passes[128]{};
+    Byte group[4][80]{},values[4][16]{},shader[4][16]{},models[4*0xB8]{},master[0xC0]{};
+    void* groups[]={group[0],group[1],group[2],group[3]};
+    edf::Put(mat,0x38,groups);edf::Put(mat,0x110,table);
+    edf::Put(table,8,tech);edf::Put(tech,2*32+8,passes);
+    edf::Put(mat,0,master);edf::Put(master,0xB8,models);
+    for(unsigned i=0;i<4;++i) {
+        edf::Put(values[i],0,values[i]+8);
+        edf::Put(group[i],8,values[i]);edf::Put(group[i],0x30,group[i]+0x38);
+        edf::Put(group[i],0x20,i==3 ? nullptr : values[i]);
+        edf::Put(models,0x10+0xB8*i,shader[i]);
+        edf::Put(shader[i],8,i==3 ? nullptr : values[i]);
+    }
+    edf::Put(ctx,8,&trace);
+    std::mt19937 rng(1144);
+    for(unsigned round=0;round<8192;++round) {
+        Byte cmd[32][40]{},list[32*16]{};
+        for(unsigned i=0;i<32;++i) {
+            const unsigned type=rng()%8;
+            void* const vt=type==0 ? static_cast<void*>(other) : image+(type<4 ? 0x1A3C7E8 : 0x1A3C818);
+            edf::Put(cmd[i],0,vt);
+            edf::Put<std::uint64_t>(cmd[i],8,rng()%(type<4 ? 4 : 6));
+            edf::Put<std::uint64_t>(cmd[i],16,rng()%4);
+            edf::Put<std::uint64_t>(cmd[i],24,rng()%14);
+            edf::Put(list,i*16,i && rng()%3 ? cmd[i-1] : cmd[i]);
+        }
+        edf::Put(passes,3*32+8,list);edf::Put<std::uint64_t>(passes,3*32+24,32);
+        for(unsigned i=0;i<3;++i)edf::Put(ctx,0x998+i*8,(rng()&1) ? nullptr : values[i]);
+        unsigned char dirty[4]{},after[4]{};
+        for(unsigned i=0;i<4;++i)group[i][0x48]=dirty[i]=static_cast<unsigned char>(rng()&1);
+        std::memcpy(ref,ctx,sizeof(ctx));
+        trace.events.clear();
+        reinterpret_cast<MaterialFn>(image+kMaterials)(ref,mat,2,3);
+        const auto events=trace.events;
+        for(unsigned i=0;i<4;++i){after[i]=group[i][0x48];group[i][0x48]=dirty[i];}
+        trace.events.clear();
+        Apply(image,ctx,mat,2,3);
+        for(unsigned i=0;i<4;++i)if(after[i]!=group[i][0x48])return false;
         if(std::memcmp(ctx,ref,sizeof(ctx)) || events!=trace.events)return false;
     }
     return true;
@@ -289,6 +369,8 @@ int main(int argc,char** argv) {
     }
     if(!CompareMaterials()){std::puts("FAIL: material pass or binding order");return 1;}
     std::puts("material pass: 8192 native comparisons ok");
+    if(!CompareConstantShaderBindings()){std::puts("FAIL: constant-buffer or shader binding side effects");return 1;}
+    std::puts("constants and shader pairs: 8192 native comparisons ok");
     const auto stock=reinterpret_cast<UpdateFn>(image+kUpdateBranch);
     std::array<UpdateFn,std::size(kSites)> redirects{};
     for(std::size_t i=0;i<redirects.size();++i) {

@@ -227,9 +227,11 @@ material = open(os.path.join(ROOT, 'src', 'native_material.h'), encoding='utf-8'
 for site in (0x10FF59C, 0x10FF77C, 0x10FF8FE, 0x10FFA3D, 0x1154736, 0x1154B46, 0x115521E, 0x115579F, 0x1155A2D):
     check(f'0x{site:X}' in src and img[site] == 0xe8 and rel_target(site, 5) == 0x1151330,
           f'material dispatcher {site:X}')
-for slot, handler in ((0x1A3C838, 0x1145000), (0x1A3C850, 0x1145180)):
+for slot, handler in ((0x1A3C838, 0x1145000), (0x1A3C850, 0x1145180), (0x1A3C868, 0x1144D80),
+                      (0x1A3C820, 0x1144EA0), (0x1A3C7F0, 0x11452A0)):
     check(struct.unpack_from('<Q', img, slot)[0] == base+handler, f'binding handler {slot:X}')
-for begin, end in ((0x1151330, 0x11513AD), (0x1145000, 0x1145180), (0x1145180, 0x11452A0), (0x111F3E0, 0x111F56C)):
+for begin, end in ((0x1151330, 0x11513AD), (0x1145000, 0x1145180), (0x1145180, 0x11452A0), (0x111F3E0, 0x111F56C),
+                   (0x1144D80, 0x1144EA0), (0x1144EA0, 0x1144FF8), (0x11452A0, 0x11453E0)):
     h = 2166136261
     for byte in img[begin:end]:
         h = ((h ^ byte)*16777619) & 0xffffffff
