@@ -1220,3 +1220,10 @@ src/wind_spatial.h	FootprintIndex.Bounds	ax,az,x0,x1,z0,z1	world	房间投影的
 src/gpufx/gpufx_post12.h	Settings	tone	vector	后处理着色器的色调常量，不含视图位置
 src/streamworld_shift.cpp	ShiftSample	expected	scratch	在同一次原点位移前读取高低位，相加后立即与原生执行结果对照
 src/gpufx/gpufx_field12.h	Draw	world	frame	按本次绘制的当前模型矩阵转置，深度批次提交后即丢弃，绝不沿用到下一视口
+src/havok_primer_watch.h	History	com	local	记录采样时刻相对原点的质心，仅打印历史诊断，不用于当前碰撞、约束或下一步的位置推算
+src/streamworld.cpp	Probe	backX,backZ,backLength,backSpeed	vector	返程方向单位向量、里程与速度均与原点无关，放置位置按世界起点重新求得
+src/streamworld_earth_props.inc	EarthRead	x,z	world	加载线程持有触发时的全局测区平面坐标，存入前已经加回当前原点
+src/streamworld_earth_travel.h	SurveySpot	x,z	world	测区中心的全局米制平面坐标，与玩家绝对位置计算切换距离
+src/streamworld_logic.h	ProbeRequest	dirX,dirZ	vector	探针使用的水平单位方向，前后两端始终从绝对坐标换算
+src/wind_vents.cpp	ThroughField.Route	start,nx,nz,depth,halfWidth,halfHeight,kelvin	world	贯通带起点与窗轴固定在任务坐标，采样前统一扣减累计原点平移，长度、半尺寸和绝对温度不变
+src/gpufx/gpufx_field12.cpp	Recorded	world	local	仅作已录制命令的逐字节匹配键，原点平移改变矩阵即重新录制，当前相机、顶点、索引与深度每批重新取值
