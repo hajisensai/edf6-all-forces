@@ -12,6 +12,8 @@ struct ShiftRound {
     const unsigned char* object=nullptr;
     int age=-1,life=0,team=-1;
     double damage=0.,speed=0.,x=0.,z=0.;
+    unsigned mode=0;
+    double sweep=0.;
 };
 // The caller must have checked its retained control block this tick.
 bool StreamWorldReadFlying(const unsigned char* object,ShiftRound& out) noexcept;
@@ -41,7 +43,8 @@ struct ShiftDone {
     double nativeError=0.,projectedError=0.,flightError=0.;
     unsigned flightChecked=0,flightOutside=0;
     ShiftRound watched;
-    double watchedError=0.;
+    double watchedError=0.,historyError=0.,spanError=0.;
+    unsigned historyModes[4]{},historyMoved=0,repeated=0;
     bool observeMotions=false;    // offline probe only, never used to accept or refuse a shift
 };   // out: bodies outside the box after it (0 is right); boxes: swshift::ShiftWorldBox
 // Everything of the game moved by `off` (m) at once: both physics worlds (their box written back round the new origin; a fixed

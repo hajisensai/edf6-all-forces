@@ -2652,15 +2652,22 @@ void RoundResume(ULONGLONG ms) noexcept {
     auto& mark=probe.sync;
     if(!mark.applied || ms<=mark.applied)return;
     ShiftRound seen;
-    const bool same=mark.epoch==originEpoch && objref::ExistsHeld(mark.identity) &&
-        StreamWorldReadFlying(mark.identity.Obj(),seen) && mark.identity.Is(seen.object);
+    const auto identity=objref::Identity(mark.identity);
+    const bool current=mark.epoch==originEpoch && objref::ExistsHeld(mark.identity);
+    const bool same=current && StreamWorldReadFlying(mark.identity.Obj(),seen) && mark.identity.Is(seen.object);
     if(same && seen.age==mark.age && ms-mark.applied<200)return;
     const double travel=same ? std::hypot(seen.x+origin.x-mark.x,seen.z+origin.z-mark.z) : 0.;
     mark.verified=same && seen.life==mark.life && seen.age>mark.age && travel>.01 &&
         std::abs(seen.x)<=HavokHalf() && std::abs(seen.z)<=HavokHalf();
+    const bool retained=identity==objref::Life::present || identity==objref::Life::removed;
+    const auto* raw=retained && Readable(mark.identity.Obj(),kBulletCore+kCorePos+0x40) ?
+        mark.identity.Obj()+kBulletCore : nullptr;
     Log("SWROUND resumed epoch=%u attempt=%u elapsed_ms=%llu same=%d age=%d life=%d travelled=%.4f "
-        "damage=%.5f speed=%.4f verified=%d",mark.epoch,mark.attempts,static_cast<unsigned long long>(ms-probe.towAt),
-        same ? 1 : 0,seen.age,seen.life,travel,seen.damage,seen.speed,mark.verified ? 1 : 0);
+        "damage=%.5f speed=%.4f verified=%d identity=%u current=%d terminal=%d raw_age=%d raw_flags=%u mode=%u sweep=%.5f",
+        mark.epoch,mark.attempts,static_cast<unsigned long long>(ms-probe.towAt),
+        same ? 1 : 0,seen.age,seen.life,travel,seen.damage,seen.speed,mark.verified ? 1 : 0,
+        static_cast<unsigned>(identity),current ? 1 : 0,raw ? int(At<std::uint32_t>(raw,kCoreFlags)&1u) : -1,
+        raw ? At<int>(raw,0xAF8) : -1,raw ? At<std::uint32_t>(raw,kCoreFlags) : 0u,seen.mode,seen.sweep);
     mark.identity.Reset();mark.applied=0;mark.epoch=0;mark.retry=ms+1000;
 }
 // The straight flight (`probe streamworld straight`): out along the requested heading, the origin
@@ -3438,9 +3445,9 @@ void DecideShift() noexcept {
             mark.epoch=next.epoch;mark.age=sample.age;mark.life=sample.life;
             mark.x=sample.x+now.x;mark.z=sample.z+now.z;
             ++mark.attempts;
-            Log("SWROUND planned epoch=%u attempt=%u elapsed_ms=%llu age=%d life=%d team=%d damage=%.5f speed=%.4f separation=%.3f",
+            Log("SWROUND planned epoch=%u attempt=%u elapsed_ms=%llu age=%d life=%d team=%d damage=%.5f speed=%.4f separation=%.3f mode=%u sweep=%.5f",
                 mark.epoch,mark.attempts,static_cast<unsigned long long>(GameMs()-probe.towAt),mark.age,mark.life,
-                sample.team,sample.damage,sample.speed,distance);
+                sample.team,sample.damage,sample.speed,distance,sample.mode,sample.sweep);
         }
         return;
     }
@@ -3534,9 +3541,9 @@ void ShiftOrigin() noexcept {
         const bool crossed=same && seen.life==mark.life && seen.age>mark.age && travelled>.01 &&
             moved.flightChecked && !moved.flightOutside && moved.watchedError<=.007813;
         Log("SWROUND applied epoch=%u attempt=%u elapsed_ms=%llu same=%d age=%d life=%d travelled=%.4f "
-            "damage=%.5f speed=%.4f projection_mm=%.6f crossed=%d",to.epoch,mark.attempts,
+            "damage=%.5f speed=%.4f projection_mm=%.6f crossed=%d mode=%u sweep=%.5f",to.epoch,mark.attempts,
             static_cast<unsigned long long>(GameMs()-probe.towAt),same ? 1 : 0,seen.age,seen.life,travelled,
-            seen.damage,seen.speed,moved.watchedError*1000.,crossed ? 1 : 0);
+            seen.damage,seen.speed,moved.watchedError*1000.,crossed ? 1 : 0,seen.mode,seen.sweep);
         if(crossed) {
             mark.applied=GameMs();mark.age=seen.age;
             mark.x=seen.x+to.x;mark.z=seen.z+to.z;
@@ -3590,6 +3597,11 @@ void ShiftOrigin() noexcept {
         late=playerPut=WarpHuman(human,at);
         playerMotion=Motion{};
     }
+    if(moved.observeMotions && moved.rounds)
+        Log("SWSWEEP epoch=%u checked=%u integrated=%u curve=%u special=%u unknown=%u translated=%u duplicates=%u "
+            "history_mm=%.6f span_mm=%.6f",to.epoch,moved.flightChecked,moved.historyModes[0],moved.historyModes[1],
+            moved.historyModes[2],moved.historyModes[3],moved.historyMoved,moved.repeated,
+            moved.historyError*1000.,moved.spanError*1000.);
     if(to.battleBlocks>bigworld::kBattleInner)
         Log("SWPRECISION epoch=%u blocks=%u moved=%d measured=%u lost=%u native_mm=%.6f projection_mm=%.6f second_out=%u",
             to.epoch,to.battleBlocks,off[0]!=0.f || off[2]!=0.f ? 1 : 0,moved.measured,moved.lost,moved.nativeError*1000.,

@@ -3,7 +3,9 @@
 // pass thresholds the analyzer (tests/autopilot/streamworld_shift_analyze.py) applies as well. No game, no Windows:
 // tools/streamworld_shift_check.cpp drives it.
 #pragma once
+#include <algorithm>
 #include <cmath>
+#include <functional>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -154,6 +156,39 @@ inline bool Inside(const float* lo,const float* hi,const float* boundLo,const fl
     for(int i=0;i<3;++i)
         if(!(lo[i]<=boundHi[i]) || !(boundLo[i]<=hi[i]))return false;
     return true;
+}
+
+// 0x231ED7 initializes both coordinates. 0x235E64 refreshes the
+// previous endpoint only after a collision step. It can differ from
+// the integrator position for several steps. Translate each as a point,
+// never the velocity, acceleration, W components or per-type data.
+constexpr bool SweepMode(std::uint32_t mode) noexcept {return mode<=2u;}
+struct RoundMove {
+    double currentError=0.,historyError=0.,spanError=0.;
+    bool history=false;
+};
+inline RoundMove MoveRound(float* current,float* previous,std::uint32_t mode,const float* by) noexcept {
+    RoundMove result;
+    result.history=previous && previous!=current && SweepMode(mode);
+    for(int i=0;i<3;++i) {
+        const double before=current[i];
+        current[i]+=by[i];
+        result.currentError=std::fmax(result.currentError,std::abs(before+by[i]-current[i]));
+        if(!result.history)continue;
+        const double from=previous[i];
+        previous[i]+=by[i];
+        result.historyError=std::fmax(result.historyError,std::abs(from+by[i]-previous[i]));
+        const double shift=(double(current[i])-previous[i])-(before-from);
+        result.spanError=std::fmax(result.spanError,std::abs(shift));
+    }
+    return result;
+}
+// A list node is not an identity. Move a repeated core address once
+// even when distinct nodes in the same registration list refer to it.
+template<typename Cores>
+inline void UniqueCores(Cores& cores) {
+    std::sort(cores.begin(),cores.end(),std::less<typename Cores::value_type>{});
+    cores.erase(std::unique(cores.begin(),cores.end()),cores.end());
 }
 
 // Diagnostic-only attribution for the streamed battle. Native property

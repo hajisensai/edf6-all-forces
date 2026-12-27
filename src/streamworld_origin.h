@@ -317,39 +317,55 @@ struct FlightBounds {
     void Cadence(double tick) noexcept {
         if(std::isfinite(tick))seconds=2.*std::clamp(tick,1./60.,.25);
     }
-    bool Add(const OriginEpoch& now,double half,const float* p,const float* v,const float* a,float radius) noexcept {
+    bool Add(const OriginEpoch& now,double half,const float* p,const float* v,const float* a,float radius,
+             const float* previous=nullptr) noexcept {
         ++seen;
         const double edge=half-bigworld::kStreamMargin;
         if(!(edge>0.) || !std::isfinite(radius))return false;
-        // Intersect time intervals, not independent 1D sweeps. A shell
-        // can leave X before entering Z without touching the old box.
-        // Inflate the tangent by the maximum acceleration excursion as
-        // well as the impact radius, including turns near either edge.
-        double past=0.,future=seconds,pad[2];
+        double pad[2],end[2];
         for(int i=0;i<2;++i) {
             const int j=2*i;
-            if(!std::isfinite(p[j]) || !std::isfinite(v[j]) || !std::isfinite(a[j]))return false;
-            pad[i]=std::abs(double(radius))+.5*std::abs(double(a[j]))*seconds*seconds;
-            const double bound=half+pad[i];
-            if(v[j]==0.f) {
-                if(std::abs(p[j])>bound)return true;
-            } else {
-                const double from=(-bound-p[j])/v[j],to=(bound-p[j])/v[j];
-                past=(std::max)(past,(std::min)(from,to));
-                future=(std::min)(future,(std::max)(from,to));
-                if(past>future)return true;
+            if(!std::isfinite(p[j]) || !std::isfinite(v[j]) || !std::isfinite(a[j]) ||
+               (previous && !std::isfinite(previous[j])))return false;
+            // 0x234AA7 first updates velocity and then advances from
+            // +B80 with the new velocity (semi-implicit Euler).
+            pad[i]=std::abs(double(radius))+std::abs(double(a[j]))*seconds*seconds;
+            end[i]=double(p[j])+v[j]*seconds;
+        }
+        // The same time interval must intersect both axes. In type 0
+        // the pending sweep may span multiple simulation steps when
+        // +BC4 suppressed the previous contact dispatch.
+        const auto include=[&](const float* from,const double* to) noexcept {
+            double past=0.,future=1.,delta[2];
+            for(int i=0;i<2;++i) {
+                const double start=from[2*i],bound=half+pad[i];
+                delta[i]=to[i]-start;
+                if(delta[i]==0.) {
+                    if(std::abs(start)>bound)return false;
+                } else {
+                    const double enter=(-bound-start)/delta[i],leave=(bound-start)/delta[i];
+                    past=(std::max)(past,(std::min)(enter,leave));
+                    future=(std::min)(future,(std::max)(enter,leave));
+                    if(past>future)return false;
+                }
             }
+            double lo[2],hi[2];
+            for(int i=0;i<2;++i) {
+                const double first=from[2*i]+delta[i]*past,last=from[2*i]+delta[i]*future;
+                lo[i]=std::clamp((std::min)(first,last)-pad[i],-edge,edge);
+                hi[i]=std::clamp((std::max)(first,last)+pad[i],-edge,edge);
+            }
+            sweep.Add(now.x+lo[0],now.z+lo[1]);
+            sweep.Add(now.x+hi[0],now.z+hi[1]);
+            return true;
+        };
+        bool covered=include(p,end);
+        if(previous && (previous[0]!=p[0] || previous[2]!=p[2])) {
+            const double at[2]={p[0],p[2]};
+            covered=include(previous,at) || covered;
+            covered=include(previous,end) || covered;
         }
-        double lo[2],hi[2];
-        for(int i=0;i<2;++i) {
-            const int j=2*i;
-            const double first=p[j]+v[j]*past,last=p[j]+v[j]*future;
-            lo[i]=std::clamp((std::min)(first,last)-pad[i],-edge,edge);
-            hi[i]=std::clamp((std::max)(first,last)+pad[i],-edge,edge);
-        }
-        sweep.Add(now.x+lo[0],now.z+lo[1]);
-        sweep.Add(now.x+hi[0],now.z+hi[1]);
-        ++inside;
+        inside+=covered;
         return true;
     }
 };

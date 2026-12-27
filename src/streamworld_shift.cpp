@@ -64,6 +64,14 @@ constexpr unsigned kSetBodyPosition=0xE51040;   // (iface, id, const double[4], 
 // Every round in flight (blastsound.cpp, streamworld.cpp AddShells): the list, its sentinel, the node's core, its position.
 constexpr unsigned kBulletSystem=0x20B32F0;
 constexpr std::size_t kSystemSentinel=8,kNodeCore=0x10,kCorePos=0xB80;
+constexpr std::size_t kCoreSweep=0xBB0,kCoreMode=0xAF0;
+// Require the same initial write, common post-step copy and actual
+// broadphase/map-ray inputs. A different executable must not be treated
+// as having the same union layout.
+constexpr unsigned char kInitSweep[]={0x0F,0x10,0x83,0x80,0x0B,0x00,0x00,0x0F,0x11,0x83,0xB0,0x0B,0x00,0x00};
+constexpr unsigned char kCommitSweep[]={0x80,0xBF,0xC4,0x0B,0x00,0x00,0x00,0x74,0x0E,0x0F,0x10,0x87,0x80,0x0B,0x00,0x00,0x0F,0x11,0x87,0xB0,0x0B,0x00,0x00};
+constexpr unsigned char kCollectSweep[]={0x4C,0x8D,0x87,0xB0,0x0B,0x00,0x00};
+constexpr unsigned char kCastSweep[]={0x48,0x8D,0x97,0xB0,0x0B,0x00,0x00,0x48,0x8B,0xCF,0xE8,0x0C,0x0E,0x00,0x00};
 constexpr std::size_t kCoreDeadFlags=0xAF4,kCoreHitRadius=0x784,kCoreBurstRadius=0x788,kCoreBlastRadius=0xA20;
 constexpr std::size_t kBodies=0x38,kBodyCount=0x40,kMotions=0x178,kBodySize=0xB0,kMotionSize=0x80;
 constexpr std::size_t kBodyPos=0x30,kBodyId=0x50,kBodyFlags=0x54,kBodyFlags2=0x58,kBodyAabbi=0x5A,kBodyAabb=0x60,
@@ -123,14 +131,16 @@ Run run;
 bool PrintsOk() noexcept {
     static int state=0;
     if(state)return state==1;
-    state=Matches(kShiftWorld,kShiftWorldSig,sizeof kShiftWorldSig) && Matches(kShiftWorldBody,kShiftBodySig,sizeof kShiftBodySig) &&
+    state=Matches(0x231ED7,kInitSweep,sizeof kInitSweep) && Matches(0x235E64,kCommitSweep,sizeof kCommitSweep) &&
+          Matches(0x234B7E,kCollectSweep,sizeof kCollectSweep) && Matches(0x234BA5,kCastSweep,sizeof kCastSweep) &&
+          Matches(kShiftWorld,kShiftWorldSig,sizeof kShiftWorldSig) && Matches(kShiftWorldBody,kShiftBodySig,sizeof kShiftBodySig) &&
           Matches(kRebuildBody,kRebuildBodySig,sizeof kRebuildBodySig) && Matches(kSetMoveBox,kSetMoveBoxSig,sizeof kSetMoveBoxSig) &&
           Matches(kSetShapeBox,kSetShapeBoxSig,sizeof kSetShapeBoxSig) &&
           Readable(image+kWriteVtbl+kShiftSlot*8,8) &&
           At<const void*>(image,kWriteVtbl+kShiftSlot*8)==image+kShiftWorld &&
           At<const void*>(image,kWriteVtbl+kRebuildSlot*8)==image+kRebuildBody &&
           At<const void*>(image,kWriteVtbl+kSetPositionSlot*8)==image+kSetBodyPosition ? 1 : 2;
-    if(state==2)Log("SWSHIFT refused: EDF.dll's shiftWorld / RebuildBody / move area code is not what this was written for");
+    if(state==2)Log("SWSHIFT refused: EDF.dll's shiftWorld / RebuildBody / move area / projectile code is not what this was written for");
     return state==1;
 }
 
@@ -353,12 +363,48 @@ bool ReadFlying(const unsigned char* core,ShiftRound& out) noexcept {
     const double speed=std::hypot(double(v[0]),double(v[1]),double(v[2]));
     if(!(speed>1. && std::isfinite(speed) && std::isfinite(p[0]+p[1]+p[2])))return false;
     out={object,age,life,At<int>(core,kRoundTeam),damage,speed,p[0],p[2]};
+    out.mode=At<std::uint32_t>(core,kCoreMode);
+    if(swshift::SweepMode(out.mode) && Readable(core+kCoreSweep,12)) {
+        const auto* old=reinterpret_cast<const float*>(core+kCoreSweep);
+        out.sweep=std::hypot(double(p[0])-old[0],double(p[1])-old[1],double(p[2])-old[2]);
+    }
     return true;
 }
 struct Moved { unsigned roots=0,others=0,ghostCams=0,eyeCams=0,rebuilt=0,rounds=0,kept=0,boxes=0; bool area=false; };
 
+// Collect after the pending object writes have been flushed, while
+// both worlds are still in the old epoch. The game thread owns this
+// list until the next scene step. No allocation or second list walk
+// is needed after the first world has moved.
+struct RoundTargets {
+    std::vector<unsigned char*> cores;
+    unsigned repeated=0;
+    bool Collect() {
+        const auto* sys=At<const unsigned char*>(image,kBulletSystem);
+        if(!sys)return true;
+        if(!Readable(sys+kSystemSentinel,streamworld::kRoundListSize+8-kSystemSentinel))return false;
+        const auto count=At<std::uint64_t>(sys,streamworld::kRoundListSize);
+        if(!count)return true;
+        const auto* stop=At<const unsigned char*>(sys,kSystemSentinel);
+        if(!stop || !Readable(stop,16))return false;
+        streamworld::RoundWalk walk(count);
+        auto* n=At<const unsigned char*>(stop,0);
+        for(;n && n!=stop && walk.Next(n);n=At<const unsigned char*>(n,0)) {
+            if(!Readable(n,kNodeCore+8))return false;
+            auto* core=At<unsigned char*>(n,kNodeCore);
+            if(!core || !Readable(core+kCoreMode,kCorePos+12-kCoreMode) || !Readable(core+kCorePos,12,true))return false;
+            if(swshift::SweepMode(At<std::uint32_t>(core,kCoreMode)) && !Readable(core+kCoreSweep,12,true))return false;
+            cores.push_back(core);
+        }
+        if(n!=stop || walk.Truncated() || cores.size()!=count)return false;
+        swshift::UniqueCores(cores);
+        repeated=static_cast<unsigned>(count-cores.size());
+        return true;
+    }
+};
 // `withArea`: the move area too (the probe's: its scene comes back). The runtime's stays: it is the box's, not the ground's.
-void MoveGameSide(const float* off,Moved& m,bool withArea,ShiftDone* done=nullptr,double half=0.) noexcept {
+void MoveGameSide(const float* off,Moved& m,bool withArea,const RoundTargets& rounds,
+                  ShiftDone* done=nullptr,double half=0.) noexcept {
     ForEachGameObject(false,[&](unsigned char* o,bool isGameObject) noexcept {
         if(!isGameObject){++m.others;return;}
         float* const p=reinterpret_cast<float*>(o+kPosition);
@@ -385,33 +431,29 @@ void MoveGameSide(const float* off,Moved& m,bool withArea,ShiftDone* done=nullpt
             ++m.ghostCams;
         } else ++m.eyeCams;
     }
-    // The rounds in flight: a core flies from its position each step (0x233BD0 sweeps from +0xB80).
-    if(const auto sys=At<const unsigned char*>(image,kBulletSystem);sys && Readable(sys+kSystemSentinel,streamworld::kRoundListSize+8-kSystemSentinel)) {
-        unsigned char* const sentinel=At<unsigned char*>(sys,kSystemSentinel);
-        if(sentinel && Readable(sentinel,16)) {
-            streamworld::RoundWalk walk(At<std::uint64_t>(sys,streamworld::kRoundListSize));
-            for(unsigned char* n=At<unsigned char*>(sentinel,0);n && n!=sentinel && walk.Next(n);n=At<unsigned char*>(n,0)) {
-                if(!Readable(n,kNodeCore+8))break;
-                unsigned char* const core=At<unsigned char*>(n,kNodeCore);
-                if(!core || !Readable(core+kCorePos,12,true))continue;
-                float* const q=reinterpret_cast<float*>(core+kCorePos);
-                const double x=q[0],z=q[2];
-                q[0]+=off[0];q[1]+=off[1];q[2]+=off[2];
-                ++m.rounds;
-                // This is the actual roster one tick after planning. A
-                // launch in the interval is not in the host's forecast.
-                if(done && std::abs(x)<=half && std::abs(z)<=half &&
-                   Readable(core+kCoreDeadFlags,4) && !(At<std::uint32_t>(core,kCoreDeadFlags)&1u)) {
-                    ++done->flightChecked;
-                    done->flightOutside+=std::abs(q[0])>half || std::abs(q[2])>half;
-                    const double drift=(std::max)(std::abs(x+off[0]-q[0]),std::abs(z+off[2]-q[2]));
-                    done->flightError=(std::max)(done->flightError,drift);
-                    if(done->watched.object && done->watched.object+kBulletCore==core &&
-                       std::abs(q[0])<=half && std::abs(q[2])<=half && ReadFlying(core,done->watched))
-                        done->watchedError=drift;
-                }
-            }
-        }
+    // Type 0 integrates from +B80 but both sweep calls use +BB0.
+    // Types 1 and 2 have their own paths, with the same endpoint copy
+    // after the common dispatch. Leave their private data untouched.
+    if(done)done->repeated=rounds.repeated;
+    for(auto* const core:rounds.cores) {
+        auto* const q=reinterpret_cast<float*>(core+kCorePos);
+        const auto mode=At<std::uint32_t>(core,kCoreMode);
+        auto* const previous=swshift::SweepMode(mode) ? reinterpret_cast<float*>(core+kCoreSweep) : nullptr;
+        const double x=q[0],z=q[2];
+        const auto change=swshift::MoveRound(q,previous,mode,off);
+        ++m.rounds;
+        if(!done || std::abs(x)>half || std::abs(z)>half || (At<std::uint32_t>(core,kCoreDeadFlags)&1u))continue;
+        ++done->flightChecked;
+        ++done->historyModes[mode<3u ? mode : 3u];
+        done->historyMoved+=change.history;
+        done->flightOutside+=std::abs(q[0])>half || std::abs(q[2])>half;
+        done->historyError=(std::max)(done->historyError,change.historyError);
+        done->spanError=(std::max)(done->spanError,change.spanError);
+        const double drift=(std::max)(change.currentError,change.historyError);
+        done->flightError=(std::max)(done->flightError,drift);
+        if(done->watched.object && done->watched.object+kBulletCore==core && change.history &&
+           std::abs(q[0])<=half && std::abs(q[2])<=half && ReadFlying(core,done->watched))
+            done->watchedError=drift;
     }
     if(!withArea)return;
     const auto p=At<unsigned char*>(image,kMoveArea);
@@ -619,8 +661,15 @@ void MoveWorldBoxes(unsigned char* h,const float* off,const std::vector<WorldBox
     }
 }
 
-// One shift of both worlds and the game side; false (logged) when a world is not there.
+bool ShiftPrepared(const std::vector<WorldBox>* boxes,const RoundTargets& rounds) noexcept;
 bool Shift(const std::vector<WorldBox>* boxes) noexcept {
+    RoundTargets rounds;
+    try {if(!rounds.Collect())return false;}
+    catch(...){return false;}
+    return ShiftPrepared(boxes,rounds);
+}
+// One shift of both worlds and the game side; false (logged) when a world is not there.
+bool ShiftPrepared(const std::vector<WorldBox>* boxes,const RoundTargets& rounds) noexcept {
     const Mode mode=run.req.modes[run.mode];
     unsigned char* holders[2]={Holder(0),Holder(1)};
     if(!holders[0]){Log("SWSHIFT stop: world 0 is not a live hknpWorld");return false;}
@@ -649,7 +698,7 @@ bool Shift(const std::vector<WorldBox>* boxes) noexcept {
         }
         LARGE_INTEGER t1;
         QueryPerformanceCounter(&t1);
-        MoveGameSide(off,m,true);
+        MoveGameSide(off,m,true,rounds);
         usGame=UsSince(t1);
         if(swshift::RebuildsCaches(mode)) {
             LARGE_INTEGER t2;
@@ -1000,7 +1049,9 @@ static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox,const s
     std::vector<ShiftSample> samples[2];
     std::vector<WorldBox> boxes[2];
     Anchors next[2];
+    RoundTargets rounds;
     try {
+        if(!rounds.Collect())return false;
         for(int w=0;w<2;++w)if(holders[w]) {
             bounds[w]=BoundsOf(holders[w]);
             if(done && destination && destination->battleBlocks>bigworld::kBattleInner)
@@ -1034,7 +1085,7 @@ static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox,const s
     // Publish the destination once, independently of FMEX anchoring.
     // Never subtract a delta from an already shifted script pose.
     if(destination)pointOrigin.store(point::Origin(destination->x,destination->z),std::memory_order_release);
-    MoveGameSide(by,m,!keepBox,done,bounds[0].hi[0]);
+    MoveGameSide(by,m,!keepBox,rounds,done,bounds[0].hi[0]);
     TellOriginShifted(by);
     if(done) {
         done->us=UsSince(t0);done->objects=m.roots;done->rounds=m.rounds;done->kept=m.kept;done->boxes=m.boxes;
@@ -1362,7 +1413,9 @@ bool StreamWorldFlightBounds(const streamworld::OriginEpoch& now,double half,str
         ++visits;
         if(!Readable(n,kNodeCore+8))return false;
         const auto* core=At<const unsigned char*>(n,kNodeCore);
-        if(!core || !Readable(core,kCorePos+0x30))return false;
+        if(!core || !Readable(core,kCorePos+0x30) || !Readable(core+kCorePos,12,true))return false;
+        const auto mode=At<std::uint32_t>(core,kCoreMode);
+        if(swshift::SweepMode(mode) && !Readable(core+kCoreSweep,12,true))return false;
         if(At<std::uint32_t>(core,kCoreDeadFlags)&1u)continue;
         const auto* p=reinterpret_cast<const float*>(core+kCorePos);
         // GDI contact size and both runtime explosion radii. Keep the
@@ -1372,7 +1425,8 @@ bool StreamWorldFlightBounds(const streamworld::OriginEpoch& now,double half,str
             const float blast=At<float>(core,offset);
             if(std::isfinite(blast) && blast>reach)reach=blast;
         }
-        if(!out.Add(now,half,p,p+4,p+8,reach))return false;
+        const auto* previous=mode==0u ? reinterpret_cast<const float*>(core+kCoreSweep) : nullptr;
+        if(!out.Add(now,half,p,p+4,p+8,reach,previous))return false;
         if(witness && std::abs(p[0])<=half && std::abs(p[2])<=half) {
             ShiftRound current;
             if(ReadFlying(core,current) && current.age<current.life-1 &&

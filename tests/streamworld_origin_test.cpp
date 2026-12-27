@@ -267,10 +267,10 @@ void FlightCoverage() {
     FlightBounds sweep;
     float p[3]={-58000.f,100.f,80.f},v[3]={-1200.f,-20.f,0.f},a[3]={180.f,-9.8f,-360.f};
     CHECK(sweep.Add({},bw::kPlaceHalf,p,v,a,.25f) && sweep.seen==1 && sweep.inside==1);
-    CHECK(std::abs(sweep.sweep.lo[0]+58040.35)<1e-6 && std::abs(sweep.sweep.hi[1]-80.45)<1e-6);
+    CHECK(std::abs(sweep.sweep.lo[0]+58040.45)<1e-6 && std::abs(sweep.sweep.hi[1]-80.65)<1e-6);
     FlightBounds slow;slow.Cadence(.05);
     CHECK(slow.Add({},bw::kPlaceHalf,p,v,a,120.f));
-    CHECK(std::abs(slow.sweep.lo[0]+58240.9)<1e-6 && std::abs(slow.sweep.hi[1]-201.8)<1e-6);
+    CHECK(std::abs(slow.sweep.lo[0]+58241.8)<1e-6 && std::abs(slow.sweep.hi[1]-203.6)<1e-6);
     slow.Cadence(.001);CHECK(slow.seconds==2./60.);
     slow.Cadence(1.);CHECK(slow.seconds==.5);
     Extent player;player.Add(40000.,0.);
@@ -286,7 +286,7 @@ void FlightCoverage() {
     player.Add(255000.,0.);all.Include(player);
     FlightBounds remote;p[0]=-240000.f;
     CHECK(remote.Add(full,outer,p,v,a,.25f));
-    CHECK(std::abs(remote.sweep.lo[0]-full.x+240040.35)<1e-6);
+    CHECK(std::abs(remote.sweep.lo[0]-full.x+240040.45)<1e-6);
     next={8,254976.,-2048.,bw::kBattleMax};
     CHECK(ProtectFlight(all,player,{},remote,full,outer,next));
     CHECK(next.x==full.x+20480. && next.z==full.z && all.Reach(next.x,next.z)<=kMaxSafeReach);
@@ -300,6 +300,45 @@ void FlightCoverage() {
     CHECK(!remote.Add(full,outer,p,v,a,1.f));
     p[0]=0.f;a[2]=INFINITY;
     CHECK(!remote.Add(full,outer,p,v,a,1.f));
+}
+
+void SweepEndpoints() {
+    constexpr float dt=1.f/60.f;
+    // Layout from +B80 through +BBF followed by per-type storage.
+    // A delayed sweep starts at the previous contact dispatch, not
+    // at the current centre. Copying the centre would drop a segment.
+    for(unsigned mode:{0u,1u,2u,3u,0xFFFFFFFFu})for(int axis:{0,2})for(int sign:{-1,1}) {
+        float data[20]={-256014.25f,12.5f,93.125f,1.f,96.f,0.f,72.f,0.f,0.f,-9.8f,0.f,0.f,
+                        -256018.25f,12.515625f,90.125f,1.f,3.f,4.f,5.f,6.f};
+        float saved[20];std::memcpy(saved,data,sizeof data);
+        float delta[4]{};delta[axis]=sign*1024.f;
+        const auto moved=swshift::MoveRound(data,data+12,mode,delta);
+        CHECK(moved.history==(mode<=2u));
+        CHECK(moved.currentError<.008 && moved.historyError<.008 && moved.spanError<.016);
+        CHECK(data[axis]==saved[axis]+delta[axis]);
+        CHECK(data[axis+12]==saved[axis+12]+(mode<=2u ? delta[axis] : 0.f));
+        CHECK(!std::memcmp(saved+3,data+3,9*sizeof(float)) && !std::memcmp(saved+15,data+15,5*sizeof(float)));
+        if(mode==0u) {
+            const double direction=data[axis]+double(data[axis+4])*dt-data[axis+12];
+            const double previous=saved[axis]+double(saved[axis+4])*dt-saved[axis+12];
+            CHECK(std::abs(direction-previous)<.016);
+            CHECK(std::abs(data[axis]+double(data[axis+4])*dt-saved[axis+12]-previous)>1023.9);
+        }
+        delta[axis]=-delta[axis];
+        swshift::MoveRound(data,data+12,mode,delta);
+        CHECK(!std::memcmp(data,saved,sizeof data));
+    }
+    float first[4]={1,2,3,1},second[4]={4,5,6,1},by[4]={1024,0,-1024,0};
+    std::vector<float*> cores{second,first,second,first,first};
+    swshift::UniqueCores(cores);CHECK(cores.size()==2);
+    for(auto* core:cores)CHECK(!swshift::MoveRound(core,core,0,by).history);
+    CHECK(first[0]==1025.f && second[0]==1028.f && first[2]==-1021.f && second[2]==-1018.f);
+    // Guard the entire unfinished sweep even when the current round
+    // has already passed the rear side of the old contact window.
+    const float pos[]={-61000.f,0.f,0.f},from[]={-61436.f,0.f,10.f},v[]={6000.f,0.f,0.f},acc[3]{};
+    FlightBounds flight;
+    CHECK(flight.Add({},crew::bigworld::kPlaceHalf,pos,v,acc,1.f,from));
+    CHECK(flight.seen==1 && flight.inside==1 && flight.sweep.lo[0]==-61437. && flight.sweep.hi[1]==11.);
 }
 
 void ConditionalFlight() {
@@ -875,6 +914,7 @@ int main() {
     FlightCoverage();
     IncomingFlights();
     ConditionalFlight();
+    SweepEndpoints();
     ObservationHeadings();
     MotionObservations();
     Plans();
