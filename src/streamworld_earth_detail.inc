@@ -217,8 +217,21 @@ public:
     static std::shared_ptr<const DetailAtlas> Open(const Reader& read,std::uint64_t bytes,const unsigned char* header,
                                                    const EarthImage* image=nullptr) {
         const unsigned count=detail::GetU32(header+8);
-        const auto start=U64(header+24);
-        if(!read || count>512 || start>bytes || count*kSiteBytes>bytes-start)return {};
+        const auto start=U64(header+24),placeStart=U64(header+32),coarse=U64(header+40),credit=U64(header+48);
+        const unsigned places=detail::GetU32(header+12),noteSize=detail::GetU32(header+56);
+        // EDWH v1 puts each survey's compressed payloads first, then
+        // its two tables. The ETOPO payloads follow the last survey.
+        // A valid deflate stream from another sheet can otherwise pass
+        // its own checksum and silently move a mountain into this one.
+        if(!read || count>512 || places>4096 || start<kPackHeader || start>bytes || count*kSiteBytes>bytes-start ||
+           placeStart<start+count*kSiteBytes || placeStart>bytes || places*kPlaceBytes>bytes-placeStart ||
+           coarse<placeStart+places*kPlaceBytes || coarse>bytes || kCoarseBytes+Earth::indexBytes>bytes-coarse ||
+           credit<coarse+kCoarseBytes+Earth::indexBytes || credit>bytes || noteSize>bytes-credit)return {};
+        unsigned char first[kIndexBytes]{};
+        if(!read(coarse+kCoarseBytes,sizeof first,first))return {};
+        const auto limit=U64(first);
+        auto cursor=credit+noteSize;
+        if(limit<cursor || limit>bytes)return {};
         std::vector<unsigned char> rows(count*kSiteBytes);
         if(count && !read(start,rows.size(),rows.data()))return {};
         auto atlas=std::make_shared<DetailAtlas>();
@@ -237,20 +250,28 @@ public:
                std::abs(double(s.west))>1000000. || std::abs(double(south))>1000000. ||
                detail::GetU32(r+64)!=10 || detail::GetU32(r+68)!=kNodeM || detail::GetU32(r+72)!=kBlockM ||
                s.feather<=0 || s.feather>kMaxSiteBlocks*kBlockM)return {};
+            const auto colourIndex=U64(r+88),heightIndex=U64(r+96);
+            const unsigned n=unsigned(s.nx*s.ny);
+            const auto tableSize=kIndexBytes*n;
+            if(colourIndex<cursor || colourIndex>limit || tableSize>limit-colourIndex ||
+               heightIndex<colourIndex+tableSize || heightIndex>limit || tableSize>limit-heightIndex)return {};
             const auto index=[&](std::uint64_t off,std::vector<Entry>& records,bool required) {
-                const unsigned n=unsigned(s.nx*s.ny);
-                if(off>bytes || 12*n>bytes-off)return false;
                 std::vector<unsigned char> blob(12*n);
                 if(!read(off,blob.size(),blob.data()))return false;
                 for(unsigned j=0;j<n;++j) {
                     const auto* p=blob.data()+12*j;
                     const auto at=U64(p);const unsigned len=detail::GetU32(p+8);
-                    if((!len && required) || len>1048576 || at>bytes || len>bytes-at)return false;
+                    if((!len && required) || len>1048576 || at>colourIndex || len>colourIndex-at)return false;
+                    if(len) {
+                        if(at<cursor)return false;
+                        cursor=at+len;
+                    }
                     records.push_back({at,len});
                 }
                 return true;
             };
-            if(!index(U64(r+96),s.dem,true) || !index(U64(r+88),s.colour,false))return {};
+            if(!index(colourIndex,s.colour,false) || !index(heightIndex,s.dem,true))return {};
+            cursor=heightIndex+tableSize;
             s.north=south+s.ny*kBlockM;
             s.xi0=Project(s.lat,0).y;
             const auto wide=(std::max)(std::abs(s.west),std::abs(s.west+s.nx*kBlockM));
@@ -270,12 +291,10 @@ public:
         // a measured EDWS surface if both its name and projected grid
         // origin match. Optional cover can never invalidate the DEM.
         const auto* cover=image ? image->Cover() : nullptr;
-        const auto placeStart=U64(header+32);
-        const auto n=detail::GetU32(header+12);
-        if(n && n<=4096 && placeStart<=bytes && n*kPlaceBytes<=bytes-placeStart) {
-            std::vector<unsigned char> records(n*kPlaceBytes);
-            if(!read(placeStart,records.size(),records.data()))return atlas;
-            for(unsigned i=0;i<n;++i) {
+        if(places) {
+            std::vector<unsigned char> records(places*kPlaceBytes);
+            if(!read(placeStart,records.size(),records.data()))return {};
+            for(unsigned i=0;i<places;++i) {
                 const auto* place=records.data()+i*kPlaceBytes;
                 const auto index=detail::GetU32(place+48);
                 if(index>=count)continue;

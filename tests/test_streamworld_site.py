@@ -42,7 +42,7 @@ def coarse_world(chunk) -> hf.Coarse:
     return c
 
 
-def synthetic(rng_seed: int = 5, rough: bool = True) -> bytes:
+def synthetic(rng_seed: int = 5, rough: bool = True, global_grid: bool = False) -> bytes:
     """A 2 x 1 block site with two places over a rough coarse world with a sea."""
     rng = np.random.default_rng(rng_seed)
     nx, ny = 2, 1
@@ -58,6 +58,11 @@ def synthetic(rng_seed: int = 5, rough: bool = True) -> bytes:
     hgt = {(bx, 0): hf.encode_heights(q[0:163, bx * 160:bx * 160 + 163]) for bx in range(nx)}
     img = {(bx, 0): b'jpeg' for bx in range(nx)}
     coarse = coarse_world(lambda: (np.arange(256)[None, :] * 3 + np.arange(256)[:, None] * 2 + rng.integers(-30, 200, (256, 256)) - 200))
+    if global_grid:
+        flat = {(w,h):hf.encode_coarse(np.zeros((h,w),np.int16)) for w in (96,256) for h in (48,256)}
+        for (cx,cy),data in coarse.chunks.items():
+            if not data:
+                coarse.chunks[cx,cy] = flat[min(256,21600-256*cx),min(256,10800-256*cy)]
     return hf.pack([hf.SiteData(plan, img, hgt, rim_bias_q=37)], coarse, 'credit')
 
 
@@ -264,6 +269,25 @@ class Synthetic(unittest.TestCase):
         raw[index+2] ^= 0x01
         self.assertNotEqual(run('fingerprint',self.pack_path).stdout,
                             run('fingerprint',self.write('changed-survey.bin',bytes(raw))).stdout)
+
+    def test_free_coordinate_refuses_neighbouring_tile_aliases(self):
+        data = synthetic(global_grid=True)
+        header = hf.HEADER.unpack_from(data)
+        image_index,height_index = hf.SITE.unpack_from(data,header[6])[-2:]
+        original = run("origin",self.write("globe.bin",data),LAT0,LON0)
+        self.assertEqual(original.returncode,0,original.stdout)
+        for index in (image_index,height_index):
+            first = hf.INDEX.unpack_from(data,index)
+            for offset,count in (first,(header[6],first[1]),(index,first[1]),(len(data)-1,first[1])):
+                changed = bytearray(data)
+                hf.INDEX.pack_into(changed,index+hf.INDEX.size,offset,count)
+                bad = run("origin",self.write("wrong-tile.bin",bytes(changed)),LAT0,LON0)
+                self.assertEqual(bad.returncode,1)
+        # A remote, not-yet-requested survey cannot name a coarse tile.
+        changed = bytearray(data)
+        coarse = hf.INDEX.unpack_from(data,header[8]+hf.COARSE.size)
+        hf.INDEX.pack_into(changed,height_index,*coarse)
+        self.assertEqual(run("origin",self.write("coarse-alias.bin",bytes(changed)),0,0).returncode,1)
 
     def test_room_fingerprint_includes_exterior_payloads(self) -> None:
         # Same offset, size and header. This neighbour is outside the
