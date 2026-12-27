@@ -1,9 +1,9 @@
 #include "gpufx_field12_game.h"
+#include "gpufx_mesh12_game.h"
 #include "gpufx_field12.h"
 #include "gpufx_field_color12.h"
 #include "gpufx_field_color12_native.h"
 #include "gpufx_field_color12_targets.h"
-#include "gpufx_shared12.h"
 #include "../edf_layout.h"
 #include "../memory.h"
 #include "../plugin_log.h"
@@ -18,38 +18,10 @@ using Microsoft::WRL::ComPtr;
 constexpr unsigned kField=0x10EE90,kIndexed=0x10F8CC,kEndCall=0x11E403C,kEnd=0x11E1590;
 constexpr unsigned kSubmitCall=0x11E4029,kSubmit=0x11E1630;
 constexpr unsigned kShadowSubmitCall=0x11E40BC,kShadowEndCall=0x11E40D2;
-constexpr unsigned kDepthFactory=0x1121E00;
 constexpr GUID kProgram={0x570d7f67,0xbc07,0x4173,{0xb3,0xe4,0xfd,0x73,0x37,0x09,0x99,0xa8}};
 bool enabled[2]{},observe=false,queueOnly=false;
 bool modelQueue=false,grassQueue=false;
-bool allowMultiple=false;
-bool directSites[2]{};
-using DepthFn=bool(*)(Byte*,Byte*,const D3D11_TEXTURE2D_DESC*,const D3D11_SHADER_RESOURCE_VIEW_DESC*,
-                     const D3D11_DEPTH_STENCIL_VIEW_DESC*);
-bool NewDepth(Byte* target,Byte* renderer,const D3D11_TEXTURE2D_DESC* desc,
-              const D3D11_SHADER_RESOURCE_VIEW_DESC* srv,const D3D11_DEPTH_STENCIL_VIEW_DESC* dsv) {
-    const auto create=reinterpret_cast<DepthFn>(image+kDepthFactory);
-    if(desc && directSites[desc->ArraySize>1] && desc->Format==DXGI_FORMAT_R32_TYPELESS &&
-       desc->MipLevels==1 && desc->SampleDesc.Count==1 && desc->Usage==D3D11_USAGE_DEFAULT &&
-       desc->BindFlags==(D3D11_BIND_DEPTH_STENCIL|D3D11_BIND_SHADER_RESOURCE) &&
-       !desc->MiscFlags && !desc->CPUAccessFlags && srv && srv->Format==DXGI_FORMAT_R32_FLOAT &&
-       dsv && dsv->Format==DXGI_FORMAT_D32_FLOAT) {
-        auto d=*desc;
-        d.MiscFlags=post12::kSharedFlags;
-        // Sharing is directional. Keep the original DX11 depth factory,
-        // its reference-counted owner and its exact DSV/SRV descriptors.
-        if(create(target,renderer,&d,srv,dsv)) {
-            const auto* storage=At<Byte*>(target,0x10);
-            auto* texture=storage ? At<ID3D11Texture2D*>(storage,0) : nullptr;
-            const bool attached=post12::AttachShared(texture);
-            Log("FIELD12 shared depth %ux%u array=%u imported=%d",d.Width,d.Height,d.ArraySize,attached);
-            if(attached)return true;
-        }
-    }
-    // Unsupported drivers recreate the ordinary unshared target. Native
-    // batches can still use the one-pair GPU copy path.
-    return create(target,renderer,desc,srv,dsv);
-}
+bool requestedMultiple=false;
 struct Counts {
     unsigned calls[4]{},triangles[4]{};
     unsigned vbMismatch=0,ibMismatch=0,owners=0;
@@ -66,6 +38,7 @@ HRESULT STDMETHODCALLTYPE Vertex(ID3D11Device* device,const void* bytes,SIZE_T l
                                  ID3D11VertexShader** out) noexcept {
     const auto hr=device->CreateVertexShader(bytes,length,classes,out);
     if(SUCCEEDED(hr) && out && *out && !classes) {
+        mesh12::OnVertex(*out,bytes,length);
         if(observe)fieldcolor::OnVertex(*out,bytes,length);
         if(field12::MatchesShader(bytes,length,true))(*out)->SetPrivateData(kProgram,UINT(length),bytes);
     }
@@ -75,6 +48,7 @@ HRESULT STDMETHODCALLTYPE Pixel(ID3D11Device* device,const void* bytes,SIZE_T le
                                 ID3D11PixelShader** out) noexcept {
     const auto hr=device->CreatePixelShader(bytes,length,classes,out);
     if(SUCCEEDED(hr) && out && *out && !classes) {
+        mesh12::OnPixel(*out,bytes,length);
         if(observe)fieldcolor::OnPixel(*out,bytes,length);
         if(field12::MatchesShader(bytes,length,false))(*out)->SetPrivateData(kProgram,UINT(length),bytes);
     }
@@ -130,10 +104,10 @@ void CompareSelectedDepth(ID3D11DeviceContext* dc,UINT n,const unsigned char* se
         proof.samples11!=proof.result.samples || proof.different ? "different" :
         proof.Exact() ? "identical" : "covered without depth change";
     Log("FIELD12 zproof count=%u world=%d direct=%d samples=%llu/%llu changed=%u/%u different=%u "
-        "maxUlp=%u first=%u,%u z=%.9g/%.9g status=%s hr=%08lX prior=%s",n,proof.sameWorld,proof.result.directDepth,
+        "maxUlp=%u first=%u,%u z=%.9g/%.9g status=%s hr=%08lX prior=%s pairedDepth=%d depthCopies=%u",n,proof.sameWorld,proof.result.directDepth,
         proof.samples11,proof.result.samples,proof.changed11,proof.changed12,proof.different,proof.maxUlp,
         proof.firstX,proof.firstY,double(proof.reference),double(proof.candidate),status,proof.result.error,
-        DepthSource(dc,self,n));
+        DepthSource(dc,self,n),proof.result.pairedDepth,proof.result.depthCopies);
 }
 using SubmitFn=void(*)(Byte*,Byte*,int);
 bool IsField(const Byte* object) noexcept {
@@ -190,8 +164,7 @@ struct Capture {
     unsigned attempts=0,submitted=0,failed=0;
     std::uint64_t totalDraws=0,totalIndices=0,totalRuns=0,totalDirect=0;
     std::uint64_t seenDraws=0,seenIndices=0;
-    std::uint64_t extraAttempts=0,extraSubmitted=0,busyChecks=0;
-    bool previousDirect=false;
+    std::uint64_t totalPaired=0,totalDepthBytes=0;
     bool replay=false,held=false;
     int pass=0;
     // Sample full view boundaries rather than assuming that an Umbra
@@ -208,7 +181,7 @@ struct Capture {
                 "onePerBlock=%u selected=%u",pass,views,reach.blocks,reach.active,reach.available,reach.first,
                 reach.best,reach.bestAt,reach.all,reach.selected);
         ++views;
-        sample=(observe || allowMultiple) && (views<4 || views%127==0);
+        sample=(observe || requestedMultiple) && (views<4 || views%127==0);
         reach={};
     }
 
@@ -221,15 +194,10 @@ struct Capture {
         pass=stage;
         system=commander;first=end=next=0;
         ++reach.blocks;
-        frame.additional=usedView[stage==3];
-        bool eligible=true;
-        if(frame.additional) {
-            // No CPU polling loop. When this queue is still busy the
-            // entire next Umbra block stays on the original DX11 path.
-            eligible=allowMultiple && previousDirect;
-            if(eligible && !renderer.DirectComplete()){++busyChecks;eligible=false;}
-            if(!eligible && !sample)return;
-        }
+        // One transfer per view. Unsupported later blocks still draw
+        // immediately via the original callbacks, in their original order.
+        const bool eligible=!usedView[stage==3];
+        if(!eligible && !sample)return;
         // Command 4 walks the view list at 0x11E400B, or the shadow
         // list at 0x11E4099. Both use the same FieldRender ZPass.
         list=At<Byte**>(system,pass==3 ? 0x20 : 0x60);
@@ -317,11 +285,9 @@ struct Capture {
     void Finish() {
         field12::Stats stats{};
         const bool ok=!rejected && held && renderer.Run(context,code,frame,stats);
-        previousDirect=ok && stats.directDepth;
-        if(frame.additional){++extraAttempts;extraSubmitted+=ok;}
         if(ok) {
             ++submitted;totalDraws+=stats.issued;totalIndices+=stats.indices;totalRuns+=runs;
-            totalDirect+=stats.directDepth;
+            totalDirect+=stats.directDepth;totalPaired+=stats.pairedDepth;totalDepthBytes+=stats.depthBytes;
             if(trackDepth && !pass && tracked && early.size()>=frame.draws.size()) {
                 const auto offset=early.size()-frame.draws.size();
                 for(std::size_t i=0;i<frame.draws.size();++i) {
@@ -348,15 +314,16 @@ struct Capture {
             Log("FIELD12 %s attempts=%u submitted=%u fallback=%u totalDraws=%llu totalIndices=%llu "
                 "objects=%zu draws=%u indices=%u bytes=%u status=%s hr=%08lX slice=%u runs=%u queued=%u totalRuns=%llu "
                 "directDepth=%d totalDirect=%llu models=%u grass=%u seenDraws=%llu seenIndices=%llu "
-                "extraAttempts=%llu extraSubmitted=%llu busyChecks=%llu",
+                "extraAttempts=0 extraSubmitted=0 busyChecks=0 pairedDepth=%d totalPaired=%llu "
+                "depthCopies=%u depthBytes=%llu totalDepthBytes=%llu",
                 pass==3 ? "shadow" : "native",attempts,submitted,failed,
                 static_cast<unsigned long long>(totalDraws),static_cast<unsigned long long>(totalIndices),
                 direct.size(),stats.issued,stats.indices,stats.bytes,ok ? "active" : why,stats.error,stats.slice,
                 runs,queued,static_cast<unsigned long long>(totalRuns),stats.directDepth,
                 static_cast<unsigned long long>(totalDirect),models,grass,
                 static_cast<unsigned long long>(seenDraws),static_cast<unsigned long long>(seenIndices),
-                static_cast<unsigned long long>(extraAttempts),static_cast<unsigned long long>(extraSubmitted),
-                static_cast<unsigned long long>(busyChecks));
+                stats.pairedDepth,static_cast<unsigned long long>(totalPaired),stats.depthCopies,
+                static_cast<unsigned long long>(stats.depthBytes),static_cast<unsigned long long>(totalDepthBytes));
         }
         Clear();usedView[pass==3]=true;
     }
@@ -365,7 +332,7 @@ Capture captures[2]; // separate ring, DSV dimensions and counters for each pass
 void Submit(Byte* commander,Byte* obj,int pass) {
     const auto original=reinterpret_cast<SubmitFn>(image+kSubmit);
     const unsigned which=pass==3;
-    if(!enabled[which] || (usedView[which] && !allowMultiple && !captures[which].sample) || (pass && pass!=3) || !commander) {
+    if(!enabled[which] || (usedView[which] && !captures[which].sample) || (pass && pass!=3) || !commander) {
         original(commander,obj,pass);return;
     }
     auto& q=captures[which];
@@ -575,6 +542,7 @@ bool ShaderSite(unsigned site,Byte slot,std::uintptr_t target) noexcept {
 }
 
 void BeginNativeField12View() noexcept {
+    mesh12::BeginView();
     // A new view starts with the regular single-batch eligibility.
     // Additional batches never initiate a duplicate depth transfer.
     usedView[0]=usedView[1]=false;
@@ -630,18 +598,15 @@ bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share,bool mul
     grassQueue=queueOnly && !legacy && Fingerprint(0x167620,0x1C0,0xF1E42ECE) &&
                Fingerprint(0x168820,0x80,0xA8F30FD4) && Fingerprint(0x168D60,0x20,0x977AFE25) &&
                Fingerprint(0x58C70,0x60,0x4D4B0ABF);
-    if(share && Fingerprint(kDepthFactory,0x170,0xC60016B4) && Fingerprint(0x1120FD0,0x1F0,0x484AC034)) {
-        directSites[0]=(enabled[0] || observe) && Fingerprint(0x1199934,0x86,0xFDC994AA) &&
-            redirect(0x1199991,kDepthFactory,reinterpret_cast<void*>(&NewDepth)) &&
-            redirect(0x11999B5,kDepthFactory,reinterpret_cast<void*>(&NewDepth));
-        directSites[1]=enabled[1] && Fingerprint(0x1129850,0x73,0x2A49C137) &&
-            redirect(0x11298BE,kDepthFactory,reinterpret_cast<void*>(&NewDepth));
-    }
+    // Keep all engine depth creation sites intact. Aliasing an original
+    // DSV for external writes invalidates later native occlusion tests.
     if(observe && shaders && share)Log("FIELDCOLOR12 resources=%d",fieldcolor::InstallSharedColours());
-    allowMultiple=multi && (directSites[0] || directSites[1]);
-    Log("FIELD12 geometry probe installed=%d native=%d verified=%d shadow=%d colourProbe=%d queueOnly=%d shared=%d/%d "
-        "mapQueue=%d grassQueue=%d multi=%d legacy=%d",observe,enabled[0],canDraw,enabled[1],observe && shaders,
-        queueOnly,directSites[0],directSites[1],modelQueue,grassQueue,allowMultiple,legacy);
+    requestedMultiple=multi;
+    if(shaders)mesh12::Install(observe,enabled[0],enabled[1]);
+    Log("FIELD12 geometry probe installed=%d native=%d verified=%d shadow=%d colourProbe=%d queueOnly=%d shared=0/0 "
+        "mapQueue=%d grassQueue=%d multi=0 legacy=%d requestedMulti=%d limit=1 depth=private",
+        observe,enabled[0],canDraw,enabled[1],observe && shaders,queueOnly,modelQueue,grassQueue,legacy,multi);
+    if(multi)Log("FIELD12 multi unavailable: keep host depth on DX11, allow one private transfer per view");
     return ok && (!enable || enabled[0]) && (!shadow || enabled[1]) && (!probe || observe);
 }
 }

@@ -1,6 +1,7 @@
 // Exact Deferred pair from a local install via binary stdin. No game
 // programs, materials or resources are stored in the test or on disk.
 #include "gpufx/gpufx_field_color12_native.h"
+#include "gpufx/gpufx_field12.h"
 #include "gpufx/gpufx_shared12.h"
 #include "gpufx/gpufx_field_color12_targets.h"
 #include <wrl/client.h>
@@ -201,15 +202,15 @@ struct Fixture {
         CHECK12(device->CreateBlendState(&b,&blend));
         return true;
     }
-    void Bind(float initial) {
+    void Bind(float initial,bool clear=true) {
         dc->ClearState();
         ID3D11RenderTargetView* target[7]{};
         for(UINT i=0;i<7;++i) {
             target[i]=rtv[i].Get();
             const float color[]={.03f*float(i+1),.1f,.55f,.8f};
-            dc->ClearRenderTargetView(target[i],color);
+            if(clear)dc->ClearRenderTargetView(target[i],color);
         }
-        dc->ClearDepthStencilView(dsv.Get(),D3D11_CLEAR_DEPTH,initial,0);
+        if(clear)dc->ClearDepthStencilView(dsv.Get(),D3D11_CLEAR_DEPTH,initial,0);
         dc->OMSetRenderTargets(7,target,dsv.Get());
         dc->OMSetBlendState(blend.Get(),nullptr,~0u);
         dc->OMSetDepthStencilState(test.Get(),0);
@@ -227,6 +228,132 @@ struct Fixture {
         dc->IASetIndexBuffer(ib.Get(),DXGI_FORMAT_R16_UINT,0);
     }
 
+    // A matching readback after the Z pass alone does not prove that a
+    // later hardware depth test sees what was written. Exercise that
+    // consumer without any intermediate CPU read or resource copy.
+    bool Handoff(const crew::field12::Programs* zcode) {
+        crew::field12::Renderer producer;
+        crew::field12::Frame frame{};
+        frame.depth=dsv;frame.system=system;
+        frame.viewport={0,0,float(kW),float(kH),0.f,1.f};
+        test->GetDesc(&frame.test);raster->GetDesc(&frame.raster);
+        auto& draw=frame.draws.emplace_back();
+        draw.vb=vb;draw.ib=ib;draw.count=6;draw.format=DXGI_FORMAT_R16_UINT;
+        ComPtr<ID3D11VertexShader> zvs=vs;
+        ComPtr<ID3D11PixelShader> zps;
+        ComPtr<ID3D11InputLayout> zlayout=ia;
+        ComPtr<ID3D11Texture2D> local;
+        ComPtr<ID3D11DepthStencilView> privateZ;
+        if(zcode) {
+            if(!zcode->Valid())return false;
+            CHECK12(device->CreateVertexShader(zcode->vertex,sizeof(zcode->vertex),nullptr,&zvs));
+            CHECK12(device->CreatePixelShader(zcode->pixel,sizeof(zcode->pixel),nullptr,&zps));
+            const D3D11_INPUT_ELEMENT_DESC pos{"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0};
+            CHECK12(device->CreateInputLayout(&pos,1,zcode->vertex,sizeof(zcode->vertex),&zlayout));
+        } else {
+            // The no-asset WARP control uses the generated vertex program
+            // and a GPU copy of exactly the same D32 bits.
+            D3D11_TEXTURE2D_DESC d{};
+            D3D11_DEPTH_STENCIL_VIEW_DESC v{};
+            targets[7]->GetDesc(&d);dsv->GetDesc(&v);
+            d.MiscFlags=0;
+            CHECK12(device->CreateTexture2D(&d,nullptr,&local));
+            CHECK12(device->CreateDepthStencilView(local.Get(),&v,&privateZ));
+        }
+        D3D11_QUERY_DESC q{};q.Query=D3D11_QUERY_OCCLUSION;
+        ComPtr<ID3D11Query> query;
+        CHECK12(device->CreateQuery(&q,&query));
+        auto update=[&](float z,float x) {
+            const float m[]={1,0,0,0, 0,1,0,0, 0,0,1,0, x,0,z,1};
+            draw.Transform(m);
+            dc->UpdateSubresource(world.Get(),0,nullptr,draw.world,0,0);
+        };
+        auto depthOnly=[&](ID3D11DepthStencilView* target) {
+            dc->OMSetRenderTargets(0,nullptr,target);
+            dc->IASetInputLayout(zlayout.Get());
+            dc->VSSetShader(zvs.Get(),nullptr,0);dc->PSSetShader(zps.Get(),nullptr,0);
+            dc->DrawIndexed(6,0,0);
+            dc->OMSetRenderTargets(0,nullptr,nullptr);
+        };
+        // Two additional controls use the deferred producer, followed
+        // by a depth-tested draw and then an independent blend-only draw.
+        Renderer color;
+        D3D11_DEPTH_STENCIL_DESC noZ{};
+        noZ.DepthEnable=FALSE;noZ.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ZERO;noZ.DepthFunc=D3D11_COMPARISON_ALWAYS;
+        ComPtr<ID3D11DepthStencilState> colorOnly;
+        CHECK12(device->CreateDepthStencilState(&noZ,&colorOnly));
+        D3D11_BLEND_DESC mix{};
+        mix.IndependentBlendEnable=TRUE;
+        for(UINT i=0;i<8;++i) {
+            auto& t=mix.RenderTarget[i];
+            t.BlendEnable=i<5;
+            t.SrcBlend=D3D11_BLEND_ONE;t.DestBlend=D3D11_BLEND_BLEND_FACTOR;
+            t.SrcBlendAlpha=D3D11_BLEND_ZERO;t.DestBlendAlpha=D3D11_BLEND_ONE;
+            t.BlendOp=t.BlendOpAlpha=D3D11_BLEND_OP_ADD;t.RenderTargetWriteMask=i<5 ? 15 : 0;
+        }
+        ComPtr<ID3D11BlendState> blendAfter;
+        CHECK12(device->CreateBlendState(&mix,&blendAfter));
+        const FLOAT factors[]={.3f,.5f,.7f,.5f};
+        unsigned failed=0;
+        for(UINT phase=0;phase<(zcode ? 3u : 1u);++phase)for(UINT step=0;step<6;++step) {
+            Bytes image[2];
+            UINT64 visible[2]{};
+            for(UINT pass=0;pass<2;++pass) {
+                Bind(1.f);
+                if(step%3!=0) {
+                    update(.1f,step%3==1 ? 0.f : .06f);
+                    dc->DrawIndexed(6,0,0);
+                }
+                update(-.05f,step<3 ? 0.f : -.04f);
+                if(phase) {
+                    if(!pass)dc->DrawIndexed(6,0,0);
+                    else {
+                        Stats stats{};
+                        if(!color.Run(dc.Get(),6,stats) || !Bound() ||
+                           stats.sharedTargets!=(shared ? 127u : 0u) ||
+                           (stats.depthCopies!=2 && stats.depthCopies!=4))return false;
+                    }
+                } else if(!pass) {
+                    depthOnly(dsv.Get());
+                    Bind(1.f,false);
+                } else if(zcode) {
+                    // Force the four-copy fallback once per target style.
+                    frame.allowPaired=step!=2;
+                    crew::field12::Stats info{};
+                    if(!producer.Run(dc.Get(),*zcode,frame,info) || info.issued!=1 || info.indices!=6 || !Bound() ||
+                       info.directDepth || (!frame.allowPaired && info.pairedDepth) ||
+                       info.depthCopies!=(info.pairedDepth ? 2u : 4u) ||
+                       info.depthBytes!=UINT64(kW)*kH*4*info.depthCopies) {
+                        std::printf("depth handoff refused %s %08lX\n",info.failure ? info.failure : "unknown",info.error);
+                        return false;
+                    }
+                } else {
+                    dc->CopyResource(local.Get(),targets[7].Get());
+                    depthOnly(privateZ.Get());
+                    dc->CopyResource(targets[7].Get(),local.Get());
+                    Bind(1.f,false);
+                }
+                // The probe draw is farther than the new occluder but
+                // nearer than the old one. LEQUAL must reject its overlap.
+                update(0.f,0.f);
+                if(phase==2) {
+                    dc->OMSetDepthStencilState(colorOnly.Get(),0);
+                    dc->OMSetBlendState(blendAfter.Get(),factors,~0u);
+                }
+                dc->Begin(query.Get());
+                dc->DrawIndexed(6,0,0);
+                dc->End(query.Get());
+                if(!Snapshot(image[pass]) ||
+                   dc->GetData(query.Get(),&visible[pass],sizeof(UINT64),0)!=S_OK)return false;
+            }
+            const bool same=visible[0]==visible[1] && image[0]==image[1];
+            const bool shouldBeHidden=phase!=2 && step<3;
+            if(!same || shouldBeHidden!=(visible[0]==0))++failed;
+            std::printf("terrain handoff native=%d shared=%d phase=%u step=%u live=%llu expected=%llu exact=%d\n",
+                        zcode!=nullptr,shared,phase,step,visible[1],visible[0],same);
+        }
+        return !failed;
+    }
     bool Bound() const {
         ComPtr<ID3D11VertexShader> v;
         ComPtr<ID3D11PixelShader> p;
@@ -395,10 +522,12 @@ struct Fixture {
                 return false;
             }
             const UINT inputs=shared ? (1u<<desc.arrays)-1u : 0u;
-            if(stats.sharedTargets!=(shared ? 255u : 0u) || stats.sharedTextures!=inputs ||
-               proof.sharedTextures!=inputs || proof.availableTargets!=(shared ? 255u : 0u) ||
-               stats.availableTargets!=stats.sharedTargets || scanned.availableTargets!=stats.sharedTargets ||
-               scanned.sharedTargets)return false;
+            const UINT available=shared ? 255u : 0u;
+            // The host DSV can be shareable. It must never be a DX12 destination.
+            if(stats.sharedTargets!=(available&127u) || stats.sharedTextures!=inputs ||
+               proof.sharedTextures!=inputs || proof.availableTargets!=available ||
+               stats.availableTargets!=available || scanned.availableTargets!=available ||
+               scanned.sharedTargets || (stats.depthCopies!=2 && stats.depthCopies!=4))return false;
             Bytes actual;if(!Bound() || !Snapshot(actual))return false;
             if(expected!=actual) {
                 unsigned diff=0;
@@ -501,7 +630,7 @@ StructuredBuffer<Layer> g_materials:register(t4);
 StructuredBuffer<float4x4> g_orientations:register(t5);
 struct In {float4 pos:SV_POSITION;float3 eye:EYE_VECTOR;float3 view:VIEW_POSITION;float3 n:NORMAL;float3 p:LOCAL_POS;};
 In vertex(float3 p:POSITION,float3 n:NORMAL) {
-    In o;o.pos=float4(p,world[3].w);o.eye=n;o.view=p;o.n=n;o.p=p;return o;
+    In o;o.pos=float4(p+float3(world[0].w,world[1].w,world[2].w),world[3].w);o.eye=n;o.view=p;o.n=n;o.p=p;return o;
 }
 struct Out {float4 a:SV_TARGET0;float4 b:SV_TARGET1;float4 c:SV_TARGET2;float4 d:SV_TARGET3;float4 e:SV_TARGET4;};
 Out pixel(In i) {
@@ -554,14 +683,16 @@ Out pixel(In i) {
     fixture.Bind(0.f);if(!fixture.Snapshot(blank))return false;
     fixture.Bind(0.f);fixture.dc->DrawIndexed(6,0,0);
     if(!fixture.Snapshot(hidden) || hidden!=blank)return false;
+    if(!fixture.Handoff(nullptr))return false;
     std::puts("terrain WARP: 7 MRT, 5 writes, 2 preserved, depth rejection, resource signature and invalid slots passed");
     return true;
 }
 }
 int main(int argc,char** argv) {
     if(argc==1)return Independent() ? 0 : 7;
-    const bool hw=argc==2 && !std::strcmp(argv[1],"--hardware");
-    const bool check=hw || (argc==2 && !std::strcmp(argv[1],"--warp"));
+    const bool handoff=argc==2 && (!std::strcmp(argv[1],"--handoff") || !std::strcmp(argv[1],"--handoff-warp"));
+    const bool hw=argc==2 && (!std::strcmp(argv[1],"--hardware") || !std::strcmp(argv[1],"--handoff"));
+    const bool check=hw || handoff || (argc==2 && !std::strcmp(argv[1],"--warp"));
     if(argc!=2 || (!check && std::strcmp(argv[1],"--audit"))) {
         std::puts("SKIP: supply local Deferred pairs via --audit on binary stdin");
         return 77;
@@ -581,7 +712,16 @@ int main(int argc,char** argv) {
             return 3;
         }
         if(desc.arrays<1 || desc.arrays>2 || desc.outputs!=5 || desc.bytes!=ps.size())return 4;
-        if(check) {
+        if(handoff) {
+            crew::field12::Programs depth{};
+            if(std::fread(depth.vertex,1,sizeof(depth.vertex),stdin)!=sizeof(depth.vertex) ||
+               std::fread(depth.pixel,1,sizeof(depth.pixel),stdin)!=sizeof(depth.pixel) || !depth.Valid())return 9;
+            for(bool share:{false,true}) {
+                Fixture test;
+                test.shared=share;
+                if(!test.Setup(vs,ps,hw) || !test.Handoff(&depth))return 10;
+            }
+        } else if(check) {
             if(hw && (desc.signature==0xB0CB5EE3 || desc.signature==0xADDCED94) &&
                !Fixture{}.Edge(vs,ps,hw))return 8;
             for(unsigned run=0;run<10;++run) {

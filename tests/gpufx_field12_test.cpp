@@ -117,10 +117,13 @@ struct Rig {
         dc->VSSetShader(vs.Get(),nullptr,0);dc->PSSetShader(ps.Get(),nullptr,0);
         dc->VSSetConstantBuffers(0,1,frame.system.GetAddressOf());dc->VSSetConstantBuffers(1,1,world.GetAddressOf());
     }
-    void Stock() {
+    void Stock(float farther=0.f) {
         constexpr UINT offset=0;
         for(const auto& draw:frame.draws) {
-            dc->UpdateSubresource(world.Get(),0,nullptr,draw.world,0,0);
+            float object[16];
+            std::memcpy(object,draw.world,sizeof(object));
+            object[11]+=farther;
+            dc->UpdateSubresource(world.Get(),0,nullptr,object,0,0);
             dc->IASetVertexBuffers(0,1,draw.vb.GetAddressOf(),&kStride,&offset);
             dc->IASetIndexBuffer(draw.ib.Get(),draw.format,0);
             dc->DrawIndexed(draw.count,0,0);
@@ -152,12 +155,7 @@ struct Rig {
         return true;
     }
     bool Verify(const Programs& code) {
-        if(renderer.DirectComplete())return false;
         for(unsigned i=0;i<6;++i) {
-            // The preceding staging read is complete. A copied target
-            // must still never qualify for an additional handoff.
-            if(i && renderer.DirectComplete()!=shared)return false;
-            frame.additional=i!=0 && shared;
             float cb[152]{};
             cb[0]=cb[5]=cb[10]=cb[15]=1.f;
             cb[3]=.13f*float(i)-.24f;cb[7]=.02f*float(i);
@@ -179,10 +177,10 @@ struct Rig {
                     if(!CompareDepth(dc.Get(),code,item.count,matrix,proof)) {
                         std::printf("depth proof failed %s\n",proof.result.failure ? proof.result.failure : "unknown");return false;
                     }
-                    std::printf("private depth shared=%d samples=%llu/%llu changes=%u/%u diff=%u\n",
+                    std::printf("private depth direct=%d samples=%llu/%llu changes=%u/%u diff=%u\n",
                                 proof.result.directDepth,proof.samples11,proof.result.samples,
                                 proof.changed11,proof.changed12,proof.different);
-                    if(proof.Exact()!=(clear==1.f) || !proof.sameWorld || proof.result.directDepth!=shared ||
+                    if(proof.Exact()!=(clear==1.f) || !proof.sameWorld || proof.result.directDepth || !proof.result.pairedDepth ||
                        proof.samples11!=proof.result.samples || proof.different ||
                        !Read(actual) || !std::all_of(actual.begin(),actual.end(),[clear](float value){return value==clear;}))
                         return false;
@@ -193,20 +191,38 @@ struct Rig {
             if(!renderer.Run(dc.Get(),code,frame,stats)) {
                 std::printf("field12 refused %s %08lX\n",stats.failure ? stats.failure : "unknown",stats.error);return false;
             }
-            if(i==5) {
-                renderer.Reset();
-                if(renderer.DirectComplete())return false;
-            }
+            if(i==5)renderer.Reset();
             if(!Read(actual))return false;
             unsigned filled=0,changed=0;
             for(std::size_t j=0;j<expected.size();++j) {
                 filled+=expected[j]<initial;
                 changed+=actual[j]!=expected[j];
             }
-            std::printf("field12 %ux%u frame=%u draws=%u indices=%u bytes=%u visible=%u changed=%u direct=%d\n",
-                        width,height,i,stats.issued,stats.indices,stats.bytes,filled,changed,stats.directDepth);
+            std::printf("field12 %ux%u frame=%u draws=%u indices=%u bytes=%u visible=%u changed=%u direct=%d paired=%d copies=%u\n",
+                        width,height,i,stats.issued,stats.indices,stats.bytes,filled,changed,stats.directDepth,stats.pairedDepth,stats.depthCopies);
             if(changed || !filled || filled==width*height || stats.issued!=64 || stats.indices!=64*6144 ||
-               stats.slice!=unsigned(array) || stats.directDepth!=shared)return false;
+               stats.slice!=unsigned(array) || stats.directDepth || !stats.pairedDepth || stats.depthCopies!=2 ||
+               stats.depthBytes!=UINT64(width)*height*8)return false;
+        }
+        // Depth readbacks alone cannot detect stale hierarchical depth.
+        // Write a more distant surface before the terrain. Then attempt
+        // an intermediate-depth draw immediately after the queue handoff,
+        // without an intervening copy, query, flush or readback.
+        std::vector<float> expected,actual,background;
+        Bind(1.f);Stock(.09f);Stock(.04f);if(!Read(background))return false;
+        Bind(1.f);Stock(.09f);Stock();Stock(.04f);if(!Read(expected) || expected==background)return false;
+        for(bool paired:{true,false}) {
+            frame.allowPaired=paired;
+            Bind(1.f);Stock(.09f);
+            Stats stats{};
+            if(!renderer.Run(dc.Get(),code,frame,stats))return false;
+            Stock(.04f);
+            if(!Read(actual) || actual!=expected || stats.directDepth || stats.pairedDepth!=paired ||
+               stats.depthCopies!=(paired ? 2u : 4u) ||
+               stats.depthBytes!=UINT64(width)*height*4*stats.depthCopies)return false;
+            frame.additional=true;
+            if(renderer.Run(dc.Get(),code,frame,stats) || !stats.failure || stats.issued)return false;
+            frame.additional=false;
         }
         return true;
     }

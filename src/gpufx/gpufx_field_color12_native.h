@@ -9,6 +9,7 @@ struct Stats {
     UINT indices=0,program=0,transferBytes=0,differentMask=0;
     UINT64 compared=0,differentBytes=0,coverage=0,samples=0;
     UINT sharedTargets=0,sharedTextures=0,availableTargets=0;
+    UINT depthCopies=0; // paired independent DSV or private copy bridge
     UINT privateMask=0,replayMask=0,inputs=0;
     UINT64 privateBytes=0,replayBytes=0,privateSamples=0,liveSamples=0;
     UINT64 sharedSamples=0;

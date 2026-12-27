@@ -1,0 +1,198 @@
+// Capture only the two indexed call sites in the native model helper,
+// inside one verified LOD invocation. No device vtable or foreign draws.
+#include "gpufx_mesh12_game.h"
+#include "../edf_layout.h"
+#include "../memory.h"
+#include "../plugin_log.h"
+#include "../fp_skin_gpu.h"
+#include "../thermal.h"
+#include <atomic>
+#include <cstring>
+#include <cwchar>
+
+namespace crew::mesh12 {
+namespace {
+using Byte=unsigned char;
+constexpr unsigned kLod=0x1103DA0;
+using LodFn=void(*)(Byte*,Byte*,int,Byte*,Byte*,std::uint8_t);
+std::atomic<bool> installed{false};
+bool enabled[2]{},proof=false;
+struct Totals {
+    std::uint64_t models=0,seen=0,indices=0,eligible=0,batches=0,native=0,nativeIndices=0,fallback=0;
+    unsigned viewModels=0,previous=0,skip=0,tests=0,exact=0,rejects=0;
+    bool used=false,failed=false;
+};
+struct Scene {
+    Renderer renderer;
+    Totals pass[2];
+    unsigned views=0;
+};
+thread_local Scene scene;
+struct Run {
+    Totals* total;
+    ID3D11DeviceContext* context;
+    int pass;
+    bool candidate,open;
+    unsigned count;
+    Stats result;
+
+    void Refusal(const Stats& s) noexcept {
+        if(++total->rejects<=4 || total->rejects%4096==0)
+            Log("MESH12 refused pass=%d view=%u reason=%s hr=%08lX rejects=%u",
+                pass,scene.views,s.failure ? s.failure : "unknown",s.error,total->rejects);
+    }
+    void Finish() noexcept {
+        if(!open)return;
+        open=false;candidate=false;
+        scene.renderer.End(result);
+        if(!count)return;
+        auto& t=*total;
+        t.used=true;
+        t.fallback+=result.replayed ? count : 0u;
+        if(result.failure)Refusal(result);
+        if(result.copiedDepth) {
+            ++t.batches;
+            if(!proof){t.native+=count;t.nativeIndices+=result.indices;}
+        }
+        if(proof) {
+            ++t.tests;
+            t.exact+=result.Exact();
+            t.failed=result.different || (result.executed && !result.compared);
+            Log("MESH12 proof pass=%d view=%u count=%u indices=%u kinds=%02X extent=%ux%u slice=%u "
+                "compared=%d changed=%u/%u different=%u first=%u,%u z=%08X/%08X status=%s hr=%08lX "
+                "tests=%u exact=%u",pass,scene.views,count,result.indices,result.kinds,result.width,result.height,
+                result.slice,result.compared,result.changed11,result.changed12,result.different,result.x,result.y,
+                result.reference,result.candidate,result.failure ? result.failure : result.different ? "different" :
+                result.Exact() ? "identical" : "no coverage",result.error,t.tests,t.exact);
+        } else if(result.copiedDepth && (t.batches<=3 || t.batches%300==0)) {
+            Log("MESH12 submitted pass=%d view=%u count=%u indices=%u kinds=%02X extent=%ux%u slice=%u "
+                "directDepth=0 copiedDepth=%d bytes=%u",pass,scene.views,count,result.indices,result.kinds,
+                result.width,result.height,result.slice,result.copiedDepth,result.bytes);
+        }
+    }
+    bool Add(ID3D11DeviceContext* dc,UINT n,UINT start,INT base) noexcept {
+        auto& t=*total;
+        ++t.seen;t.indices+=n;
+        if(!candidate)return false;
+        if(dc!=context || start || base) {Finish();candidate=false;return false;}
+        if(!open) {
+            if(!scene.renderer.Begin(dc,proof,result)) {
+                Refusal(result);candidate=false;t.used=true;return false;
+            }
+            open=true;
+        }
+        Stats why{};
+        if(!scene.renderer.Capture(n,why)) {
+            // Preserve submission order. Finish the accepted prefix
+            // before the original unsupported material can write Z.
+            Refusal(why);Finish();return false;
+        }
+        ++count;++t.eligible;
+        return true;
+    }
+};
+thread_local Run* current=nullptr;
+void STDMETHODCALLTYPE Indexed(ID3D11DeviceContext* dc,UINT n,UINT start,INT base) noexcept {
+    if(!current || !current->Add(dc,n,start,base))dc->DrawIndexed(n,start,base);
+}
+void Lod(Byte* level,Byte* ctx,int pass,Byte* skin,Byte* pose,std::uint8_t flag) {
+    const auto draw=reinterpret_cast<LodFn>(image+kLod);
+    const auto previous=current;
+    if(previous) {
+        previous->Finish();previous->candidate=false;
+        current=nullptr;
+        __try {draw(level,ctx,pass,skin,pose,flag);}
+        __finally {current=previous;}
+        return;
+    }
+    if((pass!=0 && pass!=3) || !enabled[pass==3] || !scene.views || !ctx || !level || flag ||
+       fpskin::Active() || thermal::WantsCapture()) {
+        draw(level,ctx,pass,skin,pose,flag);return;
+    }
+    auto& t=scene.pass[pass==3];++t.models;
+    const auto meshes=At<std::uint64_t>(level,0xC0);
+    bool choose=!t.used && !t.failed && meshes>=2;
+    if(meshes>=2)++t.viewModels;
+    if(proof)choose=choose && t.viewModels>t.skip && t.tests<12 && t.exact<4 && scene.views>=4 &&
+                          (scene.views-4)%17==0;
+    Run run{&t,At<ID3D11DeviceContext*>(ctx,8),pass,choose,false,0,{}};
+    current=&run;
+    __try {draw(level,ctx,pass,skin,pose,flag);}
+    __finally {current=nullptr;run.Finish();}
+}
+
+HRESULT STDMETHODCALLTYPE LayoutHook(ID3D11Device* device,const D3D11_INPUT_ELEMENT_DESC* elements,
+                                     UINT count,const void* code,SIZE_T bytes,ID3D11InputLayout** out) noexcept {
+    const auto hr=device->CreateInputLayout(elements,count,code,bytes,out);
+    if(SUCCEEDED(hr) && out && *out)TagLayout(*out,elements,count);
+    return hr;
+}
+
+bool Fingerprint(unsigned start,unsigned length,unsigned stamp) noexcept {
+    return edf::Readable(image+start,length) && Stamp(image+start,length)==stamp;
+}
+bool Dispatch(unsigned site,const Byte* expected,std::size_t size,std::size_t preserve,
+              std::uintptr_t address,edf::Branch branch=edf::Branch::kCall) noexcept {
+    // Preserve the final LEA/MOV of RDX for the two input-layout sites.
+    // All other argument registers and stack slots already match the ABI.
+    Byte thunk[20]{};
+    if(preserve+12>sizeof(thunk))return false;
+    std::memcpy(thunk,expected,preserve);
+    thunk[preserve]=0x48;thunk[preserve+1]=0xb8;
+    std::memcpy(thunk+preserve+2,&address,sizeof(address));
+    thunk[preserve+10]=0xff;thunk[preserve+11]=0xe0;
+    return edf::RedirectToCode(image+site,expected,size,thunk,preserve+12,branch)!=nullptr;
+}
+}
+void OnVertex(ID3D11VertexShader* vs,const void* data,SIZE_T length) noexcept {
+    if(installed.load(std::memory_order_acquire))TagVertex(vs,data,length);
+}
+void OnPixel(ID3D11PixelShader* ps,const void* data,SIZE_T length) noexcept {
+    if(installed.load(std::memory_order_acquire))TagPixel(ps,data,length);
+}
+void BeginView() noexcept {
+    if(!installed.load(std::memory_order_acquire))return;
+    for(unsigned i=0;i<2;++i)if(enabled[i]) {
+        auto& t=scene.pass[i];
+        if(scene.views && (scene.views==4 || scene.views%120==0))
+            Log("MESH12 coverage pass=%u views=%u models=%llu seenDraws=%llu seenIndices=%llu "
+                "accepted=%llu batches=%llu native=%llu nativeIndices=%llu replayed=%llu "
+                "refused=%u tests=%u exact=%u proof=%d",i*3,scene.views,t.models,t.seen,t.indices,
+                t.eligible,t.batches,t.native,t.nativeIndices,t.fallback,t.rejects,t.tests,t.exact,proof);
+        t.previous=t.viewModels;t.viewModels=0;t.used=false;
+        t.skip=t.previous ? (37*t.tests)%t.previous : 0;
+    }
+    ++scene.views;
+}
+void Install(bool probe,bool mainDepth,bool shadowDepth) noexcept {
+    if(!image || installed.load(std::memory_order_acquire))return;
+    wchar_t setting[16]{};
+    const auto n=GetEnvironmentVariableW(L"EDF6_MESH12",setting,16);
+    if(!n || n>=16)return;
+    proof=probe && !std::wcscmp(setting,L"proof");
+    if(!proof && std::wcscmp(setting,L"native"))return;
+    if(!proof && !mainDepth && !shadowDepth)return;
+    // The existing palette uploader at 0x1104131, rigid upload at
+    // 0x1103F78, first-person/thermal and timing chain at 0x1103FD1,
+    // and material dispatcher at 0x10FF59C remain independently owned.
+    const bool verified=Fingerprint(0x1104136,0x34,0xEF7F4A92) &&
+        Fingerprint(kLod,0x1D8,0x5577B016) && Fingerprint(0x1103F7D,0x54,0x3C7ADD59) &&
+        Fingerprint(0x1103FD6,0x28,0x6F2EBC94) && Fingerprint(0x10FFAC0,0xA0,0x8DD21D22) &&
+        Fingerprint(0x10FF549,0x13,0xFC04D020) && Fingerprint(0x10FF5B4,0x13,0xFC04D020) &&
+        Fingerprint(0x115EF3A,0x2A,0x20927036) && Fingerprint(0x115F514,0x2B,0x16C7B312);
+    constexpr Byte first[]={0x48,0x8d,0x55,0xc0,0xff,0x50,0x58};
+    constexpr Byte second[]={0x48,0x8b,0xd6,0xff,0x50,0x58};
+    constexpr Byte indexed[]={0x48,0x8b,0x01,0xff,0x50,0x60};
+    constexpr Byte tail[]={0xe9,0x36,0xfc,0xff,0xff};
+    const auto layout=reinterpret_cast<std::uintptr_t>(&LayoutHook);
+    const auto index=reinterpret_cast<std::uintptr_t>(&Indexed);
+    const bool hooks=verified && Dispatch(0x115EF5D,first,sizeof(first),4,layout) &&
+        Dispatch(0x115F539,second,sizeof(second),3,layout) &&
+        Dispatch(0x10FF556,indexed,sizeof(indexed),0,index) && Dispatch(0x10FF5C1,indexed,sizeof(indexed),0,index) &&
+        Dispatch(0x1104165,tail,sizeof(tail),0,reinterpret_cast<std::uintptr_t>(&Lod),edf::Branch::kJump);
+    enabled[0]=hooks && (proof || mainDepth);
+    enabled[1]=hooks && (proof || shadowDepth);
+    installed.store(hooks,std::memory_order_release);
+    Log("MESH12 installed=%d verified=%d proof=%d main=%d shadow=%d",hooks,verified,proof,enabled[0],enabled[1]);
+}
+} // namespace crew::mesh12

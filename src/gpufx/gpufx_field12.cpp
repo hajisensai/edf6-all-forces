@@ -24,17 +24,15 @@ struct Shared {
 struct Slot {
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<ID3D12GraphicsCommandList> list;
-    ComPtr<ID3D12Resource> target;
-    D3D12_CPU_DESCRIPTOR_HANDLE dsv{};
-    UINT slice=0;
     UINT64 complete=0;
 };
 struct Key {
     UINT width=0,height=0;
     D3D11_RASTERIZER_DESC raster{};
     D3D11_DEPTH_STENCIL_DESC test{};
+    bool allowPaired=true;
     bool Same(const Key& k) const noexcept {
-        return width==k.width && height==k.height &&
+        return width==k.width && height==k.height && allowPaired==k.allowPaired &&
                !std::memcmp(&raster,&k.raster,sizeof(raster)) && !std::memcmp(&test,&k.test,sizeof(test));
     }
 };
@@ -109,6 +107,7 @@ struct Renderer::Impl {
     ComPtr<ID3D12QueryHeap> query;
     ComPtr<ID3D12Resource> readback;
     Shared z,atlas;
+    D3D12_CPU_DESCRIPTOR_HANDLE dsv{};
     Slot slots[kSlots];
     UINT capacity=0;
     UINT64 serial=0;
@@ -230,46 +229,41 @@ struct Renderer::Impl {
            !Check(D3DCompile(kPack,sizeof(kPack)-1,"field pack",nullptr,nullptr,"main","cs_5_0",
                   D3DCOMPILE_WARNINGS_ARE_ERRORS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&bridge,nullptr),"field pack compile") ||
            !Check(graphics->CreateComputeShader(bridge->GetBufferPointer(),bridge->GetBufferSize(),nullptr,&pack),"field pack shader"))return false;
-        D3D12_DESCRIPTOR_HEAP_DESC heap{};heap.Type=D3D12_DESCRIPTOR_HEAP_TYPE_DSV;heap.NumDescriptors=kSlots;
+        D3D12_DESCRIPTOR_HEAP_DESC heap{};heap.Type=D3D12_DESCRIPTOR_HEAP_TYPE_DSV;heap.NumDescriptors=1;
         if(!Check(device->CreateDescriptorHeap(&heap,IID_PPV_ARGS(&views)),"field DSV heap"))return false;
-        auto handle=views->GetCPUDescriptorHandleForHeapStart();
-        for(auto& slot:slots) {
-            slot.dsv=handle;
-            handle.ptr+=device->GetDescriptorHandleIncrementSize(heap.Type);
-        }
+        dsv=views->GetCPUDescriptorHandleForHeapStart();
+        return Target();
+    }
+    bool Paired() noexcept {
+        // The DX11 depth buffer and its compression metadata must always
+        // stay under DX11 ownership. An external DEPTH_WRITE can leave
+        // later native LESS_EQUAL tests using stale hierarchical depth,
+        // even after COMMON and the cross-device fence have completed.
+        // Only DX11 copies touch the original, one whole selected slice
+        // each way. DX12 never gets a reference to the original resource.
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width=key.width;d.Height=key.height;d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
+        d.Format=DXGI_FORMAT_R32_TYPELESS;
+        d.BindFlags=D3D11_BIND_DEPTH_STENCIL|D3D11_BIND_SHADER_RESOURCE;
+        d.MiscFlags=post12::kSharedFlags;
+        Shared candidate;
+        if(FAILED(graphics->CreateTexture2D(&d,nullptr,&candidate.host)) ||
+           !post12::AttachShared(candidate.host.Get()) ||
+           !post12::BorrowShared(candidate.host.Get(),device.Get(),&candidate.gpu))return false;
+        z=std::move(candidate);
         return true;
     }
-    bool Target(Slot& slot,ID3D11Texture2D* host,UINT slice,bool additional,Stats& stats) noexcept {
-        ComPtr<ID3D12Resource> selected;
-        if(post12::BorrowShared(host,device.Get(),&selected)) {
-            const auto d=selected->GetDesc();
-            stats.directDepth=d.Width==key.width && d.Height==key.height && d.Format==DXGI_FORMAT_R32_TYPELESS &&
-                d.MipLevels==1 && d.DepthOrArraySize>slice && (d.Flags&D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL);
+    bool Target() noexcept {
+        if(!key.allowPaired || !Paired()) {
+            // Some drivers only support sharing an ordinary R32 texture.
+            // In that case use two extra copies on the DX12 queue.
+            D3D12_RESOURCE_DESC d{};
+            d.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;d.Width=key.width;d.Height=key.height;
+            d.Flags=D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;d.Format=DXGI_FORMAT_R32_TYPELESS;
+            if(!Share(z,key.width,key.height,DXGI_FORMAT_R32_FLOAT,false) || !Resource(d,privateDepth))return false;
         }
-        if(additional) {
-            const auto& previous=slots[(serial-1)%kSlots];
-            if(!stats.directDepth || selected.Get()!=previous.target.Get() || slice!=previous.slice) {
-                stats.failure="field direct surface changed";return false;
-            }
-        }
-        if(!stats.directDepth) {
-            if(!privateDepth) {
-                D3D12_RESOURCE_DESC d{};
-                d.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;d.Width=key.width;d.Height=key.height;
-                d.Flags=D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;d.Format=DXGI_FORMAT_R32_TYPELESS;
-                if(!Share(z,key.width,key.height,DXGI_FORMAT_R32_FLOAT,false) || !Resource(d,privateDepth))return false;
-            }
-            slice=0;selected=privateDepth;
-        }
-        if(selected.Get()==slot.target.Get() && slot.slice==slice)return true;
         D3D12_DEPTH_STENCIL_VIEW_DESC dv{};dv.Format=DXGI_FORMAT_D32_FLOAT;dv.ViewDimension=D3D12_DSV_DIMENSION_TEXTURE2D;
-        if(selected->GetDesc().DepthOrArraySize>1) {
-            dv.ViewDimension=D3D12_DSV_DIMENSION_TEXTURE2DARRAY;
-            dv.Texture2DArray.ArraySize=1;dv.Texture2DArray.FirstArraySlice=slice;
-        }
-        // Each slot pins the exact view's texture until its fence retires.
-        slot.target=std::move(selected);slot.slice=slice;
-        device->CreateDepthStencilView(slot.target.Get(),&dv,slot.dsv);
+        device->CreateDepthStencilView(privateDepth ? privateDepth.Get() : z.gpu.Get(),&dv,dsv);
         return true;
     }
     bool Coverage() noexcept {
@@ -293,8 +287,7 @@ struct Renderer::Impl {
         } else if(!Check(slot.allocator->Reset(),"field allocator reset") ||
                   !Check(slot.list->Reset(slot.allocator.Get(),pso.Get()),"field list reset"))return false;
         auto* list=slot.list.Get();
-        auto* depth=slot.target.Get();
-        const bool directDepth=depth!=privateDepth.Get();
+        auto* depth=privateDepth ? privateDepth.Get() : z.gpu.Get();
         using State=D3D12_RESOURCE_STATES;
         constexpr auto common=D3D12_RESOURCE_STATE_COMMON;
         constexpr auto src=D3D12_RESOURCE_STATE_COPY_SOURCE,dst=D3D12_RESOURCE_STATE_COPY_DEST;
@@ -302,10 +295,10 @@ struct Renderer::Impl {
         constexpr auto write=D3D12_RESOURCE_STATE_DEPTH_WRITE;
         auto change=[&](ID3D12Resource* resource,State from,State to) {
             D3D12_RESOURCE_BARRIER b{};b.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-            b.Transition={resource,resource==depth ? slot.slice : D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,from,to};
+            b.Transition={resource,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,from,to};
             list->ResourceBarrier(1,&b);
         };
-        if(directDepth)change(depth,common,write);
+        if(!privateDepth)change(depth,common,write);
         else {
             change(z.gpu.Get(),common,src);change(depth,common,dst);
             list->CopyResource(depth,z.gpu.Get());
@@ -326,7 +319,7 @@ struct Renderer::Impl {
         const D3D12_VIEWPORT vp{v.TopLeftX,v.TopLeftY,v.Width,v.Height,v.MinDepth,v.MaxDepth};
         const D3D12_RECT clip{0,0,LONG(key.width),LONG(key.height)};
         list->RSSetViewports(1,&vp);list->RSSetScissorRects(1,&clip);
-        list->OMSetRenderTargets(0,nullptr,FALSE,&slot.dsv);
+        list->OMSetRenderTargets(0,nullptr,FALSE,&dsv);
         list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         if(frame.compare)list->BeginQuery(query.Get(),D3D12_QUERY_TYPE_OCCLUSION,0);
         for(std::size_t i=0;i<frame.draws.size();++i) {
@@ -344,7 +337,7 @@ struct Renderer::Impl {
             list->EndQuery(query.Get(),D3D12_QUERY_TYPE_OCCLUSION,0);
             list->ResolveQueryData(query.Get(),D3D12_QUERY_TYPE_OCCLUSION,0,1,readback.Get(),0);
         }
-        if(directDepth)change(depth,write,common);
+        if(!privateDepth)change(depth,write,common);
         else {
             change(depth,write,src);change(z.gpu.Get(),src,dst);
             list->CopyResource(z.gpu.Get(),depth);
@@ -375,16 +368,15 @@ struct Renderer::Impl {
         const auto completed=done->GetCompletedValue();
         if(completed==UINT64_MAX || FAILED(device->GetDeviceRemovedReason()) || FAILED(graphics->GetDeviceRemovedReason()))
             return Check(DXGI_ERROR_DEVICE_REMOVED,"field device removed");
-        if(frame.additional && completed!=serial){stats.failure="field previous submission active";return false;}
         auto& slot=slots[serial%kSlots];
         if(completed<slot.complete){stats.failure="field ring busy";return false;}
         if(!layout.Build(frame)){stats.failure="field source buffers";return false;}
         if(!Capacity(layout.rows)){stats.failure="field resizing";return false;}
-        if((frame.compare && !Coverage()) || !Target(slot,target,subresource,frame.additional,stats) || !Record(slot,frame))return false;
+        if((frame.compare && !Coverage()) || !Record(slot,frame))return false;
         Scope restore(context.Get(),isolated.Get());
         // A cascaded shadow map uses a single slice of a D32 array.
         // Copy only that complete subresource. Adjacent cascades stay live.
-        if(!stats.directDepth)context->CopySubresourceRegion(z.host.Get(),0,0,0,0,target,subresource,nullptr);
+        context->CopySubresourceRegion(z.host.Get(),0,0,0,0,target,subresource,nullptr);
         Pack(frame);
         const auto next=serial+1;
         if(!Check(context->Signal(ready11.Get(),next),"field signal"))return false;
@@ -395,7 +387,7 @@ struct Renderer::Impl {
         if(!Check(queue->Signal(done.Get(),next),"field done"))return false;
         slot.complete=serial=next;
         if(!Check(context->Wait(done11.Get(),serial),"field consumer wait"))return false;
-        if(!stats.directDepth)context->CopySubresourceRegion(target,subresource,0,0,0,z.host.Get(),0,nullptr);
+        context->CopySubresourceRegion(target,subresource,0,0,0,z.host.Get(),0,nullptr);
         if(frame.compare) {
             if(!Check(done->SetEventOnCompletion(serial,nullptr),"field probe completion") ||
                !Check(device->GetDeviceRemovedReason(),"field probe device"))return false;
@@ -404,6 +396,9 @@ struct Renderer::Impl {
             if(!Check(readback->Map(0,&range,&data),"field probe map"))return false;
             std::memcpy(&stats.samples,data,sizeof(stats.samples));readback->Unmap(0,&empty);
         }
+        stats.pairedDepth=!privateDepth;
+        stats.depthCopies=privateDepth ? 4u : 2u;
+        stats.depthBytes=UINT64(key.width)*key.height*4*stats.depthCopies;
         stats.issued=UINT(frame.draws.size());stats.indices=layout.indices;stats.bytes=layout.rows*kPitch;
         return true;
     }
@@ -411,14 +406,9 @@ struct Renderer::Impl {
 Renderer::Renderer() noexcept=default;
 Renderer::~Renderer() noexcept=default;
 void Renderer::Reset() noexcept {state_.reset();}
-bool Renderer::DirectComplete() const noexcept {
-    if(!state_ || state_->fault || !state_->serial)return false;
-    const auto& prior=state_->slots[(state_->serial-1)%kSlots];
-    return prior.target && prior.target.Get()!=state_->privateDepth.Get() &&
-           state_->done->GetCompletedValue()==state_->serial;
-}
 bool Renderer::Run(ID3D11DeviceContext* context,const Programs& code,const Frame& frame,Stats& stats) noexcept {
     stats=Stats{};
+    if(frame.additional){stats.failure="field single depth transfer per view";return false;}
     if(!context || context->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE || !frame.depth || !frame.system ||
        frame.draws.empty() || !frame.test.DepthEnable || frame.test.DepthWriteMask!=D3D11_DEPTH_WRITE_MASK_ALL ||
        frame.test.StencilEnable || frame.raster.ScissorEnable || !frame.viewport.Width || !frame.viewport.Height) {
@@ -440,11 +430,7 @@ bool Renderer::Run(ID3D11DeviceContext* context,const Programs& code,const Frame
     D3D11_TEXTURE2D_DESC d{};target->GetDesc(&d);
     if(d.MipLevels!=1 || slice>=d.ArraySize || d.SampleDesc.Count!=1) {stats.failure="field depth shape";return false;}
     stats.slice=slice;
-    const Key key{d.Width,d.Height,frame.raster,frame.test};
-    if(frame.additional && (frame.compare || !state_ || !state_->serial || state_->fault ||
-       state_->owner.Get()!=context || !state_->key.Same(key))) {
-        stats.failure="field direct state changed";return false;
-    }
+    const Key key{d.Width,d.Height,frame.raster,frame.test,frame.allowPaired};
     if(state_ && state_->owner.Get()!=context)Reset();
     if(state_ && !state_->key.Same(key)) {
         if(state_->serial && state_->done->GetCompletedValue()<state_->serial) {

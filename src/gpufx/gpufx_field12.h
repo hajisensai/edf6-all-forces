@@ -68,13 +68,17 @@ struct Frame {
     D3D11_DEPTH_STENCIL_DESC test{};
     std::vector<Draw> draws;
     bool compare=false; // explicit offline or one-shot diagnostic only
-    bool additional=false; // require the previous direct DSV and an idle queue
+    bool additional=false; // never perform another full depth transfer in this view
+    bool allowPaired=true; // the fixture also exercises the non-importable D32 fallback
 };
 struct Stats {
     const char* failure=nullptr;
     HRESULT error=S_OK;
     unsigned issued=0,indices=0,bytes=0,slice=0;
-    bool directDepth=false;
+    bool directDepth=false; // a genuine external write to the host DSV only
+    bool pairedDepth=false; // DX12 renders to a separate DX11/DX12 depth allocation
+    UINT depthCopies=0;
+    UINT64 depthBytes=0;
     UINT64 samples=0;
 };
 struct Comparison {
@@ -100,8 +104,6 @@ public:
     Renderer(const Renderer&)=delete;
     Renderer& operator=(const Renderer&)=delete;
     bool Run(ID3D11DeviceContext* context,const Programs& code,const Frame& frame,Stats& stats) noexcept;
-    // A single nonblocking read. Does not wait, flush, or reset the ring.
-    bool DirectComplete() const noexcept;
     void Reset() noexcept;
 private:
     struct Impl;

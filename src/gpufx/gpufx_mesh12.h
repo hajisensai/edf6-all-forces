@@ -1,0 +1,76 @@
+// Native D32 rendering for opaque rigid and skinned model subsets.
+// The game still selects the LOD, material, pose and exact draw order.
+// No shader bytecode, meshes or game-owned CPU pointers are embedded.
+#pragma once
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <d3d11.h>
+#include <cstdint>
+#include <memory>
+
+namespace crew::mesh12 {
+enum class Kind : unsigned { rigid,skin1,skin2,skin3,skin4,count };
+constexpr unsigned kKinds=unsigned(Kind::count);
+constexpr unsigned kPaletteBytes=3072*16; // Full dynamic CB1 range addressed by the four skinning techniques.
+constexpr unsigned kVertexBytes[kKinds]={3348,3548,3796,3936,4076};
+constexpr unsigned kVertexId[kKinds]={0x7C5F360F,0xAC13AF85,0xE73456CD,0xACDC7CBB,0x9E6FAAB5};
+constexpr unsigned kPixelBytes=452,kPixelId=0x99EA4772;
+inline unsigned Stamp(const void* data,std::size_t length) noexcept {
+    auto bytes=static_cast<const unsigned char*>(data);
+    unsigned h=2166136261u;
+    for(std::size_t i=0;i<length;++i)h=(h^bytes[i])*16777619u;
+    return h;
+}
+inline Kind VertexKind(const void* data,std::size_t length) noexcept {
+    if(data)for(unsigned i=0;i<kKinds;++i)
+        if(length==kVertexBytes[i] && Stamp(data,length)==kVertexId[i])return Kind(i);
+    return Kind::count;
+}
+inline bool PixelSupported(const void* data,std::size_t length) noexcept {
+    return data && length==kPixelBytes && Stamp(data,length)==kPixelId;
+}
+struct Element {
+    DXGI_FORMAT format=DXGI_FORMAT_UNKNOWN;
+    UINT offset=0;
+    UINT bytes=0;
+};
+struct Layout {
+    Element position,weights,indices;
+    bool Valid(Kind kind,UINT stride) const noexcept;
+    static Layout Read(const D3D11_INPUT_ELEMENT_DESC* elements,UINT count) noexcept;
+};
+void TagVertex(ID3D11VertexShader* vs,const void* data,SIZE_T length) noexcept;
+void TagPixel(ID3D11PixelShader* ps,const void* data,SIZE_T length) noexcept;
+void TagLayout(ID3D11InputLayout* ia,const D3D11_INPUT_ELEMENT_DESC* elements,UINT count) noexcept;
+
+struct Stats {
+    const char* failure=nullptr;
+    HRESULT error=S_OK;
+    UINT draws=0,indices=0,kinds=0,bytes=0,width=0,height=0,slice=0,changed11=0,changed12=0,different=0;
+    UINT x=0,y=0,reference=0,candidate=0;
+    bool executed=false,replayed=false,compared=false,copiedDepth=false;
+    bool Exact() const noexcept {
+        return !failure && executed && compared && changed11 && changed12 && !different;
+    }
+};
+class Renderer final {
+public:
+    Renderer() noexcept;
+    ~Renderer() noexcept;
+    Renderer(const Renderer&)=delete;
+    Renderer& operator=(const Renderer&)=delete;
+    // Only one contiguous run in one native Model_DrawLod. Begin never
+    // waits for a busy allocator. A false Capture leaves this draw to
+    // the caller, who must End any earlier run before proceeding.
+    bool Begin(ID3D11DeviceContext* dc,bool proof,Stats& stats) noexcept;
+    bool Capture(UINT count,Stats& stats) noexcept;
+    // A successful proof Capture was drawn once by D3D11 on the real
+    // surface. Native captures are consumed by this queue or reproduced
+    // by the frozen D3D11 bindings if the submission is cancelled.
+    void End(Stats& stats,bool cancel=false) noexcept;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> state_;
+};
+} // namespace crew::mesh12

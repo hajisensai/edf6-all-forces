@@ -1,0 +1,251 @@
+// Shader-free CI checks plus an optional user-installation fixture.
+// Binary stdin order is the rigid VS, four skinning VSs and the empty
+// ZPass PS. No game data required or bundled for normal checks.
+#include "gpufx/gpufx_mesh12.h"
+#include "gpufx/gpufx_shared12.h"
+#include <array>
+#include <cstdio>
+#include <cstring>
+#include <fcntl.h>
+#include <io.h>
+#include <vector>
+
+namespace {
+using Microsoft::WRL::ComPtr;
+using namespace crew::mesh12;
+#define REQUIRE(x) do {if(!(x)){std::printf("mesh12 failed at %d: %s\n",__LINE__,#x);return false;}}while(0)
+#define OK(x) do {const auto result_=(x);if(FAILED(result_)){std::printf("mesh12 api at %d: %08lX\n",__LINE__,result_);return false;}}while(0)
+constexpr D3D11_INPUT_ELEMENT_DESC input[]={
+    {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
+    {"BLENDWEIGHT",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,D3D11_APPEND_ALIGNED_ELEMENT,D3D11_INPUT_PER_VERTEX_DATA,0},
+    {"BLENDINDICES",0,DXGI_FORMAT_R8G8B8A8_SINT,0,D3D11_APPEND_ALIGNED_ELEMENT,D3D11_INPUT_PER_VERTEX_DATA,0}};
+struct Vertex {float position[3],weight[4];signed char joints[4];};
+static_assert(sizeof(Vertex)==32);
+bool Logic() {
+    const Layout rigid=Layout::Read(input,1),skin=Layout::Read(input,3);
+    REQUIRE(rigid.Valid(Kind::rigid,12));
+    REQUIRE(!rigid.Valid(Kind::rigid,11) && !rigid.Valid(Kind::skin1,32));
+    REQUIRE(!Layout::Read(nullptr,1).Valid(Kind::rigid,12));
+    REQUIRE(skin.weights.offset==12 && skin.indices.offset==28);
+    for(unsigned i=0;i<kKinds;++i) {
+        REQUIRE(skin.Valid(Kind(i),sizeof(Vertex)));
+        if(i)REQUIRE(!skin.Valid(Kind(i),31));
+        std::vector<unsigned char> fake(kVertexBytes[i]);
+        REQUIRE(VertexKind(fake.data(),fake.size())==Kind::count);
+    }
+    for(unsigned i=0;i<3;++i) {
+        D3D11_INPUT_ELEMENT_DESC bad[]{input[0],input[1],input[2]};
+        bad[i].InputSlot=1;REQUIRE(!Layout::Read(bad,3).Valid(Kind::skin2,32));
+        bad[i]=input[i];bad[i].InputSlotClass=D3D11_INPUT_PER_INSTANCE_DATA;
+        REQUIRE(!Layout::Read(bad,3).Valid(Kind::skin2,32));
+        bad[i]=input[i];bad[i].AlignedByteOffset=0xfffffffe;
+        REQUIRE(!Layout::Read(bad,3).Valid(Kind::skin2,32));
+    }
+    REQUIRE(!PixelSupported(nullptr,kPixelBytes));
+    Stats result{};result.compared=result.executed=true;
+    REQUIRE(!result.Exact());
+    result.changed11=result.changed12=1;REQUIRE(result.Exact());
+    result.different=1;REQUIRE(!result.Exact());
+    Renderer r;REQUIRE(!r.Begin(nullptr,true,result));REQUIRE(!r.Capture(3,result));
+    return true;
+}
+struct Rig {
+    static constexpr UINT width=160,height=90;
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> dc;
+    ComPtr<ID3D11Buffer> camera,poses[2],vb[2],ib[2];
+    ComPtr<ID3D11VertexShader> vs[kKinds];
+    ComPtr<ID3D11InputLayout> layouts[kKinds];
+    ComPtr<ID3D11PixelShader> ps;
+    ComPtr<ID3D11Texture2D> z,read;
+    ComPtr<ID3D11DepthStencilView> depth[3];
+    ComPtr<ID3D11RasterizerState> raster;
+    UINT layer=0;
+    ComPtr<ID3D11Query> downstream;
+    Renderer renderer;
+    bool Buffer(ComPtr<ID3D11Buffer>& out,UINT bytes,UINT bind,const void* data=nullptr) {
+        D3D11_BUFFER_DESC b{};b.ByteWidth=bytes;b.BindFlags=bind;
+        const D3D11_SUBRESOURCE_DATA initial{data,0,0};
+        OK(device->CreateBuffer(&b,data ? &initial : nullptr,&out));return true;
+    }
+    bool Init(bool hardware) {
+        const auto driver=hardware ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP;
+        const D3D_FEATURE_LEVEL level=D3D_FEATURE_LEVEL_11_0;
+        OK(D3D11CreateDevice(nullptr,driver,nullptr,0,&level,1,D3D11_SDK_VERSION,&device,nullptr,&dc));
+        const D3D11_QUERY_DESC q{D3D11_QUERY_OCCLUSION,0};
+        OK(device->CreateQuery(&q,&downstream));
+        _setmode(_fileno(stdin),_O_BINARY);
+        for(unsigned i=0;i<kKinds;++i) {
+            std::vector<unsigned char> code(kVertexBytes[i]);
+            REQUIRE(std::fread(code.data(),1,code.size(),stdin)==code.size());
+            REQUIRE(VertexKind(code.data(),code.size())==Kind(i));
+            OK(device->CreateVertexShader(code.data(),code.size(),nullptr,&vs[i]));
+            OK(device->CreateInputLayout(input,i ? 3u : 1u,code.data(),code.size(),&layouts[i]));
+            TagVertex(vs[i].Get(),code.data(),code.size());
+            TagLayout(layouts[i].Get(),input,i ? 3u : 1u);
+            code.back()^=1;REQUIRE(VertexKind(code.data(),code.size())==Kind::count);
+        }
+        unsigned char pixel[kPixelBytes]{};
+        REQUIRE(std::fread(pixel,1,sizeof(pixel),stdin)==sizeof(pixel));
+        REQUIRE(PixelSupported(pixel,sizeof(pixel)));
+        OK(device->CreatePixelShader(pixel,sizeof(pixel),nullptr,&ps));
+        TagPixel(ps.Get(),pixel,sizeof(pixel));
+        D3D11_RASTERIZER_DESC rs{};
+        rs.CullMode=D3D11_CULL_NONE;rs.FillMode=D3D11_FILL_SOLID;rs.DepthClipEnable=TRUE;
+        OK(device->CreateRasterizerState(&rs,&raster));
+        REQUIRE(Buffer(camera,608,D3D11_BIND_CONSTANT_BUFFER));
+        REQUIRE(Buffer(poses[0],64,D3D11_BIND_CONSTANT_BUFFER));
+        REQUIRE(Buffer(poses[1],192,D3D11_BIND_CONSTANT_BUFFER));
+        std::array<Vertex,3> vertices{{{{-.5f,-.5f,.2f},{.1f,.2f,.3f,.4f},{0,1,2,3}},
+                                       {{0.f,.7f,.3f},{.1f,.2f,.3f,.4f},{0,1,2,3}},
+                                       {{.5f,-.5f,.4f},{.1f,.2f,.3f,.4f},{0,1,2,3}}}};
+        REQUIRE(Buffer(vb[0],sizeof(vertices),D3D11_BIND_VERTEX_BUFFER,vertices.data()));
+        vertices[1].joints[3]=9; // Missing joint must read as zero, not the next draw's data.
+        REQUIRE(Buffer(vb[1],sizeof(vertices),D3D11_BIND_VERTEX_BUFFER,vertices.data()));
+        const std::uint16_t shortIndices[]{0,1,2};const UINT longIndices[]{0,1,2};
+        REQUIRE(Buffer(ib[0],sizeof(shortIndices),D3D11_BIND_INDEX_BUFFER,shortIndices));
+        REQUIRE(Buffer(ib[1],sizeof(longIndices),D3D11_BIND_INDEX_BUFFER,longIndices));
+        return true;
+    }
+    bool Surface(bool shadow,bool shared) {
+        layer=shadow ? 1u : 0u;
+        dc->ClearState();
+        for(auto& view:depth)view.Reset();
+        z.Reset();read.Reset();
+        D3D11_TEXTURE2D_DESC d{};d.Width=width;d.Height=height;d.SampleDesc.Count=d.MipLevels=1;
+        d.ArraySize=shadow ? 3u : 1u;d.Format=DXGI_FORMAT_R32_TYPELESS;
+        d.BindFlags=D3D11_BIND_DEPTH_STENCIL|D3D11_BIND_SHADER_RESOURCE;
+        d.MiscFlags=shared ? crew::post12::kSharedFlags : 0;
+        OK(device->CreateTexture2D(&d,nullptr,&z));
+        if(shared)REQUIRE(crew::post12::AttachShared(z.Get()));
+        for(UINT i=0;i<d.ArraySize;++i) {
+            D3D11_DEPTH_STENCIL_VIEW_DESC v{};v.Format=DXGI_FORMAT_D32_FLOAT;
+            v.ViewDimension=shadow ? D3D11_DSV_DIMENSION_TEXTURE2DARRAY : D3D11_DSV_DIMENSION_TEXTURE2D;
+            if(shadow){v.Texture2DArray.FirstArraySlice=i;v.Texture2DArray.ArraySize=1;}
+            OK(device->CreateDepthStencilView(z.Get(),&v,&depth[i]));
+            dc->ClearDepthStencilView(depth[i].Get(),D3D11_CLEAR_DEPTH,.125f*float(i+1),0);
+        }
+        d.MiscFlags=d.BindFlags=0;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;d.Usage=D3D11_USAGE_STAGING;
+        OK(device->CreateTexture2D(&d,nullptr,&read));
+        return true;
+    }
+    void Bind(float clear,UINT i) {
+        if(!i) {
+            dc->ClearDepthStencilView(depth[layer].Get(),D3D11_CLEAR_DEPTH,clear,0);
+            dc->OMSetRenderTargets(0,nullptr,depth[layer].Get());
+            dc->RSSetState(raster.Get());
+            D3D11_VIEWPORT vp{0,0,float(width),float(height),0,1};
+            dc->RSSetViewports(1,&vp);
+            dc->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            dc->PSSetShader(ps.Get(),nullptr,0);
+        }
+        const UINT kind=i%kKinds,which=kind ? 1u : 0u;
+        const UINT stride=sizeof(Vertex),offset=0;
+        dc->IASetVertexBuffers(0,1,vb[i==9].GetAddressOf(),&stride,&offset);
+        dc->IASetIndexBuffer(ib[i%2].Get(),i%2 ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT,0);
+        dc->IASetInputLayout(layouts[kind].Get());dc->VSSetShader(vs[kind].Get(),nullptr,0);
+        float sys[152]{},pose[48]{};
+        sys[0]=sys[5]=sys[10]=sys[15]=sys[32]=sys[37]=sys[42]=sys[47]=1.f;
+        sys[3]=.01f*float(i);
+        for(unsigned j=0;j<4;++j) {
+            auto* b=pose+12*j;
+            b[0]=.25f;b[5]=.48f;b[10]=1.f;
+            b[3]=-.8f+.36f*float(kind);b[7]=i>4 ? .45f : -.45f;
+            b[11]=.02f*float(j);
+        }
+        dc->UpdateSubresource(camera.Get(),0,nullptr,sys,0,0);
+        dc->UpdateSubresource(poses[which].Get(),0,nullptr,pose,0,0);
+        ID3D11Buffer* cb[]{camera.Get(),poses[which].Get()};
+        dc->VSSetConstantBuffers(0,2,cb);
+    }
+    // Exercise a real, more distant D3D11 object immediately after the
+    // handoff. No staging read, target clear, flush or unbind may mask
+    // stale hierarchical Z between these draws.
+    bool After() {
+        ComPtr<ID3D11DepthStencilView> current;
+        dc->OMGetRenderTargets(0,nullptr,&current);
+        REQUIRE(current.Get()==depth[layer].Get());
+        ComPtr<ID3D11VertexShader> last;
+        dc->VSGetShader(&last,nullptr,nullptr);
+        REQUIRE(last.Get()==vs[4].Get());
+        float sys[152]{};
+        sys[0]=sys[5]=sys[10]=sys[15]=sys[32]=sys[37]=sys[42]=sys[47]=1.f;
+        const float pose[16]{2.f,0,0,0,0,2.f,0,0,0,0,.25f,.6f,0,0,0,1.f};
+        dc->UpdateSubresource(camera.Get(),0,nullptr,sys,0,0);
+        dc->UpdateSubresource(poses[0].Get(),0,nullptr,pose,0,0);
+        dc->VSSetConstantBuffers(1,1,poses[0].GetAddressOf());
+        dc->IASetInputLayout(layouts[0].Get());dc->VSSetShader(vs[0].Get(),nullptr,0);
+        dc->Begin(downstream.Get());dc->DrawIndexed(3,0,0);dc->End(downstream.Get());
+        return true;
+    }
+    bool Read(std::vector<float>& out,UINT64& samples) {
+        ComPtr<ID3D11DepthStencilView> view;dc->OMGetRenderTargets(0,nullptr,&view);
+        REQUIRE(view.Get()==depth[layer].Get());
+        ComPtr<ID3D11VertexShader> bound;dc->VSGetShader(&bound,nullptr,nullptr);
+        REQUIRE(bound.Get()==vs[0].Get());
+        dc->OMSetRenderTargets(0,nullptr,nullptr);dc->CopyResource(read.Get(),z.Get());
+        out.resize(width*height);
+        for(UINT i=0;i<(layer ? 3u : 1u);++i) {
+            D3D11_MAPPED_SUBRESOURCE m{};OK(dc->Map(read.Get(),i,D3D11_MAP_READ,0,&m));
+            unsigned changed=0;
+            for(UINT y=0;y<height;++y) {
+                const auto* row=reinterpret_cast<const float*>(static_cast<const unsigned char*>(m.pData)+y*m.RowPitch);
+                if(i==layer)std::memcpy(out.data()+y*width,row,width*sizeof(float));
+                else for(UINT x=0;x<width;++x)changed+=row[x]!=.125f*float(i+1);
+            }
+            dc->Unmap(read.Get(),i);
+            REQUIRE(!changed);
+        }
+        REQUIRE(dc->GetData(downstream.Get(),&samples,sizeof(samples),0)==S_OK);
+        return true;
+    }
+    bool Run(bool shadow,bool shared,float clear) {
+        REQUIRE(Surface(shadow,shared));
+        for(UINT i=0;i<10;++i){Bind(clear,i);dc->DrawIndexed(3,0,0);}
+        std::vector<float> stock,actual;
+        UINT64 samples=0;
+        REQUIRE(After());REQUIRE(Read(stock,samples));
+        REQUIRE((clear>.6f)==(samples>0));
+        for(int mode=0;mode<3;++mode) {
+            Stats s{};const bool proof=mode==0,cancel=mode==2;
+            REQUIRE(renderer.Begin(dc.Get(),proof,s));
+            for(UINT i=0;i<10;++i) {
+                Bind(clear,i);
+                if(!renderer.Capture(3,s)) {
+                    std::printf("capture %u %s %08lX\n",i,s.failure ? s.failure : "unknown",s.error);return false;
+                }
+            }
+            renderer.End(s,cancel);
+            if(s.failure) {
+                std::printf("submit %s %08lX\n",s.failure,s.error);return false;
+            }
+            REQUIRE(s.executed==!cancel && s.copiedDepth==!cancel);
+            if(proof) {
+                std::printf("mesh12 array=%d shared=%d clear=%.2f kinds=%02X changes=%u/%u diff=%u\n",
+                    shadow,shared,clear,s.kinds,s.changed11,s.changed12,s.different);
+                REQUIRE(s.compared && !s.different && s.Exact()==(clear>0));
+            }
+            REQUIRE(s.draws==10 && s.indices==30 && s.kinds==31 && s.slice==layer);
+            REQUIRE(s.replayed==cancel);
+            UINT64 visible=0;
+            REQUIRE(After());REQUIRE(Read(actual,visible));
+            REQUIRE(visible==samples);
+            if(!proof && !cancel)std::printf("mesh12 far D3D11 samples=%llu/%llu\n",visible,samples);
+            REQUIRE(std::memcmp(stock.data(),actual.data(),stock.size()*sizeof(float))==0);
+        }
+        return true;
+    }
+};
+} // namespace
+
+int main(int argc,char** argv) {
+    if(!Logic())return 1;
+    if(argc>1) {
+        Rig rig;
+        if(!rig.Init(!std::strcmp(argv[1],"--hardware")))return 2;
+        for(bool shadow:{false,true})for(bool shared:{false,true})for(float clear:{1.f,.31f,0.f})
+            if(!rig.Run(shadow,shared,clear))return 3;
+    }
+    std::puts("mesh12 ok");
+    return 0;
+}

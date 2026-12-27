@@ -2,7 +2,8 @@
 
 The default audit reflects the full terrain set. Hardware/WARP exercise live
 output comparison for three single-layer variants and both field variants
-observed in the game. No files are extracted.
+observed in the game. Handoff checks a following depth-tested draw after
+the native Z pass. No files are extracted.
 '''
 from __future__ import annotations
 
@@ -23,7 +24,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--probe', required=True, type=Path, help='gpufx_field_color12_test.exe')
     parser.add_argument('--edf6', default=gamedir.find(), help='folder containing DX11.cpk')
-    parser.add_argument('--mode', choices=('audit', 'hardware', 'warp'), default='audit')
+    parser.add_argument('--mode', choices=('audit', 'hardware', 'warp', 'handoff', 'handoff-warp'), default='audit')
     args = parser.parse_args()
     if os.name != 'nt' or not args.edf6 or not (Path(args.edf6) / 'DX11.cpk').is_file():
         print('SKIP: local EDF6 DX11.cpk unavailable')
@@ -44,6 +45,8 @@ def main() -> int:
     if args.mode != 'audit':
         selected = [f'MAP_FIELD_RENDER1_1_14_{i}.SGO' for i in range(3)]
         selected += ['MAP_FIELD_RENDER8_1_14_0.SGO', 'MAP_FIELD_RENDER4_1_14_0.SGO']
+    if args.mode.startswith('handoff'):
+        selected = selected[-2:]
     payload = bytearray(struct.pack('<I', len(selected)))
     for name in selected:
         techniques = sgo.read(game.read(folder, name))[1]
@@ -54,6 +57,9 @@ def main() -> int:
                 raise ValueError(f'{name} shader slot {slot} is not DXBC')
             payload.extend(struct.pack('<I', len(code)))
             payload.extend(code)
+        if args.mode.startswith('handoff'):
+            for slot in (0, 4):
+                payload.extend(techniques['ZPass'][0][slot])
     return subprocess.run([str(args.probe.resolve()), '--' + args.mode], input=payload, check=False).returncode
 
 

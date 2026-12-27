@@ -257,7 +257,10 @@ struct Renderer::State {
            d.SampleDesc.Count!=1 || d.SampleDesc.Quality || (d.Flags&required)!=required)return false;
         if(slot<8) {
             availableTargets|=1u<<slot;
-            if(verification)return false; // a comparison never writes a live destination
+            // A depth allocation may read back correctly and still
+            // leave DX11's next hardware test observing older contents.
+            // Only DX11 writes its live DSV, including on a shared host.
+            if(verification || slot==7)return false;
         }
         hosts[slot]=texture;
         out=std::move(gpu);
@@ -461,8 +464,23 @@ struct Renderer::State {
         d.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;d.Width=key.width;d.Height=key.height;
         d.Flags=D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;d.Format=DXGI_FORMAT_R32_TYPELESS;
         D3D12_DESCRIPTOR_HEAP_DESC heap{};heap.Type=D3D12_DESCRIPTOR_HEAP_TYPE_DSV;heap.NumDescriptors=1;
-        if(!Borrow(7,binding.depth.Get(),DXGI_FORMAT_R32_TYPELESS,D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,depth) &&
-           (!Share(z,key.width,key.height,DXGI_FORMAT_R32_FLOAT,false) || !Resource(d,depth)))return false;
+        // Report whether the host exposes the resource, but never
+        // dispatch a depth write against it. A diagnostic keeps its
+        // independent input trace and DSV. A publishing trial can use
+        // a dedicated shared D32 reached by two GPU copies from DX11.
+        Borrow(7,binding.depth.Get(),DXGI_FORMAT_R32_TYPELESS,D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,depth);
+        if(!verification) {
+            D3D11_TEXTURE2D_DESC privateZ{};
+            privateZ.Width=key.width;privateZ.Height=key.height;
+            privateZ.ArraySize=privateZ.MipLevels=privateZ.SampleDesc.Count=1;
+            privateZ.Format=DXGI_FORMAT_R32_TYPELESS;
+            privateZ.BindFlags=D3D11_BIND_DEPTH_STENCIL|D3D11_BIND_SHADER_RESOURCE;
+            privateZ.MiscFlags=post12::kSharedFlags;
+            ComPtr<ID3D11Texture2D> target;
+            if(SUCCEEDED(graphics->CreateTexture2D(&privateZ,nullptr,&target)) && post12::AttachShared(target.Get()) &&
+               post12::BorrowShared(target.Get(),device.Get(),depth.GetAddressOf()))z.host=std::move(target);
+        }
+        if(!depth && (!Share(z,key.width,key.height,DXGI_FORMAT_R32_FLOAT,false) || !Resource(d,depth)))return false;
         if(!Check(device->CreateDescriptorHeap(&heap,IID_PPV_ARGS(&views)),"field DSV heap"))return false;
         D3D12_DEPTH_STENCIL_VIEW_DESC dv{};dv.Format=DXGI_FORMAT_D32_FLOAT;dv.ViewDimension=D3D12_DSV_DIMENSION_TEXTURE2D;
         device->CreateDepthStencilView(depth.Get(),&dv,views->GetCPUDescriptorHandleForHeapStart());
@@ -1048,6 +1066,8 @@ struct Renderer::State {
             if(z.host)context->CopyResource(frame.depth.Get(),z.host.Get());
         }
         stats.sharedTargets=sharedTargets;stats.sharedTextures=sharedTextures;stats.availableTargets=availableTargets;
+        // Verification omits only the last copy to the live host.
+        stats.depthCopies=(z.gpu ? 4u : 2u)-(verify ? 1u : 0u);
         stats.transferBytes=frame.rows*kPitch;stats.indices=frame.count;stats.program=key.shader.signature;
         return true;
     }

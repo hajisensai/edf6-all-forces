@@ -57,8 +57,6 @@ bool CompareDepth(ID3D11DeviceContext* dc,const Programs& code,UINT count,const 
     if(FAILED(device->CreateTexture2D(&desc,nullptr,&a)) || FAILED(device->CreateTexture2D(&desc,nullptr,&b)) ||
        FAILED(device->CreateDepthStencilView(a.Get(),&view,&reference)) ||
        FAILED(device->CreateDepthStencilView(b.Get(),&view,&f.depth)))return fail("depth probe private DSV");
-    const bool shared=(desc.MiscFlags&post12::kSharedFlags)==post12::kSharedFlags;
-    if(shared && !post12::AttachShared(b.Get()))return fail("depth probe shared alias");
     desc.MiscFlags=desc.BindFlags=0;desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
     for(auto& stage:staging)if(FAILED(device->CreateTexture2D(&desc,nullptr,&stage)))return fail("depth probe staging");
     ComPtr<ID3D11VertexShader> vs;ComPtr<ID3D11PixelShader> ps;
@@ -97,7 +95,7 @@ bool CompareDepth(ID3D11DeviceContext* dc,const Programs& code,UINT count,const 
     dc->CopyResource(staging[1].Get(),a.Get());
     Renderer renderer;
     if(!renderer.Run(dc,code,f,proof.result))return false;
-    if(shared && !proof.result.directDepth)return fail("depth probe alias inactive");
+    if(proof.result.directDepth || !proof.result.depthCopies)return fail("depth probe missing isolation");
     dc->CopyResource(staging[2].Get(),b.Get());
     D3D11_MAPPED_SUBRESOURCE rows[3]{};
     unsigned got=0;
