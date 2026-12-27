@@ -250,6 +250,8 @@ _PARTICLES = re.compile(r'PERF PARTICLE (\d+) frames: (\d+) updates \([^)]*peak 
                         r'\([^)]*\), (\d+) emitters capped')
 _SWAP = re.compile(r'PERF RENDER swap chain (\d+)x(\d+) .+ samples (\d+)')
 _DIRECT = re.compile(r'PRESENT12 direct (\d+)x(\d+) source_samples=(\d+) format=\d+ status=00000000 active')
+_POST12 = re.compile(r'RENDER DX12 post (full|plain) frames=(\d+) native=(\d+) fallback=(\d+) '
+                     r'dispatches=(\d+) scratch=\d+x\d+ status=(.+) hr=([a-fA-F0-9]{8})')
 _CLOUD12 = re.compile(r'GPUFX CLOUD12 view=([01]) frames=(\d+) raster=(\d+) failed=(\d+) last=(.+)')
 _DIRECT_PRESENT = re.compile(r'PRESENT12 direct frames=(\d+) ring_waits=(\d+)')
 _MSAA = re.compile(r'PERF MSAA requested=(\d+) original=(\d+) actual=(\d+) quality=(\d+)')
@@ -350,6 +352,8 @@ def summarize160(out):
     direct, submitted, waits = [], 0, 0
     cloud = dict(groups=0, frames=0, raster=0, failed=0)
     cloud_errors = set()
+    post = {}
+    post_errors = set()
     previous = row = None
     with (out/'vehiclecrew.log').open(encoding='utf8', errors='replace') as log:
         for raw in log:
@@ -370,6 +374,21 @@ def summarize160(out):
                         issues.append('missing or duplicate interval')
                     rows.append(row)
                 previous = elapsed
+            elif body.startswith(('RENDER DX12 post full ', 'RENDER DX12 post plain ')):
+                match = _POST12.fullmatch(body)
+                if not match:
+                    post_errors.add('malformed counters')
+                    continue
+                name = match[1]
+                frames, native, fallback, groups = map(int, match.groups()[1:5])
+                if (native + fallback != frames or not frames or
+                        frames <= post.get(name, {}).get('frames', 0)):
+                    post_errors.add('inconsistent counters')
+                if fallback or not native or match[6] != 'active' or int(match[7], 16):
+                    post_errors.add('fallback')
+                if not (2 <= groups <= 18 if name == 'full' else groups == 1):
+                    post_errors.add('invalid dispatch count')
+                post[name] = dict(frames=frames, native=native, fallback=fallback, dispatches=groups)
             elif body.startswith('GPUFX CLOUD12 '):
                 match = _CLOUD12.fullmatch(body)
                 if match is None:
@@ -470,12 +489,27 @@ def summarize160(out):
     if cloud['requested'] and cloud_errors:
         issues.append('native D3D12 cloud: ' + ', '.join(cloud['issues']))
     result.update(cloud12=cloud, native_cloud12=bool(cloud['groups'] and not cloud_errors))
+    requested_post = [v.partition('=')[2].strip() for v in run.get('ini', [])
+                      if v.partition('=')[0].strip().lower() == 'nativepost12']
+    if requested_post and requested_post[-1] == '1':
+        if not post:
+            post_errors.add('no native post commands')
+        if post_errors:
+            issues.append('native D3D12 post: ' + ', '.join(sorted(post_errors)))
+    result.update(post12=post, native_post12=bool(post and not post_errors))
+    # Keep the original two frame-budget decisions reproducible. Reject a
+    # nominal pass obtained by thinning simulation or particle workloads.
+    # A window can lose one tick at its boundaries (native 59.94 Hz clock).
+    result['slow_sim_periods'] = [r['period'] for r in rows if (r['steps'] + 1)*hz*100 < 5994*r['ticks']]
     result.update(valid=not issues, issues=issues, surface=direct[0] if direct else chain,
                   swap_surface=chain, native_present12=bool(direct and submitted),
                   direct_last_counter=submitted, direct_ring_waits=waits,
                   msaa=msaa[0] if msaa else None, sha256=run.get('sha256'), machine=machine or None,
                   stable160=not issues and result['passed_periods'] == len(rows),
                   present_stable160=not issues and result['present']['passed_periods'] == len(rows))
+    result['full_speed_160'] = bool(result['stable160'] and result['present_stable160'] and
+                                     not result['slow_sim_periods'] and not result['particles']['skipped'] and
+                                     not result['particles']['capped'])
     report = dict(result, windows=rows, phases=_phase_budgets(rows, scopes, 160))
     (out/'budget160.json').write_text(json.dumps(report, indent=2), encoding='utf8')
     return result
@@ -502,6 +536,11 @@ def report160(out):
     if p:
         rows.append(f'| 两次 Present 返回之间 | {p["fps"]} | {p["late"]}/{p["gaps"]} | '
                     f'{p["passed_periods"]}/{result["periods"]} |')
+    rows.extend(['', f'平均每秒模拟 {result["steps_per_s"]:.2f} 步，低于原步频的完整窗口共 '
+                 f'{len(result["slow_sim_periods"])} 个。'])
+    for name, values in result['post12'].items():
+        rows.append(f'DX12 后处理 {name} 最近一次累计计数为 {values["native"]:,}/{values["frames"]:,}，'
+                    f'最后一次命令有 {values["dispatches"]} 次计算派发。')
     if terrain := result.get('shared_terrain'):
         rows.extend(['', f'临时地图保留 {terrain.get("slots")} 个活动地块，去掉 '
                      f'{len(terrain.get("removed", []))} 项停用地形预载。'])
@@ -525,6 +564,38 @@ def report160(out):
                  '[逐窗数据与场景负载](budget160.json) · [测试设置和还原记录](run.json) · [原始日志](vehiclecrew.log)'])
     (out/'summary160.md').write_text('\n'.join(rows)+'\n', encoding='utf8')
     return int(not result['valid'])
+
+
+def compare_terrain(first, second):
+    """Compare only the preload list change, with equal active content and plugin binaries."""
+    runs = [json.loads((path/'run.json').read_text(encoding='utf8')) for path in (first, second)]
+    scores = [summarize160(path) for path in (first, second)]
+    if any(not s or not s['valid'] for s in scores):
+        raise ValueError('both terrain runs must pass the capture checks')
+    for field in ('scenario', 'warm', 'requested_s', 'plugins', 'installed_map_sha256', 'mission_sha256',
+                  'points_sha256', 'setup_sha256', 'nonmap_sha256', 'shots', 'presentmon_enabled',
+                  'autopilot_sha256', 'engine_sha256'):
+        if any(run.get(field) is None for run in runs) or runs[0][field] != runs[1][field]:
+            raise ValueError('unmatched terrain runs: ' + field)
+    if (scores[0]['surface'] != scores[1]['surface'] or scores[0]['swap_surface'] != scores[1]['swap_surface']
+            or scores[0]['periods'] != scores[1]['periods']):
+        raise ValueError('unmatched resolution, multisampling or coverage')
+    if sum(bool(r.get('shared_terrain')) for r in runs) != 1:
+        raise ValueError('need one shared map and one installed map')
+    shared = int(bool(runs[1].get('shared_terrain')))
+    base = 1-shared
+    data = runs[shared]['shared_terrain']
+    same = data.get('identical', {})
+    if (runs[base]['map_sha256'] != runs[base]['installed_map_sha256'] or
+            {name.lower() for name in data['removed']} != set(same) or
+            not all(v.get('source') and v['source'].lower() not in same and
+                    re.fullmatch('[0-9a-f]{64}',v.get('sha256','')) for v in same.values())):
+        raise ValueError('incomplete proof of identical terrain data')
+    peak = 'game_peak_commit_mb'
+    if any(peak not in (s['machine'] or {}) for s in scores):
+        raise ValueError('missing peak process commit')
+    return dict(installed=scores[base], shared=scores[shared],
+                saved_commit_mb=scores[base]['machine'][peak]-scores[shared]['machine'][peak])
 
 
 def compare_msaa(first, second):
@@ -551,6 +622,7 @@ def main():
     parser.add_argument('out', type=Path)
     parser.add_argument('--msaa', type=int, choices=(4, 8), help='request and verify 4x or 8x for this run only')
     parser.add_argument('--report', action='store_true', help='analyze existing raw PERF160 logs without launching')
+    parser.add_argument('--compare-terrain', type=Path, metavar='OTHER', help='verify and compare a map-only pair of runs')
     parser.add_argument('--compare-msaa', type=Path, metavar='OTHER', help='compare these two result folders, no launch')
     parser.add_argument('--warm', type=int, default=25)
     parser.add_argument('--seconds', type=int, default=150)
@@ -567,9 +639,14 @@ def main():
     parser.add_argument('--burrow', action='store_true')
     parser.add_argument('--audible', action='store_true', help='play the sound (default: silent); ask the user first')
     args = parser.parse_args()
-    if args.report or args.compare_msaa:
+    if sum(bool(v) for v in (args.report,args.compare_msaa,args.compare_terrain)) > 1:
+        parser.error('choose one report mode')
+    if args.report or args.compare_msaa or args.compare_terrain:
         if args.msaa is not None or args.ini or args.shared_terrain:
             parser.error('the report uses the settings that were actually recorded')
+        if args.compare_terrain:
+            print(json.dumps(compare_terrain(args.out, args.compare_terrain), indent=2))
+            return 0
         if args.compare_msaa:
             print(json.dumps(compare_msaa(args.out, args.compare_msaa), indent=2))
             return 0

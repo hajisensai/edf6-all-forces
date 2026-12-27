@@ -109,7 +109,7 @@ class CombinedArmsMissionTest(unittest.TestCase):
         from pathlib import Path
         import json
         import tempfile
-        from combined_bench import summarize160, compare_msaa
+        from combined_bench import summarize160, compare_msaa, compare_terrain
 
         with tempfile.TemporaryDirectory() as temp:
             def make(samples):
@@ -162,6 +162,18 @@ class CombinedArmsMissionTest(unittest.TestCase):
                         text+'\n[00:00:08.600] PRESENT12 submission failed hr=887a0005'):
                 logfile.write_text(bad)
                 self.assertFalse(summarize160(dx)['valid'])
+            (dx/'run.json').write_text(json.dumps(dict(settings,ini=['NativePresent12=1','NativePost12=1'])))
+            start = '\n[00:00:01.000] RENDER DX12 post full frames=1 native=1 fallback=0 dispatches=15 scratch=256x144 status=active hr=00000000'
+            post = start.replace('frames=1 native=1', 'frames=600 native=600').replace('01.000', '07.000')
+            logfile.write_text(text + start + post)
+            observed = summarize160(dx)
+            self.assertTrue(observed['native_post12'] and observed['valid'])
+            self.assertEqual(observed['post12']['full']['native'],600)
+            for bad in ('', post.replace('native=600', 'native=5'), post.replace('dispatches=15', 'dispatches=1'),
+                        post.replace('hr=00000000', 'hr=80070057'),post + start,
+                        post.replace('native=600 fallback=0','native=599 fallback=1')):
+                logfile.write_text(text + bad)
+                self.assertFalse(summarize160(dx)['valid'])
             settings.update(shared_terrain=dict(source_sha256='source',candidate_sha256='temporary',
                                                 slots=144, definitions=11, removed=['retired.fmb']),
                             map_sha256='temporary',installed_map_sha256='source')
@@ -173,6 +185,20 @@ class CombinedArmsMissionTest(unittest.TestCase):
                 invalid = dict(settings, shared_terrain=dict(settings['shared_terrain'], **{key:bad}))
                 (dx/'run.json').write_text(json.dumps(invalid))
                 self.assertFalse(summarize160(dx)['valid'])
+            ref = Path(temp)/'reference'
+            ref.mkdir()
+            (ref/'vehiclecrew.log').write_text(text)
+            settings.update(nonmap_sha256='unchanged',machine={'game_peak_commit_mb':1024})
+            settings['shared_terrain']['identical']={'retired.fmb':dict(source='kept.fmb',sha256='a'*64)}
+            (dx/'run.json').write_text(json.dumps(settings))
+            ref_settings = dict(settings, map_sha256='source',shared_terrain=None,machine={'game_peak_commit_mb':1536})
+            (ref/'run.json').write_text(json.dumps(ref_settings))
+            self.assertEqual(compare_terrain(ref,dx)['saved_commit_mb'],512)
+            self.assertEqual(compare_terrain(dx,ref)['saved_commit_mb'],512)
+            for change in (dict(nonmap_sha256='different'),dict(map_sha256='unknown'),dict(plugins={}),dict(machine={})):
+                (ref/'run.json').write_text(json.dumps(dict(ref_settings,**change)))
+                with self.assertRaises(ValueError):
+                    compare_terrain(dx,ref)
             settings['ini'].append('NativeCloud12=1')
             (dx/'run.json').write_text(json.dumps(settings))
             first = '\n[00:00:02.510] GPUFX CLOUD12 view=0 frames=1 raster=1 failed=0 last=active'
@@ -190,6 +216,8 @@ class CombinedArmsMissionTest(unittest.TestCase):
             msaa4, run, log, src = make(4)
             score = summarize160(msaa4)
             self.assertTrue(score['stable160'])
+            self.assertEqual(score['slow_sim_periods'], [])
+            self.assertFalse(score['full_speed_160'])  # Present still misses the budget.
             self.assertEqual((score['frames'], score['late'], score['passed_periods']), (1600, 16, 2))
             self.assertEqual((score['fps'], score['missed_pct']), (160., 1.))
             self.assertEqual(score['particles']['ran'], 1800)
