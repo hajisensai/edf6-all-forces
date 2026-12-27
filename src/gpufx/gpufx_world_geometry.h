@@ -47,9 +47,27 @@ constexpr unsigned CandidateBudget(std::size_t used) noexcept {
     return (std::min)(kRootCeiling,(PartBudget(used)+11)/12);
 }
 
+// Only immutable, copied model data crosses to the detail worker.
+// The game thread owns the ticket. Invalidating an eye drops its only
+// route to the finished mesh, without a wait on a building or the GPU.
+struct DetailPlan;
+struct DetailTicket {
+    std::shared_ptr<const DetailPlan> plan;
+    std::shared_ptr<const Mesh> resolved;
+    std::atomic<bool> ready{false};
+    bool applied=false; // game thread only
+    std::size_t baseCount=0;
+    bool Promote(std::shared_ptr<const Mesh>& current) noexcept {
+        if(applied || !ready.load(std::memory_order_acquire) || !resolved)return false;
+        current=resolved;
+        applied=true;
+        return true;
+    }
+};
+using Details=std::shared_ptr<DetailTicket>;
 // Preserve the near-field measurements already in the caller's mesh.
 // No native pointers retained, including on a partial collection.
-void Append(const float* eye,Mesh& out) noexcept;
+void Append(const float* eye,const std::shared_ptr<Mesh>& base,Details& details) noexcept;
 void AppendTerrain(Vec3 eye,Mesh& out,std::size_t limit);
 void CollectActors(const float* eye,Actors& result);
 void AppendStreamTerrain(Vec3 eye,Mesh& out);

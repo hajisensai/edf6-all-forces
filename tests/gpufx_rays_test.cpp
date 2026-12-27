@@ -2,6 +2,8 @@
 // appear in scene depth. Only the hardware traversal can find it.
 #include "gpufx/gpufx_rays.h"
 #include "gpufx/gpufx_world_actors.h"
+#include "gpufx_detail_fixture.h"
+#include "gpufx/gpufx_world_detail_worker.h"
 #include <Windows.h>
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -83,6 +85,53 @@ struct Runner {
         }
         c->Unmap(read.Get(),0);
         return true;
+    }
+    bool sparseSamples() {
+        // At z=2 the four old solar samples land outside this 10 cm
+        // frame. On the same camera a normal-facing red panel falls
+        // entirely inside the old four-direction indirect-light ring.
+        const Triangle rail[]={
+            {{8.95f,-.08f,2},{9.05f,.02f,2},{9.05f,-.08f,2},{1,0,0}},
+            {{8.95f,-.08f,2},{8.95f,.02f,2},{9.05f,.02f,2},{1,0,0}}};
+        const Triangle panel[]={
+            {{-1,-1,2},{1,1,2},{1,-1,2},{1,0,0}},
+            {{-1,-1,2},{-1,1,2},{1,1,2},{1,0,0}}};
+        float a[4]{},b[4]{};
+        if(!render(rail,2) || !pixel(a) || !render(panel,2) || !pixel(b))return false;
+        std::printf("DXR angular gaps: rail shadow %.5f, panel red %.5f green %.5f\n",a[3],b[0],b[1]);
+        return a[3]>.01f && b[0]>.001f && b[1]==0.f;
+    }
+    bool indexedShadow() {
+        using namespace crew::gpufx::worldgeo;
+        fixture::Facade wall;
+        DetailPlan plan;
+        auto coarse=std::make_shared<Mesh>();
+        if(!wall.Build() || !wall.Place(*coarse,plan))return false;
+        Details details;
+        Refine(coarse,std::move(plan),details,DetailWork::Start);
+        if(!details)return false;
+        wall.owner.reset(); // no lifetime tied to the map or live object
+        const auto start=GetTickCount64();
+        while(!details->ready.load(std::memory_order_acquire)) {
+            if(GetTickCount64()-start>5000)return false;
+            Sleep(1);
+        }
+        Snapshot accurate=coarse;
+        if(!details->Promote(accurate) || accurate->size()!=fixture::Facade::kTotal)return false;
+        float plain[4]{},fine[4]{};
+        std::vector<unsigned short> before,after;
+        const auto draw=[&](const Snapshot& source,float* p,std::vector<unsigned short>& shade) {
+            return render(source->data(),static_cast<unsigned>(source->size()),10.f,nullptr,0,source) && pixel(p,&shade);
+        };
+        if(!draw(coarse,plain,before) || !draw(accurate,fine,after))return false;
+        unsigned gained=0,lost=0;
+        for(std::size_t i=0;i<before.size();++i) {
+            gained+=after[i]>before[i];
+            lost+=after[i]<before[i];
+        }
+        std::printf("DXR indexed: %zu -> %zu triangles, gained %u, lost %u, opening %.5f -> %.5f\n",
+            coarse->size(),accurate->size(),gained,lost,plain[3],fine[3]);
+        return gained>3000 && !lost && plain[3]==0.f && fine[3]==0.f;
     }
     bool denseShadow() {
         using namespace crew::gpufx::worldgeo;
@@ -189,6 +238,8 @@ struct Runner {
         if(!render(nullptr,0,10.f,crowd.data(),kMaxInstances) || !pixel(verify) || verify[3]!=clear[3])return 22;
         std::printf("DXR: last of %u instances shadow %.5f, moved %.5f\n",kMaxInstances,actorShadow,verify[3]);
         if(!denseShadow())return 25;
+        if(!indexedShadow())return 26;
+        if(!sparseSamples())return 27;
         camera.environment[3]=1.f;
         float covered[4]{};
         if(!render(box,2) || !pixel(covered) || covered[0]!=blocked[0])return 9;

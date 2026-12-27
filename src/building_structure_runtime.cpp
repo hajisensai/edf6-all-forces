@@ -45,6 +45,7 @@
 #include "thermal_models.h"
 #include "streamworld.h"
 #include "gpufx/gpufx_world_mesh.h"
+#include "gpufx/gpufx_world_detail_worker.h"
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
@@ -1141,7 +1142,7 @@ bool RayDescriptor(const Byte* rec,gpufx::worldgeo::PartFrame& part,wchar_t (&na
     }
     return part.Normalize() && gpufx::worldgeo::ListName(reinterpret_cast<const wchar_t*>(descriptor+filename),name);
 }
-void RayBuildings(Vec3 eye,gpufx::worldgeo::Mesh& out) {
+void RayBuildings(Vec3 eye,gpufx::worldgeo::Mesh& out,gpufx::worldgeo::DetailPlan& detail) {
     namespace geo=gpufx::worldgeo;
     const auto map=currentMap();
     const auto available=geo::PartBudget(out.size());
@@ -1193,9 +1194,11 @@ void RayBuildings(Vec3 eye,gpufx::worldgeo::Mesh& out) {
             geo::PartFrame frame{};wchar_t name[128]{};
             if(!RayDescriptor(e.native[k],frame,name))return false;
             const auto it=src->names.find(name);
+            const auto begin=out.size();
             if(it==src->names.end() ||
                !geo::ExactPart(it->second,frame,geo::MeshEnvelope(*src,name,frame,found.model->parts[k]),
                                transform,move,eye,out,limit))return false;
+            if(!move)detail.Include(src,name,it->second,frame,transform,out.size()-begin);
             if(streamed.model)++dynamic;
             ++exact;return true;
         };
@@ -1318,16 +1321,30 @@ void gpufx::worldgeo::CollectActors(const float* position,Actors& result) {
     }
 }
 
-void gpufx::worldgeo::Append(const float* eye,Mesh& out) noexcept {
-    if(!eye || !Finite(Point(eye)) || out.size()>=rays::kMaxExtra || !image)return;
+void gpufx::worldgeo::Append(const float* eye,const std::shared_ptr<Mesh>& base,Details& details) noexcept {
+    if(!base || !eye || !Finite(Point(eye)) || base->size()>=rays::kMaxExtra || !image) {
+        details.reset();return;
+    }
+    auto& out=*base;
     const auto before=out.size();
     try {
+        DetailPlan plan;
         AppendStreamTerrain(Point(eye),out);
         AppendTerrain(Point(eye),out,out.size()+NativeGroundBudget(out.size()));
-        if(ready.load() && currentMap && BuildingModeInEffect())RayBuildings(Point(eye),out);
+        if(ready.load() && currentMap && BuildingModeInEffect())RayBuildings(Point(eye),out,plan);
+        Refine(base,std::move(plan),details,DetailWork::Start);
+        if(details && details->applied && Cfg().debug) {
+            static ULONGLONG last=0;
+            const auto now=GameMs();
+            if(!last || now<last || now-last>=5000) {
+                last=now;
+                Log("GPUFX DXR indexed parts=%zu base=%zu appended=%zu requested=%zu",
+                    details->plan->parts.size(),details->baseCount,out.size()-details->baseCount,details->plan->wanted);
+            }
+        }
     } catch(...) {
         // Preserve the caller's already completed close-range survey.
-        out.resize(before);
+        details.reset();out.resize(before);
     }
 }
 

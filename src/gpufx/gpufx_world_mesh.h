@@ -47,9 +47,34 @@ struct Bounds {
     }
 };
 
+// The load-time selector and the deferred full-resolution pass must use
+// identical strip parity, restart and list semantics. A callback may stop
+// after its quota. A malformed index never gets dereferenced.
+template<class Visit>
+bool WalkFaces(const std::vector<Vec3>& vertices,const std::uint16_t* indices,std::size_t n,bool strip,
+               Visit visit,std::size_t* steps=nullptr) {
+    if(!indices || n<3 || (!strip && n%3!=0))return false;
+    std::size_t start=0;
+    for(std::size_t i=2;i<n;i+=strip ? 1 : 3) {
+        if(steps) {if(!*steps)return true;--*steps;}
+        unsigned a=indices[i-2],b=indices[i-1],c=indices[i];
+        if(strip && (a==0xffffu || b==0xffffu || c==0xffffu)) {
+            start=c==0xffffu ? i+1 : b==0xffffu ? i : i-1;continue;
+        }
+        if(a>=vertices.size() || b>=vertices.size() || c>=vertices.size())return false;
+        if(a==b || a==c || b==c)continue;
+        if(strip && (i-start)%2!=0)std::swap(a,b);
+        const auto x=vertices[a],y=vertices[b],z=vertices[c];
+        if(!Finite(x) || !Finite(y) || !Finite(z))return false;
+        if(!visit(x,y,z))return true;
+    }
+    return true;
+}
+
 struct Surface {
     Bounds bounds;
     std::vector<Facet> faces;
+    std::uint32_t sourceFaces=0;
     bool invalid=false;
     void Offer(const Facet& f) {
         if(!(f.weight>=kMinWeight) || !std::isfinite(f.weight))return;
@@ -69,23 +94,14 @@ struct Surface {
     // Both triangles and strips with restart markers. The tracked bounds
     // include even subthreshold faces so validation is independent of LOD.
     bool Add(const std::vector<Vec3>& vertices,const std::uint16_t* indices,std::size_t n,bool strip) {
-        if(!indices || n<3 || (!strip && n%3!=0))return false;
-        std::size_t start=0;
-        for(std::size_t i=2;i<n;i+=strip ? 1 : 3) {
-            unsigned a=indices[i-2],b=indices[i-1],c=indices[i];
-            if(strip && (a==0xffffu || b==0xffffu || c==0xffffu)) {
-                start=c==0xffffu ? i+1 : b==0xffffu ? i : i-1;continue;
-            }
-            if(a>=vertices.size() || b>=vertices.size() || c>=vertices.size())return false;
-            if(a==b || a==c || b==c)continue;
-            if(strip && (i-start)%2!=0)std::swap(a,b);
-            const auto x=vertices[a],y=vertices[b],z=vertices[c];
-            if(!Finite(x) || !Finite(y) || !Finite(z))return false;
+        return WalkFaces(vertices,indices,n,strip,[&](Vec3 x,Vec3 y,Vec3 z) {
             bounds.Add(x);bounds.Add(y);bounds.Add(z);
             const Vec3 normal=Cross(y-x,z-x);
-            Offer({x,y,z,Dot(normal,normal)});
-        }
-        return true;
+            const auto weight=Dot(normal,normal);
+            if(weight>1.e-6f && std::isfinite(weight))++sourceFaces;
+            Offer({x,y,z,weight});
+            return true;
+        });
     }
 };
 

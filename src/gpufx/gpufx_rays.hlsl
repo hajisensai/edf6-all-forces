@@ -137,15 +137,21 @@ void Trace(uint3 id:SV_DispatchThreadID) {
             float2 disc=float2(s&1 ? 1:-1,s&2 ? 1:-1)*.0065;
             shade+=Blocked(origin,normalize(Sun.xyz+disc.x*tangent+disc.y*bitangent),650) ? .25 : 0;
         }
-        // Refine penumbrae only. Preserve the four primary directions
-        // and add four interleaved samples on the same solar disk.
-        if(shade>0 && shade<1) {
+        // The corners can unanimously miss a thin rail (or unanimously
+        // cover a narrow opening). Probe the centre on nearby receivers.
+        // Keep the old four/eight directions on ordinary penumbrae.
+        bool unanimous=shade==0 || shade==1;
+        float centre=shade;
+        if(unanimous && depth<160)
+            centre=Blocked(origin,Sun.xyz,650) ? 1 : 0;
+        if(!unanimous || centre!=shade) {
             float extra=0;
             [unroll] for(int j=0;j<4;++j) {
                 float3 axis=(j&1) ? tangent : bitangent;
-                extra+=Blocked(origin,normalize(Sun.xyz+((j&2) ? .00919 : -.00919)*axis),650) ? .25 : 0;
+                float radius=unanimous ? .004595 : .00919;
+                extra+=Blocked(origin,normalize(Sun.xyz+((j&2) ? radius : -radius)*axis),650) ? .25 : 0;
             }
-            shade=.5*(shade+extra);
+            shade=unanimous ? (4*(shade+extra)+centre)/9 : .5*(shade+extra);
         }
         shade*=saturate(Sun.w)*smoothstep(0,.35,cosine)*.28;
     }
@@ -156,10 +162,12 @@ void Trace(uint3 id:SV_DispatchThreadID) {
     if(depth<550) {
         // Two stable hemisphere directions. Hit radiance is the opaque world,
         // never our previous result; no recursive feedback or moving noise.
+        float nearest=48,farthest=0;
         [unroll] for(int s=0;s<2;++s) {
             float3 dir=normalize(n+.92*(s ? basis : -basis)+.52*(s ? -other : other));
             float hit;
             float3 flux=Radiance(origin,dir,48,hit);
+            nearest=min(nearest,hit);farthest=max(farthest,hit);
             float weight=saturate(1-hit/48);
             shadow+=.052*weight;
             tint+=flux*weight;
@@ -171,12 +179,36 @@ void Trace(uint3 id:SV_DispatchThreadID) {
                 float3 dir=normalize(n+.52*(j ? basis : -basis)+.92*(j ? other : -other));
                 float hit;
                 float3 flux=Radiance(origin,dir,48,hit);
+                nearest=min(nearest,hit);farthest=max(farthest,hit);
                 float weight=saturate(1-hit/48);
                 shadow+=.052*weight;
                 tint+=flux*weight;
             }
-            shadow*=.5;
-            tint*=.5;
+            // The four directions above lie on one ring. Look through
+            // the centre as well, then fill the angular gaps only where
+            // the hit distances reveal an edge or isolated geometry.
+            float normalHit;
+            float3 normalLight=Radiance(origin,n,48,normalHit);
+            float normalWeight=saturate(1-normalHit/48);
+            shadow+=.052*normalWeight;
+            tint+=normalLight*normalWeight;
+            float count=5;
+            if(max(farthest,normalHit)-min(nearest,normalHit)>4.8) {
+                [unroll] for(int k=0;k<4;++k) {
+                    float3 tangent=(k&1) ? other : basis;
+                    float3 side=(k&1) ? -basis : other;
+                    float3 arc=1.018234*tangent+.282843*side;
+                    float3 dir=normalize(n+((k&2) ? arc : -arc));
+                    float hit;
+                    float3 flux=Radiance(origin,dir,48,hit);
+                    float weight=saturate(1-hit/48);
+                    shadow+=.052*weight;
+                    tint+=flux*weight;
+                }
+                count+=4;
+            }
+            shadow*=2/count;
+            tint*=2/count;
         }
         tint*=.095*sqrt(saturate(Surface[at].rgb));
         // An area emitter at a blast's ground contact. Occlusion includes

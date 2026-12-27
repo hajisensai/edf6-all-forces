@@ -8,11 +8,12 @@ struct LocalWeather {
         boundary::Environment weather;
         float pos[3]{};
         std::shared_ptr<const Occluders> geometry;
+        worldgeo::Details details;
         std::shared_ptr<const worldgeo::Actors> actors;
         float rebuilt=-1;
         worldgeo::Focus focus{};
         void Forget() noexcept {
-            survey.Clear();geometry.reset();actors.reset();weather={};mask={};rebuilt=-1;focus={};
+            survey.Clear();geometry.reset();details.reset();actors.reset();weather={};mask={};rebuilt=-1;focus={};
         }
         void Follow(const unsigned char* human,const float* next) noexcept {
             const worldgeo::Focus incoming{human,At<const void*>(human,edf::kSelfCtrl)};
@@ -28,11 +29,11 @@ struct LocalWeather {
         ambient.MoveOrigin(delta);
         for(auto& e:nearField) {
             e.survey.MoveOrigin(delta);e.mask.MoveOrigin(delta);AddOffset(e.pos,delta);
-            e.geometry.reset();e.actors.reset();e.rebuilt=-1;
+            e.geometry.reset();e.details.reset();e.actors.reset();e.rebuilt=-1;
         }
     }
     void Broken(const float* p) noexcept {
-        for(auto& e:nearField){e.survey.Invalidate(p,24.f);e.rebuilt=-1;}
+        for(auto& e:nearField){e.survey.Invalidate(p,24.f);e.details.reset();e.rebuilt=-1;}
     }
     // A warm static survey usually has the same size as its predecessor.
     // Avoid repeatedly copying the whole mesh during geometric growth.
@@ -79,9 +80,10 @@ struct LocalWeather {
             e.weather=e.survey.Build(e.pos,now,flow,e.mask,mesh.get());
             e.mask.Open(ambient.windows[i]);
             if(mesh) {
-                worldgeo::Append(e.pos,*mesh);
+                worldgeo::Append(e.pos,mesh,e.details);
                 e.geometry=std::move(mesh);e.rebuilt=now;
             }
+            if(rayTracing && e.details)e.details->Promote(e.geometry);
             // Fast movers use fresh bone poses. Do not recapture, copy or
             // rebuild the static terrain when one vehicle changes course.
             e.actors.reset();
@@ -89,7 +91,7 @@ struct LocalWeather {
                 auto poses=std::make_shared<worldgeo::Actors>();
                 worldgeo::CollectActors(e.pos,*poses);
                 if(!poses->empty())e.actors=std::move(poses);
-            } else e.geometry.reset();
+            } else {e.geometry.reset();e.details.reset();}
         }
         if(count==1 && nearField[1].focus.human)nearField[1].Forget();
     }

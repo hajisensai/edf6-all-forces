@@ -4,6 +4,7 @@
 #include "gpufx/gpufx_world_actors.h"
 #include "gpufx/gpufx_stream_ground.h"
 #include "gpufx/gpufx_world_mesh.h"
+#include "gpufx_detail_fixture.h"
 #include "gpufx/gpufx_boundary.h"
 #include "map_wind_runtime.h"
 #include "terrain_destruct_logic.h"
@@ -64,8 +65,9 @@ namespace crew::gpufx {
 void worldgeo::CollectActors(const float* eye,Actors& out) {
     rays::Actor item{};std::memcpy(item.centre,eye,sizeof(item.centre));out.push_back(item);
 }
-void worldgeo::Append(const float* eye,Mesh& out) noexcept {
-    rays::Triangle item{};std::memcpy(item.a,eye,sizeof(item.a));out.push_back(item);
+void worldgeo::Append(const float* eye,const std::shared_ptr<Mesh>& base,Details& details) noexcept {
+    details.reset();
+    rays::Triangle item{};std::memcpy(item.a,eye,sizeof(item.a));base->push_back(item);
 }
 namespace fixture {
 struct Player {const void* control;float position[3];};
@@ -498,6 +500,111 @@ void IndexedModel() {
     constexpr std::uint16_t degenerate[]={3,3,3,3,0xffff};
     CHECK(none.Add(points,degenerate,std::size(degenerate),true) && none.faces.empty());
 }
+void IndexedRefinement() {
+    using crew::gpufx::worldgeo::fixture::Facade;
+    static_assert(sizeof(Facet)==40); // unchanged stream-pack storage accounting
+    Facade wall;
+    CHECK(wall.Build());
+    const auto original=wall.owner->physical.at(L"facade");
+    const auto finish=[](const Details& ticket,const std::shared_ptr<Mesh>& base) {
+        CompleteDetail(ticket,base);return true;
+    };
+    for(float range:{0.f,180.f,320.f}) {
+        auto base=std::make_shared<Mesh>();
+        DetailPlan plan;
+        CHECK(wall.Place(*base,plan,0,{0,0,-range}));
+        const unsigned primary=range<100.f ? 96u : range<220.f ? 48u : 24u;
+        CHECK(base->size()==primary && plan.wanted==Facade::kTotal-primary);
+        Details details;
+        Refine(base,std::move(plan),details,finish);
+        CHECK(details && details->ready.load());
+        std::shared_ptr<const Mesh> current=base;
+        CHECK(details->Promote(current) && !details->Promote(current));
+        CHECK(current->size()==Facade::kTotal && base->size()==primary);
+        CHECK(!std::memcmp(base->data(),current->data(),base->size()*sizeof(base->front())));
+        unsigned frame=0;
+        for(const auto& t:*current)if(t.a[0]>0) {
+            const float x=(t.a[0]+t.b[0]+t.c[0])/3.f;
+            const float y=(t.a[1]+t.b[1]+t.c[1])/3.f;
+            CHECK(std::abs(x-9.f)>.5f || std::abs(y)>.5f);
+            ++frame;
+        }
+        CHECK(frame==Facade::kFrame);
+        // A new terrain sample may change the base, even when all the
+        // static parts stayed exactly where they were.
+        auto next=std::make_shared<Mesh>();
+        DetailPlan same;
+        CHECK(wall.Place(*next,same,0,{0,0,-range}));
+        next->front().albedo[2]=.83f;
+        Refine(next,std::move(same),details,[](const auto&,const auto&){return false;});
+        CHECK(details && details->applied && next->size()==Facade::kTotal);
+        CHECK(next->front().albedo[2]==.83f);
+        auto moved=std::make_shared<Mesh>();
+        DetailPlan changed;
+        CHECK(wall.Place(*moved,changed,5.f,{0,0,-range}));
+        Refine(moved,std::move(changed),details,[](const auto&,const auto&){return false;});
+        CHECK(!details && moved->size()==primary);
+    }
+    // A held result must not replace a different eye or newly destroyed
+    // building. The actor, the model and its native owner can be gone.
+    Details deferred,view;
+    auto base=std::make_shared<Mesh>();
+    DetailPlan first;
+    CHECK(wall.Place(*base,first));
+    Refine(base,std::move(first),view,[&](const Details& ticket,const auto&){deferred=ticket;return true;});
+    std::shared_ptr<const Mesh> current=base;
+    CHECK(view && !view->Promote(current));
+    auto later=std::make_shared<Mesh>();
+    Refine(later,{},view,finish);
+    CHECK(!view);
+    CompleteDetail(deferred,base);
+    CHECK(!view && current==base && deferred->resolved && deferred->resolved->size()==Facade::kTotal);
+    // The last ten spare triangles are shared, without disturbing either
+    // base representation or the measured terrain.
+    auto full=std::make_shared<Mesh>(crew::gpufx::rays::kMaxExtra-2*Facade::kWing-10);
+    DetailPlan capped;
+    CHECK(wall.Place(*full,capped) && wall.Place(*full,capped,10));
+    const auto before=full->size();
+    const auto complete=capped.Build(*full);
+    CHECK(complete && complete->size()==crew::gpufx::rays::kMaxExtra);
+    CHECK(!std::memcmp(complete->data(),full->data(),before*sizeof(full->front())));
+    unsigned left=0,right=0;
+    for(auto i=before;i<complete->size();++i) {
+        left+=complete->at(i).a[0]<12;
+        right+=complete->at(i).a[0]>16;
+    }
+    CHECK(left==5 && right==5);
+    const auto& restored=wall.owner->physical.at(L"facade");
+    CHECK(restored.size()==original.size());
+    for(unsigned i=0;i<original.size();++i) {
+        CHECK(restored[i].indices==original[i].indices && restored[i].strip==original[i].strip);
+        CHECK(restored[i].vertices.size()==original[i].vertices.size() &&
+              !std::memcmp(restored[i].vertices.data(),original[i].vertices.data(),original[i].vertices.size()*sizeof(Vec3)));
+    }
+    // Repeated source triangles have independent original ordinals.
+    // Only the 96 actually submitted copies are suppressed on replay.
+    auto duplicate=std::make_shared<Shapes>();
+    auto& piece=duplicate->physical[L"tiles"].emplace_back();
+    for(unsigned i=0;i<100;++i)Facade::Tile(piece,-5,2,1);
+    auto& skin=duplicate->names[L"tiles"];
+    CHECK(skin.Add(piece.vertices,piece.indices.data(),piece.indices.size(),false));
+    skin.Finish();
+    CHECK(skin.faces.size()==kMeshFaces && skin.sourceFaces==200);
+    Mesh tiled;
+    const Placement at{{},buildingmotion::Orientation({})};
+    const buildingdata::Part tiles{{-5,2,2},{-4,3,2},{-4.5f,2.5f,2},1,1};
+    CHECK(ExactPart(skin,{},tiles,at,nullptr,{},tiled,1000));
+    DetailPlan repeated;
+    repeated.Include(duplicate,L"tiles",skin,{},at,tiled.size());
+    const auto all=repeated.Build(tiled);
+    CHECK(all && all->size()==200);
+    // An ambiguous or missing indexed resource must leave the existing
+    // low-detail geometry intact, never infer a closed wall.
+    wall.owner->physical.clear();
+    DetailPlan missing;
+    Mesh plain;
+    CHECK(wall.Place(plain,missing) && !missing.wanted && plain.size()==Facade::kWing);
+}
 void Bounded() {
     Surface a{},b{};
     a.bounds.Add({0,0,0});b.bounds.Add({1,0,0});
@@ -798,7 +905,7 @@ void Capture() {
 }
 } // namespace
 int main() {
-    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();StreamGround();Ground();IndexedModel();Bounded();ReadModelNames();Capture();
+    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();StreamGround();Ground();IndexedModel();IndexedRefinement();Bounded();ReadModelNames();Capture();
     std::printf("DXR world geometry: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;
 }
