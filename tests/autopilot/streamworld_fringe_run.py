@@ -3,6 +3,7 @@
 python tests/autopilot/streamworld_fringe_run.py build/fringe-tour --installed --rows 14,63,range:8,33,31,44,range:0
 python tests/autopilot/streamworld_fringe_run.py build/round-trip --installed --rows 14 --excursion --shots
 python tests/autopilot/streamworld_fringe_run.py --list --rows 14,edf41:1,range:8,place:shinjuku
+python tests/autopilot/streamworld_fringe_run.py build/fuji --crew build/Mods/Plugins/EDF6VehicleCrew.dll --rows range:0 --worldcover build/geo-local/EDF6VehicleCrew.worldcover.bin --ini EarthRange=1 --ini EarthLatitude=35.3606 --ini EarthLongitude=138.7274
 python tests/autopilot/streamworld_fringe_run.py build/place --crew build/Mods/Plugins/EDF6VehicleCrew.dll --rows place:shinjuku
 python tests/autopilot/streamworld_fringe_run.py build/rear --crew build/Mods/Plugins/EDF6VehicleCrew.dll --rows place:shinjuku --battle-engagement
 
@@ -38,6 +39,9 @@ MAP_PATH = re.compile(rb'app:/map/([a-z0-9_-]+)\.mac', re.I)
 ROW = re.compile(r'(?:(range|edf41|edf41mp01|edf41mp02|edf5):)?([0-9]{1,5})')
 PLACE = re.compile(r'place:([a-z0-9_]{1,31})')
 KEY = re.compile(r'[A-Za-z0-9_-]+/[A-Za-z0-9_-]+')
+WORLDCOVER = 'Plugins/EDF6VehicleCrew.worldcover.bin'
+COVER_LOG = re.compile(r'STREAMWORLD WorldCover ready=([01]) class=(-?\d+) lat=([-\d.]+) lon=([-\d.]+) '
+                       r'resolved=(-?\d+) rgb=\((\d+),(\d+),(\d+)\)')
 
 
 def digest(path: Path) -> str | None:
@@ -48,6 +52,42 @@ def digest(path: Path) -> str | None:
         for chunk in iter(lambda: f.read(1024 * 1024), b''):
             sha.update(chunk)
     return sha.hexdigest()
+
+
+def stage_worldcover(source: Path, mods: Path, files: list[str]) -> dict:
+    """Queue the optional sidecar in the same reversible transaction as the DLL."""
+    import worldcover_cache as wc
+    source = source.resolve(strict=True)
+    if '=' in str(source):
+        raise ValueError('WorldCover source path contains the placement separator')
+    with source.open('rb') as src:
+        raw = src.read(wc.HEADER.size)
+    if len(raw) != wc.HEADER.size:
+        raise ValueError('truncated WorldCover header')
+    head = wc.HEADER.unpack(raw)
+    if (head[:5] != (b'EDWC', 1, wc.SIDE, wc.DENSITY, wc.SHEET) or not head[5] or
+            head[6] != wc.ENTRY.size or head[8] != wc.HEADER.size or head[9] != source.stat().st_size or
+            head[12:] != (2021,200)):
+        raise ValueError('unexpected WorldCover archive')
+    target = mods / WORLDCOVER
+    if any(item.partition('=')[2].replace(chr(92), '/').casefold()==WORLDCOVER.casefold() for item in files):
+        raise ValueError('the requested fixture already supplies a WorldCover archive')
+    info = dict(sha256=digest(source), tiles=head[5], before_sha256=digest(target))
+    if info['sha256'] is None:
+        raise FileNotFoundError(source)
+    if info['sha256'] != info['before_sha256']:
+        files.append(f'{source}={WORLDCOVER}')
+    return info
+
+
+def observe_worldcover(text: str, observed: dict, required: bool) -> None:
+    found = COVER_LOG.search(text)
+    if found:
+        observed['worldcover'] = dict(ready=bool(int(found[1])), raw_class=int(found[2]),
+                                      lat=float(found[3]), lon=float(found[4]), resolved=int(found[5]),
+                                      rgb=list(map(int,found.groups()[5:])))
+    if required and (not found or found[1] != '1'):
+        observed['problems'].append('the requested WorldCover archive was not opened by the Earth range')
 
 
 def names(data: bytes) -> list[str]:
@@ -279,6 +319,7 @@ def main() -> int:
     ap.add_argument('--shot-interval', default=8., type=float, help='seconds between captures, at least 1')
     ap.add_argument('--shots', action='store_true', help='off-screen captures of the game window only')
     ap.add_argument('--ini', action='append', default=[])
+    ap.add_argument('--worldcover', type=Path, help='temporarily mount an EDWC v1 land-cover archive and verify restoration')
     group = ap.add_mutually_exclusive_group()
     group.add_argument('--installed', action='store_true')
     group.add_argument('--crew', type=Path)
@@ -317,6 +358,8 @@ def main() -> int:
         ap.error('excursion requires a single offline mission')
     if args.crew and not args.crew.is_file():
         ap.error('missing crew DLL')
+    if args.worldcover and not args.worldcover.is_file():
+        ap.error('missing WorldCover archive')
     if args.stay < 8 or args.timeout < 10:
         ap.error('allow at least 8 s to observe two wind frames and 10 s to load')
     out = (args.out or args.output).resolve()
@@ -344,6 +387,10 @@ def main() -> int:
                     result['active_sha256'] = digest(plugin)
                     if result['active_sha256'] != result['crew_sha256']:
                         raise RuntimeError('active DLL differs from the requested build')
+                    if cover := result.get('worldcover'):
+                        cover['active_sha256'] = digest(mods / WORLDCOVER)
+                        if cover['active_sha256'] != cover['sha256']:
+                            raise RuntimeError('active WorldCover archive differs from the requested file')
                     for number, target in enumerate(result['targets']):
                         seen = 0
                         if number:
@@ -430,7 +477,12 @@ def main() -> int:
                             raise RuntimeError('observation interrupted')
                         data = read()
                         (out / f'{number:02d}-{target["map"]}.log').write_bytes(data)
-                        observed = analyze(data.decode('utf-8', 'replace'), target)
+                        text = data.decode('utf-8', 'replace')
+                        observed = analyze(text, target)
+                        if args.worldcover:
+                            earth = target['map'] == sw.RANGE_MAP and ('STREAMWORLD Earth range lat=' in text or
+                                    any(s.strip().lower() == 'earthrange=1' for s in args.ini))
+                            observe_worldcover(text,observed,earth)
                         result['entries'].append(dict(target=target, entered=entered, **observed))
                         print('verified' if not observed['problems'] else observed['problems'], flush=True)
                         with (out / 'vehiclecrew.log').open('ab') as f:
@@ -447,11 +499,13 @@ def main() -> int:
                     files.append(f'{args.crew.resolve()}=Plugins/EDF6VehicleCrew.dll')
                 elif not plugin.is_file():
                     raise FileNotFoundError(plugin)
+                if args.worldcover:
+                    result['worldcover'] = stage_worldcover(args.worldcover,mods,files)
                 result['crew_sha256'] = digest(args.crew or plugin)
                 result['source'] = 'installed' if args.installed else 'temporary'
                 paths = ['Plugins/EDF6VehicleCrew.ini', 'Plugins/EDF6VehicleCrew.dll',
                          *('Plugins/' + drive.NAME + ext for ext in (*drive.SESSION_EXTS, '.session.json')),
-                         *(item.partition('=')[2] for item in files)]
+                         *(item.partition('=')[2] for item in files), *((WORLDCOVER,) if args.worldcover else ())]
                 before = {key: digest(mods / key) for key in dict.fromkeys(paths)}
                 settings = ('Debug=1', *(('RangePlace=1',) if args.crossing else ()), 'GpuFxProbe=1', 'PerfProbe=0', 'WindSound=1',
                             'TerrainDestruction=1', 'StreamWorldProps=1', *args.ini,
@@ -472,6 +526,11 @@ def main() -> int:
                         f.write(tail)
                     if error := FAULT.search(tail.decode('utf-8', 'replace')):
                         result.setdefault('error', error[0])
+                if cover := result.get('worldcover'):
+                    cover['restored_sha256'] = digest(mods / WORLDCOVER)
+                    cover['restored'] = cover['restored_sha256'] == cover['before_sha256']
+                    if not cover['restored']:
+                        result.setdefault('error', 'the original WorldCover archive was not restored')
                 result['unrestored'] = [path for path, previous in before.items() if digest(mods / path) != previous]
                 result['game_running'] = bool(drive.game_pids())
                 result['placed_files_remaining'] = drive.anything_left(game)

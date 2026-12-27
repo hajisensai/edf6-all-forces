@@ -1063,6 +1063,53 @@ void IndexedGround() {
 // Compare incremental publication against independent fresh builds.
 // Include edits across the 128 m leaf edges, 1024 m block seams, raised
 // banks, overlapping blasts, a draped road and a water edge.
+// Each independently active site is supported by physical tiles. Check
+// the finite occupancy ceiling rather than counting one site per actor.
+void SectorPressure() {
+    struct Profile {int pool;bool core;};
+    for(const auto profile:{Profile{kSmallPoolSlots,false},Profile{kPoolSlots,true},Profile{kFleetPoolSlots,false}}) {
+        const int room=profile.pool-surface::kFarTiles;
+        const Window w{{0.,0.,0.},130148.,100.};
+        const Focus player{24590.,26628.,1536.,kPlayer};
+        const auto ring=BlocksFor(player);
+        const int fixed=static_cast<int>(ring.size())+(profile.core ? 16 : 0);
+        for(int side:{1,3}) {
+            const int count=(room-fixed)/(side*side);
+            std::vector<Slot> slots(room);
+            for(int traversal:{0,1,0}) {
+                std::set<BlockKey> pins;
+                std::vector<Focus> f{player};
+                std::vector<BlockKey> standing;
+                Occupancy present;
+                present.Add(w,player.x,player.z,true);
+                if(profile.core)AppendCore(f,pins,&standing);
+                for(int n=0;n<count;++n)for(int r=0;r<side;++r)for(int c=0;c<side;++c) {
+                    // Widely separated (8 km pitch), flip to another
+                    // district and return, semantically reusing every slot.
+                    const int bx=-118+8*(n%16)+c,bz=-116+8*(n/16)+r+traversal*140;
+                    for(int actor=0;actor<20;++actor)present.Add(w,(bx+.25)*kBlock+actor,(bz+.5)*kBlock,false);
+                }
+                present.Append(f,pins,standing);
+                Check(present.actors.size()==static_cast<std::size_t>(count*side*side+1),"contact cells deduplicate whole squads");
+                const auto r=Plan(f,slots,pins,{room,512.},&w);
+                ApplyOps(slots,r.ops);
+                Check(r.unmet.empty() && r.deferred.empty(),"the complete district fits with player ring and mission points");
+                for(const auto& k:standing)
+                    Check(std::any_of(slots.begin(),slots.end(),[&](const Slot& q){return q.used && q.key==k;}),
+                          "every current actor and mission spawn keeps its physical tile");
+                for(const auto& k:ring)
+                    Check(std::any_of(slots.begin(),slots.end(),[&](const Slot& q){return q.used && q.key==k;}),"player ring stays complete");
+            }
+            std::printf("residency  %d ground slots, %d reserved for player and script, %d disjoint %dx%d sites\n",
+                        room,fixed,count,side,side);
+        }
+        std::set<BlockKey> pins;
+        std::vector<Slot> slots;
+        for(int i=0;i<room;++i){const BlockKey k{-110+i,80};pins.insert(k);slots.push_back({true,k});}
+        const auto full=Plan({{500.,500.,0.,kFooting}},slots,pins,{room,512.},&w);
+        Check(full.ops.empty() && full.unmet.size()==1,"a full pool reports pressure without stealing any occupied floor");
+    }
+}
 void PublicationTests() {
     for(std::uint32_t gen=0;gen<256;++gen) {
         const auto id=(gen<<24u)|437u;
@@ -1176,6 +1223,7 @@ int main(int argc,char** argv) {
     EditsTests();
     IndexedGround();
     PublicationTests();
+    SectorPressure();
     Ring();
     PlanOrder();
     Impacts();

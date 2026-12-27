@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from unittest import mock
 
 import numpy as np
@@ -27,6 +28,7 @@ import geoproj  # noqa: E402
 import hires_format as hf  # noqa: E402
 import obj_model  # noqa: E402
 import worldhires_pack  # noqa: E402
+import worldcover_cache as wc  # noqa: E402
 import worldmap  # noqa: E402
 import streamworld as sw  # noqa: E402
 import worldsurface as ws  # noqa: E402
@@ -498,6 +500,66 @@ class Place(unittest.TestCase):
         self.assertTrue(all(len(v) == 0 for v in b.own))
 
 
+class CachedWorldCover(unittest.TestCase):
+    """No developer data required. Exercise sparse native TIFF blocks."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = os.path.join(tmp.name,wc.PACK)
+        self.north = 90*wc.DENSITY
+        self.width = 360*wc.DENSITY
+        self.codes = [10,20,30,40,50,60,70,80,90,95,100,0,201]
+        rows = [(0,10),(wc.SIDE,20),(wc.SHEET-160,30),(wc.SHEET,40),(self.width-160,50)]
+        credit = wc.CREDIT.encode("utf8")
+        start = wc.HEADER.size + len(rows)*wc.ENTRY.size + len(credit)
+        table,blocks = bytearray(),bytearray()
+        for x,code in rows:
+            data = bytearray([code])*wc.SIDE**2
+            if not x:
+                data[:len(self.codes)] = bytes(self.codes)
+            tile = zlib.compress(data)
+            table += wc.ENTRY.pack(x,self.north,start+len(blocks),len(tile),zlib.crc32(tile))
+            blocks += tile
+        head = wc.HEADER.pack(b"EDWC",1,wc.SIDE,wc.DENSITY,wc.SHEET,len(rows),wc.ENTRY.size,len(credit),
+                              wc.HEADER.size,start+len(blocks),zlib.crc32(table),zlib.crc32(credit),2021,200)
+        self.data = bytearray(head+table+credit+blocks)
+
+    def query(self,*xs):
+        with open(self.path,"wb") as dst:
+            dst.write(self.data)
+        coords = [(-.5/wc.DENSITY,(x+.5)/wc.DENSITY-180) for x in xs]
+        return run("worldclass",self.path,*(v for coord in coords for v in coord))
+
+    def test_all_codes_partial_tiff_edges_date_line_and_cold_cache(self):
+        row = self.query(*range(len(self.codes)),0,1023,1024,2048,35999,36000,self.width-1)
+        self.assertEqual(row.returncode,0,row.stdout)
+        pairs = [list(map(int,line.split())) for line in row.stdout.splitlines()]
+        expected = [ws.COVER_CLASS.get(code,-1) if code else -1 for code in self.codes]
+        expected += [ws.TREE,ws.TREE,ws.SHRUB,-1,ws.GRASS,ws.CROP,ws.BUILT]
+        self.assertEqual([a for a,_ in pairs],expected)
+        self.assertEqual(pairs[0][1],-1)
+        self.assertEqual(pairs[len(self.codes)][1],ws.TREE)
+        seam = run("worldclass",self.path,0,-180,0,180,"nan",0,91,0)
+        self.assertEqual([int(line.split()[0]) for line in seam.stdout.splitlines()],[ws.TREE,ws.TREE,-1,-1])
+
+    def test_directory_credit_and_payload_damage(self):
+        for i in (0,28,48,wc.HEADER.size,wc.HEADER.size+5*wc.ENTRY.size):
+            self.data[i] ^= 1
+            self.assertEqual(self.query(0).returncode,1)
+            self.data[i] ^= 1
+        self.data[-2] ^= 1
+        damaged = self.query(self.width-1,0,self.width-1)
+        self.assertEqual(damaged.returncode,0,damaged.stdout)
+        self.assertEqual([int(line.split()[0]) for line in damaged.stdout.splitlines()],[-1,ws.TREE,-1])
+
+    def test_footprint_excludes_tiff_padding(self):
+        full = wc.footprint(0,self.north)
+        clipped = wc.footprint(wc.SHEET-160,self.north)
+        self.assertAlmostEqual(clipped/full,160/wc.SIDE)
+        self.assertAlmostEqual(wc.footprint(0,self.north-wc.SHEET+35*wc.SIDE)/full,160/wc.SIDE,delta=.000001)
+
+
 class GeographicSurface(unittest.TestCase):
     """Optional native checks against the same EDWH / EDWM installed by the existing tools."""
     @classmethod
@@ -509,6 +571,7 @@ class GeographicSurface(unittest.TestCase):
         cls.height = os.path.join(folder, worldhires_pack.PACK_FILE)
         cls.picture = os.path.join(atlas, os.path.basename(worldmap.TILES_FILE))
         cls.cover = os.path.join(folder, "EDF6VehicleCrew.worldsurface.bin")
+        cls.raster = os.environ.get("EDF6_WORLDCOVER") or os.path.join(folder,wc.PACK)
         if not (os.path.isfile(cls.height) and os.path.isfile(cls.picture)):
             raise unittest.SkipTest("the paired global terrain and image archives are not installed")
 
@@ -519,9 +582,10 @@ class GeographicSurface(unittest.TestCase):
         self.assertEqual(len(rows),len(points))
         return rows
 
-    def track(self, origin, *points, cover=None):
+    def track(self, origin, *points, cover=None, raster=None):
         args = ("placetrack",origin) if isinstance(origin,str) else ("earthtrack",*origin)
-        row = run(args[0],self.height,self.picture,cover or self.cover,*args[1:],
+        extra = [raster] if raster else []
+        row = run(args[0],self.height,self.picture,cover or self.cover,*extra,*args[1:],
                   *(v for pt in points for v in pt))
         self.assertEqual(row.returncode,0,row.stdout)
         rows = [[float(v) for v in line.split()] for line in row.stdout.splitlines()]
@@ -529,6 +593,48 @@ class GeographicSurface(unittest.TestCase):
         for rec in rows:
             self.assertLess(abs(rec[4]-rec[5]),.032,rec)
         return rows
+
+    def test_optional_native_land_cover_matches_separate_zlib_reader(self):
+        if not os.path.isfile(self.raster):
+            self.skipTest("no optional native WorldCover tiles")
+        coords,expected = [],[]
+        with open(self.raster,"rb") as src:
+            head = wc.HEADER.unpack(src.read(wc.HEADER.size))
+            entries = list(wc.ENTRY.iter_unpack(src.read(head[5]*wc.ENTRY.size)))
+            note = json.loads(src.read(head[7]))
+            self.assertEqual(len(entries),note["tiles"])
+            self.assertIn("CC BY 4.0",note["attribution"])
+            self.assertAlmostEqual(sum(wc.footprint(x,y) for x,y,*_ in entries),note["footprint_km2"],delta=.00051)
+            # Sample selected tiles. Never materialise a complete TIFF.
+            for x,y,pos,size,crc in entries[::max(1,len(entries)//28)]:
+                src.seek(pos)
+                packed = src.read(size)
+                self.assertEqual(zlib.crc32(packed),crc)
+                data = zlib.decompress(packed)
+                w,h = (min(wc.SIDE,wc.SHEET-a%wc.SHEET) for a in (x,y))
+                for i,j in ((0,0),(w//2,h//2),(w-1,h-1)):
+                    code = data[j*wc.SIDE+i]
+                    expected.append(ws.COVER_CLASS.get(code,-1) if code else -1)
+                    coords.extend((90-(y+j+.5)/wc.DENSITY,(x+i+.5)/wc.DENSITY-180))
+        result = run("worldclass",self.raster,*coords)
+        self.assertEqual(result.returncode,0,result.stdout)
+        self.assertEqual([int(line.split()[0]) for line in result.stdout.splitlines()],expected)
+
+    def test_optional_worldcover_does_not_move_terrain_or_replace_local_roads(self):
+        if not (os.path.isfile(self.raster) and os.path.isfile(self.cover)):
+            self.skipTest("no native WorldCover and EDWS pair")
+        points = [(x,0,x,0) for x in range(-16384,16385,1024)]
+        extended = self.track((35.3606,138.7274),*points,raster=self.raster)
+        old = self.track((35.3606,138.7274),*points)
+        self.assertTrue(any(a[11]>=0 and b[11]<0 for a,b in zip(extended,old)))
+        for a,b in zip(extended,old):
+            self.assertEqual(a[:6],b[:6])
+            self.assertEqual(a[7:11],b[7:11])
+            if b[11]>=0:
+                self.assertEqual(a[11],b[11])
+        # OSM's authored asphalt outranks WorldCover's urban pixel.
+        road, = self.track((35.17,136.908),(0,0,0,0),raster=self.raster)
+        self.assertEqual(road[6],ws.ASPHALT)
 
     def test_prague_transition_uses_one_weight_for_two_native_grids_and_photos(self) -> None:
         from functools import lru_cache

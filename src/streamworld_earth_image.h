@@ -56,13 +56,14 @@ public:
         inline static thread_local unsigned depth_=0;
         inline static thread_local Release pending_=nullptr;
     };
+    using LandClass=std::function<int(double,double,bool)>;
     using Read=std::function<bool(std::uint64_t,std::size_t,unsigned char*)>;
     using Decode=bool(*)(const unsigned char*,std::size_t,unsigned,unsigned,unsigned,unsigned,std::vector<std::uint32_t>&);
     static constexpr unsigned kSide=1350,kCols=64,kRows=32,kPixels=kSide*kCols,kLines=kSide*kRows;
     static constexpr unsigned kFirst=1+2+8+32+128+512,kAll=kFirst+kCols*kRows;
     static constexpr unsigned kHeader=16,kTable=kAll*12;
     static std::shared_ptr<const EarthImage> Open(const Read& read,std::uint64_t bytes,Decode decode,
-                                                  std::shared_ptr<const EarthCover> cover={}) {
+                                                  std::shared_ptr<const EarthCover> cover={},LandClass land={}) {
         unsigned char head[kHeader]{};
         if(!read || !decode || bytes<kHeader+kTable || !read(0,kHeader,head) ||
            std::memcmp(head,"EDWM",4) || U32(head+4)!=1 || U32(head+8)!=kSide || U32(head+12)!=7)return {};
@@ -79,6 +80,7 @@ public:
             if(i>=kFirst)result->tiles_[i-kFirst]={offs,len};
         }
         result->read_=read;result->decode_=decode;result->cover_=std::move(cover);
+        result->land_=std::move(land);
         result->serial_=next_.fetch_add(1,std::memory_order_relaxed)+1;
         return result;
     }
@@ -123,6 +125,8 @@ public:
     bool DecodeSheet(const std::vector<unsigned char>& bytes,std::vector<std::uint32_t>& pixels) const {
         return decode_ && decode_(bytes.data(),bytes.size(),512,512,0,512,pixels) && pixels.size()==512u*512u;
     }
+    bool HasWorldCover() const noexcept {return bool(land_);}
+    int WorldClass(double lat,double lon,bool io) const noexcept {return land_ ? land_(lat,lon,io) : -1;}
     const EarthCover* Cover() const noexcept {return cover_.get();}
     unsigned Decoded() const noexcept {return decoded_.load(std::memory_order_relaxed);}
 private:
@@ -149,6 +153,7 @@ private:
     Read read_;
     Decode decode_=nullptr;
     std::shared_ptr<const EarthCover> cover_;
+    LandClass land_;
     static std::uint32_t U32(const unsigned char* d) noexcept {
         return d[0]|(std::uint32_t(d[1])<<8)|(std::uint32_t(d[2])<<16)|(std::uint32_t(d[3])<<24);
     }

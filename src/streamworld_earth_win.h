@@ -72,11 +72,22 @@ inline std::shared_ptr<const EarthCover> OpenCoverFile(const wchar_t* path) noex
                                              file->Size());
     } catch(...) {return {};}
 }
-inline std::shared_ptr<const EarthImage> OpenImageFile(const wchar_t* path,const wchar_t* cover=nullptr) noexcept {
+inline EarthImage::LandClass OpenWorldCover(const wchar_t* path) noexcept {
+    if(!path)return {};
+    try {
+        const auto file=std::make_shared<image_detail::File>(path);
+        const auto atlas=surface::WorldCover::Open(
+            [file](std::uint64_t off,std::size_t n,unsigned char* p){return file->Read(off,n,p);},file->Size());
+        if(atlas)return [atlas](double lat,double lon,bool io){return atlas->ClassAt(lat,lon,io);};
+    } catch(...) {}
+    return {};
+}
+inline std::shared_ptr<const EarthImage> OpenImageFile(const wchar_t* path,const wchar_t* cover=nullptr,
+                                                       const wchar_t* raster=nullptr) noexcept {
     try {
         const auto file=std::make_shared<image_detail::File>(path);
         return EarthImage::Open([file](std::uint64_t off,std::size_t n,unsigned char* p){return file->Read(off,n,p);},
-                                file->Size(),&image_detail::Decode,OpenCoverFile(cover));
+                                file->Size(),&image_detail::Decode,OpenCoverFile(cover),OpenWorldCover(raster));
     } catch(...) {return {};}
 }
 inline std::shared_ptr<const EarthImage> OpenImagery(const std::wstring& heightPack) noexcept {
@@ -84,7 +95,8 @@ inline std::shared_ptr<const EarthImage> OpenImagery(const std::wstring& heightP
         const auto separator=heightPack.find_last_of(L"\\/");
         const auto dir=heightPack.substr(0,separator==std::wstring::npos ? 0 : separator+1);
         return OpenImageFile((dir+L"EDF6VehicleCrew.worldmap.bin").c_str(),
-                             (dir+L"EDF6VehicleCrew.worldsurface.bin").c_str());
+                             (dir+L"EDF6VehicleCrew.worldsurface.bin").c_str(),
+                             (dir+L"EDF6VehicleCrew.worldcover.bin").c_str());
     } catch(...) {return {};}
 }
 } // namespace crew::streamworld::site

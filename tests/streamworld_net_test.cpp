@@ -7,6 +7,7 @@
 // the block state events (one sequence with the digs, a guest's report numbered by the host, a late peer, a lost one repaired
 // by the hash round, a block's replay order, a new run clearing them, the wire's refusals).
 #include "streamworld_net.h"
+#include "streamworld_props_logic.h"
 
 #include <cstdio>
 #include <deque>
@@ -66,12 +67,12 @@ private:
     }
 };
 
-std::vector<Machine*> all;
+std::vector<Machine*> machines;
 void Deliver() {
     while(!wires.empty()) {
         Wire w=std::move(wires.front());
         wires.pop_front();
-        for(Machine* m:all)if(m->id_==w.to)m->room.Receive(w.from,w.bytes.data(),w.bytes.size());
+        for(Machine* m:machines)if(m->id_==w.to)m->room.Receive(w.from,w.bytes.data(),w.bytes.size());
     }
 }
 bool Agree(const Machine& a,const Machine& b) {
@@ -117,7 +118,7 @@ int main() {
     }
     Machine host(1,true),g1(2,false),g2(3,false);
     host.peers={2};
-    all={&host,&g1,&g2};
+    machines={&host,&g1,&g2};
     host.room.Start(100);
     g1.room.Start(0);
     Deliver();
@@ -153,7 +154,7 @@ int main() {
         occupied.Add(window,4190,-4150,true);
         occupied.Add(window,100,-50,false);
         const double expected=SurfaceY(host.game,kRangeOriginY,100,-50);
-        for(auto* m:all) {
+        for(auto* m:machines) {
             std::vector<Focus> f{{m==&host ? -4310.0 : 4190.0,m==&host ? 4200.0 : -4150.0,1536.0,kPlayer}};
             std::set<BlockKey> keep;
             std::vector<BlockKey> urgent;
@@ -282,7 +283,7 @@ int main() {
         CHECK(g1.states.size()==3 && g1.states.count(5) && g1.room.States().size()==host.room.States().size());
         // a late peer gets them with the table
         Machine g3(4,false);
-        all.push_back(&g3);
+        machines.push_back(&g3);
         host.peers={2,3,4};
         g3.room.Start(0);
         Deliver();
@@ -290,7 +291,7 @@ int main() {
         // a new run clears them
         host.room.Start(9);
         CHECK(host.states.empty() && host.cleared>=1 && host.room.States().empty());
-        all.pop_back();
+        machines.pop_back();
     }
     // A big-world mission (tools/bigworld_mission.py): the host's script makes its enemies at a site while the players are
     // spread over the place, one of them joining late, and a machine whose place data is another build's.
@@ -298,7 +299,7 @@ int main() {
         Machine h(11,true),a(12,false),b(13,false),other(14,false);
         a.hostPeer=b.hostPeer=other.hostPeer=11;
         other.data=kData^0xFF;
-        all={&h,&a,&b,&other};
+        machines={&h,&a,&b,&other};
         h.peers={12};
         h.room.Start(500);a.room.Start(0);
         h.room.HashRound();
@@ -353,12 +354,71 @@ int main() {
             CHECK(SurfaceY(three[m]->game,kRangeOriginY,site[0],site[1])==SurfaceY(h.game,kRangeOriginY,site[0],site[1]));
             CHECK(three[m]->room.StatesIn(BlockOf(site[0],site[1])).size()==1);
         }
-        all.clear();
+        machines.clear();
+    }
+    // One shot at each of 64 unresident districts. No actor stands
+    // there and the local test pool has just one slot. Transfer all
+    // terrain and building state, then force unloading on every visit.
+    {
+        namespace props=crew::swprops;
+        Machine h(1,true),guest(2,false),late(3,false);
+        machines={&h,&guest,&late};
+        h.room.Start(531);
+        h.peers={2};guest.room.Start(0);h.room.HashRound();Deliver();
+        CHECK(h.room.Shift({1,36864.,0.,0}) && h.room.Shift({2,90112.,0.,92}) &&
+              h.room.Shift({3,122880.,0.,124}));
+        Deliver();
+        constexpr int n=64;
+        std::vector<FarShell> hits;
+        for(int i=0;i<n;++i) {
+            const double x=(3.+i%8*31)*kBlock+120.,z=(i/8*30.-108.)*kBlock+60.;
+            FarShell shot{x,z,16.,3.,900,0.,35.f,terraindig::kBreakBuilding};
+            hits.push_back(shot);
+            CHECK(h.room.Dig(0,x,z,shot.radius,shot.depth)!=0);
+            props::StateEvent building{};
+            building.id=5000u+i;
+            CHECK(props::BlastState(shot,{},100.f,building));
+            unsigned char payload[props::kEventDataBytes];
+            props::EncodeEventData(building,payload);
+            CHECK(h.room.PostState(StateChannel::objects,x,z,payload,sizeof(payload))!=0);
+        }
+        Deliver();
+        late.room.Start(0);h.peers={2,3};h.room.Joined(3);Deliver();
+        for(int i=0;i<100 && h.room.Pending();++i){h.room.RefreshData();Deliver();}
+        CHECK(!h.room.Pending() && Agree(h,guest) && Agree(h,late));
+        CHECK(h.origin==guest.origin && h.origin==late.origin && h.origin.battleBlocks==124);
+        for(Machine* party:machines) {
+            props::States retained;
+            std::vector<Slot> slot(1);
+            const Window w{{party->origin.x,0.,party->origin.z},127076.,100.};
+            for(int visit=0;visit<2*n;++visit) {
+                const int i=visit%n;
+                const auto& shot=hits[i];
+                const auto key=BlockOf(shot.x,shot.z);
+                const auto load=Plan({{shot.x,shot.z,0.,kFooting}},slot,{},PlanParams{1,512.},&w);
+                ApplyOps(slot,load.ops);
+                CHECK(load.ops.size()==1 && slot[0].key==key);
+                CHECK(party->game.Dig(shot.x,shot.z)==3. &&
+                      SurfaceY(party->game,0.,shot.x,shot.z)==SurfaceY(h.game,0.,shot.x,shot.z));
+                const auto events=party->room.StatesIn(key);
+                CHECK(events.size()==1);
+                if(events.empty())continue;
+                props::StateEvent decoded{};
+                const auto* wire=events.front();
+                CHECK(props::DecodeEventData(wire->seq,wire->data.data(),wire->data.size(),decoded));
+                CHECK(retained.Apply(decoded)==(visit<n));
+                CHECK(retained.Of(5000u+i).hp==65.f && !retained.Of(5000u+i).destroyed);
+            }
+            CHECK(retained.Count()==n);
+        }
+        CHECK(h.room.Shift({4,0.,0.,124}));Deliver();
+        CHECK(h.origin==guest.origin && h.origin==late.origin && Agree(h,late));
+        machines.clear();
     }
     // Raised earth also survives unloaded blocks and origin changes.
     {
         Machine h(1,true),g(2,false);
-        all={&h,&g};
+        machines={&h,&g};
         h.room.Start(8192);
         constexpr double x=-763904.125,z=532480.75;
         CHECK(h.room.Dig(2,x,z,12.,3.5)==1 && h.game.Dig(x,z)<0);
@@ -377,13 +437,13 @@ int main() {
         CHECK(g.game.Dig(x,z)>0 && Agree(h,g));
         h.room.Dig(2,x,z,12.,3.5);h.room.HashRound();Deliver();
         CHECK(g.game.Dig(x,z)>0 && Agree(h,g));
-        all.clear();
+        machines.clear();
     }
     // Host and guest change to a different mixed city. The same pool
     // does not make old digs, broken windows or a stale world shift valid.
     {
         Machine h(1,true),g(2,false);
-        h.peers={2};all={&h,&g};
+        h.peers={2};machines={&h,&g};
         h.room.Start(777);g.room.Start(0);Deliver();
         const unsigned char piece[]={9,0,7};
         h.room.Dig(1,4095.5,-4096.5,10.,2.);
@@ -426,13 +486,13 @@ int main() {
         CHECK(!g.game.Count());
         g.data=h.data;g.room.RefreshData();Deliver();
         CHECK(Agree(h,g) && g.room.Key()==h.room.Key());
-        all.clear();
+        machines.clear();
     }
     // The guest cannot send its initial hello. A later live event
     // establishes the run but must not suppress the queued history request.
     {
         Machine h(1,true),g(2,false);
-        all={&h,&g};h.room.Start(911);
+        machines={&h,&g};h.room.Start(911);
         h.room.Dig(0,-24640.,-48672.,10.,2.);
         g.blockedPeer=1;g.room.Start(0);
         h.peers={2};
@@ -441,13 +501,13 @@ int main() {
         CHECK(g.room.Key()==h.room.Key() && g.game.Count()==1);
         g.blockedPeer=0;g.room.RefreshData();Deliver();
         CHECK(Agree(h,g) && g.game.Count()==2 && h.room.Counts().hellos==1);
-        all.clear();
+        machines.clear();
     }
     // A large late join. One peer stalls while another catches up, then
     // recovers. New broadcasts and a shift interleave with the frozen prefix.
     {
         Machine h(1,true),a(2,false),b(3,false);
-        all={&h,&a,&b};h.room.Start(910);
+        machines={&h,&a,&b};h.room.Start(910);
         for(int i=0;i<1280;++i) {
             const double x=-110000.5+127.0*i,z=42000.-72.*i;
             if(i%7==0)h.room.PostState(StateChannel::objects,x,z,&i,sizeof(i));
@@ -501,7 +561,7 @@ int main() {
         CHECK(!h.room.Pending() && !h.game.Count() && h.states.empty());
         h.room.RefreshData();Deliver();
         CHECK(Agree(h,a) && Agree(h,b) && a.states.empty() && b.states.empty());
-        all.clear();
+        machines.clear();
     }
     std::printf("%s (%d failures)\n",g_fail ? "FAIL" : "ok",g_fail);
     return g_fail ? 1 : 0;

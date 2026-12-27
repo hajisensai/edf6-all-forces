@@ -1,6 +1,6 @@
 // Included in streamworld.cpp under the simulation lock, after ShellTick.
-// No game pointer or local position survives this invocation. The only
-// persistent selection state is an ordinal in the eligible rounds.
+// Keep no list nodes or local positions. A projectile entering a gap has
+// one weak identity and one previous world-space position until resolved.
 namespace volley {
 constexpr unsigned kSide=256;  // Includes every tile after a runtime battle expansion.
 constexpr unsigned kBudget=static_cast<unsigned>(kMostShells);
@@ -11,16 +11,19 @@ struct Counters {
     unsigned map=0,cursor=0;
     unsigned ticks=0,rounds=0,bursts=0,locked=0,urgent=0,forecasts=0,requests=0,excess=0;
     unsigned truncated=0,peakTiles=0,reused=0,mergedProps=0;
+    unsigned watched=0,swept=0,recovered=0,traceFailures=0;
     double totalUs=0,peakUs=0;
     ULONGLONG start=0;
 };
 Counters totals;
+sw::impact::Flights<WeakRef> flights;
 
 // The set of addressable tiles is independent of the number of resident
 // physics slots. Every reachable block has one exact bit. The planner can
 // see the entire demand and still awards its slots by its normal rules.
 struct Requests {
-    std::uint64_t bits[kSide][kSide/64]{};
+    std::uint64_t bits[kSide][kSide/64]{},gaps[kSide][kSide/64]{};
+    bool exposed=false;
     std::vector<sw::BlockKey> outside; // future wider windows, allocated only on demand
     struct Prop { int col,row;double radius; };
     Prop props[64]{};
@@ -41,14 +44,23 @@ struct Requests {
         if(x<kSide && z<kSide) {
             const auto mask=std::uint64_t(1)<<(x&63u);
             if(!(bits[z][x>>6]&mask))return false;
-        } else if(std::find(outside.begin(),outside.end(),key)==outside.end())return false;
+            exposed|=bool(gaps[z][x>>6]&mask);
+        } else {
+            if(std::find(outside.begin(),outside.end(),key)==outside.end())return false;
+            exposed|=!KeyLive(key);
+        }
         ++reused;
         return true;
     }
     void Add(sw::BlockKey key,double x,double z) {
         const auto column=static_cast<unsigned>(key.x-x0),row=static_cast<unsigned>(key.z-z0);
-        if(column<kSide && row<kSide)bits[row][column>>6]|=std::uint64_t(1)<<(column&63u);
-        else {outside.push_back(key);++totals.excess;}
+        const bool gap=!KeyLive(key);
+        exposed|=gap;
+        if(column<kSide && row<kSide) {
+            const auto mask=std::uint64_t(1)<<(column&63u);
+            bits[row][column>>6]|=mask;
+            if(gap)gaps[row][column>>6]|=mask;
+        } else {outside.push_back(key);++totals.excess;}
         ++used;
         // Each footprint has already been expanded to the exact set of
         // touched blocks. Keep its nearest point inside this block so Plan
@@ -122,6 +134,7 @@ struct Requests {
         return false;
     }
     void Path(const double* p,const double* v,const double* a,double radius) {
+        exposed=false;
         const auto extent=[&](unsigned axis){return std::fabs(v[axis])+kNear*std::fabs(a[axis]);};
         const double span=kNear*(extent(0)+extent(2));
         // No divisions for the common single segment.
@@ -307,6 +320,9 @@ void Report(double begin) noexcept {
     Log("SWORDNANCE ticks=%u rounds=%u bursts=%u locked=%u edge=%u forecasts=%u requests=%u saturated=%u capped=%u mean_us=%.2f peak_us=%.2f peak_tiles=%u duplicate=%u merged_props=%u",
         totals.ticks,totals.rounds,totals.bursts,totals.locked,totals.urgent,totals.forecasts,totals.requests,totals.excess,
         totals.truncated,totals.totalUs/(std::max)(totals.ticks,1u),totals.peakUs,totals.peakTiles,totals.reused,totals.mergedProps);
+    if(totals.watched || totals.recovered || totals.traceFailures)
+        Log("SWGAP watched=%u sweeps=%u recovered=%u failed=%u held=%zu",
+            totals.watched,totals.swept,totals.recovered,totals.traceFailures,flights.Size());
     const auto cursor=totals.cursor;
     totals={};totals.map=mapLoads;totals.cursor=cursor;totals.start=now;
 }
@@ -323,9 +339,10 @@ void AddShells(std::vector<sw::Focus>& foci) noexcept {
     if(counts.map!=mapLoads){counts={};counts.map=mapLoads;}
     lastRounds=0;
     const auto sys=At<const unsigned char*>(image,kBulletSystem);
-    if(!sys || !Readable(sys+kSystemSentinel,8))return;
+    if(!sys || !Readable(sys+kSystemSentinel,8)){volley::flights.Clear();return;}
     const auto sentinel=At<const unsigned char*>(sys,kSystemSentinel);
-    if(!sentinel || !Readable(sentinel,16))return;
+    if(!sentinel || !Readable(sentinel,16)){volley::flights.Clear();return;}
+    volley::flights.Begin(mapLoads);
     volley::Requests demand(foci,window);
     volley::Rotation rotation;
     ++counts.ticks;
@@ -356,6 +373,30 @@ void AddShells(std::vector<sw::Focus>& foci) noexcept {
         // Never take it as an explosive while the stock fuze is inert.
         if(!bursts)continue;
         ++counts.bursts;
+        // Let the native projectile finish its sweep first. Reconcile a
+        // missing interior floor only for a surviving armed round, never
+        // a prediction, an expired control block or a projectile with a
+        // stock hit already recorded in its GameDamageInfo.
+        if((demand.exposed || volley::flights.Size()) && radius>0.f && std::isfinite(radius)) {
+            constexpr std::size_t ageAt=0xAF8,hitsAt=0x730+0x88;
+            const float damage=At<float>(core,kCoreDamage);
+            if(damage>0.f && std::isfinite(damage) && !At<std::uint64_t>(core,hitsAt)) {
+                counts.watched+=demand.exposed;
+                try {
+                    const auto identity=[](const void* b){return WeakRef{ObjRef::Of(b)};};
+                    if(volley::flights.Observe(bullet,At<std::uint32_t>(core,ageAt),path.p,demand.exposed,identity,
+                        [&](const double* before,const double* now) {
+                            ++counts.swept;
+                            auto hit=sw::impact::Crossed(*edits,window,before,now,KeyLive);
+                            if(!hit.hit || PlacedAt(hit.x,hit.z))return false;
+                            hit.t=0.; // completed this step, terrain tick follows immediately
+                            if(!TakeShell(bullet,hit,radius,damage,At<std::uint16_t>(core,kCoreDemolition)))return false;
+                            ++counts.recovered;
+                            return true;
+                        }))continue;
+                } catch(...) {++counts.traceFailures;}
+            }
+        }
         if(!demand.AtEdge(pl,path.v,path.a,tick)) {
             rotation.Offer(path);continue;
         }
@@ -368,6 +409,7 @@ void AddShells(std::vector<sw::Focus>& foci) noexcept {
         const float damage=At<float>(core,kCoreDamage);
         TakeShell(bullet,im,std::isfinite(radius) ? radius : 0.0f,std::isfinite(damage) ? damage : 0.0f,At<std::uint16_t>(core,kCoreDemolition));
     }
+    volley::flights.End();
     rotation.Finish(demand);
     counts.requests+=demand.used;counts.reused+=demand.reused;counts.mergedProps+=demand.merged;
     counts.peakTiles=(std::max)(counts.peakTiles,demand.used);

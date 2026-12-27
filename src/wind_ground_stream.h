@@ -46,7 +46,7 @@ inline Result StreamCell(const streamworld::GroundState& edits,const streamworld
         kind=tile->cls[index];
         if(kind==sf::kWater)bed=cover->Depth(x,z);
     } else {
-        sf::FarLook(cover,x,z,sf::kFarNode,&kind,tint);
+        sf::FarLook(cover,x,z,sf::kFarNode,&kind,tint,sf::WorldData(edits),false);
     }
     // This is a static map-wide boundary. Use the shipped base terrain,
     // including exteriors beyond the live block ring. Walking the unbounded

@@ -29,6 +29,59 @@ LOG = '\n'.join(['STREAMWORLD footprint NW_DANTI01 kind=1 full=0 region=(-120.0,
                  'SWPROP table NW_DANTI01 templates=15 buckets=0 props=0 fars=0 (on=1 near=300 tick_us=800)'])
 
 
+class WorldCoverMount(unittest.TestCase):
+    def test_restores_absent_and_existing_destinations(self):
+        import tempfile
+        from unittest.mock import patch
+        import zlib
+        import worldcover_cache as wc
+
+        # The only destination is the synthetic test directory. Use the
+        # real placement manifest and restore logic without a game process.
+        with tempfile.TemporaryDirectory() as temp, patch.object(tour.drive,"require_closed",return_value=None):
+            source = Path(temp)/wc.PACK
+            tile = zlib.compress(bytes([30])*wc.SIDE**2)
+            credit = wc.CREDIT.encode("utf8")
+            start = wc.HEADER.size+wc.ENTRY.size+len(credit)
+            entry = wc.ENTRY.pack(0,0,start,len(tile),zlib.crc32(tile))
+            header = wc.HEADER.pack(b"EDWC",1,wc.SIDE,wc.DENSITY,wc.SHEET,1,wc.ENTRY.size,len(credit),
+                                    wc.HEADER.size,start+len(tile),zlib.crc32(entry),zlib.crc32(credit),2021,200)
+            source.write_bytes(header+entry+credit+tile)
+            mods = Path(temp)/"Mods"
+            target = mods/tour.WORLDCOVER
+            target.parent.mkdir(parents=True)
+            for old in (None,b"previous",source.read_bytes()):
+                if old is not None:
+                    target.write_bytes(old)
+                files = []
+                info = tour.stage_worldcover(source,mods,files)
+                self.assertEqual(len(files),int(old!=source.read_bytes()))
+                for item in files:
+                    path,_,dest = item.partition("=")
+                    self.assertEqual(dest,tour.WORLDCOVER)
+                    tour.drive.place_file(temp,dest,Path(path).read_bytes())
+                self.assertEqual(tour.digest(target),info["sha256"])
+                self.assertTrue(tour.drive.restore_placed(temp))
+                self.assertEqual(tour.digest(target),info["before_sha256"])
+                self.assertFalse(tour.drive.anything_left(temp))
+            source.write_bytes(b"EDWC")
+            with self.assertRaises(ValueError):
+                tour.stage_worldcover(source,mods,[])
+
+    def test_range_log_records_both_measured_and_resolved_classes(self):
+        line = "STREAMWORLD WorldCover ready=1 class=4 lat=35.170000 lon=136.908000 resolved=10 rgb=(12,34,56)"
+        result = {"problems":[]}
+        tour.observe_worldcover(line,result,True)
+        self.assertFalse(result["problems"])
+        self.assertEqual(result["worldcover"]["raw_class"],4)
+        self.assertEqual(result["worldcover"]["resolved"],10)
+        self.assertEqual(result["worldcover"]["rgb"],[12,34,56])
+        for log in ("",line.replace("ready=1","ready=0")):
+            result = {"problems":[]}
+            tour.observe_worldcover(log,result,True)
+            self.assertTrue(result["problems"])
+
+
 class Mission(unittest.TestCase):
     def test_real_residential_startup_does_not_report_a_refusal(self):
         # The first SWPROP update captured during the NW_DANTI01 load.

@@ -2,6 +2,7 @@
 // real scheduler, trajectory predictor, shifted windows and core layouts
 // are used. No calls into the game and no dummy physics conversion.
 #include "streamworld_fringe.h"
+#include "streamworld_impact.h"
 #include <array>
 #include <chrono>
 #include <cstdio>
@@ -35,6 +36,22 @@ template<class T> void Put(unsigned char* at,std::size_t off,T value) noexcept {
 }
 bool Readable(const void* p,std::size_t){return p && p!=unreadable;}
 bool Bursts(const unsigned char* core) {return At<float>(core,kCoreBurst)>0;}
+// A held generation stands in for the native weak control block.
+struct ObjRef {
+    const void* object=nullptr;
+    std::uint32_t generation=0;
+    static ObjRef Of(const void* p) noexcept {
+        return {p,At<std::uint32_t>(static_cast<const unsigned char*>(p),0x30)};
+    }
+};
+struct WeakRef {
+    ObjRef ref{};
+    bool Is(const void* p) const noexcept {return p==ref.object && ObjRef::Of(p).generation==ref.generation;}
+    explicit operator bool() const noexcept {return ref.object!=nullptr;}
+};
+bool fullyLoaded=true;
+std::set<sw::BlockKey> resident;
+bool KeyLive(sw::BlockKey key) noexcept {return fullyLoaded || resident.count(key);}
 struct RoundFixture {
     alignas(16) unsigned char node[32]{},body[0x1600]{};
     void Place(float x,float y,float z,float vx,float vy,float vz) noexcept {
@@ -87,17 +104,20 @@ void Check(bool ok,const char* name) {
     ++checks;
     if(!ok && ++failures<20)std::fprintf(stderr,"FAIL %s\n",name);
 }
-void TakeShell(unsigned char* bullet,const sw::Impact& im,float radius,float damage,std::uint16_t flags) {
+bool TakeShell(unsigned char* bullet,const sw::Impact& im,float radius,float damage,std::uint16_t flags) {
     ++taken;
-    Check(im.hit && !PlacedAt(im.x,im.z) && !sw::LandsInside(CurrentWindow(),im.x,im.z),"only a real far impact is taken");
-    if(!bullet)return;
+    Check(im.hit && !PlacedAt(im.x,im.z) && (!sw::LandsInside(CurrentWindow(),im.x,im.z) ||
+          (im.t==0. && !KeyLive(sw::BlockOf(im.x,im.z)))),"only unowned terrain hits are taken");
+    if(!bullet)return true;
     Check(radius==24.f && damage==5800.f && flags==4,"stock damage payload forwarded exactly");
     Put(bullet,kObjectFlags,kObjectDeleted);
+    return true;
 }
 #include "streamworld_ordnance.inc"
 
 void Reset(std::size_t count) {
     ++mapLoads;
+    fullyLoaded=true;resident.clear();
     origin={};shiftDue=false;shiftTo={};unreadable=nullptr;taken=0;landscape.reset();
     frameTime=1./60;windowHalf=65636;
     fixtures.assign(count,{});
@@ -299,9 +319,141 @@ void Truth() {
                                              "handoff time and coordinates unchanged");
     }
 }
+void Unloaded() {
+    const auto setup=[] {
+        Reset(1);
+        fullyLoaded=false;
+        auto& f=fixtures[0];
+        f.Place(100,2,100,120,-240,0);
+        Put(f.body+kBulletCore,0xAF8,std::uint32_t{9});
+        Collect();
+    };
+    const auto advance=[](std::uint32_t age=10){
+        auto& f=fixtures[0];
+        f.Place(102,-2,100,120,-240,0);
+        Put(f.body+kBulletCore,0xAF8,age);
+        Collect();
+    };
+    setup();advance();
+    Check(taken==1 && volley::totals.recovered==1,"surviving round crossed a missing interior tile once");
+    Collect();Check(taken==1 && !volley::flights.Size(),"expired shot releases the trace and cannot replay");
+    setup();resident.insert({0,0});advance();
+    Check(!taken,"floor completed before the sweep keeps its own collision");
+    setup();Put(fixtures[0].body,kObjectFlags,kObjectDeleted);advance();
+    Check(!taken && !volley::flights.Size(),"a real collision removed the projectile first");
+    setup();Put(fixtures[0].body+kBulletCore,0x7B8,std::uint64_t{1});advance();
+    Check(!taken && !volley::flights.Size(),"stock sub-hit wins even with a surviving projectile");
+    setup();Put(fixtures[0].body,0x30,std::uint32_t{9});advance();
+    Check(!taken,"same allocation with a new control block is not the same shot");
+    setup();advance(11);
+    Check(!taken,"a missing intervening step cannot cut across a turn");
+    setup();++mapLoads;advance();
+    Check(!taken,"old mission control blocks are never replayed");
+    setup();NativeTerrain();advance();
+    Check(!taken,"authored ground owns all of its original hits");
+    setup();Put(fixtures[0].body+kBulletCore,kCoreBurst,0.f);
+    Put(fixtures[0].body+kBulletCore,0xAF8,std::uint32_t{10});Collect();advance(11);
+    Check(!taken,"an inert fuze cannot inherit an armed contact");
+    Reset(1);fullyLoaded=false;
+    resident.insert({0,0});
+    auto& f=fixtures[0];
+    f.Place(1022,6,80,480,-480,0);
+    Collect();
+    origin.x=36864.;
+    f.Place(1030-36864,-2,80,480,-480,0);Put(f.body+kBulletCore,0xAF8,std::uint32_t{1});
+    Collect();
+    Check(taken==1,"resident to missing across an origin shift uses a world segment");
+    struct Tile {sw::BlockKey at;bool live;};
+    const Tile tiles[]={{{0,0},true},{{1,0},false}};
+    sw::FarShell shot{1027.,1028.,4.999,1.,10};
+    Check(!sw::impact::TouchesLive(shot,tiles),"disc misses a corner even though its AABB overlaps");
+    shot.radius=5.;
+    Check(sw::impact::TouchesLive(shot,tiles),"a blast touching the resident corner still queries native actors");
+    shot.x=1030.;shot.z=500.;
+    Check(!sw::impact::TouchesLive(shot,tiles),"stale unoccupied slot is not a live target");
+    Reset(1000);
+    const auto bench=[&](bool covered) {
+        fullyLoaded=covered;
+        const double started=NowMs();
+        for(unsigned tick=0;tick<64;++tick) {
+            for(auto& round:fixtures) {
+                Put(round.body+kBulletCore,0xAF8,tick);
+                Put(round.body+kBulletCore,kCorePos,200.f+float(tick));
+            }
+            Collect();
+        }
+        return (NowMs()-started)*1000./64.;
+    };
+    const auto covered=bench(true);
+    Check(!volley::flights.Size(),"no trace allocation on a resident gun line");
+    const auto gap=bench(false);
+    Check(!taken && volley::flights.Size()==1000,"all 1000 simultaneous surviving trajectories retained");
+    for(auto& round:fixtures) {
+        Put(round.body+kBulletCore,0xAF8,std::uint32_t{64});
+        Put(round.body+kBulletCore,kCorePos+4,-10.f);
+    }
+    Collect();Collect();
+    Check(taken==1000 && !volley::flights.Size(),"one delivery per shot without a pool limit");
+    std::printf("collector  1000 shots, resident %.1f us, unloaded %.1f us (synthetic)\n",covered,gap);
+}
+void TerrainSweep() {
+    namespace contact=sw::impact;
+    struct TestLand final:sw::Terrain {
+        double At(double x,double z) const noexcept override {
+            return (x==0. ? 12. : 0.)+std::sin(x*.008)*4.+std::cos(z*.015)*3.;
+        }
+        bool Native(double x,double) const noexcept override {return x>=500.;}
+    };
+    sw::Edits index;
+    index.SetBase(std::make_shared<TestLand>());
+    Check(index.Apply({1,0,-128.,128.,33.,11.}),"crater at a leaf boundary");
+    Check(index.Apply({2,sw::kRidge,-55.,-71.,11.,.8}),"ridge on the crossing");
+    const auto gap=[](sw::BlockKey){return false;};
+    const auto live=[](sw::BlockKey){return true;};
+    const auto sweep=[&](const double* a,const double* b){
+        return contact::Crossed(index,CurrentWindow(),a,b,gap);
+    };
+    Reset(0);
+    const double l[3]={-20.,5.,0.},r[3]={20.,5.,0.};
+    auto hit=sweep(l,r);
+    Check(hit.hit && hit.x<0. && hit.x>-4. && std::abs(sw::SurfaceY(index,0.,hit.x,hit.z)-hit.y)<1.e-7,
+          "narrow crest on the negative side even when both endpoints are above ground");
+    Check(!contact::Crossed(index,CurrentWindow(),l,r,live).hit,"a real collider retains the contact");
+    const double a[3]={502.,30.,0.},b[3]={502.,-30.,0.},c[3]={-10.,-25.,0.};
+    Check(!sweep(a,b).hit,"authored terrain stays native");
+    Check(!sweep(b,c).hit,"no invented hit on an underground trajectory");
+    Check(!sweep(c,l).hit,"no hit coming out from below");
+    Check(!sweep(l,l).hit,"no stationary duplicate");
+    const double outer[3]={70000.,25.,0.},end[3]={70000.,-25.,0.};
+    Check(!sweep(outer,end).hit,"outside the physics world stays on the existing far-shot path");
+    std::uint32_t seed=87216;
+    const auto random=[&](){seed=1664525u*seed+1013904223u;return double(seed)/4294967296.;};
+    unsigned matched=0;
+    for(int i=0;i<2500;++i) {
+        const double p[3]={-1000.+random()*1112.,30.,random()*400.-200.};
+        const double q[3]={p[0]+random()*48.-24.,-30.,p[2]+random()*48.-24.};
+        auto imp=sweep(p,q);
+        Check(imp.hit && imp.t>=0. && imp.t<=1. && std::abs(sw::SurfaceY(index,0.,imp.x,imp.z)-imp.y)<1.e-7,
+              "exact folded quantized surface, including seams and prior craters");
+        // Reference: a fine brute-force march followed by bisection.
+        const auto clear=[&](double t) {
+            const auto at=[&](int k){return p[k]+t*(q[k]-p[k]);};
+            return at(1)-sw::SurfaceY(index,0.,at(0),at(2));
+        };
+        double low=0.,high=0.;
+        do {low=high;high+=1./128.;}while(high<1. && clear(high)>0.);
+        for(int k=0;k<35;++k) {
+            const double mid=(low+high)*.5;
+            if(clear(mid)>0.)low=mid;else high=mid;
+        }
+        Check(std::abs(high-imp.t)<1.e-7,"earliest contact equals fine reference");
+        matched+=std::abs(high-imp.t)<1.e-7;
+    }
+    std::printf("sweep      %u/2500 first impacts matched dense reference\n",matched);
+}
 void Run() {
     edits->SetBase(std::make_shared<Terrain>());
-    Salvo();Sweep();Homing();IndexAndReach();Truth();
+    Salvo();Sweep();Homing();IndexAndReach();Truth();TerrainSweep();Unloaded();
 }
 } // namespace
 } // namespace crew

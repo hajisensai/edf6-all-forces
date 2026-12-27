@@ -28,6 +28,7 @@
 #include "streamworld_packs.h"
 #include "streamworld_logic.h"
 #include "streamworld_update.h"
+#include "streamworld_impact.h"
 #include "gpufx/gpufx_stream_ground.h"
 #include "streamworld_site.h"
 #include "streamworld_manifest.h"
@@ -363,7 +364,7 @@ std::vector<Hold> holds;
 // released by the game at handoff; they cannot safely cross an epoch.
 struct ReturningShot : sw::FarShell {
     WeakRef owner;
-    std::int32_t team=-1;
+    std::int32_t team=-1,kind=0;
     float impulse[4]{0,0,0,1},size=0,ratio=.5f,shield=1.f;
     bool real=false,native=false;
 };
@@ -1232,7 +1233,7 @@ std::uint16_t BuiltAt(const sw::BlockKey& k,double wx,double wz) {
 // deleted before it leaves the Havok world or flies on through where there is no ground, its crater queued for when it would
 // have landed. The host's alone (offline too): a guest deletes its copy, the host's copy of the same round digs it and its
 // event digs here. The host resolves prop damage separately from crater depth.
-void TakeShell(unsigned char* bullet,const sw::Impact& im,float radius,float damage,std::uint16_t flags) noexcept {
+bool TakeShell(unsigned char* bullet,const sw::Impact& im,float radius,float damage,std::uint16_t flags) noexcept {
     terraindig::Blast b{};
     b.radius=radius;b.damage=damage;b.demolitionFlags=flags;
     terraindig::Params params;
@@ -1249,6 +1250,7 @@ void TakeShell(unsigned char* bullet,const sw::Impact& im,float radius,float dam
             const auto* core=bullet+kBulletCore;
             const auto* gdi=core+0x730;
             shot.real=true;
+            shot.kind=At<std::int32_t>(gdi,0x20);
             shot.team=At<std::int32_t>(gdi,0x24);
             shot.owner=ObjRef{At<const void*>(gdi,0x10),At<const void*>(gdi,0x18)};
             const auto finite=[](float v,float alt){return std::isfinite(v) ? v : alt;};
@@ -1265,7 +1267,7 @@ void TakeShell(unsigned char* bullet,const sw::Impact& im,float radius,float dam
         if(queued)++farQueued;
         else {
             if(!farFull++)Log("SWFAR capture failed, retaining native ownership");
-            return;  // never delete a valid projectile before taking ownership
+            return false;  // never delete a valid projectile before taking ownership
         }
     }
     ++farTaken;
@@ -1281,6 +1283,7 @@ void TakeShell(unsigned char* bullet,const sw::Impact& im,float radius,float dam
         farProbe.before=edits->Sample(im.x,im.z);
         farProbe.qBefore=BuiltAt(sw::BlockOf(im.x,im.z),im.x,im.z);
     }
+    return true;
 }
 // The step FarShellCall judges a shell over: since the last AddShells (a stall or the first: one 60th).
 double ShellTick() noexcept {
@@ -3937,7 +3940,8 @@ bool StreamWorldSurfaceAt(float localX,float localZ,float& currentY,float& baseY
         }
     } else if(cover || dynamic_cast<const sw::site::SiteTerrain*>(terrain->BaseTerrain().get())) {
         int kind=surface::kGrass;std::uint8_t tint[3]{};
-        if(cover && surface::InAtlas(x,z))surface::FarLook(cover.get(),x,z,surface::kFarNode,&kind,tint);
+        if(cover && surface::InAtlas(x,z))surface::FarLook(cover.get(),x,z,surface::kFarNode,&kind,tint,
+                                                           surface::WorldData(*terrain),false);
         else surface::WorldLook(*terrain,cover.get(),x,z,original+datum,&kind,tint);
         if(kind==surface::kWater)material=plume::kWater;
         else if(kind==surface::kAsphalt || kind==surface::kPaint)material=plume::kPaving;
@@ -4113,6 +4117,13 @@ void StreamWorldMapLoading(const wchar_t* dir,const wchar_t* name) noexcept {
                 hash=sw::site::Fnv(sw::site::Fnv(hash,&lat,sizeof lat),&lon,sizeof lon);
                 Log("STREAMWORLD Earth range lat=%.6f lon=%.6f ground=%.3f BlueMarble=%d decoded=%u",lat,lon,globeY,
                     globe->imagery ? 1 : 0,globe->imagery ? globe->imagery->Decoded() : 0);
+                const bool hasCover=globe->imagery && globe->imagery->HasWorldCover();
+                const int rawClass=hasCover ? globe->imagery->WorldClass(lat,lon,true) : -1;
+                int resolved=-1;
+                std::uint8_t rgb[3]{};
+                surface::WorldLook(globe.get(),nullptr,0.,0.,globeY,&resolved,rgb,false);
+                Log("STREAMWORLD WorldCover ready=%d class=%d lat=%.6f lon=%.6f resolved=%d rgb=(%u,%u,%u)",
+                    hasCover ? 1 : 0,rawClass,lat,lon,resolved,unsigned(rgb[0]),unsigned(rgb[1]),unsigned(rgb[2]));
             } else Log("STREAMWORLD Earth range unavailable: check coordinates and WORLDHIRES, keeping range");
         }
         auto routing=next && !globe ? streamnav::LoadDomain(dir,name,&ReadSmall) : nullptr;
@@ -4234,6 +4245,7 @@ bool ResolveReturning(const ReturningShot& f,const sw::Origin& datum) noexcept {
         Put<const void*>(gdi,0x10,f.owner.ObjPtr());
         Put<const void*>(gdi,0x18,f.owner.Ctrl());
     }
+    Put<std::int32_t>(gdi,0x20,f.kind);
     Put<std::int32_t>(gdi,0x24,f.team);
     float centre[4];
     sw::FarCentre(f,datum,centre);
@@ -4269,10 +4281,22 @@ void StreamWorldFarShells(bool dig) noexcept {
         if(resolve && !due.empty()) {
             const bool area=Matches(kReturningArea,kReturningAreaHead,sizeof(kReturningAreaHead));
             const auto window=CurrentWindow();
-            for(auto& f:due)f.native=sw::Reentered(f,window,area && f.real,LiveAt(f.x,f.z));
+            for(auto& f:due)f.native=sw::Reentered(f,window,area && f.real,
+                LiveAt(f.x,f.z) || PlacedAt(f.x,f.z) || sw::impact::TouchesLive(f,blocks));
         }
         if(resolve && dig)for(const auto& f:due) {
-            if(f.native || !(f.depth>0))continue;
+            if(!(f.depth>0))continue;
+            if(f.native) {
+                // Use the exact same float round-trip and intersection
+                // as StreamWorldBlast. A unit can be in range even when
+                // no loaded height sample takes the crater. Only then do
+                // we still need the persistent edit here.
+                float local[4];
+                sw::FarCentre(f,datum,local);
+                const double x=local[0]+datum.x,z=local[2]+datum.z;
+                if(PlacedAt(x,z) || sw::fringe::ReachesPool(blocks,landscape.get(),datum.y+edits->BlockLift(sw::BlockOf(x,z)),
+                                                           x,local[1]+datum.y,z,static_cast<float>(f.radius)))continue;
+            }
             const std::uint32_t seq=DigAt(f.x,f.z,f.radius,f.depth);
             if(seq)++farDug;
             if(seq && farProbe.stage==2 && !farProbe.dugMs && std::fabs(f.x-farProbe.ix)<0.5 && std::fabs(f.z-farProbe.iz)<0.5) {
@@ -4535,7 +4559,7 @@ void ResetStreamWorld() noexcept {
     extraFoci.clear();
     holds.clear();lastFoci.clear();lastHeld.clear();lastGround={};lastBattleLog=0;
     bodiesNow.clear();   // the last mission's: nobody of it stands here
-    farShells.Clear();farProbe=FarProbe{};farTaken=farQueued=farDug=farFull=0;shellTickMs=0;farCallMs=0;
+    volley::flights.Clear();farShells.Clear();farProbe=FarProbe{};farTaken=farQueued=farDug=farFull=0;shellTickMs=0;farCallMs=0;
     unmetTicks=0;unmetSaidAt=0;lastUnits=0;
     playerMotion=vehicleMotion=Motion{};
     activeSlots.clear();
@@ -4565,6 +4589,7 @@ void StreamWorldSceneOver() noexcept {
     NewProbe();
     PutBackAll("scene over");
     SetWorldDatum(0.f);
+    volley::flights.Clear();
     farShells.Clear();   // release the last attacker's weak refs while the scene is still present
     entered.clear();
     bodiesNow.clear();   // its units go with it

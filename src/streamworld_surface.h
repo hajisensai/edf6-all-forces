@@ -244,6 +244,7 @@ inline bool PackFingerprint(const Reader& read,std::uint64_t size,std::uint64_t*
 }
 
 #include "streamworld_earth_cover.inc"
+#include "streamworld_worldcover.inc"
 
 // ---------------------------------------------------------------------------------------------------- the splat grid
 // One 0x50 record a cell: the list's index, 12 unused bytes, the corners (i, j), (i+1, j), (i, j+1), (i+1, j+1), 16 weights each.
@@ -517,7 +518,8 @@ inline void LayAvenue(const fringe::Avenue& a,double ox,double oz,Draper& draper
     }
     LayRoad(r,draper);
 }
-inline void FarLook(const Surface* s,double wx,double wz,int cell,int* cls,std::uint8_t rgb[3]) noexcept;
+inline void FarLook(const Surface* s,double wx,double wz,int cell,int* cls,std::uint8_t rgb[3],
+                    const site::SiteTerrain* data=nullptr,bool allowIO=false) noexcept;
 // The real colour atlas stops at its edge, the elevation data continues.
 // Keep a neutral land material in the latter and identify sea using the
 // unedited height. A crater inland does not reclassify a site as ocean.
@@ -559,6 +561,7 @@ inline void WorldLook(const site::SiteTerrain* data,const Surface* cover,double 
     int measured=-1;
     const bool precise=data->details && data->details->Paint(*data->earth,*data->imagery,data->e0-x,data->n0+z,
                                                             lat,lon,rgb,allowIO,&measured,data->LocalSheet(x,z));
+    if(measured<0)measured=data->imagery->WorldClass(lat,lon,allowIO);
     if(!global && !precise && measured<0)return;
     std::int64_t bed=0;
     if(measured<0 && ground<=0. && !data->earth->Sample(lat,lon,bed,true)){ElevationLook(ground,cls,rgb);return;}
@@ -571,7 +574,7 @@ inline void WorldLook(const site::SiteTerrain* data,const Surface* cover,double 
     FarLook(cover,x,z,kFarNode,&oldClass,old);
     const double weight=double(site::FeatherWeight(std::int64_t(outside),2048))/65536.;
     for(int k=0;k<3;++k)rgb[k]=Blend(old[k],rgb[k],weight);
-    if(weight<.5 && oldClass!=kWater && *cls!=kWater)*cls=oldClass;
+    if(weight<.5 && measured<0 && oldClass!=kWater && *cls!=kWater)*cls=oldClass;
 }
 // Wind and collision-related material requests use only already decoded
 // pixels. They must not wait for a worker to read/decode another JPEG.
@@ -608,7 +611,7 @@ inline void Dress(const GroundState& ed,const Surface* s,const BlockKey& k,doubl
                 const auto cover=land->Paint(x,z,double(v.p[1])+originY+kBodyY);
                 FringeLook(cover,&cls,rgb);
                 if(coastal)wetMask[static_cast<std::size_t>(j)*kNodes+i]=cover.water ? 1 : 0;
-            } else if(s && InAtlas(x,z))FarLook(s,x,z,kFarNode,&cls,rgb);
+            } else if(s && InAtlas(x,z))FarLook(s,x,z,kFarNode,&cls,rgb,siteData,true);
             else if(s || siteWithoutAtlas)WorldLook(siteData,s,x,z,ed.Base(x,z),&cls,rgb,true);
             else RangeLook(x,z,&cls,rgb);
             const double ny=v.n[1],slope=ny>0.0 ? std::sqrt(std::max(0.0,1.0-ny*ny))/ny : 10.0;
@@ -707,22 +710,32 @@ inline bool FarTouched(const FarTile& t,const Event& e) noexcept {
     const double x0=t.x*kBlock,z0=t.z*kBlock,s=t.Side(),r=e.radius+2.0*t.cell;
     return e.radius>=t.cell*0.5 && e.x+r>x0 && e.x-r<x0+s && e.z+r>z0 && e.z-r<z0+s;
 }
-inline void FarLook(const Surface* s,double wx,double wz,int cell,int* cls,std::uint8_t rgb[3]) noexcept {
+inline void FarLook(const Surface* s,double wx,double wz,int cell,int* cls,std::uint8_t rgb[3],
+                    const site::SiteTerrain* data,bool allowIO) noexcept {
     *cls=kGrass;
     if(!s){int c;RangeLook(wx,wz,&c,rgb);return;}
-    if(cell<kFarNode)
+    const bool mapped=data && data->imagery && data->imagery->HasWorldCover();
+    if(cell<kFarNode || mapped)
         if(const Cover* c=s->At(BlockOf(wx,wz))) {
             const BlockKey k=BlockOf(wx,wz);
             const double x=wx-BlockOriginX(k),z=wz-BlockOriginZ(k);
             TintAt(*c,x,z,rgb);
-            if(c->cls[static_cast<std::size_t>(z/kNode)*kNodes+static_cast<std::size_t>(x/kNode)]==kWater)*cls=kWater;
+            const auto nearKind=c->cls[static_cast<std::size_t>(z/kNode)*kNodes+static_cast<std::size_t>(x/kNode)];
+            if(mapped || nearKind==kWater)*cls=nearKind;
             return;
         }
     const int i=std::clamp(static_cast<int>(std::floor((wx+kFarHalf)/kFarNode+0.5)),0,kFarNodes-1);
     const int j=std::clamp(static_cast<int>(std::floor((wz+kFarHalf)/kFarNode+0.5)),0,kFarNodes-1);
     const std::size_t at=static_cast<std::size_t>(j)*kFarNodes+i;
     std::memcpy(rgb,s->farRgb.data()+3*at,3);
-    if(s->farWater[at])*cls=kWater;
+    if(s->farWater[at]){*cls=kWater;return;}
+    // The EDWS outer grid stores only water and colour. Fill its
+    // remaining land classes from the native geographic cover atlas.
+    double lat=0,lon=0;
+    if(mapped && data->Geo(wx,wz,lat,lon)) {
+        const int kind=data->imagery->WorldClass(lat,lon,allowIO);
+        if(kind>=0 && kind<kClasses)*cls=kind;
+    }
 }
 // The tile's ground: BlockBuild's vertices on the tile's cells (heights not quantised: it has no collision; the water's own
 // surface where there is water), its splat a record a cell, and a skirt round every leaf (kMeshSplat: a cell's depth down,
@@ -757,7 +770,7 @@ inline void BuildFar(const GroundState& ed,const Surface* s,const FarTile& t,dou
                     // EDWS may describe a high lake or reservoir. Its
                     // unedited water surface is at the DEM, not sea level.
                     if(cls[at]==kWater)h[at]=ground-originY-kBodyY;
-                } else FarLook(s,x,z,t.cell,&cls[at],&rgb[3*at]);
+                } else FarLook(s,x,z,t.cell,&cls[at],&rgb[3*at],siteData,true);
             }
         }
     b.key=BlockKey{t.x,t.z};

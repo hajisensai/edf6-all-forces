@@ -941,7 +941,7 @@ struct FarShell {
 // point's local coordinates at departure. No owner or damage pointer
 // from a published native entity is used by this calculation.
 inline bool Reentered(const FarShell& f,const Window& w,bool source,bool loaded) noexcept {
-    return source && loaded && f.damage>0 && f.radius>0 && f.radius<kMaxEditRadius &&
+    return source && loaded && f.damage>0 && f.radius>0 && f.radius<=kMaxEditRadius &&
            std::isfinite(f.y) && LandsInside(w,f.x,f.z);
 }
 inline void FarCentre(const FarShell& f,const Origin& o,float local[4]) noexcept {

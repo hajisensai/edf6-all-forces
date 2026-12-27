@@ -1,0 +1,145 @@
+"""Offline companion to worldmap_surface.py. Copy only verified, locally
+cached ESA WorldCover v200 compressed classification tiles into EDWC v1.
+
+  python -B tools/worldcover_cache.py PATH_TO_SURFACE_CACHE OUTPUT_DIRECTORY
+
+The input directory contains raw/ and manifest.jsonl. No TIFF overview,
+resampling, full raster decode, network access or installation is involved.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import struct
+import tempfile
+import zlib
+
+import _paths  # noqa: F401
+import cogread
+
+PACK = "EDF6VehicleCrew.worldcover.bin"
+HEADER = struct.Struct("<4s7IQQIIII")
+ENTRY = struct.Struct("<IIQII")
+SIDE, DENSITY, SHEET = 1024, 12000, 36000
+BASE = "https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/"
+NAME = re.compile(r"ESA_WorldCover_10m_2021_v200_([NS])(\d\d)([EW])(\d\d\d)_Map\.tif")
+CREDIT = ("© ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) "
+          "processed by ESA WorldCover consortium. ESA WorldCover 10 m 2021 v200, "
+          "https://doi.org/10.5281/zenodo.7254221, CC BY 4.0 "
+          "(https://creativecommons.org/licenses/by/4.0/). Selected cached full-resolution "
+          "classification tiles repacked without resampling. Classes mapped at runtime.")
+
+
+def verified(path: Path, size: int, digest: str) -> bytes:
+    if not 0 < size <= 2 * SIDE * SIDE or path.stat().st_size != size:
+        raise ValueError(f"unexpected tile length: {path.name}")
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError(f"cached range disagrees with its manifest: {path.name}")
+    return data
+
+
+def inventory(root: Path) -> tuple[list, dict]:
+    hashes = {}
+    with (root / "manifest.jsonl").open(encoding="utf8") as src:
+        for line in src:
+            record = json.loads(line)
+            url = record["url"]
+            if url.startswith(BASE) and NAME.fullmatch(url[len(BASE):]):
+                hashes[(url, record["off"], record["size"])] = record["sha256"]
+    tiles, sources = [], {}
+    for folder in sorted((root / "raw").glob("*_ESA_WorldCover_10m_2021_v200_*_Map.tif")):
+        name = folder.name.partition("_")[2]
+        match = NAME.fullmatch(name)
+        if not match:
+            raise ValueError(f"unexpected WorldCover source: {name}")
+        ns, lat, ew, lon = match.groups()
+        north = (1 if ns=="N" else -1) * int(lat) + 3
+        west = (1 if ew=="E" else -1) * int(lon)
+        url = BASE + name
+        key = (url, 0, cogread.HEADER_BYTES)
+        if key not in hashes:
+            raise ValueError(f"unverified source: {name}")
+        head = verified(folder / f"0_{key[2]}.bin", key[2], hashes[key])
+        tif = cogread.Tiff.open(lambda a,b: head[a:b+1])
+        if not (tif.width == tif.height == SHEET and tif.tile_w == tif.tile_h == SIDE
+                and (tif.compression,tif.predictor,tif.bits,tif.samples,tif.sample_format) == (8,1,8,1,1)
+                and tif.keys.get(2048) == 4326 and not tif.pixel_is_point
+                and all(abs(scale - 1./DENSITY) < 1.e-12 for scale in tif.scale)
+                and tif.tie == (0.,0.,0.,float(west),float(north))
+                and -180 <= west < 180 and -90 < north <= 90 and not west%3 and not north%3):
+            raise ValueError(f"unexpected WorldCover v200 grid: {name}")
+        sources[url] = {"header_sha256": hashes[key], "tiles": 0}
+        for iy in range(tif.tiles_down):
+            for ix in range(tif.tiles_across):
+                offset,size = tif.tile_range(ix,iy)
+                path = folder / f"{offset}_{size}.bin"
+                if not path.is_file():
+                    continue
+                if (url,offset,size) not in hashes:
+                    raise ValueError(f"unverified fragment: {path.name}")
+                x = (180+west)*DENSITY + ix*SIDE
+                y = (90-north)*DENSITY + iy*SIDE
+                tiles.append((y,x,path,size,hashes[(url,offset,size)]))
+                sources[url]["tiles"] += 1
+    if not tiles or len({(y,x) for y,x,*_ in tiles}) != len(tiles):
+        raise ValueError("empty or duplicate WorldCover coverage")
+    return sorted(tiles), sources
+
+
+def footprint(x: int, y: int) -> float:
+    """Spherical km² of the cached footprint, excluding padding on 3-degree edges."""
+    width = min(SIDE, SHEET-x%SHEET)
+    height = min(SIDE, SHEET-y%SHEET)
+    top = math.radians(90.-y/DENSITY)
+    bottom = math.radians(90.-(y+height)/DENSITY)
+    return 6371.0088**2 * math.radians(width/DENSITY) * (math.sin(top)-math.sin(bottom))
+
+
+def build(root: Path, directory: Path) -> dict:
+    tiles,sources = inventory(root)
+    metadata = {"attribution": CREDIT, "sources": sources, "tiles": len(tiles),
+                "footprint_km2": round(sum(footprint(x,y) for y,x,*_ in tiles),3),
+                "footprint": "Spherical tile area, without padding. Includes any no-data cells.",
+                "fallback": "EDWS first. Missing or invalid WorldCover uses existing imagery and elevation."}
+    credit = json.dumps(metadata,ensure_ascii=False,sort_keys=True,separators=(",",":")).encode("utf8")
+    size = HEADER.size + len(tiles)*ENTRY.size + len(credit)
+    directory.mkdir(parents=True,exist_ok=True)
+    target = directory / PACK
+    stage = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=directory,prefix=PACK+".",suffix=".part",delete=False) as out:
+            stage = Path(out.name)
+            out.seek(size)
+            table = bytearray()
+            for y,x,path,n,digest in tiles:
+                block = verified(path,n,digest)
+                table.extend(ENTRY.pack(x,y,out.tell(),n,zlib.crc32(block)))
+                out.write(block)
+            whole = out.tell()
+            out.seek(0)
+            out.write(HEADER.pack(b"EDWC",1,SIDE,DENSITY,SHEET,len(tiles),ENTRY.size,len(credit),
+                                  HEADER.size,whole,zlib.crc32(table),zlib.crc32(credit),2021,200))
+            out.write(table)
+            out.write(credit)
+            assert out.tell()==size
+            out.flush()
+            os.fsync(out.fileno())
+        stage.replace(target)
+    finally:
+        if stage is not None:
+            stage.unlink(missing_ok=True)
+    return {"file": str(target),"bytes": whole,**metadata}
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root",type=Path)
+    parser.add_argument("directory",type=Path)
+    args = parser.parse_args()
+    print(json.dumps(build(args.root,args.directory),indent=2))
