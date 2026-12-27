@@ -8896,6 +8896,166 @@
     "tools/playerjet_recovery_check.py"
    ]
   },
+  "plugin_hull_load_clone": {
+   "labels": [
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "plugin_hull_load_crew-first": {
+   "labels": [
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "plugin_hull_load_land-first": {
+   "labels": [
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "plugin_hull_load_old": {
+   "labels": [
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "plugin_hull_load_wrong-hull": {
+   "labels": [
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "plugin_hull_load_wrong-neighbor": {
+   "labels": [
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "plugin_hull_load_wrong-offset": {
+   "labels": [
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "plugin_hull_load_wrong-proxy": {
+   "labels": [
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "plugin_hull_load_wrong-read": {
+   "labels": [
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "plugin_hull_load_wrong-target": {
+   "labels": [
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "test-data"
+   ],
+   "scripts": []
+  },
   "plugin_image_size_guard": {
    "labels": [
     "native-codec",
@@ -9081,6 +9241,7 @@
     "worldmap"
    ],
    "scripts": [
+    "tests/primer_lookahead_native.py",
     "tests/test_primer_ragdoll.py",
     "tools/terrain_check.py"
    ]
@@ -11375,6 +11536,14 @@
    "labels": [
     "plugin-core",
     "plugin-native"
+   ],
+   "scripts": []
+  },
+  "streamworld_shift_exposure": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "test-data"
    ],
    "scripts": []
   },
