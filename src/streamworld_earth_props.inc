@@ -52,8 +52,52 @@ std::shared_ptr<sp::LiveTable> ReadEarthProps(const std::wstring& folder,const s
     return result;
 }
 
-// The worker owns the map snapshot and immutable read result only. It
-// never touches game objects, a live table, leases or the state ledger.
+// Same ordering and bindings for initial preload and region handover.
+// A worker gets a private pack index. Only the game thread exchanges
+// this data with the active native catalogue.
+struct SurveyModels {
+    decltype(needs) names;
+    decltype(packsOf) byTemplate;
+    decltype(meshPack) meshes;
+    decltype(singleViews) views;
+    void Exchange() noexcept {
+        needs.swap(names);packsOf.swap(byTemplate);meshPack.swap(meshes);singleViews.swap(views);
+    }
+    bool Build(const sp::LiveTable& source,mappacks::PreparedPlace* staging,
+               bool geometry,bool render,const std::atomic<bool>* cancel) {
+        const auto number=[&](mappacks::Kind kind,const wchar_t* name) {
+            return staging ? mappacks::PackNumber(*staging,kind,name) : mappacks::PackNumber(kind,name);
+        };
+        names.resize(source.Templates());byTemplate.resize(source.Templates());
+        meshes.assign(source.Templates(),-1);views.resize(source.Templates());
+        for(std::size_t i=0;i<source.Templates();++i) {
+            if(cancel && cancel->load(std::memory_order_acquire))return false;
+            const auto& t=source.Template(i);
+            views[i]=sp::SingleStoreyView(t);
+            // Every slab in one structural building belongs to the same
+            // checked pack. Never request additional archives or debris.
+            if(geometry && (source.Structure(i) || views[i])) {
+                for(std::uint32_t k=0;k<t.parts;++k) {
+                    const auto u16=sp::WideString(t.PartName(k,sp::kNameMdb));
+                    const auto* key=reinterpret_cast<const wchar_t*>(u16.c_str());
+                    const int id=number(mappacks::Kind::kModel,key);
+                    if(id<0 || (k && meshes[i]!=id)){meshes[i]=-1;break;}
+                    meshes[i]=id;
+                    if(staging)mappacks::WantGeometry(*staging,id,key,render);
+                    else mappacks::WantGeometry(id,key,render);
+                }
+            }
+            sp::TemplateNeeds(t,names[i]);
+            for(const sp::NeedName& n:names[i]) {
+                const int p=number(n.collision ? mappacks::Kind::kCollision : mappacks::Kind::kModel,
+                                   reinterpret_cast<const wchar_t*>(n.name.c_str()));
+                auto& list=byTemplate[i];
+                if(p>=0 && std::find(list.begin(),list.end(),p)==list.end())list.push_back(p);
+            }
+        }
+        return true;
+    }
+};
 struct EarthRead {
     std::shared_ptr<const sw::site::SiteTerrain> world;
     std::wstring folder;
@@ -62,8 +106,31 @@ struct EarthRead {
     std::shared_ptr<sp::LiveTable> rows;
     std::shared_ptr<const sp::OpenGround> open;
     std::vector<std::string> packs;
+    std::shared_ptr<mappacks::PreparedPlace> index;
+    SurveyModels models;
+    bool geometry=false,render=false;
+    double indexMs=0;
     std::atomic<bool> ready{false},cancel{false};
 };
+// A successful exchange leaves only CPU data in this object. Destruction
+// of thousands of strings, hash nodes and template arrays also belongs
+// off the game thread. Never hand native scene resources to this worker.
+DWORD WINAPI DropEarthWorker(void* arg) noexcept {
+    delete static_cast<std::shared_ptr<EarthRead>*>(arg);
+    return 0;
+}
+void DropEarth(std::shared_ptr<EarthRead>& job) noexcept {
+    if(!job)return;
+    job->cancel.store(true,std::memory_order_release);
+    if(!job->ready.load(std::memory_order_acquire)) {
+        job.reset(); // reader already owns the remaining reference
+        return;
+    }
+    auto* retiredJob=new(std::nothrow) std::shared_ptr<EarthRead>(std::move(job));
+    if(!retiredJob){job.reset();return;}
+    const HANDLE thread=threadwatch::MakeWorker(watch,threadwatch::kPlace,&DropEarthWorker,retiredJob);
+    if(thread)CloseHandle(thread);else delete retiredJob;
+}
 struct EarthVisit {
     std::shared_ptr<const sw::site::SiteTerrain> world;
     std::wstring folder;
@@ -83,23 +150,27 @@ DWORD WINAPI ReadEarthWorker(void* arg) noexcept {
     std::unique_ptr<std::shared_ptr<EarthRead>> holder(static_cast<std::shared_ptr<EarthRead>*>(arg));
     auto& r=**holder;
     try {
-        if(!r.cancel.load(std::memory_order_acquire))
+        if(r.requested && !r.cancel.load(std::memory_order_acquire))
             r.rows=ReadEarthProps(r.folder,*r.world,r.x,r.z,r.packs,&r.cancel);
-        if(r.rows && !r.cancel.load(std::memory_order_acquire))r.open=std::make_shared<const sp::OpenGround>(r.rows);
-    } catch(...) {r.rows.reset();}
+        if(!r.cancel.load(std::memory_order_acquire) && (!r.requested || r.rows)) {
+            const double start=NowMs();
+            if(r.rows)r.open=std::make_shared<const sp::OpenGround>(r.rows);
+            r.index=mappacks::PreparePlacePacks(r.packs,r.cancel);
+            if(r.index && r.rows && !r.models.Build(*r.rows,r.index.get(),r.geometry,r.render,&r.cancel))r.index.reset();
+            r.indexMs=NowMs()-start;
+        }
+    } catch(...) {r.index.reset();}
     r.ready.store(true,std::memory_order_release);
     return 0;
 }
 void RequestEarth(EarthVisit& visit,SurveySpot wanted,double x,double z) {
     auto job=std::make_shared<EarthRead>();
     job->requested=wanted;
-    if(!wanted)job->ready.store(true,std::memory_order_release);
-    else {
-        job->world=visit.world;job->folder=visit.folder;job->x=x;job->z=z;
-        auto arg=std::make_unique<std::shared_ptr<EarthRead>>(job);
-        const HANDLE thread=threadwatch::MakeWorker(watch,threadwatch::kPlace,&ReadEarthWorker,arg.get());
-        if(thread){arg.release();CloseHandle(thread);}
-        else job->ready.store(true,std::memory_order_release);
-    }
+    job->world=visit.world;job->folder=visit.folder;job->x=x;job->z=z;
+    job->geometry=Cfg().enabled;job->render=Cfg().gpuFx && Cfg().gpuFxRayTracing;
+    auto arg=std::make_unique<std::shared_ptr<EarthRead>>(job);
+    const HANDLE thread=threadwatch::MakeWorker(watch,threadwatch::kPlace,&ReadEarthWorker,arg.get());
+    if(thread){arg.release();CloseHandle(thread);}
+    else job->ready.store(true,std::memory_order_release);
     visit.next=std::move(job);
 }

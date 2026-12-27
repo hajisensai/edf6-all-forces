@@ -70,6 +70,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <new>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -2279,46 +2280,29 @@ void LetGoAll(const char* why) noexcept {
 // Native pack indexes are registered on the game thread only. A geographic
 // handover retains the current physics origin and does not reuse the
 // mission's starting position for speculative resource leases.
-void InstallTable(const std::vector<std::string>& packs,bool mapStart) noexcept {
+void InstallTable(const std::vector<std::string>& packs,EarthRead* prepared=nullptr) noexcept {
     acceptingImpacts.store(bool(table),std::memory_order_release);
-    mappacks::PlacePacks(packs);
-    needs.clear();meshPack.clear();singleViews.clear();
+    if(prepared) {
+        mappacks::ActivatePlacePacks(*prepared->index);
+        prepared->models.Exchange();
+    } else {
+        mappacks::PlacePacks(packs);
+        needs.clear();packsOf.clear();meshPack.clear();singleViews.clear();
+        originKnown=false;
+    }
     groundAsk.clear();
     groundWhole=true;
     ++groundRun;
-    if(mapStart)originKnown=false;
     refused=false;
     if(!table)return;
     try {
-        needs.resize(table->Templates());
         ground.Reset(table->Props());
-        packsOf.assign(table->Templates(),{});
-        meshPack.assign(table->Templates(),-1);
-        singleViews.resize(table->Templates());
-        for(std::size_t i=0;i<table->Templates();++i) {
-            const auto& t=table->Template(i);
-            singleViews[i]=sp::SingleStoreyView(t);
-            // Near, structural models only. Every slab in one generated
-            // building belongs to the same checked pack. Never request an
-            // additional archive, a distant merged mesh or flying debris.
-            if(Cfg().enabled && (table->Structure(i) || singleViews[i])) {
-                for(std::uint32_t k=0;k<t.parts;++k) {
-                    const auto u16=sp::WideString(t.PartName(k,sp::kNameMdb));
-                    const auto* key=reinterpret_cast<const wchar_t*>(u16.c_str());
-                    const int id=mappacks::PackNumber(mappacks::Kind::kModel,key);
-                    if(id<0 || (k && meshPack[i]!=id)){meshPack[i]=-1;break;}
-                    meshPack[i]=id;
-                    mappacks::WantGeometry(id,key,Cfg().gpuFx && Cfg().gpuFxRayTracing);
-                }
-            }
-            sp::TemplateNeeds(t,needs[i]);
-            for(const sp::NeedName& n:needs[i]) {
-                const int p=mappacks::PackNumber(n.collision ? mappacks::Kind::kCollision : mappacks::Kind::kModel,
-                                                 reinterpret_cast<const wchar_t*>(n.name.c_str()));
-                if(p>=0 && std::find(packsOf[i].begin(),packsOf[i].end(),p)==packsOf[i].end())packsOf[i].push_back(p);
-            }
+        if(!prepared) {
+            SurveyModels loaded;
+            loaded.Build(*table,nullptr,Cfg().enabled,Cfg().gpuFx && Cfg().gpuFxRayTracing,nullptr);
+            loaded.Exchange();
+            if(Cfg().streamWorldProps && mappacks::Installed())LeaseStart();
         }
-        if(mapStart && Cfg().streamWorldProps && mappacks::Installed())LeaseStart();
     } catch(...) {
         table.reset();
         Log("SWPROP out of memory taking the table: no props");
@@ -2340,7 +2324,7 @@ void TakeTable() noexcept {
     const std::vector<std::string> packs=std::move(pendingPacks);
     pendingPacks.clear();
     ReleaseSRWLockExclusive(&pendingLock);
-    InstallTable(packs,true);
+    InstallTable(packs);
 }
 #include "streamworld_earth_handover.inc"
 }  // namespace
@@ -2498,7 +2482,7 @@ constexpr double kDearTickUs=2000.0;             // a tick or an attach said by 
 constexpr ULONGLONG kMachineMemMs=250,kMachineCpuMs=1000;
 constexpr int kStallsMost=400;
 constexpr ULONGLONG kProbeWaitMs=180000;   // past `settle`: how long the probe waits for enough props in recycled blocks
-struct ProbeReq { int destroy=6,breaks=4,settle=60,walk=0,storeys=0,room=0; };
+struct ProbeReq { int destroy=6,breaks=4,settle=60,walk=0,storeys=0,room=0,survey=0; };
 SRWLOCK probeLock=SRWLOCK_INIT;
 ProbeReq probeQueued;
 std::atomic<bool> probeAsked{false};
@@ -2566,10 +2550,12 @@ bool ParseProbe(const char* args,ProbeReq& r) noexcept {
         else if(!std::strcmp(key,"settle"))r.settle=value;
         else if(!std::strcmp(key,"walk"))r.walk=value;
         else if(!std::strcmp(key,"storeys"))r.storeys=value;
+        else if(!std::strcmp(key,"survey"))r.survey=value;
         else if(!std::strcmp(key,"room"))r.room=value;   // 1: the five cases, 2: the empty tank's alone, 3: the ant's
         else return false;
         at+=used;
     }
+    if(r.survey && (r.survey!=1 || r.destroy!=1 || r.breaks || r.walk || r.room || r.storeys))return false;
     return r.destroy>=0 && r.destroy<=64 && r.breaks>=0 && r.breaks<=64 && r.settle>=0 && r.settle<=3600 && r.walk>=0 && r.walk<=8 && r.storeys>=0 && r.storeys<=1 && r.room>=0 && r.room<=3;
 }
 
@@ -2597,6 +2583,13 @@ sw::BlockKey PlayerBlock(bool& have) noexcept {
 // later: their replay is what the analyzer reads; the ones that stay live all run long never come back); past
 // kProbeWaitMs it acts on what there is. False: still waiting.
 bool ProbeAct() noexcept {
+    // Explicit offline, single-building acceptance only. The regular
+    // racetrack still requires its prior block-recycling evidence.
+    const bool survey=probe.req.survey==1;
+    if(survey && (!Cfg().debug || InSession() || !earthVisit || earthVisit->draining || !earthVisit->active)) {
+        Log("SWPTEST survey refused: no stable offline geographic catalogue");
+        return true;
+    }
     bool have=false;
     const sw::BlockKey mine=PlayerBlock(have);
     const bool code=Matches(kForced,kForcedHead,sizeof kForcedHead);
@@ -2606,12 +2599,15 @@ bool ProbeAct() noexcept {
         Block& b=*kv.second;
         if(b.stage!=Stage::kActive || !b.published)continue;
         const auto r=recycles.find(b.key);
-        if(r==recycles.end() || r->second<1)continue;
+        if(!survey && (r==recycles.end() || r->second<1))continue;
         for(Item& it:b.items) {
             if(it.isFar || it.st!=St::kPlaced || !ms::Alive(it.object.ctrl) || it.build.destroyed || it.build.omit || it.fell)continue;
             auto o=static_cast<unsigned char*>(it.object.ptr);
             if(!Readable(o,ms::kObjSpan) || At<unsigned char>(o,ms::kObjDestroyed))continue;
-            picks.push_back({b.units[it.unit].distNow,&b,&it});
+            const double distance=b.units[it.unit].distNow;
+            if(survey && (!have || !lead.have || distance<80. || distance>320. ||
+                          !table->PropAt(it.index).group || std::strncmp(ItemTemplate(it).Name(),"bd_",3)))continue;
+            picks.push_back({distance,&b,&it});
         }
     }
     std::sort(picks.begin(),picks.end(),[](const Pick& a,const Pick& c){return a.d>c.d;});
@@ -2637,6 +2633,8 @@ bool ProbeAct() noexcept {
                 Log("SWPTEST destroy refused id=%llu: slot 15 is not 0x125A30",static_cast<unsigned long long>(tp.id));
                 continue;
             }
+            if(survey)Log("SWPTEST survey target=%llu model=%s survey=%u distance=%.1f",
+                          static_cast<unsigned long long>(tp.id),t.Name(),earthVisit->active.key,pk.d);
             ForceDestroy(o,it.pos);
             ++destroyed;
             probe.watched.push_back({tp.id,it.index});
@@ -2836,8 +2834,11 @@ void ProbeReport() noexcept {
     for(const auto& w:probe.watched) {
         const std::uint64_t id=w.id;
         double dist=-1.0;
-        if(lead.have) {
-            const sp::Prop& p=table->PropAt(w.index);
+        // A survey can be unloaded while the probe watches its ID.
+        // Never apply its old row number to another town's allocation.
+        const auto current=earthVisit ? table->PropNamed(id) : std::int64_t(w.index);
+        if(lead.have && current>=0) {
+            const sp::Prop& p=table->PropAt(static_cast<std::size_t>(current));
             double box[4];
             sp::PropBox(table->Template(p.tpl),p,box);
             dist=sp::SegmentBoxDistance(lead.x,lead.z,lead.ax,lead.az,box);
@@ -3541,6 +3542,10 @@ bool StreamWorldPropsProbe(const char* args) noexcept {
     ProbeReq r;
     if(!ParseProbe(args,r)) {
         Log("SWPTEST request refused: \"%s\" (destroy=0..64 break=0..64 settle=0..3600 walk=0..8 storeys=0..1 room=0..3)",args ? args : "");
+        return false;
+    }
+    if(r.survey && (!Cfg().debug || InSession() || !StreamWorldEarthLoading())) {
+        Log("SWPTEST survey refused: only an offline Earth range is eligible");
         return false;
     }
     if(r.room) {   // a run of its own: nothing else of the request is done

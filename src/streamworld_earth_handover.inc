@@ -35,19 +35,21 @@ void EarthStep() {
         if(target.Same(visit.active))return;
         RequestEarth(visit,target,x,z);
     }
-    const auto job=visit.next;
+    auto& job=visit.next;
     if(!target.Same(job->requested))job->cancel.store(true,std::memory_order_release);
     if(!job->ready.load(std::memory_order_acquire))return;
     if(job->cancel.load(std::memory_order_acquire)) {
         // A second jump overtook this read. Do not publish it. If the
         // player returned, bring back the old units from their own state.
         if(visit.draining)visit.replay=visit.live;
-        visit.draining=false;visit.next.reset();visit.nextCheck=0;
+        visit.draining=false;DropEarth(job);visit.nextCheck=0;
         return;
     }
-    if(target && (!job->rows || !job->open)) {
+    if(!job->index || (target && (!job->rows || !job->open))) {
         visit.failed=target;visit.retryAt=now+30000;
-        visit.next.reset();
+        if(!target)visit.nextCheck=now+5000;
+        Log("SWPROP Earth prepare failed survey=%u retaining=%u",target.key,visit.active.key);
+        DropEarth(job);
         return;
     }
     if(!visit.draining) {
@@ -64,20 +66,24 @@ void EarthStep() {
     // Expire, FinalWatch and ReleaseRetired continue on their usual
     // per-frame budgets. Never block on a worker or a draw fence here.
     if(!sw::site::CanRebind(blocks.size(),jobsOn,left.Size(),retired.Size()))return;
+    const double start=NowMs();
     AcquireSRWLockExclusive(&pendingLock);
     if(pendingEarth!=earthVisit || pendingTable!=table || pendingFresh.load(std::memory_order_acquire)) {
         ReleaseSRWLockExclusive(&pendingLock);
         return;
     }
-    auto old=std::move(table);
-    auto oldOpen=std::move(openGround);
-    pendingTable=job->rows;table=job->rows;openGround=job->open;
+    table.swap(job->rows);
+    openGround.swap(job->open);
+    pendingTable=table;
     ReleaseSRWLockExclusive(&pendingLock);
-    visit.active=target;visit.draining=false;visit.next.reset();
+    visit.active=target;visit.draining=false;
     forecast.used=0;impactReplay=true;
-    InstallTable(job->packs,false);
+    InstallTable(job->packs,job.get());
     if(table)visit.replay=visit.live;
-    Log("SWPROP Earth active=%u props=%zu previous=%zu states=%zu ground_blocks=%zu",
-        target.key,table ? table->Props() : 0,old ? old->Props() : 0,states.Count(),visit.live.count);
+    const auto before=job->rows ? job->rows->Props() : 0;
+    const double preparedMs=job->indexMs;
+    DropEarth(job);
+    Log("SWPROP Earth active=%u props=%zu previous=%zu states=%zu ground_blocks=%zu worker_index_ms=%.3f activate_us=%.1f",
+        target.key,table ? table->Props() : 0,before,states.Count(),visit.live.count,preparedMs,(NowMs()-start)*1000.);
     ReplayEarthBlocks(visit);
 }

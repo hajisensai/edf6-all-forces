@@ -13,6 +13,7 @@
 // play at all: letting one of 15000 resources go is the game thread's work, and coming back to it a wait of seconds for the
 // open. They go with the scene (SceneOver), or for a slot when none is free. Nothing of it runs while no pack is open but one atomic load a lookup.
 #pragma once
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -37,6 +38,13 @@ bool Installed() noexcept;
 // Game thread: the loaded map's own packs (its <map>.PACKS list, streamworld_packs.h; empty: none). Only the packs no list
 // has are indexed at install; the last map's own are forgotten here (their leases were let go before).
 void PlacePacks(const std::vector<std::string>& packNames) noexcept;
+// Private indices for a geographic catalogue, constructed on its worker
+// after the complete .PACKS check. Only ActivatePlacePacks touches live
+// lookups. It swaps the old indices into the caller for deferred release.
+struct PreparedPlace;
+std::shared_ptr<PreparedPlace> PreparePlacePacks(const std::vector<std::string>& packNames,
+                                                 const std::atomic<bool>& cancel);
+void ActivatePlacePacks(PreparedPlace& prepared) noexcept;
 // TP::kAfterHudPublish (game thread): packs no user holds closed once nothing holds their resources any more.
 void Tick() noexcept;
 // The mission's scene going (game thread, its users' resources let go before): every pack no user holds closed now. Tick does
@@ -88,6 +96,8 @@ void ReleaseLease(int lease) noexcept;
 // The same by pack: PackNumber is the number of the pack whose index has the name (-1: none, the open map's own), good
 // until the next PlacePacks. For a caller that asks the same names again and again (a block's thousands).
 int PackNumber(Kind kind,const wchar_t* name) noexcept;
+int PackNumber(const PreparedPlace& prepared,Kind kind,const wchar_t* name);
+void WantGeometry(PreparedPlace& prepared,int number,const wchar_t* name,bool render);
 int EnsurePacks(const int* packs,int count) noexcept;
 // The lease's pack ids (for Poll / CostOf), at most `most`; how many.
 int LeasePacks(int lease,int* ids,int most) noexcept;
