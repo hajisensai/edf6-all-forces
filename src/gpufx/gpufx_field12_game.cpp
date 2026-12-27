@@ -64,7 +64,7 @@ bool Bytecode(ID3D11DeviceChild* shader,void* code,UINT bytes) noexcept {
 }
 field12::Programs diagnosticCode;
 bool diagnosticReady=false;
-bool trackDepth=false;
+bool trackDepth=false,laterOnly=false;
 // Only the explicit colour comparison needs to identify whether the
 // exact owner and index buffer previously ran on the native queue.
 struct DepthEvent {
@@ -72,6 +72,7 @@ struct DepthEvent {
     const ID3D11Buffer* indices;
     UINT count;
     bool native=false;
+    unsigned ordinal=0;
 };
 std::vector<DepthEvent> early;
 bool tracked=true;
@@ -81,13 +82,15 @@ void TrackDepth(ID3D11DeviceContext* dc,const Byte* self,UINT n) noexcept {
     dc->IAGetIndexBuffer(&ib,nullptr,nullptr);
     try {early.push_back({self,ib.Get(),n});}catch(...){tracked=false;}
 }
-const char* DepthSource(ID3D11DeviceContext* dc,const Byte* self,UINT n) noexcept {
-    if(!trackDepth || !tracked)return "unknown";
+const DepthEvent* PriorDepth(ID3D11DeviceContext* dc,const Byte* self,UINT n) noexcept {
+    if(!trackDepth || !tracked || !dc || !self)return nullptr;
     ComPtr<ID3D11Buffer> ib;
-    dc->IAGetIndexBuffer(&ib,nullptr,nullptr);
-    for(auto i=early.rbegin();i!=early.rend();++i)
-        if(i->owner==self && i->indices==ib.Get() && i->count==n)return i->native ? "dx12" : "dx11";
-    return "unseen";
+    for(auto i=early.rbegin();i!=early.rend();++i) {
+        if(i->owner!=self || i->count!=n)continue;
+        if(!ib)dc->IAGetIndexBuffer(&ib,nullptr,nullptr);
+        if(ib && i->indices==ib.Get())return &*i;
+    }
+    return nullptr;
 }
 void RememberDepthPrograms(ID3D11DeviceContext* dc) noexcept {
     if(diagnosticReady)return;
@@ -107,11 +110,14 @@ void CompareSelectedDepth(ID3D11DeviceContext* dc,UINT n,const unsigned char* se
         !proof.sameWorld ? "matrix differs" : !proof.samples11 && !proof.result.samples ? "no coverage" :
         proof.samples11!=proof.result.samples || proof.different ? "different" :
         proof.Exact() ? "identical" : "covered without depth change";
+    const auto* prior=PriorDepth(dc,self,n);
+    const auto* source=prior ? (prior->native ? "dx12" : "dx11") : tracked ? "unseen" : "unknown";
     Log("FIELD12 zproof count=%u world=%d direct=%d samples=%llu/%llu changed=%u/%u different=%u "
-        "maxUlp=%u first=%u,%u z=%.9g/%.9g status=%s hr=%08lX prior=%s pairedDepth=%d depthCopies=%u",n,proof.sameWorld,proof.result.directDepth,
+        "maxUlp=%u first=%u,%u z=%.9g/%.9g status=%s hr=%08lX prior=%s pairedDepth=%d depthCopies=%u "
+        "picked=%u laterOnly=%d",n,proof.sameWorld,proof.result.directDepth,
         proof.samples11,proof.result.samples,proof.changed11,proof.changed12,proof.different,proof.maxUlp,
         proof.firstX,proof.firstY,double(proof.reference),double(proof.candidate),status,proof.result.error,
-        DepthSource(dc,self,n),proof.result.pairedDepth,proof.result.depthCopies);
+        source,proof.result.pairedDepth,proof.result.depthCopies,prior ? prior->ordinal : 0u,laterOnly);
 }
 using SubmitFn=void(*)(Byte*,Byte*,int);
 bool IsField(const Byte* object) noexcept {
@@ -333,7 +339,7 @@ struct Capture {
                 for(std::size_t i=0;i<frame.draws.size();++i) {
                     auto& event=early[offset+i];
                     if(event.indices!=frame.draws[i].ib.Get() || event.count!=frame.draws[i].count){tracked=false;break;}
-                    event.native=true;
+                    event.native=true;event.ordinal=reach.picked;
                 }
             }
             if(sample)reach.selected+=unsigned(direct.size());
@@ -513,7 +519,9 @@ void Indexed(ID3D11DeviceContext* c,UINT n,unsigned pass,Byte* self) noexcept {
         if(!pass || pass==3)RememberDepthPrograms(c);
         if(pass==1) {
             fieldcolor::Observe(c,n,self);
-            if(fieldcolor::OriginalCompared(c,n,self,&CompareSelectedDepth))return;
+            const auto* prior=laterOnly && capture.reach.picked>1 ? PriorDepth(c,self,n) : nullptr;
+            if(field12::ProbeDraw(laterOnly,prior!=nullptr,prior && prior->native,prior ? prior->ordinal : 0u) &&
+               fieldcolor::OriginalCompared(c,n,self,&CompareSelectedDepth))return;
             if(fieldcolor::TakeDraw(c,n,self))return;
         }
         if(!reported[pass]){reported[pass]=true;Inspect(c,pass,self);}
@@ -676,10 +684,11 @@ bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share,bool mul
     wchar_t prior[2]{};
     const bool legacy=observe && GetEnvironmentVariableW(L"EDF6_FIELD_LEGACY_SPAN",prior,2)==1 && prior[0]==L'1';
     wchar_t dense[2]{},comparison[12]{};
-    const bool requestedSweep=trackDepth && GetEnvironmentVariableW(L"EDF6_FIELD_DENSE_COMPARE",dense,2)==1 &&
-        dense[0]==L'1';
-    const auto mode=requestedSweep ? GetEnvironmentVariableW(L"EDF6_FIELD_COLOR12_COMPARE",comparison,12) : 0u;
-    const bool denseSweep=requestedSweep && fieldcolor::Selection::Parse(comparison,mode).sweep;
+    const bool request=trackDepth && GetEnvironmentVariableW(L"EDF6_FIELD_DENSE_COMPARE",dense,2)==1;
+    const auto mode=request ? GetEnvironmentVariableW(L"EDF6_FIELD_COLOR12_COMPARE",comparison,12) : 0u;
+    const auto selection=fieldcolor::Selection::Parse(comparison,mode);
+    const bool denseSweep=request && dense[0]==L'1' && selection.sweep;
+    const bool delayed=request && dense[0]==L'2' && selection.scan && !selection.sweep && !selection.focus;
     const bool shaders=ok && canDraw &&
         ShaderSite(0x1161E03,0x78,reinterpret_cast<std::uintptr_t>(&Pixel)) &&
         ShaderSite(0x1162143,0x60,reinterpret_cast<std::uintptr_t>(&Vertex));
@@ -703,13 +712,14 @@ bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share,bool mul
         Log("FIELDCOLOR12 resources=%d batches=%d requested=%d",bindings,batches,colour);
     }
     requestedMultiple=multi;
-    preferDense=field12::PreferDense(enabled[0],multi,legacy,trackDepth,denseSweep);
+    preferDense=field12::PreferDense(enabled[0],multi,legacy,trackDepth,denseSweep || delayed);
+    laterOnly=preferDense && delayed;
     if(shaders)mesh12::Install(observe,enabled[0],enabled[1],
         field12::PreferDense(enabled[0],true,legacy,trackDepth,denseSweep));
     Log("FIELD12 geometry probe installed=%d native=%d verified=%d shadow=%d colourProbe=%d queueOnly=%d shared=0/0 "
-        "mapQueue=%d grassQueue=%d multi=0 legacy=%d requestedMulti=%d limit=1 depth=private dense=%d denseSweep=%d",
+        "mapQueue=%d grassQueue=%d multi=0 legacy=%d requestedMulti=%d limit=1 depth=private dense=%d denseSweep=%d laterOnly=%d",
         observe,enabled[0],canDraw,enabled[1],observe && shaders,queueOnly,modelQueue,grassQueue,legacy,multi,
-        preferDense,preferDense && denseSweep);
+        preferDense,preferDense && denseSweep,laterOnly);
     if(multi)Log("FIELD12 multi: keep host depth on DX11, choose at most one private main batch per view, dense=%d",preferDense);
     return ok && (!enable || enabled[0]) && (!shadow || enabled[1]) && (!probe || observe);
 }

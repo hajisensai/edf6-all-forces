@@ -302,6 +302,10 @@ int main(int argc,char** argv) {
         if(!enabled || !multi || legacy){if(actual)return 1;}
         else if(comparing ? actual!=explicitSweep : !actual)return 1;
     }
+    for(unsigned ordinal:{0u,1u,2u,96u})for(bool matched:{false,true})for(bool native:{false,true}) {
+        if(!ProbeDraw(false,matched,native,ordinal))return 1;
+        if(ProbeDraw(true,matched,native,ordinal)!=(matched && native && ordinal>=2))return 1;
+    }
     SpanPreference choice;
     if(!choice.Accept(1,1) || choice.Accept(0,1) || choice.Accept(1,0))return 1;
     choice.Observe(19,12);
