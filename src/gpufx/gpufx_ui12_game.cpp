@@ -2,6 +2,7 @@
 // text draw site. Preserve the engine's mapping, cursor, state cache and
 // IA setup. No other calls to ID3D11DeviceContext::Draw are intercepted.
 #include "gpufx_ui12_game.h"
+#include "gpufx_ui12.h"
 #include "../edf_layout.h"
 #include "../memory.h"
 #include "../plugin_log.h"
@@ -19,6 +20,11 @@ constexpr unsigned kFull=0x1176DD7,kStream=0x113D4D0,kDraw=0x113EE05;
 constexpr GUID kCode={0xb0db11ac,0xd2e0,0x4ccd,{0x88,0x59,0x2d,0x44,0xf7,0x58,0xe8,0x3e}};
 struct Id {UINT stamp=0,bytes=0;};
 std::atomic<bool> enabled{};
+std::atomic<unsigned> epoch{};
+constexpr UINT kVertex=0x1FE5260,kPixel=0x1FE54D0;
+constexpr UINT kVertexBytes=0x270,kPixelBytes=0x304;
+enum class Mode {Inspect,Proof,Native};
+Mode selected=Mode::Inspect;
 unsigned Stamp(const void* data,std::size_t size) noexcept {
     const auto* bytes=static_cast<const Byte*>(data);
     unsigned h=2166136261u;
@@ -126,6 +132,65 @@ void Inspect(ID3D11DeviceContext* dc,UINT count,UINT start,bool full) noexcept {
         unsigned(samp.AddressV),unsigned(raster.CullMode),raster.ScissorEnable,totals.requests,totals.full);
 }
 
+// The immutable shaders are read from this same verified game image.
+// The only target is 0x1176DD7 inside the 6 x 20B post-mask draw.
+struct FullPass {
+    Compositor renderer;
+    unsigned generation=0;
+    bool stopped=false,confirmed=false;
+    UINT64 tests=0,committed=0,reused=0,refused=0,uncovered=0;
+    void Retire() noexcept {
+        renderer.Reset();confirmed=stopped=false;
+        tests=committed=reused=refused=uncovered=0;
+    }
+    bool Handle(ID3D11DeviceContext* dc,const Dispatch& d) noexcept {
+        const auto now=epoch.load(std::memory_order_acquire);
+        if(now!=generation) {Retire();generation=now;}
+        if(stopped || (confirmed && selected==Mode::Proof))return false;
+        if(d.count!=6 || d.stride!=20 || !d.vertices)return false;
+        ComPtr<ID3D11VertexShader> vs;
+        ComPtr<ID3D11PixelShader> ps;
+        dc->VSGetShader(&vs,nullptr,nullptr);dc->PSGetShader(&ps,nullptr,nullptr);
+        const auto v=Identity(vs.Get()),p=Identity(ps.Get());
+        if(v.stamp!=0x64957DBA || v.bytes!=kVertexBytes || p.stamp!=0x57B4C9AA || p.bytes!=kPixelBytes) {
+            if(!refused++)Log("UI12 refused fullscreen shaders %08X/%08X",v.stamp,p.stamp);
+            return false;
+        }
+        FullQuad vertices;
+        std::memcpy(vertices,d.vertices,sizeof(vertices));
+        const Pair code{{image+kVertex,kVertexBytes},{image+kPixel,kPixelBytes}};
+        Evidence e{};
+        const bool taken=renderer.Take(dc,code,vertices,selected==Mode::Native,e);
+        if(e.proof) {
+            ++tests;
+            if(e.Exact())confirmed=true;
+            else {
+                confirmed=false;
+                if(e.failure || ++uncovered>=3)stopped=true;
+            }
+            Log("UI12 proof n=%llu extent=%ux%u samples=%u colour=%u depth=%u src=%u "
+                "changed=%llu/%llu compared=%llu different=%llu approved=%d consumed=%d result=%s hr=%08lX",
+                tests,e.width,e.height,e.samples,e.colour,e.z,e.source,e.changed,e.changedZ,e.bytes,
+                e.different,e.Exact(),e.consumed,e.failure?e.failure:e.Exact()?"identical":"no coverage",e.hr);
+        }
+        if(e.committed) {
+            ++committed;reused+=e.reused;
+            if(committed==1 || !(committed%300))
+                Log("UI12 fullscreen submitted=%llu colour=%u depth=%u src=%u copies=%u "
+                    "reused=%llu readback=%llu fallback=%llu known=%d",
+                    committed,e.colour,e.z,e.source,e.z?5u:3u,reused,e.bytes,refused,e.known);
+        }
+        if(!taken) {
+            ++refused;
+            if(refused<=3 || !(refused%600))
+                Log("UI12 fallback count=%llu reason=%s hr=%08lX",refused,e.failure?e.failure:"uncertified",e.hr);
+            if(e.hr!=DXGI_ERROR_WAS_STILL_DRAWING){stopped=true;renderer.Reset();}
+        }
+        return taken;
+    }
+};
+thread_local FullPass pass;
+
 void STDMETHODCALLTYPE Draw(ID3D11DeviceContext* dc,UINT n,UINT first) {
     if(enabled.load(std::memory_order_acquire)) {
         auto& totals=counter;
@@ -133,7 +198,10 @@ void STDMETHODCALLTYPE Draw(ID3D11DeviceContext* dc,UINT n,UINT first) {
         const bool full=pending && n==pending->count && !first && pending->stride==20 &&
                         At<ID3D11DeviceContext*>(pending->native,8)==dc;
         if(full)++totals.full;
-        if(full || totals.draws<=256 || !(totals.draws%127))Inspect(dc,n,first,full);
+        const bool survey=selected==Mode::Inspect;
+        if((full && (totals.full<=3 || !(totals.full%600))) ||
+           (survey && (totals.draws<=256 || !(totals.draws%127))))Inspect(dc,n,first,full);
+        if(full && !survey && pass.Handle(dc,*pending))return;
         if(totals.draws==1 || !(totals.draws%24000))
             Log("UI12 coverage draws=%llu full=%llu requests=%llu observed=%llu kinds=%u",
                 totals.draws,totals.full,totals.requests,totals.observed,totals.unique);
@@ -157,13 +225,21 @@ void Quad(Byte* state,UINT count,const void* vertices,UINT stride) {
 
 void Tag(ID3D11DeviceChild* shader,const void* code,SIZE_T length) noexcept {
     if(!enabled.load(std::memory_order_acquire) || !shader || !code || !length || length>0x100000)return;
+    if(selected!=Mode::Inspect) {
+        const bool vertex=length==kVertexBytes && !std::memcmp(code,image+kVertex,length);
+        const bool pixel=length==kPixelBytes && !std::memcmp(code,image+kPixel,length);
+        if(!vertex && !pixel)return;
+    }
     const Id id{Stamp(code,length),UINT(length)};
     shader->SetPrivateData(kCode,sizeof id,&id);
 }
 void Install() noexcept {
     wchar_t mode[12]{};
     const auto size=GetEnvironmentVariableW(L"EDF6_UI12",mode,12);
-    if(size!=7 || std::wcscmp(mode,L"inspect"))return;
+    if(size==7 && !std::wcscmp(mode,L"inspect"))selected=Mode::Inspect;
+    else if(size==5 && !std::wcscmp(mode,L"proof"))selected=Mode::Proof;
+    else if(size==6 && !std::wcscmp(mode,L"native"))selected=Mode::Native;
+    else return;
     const bool verified=image && Match(0x1176B90,0x2D3,0x273A9906) && Match(0x1175521,0x72,0x2A572B05) &&
         Match(kStream,0x66,0x118BA94C) && Match(0x113EDFB,0x10,0x51CD9255) &&
         Match(0x113EB50,0x20,0xD2E76F19) && Match(0x11E2CAA,0x1B,0x90484274) &&
@@ -176,6 +252,8 @@ void Install() noexcept {
     const bool hooks=verified && RedirectCall(image+kFull,image+kStream,reinterpret_cast<void*>(&Quad),changed) &&
         changed && edf::RedirectToCode(image+kDraw,draw,sizeof draw,thunk,sizeof thunk);
     enabled.store(hooks,std::memory_order_release);
-    Log("UI12 installed=%d verified=%d mode=inspect",hooks,verified);
+    Log("UI12 installed=%d verified=%d mode=%s",hooks,verified,
+        selected==Mode::Proof?"proof":selected==Mode::Native?"native":"inspect");
 }
+void RequestReset() noexcept {epoch.fetch_add(1,std::memory_order_release);}
 } // namespace crew::ui12

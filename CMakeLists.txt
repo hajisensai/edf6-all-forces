@@ -3616,7 +3616,7 @@ target_sources(EDF6VehicleCrew PRIVATE ${EDF6_POST12_SOURCES} src/gpufx/gpufx_po
     src/gpufx/gpufx_mesh12_game.cpp
     src/gpufx/gpufx_field_color12_targets.cpp
     src/gpufx/gpufx_field_color12_batch_game.cpp
-    src/gpufx/gpufx_ui12_game.cpp
+    src/gpufx/gpufx_ui12.cpp src/gpufx/gpufx_ui12_game.cpp
     src/gpufx/gpufx_field_color12_native.cpp)
 add_executable(gpufx_field_color12_test EXCLUDE_FROM_ALL tests/gpufx_field_color12_test.cpp src/gpufx/gpufx_field_color12.cpp
     src/gpufx/gpufx_field_color12_native.cpp src/gpufx/gpufx_field12.cpp)
@@ -3625,6 +3625,12 @@ target_link_libraries(gpufx_field_color12_test PRIVATE d3d11 d3dcompiler dxgi us
 target_compile_options(gpufx_field_color12_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks gpufx_field_color12_test)
 add_test(NAME gpufx_field_color12 COMMAND gpufx_field_color12_test)
+add_executable(gpufx_ui12_test EXCLUDE_FROM_ALL tests/gpufx_ui12_test.cpp src/gpufx/gpufx_ui12.cpp)
+target_include_directories(gpufx_ui12_test PRIVATE src)
+target_link_libraries(gpufx_ui12_test PRIVATE d3d11 d3dcompiler)
+target_compile_options(gpufx_ui12_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks gpufx_ui12_test)
+add_test(NAME gpufx_ui12 COMMAND gpufx_ui12_test)
 add_executable(gpufx_mesh12_test EXCLUDE_FROM_ALL tests/gpufx_mesh12_test.cpp src/gpufx/gpufx_mesh12.cpp)
 target_include_directories(gpufx_mesh12_test PRIVATE src)
 target_link_libraries(gpufx_mesh12_test PRIVATE d3d11 d3dcompiler)

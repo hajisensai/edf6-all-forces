@@ -1,0 +1,43 @@
+#pragma once
+#include "gpufx_shared12.h"
+#include <cstddef>
+#include <memory>
+
+namespace crew::ui12 {
+// This is the renderer's full-screen alpha mask, not the HUD, its
+// original material selection or the subsequent colour composition.
+struct Code {
+    const void* data=nullptr;
+    UINT bytes=0;
+};
+struct Pair {Code vs,ps;};
+struct FullVertex {float x,y,z,u,v;};
+using FullQuad=FullVertex[6];
+static_assert(sizeof(FullVertex)==20);
+struct Evidence {
+    const char* failure=nullptr;
+    HRESULT hr=S_OK;
+    UINT width=0,height=0,samples=0;
+    UINT colour=0,z=0,source=0;
+    UINT64 bytes=0,different=0,changed=0,changedZ=0;
+    bool proof=false,reused=false,consumed=false,committed=false,known=false;
+    bool Exact() const noexcept {
+        return proof && consumed && !failure && hr==S_OK && bytes && !different && (changed || changedZ);
+    }
+};
+// One immediate render thread. A false return means that the caller
+// still owns the original Draw. True means that it has been consumed
+// exactly once, by either the observed reference or the replacement.
+class Compositor {
+    struct State;
+    std::unique_ptr<State> state_;
+public:
+    Compositor() noexcept;
+    ~Compositor() noexcept;
+    Compositor(const Compositor&)=delete;
+    Compositor& operator=(const Compositor&)=delete;
+    bool Take(ID3D11DeviceContext* dc,const Pair& code,const FullQuad& vertices,
+              bool allowCommit,Evidence& out) noexcept;
+    void Reset() noexcept;
+};
+}

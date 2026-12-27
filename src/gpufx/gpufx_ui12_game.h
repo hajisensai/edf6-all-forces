@@ -6,4 +6,5 @@ namespace crew::ui12 {
 // default. Only debug builds with an explicit developer probe call Install.
 void Tag(ID3D11DeviceChild* shader,const void* code,SIZE_T length) noexcept;
 void Install() noexcept;
+void RequestReset() noexcept;
 }
