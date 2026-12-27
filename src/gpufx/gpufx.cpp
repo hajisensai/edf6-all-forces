@@ -1,6 +1,7 @@
 #include "gpufx.h"
 #include "gpufx_post12.h"
 #include "gpufx_field12_game.h"
+#include "gpufx_mesh12_game.h"
 #include "gpufx_field_color12_batch.h"
 #include "gpufx_ui12_game.h"
 #include "../wind_runtime.h"
@@ -3115,6 +3116,7 @@ void GpuFxQueueHeatHaze(const float at[3],const float axis[3],float radius,float
 void Reset() noexcept {
     fieldcolor::RequestReset();
     ui12::RequestReset();
+    mesh12::RequestReset();
     nativepool::clearRequested.store(true,std::memory_order_release);
     AcquireSRWLockExclusive(&eventLock);
     ++shotEpoch;shotReserved=0;
@@ -3182,6 +3184,7 @@ void WorldBegin(ID3D11DeviceContext* context,const void* view) noexcept {
     if(context && context!=worldContext.Get() && context->GetType()==D3D11_DEVICE_CONTEXT_IMMEDIATE) {
         fieldcolor::RequestReset();
         ui12::RequestReset();
+        mesh12::RequestReset();
         worldContext=context;
         renderer.Reset();
         ResetNativePost12();

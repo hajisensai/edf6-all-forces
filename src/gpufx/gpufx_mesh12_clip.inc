@@ -26,7 +26,7 @@
                 for(const auto& activeImage:images)used|=activeImage.image.texture.Get()==old.texture.Get();
                 if(!used)alias=old;
             }
-            if(!alias.transfer && (d.Format==DXGI_FORMAT_BC5_UNORM || d.Format==DXGI_FORMAT_BC5_SNORM)) {
+            if(!alias.transfer && BlockTransport(d.Format)!=DXGI_FORMAT_UNKNOWN) {
                 if(!BlockLink(d,alias,s))return false;
             } else if(!alias.transfer) {
                 d.MiscFlags=post12::kSharedFlags;d.Usage=D3D11_USAGE_DEFAULT;

@@ -146,7 +146,7 @@ bool Logic() {
     REQUIRE(!result.Exact());
     result.changed11=result.changed12=1;REQUIRE(result.Exact());
     result.different=1;REQUIRE(!result.Exact());
-    Renderer r;REQUIRE(!r.Begin(nullptr,true,result));REQUIRE(!r.Capture(3,result));
+    Renderer r;REQUIRE(r.Retire());REQUIRE(!r.Begin(nullptr,true,result));REQUIRE(!r.Capture(3,result));
     return true;
 }
 struct Rig {
@@ -411,7 +411,7 @@ struct Rig {
         REQUIRE((clear>.6f)==(samples>0));
         for(int mode=0;mode<3;++mode) {
             Stats s{};const bool proof=mode==0,cancel=mode==2;
-            REQUIRE(renderer.Begin(dc.Get(),proof,s));
+            REQUIRE(renderer.Begin(dc.Get(),proof,s));REQUIRE(!renderer.Retire());
             for(UINT i=0;i<10;++i) {
                 Bind(clear,i);
                 if(!renderer.Capture(Count(i),s)) {

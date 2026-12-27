@@ -19,7 +19,7 @@ struct ColourControl {
     ColourChoice selected{},last{},best{},run{};
     const void* owner=nullptr;
     Stats stats{};
-    UINT64 models=0,draws=0,indices=0,batches=0,native=0,nativeIndices=0,replays=0;
+    UINT64 models=0,draws=0,indices=0,batches=0,native=0,nativeIndices=0,replays=0,reused=0;
     UINT ordinal=0,captured=0,proofs=0,approved=0,failed=0,missing=0;
     bool checking=false,active=false,stop=false,used=false,visible=false,found=false;
 
@@ -37,8 +37,8 @@ struct ColourControl {
     }
     void Report() const noexcept {
         Log("MESHCOLOR12 coverage views=%u models=%llu draws=%llu indices=%llu proof=%u approved=%u "
-            "batches=%llu native=%llu nativeIndices=%llu replayed=%llu failed=%u stop=%d",
-            scene.views,models,draws,indices,proofs,approved,batches,native,nativeIndices,replays,failed,stop);
+            "batches=%llu native=%llu nativeIndices=%llu replayed=%llu failed=%u stop=%d reusedLists=%llu",
+            scene.views,models,draws,indices,proofs,approved,batches,native,nativeIndices,replays,failed,stop,reused);
     }
     void Abort(const char* reason,HRESULT hr=E_INVALIDARG) noexcept {
         if(active){renderer.End(stats,true);active=false;}
@@ -47,6 +47,16 @@ struct ColourControl {
         Log("MESHCOLOR12 stopped view=%u captured=%u replayed=%d reason=%s hr=%08lX",
             scene.views,captured,stats.replayed,reason,hr);
         Report();
+    }
+    void Invalidate() noexcept {
+        if(active)Abort("unfinished model");
+        if(selected.owner || renderer.ColourQualified())Report();
+        selected=last=best=run={};
+        ordinal=captured=missing=0;owner=nullptr;
+        checking=active=used=visible=found=false;
+        // A material or device failure stays latched. A previous
+        // successful proof has no authority over a new mission.
+        stop=failed!=0;
     }
     void BeginView() noexcept {
         if(active)Abort("unfinished model");
@@ -100,7 +110,7 @@ struct ColourControl {
             if(stats.failure || !stats.executed || !stats.copiedDepth || stats.replayed) {
                 Abort(stats.failure ? stats.failure : "submission",stats.error);return;
             }
-            ++batches;native+=stats.draws;nativeIndices+=stats.indices;
+            ++batches;native+=stats.draws;nativeIndices+=stats.indices;reused+=stats.reusedCommands;
             if(batches<=3 || batches%600==0)
                 Log("MESHCOLOR12 submitted view=%u draws=%u indices=%u textures=%u shared=7F directDepth=0 "
                     "packed=%u batches=%llu",scene.views,stats.draws,stats.indices,stats.textures,stats.bytes,batches);
@@ -109,7 +119,7 @@ struct ColourControl {
     bool Take(ID3D11DeviceContext* dc,UINT count) noexcept {
         ++draws;indices+=count;visible=true;
         const auto draw=ordinal++;
-        if(stop || used || !owner)return false;
+        if(stop || used || !owner || (!active && !scene.Fresh()))return false;
         if(!selected.owner) {
             UINT id=0;
             if(!paint::Supported(dc,&id)){run={};return false;}

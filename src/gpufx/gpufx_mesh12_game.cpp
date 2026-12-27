@@ -23,6 +23,7 @@ using Byte=unsigned char;
 constexpr unsigned kLod=0x1103DA0;
 using LodFn=void(*)(Byte*,Byte*,int,Byte*,Byte*,std::uint8_t);
 std::atomic<bool> installed{false};
+std::atomic<UINT64> resetEpoch{0};
 bool enabled[2]{},grouped[2]{},proof=false,joint=false,cutout=false,focus=false,dense=false;
 // A development-only fingerprint of unhandled materials. Bound objects
 // are read before the prefix is returned, without a GPU readback.
@@ -97,6 +98,9 @@ struct Scene {
     const Byte* const* list=nullptr;
     std::size_t length=0;
     std::uint64_t planned=0,missed=0;
+    UINT64 epoch=0;
+    unsigned pendingViews=0;
+    bool Fresh() const noexcept {return epoch==resetEpoch.load(std::memory_order_acquire);}
     Totals pass[2];
     unsigned views=0;
 };
@@ -368,7 +372,7 @@ void Lod(Byte* level,Byte* ctx,int pass,Byte* skin,Byte* pose,std::uint8_t flag)
     auto& t=scene.pass[pass==3];++t.models;
     const auto meshes=At<std::uint64_t>(level,0xC0);
     const bool scheduled=!pass && scene.plan.history;
-    const bool choose=t.Choose(scene.views,meshes>=((focus || scheduled) ? 1u : 2u)) &&
+    const bool choose=scene.Fresh() && t.Choose(scene.views,meshes>=((focus || scheduled) ? 1u : 2u)) &&
                       (!scheduled || (actor && scene.plan.armed));
     Run one{&t,dc,pass,choose,false,true,0,0,{}};
     if(actor && !span.open){span=one;span.ordered=true;}
@@ -421,7 +425,7 @@ bool Batching() noexcept {
 }
 bool SelectView(const continuous::ViewKey& key) noexcept {
     if(!Batching() || !joint || !grouped[0])return false;
-    if(dense)scene.plan.Start(scene.history.ForView(key));
+    if(dense && scene.Fresh())scene.plan.Start(scene.history.ForView(key));
     // The joint path owns this pass. Do not simultaneously learn an
     // empty standalone view from a block never offered to field12.
     return true;
@@ -482,7 +486,8 @@ bool Terrain(ID3D11DeviceContext* dc,UINT count,int pass,const void* object,std:
     if(firstFieldDraw) {
         firstFieldDraw=false;
         auto& t=scene.pass[pass==3];
-        const bool choose=t.Choose(scene.views,true) && (pass || !scene.plan.history || scene.plan.armed);
+        const bool choose=scene.Fresh() && t.Choose(scene.views,true) &&
+                          (pass || !scene.plan.history || scene.plan.armed);
         if(!span.open) {
             span=Run{&t,dc,pass,choose,false,true,0,0,{}};
             span.ordered=true;
@@ -496,6 +501,9 @@ void EndRun() noexcept {
     span.Finish();
     span.context=nullptr;span.candidate=false;
     scene.plan.EndBlock();scene.commander=nullptr;scene.list=nullptr;scene.length=0;
+}
+void RequestReset() noexcept {
+    resetEpoch.fetch_add(1,std::memory_order_release);
 }
 void BeginView() noexcept {
     if(!installed.load(std::memory_order_acquire))return;
@@ -513,6 +521,22 @@ void BeginView() noexcept {
                     plan.peak.draws,plan.peak.indices,plan.picked.draws,plan.picked.indices,scene.missed);
         }
         scene.plan.Learn();
+    }
+    const auto epoch=resetEpoch.load(std::memory_order_acquire);
+    if(scene.epoch!=epoch) {
+        // A replacement device can be announced after WorldBegin.
+        // Until both queues have retired, current views stay on DX11.
+        // Old scene hints, seals and owner tokens never select a draw.
+        if(!scene.pendingViews) {
+            scene.history={};scene.plan={};
+            paintControl.Invalidate();
+        }
+        const bool depthIdle=scene.renderer.Retire();
+        const bool colourIdle=paintControl.renderer.Retire();
+        if(depthIdle && colourIdle) {
+            Log("MESH12 retired epoch=%llu pendingViews=%u",epoch,scene.pendingViews);
+            scene.pendingViews=0;scene.epoch=epoch;
+        } else ++scene.pendingViews;
     }
     for(unsigned i=0;i<2;++i)if(enabled[i]) {
         auto& t=scene.pass[i];
@@ -532,7 +556,7 @@ void BeginView() noexcept {
         t.skip=t.previous && !focus && (i || !dense) ? (37*t.tests)%t.previous : 0;
     }
     if(inspectColour)census.Report();
-    else if(colourMode!=Mode::off)paintControl.BeginView();
+    else if(colourMode!=Mode::off && scene.Fresh())paintControl.BeginView();
     ++scene.views;
 }
 void Install(bool probe,bool mainDepth,bool shadowDepth,bool allowDense) noexcept {

@@ -295,15 +295,18 @@ struct Encoded {
     D3D11_VIEWPORT viewport;
     DXGI_FORMAT index;
     UINT stride,vbBytes,ibBytes,system,palette,paletteBytes,vertex,indices,count;
+    FLOAT blend[4]{};
     explicit Encoded(const BatchDraw& d) noexcept :
         pso(d.pso),viewport(d.viewport),index(d.index),stride(d.stride),vbBytes(d.vbBytes),ibBytes(d.ibBytes),
         system(d.system),palette(d.palette),paletteBytes(d.paletteBytes),
-        vertex(d.vertex),indices(d.indices),count(d.count) {}
+        vertex(d.vertex),indices(d.indices),count(d.count) {
+        if(d.paint)std::memcpy(blend,d.paint->factors,sizeof(blend));
+    }
     bool Same(const Encoded& b) const noexcept {
         return pso==b.pso && !std::memcmp(&viewport,&b.viewport,sizeof(viewport)) && index==b.index &&
                stride==b.stride && vbBytes==b.vbBytes && ibBytes==b.ibBytes && system==b.system &&
                palette==b.palette && paletteBytes==b.paletteBytes && vertex==b.vertex &&
-               indices==b.indices && count==b.count;
+               indices==b.indices && count==b.count && !std::memcmp(blend,b.blend,sizeof(blend));
     }
 };
 // Descriptors are never overwritten on a list hit. Every binding
@@ -378,7 +381,9 @@ struct Slot {
     UINT rows=0;
     std::vector<Encoded> commands;
     bool Matches(ID3D12Resource* target,UINT size,const std::vector<BatchDraw>& draws,
-                 const std::vector<Sample>& images) const noexcept {
+                 const std::vector<Sample>& images,const Destinations* outputs) const noexcept {
+        if(outputs)for(UINT i=0;i<7;++i)
+            if(rt.resources[i].Get()!=outputs->output[i].Get())return false;
         if(!rows || rows!=size || depth.Get()!=target || commands.size()!=draws.size() ||
            materials.size()!=images.size())return false;
         for(std::size_t i=0;i<images.size();++i)
@@ -1025,7 +1030,10 @@ struct Renderer::Impl {
         if(painting)for(auto& colour:slot.rt.resources)barrier(colour.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,common);
         barrier(slot.depth.Get(),depth,common);barrier(geometry,read,common);
         MESH12_CHECK(list->Close(),"close");
-        slot.rows=painting ? 0u : rows;
+        // Private proof targets are released after comparison. Live
+        // commands can be reused only while the complete material seal,
+        // MRT identities, geometry layout and blend factors all match.
+        slot.rows=painting && proof ? 0u : rows;
         return true;
     }
     bool Compare(Stats& s) noexcept {
@@ -1064,7 +1072,10 @@ struct Renderer::Impl {
         Slot* choice=nullptr;
         for(auto& candidate:slots) {
             if(candidate.done>completed)continue;
-            if(candidate.Matches(target.gpu.Get(),rows,draws,images)){choice=&candidate;s.reusedCommands=true;break;}
+            if(!(painting && proof) &&
+               candidate.Matches(target.gpu.Get(),rows,draws,images,painting ? &destinations : nullptr)) {
+                choice=&candidate;s.reusedCommands=true;break;
+            }
             if(!choice || candidate.done<choice->done)choice=&candidate;
         }
         if(!choice)return Fail(s,"ring busy",DXGI_ERROR_WAS_STILL_DRAWING);
@@ -1121,12 +1132,21 @@ bool Renderer::BeginColour(ID3D11DeviceContext* dc,bool proof,Stats& s) noexcept
 bool Renderer::ColourQualified() const noexcept {
     return state_ && state_->painting && !state_->broken && !state_->approval.empty();
 }
+bool Renderer::Retire() noexcept {
+    if(!state_)return true;
+    if(state_->active || state_->done->GetCompletedValue()<state_->serial)return false;
+    state_.reset();
+    return true;
+}
 void Renderer::RetireColour(bool release) noexcept {
     if(!state_ || !state_->painting || state_->active)return;
     const auto completed=state_->done->GetCompletedValue();
     if(release && completed>=state_->serial){state_.reset();return;}
-    for(auto& slot:state_->slots)if(slot.done<=completed)
+    if(!state_->approval.empty() && !release)return;
+    for(auto& slot:state_->slots)if(slot.done<=completed) {
+        slot.rows=0;
         for(auto& output:slot.rt.resources)output.Reset();
+    }
 }
 bool Renderer::Start(ID3D11DeviceContext* dc,bool proof,Stats& s,bool allowClip,bool colour) noexcept {
     s=Stats{};s.painting=colour;
@@ -1148,7 +1168,10 @@ bool Renderer::Start(ID3D11DeviceContext* dc,bool proof,Stats& s,bool allowClip,
     bool available=false;
     for(const auto& slot:r.slots)available|=slot.done<=completed;
     if(!available)return Fail(s,"ring busy",DXGI_ERROR_WAS_STILL_DRAWING);
-    if(colour && proof)r.approval.clear();
+    if(colour && proof) {
+        r.approval.clear();
+        for(auto& slot:r.slots)slot.rows=0;
+    }
     r.active=true;r.proof=proof;
     return true;
 }

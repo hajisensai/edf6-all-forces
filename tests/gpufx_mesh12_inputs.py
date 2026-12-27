@@ -26,6 +26,7 @@ from shader_sgo import ShaderSgo
 
 TECHNIQUES = ('ZPass', 'ZPass_Skinning1', 'ZPass_Skinning2', 'ZPass_Skinning3', 'ZPass_Skinning4')
 TREAD = 'SND_BRDF_MECH_CATAPILLAR'
+CHARACTER = 'SND_CHARA_2COLORCHANGE'
 MATERIALS = (
     'SND_BRDF_CHARA_2COLORCHANGE_CLIP', 'SND_BRDF_CHARA_HAIR_CLIP', 'SND_BRDF_MAP_COMMON_CLIP',
     'SND_BRDF_MAP_OBJECT_CLIP', 'SND_MAP_OBJECT_NOAO_CLIP', 'SND_BRDF_COMMON_SIMPLE_CLIP',
@@ -42,8 +43,15 @@ DEFERRED = (
 DEFAULT_EXE = Path(__file__).resolve().parents[1] / 'build' / 'gpufx_mesh12_test.exe'
 
 
-def load_pairs(game: Game, material: str, colour: bool = False) -> dict[str, tuple[bytes, bytes]]:
-    document = ShaderSgo(game.read('SHADER/DX11', material + '.SGO'))
+def load_pairs(game: Game, material: str, colour: bool = False,
+               edf41: bool = False) -> dict[str, tuple[bytes, bytes]]:
+    source = game.read('SHADER/DX11', material + '.SGO')
+    if edf41:
+        # The installed 4.1 effect is derived locally by this same
+        # verified transform. Never substitute the base game's bytes.
+        from edf41materials import build_shader
+        source = build_shader(material, source)
+    document = ShaderSgo(source)
     pairs = {}
     for name in TECHNIQUES:
         if colour:
@@ -58,7 +66,7 @@ def load_pairs(game: Game, material: str, colour: bool = False) -> dict[str, tup
     return pairs
 
 
-def payload(install: Path, tread: bool, colour: bool = False) -> tuple[bytes, int]:
+def payload(install: Path, tread: bool, colour: bool = False, character: bool = False) -> tuple[bytes, int]:
     game = Game(str(install), 'DX11.cpk')
     opaque = load_pairs(game, 'TEST_SIMPLE')
     data = [opaque[name][0] for name in TECHNIQUES] + [opaque['ZPass'][1]]
@@ -68,9 +76,16 @@ def payload(install: Path, tread: bool, colour: bool = False) -> tuple[bytes, in
         if tread:
             pairs = [load_pairs(game, TREAD, True)['Deferred_Skinning2']]
         else:
-            pairs = [pair for name in DEFERRED for pair in load_pairs(game, name, True).values()]
-            if len(pairs) != 47:
-                raise ValueError(f'Unexpected deferred pair count {len(pairs)}')
+            base = load_pairs(game, CHARACTER, True)
+            adjusted = load_pairs(game, CHARACTER, True, edf41=True)
+            if (len(base) != 5 or base.keys() != adjusted.keys() or
+                    any(vs != adjusted[k][0] or ps == adjusted[k][1] for k, (vs, ps) in base.items())):
+                raise ValueError('Expected five distinct EDF4.1 character materials')
+            pairs = [*base.values(), *adjusted.values()]
+            if not character:
+                pairs += [pair for name in DEFERRED for pair in load_pairs(game, name, True).values()]
+                if len(pairs) != 57:
+                    raise ValueError(f'Unexpected deferred pair count {len(pairs)}')
     elif tread:
         pairs = [load_pairs(game, TREAD)['ZPass_Skinning2']]
     else:
@@ -88,11 +103,14 @@ def main() -> int:
     parser.add_argument('--game', type=Path, required=True, help='Directory containing DX11.cpk')
     parser.add_argument('--exe', type=Path, default=DEFAULT_EXE, help='Compiled gpufx_mesh12_test.exe')
     parser.add_argument('--driver', choices=('warp', 'hardware', 'both'))
-    parser.add_argument('--tread', action='store_true', help='Only the observed dual-weight V505 tread cutout')
+    subset = parser.add_mutually_exclusive_group()
+    subset.add_argument('--tread', action='store_true', help='Only the observed dual-weight V505 tread')
+    subset.add_argument('--character', action='store_true', help='Only native and EDF4.1 two-colour programs')
     parser.add_argument('--colour', action='store_true', help='Verify seven deferred colour targets and depth')
     args = parser.parse_args()
+    args.colour = args.colour or args.character
     args.driver = args.driver or ('hardware' if args.colour else 'warp')
-    data, count = payload(args.game, args.tread, args.colour)
+    data, count = payload(args.game, args.tread, args.colour, args.character)
     mode = '--colour' if args.colour else '--cutouts'
     for driver in (('warp', 'hardware') if args.driver == 'both' else (args.driver,)):
         print(f'mesh12 {driver}, {count} {mode[2:]} pairs', flush=True)

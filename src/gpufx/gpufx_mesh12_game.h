@@ -7,6 +7,9 @@ namespace crew::mesh12 {
 // Dispatched by the existing game shader creation hooks.
 void OnVertex(ID3D11VertexShader* vs,const void* data,SIZE_T length) noexcept;
 void OnPixel(ID3D11PixelShader* ps,const void* data,SIZE_T length) noexcept;
+// Request from any thread. COM and retained material ownership are
+// released on the original render thread after its fence retires.
+void RequestReset() noexcept;
 void BeginView() noexcept;
 bool Batching() noexcept;
 bool SelectView(const continuous::ViewKey& key) noexcept;

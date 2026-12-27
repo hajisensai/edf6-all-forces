@@ -102,6 +102,9 @@ public:
     // seven-target proof. The live DSV stays on the host device.
     bool BeginColour(ID3D11DeviceContext* dc,bool proof,Stats& stats) noexcept;
     bool ColourQualified() const noexcept;
+    // Render-thread only. A false result leaves the in-flight resources
+    // owned by their original queue. No CPU fence wait is introduced.
+    bool Retire() noexcept;
     void RetireColour(bool release=false) noexcept;
     bool Capture(UINT count,Stats& stats) noexcept;
     // A successful proof Capture was drawn once by D3D11 on the real

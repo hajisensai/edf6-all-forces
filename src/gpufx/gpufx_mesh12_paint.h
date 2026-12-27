@@ -26,6 +26,9 @@ constexpr clip::Vertices vertices[]={
 constexpr Pair pixels[]={
     {Family::frame,5212,0x0B391C92,3,3},{Family::frame,5416,0x942732B2,4,3},
     {Family::frame,5668,0x119C28A3,5,4},{Family::frame,5876,0x6456DDC4,5,4},
+    // Native two-colour and our EDF4.1-specific diffuse adjustment.
+    // Both keep their own code. Identity is checked before every PSO.
+    {Family::frame,6524,0x4C5D6B29,7,4},{Family::frame,6524,0x0DB11EDC,7,4},
     {Family::secondary,6220,0xCFC8D128,5,4},{Family::secondary,5348,0xAD93128F,3,4},
     {Family::damage,9500,0x8E4769CE,11,6},
     {Family::damage,9124,0xF4045DF4,10,6},{Family::damage,8552,0x6B3ECFF9,6,7},

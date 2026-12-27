@@ -66,21 +66,26 @@
             return true;
         }
     };
-    bool ModelTexture(ComPtr<ID3D11ShaderResourceView>& view,UINT channel,bool tread) {
+    bool ModelTexture(ComPtr<ID3D11ShaderResourceView>& view,UINT channel,bool tread,bool character) {
         D3D11_TEXTURE2D_DESC d{};
         d.Width=tread ? 64u : 128u;d.Height=tread ? 32u : 128u;d.MipLevels=tread ? 6u : 7u;
         d.ArraySize=d.SampleDesc.Count=1;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
         d.Format=channel==1 ? DXGI_FORMAT_BC5_UNORM : channel==5 ? DXGI_FORMAT_BC3_UNORM : DXGI_FORMAT_BC1_UNORM;
+        if(character) {
+            d.Width=d.Height=channel==1 ? 512u : 1024u;
+            d.MipLevels=channel==1 ? 10u : 11u;
+            d.Format=channel==1 ? DXGI_FORMAT_BC3_UNORM : DXGI_FORMAT_BC1_UNORM;
+        }
         const bool wide=d.Format!=DXGI_FORMAT_BC1_UNORM;
-        D3D11_SUBRESOURCE_DATA mips[7]{};
-        std::vector<UINT> levels[7];
+        D3D11_SUBRESOURCE_DATA mips[11]{};
+        std::vector<UINT> levels[11];
         for(UINT level=0;level<d.MipLevels;++level) {
             const UINT w=((d.Width>>level)+3)/4,h=((d.Height>>level)+3)/4;
             levels[level].resize(w*h*(wide ? 4u : 2u));
             for(UINT y=0;y<h;++y)for(UINT x=0;x<w;++x) {
                 UINT* b=levels[level].data()+(y*w+x)*(wide ? 4u : 2u);
                 const bool light=(x/3+y/4+channel+level)%2!=0;
-                if(channel==1) {
+                if(d.Format==DXGI_FORMAT_BC5_UNORM) {
                     b[0]=light ? 0x9080 : 0x9090;b[1]=0;b[2]=0x7a7a;b[3]=0;
                 } else {
                     if(wide){b[0]=0xe0e0;b[1]=0;b+=2;}
@@ -94,6 +99,36 @@
         OK(device->CreateShaderResourceView(texture.Get(),nullptr,&view));
         return true;
     }
+    bool AdditionalPart(ComPtr<ID3D11ShaderResourceView>& view,DXGI_FORMAT format) {
+        // The additional mesh after the four stock 403 draws uses
+        // cockpit textures. Exercise a separate 16x16 mip chain and
+        // valid BC7 mode-6 blocks with different endpoint selectors.
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width=d.Height=16;d.MipLevels=4;d.ArraySize=d.SampleDesc.Count=1;
+        d.BindFlags=D3D11_BIND_SHADER_RESOURCE;d.Format=format;
+        const bool narrow=format==DXGI_FORMAT_BC4_UNORM || format==DXGI_FORMAT_BC1_UNORM;
+        D3D11_SUBRESOURCE_DATA mips[5]{};
+        std::array<std::array<UINT,64>,5> levels{};
+        for(UINT mip=0;mip<d.MipLevels;++mip) {
+            const UINT side=((16u>>mip)+3)/4;
+            for(UINT block=0;block<side*side;++block) {
+                auto* b=levels[mip].data()+block*(narrow ? 2 : 4);
+                if(format==DXGI_FORMAT_BC7_UNORM || format==DXGI_FORMAT_BC7_UNORM_SRGB) {
+                    b[0]=0xD59C5A40;b[1]=0xFFFE475Bu^(mip<<11);
+                    b[2]=0x24518A6Bu+block*96u;b[3]=0x3C416221u^(block<<9);
+                } else if(format==DXGI_FORMAT_BC5_UNORM) {
+                    b[0]=b[2]=0x8080;b[1]=b[3]=0;
+                } else if(format==DXGI_FORMAT_BC4_UNORM) {
+                    b[0]=0xE7891ABDu;b[1]=0xA6A6ECD1u+block;
+                } else {b[0]=0x4231d7dbu;b[1]=0x55555555u;}
+            }
+            mips[mip]={levels[mip].data(),side*(narrow ? 8u : 16u),0};
+        }
+        ComPtr<ID3D11Texture2D> object;
+        OK(device->CreateTexture2D(&d,mips,&object));
+        OK(device->CreateShaderResourceView(object.Get(),nullptr,&view));
+        return true;
+    }
     bool Paint(const std::vector<unsigned char>& vertex,const std::vector<unsigned char>& pixel,Outputs& out) {
         const auto v=paint::IdentifyVS(vertex.data(),vertex.size());
         const auto p=paint::IdentifyPS(pixel.data(),pixel.size());
@@ -104,7 +139,9 @@
         OK(device->CreatePixelShader(pixel.data(),pixel.size(),nullptr,&colour));
         paint::TagVertex(program.Get(),vertex.data(),vertex.size());paint::TagPixel(colour.Get(),pixel.data(),pixel.size());
         const bool tread=p.code.VertexConstants(),two=p.code.ExtraUV();
-        const UINT stride=two ? 68u : 60u;
+        const bool character=p.code.hash==0x0DB11EDC || p.code.hash==0x4C5D6B29;
+        const bool cockpit=p.code.hash==0x942732B2 && v.kind==Kind::skin1;
+        const UINT stride=two || cockpit ? 68u : 60u;
         std::array<unsigned char,68*3> geometry{};
         const std::uint16_t xyz[][4]{{0xba00,0xba00,0x3400,0x3c00},{0,0x3b00,0x3500,0x3c00},{0x3a00,0xba00,0x3400,0x3c00}};
         for(UINT i=0;i<3;++i) {
@@ -137,10 +174,42 @@
         TagLayout(layout.Get(),elements,n);
         ComPtr<ID3D11Buffer> verts,cb1,cb2;
         REQUIRE(Buffer(verts,stride*3,D3D11_BIND_VERTEX_BUFFER,geometry.data()));
-        REQUIRE(Buffer(cb1,v.kind==Kind::rigid ? 64u : 528u,D3D11_BIND_CONSTANT_BUFFER));
+        REQUIRE(Buffer(cb1,v.kind==Kind::rigid ? 64u : cockpit ? 9216u : character ? 4368u : 528u,
+                       D3D11_BIND_CONSTANT_BUFFER));
+        ComPtr<ID3D11Buffer> panelVB,panelIB;
+        if(cockpit) {
+            // Match the fifth observed colour call with an independent
+            // 68-byte panel. 34x24 quads plus four corner facets.
+            std::vector<unsigned char> panel(35*25*stride);
+            std::vector<std::uint16_t> triangles;
+            for(UINT y=0;y<=24;++y)for(UINT x=0;x<=34;++x) {
+                const auto k=std::uint16_t(y*35+x);
+                auto* row=panel.data()+std::size_t(k)*stride;
+                std::memcpy(row,geometry.data(),stride);
+                const auto px=std::uint16_t(x<17 ? 0xb000+(17-x)*120 : 0x3000+(x-17)*120);
+                const auto py=std::uint16_t(y<12 ? 0xb000+(12-y)*160 : 0x3000+(y-12)*160);
+                std::memcpy(row,&px,2);std::memcpy(row+2,&py,2);
+                const float uv[]{float(x)/34.f,float(y)/24.f};
+                std::memcpy(row+32,uv,8);std::memcpy(row+40,uv,8);
+                if(x<34 && y<24)for(UINT delta:{0u,35u,1u,1u,35u,36u})triangles.push_back(std::uint16_t(k+delta));
+            }
+            for(UINT corner:{0u,33u,805u,838u})for(UINT offset:{0u,35u,36u})
+                triangles.push_back(std::uint16_t(corner+offset));
+            REQUIRE(triangles.size()==4908);
+            REQUIRE(Buffer(panelVB,UINT(panel.size()),D3D11_BIND_VERTEX_BUFFER,panel.data()));
+            REQUIRE(Buffer(panelIB,UINT(triangles.size()*2),D3D11_BIND_INDEX_BUFFER,triangles.data()));
+        }
         REQUIRE(Buffer(cb2,p.code.vectors*16,D3D11_BIND_CONSTANT_BUFFER));
         ComPtr<ID3D11ShaderResourceView> texture[8],parts;
-        for(UINT i=0;i<p.textures;++i)REQUIRE(ModelTexture(texture[i],i,tread));
+        for(UINT i=0;i<p.textures;++i)REQUIRE(ModelTexture(texture[i],i,tread,character));
+        const bool extra=p.code.hash==0x942732B2 || p.code.hash==0x0B391C92;
+        const UINT calls=extra ? 5u : 3u;
+        ComPtr<ID3D11ShaderResourceView> additional[3];
+        if(extra) {
+            REQUIRE(AdditionalPart(additional[0],p.code.hash==0x942732B2 ? DXGI_FORMAT_BC7_UNORM : DXGI_FORMAT_BC7_UNORM_SRGB));
+            REQUIRE(AdditionalPart(additional[1],DXGI_FORMAT_BC5_UNORM));
+            REQUIRE(AdditionalPart(additional[2],p.code.hash==0x942732B2 ? DXGI_FORMAT_BC1_UNORM : DXGI_FORMAT_BC4_UNORM));
+        }
         if(p.code.Structured()) {
             D3D11_BUFFER_DESC desc{};desc.ByteWidth=1024;desc.StructureByteStride=4;
             desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;desc.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
@@ -176,11 +245,16 @@
                 }
                 if(parts)dc->PSSetShaderResources(p.textures,1,parts.GetAddressOf());
             }
-            float sys[152]{},pose[132]{},user[128]{};
+            if(order==4)for(UINT i=0;i<3;++i)dc->PSSetShaderResources(i,1,additional[i].GetAddressOf());
+            if(cockpit && order==4) {
+                const UINT offset=0;dc->IASetVertexBuffers(0,1,panelVB.GetAddressOf(),&stride,&offset);
+                dc->IASetIndexBuffer(panelIB.Get(),DXGI_FORMAT_R16_UINT,0);
+            }
+            float sys[152]{},pose[2304]{},user[128]{};
             sys[0]=sys[5]=sys[10]=sys[15]=sys[32]=sys[37]=sys[42]=sys[47]=1.f;
             sys[3]=float(frame)*.014f;sys[80]=sys[81]=sys[82]=sys[83]=1.f;
             for(unsigned i=0;i<11;++i) {
-                float* b=pose+i*12;b[0]=b[5]=.45f;b[10]=1.f;b[3]=-.55f+.55f*float(order);b[11]=.01f*float(frame);
+                float* b=pose+i*12;b[0]=b[5]=.45f;b[10]=1.f;b[3]=extra ? -.64f+.32f*float(order) : -.55f+.55f*float(order);b[11]=.01f*float(frame);
             }
             for(auto& x:user)x=.5f;
             user[0]=.2f+.1f*float(order)+.05f*float(frame);
@@ -201,17 +275,23 @@
         Stats refusal{};
         REQUIRE(!render.BeginColour(dc.Get(),false,refusal));
         std::vector<unsigned char> expected;
-        for(UINT phase=0;phase<6;++phase) {
+        for(UINT phase=0;phase<9;++phase) {
             const bool proof=phase<2,baseline=phase==2,cancel=phase==4,partial=phase==5;
             const auto frame=phase<2 ? 0u : 1u;
             Stats s{};
             if(!baseline)REQUIRE(render.BeginColour(dc.Get(),proof,s));
-            for(UINT i=0;i<3;++i) {
+            for(UINT i=0;i<calls;++i) {
                 draw(frame,i,!phase ? 0.f : 1.f);
+                if(phase>=7) {
+                    const float changed[]{.2f,.3f,.4f,.5f};
+                    dc->OMSetBlendState(out.blend.Get(),changed,~0u);
+                }
                 REQUIRE(paint::Supported(dc.Get()));
-                if(baseline || (partial && i>0)){dc->DrawIndexed(3,0,0);continue;}
-                if(!render.Capture(3,s)) {
-                    std::printf("paint capture %08X %s hr=%08lX\n",p.code.hash,s.failure ? s.failure : "-",s.error);
+                const UINT indexCount=cockpit && i==4 ? 4908u : 3u;
+                if(baseline || (partial && i>0)){dc->DrawIndexed(indexCount,0,0);continue;}
+                if(!render.Capture(indexCount,s)) {
+                    std::printf("paint capture %08X ordinal=%u count=%u %s hr=%08lX\n",
+                                p.code.hash,i,indexCount,s.failure ? s.failure : "-",s.error);
                     return false;
                 }
                 if(partial)render.End(s);
@@ -222,12 +302,18 @@
                 return false;
             }
             if(proof) {
+                REQUIRE(s.draws==calls && (!extra || s.textures==6) && (!cockpit || s.indices==4920));
                 std::printf("paint ps=%08X kind=%u phase=%u colourBytes=%llu pixels=%llu delta=%llu/%u mask=%02X\n",
                     p.code.hash,UINT(v.kind),phase,s.colourBytes,s.colourChanges,s.colourDifferent,s.different,s.colourMask);
                 REQUIRE(s.colourBytes==UINT64(width)*height*36 && !s.colourDifferent && !s.different);
                 REQUIRE(s.Exact()==(phase==1) && render.ColourQualified()==(phase==1));
             }
-            if(phase==3)REQUIRE(s.executed && s.copiedDepth && !s.compared && !s.replayed);
+            if(phase==3 || phase>=6) {
+                REQUIRE(s.executed && s.copiedDepth && !s.compared && !s.replayed);
+                // The first live list and changed factors must be
+                // recorded. A matching, fully retired list is reused.
+                REQUIRE(s.reusedCommands==(phase==6 || phase==8));
+            }
             if(cancel || partial)REQUIRE(!s.executed && s.replayed);
             if(!proof) {
                 // A further native D3D11 draw consumes the same live
@@ -239,6 +325,9 @@
             }
             render.RetireColour();
         }
+        REQUIRE(render.ColourQualified());
+        REQUIRE(render.Retire() && !render.ColourQualified());
+        REQUIRE(!render.BeginColour(dc.Get(),false,refusal));
         return true;
     }
     bool PaintCorpus() {
