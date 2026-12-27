@@ -369,9 +369,11 @@ void AddShells(std::vector<sw::Focus>& foci) noexcept {
         const double pl[3]={p[0],p[1],p[2]};
         if(missile && volley::LockTile(bullet,reach,demand))++counts.locked;
         demand.Path(path.p,path.v,path.a,reach);
-        // A delayed-arming missile already needs its lane and target.
-        // Never take it as an explosive while the stock fuze is inert.
-        if(!bursts)continue;
+        // A delayed-arming missile or a lingering laser still needs
+        // its visible lane. Never reclaim an inert round, or one whose
+        // native core already terminated (+0xAF4 bit 0) while the outer
+        // scene object remains for its trailing effect.
+        if(!bursts || (At<std::uint32_t>(core,kCoreFlags)&1u))continue;
         ++counts.bursts;
         // Let the native projectile finish its sweep first. Reconcile a
         // missing interior floor only for a surviving armed round, never

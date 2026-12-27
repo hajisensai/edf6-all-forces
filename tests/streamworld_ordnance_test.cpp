@@ -368,6 +368,11 @@ void Unloaded() {
     Check(!taken && !volley::flights.Size(),"a real collision removed the projectile first");
     setup();Put(fixtures[0].body+kBulletCore,0x7B8,std::uint64_t{1});advance();
     Check(!taken && !volley::flights.Size(),"stock sub-hit wins even with a surviving projectile");
+    setup();Put(fixtures[0].body+kBulletCore,kCoreFlags,std::uint32_t{1});advance();
+    Check(!taken && !volley::flights.Size(),"native terminal core retained by a visible effect cannot be claimed");
+    Reset(1);windowHalf=2148;fixtures[0].Place(2140,4,300,1000,-10,0);
+    Put(fixtures[0].body+kBulletCore,kCoreFlags,std::uint32_t{1});Collect();
+    Check(!taken,"a terminal core also stays native at the world edge");
     setup();Put(fixtures[0].body,0x30,std::uint32_t{9});advance();
     Check(!taken,"same allocation with a new control block is not the same shot");
     setup();advance(11);
