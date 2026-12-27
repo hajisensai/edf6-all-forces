@@ -19,6 +19,7 @@
 // path reprojects original FMEX leaves and point lookups. The standalone probe logs its own omissions.
 #include "streamworld_shift.h"
 #include "streamworld_shift_logic.h"
+#include "streamworld_shift_exposure.h"
 #include "streamworld_anchor.h"
 #include "streamworld_point.h"
 #include "streamworld_round_walk.h"
@@ -35,6 +36,7 @@
 #include "netprobe.h"
 #include "object_update_mt.h"
 #include "origin_shift.h"
+#include "objref.h"
 #include "plugin_log.h"
 #include "scene.h"
 #include "scene_object.h"
@@ -376,7 +378,76 @@ struct Moved { unsigned roots=0,others=0,ghostCams=0,eyeCams=0,rebuilt=0,rounds=
 // both worlds are still in the old epoch. The game thread owns this
 // list until the next scene step. No allocation or second list walk
 // is needed after the first world has moved.
+namespace exposure=swshift::exposure;
+static_assert(kBulletCore==exposure::kCore && kCoreMode==exposure::kMode && kCoreDeadFlags==exposure::kFlags);
+bool ExposureVersion() noexcept {
+    static const bool ok=[]() noexcept {
+        for(const auto& s:exposure::kSites)if(!Readable(image+s.start,s.stop-s.start))return false;
+        return exposure::Version(image);
+    }();
+    return ok;
+}
+bool ExposureCandidate(const unsigned char* core) noexcept {
+    return exposure::Detached(At<std::uint32_t>(core,kCoreMode),At<std::uint32_t>(core,kCoreDeadFlags));
+}
+bool ExposureStorage(float* cache) noexcept {
+    return cache && !(reinterpret_cast<std::uintptr_t>(cache)&15u) && Readable(cache,exposure::kCacheBytes) &&
+           Readable(cache+12,12,true);
+}
+struct ExposureTargets {
+    struct Item {
+        WeakRef identity;
+        float* cache=nullptr;
+        const void* source=nullptr;
+        int age=0;
+    };
+    exposure::Roster roster;
+    std::vector<Item> selected;
+    unsigned candidates=0;
+    void Collect(const std::vector<unsigned char*>& cores) {
+        for(const auto* core:cores)candidates+=ExposureCandidate(core);
+        if(!candidates || !ExposureVersion())return;
+        for(const auto* core:cores) {
+            if(reinterpret_cast<std::uintptr_t>(core)<kBulletCore ||
+               !Readable(core+exposure::kEmitter,8) || !Readable(core+exposure::kStorage,8))return;
+            const auto* object=core-kBulletCore;
+            const auto* source=At<const void*>(core,exposure::kEmitter);
+            auto* cache=At<float*>(core,exposure::kStorage);
+            // Include the attached sources and caches of all OTHER
+            // rounds, even if the corresponding round is not moving.
+            if(!Readable(object,edf::kSelfCtrl+8))return;
+            const bool exact=At<const void*>(object,0)==image+exposure::kTable;
+            roster.Register(core,object,source,cache,exact);
+            if(!exact || !ExposureCandidate(core) || !ExposureStorage(cache) || At<const void*>(object,edf::kSelf)!=object)
+                continue;
+            WeakRef identity{ObjRef::Of(object)};
+            if(!objref::ExistsHeld(identity))continue;
+            selected.push_back({std::move(identity),cache,source,At<int>(core,kRoundAge)});
+        }
+        roster.Seal();
+    }
+    void Move(const float* by,ShiftDone* done) const noexcept {
+        if(done)done->detached=candidates;
+        for(const auto& item:selected) {
+            const auto* object=item.identity.Obj();
+            if(!objref::ExistsHeld(item.identity) || At<const void*>(object,0)!=image+exposure::kTable ||
+               At<const void*>(object,edf::kSelf)!=object)continue;
+            const auto* core=object+kBulletCore;
+            // All of this is in the same main-thread shift. Require the
+            // same owner, age, emitter and storage after Havok's signals.
+            if(At<int>(core,kRoundAge)!=item.age || At<const void*>(core,exposure::kEmitter)!=item.source ||
+               At<float*>(core,exposure::kStorage)!=item.cache || !ExposureStorage(item.cache))continue;
+            const auto result=exposure::Translate(roster,core,At<std::uint32_t>(core,kCoreMode),
+                At<std::uint32_t>(core,kCoreDeadFlags),true,item.cache,by);
+            if(done) {
+                done->detachedMoved+=result==exposure::Result::Moved;
+                done->shared+=result==exposure::Result::Shared;
+            }
+        }
+    }
+};
 struct RoundTargets {
+    ExposureTargets beams;
     std::vector<unsigned char*> cores;
     unsigned repeated=0;
     bool Collect() {
@@ -399,6 +470,7 @@ struct RoundTargets {
         if(n!=stop || walk.Truncated() || cores.size()!=count)return false;
         swshift::UniqueCores(cores);
         repeated=static_cast<unsigned>(count-cores.size());
+        beams.Collect(cores);
         return true;
     }
 };
@@ -455,6 +527,7 @@ void MoveGameSide(const float* off,Moved& m,bool withArea,const RoundTargets& ro
            std::abs(q[0])<=half && std::abs(q[2])<=half && ReadFlying(core,done->watched))
             done->watchedError=drift;
     }
+    rounds.beams.Move(off,done);
     if(!withArea)return;
     const auto p=At<unsigned char*>(image,kMoveArea);
     unsigned char* const area=p ? p-8 : nullptr;
@@ -1426,6 +1499,14 @@ bool StreamWorldFlightBounds(const streamworld::OriginEpoch& now,double half,str
             if(std::isfinite(blast) && blast>reach)reach=blast;
         }
         const auto* previous=mode==0u ? reinterpret_cast<const float*>(core+kCoreSweep) : nullptr;
+        float tail[3];
+        if(mode==1u && ExposureCandidate(core) && ExposureVersion() &&
+           reinterpret_cast<std::uintptr_t>(core)>=kBulletCore &&
+           Readable(core-kBulletCore,kBulletCore+exposure::kStorage+8) &&
+           At<const void*>(core-kBulletCore,0)==image+exposure::kTable) {
+            auto* const cache=At<float*>(core,exposure::kStorage);
+            if(ExposureStorage(cache) && exposure::Start(cache,tail))previous=tail;
+        }
         if(!out.Add(now,half,p,p+4,p+8,reach,previous))return false;
         if(witness && std::abs(p[0])<=half && std::abs(p[2])<=half) {
             ShiftRound current;

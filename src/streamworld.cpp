@@ -3599,9 +3599,9 @@ void ShiftOrigin() noexcept {
     }
     if(moved.observeMotions && moved.rounds)
         Log("SWSWEEP epoch=%u checked=%u integrated=%u curve=%u special=%u unknown=%u translated=%u duplicates=%u "
-            "history_mm=%.6f span_mm=%.6f",to.epoch,moved.flightChecked,moved.historyModes[0],moved.historyModes[1],
+            "history_mm=%.6f span_mm=%.6f detached=%u detached_moved=%u shared=%u",to.epoch,moved.flightChecked,moved.historyModes[0],moved.historyModes[1],
             moved.historyModes[2],moved.historyModes[3],moved.historyMoved,moved.repeated,
-            moved.historyError*1000.,moved.spanError*1000.);
+            moved.historyError*1000.,moved.spanError*1000.,moved.detached,moved.detachedMoved,moved.shared);
     if(to.battleBlocks>bigworld::kBattleInner)
         Log("SWPRECISION epoch=%u blocks=%u moved=%d measured=%u lost=%u native_mm=%.6f projection_mm=%.6f second_out=%u",
             to.epoch,to.battleBlocks,off[0]!=0.f || off[2]!=0.f ? 1 : 0,moved.measured,moved.lost,moved.nativeError*1000.,

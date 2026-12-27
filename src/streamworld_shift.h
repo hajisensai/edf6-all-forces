@@ -45,6 +45,7 @@ struct ShiftDone {
     ShiftRound watched;
     double watchedError=0.,historyError=0.,spanError=0.;
     unsigned historyModes[4]{},historyMoved=0,repeated=0;
+    unsigned detached=0,detachedMoved=0,shared=0;
     bool observeMotions=false;    // offline probe only, never used to accept or refuse a shift
 };   // out: bodies outside the box after it (0 is right); boxes: swshift::ShiftWorldBox
 // Everything of the game moved by `off` (m) at once: both physics worlds (their box written back round the new origin; a fixed
