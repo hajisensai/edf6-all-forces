@@ -27,6 +27,7 @@
 #include "wind_ground_stream.h"
 #include "streamworld_packs.h"
 #include "streamworld_logic.h"
+#include "streamworld_update.h"
 #include "gpufx/gpufx_stream_ground.h"
 #include "streamworld_site.h"
 #include "streamworld_manifest.h"
@@ -70,6 +71,7 @@
 #include "object_update_mt.h"
 #include "online_authority.h"
 #include "plugin_log.h"
+#include "perf_census.h"
 #include "plugin_net.h"
 #include "scene.h"
 #include "scene_object.h"
@@ -197,21 +199,29 @@ struct SplatBuffer {             // one a block, shared by its leaves
     alignas(8) unsigned char wrapper[kWrapper];
     ~SplatBuffer();
 };
-struct Image {
-    alignas(16) unsigned char chunk[kChunkSize];   // G: L's bytes and our vertex buffer once it is bound (Bind)
-    alignas(16) unsigned char mesh[(1+surface::kMeshKinds)*kMeshSize];
+// Geometry can last for many edits. Do not retain an old block-sized
+// material buffer with each reused leaf: every image binds this batch's
+// splat and owns only its geometry across render retirement fences.
+struct Geometry {
     alignas(8) unsigned char vb[kWrapper];
     alignas(8) unsigned char ib[surface::kMeshKinds][kWrapper];
     bool has[surface::kMeshKinds]={};
+    ~Geometry();
+};
+struct Image {
+    alignas(16) unsigned char chunk[kChunkSize];   // G: L's bytes and our vertex buffer once it is bound (Bind)
+    alignas(16) unsigned char mesh[(1+surface::kMeshKinds)*kMeshSize];
+    std::shared_ptr<Geometry> geometry;
     bool mixed=false;
     float cell=0;
     std::uint32_t cells=0;
     std::shared_ptr<SplatBuffer> splat;
-    ~Image();
 };
 // A block's or a far tile's build with its buffers. Destroyed on the game thread only.
 struct Built {
     sw::BlockBuild ground;
+    sw::update::Source source;
+    std::shared_ptr<SplatBuffer> splat;   // kept for the game thread even if an upload fails
     surface::FarTile tile;       // a far one's
     bool ok=false;
     double ms=0;                 // what the build took
@@ -230,6 +240,7 @@ struct Block {
     std::uint32_t bodyId=0;
     unsigned char* shape=nullptr;   // the height field shape (updateRegion's this)
     float rayLift=0;
+    sw::update::Pending pendingGeometry;
     std::uint16_t* storage=nullptr;
     std::vector<Leaf> leaves;       // kLeaves once resolved (on the heap: up to 144 blocks of 64 leaves are no static table)
     bool live=false;                // shows `at` (else parked)
@@ -367,6 +378,10 @@ std::size_t lastUnits=0;          // the blocks the last tick's living units sto
 // The minute's summary (outside the probe).
 ULONGLONG summaryAt=0;
 unsigned movedCount=0,rebuiltCount=0;
+struct EditWork {
+    unsigned kept=0,refreshed=0,identical=0,full=0;
+    std::uint64_t samples=0;
+} editWork;
 double worstMs=0.0;
 
 // --- the worker --------------------------------------------------------------------------------------------------------
@@ -374,6 +389,7 @@ struct Job {
     int slot; std::uint32_t gen; sw::BlockKey key; double originY; std::shared_ptr<const sw::GroundState> edits;
     std::shared_ptr<const surface::Surface> cover;
     bool isFar=false; surface::FarTile tile{};
+    sw::update::Source source{};
 };
 struct Done { int slot; std::uint32_t gen; std::unique_ptr<Built> build; };
 SRWLOCK jobLock=SRWLOCK_INIT;
@@ -387,6 +403,7 @@ void BuildAll(const Job& j,Built& b,surface::UploadScratch& work) noexcept {
     LARGE_INTEGER f,t0,t1;
     QueryPerformanceFrequency(&f);QueryPerformanceCounter(&t0);
     try {
+        b.source=j.source;
         auto d=std::make_unique<surface::Dressing>();
         work.Exchange(b.ground,*d);
         const auto faults=sw::site::Earth::Failures();
@@ -440,14 +457,17 @@ DWORD WINAPI Worker(void*) {
     }
 }
 // `urgent`: a block under a focus now (none live there): built before the queue (the ring's look-ahead can wait).
-void Enqueue(int slot,const sw::BlockKey& key,bool urgent=false) {
+void Enqueue(int slot,const sw::BlockKey& key,bool urgent=false,sw::update::Leaves touched=sw::update::kAll) {
     Block& b=blocks[slot];
     ++b.gen;
+    b.pendingGeometry.Add(b.live && b.at==key,touched);
+    const sw::update::Source source{b.pendingGeometry.mask,b.pubGen};
     AcquireSRWLockExclusive(&jobLock);
     // an older build of the slot still queued is of no use
     jobs.erase(std::remove_if(jobs.begin(),jobs.end(),[slot](const Job& j){ return j.slot==slot; }),jobs.end());
-    if(urgent)jobs.push_front(Job{slot,b.gen,key,origin.y,edits,placeSurface});
-    else jobs.push_back(Job{slot,b.gen,key,origin.y,edits,placeSurface});
+    Job next{slot,b.gen,key,origin.y,edits,placeSurface,false,{},source};
+    if(urgent)jobs.push_front(std::move(next));
+    else jobs.push_back(std::move(next));
     workerBusy.store(true,std::memory_order_release);
     ReleaseSRWLockExclusive(&jobLock);
     WakeConditionVariable(&jobWake);
@@ -620,7 +640,7 @@ void ReleaseWrapper(unsigned char* w) noexcept {   // terrain_destruct.cpp's
     }
 }
 SplatBuffer::~SplatBuffer() { ReleaseWrapper(wrapper); }
-Image::~Image() {
+Geometry::~Geometry() {
     ReleaseWrapper(vb);
     for(int k=0;k<surface::kMeshKinds;++k)if(has[k])ReleaseWrapper(ib[k]);
 }
@@ -629,16 +649,21 @@ bool HasBuffer(const unsigned char* wrapper) noexcept { return At<const void*>(w
 void BuildBuffers(Built& b,const surface::Dressing& d) {
     void* const dev=device.load(std::memory_order_acquire);
     if(!dev)return;
-    auto splat=std::make_shared<SplatBuffer>();
+    auto& splat=b.splat;
+    splat=std::make_shared<SplatBuffer>();
     reinterpret_cast<WrapperInitFn>(image+kStructuredInit)(splat->wrapper);
     reinterpret_cast<StructuredBuildFn>(image+kStructuredBuild)(splat->wrapper,image+kRenderDevice,static_cast<int>(surface::kSplatRecord),
                                                                 d.cells*d.cells,d.splat.data());
     bool ok=HasBuffer(splat->wrapper);
     std::vector<terraindig::Vertex> verts;
     for(int k=0;k<sw::kLeaves && ok;++k) {
-        auto im=std::make_unique<Image>();
-        reinterpret_cast<WrapperInitFn>(image+kVbInit)(im->vb);
+        auto& im=b.image[k];
+        im=std::make_unique<Image>();
         im->splat=splat;im->mixed=d.mixed[k];im->cell=static_cast<float>(d.cell);im->cells=static_cast<std::uint32_t>(d.cells);
+        if(!(b.source.mask&sw::update::Leaf(k)))continue;
+        im->geometry=std::make_shared<Geometry>();
+        Geometry& g=*im->geometry;
+        reinterpret_cast<WrapperInitFn>(image+kVbInit)(g.vb);
         const surface::LeafMesh& m=d.leaf[k];
         const terraindig::Vertex* v=b.ground.verts.data()+static_cast<std::size_t>(k)*sw::kLeafVerts;
         std::size_t n=sw::kLeafVerts;
@@ -647,17 +672,16 @@ void BuildBuffers(Built& b,const surface::Dressing& d) {
             verts.insert(verts.end(),m.verts.begin(),m.verts.end());
             v=verts.data();n=verts.size();
         }
-        reinterpret_cast<VbBuildFn>(image+kVbBuild)(im->vb,dev,static_cast<int>(n),static_cast<int>(sizeof(terraindig::Vertex)),v);
-        ok=HasBuffer(im->vb);
+        reinterpret_cast<VbBuildFn>(image+kVbBuild)(g.vb,dev,static_cast<int>(n),static_cast<int>(sizeof(terraindig::Vertex)),v);
+        ok=HasBuffer(g.vb);
         for(int q=0;q<surface::kMeshKinds && ok;++q) {
             const std::vector<std::uint16_t>& ix=m.index[q];
             if(ix.empty())continue;
-            reinterpret_cast<WrapperInitFn>(image+kIbInit)(im->ib[q]);
-            im->has[q]=true;
-            reinterpret_cast<IbBuildFn>(image+kIbBuild)(im->ib[q],dev,static_cast<int>(ix.size()),ix.data());
-            ok=HasBuffer(im->ib[q]);
+            reinterpret_cast<WrapperInitFn>(image+kIbInit)(g.ib[q]);
+            g.has[q]=true;
+            reinterpret_cast<IbBuildFn>(image+kIbBuild)(g.ib[q],dev,static_cast<int>(ix.size()),ix.data());
+            ok=HasBuffer(g.ib[q]);
         }
-        b.image[k]=std::move(im);
     }
     b.ok=ok;
 }
@@ -669,7 +693,8 @@ void Bind(Image& im,const Leaf& leaf) noexcept {
     const unsigned char* const own=At<const unsigned char*>(leaf.parked,kChunkMeshes);
     const auto put=[](unsigned char* at,const auto& v) { std::memcpy(at,&v,sizeof v); };
     put(g+kChunkSelf,g);
-    std::memcpy(g+kChunkVb,im.vb,kWrapper);
+    const Geometry& geometry=*im.geometry;
+    std::memcpy(g+kChunkVb,geometry.vb,kWrapper);
     std::uint64_t n=0;
     const auto add=[&]() { unsigned char* const m=im.mesh+n++*kMeshSize;std::memcpy(m,own,kMeshSize);return m; };
     const auto splat=[&](unsigned char* m) {
@@ -681,9 +706,9 @@ void Bind(Image& im,const Leaf& leaf) noexcept {
     };
     splat(add());
     for(int q=0;q<surface::kMeshKinds;++q) {
-        if(!im.has[q])continue;
+        if(!geometry.has[q])continue;
         unsigned char* const m=add();
-        std::memcpy(m+kMeshIb,im.ib[q],kWrapper);
+        std::memcpy(m+kMeshIb,geometry.ib[q],kWrapper);
         if(q==surface::kMeshSplat){splat(m);continue;}
         // the FMB's own splat: a row of one-material cells, asphalt, paint, dirt (streamworld_layers.py ROAD_LOOK); the corner
         // puts the whole block in the one wanted
@@ -803,6 +828,23 @@ bool Publish(int slot,Built& built) noexcept {
     }
     const float x=static_cast<float>(sw::BlockOriginX(build.key)-origin.x),z=static_cast<float>(sw::BlockOriginZ(build.key)-origin.z);
     const float y=static_cast<float>(sw::kBodyY+build.heightShift);
+    const bool same=b.live && b.at==build.key && b.rayLift==static_cast<float>(build.heightShift);
+    unsigned kept=0;
+    if(built.source.mask!=sw::update::kAll) {
+        bool valid=built.source.Valid(same,b.pubGen);
+        for(int k=0;k<sw::kLeaves && valid;++k)if(!built.image[k]->geometry) {
+            const auto& old=b.leaves[k].pub;
+            valid=old && old->geometry;
+            if(valid){built.image[k]->geometry=old->geometry;++kept;}
+        }
+        if(!valid) {
+            // A synchronous floor publication or re-assignment won the
+            // slot since the job was made. Never mix two ground epochs.
+            Built full;
+            BuildAll(Job{slot,b.gen,build.key,origin.y,edits,placeSurface},full);
+            return full.ok && Publish(slot,full);
+        }
+    }
     // Every leaf's box first: a wild one (NaN, past 1e6) refuses the whole block before anything is written.
     float boxes[sw::kLeaves][8],worlds[sw::kLeaves][16],obbs[sw::kLeaves][16];
     for(int k=0;k<sw::kLeaves;++k) {
@@ -819,10 +861,25 @@ bool Publish(int slot,Built& built) noexcept {
     }
     // Collision: the samples, the field's tree over them, then the body to its place.
     Flush();
-    std::memcpy(b.storage,build.q.data(),build.q.size()*sizeof(std::uint16_t));
-    reinterpret_cast<UpdateRegionFn>(image+kUpdateRegion)(b.shape,0,0,sw::kCells,sw::kCells);
+    // A burst of explosions is one final grid and one native update at
+    // publication. Compare against live storage, never a worker snapshot.
+    const auto region=sw::update::Changed(b.storage,build.q.data(),same);
+    if(region.Any()) {
+        region.Write(b.storage,build.q.data());
+        reinterpret_cast<UpdateRegionFn>(image+kUpdateRegion)(b.shape,region.x0,region.z0,region.x1,region.z1);
+    }
     const float to[3]={x,y,z};
-    MoveBody(b.body,h,id,to);
+    const auto* const hk=same ? HkBody(h,id) : nullptr;
+    const auto* const p=hk ? reinterpret_cast<const float*>(hk+kBodyPos) : nullptr;
+    if(!p || p[0]!=x || p[1]!=y || p[2]!=z)MoveBody(b.body,h,id,to);
+    else if(region.Any())reinterpret_cast<RebuildFn>(image+kRebuildBody)(h+kWriteIface,id,0);
+    if(same) {
+        editWork.kept+=kept;
+        editWork.refreshed+=sw::kLeaves-kept;
+        editWork.identical+=!region.Any();
+        editWork.full+=region.Samples()==sw::kSamples*sw::kSamples;
+        editWork.samples+=region.Samples();
+    }
     // Render: each leaf's matrix, boxes, umbra, then its geometry.
     for(int k=0;k<sw::kLeaves;++k) {
         Leaf& l=b.leaves[k];
@@ -843,6 +900,7 @@ bool Publish(int slot,Built& built) noexcept {
     } else ++rebuiltCount;
     b.rayLift=static_cast<float>(build.heightShift);
     b.live=true;b.at=build.key;
+    b.pendingGeometry.Published();
     liveHint[HintIndex(b.at)]=static_cast<unsigned char>(slot);
     return true;
 }
@@ -1035,10 +1093,7 @@ void ApplyEvent(const sw::Event& e) noexcept {
     for(int s=0;s<poolCount;++s) {
         if(!planSlots[static_cast<std::size_t>(s)].used)continue;
         const sw::BlockKey& k=planSlots[static_cast<std::size_t>(s)].key;
-        const double x0=sw::BlockOriginX(k),z0=sw::BlockOriginZ(k);
-        if(e.x+e.radius<x0-sw::kCell || e.x-e.radius>x0+sw::kBlock+sw::kCell || e.z+e.radius<z0-sw::kCell ||
-           e.z-e.radius>z0+sw::kBlock+sw::kCell)continue;   // the normals read one sample past the edge
-        Enqueue(s,k);
+        if(const auto mask=sw::update::Affected(k,e))Enqueue(s,k,false,mask);
     }
     for(int n=0;n<surface::kFarTiles;++n)
         if(farSlots[n].asked && surface::FarTouched(farSlots[n].want,e))EnqueueFar(GroundSlots()+n,farSlots[n].want);
@@ -1530,7 +1585,7 @@ struct Probe {
     std::uint32_t shiftsFrom=0;   // the origin's number when it began
     std::map<const void*,RearObservation> rear;
     WeakRef tankIdentity;
-    bool rearHit=false,hitTried=false;
+    bool rearHit=false,hitTried=false,noHitSaid=false;
 };
 Probe probe;
 const char kTankRow[]="VEHICLE403_TANK_MISSION";
@@ -2959,63 +3014,85 @@ constexpr std::size_t kSendMessage=0x1DA480;
 const unsigned char kSendMessageHead[]={0x48,0x89,0x5C,0x24,0x18,0x57,0x48,0x83,0xEC,0x20,0x48,0x8B,0x01,0x48,0x8B,0xF9};
 // Explicit offline --battle-hit diagnostic only. A single nonlethal input
 // to the game's damage dispatcher; ordinary crossings never write damage.
-bool RearContact(const void* target,const float* pos,float* hit,std::uint32_t& id) noexcept {
-    // Same layer and body resolver as the projectile hit predictors.
-    constexpr unsigned owner=0x108260;
-    constexpr unsigned char head[]={0x48,0x83,0xEC,0x28,0x48,0x8B,0x05};
-    if(!Matches(owner,head,sizeof(head)))return false;
-    for(float lift:{24.f,12.f,6.f}) {
-        const float a[3]={pos[0],pos[1]+lift,pos[2]},b[3]={pos[0],pos[1]-6.f,pos[2]};
-        if(ObjectRay(a,b,hit,&id)<0.f)continue;
-        using Owner=const void*(__fastcall*)(std::uint32_t);
-        __try {if(reinterpret_cast<Owner>(image+owner)(id)==target)return true;}
-        __except(EXCEPTION_EXECUTE_HANDLER){return false;}
-    }
-    return false;
+constexpr unsigned kReturningArea=0x542670;
+constexpr unsigned char kReturningAreaHead[]={0x48,0x89,0x5C,0x24,0x20,0x55,0x56,0x57};
+constexpr unsigned kRearOwner=0x108260;
+constexpr unsigned char kRearOwnerHead[]={0x48,0x83,0xEC,0x28,0x48,0x8B,0x05};
+const void* RearBodyOwner(std::uint32_t id) noexcept {
+    using Owner=const void*(__fastcall*)(std::uint32_t);
+    __try {return reinterpret_cast<Owner>(image+kRearOwner)(id);}
+    __except(EXCEPTION_EXECUTE_HANDLER){return nullptr;}
 }
+bool ResolveReturning(const ReturningShot& f,const sw::Origin& datum) noexcept;
 void RearHitStep() noexcept {
     if(!std::exchange(probe.rearHit,false) || probe.hitTried || !probe.req.hit || probe.run!=Run::kStraight ||
-       InSession() || !OnlineHostOnly() || !Matches(kSendMessage,kSendMessageHead,sizeof kSendMessageHead))return;
+       InSession() || !OnlineHostOnly())return;
     auto* const shooter=PlayerHuman();
     if(!shooter || shooter[kDead])return;
-    WeakRef attacker=ObjRef::Of(shooter);
-    if(!objref::Alive(attacker))return;
-    for(const auto& item:probe.rear) {
-        const auto& sample=item.second;
-        if(!sample.original || !objref::Alive(sample.object))continue;
-        auto* const o=sample.object.Obj();
-        if(!Readable(o,0x398) || o[kDead] || At<int>(o,kTeam)!=1)continue;
-        const float hp=At<float>(o,kHp),scale=At<float>(o,0x394);
-        // No force flag. Do not try a protected part or an immune actor.
-        if(!(hp>20.f && std::isfinite(hp) && scale>0.f && scale<.5f*hp) ||
-           (At<std::uint32_t>(o,0x380)&0x801u) || !(At<float>(o,0x2F0)<hp))continue;
-        const auto* const pos=reinterpret_cast<const float*>(o+kPosition);
-        const double apart=(std::max)(std::abs(pos[0]+origin.x-probe.fx),std::abs(pos[2]+origin.z-probe.fz));
-        if(!(apart>145000.) || std::abs(pos[1])>=HavokTop())continue;
-        alignas(16) unsigned char gdi[0x90]{};
-        alignas(16) float hit[12]{};
-        std::uint32_t id=0;
-        if(!RearContact(o,pos,hit,id))continue;
-        hit[3]=1.f;hit[5]=1.f;
-        std::memcpy(hit+8,&id,sizeof id);
-        Put<const void*>(gdi,0x10,attacker.ObjPtr());Put<const void*>(gdi,0x18,attacker.Ctrl());
-        Put<int>(gdi,0x24,At<int>(shooter,kTeam));
-        std::memcpy(gdi+0x30,hit,16);
-        Put<float>(gdi,0x4C,1.f);
-        Put<float>(gdi,0x50,1.f);Put<float>(gdi,0x54,.05f);
-        Put<float>(gdi,0x64,.5f);Put<float>(gdi,0x68,1.f);
-        Put<void*>(gdi,0x78,hit);
-        Put<std::uint64_t>(gdi,0x80,1);Put<std::uint64_t>(gdi,0x88,1);
-        WeakRef target=sample.object;
-        const auto vt=At<std::uintptr_t>(o,0)-reinterpret_cast<std::uintptr_t>(image);
-        probe.hitTried=true;
-        reinterpret_cast<bool(__fastcall*)(void*,std::uint32_t,void*)>(image+kSendMessage)(o,kMsgDamage,gdi);
-        const bool same=objref::Alive(target);
-        const float after=same ? At<float>(o,kHp) : 0.f;
-        Log("SWBACK hit separation=%.1f before=%.4f after=%.4f same=%d body=%u vt=0x%llX multiplier=%.4f",
-            apart,hp,after,same ? 1 : 0,id,static_cast<unsigned long long>(vt),scale);
+    if(!Matches(kReturningArea,kReturningAreaHead,sizeof(kReturningAreaHead)) ||
+       !Matches(kRearOwner,kRearOwnerHead,sizeof(kRearOwnerHead))) {
+        ProbeStop("battle hit: the native area or body dispatcher differs");
         return;
     }
+    // A humanoid root is between the feet. A single ray to its root
+    // need not hit any part, and its stock scale function (0x4704B0)
+    // requires the individual bodies. Select a live body near a retained
+    // enemy's lock point, then let EDF collect its actual sub-hits.
+    unsigned owned=0,eligible=0;
+    const auto count=HavokBodyCount();
+    float best=INFINITY;
+    WeakRef target;
+    HavokBody chosen{};
+    double distance=0.;
+    for(std::uint32_t id=0;id<count;++id) {
+        HavokBody body{};
+        if(!HavokBodyAt(id,&body) || !std::isfinite(body.at[0]+body.at[1]+body.at[2]) ||
+           std::abs(body.at[1])>=HavokTop() || std::abs(body.at[0]+origin.x-probe.fromX)>12000. ||
+           std::abs(body.at[2]+origin.z-probe.fromZ)>12000.)continue;
+        const auto it=probe.rear.find(RearBodyOwner(id));
+        if(it==probe.rear.end() || !it->second.original || !objref::ExistsHeld(it->second.object))continue;
+        ++owned;
+        const auto* o=it->second.object.Obj();
+        if(!Readable(o,0x398) || o[kDead] || At<int>(o,kTeam)!=1)continue;
+        const float hp=At<float>(o,kHp);
+        const double apart=(std::max)(std::abs(body.at[0]+origin.x-probe.fx),std::abs(body.at[2]+origin.z-probe.fz));
+        if(!(hp>20.f && std::isfinite(hp) && apart>145000.))continue;
+        ++eligible;
+        float aim[3];
+        const auto* pos=reinterpret_cast<const float*>(o+kPosition);
+        if(!edf41c::AimPoint(o,aim) || std::abs(aim[0]-pos[0])+std::abs(aim[2]-pos[2])>100.f)std::memcpy(aim,pos,12);
+        const float d=std::hypot(aim[0]-body.at[0],aim[1]-body.at[1],aim[2]-body.at[2]);
+        if(!(d<100.f))continue;
+        const float score=d+((At<std::uint32_t>(o,0x380)&0x801u) ? 1000.f : 0.f);
+        if(score<best && HavokBodyAdded(id)) {
+            target=it->second.object;chosen=body;distance=apart;best=score;
+        }
+    }
+    if(!objref::Alive(target)) {
+        if(!probe.noHitSaid)Log("SWBACK no contact registered=%zu bodies=%u owned=%u eligible=%u",probe.rear.size(),count,owned,eligible);
+        probe.noHitSaid=true;
+        return;
+    }
+    auto* const o=target.Obj();
+    char cls[64]{},sgo[96]{};
+    perfcensus::NameObject(o,cls,sizeof cls,sgo,sizeof sgo);
+    const float hp=At<float>(o,kHp),scale=At<float>(o,0x394);
+    const auto flags=At<std::uint32_t>(o,0x380);
+    ReturningShot shot;
+    shot.owner=ObjRef::Of(shooter);shot.team=At<int>(shooter,kTeam);
+    shot.x=chosen.at[0]+origin.x;shot.y=chosen.at[1]+origin.y;shot.z=chosen.at[2]+origin.z;
+    shot.radius=2.;shot.damage=1.f;shot.real=true;
+    // The small contact in ammo_ballistics has no blast, terrain,
+    // forced-damage or armour-bypass flags. Resolve it only once.
+    probe.hitTried=true;
+    BlastWaveNotBlastBegin();
+    const bool any=ResolveReturning(shot,origin);
+    BlastWaveNotBlastEnd();
+    const bool same=objref::Alive(target);
+    const float after=same ? At<float>(o,kHp) : 0.f;
+    Log("SWBACK hit separation=%.1f before=%.4f after=%.4f same=%d body=%u target=%s sgo=%s multiplier=%.4f flags=0x%X layer=%u "
+        "bodies=%u owned=%u eligible=%u contact=%d score=%.3f",distance,hp,after,same ? 1 : 0,chosen.id,cls,sgo,
+        scale,flags,chosen.filter&31u,count,owned,eligible,any ? 1 : 0,best);
 }
 void WinStep() {
     auto* const h=PlayerHuman();
@@ -4115,12 +4192,10 @@ void StreamWorldSawDevice(void* d) noexcept { if(d)device.store(d,std::memory_or
 bool StreamWorldTakesBlasts() noexcept { return livePhase.load(std::memory_order_acquire)==2; }
 
 namespace {
-constexpr unsigned kReturningArea=0x542670;
-constexpr unsigned char kReturningAreaHead[]={0x48,0x89,0x5C,0x24,0x20,0x55,0x56,0x57};
 // The same entry used by ammo_ballistics and EDF4.1's area hits. The
 // native collector owns live bodies and damage filters. OnArea then
 // schedules the crater exactly once, including the explosion model.
-void ResolveReturning(const ReturningShot& f,const sw::Origin& datum) noexcept {
+bool ResolveReturning(const ReturningShot& f,const sw::Origin& datum) noexcept {
     alignas(16) unsigned char gdi[0x90]{};
     if(objref::ExistsHeld(f.owner)) {
         Put<const void*>(gdi,0x10,f.owner.ObjPtr());
@@ -4137,11 +4212,12 @@ void ResolveReturning(const ReturningShot& f,const sw::Origin& datum) noexcept {
     bool any=false;
     using Area=void*(__fastcall*)(void*,bool*,void*,void*);
     __try { reinterpret_cast<Area>(image+kReturningArea)(gdi,&any,nullptr,nullptr); }
-    __except(EXCEPTION_EXECUTE_HANDLER) {Log("SWFAR fault in native area dispatcher; no second delivery");return;}
+    __except(EXCEPTION_EXECUTE_HANDLER) {Log("SWFAR fault in native area dispatcher; no second delivery");return false;}
     if(Cfg().debug && logs<kMostLogs) {
         ++logs;
         Log("SWFAR native x=%.2f z=%.2f team=%d damage=%.2f hit=%d",f.x,f.z,f.team,static_cast<double>(f.damage),any ? 1 : 0);
     }
+    return any;
 }
 }
 
@@ -4432,7 +4508,7 @@ void ResetStreamWorld() noexcept {
     activeSlots.clear();
     for(int s=0;s<GroundSlots();++s)activeSlots.push_back(s);
     waitingSince=0;guestSaid=false;logs=0;
-    summaryAt=0;movedCount=rebuiltCount=0;worstMs=0.0;
+    summaryAt=0;movedCount=rebuiltCount=0;editWork={};worstMs=0.0;
     const bool on=installed && stream && Cfg().enabled;
     phase=on ? Phase::kWaiting : Phase::kOff;
     livePhase=on ? 1 : 0;
@@ -4569,7 +4645,9 @@ void StreamWorldTick() noexcept {
         if(movedCount || rebuiltCount)
             Log("STREAMWORLD the last minute: %u blocks moved, %u rebuilt, %zu edits, the worst frame %.2f ms; so far %u laid at once "
                 "(%u before a physics step), %u ticks over budget",movedCount,rebuiltCount,edits->Count(),worstMs,syncLays,stepLays,unmetTicks);
-        summaryAt=ms;movedCount=rebuiltCount=0;worstMs=0.0;
+        if(rebuiltCount)Log("SWEDIT rebuilt=%u geometry_reused=%u geometry_new=%u same_grid=%u full_grid=%u samples=%llu",
+            rebuiltCount,editWork.kept,editWork.refreshed,editWork.identical,editWork.full,static_cast<unsigned long long>(editWork.samples));
+        summaryAt=ms;movedCount=rebuiltCount=0;editWork={};worstMs=0.0;
     }
 }
 }  // namespace crew

@@ -10,6 +10,7 @@
 //
 //   cmake --build build --target streamworld_check && build\streamworld_check.exe
 #include "streamworld_logic.h"
+#include "streamworld_update.h"
 #include "streamworld_surface.h"
 #include <algorithm>
 #include <cmath>
@@ -1054,6 +1055,105 @@ void IndexedGround() {
         Check(tail.actors==reference.actors && tail.players==reference.players,"player and NPC pins match even on overflow");
     }
 }
+// Compare incremental publication against independent fresh builds.
+// Include edits across the 128 m leaf edges, 1024 m block seams, raised
+// banks, overlapping blasts, a draped road and a water edge.
+void PublicationTests() {
+    namespace up=crew::streamworld::update;
+    constexpr BlockKey key{-1,-1};
+    auto cover=std::make_shared<surface::Surface>();
+    cover->blocks.resize(surface::kNearBlocks*surface::kNearBlocks);
+    for(auto& c:cover->blocks)c.depth.resize(surface::kNodes*surface::kNodes);
+    auto& c=cover->blocks[(key.z-surface::kNearFirst)*surface::kNearBlocks+key.x-surface::kNearFirst];
+    c.cls.assign(surface::kNodes*surface::kNodes,surface::kGrass);
+    c.tint.assign(surface::kTintNodes*surface::kTintNodes*3,120);
+    for(int z=30;z<51;++z)for(int x=45;x<55;++x) {
+        c.cls[z*surface::kNodes+x]=surface::kWater;
+        c.depth[z*surface::kNodes+x]=100;
+    }
+    surface::Road road;
+    road.flags=surface::kLine;road.width=9.;
+    road.pts.push_back({0,2048});road.pts.push_back({16384,2048});
+    c.roads.push_back(road);
+    Edits ledger;
+    BlockBuild last;
+    surface::Dressing old;
+    const auto build=[&](BlockBuild& b,surface::Dressing& d) {
+        BlockScratch work;
+        BuildBlock(ledger,key,kRangeOriginY,b,work);
+        surface::Dress(ledger,cover.get(),key,kRangeOriginY,b,d,nullptr,&work);
+        surface::Cover3(b,d);
+    };
+    build(last,old);
+    auto storage=last.q;
+    constexpr std::size_t total=kSamples*kSamples;
+    Check(!up::Changed(storage.data(),last.q.data(),true).Any(),"no range for an unchanged grid");
+    Check(up::Changed(storage.data(),last.q.data(),false).Samples()==total,"full grid for a relocated tile");
+    auto change=storage;
+    for(int p:{0,kCells,kCells*kSamples,kSamples*kSamples-1,129*kSamples+128}) {
+        change[p]^=1;
+        const auto box=up::Changed(storage.data(),change.data(),true);
+        Check(box.Samples()==(p==129*kSamples+128 ? 9u : 4u),"single height sample and neighbouring cells");
+        change[p]^=1;
+    }
+    up::Pending pending;
+    Check(pending.mask==up::kAll,"fresh slots own no prior geometry");
+    pending.Published();
+    std::uint32_t gen=1;
+    unsigned reused=0,fresh=0,materials=0,regions=0;
+    auto flush=[&] {
+        BlockBuild now;
+        surface::Dressing next;
+        build(now,next);
+        const up::Source src{pending.mask,gen};
+        Check(src.Valid(true,gen),"source generation matches");
+        Check(pending.mask==up::kAll || (!src.Valid(false,gen) && !src.Valid(true,gen+1)),"changed slot or basis cannot share");
+        const auto region=up::Changed(storage.data(),now.q.data(),true);
+        region.Write(storage.data(),now.q.data());
+        Check(storage==now.q,"one native update reproduces the full grid");
+        regions+=region.Samples();
+        if(next.splat!=old.splat)++materials;
+        for(int k=0;k<kLeaves;++k) {
+            if(pending.mask&up::Leaf(k)){++fresh;continue;}
+            ++reused;
+            const auto offset=static_cast<std::size_t>(k)*kLeafVerts;
+            Check(std::memcmp(last.verts.data()+offset,now.verts.data()+offset,sizeof(terraindig::Vertex)*kLeafVerts)==0,
+                  "reused vertices and derivative normals exactly match");
+            const auto& a=old.leaf[k];const auto& b=next.leaf[k];
+            Check(a.verts.size()==b.verts.size() && (a.verts.empty() ||
+                  std::memcmp(a.verts.data(),b.verts.data(),a.verts.size()*sizeof(terraindig::Vertex))==0),"road and water vertices unchanged");
+            for(int m=0;m<surface::kMeshKinds;++m)Check(a.index[m]==b.index[m],"road and water indices unchanged");
+            Check(last.lo[k]==now.lo[k] && last.hi[k]==now.hi[k],"culling bounds unchanged");
+            Check(old.mixed[k]==next.mixed[k],"material shader variant unchanged");
+            constexpr int per=surface::kSplatCells/kLeavesPerSide;
+            for(int j=0;j<per;++j) {
+                const auto at=((k/kLeavesPerSide*per+j)*surface::kSplatCells+k%kLeavesPerSide*per)*surface::kSplatRecord;
+                Check(std::memcmp(old.splat.data()+at,next.splat.data()+at,per*surface::kSplatRecord)==0,"unaltered material records match");
+            }
+        }
+        last=std::move(now);old=std::move(next);
+        ++gen;pending.Published();
+    };
+    const auto add=[&](unsigned id,double x,double z,double radius,double depth,std::uint8_t kind=0) {
+        const Event e{id,kind,BlockOriginX(key)+x,BlockOriginZ(key)+z,radius,depth};
+        Check(ledger.Apply(e),"accepted local event");
+        pending.Add(true,up::Affected(key,e));
+    };
+    add(3,128,128,24,4);flush();
+    add(5,4,512,4,3);add(4,388,300,32,2);flush();
+    add(2,1028,804,2,1);flush();  // just the normal at the block's last vertex
+    add(10,640,128,5,1,kRidge);add(8,780,128,7,1,kRidge);add(9,657,127,3,1);flush();
+    add(1,-4,32,2,3);add(6,128,-4,6,2);add(7,1024,1024,5,2);flush();
+    add(11,700,712,30,.0001);flush();  // normals can change even when every quantized sample remains identical
+    Check(reused>300 && fresh>0 && materials>0,"sparse edits reuse geometry and bind a new splat");
+    Check(regions<total*3,"sparse updates touch less than half the full collision samples");
+    pending.Add(true,up::Leaf(63));
+    pending.Add(false,up::Leaf(0));
+    Check(pending.mask==up::kAll,"slot moved while edits were pending");
+    Check(up::Affected(key,Event{42,0,100000.,100000.,20.,1.})==0,"far impact cannot change a local block");
+    std::printf("edits      reused %u of %u leaf geometries, refreshed %u of %u samples\n",
+                reused,reused+fresh,regions,static_cast<unsigned>(total*6));
+}
 }  // namespace
 
 int main(int argc,char** argv) {
@@ -1064,6 +1164,7 @@ int main(int argc,char** argv) {
     Edges();
     EditsTests();
     IndexedGround();
+    PublicationTests();
     Ring();
     PlanOrder();
     Impacts();
