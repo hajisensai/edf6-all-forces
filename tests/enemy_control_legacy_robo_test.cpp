@@ -86,6 +86,13 @@ void DevShoot(const void*,const float*,std::uint32_t,float) noexcept {}
 void SetFlag(void*,std::uint32_t,bool) noexcept {}
 bool FindLocator(void*,const wchar_t*,LocatorHandle*) noexcept {return false;}
 int BoneIndex(void*,const wchar_t*) noexcept {return -1;}
+// AimBones passes the current world transform back to the pose evaluator.
+// The fixture has no native animation system. Verify its input contract.
+bool ModelMatrix(void* model,const float* current) noexcept {
+    const bool same=model && current && std::memcmp(static_cast<const char*>(model)+kMatrixAt,current,64)==0;
+    fixture::Check(same,"pose rebuild uses this model's current transform");
+    return same;
+}
 bool BoneMatrix(void*,int,float*) noexcept {return false;}
 bool SetTeam(void* value,int team,bool registered) noexcept {fixture::NativeTeam(value,team,registered);return true;}
 float LevelS(const void*) noexcept {return 1.0f;}
