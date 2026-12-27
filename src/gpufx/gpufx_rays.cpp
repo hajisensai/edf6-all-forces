@@ -58,6 +58,25 @@ struct Library {
     HMODULE dll=nullptr;
     ~Library(){if(dll)FreeLibrary(dll);}
 };
+// Only immutable code is shared across eyes. The private queues, history,
+// geometry, descriptor heaps and warm-up dispatches stay independent.
+struct Pipelines {
+    SRWLOCK creation=SRWLOCK_INIT;
+    ComPtr<ID3D12Device5> device;
+    ComPtr<ID3D12RootSignature> root;
+    ComPtr<ID3D12PipelineState> buildMesh,trace;
+};
+struct Exclusive {
+    SRWLOCK* lock;
+    explicit Exclusive(SRWLOCK& l) noexcept : lock(&l) {AcquireSRWLockExclusive(lock);}
+    ~Exclusive() noexcept {ReleaseSRWLockExclusive(lock);}
+    Exclusive(const Exclusive&)=delete;
+    Exclusive& operator=(const Exclusive&)=delete;
+};
+SRWLOCK cacheLock=SRWLOCK_INIT;
+std::weak_ptr<Pipelines> lastPrograms;
+std::atomic<unsigned> startedWorkers{},retiredWorkers{},cancelledWorkers{},compiledPrograms{},reusedPrograms{};
+using Progress=std::atomic<const char*>;
 }
 struct Bridge::Impl {
     Library library;  // destroyed last
@@ -69,8 +88,7 @@ struct Bridge::Impl {
     ComPtr<ID3D11Fence> sharedFence,produced;
     ComPtr<ID3D12GraphicsCommandList4> list;
     ComPtr<ID3D12DescriptorHeap> descriptors;
-    ComPtr<ID3D12RootSignature> root;
-    ComPtr<ID3D12PipelineState> buildMesh,trace;
+    std::shared_ptr<Pipelines> programs;
     Slot slots[kFrames];
     Slot* shown=nullptr;
     ComPtr<ID3D12Resource> vertices,blas,worldBlas,tlas,workspace;
@@ -176,10 +194,48 @@ struct Bridge::Impl {
                    D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,workspace))return false;
         return true;
     }
+    bool Programs(const std::atomic<bool>& cancelled,Progress& stage) noexcept {
+        stage.store("select pipelines",std::memory_order_relaxed);
+        std::shared_ptr<Pipelines> candidate,prior;
+        try {candidate=std::make_shared<Pipelines>();}
+        catch(...) {return Ok(E_OUTOFMEMORY,"DXR pipeline ownership");}
+        candidate->device=device;
+        {
+            // Never hold the global lock over a driver call. Waiting for a
+            // compiler on one adapter cannot stall a different adapter.
+            Exclusive guard(cacheLock);
+            prior=lastPrograms.lock();
+            if(prior && prior->device.Get()==device.Get())programs=prior;
+            else {programs=candidate;lastPrograms=programs;}
+        }
+        prior.reset();candidate.reset();
+        stage.store("waiting for same-device pipeline",std::memory_order_relaxed);
+        Exclusive guard(programs->creation);
+        if(cancelled.load(std::memory_order_relaxed))return false;
+        if(programs->trace) {
+            reusedPrograms.fetch_add(1,std::memory_order_relaxed);
+            return true;
+        }
+        stage.store("root signature",std::memory_order_relaxed);
+        if(!programs->root && !Ok(device->CreateRootSignature(0,gMesh,sizeof(gMesh),
+              IID_PPV_ARGS(&programs->root)),"DXR root signature"))return false;
+        D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
+        desc.pRootSignature=programs->root.Get();desc.CS={gMesh,sizeof(gMesh)};
+        stage.store("mesh PSO",std::memory_order_relaxed);
+        if(cancelled.load(std::memory_order_relaxed) || (!programs->buildMesh &&
+           !Ok(device->CreateComputePipelineState(&desc,IID_PPV_ARGS(&programs->buildMesh)),"DXR mesh pipeline")))return false;
+        desc.CS={gTrace,sizeof(gTrace)};
+        stage.store("trace PSO",std::memory_order_relaxed);
+        if(cancelled.load(std::memory_order_relaxed) ||
+           !Ok(device->CreateComputePipelineState(&desc,IID_PPV_ARGS(&programs->trace)),"DXR tracing pipeline"))return false;
+        compiledPrograms.fetch_add(1,std::memory_order_relaxed);
+        return true;
+    }
     // Worker thread. No graphics device, immediate context or owner object is
     // available here. A reset can abandon the whole result at any point.
-    bool Build(IDXGIAdapter* adapter,const std::atomic<bool>& cancelled) noexcept {
+    bool Build(IDXGIAdapter* adapter,const std::atomic<bool>& cancelled,Progress& stage) noexcept {
         if(cancelled.load(std::memory_order_relaxed))return false;
+        stage.store("load runtime",std::memory_order_relaxed);
         library.dll=LoadLibraryExW(L"d3d12.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
         if(!library.dll)return Ok(E_NOINTERFACE,"D3D12 runtime");
         const FARPROC symbol=GetProcAddress(library.dll,"D3D12CreateDevice");
@@ -187,11 +243,14 @@ struct Bridge::Impl {
         static_assert(sizeof(symbol)==sizeof(create));
         std::memcpy(&create,&symbol,sizeof(create));
         if(!create)return Ok(E_NOINTERFACE,"D3D12CreateDevice entry");
+        stage.store("create device",std::memory_order_relaxed);
         if(!Ok(create(adapter,D3D_FEATURE_LEVEL_12_0,IID_PPV_ARGS(&device)),"DX12 same adapter") ||
            cancelled.load(std::memory_order_relaxed))return false;
         D3D12_FEATURE_DATA_D3D12_OPTIONS5 options{};
         if(!Ok(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5,&options,sizeof(options)),"DXR tier"))return false;
         if(options.RaytracingTier<D3D12_RAYTRACING_TIER_1_1)return Ok(DXGI_ERROR_UNSUPPORTED,"DXR 1.1 unavailable");
+        if(!Programs(cancelled,stage) || cancelled.load(std::memory_order_relaxed))return false;
+        stage.store("create queue and fences",std::memory_order_relaxed);
         D3D12_COMMAND_QUEUE_DESC q{};q.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
         if(!Ok(device->CreateCommandQueue(&q,IID_PPV_ARGS(&queue)),"DXR queue") ||
            !Ok(device->CreateFence(0,D3D12_FENCE_FLAG_SHARED,IID_PPV_ARGS(&fence)),"DXR fence"))return false;
@@ -203,6 +262,7 @@ struct Bridge::Impl {
         const UINT increment=device->GetDescriptorHandleIncrementSize(heapDesc.Type);
         auto handle=descriptors->GetCPUDescriptorHandleForHeapStart();
         auto table=descriptors->GetGPUDescriptorHandleForHeapStart();
+        stage.store("create shared images",std::memory_order_relaxed);
         for(auto& slot:slots) {
             if(cancelled.load(std::memory_order_relaxed) || !Texture(slot.input,true) || !Texture(slot.output,false))return false;
             slot.sourceTable=table;
@@ -212,26 +272,22 @@ struct Bridge::Impl {
             device->CreateUnorderedAccessView(slot.output.texture.Get(),nullptr,nullptr,handle);
             handle.ptr+=increment;table.ptr+=increment;
         }
-        if(!Ok(device->CreateRootSignature(0,gMesh,sizeof(gMesh),IID_PPV_ARGS(&root)),"DXR root signature"))return false;
-        D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};desc.pRootSignature=root.Get();desc.CS={gMesh,sizeof(gMesh)};
-        if(cancelled.load(std::memory_order_relaxed) ||
-           !Ok(device->CreateComputePipelineState(&desc,IID_PPV_ARGS(&buildMesh)),"DXR mesh pipeline"))return false;
-        desc.CS={gTrace,sizeof(gTrace)};
-        if(cancelled.load(std::memory_order_relaxed) ||
-           !Ok(device->CreateComputePipelineState(&desc,IID_PPV_ARGS(&trace)),"DXR tracing pipeline"))return false;
+        stage.store("create upload slots",std::memory_order_relaxed);
         for(auto& s:slots) {
             if(cancelled.load(std::memory_order_relaxed) ||
                !Ok(device->CreateCommandAllocator(q.Type,IID_PPV_ARGS(&s.allocator)),"DXR allocator") ||
                !Buffer(kUpload,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ,s.source))return false;
         }
+        stage.store("allocate scene",std::memory_order_relaxed);
         return Ok(device->CreateCommandList1(0,q.Type,D3D12_COMMAND_LIST_FLAG_NONE,IID_PPV_ARGS(&list)),"DXR list") &&
-               Scene() && !cancelled.load(std::memory_order_relaxed) && Prime();
+               !cancelled.load(std::memory_order_relaxed) && Scene() && !cancelled.load(std::memory_order_relaxed) && Prime(stage);
     }
     // Some drivers defer the costly part of shader setup until the first
     // ExecuteCommandLists. Exercise a real mesh, BLAS/TLAS and trace on the
     // private queue before publication. This dispatch neither advances the
     // shared fences nor seeds history with a synthetic frame.
-    bool Prime() noexcept {
+    bool Prime(Progress& stage) noexcept {
+        stage.store("record warmup",std::memory_order_relaxed);
         ComPtr<ID3D12DescriptorHeap> targets;
         D3D12_DESCRIPTOR_HEAP_DESC desc{};
         desc.Type=D3D12_DESCRIPTOR_HEAP_TYPE_RTV;desc.NumDescriptors=1;
@@ -246,9 +302,11 @@ struct Bridge::Impl {
         sample.up[1]=1.f;sample.up[3]=-1.f;
         for(unsigned i=0;i<16;i+=5)sample.view[i]=1.f;
         if(!Record(slots[0],sample,nullptr,target))return false;
+        stage.store("submit warmup",std::memory_order_relaxed);
         ID3D12CommandList* commands[]{list.Get()};
         queue->ExecuteCommandLists(1,commands);
         // Only the private worker waits. This queue has no outside dependency.
+        stage.store("warmup fence",std::memory_order_relaxed);
         if(!Ok(queue->Signal(done.Get(),1),"DXR warmup signal") ||
            !Ok(done->SetEventOnCompletion(1,nullptr),"DXR warmup completion"))return false;
         hullVertices.Reset(); // private queue finished the immutable build
@@ -328,7 +386,7 @@ struct Bridge::Impl {
         const D3D12_RANGE written{0,upload ? kExtraOffset+bytes : kInstanceOffset+sizeof(desc)*top.NumDescs};
         s.source->Unmap(0,&written);
         if(!Ok(s.allocator->Reset(),"DXR allocator reset") ||
-           !Ok(list->Reset(s.allocator.Get(),buildMesh.Get()),"DXR list reset"))return false;
+           !Ok(list->Reset(s.allocator.Get(),programs->buildMesh.Get()),"DXR list reset"))return false;
         const auto common=D3D12_RESOURCE_STATE_COMMON;
         const auto uav=D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         const auto readOnly=D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
@@ -344,7 +402,7 @@ struct Bridge::Impl {
         list->ResourceBarrier(2,begin);
         ID3D12DescriptorHeap* heaps[]{descriptors.Get()};
         list->SetDescriptorHeaps(1,heaps);
-        list->SetComputeRootSignature(root.Get());
+        list->SetComputeRootSignature(programs->root.Get());
         list->SetComputeRootConstantBufferView(0,s.source->GetGPUVirtualAddress());
         list->SetComputeRootShaderResourceView(1,tlas->GetGPUVirtualAddress());
         list->SetComputeRootShaderResourceView(2,s.source->GetGPUVirtualAddress()+kExtraOffset);
@@ -379,7 +437,7 @@ struct Bridge::Impl {
         make.Inputs=top;make.DestAccelerationStructureData=tlas->GetGPUVirtualAddress();
         list->BuildRaytracingAccelerationStructure(&make,0,nullptr);
         Ordered(list.Get(),tlas.Get());
-        list->SetPipelineState(trace.Get());
+        list->SetPipelineState(programs->trace.Get());
         list->Dispatch((kWidth+7)/8,(kHeight+7)/8,1);
         const D3D12_RESOURCE_BARRIER end[]={Change(s.input.texture.Get(),readOnly,common),Change(s.output.texture.Get(),uav,common),
             Change(vertices.Get(),readOnly,uav)};
@@ -429,6 +487,7 @@ struct Bridge::Pending {
     struct Job {
         std::atomic<unsigned> refs{1};
         std::atomic<bool> cancelled{false},ready{false};
+        Progress stage{"worker scheduled"};
         ComPtr<IDXGIAdapter> adapter;
         std::unique_ptr<Impl> result;
         HMODULE module=nullptr;
@@ -438,11 +497,15 @@ struct Bridge::Pending {
         static DWORD WINAPI Run(void* data) noexcept {
             auto* self=static_cast<Job*>(data);
             const HMODULE module=self->module;
-            self->result->Build(self->adapter.Get(),self->cancelled);
+            startedWorkers.fetch_add(1,std::memory_order_relaxed);
+            self->result->Build(self->adapter.Get(),self->cancelled,self->stage);
+            self->stage.store("release adapter",std::memory_order_relaxed);
             self->adapter.Reset();
+            if(self->cancelled.load(std::memory_order_relaxed))cancelledWorkers.fetch_add(1,std::memory_order_relaxed);
             // No further access to result. The render thread may move it now.
             self->ready.store(true,std::memory_order_release);
             self->Release();
+            retiredWorkers.fetch_add(1,std::memory_order_relaxed);
             // Hold the plugin while running, including cleanup after a reset.
             // No wait for this thread is necessary during DLL detach.
             FreeLibraryAndExitThread(module,0);
@@ -500,6 +563,26 @@ void Bridge::CancelStartup() noexcept {
 #endif
 }
 void Bridge::Reset() noexcept {pending_.reset();state_.reset();}
+StartupInfo Bridge::Startup() const noexcept {
+    StartupInfo info{};
+#ifdef EDF6_DXR
+    if(pending_ && pending_->job)info.stage=pending_->job->stage.load(std::memory_order_relaxed);
+    else if(state_)info.stage=state_->failure ? state_->failure : state_->attached<kFrames ? "attach DX11 resources" : "ready";
+    info.started=startedWorkers.load(std::memory_order_relaxed);
+    info.retired=retiredWorkers.load(std::memory_order_relaxed);
+    info.cancelled=cancelledWorkers.load(std::memory_order_relaxed);
+    info.compiled=compiledPrograms.load(std::memory_order_relaxed);
+    info.reused=reusedPrograms.load(std::memory_order_relaxed);
+#endif
+    return info;
+}
+bool Bridge::SharesPipelines(const Bridge& other) const noexcept {
+#ifdef EDF6_DXR
+    return state_ && other.state_ && state_->programs && state_->programs==other.state_->programs;
+#else
+    (void)other;return false;
+#endif
+}
 ID3D11RenderTargetView* Bridge::Prepare(ID3D11DeviceContext* c) noexcept {
 #ifdef EDF6_DXR
     if(!c || c->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE)return nullptr;
@@ -533,6 +616,12 @@ ID3D11RenderTargetView* Bridge::Prepare(ID3D11DeviceContext* c) noexcept {
 #else
     (void)c;return nullptr;
 #endif
+}
+ID3D12Resource* Bridge::PreparedTarget() const noexcept {
+#ifdef EDF6_DXR
+    if(state_ && state_->packed)return state_->slots[state_->serial%kFrames].input.texture.Get();
+#endif
+    return nullptr;
 }
 bool Bridge::Trace(const Camera& camera,const Triangle* extra,bool asynchronous,const Actor* actors,unsigned count,const Snapshot& snapshot) noexcept {
 #ifdef EDF6_DXR

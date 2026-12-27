@@ -30,16 +30,18 @@ struct Runner {
         // The cold call cannot submit or expose stale history in either mode.
         return !bridge.Prepare(context) && !bridge.Failure() && bridge.Error()==S_FALSE &&
                !bridge.Trace(camera,nullptr,true) && !bridge.Trace(camera,nullptr,false) &&
-               !bridge.Result() && !bridge.Input() && !bridge.History();
+               !bridge.Result() && !bridge.Input() && !bridge.History() && !bridge.PreparedTarget();
     }
     bool ready(Bridge& bridge) {
         const auto start=GetTickCount64();
         while(GetTickCount64()-start<15000) {
-            if(bridge.Prepare(c.Get()))return !bridge.Failure() && bridge.Error()==S_OK;
+            if(bridge.Prepare(c.Get()))return !bridge.Failure() && bridge.Error()==S_OK && bridge.PreparedTarget();
             if(bridge.Failure() || bridge.Error()!=S_FALSE)return false;
             Sleep(2);
         }
-        std::puts("DXR background creation timed out");
+        const auto info=bridge.Startup();
+        std::printf("DXR background creation timed out stage=%s started=%u retired=%u cancelled=%u compiled=%u reused=%u\n",
+                    info.stage,info.started,info.retired,info.cancelled,info.compiled,info.reused);
         return false;
     }
     bool init() {
@@ -276,6 +278,10 @@ struct Runner {
         }
         Bridge second;
         if(!starts(second,c.Get()) || !ready(gpu) || !ready(second))return 14;
+        const auto info=gpu.Startup();
+        std::printf("DXR startup started=%u retired=%u cancelled=%u compiled=%u reused=%u\n",
+                    info.started,info.retired,info.cancelled,info.compiled,info.reused);
+        if(!gpu.SharesPipelines(second) || gpu.PreparedTarget()==second.PreparedTarget())return 18;
         if(!render(box,2) || !pixel(wet) || wet[3]<.25f)return 8;
         auto* right=second.Prepare(c.Get());
         if(!right)return 15;
@@ -283,7 +289,7 @@ struct Runner {
         c->ClearRenderTargetView(right,packed);
         Camera other=camera;
         other.time=123.f;other.additional=0;
-        if(!second.Trace(other,nullptr) || !second.History() || second.History()->time!=other.time ||
+        if(!second.Trace(other,nullptr) || second.PreparedTarget() || !second.History() || second.History()->time!=other.time ||
            !gpu.History() || gpu.History()->time!=camera.time || gpu.Input()==second.Input())return 16;
         second.Reset();
         if(!render(box,2) || !pixel(wet) || wet[3]<.25f)return 17;

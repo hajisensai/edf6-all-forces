@@ -8,6 +8,7 @@
 struct ID3D11DeviceContext;
 struct ID3D11RenderTargetView;
 struct ID3D11ShaderResourceView;
+struct ID3D12Resource;
 
 namespace crew::gpufx::rays {
 // The CRT destroys the global renderer under the loader lock on both process
@@ -53,6 +54,10 @@ struct Camera {
     float originDelta[3]{},time=0;
 };
 static_assert(sizeof(Camera)==288);
+struct StartupInfo {
+    const char* stage="idle";
+    unsigned started=0,retired=0,cancelled=0,compiled=0,reused=0;
+};
 class Bridge {
 public:
     Bridge() noexcept;
@@ -64,6 +69,11 @@ public:
     // starts a background build. While pending, returns null without
     // blocking, Failure() is null and Error() is S_FALSE.
     ID3D11RenderTargetView* Prepare(ID3D11DeviceContext* context) noexcept;
+    // The exact input resource for the current successful Prepare. Borrowed
+    // until Trace, a new Prepare, or Reset. Does not poll or advance a slot.
+    ID3D12Resource* PreparedTarget() const noexcept;
+    StartupInfo Startup() const noexcept;
+    bool SharesPipelines(const Bridge& other) const noexcept;
     void CancelStartup() noexcept;
     // GPU synchronization only. A busy command ring skips this frame.
     bool Trace(const Camera& camera,const Triangle* triangles,bool asynchronous=false,
