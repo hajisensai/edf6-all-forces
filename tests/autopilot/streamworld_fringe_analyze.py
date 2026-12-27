@@ -60,6 +60,7 @@ def colour_consumer(text: str, prefix: str, requested: str) -> dict:
     init = 'installed=1' if is_ui else 'inspect='
     publish = 'fullscreen submitted=' if is_ui else 'submitted '
     active,approved = False,False
+    proved_source = None
     attempts = 0
     started = 0
     for line in text.splitlines():
@@ -96,7 +97,11 @@ def colour_consumer(text: str, prefix: str, requested: str) -> dict:
                     z_bytes = {0:0,40:4,55:2}[int(v['depth'])]
                     size = int(v['compared'])
                     coverage = changed+written_z
+                    source = int(v.get('directSource','0'))
+                    if source not in (0,1):
+                        issues.append('invalid mask source identity')
                     if v['approved']=='1':
+                        proved_source = (source,v['colour'],v['depth'],v.get('src'))
                         approved = (v['consumed']=='1' and v['result']=='identical' and
                                     v['samples']=='1' and min(changed,written_z)>=0 and
                                     0<coverage<=size==width*height*(colour_bytes+z_bytes))
@@ -119,8 +124,10 @@ def colour_consumer(text: str, prefix: str, requested: str) -> dict:
                 if requested!='native' or not active or not approved or count<=0:
                     issues.append('submission without an active covered proof')
                 if is_ui:
-                    if (int(v['readback']) or v['known']!='1' or int(v['reused'])>count or
-                            int(v['copies'])!=(5 if int(v['depth']) else 3)):
+                    source = int(v.get('directSource','0'))
+                    if (int(v['readback']) or v['known']!='1' or not 0<=int(v['reused'])<=count or
+                            source not in (0,1) or (source,v['colour'],v['depth'],v.get('src'))!=proved_source or
+                            int(v['copies'])!=(5 if int(v['depth']) else 3)-source):
                         issues.append('invalid mask handoff')
                 elif (v['shared']!='7F' or v['directDepth']!='0' or int(v['draws'])<=0 or int(v['indices'])<=0):
                     issues.append('invalid model colour handoff')

@@ -79,6 +79,7 @@ struct Key {
 struct Command {
     Key key{};
     Texture source,colour,depth;
+    ComPtr<ID3D11ShaderResourceView> sampledView;
     ComPtr<ID3D11VertexShader> vs;
     ComPtr<ID3D11PixelShader> ps;
     ComPtr<ID3D11InputLayout> layout;
@@ -127,12 +128,13 @@ struct Command {
            !Compatible(shape.Format,key.rt))return Refuse(out,"RTV shape");
         out.width=key.w=shape.Width;out.height=key.h=shape.Height;out.samples=shape.SampleDesc.Count;
         out.colour=unsigned(key.rt);
-        ComPtr<ID3D11ShaderResourceView> srv;
+        auto& srv=sampledView;
         dc->PSGetShaderResources(0,1,&srv);
         D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
         if(!srv)return Refuse(out,"missing source");
         srv->GetDesc(&sv);key.input=sv.Format;
-        if(sv.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D || !TextureOf(srv.Get(),source,shape) ||
+        if(sv.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D || sv.Texture2D.MostDetailedMip!=0 ||
+           (sv.Texture2D.MipLevels!=1 && sv.Texture2D.MipLevels!=UINT_MAX) || !TextureOf(srv.Get(),source,shape) ||
            !Compatible(shape.Format,key.input) || source.Get()==colour.Get())return Refuse(out,"source shape");
         out.source=unsigned(sv.Format);key.sw=shape.Width;key.sh=shape.Height;
         ComPtr<ID3D11SamplerState> samp;
@@ -287,6 +289,24 @@ struct Compositor::State {
     ComPtr<ID3D12PipelineState> pipeline;
     ComPtr<ID3D12DescriptorHeap> inputs,filters,colours,depths;
     Bridge sampled,colour,z;
+    ComPtr<ID3D11ShaderResourceView> directView;
+    bool BorrowSource(const Command& c) noexcept {
+        Resource alias;
+        if(!post12::BorrowShared(c.source.Get(),device.Get(),&alias))return false;
+        const auto desc=alias->GetDesc();
+        if(desc.Dimension!=D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.Width!=key.sw || desc.Height!=key.sh ||
+           desc.DepthOrArraySize!=1 || desc.MipLevels!=1 || desc.SampleDesc.Count!=1 || desc.SampleDesc.Quality ||
+           !Compatible(desc.Format,key.input) || (desc.Flags&D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) ||
+           !(desc.Flags&D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS))return false;
+        sampled.gpu=std::move(alias);
+        return true;
+    }
+    bool DirectMatches(const Command& c) const noexcept {
+        if(!directView)return true;
+        Resource current;
+        return c.sampledView.Get()==directView.Get() && c.source.Get()==sampled.host.Get() &&
+               post12::BorrowShared(c.source.Get(),device.Get(),&current) && current.Get()==sampled.gpu.Get();
+    }
     Resource vertices;
     Link started,done;
     Packet packets[3];
@@ -313,11 +333,16 @@ struct Compositor::State {
         d.Flags=shader ? D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE : D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
         return SUCCEEDED(device->CreateDescriptorHeap(&d,IID_PPV_ARGS(&heap)));
     }
-    bool Targets(Evidence& e) noexcept {
+    bool Targets(const Command& command,bool mayBorrow,Evidence& e) noexcept {
         if(!Heap(inputs,D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,true) ||
            !Heap(filters,D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER,true) ||
            !Heap(colours,D3D12_DESCRIPTOR_HEAP_TYPE_RTV))return Refuse(e,"view heaps");
-        if(!sampled.Create(host.Get(),device.Get(),key.sw,key.sh,key.input,false))return Refuse(e,"input bridge");
+        // Only a live SRV that the owner has already exported is eligible.
+        // The source stays read-only. Neither game-owned attachment is imported.
+        if(mayBorrow && BorrowSource(command)) {
+            sampled.host=command.source;
+            directView=command.sampledView;
+        } else if(!sampled.Create(host.Get(),device.Get(),key.sw,key.sh,key.input,false))return Refuse(e,"input bridge");
         if(!colour.Create(host.Get(),device.Get(),key.w,key.h,key.rt,false))return Refuse(e,"colour bridge");
         D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
         srv.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
@@ -412,7 +437,7 @@ struct Compositor::State {
         hr=device->CreateGraphicsPipelineState(&p,IID_PPV_ARGS(&pipeline));
         return SUCCEEDED(hr) || Refuse(e,"pipeline",hr);
     }
-    bool Init(ID3D11DeviceContext* context,const Command& c,const Pair& code,Evidence& e) noexcept {
+    bool Init(ID3D11DeviceContext* context,const Command& c,const Pair& code,bool mayBorrow,Evidence& e) noexcept {
         key=c.key;original=code;vs=c.vs;ps=c.ps;layout=c.layout;
         ComPtr<ID3D11Device> base;
         ComPtr<IDXGIDevice> dxgi;
@@ -428,7 +453,7 @@ struct Compositor::State {
         D3D12_COMMAND_QUEUE_DESC q{};q.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
         if(FAILED(hr=device->CreateCommandQueue(&q,IID_PPV_ARGS(&queue))))return Refuse(e,"graphics queue",hr);
         if(!started.Create(device.Get(),host.Get()) || !done.Create(device.Get(),host.Get()))return Refuse(e,"fences");
-        return Targets(e) && Pipeline(runtime,e);
+        return Targets(c,mayBorrow,e) && Pipeline(runtime,e);
     }
     bool Record(Packet& entry,Evidence& e) noexcept {
         if(entry.list){e.reused=true;return true;}
@@ -475,6 +500,7 @@ struct Compositor::State {
     bool Run(const Command& c,bool allowCommit,Evidence& e) noexcept {
         e.known=approved;
         if(rejected || busy)return Refuse(e,"closed candidate");
+        e.directSource=directView.Get()!=nullptr;
         const auto complete=done.fence->GetCompletedValue();
         if(complete==UINT64_MAX){rejected=true;return Refuse(e,"removed device",DXGI_ERROR_DEVICE_REMOVED);}
         Packet* entry=nullptr;
@@ -494,7 +520,7 @@ struct Compositor::State {
         }
         // Read exactly what the original draw would have sampled this
         // frame. The later D3D11 copy is on the same immediate context.
-        dc->CopyResource(sampled.host.Get(),c.source.Get());
+        if(!directView)dc->CopyResource(sampled.host.Get(),c.source.Get());
         dc->CopyResource(colour.host.Get(),c.colour.Get());
         if(c.depth)dc->CopyResource(z.host.Get(),c.depth.Get());
         const auto next=sequence+1;
@@ -542,10 +568,17 @@ struct Compositor::State {
 
 Compositor::Compositor() noexcept=default;
 Compositor::~Compositor() noexcept=default;
-void Compositor::Reset() noexcept {
-    if(!state_)return;
+bool Compositor::Reset() noexcept {
+    privateOnly_=false;
+    if(!state_)return true;
     state_->busy=true;
-    if(state_->Complete())state_.reset();
+    if(state_->directView) {
+        // A command list owns the imported D3D12 resource until completion,
+        // but it never refers to either of these original D3D11 interfaces.
+        state_->directView.Reset();state_->sampled.host.Reset();
+    }
+    if(!state_->Complete())return false;
+    state_.reset();return true;
 }
 bool Compositor::Take(ID3D11DeviceContext* dc,const Pair& code,const FullQuad& vertices,
                       bool allowCommit,Evidence& e) noexcept {
@@ -553,6 +586,13 @@ bool Compositor::Take(ID3D11DeviceContext* dc,const Pair& code,const FullQuad& v
     Command current;
     if(!code.vs.data || !code.vs.bytes || !code.ps.data || !code.ps.bytes)return Refuse(e,"shader data");
     if(!current.Capture(dc,vertices,e))return false;
+    if(state_ && !state_->DirectMatches(current)) {
+        // A new SRV (even on the same allocation) or a recycled target
+        // invalidates the proof. Use private input for the rest of this
+        // view generation and prove it afresh, instead of thrashing when
+        // the renderer ping-pongs resource identities every frame.
+        privateOnly_=true;state_->busy=true;
+    }
     if(state_ && (state_->busy || !state_->Same(current,code,dc))) {
         if(!state_->Complete())return Refuse(e,"view changed",DXGI_ERROR_WAS_STILL_DRAWING);
         state_.reset();
@@ -560,7 +600,8 @@ bool Compositor::Take(ID3D11DeviceContext* dc,const Pair& code,const FullQuad& v
     if(!state_) {
         state_.reset(new(std::nothrow) State);
         if(!state_)return Refuse(e,"state allocation",E_OUTOFMEMORY);
-        if(!state_->Init(dc,current,code,e)){state_.reset();return false;}
+        if(!state_->Init(dc,current,code,!privateOnly_,e)){state_.reset();return false;}
+        e.revalidated=privateOnly_;
     }
     return state_->Run(current,allowCommit,e);
 }

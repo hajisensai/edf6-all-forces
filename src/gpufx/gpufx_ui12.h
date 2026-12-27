@@ -20,6 +20,7 @@ struct Evidence {
     UINT width=0,height=0,samples=0;
     UINT colour=0,z=0,source=0;
     UINT64 bytes=0,different=0,changed=0,changedZ=0;
+    bool directSource=false,revalidated=false;
     bool proof=false,reused=false,consumed=false,committed=false,known=false;
     bool Exact() const noexcept {
         return proof && consumed && !failure && hr==S_OK && bytes && !different && (changed || changedZ);
@@ -31,6 +32,7 @@ struct Evidence {
 class Compositor {
     struct State;
     std::unique_ptr<State> state_;
+    bool privateOnly_=false;
 public:
     Compositor() noexcept;
     ~Compositor() noexcept;
@@ -38,6 +40,7 @@ public:
     Compositor& operator=(const Compositor&)=delete;
     bool Take(ID3D11DeviceContext* dc,const Pair& code,const FullQuad& vertices,
               bool allowCommit,Evidence& out) noexcept;
-    void Reset() noexcept;
+    // False only while an already issued command still needs its private resources.
+    bool Reset() noexcept;
 };
 }

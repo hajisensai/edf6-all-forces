@@ -94,10 +94,14 @@ class NativeConsumers(unittest.TestCase):
         header = 'UI12 installed=1 verified=1 mode=native\n'
         proof = ('UI12 proof n=1 extent=3840x2160 samples=1 colour=10 depth=40 src=10 changed=941/0 '
                  'compared=99532800 different=0 approved=1 consumed=1 result=identical hr=00000000\n')
-        submit = 'UI12 fullscreen submitted=3 colour=10 depth=40 copies=5 reused=2 readback=0 fallback=0 known=1\n'
+        submit = 'UI12 fullscreen submitted=3 colour=10 depth=40 src=10 copies=5 reused=2 readback=0 fallback=0 known=1\n'
         text = header+proof+submit
         self.assertTrue(colour_consumer(text,'UI12','native')['verified'])
-        for bad in (header+submit+proof,header+proof,text.replace('depth=40','depth=45'),
+        direct = header + proof.rstrip()+' directSource=1\n' + submit.replace('copies=5','directSource=1 copies=4')
+        self.assertTrue(colour_consumer(direct,'UI12','native')['verified'])
+        for bad in (direct.replace('directSource=1','directSource=0',1),direct.replace('copies=4','copies=5'),
+                    direct.replace('directSource=1','directSource=2'),direct.replace('src=10','src=20',1),
+                    header+submit+proof,header+proof,text.replace('depth=40','depth=45'),
                     text.replace('samples=1','samples=8'),text.replace('99532800','99532799'),
                     text.replace('changed=941','changed=0'),text.replace('different=0','different=1'),
                     text.replace('known=1','known=0'),text.replace('readback=0','readback=8')):

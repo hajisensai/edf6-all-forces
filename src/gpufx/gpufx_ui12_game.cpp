@@ -137,16 +137,19 @@ void Inspect(ID3D11DeviceContext* dc,UINT count,UINT start,bool full) noexcept {
 struct FullPass {
     Compositor renderer;
     unsigned generation=0;
-    bool stopped=false,confirmed=false;
+    bool stopped=false,confirmed=false,retiring=false;
     UINT64 tests=0,committed=0,reused=0,refused=0,uncovered=0;
     void Retire() noexcept {
-        renderer.Reset();confirmed=stopped=false;
+        retiring=!renderer.Reset();confirmed=stopped=false;
         tests=committed=reused=refused=uncovered=0;
     }
-    bool Handle(ID3D11DeviceContext* dc,const Dispatch& d) noexcept {
+    void CheckReset() noexcept {
         const auto now=epoch.load(std::memory_order_acquire);
-        if(now!=generation) {Retire();generation=now;}
-        if(stopped || (confirmed && selected==Mode::Proof))return false;
+        if(now!=generation){Retire();generation=now;}
+        else if(retiring)retiring=!renderer.Reset();
+    }
+    bool Handle(ID3D11DeviceContext* dc,const Dispatch& d) noexcept {
+        if(retiring || stopped || (confirmed && selected==Mode::Proof))return false;
         if(d.count!=6 || d.stride!=20 || !d.vertices)return false;
         ComPtr<ID3D11VertexShader> vs;
         ComPtr<ID3D11PixelShader> ps;
@@ -169,22 +172,28 @@ struct FullPass {
                 if(e.failure || ++uncovered>=3)stopped=true;
             }
             Log("UI12 proof n=%llu extent=%ux%u samples=%u colour=%u depth=%u src=%u "
-                "changed=%llu/%llu compared=%llu different=%llu approved=%d consumed=%d result=%s hr=%08lX",
+                "changed=%llu/%llu compared=%llu different=%llu approved=%d consumed=%d result=%s hr=%08lX directSource=%d revalidated=%d",
                 tests,e.width,e.height,e.samples,e.colour,e.z,e.source,e.changed,e.changedZ,e.bytes,
-                e.different,e.Exact(),e.consumed,e.failure?e.failure:e.Exact()?"identical":"no coverage",e.hr);
+                e.different,e.Exact(),e.consumed,e.failure?e.failure:e.Exact()?"identical":"no coverage",e.hr,e.directSource,e.revalidated);
+            // Alternating unrecognised view keys must not turn a developer
+            // proof into a permanent per-frame readback in split screen.
+            if(tests>4) {
+                stopped=true;retiring=!renderer.Reset();
+                Log("UI12 stopped unstable consecutive viewport keys");
+            }
         }
         if(e.committed) {
             ++committed;reused+=e.reused;
             if(committed==1 || !(committed%300))
                 Log("UI12 fullscreen submitted=%llu colour=%u depth=%u src=%u copies=%u "
-                    "reused=%llu readback=%llu fallback=%llu known=%d",
-                    committed,e.colour,e.z,e.source,e.z?5u:3u,reused,e.bytes,refused,e.known);
+                    "reused=%llu readback=%llu fallback=%llu known=%d directSource=%d",
+                    committed,e.colour,e.z,e.source,(e.z?5u:3u)-unsigned(e.directSource),reused,e.bytes,refused,e.known,e.directSource);
         }
         if(!taken) {
             ++refused;
             if(refused<=3 || !(refused%600))
                 Log("UI12 fallback count=%llu reason=%s hr=%08lX",refused,e.failure?e.failure:"uncertified",e.hr);
-            if(e.hr!=DXGI_ERROR_WAS_STILL_DRAWING){stopped=true;renderer.Reset();}
+            if(e.hr!=DXGI_ERROR_WAS_STILL_DRAWING){stopped=true;retiring=!renderer.Reset();}
         }
         return taken;
     }
@@ -199,6 +208,7 @@ void STDMETHODCALLTYPE Draw(ID3D11DeviceContext* dc,UINT n,UINT first) {
                         At<ID3D11DeviceContext*>(pending->native,8)==dc;
         if(full)++totals.full;
         const bool survey=selected==Mode::Inspect;
+        if(!survey)pass.CheckReset();
         if((full && (totals.full<=3 || !(totals.full%600))) ||
            (survey && (totals.draws<=256 || !(totals.draws%127))))Inspect(dc,n,first,full);
         if(full && !survey && pass.Handle(dc,*pending))return;
