@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import time
@@ -384,6 +385,12 @@ def main() -> int:
     out = (args.out or args.output).resolve()
     out.mkdir(parents=True, exist_ok=False)
     result = {'entries': [], 'targets': [], 'unrestored': [], 'rc': 1}
+    comparison = os.environ.get('EDF6_FIELD_COLOR12_COMPARE','')
+    if comparison and comparison!='0':
+        if comparison!='auto' and not re.fullmatch(r'[1-9][0-9]{0,8}',comparison):
+            ap.error('EDF6_FIELD_COLOR12_COMPARE must be auto or a positive draw number')
+        result['field_compare'] = comparison
+        result['field_share'] = os.environ.get('EDF6_FIELD_COLOR12_SHARE')=='1'
     with gamelease.lease(game, 'Streaming map verification'):
         if drive.game_pids():
             raise RuntimeError('another game is running')

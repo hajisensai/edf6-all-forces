@@ -51,6 +51,60 @@ def ready(text: str, name: str, cave: bool) -> bool:
     return text.find(marker, start) >= 0 and text.find('WIND map serial=', start) >= 0
 
 
+def field_colour(text: str, requested: str = '', shared: bool = False) -> dict:
+    """Compare the actually written MRTs. Empty depth coverage proves nothing."""
+    issues = []
+    rows = []
+    extent = None
+    proof_draws = set()
+    matches = 0
+    for line in text.splitlines():
+        if 'FIELD12 pass=1 ' in line:
+            size = re.search(r'\brtv=7/26 dsv=40/\d+/\d+ (\d+)x(\d+) samples=1\b', line)
+            extent = int(size[1])*int(size[2])*40 if size else None  # 7 colour planes + D32
+        if 'FIELDCOLOR12 proof ' not in line:
+            continue
+        values = dict(re.findall(r'\b(\w+)=([^\s]+)',line))
+        state = re.search(r'\bstatus=(.*?) hr=',line)
+        status = state[1] if state else ''
+        try:
+            draw,coverage,compared,different = (int(values[k]) for k in ('draw','coverage','compared','different'))
+            mask = int(values['mask'],16)
+            clean = not (different or mask or int(values['hr'],16))
+            original = values['original']=='1'
+            if draw in proof_draws or draw<=0 or min(coverage,compared,different)<0:
+                raise ValueError('invalid counters')
+        except (ValueError,KeyError):
+            issues.append('invalid field colour counters')
+            continue
+        proof_draws.add(draw)
+        auto = values.get('auto') == '1'
+        rows.append(dict(draw=draw,shader=values.get('ps'),status=status,coverage=coverage,compared=compared,
+                         mask=mask,different=different,original=original,shared=values.get('ready')=='FF'))
+        if not clean or not original or status not in ('identical','no coverage'):
+            issues.append(f'field colour draw {draw} did not match all targets')
+            continue
+        if not coverage:
+            if status!='no coverage':
+                issues.append('field colour proof without visible pixels')
+            continue
+        if not extent or compared!=extent or coverage>compared or status!='identical':
+            issues.append('field colour comparison did not cover all seven targets and depth')
+            continue
+        if auto and not re.fullmatch('[1-9][0-9]*',values.get('passed','')):
+            issues.append('missing visible field samples')
+            continue
+        if shared and (values.get('ready')!='FF' or values.get('input')!='03' or values.get('output')!='00'):
+            issues.append('shared field inputs or private verification outputs not confirmed')
+            continue
+        matches+=1
+    if requested and requested!='auto' and requested not in {str(k) for k in proof_draws}:
+        issues.append('requested field draw not observed')
+    if (rows or requested) and not matches:
+        issues.append('no visible matching field draw')
+    return dict(verified=matches>0 and not issues, matches=matches, rows=rows, problems=issues)
+
+
 def lifecycle(result: dict, text: str) -> bool:
     """An atlas release occurs *after* the per-scene observation, during NEXT.
 
@@ -100,6 +154,11 @@ def lifecycle(result: dict, text: str) -> bool:
         elif span['released'] or span['loaded'] != 1 or i + 1 < len(spans):
             problems.append(f"{i}: incomplete shared atlas lifetime on {target['map']}, "
                             f"expected {slots}/{slots}, observed {span['released']}")
+    request = result.get('field_compare', '')
+    if request or 'FIELDCOLOR12 proof ' in text:
+        check = field_colour(text,request,result.get('field_share',False))
+        result['field_colour'] = check
+        problems.extend(check['problems'])
     result['lifecycle_problems'] = problems
     result['ok'] = bool(targets) and not (
         problems or result.get('rc', 1) or result.get('error') or result.get('unrestored', True)

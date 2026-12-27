@@ -29,6 +29,30 @@ LOG = '\n'.join(['STREAMWORLD footprint NW_DANTI01 kind=1 full=0 region=(-120.0,
                  'SWPROP table NW_DANTI01 templates=15 buckets=0 props=0 fars=0 (on=1 near=300 tick_us=800)'])
 
 
+class ColourProof(unittest.TestCase):
+    def test_require_all_targets_and_visible_content(self):
+        from streamworld_fringe_analyze import field_colour
+        header = 'FIELD12 pass=1 objectFn=10EE90 batch=0 rtv=7/26 dsv=40/3/0 3840x2160 samples=1\n'
+        proof = ('FIELDCOLOR12 proof draw=37 count=6144 ps=B0CB5EE3 original=1 coverage=2349 compared=331776000 '
+                 'mask=00 different=0 status=identical hr=00000000 auto=1 passed=614 ready=FF input=03 output=00\n')
+        self.assertTrue(field_colour(header+proof, 'auto', True)['verified'])
+        self.assertTrue(field_colour(header+proof, '37')['verified'])
+        self.assertFalse(field_colour(header+proof, '91')['verified'])
+        missed = proof.replace('2349','0').replace('identical','no coverage').replace('draw=37','draw=1')
+        self.assertFalse(field_colour(header+missed, 'auto')['verified'])
+        self.assertTrue(field_colour(header+missed+proof, 'auto')['verified'])
+        for bad in (proof, proof.replace('FF','80'), proof.replace('03 output','00 output'),
+                    proof.replace('00 different=0','9D different=1451'), proof.replace('original=1','original=0'),
+                    proof.replace('331776000','331775999'), proof.replace('passed=614','passed=0'),
+                    proof.replace('status=identical','status=timeout'), proof.replace('draw=37','draw=?')):
+            if bad==proof:
+                self.assertFalse(field_colour(header+proof+bad,'auto',True)['verified'])
+                continue
+            self.assertFalse(field_colour(header+proof+bad.replace('draw=37','draw=38'),'auto',True)['verified'])
+        self.assertFalse(field_colour(proof,'auto')['verified'])
+        self.assertFalse(field_colour(header,'auto')['verified'])
+
+
 class WorldCoverMount(unittest.TestCase):
     def test_restores_absent_and_existing_destinations(self):
         import tempfile
