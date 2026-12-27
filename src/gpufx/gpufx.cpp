@@ -3431,8 +3431,8 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
             drew=renderer.Draw(context,depth.Get(),format,vp,batches.data(),static_cast<int>(batches.size()),&st);
         if(vp.nativeScars && (st.scars12Drawn || st.scars12Failure)) {
             struct GroundStats {unsigned calls=0,draws=0,failures=0;};
-            static thread_local GroundStats ground[2];
-            auto& stats=ground[vp.eyeIndex];
+            static thread_local GroundStats terrainDecalStats[2];
+            auto& stats=terrainDecalStats[vp.eyeIndex];
             ++stats.calls;
             stats.draws+=st.scars12Drawn;
             if(st.scars12Failure)++stats.failures;
