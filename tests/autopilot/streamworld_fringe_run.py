@@ -324,6 +324,7 @@ def main() -> int:
     ap.add_argument('--battle-engagement', action='store_true', help='observe the rear battle passively for 50 s at the destination')
     ap.add_argument('--excursion', action='store_true', help='one offline surface mission, move out and back twice and verify an ephemeral crater')
     ap.add_argument('--earth-excursion', action='store_true', help='offline Chiyoda to Ikebukuro and back twice with verified survey handovers')
+    ap.add_argument('--earth-damage', action='store_true', help='one temporary offline Earth trip with the native single-building destruction probe')
     ap.add_argument('--report', action='store_true', help='review a completed launch and its atlas releases offline')
     ap.add_argument('--stay', type=int, default=26, help='observation seconds per map once ready')
     ap.add_argument('--timeout', type=int, default=180, help='maximum entry and terrain load time per map')
@@ -393,6 +394,10 @@ def main() -> int:
         ap.error('crossing requires one ground mission, separate from the excursion')
     if args.excursion and (len(rows) != 1 or args.report):
         ap.error('excursion requires a single offline mission')
+    if args.earth_damage:
+        if not args.crew:
+            ap.error('--earth-damage requires a temporary --crew build')
+        args.earth_excursion = True
     if args.earth_excursion:
         if args.excursion or args.crossing or rows not in (['range'], ['range:0']):
             ap.error('--earth-excursion needs --rows range:0 without any other crossing probe')
@@ -537,9 +542,14 @@ def main() -> int:
                             result['excursion'] = excursion(game,gate,read,args.timeout)
                             print('excursion', result['excursion'], flush=True)
                         if args.earth_excursion:
+                            result['earth_damage'] = args.earth_damage
+                            strike = None
+                            if args.earth_damage:
+                                def strike():
+                                    drive.command(game, 'probe swprops destroy=1 break=0 settle=1 walk=0 storeys=0 survey=1',gate)
                             result['earth_excursion'] = streamworld_earth_trip.travel(
                                 lambda value: drive.command(game, 'probe streamworld ' + value, gate),
-                                read, lambda: gate.state == drive.Gate.OPEN, args.timeout)
+                                read, lambda: gate.state == drive.Gate.OPEN, args.timeout, strike)
                             print('earth excursion', result['earth_excursion'], flush=True)
                         end = time.monotonic() + args.stay
                         sent = False
@@ -557,7 +567,7 @@ def main() -> int:
                         text = data.decode('utf-8', 'replace')
                         observed = analyze(text, target)
                         if args.earth_excursion:
-                            result['earth_excursion'] = streamworld_earth_trip.analyze_trip(text)
+                            result['earth_excursion'] = streamworld_earth_trip.analyze_trip(text,args.earth_damage)
                             observed['problems'].extend(result['earth_excursion']['problems'])
                         if args.worldcover:
                             earth = target['map'] == sw.RANGE_MAP and ('STREAMWORLD Earth range lat=' in text or

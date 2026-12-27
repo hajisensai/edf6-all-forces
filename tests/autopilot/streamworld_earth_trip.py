@@ -21,10 +21,53 @@ LEGS = ("departure","return","quick out","quick back")
 NAMES = ("AF_PLACE_CHIYODA","AF_PLACE_IKEBUKURO","AF_PLACE_CHIYODA")
 
 
-def analyze_trip(text: str) -> dict:
+DAMAGE = re.compile(r"SWPTEST survey target=(\d+) model=(bd_chiyoda_\w+) survey=(\d+) distance=([\d.]+)")
+INDEX_TIME = re.compile(r"SWPROP Earth active=(\d+)[^\n]*? worker_index_ms=([\d.]+) activate_us=([\d.]+)")
+
+
+def verify_damage(text, legs, result):
+    problems = result["problems"]
+    hits = list(DAMAGE.finditer(text))
+    if len(hits)!=1 or text.count("SWPTEST destroyed id=")!=1 or hits[0].start()>=legs[0]:
+        problems.append("expected one controlled Chiyoda building before departure")
+        return
+    shot = hits[0]
+    ident = shot[1]
+    first = text[shot.start():legs[0]]
+    destroyed = re.search(r"SWPTEST destroyed id="+ident+r" block=(\(-?\d+,-?\d+\)) group=(\d+) flag=(\d+) gr=(\d+)",first)
+    event = re.search(r"SWPROP state id="+ident+r" kind=3 .*?seq=([1-9]\d*)",first)
+    if (not destroyed or not event or destroyed[3]!="1" or not 80.<=float(shot[4])<=320. or
+            not re.search(r"SWPROP fell id="+ident+r" block=",first)):
+        problems.append("missing native collapse, destruction flag or persisted event")
+        return
+    block = destroyed[1]
+    damage = dict(id=ident,model=shot[2],survey=int(shot[3]),distance=float(shot[4]),sequence=int(event[1]),block=block)
+    result["damage"] = damage
+    out = text[legs[0]:legs[1]]
+    if not re.search(r"SWPROP gone block="+re.escape(block)+r"[^\n]*own_bodies=0 stuck=0",out):
+        problems.append("the original damaged block did not release its bodies")
+    if re.search(r"SWPROP replay id="+ident+r" block=",out[out.find("SWPROP Earth active="):]):
+        problems.append("a second town inherited the damaged building")
+    home = text[legs[1]:legs[2]]
+    replay = re.search(r"SWPROP replay id="+ident+r" block="+re.escape(block)+r" destroyed=1 none=([01])([^\n]*)",home)
+    if not replay or (replay[1]=="1" and destroyed[4]!="0") or (replay[1]=="0" and
+            ("flag=1" not in replay[2] or "ok=1" not in replay[2])):
+        problems.append("the returned building was not replayed in its destroyed state")
+    else:
+        damage["replay"] = replay[0]
+    for step in result["transitions"]:
+        if min(step["before"],step["after"])<1:
+            problems.append("the destruction ledger was empty at handover")
+
+
+def analyze_trip(text: str, damage: bool=False) -> dict:
     problems = []
     surveys = [dict(name=m[1],buildings=int(m[2]),props=int(m[3]),fars=int(m[4])) for m in SURVEY.finditer(text)]
     result = dict(surveys=surveys,transitions=[],ground=[],problems=problems)
+    result["indexes"] = [dict(survey=int(m[1]),worker_ms=float(m[2]),activation_us=float(m[3]))
+                         for m in INDEX_TIME.finditer(text)]
+    if "SWPROP Earth prepare failed" in text or "SWPROP Earth: survey transition not completed" in text:
+        problems.append("a survey index could not be prepared or activated")
     if [s["name"] for s in surveys[:3]] != list(NAMES):
         problems.append("missing the Chiyoda to Ikebukuro to Chiyoda survey sequence")
     if any(min(item["buildings"],item["props"],item["fars"]) <= 0 for item in surveys):
@@ -84,10 +127,14 @@ def analyze_trip(text: str) -> dict:
         for home in result["ground"][2:]:
             if max(abs(home[k]-first[k]) for k in ("x","z"))>30.:
                 problems.append("player did not return to the original block")
+    if damage:
+        verify_damage(text,legs,result)
+    elif DAMAGE.search(text):
+        problems.append("unexpected damage probe in a passive trip")
     return result
 
 
-def travel(send, read, alive, timeout: float) -> dict:
+def travel(send, read, alive, timeout: float, strike=None) -> dict:
     """Issue status queries only after the loader has published the new catalogue."""
     deadline = time.monotonic()+timeout
     offset = 0
@@ -100,7 +147,7 @@ def travel(send, read, alive, timeout: float) -> dict:
             if found:
                 offset = found.end()
                 return found
-            failure = re.search(r"SWRUN (?:stop:|refused:)[^\n]*|CRASH unhandled[^\n]*",text[offset:])
+            failure = re.search(r"SWPTEST (?:survey|request|destroy) refused|SWRUN (?:stop:|refused:)[^\n]*|CRASH unhandled[^\n]*",text[offset:])
             if failure:
                 raise RuntimeError(failure[0])
             time.sleep(.2)
@@ -114,6 +161,10 @@ def travel(send, read, alive, timeout: float) -> dict:
     wait(SURVEY)
     wait(READY)
     status()
+    if strike is not None:
+        strike()
+        shot = wait(DAMAGE)
+        wait(re.compile(r"SWPROP state id="+shot[1]+r" kind=3 [^\n]*seq=[1-9]\d*"))
     send("away")
     for leg in LEGS[:2]:
         wait(re.compile("SWBATTLE "+leg+" to "))
@@ -124,4 +175,4 @@ def travel(send, read, alive, timeout: float) -> dict:
     wait(re.compile("SWBATTLE quick back to "))
     wait(re.compile("SWBATTLE over"))
     status()
-    return analyze_trip(read().decode("utf-8","replace"))
+    return analyze_trip(read().decode("utf-8","replace"),strike is not None)

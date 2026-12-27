@@ -42,6 +42,16 @@ class MeshDepth(unittest.TestCase):
         data = setup+main+shadow
         self.assertTrue(mesh_evidence(data,'proof')['verified'])
         self.assertFalse(mesh_evidence(data,'native')['verified'])
+        mixed = (data.replace('main=1 shadow=1','main=1 shadow=1 grouping=1/1 joint=1')
+                 .replace('kinds=06','kinds=06 field=1 model=3 mixedExact=1')
+                 .replace('batches=1','batches=1 mixed=1 mixedExact=1 fieldSeen=9 fieldIndices=800 '
+                          'fieldAccepted=1 fieldNative=0 fieldNativeIndices=0'))
+        self.assertTrue(mesh_evidence(mixed,'jointproof')['verified'])
+        for bad in (mixed.replace('field=1 model=3','field=4 model=0'),
+                    mixed.replace('field=1 model=3','field=0 model=4'),
+                    mixed.replace('mixedExact=1','mixedExact=0'),mixed.replace('joint=1','joint=0'),
+                    mixed.replace('fieldSeen=9','fieldSeen=0')):
+            self.assertFalse(mesh_evidence(bad,'jointproof')['verified'])
         for bad in (setup+main, data.replace('100/100','0/0'), data.replace('different=0','different=1',1),
                     data.replace('100/100','100/1',1), data.replace('compared=1','compared=0'),
                     data.replace('verified=1','verified=0'),data.replace('native=0','native=4'),
@@ -144,6 +154,22 @@ class GeographicHandover(unittest.TestCase):
         self.assertEqual(result["problems"],[])
         self.assertEqual(len(result["ground"]),4)
         self.assertEqual(len(result["transitions"]),2)
+
+    def test_earth_damage_requires_the_same_native_collapse_and_replay(self):
+        from streamworld_earth_trip import analyze_trip
+        log = self.sequence().replace("SWBATTLE departure",chr(10).join([
+            "SWPTEST survey target=93 model=bd_chiyoda_1_1_013 survey=7 distance=110.0",
+            "SWPTEST destroyed id=93 block=(0,0) group=1 flag=1 gr=0 hull=8",
+            "SWPROP fell id=93 block=(0,0) obstacle=1",
+            "SWPROP state id=93 kind=3 hp=0.0 parts=0x0 seq=2",
+            "SWBATTLE departure"])).replace("SWBATTLE quick out",chr(10).join([
+            "SWPROP replay id=93 block=(0,0) destroyed=1 none=1","SWBATTLE quick out"]))
+        self.assertEqual(analyze_trip(log,True)["problems"],[])
+        self.assertTrue(analyze_trip(log,False)["problems"])
+        for old,new in (("fell id=93","fell id=94"),("replay id=93","replay id=94"),
+                        ("kind=3","kind=1"),("none=1","none=0"),("distance=110","distance=3")):
+            with self.subTest(case=old):
+                self.assertTrue(analyze_trip(log.replace(old,new),True)["problems"])
 
     def test_stale_catalogue_lost_damage_buried_floor_and_leaked_collision_are_rejected(self):
         from streamworld_earth_trip import analyze_trip

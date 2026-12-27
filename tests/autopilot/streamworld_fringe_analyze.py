@@ -56,7 +56,9 @@ def mesh_evidence(text: str, mode: str = '') -> dict:
     issues, totals, proofs = [], {}, []
     samples = {0:0,3:0}
     submits = {0:0,3:0}
+    mixed_proofs = 0
     installed = None
+    joint = mode.startswith('joint')
     for line in text.splitlines():
         if 'MESH12 ' not in line:
             continue
@@ -70,6 +72,9 @@ def mesh_evidence(text: str, mode: str = '') -> dict:
                 if installed is not None or fields['installed']!='1' or fields['verified']!='1':
                     issues.append('unverified or duplicate native model hooks')
                 installed = fields
+                joint = joint or fields.get('joint')=='1'
+                if joint and (fields.get('joint')!='1' or fields.get('grouping')!='1/1'):
+                    issues.append('missing combined terrain and model submission hooks')
                 continue
             p = int(fields['pass'])
             if p not in (0,3) or not installed:
@@ -77,19 +82,35 @@ def mesh_evidence(text: str, mode: str = '') -> dict:
             if kind=='coverage':
                 row = {k:int(fields[k]) for k in ('views','models','seenDraws','seenIndices','accepted','batches',
                        'native','nativeIndices','replayed','refused','tests','exact','proof')}
+                if joint:
+                    row.update({k:int(fields[k]) for k in ('fieldSeen','fieldIndices','fieldAccepted',
+                               'fieldNative','fieldNativeIndices','mixed','mixedExact')})
+                    if 'fieldReplayed' in fields:
+                        row['fieldReplayed']=int(fields['fieldReplayed'])
+                    if (row['fieldNative']+row.get('fieldReplayed',0)>row['fieldAccepted'] or
+                            row['fieldAccepted']>row['fieldSeen'] or row['fieldNativeIndices']>row['fieldIndices'] or
+                            row['mixedExact']>row['mixed'] or row['mixed']>row['batches'] or
+                            bool(row['fieldNative'])!=bool(row['fieldNativeIndices']) or (row['proof'] and row['fieldNative'])):
+                        issues.append(f'inconsistent combined terrain pass {p} counters')
                 prev = totals.get(p,{})
                 if (any(v<prev.get(k,0) for k,v in row.items()) or row['views']<=prev.get('views',0) or
-                        row['native']+row['replayed']>row['accepted'] or row['accepted']>row['seenDraws'] or
+                        row['native']+row['replayed']>row['accepted']+(row.get('fieldAccepted',0)-row.get('fieldNative',0) if 'fieldReplayed' not in row else 0) or row['accepted']>row['seenDraws'] or
                         row['nativeIndices']>row['seenIndices'] or row['exact']>row['tests'] or
                         bool(row['native'])!=bool(row['nativeIndices']) or fields['proof']!=installed['proof'] or
                         (row['proof'] and row['native'])):
                     issues.append(f'inconsistent model pass {p} counters')
                 if row['seenDraws']:
                     row['pct'] = round(100*row['native']/row['seenDraws'],4)
+                if row.get('fieldSeen'):
+                    row['field_pct'] = round(100*row['fieldNative']/row['fieldSeen'],4)
                 totals[p] = row
                 continue
             if int(fields['count'])<=0 or int(fields['indices'])<=0 or int(fields['view'])<=0:
                 raise ValueError()
+            terrain = int(fields['field']) if joint else 0
+            model = int(fields['model']) if joint else int(fields['count'])
+            if terrain<0 or model<0 or terrain+model!=int(fields['count']):
+                issues.append('invalid field and model breakdown')
             if kind=='submitted':
                 if fields['directDepth']!='0' or fields['copiedDepth']!='1' or installed['proof']!='0':
                     issues.append('shared host model depth write or invalid submission')
@@ -101,8 +122,10 @@ def mesh_evidence(text: str, mode: str = '') -> dict:
                     fields['compared']!='1' or not state or state[1]!=('identical' if a else 'no coverage')):
                 issues.append(f'nonidentical model depth at view {fields["view"]}')
             else:
-                samples[p]+=int(a>0)
-            proofs.append(dict(stage=p,view=int(fields['view']),kinds=fields['kinds'],draws=int(fields['count']),
+                samples[p]+=int(a>0 and model>0)
+                if a>0 and terrain and model and int(fields.get('mixedExact','0'))>0:
+                    mixed_proofs+=1
+            proofs.append(dict(stage=p,field=terrain,model=model,view=int(fields['view']),kinds=fields['kinds'],draws=int(fields['count']),
                                changed=a,reference=b,delta=int(fields['different'])))
         except (KeyError,ValueError):
             issues.append('malformed model depth evidence')
@@ -121,6 +144,10 @@ def mesh_evidence(text: str, mode: str = '') -> dict:
                 issues.append(f'model pass {p} has no verified visible draw or native submission')
         if not totals:
             issues.append('missing model coverage counters')
+        if joint and not any(row.get('mixedExact') and mixed_proofs if is_proof else
+                             row.get('mixed') and row.get('fieldNative') and row.get('native')
+                             for row in totals.values()):
+            issues.append('no verified combined model and terrain batch')
     return dict(verified=not issues,problems=issues,proofs=proofs,mode=mode,
                 passes={str(k):v for k,v in totals.items()},installed=installed)
 
