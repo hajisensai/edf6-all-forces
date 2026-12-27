@@ -59,6 +59,7 @@ void __fastcall UpdateBranch(unsigned char* skeleton,int root) noexcept {
 
 namespace {
 constexpr unsigned kPalette=0x11009A0,kDrawPalette=0x1104131,kUpload=0x113F860;
+constexpr unsigned kOwnPalette=0x6C2C8A,kQueuePalette=0x1102F2E;
 constexpr int kPaletteLimit=distant::kUploadBones;
 using PaletteFn=void*(__fastcall*)(unsigned char*,void*,const unsigned char*,void*);
 using UploadFn=void(__fastcall*)(unsigned char*,void*,const float*);
@@ -170,7 +171,32 @@ __declspec(noinline) void* DrawLive(unsigned char* skeleton,void* context,const 
     return nullptr;
 }
 
-// The caller discards RAX. Non-world draws keep every native upload.
+// Write into the uncommitted tail of the view history. A match uses no
+// arena space, and a changed draw commits its existing bytes, with no
+// 48 KiB stack probe or second copy. Keep the entire original scratch
+// extent available. Custom sizes and nested calls retain private storage.
+void* DrawExact(unsigned char* skeleton,void* context,const unsigned char* records,
+                const float* pose,int count) noexcept {
+    auto* const h=viewHistory;
+    if(!h || h->updating || h->assembling || (h->used&15) ||
+       UploadHistory::kArena-h->used<kPaletteLimit*48 ||
+       h->generation!=paletteInterference.load(std::memory_order_acquire))
+        return DrawLive(skeleton,context,records,pose,count);
+    const auto* holder=edf::At<const unsigned char*>(skeleton,0x50);
+    if(!holder || edf::At<unsigned>(holder,0x18)!=static_cast<unsigned>(count)*48)
+        return DrawLive(skeleton,context,records,pose,count);
+    auto* const rows=reinterpret_cast<float*>(h->arena+h->used);
+    h->assembling=true;
+    __try {
+        PaletteAvx(records,pose,rows,count);
+        WritePose<false>(skeleton+0x48,context,rows);
+    } __finally { h->assembling=false; }
+    return nullptr;
+}
+
+// All three callers discard RAX. The own-pose and queued paths use
+// skeleton+0x28 for the pose list and must never enter the LOD sampler.
+template<bool Lod>
 void* __fastcall DrawPalette(unsigned char* skeleton,void* context,const unsigned char* list,void* extra) noexcept {
     const auto count=edf::At<int>(skeleton,kCount);
     if(count<=0)return nullptr;
@@ -178,10 +204,23 @@ void* __fastcall DrawPalette(unsigned char* skeleton,void* context,const unsigne
     const auto* records=edf::At<const unsigned char*>(skeleton,kRecords);
     const auto* pose=edf::At<const float*>(list,8);
 #if defined(EDF6VehicleCrew_EXPORTS)
-    if(count>=distant::kMinBones && count<=distant::kMaxBones &&
-       distant::Submit(skeleton,records,pose,count,context,&WritePose<false>))return nullptr;
+    if constexpr(Lod) {
+        if(count>=distant::kMinBones && count<=distant::kMaxBones &&
+           distant::Submit(skeleton,records,pose,count,context,&WritePose<false>))return nullptr;
+    }
 #endif
-    return DrawLive(skeleton,context,records,pose,count);
+    return DrawExact(skeleton,context,records,pose,count);
+}
+
+unsigned InstallOtherPalettes() noexcept {
+    const auto install=[](unsigned site) {
+        bool changed=false;
+        return edf::RedirectCall(image+site,image+kPalette,reinterpret_cast<void*>(&DrawPalette<false>),changed) && changed;
+    };
+    unsigned n=0;
+    if(PaletteCode(0x6C2C72,0x3E,0x64641840) && install(kOwnPalette))++n;
+    if(PaletteCode(0x1102F12,0x40,0xFEE5DBC0) && install(kQueuePalette))++n;
+    return n;
 }
 }
 
@@ -280,12 +319,13 @@ bool InstallNativePalette() noexcept {
        !PaletteCode(kDrawPalette-12,0x16,0x30121907) || !PaletteCode(kUpload,0x30,0x13AA0DC3) ||
        !PaletteCode(0x113D240,0xB,0xDF088481))return false;
     bool changed=false;
-    edf::RedirectCall(image+kDrawPalette,image+kPalette,reinterpret_cast<void*>(&DrawPalette),changed);
+    edf::RedirectCall(image+kDrawPalette,image+kPalette,reinterpret_cast<void*>(&DrawPalette<true>),changed);
+    [[maybe_unused]] const unsigned extra=changed ? InstallOtherPalettes() : 0;
     if(changed)AttachHistory();
     [[maybe_unused]] const unsigned rigid=changed ? InstallRigidUploads() : 0;
 #if defined(EDF6VehicleCrew_EXPORTS)
     if(changed) {
-        Log("PALETTE exact world uploads=%d rigidSites=%u",paletteHistory ? 1 : 0,rigid);
+        Log("PALETTE exact world uploads=%d rigidSites=%u skinSites=%u",paletteHistory ? 1 : 0,rigid,1+extra);
         distant::Register();
     }
 #endif

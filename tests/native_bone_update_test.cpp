@@ -213,10 +213,19 @@ struct Capture {
     float* output;
     unsigned bytes;
     int calls;
+    const void* input=nullptr;
+    void* nested=nullptr;
+    void (*during)(void*)=nullptr;
     static void __fastcall Write(Capture* self,void* resource,unsigned subresource,void* box,
                                  const void* source,unsigned pitch,unsigned slice) {
         if(self!=resource || subresource || box || pitch || slice)std::abort();
         ++self->calls;
+        self->input=source;
+        if(self->during) {
+            const auto enter=self->during;
+            self->during=nullptr;
+            enter(self->nested);
+        }
         if(self->output)std::memcpy(self->output,source,self->bytes);
     }
 };
@@ -249,6 +258,7 @@ bool CompareUploadHistory(PaletteFn candidate,PaletteFn stock,std::mt19937& rng)
         return capture.calls==calls && observed==expected;
     };
     if(!BeginPaletteView() || !draw(1,context) || !draw(1,context))return false;
+    if(capture.input!=viewHistory->arena || viewHistory->used!=n*48)return false;
     pose[40*16+3]+=1.f;
     // Not every transform element affects the stored 3x4 coefficients.
     pose[40*16]+=1.f;
@@ -272,7 +282,34 @@ bool CompareUploadHistory(PaletteFn candidate,PaletteFn stock,std::mt19937& rng)
     viewHistory->used=UploadHistory::kArena;
     if(!draw(15,context) || !draw(16,context) || viewHistory->stats.full!=2)return false;
     EndPaletteView(false);
-    std::puts("verified palette uploads: identical bytes, middle joint, alternate writer, context, nested view, overflow");
+    // A nested driver call must use different storage. Its write
+    // invalidates the outer cache entry before either call returns.
+    if(!BeginPaletteView())return false;
+    struct Nested {
+        PaletteFn fn;
+        unsigned char* instance;
+        void* context;
+        unsigned char* list;
+        float* joint;
+    } nested{candidate,skeleton,context,reinterpret_cast<unsigned char*>(poses),pose.data()+40*16};
+    capture.nested=&nested;
+    capture.during=[](void* opaque) {
+        auto& state=*static_cast<Nested*>(opaque);
+        const float prev=*state.joint;
+        *state.joint+=9.f;
+        state.fn(state.instance,state.context,state.list,nullptr);
+        *state.joint=prev;
+    };
+    if(!draw(18,context) || viewHistory->used || viewHistory->updating || viewHistory->assembling)return false;
+    if(!draw(19,context) || !draw(19,context))return false;
+    EndPaletteView(false);
+    // Enough space for a small live palette but not the entire native
+    // staging extent: write privately, then retain only consumed bytes.
+    if(!BeginPaletteView())return false;
+    viewHistory->used=UploadHistory::kArena-n*48;
+    if(!draw(20,context) || !draw(20,context) || viewHistory->used!=UploadHistory::kArena ||
+       capture.input==viewHistory->arena+UploadHistory::kArena-n*48)return false;
+    EndPaletteView(false);
     return true;
 }
 
@@ -311,18 +348,26 @@ bool CompareRigidUploads() {
     first(wrapper,ctx,matrix.data());
     return capture.calls==7;
 }
+PaletteFn SkinSite(unsigned offset) {
+    const auto* site=image+offset;
+    if(site[0]!=0xE8 || site+5+edf::At<std::int32_t>(site,1)==image+kPalette)return nullptr;
+    return reinterpret_cast<PaletteFn>(site+5+edf::At<std::int32_t>(site,1));
+}
 bool ComparePalettes(std::mt19937& rng) {
     if(!InstallNativePalette() || InstallNativePalette())return false;
     const auto stock=reinterpret_cast<PaletteFn>(image+kPalette);
-    const auto* site=image+kDrawPalette;
-    const auto candidate=reinterpret_cast<PaletteFn>(site+5+edf::At<std::int32_t>(site,1));
-    if(!CompareUploadHistory(candidate,stock,rng) || !CompareRigidUploads())return false;
+    const PaletteFn sites[]={SkinSite(kDrawPalette),SkinSite(kOwnPalette),SkinSite(kQueuePalette)};
+    for(auto fn:sites)if(!fn || !CompareUploadHistory(fn,stock,rng))return false;
+    std::puts("3 skinning sites: identical bytes, alternate writer, nested write, context, nested view, overflow");
+    if(!CompareRigidUploads())return false;
+    const auto candidate=sites[0];
     void* methods[49]{};
     methods[48]=reinterpret_cast<void*>(&Capture::Write);
     Capture capture{methods,nullptr,0,0};
     void* context[]={nullptr,&capture};
-    unsigned char skeleton[0x58]{};
-    edf::Put<void*>(skeleton,0x50,context+1);
+    unsigned char skeleton[0x58]{},holder[0x28]{};
+    edf::Put<void*>(skeleton,0x50,holder);
+    edf::Put<void*>(holder,0,&capture);
     std::uniform_real_distribution<float> number(-2.f,2.f);
     for(int count: {-1,0,1,2,3,7,32,79,128,192,255,1024}) {
         const auto n=static_cast<std::size_t>((std::max)(1,count));
@@ -341,8 +386,13 @@ bool ComparePalettes(std::mt19937& rng) {
             stock(skeleton,context,reinterpret_cast<unsigned char*>(poses),nullptr);
             if(capture.calls!=(count>0))return false;
             capture.output=updated.data();
-            candidate(skeleton,context,reinterpret_cast<unsigned char*>(poses),nullptr);
-            if(capture.calls!=2*(count>0) || std::memcmp(original.data(),updated.data(),capture.bytes)!=0)return false;
+            for(auto fn:sites) {
+                capture.calls=0;
+                std::fill(updated.begin(),updated.end(),123.f);
+                fn(skeleton,context,reinterpret_cast<unsigned char*>(poses),nullptr);
+                if(capture.calls!=(count>0) ||
+                   (count>0 && std::memcmp(original.data(),updated.data(),capture.bytes)))return false;
+            }
         }
         if(count!=32 && count!=192)continue;
         capture.output=nullptr;
@@ -359,6 +409,28 @@ bool ComparePalettes(std::mt19937& rng) {
         std::sort(a.begin(),a.end());
         std::sort(b.begin(),b.end());
         std::printf("50,000 palettes of %d bones: %.2f -> %.2f ms (median, mock upload)\n",count,a[2],b[2]);
+        edf::Put<unsigned>(holder,0x18,capture.bytes);
+        auto frameBench=[&](decltype(&DrawExact) run) {
+            const auto start=std::chrono::steady_clock::now();
+            capture.calls=0;
+            for(unsigned view=0;view<96;++view) {
+                if(!BeginPaletteView())return -1.;
+                for(unsigned draw=0;draw<192;++draw) {
+                    pose[1]=static_cast<float>((draw+1)/2);
+                    run(skeleton,context,bones.front().bytes,pose.data()+1,count);
+                }
+                EndPaletteView(false);
+            }
+            if(capture.calls!=96*97)return -1.;
+            return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+        };
+        for(int i=0;i<5;++i) {
+            if(i%2){a[i]=frameBench(DrawLive);b[i]=frameBench(DrawExact);}
+            else {b[i]=frameBench(DrawExact);a[i]=frameBench(DrawLive);}
+            if(a[i]<0 || b[i]<0)return false;
+        }
+        std::sort(a.begin(),a.end());std::sort(b.begin(),b.end());
+        std::printf("18,432 world palettes x %d bones: private %.3f -> direct %.3f ms\n",count,a[2],b[2]);
     }
     return true;
 }
@@ -368,8 +440,7 @@ bool ComparePalettes(std::mt19937& rng) {
 // GPU readbacks, including a native writer between two identical draws.
 int WarpUploads() {
     using Microsoft::WRL::ComPtr;
-    const auto* site=image+kDrawPalette;
-    auto draw=reinterpret_cast<PaletteFn>(site+5+edf::At<std::int32_t>(site,1));
+    const PaletteFn draws[]={SkinSite(kDrawPalette),SkinSite(kOwnPalette),SkinSite(kQueuePalette)};
     auto stock=reinterpret_cast<PaletteFn>(image+kPalette);
     ComPtr<ID3D11Device> d;
     ComPtr<ID3D11DeviceContext> c;
@@ -409,7 +480,8 @@ int WarpUploads() {
                 pose[(count/2)*16]=before;
             }
             if(i%5==2)pose[(count/2)*16+5]+=1.f;
-            draw(skeleton,context,reinterpret_cast<unsigned char*>(poses),nullptr);
+            edf::Put<float*>(skeleton,0x30,pose.data());
+            draws[i%3](skeleton,context,skeleton+0x28,nullptr);
             PaletteAvx(bones.front().bytes,pose.data(),expected.data(),count);
             c->CopyResource(read.Get(),dest.Get());
             D3D11_MAPPED_SUBRESOURCE bytes{};

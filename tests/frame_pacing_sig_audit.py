@@ -245,6 +245,10 @@ hits = [tb + m.start() for m in re.finditer(b'\xe8', img[tb:te])
         if rel_target(tb + m.start(), 5) == 0x113D240]
 check(sorted(writes) == hits and len(hits) == 5, f'complete native buffer writer set: {[hex(h) for h in hits]}')
 check('kUpdateBuffer=0x113D240' in bones and 'kUpload=0x113F860' in bones, 'upload and write destinations')
+skin = [tb + m.start() for m in re.finditer(b'\xe8', img[tb:te])
+        if rel_target(tb + m.start(), 5) == 0x11009A0]
+check(skin == [0x6C2C8A, 0x1102F2E, 0x1104131] and all(f'0x{site:X}' in bones for site in skin),
+      f'complete native skinning call set: {[hex(h) for h in skin]}')
 for site in (0x1103F78, 0x6C3073):
     check(f'0x{site:X}' in bones and img[site] == 0xe8 and rel_target(site, 5) == 0x113F860,
           f'rigid transform upload {site:X}')
@@ -254,7 +258,8 @@ check('kSite=0x1197950' in scene and img[0x1197950:0x1197962] == walk,
       'System_RecordDraw: live scene pointer, vtable slot 3, cursor and back-edge')
 for begin, size in ((0x1197939, 0x73), (0x1198017, 0x16), (0x6C06F7, 0x21),
                     (0x1103F78-32, 53), (0x6C3073-32, 53), (0x113F520, 0xAA), (0x113F860, 0x30),
-                    (0x113D240, 0xB), (0x11009A0, 0x1EF), (0x1104131-12, 0x16)):
+                    (0x113D240, 0xB), (0x11009A0, 0x1EF), (0x1104131-12, 0x16),
+                    (0x6C2C72, 0x3E), (0x1102F12, 0x40)):
     h = 2166136261
     for byte in img[begin:begin+size]:
         h = ((h ^ byte)*16777619) & 0xffffffff

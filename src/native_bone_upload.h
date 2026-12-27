@@ -26,7 +26,7 @@ struct UploadHistory {
     UploadStats stats{},rigid{};
     std::uint64_t generation=0,writes=0;
     unsigned epoch=0,used=0;
-    bool updating=false;
+    bool updating=false,assembling=false;
     const void* context=nullptr;
     const void* deviceContext=nullptr;
 
@@ -62,7 +62,9 @@ struct UploadHistory {
     void Remember(const void* buffer,const void* holder,const void* owner,const void* src,unsigned bytes,UploadStats& cost) noexcept {
         if(bytes>kArena-used){++cost.full;return;}
         auto& slot=For(buffer);
-        std::memcpy(arena+used,src,bytes);
+        // Live palettes can be built at this exact offset. Publish their
+        // bytes only after the native writer confirmed a complete upload.
+        if(src!=arena+used)std::memcpy(arena+used,src,bytes);
         slot={buffer,holder,owner,epoch,used,bytes};
         used+=bytes;
     }
