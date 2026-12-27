@@ -37,6 +37,10 @@ class ColourProof(unittest.TestCase):
                  'mask=00 different=0 status=identical hr=00000000 auto=1 passed=614 ready=FF input=03 output=00\n')
         self.assertTrue(field_colour(header+proof, 'auto', True)['verified'])
         self.assertTrue(field_colour(header+proof, '37')['verified'])
+        self.assertTrue(field_colour(header+proof, 'find614', True)['verified'])
+        for wrong in (proof.replace('passed=614','passed=615'),proof.replace('6144','6143'),
+                      proof.replace('B0CB5EE3','ADDCED94')):
+            self.assertFalse(field_colour(header+wrong, 'find614', True)['verified'])
         self.assertFalse(field_colour(header+proof, '91')['verified'])
         missed = proof.replace('2349','0').replace('identical','no coverage').replace('draw=37','draw=1')
         self.assertFalse(field_colour(header+missed, 'auto')['verified'])

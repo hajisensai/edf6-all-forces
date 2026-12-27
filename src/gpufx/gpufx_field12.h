@@ -67,13 +67,32 @@ struct Frame {
     D3D11_RASTERIZER_DESC raster{};
     D3D11_DEPTH_STENCIL_DESC test{};
     std::vector<Draw> draws;
+    bool compare=false; // explicit offline or one-shot diagnostic only
+    bool additional=false; // require the previous direct DSV and an idle queue
 };
 struct Stats {
     const char* failure=nullptr;
     HRESULT error=S_OK;
     unsigned issued=0,indices=0,bytes=0,slice=0;
     bool directDepth=false;
+    UINT64 samples=0;
 };
+struct Comparison {
+    Stats result;
+    UINT64 samples11=0;
+    UINT changed11=0,changed12=0,different=0,maxUlp=0;
+    UINT firstX=0,firstY=0;
+    float reference=0,candidate=0;
+    bool sameWorld=false;
+    bool Exact() const noexcept {
+        return !result.failure && sameWorld && samples11 && samples11==result.samples &&
+               changed11 && changed12 && !different;
+    }
+};
+// Re-evaluate the selected live geometry on two independent private
+// depth views copied from the exact same host subresource.
+bool CompareDepth(ID3D11DeviceContext* context,const Programs& code,UINT count,
+                  const float* rowMajorWorld,Comparison& comparison) noexcept;
 class Renderer final {
 public:
     Renderer() noexcept;
@@ -81,6 +100,8 @@ public:
     Renderer(const Renderer&)=delete;
     Renderer& operator=(const Renderer&)=delete;
     bool Run(ID3D11DeviceContext* context,const Programs& code,const Frame& frame,Stats& stats) noexcept;
+    // A single nonblocking read. Does not wait, flush, or reset the ring.
+    bool DirectComplete() const noexcept;
     void Reset() noexcept;
 private:
     struct Impl;

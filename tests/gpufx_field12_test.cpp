@@ -160,6 +160,29 @@ struct Rig {
             dc->UpdateSubresource(frame.system.Get(),0,nullptr,cb,0,0);
             const float initial=i%2 ? .35f : 1.f;
             std::vector<float> expected,actual;
+            if(!array && !i) {
+                const auto& item=frame.draws.front();
+                float matrix[16]{};
+                for(unsigned j=0;j<16;++j)matrix[j]=item.world[(j%4)*4+j/4];
+                for(float clear:{1.f,0.f}) {
+                    Bind(clear);
+                    const UINT offset=0;
+                    dc->IASetVertexBuffers(0,1,item.vb.GetAddressOf(),&kStride,&offset);
+                    dc->IASetIndexBuffer(item.ib.Get(),item.format,0);
+                    dc->UpdateSubresource(world.Get(),0,nullptr,item.world,0,0);
+                    Comparison proof{};
+                    if(!CompareDepth(dc.Get(),code,item.count,matrix,proof)) {
+                        std::printf("depth proof failed %s\n",proof.result.failure ? proof.result.failure : "unknown");return false;
+                    }
+                    std::printf("private depth shared=%d samples=%llu/%llu changes=%u/%u diff=%u\n",
+                                proof.result.directDepth,proof.samples11,proof.result.samples,
+                                proof.changed11,proof.changed12,proof.different);
+                    if(proof.Exact()!=(clear==1.f) || !proof.sameWorld || proof.result.directDepth!=shared ||
+                       proof.samples11!=proof.result.samples || proof.different ||
+                       !Read(actual) || !std::all_of(actual.begin(),actual.end(),[clear](float value){return value==clear;}))
+                        return false;
+                }
+            }
             Bind(initial);Stock();if(!Read(expected))return false;
             Bind(initial);Stats stats{};
             if(!renderer.Run(dc.Get(),code,frame,stats)) {

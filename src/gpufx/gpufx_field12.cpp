@@ -106,6 +106,8 @@ struct Renderer::Impl {
     ComPtr<ID3D12PipelineState> pso;
     ComPtr<ID3D12DescriptorHeap> views;
     ComPtr<ID3D12Resource> privateDepth,geometry;
+    ComPtr<ID3D12QueryHeap> query;
+    ComPtr<ID3D12Resource> readback;
     Shared z,atlas;
     Slot slots[kSlots];
     UINT capacity=0;
@@ -237,12 +239,18 @@ struct Renderer::Impl {
         }
         return true;
     }
-    bool Target(Slot& slot,ID3D11Texture2D* host,UINT slice,Stats& stats) noexcept {
+    bool Target(Slot& slot,ID3D11Texture2D* host,UINT slice,bool additional,Stats& stats) noexcept {
         ComPtr<ID3D12Resource> selected;
         if(post12::BorrowShared(host,device.Get(),&selected)) {
             const auto d=selected->GetDesc();
             stats.directDepth=d.Width==key.width && d.Height==key.height && d.Format==DXGI_FORMAT_R32_TYPELESS &&
                 d.MipLevels==1 && d.DepthOrArraySize>slice && (d.Flags&D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL);
+        }
+        if(additional) {
+            const auto& previous=slots[(serial-1)%kSlots];
+            if(!stats.directDepth || selected.Get()!=previous.target.Get() || slice!=previous.slice) {
+                stats.failure="field direct surface changed";return false;
+            }
         }
         if(!stats.directDepth) {
             if(!privateDepth) {
@@ -263,6 +271,19 @@ struct Renderer::Impl {
         slot.target=std::move(selected);slot.slice=slice;
         device->CreateDepthStencilView(slot.target.Get(),&dv,slot.dsv);
         return true;
+    }
+    bool Coverage() noexcept {
+        if(query && readback)return true;
+        D3D12_QUERY_HEAP_DESC desc{};
+        desc.Type=D3D12_QUERY_HEAP_TYPE_OCCLUSION;desc.Count=1;
+        D3D12_HEAP_PROPERTIES hp{};hp.Type=D3D12_HEAP_TYPE_READBACK;
+        hp.CreationNodeMask=hp.VisibleNodeMask=1;
+        D3D12_RESOURCE_DESC d{};
+        d.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;d.Width=sizeof(UINT64);
+        d.Height=d.MipLevels=d.DepthOrArraySize=1;d.SampleDesc.Count=1;d.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        return Check(device->CreateQueryHeap(&desc,IID_PPV_ARGS(&query)),"field probe query") &&
+            Check(device->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&d,D3D12_RESOURCE_STATE_COPY_DEST,
+                                                 nullptr,IID_PPV_ARGS(&readback)),"field probe samples");
     }
     bool Record(Slot& slot,const Frame& frame) noexcept {
         constexpr auto direct=D3D12_COMMAND_LIST_TYPE_DIRECT;
@@ -307,6 +328,7 @@ struct Renderer::Impl {
         list->RSSetViewports(1,&vp);list->RSSetScissorRects(1,&clip);
         list->OMSetRenderTargets(0,nullptr,FALSE,&slot.dsv);
         list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        if(frame.compare)list->BeginQuery(query.Get(),D3D12_QUERY_TYPE_OCCLUSION,0);
         for(std::size_t i=0;i<frame.draws.size();++i) {
             const auto& d=frame.draws[i];const auto& m=layout.meshes[i];
             if(m.newVertex) {
@@ -317,6 +339,10 @@ struct Renderer::Impl {
             list->IASetIndexBuffer(&index);
             list->SetGraphicsRoot32BitConstants(1,16,d.world,0);
             list->DrawIndexedInstanced(d.count,1,0,0,0);
+        }
+        if(frame.compare) {
+            list->EndQuery(query.Get(),D3D12_QUERY_TYPE_OCCLUSION,0);
+            list->ResolveQueryData(query.Get(),D3D12_QUERY_TYPE_OCCLUSION,0,1,readback.Get(),0);
         }
         if(directDepth)change(depth,write,common);
         else {
@@ -353,7 +379,7 @@ struct Renderer::Impl {
         if(completed<slot.complete){stats.failure="field ring busy";return false;}
         if(!layout.Build(frame)){stats.failure="field source buffers";return false;}
         if(!Capacity(layout.rows)){stats.failure="field resizing";return false;}
-        if(!Target(slot,target,subresource,stats) || !Record(slot,frame))return false;
+        if((frame.compare && !Coverage()) || !Target(slot,target,subresource,frame.additional,stats) || !Record(slot,frame))return false;
         Scope restore(context.Get(),isolated.Get());
         // A cascaded shadow map uses a single slice of a D32 array.
         // Copy only that complete subresource. Adjacent cascades stay live.
@@ -369,6 +395,14 @@ struct Renderer::Impl {
         slot.complete=serial=next;
         if(!Check(context->Wait(done11.Get(),serial),"field consumer wait"))return false;
         if(!stats.directDepth)context->CopySubresourceRegion(target,subresource,0,0,0,z.host.Get(),0,nullptr);
+        if(frame.compare) {
+            if(!Check(done->SetEventOnCompletion(serial,nullptr),"field probe completion") ||
+               !Check(device->GetDeviceRemovedReason(),"field probe device"))return false;
+            void* data=nullptr;
+            const D3D12_RANGE range{0,sizeof(UINT64)},empty{};
+            if(!Check(readback->Map(0,&range,&data),"field probe map"))return false;
+            std::memcpy(&stats.samples,data,sizeof(stats.samples));readback->Unmap(0,&empty);
+        }
         stats.issued=UINT(frame.draws.size());stats.indices=layout.indices;stats.bytes=layout.rows*kPitch;
         return true;
     }
@@ -376,6 +410,12 @@ struct Renderer::Impl {
 Renderer::Renderer() noexcept=default;
 Renderer::~Renderer() noexcept=default;
 void Renderer::Reset() noexcept {state_.reset();}
+bool Renderer::DirectComplete() const noexcept {
+    if(!state_ || state_->fault || !state_->serial)return false;
+    const auto& prior=state_->slots[(state_->serial-1)%kSlots];
+    return prior.target && prior.target.Get()!=state_->privateDepth.Get() &&
+           state_->done->GetCompletedValue()==state_->serial;
+}
 bool Renderer::Run(ID3D11DeviceContext* context,const Programs& code,const Frame& frame,Stats& stats) noexcept {
     stats=Stats{};
     if(!context || context->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE || !frame.depth || !frame.system ||
@@ -400,6 +440,10 @@ bool Renderer::Run(ID3D11DeviceContext* context,const Programs& code,const Frame
     if(d.MipLevels!=1 || slice>=d.ArraySize || d.SampleDesc.Count!=1) {stats.failure="field depth shape";return false;}
     stats.slice=slice;
     const Key key{d.Width,d.Height,frame.raster,frame.test};
+    if(frame.additional && (frame.compare || !state_ || !state_->serial || state_->fault ||
+       state_->owner.Get()!=context || !state_->key.Same(key))) {
+        stats.failure="field direct state changed";return false;
+    }
     if(state_ && state_->owner.Get()!=context)Reset();
     if(state_ && !state_->key.Same(key)) {
         if(state_->serial && state_->done->GetCompletedValue()<state_->serial) {
@@ -424,4 +468,5 @@ bool Renderer::Run(ID3D11DeviceContext* context,const Programs& code,const Frame
     }
     return false;
 }
+#include "gpufx_field12_probe.inc"
 } // namespace crew::field12

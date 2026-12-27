@@ -80,7 +80,8 @@ def field_colour(text: str, requested: str = '', shared: bool = False) -> dict:
         proof_draws.add(draw)
         auto = values.get('auto') == '1'
         rows.append(dict(draw=draw,shader=values.get('ps'),status=status,coverage=coverage,compared=compared,
-                         mask=mask,different=different,original=original,shared=values.get('ready')=='FF'))
+                         mask=mask,different=different,original=original,shared=values.get('ready')=='FF',
+                         samples=values.get('passed'), indices=values.get('count')))
         if not clean or not original or status not in ('identical','no coverage'):
             issues.append(f'field colour draw {draw} did not match all targets')
             continue
@@ -94,11 +95,15 @@ def field_colour(text: str, requested: str = '', shared: bool = False) -> dict:
         if auto and not re.fullmatch('[1-9][0-9]*',values.get('passed','')):
             issues.append('missing visible field samples')
             continue
+        if requested=='find614' and (values.get('passed')!='614' or values.get('count')!='6144' or
+                                     values.get('ps')!='B0CB5EE3' or not auto):
+            issues.append('field colour sample does not match the requested 614-sample draw')
+            continue
         if shared and (values.get('ready')!='FF' or values.get('input')!='03' or values.get('output')!='00'):
             issues.append('shared field inputs or private verification outputs not confirmed')
             continue
         matches+=1
-    if requested and requested!='auto' and requested not in {str(k) for k in proof_draws}:
+    if requested and requested not in ('auto','find614') and requested not in {str(k) for k in proof_draws}:
         issues.append('requested field draw not observed')
     if (rows or requested) and not matches:
         issues.append('no visible matching field draw')

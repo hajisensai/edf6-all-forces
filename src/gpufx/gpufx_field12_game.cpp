@@ -22,6 +22,7 @@ constexpr unsigned kDepthFactory=0x1121E00;
 constexpr GUID kProgram={0x570d7f67,0xbc07,0x4173,{0xb3,0xe4,0xfd,0x73,0x37,0x09,0x99,0xa8}};
 bool enabled[2]{},observe=false,queueOnly=false;
 bool modelQueue=false,grassQueue=false;
+bool allowMultiple=false;
 bool directSites[2]{};
 using DepthFn=bool(*)(Byte*,Byte*,const D3D11_TEXTURE2D_DESC*,const D3D11_SHADER_RESOURCE_VIEW_DESC*,
                      const D3D11_DEPTH_STENCIL_VIEW_DESC*);
@@ -83,6 +84,31 @@ bool Bytecode(ID3D11DeviceChild* shader,void* code,UINT bytes) noexcept {
     UINT size=bytes;
     return shader && SUCCEEDED(shader->GetPrivateData(kProgram,&size,code)) && size==bytes;
 }
+field12::Programs diagnosticCode;
+bool diagnosticReady=false;
+void RememberDepthPrograms(ID3D11DeviceContext* dc) noexcept {
+    if(diagnosticReady)return;
+    ComPtr<ID3D11VertexShader> vs;
+    ComPtr<ID3D11PixelShader> ps;
+    dc->VSGetShader(&vs,nullptr,nullptr);dc->PSGetShader(&ps,nullptr,nullptr);
+    diagnosticReady=Bytecode(vs.Get(),diagnosticCode.vertex,sizeof(diagnosticCode.vertex)) &&
+        Bytecode(ps.Get(),diagnosticCode.pixel,sizeof(diagnosticCode.pixel)) && diagnosticCode.Valid();
+}
+void CompareSelectedDepth(ID3D11DeviceContext* dc,UINT n,const unsigned char* self) noexcept {
+    field12::Comparison proof{};
+    float matrix[16]{};
+    if(self)std::memcpy(matrix,self+0xD0,sizeof(matrix));
+    const bool complete=diagnosticReady && self && field12::CompareDepth(dc,diagnosticCode,n,matrix,proof);
+    const auto* status=!diagnosticReady ? "no ZPass programs" :
+        !complete ? (proof.result.failure ? proof.result.failure : "probe failed") :
+        !proof.sameWorld ? "matrix differs" : !proof.samples11 && !proof.result.samples ? "no coverage" :
+        proof.samples11!=proof.result.samples || proof.different ? "different" :
+        proof.Exact() ? "identical" : "covered without depth change";
+    Log("FIELD12 zproof count=%u world=%d direct=%d samples=%llu/%llu changed=%u/%u different=%u "
+        "maxUlp=%u first=%u,%u z=%.9g/%.9g status=%s hr=%08lX",n,proof.sameWorld,proof.result.directDepth,
+        proof.samples11,proof.result.samples,proof.changed11,proof.changed12,proof.different,proof.maxUlp,
+        proof.firstX,proof.firstY,double(proof.reference),double(proof.candidate),status,proof.result.error);
+}
 using SubmitFn=void(*)(Byte*,Byte*,int);
 bool IsField(const Byte* object) noexcept {
     const auto* vtable=object ? At<Byte*>(object,0) : nullptr;
@@ -138,6 +164,8 @@ struct Capture {
     unsigned attempts=0,submitted=0,failed=0;
     std::uint64_t totalDraws=0,totalIndices=0,totalRuns=0,totalDirect=0;
     std::uint64_t seenDraws=0,seenIndices=0;
+    std::uint64_t extraAttempts=0,extraSubmitted=0,busyChecks=0;
+    bool previousDirect=false;
     bool replay=false,held=false;
     int pass=0;
 
@@ -149,6 +177,13 @@ struct Capture {
     void Begin(Byte* commander,int stage) noexcept {
         pass=stage;
         system=commander;first=end=next=0;
+        frame.additional=usedView[stage==3];
+        if(frame.additional) {
+            // No CPU polling loop. When this queue is still busy the
+            // entire next Umbra block stays on the original DX11 path.
+            if(!previousDirect)return;
+            if(!renderer.DirectComplete()){++busyChecks;return;}
+        }
         // Command 4 walks the view list at 0x11E400B, or the shadow
         // list at 0x11E4099. Both use the same FieldRender ZPass.
         list=At<Byte**>(system,pass==3 ? 0x20 : 0x60);
@@ -225,6 +260,8 @@ struct Capture {
     void Finish() {
         field12::Stats stats{};
         const bool ok=!rejected && held && renderer.Run(context,code,frame,stats);
+        previousDirect=ok && stats.directDepth;
+        if(frame.additional){++extraAttempts;extraSubmitted+=ok;}
         if(ok) {
             ++submitted;totalDraws+=stats.issued;totalIndices+=stats.indices;totalRuns+=runs;
             totalDirect+=stats.directDepth;
@@ -244,13 +281,16 @@ struct Capture {
             const auto* why=rejected ? rejected : stats.failure ? stats.failure : "empty run";
             Log("FIELD12 %s attempts=%u submitted=%u fallback=%u totalDraws=%llu totalIndices=%llu "
                 "objects=%zu draws=%u indices=%u bytes=%u status=%s hr=%08lX slice=%u runs=%u queued=%u totalRuns=%llu "
-                "directDepth=%d totalDirect=%llu models=%u grass=%u seenDraws=%llu seenIndices=%llu",
+                "directDepth=%d totalDirect=%llu models=%u grass=%u seenDraws=%llu seenIndices=%llu "
+                "extraAttempts=%llu extraSubmitted=%llu busyChecks=%llu",
                 pass==3 ? "shadow" : "native",attempts,submitted,failed,
                 static_cast<unsigned long long>(totalDraws),static_cast<unsigned long long>(totalIndices),
                 direct.size(),stats.issued,stats.indices,stats.bytes,ok ? "active" : why,stats.error,stats.slice,
                 runs,queued,static_cast<unsigned long long>(totalRuns),stats.directDepth,
                 static_cast<unsigned long long>(totalDirect),models,grass,
-                static_cast<unsigned long long>(seenDraws),static_cast<unsigned long long>(seenIndices));
+                static_cast<unsigned long long>(seenDraws),static_cast<unsigned long long>(seenIndices),
+                static_cast<unsigned long long>(extraAttempts),static_cast<unsigned long long>(extraSubmitted),
+                static_cast<unsigned long long>(busyChecks));
         }
         Clear();usedView[pass==3]=true;
     }
@@ -259,7 +299,9 @@ Capture captures[2]; // separate ring, DSV dimensions and counters for each pass
 void Submit(Byte* commander,Byte* obj,int pass) {
     const auto original=reinterpret_cast<SubmitFn>(image+kSubmit);
     const unsigned which=pass==3;
-    if(!enabled[which] || usedView[which] || (pass && pass!=3) || !commander){original(commander,obj,pass);return;}
+    if(!enabled[which] || (usedView[which] && !allowMultiple) || (pass && pass!=3) || !commander) {
+        original(commander,obj,pass);return;
+    }
     auto& q=captures[which];
     if(!q.next)q.Begin(commander,pass);
     const auto index=q.next++;
@@ -358,9 +400,10 @@ void Indexed(ID3D11DeviceContext* c,UINT n,unsigned pass,Byte* self) noexcept {
         capture.seenIndices+=n;
     }
     if(observe && !capture.replay && pass<4 && self) {
+        if(!pass || pass==3)RememberDepthPrograms(c);
         if(pass==1) {
             fieldcolor::Observe(c,n,self);
-            if(fieldcolor::OriginalCompared(c,n))return;
+            if(fieldcolor::OriginalCompared(c,n,self,&CompareSelectedDepth))return;
         }
         if(!reported[pass]){reported[pass]=true;Inspect(c,pass,self);}
         ++draws.calls[pass];draws.triangles[pass]+=n/3;
@@ -465,11 +508,11 @@ bool ShaderSite(unsigned site,Byte slot,std::uintptr_t target) noexcept {
 }
 
 void BeginNativeField12View() noexcept {
-    // Umbra may return many independent chunks of 64 objects in one
-    // view. A depth transfer per chunk would overwhelm the draw cost.
+    // A new view starts with the regular single-batch eligibility.
+    // Additional batches never initiate a duplicate depth transfer.
     usedView[0]=usedView[1]=false;
 }
-bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share) noexcept {
+bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share,bool multi) noexcept {
     if((!probe && !enable && !shadow) || !image)return false;
     constexpr Byte passSave[]={0x44,0x89,0x44,0x24,0x28};
     constexpr Byte ownerSave[]={0x48,0x89,0x4c,0x24,0x38};
@@ -522,9 +565,10 @@ bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share) noexcep
             redirect(0x11298BE,kDepthFactory,reinterpret_cast<void*>(&NewDepth));
     }
     if(observe && shaders && share)Log("FIELDCOLOR12 resources=%d",fieldcolor::InstallSharedColours());
+    allowMultiple=multi && (directSites[0] || directSites[1]);
     Log("FIELD12 geometry probe installed=%d native=%d verified=%d shadow=%d colourProbe=%d queueOnly=%d shared=%d/%d "
-        "mapQueue=%d grassQueue=%d",observe,enabled[0],canDraw,enabled[1],observe && shaders,queueOnly,
-        directSites[0],directSites[1],modelQueue,grassQueue);
+        "mapQueue=%d grassQueue=%d multi=%d",observe,enabled[0],canDraw,enabled[1],observe && shaders,queueOnly,
+        directSites[0],directSites[1],modelQueue,grassQueue,allowMultiple);
     return ok && (!enable || enabled[0]) && (!shadow || enabled[1]) && (!probe || observe);
 }
 }

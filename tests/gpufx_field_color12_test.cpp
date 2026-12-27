@@ -301,7 +301,8 @@ struct Fixture {
             Bind(z);
             Stats proof{};
             if(!comparison.Run(dc.Get(),6,proof,true) || proof.sharedTargets || !proof.original || !Bound() ||
-               proof.compared!=expected.size() || proof.differentMask || proof.differentBytes ||
+               proof.compared!=expected.size() || proof.Invalid() || proof.differentBytes ||
+               proof.privateBytes || proof.replayBytes || (z==1.f && proof.liveSamples!=covered) ||
                (z==1.f && !proof.coverage)) {
                 std::printf("proof refused %s %08lX mask=%X diff=%llu covered=%llu\n",
                             proof.reason ? proof.reason : "mismatch",proof.status,proof.differentMask,
@@ -313,10 +314,16 @@ struct Fixture {
             Bind(z);
             Stats scanned{};
             if(!comparison.Run(dc.Get(),6,scanned,true,true) || !scanned.original || !Bound() ||
-               scanned.differentMask || scanned.differentBytes ||
+               scanned.Invalid() || scanned.differentBytes || scanned.privateBytes || scanned.replayBytes ||
                (z==0.f ? (scanned.samples || scanned.compared || scanned.coverage) :
                         (!scanned.samples || scanned.compared!=expected.size() || !scanned.coverage)) ||
                (z==1.f && scanned.samples!=covered))return false;
+            if(z==1.f) {
+                Stats skipped{};
+                Bind(z);
+                if(!comparison.Run(dc.Get(),6,skipped,true,true,614) || skipped.samples!=covered ||
+                   !skipped.original || skipped.compared || skipped.coverage || skipped.Invalid() || !Bound())return false;
+            }
             Bytes originalResult;
             if(!Snapshot(originalResult) || originalResult!=expected)return false;
             Bind(z);
@@ -359,7 +366,13 @@ bool AutomaticSelection() {
     if(tries!=16 || empty.confirmed || empty.Choose(36000))return false;
     Scan live;
     Stats hit=miss;
-    hit.compared=245760;hit.coverage=49;hit.samples=20;
+    hit.compared=245760;hit.coverage=49;hit.samples=hit.liveSamples=hit.privateSamples=20;
+    if(!Selection::Parse(L"find614",7).focus || Selection::Parse(L"find617",7).scan)return false;
+    auto bad=hit;
+    ++bad.privateSamples;
+    if(!bad.Invalid())return false;
+    bad=hit;bad.inputs=4;if(!bad.Invalid())return false;
+    bad=hit;bad.privateMask=128;if(!bad.Invalid())return false;
     for(unsigned ms=0;ms<18000;++ms) {
         if(!live.Choose(ms))continue;
         hit.program=ms>=5000 && ms<10000 && ms%2 ? 2u : 1u;

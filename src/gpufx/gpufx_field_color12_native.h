@@ -9,15 +9,23 @@ struct Stats {
     UINT indices=0,program=0,transferBytes=0,differentMask=0;
     UINT64 compared=0,differentBytes=0,coverage=0,samples=0;
     UINT sharedTargets=0,sharedTextures=0,availableTargets=0;
+    UINT privateMask=0,replayMask=0,inputs=0;
+    UINT64 privateBytes=0,replayBytes=0,privateSamples=0,liveSamples=0;
     bool original=false;
+    bool Invalid() const noexcept {
+        return differentMask || privateMask || replayMask || inputs ||
+               (compared && (privateSamples!=liveSamples || (samples && samples!=liveSamples)));
+    }
 };
 // EDF6_FIELD_COLOR12_COMPARE accepts a one-based draw ordinal or
 // "auto". Missing or malformed values must never enable a probe.
 struct Selection {
     UINT target=0;
-    bool scan=false;
+    bool scan=false,focus=false;
     static Selection Parse(const wchar_t* text,std::size_t length) noexcept {
         if(!text || !length || length>10)return {};
+        if(length==7 && text[0]==L'f' && text[1]==L'i' && text[2]==L'n' && text[3]==L'd' &&
+           text[4]==L'6' && text[5]==L'1' && text[6]==L'4')return {0,true,true};
         if(length==4 && text[0]==L'a' && text[1]==L'u' && text[2]==L't' && text[3]==L'o')return {0,true};
         UINT64 value=0;
         for(std::size_t i=0;i<length;++i) {
@@ -55,7 +63,7 @@ struct Scan {
         return true;
     }
     bool Stop(bool complete,const Stats& result) noexcept {
-        if(!complete || result.differentMask || !result.original)return true;
+        if(!complete || result.Invalid() || !result.original)return true;
         if(result.coverage && result.compared && confirmed<3)signatures[confirmed++]=result.program;
         return next>=size || confirmed>=3;
     }
@@ -72,10 +80,11 @@ public:
     ~Renderer() noexcept;
     Renderer(const Renderer&)=delete;
     Renderer& operator=(const Renderer&)=delete;
-    bool Run(ID3D11DeviceContext*,UINT count,Stats&,bool verify=false,bool findCoverage=false) noexcept;
+    bool Run(ID3D11DeviceContext*,UINT count,Stats&,bool verify=false,bool findCoverage=false,UINT64 wanted=0) noexcept;
     void Reset() noexcept;
 };
 // Return true only when the original D3D11 draw has already run. The
 // diagnostic always renders its comparison into private destinations.
-bool OriginalCompared(ID3D11DeviceContext*,UINT count) noexcept;
+using DepthProbe=void(*)(ID3D11DeviceContext*,UINT,const unsigned char*) noexcept;
+bool OriginalCompared(ID3D11DeviceContext*,UINT count,const unsigned char* self=nullptr,DepthProbe probe=nullptr) noexcept;
 }

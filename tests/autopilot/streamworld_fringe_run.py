@@ -387,8 +387,8 @@ def main() -> int:
     result = {'entries': [], 'targets': [], 'unrestored': [], 'rc': 1}
     comparison = os.environ.get('EDF6_FIELD_COLOR12_COMPARE','')
     if comparison and comparison!='0':
-        if comparison!='auto' and not re.fullmatch(r'[1-9][0-9]{0,8}',comparison):
-            ap.error('EDF6_FIELD_COLOR12_COMPARE must be auto or a positive draw number')
+        if comparison not in ('auto','find614') and not re.fullmatch(r'[1-9][0-9]{0,8}',comparison):
+            ap.error('EDF6_FIELD_COLOR12_COMPARE must be auto, find614 or a positive draw number')
         result['field_compare'] = comparison
         result['field_share'] = os.environ.get('EDF6_FIELD_COLOR12_SHARE')=='1'
     with gamelease.lease(game, 'Streaming map verification'):
