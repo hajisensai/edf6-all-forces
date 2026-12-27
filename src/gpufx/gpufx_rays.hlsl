@@ -64,9 +64,25 @@ float3 Radiance(float3 p,float3 dir,float reach,out float distanceToHit) {
     distanceToHit=q.CommittedRayT();
     uint prim=q.CommittedPrimitiveIndex();
     if(q.CommittedInstanceID()==0) {
+        // A hit near the silhouette of a four-pixel cell may belong to
+        // a completely different material from its centre. Fetch the
+        // actual projected hit. Reject an unrelated foreground or sky
+        // depth and interpolate only the three vertices we traced.
+        float3 hit=p+dir*distanceToHit;
+        float z=max(abs(hit.z),.01);
+        float2 ndc=hit.xy*Lens.xy/z+Up.w*Lens.zw;
+        int2 pixel=clamp(int2((ndc*float2(.5,-.5)+.5)*float2(Width,Height)),
+                         0,int2(Width-1,Height-1));
+        float4 surface=Surface[pixel];
+        if(surface.w>.01 && abs(surface.w-z)<=max(.05,.008*z))
+            return clamp(surface.rgb,0,4);
         uint cell=prim/2;
-        int2 sampleAt=int2(cell%Grid.x,cell/Grid.x)*4+2;
-        return clamp(Surface[sampleAt].rgb,0,4);
+        uint2 corner=uint2(cell%Grid.x,cell/Grid.x);
+        float2 bary=q.CommittedTriangleBarycentrics();
+        float3 a=Surface[Corner(corner)].rgb;
+        float3 b=Surface[Corner(corner+1)].rgb;
+        float3 c=Surface[Corner(corner+((prim&1) ? uint2(1,0) : uint2(0,1)))].rgb;
+        return clamp(a+(b-a)*bary.x+(c-a)*bary.y,0,4);
     }
     float3 n,albedo;
     const uint instance=q.CommittedInstanceID();

@@ -7,34 +7,40 @@
 namespace crew::gpufx::worldgeo {
 struct PoseSelection {
     struct Row {
-        rays::Actor actor;
         float importance;
         unsigned ordinal;
-        // A max heap with the least useful entry first, stable on ties.
+        unsigned slot;
+        // Ranked handles follow identical heap order without repeatedly
+        // shuffling the larger bone transforms during replacement.
         bool operator<(const Row& b) const noexcept {
             return importance!=b.importance ? importance>b.importance : ordinal<b.ordinal;
         }
     };
     std::array<Row,rays::kMaxInstances> rows;
+    std::array<rays::Actor,rays::kMaxInstances> transforms;
     unsigned count=0,seen=0;
     void Clear() noexcept {count=seen=0;}
-    void Offer(const rays::Actor& actor,float importance) noexcept {
-        if(!(importance>0) || !std::isfinite(importance))return;
-        const Row row{actor,importance,seen++};
+    rays::Actor* Allocate(float importance) noexcept {
+        if(!(importance>0) || !std::isfinite(importance))return nullptr;
+        Row row{importance,seen++,count};
         if(count==rows.size()) {
-            if(!(row<rows[0]))return;
+            if(!(row<rows[0]))return nullptr;
+            row.slot=rows[0].slot;
             std::pop_heap(rows.begin(),rows.end());--count;
         }
         rows[count++]=row;
-        // In a sparse battle most ticks need no heap work at all.
         if(count==rows.size()) {
             if(seen==count)std::make_heap(rows.begin(),rows.end());
             else std::push_heap(rows.begin(),rows.end());
         }
+        return &transforms[row.slot];
+    }
+    void Offer(const rays::Actor& actor,float importance) noexcept {
+        if(auto* slot=Allocate(importance))*slot=actor;
     }
     void Publish(Actors& out) const {
         out.resize(count);
-        for(unsigned i=0;i<count;++i)out[i]=rows[i].actor;
+        for(unsigned i=0;i<count;++i)out[i]=transforms[rows[i].slot];
     }
     // Model-local centre and half lengths from the same box as 0x11005E0.
     // Reject singular, undersized, hidden and discontinuous poses. The
@@ -62,12 +68,13 @@ struct PoseSelection {
         if(d2<=size+.09f)return false; // the eye must be outside the enclosing sphere
         const float area=std::sqrt(lengths[0]*lengths[1]+lengths[0]*lengths[2]+lengths[1]*lengths[2]);
         if(area<.001f)return false;
-        rays::Actor actor{};
+        auto* selected=Allocate(area/(1.f+d2));
+        if(!selected)return true;
+        auto& actor=*selected;
         actor.material=material;
         Store(actor.centre,mid);
         const float inset=material==1 ? .83f : .72f;
         for(unsigned i=0;i<3;++i)Store(actor.axis[i],axes[i]*inset);
-        Offer(actor,area/(1.f+d2));
         return true;
     }
 };

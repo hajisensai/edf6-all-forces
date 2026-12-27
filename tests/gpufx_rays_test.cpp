@@ -76,6 +76,30 @@ struct Runner {
         c->Unmap(read.Get(),0);
         return true;
     }
+    bool screenMaterial(bool foreignCentre,float* result) {
+        auto* rt=gpu.Prepare(c.Get());
+        if(!rt)return false;
+        // White wall at depth 10 surrounded by a nearer red rim. Replace
+        // every coarse cell centre on the rim with unrelated blue sky.
+        // Its four geometry corners and actual depth-7 hits stay red.
+        std::vector<unsigned short> image(kWidth*kHeight*4);
+        for(unsigned y=0;y<kHeight;++y)for(unsigned x=0;x<kWidth;++x) {
+            const bool wall=std::abs(int(x)-int(kWidth)/2)<24 && std::abs(int(y)-int(kHeight)/2)<24;
+            const bool sky=!wall && foreignCentre && x%4==2 && y%4==2;
+            auto* p=image.data()+(y*kWidth+x)*4;
+            p[0]=sky ? 0 : 0x3c00;
+            p[1]=wall ? 0x3c00 : 0;
+            p[2]=wall || sky ? 0x3c00 : 0;
+            p[3]=wall ? 0x4900 : sky ? 0 : 0x4700;
+        }
+        ComPtr<ID3D11Resource> input;
+        rt->GetResource(&input);
+        c->UpdateSubresource(input.Get(),0,nullptr,image.data(),kWidth*8,0);
+        Camera trial=camera;
+        trial.additional=0;
+        trial.light[3]=0;
+        return gpu.Trace(trial,nullptr) && pixel(result);
+    }
     int run() {
         if(!init()) {
             const char* reason=gpu.Failure();
@@ -89,6 +113,10 @@ struct Runner {
         float clear[4]{},blocked[4]{},wet[4]{},sky[4]{};
         camera.environment[0]=camera.environment[1]=camera.environment[2]=.5f;
         if(!render(nullptr,0) || !pixel(clear) || !render(box,2) || !pixel(blocked))return 2;
+        float plain[4]{},edges[4]{};
+        if(!screenMaterial(false,plain) || !screenMaterial(true,edges))return 23;
+        std::printf("DXR materials: reference red %.5f, foreign-centre red %.5f blue %.5f\n",plain[0],edges[0],edges[2]);
+        if(!(plain[0]>.01f && plain[0]==edges[0] && edges[2]==0.f))return 24;
         // Immutable snapshots with equal payloads reuse the static BLAS,
         // including after the caller releases its earlier publication.
         auto same=std::make_shared<const std::vector<Triangle>>(box,box+2);

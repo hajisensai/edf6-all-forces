@@ -307,7 +307,19 @@ void ActorsTest() {
     }
     select.Publish(result);
     CHECK(result.size()==kMaxInstances && select.seen==2*kMaxInstances);
-    for(const auto& item:result)CHECK(item.centre[0]>=kMaxInstances);
+    std::array<bool,kMaxInstances> unique{};
+    for(const auto& item:result) {
+        const auto id=static_cast<unsigned>(item.centre[0]);
+        CHECK(id>=kMaxInstances && id<2*kMaxInstances);
+        if(id>=kMaxInstances && id<2*kMaxInstances)unique[id-kMaxInstances]=true;
+    }
+    CHECK(std::all_of(unique.begin(),unique.end(),[](bool v){return v;}));
+    select.Clear();
+    for(unsigned i=0;i<2*kMaxInstances;++i) {
+        Actor a{};a.material=i;select.Offer(a,1.f);
+    }
+    select.Publish(result);
+    CHECK(std::all_of(result.begin(),result.end(),[](const Actor& a){return a.material<kMaxInstances;}));
     select.Clear();select.Publish(result);
     CHECK(result.empty());
 }
