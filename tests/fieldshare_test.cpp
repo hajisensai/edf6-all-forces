@@ -1,6 +1,6 @@
 // Production hooks with recording init/destruction and per-instance chunks. Optional EDF.dll mode executes the
 // real empty chunk constructor, shared_ptr destructor and deactivation in a DONT_RESOLVE_DLL_REFERENCES mapping.
-// No game process, GPU resources, render/culling, terrain decode or game-directory writes are involved.
+// Optional WARP test uses local buffers. No game process, view rendering or game-directory writes.
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <wrl/client.h>
 DWORD TestWait(HANDLE,DWORD);
 #define WaitForSingleObject TestWait
 #include "../src/fieldshare.cpp"
@@ -28,7 +29,7 @@ std::shared_ptr<const streamworld::fringe::Landscape> StreamWorldFringeLoading()
 }
 namespace {
 using namespace crew;
-std::atomic<int> allocations{0},deallocations{0},stockTasks{0},starts{0};
+std::atomic<int> allocations{0},deallocations{0},stockTasks{0},starts{0},splatTasks{0};
 int checks=0;
 bool failAllocation=false,failCtor=false,emptyInit=false,native=false;
 unsigned char* destroyDuringWait=nullptr;
@@ -74,6 +75,7 @@ Ref Make(int type) {
 }
 void** __fastcall StockTask(void**,void** out,int index) {
     ++stockTasks;
+    if(splats::building)++splatTasks;
     const Ref r=Make(index%3);out[0]=r.chunk;out[1]=r.block;return out;
 }
 std::uint64_t __fastcall StockInit(unsigned char* fr,void* device,const void* file,unsigned char* param) {
@@ -142,16 +144,104 @@ std::wstring Wide(const char* name) {
     MultiByteToWideChar(CP_UTF8,0,name,-1,path.data(),n);
     return path;
 }
-unsigned char* PrivatePrefix(const char* name) {
+unsigned char* PrivatePrefix(const char* name,std::size_t bytes=kPlainBytes) {
     HANDLE file=CreateFileW(Wide(name).c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
     Check(file!=INVALID_HANDLE_VALUE,"read-only plain FMB");
     HANDLE mapping=CreateFileMappingW(file,nullptr,PAGE_WRITECOPY,0,0,nullptr);
     CloseHandle(file);
     Check(mapping!=nullptr,"private file mapping");
-    auto data=static_cast<unsigned char*>(MapViewOfFile(mapping,FILE_MAP_COPY,0,0,kPlainBytes));
+    auto data=static_cast<unsigned char*>(MapViewOfFile(mapping,FILE_MAP_COPY,0,0,bytes));
     CloseHandle(mapping);
     Check(data!=nullptr,"plain prefix fits");
     return data;
+}
+void __fastcall CountDrop(terrain_splat::Native* n) {
+    InterlockedDecrement(reinterpret_cast<volatile LONG*>(n->ctrl+8));
+}
+void CheckSplatBank() {
+    using namespace terrain_splat;
+    if(!content::LoadHash())return;
+    alignas(8) unsigned char ctrl[24]{};
+    auto* const refs=reinterpret_cast<volatile LONG*>(ctrl+8);
+    *refs=1;
+    Native n{ctrl,ctrl,ctrl,ctrl,ctrl};
+    Native copy{};copy.vt=n.vt;
+    unsigned char bytes[kStride*4]{};
+    Key key,changed,other;
+    Check(!key.Set(ctrl,16,4,bytes) && !key.Set(ctrl,kStride,0,bytes),"reject unrelated arrays");
+    Check(key.Set(ctrl,kStride,4,bytes) && other.Set(ctrl+8,kStride,4,bytes),"weight array keys");
+    bytes[sizeof(bytes)-1]=1;
+    Check(changed.Set(ctrl,kStride,4,bytes),"last weight byte");
+    {
+        auto bank=std::make_unique<Bank>(&CountDrop);
+        bank->Keep(key,n);bank->Keep(key,n);
+        Check(*refs==2 && bank->saved==1,"one temporary native reference for a published key");
+        Check(!bank->Borrow(changed,copy) && !bank->Borrow(other,copy),"never share altered weights or devices");
+        Check(bank->Borrow(key,copy) && *refs==3 && copy.alias==n.alias,"each consumer owns a native reference");
+        Check(!bank->Borrow(key,copy),"nonempty native wrapper stays untouched");
+        std::atomic<int> hits{0};
+        auto take=[&] {
+            Native out{};out.vt=n.vt;
+            if(bank->Borrow(key,out)){++hits;CountDrop(&out);}
+        };
+        std::thread a(take),b(take);a.join();b.join();
+        Check(hits==2 && bank->hits==3 && bank->bytes==3*sizeof(bytes),"worker reuse accounting");
+    }
+    Check(*refs==2,"the live wrapper survives the end of the load");
+    CountDrop(&copy);CountDrop(&n);Check(*refs==0,"balanced native releases");
+}
+void CheckNativeSplats() {
+    using Microsoft::WRL::ComPtr;
+    using namespace terrain_splat;
+    const auto lib=LoadLibraryExW(L"d3d11.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if(!lib)return;
+    const auto proc=GetProcAddress(lib,"D3D11CreateDevice");
+    decltype(&D3D11CreateDevice) create=nullptr;
+    std::memcpy(&create,&proc,sizeof proc);
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    if(!create || FAILED(create(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,
+                                &device,nullptr,&context)))return;
+    // Isolated EDF.dll: choose the native immediate-release thread and
+    // populate the single thread-ID import reached by the wrapper drop.
+    DWORD old=0,ignored=0;
+    Check(VirtualProtect(image+0x17556A8,8,PAGE_READWRITE,&old)!=0,"thread ID import in private fixture");
+    Put(image,0x17556A8,&GetCurrentThreadId);
+    VirtualProtect(image+0x17556A8,8,old,&ignored);
+    auto* renderer=image+splats::kRenderer;
+    Put(renderer,0x80,device.Get());Put(renderer,0x2928,GetCurrentThreadId());
+    const auto init=reinterpret_cast<void(__fastcall*)(Native*)>(image+0x1116740);
+    const auto destroy=reinterpret_cast<DestroyFn>(image+splats::kDestroy);
+    Native first{},copy{},other{},outside{};
+    init(&first);init(&copy);init(&other);init(&outside);
+    unsigned char bytes[kStride*16]{};
+    bytes[10]=77;
+    {
+        auto bank=std::make_unique<Bank>(destroy);
+        splats::building=bank.get();
+        Check(splats::Make(&first,renderer,kStride,16,bytes) && bank->saved==1,"native WARP first owner");
+        Check(splats::Make(&copy,renderer,kStride,16,bytes) && copy.ctrl==first.ctrl,"same weight data on native wrappers");
+        bytes[sizeof(bytes)-1]=1;
+        Check(splats::Make(&other,renderer,kStride,16,bytes) && other.ctrl!=first.ctrl,"distinct WARP weight data");
+        bytes[sizeof(bytes)-1]=0;
+        splats::building=nullptr;
+        Check(splats::Make(&outside,renderer,kStride,16,bytes) && outside.ctrl!=first.ctrl,"outside the build scope stays independent");
+        destroy(&outside);destroy(&other);destroy(&first);
+    }
+    auto* buffer=At<ID3D11Buffer*>(copy.resource,0);
+    D3D11_BUFFER_DESC desc{};buffer->GetDesc(&desc);
+    desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    desc.BindFlags=desc.MiscFlags=desc.StructureByteStride=0;
+    ComPtr<ID3D11Buffer> read;
+    Check(SUCCEEDED(device->CreateBuffer(&desc,nullptr,&read)),"WARP staging");
+    context->CopyResource(read.Get(),buffer);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    Check(SUCCEEDED(context->Map(read.Get(),0,D3D11_MAP_READ,0,&mapped)),"WARP weight readback");
+    Check(desc.ByteWidth==sizeof(bytes) && !std::memcmp(mapped.pData,bytes,sizeof(bytes)),"native survivor retains every source byte");
+    context->Unmap(read.Get(),0);
+    destroy(&copy);Put(renderer,0x80,static_cast<void*>(nullptr));Put(renderer,0x2928,0u);
+    Clean();
+    std::puts("native structured wrappers and WARP readback passed");
 }
 void CheckPlain(unsigned char* param,const char* firstName,const char* secondName) {
     auto a=PrivatePrefix(firstName),b=PrivatePrefix(secondName);
@@ -176,15 +266,16 @@ void CheckPlain(unsigned char* param,const char* firstName,const char* secondNam
     const int before=stockTasks;
     InitHook(first.fr(),device,a,param);
     InitHook(copy.fr(),device,b,param);
+    Check(splatTasks==3 && !splats::building,"only verified dormant donor tasks have an active weight bank");
     auto leaf=first.chunks()[1].chunk;
     Check(stockTasks==before+3 && *reinterpret_cast<unsigned char**>(copy.chunks()[1].chunk+0xF8)==leaf,
           "identical parked render data shares across plant variants");
     Check(!SharedPoolLeaf(copy.fr(),copy.chunks()[1].chunk,leaf),"a dormant field is never a movable slot");
     InitHook(otherDevice.fr(),device+1,a,param);
-    Check(stockTasks==before+6,"no reuse on another device");
+    Check(stockTasks==before+6 && splatTasks==3,"no reuse on another device");
     landForTest=std::make_shared<streamworld::fringe::Landscape>(profile);
     InitHook(otherScene.fr(),device,a,param);
-    Check(stockTasks==before+9,"a new map never consumes the previous donor");
+    Check(stockTasks==before+9 && splatTasks==6,"a new map never consumes the previous donor");
     DtorHook(first.bytes,0);DtorHook(otherDevice.bytes,0);DtorHook(otherScene.bytes,0);DtorHook(copy.bytes,0);
     landForTest.reset();y=old;Clean();
     UnmapViewOfFile(a);UnmapViewOfFile(b);
@@ -200,7 +291,7 @@ DWORD TestWait(HANDLE h,DWORD ms) {
 }
 int main(int argc,char** argv) {
     using namespace crew;
-    if(argc==2 || argc==4) {
+    if(argc==2 || argc==4 || argc==8) {
         const auto path=Wide(argv[1]);
         image=reinterpret_cast<unsigned char*>(LoadLibraryExW(path.c_str(),nullptr,DONT_RESOLVE_DLL_REFERENCES));
         if(!image){std::puts("SKIP: EDF.dll unavailable");return 77;}
@@ -231,7 +322,18 @@ int main(int argc,char** argv) {
     const float world[16]={0,0,-1,0,0,2,0,0,1,0,0,0,100,200,300,1};
     std::memcpy(param+kParamWorld,world,sizeof(world));
     CheckPool(param);
-    if(argc==4)CheckPlain(param,argv[2],argv[3]);
+    CheckSplatBank();
+    if(native) {
+        Check(splats::installed,"installs only the native 0x50 terrain material upload site");
+        CheckNativeSplats();
+    }
+    if(argc>=4)CheckPlain(param,argv[2],argv[3]);
+    if(argc==8)for(int k=0;k<4;++k) {
+        const auto& side=kSides[k];
+        auto* data=PrivatePrefix(argv[k+4],side.bytes);
+        Check(PlainMatches(data,side.bytes,side.digest),"seamless side render prefix");
+        UnmapViewOfFile(data);
+    }
     const unsigned fmb[11]={79};
     for(int pass=0;pass<2;++pass) {
         Piece donor,copy;
