@@ -166,7 +166,7 @@ class Field {
         Apertures openings{};
         if(samples.ambient) {
             const auto& vents=samples.ambient->windows[j];
-            for(unsigned k=0;k<(std::min)(vents.count,windflow::kMaxJets);++k)openings.Mark(vents.jets[k],x,y,z);
+            for(const auto& jet:vents.jets)openings.Mark(jet,x,y,z);
         }
         for(int i=0;i<kCells;++i)for(int layer=0;layer<2;++layer) {
             const disturb::F3 at{x+(i%kSide)*kPitch,y+layer*kCrownHeight,z+(i/kSide)*kPitch};

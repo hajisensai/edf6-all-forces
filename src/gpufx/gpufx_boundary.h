@@ -34,8 +34,8 @@ struct Mask {
     // behind it must still encounter the next wall normally.
     unsigned Open(const windflow::Ventilation& vents) noexcept {
         const unsigned before=count;
-        for(unsigned i=0;i<vents.count && i<windflow::kMaxJets && count;++i) {
-            const auto& j=vents.jets[i];
+        for(const auto& j:vents.jets) {
+            if(!count)break;
             const float x=j.center[0]-base[0],y=j.center[1]-base[1],z=j.center[2]-base[2];
             const float a=j.normal[0],b=j.normal[2];
             if(!std::isfinite(x+y+z+a+b+j.halfWidth+j.halfHeight) ||

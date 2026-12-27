@@ -52,7 +52,7 @@ void LocalWeather() {
     CHECK(field.Advance(.5f,.1f,wind,backward,nullptr,nullptr,0,samples));
     CHECK(f.local[0][mid+18].grassX==8 && f.local[0][mid+18].crownX== -4.f);
     crew::windflow::Environment nearby{};
-    auto& vents=nearby.windows[0];vents.count=1;
+    auto& vents=nearby.windows[0];vents.jets.resize(1);
     auto& jet=vents.jets[0];
     jet.speed=-8;jet.normal[0]=1;jet.center[0]=2;
     jet.halfWidth=jet.halfHeight=1;jet.reach=8;

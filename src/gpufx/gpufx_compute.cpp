@@ -52,8 +52,7 @@ cbuffer Boundaries : register(b3) {
     float4 AirLayers[32]; // temperature K, rho kg/m3, gravity, g/rho
     // Each 8 x 4 x 4 thread group visits just the openings that intersect
     // its cells. The two halves of a uint4 each describe one group.
-    uint4 WindowBits[128];
-    float4 Windows[240]; // 2 domains x 40 jets x 3 vectors
+    uint4 WindowRanges[128]; // (first, end) in each half
 };
 cbuffer ViewCb : register(b1) {
     row_major float4x4 View;
@@ -63,6 +62,8 @@ cbuffer ViewCb : register(b1) {
 };
 cbuffer SortCb : register(b2) { uint SortK; uint SortJ; uint SortPad0; uint SortPad1; };
 
+struct WindowJet {float4 opening;float4 axis;float4 flow;};
+StructuredBuffer<WindowJet> Windows : register(t0); // advect only
 StructuredBuffer<SpawnRecord> Records : register(t0);
 StructuredBuffer<GpuDesc> Descs : register(t1);
 StructuredBuffer<Disturber> Disturbers : register(t2);
@@ -293,16 +294,13 @@ float Aperture(float coord,float halfSpan) {
 // throw cannot jump a second wall. Overlapping half-openings share a cell.
 void Ventilate(uint3 id,float3 pos,float4 ambient,inout float4 local) {
     uint tile=(id.x>>3u)+4u*((id.y>>2u)+4u*(id.z>>2u));
-    uint4 pair=WindowBits[tile>>1u];
-    uint2 mask=(tile&1u)!=0u ? pair.zw : pair.xy;
+    uint4 pair=WindowRanges[tile>>1u];
+    uint2 span=(tile&1u)!=0u ? pair.zw : pair.xy;
     float4 change=0;
     float weight=0;
-    [loop] while((mask.x|mask.y)!=0u) {
-        uint bit;
-        if(mask.x!=0u) {bit=firstbitlow(mask.x);mask.x&=mask.x-1u;}
-        else {bit=32u+firstbitlow(mask.y);mask.y&=mask.y-1u;}
-        uint base=3u*(40u*Domain+bit);
-        float4 opening=Windows[base],axis=Windows[base+1],flow=Windows[base+2];
+    [loop] for(uint i=span.x;i<span.y;++i) {
+        WindowJet jet=Windows[i];
+        float4 opening=jet.opening,axis=jet.axis,flow=jet.flow;
         float3 d=pos-opening.xyz;
         float along=dot(d,axis.xyz);
         float across=d.x*axis.z-d.z*axis.x;
@@ -658,18 +656,17 @@ struct SortConstants { std::uint32_t k,j,pad[2]; };
 struct BoundaryConstants {
     boundary::Mask grids[boundary::kViews];
     atmo::AirLayer layers[boundary::kViews][boundary::kHeight];
-    std::uint32_t windowBits[2][128][2];
-    windflow::Jet windows[2][windflow::kMaxJets];
+    std::uint32_t ranges[2][128][2];
 };
-static_assert(windflow::kMaxJets==40 && sizeof(BoundaryConstants)==2*2064+32*16+128*16+240*16,"HLSL Boundaries b3 layout");
+static_assert(sizeof(BoundaryConstants)==2*2064+32*16+128*16,"HLSL Boundaries b3 layout");
 static_assert(sizeof(SimConstants)==1296 && sizeof(ViewConstants)==112 && sizeof(SortConstants)==16,"constant buffer sizes");
 
-// Broad phase for the small local grid. One bit per aperture and thread
-// group, updated alongside the existing solid mask on a solver tick only.
-void BinWindows(BoundaryConstants& out,const windflow::Ventilation& vents,
-                unsigned eye,const float* origin) noexcept {
-    for(unsigned i=0;i<(std::min)(vents.count,windflow::kMaxJets);++i) {
-        const auto& jet=vents.jets[i];
+// Each workgroup reads a contiguous range. Reuse the bucket allocations
+// between steps and keep the insertion order for reproducible mixing.
+void BinWindows(std::vector<windflow::Jet> (&bins)[128],const windflow::Ventilation& vents,
+                const float* origin) {
+    for(auto& bin:bins)bin.clear();
+    for(const auto& jet:vents.jets) {
         const float nx=jet.normal[0],nz=jet.normal[2];
         const float norm=nx*nx+nz*nz;
         if(!(norm>.99f && norm<1.01f && std::abs(jet.normal[1])<.01f &&
@@ -690,9 +687,8 @@ void BinWindows(BoundaryConstants& out,const windflow::Ventilation& vents,
             hi[j]=static_cast<unsigned>(std::clamp(c+radius[j],0.f,last))/tile[j];
         }
         if(outside)continue;
-        out.windows[eye][i]=jet;
         for(unsigned z=lo[2];z<=hi[2];++z)for(unsigned y=lo[1];y<=hi[1];++y)for(unsigned x=lo[0];x<=hi[0];++x)
-            out.windowBits[eye][x+4*(y+4*z)][i>>5]|=1u<<(i&31);
+            bins[x+4*(y+4*z)].push_back(jet);
     }
 }
 constexpr int kRecordChunk=8192;
@@ -986,7 +982,7 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
         k.mapScale[2]=1.f/static_cast<float>(windflow::kLevels+1);
         k.mapScale[3]=static_cast<float>(windflow::kLevels-1);
     }
-    if(f.sources.count || f.ambient.windows[0].count || (fields==2 && f.ambient.windows[1].count) ||
+    if(f.sources.count || !f.ambient.windows[0].jets.empty() || (fields==2 && !f.ambient.windows[1].jets.empty()) ||
        (f.fields && (f.walls[0].count || (fields==2 && f.walls[1].count))))
         flowUntil_=f.now+4.f;
     if(f.now>=flowUntil_)flowLive_=false;
@@ -1008,13 +1004,48 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
             // Upload with the existing mask, only on a solver tick. The
             // field origins can be kilometres apart in split screen.
             BoundaryConstants environment{};
+            UINT used=0;
             for(unsigned eye=0;eye<fields;++eye) {
                 environment.grids[eye]=f.walls[eye];
                 const float bottom=eye ? k.second[1] : k.origin[1];
                 for(unsigned y=0;y<boundary::kHeight;++y)
                     environment.layers[eye][y]=atmo::LayerAt(atmo::Altitude(bottom+float(y)-f.ambient.moved[1]));
-                BinWindows(environment,f.ambient.windows[eye],eye,eye ? k.second : k.origin);
+                try {BinWindows(bins_[eye],f.ambient.windows[eye],eye ? k.second : k.origin);}
+                catch(...) {return fail();}
+                for(unsigned tile=0;tile<128;++tile) {
+                    const auto n=bins_[eye][tile].size();
+                    if(n>UINT_MAX/sizeof(windflow::Jet)-used)return fail();
+                    environment.ranges[eye][tile][0]=used;
+                    used+=static_cast<UINT>(n);
+                    environment.ranges[eye][tile][1]=used;
+                }
             }
+            if(used>openingCapacity_) {
+                const UINT capacity=used+(std::min)(used/2,UINT_MAX/UINT(sizeof(windflow::Jet))-used);
+                D3D11_BUFFER_DESC d{};
+                d.StructureByteStride=sizeof(windflow::Jet);d.ByteWidth=capacity*d.StructureByteStride;
+                d.Usage=D3D11_USAGE_DYNAMIC;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+                d.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;d.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+                ComPtr<ID3D11Buffer> fresh;
+                ComPtr<ID3D11ShaderResourceView> view;
+                D3D11_SHADER_RESOURCE_VIEW_DESC v{};
+                v.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;v.Buffer.NumElements=capacity;
+                if(FAILED(device_->CreateBuffer(&d,nullptr,&fresh)) ||
+                   FAILED(device_->CreateShaderResourceView(fresh.Get(),&v,&view)))return fail();
+                openings_=std::move(fresh);openingsSrv_=std::move(view);openingCapacity_=capacity;
+            }
+            if(used) {
+                D3D11_MAPPED_SUBRESOURCE m{};
+                if(FAILED(c->Map(openings_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&m)))return fail();
+                auto* dest=static_cast<windflow::Jet*>(m.pData);
+                for(unsigned eye=0;eye<fields;++eye)for(const auto& bin:bins_[eye])if(!bin.empty()) {
+                    std::memcpy(dest,bin.data(),bin.size()*sizeof(*dest));
+                    dest+=bin.size();
+                }
+                c->Unmap(openings_.Get(),0);
+            }
+            ID3D11ShaderResourceView* windowView=used ? openingsSrv_.Get() : nullptr;
+            c->CSSetShaderResources(0,1,&windowView);
             if(!Upload(c,walls_.Get(),environment))return fail();
             k.domains=fields;
             if(!Upload(c,simCb_.Get(),k))return fail();

@@ -55,7 +55,7 @@ struct LocalWeather {
                 nearField[1].Follow(h,at);count=2;
             }
         }
-        if(count==1)ambient.windows[1].count=0;
+        if(count==1)ambient.windows[1].jets.clear();
         const bool ready=MapRayReady();
         for(unsigned i=0;i<count;++i) {
             auto& e=nearField[i];

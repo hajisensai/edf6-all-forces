@@ -158,27 +158,28 @@ Sample Snapshot::At(float x,float y,float z,bool windows) const noexcept {
     return s;
 }
 void Snapshot::Nearby(const float* local,const float* moved,Ventilation& out) const noexcept {
-    out.count=0;
+    out.jets.clear();
     if(!local || !moved || vents.empty())return;
     const float x=local[0]-moved[0],y=local[1]-moved[1],z=local[2]-moved[2];
     if(!std::isfinite(x+y+z))return;
-    float dist[kMaxJets]{};
-    Visit(*this,x,z,36.f,[&](const Jet& j) {
-        const float dx=x-j.center[0],dy=y-j.center[1],dz=z-j.center[2];
-        if(std::fabs(dx)>20.f+j.reach || std::fabs(dz)>20.f+j.reach || std::fabs(dy)>11.f+j.halfHeight)return;
-        const float d2=dx*dx+dz*dz+3.f*dy*dy;
-        unsigned at=out.count;
-        if(at==kMaxJets && d2>=dist[at-1])return;
-        while(at && d2<dist[at-1]) {
-            if(at<kMaxJets){dist[at]=dist[at-1];out.jets[at]=out.jets[at-1];}
-            --at;
-        }
-        if(at<kMaxJets) {
-            if(out.count<kMaxJets)++out.count;
-            out.jets[at]=j;dist[at]=d2;
-            for(int i=0;i<3;++i)out.jets[at].center[i]+=moved[i];
-        }
-    });
+    // Count first so the noexcept visitor never allocates. Keep the original
+    // ordering for equal distances even in a crowded tower block.
+    const auto inside=[&](const Jet& j) {
+        return std::fabs(x-j.center[0])<=20.f+j.reach && std::fabs(z-j.center[2])<=20.f+j.reach &&
+               std::fabs(y-j.center[1])<=11.f+j.halfHeight;
+    };
+    std::size_t n=0;
+    Visit(*this,x,z,36.f,[&](const Jet& j){if(inside(j))++n;});
+    try {
+        out.jets.reserve(n);
+        Visit(*this,x,z,36.f,[&](const Jet& j){if(inside(j))out.jets.push_back(j);});
+        const auto distance=[&](const Jet& j) {
+            const float dx=x-j.center[0],dy=y-j.center[1],dz=z-j.center[2];
+            return dx*dx+dz*dz+3.f*dy*dy;
+        };
+        std::stable_sort(out.jets.begin(),out.jets.end(),[&](const Jet& a,const Jet& b){return distance(a)<distance(b);});
+        out.MoveOrigin(moved);
+    } catch(...) {out.jets.clear();}
 }
 
 namespace {

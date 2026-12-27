@@ -74,7 +74,10 @@ private:
     ComPtr<ID3D11UnorderedAccessView> flow_[4];
     float flowOrigin_[2][3]{},flowAt_=0,flowUntil_=0;
     unsigned domains_=0;
-    ComPtr<ID3D11Buffer> walls_;
+    ComPtr<ID3D11Buffer> walls_,openings_;
+    ComPtr<ID3D11ShaderResourceView> openingsSrv_;
+    std::vector<windflow::Jet> bins_[2][128];
+    UINT openingCapacity_=0;
     struct Readback {ComPtr<ID3D11Buffer> staging;AirReading reading;};
     Readback ears_[4];
     AirReading lastAir_;

@@ -251,7 +251,7 @@ void View(const float* eye,unsigned slot,Environment& env) noexcept {
         env.grid=current ? ViewGrid(*current) : nullptr;
         std::copy_n(moved,3,env.moved);
     }
-    auto& openings=env.windows[slot];openings.count=0;
+    auto& openings=env.windows[slot];openings.jets.clear();
     if(current && eye)current->Nearby(eye,moved,openings);
 }
 } // namespace crew::windflow::runtime

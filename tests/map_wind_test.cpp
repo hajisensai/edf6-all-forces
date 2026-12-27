@@ -95,7 +95,16 @@ void Facade() {
     const float offset[]{-200,8,161},cam[]{-204,10,161};
     Ventilation views{};
     before->Nearby(cam,offset,views);
-    Check(views.count==4 && views.jets[0].center[0]==-204 && views.jets[0].center[2]==161,"origin shift and distance order");
+    Check(views.jets.size()==4 && views.jets[0].center[0]==-204 && views.jets[0].center[2]==161,"origin shift and distance order");
+    auto crowded=*before;
+    const auto one=crowded.vents.front();
+    crowded.vents.assign(193,one);
+    for(auto& start:crowded.starts)start=start ? 193u : 0u;
+    Ventilation tower{};
+    crowded.Nearby(cam,offset,tower);
+    Check(tower.jets.size()==193 && tower.jets.back().center[0]==one.jet.center[0]+offset[0],"all local jets retained");
+    crowded.Nearby(nullptr,offset,tower);
+    Check(tower.jets.empty(),"invalid view clears previous openings");
     gpufx::boundary::Mask mask{};
     for(int j=0;j<3;++j)mask.base[j]=cam[j]-float(j==1 ? 6 : 16);
     for(int y=0;y<16;++y)for(int z=0;z<32;++z) {

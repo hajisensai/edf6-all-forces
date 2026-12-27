@@ -50,7 +50,7 @@ double NowMs() {return timeMs;}
 namespace crew::windflow::runtime {
 void View(const float* eye,unsigned slot,Environment& out) noexcept {
     auto& w=out.windows[slot];
-    w.count=1;
+    w.jets.resize(1);
     std::memcpy(w.jets[0].center,eye,sizeof(w.jets[0].center));
     w.jets[0].normal[2]=1.f;
     w.jets[0].halfWidth=w.jets[0].halfHeight=1.f;
@@ -226,7 +226,7 @@ void SplitViews() {
     CHECK(second && second->front().a[0]==80.f);
     secondActor.position[0]=200;
     w.Step(1.02f,true);
-    CHECK(w.ambient.windows[0].count==1 && w.ambient.windows[1].count==1);
+    CHECK(w.ambient.windows[0].jets.size()==1 && w.ambient.windows[1].jets.size()==1);
     CHECK(w.ambient.windows[0].jets[0].center[0]==0.f && w.ambient.windows[1].jets[0].center[0]==200.f);
     CHECK(w.nearField[1].geometry!=second && w.nearField[1].geometry->front().a[0]==200.f);
     CHECK(second->front().a[0]==80.f && w.nearField[0].geometry==first);
@@ -246,10 +246,10 @@ void SplitViews() {
     publishedWeather.MoveOrigin(delta);
     CHECK(!publishedWeather.mesh[0] && !publishedWeather.mesh[1]);
     secondHere=false;w.Step(1.05f,true);
-    CHECK(!w.ambient.windows[1].count);
+    CHECK(!w.ambient.windows[1].jets.size());
     CHECK(w.count==1 && !w.nearField[1].geometry && !w.nearField[1].focus.human);
     primaryHere=false;w.Step(1.06f,true);
-    CHECK(!w.ambient.windows[0].count && !w.ambient.grid);
+    CHECK(!w.ambient.windows[0].jets.size() && !w.ambient.grid);
     CHECK(!w.count && !w.nearField[0].geometry && !w.nearField[0].focus.human);
     localWeather.reset();
 }

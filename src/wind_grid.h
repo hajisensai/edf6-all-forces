@@ -8,7 +8,7 @@
 #include <vector>
 
 namespace crew::windflow {
-constexpr unsigned kMaxX=96,kMaxZ=96,kLevels=10,kMaxJets=40;
+constexpr unsigned kMaxX=96,kMaxZ=96,kLevels=10;
 struct Value {
     float x=0,y=0,z=0,heat=0; // velocity m/s, temperature anomaly K
 };
@@ -34,10 +34,9 @@ struct Jet {
 };
 static_assert(sizeof(Jet)==48);
 struct Ventilation {
-    unsigned count=0;
-    Jet jets[kMaxJets]{};
+    std::vector<Jet> jets;
     void MoveOrigin(const float* off) noexcept {
-        for(unsigned i=0;i<count;++i)for(int k=0;k<3;++k)jets[i].center[k]+=off[k];
+        for(auto& jet:jets)for(int k=0;k<3;++k)jet.center[k]+=off[k];
     }
 };
 struct Environment {

@@ -179,13 +179,13 @@ void WorldWind(ID3D11Device* device,ID3D11DeviceContext* context,pD3DCompile com
     const auto baseAir=crew::atmo::LayerAt(0.f);
     const float extra=.05f*(baseAir.Buoyancy(10.f)-baseAir.Buoyancy(5.f));
     CHECK(std::abs(warmer.rows[0].sample[3]-5.f)<.0001f && std::abs(warmer.rows[0].sample[1]-extra)<.00005f);
-    // Two openings, with opposite signed flow on the upper/lower mask words.
+    // Two domains. Only the last opening in the crowded domain injects air.
     // A solid wall one cell behind the opening may not receive injected heat.
     ducts.ambient.grid.reset();ducts.sources={};
     for(int i=0;i<2;++i) {
         auto& vents=ducts.ambient.windows[i];
-        vents.count=i ? kMaxJets : 1;
-        auto& j=vents.jets[vents.count-1];
+        vents.jets.resize(i ? 193 : 1);
+        auto& j=vents.jets.back();
         j.center[0]=float(i*100);j.normal[0]=1.f;
         j.halfWidth=j.halfHeight=1.5f;j.reach=8.f;
         j.speed=i ? -6.f : 6.f;j.heat=i ? -5.f : 12.f;
@@ -295,7 +295,8 @@ int WindTiming(ID3D11Device* device,ID3D11DeviceContext* context,pD3DCompile com
     for(int i=0;i<2;++i) {
         auto& m=f.walls[i];m.base[0]=600.f*i-16;m.base[1]=-6;m.base[2]=-16;
         for(int x=0;x<32;++x)for(int z=0;z<32;++z)m.Mark(x,1,z);
-        for(unsigned j=0;j<kMaxJets;++j) {
+        f.ambient.windows[i].jets.resize(40);
+        for(unsigned j=0;j<40;++j) {
             auto& jet=f.ambient.windows[i].jets[j];
             jet.center[0]=float(i*600);jet.center[1]=3.f*float(j/8)-3.f;jet.center[2]=4.f*float(j%8)-14.f;
             jet.normal[0]=1.f;jet.speed=(j&1) ? 5.f:-5.f;jet.heat=4.f;jet.reach=8.f;
@@ -317,10 +318,14 @@ int WindTiming(ID3D11Device* device,ID3D11DeviceContext* context,pD3DCompile com
         return status==S_OK;
     };
     LARGE_INTEGER hz{};QueryPerformanceFrequency(&hz);
+    const auto populated=f.ambient;
     for(int mode=0;mode<4;++mode) {
         std::vector<double> gpu,cpu;
         if(mode==1)f.ambient.grid=grid;
-        for(auto& domain:f.ambient.windows)domain.count=mode>=2 ? kMaxJets : 0;
+        for(int i=0;i<2;++i) {
+            if(mode>=2)f.ambient.windows[i]=populated.windows[i];
+            else f.ambient.windows[i].jets.clear();
+        }
         const auto uploads=sim.GridUploads();
         constexpr int burst=6,warm=4,rounds=24;
         for(int step=-warm;step<rounds;++step) {
