@@ -61,14 +61,14 @@ inline unsigned Cell(float x,unsigned n) noexcept {
 template<class F> void Visit(const Snapshot& s,float x,float z,float distance,F visitor) noexcept {
     if(s.vents.empty() || !s.grid || !s.grid->Valid())return;
     if(s.ventCells && s.ventCells->Visit(s.vents.size(),x,z,distance,
-       [&](unsigned i){visitor(s.vents[i].jet);}))return;
+       [&](unsigned i){visitor(s.vents[i]);}))return;
     const auto& g=*s.grid;
     if(s.starts.size()!=g.nx*g.nz+1)return;
     const unsigned x0=Cell((x-distance-g.minX)/g.dx,g.nx),x1=Cell((x+distance-g.minX)/g.dx,g.nx);
     const unsigned z0=Cell((z-distance-g.minZ)/g.dz,g.nz),z1=Cell((z+distance-g.minZ)/g.dz,g.nz);
     for(unsigned j=z0;j<=z1;++j) {
         const unsigned end=s.starts[j*g.nx+x1+1];
-        for(unsigned i=s.starts[j*g.nx+x0];i<end;++i)visitor(s.vents[i].jet);
+        for(unsigned i=s.starts[j*g.nx+x0];i<end;++i)visitor(s.vents[i]);
     }
 }
 void IndexVents(Snapshot& s) {
@@ -167,8 +167,23 @@ Sample Snapshot::At(float x,float y,float z,bool windows) const noexcept {
     // to add twice. Preserve ambient tangential velocity at the aperture.
     float best=0;
     const auto base=s.flow;
-    Visit(*this,x,z,kJetRadius,[&](const Jet& jet){
+    Visit(*this,x,z,kJetRadius,[&](const Released& source){
+        const auto& jet=source.jet;
         const auto p=WindowFlow(jet,x,y,z);
+        if(!p.whistle)return;
+        if(chambers && (source.negative || source.positive)) {
+            // A free plume is truncated by the next wall, floor or
+            // ceiling. A verified downstream door emits its own jet.
+            const float side=(x-jet.center[0])*jet.normal[0]+(z-jet.center[2])*jet.normal[2];
+            const auto inside=[&](unsigned room) {
+                return room && room<=chambers->size() && (*chambers)[room-1].Contains(x,y,z);
+            };
+            // The verified throat can be on a face of a thick slab,
+            // offset from the plane that separates its two room volumes.
+            if(source.internal) {
+                if(!inside(source.negative) && !inside(source.positive))return;
+            } else if(side<0 && !inside(source.negative))return;
+        }
         const float d=p.flow.x*jet.normal[0]+p.flow.z*jet.normal[2];
         if(std::fabs(d)>best) {
             best=std::fabs(d);
@@ -195,10 +210,10 @@ void Snapshot::Nearby(const float* local,const float* moved,Ventilation& out) co
                std::fabs(y-j.center[1])<=11.f+j.halfHeight;
     };
     std::size_t n=0;
-    Visit(*this,x,z,36.f,[&](const Jet& j){if(inside(j))++n;});
+    Visit(*this,x,z,36.f,[&](const Released& v){if(inside(v.jet))++n;});
     try {
         out.jets.reserve(n);
-        Visit(*this,x,z,36.f,[&](const Jet& j){if(inside(j))out.jets.push_back(j);});
+        Visit(*this,x,z,36.f,[&](const Released& v){if(inside(v.jet))out.jets.push_back(v.jet);});
         const auto distance=[&](const Jet& j) {
             const float dx=x-j.center[0],dy=y-j.center[1],dz=z-j.center[2];
             return dx*dx+dz*dz+3.f*dy*dy;

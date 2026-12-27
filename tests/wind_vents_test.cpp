@@ -374,6 +374,47 @@ void NetworkStress(int trials) {
     }
     std::printf("pressure networks %d, worst %.8f kg/s\n",trials,largest);
 }
+void JetBoundaries() {
+    Fixture f;
+    f.in.bounds={-64,-64,128,128,0,16,16};
+    f.in.inflow={25,0,0,0};f.in.serial=1;f.in.seconds=.1;
+    f.scene->blocks.push_back(Box(0,3,0,.1f,3,5,7));
+    f.scene->openings[1]=Window(-2,2,-5,0,-1,1);
+    Solver world;
+    auto field=world.Step(f.in);
+    Check(field && field->stats.pressureRooms==2 && field->stats.flowing==2,"wind enters the left chamber");
+    auto inlet=std::find_if(field->vents.begin(),field->vents.end(),
+                           [](const Released& r){return !r.part;});
+    Check(inlet!=field->vents.end(),"published inlet can be sampled");
+    const auto& jet=inlet->jet;
+    Check(WindowFlow(jet,1,jet.center[1],0).whistle>0 && field->At(-1,jet.center[1],0).whistle>0,
+          "the free jet has enough reach to hit the partition");
+    Check(field->At(1,jet.center[1],0).whistle==0,"sealed partition stops an exterior inlet jet");
+    f.Change();f.scene->blocks.pop_back();++f.in.serial;f.in.seconds+=.1;
+    auto merged=world.Step(f.in);
+    Check(merged->At(1,jet.center[1],0).whistle>0 && field->At(1,jet.center[1],0).whistle==0,
+          "demolition opens the passage without changing an older publication");
+    f.Change();f.scene->blocks.push_back(Box(0,3,0,5,.15f,5,2));
+    ++f.in.serial;f.in.seconds+=.1;
+    auto slab=world.Step(f.in);
+    Check(slab->At(-1,2.9f,0).whistle>0 && slab->At(-1,3.1f,0).whistle==0,
+          "the spreading jet stops at the next storey");
+    f.Change();f.scene->blocks.pop_back();
+    f.scene->blocks.push_back(Box(0,3,0,.1f,3,5,7));
+    f.scene->blocks.push_back(Box(2.5f,3,0,.1f,3,5,8));
+    f.scene->openings[1]=Window(1.25f,2,-5,0,-1,1);
+    f.scene->openings.push_back(Window(.1f,2,0,1,0,7));
+    ++f.in.serial;f.in.seconds+=.1;
+    auto inter=world.Step(f.in);
+    Check(inter->stats.indoorLinks==1 && inter->stats.pressureRooms==3 &&
+          inter->At(.1f,1.5f,0).whistle>0 && inter->At(1.5f,1.5f,0).whistle>0 &&
+          inter->At(3,1.5f,0).whistle==0,"an offset door feeds its two neighbours but not the third room");
+    f.Change();f.scene->openings[2].normal[0]=-1;
+    ++f.in.serial;f.in.seconds+=.1;
+    auto reversed=world.Step(f.in);
+    Check(reversed->At(.1f,1.5f,0).whistle>0 && reversed->At(1.5f,1.5f,0).whistle>0 &&
+          reversed->At(3,1.5f,0).whistle==0,"wall containment is independent of doorway winding");
+}
 void Coupled() {
     // Exercise the actual mission solver, vent index and the transition to
     // the local wind grids. An opening is visible even to a distant camera.
@@ -439,7 +480,7 @@ void Stress(unsigned count,bool timing) {
 } // namespace
 int main(int argc,char** argv) {
     const bool timing=argc==2 && std::strcmp(argv[1],"--timing")==0;
-    Pressure();Elevation();Thermal();Buildings();Partitions();SourceIsolation();SourceDistrict(timing);DoorNetwork();NetworkStress(timing ? 20000 : 1000);Coupled();Stress(64,timing);Stress(800,timing);Stress(13058,timing);
+    Pressure();Elevation();Thermal();Buildings();Partitions();SourceIsolation();SourceDistrict(timing);DoorNetwork();NetworkStress(timing ? 20000 : 1000);JetBoundaries();Coupled();Stress(64,timing);Stress(800,timing);Stress(13058,timing);
     std::printf("wind_vents: %u checks passed\n",tests);
     return 0;
 }

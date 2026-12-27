@@ -61,11 +61,21 @@ struct Sample {
     Value flow{};
     float whistle=0.f; // adjacent opening, 0..1
 };
+// A chamber bounded by measured spanning slabs. The room solver owns
+// the mutable thermodynamics. Queries only need these immutable planes.
+struct Chamber {
+    float ax=1,az=0,x0=0,x1=0,z0=0,z1=0,bottom=0,top=0;
+    bool Contains(float x,float y,float z) const noexcept {
+        const float u=ax*x+az*z,v=ax*z-az*x;
+        return y>=bottom && y<=top && u>=x0 && u<=x1 && v>=z0 && v<=z1;
+    }
+};
 struct Released {
     std::uint64_t building=0;
     std::uint32_t part=0;
     Jet jet{};             // stored in mission coordinates; Nearby returns local coordinates
     bool internal=false;   // shared by adjacent rooms, never an exterior air source
+    unsigned negative=0,positive=0; // one-based chamber on each side of the opening normal
 };
 class LocalIndex;
 struct Snapshot {
@@ -76,6 +86,7 @@ struct Snapshot {
     Diagnostics stats{};
     std::vector<Released> vents;
     std::shared_ptr<const LocalIndex> ventCells;
+    std::shared_ptr<const std::vector<Chamber>> chambers;
     // Slots 0 and 1 belong to cameras. Independent distant pressure
     // regions are sampled by gameplay but never select a display texture.
     std::array<std::shared_ptr<const Grid>,kWindRegions> detail{};

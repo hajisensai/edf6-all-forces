@@ -86,6 +86,7 @@ struct Zone {
     float heat=0;             // K relative to the outdoor ISA base state
     double compression=0;    // kg of transient excess gas from a blast
     atmo::AirLayer layer{};
+    unsigned chamber=0;
     std::vector<Port> ports;
 };
 struct Extent {
@@ -359,7 +360,7 @@ void Exchange(Zone& room,std::uint64_t id,const Grid& g,const std::vector<float>
             const auto& f=w.halves[k];
             const double dp=p-f.neutral;
             const auto jet=Stream(w,k,dp,inside,room.heat);
-            out.vents.push_back({id,w.part,jet});
+            out.vents.push_back({id,w.part,jet,false,room.chamber,0});
             const double flux=w.area*jet.speed*(jet.speed>0.f ? inside : f.rho);
             mass+=flux;
             if(flux<0) {incoming-=flux;energy-=flux*f.heat;}
@@ -518,13 +519,15 @@ struct Network {
         // opposite sign of every internal edge, against actual storage.
         for(auto& n:nodes)n.balance=n.storage*n.p-n.target;
         auto& stats=out.stats;
-        auto emit=[&](const Port& w,Node& a,Passage* door) {
+        auto emit=[&](const Port& w,std::size_t from,Passage* door) {
             bool moving=false;
+            auto& a=nodes[from];
             for(int k=0;k<2;++k) {
                 const auto& f=w.halves[k];
                 const double delta=a.p-(door ? nodes[door->b].p : 0.)-f.neutral;
                 const auto jet=Stream(w,k,delta,a.rho,float(a.temperature));
-                out.vents.push_back({b.id,w.part,jet,door!=nullptr});
+                out.vents.push_back({b.id,w.part,jet,door!=nullptr,b.zones[from].chamber,
+                                     door ? b.zones[door->b].chamber : 0u});
                 const double amount=w.area*jet.speed*(jet.speed>0 ? a.rho : f.rho);
                 a.balance+=amount;
                 if(door) {
@@ -539,11 +542,9 @@ struct Network {
             }
             if(moving)++stats.flowing;
         };
-        for(std::size_t i=0;i<nodes.size();++i) {
-            auto& n=nodes[i];
-            for(const auto& w:b.zones[i].ports)emit(w,n,nullptr);
-        }
-        for(auto& d:b.passages)emit(d.port,nodes[d.a],&d);
+        for(std::size_t i=0;i<nodes.size();++i)
+            for(const auto& w:b.zones[i].ports)emit(w,i,nullptr);
+        for(auto& d:b.passages)emit(d.port,d.a,&d);
         for(const auto& n:nodes)stats.maxImbalance=(std::max)(stats.maxImbalance,float(std::abs(n.balance)));
         stats.indoorLinks+=static_cast<unsigned>(b.passages.size());
         if(!(dt>0))return;
@@ -579,6 +580,7 @@ struct VentSolver::State {
     double time=0;
     float datum=0;
     std::shared_ptr<const Scene> source;
+    std::shared_ptr<const std::vector<Chamber>> chambers;
     unsigned apertures=0,open=0;
     std::vector<Building> buildings;
     std::unordered_map<std::uint64_t,std::size_t> index;
@@ -633,7 +635,18 @@ struct VentSolver::State {
         }
         for(const auto& b:source->blocks)if(b.half[1]<=.55f && Valid(b))
             if(auto* p=Lookup(b.building))p->Floor(b,origin);
-        for(auto& b:buildings)b.Divide(old ? old->Lookup(b.id) : nullptr,datum);
+        std::shared_ptr<std::vector<Chamber>> planes;
+        for(auto& b:buildings) {
+            b.Divide(old ? old->Lookup(b.id) : nullptr,datum);
+            // Opening-only volume estimates cannot prove a solid wall.
+            if(!b.measured || b.zones.size()<2)continue;
+            if(!planes)planes=std::make_shared<std::vector<Chamber>>();
+            for(auto& r:b.zones) {
+                planes->push_back({b.ax,b.az,r.x0,r.x1,r.z0,r.z1,r.bottom,r.top});
+                r.chamber=static_cast<unsigned>(planes->size());
+            }
+        }
+        chambers=std::move(planes);
         IndexRooms();
         for(const auto& o:source->openings)if(o.open && Valid(o)) {
             auto* b=Lookup(o.building);
@@ -688,7 +701,7 @@ VentSolver::~VentSolver()=default;
 VentSolver::VentSolver(VentSolver&&) noexcept=default;
 VentSolver& VentSolver::operator=(VentSolver&&) noexcept=default;
 void VentSolver::Step(const Input& input,const std::vector<float>& pressure,Snapshot& output) {
-    output.vents.clear();
+    output.vents.clear();output.chambers.reset();
     auto& stats=output.stats;
     stats.apertures=stats.open=stats.flowing=0;
     stats.maxWindowSpeed=stats.maxImbalance=0.f;
@@ -706,7 +719,7 @@ void VentSolver::Step(const Input& input,const std::vector<float>& pressure,Snap
         state_=std::move(current);
     }
     auto& s=*state_;
-    s.time=input.seconds;
+    s.time=input.seconds;output.chambers=s.chambers;
     stats.apertures=s.apertures;stats.open=s.open;
     output.vents.reserve(2ull*s.open);
     const float dt=std::isfinite(input.dt) ? std::clamp(input.dt,0.f,2.f) : 0.f;
