@@ -164,13 +164,28 @@ Sample Snapshot::At(float x,float y,float z,bool windows) const noexcept {
         s.flow=Mix(s.flow,SampleGrid(*patch,x,y,z),w*w*(3.f-2.f*w));
         break;
     }
-    if(!windows || vents.empty())return s;
+    if(!windows)return s;
+    unsigned chamber=0;
+    if(chambers && chamberIndex && roomAir.size()==chambers->size()) {
+        // Only confirmed partitions can replace ambient conditions.
+        // Even with every opening closed, the air retains its own heat.
+        float volume=(std::numeric_limits<float>::max)();
+        chamberIndex->Visit(chambers->size(),x,z,[&](std::size_t i) {
+            const auto& r=(*chambers)[i];
+            if((r.volume<volume || (r.volume==volume && i+1<chamber)) && r.Contains(x,y,z)) {
+                volume=r.volume;chamber=static_cast<unsigned>(i+1);
+            }
+        });
+        if(chamber)s.flow=Limit(roomAir[chamber-1]);
+    }
+    if(vents.empty())return s;
     // Use the most influential stream at an overlap. The upper/lower
     // halves of one opening are alternate streamline samples, not impulses
     // to add twice. Preserve ambient tangential velocity at the aperture.
     float best=0;
     const auto base=s.flow;
     Visit(*this,x,z,kJetRadius,[&](const Released& source){
+        if(chamber && chamber!=source.negative && chamber!=source.positive)return;
         const auto& jet=source.jet;
         const auto p=WindowFlow(jet,x,y,z);
         if(!p.whistle)return;

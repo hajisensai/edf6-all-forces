@@ -296,6 +296,10 @@ void DoorNetwork() {
           Near(f.JetAt(0).speed,-expected) && Near(f.JetAt(2).speed,expected) && Near(f.JetAt(4).speed,expected),
           "three equal apertures in series divide the pressure drop in thirds");
     Check(f.out.stats.maxImbalance<.0001f && f.out.stats.interRoomMass>0.,"door mass balances on both sides");
+    // Area 4 m², separation 5 m and room volume 300 m³. Each
+    // through-flow contributes U*4*5/300 to its room's volume mean.
+    Check(Near(f.out.At(-2,2,4).flow.x,expected/15.f) && Near(f.out.At(2,2,4).flow.x,expected/15.f) &&
+          Near(f.out.At(-2,2,4,false).flow.x,6.f),"door and facade volume moments recover the through-flow");
     f.Atmosphere({-6,0,0,0});f.Update();
     Check(Near(f.JetAt(4).speed,-expected),"door direction reverses with the exterior");
     f.Change();f.scene->openings[2].open=false;f.Update();
@@ -373,6 +377,46 @@ void NetworkStress(int trials) {
               "random saturated pressure and thermal network closes the mass balance");
     }
     std::printf("pressure networks %d, worst %.8f kg/s\n",trials,largest);
+}
+void RoomSamples() {
+    Fixture rooms;
+    rooms.scene->blocks.push_back(Box(0,3,0,.1f,3,5,7));
+    for(auto& o:rooms.scene->openings)o.open=false;
+    rooms.Atmosphere({8,1,3,5});
+    rooms.in.forces.push_back({{-2,2,0},4,{0,0,0,40},0});
+    rooms.Update();
+    const Snapshot warm=rooms.out;
+    const auto left=warm.At(-2,2,4),right=warm.At(2,2,4);
+    const auto outside=warm.At(-2,2,4,false);
+    Check(warm.vents.empty() && left.flow.heat>10 && !right.flow.heat &&
+          !left.flow.x && !left.flow.y && !left.flow.z && !left.whistle,
+          "sealed room contains its own heat even away from every window");
+    Check(outside.flow.x==8 && outside.flow.y==1 && outside.flow.heat==5 && warm.At(6,2,4).flow.x==8,
+          "ambient-only and outside samples still resolve the outdoor field");
+    rooms.Update();
+    Check(rooms.out.At(-2,2,4).flow.heat<left.flow.heat && warm.At(-2,2,4).flow.heat==left.flow.heat,
+          "room cooling does not mutate an older read-only snapshot");
+    rooms.Change();rooms.scene->blocks.pop_back();rooms.Update();
+    Check(rooms.out.roomAir.empty() && rooms.out.At(-2,2,4).flow.x==8,
+          "removing the last certified partition discards its indoor sample bounds");
+    // More than 64 rooms selects the same indexed path as a district.
+    Fixture district;district.scene->blocks.clear();district.scene->openings.clear();
+    district.Atmosphere({8,0,0,0});
+    for(unsigned i=0;i<72;++i) {
+        const float x=4096+float(i)*32;
+        auto b=Box(x,3,-1200,5,3,5),wall=Box(x,3,-1200,.1f,3,5,7);
+        auto w=Window(x-5,2,-1200,-1,0);w.open=false;
+        b.building=wall.building=w.building=1+i;
+        district.scene->blocks.push_back(b);district.scene->blocks.push_back(wall);
+        district.scene->openings.push_back(w);
+        district.in.forces.push_back({{x-1,2,-1200},3,{0,0,0,35},0});
+    }
+    district.Update();
+    for(unsigned i=0;i<72;++i) {
+        const float x=4096+float(i)*32;
+        Check(district.out.At(x-2,2,-1200).flow.heat>0 && district.out.At(x+2,2,-1200).flow.heat==0 &&
+              district.out.At(x+12,2,-1200).flow.x==8,"indexed room sampling keeps each district wall intact");
+    }
 }
 void JetBoundaries() {
     Fixture f;
@@ -480,7 +524,7 @@ void Stress(unsigned count,bool timing) {
 } // namespace
 int main(int argc,char** argv) {
     const bool timing=argc==2 && std::strcmp(argv[1],"--timing")==0;
-    Pressure();Elevation();Thermal();Buildings();Partitions();SourceIsolation();SourceDistrict(timing);DoorNetwork();NetworkStress(timing ? 20000 : 1000);JetBoundaries();Coupled();Stress(64,timing);Stress(800,timing);Stress(13058,timing);
+    Pressure();Elevation();Thermal();Buildings();Partitions();SourceIsolation();SourceDistrict(timing);DoorNetwork();NetworkStress(timing ? 20000 : 1000);RoomSamples();JetBoundaries();Coupled();Stress(64,timing);Stress(800,timing);Stress(13058,timing);
     std::printf("wind_vents: %u checks passed\n",tests);
     return 0;
 }

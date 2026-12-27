@@ -1,7 +1,8 @@
-// Sparse, mission-coordinate buckets for the two short-range consumers:
-// room jets and the physical opening survey. The exterior pressure grid
+// Sparse, mission-coordinate buckets for short-range consumers:
+// room geometry, jets and the opening survey. The exterior pressure grid
 // can span 131 km; its cells are too large to select a single street.
 #pragma once
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -66,6 +67,47 @@ public:
             if(!cursors[best])cursors[best]=cursors[--n];
         }
         return true;
+    }
+};
+
+// A shared broad phase for emitters entering buildings and listeners
+// entering rooms. The caller resolves the exact rotated box and height,
+// preferring the smallest containing volume and then the first ordinal.
+class FootprintIndex {
+    LocalIndex blocks_;
+    std::vector<std::size_t> local_,wide_;
+    float reach_=0;
+public:
+    struct Bounds {float ax,az,x0,x1,z0,z1;};
+    template<class Box>
+    void Build(std::size_t count,Box box) {
+        blocks_={};local_.clear();wide_.clear();reach_=0;
+        if(count<64)return;
+        std::vector<std::array<float,3>> centers;
+        centers.reserve(count);local_.reserve(count);
+        for(std::size_t i=0;i<count;++i) {
+            const auto e=box(i);
+            const float x=.5f*(e.x0+e.x1),z=.5f*(e.z0+e.z1);
+            const float hx=.5f*(e.x1-e.x0),hz=.5f*(e.z1-e.z0);
+            const float u=e.ax*x-e.az*z,v=e.az*x+e.ax*z;
+            const float a=std::abs(e.ax),c=std::abs(e.az);
+            const float radius=(std::max)(a*hx+c*hz,c*hx+a*hz);
+            // A single large hall must not enlarge the search for the
+            // rest of the district. Allow for both coordinate transforms.
+            if(!(radius<=54.f && std::abs(u)<4.e6f && std::abs(v)<4.e6f)) {
+                wide_.push_back(i);continue;
+            }
+            reach_=(std::max)(reach_,radius+2.f);
+            centers.push_back({u,0,v});local_.push_back(i);
+        }
+        blocks_.Build(local_.size(),[&](std::size_t i){return centers[i].data();});
+    }
+    template<class Accept>
+    void Visit(std::size_t count,float x,float z,Accept accept) const noexcept {
+        if(count==local_.size()+wide_.size() &&
+           blocks_.Visit(local_.size(),x,z,reach_,[&](unsigned i){accept(local_[i]);})) {
+            for(auto i:wide_)accept(i);
+        } else for(std::size_t i=0;i<count;++i)accept(i);
     }
 };
 } // namespace crew::windflow

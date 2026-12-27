@@ -584,31 +584,8 @@ struct VentSolver::State {
     unsigned apertures=0,open=0;
     std::vector<Building> buildings;
     std::unordered_map<std::uint64_t,std::size_t> index;
-    LocalIndex blocks;
-    std::vector<std::size_t> local,wide;
-    float reach=0;
-    void IndexRooms() {
-        if(buildings.size()<64)return;
-        std::vector<std::array<float,3>> centers;
-        centers.reserve(buildings.size());local.reserve(buildings.size());
-        for(std::size_t i=0;i<buildings.size();++i) {
-            const auto& b=buildings[i];const auto& e=b.box;
-            const float x=.5f*(e.x0+e.x1),z=.5f*(e.z0+e.z1);
-            const float hx=.5f*(e.x1-e.x0),hz=.5f*(e.z1-e.z0);
-            const float u=b.ax*x-b.az*z,v=b.az*x+b.ax*z;
-            const float a=std::abs(b.ax),c=std::abs(b.az);
-            const float radius=(std::max)(a*hx+c*hz,c*hx+a*hz);
-            // Keep large halls on the exact path. A single airport
-            // terminal must not grow every downtown candidate search.
-            // The 2 m guard covers roundoff in both coordinate changes.
-            if(!(radius<=54.f && std::abs(u)<4.e6f && std::abs(v)<4.e6f)) {
-                wide.push_back(i);continue;
-            }
-            reach=(std::max)(reach,radius+2.f);
-            centers.push_back({u,0,v});local.push_back(i);
-        }
-        blocks.Build(local.size(),[&](std::size_t i){return centers[i].data();});
-    }
+    FootprintIndex blocks;
+    std::shared_ptr<const FootprintIndex> chamberIndex;
     Building* Lookup(std::uint64_t id) noexcept {
         auto it=index.find(id);
         return it==index.end() ? nullptr : &buildings[it->second];
@@ -642,12 +619,22 @@ struct VentSolver::State {
             if(!b.measured || b.zones.size()<2)continue;
             if(!planes)planes=std::make_shared<std::vector<Chamber>>();
             for(auto& r:b.zones) {
-                planes->push_back({b.ax,b.az,r.x0,r.x1,r.z0,r.z1,r.bottom,r.top});
+                planes->push_back({b.ax,b.az,r.x0,r.x1,r.z0,r.z1,r.bottom,r.top,r.volume});
                 r.chamber=static_cast<unsigned>(planes->size());
             }
         }
-        chambers=std::move(planes);
-        IndexRooms();
+        if(planes) {
+            auto cells=std::make_shared<FootprintIndex>();
+            cells->Build(planes->size(),[&](std::size_t i) {
+                const auto& r=(*planes)[i];
+                return FootprintIndex::Bounds{r.ax,r.az,r.x0,r.x1,r.z0,r.z1};
+            });
+            chamberIndex=std::move(cells);chambers=std::move(planes);
+        }
+        blocks.Build(buildings.size(),[&](std::size_t i) {
+            const auto& b=buildings[i];const auto& e=b.box;
+            return FootprintIndex::Bounds{b.ax,b.az,e.x0,e.x1,e.z0,e.z1};
+        });
         for(const auto& o:source->openings)if(o.open && Valid(o)) {
             auto* b=Lookup(o.building);
             Zone* room=b ? b->Find(o.center[0]-origin[0],o.center[1]-origin[1],o.center[2]-origin[2]) : nullptr;
@@ -679,9 +666,7 @@ struct VentSolver::State {
                 best=r;ordinal=i;
             }
         };
-        if(blocks.Visit(local.size(),q[0],q[2],reach,[&](unsigned i){consider(local[i]);})) {
-            for(auto i:wide)consider(i);
-        } else for(std::size_t i=0;i<buildings.size();++i)consider(i);
+        blocks.Visit(buildings.size(),q[0],q[2],consider);
         if(!best)return;
         const float r=(std::min)(f.radius,100.f);
         const float size=(std::min)(1.f,(best->top-best->bottom)/r);
@@ -701,7 +686,7 @@ VentSolver::~VentSolver()=default;
 VentSolver::VentSolver(VentSolver&&) noexcept=default;
 VentSolver& VentSolver::operator=(VentSolver&&) noexcept=default;
 void VentSolver::Step(const Input& input,const std::vector<float>& pressure,Snapshot& output) {
-    output.vents.clear();output.chambers.reset();
+    output.vents.clear();output.chambers.reset();output.chamberIndex.reset();output.roomAir.clear();
     auto& stats=output.stats;
     stats.apertures=stats.open=stats.flowing=0;
     stats.maxWindowSpeed=stats.maxImbalance=0.f;
@@ -719,7 +704,8 @@ void VentSolver::Step(const Input& input,const std::vector<float>& pressure,Snap
         state_=std::move(current);
     }
     auto& s=*state_;
-    s.time=input.seconds;output.chambers=s.chambers;
+    s.time=input.seconds;output.chambers=s.chambers;output.chamberIndex=s.chamberIndex;
+    if(s.chambers)output.roomAir.resize(s.chambers->size());
     stats.apertures=s.apertures;stats.open=s.open;
     output.vents.reserve(2ull*s.open);
     const float dt=std::isfinite(input.dt) ? std::clamp(input.dt,0.f,2.f) : 0.f;
@@ -737,6 +723,25 @@ void VentSolver::Step(const Input& input,const std::vector<float>& pressure,Snap
         if(b.passages.empty()) {
             for(auto& room:b.zones)Exchange(room,b.id,*output.grid,pressure,dt,output);
         } else s.network.Step(b,*output.grid,pressure,dt,output);
+        if(s.chambers)for(const auto& r:b.zones)if(r.chamber)
+            output.roomAir[r.chamber-1].heat=r.heat;
+    }
+    if(!s.chambers)return;
+    // Volume mean of velocity from the divergence theorem. For a mixed
+    // room the uniform expansion term has zero moment about the centroid.
+    // An interior door transfers one signed volume between its two rooms.
+    const auto accumulate=[&](unsigned slot,const Jet& jet,float sign) {
+        if(!slot)return;
+        const auto& r=(*s.chambers)[slot-1];auto& air=output.roomAir[slot-1];
+        const float u=.5f*(r.x0+r.x1),v=.5f*(r.z0+r.z1);
+        const float rate=sign*jet.speed*4.f*jet.halfWidth*jet.halfHeight/r.volume;
+        air.x+=rate*(jet.center[0]-(r.ax*u-r.az*v));
+        air.y+=rate*(jet.center[1]-.5f*(r.bottom+r.top));
+        air.z+=rate*(jet.center[2]-(r.az*u+r.ax*v));
+    };
+    for(const auto& vent:output.vents) {
+        accumulate(vent.negative,vent.jet,1.f);
+        accumulate(vent.positive,vent.jet,-1.f);
     }
 }
 } // namespace crew::windflow
