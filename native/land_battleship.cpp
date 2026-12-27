@@ -85,6 +85,9 @@ constexpr std::size_t kPhysics=0x20B2958,kCast=0x11A7EE0,kReset=0xFDF00,kCollect
 // owner + 0x60. The separate bind-pose load uses a shared identity matrix.
 constexpr std::size_t kPoseCalls[]={0x4C1265,0x4C4460,0x4C732D};
 constexpr std::size_t kPose=0x1100B90,kSkeleton=0x680;
+// Published once the actual live-pose call has been redirected. Other
+// redirects in this DLL use the same thunk format but own different sites.
+std::atomic<const unsigned char*> installedHullThunk{nullptr};
 constexpr std::size_t kBoneIndex=0x11002A0,kStride=0x110,kLocal=0x70,kWorld=0xB0;
 inline bool Ground(unsigned char* physics,const unsigned char* world,float x,float y,float z,float& height) noexcept {
     return landship::terrain::Ground(image,physics,world,x,y,z,height);
@@ -802,6 +805,16 @@ bool __fastcall MayStart(unsigned char* part) {
 }
 } // namespace
 
+// An install-time identity check for the crew plugin. No game calls and
+// no dereferences of the three candidate addresses. A different thunk
+// with even the same destination is not the one this module installed.
+extern "C" __declspec(dllexport) bool __cdecl EDF6LandBattleship_OwnsUpdateHullV1(
+    const void* site,const void* thunk,const void* target) noexcept {
+    const auto* installed=installedHullThunk.load(std::memory_order_acquire);
+    return installed && installed==thunk && site==image+kPoseCalls[2] &&
+           target==reinterpret_cast<const void*>(&UpdateHull);
+}
+
 // Called from the same simulation thread as the hull updates. Only copy
 // fresh transforms, indexed by landing lane even when a hull was destroyed.
 extern "C" __declspec(dllexport) void EDF6LandedFleetV1(float* out) {
@@ -864,8 +877,13 @@ extern "C" __declspec(dllexport) bool EDFMLAPI EML6_Load(PluginInfo* info) {
     edf::RedirectCall(image+kFriendPoint,image+kPointMatrix,reinterpret_cast<void*>(&DeckPoint),changed);
     for(auto call:kEmitCalls)edf::RedirectCall(image+call,image+kEmit,reinterpret_cast<void*>(&Emit),changed);
     for(const auto& hook:turret)edf::RedirectCall(image+hook.call,image+hook.target,hook.ours,changed);
-    for(const auto call:kPoseCalls)
-        edf::RedirectCall(image+call,image+kPose,call==kPoseCalls[0]?reinterpret_cast<void*>(&BeginHull):
+    for(const auto call:kPoseCalls) {
+        auto* const site=image+call;
+        edf::RedirectCall(site,image+kPose,call==kPoseCalls[0]?reinterpret_cast<void*>(&BeginHull):
                           call==kPoseCalls[2]?reinterpret_cast<void*>(&UpdateHull):reinterpret_cast<void*>(&PlaceHull),changed);
+        if(call==kPoseCalls[2] && changed)
+            installedHullThunk.store(reinterpret_cast<const unsigned char*>(reinterpret_cast<std::intptr_t>(site)+5+
+                                      edf::At<std::int32_t>(site,1)),std::memory_order_release);
+    }
     return true;
 }

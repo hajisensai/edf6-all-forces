@@ -114,6 +114,60 @@ void RegisterPose(unsigned char* c) noexcept {engine.Register(c,true);}
 bool Original(const CodeRange& r) noexcept {
     return edf::Readable(image+r.begin,r.end-r.begin) && Fnv1a64(image+r.begin,r.end-r.begin)==r.fnv;
 }
+// A live land-battleship installation can precede this plugin. Its
+// UpdateHull replaces exactly one adjacent call to the stock skeleton
+// update. A generic jump into that DLL is insufficient proof of identity.
+bool ExecutableIn(HMODULE module,const void* address) noexcept {
+    MEMORY_BASIC_INFORMATION page{};
+    return address && VirtualQuery(address,&page,sizeof(page))==sizeof(page) &&
+        page.State==MEM_COMMIT && page.Type==MEM_IMAGE && page.AllocationBase==module &&
+        !(page.Protect&PAGE_GUARD) &&
+        (page.Protect&(PAGE_EXECUTE|PAGE_EXECUTE_READ|PAGE_EXECUTE_READWRITE|PAGE_EXECUTE_WRITECOPY));
+}
+
+bool KnownHullPose(const unsigned char* site,const unsigned char* thunk) noexcept {
+    const auto fleet=GetModuleHandleW(L"EDF6LandBattleship.dll");
+    if(!fleet)return false;
+    using Owns=bool(__cdecl*)(const void*,const void*,const void*) noexcept;
+    const auto proof=reinterpret_cast<void*>(GetProcAddress(fleet,"EDF6LandBattleship_OwnsUpdateHullV1"));
+    if(!ExecutableIn(fleet,proof))return false;
+    MEMORY_BASIC_INFORMATION page{};
+    // common/memory.cpp AllocateNearThunk emits a private, sealed
+    // 12-byte mov rax,imm64 / jmp rax at the start of its own page.
+    if(!thunk || VirtualQuery(thunk,&page,sizeof(page))!=sizeof(page) || page.State!=MEM_COMMIT ||
+       page.Type!=MEM_PRIVATE || page.AllocationBase!=thunk || page.BaseAddress!=thunk ||
+       page.RegionSize<12 || page.Protect!=PAGE_EXECUTE_READ ||
+       thunk[0]!=0x48 || thunk[1]!=0xB8 || thunk[10]!=0xFF || thunk[11]!=0xE0)return false;
+    const auto target=edf::At<const void*>(thunk,2);
+    return ExecutableIn(fleet,target) && reinterpret_cast<Owns>(proof)(site,thunk,target);
+}
+
+bool FortressPathMatches() noexcept {
+    constexpr auto begin=kFortressPath.begin;
+    constexpr auto length=kFortressPath.end-begin;
+    if(!edf::Readable(image+begin,length))return false;
+    __try {
+        unsigned char code[length];
+        std::memcpy(code,image+begin,length);
+        const auto stock=[&](unsigned at,unsigned destination) noexcept {
+            return code[at-begin]==0xE8 &&
+                   edf::At<std::int32_t>(code,at-begin+1)==static_cast<std::int32_t>(destination-at-5);
+        };
+        if(!stock(kHullReadSite,kPhysicsToBones) || !stock(kImmediateFortress,kBonesToProxies) ||
+           !stock(kHullAfterSite,kHullAfterStock) || code[kHullPoseSite-begin]!=0xE8)return false;
+        if(!stock(kHullPoseSite,kHullPoseStock)) {
+            auto* const site=image+kHullPoseSite;
+            const auto relative=edf::At<std::int32_t>(code,kHullPoseSite-begin+1);
+            const auto* const thunk=reinterpret_cast<const unsigned char*>(reinterpret_cast<std::intptr_t>(site)+5+relative);
+            if(!KnownHullPose(site,thunk))return false;
+            // Restore only this verified rel32 in a local comparison
+            // buffer. Keep both live calls and hash the entire range.
+            constexpr auto rel=static_cast<std::int32_t>(kHullPoseStock-kHullPoseSite-5);
+            std::memcpy(code+(kHullPoseSite-begin+1),&rel,sizeof(rel));
+        }
+        return Fnv1a64(code,length)==kFortressPath.fnv;
+    } __except(EXCEPTION_EXECUTE_HANDLER) {return false;}
+}
 template<bool Attachment>
 void RegisterFortress(unsigned char* c) noexcept {
     if(engine.OnGameThread() && engine.open && !engine.inFlush) {
@@ -228,7 +282,7 @@ bool InstallObjectUpdateMultithread() noexcept {
         if(Original(kVehiclePath) && Matches(kImmediateVehicle,kVehicleTail,sizeof(kVehicleTail)))
             vehicleSync=edf::RedirectCall(image+kImmediateVehicle,image+kBonesToProxies,
                                          reinterpret_cast<void*>(&SyncContainer<true>),changed);
-        if(Original(kFortressPath))
+        if(FortressPathMatches())
             fortressSync=edf::RedirectCall(image+kImmediateFortress,image+kBonesToProxies,
                                           reinterpret_cast<void*>(&SyncContainer<false>),changed);
     }

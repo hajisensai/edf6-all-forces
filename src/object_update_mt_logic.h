@@ -77,6 +77,10 @@ constexpr unsigned kImmediateVehicle=0x62E82B,kImmediateFortress=0x4C7339,kNodeW
 constexpr unsigned char kVehicleTail[]{0xE9,0xD0,0xEF,0x0B,0x00};
 constexpr CodeRange kVehiclePath{0x62E7D0,0x62E830,0x17053D17CC926C04ull};
 constexpr CodeRange kFortressPath{0x4C7311,0x4C734A,0x804C905336EBE383ull};
+constexpr unsigned kHullPoseSite=0x4C732D,kHullPoseStock=0x1100B90;
+constexpr unsigned kHullReadSite=0x4C731D,kHullAfterSite=0x4C7345,kHullAfterStock=0x6C7700;
+static_assert(kHullReadSite+5<=kHullPoseSite && kHullPoseSite+5<=kImmediateFortress &&
+              kImmediateFortress+5<=kHullAfterSite && kHullAfterSite+5==kFortressPath.end);
 constexpr unsigned kRegisterInsect=0x4A985C; // InsectBase：call 0x6ED800（rcx = rdi+0xB10）
 constexpr unsigned kRegisterHuman=0x57584E;  // HumanBase：call 0x6ED800（rcx = rsi+0xD90）
 // 0x496B30 runs from HumanoidBase and detached HumanoidPartsBreak

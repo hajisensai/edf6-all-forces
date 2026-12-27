@@ -3324,11 +3324,18 @@ set_tests_properties(xm_car_build PROPERTIES SKIP_RETURN_CODE 77)
 add_executable(plugin_pair_load_test EXCLUDE_FROM_ALL tests/plugin_pair_load_test.cpp)
 target_include_directories(plugin_pair_load_test PRIVATE common third_party/EDFModLoader)
 target_compile_options(plugin_pair_load_test PRIVATE /W4 /WX /utf-8 /permissive-)
-add_dependencies(plugin_pair_load_test EDF6VehicleCrew EDF6AutoTurret)
+add_dependencies(plugin_pair_load_test EDF6VehicleCrew EDF6AutoTurret EDF6LandBattleship)
 add_dependencies(offline_checks plugin_pair_load_test)
 foreach(order crew-first turret-first)
   add_test(NAME plugin_pair_load_${order} COMMAND plugin_pair_load_test "$<TARGET_FILE:EDF6VehicleCrew>" "$<TARGET_FILE:EDF6AutoTurret>"
            "${CMAKE_CURRENT_BINARY_DIR}/test_scratch/plugin_pair_load_${order}" ${order})
+endforeach()
+# Real three-plugin installation on isolated, copy-on-write game images.
+# Use a separate process per order and per negative case. No game DllMain or frames.
+foreach(mode land-first crew-first old wrong-offset wrong-target wrong-hull wrong-proxy wrong-read wrong-neighbor clone)
+  add_test(NAME plugin_hull_load_${mode} COMMAND plugin_pair_load_test "$<TARGET_FILE:EDF6VehicleCrew>" "$<TARGET_FILE:EDF6AutoTurret>"
+           "${CMAKE_CURRENT_BINARY_DIR}/test_scratch/plugin_hull_load_${mode}" hull-${mode} "${EDF6_NATIVE_DLL}" "$<TARGET_FILE:EDF6LandBattleship>")
+  set_tests_properties(plugin_hull_load_${mode} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45 RESOURCE_LOCK edf6_plugin_install)
 endforeach()
 # EDF6VehicleCrew's EDF.dll fingerprints (src/profile_sigs.h) on a private EDF.dll mapping (tests/profile_native_test.cpp):
 # every row matches, every byte changed is refused by its table's check; the built plugin refuses each kSignatures row.
