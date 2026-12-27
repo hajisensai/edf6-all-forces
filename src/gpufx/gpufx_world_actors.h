@@ -3,6 +3,9 @@
 // per accepted bone; never turn the entire vehicle AABB into an opaque hull.
 #pragma once
 #include "gpufx_world_geometry.h"
+#if defined(_M_X64) || defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 
 namespace crew::gpufx::worldgeo {
 constexpr unsigned kActorRoots=rays::kSupplementSlots;
@@ -60,26 +63,91 @@ struct PoseSelection {
         for(unsigned i=0;i<count;++i)out.push_back(transforms[rows[i].slot]);
         for(unsigned i=0;i<extra;++i)out.push_back(primaries[missing[i]].actor);
     }
+    struct Geometry {
+        Vec3 mid,axes[3];
+        float lengths[3],d2;
+        bool Scalar(Vec3 eye,Vec3 root,const float* world,const float* half,const float* centre) noexcept {
+            const auto pos=Point(world+12);
+            if(!Finite(eye) || !Finite(root) || !Finite(pos) || !Finite(Point(half)) || !Finite(Point(centre)) ||
+               !(std::abs(world[15]-1.f)<.002f))return false;
+            mid=pos;
+            for(unsigned i=0;i<3;++i) {
+                if(!(half[i]>.0f) || !(std::abs(world[4*i+3])<.002f))return false;
+                const auto a=Point(world+4*i);
+                mid=mid+a*centre[i];
+                axes[i]=a*half[i];
+                const float n=Dot(axes[i],axes[i]);
+                if(!(n>.025f*.025f && n<120.f*120.f))return false;
+                lengths[i]=n;
+            }
+            d2=Distance2(mid,eye);
+            if(!(d2<=kActorReach*kActorReach) || !(Distance2(root,mid)<240.f*240.f))return false;
+            return true;
+        }
+#if defined(_M_X64) || defined(__SSE2__)
+        // Read exactly three values for a centre or extent. Only a
+        // complete matrix row has a fourth readable component.
+        static __m128 Load(Vec3 v) noexcept {return _mm_set_ps(0.f,v.z,v.y,v.x);}
+        static Vec3 FirstThree(__m128 v) noexcept {
+            alignas(16) float data[4];_mm_store_ps(data,v);return Point(data);
+        }
+        static __m128i NonFinite(__m128 v) noexcept {
+            const auto exponent=_mm_set1_epi32(0x7f800000);
+            return _mm_cmpeq_epi32(_mm_and_si128(_mm_castps_si128(v),exponent),exponent);
+        }
+        bool Packed(Vec3 eye,Vec3 root,const float* world,const float* half,const float* centre) noexcept {
+            const auto initial=_mm_loadu_ps(world+12),camera=Load(eye);
+            const auto bounds=_mm_or_si128(NonFinite(Load(Point(half))),NonFinite(Load(Point(centre))));
+            const auto actor=_mm_or_si128(NonFinite(camera),NonFinite(Load(root)));
+            if(_mm_movemask_epi8(_mm_or_si128(bounds,_mm_or_si128(actor,NonFinite(initial)))))return false;
+            if(!(half[0]>0.f && half[1]>0.f && half[2]>0.f) ||
+               !(std::abs(world[15]-1.f)<.002f) ||
+               !(std::abs(world[3])<.002f && std::abs(world[7])<.002f && std::abs(world[11])<.002f))
+                return false;
+            const auto xyz=_mm_castsi128_ps(_mm_set_epi32(0,-1,-1,-1));
+            const auto a=_mm_and_ps(_mm_loadu_ps(world),xyz);
+            const auto b=_mm_and_ps(_mm_loadu_ps(world+4),xyz);
+            const auto c=_mm_and_ps(_mm_loadu_ps(world+8),xyz);
+            const auto x=_mm_mul_ps(a,_mm_set1_ps(half[0]));
+            const auto y=_mm_mul_ps(b,_mm_set1_ps(half[1]));
+            const auto z=_mm_mul_ps(c,_mm_set1_ps(half[2]));
+            auto p=_mm_add_ps(initial,_mm_mul_ps(a,_mm_set1_ps(centre[0])));
+            p=_mm_add_ps(p,_mm_mul_ps(b,_mm_set1_ps(centre[1])));
+            p=_mm_add_ps(p,_mm_mul_ps(c,_mm_set1_ps(centre[2])));
+            // Each lane computes a separate dot product. Keep the
+            // scalar (x*x + y*y) + z*z order, including for the eye.
+            const auto delta=_mm_sub_ps(p,camera);
+            auto sx=_mm_mul_ps(x,x),sy=_mm_mul_ps(y,y),sz=_mm_mul_ps(z,z),sd=_mm_mul_ps(delta,delta);
+            _MM_TRANSPOSE4_PS(sx,sy,sz,sd);
+            const auto n=_mm_add_ps(_mm_add_ps(sx,sy),sz);
+            const auto valid=_mm_and_ps(_mm_cmpgt_ps(n,_mm_set1_ps(.025f*.025f)),_mm_cmplt_ps(n,_mm_set1_ps(120.f*120.f)));
+            if((_mm_movemask_ps(valid)&7)!=7)return false;
+            alignas(16) float squares[4];
+            _mm_store_ps(squares,n);
+            d2=squares[3];mid=FirstThree(p);
+            if(!(d2<=kActorReach*kActorReach) || !(Distance2(root,mid)<240.f*240.f))return false;
+            lengths[0]=squares[0];lengths[1]=squares[1];lengths[2]=squares[2];
+            axes[0]=FirstThree(x);axes[1]=FirstThree(y);axes[2]=FirstThree(z);
+            return true;
+        }
+#endif
+    };
     // Model-local centre and half lengths from the same box as 0x11005E0.
     // Reject singular, undersized, hidden and discontinuous poses. The
     // slight inset keeps skin on the source silhouette out of the proxy.
+    template<bool packed=true>
     bool Bone(Vec3 eye,Vec3 root,unsigned material,const float* world,const float* half,const float* centre) noexcept {
-        const auto pos=Point(world+12);
-        if(!Finite(eye) || !Finite(root) || !Finite(pos) || !Finite(Point(half)) || !Finite(Point(centre)) ||
-           !(std::abs(world[15]-1.f)<.002f))return false;
-        Vec3 mid=pos,axes[3]{};
-        float lengths[3]{};
-        for(unsigned i=0;i<3;++i) {
-            if(!(half[i]>.0f) || !(std::abs(world[4*i+3])<.002f))return false;
-            const auto a=Point(world+4*i);
-            mid=mid+a*centre[i];
-            axes[i]=a*half[i];
-            const float n=Dot(axes[i],axes[i]);
-            if(!(n>.025f*.025f && n<120.f*120.f))return false;
-            lengths[i]=n;
-        }
-        const float d2=Distance2(mid,eye);
-        if(!(d2<=kActorReach*kActorReach) || !(Distance2(root,mid)<240.f*240.f))return false;
+        Geometry shape;
+#if defined(_M_X64) || defined(__SSE2__)
+        const bool valid=packed ? shape.Packed(eye,root,world,half,centre) : shape.Scalar(eye,root,world,half,centre);
+#else
+        const bool valid=shape.Scalar(eye,root,world,half,centre);
+#endif
+        if(!valid)return false;
+        const auto& axes=shape.axes;
+        const auto& lengths=shape.lengths;
+        const auto& mid=shape.mid;
+        const float d2=shape.d2;
         const float volume=Dot(Cross(axes[0],axes[1]),axes[2]);
         if(!(volume*volume>.96f*lengths[0]*lengths[1]*lengths[2]))return false;
         const float size=lengths[0]+lengths[1]+lengths[2];

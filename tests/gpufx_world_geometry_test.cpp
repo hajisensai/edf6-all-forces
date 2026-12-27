@@ -394,6 +394,73 @@ void ActorsTest() {
     select.Clear();select.Publish(result);
     CHECK(result.empty() && !select.represented);
 }
+void PackedActors() {
+    using crew::gpufx::rays::Actor;
+    using crew::gpufx::rays::kRankedInstances;
+    static PoseSelection reference{},actual{};
+    Actors left,right;
+    constexpr float infinity=std::numeric_limits<float>::infinity();
+    auto submit=[&](Vec3 eye,Vec3 root,unsigned material,const float* matrix,const float* half,const float* centre) {
+        const auto accepted=reference.Bone<false>(eye,root,material,matrix,half,centre);
+        CHECK(actual.Bone(eye,root,material,matrix,half,centre)==accepted);
+    };
+    // Strict half-axis, affine, camera and root boundaries. The small
+    // arrays below deliberately contain just the three required floats.
+    float identity[]={1.f,0,0,0,0,1.f,0,0,0,0,1.f,0,0,0,50.f,1.f};
+    float extent[]{1.f,1.f,1.f},origin[3]{};
+    for(float v:{bad,infinity,-infinity,-0.f,.025f,std::nextafter(.025f,1.f),120.f,
+                 std::nextafter(120.f,0.f),.002f,240.f,420.f}) {
+        for(unsigned i=0;i<16;++i) {
+            const auto previous=identity[i];identity[i]=v;
+            submit({},{0,0,50},1,identity,extent,origin);
+            identity[i]=previous;
+        }
+        for(unsigned i=0;i<3;++i) {
+            extent[i]=v;submit({},{0,0,50},1,identity,extent,origin);extent[i]=1.f;
+            origin[i]=v;submit({},{0,0,50},1,identity,extent,origin);origin[i]=0.f;
+        }
+        submit({0,0,50.f-v},{0,0,50},1,identity,extent,origin);
+        submit({},{0,0,50.f-v},1,identity,extent,origin);
+    }
+    // Repeated views, origin shifts and enough competing bones to
+    // exercise heap replacement, ties and supplementary roots.
+    for(float shift:{0.f,65536.f,-131072.f})for(float eyeX:{-2.f,2.f}) {
+        reference.Clear();actual.Clear();
+        for(unsigned i=0;i<kActorRoots;++i) {
+            const Vec3 eye{shift+eyeX,3,shift},root{shift+float(i%5),5,shift+18.f+3.7f*i};
+            for(unsigned j=0;j<84;++j) {
+                // Native matrices may be unaligned. Keep data order
+                // and the source stride independent of the implementation.
+                alignas(16) float storage[17]{};
+                auto* matrix=storage+(j&1);
+                const auto axes=buildingmotion::Orientation({j*.21f,i*.03f,(i+j)*.017f});
+                Store(matrix,axes.x);Store(matrix+4,axes.y);Store(matrix+8,axes.z);
+                Store(matrix+12,root+Vec3{float(j%7),float(j%9)-4.f,float(j%5)});
+                matrix[15]=1.f;
+                float half[]{.11f+.02f*(j%12),.63f,.3f+.01f*i},centre[]{.125f,.5f,-.25f};
+                switch(j%10) {
+                    case 0:half[2]=0.f;break;
+                    case 1:matrix[3]=.002f;break;
+                    case 2:matrix[14]+=512.f;break;
+                    case 3:Store(matrix+4,axes.x);break;
+                    case 4:half[0]=bad;break;
+                    case 5:centre[2]=infinity;break;
+                }
+                submit(eye,root,i%4,matrix,half,centre);
+            }
+            reference.FinishActor();actual.FinishActor();
+        }
+        CHECK(actual.seen==reference.seen && actual.seen>kRankedInstances);
+        CHECK(actual.count==reference.count && actual.count==kRankedInstances);
+        CHECK(actual.represented==reference.represented && actual.represented==kActorRoots);
+        CHECK(!std::memcmp(reference.rows.data(),actual.rows.data(),actual.count*sizeof(PoseSelection::Row)));
+        CHECK(!std::memcmp(reference.transforms.data(),actual.transforms.data(),actual.count*sizeof(Actor)));
+        CHECK(!std::memcmp(reference.primaries.data(),actual.primaries.data(),actual.represented*sizeof(PoseSelection::Primary)));
+        reference.Publish(left);actual.Publish(right);
+        CHECK(left.size()>kRankedInstances && right.size()==left.size() &&
+              !std::memcmp(left.data(),right.data(),left.size()*sizeof(Actor)));
+    }
+}
 void StreamGround() {
     namespace sw=crew::streamworld;
     std::vector<std::uint16_t> samples(sw::kSamples*sw::kSamples,32000);
@@ -990,7 +1057,7 @@ void Capture() {
 }
 } // namespace
 int main() {
-    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();StreamGround();Ground();IndexedModel();IndexedRefinement();StaticPages();Bounded();ReadModelNames();Capture();
+    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();PackedActors();StreamGround();Ground();IndexedModel();IndexedRefinement();StaticPages();Bounded();ReadModelNames();Capture();
     std::printf("DXR world geometry: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;
 }
