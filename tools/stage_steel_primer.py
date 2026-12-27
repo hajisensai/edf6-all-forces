@@ -2,6 +2,7 @@
 
 python -B tools/stage_steel_primer.py --mods "D:/.../Mods-AllForces"
 python -B tools/stage_steel_primer.py --capture build/steel-ref12
+python -B tools/stage_steel_primer.py --motion build/steel-rig15
 The CLI prints hashes or matches slow sweeps to dead parts. The game-queue
 runner consumes stage(mods) and handles installation and restoration.
 """
@@ -190,13 +191,105 @@ def cast_evidence(lines, periods: set[int]) -> dict:
                 distinct_matched_parts=len(bodies), longest_match=longest)
 
 
-def capture(folder: Path) -> dict:
+def motion_evidence(lines, periods: set[int]) -> dict:
+    """Count observations, never infer a zero peak from an unobserved corpse.
+
+    PRIMERMOTION runs on the game thread before PERF160 closes that window.
+    PHYSTASK is flushed after the same marker and keeps the 16 longest jobs
+    of all kinds. Its durations bound missing jobs only with all 16 present.
+    """
+    pending, selected = [], []
+    seen, deaths, tasks = set(), {}, {}
+    period = None
+    for line in lines:
+        if '] PERF160 ' in line:
+            fields = dict(re.findall(r'(\w+)=(\S+)', line))
+            period = int(fields.get('period', -1))
+            if period in periods:
+                if period in seen:
+                    raise ValueError(f'duplicate measurement period {period}')
+                seen.add(period)
+                selected.extend(pending)
+                tasks[period] = (int(fields.get('hz', 0)), [])
+            pending = []
+            continue
+        if '] PERF ' not in line:
+            continue
+        kind, _, raw = line.split('] PERF ', 1)[1].partition(' ')
+        if kind not in ('PRIMERDEATH', 'PRIMERMOTION', 'PHYSTASK'):
+            continue
+        f = dict(re.findall(r'(\w+)=(\S+)', raw))
+        if kind == 'PHYSTASK':
+            if period in periods:
+                tasks[period][1].append((int(f['total']), int(f['end']) - int(f['begin'])))
+        elif kind == 'PRIMERDEATH':
+            ids = f['bodies'].split(',')
+            if f['parts'] == '8' and len(ids) == 8 and int(ids[0], 16) and int(ids[0], 16) & 0xffffff != 0xffffff:
+                key = f['owner'], f['mark'], ids[0]
+                deaths[key] = f['kind'] if key not in deaths else None
+                pending.append((key, None))
+        else:
+            key = f['owner'], f['mark'], f['first_body']
+            pending.append((key if key in deaths else None, f))
+    if seen != periods:
+        raise ValueError(f'missing measurement periods {sorted(periods - seen)}')
+
+    gaps = []
+    for number, (hz, jobs) in tasks.items():
+        if not jobs:
+            continue
+        total = jobs[0][0]
+        if len(jobs) != min(total, 16) or any(n != total or ticks < 0 for n, ticks in jobs):
+            raise ValueError(f'incomplete or inconsistent slow-job records in period {number}')
+        if total > len(jobs):
+            if hz <= 0:
+                raise ValueError(f'missing timer frequency in period {number}')
+            gaps.append(dict(period=number, unretained=total - len(jobs),
+                             upper_ms=1000 * min(ticks for _, ticks in jobs) / hz))
+    tracks, death_keys, unmatched = {}, set(), 0
+    for key, f in selected:
+        if f is None:
+            death_keys.add(key)
+        elif not deaths.get(key):
+            unmatched += 1
+        else:
+            age = int(f['age'])
+            samples = tracks.setdefault(key, {})
+            if age in samples:
+                raise ValueError(f'duplicate motion age {age} for {key}')
+            if not all(math.isfinite(float(f[name])) for name in ('speed', 'angular', 'span')):
+                raise ValueError(f'nonfinite motion sample for {key}')
+            samples[age] = f
+    by_kind, spins = {}, []
+    for key, samples in tracks.items():
+        kind = deaths[key]
+        row = by_kind.setdefault(kind, dict(tracked=0, at_0=0, at_180=0, at_900=0, fast=0, spin=0))
+        row['tracked'] += 1
+        for age in (0, 180, 900):
+            row[f'at_{age}'] += int(age in samples)
+        for name in ('speed', 'angular', 'span'):
+            field = 'sampled_max_' + name
+            row[field] = max(row.get(field, 0.), max(float(f[name]) for f in samples.values()))
+        for name, mask in (('fast', 1), ('spin', 2)):
+            first = next((age for age, f in sorted(samples.items()) if int(f['events']) & mask), None)
+            if first is not None:
+                row[name] += 1
+                if mask == 2:
+                    spins.append(dict(owner=key[0], mark=int(key[1]), first_body=key[2], age=first,
+                                      quality=int(samples[first]['quality']), xyz=samples[first]['xyz']))
+    return dict(tracked=len(tracks), observed_deaths=len(death_keys),
+                deaths_without_samples=len(death_keys - tracks.keys()), unmatched_samples=unmatched,
+                samples=sum(map(len, tracks.values())), by_kind=by_kind, first_spins=spins,
+                unretained_slow_jobs=gaps)
+
+
+def capture(folder: Path, *, motion=False) -> dict:
     report = json.loads((folder / 'budget160.json').read_text(encoding='utf-8'))
     periods = {row['period'] for row in report['windows']}
     if not periods:
         raise ValueError('no complete measurement periods')
     with (folder / 'vehiclecrew.log').open(encoding='utf-8', errors='replace') as log:
-        return cast_evidence(log, periods)
+        return motion_evidence(log, periods) if motion else cast_evidence(log, periods)
 
 
 if __name__ == '__main__':
@@ -204,10 +297,13 @@ if __name__ == '__main__':
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument('--mods', type=Path, help='active Mods or unmounted Mods-AllForces')
     action.add_argument('--capture', type=Path, help='completed Steel Tide benchmark folder')
+    action.add_argument('--motion', type=Path, help='sampled post-death motion in complete benchmark periods')
     action.add_argument('--frame-mods', type=Path, help='verify a separate, local-only Primer SHKT trial')
     args = parser.parse_args()
     if args.frame_mods:
         output = frame_hashes(args.frame_mods, stage_frame(args.frame_mods))
+    elif args.motion:
+        output = capture(args.motion, motion=True)
     else:
         output = capture(args.capture) if args.capture else hashes(args.mods, stage(args.mods))
     print(json.dumps(output, indent=2))

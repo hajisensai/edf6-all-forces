@@ -106,6 +106,29 @@ class Portable(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'duplicate FULLCAST'):
             stage.cast_evidence([*lines, cast], {8})
 
+    def test_motion_precedes_the_marker_but_slow_jobs_follow_it(self):
+        death = '[] PERF PRIMERDEATH owner=01234567 mark=7012 kind=centipede parts=8 bodies=300023F,2,3,4,5,6,7,8'
+        motion = ('[] PERF PRIMERMOTION owner=01234567 mark=7012 first_body=300023F age=53 events=2 '
+                  'quality=13 xyz=0,1,2 speed=157.59 angular=46.09 span=9.018')
+        mark = '[] PERF160 period=8 hz=10000000'
+        jobs = [f'[] PERF PHYSTASK begin=100 end={24100 + i} total=25' for i in range(16)]
+        lines = [death, '[] PERF160 period=7', motion, mark, *jobs, motion, '[] PERF160 period=9']
+        got = stage.motion_evidence(lines, {8})
+        self.assertEqual((got['tracked'], got['samples'], got['observed_deaths']), (1, 1, 0))
+        self.assertEqual(got['by_kind']['centipede']['sampled_max_angular'], 46.09)
+        self.assertEqual(got['by_kind']['centipede']['at_0'], 0)
+        self.assertEqual(got['first_spins'][0]['age'], 53)
+        self.assertEqual(got['unretained_slow_jobs'], [dict(period=8, unretained=9, upper_ms=2.4)])
+        with self.assertRaisesRegex(ValueError, 'incomplete or inconsistent'):
+            stage.motion_evidence([death, motion, mark, *jobs[:-1]], {8})
+        with self.assertRaisesRegex(ValueError, 'duplicate motion'):
+            stage.motion_evidence([death, motion, motion, mark], {8})
+        for before, after in [('01234567', '98765432'), ('7012', '7031'), ('300023F', '400023F')]:
+            got = stage.motion_evidence([death, motion.replace(before, after), mark], {8})
+            self.assertEqual((got['tracked'], got['unmatched_samples'], got['deaths_without_samples']), (0, 1, 1))
+        self.assertEqual(stage.motion_evidence([motion, death, mark], {8})['unmatched_samples'], 1)
+        self.assertEqual(stage.motion_evidence([death, death, motion, mark], {8})['tracked'], 0)
+
     def test_overlay_only_changes_the_embedded_mapping(self):
         jet = vc.JETS['edf6tr_centipede_mission']
         obj = {'xgs_scene_object_class': 'Vehicle506_Helicopter', 'mission_setup': [[], [jet.mark]],
