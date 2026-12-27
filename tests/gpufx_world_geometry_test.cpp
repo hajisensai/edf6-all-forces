@@ -233,6 +233,9 @@ void SplitViews() {
     primaryActor={&owner1,{0,0,0}};secondActor={&owner2,{3,0,0}};
     localWeather=std::make_unique<LocalWeather>();
     auto& w=*localWeather;
+    CHECK(LocalWeather::ReserveTriangles(0)==1024);
+    CHECK(LocalWeather::ReserveTriangles(19196)==21595);
+    CHECK(LocalWeather::ReserveTriangles(32000)==crew::gpufx::rays::kMaxExtra);
     w.Step(1.f,true);
     CHECK(w.count==1 && w.nearField[0].geometry && !w.nearField[1].geometry);
     const auto first=w.nearField[0].geometry;
@@ -262,29 +265,40 @@ void SplitViews() {
     CHECK(w.ambient.windows[0].jets[0].center[0]==-100.f && w.ambient.windows[1].jets[0].center[0]==100.f);
     w.Step(1.04f,true);
     CHECK(w.nearField[0].geometry->front().a[0]==-100.f && w.nearField[1].geometry->front().a[0]==100.f);
-    publishedWeather.count=2;
-    for(int i=0;i<2;++i)publishedWeather.mesh[i]=w.nearField[i].geometry;
-    for(int i=0;i<2;++i)publishedWeather.actors[i]=w.nearField[i].actors;
+    publishedWeather.Publish(&w);
+    CHECK(publishedWeather.count==2 && publishedWeather.mesh[1] && publishedWeather.actors[1]);
     publishedWeather.MoveOrigin(delta);
     CHECK(!publishedWeather.actors[0] && !publishedWeather.actors[1]);
     CHECK(!publishedWeather.mesh[0] && !publishedWeather.mesh[1]);
+    publishedWeather.Publish(&w);
+    const auto inFlightMesh=publishedWeather.mesh[1];
+    const auto inFlightPose=publishedWeather.actors[1];
     secondHere=false;w.Step(1.05f,true);
+    publishedWeather.Publish(&w);
+    CHECK(publishedWeather.count==1 && !publishedWeather.mesh[1] && !publishedWeather.actors[1]);
+    CHECK(inFlightMesh.use_count()==1 && inFlightMesh->front().a[0]==100.f);
+    CHECK(inFlightPose.use_count()==1 && inFlightPose->front().centre[0]==100.f);
     CHECK(!w.ambient.windows[1].jets.size());
     CHECK(!w.nearField[1].actors);
     CHECK(w.count==1 && !w.nearField[1].geometry && !w.nearField[1].focus.human);
     primaryHere=false;w.Step(1.06f,true);
     CHECK(!w.ambient.windows[0].jets.size() && !w.ambient.grid);
     CHECK(!w.count && !w.nearField[0].geometry && !w.nearField[0].focus.human);
+    publishedWeather.Publish(&w);
+    CHECK(!publishedWeather.count && !publishedWeather.mesh[0] && !publishedWeather.actors[0]);
     localWeather.reset();
+    publishedWeather.Publish(nullptr);
+    CHECK(!publishedWeather.count);
 }
 void ActorsTest() {
     using crew::gpufx::rays::Actor;
-    using crew::gpufx::rays::kMaxInstances;
+    using crew::gpufx::rays::kRankedInstances;
     PoseSelection select{};
     Actors result;
     float world[]{0.f,0.f,1.f,0.f,0.f,2.f,0.f,0.f,-1.f,0.f,0.f,0.f,40.f,12.f,32.f,1.f};
     float half[]{1.f,2.f,3.f},centre[]{1.f,2.f,3.f};
     CHECK(select.Bone({0,0,0},{40,12,32},1,world,half,centre));
+    select.FinishActor();
     select.Publish(result);
     CHECK(result.size()==1 && result[0].material==1);
     const auto& pose=result.front();
@@ -300,28 +314,83 @@ void ActorsTest() {
     half[1]=0;CHECK(!select.Bone({},{},0,world,half,centre));half[1]=1;
     world[8]=0;CHECK(!select.Bone({},{},0,world,half,centre));world[8]=-1.f;
     world[12]=bad;CHECK(!select.Bone({},{},0,world,half,centre));
-    CHECK(select.count==1);
+    select.FinishActor();
+    CHECK(select.count==1 && select.represented==1);
     select.Clear();
-    for(unsigned i=0;i<2*kMaxInstances;++i) {
+    for(unsigned i=0;i<2*kRankedInstances;++i) {
         Actor a{};a.centre[0]=float(i);select.Offer(a,float(i+1));
     }
     select.Publish(result);
-    CHECK(result.size()==kMaxInstances && select.seen==2*kMaxInstances);
-    std::array<bool,kMaxInstances> unique{};
+    CHECK(result.size()==kRankedInstances && select.seen==2*kRankedInstances);
+    std::array<bool,kRankedInstances> unique{};
     for(const auto& item:result) {
         const auto id=static_cast<unsigned>(item.centre[0]);
-        CHECK(id>=kMaxInstances && id<2*kMaxInstances);
-        if(id>=kMaxInstances && id<2*kMaxInstances)unique[id-kMaxInstances]=true;
+        CHECK(id>=kRankedInstances && id<2*kRankedInstances);
+        if(id>=kRankedInstances && id<2*kRankedInstances)unique[id-kRankedInstances]=true;
     }
     CHECK(std::all_of(unique.begin(),unique.end(),[](bool v){return v;}));
     select.Clear();
-    for(unsigned i=0;i<2*kMaxInstances;++i) {
+    for(unsigned i=0;i<2*kRankedInstances;++i) {
         Actor a{};a.material=i;select.Offer(a,1.f);
     }
     select.Publish(result);
-    CHECK(std::all_of(result.begin(),result.end(),[](const Actor& a){return a.material<kMaxInstances;}));
+    CHECK(std::all_of(result.begin(),result.end(),[](const Actor& a){return a.material<kRankedInstances;}));
+    // At this camera a single near machine could fill every slot.
+    // Its largest plate and all high-coverage limbs must survive when
+    // the remaining (distant) characters join, including their torsos.
+    select.Clear();
+    float rig[]{1.f,0,0,0,0,1.f,0,0,0,0,1.f,0,0,0,50.f,1.f};
+    float offset[]{0,0,0};
+    for(unsigned i=0;i<kRankedInstances;++i) {
+        const float radius=i==kRankedInstances-1 ? 10.f : 1.f+.001f*i;
+        const float box[]{radius,radius,radius};
+        CHECK(select.Bone({},{0,0,50},1,rig,box,offset));
+    }
+    select.FinishActor();
+    Actors before;
+    select.Publish(before);
+    for(unsigned i=1;i<kActorRoots;++i) {
+        rig[12]=float(i);rig[14]=240.f;
+        for(float radius:{.05f,.4f,.12f}) {
+            const float box[]{radius,radius,radius};
+            CHECK(select.Bone({},{float(i),0,240},2,rig,box,offset));
+        }
+        select.FinishActor();
+    }
+    select.Publish(result);
+    CHECK(result.size()==kRankedInstances+kActorRoots-1 && select.represented==kActorRoots);
+    CHECK(before.size()==kRankedInstances && result.size()>=before.size() &&
+          !std::memcmp(result.data(),before.data(),before.size()*sizeof(Actor)));
+    CHECK(select.seen==kRankedInstances+3*(kActorRoots-1));
+    std::array<bool,kActorRoots> roots{};
+    unsigned major=0;
+    for(const auto& a:result) {
+        if(a.material==1) {
+            if(Close(a.axis[0][0],8.3f))roots[0]=true;
+            CHECK(a.axis[0][0]>=.83f);
+            ++major;
+        } else {
+            const unsigned root=static_cast<unsigned>(a.centre[0]);
+            CHECK(root<kActorRoots && Close(a.axis[0][0],.72f*.4f));
+            if(root<kActorRoots)roots[root]=true;
+        }
+    }
+    CHECK(std::all_of(roots.begin(),roots.end(),[](bool included){return included;}));
+    CHECK(major==kRankedInstances);
+    // Equal scores use the original submission ordinal. The first
+    // distant root wins an ordinary slot and needs no supplement.
+    select.Clear();
+    rig[12]=0.f;rig[14]=50.f;
+    for(unsigned i=0;i<kRankedInstances+1;++i) {
+        const float box[]{1.f,1.f,1.f};
+        CHECK(select.Bone({},{0,0,50},i<kRankedInstances-1 ? 0u : i,rig,box,offset));
+        if(i>=kRankedInstances-2)select.FinishActor();
+    }
+    select.Publish(result);
+    CHECK(result.size()==kRankedInstances+1 && result.back().material==kRankedInstances);
+    CHECK(std::count_if(result.begin(),result.end(),[](const Actor& a){return a.material==kRankedInstances-1;})==1);
     select.Clear();select.Publish(result);
-    CHECK(result.empty());
+    CHECK(result.empty() && !select.represented);
 }
 void StreamGround() {
     namespace sw=crew::streamworld;

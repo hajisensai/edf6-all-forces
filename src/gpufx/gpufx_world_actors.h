@@ -5,6 +5,7 @@
 #include "gpufx_world_geometry.h"
 
 namespace crew::gpufx::worldgeo {
+constexpr unsigned kActorRoots=rays::kSupplementSlots;
 struct PoseSelection {
     struct Row {
         float importance;
@@ -16,10 +17,13 @@ struct PoseSelection {
             return importance!=b.importance ? importance>b.importance : ordinal<b.ordinal;
         }
     };
-    std::array<Row,rays::kMaxInstances> rows;
-    std::array<rays::Actor,rays::kMaxInstances> transforms;
-    unsigned count=0,seen=0;
-    void Clear() noexcept {count=seen=0;}
+    std::array<Row,rays::kRankedInstances> rows;
+    std::array<rays::Actor,rays::kRankedInstances> transforms;
+    unsigned count=0,seen=0,represented=0;
+    struct Primary {Row rank; rays::Actor actor;};
+    std::array<Primary,kActorRoots> primaries;
+    float best=0.f;
+    void Clear() noexcept {count=seen=represented=0;best=0.f;}
     rays::Actor* Allocate(float importance) noexcept {
         if(!(importance>0) || !std::isfinite(importance))return nullptr;
         Row row{importance,seen++,count};
@@ -38,9 +42,23 @@ struct PoseSelection {
     void Offer(const rays::Actor& actor,float importance) noexcept {
         if(auto* slot=Allocate(importance))*slot=actor;
     }
+    void FinishActor() noexcept {
+        if(best>0.f)++represented;
+        best=0.f;
+    }
     void Publish(Actors& out) const {
-        out.resize(count);
-        for(unsigned i=0;i<count;++i)out[i]=transforms[rows[i].slot];
+        // The heap root is the last included rank. If the strongest
+        // bone lost to that cutoff (ordinal breaks ties), no part of
+        // the actor survived. Append only those missing roots and keep
+        // every original instance, including the original ordering.
+        std::array<unsigned,kActorRoots> missing;
+        unsigned extra=0;
+        if(count==rows.size())for(unsigned i=0;i<represented;++i)
+            if(rows[0]<primaries[i].rank)missing[extra++]=i;
+        out.clear();
+        out.reserve(count+extra);
+        for(unsigned i=0;i<count;++i)out.push_back(transforms[rows[i].slot]);
+        for(unsigned i=0;i<extra;++i)out.push_back(primaries[missing[i]].actor);
     }
     // Model-local centre and half lengths from the same box as 0x11005E0.
     // Reject singular, undersized, hidden and discontinuous poses. The
@@ -68,13 +86,20 @@ struct PoseSelection {
         if(d2<=size+.09f)return false; // the eye must be outside the enclosing sphere
         const float area=std::sqrt(lengths[0]*lengths[1]+lengths[0]*lengths[2]+lengths[1]*lengths[2]);
         if(area<.001f)return false;
-        auto* selected=Allocate(area/(1.f+d2));
-        if(!selected)return true;
-        auto& actor=*selected;
+        const float score=area/(1.f+d2);
+        const bool strongest=score>best && represented<kActorRoots;
+        auto* selected=Allocate(score);
+        if(!selected && !strongest)return true;
+        auto& actor=selected ? *selected : primaries[represented].actor;
         actor.material=material;
         Store(actor.centre,mid);
         const float inset=material==1 ? .83f : .72f;
         for(unsigned i=0;i<3;++i)Store(actor.axis[i],axes[i]*inset);
+        if(strongest) {
+            best=score;
+            primaries[represented].rank={score,seen-1,0};
+            if(selected)primaries[represented].actor=*selected;
+        }
         return true;
     }
 };

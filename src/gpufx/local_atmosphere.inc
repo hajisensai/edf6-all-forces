@@ -34,6 +34,11 @@ struct LocalWeather {
     void Broken(const float* p) noexcept {
         for(auto& e:nearField){e.survey.Invalidate(p,24.f);e.rebuilt=-1;}
     }
+    // A warm static survey usually has the same size as its predecessor.
+    // Avoid repeatedly copying the whole mesh during geometric growth.
+    static constexpr std::size_t ReserveTriangles(std::size_t last) noexcept {
+        return (std::min<std::size_t>)(rays::kMaxExtra,(std::max<std::size_t>)(1024,last+last/8));
+    }
     void Step(float now,bool rayTracing) {
         auto& first=nearField[0];
         const auto* primary=PlayerHuman();
@@ -67,7 +72,7 @@ struct LocalWeather {
             else e.survey.Clear();
             const bool rebuild=rayTracing && (now-e.rebuilt>=.2f || now<e.rebuilt || !e.geometry);
             auto mesh=rebuild ? std::make_shared<Occluders>() : nullptr;
-            if(mesh)mesh->reserve(1024);
+            if(mesh)mesh->reserve(ReserveTriangles(e.geometry ? e.geometry->size() : 0));
             windflow::runtime::View(e.pos,i,ambient);
             const auto velocity=FlightWind(e.pos);
             const float flow[3]{velocity.x,velocity.y,velocity.z};
@@ -96,6 +101,22 @@ struct WeatherFrame {
     std::shared_ptr<const Occluders> mesh[boundary::kViews];
     std::shared_ptr<const worldgeo::Actors> actors[boundary::kViews];
     unsigned count=0;
+    void Publish(const LocalWeather* local) {
+        const unsigned next=local ? local->count : 0u;
+        if(next)ambient=local->ambient;
+        else ambient={};
+        for(unsigned i=0;i<next;++i) {
+            field[i]=local->nearField[i].mask;
+            mesh[i]=local->nearField[i].geometry;
+            actors[i]=local->nearField[i].actors;
+        }
+        // Drop the producer references as soon as a split view leaves.
+        // In-flight draws retain their own shared snapshots.
+        for(unsigned i=next;i<count;++i) {
+            field[i]={};mesh[i].reset();actors[i].reset();
+        }
+        count=next;
+    }
     void MoveOrigin(const float* delta) noexcept {
         ambient.MoveOrigin(delta);
         for(unsigned i=0;i<count;++i){field[i].MoveOrigin(delta);mesh[i].reset();actors[i].reset();}

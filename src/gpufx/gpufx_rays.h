@@ -26,7 +26,10 @@ using Snapshot=std::shared_ptr<const std::vector<Triangle>>;
 // Local-space oriented bounds from the active skeleton. One immutable
 // unit BLAS supports every bone and every frame. Neither native handles
 // nor game addresses cross to the render thread.
-constexpr unsigned kMaxInstances=1024;
+// Preserve the entire original ranking. At most one extra instance is
+// needed for each otherwise absent root. Only actual instances are built.
+constexpr unsigned kRankedInstances=1024,kSupplementSlots=96;
+constexpr unsigned kMaxInstances=kRankedInstances+kSupplementSlots;
 struct Actor {
     float axis[3][3]{};             // three half axes in local world space
     float centre[3]{};

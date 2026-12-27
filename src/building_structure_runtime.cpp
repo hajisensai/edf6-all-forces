@@ -1283,14 +1283,13 @@ void gpufx::worldgeo::CollectActors(const float* position,Actors& result) {
     if(bodies.empty() || !Finite(eye))return;
     // The ceiling bounds tick cost in pathological crowds. Densest views
     // retain the highest projected coverage, with no directional culling.
-    constexpr unsigned maxRoots=96;
-    PoseCandidate rows[maxRoots];
+    PoseCandidate rows[kActorRoots];
     unsigned count=0,order=0;
     for(const auto& b:bodies) {
         PoseCandidate c{};
         if(b.player || !RayCandidate(b.object,eye,c))continue;
         c.order=order++;
-        if(count==maxRoots) {
+        if(count==kActorRoots) {
             if(!(c<rows[0]))continue;
             std::pop_heap(rows,rows+count);--count;
         }
@@ -1301,9 +1300,22 @@ void gpufx::worldgeo::CollectActors(const float* position,Actors& result) {
     std::sort_heap(rows,rows+count);
     static PoseSelection selection; // single simulation writer; copied values only
     selection.Clear();
-    unsigned budget=8192;
-    for(unsigned i=0;i<count && budget;++i)RayBones(rows[i],eye,selection,budget);
+    constexpr unsigned maxBones=8192;
+    unsigned budget=maxBones,scanned=0;
+    while(scanned<count && budget) {
+        RayBones(rows[scanned++],eye,selection,budget);
+        selection.FinishActor();
+    }
     selection.Publish(result);
+    if(Cfg().debug) {
+        static ULONGLONG last=0;
+        const auto now=GameMs();
+        if(!last || now<last || now-last>=5000) {
+            last=now;
+            Log("GPUFX DXR actors candidates=%u scanned=%u represented=%u bones=%u valid=%u instances=%zu supplements=%zu",
+                order,scanned,selection.represented,maxBones-budget,selection.seen,result.size(),result.size()-selection.count);
+        }
+    }
 }
 
 void gpufx::worldgeo::Append(const float* eye,Mesh& out) noexcept {

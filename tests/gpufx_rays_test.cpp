@@ -1,6 +1,7 @@
 // A real inline-ray integration test. The occluder behind the camera cannot
 // appear in scene depth. Only the hardware traversal can find it.
 #include "gpufx/gpufx_rays.h"
+#include "gpufx/gpufx_world_actors.h"
 #include <Windows.h>
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -57,7 +58,7 @@ struct Runner {
         camera.additional=count;
         return gpu.Trace(camera,extra,false,actors,instances,snapshot) && gpu.Result() && gpu.Input();
     }
-    bool pixel(float* out) {
+    bool pixel(float* out,std::vector<unsigned short>* shadow=nullptr) {
         if(!gpu.Result())return false;
         ComPtr<ID3D11Resource> texture;
         gpu.Result()->GetResource(&texture);
@@ -73,8 +74,57 @@ struct Runner {
         if(FAILED(c->Map(read.Get(),0,D3D11_MAP_READ,0,&data)))return false;
         const auto* center=reinterpret_cast<const unsigned short*>(static_cast<unsigned char*>(data.pData)+kHeight/2*data.RowPitch)+kWidth/2*4;
         for(int j=0;j<4;++j)out[j]=Half(center[j]);
+        if(shadow) {
+            shadow->resize(kWidth*kHeight);
+            for(unsigned y=0;y<kHeight;++y) {
+                const auto* row=reinterpret_cast<const unsigned short*>(static_cast<unsigned char*>(data.pData)+y*data.RowPitch);
+                for(unsigned x=0;x<kWidth;++x)(*shadow)[y*kWidth+x]=row[x*4+3];
+            }
+        }
         c->Unmap(read.Get(),0);
         return true;
+    }
+    bool denseShadow() {
+        using namespace crew::gpufx::worldgeo;
+        PoseSelection selection{};
+        Actors initial,complete;
+        float matrix[]{1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
+        const float offset[3]{};
+        // A machine with 32 x 32 independent plates behind the camera.
+        // Removing even one to make room for the distant crowd can leak
+        // sunlight through its silhouette.
+        for(unsigned i=0;i<kRankedInstances;++i) {
+            matrix[12]=9.f+(float(i%32)-15.5f)*.315f;
+            matrix[13]=(float(i/32)-15.5f)*.315f;
+            matrix[14]=2.f;
+            const float plate[]{.195f,.195f,.16f};
+            if(!selection.Bone({},{9,0,2},1,matrix,plate,offset))return false;
+        }
+        selection.FinishActor();
+        selection.Publish(initial);
+        for(unsigned i=0;i+1<kActorRoots;++i) {
+            matrix[12]=120.f+((i%2) ? 1.f : -1.f)*(6.f+float(i/2%6)*1.55f);
+            matrix[13]=(float(i/12)-3.5f)*2.f;
+            matrix[14]=150.f;
+            const float half[]{.65f,.95f,.65f};
+            if(!selection.Bone({},{120,0,150},2,matrix,half,offset))return false;
+            selection.FinishActor();
+        }
+        selection.Publish(complete);
+        if(initial.size()!=kRankedInstances || complete.size()!=kRankedInstances+kActorRoots-1)return false;
+        float at[4]{};
+        std::vector<unsigned short> before,after;
+        if(!render(nullptr,0,10.f,initial.data(),static_cast<unsigned>(initial.size())) || !pixel(at,&before) ||
+           !render(nullptr,0,10.f,complete.data(),static_cast<unsigned>(complete.size())) || !pixel(at,&after))return false;
+        unsigned dark=0,gained=0,lost=0;
+        for(std::size_t i=0;i<before.size();++i) {
+            dark+=before[i]>0;
+            gained+=after[i]>before[i];
+            lost+=after[i]<before[i];
+        }
+        std::printf("DXR crowd: %zu -> %zu instances, %u shaded pixels, gained %u, lost %u\n",
+            initial.size(),complete.size(),dark,gained,lost);
+        return dark && gained && !lost;
     }
     bool screenMaterial(bool foreignCentre,float* result) {
         auto* rt=gpu.Prepare(c.Get());
@@ -138,6 +188,7 @@ struct Runner {
         crowd.back().centre[0]=600.f;
         if(!render(nullptr,0,10.f,crowd.data(),kMaxInstances) || !pixel(verify) || verify[3]!=clear[3])return 22;
         std::printf("DXR: last of %u instances shadow %.5f, moved %.5f\n",kMaxInstances,actorShadow,verify[3]);
+        if(!denseShadow())return 25;
         camera.environment[3]=1.f;
         float covered[4]{};
         if(!render(box,2) || !pixel(covered) || covered[0]!=blocked[0])return 9;
