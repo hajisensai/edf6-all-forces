@@ -81,7 +81,12 @@ private:
     unsigned domains_=0;
     ComPtr<ID3D11Buffer> walls_,openings_;
     ComPtr<ID3D11ShaderResourceView> openingsSrv_;
-    std::vector<windflow::Jet> bins_[2][128];
+    // Ranges refer to the current frame's immutable jet array by index.
+    // Keep only integer spans between bucketing and the contiguous upload.
+    struct WindowRun {std::uint32_t first,count;};
+    struct WindowTile {std::vector<WindowRun> runs;std::uint32_t size=0;};
+    WindowTile bins_[2][128];
+    static bool BinWindows(WindowTile (&bins)[128],const windflow::Ventilation& vents,const float* origin);
     UINT openingCapacity_=0;
     struct Readback {ComPtr<ID3D11Buffer> staging;AirReading reading;};
     Readback ears_[4];

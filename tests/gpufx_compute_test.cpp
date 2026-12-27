@@ -215,14 +215,31 @@ void WorldWind(ID3D11Device* device,ID3D11DeviceContext* context,pD3DCompile com
     CHECK(carried.rows[0].sample[3]==0.f && carried.rows[1].sample[3]>3.f);
     ducts.wind[0]=0.f;
     for(auto& wall:ducts.walls){wall.count=0;std::fill_n(wall.bits,512,0u);}
-    // Two domains. Only the last opening in the crowded domain injects air.
-    // A solid wall one cell behind the opening may not receive injected heat.
-    ducts.ambient.grid.reset();ducts.sources={};
+    // A crowded workgroup must consume every real jet, not only the
+    // first chunk. Each pair cancels exactly except the last hot jet.
+    // With all 4097 active, the expected residual is 3 / 4097 K.
+    ducts.ambient.grid.reset();ducts.sources={};ducts.clear=true;
+    auto& crowd=ducts.ambient.windows[1].jets;
+    Jet stream{};
+    stream.center[0]=100.f;stream.normal[0]=1.f;stream.speed=6.f;
+    stream.halfWidth=stream.halfHeight=1.5f;stream.heat=5.f;stream.reach=8.f;
+    crowd.assign(4097,stream);
+    for(std::size_t n=1;n<crowd.size();n+=2){crowd[n].speed=-6.f;crowd[n].heat=-5.f;}
+    crowd.back().heat=10.f;
+    const auto mixed=sample();
+    CHECK(mixed.count==2 && mixed.rows[0].sample[3]==0.f &&
+          std::abs(mixed.rows[1].sample[3]-3.f/4097.f)<.000001f);
+    std::printf("4097 active jets, residual %.8f K (expected %.8f)\n",
+                double(mixed.rows[1].sample[3]),3./4097.);
+    // Gaps in the source list must also end an upload run. Only the
+    // last opening in this domain reaches the listening cell.
+    for(auto& j:crowd)j.center[2]=8.f;
+    for(std::size_t n=0;n<193;n+=3)crowd[n].speed=0.f;
     for(int i=0;i<2;++i) {
         auto& vents=ducts.ambient.windows[i];
         vents.jets.resize(i ? 193 : 1);
         auto& j=vents.jets.back();
-        j.center[0]=float(i*100);j.normal[0]=1.f;
+        j.center[0]=float(i*100);j.center[2]=0.f;j.normal[0]=1.f;
         j.halfWidth=j.halfHeight=1.5f;j.reach=8.f;
         j.speed=i ? -6.f : 6.f;j.heat=i ? -5.f : 12.f;
         for(int y=0;y<16;++y)for(int z=0;z<32;++z)

@@ -712,12 +712,30 @@ struct BoundaryConstants {
 static_assert(sizeof(BoundaryConstants)==2*2064+32*16+128*16,"HLSL Boundaries b3 layout");
 static_assert(windflow::kWindRegions==6 && sizeof(SimConstants)==1296+6*32 && sizeof(ViewConstants)==112 && sizeof(SortConstants)==16,"constant buffer sizes");
 
+constexpr int kRecordChunk=8192;
+// CsSimulate's group: each thread loads at most one disturber into groupshared Shared[MOSTDISTURBERS] (both handed to
+// the HLSL as macros from here), so every disturber must have its thread, and Shared must fit cs_5_0's 32 KB.
+static_assert(kMostDisturbers<=kSimGroup,"CsSimulate loads one disturber a thread");
+static_assert(kMostDisturbers*sizeof(Disturber)<=32768,"groupshared Shared[] within cs_5_0's 32 KB");
+
+template<class T> bool Upload(ID3D11DeviceContext* c,ID3D11Buffer* b,const T& v) noexcept {
+    D3D11_MAPPED_SUBRESOURCE m{};
+    if(FAILED(c->Map(b,0,D3D11_MAP_WRITE_DISCARD,0,&m)))return false;
+    std::memcpy(m.pData,&v,sizeof(v));
+    c->Unmap(b,0);
+    return true;
+}
+UINT Groups(int n,int per) noexcept { return static_cast<UINT>((n+per-1)/per); }
+
+}  // namespace
+
 // Each workgroup reads a contiguous range. Reuse the bucket allocations
 // between steps and keep the insertion order for reproducible mixing.
-void BinWindows(std::vector<windflow::Jet> (&bins)[128],const windflow::Ventilation& vents,
-                const float* origin) {
-    for(auto& bin:bins)bin.clear();
-    for(const auto& jet:vents.jets) {
+bool ComputeSim::BinWindows(WindowTile (&bins)[128],const windflow::Ventilation& vents,const float* origin) {
+    for(auto& bin:bins){bin.runs.clear();bin.size=0;}
+    if(vents.jets.size()>UINT_MAX)return false;
+    for(UINT index=0;index<vents.jets.size();++index) {
+        const auto& jet=vents.jets[index];
         const float nx=jet.normal[0],nz=jet.normal[2];
         const float norm=nx*nx+nz*nz;
         if(!(norm>.99f && norm<1.01f && std::abs(jet.normal[1])<.01f &&
@@ -738,26 +756,16 @@ void BinWindows(std::vector<windflow::Jet> (&bins)[128],const windflow::Ventilat
             hi[j]=static_cast<unsigned>(std::clamp(c+radius[j],0.f,last))/tile[j];
         }
         if(outside)continue;
-        for(unsigned z=lo[2];z<=hi[2];++z)for(unsigned y=lo[1];y<=hi[1];++y)for(unsigned x=lo[0];x<=hi[0];++x)
-            bins[x+4*(y+4*z)].push_back(jet);
+        for(unsigned z=lo[2];z<=hi[2];++z)for(unsigned y=lo[1];y<=hi[1];++y)for(unsigned x=lo[0];x<=hi[0];++x) {
+            auto& bin=bins[x+4*(y+4*z)];
+            if(!bin.runs.empty() && bin.runs.back().first+bin.runs.back().count==index)
+                ++bin.runs.back().count;
+            else bin.runs.push_back({index,1});
+            ++bin.size;
+        }
     }
-}
-constexpr int kRecordChunk=8192;
-// CsSimulate's group: each thread loads at most one disturber into groupshared Shared[MOSTDISTURBERS] (both handed to
-// the HLSL as macros from here), so every disturber must have its thread, and Shared must fit cs_5_0's 32 KB.
-static_assert(kMostDisturbers<=kSimGroup,"CsSimulate loads one disturber a thread");
-static_assert(kMostDisturbers*sizeof(Disturber)<=32768,"groupshared Shared[] within cs_5_0's 32 KB");
-
-template<class T> bool Upload(ID3D11DeviceContext* c,ID3D11Buffer* b,const T& v) noexcept {
-    D3D11_MAPPED_SUBRESOURCE m{};
-    if(FAILED(c->Map(b,0,D3D11_MAP_WRITE_DISCARD,0,&m)))return false;
-    std::memcpy(m.pData,&v,sizeof(v));
-    c->Unmap(b,0);
     return true;
 }
-UINT Groups(int n,int per) noexcept { return static_cast<UINT>((n+per-1)/per); }
-
-}  // namespace
 
 bool ComputeSim::Init(ID3D11Device* device,CompileFn compile) noexcept {
     // Tried once a device, as the Renderer is made once a device: another device (the old one lost, the game's made
@@ -1079,10 +1087,11 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
                 const float bottom=eye ? k.second[1] : k.origin[1];
                 for(unsigned y=0;y<boundary::kHeight;++y)
                     environment.layers[eye][y]=atmo::LayerAt(bottom+float(y)-f.ambient.moved[1]+datum);
-                try {BinWindows(bins_[eye],f.ambient.windows[eye],eye ? k.second : k.origin);}
-                catch(...) {return fail();}
+                try {
+                    if(!BinWindows(bins_[eye],f.ambient.windows[eye],eye ? k.second : k.origin))return fail();
+                } catch(...) {return fail();}
                 for(unsigned tile=0;tile<128;++tile) {
-                    const auto n=bins_[eye][tile].size();
+                    const auto n=bins_[eye][tile].size;
                     if(n>UINT_MAX/sizeof(windflow::Jet)-used)return fail();
                     environment.ranges[eye][tile][0]=used;
                     used+=static_cast<UINT>(n);
@@ -1107,9 +1116,12 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
                 D3D11_MAPPED_SUBRESOURCE m{};
                 if(FAILED(c->Map(openings_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&m)))return fail();
                 auto* dest=static_cast<windflow::Jet*>(m.pData);
-                for(unsigned eye=0;eye<fields;++eye)for(const auto& bin:bins_[eye])if(!bin.empty()) {
-                    std::memcpy(dest,bin.data(),bin.size()*sizeof(*dest));
-                    dest+=bin.size();
+                for(unsigned eye=0;eye<fields;++eye) {
+                    const auto* src=f.ambient.windows[eye].jets.data();
+                    for(const auto& bin:bins_[eye])for(const auto& run:bin.runs) {
+                        std::memcpy(dest,src+run.first,run.count*sizeof(*dest));
+                        dest+=run.count;
+                    }
                 }
                 c->Unmap(openings_.Get(),0);
             }
