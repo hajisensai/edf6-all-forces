@@ -1,0 +1,273 @@
+// No game code is executed. With a DLL path, read just the original
+// compute programs from its PE data and compare DX11 to native DX12.
+#include "gpufx/gpufx_post12.h"
+#include "gpufx/dx12_device.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <vector>
+
+namespace {
+using namespace crew::post12;
+using Microsoft::WRL::ComPtr;
+int failures=0;
+#define CHECK(x) do {if(!(x)){std::printf("FAIL line %d: %s\n",__LINE__,#x);++failures;}} while(0)
+#define HR(x) do {const HRESULT hr_=(x);if(FAILED(hr_)){std::printf("FAIL line %d: %s %08lX\n",__LINE__,#x,hr_);return false;}} while(0)
+constexpr auto hdr=DXGI_FORMAT_R16G16B16A16_FLOAT;
+constexpr Settings fixture{{{.5f,.25f,4.f,.7f},{1.f,.25f,5.f,.4f}},8.f,{.5f,.7f,.08f,1.f}};
+
+struct Original {
+    Programs code;
+    std::vector<unsigned char> bytes[kKernels];
+    bool Open(const char* path) {
+        std::ifstream f(path,std::ios::binary);
+        if(!f)return false;
+        auto get=[&](std::size_t start,void* target,std::size_t length) {
+            return bool(f.seekg(std::streamoff(start)).read(static_cast<char*>(target),std::streamsize(length)));
+        };
+        IMAGE_DOS_HEADER dos{};
+        IMAGE_NT_HEADERS64 nt{};
+        if(!get(0,&dos,sizeof(dos)) || dos.e_magic!=IMAGE_DOS_SIGNATURE || dos.e_lfanew<=0 ||
+           !get(dos.e_lfanew,&nt,sizeof(nt)) || nt.Signature!=IMAGE_NT_SIGNATURE ||
+           nt.FileHeader.TimeDateStamp!=0x678CCB46 || nt.FileHeader.NumberOfSections>96 ||
+           nt.OptionalHeader.Magic!=IMAGE_NT_OPTIONAL_HDR64_MAGIC)return false;
+        for(unsigned i=0;i<nt.FileHeader.NumberOfSections;++i) {
+            IMAGE_SECTION_HEADER sec{};
+            if(!get(std::size_t(dos.e_lfanew)+sizeof(nt)+i*sizeof(sec),&sec,sizeof(sec)))return false;
+            for(unsigned k=0;k<kKernels;++k) {
+                const auto loc=locations[k];
+                if(loc.rva<sec.VirtualAddress || loc.rva+loc.length>std::size_t(sec.VirtualAddress)+sec.SizeOfRawData)continue;
+                bytes[k].resize(loc.length);
+                if(!get(std::size_t(sec.PointerToRawData)+loc.rva-sec.VirtualAddress,bytes[k].data(),loc.length))return false;
+                code.bytes[k]=bytes[k].data();
+            }
+        }
+        return code.Valid();
+    }
+};
+void Plans() {
+    Plan plan{};
+    CHECK(!plan.Build(0,100,0,0,nullptr));
+    CHECK(plan.Build(3840,2160,0,0,nullptr) && plan.count==1 && plan.steps[0].kernel==Kernel::plain);
+    CHECK(!plan.Build(3840,2160,128,128,&fixture));
+    CHECK(plan.Build(3840,2160,1920,1080,&fixture) && plan.count==15);
+    constexpr Kernel expected[]={Kernel::halve,Kernel::halve,Kernel::halve,Kernel::highPass,Kernel::blur,Kernel::blur,
+        Kernel::reduce,Kernel::highPass,Kernel::blur,Kernel::blur,Kernel::crop,Kernel::reduce,Kernel::reduce,
+        Kernel::adapt,Kernel::combine};
+    constexpr unsigned groups[][2]={{120,68},{60,34},{30,17},{30,17},{30,17},{30,17},{8,5},{8,5},{8,5},{8,5},
+                                    {4,3},{1,1},{1,1},{1,1},{240,135}};
+    for(unsigned i=0;i<15;++i) {
+        const auto& pass=plan.steps[i];
+        CHECK(pass.kernel==expected[i] && pass.x==groups[i][0] && pass.y==groups[i][1]);
+        for(auto src:pass.src)CHECK(src!=pass.dst);
+    }
+    const unsigned crop[]={30,16,60,33};
+    CHECK(!std::memcmp(plan.steps[10].b2,crop,sizeof(crop)));
+    CHECK(plan.steps[13].src[0]==Image::a && plan.steps[14].src[3]==Image::exposure);
+    for(unsigned pass:{4u,5u,8u,9u}) {
+        float sum=0;
+        for(int j=0;j<15;++j) {
+            int xy[2]{};float weight=0;
+            const auto* tap=plan.steps[pass].b2+j*16;
+            std::memcpy(xy,tap,8);std::memcpy(&weight,tap+8,4);
+            CHECK(xy[pass%2]==(j<8 ? j : 7-j) && !xy[1-pass%2] && weight>0.f);
+            sum+=weight;
+        }
+        CHECK(std::abs(sum-1.f)<1.e-6f);
+    }
+    CHECK(plan.Build(16384,16384,8192,8192,&fixture) && plan.count==16);
+    CHECK(plan.Build(320,180,160,90,&fixture) && plan.count==14);
+    auto bad=fixture;bad.bloom[0].fade=0;
+    CHECK(!plan.Build(320,180,160,90,&bad));
+    Programs empty{};
+    CHECK(!empty.Valid());
+}
+
+struct Asset {
+    ComPtr<ID3D11Texture2D> texture;
+    ComPtr<ID3D11Buffer> buffer;
+    ComPtr<ID3D11ShaderResourceView> read;
+    ComPtr<ID3D11UnorderedAccessView> write;
+    bool Texture(ID3D11Device* device,UINT w,UINT h,DXGI_FORMAT format) {
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width=w;d.Height=h;d.MipLevels=d.ArraySize=1;d.Format=format;d.SampleDesc.Count=1;
+        d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS;
+        HR(device->CreateTexture2D(&d,nullptr,&texture));
+        HR(device->CreateShaderResourceView(texture.Get(),nullptr,&read));
+        HR(device->CreateUnorderedAccessView(texture.Get(),nullptr,&write));
+        return true;
+    }
+    bool Exposure(ID3D11Device* device) {
+        const float initial=1.25f;
+        const D3D11_SUBRESOURCE_DATA data{&initial,0,0};
+        D3D11_BUFFER_DESC b{};b.ByteWidth=4;b.StructureByteStride=4;
+        b.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        b.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS;
+        HR(device->CreateBuffer(&b,&data,&buffer));
+        D3D11_SHADER_RESOURCE_VIEW_DESC srv{};srv.ViewDimension=D3D11_SRV_DIMENSION_BUFFEREX;srv.BufferEx.NumElements=1;
+        D3D11_UNORDERED_ACCESS_VIEW_DESC uav{};uav.ViewDimension=D3D11_UAV_DIMENSION_BUFFER;uav.Buffer.NumElements=1;
+        HR(device->CreateShaderResourceView(buffer.Get(),&srv,&read));
+        HR(device->CreateUnorderedAccessView(buffer.Get(),&uav,&write));
+        return true;
+    }
+};
+struct Fixture {
+    ID3D11Device* device;
+    ID3D11DeviceContext* dc;
+    unsigned w,h;
+    DXGI_FORMAT format;
+    Asset images[kImages],output,exposure;
+    ComPtr<ID3D11SamplerState> sampler;
+    ComPtr<ID3D11ComputeShader> shaders[kKernels];
+    ComPtr<ID3D11Buffer> constants,values;
+    ComPtr<ID3D11Texture2D> staging;
+    std::vector<std::uint16_t> pixels;
+    Fixture(ID3D11Device* d,ID3D11DeviceContext* c,unsigned width,unsigned height,DXGI_FORMAT fmt)
+        :device(d),dc(c),w(width),h(height),format(fmt),pixels(w*h*4){}
+    bool Init(const Programs& code) {
+        for(unsigned i=0;i<kKernels;++i)
+            HR(device->CreateComputeShader(code.bytes[i],locations[i].length,nullptr,&shaders[i]));
+        if(!images[unsigned(Image::scene)].Texture(device,w,h,hdr) ||
+           !images[unsigned(Image::result)].Texture(device,w,h,format) ||
+           !images[unsigned(Image::exposure)].Exposure(device) ||
+           !output.Texture(device,w,h,format) || !exposure.Exposure(device))return false;
+        for(auto id:{Image::a,Image::b,Image::bloom0,Image::bloom1})
+            if(!images[unsigned(id)].Texture(device,w/2,h/2,hdr))return false;
+        D3D11_SAMPLER_DESC s{};
+        s.AddressU=s.AddressV=s.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
+        s.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;s.MaxLOD=D3D11_FLOAT32_MAX;s.MaxAnisotropy=1;s.ComparisonFunc=D3D11_COMPARISON_ALWAYS;
+        HR(device->CreateSamplerState(&s,&sampler));
+        D3D11_BUFFER_DESC b{};b.ByteWidth=256;b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+        HR(device->CreateBuffer(&b,nullptr,&constants));
+        b.ByteWidth=4;b.BindFlags=0;b.Usage=D3D11_USAGE_STAGING;b.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        HR(device->CreateBuffer(&b,nullptr,&values));
+        D3D11_TEXTURE2D_DESC d{};output.texture->GetDesc(&d);
+        d.BindFlags=0;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        HR(device->CreateTexture2D(&d,nullptr,&staging));
+        return true;
+    }
+    void Fill(unsigned iteration) {
+        for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x) {
+            auto* p=pixels.data()+4*(y*w+x);
+            p[0]=std::uint16_t(0x3000+((x*23+iteration*547)%0x1200));
+            p[1]=std::uint16_t(0x3600+((y*19+iteration*719)%0xb00));
+            p[2]=std::uint16_t(0x3800+((x+y+iteration*31)%0x600));
+            p[3]=0x3c00;
+        }
+        dc->UpdateSubresource(images[unsigned(Image::scene)].texture.Get(),0,nullptr,pixels.data(),w*8,0);
+    }
+    void Reference(const Plan& plan) {
+        dc->ClearState();
+        dc->CSSetSamplers(0,1,sampler.GetAddressOf());
+        dc->CSSetConstantBuffers(2,1,constants.GetAddressOf());
+        for(unsigned i=0;i<plan.count;++i) {
+            const auto& d=plan.steps[i];
+            dc->UpdateSubresource(constants.Get(),0,nullptr,d.b2,0,0);
+            ID3D11ShaderResourceView* views[4]{};
+            for(unsigned j=0;j<4;++j)if(d.src[j]!=Image::none)views[j]=images[unsigned(d.src[j])].read.Get();
+            dc->CSSetShaderResources(0,4,views);
+            dc->CSSetUnorderedAccessViews(0,1,images[unsigned(d.dst)].write.GetAddressOf(),nullptr);
+            dc->CSSetShader(shaders[unsigned(d.kernel)].Get(),nullptr,0);
+            dc->Dispatch(d.x,d.y,1);
+            ID3D11ShaderResourceView* empty[4]{};
+            ID3D11UnorderedAccessView* noOutput=nullptr;
+            dc->CSSetShaderResources(0,4,empty);
+            dc->CSSetUnorderedAccessViews(0,1,&noOutput,nullptr);
+        }
+        dc->ClearState();
+    }
+    bool Read(Asset& dst,Asset& adaptation,std::vector<unsigned char>& out,float& value) {
+        dc->CopyResource(staging.Get(),dst.texture.Get());
+        dc->CopyResource(values.Get(),adaptation.buffer.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        HR(dc->Map(staging.Get(),0,D3D11_MAP_READ,0,&mapped));
+        const unsigned bytes=(format==hdr ? 8 : 4)*w;
+        out.resize(bytes*h);
+        for(unsigned y=0;y<h;++y)
+            std::memcpy(out.data()+y*bytes,static_cast<unsigned char*>(mapped.pData)+y*mapped.RowPitch,bytes);
+        dc->Unmap(staging.Get(),0);
+        HR(dc->Map(values.Get(),0,D3D11_MAP_READ,0,&mapped));
+        std::memcpy(&value,mapped.pData,4);dc->Unmap(values.Get(),0);
+        return true;
+    }
+    bool Test(Renderer& renderer,const Programs& code,bool full) {
+        Frame frame{};
+        frame.scene=images[unsigned(Image::scene)].read.Get();frame.result=output.write.Get();
+        auto settings=fixture;
+        if(full) {
+            frame.settings=&settings;
+            frame.sampler=sampler.Get();frame.exposureIn=exposure.read.Get();frame.exposureOut=exposure.write.Get();
+            frame.scratchWidth=w/2;frame.scratchHeight=h/2;
+        }
+        Stats stats{};
+        auto invalid=frame;invalid.result=nullptr;
+        CHECK(!renderer.Run(dc,code,invalid,stats) && !stats.dispatches && stats.failure);
+        for(unsigned iteration=0;iteration<4;++iteration) {
+            Plan plan{};
+            settings.bloom[0].brightness=.3f+.2f*iteration;
+            CHECK(plan.Build(w,h,w/2,h/2,frame.settings));
+            Fill(iteration);
+            Reference(plan);
+            // The caller reconciles the game's cache only after success.
+            dc->CSSetConstantBuffers(2,1,constants.GetAddressOf());
+            if(!renderer.Run(dc,code,frame,stats)) {
+                std::printf("post refused %s %08lX\n",stats.failure ? stats.failure : "unknown",stats.error);return false;
+            }
+            CHECK(stats.dispatches==plan.count && !stats.failure);
+            if(full)CHECK(!std::memcmp(stats.finalConstants,plan.steps[plan.count-1].b2,64));
+            ComPtr<ID3D11Buffer> before;dc->CSGetConstantBuffers(2,1,&before);
+            CHECK(before.Get()==constants.Get());
+            if(iteration==3)renderer.Reset();
+            std::vector<unsigned char> expected,actual;
+            float reference=0,value=0;
+            if(!Read(images[unsigned(Image::result)],images[unsigned(Image::exposure)],expected,reference) ||
+               !Read(output,exposure,actual,value))return false;
+            unsigned changed=0,delta=0;
+            for(std::size_t i=0;i<actual.size();i+=format==hdr ? 2 : 1) {
+                const auto channel=[&](const std::vector<unsigned char>& v){
+                    return int(v[i])+(format==hdr ? int(v[i+1])*256 : 0);
+                };
+                const auto error=unsigned(std::abs(channel(actual)-channel(expected)));
+                if(error)++changed;
+                delta=(std::max)(delta,error);
+            }
+            std::printf("%ux%u fmt=%u dispatch=%u frame=%u exposure=%.8g/%.8g changed=%u max=%u\n",
+                        w,h,unsigned(format),stats.dispatches,iteration,reference,value,changed,delta);
+            CHECK(std::any_of(expected.begin(),expected.end(),[](unsigned char b){return b!=0;}));
+            CHECK(std::isfinite(reference) && reference>0.f && (full ? reference!=1.25f : reference==1.25f));
+            CHECK(std::abs(value-reference)<=1.e-6f && delta<=1);
+        }
+        dc->ClearState();
+        return true;
+    }
+};
+}
+
+int main(int argc,char** argv) {
+    Plans();
+    if(argc==1){std::printf("post12 plan failures=%d\n",failures);return failures ? 1 : 0;}
+    const bool fourK=argc==4 && !std::strcmp(argv[3],"--4k");
+    if((argc!=3 && !fourK) || (std::strcmp(argv[1],"--hardware") && std::strcmp(argv[1],"--warp") && std::strcmp(argv[1],"--on12"))) {
+        std::printf("usage: gpufx_post12_test [--hardware|--warp|--on12 path-to-EDF.dll [--4k]]\n");return 2;
+    }
+    Original original;
+    if(!original.Open(argv[2])){std::printf("post12: expected local Steam 17055427 shader data\n");return 3;}
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> dc;
+    D3D_FEATURE_LEVEL level{},want=D3D_FEATURE_LEVEL_11_0;
+    if(!std::strcmp(argv[1],"--on12")) {
+        if(FAILED(crew::dx12::Device(nullptr,0,&want,1,&device,&level,&dc)))return 77;
+    } else {
+        const auto driver=!std::strcmp(argv[1],"--warp") ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE;
+        if(FAILED(D3D11CreateDevice(nullptr,driver,nullptr,0,&want,1,D3D11_SDK_VERSION,&device,&level,&dc)))return 77;
+    }
+    Renderer renderer;
+    for(auto format:{hdr,DXGI_FORMAT_R8G8B8A8_UNORM}) {
+        Fixture t(device.Get(),dc.Get(),fourK ? 3840u : 640u,fourK ? 2160u : 360u,format);
+        if(!t.Init(original.code) || !t.Test(renderer,original.code,false) || !t.Test(renderer,original.code,true))return 4;
+    }
+    std::printf("post12 failures=%d\n",failures);
+    return failures ? 1 : 0;
+}

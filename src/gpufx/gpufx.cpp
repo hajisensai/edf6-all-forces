@@ -1,4 +1,5 @@
 #include "gpufx.h"
+#include "gpufx_post12.h"
 #include "../wind_runtime.h"
 #include "../map_wind_runtime.h"
 #include "atmosphere.h"
@@ -2857,6 +2858,8 @@ bool Install() noexcept {
             }
         }
         const bool core=InstallCoreDraw();
+        if(Cfg().enabled && Cfg().nativePost12 && !InstallNativePost12(true))
+            Log("RENDER DX12 post disabled: native post entry or shader contract differs");
         Log("GPUFX installed: stock particle draw slot=%d (%u other references), core draw EDF+%X=%d",ok,others,kCoreDraw,core);
         const Config& c=Cfg();
         if(c.enabled) {
@@ -3170,6 +3173,7 @@ void WorldBegin(ID3D11DeviceContext* context,const void* view) noexcept {
     if(context && context!=worldContext.Get() && context->GetType()==D3D11_DEVICE_CONTEXT_IMMEDIATE) {
         worldContext=context;
         renderer.Reset();
+        ResetNativePost12();
         fade=FadeReader{};
         stockProfile=StockProfile{};
         efsGeoms.clear();efsSystem.Reset();efsTextureChain=0;

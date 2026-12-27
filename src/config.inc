@@ -109,6 +109,7 @@
     bool distantPose=true;          // interpolate distant secondary visual skin poses only
     bool distantDecoration=true;    // thin non-combat decorative particles at long range
     bool frameD3D12=false;          // Optional D3D11On12 whole-frame backend. Read once during initialization, before swap-chain creation.
+    bool nativePost12=false;        // Native D3D12 post-processing on the same frame, using the installed game shader programs
     bool nativeCloud12=false;       // Native D3D12 volume cloud raster using current-frame depth
     bool nativePresent12=false;     // Native D3D12 presentation queue after the original colour pass, mutually exclusive with D3D11On12
     bool frameRateFlip=false;       // ini FrameRateFlip (developer, not in the shipped ini): the flip swap chain, tearing, the waitable object (swap_flip.cpp); untested on the real game
@@ -822,6 +823,7 @@
     n.distantPose=ReadBool(L"DistantPose",n.distantPose);
     n.distantDecoration=ReadBool(L"DistantDecoration",n.distantDecoration);
     n.frameD3D12=ReadBool(L"FrameD3D12",n.frameD3D12);
+    n.nativePost12=ReadBool(L"NativePost12",n.nativePost12);
     n.nativeCloud12=ReadBool(L"NativeCloud12",n.nativeCloud12);
     n.nativePresent12=ReadBool(L"NativePresent12",n.nativePresent12);
     n.frameRateFlip=ReadBool(L"FrameRateFlip",n.frameRateFlip);
