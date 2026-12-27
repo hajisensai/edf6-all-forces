@@ -11,6 +11,13 @@ namespace crew::native_bones {
 struct UploadStats {
     unsigned attempts=0,eligible=0,duplicates=0,full=0;
     std::uint64_t saved=0;
+    void Add(const UploadStats& row) noexcept {
+        attempts+=row.attempts;
+        eligible+=row.eligible;
+        duplicates+=row.duplicates;
+        full+=row.full;
+        saved+=row.saved;
+    }
 };
 struct UploadHistory {
     static constexpr unsigned kEntries=2048;
@@ -23,7 +30,7 @@ struct UploadHistory {
     };
     Entry entries[kEntries]{};
     alignas(64) unsigned char arena[kArena];
-    UploadStats stats{},rigid{};
+    UploadStats stats{},rigid{},constants{};
     std::uint64_t generation=0,writes=0;
     unsigned epoch=0,used=0;
     bool updating=false,assembling=false;
@@ -35,7 +42,7 @@ struct UploadHistory {
         used=0;
         context=deviceContext=nullptr;
         generation=serial;
-        stats={};rigid={};
+        stats={};rigid={};constants={};
     }
     static unsigned Key(const void* buffer) noexcept {
         return static_cast<unsigned>(((reinterpret_cast<std::uintptr_t>(buffer)>>4)*0x9E3779B97F4A7C15ull)>>53);
@@ -59,14 +66,14 @@ struct UploadHistory {
         cost.saved+=bytes;
         return true;
     }
-    void Remember(const void* buffer,const void* holder,const void* owner,const void* src,unsigned bytes,UploadStats& cost) noexcept {
-        if(bytes>kArena-used){++cost.full;return;}
-        auto& slot=For(buffer);
-        // Live palettes can be built at this exact offset. Publish their
-        // bytes only after the native writer confirmed a complete upload.
-        if(src!=arena+used)std::memcpy(arena+used,src,bytes);
-        slot={buffer,holder,owner,epoch,used,bytes};
-        used+=bytes;
+    void Remember(const void* buffer,const void* holder,const void* owner,const void* src,unsigned bytes,
+                  unsigned offset,UploadStats& cost) noexcept {
+        if(bytes>kArena-offset){++cost.full;return;}
+        // Live palettes and material snapshots can be built at this
+        // exact offset. Publish only after the native writer returned.
+        if(src!=arena+offset)std::memcpy(arena+offset,src,bytes);
+        For(buffer)={buffer,holder,owner,epoch,offset,bytes};
+        if(offset==used)used+=bytes;
     }
 };
 } // namespace crew::native_bones

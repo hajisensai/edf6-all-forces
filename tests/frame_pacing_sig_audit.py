@@ -249,6 +249,10 @@ skin = [tb + m.start() for m in re.finditer(b'\xe8', img[tb:te])
         if rel_target(tb + m.start(), 5) == 0x11009A0]
 check(skin == [0x6C2C8A, 0x1102F2E, 0x1104131] and all(f'0x{site:X}' in bones for site in skin),
       f'complete native skinning call set: {[hex(h) for h in skin]}')
+check('kConstantUpload=0x1144EDC' in bones and '0x927D20E0' in bones and
+      img[0x1144ED1:0x1144EDD] == bytes.fromhex('4c8b4730488bcfc6474800e8') and
+      rel_target(0x1144EDC, 5) == 0x113F860 and img[0x1144EE1:0x1144EE5] == bytes.fromhex('4c8b4720'),
+      'material upload follows dirty clear and precedes binding lookup')
 for site in (0x1103F78, 0x6C3073):
     check(f'0x{site:X}' in bones and img[site] == 0xe8 and rel_target(site, 5) == 0x113F860,
           f'rigid transform upload {site:X}')

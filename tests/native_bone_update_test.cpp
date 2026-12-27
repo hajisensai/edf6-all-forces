@@ -348,6 +348,65 @@ bool CompareRigidUploads() {
     first(wrapper,ctx,matrix.data());
     return capture.calls==7;
 }
+// Exercise the native dirty check and the actual redirected call. A real
+// bind is tested on WARP below. Here the binding starts and stays null.
+bool CompareConstantWrites() {
+    const auto apply=reinterpret_cast<material::BindFn>(image+material::kConstant);
+    void* methods[49]{};
+    methods[48]=reinterpret_cast<void*>(&Capture::Write);
+    std::vector<float> source(16388),observed(16388);
+    Capture capture{methods,observed.data(),0,0};
+    unsigned char ctx[0x3000]{},effect[0x40]{},holder[32]{},group[80]{},cmd[40]{};
+    void* groups[]={group};
+    edf::Put(ctx,8,&capture);
+    edf::Put(effect,0x38,groups);
+    edf::Put(holder,0,&capture);
+    edf::Put(group,8,holder);
+    edf::Put(group,0x30,source.data());
+    for(unsigned width:{0u,15u,16u,64u,80u,4096u,65536u,65552u}) {
+        capture.bytes=width;
+        capture.calls=0;
+        edf::Put(holder,0x18,width);
+        if(!BeginPaletteView())return false;
+        const bool eligible=width && width<=65536 && !(width&15);
+        unsigned expected=0;
+        for(unsigned i=0;i<40;++i) {
+            if(i%4==0)source[(width/8)]+=1.f;
+            if(!eligible || i%4==0)++expected;
+            group[0x48]=1;
+            apply(cmd,ctx,effect);
+            apply(cmd,ctx,effect); // clean re-application does not upload
+            if(group[0x48] || capture.calls!=static_cast<int>(expected) ||
+               std::memcmp(source.data(),observed.data(),width))return false;
+        }
+        const auto& stats=viewHistory->constants;
+        if(viewHistory->used!=(eligible ? width : 0u))return false;
+        if(stats.attempts!=40 || stats.eligible!=(eligible ? 40u : 0u) ||
+           stats.duplicates!=40-expected || stats.saved!=(40-expected)*width)return false;
+        if(eligible) {
+            // A changed constant can reuse the previously committed span
+            // even at capacity. Another writer retires it immediately.
+            viewHistory->used=UploadHistory::kArena;
+            source[0]+=3.f;
+            group[0x48]=1;
+            apply(cmd,ctx,effect);
+            ++expected;
+            if(stats.full || capture.calls!=static_cast<int>(expected) ||
+               std::memcmp(source.data(),observed.data(),width))return false;
+            reinterpret_cast<UploadFn>(image+kUpload)(group,ctx,source.data());
+            group[0x48]=1;
+            apply(cmd,ctx,effect);
+            expected+=2;
+            if(stats.full!=1 || capture.calls!=static_cast<int>(expected))return false;
+        }
+        EndPaletteView(false);
+        group[0x48]=1;
+        apply(cmd,ctx,effect);
+        if(capture.calls!=static_cast<int>(expected)+1)return false;
+    }
+    std::puts("native constant writer: dirty, clean, exact bytes, changing middle, size and view boundaries");
+    return true;
+}
 PaletteFn SkinSite(unsigned offset) {
     const auto* site=image+offset;
     if(site[0]!=0xE8 || site+5+edf::At<std::int32_t>(site,1)==image+kPalette)return nullptr;
@@ -359,7 +418,7 @@ bool ComparePalettes(std::mt19937& rng) {
     const PaletteFn sites[]={SkinSite(kDrawPalette),SkinSite(kOwnPalette),SkinSite(kQueuePalette)};
     for(auto fn:sites)if(!fn || !CompareUploadHistory(fn,stock,rng))return false;
     std::puts("3 skinning sites: identical bytes, alternate writer, nested write, context, nested view, overflow");
-    if(!CompareRigidUploads())return false;
+    if(!CompareRigidUploads() || !CompareConstantWrites())return false;
     const auto candidate=sites[0];
     void* methods[49]{};
     methods[48]=reinterpret_cast<void*>(&Capture::Write);
@@ -505,7 +564,8 @@ int WarpUploads() {
     edf::Put<void*>(wrapper,8,holder);
     edf::Put<void*>(holder,0,matrix.Get());
     edf::Put<unsigned>(holder,0x18,64);
-    void* ctx[]={nullptr,c.Get()};
+    unsigned char ctx[0x3000]{};
+    edf::Put(ctx,8,c.Get());
     std::array<float,16> transform{};
     if(!BeginPaletteView())return 13;
     struct EndView {~EndView(){EndPaletteView(false);}} finish;
@@ -520,7 +580,42 @@ int WarpUploads() {
         if(!ok)return 15;
     }
     std::printf("WARP verified 100 rigid matrices; %u duplicate writes suppressed\n",viewHistory->rigid.duplicates);
-    return viewHistory->rigid.duplicates==80 ? 0 : 16;
+    if(viewHistory->rigid.duplicates!=80)return 16;
+    // Use the same GPU buffer for a material and a different writer.
+    // A suppressed upload still has to clear dirty and bind/unbind VS
+    // constants in the original slot, including a newly selected slot.
+    unsigned char group[80]{},cmd[40]{},effect[0x40]{};
+    void* groups[]={group};
+    edf::Put(effect,0x38,groups);
+    edf::Put(group,8,holder);
+    edf::Put(group,0x30,transform.data());
+    const auto apply=reinterpret_cast<material::BindFn>(image+material::kConstant);
+    for(unsigned i=0;i<120;++i) {
+        const unsigned slot=i%14;
+        const bool bind=i%6!=5;
+        if(i%6==0)transform[(i/6)%16]+=1.f;
+        if(i%6==3) {
+            auto other=transform;
+            other[7]+=100.f;
+            RigidSite(0)(wrapper,ctx,other.data());
+        }
+        edf::Put<std::uint64_t>(cmd,24,slot);
+        edf::Put<void*>(group,0x20,bind ? holder : nullptr);
+        group[0x48]=1;
+        apply(cmd,ctx,effect);
+        ComPtr<ID3D11Buffer> bound;
+        c->VSGetConstantBuffers(slot,1,&bound);
+        if(group[0x48] || bound.Get()!=(bind ? matrix.Get() : nullptr))return 17;
+        c->CopyResource(check.Get(),matrix.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if(FAILED(c->Map(check.Get(),0,D3D11_MAP_READ,0,&mapped)))return 18;
+        const bool ok=!std::memcmp(mapped.pData,transform.data(),64);
+        c->Unmap(check.Get(),0);
+        if(!ok)return 19;
+    }
+    std::printf("WARP verified 120 material constants and bindings; %u duplicate writes suppressed\n",
+                viewHistory->constants.duplicates);
+    return viewHistory->constants.duplicates==80 ? 0 : 20;
 }
 
 struct PoseScene {
