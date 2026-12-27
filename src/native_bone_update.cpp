@@ -1,6 +1,7 @@
 #include "native_bone_update.h"
 #include "native_bone_range.h"
 #include "native_bone_upload.h"
+#include "native_bone_record.h"
 #include <memory>
 #include <new>
 #include <atomic>
@@ -201,6 +202,8 @@ void __fastcall SyncPose(unsigned char* skeleton) noexcept {
     const auto* records=edf::At<const unsigned char*>(skeleton,kRecords);
     auto* pose=edf::At<float*>(skeleton,0x30);
     const auto* model=edf::At<const unsigned char*>(skeleton,0);
+    if(record::active && model && records && pose && count && count<=kPaletteLimit)
+        record::active->Note(skeleton,records,pose,model,static_cast<unsigned>(count));
     if(!skeleton[0xB0] || !model || model[0xF0]==1 || !count || count>kPaletteLimit || !records || !pose)
         return StockSync(skeleton);
     const auto src=reinterpret_cast<std::uintptr_t>(records),dst=reinterpret_cast<std::uintptr_t>(pose);
@@ -251,7 +254,14 @@ bool InstallNativePoseSync() noexcept {
        !PaletteCode(kCopyPose,0x5E,0x4BE45958) || !PaletteCode(0x6C06AA,0x4D,0xD98B81DE))return false;
     auto* site=image+kSyncPose;
     void* thunk=edf::AllocateNearThunk(site,reinterpret_cast<void*>(&SyncPose));
-    return thunk && edf::RedirectToThunk(site,kSyncPoseCode,sizeof(kSyncPoseCode),thunk);
+    if(!thunk || !edf::RedirectToThunk(site,kSyncPoseCode,sizeof(kSyncPoseCode),thunk))return false;
+    [[maybe_unused]] const bool scene=PaletteCode(0x1197939,0x73,0x5477F9B6) &&
+        PaletteCode(0x1198017,0x16,0x9FED97E2) && PaletteCode(0x6C06F7,0x21,0x964762F8) &&
+        record::Install(image);
+#if defined(EDF6VehicleCrew_EXPORTS)
+    Log("BONES scene record lookahead=%d",scene ? 1 : 0);
+#endif
+    return true;
 }
 
 bool InstallNativePalette() noexcept {

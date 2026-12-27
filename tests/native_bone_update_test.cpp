@@ -470,8 +470,167 @@ struct PoseScene {
     }
 };
 
+
+// Execute both forms of System_RecordDraw's slot-3 loop in isolation. The
+// prelude supplies the two nonvolatile cursors and the same empty-range
+// branch. Neither the stock loop nor its replacement has RIP dependencies.
+namespace scene {
+using Slot=unsigned char*;
+using Walk=void(*)(Slot const*,Slot const*);
+using Visit=void(*)(Slot);
+Walk CopyLoop() {
+    constexpr unsigned char before[]={0x53,0x56,0x48,0x83,0xEC,0x28,0x48,0x8B,0xD9,0x48,0x8B,0xF2,
+                                      0x48,0x3B,0xDE,0x74,0x12};
+    constexpr unsigned char after[]={0x48,0x83,0xC4,0x28,0x5E,0x5B,0xC3};
+    static_assert(sizeof(record::kLoop)==18);
+    unsigned char code[sizeof before+sizeof(record::kLoop)+sizeof after];
+    std::memcpy(code,before,sizeof before);
+    std::memcpy(code+sizeof before,image+record::kSite,sizeof(record::kLoop));
+    std::memcpy(code+sizeof before+sizeof(record::kLoop),after,sizeof after);
+    return reinterpret_cast<Walk>(edf::AllocateNearCode(image,code,sizeof code));
+}
+
+struct Actor;
+struct Trace {
+    Walk walk;
+    std::vector<Slot> order;
+    std::vector<unsigned> seen;
+    bool nested=false;
+};
+struct Actor {
+    const Visit* vtable;
+    Trace* trace;
+    unsigned id;
+};
+void Alternate(Slot slot) {
+    auto& a=*reinterpret_cast<Actor*>(slot);
+    a.trace->seen.push_back(0x80000000u|a.id);
+}
+void VisitActor(Slot slot) {
+    const auto& actor=*reinterpret_cast<Actor*>(slot);
+    auto& t=*actor.trace;
+    t.seen.push_back(actor.id);
+    if(t.nested)return;
+    if(actor.id==35 && t.order.size()>40)t.order[39]=t.order[40];
+    // Change a future pointer, a future vtable, and a slot that was empty
+    // during lookahead. All reads that decide what runs must still be live.
+    if(actor.id==0 && t.order.size()>40) {
+        t.order[17]=t.order[27];
+        std::swap(t.order[12],t.order[37]);
+        static const Visit alternate[]={nullptr,nullptr,nullptr,&Alternate};
+        reinterpret_cast<Actor*>(t.order[29])->vtable=alternate;
+        t.order[34]=slot;
+        t.nested=true;
+        t.walk(t.order.data()+5,t.order.data()+11);
+        t.nested=false;
+    }
+}
+std::vector<unsigned> Run(Walk walk,unsigned count) {
+    Trace t{walk,{},{},false};
+    static const Visit table[]={nullptr,nullptr,nullptr,&VisitActor};
+    std::vector<Actor> actors(count);
+    for(unsigned i=0;i<count;++i) {
+        actors[i]={table,&t,i};
+        t.order.push_back(reinterpret_cast<Slot>(&actors[i]));
+    }
+    if(count>40)t.order[34]=nullptr;
+    t.order.push_back(nullptr);
+    walk(t.order.data(),t.order.data()+count);
+    return t.seen;
+}
+
+void Fail(Slot) {RaiseException(0xE1238001,0,0,nullptr);}
+bool Unwind(Walk walk) {
+    static const Visit table[]={nullptr,nullptr,nullptr,&Fail};
+    Actor actor{table,nullptr,42};
+    Slot order[128]{};
+    for(auto& item:order)item=reinterpret_cast<Slot>(&actor);
+    __try {walk(order,order+128);}
+    __except(GetExceptionCode()==0xE1238001 ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+        if(record::active || record::busy.test_and_set())return false;
+        record::busy.clear();
+        return true;
+    }
+    return false;
+}
+struct StreamActor {
+    const Visit* vtable;
+    PoseScene* scene;
+    std::uint64_t visits=0;
+    std::array<unsigned char,768> padding{};
+};
+void Sync(Slot slot) {
+    auto& a=*reinterpret_cast<StreamActor*>(slot);
+    ++a.visits;
+    if(a.scene) {
+        auto* skeleton=a.scene->skeleton;
+        skeleton[0xB0]=1;
+        SyncPose(skeleton);
+    }
+}
+bool CompareStream(Walk stock,Walk candidate) {
+    static const Visit table[]={nullptr,nullptr,nullptr,&Sync};
+    std::mt19937 rng(1599);
+    std::vector<PoseScene> poses;
+    std::vector<StreamActor> actors(3072);
+    std::vector<Slot> order;
+    poses.reserve(768);
+    for(unsigned i=0;i<actors.size();++i) {
+        auto& actor=actors[i];
+        actor.vtable=table;
+        actor.scene=nullptr;
+        if(i%4==0) {
+            poses.emplace_back(8+static_cast<int>(rng()%80),rng);
+            actor.scene=&poses.back();
+        }
+        order.push_back(reinterpret_cast<Slot>(&actor));
+    }
+    std::shuffle(order.begin(),order.end(),rng);
+    auto run=[&](Walk fn){fn(order.data(),order.data()+order.size());};
+    run(stock);
+    std::vector<float> reference;
+    for(auto& p:poses) {
+        reference.insert(reference.end(),p.pose.begin(),p.pose.end());
+        std::fill(p.pose.begin(),p.pose.end()-4,17.f);
+    }
+    run(candidate);
+    auto ref=reference.begin();
+    for(const auto& p:poses) {
+        if(std::memcmp(&*ref,p.pose.data(),p.pose.size()*sizeof(float)))return false;
+        ref+=p.pose.size();
+    }
+    auto sample=[&](Walk fn) {
+        const auto begin=std::chrono::steady_clock::now();
+        for(unsigned pass=0;pass<12;++pass)run(fn);
+        return std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-begin).count()/12.;
+    };
+    std::array<double,9> a{},b{};
+    for(unsigned i=0;i<a.size();++i) {
+        if(i%2){a[i]=sample(stock);b[i]=sample(candidate);}
+        else {b[i]=sample(candidate);a[i]=sample(stock);}
+    }
+    for(const auto& actor:actors)if(actor.visits!=2+12*2*a.size())return false;
+    std::sort(a.begin(),a.end());std::sort(b.begin(),b.end());
+    std::printf("scene slot 3: 3072 actors / 768 active poses, %.2f -> %.2f us per traversal\n",a[4],b[4]);
+    return true;
+}
+bool Compare(Walk stock) {
+    auto* const site=image+record::kSite;
+    if(!stock || site[0]!=0x48 || site[1]!=0x8B || site[2]!=0xCB || site[16]!=0xFF || site[17]!=0xD0)return false;
+    const auto candidate=CopyLoop();
+    if(!candidate || !Unwind(&record::Walk))return false;
+    for(unsigned n:{0u,1u,2u,7u,8u,9u,15u,16u,17u,31u,32u,33u,63u,64u,71u,512u,4096u,8193u}) {
+        const auto a=Run(stock,n),b=Run(candidate,n);
+        if(a!=b || a.size()!=n+(n>40 ? 12u : 0u))return false;
+    }
+    std::puts("scene slot 3: 18 native order comparisons, including nested visits and live pointer/vtable changes");
+    return CompareStream(stock,candidate);
+}
+} // namespace scene
+
 bool ComparePoseSync(std::mt19937& rng) {
-    if(!InstallNativePoseSync() || InstallNativePoseSync())return false;
+    const auto stockWalk=scene::CopyLoop();
+    if(!InstallNativePoseSync() || InstallNativePoseSync() || !scene::Compare(stockWalk))return false;
     const auto* site=image+kSyncPose;
     if(site[0]!=0xE8 || site[sizeof(kSyncPoseCode)-1]!=0x90)return false;
     const auto updated=reinterpret_cast<SyncFn>(site+5+edf::At<std::int32_t>(site,1));

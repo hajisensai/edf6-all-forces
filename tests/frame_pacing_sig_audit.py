@@ -248,7 +248,12 @@ check('kUpdateBuffer=0x113D240' in bones and 'kUpload=0x113F860' in bones, 'uplo
 for site in (0x1103F78, 0x6C3073):
     check(f'0x{site:X}' in bones and img[site] == 0xe8 and rel_target(site, 5) == 0x113F860,
           f'rigid transform upload {site:X}')
-for begin, size in ((0x1103F78-32, 53), (0x6C3073-32, 53), (0x113F520, 0xAA), (0x113F860, 0x30),
+scene = open(os.path.join(ROOT, 'src', 'native_bone_record.h'), encoding='utf-8').read()
+walk = bytes(int(n, 0) for n in re.search(r'\bkLoop\[\]=\{([^}]+)\}', scene)[1].split(','))
+check('kSite=0x1197950' in scene and img[0x1197950:0x1197962] == walk,
+      'System_RecordDraw: live scene pointer, vtable slot 3, cursor and back-edge')
+for begin, size in ((0x1197939, 0x73), (0x1198017, 0x16), (0x6C06F7, 0x21),
+                    (0x1103F78-32, 53), (0x6C3073-32, 53), (0x113F520, 0xAA), (0x113F860, 0x30),
                     (0x113D240, 0xB), (0x11009A0, 0x1EF), (0x1104131-12, 0x16)):
     h = 2166136261
     for byte in img[begin:begin+size]:
