@@ -568,7 +568,7 @@ src/npcai.h	CommandHint	at	frame	每帧由 NpcCommandHintFrame 重填的 HUD 提
 src/npcpost.cpp	Post	at,home	moved	npcpost.cpp 的 originShift 钩子对有 ref 的岗位平移 at 和 home
 src/npcpost.cpp	PendingPost	at	moved	npcpost.cpp 的 originShift 钩子对有 ref 的待定岗位平移
 src/object_update_mt_logic.h	Stock	aabbInit,aabbDefault	world	从 EDF.dll 核对来的默认包围盒常量，不是某个物体的位置
-src/object_update_mt_logic.h	Action	m	frame	一次 System::update 里工作线程的输出，同一次更新的收尾处写回；搬移前已 FlushObjectUpdates
+src/object_update_mt_logic.h	Action	m,rotation	frame	单次更新中准备的变换和四元数，在移动原点前由 FlushObjectUpdates 完成写回
 src/object_update_mt_logic.h	NodeOut	box	frame	一次 System::update 里工作线程的输出，同一次更新的收尾处写回；搬移前已 FlushObjectUpdates
 src/object_update_mt_logic.h	NodeOut	position	frame	一次 System::update 里工作线程的输出，同一次更新的收尾处写回；搬移前已 FlushObjectUpdates
 src/object_update_mt_logic.h	Result	aabb	frame	一次 System::update 里工作线程的输出，同一次更新的收尾处写回；搬移前已 FlushObjectUpdates
@@ -1217,3 +1217,5 @@ src/native_bone_record.h	Trial	cost,ratios	vector	录制开销和相对耗时，
 src/streamworld_impact.h	Identity.Flight	at	world	上一次原生弹体采样已加上当前绝对原点，跨区线段按世界坐标求交
 src/wind_spatial.h	FootprintIndex.Bounds	ax,az,x0,x1,z0,z1	world	房间投影的坐标轴和边界在固定任务坐标中建立索引
 src/gpufx/gpufx_post12.h	Settings	tone	vector	后处理着色器的色调常量，不含视图位置
+src/streamworld_shift.cpp	ShiftSample	expected	scratch	在同一次原点位移前读取高低位，相加后立即与原生执行结果对照
+src/gpufx/gpufx_field12.h	Draw	world	frame	按本次绘制的当前模型矩阵转置，深度批次提交后即丢弃，绝不沿用到下一视口
