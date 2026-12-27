@@ -306,6 +306,15 @@ double Reference(const Zone& room,double inside,double lower,double upper,double
     }
     return p;
 }
+Jet Stream(const Port& w,int half,double delta,double rho,float heat) noexcept {
+    const auto& face=w.halves[half];
+    auto jet=w.shape;
+    jet.center[1]+=half ? jet.halfHeight : -jet.halfHeight;
+    jet.speed=float(Velocity(face,delta,rho,w.cd));
+    jet.heat=jet.speed>0.f ? heat : face.heat;
+    jet.reach=std::clamp(1.f+2.f*(std::min)(jet.halfWidth,2.f*jet.halfHeight)+1.55f*std::abs(jet.speed),1.f,16.f);
+    return jet;
+}
 void Exchange(Zone& room,std::uint64_t id,const Grid& g,const std::vector<float>& pressure,
               float dt,Snapshot& out) {
     if(room.ports.empty() || !(room.layer.rho>.001f))return;
@@ -338,11 +347,7 @@ void Exchange(Zone& room,std::uint64_t id,const Grid& g,const std::vector<float>
         for(int k=0;k<2;++k) {
             const auto& f=w.halves[k];
             const double dp=p-f.neutral;
-            auto jet=w.shape;
-            jet.center[1]+=k ? jet.halfHeight : -jet.halfHeight;
-            jet.speed=static_cast<float>(Velocity(f,dp,inside,w.cd));
-            jet.heat=jet.speed>0.f ? room.heat : f.heat;
-            jet.reach=std::clamp(1.f+2.f*(std::min)(jet.halfWidth,2.f*jet.halfHeight)+1.55f*std::fabs(jet.speed),1.f,16.f);
+            const auto jet=Stream(w,k,dp,inside,room.heat);
             out.vents.push_back({id,w.part,jet});
             const double flux=w.area*jet.speed*(jet.speed>0.f ? inside : f.rho);
             mass+=flux;
@@ -438,16 +443,23 @@ struct Network {
                 for(auto& n:nodes)n.direction=n.gradient/n.diagonal+n.direction*ratio;
                 residual=remaining;
             }
-            double next=norm;
-            for(double scale=1.;scale>1.e-8;scale*=.5) {
+            // The signed flux is monotone even when a door chokes.
+            // A residual-only line search can get stuck on that plateau.
+            // Along the Newton direction, balance dot step is the
+            // derivative of convex flow work. Bracket its zero instead.
+            double slope=0.;
+            for(const auto& n:nodes)slope+=n.balance*n.step;
+            if(!(slope<0))break;
+            double next=norm,scale=1.,lo=0.,hi=0.;
+            for(unsigned sample=0;sample<32;++sample) {
                 for(auto& n:nodes)n.p=n.base+scale*n.step;
                 next=Evaluate(b);
-                if(next<norm)break;
-            }
-            if(!(next<norm)) {
-                for(auto& n:nodes)n.p=n.base;
-                Evaluate(b);
-                break;
+                double tangent=0.;
+                for(const auto& n:nodes)tangent+=n.balance*n.step;
+                if(next<1.e-16 || std::abs(tangent)<=-.05*slope ||
+                   (next<norm*.1 && std::abs(tangent)<=-.45*slope))break;
+                if(tangent>0.)hi=scale;else lo=scale;
+                scale=hi>0. ? .5*(lo+hi) : 2.*lo;
             }
             norm=next;
         }
@@ -491,20 +503,21 @@ struct Network {
                 b.zones[i].compression=mass>1.e-9 ? mass : 0.;
             }
         }
+        // Recheck the published single-precision jets, including the
+        // opposite sign of every internal edge, against actual storage.
+        for(auto& n:nodes)n.balance=n.storage*n.p-n.target;
         auto& stats=out.stats;
         auto emit=[&](const Port& w,Node& a,Passage* door) {
             bool moving=false;
             for(int k=0;k<2;++k) {
                 const auto& f=w.halves[k];
                 const double delta=a.p-(door ? nodes[door->b].p : 0.)-f.neutral;
-                auto jet=w.shape;
-                jet.center[1]+=k ? jet.halfHeight : -jet.halfHeight;
-                jet.speed=float(Velocity(f,delta,a.rho,w.cd));
-                jet.heat=jet.speed>0 ? float(a.temperature) : f.heat;
-                jet.reach=std::clamp(1.f+2.f*(std::min)(jet.halfWidth,2.f*jet.halfHeight)+1.55f*std::abs(jet.speed),1.f,16.f);
+                const auto jet=Stream(w,k,delta,a.rho,float(a.temperature));
                 out.vents.push_back({b.id,w.part,jet,door!=nullptr});
                 const double amount=w.area*jet.speed*(jet.speed>0 ? a.rho : f.rho);
+                a.balance+=amount;
                 if(door) {
+                    nodes[door->b].balance-=amount;
                     door->flux[k]=amount;
                     stats.interRoomMass+=std::abs(amount)*dt;
                     if(amount>0)nodes[door->b].incoming+=amount;
@@ -517,10 +530,10 @@ struct Network {
         };
         for(std::size_t i=0;i<nodes.size();++i) {
             auto& n=nodes[i];
-            stats.maxImbalance=(std::max)(stats.maxImbalance,float(std::abs(n.balance)));
             for(const auto& w:b.zones[i].ports)emit(w,n,nullptr);
         }
         for(auto& d:b.passages)emit(d.port,nodes[d.a],&d);
+        for(const auto& n:nodes)stats.maxImbalance=(std::max)(stats.maxImbalance,float(std::abs(n.balance)));
         stats.indoorLinks+=static_cast<unsigned>(b.passages.size());
         if(!(dt>0))return;
         // Implicit upwind mixing. The donor's temperature is shared by

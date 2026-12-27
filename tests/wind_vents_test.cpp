@@ -245,6 +245,32 @@ void DoorNetwork() {
           corridor.out.stats.maxImbalance<.0001f && Near(corridor.JetAt(0).speed,-slow),
           "long corridor transports the same amount through every room");
 }
+void NetworkStress(int trials) {
+    unsigned seed=22551;
+    const auto random=[&]() {seed=seed*1664525u+1013904223u;return float(seed>>8)/16777216.f;};
+    double largest=0;
+    for(int n=0;n<trials;++n) {
+        Fixture f;
+        const unsigned doors=1u+n%8;
+        for(unsigned i=0;i<doors;++i) {
+            const auto x=float(i)-3.5f;
+            f.scene->blocks.push_back(Box(x,3,0,.05f,3,5,100+i));
+            auto p=Window(x,1.5f+random()*3,0,1,0,100+i);
+            p.width=.26f+random()*8.f;p.height=.26f+random()*2.f;
+            f.scene->openings.push_back(p);
+        }
+        for(auto& v:f.pressure)v=random()*8000-4000;
+        for(auto& v:f.grid->values)v={random()*145.f-70.f,0,random()*145.f-70.f,random()*90.f-30.f};
+        f.Atmosphere({random()*145.f-70.f,0,random()*145.f-70.f,random()*90.f-30.f});
+        if(n%3==0)f.in.forces.push_back({{.5f,3.f,0.f},3,{0,0,0,random()*90.f-30.f},random()*90.f});
+        if(n%5==0)f.scene->openings[0].open=f.scene->openings[1].open=false;
+        f.Update();
+        largest=(std::max)(largest,double(f.out.stats.maxImbalance));
+        Check(f.out.stats.indoorLinks==doors && std::isfinite(f.out.stats.maxImbalance) && f.out.stats.maxImbalance<.0001f,
+              "random saturated pressure and thermal network closes the mass balance");
+    }
+    std::printf("pressure networks %d, worst %.8f kg/s\n",trials,largest);
+}
 void Coupled() {
     // Exercise the actual mission solver, vent index and the transition to
     // the local wind grids. An opening is visible even to a distant camera.
@@ -310,7 +336,7 @@ void Stress(unsigned count,bool timing) {
 } // namespace
 int main(int argc,char** argv) {
     const bool timing=argc==2 && std::strcmp(argv[1],"--timing")==0;
-    Pressure();Thermal();Buildings();Partitions();DoorNetwork();Coupled();Stress(64,timing);Stress(800,timing);Stress(13058,timing);
+    Pressure();Thermal();Buildings();Partitions();DoorNetwork();NetworkStress(timing ? 20000 : 1000);Coupled();Stress(64,timing);Stress(800,timing);Stress(13058,timing);
     std::printf("wind_vents: %u checks passed\n",tests);
     return 0;
 }
