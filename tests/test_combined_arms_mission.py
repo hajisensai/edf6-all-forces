@@ -26,6 +26,15 @@ class CombinedArmsMissionTest(unittest.TestCase):
             tested = dict(tested_config=['Debug=1','FrameRateCap=999','NativeFieldShadow12=1',
                                          *preview.DX12,'NativeRayPack12=1\nPerfProbe=2'])
             self.assertEqual(preview.tested_graphics(tested), (*preview.DX12,'NativeFieldShadow12=1'))
+            shared = dict(tested_config=[*preview.DX12, 'NativeField12=1', 'NativeFieldShadow12=1',
+                                         'NativeFieldMulti12=1', 'NativePostShared12=1', 'NativeScars12=1'])
+            for value in (None, False, 1, 'true'):
+                guarded = preview.tested_graphics(dict(shared, verified_shared_depth=value))
+                self.assertIn('NativeField12=0',guarded)
+                self.assertIn('NativeFieldShadow12=0',guarded)
+                self.assertIn('NativeScars12=0',guarded)
+                self.assertNotIn('NativeField12=1',guarded)
+            self.assertIn('NativeField12=1',preview.tested_graphics(dict(shared, verified_shared_depth=True)))
             with self.assertRaises(ValueError):
                 preview.tested_graphics({'tested_config':['NativePresent12=1']})
             game = Path(temp)

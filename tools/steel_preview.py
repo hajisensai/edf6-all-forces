@@ -62,6 +62,14 @@ def tested_graphics(info: dict) -> tuple[str, ...]:
     values = tuple(item for item in allowed if item in tested)
     if not set(DX12).issubset(values):
         raise ValueError('这版候选包没有完整的分段渲染实测记录。')
+    if ('NativePostShared12=1' in values and 'NativeField12=1' in values and
+            info.get('verified_shared_depth') is not True):
+        # A successful performance run alone cannot establish visibility equivalence.
+        # The early shared depth prototype can pass the offscreen checks and still
+        # differ on live opaque pixels. Leave depth to the normal game on those builds.
+        print('这个包尚未通过实机共享深度一致性检查，本次保留原版地形深度和阴影。')
+        values = tuple(item for item in values if not item.startswith(('NativeField','NativeScars12=')))
+        return (*values, 'NativeField12=0', 'NativeFieldShadow12=0', 'NativeFieldMulti12=0', 'NativeScars12=0')
     return values
 
 
