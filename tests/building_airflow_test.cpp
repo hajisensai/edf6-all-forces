@@ -138,6 +138,46 @@ void ProbeSelection() {
     CHECK(v.Closest(here,nullptr,{},1300,123)!=centre);
     CHECK(!v.Closest(nullptr,nullptr,{},1000,123));
 }
+void Sweep() {
+    Published view;
+    auto scene=std::make_shared<Scene>();view.scene=scene;
+    // Same number of candidates as the measured apartment district.
+    for(unsigned i=0;i<823;++i) {
+        Opening o{};o.center[0]=500+float(i);
+        scene->openings.push_back(o);view.probes.push_back({i,std::make_shared<Probe>()});
+    }
+    view.bins.Build(view.probes.size(),[&](std::size_t i){return scene->openings[i].center;});
+    const float here[]={0,0,0};
+    ProbeSweep sweep;
+    auto mark=[](const Ref* r,std::uint64_t now) {
+        if(r){r->check->checked=now;r->check->last=Passage::clear;}
+    };
+    std::uint64_t now=1000;
+    for(unsigned i=0;i<823;++i,now+=16) {
+        if(i%6==0)++scene->revision; // refreshed open states
+        const auto* r=sweep.Next(view,here,nullptr,{},now);
+        CHECK(r && r->check->last==Passage::pending);
+        mark(r,now);
+    }
+    CHECK(!sweep.Next(view,here,nullptr,{},now));
+    const auto* repeat=sweep.Next(view,here,nullptr,{},now+16);
+    CHECK(repeat && repeat->index==0);mark(repeat,now+16);
+    // A newly streamed replacement becomes eligible immediately even
+    // when the probe count is unchanged.
+    view.probes[500].check=std::make_shared<Probe>();++scene->revision;
+    const auto* replacement=sweep.Next(view,here,nullptr,{},now+32);
+    CHECK(replacement && replacement->index==500);mark(replacement,now+32);
+    const float other[]={1234,0,0};
+    const auto* far=sweep.Next(view,here,other,{},now+48);
+    CHECK(far && far->index==1);mark(far,now+48);
+    const auto* close=sweep.Next(view,here,other,{},now+64);
+    CHECK(close && close->index==734);mark(close,now+64);
+    // Finished scans sleep until a real deadline or a clock rewind.
+    for(auto& r:view.probes)mark(&r,now+80);
+    CHECK(!sweep.Next(view,here,nullptr,{},now+96));
+    CHECK(!sweep.Next(view,here,nullptr,{},now+112));
+    CHECK(sweep.Next(view,here,nullptr,{},1)!=nullptr);
+}
 void State() {
     auto src=std::make_shared<geo::Shapes>();
     auto& wall=src->physical[L"shell"];wall=Wall();
@@ -227,7 +267,7 @@ void State() {
 }
 }
 int main() {
-    Geometry();Collision();ProbeSelection();State();
+    Geometry();Collision();ProbeSelection();Sweep();State();
     std::printf("Building air: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;
 }

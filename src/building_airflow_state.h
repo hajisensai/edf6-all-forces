@@ -69,6 +69,49 @@ struct Published {
         return next;
     }
 };
+// Simulation-thread cursor. Alternating turns reserve a complete sweep
+// and a nearby check. If neither listener has a due aperture, spend that
+// unused turn on one never-tested opening. Once initial coverage completes,
+// the original full-map recheck rate and deadline are unchanged.
+class ProbeSweep {
+    std::size_t cursor=0,unseen=0,remaining=0,count=0;
+    std::uint64_t revision=0,exhaustedAt=0,nextSweep=0;
+    bool closeTurn=false;
+public:
+    const Ref* Next(const Published& view,const float* a,const float* b,Vec3 delta,std::uint64_t now) noexcept {
+        if(!view.scene || view.probes.empty())return nullptr;
+        if(count!=view.probes.size() || revision!=view.scene->revision) {
+            count=view.probes.size();revision=view.scene->revision;
+            cursor%=count;unseen=cursor;remaining=count;nextSweep=0;
+        }
+        const bool local=closeTurn;closeTurn=!closeTurn;
+        if(local) {
+            if(const auto* near=view.Closest(a,b,delta,now,cursor))return near;
+            // Keep a separate cursor. Repeated nearby checks must never
+            // starve the round-robin survey, even across scene rebuilds.
+            while(remaining) {
+                const auto& r=view.probes[unseen];
+                unseen=(unseen+1)%count;--remaining;
+                if(r.check->last==Passage::pending)return &r;
+            }
+            return nullptr;
+        }
+        if(now>=exhaustedAt && now<nextSweep)return nullptr;
+        auto due=now+5000;
+        for(std::size_t i=0;i<count;++i) {
+            const auto& r=view.probes[(cursor+i)%count];
+            const auto last=r.check->checked;
+            if(!last || now<last || now-last>=5000) {
+                cursor=(cursor+i+1)%count;
+                return &r;
+            }
+            due=(std::min)(due,last+5000);
+        }
+        // A local check can only postpone the next due time.
+        exhaustedAt=now;nextSweep=due;
+        return nullptr;
+    }
+};
 inline Vec3 Rotate(const geo::Placement& tr,Vec3 v) noexcept {
     return tr.axes.x*v.x+tr.axes.y*v.y+tr.axes.z*v.z;
 }

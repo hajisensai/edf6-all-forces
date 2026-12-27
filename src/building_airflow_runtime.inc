@@ -73,11 +73,10 @@ struct AirState {
     std::shared_ptr<const airgeo::Shapes> models;
     std::unordered_map<unsigned,AirSlot> slots;
     std::vector<unsigned> records,urgent,nearby;
-    std::size_t cursor=0,nearCursor=0,probeCursor=0;
+    std::size_t cursor=0,nearCursor=0;
     ULONGLONG lastSend=0,lastSort=0,lastReport=0;
-    std::uint64_t exhaustedRevision=0,exhaustedAt=0,nextSweep=0;
+    air::ProbeSweep survey;
     bool dirty=false;
-    unsigned pass=0;
     void Register(unsigned record) {
         if(slots.try_emplace(record).second)records.push_back(record);
     }
@@ -156,26 +155,8 @@ struct AirState {
     void Check(const air::Published& view,const float* a,const float* b,ULONGLONG now) {
         if(view.probes.empty() || !MapRayReady())return;
         const auto delta=shift-V(view.scene->origin);
-        // Alternate a full-map sweep with the closest due inlet. At
-        // most one physical aperture (eight short rays) per game step.
-        const bool closest=(pass++&1u)!=0;
-        const air::Ref* next=nullptr;
-        if(closest)next=view.Closest(a,b,delta,now,probeCursor);
-        else {
-            if(exhaustedRevision==view.scene->revision && now>=exhaustedAt && now<nextSweep)return;
-            auto due=now+5000;
-            for(std::size_t i=0;i<view.probes.size();++i) {
-                const auto& r=view.probes[(probeCursor+i)%view.probes.size()];
-                const auto last=r.check->checked;
-                if(!last || now<last || now-last>=5000) {
-                    next=&r;probeCursor=(probeCursor+i+1)%view.probes.size();break;
-                }
-                due=(std::min)(due,last+5000);
-            }
-            // A local resurvey can only postpone the next deadline.
-            // A new snapshot or a clock rewind always invalidates it.
-            if(!next){exhaustedRevision=view.scene->revision;exhaustedAt=now;nextSweep=due;}
-        }
+        // One aperture (at most eight short rays) per game step.
+        const auto* next=survey.Next(view,a,b,delta,now);
         if(!next)return;
         const auto& hole=view.scene->openings[next->index];
         const auto status=air::InspectPassage(hole,delta,[](Vec3 p,Vec3 q,Vec3& hit) {
