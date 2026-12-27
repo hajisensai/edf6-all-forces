@@ -8,6 +8,7 @@
 #include "../fp_skin_gpu.h"
 #include "../thermal.h"
 #include <atomic>
+#include <wrl/client.h>
 #include <cstring>
 #include <cwchar>
 
@@ -19,6 +20,55 @@ constexpr unsigned kLod=0x1103DA0;
 using LodFn=void(*)(Byte*,Byte*,int,Byte*,Byte*,std::uint8_t);
 std::atomic<bool> installed{false};
 bool enabled[2]{},grouped[2]{},proof=false,joint=false;
+// A development-only fingerprint of unhandled materials. Bound objects
+// are read before the prefix is returned, without a GPU readback.
+bool diagnose=false;
+constexpr GUID kDiagnostic={0x7b3bcced,0x8e84,0x4d26,{0xaa,0x27,0x54,0xa9,0xca,0x4e,0xf3,0x6f}};
+struct Signature {UINT bytes=0,stamp=0;};
+void Remember(ID3D11DeviceChild* shader,const void* data,SIZE_T length) noexcept {
+    if(!diagnose || !shader || !data || !length || length>UINT_MAX)return;
+    const Signature code{UINT(length),Stamp(data,length)};
+    shader->SetPrivateData(kDiagnostic,sizeof(code),&code);
+}
+Signature Identity(ID3D11DeviceChild* shader) noexcept {
+    Signature id{};
+    UINT bytes=sizeof(id);
+    if(shader)shader->GetPrivateData(kDiagnostic,&bytes,&id);
+    return id;
+}
+void Material(ID3D11DeviceContext* dc,int pass) noexcept {
+    using Microsoft::WRL::ComPtr;
+    static thread_local UINT64 signatures[32]{};
+    static thread_local UINT count=0;
+    if(!dc || count>=32)return;
+    ComPtr<ID3D11VertexShader> vs;ComPtr<ID3D11PixelShader> ps;
+    dc->VSGetShader(&vs,nullptr,nullptr);dc->PSGetShader(&ps,nullptr,nullptr);
+    const auto v=Identity(vs.Get()),p=Identity(ps.Get());
+    const auto key=(UINT64(v.stamp)<<32)|p.stamp;
+    for(UINT i=0;i<count;++i)if(signatures[i]==key)return;
+    signatures[count++]=key;
+    ComPtr<ID3D11ShaderResourceView> tex,extra;
+    dc->PSGetShaderResources(0,1,&tex);dc->PSGetShaderResources(1,1,&extra);
+    D3D11_TEXTURE2D_DESC t{};D3D11_SHADER_RESOURCE_VIEW_DESC view{};
+    if(tex) {
+        ComPtr<ID3D11Resource> resource;
+        ComPtr<ID3D11Texture2D> image2d;
+        tex->GetDesc(&view);tex->GetResource(&resource);
+        if(resource && SUCCEEDED(resource.As(&image2d)))image2d->GetDesc(&t);
+    }
+    ComPtr<ID3D11Buffer> vertex,vcb,pcb;
+    UINT stride=0,offset=0;
+    dc->IAGetVertexBuffers(0,1,&vertex,&stride,&offset);
+    dc->VSGetConstantBuffers(2,1,&vcb);dc->PSGetConstantBuffers(2,1,&pcb);
+    D3D11_BUFFER_DESC a{},b{};if(vcb)vcb->GetDesc(&a);if(pcb)pcb->GetDesc(&b);
+    ComPtr<ID3D11SamplerState> sampler;dc->PSGetSamplers(0,1,&sampler);
+    D3D11_SAMPLER_DESC sample{};if(sampler)sampler->GetDesc(&sample);
+    Log("MESH12 material pass=%d vs=%08X/%u ps=%08X/%u stride=%u cb2=%u/%u same=%d "
+        "t0=%u/%u extent=%ux%u mips=%u usage=%u flags=%X/%X t1=%d sampler=%u anisotropy=%u",
+        pass,v.stamp,v.bytes,p.stamp,p.bytes,stride,a.ByteWidth,b.ByteWidth,vcb && vcb.Get()==pcb.Get(),
+        unsigned(view.Format),unsigned(t.Format),t.Width,t.Height,t.MipLevels,unsigned(t.Usage),t.BindFlags,
+        t.MiscFlags,extra!=nullptr,unsigned(sample.Filter),sample.MaxAnisotropy);
+}
 struct Totals {
     std::uint64_t models=0,seen=0,indices=0,eligible=0,batches=0,native=0,nativeIndices=0,fallback=0;
     unsigned viewModels=0,previous=0,skip=0,tests=0,exact=0,rejects=0;
@@ -110,6 +160,7 @@ struct Run {
         if(!scene.renderer.Capture(n,why)) {
             // Preserve submission order. Finish the accepted prefix
             // before the original unsupported material can write Z.
+            if(diagnose && t.rejects<256)Material(dc,pass);
             Refusal(why);Finish();return false;
         }
         if(first){first=false;++owners;}
@@ -186,10 +237,10 @@ bool Dispatch(unsigned site,const Byte* expected,std::size_t size,std::size_t pr
 }
 }
 void OnVertex(ID3D11VertexShader* vs,const void* data,SIZE_T length) noexcept {
-    if(installed.load(std::memory_order_acquire))TagVertex(vs,data,length);
+    if(installed.load(std::memory_order_acquire)){TagVertex(vs,data,length);Remember(vs,data,length);}
 }
 void OnPixel(ID3D11PixelShader* ps,const void* data,SIZE_T length) noexcept {
-    if(installed.load(std::memory_order_acquire))TagPixel(ps,data,length);
+    if(installed.load(std::memory_order_acquire)){TagPixel(ps,data,length);Remember(ps,data,length);}
 }
 bool Batching() noexcept {
     return installed.load(std::memory_order_acquire) && (grouped[0] || grouped[1]);
@@ -285,6 +336,7 @@ void Install(bool probe,bool mainDepth,bool shadowDepth) noexcept {
         Fingerprint(0x1104100,0x31,0x6E1C5103) && Fingerprint(0x11E1630,0x146,0xAD11EE92);
     grouped[0]=sequenceKnown && mainDepth;
     grouped[1]=sequenceKnown && shadowDepth;
+    diagnose=probe;
     installed.store(hooks,std::memory_order_release);
     Log("MESH12 installed=%d verified=%d proof=%d main=%d shadow=%d grouping=%d/%d joint=%d",
         hooks,verified,proof,enabled[0],enabled[1],grouped[0],grouped[1],joint);
