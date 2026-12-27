@@ -78,6 +78,7 @@ class DetailAtlas {
     }
     template<class F> void Visit(const Earth& earth,double e,double n,double lat,double lon,F fn) const {
         if(!(std::abs(lat)<=90. && std::abs(lon)<=180. && std::abs(e)<1.2e9 && std::abs(n)<1.2e9))return;
+        int deepest=0,confidence=0;
         for(const auto index:latitude_[Band(lat)]) {
             const auto& s=sheets_[index];
             if(std::abs(lat-s.lat)>s.latRadius || std::abs(std::remainder(lon-s.lon,360.))>s.lonRadius)continue;
@@ -86,7 +87,18 @@ class DetailAtlas {
             const int u=int(q.x*256.+.5),v=int(q.y*256.+.5);
             const int edge=(std::min)({u,v,s.nx*kBlockM*256-u,s.ny*kBlockM*256-v});
             if(edge<=0)continue;
-            const int weight=int(FeatherWeight(edge,256*s.feather));
+            const int band=256*s.feather;
+            const int full=int(FeatherWeight(edge,band));
+            int weight=full;
+            if(deepest) {
+                // The Tokyo and Ichihara surveys overlap. Prefer the
+                // interior, feathering the handover around their bisector.
+                // Do not let the last archive entry overwrite both cores.
+                const auto toward=FeatherWeight(edge-deepest+band,2*band);
+                const auto held=(std::int64_t(confidence)*(65536-toward))>>16;
+                weight=int((std::int64_t(full)*(65536-held))>>16);
+            }
+            if(edge>deepest){deepest=edge;confidence=full;}
             if(weight)fn(Point{&s,index,u,v,weight});
         }
     }

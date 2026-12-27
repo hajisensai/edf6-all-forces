@@ -527,6 +527,24 @@ class GeographicSurface(unittest.TestCase):
                 self.assertEqual(row[-1],1)
                 self.assertAlmostEqual(row[2],ground.height(-x,y),delta=.001)
 
+    def test_all_free_origins_use_their_own_survey_in_overlaps(self) -> None:
+        pack = hf.Pack(self.height)
+        self.addCleanup(pack.close)
+        ground = None
+        current = -1
+        places = list(pack.places.items())
+        rows = self.paint(*[(loc['lat'],loc['lon']) for _,loc in places])
+        for (name,loc),row in zip(places,rows):
+            self.assertEqual(row[-1],1,name)
+            index = loc['site']
+            if current != index:
+                current = index
+                ground = hf.SiteGround(pack,index,0,0)
+            site = pack.sites[index]
+            e,n = geoproj.tm_forward(loc['lat'],loc['lon'],site['lat0'],site['lon0'])
+            x,z = round(-float(e)*256)/256,round(float(n)*256)/256
+            self.assertAlmostEqual(row[2],ground.height(x,z),delta=.001,msg=name)
+
     def test_low_land_ice_and_sea(self) -> None:
         land, sea, ice, fuji = self.paint((52.09,5.1),(-27,-20),(-89.9,120),(35.3606,138.7274))
         self.assertEqual(land[2],0.)
