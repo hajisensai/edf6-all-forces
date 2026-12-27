@@ -240,7 +240,7 @@ using SetPose=void(*)(void*,unsigned,const void*,const double*,int);
 
 // ---- 结果 ----
 struct alignas(16) Action { float m[16]; void* target; void* part; unsigned mode,previous; };   // mode 1：m = M，target = 节点；mode 2：m = T，target = 刚体
-struct alignas(16) NodeOut { float box[8]; double position[4]; void* node; };                             // 0x652F0 的输出（写到 node+0x40..+0x5F）
+struct alignas(16) NodeOut { float box[8]; double position[4]; void* node; const void* matrix; };                             // 0x652F0 的输出（写到 node+0x40..+0x5F）
 struct alignas(16) Result {
     float aabb[8];        // 并集（已按 0x650E0 换成默认值）
     Action* actions;
@@ -319,6 +319,10 @@ inline unsigned NodeBounds(const Stock& s,Result& r,unsigned active,unsigned cha
         }
         // Use exactly the matrix the last mode-1 writer will publish,
         // including the existing node matrix for nodes without a writer.
+        // Compound writes use the exact pose whose box we computed.
+        // In particular a node without a writer cannot pick up a later
+        // animation matrix through its live pointer on the captured route.
+        o.matrix=Captured ? matrix : nullptr;
         const auto* const row=static_cast<const unsigned char*>(matrix)+(kNodePos-kNodeMatrix);
         const __m128 t=_mm_loadu_ps(reinterpret_cast<const float*>(row));
         _mm_store_pd(o.position,_mm_cvtps_pd(t));
@@ -496,7 +500,8 @@ inline void Commit(const Stock& s,unsigned char* c,const Result& r) noexcept {
                 std::memcpy(n+kNodeBox,r.nodes[i].box,sizeof(r.nodes[i].box));
                 void* const body=At<void*>(n,kNodeBody);
                 auto* const world=Holder(body)+0x18;
-                At<SetPose>(At<void*>(world,0),0x88)(world,At<unsigned>(body,kBodyId),n+kNodeMatrix,r.nodes[i].position,1);
+                At<SetPose>(At<void*>(world,0),0x88)(world,At<unsigned>(body,kBodyId),
+                    r.nodes[i].matrix ? r.nodes[i].matrix : n+kNodeMatrix,r.nodes[i].position,1);
             }
             void* const worldBody=At<void*>(k,kKWorldBody);
             if(r.any) {
@@ -538,14 +543,14 @@ struct PendingSet {
 struct Stats {
     unsigned registered=0,inlineCalls=0,committed=0,handedBack=0,faults=0,overflows=0,ranByGame=0,shadowed=0,mismatches=0;
     unsigned batteries=0,attachments=0,preparedNodes=0;
-    unsigned captures=0,captureFallback=0,capturedParts=0,capturedNodes=0;
+    unsigned captures=0,captureFallback=0,capturedParts=0,capturedNodes=0,poseAdvanced=0,captureChecked=0;
     unsigned flushes[static_cast<unsigned>(Reason::kCount)]{};
     long long commitTicks=0,waitTicks=0;
     std::atomic<long long> computeTicks{0};
     void Reset() noexcept {
         registered=inlineCalls=committed=handedBack=faults=overflows=ranByGame=shadowed=mismatches=0;
         batteries=attachments=preparedNodes=0;
-        captures=captureFallback=capturedParts=capturedNodes=0;
+        captures=captureFallback=capturedParts=capturedNodes=poseAdvanced=captureChecked=0;
         for(auto& f:flushes)f=0;
         commitTicks=waitTicks=0;computeTicks.store(0,std::memory_order_relaxed);
     }
@@ -766,7 +771,13 @@ struct Engine {
         if(shadowEvery && ++shadowTick>=shadowEvery) {
             shadowTick=0;
             auto* const shadow=static_cast<Result*>(shadowArena.Take(sizeof(Result)));
-            if(shadow){shadow->status=Guarded(c,*shadow,shadowArena);t.shadow=shadow;}
+            if(shadow) {
+                shadow->status=Guarded(c,*shadow,shadowArena);
+                t.shadow=shadow;
+                // The synchronous reference belongs to the registration
+                // instant. A later animation pass may change the bones.
+                if(capture && shadow->status==kOk && !NativeParts(*shadow))shadow->status=kFault;
+            }
         }
         pending=index+1;
         ++stats.registered;
@@ -822,31 +833,75 @@ struct Engine {
             stock.bonesToProxies(t.c);   // 交回原版现算（经 0x6ED82D 的闸门：inFlush，直接放行）
             return;
         }
-        if(t.shadow)CheckShadow(t);
+        if(t.shadow && !CheckShadow(t)) {
+            // A different target or failed numerical check cannot publish
+            // untrusted worker output. Drain this slot in native order.
+            ++stats.handedBack;
+            disabled=true;open=false;
+            stock.bonesToProxies(t.c);
+            return;
+        }
         stats.preparedNodes+=t.r.nodeCount;
         Commit(stock,t.c,t.r);
         ++stats.committed;
     }
-    // Debug：登记时游戏线程现算的一份（A）、提交前再现算的一份（B）都要和工作线程的（W）逐位相同；
-    // 每个 part 的 T 还要和原版 0x6E9130 相同。
-    void CheckShadow(Task& t) noexcept {
-        if(t.shadow->status==kOverflow)return;   // 影子结果区不够：这次不比
-        ++stats.shadowed;
-        const char* what=nullptr;
-        if(!SameResult(t.r,*t.shadow,&what)){++stats.mismatches;if(onMismatch)onMismatch(t.c,what,"registration");return;}
-        auto* const now=static_cast<Result*>(shadowArena.Take(sizeof(Result)));
-        if(now) {
-            now->status=Guarded(t.c,*now,shadowArena);
-            if(now->status!=kOverflow && !SameResult(t.r,*now,&what)){++stats.mismatches;if(onMismatch)onMismatch(t.c,what,"commit");return;}
-        }
-        for(unsigned i=0;i<t.r.actionCount;++i) {
-            const Action& a=t.r.actions[i];
+    bool NativeParts(const Result& result) const noexcept {
+        for(unsigned i=0;i<result.actionCount;++i) {
+            const Action& a=result.actions[i];
             alignas(16) float stockT[16],mineT[16];
             stock.partTransform(a.part,stockT);
             if(a.mode==2)std::memcpy(mineT,a.m,sizeof(mineT));
             else stock.matrixToTransform(mineT,a.m);
-            if(std::memcmp(stockT,mineT,sizeof(mineT))){++stats.mismatches;if(onMismatch)onMismatch(t.c,"part transform","0x6E9130");return;}
+            if(std::memcmp(stockT,mineT,sizeof(mineT)))return false;
         }
+        return true;
+    }
+    bool CheckShadow(Task& t) noexcept {
+        if(t.shadow->status==kOverflow)return true;
+        ++stats.shadowed;
+        const auto fail=[&](const char* what,const char* when){
+            ++stats.mismatches;
+            if(onMismatch)onMismatch(t.c,what,when);
+            return false;
+        };
+        const char* what=nullptr;
+        if(!SameResult(t.r,*t.shadow,&what))return fail(what,"registration");
+        if(t.captured)++stats.captureChecked;
+        auto* const now=static_cast<Result*>(shadowArena.Take(sizeof(Result)));
+        if(now) {
+            now->status=Guarded(t.c,*now,shadowArena);
+            if(now->status!=kOverflow && !SameResult(t.r,*now,&what)) {
+                // The native call consumed the original pose before the
+                // next update. An animation-only change is expected for
+                // NPC soldiers. Still require identical ownership/order
+                // and independently verify the new native transforms.
+                if(!t.captured || now->status!=kOk || now->compound!=t.r.compound ||
+                   now->actionCount!=t.r.actionCount || now->nodeCount!=t.r.nodeCount)
+                    return fail(what,"commit");
+                bool changed=false;
+                for(unsigned i=0;i<now->actionCount;++i) {
+                    const auto& a=now->actions[i];const auto& b=t.r.actions[i];
+                    if(a.mode!=b.mode || a.part!=b.part || a.target!=b.target)return fail("part ownership","commit");
+                    if(!std::memcmp(a.m,b.m,sizeof(a.m)))continue;
+                    const auto* bind=At<const float*>(a.part,kPartBind);
+                    const auto* bone=At<const unsigned char*>(At<const void*>(bind,0x40),0);
+                    if(!std::memcmp(t.inputs.bones[i].matrix,bone+0xB0,sizeof(a.m)))return fail("static pose","commit");
+                    changed=true;
+                }
+                if(!changed)return fail(what,"commit");
+                for(unsigned i=0;i<now->nodeCount;++i) {
+                    const auto* n=static_cast<const unsigned char*>(now->nodes[i].node);
+                    if(n!=t.r.nodes[i].node)return fail("node ownership","commit");
+                    const auto& node=t.inputs.nodes[i];
+                    if(std::memcmp(node.local,n+kNodeLocal,sizeof(node.local)) ||
+                       std::memcmp(node.matrix,n+kNodeMatrix,sizeof(node.matrix)))return fail("node geometry","commit");
+                }
+                if(!NativeParts(*now))return fail("part transform","commit 0x6E9130");
+                ++stats.poseAdvanced;
+            }
+        }
+        if(!t.captured && !NativeParts(t.r))return fail("part transform","0x6E9130");
+        return true;
     }
 };
 }  // namespace crew::objmt

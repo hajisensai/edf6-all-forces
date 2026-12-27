@@ -306,7 +306,6 @@ void Equivalence(World& w) {
     std::puts("register + commit: 400 containers identical to stock (memory and Havok calls), 0/1/8 threads, 2 MXCSR modes, shadow clean");
 }
 
-// 交回原版：工作线程异常（guard page，只触发一次）、part 过多。
 void DetachedPose(World& w) {
     Engine e;
     CHECK(e.Init(image,0),"capture fixture init");
@@ -341,6 +340,61 @@ void DetachedPose(World& w) {
     std::puts("captured compute: 300 frozen inputs bit-identical with all native memory inaccessible");
 }
 
+// HumanBase can advance a pose during the async window. The worker and
+// Havok must see the registration pose. A corrupt snapshot must still
+// fail the reference check and go back to the native path.
+void FrozenRepose(World& w) {
+    for(const bool corrupt:{false,true}) {
+        Engine e;
+        CHECK(e.Init(image,0),"repose engine init");
+        e.shadowEvery=1;
+        const auto l=Build(w,97,40,24,false);
+        unsigned char* c=nullptr;
+        float* bone=nullptr;
+        for(auto* current:l.containers) {
+            const auto count=At<std::uint64_t>(current,kCPartCount);
+            auto* const parts=At<unsigned char*>(current,kCParts);
+            for(std::uint64_t i=0;i<count;++i) {
+                auto* p=parts+i*kPartStride;
+                if(!p[kPartActive])continue;
+                const auto mode=At<unsigned>(p,kPartMode);
+                if(mode!=1 && mode!=2)continue;
+                if(mode==2) {
+                    const auto* bind=At<const float*>(p,kPartBind);
+                    bone=reinterpret_cast<float*>(At<unsigned char*>(At<const void*>(bind,0x40),0)+0xB0);
+                    c=current;
+                }
+                break;
+            }
+            if(c)break;
+        }
+        CHECK(c && bone,"repose fixture has a body target");
+        if(!c || !bone){e.Shutdown();return;}
+        calls.clear();
+        e.stock.bonesToProxies(c);
+        if(!corrupt)bone[12]+=1000.0f;
+        const auto ref=Take(w);
+        Build(w,97,40,24,false);
+        calls.clear();
+        e.Open();
+        e.Register(c,true);
+        if(corrupt)e.tasks[0].inputs.bones[0].matrix[12]+=1000.0f;
+        else bone[12]+=1000.0f;
+        e.Close();
+        CHECK(Same(ref,Take(w),"repose"),"registration pose or native fallback lost");
+        if(corrupt) {
+            CHECK(e.stats.mismatches==1 && e.stats.handedBack==1 && e.disabled && !e.stats.committed,
+                  "corrupt snapshot was accepted");
+        } else {
+            CHECK(e.stats.captureChecked==1 && e.stats.poseAdvanced==1 && !e.stats.mismatches &&
+                  !e.stats.handedBack && !e.disabled,"advance misidentified as mismatch");
+        }
+        e.Shutdown();
+    }
+    std::puts("repose: original pose committed after next animation, corrupt snapshot rejected");
+}
+
+// 交回原版：工作线程异常（guard page，只触发一次）、part 过多。
 void HandBack(World& w) {
     {
         calls.clear();
@@ -554,6 +608,7 @@ int main(int argc,char** argv) {
     PureCompute(w);
     Equivalence(w);
     DetachedPose(w);
+    FrozenRepose(w);
     HandBack(w);
     Triggers(w);
     Timing(w);

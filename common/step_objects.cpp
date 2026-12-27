@@ -5,6 +5,7 @@
 #include <Windows.h>
 #include <intrin.h>
 #include <atomic>
+#include <algorithm>
 #include <cstring>
 #include <new>
 #include <vector>
@@ -25,6 +26,24 @@ DWORD ThisThread() noexcept { return __readgsdword(0x48); }
 // bench:4000, 2026-11-28, Lookup ~6 ms a frame of its own), at most half full, emptied once a period.
 struct Slot { const void* object; const void* ctrl; };
 std::vector<Slot> slots;
+// Repeated lists are mostly in the same order but not contiguous in
+// memory. These are address-only hardware prefetch hints. Never load a
+// node or reuse a control block through this history. The chain under
+// the System lock remains the sole authority, even after address reuse.
+struct ListHints {
+    static constexpr std::size_t kLimit=32768,kAhead=32;
+    std::vector<std::uintptr_t> address;
+    std::size_t previous=0;
+    void Prepare(std::size_t n) noexcept {
+        if(n>kLimit)n=kLimit;
+        if(n>address.size())try {address.resize(n);}
+        catch(const std::bad_alloc&) {previous=0;}
+    }
+    __forceinline void Warm(std::size_t index) const noexcept {
+        if(index<previous)_mm_prefetch(reinterpret_cast<const char*>(address[index]),_MM_HINT_T0);
+    }
+};
+ListHints mainHints,addedHints;
 std::size_t slotMask=0,slotCount=0;
 std::uint64_t copiedFor=0;
 bool copyOk=false;
@@ -40,12 +59,18 @@ ListHead ListAt(const unsigned char* system,std::size_t at) noexcept {
     return {edf::At<const unsigned char*>(system,at),edf::At<std::uint64_t>(system,at+8)};
 }
 // The nodes of one list into the copy (the room reserved for them already: no growth, no throw).
-bool CopyList(const ListHead& l) noexcept {
+bool CopyList(const ListHead& l,ListHints& hints) noexcept {
     if(!l.head || l.size>kMostObjects)return false;
     const unsigned char* node=edf::At<const unsigned char*>(l.head,0);
+    const auto tracked=(std::min)(static_cast<std::size_t>(l.size),hints.address.size());
+    for(std::size_t i=0;i<ListHints::kAhead && i<hints.previous;++i)hints.Warm(i);
     for(std::uint64_t i=0;i<=l.size;++i) {
         if(!node)return false;
-        if(node==l.head)return true;
+        if(node==l.head){hints.previous=(std::min)(static_cast<std::size_t>(i),tracked);return true;}
+        if(i<tracked) {
+            hints.Warm(i+ListHints::kAhead);
+            hints.address[i]=reinterpret_cast<std::uintptr_t>(node);
+        }
         const auto next=edf::At<const unsigned char*>(node,0);
         const void* o=edf::At<const void*>(node,kNodeObject);
         const void* c=edf::At<const void*>(node,kNodeCtrl);
@@ -60,7 +85,7 @@ bool CopyList(const ListHead& l) noexcept {
 }
 bool CopyUnderLock(const ListHead& objects,const ListHead& added) noexcept {
     __try {
-        return CopyList(objects) && CopyList(added);
+        return CopyList(objects,mainHints) && CopyList(added,addedHints);
     } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 bool Grow(std::size_t size) noexcept {
@@ -89,6 +114,7 @@ void Empty() noexcept {
 // This period's copy, made now.
 void Copy(const unsigned char* system,const void* scene) noexcept {
     Empty();
+    if(system!=copySystem || scene!=copyScene)mainHints.previous=addedHints.previous=0;
     copyOk=false;copySystem=system;copyScene=scene;copyCount=0;
     auto* lock=reinterpret_cast<CRITICAL_SECTION*>(const_cast<unsigned char*>(system)+kLock);
     if(!TryEnterCriticalSection(lock))return;   // another thread holds the lists: no copy this period
@@ -99,25 +125,37 @@ void Copy(const unsigned char* system,const void* scene) noexcept {
         ok=objects.size<=kMostObjects && added.size<=kMostObjects;
     } __except(EXCEPTION_EXECUTE_HANDLER) { ok=false; }
     ok=ok && Reserve(static_cast<std::size_t>(objects.size+added.size+64));
-    ok=ok && CopyUnderLock(objects,added);
+    if(ok) {
+        mainHints.Prepare(static_cast<std::size_t>(objects.size));
+        addedHints.Prepare(static_cast<std::size_t>(added.size));
+        ok=CopyUnderLock(objects,added);
+    }
     LeaveCriticalSection(lock);
     copyOk=ok;
     copyCount=objects.size;
     ++stats.copies;
     if(ok)stats.copied+=slotCount;
-    else Empty();
+    else {Empty();mainHints.previous=addedHints.previous=0;}
+}
+// Load the publication once per query. A second independent global
+// load could race an uninstall between Period() and *where.
+__forceinline std::uint64_t CurrentPeriod(const void* const* where) noexcept {
+    if(!where || !open.load(std::memory_order_acquire) || releasing.load()>0 ||
+       ThisThread()!=gameThread.load(std::memory_order_relaxed))return 0;
+    return period.load(std::memory_order_acquire);
 }
 // The copy's control block of `object` when the period's copy is good and still the System's, else null.
 const void* Lookup(const void* object) noexcept {
     if(!object)return nullptr;
-    const std::uint64_t p=Period();
-    if(!p)return nullptr;
     const auto* const* where=global.load(std::memory_order_acquire);
-    const auto* system=reinterpret_cast<const unsigned char*>(*where);
-    if(!system)return nullptr;
+    const std::uint64_t p=CurrentPeriod(where);
+    if(!p)return nullptr;
+    const unsigned char* system=nullptr;
     const void* scene=nullptr;
     std::uint64_t count=0;
     __try {
+        system=reinterpret_cast<const unsigned char*>(*where);
+        if(!system)return nullptr;
         scene=edf::At<const void*>(system,kScene);
         count=edf::At<std::uint64_t>(system,kObjects+8);
     } __except(EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
@@ -154,9 +192,7 @@ void Close() noexcept {
     period.fetch_add(1);
 }
 std::uint64_t Period() noexcept {
-    if(!global.load(std::memory_order_acquire) || !open.load(std::memory_order_acquire) || releasing.load()>0 ||
-       ThisThread()!=gameThread.load(std::memory_order_relaxed))return 0;
-    return period.load(std::memory_order_acquire);
+    return CurrentPeriod(global.load(std::memory_order_acquire));
 }
 bool Trusted(const void* object) noexcept { return Lookup(object)!=nullptr; }
 const void* ControlOf(const void* object) noexcept { return Lookup(object); }

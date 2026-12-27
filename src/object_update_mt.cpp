@@ -177,7 +177,9 @@ bool InstallObjectUpdateMultithread() noexcept {
         Log("OBJMT refused: update window calls not redirected");return false;
     }
     const bool insect=edf::RedirectCall(image+kRegisterInsect,image+kBonesToProxies,reinterpret_cast<void*>(&RegisterContainer),changed);
-    const bool human=edf::RedirectCall(image+kRegisterHuman,image+kBonesToProxies,reinterpret_cast<void*>(&RegisterContainer),changed);
+    // Soldier aim can rewrite its pose after 0x57584E (before the
+    // next proxy flush). Native code consumes the earlier pose.
+    const bool human=edf::RedirectCall(image+kRegisterHuman,image+kBonesToProxies,reinterpret_cast<void*>(&RegisterPose),changed);
     if(!insect || !human)Log("OBJMT: register call %s not redirected (stays synchronous)",!insect ? "InsectBase" : "HumanBase");
     // Keep the existing registration sites independent of an unexpected
     // fortress build. Do not take constructor-only or destruction paths.
@@ -226,9 +228,9 @@ void ReportObjectUpdateMT(unsigned frames) noexcept {
     if(Cfg().perfProbe && warm.during)Log("PERF PREFETCH input+object launches=%u accepted=%u",warm.during,warm.accepted);
     if(Cfg().perfProbe && warm.historyInstalled)
         Log("PERF PREFETCH history installed=%u hits=%u",warm.historyInstalled,warm.historyHits);
-    if((Cfg().perfProbe || Cfg().perfCombat || s.captureFallback) && (s.captures || s.captureFallback))
-        Log("PERF POSE captured=%u parts=%u nodes=%u fallback=%u shadow=%u mismatches=%u",
-            s.captures,s.capturedParts,s.capturedNodes,s.captureFallback,s.shadowed,s.mismatches);
+    if(Cfg().perfProbe || Cfg().perfCombat || s.captureFallback || s.mismatches)
+        Log("PERF POSE captured=%u parts=%u nodes=%u fallback=%u shadow=%u mismatches=%u frozenChecks=%u poseAdvanced=%u",
+            s.captures,s.capturedParts,s.capturedNodes,s.captureFallback,s.shadowed,s.mismatches,s.captureChecked,s.poseAdvanced);
     if(Cfg().perfProbe && s.registered+s.inlineCalls) {
         char reasons[512];
         int at=0;

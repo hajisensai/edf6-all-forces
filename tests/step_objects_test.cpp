@@ -8,6 +8,8 @@
 #include <cstdio>
 #include <cstring>
 #include <thread>
+#include <algorithm>
+#include <random>
 
 namespace {
 int failures=0,checks=0;
@@ -71,6 +73,15 @@ int main() {
     objects.Remove(&b.node);Bind();
     Frame();
     Check(!stepobj::Has(b.bytes) && !stepobj::Trusted(b.bytes),"the period after its release: no");
+
+    // A recurring pointer is only an identity hint. A release can
+    // give the same address a different owner before the next ask.
+    Check(stepobj::ControlOf(a.bytes)==a.ctrl && stepobj::ControlOf(a.bytes)==a.ctrl,"repeat lookup of one owner");
+    a.node.ctrl=b.ctrl;
+    Frame();
+    Check(stepobj::ControlOf(a.bytes)==b.ctrl,"address reuse replaces the last control block");
+    a.node.ctrl=a.ctrl;Frame();
+    Check(stepobj::ControlOf(a.bytes)==a.ctrl,"the original control is re-read after release");
 
     // Deleted (+0x18 bit 2): trusted (still allocated), not in the scene.
     a.bytes[stepobj::kObjectFlags]|=stepobj::kRemoved;
@@ -163,6 +174,51 @@ int main() {
         const double ns=static_cast<double>(t1.QuadPart-t0.QuadPart)*1e9/static_cast<double>(f.QuadPart)/(kRounds*5000.0);
         std::printf("Trusted over 5,000 objects: %.1f ns an ask\n",ns);
         Check(yes==kRounds*5000,"every ask of the timed rounds found");
+    }
+    {
+        LARGE_INTEGER f,t0,t1;QueryPerformanceFrequency(&f);
+        int yes=0;
+        QueryPerformanceCounter(&t0);
+        for(int pass=0;pass<8;++pass)for(Obj& o:many)
+            for(int request=0;request<12;++request)yes+=stepobj::ControlOf(o.bytes)==o.ctrl;
+        QueryPerformanceCounter(&t1);
+        const double ns=static_cast<double>(t1.QuadPart-t0.QuadPart)*1e9/static_cast<double>(f.QuadPart)/480000.;
+        std::printf("ControlOf 12 sequential uses per owner: %.1f ns an ask\n",ns);
+        Check(yes==480000,"repeated uses keep the owning control");
+    }
+    {
+        // Scattered heap nodes, stable order across releases, then
+        // insertions/removals that shift every following hint.
+        static Node* shuffled[5000];
+        for(int i=0;i<5000;++i){shuffled[i]=&many[i].node;objects.Remove(shuffled[i]);}
+        std::mt19937 rng(0x6023u);
+        std::shuffle(shuffled,shuffled+5000,rng);
+        for(auto* n:shuffled)objects.Add(n);
+        Bind();Frame();
+        Check(stepobj::Trusted(many[0].bytes),"first rearranged release traverses actual nodes only");
+        LARGE_INTEGER f,t0,t1;QueryPerformanceFrequency(&f);
+        double samples[9]{};
+        bool right=true;
+        for(double& elapsed:samples) {
+            QueryPerformanceCounter(&t0);
+            for(int r=0;r<24;++r) {
+                Frame();
+                right&=stepobj::ControlOf(many[r].bytes)==many[r].ctrl;
+            }
+            QueryPerformanceCounter(&t1);
+            elapsed=static_cast<double>(t1.QuadPart-t0.QuadPart)*1e6/static_cast<double>(f.QuadPart)/24.;
+        }
+        std::sort(samples,samples+9);
+        std::printf("Copy scattered 5,000 nodes: %.2f us median, %.2f us max\n",samples[4],samples[8]);
+        Check(right,"all copies retain live control blocks");
+        for(int i=0;i<5000;i+=3)objects.Remove(shuffled[i]);
+        Bind();Frame();
+        for(int i=0;i<5000;++i)right&=stepobj::ControlOf(shuffled[i]->object)==(i%3 ? shuffled[i]->ctrl : nullptr);
+        Check(right,"removed hints cannot authorize a previous object");
+        for(int i=0;i<5000;i+=3)objects.Add(shuffled[i]);
+        Bind();Frame();
+        for(auto& o:many)right&=stepobj::ControlOf(o.bytes)==o.ctrl;
+        Check(right,"reinserted nodes use new list order");
     }
     const stepobj::Stats s=stepobj::TakeStats();
     Check(s.copies>0 && s.copied>=5000,"the copies are counted");
