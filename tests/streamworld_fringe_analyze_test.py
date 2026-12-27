@@ -7,7 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'autopilot'))
 import streamworld_fringe_run as tour  # noqa: E402
-from streamworld_fringe_analyze import projectile_floor_stats, pressure_floor_stats, reserve_floor_stats, ATLAS_PENDING, FAULT, analyze, lifecycle, ready, outfit_stats  # noqa: E402
+from streamworld_fringe_analyze import seam_floor_stats, projectile_floor_stats, pressure_floor_stats, reserve_floor_stats, ATLAS_PENDING, FAULT, analyze, lifecycle, ready, outfit_stats  # noqa: E402
 
 CITY = dict(map='NW_DANTI01', pool=100, ring=25, profile=dict(kind=1, streamed_core=False, cols=8, rows=7,
                                                             mask_size=56, bounds=[-120., -110., 120., 110., 0.]))
@@ -296,6 +296,26 @@ SWRUN straight done flown=180000 shifts=1 epoch=1 samples=3"""
                           ('projection_mm=7.810000', 'projection_mm=8.2'), ('native_mm=0.000004', 'native_mm=0.1'),
                           ('second_out=0', 'second_out=1'), ('nearest=317000', 'nearest=297000')]:
             self.assertTrue(validate(outer.replace(good, bad)), good)
+
+    def test_seam_shares_one_dig_even_when_only_the_spare_is_live(self):
+        log = """SWRUN straight start projectiles=1 seam=1 hit=0
+SWSEAM before index=0 west_body=100 lift=250.00381 primary=1 reserve=1 pool=1 gap=0.000
+SWSEAM before index=1 west_body=101 lift=250.00381 primary=0 reserve=1 pool=1 gap=0.000
+SWDIG seq=6 blast=1
+SWDIG seq=7 blast=1
+SWSEAM settled index=0 events=1 seq=6 pool=1 cut=0.55 gap=0.001
+SWSEAM settled index=1 events=1 seq=7 pool=1 cut=0.51 gap=0.001
+SWSEAM return index=0 events=1 seq=6 old=100 new=500 pool=1 gap=0.001
+SWSEAM return index=1 events=1 seq=7 old=101 new=501 pool=1 gap=0.001"""
+        def problems(rows):
+            errors = []
+            seam_floor_stats(rows.splitlines(), {'settled': [{'seq': 6}, {'seq': 7}]}, errors)
+            return errors
+        self.assertFalse(problems(log))
+        for good, bad in [('SWDIG seq=7 blast=1', 'SWDIG seq=7 far=1'), ('SWDIG seq=6 blast=1', 'SWDIG seq=6 blast=1\nSWDIG seq=6 blast=1'),
+                          ('lift=250.00381', 'lift=0'), ('primary=0', 'primary=1'), ('events=1 seq=7', 'events=1 seq=8'),
+                          ('new=500', 'new=100'), ('cut=0.55', 'cut=0')]:
+            self.assertTrue(problems(log.replace(good,bad)), good)
 
     def test_native_projectiles_handle_each_site_once_and_revisit_both(self):
         log = """SWRUN straight start projectiles=1 hit=0 engage=0

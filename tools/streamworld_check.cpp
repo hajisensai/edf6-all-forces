@@ -142,7 +142,7 @@ void EditsTests() {
         for(unsigned j=3;j<=5;++j)for(unsigned i=5;i<9;++i)p.mask[j*9+i]=0;
         auto coast=std::make_shared<fringe::Landscape>(p);
         Check(coast->Valid() && coast->Native(0,0) && !coast->Native(20,0),"concave mixed perimeter");
-        struct LiveTile { bool live; BlockKey at; const std::uint16_t* storage; };
+        struct LiveTile { bool live; BlockKey at; const std::uint16_t* storage;float bodyY=float(kBodyY); };
         std::vector<std::uint16_t> samples(kSamples*kSamples,QuantizeNear(4.0));
         std::array<LiveTile,1> active{{{true,{0,0},samples.data()}}};
         Check(fringe::WhollyNative(coast.get(),-40,0,12) && !fringe::WhollyNative(coast.get(),-4,0,16),
@@ -877,6 +877,8 @@ void Runtime() {
           !ParseProbe("straight dist=54000 terrain=1 projectiles=1 pressure=1",q,&why) &&
           !ParseProbe("straight dist=180000 terrain=1 projectiles=1 engage=1 battle=1",q,&why),
           "two real shots are separate from passive and synthetic controls");
+    Check(ParseProbe("straight dist=54000 speed=800 terrain=1 projectiles=1 seam=1",q,&why) && q.seam &&
+          !ParseProbe("straight dist=54000 terrain=1 seam=1",q,&why),"cross-tile test cannot inject an unpaired blast");
     Check(!ParseProbe("straight dist=70000",q,&why) && !ParseProbe("straight shiftat=100",q,&why) && !ParseProbe("straight xh=5",q,&why) &&
           !ParseProbe("straight 5",q,&why),"bad straight flights refused");
 }

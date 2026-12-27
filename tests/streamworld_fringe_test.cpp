@@ -330,6 +330,7 @@ void BoundaryBlasts() {
         sw::BlockKey at{};
         const std::uint16_t* storage=nullptr;
         bool live=false;
+        float bodyY=float(sw::kBodyY);
     };
     const fg::Landscape city(City());
     std::vector<std::uint16_t> samples(std::size_t(sw::kSamples)*sw::kSamples,sw::QuantizeNear(12.));
@@ -345,6 +346,44 @@ void BoundaryBlasts() {
     Check(!fg::ReachesPool(blocks,&city,datum,244.,datum-9.,16.,1.),"evicted block cannot claim a blast");
     blocks[0].live=true;blocks[0].storage=nullptr;
     Check(!fg::ReachesPool(blocks,&city,datum,244.,datum-9.,16.,1.),"unloaded block cannot claim a blast");
+    // Same physical edge, two independently translated height fields.
+    // First the centre's side is absent. Then it is lower (a crater).
+    // Neither situation can hide or vertically move the neighbouring tile.
+    for(const double sea:{8053.,-21.125,0.})for(const double shift:{-220160.,0.,245760.}) {
+        const double x=-1023.,z=-512.;
+        const auto centre=sw::BlockOf(x,z);
+        const sw::BlockKey west{-2,-1};
+        const float high=sea>0. ? 1731.257f : -1500.75f;
+        const float low=sea>0. ? 921.5f : -1210.5f;
+        const double height=sea+(sea>0. ? 1900. : .25);
+        const auto encode=[&](float y,double h){return sw::QuantizeNear(h-sea-double(y)+sw::kBodyY);};
+        std::vector<std::uint16_t> a(samples.size(),encode(high,height)),b(samples.size(),encode(low,height-24.));
+        Slot patch[]={{west,a.data(),true,high},{centre,b.data(),false,low}};
+        sw::FarShell round{x,z,6.,1.,0,height,10.f,1};
+        const sw::Origin at{shift,sea,-shift};
+        float local[4];sw::FarCentre(round,at,local);
+        const auto reaches=[&](double y){
+            return fg::ReachesPool(patch,nullptr,at.y,local[0]+at.x,y,local[2]+at.z,round.radius);
+        };
+        Check(reaches(local[1]+at.y),"a shot centred in an unloaded negative tile reaches a translated neighbouring body");
+        Check(!reaches(sea+low+sw::Dequantize(a.front())),"the centre lift cannot create a spurious contact");
+        patch[1].live=true;
+        Check(reaches(height),"a crater under the centre does not hide a neighbouring peak");
+        Check(!reaches(height+12.),"height is tested on each side of the seam");
+        patch[0].bodyY=std::numeric_limits<float>::quiet_NaN();
+        Check(!reaches(height),"a nonfinite live pose does not own a blast");
+        patch[0].bodyY=high;
+        std::fill(b.begin(),b.end(),encode(low,height));
+        Check(reaches(height),"both valid height fields can see this blast");
+        sw::Edits edits;
+        const sw::Event e{1,0,x,z,6.,1.};
+        if(reaches(height))Check(edits.Apply(e),"one event for all touched grids");
+        const auto* left=edits.EventsIn(west);
+        const auto* right=edits.EventsIn(centre);
+        Check(left && right && left->size()==1 && right->size()==1 &&
+              left->front().seq==right->front().seq && edits.Count()==1 && edits.Dig(x,z)==1.,
+              "both halves keep the same event, without stacking the crater");
+    }
 }
 }
 int main() {

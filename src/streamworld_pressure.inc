@@ -71,7 +71,7 @@ bool Refit(Resident& spot) {
     const auto faults=sw::site::Earth::Failures();
     std::vector<std::uint16_t> q;
     hf::Grid(*edits,t.key,origin.y,q);
-    if(sw::site::Earth::Failures()!=faults)return false;
+    if(sw::site::Earth::Failures()!=faults || !hf::Recode(q,t.encoding))return false;
     auto* data=static_cast<std::uint16_t*>(const_cast<void*>(t.binding.samples));
     if(!Readable(data,q.size()*sizeof(*data),true))return false;
     const auto box=sw::update::Changed(data,q.data(),true);
@@ -86,7 +86,7 @@ bool Refit(Resident& spot) {
     spot.dirty=false;
     return true;
 }
-bool Ensure(sw::BlockKey key) noexcept {
+bool Ensure(sw::BlockKey key,unsigned encoding=0) noexcept {
     if(!sw::InWindow(CurrentWindow(),key))return false;
     const auto now=GameMs();
     auto it=residents.find(key);
@@ -94,7 +94,7 @@ bool Ensure(sw::BlockKey key) noexcept {
         if(it==residents.end()) {
             it=residents.try_emplace(key).first;
             auto& entry=it->second;
-            if(!Create(entry.tile,key)) {
+            if(!Create(entry.tile,key,encoding)) {
                 if(Release(entry.tile))residents.erase(it);
                 return false;
             }
@@ -169,11 +169,11 @@ bool Reached(const sw::FarShell& shot) noexcept {
     return false;
 }
 bool ReachesFloor(double x,double y,double z,double radius) noexcept {
-    struct Cell {sw::BlockKey at;bool live;const std::uint16_t* storage;};
+    struct Cell {sw::BlockKey at;bool live;const std::uint16_t* storage;float bodyY;};
     for(const auto& pair:residents)if(pair.second.active && Valid(pair.second.tile)) {
         const auto& t=pair.second.tile;
-        const Cell tile[]={{t.key,true,static_cast<const std::uint16_t*>(t.binding.samples)}};
-        if(sw::fringe::ReachesPool(tile,landscape.get(),origin.y+edits->BlockLift(t.key),x,y,z,radius))return true;
+        const Cell tile[]={{t.key,true,static_cast<const std::uint16_t*>(t.binding.samples),t.elevation}};
+        if(sw::fringe::ReachesPool(tile,landscape.get(),origin.y,x,y,z,radius))return true;
     }
     return false;
 }

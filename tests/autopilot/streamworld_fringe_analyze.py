@@ -241,6 +241,31 @@ def analyze(text: str, target: dict) -> dict:
     return info
 
 
+def seam_floor_stats(lines: list[str], shots: dict, errors: list[str]) -> dict:
+    """A single blast across the boundary indexes one event in both sectors."""
+    rows = [(line.split('SWSEAM ', 1)[1].split()[0], _values(line)) for line in lines if 'SWSEAM ' in line]
+    evidence = {phase: [row for name, row in rows if name == phase] for phase in ('before', 'settled', 'return')}
+    if (_values(lines[0]).get('seam') != 1 or len(shots.get('settled', [])) != 2 or
+            [name for name, _ in rows] != ['before', 'before', 'settled', 'settled', 'return', 'return']):
+        errors.append('incomplete cross-tile shot trace')
+        return evidence
+    digs = [_values(line) for line in lines if 'SWDIG seq=' in line]
+    for index in range(2):
+        start, cut, end = [evidence[k][index] for k in ('before', 'settled', 'return')]
+        seq = shots['settled'][index].get('seq')
+        owners = [row for row in digs if row.get('seq') == seq]
+        if (not seq or len(owners) != 1 or owners[0].get('blast') != 1 or
+                any(r.get('events') != 1 or r.get('seq') != seq for r in (cut, end))):
+            errors.append(f'crater {index} does not have exactly one native event shared across the seam')
+        if (start.get('primary') != 1-index or start.get('reserve') != 1 or
+                abs(start.get('lift', 0)-250.003815) > .002 or cut.get('cut', 0) <= .1 or
+                start.get('west_body') != end.get('old') or end.get('new') in (None, end.get('old'), 0xFFFFFFFF) or
+                any(r.get('index') != index or r.get('pool') != 1 or not 0 <= r.get('gap', -1) <= .02
+                    for r in (start, cut, end))):
+            errors.append(f'neighbour {index} lost its native height or re-entry identity')
+    return evidence
+
+
 def projectile_floor_stats(lines: list[str], errors: list[str]) -> dict:
     """Separate native sweep, gap recovery, cold-state replay and on-foot return."""
     settings = _values(lines[0]) if lines else {}
@@ -395,7 +420,7 @@ def passive_engagement(lines: list[str], distance: int, errors: list[str]) -> di
 
 def crossing_stats(text: str, require_tank: bool, distance: int = 54000, battle_hit: bool = False,
                    battle_engagement: bool = False, reserve_floor: bool = False, pressure_floor: bool = False,
-                   floor_projectiles: bool = False) -> dict:
+                   floor_projectiles: bool = False, floor_seam: bool = False) -> dict:
     """Use a hit on the actual ground, not a count of live blocks elsewhere."""
     end = re.search(r'SWRUN straight done flown=([\d.]+) shifts=(\d+) epoch=(\d+) samples=(\d+)', text)
     start = text.find('SWRUN straight start')
@@ -517,8 +542,10 @@ def crossing_stats(text: str, require_tank: bool, distance: int = 54000, battle_
         if battle_hit or distance < 180000:
             errors.append('invalid passive battle settings')
         rear['engagement'] = passive_engagement(lines, distance, errors)
-    if floor_projectiles:
+    if floor_projectiles or floor_seam:
         rear['projectiles'] = projectile_floor_stats(lines, errors)
+        if floor_seam:
+            rear['seam'] = seam_floor_stats(lines, rear['projectiles'], errors)
     if pressure_floor:
         rear['pressure'] = pressure_floor_stats(lines, errors)
     if reserve_floor:

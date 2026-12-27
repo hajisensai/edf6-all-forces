@@ -1215,7 +1215,7 @@ struct ProbeRequest {
     double hold=10.0;   // s at least the focus holds still on its filled ring before it flies (then till the memory settles)
     double shiftAt=8192.0;   // straight
     bool terrainOnly=false;   // ordinary missions have no range vehicle placement service
-    bool battle=false,hit=false,engage=false,reserve=false,pressure=false,projectiles=false; // offline resident, contact or strictly passive combat test
+    bool battle=false,hit=false,engage=false,reserve=false,pressure=false,projectiles=false,seam=false; // offline resident, contact or strictly passive combat test
     int tow=0;          // 1: the player's soldier is towed round the track (its velocity written, as the parachute's): the
                         // foci are the game's own (the player and its 3 s look-ahead), the camera and the move area
                         // follow a real object
@@ -1323,8 +1323,10 @@ inline bool ParseProbe(const char* args,ProbeRequest& out,const char** why) {
             else if(key=="reserve" && (v==0. || v==1.))r.reserve=v!=0.;
             else if(key=="pressure" && (v==0. || v==1.))r.pressure=v!=0.;
             else if(key=="projectiles" && (v==0. || v==1.))r.projectiles=v!=0.;
-            else return fail("straight: unknown option (dist speed alt shiftat terrain battle hit engage reserve pressure projectiles)");
+            else if(key=="seam" && (v==0. || v==1.))r.seam=v!=0.;
+            else return fail("straight: unknown option (dist speed alt shiftat terrain battle hit engage reserve pressure projectiles seam)");
         }
+        if(r.seam && !r.projectiles)return fail("straight: seam requires the isolated paired projectile test");
         const int tests=int(r.reserve)+int(r.pressure)+int(r.projectiles);
         if(tests && (!r.terrainOnly || r.battle || r.hit || r.engage || r.dist!=54000. || tests!=1))
             return fail("straight: each floor probe requires a separate 54 km offline terrain test");

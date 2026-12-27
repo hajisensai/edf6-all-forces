@@ -6,7 +6,9 @@ namespace projectiletest {
 constexpr double kHeight=52.;
 constexpr int kCount=2;
 sw::BlockKey Key(int i) noexcept {return {12+5*i,-35};}
-double X(int n) noexcept {return sw::BlockCentreX(Key(n));}
+sw::BlockKey West(int i) noexcept {auto key=Key(i);--key.x;return key;}
+double X(int n) noexcept {return probe.req.seam ? sw::BlockOriginX(Key(n))+2. : sw::BlockCentreX(Key(n));}
+double WestX(int n) noexcept {return sw::BlockOriginX(Key(n))-sw::kCell;}
 double Z(int n) noexcept {return sw::BlockCentreZ(Key(n));}
 bool Clear(int i) noexcept {
     for(const auto& actor:bodiesNow)if(std::hypot(actor.x-X(i),actor.z-Z(i))<256.)return false;
@@ -46,12 +48,28 @@ void Fire() noexcept {
         }
     }
 }
-unsigned Events(int index,std::uint32_t& seq) noexcept {
-    const auto* events=room.Table().EventsIn(Key(index));
+unsigned Events(int index,std::uint32_t& seq,bool west=false) noexcept {
+    const auto* events=room.Table().EventsIn(west ? West(index) : Key(index));
     unsigned n=0;
     if(events)for(const auto& e:*events)
         if(e.seq>roundPair.head && std::hypot(e.x-X(index),e.z-Z(index))<3.){seq=e.seq;++n;}
     return n;
+}
+// Change only the representation of the adjacent floor. Its integer
+// samples and heightfield origin compensate for each other. This exposes
+// a centre-datum bug even on a genuine low-elevation geographic fixture.
+constexpr unsigned kEncoding=4096;
+bool WestReady(int i) noexcept {
+    if(KeyLive(West(i)) || !reservefloor::Ensure(West(i),kEncoding))return false;
+    return reservefloor::Supported(West(i));
+}
+bool WestCold(int i) noexcept {
+    const auto id=roundPair.test[i].westBody;
+    if(LiveAt(WestX(i),Z(i)) || id==sw::kNoBodyId)return false;
+    const auto* world=Holder();
+    if(!world)return false;
+    const auto* body=HkBody(world,id);
+    return !body || At<std::uint32_t>(body,kBodyId)!=id;
 }
 bool Step(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) {
     auto& state=roundPair;
@@ -63,6 +81,11 @@ bool Step(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) {
         for(int s=0;s<GroundSlots();++s) {
             if(!blocks[s].live || !planSlots[s].used)return true;
             if(planSlots[s].key==Key(1))return false;
+        }
+        if(probe.req.seam) {
+            bool ready=true;
+            for(int i=0;i<kCount;++i)ready&=WestReady(i);
+            if(!ready)return true;
         }
         for(int n=0;n<kCount;++n) {
             if(!Clear(n))return false;
@@ -76,6 +99,20 @@ bool Step(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) {
                 if(slot<0)return false;
                 target.firstBody=blocks[slot].bodyId;
             } else if(LiveAt(X(n),Z(n)) || pool || (std::isfinite(hit) && hit>=target.before-1.))return false;
+            if(probe.req.seam) {
+                const auto& tile=reservefloor::residents.at(West(n)).tile;
+                const double westX=WestX(n),z=Z(n);
+                const double ray=GroundY(westX,z,&pool);
+                target.westBefore=sw::SurfaceY(*edits,origin.y,westX,z);
+                target.westBody=tile.binding.id;
+                const bool primary=sw::fringe::ReachesPool(blocks,landscape.get(),origin.y,X(n),target.before,z,12.f);
+                const bool backup=reservefloor::ReachesFloor(X(n),target.before,z,12.);
+                const double lift=double(tile.elevation)-sw::kBodyY-edits->BlockLift(West(n));
+                Log("SWSEAM before index=%d west_body=%u lift=%.5f primary=%d reserve=%d pool=%d gap=%.5f",
+                    n,target.westBody,lift,primary ? 1 : 0,backup ? 1 : 0,pool ? 1 : 0,std::abs(ray-target.westBefore));
+                if(!pool || !(std::abs(ray-target.westBefore)<.02) || !backup || primary!=(n==0) ||
+                   !(std::abs(lift-double(kEncoding)*sw::kHeightScale)<.001))return false;
+            }
         }
         state.stage=2;state.fire=true;state.since=GameMs();state.head=room.Table().Head();
         Log("SWPAIR armed slots=%d live=1 absent=1 empty=2 epoch=%u",GroundSlots(),originEpoch);
@@ -88,6 +125,7 @@ bool Step(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) {
             if(planSlots[s].used)pinned.insert(planSlots[s].key);
         }
         if(state.fire)return true;
+        if(probe.req.seam && (!WestReady(0) || !WestReady(1)))return false;
         bool complete=true;
         for(int i=0;i<kCount;++i) {
             auto& target=state.test[i];
@@ -109,11 +147,23 @@ bool Step(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) {
             Log("SWPAIR settled index=%d samples=%u captures=%u events=%u seq=%u before=%.4f after=%.4f",
                 i,target.samples,target.captures,count,target.seq,target.before,target.after);
             if(target.samples<1 || target.captures!=unsigned(i) || count!=1 || !(target.before-target.after>.1))return false;
+            if(probe.req.seam) {
+                std::uint32_t other=0;
+                const auto rows=Events(i,other,true);
+                target.westAfter=sw::SurfaceY(*edits,origin.y,WestX(i),Z(i));
+                bool onFloor=false;
+                const double actual=GroundY(WestX(i),Z(i),&onFloor);
+                Log("SWSEAM settled index=%d events=%u seq=%u pool=%d cut=%.5f gap=%.5f",
+                    i,rows,other,onFloor ? 1 : 0,target.westBefore-target.westAfter,std::abs(actual-target.westAfter));
+                if(!onFloor || rows!=1 || other!=target.seq || !(target.westBefore-target.westAfter>.1) ||
+                   !(std::abs(actual-target.westAfter)<.02))return false;
+            }
         }
         if(!complete || state.test[0].seq==state.test[1].seq)return false;
         state.stage=3;
     }
-    if(state.stage==3 && !LiveAt(X(0),Z(0)) && !LiveAt(X(1),Z(1))) {
+    if(state.stage==3 && !LiveAt(X(0),Z(0)) && !LiveAt(X(1),Z(1)) &&
+       (!probe.req.seam || (WestCold(0) && WestCold(1)))) {
         Log("SWPAIR unloaded count=2 epoch=%u",originEpoch);
         state.stage=4;
     }
@@ -129,6 +179,10 @@ void Return(unsigned char* human,std::vector<sw::Focus>& foci,std::set<sw::Block
     const double x=X(i),z=Z(i);
     const double surface=sw::SurfaceY(*edits,origin.y,x,z);
     Arrive(foci,pinned,x,z);
+    if(probe.req.seam) {
+        foci.push_back({WestX(i),z,0.,sw::kFooting});
+        pinned.insert(West(i));standing.push_back(West(i));
+    }
     if(state.warp) {
         if(!Clear(i)){ProbeStop("projectiles: occupied return site");return;}
         const float at[3]={float(x-origin.x),float(surface-origin.y+.3),float(z-origin.z)};
@@ -151,6 +205,19 @@ void Return(unsigned char* human,std::vector<sw::Focus>& foci,std::set<sw::Block
     Log("SWPAIR return index=%d epoch=%u pool=%d support=%d away=%.4f events=%u seq=%u ray=%.5f surface=%.5f expected=%.5f",
         i,originEpoch,pool ? 1 : 0,support ? 1 : 0,away,count,seq,ray,surface,target.after);
     if(!ok){ProbeStop("projectiles: crater, body or native landing was lost");return;}
+    if(probe.req.seam) {
+        std::uint32_t other=0;
+        const auto rows=Events(i,other,true);
+        const int slot=SlotHolding(West(i));
+        bool onFloor=false;
+        const double actual=GroundY(WestX(i),z,&onFloor);
+        const auto id=slot>=0 ? blocks[slot].bodyId : sw::kNoBodyId;
+        Log("SWSEAM return index=%d events=%u seq=%u old=%u new=%u pool=%d gap=%.5f",
+            i,rows,other,target.westBody,id,onFloor ? 1 : 0,std::abs(actual-target.westAfter));
+        if(!onFloor || rows!=1 || other!=target.seq || slot<0 || id==target.westBody || !(std::abs(actual-target.westAfter)<.02)) {
+            ProbeStop("projectiles: seam event or alternate floor re-entry failed");return;
+        }
+    }
     if(++state.returning<kCount){state.warp=true;return;}
     Log("SWPAIR done shots=2 native=1 recovered=1 reentered=2");
     Log("SWRUN straight done flown=%.0f shifts=%u epoch=%u samples=%d",probe.s,originEpoch-probe.shiftsFrom,originEpoch,probe.samples);

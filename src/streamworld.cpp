@@ -245,7 +245,7 @@ struct Block {
     unsigned char* body=nullptr;    // the game's Body
     std::uint32_t bodyId=0;
     unsigned char* shape=nullptr;   // the height field shape (updateRegion's this)
-    float rayLift=0;
+    float rayLift=0,bodyY=static_cast<float>(sw::kBodyY);
     sw::update::Pending pendingGeometry;
     std::uint16_t* storage=nullptr;
     std::vector<Leaf> leaves;       // kLeaves once resolved (on the heap: up to 144 blocks of 64 leaves are no static table)
@@ -382,7 +382,8 @@ struct RoundPair {
         WeakRef shot;
         double before=0.,after=0.;
         unsigned captures=0,samples=0,seq=0;
-        std::uint32_t firstBody=sw::kNoBodyId;
+        std::uint32_t firstBody=sw::kNoBodyId,westBody=sw::kNoBodyId;
+        double westBefore=0.,westAfter=0.;
     } test[2];
     int stage=0,returning=0;
     bool fire=false,warp=false;
@@ -936,7 +937,7 @@ bool Publish(int slot,Built& built) noexcept {
         if(b.live)StreamWorldPropsBlockOut(b.at.x,b.at.z);
         StreamWorldPropsBlockIn(build.key.x,build.key.z,origin.x,origin.y,origin.z);
     } else ++rebuiltCount;
-    b.rayLift=static_cast<float>(build.heightShift);
+    b.rayLift=static_cast<float>(build.heightShift);b.bodyY=y;
     b.live=true;b.at=build.key;
     b.pendingGeometry.Published();
     liveHint[HintIndex(b.at)]=static_cast<unsigned char>(slot);
@@ -1907,8 +1908,8 @@ void Begin(const sw::ProbeRequest& r) noexcept {
             Log("SWLINE terrain-only crossing, no test vehicle requested");
         }
         shiftFrom=r.shiftAt;
-        Log("SWRUN straight start dist=%.0f speed=%.0f alt=%.0f shiftat=%.0f x=%.3f z=%.3f epoch=%u half=%.0f engage=%d hit=%d landing_v=2 reserve=%d pressure=%d projectiles=%d",
-            r.dist,r.speed,r.alt,r.shiftAt,probe.fromX,probe.fromZ,originEpoch,static_cast<double>(HavokHalf()),r.engage ? 1 : 0,r.hit ? 1 : 0,r.reserve ? 1 : 0,r.pressure ? 1 : 0,r.projectiles ? 1 : 0);
+        Log("SWRUN straight start dist=%.0f speed=%.0f alt=%.0f shiftat=%.0f x=%.3f z=%.3f epoch=%u half=%.0f engage=%d hit=%d landing_v=2 reserve=%d pressure=%d projectiles=%d seam=%d",
+            r.dist,r.speed,r.alt,r.shiftAt,probe.fromX,probe.fromZ,originEpoch,static_cast<double>(HavokHalf()),r.engage ? 1 : 0,r.hit ? 1 : 0,r.reserve ? 1 : 0,r.pressure ? 1 : 0,r.projectiles ? 1 : 0,r.seam ? 1 : 0);
         if(r.projectiles){roundPair={};roundPair.stage=1;}
         if(r.reserve && !reservefloor::Begin())ProbeStop("reserve: native shape or body creation failed");
         return;
@@ -3358,7 +3359,7 @@ bool CheckShiftedGround(Block& b,int& repaired) noexcept {
     std::uint32_t id=0;
     if(!b.resolved || !h || !BodyLive(b.body,h,&id) || id!=b.bodyId)return false;
     const float to[3]={static_cast<float>(sw::BlockOriginX(b.at)-origin.x),
-                       static_cast<float>(sw::kBodyY+b.rayLift),
+                       b.bodyY,
                        static_cast<float>(sw::BlockOriginZ(b.at)-origin.z)};
     const auto matches=[&]() noexcept {
         const auto* hk=HkBody(h,id);
@@ -4409,6 +4410,13 @@ std::uint8_t ResolveReturning(const ReturningShot& f,const sw::Origin& datum) no
     }
     return resultBits;
 }
+// Decide ownership once, including a shared primary/reserve edge. The
+// caller emits one world-space event; the edit index fans it out to all
+// touched tiles. All native, returning and melt paths use this same test.
+bool StreamedBlastAt(double x,double y,double z,float radius) noexcept {
+    return sw::fringe::ReachesPool(blocks,landscape.get(),origin.y,x,y,z,radius) ||
+           reservefloor::ReachesFloor(x,y,z,radius);
+}
 }
 
 void StreamWorldFarShells(bool dig) noexcept {
@@ -4439,8 +4447,7 @@ void StreamWorldFarShells(bool dig) noexcept {
                 float local[4];
                 sw::FarCentre(f,datum,local);
                 const double x=local[0]+datum.x,z=local[2]+datum.z;
-                if(PlacedAt(x,z) || reservefloor::ReachesFloor(x,local[1]+datum.y,z,f.radius) || sw::fringe::ReachesPool(blocks,landscape.get(),datum.y+edits->BlockLift(sw::BlockOf(x,z)),
-                                                           x,local[1]+datum.y,z,static_cast<float>(f.radius)))continue;
+                if(PlacedAt(x,z) || StreamedBlastAt(x,local[1]+datum.y,z,static_cast<float>(f.radius)))continue;
             }
             const std::uint32_t seq=DigAt(f.x,f.z,f.radius,f.depth);
             if(seq)++farDug;
@@ -4476,8 +4483,7 @@ void StreamWorldBlast(const float centre[3],float radius,float damage,std::uint1
             terraindig::Params params;
             params.scale=Cfg().terrainDestructScale;params.damageRef=Cfg().terrainDestructDamageRef;
             const float depth=terraindig::CentreDepth(b,params,0);
-            if(depth>0.0f && (reservefloor::ReachesFloor(wx,wy,wz,radius) ||
-                sw::fringe::ReachesPool(blocks,landscape.get(),origin.y+edits->BlockLift(sw::BlockOf(wx,wz)),wx,wy,wz,radius))) {
+            if(depth>0.0f && StreamedBlastAt(wx,wy,wz,radius)) {
                 const std::uint32_t seq=DigAt(wx,wz,radius,depth);
                 if(seq && (probe.run!=Run::kIdle || logs<kMostLogs)) {
                     if(probe.run==Run::kIdle)++logs;
@@ -4494,9 +4500,7 @@ void StreamWorldMelt(const float centre[3],float radius,float depth,bool ridge) 
     AcquireSRWLockExclusive(&lock);
     if(phase==Phase::kLive && OnlineHostOnly()) {   // the host's, as a blast's
         const double wx=centre[0]+origin.x,wy=centre[1]+origin.y,wz=centre[2]+origin.z;
-        if(reservefloor::ReachesFloor(wx,wy,wz,radius) ||
-           sw::fringe::ReachesPool(blocks,landscape.get(),origin.y+edits->BlockLift(sw::BlockOf(wx,wz)),wx,wy,wz,radius))
-            DigAt(wx,wz,radius,depth,ridge);
+        if(StreamedBlastAt(wx,wy,wz,radius))DigAt(wx,wz,radius,depth,ridge);
     }
     ReleaseSRWLockExclusive(&lock);
 }

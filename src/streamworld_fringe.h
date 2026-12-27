@@ -567,6 +567,9 @@ inline bool WhollyNative(const Landscape* land,double x,double z,double radius) 
 // Called under the stream lock. A sphere can reach a live block without
 // its centre being in that block. Use the actual quantised collision
 // samples, including edits, and ignore the lowered deck below the map.
+// The datum is the scene's Y=0 only. Each heightfield was published at
+// its own bodyY. The centre's tile may be cold, or hundreds of metres
+// above the datum of the adjoining tile on a steep mountain.
 template<class Blocks>
 inline bool ReachesPool(const Blocks& blocks,const Landscape* land,double datum,
                         double x,double y,double z,double radius) noexcept {
@@ -578,6 +581,8 @@ inline bool ReachesPool(const Blocks& blocks,const Landscape* land,double datum,
         const double ox=BlockOriginX(b.at),oz=BlockOriginZ(b.at);
         const double lx=x-ox,lz=z-oz;
         if(lx+radius<0. || lz+radius<0. || lx-radius>kBlock || lz-radius>kBlock)continue;
+        const double relative=y-datum-double(b.bodyY);
+        if(!std::isfinite(relative))continue;
         const int i0=(std::max)(0,static_cast<int>(std::ceil((lx-radius)/kCell)));
         const int i1=(std::min)(kCells,static_cast<int>(std::floor((lx+radius)/kCell)));
         const int j0=(std::max)(0,static_cast<int>(std::ceil((lz-radius)/kCell)));
@@ -588,7 +593,7 @@ inline bool ReachesPool(const Blocks& blocks,const Landscape* land,double datum,
             for(int i=i0;i<=i1;++i) {
                 const double dx=lx-i*kCell;
                 if(dx*dx>=row)continue;
-                const double dy=y-datum-StoredLocal(b.storage[static_cast<std::size_t>(j)*kSamples+i]);
+                const double dy=relative-double(Dequantize(b.storage[static_cast<std::size_t>(j)*kSamples+i]));
                 if(dy*dy+dx*dx>row)continue;
                 if(!land || !land->Native(ox+i*kCell,oz+j*kCell))return true;
             }

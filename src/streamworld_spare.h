@@ -34,6 +34,15 @@ inline void Grid(const GroundState& ed,BlockKey k,double originY,std::vector<std
         q[static_cast<std::size_t>(j)*kSamples+i]=QuantizeNear(y);
     }
 }
+// The explicit seam fixture represents the same physical surface in a
+// different vertical frame. Refuse clipping the lower end of the grid.
+// Ordinary terrain always uses a zero offset here.
+inline bool Recode(std::vector<std::uint16_t>& q,unsigned steps) noexcept {
+    if(!steps)return true;
+    if(q.empty() || *(std::min_element)(q.begin(),q.end())<steps)return false;
+    for(auto& h:q)h=static_cast<std::uint16_t>(h-steps);
+    return true;
+}
 struct Binding {
     const void* world=nullptr;
     const void* shape=nullptr;
