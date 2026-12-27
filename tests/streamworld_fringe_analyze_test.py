@@ -56,6 +56,29 @@ class AirEvidence(unittest.TestCase):
         self.assertNotIn('clear_pairs', partial)
 
 
+class ColourSubmission(unittest.TestCase):
+    def test_proved_batches_only(self):
+        from streamworld_fringe_analyze import field_batch_evidence
+        a = ('FIELDCOLOR12 resources=1 batches=1 requested=1\n'
+             'FIELD12 pass=1 rtv=7/26 dsv=40/3/0 3840x2160 samples=1\n'
+             'FIELDCOLOR12 batchMember i=0 ps=B0CB5EE3 indices=6 live=5 private11=5 private12=5\n'
+             'FIELDCOLOR12 batchMember i=1 ps=ADDCED94 indices=3 live=2 private11=2 private12=2\n'
+             'FIELDCOLOR12 batchProof draws=2/2 indices=9 shaderMask=3 coverage=26 bytes=331776000 '
+             'samples=7/7/7 masks=00/00/00 inputDiff=0 different=0/0/0 ready=7F input=03 output=00 '
+             'approved=1 result=complete hr=00000000\n')
+        b = ('FIELDCOLOR12 batchSubmit groups=1 draws=2 indices=9 packed=90000 group=2/2 shaderMask=3 '
+             'replayed=0 input=03 output=7F depthCopies=2 committed=1 status=active hr=00000000 '
+             'reusedLists=0 readback=0\n')
+        self.assertTrue(field_batch_evidence(a+b)['verified'])
+        for bad in (a,b,b+a,a+b+b,a.replace('i=1','i=0')+b,a.replace('private12=5','private12=4')+b,
+                    a.replace('samples=7/7/7','samples=7/7/8')+b,a.replace('coverage=26','coverage=0')+b,
+                    a.replace('bytes=331776000','bytes=331775999')+b,a.replace('approved=1','approved=0')+b,
+                    a+b.replace('committed=1','committed=0'),a+b.replace('output=7F','output=FF'),
+                    a+b.replace('replayed=0','replayed=2'),a+b.replace('readback=0','readback=20'),
+                    a+b.replace('indices=9','indices=12')):
+            self.assertFalse(field_batch_evidence(bad)['verified'])
+
+
 class MeshDepth(unittest.TestCase):
     def test_model_depth_requires_real_visible_work(self):
         from streamworld_fringe_analyze import mesh_evidence
@@ -205,10 +228,12 @@ class GeographicHandover(unittest.TestCase):
             "SWPROP state id=93 kind=3 hp=0.0 parts=0x0 seq=2",
             "SWBATTLE departure"])).replace("SWBATTLE quick out",chr(10).join([
             "SWPROP replay id=93 block=(0,0) destroyed=1 none=1","SWBATTLE quick out"]))
+        log = log.replace("SWBATTLE return to","SWPTEST watch id=93 st=-1 alive=0 flag=-1 state_destroyed=1"+chr(10)+"SWBATTLE return to")
         self.assertEqual(analyze_trip(log,True)["problems"],[])
         self.assertTrue(analyze_trip(log,False)["problems"])
         for old,new in (("fell id=93","fell id=94"),("replay id=93","replay id=94"),
-                        ("kind=3","kind=1"),("none=1","none=0"),("distance=110","distance=3")):
+                        ("kind=3","kind=1"),("none=1","none=0"),("distance=110","distance=3"),
+                        ("state_destroyed=1","state_destroyed=0")):
             with self.subTest(case=old):
                 self.assertTrue(analyze_trip(log.replace(old,new),True)["problems"])
 

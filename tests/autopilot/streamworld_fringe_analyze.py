@@ -51,6 +51,76 @@ def ready(text: str, name: str, cave: bool) -> bool:
     return text.find(marker, start) >= 0 and text.find('WIND map serial=', start) >= 0
 
 
+def field_batch_evidence(text: str) -> dict:
+    """Require a visible same-frame proof before the first committed colour batch."""
+    issues, members, proofs, commits = [], [], [], []
+    active = False
+    size = 0
+    approved = None
+    for line in text.splitlines():
+        if 'FIELD12 pass=1 ' in line:
+            surface = re.search(r'\brtv=7/26 dsv=40/\d+/\d+ (\d+)x(\d+) samples=1\b', line)
+            size = int(surface[1])*int(surface[2])*40 if surface else 0
+        if 'FIELDCOLOR12 ' not in line:
+            continue
+        body = line.split('FIELDCOLOR12 ',1)[1]
+        values = dict(re.findall(r'\b(\w+)=([^\s]+)',body))
+        try:
+            if body.startswith('resources='):
+                active = all(values.get(k)=='1' for k in ('resources','batches','requested'))
+            elif body.startswith('batchMember '):
+                sample = [int(values[k]) for k in ('live','private11','private12')]
+                members.append(dict(index=int(values['i']),shader=values['ps'],indices=int(values['indices']),
+                                    samples=sample))
+            elif body.startswith('batchProof '):
+                draws,total = map(int,values['draws'].split('/'))
+                visible = sum(m['samples'][0] for m in members)
+                mask = int(values['shaderMask'])
+                approved = None
+                if values['approved']=='1':
+                    if (not active or not size or int(values['bytes'])!=size or
+                            not 0<int(values['coverage'])<=size or not 2<=total<=8 or mask<=0 or
+                            draws!=total or len(members)!=total or
+                            [m['index'] for m in members]!=list(range(total)) or
+                            any(m['indices']<=0 or not re.fullmatch(r'[0-9A-F]{8}',m['shader']) or
+                                len(set(m['samples']))!=1 or m['samples'][0]<=0 for m in members) or
+                            sum(m['indices'] for m in members)!=int(values['indices']) or
+                            values['samples']!='/'.join([str(visible)]*3) or values['masks']!='00/00/00' or
+                            values['different']!='0/0/0' or int(values['inputDiff'],16) or int(values['hr'],16) or
+                            values['ready']!='7F' or values['input']!='03' or values['output']!='00' or
+                            values['result']!='complete'):
+                        issues.append('incomplete or inconsistent live colour proof')
+                    else:
+                        approved = (draws,mask,int(values['indices']))
+                        proofs.append(dict(draws=draws,indices=approved[2],samples=visible,
+                                           compared=size,members=members))
+                elif values.get('different')!='0/0/0' or int(values.get('inputDiff','0'),16):
+                    issues.append('live colour proof found differing output')
+                members = []
+            elif body.startswith('batchSubmit '):
+                if not approved:
+                    issues.append('colour submission before a valid proof')
+                    continue
+                n,mask,indices = approved
+                g = int(values['groups'])
+                if (g<=0 or (commits and g<=commits[-1]['groups']) or not active or
+                        int(values['draws'])!=g*n or int(values['indices'])!=g*indices or
+                        values['group']!=f'{n}/{n}' or int(values['shaderMask'])!=mask or
+                        values['input']!='03' or values['output']!='7F' or values['depthCopies']!='2' or
+                        values['committed']!='1' or values['status']!='active' or int(values['hr'],16) or
+                        int(values['replayed']) or int(values.get('readback','0')) or
+                        not 0<=int(values.get('reusedLists','0'))<=g):
+                    issues.append('unverified or replayed terrain colour submission')
+                commits.append({k:int(values[k]) for k in ('groups','draws','indices','packed','replayed',
+                                                           'reusedLists','readback') if k in values})
+        except (ValueError,KeyError):
+            issues.append('malformed terrain colour accounting')
+    if members or not proofs or not commits:
+        issues.append('missing complete proof and real terrain colour submission')
+    return dict(verified=not issues,problems=issues,proofs=proofs,observations=len(commits),
+                last=commits[-1] if commits else {})
+
+
 def mesh_evidence(text: str, mode: str = '') -> dict:
     """Keep the real submission counter separate from a successful comparison."""
     issues, totals, proofs = [], {}, []
@@ -316,6 +386,10 @@ def lifecycle(result: dict, text: str) -> bool:
         elif span['released'] or span['loaded'] != 1 or i + 1 < len(spans):
             problems.append(f"{i}: incomplete shared atlas lifetime on {target['map']}, "
                             f"expected {slots}/{slots}, observed {span['released']}")
+    if 'NativeFieldColor12=1' in result.get('ini',[]) or 'FIELDCOLOR12 batchSubmit ' in text:
+        check = field_batch_evidence(text)
+        result['field_batches'] = check
+        problems.extend(check['problems'])
     if result.get('mesh12_mode') or 'MESH12 installed=' in text:
         mesh = mesh_evidence(text,result.get('mesh12_mode',''))
         result['mesh12'] = mesh

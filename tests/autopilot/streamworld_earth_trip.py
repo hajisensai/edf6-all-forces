@@ -46,15 +46,32 @@ def verify_damage(text, legs, result):
     out = text[legs[0]:legs[1]]
     if not re.search(r"SWPROP gone block="+re.escape(block)+r"[^\n]*own_bodies=0 stuck=0",out):
         problems.append("the original damaged block did not release its bodies")
-    if re.search(r"SWPROP replay id="+ident+r" block=",out[out.find("SWPROP Earth active="):]):
-        problems.append("a second town inherited the damaged building")
-    home = text[legs[1]:legs[2]]
-    replay = re.search(r"SWPROP replay id="+ident+r" block="+re.escape(block)+r" destroyed=1 none=([01])([^\n]*)",home)
-    if not replay or (replay[1]=="1" and destroyed[4]!="0") or (replay[1]=="0" and
-            ("flag=1" not in replay[2] or "ok=1" not in replay[2])):
-        problems.append("the returned building was not replayed in its destroyed state")
+    # Inspect every activation, including a second completed quick visit.
+    # A cancelled read has no native activation and creates no extra replay.
+    activation = list(ACTIVE.finditer(text))
+    damage["replays"] = []
+    damage["away_observations"] = 0
+    for i,entry in enumerate(activation):
+        stop = activation[i+1].start() if i+1<len(activation) else len(text)
+        segment = text[entry.end():stop]
+        if entry[1]!=shot[3]:
+            if re.search(r"SWPROP replay id="+ident+r" block=",segment):
+                problems.append("a second town inherited the damaged building")
+            observations = re.findall(r"SWPTEST watch id="+ident+r" st=-1 alive=0 [^\n]*state_destroyed=1\b",segment)
+            damage["away_observations"] += len(observations)
+            continue
+        replay = re.search(r"SWPROP replay id="+ident+r" block="+re.escape(block)+r" destroyed=1 none=([01])([^\r\n]*)",segment)
+        if not replay or (replay[1]=="1" and destroyed[4]!="0") or (replay[1]=="0" and
+                ("flag=1" not in replay[2] or "ok=1" not in replay[2])):
+            problems.append("the returned building was not replayed in its destroyed state")
+        else:
+            damage["replays"].append(replay[0])
+    if damage["replays"]:
+        damage["replay"] = damage["replays"][0]
     else:
-        damage["replay"] = replay[0]
+        problems.append("no destroyed model replay on the original survey")
+    if not damage["away_observations"]:
+        problems.append("no evidence that the object was gone while its destruction state persisted")
     for step in result["transitions"]:
         if min(step["before"],step["after"])<1:
             problems.append("the destruction ledger was empty at handover")
@@ -182,4 +199,10 @@ def travel(send, read, alive, timeout: float, strike=None) -> dict:
     wait(re.compile("SWBATTLE quick back to "))
     wait(re.compile("SWBATTLE over"))
     status()
+    if strike is not None:
+        text = read().decode("utf-8","replace")
+        activation = list(ACTIVE.finditer(text))
+        replay = re.compile(r"SWPROP replay id="+shot[1]+r" block=")
+        if activation and (activation[-1][1]!=shot[3] or not replay.search(text,activation[-1].end())):
+            wait(replay)
     return analyze_trip(read().decode("utf-8","replace"),strike is not None)
