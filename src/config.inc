@@ -440,8 +440,9 @@
     float terrainDestructScale=0.08f; // base excavation strength per metre of blast radius on soft ground at full damage
     float terrainDestructDamageRef=1000.0f; // blast damage that digs the full depth (less digs in proportion)
     int terrainDestructDebugKey=0;  // development: a dig blast (8 m, full damage) where the crosshair meets the ground (virtual-key code, 0: none)
-    bool earthRange=false;
-    float earthLatitude=0.f,earthLongitude=0.f;
+    bool earthRange=false;          // offline AF_STREAM_RANGE only, select a new geographic origin on map load
+    float earthLatitude=0.0f;       // north positive, decimal degrees
+    float earthLongitude=0.0f;      // east positive, decimal degrees
     bool streamWorldProps=true;     // a streamed map with Mods/MAP/<name>.PROPS: its buildings brought in with their terrain block and taken out with it, what was destroyed staying so (streamworld_props.cpp)
     int streamWorldPropsNear=500;   // metres around the player (and the way ahead) inside which the buildings stand one by one, with collision; past it a street block shows as one merged far model (streamworld_props.cpp, docs/notes/streamworld-props.md §8)
     int streamWorldPropsTickUs=1500; // microseconds a frame the streamed buildings may take in all: attaching (the nearest first) and taking down get what the frame has left of it (at least one building a frame goes in)
@@ -1576,6 +1577,8 @@
     Fix("TerrainDestructScale",n.terrainDestructScale,0.0f,1.0f);
     Fix("TerrainDestructDamageRef",n.terrainDestructDamageRef,1.0f,1000000.0f);
     n.terrainDestructDebugKey=static_cast<int>(FixInt("TerrainDestructDebugKey",n.terrainDestructDebugKey,0,254));
+    Fix("EarthLatitude",n.earthLatitude,-90.0f,90.0f);
+    Fix("EarthLongitude",n.earthLongitude,-180.0f,180.0f);
     n.streamWorldPropsNear=static_cast<int>(FixInt("StreamWorldPropsNear",n.streamWorldPropsNear,100,3000));
     n.streamWorldPropsTickUs=static_cast<int>(FixInt("StreamWorldPropsTickUs",n.streamWorldPropsTickUs,200,50000));
     n.terrainDestructHashSeconds=static_cast<int>(FixInt("TerrainDestructHashSeconds",n.terrainDestructHashSeconds,0,600));
