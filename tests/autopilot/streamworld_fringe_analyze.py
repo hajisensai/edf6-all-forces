@@ -59,9 +59,29 @@ def field_colour(text: str, requested: str = '', shared: bool = False) -> dict:
     proof_draws = set()
     matches = 0
     sweep = requested == 'sweep'
+    private = bool(re.search(r'FIELD12 geometry probe installed=1 [^\n]*\bdepth=private\b',text))
+    expected_targets = '7F' if private else 'FF'
+    zproofs, published, depth_checks = 0, 0, 0
     steps, visible, hit_614 = [], 0, False
     replay = {}
     for line in text.splitlines():
+        if sweep and 'FIELD12 zproof ' in line:
+            z = dict(re.findall(r'\b(\w+)=([^\s]+)',line))
+            zproofs+=1
+            trace = re.fullmatch(r'(\d+)/(\d+)',z.get('samples',''))
+            writes = re.fullmatch(r'(\d+)/(\d+)',z.get('changed',''))
+            if (not trace or trace[1]!=trace[2] or not writes or writes[1]!=writes[2] or z.get('world')!='1' or
+                    z.get('different')!='0' or z.get('hr')!='00000000' or
+                    (private and (z.get('direct')!='0' or z.get('depthCopies') not in ('2','4')))):
+                issues.append('invalid same-draw D32 comparison')
+            if z.get('prior')=='dx12':
+                published+=1
+        if sweep and 'FIELDCOLOR12 initial ' in line:
+            depth = dict(re.findall(r'\b(\w+)=([^\s]+)',line))
+            depth_checks+=1
+            if not extent or depth.get('bytes')!=str(extent//10) or any(depth.get(k)!='0' for k in
+                    ('input12','dsv12','private11','shared11','beforeDraw','outputSharedVsPrivate')):
+                issues.append('different depth inputs or outputs before colour comparison')
         if sweep and 'FIELDCOLOR12 replay ' in line:
             replay = dict(re.findall(r'\b(\w+)=([^\s]+)',line))
         if 'FIELD12 pass=1 ' in line:
@@ -85,7 +105,7 @@ def field_colour(text: str, requested: str = '', shared: bool = False) -> dict:
         proof_draws.add(draw)
         auto = values.get('auto') == '1'
         rows.append(dict(draw=draw,shader=values.get('ps'),status=status,coverage=coverage,compared=compared,
-                         mask=mask,different=different,original=original,shared=values.get('ready')=='FF',
+                         mask=mask,different=different,original=original,shared=values.get('ready')==expected_targets,
                          samples=values.get('passed'), indices=values.get('count')))
         if sweep:
             n = len(steps)
@@ -124,7 +144,7 @@ def field_colour(text: str, requested: str = '', shared: bool = False) -> dict:
                                      values.get('ps')!='B0CB5EE3' or not auto):
             issues.append('field colour sample does not match the requested 614-sample draw')
             continue
-        if shared and (values.get('ready')!='FF' or values.get('input')!='03' or values.get('output')!='00'):
+        if shared and (values.get('ready')!=expected_targets or values.get('input')!='03' or values.get('output')!='00'):
             issues.append('shared field inputs or private verification outputs not confirmed')
             continue
         matches+=1
@@ -137,8 +157,11 @@ def field_colour(text: str, requested: str = '', shared: bool = False) -> dict:
         issues.append('requested field draw not observed')
     if (rows or requested) and not matches:
         issues.append('no visible matching field draw')
+    if sweep and private and zproofs!=len(steps):
+        issues.append('missing independent per-draw depth comparison')
     check = dict(verified=matches>0 and not issues, matches=matches, rows=rows, problems=issues)
     if sweep:
+        check.update(private_depth=private, depth_probes=zproofs, after_dx12=published,initial_checks=depth_checks)
         check.update(sweep_visible=visible, matched_614=hit_614 and check['verified'])
     return check
 

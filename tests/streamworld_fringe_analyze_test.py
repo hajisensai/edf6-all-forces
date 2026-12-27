@@ -43,6 +43,17 @@ class ColourProof(unittest.TestCase):
         check = field_colour(text,'sweep',True)
         self.assertTrue(check['verified'] and check['matched_614'])
         self.assertEqual(check['sweep_visible'],12)
+        game = 'FIELD12 geometry probe installed=1 native=1 legacy=0 depth=private\n'
+        depth = ('FIELD12 zproof count=6144 world=1 direct=0 samples=614/614 changed=586/586 '
+                 'different=0 hr=00000000 prior=dx12 pairedDepth=1 depthCopies=2\n')
+        isolated = game+text.replace(replay,depth+replay).replace('ready=FF','ready=7F')
+        private = field_colour(isolated,'sweep',True)
+        self.assertTrue(private['verified'] and private['private_depth'])
+        self.assertEqual(private['after_dx12'],13)
+        for bad in (isolated.replace('ready=7F','ready=FF'),isolated.replace('614/614','626/614'),
+                    isolated.replace('direct=0','direct=1'), isolated.replace(depth,'',1),
+                    isolated.replace('depthCopies=2','depthCopies=0')):
+            self.assertFalse(field_colour(bad,'sweep',True)['verified'])
         for bad in (text.replace('step=1 ', 'step=0 '), text.replace('samples11=614','samples11=680',1),
                     text.replace('game12=00/0','game12=9D/1451',1), text.replace(replay,'',1),
                     text.replace(row(12),''), text.replace('last=1','last=0'),
