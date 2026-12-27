@@ -178,6 +178,34 @@ for raw, name in re.findall(r'{(0x[0-9A-Fa-f]+),"([A-Za-z]+)"}', source):
     assert native_name == f'.?A{kind}hknp{name}Task@@'.encode(), native_name
     assert struct.unpack_from('<Q', binary, vtable + 0x10)[0] == struct.unpack_from('<Q', binary, vtable - 0x20 + 0x30)[0]
 checked += 1
+# Long native tree jobs enter through a secondary hkcd task vtable.
+vt = value('kTreeBuildTable')
+assert vt == 0x1C12DB8 and '{kTreeBuildTable,"SimdTreeBuildFirstNLevels"}' in source
+col = struct.unpack_from('<Q', binary, vt - 8)[0] - pe.OPTIONAL_HEADER.ImageBase
+assert struct.unpack_from('<I', binary, col + 4)[0] == 0x20
+td = struct.unpack_from('<I', binary, col + 12)[0]
+assert binary[td + 16:td + 160].partition(b'\0')[0] == (
+    b'.?AU?$hkcdBuildFirstNLevels@UhkcdRefitWithAabbFloat3Wrapper@Build@hkcdSimdTreeUtils@@@Build@hkcdSimdTreeUtils@@'
+)
+assert struct.unpack_from('<Q', binary, vt + 0x10)[0] - pe.OPTIONAL_HEADER.ImageBase == value('kTreeBuildProcess') == 0x14A37B0
+# Broad-phase layer input size, bit fields, and the four member addresses
+# used to distinguish this layout from other users of the build template.
+assert binary[0x1601498:0x160149F] == bytes.fromhex('4184b7e01a0000')
+assert binary[0x16014A5:0x16014AA] == bytes.fromhex('41837f5000')
+assert binary[0x1601617:0x160161E] == bytes.fromhex('418587e41a0000')
+assert binary[0x16015A0:0x16015A4] == bytes.fromhex('4d8d4f28')
+assert binary[0x16015AE:0x16015B2] == bytes.fromhex('4d8d4770')
+assert binary[0x16015D2:0x16015D6] == bytes.fromhex('498d4f48')
+assert binary[0x16015EE:0x16015F7] == bytes.fromhex('498d47084889442438')
+call(0x160160F, 0x14A1960)
+call(0x14A1A4C, 0x149B680)
+call(0x149B70D, 0x149CA10)
+assert binary[0x149CA31:0x149CA35] == bytes.fromhex('48895130')
+assert binary[0x149CA48:0x149CA50] == bytes.fromhex('4c8941384c894940')
+assert binary[0x149CA84:0x149CA88] == bytes.fromhex('48894368')
+assert binary[0x14A38E4:0x14A38F3] == bytes.fromhex('498b5f184d8b77484883c3204c3bf3')
+assert binary[0x14A3964:0x14A3968] == bytes.fromhex('498b5f10')
+checked += 3
 # PostCollide is split at the stock calls. The listener bridge recreates both volatile arguments.
 for probe, callee in [('kContactDispatchCall','kContactDispatch'),('kPostCollideSignalCall','kPostCollideSignal'),
                       ('kEventCommandCall','kEventCommand')]:

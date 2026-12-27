@@ -54,6 +54,7 @@ constexpr unsigned kSolveDispatchCalls[]={0xDAFBF4,0xDAFC19};
 constexpr unsigned kCollideSleepCall=0xA0FC48,kCollideSleep=0x9EAE60;
 constexpr unsigned kDefaultQueueInterface=0x182EC80,kDefaultQueueMode=0x36C;
 constexpr unsigned kModeZeroExecute=0xA0FE74;
+constexpr unsigned kTreeBuildTable=0x1C12DB8,kTreeBuildProcess=0x14A37B0;
 constexpr unsigned kPostCollideVtable=0x18C1D28;
 constexpr unsigned kContactDispatchCall=0xDAC932,kContactDispatch=0xE781D0;
 constexpr unsigned kPostCollideSignalCall=0xDACA04,kPostCollideSignal=0xDA9F60;
@@ -182,6 +183,7 @@ constexpr TaskKind kCollisionTasks[]={
     {0x18C1D28,"PostCollide"},{0x18C1CC0,"PreSolve"},{0x18C21E0,"PostSolve"},
     {0x18C1E30,"DeactivationMaintenance"},{0x18C1EE8,"AddActiveBodyPairs"},
     {0x18C1F78,"SolverFactory"},{0x18C1FF8,"SolveFinalize"},{0x18C20D8,"ProcessFullCasts"},
+    {kTreeBuildTable,"SimdTreeBuildFirstNLevels"},
 };
 constexpr unsigned kGraphNodesMax=128,kGraphEdgesMax=512,kTaskSpansMax=1024,kWaitSpansMax=128,kGraphReportsMax=64;
 struct GraphEdge { std::uint16_t from,to; };
@@ -353,7 +355,8 @@ using TaskExecuteFn=std::uintptr_t(__fastcall*)(void*,void*,void*,void*);
 
 // Combat-only timing. No graph copy, per-job scan or lock on the fast
 // path. Workers retain values only. The game thread logs after barriers.
-struct LongTask {LONGLONG begin,end;unsigned table;DWORD thread;};
+struct TreeSample { double cpu=-1.;int leaves=-1;unsigned flags=0,mask=0; };
+struct LongTask {LONGLONG begin,end;unsigned table;DWORD thread;TreeSample tree;};
 constexpr unsigned kLongTasks=16;
 LongTask longTasks[kLongTasks]{};
 SRWLOCK longLock=SRWLOCK_INIT;
@@ -361,19 +364,50 @@ LONGLONG longThreshold=0;
 unsigned longCount=0;
 std::atomic<unsigned> postedCommands{0},postDispatches{0};
 double cyclesPerMs=0;
-__declspec(noinline) void NoteLongTask(LONGLONG begin,LONGLONG end,const void* table) noexcept {
+__declspec(noinline) void NoteLongTask(LONGLONG begin,LONGLONG end,const void* table,const TreeSample* tree=nullptr) noexcept {
     const auto address=reinterpret_cast<std::uintptr_t>(table)-reinterpret_cast<std::uintptr_t>(image);
     const auto v=address<contactImageSize ? static_cast<unsigned>(address) : 0u;
     AcquireSRWLockExclusive(&longLock);
     ++longCount;
     auto* least=&longTasks[0];
     for(auto& t:longTasks)if(t.end-t.begin<least->end-least->begin)least=&t;
-    if(end-begin>least->end-least->begin)*least={begin,end,v,GetCurrentThreadId()};
+    if(end-begin>least->end-least->begin)*least={begin,end,v,GetCurrentThreadId(),tree ? *tree : TreeSample{}};
     ReleaseSRWLockExclusive(&longLock);
+}
+// 0x160160F builds one broad-phase layer. Its tree, refitter, work
+// buffer and input AABB array are at +8/+28/+70/+48 of that layer.
+// Other callers of the same template need not have that layout.
+// Snapshot only scalar values before the native task consumes them.
+void ReadTree(const void* task,TreeSample& sample) noexcept {
+    __try {
+        const auto layer=At<std::uintptr_t>(task,0x10)-8;
+        if(!layer || At<std::uintptr_t>(task,0x18)!=layer+0x28 ||
+           At<std::uintptr_t>(task,0x20)!=layer+0x70 || At<std::uintptr_t>(task,0x48)!=layer+0x48)return;
+        const auto* const base=reinterpret_cast<const void*>(layer);
+        sample.flags=At<unsigned char>(base,0x1AE0);
+        sample.mask=At<unsigned>(base,0x1AE4);
+        sample.leaves=At<int>(base,0x50);
+    } __except(EXCEPTION_EXECUTE_HANDLER){sample={};}
+}
+__declspec(noinline) std::uintptr_t TimedTree(TaskExecuteFn original,void* task,void* context,void* a3,void* a4) {
+    TreeSample sample;
+    ReadTree(task,sample);
+    const auto cycles=cyclesPerMs>0. ? threadcpu::Cycles() : 0;
+    const auto begin=Qpc();
+    const auto result=original(task,context,a3,a4);
+    const auto end=Qpc();
+    if(end-begin>=longThreshold) {
+        const auto last=cycles ? threadcpu::Cycles() : 0;
+        if(last>cycles)sample.cpu=static_cast<double>(last-cycles)/cyclesPerMs;
+        NoteLongTask(begin,end,image+kTreeBuildTable,&sample);
+    }
+    return result;
 }
 std::uintptr_t __fastcall TimedTask(void* task,void* context,void* a3,void* a4) {
     const auto table=At<const void*>(task,0);
     const auto original=At<TaskExecuteFn>(table,0x10);
+    if(table==image+kTreeBuildTable && original==reinterpret_cast<TaskExecuteFn>(image+kTreeBuildProcess))
+        return TimedTree(original,task,context,a3,a4);
     const auto begin=Qpc();
     const auto result=original(task,context,a3,a4);
     const auto end=Qpc();
@@ -393,6 +427,9 @@ void ReportLongTasks() noexcept {
         for(const auto& kind:kCollisionTasks)if(kind.vtable==t.table){name=kind.name;break;}
         Log("PERF PHYSTASK begin=%lld end=%lld ms=%.4f name=%s table=%X thread=%lu total=%u",
             t.begin,t.end,static_cast<double>(t.end-t.begin)*tickMs,name,t.table,t.thread,count);
+        if(t.table==kTreeBuildTable)
+            Log("PERF PHYSTREE begin=%lld end=%lld cpu_ms=%.4f leaves=%d flags=%X mask=%X",
+                t.begin,t.end,t.tree.cpu,t.tree.leaves,t.tree.flags,t.tree.mask);
     }
 }
 
