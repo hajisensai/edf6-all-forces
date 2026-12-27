@@ -30,6 +30,25 @@ LOG = '\n'.join(['STREAMWORLD footprint NW_DANTI01 kind=1 full=0 region=(-120.0,
 
 
 class ColourProof(unittest.TestCase):
+    def test_sweep_requires_every_live_pass_and_independent_replay(self):
+        from streamworld_fringe_analyze import field_colour
+        header = 'FIELD12 pass=1 rtv=7/26 dsv=40/3/0 3840x2160 samples=1\n'
+        replay = ('FIELDCOLOR12 replay ps=B0CB5EE3 count=6144 samples11=614 samplesPrivate11=614 samples12=614 '
+                  'game12=00/0 game11=00/0 private12=00/0 inputs=000\n')
+        def row(i):
+            return (f'FIELDCOLOR12 proof draw={i+1} count=6144 ps=B0CB5EE3 original=1 coverage=2349 '
+                    'compared=331776000 mask=00 different=0 status=identical hr=00000000 auto=1 passed=614 '
+                    f'ready=FF input=03 output=00 sweep=1 step={i} last={int(i==12)}\n')
+        text = header+''.join(replay+row(i) for i in range(13))
+        check = field_colour(text,'sweep',True)
+        self.assertTrue(check['verified'] and check['matched_614'])
+        self.assertEqual(check['sweep_visible'],12)
+        for bad in (text.replace('step=1 ', 'step=0 '), text.replace('samples11=614','samples11=680',1),
+                    text.replace('game12=00/0','game12=9D/1451',1), text.replace(replay,'',1),
+                    text.replace(row(12),''), text.replace('last=1','last=0'),
+                    text.replace('ps=B0CB5EE3','ps=55555555'), text.replace('inputs=000','inputs=001',1)):
+            self.assertFalse(field_colour(bad,'sweep',True)['verified'])
+
     def test_require_all_targets_and_visible_content(self):
         from streamworld_fringe_analyze import field_colour
         header = 'FIELD12 pass=1 objectFn=10EE90 batch=0 rtv=7/26 dsv=40/3/0 3840x2160 samples=1\n'

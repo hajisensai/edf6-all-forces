@@ -58,7 +58,12 @@ def field_colour(text: str, requested: str = '', shared: bool = False) -> dict:
     extent = None
     proof_draws = set()
     matches = 0
+    sweep = requested == 'sweep'
+    steps, visible, hit_614 = [], 0, False
+    replay = {}
     for line in text.splitlines():
+        if sweep and 'FIELDCOLOR12 replay ' in line:
+            replay = dict(re.findall(r'\b(\w+)=([^\s]+)',line))
         if 'FIELD12 pass=1 ' in line:
             size = re.search(r'\brtv=7/26 dsv=40/\d+/\d+ (\d+)x(\d+) samples=1\b', line)
             extent = int(size[1])*int(size[2])*40 if size else None  # 7 colour planes + D32
@@ -82,6 +87,26 @@ def field_colour(text: str, requested: str = '', shared: bool = False) -> dict:
         rows.append(dict(draw=draw,shader=values.get('ps'),status=status,coverage=coverage,compared=compared,
                          mask=mask,different=different,original=original,shared=values.get('ready')=='FF',
                          samples=values.get('passed'), indices=values.get('count')))
+        if sweep:
+            n = len(steps)
+            step = values.get('step')
+            steps.append(step)
+            rows[-1].update(sweep_step=step, live_samples=replay.get('samples11'),
+                            private_samples=replay.get('samplesPrivate11'))
+            if (step!=str(n) or values.get('sweep')!='1' or not auto or
+                    values.get('last')!=str(int(n==12)) or
+                    (n and (values.get('ps')!='B0CB5EE3' or values.get('count')!='6144'))):
+                issues.append(f'field sweep step {n} is missing, out of order or uses a different program')
+            if coverage or replay:
+                passed = values.get('passed','')
+                if (not passed.isdecimal() or replay.get('ps')!=values.get('ps') or
+                        replay.get('count')!=values.get('count') or replay.get('inputs')!='000' or
+                        any(replay.get(k)!=passed for k in ('samples11','samplesPrivate11','samples12')) or
+                        any(replay.get(k)!='00/0' for k in ('game12','game11','private12'))):
+                    issues.append(f'field sweep draw {draw} does not match the live and private passes')
+            elif values.get('passed')!='0':
+                issues.append(f'field sweep draw {draw} lacks readback')
+            replay = {}
         if not clean or not original or status not in ('identical','no coverage'):
             issues.append(f'field colour draw {draw} did not match all targets')
             continue
@@ -103,11 +128,19 @@ def field_colour(text: str, requested: str = '', shared: bool = False) -> dict:
             issues.append('shared field inputs or private verification outputs not confirmed')
             continue
         matches+=1
-    if requested and requested not in ('auto','find614') and requested not in {str(k) for k in proof_draws}:
+        if sweep and step!='0':
+            visible+=1
+            hit_614 |= values.get('passed')=='614'
+    if sweep and (len(steps)!=13 or not visible or replay):
+        issues.append('incomplete field sweep or no visible 6144-index draw')
+    if requested and requested not in ('auto','find614','sweep') and requested not in {str(k) for k in proof_draws}:
         issues.append('requested field draw not observed')
     if (rows or requested) and not matches:
         issues.append('no visible matching field draw')
-    return dict(verified=matches>0 and not issues, matches=matches, rows=rows, problems=issues)
+    check = dict(verified=matches>0 and not issues, matches=matches, rows=rows, problems=issues)
+    if sweep:
+        check.update(sweep_visible=visible, matched_614=hit_614 and check['verified'])
+    return check
 
 
 def lifecycle(result: dict, text: str) -> bool:
@@ -161,7 +194,17 @@ def lifecycle(result: dict, text: str) -> bool:
                             f"expected {slots}/{slots}, observed {span['released']}")
     request = result.get('field_compare', '')
     if request or 'FIELDCOLOR12 proof ' in text:
-        check = field_colour(text,request,result.get('field_share',False))
+        # The independent copy control leaves both the DSV and texture arrays private.
+        # The colour-share environment request is only active on a shared post path.
+        shared = result.get('field_share',False) and 'NativePostShared12=0' not in result.get('ini',[])
+        check = field_colour(text,request,shared)
+        if request=='sweep':
+            legacy = int(result.get('field_legacy_span',False))
+            if not any('FIELD12 geometry probe installed=1 ' in line and f'legacy={legacy}' in line.split()
+                       for line in text.splitlines()):
+                check['problems'].append('unconfirmed field submission mode')
+                check['verified'] = False
+                check['matched_614'] = False
         result['field_colour'] = check
         problems.extend(check['problems'])
     result['lifecycle_problems'] = problems
