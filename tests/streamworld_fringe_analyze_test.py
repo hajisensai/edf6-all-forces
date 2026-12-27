@@ -7,7 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'autopilot'))
 import streamworld_fringe_run as tour  # noqa: E402
-from streamworld_fringe_analyze import ATLAS_PENDING, FAULT, analyze, lifecycle, ready, outfit_stats  # noqa: E402
+from streamworld_fringe_analyze import reserve_floor_stats, ATLAS_PENDING, FAULT, analyze, lifecycle, ready, outfit_stats  # noqa: E402
 
 CITY = dict(map='NW_DANTI01', pool=100, ring=25, profile=dict(kind=1, streamed_core=False, cols=8, rows=7,
                                                             mask_size=56, bounds=[-120., -110., 120., 110., 0.]))
@@ -293,6 +293,24 @@ SWRUN straight done flown=180000 shifts=1 epoch=1 samples=3"""
                           ('projection_mm=7.810000', 'projection_mm=8.2'), ('native_mm=0.000004', 'native_mm=0.1'),
                           ('second_out=0', 'second_out=1'), ('nearest=317000', 'nearest=297000')]:
             self.assertTrue(validate(outer.replace(good, bad)), good)
+
+    def test_independent_floor_requires_verified_contacts_and_retirement(self):
+        log = """SWRUN straight start reserve=1 hit=0
+SWRESERVE made body=16777473 source=8 material=12 quality=0 filter=17 distinct=1
+SWRESERVE made body=16777474 source=8 material=12 quality=0 filter=17 distinct=1
+SWRESERVE ready epoch=0 first=16777473 second=16777474 gap_a=0.001 gap_b=0.000
+SWRESERVE shifted epoch=1 first=16777473 second=16777474 gap_a=0.001 gap_b=0.002
+SWRESERVE done epoch=1 first=16777473 second=16777474 retired=2"""
+        def problems(data):
+            errors = []
+            reserve_floor_stats(data.splitlines(), errors)
+            return errors
+        self.assertFalse(problems(log))
+        for key, bad in [('distinct=1', 'distinct=0'), ('quality=0', 'quality=255'),
+                         ('filter=17', 'filter=6'), ('body=16777474', 'body=16777473'),
+                         ('first=16777473', 'first=257'), ('gap_b=0.002', 'gap_b=0.2'),
+                         ('shifted epoch=1', 'shifted epoch=0'), ('retired=2', 'retired=1')]:
+            self.assertTrue(problems(log.replace(key, bad)), key)
 
     def test_underground_is_not_a_failed_surface_map(self):
         cave = dict(map='IG_CAVE604_2', profile=dict(kind=5))

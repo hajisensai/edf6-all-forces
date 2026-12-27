@@ -241,6 +241,30 @@ def analyze(text: str, target: dict) -> dict:
     return info
 
 
+def reserve_floor_stats(lines: list[str], errors: list[str]) -> dict:
+    """Both extra height fields keep their native identities until retirement."""
+    settings = _values(lines[0]) if lines else {}
+    made = [_values(line) for line in lines if 'SWRESERVE made ' in line]
+    ready = [_values(line) for line in lines if 'SWRESERVE ready ' in line]
+    shifted = [_values(line) for line in lines if 'SWRESERVE shifted ' in line]
+    done = [_values(line) for line in lines if 'SWRESERVE done ' in line]
+    if (settings.get('reserve') != 1 or settings.get('hit') != 0 or
+            len(made) != 2 or len(ready) != 1 or len(shifted) != 1 or len(done) != 1):
+        errors.append('incomplete independent terrain-body lifecycle')
+    else:
+        pair = [body.get('body') for body in made]
+        if (len(set(pair)) != 2 or any(b.get('body') == b.get('source') or b.get('distinct') != 1 or
+                b.get('filter', 0) & 31 != 17 or not 0 <= b.get('material', -1) < 65535 or
+                not 0 <= b.get('quality', -1) < 255 for b in made)):
+            errors.append('independent floor shape, filter, material or generation could not be verified')
+        if any([sample.get('first'), sample.get('second')] != pair for sample in ready + shifted + done):
+            errors.append('support body identity changed')
+        if (shifted[0].get('epoch', 0) <= ready[0].get('epoch', 0) or done[0].get('retired') != 2 or
+                any(not 0 <= sample.get(k, -1) <= .02 for k in ('gap_a', 'gap_b') for sample in ready + shifted)):
+            errors.append('support body ray, origin shift or release failed')
+    return dict(made=made, ready=ready, shifted=shifted, released=done)
+
+
 def passive_engagement(lines: list[str], distance: int, errors: list[str]) -> dict:
     """Check the original squad and enemy HP trace during the player's absence."""
     settings = _values(lines[0]) if lines else {}
@@ -293,7 +317,7 @@ def passive_engagement(lines: list[str], distance: int, errors: list[str]) -> di
 
 
 def crossing_stats(text: str, require_tank: bool, distance: int = 54000, battle_hit: bool = False,
-                   battle_engagement: bool = False) -> dict:
+                   battle_engagement: bool = False, reserve_floor: bool = False) -> dict:
     """Use a hit on the actual ground, not a count of live blocks elsewhere."""
     end = re.search(r'SWRUN straight done flown=([\d.]+) shifts=(\d+) epoch=(\d+) samples=(\d+)', text)
     start = text.find('SWRUN straight start')
@@ -415,6 +439,8 @@ def crossing_stats(text: str, require_tank: bool, distance: int = 54000, battle_
         if battle_hit or distance < 180000:
             errors.append('invalid passive battle settings')
         rear['engagement'] = passive_engagement(lines, distance, errors)
+    if reserve_floor:
+        rear['reserve'] = reserve_floor_stats(lines, errors)
     return dict(rear=rear, metres=float(end[1]), shifts=int(end[2]), epoch=int(end[3]), samples=int(end[4]),
                 checked=len(rows), pool_hits=hits, missing=missing, max_pool_error=round(largest,5),
                 largest_position_change=round(displacement,4), flight_offset=round(flight, 4),

@@ -11,6 +11,7 @@
 //   cmake --build build --target streamworld_check && build\streamworld_check.exe
 #include "streamworld_logic.h"
 #include "streamworld_update.h"
+#include "streamworld_spare.h"
 #include "streamworld_surface.h"
 #include <algorithm>
 #include <cmath>
@@ -865,6 +866,9 @@ void Runtime() {
           ParseProbe("straight dist=480000 speed=8000 terrain=1 battle=1 engage=1",q,&why) &&
           !ParseProbe("straight dist=520000 speed=8000 terrain=1 battle=1 engage=1",q,&why) &&
           !ParseProbe("straight dist=320000 speed=8000 terrain=1 battle=1 hit=1",q,&why),"outer-tier test controls");
+    Check(ParseProbe("straight dist=54000 speed=800 terrain=1 reserve=1",q,&why) && q.reserve &&
+          !ParseProbe("straight dist=54000 speed=800 terrain=1 reserve=1 battle=1",q,&why) &&
+          !ParseProbe("straight dist=54000 speed=800 reserve=1",q,&why),"independent floor test is isolated");
     Check(!ParseProbe("straight dist=70000",q,&why) && !ParseProbe("straight shiftat=100",q,&why) && !ParseProbe("straight xh=5",q,&why) &&
           !ParseProbe("straight 5",q,&why),"bad straight flights refused");
 }
@@ -1122,6 +1126,17 @@ void PublicationTests() {
               ActiveBodyId(437,id,0,true)==kNoBodyId,"wrong slot, pending and freed bodies cannot dispatch");
     }
     namespace up=crew::streamworld::update;
+    int owner=0,shape=0,storageId=0;
+    const spare::Binding binding{&owner,&shape,&storageId,0xAB000017u,0x11,42,0};
+    Check(binding.Matches(binding),"spare belongs to the original world");
+    auto stale=binding;stale.id=0x11000017u;
+    Check(!binding.Matches(stale),"same slot different body generation");
+    stale=binding;stale.world=&shape;Check(!binding.Matches(stale),"retired world");
+    stale=binding;stale.shape=&owner;Check(!binding.Matches(stale),"swapped shape");
+    stale=binding;stale.samples=&shape;Check(!binding.Matches(stale),"reused storage");
+    stale=binding;++stale.material;Check(!binding.Matches(stale),"changed material");
+    stale=binding;++stale.filter;Check(!binding.Matches(stale),"changed ray layer");
+    stale=binding;++stale.quality;Check(!binding.Matches(stale),"changed quality");
     constexpr BlockKey key{-1,-1};
     auto cover=std::make_shared<surface::Surface>();
     cover->blocks.resize(surface::kNearBlocks*surface::kNearBlocks);
@@ -1145,6 +1160,9 @@ void PublicationTests() {
         BuildBlock(ledger,key,kRangeOriginY,b,work);
         surface::Dress(ledger,cover.get(),key,kRangeOriginY,b,d,nullptr,&work);
         surface::Cover3(b,d);
+        std::vector<std::uint16_t> separate;
+        spare::Grid(ledger,key,kRangeOriginY,separate);
+        Check(separate==b.q,"nonresident physical samples match full rendered ground byte for byte");
     };
     build(last,old);
     auto storage=last.q;

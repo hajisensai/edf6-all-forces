@@ -29,6 +29,8 @@
 #include "streamworld_logic.h"
 #include "streamworld_update.h"
 #include "streamworld_impact.h"
+#include "streamworld_spare.h"
+#include "map_spawn.h"
 #include "streamworld_round_walk.h"
 #include "gpufx/gpufx_stream_ground.h"
 #include "streamworld_site.h"
@@ -129,7 +131,7 @@ constexpr std::size_t kFieldGeomVtbl=0x18BBB00,kShapeGeom=0x48,kShapeIntSizeX=0x
 // 0x17D180 fills it, one per model however many cinfos: two or more make one compound body), any further infos in the
 // std::list at +0xA8 (head; node 0xA0 bytes, the info at +0x10). The attach 0x17DD40 makes the inline info's body
 // (0x17D2A0 on hb+0x18), then each node's; an info's body is at info +0x80 (0x17F3C0 tests hb+0x98 = 0x18 + 0x80).
-constexpr std::size_t kFmexMatrix=0x1200,kHavokBody=0x1240,kFirstInfo=0x18,kBodyList=0xA8,kListNodeEntry=0x10,kEntryBody=0x80,
+constexpr std::size_t kFmexMatrix=0x1200,kHavokBody=0x1240,kFirstInfo=0x18,kBodyList=0xA8,kListNodeEntry=0x10,kFmexEntryBody=0x80,
                       kFieldRender=0x10D8;
 constexpr std::size_t kChunkSize=0x190,kChunkBox=0x10,kChunkRender=0x30,kRenderLive=0x10,kChunkObb=0xB0,kChunkSelf=0xF8,
                       kChunkWorld=0x100,kChunkVb=0x140;
@@ -529,7 +531,7 @@ FmexBodies BodiesOf(unsigned char* fmex) noexcept {
     if(!Readable(hb,kBodyList+16))return out;
     const auto take=[&](unsigned char* info) {
         ++out.infos;
-        unsigned char* const body=At<unsigned char*>(info,kEntryBody);
+        unsigned char* const body=At<unsigned char*>(info,kFmexEntryBody);
         if(body && Readable(body,kGameBodyOwner+8))out.bodies.push_back(body);
     };
     if(At<const void*>(hb,kFirstInfo))take(hb+kFirstInfo);
@@ -538,7 +540,7 @@ FmexBodies BodiesOf(unsigned char* fmex) noexcept {
     if(!head || n>4096 || !Readable(head,16))return out;
     unsigned char* node=At<unsigned char*>(head,0);
     for(std::size_t k=0;node && node!=head && k<n;++k) {
-        if(!Readable(node,kListNodeEntry+kEntryBody+16))break;
+        if(!Readable(node,kListNodeEntry+kFmexEntryBody+16))break;
         take(node+kListNodeEntry);
         node=At<unsigned char*>(node,0);
     }
@@ -1667,6 +1669,7 @@ float GroundY(double wx,double wz,bool* pool) noexcept {
     if(pool)for(const Block& k:blocks)*pool=*pool || (k.resolved && k.bodyId==id);
     return static_cast<float>(static_cast<double>(hit[1])+origin.y);
 }
+#include "streamworld_spare.inc"
 // What stands over the streamed ground at (wx, wz), a ray from the sky having met a body that is no pool block: the body, its box (the
 // expanded one, local) and whether it is a fixed one, the object nearest that box (its vtable names its class; `object_box` m off it,
 // 0 inside: the body's own object stands in it) and how far it is from the hit, and what the ray meets under it, the bodies that are
@@ -1751,6 +1754,7 @@ void StopTrace() noexcept;
 // process goes with it.
 void NewProbe() noexcept { StopTrace();probe=Probe{}; }
 void ProbeStop(const char* why) noexcept {
+    reservefloor::Clear();
     if(why)Log("SWRUN stop: %s",why);
     StopTrace();
     DropsGone();
@@ -1838,8 +1842,9 @@ void Begin(const sw::ProbeRequest& r) noexcept {
             Log("SWLINE terrain-only crossing, no test vehicle requested");
         }
         shiftFrom=r.shiftAt;
-        Log("SWRUN straight start dist=%.0f speed=%.0f alt=%.0f shiftat=%.0f x=%.3f z=%.3f epoch=%u half=%.0f engage=%d hit=%d landing_v=2",
-            r.dist,r.speed,r.alt,r.shiftAt,probe.fromX,probe.fromZ,originEpoch,static_cast<double>(HavokHalf()),r.engage ? 1 : 0,r.hit ? 1 : 0);
+        Log("SWRUN straight start dist=%.0f speed=%.0f alt=%.0f shiftat=%.0f x=%.3f z=%.3f epoch=%u half=%.0f engage=%d hit=%d landing_v=2 reserve=%d",
+            r.dist,r.speed,r.alt,r.shiftAt,probe.fromX,probe.fromZ,originEpoch,static_cast<double>(HavokHalf()),r.engage ? 1 : 0,r.hit ? 1 : 0,r.reserve ? 1 : 0);
+        if(r.reserve && !reservefloor::Begin())ProbeStop("reserve: native shape or body creation failed");
         return;
     }
     if(r.kind==sw::ProbeRequest::kAway) {
@@ -2558,6 +2563,7 @@ void StraightStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) n
     unsigned char* const h=PlayerHuman();
     if(!h || PlayerVehicle(h) || (At<std::uint32_t>(h,kHumanFlags)&kRiding)){ProbeStop("straight: the player is gone or aboard something");return;}
     const float* const p=reinterpret_cast<const float*>(h+kPosition);
+    if(probe.req.reserve && !reservefloor::Step()){ProbeStop("reserve: physical identity, ray or release mismatch");return;}
     // Where the tank left at the start stands in the world, and which way it points: it turns on the spot by itself, as an empty tank
     // does (docs/re/streamworld-re.md §14.9), so its place alone does not say whether a shift moved it.
     float yaw=NAN;
@@ -2651,6 +2657,7 @@ void StraightStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) n
         Log("SWLINE landed ground=%d x=%.3f z=%.3f y=%.4f surf=%.4f",ground ? 1 : 0,wx,wz,p[1]+origin.y,sw::SurfaceY(*edits,origin.y,wx,wz));
         if(!probe.req.terrainOnly)Log("SWLINE tank there=%d x=%.3f y=%.3f z=%.3f yaw=%.4f surf=%.3f",there ? 1 : 0,now[0],now[1],now[2],yaw,
             there ? sw::SurfaceY(*edits,origin.y,now[0],now[2]) : NAN);
+        if(probe.req.reserve && !reservefloor::run.finished){ProbeStop("reserve: no complete release cycle");return;}
         Log("SWRUN straight done flown=%.0f shifts=%u epoch=%u samples=%d",probe.s,originEpoch-probe.shiftsFrom,originEpoch,probe.samples);
         ProbeStop(nullptr);
         return;
@@ -4576,6 +4583,7 @@ bool InstallStreamWorld() noexcept {
 void ResetStreamWorld() noexcept {
     AcquireSRWLockExclusive(&lock);
     SetWorldDatum(0.f);
+    reservefloor::Clear();
     StreamWorldOuterOver();
     if(probe.run!=Run::kIdle)Log("SWRUN stop: the mission ended during the run");
     NewProbe();
@@ -4620,6 +4628,7 @@ void StreamWorldSceneOver() noexcept {
     aiStep.on=false;
     aiStepAsked.store(false,std::memory_order_release);
     AcquireSRWLockExclusive(&lock);
+    reservefloor::Clear();
     StreamWorldOuterOver();
     if(probe.run!=Run::kIdle)Log("SWRUN stop: the scene ended during the run");
     NewProbe();

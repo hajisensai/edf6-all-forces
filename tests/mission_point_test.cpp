@@ -2,6 +2,7 @@
 // lookup reads them, in a private EDF.dll mapping; and the first packs asked for round it, not round the world's middle.
 #include "../src/streamworld_props_logic.h"   // before Windows.h: std::min in its headers
 #include "../src/streamworld_point.h"
+#include "../src/streamworld_spare.h"
 #include "../src/mission_point.h"
 #include <Windows.h>
 #include <cstdio>
@@ -85,6 +86,8 @@ void Poses(const void* mission,const void* other) {
     }
 }
 void DistanceEvents() {
+    for(const auto& target:crew::streamworld::spare::code)
+        Check(std::memcmp(image+target.entry,target.head,sizeof target.head)==0,"native independent heightfield constructor profile");
     namespace spoint=crew::streamworld::point;
     const auto* code=image+spoint::kDistanceEntry;
     if(std::memcmp(code,spoint::kDistanceHead,sizeof spoint::kDistanceHead) ||
