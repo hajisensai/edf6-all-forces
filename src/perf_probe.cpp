@@ -398,7 +398,6 @@ void __fastcall MotionExitHook(void* world,unsigned body,const float* linear,con
     if(runningMotions && static_cast<const void*>(angular)==local+0x5A0) {
         currentPass=primerwatch::DecodePass(At<unsigned>(local,0xCEC),At<unsigned>(local,0xF0),
                                             At<float>(local,0xA90),At<float>(local,0x5C0));
-        if(currentPass.exhausted)primerwatchdata::NoteLimit(body,currentPass);
     }
     reinterpret_cast<MotionExitFn>(image+kMotionExit)(world,body,linear,angular);
 }
@@ -413,6 +412,9 @@ bool InstallMotionExit() noexcept {
     };
     if(!matches(kMotionProcess,0xEC23F6,0x6116B27C21EDF46Aull) ||
        !matches(0xEC23FB,0xEC544F,0xD59B3BE2CCBF6921ull) ||
+       !matches(0xE81ED3,0xE81F2D,0xE045B5E1D7A9FBEAull) ||
+       !matches(0xE81F32,0xE81F4E,0x488CB49E6C3B87B0ull) ||
+       !matches(0xEC7170,0xEC7306,0x6A32A32016089D87ull) ||
        !matches(kMotionExit,0xE51FA0,0x0B1C0E23A6178990ull))return false;
     bool changed=false;
     edf::RedirectCall(image+kMotionExitCall,image+kMotionExit,reinterpret_cast<void*>(&MotionExitHook),changed);
@@ -553,6 +555,13 @@ void ClassifySlowMotion(void* simulation,MotionSeries& sample) noexcept {
 }
 #include "havok_post_sample.inc"
 
+__declspec(noinline) castcontact::Contacts MotionContacts(const void* simulation,unsigned id) noexcept {
+    __try {
+        const auto* range=static_cast<const unsigned char*>(simulation)+0x730;
+        return castcontact::Inspect(range,At<unsigned>(simulation,0x528),id);
+    } __except(EXCEPTION_EXECUTE_HANDLER){return {};}
+}
+
 void __fastcall MotionHook(void* simulation,unsigned index,void* scratch) {
     auto* const stats=runningMotions;
     if(!stats){nextMotion(simulation,index,scratch);return;}
@@ -562,6 +571,10 @@ void __fastcall MotionHook(void* simulation,unsigned index,void* scratch) {
     const auto start=Qpc();
     nextMotion(simulation,index,scratch);
     const auto elapsed=Qpc()-start;
+    if(sample.valid && currentPass.exhausted) {
+        currentPass.contacts=MotionContacts(simulation,sample.firstBody);
+        primerwatchdata::NoteLimit(sample.firstBody,currentPass);
+    }
     ++stats->calls;
     if(elapsed<=stats->peak)return;
     sample.pass=currentPass;
@@ -629,10 +642,13 @@ void ReportLongTasks() noexcept {
             span(m.incoming,before);span(m.outgoing,after);
             Log("PERF FULLCAST begin=%lld end=%lld motions=%u peak_ms=%.4f motion=%u first_body=%X valid=%u "
                 "quality=%u xyz=%.2f,%.2f,%.2f speed=%.2f angular=%.2f owner_vt=%X shape=%u "
-                "iterations=%u limit=%u exhausted=%u fraction=%.6f",
+                "iterations=%u limit=%u exhausted=%u fraction=%.6f peer=%X other_peer=%X peer_key=%X self_key=%X "
+                "matched=%u scanned=%u partial=%d",
                 t.begin,t.end,m.calls,static_cast<double>(m.peak)*tickMs,m.motion,m.firstBody,m.valid ? 1u : 0u,
                 m.quality,m.pos[0],m.pos[1],m.pos[2],speed(m.linear),speed(m.angular),m.ownerTable,m.shape,
-                m.pass.iterations,m.pass.limit,m.pass.exhausted ? 1u : 0u,m.pass.fraction);
+                m.pass.iterations,m.pass.limit,m.pass.exhausted ? 1u : 0u,m.pass.fraction,m.pass.contacts.peer,
+                m.pass.contacts.other,m.pass.contacts.peerKey,m.pass.contacts.selfKey,m.pass.contacts.matched,
+                m.pass.contacts.scanned,m.pass.contacts.partial ? 1 : 0);
             if(m.ownerTable==kVt506)
                 Log("PERF CASTOWNER begin=%lld first_body=%X owner=%08X mark=%.0f dead=%u hp=%.1f part=%d source_quality=%u",
                     t.begin,m.firstBody,m.ownerTag,m.mark,m.dead,m.hp,m.part,m.partQuality);

@@ -40,8 +40,9 @@ void ReportLeadIn(const Track& track) noexcept {
         if(!h.valid || h.age!=track.age-ago)continue;
         Log("PERF PRIMERHISTORY owner=%08X mark=%.0f first_body=%X trigger_age=%u age=%u "
             "mask=%X fraction=%.5f least=%.5f part=%u hub_gap=%.4f tail_gap=%.4f speed=%.2f angular=%.2f "
-            "com=%.4f,%.4f,%.4f",track.owner,track.mark,track.ids[0],track.age,h.age,h.mask,h.fraction,h.least,h.part,
-            h.hub,h.tail,std::sqrt(h.speed2),std::sqrt(h.spin2),h.com[0],h.com[1],h.com[2]);
+            "com=%.4f,%.4f,%.4f peer=%X least_peer=%X",track.owner,track.mark,track.ids[0],track.age,h.age,h.mask,
+            h.fraction,h.least,h.part,h.hub,h.tail,std::sqrt(h.speed2),std::sqrt(h.spin2),h.com[0],h.com[1],h.com[2],
+            h.peer,h.leastPeer);
     }
 }
 bool Observe(const unsigned char* world,Track& track,Cutoffs cuts={}) noexcept {
@@ -70,6 +71,7 @@ bool Observe(const unsigned char* world,Track& track,Cutoffs cuts={}) noexcept {
     if(events&(32u|64u))ReportLeadIn(track);
     auto& h=track.previous[track.age%Track::kHistory];
     h.age=track.age;h.mask=cuts.mask;h.part=cuts.part;h.fraction=pass.fraction;h.least=cuts.least;
+    h.peer=pass.contacts.peer;h.leastPeer=cuts.leastPeer;
     h.hub=hubGap;h.tail=tailGap;h.speed2=speed;h.spin2=spin;
     std::memcpy(h.com,motion+0x10,sizeof h.com);
     h.valid=true;
@@ -95,11 +97,29 @@ bool Observe(const unsigned char* world,Track& track,Cutoffs cuts={}) noexcept {
     Log("PERF PRIMERMOTION owner=%08X mark=%.0f first_body=%X age=%u events=%u quality=%u flags=%X "
         "xyz=%.3f,%.3f,%.3f velocity=%.2f,%.2f,%.2f speed=%.2f angular=%.2f live=%X span=%.3f "
         "limit_steps=%u exhausted_at=%u fraction=%.5f hub_gap=%.4f tail_gap=%.4f blade_gap=%.4f wheel_gap=%.4f slide=%.4f "
-        "mask=%X least=%.5f part=%u consecutive=%u com=%.4f,%.4f,%.4f lookahead=%.4f",
+        "mask=%X least=%.5f part=%u consecutive=%u com=%.4f,%.4f,%.4f lookahead=%.4f peer=%X least_peer=%X",
         track.owner,track.mark,track.ids[0],track.age,events,unsigned(root[0x89]),At<unsigned>(root,0x54),
         center[0],center[1],center[2],v[0],v[1],v[2],std::sqrt(speed),std::sqrt(spin),live,std::sqrt(extent2),
         track.limits,pass.limit,pass.fraction,hubGap,tailGap,bladeGap,wheelGap,travel,
-        cuts.mask,cuts.least,cuts.part,track.consecutive,h.com[0],h.com[1],h.com[2],At<float>(root,0x3C));
+        cuts.mask,cuts.least,cuts.part,track.consecutive,h.com[0],h.com[1],h.com[2],At<float>(root,0x3C),h.peer,h.leastPeer);
+    if(!track.age || events) {
+        unsigned filters[kBodies]{};
+        for(unsigned i=0;i<kBodies;++i) {
+            if(const auto* part=Body(world,track.ids[i]))filters[i]=At<unsigned>(part,0x8C);
+        }
+        const auto& c=pass.contacts;
+        const auto* peer=Body(world,c.peer);
+        const auto* shape=peer ? At<const unsigned char*>(peer,0x78) : nullptr;
+        Log("PERF PRIMERFILTER owner=%08X mark=%.0f first_body=%X age=%u live=%X "
+            "filters=%X,%X,%X,%X,%X,%X,%X,%X peer=%X peer_part=%d other_peer=%X other_part=%d "
+            "peer_key=%X self_key=%X matched=%u scanned=%u partial=%d peer_flags=%X peer_shape=%u peer_filter=%X "
+            "least_peer=%X least_peer_part=%d",track.owner,track.mark,track.ids[0],track.age,live,
+            filters[0],filters[1],filters[2],filters[3],filters[4],filters[5],filters[6],filters[7],
+            c.peer,castcontact::PeerPart(track.ids,kBodies,c.peer),c.other,castcontact::PeerPart(track.ids,kBodies,c.other),
+            c.peerKey,c.selfKey,c.matched,c.scanned,c.partial ? 1 : 0,peer ? At<unsigned>(peer,0x54) : 0u,
+            shape ? unsigned(shape[0x18]) : 0xffu,peer ? At<unsigned>(peer,0x8C) : 0u,
+            cuts.leastPeer,castcontact::PeerPart(track.ids,kBodies,cuts.leastPeer));
+    }
     if(track.age<=1 || events)
         Log("PERF PRIMERPARTS owner=%08X first_body=%X age=%u local=%.3f,%.3f,%.3f/%.3f,%.3f,%.3f/"
             "%.3f,%.3f,%.3f/%.3f,%.3f,%.3f/%.3f,%.3f,%.3f/%.3f,%.3f,%.3f/%.3f,%.3f,%.3f",

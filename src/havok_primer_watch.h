@@ -1,4 +1,5 @@
 #pragma once
+#include "havok_cast_contact.h"
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -14,6 +15,7 @@ struct Pass {
     unsigned iterations=0,limit=0;
     float fraction=-1.f;
     bool exhausted=false;
+    castcontact::Contacts contacts{};
 };
 inline Pass DecodePass(unsigned counter,unsigned limit,float elapsed,float requested) noexcept {
     if(!limit || limit>65535u || counter>limit || !(elapsed>=0.f) || !(requested>0.f) ||
@@ -27,30 +29,39 @@ inline Pass DecodePass(unsigned counter,unsigned limit,float elapsed,float reque
 // when the loop exhausted its budget. No game pointers cross threads.
 struct LimitSlot {
     std::atomic<std::uint64_t> value{0};
+    std::atomic<std::uint64_t> peers{0},keys{0};
+    std::atomic<unsigned> counts{0};
     void Set(unsigned id) noexcept {value.store(std::uint64_t{id}<<32,std::memory_order_relaxed);}
     bool Note(unsigned id,const Pass& pass,bool primary=true) noexcept {
         auto v=value.load(std::memory_order_relaxed);
         if(!v)return !primary;
         if(v>>32==id && pass.exhausted) {
             const auto bits=(pass.limit<<16)|static_cast<unsigned>(pass.fraction*65535.f+.5f);
-            value.compare_exchange_strong(v,(std::uint64_t{id}<<32)|bits,std::memory_order_relaxed);
+            const auto& c=pass.contacts;
+            peers.store((std::uint64_t{c.other}<<32)|c.peer,std::memory_order_relaxed);
+            keys.store((std::uint64_t{c.selfKey}<<32)|c.peerKey,std::memory_order_relaxed);
+            counts.store(c.matched|(c.scanned<<8)|(c.partial ? 0x10000u : 0),std::memory_order_relaxed);
+            value.compare_exchange_strong(v,(std::uint64_t{id}<<32)|bits,std::memory_order_release);
             return false;
         }
         return true;
     }
     Pass Take(unsigned id) noexcept {
-        const auto v=value.load(std::memory_order_relaxed);
+        const auto v=value.load(std::memory_order_acquire);
         if(v>>32!=id || !(v&0xFFFFFFFFu))return {};
-        Set(id);
         const auto limit=static_cast<unsigned>(v>>16)&0xffffu;
-        return {limit,limit,static_cast<float>(v&0xffffu)/65535.f,true};
+        const auto pair=peers.load(std::memory_order_relaxed),leaf=keys.load(std::memory_order_relaxed);
+        const auto n=counts.load(std::memory_order_relaxed);
+        Set(id);
+        return {limit,limit,static_cast<float>(v&0xffffu)/65535.f,true,
+                {unsigned(pair),unsigned(pair>>32),unsigned(leaf),unsigned(leaf>>32),n&255u,(n>>8)&255u,(n&0x10000u)!=0}};
     }
 };
 struct Cutoffs {
     Pass root{};
     unsigned mask=0;
     float least=-1.f;
-    unsigned part=0;
+    unsigned part=0,leastPeer=0;
 };
 struct PartSlots {
     LimitSlot parts[kBodies]{};
@@ -68,7 +79,7 @@ struct PartSlots {
             const auto hit=parts[i].Take(ids[i]);
             if(!hit.exhausted)continue;
             if(!i)out.root=hit;
-            if(!out.mask || hit.fraction<out.least){out.least=hit.fraction;out.part=i;}
+            if(!out.mask || hit.fraction<out.least){out.least=hit.fraction;out.part=i;out.leastPeer=hit.contacts.peer;}
             out.mask|=1u<<i;
         }
         return out;
@@ -77,7 +88,7 @@ struct PartSlots {
 // Retain the short lead-in to an unusually stretched hinge or to
 // successive unfinished sweeps. No logging on a normal intervening step.
 struct History {
-    unsigned age=0,mask=0,part=0;
+    unsigned age=0,mask=0,part=0,peer=0,leastPeer=0;
     float fraction=-1.f,least=-1.f,hub=-1.f,tail=-1.f,speed2=0.f,spin2=0.f;
     double com[3]{};
     bool valid=false;

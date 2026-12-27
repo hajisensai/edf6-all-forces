@@ -240,7 +240,43 @@ assert binary[0xEC29D4:0xEC29E9] == bytes.fromhex('0f2885900a00000f58c6410f47d40
 assert binary[0xEC2B4A:0xEC2B5B] == bytes.fromhex('0f2885900a0000410f2ec00f8347210000')
 assert binary[0xEC519D:0xEC51B6] == bytes.fromhex('498b4f084c8d8da00500000f283531f495004c8d85b0050000')
 assert binary[0xEC5266:0xEC526A] == bytes.fromhex('418b5548')
+# An exact-time full cast writes a type-5 event into this motion's
+# unsealed range. The condition on the second motion determines the
+# order of the two body IDs and the corresponding leaf keys.
+assert binary[0xEC341B:0xEC3450] == bytes.fromhex(
+    '498b4708488b50388b470425ffffff004869c8b0000000488d85200500004889442448399c0a80000000488d8de0070000410f94c1')
+call(0xEC3491, 0xEC7170)
+call(0xEC34F4, 0xEC7170)
+assert binary[0xEC71AB:0xEC71F9] == bytes.fromhex(
+    '4584c974128b3a418b98a0000000418bb0a4000000eb138b38488bc2418b98a4000000418bb0a0000000f30f10819c000000'
+    '410f2e8424f0020000448b004c8945100f8a130100000f850d010000')
+assert binary[0xEC7261:0xEC726D] == bytes.fromhex('050100800041890641ff4508')
+assert binary[0xEC72A7:0xEC72B8] == bytes.fromhex('668911c74102000405004489410c897908')
+assert binary[0xEC72FB:0xEC7306] == bytes.fromhex('895974f30f115970897178')
+call(0xE81F41, 0x12FE480)
+assert binary[0x12FE480:0x12FE48A] == bytes.fromhex('448b52084403510c744f')
+checked += 3
+# Newly found and cached full-cast targets require a static or keyframed
+# counterpart. Regular contact generation can use other collision pairs.
+assert binary[0xEC249A:0xEC24B0] == bytes.fromhex('41f64054057416498bd6488d8de0070000e8d03f0000')
+assert binary[0xEC63AF:0xEC63D9] == bytes.fromhex(
+    '418bb0800000003bf1750741f64154057518413989800000000f859300000041f64054050f8488000000')
+# Runtime part groups derive from mapped model ancestry. Prove the
+# rebuild path; a serialized SHKT mask alone does not prove the live one.
+for address, target in [(0x61B5AD, 0x64E3D0), (0x64E41A, 0x629450), (0x62990D, 0x6EB4C0),
+                        (0x6EB51B, 0x6EB760), (0x6EB901, 0x6E8560), (0x6EB914, 0x6E6A50),
+                        (0x6EB947, 0x1061C0), (0x6EB9A7, 0x106160), (0x6EB9B5, 0x11B1840)]:
+    call(address, target)
+    checked += 1
+assert binary[0x6E8280:0x6E82B7] == bytes.fromhex(
+    '488b4b60488b014863481085c9785d488d0c49498b4618488d0cc84885c9744c488b51084885d274db488b43504839425074d148895370')
+assert binary[0x6E8913:0x6E8927] == bytes.fromhex('41ffc5418bcd83e11f488b4678898c0798000000')
+assert binary[0x6EB980:0x6EB9A0] == bytes.fromhex('488b43704533c94885c07407448b8898000000448b83980000008b96d0010000')
+assert binary[0x106160:0x10616A] == bytes.fromhex('b906000000e986c8c800')
+assert binary[0xD929F0:0xD92A04] == bytes.fromhex('c1e205410bd1c1e205410bd0c1e2050bd18bc2c3')
 for key, begin, end in [('kMotionProcess', 0xEC1480, 0xEC23F6), ('0xEC23FB', 0xEC23FB, 0xEC544F),
+                        ('0xE81ED3', 0xE81ED3, 0xE81F2D), ('0xE81F32', 0xE81F32, 0xE81F4E),
+                        ('0xEC7170', 0xEC7170, 0xEC7306),
                         ('kMotionExit', 0xE51ED0, 0xE51FA0)]:
     h = 14695981039346656037
     for byte in binary[begin:end]:

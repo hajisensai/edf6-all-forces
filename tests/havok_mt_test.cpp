@@ -81,6 +81,51 @@ void PostCollideSamples() {
     Expect(!Inspect(range).count && !Inspect(nullptr).count,"invalid range sizes rejected");
 }
 
+void FullCastContacts() {
+    using namespace crew::perfprobe::castcontact;
+    alignas(16) unsigned char first[0xF00]{},second[0xF00]{},range[32]{};
+    const auto put=[](unsigned char* where,const auto& value){std::memcpy(where,&value,sizeof value);};
+    constexpr unsigned me=0x03000011,peer=0x06000017,remote=0x08000017;
+    const auto add=[&](unsigned char* cmd,unsigned current,unsigned other) {
+        put(cmd,std::uint16_t{0x80});put(cmd+2,0x50400u);
+        put(cmd+8,other);put(cmd+12,current);put(cmd+0x74,0xABu);put(cmd+0x78,0xCDu);
+    };
+    const auto* block=first;
+    const auto* next=second;
+    put(range,block);put(range+8,std::uint16_t{0x80});put(range+10,std::uint16_t{1});put(range+12,0u-12u);
+    put(first,0x01000002u);put(first+8,next);
+    add(first+0x20,me,remote);     // belongs to an earlier motion
+    add(first+0xA0,me,peer);
+    put(second,0x02000004u);
+    add(second+0x20,me+0x1000000,remote);
+    add(second+0xA0,me,remote);second[0xA4]=4;  // different event type
+    add(second+0x120,me,peer);
+    add(second+0x1A0,me,remote);
+    const auto a=Inspect(range,16,me);
+    Expect(a.scanned==4 && !a.partial && a.matched==2 && a.peer==peer && !a.other,"new full-cast events only");
+    Expect(a.peerKey==0xAB && a.selfKey==0xCD,"shape keys in native body order");
+    const auto b=Inspect(range,17,me);
+    Expect(b.peer==peer && b.other==remote && b.matched==3,"additional distinct contact");
+    const auto none=Inspect(range,12,me);
+    Expect(!none.scanned && !none.matched && !none.partial,"no fresh event means no inferred peer");
+    Expect(Inspect(range,11,me).partial,"invalid range cursor rejected");
+    put(range+8,std::uint16_t{0x100});put(range+10,std::uint16_t{2});
+    const auto crossed=Inspect(range,16,me);
+    Expect(crossed.matched==2 && crossed.peer==peer && crossed.other==remote,"new events start in next block");
+    put(second+0x20,std::uint16_t{0});
+    Expect(Inspect(range,16,me).partial,"malformed command rejected");
+    const unsigned ids[]={me,peer};
+    Expect(PeerPart(ids,2,me)==0 && PeerPart(ids,2,peer)==1 && PeerPart(ids,2,remote)==-1 &&
+           PeerPart(ids,2,0)==-2 && PeerPart(ids,2,0xFFFFFF)==-2,"same body index in a different generation is external");
+    crew::perfprobe::primerwatch::LimitSlot slot;
+    auto p=crew::perfprobe::primerwatch::DecodePass(5,5,.002f,.016f);
+    p.contacts=b;slot.Set(me);slot.Note(me,p);
+    const auto copy=slot.Take(me).contacts;
+    Expect(copy.peer==peer && copy.other==remote && copy.matched==3 && copy.scanned==5 &&
+           copy.peerKey==0xAB && copy.selfKey==0xCD && !copy.partial,"contact publication keeps IDs and shape keys");
+    Expect(!slot.Take(me).contacts.peer,"no previous peer on the next step");
+}
+
 void PrimerMotionSchedule() {
     using namespace crew::perfprobe::primerwatch;
     Track track;
@@ -248,6 +293,7 @@ int main() {
     CallSites();
     PrimerMotionSchedule();
     PostCollideSamples();
+    FullCastContacts();
     Fingerprints();
     Decisions();
     std::printf("havok_mt: %d checks, %d failures\n",checks,failures);
