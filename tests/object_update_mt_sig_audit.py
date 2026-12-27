@@ -71,9 +71,38 @@ def function_of(at: int) -> tuple[int, int] | None:
 
 # fingerprints
 ranges = re.findall(r'\{(0x[0-9A-Fa-f]+),(0x[0-9A-Fa-f]+),(0x[0-9A-Fa-f]+)ull\}', src)
-check(len(ranges) == 13, f'{len(ranges)} code ranges in the header')
+check(len(ranges) == 21, f'{len(ranges)} code ranges in the header')
 for b, e, h in ranges:
     check(fnv(int(b, 16), int(e, 16)) == int(h, 16), f'fingerprint EDF+{b}..{e}')
+
+# The matrix->quaternion pass is a pure prefix of the body's setter.
+# The remainder still owns membership, the active velocity solve, and
+# the detached body's native transform publication.
+check(call_target(0x11B0ADC) == consts['kBodyQuaternion'], 'body conversion uses the original matrix')
+check(call_target(0x11B0AF0) == consts['kBodyMove'], 'body setter keeps the same MoveTo call')
+check(img[0x11B0AE1:0x11B0AF0] == bytes.fromhex('488d53300f28de4c8d442420488bcf'),
+      'MoveTo receives transform+0x30, quaternion scratch and original dt')
+check(call_target(0x11B0B61) == 0x17E720 and call_target(0x11B0BD7) == 0xEA10B0 and
+      call_target(0x11B0C07) == 0x98F400, 'membership, active velocity solve and detached publication')
+check(call_target(0x11B10C8) == consts['kStateAngular'], 'body angular wrapper uses the same state transform')
+for slot, name in ((0x80, 'kReadBody'), (0xF8, 'kReadMotion')):
+    entry = struct.unpack_from('<Q', img, consts['kReader'] + slot)[0]
+    check(entry == pe.OPTIONAL_HEADER.ImageBase + consts[name], f'stock reader slot {slot:#x}')
+for call in (0x11B1322, 0x11B1098):
+    check(img[call:call + 6] == bytes.fromhex('ff9080000000'), 'both getters resolve the same body record')
+for call in (0x11B1341, 0x11B10B7):
+    check(img[call:call + 9] == bytes.fromhex('8b908000000041ffd0'), 'both getters use motion id at body+80')
+check(img[0xDAB170:0xDAB183] == bytes.fromhex('8bc225ffffff004869c0b000000048034118c3'),
+      'body address is reader[0x18] + 0xB0 * (id & 0xFFFFFF)')
+check(img[0xDABA20:0xDABA2F] == bytes.fromhex('4863c248c1e00748038158010000c3'),
+      'motion address is reader[0x158] + 0x80 * motion')
+
+check(img[0xDAC15E:0xDAC161] == bytes.fromhex('3b4120') and
+      img[0xDAC16E:0xDAC174] == bytes.fromhex('42f644015403') and
+      img[0xDAC176:0xDAC17B] == bytes.fromhex('4239540150'),
+      'stock validity uses the body count, live flags and full id')
+check(img[0x11B134A:0x11B134E] == bytes.fromhex('4883c060'),
+      'linear velocity returns the vector at motion+60')
 
 # the window and the registrations
 for site, name, target in (('kWindowOpen', 'kCallLock', 'kProxyLock'), ('kWindowClose', 'kCallUnlock', 'kProxyUnlock'),

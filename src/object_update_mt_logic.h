@@ -30,6 +30,8 @@ constexpr unsigned kProxyLock=0xDAC5B0,kProxyUnlock=0xDB04B0;   // 两个都是 
 constexpr unsigned kOrthonormalize=0x511C0,kMatrixToTransform=0x97D9D0,kTransformAabb=0x652F0,kHasNan4=0x650E0;
 constexpr unsigned kSetNodeMatrix=0x109B50,kCompoundUpdate=0x109B80,kPartTransform=0x6E9130;
 constexpr unsigned kBodyLinear=0x11B1300,kBodyAngular=0x11B1060,kMotionMatches=0x11BAD40,kBodySetTransform=0x11B0AB0;
+constexpr unsigned kBodyQuaternion=0x98BDB0,kBodyMove=0x11B0B20,kStateAngular=0xDF68A0;
+constexpr unsigned kReader=0x18BC9C0,kReadBody=0xDAB170,kReadMotion=0xDABA20;
 constexpr unsigned kBodyActivate=0x11B0940,kBodyDeactivate=0x11B1710,kShapeSetAabb=0xDA08E0;
 constexpr unsigned kRestMask=0x1824540,kRestTolerance=0x1792EF0,kStepDt=0x179F358;
 constexpr unsigned kAabbInitMin=0x1769300,kAabbInitMax=0x1769310,kAabbDefaultMin=0x1765C30,kAabbDefaultMax=0x1765B90;
@@ -44,6 +46,20 @@ constexpr CodeRange kCodeRanges[]{
     {0x6E9130,0x6E92C1,0xA44CFB291B6F9096ull},{0x652F0,0x653E7,0x15B9F0F71A73C348ull},
     {0x511C0,0x514B6,0x5CC9765166287E42ull},{0x97D9D0,0x97DA0D,0x18C9CC0E2368432Bull},
     {0x650E0,0x650FB,0xEC28CF16ED9B2A8Dull},
+};
+// Optional accelerations, independent of the mandatory proxy signatures.
+// A modified wrapper or getter must keep exercising its native path.
+constexpr CodeRange kRotationCode[]{
+    {0x11B0AB0,0x11B0B12,0xE95FB157CF686BE4ull},
+    {0x98BDB0,0x98BF22,0xB995DDD63A2D5CBEull},
+    {0x11B0B20,0x11B0C7D,0x4E62EDB63A1EA373ull},
+};
+constexpr CodeRange kMotionCode[]{
+    {0x11B1300,0x11B1354,0x138C1D3C91F62B33ull},
+    {0x11B1060,0x11B10F1,0x41CB580302C66DCDull},
+    {0xDF68A0,0xDF691A,0x742D949318242D5Full},
+    {0xDAB170,0xDAB183,0x40943DA61589FBF8ull},
+    {0xDABA20,0xDABA2F,0x39C1DC6138194098ull},
 };
 inline std::uint64_t Fnv1a64(const unsigned char* p,std::size_t n) noexcept {
     std::uint64_t h=14695981039346656037ull;
@@ -211,6 +227,12 @@ struct Stock {
     const float*(*bodyAngular)(void*,void*);
     bool(*motionMatches)(void*,const void*);
     void(*bodySetTransform)(void*,const void*,float);
+    void(*bodyQuaternion)(void*,const void*);
+    void(*bodyMove)(void*,const void*,const void*,float);
+    void(*stateAngular)(const void*,void*);
+    const void* reader;
+    const void* readBody;
+    const void* readMotion;
     void(*bodyActivate)(void*);
     void(*bodyDeactivate)(void*);
     void(*shapeSetAabb)(void*,void*);
@@ -219,6 +241,14 @@ struct Stock {
     float aabbInit[8],aabbDefault[8];
 };
 template<class F> inline void Bind(F& f,unsigned char* image,unsigned rva) noexcept {f=reinterpret_cast<F>(image+rva);}
+template<std::size_t N>
+inline bool OriginalSequence(const unsigned char* image,const CodeRange (&ranges)[N]) noexcept {
+    __try {
+        for(const auto& range:ranges)
+            if(Fnv1a64(image+range.begin,range.end-range.begin)!=range.fnv)return false;
+        return true;
+    } __except(EXCEPTION_EXECUTE_HANDLER) {return false;}
+}
 inline Stock ResolveStock(unsigned char* image) noexcept {
     Stock s{};
     Bind(s.bonesToProxies,image,kBonesToProxies);Bind(s.lock,image,kProxyLock);Bind(s.unlock,image,kProxyUnlock);
@@ -228,6 +258,14 @@ inline Stock ResolveStock(unsigned char* image) noexcept {
     Bind(s.bodyLinear,image,kBodyLinear);Bind(s.bodyAngular,image,kBodyAngular);Bind(s.motionMatches,image,kMotionMatches);
     Bind(s.bodySetTransform,image,kBodySetTransform);Bind(s.bodyActivate,image,kBodyActivate);
     Bind(s.bodyDeactivate,image,kBodyDeactivate);Bind(s.shapeSetAabb,image,kShapeSetAabb);
+    if(OriginalSequence(image,kRotationCode)) {
+        Bind(s.bodyQuaternion,image,kBodyQuaternion);
+        Bind(s.bodyMove,image,kBodyMove);
+    }
+    if(OriginalSequence(image,kMotionCode)) {
+        Bind(s.stateAngular,image,kStateAngular);
+        s.reader=image+kReader;s.readBody=image+kReadBody;s.readMotion=image+kReadMotion;
+    }
     s.restMask=_mm_loadu_ps(reinterpret_cast<const float*>(image+kRestMask));
     s.restTolerance=_mm_loadu_ps(reinterpret_cast<const float*>(image+kRestTolerance));
     std::memcpy(&s.stepDt,image+kStepDt,4);
@@ -240,7 +278,7 @@ using MotionOf=void*(*)(void*,unsigned);
 using SetPose=void(*)(void*,unsigned,const void*,const double*,int);
 
 // ---- 结果 ----
-struct alignas(16) Action { float m[16]; void* target; void* part; unsigned mode,previous; };   // mode 1：m = M，target = 节点；mode 2：m = T，target = 刚体
+struct alignas(16) Action { float m[16],rotation[4]; void* target; void* part; unsigned mode,previous; };   // mode 1：m = M，target = 节点；mode 2：m = T，target = 刚体
 struct alignas(16) NodeOut { float box[8]; double position[4]; void* node; const void* matrix; };                             // 0x652F0 的输出（写到 node+0x40..+0x5F）
 struct alignas(16) Result {
     float aabb[8];        // 并集（已按 0x650E0 换成默认值）
@@ -250,6 +288,7 @@ struct alignas(16) Result {
     unsigned status;      // kOk / kFault / kOverflow
     bool compound;        // 计算时 K+0x68 非空
     bool any;             // 有活动节点
+    std::uint16_t rotationCsr;  // zero when the native conversion must stay on the game thread
 };
 enum : unsigned { kOk=0,kFault=1,kOverflow=2,kRunning=3 };
 
@@ -366,8 +405,21 @@ inline unsigned NodeBounds(const Stock& s,Result& r,unsigned active,unsigned cha
     return kOk;
 }
 
+// In 0x11B0AB0 only 0x98BDB0 precedes the call that reads a live
+// world. It takes the transform and writes exactly one float4. When
+// exceptions are unmasked it must not run speculatively on skipped parts.
+inline std::uint16_t RotationControls(const Stock& s) noexcept {
+    const unsigned csr=_mm_getcsr();
+    return s.bodyQuaternion && (csr&0x1F80)==0x1F80 ? static_cast<std::uint16_t>(csr&0xFFC0) : 0;
+}
+inline void PrepareBody(const Stock& s,const Result& r,Action& action,const __m128* rows) noexcept {
+    s.matrixToTransform(action.m,rows);
+    if(r.rotationCsr)s.bodyQuaternion(action.rotation,action.m);
+}
+
 // 纯计算（不含需要析构的对象，可在 __try 里调）。只读容器、part、bind、骨骼、节点；只写 r 与 arena。
 inline unsigned Compute(const Stock& s,unsigned char* c,Result& r,Arena& arena) noexcept {
+    r.rotationCsr=RotationControls(s);
     r.actions=nullptr;r.nodes=nullptr;r.actionCount=r.nodeCount=0;r.compound=r.any=false;
     auto* const parts=At<unsigned char*>(c,kCParts);
     const auto count=At<std::uint64_t>(c,kCPartCount);
@@ -389,7 +441,7 @@ inline unsigned Compute(const Stock& s,unsigned char* c,Result& r,Arena& arena) 
         Action& a=r.actions[r.actionCount++];
         a.part=part;a.mode=mode;
         if(mode==2) {
-            s.matrixToTransform(a.m,m);
+            PrepareBody(s,r,a,m);
             a.target=At<void*>(part,kPartBody);
         } else {
             _mm_store_ps(a.m,m[0]);_mm_store_ps(a.m+4,m[1]);_mm_store_ps(a.m+8,m[2]);_mm_store_ps(a.m+12,m[3]);
@@ -465,12 +517,13 @@ inline unsigned Capture(const Stock& s,unsigned char* c,Result& r,CapturedPose& 
     return r.nodeCount==active ? kOk : kOverflow;
 }
 inline unsigned ComputeCaptured(const Stock& s,Result& r,const CapturedPose& copy) noexcept {
+    r.rotationCsr=RotationControls(s);
     for(unsigned i=0;i<r.actionCount;++i) {
         auto& a=r.actions[i];
         __m128 m[4];
         ComposeRows(a.m,reinterpret_cast<const unsigned char*>(copy.bones[i].matrix),m);
         s.orthonormalize(m);
-        if(a.mode==2)s.matrixToTransform(a.m,m);
+        if(a.mode==2)PrepareBody(s,r,a,m);
         else std::memcpy(a.m,m,sizeof(a.m));
     }
     if(!r.nodeCount)return kOk;
@@ -487,6 +540,8 @@ inline bool SameResult(const Result& a,const Result& b,const char** what) noexce
         const Action &x=a.actions[i],&y=b.actions[i];
         if(x.mode!=y.mode || x.target!=y.target || x.part!=y.part)return fail("part target");
         if(std::memcmp(x.m,y.m,sizeof(x.m)))return fail(x.mode==2 ? "body transform" : "node matrix");
+        if(x.mode==2 && a.rotationCsr && a.rotationCsr==b.rotationCsr &&
+           std::memcmp(x.rotation,y.rotation,sizeof(x.rotation)))return fail("body quaternion");
     }
     if(a.compound!=b.compound || a.any!=b.any || a.nodeCount!=b.nodeCount)return fail("node count");
     for(unsigned i=0;i<a.nodeCount;++i) {
@@ -498,23 +553,60 @@ inline bool SameResult(const Result& a,const Result& b,const char** what) noexce
     return true;
 }
 
+struct BodyStats {unsigned direct=0,prepared=0,native=0,unchanged=0;};
+
+// Both native velocity getters call reader+80h, then reader+F8h. These
+// are address calculations for the stock world. Resolve the two records
+// once per action on the game thread. Never cache either across a body
+// write: the next action may address this same motion.
+inline bool Unchanged(const Stock& s,const Action& a,BodyStats& stats) noexcept {
+    void* const body=a.target;
+    alignas(16) float angular[4];
+    if(s.reader) {
+        auto* const reader=Holder(body)+0x20;
+        const auto* const vt=At<const void*>(reader,0);
+        const unsigned id=At<unsigned>(body,kBodyId);
+        const unsigned index=id&0xFFFFFF;
+        if(vt==s.reader && At<const void*>(vt,0x80)==s.readBody && At<const void*>(vt,0xF8)==s.readMotion &&
+           index!=0xFFFFFF && static_cast<int>(index)<At<int>(reader,0x20)) {
+            auto* const record=At<unsigned char*>(reader,0x18)+index*std::size_t{0xB0};
+            const int motion=At<int>(record,0x80);
+            if(At<unsigned>(record,0x50)==id && (record[0x54]&3) && motion>=0 && motion<At<int>(reader,0x160)) {
+                const auto* const state=At<const unsigned char*>(reader,0x158)+static_cast<std::size_t>(motion)*0x80;
+                ++stats.direct;
+                if(!AtRest(reinterpret_cast<const float*>(state+0x60),s.restMask,s.restTolerance))return false;
+                s.stateAngular(state,angular);
+                return AtRest(angular,s.restMask,s.restTolerance) && s.motionMatches(record,a.m);
+            }
+        }
+    }
+    // Foreign readers and changed slots still own their full control flow.
+    if(!AtRest(s.bodyLinear(body),s.restMask,s.restTolerance) ||
+       !AtRest(s.bodyAngular(body,angular),s.restMask,s.restTolerance))return false;
+    auto* const current=Holder(body)+0x20;
+    void* const record=At<MotionOf>(At<void*>(current,0),0x80)(current,At<unsigned>(body,kBodyId));
+    return s.motionMatches(record,a.m);
+}
+
 // 提交：游戏线程，照原版 0x6ED800 + 0x109B80 的顺序回放写操作。prefetch 保留 0x6EDC0C 补丁的效果；
 // 节点的 vt+0x88 就是 0xE51570，0xE51651 / 0xE51683 两处补丁照旧生效。
-inline void Commit(const Stock& s,unsigned char* c,const Result& r) noexcept {
+inline void Commit(const Stock& s,unsigned char* c,const Result& r,BodyStats& stats) noexcept {
+    const bool prepared=r.rotationCsr && r.rotationCsr==RotationControls(s);
     void* const lockArg=At<void*>(At<unsigned char*>(c,kCOwner),0x58);
     s.lock(lockArg);
     for(unsigned i=0;i<r.actionCount;++i) {
         const Action& a=r.actions[i];
         if(a.mode==2) {
-            void* const body=a.target;
-            alignas(16) float scratch[4];
-            if(AtRest(s.bodyLinear(body),s.restMask,s.restTolerance) &&
-               AtRest(s.bodyAngular(body,scratch),s.restMask,s.restTolerance)) {
-                auto* const motion=Holder(body)+0x20;
-                void* const hb=At<MotionOf>(At<void*>(motion,0),0x80)(motion,At<unsigned>(body,kBodyId));
-                if(s.motionMatches(hb,a.m))continue;
+            if(Unchanged(s,a,stats)){++stats.unchanged;continue;}
+            if(prepared) {
+                // MoveTo still handles both the active-body velocity
+                // path and the detached-body world transform in order.
+                s.bodyMove(a.target,a.m+12,a.rotation,s.stepDt);
+                ++stats.prepared;
+            } else {
+                s.bodySetTransform(a.target,a.m,s.stepDt);
+                ++stats.native;
             }
-            s.bodySetTransform(body,a.m,s.stepDt);
         } else {
             const auto* const nodeBody=At<const char*>(a.target,kNodeBody);
             _mm_prefetch(nodeBody+kBodyId,_MM_HINT_T0);
@@ -574,13 +666,14 @@ struct PendingSet {
 struct Stats {
     unsigned registered=0,inlineCalls=0,committed=0,handedBack=0,faults=0,overflows=0,ranByGame=0,shadowed=0,mismatches=0;
     unsigned batteries=0,attachments=0,preparedNodes=0;
+    BodyStats bodies{};
     unsigned captures=0,captureFallback=0,capturedParts=0,capturedNodes=0,poseAdvanced=0,captureChecked=0;
     unsigned flushes[static_cast<unsigned>(Reason::kCount)]{};
     long long commitTicks=0,waitTicks=0;
     std::atomic<long long> computeTicks{0};
     void Reset() noexcept {
         registered=inlineCalls=committed=handedBack=faults=overflows=ranByGame=shadowed=mismatches=0;
-        batteries=attachments=preparedNodes=0;
+        batteries=attachments=preparedNodes=0;bodies={};
         captures=captureFallback=capturedParts=capturedNodes=poseAdvanced=captureChecked=0;
         for(auto& f:flushes)f=0;
         commitTicks=waitTicks=0;computeTicks.store(0,std::memory_order_relaxed);
@@ -885,7 +978,7 @@ struct Engine {
             return;
         }
         stats.preparedNodes+=t.r.nodeCount;
-        Commit(stock,t.c,t.r);
+        Commit(stock,t.c,t.r,stats.bodies);
         ++stats.committed;
     }
     bool NativeParts(const Result& result) const noexcept {
@@ -896,6 +989,11 @@ struct Engine {
             if(a.mode==2)std::memcpy(mineT,a.m,sizeof(mineT));
             else stock.matrixToTransform(mineT,a.m);
             if(std::memcmp(stockT,mineT,sizeof(mineT)))return false;
+            if(a.mode==2 && result.rotationCsr && result.rotationCsr==RotationControls(stock)) {
+                alignas(16) float q[4];
+                stock.bodyQuaternion(q,stockT);
+                if(std::memcmp(q,a.rotation,sizeof(q)))return false;
+            }
         }
         return true;
     }

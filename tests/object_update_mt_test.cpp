@@ -37,15 +37,22 @@ struct alignas(16) Havok {
     unsigned char head[0x18];
     void** worldVt;    // +0x18
     void** motionVt;   // +0x20
-    unsigned char mid[0x128-0x28];
+    unsigned char preBodies[0x38-0x28];
+    unsigned char* packedBodies;
+    unsigned bodyCount;
+    unsigned char mid[0x128-0x44];
     int* table128;     // +0x128
     unsigned char gap[8];
     int* table138;     // +0x138
-    unsigned char tail[0x40];
+    unsigned char tail[0x178-0x140];
+    unsigned char* packedMotions;
+    unsigned motionCount;
 };
 #pragma warning(pop)
 static_assert(offsetof(Havok,worldVt)==0x18 && offsetof(Havok,motionVt)==0x20 && offsetof(Havok,table128)==0x128 && offsetof(Havok,table138)==0x138);
 static_assert(offsetof(Record,motion)==0x80);
+static_assert(offsetof(Havok,packedBodies)==0x38 && offsetof(Havok,bodyCount)==0x40);
+static_assert(offsetof(Havok,packedMotions)==0x178 && offsetof(Havok,motionCount)==0x180);
 
 struct World {
     unsigned char* base;
@@ -64,7 +71,19 @@ void* WorldState(void*,unsigned motion) noexcept {return &world->states[motion%k
 void WorldActivate(void*,unsigned id,int a,int b) noexcept {Put('A');Put(id);Put(a);Put(b);}
 void WorldDeactivate(void*,const unsigned* ids,int n,int b) noexcept {Put('D');Put(n);Put(b);for(int i=0;i<n;++i)Put(ids[i]);}
 void WorldSetPose(void*,unsigned id,const float* m,const double* pos,int flag) noexcept {Put('P');Put(id);PutBytes(m,48);PutBytes(pos,32);Put(flag);}
-void WorldOther(void*,unsigned id,const void*,const void*,int) noexcept {Put('X');Put(id);}
+unsigned velocityCalls=0;
+void WorldOther(void*,unsigned id,const void* linear,const void* angular,int flag) noexcept {
+    Put('X');Put(id);PutBytes(linear,16);PutBytes(angular,16);Put(flag);
+    ++velocityCalls;
+    // mimic a writer changing a shared motion. A later body using the
+    // same motion must observe this write during its own rest check.
+    if(world->h->packedBodies) {
+        const auto* record=world->h->packedBodies+(id&0xFFFFFF)*std::size_t{0xB0};
+        const auto motion=At<unsigned>(record,0x80);
+        auto* state=world->h->packedMotions+motion*std::size_t{0x80};
+        std::memcpy(state+0x60,linear,16);
+    }
+}
 void* worldVtable[64]{};
 void* motionVtable[64]{};
 
@@ -175,6 +194,28 @@ Layout Build(World& w,unsigned seed,unsigned count,unsigned maxParts,bool faultP
         }
     }
     return out;
+}
+
+// Keep the actual stock hknpWorld reader and its +70/+80/+F8 slots.
+// Use a private world writer to capture both detached transforms and
+// live linear/angular velocity updates without entering a game world.
+Layout WithNativeReader(World& w,unsigned count=160,unsigned maxParts=40) {
+    const auto l=Build(w,53,count,maxParts,false);
+    auto& h=*w.h;
+    h.motionVt=reinterpret_cast<void**>(image+kReader);
+    h.packedBodies=static_cast<unsigned char*>(w.Take(kIds*0xB0));
+    h.packedMotions=static_cast<unsigned char*>(w.Take(kIds*0x80));
+    h.bodyCount=kIds;h.motionCount=kIds;
+    for(unsigned i=0;i<kIds;++i) {
+        auto* record=h.packedBodies+i*0xB0;
+        std::memcpy(record,&w.records[i],0xB0);
+        std::memcpy(record+0x50,&i,sizeof(i));
+        record[0x54]=2;
+        record[0x88]=static_cast<unsigned char>(i%3!=0);
+        std::memcpy(h.packedMotions+i*0x80,&w.states[i],0x80);
+    }
+    velocityCalls=0;
+    return l;
 }
 
 struct Snapshot { std::vector<unsigned char> memory,log; };
@@ -304,6 +345,69 @@ void Equivalence(World& w) {
         }
     }
     std::puts("register + commit: 400 containers identical to stock (memory and Havok calls), 0/1/8 threads, 2 MXCSR modes, shadow clean");
+}
+
+void NativeReader(World& w) {
+    const unsigned saved=_mm_getcsr();
+    for(const unsigned controls:{0x1F80u,0x9FC0u,0x3F80u}) {
+        _mm_setcsr(controls);
+        const auto stock=WithNativeReader(w);
+        calls.clear();
+        RunStock(stock);
+        const auto ref=Take(w);
+        const auto expected=velocityCalls;
+        CHECK(expected>0,"active bodies reached the native velocity solve");
+        for(const unsigned method:{0u,1u,2u,3u}) {
+            Engine e;
+            CHECK(e.Init(image,method ? 4u : 0u),"engine for stock reader paths");
+            CHECK(e.stock.bodyQuaternion && e.stock.bodyMove && e.stock.reader,"optional signatures present");
+            e.shadowEvery=4;
+            if(method==2)e.stock.bodyQuaternion=nullptr;
+            if(method==3)e.stock.reader=nullptr;
+            const auto l=WithNativeReader(w);
+            calls.clear();
+            RunEngine(e,l,method==0 ? 0u : 1u);
+            CHECK(velocityCalls==expected && Same(ref,Take(w),"active bodies"),
+                  "stock reader differs, path %u, MXCSR %#x",method,controls);
+            const auto& b=e.stats.bodies;
+            CHECK(b.unchanged && (method==3 ? b.direct==0 : b.direct==b.unchanged+b.prepared+b.native),
+                  "unexpected direct read count for stock reader path %u",method);
+            CHECK(method==2 ? !b.prepared && b.native>expected : b.prepared>expected && !b.native,
+                  "active and detached calls on the selected rotation path %u",method);
+            CHECK(!e.disabled && !e.stats.mismatches && e.stats.committed==l.containers.size(),
+                  "native reader did not preserve signed callback order");
+            e.Shutdown();
+        }
+    }
+    _mm_setcsr(0x1F80);
+    {
+        const auto l=WithNativeReader(w);
+        Engine e;
+        CHECK(e.Init(image,0),"late MXCSR fixture");
+        // A different rounding mode at commit must re-enter the full
+        // setter. Unmasked exceptions must disable speculative work.
+        e.Open();
+        for(auto* c:l.containers)e.Register(c,true);
+        _mm_setcsr(0x3F80);
+        e.Close();
+        CHECK(e.stats.bodies.native && !e.stats.bodies.prepared,"wrong control word reused a quaternion");
+        _mm_setcsr(0x1F00);
+        const auto disabled=RotationControls(e.stock);
+        _mm_setcsr(0x1F80);
+        CHECK(!disabled,"unmasked invalid-operation exception still speculates");
+        e.Shutdown();
+    }
+    {
+        Engine e;
+        CHECK(e.Init(image,0),"changed reader slots");
+        const auto l=WithNativeReader(w);
+        e.stock.readMotion=nullptr;
+        RunEngine(e,l,1);
+        CHECK(!e.stats.bodies.direct && e.stats.bodies.prepared,"changed slot ignored by stock reader guard");
+        e.Shutdown();
+    }
+    _mm_setcsr(saved);
+    std::puts("native reader: active velocities and detached transforms identical, 3 MXCSR controls, 4 paths");
 }
 
 void SparseArena() {
@@ -636,7 +740,13 @@ void Signatures() {
     for(const auto& r:kHumanoidPath)CHECK(Fnv1a64(image+r.begin,r.end-r.begin)==r.fnv,"humanoid path EDF+%X",r.begin);
     CHECK(Fnv1a64(image+kMonsterPath.begin,kMonsterPath.end-kMonsterPath.begin)==kMonsterPath.fnv,"monster path");
     for(const auto& g:kGateSites)CHECK(!std::memcmp(image+g.site,g.bytes,g.size),"gate site EDF+0x%X",g.site);
-    std::printf("signatures: %zu code ranges, 4 calls, %u gate sites match\n",std::size(kCodeRanges),kGateCount);
+    CHECK(OriginalSequence(image,kRotationCode) && OriginalSequence(image,kMotionCode),"ordered body and motion signatures");
+    const CodeRange changed[]{{kBodyQuaternion,0x98BF22,kRotationCode[1].fnv^1ull}};
+    CHECK(!OriginalSequence(image,changed),"modified conversion refused");
+    CHECK(At<unsigned char*>(image+kReader,0x80)==image+kReadBody &&
+          At<unsigned char*>(image+kReader,0xF8)==image+kReadMotion,"native reader slots");
+    std::printf("signatures: %zu code ranges, all proxy calls and %u gate sites match\n",
+                std::size(kCodeRanges)+std::size(kHumanoidPath)+1+std::size(kRotationCode)+std::size(kMotionCode),kGateCount);
 }
 
 double Median(std::array<double,5> v) {std::sort(v.begin(),v.end());return v[2];}
@@ -696,6 +806,7 @@ int main(int argc,char** argv) {
     Signatures();
     PureCompute(w);
     Equivalence(w);
+    NativeReader(w);
     SparseArena();
     DetachedPose(w);
     FrozenRepose(w);

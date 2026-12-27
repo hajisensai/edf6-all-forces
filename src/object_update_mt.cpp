@@ -200,6 +200,7 @@ bool InstallObjectUpdateMultithread() noexcept {
     const bool piece=humanoid && capture(kRegisterPiece);
     const bool monster=Original(kMonsterPath) && capture(kRegisterMonster);
     Log("OBJMT captured poses humanoid=%d piece=%d monster=%d",humanoid,piece,monster);
+    Log("OBJMT body rotation=%d stockReader=%d",engine.stock.bodyQuaternion!=nullptr,engine.stock.reader!=nullptr);
     installed=insect || human || battery || humanoid || monster;
     Log("OBJMT installed: %u worker threads, %u gates, InsectBase %s, HumanBase %s%s",engine.threadCount,gates,insect ? "async" : "sync",
         human ? "async" : "sync",engine.shadowEvery ? ", shadow compare every 64th" : "");
@@ -233,6 +234,9 @@ void ReportObjectUpdateMT(unsigned frames) noexcept {
             s.captures,s.capturedParts,s.capturedNodes,s.captureFallback,s.shadowed,s.mismatches,s.captureChecked,s.poseAdvanced,
             static_cast<unsigned>(engine.arena.committed.load(std::memory_order_relaxed)/1024),
             static_cast<unsigned>(engine.shadowArena.committed.load(std::memory_order_relaxed)/1024));
+    if((Cfg().perfCombat || Cfg().perfProbe) && s.registered)
+        Log("PERF BODYPOSE prepared=%u native=%u unchanged=%u stockReads=%u",
+            s.bodies.prepared,s.bodies.native,s.bodies.unchanged,s.bodies.direct);
     if(Cfg().perfProbe && s.registered+s.inlineCalls) {
         char reasons[512];
         int at=0;
