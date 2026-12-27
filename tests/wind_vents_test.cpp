@@ -186,6 +186,65 @@ void Partitions() {
     gap.Atmosphere({6,0,0,0});gap.Update();
     Check(gap.out.stats.flowing==2,"partial partition retains passage");
 }
+void DoorNetwork() {
+    Fixture f;
+    f.scene->blocks.push_back(Box(0,3,0,.1f,3,5,7));
+    f.scene->openings.push_back(Window(0,2,0,1,0,7));
+    f.Atmosphere({6,0,0,0});f.Update();
+    Check(f.out.stats.indoorLinks==1 && f.out.stats.pressureRooms==2 && f.out.stats.flowing==3,
+          "two rooms share one verified door, two exterior windows");
+    const float expected=.62f*6.f*std::sqrt((.72f+.35f)/3.f);
+    Check(f.out.vents.size()==6 && !f.out.vents[0].internal && !f.out.vents[2].internal && f.out.vents[4].internal &&
+          Near(f.JetAt(0).speed,-expected) && Near(f.JetAt(2).speed,expected) && Near(f.JetAt(4).speed,expected),
+          "three equal apertures in series divide the pressure drop in thirds");
+    Check(f.out.stats.maxImbalance<.0001f && f.out.stats.interRoomMass>0.,"door mass balances on both sides");
+    f.Atmosphere({-6,0,0,0});f.Update();
+    Check(Near(f.JetAt(4).speed,-expected),"door direction reverses with the exterior");
+    f.Change();f.scene->openings[2].open=false;f.Update();
+    Check(!f.out.stats.indoorLinks && !f.out.stats.flowing && f.out.vents.size()==4,"closing the door separates the rooms");
+    f.Change();f.scene->openings[2].open=true;f.scene->openings[2].normal[0]=-1;
+    f.scene->openings[2].width=.5f;f.Update();
+    Check(f.JetAt(4).speed>0 && Near(f.JetAt(4).speed,-4.f*f.JetAt(2).speed),"reverse normal and narrow doorway");
+    f.Change();
+    for(auto& o:f.scene->openings){o.center[0]+=4000;o.center[2]-=12000;}
+    for(auto& b:f.scene->blocks){b.center[0]+=4000;b.center[2]-=12000;}
+    f.scene->origin[0]=4000;f.scene->origin[2]=-12000;f.Update();
+    Check(f.out.stats.indoorLinks==1 && Near(f.JetAt(4).center[0],0.f) && f.JetAt(4).speed>0,"door survives rebase");
+    Fixture isolated;
+    isolated.scene->blocks.push_back(Box(0,3,0,.1f,3,5,7));
+    isolated.scene->openings={Window(0,3,0,1,0,7)};
+    isolated.in.forces.push_back({{-2,2,0},4,{0,0,0,50},0});
+    isolated.Update();
+    Check(isolated.out.vents.size()==2 && isolated.JetAt(0).speed<0 && isolated.JetAt(1).speed>0 &&
+          isolated.out.stats.maxImbalance<.0001f,"a hot sealed room pair exchanges through one door");
+    isolated.Update();
+    Check(isolated.JetAt(0).heat>0 && isolated.JetAt(1).heat>isolated.JetAt(0).heat,"room-to-room enthalpy transfer");
+    isolated.in.forces.push_back({{-2,2,0},4,{0,0,0,0},55});
+    isolated.Update();
+    Check(isolated.out.stats.maxImbalance<.0001f && isolated.out.stats.interRoomMass>0.,
+          "implicit compression conserves the mass of the sealed pair");
+    Fixture annexe;
+    annexe.scene->blocks.push_back(Box(0,3,0,.1f,3,5,7));
+    annexe.scene->openings={Window(0,3,0,1,0,7)};
+    annexe.in.bounds={-64,-64,128,128,0,16,16};
+    annexe.in.serial=1;annexe.in.seconds=.1;
+    annexe.in.forces.push_back({{-2,2,0},4,{0,0,0,50},20});
+    Solver map;
+    auto result=map.Step(annexe.in);
+    Check(result && result->stats.interRoomMass>0 && !result->stats.intake && !result->stats.outflow,
+          "internal door cannot inject duplicate mass into the outdoor domain");
+    Fixture corridor;
+    for(unsigned k=0;k<8;++k) {
+        const float x=float(k)-3.5f;
+        corridor.scene->blocks.push_back(Box(x,3,0,.05f,3,5,100+k));
+        corridor.scene->openings.push_back(Window(x,2,0,1,0,100+k));
+    }
+    corridor.Atmosphere({6,0,0,0});corridor.Update();
+    const float slow=.62f*6.f*std::sqrt((.72f+.35f)/10.f);
+    Check(corridor.out.stats.indoorLinks==8 && corridor.out.stats.pressureRooms==9 &&
+          corridor.out.stats.maxImbalance<.0001f && Near(corridor.JetAt(0).speed,-slow),
+          "long corridor transports the same amount through every room");
+}
 void Coupled() {
     // Exercise the actual mission solver, vent index and the transition to
     // the local wind grids. An opening is visible even to a distant camera.
@@ -251,7 +310,7 @@ void Stress(unsigned count,bool timing) {
 } // namespace
 int main(int argc,char** argv) {
     const bool timing=argc==2 && std::strcmp(argv[1],"--timing")==0;
-    Pressure();Thermal();Buildings();Partitions();Coupled();Stress(64,timing);Stress(800,timing);Stress(13058,timing);
+    Pressure();Thermal();Buildings();Partitions();DoorNetwork();Coupled();Stress(64,timing);Stress(800,timing);Stress(13058,timing);
     std::printf("wind_vents: %u checks passed\n",tests);
     return 0;
 }

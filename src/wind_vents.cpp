@@ -68,6 +68,11 @@ struct Port {
     double area=0,cd=0;
     Face halves[2];
 };
+struct Passage {
+    Port port;
+    std::size_t a,b; // positive velocity is from a toward b
+    double conductance=0,flux[2]{};
+};
 struct Zone {
     float bottom=0,top=0,volume=0;
     float x0=0,x1=0,z0=0,z1=0;
@@ -91,7 +96,7 @@ struct Building {
     float ax=1,az=0; // world unit X axis. The local Z axis is (-az,ax).
     Extent box;
     std::vector<float> floors;
-    struct Wall {float x,z,y,hx,hz,hy;};
+    struct Wall {float x,z,y,hx,hz,hy;std::uint32_t part;};
     std::vector<Wall> walls;
     void Partition(const Block& b,const float* origin) {
         if(!measured || b.half[1]<.45f || (b.half[0]>.55f && b.half[2]>.55f))return;
@@ -99,9 +104,41 @@ struct Building {
         if(along>.001f && along<.999f)return;
         const float x=b.center[0]-origin[0],z=b.center[2]-origin[2];
         walls.push_back({X(x,z),Z(x,z),b.center[1]-origin[1],
-                         b.half[along>.5f ? 0 : 2],b.half[along>.5f ? 2 : 0],b.half[1]});
+                         b.half[along>.5f ? 0 : 2],b.half[along>.5f ? 2 : 0],b.half[1],b.part});
     }
     std::vector<Zone> zones;
+    std::vector<Passage> passages;
+    // A verified aperture through the slab that actually split the room
+    // connects its two neighbours. Do not classify a recessed facade or
+    // an unrelated thin fitting as an indoor connection.
+    bool Link(const Port& port) {
+        const auto& j=port.shape;
+        const float u=X(j.center[0],j.center[2]),v=Z(j.center[0],j.center[2]);
+        const float nu=X(j.normal[0],j.normal[2]),nv=Z(j.normal[0],j.normal[2]);
+        for(const auto& w:walls) {
+            if(w.part!=port.part || std::abs(j.center[1]-w.y)+2.f*j.halfHeight>w.hy+.08f)continue;
+            const bool xWall=std::abs(nu)>.999f && w.hx<=.55f && std::abs(u-w.x)<=w.hx+.08f &&
+                             std::abs(v-w.z)+j.halfWidth<=w.hz+.08f;
+            const bool zWall=std::abs(nv)>.999f && w.hz<=.55f && std::abs(v-w.z)<=w.hz+.08f &&
+                             std::abs(u-w.x)+j.halfWidth<=w.hx+.08f;
+            if(!xWall && !zWall)continue;
+            const float centre=xWall ? w.x : w.z;
+            const float tangent=xWall ? v : u;
+            std::size_t low=zones.size(),high=zones.size();
+            for(std::size_t i=0;i<zones.size();++i) {
+                const auto& r=zones[i];
+                if(j.center[1]<r.bottom || j.center[1]>r.top ||
+                   tangent<(xWall ? r.z0 : r.x0) || tangent>(xWall ? r.z1 : r.x1))continue;
+                if((xWall ? r.x1 : r.z1)==centre)low=i;
+                if((xWall ? r.x0 : r.z0)==centre)high=i;
+            }
+            if(low==zones.size() || high==zones.size() || low==high)continue;
+            if((xWall ? nu : nv)<0)std::swap(low,high);
+            passages.push_back({port,low,high});
+            return true;
+        }
+        return false;
+    }
     bool measured=false;
     float X(float x,float z) const noexcept {return ax*x+az*z;}
     float Z(float x,float z) const noexcept {return ax*z-az*x;}
@@ -321,9 +358,199 @@ void Exchange(Zone& room,std::uint64_t id,const Grid& g,const std::vector<float>
         room.heat+=(static_cast<float>(energy/incoming)-room.heat)*blend;
     }
 }
+// Buildings without an inter-room link keep the scalar orifice solve.
+// For a connected floor each half-opening is a single signed mass flux.
+// The Newton system is a graph Laplacian plus the exterior/storage
+// diagonal. Matrix-free conjugate gradients cost O(rooms + doors) per
+// iteration and require no dense per-building matrix.
+struct Network {
+    struct Node {
+        double rho=0,storage=0,target=0,p=0,reference=0;
+        double balance=0,diagonal=0,base=0,step=0,gradient=0,direction=0,product=0;
+        double incoming=0,ambient=0,energy=0,temperature=0;
+    };
+    std::vector<Node> nodes;
+
+    static double Flux(const Face& face,double delta,double rho,const Port& port,double& derivative) noexcept {
+        const double upstream=delta>0 ? rho : face.rho;
+        const double d=std::fabs(delta);
+        const double v=Velocity(face,delta,rho,port.cd);
+        const double scale=upstream*port.area;
+        // Secant through a capped jet keeps the descent direction
+        // defined even when all doors start out choked.
+        derivative+=scale*(d>kLaminar ? .5*std::abs(v)/d :
+                            port.cd*std::sqrt(2.0/(upstream*kLaminar)));
+        return v*scale;
+    }
+    double Evaluate(Building& b) noexcept {
+        for(std::size_t i=0;i<nodes.size();++i) {
+            Node& n=nodes[i];
+            n.balance=n.storage*n.p-n.target;
+            n.diagonal=n.storage;
+            for(const auto& w:b.zones[i].ports)for(const auto& f:w.halves)
+                n.balance+=Flux(f,n.p-f.neutral,n.rho,w,n.diagonal);
+        }
+        for(auto& d:b.passages) {
+            auto& a=nodes[d.a];
+            auto& c=nodes[d.b];
+            d.conductance=0;
+            for(const auto& f:d.port.halves) {
+                const double mass=Flux(f,a.p-c.p-f.neutral,a.rho,d.port,d.conductance);
+                a.balance+=mass;c.balance-=mass;
+            }
+            a.diagonal+=d.conductance;c.diagonal+=d.conductance;
+        }
+        double norm=0;
+        for(const auto& n:nodes)norm+=n.balance*n.balance;
+        return norm;
+    }
+    void Solve(Building& b) noexcept {
+        double norm=Evaluate(b);
+        for(unsigned iteration=0;iteration<48 && norm>1.e-16;++iteration) {
+            double residual=0;
+            for(auto& n:nodes) {
+                n.base=n.p;n.step=0;n.gradient=-n.balance;
+                // A sealed component has an arbitrary pressure datum.
+                // The tiny regularizer fixes its null mode only in the
+                // Newton update. It is not a leak in the mass residual.
+                n.diagonal+=1.e-12;
+                n.direction=n.gradient/n.diagonal;
+                residual+=n.gradient*n.direction;
+            }
+            const double stop=residual*1.e-20;
+            for(std::size_t k=0;k<nodes.size() && residual>stop;++k) {
+                for(auto& n:nodes)n.product=n.direction*n.diagonal;
+                for(const auto& d:b.passages) {
+                    auto& a=nodes[d.a];auto& c=nodes[d.b];
+                    a.product-=d.conductance*c.direction;
+                    c.product-=d.conductance*a.direction;
+                }
+                double denom=0;
+                for(const auto& n:nodes)denom+=n.direction*n.product;
+                if(!(denom>0))break;
+                const double alpha=residual/denom;
+                double remaining=0;
+                for(auto& n:nodes) {
+                    n.step+=alpha*n.direction;n.gradient-=alpha*n.product;
+                    remaining+=n.gradient*n.gradient/n.diagonal;
+                }
+                const double ratio=remaining/residual;
+                for(auto& n:nodes)n.direction=n.gradient/n.diagonal+n.direction*ratio;
+                residual=remaining;
+            }
+            double next=norm;
+            for(double scale=1.;scale>1.e-8;scale*=.5) {
+                for(auto& n:nodes)n.p=n.base+scale*n.step;
+                next=Evaluate(b);
+                if(next<norm)break;
+            }
+            if(!(next<norm)) {
+                for(auto& n:nodes)n.p=n.base;
+                Evaluate(b);
+                break;
+            }
+            norm=next;
+        }
+    }
+
+    void Step(Building& b,const Grid& grid,const std::vector<float>& pressure,float dt,Snapshot& out) {
+        nodes.assign(b.zones.size(),{});
+        bool impulse=false;
+        for(std::size_t i=0;i<nodes.size();++i) {
+            auto& room=b.zones[i];auto& n=nodes[i];
+            n.temperature=room.heat;
+            n.rho=room.layer.DensityAt(room.heat);
+            if(!(n.rho>.001))return;
+            for(auto& w:room.ports)Prepare(w,room,grid,pressure,float(n.rho));
+            impulse|=room.compression>0 && dt>0.f;
+        }
+        for(auto& d:b.passages) {
+            const auto& room=b.zones[d.a];
+            const auto& j=d.port.shape;
+            const auto& a=nodes[d.a];const auto& c=nodes[d.b];
+            for(int i=0;i<2;++i) {
+                auto& face=d.port.halves[i];
+                face.rho=float(c.rho);
+                face.heat=float(c.temperature);
+                const double z=j.center[1]+(i ? j.halfHeight : -j.halfHeight);
+                face.neutral=(a.rho-c.rho)*room.layer.g*(z-.5*(room.bottom+room.top));
+            }
+        }
+        Solve(b);
+        if(impulse) {
+            for(std::size_t i=0;i<nodes.size();++i) {
+                auto& n=nodes[i];const auto& room=b.zones[i];
+                n.reference=n.p;
+                n.storage=room.volume/(atmo::kGamma*atmo::kRAir*(room.layer.kelvin+room.heat)*dt);
+                n.target=n.storage*n.reference+room.compression/dt;
+            }
+            Solve(b);
+            for(std::size_t i=0;i<nodes.size();++i) {
+                const auto& n=nodes[i];
+                const double mass=(n.p-n.reference)*n.storage*dt;
+                b.zones[i].compression=mass>1.e-9 ? mass : 0.;
+            }
+        }
+        auto& stats=out.stats;
+        auto emit=[&](const Port& w,Node& a,Passage* door) {
+            bool moving=false;
+            for(int k=0;k<2;++k) {
+                const auto& f=w.halves[k];
+                const double delta=a.p-(door ? nodes[door->b].p : 0.)-f.neutral;
+                auto jet=w.shape;
+                jet.center[1]+=k ? jet.halfHeight : -jet.halfHeight;
+                jet.speed=float(Velocity(f,delta,a.rho,w.cd));
+                jet.heat=jet.speed>0 ? float(a.temperature) : f.heat;
+                jet.reach=std::clamp(1.f+2.f*(std::min)(jet.halfWidth,2.f*jet.halfHeight)+1.55f*std::abs(jet.speed),1.f,16.f);
+                out.vents.push_back({b.id,w.part,jet,door!=nullptr});
+                const double amount=w.area*jet.speed*(jet.speed>0 ? a.rho : f.rho);
+                if(door) {
+                    door->flux[k]=amount;
+                    stats.interRoomMass+=std::abs(amount)*dt;
+                    if(amount>0)nodes[door->b].incoming+=amount;
+                } else if(amount<0)a.ambient-=amount*f.heat;
+                if(amount<0)a.incoming-=amount;
+                moving|=std::abs(jet.speed)>.005f;
+                stats.maxWindowSpeed=(std::max)(stats.maxWindowSpeed,std::abs(jet.speed));
+            }
+            if(moving)++stats.flowing;
+        };
+        for(std::size_t i=0;i<nodes.size();++i) {
+            auto& n=nodes[i];
+            stats.maxImbalance=(std::max)(stats.maxImbalance,float(std::abs(n.balance)));
+            for(const auto& w:b.zones[i].ports)emit(w,n,nullptr);
+        }
+        for(auto& d:b.passages)emit(d.port,nodes[d.a],&d);
+        stats.indoorLinks+=static_cast<unsigned>(b.passages.size());
+        if(!(dt>0))return;
+        // Implicit upwind mixing. The donor's temperature is shared by
+        // both rooms on every iteration and all rooms advance together.
+        for(int pass=0;pass<48;++pass) {
+            for(auto& n:nodes)n.energy=n.ambient;
+            for(const auto& d:b.passages) {
+                auto& a=nodes[d.a];auto& c=nodes[d.b];
+                for(double flux:d.flux) {
+                    if(flux>0)c.energy+=flux*a.temperature;
+                    else a.energy-=flux*c.temperature;
+                }
+            }
+            double error=0;
+            for(std::size_t i=0;i<nodes.size();++i) {
+                auto& n=nodes[i];const auto& room=b.zones[i];
+                if(!(n.incoming>0))continue;
+                const double m=n.rho*room.volume;
+                const double computed=(m*room.heat+dt*n.energy)/(m+dt*n.incoming);
+                error=(std::max)(error,std::abs(n.temperature-computed));n.temperature=computed;
+            }
+            if(error<1.e-7)break;
+        }
+        for(std::size_t i=0;i<nodes.size();++i)b.zones[i].heat=float(nodes[i].temperature);
+    }
+};
 } // namespace
 
 struct VentSolver::State {
+    Network network;
     std::uint64_t mission=0,stamp=0,revision=0;
     double time=0;
     std::shared_ptr<const Scene> source;
@@ -368,7 +595,8 @@ struct VentSolver::State {
             const float norm=std::sqrt(o.normal[0]*o.normal[0]+o.normal[2]*o.normal[2]);
             j.normal[0]=o.normal[0]/norm;j.normal[2]=o.normal[2]/norm;
             j.halfWidth=o.width*.5f;j.halfHeight=o.height*.25f;
-            room->ports.push_back(w);++open;
+            if(!b->Link(w))room->ports.push_back(w);
+            ++open;
         }
     }
     void Inject(const Force& f) noexcept {
@@ -405,6 +633,7 @@ void VentSolver::Step(const Input& input,const std::vector<float>& pressure,Snap
     auto& stats=output.stats;
     stats.apertures=stats.open=stats.flowing=0;
     stats.maxWindowSpeed=stats.maxImbalance=0.f;
+    stats.indoorLinks=stats.pressureRooms=0;stats.interRoomMass=0;
     const auto& scene=input.buildings;
     if(!scene || scene->openings.empty() || !output.grid || !output.grid->Valid() ||
        !std::isfinite(output.grid->minX+output.grid->minZ+output.grid->dx+output.grid->dz)) {
@@ -431,6 +660,11 @@ void VentSolver::Step(const Input& input,const std::vector<float>& pressure,Snap
         }
         for(const auto& f:input.forces)s.Inject(f);
     }
-    for(auto& b:s.buildings)for(auto& room:b.zones)Exchange(room,b.id,*output.grid,pressure,dt,output);
+    for(auto& b:s.buildings) {
+        stats.pressureRooms+=static_cast<unsigned>(b.zones.size());
+        if(b.passages.empty()) {
+            for(auto& room:b.zones)Exchange(room,b.id,*output.grid,pressure,dt,output);
+        } else s.network.Step(b,*output.grid,pressure,dt,output);
+    }
 }
 } // namespace crew::windflow

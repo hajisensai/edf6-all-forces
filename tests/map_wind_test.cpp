@@ -148,6 +148,44 @@ void HeatExchange() {
     Check(exhaust>unventilated+.0001f,"warm exhaust changes the exterior grid with point jets disabled");
     Check(first->At(4,2,0,false).flow.heat==initial,"published outdoor temperatures are immutable");
 }
+void IndexedCity() {
+    // More than a thousand actual aperture jets occupy four cells of the
+    // 131 km map. An exact index must return the same contributions and
+    // tie order as walking that coarse grid, also at negative coordinates.
+    Input in=Start();in.bounds={-65536,-65536,131072,131072,0,96,96};in.inflow={8,0,2,0};
+    auto city=std::make_shared<buildingair::Scene>();city->stamp=371;
+    for(unsigned i=0;i<576;++i) {
+        const float x=float(int(i%24)-12)*27.5f,z=float(int(i/24)-12)*25.5f;
+        city->blocks.push_back({i+1,0,{x,3,z},{4,3,5}});
+        city->openings.push_back({i+1,0,{x-4,2,z},{-1,0,0},2,2,true,false});
+        city->openings.push_back({i+1,1,{x+4,2,z},{1,0,0},2,2,true,false});
+    }
+    in.buildings=city;Solver solver;
+    const auto indexed=Advance(solver,in);
+    Check(indexed->ventCells && indexed->vents.size()==2304,"street-level vent index built");
+    auto flat=*indexed;flat.ventCells.reset();
+    const float moved[]={-16384,10,32768};
+    Ventilation a{},b{};
+    for(int i=0;i<192;++i) {
+        const float x=float((i*83)%660)-330.f,z=float((i*67)%632)-316.f;
+        const auto j=indexed->At(x,2,z),k=flat.At(x,2,z);
+        Check(std::memcmp(&j.flow,&k.flow,sizeof(Value))==0 && j.whistle==k.whistle,"exact near-field flow and whistle");
+        const float view[]={x+moved[0],2+moved[1],z+moved[2]};
+        indexed->Nearby(view,moved,a);flat.Nearby(view,moved,b);
+        Check(a.jets.size()==b.jets.size() && (a.jets.empty() || !std::memcmp(a.jets.data(),b.jets.data(),a.jets.size()*sizeof(Jet))),
+              "identical camera jet order after rebase");
+    }
+    const auto measure=[](const Snapshot& field) {
+        using Clock=std::chrono::steady_clock;
+        const auto begin=Clock::now();
+        float total=0;
+        for(int i=0;i<4096;++i)total+=field.At(float((i*83)%660)-330.f,2,float((i*67)%632)-316.f).whistle;
+        return std::make_pair(std::chrono::duration<double,std::micro>(Clock::now()-begin).count(),total);
+    };
+    const auto slow=measure(flat),fast=measure(*indexed);
+    Check(slow.second>0 && slow.second==fast.second,"nonzero checksum for both sampling paths");
+    std::printf("4096 queries / 2304 jets: coarse %.2f us, indexed %.2f us\n",slow.first,fast.first);
+}
 void Wide() {
     Solver solver;Input in=Start();
     in.bounds={-65536,-65536,131072,131072,0,96,96};in.inflow={1,0,4,0};
@@ -165,7 +203,7 @@ void Wide() {
 } // namespace
 
 int main() {
-    Field();Facade();HeatExchange();Wide();
+    Field();Facade();HeatExchange();IndexedCity();Wide();
     std::printf("map wind: %d checks passed\n",tests);
     return 0;
 }

@@ -75,6 +75,11 @@ public:
             if(aborted())return {};
             if(b && b->id)Append(cache.at(b->id),*scene,out->probes);
         }
+        // Index only verified candidates. The simulation thread retains
+        // ownership of all new ray results and sees immutable geometry.
+        out->bins.Build(out->probes.size(),[&](std::size_t i) {
+            return scene->openings[out->probes[i].index].center;
+        });
         out->scene=std::move(scene);
         return out;
     }

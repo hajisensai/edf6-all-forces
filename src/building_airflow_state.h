@@ -1,5 +1,6 @@
 #pragma once
 #include "building_airflow_geometry.h"
+#include "wind_spatial.h"
 #include <atomic>
 
 namespace crew::buildingair::geometry {
@@ -41,6 +42,32 @@ struct Published {
     std::shared_ptr<const Scene> scene;
     std::vector<Ref> probes;
     std::size_t streams=0,parts=0,measured=0;
+    windflow::LocalIndex bins;
+    const Ref* Closest(const float* a,const float* b,Vec3 delta,std::uint64_t now,std::size_t cursor) const noexcept {
+        if(!scene || probes.empty())return nullptr;
+        cursor%=probes.size();
+        const Ref* next=nullptr;
+        std::size_t first=probes.size();
+        float best=100.f*100.f;
+        for(const float* eye:{a,b})if(eye && Finite(Point(eye))) {
+            const auto consider=[&](std::size_t i) {
+                const auto& r=probes[i];
+                const auto last=r.check->checked;
+                if(last && now>=last && now-last<500)return;
+                const auto center=Point(scene->openings[r.index].center)+delta;
+                const auto d=Distance2(Point(eye),center);
+                const auto order=(i+probes.size()-cursor)%probes.size();
+                if(d<best || (next && d==best && order<first)){best=d;first=order;next=&r;}
+            };
+            const Vec3 local=Point(eye)-delta;
+            // A 1 m guard covers float rounding under ordinary rebases.
+            // With very large displacements, keep the exact scalar test.
+            if(std::abs(delta.x)>4.e6f || std::abs(delta.z)>4.e6f ||
+               !bins.Visit(probes.size(),local.x,local.z,101.f,consider))
+                for(std::size_t i=0;i<probes.size();++i)consider(i);
+        }
+        return next;
+    }
 };
 inline Vec3 Rotate(const geo::Placement& tr,Vec3 v) noexcept {
     return tr.axes.x*v.x+tr.axes.y*v.y+tr.axes.z*v.z;

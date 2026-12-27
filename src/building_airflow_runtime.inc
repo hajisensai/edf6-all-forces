@@ -75,6 +75,7 @@ struct AirState {
     std::vector<unsigned> records,urgent,nearby;
     std::size_t cursor=0,nearCursor=0,probeCursor=0;
     ULONGLONG lastSend=0,lastSort=0,lastReport=0;
+    std::uint64_t exhaustedRevision=0,exhaustedAt=0,nextSweep=0;
     bool dirty=false;
     unsigned pass=0;
     void Register(unsigned record) {
@@ -158,23 +159,22 @@ struct AirState {
         // Alternate a full-map sweep with the closest due inlet. At
         // most one physical aperture (eight short rays) per game step.
         const bool closest=(pass++&1u)!=0;
-        float best=INFINITY;
         const air::Ref* next=nullptr;
-        for(std::size_t i=0;i<view.probes.size();++i) {
-            const auto& r=view.probes[(probeCursor+i)%view.probes.size()];
-            const auto last=r.check->checked;
-            if(!closest) {
-                if(!last || now-last>=5000) {
+        if(closest)next=view.Closest(a,b,delta,now,probeCursor);
+        else {
+            if(exhaustedRevision==view.scene->revision && now>=exhaustedAt && now<nextSweep)return;
+            auto due=now+5000;
+            for(std::size_t i=0;i<view.probes.size();++i) {
+                const auto& r=view.probes[(probeCursor+i)%view.probes.size()];
+                const auto last=r.check->checked;
+                if(!last || now<last || now-last>=5000) {
                     next=&r;probeCursor=(probeCursor+i+1)%view.probes.size();break;
                 }
-                continue;
+                due=(std::min)(due,last+5000);
             }
-            if(last && now-last<500)continue;
-            const auto center=V(view.scene->openings[r.index].center)+delta;
-            for(const auto* eye:{a,b})if(eye) {
-                const auto d=airgeo::Distance2(V3(eye),center);
-                if(d<best && d<100.f*100.f){best=d;next=&r;}
-            }
+            // A local resurvey can only postpone the next deadline.
+            // A new snapshot or a clock rewind always invalidates it.
+            if(!next){exhaustedRevision=view.scene->revision;exhaustedAt=now;nextSweep=due;}
         }
         if(!next)return;
         const auto& hole=view.scene->openings[next->index];

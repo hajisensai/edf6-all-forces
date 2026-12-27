@@ -109,6 +109,35 @@ void Collision() {
     CHECK(InspectPassage(w,{},ray)==Passage::invalid);
     CHECK(!Verify(w,{},ray));
 }
+void ProbeSelection() {
+    Published v;
+    auto scene=std::make_shared<Scene>();v.scene=scene;
+    for(unsigned i=0;i<320;++i) {
+        Opening w{};
+        w.center[0]=(float(i%20)-10.f)*31.75f;
+        w.center[2]=(float(i/20)-8.f)*32.f;
+        const auto slot=scene->openings.size();
+        scene->openings.push_back(w);v.probes.push_back({slot,std::make_shared<Probe>()});
+        if(i%7==0)v.probes.back().check->checked=800;
+    }
+    auto scalar=v;
+    v.bins.Build(v.probes.size(),[&](std::size_t i){return scene->openings[v.probes[i].index].center;});
+    for(unsigned i=0;i<300;++i) {
+        const float a[]={float((i*91)%1100)-500.f,2.f,float((i*83)%800)-350.f};
+        const float b[]={float((i*3)%620)-310.f,0.f,float((i*7)%470)-240.f};
+        const Vec3 delta{float(int(i%3)-1)*44.f,0,float(i%4)*21.f};
+        const auto* indexed=v.Closest(a,i%2 ? b : nullptr,delta,1000,i*3);
+        const auto* linear=scalar.Closest(a,i%2 ? b : nullptr,delta,1000,i*3);
+        CHECK((!indexed && !linear) || (indexed && linear && indexed->index==linear->index));
+    }
+    const float here[]={0,0,0};
+    const auto* centre=v.Closest(here,nullptr,{},1000,123);
+    CHECK(centre && centre->index==170);
+    if(centre)centre->check->checked=1200;
+    CHECK(v.Closest(here,nullptr,{},1100,123)==centre);
+    CHECK(v.Closest(here,nullptr,{},1300,123)!=centre);
+    CHECK(!v.Closest(nullptr,nullptr,{},1000,123));
+}
 void State() {
     auto src=std::make_shared<geo::Shapes>();
     auto& wall=src->physical[L"shell"];wall=Wall();
@@ -198,7 +227,7 @@ void State() {
 }
 }
 int main() {
-    Geometry();Collision();State();
+    Geometry();Collision();ProbeSelection();State();
     std::printf("Building air: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;
 }

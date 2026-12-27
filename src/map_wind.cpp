@@ -3,6 +3,7 @@
 // grid is published. All internal metres are relative to the mission origin.
 #include "map_wind.h"
 #include "wind_vents.h"
+#include "wind_spatial.h"
 #include "atmosphere.h"
 #include <algorithm>
 #include <array>
@@ -14,7 +15,9 @@
 namespace crew::windflow {
 namespace {
 constexpr float kMaxVelocity=70.f;
-constexpr float kJetRadius=16.f;
+// Maximum horizontal support includes the ray length AND the
+// half-width expanded by the aperture plume. hypot(16,1.2*(16+.12*16)).
+constexpr float kJetRadius=27.f;
 constexpr float kVerticalReach=4.f;
 inline float Sat(float v) noexcept {return std::clamp(v,0.f,1.f);}
 inline float Square(float x) noexcept {return x*x;}
@@ -57,6 +60,8 @@ inline unsigned Cell(float x,unsigned n) noexcept {
 }
 template<class F> void Visit(const Snapshot& s,float x,float z,float distance,F visitor) noexcept {
     if(s.vents.empty() || !s.grid || !s.grid->Valid())return;
+    if(s.ventCells && s.ventCells->Visit(s.vents.size(),x,z,distance,
+       [&](unsigned i){visitor(s.vents[i].jet);}))return;
     const auto& g=*s.grid;
     if(s.starts.size()!=g.nx*g.nz+1)return;
     const unsigned x0=Cell((x-distance-g.minX)/g.dx,g.nx),x1=Cell((x+distance-g.minX)/g.dx,g.nx);
@@ -81,6 +86,11 @@ void IndexVents(Snapshot& s) {
     std::vector<Released> ordered(s.vents.size());
     for(const auto& r:s.vents)ordered[head[key(r)]++]=r;
     s.vents.swap(ordered);
+    if(s.vents.size()>=64 && (g.dx>32.f || g.dz>32.f)) {
+        auto index=std::make_shared<LocalIndex>();
+        index->Build(s.vents.size(),[&](std::size_t i){return s.vents[i].jet.center;});
+        s.ventCells=std::move(index);
+    }
 }
 } // namespace
 
@@ -142,7 +152,7 @@ Sample Snapshot::At(float x,float y,float z,bool windows) const noexcept {
     // to add twice. Preserve ambient tangential velocity at the aperture.
     float best=0;
     const auto base=s.flow;
-    Visit(*this,x,z,kJetRadius+4.f,[&](const Jet& jet){
+    Visit(*this,x,z,kJetRadius,[&](const Jet& jet){
         const auto p=WindowFlow(jet,x,y,z);
         const float d=p.flow.x*jet.normal[0]+p.flow.z*jet.normal[2];
         if(std::fabs(d)>best) {
@@ -165,7 +175,8 @@ void Snapshot::Nearby(const float* local,const float* moved,Ventilation& out) co
     // Count first so the noexcept visitor never allocates. Keep the original
     // ordering for equal distances even in a crowded tower block.
     const auto inside=[&](const Jet& j) {
-        return std::fabs(x-j.center[0])<=20.f+j.reach && std::fabs(z-j.center[2])<=20.f+j.reach &&
+        const auto reach=20.f+(std::max)(j.reach,j.halfWidth);
+        return std::fabs(x-j.center[0])<=reach && std::fabs(z-j.center[2])<=reach &&
                std::fabs(y-j.center[1])<=11.f+j.halfHeight;
     };
     std::size_t n=0;
@@ -666,6 +677,7 @@ struct Solver::State {
     // copy of the high-speed plume sampled by a listener near the sill.
     void MixVents(float dt,Diagnostics& stats,const std::vector<Released>& openings) noexcept {
         for(const auto& r:openings) {
+            if(r.internal)continue;
             const auto& j=r.jet;
             if(!(std::fabs(j.speed)>.00001f))continue;
             const float nx=j.normal[0],nz=j.normal[2];

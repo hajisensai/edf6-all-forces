@@ -39,6 +39,8 @@ struct Diagnostics {
     unsigned cells=0,known=0,obstructed=0,hot=0,buildings=0,apertures=0,open=0,flowing=0;
     float divergenceBefore=0.f,divergenceAfter=0.f,peakSpeed=0.f,maxHeat=0.f;
     float maxWindowSpeed=0.f,maxImbalance=0.f;
+    unsigned indoorLinks=0,pressureRooms=0;
+    double interRoomMass=0; // kg transported between rooms over this solve
     // Air volume exchanged with the exterior over this solver step, m^3.
     double intake=0,outflow=0;
     double costMs=0;
@@ -53,8 +55,10 @@ struct Released {
     std::uint64_t building=0;
     std::uint32_t part=0;
     Jet jet{};             // stored in mission coordinates; Nearby returns local coordinates
+    bool internal=false;   // shared by adjacent rooms, never an exterior air source
 };
 inline constexpr unsigned kActivityPatches=4,kWindRegions=2+kActivityPatches;
+class LocalIndex;
 struct Snapshot {
     std::shared_ptr<const Grid> grid;
     std::uint64_t mission=0;
@@ -62,6 +66,7 @@ struct Snapshot {
     double seconds=0;
     Diagnostics stats{};
     std::vector<Released> vents;
+    std::shared_ptr<const LocalIndex> ventCells;
     // Slots 0 and 1 belong to cameras. Independent distant pressure
     // regions are sampled by gameplay but never select a display texture.
     std::array<std::shared_ptr<const Grid>,kWindRegions> detail{};
