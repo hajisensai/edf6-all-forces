@@ -358,7 +358,7 @@ void ReadLight(ViewParams& v) noexcept {
 }
 
 void TransformPoint(const float p[3],const float m[16],float out[4]) noexcept {
-    for(int c=0;c<4;++c)out[c]=p[0]*m[c]+p[1]*m[4+c]+p[2]*m[8+c]+m[12+c];
+    SnapshotTransform(m).Position(p,out);
 }
 
 // SEH-only readers (no C++ objects: __try needs none with destructors in the frame).
@@ -402,10 +402,11 @@ int CopySnapshot(const NativeView& n,Instance* out,int most) noexcept {
     __try {
         const int count=static_cast<int>(n.count<static_cast<std::uint64_t>(most) ? n.count : static_cast<std::uint64_t>(most));
         if(count<=0 || !n.snapshot || !Readable(n.snapshot,kEntry*static_cast<std::size_t>(count)))return 0;
+        const SnapshotTransform transform(n.world);
         for(int i=0;i<count;++i) {
             const unsigned char* e=n.snapshot+kEntry*static_cast<std::size_t>(i);
             float p[4];
-            TransformPoint(reinterpret_cast<const float*>(e),n.world,p);
+            transform.Position(reinterpret_cast<const float*>(e),p);
             Instance& o=out[i];
             o.pos[0]=p[0];o.pos[1]=p[1];o.pos[2]=p[2];
             std::memcpy(o.color,e+0x10,sizeof(o.color));
@@ -417,10 +418,10 @@ int CopySnapshot(const NativeView& n,Instance* out,int most) noexcept {
             if(n.lit && n.litSet==1) {
                 // The set 0xA40's normal: the entry's +0x20 through the world matrix's rotation, normalised.
                 const float* sn=reinterpret_cast<const float*>(e+0x20);
-                float w[3];
-                for(int c=0;c<3;++c)w[c]=sn[0]*n.world[c]+sn[1]*n.world[4+c]+sn[2]*n.world[8+c];
+                float w[4];
+                transform.Direction(sn,w);
                 const float len=std::sqrt(w[0]*w[0]+w[1]*w[1]+w[2]*w[2]);
-                if(len>1e-6f){for(float& v:w)v/=len;}
+                if(len>1e-6f){for(int c=0;c<3;++c)w[c]/=len;}
                 o.emissive=PackNormal(w);
             }
         }

@@ -10,6 +10,9 @@
 #include <cstring>
 #include <limits>
 #include <vector>
+#if defined(_M_X64) || defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 
 namespace crew::gpufx {
 
@@ -87,6 +90,36 @@ struct Instance {
     float emissive;    // 0..1 glow, -1 cloud, 2 wing scale, 3 powder mist
 };
 static_assert(sizeof(Instance)==48,"the HLSL struct is 48 bytes");
+
+// One current object matrix per emitter. Each lane computes one
+// column in the original row-vector order. A direction omits translation.
+struct SnapshotTransform {
+#if defined(_M_X64) || defined(__SSE2__)
+    __m128 x,y,z,translation;
+    explicit SnapshotTransform(const float m[16]) noexcept :
+        x(_mm_loadu_ps(m)),y(_mm_loadu_ps(m+4)),z(_mm_loadu_ps(m+8)),translation(_mm_loadu_ps(m+12)) {}
+    __m128 Rotate(const float p[3]) const noexcept {
+        const auto xy=_mm_add_ps(_mm_mul_ps(x,_mm_set1_ps(p[0])),_mm_mul_ps(y,_mm_set1_ps(p[1])));
+        return _mm_add_ps(xy,_mm_mul_ps(z,_mm_set1_ps(p[2])));
+    }
+    void Position(const float p[3],float out[4]) const noexcept {
+        _mm_storeu_ps(out,_mm_add_ps(Rotate(p),translation));
+    }
+    void Direction(const float p[3],float out[4]) const noexcept {
+        _mm_storeu_ps(out,Rotate(p));
+    }
+#else
+    float rows[16];
+    explicit SnapshotTransform(const float m[16]) noexcept {std::memcpy(rows,m,sizeof(rows));}
+    void Direction(const float p[3],float out[4]) const noexcept {
+        for(int c=0;c<4;++c)out[c]=p[0]*rows[c]+p[1]*rows[4+c]+p[2]*rows[8+c];
+    }
+    void Position(const float p[3],float out[4]) const noexcept {
+        Direction(p,out);
+        for(int c=0;c<4;++c)out[c]+=rows[12+c];
+    }
+#endif
+};
 
 struct Particle {
     float pos[3],vel[3];

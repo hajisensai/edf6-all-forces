@@ -1034,7 +1034,30 @@ static void DecorationDistance() {
     CHECK(ar.s==br.s && as[1]==bs[0] && std::memcmp(&ai[1],&bi[0],sizeof(Instance))==0);
 }
 
+static void SnapshotTransforms() {
+    for(unsigned i=0;i<4096;++i) {
+        alignas(16) float storage[17]{};
+        auto* m=storage+(i&1u);
+        for(unsigned j=0;j<16;++j)m[j]=(float((i*31+j*337u)%997)-510.f)*.0071f;
+        m[12]=i%3==0 ? 65536.f : -131072.f;
+        m[14]=float(i)*.437f;
+        const SnapshotTransform transform(m);
+        for(const float sign:{-1.f,1.f}) {
+            const float p[3]={sign*float(i)*.317f,float(i%47)*.41f,sign*.001f};
+            float actual[4],normal[4],expected[4],direction[4];
+            transform.Position(p,actual);transform.Direction(p,normal);
+            for(unsigned c=0;c<4;++c) {
+                direction[c]=p[0]*m[c]+p[1]*m[4+c]+p[2]*m[8+c];
+                expected[c]=direction[c]+m[12+c];
+            }
+            CHECK(!std::memcmp(expected,actual,sizeof(expected)));
+            CHECK(!std::memcmp(direction,normal,sizeof(direction)));
+        }
+    }
+}
+
 int main() {
+    SnapshotTransforms();
     DecorationDistance();
     NativeEfsPool();
     Curves();Budget();Physics();Ordering();Depth();Flipbook();Determinism();StockCard();Layers();Collapse();Efs();CoalesceRuns();CoalescePayloads();Trails();FillBudget();
