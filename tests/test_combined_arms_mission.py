@@ -233,6 +233,13 @@ class CombinedArmsMissionTest(unittest.TestCase):
                 logfile.write_text(text + field)
                 self.assertEqual(summarize160(dx)['field12'][kind]['submitted'],2)
                 self.assertTrue(summarize160(dx)['valid'])
+                full_field = text+field+' totalDirect=2 seenDraws=512 seenIndices=786432'
+                logfile.write_text(full_field)
+                self.assertEqual(summarize160(dx)['field12'][kind]['draw_share_pct'],25.0)
+                self.assertEqual(summarize160(dx)['field12'][kind]['index_share_pct'],50.0)
+                for invalid in ('seenDraws=0', 'seenIndices=16', 'totalDirect=3'):
+                    logfile.write_text(full_field+' '+invalid)
+                    self.assertFalse(summarize160(dx)['valid'])
                 for bad in ('',field+field,field.replace('submitted=2','submitted=3'),field.replace('Draws=128','Draws=0')):
                     logfile.write_text(text + bad)
                     self.assertFalse(summarize160(dx)['valid'])

@@ -110,6 +110,7 @@
     bool distantDecoration=true;    // thin non-combat decorative particles at long range
     bool frameD3D12=false;          // Optional D3D11On12 whole-frame backend. Read once during initialization, before swap-chain creation.
     bool nativeField12=false;       // Optional native D3D12 field depth batches. The regular game draws other batches
+    bool nativeFieldMulti12=false;  // Optional follow-on terrain batches when the same shared depth slice is already available
     bool nativeFieldShadow12=false; // Independent native D3D12 depth batches for compatible field shadow slices
     bool nativePost12=false;        // Native D3D12 post-processing on the same frame, using the installed game shader programs
     bool nativePostShared12=false;  // Share compatible native HDR and intermediate textures with the D3D12 post-processing queue
@@ -829,6 +830,7 @@
     n.distantDecoration=ReadBool(L"DistantDecoration",n.distantDecoration);
     n.frameD3D12=ReadBool(L"FrameD3D12",n.frameD3D12);
     n.nativeField12=ReadBool(L"NativeField12",n.nativeField12);
+    n.nativeFieldMulti12=ReadBool(L"NativeFieldMulti12",n.nativeFieldMulti12);
     n.nativeFieldShadow12=ReadBool(L"NativeFieldShadow12",n.nativeFieldShadow12);
     n.nativePost12=ReadBool(L"NativePost12",n.nativePost12);
     n.nativePostShared12=ReadBool(L"NativePostShared12",n.nativePostShared12);

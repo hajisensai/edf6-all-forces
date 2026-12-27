@@ -57,7 +57,7 @@ def archive_parts(archive: Path, game: Path):
 def tested_graphics(info: dict) -> tuple[str, ...]:
     """Pick only measured, known renderer switches. Never apply probe or timing flags."""
     allowed = (*DX12, 'NativePostShared12=1', 'NativeField12=1', 'NativeFieldShadow12=1',
-               'NativeScars12=1', 'NativeRayPack12=1')
+               'NativeScars12=1', 'NativeRayPack12=1', 'NativeFieldMulti12=1')
     tested = set(info.get('tested_config', ()))
     values = tuple(item for item in allowed if item in tested)
     if not set(DX12).issubset(values):

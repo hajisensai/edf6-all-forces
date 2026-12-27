@@ -391,8 +391,23 @@ def summarize160(out):
                         draws < last.get('draws',0) or indices < last.get('indices',0) or
                         not (bool(successful)==bool(draws)==bool(indices))):
                     issues.append('inconsistent native terrain counters')
-                fields[name] = dict(attempts=attempts, submitted=successful, fallback=fallback,
-                                    draws=draws, indices=indices)
+                counts = dict(attempts=attempts, submitted=successful, fallback=fallback,
+                              draws=draws, indices=indices)
+                totals = dict(re.findall(r'\b(seenDraws|seenIndices|totalDirect)=(\d+)',body))
+                if 'totalDirect' in totals:
+                    counts['direct'] = int(totals['totalDirect'])
+                    if not last.get('direct',0) <= counts['direct'] <= successful:
+                        issues.append('invalid direct depth count')
+                if 'seenDraws' in totals or 'seenIndices' in totals:
+                    seen, all_indices = int(totals.get('seenDraws',0)), int(totals.get('seenIndices',0))
+                    if (seen < max(1,draws,last.get('seen_draws',0)) or
+                            all_indices < max(1,indices,last.get('seen_indices',0))):
+                        issues.append('invalid field draw denominator')
+                    else:
+                        counts.update(seen_draws=seen, seen_indices=all_indices,
+                                      draw_share_pct=round(100*draws/seen,4),
+                                      index_share_pct=round(100*indices/all_indices,4))
+                fields[name] = counts
             elif body.startswith(('RENDER DX12 post full ', 'RENDER DX12 post plain ')):
                 match = _POST12.fullmatch(body)
                 if not match:
@@ -593,6 +608,9 @@ def report160(out):
                     f'最后一次命令有 {values["dispatches"]} 次计算派发。')
     for name, values in result['field12'].items():
         label = '地形深度' if name=='native' else '地形阴影'
+        if 'seen_draws' in values:
+            rows.append(f'DX12 {label}绘制 {values["draws"]:,}/{values["seen_draws"]:,} 次，'
+                        f'占该通道全部地形绘制的 {values["draw_share_pct"]:.2f}%。')
         rows.append(f'DX12 {label}在选中的 {values["attempts"]:,} 个批次中提交 {values["submitted"]:,} 个，'
                     f'回退 {values["fallback"]:,} 个。其余地形绘制仍走原版路径。')
     if terrain := result.get('shared_terrain'):
