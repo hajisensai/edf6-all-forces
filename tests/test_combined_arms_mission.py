@@ -163,7 +163,7 @@ class CombinedArmsMissionTest(unittest.TestCase):
                 logfile.write_text(bad)
                 self.assertFalse(summarize160(dx)['valid'])
             (dx/'run.json').write_text(json.dumps(dict(settings,ini=['NativePresent12=1','NativePost12=1'])))
-            start = '\n[00:00:01.000] RENDER DX12 post full frames=1 native=1 fallback=0 dispatches=15 scratch=256x144 status=active hr=00000000'
+            start = '\n[00:00:01.000] RENDER DX12 post full frames=1 native=1 fallback=0 dispatches=15 scratch=1920x1080 fmt=10/10 status=active hr=00000000'
             post = start.replace('frames=1 native=1', 'frames=600 native=600').replace('01.000', '07.000')
             logfile.write_text(text + start + post)
             observed = summarize160(dx)
