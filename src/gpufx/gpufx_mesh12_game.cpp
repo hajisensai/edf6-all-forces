@@ -19,7 +19,7 @@ using Byte=unsigned char;
 constexpr unsigned kLod=0x1103DA0;
 using LodFn=void(*)(Byte*,Byte*,int,Byte*,Byte*,std::uint8_t);
 std::atomic<bool> installed{false};
-bool enabled[2]{},grouped[2]{},proof=false,joint=false;
+bool enabled[2]{},grouped[2]{},proof=false,joint=false,cutout=false,focus=false;
 // A development-only fingerprint of unhandled materials. Bound objects
 // are read before the prefix is returned, without a GPU readback.
 bool diagnose=false;
@@ -75,13 +75,13 @@ struct Totals {
     bool used=false,failed=false;
     std::uint64_t owners=0,joined=0,depthBytes=0;
     unsigned longest=0,reused=0,mixedExact=0;
-    std::uint64_t lists=0,saved=0,fieldReplay=0;
+    std::uint64_t lists=0,saved=0,fieldReplay=0,cutoutDraws=0,cutoutNative=0,cutoutExact=0,textures=0;
     std::uint64_t fieldSeen=0,fieldIndices=0,fieldAccepted=0,fieldNative=0,fieldNativeIndices=0,mixed=0;
     bool Choose(unsigned view,bool possible) noexcept {
         if(possible)++viewModels;
         if(used || failed || !possible)return false;
         if(!proof)return true;
-        return viewModels>skip && tests<12 && (exact<4 || (joint && mixedExact<2)) && view>=4 && (view-4)%17==0;
+        return viewModels>skip && tests<12 && (exact<4 || (joint && !focus && mixedExact<2)) && view>=4 && (view-4)%17==0;
     }
 };
 struct Scene {
@@ -119,10 +119,13 @@ struct Run {
             ++t.batches;t.owners+=owners;t.joined+=owners>1;t.reused+=result.reusedDepth;
             t.depthBytes+=std::uint64_t(result.width)*result.height*8;
             t.lists+=result.reusedCommands;t.saved+=result.savedGeometry;
+            t.cutoutDraws+=result.clipped;t.textures+=result.textures;
+            if(result.clipped==count && result.Exact())++t.cutoutExact;
             if(owners>t.longest)t.longest=owners;
             if(fields && count>fields){++t.mixed;t.mixedExact+=result.Exact();}
             if(!proof) {
                 t.native+=count-fields;t.nativeIndices+=result.indices-fieldIndices;
+                t.cutoutNative+=result.clipped;
                 t.fieldNative+=fields;t.fieldNativeIndices+=fieldIndices;
                 if(fields && mark)mark(firstField,fields);
             }
@@ -133,14 +136,16 @@ struct Run {
             t.failed=result.different || (result.executed && !result.compared);
             Log("MESH12 proof pass=%d view=%u count=%u indices=%u kinds=%02X extent=%ux%u slice=%u "
                 "compared=%d changed=%u/%u different=%u first=%u,%u z=%08X/%08X status=%s hr=%08lX "
-                "tests=%u exact=%u owners=%u reused=%d field=%u model=%u mixedExact=%u",pass,scene.views,count,result.indices,result.kinds,result.width,result.height,
+                "tests=%u exact=%u owners=%u reused=%d field=%u model=%u mixedExact=%u "
+                "cutouts=%u textures=%u cutoutExact=%llu",pass,scene.views,count,result.indices,result.kinds,result.width,result.height,
                 result.slice,result.compared,result.changed11,result.changed12,result.different,result.x,result.y,
                 result.reference,result.candidate,result.failure ? result.failure : result.different ? "different" :
-                result.Exact() ? "identical" : "no coverage",result.error,t.tests,t.exact,owners,result.reusedDepth,fields,count-fields,t.mixedExact);
+                result.Exact() ? "identical" : "no coverage",result.error,t.tests,t.exact,owners,result.reusedDepth,fields,count-fields,t.mixedExact,
+                result.clipped,result.textures,t.cutoutExact);
         } else if(result.copiedDepth && (t.batches<=3 || t.batches%300==0)) {
             Log("MESH12 submitted pass=%d view=%u count=%u indices=%u kinds=%02X extent=%ux%u slice=%u "
-                "directDepth=0 copiedDepth=%d bytes=%u owners=%u reused=%d field=%u model=%u",pass,scene.views,count,result.indices,result.kinds,
-                result.width,result.height,result.slice,result.copiedDepth,result.bytes,owners,result.reusedDepth,fields,count-fields);
+                "directDepth=0 copiedDepth=%d bytes=%u owners=%u reused=%d field=%u model=%u cutouts=%u textures=%u",pass,scene.views,count,result.indices,result.kinds,
+                result.width,result.height,result.slice,result.copiedDepth,result.bytes,owners,result.reusedDepth,fields,count-fields,result.clipped,result.textures);
         }
     }
     bool Add(ID3D11DeviceContext* dc,UINT n,UINT start,INT base,bool terrain=false,
@@ -149,9 +154,12 @@ struct Run {
         if(terrain){++t.fieldSeen;t.fieldIndices+=n;}
         else {++t.seen;t.indices+=n;}
         if(!candidate)return false;
+        // A visible body elsewhere in a mixed batch is not evidence
+        // that an alpha-tested part affected the depth surface.
+        if(focus && (terrain || !CutoutBound(dc))){Finish();return false;}
         if(dc!=context || start || base) {Finish();candidate=false;return false;}
         if(!open) {
-            if(!scene.renderer.Begin(dc,proof,result)) {
+            if(!scene.renderer.Begin(dc,proof,result,cutout)) {
                 Refusal(result);candidate=false;t.used=true;return false;
             }
             open=true;
@@ -201,7 +209,7 @@ void Lod(Byte* level,Byte* ctx,int pass,Byte* skin,Byte* pose,std::uint8_t flag)
     if(!actor || span.context!=dc || span.pass!=pass)span.Finish();
     auto& t=scene.pass[pass==3];++t.models;
     const auto meshes=At<std::uint64_t>(level,0xC0);
-    const bool choose=t.Choose(scene.views,meshes>=2);
+    const bool choose=t.Choose(scene.views,meshes>=(focus ? 1u : 2u));
     Run one{&t,dc,pass,choose,false,true,0,0,{}};
     if(actor && !span.open)span=one;
     current=actor ? &span : &one;
@@ -291,12 +299,14 @@ void BeginView() noexcept {
                 "accepted=%llu batches=%llu native=%llu nativeIndices=%llu replayed=%llu "
                 "refused=%u tests=%u exact=%u proof=%d owners=%llu merged=%llu longest=%u reused=%u depthBytes=%llu "
                 "fieldSeen=%llu fieldIndices=%llu fieldAccepted=%llu fieldNative=%llu fieldNativeIndices=%llu "
-                "mixed=%llu mixedExact=%u fieldReplayed=%llu reusedLists=%llu savedGeometry=%llu",i*3,scene.views,t.models,t.seen,t.indices,
+                "mixed=%llu mixedExact=%u fieldReplayed=%llu reusedLists=%llu savedGeometry=%llu "
+                "cutouts=%llu cutoutNative=%llu cutoutExact=%llu textures=%llu",i*3,scene.views,t.models,t.seen,t.indices,
                 t.eligible,t.batches,t.native,t.nativeIndices,t.fallback,t.rejects,t.tests,t.exact,proof,
                 t.owners,t.joined,t.longest,t.reused,t.depthBytes,t.fieldSeen,t.fieldIndices,t.fieldAccepted,
-                t.fieldNative,t.fieldNativeIndices,t.mixed,t.mixedExact,t.fieldReplay,t.lists,t.saved);
+                t.fieldNative,t.fieldNativeIndices,t.mixed,t.mixedExact,t.fieldReplay,t.lists,t.saved,
+                t.cutoutDraws,t.cutoutNative,t.cutoutExact,t.textures);
         t.previous=t.viewModels;t.viewModels=0;t.used=false;
-        t.skip=t.previous ? (37*t.tests)%t.previous : 0;
+        t.skip=t.previous && !focus ? (37*t.tests)%t.previous : 0;
     }
     ++scene.views;
 }
@@ -336,9 +346,13 @@ void Install(bool probe,bool mainDepth,bool shadowDepth) noexcept {
         Fingerprint(0x1104100,0x31,0x6E1C5103) && Fingerprint(0x11E1630,0x146,0xAD11EE92);
     grouped[0]=sequenceKnown && mainDepth;
     grouped[1]=sequenceKnown && shadowDepth;
+    wchar_t clipMode[8]{};
+    const auto requested=GetEnvironmentVariableW(L"EDF6_MESH12_CLIP",clipMode,8);
+    focus=proof && requested==5 && !std::wcscmp(clipMode,L"focus");
+    cutout=focus || (requested==1 && clipMode[0]==L'1');
     diagnose=probe;
     installed.store(hooks,std::memory_order_release);
-    Log("MESH12 installed=%d verified=%d proof=%d main=%d shadow=%d grouping=%d/%d joint=%d",
-        hooks,verified,proof,enabled[0],enabled[1],grouped[0],grouped[1],joint);
+    Log("MESH12 installed=%d verified=%d proof=%d main=%d shadow=%d grouping=%d/%d joint=%d clip=%d focus=%d",
+        hooks,verified,proof,enabled[0],enabled[1],grouped[0],grouped[1],joint,cutout,focus);
 }
 } // namespace crew::mesh12

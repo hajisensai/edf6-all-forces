@@ -1,4 +1,5 @@
 #include "gpufx_mesh12.h"
+#include "gpufx_mesh12_clip.h"
 #include "gpufx_shared12.h"
 #include <d3dcompiler.h>
 #include <algorithm>
@@ -80,11 +81,17 @@ Layout Layout::Read(const D3D11_INPUT_ELEMENT_DESC* elements,UINT count) noexcep
         if(offset>D3D11_REQ_MULTI_ELEMENT_STRUCTURE_SIZE_IN_BYTES || !bytes)return {};
         // Supported elements are all naturally aligned up to 4 bytes.
         next=offset+bytes;
-        if(d.SemanticIndex)continue;
         Element* dst=nullptr;
-        if(!_stricmp(d.SemanticName,"POSITION"))dst=&result.position;
-        if(!_stricmp(d.SemanticName,"BLENDWEIGHT"))dst=&result.weights;
-        if(!_stricmp(d.SemanticName,"BLENDINDICES"))dst=&result.indices;
+        if(!d.SemanticIndex) {
+            if(!_stricmp(d.SemanticName,"POSITION"))dst=&result.position;
+            if(!_stricmp(d.SemanticName,"BLENDWEIGHT"))dst=&result.weights;
+            if(!_stricmp(d.SemanticName,"BLENDINDICES"))dst=&result.indices;
+            if(!_stricmp(d.SemanticName,"NORMAL"))dst=&result.normal;
+            if(!_stricmp(d.SemanticName,"BINORMAL"))dst=&result.binormal;
+            if(!_stricmp(d.SemanticName,"TANGENT"))dst=&result.tangent;
+        }
+        if(d.SemanticIndex<=1 && !_stricmp(d.SemanticName,"TEXCOORD"))
+            dst=d.SemanticIndex ? &result.uv2 : &result.uv;
         if(dst) {
             if(dst->bytes)return {};
             *dst={d.Format,offset,bytes};
@@ -93,18 +100,26 @@ Layout Layout::Read(const D3D11_INPUT_ELEMENT_DESC* elements,UINT count) noexcep
     return result;
 }
 void TagVertex(ID3D11VertexShader* vs,const void* data,SIZE_T length) noexcept {
-    const Kind kind=VertexKind(data,length);
-    if(vs && kind<Kind::count && SUCCEEDED(vs->SetPrivateData(kCode,UINT(length),data)))
-        vs->SetPrivateData(kType,sizeof(kind),&kind);
+    const auto v=clip::IdentifyVS(data,length);
+    if(vs && v.kind<Kind::count && SUCCEEDED(vs->SetPrivateData(kCode,v.bytes,data)))
+        vs->SetPrivateData(kType,sizeof(v),&v);
 }
 void TagPixel(ID3D11PixelShader* ps,const void* data,SIZE_T length) noexcept {
-    if(ps && PixelSupported(data,length))ps->SetPrivateData(kCode,UINT(length),data);
+    const auto p=clip::IdentifyPS(data,length);
+    if(ps && p.family!=clip::Family::unknown && SUCCEEDED(ps->SetPrivateData(kCode,p.bytes,data)))
+        ps->SetPrivateData(kType,sizeof(p),&p);
 }
 void TagLayout(ID3D11InputLayout* ia,const D3D11_INPUT_ELEMENT_DESC* elements,UINT count) noexcept {
     const auto layout=Layout::Read(elements,count);
     if(ia && layout.position.bytes)ia->SetPrivateData(kLayout,sizeof(layout),&layout);
 }
 
+bool CutoutBound(ID3D11DeviceContext* dc) noexcept {
+    if(!dc)return false;
+    ComPtr<ID3D11PixelShader> ps;dc->PSGetShader(&ps,nullptr,nullptr);
+    clip::Pixel code{};
+    return Read(ps.Get(),kType,code) && code.Clips();
+}
 bool FieldLayout(ID3D11InputLayout* ia,UINT stride) noexcept {
     Layout layout{};
     return stride==24 && Read(ia,kLayout,layout) && layout.Valid(Kind::rigid,stride) &&
@@ -141,11 +156,34 @@ struct Pipeline {
     ComPtr<ID3D11PixelShader> ps;
     ComPtr<ID3D12PipelineState> native;
 };
+struct Sampled {
+    ComPtr<ID3D11Texture2D> transfer;
+    ComPtr<ID3D12Resource> texture;
+};
+struct Sample {
+    ComPtr<ID3D11Texture2D> original;
+    Sampled image;
+};
+struct Material {
+    D3D11_SHADER_RESOURCE_VIEW_DESC diffuse{},damage{};
+    D3D11_SAMPLER_DESC filter{};
+    ComPtr<ID3D11ShaderResourceView> colour,parts;
+    ComPtr<ID3D11SamplerState> sampler;
+    UINT image=0,constantOffset=0,maskOffset=0;
+};
+struct MaterialBuffers {
+    ComPtr<ID3D11Buffer> constants,parts;
+    UINT bytes=0,partBytes=0;
+};
 struct Buffers {
+    MaterialBuffers material;
     ComPtr<ID3D11Buffer> b0,b1;
     UINT system=0,palette=0;
 };
 struct BatchDraw {
+    clip::Vertex vertexType{};
+    clip::Pixel pixel{};
+    std::unique_ptr<Material> material;
     State state;
     ComPtr<ID3D11VertexShader> vs;
     ComPtr<ID3D11PixelShader> ps;
@@ -208,21 +246,52 @@ struct Encoded {
                indices==b.indices && count==b.count;
     }
 };
+// Descriptors are never overwritten on a list hit. Every binding
+// and the ordered set of physical resources must still match. Only
+// the copied bytes of the textures, constants and part mask may vary.
+struct EncodedMaterial {
+    D3D11_SHADER_RESOURCE_VIEW_DESC diffuse,damage;
+    D3D11_SAMPLER_DESC filter;
+    UINT draw,image,constants,mask;
+    bool parts;
+    EncodedMaterial(const Material& m,UINT i) noexcept :
+        diffuse(m.diffuse),damage(m.damage),filter(m.filter),draw(i),image(m.image),
+        constants(m.constantOffset),mask(m.maskOffset),parts(m.parts!=nullptr) {}
+    bool Same(const Material& m,UINT i) const noexcept {
+        return draw==i && image==m.image && constants==m.constantOffset && mask==m.maskOffset &&
+               parts==(m.parts!=nullptr) && !std::memcmp(&diffuse,&m.diffuse,sizeof(diffuse)) &&
+               !std::memcmp(&damage,&m.damage,sizeof(damage)) && !std::memcmp(&filter,&m.filter,sizeof(filter));
+    }
+};
 struct Slot {
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<ID3D12GraphicsCommandList> list;
     ComPtr<ID3D11Texture2D> transfer;
     ComPtr<ID3D12Resource> depth;
     D3D12_CPU_DESCRIPTOR_HANDLE view{};
-    ComPtr<ID3D12DescriptorHeap> palettes;
+    ComPtr<ID3D12DescriptorHeap> palettes,samplers;
+    std::vector<Sampled> materials;
+    std::vector<EncodedMaterial> masks;
+    UINT samplerCapacity=0;
     UINT capacity=0;
     UINT64 done=0;
     UINT rows=0;
     std::vector<Encoded> commands;
-    bool Matches(ID3D12Resource* target,UINT size,const std::vector<BatchDraw>& draws) const noexcept {
-        if(!rows || rows!=size || depth.Get()!=target || commands.size()!=draws.size())return false;
-        for(std::size_t i=0;i<draws.size();++i)if(!commands[i].Same(Encoded(draws[i])))return false;
-        return true;
+    bool Matches(ID3D12Resource* target,UINT size,const std::vector<BatchDraw>& draws,
+                 const std::vector<Sample>& images) const noexcept {
+        if(!rows || rows!=size || depth.Get()!=target || commands.size()!=draws.size() ||
+           materials.size()!=images.size())return false;
+        for(std::size_t i=0;i<images.size();++i)
+            if(materials[i].texture.Get()!=images[i].image.texture.Get())return false;
+        std::size_t next=0;
+        for(std::size_t i=0;i<draws.size();++i) {
+            if(!commands[i].Same(Encoded(draws[i])))return false;
+            if(draws[i].material) {
+                if(next>=masks.size() || !masks[next].Same(*draws[i].material,UINT(i)))return false;
+                ++next;
+            }
+        }
+        return next==masks.size();
     }
 };
 struct Atlas {
@@ -254,6 +323,9 @@ struct Renderer::Impl {
     std::vector<Pipeline> pipelines;
     std::vector<Buffers> constants;
     std::vector<BatchDraw> draws;
+    std::vector<Sample> images;
+    UINT activeClips=0;
+    bool allowClip=false;
     ComPtr<ID3D11Texture2D> stages[3];
     Target target;
     Atlas atlas;
@@ -295,7 +367,7 @@ struct Renderer::Impl {
             D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED : 0;
         MESH12_CHECK(host->CreateDeviceContextState(flags,&level,1,D3D11_SDK_VERSION,__uuidof(ID3D11Device1),
                      nullptr,&isolated),"isolation");
-        D3D12_ROOT_PARAMETER params[2]{};
+        D3D12_ROOT_PARAMETER params[5]{};
         for(UINT i=0;i<2;++i) {
             params[i].ParameterType=D3D12_ROOT_PARAMETER_TYPE_CBV;
             params[i].Descriptor={i,0};
@@ -306,8 +378,15 @@ struct Renderer::Impl {
         const D3D12_DESCRIPTOR_RANGE range{D3D12_DESCRIPTOR_RANGE_TYPE_CBV,1,1,0,0};
         params[1].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         params[1].DescriptorTable={1,&range};
+        const D3D12_DESCRIPTOR_RANGE textures{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,3,0,0,0};
+        const D3D12_DESCRIPTOR_RANGE sampler{D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER,1,0,0,0};
+        params[2].ParameterType=D3D12_ROOT_PARAMETER_TYPE_CBV;
+        params[2].Descriptor={2,0};params[2].ShaderVisibility=D3D12_SHADER_VISIBILITY_ALL;
+        params[3].ParameterType=params[4].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        params[3].DescriptorTable={1,&textures};params[4].DescriptorTable={1,&sampler};
+        params[3].ShaderVisibility=params[4].ShaderVisibility=D3D12_SHADER_VISIBILITY_PIXEL;
         D3D12_ROOT_SIGNATURE_DESC sig{};
-        sig.NumParameters=2;sig.pParameters=params;
+        sig.NumParameters=allowClip ? 5u : 2u;sig.pParameters=params;
         sig.Flags=D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
         ComPtr<ID3DBlob> code;
         MESH12_CHECK(serialize(&sig,D3D_ROOT_SIGNATURE_VERSION_1,&code,nullptr),"serialize");
@@ -337,22 +416,33 @@ struct Renderer::Impl {
             }
         }
         const UINT kind=UINT(draw.state.kind);
-        unsigned char vs[kVertexBytes[kKinds-1]]{},ps[kPixelBytes]{};
-        UINT size=kVertexBytes[kind];
-        if(FAILED(draw.vs->GetPrivateData(kCode,&size,vs)) || size!=kVertexBytes[kind] ||
-           VertexKind(vs,size)!=draw.state.kind || !Read(draw.ps.Get(),kCode,ps) || !PixelSupported(ps,sizeof(ps)))
+        unsigned char vs[clip::kMaxVertex]{},ps[clip::kMaxPixel]{};
+        UINT size=draw.vertexType.bytes,pixelBytes=draw.pixel.bytes;
+        if(!size || size>sizeof(vs) || !pixelBytes || pixelBytes>sizeof(ps) ||
+           FAILED(draw.vs->GetPrivateData(kCode,&size,vs)) || size!=draw.vertexType.bytes ||
+           FAILED(draw.ps->GetPrivateData(kCode,&pixelBytes,ps)) || pixelBytes!=draw.pixel.bytes)
             return Fail(s,"shader bytecode");
+        const auto actual=clip::IdentifyVS(vs,size);
+        if(actual.kind!=draw.state.kind || actual.family!=draw.pixel.family ||
+           clip::IdentifyPS(ps,pixelBytes).hash!=draw.pixel.hash)return Fail(s,"shader pair");
         Pipeline p{};p.state=draw.state;p.vs=draw.vs;p.ps=draw.ps;
         D3D12_GRAPHICS_PIPELINE_STATE_DESC d{};
-        d.pRootSignature=root.Get();d.VS={vs,size};d.PS={ps,sizeof(ps)};
+        d.pRootSignature=root.Get();d.VS={vs,size};d.PS={ps,pixelBytes};
         d.SampleMask=0xffffffffu;d.SampleDesc.Count=1;d.DSVFormat=DXGI_FORMAT_D32_FLOAT;
         d.PrimitiveTopologyType=D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
         const auto& layout=draw.state.layout;
-        const D3D12_INPUT_ELEMENT_DESC elements[]={
-            {"POSITION",0,layout.position.format,0,layout.position.offset,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0},
-            {"BLENDWEIGHT",0,layout.weights.format,0,layout.weights.offset,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0},
-            {"BLENDINDICES",0,layout.indices.format,0,layout.indices.offset,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0}};
-        d.InputLayout={elements,kind ? 3u : 1u};
+        D3D12_INPUT_ELEMENT_DESC elements[8]{};
+        UINT n=0;
+        auto attribute=[&](const char* name,Element value,UINT index=0u) {
+            elements[n++]={name,index,value.format,0,value.offset,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0};
+        };
+        attribute("POSITION",layout.position);
+        if(kind){attribute("BLENDWEIGHT",layout.weights);attribute("BLENDINDICES",layout.indices);}
+        if(draw.pixel.NeedsNormal())attribute("NORMAL",layout.normal);
+        if(draw.pixel.NeedsFrame()){attribute("BINORMAL",layout.binormal);attribute("TANGENT",layout.tangent);}
+        if(draw.pixel.Clips())attribute("TEXCOORD",layout.uv);
+        if(draw.pixel.ExtraUV())attribute("TEXCOORD",layout.uv2,1);
+        d.InputLayout={elements,n};
         auto& raster=d.RasterizerState;
         const auto& r=draw.state.raster;
         raster.FillMode=D3D12_FILL_MODE(r.FillMode);raster.CullMode=D3D12_CULL_MODE(r.CullMode);
@@ -433,12 +523,15 @@ struct Renderer::Impl {
         dc->CopyResource(copy.Get(),source);
         return true;
     }
+#include "gpufx_mesh12_clip.inc"
     bool Capture(UINT count,Stats& s) noexcept {
         BatchDraw d{};d.count=count;
         if(!count || count%3)return Fail(s,"index count");
         dc->VSGetShader(&d.vs,nullptr,nullptr);dc->PSGetShader(&d.ps,nullptr,nullptr);
-        if(!Read(d.vs.Get(),kType,d.state.kind) || d.state.kind>=Kind::count)return Fail(s,"vertex technique");
-        if(!d.ps)return Fail(s,"pixel technique");
+        if(!Read(d.vs.Get(),kType,d.vertexType) || d.vertexType.kind>=Kind::count)return Fail(s,"vertex technique");
+        if(!Read(d.ps.Get(),kType,d.pixel) || d.pixel.family!=d.vertexType.family)return Fail(s,"pixel technique");
+        if(d.pixel.Clips() && !allowClip)return Fail(s,"cutout material");
+        d.state.kind=d.vertexType.kind;
         ComPtr<ID3D11GeometryShader> gs;ComPtr<ID3D11DomainShader> ds;ComPtr<ID3D11HullShader> hs;
         dc->GSGetShader(&gs,nullptr,nullptr);dc->DSGetShader(&ds,nullptr,nullptr);dc->HSGetShader(&hs,nullptr,nullptr);
         if(gs || ds || hs)return Fail(s,"extra shader");
@@ -489,7 +582,8 @@ struct Renderer::Impl {
         dc->IAGetVertexBuffers(0,1,&d.vb,&d.stride,&vo);dc->IAGetIndexBuffer(&d.ib,&d.index,&io);
         if(topology!=D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST || vo || io || !d.vb || !d.ib ||
            (d.index!=DXGI_FORMAT_R16_UINT && d.index!=DXGI_FORMAT_R32_UINT) ||
-           !d.state.layout.Valid(d.state.kind,d.stride))return Fail(s,"IA");
+           !d.state.layout.Valid(d.state.kind,d.stride) ||
+           !clip::Valid(d.pixel,d.state.layout,d.stride))return Fail(s,"IA");
         D3D11_BUFFER_DESC vb{},ib{};d.vb->GetDesc(&vb);d.ib->GetDesc(&ib);
         if(vb.BindFlags!=D3D11_BIND_VERTEX_BUFFER || ib.BindFlags!=D3D11_BIND_INDEX_BUFFER ||
            vb.Usage==D3D11_USAGE_DYNAMIC || ib.Usage==D3D11_USAGE_DYNAMIC || vb.ByteWidth<d.stride ||
@@ -514,7 +608,9 @@ struct Renderer::Impl {
         auto& frozen=constants[ix];
         if(!Freeze(frozen.b0,frozen.system,camera.Get(),cb.ByteWidth,s) ||
            !Freeze(frozen.b1,frozen.palette,pose.Get(),cb1.ByteWidth,s))return false;
+        if(!SnapshotMaterial(d,frozen,s))return false;
         try {draws.push_back(std::move(d));}catch(...){return Fail(s,"draw list",E_OUTOFMEMORY);}
+        activeClips+=draws.back().pixel.Clips();
         if(proof)dc->DrawIndexed(count,0,0);
         return true;
     }
@@ -533,6 +629,15 @@ struct Renderer::Impl {
             dc->VSSetShader(d.vs.Get(),nullptr,0);dc->PSSetShader(d.ps.Get(),nullptr,0);
             ID3D11Buffer* cb[]{constants[i].b0.Get(),constants[i].b1.Get()};
             dc->VSSetConstantBuffers(0,2,cb);
+            if(d.material) {
+                const auto& m=*d.material;
+                const auto& frozen=constants[i].material;
+                if(d.pixel.VertexConstants())dc->VSSetConstantBuffers(2,1,frozen.constants.GetAddressOf());
+                dc->PSSetConstantBuffers(2,1,frozen.constants.GetAddressOf());
+                dc->PSSetShaderResources(d.pixel.texture,1,m.colour.GetAddressOf());
+                if(d.pixel.Structured())dc->PSSetShaderResources(1,1,m.parts.GetAddressOf());
+                dc->PSSetSamplers(0,1,m.sampler.GetAddressOf());
+            }
             dc->IASetInputLayout(d.layout.Get());
             dc->IASetVertexBuffers(0,1,d.vb.GetAddressOf(),&d.stride,&offset);
             dc->IASetIndexBuffer(d.ib.Get(),d.index,0);
@@ -548,13 +653,23 @@ struct Renderer::Impl {
             d.system=UINT(cursor);cursor=(cursor+cb.system+255)&~UINT64(255);
             d.palette=UINT(cursor);
             cursor+=d.state.kind==Kind::rigid ? 256u : kPaletteBytes;
+            if(d.material) {
+                ++s.clipped;
+                auto& material=*d.material;
+                material.constantOffset=UINT(cursor);
+                cursor=(cursor+cb.material.bytes+255)&~UINT64(255);
+                if(material.parts) {
+                    material.maskOffset=UINT(cursor);
+                    cursor=(cursor+cb.material.partBytes+3)&~UINT64(3);
+                }
+            }
             d.vertex=placement.Put(d.vb.Get(),d.vbBytes,d.newVertex);
             d.indices=placement.Put(d.ib.Get(),d.ibBytes,d.newIndex);
             cursor=(cursor+255)&~UINT64(255);
             if(cursor>UINT64(kPitch)*kMaxRows)return Fail(s,"transfer span");
             ++s.draws;s.indices+=d.count;s.kinds|=1u<<UINT(d.state.kind);
         }
-        s.savedGeometry=placement.saved;
+        s.savedGeometry=placement.saved;s.textures=UINT(images.size());
         s.bytes=UINT((cursor+kPitch-1)/kPitch)*kPitch;
         return true;
     }
@@ -606,9 +721,15 @@ struct Renderer::Impl {
             // allow an out-of-range joint to fetch the next mesh's data.
             if(d.state.kind!=Kind::rigid && cb.palette<kPaletteBytes)copy(d.palette,zeros.Get());
             copy(d.palette,cb.b1.Get());
+            if(d.material) {
+                copy(d.material->constantOffset,cb.material.constants.Get());
+                if(d.material->parts)copy(d.material->maskOffset,cb.material.parts.Get());
+            }
             if(d.newVertex)copy(d.vertex,d.vb.Get());
             if(d.newIndex)copy(d.indices,d.ib.Get());
         }
+        for(const auto& texture:images)if(texture.image.transfer)
+            dc->CopyResource(texture.image.transfer.Get(),texture.original.Get());
         dc->CSSetShader(pack.Get(),nullptr,0);
         dc->CSSetShaderResources(0,1,atlas.source.GetAddressOf());
         dc->CSSetUnorderedAccessViews(0,1,atlas.packed.GetAddressOf(),nullptr);
@@ -617,18 +738,39 @@ struct Renderer::Impl {
     }
     bool Record(Slot& slot,UINT rows,Stats& s) noexcept {
         slot.rows=0;
-        slot.commands.clear();
+        slot.commands.clear();slot.masks.clear();
         try {
-            slot.commands.reserve(draws.size());
-            for(const auto& draw:draws)slot.commands.emplace_back(draw);
+            slot.commands.reserve(draws.size());slot.masks.reserve(activeClips);
+            for(std::size_t i=0;i<draws.size();++i) {
+                const auto& draw=draws[i];
+                slot.commands.emplace_back(draw);
+                if(draw.material)slot.masks.emplace_back(*draw.material,UINT(i));
+            }
         }catch(...){return Fail(s,"binding list",E_OUTOFMEMORY);}
-        if(slot.capacity<draws.size()) {
+        const UINT width=activeClips ? 4u : 1u;
+        const UINT descriptors=width*UINT(draws.size());
+        if(slot.capacity<descriptors) {
             slot.palettes.Reset();slot.capacity=0;
             D3D12_DESCRIPTOR_HEAP_DESC desc{};
-            desc.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;desc.NumDescriptors=UINT(draws.size());
+            desc.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;desc.NumDescriptors=descriptors;
             desc.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
             MESH12_CHECK(device->CreateDescriptorHeap(&desc,IID_PPV_ARGS(&slot.palettes)),"palette heap");
             slot.capacity=desc.NumDescriptors;
+        }
+        slot.materials.clear();
+        if(activeClips) {
+            if(slot.samplerCapacity<activeClips) {
+                slot.samplers.Reset();slot.samplerCapacity=0;
+                D3D12_DESCRIPTOR_HEAP_DESC desc{};
+                desc.Type=D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER;desc.NumDescriptors=activeClips;
+                desc.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+                MESH12_CHECK(device->CreateDescriptorHeap(&desc,IID_PPV_ARGS(&slot.samplers)),"sampler heap");
+                slot.samplerCapacity=desc.NumDescriptors;
+            }
+            try {
+                slot.materials.reserve(images.size());
+                for(const auto& texture:images)slot.materials.push_back(texture.image);
+            }catch(...){return Fail(s,"texture lifetime",E_OUTOFMEMORY);}
         }
         constexpr UINT slice=0;
         slot.depth=target.gpu;slot.transfer=target.copy;
@@ -645,7 +787,8 @@ struct Renderer::Impl {
         using StateType=D3D12_RESOURCE_STATES;
         constexpr auto common=D3D12_RESOURCE_STATE_COMMON,src=D3D12_RESOURCE_STATE_COPY_SOURCE;
         constexpr auto dst=D3D12_RESOURCE_STATE_COPY_DEST,depth=D3D12_RESOURCE_STATE_DEPTH_WRITE;
-        constexpr auto read=D3D12_RESOURCE_STATE_INDEX_BUFFER|D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER;
+        const auto read=D3D12_RESOURCE_STATE_INDEX_BUFFER|D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER|
+            (activeClips ? D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_COMMON);
         auto barrier=[&](ID3D12Resource* r,StateType a,StateType b) {
             D3D12_RESOURCE_BARRIER t{};t.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
             t.Transition={r,r==slot.depth.Get() ? slice : D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,a,b};
@@ -662,7 +805,17 @@ struct Renderer::Impl {
         barrier(atlas.shared.Get(),src,common);barrier(geometry,dst,read);barrier(slot.depth.Get(),common,depth);
         const auto gpu=geometry->GetGPUVirtualAddress();
         list->SetGraphicsRootSignature(root.Get());
-        list->SetDescriptorHeaps(1,slot.palettes.GetAddressOf());
+        ID3D12DescriptorHeap* heaps[]{slot.palettes.Get(),slot.samplers.Get()};
+        list->SetDescriptorHeaps(activeClips ? 2u : 1u,heaps);
+        D3D12_CPU_DESCRIPTOR_HANDLE sampler{};
+        D3D12_GPU_DESCRIPTOR_HANDLE sampleTable{};
+        const auto sampleIncrement=device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+        if(activeClips) {
+            sampler=slot.samplers->GetCPUDescriptorHandleForHeapStart();
+            sampleTable=slot.samplers->GetGPUDescriptorHandleForHeapStart();
+            for(const auto& texture:slot.materials)
+                barrier(texture.texture.Get(),common,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        }
         auto cb=slot.palettes->GetCPUDescriptorHandleForHeapStart();
         auto table=slot.palettes->GetGPUDescriptorHandleForHeapStart();
         const auto increment=device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
@@ -671,7 +824,8 @@ struct Renderer::Impl {
         const D3D12_RECT clip{0,0,LONG(target.width),LONG(target.height)};
         list->RSSetScissorRects(1,&clip);
         ID3D12PipelineState* bound=nullptr;
-        for(const auto& d:slot.commands) {
+        for(std::size_t i=0;i<slot.commands.size();++i) {
+            const auto& d=slot.commands[i];
             if(bound!=d.pso){list->SetPipelineState(d.pso);bound=d.pso;}
             const auto& v=d.viewport;
             const D3D12_VIEWPORT vp{v.TopLeftX,v.TopLeftY,v.Width,v.Height,v.MinDepth,v.MaxDepth};
@@ -683,9 +837,15 @@ struct Renderer::Impl {
             device->CreateConstantBufferView(&desc,cb);
             list->SetGraphicsRootConstantBufferView(0,gpu+d.system);
             list->SetGraphicsRootDescriptorTable(1,table);
-            cb.ptr+=increment;table.ptr+=increment;
+            if(draws[i].material) {
+                WriteMaterial(draws[i],*draws[i].material,list,gpu,cb,table,sampler,sampleTable,increment);
+                sampler.ptr+=sampleIncrement;sampleTable.ptr+=sampleIncrement;
+            }
+            cb.ptr+=width*increment;table.ptr+=width*increment;
             list->DrawIndexedInstanced(d.count,1,0,0,0);
         }
+        for(const auto& texture:slot.materials)
+            barrier(texture.texture.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,common);
         barrier(slot.depth.Get(),depth,common);barrier(geometry,read,common);
         MESH12_CHECK(list->Close(),"close");
         slot.rows=rows;
@@ -727,7 +887,7 @@ struct Renderer::Impl {
         Slot* choice=nullptr;
         for(auto& candidate:slots) {
             if(candidate.done>completed)continue;
-            if(candidate.Matches(target.gpu.Get(),rows,draws)){choice=&candidate;s.reusedCommands=true;break;}
+            if(candidate.Matches(target.gpu.Get(),rows,draws,images)){choice=&candidate;s.reusedCommands=true;break;}
             if(!choice || candidate.done<choice->done)choice=&candidate;
         }
         if(!choice)return Fail(s,"ring busy",DXGI_ERROR_WAS_STILL_DRAWING);
@@ -761,20 +921,21 @@ struct Renderer::Impl {
         return !proof || Compare(s);
     }
     void Clear() noexcept {
-        active=false;draws.clear();target=Target{};
+        active=false;draws.clear();images.clear();activeClips=0;target=Target{};
         for(auto& stage:stages)stage.Reset();
     }
 };
 Renderer::Renderer() noexcept=default;
 Renderer::~Renderer() noexcept=default;
-bool Renderer::Begin(ID3D11DeviceContext* dc,bool proof,Stats& s) noexcept {
+bool Renderer::Begin(ID3D11DeviceContext* dc,bool proof,Stats& s,bool allowClip) noexcept {
     s=Stats{};
     if(!dc || dc->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE)return Fail(s,"context");
     if(state_ && state_->active)return Fail(s,"nested LOD");
-    if(state_ && dc!=state_->dc.Get())state_.reset();
+    if(state_ && (dc!=state_->dc.Get() || allowClip!=state_->allowClip))state_.reset();
     if(!state_) {
         state_.reset(new(std::nothrow) Impl);
         if(!state_)return Fail(s,"renderer",E_OUTOFMEMORY);
+        state_->allowClip=allowClip;
         if(!state_->Init(dc,s)){state_.reset();return false;}
     }
     auto& r=*state_;

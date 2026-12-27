@@ -1,7 +1,8 @@
 // Shader-free CI checks plus an optional user-installation fixture.
 // Binary stdin order is the rigid VS, four skinning VSs and the empty
-// ZPass PS. No game data required or bundled for normal checks.
-#include "gpufx/gpufx_mesh12.h"
+// ZPass PS. For optional material cases use gpufx_mesh12_inputs.py.
+// No game data required or bundled for normal checks.
+#include "gpufx/gpufx_mesh12_clip.h"
 #include "gpufx/gpufx_shared12.h"
 #include <array>
 #include <cstdio>
@@ -58,6 +59,19 @@ bool Logic() {
         REQUIRE(!Layout::Read(bad,3).Valid(Kind::skin2,32));
     }
     REQUIRE(!PixelSupported(nullptr,kPixelBytes));
+    REQUIRE(clip::IdentifyVS(nullptr,0).kind==Kind::count);
+    REQUIRE(clip::IdentifyPS(nullptr,0).family==clip::Family::unknown);
+    for(const auto& family:clip::vertices)for(UINT i=0;i<kKinds;++i) {
+        REQUIRE((family.sizes[i]!=0)==(family.hashes[i]!=0));
+        REQUIRE(family.sizes[i]<=clip::kMaxVertex);
+    }
+    for(const auto& shader:clip::pixels) {
+        REQUIRE(shader.Clips() && shader.vectors && shader.hash && shader.bytes<=clip::kMaxPixel);
+        REQUIRE(!clip::Valid(shader,skin,32));
+        REQUIRE(shader.texture==0 || shader.texture==2);
+        std::vector<unsigned char> fake(shader.bytes);
+        REQUIRE(clip::IdentifyPS(fake.data(),fake.size()).family==clip::Family::unknown);
+    }
     Stats result{};result.compared=result.executed=true;
     REQUIRE(!result.Exact());
     result.changed11=result.changed12=1;REQUIRE(result.Exact());
@@ -207,13 +221,13 @@ struct Rig {
     // Exercise a real, more distant D3D11 object immediately after the
     // handoff. No staging read, target clear, flush or unbind may mask
     // stale hierarchical Z between these draws.
-    bool After() {
+    bool After(ID3D11VertexShader* expected=nullptr) {
         ComPtr<ID3D11DepthStencilView> current;
         dc->OMGetRenderTargets(0,nullptr,&current);
         REQUIRE(current.Get()==depth[layer].Get());
         ComPtr<ID3D11VertexShader> last;
         dc->VSGetShader(&last,nullptr,nullptr);
-        REQUIRE(last.Get()==vs[4].Get());
+        REQUIRE(last.Get()==(expected ? expected : vs[4].Get()));
         float sys[152]{};
         sys[0]=sys[5]=sys[10]=sys[15]=sys[32]=sys[37]=sys[42]=sys[47]=1.f;
         const float pose[16]{2.f,0,0,0,0,2.f,0,0,0,0,.25f,.6f,0,0,0,1.f};
@@ -221,6 +235,7 @@ struct Rig {
         dc->UpdateSubresource(poses[0].Get(),0,nullptr,pose,0,0);
         dc->VSSetConstantBuffers(1,1,poses[0].GetAddressOf());
         dc->IASetInputLayout(layouts[0].Get());dc->VSSetShader(vs[0].Get(),nullptr,0);
+        dc->PSSetShader(ps.Get(),nullptr,0);
         dc->Begin(downstream.Get());dc->DrawIndexed(3,0,0);dc->End(downstream.Get());
         return true;
     }
@@ -245,6 +260,7 @@ struct Rig {
         REQUIRE(dc->GetData(downstream.Get(),&samples,sizeof(samples),0)==S_OK);
         return true;
     }
+#include "gpufx_mesh12_cutout.inc"
     bool Burst(bool shadow) {
         REQUIRE(Surface(shadow,false));
         for(UINT i=0;i<10;++i){Bind(1.f,i);dc->DrawIndexed(Count(i),0,0);}
@@ -354,6 +370,9 @@ int main(int argc,char** argv) {
             if(!rig.Run(shadow,shared,clear))return 3;
         for(bool shadow:{false,true})if(!rig.Burst(shadow))return 4;
         if(!rig.FreshInputs())return 5;
+        if(argc>2) {
+            if(std::strcmp(argv[2],"--cutouts") || !rig.Corpus())return 6;
+        }
     }
     std::puts("mesh12 ok");
     return 0;

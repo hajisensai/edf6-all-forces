@@ -1,0 +1,88 @@
+"""Run the optional mesh12 material fixture against an installed game.
+
+Use the repository's normal PYTHONPATH (pylib and tools). For example
+
+    python -B tests/gpufx_mesh12_inputs.py --game <EDF6-directory> --driver hardware
+
+The default build/gpufx_mesh12_test.exe runs the static checks without
+game data. This helper streams only the selected shader pairs into that
+same test process. It never extracts archive members to disk.
+"""
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+import struct
+import subprocess
+import sys
+
+from rootcpk import Game
+from shader_sgo import ShaderSgo
+
+
+TECHNIQUES = ('ZPass', 'ZPass_Skinning1', 'ZPass_Skinning2', 'ZPass_Skinning3', 'ZPass_Skinning4')
+TREAD = 'SND_BRDF_MECH_CATAPILLAR'
+MATERIALS = (
+    'SND_BRDF_CHARA_2COLORCHANGE_CLIP', 'SND_BRDF_CHARA_HAIR_CLIP', 'SND_BRDF_MAP_COMMON_CLIP',
+    'SND_BRDF_MAP_OBJECT_CLIP', 'SND_MAP_OBJECT_NOAO_CLIP', 'SND_BRDF_COMMON_SIMPLE_CLIP',
+    'SND_SPIDERFUR_CLIP', 'SND_BRDF_MAP_SIMPLE_CLIP', 'SND_MAP_SIMPLE_CLIP',
+    'SND_BRDF_E614GRANDMOTHER_GATEEFFECT', 'SND_BRDF_MAP_COMMON_CLIPOCC', 'SND_MAP_BUILD_SIMPLE_CLIP',
+    'SND_BRDF_CHARA_DECOY_DAMAGE_CLIP', 'SND_BRDF_CHARA_DECOY_DAMAGE_CLIPR',
+    'SND_CHARA_DECOY_DAMAGE_CLIP', TREAD, 'SND_MECH_CATAPILLAR',
+)
+DEFAULT_EXE = Path(__file__).resolve().parents[1] / 'build' / 'gpufx_mesh12_test.exe'
+
+
+def load_pairs(game: Game, material: str) -> dict[str, tuple[bytes, bytes]]:
+    document = ShaderSgo(game.read('SHADER/DX11', material + '.SGO'))
+    pairs = {}
+    for name in TECHNIQUES:
+        passes = [q for q in document.shaders if q.path[0] == name]
+        if not passes:
+            continue
+        if (len(passes) != 2 or [q.profile for q in passes] != ['vs_5_0', 'ps_5_0'] or
+                [q.path[1:] for q in passes] != [(0, 0), (0, 4)]):
+            raise ValueError(f'Unexpected shader slots in {material} {name}')
+        pairs[name] = (passes[0].data, passes[1].data)
+    return pairs
+
+
+def payload(install: Path, tread: bool) -> bytes:
+    game = Game(str(install), 'DX11.cpk')
+    opaque = load_pairs(game, 'TEST_SIMPLE')
+    data = [opaque[name][0] for name in TECHNIQUES] + [opaque['ZPass'][1]]
+    if [len(blob) for blob in data] != [3348, 3548, 3796, 3936, 4076, 452]:
+        raise ValueError('Unexpected depth program sizes')
+    if tread:
+        pairs = [load_pairs(game, TREAD)['ZPass_Skinning2']]
+    else:
+        pairs = [pair for material in MATERIALS for pair in load_pairs(game, material).values()]
+        if len(pairs) != 70:
+            raise ValueError(f'Unexpected cutout pair count {len(pairs)}')
+    data.append(struct.pack('<I', len(pairs)))
+    for vs, ps in pairs:
+        data.extend((struct.pack('<II', len(vs), len(ps)), vs, ps))
+    return b''.join(data)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--game', type=Path, required=True, help='Directory containing DX11.cpk')
+    parser.add_argument('--exe', type=Path, default=DEFAULT_EXE, help='Compiled gpufx_mesh12_test.exe')
+    parser.add_argument('--driver', choices=('warp', 'hardware', 'both'), default='warp')
+    parser.add_argument('--tread', action='store_true', help='Only the observed dual-weight V505 tread cutout')
+    args = parser.parse_args()
+    data = payload(args.game, args.tread)
+    for driver in (('warp', 'hardware') if args.driver == 'both' else (args.driver,)):
+        print(f'mesh12 {driver}, {1 if args.tread else 70} cutout pairs', flush=True)
+        result = subprocess.run([str(args.exe.resolve()), '--' + driver, '--cutouts'], input=data, check=False)
+        if result.returncode:
+            return result.returncode
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, KeyError) as error:
+        sys.exit(str(error))

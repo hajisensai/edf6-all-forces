@@ -36,7 +36,7 @@ struct Element {
     UINT bytes=0;
 };
 struct Layout {
-    Element position,weights,indices;
+    Element position,weights,indices,normal,binormal,tangent,uv,uv2;
     bool Valid(Kind kind,UINT stride) const noexcept;
     static Layout Read(const D3D11_INPUT_ELEMENT_DESC* elements,UINT count) noexcept;
 };
@@ -44,6 +44,7 @@ void TagVertex(ID3D11VertexShader* vs,const void* data,SIZE_T length) noexcept;
 void TagPixel(ID3D11PixelShader* ps,const void* data,SIZE_T length) noexcept;
 void TagLayout(ID3D11InputLayout* ia,const D3D11_INPUT_ELEMENT_DESC* elements,UINT count) noexcept;
 bool FieldLayout(ID3D11InputLayout* ia,UINT stride) noexcept;
+bool CutoutBound(ID3D11DeviceContext* dc) noexcept;
 
 // Only verified AnimationModel and terrain submissions can open
 // or extend a run. Pure queue appends have no depth writes. A ticket
@@ -71,6 +72,7 @@ struct Stats {
     UINT draws=0,indices=0,kinds=0,bytes=0,width=0,height=0,slice=0,changed11=0,changed12=0,different=0;
     UINT x=0,y=0,reference=0,candidate=0;
     std::uint64_t savedGeometry=0;
+    UINT clipped=0,textures=0;
     bool reusedCommands=false;
     bool executed=false,replayed=false,compared=false,copiedDepth=false,reusedDepth=false;
     bool Exact() const noexcept {
@@ -86,7 +88,7 @@ public:
     // Only one contiguous run of audited native LODs. Begin never
     // waits for a busy allocator. A false Capture leaves this draw to
     // the caller, who must End any earlier run before proceeding.
-    bool Begin(ID3D11DeviceContext* dc,bool proof,Stats& stats) noexcept;
+    bool Begin(ID3D11DeviceContext* dc,bool proof,Stats& stats,bool clip=false) noexcept;
     bool Capture(UINT count,Stats& stats) noexcept;
     // A successful proof Capture was drawn once by D3D11 on the real
     // surface. Native captures are consumed by this queue or reproduced
