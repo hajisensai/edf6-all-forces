@@ -26,11 +26,14 @@ def verify(test, dll, control, trial):
             (0x11B13D0, 0x11B1456, '052dbcb37ef3b7ea5afcf80e9164ef681f763c872a986e0d5962737bb2733562'),
             (0xDAB170, 0xDAB183, 'a3720879120c0835c1f94c9f743190c811979de7f5e8bea1a16c17162c59fd48'),
             (0xDABA20, 0xDABA2F, '5013d89f236a75e44014130fde7f1b06f8de113c35216c8ca2811bbc387a5337'),
+            (0xDF6A50, 0xDF6B12, 'fdffd5bbe152d59a10205f68f39c2ac5f3a42a51f68f6ee3f726233c2f2f888f'),
+            (0x11BAA10, 0x11BABE2, 'b72c3dd9dbe42e4d449a752b197f8620cd9c1c747ba165a082e4fa6feaf40cda'),
         ]:
             test.assertEqual(hashlib.sha256(c.string_at(image + start, end - start)).hexdigest(), digest)
         before, after = (_exercise(test, image, hkfile.Physics.read(raw).systems[0]) for raw in (control, trial))
         test.assertEqual(before['rays'], after['rays'])
         test.assertEqual(before['mass'], after['mass'])
+        test.assertEqual(before['impacts'], after['impacts'])
         test.assertEqual(before['buckets'][1:], after['buckets'][1:])
         test.assertEqual(after['buckets'][0] - before['buckets'][0], 512)
     finally:
@@ -42,11 +45,12 @@ def _exercise(test, image, system):
     cast = c.CFUNCTYPE(c.c_bool, ptr, c.c_uint, ptr, c.c_uint, ptr, ptr, ptr)(image + 0x1484C40)
     bucket = c.CFUNCTYPE(c.c_uint, ptr, ptr, ptr, ptr)(image + 0xED7130)
     mass = c.CFUNCTYPE(c.c_float, ptr)(image + 0x11B13D0)
+    impact = c.CFUNCTYPE(c.c_float, ptr, ptr, ptr)(image + 0x11BAA10)
     buf, addr = c.create_string_buffer, c.addressof
     vtable, world, wrapper, actor = buf(0x100), buf(0x180), buf(0x60), buf(0x110)
-    body, motion, fixed = buf(0xB0), buf(0x80), buf(0xB0)
+    body, motion = buf(2 * 0xB0), buf(2 * 0x80)
     quality, params, ctx = buf(14*0x30), buf(0xC0), buf(0x20)
-    src, target = ptr(addr(body)), ptr(addr(fixed))
+    src, target = ptr(addr(body)), ptr(addr(body) + 0xB0)
     # World read slots 16/31, single-element test arrays. 0x6E6016
     # uses this same mass getter when it applies the post-death impulse.
     for dest, off, value in [
@@ -56,11 +60,18 @@ def _exercise(test, image, system):
     ]:
         struct.pack_into('<Q', dest, off, value)
     struct.pack_into('<I', body, 0x54, 2)
-    struct.pack_into('<I', fixed, 0x54, 1)
+    struct.pack_into('<I', body, 0xB0 + 0x54, 1)
+    struct.pack_into('<I', body, 0xB0 + 0x80, 1)
     struct.pack_into('<B', body, 0x89, 13)
     struct.pack_into('<4f', params, 0x90, *([1024.] * 4))
     struct.pack_into('<4f', params, 0xB0, *([.01] * 4))
-    masses, buckets, rays = [], [], []
+    owner, event, count, contacts = ptr(addr(world)), buf(0x40), buf(4), buf(0x80)
+    struct.pack_into('<IIQ', event, 8, 0, 1, addr(count))
+    struct.pack_into('<f', motion, 0x0C, 1.)
+    struct.pack_into('<f', motion, 0x80 + 0x0C, 1.)
+    struct.pack_into('<f', contacts, 0x14, 1.)  # upward normal
+    struct.pack_into('<f', contacts, 0x40, 1.)  # point one metre along X
+    masses, buckets, rays, impacts = [], [], [], []
     for item in system.bodies:
         struct.pack_into('<f', body, 0x3C, item.value['collisionLookAheadDistance'].f32())
         bits = struct.unpack('<I', struct.pack('<f', 1. / item.mass))[0] >> 16
@@ -69,6 +80,16 @@ def _exercise(test, image, system):
         test.assertTrue(math.isclose(actual, item.mass, rel_tol=.01))
         masses.append((actual, item.filter_info, item.material_id))
         buckets.append(bucket(ctx, params, c.byref(src), c.byref(target)))
+        # 0x6EC4BD uses this impact score. Hold the manifold fixed and
+        # vary contact presence, impulse, approach direction and spin.
+        for n, vy, wz, impulse, expected in [(0, -20, 0, 10, 0), (1, -20, 0, 0, 0), (1, -20, 0, 10, 150),
+                                             (1, 20, 0, 10, 0), (1, -20, 2, 10, 135), (1, -20, -2, 10, 165)]:
+            struct.pack_into('<B', count, 3, n)
+            struct.pack_into('<f', motion, 0x64, vy)
+            struct.pack_into('<f', motion, 0x78, wz)
+            struct.pack_into('<f', event, 0x20, impulse)
+            impacts.append(impact(c.byref(owner), event, contacts))
+            test.assertEqual(impacts[-1], expected)
         for _, _, _, leaf in hkshape.instances(item.shape):
             radius, points, _ = hkshape.convex_hull(leaf)
             # Test both directions in each leaf's own frame. Start
@@ -97,4 +118,4 @@ def _exercise(test, image, system):
                         test.assertEqual(hit, not miss)
                         rays.append((hit, result[0], bytes(result)))
     test.assertEqual(len(rays), 58 * 3 * 2 * 2)
-    return dict(mass=masses, buckets=buckets, rays=rays)
+    return dict(mass=masses, buckets=buckets, rays=rays, impacts=impacts)
