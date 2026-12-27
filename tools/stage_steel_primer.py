@@ -1,7 +1,8 @@
 """Verify the installed Primer assets and build a temporary battle overlay.
 
 python -B tools/stage_steel_primer.py --mods "D:/.../Mods-AllForces"
-The CLI only prints the input/output hashes. The game-queue
+python -B tools/stage_steel_primer.py --capture build/steel-ref12
+The CLI prints hashes or matches slow sweeps to dead parts. The game-queue
 runner consumes stage(mods) and handles installation and restoration.
 """
 from __future__ import annotations
@@ -10,6 +11,7 @@ import argparse
 import hashlib
 import json
 import math
+import re
 from pathlib import Path
 
 import _paths  # noqa: F401
@@ -87,8 +89,81 @@ def hashes(mods: Path, files: dict[str, bytes]) -> dict[str, dict[str, str]]:
                    'candidate_sha256': hashlib.sha256(data).hexdigest()} for path, data in files.items()}
 
 
+def cast_evidence(lines, periods: set[int]) -> dict:
+    """Match retained full-cast peaks to actual dead parts.
+
+    Only the heaviest 16 jobs of all kinds per period are retained. Counts
+    here apply to those records, never to the entire simulation. A death
+    may precede the period in which its corpse generates a slow contact.
+    """
+    deaths, casts, owners, bounds = {}, {}, {}, {}
+    selected = False
+    for line in lines:
+        if '] PERF160 ' in line:
+            match = re.search(r'\bperiod=(\d+)\b', line)
+            selected = bool(match and int(match[1]) in periods)
+            continue
+        if '] PERF ' not in line:
+            continue
+        kind, _, raw = line.split('] PERF ', 1)[1].partition(' ')
+        if kind not in ('PRIMERDEATH', 'FULLCAST', 'CASTOWNER', 'CASTBOUNDS'):
+            continue
+        if not selected and kind != 'PRIMERDEATH':
+            continue
+        fields = dict(re.findall(r'(\w+)=(\S+)', raw))
+        if kind == 'PRIMERDEATH':
+            ids = fields['bodies'].split(',')
+            if len(ids) != 8 or fields['parts'] != '8':
+                continue
+            for part, body in enumerate(ids):
+                if not int(body, 16) or int(body, 16) & 0xffffff == 0xffffff:
+                    continue
+                key = fields['owner'], fields['mark'], body, part
+                deaths[key] = fields['kind'] if key not in deaths else None
+        else:
+            key = fields['begin'], fields['first_body']
+            target = {'FULLCAST': casts, 'CASTOWNER': owners, 'CASTBOUNDS': bounds}[kind]
+            if key in target:
+                raise ValueError(f'duplicate {kind} for {key}')
+            target[key] = fields
+    by_kind = {}
+    bodies = set()
+    longest = None
+    for key, row in casts.items():
+        owner = owners.get(key)
+        if not owner or row.get('valid') != '1' or owner['dead'] != '1' or row.get('owner_vt') != '17DB238':
+            continue
+        part = int(owner['part'])
+        identity = owner['owner'], owner['mark'], row['first_body'], part
+        creature = deaths.get(identity)
+        if not creature:
+            continue
+        bodies.add(identity)
+        by_kind[creature] = by_kind.get(creature, 0) + 1
+        ms = float(row['peak_ms'])
+        if longest is None or ms > longest['peak_ms']:
+            longest = dict(kind=creature, mark=int(owner['mark']), body=row['first_body'], part=part,
+                           source_quality=int(owner['source_quality']), quality=int(row['quality']),
+                           peak_ms=ms, speed=float(row['speed']), angular=float(row['angular']),
+                           aabb_before=bounds.get(key, {}).get('in'), aabb_after=bounds.get(key, {}).get('out'))
+    return dict(retained_full_casts=len(casts), owner_records=len(owners), matched_by_kind=by_kind,
+                distinct_matched_parts=len(bodies), longest_match=longest)
+
+
+def capture(folder: Path) -> dict:
+    report = json.loads((folder / 'budget160.json').read_text(encoding='utf-8'))
+    periods = {row['period'] for row in report['windows']}
+    if not periods:
+        raise ValueError('no complete measurement periods')
+    with (folder / 'vehiclecrew.log').open(encoding='utf-8', errors='replace') as log:
+        return cast_evidence(log, periods)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--mods', type=Path, required=True, help='active Mods or unmounted Mods-AllForces')
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument('--mods', type=Path, help='active Mods or unmounted Mods-AllForces')
+    action.add_argument('--capture', type=Path, help='completed Steel Tide benchmark folder')
     args = parser.parse_args()
-    print(json.dumps(hashes(args.mods, stage(args.mods)), indent=2))
+    output = capture(args.capture) if args.capture else hashes(args.mods, stage(args.mods))
+    print(json.dumps(output, indent=2))

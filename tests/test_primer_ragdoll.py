@@ -79,6 +79,29 @@ class Portable(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 vc.primer_ragdoll(sgo.write(258, obj), 'body', vc.V506_PROXY_LAYOUT)
 
+    def test_match_requires_generation_owner_mark_part_and_death(self):
+        death = '[] PERF PRIMERDEATH owner=01234567 mark=7012 kind=centipede parts=8 bodies=300023F,2,3,4,5,6,7,8'
+        cast = ('[] PERF FULLCAST begin=9200 first_body=300023F valid=1 owner_vt=17DB238 quality=13 '
+                'speed=88.32 angular=51.68 peak_ms=72.0586')
+        owner = ('[] PERF CASTOWNER begin=9200 first_body=300023F owner=01234567 mark=7012 '
+                 'dead=1 part=0 source_quality=7')
+        box = '[] PERF CASTBOUNDS begin=9200 first_body=300023F in=3,4,5 out=4,5,6'
+        lines = [death, '[] PERF160 period=8', cast, owner, box]
+        got = stage.cast_evidence(lines, {8})
+        self.assertEqual(got['matched_by_kind'], {'centipede': 1})
+        self.assertEqual(got['longest_match']['aabb_after'], '4,5,6')
+        self.assertEqual(got['longest_match']['peak_ms'], 72.0586)
+        self.assertEqual(stage.cast_evidence(lines, {9})['retained_full_casts'], 0)
+        for before, after in [('dead=1', 'dead=0'), ('part=0', 'part=2'), ('mark=7012', 'mark=7013'),
+                              ('owner=01234567', 'owner=99999999'), ('300023F', '400023F')]:
+            with self.subTest(before=before):
+                changed = [death, lines[1], cast.replace(before, after), owner.replace(before, after)]
+                self.assertIsNone(stage.cast_evidence(changed, {8})['longest_match'])
+        self.assertIsNone(stage.cast_evidence([death, *lines], {8})['longest_match'])
+        self.assertIsNone(stage.cast_evidence(lines[:3], {8})['longest_match'])
+        with self.assertRaisesRegex(ValueError, 'duplicate FULLCAST'):
+            stage.cast_evidence([*lines, cast], {8})
+
     def test_overlay_only_changes_the_embedded_mapping(self):
         jet = vc.JETS['edf6tr_centipede_mission']
         obj = {'xgs_scene_object_class': 'Vehicle506_Helicopter', 'mission_setup': [[], [jet.mark]],

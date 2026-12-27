@@ -211,6 +211,17 @@ assert binary[0xE3E7B0:0xE3E7CB] == bytes.fromhex('66413bca741effc04123c18bd048c
 assert binary[0xE3E7D9:0xE3E7E1] == bytes.fromhex('498d40084803c2c3')
 assert binary[0xEC6515:0xEC6531] == bytes.fromhex('498b4e78440fb6c741c0e8054533ff4c8975784885c9743380791813')
 checked += 1
+# Vehicle506 is only one native class. The 506 reads its speed gain
+# marker, writes HP/death, then finds a particular 0xC0-byte ragdoll
+# record via the wrapper, whose +F0 field contains the full body ID.
+col = struct.unpack_from('<Q', binary, 0x17DB238 - 8)[0] - pe.OPTIONAL_HEADER.ImageBase
+td = struct.unpack_from('<I', binary, col + 12)[0]
+assert binary[td + 16:td + 96].partition(b'\0')[0] == b'.?AVVehicle506_Helicopter@@'
+assert binary[0x653317:0x65331F] == bytes.fromhex('f30f10832c160000')
+assert binary[0x632A2F:0x632A45] == bytes.fromhex('f30f1183f802000080bbe802000000c683e802000001')
+assert binary[0x629AEB:0x629AF2] == bytes.fromhex('493bb6a8130000')
+assert binary[0x650128:0x650148] == bytes.fromhex('488d144048c1e20648039198130000488b5250488b82000100008b92f0000000')
+assert binary[0x6ED43F:0x6ED452] == bytes.fromhex('488b43404883c1184c8b11440fb680cc000000')
 # Motion properties are separate from the quality library. Recover
 # the iteration limit and both speed caps plus the packed 24-byte AABB.
 assert binary[0xEC1B9C:0xEC1BB4] == bytes.fromhex('498b4708488b9028090000410fb74558486bc870488b5240')
