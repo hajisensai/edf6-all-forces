@@ -20,30 +20,31 @@ import build_vm as rc
 ROOT = Path(rc.ROOT)
 BINARIES = ('Mods/Plugins/EDF6VehicleCrew.dll', 'Mods/Plugins/EDF6AutoTurret.dll',
             'tools/EDF6Autopilot.dll', 'rip_sampler.exe')
+STEEL_BINARIES = BINARIES + ('tools/EDF6LandBattleship.dll', 'EDF6VehicleCrew.map')
 CAPTURE = ('run.json', 'vehiclecrew.log', 'cpu.txt', 'gpu.csv', 'stacks.txt')
 REPORTS = ('combat.json', 'budget170.json', 'summary.md', 'stacks.md')
 q = shlex.quote
 
 
-def binary_hashes(lines):
+def binary_hashes(lines, binaries=BINARIES):
     result = {}
     for line in lines.splitlines():
         match = re.fullmatch(r'([a-f0-9]{64}) [ *]build/(.+)', line)
-        if match and match[2] in BINARIES:
+        if match and match[2] in binaries:
             result[match[2]] = match[1]
-    if set(result) != set(BINARIES):
+    if set(result) != set(binaries):
         raise RuntimeError('Incomplete build checksums')
     return result
 
 
-def publish(build, expected, fetch):
+def publish(build, expected, fetch, binaries=BINARIES):
     """Recheck every local artifact. Do not publish any transfer until the whole set verifies."""
     def matches(path, checksum):
         if not path.is_file():
             return False
         with path.open('rb') as file:
             return hashlib.file_digest(file, 'sha256').hexdigest() == checksum
-    changed = [path for path in BINARIES if not matches(build / path, expected[path])]
+    changed = [path for path in binaries if not matches(build / path, expected[path])]
     if changed:
         with tempfile.TemporaryDirectory(dir=build) as tmp:
             fetch(changed, tmp)
@@ -83,8 +84,9 @@ def leased(cfg, name):
         call('release', check=True)
 
 
-def execute(args, run_samples):
+def execute(args, run_samples, *, steel=False):
     """A dedicated incremental worktree. The build, map cache and reports all stay off the tracked tree."""
+    binaries = STEEL_BINARIES if steel else BINARIES
     config = args.pve_config or ROOT / 'build' / 'pve-combat.json'
     if not config.is_file() and not args.pve_config:
         config = Path(rc.CONFIG)
@@ -128,10 +130,11 @@ def execute(args, run_samples):
                            f'else git -C {q(repo)} worktree add -q --detach {q(wt)} {revision}; fi', check=True)
             configure = ('EDF6_CONFIGURE_ONLY=1 cmd //d //c build.cmd "-DEDF6_GAME_DIR=$EDF6_DIR" '
                          '"-DEDF6_NATIVE_DLL=$EDF6_DIR/EDF.dll"')
+            extra = ' EDF6LandBattleship' if steel else ''
             compile_cmd = (f'cmd //d //c "call tools\\\\msvc-x64-env.cmd && cmake --build build -j {jobs} '
-                           ' --target EDF6VehicleCrew EDF6AutoTurret EDF6Autopilot rip_sampler edf6cmpl"')
+                           f' --target EDF6VehicleCrew EDF6AutoTurret EDF6Autopilot rip_sampler edf6cmpl{extra}"')
             print(f'PVE {revision[:10]} -j{jobs}', flush=True)
-            checks = ' '.join('build/' + path for path in BINARIES)
+            checks = ' '.join('build/' + path for path in binaries)
             result = remote(f'test "$(git rev-parse HEAD)" = {revision} && git diff --quiet HEAD -- '
                             '|| { echo "PVE checkout differs"; exit 1; }; '
                             f'mkdir -p build && ( {configure} && {compile_cmd} ) >build/combat-build.log 2>&1 '
@@ -140,16 +143,16 @@ def execute(args, run_samples):
             output = result.stdout.decode('utf8', errors='replace')
             print('\n'.join(line for line in output.splitlines() if not re.match(r'^[a-f0-9]{64} ', line)), flush=True)
             result.check_returncode()
-            expected = binary_hashes(output)
-            if not assets.is_dir():
+            expected = binary_hashes(output, binaries)
+            if not steel and not assets.is_dir():
                 folder = f'build/combat-range-{key}'
                 remote(f'test -f {folder}/manifest.json || python tools/combat_bench.py --prepare-range {folder}')
                 with tempfile.TemporaryDirectory(dir=build) as tmp:
                     subprocess.run(['scp', '-q', '-r', *rc.SSH_OPTS, f'{vm}:{wt}/{folder}', tmp], check=True)
                     (Path(tmp) / assets.name).rename(assets)
-            changed = publish(build, expected, lambda paths, tmp: transfer(*(f'{vm}:{wt}/build/{path}' for path in paths), tmp))
-            print(f'PVE ready in {time.monotonic()-started:.2f}s, transferred {len(changed)}/{len(BINARIES)} files', flush=True)
-            if args.dry_run:
+            changed = publish(build, expected, lambda paths, tmp: transfer(*(f'{vm}:{wt}/build/{path}' for path in paths), tmp), binaries)
+            print(f'PVE ready in {time.monotonic()-started:.2f}s, transferred {len(changed)}/{len(binaries)} files', flush=True)
+            if steel or args.dry_run:
                 return 0
             # One lease, one verified set of files. Collect each sample in a
             # fresh game process and isolate the remote reports by run ID.

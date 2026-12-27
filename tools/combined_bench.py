@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import re
+import shutil
 from pathlib import Path
 import time
 
@@ -487,6 +488,8 @@ def main():
     parser.add_argument('--seconds', type=int, default=150)
     parser.add_argument('--stacks', type=int, default=0)
     parser.add_argument('--ini', action='append', default=[])
+    parser.add_argument('--pve', action='store_true', help='build and verify all Steel Tide plugins on PVE before taking the game lease')
+    parser.add_argument('--pve-config', type=Path, help='project remote-check.json override')
     parser.add_argument('--crew-build', type=Path, help='compare a saved EDF6VehicleCrew.dll against the same companion plugins')
     parser.add_argument('--presentmon', help='Optional path to a local PresentMon executable for this game PID')
     parser.add_argument('--memory-map', action='store_true', help='capture commitment breakdown before and after the clean sample')
@@ -513,6 +516,11 @@ def main():
             for value in values:
                 args.ini.remove(value)
         args.ini.extend(('PerfMsaa=' + str(args.msaa), 'FrameRateFlip=0', 'FrameD3D12=0'))
+    if args.pve:
+        if args.crew_build or args.out.exists():
+            parser.error('--pve requires a new output directory and supplies its own crew build')
+        import combat_remote
+        combat_remote.execute(args, None, steel=True)
     crew = (args.crew_build or Path(perfrun.DEFAULT_DLL)).resolve()
     if crew.name != 'EDF6VehicleCrew.dll' or not crew.is_file():
         parser.error('Expected an existing EDF6VehicleCrew.dll')
@@ -523,6 +531,20 @@ def main():
     out.mkdir(parents=True, exist_ok=False)
     game = gamedir.find_or_dev()
     build = Path(perfrun.ROOT) / 'build'
+    # Mounting moves Mods-AllForces to Mods. A comparison requested by
+    # installed DLL path must still use exactly the originally selected bytes.
+    symbols = perfrun.keep_symbols(str(crew), str(out))
+    if args.crew_build or args.stacks:
+        saved = out / 'symbols' / crew.name
+        saved.parent.mkdir(exist_ok=True)
+        if not symbols:
+            shutil.copy2(crew, saved)
+        if digest(saved) != digest(crew):
+            raise RuntimeError('crew build changed while taking the snapshot')
+        if crew == Path(perfrun.DEFAULT_DLL).resolve() and (build / 'EDF6VehicleCrew.map').is_file():
+            shutil.copy2(build / 'EDF6VehicleCrew.map', saved.with_suffix('.map'))
+        crew = saved
+        symbols = str(saved)
     drive.BELOW_NORMAL = False
     launch_wait = round(perfrun.wait_quiet(), 1)  # outside the game lease and before the mission starts
     with gamelease.lease(game, 'Steel Tide 160Hz'), drive.test_mount(game):
@@ -571,7 +593,7 @@ def main():
                      content_sha256=hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest(),
                      mission_sha256=hashlib.sha256(files[ca.SCRIPT]).hexdigest(),
                      points_sha256=hashlib.sha256(files[ca.POINTS]).hexdigest(),
-                     dll=perfrun.keep_symbols(str(crew), str(out)), ini=args.ini,
+                     dll=symbols, ini=args.ini,
                      map_rebuilt=rebuild, map_sha256=hashlib.sha256(mission_map).hexdigest(),
                      installed_map_sha256=hashlib.sha256(installed_map).hexdigest(),
                      plugins={dest: digest(Path(src)) for src, _, dest in (item.partition('=') for item in place)

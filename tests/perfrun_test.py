@@ -1229,6 +1229,16 @@ def combat_capture() -> None:
     import combat_bench as cb
     import combat_remote as remote
     import hashlib
+    steel = {name: name.encode() for name in remote.STEEL_BINARIES}
+    entries = [f'{hashlib.sha256(blob).hexdigest()}  build/{name}' for name, blob in steel.items()]
+    check(set(remote.binary_hashes(chr(10).join(entries), remote.STEEL_BINARIES)) == set(steel),
+          'PVE steel includes the fleet plugin and linker map')
+    try:
+        remote.binary_hashes(chr(10).join(entries[:-2]), remote.STEEL_BINARIES)
+    except RuntimeError:
+        pass
+    else:
+        check(False, 'PVE steel requires the fleet plugin and matching linker map')
     payload = {name: name.encode() for name in remote.BINARIES}
     hashes = remote.binary_hashes('\n'.join(f'{hashlib.sha256(b).hexdigest()}  build/{name}' for name, b in payload.items()))
     with tempfile.TemporaryDirectory() as folder:
