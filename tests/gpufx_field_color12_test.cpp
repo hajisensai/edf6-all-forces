@@ -364,7 +364,7 @@ struct Fixture {
             Stats proof{};
             if(!comparison.Run(dc.Get(),6,proof,true) || proof.sharedTargets || !proof.original || !Bound() ||
                proof.compared!=expected.size() || proof.Invalid() || proof.differentBytes ||
-               proof.privateBytes || proof.replayBytes || (z==1.f && proof.liveSamples!=covered) ||
+               proof.privateBytes || proof.replayBytes || proof.samples!=proof.liveSamples || (z==1.f && proof.liveSamples!=covered) ||
                (z==1.f && !proof.coverage)) {
                 std::printf("proof refused %s %08lX mask=%X diff=%llu covered=%llu\n",
                             proof.reason ? proof.reason : "mismatch",proof.status,proof.differentMask,

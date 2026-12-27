@@ -278,6 +278,17 @@ struct Renderer::State {
     ComPtr<ID3D12Fence> ready,done;
     ComPtr<ID3D12QueryHeap> query;
     ComPtr<ID3D12Resource> readSamples,trace;
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT initial{},initialDSV{};
+    bool captureDepth=false;
+    void InitialDepth(ID3D12GraphicsCommandList* cmd,ID3D12Resource* from,
+                      D3D12_PLACED_SUBRESOURCE_FOOTPRINT offset) noexcept {
+        D3D12_TEXTURE_COPY_LOCATION dst{},src{};
+        dst.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        dst.pResource=trace.Get();dst.PlacedFootprint=offset;
+        src.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        src.pResource=from;
+        cmd->CopyTextureRegion(&dst,0,0,0,&src,nullptr);
+    }
     ComPtr<ID3D11Fence> ready11,done11;
     ComPtr<ID3D12RootSignature> root;
     ComPtr<ID3D12PipelineState> pso;
@@ -559,7 +570,12 @@ struct Renderer::State {
         if(z.gpu) {
             change(z.gpu.Get(),common,src);change(depth.Get(),common,dst);
             list->CopyResource(depth.Get(),z.gpu.Get());
-            change(depth.Get(),dst,write);
+            if(captureDepth) {
+                InitialDepth(list,z.gpu.Get(),initial);
+                change(depth.Get(),dst,src);
+                InitialDepth(list,depth.Get(),initialDSV);
+                change(depth.Get(),src,write);
+            } else change(depth.Get(),dst,write);
         } else change(depth.Get(),common,write);
         change(atlas.gpu.Get(),common,src);change(geometry.Get(),common,dst);
         D3D12_TEXTURE_COPY_LOCATION from{},to{};
@@ -651,8 +667,29 @@ struct Renderer::State {
         ComPtr<ID3D11Texture2D> targets[8],priorDepth;
         ComPtr<ID3D11RenderTargetView> views[7];
         ComPtr<ID3D11DepthStencilView> dsv;
-        ComPtr<ID3D11Query> privateQuery,liveQuery;
+        ComPtr<ID3D11Query> privateQuery,liveQuery,sharedQuery;
+        ComPtr<ID3D11Texture2D> sharedDepth,pre[3];
+        ComPtr<ID3D11DepthStencilView> sharedView;
     };
+    bool DepthClones(const Bindings& frame,Reference& r,const D3D11_DEPTH_STENCIL_VIEW_DESC& view) noexcept {
+        D3D11_TEXTURE2D_DESC d{};frame.depth->GetDesc(&d);
+        const UINT original=d.MiscFlags;
+        d.MiscFlags=post12::kSharedFlags;
+        D3D11_QUERY_DESC q{};q.Query=D3D11_QUERY_OCCLUSION;
+        if(!Check(graphics->CreateQuery(&q,&r.sharedQuery),"terrain shared samples") ||
+           !Check(graphics->CreateTexture2D(&d,nullptr,&r.sharedDepth),"terrain shared clone") ||
+           !Check(graphics->CreateDepthStencilView(r.sharedDepth.Get(),&view,&r.sharedView),"terrain shared DSV") ||
+           !post12::AttachShared(r.sharedDepth.Get()))return Check(E_FAIL,"terrain shared D32");
+        context->CopyResource(r.sharedDepth.Get(),frame.depth.Get());
+        Log("FIELDCOLOR12 depthLayout tex=%u view=%u misc=%X/%X bind=%X samples=%u quality=%u",
+            UINT(d.Format),UINT(view.Format),original,d.MiscFlags,d.BindFlags,d.SampleDesc.Count,d.SampleDesc.Quality);
+        d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        d.MiscFlags=d.BindFlags=0;
+        for(auto& output:r.pre)if(!Check(graphics->CreateTexture2D(&d,nullptr,&output),"terrain D32 snapshot"))return false;
+        context->CopyResource(r.pre[0].Get(),r.targets[7].Get());
+        context->CopyResource(r.pre[1].Get(),r.sharedDepth.Get());
+        return true;
+    }
     bool Replay11(const Bindings& frame,Reference& reference) noexcept {
         D3D11_QUERY_DESC q{};q.Query=D3D11_QUERY_OCCLUSION;
         if(!Check(graphics->CreateQuery(&q,&reference.privateQuery),"terrain private query") ||
@@ -683,6 +720,7 @@ struct Renderer::State {
                     if(!Check(graphics->CreateDepthStencilView(texture,&zview,&reference.dsv),"terrain clone DSV") ||
                        !Check(graphics->CreateTexture2D(&d,nullptr,&reference.priorDepth),"terrain initial D32"))return false;
                     context->CopyResource(reference.priorDepth.Get(),src);
+                    if(captureDepth && !DepthClones(frame,reference,zview))return false;
                 }
             }
         }
@@ -690,11 +728,24 @@ struct Renderer::State {
             context->OMSetRenderTargetsAndUnorderedAccessViews(7,targets,dsv,7,
                 D3D11_KEEP_UNORDERED_ACCESS_VIEWS,nullptr,nullptr);
         };
+        if(captureDepth) {
+            set(dest,reference.sharedView.Get());
+            context->Begin(reference.sharedQuery.Get());
+            context->DrawIndexed(frame.count,0,0);
+            context->End(reference.sharedQuery.Get());
+            set(original,originalDepth.Get());
+            Scope reset(context.Get(),isolated.Get());
+            for(UINT i=0;i<7;++i)context->CopyResource(reference.targets[i].Get(),frame.target[i].Get());
+        }
         set(dest,reference.dsv.Get());
         context->Begin(reference.privateQuery.Get());
         context->DrawIndexed(frame.count,0,0);
         context->End(reference.privateQuery.Get());
         set(original,originalDepth.Get());
+        if(captureDepth) {
+            Scope copy(context.Get(),isolated.Get());
+            context->CopyResource(reference.pre[2].Get(),frame.depth.Get());
+        }
         return true;
     }
     struct Map {
@@ -775,9 +826,9 @@ struct Renderer::State {
         D3D11_TEXTURE2D_DESC d{};bridge.host->GetDesc(&d);
         d.BindFlags=d.MiscFlags=0;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         ID3D11Texture2D* src[]={depthSlot ? frame.depth.Get() : frame.target[i].Get(),
-                                ref.targets[i].Get(),bridge.host.Get(),ref.priorDepth.Get()};
-        Map mapped[4];
-        const UINT count=depthSlot ? 4u : 3u;
+                                ref.targets[i].Get(),bridge.host.Get(),ref.priorDepth.Get(),ref.sharedDepth.Get()};
+        Map mapped[8];
+        const UINT count=depthSlot ? (captureDepth ? 5u : 4u) : 3u;
         for(UINT j=0;j<count;++j) {
             if(!Check(graphics->CreateTexture2D(&d,nullptr,&mapped[j].staging),"terrain replay staging"))return false;
             context->CopyResource(mapped[j].staging.Get(),src[j]);
@@ -788,13 +839,33 @@ struct Renderer::State {
             mapped[j].ctx=context.Get();
             if(mapped[j].data.RowPitch<rowBytes)return Check(E_FAIL,"terrain replay pitch");
         }
-        Difference game12,game11,private12;
+        Difference game12,game11,private12,initialDelta,initialDevice,shared11,pre11[3];
+        if(depthSlot && captureDepth)for(UINT j=0;j<3;++j) {
+            auto& item=mapped[5+j];
+            item.staging=ref.pre[j];
+            if(!Check(context->Map(item.staging.Get(),0,D3D11_MAP_READ,0,&item.data),"terrain pre-D32 map"))return false;
+            item.ctx=context.Get();
+            if(item.data.RowPitch<rowBytes)return Check(E_FAIL,"terrain pre-D32 pitch");
+        }
+        void* start=nullptr;
+        if(depthSlot && captureDepth) {
+            D3D12_RANGE range{SIZE_T(initial.Offset),SIZE_T(initialDSV.Offset)+SIZE_T(initialDSV.Footprint.RowPitch)*rows};
+            if(!Check(trace->Map(0,&range,&start),"terrain initial depth map"))return false;
+        }
         UINT writes[3]{};
         for(UINT y=0;y<rows;++y) {
             const auto* live=mapped[0].Row(y);
             const auto* copy=mapped[1].Row(y);
             const auto* gpu=mapped[2].Row(y);
             const auto* before=depthSlot ? mapped[3].Row(y) : nullptr;
+            if(start) {
+                const auto* row=static_cast<const Byte*>(start)+initial.Offset+SIZE_T(y)*initial.Footprint.RowPitch;
+                initialDelta.CompareRow(before,row,before,stride,UINT(rowBytes),y);
+                const auto* initial12=static_cast<const Byte*>(start)+initialDSV.Offset+SIZE_T(y)*initialDSV.Footprint.RowPitch;
+                initialDevice.CompareRow(before,initial12,before,stride,UINT(rowBytes),y);
+                for(UINT j=0;j<3;++j)pre11[j].CompareRow(before,mapped[5+j].Row(y),before,stride,UINT(rowBytes),y);
+                shared11.CompareRow(copy,mapped[4].Row(y),before,stride,UINT(rowBytes),y);
+            }
             game12.CompareRow(live,gpu,before,stride,UINT(rowBytes),y);
             game11.CompareRow(live,copy,before,stride,UINT(rowBytes),y);
             if(game11.bytes || game12.bytes)private12.CompareRow(copy,gpu,before,stride,UINT(rowBytes),y);
@@ -805,6 +876,22 @@ struct Renderer::State {
             }
         }
         const UINT format=depthSlot ? UINT(DXGI_FORMAT_D32_FLOAT) : UINT(key.output[i]);
+        if(start) {
+            D3D12_RANGE empty{};
+            trace->Unmap(0,&empty);
+            if(initialDelta.bytes || initialDevice.bytes)stats.inputs|=1u<<10;
+            if(pre11[0].bytes || pre11[1].bytes || pre11[2].bytes)stats.inputs|=1u<<11;
+            if(shared11.bytes)stats.inputs|=1u<<12;
+            initialDelta.Report("input12",i,format);
+            initialDevice.Report("privateDSV12",i,format);
+            pre11[0].Report("input11",i,format);
+            pre11[1].Report("inputShared11",i,format);
+            pre11[2].Report("liveBefore11",i,format);
+            shared11.Report("sharedVsPrivate11",i,format);
+            Log("FIELDCOLOR12 initial bytes=%llu input12=%llu dsv12=%llu private11=%llu shared11=%llu beforeDraw=%llu "
+                "outputSharedVsPrivate=%llu",rowBytes*rows,initialDelta.bytes,initialDevice.bytes,
+                pre11[0].bytes,pre11[1].bytes,pre11[2].bytes,shared11.bytes);
+        }
         if(depthSlot)Log("FIELDCOLOR12 depth writes live=%u private11=%u private12=%u",writes[0],writes[1],writes[2]);
         game12.Report("game12",i,format);
         game11.Report("game11",i,format);
@@ -822,7 +909,24 @@ struct Renderer::State {
         const auto hr=context->GetData(q,&samples,sizeof(samples),0);
         return hr==S_OK || Check(FAILED(hr) ? hr : E_PENDING,"terrain replay samples");
     }
-    bool TraceSpace(UINT bytes) noexcept {
+    bool TraceSpace(UINT64 bytes) noexcept {
+        // An optional copy from the first GPU operand checks the exact
+        // depth input without adding any transition to the DSV.
+        wchar_t flag[2]{};
+        captureDepth=z.gpu && GetEnvironmentVariableW(L"EDF6_FIELD_COLOR12_TRACE_Z",flag,2)==1 && flag[0]==L'1';
+        if(captureDepth) {
+            const auto d=z.gpu->GetDesc();
+            UINT rows=0;UINT64 width=0;
+            device->GetCopyableFootprints(&d,0,1,bytes,&initial,&rows,&width,nullptr);
+            if(width!=4ull*key.width || rows!=key.height || initial.Offset<bytes)
+                return Check(E_FAIL,"terrain initial footprint");
+            bytes=(initial.Offset+UINT64(initial.Footprint.RowPitch)*rows+511)&~UINT64(511);
+            const auto dsvDesc=depth->GetDesc();
+            device->GetCopyableFootprints(&dsvDesc,0,1,bytes,&initialDSV,&rows,&width,nullptr);
+            if(width!=4ull*key.width || rows!=key.height || initialDSV.Offset<bytes)
+                return Check(E_FAIL,"terrain DSV footprint");
+            bytes=initialDSV.Offset+UINT64(initialDSV.Footprint.RowPitch)*rows;
+        }
         if(trace && trace->GetDesc().Width>=bytes)return true;
         trace.Reset();
         D3D12_RESOURCE_DESC d{};
@@ -862,7 +966,7 @@ struct Renderer::State {
             if(!same)stats.inputs|=1u<<i;
             Log("FIELDCOLOR12 input name=%s bytes=%u offset=%u hash=%08X same=%d",
                 names[i],data.bytes,data.begin,signature,same ? 1 : 0);
-            if(stats.differentMask && (i==2 || i==3 || i==5)) {
+            if((stats.Invalid() || stats.samples==614) && (i==2 || i==3 || i==5)) {
                 const UINT rows=i==2 ? 12u : i==3 ? 4u : 7u;
                 for(UINT j=0;j<rows && (j+1)*16<=data.bytes;++j) {
                     UINT u[4]{};float v[4]{};
@@ -876,7 +980,7 @@ struct Renderer::State {
         return true;
     }
     bool Verify(const Bindings& frame,Stats& stats,bool findCoverage,UINT64 wanted) noexcept {
-        bool ok=!findCoverage || QueryResult(stats);
+        bool ok=QueryResult(stats);
         const bool empty=findCoverage && (!stats.samples || (wanted && stats.samples!=wanted));
         if(ok && !empty) {
             Scope restore(context.Get(),isolated.Get());
@@ -894,25 +998,26 @@ struct Renderer::State {
         if(!measured)return ok;
         Scope restore(context.Get(),isolated.Get());
         for(UINT i=0;i<8;++i)if(!CompareSlot(frame,ref,i,stats))return false;
+        if(captureDepth && !Samples(ref.sharedQuery.Get(),stats.sharedSamples))return false;
         if(!Samples(ref.privateQuery.Get(),stats.privateSamples) || !Samples(ref.liveQuery.Get(),stats.liveSamples) ||
            !Inputs(frame,stats))return false;
+        if(captureDepth && stats.sharedSamples!=stats.privateSamples)stats.inputs|=1u<<13;
         Log("FIELDCOLOR12 replay ps=%08X count=%u samples11=%llu samplesPrivate11=%llu samples12=%llu "
-            "game12=%02X/%llu game11=%02X/%llu private12=%02X/%llu inputs=%03X",
+            "game12=%02X/%llu game11=%02X/%llu private12=%02X/%llu inputs=%03X sharedSamples=%llu",
             stats.program,stats.indices,stats.liveSamples,stats.privateSamples,stats.samples,
             stats.differentMask,stats.differentBytes,stats.privateMask,stats.privateBytes,
-            stats.replayMask,stats.replayBytes,stats.inputs);
+            stats.replayMask,stats.replayBytes,stats.inputs,stats.sharedSamples);
         return true;
     }
-    bool Execute(const Bindings& frame,Stats& stats,bool verify,bool findCoverage) noexcept {
+    bool Execute(const Bindings& frame,Stats& stats,bool verify) noexcept {
         if(done->GetCompletedValue()==UINT64_MAX || FAILED(device->GetDeviceRemovedReason()) ||
            FAILED(graphics->GetDeviceRemovedReason()))return Check(DXGI_ERROR_DEVICE_REMOVED,"terrain device");
         auto& slot=slots[serial%kSlots];
         if(done->GetCompletedValue()<slot.complete || !Capacity(frame.rows)) {
             stats.reason="terrain in flight";return false;
         }
-        if((verify && !TraceSpace(frame.rows*kPitch)) ||
-           (findCoverage && !QueryResources()) || !Descriptors(slot,frame) ||
-           !Record(slot,frame,findCoverage))return false;
+        if((verify && (!TraceSpace(frame.rows*kPitch) || !QueryResources())) ||
+           !Descriptors(slot,frame) || !Record(slot,frame,verify))return false;
         Scope restore(context.Get(),isolated.Get());
         for(UINT i=0;i<7;++i)if(colours[i].host)context->CopyResource(colours[i].host.Get(),frame.target[i].Get());
         if(z.host)context->CopyResource(z.host.Get(),frame.depth.Get());
@@ -953,6 +1058,11 @@ void Renderer::Reset() noexcept {state_.reset();}
 bool Renderer::Run(ID3D11DeviceContext* c,UINT indices,Stats& stats,bool verify,bool findCoverage,UINT64 wanted) noexcept {
     stats={};
     if(findCoverage && !verify){stats.reason="coverage requires isolated targets";return false;}
+#if defined(EDF6VehicleCrew_EXPORTS)
+    // The hardware comparison is still investigating live DSV coherency.
+    // Until resolved only the isolated probe may run in the game.
+    if(!verify){stats.reason="terrain colour verification only";return false;}
+#endif
     Bindings frame;
     if(const char* why=frame.Capture(c,indices)){stats.reason=why;return false;}
     if(state_ && (state_->owner.Get()!=c || !state_->Same(frame,verify))) {
@@ -971,7 +1081,7 @@ bool Renderer::Run(ID3D11DeviceContext* c,UINT indices,Stats& stats,bool verify,
             }
         } catch(...) {Reset();stats.reason="terrain memory";return false;}
     }
-    if(!state_->fault && state_->Execute(frame,stats,verify,findCoverage) &&
+    if(!state_->fault && state_->Execute(frame,stats,verify) &&
        (!verify || state_->Verify(frame,stats,findCoverage,wanted)))return true;
     if(!stats.reason)stats.reason=state_->fault;
     stats.status=state_->error;
@@ -1026,7 +1136,7 @@ bool OriginalCompared(ID3D11DeviceContext* c,UINT count,const unsigned char* sel
     Stats stats{};
     Renderer comparison;
     if(probe)probe(c,count,self);
-    const bool complete=comparison.Run(c,count,stats,true,selected.scan,selected.focus ? 614u : 0u);
+    const bool complete=comparison.Run(c,count,stats,true,selected.scan && !selected.sweep,selected.focus ? 614u : 0u);
     if(selected.focus && complete && stats.samples!=614) {
         Log("FIELDCOLOR12 search draw=%llu elapsedMs=%llu ps=%08X count=%u attempt=%u passed=%llu",
             draw,elapsed,stats.program,count,attempts,stats.samples);

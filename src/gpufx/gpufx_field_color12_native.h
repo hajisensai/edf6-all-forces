@@ -11,10 +11,11 @@ struct Stats {
     UINT sharedTargets=0,sharedTextures=0,availableTargets=0;
     UINT privateMask=0,replayMask=0,inputs=0;
     UINT64 privateBytes=0,replayBytes=0,privateSamples=0,liveSamples=0;
+    UINT64 sharedSamples=0;
     bool original=false;
     bool Invalid() const noexcept {
         return differentMask || privateMask || replayMask || inputs ||
-               (compared && (privateSamples!=liveSamples || (samples && samples!=liveSamples)));
+               (compared && (privateSamples!=liveSamples || samples!=liveSamples));
     }
 };
 // EDF6_FIELD_COLOR12_COMPARE accepts a one-based draw ordinal or
