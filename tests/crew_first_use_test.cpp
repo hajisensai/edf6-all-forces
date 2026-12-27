@@ -278,6 +278,29 @@ int main(){
     using namespace crew;
     image=static_cast<unsigned char*>(VirtualAlloc(nullptr,0x2200000,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
     if(!image)return 2;
+    {
+        Setup();
+        static unsigned char vehicles[385][0x400]{};
+        State* initial=nullptr;
+        for(int i=0;i<385;++i) {
+            Put<void*>(vehicles[i],kSelfCtrl,testCtrl);
+            auto* tracked=StateFor(vehicles[i],5000);
+            if(!tracked){Check(false,"all simultaneous vehicles are tracked");return 1;}
+            if(!i)initial=tracked;
+            tracked->ownTeam=i+1;
+        }
+        bool matched=initial==FindState(vehicles[0]);
+        for(int i=0;i<385;++i) {
+            auto* tracked=FindState(vehicles[i]);
+            matched=matched && tracked && tracked->ownTeam==i+1;
+        }
+        Check(matched,"multiple pages preserve every live seat and pointer");
+        Put<void*>(vehicles[200],kSelfCtrl,testHuman);
+        Check(!FindState(vehicles[200]) && StateFor(vehicles[200],5001)->ownTeam==0,
+              "recycled vehicle address does not inherit its old team");
+        ResetCrew();
+        Check(!FindState(vehicles[384]) && !FindState(vehicles[0]),"new mission clears every state page");
+    }
     unsigned char modelBones[0x110]{};
     Put<void*>(testVehicle+0xEE0,0x10,modelBones);Put<int>(testVehicle+0xEE0,0x20,1);
     Put<const wchar_t*>(modelBones,0,L"bomber501");

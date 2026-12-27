@@ -84,6 +84,9 @@
 #include "warn.h"
 #include "module.h"
 #include "crew_frame.h"
+#include <memory>
+#include <atomic>
+#include <new>
 #include <cmath>
 
 namespace crew {
@@ -237,19 +240,30 @@ struct State {
     bool powered;           // started this mission (VehiclePowered)
 };
 // Every live vehicle runs its input every frame (seen); one not seen for kStaleMs is gone.
-constexpr int kMaxStates=128;
+constexpr int kStatePage=128;
 constexpr ULONGLONG kStaleMs=2000;
-State states[kMaxStates]{};
-edf::PtrSlots<kMaxStates> stateSlots{};
+// The game thread is the single writer. Growth never moves an existing
+// state, including a line owner held across a nested vehicle callback.
+// Other readers follow only published pages, never the mutable slot index.
+struct StatePage {
+    State rows[kStatePage]{};
+    edf::PtrSlots<kStatePage> slots{};
+    std::unique_ptr<StatePage> storage;
+    std::atomic<StatePage*> next{nullptr};
+};
+StatePage firstStates;
 ULONGLONG fullLoggedAt=0;
-
-// The state of a vehicle we track, without claiming a slot for one we do not.
 State* FindState(const void* vehicle) noexcept {
-    if(stepobj::Period()) {
-        const int i=stateSlots.Find(vehicle,[vehicle](int slot) {return states[slot].ref.Is(vehicle);});
-        return i>=0 ? &states[i] : nullptr;
+    if(!vehicle)return nullptr;
+    const bool indexed=stepobj::Period()!=0;
+    for(auto* page=&firstStates;page;page=page->next.load(std::memory_order_acquire)) {
+        if(indexed) {
+            const int i=page->slots.Find(vehicle,[&](int slot) {return page->rows[slot].ref.Is(vehicle);});
+            if(i>=0)return &page->rows[i];
+        } else {
+            for(auto& s:page->rows)if(s.ref.Is(vehicle))return &s;
+        }
     }
-    for(auto& s:states)if(s.ref.Is(vehicle))return &s;
     return nullptr;
 }
 
@@ -280,17 +294,28 @@ std::int32_t OwnTeam(const unsigned char* vehicle) noexcept {
 // vehicle is left to the stock game, logged).
 State* StateFor(const void* vehicle,ULONGLONG now) noexcept {
     if(State* current=FindState(vehicle))return current;
-    State* slot=nullptr;
-    for(auto& s:states) {
-        if(!s.ref || s.ref.obj==vehicle || now-s.seen>kStaleMs){slot=&s;break;}
+    StatePage* page=&firstStates;
+    unsigned capacity=kStatePage;
+    for(;;) {
+        for(int i=0;i<kStatePage;++i) {
+            auto& s=page->rows[i];
+            if(s.ref && s.ref.obj!=vehicle && now-s.seen<=kStaleMs)continue;
+            s=State{};s.ref=ObjRef::Of(vehicle);s.seen=now;
+            page->slots.Bind(static_cast<std::size_t>(i),vehicle);
+            return &s;
+        }
+        capacity+=kStatePage;
+        if(!page->storage) {
+            page->storage.reset(new(std::nothrow) StatePage{});
+            if(!page->storage) {
+                if(now-fullLoggedAt>10000){fullLoggedAt=now;Log("CREW no memory to track vehicle %p",vehicle);}
+                return nullptr;
+            }
+            page->next.store(page->storage.get(),std::memory_order_release);
+            if(Cfg().debug)Log("CREW tracking capacity=%u, stable vehicle state pages",capacity);
+        }
+        page=page->storage.get();
     }
-    if(!slot) {
-        if(now-fullLoggedAt>10000){fullLoggedAt=now;Log("CREW table full (%d live vehicles): v=%p left to the stock game",kMaxStates,vehicle);}
-        return nullptr;
-    }
-    *slot=State{};slot->ref=ObjRef::Of(vehicle);slot->seen=now;
-    stateSlots.Bind(static_cast<std::size_t>(slot-states),vehicle);
-    return slot;
 }
 
 int ClassOfVtable(const void* vtable) noexcept {
@@ -463,6 +488,11 @@ void AimLines(unsigned char* vehicle) noexcept {
             }
             const bool weapons=ReadableAimGroup<kWeaponAimLine+8>(lines,n);
             const void* pages[16];
+            if(!weapons) {
+                int occupied=0;
+                for(std::uint64_t w=0;w<n;++w)if(lines[w])pages[occupied++]=lines[w];
+                if(occupied>1)edf::PrefetchReadable(pages,kWeaponAimLine+8,occupied);
+            }
             int found=0;
             for(std::uint64_t w=0;w<n;++w) {
                 auto* const weapon=lines[w];
@@ -1227,7 +1257,8 @@ bool PlayerBoardingEntrance(BoardingEntrance* out) noexcept {
         float best=kShipEntrance*kShipEntrance;
         bool found=false;
         const ULONGLONG now=GameMs();
-        for(const auto& st:states) {
+        for(auto* page=&firstStates;page;page=page->next.load(std::memory_order_acquire))
+        for(const auto& st:page->rows) {
             if(!st.ref || now-st.seen>300)continue;
             auto* v=static_cast<unsigned char*>(const_cast<void*>(st.ref.obj));
             if(!Readable(v,kSeatCount+8) || !st.ref.Is(v))continue;
@@ -1279,8 +1310,10 @@ void ResetCrew() noexcept {
     stepfresh::NewMission(traversals.steps);   // nothing handed over in the last mission is fresh (step_fresh.h)
     ResetMissionCrew();
     exitWatch=ExitWatch{};
-    for(auto& s:states)s=State{};
-    stateSlots.Clear();
+    for(auto* page=&firstStates;page;page=page->storage.get()) {
+        for(auto& s:page->rows)s=State{};
+        page->slots.Clear();
+    }
     fullLoggedAt=0;
     for(auto& p:doorLogged)p=nullptr;
     testBoarded=false;testBoardSeen=0;testBoardTries=0;
