@@ -89,6 +89,10 @@ class Portable(unittest.TestCase):
         lines = [death, '[] PERF160 period=8', cast, owner, box]
         got = stage.cast_evidence(lines, {8})
         self.assertEqual(got['matched_by_kind'], {'centipede': 1})
+        bounded = stage.cast_evidence([*lines, '[] PERF PHYSTASK total=17', '[] PERF PHYSTASK total=17'], {8})
+        self.assertEqual((bounded['slow_jobs'], bounded['unretained_slow_jobs']), (17, 15))
+        with self.assertRaisesRegex(ValueError, 'inconsistent slow-job totals'):
+            stage.cast_evidence([*lines, '[] PERF PHYSTASK total=1', '[] PERF PHYSTASK total=2'], {8})
         self.assertEqual(got['longest_match']['aabb_after'], '4,5,6')
         self.assertEqual(got['longest_match']['peak_ms'], 72.0586)
         self.assertEqual(stage.cast_evidence(lines, {9})['retained_full_casts'], 0)
@@ -131,6 +135,104 @@ class Portable(unittest.TestCase):
 
 @unittest.skipUnless((Path(rootcpk.DEFAULT_GAME) / 'Root.cpk').is_file(), 'requires EDF6 Root.cpk')
 class Native(unittest.TestCase):
+    def test_private_frame_changes_only_body_y_origins(self):
+        from hktag import Tag
+        import hkshape
+        import ragdoll_fit as fit
+
+        game = rootcpk.default()
+        source = game.read('OBJECT', collision.STOCK)
+        _, moth = sgo.read(vc.jet_sgo(game, stage.FILES['OBJECT/EDF6VC_HAWKMOTH.SGO']))
+        result = collision._primer_frame_shape(source, moth['ragdoll'][1])
+        tag = Tag(source)
+        scene = tag.root_variant('hknpPhysicsSceneData')
+        _, systems, _ = tag.item(tag.u32(scene + tag.offset('hknpPhysicsSceneData', 'systemDatas')))
+        _, root, _ = tag.item(tag.u32(systems))
+        _, first, count = tag.item(tag.u32(root + tag.offset('hknpPhysicsSystemData', 'bodyCinfos')))
+        self.assertEqual(count, 8)
+        field = 'hknpPhysicsSystemData::bodyCinfoWithAttachment'
+        offsets = [first + i * tag.size(field) + tag.offset(field, 'position') + 4 for i in range(count)]
+        restored = bytearray(result)
+        for off in offsets:
+            self.assertNotEqual(result[off:off+4], source[off:off+4])
+            restored[off:off+4] = source[off:off+4]
+        self.assertEqual(bytes(restored), source)
+
+        a, b = fit.Shkt(source), fit.Shkt(result)
+        self.assertEqual(len(b.joints), 7)
+        self.assertEqual(sum(len(hkshape.instances(e.src.shape)) for e in b.bodies), 58)
+        for old, new in zip(a.bodies, b.bodies):
+            for key in ('mass', 'material_id', 'filter_info', 'motion_type', 'motion_properties_id'):
+                self.assertEqual(getattr(old.src, key), getattr(new.src, key))
+            self.assertEqual(hkshape.compound_bounds(old.src.shape)[0], hkshape.compound_bounds(new.src.shape)[0])
+        for j in b.joints:
+            self.assertLess(math.dist(*b.joint_world(j)), 1e-5)
+        # Verify the animated-to-dynamic handoff in a level ground pose
+        # and a banked airborne pose, without simulating collision dynamics.
+        ground = fit.Frame((36., .8, -458.), (0., 0., 0., 1.))
+        air = fit.Frame((-55., 55., -527.), (math.sin(.45), 0., 0., math.cos(.45)))
+        for key in stage.FILES.values():
+            _, model = sgo.read(vc.jet_sgo(game, key))
+            self.assertEqual(collision._primer_frame_shape(source, model['ragdoll'][1]), result)
+            _, mapping = sgo.read(model['ragdoll'][1])
+            for where in (ground, air):
+                for link in fit.links(mapping, FWD):
+                    dynamic = where * b.bodies[b.index[link.dst]].frame
+                    animated = where * link.off
+                    self.assertLess(math.dist(dynamic.t, animated.t), 1e-5)
+                    self.assertLess(fit.rows_off(fit.axes(dynamic.q), fit.axes(animated.q)), 1e-5)
+                for link in fit.links(mapping, REV):
+                    visual = (where * b.bodies[b.index[link.src]].frame) * link.off
+                    self.assertLess(math.dist(visual.t, where.t), 1e-5)
+        self.assertEqual(game.read('OBJECT', collision.STOCK), source)
+        _, stock = sgo.read(game.read('OBJECT', 'V506_HELI.SGO'))
+        with self.assertRaises(ValueError):
+            collision._primer_frame_shape(source, stock['ragdoll'][1])
+
+    def test_private_frame_matches_installed_models_at_every_lod(self):
+        import jet_models
+        import ragdoll_fit
+
+        game = rootcpk.default()
+        root = Path(game.root)
+        mods = next((root / d for d in ('Mods-AllForces', 'Mods') if
+                     all((root / d / 'OBJECT' / vc.JETS[k].file).is_file() for k in stage.FILES.values())), None)
+        if not mods:
+            self.skipTest('installed Primer MRABs required')
+        source = game.read('OBJECT', collision.STOCK)
+        # Construct the baseline in a private directory. Another test
+        # might be temporarily mounting different SGOs on this machine.
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            (folder / 'OBJECT').mkdir()
+            for path, key in stage.FILES.items():
+                (folder / path).write_bytes(vc.jet_sgo(game, key))
+                archive = Path('OBJECT') / vc.JETS[key].file
+                (folder / archive).write_bytes((mods / archive).read_bytes())
+            reference = stage.stage(folder, game)
+            trial = stage.stage_frame(folder, game)
+            self.assertEqual(set(trial), stage.FRAME_FILES)
+            self.assertNotIn('OBJECT/' + collision.STOCK, trial)
+            meta = stage.frame_hashes(folder, trial)
+            self.assertIsNone(meta[stage.FRAME_RIG]['source_sha256'])
+            for name, key in stage.FILES.items():
+                version, obj = sgo.read(trial[name])
+                self.assertEqual(obj['ragdoll'][0], 'app:/' + stage.FRAME_RIG.lower())
+                obj['ragdoll'][0] = sgo.read(reference[name])[1]['ragdoll'][0]
+                self.assertEqual(sgo.write(version, obj), reference[name])
+                arc = jet_models.rab_read((folder / 'OBJECT' / vc.JETS[key].file).read_bytes())
+                models = [m for m in arc.files if m.name.lower().endswith('.mdb')]
+                self.assertTrue(models)
+                for m in models:
+                    md = jet_models.mdb_read(m.data)
+                    self.assertEqual(len(ragdoll_fit.problems(md, source, obj['ragdoll'][1])), 16)
+                    self.assertEqual(ragdoll_fit.problems(md, trial[stage.FRAME_RIG], obj['ragdoll'][1]), [])
+            self.assertEqual(stage.stage(folder, game), reference)
+            (folder / stage.FRAME_RIG).write_bytes(b'other mod')
+            with self.assertRaisesRegex(ValueError, 'conflicting'):
+                stage.stage_frame(folder, game)
+            self.assertEqual((folder / stage.FRAME_RIG).read_bytes(), b'other mod')
+
     def test_all_primer_bindings_fit_every_native_joint(self):
         game = rootcpk.default()
         system, = hkfile.Physics.read(game.read('OBJECT', collision.STOCK)).systems

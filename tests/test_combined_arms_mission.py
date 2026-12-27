@@ -236,6 +236,15 @@ class CombinedArmsMissionTest(unittest.TestCase):
             logfile.write_text(text)
             (dx/'run.json').write_text(json.dumps(dict(settings,primer_pose=primer)))
             self.assertTrue(summarize160(dx)['valid'])
+            rig = stage_steel_primer.FRAME_RIG
+            primer[rig] = dict(source_sha256=None,candidate_sha256='c'*64)
+            for framed in (False, True):
+                (dx/'run.json').write_text(json.dumps(dict(settings,primer_pose=primer,primer_frame=framed)))
+                self.assertEqual(summarize160(dx)['valid'],framed)
+            primer[rig]['candidate_sha256']=None
+            (dx/'run.json').write_text(json.dumps(dict(settings,primer_pose=primer,primer_frame=True)))
+            self.assertFalse(summarize160(dx)['valid'])
+            primer.pop(rig)
             primer.pop(next(iter(primer)))
             (dx/'run.json').write_text(json.dumps(dict(settings,primer_pose=primer)))
             self.assertFalse(summarize160(dx)['valid'])

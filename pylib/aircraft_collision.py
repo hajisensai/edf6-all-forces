@@ -89,6 +89,92 @@ def primer_proxy_offsets(game):
     return {b.name: tuple(p - c for p, c in zip(b.position, root.position)) for b in bodies}
 
 
+PRIMER_RIG = 'OBJECT/EDF6VC_PRIMER_RAGDOLL.SHKT'
+
+
+def _primer_frame_shape(raw: bytes, binding: bytes) -> bytes:
+    """Rebase the eight V506 body positions onto the creature's body bone.
+
+    Only their common Y origin differs. Preserve shape, inertia, material,
+    flags, local pivots, orientations and every other byte of the source.
+    Never change the stock tagfile referenced by aircraft.
+    """
+    import sgo
+    import ragdoll_fit
+
+    source = hkfile.Physics.read(raw)
+    if (len(source.systems) != 1 or source.systems[0].kind != 'hknpPhysicsSystemData'
+            or len(source.systems[0].joints) != 7 or source.write() != raw):
+        raise ValueError('unsupported Primer source rig')
+    _, obj = sgo.read(binding)
+    links = ragdoll_fit.links(obj, 'ragdoll_from_animation')
+    poses = {link.dst: link.off.t for link in links}
+    bodies = source.bodies()
+    if (len(links) != 8 or len(poses) != 8 or len(bodies) != 8 or set(poses) != {b.name for b in bodies}
+            or any(link.src != 'body' or link.off.q != (0., 0., 0., 1.) for link in links)):
+        raise ValueError('expected eight upright Primer proxies on the same model bone')
+    original = [b.position for b in bodies]
+    dy = poses['RagDollProxys.body'][1] - source.body('RagDollProxys.body').position[1]
+    if not math.isfinite(dy) or abs(dy + 1.6373787) > 1e-5:
+        raise ValueError('unrecognized Primer body origin')
+    for b in bodies:
+        x, y, z = b.position
+        target = poses[b.name]
+        if not math.dist((x, y + dy, z), target) < 1e-6:
+            raise ValueError(f'{b.name}: changed joint offsets')
+        b.set_position((x, target[1], z))
+    result = source.write()
+    # Restoring only the eight Y values must reconstruct every source
+    # byte. Prohibit reordering of tag blocks or rewriting constraints.
+    check = hkfile.Physics.read(result)
+    for b, old in zip(check.bodies(), original):
+        x, y, z = b.position
+        if y != poses[b.name][1]:
+            raise ValueError('unexpected Primer frame precision')
+        b.set_position((x, old[1], z))
+    if len(result) != len(raw) or check.write() != raw:
+        raise ValueError('a field other than the eight Primer Y origins changed')
+    return result
+
+
+def primer_frame_files(game, read) -> dict[str, bytes]:
+    """Build a private rig and five references from local, pose-corrected assets."""
+    import ragdoll_fit
+    import sgo
+    import vcobjects as vc
+
+    source = game.read('OBJECT', STOCK)
+    staged = {}
+    for name in ('centipede', 'dragonfly', 'hawkmoth', 'emperor', 'butterfly'):
+        key = f'edf6tr_{name}_mission'
+        jet = vc.JETS[key]
+        path = 'OBJECT/' + jet.file.removesuffix('.MRAB') + '.SGO'
+        data = read(path)
+        version, obj = sgo.read(data)
+        model = obj['animation_model'][0]
+        rag = obj['ragdoll']
+        if (not jet.creature or obj['xgs_scene_object_class'] != 'Vehicle506_Helicopter'
+                or vc._value(obj['mission_setup'][1][0]) != jet.mark
+                or model[:2] != list(jet.model) or rag[0].upper() != 'APP:/OBJECT/' + STOCK):
+            raise ValueError(f'{name}: unexpected Primer source')
+        if PRIMER_RIG not in staged:
+            staged[PRIMER_RIG] = _primer_frame_shape(source, rag[1])
+        archive = jet_models.rab_read(read('OBJECT/' + jet.file))
+        members = {item.name.lower(): item for item in archive.files}
+        meshes = [model[1]]
+        if len(model) == 3:
+            meshes.extend(row[0] for row in model[2])
+        for mesh in meshes:
+            md = jet_models.mdb_read(members[mesh.lower()].data)
+            before = ragdoll_fit.problems(md, source, rag[1])
+            after = ragdoll_fit.problems(md, staged[PRIMER_RIG], rag[1])
+            if len(before) != 16 or after:
+                raise ValueError(f'{mesh}: unexpected initial or corrected bind pose ({len(before)}, {after[:1]})')
+        rag[0] = 'app:/' + PRIMER_RIG.lower()
+        staged[path] = sgo.write(version, obj)
+    return staged
+
+
 def grid_of(key) -> tuple[int, int]:
     """A model_key's collision grid: the dreadnought's DN_GRID, every other aircraft's NX x NZ."""
     return DN_GRID if key == DN_SHIP else (NX, NZ)

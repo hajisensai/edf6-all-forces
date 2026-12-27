@@ -89,6 +89,37 @@ def hashes(mods: Path, files: dict[str, bytes]) -> dict[str, dict[str, str]]:
                    'candidate_sha256': hashlib.sha256(data).hexdigest()} for path, data in files.items()}
 
 
+FRAME_RIG = aircraft_collision.PRIMER_RIG
+FRAME_FILES = frozenset((*FILES, FRAME_RIG))
+
+
+def stage_frame(mods: Path, game=None) -> dict[str, bytes]:
+    """Keep the pose-only control intact and prepare the separate SHKT trial."""
+    mods = Path(mods)
+    if game is None:
+        game = rootcpk.Game(str(mods.parent))
+    pose = stage(mods, game)
+
+    def read(path: str) -> bytes:
+        return pose[path] if path in pose else (mods / path).read_bytes()
+
+    files = aircraft_collision.primer_frame_files(game, read)
+    rig = mods / FRAME_RIG
+    if files.keys() != FRAME_FILES or rig.is_symlink() or (rig.exists() and rig.read_bytes() != files[FRAME_RIG]):
+        raise ValueError('unknown or conflicting private Primer rig')
+    return files
+
+
+def frame_hashes(mods: Path, files: dict[str, bytes]) -> dict[str, dict[str, str | None]]:
+    if files.keys() != FRAME_FILES:
+        raise ValueError('expected the five Primer SGOs and one private SHKT')
+    result = hashes(mods, {k: files[k] for k in FILES})
+    path = Path(mods) / FRAME_RIG
+    result[FRAME_RIG] = {'source_sha256': hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None,
+                         'candidate_sha256': hashlib.sha256(files[FRAME_RIG]).hexdigest()}
+    return result
+
+
 def cast_evidence(lines, periods: set[int]) -> dict:
     """Match retained full-cast peaks to actual dead parts.
 
@@ -97,21 +128,29 @@ def cast_evidence(lines, periods: set[int]) -> dict:
     may precede the period in which its corpse generates a slow contact.
     """
     deaths, casts, owners, bounds = {}, {}, {}, {}
+    totals, kept = {}, {}
+    period = None
     selected = False
     for line in lines:
         if '] PERF160 ' in line:
             match = re.search(r'\bperiod=(\d+)\b', line)
-            selected = bool(match and int(match[1]) in periods)
+            period = int(match[1]) if match else None
+            selected = period in periods
             continue
         if '] PERF ' not in line:
             continue
         kind, _, raw = line.split('] PERF ', 1)[1].partition(' ')
-        if kind not in ('PRIMERDEATH', 'FULLCAST', 'CASTOWNER', 'CASTBOUNDS'):
+        if kind not in ('PRIMERDEATH', 'PHYSTASK', 'FULLCAST', 'CASTOWNER', 'CASTBOUNDS'):
             continue
         if not selected and kind != 'PRIMERDEATH':
             continue
         fields = dict(re.findall(r'(\w+)=(\S+)', raw))
-        if kind == 'PRIMERDEATH':
+        if kind == 'PHYSTASK':
+            count = int(fields['total'])
+            kept[period] = kept.get(period, 0) + 1
+            if totals.setdefault(period, count) != count or kept[period] > count:
+                raise ValueError(f'inconsistent slow-job totals in period {period}')
+        elif kind == 'PRIMERDEATH':
             ids = fields['bodies'].split(',')
             if len(ids) != 8 or fields['parts'] != '8':
                 continue
@@ -146,7 +185,8 @@ def cast_evidence(lines, periods: set[int]) -> dict:
                            source_quality=int(owner['source_quality']), quality=int(row['quality']),
                            peak_ms=ms, speed=float(row['speed']), angular=float(row['angular']),
                            aabb_before=bounds.get(key, {}).get('in'), aabb_after=bounds.get(key, {}).get('out'))
-    return dict(retained_full_casts=len(casts), owner_records=len(owners), matched_by_kind=by_kind,
+    return dict(slow_jobs=sum(totals.values()), unretained_slow_jobs=sum(totals.values()) - sum(kept.values()),
+                retained_full_casts=len(casts), owner_records=len(owners), matched_by_kind=by_kind,
                 distinct_matched_parts=len(bodies), longest_match=longest)
 
 
@@ -164,6 +204,10 @@ if __name__ == '__main__':
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument('--mods', type=Path, help='active Mods or unmounted Mods-AllForces')
     action.add_argument('--capture', type=Path, help='completed Steel Tide benchmark folder')
+    action.add_argument('--frame-mods', type=Path, help='verify a separate, local-only Primer SHKT trial')
     args = parser.parse_args()
-    output = capture(args.capture) if args.capture else hashes(args.mods, stage(args.mods))
+    if args.frame_mods:
+        output = frame_hashes(args.frame_mods, stage_frame(args.frame_mods))
+    else:
+        output = capture(args.capture) if args.capture else hashes(args.mods, stage(args.mods))
     print(json.dumps(output, indent=2))

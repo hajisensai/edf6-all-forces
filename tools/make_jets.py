@@ -297,7 +297,7 @@ SHARED_FILE = 'EDF6VC_AIRCRAFT.MRAB'   # what build writes for MODEL_FILE, the i
 MODEL = vc.JET_ELEVON_MODEL
 
 
-def build(root: str) -> dict[str, bytes]:
+def build(root: str, *, primer_frame: bool = False) -> dict[str, bytes]:
     """Every file this tool writes, {path under Mods: bytes}, made from the game's Root.cpk (only read)."""
     game = vc.Game(root)
     out: dict[str, bytes] = {}
@@ -364,6 +364,8 @@ def build(root: str) -> dict[str, bytes]:
     check_weapon_bones(out, game)
     # the four models every mission preloads in one archive, one copy of the textures they share (pylib/texshare.py):
     # the last step, so every check above measured each model in the archive it was built in
+    if primer_frame:
+        out.update(aircraft_collision.primer_frame_files(game, out.__getitem__))
     return texshare.apply(out, SHARED_FILE)
 
 

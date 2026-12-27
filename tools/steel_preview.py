@@ -91,8 +91,11 @@ def prepare(mods: Path, info, files: dict, overrides: tuple):
     elif not observed or observed != info.get('tested_map'):
         raise ValueError('钢铁洪流地图与已验证的源文件及优化版均不匹配。')
     if meta := info.get('primer_pose'):
-        trial = stage_steel_primer.stage(mods)
-        if stage_steel_primer.hashes(mods,trial) != meta:
+        frame = info.get('primer_frame', False)
+        stage = stage_steel_primer.stage_frame if frame else stage_steel_primer.stage
+        hashes = stage_steel_primer.frame_hashes if frame else stage_steel_primer.hashes
+        trial = stage(mods)
+        if hashes(mods,trial) != meta:
             raise ValueError('昆虫载具关节文件与实测版本不一致。')
         files.update(trial)
     if overrides:
@@ -106,7 +109,7 @@ def session(game: str, files: dict):
     mods = Path(game)/'Mods'
     drive.require_closed()
     if (drive.anything_left(game) or (mods/'Plugins/EDF6Autopilot.dll').exists()
-            or set(files).difference((*PLUGINS, MAP, INI, *stage_steel_primer.FILES))):
+            or set(files).difference((*PLUGINS, MAP, INI, *stage_steel_primer.FRAME_FILES))):
         raise RuntimeError('存在未还原的测试或未知文件，未写入候选版。')
     for name in files:
         if (mods/name).resolve() != mods.resolve()/name:
