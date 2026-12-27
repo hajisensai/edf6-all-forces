@@ -389,13 +389,15 @@ void DetachedPose(World& w) {
 // Havok must see the registration pose. A corrupt snapshot must still
 // fail the reference check and go back to the native path.
 void FrozenRepose(World& w) {
-    for(const bool corrupt:{false,true}) {
+    enum class Change { kAnimation,kCorrupt,kRebind };
+    for(const auto change:{Change::kAnimation,Change::kCorrupt,Change::kRebind}) {
         Engine e;
         CHECK(e.Init(image,0),"repose engine init");
         e.shadowEvery=1;
         const auto l=Build(w,97,40,24,false);
         unsigned char* c=nullptr;
         float* bone=nullptr;
+        float* binding=nullptr;
         for(auto* current:l.containers) {
             const auto count=At<std::uint64_t>(current,kCPartCount);
             auto* const parts=At<unsigned char*>(current,kCParts);
@@ -405,8 +407,8 @@ void FrozenRepose(World& w) {
                 const auto mode=At<unsigned>(p,kPartMode);
                 if(mode!=1 && mode!=2)continue;
                 if(mode==2) {
-                    const auto* bind=At<const float*>(p,kPartBind);
-                    bone=reinterpret_cast<float*>(At<unsigned char*>(At<const void*>(bind,0x40),0)+0xB0);
+                    binding=At<float*>(p,kPartBind);
+                    bone=reinterpret_cast<float*>(At<unsigned char*>(At<const void*>(binding,0x40),0)+0xB0);
                     c=current;
                 }
                 break;
@@ -416,27 +418,29 @@ void FrozenRepose(World& w) {
         CHECK(c && bone,"repose fixture has a body target");
         if(!c || !bone){e.Shutdown();return;}
         calls.clear();
+        if(change==Change::kRebind){bone[12]+=1000.0f;binding[12]+=100.0f;}
         e.stock.bonesToProxies(c);
-        if(!corrupt)bone[12]+=1000.0f;
+        if(change==Change::kAnimation)bone[12]+=1000.0f;
         const auto ref=Take(w);
         Build(w,97,40,24,false);
         calls.clear();
         e.Open();
         e.Register(c,true);
-        if(corrupt)e.tasks[0].inputs.bones[0].matrix[12]+=1000.0f;
+        if(change==Change::kCorrupt)e.tasks[0].inputs.bones[0].matrix[12]+=1000.0f;
         else bone[12]+=1000.0f;
+        if(change==Change::kRebind)binding[12]+=100.0f;
         e.Close();
         CHECK(Same(ref,Take(w),"repose"),"registration pose or native fallback lost");
-        if(corrupt) {
-            CHECK(e.stats.mismatches==1 && e.stats.handedBack==1 && e.disabled && !e.stats.committed,
-                  "corrupt snapshot was accepted");
+        if(change!=Change::kAnimation) {
+            CHECK(e.stats.mismatches==1 && e.stats.handedBack==1 && e.disabled && !e.stats.committed &&
+                  !e.stats.poseAdvanced,"corrupt snapshot or changed bind was accepted");
         } else {
             CHECK(e.stats.captureChecked==1 && e.stats.poseAdvanced==1 && !e.stats.mismatches &&
                   !e.stats.handedBack && !e.disabled,"advance misidentified as mismatch");
         }
         e.Shutdown();
     }
-    std::puts("repose: original pose committed after next animation, corrupt snapshot rejected");
+    std::puts("repose: animation preserved, corruption and simultaneous binding changes rejected");
 }
 
 // 交回原版：工作线程异常（guard page，只触发一次）、part 过多。
@@ -636,7 +640,7 @@ void Signatures() {
 }
 
 double Median(std::array<double,5> v) {std::sort(v.begin(),v.end());return v[2];}
-void Timing(World& w) {
+void Timing(World& w,bool capture) {
     const Layout l=Build(w,53,600,16,false);
     const auto stock=reinterpret_cast<void(*)(void*)>(image+kBonesToProxies);
     auto* const e=new Engine();
@@ -650,7 +654,7 @@ void Timing(World& w) {
             calls.clear();
             const auto t0=std::chrono::steady_clock::now();
             for(unsigned rep=0;rep<10;++rep) {
-                if((pass^round)&1){e->Open();for(auto* c:l.containers)e->Register(c);e->Close();}
+                if((pass^round)&1){e->Open();for(auto* c:l.containers)e->Register(c,capture);e->Close();}
                 else for(auto* c:l.containers)stock(c);
             }
             const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count()/10;
@@ -660,8 +664,11 @@ void Timing(World& w) {
     const double compute=static_cast<double>(e->stats.computeTicks.load());
     LARGE_INTEGER f;QueryPerformanceFrequency(&f);
     const double commitMs=static_cast<double>(e->stats.commitTicks)*1000/static_cast<double>(f.QuadPart)/50,computeMs=compute*1000/static_cast<double>(f.QuadPart)/50;
-    std::printf("timing: 600 containers a frame, stock %.3f ms -> registered + %u workers %.3f ms (median of five); "
-                "of which compute %.3f ms (parallel, summed over threads), serial commit %.3f ms\n",Median(a),workers,Median(b),computeMs,commitMs);
+    CHECK(e->stats.committed==30000 && e->stats.captures==(capture ? 30000u : 0u) && !e->stats.handedBack,
+          "timing used all requested tasks without a native fallback");
+    std::printf("timing (%s): 600 containers a frame, stock %.3f ms -> registered + %u workers %.3f ms (median of five); "
+                "of which compute %.3f ms (parallel, summed over threads), serial commit %.3f ms\n",
+                capture ? "captured" : "live",Median(a),workers,Median(b),computeMs,commitMs);
     e->Shutdown();delete e;
 }
 }  // namespace
@@ -694,7 +701,8 @@ int main(int argc,char** argv) {
     FrozenRepose(w);
     HandBack(w);
     Triggers(w);
-    Timing(w);
+    Timing(w,false);
+    Timing(w,true);
     if(failures){std::printf("object update multithread: %d failures\n",failures);return 1;}
     std::puts("object update multithread: all checks passed");
     return 0;

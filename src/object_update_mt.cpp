@@ -177,8 +177,8 @@ bool InstallObjectUpdateMultithread() noexcept {
         Log("OBJMT refused: update window calls not redirected");return false;
     }
     const bool insect=edf::RedirectCall(image+kRegisterInsect,image+kBonesToProxies,reinterpret_cast<void*>(&RegisterContainer),changed);
-    // Soldier aim can rewrite its pose after 0x57584E (before the
-    // next proxy flush). Native code consumes the earlier pose.
+    // NPC pose comparisons differed between 0x57584E and the next
+    // proxy flush. Native code consumes the registration pose.
     const bool human=edf::RedirectCall(image+kRegisterHuman,image+kBonesToProxies,reinterpret_cast<void*>(&RegisterPose),changed);
     if(!insect || !human)Log("OBJMT: register call %s not redirected (stays synchronous)",!insect ? "InsectBase" : "HumanBase");
     // Keep the existing registration sites independent of an unexpected

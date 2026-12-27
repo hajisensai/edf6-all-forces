@@ -4,9 +4,10 @@
 // （tests/object_update_mt_test.cpp）直接对私有映射的 EDF.dll 跑同一份代码。
 //
 // 分工：
-//  - 登记（游戏线程，slot5 里原来调 0x6ED800 的地方）：把容器排进任务队列，工作线程立刻开始算。
+//  - 登记（游戏线程，slot5 里原来调 0x6ED800 的地方）：Human、Humanoid 和 Monster 路径
+//    先复制本次姿态和局部包围盒，再发布任务。其余路径沿用原有受闸门保护的容器读取。
 //  - 计算（工作线程，或 flush 时空闲的游戏线程）：每个 part 的 bind x 骨骼合成、0x511C0 正交化、
-//    mode 2 的 0x97D9D0 变换；每个活动节点的 0x652F0 包围盒与并集。只读活数据，只写自己的结果区。
+//    mode 2 的 0x97D9D0 变换；每个活动节点的 0x652F0 包围盒与并集。只写任务自己的结果区。
 //  - 提交（游戏线程，flush 时按登记顺序）：照原版顺序回放所有写操作——锁、mode 2 的静止判断与
 //    0x11B0AB0、mode 1 的 0x109B50、节点包围盒与 vt+0x88（0xE51570）、0x11B0940 / 0xDA08E0 或
 //    0x11B1710、K+0xB4、解锁。算出错（异常、结果区不够）的任务在这里交回原版 0x6ED800 现算。
@@ -55,8 +56,6 @@ constexpr unsigned kWindowOpen=0x11993CE;    // System::update 里 slot5 循环�
 constexpr unsigned kWindowClose=0x119945B;   // 循环后的 call 0xDB04B0
 constexpr unsigned kRegisterInsect=0x4A985C; // InsectBase：call 0x6ED800（rcx = rdi+0xB10）
 constexpr unsigned kRegisterHuman=0x57584E;  // HumanBase：call 0x6ED800（rcx = rsi+0xD90）
-// MovingFortress_Battery::slot5 and its attached models. Both follow
-// PhysicsToBones -> skeleton propagation -> BonesToProxies.
 // 0x496B30 runs from HumanoidBase and detached HumanoidPartsBreak
 // slot 5. The first and each following model have distinct +0x500
 // containers at 0x710 stride. MonsterBase slot 5 has its own +0xDA0.
@@ -67,6 +66,8 @@ constexpr CodeRange kHumanoidPath[]{
     {0x489725,0x489757,0xA9718F63552907E5ull},
 };
 constexpr CodeRange kMonsterPath{0x4BD344,0x4BD3C6,0xCBEDDE10DB4AB16Aull};
+// MovingFortress_Battery::slot5 and its attached models. Both follow
+// PhysicsToBones -> skeleton propagation -> BonesToProxies.
 constexpr unsigned kRegisterBattery=0x4D1E4E,kRegisterAttachment=0x4D4DD5;
 constexpr unsigned char kCallBattery[]{0xE8,0xAD,0xB9,0x21,0x00};
 constexpr unsigned char kCallAttachment[]{0xE8,0x26,0x8A,0x21,0x00};
@@ -898,6 +899,26 @@ struct Engine {
         }
         return true;
     }
+    // A changed bone alone can explain a different pose. Replay the
+    // original bone against the current bind as an independent check:
+    // rebinding a part while animating it must still trip the guard.
+    bool AnimationOnly(const Task& t,unsigned i) const noexcept {
+        const auto& action=t.r.actions[i];
+        const auto* bind=At<const float*>(action.part,kPartBind);
+        const auto* live=At<const unsigned char*>(At<const void*>(bind,0x40),0);
+        const auto* original=reinterpret_cast<const unsigned char*>(t.inputs.bones[i].matrix);
+        if(!std::memcmp(original,live+0xB0,sizeof(action.m)))return false;
+        const unsigned saved=_mm_getcsr();
+        _mm_setcsr(t.mxcsr);
+        __m128 rows[4];
+        ComposeRows(bind,original,rows);
+        stock.orthonormalize(rows);
+        alignas(16) float transform[16];
+        if(action.mode==2)stock.matrixToTransform(transform,rows);
+        else std::memcpy(transform,rows,sizeof(transform));
+        _mm_setcsr(saved);
+        return !std::memcmp(transform,action.m,sizeof(transform));
+    }
     bool CheckShadow(Task& t) noexcept {
         if(t.shadow->status==kOverflow)return true;
         ++stats.shadowed;
@@ -925,9 +946,7 @@ struct Engine {
                     const auto& a=now->actions[i];const auto& b=t.r.actions[i];
                     if(a.mode!=b.mode || a.part!=b.part || a.target!=b.target)return fail("part ownership","commit");
                     if(!std::memcmp(a.m,b.m,sizeof(a.m)))continue;
-                    const auto* bind=At<const float*>(a.part,kPartBind);
-                    const auto* bone=At<const unsigned char*>(At<const void*>(bind,0x40),0);
-                    if(!std::memcmp(t.inputs.bones[i].matrix,bone+0xB0,sizeof(a.m)))return fail("static pose","commit");
+                    if(!AnimationOnly(t,i))return fail("part binding","commit");
                     changed=true;
                 }
                 if(!changed)return fail(what,"commit");
