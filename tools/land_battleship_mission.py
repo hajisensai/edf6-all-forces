@@ -268,7 +268,7 @@ def require_current(mods) -> None:
         landship_revision.require(json.loads(record.read_bytes()).get('revision'), record)
 
 
-def row(root: str) -> dict | None:
+def row(root: str, *, repair_missing=False) -> dict | None:
     mods = Path(root) / 'Mods'
     record = mods / MANIFEST
     if not record.is_file():
@@ -282,11 +282,9 @@ def row(root: str) -> dict | None:
         return None
     if any(modfiles.sha256_file(str(mods / path)) != digest for path, digest in hashes.items()):
         if set(hashes) in FLEETS:
-            # The installer can recreate missing generated files. A foreign
-            # edit is refused in preflight and remains protected here.
-            import install_landship
-            if install_landship.supplied() and any(not (mods / path).is_file() for path in hashes):
-                install_landship.preflight(root)
+            # Only a checked installer update will rebuild missing files.
+            # Navigation and other read-only callers must report the damage.
+            if repair_missing and any(not (mods / path).is_file() for path in hashes):
                 return None
             raise ValueError(f'{record}: Steel Tide installation damaged')
         return None

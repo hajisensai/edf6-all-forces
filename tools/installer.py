@@ -991,7 +991,7 @@ def find_edf41(game: str) -> str | None:
 
 
 def build_packs(game: str, campaign: bool, root41: str | None = None,
-                skip41: Mapping[str, str] | None = None, underlaid: Any = None) -> tuple | None:
+                skip41: Mapping[str, str] | None = None, underlaid: Any = None, *, repair_fleet=False) -> tuple | None:
     """The mission packs to write (make_edf5_campaign.build; `underlaid`: its), or None: the test range's always, the
     EDF5 campaign's when wanted. A refusal of the campaign alone (a mission's resource missing, ...) still registers the range when no
     campaign is installed to keep; the opt-out (`campaign` False) is the packs rebuilt without it."""
@@ -1003,15 +1003,17 @@ def build_packs(game: str, campaign: bool, root41: str | None = None,
                  'resources are incomplete is left out, saying why)...'))
     else:
         print(tr('生成测试场任务包（EDF5 战役已停用）……', 'Generating the test range\'s mission pack (the EDF5 campaign is turned off)...'))
+    # Only publishers carrying the checked payload can recover a missing file.
+    repair = {'repair_fleet': True} if repair_fleet else {}
     try:
         return make_edf5_campaign.build(game, campaign=campaign, root41=root41, skip41=skip41 or {},
-                                        underlaid=underlaid)
+                                        underlaid=underlaid, **repair)
     except make_edf5_campaign.Refused as e:
         print(tr('！ 不安装任务包：', '! Mission packs not installed:'), e)
     if not campaign or make_edf5_campaign.enabled(game):
         return None
     try:
-        built = make_edf5_campaign.build(game, campaign=False)
+        built = make_edf5_campaign.build(game, campaign=False, **repair)
     except make_edf5_campaign.Refused as e:
         print(tr('！ 测试场任务包也装不上：', '! The test range\'s pack cannot be installed either:'), e)
         return None
@@ -1216,7 +1218,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
     for name, why in skipped_wb:
         print(tr('  跳过', '  Skipped'), name, why)
     clock.lap(tr('真实地点的建筑和树林', 'Real places\' buildings and woods'))
-    campaign = build_packs(game, want_campaign, root41, skip41, underlaid)
+    campaign = build_packs(game, want_campaign, root41, skip41, underlaid, repair_fleet=include_fleet)
     if include_fleet and campaign is None:
         raise make_edf5_campaign.Refused('Land Battleship Support and Steel Tide require a writable test range')
     clock.lap(tr('生成任务包', 'Mission packs'))
@@ -1381,7 +1383,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
     if campaign is not None and root41 and left_out41.keys() != skip41.keys():
         print(tr('  4.1 的地图或敌人没有装全，重新生成 4.1 本篇任务包（不含用到它们的任务）……',
                  '  Not every 4.1 map or enemy was installed: regenerating the 4.1 story pack without the missions that use them...'))
-        campaign = build_packs(game, want_campaign, root41, left_out41, underlaid)
+        campaign = build_packs(game, want_campaign, root41, left_out41, underlaid, repair_fleet=include_fleet)
         if include_fleet and campaign is None:
             raise make_edf5_campaign.Refused('Could not register the updated test range')
     clock.lap(tr('重建 4.1 任务包', 'Rebuilding the 4.1 pack'))

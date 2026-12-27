@@ -29,6 +29,19 @@ def pack(folder: Path, revision) -> None:
 
 
 class LandshipPackTest(unittest.TestCase):
+    def test_only_installer_repair_can_defer_a_missing_companion(self):
+        with TemporaryDirectory() as folder:
+            mods = Path(folder) / 'Mods'
+            pack(mods, landship_revision.REVISION)
+            plugin = mods / mission.PLUGIN
+            plugin.unlink()
+            with self.assertRaisesRegex(ValueError, 'installation damaged'):
+                mission.row(folder)
+            self.assertIsNone(mission.row(folder, repair_missing=True))
+            plugin.write_bytes(b'changed by the player')
+            with self.assertRaisesRegex(ValueError, 'installation damaged'):
+                mission.row(folder, repair_missing=True)
+
     def test_old_pack_is_refused_everywhere(self) -> None:
         # The pack of 2026-12-13 had no revision. The main installer updated the plugins round it.
         for revision in (None, landship_revision.REVISION - 1):
