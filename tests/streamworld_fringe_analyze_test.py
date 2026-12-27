@@ -160,6 +160,10 @@ SWLINE t=90 s=53900 x=53900 y=0 z=-2 put_x=53900 put_z=-2 epoch=1 ray=5.01 surf=
 SWLINE landed ground=1
 SWLINE tank there=1
 SWRUN straight done flown=54000 shifts=1 epoch=1 samples=3"""
+        distant = trace.replace('53900', '95900').replace('54000', '96000')
+        self.assertFalse(tour.crossing_stats(distant, True, 96000)['problems'])
+        self.assertTrue(tour.crossing_stats(distant.replace('ray=5.01', 'ray=nan'), True, 96000)['problems'])
+        self.assertTrue(tour.crossing_stats(trace, True, 96000)['problems'])
         valid = tour.crossing_stats(trace, True)
         self.assertEqual((valid['pool_hits'], valid['problems']), (2, []))
         for bad in (trace.replace('5.01', '5.50'), trace.replace('3.00 surf', 'nan surf'),

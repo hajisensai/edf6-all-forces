@@ -271,7 +271,7 @@ def crossing_stats(text: str, require_tank: bool, distance: int = 54000) -> dict
             # the bed. A hit on a parked layer cannot count as this floor.
             missing += 1
     if distance > 90112 and not any(row.get('pool') and abs(row.get('x', 0)) > 90112
-                                    and abs(row['ray'] - row['surf']) <= .12 for row in rows):
+                                    and 'ray' in row and 'surf' in row and abs(row['ray'] - row['surf']) <= .12 for row in rows):
         errors.append('no verified collision on the global terrain beyond the regional blend')
     if missing or not hits or largest > .12:
         errors.append('gap or height disagreement on the streamed flight path')

@@ -1545,9 +1545,13 @@ std::uint32_t RayBody(const float* a,const float* b,float* hit) noexcept {
     return body&0xFFFFFFu;
 }
 // The fixed ground under world (wx, wz): its world y and whether a pool block holds it (else NaN / the map's own).
+// Global terrain may stand several kilometres above or below the spawn.
+// Cast independently of the predicted surface, including on a high pass.
+float ProbeSky() noexcept {return globalGround ? 10000.f : 1200.f;}
+float ProbeBed() noexcept {return globalGround ? -10000.f : -2000.f;}
 float GroundY(double wx,double wz,bool* pool) noexcept {
     const float lx=static_cast<float>(wx-origin.x),lz=static_cast<float>(wz-origin.z);
-    const float a[3]={lx,1200.0f,lz},b[3]={lx,-2000.0f,lz};
+    const float a[3]={lx,ProbeSky(),lz},b[3]={lx,ProbeBed(),lz};
     float hit[3];
     const std::uint32_t id=RayBody(a,b,hit);
     if(pool)*pool=false;
@@ -1564,8 +1568,8 @@ constexpr std::size_t kWorldBodies=0x38,kWorldBodyCount=0x40,kBodyStride=0xB0,kB
 constexpr int kMostOver=8;
 void SayOver(double wx,double wz) noexcept {
     const float lx=static_cast<float>(wx-origin.x),lz=static_cast<float>(wz-origin.z);
-    float a[3]={lx,1200.0f,lz},hit[3]{};
-    const float b[3]={lx,-2000.0f,lz};
+    float a[3]={lx,ProbeSky(),lz},hit[3]{};
+    const float b[3]={lx,ProbeBed(),lz};
     std::uint32_t first=0xFFFFFFFFu,id=0xFFFFFFFFu;
     float top=NAN;
     int over=0;
@@ -1860,7 +1864,7 @@ void DropStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexc
         for(int i=0;i<debugspawn::kEntryCount;++i)if(std::strcmp(debugspawn::kEntries[i].id,kTankRow)==0){row=i;break;}
         if(row<0 || !RangePlaceOn()){DropOver(d,"no tank row or the range's placing is off (ini RangePlace=1)");return;}
         const float lx=static_cast<float>(d.x-origin.x),lz=static_cast<float>(d.z-origin.z);
-        const float a[3]={lx,1200.0f,lz},b[3]={lx,-2000.0f,lz};
+        const float a[3]={lx,ProbeSky(),lz},b[3]={lx,ProbeBed(),lz};
         float hit[3];
         if(MapFixedRay(a,b,hit)<0.0f){DropOver(d,"no ground under its centre");return;}
         d.rayOff=static_cast<double>(hit[1])+origin.y-sw::SurfaceY(*edits,origin.y,d.x,d.z);
@@ -2387,7 +2391,7 @@ void StraightStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) n
     if(probe.stage==0) {
         int row=-1;
         for(int i=0;i<debugspawn::kEntryCount;++i)if(std::strcmp(debugspawn::kEntries[i].id,kTankRow)==0){row=i;break;}
-        const float a[3]={p[0],1200.0f,p[2]+20.0f},b[3]={p[0],-2000.0f,p[2]+20.0f};
+        const float a[3]={p[0],ProbeSky(),p[2]+20.0f},b[3]={p[0],ProbeBed(),p[2]+20.0f};
         float hit[3];
         if(row<0 || !RangePlaceOn()){ProbeStop("no tank row or the range's 摆放 is off (ini RangePlace=1)");return;}
         // The streamed ground itself: a block laid this tick is hit from the next physics step on; until then the ray goes through it to
@@ -2491,7 +2495,7 @@ void TankStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexc
         for(int i=0;i<debugspawn::kEntryCount;++i)if(std::strcmp(debugspawn::kEntries[i].id,kTankRow)==0){row=i;break;}
         if(row<0 || !RangePlaceOn()){ProbeStop("no tank row or the range's 摆放 is off (ini RangePlace=1)");return;}
         const float lx=static_cast<float>(tx-origin.x),lz=static_cast<float>(tz-origin.z);
-        const float a[3]={lx,1200.0f,lz},b[3]={lx,-2000.0f,lz};
+        const float a[3]={lx,ProbeSky(),lz},b[3]={lx,ProbeBed(),lz};
         float hit[3];
         if(MapFixedRay(a,b,hit)<0.0f){ProbeStop("no ground where the tank goes");return;}
         std::memcpy(probe.place,hit,12);
