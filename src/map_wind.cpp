@@ -266,6 +266,14 @@ struct Stencil {
     float linear[6]{}; // four lateral weights and two factored column coefficients
     float rhs=0;
 };
+// Keep adjacent column coefficients contiguous even at obstructions.
+struct alignas(16) StencilPack {
+    float linear[6][4]{},rhs[4]{};
+    void Set(unsigned lane,const Stencil& t) noexcept {
+        for(unsigned d=0;d<6;++d)linear[d][lane]=t.linear[d];
+        rhs[lane]=t.rhs;
+    }
+};
 inline Value SamplePlane(const Value* p,unsigned i,unsigned sx,float x,float z) noexcept {
     return Mix(Mix(p[i],p[i+1],x),Mix(p[i+sx],p[i+sx+1],x),z);
 }
@@ -295,7 +303,8 @@ struct Solver::State {
     std::array<Stencil,kLevels> open{};
     std::array<unsigned,kMaxZ> variable{};
     unsigned varyingRows=0;
-    std::vector<Stencil> stencils;
+    unsigned groups=0;
+    std::vector<StencilPack> stencils;
     std::array<Layer,kLevels> strata{};
     std::array<Value,kLevels> ambient{};
     std::vector<Obstacle> boxes;
@@ -432,8 +441,9 @@ struct Solver::State {
         unsigned rows=0;
         for(unsigned z=0;z<nz;++z)if(variable[z])variable[z]=++rows;
         varyingRows=rows;
-        if(!rows)std::vector<Stencil>().swap(stencils);
-        else stencils.resize(std::size_t(rows)*nx*kLevels);
+        groups=(nx+3)/4;
+        if(!rows)std::vector<StencilPack>().swap(stencils);
+        else stencils.resize(std::size_t(rows)*groups*kLevels);
         for(unsigned k=0;k<kLevels;++k) {
             const auto& l=strata[k];
             const float lower=k ? strata[k-1].vertical : 0.f;
@@ -444,11 +454,12 @@ struct Solver::State {
                     const unsigned i=At(x,k,z);
                     if(pore[i]<.9999f)++solid;
                     const auto beta=[&](unsigned j){return (std::min)(pore[i],pore[j]);};
-                    auto& t=line[x];
+                    Stencil t{};
                     t.linear[0]=beta(i-1)*ix*ix;t.linear[1]=beta(i+1)*ix*ix;
                     t.linear[2]=beta(i-plane)*lower*l.invY;t.linear[3]=beta(i+plane)*l.vertical*l.invY;
                     t.linear[4]=beta(i-row)*iz*iz;t.linear[5]=beta(i+row)*iz*iz;
-                    Factor(t,k ? (line-varyingRows*nx)[x].linear[3] : 0.f);
+                    Factor(t,k ? (line-varyingRows*groups)[x/4].linear[3][x%4] : 0.f);
+                    line[x/4].Set(x%4,t);
                 }
             }
         }
@@ -467,55 +478,59 @@ struct Solver::State {
         for(auto& w:s.linear)w*=s.rhs;
         s.linear[3]=Sat(s.linear[3]);
     }
-    Stencil* Factors(unsigned k,unsigned z) noexcept {
+    StencilPack* Factors(unsigned k,unsigned z) noexcept {
         const auto n=variable[z];
-        return n ? stencils.data()+(k*varyingRows+n-1)*domain.nx : nullptr;
+        return n ? stencils.data()+(k*varyingRows+n-1)*groups : nullptr;
     }
-    template<bool back> void PressureRow(unsigned k,unsigned z) noexcept {
+    template<bool back,bool varying> void PressureRow(unsigned k,unsigned z,const StencilPack* line) noexcept {
         constexpr float relax=.78f;
         const auto start=At(0,k,z),end=start+domain.nx;
         const float* p=pressure.data();
         float* next=nextPressure.data();
-        const auto apply=[&](unsigned i,const Stencil& t) {
-            const auto* w=t.linear;
-            if constexpr(back) {
-                // Recover the upper pressure before back substitution.
-                const float upper=next[i+plane]-(1.f-relax)*p[i+plane];
-                next[i]=Mix(p[i],next[i],relax)+w[3]*upper;
-            } else {
-                const float a=(w[0]*p[i-1]+w[1]*p[i+1])+(w[4]*p[i-row]+w[5]*p[i+row]);
-                next[i]=a-fluid[i].x+w[2]*next[i-plane];
-            }
-        };
-        if(const auto* line=Factors(k,z)) {
-            for(unsigned i=start;i<end;++i)apply(i,line[i-start]);
-            return;
-        }
         unsigned i=start;
 #if defined(_M_X64) || defined(__SSE2__)
-        // Four independent columns. Keep the scalar ordering of products,
-        // additions and relaxation, including at the halo and free surface.
-        const auto* w=open[k].linear;
+        // Preserve the scalar product and relaxation order across four
+        // independent columns. Neighbours can be in the one-cell halo.
+        const auto weights=[&](unsigned d) {
+            if constexpr(varying)return _mm_load_ps(line[(i-start)/4].linear[d]);
+            else return _mm_set1_ps(open[k].linear[d]);
+        };
         if constexpr(back) {
-            const auto r=_mm_set1_ps(relax),old=_mm_set1_ps(1.f-relax),c=_mm_set1_ps(w[3]);
+            const auto r=_mm_set1_ps(relax),old=_mm_set1_ps(1.f-relax);
             for(;i+4<=end;i+=4) {
                 const auto prior=_mm_loadu_ps(p+i);
                 const auto upper=_mm_sub_ps(_mm_loadu_ps(next+i+plane),_mm_mul_ps(old,_mm_loadu_ps(p+i+plane)));
                 const auto shift=_mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(next+i),prior),r);
-                _mm_storeu_ps(next+i,_mm_add_ps(_mm_add_ps(prior,shift),_mm_mul_ps(c,upper)));
+                _mm_storeu_ps(next+i,_mm_add_ps(_mm_add_ps(prior,shift),_mm_mul_ps(weights(3),upper)));
             }
         } else {
-            const auto wx=_mm_set1_ps(w[0]),wy=_mm_set1_ps(w[2]),wz=_mm_set1_ps(w[4]);
             for(;i+4<=end;i+=4) {
-                const auto x=_mm_add_ps(_mm_mul_ps(wx,_mm_loadu_ps(p+i-1)),_mm_mul_ps(wx,_mm_loadu_ps(p+i+1)));
-                const auto zpair=_mm_add_ps(_mm_mul_ps(wz,_mm_loadu_ps(p+i-row)),_mm_mul_ps(wz,_mm_loadu_ps(p+i+row)));
+                const auto x=_mm_add_ps(_mm_mul_ps(weights(0),_mm_loadu_ps(p+i-1)),_mm_mul_ps(weights(1),_mm_loadu_ps(p+i+1)));
+                const auto zpair=_mm_add_ps(_mm_mul_ps(weights(4),_mm_loadu_ps(p+i-row)),_mm_mul_ps(weights(5),_mm_loadu_ps(p+i+row)));
                 const auto rhs=_mm_set_ps(fluid[i+3].x,fluid[i+2].x,fluid[i+1].x,fluid[i].x);
                 const auto side=_mm_sub_ps(_mm_add_ps(x,zpair),rhs);
-                _mm_storeu_ps(next+i,_mm_add_ps(side,_mm_mul_ps(wy,_mm_loadu_ps(next+i-plane))));
+                _mm_storeu_ps(next+i,_mm_add_ps(side,_mm_mul_ps(weights(2),_mm_loadu_ps(next+i-plane))));
             }
         }
 #endif
-        for(;i<end;++i)apply(i,open[k]);
+        for(;i<end;++i) {
+            const unsigned x=i-start;
+            const auto w=[&](unsigned d) {
+                return varying ? line[x/4].linear[d][x%4] : open[k].linear[d];
+            };
+            if constexpr(back) {
+                // Recover the upper pressure before back substitution.
+                const float upper=next[i+plane]-(1.f-relax)*p[i+plane];
+                next[i]=Mix(p[i],next[i],relax)+w(3)*upper;
+            } else {
+                const float a=(w(0)*p[i-1]+w(1)*p[i+1])+(w(4)*p[i-row]+w(5)*p[i+row]);
+                next[i]=a-fluid[i].x+w(2)*next[i-plane];
+            }
+        }
+    }
+    template<bool back> void PressureRow(unsigned k,unsigned z) noexcept {
+        if(const auto* line=Factors(k,z))PressureRow<back,true>(k,z,line);
+        else PressureRow<back,false>(k,z,nullptr);
     }
 
     void Weather(const Input& in,float dt,bool first) {
@@ -695,7 +710,7 @@ struct Solver::State {
                 const float div=Divergence(i,layer);
                 stats.divergenceBefore+=div*div;
                 // Reuse the divergence workspace in fluid until projection.
-                fluid[i].x=div*(variable[z] ? Factors(k,z)[x].rhs : open[k].rhs);
+                fluid[i].x=div*(variable[z] ? Factors(k,z)[x/4].rhs[x%4] : open[k].rhs);
             }
         }
     }
@@ -743,7 +758,7 @@ struct Solver::State {
         }
         stats.cells=surface*kLevels;
         stats.varyingRows=varyingRows;
-        stats.coefficientBytes=sizeof(open)+sizeof(variable)+stencils.capacity()*sizeof(Stencil);
+        stats.coefficientBytes=sizeof(open)+sizeof(variable)+stencils.capacity()*sizeof(StencilPack);
         stats.divergenceBefore=std::sqrt(stats.divergenceBefore/stats.cells);
         stats.divergenceAfter=std::sqrt(stats.divergenceAfter/stats.cells);
     }

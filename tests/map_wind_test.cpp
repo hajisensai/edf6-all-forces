@@ -249,14 +249,23 @@ void PressureTails() {
     // agree even when the row is shorter than the native vector width.
     for(unsigned nx:{2u,3u,4u,5u,6u,7u,31u,64u,95u,96u}) {
         Input in=Start();in.bounds={0,0,8.f*nx,72,0,nx,9};in.inflow={0,.8f,0,0};
-        Solver solver;const auto field=Advance(solver,in);
-        const auto* data=field->grid->values.data()+nx*9;
-        bool mirror=true;
-        for(unsigned r=0;r<9*kLevels;++r)for(unsigned x=0;x<nx/2;++x) {
-            const auto& a=data[r*nx+x];const auto& b=data[r*nx+nx-1-x];
-            mirror&=a.x==-b.x && a.y==b.y && a.z==b.z;
+        auto house=std::make_shared<buildingair::Scene>();
+        house->stamp=1;house->blocks={{5,0,{4.f*nx,8,36},{2,8,3}}};
+        for(unsigned variant=0;variant<2;++variant) {
+            // Begin from identical constant air, before a second advection
+            // interpolates the mirrored positions in opposite float order.
+            Solver solver;
+            if(variant)in.buildings=house;
+            const auto field=Advance(solver,in);
+            const auto* data=field->grid->values.data()+nx*9;
+            bool mirror=true;
+            for(unsigned r=0;r<9*kLevels;++r)for(unsigned x=0;x<nx/2;++x) {
+                const auto& a=data[r*nx+x];const auto& b=data[r*nx+nx-1-x];
+                mirror&=a.x==-b.x && a.y==b.y && a.z==b.z;
+            }
+            Check(mirror && field->stats.divergenceBefore>0 && field->stats.varyingRows==3*variant,
+                  "four-column projection preserves the opposite scalar tail in open and obstructed air");
         }
-        Check(mirror && field->stats.divergenceBefore>0,"four-column projection preserves the opposite scalar tail");
     }
 }
 void Wide() {
