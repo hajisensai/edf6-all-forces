@@ -16,6 +16,7 @@
 #include <new>
 
 #include "edf_layout.h"
+#include "layout.h"
 #include "config.h"
 #include "plugin_log.h"
 #include "scene.h"
@@ -368,6 +369,9 @@ struct MotionSeries {
     LONGLONG peak=0;
     unsigned calls=0,motion=0,firstBody=0,quality=0;
     unsigned ownerTable=0,shape=0xFF,properties=0xFFFF;
+    unsigned ownerTag=0,dead=0,partQuality=0xFF;
+    int part=-1;
+    float mark=0,hp=0;
     int iterationLimit=-1;
     float maxLinear=-1.f,maxAngular=-1.f;
     float incoming[6]{},outgoing[6]{};
@@ -487,6 +491,26 @@ void ClassifySlowMotion(void* simulation,MotionSeries& sample) noexcept {
             if(!bits || !owners || !(bits[index>>5]&(1u<<(index&31))) || !owners[index])return;
             const auto table=At<std::uintptr_t>(owners[index],0)-reinterpret_cast<std::uintptr_t>(image);
             if(table<contactImageSize)sample.ownerTable=static_cast<unsigned>(table);
+            if(table==kVt506) {
+                // The 506 backs multiple model families. Match the actual
+                // ragdoll part by the complete ID, including generation.
+                const auto* v=static_cast<const unsigned char*>(owners[index]);
+                sample.ownerTag=static_cast<unsigned>(reinterpret_cast<std::uintptr_t>(v));
+                sample.mark=At<float>(v,0x162C);
+                sample.dead=v[kDead];
+                sample.hp=At<float>(v,kHp);
+                const auto* parts=At<const unsigned char*>(v,0x1398);
+                const auto n=At<std::size_t>(v,0x13A8);
+                if(!parts || n>64)return;
+                for(std::size_t j=0;j<n;++j) {
+                    const auto* p=parts+j*0xC0;
+                    const auto* wrapper=At<const unsigned char*>(p,0x50);
+                    if(!wrapper || At<unsigned>(wrapper,0xF0)!=sample.firstBody)continue;
+                    sample.part=static_cast<int>(j);
+                    if(const auto* info=At<const unsigned char*>(p,0x40))sample.partQuality=info[0xCC];
+                    break;
+                }
+            }
             return;
         }
     } __except(EXCEPTION_EXECUTE_HANDLER){}
@@ -563,6 +587,9 @@ void ReportLongTasks() noexcept {
                 "quality=%u xyz=%.2f,%.2f,%.2f speed=%.2f angular=%.2f owner_vt=%X shape=%u",
                 t.begin,t.end,m.calls,static_cast<double>(m.peak)*tickMs,m.motion,m.firstBody,m.valid ? 1u : 0u,
                 m.quality,m.pos[0],m.pos[1],m.pos[2],speed(m.linear),speed(m.angular),m.ownerTable,m.shape);
+            if(m.ownerTable==kVt506)
+                Log("PERF CASTOWNER begin=%lld first_body=%X owner=%08X mark=%.0f dead=%u hp=%.1f part=%d source_quality=%u",
+                    t.begin,m.firstBody,m.ownerTag,m.mark,m.dead,m.hp,m.part,m.partQuality);
             if(m.boundsValid)
                 Log("PERF CASTBOUNDS begin=%lld first_body=%X in=%.3f,%.3f,%.3f out=%.3f,%.3f,%.3f "
                     "properties=%u max_linear=%.2f max_angular=%.2f iteration_limit=%d",
