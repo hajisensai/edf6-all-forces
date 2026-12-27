@@ -3480,7 +3480,9 @@ add_test(NAME gunpunch_bench COMMAND gunpunch_bench_test)
 set_tests_properties(gunpunch_bench PROPERTIES TIMEOUT 60)
 # Its analyser on made pictures and logs (tests/autopilot/gunpunch_analyze.py), and the driver's options.
 add_test(NAME gunpunch_analyze COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/autopilot/test_gunpunch_analyze.py")
-set_tests_properties(gunpunch_analyze PROPERTIES TIMEOUT 120)
+# This set reads and renders complete synthetic shots. Keep the real 120 s limit
+# independent of the parallel model converters and large ground fixtures.
+set_tests_properties(gunpunch_analyze PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
 add_executable(gpufx_gpusim_test EXCLUDE_FROM_ALL tests/gpufx_gpusim_test.cpp)
 target_include_directories(gpufx_gpusim_test PRIVATE src)
 target_compile_options(gpufx_gpusim_test PRIVATE /W4 /WX /utf-8 /permissive-)

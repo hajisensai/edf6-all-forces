@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+from functools import lru_cache
 import json
 import math
 import os
@@ -25,6 +26,18 @@ def ground(seed: int = 1) -> np.ndarray:
     rng = np.random.default_rng(seed)
     coarse = Image.fromarray(rng.integers(60, 140, (TALL // 6, WIDE // 6), dtype=np.uint8))
     return np.repeat(np.asarray(coarse.resize((WIDE, TALL), Image.Resampling.BICUBIC), np.float32)[:, :, None], 3, axis=2)
+
+
+@lru_cache(maxsize=128)
+def shot_png(want: int, radius: float, dim: bool) -> bytes:
+    """Cache immutable encoded fixture data. Each case still runs its own file I/O and analysis."""
+    im = ground() + np.random.default_rng(want + 9).normal(0, 1, (TALL, WIDE, 1))
+    if radius:
+        y, x = np.ogrid[0:TALL, 0:WIDE]
+        im[(x-150)**2+(y-90)**2 < radius*radius] = (255,250,235) if want<=3 and not dim else (240,200,90)
+    buf = io.BytesIO()
+    Image.fromarray(np.clip(im,0,255).astype(np.uint8)).save(buf,format="PNG")
+    return buf.getvalue()
 
 
 class Bench:
@@ -56,15 +69,12 @@ class Bench:
         for rel in (-1, -1, *range(91)):
             run = (0.03 + 0.2 * size) * math.exp(-rel / 12) if rel >= 0 and tag == 'on' and not self.odd.get('no_recoil') else 0.0
             self.frame(tag, rel, int(rel == 0), run, 0.0, 0.0)
-        y, x = np.mgrid[0:TALL, 0:WIDE]
+        last = 40 if self.odd.get('long_fire') else 8
+        radius = (20 + 40 * size) * (1.0 if tag == 'on' or self.odd.get('stock_fire') else 0.5)
         for want in (-2, -1, *AFTER):
-            im = ground() + np.random.default_rng(want + 9).normal(0, 1, (TALL, WIDE, 1))
-            last = 40 if self.odd.get('long_fire') else 8
-            if 0 < want <= last:
-                r = (20 + 40 * size) * (1.0 if tag == 'on' or self.odd.get('stock_fire') else 0.5)
-                im[(x - 150) ** 2 + (y - 90) ** 2 < r * r] = (255, 250, 235) if want <= 3 and not self.odd.get('dim') else (240, 200, 90)
             name = f'{self.set:02d}_{row}_{tag}_{"m" if want < 0 else "p"}{abs(want):02d}.png'
-            Image.fromarray(np.clip(im, 0, 255).astype(np.uint8)).save(os.path.join(self.folder, name))
+            with open(os.path.join(self.folder, name),'wb') as out:
+                out.write(shot_png(want, radius if 0 < want <= last else 0., bool(self.odd.get('dim') and want<=3)))
             self.rows.append({'k': 'p', 'set': self.set, 'name': name, 'want': want, 'rel': want, 'gf': 0, 'present': 0, 'w': WIDE, 'h': TALL, 'step': 1})
 
     def burst(self, row: str, tag: str) -> None:
@@ -124,6 +134,28 @@ class Verdict(unittest.TestCase):
 
 
 class Measures(unittest.TestCase):
+    def test_reference_is_per_shot_and_matches_independent_rgb_checks(self):
+        rng = np.random.default_rng(321)
+        for count in (1,2,3):
+            before = [rng.integers(0,256,(28,39,3)).astype(np.float32) for _ in range(count)]
+            last = before[-1]
+            ref = ga.fire_reference(last)
+            limit = max(20., float(np.percentile(np.abs(last-before[0]).max(axis=2),99.5))+8.)
+            self.assertEqual(ga.noise_limit(before),limit)
+            for i in range(4):
+                im = rng.integers(0,256,last.shape).astype(np.float32)
+                light = im@ga.LUMA
+                red = im[...,0]-im[...,2]
+                white = (light>245) & (light-ga.around(last@ga.LUMA)>30)
+                orange = ((red>110) & (im[...,0]>200) & (light-last@ga.LUMA>50) &
+                          (red-ga.around(last[...,0]-last[...,2])>30))
+                mask,actual = ga.change(before,im)
+                np.testing.assert_array_equal(actual,light)
+                np.testing.assert_array_equal(mask,np.abs(im-last).max(axis=2)>limit)
+                for hot,expected in ((True,white|orange),(False,orange)):
+                    self.assertEqual(ga.fire_fraction(ref,im,light,hot),float(expected.mean()))
+                    self.assertEqual(ga.fire(before,im,hot),float(expected.mean()))
+
     def test_bend_finds_a_known_shift(self):
         base = ground(3)
         self.assertAlmostEqual(ga.bend(base, np.roll(base, (3, 4), axis=(0, 1)))[0], 5.0, places=5)
