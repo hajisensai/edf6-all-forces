@@ -1,6 +1,7 @@
 """Verify the installed Primer assets and build a temporary battle overlay.
 
 python -B tools/stage_steel_primer.py --mods "D:/.../Mods-AllForces"
+python -B tools/stage_steel_primer.py --lookahead-mods "D:/.../Mods-AllForces"
 python -B tools/stage_steel_primer.py --capture build/steel-ref12
 python -B tools/stage_steel_primer.py --motion build/steel-rig15
 The CLI prints hashes or matches slow sweeps to dead parts. The game-queue
@@ -108,6 +109,13 @@ def stage_frame(mods: Path, game=None) -> dict[str, bytes]:
     rig = mods / FRAME_RIG
     if files.keys() != FRAME_FILES or rig.is_symlink() or (rig.exists() and rig.read_bytes() != files[FRAME_RIG]):
         raise ValueError('unknown or conflicting private Primer rig')
+    return files
+
+
+def stage_lookahead(mods: Path, game=None) -> dict[str, bytes]:
+    """Single-field trial; all five SGOs are the exact frame-control bytes."""
+    files = stage_frame(mods, game)
+    files[FRAME_RIG] = aircraft_collision.primer_lookahead_shape(files[FRAME_RIG])
     return files
 
 
@@ -332,9 +340,12 @@ if __name__ == '__main__':
     action.add_argument('--capture', type=Path, help='completed Steel Tide benchmark folder')
     action.add_argument('--motion', type=Path, help='sampled post-death motion in complete benchmark periods')
     action.add_argument('--frame-mods', type=Path, help='verify a separate, local-only Primer SHKT trial')
+    action.add_argument('--lookahead-mods', type=Path, help='verify contact prediction on the private primary body')
     args = parser.parse_args()
     if args.frame_mods:
         output = frame_hashes(args.frame_mods, stage_frame(args.frame_mods))
+    elif args.lookahead_mods:
+        output = frame_hashes(args.lookahead_mods, stage_lookahead(args.lookahead_mods))
     elif args.motion:
         output = capture(args.motion, motion=True)
     else:

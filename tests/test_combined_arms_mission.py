@@ -271,6 +271,12 @@ class CombinedArmsMissionTest(unittest.TestCase):
             for framed in (False, True):
                 (dx/'run.json').write_text(json.dumps(dict(settings,primer_pose=primer,primer_frame=framed)))
                 self.assertEqual(summarize160(dx)['valid'],framed)
+            for framed,lookahead,expected in ((True,True,True),(False,True,False),(True,1,False)):
+                (dx/'run.json').write_text(json.dumps(dict(settings,primer_pose=primer,primer_frame=framed,
+                                                          primer_lookahead=lookahead)))
+                self.assertEqual(summarize160(dx)['valid'],expected)
+            (dx/'run.json').write_text(json.dumps(dict(settings,primer_frame=True,primer_lookahead=True)))
+            self.assertFalse(summarize160(dx)['valid'])
             primer[rig]['candidate_sha256']=None
             (dx/'run.json').write_text(json.dumps(dict(settings,primer_pose=primer,primer_frame=True)))
             self.assertFalse(summarize160(dx)['valid'])

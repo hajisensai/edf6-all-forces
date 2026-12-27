@@ -250,6 +250,19 @@ checked += 1
 assert binary[0xDCFBC1:0xDCFBC8] == bytes.fromhex('c7436405000000')
 assert binary[0xDCFB0F:0xDCFB1D] == bytes.fromhex('c7431000004843c743140000c842')
 assert binary[0xEC2389:0xEC239F] == bytes.fromhex('410f105660f2410f104e700f2995b00400000fc6caf4')
+# The isolated Primer look-ahead experiment uses the serialized cinfo
+# copied to body.position.w. The full cast saves/zeros/restores this
+# value. The part impulse still gets its mass from the motion.
+assert binary[0x11BA278:0x11BA289] == bytes.fromhex('f30f10841f94000000f30f1185a4000000')
+assert binary[0xDA61A0:0xDA61B0] == bytes.fromhex('f30f108694000000668945a88b868c00')
+assert binary[0xE4214C:0xE4215C] == bytes.fromhex('418b8794000000488bce498b1789463c')
+assert binary[0xE53760:0xE53765] == bytes.fromhex('f30f10733c')
+call(0xEDA071, 0xED7130)
+assert binary[0xEC1F3B:0xEC1F46] == bytes.fromhex('418b463c89461841895e3c')
+assert binary[0xEC5291:0xEC5298] == bytes.fromhex('8b4818894c173c')
+call(0x6E6016, 0x11B13D0)
+assert binary[0x6E6012:0x6E6027] == bytes.fromhex('488b4b50e8b5b3ac000f28d8f30f5cdff3410f59d8')
+checked += 2
 # A death sample observes the regular world's IDs between completed
 # physics steps. Confirm world selection, live-bit checks and the
 # four transform columns without making new calls into the solver.

@@ -137,6 +137,43 @@ def _primer_frame_shape(raw: bytes, binding: bytes) -> bytes:
     return result
 
 
+def primer_lookahead_shape(frame: bytes) -> bytes:
+    """Opt-in contact prediction on the private, already rebased Primer rig.
+
+    Half a metre covers a 30 m/s approach for one 60 Hz step. EDF
+    transfers the cinfo field into body+0x3C at 0xE4214C. Its candidate
+    envelope and pre-contact pair cache consume that field. Full casts
+    save and clear it (0xEC1F3B), then restore it (0xEC5294).
+    """
+    from hktag import Tag
+
+    physics = hkfile.Physics.read(frame)
+    if len(physics.systems) != 1 or physics.systems[0].kind != 'hknpPhysicsSystemData':
+        raise ValueError('expected only the private Primer physics system')
+    system = physics.systems[0]
+    if (len(system.bodies) != 8 or len(system.joints) != 7 or system.bodies[0].name != 'RagDollProxys.body'
+            or not math.dist(system.bodies[0].position, (0., 1e-6, 0.)) < 1e-7
+            or [len(hkshape.instances(b.shape)) for b in system.bodies] != [43, 1, 3, 2, 2, 2, 2, 3]
+            or any(b.motion_type != 2 or b.value['collisionLookAheadDistance'].f32() != 0. for b in system.bodies)):
+        raise ValueError('expected the eight unmodified, rebased Primer bodies')
+    # Locate the exact serialized field independently of the typed object
+    # model. Reject any reserialization difference outside that one float.
+    tag = Tag(frame)
+    scene = tag.root_variant('hknpPhysicsSceneData')
+    _, systems, _ = tag.item(tag.u32(scene + tag.offset('hknpPhysicsSceneData', 'systemDatas')))
+    _, root, _ = tag.item(tag.u32(systems))
+    _, first, count = tag.item(tag.u32(root + tag.offset('hknpPhysicsSystemData', 'bodyCinfos')))
+    field = 'hknpPhysicsSystemData::bodyCinfoWithAttachment'
+    offset = first + tag.offset(field, 'collisionLookAheadDistance')
+    if count != 8 or frame[offset:offset + 4] != struct.pack('<f', 0.):
+        raise ValueError('unexpected private Primer prediction field')
+    system.bodies[0].value['collisionLookAheadDistance'].set_f32(.5)
+    result = physics.write()
+    if result != frame[:offset] + struct.pack('<f', .5) + frame[offset + 4:]:
+        raise ValueError('a field other than the primary prediction distance changed')
+    return result
+
+
 def primer_frame_files(game, read) -> dict[str, bytes]:
     """Build a private rig and five references from local, pose-corrected assets."""
     import ragdoll_fit

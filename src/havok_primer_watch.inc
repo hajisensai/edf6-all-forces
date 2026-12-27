@@ -95,11 +95,11 @@ bool Observe(const unsigned char* world,Track& track,Cutoffs cuts={}) noexcept {
     Log("PERF PRIMERMOTION owner=%08X mark=%.0f first_body=%X age=%u events=%u quality=%u flags=%X "
         "xyz=%.3f,%.3f,%.3f velocity=%.2f,%.2f,%.2f speed=%.2f angular=%.2f live=%X span=%.3f "
         "limit_steps=%u exhausted_at=%u fraction=%.5f hub_gap=%.4f tail_gap=%.4f blade_gap=%.4f wheel_gap=%.4f slide=%.4f "
-        "mask=%X least=%.5f part=%u consecutive=%u com=%.4f,%.4f,%.4f",
+        "mask=%X least=%.5f part=%u consecutive=%u com=%.4f,%.4f,%.4f lookahead=%.4f",
         track.owner,track.mark,track.ids[0],track.age,events,unsigned(root[0x89]),At<unsigned>(root,0x54),
         center[0],center[1],center[2],v[0],v[1],v[2],std::sqrt(speed),std::sqrt(spin),live,std::sqrt(extent2),
         track.limits,pass.limit,pass.fraction,hubGap,tailGap,bladeGap,wheelGap,travel,
-        cuts.mask,cuts.least,cuts.part,track.consecutive,h.com[0],h.com[1],h.com[2]);
+        cuts.mask,cuts.least,cuts.part,track.consecutive,h.com[0],h.com[1],h.com[2],At<float>(root,0x3C));
     if(track.age<=1 || events)
         Log("PERF PRIMERPARTS owner=%08X first_body=%X age=%u local=%.3f,%.3f,%.3f/%.3f,%.3f,%.3f/"
             "%.3f,%.3f,%.3f/%.3f,%.3f,%.3f/%.3f,%.3f,%.3f/%.3f,%.3f,%.3f/%.3f,%.3f,%.3f",

@@ -517,6 +517,9 @@ def summarize160(out):
     if (primer := run.get('primer_pose')) is not None:
         import stage_steel_primer
         frame = run.get('primer_frame',False)
+        lookahead = run.get('primer_lookahead',False)
+        if (type(frame) is not bool or type(lookahead) is not bool or (lookahead and not frame)):
+            issues.append('unverified Primer rig mode')
         required = stage_steel_primer.FRAME_FILES if frame else set(stage_steel_primer.FILES)
         if (set(primer) != required or
                 any(not re.fullmatch('[0-9a-f]{64}',v.get(k) or '') for dest,v in primer.items()
@@ -526,6 +529,9 @@ def summarize160(out):
             issues.append('unverified Primer overlay')
         result['primer_pose'] = primer
         result['primer_frame'] = frame
+        result['primer_lookahead'] = lookahead
+    elif run.get('primer_frame') or run.get('primer_lookahead'):
+        issues.append('Primer rig mode without verified files')
     if (terrain := run.get('shared_terrain')) is not None:
         if (not run.get('installed_map_sha256') or not run.get('map_sha256') or
                 terrain.get('source_sha256') != run['installed_map_sha256'] or
@@ -726,6 +732,8 @@ def main():
     parser.add_argument('--crew-build', type=Path, help='compare a saved EDF6VehicleCrew.dll against the same companion plugins')
     parser.add_argument('--presentmon', help='Optional path to a local PresentMon executable for this game PID')
     pose_options = parser.add_mutually_exclusive_group()
+    pose_options.add_argument('--primer-lookahead', action='store_true',
+                              help='compare native precontact distance with the same private Primer frame')
     pose_options.add_argument('--primer-frame', action='store_true',
                               help='verify a private Primer collision rig using the source model frame')
     pose_options.add_argument('--primer-pose', action='store_true',
@@ -740,7 +748,7 @@ def main():
     if sum(bool(v) for v in (args.report,args.compare_msaa,args.compare_terrain)) > 1:
         parser.error('choose one report mode')
     if args.report or args.compare_msaa or args.compare_terrain:
-        if args.msaa is not None or args.ini or args.shared_terrain or args.primer_pose or args.primer_frame:
+        if args.msaa is not None or args.ini or args.shared_terrain or args.primer_pose or args.primer_frame or args.primer_lookahead:
             parser.error('the report uses the settings that were actually recorded')
         if args.compare_terrain:
             print(json.dumps(compare_terrain(args.out, args.compare_terrain), indent=2))
@@ -809,13 +817,15 @@ def main():
         else:
             files.update(steel_tide.mission_units(stock))
         primer = None
-        if args.primer_pose or args.primer_frame:
+        if args.primer_pose or args.primer_frame or args.primer_lookahead:
             import stage_steel_primer
-            stage = stage_steel_primer.stage_frame if args.primer_frame else stage_steel_primer.stage
+            frame = args.primer_frame or args.primer_lookahead
+            stage = (stage_steel_primer.stage_lookahead if args.primer_lookahead else
+                     stage_steel_primer.stage_frame if frame else stage_steel_primer.stage)
             trial = stage(mods, stock)
             if args.burrow or files.keys() & trial.keys():
                 raise ValueError('Primer experiment requires the full mission and distinct object paths')
-            hashes = stage_steel_primer.frame_hashes if args.primer_frame else stage_steel_primer.hashes
+            hashes = stage_steel_primer.frame_hashes if frame else stage_steel_primer.hashes
             primer = hashes(mods, trial)
             files.update(trial)
             print('Primer pose checked', len(primer), flush=True)
@@ -866,7 +876,8 @@ def main():
                      dll=symbols, ini=args.ini,
                      nonmap_sha256=hashlib.sha256(json.dumps({k:v for k,v in content.items() if k != map_name},
                                                             sort_keys=True).encode()).hexdigest(),
-                     primer_pose=primer, primer_frame=args.primer_frame,
+                     primer_pose=primer, primer_frame=args.primer_frame or args.primer_lookahead,
+                     primer_lookahead=args.primer_lookahead,
                      nonprimer_sha256=hashlib.sha256(json.dumps({k:v for k,v in content.items() if k not in (primer or {})},
                                                                sort_keys=True).encode()).hexdigest(),
                      shared_terrain=terrain, map_rebuilt=rebuild, map_sha256=hashlib.sha256(mission_map).hexdigest(),

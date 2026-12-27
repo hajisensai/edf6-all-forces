@@ -109,9 +109,14 @@ def prepare(mods: Path, info, files: dict, overrides: tuple):
             print('已核对 144 个活动地块和', len(evidence['identical']), '份完全相同的旧模型。')
     elif not observed or observed != info.get('tested_map'):
         raise ValueError('钢铁洪流地图与已验证的源文件及优化版均不匹配。')
+    frame = info.get('primer_frame', False)
+    lookahead = info.get('primer_lookahead', False)
+    if (type(frame) is not bool or type(lookahead) is not bool or (lookahead and not frame)
+            or (frame and not info.get('primer_pose'))):
+        raise ValueError('候选包的关节试验模式与校验清单不一致。')
     if meta := info.get('primer_pose'):
-        frame = info.get('primer_frame', False)
-        stage = stage_steel_primer.stage_frame if frame else stage_steel_primer.stage
+        stage = (stage_steel_primer.stage_lookahead if lookahead else
+                 stage_steel_primer.stage_frame if frame else stage_steel_primer.stage)
         hashes = stage_steel_primer.frame_hashes if frame else stage_steel_primer.hashes
         trial = stage(mods)
         if hashes(mods,trial) != meta:

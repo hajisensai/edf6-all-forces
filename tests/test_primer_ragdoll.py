@@ -180,6 +180,25 @@ class Portable(unittest.TestCase):
 
 @unittest.skipUnless((Path(rootcpk.DEFAULT_GAME) / 'Root.cpk').is_file(), 'requires EDF6 Root.cpk')
 class Native(unittest.TestCase):
+    def test_lookahead_changes_one_float_only_and_preserves_native_casts(self):
+        game = rootcpk.default()
+        source = game.read('OBJECT', collision.STOCK)
+        _, obj = sgo.read(vc.jet_sgo(game, stage.FILES['OBJECT/EDF6VC_CENTIPEDE.SGO']))
+        frame = collision._primer_frame_shape(source, obj['ragdoll'][1])
+        candidate = collision.primer_lookahead_shape(frame)
+        for invalid in (source, candidate):
+            with self.assertRaises(ValueError):
+                collision.primer_lookahead_shape(invalid)
+        check = hkfile.Physics.read(candidate)
+        bodies = check.systems[0].bodies
+        self.assertEqual([b.value['collisionLookAheadDistance'].f32() for b in bodies], [.5] + [0.] * 7)
+        bodies[0].value['collisionLookAheadDistance'].set_f32(0.)
+        self.assertEqual(check.write(), frame)
+        dll = Path(game.root) / 'EDF.dll'
+        if sys.platform == 'win32' and dll.is_file():
+            import primer_lookahead_native
+            primer_lookahead_native.verify(self, dll, frame, candidate)
+
     def test_private_frame_changes_only_body_y_origins(self):
         from hktag import Tag
         import hkshape
@@ -256,6 +275,13 @@ class Native(unittest.TestCase):
                 (folder / archive).write_bytes((mods / archive).read_bytes())
             reference = stage.stage(folder, game)
             trial = stage.stage_frame(folder, game)
+            prediction = stage.stage_lookahead(folder, game)
+            self.assertEqual(set(prediction), stage.FRAME_FILES)
+            self.assertEqual(prediction[stage.FRAME_RIG], collision.primer_lookahead_shape(trial[stage.FRAME_RIG]))
+            for name in stage.FILES:
+                # Includes animation bindings, hit responses, health, contact
+                # damage, weapons and all three death-effect stages.
+                self.assertEqual(prediction[name], trial[name])
             self.assertEqual(set(trial), stage.FRAME_FILES)
             self.assertNotIn('OBJECT/' + collision.STOCK, trial)
             meta = stage.frame_hashes(folder, trial)
