@@ -13,6 +13,10 @@ namespace crew::mesh12 {
 enum class Kind : unsigned { rigid,skin1,skin2,skin3,skin4,count };
 constexpr unsigned kKinds=unsigned(Kind::count);
 constexpr unsigned kPaletteBytes=3072*16; // Full dynamic CB1 range addressed by the four skinning techniques.
+constexpr UINT kAlignment=256;
+constexpr UINT PaletteSpan(UINT size) noexcept {
+    return !size || size>kPaletteBytes || (size&15u) ? 0u : (size+kAlignment-1)&~(kAlignment-1);
+}
 constexpr unsigned kVertexBytes[kKinds]={3348,3548,3796,3936,4076};
 constexpr unsigned kVertexId[kKinds]={0x7C5F360F,0xAC13AF85,0xE73456CD,0xACDC7CBB,0x9E6FAAB5};
 constexpr unsigned kPixelBytes=452,kPixelId=0x99EA4772;
@@ -71,7 +75,7 @@ struct Stats {
     HRESULT error=S_OK;
     UINT draws=0,indices=0,kinds=0,bytes=0,width=0,height=0,slice=0,changed11=0,changed12=0,different=0;
     UINT x=0,y=0,reference=0,candidate=0;
-    std::uint64_t savedGeometry=0;
+    std::uint64_t savedGeometry=0,savedPalette=0,savedTransfer=0;
     UINT clipped=0,textures=0;
     bool reusedCommands=false;
     bool executed=false,replayed=false,compared=false,copiedDepth=false,reusedDepth=false;

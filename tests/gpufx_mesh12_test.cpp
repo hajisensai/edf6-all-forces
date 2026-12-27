@@ -96,6 +96,12 @@ bool Logic() {
     REQUIRE(!sequence.Advance(lists+1,3,DispatchKind::actor));
     REQUIRE(!sequence.Advance(nullptr,3,DispatchKind::actor));REQUIRE(!sequence.Consume(3));
     REQUIRE(!sequence.Advance(lists,1,DispatchKind::actor));REQUIRE(!sequence.Consume(1));
+    REQUIRE(!PaletteSpan(0) && !PaletteSpan(31) && !PaletteSpan(kPaletteBytes+16));
+    REQUIRE(PaletteSpan(16)==256 && PaletteSpan(256)==256 && PaletteSpan(272)==512);
+    for(UINT bytes=16;bytes<=kPaletteBytes;bytes+=16) {
+        const auto span=PaletteSpan(bytes);
+        REQUIRE(span>=bytes && span-bytes<kAlignment && !(span%(kAlignment)));
+    }
     const Layout rigid=Layout::Read(input,1),skin=Layout::Read(input,3);
     REQUIRE(rigid.Valid(Kind::rigid,12));
     REQUIRE(!rigid.Valid(Kind::rigid,11) && !rigid.Valid(Kind::skin1,32));
@@ -210,7 +216,9 @@ struct Rig {
                                        {{0.f,.7f,.3f},{.1f,.2f,.3f,.4f},{0,1,2,3}},
                                        {{.5f,-.5f,.4f},{.1f,.2f,.3f,.4f},{0,1,2,3}}}};
         REQUIRE(Buffer(vb[0],sizeof(vertices),D3D11_BIND_VERTEX_BUFFER,vertices.data()));
-        vertices[1].joints[3]=9; // Missing joint must read as zero, not the next draw's data.
+        // For a 192 B palette, joint 4 is inside the cleared tail,
+        // joint 5 straddles the 256 B bound and joint 9 lies beyond it.
+        vertices[0].joints[3]=4;vertices[1].joints[3]=5;vertices[2].joints[3]=9;
         REQUIRE(Buffer(vb[1],sizeof(vertices),D3D11_BIND_VERTEX_BUFFER,vertices.data()));
         const std::uint16_t shortIndices[]{0,1,2};const UINT longIndices[]{0,1,2};
         REQUIRE(Buffer(ib[0],sizeof(shortIndices),D3D11_BIND_INDEX_BUFFER,shortIndices));
@@ -254,7 +262,7 @@ struct Rig {
         dc->IASetVertexBuffers(0,1,vb[i==9].GetAddressOf(),&stride,&offset);
         dc->IASetIndexBuffer(ib[i%2].Get(),i%2 ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT,0);
         dc->IASetInputLayout(layouts[kind].Get());dc->VSSetShader(vs[kind].Get(),nullptr,0);
-        float sys[152]{},pose[48]{};
+        float sys[152]{},pose[72]{};
         sys[0]=sys[5]=sys[10]=sys[15]=sys[32]=sys[37]=sys[42]=sys[47]=1.f;
         sys[3]=.01f*float(i);
         for(unsigned j=0;j<4;++j) {
@@ -270,6 +278,8 @@ struct Rig {
             pose[0]=1.25f;pose[5]=.9f;pose[3]=-.7f;pose[7]=-.5f;
         }
         dc->OMSetDepthStencilState(depthState.Get(),0);
+        // These lanes are copied only when the source actually grows.
+        pose[48]=pose[53]=pose[58]=pose[60]=pose[65]=pose[70]=.75f;
         dc->UpdateSubresource(camera.Get(),0,nullptr,sys,0,0);
         dc->UpdateSubresource(poses[which].Get(),0,nullptr,pose,0,0);
         ID3D11Buffer* cb[]{camera.Get(),poses[which].Get()};
@@ -352,9 +362,12 @@ struct Rig {
         std::vector<float> earlier;
         // Same buffer identities, new bytes, then a different index
         // count. Reuse only the completed list with identical commands.
-        for(unsigned step=0;step<4;++step) {
-            groundCount=step>=2 ? 3072u : 6144u;
-            const float top=.6f-.12f*float(step);
+        for(unsigned step=0;step<6;++step) {
+            groundCount=step>=4 ? 3072u : 6144u;
+            const unsigned size=step>=2 ? 288u : step ? 240u : 192u;
+            poses[1].Reset();
+            REQUIRE(Buffer(poses[1],size,D3D11_BIND_CONSTANT_BUFFER));
+            const float top=.65f-.09f*float(step);
             const Vertex vertices[]{
                 {{-.5f,-.5f,.2f},{.1f,.2f,.3f,.4f},{0,1,2,3}},
                 {{0.f,top,.3f},{.1f,.2f,.3f,.4f},{0,1,2,3}},
@@ -370,14 +383,16 @@ struct Rig {
             renderer.End(s);
             REQUIRE(!s.failure && s.copiedDepth && !s.replayed);
             REQUIRE(s.savedGeometry==732);
-            if(step==2)REQUIRE(!s.reusedCommands);
-            if(step==1 || step==3)REQUIRE(s.reusedCommands);
+            REQUIRE(s.savedPalette==8u*(kPaletteBytes-PaletteSpan(size)));
+            REQUIRE(s.savedTransfer>=s.savedPalette-4095 && s.savedTransfer<=s.savedPalette+4095);
+            if(step==2 || step==4)REQUIRE(!s.reusedCommands);
+            if(step%2)REQUIRE(s.reusedCommands);
             REQUIRE(After());REQUIRE(Read(actual,seen));REQUIRE(seen==expected && stock==actual);
             earlier=stock;
-            std::printf("mesh12 changed source count=%u reusedList=%d saved=%llu\n",
-                        groundCount,s.reusedCommands,s.savedGeometry);
+            std::printf("mesh12 changed source count=%u reusedList=%d saved=%llu b1=%u packed=%u avoided=%llu\n",
+                        groundCount,s.reusedCommands,s.savedGeometry,size,s.bytes,s.savedTransfer);
         }
-        groundCount=6144;return true;
+        groundCount=6144;poses[1].Reset();return Buffer(poses[1],192,D3D11_BIND_CONSTANT_BUFFER);
     }
     bool Run(bool shadow,bool shared,float clear) {
         REQUIRE(Surface(shadow,shared));

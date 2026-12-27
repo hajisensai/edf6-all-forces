@@ -77,6 +77,7 @@ struct Totals {
     bool used=false,failed=false;
     std::uint64_t owners=0,joined=0,depthBytes=0;
     unsigned longest=0,reused=0,mixedExact=0;
+    std::uint64_t packed=0,savedPalette=0,savedTransfer=0;
     std::uint64_t lists=0,saved=0,fieldReplay=0,cutoutDraws=0,cutoutNative=0,cutoutExact=0,textures=0;
     std::uint64_t fieldSeen=0,fieldIndices=0,fieldAccepted=0,fieldNative=0,fieldNativeIndices=0,mixed=0;
     bool Choose(unsigned view,bool possible) noexcept {
@@ -98,6 +99,123 @@ struct Scene {
     unsigned views=0;
 };
 thread_local Scene scene;
+// Optional read-only census for direct, unmasked opaque LOD draws.
+// Sampling never changes slots, records shader data or reads the GPU.
+struct ColourProgram {
+    Signature vs{},ps{};
+    UINT64 draws=0,indices=0;
+};
+struct ColourCensus {
+    ColourProgram types[128]{};
+    UINT used=0;
+    UINT64 models=0,draws=0,indices=0,sampled=0,overflow=0;
+    void Record(ID3D11DeviceContext* dc,UINT n) noexcept {
+        using Microsoft::WRL::ComPtr;
+        ++draws;indices+=n;
+        if(scene.views>1200 && scene.views%251>3)return;
+        ++sampled;
+        ComPtr<ID3D11VertexShader> vs;ComPtr<ID3D11PixelShader> ps;
+        dc->VSGetShader(&vs,nullptr,nullptr);dc->PSGetShader(&ps,nullptr,nullptr);
+        const auto v=Identity(vs.Get()),p=Identity(ps.Get());
+        for(unsigned i=0;i<used;++i) {
+            auto& program=types[i];
+            if(program.vs.stamp==v.stamp && program.ps.stamp==p.stamp &&
+               program.vs.bytes==v.bytes && program.ps.bytes==p.bytes) {
+                ++program.draws;program.indices+=n;return;
+            }
+        }
+        if(used>=128){++overflow;return;}
+        const auto id=used++;
+        types[id]={v,p,1,n};
+        ComPtr<ID3D11Buffer> vertex,index;
+        UINT stride=0,vo=0,io=0;
+        DXGI_FORMAT format{};
+        dc->IAGetVertexBuffers(0,1,&vertex,&stride,&vo);dc->IAGetIndexBuffer(&index,&format,&io);
+        D3D11_BUFFER_DESC vb{},ib{};
+        if(vertex)vertex->GetDesc(&vb);
+        if(index)index->GetDesc(&ib);
+        UINT c[2][4]{};
+        for(unsigned i=0;i<4;++i) {
+            ComPtr<ID3D11Buffer> a,b;
+            dc->VSGetConstantBuffers(i,1,&a);dc->PSGetConstantBuffers(i,1,&b);
+            D3D11_BUFFER_DESC x{},y{};
+            if(a)a->GetDesc(&x);
+            if(b)b->GetDesc(&y);
+            c[0][i]=x.ByteWidth;c[1][i]=y.ByteWidth;
+        }
+        Log("MESHCOLOR12 program id=%u vs=%08X/%u ps=%08X/%u stride=%u offsets=%u/%u format=%u "
+            "bind=%X/%X usage=%u/%u cbVS=%u,%u,%u,%u cbPS=%u,%u,%u,%u",
+            id,v.stamp,v.bytes,p.stamp,p.bytes,stride,vo,io,unsigned(format),vb.BindFlags,ib.BindFlags,
+            unsigned(vb.Usage),unsigned(ib.Usage),c[0][0],c[0][1],c[0][2],c[0][3],c[1][0],c[1][1],c[1][2],c[1][3]);
+        UINT width[8]{},height[8]{},mips[8]{},formats[8]{},dims[8]{},bits=0;
+        for(unsigned i=0;i<8;++i) {
+            ComPtr<ID3D11ShaderResourceView> srv;
+            dc->PSGetShaderResources(i,1,&srv);
+            if(!srv)continue;
+            D3D11_SHADER_RESOURCE_VIEW_DESC view{};srv->GetDesc(&view);
+            formats[i]=unsigned(view.Format);dims[i]=unsigned(view.ViewDimension);
+            ComPtr<ID3D11Resource> r;ComPtr<ID3D11Texture2D> texture;
+            srv->GetResource(&r);
+            if(r && SUCCEEDED(r.As(&texture))) {
+                D3D11_TEXTURE2D_DESC d{};texture->GetDesc(&d);
+                width[i]=d.Width;height[i]=d.Height;mips[i]=d.MipLevels;
+                if(d.MiscFlags&D3D11_RESOURCE_MISC_SHARED_NTHANDLE)bits|=1u<<i;
+            }
+        }
+        ComPtr<ID3D11SamplerState> sampler;
+        dc->PSGetSamplers(0,1,&sampler);
+        D3D11_SAMPLER_DESC samp{};if(sampler)sampler->GetDesc(&samp);
+        Log("MESHCOLOR12 textures id=%u dims=%u,%u,%u,%u,%u,%u,%u,%u formats=%u,%u,%u,%u,%u,%u,%u,%u "
+            "sizes=%ux%u/%u,%ux%u/%u,%ux%u/%u,%ux%u/%u,%ux%u/%u,%ux%u/%u,%ux%u/%u,%ux%u/%u shared=%02X filter=%u/%u",
+            id,dims[0],dims[1],dims[2],dims[3],dims[4],dims[5],dims[6],dims[7],
+            formats[0],formats[1],formats[2],formats[3],formats[4],formats[5],formats[6],formats[7],
+            width[0],height[0],mips[0],width[1],height[1],mips[1],width[2],height[2],mips[2],width[3],height[3],mips[3],
+            width[4],height[4],mips[4],width[5],height[5],mips[5],width[6],height[6],mips[6],width[7],height[7],mips[7],
+            bits,unsigned(samp.Filter),samp.MaxAnisotropy);
+        ID3D11RenderTargetView* outputs[8]{};
+        ComPtr<ID3D11DepthStencilView> depth;
+        dc->OMGetRenderTargets(8,outputs,&depth);
+        UINT rt=0,shared=0;
+        for(UINT i=0;i<8;++i)if(outputs[i]) {
+            rt|=1u<<i;
+            ComPtr<ID3D11Resource> r;
+            ComPtr<ID3D11Texture2D> texture;
+            outputs[i]->GetResource(&r);outputs[i]->Release();
+            if(r && SUCCEEDED(r.As(&texture))) {
+                D3D11_TEXTURE2D_DESC d{};texture->GetDesc(&d);
+                if(d.MiscFlags&D3D11_RESOURCE_MISC_SHARED_NTHANDLE)shared|=1u<<i;
+            }
+        }
+        ComPtr<ID3D11BlendState> blend;
+        ComPtr<ID3D11DepthStencilState> state;
+        UINT sampleMask=0;
+        dc->OMGetBlendState(&blend,nullptr,&sampleMask);dc->OMGetDepthStencilState(&state,nullptr);
+        D3D11_BLEND_DESC b{};if(blend)blend->GetDesc(&b);
+        D3D11_DEPTH_STENCIL_DESC d{};
+        d.DepthEnable=TRUE;d.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ALL;d.DepthFunc=D3D11_COMPARISON_LESS;
+        if(state)state->GetDesc(&d);
+        UINT writes=0,blending=0;
+        for(UINT i=0;i<8;++i) {
+            const auto& target=b.RenderTarget[b.IndependentBlendEnable ? i : 0];
+            writes|=UINT(blend ? target.RenderTargetWriteMask : 15)<<(i*4);
+            if(target.BlendEnable)blending|=1u<<i;
+        }
+        Log("MESHCOLOR12 state id=%u targets=%02X shared=%02X blend=%02X writes=%08X alpha=%d samples=%08X "
+            "depth=%d test=%u write=%u stencil=%d",id,rt,shared,blending,writes,b.AlphaToCoverageEnable,sampleMask,
+            depth && d.DepthEnable,unsigned(d.DepthFunc),unsigned(d.DepthWriteMask),d.StencilEnable);
+    }
+    void Report() const noexcept {
+        if(!scene.views || !draws || scene.views%1200)return;
+        Log("MESHCOLOR12 coverage views=%u models=%llu draws=%llu indices=%llu sampled=%llu variants=%u overflow=%llu",
+            scene.views,models,draws,indices,sampled,used,overflow);
+        if(scene.views==1200 || scene.views%6000==0)
+            for(unsigned i=0;i<used;++i)Log("MESHCOLOR12 frequency views=%u id=%u draws=%llu indices=%llu",
+                                          scene.views,i,types[i].draws,types[i].indices);
+    }
+};
+thread_local ColourCensus census;
+thread_local ID3D11DeviceContext* collecting=nullptr;
+bool inspectColour=false;
 struct Run {
     Totals* total;
     ID3D11DeviceContext* context;
@@ -129,6 +247,7 @@ struct Run {
             ++t.batches;t.owners+=owners;t.joined+=owners>1;t.reused+=result.reusedDepth;
             t.depthBytes+=std::uint64_t(result.width)*result.height*8;
             t.lists+=result.reusedCommands;t.saved+=result.savedGeometry;
+            t.packed+=result.bytes;t.savedPalette+=result.savedPalette;t.savedTransfer+=result.savedTransfer;
             t.cutoutDraws+=result.clipped;t.textures+=result.textures;
             if(result.clipped==count && result.Exact())++t.cutoutExact;
             if(owners>t.longest)t.longest=owners;
@@ -200,6 +319,7 @@ thread_local Sequence sequence{};
 thread_local const void* fieldOwner=nullptr;
 thread_local bool firstFieldDraw=false;
 void STDMETHODCALLTYPE Indexed(ID3D11DeviceContext* dc,UINT n,UINT start,INT base) noexcept {
+    if(collecting && collecting==dc && !current && !start && !base)census.Record(dc,n);
     if(!current || !current->Add(dc,n,start,base))dc->DrawIndexed(n,start,base);
 }
 void Lod(Byte* level,Byte* ctx,int pass,Byte* skin,Byte* pose,std::uint8_t flag) {
@@ -211,6 +331,16 @@ void Lod(Byte* level,Byte* ctx,int pass,Byte* skin,Byte* pose,std::uint8_t flag)
         current=nullptr;
         __try {draw(level,ctx,pass,skin,pose,flag);}
         __finally {current=previous;}
+        return;
+    }
+    if(inspectColour && pass==1 && scene.views && ctx && level && !flag && !fpskin::Active() &&
+       !thermal::WantsCapture()) {
+        span.Finish();
+        auto* const outer=collecting;
+        collecting=outer ? nullptr : At<ID3D11DeviceContext*>(ctx,8);
+        if(collecting)++census.models;
+        __try {draw(level,ctx,pass,skin,pose,flag);}
+        __finally {collecting=outer;}
         return;
     }
     if((pass!=0 && pass!=3) || !enabled[pass==3] || !scene.views || !ctx || !level || flag ||
@@ -371,14 +501,16 @@ void BeginView() noexcept {
                 "refused=%u tests=%u exact=%u proof=%d owners=%llu merged=%llu longest=%u reused=%u depthBytes=%llu "
                 "fieldSeen=%llu fieldIndices=%llu fieldAccepted=%llu fieldNative=%llu fieldNativeIndices=%llu "
                 "mixed=%llu mixedExact=%u fieldReplayed=%llu reusedLists=%llu savedGeometry=%llu "
-                "cutouts=%llu cutoutNative=%llu cutoutExact=%llu textures=%llu",i*3,scene.views,t.models,t.seen,t.indices,
+                "cutouts=%llu cutoutNative=%llu cutoutExact=%llu textures=%llu "
+                "packedBytes=%llu savedPalette=%llu savedTransfer=%llu",i*3,scene.views,t.models,t.seen,t.indices,
                 t.eligible,t.batches,t.native,t.nativeIndices,t.fallback,t.rejects,t.tests,t.exact,proof,
                 t.owners,t.joined,t.longest,t.reused,t.depthBytes,t.fieldSeen,t.fieldIndices,t.fieldAccepted,
                 t.fieldNative,t.fieldNativeIndices,t.mixed,t.mixedExact,t.fieldReplay,t.lists,t.saved,
-                t.cutoutDraws,t.cutoutNative,t.cutoutExact,t.textures);
+                t.cutoutDraws,t.cutoutNative,t.cutoutExact,t.textures,t.packed,t.savedPalette,t.savedTransfer);
         t.previous=t.viewModels;t.viewModels=0;t.used=false;
         t.skip=t.previous && !focus && (i || !dense) ? (37*t.tests)%t.previous : 0;
     }
+    if(inspectColour)census.Report();
     ++scene.views;
 }
 void Install(bool probe,bool mainDepth,bool shadowDepth,bool allowDense) noexcept {
@@ -425,6 +557,10 @@ void Install(bool probe,bool mainDepth,bool shadowDepth,bool allowDense) noexcep
     dense=allowDense && grouped[0] && joint && !focus &&
         GetEnvironmentVariableW(L"EDF6_MESH12_DENSE",planning,2)==1 && planning[0]==L'1';
     diagnose=probe;
+    wchar_t colour[12]{};
+    inspectColour=hooks && probe && GetEnvironmentVariableW(L"EDF6_MESH_COLOR12",colour,12)==7 &&
+                  !std::wcscmp(colour,L"inspect");
+    if(inspectColour)Log("MESHCOLOR12 inspect=1");
     installed.store(hooks,std::memory_order_release);
     Log("MESH12 installed=%d verified=%d proof=%d main=%d shadow=%d grouping=%d/%d joint=%d clip=%d focus=%d dense=%d",
         hooks,verified,proof,enabled[0],enabled[1],grouped[0],grouped[1],joint,cutout,focus,dense);

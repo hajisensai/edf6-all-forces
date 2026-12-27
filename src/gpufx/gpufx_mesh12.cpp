@@ -128,6 +128,7 @@ bool FieldLayout(ID3D11InputLayout* ia,UINT stride) noexcept {
 
 namespace {
 constexpr UINT kWidth=1024,kPitch=kWidth*4,kMaxRows=D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
+static_assert(kAlignment==D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
 constexpr char kPack[]=
     "ByteAddressBuffer src:register(t0); RWTexture2D<uint> dst:register(u0);"
     "[numthreads(64,1,1)] void main(uint3 id:SV_DispatchThreadID){"
@@ -195,6 +196,7 @@ struct BatchDraw {
     D3D11_VIEWPORT viewport{};
     DXGI_FORMAT index=DXGI_FORMAT_UNKNOWN;
     UINT count=0,stride=0,vbBytes=0,ibBytes=0,system=0,palette=0,vertex=0,indices=0;
+    UINT paletteBytes=0;
     bool newVertex=true,newIndex=true;
 };
 struct Target {
@@ -237,7 +239,7 @@ struct Encoded {
     UINT stride,vbBytes,ibBytes,system,palette,paletteBytes,vertex,indices,count;
     explicit Encoded(const BatchDraw& d) noexcept :
         pso(d.pso),viewport(d.viewport),index(d.index),stride(d.stride),vbBytes(d.vbBytes),ibBytes(d.ibBytes),
-        system(d.system),palette(d.palette),paletteBytes(d.state.kind==Kind::rigid ? 256u : kPaletteBytes),
+        system(d.system),palette(d.palette),paletteBytes(d.paletteBytes),
         vertex(d.vertex),indices(d.indices),count(d.count) {}
     bool Same(const Encoded& b) const noexcept {
         return pso==b.pso && !std::memcmp(&viewport,&b.viewport,sizeof(viewport)) && index==b.index &&
@@ -396,8 +398,8 @@ struct Renderer::Impl {
             D3DCOMPILE_WARNINGS_ARE_ERRORS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,nullptr),"pack compile");
         MESH12_CHECK(host->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&pack),"pack");
         D3D11_BUFFER_DESC zero{};zero.BindFlags=D3D11_BIND_VERTEX_BUFFER;
-        zero.ByteWidth=kPaletteBytes;zero.Usage=D3D11_USAGE_IMMUTABLE;
-        static constexpr unsigned char blank[kPaletteBytes]{};
+        zero.ByteWidth=kAlignment;zero.Usage=D3D11_USAGE_IMMUTABLE;
+        static constexpr unsigned char blank[kAlignment]{};
         const D3D11_SUBRESOURCE_DATA empty{blank,0,0};
         MESH12_CHECK(host->CreateBuffer(&zero,&empty,&zeros),"palette padding");
         D3D12_DESCRIPTOR_HEAP_DESC heap{};heap.Type=D3D12_DESCRIPTOR_HEAP_TYPE_DSV;heap.NumDescriptors=UINT(slots.size());
@@ -652,7 +654,10 @@ struct Renderer::Impl {
             const auto& cb=constants[i];
             d.system=UINT(cursor);cursor=(cursor+cb.system+255)&~UINT64(255);
             d.palette=UINT(cursor);
-            cursor+=d.state.kind==Kind::rigid ? 256u : kPaletteBytes;
+            d.paletteBytes=PaletteSpan(cb.palette);
+            if(!d.paletteBytes)return Fail(s,"palette extent");
+            if(d.state.kind!=Kind::rigid)s.savedPalette+=kPaletteBytes-d.paletteBytes;
+            cursor+=d.paletteBytes;
             if(d.material) {
                 ++s.clipped;
                 auto& material=*d.material;
@@ -671,6 +676,9 @@ struct Renderer::Impl {
         }
         s.savedGeometry=placement.saved;s.textures=UINT(images.size());
         s.bytes=UINT((cursor+kPitch-1)/kPitch)*kPitch;
+        // Compare the same deduplicated geometry with the previous
+        // full-palette packing, including actual atlas row alignment.
+        s.savedTransfer=((cursor+s.savedPalette+kPitch-1)/kPitch)*kPitch-s.bytes;
         return true;
     }
     bool Grow(UINT rows,Stats& s) noexcept {
@@ -717,9 +725,14 @@ struct Renderer::Impl {
         for(std::size_t i=0;i<draws.size();++i) {
             const auto& d=draws[i];const auto& cb=constants[i];
             copy(d.system,cb.b0.Get());
-            // Reproduce D3D11's zero reads outside a short palette. Never
-            // allow an out-of-range joint to fetch the next mesh's data.
-            if(d.state.kind!=Kind::rigid && cb.palette<kPaletteBytes)copy(d.palette,zeros.Get());
+            // Dynamic b1 is deliberately a full descriptor in a v1.0
+            // table with buffer bounds. Reads beyond the view are zero.
+            // Also clear the sub-256 byte tail *inside* that descriptor.
+            // A root CBV or a static unbounded descriptor would be unsafe.
+            if(d.state.kind!=Kind::rigid && cb.palette<d.paletteBytes) {
+                const D3D11_BOX pad{0,0,0,d.paletteBytes-cb.palette,1,1};
+                dc->CopySubresourceRegion(atlas.raw.Get(),0,d.palette+cb.palette,0,0,zeros.Get(),0,&pad);
+            }
             copy(d.palette,cb.b1.Get());
             if(d.material) {
                 copy(d.material->constantOffset,cb.material.constants.Get());
