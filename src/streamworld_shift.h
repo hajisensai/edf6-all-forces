@@ -6,8 +6,18 @@
 
 namespace crew {
 namespace streamworld {struct OriginEpoch;struct FlightBounds;}
+// Raw pointers are used only inside a single game-thread call. The
+// offline probe retains a WeakRef for the next tick's identity check.
+struct ShiftRound {
+    const unsigned char* object=nullptr;
+    int age=-1,life=0,team=-1;
+    double damage=0.,speed=0.,x=0.,z=0.;
+};
+// The caller must have checked its retained control block this tick.
+bool StreamWorldReadFlying(const unsigned char* object,ShiftRound& out) noexcept;
 // Read on the game thread only, just before the host announces a shift.
-bool StreamWorldFlightBounds(const streamworld::OriginEpoch& now,double half,streamworld::FlightBounds& out) noexcept;
+bool StreamWorldFlightBounds(const streamworld::OriginEpoch& now,double half,streamworld::FlightBounds& out,
+                            ShiftRound* witness=nullptr) noexcept;
 // Game thread (TP::kAfterHudPublish, outside both physics steps): one atomic load while no request is queued.
 void StreamWorldShiftTick() noexcept;
 // The mission's end: a run in progress is dropped (logged); a queued request stays for the next mission.
@@ -30,6 +40,8 @@ struct ShiftDone {
     unsigned otherOut=0,measured=0,lost=0;
     double nativeError=0.,projectedError=0.,flightError=0.;
     unsigned flightChecked=0,flightOutside=0;
+    ShiftRound watched;
+    double watchedError=0.;
     bool observeMotions=false;    // offline probe only, never used to accept or refuse a shift
 };   // out: bodies outside the box after it (0 is right); boxes: swshift::ShiftWorldBox
 // Everything of the game moved by `off` (m) at once: both physics worlds (their box written back round the new origin; a fixed

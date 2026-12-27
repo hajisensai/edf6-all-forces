@@ -1215,6 +1215,7 @@ struct ProbeRequest {
     double hold=10.0;   // s at least the focus holds still on its filled ring before it flies (then till the memory settles)
     double shiftAt=8192.0;   // straight
     unsigned angle=0;          // degrees from positive world X towards Z
+    bool roundSync=false;      // offline, observe a naturally fired round through a one-block rebase
     bool returnTrip=false;     // after the complete observation, revisit the same living squad
     double dirX=1.,dirZ=0.;
     bool terrainOnly=false;   // ordinary missions have no range vehicle placement service
@@ -1327,9 +1328,10 @@ inline bool ParseProbe(const char* args,ProbeRequest& out,const char** why) {
             else if(key=="pressure" && (v==0. || v==1.))r.pressure=v!=0.;
             else if(key=="projectiles" && (v==0. || v==1.))r.projectiles=v!=0.;
             else if(key=="seam" && (v==0. || v==1.))r.seam=v!=0.;
+            else if(key=="roundsync" && (v==0. || v==1.))r.roundSync=v!=0.;
             else if(key=="return" && (v==0. || v==1.))r.returnTrip=v!=0.;
             else if(key=="angle" && v>=0. && v<360. && std::floor(v)==v)r.angle=static_cast<unsigned>(v);
-            else return fail("straight: unknown option (dist speed alt shiftat angle terrain battle hit engage return reserve pressure projectiles seam)");
+            else return fail("straight: unknown option (dist speed alt shiftat angle terrain battle hit engage return roundsync reserve pressure projectiles seam)");
         }
         if(r.seam && !r.projectiles)return fail("straight: seam requires the isolated paired projectile test");
         const int tests=int(r.reserve)+int(r.pressure)+int(r.projectiles);
@@ -1338,6 +1340,7 @@ inline bool ParseProbe(const char* args,ProbeRequest& out,const char** why) {
         if(r.hit && !r.battle)return fail("straight: the damage check requires a battle crossing");
         if(r.engage && (!r.battle || !r.terrainOnly || r.hit || r.dist<180000.))
             return fail("straight: engage needs a 180 km terrain battle crossing with no test hit");
+        if(r.roundSync && (!r.returnTrip || r.dist<320000.))return fail("straight: roundsync requires a 320 km or longer passive return trip");
         if(r.returnTrip && !r.engage)return fail("straight: the return trip requires a passive battle crossing");
         if(r.angle && (!r.battle || !r.terrainOnly))return fail("straight: route angles require a geographic battle crossing");
         const double radians=double(r.angle)*(3.14159265358979323846/180.);

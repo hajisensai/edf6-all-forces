@@ -302,6 +302,64 @@ void FlightCoverage() {
     CHECK(!remote.Add(full,outer,p,v,a,1.f));
 }
 
+void ConditionalFlight() {
+    namespace bw=crew::bigworld;
+    constexpr double half=bw::BattleHalf(255);
+    for(int axis:{0,2})for(int sign:{-1,1}) {
+        const OriginEpoch now{9,axis ? 0. : sign*256000.,axis ? sign*256000. : 0.,255};
+        Extent live;
+        live.Add(axis ? 0. : sign*510000.,axis ? sign*510000. : 0.);
+        live.Add(axis ? -12. : -sign*830.,axis ? -sign*830. : 4.);
+        OriginEpoch next;
+        FlightBounds flight;
+        CHECK(!RoundObservation(live,flight,now,half,next));
+        const float p[]={static_cast<float>(-now.x),3.f,static_cast<float>(-now.z)};
+        const float v[]={-500.f,10.f,700.f},a[]={0.f,-9.81f,0.f};
+        CHECK(flight.Add(now,half,p,v,a,1.f));
+        CHECK(RoundObservation(live,flight,now,half,next));
+        CHECK(next.epoch==10 && next.battleBlocks==now.battleBlocks && ValidOrigin(next));
+        CHECK((axis ? next.x : next.z)==0. && (axis ? next.z : next.x)==sign*(256000.-kShiftStep));
+        CHECK(live.Reach(next.x,next.z)<=kMaxSafeReach && flight.sweep.Reach(next.x,next.z)<=half-bw::kStreamMargin);
+        CHECK(!RoundObservation(live,flight,now,bw::kPlaceHalf,next));
+        // There is no neighbouring origin when all four sides are
+        // occupied. The diagnostic may not push any of them out.
+        Extent fixed=live;
+        fixed.Add(now.x-kMaxSafeReach,now.z-kMaxSafeReach);
+        fixed.Add(now.x+kMaxSafeReach,now.z+kMaxSafeReach);
+        CHECK(!RoundObservation(fixed,flight,now,half,next));
+        flight.sweep.Add(now.x-261120.,now.z-261120.);
+        flight.sweep.Add(now.x+261120.,now.z+261120.);
+        CHECK(!RoundObservation(live,flight,now,half,next));
+    }
+}
+
+void ObservationHeadings() {
+    namespace bw=crew::bigworld;
+    constexpr double half=bw::BattleHalf(255);
+    unsigned routes=0;
+    for(double metres:{320000.,480000.,500000.,510000.,600000.,700000.,720000.}) {
+        for(int angle=0;angle<360;++angle) {
+            const double rad=angle*3.14159265358979323846/180.;
+            const double x=metres*std::cos(rad),z=metres*std::sin(rad);
+            if((std::max)(std::abs(x),std::abs(z))>510000.0001)continue;
+            ++routes;
+            Extent player;player.Add(x-12.,z+4.);
+            Extent actors=player;actors.Add(-830.,-1020.);actors.Add(1040.,880.);
+            OriginEpoch at{},next{};
+            CHECK(DecideBattle({player,true,false},{player.Reach(0.,0.),42,1,false,0},actors,
+                               {8,0.,0.,255},{},half,kShiftFrom,&at)==Shift::kMove);
+            const float p[]={static_cast<float>(-at.x),10.f,static_cast<float>(-at.z)};
+            const float v[]={1600.f,50.f,1200.f},a[]={2.f,-10.f,0.f};
+            FlightBounds flight;flight.Cadence(.10);
+            CHECK(flight.Add(at,half,p,v,a,250.f));
+            CHECK(RoundObservation(actors,flight,at,half,next));
+            CHECK(std::abs(next.x-at.x)+std::abs(next.z-at.z)==kShiftStep);
+            CHECK(actors.Reach(next.x,next.z)<=kMaxSafeReach && flight.sweep.Reach(next.x,next.z)<=half-bw::kStreamMargin);
+        }
+    }
+    CHECK(routes==1564);
+}
+
 void IncomingFlights() {
     namespace bw=crew::bigworld;
     constexpr double half=bw::kPlaceHalf,edge=half-bw::kStreamMargin;
@@ -816,6 +874,8 @@ int main() {
     SplitBattle();
     FlightCoverage();
     IncomingFlights();
+    ConditionalFlight();
+    ObservationHeadings();
     MotionObservations();
     Plans();
     MissionAnchors();

@@ -891,7 +891,10 @@ void Runtime() {
           !ParseProbe("straight dist=500000 speed=800 terrain=1 battle=1 return=1",q,&why) &&
           !ParseProbe("straight dist=500000 speed=800 terrain=1 battle=1 engage=1 hit=1 return=1",q,&why) &&
           ParseProbe("straight dist=720000 speed=11313 terrain=1 battle=1 engage=1 angle=225 return=1",q,&why) &&
-          q.returnTrip && q.dirX<0. && q.dirZ<0.,
+          q.returnTrip && q.dirX<0. && q.dirZ<0. &&
+          ParseProbe("straight dist=510000 speed=8000 terrain=1 battle=1 engage=1 return=1 roundsync=1",q,&why) && q.roundSync &&
+          !ParseProbe("straight dist=510000 speed=8000 terrain=1 battle=1 engage=1 roundsync=1",q,&why) &&
+          !ParseProbe("straight dist=180000 speed=4000 terrain=1 battle=1 engage=1 return=1 roundsync=1",q,&why),
           "diagonal route still obeys both proven axis limits");
     Check(!ParseProbe("straight dist=70000",q,&why) && !ParseProbe("straight shiftat=100",q,&why) && !ParseProbe("straight xh=5",q,&why) &&
           !ParseProbe("straight 5",q,&why),"bad straight flights refused");

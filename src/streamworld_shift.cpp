@@ -336,6 +336,25 @@ void Sample(Tag tag) noexcept {
 }
 
 // --- the shift ---
+// A real, still-flying damaging projectile. Its age is in native
+// simulation steps (ammo_ballistics.cpp). Only the explicit offline
+// observation requests this evidence. Do not extend the round's life.
+constexpr std::size_t kBulletCore=0x140,kRoundDamage=0x780,kRoundTeam=0xA00,kRoundLife=0xA08,kRoundAge=0xAF8;
+bool ReadFlying(const unsigned char* core,ShiftRound& out) noexcept {
+    if(reinterpret_cast<std::uintptr_t>(core)<kBulletCore)return false;
+    const auto* object=core-kBulletCore;
+    if(!Readable(object,kBulletCore+kCorePos+0x20) || (object[scene::kObjFlags]&(scene::kObjDeleted|0x10u)) ||
+       (At<std::uint32_t>(core,kCoreDeadFlags)&1u))return false;
+    const int age=At<int>(core,kRoundAge),life=At<int>(core,kRoundLife);
+    const double damage=At<float>(core,kRoundDamage);
+    if(age<0 || age>=life || !(damage>0. && std::isfinite(damage)))return false;
+    const auto* p=reinterpret_cast<const float*>(core+kCorePos);
+    const auto* v=p+4;
+    const double speed=std::hypot(double(v[0]),double(v[1]),double(v[2]));
+    if(!(speed>1. && std::isfinite(speed) && std::isfinite(p[0]+p[1]+p[2])))return false;
+    out={object,age,life,At<int>(core,kRoundTeam),damage,speed,p[0],p[2]};
+    return true;
+}
 struct Moved { unsigned roots=0,others=0,ghostCams=0,eyeCams=0,rebuilt=0,rounds=0,kept=0,boxes=0; bool area=false; };
 
 // `withArea`: the move area too (the probe's: its scene comes back). The runtime's stays: it is the box's, not the ground's.
@@ -387,6 +406,9 @@ void MoveGameSide(const float* off,Moved& m,bool withArea,ShiftDone* done=nullpt
                     done->flightOutside+=std::abs(q[0])>half || std::abs(q[2])>half;
                     const double drift=(std::max)(std::abs(x+off[0]-q[0]),std::abs(z+off[2]-q[2]));
                     done->flightError=(std::max)(done->flightError,drift);
+                    if(done->watched.object && done->watched.object+kBulletCore==core &&
+                       std::abs(q[0])<=half && std::abs(q[2])<=half && ReadFlying(core,done->watched))
+                        done->watchedError=drift;
                 }
             }
         }
@@ -1322,7 +1344,12 @@ void CreepTick() noexcept {
 }
 }  // namespace
 
-bool StreamWorldFlightBounds(const streamworld::OriginEpoch& now,double half,streamworld::FlightBounds& out) noexcept {
+bool StreamWorldReadFlying(const unsigned char* object,ShiftRound& out) noexcept {
+    return object && ReadFlying(object+kBulletCore,out);
+}
+
+bool StreamWorldFlightBounds(const streamworld::OriginEpoch& now,double half,streamworld::FlightBounds& out,
+                            ShiftRound* witness) noexcept {
     const auto* system=At<const unsigned char*>(image,kBulletSystem);
     if(!system || !Readable(system,streamworld::kRoundListSize+8))return false;
     const auto* stop=At<const unsigned char*>(system,kSystemSentinel);
@@ -1346,6 +1373,11 @@ bool StreamWorldFlightBounds(const streamworld::OriginEpoch& now,double half,str
             if(std::isfinite(blast) && blast>reach)reach=blast;
         }
         if(!out.Add(now,half,p,p+4,p+8,reach))return false;
+        if(witness && std::abs(p[0])<=half && std::abs(p[2])<=half) {
+            ShiftRound current;
+            if(ReadFlying(core,current) && current.age<current.life-1 &&
+               (!witness->object || current.age<witness->age))*witness=current;
+        }
     }
     return n==stop && !walk.Truncated() && visits==count;
 }

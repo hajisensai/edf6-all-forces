@@ -1227,3 +1227,5 @@ src/streamworld_earth_travel.h	SurveySpot	x,z	world	测区中心的全局米制�
 src/streamworld_logic.h	ProbeRequest	dirX,dirZ	vector	探针使用的水平单位方向，前后两端始终从绝对坐标换算
 src/wind_vents.cpp	ThroughField.Route	start,nx,nz,depth,halfWidth,halfHeight,kelvin	world	贯通带起点与窗轴固定在任务坐标，采样前统一扣减累计原点平移，长度、半尺寸和绝对温度不变
 src/gpufx/gpufx_field12.cpp	Recorded	world	local	仅作已录制命令的逐字节匹配键，原点平移改变矩阵即重新录制，当前相机、顶点、索引与深度每批重新取值
+src/streamworld.cpp	Probe.RoundSync	x,z	world	飞行弹体在计划时和搬移后都加回当时的原点，保留完整弱引用及绝对轨迹核对后一步
+src/streamworld_shift.h	ShiftRound	damage,speed,x,z	frame	只在本次游戏线程调用中读取弹体局部位置，跨步保存前换算成绝对坐标。伤害与速度不随原点平移

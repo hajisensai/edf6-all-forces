@@ -1655,6 +1655,14 @@ struct Probe {
     WeakRef tankIdentity;
     bool rearHit=false,hitTried=false,noHitSaid=false;
     bool returning=false,rearSeeded=false;
+    struct RoundSync {
+        WeakRef identity;
+        unsigned epoch=0,attempts=0;
+        ULONGLONG retry=0,applied=0;
+        int age=-1,life=0;
+        double x=0.,z=0.;
+        bool verified=false;
+    } sync;
     double backX=0.,backZ=0.,backLength=0.,backSpeed=0.;
     ULONGLONG supportedSince=0;
     unsigned supportTicks=0,landTicks=0;
@@ -1918,8 +1926,8 @@ void Begin(const sw::ProbeRequest& r) noexcept {
             Log("SWLINE terrain-only crossing, no test vehicle requested");
         }
         shiftFrom=r.shiftAt;
-        Log("SWRUN straight start dist=%.0f speed=%.0f alt=%.0f shiftat=%.0f x=%.3f z=%.3f epoch=%u half=%.0f engage=%d hit=%d landing_v=2 reserve=%d pressure=%d projectiles=%d seam=%d angle=%u dir_x=%.9f dir_z=%.9f return=%d",
-            r.dist,r.speed,r.alt,r.shiftAt,probe.fromX,probe.fromZ,originEpoch,static_cast<double>(HavokHalf()),r.engage ? 1 : 0,r.hit ? 1 : 0,r.reserve ? 1 : 0,r.pressure ? 1 : 0,r.projectiles ? 1 : 0,r.seam ? 1 : 0,r.angle,r.dirX,r.dirZ,r.returnTrip ? 1 : 0);
+        Log("SWRUN straight start dist=%.0f speed=%.0f alt=%.0f shiftat=%.0f x=%.3f z=%.3f epoch=%u half=%.0f engage=%d hit=%d landing_v=2 reserve=%d pressure=%d projectiles=%d seam=%d angle=%u dir_x=%.9f dir_z=%.9f return=%d roundsync=%d",
+            r.dist,r.speed,r.alt,r.shiftAt,probe.fromX,probe.fromZ,originEpoch,static_cast<double>(HavokHalf()),r.engage ? 1 : 0,r.hit ? 1 : 0,r.reserve ? 1 : 0,r.pressure ? 1 : 0,r.projectiles ? 1 : 0,r.seam ? 1 : 0,r.angle,r.dirX,r.dirZ,r.returnTrip ? 1 : 0,r.roundSync ? 1 : 0);
         if(r.projectiles){roundPair={};roundPair.stage=1;}
         if(r.reserve && !reservefloor::Begin())ProbeStop("reserve: native shape or body creation failed");
         return;
@@ -2637,7 +2645,25 @@ void RearSample(double wx,double wz) {
 
 #include "streamworld_pressure_probe.inc"
 #include "streamworld_projectile_probe.inc"
-// The straight flight (`probe streamworld straight`): out along +x past where any window from the start would reach, the origin
+// A successful translation alone cannot show that the native projectile
+// continued to fly. Read its own next step in the new epoch. A round
+// that hit something or expired naturally remains an unverified attempt.
+void RoundResume(ULONGLONG ms) noexcept {
+    auto& mark=probe.sync;
+    if(!mark.applied || ms<=mark.applied)return;
+    ShiftRound seen;
+    const bool same=mark.epoch==originEpoch && objref::ExistsHeld(mark.identity) &&
+        StreamWorldReadFlying(mark.identity.Obj(),seen) && mark.identity.Is(seen.object);
+    if(same && seen.age==mark.age && ms-mark.applied<200)return;
+    const double travel=same ? std::hypot(seen.x+origin.x-mark.x,seen.z+origin.z-mark.z) : 0.;
+    mark.verified=same && seen.life==mark.life && seen.age>mark.age && travel>.01 &&
+        std::abs(seen.x)<=HavokHalf() && std::abs(seen.z)<=HavokHalf();
+    Log("SWROUND resumed epoch=%u attempt=%u elapsed_ms=%llu same=%d age=%d life=%d travelled=%.4f "
+        "damage=%.5f speed=%.4f verified=%d",mark.epoch,mark.attempts,static_cast<unsigned long long>(ms-probe.towAt),
+        same ? 1 : 0,seen.age,seen.life,travel,seen.damage,seen.speed,mark.verified ? 1 : 0);
+    mark.identity.Reset();mark.applied=0;mark.epoch=0;mark.retry=ms+1000;
+}
+// The straight flight (`probe streamworld straight`): out along the requested heading, the origin
 // moved under it by the players' own rule. A SWLINE row each 250 ms: where the soldier is and was put (world), the ground it
 // draws and the ground the rays hit; SWORIGIN (ShiftOrigin) at each shift; the tank left at the start read at the end.
 // On a place: the same without a shift, down onto its ground.
@@ -2716,6 +2742,7 @@ void StraightStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) n
     // without changing combatants, targets, timing or damage.
     const ULONGLONG kObserveMs=probe.returning ? 3000 : 50000;
     const bool observing=probe.stage==3 && probe.req.engage && ms-probe.towAt<kObserveMs;
+    if(probe.req.roundSync && !probe.returning)RoundResume(ms);
     if(probe.stage==3 && probe.req.engage) {
         const double wx=p[0]+origin.x,wz=p[2]+origin.z;
         const double gap=p[1]+origin.y-sw::SurfaceY(*edits,origin.y,wx,wz);
@@ -3346,7 +3373,14 @@ void DecideShift() noexcept {
     const bool hasMission=MissionExtent(mission);
     if(hasMission && !StreamWorldMissionPointsReady())return;
     const bool requested=hasMission ? sw::MissionShiftWanted(field.players,f,now,mission,shiftFrom) : sw::ShiftWanted(f,shiftFrom);
-    if(put || f.calls || (!requested && !sw::ContactPressure(field.actors,now,HavokHalf())) || !StreamWorldShiftReady())return;
+    // Optional observation only. The original 50 s schedule runs to
+    // completion even if there are no viable shots. Never issue a
+    // firing command, hold a round alive or change the battle clock.
+    const bool sync=!hasMission && probe.run==Run::kStraight && probe.req.roundSync && probe.req.engage &&
+        probe.stage==3 && !probe.returning && !probe.sync.verified && !probe.sync.epoch && lastRounds>0 &&
+        probe.sync.attempts<8 && GameMs()>=probe.sync.retry && GameMs()>=probe.towAt+500 &&
+        GameMs()<probe.towAt+47500 && !InSession();
+    if(put || f.calls || (!requested && !sync && !sw::ContactPressure(field.actors,now,HavokHalf())) || !StreamWorldShiftReady())return;
     // everything of the game that is in the box stays in it
     struct All { sw::Extent of;double half; } all{field.players,static_cast<double>(HavokHalf())};
     all.of.Include(field.actors);
@@ -3356,11 +3390,22 @@ void DecideShift() noexcept {
     });
     sw::OriginEpoch next;
     const sw::Shift s=sw::DecideBattle({field.players,field.complete,put},f,all.of,now,mission,all.half,shiftFrom,&next);
-    if(s==sw::Shift::kMove) {
-        if(lastRounds && (next.x!=now.x || next.z!=now.z)) {
+    const bool observe=sync && s!=sw::Shift::kMove;
+    if(s==sw::Shift::kMove || observe) {
+        ShiftRound sample;
+        WeakRef identity;
+        double distance=0.;
+        if(lastRounds && (observe || next.x!=now.x || next.z!=now.z)) {
             sw::FlightBounds flight;
             flight.Cadence(shellTickSeconds);
-            const bool complete=StreamWorldFlightBounds(now,all.half,flight);
+            const bool complete=StreamWorldFlightBounds(now,all.half,flight,observe ? &sample : nullptr);
+            if(observe) {
+                if(!complete || !sample.object || !sw::RoundObservation(all.of,flight,now,all.half,next))return;
+                identity=ObjRef::Of(sample.object);
+                if(!objref::ExistsHeld(identity))return;
+                distance=std::hypot(sample.x+now.x-probe.fx,sample.z+now.z-probe.fz);
+                if(distance<probe.req.dist-1000.)return;
+            }
             const bool safe=complete && sw::ProtectFlight(all.of,field.players,mission,flight,now,all.half,next);
             if(!safe) {
                 if(!noRoomSaidAt || GameMs()-noRoomSaidAt>=60000) {
@@ -3387,7 +3432,16 @@ void DecideShift() noexcept {
                 return;
             }
         }
-        room.Shift(next);
+        if(room.Shift(next) && observe) {
+            auto& mark=probe.sync;
+            mark.identity=std::move(identity);
+            mark.epoch=next.epoch;mark.age=sample.age;mark.life=sample.life;
+            mark.x=sample.x+now.x;mark.z=sample.z+now.z;
+            ++mark.attempts;
+            Log("SWROUND planned epoch=%u attempt=%u elapsed_ms=%llu age=%d life=%d team=%d damage=%.5f speed=%.4f separation=%.3f",
+                mark.epoch,mark.attempts,static_cast<unsigned long long>(GameMs()-probe.towAt),mark.age,mark.life,
+                sample.team,sample.damage,sample.speed,distance);
+        }
         return;
     }
     const ULONGLONG ms=GameMs();
@@ -3463,12 +3517,32 @@ void ShiftOrigin() noexcept {
     world(before);
     ShiftDone moved;
     moved.observeMotions=probe.run==Run::kStraight && probe.req.battle && !InSession();
+    const bool observing=moved.observeMotions && probe.req.roundSync && probe.sync.epoch==to.epoch && to.epoch;
+    if(observing && objref::ExistsHeld(probe.sync.identity))moved.watched.object=probe.sync.identity.Obj();
     sw::Extent core;
     const bool anchor=MissionExtent(core);
     if((off[0]!=0.0f || off[2]!=0.0f) && !StreamWorldMoveLocal(off,&moved,to,anchor ? &from : nullptr)) {
         Refuse("the room's origin moved to (%.0f, %.0f) and this game's worlds could not be moved with it",to.x,to.z);
         PutBackAll("refused");
         return;
+    }
+    if(observing) {
+        auto& mark=probe.sync;
+        const auto& seen=moved.watched;
+        const bool same=seen.age>=0 && objref::ExistsHeld(mark.identity) && mark.identity.Is(seen.object);
+        const double travelled=same ? std::hypot(seen.x+to.x-mark.x,seen.z+to.z-mark.z) : 0.;
+        const bool crossed=same && seen.life==mark.life && seen.age>mark.age && travelled>.01 &&
+            moved.flightChecked && !moved.flightOutside && moved.watchedError<=.007813;
+        Log("SWROUND applied epoch=%u attempt=%u elapsed_ms=%llu same=%d age=%d life=%d travelled=%.4f "
+            "damage=%.5f speed=%.4f projection_mm=%.6f crossed=%d",to.epoch,mark.attempts,
+            static_cast<unsigned long long>(GameMs()-probe.towAt),same ? 1 : 0,seen.age,seen.life,travelled,
+            seen.damage,seen.speed,moved.watchedError*1000.,crossed ? 1 : 0);
+        if(crossed) {
+            mark.applied=GameMs();mark.age=seen.age;
+            mark.x=seen.x+to.x;mark.z=seen.z+to.z;
+        } else {
+            mark.identity.Reset();mark.epoch=0;mark.retry=GameMs()+1000;
+        }
     }
     flushed=true;
     originEpoch=to.epoch;battleBlocks=to.battleBlocks;origin.x=to.x;origin.z=to.z;

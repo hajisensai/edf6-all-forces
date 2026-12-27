@@ -386,6 +386,26 @@ inline bool ProtectFlight(const Extent& all,const Extent& players,const Extent& 
     to=candidate;
     return true;
 }
+// Explicit offline observation only. A natural crossing may have no
+// projectile in flight at the exact instants of its normal rebases.
+// While stationary choose the safest neighbouring origin. Never expand
+// or relax the world, the contact margin or the protected shot sweep.
+inline bool RoundObservation(const Extent& all,const FlightBounds& flight,const OriginEpoch& now,
+                              double half,OriginEpoch& next) noexcept {
+    if(!all.any || !flight.inside || !flight.sweep.any || !ValidOrigin(now) ||
+       !now.battleBlocks || half!=bigworld::BattleHalf(now.battleBlocks))return false;
+    double best=-1.;
+    for(int axis=0;axis<2;++axis)for(int sign:{-1,1}) {
+        const double step=sign*kShiftStep;
+        const OriginEpoch to{now.epoch+1,now.x+(axis ? 0. : step),now.z+(axis ? step : 0.),now.battleBlocks};
+        if(!ValidOrigin(to))continue;
+        const double room=(std::min)(half-kContactMargin-all.Reach(to.x,to.z),
+                                     half-bigworld::kStreamMargin-flight.sweep.Reach(to.x,to.z));
+        if(room>=0. && room>best){best=room;next=to;}
+    }
+    return best>=0.;
+}
+
 // What is added to a local position: old origin - new.
 inline void ShiftOffset(const OriginEpoch& from,const OriginEpoch& to,float out[4]) noexcept {
     out[0]=static_cast<float>(from.x-to.x);out[1]=0.0f;out[2]=static_cast<float>(from.z-to.z);out[3]=0.0f;
