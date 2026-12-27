@@ -33,6 +33,25 @@ int main() {
     Check(!Match(L"EDF6VC_E41_WEAPON050.SGO"),"EDF4.1 Slug Shot EA magazine excluded");
     Check(!Match(L"AISOLDIERSHOTGUN01.SGO"),"NPC shotgun excluded");
 
+    {
+        int owners=0,files=0;
+        bool local=false,pump=true,target=false;
+        const auto player=[&](){++owners;return local;};
+        const auto identify=[&](){++files;return pump;};
+        for(int w=0;w<512;++w)NeedPumpFields(false,player,identify,target);
+        Check(owners==512 && files==0,"NPC and remote guns skip all file lookups");
+        local=true;
+        Check(NeedPumpFields(false,player,identify,target) && target && files==1,"local pump still participates");
+        pump=false;
+        Check(!NeedPumpFields(false,player,identify,target) && !target && files==2,"local rifle stays stock");
+        local=false;
+        Check(NeedPumpFields(true,player,identify,target) && !target && files==3 && owners==514,
+              "post-update with a replaced weapon reads the new file and keeps cleanup");
+        pump=true;
+        Check(NeedPumpFields(true,player,identify,target) && target && files==4 && owners==514,
+              "post-update with a changed owner reaches the full ownership recheck");
+    }
+
     // Per-shell frame calculation.
     Check(PerShellFrames(210,15)==14,"Slaughter EZ 210/15 = 14 frames");
     Check(PerShellFrames(240,8)==30,"Slaughter E21 LS 240/8 = 30 frames");

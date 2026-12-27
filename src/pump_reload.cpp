@@ -111,13 +111,15 @@ bool IsTargetPump(const unsigned char* w) noexcept {
 }
 
 bool ReadPre(const unsigned char* w,pump_reload::PreInput& out,bool afterUpdate=false) noexcept {
-    // This slot runs on every Weapon_BasicShoot, including all NPC rifles.
-    // WeaponFile checks its own header, node and key. A non-pump needs no
-    // other fields before the stock update; a tracked weapon still needs
-    // the full check afterwards even if its file changed during the call.
     if(!w)return false;
-    const bool target=IsTargetPump(w);
-    if((!target && !afterUpdate) || !Readable(w,kWepMinRead))return false;
+    // IsPlayer is a necessary part of LocalPlayerSoldier (including
+    // split-screen and the remote bit). No lookup of an NPC's file node.
+    const auto player=[w]() noexcept {
+        return Readable(w,kWepOwner+8) && edf::IsPlayer(At<const unsigned char*>(w,kWepOwner));
+    };
+    bool target=false;
+    if(!pump_reload::NeedPumpFields(afterUpdate,player,[w]() noexcept {return IsTargetPump(w);},target) ||
+       !Readable(w,kWepMinRead))return false;
     out=pump_reload::PreInput{};
     out.enabled=Cfg().enabled && Cfg().pumpShotgunShellReload;
     out.isTarget=target;
