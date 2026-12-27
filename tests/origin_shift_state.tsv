@@ -1210,3 +1210,5 @@ src/wind_vents.cpp	Building.Wall	x,z,y,hx,hz,hy	world	从场景中心扣除局�
 src/gpufx/gpufx_compute.cpp	SimConstants	fineCorner,fineScale	frame	求解时由当前细网边界重新填充
 src/gpufx/gpufx_rays.h	Actor	axis	vector	骨骼遮挡代理的三个缩放轴
 src/gpufx/gpufx_rays.h	Actor	centre	local	原点搬移时在 local_atmosphere.inc 丢弃两视口的演员快照，重新采集
+src/map_wind.h	Chamber	ax,az,x0,x1,z0,z1,bottom,top	world	固定任务坐标系中的房间局部轴与投影边界，按快照在任务坐标中判断气流穿墙
+src/perf_probe.cpp	MotionSeries	pos,linear,angular	local	仅存采样时刻与刚体一并记录的坐标和速度，报告历史慢任务，不参与后续的场景定位
