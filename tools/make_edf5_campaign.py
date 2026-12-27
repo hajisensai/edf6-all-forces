@@ -912,7 +912,7 @@ def legacy_blocked(root: str, manifest: dict) -> bool:
 
 def build(root: str, campaign: bool = True, test_range: bool = True,
           root41: str | None = None, skip41: Skip41 = frozenset(),
-          underlaid: Any = None) -> tuple[dict[str, bytes], Contents, dict]:
+          underlaid: Any = None, *, repair_fleet: bool = False) -> tuple[dict[str, bytes], Contents, dict]:
     """The files to write (rel under Mods -> bytes), the content ids, and the plan: with `campaign` the three EDF5
     packs, with `test_range` the test range's after them (the EDF5 ids first, as before the range had a pack);
     `underlaid`: plan's."""
@@ -928,7 +928,7 @@ def build(root: str, campaign: bool = True, test_range: bool = True,
     if empty:
         raise Refused(f'没有可安装的任务：{", ".join(empty)}（不写入空任务包）。')
     district = mushroom_mission.row(root) if test_range else None
-    battleship = land_battleship_mission.row(root) if test_range else None
+    battleship = land_battleship_mission.row(root, repair_missing=repair_fleet) if test_range else None
     fleet = land_battleship_mission.fleet_files(root, battleship)
     reef = tide_mission.row(root) if test_range else None
     by_pack[RANGE.group] = range_rows(game, district, battleship, fleet, reef, place_rows(root)) if test_range else []
