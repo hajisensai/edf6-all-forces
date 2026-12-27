@@ -2,6 +2,8 @@
 // by explicit request, the verified terrain depth site in the same
 // ordered run. No device vtable or foreign draws.
 #include "gpufx_mesh12_game.h"
+#include "gpufx_mesh12_paint.h"
+#include "dx12_device.h"
 #include "gpufx_mesh12_plan.h"
 #include "../continuous_laser_logic.h"
 #include "../edf_layout.h"
@@ -216,6 +218,7 @@ struct ColourCensus {
 thread_local ColourCensus census;
 thread_local ID3D11DeviceContext* collecting=nullptr;
 bool inspectColour=false;
+#include "gpufx_mesh12_paint_game.inc"
 struct Run {
     Totals* total;
     ID3D11DeviceContext* context;
@@ -319,7 +322,12 @@ thread_local Sequence sequence{};
 thread_local const void* fieldOwner=nullptr;
 thread_local bool firstFieldDraw=false;
 void STDMETHODCALLTYPE Indexed(ID3D11DeviceContext* dc,UINT n,UINT start,INT base) noexcept {
-    if(collecting && collecting==dc && !current && !start && !base)census.Record(dc,n);
+    if(collecting && !current) {
+        if(dc!=collecting || start || base) {
+            if(paintControl.active)paintControl.Abort("draw arguments changed");
+        } else if(inspectColour)census.Record(dc,n);
+        else if(paintControl.Take(dc,n))return;
+    }
     if(!current || !current->Add(dc,n,start,base))dc->DrawIndexed(n,start,base);
 }
 void Lod(Byte* level,Byte* ctx,int pass,Byte* skin,Byte* pose,std::uint8_t flag) {
@@ -333,14 +341,21 @@ void Lod(Byte* level,Byte* ctx,int pass,Byte* skin,Byte* pose,std::uint8_t flag)
         __finally {current=previous;}
         return;
     }
-    if(inspectColour && pass==1 && scene.views && ctx && level && !flag && !fpskin::Active() &&
+    if(collecting && paintControl.active)paintControl.Abort("nested model");
+    if((inspectColour || colourMode!=Mode::off) && pass==1 && scene.views && ctx && level && !flag && !fpskin::Active() &&
        !thermal::WantsCapture()) {
         span.Finish();
         auto* const outer=collecting;
         collecting=outer ? nullptr : At<ID3D11DeviceContext*>(ctx,8);
-        if(collecting)++census.models;
+        if(collecting) {
+            if(inspectColour)++census.models;
+            else paintControl.Open(level);
+        }
         __try {draw(level,ctx,pass,skin,pose,flag);}
-        __finally {collecting=outer;}
+        __finally {
+            if(collecting && !inspectColour)paintControl.Close();
+            collecting=outer;
+        }
         return;
     }
     if((pass!=0 && pass!=3) || !enabled[pass==3] || !scene.views || !ctx || !level || flag ||
@@ -390,10 +405,16 @@ bool Dispatch(unsigned site,const Byte* expected,std::size_t size,std::size_t pr
 }
 }
 void OnVertex(ID3D11VertexShader* vs,const void* data,SIZE_T length) noexcept {
-    if(installed.load(std::memory_order_acquire)){TagVertex(vs,data,length);Remember(vs,data,length);}
+    if(installed.load(std::memory_order_acquire)) {
+        TagVertex(vs,data,length);Remember(vs,data,length);
+        if(colourMode!=Mode::off)paint::TagVertex(vs,data,length);
+    }
 }
 void OnPixel(ID3D11PixelShader* ps,const void* data,SIZE_T length) noexcept {
-    if(installed.load(std::memory_order_acquire)){TagPixel(ps,data,length);Remember(ps,data,length);}
+    if(installed.load(std::memory_order_acquire)) {
+        TagPixel(ps,data,length);Remember(ps,data,length);
+        if(colourMode!=Mode::off)paint::TagPixel(ps,data,length);
+    }
 }
 bool Batching() noexcept {
     return installed.load(std::memory_order_acquire) && (grouped[0] || grouped[1]);
@@ -511,6 +532,7 @@ void BeginView() noexcept {
         t.skip=t.previous && !focus && (i || !dense) ? (37*t.tests)%t.previous : 0;
     }
     if(inspectColour)census.Report();
+    else if(colourMode!=Mode::off)paintControl.BeginView();
     ++scene.views;
 }
 void Install(bool probe,bool mainDepth,bool shadowDepth,bool allowDense) noexcept {
@@ -561,6 +583,12 @@ void Install(bool probe,bool mainDepth,bool shadowDepth,bool allowDense) noexcep
     inspectColour=hooks && probe && GetEnvironmentVariableW(L"EDF6_MESH_COLOR12",colour,12)==7 &&
                   !std::wcscmp(colour,L"inspect");
     if(inspectColour)Log("MESHCOLOR12 inspect=1");
+    else if(hooks && probe) {
+        const auto size=GetEnvironmentVariableW(L"EDF6_MESH_COLOR12",colour,12);
+        if(size==5 && !std::wcscmp(colour,L"proof"))colourMode=Mode::proof;
+        else if(size==6 && !std::wcscmp(colour,L"native"))colourMode=Mode::native;
+        if(colourMode!=Mode::off)Log("MESHCOLOR12 inspect=0 proof=1 publish=%d",colourMode==Mode::native);
+    }
     installed.store(hooks,std::memory_order_release);
     Log("MESH12 installed=%d verified=%d proof=%d main=%d shadow=%d grouping=%d/%d joint=%d clip=%d focus=%d dense=%d",
         hooks,verified,proof,enabled[0],enabled[1],grouped[0],grouped[1],joint,cutout,focus,dense);

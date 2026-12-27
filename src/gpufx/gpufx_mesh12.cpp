@@ -1,5 +1,6 @@
 #include "gpufx_mesh12.h"
 #include "gpufx_mesh12_clip.h"
+#include "gpufx_mesh12_paint.h"
 #include "gpufx_shared12.h"
 #include <d3dcompiler.h>
 #include <algorithm>
@@ -120,6 +121,31 @@ bool CutoutBound(ID3D11DeviceContext* dc) noexcept {
     clip::Pixel code{};
     return Read(ps.Get(),kType,code) && code.Clips();
 }
+namespace paint {
+namespace {
+constexpr GUID kTypeColour={0x23591a28,0xa29f,0x41d0,{0xb6,0x43,0x7e,0x96,0x36,0x15,0xa1,0x48}};
+}
+void TagVertex(ID3D11VertexShader* shader,const void* data,SIZE_T length) noexcept {
+    const auto v=IdentifyVS(data,length);
+    if(shader && v.kind<Kind::count && SUCCEEDED(shader->SetPrivateData(kCode,v.bytes,data)))
+        shader->SetPrivateData(kTypeColour,sizeof(v),&v);
+}
+void TagPixel(ID3D11PixelShader* shader,const void* data,SIZE_T length) noexcept {
+    const auto p=IdentifyPS(data,length);
+    if(shader && p.textures && SUCCEEDED(shader->SetPrivateData(kCode,p.code.bytes,data)))
+        shader->SetPrivateData(kTypeColour,sizeof(p),&p);
+}
+bool Supported(ID3D11DeviceContext* dc,UINT* id) noexcept {
+    if(!dc)return false;
+    ComPtr<ID3D11VertexShader> vs;ComPtr<ID3D11PixelShader> ps;
+    dc->VSGetShader(&vs,nullptr,nullptr);dc->PSGetShader(&ps,nullptr,nullptr);
+    clip::Vertex v{};Pixel p{};
+    if(!Read(vs.Get(),kTypeColour,v) || !Read(ps.Get(),kTypeColour,p) || v.family!=p.code.family)return false;
+    if(id)*id=p.code.hash;
+    return true;
+}
+} // namespace paint
+
 bool FieldLayout(ID3D11InputLayout* ia,UINT stride) noexcept {
     Layout layout{};
     return stride==24 && Read(ia,kLayout,layout) && layout.Valid(Kind::rigid,stride) &&
@@ -151,15 +177,9 @@ struct State {
                !std::memcmp(&raster,&other.raster,sizeof(raster));
     }
 };
-struct Pipeline {
-    State state;
-    ComPtr<ID3D11VertexShader> vs;
-    ComPtr<ID3D11PixelShader> ps;
-    ComPtr<ID3D12PipelineState> native;
-};
 struct Sampled {
     ComPtr<ID3D11Texture2D> transfer;
-    ComPtr<ID3D12Resource> texture;
+    ComPtr<ID3D12Resource> texture,blocks,linear;
 };
 struct Sample {
     ComPtr<ID3D11Texture2D> original;
@@ -181,7 +201,45 @@ struct Buffers {
     ComPtr<ID3D11Buffer> b0,b1;
     UINT system=0,palette=0;
 };
+constexpr DXGI_FORMAT kTargets[7]={
+    DXGI_FORMAT_R11G11B10_FLOAT,DXGI_FORMAT_R11G11B10_FLOAT,DXGI_FORMAT_R16G16B16A16_FLOAT,
+    DXGI_FORMAT_R16G16_FLOAT,DXGI_FORMAT_R16G16B16A16_FLOAT,DXGI_FORMAT_R11G11B10_FLOAT,DXGI_FORMAT_R11G11B10_FLOAT};
+constexpr UINT kTargetBytes[7]={4,4,8,4,8,4,4};
+
+struct ColourState {
+    D3D11_BLEND_DESC blend{};
+    UINT samples=0;
+    bool Same(const ColourState& b) const noexcept {
+        return samples==b.samples && !std::memcmp(&blend,&b.blend,sizeof(blend));
+    }
+};
+struct ColourBindings {
+    ColourState state{};
+    ComPtr<ID3D11BlendState> blend;
+    FLOAT factors[4]{};
+    UINT count=0;
+    Material channels[paint::kChannels-1]{};
+};
+struct Destinations {
+    ComPtr<ID3D11RenderTargetView> views[7];
+    ComPtr<ID3D11Texture2D> real[7],candidate[7],before;
+    ComPtr<ID3D12Resource> output[7];
+    UINT width=0,height=0;
+    bool bound=false;
+};
+struct Attachments {
+    ComPtr<ID3D12Resource> resources[7];
+    D3D12_CPU_DESCRIPTOR_HANDLE views[7]{};
+};
+struct Pipeline {
+    State state;
+    ColourState colour;
+    ComPtr<ID3D11VertexShader> vs;
+    ComPtr<ID3D11PixelShader> ps;
+    ComPtr<ID3D12PipelineState> native;
+};
 struct BatchDraw {
+    std::unique_ptr<ColourBindings> paint;
     clip::Vertex vertexType{};
     clip::Pixel pixel{};
     std::unique_ptr<Material> material;
@@ -265,7 +323,47 @@ struct EncodedMaterial {
                !std::memcmp(&damage,&m.damage,sizeof(damage)) && !std::memcmp(&filter,&m.filter,sizeof(filter));
     }
 };
+const Material& Channel(const BatchDraw& draw,UINT index) noexcept {
+    return index ? draw.paint->channels[index-1] : *draw.material;
+}
+// Qualification never stores mutable camera or skin constants. The
+// current draw supplies fresh snapshots. Keeping a strong reference to
+// the exact geometry and views rules out address reuse after replacement.
+struct Seal {
+    ID3D12PipelineState* pso=nullptr;
+    ComPtr<ID3D11Buffer> vb,ib;
+    ComPtr<ID3D11InputLayout> layout;
+    ComPtr<ID3D11ShaderResourceView> textures[paint::kChannels];
+    ComPtr<ID3D11SamplerState> samplers[paint::kChannels];
+    D3D11_VIEWPORT viewport{};
+    D3D11_SHADER_RESOURCE_VIEW_DESC damage{};
+    DXGI_FORMAT index=DXGI_FORMAT_UNKNOWN;
+    UINT stride=0,count=0,channels=0,system=0,palette=0,material=0;
+    bool parts=false;
+    void Save(const BatchDraw& d,const Buffers& b) noexcept {
+        pso=d.pso;vb=d.vb;ib=d.ib;layout=d.layout;viewport=d.viewport;index=d.index;
+        stride=d.stride;count=d.count;channels=d.paint->count;
+        system=b.system;palette=b.palette;material=b.material.bytes;
+        damage=d.material->damage;parts=d.material->parts!=nullptr;
+        for(UINT i=0;i<channels;++i) {
+            const auto& m=Channel(d,i);textures[i]=m.colour;samplers[i]=m.sampler;
+        }
+    }
+    bool Matches(const BatchDraw& d,const Buffers& b) const noexcept {
+        if(d.pso!=pso || d.vb.Get()!=vb.Get() || d.ib.Get()!=ib.Get() || d.layout.Get()!=layout.Get() ||
+           std::memcmp(&viewport,&d.viewport,sizeof(viewport)) || index!=d.index || count!=d.count ||
+           stride!=d.stride || channels!=d.paint->count || system!=b.system || palette!=b.palette ||
+           material!=b.material.bytes || parts!=(d.material->parts!=nullptr) ||
+           std::memcmp(&damage,&d.material->damage,sizeof(damage)))return false;
+        for(UINT i=0;i<channels;++i) {
+            const auto& m=Channel(d,i);
+            if(textures[i].Get()!=m.colour.Get() || samplers[i].Get()!=m.sampler.Get())return false;
+        }
+        return true;
+    }
+};
 struct Slot {
+    Attachments rt;
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<ID3D12GraphicsCommandList> list;
     ComPtr<ID3D11Texture2D> transfer;
@@ -327,7 +425,11 @@ struct Renderer::Impl {
     std::vector<BatchDraw> draws;
     std::vector<Sample> images;
     UINT activeClips=0;
-    bool allowClip=false;
+    bool allowClip=false,painting=false;
+    Destinations destinations;
+    ComPtr<ID3D12DescriptorHeap> rtHeap;
+    std::vector<Seal> approval;
+    UINT approvedWidth=0,approvedHeight=0;
     ComPtr<ID3D11Texture2D> stages[3];
     Target target;
     Atlas atlas;
@@ -380,8 +482,9 @@ struct Renderer::Impl {
         const D3D12_DESCRIPTOR_RANGE range{D3D12_DESCRIPTOR_RANGE_TYPE_CBV,1,1,0,0};
         params[1].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         params[1].DescriptorTable={1,&range};
-        const D3D12_DESCRIPTOR_RANGE textures{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,3,0,0,0};
-        const D3D12_DESCRIPTOR_RANGE sampler{D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER,1,0,0,0};
+        if(painting)params[0].ShaderVisibility=D3D12_SHADER_VISIBILITY_ALL;
+        const D3D12_DESCRIPTOR_RANGE textures{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,painting ? paint::kChannels : 3u,0,0,0};
+        const D3D12_DESCRIPTOR_RANGE sampler{D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER,painting ? paint::kChannels : 1u,0,0,0};
         params[2].ParameterType=D3D12_ROOT_PARAMETER_TYPE_CBV;
         params[2].Descriptor={2,0};params[2].ShaderVisibility=D3D12_SHADER_VISIBILITY_ALL;
         params[3].ParameterType=params[4].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -409,24 +512,26 @@ struct Renderer::Impl {
             slot.view=first;
             first.ptr+=device->GetDescriptorHandleIncrementSize(heap.Type);
         }
-        return true;
+        return !painting || InitOutputs(s);
     }
     bool MakePipeline(BatchDraw& draw,Stats& s) noexcept {
         for(auto& p:pipelines) {
-            if(p.vs.Get()==draw.vs.Get() && p.ps.Get()==draw.ps.Get() && p.state.Same(draw.state)) {
+            if(p.vs.Get()==draw.vs.Get() && p.ps.Get()==draw.ps.Get() && p.state.Same(draw.state) &&
+               (!painting || p.colour.Same(draw.paint->state))) {
                 draw.pso=p.native.Get();return true;
             }
         }
         const UINT kind=UINT(draw.state.kind);
-        unsigned char vs[clip::kMaxVertex]{},ps[clip::kMaxPixel]{};
+        unsigned char vs[clip::kMaxVertex]{},ps[paint::kMaxPS]{};
         UINT size=draw.vertexType.bytes,pixelBytes=draw.pixel.bytes;
         if(!size || size>sizeof(vs) || !pixelBytes || pixelBytes>sizeof(ps) ||
            FAILED(draw.vs->GetPrivateData(kCode,&size,vs)) || size!=draw.vertexType.bytes ||
            FAILED(draw.ps->GetPrivateData(kCode,&pixelBytes,ps)) || pixelBytes!=draw.pixel.bytes)
             return Fail(s,"shader bytecode");
-        const auto actual=clip::IdentifyVS(vs,size);
+        const auto actual=painting ? paint::IdentifyVS(vs,size) : clip::IdentifyVS(vs,size);
+        const auto pixel=painting ? paint::IdentifyPS(ps,pixelBytes).code : clip::IdentifyPS(ps,pixelBytes);
         if(actual.kind!=draw.state.kind || actual.family!=draw.pixel.family ||
-           clip::IdentifyPS(ps,pixelBytes).hash!=draw.pixel.hash)return Fail(s,"shader pair");
+           pixel.hash!=draw.pixel.hash)return Fail(s,"shader pair");
         Pipeline p{};p.state=draw.state;p.vs=draw.vs;p.ps=draw.ps;
         D3D12_GRAPHICS_PIPELINE_STATE_DESC d{};
         d.pRootSignature=root.Get();d.VS={vs,size};d.PS={ps,pixelBytes};
@@ -445,6 +550,7 @@ struct Renderer::Impl {
         if(draw.pixel.Clips())attribute("TEXCOORD",layout.uv);
         if(draw.pixel.ExtraUV())attribute("TEXCOORD",layout.uv2,1);
         d.InputLayout={elements,n};
+        if(painting){p.colour=draw.paint->state;ColourPSO(d,p.colour);}
         auto& raster=d.RasterizerState;
         const auto& r=draw.state.raster;
         raster.FillMode=D3D12_FILL_MODE(r.FillMode);raster.CullMode=D3D12_CULL_MODE(r.CullMode);
@@ -476,6 +582,15 @@ struct Renderer::Impl {
         if(desc.Format!=DXGI_FORMAT_R32_TYPELESS || desc.MipLevels!=1 || desc.SampleDesc.Count!=1 ||
            desc.SampleDesc.Quality || target.slice>=desc.ArraySize)return Fail(s,"depth texture shape");
         target.width=desc.Width;target.height=desc.Height;
+        if(proof && painting) {
+            // Temporary colour/depth proof allocations plus one staging
+            // stripe. Decline only if even those bytes exceed headroom.
+            const auto pixels=UINT64(desc.Width)*desc.Height;
+            const auto bytes=pixels*60+UINT64(desc.Width)*(std::min)(desc.Height,UINT(512))*16;
+            MEMORYSTATUSEX available{};available.dwLength=sizeof(available);
+            if(GlobalMemoryStatusEx(&available) && available.ullAvailPageFile<bytes)
+                return Fail(s,"insufficient temporary proof memory",E_OUTOFMEMORY);
+        }
         // A normal staging copy can agree bit-for-bit while a subsequent
         // D3D11 depth test still observes stale depth metadata after a
         // direct D3D12 write. The live DSV is never imported or bound on
@@ -525,13 +640,26 @@ struct Renderer::Impl {
         dc->CopyResource(copy.Get(),source);
         return true;
     }
+#include "gpufx_mesh12_blocks.inc"
 #include "gpufx_mesh12_clip.inc"
+#include "gpufx_mesh12_paint.inc"
     bool Capture(UINT count,Stats& s) noexcept {
         BatchDraw d{};d.count=count;
         if(!count || count%3)return Fail(s,"index count");
         dc->VSGetShader(&d.vs,nullptr,nullptr);dc->PSGetShader(&d.ps,nullptr,nullptr);
-        if(!Read(d.vs.Get(),kType,d.vertexType) || d.vertexType.kind>=Kind::count)return Fail(s,"vertex technique");
-        if(!Read(d.ps.Get(),kType,d.pixel) || d.pixel.family!=d.vertexType.family)return Fail(s,"pixel technique");
+        if(painting) {
+            paint::Pixel program{};
+            if(!Read(d.vs.Get(),paint::kTypeColour,d.vertexType) || d.vertexType.kind>=Kind::count ||
+               !Read(d.ps.Get(),paint::kTypeColour,program) || program.code.family!=d.vertexType.family ||
+               !program.textures || program.textures+UINT(program.code.Structured())>paint::kChannels)
+                return Fail(s,"deferred technique");
+            d.paint.reset(new(std::nothrow) ColourBindings);
+            if(!d.paint)return Fail(s,"colour bindings",E_OUTOFMEMORY);
+            d.paint->count=program.textures;d.pixel=program.code;
+        } else {
+            if(!Read(d.vs.Get(),kType,d.vertexType) || d.vertexType.kind>=Kind::count)return Fail(s,"vertex technique");
+            if(!Read(d.ps.Get(),kType,d.pixel) || d.pixel.family!=d.vertexType.family)return Fail(s,"pixel technique");
+        }
         if(d.pixel.Clips() && !allowClip)return Fail(s,"cutout material");
         d.state.kind=d.vertexType.kind;
         ComPtr<ID3D11GeometryShader> gs;ComPtr<ID3D11DomainShader> ds;ComPtr<ID3D11HullShader> hs;
@@ -547,13 +675,16 @@ struct Renderer::Impl {
         ID3D11RenderTargetView* rt[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
         ComPtr<ID3D11DepthStencilView> view;
         dc->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT,rt,&view);
+        ComPtr<ID3D11RenderTargetView> held[8];
         bool colour=false;
-        for(auto* output:rt)if(output){output->Release();colour=true;}
-        if(colour || !view || (target.view && view.Get()!=target.view.Get()))return Fail(s,"colour or DSV changed");
+        for(unsigned i=0;i<8;++i)if(rt[i]){held[i].Attach(rt[i]);colour=true;}
+        if(colour!=painting || !view || (target.view && view.Get()!=target.view.Get()))return Fail(s,"colour or DSV changed");
         UINT mask=0;ComPtr<ID3D11BlendState> blend;
-        dc->OMGetBlendState(&blend,nullptr,&mask);
+        FLOAT factors[4]{};
+        dc->OMGetBlendState(&blend,painting ? factors : nullptr,&mask);
         D3D11_BLEND_DESC b{};if(blend)blend->GetDesc(&b);
         if(!(mask&1) || b.AlphaToCoverageEnable)return Fail(s,"coverage state");
+        if(painting && !ColourStateOf(d,blend.Get(),b,mask,factors,s))return false;
         dc->OMGetDepthStencilState(&d.depth,nullptr);
         D3D11_DEPTH_STENCIL_DESC test{};
         test.DepthEnable=TRUE;test.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ALL;test.DepthFunc=D3D11_COMPARISON_LESS;
@@ -601,8 +732,16 @@ struct Renderer::Impl {
            cb.ByteWidth<192 || cb.ByteWidth>65536 || !cb1.ByteWidth || cb1.ByteWidth>kPaletteBytes ||
            (d.state.kind==Kind::rigid && cb1.ByteWidth!=64) || (cb1.ByteWidth&15u) ||
            lengths[0]<cb.ByteWidth/16u || lengths[1]<cb1.ByteWidth/16u)return Fail(s,"constant extent");
+        if(painting) {
+            ComPtr<ID3D11Buffer> psCamera;
+            UINT first=0,length=0;
+            dc->PSGetConstantBuffers1(0,1,&psCamera,&first,&length);
+            if(psCamera.Get()!=camera.Get() || first || cb.ByteWidth<336 || length<cb.ByteWidth/16)
+                return Fail(s,"colour camera");
+        }
         if(!MakePipeline(d,s))return false;
         if(!target.view && !StartDepth(view.Get(),s))return false;
+        if(painting && !DestinationsOf(rt,s))return false;
         const auto ix=draws.size();
         try {
             if(constants.size()<=ix)constants.resize(ix+1);
@@ -611,6 +750,11 @@ struct Renderer::Impl {
         if(!Freeze(frozen.b0,frozen.system,camera.Get(),cb.ByteWidth,s) ||
            !Freeze(frozen.b1,frozen.palette,pose.Get(),cb1.ByteWidth,s))return false;
         if(!SnapshotMaterial(d,frozen,s))return false;
+        if(painting) {
+            if(!CaptureColours(d,s))return false;
+            if(!proof && (ix>=approval.size() || !approval[ix].Matches(d,frozen)))
+                return Fail(s,"unqualified colour binding");
+        }
         try {draws.push_back(std::move(d));}catch(...){return Fail(s,"draw list",E_OUTOFMEMORY);}
         activeClips+=draws.back().pixel.Clips();
         if(proof)dc->DrawIndexed(count,0,0);
@@ -621,7 +765,9 @@ struct Renderer::Impl {
     // run, before any unsupported draw or the next material callback.
     void Replay() noexcept {
         Scope scope(dc.Get(),isolated.Get());
-        dc->OMSetRenderTargets(0,nullptr,target.view.Get());
+        ID3D11RenderTargetView* outputs[7]{};
+        if(painting)for(UINT i=0;i<7;++i)outputs[i]=destinations.views[i].Get();
+        dc->OMSetRenderTargets(painting ? 7u : 0u,painting ? outputs : nullptr,target.view.Get());
         dc->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         const UINT offset=0;
         for(std::size_t i=0;i<draws.size();++i) {
@@ -637,8 +783,17 @@ struct Renderer::Impl {
                 if(d.pixel.VertexConstants())dc->VSSetConstantBuffers(2,1,frozen.constants.GetAddressOf());
                 dc->PSSetConstantBuffers(2,1,frozen.constants.GetAddressOf());
                 dc->PSSetShaderResources(d.pixel.texture,1,m.colour.GetAddressOf());
-                if(d.pixel.Structured())dc->PSSetShaderResources(1,1,m.parts.GetAddressOf());
+                if(d.pixel.Structured())dc->PSSetShaderResources(painting ? d.paint->count : 1u,1,m.parts.GetAddressOf());
                 dc->PSSetSamplers(0,1,m.sampler.GetAddressOf());
+                if(painting) {
+                    dc->OMSetBlendState(d.paint->blend.Get(),d.paint->factors,d.paint->state.samples);
+                    dc->PSSetConstantBuffers(0,1,cb);
+                    for(UINT j=1;j<d.paint->count;++j) {
+                        const auto& layer=Channel(d,j);
+                        dc->PSSetShaderResources(j,1,layer.colour.GetAddressOf());
+                        dc->PSSetSamplers(j,1,layer.sampler.GetAddressOf());
+                    }
+                }
             }
             dc->IASetInputLayout(d.layout.Get());
             dc->IASetVertexBuffers(0,1,d.vb.GetAddressOf(),&d.stride,&offset);
@@ -659,7 +814,7 @@ struct Renderer::Impl {
             if(d.state.kind!=Kind::rigid)s.savedPalette+=kPaletteBytes-d.paletteBytes;
             cursor+=d.paletteBytes;
             if(d.material) {
-                ++s.clipped;
+                if(!painting)++s.clipped;
                 auto& material=*d.material;
                 material.constantOffset=UINT(cursor);
                 cursor=(cursor+cb.material.bytes+255)&~UINT64(255);
@@ -741,8 +896,7 @@ struct Renderer::Impl {
             if(d.newVertex)copy(d.vertex,d.vb.Get());
             if(d.newIndex)copy(d.indices,d.ib.Get());
         }
-        for(const auto& texture:images)if(texture.image.transfer)
-            dc->CopyResource(texture.image.transfer.Get(),texture.original.Get());
+        for(const auto& texture:images)CopySample(texture);
         dc->CSSetShader(pack.Get(),nullptr,0);
         dc->CSSetShaderResources(0,1,atlas.source.GetAddressOf());
         dc->CSSetUnorderedAccessViews(0,1,atlas.packed.GetAddressOf(),nullptr);
@@ -760,7 +914,8 @@ struct Renderer::Impl {
                 if(draw.material)slot.masks.emplace_back(*draw.material,UINT(i));
             }
         }catch(...){return Fail(s,"binding list",E_OUTOFMEMORY);}
-        const UINT width=activeClips ? 4u : 1u;
+        const UINT width=painting ? paint::kChannels+1 : activeClips ? 4u : 1u;
+        const UINT samplers=painting ? paint::kChannels : 1u;
         const UINT descriptors=width*UINT(draws.size());
         if(slot.capacity<descriptors) {
             slot.palettes.Reset();slot.capacity=0;
@@ -772,10 +927,10 @@ struct Renderer::Impl {
         }
         slot.materials.clear();
         if(activeClips) {
-            if(slot.samplerCapacity<activeClips) {
+            if(slot.samplerCapacity<activeClips*samplers) {
                 slot.samplers.Reset();slot.samplerCapacity=0;
                 D3D12_DESCRIPTOR_HEAP_DESC desc{};
-                desc.Type=D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER;desc.NumDescriptors=activeClips;
+                desc.Type=D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER;desc.NumDescriptors=activeClips*samplers;
                 desc.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
                 MESH12_CHECK(device->CreateDescriptorHeap(&desc,IID_PPV_ARGS(&slot.samplers)),"sampler heap");
                 slot.samplerCapacity=desc.NumDescriptors;
@@ -826,13 +981,20 @@ struct Renderer::Impl {
         if(activeClips) {
             sampler=slot.samplers->GetCPUDescriptorHandleForHeapStart();
             sampleTable=slot.samplers->GetGPUDescriptorHandleForHeapStart();
-            for(const auto& texture:slot.materials)
-                barrier(texture.texture.Get(),common,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            for(const auto& texture:slot.materials)SampleBarrier(list,texture,barrier);
         }
         auto cb=slot.palettes->GetCPUDescriptorHandleForHeapStart();
         auto table=slot.palettes->GetGPUDescriptorHandleForHeapStart();
         const auto increment=device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-        list->OMSetRenderTargets(0,nullptr,FALSE,&slot.view);
+        if(painting) {
+            for(UINT i=0;i<7;++i) {
+                slot.rt.resources[i]=destinations.output[i];
+                auto* output=slot.rt.resources[i].Get();
+                device->CreateRenderTargetView(output,nullptr,slot.rt.views[i]);
+                barrier(output,common,D3D12_RESOURCE_STATE_RENDER_TARGET);
+            }
+            list->OMSetRenderTargets(7,slot.rt.views,FALSE,&slot.view);
+        } else list->OMSetRenderTargets(0,nullptr,FALSE,&slot.view);
         list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         const D3D12_RECT clip{0,0,LONG(target.width),LONG(target.height)};
         list->RSSetScissorRects(1,&clip);
@@ -851,17 +1013,19 @@ struct Renderer::Impl {
             list->SetGraphicsRootConstantBufferView(0,gpu+d.system);
             list->SetGraphicsRootDescriptorTable(1,table);
             if(draws[i].material) {
-                WriteMaterial(draws[i],*draws[i].material,list,gpu,cb,table,sampler,sampleTable,increment);
-                sampler.ptr+=sampleIncrement;sampleTable.ptr+=sampleIncrement;
+                if(painting)WriteColours(draws[i],list,gpu,cb,table,sampler,sampleTable,increment,sampleIncrement);
+                else WriteMaterial(draws[i],*draws[i].material,list,gpu,cb,table,sampler,sampleTable,increment);
+                sampler.ptr+=sampleIncrement*samplers;sampleTable.ptr+=sampleIncrement*samplers;
             }
             cb.ptr+=width*increment;table.ptr+=width*increment;
             list->DrawIndexedInstanced(d.count,1,0,0,0);
         }
         for(const auto& texture:slot.materials)
             barrier(texture.texture.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,common);
+        if(painting)for(auto& colour:slot.rt.resources)barrier(colour.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,common);
         barrier(slot.depth.Get(),depth,common);barrier(geometry,read,common);
         MESH12_CHECK(list->Close(),"close");
-        slot.rows=rows;
+        slot.rows=painting ? 0u : rows;
         return true;
     }
     bool Compare(Stats& s) noexcept {
@@ -914,8 +1078,8 @@ struct Renderer::Impl {
         MESH12_CHECK(queue->Wait(ready.Get(),next),"producer wait");
         ID3D12CommandList* lists[]{slot.list.Get()};
         queue->ExecuteCommandLists(1,lists);
-        // The GPU owns only the private transfer. The host is unchanged
-        // until the return copy below, so an error can never double-draw.
+        // The GPU owns an independent DSV. A qualified colour run,
+        // however, has already taken ownership of all live MRT writes.
         s.executed=true;
         MESH12_CHECK(queue->Signal(done.Get(),next),"consumer signal");
         serial=slot.done=next;
@@ -931,24 +1095,49 @@ struct Renderer::Impl {
         dc->CopySubresourceRegion(proof ? target.returned.Get() : target.real.Get(),proof ? 0 : target.slice,
                                   0,0,0,target.copy.Get(),0,nullptr);
         s.copiedDepth=true;
-        return !proof || Compare(s);
+        if(!proof)return true;
+        if(!Compare(s))return false;
+        if(painting) {
+            for(auto& output:slot.rt.resources)output.Reset();
+            if(!CompareColours(s))return false;
+            Approve(s);
+        }
+        return true;
     }
     void Clear() noexcept {
         active=false;draws.clear();images.clear();activeClips=0;target=Target{};
         for(auto& stage:stages)stage.Reset();
+        if(painting)destinations=Destinations{};
     }
 };
 Renderer::Renderer() noexcept=default;
 Renderer::~Renderer() noexcept=default;
 bool Renderer::Begin(ID3D11DeviceContext* dc,bool proof,Stats& s,bool allowClip) noexcept {
-    s=Stats{};
+    return Start(dc,proof,s,allowClip,false);
+}
+bool Renderer::BeginColour(ID3D11DeviceContext* dc,bool proof,Stats& s) noexcept {
+    return Start(dc,proof,s,true,true);
+}
+bool Renderer::ColourQualified() const noexcept {
+    return state_ && state_->painting && !state_->broken && !state_->approval.empty();
+}
+void Renderer::RetireColour(bool release) noexcept {
+    if(!state_ || !state_->painting || state_->active)return;
+    const auto completed=state_->done->GetCompletedValue();
+    if(release && completed>=state_->serial){state_.reset();return;}
+    for(auto& slot:state_->slots)if(slot.done<=completed)
+        for(auto& output:slot.rt.resources)output.Reset();
+}
+bool Renderer::Start(ID3D11DeviceContext* dc,bool proof,Stats& s,bool allowClip,bool colour) noexcept {
+    s=Stats{};s.painting=colour;
+    if(colour && !proof && (!ColourQualified() || state_->dc.Get()!=dc))return Fail(s,"unqualified colour run");
     if(!dc || dc->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE)return Fail(s,"context");
     if(state_ && state_->active)return Fail(s,"nested LOD");
-    if(state_ && (dc!=state_->dc.Get() || allowClip!=state_->allowClip))state_.reset();
+    if(state_ && (dc!=state_->dc.Get() || allowClip!=state_->allowClip || colour!=state_->painting))state_.reset();
     if(!state_) {
         state_.reset(new(std::nothrow) Impl);
         if(!state_)return Fail(s,"renderer",E_OUTOFMEMORY);
-        state_->allowClip=allowClip;
+        state_->allowClip=allowClip;state_->painting=colour;
         if(!state_->Init(dc,s)){state_.reset();return false;}
     }
     auto& r=*state_;
@@ -959,6 +1148,7 @@ bool Renderer::Begin(ID3D11DeviceContext* dc,bool proof,Stats& s,bool allowClip)
     bool available=false;
     for(const auto& slot:r.slots)available|=slot.done<=completed;
     if(!available)return Fail(s,"ring busy",DXGI_ERROR_WAS_STILL_DRAWING);
+    if(colour && proof)r.approval.clear();
     r.active=true;r.proof=proof;
     return true;
 }
@@ -971,8 +1161,11 @@ void Renderer::End(Stats& s,bool cancel) noexcept {
     auto& r=*state_;
     if(!r.draws.empty()) {
         s.width=r.target.width;s.height=r.target.height;s.slice=r.target.slice;s.reusedDepth=r.target.reused;
+        if(r.painting && !r.proof && r.approval.size()!=r.draws.size()) {
+            cancel=true;Fail(s,"incomplete qualified colour run");
+        }
         if(r.Distribution(s) && !cancel && !r.Submit(s) && s.executed)r.broken=true;
-        if(!s.copiedDepth && !r.proof){r.Replay();s.replayed=true;}
+        if(!s.copiedDepth && !r.proof && !(r.painting && s.executed)){r.Replay();s.replayed=true;}
     }
     r.Clear();
 }

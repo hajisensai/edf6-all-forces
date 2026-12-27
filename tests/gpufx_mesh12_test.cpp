@@ -3,6 +3,7 @@
 // ZPass PS. For optional material cases use gpufx_mesh12_inputs.py.
 // No game data required or bundled for normal checks.
 #include "gpufx/gpufx_mesh12_clip.h"
+#include "gpufx/gpufx_mesh12_paint.h"
 #include "gpufx/gpufx_mesh12_plan.h"
 #include "gpufx/gpufx_shared12.h"
 #include <array>
@@ -122,6 +123,12 @@ bool Logic() {
         REQUIRE(!Layout::Read(bad,3).Valid(Kind::skin2,32));
     }
     REQUIRE(!PixelSupported(nullptr,kPixelBytes));
+    REQUIRE(paint::IdentifyVS(nullptr,0).kind==Kind::count && !paint::IdentifyPS(nullptr,0).textures);
+    for(const auto& p:paint::pixels) {
+        REQUIRE(p.vectors && p.textures && p.textures<=paint::kChannels && p.bytes<=paint::kMaxPS);
+        std::vector<unsigned char> code(p.bytes);
+        REQUIRE(!paint::IdentifyPS(code.data(),code.size()).textures);
+    }
     REQUIRE(clip::IdentifyVS(nullptr,0).kind==Kind::count);
     REQUIRE(clip::IdentifyPS(nullptr,0).family==clip::Family::unknown);
     for(const auto& family:clip::vertices)for(UINT i=0;i<kKinds;++i) {
@@ -328,6 +335,7 @@ struct Rig {
         return true;
     }
 #include "gpufx_mesh12_cutout.inc"
+#include "gpufx_mesh12_colour_fixture.inc"
     bool Burst(bool shadow) {
         REQUIRE(Surface(shadow,false));
         for(UINT i=0;i<10;++i){Bind(1.f,i);dc->DrawIndexed(Count(i),0,0);}
@@ -443,7 +451,9 @@ int main(int argc,char** argv) {
         for(bool shadow:{false,true})if(!rig.Burst(shadow))return 4;
         if(!rig.FreshInputs())return 5;
         if(argc>2) {
-            if(std::strcmp(argv[2],"--cutouts") || !rig.Corpus())return 6;
+            if(!std::strcmp(argv[2],"--colour")) {
+                if(!rig.PaintCorpus())return 7;
+            } else if(std::strcmp(argv[2],"--cutouts") || !rig.Corpus())return 6;
         }
     }
     std::puts("mesh12 ok");

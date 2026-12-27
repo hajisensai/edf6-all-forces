@@ -19,14 +19,16 @@
         // of all mips, including compressed and sRGB views.
         if(!post12::BorrowShared(source.Get(),device.Get(),&alias.texture)) {
             for(const auto& slot:slots)for(const auto& old:slot.materials)if(old.transfer && !alias.transfer) {
-                D3D11_TEXTURE2D_DESC prior{};old.transfer->GetDesc(&prior);
+                const auto prior=old.texture->GetDesc();
                 if(prior.Width!=d.Width || prior.Height!=d.Height || prior.MipLevels!=d.MipLevels ||
                    prior.Format!=d.Format)continue;
                 bool used=false;
                 for(const auto& activeImage:images)used|=activeImage.image.texture.Get()==old.texture.Get();
                 if(!used)alias=old;
             }
-            if(!alias.transfer) {
+            if(!alias.transfer && (d.Format==DXGI_FORMAT_BC5_UNORM || d.Format==DXGI_FORMAT_BC5_SNORM)) {
+                if(!BlockLink(d,alias,s))return false;
+            } else if(!alias.transfer) {
                 d.MiscFlags=post12::kSharedFlags;d.Usage=D3D11_USAGE_DEFAULT;
                 MESH12_CHECK(host->CreateTexture2D(&d,nullptr,&alias.transfer),"material transfer");
                 if(!post12::AttachShared(alias.transfer.Get()) ||
@@ -43,7 +45,7 @@
     bool SnapshotMaterial(BatchDraw& draw,Buffers& cb,Stats& s) noexcept {
         const auto& type=draw.pixel;
         if(!type.Clips())return true;
-        if(activeClips>=D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE)return Fail(s,"sampler capacity");
+        if(activeClips>=D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE/(painting ? paint::kChannels : 1u))return Fail(s,"sampler capacity");
         draw.material.reset(new(std::nothrow) Material);
         if(!draw.material)return Fail(s,"material state",E_OUTOFMEMORY);
         auto& input=*draw.material;
@@ -68,14 +70,19 @@
         if(!Freeze(frozen.constants,frozen.bytes,constantsPS.Get(),c.ByteWidth,s))return false;
         if(type.Structured()) {
             ComPtr<ID3D11ShaderResourceView> mask;
-            dc->PSGetShaderResources(1,1,&mask);
+            dc->PSGetShaderResources(painting ? draw.paint->count : 1u,1,&mask);
             if(mask) {
                 ComPtr<ID3D11Resource> source;
                 ComPtr<ID3D11Buffer> data;
                 mask->GetDesc(&input.damage);mask->GetResource(&source);
                 MESH12_CHECK(source.As(&data),"damage resource");
                 D3D11_BUFFER_DESC b{};data->GetDesc(&b);
-                const auto& view=input.damage;
+                auto& view=input.damage;
+                if(view.ViewDimension==D3D11_SRV_DIMENSION_BUFFEREX && !view.BufferEx.Flags) {
+                    const auto d=view.BufferEx;
+                    view.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;
+                    view.Buffer.FirstElement=d.FirstElement;view.Buffer.NumElements=d.NumElements;
+                }
                 if(view.ViewDimension!=D3D11_SRV_DIMENSION_BUFFER || view.Format!=DXGI_FORMAT_UNKNOWN ||
                    !(b.MiscFlags&D3D11_RESOURCE_MISC_BUFFER_STRUCTURED) || b.StructureByteStride!=4 ||
                    !b.ByteWidth || b.ByteWidth%4 || b.ByteWidth>kMaxRows*kPitch ||
@@ -116,7 +123,13 @@
                 device->CreateShaderResourceView(input.parts ? atlas.geometry.Get() : nullptr,&mask,cb);
             } else device->CreateShaderResourceView(texture,&view,cb);
         }
-        const auto& src=input.filter;
+        WriteSampler(input.filter,sampler);
+        list->SetGraphicsRootConstantBufferView(2,gpu+input.constantOffset);
+        table.ptr+=increment;
+        list->SetGraphicsRootDescriptorTable(3,table);
+        list->SetGraphicsRootDescriptorTable(4,sampleTable);
+    }
+    void WriteSampler(const D3D11_SAMPLER_DESC& src,D3D12_CPU_DESCRIPTOR_HANDLE sampler) noexcept {
         D3D12_SAMPLER_DESC dst{};
         dst.Filter=D3D12_FILTER(src.Filter);
         dst.AddressU=D3D12_TEXTURE_ADDRESS_MODE(src.AddressU);
@@ -127,8 +140,4 @@
         std::memcpy(dst.BorderColor,src.BorderColor,sizeof(dst.BorderColor));
         dst.MinLOD=src.MinLOD;dst.MaxLOD=src.MaxLOD;
         device->CreateSampler(&dst,sampler);
-        list->SetGraphicsRootConstantBufferView(2,gpu+input.constantOffset);
-        table.ptr+=increment;
-        list->SetGraphicsRootDescriptorTable(3,table);
-        list->SetGraphicsRootDescriptorTable(4,sampleTable);
     }

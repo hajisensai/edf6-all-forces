@@ -1,0 +1,257 @@
+    // Exact deferred MRT formats, independent blend masks, a live DSV
+    // and per-draw palette/material updates. Only local programs from the
+    // test input are used. All geometry and texture samples are synthetic.
+    struct Outputs {
+        ComPtr<ID3D11Texture2D> colour[7],copies[7];
+        ComPtr<ID3D11RenderTargetView> rtv[7];
+        ComPtr<ID3D11BlendState> blend;
+        ID3D11RenderTargetView* targets[7]{};
+        static constexpr DXGI_FORMAT formats[]={DXGI_FORMAT_R11G11B10_FLOAT,DXGI_FORMAT_R11G11B10_FLOAT,
+            DXGI_FORMAT_R16G16B16A16_FLOAT,DXGI_FORMAT_R16G16_FLOAT,DXGI_FORMAT_R16G16B16A16_FLOAT,
+            DXGI_FORMAT_R11G11B10_FLOAT,DXGI_FORMAT_R11G11B10_FLOAT};
+        bool Init(ID3D11Device* dev,bool shared) {
+            D3D11_BLEND_DESC b{};b.IndependentBlendEnable=TRUE;
+            for(UINT i=0;i<7;++i) {
+                auto& rt=b.RenderTarget[i];
+                rt.BlendEnable=!!(0x6Fu&(1u<<i));rt.RenderTargetWriteMask=15;
+                rt.SrcBlend=rt.SrcBlendAlpha=D3D11_BLEND_ONE;rt.DestBlend=rt.DestBlendAlpha=D3D11_BLEND_ZERO;
+                rt.BlendOp=rt.BlendOpAlpha=D3D11_BLEND_OP_ADD;
+                D3D11_TEXTURE2D_DESC d{};d.Width=width;d.Height=height;d.SampleDesc.Count=d.MipLevels=d.ArraySize=1;
+                d.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;d.Format=formats[i];
+                d.MiscFlags=shared ? crew::post12::kSharedFlags : 0;
+                OK(dev->CreateTexture2D(&d,nullptr,&colour[i]));
+                if(shared)REQUIRE(crew::post12::AttachShared(colour[i].Get()));
+                OK(dev->CreateRenderTargetView(colour[i].Get(),nullptr,&rtv[i]));
+                targets[i]=rtv[i].Get();
+                d.MiscFlags=d.BindFlags=0;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;d.Usage=D3D11_USAGE_STAGING;
+                OK(dev->CreateTexture2D(&d,nullptr,&copies[i]));
+            }
+            OK(dev->CreateBlendState(&b,&blend));
+            return true;
+        }
+        void Bind(ID3D11DeviceContext* c,ID3D11DepthStencilView* surface,float zvalue) {
+            c->OMSetRenderTargets(7,targets,surface);
+            for(UINT i=0;i<7;++i) {
+                const float clear[]{.05f*float(i+1),.25f,.75f,1.f};
+                c->ClearRenderTargetView(targets[i],clear);
+            }
+            c->ClearDepthStencilView(surface,D3D11_CLEAR_DEPTH,zvalue,0);
+            c->OMSetBlendState(blend.Get(),nullptr,~0u);
+        }
+        bool Read(ID3D11DeviceContext* c,ID3D11Texture2D* depthTexture,ID3D11Texture2D* depthCopy,
+                  std::vector<unsigned char>& out) {
+            ID3D11RenderTargetView* active[7]{};
+            c->OMGetRenderTargets(7,active,nullptr);
+            bool same=true;
+            for(UINT i=0;i<7;++i) {
+                same&=active[i]==targets[i];
+                if(active[i])active[i]->Release();
+            }
+            REQUIRE(same);
+            c->OMSetRenderTargets(0,nullptr,nullptr);
+            out.resize(std::size_t(width)*height*40);
+            auto* dst=out.data();
+            for(UINT i=0;i<8;++i) {
+                auto* staging=i==7 ? depthCopy : copies[i].Get();
+                c->CopyResource(staging,i==7 ? depthTexture : colour[i].Get());
+                D3D11_MAPPED_SUBRESOURCE m{};OK(c->Map(staging,0,D3D11_MAP_READ,0,&m));
+                const UINT row=width*((i==2 || i==4) ? 8u : 4u);
+                for(UINT y=0;y<height;++y) {
+                    std::memcpy(dst,static_cast<const unsigned char*>(m.pData)+std::size_t(y)*m.RowPitch,row);
+                    dst+=row;
+                }
+                c->Unmap(staging,0);
+            }
+            REQUIRE(dst==out.data()+out.size());
+            return true;
+        }
+    };
+    bool ModelTexture(ComPtr<ID3D11ShaderResourceView>& view,UINT channel,bool tread) {
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width=tread ? 64u : 128u;d.Height=tread ? 32u : 128u;d.MipLevels=tread ? 6u : 7u;
+        d.ArraySize=d.SampleDesc.Count=1;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        d.Format=channel==1 ? DXGI_FORMAT_BC5_UNORM : channel==5 ? DXGI_FORMAT_BC3_UNORM : DXGI_FORMAT_BC1_UNORM;
+        const bool wide=d.Format!=DXGI_FORMAT_BC1_UNORM;
+        D3D11_SUBRESOURCE_DATA mips[7]{};
+        std::vector<UINT> levels[7];
+        for(UINT level=0;level<d.MipLevels;++level) {
+            const UINT w=((d.Width>>level)+3)/4,h=((d.Height>>level)+3)/4;
+            levels[level].resize(w*h*(wide ? 4u : 2u));
+            for(UINT y=0;y<h;++y)for(UINT x=0;x<w;++x) {
+                UINT* b=levels[level].data()+(y*w+x)*(wide ? 4u : 2u);
+                const bool light=(x/3+y/4+channel+level)%2!=0;
+                if(channel==1) {
+                    b[0]=light ? 0x9080 : 0x9090;b[1]=0;b[2]=0x7a7a;b[3]=0;
+                } else {
+                    if(wide){b[0]=0xe0e0;b[1]=0;b+=2;}
+                    b[0]=0x4231d7dbu;b[1]=light ? 0 : 0x55555555u;
+                }
+            }
+            mips[level]={levels[level].data(),w*(wide ? 16u : 8u),0};
+        }
+        ComPtr<ID3D11Texture2D> texture;
+        OK(device->CreateTexture2D(&d,mips,&texture));
+        OK(device->CreateShaderResourceView(texture.Get(),nullptr,&view));
+        return true;
+    }
+    bool Paint(const std::vector<unsigned char>& vertex,const std::vector<unsigned char>& pixel,Outputs& out) {
+        const auto v=paint::IdentifyVS(vertex.data(),vertex.size());
+        const auto p=paint::IdentifyPS(pixel.data(),pixel.size());
+        REQUIRE(p.textures && v.family==p.code.family);
+        ComPtr<ID3D11VertexShader> program;
+        ComPtr<ID3D11PixelShader> colour;
+        OK(device->CreateVertexShader(vertex.data(),vertex.size(),nullptr,&program));
+        OK(device->CreatePixelShader(pixel.data(),pixel.size(),nullptr,&colour));
+        paint::TagVertex(program.Get(),vertex.data(),vertex.size());paint::TagPixel(colour.Get(),pixel.data(),pixel.size());
+        const bool tread=p.code.VertexConstants(),two=p.code.ExtraUV();
+        const UINT stride=two ? 68u : 60u;
+        std::array<unsigned char,68*3> geometry{};
+        const std::uint16_t xyz[][4]{{0xba00,0xba00,0x3400,0x3c00},{0,0x3b00,0x3500,0x3c00},{0x3a00,0xba00,0x3400,0x3c00}};
+        for(UINT i=0;i<3;++i) {
+            auto* ptr=geometry.data()+stride*i;
+            std::memcpy(ptr,xyz[i],8);
+            const std::uint16_t unit=0x3c00;
+            std::memcpy(ptr+12,&unit,2);std::memcpy(ptr+18,&unit,2);std::memcpy(ptr+24,&unit,2);
+            const float uv[]{.5f*float(i),i==1 ? 1.f : 0.f};
+            std::memcpy(ptr+32,uv,8);if(two)std::memcpy(ptr+40,uv,8);
+            const float weight[]{.1f,.2f,.3f,.4f};
+            const unsigned char joints[]{0,1,2,3};
+            std::memcpy(ptr+stride-20,weight,16);std::memcpy(ptr+stride-4,joints,4);
+        }
+        D3D11_INPUT_ELEMENT_DESC elements[8]{};UINT n=0;
+        auto attribute=[&](const char* name,DXGI_FORMAT format,UINT offset,UINT index=0u) {
+            elements[n++]={name,index,format,0,offset,D3D11_INPUT_PER_VERTEX_DATA,0};
+        };
+        attribute("POSITION",DXGI_FORMAT_R16G16B16A16_FLOAT,0);
+        if(v.kind!=Kind::rigid) {
+            attribute("BLENDWEIGHT",DXGI_FORMAT_R32G32B32A32_FLOAT,stride-20);
+            attribute("BLENDINDICES",DXGI_FORMAT_R8G8B8A8_UINT,stride-4);
+        }
+        attribute("NORMAL",DXGI_FORMAT_R16G16B16A16_FLOAT,8);
+        attribute("BINORMAL",DXGI_FORMAT_R16G16B16A16_FLOAT,16);
+        attribute("TANGENT",DXGI_FORMAT_R16G16B16A16_FLOAT,24);
+        attribute("TEXCOORD",DXGI_FORMAT_R32G32_FLOAT,32);
+        if(two)attribute("TEXCOORD",DXGI_FORMAT_R32G32_FLOAT,40,1);
+        ComPtr<ID3D11InputLayout> layout;
+        OK(device->CreateInputLayout(elements,n,vertex.data(),vertex.size(),&layout));
+        TagLayout(layout.Get(),elements,n);
+        ComPtr<ID3D11Buffer> verts,cb1,cb2;
+        REQUIRE(Buffer(verts,stride*3,D3D11_BIND_VERTEX_BUFFER,geometry.data()));
+        REQUIRE(Buffer(cb1,v.kind==Kind::rigid ? 64u : 528u,D3D11_BIND_CONSTANT_BUFFER));
+        REQUIRE(Buffer(cb2,p.code.vectors*16,D3D11_BIND_CONSTANT_BUFFER));
+        ComPtr<ID3D11ShaderResourceView> texture[8],parts;
+        for(UINT i=0;i<p.textures;++i)REQUIRE(ModelTexture(texture[i],i,tread));
+        if(p.code.Structured()) {
+            D3D11_BUFFER_DESC desc{};desc.ByteWidth=1024;desc.StructureByteStride=4;
+            desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;desc.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+            std::array<UINT,256> masks{};masks.fill(0x55555555u);
+            D3D11_SUBRESOURCE_DATA init{masks.data(),0,0};
+            ComPtr<ID3D11Buffer> mask;
+            OK(device->CreateBuffer(&desc,&init,&mask));
+            D3D11_SHADER_RESOURCE_VIEW_DESC view{};
+            view.ViewDimension=D3D11_SRV_DIMENSION_BUFFEREX;view.BufferEx.NumElements=128;view.BufferEx.FirstElement=32;
+            OK(device->CreateShaderResourceView(mask.Get(),&view,&parts));
+        }
+        D3D11_SAMPLER_DESC sample{};
+        sample.Filter=D3D11_FILTER_ANISOTROPIC;sample.MaxAnisotropy=16;
+        sample.AddressU=sample.AddressV=sample.AddressW=D3D11_TEXTURE_ADDRESS_WRAP;
+        sample.ComparisonFunc=D3D11_COMPARISON_NEVER;sample.MaxLOD=D3D11_FLOAT32_MAX;
+        ComPtr<ID3D11SamplerState> sampler;
+        OK(device->CreateSamplerState(&sample,&sampler));
+        auto draw=[&](UINT frame,UINT order,float clear) {
+            if(!order) {
+                out.Bind(dc.Get(),depth[0].Get(),clear);
+                dc->OMSetDepthStencilState(depthState.Get(),0);dc->RSSetState(raster.Get());
+                D3D11_VIEWPORT vp{0,0,float(width),float(height),0,1};
+                dc->RSSetViewports(1,&vp);
+                dc->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                const UINT offset=0;
+                dc->IASetVertexBuffers(0,1,verts.GetAddressOf(),&stride,&offset);
+                dc->IASetIndexBuffer(ib[0].Get(),DXGI_FORMAT_R16_UINT,0);
+                dc->IASetInputLayout(layout.Get());dc->VSSetShader(program.Get(),nullptr,0);
+                dc->PSSetShader(colour.Get(),nullptr,0);
+                for(UINT i=0;i<p.textures;++i) {
+                    dc->PSSetShaderResources(i,1,texture[i].GetAddressOf());
+                    dc->PSSetSamplers(i,1,sampler.GetAddressOf());
+                }
+                if(parts)dc->PSSetShaderResources(p.textures,1,parts.GetAddressOf());
+            }
+            float sys[152]{},pose[132]{},user[128]{};
+            sys[0]=sys[5]=sys[10]=sys[15]=sys[32]=sys[37]=sys[42]=sys[47]=1.f;
+            sys[3]=float(frame)*.014f;sys[80]=sys[81]=sys[82]=sys[83]=1.f;
+            for(unsigned i=0;i<11;++i) {
+                float* b=pose+i*12;b[0]=b[5]=.45f;b[10]=1.f;b[3]=-.55f+.55f*float(order);b[11]=.01f*float(frame);
+            }
+            for(auto& x:user)x=.5f;
+            user[0]=.2f+.1f*float(order)+.05f*float(frame);
+            if(p.code.Structured()) {
+                float* origin=user+(p.code.vectors-2)*4;
+                const UINT strides[2]{8,64};
+                for(unsigned i=0;i<3;++i){origin[i]=-1.f;origin[i+4]=2.f;}
+                std::memcpy(origin+3,strides,4);std::memcpy(origin+7,strides+1,4);
+            }
+            dc->UpdateSubresource(camera.Get(),0,nullptr,sys,0,0);
+            dc->UpdateSubresource(cb1.Get(),0,nullptr,pose,0,0);
+            dc->UpdateSubresource(cb2.Get(),0,nullptr,user,0,0);
+            dc->VSSetConstantBuffers(0,1,camera.GetAddressOf());dc->VSSetConstantBuffers(1,1,cb1.GetAddressOf());
+            if(tread)dc->VSSetConstantBuffers(2,1,cb2.GetAddressOf());
+            dc->PSSetConstantBuffers(0,1,camera.GetAddressOf());dc->PSSetConstantBuffers(2,1,cb2.GetAddressOf());
+        };
+        Renderer render;
+        Stats refusal{};
+        REQUIRE(!render.BeginColour(dc.Get(),false,refusal));
+        std::vector<unsigned char> expected;
+        for(UINT phase=0;phase<6;++phase) {
+            const bool proof=phase<2,baseline=phase==2,cancel=phase==4,partial=phase==5;
+            const auto frame=phase<2 ? 0u : 1u;
+            Stats s{};
+            if(!baseline)REQUIRE(render.BeginColour(dc.Get(),proof,s));
+            for(UINT i=0;i<3;++i) {
+                draw(frame,i,!phase ? 0.f : 1.f);
+                REQUIRE(paint::Supported(dc.Get()));
+                if(baseline || (partial && i>0)){dc->DrawIndexed(3,0,0);continue;}
+                if(!render.Capture(3,s)) {
+                    std::printf("paint capture %08X %s hr=%08lX\n",p.code.hash,s.failure ? s.failure : "-",s.error);
+                    return false;
+                }
+                if(partial)render.End(s);
+            }
+            if(!baseline && !partial)render.End(s,cancel);
+            if(s.failure && !partial) {
+                std::printf("paint submit %08X %s hr=%08lX\n",p.code.hash,s.failure,s.error);
+                return false;
+            }
+            if(proof) {
+                std::printf("paint ps=%08X kind=%u phase=%u colourBytes=%llu pixels=%llu delta=%llu/%u mask=%02X\n",
+                    p.code.hash,UINT(v.kind),phase,s.colourBytes,s.colourChanges,s.colourDifferent,s.different,s.colourMask);
+                REQUIRE(s.colourBytes==UINT64(width)*height*36 && !s.colourDifferent && !s.different);
+                REQUIRE(s.Exact()==(phase==1) && render.ColourQualified()==(phase==1));
+            }
+            if(phase==3)REQUIRE(s.executed && s.copiedDepth && !s.compared && !s.replayed);
+            if(cancel || partial)REQUIRE(!s.executed && s.replayed);
+            if(!proof) {
+                // A further native D3D11 draw consumes the same live
+                // targets before a copy, clear or staging map.
+                draw(3,1,1.f);dc->DrawIndexed(3,0,0);
+                std::vector<unsigned char> actual;REQUIRE(out.Read(dc.Get(),z.Get(),read.Get(),actual));
+                if(baseline)expected=actual;
+                else REQUIRE(actual==expected);
+            }
+            render.RetireColour();
+        }
+        return true;
+    }
+    bool PaintCorpus() {
+        Outputs out{};
+        REQUIRE(Surface(false,false) && out.Init(device.Get(),true));
+        UINT count=0;REQUIRE(std::fread(&count,4,1,stdin)==1 && count && count<=96);
+        for(UINT i=0;i<count;++i) {
+            UINT sizes[2]{};
+            REQUIRE(std::fread(sizes,4,2,stdin)==2 && sizes[0]<=clip::kMaxVertex && sizes[1]<=paint::kMaxPS);
+            std::vector<unsigned char> vertex(sizes[0]),pixel(sizes[1]);
+            REQUIRE(std::fread(vertex.data(),1,vertex.size(),stdin)==vertex.size());
+            REQUIRE(std::fread(pixel.data(),1,pixel.size(),stdin)==pixel.size());
+            REQUIRE(Paint(vertex,pixel,out));
+        }
+        return true;
+    }

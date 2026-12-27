@@ -77,10 +77,14 @@ struct Stats {
     UINT x=0,y=0,reference=0,candidate=0;
     std::uint64_t savedGeometry=0,savedPalette=0,savedTransfer=0;
     UINT clipped=0,textures=0;
+    std::uint64_t colourBytes=0,colourChanges=0,colourDifferent=0;
+    UINT colourMask=0,colourX=0,colourY=0,colourSlot=0;
+    bool painting=false,qualified=false;
     bool reusedCommands=false;
     bool executed=false,replayed=false,compared=false,copiedDepth=false,reusedDepth=false;
     bool Exact() const noexcept {
-        return !failure && executed && compared && changed11 && changed12 && !different;
+        if(failure || !executed || !compared || different)return false;
+        return painting ? (colourBytes && colourChanges && !colourDifferent) : (changed11 && changed12);
     }
 };
 class Renderer final {
@@ -93,12 +97,18 @@ public:
     // waits for a busy allocator. A false Capture leaves this draw to
     // the caller, who must End any earlier run before proceeding.
     bool Begin(ID3D11DeviceContext* dc,bool proof,Stats& stats,bool clip=false) noexcept;
+    // A colour submission requires a previously covered, identical
+    // seven-target proof. The live DSV stays on the host device.
+    bool BeginColour(ID3D11DeviceContext* dc,bool proof,Stats& stats) noexcept;
+    bool ColourQualified() const noexcept;
+    void RetireColour(bool release=false) noexcept;
     bool Capture(UINT count,Stats& stats) noexcept;
     // A successful proof Capture was drawn once by D3D11 on the real
     // surface. Native captures are consumed by this queue or reproduced
     // by the frozen D3D11 bindings if the submission is cancelled.
     void End(Stats& stats,bool cancel=false) noexcept;
 private:
+    bool Start(ID3D11DeviceContext* dc,bool proof,Stats& stats,bool clip,bool colour) noexcept;
     struct Impl;
     std::unique_ptr<Impl> state_;
 };
