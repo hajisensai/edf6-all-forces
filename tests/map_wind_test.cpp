@@ -99,7 +99,7 @@ void Elevation() {
 void Facade() {
     Input in=Start();in.inflow={5.f,0,0,0};
     auto map=std::make_shared<buildingair::Scene>();
-    map->stamp=4;map->revision=1;
+    map->stamp=4;map->revision=1;map->geometryRevision=1;
     map->blocks={{10,1,{0,6,0},{4,6,7}}};
     map->openings={{10,1,{-4,2,0},{-1,0,0},2,2,true,false},
                    {10,1,{4,2,0},{1,0,0},2,2,true,false},
@@ -140,7 +140,8 @@ void Facade() {
     for(auto& w:shut->openings)w.open=false;
     ++shut->revision;in.buildings=shut;
     const auto closed=Advance(solve,in);
-    Check(closed->stats.intake==0. && closed->stats.outflow==0.,"no exchange through closed panes");
+    Check(closed->structureRevision==2 && closed->stats.intake==0. && closed->stats.outflow==0.,
+          "closure publishes a new scene while retaining unchanged flow geometry");
     Check(closed->stats.open==0 && closed->vents.empty() && !closed->At(4,2,0).whistle,"closing seals immediately on publication");
     auto rubble=std::make_shared<buildingair::Scene>();rubble->stamp=4;rubble->revision=3;in.buildings=rubble;
     Check(Advance(solve,in)->stats.obstructed==0,"destroyed structure clears its obstruction");

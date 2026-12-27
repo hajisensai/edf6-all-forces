@@ -635,7 +635,11 @@ struct VentSolver::State {
             const auto& b=buildings[i];const auto& e=b.box;
             return FootprintIndex::Bounds{b.ax,b.az,e.x0,e.x1,e.z0,e.z1};
         });
-        for(const auto& o:source->openings)if(o.open && Valid(o)) {
+        Openings(*source);
+    }
+    void Openings(const Scene& scene) {
+        const auto* origin=scene.origin;
+        for(const auto& o:scene.openings)if(o.open && Valid(o)) {
             auto* b=Lookup(o.building);
             Zone* room=b ? b->Find(o.center[0]-origin[0],o.center[1]-origin[1],o.center[2]-origin[2]) : nullptr;
             if(!room)continue;
@@ -649,6 +653,17 @@ struct VentSolver::State {
             if(!b->Link(w))room->ports.push_back(w);
             ++open;
         }
+    }
+    void Refresh(const std::shared_ptr<const Scene>& scene) {
+        // The collision mask changed while the measured geometry was
+        // identical. Keep the exact thermodynamic state and room indices.
+        for(auto& b:buildings) {
+            b.passages.clear();
+            for(auto& room:b.zones)room.ports.clear();
+        }
+        open=0;
+        Openings(*scene);
+        source=scene;revision=scene->revision;
     }
     void Inject(const Force& f) noexcept {
         if(!Finite(f.point) || !std::isfinite(f.radius+f.impulse.x+f.impulse.y+f.impulse.z+f.impulse.heat+f.expansion) || !(f.radius>0.f))return;
@@ -699,9 +714,13 @@ void VentSolver::Step(const Input& input,const std::vector<float>& pressure,Snap
     const bool same=state_ && input.mission==state_->mission && input.datum==state_->datum && scene->stamp==state_->stamp &&
                     input.seconds>=state_->time;
     if(!same || state_->source!=scene || state_->revision!=scene->revision) {
-        auto current=std::make_unique<State>();
-        current->Build(input,same ? state_.get() : nullptr);
-        state_=std::move(current);
+        if(same && scene->geometryRevision && scene->geometryRevision==state_->source->geometryRevision) {
+            state_->Refresh(scene);
+        } else {
+            auto current=std::make_unique<State>();
+            current->Build(input,same ? state_.get() : nullptr);
+            state_=std::move(current);
+        }
     }
     auto& s=*state_;
     s.time=input.seconds;output.chambers=s.chambers;output.chamberIndex=s.chamberIndex;

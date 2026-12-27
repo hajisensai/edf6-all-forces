@@ -189,16 +189,19 @@ void State() {
         b->world.axes=buildingmotion::Orientation({0,1.570796327f,0});
         b->world.offset={12,5,-8};return b;
     };
+    const auto freeze=[](std::shared_ptr<const Observation> b) {
+        return std::make_shared<const Job::Records>(Job::Records{std::move(b)});
+    };
     Job job{};job.epoch=3;job.stamp=49;job.models=src;job.revision=4;
     Compiler compiler;
     const auto go=[&]{return compiler.Build(job,[]{return false;});};
-    job.records={object(3,3)};
+    job.records=freeze(object(3,3));
     auto intact=go();
     CHECK(intact && intact->scene->blocks.size()==2 && intact->probes.empty());
     CHECK(intact->scene->openings.size()==1 && !intact->scene->openings[0].open);
-    job.records={object(3,1)};CHECK(go()->probes.empty());
-    job.records={object(3,2)};CHECK(go()->probes.empty());
-    job.records={object(3,0)};
+    job.records=freeze(object(3,1));CHECK(go()->probes.empty());
+    job.records=freeze(object(3,2));CHECK(go()->probes.empty());
+    job.records=freeze(object(3,0));
     auto released=go();
     CHECK(released->probes.size()==1 && released->scene->blocks.size()==1);
     if(!released->probes.empty()) {
@@ -216,10 +219,34 @@ void State() {
         CHECK(!released->scene->openings[0].open && Close(w.center[0],12));
         job.epoch=4;CHECK(!go()->scene->openings[0].open);
     }
-    job.records={object(0,0)};
+    // Probe-only refreshes retain the measured geometry, even when a
+    // queued intermediate revision never reaches the room solver.
+    Job frozen{};frozen.epoch=8;frozen.stamp=49;frozen.models=src;frozen.revision=100;
+    frozen.records=freeze(object(3,0));
+    Compiler fast;
+    const auto refresh=[&](){return fast.Build(frozen,[]{return false;});};
+    auto still=refresh();
+    CHECK(still->scene->geometryRevision==100 && still->probes.size()==1);
+    if(!still->probes.empty()) {
+        still->probes.front().check->clear=true;
+        frozen.revision=104;auto open=refresh();
+        CHECK(open->scene->revision==104 && open->scene->geometryRevision==100);
+        CHECK(open->probes.front().check==still->probes.front().check &&
+              open->scene->openings.front().open && !still->scene->openings.front().open);
+        CHECK(!fast.Build(frozen,[]{return true;}));
+        frozen.revision=105;frozen.shift.x=2000;auto moved=refresh();
+        CHECK(moved->scene->geometryRevision==105 && moved->scene->openings.front().center[0]==2012);
+        frozen.revision=106;
+        frozen.records=freeze(object(3,3));
+        auto sealed=refresh();
+        CHECK(sealed->scene->geometryRevision==106 && sealed->probes.empty() && !sealed->scene->openings.front().open);
+        frozen.revision=107;frozen.models.reset();auto lost=refresh();
+        CHECK(lost->scene->geometryRevision==107 && lost->scene->openings.empty());
+    }
+    job.records=freeze(object(0,0));
     auto gone=go();
     CHECK(gone->scene->blocks.empty() && gone->scene->openings.empty());
-    job.records={object(3,3)};
+    job.records=freeze(object(3,3));
     CHECK(go()->probes.empty());
     job.models.reset();
     CHECK(go()->scene->openings.empty());
@@ -231,13 +258,13 @@ void State() {
     opened->streamed=true;
     auto remote=std::make_shared<geo::Shapes>(*src);
     opened->shapes=remote;
-    job.records={opened};
+    job.records=freeze(opened);
     auto on=go();
     CHECK(on->streams==1 && on->parts==2 && on->measured==2);
     CHECK(on->probes.size()==1 && !on->scene->openings[0].open);
     if(!on->probes.empty())on->probes[0].check->clear=true;
     CHECK(go()->scene->openings[0].open);
-    job.records.clear();
+    job.records.reset();
     std::weak_ptr<const geo::Shapes> held=remote;
     opened.reset();remote.reset();
     CHECK(go()->scene->blocks.empty() && held.expired());
@@ -246,11 +273,11 @@ void State() {
     auto solid=std::make_shared<geo::Shapes>(*src);
     Quad(solid->physical[L"shell"],-1,1,1,2.5f,0);
     auto next=object(3,0);next->streamed=true;next->shapes=solid;
-    job.records={next};job.models=src;
+    job.records=freeze(next);job.models=src;
     const auto blocked=go();
     CHECK(blocked->measured==2 && blocked->probes.empty());
     auto missing=object(3,0);missing->streamed=true;
-    job.records={missing};
+    job.records=freeze(missing);
     CHECK(go()->probes.empty() && go()->measured==0);
     // Only a genuinely separate below-slab skirt on the ground floor can
     // extend the measured envelope. No change to the actual support datum.

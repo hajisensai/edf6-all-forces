@@ -394,7 +394,7 @@ struct Solver::State {
 
     void Buildings(const buildingair::Scene* scene) {
         boxes.clear();
-        stamp=scene ? scene->stamp : 0;revision=scene ? scene->revision : 0;
+        stamp=scene ? scene->stamp : 0;revision=scene ? scene->GeometryVersion() : 0;
         if(!scene)return;
         // Bound each structure once, not once per overlapping wall and roof.
         // Small ducts are handled by the coupled opening network below.
@@ -907,14 +907,14 @@ std::shared_ptr<const Snapshot> Solver::Step(const Input& in,const Refinement* d
     if(first)s.Init(in);
     const bool terrain=first || s.terrainRevision!=(in.ground ? in.ground->revision : 0);
     const bool shape=first || s.stamp!=(in.buildings ? in.buildings->stamp : 0) ||
-        s.revision!=(in.buildings ? in.buildings->revision : 0);
+        s.revision!=(in.buildings ? in.buildings->GeometryVersion() : 0);
     if(terrain)s.Terrain(in);
     if(shape)s.Buildings(in.buildings.get());
     if(terrain || shape)s.Geometry();
     const float dt=std::clamp(in.dt,.001f,.35f);
     auto result=std::make_shared<Snapshot>();
     result->mission=in.mission;result->seconds=in.seconds;
-    result->structureStamp=s.stamp;result->structureRevision=s.revision;
+    result->structureStamp=s.stamp;result->structureRevision=in.buildings ? in.buildings->revision : 0;
     auto grid=std::make_shared<Grid>();grid->serial=in.serial;grid->datum=in.datum;
     s.Weather(in,dt,first);
     if(detail)s.Refine(*detail,in,first);

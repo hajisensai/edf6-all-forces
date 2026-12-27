@@ -9,7 +9,8 @@ struct Job {
     std::uint64_t epoch=0,stamp=0,revision=0;
     Vec3 shift{};
     std::shared_ptr<const geo::Shapes> models;
-    std::vector<std::shared_ptr<const Observation>> records;
+    using Records=std::vector<std::shared_ptr<const Observation>>;
+    std::shared_ptr<const Records> records;
 };
 class Compiler {
     std::uint64_t epoch=0;
@@ -20,6 +21,8 @@ class Compiler {
     using Source=std::weak_ptr<const geo::Shapes>;
     std::map<Source,Library,std::owner_less<>> libraries;
     std::unordered_map<std::uint64_t,Parcel> cache;
+    std::weak_ptr<const Job::Records> priorRecords;
+    std::weak_ptr<const Published> prior;
     static const Profile* Find(const geo::Shapes& src,Library& lib,const std::wstring& key) {
         if(key.empty())return nullptr;
         const auto old=lib.find(key);
@@ -33,15 +36,37 @@ public:
     std::shared_ptr<const Published> Build(const Job& job,Aborted aborted) {
         if(epoch!=job.epoch || models!=job.models) {
             cache.clear();libraries.clear();models=job.models;epoch=job.epoch;
+            prior.reset();priorRecords.reset();
         }
+        if(aborted())return {};
+        // The game thread freezes record order, model identity and every
+        // transform. A probe refresh can reuse this exact geometry and
+        // survey index while publishing a fresh immutable opening array.
+        if(job.records && priorRecords.lock()==job.records) {
+            const auto old=prior.lock();
+            if(old && old->scene && old->scene->stamp==job.stamp &&
+               old->scene->origin[0]==job.shift.x && old->scene->origin[1]==job.shift.y &&
+               old->scene->origin[2]==job.shift.z) {
+                auto refreshed=std::make_shared<Published>(*old);
+                auto next=std::make_shared<Scene>(*old->scene);
+                next->revision=job.revision;
+                for(const auto& r:refreshed->probes)
+                    next->openings[r.index].open=r.check->clear.load(std::memory_order_relaxed);
+                refreshed->scene=std::move(next);prior=refreshed;
+                return refreshed;
+            }
+        }
+        const Job::Records empty;
+        const auto& records=job.records ? *job.records : empty;
         auto out=std::make_shared<Published>();
         out->epoch=job.epoch;
         auto scene=std::make_shared<Scene>();
         scene->stamp=job.stamp;scene->revision=job.revision;Store(scene->origin,job.shift);
+        scene->geometryRevision=job.records ? job.revision : 0;
         std::unordered_map<std::uint64_t,Parcel> next;
-        next.reserve(job.records.size());
+        next.reserve(records.size());
         std::size_t blocks=0,openings=0,probes=0;
-        for(const auto& b:job.records) {
+        for(const auto& b:records) {
             if(aborted())return {};
             if(!b || !b->id)continue;
             auto& parcel=next[b->id];
@@ -71,7 +96,7 @@ public:
             else ++it;
         }
         scene->blocks.reserve(blocks);scene->openings.reserve(openings);out->probes.reserve(probes);
-        for(const auto& b:job.records) {
+        for(const auto& b:records) {
             if(aborted())return {};
             if(b && b->id)Append(cache.at(b->id),*scene,out->probes);
         }
@@ -81,6 +106,7 @@ public:
             return scene->openings[out->probes[i].index].center;
         });
         out->scene=std::move(scene);
+        prior=out;priorRecords=job.records;
         return out;
     }
 };

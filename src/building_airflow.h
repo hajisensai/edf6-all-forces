@@ -25,6 +25,13 @@ struct Scene {
     float origin[3]{};
     std::vector<Block> blocks;
     std::vector<Opening> openings;
+    // Only verified open/closed results can change while this value
+    // remains nonzero and equal. Any placement, damage, model or origin
+    // change issues another version. Unversioned producers rebuild.
+    std::uint64_t geometryRevision=0;
+    std::uint64_t GeometryVersion() const noexcept {
+        return geometryRevision ? geometryRevision : revision;
+    }
 };
 // Game thread once per step. The optional local viewpoints prioritize
 // collision verification. The rest of the map advances in bounded slices.

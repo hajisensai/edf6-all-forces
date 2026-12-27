@@ -76,7 +76,8 @@ struct AirState {
     std::size_t cursor=0,nearCursor=0;
     ULONGLONG lastSend=0,lastSort=0,lastReport=0;
     air::ProbeSweep survey;
-    bool dirty=false;
+    std::shared_ptr<const air::Job::Records> frozen;
+    bool dirty=false,openingsChanged=false;
     void Register(unsigned record) {
         if(slots.try_emplace(record).second)records.push_back(record);
     }
@@ -168,16 +169,21 @@ struct AirState {
         next->check->checked=now;
         next->check->last=status;
         const bool clear=status==air::Passage::clear;
-        if(clear!=next->check->clear.exchange(clear))dirty=true;
+        if(clear!=next->check->clear.exchange(clear))openingsChanged=true;
     }
     void Send(ULONGLONG now) {
-        if(!dirty || (lastSend && now-lastSend<100))return;
+        if((!dirty && !openingsChanged) || (lastSend && now-lastSend<100))return;
         auto job=std::make_unique<air::Job>();
         job->stamp=stamp;job->epoch=epoch;job->revision=++revision;job->shift=shift;job->models=models;
-        job->records.reserve(slots.size());
-        for(const auto& slot:slots)if(slot.second.data)job->records.push_back(slot.second.data);
+        if(dirty || !frozen) {
+            auto batch=std::make_shared<air::Job::Records>();
+            batch->reserve(slots.size());
+            for(const auto& slot:slots)if(slot.second.data)batch->push_back(slot.second.data);
+            frozen=std::move(batch);
+        }
+        job->records=frozen;
         airWorker->Send(std::move(job));
-        dirty=false;lastSend=now;
+        dirty=openingsChanged=false;lastSend=now;
     }
 };
 AirState airState;

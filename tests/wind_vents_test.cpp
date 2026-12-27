@@ -378,6 +378,32 @@ void NetworkStress(int trials) {
     }
     std::printf("pressure networks %d, worst %.8f kg/s\n",trials,largest);
 }
+void RefreshOpenings() {
+    Fixture a,b;
+    for(auto* f:{&a,&b}) {
+        f->scene->blocks.push_back(Box(0,3,0,.1f,3,5,7));
+        f->scene->openings.push_back(Window(0,2,0,1,0,7));
+        f->Atmosphere({6,0,0,0});
+    }
+    b.scene->geometryRevision=1;
+    for(int k=0;k<24;++k) {
+        const auto old=b.out.chambers;
+        for(auto* f:{&a,&b}) {
+            f->Change();f->scene->openings[2].open=(k%3)!=0;f->scene->openings[0].open=(k%5)!=0;
+            if(k==8)f->scene->blocks.pop_back();
+            if(k==12)f->scene->blocks.push_back(Box(0,3,0,.1f,3,5,7));
+            if(k%7==0)f->in.forces.push_back({{-2,2,0},3,{0,0,0,8},4});
+        }
+        if(k==8 || k==12)b.scene->geometryRevision=b.scene->revision;
+        a.Update();b.Update();
+        Check(a.out.vents.size()==b.out.vents.size() && a.out.stats.indoorLinks==b.out.stats.indoorLinks &&
+              a.out.stats.pressureRooms==b.out.stats.pressureRooms,"probe refresh matches a full layout rebuild");
+        if(k>0 && k!=8 && k!=12)Check(old==b.out.chambers,"unchanged openings reuse chamber planes");
+        else Check(old!=b.out.chambers,"a changed partition replaces its bounds");
+        for(std::size_t i=0;i<a.out.vents.size();++i)
+            Check(!std::memcmp(&a.JetAt(i),&b.JetAt(i),sizeof(Jet)),"probe-only pressure and heat agree bit for bit");
+    }
+}
 void RoomSamples() {
     Fixture rooms;
     rooms.scene->blocks.push_back(Box(0,3,0,.1f,3,5,7));
@@ -524,7 +550,7 @@ void Stress(unsigned count,bool timing) {
 } // namespace
 int main(int argc,char** argv) {
     const bool timing=argc==2 && std::strcmp(argv[1],"--timing")==0;
-    Pressure();Elevation();Thermal();Buildings();Partitions();SourceIsolation();SourceDistrict(timing);DoorNetwork();NetworkStress(timing ? 20000 : 1000);RoomSamples();JetBoundaries();Coupled();Stress(64,timing);Stress(800,timing);Stress(13058,timing);
+    Pressure();Elevation();Thermal();Buildings();Partitions();SourceIsolation();SourceDistrict(timing);DoorNetwork();NetworkStress(timing ? 20000 : 1000);RefreshOpenings();RoomSamples();JetBoundaries();Coupled();Stress(64,timing);Stress(800,timing);Stress(13058,timing);
     std::printf("wind_vents: %u checks passed\n",tests);
     return 0;
 }
